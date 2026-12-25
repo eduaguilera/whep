@@ -119,7 +119,8 @@ compute_footprint_paths <- function(
         .fp_attach_legacy_role_areas(
           norm$area_map,
           c("origin", "use", "target")
-        )
+        ) |>
+        whep_carry_access(labels, fd_labels)
     )
   }
 
@@ -159,25 +160,19 @@ compute_footprint_paths <- function(
   lu_fact <- .factor_ia(ia)
 
   items <- sort(unique(pol_labels$item_cbs_code))
-  g_mat <- .build_item_grouping(pol_labels, items)
 
   cli::cli_inform("  Decomposing first-use paths...")
-  paths <- purrr::map(seq_len(n_fd), function(j) {
-    .footprint_paths_one_fd_col(
-      origin_idx,
-      intensity,
-      a_mat,
-      lu_fact,
-      y_mat[, j],
-      g_mat,
-      pol_labels,
-      items,
-      pol_fd_labels$polity_code[j],
-      pol_fd_labels$fd_col[j],
-      min_value
-    )
-  }) |>
-    dplyr::bind_rows()
+  paths <- .fp_first_use_all_fd(
+    origin_idx = origin_idx,
+    intensity = intensity,
+    a_mat = a_mat,
+    lu_fact = lu_fact,
+    y_mat = y_mat,
+    labels = pol_labels,
+    fd_labels = pol_fd_labels,
+    items = items,
+    min_value = min_value
+  )
 
   if (nrow(paths) == 0L) {
     return(
@@ -186,7 +181,8 @@ compute_footprint_paths <- function(
         .fp_attach_legacy_role_areas(
           norm$area_map,
           c("origin", "use", "target")
-        )
+        ) |>
+        whep_carry_access(labels, fd_labels)
     )
   }
 
@@ -200,10 +196,14 @@ compute_footprint_paths <- function(
     )
   }
 
+  keep_pos <- !is.na(paths$value) & paths$value > min_value
+  if (!all(keep_pos)) {
+    paths <- vctrs::vec_slice(paths, which(keep_pos))
+  }
   paths <- paths |>
-    dplyr::filter(.data$value > min_value) |>
     .add_footprint_path_polities(pol_labels, pol_fd_labels) |>
-    .fp_attach_legacy_role_areas(norm$area_map, c("origin", "use", "target"))
+    .fp_attach_legacy_role_areas(norm$area_map, c("origin", "use", "target")) |>
+    whep_carry_access(labels, fd_labels)
 
   cli::cli_alert_success(
     "First-use paths complete: {nrow(paths)} non-zero flows."
@@ -347,141 +347,193 @@ compute_footprint_paths <- function(
   as.character(labels$polity_code) %in% chr_vals[matched]
 }
 
-.footprint_paths_one_fd_col <- function(
+.fp_first_use_all_fd <- function(
   origin_idx,
   intensity,
   a_mat,
   lu_fact,
-  y_vec,
-  g_mat,
+  y_mat,
   labels,
+  fd_labels,
   items,
-  consumer_polity,
-  fd_col,
   min_value
 ) {
-  y_vec <- as.numeric(y_vec)
-  if (all(y_vec == 0)) {
-    return(NULL)
+  pos_origins <- origin_idx[intensity[origin_idx] > 0]
+  if (length(pos_origins) == 0L) {
+    return(.empty_footprint_paths())
   }
 
-  v_mat <- Matrix::Diagonal(x = y_vec) %*% g_mat
-  req_mat <- Matrix::solve(lu_fact, v_mat)
+  n <- nrow(y_mat)
+  n_fd <- ncol(y_mat)
+  item_idx <- match(labels$item_cbs_code, items)
+  orig_pos_map <- integer(n)
+  orig_pos_map[pos_origins] <- seq_along(pos_origins)
 
-  purrr::map(origin_idx, function(i) {
-    if (intensity[i] <= 0) {
-      return(NULL)
+  y_csc <- Matrix::drop0(methods::as(y_mat, "CsparseMatrix"))
+  y_p <- y_csc@p
+  y_i <- y_csc@i
+  y_x <- y_csc@x
+
+  edges <- .fp_extract_a_edges(a_mat, pos_origins, intensity)
+  n_edges <- length(edges$orig_idx)
+
+  chunks <- list()
+  k_chunk <- 0L
+  for (j in seq_len(n_fd)) {
+    p1 <- y_p[[j]] + 1L
+    p2 <- y_p[[j + 1L]]
+    if (p1 > p2) {
+      next
     }
-    dplyr::bind_rows(
-      .footprint_direct_paths(
-        i,
-        intensity[i],
-        v_mat,
-        labels,
-        items,
-        consumer_polity,
-        fd_col,
-        min_value
-      ),
-      .footprint_intermediate_paths(
-        i,
-        intensity[i],
-        a_mat,
-        req_mat,
-        labels,
-        items,
-        consumer_polity,
-        fd_col,
-        min_value
-      )
+    ri <- y_i[p1:p2] + 1L
+    rx <- y_x[p1:p2]
+
+    op <- orig_pos_map[ri]
+    d_sel <- which(op > 0L)
+    if (length(d_sel) > 0L) {
+      d_orig <- ri[d_sel]
+      d_val <- rx[d_sel] * intensity[d_orig]
+      d_keep <- which(d_val > min_value)
+      if (length(d_keep) > 0L) {
+        n_d <- length(d_keep)
+        k_chunk <- k_chunk + 1L
+        chunks[[k_chunk]] <- list(
+          fd_j = rep(j, n_d),
+          orig_pos = op[d_sel[d_keep]],
+          is_inter = integer(n_d),
+          item_pos = item_idx[d_orig[d_keep]],
+          use_idx = integer(n_d),
+          orig_idx = d_orig[d_keep],
+          value = d_val[d_keep]
+        )
+      }
+    }
+
+    if (n_edges == 0L) {
+      next
+    }
+
+    r_item <- item_idx[ri]
+    active_items <- sort(unique(r_item))
+    n_act <- length(active_items)
+    v_sub <- Matrix::sparseMatrix(
+      i = ri,
+      j = match(r_item, active_items),
+      x = rx,
+      dims = c(n, n_act)
     )
-  }) |>
-    dplyr::bind_rows()
+    req_active <- as.matrix(Matrix::solve(lu_fact, v_sub))
+    req_u <- req_active[edges$u_use, , drop = FALSE]
+
+    chunk_edges <- max(1L, as.integer(2000000L %/% max(1L, n_act)))
+    starts <- seq.int(1L, n_edges, by = chunk_edges)
+    for (s in starts) {
+      e_end <- min(n_edges, s + chunk_edges - 1L)
+      e_idx <- s:e_end
+      n_c <- length(e_idx)
+      contrib <- req_u[edges$use_row[e_idx], , drop = FALSE] *
+        edges$weight[e_idx]
+      hit <- which(contrib > min_value)
+      if (length(hit) > 0L) {
+        local_e <- ((hit - 1L) %% n_c) + 1L
+        local_k <- ((hit - 1L) %/% n_c) + 1L
+        global_e <- e_idx[local_e]
+        n_h <- length(hit)
+        k_chunk <- k_chunk + 1L
+        chunks[[k_chunk]] <- list(
+          fd_j = rep(j, n_h),
+          orig_pos = edges$orig_pos[global_e],
+          is_inter = rep(1L, n_h),
+          item_pos = active_items[local_k],
+          use_idx = edges$use_idx[global_e],
+          orig_idx = edges$orig_idx[global_e],
+          value = contrib[hit]
+        )
+      }
+    }
+  }
+
+  if (k_chunk == 0L) {
+    return(.empty_footprint_paths())
+  }
+  .fp_materialize_first_use(chunks, labels, fd_labels, items)
 }
 
-.footprint_direct_paths <- function(
-  origin_idx,
-  intensity,
-  v_mat,
-  labels,
-  items,
-  consumer_polity,
-  fd_col,
-  min_value
-) {
-  direct <- Matrix::summary(
-    methods::as(v_mat[origin_idx, , drop = FALSE], "CsparseMatrix")
+.fp_extract_a_edges <- function(a_mat, pos_origins, intensity) {
+  a_sub <- Matrix::drop0(
+    methods::as(a_mat[pos_origins, , drop = FALSE], "CsparseMatrix")
   )
-  if (nrow(direct) == 0L) {
-    return(NULL)
+  a_sp <- Matrix::summary(a_sub)
+  keep <- a_sp$x > 0
+  if (!any(keep)) {
+    return(list(
+      orig_pos = integer(0L),
+      orig_idx = integer(0L),
+      use_idx = integer(0L),
+      u_use = integer(0L),
+      use_row = integer(0L),
+      weight = numeric(0L)
+    ))
   }
-  direct$value <- direct$x * intensity
-  direct <- direct[direct$value > min_value, , drop = FALSE]
-  if (nrow(direct) == 0L) {
-    return(NULL)
+  if (!all(keep)) {
+    a_sp <- a_sp[keep, , drop = FALSE]
   }
-
-  target_items <- as.integer(items[direct$j])
-  tibble::tibble(
-    origin_polity_code = as.character(labels$polity_code[origin_idx]),
-    origin_item = as.integer(labels$item_cbs_code[origin_idx]),
-    use_polity_code = as.character(consumer_polity),
-    use_item = target_items,
-    target_polity_code = as.character(consumer_polity),
-    target_item = target_items,
-    target_fd = fd_col,
-    path_type = "final_demand",
-    value = direct$value
+  ord <- order(a_sp$i, a_sp$j)
+  orig_pos <- as.integer(a_sp$i[ord])
+  orig_idx <- pos_origins[orig_pos]
+  use_idx <- as.integer(a_sp$j[ord])
+  u_use <- sort(unique(use_idx))
+  list(
+    orig_pos = orig_pos,
+    orig_idx = orig_idx,
+    use_idx = use_idx,
+    u_use = u_use,
+    use_row = match(use_idx, u_use),
+    weight = as.numeric(a_sp$x[ord]) * intensity[orig_idx]
   )
 }
 
-.footprint_intermediate_paths <- function(
-  origin_idx,
-  intensity,
-  a_mat,
-  req_mat,
-  labels,
-  items,
-  consumer_polity,
-  fd_col,
-  min_value
-) {
-  a_row <- Matrix::summary(
-    methods::as(a_mat[origin_idx, , drop = FALSE], "CsparseMatrix")
+.fp_materialize_first_use <- function(chunks, labels, fd_labels, items) {
+  dt <- data.table::rbindlist(chunks)
+  data.table::setorderv(
+    dt,
+    c("fd_j", "orig_pos", "is_inter", "item_pos", "use_idx")
   )
-  if (nrow(a_row) == 0L) {
-    return(NULL)
-  }
-  a_row <- a_row[a_row$x > 0, , drop = FALSE]
-  if (nrow(a_row) == 0L) {
-    return(NULL)
+  lab_pol <- as.character(labels$polity_code)
+  lab_item <- as.integer(labels$item_cbs_code)
+  fd_pol <- as.character(fd_labels$polity_code)
+  fd_col <- as.character(fd_labels$fd_col)
+  items_int <- as.integer(items)
+
+  fd_j <- dt[["fd_j"]]
+  orig_idx <- dt[["orig_idx"]]
+  use_idx <- dt[["use_idx"]]
+  is_inter <- dt[["is_inter"]] == 1L
+  target_item <- items_int[dt[["item_pos"]]]
+  target_pol <- fd_pol[fd_j]
+
+  use_pol <- target_pol
+  use_item <- target_item
+  if (any(is_inter)) {
+    idx_i <- which(is_inter)
+    u_i <- use_idx[idx_i]
+    use_pol[idx_i] <- lab_pol[u_i]
+    use_item[idx_i] <- lab_item[u_i]
   }
 
-  use_idx <- a_row$j
-  req_use <- req_mat[use_idx, , drop = FALSE]
-  contrib <- Matrix::Diagonal(x = as.numeric(a_row$x) * intensity) %*%
-    req_use
-  contrib <- Matrix::drop0(methods::as(contrib, "CsparseMatrix"))
-  sp <- Matrix::summary(contrib)
-  if (nrow(sp) == 0L) {
-    return(NULL)
-  }
-  sp <- sp[sp$x > min_value, , drop = FALSE]
-  if (nrow(sp) == 0L) {
-    return(NULL)
-  }
-
-  actual_use_idx <- use_idx[sp$i]
-  tibble::tibble(
-    origin_polity_code = as.character(labels$polity_code[origin_idx]),
-    origin_item = as.integer(labels$item_cbs_code[origin_idx]),
-    use_polity_code = as.character(labels$polity_code[actual_use_idx]),
-    use_item = as.integer(labels$item_cbs_code[actual_use_idx]),
-    target_polity_code = as.character(consumer_polity),
-    target_item = as.integer(items[sp$j]),
-    target_fd = fd_col,
-    path_type = "intermediate",
-    value = sp$x
+  tibble::new_tibble(
+    list(
+      origin_polity_code = lab_pol[orig_idx],
+      origin_item = lab_item[orig_idx],
+      use_polity_code = use_pol,
+      use_item = use_item,
+      target_polity_code = target_pol,
+      target_item = target_item,
+      target_fd = fd_col[fd_j],
+      path_type = ifelse(is_inter, "intermediate", "final_demand"),
+      value = dt[["value"]]
+    ),
+    nrow = nrow(dt)
   )
 }
 
@@ -658,7 +710,8 @@ compute_fp_product_paths <- function(
         .fp_attach_legacy_role_areas(
           norm$area_map,
           c("origin", "product", "target")
-        )
+        ) |>
+        whep_carry_access(labels, fd_labels)
     )
   }
 
@@ -698,18 +751,15 @@ compute_fp_product_paths <- function(
   lu_fact <- .factor_ia(ia_t)
 
   cli::cli_inform("  Decomposing final-product paths...")
-  paths <- purrr::map(origin_idx, function(i) {
-    .fp_paths_one_origin(
-      i,
-      intensity[i],
-      lu_fact,
-      y_mat,
-      pol_labels,
-      pol_fd_labels,
-      min_value
-    )
-  }) |>
-    dplyr::bind_rows()
+  paths <- .fp_product_all_origins(
+    origin_idx = origin_idx,
+    intensity = intensity,
+    lu_fact = lu_fact,
+    y_mat = y_mat,
+    labels = pol_labels,
+    fd_labels = pol_fd_labels,
+    min_value = min_value
+  )
 
   if (nrow(paths) == 0L) {
     return(
@@ -718,7 +768,8 @@ compute_fp_product_paths <- function(
         .fp_attach_legacy_role_areas(
           norm$area_map,
           c("origin", "product", "target")
-        )
+        ) |>
+        whep_carry_access(labels, fd_labels)
     )
   }
 
@@ -732,13 +783,17 @@ compute_fp_product_paths <- function(
     )
   }
 
+  keep_pos <- !is.na(paths$value) & paths$value > min_value
+  if (!all(keep_pos)) {
+    paths <- vctrs::vec_slice(paths, which(keep_pos))
+  }
   paths <- paths |>
-    dplyr::filter(.data$value > min_value) |>
     .add_fp_product_polities(pol_labels, pol_fd_labels) |>
     .fp_attach_legacy_role_areas(
       norm$area_map,
       c("origin", "product", "target")
-    )
+    ) |>
+    whep_carry_access(labels, fd_labels)
 
   cli::cli_alert_success(
     "Final-product paths complete: {nrow(paths)} non-zero flows."
@@ -746,7 +801,7 @@ compute_fp_product_paths <- function(
   paths
 }
 
-.fp_paths_one_origin <- function(
+.fp_product_all_origins <- function(
   origin_idx,
   intensity,
   lu_fact,
@@ -755,46 +810,85 @@ compute_fp_product_paths <- function(
   fd_labels,
   min_value
 ) {
-  if (intensity <= 0) {
-    return(NULL)
+  pos_origins <- origin_idx[intensity[origin_idx] > 0]
+  if (length(pos_origins) == 0L) {
+    return(.empty_footprint_product_paths())
   }
+
+  y_sp <- Matrix::summary(Matrix::drop0(methods::as(y_mat, "CsparseMatrix")))
+  if (nrow(y_sp) == 0L) {
+    return(.empty_footprint_product_paths())
+  }
+  yi <- as.integer(y_sp$i)
+  yj <- as.integer(y_sp$j)
+  yx <- as.numeric(y_sp$x)
 
   n <- nrow(y_mat)
-  unit <- Matrix::sparseVector(
-    i = origin_idx,
-    x = 1,
-    length = n
-  )
-  l_row <- as.numeric(Matrix::solve(lu_fact, unit))
-  weights <- l_row * intensity
-  if (all(weights == 0)) {
-    return(NULL)
+  n_orig <- length(pos_origins)
+  batch_size <- 64L
+  chunks <- list()
+  k_chunk <- 0L
+
+  starts <- seq.int(1L, n_orig, by = batch_size)
+  for (s in starts) {
+    b_end <- min(n_orig, s + batch_size - 1L)
+    b_orig <- pos_origins[s:b_end]
+    n_b <- length(b_orig)
+    rhs <- Matrix::sparseMatrix(
+      i = b_orig,
+      j = seq_len(n_b),
+      x = rep(1, n_b),
+      dims = c(n, n_b)
+    )
+    l_block <- as.matrix(Matrix::solve(lu_fact, rhs))
+    for (b in seq_len(n_b)) {
+      o_idx <- b_orig[[b]]
+      weights <- l_block[, b] * intensity[[o_idx]]
+      if (all(weights == 0)) {
+        next
+      }
+      vals <- weights[yi] * yx
+      keep <- which(vals > min_value)
+      if (length(keep) > 0L) {
+        k_chunk <- k_chunk + 1L
+        chunks[[k_chunk]] <- list(
+          orig_idx = rep(o_idx, length(keep)),
+          prod_idx = yi[keep],
+          fd_j = yj[keep],
+          value = vals[keep]
+        )
+      }
+    }
   }
 
-  purrr::map(seq_len(ncol(y_mat)), function(j) {
-    y_col <- Matrix::summary(
-      methods::as(y_mat[, j, drop = FALSE], "CsparseMatrix")
-    )
-    if (nrow(y_col) == 0L) {
-      return(NULL)
-    }
-    y_col$value <- weights[y_col$i] * y_col$x
-    y_col <- y_col[y_col$value > min_value, , drop = FALSE]
-    if (nrow(y_col) == 0L) {
-      return(NULL)
-    }
+  if (k_chunk == 0L) {
+    return(.empty_footprint_product_paths())
+  }
+  .fp_materialize_product(chunks, labels, fd_labels)
+}
 
-    tibble::tibble(
-      origin_polity_code = as.character(labels$polity_code[origin_idx]),
-      origin_item = as.integer(labels$item_cbs_code[origin_idx]),
-      product_polity_code = as.character(labels$polity_code[y_col$i]),
-      product_item = as.integer(labels$item_cbs_code[y_col$i]),
-      target_polity_code = as.character(fd_labels$polity_code[j]),
-      target_fd = fd_labels$fd_col[j],
-      value = y_col$value
-    )
-  }) |>
-    dplyr::bind_rows()
+.fp_materialize_product <- function(chunks, labels, fd_labels) {
+  dt <- data.table::rbindlist(chunks)
+  lab_pol <- as.character(labels$polity_code)
+  lab_item <- as.integer(labels$item_cbs_code)
+  fd_pol <- as.character(fd_labels$polity_code)
+  fd_col <- as.character(fd_labels$fd_col)
+
+  orig_idx <- dt[["orig_idx"]]
+  prod_idx <- dt[["prod_idx"]]
+  fd_j <- dt[["fd_j"]]
+  tibble::new_tibble(
+    list(
+      origin_polity_code = lab_pol[orig_idx],
+      origin_item = lab_item[orig_idx],
+      product_polity_code = lab_pol[prod_idx],
+      product_item = lab_item[prod_idx],
+      target_polity_code = fd_pol[fd_j],
+      target_fd = fd_col[fd_j],
+      value = dt[["value"]]
+    ),
+    nrow = nrow(dt)
+  )
 }
 
 .empty_footprint_product_paths <- function() {
@@ -957,30 +1051,39 @@ add_footprint_product_stage <- function(
       value = joined[["target_polity_code"]][na_prod]
     )
   }
-  joined[, "target_item" := .SD[[1L]], .SDcols = "product_item"]
-  joined[,
-    "value" := .SD[[1L]] * .SD[[2L]],
-    .SDcols = c("value", "product_share")
-  ]
-  joined <- joined[!is.na(joined$value) & joined$value > min_value]
+  data.table::set(joined, j = "target_item", value = joined[["product_item"]])
+  data.table::set(
+    joined,
+    j = "value",
+    value = joined[["value"]] * joined[["product_share"]]
+  )
+  joined <- joined[!is.na(value) & value > min_value]
 
   if (nrow(joined) == 0L) {
-    empty <- tibble::as_tibble(joined[0L, out_cols, with = FALSE])
-    return(.add_fp_stage_meta(empty, pol_labels, pol_fd_labels))
+    empty <- tibble::new_tibble(
+      as.list(joined[0L, out_cols, with = FALSE]),
+      nrow = 0L
+    )
+    return(
+      .add_fp_stage_meta(empty, pol_labels, pol_fd_labels) |>
+        whep_carry_access(footprints, labels, fd_labels)
+    )
   }
 
   result <- joined[,
     .(
-      value = sum(.SD[[1L]], na.rm = TRUE),
-      product_share = data.table::first(.SD[[2L]])
+      value = sum(value, na.rm = TRUE),
+      product_share = data.table::first(product_share)
     ),
-    by = group_cols,
-    .SDcols = c("value", "product_share")
+    by = group_cols
   ]
   data.table::setorderv(result, "value", order = -1L)
-  result[, out_cols, with = FALSE] |>
-    tibble::as_tibble() |>
-    .add_fp_stage_meta(pol_labels, pol_fd_labels)
+  out <- tibble::new_tibble(
+    as.list(result[, out_cols, with = FALSE]),
+    nrow = nrow(result)
+  )
+  .add_fp_stage_meta(out, pol_labels, pol_fd_labels) |>
+    whep_carry_access(footprints, labels, fd_labels)
 }
 
 .add_fp_stage_meta <- function(table, labels, fd_labels) {
@@ -1012,15 +1115,15 @@ add_footprint_product_stage <- function(
     ))
   }
 
-  lab_meta <- .attach_polity_label_meta(labels)
-  pol_idx <- match(
-    as.character(labels$polity_code),
-    as.character(lab_meta$polity_code)
-  )
-  pol_names <- stats::setNames(
-    lab_meta$reporting_polity_name[pol_idx],
-    as.character(labels$polity_code)
-  )
+  lab_codes <- as.character(labels$polity_code)
+  lab_keep <- !is.na(lab_codes) & !duplicated(lab_codes)
+  u_pol_codes <- lab_codes[lab_keep]
+  u_pol_names <- if (rlang::has_name(labels, "reporting_polity_name")) {
+    labels$reporting_polity_name[lab_keep]
+  } else {
+    lab_meta <- .attach_polity_label_meta(labels)
+    lab_meta$reporting_polity_name[lab_keep]
+  }
 
   keep <- y_sp$x > 0
   y_sp <- y_sp[keep, , drop = FALSE]
@@ -1038,19 +1141,18 @@ add_footprint_product_stage <- function(
   y_dt <- data.table::data.table(
     target_polity_code = as.character(fd_labels$polity_code[y_sp$j]),
     target_fd = as.character(fd_labels$fd_col[y_sp$j]),
-    product_polity_code = as.character(labels$polity_code[y_sp$i]),
+    product_polity_code = lab_codes[y_sp$i],
     product_item = as.integer(labels$item_cbs_code[y_sp$i]),
     x = as.numeric(y_sp$x)
   )
   y_dt <- y_dt[,
-    .(product_value = sum(.SD[[1L]], na.rm = TRUE)),
+    .(product_value = sum(x, na.rm = TRUE)),
     by = c(
       "target_polity_code",
       "target_fd",
       "product_item",
       "product_polity_code"
-    ),
-    .SDcols = "x"
+    )
   ]
   data.table::setorderv(
     y_dt,
@@ -1064,14 +1166,14 @@ add_footprint_product_stage <- function(
     order = c(1L, 1L, 1L, -1L, 1L)
   )
   y_dt[,
-    `:=`(
-      product_total = sum(.SD[[1L]], na.rm = TRUE),
-      product_area_rank = seq_len(.N)
-    ),
-    by = c("target_polity_code", "target_fd", "product_item"),
-    .SDcols = "product_value"
+    product_total := sum(product_value, na.rm = TRUE),
+    by = c("target_polity_code", "target_fd", "product_item")
   ]
-  over_max <- y_dt$product_area_rank > max_product_areas
+  ranks <- data.table::rowidv(
+    y_dt,
+    cols = c("target_polity_code", "target_fd", "product_item")
+  )
+  over_max <- ranks > max_product_areas
   if (any(over_max)) {
     data.table::set(
       y_dt,
@@ -1080,13 +1182,14 @@ add_footprint_product_stage <- function(
       value = NA_character_
     )
   }
-  pnames <- unname(pol_names[y_dt$product_polity_code])
+  p_idx <- data.table::chmatch(y_dt[["product_polity_code"]], u_pol_codes)
+  pnames <- u_pol_names[p_idx]
   pnames[is.na(pnames)] <- other_area_name
-  y_dt[, "product_area_name" := pnames]
+  data.table::set(y_dt, j = "product_area_name", value = pnames)
   y_dt <- y_dt[,
     .(
-      product_value = sum(.SD[[1L]], na.rm = TRUE),
-      product_total = data.table::first(.SD[[2L]])
+      product_value = sum(product_value, na.rm = TRUE),
+      product_total = data.table::first(product_total)
     ),
     by = c(
       "target_polity_code",
@@ -1094,28 +1197,29 @@ add_footprint_product_stage <- function(
       "product_item",
       "product_polity_code",
       "product_area_name"
-    ),
-    .SDcols = c("product_value", "product_total")
+    )
   ]
-  y_dt[,
-    "product_share" := data.table::fifelse(
-      .SD[[2L]] > 0,
-      .SD[[1L]] / .SD[[2L]],
+  data.table::set(
+    y_dt,
+    j = "product_share",
+    value = data.table::fifelse(
+      y_dt[["product_total"]] > 0,
+      y_dt[["product_value"]] / y_dt[["product_total"]],
       0
-    ),
-    .SDcols = c("product_value", "product_total")
-  ]
-  tibble::as_tibble(y_dt[,
-    c(
-      "target_polity_code",
-      "target_fd",
-      "product_item",
-      "product_polity_code",
-      "product_area_name",
-      "product_share"
-    ),
-    with = FALSE
-  ])
+    )
+  )
+  out_cols <- c(
+    "target_polity_code",
+    "target_fd",
+    "product_item",
+    "product_polity_code",
+    "product_area_name",
+    "product_share"
+  )
+  tibble::new_tibble(
+    as.list(y_dt[, out_cols, with = FALSE]),
+    nrow = nrow(y_dt)
+  )
 }
 
 .validate_add_stage_inputs <- function(

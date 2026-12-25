@@ -177,12 +177,22 @@ calculate_critical_n <- function(
     \(x, threshold) .critn_resolve_threshold(prep, x, threshold)
   )
   resolved$mi <- .critn_resolve_minimum(resolved)
-  purrr::imap(
-    resolved,
-    \(state, threshold) .critn_report_threshold(prep, state, threshold)
-  ) |>
-    purrr::list_rbind() |>
-    dplyr::mutate(method_critical_n = "reproduced")
+  parts <- unlist(
+    purrr::imap(
+      resolved,
+      \(state, threshold) .critn_threshold_parts(prep, state, threshold)
+    ),
+    recursive = FALSE,
+    use.names = FALSE
+  )
+  bound <- data.table::rbindlist(parts)
+  n_out <- nrow(bound)
+  out_list <- c(
+    as.list(bound),
+    list(method_critical_n = rep("reproduced", n_out))
+  )
+  out <- tibble::new_tibble(out_list, nrow = n_out)
+  whep_carry_access(out, inputs)
 }
 
 # ---- Constants -----------------------------------------------------------
@@ -341,20 +351,31 @@ calculate_critical_n <- function(
 # raster off that grid aborts. NODATA becomes NA.
 .critn_read_inputs <- function(root) {
   specs <- .critn_input_specs()
-  values <- purrr::map(
-    rlang::set_names(.critn_input_paths(), specs$column),
-    \(path) .critn_read_vector(file.path(root, path))
+  paths <- .critn_input_paths()
+  tot_idx <- match("area_total_ha", specs$column)
+  area_tot <- .critn_read_vector(file.path(root, paths[[tot_idx]]))
+  keep <- which(!is.na(area_tot))
+  n_keep <- length(keep)
+  values <- vector("list", nrow(specs))
+  names(values) <- specs$column
+  values[[tot_idx]] <- area_tot[keep]
+  other_idx <- setdiff(seq_len(nrow(specs)), tot_idx)
+  for (i in other_idx) {
+    v <- .critn_read_vector(file.path(root, paths[[i]]))
+    values[[i]] <- v[keep]
+  }
+  values$biome <- as.integer(values$biome)
+  values$image_region <- as.integer(values$image_region)
+  cell_id <- as.integer(keep)
+  out_list <- c(
+    list(
+      cell_id = cell_id,
+      lon = -179.75 + ((cell_id - 1L) %% 720L) * 0.5,
+      lat = 89.75 - ((cell_id - 1L) %/% 720L) * 0.5
+    ),
+    values
   )
-  tibble::as_tibble(values) |>
-    dplyr::mutate(
-      cell_id = seq_len(720L * 360L),
-      lon = -179.75 + ((.data$cell_id - 1L) %% 720L) * 0.5,
-      lat = 89.75 - ((.data$cell_id - 1L) %/% 720L) * 0.5,
-      biome = as.integer(.data$biome),
-      image_region = as.integer(.data$image_region),
-      .before = 1L
-    ) |>
-    dplyr::filter(!is.na(.data$area_total_ha))
+  tibble::new_tibble(out_list, nrow = n_keep)
 }
 
 .critn_read_vector <- function(path) {
@@ -374,7 +395,13 @@ calculate_critical_n <- function(
       "{.file {basename(path)}} is not on the canonical 0.5-degree grid."
     )
   }
-  values <- scan(path, skip = 6, quiet = TRUE)
+  values <- scan(
+    path,
+    what = double(),
+    skip = 6L,
+    nmax = 720L * 360L,
+    quiet = TRUE
+  )
   values[values == header[["nodata_value"]]] <- NA_real_
   values
 }
@@ -577,53 +604,44 @@ calculate_critical_n <- function(
 # only (SI Eq. 2), which is what the archive's mixed cells show.
 .critn_cut_off <- function(prep) {
   cap <- .critn_nue_cap()
-  prep |>
-    dplyr::left_join(
-      dplyr::select(
-        .critn_region_ratios(),
-        "image_region",
-        "ratio_arable",
-        "ratio_grass"
-      ),
-      by = "image_region",
-      relationship = "many-to-one"
-    ) |>
-    dplyr::mutate(
-      uptake_max_ara = .data$uptake_arable_kg * .data$ratio_arable,
-      uptake_max_igl = .data$uptake_intensive_kg * .data$ratio_grass,
-      x_max_ara = (.data$uptake_max_ara /
-        pmin(.data$nue_ara, cap) -
-        .data$fixation_arable_kg -
-        .data$f_ara * .data$emission_fixed) /
-        (1 + .data$f_ara * .data$c_ara),
-      x_max_igl = (.data$uptake_max_igl /
-        pmin(.data$nue_igl, cap) -
-        .data$fixation_intensive_kg -
-        .data$f_igl * .data$emission_fixed) /
-        (1 + .data$f_igl * .data$c_igl)
-    )
+  ratios <- .critn_region_ratios()
+  idx <- match(prep$image_region, ratios$image_region)
+  ratio_arable <- ratios$ratio_arable[idx]
+  ratio_grass <- ratios$ratio_grass[idx]
+  uptake_max_ara <- prep$uptake_arable_kg * ratio_arable
+  uptake_max_igl <- prep$uptake_intensive_kg * ratio_grass
+  out <- prep
+  out$ratio_arable <- ratio_arable
+  out$ratio_grass <- ratio_grass
+  out$uptake_max_ara <- uptake_max_ara
+  out$uptake_max_igl <- uptake_max_igl
+  out$x_max_ara <- (uptake_max_ara /
+    pmin(prep$nue_ara, cap) -
+    prep$fixation_arable_kg -
+    prep$f_ara * prep$emission_fixed) /
+    (1 + prep$f_ara * prep$c_ara)
+  out$x_max_igl <- (uptake_max_igl /
+    pmin(prep$nue_igl, cap) -
+    prep$fixation_intensive_kg -
+    prep$f_igl * prep$emission_fixed) /
+    (1 + prep$f_igl * prep$c_igl)
+  out
 }
 
 # Critical deposition (SI Eq. 7), load to surface water (SI Eq. 12) and
 # leaching from each reducible land use (SI Eq. 29, area share of the cell).
 .critn_limits <- function(prep) {
   water <- (1 - prep$fsro_ag) * prep$runoff_l * .critn_conc_groundwater()
-  prep |>
-    dplyr::left_join(
-      dplyr::select(
-        .critn_biome_rates(),
-        "biome",
-        "critical_deposition_kgn_ha"
-      ),
-      by = "biome",
-      relationship = "many-to-one"
-    ) |>
-    dplyr::mutate(
-      limit_de = .data$critical_deposition_kgn_ha * .data$area_total_ha,
-      limit_sw = .data$runoff_l * .critn_conc_surface_water(),
-      limit_gw_ara = .env$water * .data$f_ara,
-      limit_gw_igl = .env$water * .data$f_igl
-    )
+  rates <- .critn_biome_rates()
+  idx <- match(prep$biome, rates$biome)
+  crit_dep <- rates$critical_deposition_kgn_ha[idx]
+  out <- prep
+  out$critical_deposition_kgn_ha <- crit_dep
+  out$limit_de <- crit_dep * prep$area_total_ha
+  out$limit_sw <- prep$runoff_l * .critn_conc_surface_water()
+  out$limit_gw_ara <- water * prep$f_ara
+  out$limit_gw_igl <- water * prep$f_igl
+  out
 }
 
 # ---- Critical fertiliser plus manure per threshold ------------------------
@@ -723,21 +741,15 @@ calculate_critical_n <- function(
   nh3_igl <- p$nh3_fer_igl + p$nh3_man_igl
   has_ara <- !is.na(p$area_arable_ha) & p$area_arable_ha > 0 & nh3_ara > 0
   has_igl <- !is.na(p$area_intensive_ha) & p$area_intensive_ha > 0 & nh3_igl > 0
-  scale_ara <- dplyr::if_else(
-    is.finite(r_ara) & r_ara > 0 & r_ara < 1,
-    r_ara,
-    1
-  )
-  scale_igl <- dplyr::if_else(
-    is.finite(r_igl) & r_igl > 0 & r_igl < 1,
-    r_igl,
-    1
-  )
+  fin_ara <- is.finite(r_ara)
+  fin_igl <- is.finite(r_igl)
+  scale_ara <- .critn_ifelse(fin_ara & r_ara > 0 & r_ara < 1, r_ara, 1)
+  scale_igl <- .critn_ifelse(fin_igl & r_igl > 0 & r_igl < 1, r_igl, 1)
   list(
-    x_for_ara = dplyr::if_else(has_igl, nh3_igl * scale_igl, 0),
-    x_for_igl = dplyr::if_else(has_ara, nh3_ara * scale_ara, 0),
-    up_for_ara = dplyr::if_else(has_igl & is.finite(r_igl), nh3_igl * r_igl, 0),
-    up_for_igl = dplyr::if_else(has_ara & is.finite(r_ara), nh3_ara * r_ara, 0)
+    x_for_ara = .critn_ifelse(has_igl, nh3_igl * scale_igl, 0),
+    x_for_igl = .critn_ifelse(has_ara, nh3_ara * scale_ara, 0),
+    up_for_ara = .critn_ifelse(has_igl & fin_igl, nh3_igl * r_igl, 0),
+    up_for_igl = .critn_ifelse(has_ara & fin_ara, nh3_ara * r_ara, 0)
   )
 }
 
@@ -789,10 +801,15 @@ calculate_critical_n <- function(
   de <- resolved$de
   sw <- resolved$sw
   gw <- resolved$gw
-  win <- dplyr::case_when(
-    de[[fl]] <= sw[[fl]] & de[[fl]] <= gw[[fl]] ~ "de",
-    sw[[fl]] <= gw[[fl]] ~ "sw",
-    .default = "gw"
+  d_fl <- de[[fl]]
+  s_fl <- sw[[fl]]
+  g_fl <- gw[[fl]]
+  c_de <- d_fl <= s_fl & d_fl <= g_fl
+  c_sw <- s_fl <= g_fl
+  win <- .critn_ifelse(
+    !is.na(c_de) & c_de,
+    "de",
+    .critn_ifelse(!is.na(c_sw) & c_sw, "sw", "gw")
   )
   list(
     floor = .critn_choose_field(win, de, sw, gw, fl),
@@ -803,10 +820,10 @@ calculate_critical_n <- function(
 }
 
 .critn_choose_field <- function(win, de, sw, gw, field) {
-  dplyr::case_when(
-    win == "de" ~ de[[field]],
-    win == "sw" ~ sw[[field]],
-    .default = gw[[field]]
+  .critn_ifelse(
+    win == "de",
+    de[[field]],
+    .critn_ifelse(win == "sw", sw[[field]], gw[[field]])
   )
 }
 
@@ -853,8 +870,8 @@ calculate_critical_n <- function(
     pre_igl = pre_igl,
     cut_ara = cut_ara,
     cut_igl = cut_igl,
-    final_ara = dplyr::if_else(cut_ara, p$x_max_ara, floor_ara),
-    final_igl = dplyr::if_else(cut_igl, p$x_max_igl, floor_igl)
+    final_ara = .critn_ifelse(cut_ara, p$x_max_ara, floor_ara),
+    final_igl = .critn_ifelse(cut_igl, p$x_max_igl, floor_igl)
   )
 }
 
@@ -869,11 +886,7 @@ calculate_critical_n <- function(
   )
 }
 
-# Report one resolved threshold. The reported input carries the deposition of
-# both land uses' final emissions; uptake is uptake at yield potential where
-# the cut-off applies, else current NUE times the input at the threshold's
-# pre-cut deposition (SI Eq. 5); surplus is input minus uptake (SI Eq. 6).
-.critn_report_threshold <- function(p, state, threshold) {
+.critn_threshold_parts <- function(p, state, threshold) {
   emission <- p$emission_fixed +
     .critn_nh3_emit(p$c_ara, state$final_ara) +
     .critn_nh3_emit(p$c_igl, state$final_igl)
@@ -893,13 +906,22 @@ calculate_critical_n <- function(
   )
   ara$rule <- .critn_rule(state$floor_ara, state$cut_ara)
   igl$rule <- .critn_rule(state$floor_igl, state$cut_igl)
-  .critn_long(p, ara, igl, threshold)
+  .critn_long_parts(p, ara, igl, threshold)
+}
+
+# Report one resolved threshold. The reported input carries the deposition of
+# both land uses' final emissions; uptake is uptake at yield potential where
+# the cut-off applies, else current NUE times the input at the threshold's
+# pre-cut deposition (SI Eq. 5); surplus is input minus uptake (SI Eq. 6).
+.critn_report_threshold <- function(p, state, threshold) {
+  bound <- data.table::rbindlist(.critn_threshold_parts(p, state, threshold))
+  tibble::new_tibble(as.list(bound), nrow = nrow(bound))
 }
 
 # A land use with zero NH3 emission per kg contributes 0 kg of NH3 even if
 # its unconstrained critical input is infinite (preventing 0 * Inf = NaN).
 .critn_nh3_emit <- function(c_nh3, x) {
-  dplyr::if_else(!is.na(c_nh3) & c_nh3 > 0, c_nh3 * x, 0)
+  .critn_ifelse(!is.na(c_nh3) & c_nh3 > 0, c_nh3 * x, 0)
 }
 
 # Groundwater cut-off: a floored land use (x_raw <= 0) stays at the
@@ -936,10 +958,14 @@ calculate_critical_n <- function(
 }
 
 .critn_rule <- function(floor, cut) {
-  dplyr::case_when(
-    cut ~ "yield_potential_cap",
-    floor <= 0 ~ "non_agricultural_floor",
-    .default = "environmental_threshold"
+  .critn_ifelse(
+    !is.na(cut) & cut,
+    "yield_potential_cap",
+    .critn_ifelse(
+      !is.na(floor) & floor <= 0,
+      "non_agricultural_floor",
+      "environmental_threshold"
+    )
   )
 }
 
@@ -967,7 +993,7 @@ calculate_critical_n <- function(
   fix <- p[[.critn_land_use_col(land_use, "fixation")]]
   nue <- p[[paste0("nue_", land_use)]]
   input <- x + fix + f * deposition$final
-  uptake <- dplyr::if_else(
+  uptake <- .critn_ifelse(
     cut,
     p[[paste0("uptake_max_", land_use)]],
     nue * (x + fix + f * deposition$pre_cut)
@@ -991,45 +1017,55 @@ calculate_critical_n <- function(
   list(
     defined = defined,
     area = area,
-    input = dplyr::if_else(defined, input, NA_real_),
-    uptake = dplyr::if_else(defined, uptake, NA_real_),
-    current = dplyr::if_else(defined, current, NA_real_),
-    current_uptake = dplyr::if_else(defined, current_uptake, NA_real_)
+    input = .critn_ifelse(defined, input, NA_real_),
+    uptake = .critn_ifelse(defined, uptake, NA_real_),
+    current = .critn_ifelse(defined, current, NA_real_),
+    current_uptake = .critn_ifelse(defined, current_uptake, NA_real_)
   )
+}
+
+.critn_long_parts <- function(p, ara, igl, threshold) {
+  all <- .critn_all_scope(ara, igl)
+  scopes <- list(ara = ara, igl = igl, all = all)
+  lapply(names(scopes), \(scope) {
+    lu <- scopes[[scope]]
+    idx <- which(lu$defined)
+    n <- length(idx)
+    ar <- lu$area[idx]
+    inp <- lu$input[idx]
+    up <- lu$uptake[idx]
+    cur <- lu$current[idx]
+    cur_up <- lu$current_uptake[idx]
+    rule <- if (length(lu$rule) == 1L) rep(lu$rule, n) else lu$rule[idx]
+    list(
+      cell_id = p$cell_id[idx],
+      lon = p$lon[idx],
+      lat = p$lat[idx],
+      image_region = p$image_region[idx],
+      critical_threshold = rep(threshold, n),
+      critical_land_use = rep(scope, n),
+      area_ha = ar,
+      critical_n_input_kgn_ha = inp / ar,
+      critical_n_surplus_kgn_ha = (inp - up) / ar,
+      current_n_input_kgn_ha = cur / ar,
+      current_n_surplus_kgn_ha = (cur - cur_up) / ar,
+      critical_rule = rule
+    )
+  })
 }
 
 # One row per cell and land-use scope with a critical value. `"all"` sums the
 # two land uses where each has one; a cell holding only one of them carries
 # that one's value.
 .critn_long <- function(p, ara, igl, threshold) {
-  all <- .critn_all_scope(ara, igl)
-  purrr::imap(
-    list(ara = ara, igl = igl, all = all),
-    \(lu, scope) {
-      tibble::tibble(
-        cell_id = p$cell_id,
-        lon = p$lon,
-        lat = p$lat,
-        image_region = p$image_region,
-        critical_threshold = threshold,
-        critical_land_use = scope,
-        area_ha = lu$area,
-        critical_n_input_kgn_ha = lu$input / lu$area,
-        critical_n_surplus_kgn_ha = (lu$input - lu$uptake) / lu$area,
-        current_n_input_kgn_ha = lu$current / lu$area,
-        current_n_surplus_kgn_ha = (lu$current - lu$current_uptake) / lu$area,
-        critical_rule = lu$rule
-      ) |>
-        dplyr::filter(lu$defined)
-    }
-  ) |>
-    purrr::list_rbind()
+  bound <- data.table::rbindlist(.critn_long_parts(p, ara, igl, threshold))
+  tibble::new_tibble(as.list(bound), nrow = nrow(bound))
 }
 
 .critn_all_scope <- function(ara, igl) {
   area <- .critn_add(
-    dplyr::if_else(ara$defined, ara$area, NA_real_),
-    dplyr::if_else(igl$defined, igl$area, NA_real_)
+    .critn_ifelse(ara$defined, ara$area, NA_real_),
+    .critn_ifelse(igl$defined, igl$area, NA_real_)
   )
   list(
     defined = ara$defined | igl$defined,
@@ -1045,14 +1081,31 @@ calculate_critical_n <- function(
 # The sum over the two land uses of a quantity undefined where a land use
 # has no critical value, which then contributes nothing.
 .critn_add <- function(a, b) {
-  dplyr::coalesce(a, 0) + dplyr::coalesce(b, 0)
+  a[is.na(a)] <- 0
+  b[is.na(b)] <- 0
+  a + b
 }
 
 # A land use absent from a cell receives nothing and is never cut off, so its
 # undefined ratios cannot reach the deposition the other land use receives.
 .critn_present <- function(area, value, absent = 0) {
   present <- !is.na(area) & area > 0
-  dplyr::if_else(present, value, absent)
+  .critn_ifelse(present, value, absent)
+}
+
+# Single-threaded base-R conditional assignment matching dplyr::if_else() on
+# equal-type vectors without OpenMP thread dispatch overhead.
+.critn_ifelse <- function(cond, yes, no) {
+  n <- length(cond)
+  out <- if (length(no) == 1L) rep(no, n) else no
+  idx <- which(cond)
+  if (length(idx) > 0L) {
+    out[idx] <- if (length(yes) == 1L) yes else yes[idx]
+  }
+  if (anyNA(cond)) {
+    out[is.na(cond)] <- NA
+  }
+  out
 }
 
 # Division that treats an undefined ratio of two zero flows as zero.

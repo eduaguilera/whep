@@ -121,7 +121,8 @@ row_evidence <- function(
   values <- .resolve_evidence_fields(data, fields)
   row_key <- .encode_evidence_key(data, key)
   .check_evidence_unique(row_key, key)
-  .evidence_rows(row_key, key, meta, values)
+  .evidence_rows(row_key, key, meta, values) |>
+    whep_carry_access(data)
 }
 
 #' The declarative schema of a row-evidence table.
@@ -222,10 +223,19 @@ row_evidence_schema <- function() {
 combine_row_evidence <- function(...) {
   parts <- .collect_evidence_parts(rlang::list2(...))
   .check_evidence_key_columns(parts)
-  parts |>
-    purrr::list_rbind() |>
-    dplyr::distinct() |>
-    .arrange_evidence()
+  non_empty <- parts[vapply(parts, nrow, integer(1L)) > 0L]
+  if (length(non_empty) == 0L) {
+    return(rlang::exec(whep_carry_access, .evidence_prototype(), !!!parts))
+  }
+  dt <- data.table::rbindlist(non_empty)
+  dt <- unique(dt)
+  data.table::setorderv(
+    dt,
+    c("row_key", "field", "source_id", "recorded_at", "value"),
+    na.last = TRUE
+  )
+  out <- tibble::new_tibble(as.list(dt), nrow = nrow(dt))
+  rlang::exec(whep_carry_access, out, !!!parts)
 }
 
 #' Report where row evidence disagrees.
@@ -271,15 +281,62 @@ combine_row_evidence <- function(...) {
 #' evidence_conflicts(disagreeing)
 evidence_conflicts <- function(evidence) {
   .assert_evidence(evidence, "evidence")
-  evidence |>
-    dplyr::summarise(
-      n_values = dplyr::n_distinct(value),
-      values = .join_evidence_values(value),
-      source_ids = .join_evidence_values(source_id, ", "),
-      .by = c(row_key, field)
-    ) |>
-    dplyr::filter(n_values > 1) |>
-    dplyr::arrange(row_key, field)
+  if (nrow(evidence) < 2L) {
+    return(whep_carry_access(.evidence_conflicts_empty, evidence))
+  }
+  dt <- data.table::setDT(list(
+    row_key = .subset2(evidence, "row_key"),
+    field = .subset2(evidence, "field"),
+    value = .subset2(evidence, "value"),
+    source_id = .subset2(evidence, "source_id")
+  ))
+  uv <- unique(dt, by = c("row_key", "field", "value"))
+  dup <- duplicated(uv, by = c("row_key", "field"))
+  if (!any(dup)) {
+    return(whep_carry_access(.evidence_conflicts_empty, evidence))
+  }
+  conflict_keys <- unique(uv[dup, .(row_key, field)])
+  n_vals_dt <- uv[
+    conflict_keys,
+    on = c("row_key", "field"),
+    nomatch = NULL
+  ][, .(n_values = .N), by = c("row_key", "field")]
+  data.table::setorderv(n_vals_dt, c("row_key", "field"), na.last = TRUE)
+
+  sub_dt <- dt[conflict_keys, on = c("row_key", "field"), nomatch = NULL]
+  v_dt <- unique(sub_dt[, .(
+    row_key,
+    field,
+    .re_v = data.table::fifelse(is.na(value), "NA", value)
+  )])
+  data.table::setorderv(v_dt, c("row_key", "field", ".re_v"), na.last = TRUE)
+  v_agg <- v_dt[,
+    .(values = paste(.re_v, collapse = " | ")),
+    by = c("row_key", "field")
+  ]
+
+  s_dt <- unique(sub_dt[, .(
+    row_key,
+    field,
+    .re_s = data.table::fifelse(is.na(source_id), "NA", source_id)
+  )])
+  data.table::setorderv(s_dt, c("row_key", "field", ".re_s"), na.last = TRUE)
+  s_agg <- s_dt[,
+    .(source_ids = paste(.re_s, collapse = ", ")),
+    by = c("row_key", "field")
+  ]
+
+  out <- tibble::new_tibble(
+    list(
+      row_key = n_vals_dt[["row_key"]],
+      field = n_vals_dt[["field"]],
+      n_values = n_vals_dt[["n_values"]],
+      values = v_agg[["values"]],
+      source_ids = s_agg[["source_ids"]]
+    ),
+    nrow = nrow(n_vals_dt)
+  )
+  whep_carry_access(out, evidence)
 }
 
 #' Carry row evidence through a join or a filter.
@@ -333,16 +390,22 @@ evidence_conflicts <- function(evidence) {
 evidence_for <- function(data, evidence) {
   .assert_evidence(evidence, "evidence")
   .check_evidence_table(data, "data")
-  if (nrow(evidence) == 0) {
-    return(evidence)
+  if (nrow(evidence) == 0L) {
+    return(whep_carry_access(evidence, data))
   }
   key <- .evidence_key_names(evidence)
   .check_evidence_columns(data, key)
   keys <- unique(.encode_evidence_key(data, key))
-  .warn_evidence_gaps(setdiff(keys, evidence$row_key), length(keys))
-  evidence |>
-    dplyr::filter(row_key %in% keys) |>
-    .arrange_evidence()
+  ev_rk <- .subset2(evidence, "row_key")
+  missing <- keys[is.na(data.table::chmatch(keys, ev_rk))]
+  .warn_evidence_gaps(missing, length(keys))
+  keep <- !is.na(data.table::chmatch(ev_rk, keys))
+  if (!any(keep)) {
+    return(whep_carry_access(.evidence_prototype(), data, evidence))
+  }
+  sub <- vctrs::vec_slice(evidence, which(keep))
+  .arrange_evidence(sub) |>
+    whep_carry_access(data, evidence)
 }
 
 # --- Format primitives ---
@@ -365,6 +428,14 @@ evidence_for <- function(data, evidence) {
   )
 }
 
+.evidence_conflicts_empty <- tibble::tibble(
+  row_key = character(),
+  field = character(),
+  n_values = integer(),
+  values = character(),
+  source_ids = character()
+)
+
 .evidence_abort <- function(message, class, env = rlang::caller_env()) {
   cli::cli_abort(
     message,
@@ -375,40 +446,71 @@ evidence_for <- function(data, evidence) {
 }
 
 .evidence_rows <- function(row_key, key, meta, values) {
+  n_rows <- length(row_key)
+  if (n_rows == 0L) {
+    return(.evidence_prototype())
+  }
   key_columns <- stringr::str_c(key, collapse = ",")
-  values |>
-    purrr::imap(\(value, field) {
-      tibble::tibble(
-        row_key = row_key,
-        key_columns = key_columns,
-        source_id = meta$source_id,
-        source_version = meta$source_version,
-        recorded_at = meta$recorded_at,
-        field = field,
-        value = value
-      )
-    }) |>
-    purrr::list_rbind() |>
-    .arrange_evidence()
+  ord_k <- order(row_key, method = "radix")
+  f_names <- names(values)
+  ord_f <- order(f_names, method = "radix")
+  n_f <- length(f_names)
+  n_tot <- n_rows * n_f
+  sorted_keys <- row_key[ord_k]
+  sorted_fields <- f_names[ord_f]
+
+  out_val <- character(n_tot)
+  for (j in seq_len(n_f)) {
+    out_val[seq.int(j, n_tot, by = n_f)] <- values[[ord_f[[j]]]][ord_k]
+  }
+
+  tibble::new_tibble(
+    list(
+      row_key = rep(sorted_keys, each = n_f),
+      key_columns = rep(key_columns, n_tot),
+      source_id = rep(meta$source_id, n_tot),
+      source_version = rep(meta$source_version, n_tot),
+      recorded_at = rep(meta$recorded_at, n_tot),
+      field = rep(sorted_fields, times = n_rows),
+      value = out_val
+    ),
+    nrow = n_tot
+  )
 }
 
 # The C locale is what makes the order reproducible across machines;
-# `dplyr::arrange()` uses it for character columns by default.
+# `data.table::setorderv()` sorts character columns in the C locale.
 .arrange_evidence <- function(evidence) {
-  evidence |>
-    vctrs::vec_cast(.evidence_prototype()) |>
-    dplyr::arrange(row_key, field, source_id, recorded_at, value)
+  if (nrow(evidence) == 0L) {
+    return(.evidence_prototype())
+  }
+  cols <- names(.evidence_prototype())
+  dt <- data.table::setDT(stats::setNames(
+    lapply(cols, function(col) as.character(.subset2(evidence, col))),
+    cols
+  ))
+  data.table::setorderv(
+    dt,
+    c("row_key", "field", "source_id", "recorded_at", "value"),
+    na.last = TRUE
+  )
+  tibble::new_tibble(as.list(dt), nrow = nrow(dt))
 }
 
 .encode_evidence_key <- function(data, key) {
-  parts <- purrr::map(key, \(name) .format_evidence_column(data, name))
-  purrr::pmap_chr(parts, \(...) {
-    stringr::str_c(..., sep = .evidence_separator)
-  })
+  if (nrow(data) == 0L) {
+    return(character(0L))
+  }
+  parts <- lapply(key, function(name) .format_evidence_column(data, name))
+  if (length(parts) == 1L) {
+    return(parts[[1L]])
+  }
+  do.call(paste, c(parts, list(sep = .evidence_separator)))
 }
 
 .format_evidence_column <- function(data, name) {
-  formatted <- .format_evidence_values(data[[name]], name)
+  raw <- .subset2(data, name)
+  formatted <- .format_evidence_values(raw, name)
   if (anyNA(formatted)) {
     .evidence_abort(
       c(
@@ -418,7 +520,14 @@ evidence_for <- function(data, evidence) {
       "whep_error_evidence_key"
     )
   }
-  if (any(stringr::str_detect(formatted, .evidence_separator))) {
+  can_have_sep <- !(is.integer(raw) ||
+    is.double(raw) ||
+    is.logical(raw) ||
+    inherits(raw, "Date") ||
+    inherits(raw, "POSIXt"))
+  if (
+    can_have_sep && any(grepl(.evidence_separator, formatted, fixed = TRUE))
+  ) {
     .evidence_abort(
       c(
         "Key column {.field {name}} contains the unit separator.",
@@ -462,14 +571,6 @@ evidence_for <- function(data, evidence) {
 .format_evidence_stamp <- function(times) {
   formatted <- format(as.POSIXlt(times, tz = "UTC"), "%Y-%m-%dT%H:%M:%SZ")
   dplyr::if_else(is.na(times), NA_character_, formatted)
-}
-
-.join_evidence_values <- function(values, sep = " | ") {
-  values |>
-    dplyr::coalesce("NA") |>
-    unique() |>
-    sort(method = "radix") |>
-    stringr::str_c(collapse = sep)
 }
 
 # --- Input validation ---
@@ -544,10 +645,10 @@ evidence_for <- function(data, evidence) {
 }
 
 .check_evidence_unique <- function(row_key, key) {
-  duplicates <- unique(row_key[duplicated(row_key)])
-  if (length(duplicates) == 0) {
+  if (length(row_key) < 2L || anyDuplicated(row_key) == 0L) {
     return(invisible(row_key))
   }
+  duplicates <- unique(row_key[duplicated(row_key)])
   n_dup <- length(duplicates)
   columns <- key
   .evidence_abort(

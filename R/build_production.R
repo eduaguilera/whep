@@ -264,30 +264,33 @@ build_primary_production <- function(
   meat_nes_backcast <- rlang::arg_match(meat_nes_backcast)
   cli::cli_h1("Building primary production")
   if (is.null(.raw_data)) {
-    raw <- if (identical(gapfill_method, "legacy")) {
-      .read_production(
-        start_year,
-        end_year,
-        historical_data,
-        federation_land = resolved_fed_land,
-        land_method = land_method,
-        fodder_split = fodder_split,
-        meat_nes_backcast = meat_nes_backcast,
-        backcast_method = backcast_method
-      )
-    } else {
-      .read_production(
-        start_year,
-        end_year,
-        historical_data,
-        federation_land = resolved_fed_land,
-        land_method = land_method,
-        fodder_split = fodder_split,
-        meat_nes_backcast = meat_nes_backcast,
-        backcast_method = backcast_method,
-        gapfill_method = gapfill_method
-      )
-    }
+    raw <- .with_prod_uncertainty(
+      include_uncertainty,
+      if (identical(gapfill_method, "legacy")) {
+        .read_production(
+          start_year,
+          end_year,
+          historical_data,
+          federation_land = resolved_fed_land,
+          land_method = land_method,
+          fodder_split = fodder_split,
+          meat_nes_backcast = meat_nes_backcast,
+          backcast_method = backcast_method
+        )
+      } else {
+        .read_production(
+          start_year,
+          end_year,
+          historical_data,
+          federation_land = resolved_fed_land,
+          land_method = land_method,
+          fodder_split = fodder_split,
+          meat_nes_backcast = meat_nes_backcast,
+          backcast_method = backcast_method,
+          gapfill_method = gapfill_method
+        )
+      }
+    )
   } else {
     if (!is.null(historical_data)) {
       cli::cli_warn(
@@ -297,12 +300,16 @@ build_primary_production <- function(
     raw <- .raw_data
   }
   cb_extracts <- attr(raw, ".cb_extracts")
+  if (!is.null(cb_extracts)) {
+    attr(raw, ".cb_extracts") <- NULL
+  }
 
   clean <- raw |>
     .ensure_fao_flag() |>
     .fix_production() |>
     dplyr::mutate(value = .round_reproducible(.data$value)) |>
     tibble::as_tibble()
+  rm(raw)
 
   if (show_duplicates) {
     return(.show_prod_duplicates(clean))
@@ -312,12 +319,11 @@ build_primary_production <- function(
   # surviving values within a single source. Running it before dedup compared
   # values across competing sources (later discarded), yielding spurious
   # spike and carry-forward flags when sources disagreed.
-  result <- clean |>
-    .dedup_production() |>
-    .qc_production(smooth = smooth_carry_forward) |>
-    .prod_ensure_polity() |>
-    .prod_attach_legacy_col() |>
-    tibble::as_tibble() |>
+  clean <- .dedup_production(clean)
+  clean <- .qc_production(clean, smooth = smooth_carry_forward)
+  clean <- .prod_ensure_polity(clean, .copy = FALSE)
+  clean <- .prod_attach_legacy_col(clean)
+  result <- tibble::as_tibble(clean) |>
     dplyr::mutate(
       item_prod_code = as.numeric(item_prod_code),
       live_anim_code = as.numeric(live_anim_code)
@@ -349,6 +355,7 @@ build_primary_production <- function(
       )
     ) |>
     .add_reporting_polity_columns()
+  rm(clean)
 
   if (include_uncertainty) {
     result <- .finalise_prod_uncertainty(result)
@@ -557,10 +564,46 @@ build_primary_production <- function(
   is.na(x) | data.table::chmatch(x, bad_chr, nomatch = 0L) > 0L
 }
 
-.prod_ensure_polity <- function(df, fallback_retired = FALSE) {
+# Scoped build flags so `build_primary_production()` and `.build_cache` can
+# skip computing unused `.backcast_sd_log` lookups and unused scoped
+# `.cb_extracts` without changing `.read_production()`'s signature (whep#777).
+.prod_build_opts <- new.env(parent = emptyenv())
+.prod_build_opts$uncertainty <- TRUE
+.prod_build_opts$extracts <- TRUE
+
+.with_prod_uncertainty <- function(needed, expr) {
+  prev <- .prod_build_opts$uncertainty
+  .prod_build_opts$uncertainty <- isTRUE(needed)
+  on.exit(.prod_build_opts$uncertainty <- prev, add = TRUE)
+  force(expr)
+}
+
+.with_prod_extracts <- function(needed, expr) {
+  prev <- .prod_build_opts$extracts
+  .prod_build_opts$extracts <- isTRUE(needed)
+  on.exit(.prod_build_opts$extracts <- prev, add = TRUE)
+  force(expr)
+}
+
+# Reclaim large dead vectors between multi-million-row pipeline stages so
+# uncollected mmap blocks return to the OS and freed arena chunks are reused
+# before the next stage allocates (whep#777). Gated on row count so small
+# fixtures and unit tests pay zero GC overhead.
+.maybe_gc <- function(n_rows, min_rows = 500000L) {
+  if (is.numeric(n_rows) && length(n_rows) == 1L && n_rows >= min_rows) {
+    gc(verbose = FALSE)
+  }
+  invisible(NULL)
+}
+
+.prod_ensure_polity <- function(df, fallback_retired = FALSE, .copy = TRUE) {
   was_dt <- data.table::is.data.table(df)
   out <- if (was_dt) {
-    data.table::copy(df)
+    if (isTRUE(.copy)) {
+      data.table::copy(df)
+    } else {
+      data.table::setDT(as.list(df))
+    }
   } else {
     data.table::setDT(as.list(df))
   }
@@ -576,6 +619,13 @@ build_primary_production <- function(
     out[, polity_code := as.character(polity_code)]
   }
   need <- .is_blank_chr(out[["polity_code"]])
+  if (any(need) && (has_rep || has_legacy) && !isTRUE(.copy)) {
+    data.table::set(
+      out,
+      j = "polity_code",
+      value = data.table::copy(out[["polity_code"]])
+    )
+  }
   if (any(need) && has_rep) {
     rep_v <- as.character(out[["reporting_polity_code"]])
     fill_rep <- need & !.is_blank_chr(rep_v)
@@ -608,14 +658,16 @@ build_primary_production <- function(
 .prod_enter_polity <- function(
   df,
   drop_legacy = TRUE,
-  fallback_retired = FALSE
+  fallback_retired = FALSE,
+  .copy = TRUE
 ) {
   was_dt <- data.table::is.data.table(df)
   has_legacy <- "area_code" %in% names(df)
   had_polity <- "polity_code" %in% names(df)
   dt <- .prod_ensure_polity(
     if (was_dt) df else data.table::setDT(as.list(df)),
-    fallback_retired = fallback_retired
+    fallback_retired = fallback_retired,
+    .copy = .copy
   )
   leg_map <- NULL
   if (has_legacy && nrow(dt) > 0L) {
@@ -646,7 +698,7 @@ build_primary_production <- function(
   }
   vals <- .prod_polity_to_legacy(df[["polity_code"]], map = map)
   if (data.table::is.data.table(df)) {
-    out <- data.table::copy(df)
+    out <- data.table::setDT(as.list(df))
     data.table::set(out, j = "area_code", value = vals)
     return(out)
   }
@@ -655,9 +707,17 @@ build_primary_production <- function(
   out
 }
 
-.prod_exit_polity <- function(df, ctx, keep_polity = FALSE) {
+.prod_exit_polity <- function(df, ctx, keep_polity = FALSE, .copy = TRUE) {
   is_dt <- data.table::is.data.table(df)
-  out <- if (is_dt) data.table::copy(df) else tibble::as_tibble(df)
+  out <- if (is_dt) {
+    if (isTRUE(.copy)) {
+      data.table::copy(df)
+    } else {
+      data.table::setDT(as.list(df))
+    }
+  } else {
+    tibble::as_tibble(df)
+  }
   if (isTRUE(ctx$has_legacy) && !("area_code" %in% names(out))) {
     vals <- .prod_polity_to_legacy(out[["polity_code"]], map = ctx$map)
     if (is_dt) {
@@ -800,7 +860,10 @@ build_primary_production <- function(
 # mean two territories share a key, and the code-keyed chain would sum them.
 # So two labels stop the build rather than one being picked.
 .area_label_lookup <- function(df) {
-  dt <- .prod_ensure_polity(data.table::as.data.table(df))
+  dt <- .prod_ensure_polity(
+    if (data.table::is.data.table(df)) df else data.table::setDT(as.list(df)),
+    .copy = FALSE
+  )
   labels <- dt[
     !is.na(polity_code) & !is.na(area) & !is.na(year),
     .(polity_code = as.character(polity_code), year = as.numeric(year), area)
@@ -884,14 +947,29 @@ build_primary_production <- function(
   # 1-7 are the yield chain. It reads its own span, not `years`: see
   # `.yield_chain_years()`. Only the yield table leaves it, trimmed to `years`.
   chain_years <- .yield_chain_years(start_year, end_year)
+  need_extracts <- isTRUE(.prod_build_opts$extracts)
+  need_unc <- isTRUE(.prod_build_opts$uncertainty)
 
   # 1. Read commodity balances (for gap-filling). The CBS build reuses the
   # extracts, so they stay on the window; the chain reads only `production`
-  # over its own span, which costs a tenth of the full extraction.
-  cbs_prod_raw <- .read_cbs_production(years = years)
-  cb_extracts <- attr(cbs_prod_raw, ".cb_extracts")
-  if (!identical(chain_years, years)) {
+  # over its own span, which costs a tenth of the full extraction. When
+  # extracts are not needed (scoped `.build_cache` calls), skip the extra
+  # full-element read (whep#777).
+  if (need_extracts || identical(chain_years, years)) {
+    cbs_prod_raw <- .read_cbs_production(years = years)
+    cb_extracts <- if (need_extracts) {
+      attr(cbs_prod_raw, ".cb_extracts")
+    } else {
+      NULL
+    }
+    attr(cbs_prod_raw, ".cb_extracts") <- NULL
+    if (!identical(chain_years, years)) {
+      cbs_prod_raw <- .read_cbs_production(chain_years, elements = "production")
+    }
+  } else {
+    cb_extracts <- NULL
     cbs_prod_raw <- .read_cbs_production(chain_years, elements = "production")
+    attr(cbs_prod_raw, ".cb_extracts") <- NULL
   }
 
   # 2. Read and process FAOSTAT crop/livestock production
@@ -915,7 +993,8 @@ build_primary_production <- function(
 
   # 4. Combine FAO + fodder (no tea correction — see .fix_production)
   fao_combined <- dplyr::bind_rows(fao_crop_liv, fodder) |>
-    .prod_ensure_polity()
+    .prod_ensure_polity(.copy = FALSE)
+  rm(fao_crop_liv, fodder)
   # Steps 5-7 key on `polity_code` alone and the label goes back on at the end
   # of the chain, one per polity-year (whep#981, Policy 11).
   area_labels <- .area_label_lookup(fao_combined)
@@ -948,9 +1027,11 @@ build_primary_production <- function(
       fao_stocks = fao_stocks_cache
     )
   }
+  rm(fao_stocks_cache)
 
   # 6. Primary dataset (crops + livestock + the synthetic Game herd)
   primary_raw <- .combine_primary_raw(fao_combined, fao_liv_all)
+  rm(fao_combined, fao_liv_all)
 
   # 7. Yield calculation + gap-filling. When a narrower window is requested
   # under `"legacy"` gap-filling, `.compute_yields()` restricts the heavy
@@ -978,14 +1059,21 @@ build_primary_production <- function(
   }) |>
     .trim_yield_chain(chain_years, years) |>
     .attach_area_label(area_labels)
+  rm(cbs_prod_raw)
 
   # 8. Assemble to final format (no dissolved-country filter — see .fix_production)
   primary_raw_win <- .trim_yield_chain(primary_raw, chain_years, years)
+  rm(primary_raw)
   primary_raw2 <- .assemble_production_raw(
     yield_all,
     primary_raw_win |>
       .attach_area_label(area_labels)
   )
+  rm(area_labels)
+  keep_post1961_unc <- need_unc && !identical(gapfill_method, "legacy")
+  if (!keep_post1961_unc) {
+    rm(yield_all, primary_raw_win)
+  }
 
   historical_rows <- .prepare_historical_production(
     historical_data,
@@ -997,6 +1085,7 @@ build_primary_production <- function(
     )
     primary_raw2 <- dplyr::bind_rows(primary_raw2, historical_rows)
   }
+  rm(historical_rows)
 
   # 9. Historical extension
   land_areas <- .read_land_areas(years = years)
@@ -1021,18 +1110,23 @@ build_primary_production <- function(
     backcast_method = backcast_method,
     pop_wide = pop_wide
   )
+  rm(primary_raw2)
+  .maybe_gc(nrow(primary_ext))
 
   # 10. Add grassland + historical yields
   grassland <- .build_grassland(land_areas)
+  rm(land_areas)
 
   prod_long <- primary_ext |>
     dplyr::bind_rows(grassland)
-  if (!identical(gapfill_method, "legacy")) {
+  rm(primary_ext, grassland)
+  if (keep_post1961_unc) {
     prod_long <- .merge_post1961_uncertainty(
       prod_long,
       primary_raw_win,
       yield_all
     )
+    rm(primary_raw_win, yield_all)
   }
   fao_flags <- .production_flag_lookup(prod_long)
 
@@ -1046,25 +1140,33 @@ build_primary_production <- function(
   } else {
     .add_historical_yields(prod_long, int_yields)
   }
+  rm(int_yields, pop_wide)
   unc_lookup <- if (
-    identical(backcast_method, "ssm_proxy") ||
-      !identical(gapfill_method, "legacy")
+    need_unc &&
+      (identical(backcast_method, "ssm_proxy") ||
+        !identical(gapfill_method, "legacy"))
   ) {
     .production_uncertainty_lookup(prod_long, wide_with_yields)
   } else {
     NULL
   }
+  rm(prod_long)
+  .maybe_gc(nrow(wide_with_yields))
 
-  result <- wide_with_yields |>
-    .finalise_primary() |>
-    .attach_production_flags(fao_flags)
+  result <- .finalise_primary(wide_with_yields)
+  rm(wide_with_yields)
+  .maybe_gc(nrow(result))
+  result <- .attach_production_flags(result, fao_flags)
+  rm(fao_flags)
   if (!is.null(unc_lookup)) {
     result <- .attach_production_uncertainty(result, unc_lookup)
+    rm(unc_lookup)
   }
   result <- result |>
     dplyr::bind_rows(fao_slaughter) |>
     .filter_years(output_years) |>
     .prod_attach_legacy_col()
+  rm(fao_slaughter)
 
   attr(result, ".cb_extracts") <- cb_extracts
   result
@@ -1179,25 +1281,61 @@ build_primary_production <- function(
 
 # -- Input reading helpers -----------------------------------------------------
 
+.cb_extract_prod_rows <- function(df) {
+  el <- df[["element"]]
+  keep <- which(!is.na(el) & el == "production")
+  cols <- intersect(
+    c(
+      "area",
+      "area_code",
+      "polity_code",
+      "reporting_polity_code",
+      "year",
+      "item_cbs",
+      "item_cbs_code",
+      "element",
+      "value"
+    ),
+    names(df)
+  )
+  if (data.table::is.data.table(df)) {
+    df[keep, cols, with = FALSE]
+  } else {
+    data.table::setDT(lapply(as.list(df)[cols], `[`, keep))
+  }
+}
+
 .read_cbs_production <- function(years = NULL, elements = NULL) {
   cli::cli_progress_step("Reading CBS production")
+  keep_extracts <- isTRUE(.prod_build_opts$extracts)
   fbs_new <- .extract_cb("faostat-fbs-new", years, elements)
+  p_fbs_new <- .cb_extract_prod_rows(fbs_new)
+  if (!keep_extracts) {
+    rm(fbs_new)
+  }
   fbs_old <- .extract_cb("faostat-fbs-old", years, elements)
+  p_fbs_old <- .cb_extract_prod_rows(fbs_old)
+  if (!keep_extracts) {
+    rm(fbs_old)
+  }
   cbs_anim <- .extract_cb("faostat-cbs-old-animal", years, elements)
+  p_cbs_anim <- .cb_extract_prod_rows(cbs_anim)
+  if (!keep_extracts) {
+    rm(cbs_anim)
+  }
   cbs_crops <- .extract_cb("faostat-cbs-old-crops", years, elements)
+  p_cbs_crops <- .cb_extract_prod_rows(cbs_crops)
+  if (!keep_extracts) {
+    rm(cbs_crops)
+  }
 
   dt <- data.table::rbindlist(
-    list(
-      data.table::as.data.table(fbs_new),
-      data.table::as.data.table(fbs_old),
-      data.table::as.data.table(cbs_anim),
-      data.table::as.data.table(cbs_crops)
-    ),
+    list(p_fbs_new, p_fbs_old, p_cbs_anim, p_cbs_crops),
     use.names = TRUE,
     fill = TRUE
   )
-  dt <- dt[element == "production"]
-  dt <- .prod_ensure_polity(dt)
+  rm(p_fbs_new, p_fbs_old, p_cbs_anim, p_cbs_crops)
+  dt <- .prod_ensure_polity(dt, .copy = FALSE)
   dt <- dt[,
     .(t_cbs = mean(value, na.rm = TRUE)),
     by = c(
@@ -1211,13 +1349,15 @@ build_primary_production <- function(
   ]
   dt <- dt[, .(year, polity_code, item_cbs_code, item_cbs, t_cbs)]
 
-  # Attach CB extracts so CBS build can reuse them
-  attr(dt, ".cb_extracts") <- list(
-    fbs_new = fbs_new,
-    fbs_old = fbs_old,
-    cbs_crops = cbs_crops,
-    cbs_animals = cbs_anim
-  )
+  # Attach CB extracts so CBS build can reuse them when retained
+  if (keep_extracts) {
+    attr(dt, ".cb_extracts") <- list(
+      fbs_new = fbs_new,
+      fbs_old = fbs_old,
+      cbs_crops = cbs_crops,
+      cbs_animals = cbs_anim
+    )
+  }
   dt
 }
 
@@ -4432,9 +4572,10 @@ build_primary_production <- function(
   gapfill_method = c("legacy", "ssm_peer", "ssm_proxy", "ssm_local")
 ) {
   gapfill_method <- rlang::arg_match(gapfill_method)
-  ctx_y <- .prod_enter_polity(yield_all, drop_legacy = TRUE)
-  ctx_c <- .prod_enter_polity(cbs_prod_raw, drop_legacy = TRUE)
+  ctx_y <- .prod_enter_polity(yield_all, drop_legacy = TRUE, .copy = FALSE)
+  ctx_c <- .prod_enter_polity(cbs_prod_raw, drop_legacy = TRUE, .copy = FALSE)
   dt <- .collapse_yield_rows(ctx_y$dt)
+  ctx_y$dt <- NULL
   yield_by <- c(
     "polity_code",
     "item_prod",
@@ -4472,6 +4613,7 @@ build_primary_production <- function(
     on = "item_prod_code"
   ]
   cbs_dt <- ctx_c$dt
+  ctx_c$dt <- NULL
   dt <- merge(
     dt,
     cbs_dt,
@@ -4480,19 +4622,21 @@ build_primary_production <- function(
     sort = FALSE,
     allow.cartesian = TRUE
   )
-  dt <- .compute_cbs_ratios(dt)
-  out <- .impute_missing_values(dt)
+  rm(cbs_dt, ip_dt)
+  dt <- .compute_cbs_ratios(dt, .copy = FALSE)
+  out <- .impute_missing_values(dt, .copy = FALSE)
+  rm(dt)
   ctx_out <- list(
     was_dt = FALSE,
     has_legacy = ctx_y$has_legacy || ctx_c$has_legacy,
     had_polity = ctx_y$had_polity || ctx_c$had_polity,
     map = c(ctx_y$map, ctx_c$map)
   )
-  .prod_exit_polity(out, ctx_out, keep_polity = TRUE)
+  .prod_exit_polity(out, ctx_out, keep_polity = TRUE, .copy = FALSE)
 }
 
 .collapse_yield_rows <- function(df) {
-  ctx <- .prod_enter_polity(df, drop_legacy = TRUE)
+  ctx <- .prod_enter_polity(df, drop_legacy = TRUE, .copy = FALSE)
   dt <- ctx$dt
   dt[, `:=`(.t_ok = as.double(!is.na(t)), .fu_ok = as.double(!is.na(fu)))]
 
@@ -4571,8 +4715,8 @@ build_primary_production <- function(
   )
 }
 
-.compute_cbs_ratios <- function(df) {
-  ctx <- .prod_enter_polity(df, drop_legacy = TRUE)
+.compute_cbs_ratios <- function(df, .copy = TRUE) {
+  ctx <- .prod_enter_polity(df, drop_legacy = TRUE, .copy = .copy)
   dt_in <- ctx$dt
   data.table::setalloccol(dt_in)
   dt_in[, prod_cbs_ratio := t / t_cbs]
@@ -4594,8 +4738,10 @@ build_primary_production <- function(
     ),
     on = by_cbs
   ]
+  rm(agg)
 
   dt <- .collapse_cbs_ratio_rows(dt_in)
+  rm(dt_in)
   out <- .fill_linear_dt(
     dt,
     prod_cbs_ratio,
@@ -4620,7 +4766,7 @@ build_primary_production <- function(
 }
 
 .collapse_cbs_ratio_rows <- function(df) {
-  ctx <- .prod_enter_polity(df, drop_legacy = TRUE)
+  ctx <- .prod_enter_polity(df, drop_legacy = TRUE, .copy = FALSE)
   dt <- ctx$dt
 
   # `t` and `fu` keep a missing value missing, as in `.collapse_yield_rows()`:
@@ -4694,17 +4840,29 @@ build_primary_production <- function(
   out
 }
 
-.impute_missing_values <- function(df) {
+.impute_missing_values <- function(df, .copy = TRUE) {
   dt <- if (data.table::is.data.table(df)) {
-    data.table::copy(df)
+    if (isTRUE(.copy)) {
+      data.table::copy(df)
+    } else {
+      data.table::setDT(as.list(df))
+    }
   } else {
-    data.table::as.data.table(df)
+    data.table::setDT(as.list(df))
   }
   if (!"flag_t" %in% names(dt)) {
     dt[, flag_t := NA_character_]
+  } else if (!isTRUE(.copy)) {
+    data.table::set(dt, j = "flag_t", value = data.table::copy(dt[["flag_t"]]))
   }
   if (!"flag_fu" %in% names(dt)) {
     dt[, flag_fu := NA_character_]
+  } else if (!isTRUE(.copy)) {
+    data.table::set(
+      dt,
+      j = "flag_fu",
+      value = data.table::copy(dt[["flag_fu"]])
+    )
   }
   yc <- as.numeric(dt$yield_c)
   yg <- as.numeric(dt$yield_glo)
@@ -4781,7 +4939,7 @@ build_primary_production <- function(
     )
   }
 
-  ctx <- .prod_enter_polity(yield_all, drop_legacy = TRUE)
+  ctx <- .prod_enter_polity(yield_all, drop_legacy = TRUE, .copy = FALSE)
   ya <- ctx$dt
   ha_dt <- ya[
     unit == "t_ha",
@@ -4887,7 +5045,7 @@ build_primary_production <- function(
 }
 
 .herdless_tonnes <- function(yield_all) {
-  ctx <- .prod_enter_polity(yield_all, drop_legacy = TRUE)
+  ctx <- .prod_enter_polity(yield_all, drop_legacy = TRUE, .copy = FALSE)
   ya <- tibble::as_tibble(ctx$dt)
   carried <- ya |>
     dplyr::filter(unit %in% c("t_LU", "t_head"))
@@ -5439,29 +5597,38 @@ build_primary_production <- function(
 .filter_dissolved_countries <- function(df) {
   force(df)
   cli::cli_progress_step("Filtering dissolved countries")
-  ctx <- .prod_enter_polity(df, drop_legacy = TRUE, fallback_retired = TRUE)
-  out <- tibble::as_tibble(ctx$dt) |>
-    dplyr::filter(
-      # Czechoslovakia (F51-1947-1993) after its 1992 dissolution
-      !(polity_code == "F51-1947-1993" & year > 1992),
-      # Czechia and Slovakia before 1993
-      !(polity_code %in% c("CZE-1993-2025", "SVK-1993-2025") & year < 1993),
-      # Baltics, Slovenia, Croatia before 1992
-      !(polity_code %in%
-        c(
-          "LTU-1991-2025",
-          "LVA-1991-2025",
-          "EST-1991-2025",
-          "SVN-1992-2025",
-          "HRV-1992-2025"
-        ) &
-        year < 1992),
-      # Belgium-Luxembourg (BLX-1850-1999) after its 1999 split
-      !(polity_code == "BLX-1850-1999" & year > 1999),
-      # Belgium and Luxembourg before 2000
-      !(polity_code %in% c("BEL-1831-2025", "LUX-1839-2025") & year < 2000)
-    )
-  .prod_exit_polity(out, ctx, keep_polity = ctx$had_polity)
+  dt <- .prod_ensure_polity(
+    if (data.table::is.data.table(df)) df else data.table::setDT(as.list(df)),
+    fallback_retired = TRUE,
+    .copy = FALSE
+  )
+  pc <- dt[["polity_code"]]
+  yr <- dt[["year"]]
+  c1 <- !(pc == "F51-1947-1993" & yr > 1992)
+  c2 <- !(pc %in% c("CZE-1993-2025", "SVK-1993-2025") & yr < 1993)
+  c3 <- !(pc %in%
+    c(
+      "LTU-1991-2025",
+      "LVA-1991-2025",
+      "EST-1991-2025",
+      "SVN-1992-2025",
+      "HRV-1992-2025"
+    ) &
+    yr < 1992)
+  c4 <- !(pc == "BLX-1850-1999" & yr > 1999)
+  c5 <- !(pc %in% c("BEL-1831-2025", "LUX-1839-2025") & yr < 2000)
+  keep <- (c1 %in% TRUE) &
+    (c2 %in% TRUE) &
+    (c3 %in% TRUE) &
+    (c4 %in% TRUE) &
+    (c5 %in% TRUE)
+  if (all(keep)) {
+    return(df)
+  }
+  if (data.table::is.data.table(df)) {
+    return(df[keep])
+  }
+  df[keep, , drop = FALSE]
 }
 
 # -- Post-processing corrections (used by .fix_production) --------------------
@@ -5476,17 +5643,30 @@ build_primary_production <- function(
   force(df)
   cli::cli_progress_step("Correcting tea weights")
   tea_units <- c("tonnes", "t_ha", "t_head", "t_LU")
-  df |>
-    dplyr::mutate(
-      value = dplyr::if_else(
-        !is.na(item_prod) &
-          item_prod == "Tea leaves" &
-          year > 1990 &
-          unit %in% tea_units,
-        value / 4.37,
-        value
-      )
-    )
+  cond <- !is.na(df[["item_prod"]]) &
+    df[["item_prod"]] == "Tea leaves" &
+    df[["year"]] > 1990 &
+    df[["unit"]] %in% tea_units
+  hit <- which(cond)
+  na_hit <- which(is.na(cond))
+  if (length(hit) == 0L && length(na_hit) == 0L) {
+    return(df)
+  }
+  vals <- df[["value"]]
+  if (length(hit) > 0L) {
+    vals[hit] <- vals[hit] / 4.37
+  }
+  if (length(na_hit) > 0L) {
+    vals[na_hit] <- NA_real_
+  }
+  if (data.table::is.data.table(df)) {
+    out <- data.table::setDT(as.list(df))
+    data.table::set(out, j = "value", value = vals)
+    return(out)
+  }
+  out <- df
+  out[["value"]] <- vals
+  out
 }
 
 #' Convert paddy rice production to milled-equivalent rice
@@ -5504,23 +5684,35 @@ build_primary_production <- function(
   force(df)
   cli::cli_progress_step("Converting rice to milled equivalent")
   rice_units <- c("tonnes", "t_ha")
-
-  df |>
-    dplyr::mutate(
-      # #778: one definition of "this source reports paddy", shared with the
-      # CBS historical ingest so both pipelines cannot drift apart.
-      rice_source_is_paddy = .rice_source_is_paddy(.data$source),
-      value = dplyr::if_else(
-        !is.na(.data$item_cbs_code) &
-          as.character(.data$item_prod_code) == "27" &
-          .data$item_cbs_code == 2807L &
-          .data$unit %in% rice_units &
-          .data$rice_source_is_paddy,
-        .data$value * extraction_rate,
-        .data$value
-      )
-    ) |>
-    dplyr::select(-dplyr::all_of("rice_source_is_paddy"))
+  ipc <- df[["item_prod_code"]]
+  is_rice_prod <- !is.na(ipc) &
+    (if (is.character(ipc)) ipc == "27" else ipc == 27)
+  cand <- which(
+    !is.na(df[["item_cbs_code"]]) &
+      df[["item_cbs_code"]] == 2807L &
+      is_rice_prod &
+      df[["unit"]] %in% rice_units
+  )
+  if (length(cand) == 0L) {
+    return(df)
+  }
+  # #778: one definition of "this source reports paddy", shared with the
+  # CBS historical ingest so both pipelines cannot drift apart.
+  is_paddy <- .rice_source_is_paddy(df[["source"]][cand])
+  hit <- cand[is_paddy]
+  if (length(hit) == 0L) {
+    return(df)
+  }
+  vals <- df[["value"]]
+  vals[hit] <- vals[hit] * extraction_rate
+  if (data.table::is.data.table(df)) {
+    out <- data.table::setDT(as.list(df))
+    data.table::set(out, j = "value", value = vals)
+    return(out)
+  }
+  out <- df
+  out[["value"]] <- vals
+  out
 }
 
 # -- Historical extension -----------------------------------------------------
@@ -6375,8 +6567,9 @@ build_primary_production <- function(
 ) {
   force(df)
   cli::cli_progress_step("Adding historical yields")
-  ctx <- .prod_enter_polity(df, drop_legacy = TRUE)
+  ctx <- .prod_enter_polity(df, drop_legacy = TRUE, .copy = FALSE)
   dt <- ctx$dt
+  ctx$dt <- NULL
   yield_flags <- if (identical(backcast_method, "ssm_proxy")) {
     .yield_flag_lookup(dt)
   } else {
@@ -6384,7 +6577,11 @@ build_primary_production <- function(
   }
 
   source_key <- c("year", "polity_code", "item_prod", "item_prod_code")
-  ranked <- dt[!is.na(source)]
+  ranked <- dt[
+    !is.na(source),
+    c(source_key, "unit", "source"),
+    with = FALSE
+  ]
   ranked[, .src_rank := .prod_source_rank(source)]
   ranked[is.na(.src_rank), .src_rank := .Machine$integer.max]
   data.table::setorderv(ranked, c(".src_rank", "source"))
@@ -6397,6 +6594,7 @@ build_primary_production <- function(
     .(source_any = source[1L]),
     by = source_key
   ]
+  rm(ranked)
 
   agg <- dt[,
     .(value = sum(value, na.rm = TRUE)),
@@ -6414,6 +6612,7 @@ build_primary_production <- function(
       "live_anim_code"
     )
   ]
+  rm(dt)
 
   wide <- data.table::dcast(
     agg,
@@ -6430,6 +6629,7 @@ build_primary_production <- function(
       unit,
     value.var = "value"
   )
+  rm(agg)
 
   wide <- merge(
     wide,
@@ -6438,6 +6638,7 @@ build_primary_production <- function(
     all.x = TRUE,
     sort = FALSE
   )
+  rm(src_lookup_prod)
   wide <- merge(
     wide,
     src_lookup_any,
@@ -6445,6 +6646,7 @@ build_primary_production <- function(
     all.x = TRUE,
     sort = FALSE
   )
+  rm(src_lookup_any)
   wide[,
     .preserve_historical_tonnes := !is.na(source_prod) &
       stringr::str_starts(source_prod, "historical_")
@@ -6453,7 +6655,7 @@ build_primary_production <- function(
   wide[, source_prod := NULL]
   wide[, source_any := NULL]
 
-  iy_dt <- .prod_enter_polity(int_yields, drop_legacy = TRUE)$dt
+  iy_dt <- .prod_enter_polity(int_yields, drop_legacy = TRUE, .copy = FALSE)$dt
   iy_dt <- .aggregate_int_yields(iy_dt)
   wide <- merge(
     wide,
@@ -6462,6 +6664,7 @@ build_primary_production <- function(
     all.x = TRUE,
     sort = FALSE
   )
+  rm(iy_dt)
 
   wide[, t_ha_raw := tonnes / ha]
   wide[,
@@ -6476,7 +6679,8 @@ build_primary_production <- function(
     wide <- .backcast_crop_yields_ssm(
       wide,
       pop_wide = pop_wide,
-      flag_lookup = yield_flags
+      flag_lookup = yield_flags,
+      .copy = FALSE
     )
   } else {
     wide <- fill_proxy_growth(
@@ -6488,6 +6692,7 @@ build_primary_production <- function(
       verbose = FALSE
     )
   }
+  rm(yield_flags)
   if (!data.table::is.data.table(wide)) {
     data.table::setDT(wide)
   }
@@ -6623,7 +6828,7 @@ build_primary_production <- function(
 .finalise_primary <- function(df) {
   force(df)
   cli::cli_progress_step("Finalising primary production")
-  ctx <- .prod_enter_polity(df, drop_legacy = TRUE)
+  ctx <- .prod_enter_polity(df, drop_legacy = TRUE, .copy = FALSE)
   has_spike <- "yield_spike_replaced" %in% names(ctx$dt)
   keep_cols <- c(
     "year",
@@ -6645,16 +6850,19 @@ build_primary_production <- function(
     "t_LU",
     "t_head"
   )
-  dt <- ctx$dt[, keep_cols, with = FALSE]
+  dt <- data.table::setDT(as.list(ctx$dt)[keep_cols])
+  ctx$dt <- NULL
 
   long <- data.table::melt(
     dt,
     measure.vars = c("ha", "LU", "heads", "tonnes", "t_ha", "t_LU", "t_head"),
     variable.name = "unit",
-    value.name = "value"
+    value.name = "value",
+    na.rm = TRUE
   )
+  rm(dt)
 
-  long <- long[value != 0 & !is.na(value)]
+  long <- long[value != 0]
   long <- .stamp_yield_spike_source(long)
 
   out <- long[,
@@ -6675,6 +6883,7 @@ build_primary_production <- function(
       "unit"
     )
   ]
+  rm(long)
 
   if (isTRUE(ctx$has_legacy)) {
     out <- .prod_attach_legacy_col(out, map = ctx$map)
@@ -6701,7 +6910,7 @@ build_primary_production <- function(
 
 .production_flag_lookup <- function(df) {
   by_cols <- .production_flag_key()
-  src <- .prod_enter_polity(df, drop_legacy = TRUE)$dt
+  src <- .prod_enter_polity(df, drop_legacy = TRUE, .copy = FALSE)$dt
   if (!"fao_flag" %in% names(src)) {
     empty <- src[0L, by_cols, with = FALSE]
     empty[, unit := as.character(unit)]
@@ -6733,11 +6942,17 @@ build_primary_production <- function(
 }
 
 .attach_production_flags <- function(df, flags) {
-  ctx <- .prod_enter_polity(df, drop_legacy = FALSE)
+  ctx <- .prod_enter_polity(df, drop_legacy = FALSE, .copy = FALSE)
   dt <- ctx$dt
+  ctx$dt <- NULL
   dt[, fao_flag := NA_character_]
   if (nrow(flags) == 0L) {
-    return(.prod_exit_polity(dt, ctx, keep_polity = ctx$had_polity))
+    return(.prod_exit_polity(
+      dt,
+      ctx,
+      keep_polity = ctx$had_polity,
+      .copy = FALSE
+    ))
   }
   flags <- .prod_ensure_polity(data.table::copy(data.table::as.data.table(
     flags
@@ -6750,7 +6965,7 @@ build_primary_production <- function(
   data.table::setnames(flags, "unit", ".join_unit")
   dt[flags, fao_flag := i.fao_flag_folded, on = join_cols]
   dt[, .join_unit := NULL]
-  .prod_exit_polity(dt, ctx, keep_polity = ctx$had_polity)
+  .prod_exit_polity(dt, ctx, keep_polity = ctx$had_polity, .copy = FALSE)
 }
 
 .prod_source_rank <- function(source) {
@@ -6785,19 +7000,36 @@ build_primary_production <- function(
 }
 
 .dedup_production <- function(df) {
-  ctx <- .prod_enter_polity(df, drop_legacy = FALSE)
+  ctx <- .prod_enter_polity(df, drop_legacy = FALSE, .copy = FALSE)
   dt <- ctx$dt
-  dt[, `:=`(
-    .src_rank = .prod_source_rank(source),
-    .orig_row = .I
-  )]
   by_cols <- c("year", "polity_code", "item_prod_code", "unit")
-  data.table::setorderv(dt, c(by_cols, ".src_rank"))
-  .warn_same_source_dupes(dt, by_cols)
-  dt <- dt[dt[, .I[1L], by = by_cols]$V1]
-  data.table::setorderv(dt, ".orig_row")
-  dt[, c(".src_rank", ".orig_row") := NULL]
-  out <- tibble::as_tibble(dt)
+  key_dt <- data.table::setDT(as.list(dt)[by_cols])
+  is_dup <- duplicated(key_dt, by = by_cols) |
+    duplicated(key_dt, by = by_cols, fromLast = TRUE)
+  rm(key_dt)
+  if (!any(is_dup)) {
+    if (!isTRUE(ctx$had_polity) && "polity_code" %in% names(dt)) {
+      data.table::set(dt, j = "polity_code", value = NULL)
+    }
+    data.table::setDF(dt)
+    attr(dt, ".internal.selfref") <- NULL
+    return(tibble::as_tibble(dt))
+  }
+  dup_idx <- which(is_dup)
+  rm(is_dup)
+  dup_cols <- intersect(c(by_cols, "source", "value"), names(dt))
+  dup <- dt[dup_idx, dup_cols, with = FALSE]
+  data.table::set(
+    dup,
+    j = ".src_rank",
+    value = .prod_source_rank(dup[["source"]])
+  )
+  data.table::set(dup, j = ".orig_row", value = dup_idx)
+  data.table::setorderv(dup, c(by_cols, ".src_rank", ".orig_row"))
+  .warn_same_source_dupes(dup, by_cols)
+  keep_pos <- dup[, .I[1L], by = by_cols]$V1
+  drop_idx <- dup[[".orig_row"]][-keep_pos]
+  out <- tibble::as_tibble(dt[-drop_idx])
   if (!isTRUE(ctx$had_polity) && "polity_code" %in% names(out)) {
     out[["polity_code"]] <- NULL
   }

@@ -661,3 +661,30 @@ test_that("read_admin_stats_eurostat(example = TRUE) matches the contract", {
   expect_true(all(is.na(out$indicator_used[out$quantity == "heads"])))
   expect_true(all(out$grain %in% "admin1"))
 })
+
+test_that(".eurostat_normalize preserves restricted provenance and drops selfref", {
+  raw <- whep:::.eurostat_parse_sdmx(
+    readr::read_file(eurostat_fixture("apro_cpnhr_h"))
+  ) |>
+    dplyr::mutate(data_access = "restricted") |>
+    whep::whep_carry_access()
+
+  out <- suppressMessages(suppressWarnings(
+    whep:::.eurostat_normalize(raw, "apro_cpnhr_h", list(), 2L)
+  ))
+  expect_identical(whep::whep_data_access(out), "restricted")
+  expect_s3_class(out, "whep_restricted_tbl")
+  expect_null(attr(out, ".internal.selfref"))
+  nat <- attr(out, "national_check")
+  expect_identical(whep::whep_data_access(nat), "restricted")
+  expect_null(attr(nat, ".internal.selfref"))
+
+  # Header-only SDMX CSV parses cleanly to typed 0-row tibble
+  hdr_only <- paste0(
+    readr::read_lines(eurostat_fixture("apro_cpshr"), n_max = 1L),
+    "\n"
+  )
+  empty <- whep:::.eurostat_parse_sdmx(hdr_only)
+  expect_equal(nrow(empty), 0L)
+  expect_true(all(vapply(empty, is.character, logical(1L))))
+})

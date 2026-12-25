@@ -533,3 +533,55 @@ testthat::test_that("treatment_value is observed for numbers and NA for codes", 
   testthat::expect_true(all(valued$treatment_value == "observed"))
   testthat::expect_true(all(is.na(suppressed$treatment_value)))
 })
+
+testthat::test_that("NASS fast-path prefilter, flags and restricted provenance hold", {
+  # Vectorized .nass_row_flag() matches scalar .nass_join_flags() on all 4 arms
+  fx <- tibble::tibble(
+    STATE_FIPS_CODE = c("98", "98", "06", "06"),
+    value_flag = c("(D)", NA_character_, "(S)", NA_character_)
+  )
+  expected_flags <- purrr::map2_chr(
+    ifelse(fx$STATE_FIPS_CODE == "98", "residual", NA_character_),
+    fx$value_flag,
+    whep:::.nass_join_flags
+  )
+  testthat::expect_identical(whep:::.nass_row_flag(fx), expected_flags)
+
+  # Fixed-string prefilter handles regex metacharacters safely
+  hdr <- c("SOURCE_DESC", "SHORT_DESC", "AGG_LEVEL_DESC", "VALUE")
+  needles <- whep:::.nass_line_needles(
+    hdr,
+    "SHORT_DESC",
+    c("CROP (A+B) - ACRES [1.0]")
+  )
+  lines <- c(
+    "SURVEY\tCROP (A+B) - ACRES [1.0]\tSTATE\t100",
+    "SURVEY\tCROP X - ACRES\tSTATE\t200"
+  )
+  testthat::expect_identical(
+    whep:::.nass_prefilter_lines(lines, needles),
+    lines[[1L]]
+  )
+
+  # Restricted provenance propagates through .nass_convert() and .nass_shape_rows()
+  raw <- whep:::.nass_scan_dump(
+    nass_fixture(),
+    whep:::.nass_default_series("crops"),
+    "STATE"
+  ) |>
+    whep:::.nass_common_filters(
+      whep:::.nass_default_series("crops"),
+      "YEAR",
+      "ANNUAL"
+    ) |>
+    dplyr::mutate(data_access = "restricted") |>
+    whep::whep_carry_access()
+  shaped <- whep:::.nass_shape_rows(
+    whep:::.nass_convert(raw),
+    "20260902",
+    "STATE"
+  )
+  testthat::expect_identical(whep::whep_data_access(shaped), "restricted")
+  testthat::expect_s3_class(shaped, "whep_restricted_tbl")
+  testthat::expect_null(attr(shaped, ".internal.selfref"))
+})

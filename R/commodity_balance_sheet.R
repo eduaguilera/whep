@@ -600,7 +600,7 @@ get_processing_coefs <- function(
   cbs_long <- .ensure_polity_key(cbs_long)
   id_cols <- c("year", "polity_code", "item_cbs_code")
   key_cols <- c(id_cols, "element")
-  dt <- data.table::as.data.table(as.list(cbs_long)[c(key_cols, "value")])
+  dt <- data.table::setDT(as.list(cbs_long)[c(key_cols, "value")])
 
   if (anyDuplicated(dt, by = key_cols) > 0L) {
     n_dups <- sum(
@@ -624,7 +624,9 @@ get_processing_coefs <- function(
 
   elem_cols <- unique(as.character(dt$element))
   elem_cols[is.na(elem_cols)] <- "NA"
-  dt[, value := as.numeric(value)]
+  if (!is.double(dt[["value"]])) {
+    data.table::set(dt, j = "value", value = as.numeric(dt[["value"]]))
+  }
   lhs <- paste(id_cols, collapse = " + ")
   wide <- data.table::dcast(
     dt,

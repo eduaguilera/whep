@@ -154,6 +154,8 @@ build_constant_territory_series <- function(
     )
   }
 
+  orig_data <- data
+  orig_polities <- polities
   if (is.null(polities)) {
     polities <- get_polity_geometries()
   }
@@ -200,24 +202,30 @@ build_constant_territory_series <- function(
     ))
   }
 
-  data <- data[!is.na(data$value), required]
+  data <- data[!is.na(data$value), required, drop = FALSE]
   years <- sort(unique(data$year))
   results <- vector("list", length(years))
+  target_bbox <- sf::st_bbox(target)
+  target_crs <- sf::st_crs(target)
+  is_longlat <- isTRUE(sf::st_is_longlat(target))
+  year_rows <- split(seq_len(nrow(data)), data$year)
+  grid_cache <- new.env(parent = emptyenv())
+  pol_codes <- polities$polity_code
 
   for (k in seq_along(years)) {
     y <- years[k]
-    dy <- data[data$year == y, ]
+    dy <- data[year_rows[[as.character(y)]], , drop = FALSE]
     # Restrict to the reported polities BEFORE resolving the year: the caller
     # named these codes, so a same-polity tie must never discard one of them in
     # favour of an interval nobody reported.
-    reported <- polities$polity_code %in% dy$polity_code
+    reported <- pol_codes %in% dy$polity_code
     src <- .active_polities(
       polities[reported, ],
       y,
       open_ended = open_ended[reported]
     )
 
-    if (nrow(src) == 0) {
+    if (nrow(src) == 0L) {
       if (verbose) {
         cli::cli_warn(
           "Year {y}: no source polity with a polygon is active for the reported data; skipped."
@@ -233,59 +241,60 @@ build_constant_territory_series <- function(
       )
     }
 
-    vmap <- tapply(dy$value, dy$polity_code, sum, na.rm = TRUE)
+    vmap_mat <- rowsum(dy$value, group = dy$polity_code, na.rm = TRUE)
+    vmap <- stats::setNames(as.numeric(vmap_mat[, 1L]), rownames(vmap_mat))
 
     # ---- grid the region covering sources + targets ----
-    region <- sf::st_as_sfc(sf::st_bbox(
-      sf::st_union(c(sf::st_geometry(src), sf::st_geometry(target)))
-    ))
-    # guard: a far-flung source/target (e.g. a continent-spanning target) would
-    # blow the bounding box up into a multi-million-cell grid and hang. Fail
-    # fast with actionable advice instead.
-    n_est <- as.numeric(sf::st_area(region)) / (resolution^2)
-    if (n_est > max_cells) {
-      cli::cli_abort(c(
-        "Year {y}: the source/target extent implies ~{prettyNum(round(n_est), big.mark = ',')} grid cells (> `max_cells` = {prettyNum(max_cells, big.mark = ',')}).",
-        "i" = "Restrict `polities`/`data` to the relevant region, use a coarser `resolution`, or raise `max_cells`."
-      ))
-    }
-    cells <- sf::st_make_grid(region, cellsize = resolution, what = "polygons")
-    cells <- sf::st_sf(cell_id = seq_along(cells), geometry = cells)
-    centroids <- sf::st_sf(
-      cell_id = cells$cell_id,
-      geometry = sf::st_centroid(sf::st_geometry(cells))
+    bb <- .ct_union_bbox(sf::st_bbox(src), target_bbox, target_crs)
+    entry <- .ct_get_grid_entry(
+      grid_cache,
+      bb,
+      target,
+      resolution,
+      max_cells,
+      is_longlat,
+      y
     )
-    base <- tibble::tibble(
-      cell_id = cells$cell_id,
-      cell_area = as.numeric(sf::st_area(cells))
-    )
+    centroids <- entry$centroids
+    cell_area <- entry$cell_area
+    tgt_vec <- entry$tgt
+    n_cells <- length(cell_area)
 
     # covariate density per cell (uniform if NULL)
     if (is.null(covariate)) {
-      dens <- rep(1, nrow(base))
+      dens <- rep(1, n_cells)
     } else {
       dens <- as.numeric(covariate(centroids, y))
-      if (length(dens) != nrow(base)) {
+      if (length(dens) != n_cells) {
         cli::cli_abort(
-          "`covariate` returned {length(dens)} values; expected {nrow(base)}."
+          "`covariate` returned {length(dens)} values; expected {n_cells}."
         )
       }
       dens[is.na(dens) | dens < 0] <- 0
     }
-    base$w <- base$cell_area * dens
+    w <- cell_area * dens
 
-    # assign each cell to a source polity (year y) and a target polity (ref_year)
-    base$src <- .assign_polity(centroids, src)
-    base$tgt <- .assign_polity(centroids, target)
+    # assign each cell to a source polity (year y), reusing cached assignments
+    # when the active source polygon set and grid bounding box repeat.
+    src_vec <- .ct_get_src_assign(entry$src_cache, centroids, src)
 
     # ---- source intensities: value per unit covariate over each source's extent ----
-    has_data <- !is.na(base$src) & base$src %in% names(vmap)
-    denom <- tapply(base$w[has_data], base$src[has_data], sum)
+    has_data <- !is.na(src_vec) & src_vec %in% names(vmap)
+    if (any(has_data)) {
+      d_mat <- rowsum(w[has_data], group = src_vec[has_data], reorder = FALSE)
+      d_vals <- as.numeric(d_mat[, 1L])
+      d_names <- rownames(d_mat)
+      pos <- !is.na(d_vals) & d_vals > 0
+      placeable <- d_names[pos]
+      denom_p <- d_vals[pos]
+    } else {
+      placeable <- character(0L)
+      denom_p <- numeric(0L)
+    }
     # a source with data but zero gridded weight (too small for the grid, or no
     # covariate density over its extent) cannot be placed. Keep it out of the
     # intensity map, the covered set and the donor pool so its value is neither
     # smeared over gap cells nor silently lost; report it as `unallocated`.
-    placeable <- names(denom)[denom > 0]
     starved <- setdiff(names(vmap), placeable)
     unallocated <- sum(vmap[starved], na.rm = TRUE)
     if (length(starved) && verbose) {
@@ -293,13 +302,21 @@ build_constant_territory_series <- function(
         "Year {y}: {length(starved)} source{?s} smaller than the grid resolution; refine `resolution` to capture {.val {starved}}."
       )
     }
-    intensity <- vmap[placeable] / denom[placeable] # per placeable source
-    has_data <- has_data & base$src %in% placeable
-    base$e <- ifelse(has_data, base$w * intensity[base$src], NA_real_)
+    intensity <- if (length(placeable) > 0L) {
+      unname(vmap[placeable]) / denom_p
+    } else {
+      numeric(0L)
+    }
+    s_idx <- match(src_vec, placeable)
+    has_data <- !is.na(s_idx)
+    e <- rep(NA_real_, n_cells)
+    if (any(has_data)) {
+      e[has_data] <- w[has_data] * intensity[s_idx[has_data]]
+    }
 
     # ---- donor intensity for uncovered target cells ----
     tot_value <- sum(vmap[placeable], na.rm = TRUE) # value actually distributed
-    tot_w_data <- sum(base$w[has_data], na.rm = TRUE)
+    tot_w_data <- sum(w[has_data], na.rm = TRUE)
     i_donor <- if (donor == "regional" && tot_w_data > 0) {
       tot_value / tot_w_data
     } else {
@@ -307,27 +324,38 @@ build_constant_territory_series <- function(
     }
 
     # ---- re-aggregate to target boundaries ----
-    tcells <- base[!is.na(base$tgt), ]
-    if (nrow(tcells) == 0) {
+    t_idx <- which(!is.na(tgt_vec))
+    if (length(t_idx) == 0L) {
       next
     }
-    agg <- lapply(split(tcells, tcells$tgt), function(g) {
-      w_total <- sum(g$w, na.rm = TRUE)
-      covered <- sum(g$e, na.rm = TRUE)
-      gap_w <- sum(g$w[is.na(g$e)], na.rm = TRUE)
-      imputed <- gap_w * i_donor
-      tibble::tibble(
-        target_polity_code = g$tgt[1],
+    t_tgt <- tgt_vec[t_idx]
+    t_w <- w[t_idx]
+    t_e <- e[t_idx]
+    is_gap <- is.na(t_e)
+    agg_mat <- cbind(
+      w_total = t_w,
+      covered = ifelse(is_gap, 0, t_e),
+      gap_w = ifelse(is_gap, t_w, 0)
+    )
+    sums <- rowsum(agg_mat, group = t_tgt, reorder = TRUE, na.rm = TRUE)
+    w_total <- unname(sums[, 1L])
+    covered <- unname(sums[, 2L])
+    gap_w <- unname(sums[, 3L])
+    imputed <- gap_w * i_donor
+    n_t <- nrow(sums)
+    df <- tibble::new_tibble(
+      list(
+        target_polity_code = rownames(sums),
+        year = rep.int(y, n_t),
         value = covered + imputed,
         covered = covered,
         imputed = imputed,
-        imputed_share = if (w_total > 0) gap_w / w_total else NA_real_
-      )
-    })
-    df <- dplyr::bind_rows(agg)
-    df$year <- y
-    df$n_sources <- length(placeable)
-    df$unallocated <- unallocated
+        imputed_share = ifelse(w_total > 0, gap_w / w_total, NA_real_),
+        n_sources = rep.int(length(placeable), n_t),
+        unallocated = rep(unallocated, n_t)
+      ),
+      nrow = n_t
+    )
     results[[k]] <- df
 
     if (verbose) {
@@ -338,9 +366,9 @@ build_constant_territory_series <- function(
     }
   }
 
-  out <- do.call(rbind, results)
-  if (is.null(out)) {
-    return(tibble::tibble(
+  non_null <- Filter(Negate(is.null), results)
+  if (length(non_null) == 0L) {
+    empty <- tibble::tibble(
       target_polity_code = character(),
       year = integer(),
       value = double(),
@@ -349,19 +377,97 @@ build_constant_territory_series <- function(
       imputed_share = double(),
       n_sources = integer(),
       unallocated = double()
+    )
+    return(whep_carry_access(empty, orig_data, orig_polities))
+  }
+  out_dt <- data.table::rbindlist(non_null, use.names = TRUE)
+  lst <- as.list(out_dt)
+  attr(lst, ".internal.selfref") <- NULL
+  out <- tibble::new_tibble(lst, nrow = nrow(out_dt))
+  whep_carry_access(out, orig_data, orig_polities)
+}
+
+.ct_union_bbox <- function(bb1, bb2, crs) {
+  sf::st_bbox(
+    c(
+      xmin = min(bb1[["xmin"]], bb2[["xmin"]]),
+      ymin = min(bb1[["ymin"]], bb2[["ymin"]]),
+      xmax = max(bb1[["xmax"]], bb2[["xmax"]]),
+      ymax = max(bb1[["ymax"]], bb2[["ymax"]])
+    ),
+    crs = crs
+  )
+}
+
+.ct_get_grid_entry <- function(
+  cache,
+  bb,
+  target,
+  resolution,
+  max_cells,
+  is_longlat,
+  y
+) {
+  key <- sprintf(
+    "%.17g|%.17g|%.17g|%.17g",
+    bb[["xmin"]],
+    bb[["ymin"]],
+    bb[["xmax"]],
+    bb[["ymax"]]
+  )
+  if (exists(key, envir = cache, inherits = FALSE)) {
+    return(get(key, envir = cache, inherits = FALSE))
+  }
+  region <- sf::st_as_sfc(bb)
+  # guard: a far-flung source/target (e.g. a continent-spanning target) would
+  # blow the bounding box up into a multi-million-cell grid and hang. Fail
+  # fast with actionable advice instead.
+  n_est <- as.numeric(sf::st_area(region)) / (resolution^2)
+  if (n_est > max_cells) {
+    cli::cli_abort(c(
+      "Year {y}: the source/target extent implies ~{prettyNum(round(n_est), big.mark = ',')} grid cells (> `max_cells` = {prettyNum(max_cells, big.mark = ',')}).",
+      "i" = "Restrict `polities`/`data` to the relevant region, use a coarser `resolution`, or raise `max_cells`."
     ))
   }
-  rownames(out) <- NULL
-  tibble::as_tibble(out[, c(
-    "target_polity_code",
-    "year",
-    "value",
-    "covered",
-    "imputed",
-    "imputed_share",
-    "n_sources",
-    "unallocated"
-  )])
+  if (!is_longlat) {
+    pts <- sf::st_make_grid(region, cellsize = resolution, what = "centers")
+    centroids <- sf::st_sf(cell_id = seq_along(pts), geometry = pts)
+    cell_area <- rep(as.numeric(resolution)^2, length(pts))
+  } else {
+    cells <- sf::st_make_grid(region, cellsize = resolution, what = "polygons")
+    cells <- sf::st_sf(cell_id = seq_along(cells), geometry = cells)
+    centroids <- sf::st_sf(
+      cell_id = cells$cell_id,
+      geometry = sf::st_centroid(sf::st_geometry(cells))
+    )
+    cell_area <- as.numeric(sf::st_area(cells))
+  }
+  tgt <- .assign_polity(centroids, target)
+  entry <- list(
+    centroids = centroids,
+    cell_area = cell_area,
+    tgt = tgt,
+    src_cache = new.env(parent = emptyenv())
+  )
+  # Bound cache entries so distinct per-year bboxes never accumulate memory.
+  if (length(ls(cache, all.names = TRUE)) >= 8L) {
+    rm(list = ls(cache, all.names = TRUE), envir = cache)
+  }
+  assign(key, entry, envir = cache)
+  entry
+}
+
+.ct_get_src_assign <- function(src_cache, centroids, src) {
+  key <- paste(src$polity_code, collapse = "\r")
+  if (exists(key, envir = src_cache, inherits = FALSE)) {
+    return(get(key, envir = src_cache, inherits = FALSE))
+  }
+  assigned <- .assign_polity(centroids, src)
+  if (length(ls(src_cache, all.names = TRUE)) >= 8L) {
+    rm(list = ls(src_cache, all.names = TRUE), envir = src_cache)
+  }
+  assign(key, assigned, envir = src_cache)
+  assigned
 }
 # nolint end
 
@@ -371,7 +477,12 @@ build_constant_territory_series <- function(
 # because 2 of the 749 codes disagree with their own columns (`NNG-1949-1963`
 # ends in 1969, `TAN-1922-1964` in 1961).
 .polity_family <- function(polity_code) {
-  stringr::str_remove(polity_code, "-\\d+-\\d+$")
+  if (length(polity_code) > 512L) {
+    u <- unique(polity_code)
+    u_fam <- sub("-[0-9]+-[0-9]+$", "", u, perl = TRUE)
+    return(u_fam[match(polity_code, u)])
+  }
+  sub("-[0-9]+-[0-9]+$", "", polity_code, perl = TRUE)
 }
 
 # WHICH ROWS ARE DEAD, stated once for the whole package. `"retired"` and
@@ -436,9 +547,11 @@ build_constant_territory_series <- function(
     open[at_end] <- TRUE
     return(open)
   }
-  starts <- start_year[at_end]
+  starts <- as.numeric(start_year[at_end])
   starts[is.na(starts)] <- -Inf
-  open[at_end] <- starts >= tapply(starts, keys, max)[keys]
+  dt <- data.table::data.table(k = keys, s = starts)
+  mx <- dt[, lapply(.SD, max), by = "k", .SDcols = "s"]
+  open[at_end] <- starts >= mx$s[match(keys, mx$k)]
   open
 }
 
@@ -539,15 +652,23 @@ build_constant_territory_series <- function(
 # match where polygons overlap). The code is coerced to character so that all
 # downstream keying is by name, never by numeric position (see issue #209).
 .assign_polity <- function(centroids, polys) {
-  centroids$.cid <- seq_len(nrow(centroids))
-  j <- sf::st_join(
-    centroids[, ".cid"],
-    polys["polity_code"],
-    join = sf::st_within,
-    left = TRUE
-  )
-  j <- sf::st_drop_geometry(j)
-  j <- j[!duplicated(j$.cid), ] # keep first match on overlap
-  j <- j[order(j$.cid), ]
-  as.character(j$polity_code)
+  n <- nrow(centroids)
+  out <- rep(NA_character_, n)
+  if (n == 0L || nrow(polys) == 0L) {
+    return(out)
+  }
+  hits <- sf::st_within(centroids, polys)
+  lens <- lengths(hits)
+  has <- which(lens > 0L)
+  if (length(has) > 0L) {
+    n_has <- length(has)
+    starts <- if (n_has == 1L) {
+      1L
+    } else {
+      cumsum(c(1L, lens[has[-n_has]]))
+    }
+    first_poly <- unlist(hits[has], use.names = FALSE)[starts]
+    out[has] <- as.character(polys$polity_code[first_poly])
+  }
+  out
 }

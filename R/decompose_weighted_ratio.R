@@ -110,16 +110,19 @@ decompose_weighted_ratio <- function(
     rlang::enquo(ratio)
   )
   prepared <- .ratio_decomp_prepare(data, columns)
-  .validate_ratio_decomp(prepared, method)
+  aligned <- .validate_ratio_decomp(prepared, method)
   state <- .ratio_decomp_state(
     prepared,
+    aligned,
     columns$ratio_expression,
     columns$group
   )
   .validate_ratio_state(state$values, method)
 
-  .ratio_decomp_methods(method) |>
-    purrr::map_dfr(.ratio_decomp_one, state = state)
+  methods <- .ratio_decomp_methods(method)
+  results <- lapply(methods, .ratio_decomp_calc, state = state)
+  out <- .ratio_assemble_output(results, state)
+  whep_carry_access(out, data)
 }
 
 .ratio_decomp_columns <- function(data, time, .by, ratio) {
@@ -195,50 +198,55 @@ decompose_weighted_ratio <- function(
 }
 
 .ratio_decomp_prepare <- function(data, columns) {
-  data |>
-    dplyr::transmute(
-      .period = .data[[columns$time]],
-      .group = .data[[columns$group]],
-      .numerator = .data[[columns$numerator]],
-      .denominator = .data[[columns$denominator]]
-    )
+  list(
+    period = data[[columns$time]],
+    group = data[[columns$group]],
+    numerator = data[[columns$numerator]],
+    denominator = data[[columns$denominator]]
+  )
 }
 
 .validate_ratio_decomp <- function(data, method) {
-  .validate_ratio_keys(data)
+  periods <- .validate_ratio_keys(data)
   .validate_ratio_values(data)
-  .validate_ratio_support(data)
+  aligned <- .validate_ratio_support(data, periods)
 
-  if (method %in% c("lmdi", "all") && any(data$.numerator <= 0)) {
+  if (method %in% c("lmdi", "all") && any(data$numerator <= 0)) {
     cli::cli_abort(
       "LMDI requires strictly positive numerator values; {.arg method} = {.val {method}} uses the common positive-data domain.",
       class = "whep_ratio_zero"
     )
   }
-  invisible(data)
+  aligned
 }
 
 .validate_ratio_keys <- function(data) {
-  if (nrow(data) == 0L || anyNA(data$.period) || anyNA(data$.group)) {
+  n <- length(data$period)
+  if (n == 0L || anyNA(data$period) || anyNA(data$group)) {
     cli::cli_abort(
       "Time and group values must be non-missing and data must not be empty.",
       class = "whep_ratio_input"
     )
   }
-  periods <- dplyr::n_distinct(data$.period)
-  if (periods != 2L) {
+  periods <- unique(data$period)
+  n_periods <- length(periods)
+  if (n_periods != 2L) {
     cli::cli_abort(
-      "{.arg time} must contain exactly two distinct periods, not {periods}.",
+      "{.arg time} must contain exactly two distinct periods, not {n_periods}.",
       class = "whep_ratio_periods"
     )
   }
-  if (!is.atomic(data$.group)) {
+  if (!is.atomic(data$group)) {
     cli::cli_abort(
       "{.arg .by} must identify groups with an atomic vector.",
       class = "whep_ratio_input"
     )
   }
-  .validate_ratio_time(data$.period)
+  .validate_ratio_time(data$period)
+  if (periods[[2L]] < periods[[1L]]) {
+    periods <- periods[c(2L, 1L)]
+  }
+  periods
 }
 
 .validate_ratio_time <- function(period) {
@@ -261,22 +269,22 @@ decompose_weighted_ratio <- function(
 }
 
 .validate_ratio_values <- function(data) {
-  if (!is.numeric(data$.numerator) || !is.numeric(data$.denominator)) {
+  if (!is.numeric(data$numerator) || !is.numeric(data$denominator)) {
     cli::cli_abort(
       "Numerator and denominator columns must be numeric.",
       class = "whep_ratio_input"
     )
   }
   if (
-    any(!is.finite(data$.numerator)) ||
-      any(!is.finite(data$.denominator))
+    any(!is.finite(data$numerator)) ||
+      any(!is.finite(data$denominator))
   ) {
     cli::cli_abort(
       "Numerator and denominator values must be finite and non-missing.",
       class = "whep_ratio_input"
     )
   }
-  if (any(data$.numerator < 0) || any(data$.denominator <= 0)) {
+  if (any(data$numerator < 0) || any(data$denominator <= 0)) {
     cli::cli_abort(
       "Numerators must be non-negative and denominators must be positive.",
       class = "whep_ratio_domain"
@@ -284,50 +292,71 @@ decompose_weighted_ratio <- function(
   }
 }
 
-.validate_ratio_support <- function(data) {
-  counts <- data |>
-    dplyr::count(.data$.period, .data$.group, name = ".row_count")
-  if (any(counts$.row_count != 1L)) {
+.validate_ratio_support <- function(data, periods) {
+  is_p1 <- data$period == periods[[1L]]
+  idx1 <- which(is_p1)
+  idx2 <- which(!is_p1)
+  g1 <- data$group[idx1]
+  g2 <- data$group[idx2]
+
+  if (anyDuplicated(g1) > 0L || anyDuplicated(g2) > 0L) {
     cli::cli_abort(
       "Every group-period key must occur exactly once.",
       class = "whep_ratio_keys"
     )
   }
-  support <- counts |>
-    dplyr::count(.data$.group, name = ".period_count")
-  if (any(support$.period_count != 2L)) {
+  m <- if (is.character(g1)) {
+    data.table::chmatch(g1, g2)
+  } else if (is.factor(g1)) {
+    match(unclass(g1), unclass(g2))
+  } else {
+    match(g1, g2)
+  }
+  if (length(g1) != length(g2) || anyNA(m)) {
     cli::cli_abort(
       "The two periods must have identical group support.",
       class = "whep_ratio_support"
     )
   }
+  list(periods = periods, idx1 = idx1, idx2 = idx2, g1 = g1, match_2 = m)
 }
 
-.ratio_decomp_state <- function(data, ratio_expression, group_name) {
-  periods <- data |>
-    dplyr::distinct(.data$.period) |>
-    dplyr::arrange(.data$.period) |>
-    dplyr::pull(.data$.period)
-  start <- .ratio_endpoint(data, periods[1], "start")
-  end <- .ratio_endpoint(data, periods[2], "end")
-  values <- dplyr::inner_join(start, end, by = ".group") |>
-    dplyr::arrange(.data$.group) |>
-    dplyr::mutate(
-      weight_start = .data$denominator_start /
-        sum(.data$denominator_start),
-      weight_end = .data$denominator_end / sum(.data$denominator_end),
-      within_ratio_start = .data$numerator_start /
-        .data$denominator_start,
-      within_ratio_end = .data$numerator_end / .data$denominator_end,
-      ratio_contribution_start = .data$weight_start *
-        .data$within_ratio_start,
-      ratio_contribution_end = .data$weight_end * .data$within_ratio_end
-    )
+.ratio_decomp_state <- function(data, aligned, ratio_expression, group_name) {
+  ord <- vctrs::vec_order(aligned$g1)
+  i1 <- aligned$idx1[ord]
+  i2 <- aligned$idx2[aligned$match_2[ord]]
+
+  num_s <- as.double(data$numerator[i1])
+  den_s <- as.double(data$denominator[i1])
+  num_e <- as.double(data$numerator[i2])
+  den_e <- as.double(data$denominator[i2])
+
+  w_s <- den_s / sum(den_s)
+  w_e <- den_e / sum(den_e)
+  r_s <- num_s / den_s
+  r_e <- num_e / den_e
+  y_s <- w_s * r_s
+  y_e <- w_e * r_e
+
+  values <- list(
+    group = aligned$g1[ord],
+    numerator_start = num_s,
+    numerator_end = num_e,
+    denominator_start = den_s,
+    denominator_end = den_e,
+    weight_start = w_s,
+    weight_end = w_e,
+    within_ratio_start = r_s,
+    within_ratio_end = r_e,
+    ratio_contribution_start = y_s,
+    ratio_contribution_end = y_e,
+    group_change = y_e - y_s
+  )
   .validate_ratio_weights(values)
 
   list(
     values = values,
-    periods = periods,
+    periods = aligned$periods,
     ratio_expression = ratio_expression,
     group_name = group_name
   )
@@ -335,8 +364,7 @@ decompose_weighted_ratio <- function(
 
 .validate_ratio_weights <- function(data) {
   tolerance <- sqrt(.Machine$double.eps)
-  weights <- c(data$weight_start, data$weight_end)
-  if (any(!is.finite(weights))) {
+  if (any(!is.finite(data$weight_start)) || any(!is.finite(data$weight_end))) {
     cli::cli_abort(
       "Derived denominator weights must be finite.",
       class = "whep_ratio_weights"
@@ -355,15 +383,13 @@ decompose_weighted_ratio <- function(
 }
 
 .validate_ratio_state <- function(data, method) {
-  derived <- c(
-    data$weight_start,
-    data$weight_end,
-    data$within_ratio_start,
-    data$within_ratio_end,
-    data$ratio_contribution_start,
-    data$ratio_contribution_end
-  )
-  if (any(!is.finite(derived))) {
+  non_fin <- any(!is.finite(data$weight_start)) ||
+    any(!is.finite(data$weight_end)) ||
+    any(!is.finite(data$within_ratio_start)) ||
+    any(!is.finite(data$within_ratio_end)) ||
+    any(!is.finite(data$ratio_contribution_start)) ||
+    any(!is.finite(data$ratio_contribution_end))
+  if (non_fin) {
     cli::cli_abort(
       "Derived weights and ratios must be finite.",
       class = "whep_ratio_domain"
@@ -385,20 +411,6 @@ decompose_weighted_ratio <- function(
   invisible(data)
 }
 
-.ratio_endpoint <- function(data, period, suffix) {
-  data |>
-    dplyr::filter(.data$.period == period) |>
-    dplyr::select(
-      ".group",
-      numerator = ".numerator",
-      denominator = ".denominator"
-    ) |>
-    dplyr::rename_with(
-      ~ stringr::str_c(.x, "_", suffix),
-      c("numerator", "denominator")
-    )
-}
-
 .ratio_decomp_methods <- function(method) {
   if (identical(method, "all")) {
     c("kitagawa", "lmdi", "weights_first", "ratios_first")
@@ -407,78 +419,62 @@ decompose_weighted_ratio <- function(
   }
 }
 
-.ratio_decomp_one <- function(method, state) {
-  contributions <- .ratio_method_contributions(state$values, method) |>
-    dplyr::mutate(
-      group_change = .data$ratio_contribution_end -
-        .data$ratio_contribution_start,
-      group_closure_residual = .data$between_contribution +
-        .data$within_contribution -
-        .data$group_change
-    )
-  summary <- .ratio_decomp_summary(contributions, method)
-  .validate_ratio_closure(contributions, summary)
+.ratio_decomp_calc <- function(method, state) {
+  v <- state$values
+  contrib <- .ratio_method_contributions(v, method)
+  between_g <- contrib$between
+  within_g <- contrib$within
+  g_change <- v$group_change
+  g_resid <- between_g + within_g - g_change
 
-  output <- dplyr::bind_rows(
-    .ratio_group_output(contributions, method, state),
-    .ratio_summary_output(contributions, summary, method, state)
+  summary <- .ratio_decomp_summary(
+    v$ratio_contribution_start,
+    v$ratio_contribution_end,
+    between_g,
+    within_g,
+    g_resid,
+    method
   )
-  dplyr::rename(output, !!state$group_name := "group")
+  .validate_ratio_closure(between_g, within_g, g_change, g_resid, summary)
+
+  list(
+    method = method,
+    between_g = between_g,
+    within_g = within_g,
+    g_resid = g_resid,
+    summary = summary
+  )
 }
 
-.ratio_method_contributions <- function(data, method) {
+.ratio_method_contributions <- function(v, method) {
   switch(
     method,
-    kitagawa = .ratio_kitagawa(data),
-    lmdi = .ratio_lmdi(data),
-    weights_first = .ratio_weights_first(data),
-    ratios_first = .ratio_ratios_first(data)
+    kitagawa = list(
+      between = (v$weight_end - v$weight_start) *
+        (v$within_ratio_start / 2 + v$within_ratio_end / 2),
+      within = (v$within_ratio_end - v$within_ratio_start) *
+        (v$weight_start / 2 + v$weight_end / 2)
+    ),
+    lmdi = {
+      lm_val <- .ratio_log_mean(
+        v$ratio_contribution_end,
+        v$ratio_contribution_start
+      )
+      list(
+        between = lm_val * (log(v$weight_end) - log(v$weight_start)),
+        within = lm_val *
+          (log(v$within_ratio_end) - log(v$within_ratio_start))
+      )
+    },
+    weights_first = list(
+      between = (v$weight_end - v$weight_start) * v$within_ratio_start,
+      within = v$weight_end * (v$within_ratio_end - v$within_ratio_start)
+    ),
+    ratios_first = list(
+      between = (v$weight_end - v$weight_start) * v$within_ratio_end,
+      within = v$weight_start * (v$within_ratio_end - v$within_ratio_start)
+    )
   )
-}
-
-.ratio_kitagawa <- function(data) {
-  data |>
-    dplyr::mutate(
-      between_contribution = (.data$weight_end - .data$weight_start) *
-        (.data$within_ratio_start / 2 + .data$within_ratio_end / 2),
-      within_contribution = (.data$within_ratio_end -
-        .data$within_ratio_start) *
-        (.data$weight_start / 2 + .data$weight_end / 2)
-    )
-}
-
-.ratio_weights_first <- function(data) {
-  data |>
-    dplyr::mutate(
-      between_contribution = (.data$weight_end - .data$weight_start) *
-        .data$within_ratio_start,
-      within_contribution = .data$weight_end *
-        (.data$within_ratio_end - .data$within_ratio_start)
-    )
-}
-
-.ratio_ratios_first <- function(data) {
-  data |>
-    dplyr::mutate(
-      between_contribution = (.data$weight_end - .data$weight_start) *
-        .data$within_ratio_end,
-      within_contribution = .data$weight_start *
-        (.data$within_ratio_end - .data$within_ratio_start)
-    )
-}
-
-.ratio_lmdi <- function(data) {
-  log_mean <- .ratio_log_mean(
-    data$ratio_contribution_end,
-    data$ratio_contribution_start
-  )
-  data |>
-    dplyr::mutate(
-      between_contribution = log_mean *
-        (log(.data$weight_end) - log(.data$weight_start)),
-      within_contribution = log_mean *
-        (log(.data$within_ratio_end) - log(.data$within_ratio_start))
-    )
 }
 
 .ratio_log_mean <- function(value_end, value_start) {
@@ -493,14 +489,20 @@ decompose_weighted_ratio <- function(
   result
 }
 
-.ratio_decomp_summary <- function(data, method) {
-  ratio_start <- sum(data$ratio_contribution_start)
-  ratio_end <- sum(data$ratio_contribution_end)
-  between <- sum(data$between_contribution)
-  within <- sum(data$within_contribution)
+.ratio_decomp_summary <- function(
+  y_start,
+  y_end,
+  between_g,
+  within_g,
+  g_resid,
+  method
+) {
+  ratio_start <- sum(y_start)
+  ratio_end <- sum(y_end)
+  between <- sum(between_g)
+  within <- sum(within_g)
   total_change <- ratio_end - ratio_start
-  gross_group <- sum(abs(data$between_contribution)) +
-    sum(abs(data$within_contribution))
+  gross_group <- sum(abs(between_g)) + sum(abs(within_g))
   gross_effect <- abs(between) + abs(within)
   tolerance <- .ratio_scaled_tolerance(
     ratio_start,
@@ -513,7 +515,7 @@ decompose_weighted_ratio <- function(
       ratio_end
     )
 
-  tibble::tibble(
+  list(
     method = method,
     global_ratio_start = ratio_start,
     global_ratio_end = ratio_end,
@@ -524,7 +526,7 @@ decompose_weighted_ratio <- function(
     within_share_pct = .ratio_share(within, total_change, near_zero),
     closure_residual = between + within - total_change,
     closure_tolerance = tolerance,
-    max_group_closure_residual = max(abs(data$group_closure_residual)),
+    max_group_closure_residual = max(abs(g_resid)),
     gross_effect_contribution = gross_effect,
     cancellation_index = .ratio_cancellation(gross_effect, total_change),
     effect_opposition = .ratio_effect_opposition(
@@ -532,7 +534,7 @@ decompose_weighted_ratio <- function(
       within,
       .ratio_scaled_tolerance(between, within)
     ),
-    group_count = nrow(data),
+    group_count = length(y_start),
     net_change_near_zero = near_zero
   )
 }
@@ -557,31 +559,35 @@ decompose_weighted_ratio <- function(
   sqrt(.Machine$double.eps) * max(abs(c(...)))
 }
 
-.validate_ratio_closure <- function(data, summary) {
-  finite_summary <- summary[c(
-    "global_ratio_start",
-    "global_ratio_end",
-    "total_change",
-    "between_contribution",
-    "within_contribution",
-    "closure_residual",
-    "closure_tolerance",
-    "max_group_closure_residual",
-    "gross_effect_contribution",
-    "cancellation_index"
-  )]
-  computed <- c(
-    data$between_contribution,
-    data$within_contribution,
-    data$group_change,
-    data$group_closure_residual,
-    unlist(finite_summary, use.names = FALSE),
-    stats::na.omit(c(
-      summary$between_share_pct,
-      summary$within_share_pct
-    ))
+.validate_ratio_closure <- function(
+  between_g,
+  within_g,
+  g_change,
+  g_resid,
+  summary
+) {
+  sum_vals <- c(
+    summary$global_ratio_start,
+    summary$global_ratio_end,
+    summary$total_change,
+    summary$between_contribution,
+    summary$within_contribution,
+    summary$closure_residual,
+    summary$closure_tolerance,
+    summary$max_group_closure_residual,
+    summary$gross_effect_contribution,
+    summary$cancellation_index
   )
-  if (any(!is.finite(computed))) {
+  shares <- c(summary$between_share_pct, summary$within_share_pct)
+  shares <- shares[!is.na(shares)]
+  if (
+    any(!is.finite(between_g)) ||
+      any(!is.finite(within_g)) ||
+      any(!is.finite(g_change)) ||
+      any(!is.finite(g_resid)) ||
+      any(!is.finite(sum_vals)) ||
+      any(!is.finite(shares))
+  ) {
     cli::cli_abort(
       "Weighted-ratio decomposition produced non-finite results.",
       class = "whep_ratio_numerical"
@@ -589,12 +595,8 @@ decompose_weighted_ratio <- function(
   }
   global_failed <- abs(summary$closure_residual) > summary$closure_tolerance
   group_tolerance <- sqrt(.Machine$double.eps) *
-    pmax(
-      abs(data$group_change),
-      abs(data$between_contribution),
-      abs(data$within_contribution)
-    )
-  group_failed <- any(abs(data$group_closure_residual) > group_tolerance)
+    pmax(abs(g_change), abs(between_g), abs(within_g))
+  group_failed <- any(abs(g_resid) > group_tolerance)
   if (global_failed || group_failed) {
     cli::cli_abort(
       "Weighted-ratio decomposition did not close within numerical tolerance.",
@@ -604,86 +606,160 @@ decompose_weighted_ratio <- function(
   invisible(summary)
 }
 
-.ratio_group_output <- function(data, method, state) {
-  tibble::tibble(
-    method = method,
-    component_type = "group",
-    group = data$.group,
-    period_start = state$periods[1],
-    period_end = state$periods[2],
-    ratio_expression = state$ratio_expression,
-    numerator_start = data$numerator_start,
-    numerator_end = data$numerator_end,
-    denominator_start = data$denominator_start,
-    denominator_end = data$denominator_end,
-    weight_start = data$weight_start,
-    weight_end = data$weight_end,
-    within_ratio_start = data$within_ratio_start,
-    within_ratio_end = data$within_ratio_end,
-    ratio_contribution_start = data$ratio_contribution_start,
-    ratio_contribution_end = data$ratio_contribution_end,
-    group_change = data$group_change,
-    between_contribution = data$between_contribution,
-    within_contribution = data$within_contribution,
-    group_closure_residual = data$group_closure_residual,
-    global_ratio_start = NA_real_,
-    global_ratio_end = NA_real_,
-    total_change = NA_real_,
-    between_share_pct = NA_real_,
-    within_share_pct = NA_real_,
-    closure_residual = NA_real_,
-    closure_tolerance = NA_real_,
-    max_group_closure_residual = NA_real_,
-    gross_effect_contribution = NA_real_,
-    cancellation_index = NA_real_,
-    effect_opposition = NA,
-    group_count = NA_integer_,
-    net_change_near_zero = NA,
-    support_policy = "identical_positive_denominator",
-    zero_policy = .ratio_zero_policy(method),
-    status = "ok"
+.ratio_assemble_output <- function(results, state) {
+  v <- state$values
+  n_grp <- length(v$group)
+  n_block <- n_grp + 1L
+  n_m <- length(results)
+  n_tot <- n_block * n_m
+  sum_pos <- seq_len(n_m) * n_block
+
+  m_names <- vapply(results, `[[`, character(1L), "method")
+  z_pols <- vapply(
+    m_names,
+    .ratio_zero_policy,
+    character(1L),
+    USE.NAMES = FALSE
   )
+
+  grp_col <- vctrs::vec_rep(v$group[c(seq_len(n_grp), NA_integer_)], n_m)
+  grp_cnt <- rep.int(NA_integer_, n_tot)
+  grp_cnt[sum_pos] <- rep.int(as.integer(n_grp), n_m)
+
+  between_col <- unlist(
+    lapply(results, function(r) c(r$between_g, r$summary$between_contribution)),
+    use.names = FALSE
+  )
+  within_col <- unlist(
+    lapply(results, function(r) c(r$within_g, r$summary$within_contribution)),
+    use.names = FALSE
+  )
+  resid_col <- unlist(
+    lapply(results, function(r) c(r$g_resid, NA_real_)),
+    use.names = FALSE
+  )
+
+  cols <- list(
+    method = rep(m_names, each = n_block),
+    component_type = rep.int(c(rep.int("group", n_grp), "summary"), n_m),
+    group = grp_col,
+    period_start = vctrs::vec_rep(state$periods[1L], n_tot),
+    period_end = vctrs::vec_rep(state$periods[2L], n_tot),
+    ratio_expression = rep.int(state$ratio_expression, n_tot),
+    numerator_start = rep.int(c(v$numerator_start, NA_real_), n_m),
+    numerator_end = rep.int(c(v$numerator_end, NA_real_), n_m),
+    denominator_start = rep.int(c(v$denominator_start, NA_real_), n_m),
+    denominator_end = rep.int(c(v$denominator_end, NA_real_), n_m),
+    weight_start = rep.int(c(v$weight_start, NA_real_), n_m),
+    weight_end = rep.int(c(v$weight_end, NA_real_), n_m),
+    within_ratio_start = rep.int(c(v$within_ratio_start, NA_real_), n_m),
+    within_ratio_end = rep.int(c(v$within_ratio_end, NA_real_), n_m),
+    ratio_contribution_start = rep.int(
+      c(v$ratio_contribution_start, NA_real_),
+      n_m
+    ),
+    ratio_contribution_end = rep.int(
+      c(v$ratio_contribution_end, NA_real_),
+      n_m
+    ),
+    group_change = rep.int(c(v$group_change, NA_real_), n_m),
+    between_contribution = between_col,
+    within_contribution = within_col,
+    group_closure_residual = resid_col,
+    global_ratio_start = .ratio_sum_num(
+      results,
+      "global_ratio_start",
+      n_tot,
+      sum_pos
+    ),
+    global_ratio_end = .ratio_sum_num(
+      results,
+      "global_ratio_end",
+      n_tot,
+      sum_pos
+    ),
+    total_change = .ratio_sum_num(results, "total_change", n_tot, sum_pos),
+    between_share_pct = .ratio_sum_num(
+      results,
+      "between_share_pct",
+      n_tot,
+      sum_pos
+    ),
+    within_share_pct = .ratio_sum_num(
+      results,
+      "within_share_pct",
+      n_tot,
+      sum_pos
+    ),
+    closure_residual = .ratio_sum_num(
+      results,
+      "closure_residual",
+      n_tot,
+      sum_pos
+    ),
+    closure_tolerance = .ratio_sum_num(
+      results,
+      "closure_tolerance",
+      n_tot,
+      sum_pos
+    ),
+    max_group_closure_residual = .ratio_sum_num(
+      results,
+      "max_group_closure_residual",
+      n_tot,
+      sum_pos
+    ),
+    gross_effect_contribution = .ratio_sum_num(
+      results,
+      "gross_effect_contribution",
+      n_tot,
+      sum_pos
+    ),
+    cancellation_index = .ratio_sum_num(
+      results,
+      "cancellation_index",
+      n_tot,
+      sum_pos
+    ),
+    effect_opposition = .ratio_sum_lgl(
+      results,
+      "effect_opposition",
+      n_tot,
+      sum_pos
+    ),
+    group_count = grp_cnt,
+    net_change_near_zero = .ratio_sum_lgl(
+      results,
+      "net_change_near_zero",
+      n_tot,
+      sum_pos
+    ),
+    support_policy = rep.int("identical_positive_denominator", n_tot),
+    zero_policy = rep(z_pols, each = n_block),
+    status = rep.int("ok", n_tot)
+  )
+  names(cols)[[3L]] <- state$group_name
+  tibble::new_tibble(cols, nrow = n_tot)
 }
 
-.ratio_summary_output <- function(data, summary, method, state) {
-  tibble::tibble(
-    method = method,
-    component_type = "summary",
-    group = data$.group[NA_integer_],
-    period_start = state$periods[1],
-    period_end = state$periods[2],
-    ratio_expression = state$ratio_expression,
-    numerator_start = NA_real_,
-    numerator_end = NA_real_,
-    denominator_start = NA_real_,
-    denominator_end = NA_real_,
-    weight_start = NA_real_,
-    weight_end = NA_real_,
-    within_ratio_start = NA_real_,
-    within_ratio_end = NA_real_,
-    ratio_contribution_start = NA_real_,
-    ratio_contribution_end = NA_real_,
-    group_change = NA_real_,
-    between_contribution = summary$between_contribution,
-    within_contribution = summary$within_contribution,
-    group_closure_residual = NA_real_,
-    global_ratio_start = summary$global_ratio_start,
-    global_ratio_end = summary$global_ratio_end,
-    total_change = summary$total_change,
-    between_share_pct = summary$between_share_pct,
-    within_share_pct = summary$within_share_pct,
-    closure_residual = summary$closure_residual,
-    closure_tolerance = summary$closure_tolerance,
-    max_group_closure_residual = summary$max_group_closure_residual,
-    gross_effect_contribution = summary$gross_effect_contribution,
-    cancellation_index = summary$cancellation_index,
-    effect_opposition = summary$effect_opposition,
-    group_count = summary$group_count,
-    net_change_near_zero = summary$net_change_near_zero,
-    support_policy = "identical_positive_denominator",
-    zero_policy = .ratio_zero_policy(method),
-    status = "ok"
+.ratio_sum_num <- function(results, field, n_tot, sum_pos) {
+  x <- rep.int(NA_real_, n_tot)
+  x[sum_pos] <- vapply(
+    results,
+    function(r) r$summary[[field]],
+    numeric(1L)
   )
+  x
+}
+
+.ratio_sum_lgl <- function(results, field, n_tot, sum_pos) {
+  x <- rep.int(NA, n_tot)
+  x[sum_pos] <- vapply(
+    results,
+    function(r) r$summary[[field]],
+    logical(1L)
+  )
+  x
 }
 
 .ratio_zero_policy <- function(method) {

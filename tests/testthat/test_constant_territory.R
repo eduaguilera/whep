@@ -826,3 +826,44 @@ test_that("a polity is not active in its exclusive end year", {
   expect_equal(res$value, c(50, 50), tolerance = 1e-6)
   expect_equal(sum(res$covered), 100, tolerance = 1e-6)
 })
+
+test_that("multi-year caching keeps year-varying covariates fresh and carries access", {
+  testthat::skip_if_not_installed("sf")
+  # Two years share the exact same grid and active source polity, while the
+  # covariate flips east/west weights between 1900 and 1901.
+  cov_fn <- function(centroids, year) {
+    x <- sf::st_coordinates(centroids)[, 1]
+    if (year == 1900L) ifelse(x < 50000, 1, 3) else ifelse(x < 50000, 3, 1)
+  }
+  reported <- tibble::tibble(
+    year = c(1900L, 1901L),
+    polity_code = c("SRC", "SRC"),
+    value = c(100, 100),
+    data_access = "restricted"
+  ) |>
+    whep::whep_carry_access()
+
+  res <- whep::build_constant_territory_series(
+    reported,
+    ref_year = 2000,
+    polities = .synthetic_polities(),
+    covariate = cov_fn,
+    resolution = 10000,
+    verbose = FALSE
+  )
+  expect_identical(whep::whep_data_access(res), "restricted")
+  expect_s3_class(res, "whep_restricted_tbl")
+  expect_null(attr(res, ".internal.selfref"))
+
+  tl_1900 <- res$value[res$year == 1900L & res$target_polity_code == "T_L"]
+  tl_1901 <- res$value[res$year == 1901L & res$target_polity_code == "T_L"]
+  expect_equal(tl_1900, 25, tolerance = 1e-6)
+  expect_equal(tl_1901, 75, tolerance = 1e-6)
+
+  # Dictionary path in .polity_family (> 512 elements) matches small vector
+  codes <- rep(c("RUS-2014-2025", "AZE-SSR-1920-1991", "P1"), 200L)
+  expect_identical(
+    whep:::.polity_family(codes),
+    rep(c("RUS", "AZE-SSR", "P1"), 200L)
+  )
+})

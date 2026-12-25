@@ -193,9 +193,15 @@ whep_clear_cache <- function() {
   if (is.null(years)) {
     return(build_primary_production())
   }
-  build_primary_production(
-    start_year = min(years, na.rm = TRUE),
-    end_year = max(years, na.rm = TRUE)
+  # Scoped cached production builds are never fed into the full-range CBS
+  # chain (whep#833), so building and retaining the ~460 MB-1.5 GB
+  # `.cb_extracts` attribute on a scoped cache slot is wasted work (whep#777).
+  .with_prod_extracts(
+    FALSE,
+    build_primary_production(
+      start_year = min(years, na.rm = TRUE),
+      end_year = max(years, na.rm = TRUE)
+    )
   )
 }
 
@@ -208,6 +214,65 @@ whep_clear_cache <- function() {
     start_year = min(years, na.rm = TRUE),
     end_year = max(years, na.rm = TRUE)
   )
+}
+
+# Remove unreachable scoped `primary_prod__<lo>__<hi>` cache slots once the
+# full-range `primary_prod` slot covers their year range (whep#777).
+.evict_covered_primary_prod <- function(full_pp) {
+  if (
+    !is.data.frame(full_pp) ||
+      nrow(full_pp) == 0L ||
+      !rlang::has_name(full_pp, "year")
+  ) {
+    return(invisible(character()))
+  }
+  full_min <- min(full_pp[["year"]], na.rm = TRUE)
+  full_max <- max(full_pp[["year"]], na.rm = TRUE)
+  slots <- ls(.build_cache, pattern = "^primary_prod__-?[0-9]+__-?[0-9]+$")
+  evicted <- character()
+  for (slot in slots) {
+    bounds <- as.integer(strsplit(
+      sub("^primary_prod__", "", slot),
+      "__",
+      fixed = TRUE
+    )[[1L]])
+    if (
+      length(bounds) == 2L &&
+        !anyNA(bounds) &&
+        bounds[[1L]] >= full_min &&
+        bounds[[2L]] <= full_max
+    ) {
+      rm(list = slot, envir = .build_cache)
+      evicted <- c(evicted, slot)
+    }
+  }
+  invisible(evicted)
+}
+
+# Remove only CBS slots (`cbs_built*`, `cbs_wide*`) from `.build_cache`,
+# leaving `primary_prod` cached for downstream spatializers that still read it
+# (whep#777).
+.clear_cbs_cache <- function() {
+  slots <- ls(.build_cache, pattern = "^cbs_")
+  if (length(slots) > 0L) {
+    rm(list = slots, envir = .build_cache)
+  }
+  invisible(slots)
+}
+
+# Release the ~1.5 GB CBS-only `.cb_extracts` attribute from the cached
+# full-range `primary_prod` slot once `build_commodity_balances()` has
+# consumed it (whep#777).
+.strip_cached_primary_extracts <- function() {
+  if (!exists("primary_prod", envir = .build_cache, inherits = FALSE)) {
+    return(invisible(NULL))
+  }
+  cached <- get0("primary_prod", envir = .build_cache, inherits = FALSE)
+  if (is.data.frame(cached) && !is.null(attr(cached, ".cb_extracts"))) {
+    attr(cached, ".cb_extracts") <- NULL
+    assign("primary_prod", cached, envir = .build_cache)
+  }
+  invisible(NULL)
 }
 
 # Primary production, cached under its context window. When the full-range
@@ -231,10 +296,14 @@ whep_clear_cache <- function() {
       return(cached)
     }
   }
-  .cache_get(
+  result <- .cache_get(
     .cache_key("primary_prod", years),
     .build_primary_prod_years(years)
   )
+  if (is.null(years)) {
+    .evict_covered_primary_prod(result)
+  }
+  result
 }
 
 # The long CBS built from primary production, cached under the trade-recovery
@@ -258,10 +327,11 @@ whep_clear_cache <- function() {
   method <- .cbs_cache_method(opts$trade_recovery, options)
   key <- .cache_key("cbs_built", NULL, method)
   full <- .cache_get(key, {
-    primary_prod <- .cached_cbs_primary_prod()
+    pp_box <- new.env(parent = emptyenv())
+    pp_box$primary_all <- .take_cached_cbs_primary_prod()
     cli::cli_h1("Building commodity balance sheets")
     build_commodity_balances(
-      primary_prod,
+      .cbs_pop_primary(pp_box),
       options = opts
     )
   })
@@ -269,6 +339,16 @@ whep_clear_cache <- function() {
     return(full)
   }
   dplyr::filter(full, .data$year %in% years)
+}
+
+# Fetch full-range primary production for the CBS build and immediately strip
+# the ~1.5 GB `.cb_extracts` attribute from the cache slot so the passed-in
+# handle is the sole reference and `.read_cbs()` can free it before
+# `.cbs_extend_historical()` and `.fix_cbs()` run (whep#777).
+.take_cached_cbs_primary_prod <- function() {
+  pp <- .cached_cbs_primary_prod()
+  .strip_cached_primary_extracts()
+  pp
 }
 
 # The primary production the CBS chain is built on: the full range, for the

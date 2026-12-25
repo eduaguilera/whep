@@ -600,3 +600,57 @@ testthat::test_that("empty inputs, monetary trade rows, unknown products, and in
     class = "whep_error_invalid_crosswalk"
   )
 })
+
+testthat::test_that(".snp_leave_one_out_med matches direct stats::median across sizes, ties, and NAs", {
+  ref_loo <- function(x) {
+    out <- rep(NA_real_, length(x))
+    valid <- which(!is.na(x))
+    if (length(valid) < 2L) {
+      return(out)
+    }
+    vals <- x[valid]
+    out[valid] <- vapply(
+      seq_along(vals),
+      \(i) stats::median(vals[-i]),
+      numeric(1L)
+    )
+    out
+  }
+  cases <- list(
+    numeric(0L),
+    42,
+    c(NA_real_, 10),
+    c(10, 30),
+    c(10, 30, 20),
+    c(5, 5, 5, 100),
+    c(1, NA_real_, 4, 2, 10, NA_real_, 2),
+    c(100, 10, 20, 30, 40, 50)
+  )
+  for (x in cases) {
+    testthat::expect_identical(whep:::.snp_leave_one_out_med(x), ref_loo(x))
+  }
+})
+
+testthat::test_that("build_synthetic_n_products sums duplicate element rows, preserves restricted access, and avoids .internal.selfref", {
+  prod_restricted <- whep::whep_carry_access(
+    tibble::tribble(
+      ~polity_code,    ~year, ~product_code, ~element,           ~value, ~data_access,
+      "ESP-1800-2025", 2020L, 4001L,         "Agricultural Use", 4000,   "restricted",
+      "ESP-1800-2025", 2020L, 4001L,         "Agricultural Use", 6000,   "restricted",
+      "ESP-1800-2025", 2020L, 4003L,         "Agricultural Use", 10000,  "restricted"
+    )
+  )
+  total_n <- tibble::tribble(
+    ~polity_code,    ~year, ~total_n_t,
+    "ESP-1800-2025", 2020L, 7950
+  )
+
+  out <- whep::build_synthetic_n_products(prod_restricted, total_n)
+  testthat::expect_true(inherits(out, "whep_restricted_tbl"))
+  testthat::expect_identical(whep::whep_data_access(out), "restricted")
+  testthat::expect_null(attr(out, ".internal.selfref"))
+  testthat::expect_null(attr(attr(out, "audit_log"), ".internal.selfref"))
+  urea <- out[out$product_code == 4001L, ]
+  testthat::expect_equal(urea$n_unscaled_t, 10000 * 0.46)
+  testthat::expect_equal(sum(out$n_t), 7950, tolerance = 1e-12)
+})

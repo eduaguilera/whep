@@ -823,3 +823,22 @@ testthat::test_that("run_spatialize forwards expansion_mode and expansion_thresh
     tolerance = 1e-9
   )
 })
+
+testthat::test_that("diagnose_spatialize_expansion preserves restricted provenance and leaks no selfref", {
+  fix <- .spe_test_single_crop_fixture(cap_b = 500, native = TRUE)
+  ca_r <- fix$country_areas
+  ca_r$data_access <- "restricted"
+  ca_r <- whep::whep_carry_access(ca_r)
+  ca_r$data_access <- NULL
+
+  res <- suppressMessages(whep::diagnose_spatialize_expansion(
+    ca_r,
+    fix$crop_patterns,
+    fix$gridded_cropland,
+    fix$country_grid,
+    expansion_threshold = 5L
+  ))
+  testthat::expect_identical(whep::whep_data_access(res), "restricted")
+  testthat::expect_null(attr(res, ".internal.selfref"))
+  testthat::expect_true(attr(res, "summary")$mass_conserved)
+})

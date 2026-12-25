@@ -410,3 +410,39 @@ testthat::test_that("check_reindeer_item1171_overlap handles empty and bad input
     class = "whep_error_missing_column"
   )
 })
+
+testthat::test_that("check_reindeer_item1171_overlap collapses 4+ positive labels, preserves restricted provenance, and leaks no selfref", {
+  herds <- tibble::tribble(
+    ~polity_code,    ~year, ~heads, ~count_date,
+    "NOR-1905-2025", 2020L, 210000, "winter"
+  )
+  fao <- tibble::tribble(
+    ~polity_code,    ~year, ~item_code, ~element,  ~unit,       ~value,
+    "NOR-1905-2025", 2020L, 1171L,      "El_D",    "Head",      10,
+    "NOR-1905-2025", 2020L, 1171L,      "El_B",    "1000 Head", 2,
+    "NOR-1905-2025", 2020L, 1171L,      "El_C",    "An",        5,
+    "NOR-1905-2025", 2020L, 1171L,      "El_A",    "1000 USD",  50,
+    "NOR-1905-2025", 2020L, 1171L,      "El_Zero", "Head",      0
+  )
+  fao_r <- fao
+  fao_r$data_access <- "restricted"
+  fao_r <- whep::whep_carry_access(fao_r)
+  fao_r$data_access <- NULL
+
+  res <- NULL
+  testthat::expect_warning(
+    res <- whep::check_reindeer_item1171_overlap(herds, fao_r),
+    class = "whep_warning_reindeer_item1171_overlap"
+  )
+  testthat::expect_equal(res$faostat_1171_heads, 2015, tolerance = 1e-12)
+  testthat::expect_identical(
+    res$faostat_1171_elements,
+    "El_A; El_B; El_C; El_D"
+  )
+  testthat::expect_identical(
+    res$faostat_1171_units,
+    "1000 Head; 1000 USD; An; Head"
+  )
+  testthat::expect_identical(whep::whep_data_access(res), "restricted")
+  testthat::expect_null(attr(res, ".internal.selfref"))
+})

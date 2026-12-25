@@ -412,6 +412,16 @@ diagnose_meat_nes_backcast <- function(
   do.call(paste, c(parts, list(sep = "\x1f")))
 }
 
+# Assign dense integer group ids via C radix hashing without pasting millions
+# of composite strings into R's global CHARSXP pool (whep#777).
+.bc_group_id <- function(dt, cols) {
+  if (nrow(dt) == 0L) {
+    return(integer(0L))
+  }
+  sub <- data.table::setDT(as.list(dt)[cols])
+  sub[, (".bc_gid") := .GRP, by = cols][[".bc_gid"]]
+}
+
 .read_backcast_covariates <- function(
   years,
   land_areas = NULL,
@@ -759,7 +769,7 @@ diagnose_meat_nes_backcast <- function(
     return(pmax(out_sd, 1e-4))
   }
 
-  skey <- .bc_composite_key(dt, group_cols)
+  skey <- .bc_group_id(dt, group_cols)
   has_pre <- unique(skey[pos_val & !is.na(yr) & yr < win_lo])
 
   cand_idx <- which(in_win & !(skey %in% has_pre))
@@ -808,12 +818,16 @@ diagnose_meat_nes_backcast <- function(
   join_keys = c("year", "polity_code"),
   land_label = "LUH2"
 ) {
-  ctx <- .prod_enter_polity(df, drop_legacy = TRUE)
+  ctx <- .prod_enter_polity(df, drop_legacy = TRUE, .copy = FALSE)
   if ("area_code" %in% join_keys) {
     join_keys[join_keys == "area_code"] <- "polity_code"
   }
   if ("polity_code" %in% join_keys) {
-    land_wide <- .prod_enter_polity(land_wide, drop_legacy = TRUE)$dt
+    land_wide <- .prod_enter_polity(
+      land_wide,
+      drop_legacy = TRUE,
+      .copy = FALSE
+    )$dt
   }
 
   id_cols <- c(
@@ -830,38 +844,44 @@ diagnose_meat_nes_backcast <- function(
   livestock_units <- c("t_head", "t_LU")
   fill_cols <- setdiff(id_cols, c("live_anim", "live_anim_code"))
 
-  df_pol <- tibble::as_tibble(ctx$dt)
-  pre_years <- df_pol |>
-    dplyr::filter(.data$year < 1962) |>
-    dplyr::pull(.data$year) |>
-    unique() |>
-    sort()
+  df_dt <- ctx$dt
+  ctx$dt <- NULL
+  yr_all <- df_dt[["year"]]
+  pre_years <- sort(unique(yr_all[!is.na(yr_all) & yr_all < 1962]))
 
   anchor_end <- 1975L
-  base_rows <- df_pol |>
-    dplyr::filter(
-      .data$year <= anchor_end,
-      !is.na(.data$area),
-      !is.na(.data$polity_code),
-      !is.na(.data$item_prod),
-      !is.na(.data$item_prod_code),
-      !is.na(.data$unit)
-    )
+  base_keep <- !is.na(yr_all) &
+    yr_all <= anchor_end &
+    !is.na(df_dt[["area"]]) &
+    !is.na(df_dt[["polity_code"]]) &
+    !is.na(df_dt[["item_prod"]]) &
+    !is.na(df_dt[["item_prod_code"]]) &
+    !is.na(df_dt[["unit"]])
 
-  pre_base <- base_rows |>
-    dplyr::filter(.data$year < 1962) |>
-    dplyr::mutate(
-      .observed_value = !is.na(.data$value),
-      .observed_source = .data$source
-    )
+  pre_base <- df_dt[base_keep & yr_all < 1962]
+  data.table::set(
+    pre_base,
+    j = ".observed_value",
+    value = !is.na(pre_base[["value"]])
+  )
+  data.table::set(
+    pre_base,
+    j = ".observed_source",
+    value = pre_base[["source"]]
+  )
 
   if (nrow(pre_base) == 0L || length(pre_years) == 0L) {
-    out <- df_pol
+    out <- tibble::as_tibble(df_dt)
     if (!rlang::has_name(out, ".backcast_sd_log")) {
       out$.backcast_sd_log <- NA_real_
     }
     return(.prod_exit_polity(out, ctx, keep_polity = TRUE))
   }
+
+  post <- df_dt[!is.na(yr_all) & yr_all > 1961]
+  data.table::set(post, j = ".backcast_sd_log", value = NA_real_)
+  post_anchor <- df_dt[base_keep & yr_all >= 1962 & yr_all <= anchor_end]
+  rm(df_dt, yr_all, base_keep)
 
   pre <- .complete_year_nesting_dt(
     pre_base,
@@ -869,11 +889,8 @@ diagnose_meat_nes_backcast <- function(
     years = pre_years
   ) |>
     .label_completed_rows(id_cols)
+  rm(pre_base)
 
-  post_anchor <- data.table::as.data.table(
-    base_rows |>
-      dplyr::filter(.data$year >= 1962, .data$year <= anchor_end)
-  )
   data.table::set(
     post_anchor,
     j = ".observed_value",
@@ -886,9 +903,14 @@ diagnose_meat_nes_backcast <- function(
   )
 
   if (nrow(post_anchor) > 0L) {
-    anchor_key_set <- unique(.bc_composite_key(pre, id_cols))
-    post_keys <- .bc_composite_key(post_anchor, id_cols)
-    post_anchor <- post_anchor[post_keys %in% anchor_key_set]
+    pre_keys <- unique(pre[, id_cols, with = FALSE])
+    hit_pa <- pre_keys[
+      post_anchor[, id_cols, with = FALSE],
+      on = id_cols,
+      which = TRUE
+    ]
+    post_anchor <- post_anchor[!is.na(hit_pa)]
+    rm(pre_keys, hit_pa)
   }
 
   panel <- data.table::rbindlist(
@@ -896,6 +918,7 @@ diagnose_meat_nes_backcast <- function(
     use.names = TRUE,
     fill = TRUE
   )
+  rm(pre, post_anchor)
   panel <- merge(
     panel,
     data.table::as.data.table(land_wide),
@@ -911,7 +934,10 @@ diagnose_meat_nes_backcast <- function(
   )
 
   if (!is.null(pop_wide) && "polity_code" %in% join_keys) {
-    pw <- .prod_ensure_polity(data.table::as.data.table(pop_wide))
+    pw <- .prod_ensure_polity(
+      data.table::as.data.table(pop_wide),
+      .copy = FALSE
+    )
     pw_join <- data.table::data.table(
       year = as.integer(pw[["year"]]),
       polity_code = as.character(pw[["polity_code"]]),
@@ -929,12 +955,13 @@ diagnose_meat_nes_backcast <- function(
       all.x = TRUE,
       sort = FALSE
     )
+    rm(pw, pw_join)
   } else {
     data.table::set(panel, j = "pop", value = NA_real_)
     data.table::set(panel, j = "gdppc", value = NA_real_)
   }
 
-  id_key <- .bc_composite_key(panel, id_cols)
+  id_key <- .bc_group_id(panel, id_cols)
   is_hist_row <- (panel[[".observed_value"]] %in% TRUE) &
     !is.na(panel[[".observed_source"]]) &
     stringr::str_starts(panel[[".observed_source"]], "historical_")
@@ -944,15 +971,17 @@ diagnose_meat_nes_backcast <- function(
     j = ".historical_anchor",
     value = id_key %in% hist_keys
   )
+  rm(id_key, is_hist_row, hist_keys)
 
+  fill_key <- .bc_group_id(panel, fill_cols)
   panel <- .assign_ssm_backcast_proxies(
     panel,
     fill_cols,
     livestock_units,
-    land_label
+    land_label,
+    fkey = fill_key
   )
 
-  fill_key <- .bc_composite_key(panel, fill_cols)
   px_vec <- panel[["..proxy"]]
   yr_vec <- panel[["year"]]
   ok_px <- is.finite(px_vec) & px_vec > 0
@@ -964,30 +993,36 @@ diagnose_meat_nes_backcast <- function(
 
   can_proxy_vec <- fill_key %in% can_px_keys
   is_liv_y_vec <- fill_key %in% liv_y_keys
+  rm(fill_key, px_vec, yr_vec, ok_px, can_px_keys, liv_y_keys)
 
-  data.table::set(panel, j = ".val_filled", value = panel[["value"]])
-  data.table::set(panel, j = ".backcast_sd_log", value = NA_real_)
-
+  val_filled <- panel[["value"]]
+  sd_filled <- rep(NA_real_, nrow(panel))
+  ssm_src <- panel[["..ssm_source"]]
   flag_nm <- if ("fao_flag" %in% names(panel)) "fao_flag" else NULL
-  drop_imp_cols <- c(
-    "value_raw",
-    "value_estimate",
-    "status",
-    "method",
-    "sd_log",
-    "lower",
-    "upper",
-    "distance",
-    "gap_position"
-  )
 
-  proxy_dt <- panel[can_proxy_vec]
-  if (nrow(proxy_dt) > 0L) {
+  # Pass only the minimal columns `impute_whep_panel()` needs and scatter
+  # results back into `panel` by row index so metadata columns are never copied
+  # twice across multi-million-row panels (whep#777).
+  proxy_idx <- which(can_proxy_vec)
+  if (length(proxy_idx) > 0L) {
+    slim_cols <- unique(c(
+      fill_cols,
+      "year",
+      "value",
+      "..proxy",
+      "..proxy_beta",
+      flag_nm
+    ))
+    proxy_in <- data.table::setDT(lapply(
+      as.list(panel)[slim_cols],
+      function(x) x[proxy_idx]
+    ))
+    data.table::set(proxy_in, j = "..row_id", value = proxy_idx)
     data.table::set(
-      proxy_dt,
+      proxy_in,
       j = "..anchor_obs_sd",
       value = .compute_robust_anchor_sd(
-        proxy_dt,
+        proxy_in,
         group_cols = fill_cols,
         value_col = "value",
         proxy_col = "..proxy",
@@ -996,7 +1031,7 @@ diagnose_meat_nes_backcast <- function(
       )
     )
     imp_res <- impute_whep_panel(
-      proxy_dt,
+      proxy_in,
       value_col = value,
       time_col = year,
       .by = fill_cols,
@@ -1009,24 +1044,26 @@ diagnose_meat_nes_backcast <- function(
         denoise_observed = FALSE
       )
     )
-    proxy_dt <- data.table::as.data.table(imp_res)
-    data.table::set(proxy_dt, j = ".val_filled", value = proxy_dt[["value"]])
-    data.table::set(
-      proxy_dt,
-      j = ".backcast_sd_log",
-      value = proxy_dt[["sd_log"]]
-    )
-    data.table::set(proxy_dt, j = drop_imp_cols, value = NULL)
-    data.table::set(proxy_dt, j = "..anchor_obs_sd", value = NULL)
+    rm(proxy_in)
+    rid <- imp_res[["..row_id"]]
+    val_filled[rid] <- imp_res[["value"]]
+    sd_filled[rid] <- imp_res[["sd_log"]]
+    rm(imp_res, rid)
   }
 
-  local_dt <- panel[!can_proxy_vec & is_liv_y_vec]
-  if (nrow(local_dt) > 0L) {
+  local_idx <- which(!can_proxy_vec & is_liv_y_vec)
+  if (length(local_idx) > 0L) {
+    slim_cols <- unique(c(fill_cols, "year", "value", flag_nm))
+    local_in <- data.table::setDT(lapply(
+      as.list(panel)[slim_cols],
+      function(x) x[local_idx]
+    ))
+    data.table::set(local_in, j = "..row_id", value = local_idx)
     data.table::set(
-      local_dt,
+      local_in,
       j = "..anchor_obs_sd",
       value = .compute_robust_anchor_sd(
-        local_dt,
+        local_in,
         group_cols = fill_cols,
         value_col = "value",
         proxy_col = NULL,
@@ -1034,7 +1071,7 @@ diagnose_meat_nes_backcast <- function(
       )
     )
     imp_res_l <- impute_whep_panel(
-      local_dt,
+      local_in,
       value_col = value,
       time_col = year,
       .by = fill_cols,
@@ -1045,52 +1082,56 @@ diagnose_meat_nes_backcast <- function(
         denoise_observed = FALSE
       )
     )
-    local_dt <- data.table::as.data.table(imp_res_l)
-    data.table::set(local_dt, j = ".val_filled", value = local_dt[["value"]])
-    data.table::set(
-      local_dt,
-      j = ".backcast_sd_log",
-      value = local_dt[["sd_log"]]
-    )
-    data.table::set(local_dt, j = "..ssm_source", value = "SSM_local_yield")
-    data.table::set(local_dt, j = drop_imp_cols, value = NULL)
-    data.table::set(local_dt, j = "..anchor_obs_sd", value = NULL)
+    rm(local_in)
+    rid <- imp_res_l[["..row_id"]]
+    val_filled[rid] <- imp_res_l[["value"]]
+    sd_filled[rid] <- imp_res_l[["sd_log"]]
+    ssm_src[local_idx] <- "SSM_local_yield"
+    rm(imp_res_l, rid)
   }
+  rm(can_proxy_vec, is_liv_y_vec, proxy_idx, local_idx)
 
-  unfilled_dt <- panel[!can_proxy_vec & !is_liv_y_vec]
-
-  combined <- data.table::rbindlist(
-    list(proxy_dt, local_dt, unfilled_dt),
-    use.names = TRUE,
-    fill = TRUE
-  )
-  pre_out <- combined[combined[["year"]] < 1962L]
+  pre_mask <- panel[["year"]] < 1962L
+  pre_out <- panel[pre_mask]
+  rm(panel)
 
   obs_flag <- pre_out[[".observed_value"]] %in% TRUE
   obs_src <- pre_out[[".observed_source"]]
   hist_anc <- pre_out[[".historical_anchor"]] %in% TRUE
-  ssm_src <- pre_out[["..ssm_source"]]
+  ssm_src_pre <- ssm_src[pre_mask]
+  val_filled_pre <- val_filled[pre_mask]
+  sd_final <- sd_filled[pre_mask]
+  rm(ssm_src, val_filled, sd_filled, pre_mask)
 
   val_final <- data.table::fifelse(
     obs_flag,
     pre_out[["value"]],
-    pre_out[[".val_filled"]]
+    val_filled_pre
   )
   src_final <- data.table::fifelse(
     obs_flag & !is.na(obs_src),
     obs_src,
     data.table::fifelse(
       !is.na(val_final) & hist_anc,
-      paste0("historical_", ssm_src),
-      data.table::fifelse(!is.na(val_final), ssm_src, NA_character_)
+      paste0("historical_", ssm_src_pre),
+      data.table::fifelse(!is.na(val_final), ssm_src_pre, NA_character_)
     )
   )
-  sd_final <- pre_out[[".backcast_sd_log"]]
   sd_final[obs_flag] <- NA_real_
 
   data.table::set(pre_out, j = "value", value = val_final)
   data.table::set(pre_out, j = "source", value = src_final)
   data.table::set(pre_out, j = ".backcast_sd_log", value = sd_final)
+  rm(
+    obs_flag,
+    obs_src,
+    hist_anc,
+    ssm_src_pre,
+    val_filled_pre,
+    val_final,
+    src_final,
+    sd_final
+  )
 
   drop_cols <- intersect(
     c(
@@ -1111,18 +1152,21 @@ diagnose_meat_nes_backcast <- function(
     data.table::set(pre_out, j = drop_cols, value = NULL)
   }
 
-  post <- data.table::as.data.table(df_pol |> dplyr::filter(.data$year > 1961))
-  data.table::set(post, j = ".backcast_sd_log", value = NA_real_)
-
-  out <- dplyr::bind_rows(tibble::as_tibble(pre_out), tibble::as_tibble(post))
-  .prod_exit_polity(out, ctx, keep_polity = TRUE)
+  out_dt <- data.table::rbindlist(
+    list(pre_out, post),
+    use.names = TRUE,
+    fill = TRUE
+  )
+  rm(pre_out, post)
+  .prod_exit_polity(out_dt, ctx, keep_polity = TRUE, .copy = FALSE)
 }
 
 .assign_ssm_backcast_proxies <- function(
   panel,
   fill_cols,
   livestock_units,
-  land_label
+  land_label,
+  fkey = NULL
 ) {
   gran_codes <- .granivore_anim_codes()
   anim_code <- dplyr::coalesce(
@@ -1154,7 +1198,9 @@ diagnose_meat_nes_backcast <- function(
   ok_pop <- is.finite(pop_v) & pop_v > 0
   ok_gdp <- is.finite(gdp_v) & gdp_v > 0
 
-  fkey <- .bc_composite_key(panel, fill_cols)
+  if (is.null(fkey)) {
+    fkey <- .bc_group_id(panel, fill_cols)
+  }
   pre_mask <- yr_v < 1962L
   anc_mask <- yr_v >= 1961L
 
@@ -1245,27 +1291,46 @@ diagnose_meat_nes_backcast <- function(
 .backcast_crop_yields_ssm <- function(
   wide,
   pop_wide = NULL,
-  flag_lookup = NULL
+  flag_lookup = NULL,
+  .copy = TRUE
 ) {
-  ctx <- .prod_enter_polity(wide, drop_legacy = FALSE)
+  ctx <- .prod_enter_polity(wide, drop_legacy = FALSE, .copy = .copy)
   wide <- ctx$dt
+  ctx$dt <- NULL
   by_cols <- c("polity_code", "item_prod_code")
 
   data.table::set(wide, j = ".sd_log_t_ha", value = NA_real_)
-  w_key <- .bc_composite_key(wide, by_cols)
+  w_key <- .bc_group_id(wide, by_cols)
   need_mask <- wide[["year"]] < 1961L &
     is.na(wide[["t_ha"]]) &
     !is.na(wide[["ha"]]) &
     wide[["ha"]] > 0
   need_keys <- unique(w_key[need_mask])
   if (length(need_keys) == 0L) {
-    return(.prod_exit_polity(wide, ctx, keep_polity = ctx$had_polity))
+    return(.prod_exit_polity(
+      wide,
+      ctx,
+      keep_polity = ctx$had_polity,
+      .copy = FALSE
+    ))
   }
 
-  sub <- wide[(w_key %in% need_keys) & wide[["year"]] <= 1975L]
+  sub_cols <- intersect(
+    c("year", "polity_code", "item_prod_code", "t_ha", "yield"),
+    names(wide)
+  )
+  sub_idx <- which((w_key %in% need_keys) & wide[["year"]] <= 1975L)
+  sub <- data.table::setDT(lapply(
+    as.list(wide)[sub_cols],
+    function(x) x[sub_idx]
+  ))
+  rm(w_key, need_mask, need_keys, sub_idx)
 
   if (!is.null(pop_wide)) {
-    pw <- .prod_ensure_polity(data.table::as.data.table(pop_wide))
+    pw <- .prod_ensure_polity(
+      data.table::as.data.table(pop_wide),
+      .copy = FALSE
+    )
     pw_join <- data.table::data.table(
       year = as.integer(pw[["year"]]),
       polity_code = as.character(pw[["polity_code"]]),
@@ -1282,11 +1347,12 @@ diagnose_meat_nes_backcast <- function(
       all.x = TRUE,
       sort = FALSE
     )
+    rm(pw, pw_join)
   } else {
     data.table::set(sub, j = "..pop_y", value = NA_real_)
   }
 
-  skey <- .bc_composite_key(sub, by_cols)
+  skey <- .bc_group_id(sub, by_cols)
   yr_s <- sub[["year"]]
   iy_v <- as.numeric(sub[["yield"]])
   pop_v <- as.numeric(sub[["..pop_y"]])
@@ -1306,9 +1372,11 @@ diagnose_meat_nes_backcast <- function(
   has_pop <- skey %in% pop_keys
   y_proxy <- ifelse(has_iy, iy_v, ifelse(has_pop, pop_v, NA_real_))
   y_beta <- ifelse(has_iy, 1.0, 0.5)
+  rm(skey, yr_s, iy_v, pop_v, ok_iy, ok_pop, iy_keys, pop_keys, has_iy, has_pop)
 
   data.table::set(sub, j = "..y_proxy", value = y_proxy)
   data.table::set(sub, j = "..y_beta", value = y_beta)
+  rm(y_proxy, y_beta)
 
   # Keep rows <= 1961 plus post-1961 rows where the chosen yield proxy is
   # active. For `international-yields` (which ends at 1961 and is already
@@ -1318,6 +1386,7 @@ diagnose_meat_nes_backcast <- function(
   keep_sub <- sub[["year"]] <= 1961L |
     (is.finite(sub[["..y_proxy"]]) & sub[["..y_proxy"]] > 0)
   sub <- sub[keep_sub]
+  rm(keep_sub)
 
   sub_agg <- sub[,
     list(
@@ -1327,6 +1396,7 @@ diagnose_meat_nes_backcast <- function(
     ),
     by = c("polity_code", "item_prod_code", "year")
   ]
+  rm(sub)
   tha_v <- sub_agg[["t_ha"]]
   tha_v[is.nan(tha_v)] <- NA_real_
   data.table::set(sub_agg, j = "t_ha", value = tha_v)
@@ -1336,7 +1406,10 @@ diagnose_meat_nes_backcast <- function(
 
   flag_nm <- NULL
   if (!is.null(flag_lookup) && nrow(flag_lookup) > 0L) {
-    fl_dt <- .prod_ensure_polity(data.table::as.data.table(flag_lookup))
+    fl_dt <- .prod_ensure_polity(
+      data.table::as.data.table(flag_lookup),
+      .copy = FALSE
+    )
     if (
       all(
         c("year", "polity_code", "item_prod_code", "fao_flag") %in%
@@ -1356,6 +1429,7 @@ diagnose_meat_nes_backcast <- function(
       )
       flag_nm <- "fao_flag"
     }
+    rm(fl_dt)
   }
 
   data.table::set(
@@ -1385,7 +1459,15 @@ diagnose_meat_nes_backcast <- function(
       denoise_observed = FALSE
     )
   )
-  imp_dt <- data.table::as.data.table(imp)
+  rm(sub_agg)
+  imp_dt <- data.table::setDT(as.list(imp)[c(
+    "polity_code",
+    "item_prod_code",
+    "year",
+    "t_ha",
+    "sd_log"
+  )])
+  rm(imp)
   ok_imp <- imp_dt[["year"]] < 1961L &
     is.finite(imp_dt[["t_ha"]]) &
     imp_dt[["t_ha"]] > 0
@@ -1393,20 +1475,45 @@ diagnose_meat_nes_backcast <- function(
 
   if (nrow(imp_dt) > 0L) {
     join_cols <- c("polity_code", "item_prod_code", "year")
-    w_jkey <- .bc_composite_key(wide, join_cols)
-    i_jkey <- .bc_composite_key(imp_dt, join_cols)
-    idx <- match(w_jkey, i_jkey)
-    fill_row <- !is.na(idx) & is.na(wide[["t_ha"]])
-    if (any(fill_row)) {
-      t_vec <- wide[["t_ha"]]
-      s_vec <- wide[[".sd_log_t_ha"]]
-      t_vec[fill_row] <- imp_dt[["t_ha"]][idx[fill_row]]
-      s_vec[fill_row] <- imp_dt[["sd_log"]][idx[fill_row]]
-      data.table::set(wide, j = "t_ha", value = t_vec)
-      data.table::set(wide, j = ".sd_log_t_ha", value = s_vec)
+    imp_dt <- unique(imp_dt, by = join_cols)
+    miss_idx <- which(is.na(wide[["t_ha"]]) & wide[["year"]] < 1961L)
+    if (length(miss_idx) > 0L) {
+      q_dt <- data.table::setDT(lapply(
+        as.list(wide)[join_cols],
+        function(x) x[miss_idx]
+      ))
+      if (is.double(q_dt[["year"]]) && is.integer(imp_dt[["year"]])) {
+        data.table::set(
+          imp_dt,
+          j = "year",
+          value = as.double(imp_dt[["year"]])
+        )
+      } else if (is.integer(q_dt[["year"]]) && is.double(imp_dt[["year"]])) {
+        data.table::set(
+          imp_dt,
+          j = "year",
+          value = as.integer(imp_dt[["year"]])
+        )
+      }
+      hit <- imp_dt[q_dt, on = join_cols, which = TRUE]
+      ok_h <- !is.na(hit)
+      if (any(ok_h)) {
+        fill_i <- miss_idx[ok_h]
+        t_vec <- wide[["t_ha"]]
+        s_vec <- wide[[".sd_log_t_ha"]]
+        t_vec[fill_i] <- imp_dt[["t_ha"]][hit[ok_h]]
+        s_vec[fill_i] <- imp_dt[["sd_log"]][hit[ok_h]]
+        data.table::set(wide, j = "t_ha", value = t_vec)
+        data.table::set(wide, j = ".sd_log_t_ha", value = s_vec)
+      }
     }
   }
-  .prod_exit_polity(wide, ctx, keep_polity = ctx$had_polity)
+  .prod_exit_polity(
+    wide,
+    ctx,
+    keep_polity = ctx$had_polity,
+    .copy = FALSE
+  )
 }
 
 .production_uncertainty_lookup <- function(prod_long, wide_with_y_sd = NULL) {

@@ -435,3 +435,23 @@ testthat::test_that("read_admin_stats_sidra(example = TRUE) needs no fetch", {
   )
   testthat::expect_true(all(is.na(out$treatment_value[is.na(out$value)])))
 })
+
+testthat::test_that(".sidra_parse_values matches across uniform fast path and ragged fallback", {
+  payload <- sidra_payload("sidra_5457_pam_states.json")
+  fast <- whep:::.sidra_parse_values(payload)
+  testthat::expect_null(attr(fast, ".internal.selfref"))
+
+  # Reorder keys on one row to force the rbindlist fallback path
+  ragged <- payload
+  row2 <- ragged[[2L]]
+  ragged[[2L]] <- row2[rev(names(row2))]
+  slow <- whep:::.sidra_parse_values(ragged)
+  testthat::expect_identical(fast, slow)
+
+  # A NULL field in a row parses cleanly to NA_character_ without warning
+  with_null <- payload[1:3]
+  with_null[[2L]]$D4C <- NULL
+  parsed_null <- testthat::expect_silent(whep:::.sidra_parse_values(with_null))
+  testthat::expect_true(is.na(parsed_null$item_code[[1L]]))
+  testthat::expect_identical(parsed_null$item_code[[2L]], fast$item_code[[2L]])
+})

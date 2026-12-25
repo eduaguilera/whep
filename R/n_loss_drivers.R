@@ -258,6 +258,7 @@ build_n_loss_drivers <- function(
   window <- rlang::arg_match(window)
   water <- rlang::arg_match(water)
   opts <- .nld_methods(methods)
+  raw_rows <- rows
   entered <- .nbc_enter_input(rows)
   rows <- .nld_check_rows(entered$data)
   years <- sort(unique(rows$.year))
@@ -266,11 +267,12 @@ build_n_loss_drivers <- function(
   data$.cru_climate <- data$.cru_climate %||% .cmr_source_climate(data, spec)
   classes <- data$moisture_regime %||%
     build_cell_moisture_regime(years, window, water, data, config)
-  cells <- .cmr_cell_classes(
-    dplyr::distinct(rows, lon = .data$.lon, lat = .data$.lat),
-    spec,
-    data
+  cell_dt <- unique(data.table::data.table(lon = rows$.lon, lat = rows$.lat))
+  cell_coords <- tibble::new_tibble(
+    list(lon = cell_dt$lon, lat = cell_dt$lat),
+    nrow = nrow(cell_dt)
   )
+  cells <- .cmr_cell_classes(cell_coords, spec, data)
   drivers <- .nld_row_classes(rows, classes, cells) |>
     .nld_check_classified() |>
     .nld_atl_med(opts$dry_climate)
@@ -279,7 +281,7 @@ build_n_loss_drivers <- function(
   if (isTRUE(entered$legacy)) {
     tables <- purrr::map(tables, \(t) .nb_exit_polity(t, entered))
   }
-  tables
+  purrr::map(tables, \(t) whep_carry_access(t, raw_rows, classes, data))
 }
 
 # ---- Private helpers ---------------------------------------------------------
@@ -379,38 +381,43 @@ build_n_loss_drivers <- function(
 .nld_row_classes <- function(rows, classes, cells) {
   join <- c(".lon", ".lat", ".polity", ".item", "water_regime", ".year")
   own_geo <- .nld_polity_values(classes, "moisture_regime")
-  own <- classes |>
-    ensure_columns(tibble::tibble(climate_fill_km = double())) |>
-    dplyr::transmute(
-      .lon = round(as.numeric(.data$lon), 2),
-      .lat = round(as.numeric(.data$lat), 2),
-      .polity = .env$own_geo,
-      .item = as.integer(.data$item_cbs_code),
-      water_regime = .data$water_regime,
-      .year = as.integer(.data$year),
-      moisture_regime = .data$moisture_regime,
-      method_moisture_regime = .data$method_moisture_regime,
-      climate_fill_km = .data$climate_fill_km,
-      .own = TRUE
-    )
-  cell <- dplyr::transmute(
-    cells,
-    .lon = .data$lon,
-    .lat = .data$lat,
-    .year = as.integer(.data$year),
-    .cell_regime = .data$moisture_regime,
-    .cell_method = .data$method_moisture_regime,
-    .cell_km = .data$climate_fill_km
+  n_own <- nrow(classes)
+  own_km <- if (rlang::has_name(classes, "climate_fill_km")) {
+    classes$climate_fill_km
+  } else {
+    rep(NA_real_, n_own)
+  }
+  own <- tibble::new_tibble(
+    list(
+      .lon = round(as.numeric(classes$lon), 2),
+      .lat = round(as.numeric(classes$lat), 2),
+      .polity = own_geo,
+      .item = as.integer(classes$item_cbs_code),
+      water_regime = classes$water_regime,
+      .year = as.integer(classes$year),
+      moisture_regime = classes$moisture_regime,
+      method_moisture_regime = classes$method_moisture_regime,
+      climate_fill_km = own_km,
+      .own = rep(TRUE, n_own)
+    ),
+    nrow = n_own
+  )
+  cell <- tibble::new_tibble(
+    list(
+      .lon = cells$lon,
+      .lat = cells$lat,
+      .year = as.integer(cells$year),
+      .cell_regime = cells$moisture_regime,
+      .cell_method = cells$method_moisture_regime,
+      .cell_km = cells$climate_fill_km
+    ),
+    nrow = nrow(cells)
   )
   distinct_cols <- unique(c(.nld_key(), join))
   rows |>
     .nld_key_n(distinct_cols) |>
-    dplyr::left_join(own, by = join, relationship = "many-to-one") |>
-    dplyr::left_join(
-      cell,
-      by = c(".lon", ".lat", ".year"),
-      relationship = "many-to-one"
-    ) |>
+    .nld_left_join(own, by = join) |>
+    .nld_left_join(cell, by = c(".lon", ".lat", ".year")) |>
     .nld_take_cell_class()
 }
 
@@ -420,51 +427,51 @@ build_n_loss_drivers <- function(
 # N is never read as none.
 .nld_key_n <- function(rows, cols) {
   if (!rlang::has_name(rows, "n_input_t")) {
-    return(
-      rows |>
-        dplyr::distinct(dplyr::pick(dplyr::all_of(cols))) |>
-        dplyr::mutate(.n_input_t = NA_real_)
-    )
+    dt <- data.table::setDT(as.list(rows[cols]))
+    u <- unique(dt)
+    out <- tibble::new_tibble(as.list(u), nrow = nrow(u))
+    out$.n_input_t <- rep(NA_real_, nrow(u))
+    return(whep_carry_access(out, rows))
   }
-  dplyr::summarise(
-    rows,
-    .n_input_t = max(.data$n_input_t),
-    .by = dplyr::all_of(cols)
-  )
+  dt <- data.table::setDT(as.list(rows[c(cols, "n_input_t")]))
+  agg <- dt[, lapply(.SD, max), .SDcols = "n_input_t", by = cols]
+  data.table::setnames(agg, "n_input_t", ".n_input_t")
+  out <- tibble::new_tibble(as.list(agg), nrow = nrow(agg))
+  whep_carry_access(out, rows)
 }
 
 .nld_take_cell_class <- function(rows) {
   from_cell <- is.na(rows$.own)
   .nld_check_irrigated_class(rows, from_cell)
-  reason <- dplyr::if_else(
-    is.na(rows$.item),
-    "cell_rainfed_class=no_crop_item",
-    "cell_rainfed_class=no_regime_area"
-  )
-  rows |>
-    dplyr::mutate(
-      moisture_regime = dplyr::if_else(
-        .env$from_cell,
-        .data$.cell_regime,
-        .data$moisture_regime
-      ),
-      method_moisture_regime = dplyr::if_else(
-        .env$from_cell,
-        .moisture_add_field(.data$.cell_method, .env$reason),
-        .data$method_moisture_regime
-      ),
-      climate_fill_km = dplyr::if_else(
-        .env$from_cell,
-        .data$.cell_km,
-        .data$climate_fill_km
-      )
-    ) |>
-    dplyr::select(
-      -".own",
-      -".cell_regime",
-      -".cell_method",
-      -".cell_km"
+  out <- rows
+  if (any(from_cell)) {
+    reason <- data.table::fifelse(
+      is.na(rows$.item),
+      "cell_rainfed_class=no_crop_item",
+      "cell_rainfed_class=no_regime_area"
     )
+    out$moisture_regime <- data.table::fifelse(
+      from_cell,
+      rows$.cell_regime,
+      rows$moisture_regime
+    )
+    cell_stamped <- rows$method_moisture_regime
+    cell_stamped[from_cell] <- .moisture_add_field(
+      rows$.cell_method[from_cell],
+      reason[from_cell]
+    )
+    out$method_moisture_regime <- cell_stamped
+    out$climate_fill_km <- data.table::fifelse(
+      from_cell,
+      rows$.cell_km,
+      rows$climate_fill_km
+    )
+  }
+  out$.own <- NULL
+  out$.cell_regime <- NULL
+  out$.cell_method <- NULL
+  out$.cell_km <- NULL
+  out
 }
 
 # The precipitation-only class is the class of a row with no irrigation. An
@@ -553,53 +560,107 @@ build_n_loss_drivers <- function(
   } else {
     "from_moisture_regime;dry_unmapped"
   }
-  drivers |>
-    dplyr::mutate(
-      climate = dplyr::if_else(
-        .data$moisture_regime == "wet",
-        "ATL",
-        .env$dry_val
-      ),
-      method_climate = dplyr::if_else(
-        .data$moisture_regime == "wet",
-        "from_moisture_regime",
-        .env$dry_stamp
-      ),
-      irrig_type = dplyr::case_when(
-        is.na(.data$climate) ~ NA_character_,
-        .env$rice ~ "Flooded",
-        .data$climate == "MED" & .data$water_regime == "irrigated" ~
-          "Med_average",
-        .data$climate == "MED" ~ "Rainfed",
-        .default = "Tier_1"
+  is_wet <- drivers$moisture_regime == "wet"
+  climate <- data.table::fifelse(is_wet, "ATL", dry_val)
+  method_climate <- data.table::fifelse(
+    is_wet,
+    "from_moisture_regime",
+    dry_stamp
+  )
+  is_med <- !is.na(climate) & climate == "MED"
+  irrig_type <- data.table::fifelse(
+    is.na(climate),
+    NA_character_,
+    data.table::fifelse(
+      rice,
+      "Flooded",
+      data.table::fifelse(
+        is_med & drivers$water_regime == "irrigated",
+        "Med_average",
+        data.table::fifelse(is_med, "Rainfed", "Tier_1")
       )
     )
+  )
+  out <- drivers
+  out$climate <- climate
+  out$method_climate <- method_climate
+  out$irrig_type <- irrig_type
+  out
 }
 
 # The two tables, in the caller's own key values.
 .nld_tables <- function(drivers, rows, leaching, method) {
   key <- .nld_key()
-  drivers <- dplyr::select(
-    drivers,
-    dplyr::all_of(key),
-    dplyr::all_of(.nld_loss_cols())
-  )
-  loss_keys <- if (rlang::has_name(rows, "fert_type")) {
-    rows |>
-      dplyr::filter(!is.na(.data$fert_type)) |>
-      dplyr::distinct(dplyr::pick(dplyr::all_of(c(key, "fert_type"))))
+  loss_cols <- .nld_loss_cols()
+  drv_sub <- drivers[c(key, loss_cols)]
+  if (rlang::has_name(rows, "fert_type")) {
+    keep <- !is.na(rows$fert_type)
+    lk_cols <- c(key, "fert_type")
+    if (any(keep)) {
+      dt_lk <- data.table::setDT(as.list(rows[keep, lk_cols, drop = FALSE]))
+      u_lk <- unique(dt_lk)
+      loss_keys <- tibble::new_tibble(as.list(u_lk), nrow = nrow(u_lk))
+    } else {
+      loss_keys <- tibble::new_tibble(
+        lapply(rows[lk_cols], \(v) v[integer(0L)]),
+        nrow = 0L
+      )
+    }
+    n_balance_drivers <- .nld_left_join(loss_keys, drv_sub, by = key)
   } else {
-    tidyr::expand_grid(
-      dplyr::distinct(drivers, dplyr::pick(dplyr::all_of(key))),
-      fert_type = .nld_loss_fert_types()
+    fts <- .nld_loss_fert_types()
+    n_drv <- nrow(drv_sub)
+    n_ft <- length(fts)
+    idx <- rep(seq_len(n_drv), each = n_ft)
+    out_list <- c(
+      lapply(drv_sub[key], \(v) v[idx]),
+      list(fert_type = rep(fts, times = n_drv)),
+      lapply(drv_sub[loss_cols], \(v) v[idx])
+    )
+    n_balance_drivers <- tibble::new_tibble(out_list, nrow = n_drv * n_ft)
+  }
+  leach_cols <- c(key, .nld_leaching_cols(method))
+  n_balance_leaching_drivers <- tibble::new_tibble(
+    as.list(leaching[leach_cols]),
+    nrow = nrow(leaching)
+  )
+  list(
+    n_balance_drivers = whep_carry_access(n_balance_drivers, drivers, rows),
+    n_balance_leaching_drivers = whep_carry_access(
+      n_balance_leaching_drivers,
+      leaching,
+      rows
+    )
+  )
+}
+
+# Many-to-one left join on `by` via data.table match indexing, preserving
+# `x`'s row order and restricted-input attributes without copying `x`'s columns.
+.nld_left_join <- function(x, y, by) {
+  n_x <- nrow(x)
+  add_cols <- setdiff(names(y), by)
+  if (n_x == 0L) {
+    out <- x
+    for (col in add_cols) {
+      out[[col]] <- y[[col]][integer(0L)]
+    }
+    return(whep_carry_access(out, x, y))
+  }
+  dt_y <- data.table::setDT(as.list(y[by]))
+  if (nrow(dt_y) > 0L && anyDuplicated(dt_y, by = by) > 0L) {
+    cli::cli_abort(
+      "Duplicate join keys in many-to-one join on {.field {by}}."
     )
   }
-  list(
-    n_balance_drivers = loss_keys |>
-      dplyr::left_join(drivers, by = key, relationship = "many-to-one") |>
-      tibble::as_tibble(),
-    n_balance_leaching_drivers = leaching |>
-      dplyr::select(dplyr::all_of(c(key, .nld_leaching_cols(method)))) |>
-      tibble::as_tibble()
-  )
+  dt_x <- data.table::setDT(as.list(x[by]))
+  idx <- if (nrow(dt_y) == 0L) {
+    rep(NA_integer_, n_x)
+  } else {
+    dt_y[dt_x, on = by, which = TRUE]
+  }
+  out <- x
+  for (col in add_cols) {
+    out[[col]] <- y[[col]][idx]
+  }
+  whep_carry_access(out, x, y)
 }

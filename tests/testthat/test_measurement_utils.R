@@ -664,3 +664,69 @@ testthat::test_that("check_numeric_bounds aborts on invalid contracts", {
     class = "whep_error_bounds_column"
   )
 })
+
+testthat::test_that("fast unit matching and bounds handle special-value extremes", {
+  # Multi-unit vector with invalid code late in the vector still aborts cleanly.
+  units_ok <- rep(c("ha", "kha", "Mha", "km2"), 50L)
+  vals <- seq_along(units_ok) * 1.5
+  out_area <- whep::convert_area_to_kha(vals, units_ok)
+  testthat::expect_type(out_area, "double")
+  testthat::expect_null(attributes(out_area))
+  testthat::expect_equal(
+    out_area[1:4],
+    c(1.5 / 1000, 3, 4.5 * 1000, 6 / 10),
+    tolerance = 1e-15
+  )
+
+  units_bad <- units_ok
+  units_bad[[199L]] <- "bogus"
+  testthat::expect_error(
+    whep::convert_area_to_kha(vals, units_bad),
+    class = "whep_error_measurement_unit"
+  )
+  testthat::expect_error(
+    whep::convert_to_share(vals, replace(rep("%", 200L), 180L, "pct")),
+    class = "whep_error_measurement_unit"
+  )
+
+  # All-NA, all-NaN, all-Inf, all--Inf, and mixed bounds without warnings.
+  df <- tibble::tibble(
+    all_na = c(NA_real_, NA_real_),
+    all_nan = c(NaN, NaN),
+    all_inf = c(Inf, Inf),
+    all_ninf = c(-Inf, -Inf),
+    mixed = c(-Inf, 0)
+  )
+  rules <- tibble::tribble(
+    ~column,    ~lower, ~upper, ~lower_inclusive, ~allow_na, ~allow_nonfinite,
+    "all_na",   0,      10,     TRUE,             TRUE,      FALSE,
+    "all_nan",  0,      10,     TRUE,             TRUE,      FALSE,
+    "all_inf",  0,      10,     TRUE,             TRUE,      TRUE,
+    "all_ninf", 0,      10,     TRUE,             TRUE,      FALSE,
+    "mixed",    0,      10,     FALSE,            TRUE,      FALSE
+  )
+  testthat::expect_no_warning(
+    diags <- whep::check_numeric_bounds(df, rules)
+  )
+  testthat::expect_null(attr(diags, ".internal.selfref"))
+  testthat::expect_equal(
+    diags$rule[diags$column == "all_na"],
+    character(0L)
+  )
+  testthat::expect_equal(
+    diags$rule[diags$column == "all_nan"],
+    c("nan_value", "nan_value")
+  )
+  testthat::expect_equal(
+    diags$rule[diags$column == "all_inf"],
+    c("above_upper", "above_upper")
+  )
+  testthat::expect_equal(
+    diags$rule[diags$column == "all_ninf"],
+    c("nonfinite_value", "nonfinite_value")
+  )
+  testthat::expect_equal(
+    diags$rule[diags$column == "mixed"],
+    c("nonfinite_value", "below_lower")
+  )
+})

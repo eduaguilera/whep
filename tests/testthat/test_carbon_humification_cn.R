@@ -695,3 +695,43 @@ test_that("diagnose_humification_cn_drift distinguishes equilibrium vs shared_ba
   expect_true(all(is.na(z_res$summary$mean_final_soc_diff_pct)))
   expect_false(any(is.nan(z_res$summary$mean_final_soc_diff_pct)))
 })
+
+test_that("diagnose_humification_cn_drift preserves ragged series order, restricted provenance, and no selfref", {
+  # Unsorted ragged panel with a 1-year series, a 2-year gap series, and a
+  # 3-year series, preserving first-appearance series order.
+  panel <- tibble::tribble(
+    ~cell_id, ~land_use,  ~year, ~c_input_t_ha, ~h_base, ~k_rate, ~cn_ratio,
+    2L,       "pasture",  2002L, 3.0,           0.25,    0.02,    52,
+    1L,       "natural",  2000L, 4.0,           0.30,    0.02,    60,
+    2L,       "pasture",  2000L, 3.0,           0.25,    0.02,    50,
+    3L,       "cropland", 2001L, 2.5,           0.15,    0.03,    45,
+    3L,       "cropland", 2000L, 2.5,           0.15,    0.03,    40,
+    3L,       "cropland", 2002L, 2.5,           0.15,    0.03,    50
+  )
+  panel_r <- panel
+  panel_r$data_access <- "restricted"
+  panel_r <- whep::whep_carry_access(panel_r)
+  panel_r$data_access <- NULL
+
+  res <- whep::diagnose_humification_cn_drift(
+    panel_r,
+    sensitivities = c(-0.5, 0)
+  )
+  expect_identical(res$series$cell_id, c(2L, 2L, 1L, 1L, 3L, 3L))
+  expect_identical(res$series$n_years, c(2L, 2L, 1L, 1L, 3L, 3L))
+  # Mass conservation on ragged dt_yr = 2 step
+  tr <- res$trajectories
+  step_c2 <- tr[tr$cell_id == 2L & tr$sensitivity == -0.5, ]
+  expect_identical(step_c2$dt_yr, c(1, 2))
+  expect_equal(
+    step_c2$soc_t_ha[[2L]] - step_c2$soc_t_ha[[1L]],
+    step_c2$humified_c_t_ha[[2L]] * 2 - step_c2$mineralized_c_t_ha[[2L]],
+    tolerance = 1e-12
+  )
+  expect_identical(whep::whep_data_access(res$series), "restricted")
+  expect_identical(whep::whep_data_access(res$summary), "restricted")
+  expect_identical(whep::whep_data_access(res$trajectories), "restricted")
+  expect_null(attr(res$series, ".internal.selfref"))
+  expect_null(attr(res$summary, ".internal.selfref"))
+  expect_null(attr(res$trajectories, ".internal.selfref"))
+})

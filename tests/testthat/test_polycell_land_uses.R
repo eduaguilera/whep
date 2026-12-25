@@ -899,3 +899,86 @@ test_that("luh2 grassland source and reporting_polity_code work without area_cod
     "Cannot determine polity key"
   )
 })
+
+test_that("build_polycell_land_uses preserves restricted provenance and drops selfref", {
+  r_crop <- whep::whep_carry_access(
+    dplyr::mutate(.plu_fx_cropland(), data_access = "restricted")
+  )
+  out_cap <- whep::build_polycell_land_uses(
+    overfull_method = "cap",
+    data = .plu_fx_data(
+      cropland_level = dplyr::mutate(r_crop, cropland_ha = c(120, 6))
+    )
+  )
+  expect_identical(whep::whep_data_access(out_cap), "restricted")
+  expect_s3_class(out_cap, "whep_restricted_tbl")
+  expect_null(attr(out_cap, ".internal.selfref"))
+
+  out_spill <- whep::build_polycell_land_uses(
+    overfull_method = "spillover",
+    data = .plu_fx_data(
+      cropland_level = dplyr::mutate(r_crop, cropland_ha = c(120, 6))
+    )
+  )
+  expect_identical(whep::whep_data_access(out_spill), "restricted")
+  expect_s3_class(out_spill, "whep_restricted_tbl")
+  expect_null(attr(out_spill, ".internal.selfref"))
+
+  # Unmarked inputs stay clean tbl_df without .internal.selfref
+  pub <- .plu_run()
+  expect_identical(whep::whep_data_access(pub), "unknown")
+  expect_null(attr(pub, ".internal.selfref"))
+})
+
+test_that("spillover fast path handles multi-ring nonforest then forest pools", {
+  support <- tibble::tribble(
+    ~polycell_id, ~lon, ~lat, ~polity_code,    ~year, ~land_area_ha,
+    "C0",         0.25, 0.25, "AUS-1901-2025", 2000L, 100,
+    "C1",         0.75, 0.25, "AUS-1901-2025", 2000L, 100,
+    "C2",         1.75, 0.25, "AUS-1901-2025", 2000L, 100
+  )
+  pattern <- tibble::tribble(
+    ~lon, ~lat, ~year, ~land_use, ~fraction,
+    0.25, 0.25, 2000L, "cropland", 0.90,
+    0.25, 0.25, 2000L, "natural",  0.10,
+    0.75, 0.25, 2000L, "cropland", 0.10,
+    0.75, 0.25, 2000L, "natural",  0.90,
+    1.75, 0.25, 2000L, "cropland", 0.10,
+    1.75, 0.25, 2000L, "natural",  0.90
+  )
+  nsplit <- tibble::tribble(
+    ~lon, ~lat, ~nonforest_share,
+    0.25, 0.25, 0.5,
+    0.75, 0.25, 0.2,
+    1.75, 0.25, 1.0
+  )
+  crop <- tibble::tribble(
+    ~polity_code,    ~year, ~cropland_ha, ~source,
+    "AUS-1901-2025", 2000L, 250,          "fao"
+  )
+  out <- whep::build_polycell_land_uses(
+    overfull_method = "spillover",
+    data = .plu_fx_data(
+      polycell_support = support,
+      pattern = pattern,
+      cropland_level = crop,
+      grassland_level = .plu_fx_grassland()[0L, ],
+      natural_split = nsplit
+    )
+  )
+  # Every polycell partitions its 100 ha exactly and reaches ring 3 (C2)
+  totals <- out |>
+    dplyr::summarise(total = sum(.data$area_ha), .by = "polycell_id")
+  expect_equal(totals$total, c(100, 100, 100), tolerance = 1e-9)
+  c2_crop <- dplyr::filter(
+    out,
+    .data$polycell_id == "C2",
+    .data$land_use == "cropland"
+  )
+  expect_equal(c2_crop$spillover_max_ring, 3L)
+  expect_equal(
+    sum(out$area_ha[out$land_use == "cropland"]),
+    250,
+    tolerance = 1e-9
+  )
+})

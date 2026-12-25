@@ -122,17 +122,15 @@
 check_table_schema <- function(data, schema) {
   .validate_schema_data(data)
   spec <- .parse_table_schema(schema)
-  column_diagnostics <- spec$columns |>
-    purrr::map(.schema_column_diagnostics, data = data) |>
-    purrr::list_rbind()
-
-  dplyr::bind_rows(
-    .schema_table_diagnostics(data, spec),
-    column_diagnostics,
-    .schema_extra_diagnostics(data, spec),
-    .schema_key_diagnostics(data, spec)
-  ) |>
-    vctrs::vec_cast(.schema_diagnostics_prototype())
+  col_diags <- lapply(spec$columns, .schema_column_diagnostics, data = data)
+  parts <- c(
+    list(.schema_empty_diagnostic(data, spec)),
+    list(.schema_order_diagnostic(data, spec)),
+    col_diags,
+    list(.schema_extra_diagnostics(data, spec)),
+    list(.schema_key_diagnostics(data, spec))
+  )
+  .schema_rbind_diags(parts)
 }
 
 #' Assert that a table conforms to a declarative schema.
@@ -165,14 +163,18 @@ check_table_schema <- function(data, schema) {
 #' assert_table_schema(data, schema)
 assert_table_schema <- function(data, schema, arg = "data") {
   diagnostics <- check_table_schema(data, schema)
-  .warn_schema_diagnostics(
-    dplyr::filter(diagnostics, severity == "warning"),
-    arg
-  )
-  .abort_schema_diagnostics(
-    dplyr::filter(diagnostics, severity == "error"),
-    arg
-  )
+  if (nrow(diagnostics) == 0L) {
+    return(invisible(data))
+  }
+  sev <- diagnostics$severity
+  warn_idx <- which(sev == "warning")
+  if (length(warn_idx) > 0L) {
+    .warn_schema_diagnostics(vctrs::vec_slice(diagnostics, warn_idx), arg)
+  }
+  err_idx <- which(sev == "error")
+  if (length(err_idx) > 0L) {
+    .abort_schema_diagnostics(vctrs::vec_slice(diagnostics, err_idx), arg)
+  }
   invisible(data)
 }
 
@@ -630,13 +632,6 @@ empty_table_from_schema <- function(schema) {
   )
 }
 
-.schema_table_diagnostics <- function(data, spec) {
-  dplyr::bind_rows(
-    .schema_empty_diagnostic(data, spec),
-    .schema_order_diagnostic(data, spec)
-  )
-}
-
 .schema_empty_diagnostic <- function(data, spec) {
   if (spec$allow_empty || nrow(data) > 0) {
     return(.schema_diagnostics_prototype())
@@ -693,30 +688,48 @@ empty_table_from_schema <- function(schema) {
   if (!rlang::has_name(data, column$name)) {
     return(.schema_missing_diagnostic(column))
   }
-  values <- data[[column$name]]
+  values <- .subset2(data, column$name)
   mismatch <- .schema_type_diagnostic(values, column)
-  if (nrow(mismatch) > 0) {
+  if (!is.null(mismatch) && nrow(mismatch) > 0L) {
     return(mismatch)
   }
-  found <- dplyr::bind_rows(
-    .schema_missing_value_rows(values, column),
-    .schema_bound_rows(values, column, "min"),
-    .schema_bound_rows(values, column, "max"),
-    .schema_allowed_rows(values, column),
-    .schema_unique_rows(values, column)
-  )
+  bounds <- .schema_bound_diags(values, column)
+  found <- .schema_rbind_diags(c(
+    list(.schema_missing_value_rows(values, column)),
+    bounds,
+    list(.schema_allowed_rows(values, column)),
+    list(.schema_unique_rows(values, column))
+  ))
   # Nothing to order in an empty or single-row result, and a clean column --
   # the common case -- is empty: skipping the no-op sort is most of the
   # remaining cost of a check.
   if (nrow(found) < 2L) {
     return(found)
   }
-  dplyr::arrange(found, row, rule)
+  ord <- order(found$row, found$rule, method = "radix")
+  vctrs::vec_slice(found, ord)
+}
+
+.schema_rbind_diags <- function(parts) {
+  non_empty <- vapply(
+    parts,
+    function(x) !is.null(x) && nrow(x) > 0L,
+    logical(1L)
+  )
+  parts <- parts[non_empty]
+  if (length(parts) == 0L) {
+    return(.schema_diagnostics_prototype())
+  }
+  if (length(parts) == 1L) {
+    return(parts[[1L]])
+  }
+  dt <- data.table::rbindlist(parts)
+  tibble::new_tibble(as.list(dt), nrow = nrow(dt))
 }
 
 .schema_missing_diagnostic <- function(column) {
   if (!column$required) {
-    return(.schema_diagnostics_prototype())
+    return(NULL)
   }
   .schema_diagnostic(
     rule = "missing_column",
@@ -730,7 +743,7 @@ empty_table_from_schema <- function(schema) {
 
 .schema_type_diagnostic <- function(values, column) {
   if (column$type == "any" || vctrs::vec_is(values, column$prototype)) {
-    return(.schema_diagnostics_prototype())
+    return(NULL)
   }
   .schema_diagnostic(
     rule = "type_mismatch",
@@ -743,11 +756,11 @@ empty_table_from_schema <- function(schema) {
 }
 
 .schema_missing_value_rows <- function(values, column) {
-  if (column$allow_missing) {
-    return(.schema_diagnostics_prototype())
+  if (column$allow_missing || !anyNA(values)) {
+    return(NULL)
   }
-  .schema_flagged_rows(
-    is.na(values),
+  .schema_flagged_indices(
+    which(is.na(values)),
     values,
     column,
     "missing_value",
@@ -755,32 +768,77 @@ empty_table_from_schema <- function(schema) {
   )
 }
 
-.schema_bound_rows <- function(values, column, field) {
-  bound <- column[[field]]
-  if (is.null(bound)) {
-    return(.schema_diagnostics_prototype())
+.schema_bound_diags <- function(values, column) {
+  has_min <- !is.null(column$min)
+  has_max <- !is.null(column$max)
+  if ((!has_min && !has_max) || length(values) == 0L) {
+    return(list())
   }
-  flagged <- if (field == "min") {
-    !is.na(values) & values < bound
-  } else {
-    !is.na(values) & values > bound
+  raw_vals <- if (column$type == "Date") unclass(values) else values
+  out <- list()
+  if (has_min) {
+    v_min <- min(raw_vals)
+    if (is.na(v_min)) {
+      v_min <- suppressWarnings(min(raw_vals, na.rm = TRUE))
+    }
+    b_min <- if (column$type == "Date") unclass(column$min) else column$min
+    if (v_min < b_min) {
+      out[[length(out) + 1L]] <- .schema_flagged_indices(
+        which(raw_vals < b_min),
+        values,
+        column,
+        "below_min",
+        stringr::str_c("min is ", .schema_format(column$min))
+      )
+    }
   }
-  rule <- if (field == "min") "below_min" else "above_max"
-  .schema_flagged_rows(
-    flagged,
-    values,
-    column,
-    rule,
-    stringr::str_c(field, " is ", .schema_format(bound))
-  )
+  if (has_max) {
+    v_max <- max(raw_vals)
+    if (is.na(v_max)) {
+      v_max <- suppressWarnings(max(raw_vals, na.rm = TRUE))
+    }
+    b_max <- if (column$type == "Date") unclass(column$max) else column$max
+    if (v_max > b_max) {
+      out[[length(out) + 1L]] <- .schema_flagged_indices(
+        which(raw_vals > b_max),
+        values,
+        column,
+        "above_max",
+        stringr::str_c("max is ", .schema_format(column$max))
+      )
+    }
+  }
+  out
 }
 
 .schema_allowed_rows <- function(values, column) {
-  if (is.null(column$allowed)) {
-    return(.schema_diagnostics_prototype())
+  if (is.null(column$allowed) || length(values) == 0L) {
+    return(NULL)
   }
-  .schema_flagged_rows(
-    !is.na(values) & !vctrs::vec_in(values, column$allowed),
+  if (column$type == "character") {
+    allowed_ok <- c(column$allowed, NA_character_)
+    hit <- data.table::chmatch(values, allowed_ok, nomatch = 0L)
+    if (all(hit > 0L)) {
+      return(NULL)
+    }
+    cand <- which(hit == 0L)
+    bad <- cand[!vctrs::vec_in(values[cand], column$allowed)]
+  } else {
+    na_val <- vctrs::vec_cast(NA, column$prototype)
+    allowed_ok <- c(column$allowed, na_val)
+    hit <- match(values, allowed_ok, nomatch = 0L)
+    if (all(hit > 0L)) {
+      return(NULL)
+    }
+    cand <- which(hit == 0L)
+    vals_cand <- vctrs::vec_slice(values, cand)
+    bad <- cand[!is.na(vals_cand) & !vctrs::vec_in(vals_cand, column$allowed)]
+  }
+  if (length(bad) == 0L) {
+    return(NULL)
+  }
+  .schema_flagged_indices(
+    bad,
     values,
     column,
     "not_allowed",
@@ -792,11 +850,23 @@ empty_table_from_schema <- function(schema) {
 }
 
 .schema_unique_rows <- function(values, column) {
-  if (!column$unique) {
-    return(.schema_diagnostics_prototype())
+  if (!column$unique || length(values) < 2L) {
+    return(NULL)
   }
-  .schema_flagged_rows(
-    vctrs::vec_duplicate_detect(values),
+  has_dup <- if (
+    !is.object(values) &&
+      is.null(dim(values)) &&
+      (is.character(values) || is.integer(values) || is.logical(values))
+  ) {
+    anyDuplicated(values) > 0L
+  } else {
+    vctrs::vec_duplicate_any(values)
+  }
+  if (!has_dup) {
+    return(NULL)
+  }
+  .schema_flagged_indices(
+    which(vctrs::vec_duplicate_detect(values)),
     values,
     column,
     "duplicate_value",
@@ -804,10 +874,9 @@ empty_table_from_schema <- function(schema) {
   )
 }
 
-.schema_flagged_rows <- function(flagged, values, column, rule, detail) {
-  rows <- which(flagged)
+.schema_flagged_indices <- function(rows, values, column, rule, detail) {
   if (length(rows) == 0L) {
-    return(.schema_diagnostics_prototype())
+    return(NULL)
   }
   .schema_diagnostic(
     rule = rule,
@@ -821,10 +890,17 @@ empty_table_from_schema <- function(schema) {
 
 .schema_key_diagnostics <- function(data, spec) {
   key <- spec$key
-  if (length(key) == 0 || !all(key %in% names(data)) || nrow(data) == 0) {
-    return(.schema_diagnostics_prototype())
+  if (length(key) == 0L || !all(key %in% names(data)) || nrow(data) < 2L) {
+    return(NULL)
   }
-  keys <- data[, key, drop = FALSE]
+  col_list <- stats::setNames(
+    lapply(key, function(col) .subset2(data, col)),
+    key
+  )
+  keys <- tibble::new_tibble(col_list, nrow = nrow(data))
+  if (!vctrs::vec_duplicate_any(keys)) {
+    return(NULL)
+  }
   rows <- which(vctrs::vec_duplicate_detect(keys))
   .schema_diagnostic(
     rule = "duplicate_key",
@@ -836,15 +912,18 @@ empty_table_from_schema <- function(schema) {
     column = NA_character_,
     severity = "error",
     row = rows,
-    value = .schema_key_labels(keys, rows)
+    value = .schema_key_labels(col_list, rows)
   )
 }
 
-.schema_key_labels <- function(keys, rows) {
-  keys |>
-    vctrs::vec_slice(rows) |>
-    purrr::map(.schema_format) |>
-    purrr::pmap_chr(function(...) stringr::str_c(..., sep = " | "))
+.schema_key_labels <- function(col_list, rows) {
+  formatted <- lapply(col_list, function(col) {
+    .schema_format(vctrs::vec_slice(col, rows))
+  })
+  if (length(formatted) == 1L) {
+    return(formatted[[1L]])
+  }
+  do.call(paste, c(formatted, list(sep = " | ")))
 }
 
 .schema_format <- function(values) {

@@ -1352,6 +1352,74 @@ testthat::test_that("all panel methods survive 0-, 1-, 2-, 3-, and 4-anchor edge
   }
 })
 
+testthat::test_that("impute_whep_panel contiguous span path matches segment_col path on shuffled multi-group input", {
+  # Interleave rows from two groups and two items in scrambled year order,
+  # carrying an extra unused metadata column to verify narrow projection.
+  df <- tibble::tibble(
+    polity_code = c(
+      "B",
+      "A",
+      "B",
+      "A",
+      "B",
+      "A",
+      "B",
+      "A",
+      "B",
+      "A",
+      "B",
+      "A"
+    ),
+    item_code = rep(c(1L, 1L, 1L, 1L, 1L, 1L), 2L),
+    year = c(
+      2005L,
+      2003L,
+      2001L,
+      2005L,
+      2004L,
+      2001L,
+      2002L,
+      2004L,
+      2003L,
+      2002L,
+      2000L,
+      2000L
+    ),
+    value = c(150, 40, NA, 60, 140, NA, NA, 50, 120, NA, NA, NA),
+    proxy = c(15, 4, 10, 6, 14, 2, 11, 5, 12, 3, 9, 1),
+    extra_meta = paste0("row_", seq_len(12L)),
+    seg = rep(1L, 12L)
+  )
+
+  fast <- impute_whep_panel(
+    df,
+    value,
+    time_col = year,
+    .by = c("polity_code", "item_code"),
+    method = "ssm_proxy",
+    options = list(proxy_col = "proxy", proxy_beta = 1.0)
+  )
+  via_seg <- impute_whep_panel(
+    df,
+    value,
+    time_col = year,
+    .by = c("polity_code", "item_code"),
+    method = "ssm_proxy",
+    options = list(proxy_col = "proxy", proxy_beta = 1.0, segment_col = "seg")
+  )
+
+  expected_ord <- order(df$polity_code, df$item_code, df$year)
+  testthat::expect_null(attr(fast, ".internal.selfref"))
+  testthat::expect_identical(fast$extra_meta, df$extra_meta[expected_ord])
+  testthat::expect_identical(fast$extra_meta, via_seg$extra_meta)
+  testthat::expect_identical(fast$polity_code, via_seg$polity_code)
+  testthat::expect_identical(fast$year, via_seg$year)
+  testthat::expect_identical(fast$value, via_seg$value)
+  testthat::expect_identical(fast$sd_log, via_seg$sd_log)
+  testthat::expect_identical(fast$status, via_seg$status)
+  testthat::expect_identical(fast$distance, via_seg$distance)
+  testthat::expect_identical(fast$gap_position, via_seg$gap_position)
+})
 
 testthat::test_that("leave-one-out peer median matches direct median on odd/even/tied peer pools and non-contiguous segments", {
   yrs <- 2000L:2005L

@@ -704,3 +704,68 @@ testthat::test_that("persisted row denominators and layer provenance match domai
     b$support
   )
 })
+
+testthat::test_that(".rs_close_support and .rs_audit handle vectorized edge cases and access", {
+  # Mix of below-capacity cell (1) and within-floor over-capacity cell (2)
+  x <- tibble::tribble(
+    ~cell_id, ~polity_code, ~land_area_ha, ~domain_land_area_ha, ~data_access,
+    1L,       "AAA",        40,            100,                  "restricted",
+    2L,       "AAA",        60 + 2e-7,     100,                  "restricted",
+    2L,       "BBB",        40 + 2e-7,     100,                  "restricted"
+  ) |>
+    whep::whep_carry_access()
+  closed <- whep:::.rs_close_support(x)
+  testthat::expect_identical(whep::whep_data_access(closed), "restricted")
+  testthat::expect_s3_class(closed, "whep_restricted_tbl")
+  testthat::expect_null(attr(closed, ".internal.selfref"))
+  testthat::expect_equal(closed$area_adjustment_ha[[1L]], 0)
+  testthat::expect_identical(closed$area_adjustment_method[[1L]], "none")
+  testthat::expect_lte(sum(closed$land_area_ha[2:3]), 100)
+  testthat::expect_true(all(
+    closed$area_adjustment_method[2:3] == "proportional_resolution_closure"
+  ))
+
+  # Non-constant domain_land_area_ha inside one cell must still abort
+  bad_dom <- x
+  bad_dom$domain_land_area_ha[[3L]] <- 99
+  testthat::expect_error(
+    whep:::.rs_close_support(bad_dom),
+    class = "whep_reporting_capacity"
+  )
+
+  # .rs_audit propagates restricted provenance and drops selfref
+  denom <- tibble::tribble(
+    ~cell_id, ~land_area_ha, ~water_excess_ha,
+    1L,       100,           0,
+    2L,       100,           0,
+    3L,       50,            0
+  )
+  aud <- whep:::.rs_audit(closed, denom)
+  testthat::expect_identical(whep::whep_data_access(aud), "restricted")
+  testthat::expect_null(attr(aud, ".internal.selfref"))
+  testthat::expect_equal(aud$unrepresented_land_ha[[3L]], 50)
+})
+
+testthat::test_that(".rs_geom_in_wkb hash path matches empty, equal, and disjoint geometries", {
+  testthat::skip_if_not_installed("sf")
+  g <- sf::st_sfc(
+    .reporting_test_rect(10.1, 10.2),
+    .reporting_test_rect(10.2, 10.3),
+    .reporting_test_rect(10.3, 10.4),
+    crs = 4326
+  )
+  ref <- sf::st_sfc(
+    .reporting_test_rect(10.2, 10.3),
+    .reporting_test_rect(10.5, 10.6),
+    crs = 4326
+  )
+  testthat::expect_identical(
+    whep:::.rs_geom_in_wkb(g, ref),
+    c(FALSE, TRUE, FALSE)
+  )
+  testthat::expect_identical(whep:::.rs_geom_in_wkb(g[0L], ref), logical(0L))
+  testthat::expect_identical(
+    whep:::.rs_geom_in_wkb(g, ref[0L]),
+    c(FALSE, FALSE, FALSE)
+  )
+})

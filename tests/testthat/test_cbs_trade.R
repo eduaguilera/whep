@@ -1067,3 +1067,48 @@ test_that(".cbs_trade_union_mismatches detects containment splits and boundaries
     0L
   )
 })
+
+test_that(".add_recovered_sources anti-joins existing keys and .extract_source_lookup keeps schema", {
+  src <- data.table::data.table(
+    year = 2010L,
+    polity_code = "ESP-1975-2025",
+    item_cbs_code = 2511L,
+    element = "import",
+    source = "FBS_New",
+    fao_flag = "A"
+  )
+  rec <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~source,        ~fao_flag,
+    2010L, "ESP-1975-2025", 2511L,          "import", "FAOSTAT_trade", "I",
+    2010L, "ESP-1975-2025", 2513L,          "import", "FAOSTAT_trade", "A",
+    2010L, "ESP-1975-2025", 2513L,          "import", "FAOSTAT_trade", "E"
+  )
+  out <- whep:::.add_recovered_sources(src, rec)
+  expect_equal(nrow(out), 2L)
+  # Existing key keeps original CBS source; new key deduplicates to first row.
+  expect_equal(
+    out[item_cbs_code == 2511L]$source,
+    "FBS_New"
+  )
+  expect_equal(
+    out[item_cbs_code == 2513L]$fao_flag,
+    "A"
+  )
+
+  # When every recovered key already exists, returns existing lookup unchanged.
+  out_same <- whep:::.add_recovered_sources(src, rec[1L, ])
+  expect_equal(nrow(out_same), 1L)
+  expect_equal(out_same$source, "FBS_New")
+
+  # .extract_source_lookup does not mutate a tibble caller and drops extra cols.
+  cbs_tbl <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~source,   ~fao_flag, ~value,
+    2010L, "ESP-1975-2025", 2511L,          "import", "FBS_New", "A",       10,
+    2010L, "ESP-1975-2025", 2511L,          "import", "FBS_Old", "E",       12
+  )
+  lk <- whep:::.extract_source_lookup(cbs_tbl)
+  expect_false("value" %in% names(lk))
+  expect_equal(nrow(lk), 1L)
+  expect_equal(lk$source, "FBS_New")
+  expect_equal(nrow(cbs_tbl), 2L)
+})

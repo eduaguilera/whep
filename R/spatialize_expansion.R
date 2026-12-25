@@ -172,6 +172,13 @@ diagnose_spatialize_expansion <- function(
   rm(alloc_none, alloc_exp)
 
   out <- .spe_diag_combine(cell_res$by_item, br_none, br_exp, group_cols)
+  out <- whep_carry_access(
+    out,
+    country_areas,
+    crop_patterns,
+    gridded_cropland,
+    country_grid
+  )
   attr(out, "summary") <- .spe_diag_summary(
     out,
     geo_col = geo_col,
@@ -254,32 +261,44 @@ diagnose_spatialize_expansion <- function(
 ) {
   cell_cols <- .compartment_cell_cols(work)
   unit_keyed <- "level_polity_code" %in% opts$alloc_cols
+  local_cell_cols <- setdiff(cell_cols, c("polity_code", "area_code"))
+
   if (is.null(capacity_country)) {
     capacity_country <- unique(
       work[, c(cell_cols, "rf_capacity", "ir_capacity"), with = FALSE],
-      by = cell_cols
+      by = local_cell_cols
     )
-  } else {
+  } else if (!data.table::is.data.table(capacity_country)) {
     capacity_country <- data.table::as.data.table(capacity_country)
   }
 
-  ir_res <- .spe_expand_regime(
+  cap_cells <- .spe_build_cap_cells(
     work,
     capacity_country,
     cell_cols,
-    unit_keyed,
+    local_cell_cols,
+    unit_keyed
+  )
+  work[cap_cells, .spe_cid := i..spe_cid, on = local_cell_cols]
+
+  ir_res <- .spe_expand_regime(
+    work,
+    cap_cells,
+    cell_cols,
     regime = "irrigated",
     tolerance = tolerance
   )
   rf_res <- .spe_expand_regime(
     ir_res$work,
-    capacity_country,
+    cap_cells,
     cell_cols,
-    unit_keyed,
     regime = "rainfed",
     tolerance = tolerance
   )
-  list(work = rf_res$work, moved = isTRUE(ir_res$moved) || isTRUE(rf_res$moved))
+  list(
+    work = .spe_drop_temp_cols(rf_res$work),
+    moved = isTRUE(ir_res$moved) || isTRUE(rf_res$moved)
+  )
 }
 
 .spe_regime_cols <- function(regime) {
@@ -304,111 +323,117 @@ diagnose_spatialize_expansion <- function(
 
 .spe_expand_regime <- function(
   work,
-  capacity_country,
+  cap_cells,
   cell_cols,
-  unit_keyed,
   regime,
   tolerance = 1e-4
 ) {
   cols <- .spe_regime_cols(regime)
-  local_cell_cols <- setdiff(cell_cols, c("polity_code", "area_code"))
+  n_cells <- nrow(cap_cells)
+  work_cid <- work[[".spe_cid"]]
+  val_vec <- as.numeric(work[[cols$val]])
 
-  cap_cells <- .spe_build_cap_cells(
-    work,
-    capacity_country,
-    cell_cols,
-    local_cell_cols,
-    unit_keyed
-  )
-
-  work[cap_cells, .spe_cid := i..spe_cid, on = local_cell_cols]
-  work[cap_cells, .spe_unit := i..spe_unit, on = ".spe_cid"]
-
-  cell_tot <- work[,
-    list(.spe_tot = sum(.SD[[1L]], na.rm = TRUE)),
-    by = .spe_cid,
-    .SDcols = cols$val
+  cell_tot <- data.table::data.table(
+    .spe_cid = work_cid,
+    .spe_tot = data.table::fcoalesce(val_vec, 0)
+  )[,
+    lapply(.SD, sum),
+    by = ".spe_cid",
+    .SDcols = ".spe_tot"
   ]
-  cap_cells[, .spe_tot := 0]
-  cap_cells[cell_tot, .spe_tot := i..spe_tot, on = ".spe_cid"]
+  tot_vec <- numeric(n_cells)
+  tot_vec[cell_tot[[".spe_cid"]]] <- cell_tot[[".spe_tot"]]
 
   cap_vals <- as.numeric(cap_cells[[cols$cap]])
-  cap_cells[, .spe_cap := cap_vals]
-  cap_cells[, .spe_finite := is.finite(.spe_cap)]
-  cap_cells[,
-    .spe_excess := data.table::fifelse(
-      .spe_finite & .spe_tot > .spe_cap + tolerance & .spe_tot > 0,
-      .spe_tot - .spe_cap,
-      0
-    )
-  ]
-  cap_cells[,
-    .spe_headroom := data.table::fifelse(
-      .spe_finite & .spe_cap > 0 & .spe_cap - .spe_tot > tolerance,
-      .spe_cap - .spe_tot,
-      0
-    )
-  ]
-
-  if (all(cap_cells$.spe_excess <= 0)) {
-    return(list(work = .spe_drop_temp_cols(work), moved = FALSE))
-  }
-
-  unit_stats <- cap_cells[,
-    list(.spe_D = sum(.spe_excess), .spe_H = sum(.spe_headroom)),
-    by = .spe_unit
-  ]
-  unit_stats[,
-    .spe_tf := data.table::fifelse(
-      .spe_D > tolerance & .spe_H > tolerance,
-      pmin(1, .spe_H / .spe_D),
-      0
-    )
-  ]
-
-  if (all(unit_stats$.spe_tf <= 0)) {
-    return(list(work = .spe_drop_temp_cols(work), moved = FALSE))
-  }
-
-  cap_cells[
-    unit_stats,
-    `:=`(.spe_D = i..spe_D, .spe_H = i..spe_H, .spe_tf = i..spe_tf),
-    on = ".spe_unit"
-  ]
-  cap_cells[,
-    .spe_rel_frac := data.table::fifelse(
-      .spe_excess > 0 & .spe_tf > 0 & .spe_tot > 0,
-      .spe_tf * (.spe_excess / .spe_tot),
-      0
-    )
-  ]
-
-  work[cap_cells, .spe_rel_frac := i..spe_rel_frac, on = ".spe_cid"]
-  val_vec <- as.numeric(work[[cols$val]])
-  rel_vec <- data.table::fifelse(
-    !is.na(val_vec) & val_vec > 0 & work$.spe_rel_frac > 0,
-    val_vec * work$.spe_rel_frac,
+  is_fin <- is.finite(cap_vals)
+  excess <- data.table::fifelse(
+    is_fin & tot_vec > cap_vals + tolerance & tot_vec > 0,
+    tot_vec - cap_vals,
     0
   )
-  work[, .spe_released := rel_vec]
-  if (all(rel_vec <= 0)) {
-    return(list(work = .spe_drop_temp_cols(work), moved = FALSE))
+  if (!any(excess > 0)) {
+    return(list(work = work, moved = FALSE))
   }
 
+  headroom <- data.table::fifelse(
+    is_fin & cap_vals > 0 & cap_vals - tot_vec > tolerance,
+    cap_vals - tot_vec,
+    0
+  )
+  unit_vec <- cap_cells[[".spe_unit"]]
+  n_units <- max(unit_vec)
+  if (n_units == 1L) {
+    u_d <- sum(excess)
+    u_h <- sum(headroom)
+    u_tf <- if (u_d > tolerance && u_h > tolerance) min(1, u_h / u_d) else 0
+    if (u_tf <= 0) {
+      return(list(work = work, moved = FALSE))
+    }
+    cell_h <- rep.int(u_h, n_cells)
+    cell_tf <- rep.int(u_tf, n_cells)
+  } else {
+    u_dt <- data.table::data.table(
+      .spe_unit = unit_vec,
+      .spe_D = excess,
+      .spe_H = headroom
+    )[,
+      lapply(.SD, sum),
+      by = ".spe_unit",
+      .SDcols = c(".spe_D", ".spe_H")
+    ]
+    u_d_v <- numeric(n_units)
+    u_h_v <- numeric(n_units)
+    u_d_v[u_dt[[".spe_unit"]]] <- u_dt[[".spe_D"]]
+    u_h_v[u_dt[[".spe_unit"]]] <- u_dt[[".spe_H"]]
+    u_tf_v <- data.table::fifelse(
+      u_d_v > tolerance & u_h_v > tolerance,
+      pmin(1, u_h_v / u_d_v),
+      0
+    )
+    if (!any(u_tf_v > 0)) {
+      return(list(work = work, moved = FALSE))
+    }
+    cell_h <- u_h_v[unit_vec]
+    cell_tf <- u_tf_v[unit_vec]
+  }
+
+  rel_frac_cell <- data.table::fifelse(
+    excess > 0 & cell_tf > 0 & tot_vec > 0,
+    cell_tf * (excess / tot_vec),
+    0
+  )
+  row_rf <- rel_frac_cell[work_cid]
+  rel_pos <- !is.na(val_vec) & val_vec > 0 & row_rf > 0
+  if (!any(rel_pos)) {
+    return(list(work = work, moved = FALSE))
+  }
+
+  rel_idx <- which(rel_pos)
+  rel_amt <- val_vec[rel_idx] * row_rf[rel_idx]
   data.table::set(
     work,
-    i = which(rel_vec > 0),
+    i = rel_idx,
     j = cols$val,
-    value = val_vec[rel_vec > 0] - rel_vec[rel_vec > 0]
+    value = val_vec[rel_idx] - rel_amt
   )
 
-  demands <- work[
-    .spe_released > 0,
-    list(.spe_demand = sum(.spe_released)),
-    by = .(.spe_unit, item_prod_code)
+  demands <- data.table::data.table(
+    .spe_unit = unit_vec[work_cid[rel_idx]],
+    item_prod_code = work[["item_prod_code"]][rel_idx],
+    .spe_demand = rel_amt
+  )[,
+    lapply(.SD, sum),
+    by = c(".spe_unit", "item_prod_code"),
+    .SDcols = ".spe_demand"
   ]
-  recips <- cap_cells[.spe_headroom > 0 & .spe_tf > 0]
-  recips[, .spe_h_share := .spe_headroom / .spe_H]
+
+  rec_idx <- which(headroom > 0 & cell_tf > 0)
+  recips <- cap_cells[rec_idx]
+  data.table::set(
+    recips,
+    j = ".spe_h_share",
+    value = headroom[rec_idx] / cell_h[rec_idx]
+  )
 
   adds <- recips[
     demands,
@@ -416,11 +441,18 @@ diagnose_spatialize_expansion <- function(
     allow.cartesian = TRUE,
     nomatch = 0L
   ]
-  adds[, .spe_add := .spe_demand * .spe_h_share]
-  adds <- adds[.spe_add > 0]
+  add_vals <- adds[[".spe_demand"]] * adds[[".spe_h_share"]]
+  keep_add <- add_vals > 0
+  if (!any(keep_add)) {
+    return(list(work = work, moved = FALSE))
+  }
+  data.table::set(adds, j = ".spe_add", value = add_vals)
+  if (!all(keep_add)) {
+    adds <- adds[keep_add]
+  }
 
   work <- .spe_merge_expansion(work, adds, cell_cols, cols)
-  list(work = .spe_drop_temp_cols(work), moved = nrow(adds) > 0L)
+  list(work = work, moved = TRUE)
 }
 
 .spe_build_cap_cells <- function(
@@ -449,11 +481,16 @@ diagnose_spatialize_expansion <- function(
     )
   }
 
-  cap_cells[, .spe_cid := seq_len(.N)]
+  data.table::set(cap_cells, j = ".spe_cid", value = seq_len(nrow(cap_cells)))
   if (unit_keyed) {
-    cap_cells[, .spe_unit := .GRP, by = level_polity_code]
+    u_id <- vctrs::vec_group_id(cap_cells[["level_polity_code"]])
+    data.table::set(cap_cells, j = ".spe_unit", value = as.integer(u_id))
   } else {
-    cap_cells[, .spe_unit := 1L]
+    data.table::set(
+      cap_cells,
+      j = ".spe_unit",
+      value = rep.int(1L, nrow(cap_cells))
+    )
   }
   cap_cells
 }
@@ -462,36 +499,32 @@ diagnose_spatialize_expansion <- function(
   if (nrow(adds) == 0L) {
     return(work)
   }
-  existing_keys <- unique(work[, list(.spe_cid, item_prod_code)])
-  existing_keys[, .spe_exists := TRUE]
-  adds[
-    existing_keys,
-    .spe_exists := i..spe_exists,
-    on = c(".spe_cid", "item_prod_code")
-  ]
-  adds[is.na(.spe_exists), .spe_exists := FALSE]
-
-  matched <- adds[
-    .spe_exists == TRUE,
-    list(.spe_cid, item_prod_code, .spe_add)
-  ]
-  if (nrow(matched) > 0L) {
-    work[matched, .spe_add := i..spe_add, on = c(".spe_cid", "item_prod_code")]
-    hit <- which(!is.na(work$.spe_add) & work$.spe_add > 0)
-    if (length(hit) > 0L) {
-      cur <- as.numeric(work[[cols$val]][hit])
-      cur[is.na(cur)] <- 0
+  w_keys <- data.table::data.table(
+    .spe_cid = work[[".spe_cid"]],
+    item_prod_code = work[["item_prod_code"]]
+  )
+  m_idx <- adds[w_keys, on = c(".spe_cid", "item_prod_code"), which = TRUE]
+  hit <- which(!is.na(m_idx))
+  matched_add <- logical(nrow(adds))
+  if (length(hit) > 0L) {
+    add_hit <- m_idx[hit]
+    matched_add[add_hit] <- TRUE
+    add_v <- adds[[".spe_add"]][add_hit]
+    pos_hit <- add_v > 0
+    if (any(pos_hit)) {
+      h_i <- hit[pos_hit]
+      cur <- data.table::fcoalesce(as.numeric(work[[cols$val]][h_i]), 0)
       data.table::set(
         work,
-        i = hit,
+        i = h_i,
         j = cols$val,
-        value = cur + work$.spe_add[hit]
+        value = cur + add_v[pos_hit]
       )
       if (rlang::has_name(work, cols$method)) {
-        m_cur <- work[[cols$method]][hit]
+        m_cur <- work[[cols$method]][h_i]
         data.table::set(
           work,
-          i = hit,
+          i = h_i,
           j = cols$method,
           value = data.table::fifelse(
             m_cur == "no_land",
@@ -501,31 +534,38 @@ diagnose_spatialize_expansion <- function(
         )
       }
     }
-    work[, .spe_add := NULL]
   }
 
-  new_adds <- adds[.spe_exists == FALSE]
-  if (nrow(new_adds) == 0L) {
+  if (all(matched_add)) {
     return(work)
   }
+  new_adds <- adds[!matched_add]
   new_rows <- new_adds[,
-    c(cell_cols, "item_prod_code", "rf_capacity", "ir_capacity"),
+    c(cell_cols, "item_prod_code", "rf_capacity", "ir_capacity", ".spe_cid"),
     with = FALSE
   ]
-  data.table::set(new_rows, j = cols$val, value = new_adds$.spe_add)
-  data.table::set(new_rows, j = cols$other, value = 0)
+  data.table::set(new_rows, j = cols$val, value = new_adds[[".spe_add"]])
+  data.table::set(new_rows, j = cols$other, value = rep(0, nrow(new_adds)))
   if (rlang::has_name(work, cols$method)) {
-    data.table::set(new_rows, j = cols$method, value = "capacity_expansion")
+    data.table::set(
+      new_rows,
+      j = cols$method,
+      value = rep.int("capacity_expansion", nrow(new_adds))
+    )
   }
   if (rlang::has_name(work, cols$other_method)) {
-    data.table::set(new_rows, j = cols$other_method, value = "no_land")
+    data.table::set(
+      new_rows,
+      j = cols$other_method,
+      value = rep.int("no_land", nrow(new_adds))
+    )
   }
   if (rlang::has_name(work, "method_irrigation")) {
-    crop_irr <- work[,
-      list(.spe_mi = data.table::first(method_irrigation)),
-      by = item_prod_code
-    ]
-    new_rows[crop_irr, method_irrigation := i..spe_mi, on = "item_prod_code"]
+    u_crop <- !duplicated(work[["item_prod_code"]])
+    c_codes <- work[["item_prod_code"]][u_crop]
+    c_mi <- work[["method_irrigation"]][u_crop]
+    mi_val <- c_mi[match(new_rows[["item_prod_code"]], c_codes)]
+    data.table::set(new_rows, j = "method_irrigation", value = mi_val)
   }
   data.table::rbindlist(list(work, new_rows), use.names = TRUE, fill = TRUE)
 }
@@ -573,61 +613,114 @@ diagnose_spatialize_expansion <- function(
 
 .spe_diag_cell_stats <- function(alloc_none, alloc_exp, group_cols, cell_cols) {
   row_keys <- unique(c("year", cell_cols, "item_prod_code"))
-  dt_none <- data.table::as.data.table(alloc_none)[,
-    list(
-      .spe_rf_none = sum(rainfed_ha, na.rm = TRUE),
-      .spe_ir_none = sum(irrigated_ha, na.rm = TRUE)
-    ),
-    by = row_keys
-  ]
-  dt_exp <- data.table::as.data.table(alloc_exp)[,
-    list(
-      .spe_rf_exp = sum(rainfed_ha, na.rm = TRUE),
-      .spe_ir_exp = sum(irrigated_ha, na.rm = TRUE)
-    ),
-    by = row_keys
-  ]
-  joined <- merge(dt_none, dt_exp, by = row_keys, all = TRUE)
-  joined[is.na(.spe_rf_none), .spe_rf_none := 0]
-  joined[is.na(.spe_ir_none), .spe_ir_none := 0]
-  joined[is.na(.spe_rf_exp), .spe_rf_exp := 0]
-  joined[is.na(.spe_ir_exp), .spe_ir_exp := 0]
-  joined[, `:=`(
-    .spe_tot_none = .spe_rf_none + .spe_ir_none,
-    .spe_tot_exp = .spe_rf_exp + .spe_ir_exp
-  )]
-  joined[,
-    .spe_is_new := .spe_tot_none <= 0 & .spe_tot_exp > 0
-  ]
+  n_none <- nrow(alloc_none)
+  n_exp <- nrow(alloc_exp)
 
-  distinct_new <- joined[
-    .spe_is_new == TRUE,
-    unique(.SD),
-    .SDcols = unique(c("year", cell_cols))
+  comb_cols <- lapply(row_keys, function(col) {
+    c(alloc_none[[col]], alloc_exp[[col]])
+  })
+  names(comb_cols) <- row_keys
+  comb_cols[[".spe_rf_none"]] <- c(
+    data.table::fcoalesce(as.numeric(alloc_none[["rainfed_ha"]]), 0),
+    numeric(n_exp)
+  )
+  comb_cols[[".spe_ir_none"]] <- c(
+    data.table::fcoalesce(as.numeric(alloc_none[["irrigated_ha"]]), 0),
+    numeric(n_exp)
+  )
+  comb_cols[[".spe_rf_exp"]] <- c(
+    numeric(n_none),
+    data.table::fcoalesce(as.numeric(alloc_exp[["rainfed_ha"]]), 0)
+  )
+  comb_cols[[".spe_ir_exp"]] <- c(
+    numeric(n_none),
+    data.table::fcoalesce(as.numeric(alloc_exp[["irrigated_ha"]]), 0)
+  )
+
+  joined <- data.table::setDT(comb_cols)[,
+    lapply(.SD, sum),
+    by = row_keys,
+    .SDcols = c(".spe_rf_none", ".spe_ir_none", ".spe_rf_exp", ".spe_ir_exp")
   ]
+  tot_none <- joined[[".spe_rf_none"]] + joined[[".spe_ir_none"]]
+  tot_exp <- joined[[".spe_rf_exp"]] + joined[[".spe_ir_exp"]]
+  is_new <- tot_none <= 0 & tot_exp > 0
+  data.table::set(joined, j = ".spe_tot_none", value = tot_none)
+  data.table::set(joined, j = ".spe_tot_exp", value = tot_exp)
+  data.table::set(joined, j = ".spe_is_new", value = is_new)
+  data.table::set(
+    joined,
+    j = ".spe_reloc",
+    value = 0.5 *
+      (abs(joined[[".spe_rf_exp"]] - joined[[".spe_rf_none"]]) +
+        abs(joined[[".spe_ir_exp"]] - joined[[".spe_ir_none"]]))
+  )
+  data.table::set(
+    joined,
+    j = ".spe_pos_none",
+    value = as.integer(tot_none > 0)
+  )
+  data.table::set(
+    joined,
+    j = ".spe_pos_exp",
+    value = as.integer(tot_exp > 0)
+  )
+  data.table::set(joined, j = ".spe_new_i", value = as.integer(is_new))
+  data.table::set(
+    joined,
+    j = ".spe_new_ha",
+    value = data.table::fifelse(is_new, tot_exp, 0)
+  )
+
+  n_new_distinct <- if (any(is_new)) {
+    data.table::uniqueN(
+      joined[is_new, unique(c("year", cell_cols)), with = FALSE]
+    )
+  } else {
+    0L
+  }
 
   by_item <- joined[,
-    list(
-      target_ha = sum(.spe_tot_none),
-      .spe_target_exp = sum(.spe_tot_exp),
-      n_cells_none = as.integer(sum(.spe_tot_none > 0)),
-      n_cells_expanded = as.integer(sum(.spe_tot_exp > 0)),
-      n_cells_added = as.integer(sum(.spe_is_new)),
-      area_expanded_cells_ha = sum(.spe_tot_exp[.spe_is_new]),
-      area_relocated_ha = 0.5 *
-        sum(abs(.spe_rf_exp - .spe_rf_none) + abs(.spe_ir_exp - .spe_ir_none))
-    ),
-    by = group_cols
+    lapply(.SD, sum),
+    by = group_cols,
+    .SDcols = c(
+      ".spe_tot_none",
+      ".spe_tot_exp",
+      ".spe_pos_none",
+      ".spe_pos_exp",
+      ".spe_new_i",
+      ".spe_new_ha",
+      ".spe_reloc"
+    )
   ]
+  data.table::setnames(
+    by_item,
+    c(
+      ".spe_tot_none",
+      ".spe_pos_none",
+      ".spe_pos_exp",
+      ".spe_new_i",
+      ".spe_new_ha",
+      ".spe_reloc"
+    ),
+    c(
+      "target_ha",
+      "n_cells_none",
+      "n_cells_expanded",
+      "n_cells_added",
+      "area_expanded_cells_ha",
+      "area_relocated_ha"
+    )
+  )
   max_diff <- if (nrow(by_item) == 0L) {
     0
   } else {
-    max(abs(by_item$.spe_target_exp - by_item$target_ha), na.rm = TRUE)
+    max(abs(by_item[[".spe_tot_exp"]] - by_item[["target_ha"]]), na.rm = TRUE)
   }
-  by_item[, .spe_target_exp := NULL]
+  by_item[, .spe_tot_exp := NULL]
   list(
     by_item = by_item,
-    n_expanded_cells_distinct = nrow(distinct_new),
+    n_expanded_cells_distinct = as.integer(n_new_distinct),
     max_abs_target_diff = max_diff
   )
 }

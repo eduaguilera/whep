@@ -329,53 +329,141 @@ read_admin_stats_nass <- function(
   con <- gzfile(path, "rt")
   on.exit(close(con))
   header <- readLines(con, n = 1L, skipNul = TRUE)
-  if (length(header) == 0) {
+  if (length(header) == 0L) {
     cli::cli_abort("NASS dump {.file {path}} is empty.")
   }
+  hdr_cols <- strsplit(header, "\t", fixed = TRUE)[[1L]]
+  keep_cols <- intersect(hdr_cols, names(.nass_col_types()$cols))
+  series_needles <- .nass_line_needles(hdr_cols, "SHORT_DESC", series)
+  agg_needles <- .nass_line_needles(hdr_cols, "AGG_LEVEL_DESC", agg_levels)
+  empty_filter <- (!is.null(series) && length(series) == 0L) ||
+    (!is.null(agg_levels) && length(agg_levels) == 0L)
+
   chunks <- list()
-  repeat {
-    lines <- readLines(con, n = .nass_chunk_size(), skipNul = TRUE)
-    if (length(lines) == 0) {
+  if (!empty_filter) {
+    chunk_n <- .nass_chunk_size()
+    repeat {
+      lines <- readLines(con, n = chunk_n, skipNul = TRUE)
+      if (length(lines) == 0L) {
+        break
+      }
+      lines <- .nass_prefilter_lines(lines, series_needles)
+      if (length(lines) > 0L) {
+        lines <- .nass_prefilter_lines(lines, agg_needles)
+      }
+      if (length(lines) == 0L) {
+        next
+      }
+      parsed <- .nass_parse_chunk_dt(
+        header,
+        lines,
+        keep_cols,
+        series,
+        agg_levels
+      )
+      if (nrow(parsed) > 0L) {
+        chunks[[length(chunks) + 1L]] <- parsed
+      }
+    }
+  }
+  if (length(chunks) == 0L) {
+    return(.nass_empty_raw(keep_cols))
+  }
+  .nass_dt_to_tibble(data.table::rbindlist(chunks, use.names = TRUE))
+}
+
+# Build exact tab-bounded fixed needles for an interior unquoted TSV column
+# (uses C substring search via `grepl(..., fixed = TRUE)`). Returns NULL when
+# the column is first/last or absent so boundary columns stay unfiltered.
+.nass_line_needles <- function(hdr_cols, col_name, values) {
+  if (is.null(values) || length(values) == 0L) {
+    return(NULL)
+  }
+  pos <- match(col_name, hdr_cols)
+  if (is.na(pos) || pos == 1L || pos == length(hdr_cols)) {
+    return(NULL)
+  }
+  paste0("\t", unique(values), "\t")
+}
+
+.nass_prefilter_lines <- function(lines, needles) {
+  if (is.null(needles) || length(lines) == 0L) {
+    return(lines)
+  }
+  if (length(needles) == 1L) {
+    return(lines[grepl(needles[[1L]], lines, fixed = TRUE)])
+  }
+  keep <- rep(FALSE, length(lines))
+  for (nd in needles) {
+    rem <- which(!keep)
+    if (length(rem) == 0L) {
       break
     }
-    chunks[[length(chunks) + 1L]] <-
-      .nass_parse_chunk(header, lines, series, agg_levels)
+    keep[rem] <- grepl(nd, lines[rem], fixed = TRUE)
   }
-  if (length(chunks) == 0) {
-    return(.nass_parse_chunk(header, character(), series, agg_levels))
+  lines[keep]
+}
+
+.nass_empty_raw <- function(keep_cols) {
+  cols <- lapply(keep_cols, function(nm) {
+    if (identical(nm, "YEAR")) integer(0L) else character(0L)
+  })
+  names(cols) <- keep_cols
+  tibble::new_tibble(cols, nrow = 0L)
+}
+
+.nass_parse_chunk_dt <- function(header, lines, keep_cols, series, agg_levels) {
+  col_cls <- stats::setNames(rep("character", length(keep_cols)), keep_cols)
+  dt <- data.table::fread(
+    text = c(header, lines),
+    sep = "\t",
+    quote = "",
+    na.strings = character(),
+    select = keep_cols,
+    colClasses = col_cls,
+    showProgress = FALSE
+  )
+  if (!is.null(series)) {
+    dt <- dt[dt$SHORT_DESC %in% series]
   }
-  purrr::list_rbind(chunks)
+  if (!is.null(agg_levels)) {
+    dt <- dt[dt$AGG_LEVEL_DESC %in% agg_levels]
+  }
+  if ("YEAR" %in% names(dt)) {
+    data.table::set(
+      dt,
+      j = "YEAR",
+      value = suppressWarnings(as.integer(dt$YEAR))
+    )
+  }
+  dt
 }
 
 # `series` and `agg_levels` are each either a vector to keep or `NULL`,
 # which keeps everything -- the whole-file read the fixture test needs.
 .nass_parse_chunk <- function(header, lines, series, agg_levels) {
-  parsed <- readr::read_tsv(
-    I(c(header, lines)),
-    col_types = .nass_col_types(),
-    quote = "",
-    na = character(),
-    progress = FALSE
+  hdr_cols <- strsplit(header, "\t", fixed = TRUE)[[1L]]
+  keep_cols <- intersect(hdr_cols, names(.nass_col_types()$cols))
+  if (length(lines) == 0L) {
+    return(.nass_empty_raw(keep_cols))
+  }
+  .nass_dt_to_tibble(
+    .nass_parse_chunk_dt(header, lines, keep_cols, series, agg_levels)
   )
-  if (!is.null(series)) {
-    parsed <- dplyr::filter(parsed, SHORT_DESC %in% series)
-  }
-  if (!is.null(agg_levels)) {
-    parsed <- dplyr::filter(parsed, AGG_LEVEL_DESC %in% agg_levels)
-  }
-  parsed
 }
 
 .nass_common_filters <- function(x, series, period, freq) {
-  dplyr::filter(
-    x,
-    SHORT_DESC %in% series,
-    SOURCE_DESC == "SURVEY",
-    DOMAIN_DESC == "TOTAL",
-    PRODN_PRACTICE_DESC == "ALL PRODUCTION PRACTICES",
-    FREQ_DESC %in% freq,
-    REFERENCE_PERIOD_DESC %in% period
-  )
+  keep <- x$SHORT_DESC %in%
+    series &
+    !is.na(x$SOURCE_DESC) &
+    x$SOURCE_DESC == "SURVEY" &
+    !is.na(x$DOMAIN_DESC) &
+    x$DOMAIN_DESC == "TOTAL" &
+    !is.na(x$PRODN_PRACTICE_DESC) &
+    x$PRODN_PRACTICE_DESC == "ALL PRODUCTION PRACTICES" &
+    x$FREQ_DESC %in% freq &
+    x$REFERENCE_PERIOD_DESC %in% period
+  x[keep, , drop = FALSE]
 }
 
 # A requested series that survives no row is the failure this reader most
@@ -399,11 +487,15 @@ read_admin_stats_nass <- function(
 # at state grain means the dump's aggregation semantics changed and the
 # state sum would double-count the country.
 .nass_assert_agg_level <- function(x, agg_level) {
-  intruders <- x |>
-    dplyr::filter(AGG_LEVEL_DESC == "STATE", STATE_FIPS_CODE == "99")
-  if (nrow(intruders) > 0) {
+  n_bad <- sum(
+    !is.na(x$AGG_LEVEL_DESC) &
+      x$AGG_LEVEL_DESC == "STATE" &
+      !is.na(x$STATE_FIPS_CODE) &
+      x$STATE_FIPS_CODE == "99"
+  )
+  if (n_bad > 0L) {
     cli::cli_abort(
-      "{nrow(intruders)} NASS row{?s} carry FIPS 99 (US TOTAL) at
+      "{n_bad} NASS row{?s} carry FIPS 99 (US TOTAL) at
        {.val STATE} aggregation level, where only states belong."
     )
   }
@@ -413,36 +505,43 @@ read_admin_stats_nass <- function(
 # --- Value conversion ----------------------------------------------------
 
 .nass_convert <- function(x) {
-  x |>
+  out <- x |>
     .nass_add_indicator() |>
-    .nass_add_unit() |>
-    dplyr::mutate(
-      value = .nass_parse_number(VALUE) * to_whep,
-      value_flag = .nass_value_code(VALUE)
-    )
+    .nass_add_unit()
+  trimmed <- stringr::str_trim(out$VALUE)
+  num <- suppressWarnings(as.numeric(gsub(",", "", trimmed, fixed = TRUE)))
+  cols <- as.list(out)
+  cols$value <- num * out$to_whep
+  cols$value_flag <- ifelse(
+    is.na(num) & nzchar(trimmed),
+    trimmed,
+    NA_character_
+  )
+  whep_carry_access(tibble::new_tibble(cols, nrow = nrow(out)), out)
 }
 
 .nass_add_indicator <- function(x) {
   spec <- .nass_indicator_spec()
-  unknown <- setdiff(unique(x$STATISTICCAT_DESC), spec$statisticcat_desc)
-  if (length(unknown) > 0) {
+  idx <- match(x$STATISTICCAT_DESC, spec$statisticcat_desc)
+  if (anyNA(idx)) {
+    unknown <- unique(x$STATISTICCAT_DESC[is.na(idx)])
     cli::cli_abort(c(
       "NASS statistic categor{?y/ies} {.val {unknown}} {?is/are} not mapped
        to a WHEP indicator.",
       i = "Mapped categories are {.val {spec$statisticcat_desc}}."
     ))
   }
-  dplyr::left_join(
-    x,
-    spec,
-    by = c(STATISTICCAT_DESC = "statisticcat_desc")
-  )
+  cols <- as.list(x)
+  cols$indicator_used <- spec$indicator_used[idx]
+  cols$quantity <- spec$quantity[idx]
+  whep_carry_access(tibble::new_tibble(cols, nrow = nrow(x)), x)
 }
 
 .nass_add_unit <- function(x) {
   spec <- .nass_unit_spec()
-  unknown <- setdiff(unique(x$UNIT_DESC), spec$unit_desc)
-  if (length(unknown) > 0) {
+  idx <- match(x$UNIT_DESC, spec$unit_desc)
+  if (anyNA(idx)) {
+    unknown <- unique(x$UNIT_DESC[is.na(idx)])
     cli::cli_abort(c(
       "NASS unit{?s} {.val {unknown}} cannot be converted to a WHEP unit.",
       i = "This reader converts only {.val {spec$unit_desc}}.",
@@ -450,7 +549,10 @@ read_admin_stats_nass <- function(
            factor, which belongs to the item vocabulary, not to a reader."
     ))
   }
-  dplyr::left_join(x, spec, by = c(UNIT_DESC = "unit_desc"))
+  cols <- as.list(x)
+  cols$value_unit <- spec$value_unit[idx]
+  cols$to_whep <- spec$to_whep[idx]
+  whep_carry_access(tibble::new_tibble(cols, nrow = nrow(x)), x)
 }
 
 # NASS writes thousands separators into VALUE and, where a figure is not
@@ -458,24 +560,21 @@ read_admin_stats_nass <- function(
 # number after the separators come out is kept verbatim as the flag, so a
 # code this reader has not seen is preserved rather than silently lost.
 .nass_parse_number <- function(x) {
-  cleaned <- stringr::str_remove_all(stringr::str_trim(x), ",")
+  cleaned <- gsub(",", "", stringr::str_trim(x), fixed = TRUE)
   suppressWarnings(as.numeric(cleaned))
 }
 
 .nass_value_code <- function(x) {
   trimmed <- stringr::str_trim(x)
-  dplyr::if_else(
-    is.na(.nass_parse_number(x)) & nzchar(trimmed),
-    trimmed,
-    NA_character_
-  )
+  num <- suppressWarnings(as.numeric(gsub(",", "", trimmed, fixed = TRUE)))
+  ifelse(is.na(num) & nzchar(trimmed), trimmed, NA_character_)
 }
 
 # --- Output shape --------------------------------------------------------
 
 .nass_shape_rows <- function(x, source_version, agg_level) {
   n <- nrow(x)
-  tibble::tibble(
+  dt <- data.table::data.table(
     source = rep("USDA_NASS", n),
     source_native_unit_id = .nass_unit_id(x, agg_level),
     source_native_unit_name = .nass_unit_name(x, agg_level),
@@ -491,17 +590,22 @@ read_admin_stats_nass <- function(
     nuts_version = rep(NA_character_, n),
     source_version = rep(source_version, n),
     recorded_at = rep(.format_evidence_stamp(Sys.time()), n),
-    treatment_value = dplyr::if_else(
-      is.na(x$value),
-      NA_character_,
-      "observed"
+    treatment_value = ifelse(is.na(x$value), NA_character_, "observed")
+  )
+  if (n > 1L) {
+    data.table::setorderv(
+      dt,
+      c("year", "source_native_item_name", "source_native_unit_id"),
+      na.last = TRUE
     )
-  ) |>
-    dplyr::arrange(
-      .data$year,
-      .data$source_native_item_name,
-      .data$source_native_unit_id
-    )
+  }
+  whep_carry_access(.nass_dt_to_tibble(dt), x)
+}
+
+.nass_dt_to_tibble <- function(dt) {
+  lst <- as.list(dt)
+  attr(lst, ".internal.selfref") <- NULL
+  tibble::new_tibble(lst, nrow = nrow(dt))
 }
 
 .nass_grain <- function(agg_level) {
@@ -528,12 +632,24 @@ read_admin_stats_nass <- function(
 # states too few to publish separately. It is kept, and marked, because it
 # carries mass the reporting units do not.
 .nass_row_flag <- function(x) {
-  residual <- dplyr::if_else(
-    x$STATE_FIPS_CODE == "98",
-    "residual",
-    NA_character_
-  )
-  purrr::map2_chr(residual, x$value_flag, .nass_join_flags)
+  n <- nrow(x)
+  is_res <- !is.na(x$STATE_FIPS_CODE) & x$STATE_FIPS_CODE == "98"
+  code <- x$value_flag
+  has_code <- !is.na(code)
+  out <- rep(NA_character_, n)
+  both <- is_res & has_code
+  only_res <- is_res & !has_code
+  only_code <- !is_res & has_code
+  if (any(both)) {
+    out[both] <- paste0("residual; ", code[both])
+  }
+  if (any(only_res)) {
+    out[only_res] <- "residual"
+  }
+  if (any(only_code)) {
+    out[only_code] <- code[only_code]
+  }
+  out
 }
 
 .nass_join_flags <- function(residual, code) {

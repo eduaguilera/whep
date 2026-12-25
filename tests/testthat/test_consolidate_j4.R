@@ -1054,3 +1054,33 @@ testthat::test_that("diagnose_precision_pooling validates arguments and aborts w
     class = "whep_source_correlation_npd_error"
   )
 })
+
+testthat::test_that("diagnose_precision_pooling preserves restricted provenance and deduplicated corr matches exact kernel", {
+  panel <- j4_fbs_fixture()
+  panel_r <- panel
+  panel_r$data_access <- "restricted"
+  panel_r <- whep::whep_carry_access(panel_r)
+  panel_r$data_access <- NULL
+
+  res <- whep::diagnose_precision_pooling(
+    panel_r,
+    value_col = value,
+    source_col = source,
+    priority = j4_fbs_priority(),
+    .by = "polity_code"
+  )
+  testthat::expect_identical(whep::whep_data_access(res$summary), "restricted")
+  testthat::expect_identical(whep::whep_data_access(res$cells), "restricted")
+  testthat::expect_null(attr(res$summary, ".internal.selfref"))
+  testthat::expect_null(attr(res$cells, ".internal.selfref"))
+
+  # Duplicate source names in a cell keep zero self-pair off-diagonal
+  cs <- whep:::.cj4_parse_source_corr(whep::default_source_correlations())
+  cm <- whep:::.cj4_build_cell_corr(
+    c("FAOSTAT_FBS_New", "FAOSTAT_FBS_New", "FAOSTAT_FBS_Old_rebased"),
+    cs
+  )
+  testthat::expect_identical(cm[[1L, 2L]], 0)
+  testthat::expect_identical(cm[[1L, 3L]], 0.5)
+  testthat::expect_identical(cm[[2L, 3L]], 0.5)
+})

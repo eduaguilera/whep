@@ -519,6 +519,7 @@ impute_whep_panel <- function(
   sort_cols <- c(.by, time_nm)
   ord_list <- lapply(sort_cols, .panel_col_val, df = data)
   ord <- do.call(order, ord_list)
+  rm(ord_list)
 
   sorted <- .panel_as_tibble(data)[ord, , drop = FALSE]
   n <- nrow(sorted)
@@ -531,14 +532,12 @@ impute_whep_panel <- function(
   }
 
   kind <- .pm_classify_input_cells(val_raw, status_in, method)
-  series_id <- .panel_make_key(sorted, .by)
+  rm(status_in)
   need_peer <- identical(method, "ssm_peer") ||
     (identical(method, "ssm_proxy") && !is.null(opt$peer_by))
-  peer_id <- if (need_peer) {
-    .panel_make_key(sorted, opt$peer_by)
-  } else {
-    rep("__none__", n)
-  }
+  need_breaks <- !is.null(opt$breaks) && nrow(opt$breaks) > 0L
+  need_seg_col <- !is.null(opt$segment_col)
+
   proxy_val <- if (identical(method, "ssm_proxy")) {
     as.numeric(sorted[[opt$proxy_col]])
   } else {
@@ -560,16 +559,53 @@ impute_whep_panel <- function(
   }
   weak_obs_row <- if (!is.null(opt$weak_obs_col)) {
     !is.na(sorted[[opt$weak_obs_col]]) & as.logical(sorted[[opt$weak_obs_col]])
-  } else {
+  } else if (need_peer) {
     rep(FALSE, n)
+  } else {
+    NULL
   }
 
+  # Avoid pasting millions of composite strings into R_StringHash on the
+  # common contiguous-group path when neither peer lookups nor breaks/segments
+  # are requested (whep#777).
+  if (!need_peer && !need_breaks && !need_seg_col) {
+    seg_grp <- if (is.null(.by) || length(.by) == 0L) {
+      rep.int(1L, n)
+    } else {
+      data.table::rleidv(sorted, cols = .by)
+    }
+    return(list(
+      sorted = sorted,
+      n = n,
+      ..row_ord = ord,
+      ..series_id = NULL,
+      ..peer_id = NULL,
+      ..year = yrs_vec,
+      ..val_raw = val_raw,
+      ..kind = kind,
+      ..obs_sd = .pm_resolve_obs_sd(sorted, opt),
+      ..proxy = proxy_val,
+      ..proxy_beta = proxy_beta_row,
+      ..proxy_sd = proxy_sd_row,
+      ..weak_obs = weak_obs_row,
+      ..seg_id = NULL,
+      ..seg_key = NULL,
+      ..seg_grp = seg_grp
+    ))
+  }
+
+  series_id <- .panel_make_key(sorted, .by)
+  peer_id <- if (need_peer) {
+    .panel_make_key(sorted, opt$peer_by)
+  } else {
+    NULL
+  }
   seg_id <- .pm_assign_segments(sorted, yrs_vec, time_nm, .by, opt$breaks)
-  if (!is.null(opt$segment_col)) {
+  if (need_seg_col) {
     ext_seg <- as.character(sorted[[opt$segment_col]])
     ext_seg[is.na(ext_seg)] <- ""
     seg_key <- paste0(series_id, "\x1e", seg_id, "\x1e", ext_seg)
-  } else if (is.null(opt$breaks) || nrow(opt$breaks) == 0L) {
+  } else if (!need_breaks) {
     seg_key <- series_id
   } else {
     seg_key <- paste0(series_id, "\x1e", seg_id)
@@ -590,7 +626,8 @@ impute_whep_panel <- function(
     ..proxy_sd = proxy_sd_row,
     ..weak_obs = weak_obs_row,
     ..seg_id = seg_id,
-    ..seg_key = seg_key
+    ..seg_key = seg_key,
+    ..seg_grp = NULL
   )
 }
 
@@ -1835,18 +1872,27 @@ impute_whep_panel <- function(
 
 .irp_pm_run_segments <- function(work, val_nm, method, opt, peer_index) {
   n <- work$n
-  sk <- work$..seg_key
-  run_starts <- which(c(TRUE, sk[-1L] != sk[-n]))
-  run_keys <- sk[run_starts]
-  is_contig <- !anyDuplicated(run_keys)
-
-  if (is_contig) {
+  if (!is.null(work$..seg_grp)) {
+    grp <- work$..seg_grp
+    run_starts <- if (n == 1L) 1L else c(1L, which(grp[-1L] != grp[-n]) + 1L)
     run_ends <- c(run_starts[-1L] - 1L, n)
+    is_contig <- TRUE
     n_seg <- length(run_starts)
     idx_list <- NULL
   } else {
-    idx_list <- unname(split(seq_len(n), sk))
-    n_seg <- length(idx_list)
+    sk <- work$..seg_key
+    run_starts <- if (n == 1L) 1L else which(c(TRUE, sk[-1L] != sk[-n]))
+    run_keys <- sk[run_starts]
+    is_contig <- !anyDuplicated(run_keys)
+
+    if (is_contig) {
+      run_ends <- c(run_starts[-1L] - 1L, n)
+      n_seg <- length(run_starts)
+      idx_list <- NULL
+    } else {
+      idx_list <- unname(split(seq_len(n), sk))
+      n_seg <- length(idx_list)
+    }
   }
 
   z <- stats::qnorm(0.5 + opt$level / 2)
@@ -1890,8 +1936,8 @@ impute_whep_panel <- function(
       ..val_raw = raw_all[idx],
       ..kind = kind_all[idx],
       ..obs_sd = sd_all[idx],
-      ..peer_id = peer_all[[idx[[1L]]]],
-      ..series_id = ser_all[[idx[[1L]]]]
+      ..peer_id = if (is.null(peer_all)) "__none__" else peer_all[[idx[[1L]]]],
+      ..series_id = if (is.null(ser_all)) "" else ser_all[[idx[[1L]]]]
     )
     if (is_proxy) {
       seg_df$..proxy <- prx_all[idx]

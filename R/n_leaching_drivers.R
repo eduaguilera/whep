@@ -136,40 +136,50 @@
     return(drivers)
   }
   .nld_check_no_item_n(drivers)
-  cells <- dplyr::distinct(drivers, lon = .data$.lon, lat = .data$.lat)
+  cell_dt <- unique(data.table::data.table(
+    lon = drivers$.lon,
+    lat = drivers$.lat
+  ))
+  cells <- tibble::new_tibble(
+    list(lon = cell_dt$lon, lat = cell_dt$lat),
+    nrow = nrow(cell_dt)
+  )
   years <- sort(unique(drivers$.year))
-  out <- drivers |>
-    dplyr::mutate(
-      land_use = dplyr::if_else(
-        .data$.item %in% .nld_grass_item(),
-        "Grassland",
-        "Cropland"
-      )
-    ) |>
+  cb <- if (opts$som_source == "carbon_balance") {
+    .nld_carbon_balance(data)
+  } else {
+    NULL
+  }
+  out <- drivers
+  out$land_use <- data.table::fifelse(
+    out$.item %in% .nld_grass_item(),
+    "Grassland",
+    "Cropland"
+  )
+  out <- out |>
     .nld_join_hydraulic(cells, data) |>
-    .nld_join_som(cells, data, opts)
+    .nld_join_som(cells, data, opts, cb = cb)
   if (opts$leaching == "meisinger_drainage") {
-    return(.nld_meisinger(out, cells, years, data, opts))
+    return(.nld_meisinger(out, cells, years, data, opts, cb = cb))
   }
   .nld_image_gnm(out, cells, years, data, spec)
 }
 
-.nld_meisinger <- function(out, cells, years, data, opts) {
+.nld_meisinger <- function(out, cells, years, data, opts, cb = NULL) {
+  n <- nrow(out)
+  out$irrig_cat <- data.table::fifelse(
+    out$water_regime == "irrigated",
+    "Irrigated",
+    "Rainfed"
+  )
+  # The Meisinger table's synthetic block has only Tillage rows, so no
+  # value could change it (calculate_n_leaching()).
+  out$tillage <- rep("Tillage", n)
+  out$method_tillage <- rep("constant_tillage", n)
   out |>
-    dplyr::mutate(
-      irrig_cat = dplyr::if_else(
-        .data$water_regime == "irrigated",
-        "Irrigated",
-        "Rainfed"
-      ),
-      # The Meisinger table's synthetic block has only Tillage rows, so no
-      # value could change it (calculate_n_leaching()).
-      tillage = "Tillage",
-      method_tillage = "constant_tillage"
-    ) |>
     .nld_join_water("drainage", cells, years, data) |>
     .nld_join_root_depth(data, years, opts$root_depth) |>
-    .nld_join_c_input(data, years)
+    .nld_join_c_input(data, years, cb = cb)
 }
 
 .nld_image_gnm <- function(out, cells, years, data, spec) {
@@ -205,20 +215,105 @@
 
 # ---- Nearest-neighbour fill -------------------------------------------------
 
+# Exact nearest donor cell (great-circle distance, first in donor order on
+# ties) using latitude-sorted binary search bounds (`|lat2 - lat1| * km_per_deg
+# <= great_circle_km`) followed by exact haversine distance evaluation.
+.nld_nearest_cells <- function(missing, donors) {
+  n_m <- nrow(missing)
+  if (n_m == 0L) {
+    return(tibble::tibble(
+      lon = double(),
+      lat = double(),
+      donor_lon = double(),
+      donor_lat = double(),
+      climate_fill_km = double()
+    ))
+  }
+  d_lon <- donors$lon
+  d_lat <- donors$lat
+  n_d <- length(d_lon)
+  ord <- order(d_lat)
+  lat_s <- d_lat[ord]
+  lon_s <- d_lon[ord]
+  m_lon <- missing$lon
+  m_lat <- missing$lat
+  pos <- findInterval(m_lat, lat_s)
+  km_per_deg <- pi / 180 * 6371.0088
+  res <- lapply(seq_len(n_m), \(i) {
+    .nld_nearest_one(
+      m_lon[[i]],
+      m_lat[[i]],
+      pos[[i]],
+      lon_s,
+      lat_s,
+      ord,
+      n_d,
+      km_per_deg
+    )
+  })
+  best_idx <- vapply(res, `[[`, integer(1L), 1L)
+  best_km <- vapply(res, `[[`, numeric(1L), 2L)
+  tibble::new_tibble(
+    list(
+      lon = m_lon,
+      lat = m_lat,
+      donor_lon = d_lon[best_idx],
+      donor_lat = d_lat[best_idx],
+      climate_fill_km = best_km
+    ),
+    nrow = n_m
+  )
+}
+
+.nld_nearest_one <- function(mlo, mla, p, lon_s, lat_s, ord, n_d, km_per_deg) {
+  w_lo <- max(1L, p - 64L)
+  w_hi <- min(n_d, p + 64L)
+  w_km <- .great_circle_km(mlo, mla, lon_s[w_lo:w_hi], lat_s[w_lo:w_hi])
+  ub <- min(w_km)
+  dlat <- ub / km_per_deg + 1e-6
+  lo <- findInterval(mla - dlat, lat_s, left.open = TRUE) + 1L
+  hi <- findInterval(mla + dlat, lat_s)
+  if (lo > hi) {
+    lo <- w_lo
+    hi <- w_hi
+  }
+  km <- .great_circle_km(mlo, mla, lon_s[lo:hi], lat_s[lo:hi])
+  mk <- min(km)
+  ties <- which(km == mk)
+  list(min(ord[lo - 1L + ties]), mk)
+}
+
 # The layer's values on every cell of `cells`: a cell's own where the layer
 # holds all `cols` there (every year, for a yearly layer), else the values of
 # the nearest layer cell that holds them, by great-circle distance between
 # cell centres, with the distance in `fill_km` (NA on a cell's own values).
 .nld_nearest_fill <- function(layer, cells, cols, label) {
   by_year <- rlang::has_name(layer, "year")
-  layer <- .nld_round_cells(layer)
-  donors <- .nld_complete_cells(layer, cols, by_year)
-  own <- dplyr::semi_join(layer, donors, by = c("lon", "lat")) |>
-    dplyr::semi_join(cells, by = c("lon", "lat")) |>
-    dplyr::mutate(fill_km = NA_real_)
-  lacking <- dplyr::anti_join(cells, donors, by = c("lon", "lat"))
+  layer_r <- .nld_round_cells(layer)
+  donors <- .nld_complete_cells(layer_r, cols, by_year)
+  dt_donors <- data.table::data.table(lon = donors$lon, lat = donors$lat)
+  dt_cells <- data.table::data.table(lon = cells$lon, lat = cells$lat)
+  dt_lkey <- data.table::data.table(lon = layer_r$lon, lat = layer_r$lat)
+  own_cells <- if (nrow(dt_donors) > 0L && nrow(dt_cells) > 0L) {
+    dt_donors[dt_cells, on = c("lon", "lat"), nomatch = NULL]
+  } else {
+    dt_donors[integer(0L)]
+  }
+  keep_own <- if (nrow(own_cells) > 0L && nrow(dt_lkey) > 0L) {
+    !is.na(own_cells[dt_lkey, on = c("lon", "lat"), which = TRUE])
+  } else {
+    rep(FALSE, nrow(layer_r))
+  }
+  own <- layer_r[keep_own, , drop = FALSE]
+  own$fill_km <- rep(NA_real_, nrow(own))
+  lack_mask <- if (nrow(dt_donors) > 0L && nrow(dt_cells) > 0L) {
+    is.na(dt_donors[dt_cells, on = c("lon", "lat"), which = TRUE])
+  } else {
+    rep(TRUE, nrow(cells))
+  }
+  lacking <- cells[lack_mask, , drop = FALSE]
   if (nrow(lacking) == 0L) {
-    return(own)
+    return(whep_carry_access(own, layer))
   }
   if (nrow(donors) == 0L) {
     cli::cli_abort(
@@ -229,60 +324,88 @@
   # One row per lacking cell, but one donor can be the nearest cell of
   # several lacking cells, and a yearly layer holds one donor row per year:
   # many lacking cells meet many donor rows.
-  nearest <- .cmr_nearest_cells(lacking, donors)
-  filled <- nearest |>
-    dplyr::select(
-      "lon",
-      "lat",
-      "donor_lon",
-      "donor_lat",
-      fill_km = "climate_fill_km"
-    ) |>
-    dplyr::inner_join(
-      dplyr::rename(layer, donor_lon = "lon", donor_lat = "lat"),
-      by = c("donor_lon", "donor_lat"),
-      relationship = "many-to-many"
-    ) |>
-    dplyr::select(-"donor_lon", -"donor_lat")
+  nearest <- .nld_nearest_cells(lacking, donors)
+  dt_near <- data.table::data.table(
+    lon = nearest$lon,
+    lat = nearest$lat,
+    donor_lon = nearest$donor_lon,
+    donor_lat = nearest$donor_lat,
+    fill_km = nearest$climate_fill_km
+  )
+  dt_donor_layer <- data.table::as.data.table(layer_r)
+  data.table::setnames(
+    dt_donor_layer,
+    c("lon", "lat"),
+    c("donor_lon", "donor_lat")
+  )
+  filled <- dt_donor_layer[
+    dt_near,
+    on = c("donor_lon", "donor_lat"),
+    nomatch = NULL,
+    allow.cartesian = TRUE
+  ]
+  filled[, c("donor_lon", "donor_lat") := NULL]
   cli::cli_inform(
     "{nrow(lacking)} balance cell{?s} without the {label} layer took the
      nearest cell's value{?s} (at most {round(max(nearest$climate_fill_km))}
      km away).",
     class = "whep_n_loss_drivers_nearest"
   )
-  dplyr::bind_rows(own, filled)
+  combined <- data.table::rbindlist(list(own, filled), use.names = TRUE)
+  out <- tibble::new_tibble(as.list(combined), nrow = nrow(combined))
+  whep_carry_access(out, layer)
 }
 
 .nld_round_cells <- function(layer) {
-  tibble::as_tibble(layer) |>
-    dplyr::mutate(
-      lon = round(as.numeric(.data$lon), 2),
-      lat = round(as.numeric(.data$lat), 2)
-    )
+  out <- if (tibble::is_tibble(layer)) layer else tibble::as_tibble(layer)
+  out$lon <- round(as.numeric(out$lon), 2)
+  out$lat <- round(as.numeric(out$lat), 2)
+  whep_carry_access(out, layer)
 }
 
 # The cells holding every column (in every year of a yearly layer).
 .nld_complete_cells <- function(layer, cols, by_year) {
-  ok <- stats::complete.cases(layer[cols]) &
-    purrr::reduce(
-      purrr::map(cols, \(col) {
-        !is.numeric(layer[[col]]) | is.finite(layer[[col]])
-      }),
-      `&`
-    )
-  n_years <- if (by_year) dplyr::n_distinct(layer$year) else 1L
-  tibble::tibble(lon = layer$lon, lat = layer$lat, ok = ok) |>
-    dplyr::summarise(
-      complete = all(.data$ok) & dplyr::n() == .env$n_years,
-      .by = c("lon", "lat")
-    ) |>
-    dplyr::filter(.data$complete) |>
-    dplyr::select("lon", "lat")
+  n <- nrow(layer)
+  if (n == 0L) {
+    return(tibble::tibble(lon = double(), lat = double()))
+  }
+  ok <- rep(TRUE, n)
+  for (col in cols) {
+    v <- layer[[col]]
+    if (is.numeric(v)) {
+      ok <- ok & is.finite(v)
+    } else {
+      ok <- ok & !is.na(v)
+    }
+  }
+  if (!by_year) {
+    dt_pos <- data.table::data.table(lon = layer$lon, lat = layer$lat)
+    if (anyDuplicated(dt_pos, by = c("lon", "lat")) == 0L) {
+      keep <- which(ok)
+      return(tibble::new_tibble(
+        list(lon = layer$lon[keep], lat = layer$lat[keep]),
+        nrow = length(keep)
+      ))
+    }
+  }
+  n_years <- if (by_year) data.table::uniqueN(layer$year) else 1L
+  dt <- data.table::data.table(
+    lon = layer$lon,
+    lat = layer$lat,
+    ok = as.integer(ok),
+    one = rep(1L, n)
+  )
+  agg <- dt[, lapply(.SD, sum), .SDcols = c("ok", "one"), by = c("lon", "lat")]
+  keep <- agg$ok == n_years & agg$one == n_years
+  tibble::new_tibble(
+    list(lon = agg$lon[keep], lat = agg$lat[keep]),
+    nrow = sum(keep)
+  )
 }
 
 # The stamp field of a filled cell.
 .nld_fill_field <- function(fill_km, field) {
-  dplyr::if_else(
+  data.table::fifelse(
     is.na(fill_km),
     "",
     paste0(";", field, "=", round(fill_km, 1), "km")
@@ -302,28 +425,28 @@
   table <- data[[paste0("lpjml_", var)]] %||%
     read_lpjml_hydrology(var, years = years, monthly = FALSE)
   table <- .nld_check_water(table, var, years)
-  filled <- .nld_nearest_fill(table, cells, "value", paste("LPJmL", var)) |>
-    dplyr::transmute(
-      .lon = .data$lon,
-      .lat = .data$lat,
-      .year = as.integer(.data$year),
-      !!out_col := .data$value,
-      !!method_col := paste0(
-        source,
-        .nld_fill_field(.data$fill_km, "nearest_lpjml_cell")
-      )
-    )
-  dplyr::left_join(
-    rows,
-    filled,
-    by = c(".lon", ".lat", ".year"),
-    relationship = "many-to-one"
-  )
+  nf <- .nld_nearest_fill(table, cells, "value", paste("LPJmL", var))
+  filled <- tibble::new_tibble(
+    rlang::set_names(
+      list(
+        nf$lon,
+        nf$lat,
+        as.integer(nf$year),
+        nf$value,
+        paste0(source, .nld_fill_field(nf$fill_km, "nearest_lpjml_cell"))
+      ),
+      c(".lon", ".lat", ".year", out_col, method_col)
+    ),
+    nrow = nrow(nf)
+  ) |>
+    whep_carry_access(nf)
+  .nld_left_join(rows, filled, by = c(".lon", ".lat", ".year"))
 }
 
 .nld_check_water <- function(table, var, years) {
   .check_columns(table, c("lon", "lat", "year", "value"), paste("LPJmL", var))
-  table <- dplyr::filter(table, as.integer(.data$year) %in% years)
+  yr_int <- as.integer(table$year)
+  table <- table[yr_int %in% years, , drop = FALSE]
   supplied <- paste0("data$lpjml_", var)
   check_inputs_supplied(
     table,
@@ -362,69 +485,67 @@
       "porosity" = "porosity"
     )
   )
-  filled <- layer |>
-    dplyr::select(dplyr::all_of(c("lon", "lat", cols))) |>
-    .nld_nearest_fill(cells, cols, "HWSD hydraulic") |>
-    dplyr::transmute(
-      .lon = .data$lon,
-      .lat = .data$lat,
-      soil_field_capacity = .data$t_field,
-      soil_wilting_point = .data$t_wilt,
-      soil_porosity = .data$porosity,
+  nf <- layer[c("lon", "lat", cols)] |>
+    whep_carry_access(layer) |>
+    .nld_nearest_fill(cells, cols, "HWSD hydraulic")
+  filled <- tibble::new_tibble(
+    list(
+      .lon = nf$lon,
+      .lat = nf$lat,
+      soil_field_capacity = nf$t_field,
+      soil_wilting_point = nf$t_wilt,
+      soil_porosity = nf$porosity,
       method_soil_hydraulic = paste0(
         "hwsd_usda_texture_class",
-        .nld_fill_field(.data$fill_km, "nearest_hwsd_cell")
+        .nld_fill_field(nf$fill_km, "nearest_hwsd_cell")
       )
-    )
-  dplyr::left_join(
-    rows,
-    filled,
-    by = c(".lon", ".lat"),
-    relationship = "many-to-one"
-  )
+    ),
+    nrow = nrow(nf)
+  ) |>
+    whep_carry_access(nf)
+  .nld_left_join(rows, filled, by = c(".lon", ".lat"))
 }
 
 # The FAO texture and drainage classes of IMAGE-GNM's Table 2, from HWSD.
 .nld_join_soil_classes <- function(rows, cells, data) {
   texture <- (data$soil_texture_fao %||% read_soil_texture_fao()) |>
-    .nld_class_layer("soil_texture_fao", "method_soil_texture_fao", cells) |>
-    dplyr::rename(soil_texture_class = "soil_texture_fao")
+    .nld_class_layer("soil_texture_fao", "method_soil_texture_fao", cells)
+  names(texture)[names(texture) == "soil_texture_fao"] <- "soil_texture_class"
   drainage <- (data$soil_drainage %||% read_soil_drainage()) |>
     .nld_class_layer("soil_drainage_class", "method_soil_drainage", cells)
   rows |>
-    dplyr::left_join(
-      texture,
-      by = c(".lon", ".lat"),
-      relationship = "many-to-one"
-    ) |>
-    dplyr::left_join(
-      drainage,
-      by = c(".lon", ".lat"),
-      relationship = "many-to-one"
-    )
+    .nld_left_join(texture, by = c(".lon", ".lat")) |>
+    .nld_left_join(drainage, by = c(".lon", ".lat"))
 }
 
 # One HWSD class layer on every balance cell, its stamp carrying the fill.
 .nld_class_layer <- function(layer, class_col, method_col, cells) {
   .check_columns(layer, c("lon", "lat", class_col, method_col), class_col)
-  layer |>
-    dplyr::select(dplyr::all_of(c("lon", "lat", class_col, method_col))) |>
-    .nld_nearest_fill(cells, class_col, paste("HWSD", class_col)) |>
-    dplyr::transmute(
-      .lon = .data$lon,
-      .lat = .data$lat,
-      !!class_col := .data[[class_col]],
-      !!method_col := paste0(
-        .data[[method_col]],
-        .nld_fill_field(.data$fill_km, "nearest_hwsd_cell")
-      )
-    )
+  nf <- layer[c("lon", "lat", class_col, method_col)] |>
+    whep_carry_access(layer) |>
+    .nld_nearest_fill(cells, class_col, paste("HWSD", class_col))
+  tibble::new_tibble(
+    rlang::set_names(
+      list(
+        nf$lon,
+        nf$lat,
+        nf[[class_col]],
+        paste0(
+          nf[[method_col]],
+          .nld_fill_field(nf$fill_km, "nearest_hwsd_cell")
+        )
+      ),
+      c(".lon", ".lat", class_col, method_col)
+    ),
+    nrow = nrow(nf)
+  ) |>
+    whep_carry_access(nf)
 }
 
 # Soil organic carbon over the HWSD topsoil mass: a mass fraction, as
 # `soil_organic_carbon_pct` (percent) and, times the SOM:SOC factor, as the
 # soil organic matter share `som_share` (fraction) Meisinger's bins read.
-.nld_join_som <- function(rows, cells, data, opts) {
+.nld_join_som <- function(rows, cells, data, opts, cb = NULL) {
   factor_name <- if (opts$som_factor == "pribyl_2010") {
     "som_soc_factor_pribyl"
   } else {
@@ -432,43 +553,32 @@
   }
   factor <- .n_constant(factor_name)
   mass <- .nld_soil_mass(cells, data)
-  with_mass <- dplyr::left_join(
-    rows,
-    mass,
-    by = c(".lon", ".lat"),
-    relationship = "many-to-one"
-  )
+  with_mass <- .nld_left_join(rows, mass, by = c(".lon", ".lat"))
   soc <- if (opts$som_source == "carbon_balance") {
-    .nld_carbon_stock(with_mass, data)
+    .nld_carbon_stock(with_mass, data, cb = cb)
   } else {
-    dplyr::mutate(
-      with_mass,
-      .soc_mgc_ha = .data$soc_obs_mgc_ha,
-      .soc_source = "hwsd_topsoil_oc"
-    )
+    out_h <- with_mass
+    out_h$.soc_mgc_ha <- out_h$soc_obs_mgc_ha
+    out_h$.soc_source <- rep("hwsd_topsoil_oc", nrow(out_h))
+    out_h
   }
-  soc |>
-    .nld_check_som() |>
-    dplyr::mutate(
-      .oc_fraction = .data$.soc_mgc_ha / .data$soil_mass_mg_ha,
-      som_share = .data$.oc_fraction * .env$factor,
-      soil_organic_carbon_pct = 100 * .data$.oc_fraction,
-      method_som = paste0(
-        .data$.soc_source,
-        ";som_factor=",
-        .env$factor,
-        ";",
-        .data$.mass_method
-      )
-    ) |>
-    dplyr::select(
-      -".oc_fraction",
-      -".soc_mgc_ha",
-      -".soc_source",
-      -"soil_mass_mg_ha",
-      -"soc_obs_mgc_ha",
-      -".mass_method"
-    )
+  out <- .nld_check_som(soc)
+  oc_fraction <- out$.soc_mgc_ha / out$soil_mass_mg_ha
+  out$som_share <- oc_fraction * factor
+  out$soil_organic_carbon_pct <- 100 * oc_fraction
+  out$method_som <- paste0(
+    out$.soc_source,
+    ";som_factor=",
+    factor,
+    ";",
+    out$.mass_method
+  )
+  out$.soc_mgc_ha <- NULL
+  out$.soc_source <- NULL
+  out$soil_mass_mg_ha <- NULL
+  out$soc_obs_mgc_ha <- NULL
+  out$.mass_method <- NULL
+  out
 }
 
 .nld_soil_mass <- function(cells, data) {
@@ -476,19 +586,23 @@
   layer <- data$soil_mass %||% read_hwsd_topsoil_mass()
   .check_columns(layer, c("lon", "lat", cols), "soil_mass")
   check_inputs_supplied(layer, c("topsoil mass" = "soil_mass_mg_ha"))
-  layer |>
-    dplyr::select(dplyr::all_of(c("lon", "lat", cols))) |>
-    .nld_nearest_fill(cells, cols, "HWSD topsoil mass") |>
-    dplyr::transmute(
-      .lon = .data$lon,
-      .lat = .data$lat,
-      soil_mass_mg_ha = .data$soil_mass_mg_ha,
-      soc_obs_mgc_ha = .data$soc_obs_mgc_ha,
+  nf <- layer[c("lon", "lat", cols)] |>
+    whep_carry_access(layer) |>
+    .nld_nearest_fill(cells, cols, "HWSD topsoil mass")
+  tibble::new_tibble(
+    list(
+      .lon = nf$lon,
+      .lat = nf$lat,
+      soil_mass_mg_ha = nf$soil_mass_mg_ha,
+      soc_obs_mgc_ha = nf$soc_obs_mgc_ha,
       .mass_method = paste0(
         "hwsd_topsoil_mass",
-        .nld_fill_field(.data$fill_km, "nearest_hwsd_cell")
+        .nld_fill_field(nf$fill_km, "nearest_hwsd_cell")
       )
-    )
+    ),
+    nrow = nrow(nf)
+  ) |>
+    whep_carry_access(nf)
 }
 
 # The carbon balance's 0-30 cm stock of each row's land use: the cell's
@@ -496,40 +610,105 @@
 # its grassland for the grass item. A cell-polity the carbon balance lacks
 # takes the mean stock of the same land use over the cell's other polities,
 # stamped: the soil of a cell is one soil.
-.nld_carbon_stock <- function(rows, data) {
-  cb <- .nld_carbon_balance(data) |>
-    dplyr::filter(!is.na(.data$land_use))
-  stock <- dplyr::summarise(
-    cb,
-    .soc_mgc_ha = .nld_area_mean(.data$stock_mgc_ha, .data$area_ha),
-    .by = c(".lon", ".lat", ".polity", ".year", "land_use")
-  )
-  cell <- dplyr::summarise(
-    stock,
-    .cell_soc = mean(.data$.soc_mgc_ha),
-    .by = c(".lon", ".lat", ".year", "land_use")
-  )
-  rows |>
-    dplyr::left_join(
-      stock,
-      by = c(".lon", ".lat", ".polity", ".year", "land_use"),
-      relationship = "many-to-one"
-    ) |>
-    dplyr::left_join(
-      cell,
-      by = c(".lon", ".lat", ".year", "land_use"),
-      relationship = "many-to-one"
-    ) |>
-    dplyr::mutate(
-      .soc_source = dplyr::if_else(
-        is.na(.data$.soc_mgc_ha) & !is.na(.data$.cell_soc),
-        "carbon_balance_soc;cell_other_polity",
-        "carbon_balance_soc"
+.nld_carbon_stock <- function(rows, data, cb = NULL) {
+  cb_all <- cb %||% .nld_carbon_balance(data)
+  keep <- !is.na(cb_all$land_use)
+  cb_lu <- cb_all[keep, , drop = FALSE]
+  if (nrow(cb_lu) == 0L) {
+    stock <- tibble::tibble(
+      .lon = double(),
+      .lat = double(),
+      .polity = character(),
+      .year = integer(),
+      land_use = character(),
+      .soc_mgc_ha = double()
+    )
+    cell <- tibble::tibble(
+      .lon = double(),
+      .lat = double(),
+      .year = integer(),
+      land_use = character(),
+      .cell_soc = double()
+    )
+  } else {
+    val <- cb_lu$stock_mgc_ha
+    ar <- cb_lu$area_ha
+    ok <- !is.na(val)
+    dt <- data.table::data.table(
+      .lon = cb_lu$.lon,
+      .lat = cb_lu$.lat,
+      .polity = cb_lu$.polity,
+      .year = cb_lu$.year,
+      land_use = cb_lu$land_use,
+      w_ok = data.table::fifelse(ok & !is.na(ar), ar, 0),
+      wv_ok = data.table::fifelse(ok & !is.na(ar) & ar != 0, val * ar, 0),
+      na_w = as.integer(ok & is.na(ar)),
+      v_ok = data.table::fifelse(ok, val, 0),
+      n_ok = as.integer(ok)
+    )
+    by_stock <- c(".lon", ".lat", ".polity", ".year", "land_use")
+    st_dt <- dt[,
+      lapply(.SD, sum),
+      .SDcols = c("w_ok", "wv_ok", "na_w", "v_ok", "n_ok"),
+      by = by_stock
+    ]
+    soc_val <- data.table::fifelse(
+      st_dt$w_ok > 0,
+      data.table::fifelse(
+        st_dt$na_w > 0L,
+        NA_real_,
+        st_dt$wv_ok / st_dt$w_ok
       ),
-      .soc_mgc_ha = dplyr::coalesce(.data$.soc_mgc_ha, .data$.cell_soc)
+      st_dt$v_ok / st_dt$n_ok
+    )
+    stock <- tibble::new_tibble(
+      list(
+        .lon = st_dt$.lon,
+        .lat = st_dt$.lat,
+        .polity = st_dt$.polity,
+        .year = st_dt$.year,
+        land_use = st_dt$land_use,
+        .soc_mgc_ha = soc_val
+      ),
+      nrow = nrow(st_dt)
+    )
+    dt_cell_in <- data.table::data.table(
+      .lon = st_dt$.lon,
+      .lat = st_dt$.lat,
+      .year = st_dt$.year,
+      land_use = st_dt$land_use,
+      .soc_mgc_ha = soc_val
+    )
+    cell_dt <- dt_cell_in[,
+      lapply(.SD, mean),
+      .SDcols = ".soc_mgc_ha",
+      by = c(".lon", ".lat", ".year", "land_use")
+    ]
+    cell <- tibble::new_tibble(
+      list(
+        .lon = cell_dt$.lon,
+        .lat = cell_dt$.lat,
+        .year = cell_dt$.year,
+        land_use = cell_dt$land_use,
+        .cell_soc = cell_dt$.soc_mgc_ha
+      ),
+      nrow = nrow(cell_dt)
+    )
+  }
+  out <- rows |>
+    .nld_left_join(
+      stock,
+      by = c(".lon", ".lat", ".polity", ".year", "land_use")
     ) |>
-    dplyr::select(-".cell_soc") |>
-    .nld_nearest_stock(cell)
+    .nld_left_join(cell, by = c(".lon", ".lat", ".year", "land_use"))
+  out$.soc_source <- data.table::fifelse(
+    is.na(out$.soc_mgc_ha) & !is.na(out$.cell_soc),
+    "carbon_balance_soc;cell_other_polity",
+    "carbon_balance_soc"
+  )
+  out$.soc_mgc_ha <- data.table::fcoalesce(out$.soc_mgc_ha, out$.cell_soc)
+  out$.cell_soc <- NULL
+  .nld_nearest_stock(out, cell)
 }
 
 # A cell the carbon balance holds no stock of the row's land use in (it runs
@@ -538,75 +717,197 @@
 # (maintainer decision D77, 2026-10-14). A land use the carbon balance holds
 # nowhere stays missing, for .nld_check_som() to judge.
 .nld_nearest_stock <- function(rows, cell) {
-  lacking <- rows |>
-    dplyr::filter(is.na(.data$.soc_mgc_ha), !is.na(.data$land_use)) |>
-    dplyr::distinct(.data$.lon, .data$.lat, .data$.year, .data$land_use)
-  if (nrow(lacking) == 0L) {
+  lack_mask <- is.na(rows$.soc_mgc_ha) & !is.na(rows$land_use)
+  if (!any(lack_mask)) {
     return(rows)
   }
-  filled <- lacking |>
-    dplyr::group_by(.data$.year, .data$land_use) |>
-    dplyr::group_modify(\(group, k) {
-      .nld_nearest_donor(
-        dplyr::rename(group, lon = ".lon", lat = ".lat"),
-        cell |>
-          dplyr::filter(
-            .data$.year == k$.year,
-            .data$land_use == k$land_use
-          ) |>
-          dplyr::transmute(lon = .data$.lon, lat = .data$.lat, .data$.cell_soc)
-      )
-    }) |>
-    dplyr::ungroup() |>
-    dplyr::transmute(
-      .lon = .data$lon,
-      .lat = .data$lat,
-      .data$.year,
-      .data$land_use,
-      .near_soc = .data$.cell_soc,
-      .near_km = .data$fill_km
+  lacking <- unique(data.table::data.table(
+    .lon = rows$.lon[lack_mask],
+    .lat = rows$.lat[lack_mask],
+    .year = rows$.year[lack_mask],
+    land_use = rows$land_use[lack_mask]
+  ))
+  u_lu <- unique(lacking$land_use)
+  parts <- lapply(u_lu, \(lu) {
+    sub_lu <- lacking[lacking$land_use == lu]
+    c_mask <- cell$land_use == lu
+    if (!any(c_mask)) {
+      return(NULL)
+    }
+    res <- .nld_nearest_by_year(
+      sub_lu,
+      cell$.lon[c_mask],
+      cell$.lat[c_mask],
+      cell$.year[c_mask],
+      cell$.cell_soc[c_mask],
+      ".cell_soc"
     )
-  rows |>
-    dplyr::left_join(
-      filled,
-      by = c(".lon", ".lat", ".year", "land_use"),
-      relationship = "many-to-one"
-    ) |>
-    dplyr::mutate(
-      .soc_source = dplyr::if_else(
-        is.na(.data$.soc_mgc_ha) & !is.na(.data$.near_soc),
-        paste0(
-          "carbon_balance_soc;nearest_cell_same_land_use=",
-          round(.data$.near_km, 1),
-          "km"
-        ),
-        .data$.soc_source
+    if (is.null(res)) {
+      return(NULL)
+    }
+    res$land_use <- rep(lu, nrow(res))
+    res
+  })
+  parts <- purrr::compact(parts)
+  if (length(parts) == 0L) {
+    return(rows)
+  }
+  bound <- data.table::rbindlist(parts, use.names = TRUE)
+  filled <- tibble::new_tibble(
+    list(
+      .lon = bound$lon,
+      .lat = bound$lat,
+      .year = bound$.year,
+      land_use = bound$land_use,
+      .near_soc = bound$.cell_soc,
+      .near_km = bound$fill_km
+    ),
+    nrow = nrow(bound)
+  )
+  out <- .nld_left_join(
+    rows,
+    filled,
+    by = c(".lon", ".lat", ".year", "land_use")
+  )
+  take <- is.na(out$.soc_mgc_ha) & !is.na(out$.near_soc)
+  if (any(take)) {
+    out$.soc_source[take] <- paste0(
+      "carbon_balance_soc;nearest_cell_same_land_use=",
+      round(out$.near_km[take], 1),
+      "km"
+    )
+    out$.soc_mgc_ha[take] <- out$.near_soc[take]
+  }
+  out$.near_soc <- NULL
+  out$.near_km <- NULL
+  out
+}
+
+# Nearest donor lookup across years; when every lacking year shares the exact
+# same donor coordinate grid, solves the geometry once and reuses it across
+# years.
+.nld_nearest_by_year <- function(
+  lacking_dt,
+  d_lon,
+  d_lat,
+  d_yr,
+  d_val,
+  val_nm
+) {
+  u_yrs <- unique(lacking_dt$.year)
+  yr_masks <- lapply(u_yrs, \(yr) which(d_yr == yr))
+  non_empty <- vapply(yr_masks, \(m) length(m) > 0L, logical(1L))
+  if (!any(non_empty)) {
+    return(NULL)
+  }
+  u_yrs <- u_yrs[non_empty]
+  yr_masks <- yr_masks[non_empty]
+  ref_m <- yr_masks[[1L]]
+  ref_lon <- d_lon[ref_m]
+  ref_lat <- d_lat[ref_m]
+  same_grid <- length(u_yrs) > 1L &&
+    all(vapply(
+      yr_masks[-1L],
+      \(m) identical(d_lon[m], ref_lon) && identical(d_lat[m], ref_lat),
+      logical(1L)
+    ))
+  if (same_grid) {
+    u_lack <- unique(lacking_dt[, c(".lon", ".lat"), with = FALSE])
+    near <- .nld_nearest_cells(
+      tibble::new_tibble(
+        list(lon = u_lack$.lon, lat = u_lack$.lat),
+        nrow = nrow(u_lack)
       ),
-      .soc_mgc_ha = dplyr::coalesce(.data$.soc_mgc_ha, .data$.near_soc)
-    ) |>
-    dplyr::select(-".near_soc", -".near_km")
+      tibble::new_tibble(
+        list(lon = ref_lon, lat = ref_lat),
+        nrow = length(ref_lon)
+      )
+    )
+    dt_near <- data.table::data.table(
+      .lon = near$lon,
+      .lat = near$lat,
+      donor_lon = near$donor_lon,
+      donor_lat = near$donor_lat,
+      fill_km = near$climate_fill_km
+    )
+    sub_l <- lacking_dt[lacking_dt$.year %in% u_yrs]
+    n_idx <- dt_near[sub_l, on = c(".lon", ".lat"), which = TRUE]
+    dt_src <- data.table::data.table(
+      donor_lon = d_lon,
+      donor_lat = d_lat,
+      .year = d_yr
+    )
+    dt_q <- data.table::data.table(
+      donor_lon = dt_near$donor_lon[n_idx],
+      donor_lat = dt_near$donor_lat[n_idx],
+      .year = sub_l$.year
+    )
+    s_idx <- dt_src[
+      dt_q,
+      on = c("donor_lon", "donor_lat", ".year"),
+      which = TRUE
+    ]
+    out_list <- rlang::set_names(
+      list(
+        sub_l$.lon,
+        sub_l$.lat,
+        sub_l$.year,
+        dt_near$fill_km[n_idx],
+        d_val[s_idx]
+      ),
+      c("lon", "lat", ".year", "fill_km", val_nm)
+    )
+    return(tibble::new_tibble(out_list, nrow = nrow(sub_l)))
+  }
+  parts <- lapply(seq_along(u_yrs), \(i) {
+    yr <- u_yrs[[i]]
+    m <- yr_masks[[i]]
+    sub_l <- lacking_dt[lacking_dt$.year == yr]
+    donors <- tibble::new_tibble(
+      rlang::set_names(
+        list(d_lon[m], d_lat[m], d_val[m]),
+        c("lon", "lat", val_nm)
+      ),
+      nrow = length(m)
+    )
+    res <- .nld_nearest_donor(
+      tibble::new_tibble(
+        list(lon = sub_l$.lon, lat = sub_l$.lat),
+        nrow = nrow(sub_l)
+      ),
+      donors
+    )
+    res$.year <- rep(yr, nrow(res))
+    res
+  })
+  data.table::rbindlist(parts, use.names = TRUE)
 }
 
 # Each lacking cell with the values of its nearest donor cell and the
 # distance in `fill_km`; no rows when there is no donor.
 .nld_nearest_donor <- function(lacking, donors) {
   if (nrow(donors) == 0L) {
-    return(dplyr::mutate(donors, fill_km = double()))
+    out <- donors
+    out$fill_km <- double()
+    return(out)
   }
-  .cmr_nearest_cells(lacking, donors) |>
-    dplyr::select(
-      "lon",
-      "lat",
-      "donor_lon",
-      "donor_lat",
-      fill_km = "climate_fill_km"
-    ) |>
-    dplyr::inner_join(
-      dplyr::rename(donors, donor_lon = "lon", donor_lat = "lat"),
-      by = c("donor_lon", "donor_lat"),
-      relationship = "many-to-one"
-    ) |>
-    dplyr::select(-"donor_lon", -"donor_lat")
+  nearest <- .nld_nearest_cells(lacking, donors)
+  dt_d <- data.table::data.table(lon = donors$lon, lat = donors$lat)
+  dt_n <- data.table::data.table(
+    lon = nearest$donor_lon,
+    lat = nearest$donor_lat
+  )
+  idx <- dt_d[dt_n, on = c("lon", "lat"), which = TRUE]
+  val_cols <- setdiff(names(donors), c("lon", "lat"))
+  out_list <- c(
+    list(
+      lon = nearest$lon,
+      lat = nearest$lat,
+      fill_km = nearest$climate_fill_km
+    ),
+    lapply(donors[val_cols], \(v) v[idx])
+  )
+  tibble::new_tibble(out_list, nrow = nrow(nearest))
 }
 
 # The carbon balance in the drivers' join form, its land use mapped to the
@@ -640,20 +941,25 @@
   geo_val <- .nld_polity_values(cb, "carbon_balance")
   check_inputs_supplied(cb, c("soil organic carbon stock" = "stock_mgc_ha"))
   lower <- stringr::str_to_lower(cb$land_use)
-  tibble::as_tibble(cb) |>
-    dplyr::transmute(
-      .lon = round(as.numeric(.data$lon), 2),
-      .lat = round(as.numeric(.data$lat), 2),
-      .polity = .env$geo_val,
-      .year = as.integer(.data$year),
-      land_use = dplyr::case_when(
-        .soc_is_cropland(.env$lower) ~ "Cropland",
-        .env$lower == "grassland" ~ "Grassland"
-      ),
-      stock_mgc_ha = .data$stock_mgc_ha,
-      c_input_mgc_ha = .data$c_input_mgc_ha,
-      area_ha = .data$area_ha
-    )
+  lu <- data.table::fifelse(
+    .soc_is_cropland(lower),
+    "Cropland",
+    data.table::fifelse(lower == "grassland", "Grassland", NA_character_)
+  )
+  tibble::new_tibble(
+    list(
+      .lon = round(as.numeric(cb$lon), 2),
+      .lat = round(as.numeric(cb$lat), 2),
+      .polity = geo_val,
+      .year = as.integer(cb$year),
+      land_use = lu,
+      stock_mgc_ha = cb$stock_mgc_ha,
+      c_input_mgc_ha = cb$c_input_mgc_ha,
+      area_ha = cb$area_ha
+    ),
+    nrow = nrow(cb)
+  ) |>
+    whep_carry_access(cb)
 }
 
 # An area-weighted mean, or the plain mean where the classes carry no area.
@@ -685,19 +991,12 @@
       class = c("whep_n_loss_drivers_soc", "whep_absent_input")
     )
   }
-  dplyr::mutate(
-    rows,
-    .soc_source = dplyr::if_else(
-      .env$missing,
-      "hwsd_topsoil_oc;zero_n_row",
-      .data$.soc_source
-    ),
-    .soc_mgc_ha = dplyr::if_else(
-      .env$missing,
-      .data$soc_obs_mgc_ha,
-      .data$.soc_mgc_ha
-    )
-  )
+  out <- rows
+  if (any(missing)) {
+    out$.soc_source[missing] <- "hwsd_topsoil_oc;zero_n_row"
+    out$.soc_mgc_ha[missing] <- out$soc_obs_mgc_ha[missing]
+  }
+  out
 }
 
 # ---- Carbon input of the C:N attenuation --------------------------------------
@@ -707,41 +1006,70 @@
 # rows, the carbon balance's grassland input on the grass item. Both regime
 # rows of an item take the item's whole C: the balance divides it by the
 # item's whole non-SOM N, so both carry the crop's C:N.
-.nld_join_c_input <- function(rows, data, years) {
+.nld_join_c_input <- function(rows, data, years, cb = NULL) {
   crop <- .nld_crop_carbon(data, years)
-  cb_grass <- .nld_carbon_balance(data) |>
-    dplyr::filter(.data$land_use %in% "Grassland", .data$.year %in% years)
-  grass <- dplyr::summarise(
-    cb_grass,
-    .grass_c_t = sum(.data$c_input_mgc_ha * .data$area_ha),
-    .by = c(".lon", ".lat", ".polity", ".year")
-  )
-  grass_item <- .nld_grass_item()
-  rows |>
-    dplyr::left_join(
-      crop,
-      by = c(".lon", ".lat", ".polity", ".item", ".year"),
-      relationship = "many-to-one"
-    ) |>
-    dplyr::left_join(
-      grass,
-      by = c(".lon", ".lat", ".polity", ".year"),
-      relationship = "many-to-one"
-    ) |>
-    dplyr::mutate(
-      c_input_t = dplyr::case_when(
-        is.na(.data$.item) ~ NA_real_,
-        .data$.item == .env$grass_item ~ .data$.grass_c_t,
-        .default = .data$.crop_c_t
+  cb_all <- cb %||% .nld_carbon_balance(data)
+  g_mask <- cb_all$land_use %in% "Grassland" & cb_all$.year %in% years
+  cb_grass <- cb_all[g_mask, , drop = FALSE]
+  if (nrow(cb_grass) == 0L) {
+    grass <- tibble::tibble(
+      .lon = double(),
+      .lat = double(),
+      .polity = character(),
+      .year = integer(),
+      .grass_c_t = double()
+    )
+  } else {
+    dt_g <- data.table::data.table(
+      .lon = cb_grass$.lon,
+      .lat = cb_grass$.lat,
+      .polity = cb_grass$.polity,
+      .year = cb_grass$.year,
+      c_t = cb_grass$c_input_mgc_ha * cb_grass$area_ha
+    )
+    g_agg <- dt_g[,
+      lapply(.SD, sum),
+      .SDcols = "c_t",
+      by = c(".lon", ".lat", ".polity", ".year")
+    ]
+    grass <- tibble::new_tibble(
+      list(
+        .lon = g_agg$.lon,
+        .lat = g_agg$.lat,
+        .polity = g_agg$.polity,
+        .year = g_agg$.year,
+        .grass_c_t = g_agg$c_t
       ),
-      method_c_input = dplyr::case_when(
-        is.na(.data$.item) ~ "no_crop_item",
-        is.na(.data$c_input_t) ~ "no_carbon_input",
-        .data$.item == .env$grass_item ~ "carbon_balance_grassland",
-        .default = "soil_carbon_inputs_per_crop"
+      nrow = nrow(g_agg)
+    )
+  }
+  grass_item <- .nld_grass_item()
+  out <- rows |>
+    .nld_left_join(crop, by = c(".lon", ".lat", ".polity", ".item", ".year")) |>
+    .nld_left_join(grass, by = c(".lon", ".lat", ".polity", ".year"))
+  no_item <- is.na(out$.item)
+  is_grass <- !no_item & out$.item == grass_item
+  out$c_input_t <- data.table::fifelse(
+    no_item,
+    NA_real_,
+    data.table::fifelse(is_grass, out$.grass_c_t, out$.crop_c_t)
+  )
+  out$method_c_input <- data.table::fifelse(
+    no_item,
+    "no_crop_item",
+    data.table::fifelse(
+      is.na(out$c_input_t),
+      "no_carbon_input",
+      data.table::fifelse(
+        is_grass,
+        "carbon_balance_grassland",
+        "soil_carbon_inputs_per_crop"
       )
-    ) |>
-    dplyr::select(-".crop_c_t", -".grass_c_t") |>
+    )
+  )
+  out$.crop_c_t <- NULL
+  out$.grass_c_t <- NULL
+  out |>
     .nld_nearest_grass_c(cb_grass) |>
     .nld_inform_c_input()
 }
@@ -753,51 +1081,64 @@
 # The density is carried as `c_input_mgc_ha`: the balance puts it on the
 # key's own grass area (.nb_derive_cn_input()), which only the balance knows.
 .nld_nearest_grass_c <- function(rows, cb_grass) {
-  rows$c_input_mgc_ha <- NA_real_
+  rows$c_input_mgc_ha <- rep(NA_real_, nrow(rows))
   lacking <- rows$.item %in% .nld_grass_item() & is.na(rows$c_input_t)
-  if (!any(lacking)) {
+  if (!any(lacking) || nrow(cb_grass) == 0L) {
     return(rows)
   }
-  density <- cb_grass |>
-    dplyr::summarise(
-      .density = sum(.data$c_input_mgc_ha * .data$area_ha) /
-        sum(.data$area_ha),
-      .by = c(".lon", ".lat", ".year")
-    ) |>
-    dplyr::filter(is.finite(.data$.density))
-  cells <- dplyr::distinct(rows[lacking, ], .data$.lon, .data$.lat, .data$.year)
-  filled <- cells |>
-    dplyr::group_by(.data$.year) |>
-    dplyr::group_modify(\(group, k) {
-      .nld_nearest_donor(
-        dplyr::rename(group, lon = ".lon", lat = ".lat"),
-        density |>
-          dplyr::filter(.data$.year == k$.year) |>
-          dplyr::transmute(lon = .data$.lon, lat = .data$.lat, .data$.density)
-      )
-    }) |>
-    dplyr::ungroup() |>
-    dplyr::rename(.lon = "lon", .lat = "lat", .near_km = "fill_km")
-  rows |>
-    dplyr::left_join(
-      filled,
-      by = c(".lon", ".lat", ".year"),
-      relationship = "many-to-one"
-    ) |>
-    dplyr::mutate(
-      .take = .env$lacking & !is.na(.data$.density),
-      c_input_mgc_ha = dplyr::if_else(.data$.take, .data$.density, NA_real_),
-      method_c_input = dplyr::if_else(
-        .data$.take,
-        paste0(
-          "carbon_balance_grassland;nearest_cell_same_land_use=",
-          round(.data$.near_km, 1),
-          "km"
-        ),
-        .data$method_c_input
-      )
-    ) |>
-    dplyr::select(-".density", -".near_km", -".take")
+  dt_d <- data.table::data.table(
+    .lon = cb_grass$.lon,
+    .lat = cb_grass$.lat,
+    .year = cb_grass$.year,
+    c_t = cb_grass$c_input_mgc_ha * cb_grass$area_ha,
+    area_ha = cb_grass$area_ha
+  )
+  d_agg <- dt_d[,
+    lapply(.SD, sum),
+    .SDcols = c("c_t", "area_ha"),
+    by = c(".lon", ".lat", ".year")
+  ]
+  dens_val <- d_agg$c_t / d_agg$area_ha
+  fin <- is.finite(dens_val)
+  if (!any(fin)) {
+    return(rows)
+  }
+  d_lon <- d_agg$.lon[fin]
+  d_lat <- d_agg$.lat[fin]
+  d_yr <- d_agg$.year[fin]
+  d_val <- dens_val[fin]
+  cells <- unique(data.table::data.table(
+    .lon = rows$.lon[lacking],
+    .lat = rows$.lat[lacking],
+    .year = rows$.year[lacking]
+  ))
+  bound <- .nld_nearest_by_year(cells, d_lon, d_lat, d_yr, d_val, ".density")
+  if (is.null(bound) || nrow(bound) == 0L) {
+    return(rows)
+  }
+  filled <- tibble::new_tibble(
+    list(
+      .lon = bound$lon,
+      .lat = bound$lat,
+      .year = bound$.year,
+      .density = bound$.density,
+      .near_km = bound$fill_km
+    ),
+    nrow = nrow(bound)
+  )
+  out <- .nld_left_join(rows, filled, by = c(".lon", ".lat", ".year"))
+  take <- lacking & !is.na(out$.density)
+  if (any(take)) {
+    out$c_input_mgc_ha[take] <- out$.density[take]
+    out$method_c_input[take] <- paste0(
+      "carbon_balance_grassland;nearest_cell_same_land_use=",
+      round(out$.near_km[take], 1),
+      "km"
+    )
+  }
+  out$.density <- NULL
+  out$.near_km <- NULL
+  out
 }
 
 # A crop row carrying N whose crop has no carbon input in its cell and
@@ -842,26 +1183,58 @@
     inputs,
     c("soil carbon input" = "total_c_input_mgc_ha_yr")
   )
-  tibble::as_tibble(inputs) |>
-    dplyr::transmute(
-      .lon = round(as.numeric(.data$lon), 2),
-      .lat = round(as.numeric(.data$lat), 2),
-      .polity = .env$geo_val,
-      item_prod_code = .as_integer_quiet(.data$item_prod_code),
-      .year = as.integer(.data$year),
-      c_t = .data$total_c_input_mgc_ha_yr * .data$crop_area_ha
-    ) |>
-    dplyr::filter(.data$.year %in% years) |>
-    dplyr::inner_join(
-      .lid_prod_cbs(),
-      by = "item_prod_code",
-      relationship = "many-to-one"
-    ) |>
-    dplyr::rename(.item = "item_cbs_code") |>
-    dplyr::summarise(
-      .crop_c_t = sum(.data$c_t),
-      .by = c(".lon", ".lat", ".polity", ".year", ".item")
-    )
+  yr_int <- as.integer(inputs$year)
+  in_yr <- yr_int %in% years
+  if (!any(in_yr)) {
+    return(tibble::tibble(
+      .lon = double(),
+      .lat = double(),
+      .polity = character(),
+      .year = integer(),
+      .item = integer(),
+      .crop_c_t = double()
+    ))
+  }
+  prod_code <- .as_integer_quiet(inputs$item_prod_code[in_yr])
+  pc_map <- .lid_prod_cbs()
+  m_idx <- match(prod_code, pc_map$item_prod_code)
+  keep <- !is.na(m_idx)
+  if (!any(keep)) {
+    return(tibble::tibble(
+      .lon = double(),
+      .lat = double(),
+      .polity = character(),
+      .year = integer(),
+      .item = integer(),
+      .crop_c_t = double()
+    ))
+  }
+  src <- which(in_yr)[keep]
+  dt <- data.table::data.table(
+    .lon = round(as.numeric(inputs$lon[src]), 2),
+    .lat = round(as.numeric(inputs$lat[src]), 2),
+    .polity = geo_val[src],
+    .year = yr_int[src],
+    .item = pc_map$item_cbs_code[m_idx[keep]],
+    c_t = inputs$total_c_input_mgc_ha_yr[src] * inputs$crop_area_ha[src]
+  )
+  agg <- dt[,
+    lapply(.SD, sum),
+    .SDcols = "c_t",
+    by = c(".lon", ".lat", ".polity", ".year", ".item")
+  ]
+  tibble::new_tibble(
+    list(
+      .lon = agg$.lon,
+      .lat = agg$.lat,
+      .polity = agg$.polity,
+      .year = agg$.year,
+      .item = agg$.item,
+      .crop_c_t = agg$c_t
+    ),
+    nrow = nrow(agg)
+  ) |>
+    whep_carry_access(inputs)
 }
 
 # ---- Root-zone depth ----------------------------------------------------------
@@ -886,53 +1259,55 @@
     } else {
       100 * .n_constant("image_gnm_tawc_depth_m")
     }
-    return(dplyr::mutate(
-      rows,
-      root_depth_cm = .env$depth,
-      method_root_depth = paste0("fixed_", .env$point)
-    ))
+    n <- nrow(rows)
+    out <- rows
+    out$root_depth_cm <- rep(depth, n)
+    out$method_root_depth <- rep(paste0("fixed_", point), n)
+    return(out)
   }
   prod <- .nld_prod_root_depth(point)
   topsoil <- .n_constant("root_depth_topsoil_cm")
-  rows |>
-    dplyr::left_join(
+  out <- rows |>
+    .nld_left_join(
       .nld_pooled_root_depth(prod, data, years),
-      by = c(".lon", ".lat", ".polity", ".item", ".year", "water_regime"),
-      relationship = "many-to-one"
+      by = c(".lon", ".lat", ".polity", ".item", ".year", "water_regime")
     ) |>
-    dplyr::left_join(
+    .nld_left_join(
       .nld_item_root_depth(prod),
-      by = c(".item", "water_regime"),
-      relationship = "many-to-one"
-    ) |>
-    dplyr::mutate(
-      root_depth_cm = dplyr::case_when(
-        is.na(.data$.item) ~ .env$topsoil,
-        !is.na(.data$.pooled_cm) ~ .data$.pooled_cm,
-        .default = .data$.item_cm
-      ),
-      method_root_depth = dplyr::case_when(
-        is.na(.data$.item) ~ "no_crop_item_topsoil_30cm",
-        !is.na(.data$.pooled_cm) ~ paste0(
-          "fao56_",
-          .env$point,
-          dplyr::if_else(.data$.pooled_proxy, ";proxy", "")
-        ),
-        !is.na(.data$.item_cm) ~ paste0(
-          "fao56_",
-          .env$point,
-          dplyr::if_else(.data$.item_proxy, ";proxy", ""),
-          ";unweighted_no_regime_area"
-        )
-      )
-    ) |>
-    .nld_check_root_depth(topsoil) |>
-    dplyr::select(
-      -".pooled_cm",
-      -".pooled_proxy",
-      -".item_cm",
-      -".item_proxy"
+      by = c(".item", "water_regime")
     )
+  no_item <- is.na(out$.item)
+  has_pooled <- !no_item & !is.na(out$.pooled_cm)
+  has_item <- !no_item & !has_pooled & !is.na(out$.item_cm)
+  out$root_depth_cm <- data.table::fifelse(
+    no_item,
+    topsoil,
+    data.table::fifelse(has_pooled, out$.pooled_cm, out$.item_cm)
+  )
+  pfx <- paste0("fao56_", point)
+  out$method_root_depth <- data.table::fifelse(
+    no_item,
+    "no_crop_item_topsoil_30cm",
+    data.table::fifelse(
+      has_pooled,
+      data.table::fifelse(out$.pooled_proxy, paste0(pfx, ";proxy"), pfx),
+      data.table::fifelse(
+        has_item,
+        data.table::fifelse(
+          out$.item_proxy,
+          paste0(pfx, ";proxy;unweighted_no_regime_area"),
+          paste0(pfx, ";unweighted_no_regime_area")
+        ),
+        NA_character_
+      )
+    )
+  )
+  out <- .nld_check_root_depth(out, topsoil)
+  out$.pooled_cm <- NULL
+  out$.pooled_proxy <- NULL
+  out$.item_cm <- NULL
+  out$.item_proxy <- NULL
+  out
 }
 
 # Per production item and water regime, the depth (cm) of the chosen point
@@ -982,44 +1357,112 @@
   if (!rlang::has_name(areas, "polity_code")) {
     areas <- .nb_enter_polity(areas)$data
   }
-  checked <- .lid_check_areas(areas)
-  checked |>
-    dplyr::filter(.data$year %in% years) |>
-    tidyr::pivot_longer(
-      c("rainfed_ha", "irrigated_ha"),
-      names_to = "water_regime",
-      values_to = "weight_ha"
-    ) |>
-    dplyr::mutate(
-      water_regime = stringr::str_remove(.data$water_regime, "_ha$")
-    ) |>
-    dplyr::filter(.data$weight_ha > 0) |>
-    dplyr::inner_join(
-      prod,
-      by = c("item_prod_code", "water_regime"),
-      relationship = "many-to-one"
-    ) |>
-    dplyr::summarise(
-      .pooled_cm = sum(.data$depth_cm * .data$weight_ha) /
-        sum(.data$weight_ha),
-      .pooled_proxy = any(.data$proxy),
-      .by = c(
-        "lon",
-        "lat",
-        "polity_code",
-        "item_cbs_code",
-        "year",
-        "water_regime"
-      )
-    ) |>
-    dplyr::mutate(.polity = as.character(.data$polity_code)) |>
-    dplyr::select(-"polity_code") |>
-    dplyr::rename(
-      .lon = "lon",
-      .lat = "lat",
-      .item = "item_cbs_code",
-      .year = "year"
-    )
+  checked <- .nld_check_areas(areas)
+  in_yr <- checked$year %in% years
+  empty <- tibble::tibble(
+    .lon = double(),
+    .lat = double(),
+    .polity = character(),
+    .item = integer(),
+    .year = integer(),
+    water_regime = character(),
+    .pooled_cm = double(),
+    .pooled_proxy = logical()
+  )
+  if (!any(in_yr)) {
+    return(whep_carry_access(empty, areas))
+  }
+  chk <- checked[in_yr, , drop = FALSE]
+  p_rf <- prod[prod$water_regime == "rainfed", , drop = FALSE]
+  p_ir <- prod[prod$water_regime == "irrigated", , drop = FALSE]
+  rf_part <- .nld_regime_depth_part(chk, "rainfed_ha", "rainfed", p_rf)
+  ir_part <- .nld_regime_depth_part(chk, "irrigated_ha", "irrigated", p_ir)
+  parts <- purrr::compact(list(rf_part, ir_part))
+  if (length(parts) == 0L) {
+    return(whep_carry_access(empty, areas))
+  }
+  dt <- data.table::rbindlist(parts, use.names = TRUE)
+  agg <- dt[,
+    lapply(.SD, sum),
+    .SDcols = c("dw", "w", "prx"),
+    by = c(".lon", ".lat", ".polity", ".item", ".year", "water_regime")
+  ]
+  tibble::new_tibble(
+    list(
+      .lon = agg$.lon,
+      .lat = agg$.lat,
+      .polity = agg$.polity,
+      .item = agg$.item,
+      .year = agg$.year,
+      water_regime = agg$water_regime,
+      .pooled_cm = agg$dw / agg$w,
+      .pooled_proxy = agg$prx > 0L
+    ),
+    nrow = nrow(agg)
+  ) |>
+    whep_carry_access(areas)
+}
+
+.nld_check_areas <- function(areas) {
+  .check_columns(areas, .lid_area_cols(), "regime_areas")
+  key <- c("lon", "lat", "polity_code", "item_prod_code", "year")
+  out <- tibble::new_tibble(
+    list(
+      lon = round(as.numeric(areas$lon), 2),
+      lat = round(as.numeric(areas$lat), 2),
+      polity_code = as.character(areas$polity_code),
+      item_prod_code = .as_integer_quiet(areas$item_prod_code),
+      year = as.integer(areas$year),
+      rainfed_ha = as.numeric(areas$rainfed_ha),
+      irrigated_ha = as.numeric(areas$irrigated_ha)
+    ),
+    nrow = nrow(areas)
+  )
+  .lid_check_area_values(out)
+  if (nrow(out) > 0L) {
+    dt <- data.table::as.data.table(out)
+    if (anyDuplicated(dt, by = key) > 0L) {
+      dt <- dt[,
+        lapply(.SD, sum),
+        .SDcols = c("rainfed_ha", "irrigated_ha"),
+        by = key
+      ]
+      out <- tibble::new_tibble(as.list(dt), nrow = nrow(dt))
+    }
+  }
+  pc_map <- .lid_prod_cbs()
+  out$item_cbs_code <- pc_map$item_cbs_code[
+    match(out$item_prod_code, pc_map$item_prod_code)
+  ]
+  .lid_drop_unbalanced(out)
+}
+
+.nld_regime_depth_part <- function(chk, ha_col, regime, prod_sub) {
+  w <- chk[[ha_col]]
+  pos <- !is.na(w) & w > 0
+  if (!any(pos)) {
+    return(NULL)
+  }
+  idx <- which(pos)
+  m <- match(chk$item_prod_code[idx], prod_sub$item_prod_code)
+  keep <- !is.na(m)
+  if (!any(keep)) {
+    return(NULL)
+  }
+  src <- idx[keep]
+  pm <- m[keep]
+  w_k <- w[src]
+  data.table::data.table(
+    .lon = chk$lon[src],
+    .lat = chk$lat[src],
+    .polity = as.character(chk$polity_code[src]),
+    .item = chk$item_cbs_code[src],
+    .year = chk$year[src],
+    water_regime = rep(regime, length(src)),
+    dw = prod_sub$depth_cm[pm] * w_k,
+    w = w_k,
+    prx = as.integer(prod_sub$proxy[pm])
+  )
 }
 
 # The plain mean depth over a commodity balance item's production items.
@@ -1056,19 +1499,12 @@
       class = c("whep_n_loss_drivers_root_depth", "whep_absent_input")
     )
   }
-  dplyr::mutate(
-    rows,
-    root_depth_cm = dplyr::if_else(
-      .env$missing,
-      .env$topsoil,
-      .data$root_depth_cm
-    ),
-    method_root_depth = dplyr::if_else(
-      .env$missing,
-      "no_fao56_row_zero_n_topsoil_30cm",
-      .data$method_root_depth
-    )
-  )
+  out <- rows
+  if (any(missing)) {
+    out$root_depth_cm[missing] <- topsoil
+    out$method_root_depth[missing] <- "no_fao56_row_zero_n_topsoil_30cm"
+  }
+  out
 }
 
 # ---- IMAGE-GNM layers -----------------------------------------------------------
@@ -1079,46 +1515,38 @@
   layer <- data$image_gnm_runoff %||% read_image_gnm_runoff()
   .check_columns(layer, c("lon", "lat", cols), "image_gnm_runoff")
   check_inputs_supplied(layer, c("surface runoff fraction" = cols[[1]]))
-  filled <- layer |>
-    dplyr::select(dplyr::all_of(c("lon", "lat", cols))) |>
-    .nld_nearest_fill(cells, cols, "IMAGE-GNM runoff") |>
-    dplyr::transmute(
-      .lon = .data$lon,
-      .lat = .data$lat,
-      surface_runoff_fraction = .data$surface_runoff_fraction,
-      slope_m_per_km = .data$slope_m_per_km,
+  nf <- layer[c("lon", "lat", cols)] |>
+    whep_carry_access(layer) |>
+    .nld_nearest_fill(cells, cols, "IMAGE-GNM runoff")
+  filled <- tibble::new_tibble(
+    list(
+      .lon = nf$lon,
+      .lat = nf$lat,
+      surface_runoff_fraction = nf$surface_runoff_fraction,
+      slope_m_per_km = nf$slope_m_per_km,
       method_image_gnm_runoff = paste0(
         "image_gnm_supplement",
-        .nld_fill_field(.data$fill_km, "nearest_image_gnm_cell")
+        .nld_fill_field(nf$fill_km, "nearest_image_gnm_cell")
       )
-    )
-  dplyr::left_join(
-    rows,
-    filled,
-    by = c(".lon", ".lat"),
-    relationship = "many-to-one"
-  )
+    ),
+    nrow = nrow(nf)
+  ) |>
+    whep_carry_access(nf)
+  .nld_left_join(rows, filled, by = c(".lon", ".lat"))
 }
 
 # The year's CRU mean annual temperature of the cell, from the climate the
 # moisture regime read (a cell off CRU's land mask takes its nearest CRU land
 # cell's, as its class does).
 .nld_join_temperature <- function(rows, cells, years, data, spec) {
-  temp <- .cmr_climate(data, spec, cells)$table |>
-    dplyr::transmute(
-      .lon = round(as.numeric(.data$lon), 2),
-      .lat = round(as.numeric(.data$lat), 2),
-      .year = as.integer(.data$year),
-      temp_c_annual_mean = .data$mat_c
-    ) |>
-    dplyr::filter(.data$.year %in% years) |>
-    dplyr::distinct()
-  out <- dplyr::left_join(
-    rows,
-    temp,
-    by = c(".lon", ".lat", ".year"),
-    relationship = "many-to-one"
+  climate <- data$.cru_climate %||% .cmr_source_climate(data, spec)
+  check_inputs_supplied(
+    climate$table,
+    c("prec_mm", "pet_mm"),
+    details = c(i = "Supply annual totals in mm per year.")
   )
+  temp <- .nld_fill_temperature(climate$table, cells, years)
+  out <- .nld_left_join(rows, temp, by = c(".lon", ".lat", ".year"))
   missing <- is.na(out$temp_c_annual_mean)
   if (any(missing)) {
     cli::cli_abort(
@@ -1128,4 +1556,140 @@
     )
   }
   out
+}
+
+# Fast data.table + .nld_nearest_cells equivalent of .cmr_nearest_climate()
+# restricted to the `mat_c` column needed by IMAGE-GNM, preserving exact
+# multi-variable donor selection and tie-breaking.
+.nld_fill_temperature <- function(table, cells, years) {
+  clim_cols <- .moisture_climate_cols()
+  dt_cells <- unique(data.table::data.table(
+    lon = round(as.numeric(cells$lon), 2),
+    lat = round(as.numeric(cells$lat), 2)
+  ))
+  dt_t <- data.table::data.table(
+    lon = round(as.numeric(table$lon), 2),
+    lat = round(as.numeric(table$lat), 2),
+    year = as.integer(table$year)
+  )
+  n_t <- nrow(dt_t)
+  for (col in clim_cols) {
+    dt_t[[paste0(col, "_n")]] <- as.integer(!is.na(table[[col]]))
+  }
+  dt_t[["n_rows"]] <- rep(1L, n_t)
+  n_years <- data.table::uniqueN(dt_t$year)
+  cnt_cols <- c(paste0(clim_cols, "_n"), "n_rows")
+  cov_dt <- dt_t[, lapply(.SD, sum), .SDcols = cnt_cols, by = c("lon", "lat")]
+  has_dup_yr <- anyDuplicated(dt_t, by = c("lon", "lat", "year")) > 0L
+  if (has_dup_yr) {
+    uy <- unique(dt_t[, c("lon", "lat", "year"), with = FALSE])
+    uy[["n_uy"]] <- rep(1L, nrow(uy))
+    uy_cnt <- uy[, lapply(.SD, sum), .SDcols = "n_uy", by = c("lon", "lat")]
+    uy_idx <- uy_cnt[cov_dt, on = c("lon", "lat"), which = TRUE]
+    years_full <- uy_cnt$n_uy[uy_idx] == n_years
+  } else {
+    years_full <- cov_dt$n_rows == n_years
+  }
+  cov_idx <- cov_dt[dt_cells, on = c("lon", "lat"), which = TRUE]
+  lack_cols <- lapply(clim_cols, \(col) {
+    cnt <- cov_dt[[paste0(col, "_n")]][cov_idx]
+    has_var <- !is.na(cnt) & cnt > 0L
+    data.table::fifelse(has_var, "", paste0("+", col))
+  })
+  lack_key <- sub("^\\+", "", do.call(paste0, lack_cols))
+  lacks_mat <- nzchar(lack_key) & grepl("(^|\\+)mat_c($|\\+)", lack_key)
+  own_cells <- dt_cells[!lacks_mat]
+  t_yr_mask <- dt_t$year %in% years
+  dt_mat_yr <- data.table::data.table(
+    lon = dt_t$lon[t_yr_mask],
+    lat = dt_t$lat[t_yr_mask],
+    year = dt_t$year[t_yr_mask],
+    mat_c = table$mat_c[t_yr_mask]
+  )
+  own_temp <- if (nrow(own_cells) > 0L && nrow(dt_mat_yr) > 0L) {
+    dt_mat_yr[own_cells, on = c("lon", "lat"), nomatch = NULL]
+  } else {
+    dt_mat_yr[integer(0L)]
+  }
+  filled_parts <- list()
+  unique_keys <- unique(lack_key[nzchar(lack_key)])
+  if (length(unique_keys) > 0L) {
+    donor_lists <- lapply(unique_keys, \(key) {
+      vars <- stringr::str_split_1(key, "\\+")
+      ok_d <- years_full
+      for (v in vars) {
+        ok_d <- ok_d & (cov_dt[[paste0(v, "_n")]] == cov_dt$n_rows)
+      }
+      d_sub <- cov_dt[ok_d, c("lon", "lat"), with = FALSE]
+      data.table::setorderv(d_sub, c("lon", "lat"))
+      d_sub
+    })
+    donorless <- vapply(donor_lists, \(d) nrow(d) == 0L, logical(1L))
+    if (any(donorless)) {
+      vars <- unique(unlist(lapply(
+        unique_keys[donorless],
+        \(k) stringr::str_split_1(k, "\\+")
+      )))
+      cli::cli_abort(
+        c(
+          "No cell of the climate table holds {.field {vars}} in every year read
+           to lend it to a cell without it.",
+          i = "Every variable a cell lacks needs a cell with the full record."
+        ),
+        class = c("whep_moisture_regime_no_donor", "whep_absent_input")
+      )
+    }
+    for (k_i in seq_along(unique_keys)) {
+      key <- unique_keys[[k_i]]
+      if (!grepl("(^|\\+)mat_c($|\\+)", key)) {
+        next
+      }
+      grp_cells <- dt_cells[lack_key == key]
+      donors_k <- donor_lists[[k_i]]
+      near <- .nld_nearest_cells(
+        tibble::new_tibble(
+          list(lon = grp_cells$lon, lat = grp_cells$lat),
+          nrow = nrow(grp_cells)
+        ),
+        tibble::new_tibble(
+          list(lon = donors_k$lon, lat = donors_k$lat),
+          nrow = nrow(donors_k)
+        )
+      )
+      dt_near <- data.table::data.table(
+        lon = near$lon,
+        lat = near$lat,
+        donor_lon = near$donor_lon,
+        donor_lat = near$donor_lat
+      )
+      dt_src <- data.table::data.table(
+        donor_lon = dt_mat_yr$lon,
+        donor_lat = dt_mat_yr$lat,
+        year = dt_mat_yr$year,
+        mat_c = dt_mat_yr$mat_c
+      )
+      copied <- dt_src[
+        dt_near,
+        on = c("donor_lon", "donor_lat"),
+        nomatch = NULL,
+        allow.cartesian = TRUE
+      ]
+      copied[, c("donor_lon", "donor_lat") := NULL]
+      filled_parts[[length(filled_parts) + 1L]] <- copied
+    }
+  }
+  all_temp <- data.table::rbindlist(
+    c(list(own_temp), filled_parts),
+    use.names = TRUE
+  )
+  all_temp <- unique(all_temp)
+  tibble::new_tibble(
+    list(
+      .lon = all_temp$lon,
+      .lat = all_temp$lat,
+      .year = all_temp$year,
+      temp_c_annual_mean = all_temp$mat_c
+    ),
+    nrow = nrow(all_temp)
+  )
 }

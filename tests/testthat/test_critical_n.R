@@ -1189,3 +1189,72 @@ testthat::test_that("the real binding surface is complete and flags mi gaps", {
   gap <- abs(binding$critical_mi_kgn_ha - binding$binding_critical_kgn_ha)
   testthat::expect_equal(max(gap), 159.52, tolerance = 1e-6)
 })
+
+testthat::test_that("read_critical_n and build_critical_n_binding preserve restricted access and handle all tie bitmasks cleanly", {
+  data_r <- whep::whep_carry_access(
+    tibble::tribble(
+      ~lon,    ~lat,  ~value, ~data_access,
+      -179.75, 89.75, 40,     "restricted"
+    )
+  )
+  out_r <- whep::read_critical_n(data = data_r)
+  testthat::expect_true(inherits(out_r, "whep_restricted_tbl"))
+  testthat::expect_identical(whep::whep_data_access(out_r), "restricted")
+  testthat::expect_null(attr(out_r, ".internal.selfref"))
+
+  # Cover all 7 non-zero argmin combinations plus an NA cell in one fixture.
+  lons <- -179.75 + (0:8) * 0.5
+  lats <- rep(89.75, 9L)
+  mk <- function(vals, var, th) {
+    tibble::tibble(
+      lon = lons,
+      lat = lats,
+      value = vals,
+      critical_var = var,
+      critical_threshold = th,
+      critical_land_use = "ara",
+      method_critical_n = "archive"
+    )
+  }
+  crit <- list(
+    de = whep::whep_carry_access(
+      dplyr::mutate(
+        mk(
+          c(10, 20, 20, 10, 10, 20, 10, 10, NA_real_),
+          "critical_n_surplus",
+          "de"
+        ),
+        data_access = "restricted"
+      )
+    ),
+    gw = mk(c(20, 10, 20, 10, 20, 10, 10, 10, 10), "critical_n_surplus", "gw"),
+    sw = mk(c(20, 20, 10, 20, 10, 10, 10, 10, 10), "critical_n_surplus", "sw")
+  )
+  exc <- list(
+    de = mk(c(0, 0, 0, 0, 0, 0, 5, -1, 0), "exceedance", "de"),
+    gw = mk(c(0, 0, 0, 0, 0, 0, 5, -1, 0), "exceedance", "gw"),
+    sw = mk(c(0, 0, 0, 0, 0, 0, 5, -1, 0), "exceedance", "sw")
+  )
+  bind <- whep::build_critical_n_binding(
+    critical = crit,
+    exceedance = exc,
+    land_use = "ara"
+  )
+  testthat::expect_true(inherits(bind, "whep_restricted_tbl"))
+  testthat::expect_identical(whep::whep_data_access(bind), "restricted")
+  testthat::expect_null(attr(bind, ".internal.selfref"))
+  testthat::expect_identical(
+    bind$binding_threshold,
+    c(
+      "deposition",
+      "groundwater",
+      "surface_water",
+      "deposition+groundwater",
+      "deposition+surface_water",
+      "groundwater+surface_water",
+      "non_agricultural_floor",
+      "yield_potential_cap",
+      NA_character_
+    )
+  )
+})

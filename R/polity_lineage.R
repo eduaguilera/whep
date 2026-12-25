@@ -127,22 +127,25 @@ resolve_polity_lineage <- function(
 
   pairs <- .lineage_anchor_pairs(national)
   resolved <- if (basis == "constant_territory") {
-    pairs |>
-      dplyr::transmute(
-        pair_id,
-        area_code,
-        year,
-        lineage_polity_code = code,
-        method_polity_lineage = dplyr::if_else(
-          is.na(code),
+    tibble::new_tibble(
+      list(
+        pair_id = pairs$pair_id,
+        area_code = pairs$area_code,
+        year = pairs$year,
+        lineage_polity_code = pairs$code,
+        method_polity_lineage = data.table::fifelse(
+          is.na(pairs$code),
           "unresolved",
           "constant_territory"
         )
-      )
+      ),
+      nrow = nrow(pairs)
+    )
   } else {
     .lineage_walk(pairs, support, polities)
   }
-  .lineage_attach(national, resolved, polities)
+  out <- .lineage_attach(national, resolved, polities)
+  whep_carry_access(out, national, support, polities)
 }
 
 # --- Private helpers ----------------------------------------------------------
@@ -165,9 +168,16 @@ resolve_polity_lineage <- function(
       class = "whep_lineage_support_empty"
     )
   }
-  covered <- purrr::map_lgl(
+  iv <- unique(data.table::data.table(
+    .s = support$start_year,
+    .e = support$end_year
+  ))
+  u_s <- iv[[".s"]]
+  u_e <- iv[[".e"]]
+  covered <- vapply(
     years,
-    \(yr) any(support$start_year <= yr & support$end_year > yr)
+    function(yr) any(u_s <= yr & u_e > yr),
+    logical(1L)
   )
   if (all(covered)) {
     return(invisible(NULL))
@@ -219,54 +229,104 @@ resolve_polity_lineage <- function(
 # to. Resolved on the pairs rather than the rows: a national table is millions
 # of rows over a few thousand pairs, and the answer is a property of the pair.
 .lineage_anchor_pairs <- function(national) {
-  pairs <- national |>
-    dplyr::distinct(area_code, year) |>
-    dplyr::mutate(
-      area_code = as.integer(area_code),
-      year = as.integer(year)
-    )
-  pairs |>
-    .add_reporting_polity_columns() |>
-    dplyr::transmute(
-      pair_id = dplyr::row_number(),
-      area_code,
-      year,
-      code = reporting_polity_code
-    )
+  dt <- unique(data.table::data.table(
+    area_code = as.integer(national$area_code),
+    year = as.integer(national$year)
+  ))
+  data.table::setDF(dt)
+  attr(dt, ".internal.selfref") <- NULL
+  pairs <- tibble::new_tibble(dt, nrow = nrow(dt)) |>
+    .add_reporting_polity_columns()
+  tibble::new_tibble(
+    list(
+      pair_id = seq_len(nrow(pairs)),
+      area_code = pairs$area_code,
+      year = pairs$year,
+      code = pairs$reporting_polity_code
+    ),
+    nrow = nrow(pairs)
+  )
 }
 
 # Breadth-first over the `predecessor` edges. A `while` rather than a map: the
 # frontier is the whole vector of unresolved pairs at one depth, so each pass
 # is vectorised and only the depth is iterated.
 .lineage_walk <- function(pairs, support, polities) {
-  frontier <- dplyr::transmute(
-    pairs,
-    pair_id,
-    year,
-    code,
-    depth = 0L,
-    path = "0",
-    via_aggregate = FALSE
+  n_pairs <- nrow(pairs)
+  frontier <- tibble::new_tibble(
+    list(
+      pair_id = pairs$pair_id,
+      year = pairs$year,
+      code = pairs$code,
+      depth = rep.int(0L, n_pairs),
+      path = rep.int("0", n_pairs),
+      via_aggregate = rep.int(FALSE, n_pairs)
+    ),
+    nrow = n_pairs
   )
-  hits <- tibble::tibble(
-    pair_id = integer(0),
-    lineage_polity_code = character(0),
-    method_polity_lineage = character(0),
-    depth = integer(0),
-    path = character(0)
+  sup_u <- unique(data.table::data.table(
+    .sc = support$polity_code,
+    .ss = support$start_year,
+    .se = support$end_year
+  ))
+  sup_compact <- tibble::new_tibble(
+    list(
+      polity_code = sup_u[[".sc"]],
+      start_year = sup_u[[".ss"]],
+      end_year = sup_u[[".se"]]
+    ),
+    nrow = nrow(sup_u)
   )
   descendants <- .lineage_descendants(polities)
   edges <- .lineage_edges(polities)
+  hits_list <- vector("list", 13L)
   depth <- 0L
   # Cap at 12 hops (longest real chain is 4) so upstream cycles terminate.
   while (nrow(frontier) > 0L && depth <= 12L) {
     # At depth 0 the candidate is the row's own polity, and a later interval
     # of it is that same country continued, so nothing is excluded there.
     excluded <- if (depth > 0L) descendants
-    step <- .lineage_resolve_frontier(frontier, support, excluded)
-    hits <- dplyr::bind_rows(hits, step$hits)
+    step <- .lineage_resolve_frontier(frontier, sup_compact, excluded)
+    if (nrow(step$hits) > 0L) {
+      hits_list[[depth + 1L]] <- step$hits
+    }
     frontier <- .lineage_expand(step$pending, edges)
     depth <- depth + 1L
+  }
+  non_empty <- hits_list[!vapply(hits_list, is.null, logical(1L))]
+  hits <- if (length(non_empty) == 0L) {
+    tibble::new_tibble(
+      list(
+        pair_id = integer(0),
+        lineage_polity_code = character(0),
+        method_polity_lineage = character(0),
+        depth = integer(0),
+        path = character(0)
+      ),
+      nrow = 0L
+    )
+  } else if (length(non_empty) == 1L) {
+    non_empty[[1L]]
+  } else {
+    tibble::new_tibble(
+      list(
+        pair_id = unlist(
+          lapply(non_empty, `[[`, "pair_id"),
+          use.names = FALSE
+        ),
+        lineage_polity_code = unlist(
+          lapply(non_empty, `[[`, "lineage_polity_code"),
+          use.names = FALSE
+        ),
+        method_polity_lineage = unlist(
+          lapply(non_empty, `[[`, "method_polity_lineage"),
+          use.names = FALSE
+        ),
+        depth = unlist(lapply(non_empty, `[[`, "depth"), use.names = FALSE),
+        path = unlist(lapply(non_empty, `[[`, "path"), use.names = FALSE)
+      ),
+      nrow = sum(vapply(non_empty, nrow, integer(1L)))
+    )
   }
   .lineage_pick(hits, pairs)
 }
@@ -276,19 +336,35 @@ resolve_polity_lineage <- function(
 .lineage_resolve_frontier <- function(frontier, support, descendants) {
   carried <- .lineage_carried(frontier, support, descendants)
   hit <- !is.na(carried$code)
-  hits <- frontier[hit, , drop = FALSE] |>
-    dplyr::transmute(
-      pair_id,
-      lineage_polity_code = carried$code[hit],
-      method_polity_lineage = dplyr::case_when(
-        carried$is_sibling[hit] ~ "sibling_interval",
-        via_aggregate ~ "aggregate",
-        depth == 0L ~ "anchor",
-        .default = "predecessor"
+  if (any(hit)) {
+    f_hit <- frontier[hit, , drop = FALSE]
+    n_h <- nrow(f_hit)
+    method <- rep.int("predecessor", n_h)
+    method[f_hit$depth == 0L] <- "anchor"
+    method[f_hit$via_aggregate] <- "aggregate"
+    method[carried$is_sibling[hit]] <- "sibling_interval"
+    hits <- tibble::new_tibble(
+      list(
+        pair_id = f_hit$pair_id,
+        lineage_polity_code = carried$code[hit],
+        method_polity_lineage = method,
+        depth = f_hit$depth,
+        path = f_hit$path
       ),
-      depth,
-      path
+      nrow = n_h
     )
+  } else {
+    hits <- tibble::new_tibble(
+      list(
+        pair_id = integer(0),
+        lineage_polity_code = character(0),
+        method_polity_lineage = character(0),
+        depth = integer(0),
+        path = character(0)
+      ),
+      nrow = 0L
+    )
+  }
   list(hits = hits, pending = frontier[!hit, , drop = FALSE])
 }
 
@@ -309,16 +385,21 @@ resolve_polity_lineage <- function(
       family = .polity_family(polity_code)
     )
   self <- .lineage_match(candidates, live, "polity_code", "code")
+  cand_fam <- candidates
+  cand_fam$family <- .polity_family(candidates$code)
   sibling <- .lineage_match(
-    dplyr::mutate(candidates, family = .polity_family(code)),
+    cand_fam,
     live,
     "family",
     "family",
     exclude = descendants
   )
-  tibble::tibble(
-    code = dplyr::coalesce(self, sibling),
-    is_sibling = is.na(self) & !is.na(sibling)
+  tibble::new_tibble(
+    list(
+      code = data.table::fcoalesce(self, sibling),
+      is_sibling = is.na(self) & !is.na(sibling)
+    ),
+    nrow = nrow(candidates)
   )
 }
 
@@ -333,31 +414,54 @@ resolve_polity_lineage <- function(
   cand_key,
   exclude = NULL
 ) {
-  by <- rlang::set_names(live_key, cand_key)
-  matched <- candidates |>
-    dplyr::mutate(.lineage_row = dplyr::row_number()) |>
-    dplyr::inner_join(
-      live,
-      by = by,
-      relationship = "many-to-many"
-    ) |>
-    dplyr::filter(
-      !is.na(live_code),
-      start_year <= year,
-      end_year > year
-    )
-  if (!is.null(exclude)) {
-    matched <- dplyr::anti_join(
-      matched,
-      exclude,
-      by = c("code", "live_code")
-    )
+  n_c <- nrow(candidates)
+  out <- rep.int(NA_character_, n_c)
+  if (n_c == 0L || nrow(live) == 0L) {
+    return(out)
   }
-  matched <- matched |>
-    dplyr::arrange(.lineage_row, live_code) |>
-    dplyr::distinct(.lineage_row, .keep_all = TRUE)
-  out <- rep(NA_character_, nrow(candidates))
-  out[matched$.lineage_row] <- matched$live_code
+  c_dt <- data.table::data.table(
+    .lr = seq_len(n_c),
+    .lk = candidates[[cand_key]],
+    .lc = candidates[["code"]],
+    .ly = candidates[["year"]]
+  )
+  l_dt <- data.table::data.table(
+    .lk = live[[live_key]],
+    .lv = live[["live_code"]],
+    .ls = live[["start_year"]],
+    .le = live[["end_year"]]
+  )
+  l_dt <- l_dt[!is.na(l_dt[[".lv"]]) & !is.na(l_dt[[".lk"]])]
+  c_dt <- c_dt[!is.na(c_dt[[".lk"]])]
+  if (nrow(c_dt) == 0L || nrow(l_dt) == 0L) {
+    return(out)
+  }
+  m <- l_dt[c_dt, on = ".lk", nomatch = NULL, allow.cartesian = TRUE]
+  if (nrow(m) == 0L) {
+    return(out)
+  }
+  keep <- !is.na(m[[".ls"]]) &
+    !is.na(m[[".le"]]) &
+    !is.na(m[[".ly"]]) &
+    m[[".ls"]] <= m[[".ly"]] &
+    m[[".le"]] > m[[".ly"]]
+  m <- m[keep]
+  if (nrow(m) == 0L) {
+    return(out)
+  }
+  if (!is.null(exclude) && nrow(exclude) > 0L) {
+    ex_dt <- data.table::data.table(
+      .lc = exclude[["code"]],
+      .lv = exclude[["live_code"]]
+    )
+    m <- m[!ex_dt, on = c(".lc", ".lv")]
+    if (nrow(m) == 0L) {
+      return(out)
+    }
+  }
+  data.table::setorderv(m, c(".lr", ".lv"))
+  first_m <- !duplicated(m[[".lr"]])
+  out[m[[".lr"]][first_m]] <- m[[".lv"]][first_m]
   out
 }
 
@@ -395,23 +499,39 @@ resolve_polity_lineage <- function(
 # with several predecessors expands to one candidate each, ranked by the order
 # the edge lists them, so the pick below is deterministic.
 .lineage_expand <- function(pending, edges) {
-  if (nrow(pending) == 0L) {
-    return(pending)
+  if (nrow(pending) == 0L || nrow(edges) == 0L) {
+    return(pending[0L, , drop = FALSE])
   }
-  pending |>
-    dplyr::inner_join(edges, by = "code", relationship = "many-to-many") |>
-    dplyr::transmute(
-      pair_id,
-      year,
-      code = predecessor,
-      depth = depth + 1L,
-      path = paste0(
-        path,
-        "-",
-        formatC(as.integer(edge_rank), width = 3L, flag = "0")
-      ),
-      via_aggregate = via_aggregate | is_aggregate
-    )
+  p_dt <- data.table::data.table(
+    .pid = pending$pair_id,
+    .yr = pending$year,
+    .cd = pending$code,
+    .dp = pending$depth,
+    .pt = pending$path,
+    .va = pending$via_aggregate
+  )
+  e_dt <- data.table::data.table(
+    .cd = edges$code,
+    .pr = edges$predecessor,
+    .rk = as.integer(edges$edge_rank),
+    .ia = edges$is_aggregate
+  )
+  m <- e_dt[p_dt, on = ".cd", nomatch = NULL, allow.cartesian = TRUE]
+  n_m <- nrow(m)
+  if (n_m == 0L) {
+    return(pending[0L, , drop = FALSE])
+  }
+  tibble::new_tibble(
+    list(
+      pair_id = m[[".pid"]],
+      year = m[[".yr"]],
+      code = m[[".pr"]],
+      depth = m[[".dp"]] + 1L,
+      path = paste0(m[[".pt"]], "-", sprintf("%03d", m[[".rk"]])),
+      via_aggregate = m[[".va"]] | m[[".ia"]]
+    ),
+    nrow = n_m
+  )
 }
 
 # The edges the walk follows, one row per (code, predecessor): the
@@ -490,19 +610,30 @@ resolve_polity_lineage <- function(
 
 # The nearest answer per pair: fewest predecessor steps, then the edge order.
 .lineage_pick <- function(hits, pairs) {
-  picked <- hits |>
-    dplyr::arrange(pair_id, depth, path) |>
-    dplyr::distinct(pair_id, .keep_all = TRUE) |>
-    dplyr::select(pair_id, lineage_polity_code, method_polity_lineage)
-  pairs |>
-    dplyr::select(pair_id, area_code, year) |>
-    dplyr::left_join(picked, by = "pair_id") |>
-    dplyr::mutate(
-      method_polity_lineage = dplyr::coalesce(
-        method_polity_lineage,
-        "unresolved"
-      )
-    )
+  n_p <- nrow(pairs)
+  code_out <- rep.int(NA_character_, n_p)
+  meth_out <- rep.int("unresolved", n_p)
+  if (nrow(hits) > 0L) {
+    ord <- order(hits$pair_id, hits$depth, hits$path, method = "radix")
+    pid_s <- hits$pair_id[ord]
+    first <- !duplicated(pid_s)
+    hit_pid <- pid_s[first]
+    hit_idx <- ord[first]
+    pos <- match(hit_pid, pairs$pair_id)
+    ok <- !is.na(pos)
+    code_out[pos[ok]] <- hits$lineage_polity_code[hit_idx[ok]]
+    meth_out[pos[ok]] <- hits$method_polity_lineage[hit_idx[ok]]
+  }
+  tibble::new_tibble(
+    list(
+      pair_id = pairs$pair_id,
+      area_code = pairs$area_code,
+      year = pairs$year,
+      lineage_polity_code = code_out,
+      method_polity_lineage = meth_out
+    ),
+    nrow = n_p
+  )
 }
 
 # Join the per-pair answer back onto every row and name the polity. The join is
@@ -512,33 +643,41 @@ resolve_polity_lineage <- function(
   names_by_code <- polities |>
     dplyr::select("polity_code", "polity_name") |>
     dplyr::distinct(polity_code, .keep_all = TRUE)
-  out <- national |>
-    dplyr::mutate(
-      .lineage_area = as.integer(area_code),
-      .lineage_year = as.integer(year)
-    ) |>
-    dplyr::left_join(
-      dplyr::select(resolved, -"pair_id"),
-      by = c(".lineage_area" = "area_code", ".lineage_year" = "year")
-    ) |>
-    dplyr::left_join(
-      names_by_code,
-      by = c("lineage_polity_code" = "polity_code")
-    ) |>
-    dplyr::rename(lineage_polity_name = polity_name) |>
-    dplyr::select(-".lineage_area", -".lineage_year")
+  resolved_named <- dplyr::left_join(
+    resolved,
+    names_by_code,
+    by = c("lineage_polity_code" = "polity_code")
+  )
+
+  res_dt <- data.table::data.table(
+    area_code = as.integer(resolved_named$area_code),
+    year = as.integer(resolved_named$year)
+  )
+  nat_dt <- data.table::data.table(
+    area_code = as.integer(national$area_code),
+    year = as.integer(national$year)
+  )
+  idx <- res_dt[nat_dt, on = c("area_code", "year"), which = TRUE]
+
+  out <- tibble::as_tibble(national)
+  out[["lineage_polity_code"]] <- resolved_named$lineage_polity_code[idx]
+  out[["method_polity_lineage"]] <- resolved_named$method_polity_lineage[idx]
+  out[["lineage_polity_name"]] <- resolved_named$polity_name[idx]
+  out <- whep_carry_access(out, national, polities)
   .warn_lineage_unresolved(out)
   out
 }
 
 .warn_lineage_unresolved <- function(out) {
-  gaps <- out |>
-    dplyr::filter(method_polity_lineage == "unresolved") |>
-    dplyr::distinct(area_code, year)
-  if (nrow(gaps) == 0L) {
+  unres <- which(out$method_polity_lineage == "unresolved")
+  if (length(unres) == 0L) {
     return(invisible(NULL))
   }
-  codes <- sort(unique(as.integer(gaps$area_code)))
+  gaps <- unique(data.table::data.table(
+    area_code = as.integer(out$area_code[unres]),
+    year = as.integer(out$year[unres])
+  ))
+  codes <- sort(unique(gaps$area_code))
   cli::cli_warn(
     c(
       paste0(

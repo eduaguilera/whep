@@ -151,7 +151,8 @@ read_critical_n <- function(
   ) {
     grid <- .critical_n_attach_support(grid, resolved_dir, land_use)
   }
-  .critical_n_finalize(grid, var, threshold, land_use, method)
+  .critical_n_finalize(grid, var, threshold, land_use, method) |>
+    whep_carry_access(data)
 }
 
 #' Derive the binding critical-nitrogen threshold per cell.
@@ -274,19 +275,30 @@ build_critical_n_binding <- function(
   .critn_validate_thresholds(critical, land_use)
   .critn_validate_exceedance(exceedance, land_use)
   method_stamp <- .critn_check_binding_method(critical, exceedance)
-  dplyr::full_join(
-    .critn_threshold_wide(critical, "critical"),
-    .critn_threshold_wide(exceedance, "exceedance"),
-    by = c("cell_id", "lon", "lat"),
-    relationship = "one-to-one"
-  ) |>
-    dplyr::arrange(.data$cell_id) |>
-    .critn_label_binding() |>
-    dplyr::mutate(
-      critical_land_use = .env$land_use,
-      .after = "lat"
-    ) |>
-    dplyr::mutate(method_critical_n = .env$method_stamp)
+  wide <- .critn_binding_wide(critical, exceedance)
+  out <- .critn_label_binding(wide)
+  n <- nrow(out)
+  out <- tibble::new_tibble(
+    list(
+      cell_id = out$cell_id,
+      lon = out$lon,
+      lat = out$lat,
+      critical_land_use = rep(land_use, n),
+      critical_de_kgn_ha = out$critical_de_kgn_ha,
+      critical_gw_kgn_ha = out$critical_gw_kgn_ha,
+      critical_sw_kgn_ha = out$critical_sw_kgn_ha,
+      exceedance_de_kgn_ha = out$exceedance_de_kgn_ha,
+      exceedance_gw_kgn_ha = out$exceedance_gw_kgn_ha,
+      exceedance_sw_kgn_ha = out$exceedance_sw_kgn_ha,
+      binding_critical_kgn_ha = out$binding_critical_kgn_ha,
+      binding_threshold = out$binding_threshold,
+      critical_mi_kgn_ha = out$critical_mi_kgn_ha,
+      binding_matches_mi = out$binding_matches_mi,
+      method_critical_n = rep(method_stamp, n)
+    ),
+    nrow = n
+  )
+  whep_carry_access(out, critical, exceedance)
 }
 
 # ---- Private helpers --------------------------------------------------
@@ -528,28 +540,154 @@ build_critical_n_binding <- function(
   invisible(TRUE)
 }
 
-.critn_threshold_wide <- function(layers, prefix) {
-  layers[intersect(c("de", "gw", "sw", "mi"), names(layers))] |>
-    purrr::imap(\(layer, threshold) {
-      layer |>
-        .nbx_add_cell_key(paste0(prefix, "$", threshold)) |>
-        dplyr::select("cell_id", "lon", "lat", value = "value") |>
-        dplyr::rename_with(
-          \(x) paste0(prefix, "_", threshold, "_kgn_ha"),
-          "value"
-        )
-    }) |>
-    purrr::reduce(
-      \(x, y) {
-        dplyr::full_join(
-          x,
-          y,
-          by = c("cell_id", "lon", "lat"),
-          relationship = "one-to-one"
-        )
+.critn_keyed_layer <- function(layer, label) {
+  keyed <- .nbx_add_cell_key(layer, label)
+  list(
+    cell_id = keyed$cell_id,
+    lon = keyed$lon,
+    lat = keyed$lat,
+    value = keyed$value,
+    label = label
+  )
+}
+
+.critn_merge_keyed <- function(layers) {
+  ref <- layers[[1L]]
+  same_grid <- length(layers) == 1L ||
+    all(vapply(
+      layers[-1L],
+      \(k) {
+        identical(k$cell_id, ref$cell_id) &&
+          identical(k$lon, ref$lon) &&
+          identical(k$lat, ref$lat)
+      },
+      logical(1L)
+    ))
+  if (same_grid && anyDuplicated(ref$cell_id) == 0L) {
+    ord <- order(ref$cell_id)
+    vals <- lapply(layers, \(k) k$value[ord])
+    return(tibble::new_tibble(
+      c(
+        list(
+          cell_id = ref$cell_id[ord],
+          lon = ref$lon[ord],
+          lat = ref$lat[ord]
+        ),
+        vals
+      ),
+      nrow = length(ord)
+    ))
+  }
+  unique_ids <- all(vapply(
+    layers,
+    \(k) anyDuplicated(k$cell_id) == 0L,
+    logical(1L)
+  ))
+  if (unique_ids) {
+    u_ids <- sort(unique(unlist(
+      lapply(layers, `[[`, "cell_id"),
+      use.names = FALSE
+    )))
+    n_u <- length(u_ids)
+    lon_u <- rep(NA_real_, n_u)
+    lat_u <- rep(NA_real_, n_u)
+    coords_ok <- TRUE
+    matches <- lapply(layers, \(k) match(u_ids, k$cell_id))
+    for (i in seq_along(layers)) {
+      k <- layers[[i]]
+      m <- matches[[i]]
+      hit <- !is.na(m)
+      if (!any(hit)) {
+        next
       }
-    ) |>
-    dplyr::arrange(.data$cell_id)
+      new_c <- hit & is.na(lon_u)
+      if (any(new_c)) {
+        lon_u[new_c] <- k$lon[m[new_c]]
+        lat_u[new_c] <- k$lat[m[new_c]]
+      }
+      old_c <- hit & !new_c
+      if (
+        any(old_c) &&
+          (!identical(lon_u[old_c], k$lon[m[old_c]]) ||
+            !identical(lat_u[old_c], k$lat[m[old_c]]))
+      ) {
+        coords_ok <- FALSE
+        break
+      }
+    }
+    if (coords_ok) {
+      vals <- rlang::set_names(
+        lapply(seq_along(layers), \(i) layers[[i]]$value[matches[[i]]]),
+        names(layers)
+      )
+      return(tibble::new_tibble(
+        c(list(cell_id = u_ids, lon = lon_u, lat = lat_u), vals),
+        nrow = n_u
+      ))
+    }
+  }
+  key_cols <- c("cell_id", "lon", "lat")
+  dts <- lapply(layers, \(k) {
+    dt <- data.table::data.table(
+      cell_id = k$cell_id,
+      lon = k$lon,
+      lat = k$lat,
+      value = k$value
+    )
+    if (anyDuplicated(dt, by = key_cols) > 0L) {
+      cli::cli_abort(
+        "Duplicate cell keys in {.field {k$label}} (expected one-to-one)."
+      )
+    }
+    dt
+  })
+  keys <- unique(data.table::rbindlist(
+    lapply(dts, \(dt) dt[, key_cols, with = FALSE])
+  ))
+  data.table::setorderv(keys, "cell_id")
+  vals <- rlang::set_names(
+    lapply(dts, \(dt) {
+      idx <- dt[keys, on = key_cols, which = TRUE]
+      dt$value[idx]
+    }),
+    names(layers)
+  )
+  tibble::new_tibble(
+    c(
+      list(cell_id = keys$cell_id, lon = keys$lon, lat = keys$lat),
+      vals
+    ),
+    nrow = nrow(keys)
+  )
+}
+
+.critn_binding_wide <- function(critical, exceedance) {
+  crit_th <- intersect(c("de", "gw", "sw", "mi"), names(critical))
+  exc_th <- c("de", "gw", "sw")
+  crit_layers <- rlang::set_names(
+    lapply(crit_th, \(th) {
+      .critn_keyed_layer(critical[[th]], paste0("critical$", th))
+    }),
+    paste0("critical_", crit_th, "_kgn_ha")
+  )
+  exc_layers <- rlang::set_names(
+    lapply(exc_th, \(th) {
+      .critn_keyed_layer(exceedance[[th]], paste0("exceedance$", th))
+    }),
+    paste0("exceedance_", exc_th, "_kgn_ha")
+  )
+  .critn_merge_keyed(c(crit_layers, exc_layers))
+}
+
+.critn_threshold_wide <- function(layers, prefix) {
+  th_names <- intersect(c("de", "gw", "sw", "mi"), names(layers))
+  keyed <- rlang::set_names(
+    lapply(th_names, \(th) {
+      .critn_keyed_layer(layers[[th]], paste0(prefix, "$", th))
+    }),
+    paste0(prefix, "_", th_names, "_kgn_ha")
+  )
+  .critn_merge_keyed(keyed)
 }
 
 # Argmin of the three threshold-specific critical surpluses, with a two-way tie
@@ -557,49 +695,55 @@ build_critical_n_binding <- function(
 # equal means no environmental threshold binds on its own; the tie is then
 # assigned to the source rule that produced it (see the roxygen above).
 .critn_label_binding <- function(wide) {
-  if (!rlang::has_name(wide, "critical_mi_kgn_ha")) {
-    wide$critical_mi_kgn_ha <- NA_real_
+  n <- nrow(wide)
+  mi <- if (rlang::has_name(wide, "critical_mi_kgn_ha")) {
+    wide$critical_mi_kgn_ha
+  } else {
+    rep(NA_real_, n)
   }
   de <- wide$critical_de_kgn_ha
   gw <- wide$critical_gw_kgn_ha
   sw <- wide$critical_sw_kgn_ha
   low <- pmin(de, gw, sw)
-  tags <- paste0(.critn_threshold_names(), "+")
-  label <- paste0(
-    dplyr::if_else(de == low, tags[[1L]], ""),
-    dplyr::if_else(gw == low, tags[[2L]], ""),
-    dplyr::if_else(sw == low, tags[[3L]], "")
+  mask <- as.integer(de == low) +
+    2L * as.integer(gw == low) +
+    4L * as.integer(sw == low)
+  lut <- c(
+    "deposition",
+    "groundwater",
+    "deposition+groundwater",
+    "surface_water",
+    "deposition+surface_water",
+    "groundwater+surface_water",
+    NA_character_
   )
-  wide |>
-    dplyr::mutate(
-      binding_critical_kgn_ha = .env$low,
-      binding_threshold = dplyr::if_else(
-        .env$de == .env$gw & .env$gw == .env$sw,
-        .critn_tie_rule(
-          .env$low,
-          .data$exceedance_de_kgn_ha,
-          .data$exceedance_gw_kgn_ha,
-          .data$exceedance_sw_kgn_ha
-        ),
-        stringr::str_remove(.env$label, "\\+$")
-      ),
-      binding_matches_mi = .data$critical_mi_kgn_ha == .env$low
-    ) |>
-    dplyr::select(
-      "cell_id",
-      "lon",
-      "lat",
-      "critical_de_kgn_ha",
-      "critical_gw_kgn_ha",
-      "critical_sw_kgn_ha",
-      "exceedance_de_kgn_ha",
-      "exceedance_gw_kgn_ha",
-      "exceedance_sw_kgn_ha",
-      "binding_critical_kgn_ha",
-      "binding_threshold",
-      "critical_mi_kgn_ha",
-      "binding_matches_mi"
-    )
+  label <- lut[mask]
+  is_tie <- de == gw & gw == sw
+  tie_label <- .critn_tie_rule(
+    low,
+    wide$exceedance_de_kgn_ha,
+    wide$exceedance_gw_kgn_ha,
+    wide$exceedance_sw_kgn_ha
+  )
+  binding_threshold <- .critn_ifelse(is_tie, tie_label, label)
+  tibble::new_tibble(
+    list(
+      cell_id = wide$cell_id,
+      lon = wide$lon,
+      lat = wide$lat,
+      critical_de_kgn_ha = de,
+      critical_gw_kgn_ha = gw,
+      critical_sw_kgn_ha = sw,
+      exceedance_de_kgn_ha = wide$exceedance_de_kgn_ha,
+      exceedance_gw_kgn_ha = wide$exceedance_gw_kgn_ha,
+      exceedance_sw_kgn_ha = wide$exceedance_sw_kgn_ha,
+      binding_critical_kgn_ha = low,
+      binding_threshold = binding_threshold,
+      critical_mi_kgn_ha = mi,
+      binding_matches_mi = mi == low
+    ),
+    nrow = n
+  )
 }
 
 # Which source rule set a three-way tie. A negative tied surplus can only come
@@ -608,11 +752,19 @@ build_critical_n_binding <- function(
 # where none is. A non-negative tie with any exceedance missing stays NA.
 .critn_tie_rule <- function(tied, exc_de, exc_gw, exc_sw) {
   all_exceeded <- exc_de > 0 & exc_gw > 0 & exc_sw > 0
-  dplyr::case_when(
-    tied < 0 ~ "non_agricultural_floor",
-    is.na(all_exceeded) ~ NA_character_,
-    all_exceeded ~ "non_agricultural_floor",
-    .default = "yield_potential_cap"
+  neg <- !is.na(tied) & tied < 0
+  .critn_ifelse(
+    neg,
+    "non_agricultural_floor",
+    .critn_ifelse(
+      is.na(all_exceeded),
+      NA_character_,
+      .critn_ifelse(
+        all_exceeded,
+        "non_agricultural_floor",
+        "yield_potential_cap"
+      )
+    )
   )
 }
 
@@ -987,7 +1139,14 @@ build_critical_n_binding <- function(
     cli::cli_abort("Critical-nitrogen grid file not found: {.file {path}}.")
   }
   header <- .read_asc_header(path)
-  values <- scan(path, skip = 6, quiet = TRUE)
+  n_cells <- as.integer(header[["ncols"]] * header[["nrows"]])
+  values <- scan(
+    path,
+    what = double(),
+    skip = 6L,
+    nmax = n_cells,
+    quiet = TRUE
+  )
   .asc_to_grid(values, header)
 }
 
@@ -1006,17 +1165,20 @@ build_critical_n_binding <- function(
 
 # Expand a row-major (north-first) value vector to cell-centre coordinates.
 .asc_to_grid <- function(values, header) {
-  ncols <- header[["ncols"]]
-  nrows <- header[["nrows"]]
+  ncols <- as.integer(header[["ncols"]])
+  nrows <- as.integer(header[["nrows"]])
   cell <- header[["cellsize"]]
-  col <- rep(seq_len(ncols), times = nrows)
-  row <- rep(seq_len(nrows), each = ncols)
-  tibble::tibble(
-    lon = header[["xllcorner"]] + (col - 0.5) * cell,
-    lat = header[["yllcorner"]] + (nrows - row + 0.5) * cell,
-    value = values
-  ) |>
-    dplyr::filter(.data$value != header[["nodata_value"]])
+  keep <- which(values != header[["nodata_value"]])
+  col <- ((keep - 1L) %% ncols) + 1L
+  row <- ((keep - 1L) %/% ncols) + 1L
+  tibble::new_tibble(
+    list(
+      lon = header[["xllcorner"]] + (col - 0.5) * cell,
+      lat = header[["yllcorner"]] + (nrows - row + 0.5) * cell,
+      value = values[keep]
+    ),
+    nrow = length(keep)
+  )
 }
 
 # Coerce any critical-nitrogen grid to the output schema while retaining the
@@ -1169,64 +1331,121 @@ build_critical_n_binding <- function(
   invisible(layers)
 }
 
+.critn_is_canonical_header <- function(header) {
+  isTRUE(all.equal(unname(header[["ncols"]]), 720)) &&
+    isTRUE(all.equal(unname(header[["nrows"]]), 360)) &&
+    isTRUE(all.equal(unname(header[["xllcorner"]]), -180)) &&
+    isTRUE(all.equal(unname(header[["yllcorner"]]), -90)) &&
+    isTRUE(all.equal(unname(header[["cellsize"]]), 0.5))
+}
+
+.critn_read_grassland_col <- function(root, file, base_ids, canonical_base) {
+  path <- file.path(root, "Input_files", paste0(file, ".asc"))
+  if (!file.exists(path)) {
+    cli::cli_abort("Critical-nitrogen grid file not found: {.file {path}}.")
+  }
+  header <- .read_asc_header(path)
+  if (canonical_base && .critn_is_canonical_header(header)) {
+    vals <- scan(
+      path,
+      what = double(),
+      skip = 6L,
+      nmax = 720L * 360L,
+      quiet = TRUE
+    )
+    out <- vals[base_ids]
+    out[out == header[["nodata_value"]]] <- NA_real_
+    return(out)
+  }
+  layer <- .critn_grassland_layer(root, file, "val")
+  layer$val[match(base_ids, layer$cell_id)]
+}
+
 # Assemble the 13 archive input layers needed to classify and budget
 # grassland by intensity: cell areas, manure/fixation/uptake/deposition/NH3
 # flows, and the derived IMAGE 2010 intensive/extensive class. One row per
 # cell present in the a_tot layer (.read_esri_asc() already drops NODATA
 # cells, so no extra filtering is needed for "a_tot non-missing").
 .critical_n_grassland_layers <- function(root) {
-  layers <- purrr::reduce(
-    .critn_grassland_specs(),
-    \(acc, spec) {
-      dplyr::left_join(
-        acc,
-        .critn_grassland_layer(root, spec$file, spec$col),
-        by = "cell_id",
-        relationship = "one-to-one"
-      )
-    },
-    .init = .critn_grassland_base(root)
-  ) |>
-    dplyr::mutate(
-      # Areas: an unreached class in a cell means none of that class is
-      # present -- a structural zero, not an absent measurement. Flow
-      # columns are left untouched and stay NA when the source had none.
-      a_crop_ha = dplyr::coalesce(.data$a_crop_ha, 0),
-      a_gr_int_ha = dplyr::coalesce(.data$a_gr_int_ha, 0),
-      a_gr_ext_ha = dplyr::coalesce(.data$a_gr_ext_ha, 0),
-      nh3_tot_n_kg = .critical_n_nh3_tot(
-        .data$nh3_graz_n_kg,
-        .data$nh3_spread_fe_n_kg,
-        .data$nh3_spread_man_n_kg,
-        .data$nh3_stor_n_kg
-      )
+  base_path <- file.path(root, "Input_files", "a_tot.asc")
+  if (!file.exists(base_path)) {
+    cli::cli_abort(
+      "Critical-nitrogen grid file not found: {.file {base_path}}."
     )
-  .critn_grassland_check_mixed(layers)
-  layers |>
-    dplyr::mutate(
-      image_class_2010 = dplyr::case_when(
-        .data$a_gr_int_ha > 0 ~ "intensive",
-        .data$a_gr_ext_ha > 0 ~ "extensive",
-        .default = NA_character_
+  }
+  base_header <- .read_asc_header(base_path)
+  canonical_base <- .critn_is_canonical_header(base_header)
+  if (canonical_base) {
+    raw_tot <- scan(
+      base_path,
+      what = double(),
+      skip = 6L,
+      nmax = 720L * 360L,
+      quiet = TRUE
+    )
+    base_ids <- which(raw_tot != base_header[["nodata_value"]])
+    col_i <- ((base_ids - 1L) %% 720L) + 1L
+    row_i <- ((base_ids - 1L) %/% 720L) + 1L
+    cols <- list(
+      cell_id = as.integer(base_ids),
+      lon = -180 + (col_i - 0.5) * 0.5,
+      lat = -90 + (360L - row_i + 0.5) * 0.5,
+      a_tot_ha = raw_tot[base_ids]
+    )
+  } else {
+    base <- .critn_grassland_base(root)
+    base_ids <- base$cell_id
+    cols <- list(
+      cell_id = base$cell_id,
+      lon = base$lon,
+      lat = base$lat,
+      a_tot_ha = base$a_tot_ha
+    )
+  }
+  specs <- .critn_grassland_specs()
+  extra <- rlang::set_names(
+    lapply(specs, \(spec) {
+      .critn_read_grassland_col(root, spec$file, base_ids, canonical_base)
+    }),
+    vapply(specs, `[[`, character(1L), "col")
+  )
+  # Areas: an unreached class in a cell means none of that class is present --
+  # a structural zero, not an absent measurement. Flow columns are left
+  # untouched and stay NA when the source had none.
+  a_crop_ha <- data.table::fcoalesce(extra$a_crop_ha, 0)
+  a_gr_int_ha <- data.table::fcoalesce(extra$a_gr_int_ha, 0)
+  a_gr_ext_ha <- data.table::fcoalesce(extra$a_gr_ext_ha, 0)
+  nh3_tot_n_kg <- .critical_n_nh3_tot(
+    extra$nh3_graz_n_kg,
+    extra$nh3_spread_fe_n_kg,
+    extra$nh3_spread_man_n_kg,
+    extra$nh3_stor_n_kg
+  )
+  layers <- tibble::new_tibble(
+    list(
+      cell_id = cols$cell_id,
+      lon = cols$lon,
+      lat = cols$lat,
+      a_tot_ha = cols$a_tot_ha,
+      a_crop_ha = a_crop_ha,
+      a_gr_int_ha = a_gr_int_ha,
+      a_gr_ext_ha = a_gr_ext_ha,
+      manure_int_n_kg = extra$manure_int_n_kg,
+      manure_ext_n_kg = extra$manure_ext_n_kg,
+      fix_ext_n_kg = extra$fix_ext_n_kg,
+      uptake_ext_n_kg = extra$uptake_ext_n_kg,
+      ndep_n_kg = extra$ndep_n_kg,
+      nh3_tot_n_kg = nh3_tot_n_kg,
+      image_class_2010 = data.table::fifelse(
+        a_gr_int_ha > 0,
+        "intensive",
+        data.table::fifelse(a_gr_ext_ha > 0, "extensive", NA_character_)
       )
-    ) |>
-    dplyr::select(
-      "cell_id",
-      "lon",
-      "lat",
-      "a_tot_ha",
-      "a_crop_ha",
-      "a_gr_int_ha",
-      "a_gr_ext_ha",
-      "manure_int_n_kg",
-      "manure_ext_n_kg",
-      "fix_ext_n_kg",
-      "uptake_ext_n_kg",
-      "ndep_n_kg",
-      "nh3_tot_n_kg",
-      "image_class_2010"
-    ) |>
-    tibble::as_tibble()
+    ),
+    nrow = length(cols$cell_id)
+  )
+  .critn_grassland_check_mixed(layers)
+  layers
 }
 
 # IMAGE 2010 N input and surplus on extensively managed grassland per cell:

@@ -71,8 +71,12 @@ get_primary_production <- function(years = NULL, example = FALSE) {
     return(.ex_get_primary_prod())
   }
   build_years <- .build_years(years)
-  .cached_primary_prod(build_years) |>
+  out <- .cached_primary_prod(build_years) |>
     .filter_years(build_years)
+  if (!is.null(attr(out, ".cb_extracts"))) {
+    attr(out, ".cb_extracts") <- NULL
+  }
+  out
 }
 
 #' Crop residue items

@@ -132,7 +132,8 @@ key_lattice_gaps <- function(data, expected, .by = NULL, max_gaps = 1e6) {
     return(.lattice_no_gaps(data, wanted, by_cols))
   }
   observed <- .lattice_distinct_keys(data, names(wanted), by_cols)
-  .lattice_enumerate_gaps(observed, wanted, by_cols, max_gaps)
+  .lattice_enumerate_gaps(observed, wanted, by_cols, max_gaps) |>
+    whep_carry_access(data, wanted)
 }
 
 #' Refuse an aggregate built over an incomplete key lattice
@@ -294,9 +295,19 @@ check_keys_complete <- function(
   if (!.lattice_is_cross_product(wanted)) {
     return(FALSE)
   }
-  inside <- purrr::map_lgl(key_cols, function(col) {
-    length(setdiff(unique(data[[col]]), wanted[[col]])) == 0L
-  })
+  inside <- vapply(
+    key_cols,
+    function(col) {
+      obs_v <- .subset2(data, col)
+      want_v <- .subset2(wanted, col)
+      if (is.character(obs_v) && is.character(want_v)) {
+        u <- unique(obs_v)
+        return(!anyNA(data.table::chmatch(u, want_v)))
+      }
+      length(setdiff(unique(obs_v), want_v)) == 0L
+    },
+    logical(1L)
+  )
   if (!all(inside)) {
     return(FALSE)
   }
@@ -305,13 +316,63 @@ check_keys_complete <- function(
   as.numeric(n_tuples) == as.numeric(n_groups) * as.numeric(nrow(wanted))
 }
 
+.lattice_is_dt_col <- function(x) {
+  if (inherits(x, "Date")) {
+    return(is.null(dim(x)))
+  }
+  !is.object(x) &&
+    is.null(dim(x)) &&
+    (is.logical(x) || is.integer(x) || is.double(x) || is.character(x))
+}
+
+.lattice_can_use_dt <- function(data, wanted, by_cols) {
+  key_cols <- names(wanted)
+  all_cols <- c(by_cols, key_cols)
+  obs_ok <- all(vapply(
+    all_cols,
+    function(col) .lattice_is_dt_col(.subset2(data, col)),
+    logical(1L)
+  ))
+  if (!obs_ok) {
+    return(FALSE)
+  }
+  all(vapply(
+    key_cols,
+    function(col) {
+      d_col <- .subset2(data, col)
+      w_col <- .subset2(wanted, col)
+      .lattice_is_dt_col(w_col) &&
+        identical(typeof(d_col), typeof(w_col)) &&
+        identical(inherits(d_col, "Date"), inherits(w_col, "Date"))
+    },
+    logical(1L)
+  ))
+}
+
+.lattice_shallow_dt <- function(df, cols) {
+  lst <- stats::setNames(
+    lapply(cols, function(col) .subset2(df, col)),
+    cols
+  )
+  data.table::setDT(lst)
+}
+
+.lattice_dt_to_tibble <- function(dt) {
+  tibble::new_tibble(as.list(dt), nrow = nrow(dt))
+}
+
 # Distinct tuple count over `cols`, without copying the frame. No columns means
 # one group: the whole table.
 .lattice_n_distinct <- function(data, cols) {
   if (length(cols) == 0L) {
     return(1L)
   }
-  rlang::exec(dplyr::n_distinct, !!!unname(as.list(data[cols])))
+  col_list <- lapply(cols, function(col) .subset2(data, col))
+  if (all(vapply(col_list, .lattice_is_dt_col, logical(1L)))) {
+    dt <- data.table::setDT(stats::setNames(col_list, cols))
+    return(data.table::uniqueN(dt))
+  }
+  rlang::exec(dplyr::n_distinct, !!!col_list)
 }
 
 # Whether the expected frame is the full cross product of its own columns, so
@@ -326,22 +387,116 @@ check_keys_complete <- function(
 # The zero-row gap tibble, carrying the same columns and types a real gap
 # would, so a caller can bind or join against it without a special case.
 .lattice_no_gaps <- function(data, wanted, by_cols) {
-  dplyr::bind_cols(
+  out <- dplyr::bind_cols(
     data[0L, by_cols, drop = FALSE],
     wanted[0L, , drop = FALSE]
   )
+  whep_carry_access(out, data, wanted)
+}
+
+# Fast data.table path for stage 3: count distinct in-lattice keys per group in
+# a single GForce pass, and expand only incomplete groups.
+.lattice_gaps_dt <- function(observed, wanted, by_cols, max_gaps) {
+  key_cols <- names(wanted)
+  join_cols <- c(by_cols, key_cols)
+  obs_dt <- .lattice_shallow_dt(observed, join_cols)
+  wanted_dt <- .lattice_shallow_dt(wanted, key_cols)
+
+  if (length(by_cols) == 0L) {
+    gaps_dt <- wanted_dt[!obs_dt, on = key_cols]
+    if (nrow(gaps_dt) > max_gaps) {
+      .lattice_abort_max_gaps(nrow(gaps_dt), max_gaps)
+    }
+    data.table::setorderv(gaps_dt, key_cols, na.last = TRUE)
+    return(.lattice_dt_to_tibble(gaps_dt))
+  }
+
+  if (nrow(obs_dt) == 0L) {
+    return(.lattice_no_gaps(observed, wanted, by_cols))
+  }
+
+  in_w <- .lattice_mark_in_wanted(obs_dt, wanted_dt, key_cols)
+  data.table::set(obs_dt, j = ".kl_in_w", value = in_w)
+  counts <- obs_dt[, .(n_keys = sum(.kl_in_w)), by = by_cols]
+  data.table::set(obs_dt, j = ".kl_in_w", value = NULL)
+
+  n_wanted <- nrow(wanted_dt)
+  inc <- counts[n_keys < n_wanted]
+  if (nrow(inc) == 0L) {
+    return(.lattice_no_gaps(observed, wanted, by_cols))
+  }
+  present <- sum(as.numeric(inc[["n_keys"]]))
+  n_gaps <- as.numeric(nrow(inc)) * as.numeric(n_wanted) - present
+  if (n_gaps > max_gaps) {
+    .lattice_abort_max_gaps(n_gaps, max_gaps)
+  }
+
+  n_g <- nrow(inc)
+  idx_g <- rep(seq_len(n_g), each = n_wanted)
+  idx_w <- rep(seq_len(n_wanted), times = n_g)
+  full_cols <- c(
+    stats::setNames(
+      lapply(by_cols, function(col) inc[[col]][idx_g]),
+      by_cols
+    ),
+    stats::setNames(
+      lapply(key_cols, function(col) wanted_dt[[col]][idx_w]),
+      key_cols
+    )
+  )
+  full_dt <- data.table::setDT(full_cols)
+  gaps_dt <- full_dt[!obs_dt, on = join_cols]
+  if (nrow(gaps_dt) > max_gaps) {
+    .lattice_abort_max_gaps(nrow(gaps_dt), max_gaps)
+  }
+  data.table::setorderv(gaps_dt, join_cols, na.last = TRUE)
+  .lattice_dt_to_tibble(gaps_dt)
+}
+
+.lattice_mark_in_wanted <- function(obs_dt, wanted_dt, key_cols) {
+  if (length(key_cols) == 1L) {
+    k <- key_cols[[1L]]
+    obs_v <- obs_dt[[k]]
+    want_v <- wanted_dt[[k]]
+    if (is.character(obs_v)) {
+      return(as.integer(!is.na(data.table::chmatch(obs_v, want_v))))
+    }
+    return(as.integer(match(obs_v, want_v, nomatch = 0L) > 0L))
+  }
+  in_w <- integer(nrow(obs_dt))
+  hit <- obs_dt[wanted_dt, on = key_cols, which = TRUE, nomatch = NULL]
+  if (length(hit) > 0L) {
+    in_w[hit] <- 1L
+  }
+  in_w
 }
 
 # Stage 2: the distinct (group, key) tuples, which the enumeration works from
 # rather than from the rows.
 .lattice_distinct_keys <- function(data, key_cols, by_cols) {
-  dplyr::distinct(data[c(by_cols, key_cols)])
+  cols <- c(by_cols, key_cols)
+  col_list <- stats::setNames(
+    lapply(cols, function(col) .subset2(data, col)),
+    cols
+  )
+  if (all(vapply(col_list, .lattice_is_dt_col, logical(1L)))) {
+    dt <- data.table::setDT(as.list(col_list))
+    if (anyDuplicated(dt) == 0L) {
+      return(tibble::new_tibble(col_list, nrow = nrow(dt)))
+    }
+    dt <- unique(dt)
+    return(.lattice_dt_to_tibble(dt))
+  }
+  dplyr::distinct(data[cols])
 }
 
 # Stage 3: enumerate the gaps, expanding the lattice for the incomplete groups
 # only. Refuses before cross-joining when the exact gap count already exceeds
 # `max_gaps`, so an almost-empty wide lattice cannot OOM before aborting.
 .lattice_enumerate_gaps <- function(observed, wanted, by_cols, max_gaps) {
+  if (.lattice_can_use_dt(observed, wanted, by_cols)) {
+    return(.lattice_gaps_dt(observed, wanted, by_cols, max_gaps))
+  }
   key_cols <- names(wanted)
   if (length(by_cols) == 0L) {
     return(.lattice_anti_join(wanted, observed, key_cols, max_gaps))

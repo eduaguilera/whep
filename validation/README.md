@@ -648,35 +648,53 @@ window (`VAL_MEM_YEAR_MIN`/`VAL_MEM_YEAR_MAX`, default `2005`-`2015`;
 itself — with no compiler, or off glibc, those columns come back `NA` and the
 live-vs-resident pair still works.
 
-The script's own output at the default window, for reference:
+The script's own output at the default window, for reference (after #1256
+moved scoped CBS builds onto the full 1850-2023 range and after the #777
+pure-R memory-floor pass):
 
 ```
-03 after 3x gc(full)         resident   6.79 peak   9.05 live   1.46
-04 after malloc_trim(0)      resident   3.06 peak   9.05 live   1.46
-06 after malloc_trim(0)      resident   1.94 peak   9.05 live   0.33
-METRIC years=2005-2015 build_seconds=226 peak_gb=9.05 live_gb=1.46
-  floor_gb=5.34 reclaimable_gb=3.74 trim_seconds=0.250 arrow_max_gb=1.49
-  cache_gb=0.83 cache_slots=4 shim=TRUE
+03 after 3x gc(full)         resident  12.15 peak  22.25 live   3.04
+04 after malloc_trim(0)      resident   6.62 peak  22.25 live   3.04
+06 after malloc_trim(0)      resident   4.14 peak  22.25 live   0.56
+METRIC years=2005-2015 build_seconds=420 peak_gb=22.25 live_gb=3.04
+  floor_gb=9.11 reclaimable_gb=5.53 trim_seconds=0.521 arrow_max_gb=1.39
+  cache_gb=2.99 cache_slots=3 shim=TRUE
 ```
 
-Three independent runs of the shipped configuration put `resident` after `gc`
-at 6.33, 6.79 and 7.10 GB and after the trim at 3.01, 3.06 and 3.08 GB, so the
-reclaimable share is not a one-off.
+Three interleaved runs on `2005-2015` compare `main` at `12d288bf` (after
+#1256 and #2004) against the #777 pure-R memory-floor pass.
 
-The four rows below are one run each, at `2005-2015`,
-`get_primary_production()` then `get_wide_cbs()`:
+- On `12d288bf`, the medians across three runs are 580 s build time (range
+  549 to 593 s), 30.27 GB peak (range 29.40 to 31.55 GB), 20.60 GB resident
+  after `gc` (range 20.59 to 21.13 GB, 5.46 GB live), 8.91 GB after
+  `malloc_trim(0)` (range 8.27 to 8.95 GB), and 4.96 GB cached across 4 slots.
+- After the #777 pure-R pass, the medians across three runs are 406 s build
+  time (range 399 to 420 s), 22.34 GB peak (range 22.25 to 22.36 GB),
+  12.15 GB resident after `gc` (range 11.53 to 12.62 GB, 3.04 GB live),
+  5.83 GB after `malloc_trim(0)` (range 5.74 to 6.62 GB), and 2.99 GB cached
+  across 3 slots.
 
-| configuration | build | peak | resident after `gc` | after `malloc_trim(0)` |
+At `1901-2022` with one run per side in the shipped configuration, `12d288bf`
+measured 695 s, 35.91 GB peak, 26.34 GB resident after `gc` (8.56 GB live),
+and 12.09 GB after `malloc_trim(0)`. The #777 pass measured 544 s, 22.47 GB
+peak, 12.37 GB resident after `gc` (3.73 GB live), and 6.55 GB after
+`malloc_trim(0)`. Earlier pre-#1256 figures from #869 (9.41 GB peak, 7.10 GB
+after `gc`, 1.45 GB live on `2005-2015`) predate full-range CBS scoping
+(#833, #1256), `ssm_proxy` backcasting, and the 511 MB `input_accounts`
+ledger.
+
+The four rows below compare allocator knobs at `2005-2015`, running
+`get_primary_production()` then `get_wide_cbs()` on the post-#777 build. The
+shipped row is the median of 3 interleaved runs under host load 5 to 13. The
+three knob rows are single runs taken during a host load spike of 103 to 147,
+so read their memory columns only.
+
+| configuration | peak | resident after `gc` | after `malloc_trim(0)` | after cache clear + trim |
 |---|---|---|---|---|
-| as shipped | 241.9 s | 9.41 GB | 7.10 GB (live 1.45) | 3.01 GB |
-| `ARROW_DEFAULT_MEMORY_POOL=system` | 253.4 s | 8.79 GB | 7.98 GB | 2.50 GB |
-| `MALLOC_MMAP_THRESHOLD_=MALLOC_TRIM_THRESHOLD_=131072` | 356.3 s | 7.76 GB | 3.91 GB | 2.91 GB |
-| both | 301.2 s | 6.12 GB | 2.90 GB | 1.72 GB |
-
-The machine was running nine other agents throughout, so read the time column
-as indicative (the shipped configuration came in at 196.9, 226 and 241.9 s
-across three runs) and the memory columns as solid — those deltas are far
-larger than the spread.
+| as shipped (median of 3) | 22.34 GB | 12.15 GB (live 3.04) | 5.83 GB | 3.35 GB |
+| `ARROW_DEFAULT_MEMORY_POOL=system` | 22.72 GB | 11.67 GB (live 3.04) | 4.86 GB | 2.38 GB |
+| `MALLOC_MMAP_THRESHOLD_=MALLOC_TRIM_THRESHOLD_=131072` | 20.44 GB | 7.40 GB (live 3.04) | 6.26 GB | 3.78 GB |
+| both | 20.27 GB | 5.35 GB (live 3.04) | 3.36 GB | 0.88 GB |
 
 Three things follow that are easy to get backwards:
 

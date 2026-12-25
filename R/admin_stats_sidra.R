@@ -155,17 +155,30 @@ read_admin_stats_sidra <- function(
   .sidra_check_items(items, spec)
   .sidra_warn_planted(table, requested)
 
-  .sidra_year_blocks(requested, years_per_request %||% spec$block) |>
-    purrr::map(\(block) .sidra_read_block(table, block, items)) |>
-    purrr::list_rbind() |>
-    .sidra_drop_total_category(items) |>
-    dplyr::arrange(
-      year,
-      source_native_unit_id,
-      source_native_item_code,
-      variable_code
-    ) |>
-    dplyr::select(-"variable_code")
+  blocks <- .sidra_year_blocks(requested, years_per_request %||% spec$block) |>
+    purrr::map(\(block) .sidra_read_block(table, block, items))
+  dt <- data.table::rbindlist(blocks, use.names = TRUE)
+  if (is.null(items) && nrow(dt) > 0L) {
+    ic <- dt$source_native_item_code
+    keep <- is.na(ic) | ic != "0"
+    if (!all(keep)) {
+      dt <- dt[keep]
+    }
+  }
+  if (nrow(dt) > 1L) {
+    data.table::setorderv(
+      dt,
+      c(
+        "year",
+        "source_native_unit_id",
+        "source_native_item_code",
+        "variable_code"
+      ),
+      na.last = TRUE
+    )
+  }
+  data.table::set(dt, j = "variable_code", value = NULL)
+  .sidra_dt_to_tibble(dt)
 }
 
 # --- Request construction ------------------------------------------------
@@ -355,30 +368,89 @@ read_admin_stats_sidra <- function(
   }
 
   rows <- payload[-1]
-  if (length(rows) == 0) {
+  n <- length(rows)
+  if (n == 0L) {
     return(.sidra_empty_raw())
   }
-  tibble::tibble(
-    unit_id = .sidra_field(rows, "D1C"),
-    unit_name = .sidra_field(rows, "D1N"),
-    variable_code = .sidra_field(rows, "D2C"),
-    variable_name = .sidra_field(rows, "D2N"),
-    year_raw = .sidra_field(rows, "D3C"),
-    item_code = .sidra_field(rows, "D4C"),
-    item_name = .sidra_field(rows, "D4N"),
-    unit_code = .sidra_field(rows, "MC"),
-    unit_label = .sidra_field(rows, "MN"),
-    value_raw = .sidra_field(rows, "V")
+  fast <- .sidra_parse_uniform(rows)
+  if (!is.null(fast)) {
+    return(fast)
+  }
+  dt <- suppressWarnings(
+    data.table::rbindlist(rows, use.names = TRUE, fill = TRUE)
   )
+  tibble::new_tibble(
+    list(
+      unit_id = .sidra_col_chr(dt, "D1C", n),
+      unit_name = .sidra_col_chr(dt, "D1N", n),
+      variable_code = .sidra_col_chr(dt, "D2C", n),
+      variable_name = .sidra_col_chr(dt, "D2N", n),
+      year_raw = .sidra_col_chr(dt, "D3C", n),
+      item_code = .sidra_col_chr(dt, "D4C", n),
+      item_name = .sidra_col_chr(dt, "D4N", n),
+      unit_code = .sidra_col_chr(dt, "MC", n),
+      unit_label = .sidra_col_chr(dt, "MN", n),
+      value_raw = .sidra_col_chr(dt, "V", n)
+    ),
+    nrow = n
+  )
+}
+
+# Fast C-level extraction when every SIDRA JSON row carries the exact same
+# non-null scalar keys in identical order (standard API output). Falls back to
+# `rbindlist` on ragged keys, NULL fields, or non-scalar entries.
+.sidra_parse_uniform <- function(rows) {
+  n <- length(rows)
+  first <- rows[[1L]]
+  nms <- names(first)
+  k <- length(nms)
+  if (k == 0L || is.null(nms) || !all(lengths(rows) == k)) {
+    return(NULL)
+  }
+  u <- unlist(rows, use.names = TRUE)
+  if (length(u) != n * k || !identical(names(u), rep.int(nms, n))) {
+    return(NULL)
+  }
+  if (!is.character(u)) {
+    u <- as.character(u)
+  }
+  mat <- matrix(u, nrow = k, ncol = n)
+  tibble::new_tibble(
+    list(
+      unit_id = .sidra_mat_row(mat, nms, "D1C", n),
+      unit_name = .sidra_mat_row(mat, nms, "D1N", n),
+      variable_code = .sidra_mat_row(mat, nms, "D2C", n),
+      variable_name = .sidra_mat_row(mat, nms, "D2N", n),
+      year_raw = .sidra_mat_row(mat, nms, "D3C", n),
+      item_code = .sidra_mat_row(mat, nms, "D4C", n),
+      item_name = .sidra_mat_row(mat, nms, "D4N", n),
+      unit_code = .sidra_mat_row(mat, nms, "MC", n),
+      unit_label = .sidra_mat_row(mat, nms, "MN", n),
+      value_raw = .sidra_mat_row(mat, nms, "V", n)
+    ),
+    nrow = n
+  )
+}
+
+.sidra_mat_row <- function(mat, nms, key, n) {
+  pos <- match(key, nms)
+  if (is.na(pos)) rep(NA_character_, n) else mat[pos, ]
 }
 
 # D4C/D4N are absent from a table with no classification (table 94), so a
 # missing key is NA rather than an error.
-.sidra_field <- function(rows, key) {
-  purrr::map_chr(rows, \(row) {
-    value <- row[[key]]
-    if (is.null(value)) NA_character_ else as.character(value)
-  })
+.sidra_col_chr <- function(dt, key, n) {
+  val <- dt[[key]]
+  if (is.null(val)) {
+    return(rep(NA_character_, n))
+  }
+  if (is.character(val)) val else as.character(val)
+}
+
+.sidra_dt_to_tibble <- function(dt) {
+  lst <- as.list(dt)
+  attr(lst, ".internal.selfref") <- NULL
+  tibble::new_tibble(lst, nrow = nrow(dt))
 }
 
 .sidra_empty_raw <- function() {
@@ -400,46 +472,53 @@ read_admin_stats_sidra <- function(
   joined <- .sidra_add_variable_spec(raw, spec)
   .sidra_check_units(joined)
   parsed <- .sidra_parse_value_codes(joined$value_raw)
-
-  tibble::tibble(
-    source = rep(spec$source, nrow(joined)),
-    source_native_unit_id = joined$unit_id,
-    source_native_unit_name = joined$unit_name,
-    source_native_item_code = joined$item_code,
-    source_native_item_name = dplyr::coalesce(
-      joined$item_name,
-      joined$variable_name
+  n <- nrow(joined)
+  item_name <- joined$item_name
+  na_in <- is.na(item_name)
+  if (any(na_in)) {
+    item_name[na_in] <- joined$variable_name[na_in]
+  }
+  tibble::new_tibble(
+    list(
+      source = rep(spec$source, n),
+      source_native_unit_id = joined$unit_id,
+      source_native_unit_name = joined$unit_name,
+      source_native_item_code = joined$item_code,
+      source_native_item_name = item_name,
+      indicator_used = joined$indicator_used,
+      quantity = joined$quantity,
+      year = as.integer(joined$year_raw),
+      value = parsed$value,
+      value_unit = joined$value_unit,
+      value_flag = parsed$flag,
+      grain = rep("admin1", n),
+      nuts_version = rep(NA_character_, n),
+      source_version = rep(NA_character_, n),
+      recorded_at = rep(recorded_at, n),
+      treatment_value = ifelse(is.na(parsed$value), NA_character_, "observed"),
+      variable_code = joined$variable_code
     ),
-    indicator_used = joined$indicator_used,
-    quantity = joined$quantity,
-    year = as.integer(joined$year_raw),
-    value = parsed$value,
-    value_unit = joined$value_unit,
-    value_flag = parsed$flag,
-    grain = rep("admin1", nrow(joined)),
-    nuts_version = rep(NA_character_, nrow(joined)),
-    source_version = rep(NA_character_, nrow(joined)),
-    recorded_at = rep(recorded_at, nrow(joined)),
-    treatment_value = dplyr::if_else(
-      is.na(parsed$value),
-      NA_character_,
-      "observed"
-    ),
-    variable_code = joined$variable_code
+    nrow = n
   )
 }
 
 .sidra_add_variable_spec <- function(raw, spec) {
   known <- .sidra_variable_spec()
-  unknown <- setdiff(unique(raw$variable_code), known$variable_code)
-  if (length(unknown) > 0) {
+  idx <- match(raw$variable_code, known$variable_code)
+  if (anyNA(idx)) {
+    unknown <- unique(raw$variable_code[is.na(idx)])
     cli::cli_abort(c(
       "SIDRA served variable{?s} {.val {unknown}}, which this reader does
        not map to a WHEP indicator and unit.",
       i = "Expected {.val {spec$variables}} for this table."
     ))
   }
-  dplyr::left_join(raw, known, by = "variable_code")
+  cols <- as.list(raw)
+  cols$indicator_used <- known$indicator_used[idx]
+  cols$quantity <- known$quantity[idx]
+  cols$value_unit <- known$value_unit[idx]
+  cols$sidra_unit_code <- known$sidra_unit_code[idx]
+  whep_carry_access(tibble::new_tibble(cols, nrow = nrow(raw)), raw)
 }
 
 # A missing-value row carries an empty unit of measure, so only rows that
@@ -451,8 +530,12 @@ read_admin_stats_sidra <- function(
   if (!any(wrong)) {
     return(invisible(NULL))
   }
-  offending <- joined[wrong, ] |>
-    dplyr::distinct(variable_code, unit_code, unit_label, sidra_unit_code)
+  offending <- unique(data.table::data.table(
+    variable_code = joined$variable_code[wrong],
+    unit_code = joined$unit_code[wrong],
+    unit_label = joined$unit_label[wrong],
+    sidra_unit_code = joined$sidra_unit_code[wrong]
+  ))
   cli::cli_abort(c(
     "SIDRA served an unexpected unit of measure.",
     x = "Variable {.val {offending$variable_code}} arrived as
@@ -468,8 +551,19 @@ read_admin_stats_sidra <- function(
 # NA and keep the code verbatim. Anything else is a format change and aborts
 # rather than becoming a silent NA.
 .sidra_parse_value_codes <- function(x) {
-  numeric_like <- stringr::str_detect(x, "^-?[0-9]+(\\.[0-9]+)?$")
-  known <- numeric_like | x %in% c("-", .sidra_missing_codes())
+  missing_codes <- .sidra_missing_codes()
+  is_zero <- !is.na(x) & x == "-"
+  is_missing <- !is.na(x) & x %in% missing_codes
+  check_num <- !(is_zero | is_missing)
+  numeric_like <- rep(FALSE, length(x))
+  if (any(check_num)) {
+    numeric_like[check_num] <- grepl(
+      "^-?[0-9]+(\\.[0-9]+)?$",
+      x[check_num],
+      perl = TRUE
+    )
+  }
+  known <- numeric_like | is_zero | is_missing
   if (!all(known)) {
     cli::cli_abort(c(
       "SIDRA served unrecognised value{?s} {.val {unique(x[!known])}}.",
@@ -477,12 +571,17 @@ read_admin_stats_sidra <- function(
     ))
   }
   value <- rep(NA_real_, length(x))
-  value[numeric_like] <- as.numeric(x[numeric_like])
-  value[x == "-"] <- 0
-  list(
-    value = value,
-    flag = dplyr::if_else(x %in% .sidra_missing_codes(), x, NA_character_)
-  )
+  if (any(numeric_like)) {
+    value[numeric_like] <- as.numeric(x[numeric_like])
+  }
+  if (any(is_zero)) {
+    value[is_zero] <- 0
+  }
+  flag <- rep(NA_character_, length(x))
+  if (any(is_missing)) {
+    flag[is_missing] <- x[is_missing]
+  }
+  list(value = value, flag = flag)
 }
 
 # Category "0" of classification 782 is the all-crops total for the state,
