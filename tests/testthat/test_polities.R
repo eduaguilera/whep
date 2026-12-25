@@ -391,9 +391,14 @@ test_that("China aggregate area 351 is unmapped so it cannot double-count", {
 
   # 351 carries no reporting polity in the crosswalk (its iso3c is also NA).
   cw <- whep::polity_area_crosswalk
-  agg <- cw[cw$area_code == 351L, ]
+  agg <- cw[which(cw$area_code == 351L), ]
+  expect_equal(nrow(agg), 1L)
   expect_true(all(is.na(agg$polity_code)))
-  expect_true(all(is.na(agg$reporting_polity_code)))
+  expect_true(all(is.na(agg$area_iso3c)))
+  rep_351 <- whep:::.add_reporting_polity_columns(
+    tibble::tibble(area_code = 351L, year = 2020L)
+  )
+  expect_true(all(is.na(rep_351$reporting_polity_code)))
 })
 
 test_that("partner polity mapping emits partner_polity_area_code", {
@@ -2210,4 +2215,834 @@ testthat::test_that("polity_coverage_gaps preserves restricted provenance withou
     map_year_end = c(1974L, 2023L, 2023L, 2023L)
   )
   testthat::expect_equal(ho, c(1975, Inf, Inf, Inf))
+})
+
+# ---- Invariant audit and mechanical regression tests -----------------------
+
+testthat::test_that("polity_coverage_gaps resolves polity_area_code and colliding names", {
+  # Bug 1: code_column = "polity_area_code" (documented in @description) used
+  # to crash inside `.add_polity_columns_dt()` because `polity_area_code` is
+  # one of the mapped output columns dropped before resolution.
+  pub <- tibble::tibble(
+    polity_area_code = c(51L, 51L, 62L, 238L, 2L),
+    year = c(1990L, 2015L, 1850L, 1850L, 2000L),
+    value = seq_len(5L)
+  )
+  gaps_pub <- whep::polity_coverage_gaps(pub, code_column = "polity_area_code")
+  testthat::expect_equal(gaps_pub$area_code, c(51L, 62L, 238L))
+  testthat::expect_equal(gaps_pub$year, c(2015L, 1850L, 1850L))
+  testthat::expect_equal(
+    gaps_pub$gap_kind,
+    c("polity_ended", "backcast_anchor", "polity_not_started")
+  )
+  testthat::expect_equal(gaps_pub$n_rows, c(1L, 1L, 1L))
+
+  # Also works when both `area_code` and `polity_area_code` exist.
+  both <- tibble::tibble(
+    area_code = 2L,
+    polity_area_code = 51L,
+    year = 2015L
+  )
+  gaps_both <- whep::polity_coverage_gaps(
+    both,
+    code_column = "polity_area_code"
+  )
+  testthat::expect_equal(gaps_both$area_code, 51L)
+  testthat::expect_equal(gaps_both$year, 2015L)
+
+  # Swapped column names must never swap `area_code` and `year` values.
+  swapped_a <- tibble::tibble(yr = 51L, area_code = 2015L)
+  gaps_sa <- testthat::expect_no_warning(
+    whep::polity_coverage_gaps(
+      swapped_a,
+      code_column = "yr",
+      year_column = "area_code"
+    )
+  )
+  testthat::expect_equal(gaps_sa$area_code, 51L)
+  testthat::expect_equal(gaps_sa$year, 2015L)
+
+  swapped_b <- tibble::tibble(year = 51L, area_code = 2015L)
+  gaps_sb <- testthat::expect_no_warning(
+    whep::polity_coverage_gaps(
+      swapped_b,
+      code_column = "year",
+      year_column = "area_code"
+    )
+  )
+  testthat::expect_equal(gaps_sb$area_code, 51L)
+  testthat::expect_equal(gaps_sb$year, 2015L)
+
+  # Collisions with internal columns (`n_rows`, `polity_code`,
+  # `mapping_status`) must resolve cleanly.
+  gaps_nc <- whep::polity_coverage_gaps(
+    tibble::tibble(n_rows = c(51L, 51L), year = c(2015L, 2015L)),
+    code_column = "n_rows"
+  )
+  testthat::expect_equal(gaps_nc$area_code, 51L)
+  testthat::expect_equal(gaps_nc$n_rows, 2L)
+
+  gaps_ny <- whep::polity_coverage_gaps(
+    tibble::tibble(area_code = 51L, n_rows = 2015L),
+    year_column = "n_rows"
+  )
+  testthat::expect_equal(gaps_ny$area_code, 51L)
+  testthat::expect_equal(gaps_ny$year, 2015L)
+
+  gaps_pc <- whep::polity_coverage_gaps(
+    tibble::tibble(polity_code = 51L, year = 2015L),
+    code_column = "polity_code"
+  )
+  testthat::expect_equal(gaps_pc$area_code, 51L)
+  testthat::expect_equal(gaps_pc$polity_code, "F51-1947-1993")
+
+  gaps_ms <- whep::polity_coverage_gaps(
+    tibble::tibble(area_code = 51L, mapping_status = 2015L),
+    year_column = "mapping_status"
+  )
+  testthat::expect_equal(gaps_ms$year, 2015L)
+
+  # Identical code_column and year_column must abort cleanly.
+  testthat::expect_error(
+    whep::polity_coverage_gaps(
+      tibble::tibble(x = 51L),
+      code_column = "x",
+      year_column = "x"
+    ),
+    class = "rlang_error"
+  )
+})
+
+testthat::test_that("polity_coverage_gaps validates arguments cleanly", {
+  # Bug 2: invalid scalar arguments used to crash with base R errors or
+  # silently misclassify gap_kind on NA backcast_anchor.
+  ok_tbl <- tibble::tibble(area_code = c(51L, 1L), year = c(2015L, 1900L))
+
+  testthat::expect_error(
+    whep::polity_coverage_gaps(seq_len(3L)),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::polity_coverage_gaps(NULL),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::polity_coverage_gaps(ok_tbl, code_column = NULL),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::polity_coverage_gaps(ok_tbl, code_column = character(0)),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::polity_coverage_gaps(ok_tbl, code_column = c("area_code", "year")),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::polity_coverage_gaps(ok_tbl, year_column = character(0)),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::polity_coverage_gaps(ok_tbl, year_column = c("year", "x")),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::polity_coverage_gaps(ok_tbl, backcast_anchor = NULL),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::polity_coverage_gaps(ok_tbl, backcast_anchor = NA_real_),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::polity_coverage_gaps(ok_tbl, backcast_anchor = NaN),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::polity_coverage_gaps(ok_tbl, backcast_anchor = c(1961L, 1970L)),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::polity_coverage_gaps(ok_tbl, backcast_anchor = "1961"),
+    class = "rlang_error"
+  )
+})
+
+testthat::test_that("polity_coverage_gaps strips selfref and preserves invariants across input classes", {
+  # Bug 3: the no-year branch leaked `.internal.selfref` on every input.
+  expected_cols <- c(
+    "area_code",
+    "year",
+    "polity_code",
+    "polity_name",
+    "polity_start_year",
+    "polity_end_year",
+    "gap_kind",
+    "n_rows"
+  )
+
+  # 0-row inputs (with and without year).
+  empty_yr <- whep::polity_coverage_gaps(
+    tibble::tibble(area_code = integer(0), year = integer(0))
+  )
+  testthat::expect_s3_class(empty_yr, "tbl_df")
+  testthat::expect_equal(nrow(empty_yr), 0L)
+  testthat::expect_identical(names(empty_yr), expected_cols)
+  testthat::expect_null(attr(empty_yr, ".internal.selfref", exact = TRUE))
+
+  empty_no_yr <- whep::polity_coverage_gaps(
+    tibble::tibble(area_code = integer(0))
+  )
+  testthat::expect_s3_class(empty_no_yr, "tbl_df")
+  testthat::expect_equal(nrow(empty_no_yr), 0L)
+  testthat::expect_identical(names(empty_no_yr), expected_cols)
+  testthat::expect_null(attr(empty_no_yr, ".internal.selfref", exact = TRUE))
+
+  # Restricted no-year input preserves provenance without selfref leak.
+  rest_no_yr <- whep::whep_carry_access(
+    tibble::tibble(area_code = c(51L, 2L), data_access = "restricted")
+  )
+  gaps_rny <- whep::polity_coverage_gaps(rest_no_yr)
+  testthat::expect_identical(whep::whep_data_access(gaps_rny), "restricted")
+  testthat::expect_null(attr(gaps_rny, ".internal.selfref", exact = TRUE))
+
+  # data.table caller is never mutated and output has no selfref leak.
+  dt_in <- data.table::data.table(
+    area_code = c(51L, 51L, 2L),
+    year = c(2015L, 2015L, 2000L)
+  )
+  dt_snap <- data.table::copy(dt_in)
+  gaps_dt <- whep::polity_coverage_gaps(dt_in)
+  testthat::expect_identical(dt_in, dt_snap)
+  testthat::expect_null(attr(gaps_dt, ".internal.selfref", exact = TRUE))
+  testthat::expect_equal(gaps_dt$n_rows, 2L)
+
+  dt_noyr <- data.table::data.table(area_code = c(51L, 2L))
+  dt_noyr_snap <- data.table::copy(dt_noyr)
+  gaps_dt_ny <- whep::polity_coverage_gaps(dt_noyr)
+  testthat::expect_identical(dt_noyr, dt_noyr_snap)
+  testthat::expect_null(attr(gaps_dt_ny, ".internal.selfref", exact = TRUE))
+
+  # grouped_df input returns ungrouped tibble with accurate row counts.
+  grp_in <- dplyr::group_by(
+    tibble::tibble(area_code = c(51L, 51L), year = c(2015L, 2015L)),
+    .data$area_code
+  )
+  gaps_grp <- whep::polity_coverage_gaps(grp_in)
+  testthat::expect_false(dplyr::is_grouped_df(gaps_grp))
+  testthat::expect_equal(gaps_grp$n_rows, 2L)
+
+  # sf input works with and without year without selfref leak.
+  if (requireNamespace("sf", quietly = TRUE)) {
+    sf_yr <- sf::st_sf(
+      area_code = 51L,
+      year = 2015L,
+      geometry = sf::st_sfc(sf::st_point(c(0, 0)))
+    )
+    gaps_sf <- whep::polity_coverage_gaps(sf_yr)
+    testthat::expect_equal(gaps_sf$area_code, 51L)
+    testthat::expect_null(attr(gaps_sf, ".internal.selfref", exact = TRUE))
+
+    sf_ny <- sf::st_sf(
+      area_code = 51L,
+      geometry = sf::st_sfc(sf::st_point(c(0, 0)))
+    )
+    gaps_sf_ny <- whep::polity_coverage_gaps(sf_ny)
+    testthat::expect_equal(nrow(gaps_sf_ny), 0L)
+    testthat::expect_null(attr(gaps_sf_ny, ".internal.selfref", exact = TRUE))
+  }
+})
+
+testthat::test_that(".polity_crosswalk and .current_area_lookup guard flags and empty spans", {
+  # Bug 4: NA include_unmapped crashed with base error; empty or all-NA
+  # polity_end_year emitted a `max()` warning.
+  testthat::expect_error(
+    whep:::.polity_crosswalk(include_unmapped = NA),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.polity_crosswalk(include_unmapped = c(TRUE, FALSE)),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.current_area_lookup(include_unmapped = NA),
+    class = "rlang_error"
+  )
+
+  empty_cw <- data.table::as.data.table(whep::polity_area_crosswalk[0L, ])
+  testthat::local_mocked_bindings(
+    .polity_crosswalk = function(include_unmapped = TRUE) {
+      data.table::copy(empty_cw)
+    },
+    .package = "whep"
+  )
+  out_empty <- testthat::expect_no_warning(whep:::.current_area_lookup())
+  testthat::expect_equal(nrow(out_empty), 0L)
+
+  na_end_cw <- data.table::as.data.table(
+    whep::polity_area_crosswalk[seq_len(2L), ]
+  )
+  na_end_cw[, polity_end_year := NA_integer_]
+  testthat::local_mocked_bindings(
+    .polity_crosswalk = function(include_unmapped = TRUE) {
+      data.table::copy(na_end_cw)
+    },
+    .package = "whep"
+  )
+  out_na_end <- testthat::expect_no_warning(whep:::.current_area_lookup())
+  testthat::expect_equal(nrow(out_na_end), 2L)
+})
+
+testthat::test_that("dependency sovereign helpers accept tibbles, exclude NAs, and handle empty input", {
+  # Bug 5: `.sovereign_by_polity()` and `.sovereign_by_prefix()` crashed on
+  # tibble inputs and `.sovereign_by_polity()` leaked NA `polity_code` rows.
+  b_tbl <- tibble::tibble(
+    polity_code = c("A", NA_character_, "B"),
+    legacy_polity_prefix = c("AAA", "BBB", NA_character_),
+    area_iso3c = c("AAA", "BBB", NA_character_),
+    area_code = c(1L, 2L, 3L)
+  )
+  sp <- whep:::.sovereign_by_polity(b_tbl)
+  testthat::expect_equal(nrow(sp), 1L)
+  testthat::expect_identical(sp$polity_code, "A")
+  testthat::expect_identical(sp$sovereign_iso3c, "AAA")
+
+  sx <- whep:::.sovereign_by_prefix(b_tbl)
+  testthat::expect_equal(nrow(sx), 2L)
+  testthat::expect_false(anyNA(sx$legacy_polity_prefix))
+  testthat::expect_false(anyNA(sx$prefix_iso3c))
+
+  # Caller data.table is never mutated.
+  b_dt <- data.table::as.data.table(b_tbl)
+  b_snap <- data.table::copy(b_dt)
+  whep:::.sovereign_by_polity(b_dt)
+  whep:::.sovereign_by_prefix(b_dt)
+  testthat::expect_identical(b_dt, b_snap)
+
+  # Shipped invariants: unique iso3c, no NAs, no self-maps.
+  dep <- whep:::.dependency_sovereign_iso3()
+  testthat::expect_gt(nrow(dep), 0L)
+  testthat::expect_false(anyDuplicated(dep$iso3c) > 0L)
+  testthat::expect_false(anyNA(dep$iso3c))
+  testthat::expect_false(anyNA(dep$sovereign_iso3c))
+  testthat::expect_true(all(dep$iso3c != dep$sovereign_iso3c))
+
+  # Empty crosswalk produces 0 rows with zero warnings.
+  empty_cw <- data.table::as.data.table(whep::polity_area_crosswalk[0L, ])
+  testthat::local_mocked_bindings(
+    .polity_crosswalk = function(include_unmapped = TRUE) {
+      data.table::copy(empty_cw)
+    },
+    .package = "whep"
+  )
+  dep_empty <- testthat::expect_no_warning(whep:::.dependency_sovereign_iso3())
+  testthat::expect_equal(nrow(dep_empty), 0L)
+})
+
+testthat::test_that(".polity_join_end_year and .polity_join_start_year handle NA openness and length mismatches", {
+  # Bug 6: NA `is_open` poisoned end bound to NA; mismatched lengths silently
+  # recycled; empty `is_open` poisoned non-empty vectors to NA.
+  testthat::expect_equal(
+    whep:::.polity_join_end_year(
+      c(1993L, 2025L),
+      c(1992L, NA_integer_),
+      c(FALSE, NA)
+    ),
+    c(1993, 2025)
+  )
+  testthat::expect_equal(
+    whep:::.polity_join_end_year(integer(0), NA_integer_, logical(0)),
+    numeric(0)
+  )
+  testthat::expect_equal(
+    whep:::.polity_join_start_year(integer(0), NA_integer_),
+    numeric(0)
+  )
+
+  testthat::expect_error(
+    whep:::.polity_join_end_year(
+      c(1993L, 2025L),
+      c(1992L, 2024L),
+      logical(0)
+    ),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.polity_join_end_year(
+      c(1993L, 2000L, 2025L),
+      c(1992L, 1999L, 2024L),
+      c(TRUE, FALSE)
+    ),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.polity_join_end_year(
+      c(1993L, 2000L, 2025L),
+      c(1992L, 1999L),
+      FALSE
+    ),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.polity_join_start_year(
+      c(1956L, 2011L, 2012L),
+      c(NA_integer_, 2012L)
+    ),
+    class = "rlang_error"
+  )
+})
+
+testthat::test_that(".polity_map_handover validates lengths and prevents self-handover or Inf grouping", {
+  # Bug 7: mismatched lengths silently indexed out-of-bounds; inverted row
+  # handed over to itself; Inf area codes grouped together.
+  testthat::expect_error(
+    whep:::.polity_map_handover(
+      c(50L, 50L),
+      c(1961L),
+      c(1974L, 2023L)
+    ),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.polity_map_handover(
+      c(50L, 50L),
+      c(1961L, 1975L),
+      c(1974L)
+    ),
+    class = "rlang_error"
+  )
+
+  # Inverted row (start 1980 > end 1970) must not hand over to itself; the
+  # other row (1961..1965) still hands over to 1980.
+  testthat::expect_equal(
+    whep:::.polity_map_handover(
+      c(50L, 50L),
+      c(1980L, 1961L),
+      c(1970L, 1965L)
+    ),
+    c(Inf, 1980)
+  )
+
+  # Non-finite numeric area codes are ignored, not grouped.
+  testthat::expect_equal(
+    whep:::.polity_map_handover(
+      c(Inf, Inf, -Inf, -Inf),
+      c(1961L, 1975L, 1961L, 1975L),
+      c(1974L, 2023L, 1974L, 2023L)
+    ),
+    rep(Inf, 4L)
+  )
+
+  # 0-length and 3-window chain invariant.
+  testthat::expect_equal(
+    whep:::.polity_map_handover(integer(0), integer(0), integer(0)),
+    numeric(0)
+  )
+  testthat::expect_equal(
+    whep:::.polity_map_handover(
+      c(50L, 50L, 50L),
+      c(1991L, 1961L, 1975L),
+      c(2023L, 1974L, 1990L)
+    ),
+    c(Inf, 1975, 1991)
+  )
+})
+
+testthat::test_that(".open_polity_codes and .handed_over_polity_codes guard NAs, factors, and columns", {
+  # Bug 8: NA polity_code leaked into `.open_polity_codes()`, factor
+  # predecessor crashed `nzchar()`, and missing columns failed obscurely.
+  p_na <- tibble::tibble(
+    polity_code = c("A", NA_character_),
+    start_year = c(1900L, 1900L),
+    end_year = c(2025L, 2025L),
+    successor = c(NA_character_, NA_character_),
+    predecessor = c(NA_character_, NA_character_)
+  )
+  open_na <- whep:::.open_polity_codes(p_na)
+  testthat::expect_identical(open_na, "A")
+  testthat::expect_false(anyNA(open_na))
+
+  p_fac <- tibble::tibble(
+    polity_code = factor(c("A", "B")),
+    start_year = c(1900L, 1950L),
+    end_year = c(1950L, 2025L),
+    successor = factor(c(NA, NA)),
+    predecessor = factor(c(NA, "A"))
+  )
+  testthat::expect_identical(whep:::.handed_over_polity_codes(p_fac), "A")
+  testthat::expect_identical(whep:::.open_polity_codes(p_fac), "B")
+
+  # Missing required columns abort cleanly with rlang_error and no warnings.
+  testthat::expect_error(
+    testthat::expect_no_warning(
+      whep:::.open_polity_codes(tibble::tibble(polity_code = "A"))
+    ),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    testthat::expect_no_warning(
+      whep:::.handed_over_polity_codes(tibble::tibble(polity_code = "A"))
+    ),
+    class = "rlang_error"
+  )
+
+  # 0-row and all-NA logical periods return empty character vector cleanly.
+  p_empty <- tibble::tibble(
+    polity_code = character(0),
+    start_year = integer(0),
+    end_year = integer(0),
+    successor = logical(0),
+    predecessor = logical(0)
+  )
+  testthat::expect_identical(whep:::.open_polity_codes(p_empty), character(0))
+})
+
+testthat::test_that(".polity_gap_kind validates anchor and vector lengths", {
+  # Bug 9: NULL/NA anchor silently corrupted output; mismatched lengths
+  # recycled without aborting.
+  testthat::expect_identical(
+    whep:::.polity_gap_kind(integer(0), integer(0), 1961L, character(0)),
+    character(0)
+  )
+  testthat::expect_identical(
+    whep:::.polity_gap_kind(integer(0), integer(0), 1961L),
+    character(0)
+  )
+  testthat::expect_error(
+    whep:::.polity_gap_kind(c(1990L, 2000L), c(1995L, 1995L), NULL),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.polity_gap_kind(c(1900L, 2000L), c(1995L, 1995L), NA_real_),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.polity_gap_kind(
+      c(1990L, 2000L, 2010L),
+      c(1995L, 1995L),
+      1961L
+    ),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.polity_gap_kind(
+      c(1950L, 1955L, 2000L),
+      c(1960L, 1960L, 1995L),
+      1961L,
+      c("backcast_anchor", "out_of_span")
+    ),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.polity_gap_kind(
+      c(1990L, 2000L),
+      c(1995L, 1995L),
+      1961L,
+      character(0)
+    ),
+    class = "rlang_error"
+  )
+})
+
+testthat::test_that(".iso3_year_area_bridge preserves restricted provenance and handles edge inputs", {
+  # Bug 10: restricted crosswalk lost provenance across all return paths;
+  # Inf/overflow warned; NA flags crashed; data.table/NA cand leaked selfref
+  # or produced ghost rows.
+  rest_cw <- whep::whep_carry_access(
+    tibble::tibble(
+      area_code = c(1L, 2L, 203L),
+      area_iso3c = c("AAA", "AAA", "ESP"),
+      polity_area_code = c(1L, 2L, 203L),
+      polity_code = c("P1", "P2", "ESP-1975-2025"),
+      map_year_end = c(2010L, 2024L, 2024L),
+      data_access = "restricted"
+    )
+  )
+  live_r <- whep:::.iso3_year_area_bridge(years = NULL, crosswalk = rest_cw)
+  testthat::expect_identical(whep::whep_data_access(live_r), "restricted")
+  testthat::expect_null(attr(live_r, ".internal.selfref", exact = TRUE))
+
+  yr_r <- whep:::.iso3_year_area_bridge(years = 2020L, crosswalk = rest_cw)
+  testthat::expect_identical(whep::whep_data_access(yr_r), "restricted")
+  testthat::expect_null(attr(yr_r, ".internal.selfref", exact = TRUE))
+
+  empty_r <- whep:::.iso3_year_area_bridge(
+    years = integer(0),
+    crosswalk = rest_cw
+  )
+  testthat::expect_identical(whep::whep_data_access(empty_r), "restricted")
+  testthat::expect_equal(nrow(empty_r), 0L)
+
+  # Invalid boolean flags abort cleanly with rlang_error.
+  testthat::expect_error(
+    whep:::.iso3_year_area_bridge(include_unmapped = NA),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.iso3_year_area_bridge(prefer_canonical = NA),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.iso3_year_area_bridge(collapse_pre_split = NA),
+    class = "rlang_error"
+  )
+
+  # Inf / int32-overflow / NaN in years and crosswalk codes emit zero warnings.
+  br_inf <- testthat::expect_no_warning(
+    whep:::.iso3_year_area_bridge(years = c(2020, Inf, -Inf, 3e9, NaN, NA))
+  )
+  testthat::expect_identical(unique(br_inf$year), 2020L)
+
+  cw_inf <- tibble::tibble(
+    area_code = c(203, Inf, 3e9),
+    area_iso3c = c("ESP", "AAA", "BBB"),
+    polity_area_code = c(203, Inf, 3e9),
+    polity_code = c("P1", "P2", "P3"),
+    map_year_end = c(2024, 2024, 2024)
+  )
+  br_cw_inf <- testthat::expect_no_warning(
+    whep:::.iso3_year_area_bridge(years = NULL, crosswalk = cw_inf)
+  )
+  testthat::expect_equal(nrow(br_cw_inf), 1L)
+  testthat::expect_identical(br_cw_inf$iso3c, "ESP")
+
+  # `.iso3_bridge_filter_canon()` must not generate NA ghost rows when
+  # `is_canonical` contains NA.
+  cand_na_canon <- tibble::tibble(
+    iso3c = c("AAA", "AAA"),
+    area_code = c(1L, 2L),
+    is_canonical = c(FALSE, NA),
+    last_year = c(2024, 2024)
+  )
+  fc <- whep:::.iso3_bridge_filter_canon(cand_na_canon)
+  testthat::expect_false(anyNA(fc$iso3c))
+  testthat::expect_equal(fc$area_code, c(1L, 2L))
+
+  # `.iso3_bridge_resolve_live()` on data.table returns tibble without selfref,
+  # and ignores NA iso3c rows instead of emitting duplicate NA rows.
+  cand_dt <- data.table::data.table(
+    iso3c = c("AAA", "AAA", "BBB"),
+    area_code = c(1L, 2L, 3L),
+    is_canonical = c(TRUE, TRUE, TRUE),
+    last_year = c(2010, 2024, 2024)
+  )
+  rl_dt <- whep:::.iso3_bridge_resolve_live(cand_dt)
+  testthat::expect_s3_class(rl_dt, "tbl_df")
+  testthat::expect_null(attr(rl_dt, ".internal.selfref", exact = TRUE))
+  testthat::expect_equal(rl_dt$area_code[rl_dt$iso3c == "AAA"], 2L)
+
+  cand_na_iso <- tibble::tibble(
+    iso3c = c(NA_character_, NA_character_, "AAA"),
+    area_code = c(1L, 2L, 3L),
+    is_canonical = c(TRUE, TRUE, TRUE),
+    last_year = c(2020, 2024, 2024)
+  )
+  rl_na <- whep:::.iso3_bridge_resolve_live(cand_na_iso)
+  testthat::expect_false(anyNA(rl_na$iso3c))
+  testthat::expect_identical(rl_na$iso3c, "AAA")
+
+  ry_na <- whep:::.iso3_bridge_resolve_years(
+    tibble::tibble(
+      iso3c = c(NA_character_, "AAA"),
+      area_code = c(1L, 3L),
+      is_canonical = c(TRUE, TRUE),
+      last_year = c(2024, 2024)
+    ),
+    2020L
+  )
+  testthat::expect_false(anyNA(ry_na$iso3c))
+  testthat::expect_identical(ry_na$iso3c, "AAA")
+})
+
+testthat::test_that(".apply_pre_split_collapse handles NA year, NA cand iso3c, and multi-era splits", {
+  # Bug 11: NA year crashed `if (any(hit))`; NA in `cand$iso3c` caused false
+  # positive collapse; multi-era splits only saw first match.
+  out_na_yr <- tibble::tibble(
+    iso3c = c("SSD", "SDN"),
+    year = c(NA_integer_, 2011L),
+    area_code = c(277L, 206L)
+  )
+  cand_sdn <- tibble::tibble(
+    iso3c = c("SDN", "SDN", "SSD"),
+    area_code = c(206L, 276L, 277L),
+    is_canonical = c(TRUE, TRUE, TRUE),
+    last_year = c(2011, 2024, 2024)
+  )
+  res_na_yr <- whep:::.apply_pre_split_collapse(out_na_yr, cand_sdn)
+  testthat::expect_equal(res_na_yr$area_code, c(277L, 206L))
+
+  # Single SDN candidate (206) plus an unrelated NA iso3c must NOT trigger
+  # collapse for SSD.
+  out_ssd <- tibble::tibble(iso3c = "SSD", year = 2010L, area_code = 277L)
+  cand_with_na <- tibble::tibble(
+    iso3c = c("SDN", NA_character_, "SSD"),
+    area_code = c(206L, 999L, 277L),
+    is_canonical = c(TRUE, TRUE, TRUE),
+    last_year = c(2011, 2024, 2024)
+  )
+  res_no_fp <- whep:::.apply_pre_split_collapse(out_ssd, cand_with_na)
+  testthat::expect_equal(res_no_fp$area_code, 277L)
+
+  # Multi-era sibling split resolves each year to the earliest-ending active
+  # predecessor deterministically.
+  fake_splits <- tibble::tribble(
+    ~pred_area, ~pred_iso3, ~pred_last, ~succ_area, ~succ_iso3, ~succ_first,
+    100L,       "AAA",      1990L,      101L,       "AAA",      1991L,
+    100L,       "AAA",      1990L,      200L,       "BBB",      1991L,
+    101L,       "AAA",      2005L,      102L,       "AAA",      2006L,
+    101L,       "AAA",      2005L,      200L,       "BBB",      2006L
+  )
+  testthat::local_mocked_bindings(
+    .predecessor_successor_areas = function(...) fake_splits,
+    .package = "whep"
+  )
+  cand_multi <- tibble::tibble(
+    iso3c = c("AAA", "AAA", "AAA", "BBB"),
+    area_code = c(100L, 101L, 102L, 200L),
+    is_canonical = rep(TRUE, 4L),
+    last_year = c(1990, 2005, 2024, 2024)
+  )
+  out_multi <- tibble::tibble(
+    iso3c = rep("BBB", 3L),
+    year = c(1985L, 2000L, 2010L),
+    area_code = rep(200L, 3L)
+  )
+  res_multi <- whep:::.apply_pre_split_collapse(out_multi, cand_multi)
+  testthat::expect_equal(res_multi$area_code, c(100L, 101L, 200L))
+})
+
+testthat::test_that(".predecessor_successor_areas trims delimiters, carries access, and handles Inf/missing cols", {
+  # Bug 12: spaces before `;` dropped edges; restricted provenance was lost;
+  # Inf/overflow crashed or emitted NA ghost rows; missing periods columns
+  # emitted warnings.
+  cw_ws <- tibble::tribble(
+    ~area_code, ~area_iso3c, ~polity_code, ~map_year_start, ~map_year_end,
+    10L,        "AAA",       "P1",         1961L,           1990L,
+    11L,        "BBB",       "P2",         1991L,           2024L,
+    12L,        "CCC",       "P3",         1991L,           2024L
+  )
+  per_ws <- tibble::tribble(
+    ~polity_code, ~successor,    ~predecessor,
+    "P1",         " P2 ; P3 ",   NA_character_,
+    "P2",         NA_character_, " P1 ",
+    "P3",         NA_character_, " P1 "
+  )
+  res_ws <- whep:::.predecessor_successor_areas(cw_ws, per_ws)
+  testthat::expect_equal(nrow(res_ws), 2L)
+  testthat::expect_setequal(res_ws$succ_area, c(11L, 12L))
+
+  # Restricted provenance preserved from either crosswalk or periods.
+  cw_rest <- whep::whep_carry_access(
+    dplyr::mutate(cw_ws, data_access = "restricted")
+  )
+  res_r1 <- whep:::.predecessor_successor_areas(cw_rest, per_ws)
+  testthat::expect_identical(whep::whep_data_access(res_r1), "restricted")
+
+  per_rest <- whep::whep_carry_access(
+    dplyr::mutate(per_ws, data_access = "restricted")
+  )
+  res_r2 <- whep:::.predecessor_successor_areas(cw_ws, per_rest)
+  testthat::expect_identical(whep::whep_data_access(res_r2), "restricted")
+
+  # Inf / overflow in crosswalk emits zero warnings, never crashes, and never
+  # produces NA ghost rows.
+  cw_inf_only <- tibble::tribble(
+    ~area_code, ~area_iso3c, ~polity_code, ~map_year_start, ~map_year_end,
+    10,         "AAA",       "P1",         1961,            Inf,
+    11,         "BBB",       "P2",         1991,            2024
+  )
+  res_inf_only <- testthat::expect_no_warning(
+    whep:::.predecessor_successor_areas(cw_inf_only, per_ws)
+  )
+  testthat::expect_equal(nrow(res_inf_only), 0L)
+
+  cw_inf_mix <- tibble::tribble(
+    ~area_code, ~area_iso3c, ~polity_code, ~map_year_start, ~map_year_end,
+    10,         "AAA",       "P1",         1961,            1990,
+    11,         "BBB",       "P2",         1991,            2024,
+    12,         "CCC",       "P3",         1961,            Inf,
+    13,         "DDD",       "P4",         1991,            2024
+  )
+  per_mix <- tibble::tribble(
+    ~polity_code, ~successor,    ~predecessor,
+    "P1",         "P2",          NA_character_,
+    "P3",         "P4",          NA_character_
+  )
+  res_inf_mix <- testthat::expect_no_warning(
+    whep:::.predecessor_successor_areas(cw_inf_mix, per_mix)
+  )
+  testthat::expect_equal(nrow(res_inf_mix), 1L)
+  testthat::expect_false(anyNA(res_inf_mix$pred_area))
+
+  # Missing required columns in periods return empty cleanly with no warnings.
+  res_bad_per <- testthat::expect_no_warning(
+    whep:::.predecessor_successor_areas(
+      cw_ws,
+      tibble::tibble(successor = "P2", predecessor = "P1")
+    )
+  )
+  testthat::expect_equal(nrow(res_bad_per), 0L)
+})
+
+testthat::test_that(".iso3c_year_to_area_code enforces length recycling and avoids overflow warnings", {
+  # Bug 13: length-1 iso3c with length-3 all-NA year returned length 1;
+  # mismatched lengths silently recycled with warning; Inf/overflow warned.
+  res_all_na <- whep:::.iso3c_year_to_area_code(
+    "SDN",
+    c(NA_integer_, NA_integer_, NA_integer_)
+  )
+  testthat::expect_identical(res_all_na, rep(NA_integer_, 3L))
+
+  res_scalar_iso <- whep:::.iso3c_year_to_area_code(
+    "SDN",
+    c(2010L, 2011L, 2012L)
+  )
+  testthat::expect_equal(length(res_scalar_iso), 3L)
+
+  res_empty_scalar <- whep:::.iso3c_year_to_area_code(character(0), 2020L)
+  testthat::expect_identical(res_empty_scalar, integer(0))
+
+  testthat::expect_error(
+    whep:::.iso3c_year_to_area_code(c("SDN", "SSD", "ETH"), c(2011L, 2012L)),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.iso3c_year_to_area_code(c("SDN", "SSD"), integer(0)),
+    class = "rlang_error"
+  )
+
+  res_inf <- testthat::expect_no_warning(
+    whep:::.iso3c_year_to_area_code(
+      c("ESP", "DEU", "FRA"),
+      c(2020, Inf, 3e9)
+    )
+  )
+  testthat::expect_identical(res_inf, c(203L, NA_integer_, NA_integer_))
+})
+
+testthat::test_that(".area_region_attributes keeps area_code 351 unique and handles empty crosswalk", {
+  # Bug 14: area_code 351 was unconditionally appended even if already present
+  # in `.current_area_lookup()`, creating duplicate keys.
+  cw_351 <- data.table::as.data.table(whep::polity_area_crosswalk)
+  cw_351[area_code == 351L, polity_code := "CHN-1950-2025"]
+  testthat::local_mocked_bindings(
+    .polity_crosswalk = function(include_unmapped = TRUE) {
+      data.table::copy(cw_351)
+    },
+    .package = "whep"
+  )
+  ar_351 <- whep:::.area_region_attributes()
+  testthat::expect_equal(sum(ar_351$area_code == 351L), 1L)
+  testthat::expect_false(anyDuplicated(ar_351$area_code) > 0L)
+
+  # Empty crosswalk emits zero warnings.
+  empty_cw <- data.table::as.data.table(whep::polity_area_crosswalk[0L, ])
+  testthat::local_mocked_bindings(
+    .polity_crosswalk = function(include_unmapped = TRUE) {
+      data.table::copy(empty_cw)
+    },
+    .package = "whep"
+  )
+  ar_empty <- testthat::expect_no_warning(whep:::.area_region_attributes())
+  testthat::expect_equal(ar_empty$area_code, 351L)
 })

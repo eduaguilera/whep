@@ -91,116 +91,201 @@ polity_coverage_gaps <- function(
   year_column = "year",
   backcast_anchor = 1961L
 ) {
-  dt <- data.table::as.data.table(table)
-  if (!rlang::has_name(dt, code_column)) {
+  if (!is.data.frame(table)) {
+    cli::cli_abort("{.arg table} must be a data frame.")
+  }
+  if (!rlang::is_string(code_column) || !nzchar(code_column)) {
+    cli::cli_abort("{.arg code_column} must be a non-empty column name.")
+  }
+  if (
+    !is.null(year_column) &&
+      (!rlang::is_string(year_column) || !nzchar(year_column))
+  ) {
+    cli::cli_abort(
+      "{.arg year_column} must be `NULL` or a non-empty column name."
+    )
+  }
+  .polity_check_anchor(backcast_anchor)
+  if (!rlang::has_name(table, code_column)) {
     cli::cli_abort(
       "Column {.field {code_column}} is required for {.arg table}."
     )
   }
-  year_col <- if (!is.null(year_column) && rlang::has_name(dt, year_column)) {
+  year_col <- if (
+    !is.null(year_column) && rlang::has_name(table, year_column)
+  ) {
     year_column
   } else {
     NULL
   }
+  if (!is.null(year_col) && identical(code_column, year_col)) {
+    cli::cli_abort(
+      "{.arg code_column} and {.arg year_column} must name different columns."
+    )
+  }
+
+  code_tmp <- "..whep_gap_code"
+  year_tmp <- "..whep_gap_year"
+  count_tmp <- "..whep_gap_n"
 
   if (!is.null(year_col)) {
-    counts <- dt[, list(n_rows = .N), by = c(code_column, year_col)]
+    key_dt <- data.table::data.table(table[[code_column]], table[[year_col]])
+    data.table::setnames(key_dt, c(code_tmp, year_tmp))
+    counts <- key_dt[, list(..whep_gap_n = .N), by = c(code_tmp, year_tmp)]
     resolved <- .add_polity_columns_dt(
-      counts[, c(code_column, year_col), with = FALSE],
-      code_col = code_column,
-      year_col = year_col,
+      counts[, c(code_tmp, year_tmp), with = FALSE],
+      code_col = code_tmp,
+      year_col = year_tmp,
       include_unmapped = TRUE,
       backcast_anchor = backcast_anchor,
       backcast_polity = .backcast_polity_mode()
     )
-    data.table::set(resolved, j = "n_rows", value = counts[["n_rows"]])
-    data.table::setnames(resolved, code_column, "area_code")
-    if (year_col != "year") {
-      data.table::setnames(resolved, year_col, "year")
-    }
-    gaps <- resolved[
-      !is.na(mapping_status) & mapping_status %in% .polity_gap_statuses()
-    ]
+    data.table::set(resolved, j = count_tmp, value = counts[[count_tmp]])
+    status <- resolved[["mapping_status"]]
+    gaps <- resolved[!is.na(status) & status %in% .polity_gap_statuses()]
     if (nrow(gaps) > 0L) {
-      gaps <- gaps[,
-        lapply(.SD, sum),
-        by = c(
-          "area_code",
-          "year",
-          "polity_code",
-          "polity_name",
-          "polity_start_year",
-          "polity_end_year",
-          "mapping_status"
-        ),
-        .SDcols = "n_rows"
-      ]
-      data.table::setorderv(gaps, c("area_code", "year"))
+      by_cols <- c(
+        code_tmp,
+        year_tmp,
+        "polity_code",
+        "polity_name",
+        "polity_start_year",
+        "polity_end_year",
+        "mapping_status"
+      )
+      gaps <- gaps[, lapply(.SD, sum), by = by_cols, .SDcols = count_tmp]
+      data.table::setorderv(gaps, c(code_tmp, year_tmp))
     }
     gap_kind <- .polity_gap_kind(
-      gaps[["year"]],
+      gaps[[year_tmp]],
       gaps[["polity_start_year"]],
       backcast_anchor,
       gaps[["mapping_status"]]
     )
     out <- tibble::new_tibble(
       list(
-        area_code = gaps[["area_code"]],
-        year = gaps[["year"]],
+        area_code = gaps[[code_tmp]],
+        year = gaps[[year_tmp]],
         polity_code = gaps[["polity_code"]],
         polity_name = gaps[["polity_name"]],
         polity_start_year = gaps[["polity_start_year"]],
         polity_end_year = gaps[["polity_end_year"]],
         gap_kind = gap_kind,
-        n_rows = as.integer(gaps[["n_rows"]])
+        n_rows = as.integer(gaps[[count_tmp]])
       ),
       nrow = nrow(gaps)
     )
     return(whep_carry_access(out, table))
   }
 
+  key_dt <- data.table::data.table(table[[code_column]])
+  data.table::setnames(key_dt, code_tmp)
+  counts <- key_dt[, list(..whep_gap_n = .N), by = code_tmp]
   resolved <- .add_polity_columns_dt(
-    dt[, c(code_column, year_col), with = FALSE],
-    code_col = code_column,
-    year_col = year_col,
+    counts[, code_tmp, with = FALSE],
+    code_col = code_tmp,
+    year_col = NULL,
     include_unmapped = TRUE,
     backcast_anchor = backcast_anchor,
     backcast_polity = .backcast_polity_mode()
   )
-  data.table::setnames(resolved, code_column, "area_code")
-  resolved[, year := NA_integer_]
-
-  resolved[
-    !is.na(mapping_status) & mapping_status %in% .polity_gap_statuses(),
-    .(n_rows = .N),
-    by = .(
-      area_code,
-      year,
-      polity_code,
-      polity_name,
-      polity_start_year,
-      polity_end_year,
-      mapping_status
+  data.table::set(resolved, j = count_tmp, value = counts[[count_tmp]])
+  status <- resolved[["mapping_status"]]
+  gaps <- resolved[!is.na(status) & status %in% .polity_gap_statuses()]
+  if (nrow(gaps) > 0L) {
+    by_cols <- c(
+      code_tmp,
+      "polity_code",
+      "polity_name",
+      "polity_start_year",
+      "polity_end_year",
+      "mapping_status"
     )
-  ] |>
-    tibble::as_tibble() |>
-    dplyr::mutate(
-      gap_kind = .polity_gap_kind(
-        .data$year,
-        .data$polity_start_year,
-        backcast_anchor,
-        .data$mapping_status
-      ),
-      .before = "n_rows"
-    ) |>
-    dplyr::select(-"mapping_status") |>
-    dplyr::arrange(.data$area_code, .data$year) |>
-    whep_carry_access(table)
+    gaps <- gaps[, lapply(.SD, sum), by = by_cols, .SDcols = count_tmp]
+    data.table::setorderv(gaps, code_tmp)
+  }
+  yr_na <- rep(NA_integer_, nrow(gaps))
+  gap_kind <- .polity_gap_kind(
+    yr_na,
+    gaps[["polity_start_year"]],
+    backcast_anchor,
+    gaps[["mapping_status"]]
+  )
+  out <- tibble::new_tibble(
+    list(
+      area_code = gaps[[code_tmp]],
+      year = yr_na,
+      polity_code = gaps[["polity_code"]],
+      polity_name = gaps[["polity_name"]],
+      polity_start_year = gaps[["polity_start_year"]],
+      polity_end_year = gaps[["polity_end_year"]],
+      gap_kind = gap_kind,
+      n_rows = as.integer(gaps[[count_tmp]])
+    ),
+    nrow = nrow(gaps)
+  )
+  whep_carry_access(out, table)
 }
 
 # Polity helpers ---------------------------------------------------------------
 
+.polity_check_flag <- function(x, arg) {
+  if (!rlang::is_bool(x)) {
+    cli::cli_abort("{.arg {arg}} must be a single `TRUE` or `FALSE`.")
+  }
+  x
+}
+
+.polity_check_anchor <- function(anchor) {
+  if (!is.numeric(anchor) || length(anchor) != 1L || is.na(anchor)) {
+    cli::cli_abort(
+      "{.arg backcast_anchor} must be a single non-missing number."
+    )
+  }
+  as.numeric(anchor)
+}
+
+.polity_safe_int <- function(x) {
+  if (is.integer(x)) {
+    return(x)
+  }
+  if (is.numeric(x)) {
+    ok <- is.finite(x) & abs(x) <= .Machine$integer.max
+    out <- rep(NA_integer_, length(x))
+    out[ok] <- as.integer(x[ok])
+    return(out)
+  }
+  if (is.logical(x) && all(is.na(x))) {
+    return(rep(NA_integer_, length(x)))
+  }
+  cli::cli_abort(
+    "Expected an integer or numeric vector, not {.cls {class(x)[[1L]]}}."
+  )
+}
+
+.polity_as_tibble <- function(x) {
+  if (data.table::is.data.table(x)) {
+    out <- tibble::new_tibble(.subset(x, seq_along(x)), nrow = nrow(x))
+    return(whep_carry_access(out, x))
+  }
+  out <- tibble::as_tibble(x)
+  attr(out, ".internal.selfref") <- NULL
+  whep_carry_access(out, x)
+}
+
+.polity_recycle_len <- function(x, n, arg) {
+  len <- length(x)
+  if (len == n) {
+    return(x)
+  }
+  if (len == 1L) {
+    return(rep_len(x, n))
+  }
+  cli::cli_abort("{.arg {arg}} must have length 1 or {n}, not {len}.")
+}
+
 .polity_crosswalk <- function(include_unmapped = TRUE) {
+  .polity_check_flag(include_unmapped, "include_unmapped")
   out <- data.table::as.data.table(polity_area_crosswalk)
   if (!include_unmapped) {
     out <- out[!is.na(polity_code)]
@@ -214,7 +299,8 @@ polity_coverage_gaps <- function(
   # A period is "open" when it runs to the latest end year present in the
   # crosswalk (the open-period sentinel). Derive it from the data rather than
   # hardcoding a literal year, so it tracks future data extensions.
-  open_end_year <- max(out$polity_end_year, na.rm = TRUE)
+  end_years <- out$polity_end_year[!is.na(out$polity_end_year)]
+  open_end_year <- if (length(end_years) > 0L) max(end_years) else Inf
   out[,
     `:=`(
       has_polity = !is.na(polity_code),
@@ -316,7 +402,11 @@ polity_coverage_gaps <- function(
 # deterministic where one polity spans several buckets (ROW, and the
 # Sudan/Ethiopia splits) by taking the lowest area code.
 .sovereign_by_polity <- function(buckets) {
-  out <- buckets[, .(polity_code, sovereign_iso3c = area_iso3c, area_code)]
+  dt <- data.table::as.data.table(buckets)
+  out <- dt[
+    !is.na(polity_code) & !is.na(area_iso3c),
+    .(polity_code, sovereign_iso3c = area_iso3c, area_code)
+  ]
   data.table::setorderv(out, c("polity_code", "area_code"))
   out <- unique(out, by = "polity_code")
   out[, area_code := NULL]
@@ -327,8 +417,9 @@ polity_coverage_gaps <- function(
 # polity, so a dependency that upstream has given its own polity can still name
 # the territory that reports for it.
 .sovereign_by_prefix <- function(buckets) {
-  out <- buckets[
-    !is.na(legacy_polity_prefix),
+  dt <- data.table::as.data.table(buckets)
+  out <- dt[
+    !is.na(legacy_polity_prefix) & !is.na(area_iso3c),
     .(legacy_polity_prefix, prefix_iso3c = area_iso3c, area_code)
   ]
   data.table::setorderv(out, c("legacy_polity_prefix", "area_code"))
@@ -358,6 +449,12 @@ polity_coverage_gaps <- function(
 # Serbia and Montenegro 2006, 248 Yugoslav SFR 1992) no longer answer for a year
 # their polity had already ended in.
 .polity_join_end_year <- function(polity_end_year, map_year_end, is_open) {
+  n <- length(polity_end_year)
+  map_year_end <- .polity_recycle_len(map_year_end, n, "map_year_end")
+  is_open <- .polity_recycle_len(as.logical(is_open), n, "is_open")
+  if (n == 0L) {
+    return(numeric(0L))
+  }
   territorial <- data.table::fifelse(
     is.na(polity_end_year),
     Inf,
@@ -380,9 +477,7 @@ polity_coverage_gaps <- function(
   # 242 live polities are open, 228 of them end at 2025, and ZERO live polities
   # ending at 2025 are succeeded -- so the two agree today and the successor
   # test is the one that keeps agreeing.
-  # `fifelse()` will not recycle its test, so a scalar `is_open` (which is what a
-  # caller testing one period naturally passes) has to be widened here.
-  is_open <- rep_len(as.logical(is_open), length(territorial))
+  is_open <- !is.na(is_open) & is_open
   territorial <- data.table::fifelse(is_open, territorial + 1, territorial)
   reported <- data.table::fifelse(
     is.na(map_year_end),
@@ -409,13 +504,31 @@ polity_coverage_gaps <- function(
 # over nothing.
 .polity_map_handover <- function(area_code, map_year_start, map_year_end) {
   n <- length(area_code)
+  if (length(map_year_start) != n) {
+    cli::cli_abort(
+      paste0(
+        "{.arg map_year_start} must have length {n} ",
+        "(matching {.arg area_code}), not {length(map_year_start)}."
+      )
+    )
+  }
+  if (length(map_year_end) != n) {
+    cli::cli_abort(
+      paste0(
+        "{.arg map_year_end} must have length {n} ",
+        "(matching {.arg area_code}), not {length(map_year_end)}."
+      )
+    )
+  }
   if (n == 0L) {
     return(numeric(0L))
   }
   out <- rep(Inf, n)
   start <- as.numeric(map_year_start)
   end <- as.numeric(map_year_end)
-  valid <- which(!is.na(area_code))
+  valid_area <- !is.na(area_code) &
+    if (is.numeric(area_code)) is.finite(area_code) else TRUE
+  valid <- which(valid_area)
   if (length(valid) <= 1L) {
     return(out)
   }
@@ -432,11 +545,13 @@ polity_coverage_gaps <- function(
     if (!any(has_st)) {
       next
     }
-    st_ok <- st[has_st]
     for (k in seq_along(idx)) {
       ek <- en[k]
       if (!is.na(ek)) {
-        later <- st_ok[ek < st_ok]
+        other <- has_st
+        other[k] <- FALSE
+        st_other <- st[other]
+        later <- st_other[ek < st_other]
         if (length(later) > 0L) {
           out[idx[k]] <- min(later)
         }
@@ -467,6 +582,15 @@ polity_coverage_gaps <- function(
 # rows, in all three Rest-of-World modes), so depending on it would decide a
 # published label by a convention nothing has ever exercised.
 .polity_join_start_year <- function(polity_start_year, applies_from_year) {
+  n <- length(polity_start_year)
+  applies_from_year <- .polity_recycle_len(
+    applies_from_year,
+    n,
+    "applies_from_year"
+  )
+  if (n == 0L) {
+    return(numeric(0L))
+  }
   territorial <- data.table::fifelse(
     is.na(polity_start_year),
     -Inf,
@@ -493,10 +617,24 @@ polity_coverage_gaps <- function(
 # authority on succession, which is what the paragraph above argues against: it
 # is the same upstream record, read symmetrically.
 .open_polity_codes <- function(periods = polities) {
-  succ <- periods$successor
-  open <- is.na(succ) | !nzchar(trimws(succ))
+  req <- c(
+    "polity_code",
+    "start_year",
+    "end_year",
+    "successor",
+    "predecessor"
+  )
+  if (!is.data.frame(periods) || !all(req %in% names(periods))) {
+    missing_cols <- setdiff(req, names(periods))
+    cli::cli_abort(
+      "{.arg periods} must be a data frame carrying {.field {missing_cols}}."
+    )
+  }
+  codes <- as.character(periods$polity_code)
+  succ <- as.character(periods$successor)
+  open <- !is.na(codes) & (is.na(succ) | !nzchar(trimws(succ)))
   setdiff(
-    unique(periods$polity_code[open]),
+    unique(codes[open]),
     .handed_over_polity_codes(periods)
   )
 }
@@ -526,15 +664,22 @@ polity_coverage_gaps <- function(
 # in `R/join_audit.R` can see it: hiding it would be the debt that gate exists
 # to stop.
 .handed_over_polity_codes <- function(periods = polities) {
+  req <- c("polity_code", "start_year", "end_year", "predecessor")
+  if (!is.data.frame(periods) || !all(req %in% names(periods))) {
+    missing_cols <- setdiff(req, names(periods))
+    cli::cli_abort(
+      "{.arg periods} must be a data frame carrying {.field {missing_cols}}."
+    )
+  }
   # Column by column rather than `as.data.frame()`: `polities` is an `sf`
   # object, and materialising it whole to drop the geometry costs more than
   # everything else here put together, on a helper the resolver calls once per
   # lookup build.
   p <- tibble::tibble(
-    polity_code = periods$polity_code,
+    polity_code = as.character(periods$polity_code),
     start_year = periods$start_year,
     end_year = periods$end_year,
-    predecessor = periods$predecessor
+    predecessor = as.character(periods$predecessor)
   )
   named <- p |>
     dplyr::select("polity_code", "start_year", "predecessor") |>
@@ -546,7 +691,9 @@ polity_coverage_gaps <- function(
   named |>
     dplyr::inner_join(
       dplyr::select(p, "polity_code", "end_year"),
-      by = c("predecessor" = "polity_code")
+      by = c("predecessor" = "polity_code"),
+      na_matches = "never",
+      relationship = "many-to-many"
     ) |>
     dplyr::filter(.data$end_year == .data$start_year) |>
     dplyr::pull("predecessor") |>
@@ -594,16 +741,22 @@ polity_coverage_gaps <- function(
   backcast_anchor,
   mapping_status = NA_character_
 ) {
-  match_year <- pmax(as.numeric(year), as.numeric(backcast_anchor))
+  anchor <- .polity_check_anchor(backcast_anchor)
+  n <- length(year)
+  polity_start_year <- .polity_recycle_len(
+    polity_start_year,
+    n,
+    "polity_start_year"
+  )
+  mapping_status <- .polity_recycle_len(mapping_status, n, "mapping_status")
+  if (n == 0L) {
+    return(character(0L))
+  }
+  match_year <- pmax(as.numeric(year), anchor)
   not_started <- !is.na(polity_start_year) &
     !is.na(match_year) &
     match_year < polity_start_year
-  # `%in%` rather than `==`, so a missing status is FALSE instead of NA, and
-  # `rep_len()` so the default scalar widens to the vector `fcase()` needs.
-  anchored <- rep_len(
-    mapping_status %in% "backcast_anchor",
-    length(not_started)
-  )
+  anchored <- mapping_status %in% "backcast_anchor"
   data.table::fcase(
     anchored    , "backcast_anchor"    ,
     not_started , "polity_not_started" ,
@@ -662,10 +815,13 @@ polity_coverage_gaps <- function(
   collapse_pre_split = FALSE
 ) {
   code_col <- rlang::arg_match(code_col)
+  .polity_check_flag(include_unmapped, "include_unmapped")
+  .polity_check_flag(prefer_canonical, "prefer_canonical")
+  .polity_check_flag(collapse_pre_split, "collapse_pre_split")
   cw <- if (is.null(crosswalk)) {
-    tibble::as_tibble(.polity_crosswalk(include_unmapped = include_unmapped))
+    .polity_as_tibble(.polity_crosswalk(include_unmapped = include_unmapped))
   } else {
-    out <- tibble::as_tibble(crosswalk)
+    out <- .polity_as_tibble(crosswalk)
     if (!include_unmapped && rlang::has_name(out, "polity_code")) {
       out <- out[!is.na(out$polity_code), , drop = FALSE]
     }
@@ -676,21 +832,23 @@ polity_coverage_gaps <- function(
     cand <- .iso3_bridge_filter_canon(cand)
   }
   if (is.null(years)) {
-    return(.iso3_bridge_resolve_live(cand))
+    return(whep_carry_access(.iso3_bridge_resolve_live(cand), crosswalk))
   }
-  yr_vec <- sort(unique(as.integer(years[!is.na(years)])))
+  yr_int <- .polity_safe_int(years)
+  yr_vec <- sort(unique(yr_int[!is.na(yr_int)]))
   if (length(yr_vec) == 0L || nrow(cand) == 0L) {
-    return(tibble::tibble(
+    empty_out <- tibble::tibble(
       iso3c = character(0),
       year = integer(0),
       area_code = integer(0)
-    ))
+    )
+    return(whep_carry_access(empty_out, crosswalk))
   }
   out <- .iso3_bridge_resolve_years(cand, yr_vec)
   if (isTRUE(collapse_pre_split)) {
     out <- .apply_pre_split_collapse(out, cand)
   }
-  out
+  whep_carry_access(out, crosswalk)
 }
 
 # Candidate `(iso3c, area_code)` pairs with canonical flag and last reporting
@@ -707,16 +865,16 @@ polity_coverage_gaps <- function(
     return(empty)
   }
   iso <- as.character(cw$area_iso3c)
-  target <- as.integer(cw[[code_col]])
+  target <- .polity_safe_int(cw[[code_col]])
   keep <- !is.na(iso) & nchar(iso) == 3L & !is.na(target)
   if (!any(keep)) {
     return(empty)
   }
   has_both <- all(c("area_code", "polity_area_code") %in% names(cw))
   raw_canon <- if (has_both) {
-    !is.na(cw$area_code[keep]) &
-      !is.na(cw$polity_area_code[keep]) &
-      as.integer(cw$area_code[keep]) == as.integer(cw$polity_area_code[keep])
+    ac_k <- .polity_safe_int(cw$area_code[keep])
+    pac_k <- .polity_safe_int(cw$polity_area_code[keep])
+    !is.na(ac_k) & !is.na(pac_k) & ac_k == pac_k
   } else {
     rep(FALSE, sum(keep))
   }
@@ -748,7 +906,7 @@ polity_coverage_gaps <- function(
   if (!rlang::has_name(cw, "map_year_end")) {
     return(out)
   }
-  codes <- as.integer(cw[[code_col]])
+  codes <- .polity_safe_int(cw[[code_col]])
   ends <- as.numeric(cw$map_year_end)
   ok <- !is.na(codes) & !is.na(ends)
   if (!any(ok)) {
@@ -762,25 +920,47 @@ polity_coverage_gaps <- function(
 # Keep canonical reporting areas (`area_code == polity_area_code`) for any ISO3
 # that has at least one; keep all candidates for ISO3s that have none.
 .iso3_bridge_filter_canon <- function(cand) {
+  cand <- .polity_as_tibble(cand)
   if (nrow(cand) == 0L) {
     return(cand)
   }
-  has_canon <- tapply(cand$is_canonical, cand$iso3c, any)
-  keep <- ifelse(has_canon[cand$iso3c], cand$is_canonical, TRUE)
+  iso <- as.character(cand$iso3c)
+  canon <- !is.na(cand$is_canonical) & cand$is_canonical
+  has_canon <- tapply(canon, iso, any)
+  iso_has_canon <- !is.na(iso) &
+    !is.na(has_canon[iso]) &
+    as.logical(has_canon[iso])
+  keep <- dplyr::if_else(iso_has_canon, canon, TRUE)
   cand[keep, , drop = FALSE]
 }
 
 # Resolve each ISO3 to a single live/latest-reporting code, aborting on ties.
 .iso3_bridge_resolve_live <- function(cand) {
+  cand <- .polity_as_tibble(cand)
+  empty <- whep_carry_access(
+    tibble::tibble(iso3c = character(0), area_code = integer(0)),
+    cand
+  )
   if (nrow(cand) == 0L) {
-    return(tibble::tibble(iso3c = character(0), area_code = integer(0)))
+    return(empty)
+  }
+  cand <- cand[!is.na(cand$iso3c), , drop = FALSE]
+  if (nrow(cand) == 0L) {
+    return(empty)
   }
   dup_iso <- unique(cand$iso3c[duplicated(cand$iso3c)])
   if (length(dup_iso) == 0L) {
-    return(cand[, c("iso3c", "area_code"), drop = FALSE])
+    return(whep_carry_access(
+      cand[, c("iso3c", "area_code"), drop = FALSE],
+      cand
+    ))
   }
   tied <- cand[cand$iso3c %in% dup_iso, , drop = FALSE]
-  ly <- ifelse(is.na(tied$last_year), -Inf, tied$last_year)
+  ly <- dplyr::if_else(
+    is.na(tied$last_year),
+    -Inf,
+    as.numeric(tied$last_year)
+  )
   max_ly <- stats::ave(ly, tied$iso3c, FUN = max)
   ranked <- tied[ly == max_ly, , drop = FALSE]
   unresolved <- sort(unique(ranked$iso3c[duplicated(ranked$iso3c)]))
@@ -793,16 +973,19 @@ polity_coverage_gaps <- function(
       class = "whep_ambiguous_iso3_area"
     )
   }
-  dplyr::bind_rows(
+  out <- dplyr::bind_rows(
     cand[!cand$iso3c %in% dup_iso, c("iso3c", "area_code"), drop = FALSE],
     ranked[, c("iso3c", "area_code"), drop = FALSE]
   )
+  whep_carry_access(out, cand)
 }
 
 # Resolve each `(iso3c, year)` to one area code: among candidates still
 # reporting in `year` (`coalesce(last_year, Inf) >= year`), pick the one that
 # stops earliest; once all have ended, pick the one that stopped latest.
 .iso3_bridge_resolve_years <- function(cand, yr_vec) {
+  cand <- .polity_as_tibble(cand)
+  cand <- cand[!is.na(cand$iso3c), , drop = FALSE]
   n_yr <- length(yr_vec)
   dup_iso <- unique(cand$iso3c[duplicated(cand$iso3c)])
   single <- cand[!cand$iso3c %in% dup_iso, , drop = FALSE]
@@ -812,10 +995,14 @@ polity_coverage_gaps <- function(
     area_code = rep(single$area_code, each = n_yr)
   )
   if (length(dup_iso) == 0L) {
-    return(out_single)
+    return(whep_carry_access(out_single, cand))
   }
   multi <- cand[cand$iso3c %in% dup_iso, , drop = FALSE]
-  multi$eff_last <- ifelse(is.na(multi$last_year), Inf, multi$last_year)
+  multi$eff_last <- dplyr::if_else(
+    is.na(multi$last_year),
+    Inf,
+    as.numeric(multi$last_year)
+  )
   same_last <- duplicated(paste(multi$iso3c, multi$eff_last, sep = "\r"))
   if (any(same_last)) {
     bad <- sort(unique(multi$iso3c[same_last]))
@@ -840,7 +1027,8 @@ polity_coverage_gaps <- function(
       area_code = sub_df$area_code[slot]
     )
   })
-  dplyr::bind_rows(out_single, dplyr::bind_rows(resolved))
+  out <- dplyr::bind_rows(out_single, dplyr::bind_rows(resolved))
+  whep_carry_access(out, cand)
 }
 
 # Derive retired predecessor -> successor FAOSTAT area splits symmetrically
@@ -852,30 +1040,48 @@ polity_coverage_gaps <- function(
   crosswalk = whep::polity_area_crosswalk,
   periods = whep::polities
 ) {
-  empty <- tibble::tibble(
-    pred_area = integer(0),
-    pred_iso3 = character(0),
-    pred_last = integer(0),
-    succ_area = integer(0),
-    succ_iso3 = character(0),
-    succ_first = integer(0)
+  empty <- whep_carry_access(
+    tibble::tibble(
+      pred_area = integer(0),
+      pred_iso3 = character(0),
+      pred_last = integer(0),
+      succ_area = integer(0),
+      succ_iso3 = character(0),
+      succ_first = integer(0)
+    ),
+    crosswalk,
+    periods
   )
-  cw <- tibble::as_tibble(crosswalk)
-  needed <- c("area_code", "polity_code", "map_year_start", "map_year_end")
-  if (nrow(cw) == 0L || !all(needed %in% names(cw))) {
+  if (!is.data.frame(crosswalk) || !is.data.frame(periods)) {
     return(empty)
   }
-  ok_map <- !is.na(cw$area_code) &
+  cw <- .polity_as_tibble(crosswalk)
+  needed <- c("area_code", "polity_code", "map_year_start", "map_year_end")
+  per_needed <- c("polity_code", "successor", "predecessor")
+  if (
+    nrow(cw) == 0L ||
+      !all(needed %in% names(cw)) ||
+      !all(per_needed %in% names(periods))
+  ) {
+    return(empty)
+  }
+  ac_int <- .polity_safe_int(cw$area_code)
+  ms_int <- .polity_safe_int(cw$map_year_start)
+  me_int <- .polity_safe_int(cw$map_year_end)
+  ok_map <- !is.na(ac_int) &
     !is.na(cw$polity_code) &
-    !is.na(cw$map_year_start) &
-    !is.na(cw$map_year_end)
+    !is.na(ms_int) &
+    !is.na(me_int)
   if (!any(ok_map)) {
     return(empty)
   }
   cw_m <- cw[ok_map, , drop = FALSE]
-  area_chr <- as.character(as.integer(cw_m$area_code))
-  area_first <- tapply(as.integer(cw_m$map_year_start), area_chr, min)
-  area_last <- tapply(as.integer(cw_m$map_year_end), area_chr, max)
+  ac_ok <- ac_int[ok_map]
+  ms_ok <- ms_int[ok_map]
+  me_ok <- me_int[ok_map]
+  area_chr <- as.character(ac_ok)
+  area_first <- tapply(ms_ok, area_chr, min)
+  area_last <- tapply(me_ok, area_chr, max)
   horizon <- max(as.integer(area_last), na.rm = TRUE)
 
   iso_vec <- if (rlang::has_name(cw_m, "area_iso3c")) {
@@ -885,23 +1091,23 @@ polity_coverage_gaps <- function(
   }
   pol_area <- unique(tibble::tibble(
     polity_code = as.character(cw_m$polity_code),
-    area_code = as.integer(cw_m$area_code),
+    area_code = ac_ok,
     iso3c = iso_vec
   ))
 
   p_code <- as.character(periods$polity_code)
-  fwd_raw <- stringr::str_split(as.character(periods$successor), ";\\s*")
-  rev_raw <- stringr::str_split(as.character(periods$predecessor), ";\\s*")
+  fwd_raw <- stringr::str_split(as.character(periods$successor), ";")
+  rev_raw <- stringr::str_split(as.character(periods$predecessor), ";")
   fwd_ok <- lengths(fwd_raw) > 0L
   rev_ok <- lengths(rev_raw) > 0L
-  pred_e <- c(
+  pred_e <- stringr::str_trim(c(
     rep(p_code[fwd_ok], lengths(fwd_raw[fwd_ok])),
     unlist(rev_raw[rev_ok], use.names = FALSE)
-  )
-  succ_e <- c(
+  ))
+  succ_e <- stringr::str_trim(c(
     unlist(fwd_raw[fwd_ok], use.names = FALSE),
     rep(p_code[rev_ok], lengths(rev_raw[rev_ok]))
-  )
+  ))
   valid_e <- !is.na(pred_e) & nzchar(pred_e) & !is.na(succ_e) & nzchar(succ_e)
   edges <- unique(tibble::tibble(
     pred = pred_e[valid_e],
@@ -935,11 +1141,17 @@ polity_coverage_gaps <- function(
   sa <- pol_area$area_code[s_idx]
   pl <- as.integer(area_last[as.character(pa)])
   sf <- as.integer(area_first[as.character(sa)])
-  keep <- pa != sa & pl < horizon & sf > pl
+  keep <- !is.na(pa) &
+    !is.na(sa) &
+    !is.na(pl) &
+    !is.na(sf) &
+    pa != sa &
+    pl < horizon &
+    sf > pl
   if (!any(keep)) {
     return(empty)
   }
-  unique(tibble::tibble(
+  out <- unique(tibble::tibble(
     pred_area = pa[keep],
     pred_iso3 = pol_area$iso3c[p_idx[keep]],
     pred_last = pl[keep],
@@ -947,6 +1159,7 @@ polity_coverage_gaps <- function(
     succ_iso3 = pol_area$iso3c[s_idx[keep]],
     succ_first = sf[keep]
   ))
+  whep_carry_access(out, crosswalk, periods)
 }
 
 # For any code-reuse split where the predecessor is active as its own key in
@@ -955,7 +1168,7 @@ polity_coverage_gaps <- function(
 # -> 62) onto the predecessor code for years up to `pred_last`.
 .apply_pre_split_collapse <- function(out, cand) {
   splits <- .predecessor_successor_areas()
-  if (nrow(splits) == 0L) {
+  if (nrow(splits) == 0L || nrow(out) == 0L) {
     return(out)
   }
   reuse_preds <- unique(splits$pred_area[
@@ -980,8 +1193,9 @@ polity_coverage_gaps <- function(
   active <- vapply(
     seq_len(nrow(siblings)),
     function(i) {
-      p_cands <- cand$area_code[cand$iso3c == siblings$pred_iso3[[i]]]
-      length(unique(p_cands)) > 1L && siblings$pred_area[[i]] %in% p_cands
+      hit_p <- !is.na(cand$iso3c) & cand$iso3c == siblings$pred_iso3[[i]]
+      p_cands <- unique(cand$area_code[hit_p])
+      length(p_cands) > 1L && siblings$pred_area[[i]] %in% p_cands
     },
     logical(1)
   )
@@ -989,10 +1203,16 @@ polity_coverage_gaps <- function(
   if (nrow(siblings) == 0L) {
     return(out)
   }
-  idx <- match(out$iso3c, siblings$succ_iso3)
-  hit <- !is.na(idx) & out$year <= siblings$pred_last[idx]
-  if (any(hit)) {
-    out$area_code[hit] <- as.integer(siblings$pred_area[idx[hit]])
+  ord <- order(siblings$pred_last, siblings$pred_area, decreasing = TRUE)
+  siblings <- siblings[ord, , drop = FALSE]
+  for (i in seq_len(nrow(siblings))) {
+    hit <- !is.na(out$iso3c) &
+      !is.na(out$year) &
+      out$iso3c == siblings$succ_iso3[[i]] &
+      out$year <= siblings$pred_last[[i]]
+    if (any(hit)) {
+      out$area_code[hit] <- as.integer(siblings$pred_area[[i]])
+    }
   }
   out
 }
@@ -1026,11 +1246,29 @@ polity_coverage_gaps <- function(
   crosswalk = NULL,
   collapse_pre_split = FALSE
 ) {
-  n <- length(iso3c)
-  if (n == 0L) {
+  n_iso <- length(iso3c)
+  n_yr <- length(year)
+  if (
+    (n_iso == 0L && (n_yr == 0L || n_yr == 1L)) ||
+      (n_yr == 0L && n_iso == 1L)
+  ) {
     return(integer(0))
   }
-  yr_int <- as.integer(year)
+  if (
+    n_iso == 0L ||
+      n_yr == 0L ||
+      (n_iso != n_yr && n_iso != 1L && n_yr != 1L)
+  ) {
+    cli::cli_abort(
+      paste0(
+        "{.arg iso3c} (length {n_iso}) and {.arg year} (length {n_yr}) ",
+        "must have compatible lengths."
+      )
+    )
+  }
+  n <- max(n_iso, n_yr)
+  iso_vec <- rep_len(as.character(iso3c), n)
+  yr_int <- rep_len(.polity_safe_int(year), n)
   bridge <- .iso3_year_area_bridge(
     years = yr_int,
     crosswalk = crosswalk,
@@ -1047,7 +1285,7 @@ polity_coverage_gaps <- function(
     area_code = bridge$area_code
   )
   in_dt <- data.table::data.table(
-    iso3c = as.character(iso3c),
+    iso3c = iso_vec,
     year = yr_int
   )
   br_dt[in_dt, on = c("iso3c", "year")][["area_code"]]
@@ -1097,19 +1335,24 @@ polity_coverage_gaps <- function(
   idx <- match(latest$polity_code, pr$polity_code)
   chn_idx <- match("CHN-1950-2025", pr$polity_code)
 
-  area_codes <- c(as.integer(latest$area_code), 351L)
+  base_codes <- as.integer(latest$area_code)
+  add_351 <- !351L %in% base_codes
+  area_codes <- if (add_351) c(base_codes, 351L) else base_codes
   attr_list <- purrr::map(
     rlang::set_names(cols),
     function(col) {
-      if (identical(col, "iso3c")) {
-        c(
-          dplyr::coalesce(as.character(latest$area_iso3c), pr$iso3c[idx]),
-          NA_character_
-        )
-      } else if (identical(col, "region_un_sub")) {
-        c(pr[[col]][idx], NA_character_)
+      vals <- if (identical(col, "iso3c")) {
+        dplyr::coalesce(as.character(latest$area_iso3c), pr$iso3c[idx])
       } else {
-        c(pr[[col]][idx], pr[[col]][chn_idx])
+        pr[[col]][idx]
+      }
+      if (!add_351) {
+        return(vals)
+      }
+      if (identical(col, "iso3c") || identical(col, "region_un_sub")) {
+        c(vals, NA_character_)
+      } else {
+        c(vals, pr[[col]][chn_idx])
       }
     }
   )
