@@ -616,7 +616,7 @@ get_primary_residues <- function(
     .add_residue_dm_content()
 
   # Precompute dry-matter terms and group via C radix integer id so C++ hybrid
-  # `sum()` replaces per-group R `.sum_residue_dm()` calls at ~10x speed while
+  # `sum()` replaces per-group R dry-matter sums at ~10x speed while
   # preserving bit-exact extended-precision sums (whep#167): NA `prod_ygpit_mg`
   # siblings are ignored, while any positive fresh mass with NA
   # `residue_kgdm_kgfm` turns `value_dm` to NA.
@@ -1051,15 +1051,6 @@ get_primary_residues <- function(
 
 # No cli pluralisation markers, for the reason `.warn_residues_no_area()`
 # gives.
-.check_pin_recovery <- function(rated) {
-  .check_pin_recovery_vecs(
-    polity_code = rated[["polity_code"]],
-    item_prod = rated[["item_prod"]],
-    prod_ygpit_mg = rated[["prod_ygpit_mg"]],
-    pin_recovery_rate = rated[["pin_recovery_rate"]]
-  )
-}
-
 .check_pin_recovery_vecs <- function(
   polity_code,
   item_prod,
@@ -1173,15 +1164,4 @@ get_primary_residues <- function(
        {.val {names_gap}}"
   ))
   dt
-}
-
-# Dry matter of one residue group. A missing fresh mass is ignored, as in
-# `value` (whep#167); a missing dry-matter content on real mass is not, and
-# makes the group NA.
-.sum_residue_dm <- function(fresh_t, kgdm_kgfm) {
-  has_mass <- !is.na(fresh_t) & fresh_t > 0
-  if (any(has_mass & is.na(kgdm_kgfm))) {
-    return(NA_real_)
-  }
-  sum(fresh_t[has_mass] * kgdm_kgfm[has_mass])
 }
