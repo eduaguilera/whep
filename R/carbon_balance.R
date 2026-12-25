@@ -195,6 +195,17 @@
 #'   leaves it `NA`, which sends the class to the land-use default C:N.
 #'   Only read when the carbon inputs are built here rather than supplied
 #'   through `data$c_inputs`.
+#' @param humified_weighting How `humified_fraction` is aggregated when
+#'   multiple historical-polity fragments collapse onto a single fixed march
+#'   cell in `.cb_align_pool_stage()` (whep#2002). `"area"` (default) retains
+#'   the legacy area-weighted pooling (`sum(humified_fraction * w) / sum(w)`),
+#'   held unchanged until validation review (Policy 18). `"c_mass"` weights
+#'   `humified_fraction` by per-row carbon mass (`c_input_mgc_ha_yr * w`),
+#'   strictly conserving total humified carbon input
+#'   `sum(humified_fraction * c_input_mgc_ha_yr * w)` and falling back to the
+#'   area-weighted mean only when total carbon mass is zero. Recorded in
+#'   `method_humified_weighting`. Use [diagnose_humified_weighting()] to
+#'   quantify the difference between both weightings on any alignment input.
 #' @param block_years How many consecutive years are built at a time. The
 #'   climate drivers and the land-use areas are read, the class table and its
 #'   equilibria built, the stocks marched and the output tail run one block of
@@ -365,8 +376,9 @@
 #'   \code{area_ha}, and one column per method choice that moves a number:
 #'   \code{method_soc}, \code{method_soc_init}, \code{method_class_water},
 #'   \code{method_area_basis}, \code{method_grazing},
-#'   \code{method_som_cn} and
-#'   \code{method_input_cn} and
+#'   \code{method_som_cn},
+#'   \code{method_input_cn},
+#'   \code{method_humified_weighting} and
 #'   \code{method_crop_groups}. All of them survive the \code{"polity"}
 #'   roll-up, which additionally carries \code{input_land_ha} (the land the
 #'   land-use input gave that polity-year) and \code{modelled_land_frac}
@@ -400,6 +412,7 @@ build_carbon_balance <- function(
   method_grazing = c("whep", "lpjml"),
   method_som_cn = c("justes_2009", "nicolardot_2001", "century"),
   method_input_cn = c("known_crops", "require_all"),
+  humified_weighting = c("area", "c_mass"),
   block_years = 10L,
   output_dir = NULL,
   example = FALSE
@@ -410,6 +423,7 @@ build_carbon_balance <- function(
   method_grazing <- rlang::arg_match(method_grazing)
   method_som_cn <- rlang::arg_match(method_som_cn)
   method_input_cn <- rlang::arg_match(method_input_cn)
+  humified_weighting <- rlang::arg_match(humified_weighting)
   polity_validity <- rlang::arg_match(polity_validity)
   block_years <- .cb_check_block_years(block_years)
   output_dir <- .cb_check_output_dir(output_dir)
@@ -430,6 +444,7 @@ build_carbon_balance <- function(
     resolution = resolution,
     polity_validity = polity_validity,
     method_som_cn = method_som_cn,
+    humified_weighting = humified_weighting,
     crop_groups = crop_groups,
     class_water = class_water,
     output_dir = output_dir,
@@ -448,6 +463,7 @@ build_carbon_balance <- function(
     method_area_basis = density_basis,
     method_grazing = method_grazing,
     method_input_cn = opts$methods$input_cn,
+    method_humified_weighting = opts$humified_weighting,
     method_crop_groups = opts$crop_groups$method %||% "none"
   )
   blocks <- .cb_block_plan(data, years, block_years)
@@ -766,7 +782,13 @@ build_carbon_balance <- function(
   inputs <- .cb_capture(.cb_block_inputs(data, block_env, block, opts))
   .cb_log_reports(log, "inputs", inputs$reports, block)
   .cb_block_step(opts, block, "Building the class table")
-  built <- .cb_capture(.cb_block_classes(inputs$value, opts$model))
+  built <- .cb_capture(
+    .cb_block_classes(
+      inputs$value,
+      opts$model,
+      humified_weighting = opts$humified_weighting
+    )
+  )
   .cb_log_reports(log, "classes", built$reports, block)
   inputs$value$climate <- NULL
   inputs$value$land_use <- NULL
@@ -867,8 +889,12 @@ build_carbon_balance <- function(
   vctrs::vec_slice(x, keep)
 }
 
-.cb_block_classes <- function(d, model) {
-  classes <- .cb_class_table(d, model)
+.cb_block_classes <- function(d, model, humified_weighting = "area") {
+  classes <- .cb_class_table(
+    d,
+    model,
+    humified_weighting = humified_weighting
+  )
   # Read before the first dplyr verb: the coverage and march-rekey records ride
   # on attributes, which `.cb_attach_equilibrium()` would drop (whep#1166).
   coverage <- .cb_take_land_coverage(classes)
@@ -1266,9 +1292,13 @@ build_carbon_balance <- function(
   merge(lhs, rhs, by = by, all.x = TRUE, sort = FALSE)
 }
 
-.cb_class_table <- function(d, model) {
+.cb_class_table <- function(d, model, humified_weighting = "area") {
   clay <- d$clay
-  aligned <- .cb_align_c_inputs_to_march(d$c_inputs, d$land_use)
+  aligned <- .cb_align_c_inputs_to_march(
+    d$c_inputs,
+    d$land_use,
+    humified_weighting = humified_weighting
+  )
   c_inputs <- aligned$c_inputs
   base_dt <- .cb_shallow_dt(.cb_split_cropland_groups(d$land_use, c_inputs))
   base_dt[,
@@ -1324,7 +1354,12 @@ build_carbon_balance <- function(
 # before the continuous SOC march, conserving 100% of C mass, humified C, N
 # (input_cn), and crop-group area per physical cell. Fixed-grid inputs where
 # every cell already matches `land_use` take the fast no-op path.
-.cb_align_c_inputs_to_march <- function(c_inputs, land_use) {
+.cb_align_c_inputs_to_march <- function(
+  c_inputs,
+  land_use,
+  humified_weighting = c("area", "c_mass")
+) {
+  humified_weighting <- rlang::arg_match(humified_weighting)
   if (
     !is.data.frame(c_inputs) ||
       !is.data.frame(land_use) ||
@@ -1410,7 +1445,12 @@ build_carbon_balance <- function(
 
   # Stage 3: map remaining unmatched inputs onto remaining unmatched targets
   # on the same physical cell (1-to-many federation splits and many-to-1 merges).
-  pool_res <- .cb_align_pool_stage(ci_rem, targets_rem, names(c_inputs))
+  pool_res <- .cb_align_pool_stage(
+    ci_rem,
+    targets_rem,
+    names(c_inputs),
+    humified_weighting = humified_weighting
+  )
   rekey_parts[[2L]] <- pool_res$rekey
 
   aligned_parts <- purrr::compact(list(
@@ -1697,7 +1737,13 @@ build_carbon_balance <- function(
   )
 }
 
-.cb_align_pool_stage <- function(ci_rem, targets_rem, orig_cols) {
+.cb_align_pool_stage <- function(
+  ci_rem,
+  targets_rem,
+  orig_cols,
+  humified_weighting = c("area", "c_mass")
+) {
+  humified_weighting <- rlang::arg_match(humified_weighting)
   if (nrow(ci_rem) == 0L || nrow(targets_rem) == 0L) {
     unplaced <- if (nrow(ci_rem) > 0L) {
       u <- ci_rem
@@ -1728,7 +1774,10 @@ build_carbon_balance <- function(
     return(list(mapped = NULL, unplaced = unplaced, rekey = NULL))
   }
   hit_in <- vctrs::vec_slice(ci_rem, has_tgt)
-  pool_in <- .cbp_pool_aggregate(hit_in)
+  pool_in <- .cbp_pool_aggregate(
+    hit_in,
+    humified_weighting = humified_weighting
+  )
   tgt_shares <- .cbp_pool_target_shares(t_dt)
 
   mapped <- tgt_shares[
@@ -1769,7 +1818,7 @@ build_carbon_balance <- function(
 
 # Single-pass GForce data.table aggregation for `.cb_align_pool_stage()`,
 # skipping grouping on 1-row groups and collapsing multi-row groups in C.
-.cbp_pool_aggregate <- function(hit_in) {
+.cbp_pool_aggregate <- function(hit_in, humified_weighting = "area") {
   n_hit <- nrow(hit_in)
   has_ga <- rlang::has_name(hit_in, "group_area_ha")
   has_cn <- rlang::has_name(hit_in, "input_cn")
@@ -1807,7 +1856,8 @@ build_carbon_balance <- function(
       ga_num,
       cn_num,
       has_ga,
-      has_cn
+      has_cn,
+      humified_weighting = humified_weighting
     )
     return(list(
       pooled = pooled,
@@ -1848,7 +1898,8 @@ build_carbon_balance <- function(
     if (has_ga) ga_num[is_dup] else NULL,
     if (has_cn) cn_num[is_dup] else NULL,
     has_ga,
-    has_cn
+    has_cn,
+    humified_weighting = humified_weighting
   )
   if (all(is_dup)) {
     pooled <- pooled_dup
@@ -1861,7 +1912,8 @@ build_carbon_balance <- function(
       if (has_ga) ga_num[u_mask] else NULL,
       if (has_cn) cn_num[u_mask] else NULL,
       has_ga,
-      has_cn
+      has_cn,
+      humified_weighting = humified_weighting
     )
     pooled <- data.table::rbindlist(
       list(pooled_u, pooled_dup),
@@ -1883,7 +1935,8 @@ build_carbon_balance <- function(
   ga_num,
   cn_num,
   has_ga,
-  has_cn
+  has_cn,
+  humified_weighting = "area"
 ) {
   c_na <- is.na(c_in)
   c_new <- if (any(c_na)) {
@@ -1893,12 +1946,13 @@ build_carbon_balance <- function(
   } else {
     c_in
   }
+  zero_na_hf <- if (identical(humified_weighting, "c_mass")) 0 else NaN
   hf_new <- if (anyNA(hf)) {
     pos_c <- !c_na & c_in > 0
     data.table::fifelse(
       pos_c,
       data.table::fifelse(is.na(hf), 0, hf),
-      data.table::fifelse(is.na(hf), NaN, hf)
+      data.table::fifelse(is.na(hf), zero_na_hf, hf)
     )
   } else {
     hf
@@ -1927,11 +1981,13 @@ build_carbon_balance <- function(
   ga_num,
   cn_num,
   has_ga,
-  has_cn
+  has_cn,
+  humified_weighting = "area"
 ) {
   grp5 <- c("lon", "lat", "year", "class_key", "land_use")
   cw <- c_in * w_vec
   hfw <- hf * w_vec
+  use_cmass <- identical(humified_weighting, "c_mass")
   data.table::set(work_dt, j = ".w", value = w_vec)
   data.table::set(
     work_dt,
@@ -1950,6 +2006,20 @@ build_carbon_balance <- function(
   )
   data.table::set(work_dt, j = ".hf_n", value = as.integer(!is.na(hf)))
   sd_cols <- c(".w", ".cw", ".hfw", ".hf_v", ".hf_n")
+  if (use_cmass) {
+    hcw <- hf * cw
+    data.table::set(
+      work_dt,
+      j = ".hcw",
+      value = data.table::fifelse(is.na(hcw), 0, hcw)
+    )
+    data.table::set(
+      work_dt,
+      j = ".w_hf",
+      value = data.table::fifelse(is.na(hf), 0, w_vec)
+    )
+    sd_cols <- c(sd_cols, ".hcw", ".w_hf")
+  }
   if (has_ga) {
     data.table::set(
       work_dt,
@@ -1981,12 +2051,25 @@ build_carbon_balance <- function(
   c_mass <- agg[[".cw"]]
   w_sum <- agg[[".w"]]
   c_new <- data.table::fifelse(w_sum > 0, c_mass / w_sum, 0)
-  hf_mean <- agg[[".hf_v"]] / agg[[".hf_n"]]
-  hf_new <- data.table::fifelse(
-    c_mass > 0,
-    agg[[".hfw"]] * c_new / c_mass,
-    hf_mean
-  )
+  hf_new <- if (use_cmass) {
+    hf_area <- data.table::fifelse(
+      agg[[".w_hf"]] > 0,
+      agg[[".hfw"]] / agg[[".w_hf"]],
+      0
+    )
+    data.table::fifelse(
+      c_mass > 0,
+      agg[[".hcw"]] / c_mass,
+      hf_area
+    )
+  } else {
+    hf_mean <- agg[[".hf_v"]] / agg[[".hf_n"]]
+    data.table::fifelse(
+      c_mass > 0,
+      agg[[".hfw"]] * c_new / c_mass,
+      hf_mean
+    )
+  }
   pooled <- agg[, grp5, with = FALSE]
   data.table::set(pooled, j = "c_input_mgc_ha_yr", value = c_new)
   data.table::set(pooled, j = "humified_fraction", value = hf_new)

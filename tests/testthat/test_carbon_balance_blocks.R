@@ -112,6 +112,7 @@ testthat::test_that("a blocked build is identical to one pass", {
       method_area_basis = "renormalised",
       method_grazing = "whep",
       method_input_cn = "known_crops",
+      method_humified_weighting = "area",
       method_crop_groups = if (is.null(groups$method)) "none" else groups$method
     ) |>
     whep:::.cb_finalise(resolution, coverage) |>
