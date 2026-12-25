@@ -354,3 +354,315 @@ testthat::test_that("build_crop_water_use handles fractional border weights, non
     )
   )
 })
+
+testthat::test_that("crop water use obeys linearity, scaling, non-negativity, and zero-water retention", {
+  base <- .cwu_data()
+  g_base <- whep::build_crop_water_use(resolution = "grid", data = base)
+  p_base <- whep::build_crop_water_use(resolution = "polity", data = base)
+
+  # Non-negativity and upper bound: 0 <= airrig_cell_mm <= airrig_stand_mm
+  # whenever airrig_stand_mm >= 0 and 0 < stand_frac <= 1.
+  testthat::expect_true(all(g_base$airrig_stand_mm >= 0))
+  testthat::expect_true(all(g_base$airrig_cell_mm >= 0))
+  testthat::expect_true(all(g_base$airrig_cell_mm <= g_base$airrig_stand_mm))
+  testthat::expect_true(all(p_base$airrig_stand_mm >= 0))
+  testthat::expect_true(all(p_base$airrig_cell_mm >= 0))
+  testthat::expect_true(all(p_base$airrig_cell_mm <= p_base$airrig_stand_mm))
+
+  # Linear homogeneity in irrigation depth at both grid and polity resolutions.
+  k <- 2.5
+  d_scaled <- base
+  d_scaled$airrig_month$value <- d_scaled$airrig_month$value * k
+  g_scaled <- whep::build_crop_water_use(resolution = "grid", data = d_scaled)
+  p_scaled <- whep::build_crop_water_use(resolution = "polity", data = d_scaled)
+  testthat::expect_equal(
+    g_scaled$airrig_stand_mm,
+    g_base$airrig_stand_mm * k,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    g_scaled$airrig_cell_mm,
+    g_base$airrig_cell_mm * k,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    p_scaled$airrig_stand_mm,
+    p_base$airrig_stand_mm * k,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    p_scaled$airrig_cell_mm,
+    p_base$airrig_cell_mm * k,
+    tolerance = 1e-12
+  )
+
+  # Uniform scaling of stand_frac scales cell depth while leaving stand
+  # intensity invariant at both resolutions.
+  c_scale <- 0.5
+  d_sf <- base
+  d_sf$stand_frac$value <- d_sf$stand_frac$value * c_scale
+  g_sf <- whep::build_crop_water_use(resolution = "grid", data = d_sf)
+  p_sf <- whep::build_crop_water_use(resolution = "polity", data = d_sf)
+  testthat::expect_equal(
+    g_sf$airrig_stand_mm,
+    g_base$airrig_stand_mm,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    g_sf$airrig_cell_mm,
+    g_base$airrig_cell_mm * c_scale,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    p_sf$airrig_stand_mm,
+    p_base$airrig_stand_mm,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    p_sf$airrig_cell_mm,
+    p_base$airrig_cell_mm * c_scale,
+    tolerance = 1e-12
+  )
+
+  # Present stands receiving 0 mm irrigation stay in the output with zero depth.
+  d_zero <- base
+  d_zero$airrig_month$value[2L] <- 0
+  g_zero <- whep::build_crop_water_use(resolution = "grid", data = d_zero)
+  rice_zero <- g_zero[g_zero$band_name == "rainfed rice", ]
+  testthat::expect_identical(nrow(rice_zero), 1L)
+  testthat::expect_equal(rice_zero$airrig_stand_mm, 0)
+  testthat::expect_equal(rice_zero$airrig_cell_mm, 0)
+})
+
+testthat::test_that("crop water use filters NaN, Inf, non-positive stand_frac, and empty grids", {
+  d <- .cwu_data()
+  d$airrig_month <- dplyr::bind_rows(
+    d$airrig_month,
+    tibble::tribble(
+      ~lon, ~lat, ~year, ~month, ~band, ~band_name,        ~value,
+      0.25, 0.25, 2010L, 8L,     19L,   "irrigated maize", Inf,
+      0.25, 0.25, 2010L, 9L,     19L,   "irrigated maize", -Inf,
+      0.25, 0.25, 2010L, 10L,    19L,   "irrigated maize", NaN
+    )
+  )
+  out_fin <- whep::build_crop_water_use(data = d)
+  testthat::expect_identical(nrow(out_fin), 3L)
+  testthat::expect_true(all(is.finite(out_fin$airrig_stand_mm)))
+  testthat::expect_true(all(is.finite(out_fin$airrig_cell_mm)))
+
+  # Zero, negative, NA, NaN, and Inf stand fractions drop cleanly.
+  d_bad_sf <- .cwu_data()
+  d_bad_sf$stand_frac$value <- c(0, -0.2, Inf)
+  g_bad <- whep::build_crop_water_use(resolution = "grid", data = d_bad_sf)
+  p_bad <- whep::build_crop_water_use(resolution = "polity", data = d_bad_sf)
+  testthat::expect_identical(nrow(g_bad), 0L)
+  testthat::expect_identical(nrow(p_bad), 0L)
+  testthat::expect_null(attr(g_bad, ".internal.selfref", exact = TRUE))
+  testthat::expect_null(attr(p_bad, ".internal.selfref", exact = TRUE))
+
+  # 0-row country_grid yields valid zero-row schemas at both resolutions.
+  d_cg0 <- .cwu_data()
+  d_cg0$country_grid <- d_cg0$country_grid[0L, ]
+  g0 <- whep::build_crop_water_use(resolution = "grid", data = d_cg0)
+  p0 <- whep::build_crop_water_use(resolution = "polity", data = d_cg0)
+  testthat::expect_identical(nrow(g0), 0L)
+  testthat::expect_identical(nrow(p0), 0L)
+  testthat::expect_true(all(
+    c("lon", "lat", "polity_code", "crop_group", "airrig_cell_mm") %in%
+      names(g0)
+  ))
+  testthat::expect_true(all(
+    c("polity_code", "crop_group", "airrig_stand_mm", "airrig_cell_mm") %in%
+      names(p0)
+  ))
+})
+
+testthat::test_that("crop water use handles reporting_polity_code, static year grids, rounding, and type coercion", {
+  base <- .cwu_data()
+  ref <- whep::build_crop_water_use(resolution = "grid", data = base)
+
+  # reporting_polity_code support resolves identically to polity_code.
+  d_rpc <- base
+  d_rpc$country_grid <- dplyr::rename(
+    d_rpc$country_grid,
+    reporting_polity_code = "polity_code"
+  )
+  out_rpc <- whep::build_crop_water_use(resolution = "grid", data = d_rpc)
+  testthat::expect_identical(out_rpc, ref)
+
+  # Static country_grid carrying a single year column joins by (lon, lat)
+  # across multiple cube years rather than dropping non-matching years.
+  d_multi <- base
+  d_multi$airrig_month <- dplyr::bind_rows(
+    base$airrig_month,
+    dplyr::mutate(base$airrig_month, year = 2011L)
+  )
+  d_multi$stand_frac <- dplyr::bind_rows(
+    base$stand_frac,
+    dplyr::mutate(base$stand_frac, year = 2011L)
+  )
+  d_multi$country_grid$year <- 2010L
+  out_multi <- whep::build_crop_water_use(resolution = "grid", data = d_multi)
+  testthat::expect_identical(sort(unique(out_multi$year)), c(2010L, 2011L))
+  testthat::expect_identical(nrow(out_multi), 6L)
+
+  # Double year in stand_frac, factor band_name, and 2-decimal coord rounding.
+  d_cast <- base
+  d_cast$airrig_month$lon <- d_cast$airrig_month$lon + 1e-5
+  d_cast$stand_frac$lon <- d_cast$stand_frac$lon + 1e-5
+  d_cast$stand_frac$year <- as.double(d_cast$stand_frac$year)
+  d_cast$airrig_month$band_name <- factor(d_cast$airrig_month$band_name)
+  out_cast <- whep::build_crop_water_use(resolution = "grid", data = d_cast)
+  testthat::expect_equal(out_cast$airrig_cell_mm, ref$airrig_cell_mm)
+  testthat::expect_identical(out_cast$lon, ref$lon)
+  testthat::expect_true(is.character(out_cast$band_name))
+})
+
+testthat::test_that("crop water use validates resolution, stand_frac columns, years, and NA shares", {
+  d <- .cwu_data()
+  testthat::expect_error(
+    whep::build_crop_water_use(resolution = "country", data = d),
+    "resolution"
+  )
+
+  d_bad_sf <- d
+  d_bad_sf$stand_frac <- dplyr::select(d_bad_sf$stand_frac, -"band_name")
+  testthat::expect_error(
+    whep::build_crop_water_use(data = d_bad_sf),
+    "stand_frac"
+  )
+
+  testthat::expect_error(
+    whep::build_crop_water_use(years = NULL, data = list()),
+    "explicit"
+  )
+
+  d_na_share <- d
+  d_na_share$country_grid$cell_area_frac[1L] <- NA_real_
+  testthat::expect_error(
+    whep::build_crop_water_use(data = d_na_share),
+    "cell_area_frac"
+  )
+})
+
+testthat::test_that("crop water use mocked reader path and data.table cubes match tibble injection", {
+  calls <- new.env(parent = emptyenv())
+  calls$log <- list()
+  testthat::local_mocked_bindings(
+    read_lpjml_hydrology = function(
+      var,
+      run_dir = NULL,
+      years = NULL,
+      monthly = TRUE
+    ) {
+      calls$log[[length(calls$log) + 1L]] <- list(
+        var = var,
+        years = years,
+        monthly = monthly
+      )
+      if (identical(var, "cft_airrig_month")) {
+        return(.cwu_airrig_fixture())
+      }
+      if (identical(var, "stand_frac")) {
+        return(.cwu_stand_frac_fixture())
+      }
+      cli::cli_abort("Unexpected variable: {var}")
+    },
+    .carbon_cell_support = function(geographic_key = "polity") {
+      .cwu_grid_fixture()
+    },
+    .package = "whep"
+  )
+
+  mock_grid <- whep::build_crop_water_use(resolution = "grid", years = 2010L)
+  ref_grid <- whep::build_crop_water_use(
+    resolution = "grid",
+    data = .cwu_data()
+  )
+  testthat::expect_identical(mock_grid, ref_grid)
+  testthat::expect_identical(length(calls$log), 2L)
+  testthat::expect_identical(calls$log[[1L]]$var, "cft_airrig_month")
+  testthat::expect_identical(calls$log[[1L]]$years, 2010L)
+  testthat::expect_identical(calls$log[[2L]]$var, "stand_frac")
+  testthat::expect_identical(calls$log[[2L]]$years, 2010L)
+  testthat::expect_false(calls$log[[2L]]$monthly)
+
+  # data.table airrig_month & stand_frac match tibble inputs without mutating.
+  dt_air <- data.table::as.data.table(.cwu_airrig_fixture())
+  dt_sf <- data.table::as.data.table(.cwu_stand_frac_fixture())
+  snap_air <- data.table::copy(dt_air)
+  snap_sf <- data.table::copy(dt_sf)
+  dt_data <- list(
+    airrig_month = dt_air,
+    stand_frac = dt_sf,
+    country_grid = .cwu_grid_fixture()
+  )
+  out_dt_g <- whep::build_crop_water_use(resolution = "grid", data = dt_data)
+  out_dt_p <- whep::build_crop_water_use(resolution = "polity", data = dt_data)
+  ref_pol <- whep::build_crop_water_use(
+    resolution = "polity",
+    data = .cwu_data()
+  )
+  testthat::expect_identical(out_dt_g, ref_grid)
+  testthat::expect_identical(out_dt_p, ref_pol)
+  testthat::expect_identical(dt_air, snap_air)
+  testthat::expect_identical(dt_sf, snap_sf)
+  testthat::expect_null(attr(out_dt_g, ".internal.selfref", exact = TRUE))
+  testthat::expect_null(attr(out_dt_p, ".internal.selfref", exact = TRUE))
+})
+
+testthat::test_that("all 12 herbaceous CFTs map cleanly and NA crop_group survives polity aggregation", {
+  crops <- c(
+    "temperate cereals",
+    "rice",
+    "maize",
+    "tropical cereals",
+    "pulses",
+    "temperate roots",
+    "tropical roots",
+    "oil crops sunflower",
+    "oil crops soybean",
+    "oil crops groundnut",
+    "oil crops rapeseed",
+    "sugarcane"
+  )
+  testthat::expect_true(all(
+    whep:::.cwu_band_group(paste("irrigated", crops)) ==
+      "cropland_irrigated_herbaceous"
+  ))
+  testthat::expect_true(all(
+    whep:::.cwu_band_group(paste("rainfed", crops)) ==
+      "cropland_rainfed_herbaceous"
+  ))
+
+  d <- .cwu_data()
+  d$airrig_month <- dplyr::bind_rows(
+    d$airrig_month,
+    tibble::tibble(
+      lon = 0.25,
+      lat = 0.25,
+      year = 2010L,
+      month = 7L,
+      band = 29L,
+      band_name = "irrigated others",
+      value = 80
+    )
+  )
+  d$stand_frac <- dplyr::bind_rows(
+    d$stand_frac,
+    tibble::tibble(
+      lon = 0.25,
+      lat = 0.25,
+      year = 2010L,
+      band = 29L,
+      band_name = "irrigated others",
+      value = 0.25
+    )
+  )
+  pol <- whep::build_crop_water_use(resolution = "polity", data = d)
+  oth <- pol[pol$band_name == "irrigated others", ]
+  testthat::expect_identical(nrow(oth), 1L)
+  testthat::expect_true(is.na(oth$crop_group))
+  testthat::expect_equal(oth$airrig_stand_mm, 80)
+  testthat::expect_equal(oth$airrig_cell_mm, 20)
+})
