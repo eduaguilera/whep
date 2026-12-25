@@ -337,6 +337,70 @@ test_that("a scoped international-yields read damps as a full one (#1652)", {
   observed <- scoped[order(year, area_code, item_prod_code)]
   expect_equal(observed[, ..key], expected[, ..key])
   expect_equal(observed$yield, expected$yield)
+  expect_equal(observed$yield_spike_replaced, expected$yield_spike_replaced)
+})
+
+test_that(".read_int_yields flags replaced rows and leaves clean rows FALSE (#1669)", {
+  pin <- .int_yields_spike_pin()
+  testthat::local_mocked_bindings(.read_input = .mock_int_yields_pin(pin))
+
+  result <- suppressMessages(whep:::.read_int_yields()) |>
+    tibble::as_tibble()
+
+  expect_true("yield_spike_replaced" %in% names(result))
+  expect_type(result$yield_spike_replaced, "logical")
+  expect_false(anyNA(result$yield_spike_replaced))
+
+  flagged <- result |>
+    dplyr::filter(.data$yield_spike_replaced) |>
+    dplyr::arrange(.data$area_code, .data$item_prod_code, .data$year)
+  expect_equal(nrow(flagged), 6L)
+  expect_equal(flagged$area_code, c(rep(100L, 5L), 223L))
+  expect_equal(flagged$item_prod_code, rep("15", 6L))
+  expect_equal(flagged$year, c(1905:1909, 1940L))
+
+  olives <- result |>
+    dplyr::filter(.data$item_prod_code == "260")
+  expect_true(all(!olives$yield_spike_replaced))
+})
+
+test_that(".damp_int_yield_spikes handles zero spikes, all spikes, and empty input (#1669)", {
+  pin <- .int_yields_spike_pin()
+
+  # Zero spikes: clean alternate-bearing olives series stays untouched.
+  clean_pin <- pin[item_code == 260]
+  testthat::local_mocked_bindings(.read_input = .mock_int_yields_pin(clean_pin))
+  clean_out <- suppressMessages(whep:::.read_int_yields())
+  expect_true("yield_spike_replaced" %in% names(clean_out))
+  expect_true(all(!clean_out$yield_spike_replaced))
+  expect_equal(nrow(clean_out), nrow(clean_pin[year < 1962]))
+
+  # All spikes: scoping to 1940 on Turkiye wheat evaluates only the spiked row.
+  turkiye_pin <- pin[area_code == 223 & item_code == 15]
+  testthat::local_mocked_bindings(
+    .read_input = .mock_int_yields_pin(turkiye_pin)
+  )
+  all_spiked <- suppressMessages(whep:::.read_int_yields(years = 1940L))
+  expect_equal(nrow(all_spiked), 1L)
+  expect_true(all(all_spiked$yield_spike_replaced))
+  expect_lt(all_spiked$yield, 1)
+
+  # Empty input: 0-row pin and 0-row data.table both keep typed logical flag.
+  empty_pin <- pin[0L]
+  testthat::local_mocked_bindings(.read_input = .mock_int_yields_pin(empty_pin))
+  empty_read <- suppressMessages(whep:::.read_int_yields())
+  expect_equal(nrow(empty_read), 0L)
+  expect_identical(empty_read$yield_spike_replaced, logical(0L))
+
+  empty_dt <- data.table::data.table(
+    year = integer(0L),
+    polity_code = character(0L),
+    item_prod_code = character(0L),
+    yield = numeric(0L)
+  )
+  empty_damped <- whep:::.damp_int_yield_spikes(empty_dt)
+  expect_equal(nrow(empty_damped), 0L)
+  expect_identical(empty_damped$yield_spike_replaced, logical(0L))
 })
 
 test_that("a yield spike no longer becomes a back-cast tonnage spike", {
@@ -363,14 +427,236 @@ test_that("a yield spike no longer becomes a back-cast tonnage spike", {
       source = dplyr::if_else(year == 1961, "FAOSTAT_prod", "LUH2_cropland")
     )
 
-  tonnes <- whep:::.add_historical_yields(df, int_yields) |>
+  wide <- whep:::.add_historical_yields(df, int_yields) |>
     tibble::as_tibble() |>
-    dplyr::arrange(.data$year) |>
+    dplyr::arrange(.data$year)
+  tonnes <- wide |>
     dplyr::pull(tonnes, name = year)
 
   # Without the guard 1940 comes out ~39x its neighbours (177 Mt in the issue).
   expect_lt(tonnes[["1940"]] / tonnes[["1939"]], 1.5)
   expect_lt(tonnes[["1940"]] / tonnes[["1941"]], 1.5)
+  expect_equal(wide$year[wide$yield_spike_replaced], 1940L)
+})
+
+test_that("replaced pre-1961 yields stamp source on t_ha and tonnes only (#1669)", {
+  pin <- .int_yields_spike_pin()
+  testthat::local_mocked_bindings(.read_input = .mock_int_yields_pin(pin))
+  int_yields <- suppressMessages(whep:::.read_int_yields())
+
+  make_df <- function(pre_source) {
+    tidyr::expand_grid(year = 1935:1961, unit = c("tonnes", "ha")) |>
+      dplyr::mutate(
+        area = "Turkiye",
+        area_code = 223L,
+        item_prod = "Wheat",
+        item_prod_code = "15",
+        item_cbs = "Wheat and products",
+        item_cbs_code = 2511L,
+        land_use = "cropland",
+        live_anim = NA_character_,
+        live_anim_code = NA_integer_,
+        value = dplyr::case_when(
+          unit == "ha" ~ 5e6,
+          year == 1961 ~ 4.5e6,
+          .default = 0
+        ),
+        source = dplyr::if_else(year == 1961, "FAOSTAT_prod", pre_source)
+      )
+  }
+
+  finalise_crop <- function(wide_dt) {
+    for (col in c("LU", "heads", "t_LU", "t_head")) {
+      wide_dt[[col]] <- NA_real_
+    }
+    suppressMessages(whep:::.finalise_primary(wide_dt)) |>
+      tibble::as_tibble()
+  }
+
+  # 1. Legacy back-cast path + end-to-end build_primary_production(.raw_data)
+  iy_unflagged <- data.table::copy(int_yields)
+  iy_unflagged[, yield_spike_replaced := NULL]
+
+  wide_legacy <- suppressMessages(
+    whep:::.add_historical_yields(make_df("LUH2_cropland"), int_yields)
+  )
+  wide_legacy_base <- suppressMessages(
+    whep:::.add_historical_yields(make_df("LUH2_cropland"), iy_unflagged)
+  )
+  expect_identical(wide_legacy$t_ha, wide_legacy_base$t_ha)
+  expect_identical(wide_legacy$tonnes, wide_legacy_base$tonnes)
+  long_legacy <- finalise_crop(wide_legacy)
+
+  yr1940 <- long_legacy |> dplyr::filter(.data$year == 1940L)
+  expect_equal(
+    yr1940$source[yr1940$unit == "t_ha"],
+    "LUH2_cropland:yield_spike_replaced"
+  )
+  expect_equal(
+    yr1940$source[yr1940$unit == "tonnes"],
+    "LUH2_cropland:yield_spike_replaced"
+  )
+  expect_equal(yr1940$source[yr1940$unit == "ha"], "LUH2_cropland")
+
+  other_pre <- long_legacy |>
+    dplyr::filter(.data$year < 1961L, .data$year != 1940L)
+  expect_true(all(other_pre$source == "LUH2_cropland"))
+  yr1961 <- long_legacy |> dplyr::filter(.data$year == 1961L)
+  expect_true(all(yr1961$source == "FAOSTAT_prod"))
+
+  # Survives build_primary_production(.raw_data = ...) with unchanged schema
+  built <- suppressMessages(
+    whep::build_primary_production(.raw_data = long_legacy)
+  )
+  built_base <- suppressMessages(
+    whep::build_primary_production(.raw_data = finalise_crop(wide_legacy_base))
+  )
+  expect_identical(built$value, built_base$value)
+  expect_identical(names(built), names(built_base))
+  b1940 <- built |> dplyr::filter(.data$year == 1940L)
+  expect_equal(
+    b1940$source[b1940$unit == "t_ha"],
+    "LUH2_cropland:yield_spike_replaced"
+  )
+  expect_equal(
+    b1940$source[b1940$unit == "tonnes"],
+    "LUH2_cropland:yield_spike_replaced"
+  )
+  expect_equal(b1940$source[b1940$unit == "ha"], "LUH2_cropland")
+
+  # 2. SSM back-cast path stamps LUH2_SSM_cropland and stays classified imputed
+  wide_ssm <- suppressMessages(
+    whep:::.add_historical_yields(
+      make_df("LUH2_SSM_cropland"),
+      int_yields,
+      backcast_method = "ssm_proxy"
+    )
+  )
+  wide_ssm_base <- suppressMessages(
+    whep:::.add_historical_yields(
+      make_df("LUH2_SSM_cropland"),
+      iy_unflagged,
+      backcast_method = "ssm_proxy"
+    )
+  )
+  expect_identical(wide_ssm$t_ha, wide_ssm_base$t_ha)
+  expect_identical(wide_ssm$tonnes, wide_ssm_base$tonnes)
+  long_ssm <- finalise_crop(wide_ssm)
+  s1940 <- long_ssm |> dplyr::filter(.data$year == 1940L)
+  expect_equal(
+    s1940$source[s1940$unit == "t_ha"],
+    "LUH2_SSM_cropland:yield_spike_replaced"
+  )
+  expect_equal(
+    s1940$source[s1940$unit == "tonnes"],
+    "LUH2_SSM_cropland:yield_spike_replaced"
+  )
+  expect_equal(s1940$source[s1940$unit == "ha"], "LUH2_SSM_cropland")
+
+  built_unc <- suppressMessages(
+    whep::build_primary_production(
+      .raw_data = long_ssm,
+      include_uncertainty = TRUE
+    )
+  )
+  u1940 <- built_unc |>
+    dplyr::filter(.data$year == 1940L, .data$unit %in% c("t_ha", "tonnes"))
+  expect_true(all(u1940$imputation_status == "imputed"))
+})
+
+test_that("spike tag is not applied when direct historical tonnes or pop fallback wins (#1669)", {
+  # Direct historical tonnes: .add_historical_yields preserves historical value.
+  hist_df <- tibble::tibble(
+    year = 1940L,
+    area = "Turkiye",
+    area_code = 223L,
+    item_prod = "Wheat",
+    item_prod_code = "15",
+    item_cbs = "Wheat and products",
+    item_cbs_code = 2511L,
+    land_use = "cropland",
+    live_anim = NA_character_,
+    live_anim_code = NA_integer_,
+    unit = c("tonnes", "ha"),
+    value = c(500, 100),
+    source = "historical_test"
+  )
+  spiked_iy <- tibble::tibble(
+    year = c(1940L, 1961L),
+    area_code = c(223L, 223L),
+    item_prod_code = c("15", "15"),
+    yield = c(0.8, 0.9),
+    yield_spike_replaced = c(TRUE, FALSE)
+  )
+  hist_wide <- suppressMessages(
+    whep:::.add_historical_yields(hist_df, spiked_iy)
+  )
+  expect_false(hist_wide$yield_spike_replaced)
+  expect_equal(hist_wide$tonnes, 500)
+
+  # SSM fallback to pop^0.50 when int_yields has no 1961 anchor: do not tag.
+  yrs <- 1958:1962
+  df_pop <- tidyr::expand_grid(year = yrs, unit = c("tonnes", "ha")) |>
+    dplyr::mutate(
+      area = "Turkiye",
+      area_code = 223L,
+      item_prod = "Wheat",
+      item_prod_code = "15",
+      item_cbs = "Wheat and products",
+      item_cbs_code = 2511L,
+      land_use = "cropland",
+      live_anim = NA_character_,
+      live_anim_code = NA_integer_,
+      value = dplyr::case_when(
+        unit == "ha" ~ 100,
+        year >= 1961L ~ 200,
+        .default = 0
+      ),
+      source = dplyr::if_else(
+        year >= 1961L,
+        "FAOSTAT_prod",
+        "LUH2_SSM_cropland"
+      )
+    )
+  iy_no_anchor <- tibble::tibble(
+    year = 1958:1960,
+    area_code = 223L,
+    item_prod_code = "15",
+    yield = c(1.0, 1.1, 1.2),
+    yield_spike_replaced = c(TRUE, FALSE, FALSE)
+  )
+  pop_wide <- tibble::tibble(
+    year = yrs,
+    area_code = 223L,
+    pop = c(25, 26, 27, 28, 29),
+    gdppc = 2000
+  )
+  pop_res <- suppressMessages(
+    whep:::.add_historical_yields(
+      df_pop,
+      iy_no_anchor,
+      backcast_method = "ssm_proxy",
+      pop_wide = pop_wide
+    )
+  )
+  expect_true(all(!pop_res$yield_spike_replaced))
+})
+
+test_that("yield spike tag preserves dedup rank and paddy-rice handling (#1669)", {
+  bases <- c(
+    "LUH2_cropland",
+    "LUH2_SSM_cropland",
+    "LUH2_polity_SSM_cropland",
+    "historical_LUH2_cropland",
+    "SSM_pop"
+  )
+  tagged <- paste0(bases, ":yield_spike_replaced")
+
+  expect_equal(
+    whep:::.prod_source_rank(tagged),
+    whep:::.prod_source_rank(bases)
+  )
+  expect_true(all(whep:::.rice_source_is_paddy(tagged)))
 })
 
 
@@ -4877,4 +5163,291 @@ test_that(".historical_land_wide and .extend_historical back-cast overlap-layer 
     c(blx_59$source, pak_59$source, yem_59$source),
     rep("LUH2_polity_cropland", 3L)
   )
+})
+
+# -- Scoped yield chain exact parity (whep#1082) -------------------------------
+
+test_that(".bounding_anchors_dt keeps only nearest non-NA prev and next anchors", {
+  dt <- data.table::data.table(
+    grp = c(
+      rep("both", 7L),
+      rep("left_only", 3L),
+      rep("right_only", 3L),
+      rep("all_na", 3L)
+    ),
+    year = c(
+      1970L,
+      1985L,
+      2005L,
+      2010L,
+      2015L,
+      2020L,
+      2022L,
+      1975L,
+      1995L,
+      2010L,
+      2010L,
+      2018L,
+      2022L,
+      1980L,
+      2010L,
+      2020L
+    ),
+    val = c(
+      1,
+      2,
+      NA,
+      99,
+      NA,
+      5,
+      6,
+      10,
+      20,
+      NA,
+      NA,
+      30,
+      40,
+      NA,
+      NA,
+      NA
+    )
+  )
+
+  got <- whep:::.bounding_anchors_dt(dt, "val", "grp", 2007L, 2013L)
+  data.table::setorderv(got, c("grp", "year"))
+
+  # "both": skips NA at 2005 and 2015, keeps 1985 (left) and 2020 (right).
+  expect_equal(
+    got$grp,
+    c("both", "both", "left_only", "right_only")
+  )
+  expect_equal(got$year, c(1985L, 2020L, 1995L, 2018L))
+  expect_equal(got$val, c(2, 5, 20, 30))
+
+  empty <- whep:::.bounding_anchors_dt(dt[0L], "val", "grp", 2007L, 2013L)
+  expect_equal(nrow(empty), 0L)
+  expect_equal(names(empty), c("grp", "year", "val"))
+})
+
+test_that(".is_blank_chr agrees with base trimws across edge cases", {
+  cases <- list(
+    character(0L),
+    c("ESP-1975-2025", "FRA-1945-2025"),
+    c("ESP-1975-2025", NA_character_, "", "   ", "\t\n", "USA-1959-2025"),
+    c(NA_character_, NA_character_),
+    c("", " ")
+  )
+  for (x in cases) {
+    expected <- is.na(x) | !nzchar(trimws(x))
+    expect_identical(whep:::.is_blank_chr(x), expected)
+  }
+})
+
+test_that(".compute_yields(target_years) matches unscoped across decade gaps", {
+  # Exercises all four cross-year mechanisms simultaneously on a 2007:2013
+  # target window with anchors spanning 1970-2022 (multi-decade gaps):
+  # 1. Crop yield_c bridged across 50 years (1970 -> 2020) and carried forward.
+  # 2. Livestock t_LU/t_head (#834/#666): duck meat/eggs bridged from 1975 and
+  #    2022 while 2010 has only stocks, plus a third country in u_nest entering
+  #    the global yield denominator.
+  # 3. yield_glo filled from off-window years (Barley observed only 1980/2020).
+  # 4. prod_cbs_ratio bridged across 1975 -> 2021 to trigger imputed_cbs_ratio.
+  # 5. Double products (Seed cotton / Cotton lint / Cotton seed).
+  primary_raw <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod,                                     ~item_prod_code, ~unit,   ~value, ~source,        ~fao_flag,
+    # 1. Wheat (15): ESP has yield anchors at 1970 (2 t/ha) and 2020 (7 t/ha);
+    #    in 2010 only tonnes is reported -> fu2 imputed from 50-yr bridge.
+    1970L, "ESP-1975-2025", "Wheat",                                        "15",            "ha",    100,    "FAOSTAT_prod", "A",
+    1970L, "ESP-1975-2025", "Wheat",                                        "15",            "t",     200,    "FAOSTAT_prod", "A",
+    2010L, "ESP-1975-2025", "Wheat",                                        "15",            "t",     600,    "FAOSTAT_prod", "E",
+    2020L, "ESP-1975-2025", "Wheat",                                        "15",            "ha",    100,    "FAOSTAT_prod", "A",
+    2020L, "ESP-1975-2025", "Wheat",                                        "15",            "t",     700,    "FAOSTAT_prod", "A",
+    #    FRA has carry-forward only from 1975 (3 t/ha); 2010 has only ha.
+    1975L, "FRA-1945-2025", "Wheat",                                        "15",            "ha",    50,     "FAOSTAT_prod", "A",
+    1975L, "FRA-1945-2025", "Wheat",                                        "15",            "t",     150,    "FAOSTAT_prod", "A",
+    2010L, "FRA-1945-2025", "Wheat",                                        "15",            "ha",    80,     "FAOSTAT_prod", "A",
+    # 2. Ducks (1068) + duck meat (1069) + other eggs (1091):
+    #    ESP anchors at 1975 and 2022 only; 2010 has stocks only.
+    1975L, "ESP-1975-2025", "Ducks",                                        "1068",          "LU",    10,     "FAOSTAT_prod", NA_character_,
+    1975L, "ESP-1975-2025", "Ducks",                                        "1068",          "heads", 1000,   "FAOSTAT_prod", NA_character_,
+    1975L, "ESP-1975-2025", "Meat of ducks, fresh or chilled",              "1069",          "t",     20,     "FAOSTAT_prod", "A",
+    1975L, "ESP-1975-2025", "Eggs from other birds in shell, fresh, n.e.c.","1091",          "t",     5,      "FAOSTAT_prod", "A",
+    2010L, "ESP-1975-2025", "Ducks",                                        "1068",          "LU",    15,     "FAOSTAT_prod", NA_character_,
+    2010L, "ESP-1975-2025", "Ducks",                                        "1068",          "heads", 1500,   "FAOSTAT_prod", NA_character_,
+    2022L, "ESP-1975-2025", "Ducks",                                        "1068",          "LU",    20,     "FAOSTAT_prod", NA_character_,
+    2022L, "ESP-1975-2025", "Ducks",                                        "1068",          "heads", 2000,   "FAOSTAT_prod", NA_character_,
+    2022L, "ESP-1975-2025", "Meat of ducks, fresh or chilled",              "1069",          "t",     80,     "FAOSTAT_prod", "A",
+    2022L, "ESP-1975-2025", "Eggs from other birds in shell, fresh, n.e.c.","1091",          "t",     30,     "FAOSTAT_prod", "A",
+    #    FRA has stocks in 2010 and duck eggs only in 1980 (enters u_nest +
+    #    global denominator at 2010 and falls through to yield_glo if no anchor).
+    1980L, "FRA-1945-2025", "Ducks",                                        "1068",          "LU",    5,      "FAOSTAT_prod", NA_character_,
+    1980L, "FRA-1945-2025", "Ducks",                                        "1068",          "heads", 500,    "FAOSTAT_prod", NA_character_,
+    1980L, "FRA-1945-2025", "Meat of ducks, fresh or chilled",              "1069",          "t",     15,     "FAOSTAT_prod", "A",
+    2010L, "FRA-1945-2025", "Ducks",                                        "1068",          "LU",    8,      "FAOSTAT_prod", NA_character_,
+    2010L, "FRA-1945-2025", "Ducks",                                        "1068",          "heads", 800,    "FAOSTAT_prod", NA_character_,
+    #    DEU has stocks + duck meat in 2010 (global numerator + denominator).
+    2010L, "DEU-1990-2025", "Ducks",                                        "1068",          "LU",    12,     "FAOSTAT_prod", NA_character_,
+    2010L, "DEU-1990-2025", "Ducks",                                        "1068",          "heads", 1200,   "FAOSTAT_prod", NA_character_,
+    2010L, "DEU-1990-2025", "Meat of ducks, fresh or chilled",              "1069",          "t",     36,     "FAOSTAT_prod", "A",
+    # 3. Barley (44): global yield observed only in 1980 & 2020, missing in 2010.
+    1980L, "FRA-1945-2025", "Barley",                                       "44",            "ha",    100,    "FAOSTAT_prod", "A",
+    1980L, "FRA-1945-2025", "Barley",                                       "44",            "t",     300,    "FAOSTAT_prod", "A",
+    2020L, "FRA-1945-2025", "Barley",                                       "44",            "ha",    100,    "FAOSTAT_prod", "A",
+    2020L, "FRA-1945-2025", "Barley",                                       "44",            "t",     500,    "FAOSTAT_prod", "A",
+    2010L, "ESP-1975-2025", "Barley",                                       "44",            "ha",    40,     "FAOSTAT_prod", "E",
+    # 4. Maize (56): CBS ratio bridged from 1975 (0.5) & 2021 (0.8) to 2010
+    #    where neither t nor ha is reported, only t_cbs -> imputed_cbs_ratio.
+    1975L, "ESP-1975-2025", "Maize (corn)",                                 "56",            "ha",    10,     "FAOSTAT_prod", "A",
+    1975L, "ESP-1975-2025", "Maize (corn)",                                 "56",            "t",     50,     "FAOSTAT_prod", "A",
+    2021L, "ESP-1975-2025", "Maize (corn)",                                 "56",            "ha",    20,     "FAOSTAT_prod", "A",
+    2021L, "ESP-1975-2025", "Maize (corn)",                                 "56",            "t",     160,    "FAOSTAT_prod", "A",
+    # 5. Double products (Seed cotton / Cotton lint / Cotton seed).
+    1975L, "ESP-1975-2025", "Seed cotton, unginned",                        "328",           "ha",    50,     "FAOSTAT_prod", "A",
+    1975L, "ESP-1975-2025", "Cotton lint, ginned",                          "767",           "t",     30,     "FAOSTAT_prod", "A",
+    1975L, "ESP-1975-2025", "Cotton seed",                                  "329",           "t",     60,     "FAOSTAT_prod", "A",
+    2010L, "ESP-1975-2025", "Seed cotton, unginned",                        "328",           "ha",    40,     "FAOSTAT_prod", "A",
+    2010L, "ESP-1975-2025", "Cotton lint, ginned",                          "767",           "t",     28,     "FAOSTAT_prod", "A",
+    2010L, "ESP-1975-2025", "Cotton seed",                                  "329",           "t",     56,     "FAOSTAT_prod", "A"
+  )
+
+  cbs_prod_raw <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~item_cbs,           ~t_cbs,
+    1975L, "ESP-1975-2025", 2514,           "Maize and products", 100,
+    2010L, "ESP-1975-2025", 2514,           "Maize and products", 200,
+    2021L, "ESP-1975-2025", 2514,           "Maize and products", 200,
+    2010L, "ESP-1975-2025", 2511,           "Wheat and products", 600
+  )
+
+  target_years <- 2007L:2013L
+  unscoped <- suppressMessages(
+    whep:::.compute_yields(primary_raw, cbs_prod_raw)
+  ) |>
+    dplyr::filter(.data$year %in% target_years)
+  scoped <- suppressMessages(
+    whep:::.compute_yields(
+      primary_raw,
+      cbs_prod_raw,
+      target_years = target_years
+    )
+  )
+
+  expect_identical(names(scoped), names(unscoped))
+  expect_identical(nrow(scoped), nrow(unscoped))
+  expect_identical(scoped, unscoped)
+
+  # Verify the bridged Maize CBS-ratio imputation actually happened at 2010.
+  maize_2010 <- dplyr::filter(
+    scoped,
+    .data$year == 2010L,
+    .data$item_prod_code == "56"
+  )
+  expect_equal(nrow(maize_2010), 1L)
+  expect_equal(maize_2010$source, "imputed_cbs_ratio")
+  expected_ratio <- 0.5 + (0.8 - 0.5) * ((2010 - 1975) / (2021 - 1975))
+  expect_equal(maize_2010$t2, 200 * expected_ratio)
+
+  # Verify the 50-year bridged Wheat yield at 2010.
+  wheat_esp_2010 <- dplyr::filter(
+    scoped,
+    .data$year == 2010L,
+    .data$polity_code == "ESP-1975-2025",
+    .data$item_prod_code == "15"
+  )
+  expect_equal(wheat_esp_2010$yield_c, 2 + (7 - 2) * (40 / 50))
+
+  # Verify the 47-year bridged Duck meat t_LU yield at 2010.
+  duck_esp_2010 <- dplyr::filter(
+    scoped,
+    .data$year == 2010L,
+    .data$polity_code == "ESP-1975-2025",
+    .data$item_prod_code == "1069",
+    .data$unit == "t_LU"
+  )
+  expect_equal(
+    duck_esp_2010$yield_c,
+    2 + (4 - 2) * ((2010 - 1975) / (2022 - 1975))
+  )
+
+  # Verify Barley 2010 picked up the off-window interpolated global yield.
+  barley_esp_2010 <- dplyr::filter(
+    scoped,
+    .data$year == 2010L,
+    .data$polity_code == "ESP-1975-2025",
+    .data$item_prod_code == "44"
+  )
+  expect_equal(
+    barley_esp_2010$yield_glo,
+    3 + (5 - 3) * ((2010 - 1980) / (2020 - 1980))
+  )
+  expect_equal(barley_esp_2010$t2, 40 * barley_esp_2010$yield_glo)
+})
+
+test_that(".compute_yields handles non-contiguous target_years and empty input", {
+  empty_pr <- tibble::tibble(
+    year = integer(0L),
+    polity_code = character(0L),
+    item_prod = character(0L),
+    item_prod_code = character(0L),
+    unit = character(0L),
+    value = numeric(0L),
+    source = character(0L),
+    fao_flag = character(0L)
+  )
+  empty_cbs <- tibble::tibble(
+    year = integer(0L),
+    polity_code = character(0L),
+    item_cbs_code = numeric(0L),
+    item_cbs = character(0L),
+    t_cbs = numeric(0L)
+  )
+  unscoped_empty <- suppressMessages(
+    whep:::.compute_yields(empty_pr, empty_cbs)
+  )
+  scoped_empty <- suppressMessages(
+    whep:::.compute_yields(empty_pr, empty_cbs, target_years = 2007L:2013L)
+  )
+  expect_equal(nrow(scoped_empty), 0L)
+  expect_identical(names(scoped_empty), names(unscoped_empty))
+
+  # Non-contiguous target_years falls back cleanly to the unscoped path.
+  tiny_pr <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod, ~item_prod_code, ~unit, ~value, ~source,        ~fao_flag,
+    1990L, "ESP-1975-2025", "Wheat",    "15",            "ha",  10,     "FAOSTAT_prod", "A",
+    1990L, "ESP-1975-2025", "Wheat",    "15",            "t",   20,     "FAOSTAT_prod", "A",
+    2010L, "ESP-1975-2025", "Wheat",    "15",            "ha",  10,     "FAOSTAT_prod", "A",
+    2010L, "ESP-1975-2025", "Wheat",    "15",            "t",   40,     "FAOSTAT_prod", "A"
+  )
+  # Contiguous target_years with no double-product items still preserves schema.
+  contig_no_dbl <- suppressMessages(
+    whep:::.compute_yields(
+      tiny_pr,
+      empty_cbs,
+      target_years = 2008L:2012L
+    )
+  )
+  expect_identical(
+    contig_no_dbl,
+    suppressMessages(whep:::.compute_yields(tiny_pr, empty_cbs)) |>
+      dplyr::filter(.data$year %in% 2008L:2012L)
+  )
+
+  non_contig <- suppressMessages(
+    whep:::.compute_yields(
+      tiny_pr,
+      empty_cbs,
+      target_years = c(1990L, 2010L)
+    )
+  )
+  expect_identical(
+    non_contig,
+    suppressMessages(whep:::.compute_yields(tiny_pr, empty_cbs))
+  )
+})
+
+test_that(".read_production passes target_years only for scoped builds", {
+  scoped_seen <- .run_stubbed_read_production(2010, 2010)$seen
+  full_seen <- .run_stubbed_read_production(1850, 2023)$seen
+
+  expect_equal(scoped_seen$yield_target, 2007L:2013L)
+  expect_null(full_seen$yield_target)
 })

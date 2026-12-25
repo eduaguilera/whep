@@ -411,13 +411,34 @@ get_primary_production <- function(years = NULL, example = FALSE) {
 #'
 #' SUCRE (2020), *SUCRE Project Final Report*, p. 95, gives 0.12 for
 #' Center-South Brazil, citing Menandro et al. (2017), doi:10.1002/bbb.1760;
-#' those are one evidence lineage. Leite et al. (2016), doi:10.3389/fpls.2016.00466,
-#' Table 2, gives mean dry leaves 9 and tops 11 Mg/ha, and fresh stalk yield
-#' 125 Mg/ha in 102 first-ratoon plots at three Southeast Brazil sites.
-#' (9 + 11)/125 = 0.16 is a ratio of rounded experimental means, not a
-#' reported mean field ratio or representative national estimate. These are
-#' sensitivity comparisons, not alternate universal constants or an uncertainty
-#' interval. The underlying Menandro full text was not read in this review.
+#' those are one evidence lineage. Leite et al. (2016),
+#' \doi{10.3389/fpls.2016.00466}, Table 2, gives mean dry leaves 9 and tops
+#' 11 Mg/ha, and fresh stalk yield 125 Mg/ha in 102 first-ratoon plots at
+#' three Southeast Brazil sites ((9 + 11)/125 = 0.16 ratio of rounded means).
+#' Franco et al. (2013), *Scientia Agricola* 70(5):305-312,
+#' \doi{10.1590/s0103-90162013000500004}, reports 10.7 t DM/ha gross trash
+#' (tops and dry leaves) on 133 t/ha fresh stalks across eight Brazilian
+#' varieties (0.0805 ratio of means in high-yield plant cane).
+#'
+#' Outside Brazil and South Africa, two primary field datasets confirm both
+#' the ~0.14-0.16 magnitude at commercial yields and strong yield/cultivar
+#' dispersion (whep#1551). In Queensland, Australia, Mitchell & Larsen (2000),
+#' *A simple method for estimating the return of nutrients in sugarcane trash*,
+#' Proc. Aust. Soc. Sugar Cane Technol. 22:212-216, Fig. 1 (seven field
+#' experiments; adopted by Queensland ABBA Technical Methods, March 2018),
+#' fit total gross unburnt trash (tops plus attached leaves) as
+#' `y = 0.18 * y_c - 2.5` t DM/ha (`R^2 = 0.88`, valid over 50-125 t/ha FW),
+#' implying 0.130 t DM/t at 50 t/ha, 0.145 t DM/t at the 2020 global mean
+#' yield (70.5 t/ha), 0.150 t DM/t at 82.6 t/ha (2020 Australia mean), and
+#' 0.160 t DM/t at 125 t/ha. In Tucuman, Argentina, Romero et al. (2007),
+#' *Sugarcane potential trash estimation: variety and cane yield effect*,
+#' Proc. ISSCT 26:421-425, Table 1 (79 replicated cases across four cultivars
+#' covering 95% of area), measure pre-harvest gross dry trash (tops, green
+#' and dry leaves) spanning 0.121-0.234 t DM/t fresh stalk (6.9-16.0 t DM/ha
+#' over 32-104 t/ha) with an overall mean near 0.16 t DM/t and declining
+#' trash-to-stalk ratios at higher yields. These are cross-regional
+#' sensitivity references, not alternate universal constants. The underlying
+#' Menandro (2017) full text was not read in this review.
 #'
 #' Select `"supplied"` for a site/region-specific model aggregated to canonical
 #' polity-years, with its gross-trash boundary and sources established. It
@@ -429,10 +450,13 @@ get_primary_production <- function(years = NULL, example = FALSE) {
 #'
 #' Gross DM is converted to fresh residue with the existing sugar cane
 #' `Residue_kgDM_kgFM` (0.48); recovery is not applied again to this anchor.
-#' The separate soil chain still uses its existing ensemble including an
-#' assumed sugarcane line. This estimate does not validate that line or claim the
-#' two chains now agree. On the same frozen pin, 2010 cane trash changes
-#' 344.822 to 234.670 Tg DM; 2020 changes 383.588 to 261.053 Tg DM.
+#' The separate soil chain still defaults to its `"ensemble"` estimator
+#' (which includes an assumed sugarcane line), with opt-in CBS parity
+#' available via `residue_anchor = "cbs_anchored"` in
+#' [calculate_crop_residues()] and [build_soil_carbon_inputs()] (whep#1653).
+#' On the same frozen pin, 2010 cane trash changes 344.822 to 234.670 Tg DM
+#' (-110.151 Tg DM, -48.343 Tg C, -0.881 Tg N); 2020 changes 383.588 to
+#' 261.053 Tg DM (-122.535 Tg DM, -53.778 Tg C, -0.980 Tg N).
 #'
 #' Resolved anchor rows match on canonical reporting polity and year. Existing
 #' unresolved source labels use a flagged local pin-source-code adapter and
@@ -642,11 +666,18 @@ get_primary_residues <- function(
 # Resolve a residue area label the canonical name lookup could not match,
 # directly onto `polity_code` per `(area, year)` via `resolve_polity_label()`.
 #
-# The frozen pin spells 14 of its 185 labels in common short form ("Tanzania",
-# "Turkey", "Netherlands", etc., whep#1175 / whep#684). Resolving per
-# `(label, year)` gives each period its historical polity directly (e.g.
-# "Tanzania" -> TZA-1961-1964 before union and TZA-1964-2025 from 1964 on).
-# Only rows still NA after canonical lookup are touched.
+# The frozen 2025 `crop_residues` pin (version `20250714T123350Z-1d7be`) spells
+# 14 of its 185 FAOSTAT area labels in common short form ("Tanzania", "Turkey",
+# "Netherlands", etc., whep#1175 / whep#684). Measured against
+# `faostat-production` (`20260325T111448Z-4fffe`) and `primary_prod`
+# (`20250714T123350Z-74e7f`), all 300 raw "Tanzania" rows in 1961-1963 (150
+# product and 150 residue across 50 crops; 12 sugarcane/oil-palm anchor rows)
+# match FAOSTAT area 215 ("United Republic of Tanzania") to 0.0 t, including
+# Zanzibar cloves (9,500 / 9,000 / 13,000 t) and coconuts (230,856 / 222,900 /
+# 250,000 t). Routing "Tanzania" through FAOSTAT's canonical label consumes the
+# upstream `whep-polities` mapping (`F215-1961-1964` in 1961-1963,
+# `TZA-1964-2025` from 1964 on; whep#1613) while keeping `area` untouched as
+# provenance. Only rows still NA after canonical lookup are touched.
 .residue_polity_from_label <- function(dt) {
   if (!all(c("area", "polity_code", "year") %in% names(dt))) {
     return(dt)
@@ -661,7 +692,8 @@ get_primary_residues <- function(
   ) |>
     dplyr::distinct()
   keys$polity_from_label <- resolve_polity_label(
-    keys$area,
+    .residue_pin_faostat_label(keys$area),
+    source = "faostat",
     year = keys$year
   )
   idx <- match(
@@ -674,11 +706,67 @@ get_primary_residues <- function(
   )
   out <- dt
   out$polity_code[unresolved] <- keys$polity_from_label[idx]
+  .check_pin_alias_collision(out, unresolved)
   .inform_residue_area_route(
     dt$area[unresolved],
     out$polity_code[unresolved]
   )
   out
+}
+
+# Translate verified FAOSTAT-pin short-form labels whose generic blanket alias
+# in `whep::polity_label_aliases` points to a different historical footprint
+# than FAOSTAT reports ("Tanzania" -> "United Republic of Tanzania", area 215,
+# `F215-1961-1964` in 1961-1963; whep#1613).
+.residue_pin_faostat_label <- function(area) {
+  out <- as.character(area)
+  dplyr::if_else(
+    !is.na(out) & out == "Tanzania",
+    "United Republic of Tanzania",
+    out
+  )
+}
+
+# Refuse alias resolution that would merge two distinct source labels into the
+# same `(polity_code, year)` and double-count their residue totals (whep#1613).
+.check_pin_alias_collision <- function(out, unresolved) {
+  gained <- unresolved & !is.na(out$polity_code)
+  if (!any(gained)) {
+    return(invisible(NULL))
+  }
+  new_keys <- unique(paste(
+    out$polity_code[gained],
+    as.integer(out$year[gained]),
+    sep = "\r"
+  ))
+  resolved <- !is.na(out$polity_code) & !is.na(out$area)
+  dups <- tibble::tibble(
+    area = as.character(out$area[resolved]),
+    year = as.integer(out$year[resolved]),
+    polity_code = as.character(out$polity_code[resolved])
+  ) |>
+    dplyr::distinct() |>
+    dplyr::add_count(.data$polity_code, .data$year) |>
+    dplyr::filter(.data$n > 1L)
+  if (nrow(dups) == 0L) {
+    return(invisible(NULL))
+  }
+  hit <- paste(dups$polity_code, dups$year, sep = "\r") %in% new_keys
+  if (!any(hit)) {
+    return(invisible(NULL))
+  }
+  dups <- dups[hit, ]
+  desc <- sort(unique(paste0(dups$polity_code, " (", dups$year, ")")))
+  labels <- sort(unique(dups$area))
+  cli::cli_abort(
+    c(
+      "Crop-residue alias lookup would double-count an existing polity.",
+      "i" = "Colliding polity/years: {.val {desc}}.",
+      "i" = "Source labels involved: {.val {labels}}."
+    ),
+    class = "whep_residue_pin_duplicate_polity",
+    collisions = dups
+  )
 }
 
 # Changing where a row's polity comes from is a change of attribution, so say

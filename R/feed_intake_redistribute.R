@@ -2479,7 +2479,7 @@ build_feed_demand <- function(
   if (nrow(sink) == 0) {
     return(result)
   }
-  flows <- .grass_border_cells(result, sink, grass_availability) |>
+  flows <- .grass_border_cells(sink, grass_availability) |>
     .grass_border_flows(allowance)
   if (nrow(flows) == 0) {
     return(result)
@@ -2491,20 +2491,27 @@ build_feed_demand <- function(
   dplyr::bind_rows(result, rows)
 }
 
-# Per-cell grass balance: grass demand, capped grass intake, ceiling, surplus,
-# and the deficit STILL UNMET after the non-grass substitute cascade already
-# filled part of it (so border grazing tops up only the remainder and a cell's
-# total intake never exceeds its demand). Coordinates parse from the cell id.
-.grass_border_cells <- function(result, sink, grass_availability) {
+# Unmet demand for a grass-sink row. `scaling_factor` reflects intake from all
+# prior levels (straw, fodder, concentrates, grass, and grass-deficit
+# substitutes), so `demand_dm_t * pmax(0, 1 - scaling_factor)` gives the true
+# remainder without double-counting non-grass intake.
+.grass_row_unmet <- function(demand_dm_t, scaling_factor) {
+  sf <- dplyr::coalesce(as.numeric(scaling_factor), 1)
+  dm <- pmax(0, dplyr::coalesce(as.numeric(demand_dm_t), 0))
+  dm * pmax(0, 1 - sf)
+}
+
+# Per-cell grass balance: capped grass intake, ceiling, surplus, and the unmet
+# demand across grass-sink rows (so border grazing tops up only the remainder
+# and a cell's total intake never exceeds its demand).
+.grass_border_cells <- function(sink, grass_availability) {
   per_cell <- sink |>
     dplyr::summarise(
-      demand = sum(demand_dm_t, na.rm = TRUE),
       intake = sum(intake_dm_t, na.rm = TRUE),
-      .by = c(year, territory, sub_territory)
-    )
-  substitute <- result[result$feed_group == "substitute", , drop = FALSE] |>
-    dplyr::summarise(
-      filled = sum(intake_dm_t, na.rm = TRUE),
+      deficit = sum(
+        .grass_row_unmet(demand_dm_t, .data$scaling_factor),
+        na.rm = TRUE
+      ),
       .by = c(year, territory, sub_territory)
     )
   ceil <- tibble::as_tibble(grass_availability) |>
@@ -2515,14 +2522,8 @@ build_feed_demand <- function(
     )
   out <- per_cell |>
     dplyr::left_join(ceil, by = c("year", "territory", "sub_territory")) |>
-    dplyr::left_join(
-      substitute,
-      by = c("year", "territory", "sub_territory")
-    ) |>
     dplyr::mutate(
       ceil = dplyr::coalesce(ceil, 0),
-      filled = dplyr::coalesce(filled, 0),
-      deficit = pmax(0, demand - intake - filled),
       surplus = pmax(0, ceil - intake)
     )
   coords <- .parse_cell_id(out$sub_territory)
@@ -2567,10 +2568,12 @@ build_feed_demand <- function(
 # proportion to their unmet demand, and emit them as border-grazing intake.
 .grass_border_rows <- function(sink, flows) {
   rows <- sink |>
-    dplyr::mutate(row_deficit = pmax(0, demand_dm_t - intake_dm_t)) |>
+    dplyr::mutate(
+      row_deficit = .grass_row_unmet(demand_dm_t, .data$scaling_factor)
+    ) |>
     dplyr::inner_join(flows, by = c("year", "territory", "sub_territory")) |>
     dplyr::mutate(
-      cell_deficit = sum(row_deficit),
+      cell_deficit = sum(row_deficit, na.rm = TRUE),
       .by = c(year, territory, sub_territory)
     ) |>
     dplyr::mutate(

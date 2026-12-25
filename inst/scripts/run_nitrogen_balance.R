@@ -58,14 +58,25 @@
 #                               --no-init-file \
 #                               inst/scripts/run_nitrogen_balance.R \
 #                               1961:2023 grid
-#                           A root written from another commit or option set
-#                           (including carbon_mode or carbon_spinup_start) is
-#                           refused before anything is built.
+#                           A root written from another commit, option set
+#                           (including carbon_mode or carbon_spinup_start), or
+#                           pre-built carbon table checksum is refused before
+#                           anything is built.
 #   WHEP_NBD_MARCH_FORCE=1  rebuild and replace years and cached carbon slices
-#                           already written.
+#                           already written (clearing stale cache metadata and
+#                           slices before rewriting).
 #   WHEP_NBD_REGIME=yield_split|area_split|none
 #                           rainfed/irrigated split of the balance rows
 #                           (default yield_split; see build_nitrogen_balance()).
+#   WHEP_NBD_LEACHING=ipcc_fracleach|meisinger_drainage|fracleach_surplus|image_gnm
+#                           leaching method (default `ipcc_fracleach`). Under
+#                           `meisinger_drainage`, each year persists its
+#                           end-of-year retained-nitrate pool atomically to
+#                           <march_root>/retained_n_pool/year_<Y>.parquet (or a
+#                           temp dir for multi-year runs without a march root)
+#                           and year <Y> reads year_<Y-1>.parquet as
+#                           `data$initial_retained_pool` (whep#1532). Under
+#                           `ipcc_fracleach`, no pool state is read or written.
 #   WHEP_NBD_UNSUPPORTED_FERTILIZER=drop|abort
 #                           what to do with synthetic N of polities that have
 #                           no cropland cell (default `drop`; see
@@ -114,9 +125,9 @@
 #                           reuse instead of running the SOC spin-up
 #                           (Option 2 of whep#1826). Validated for year and
 #                           required columns; aborts on mismatch and records
-#                           `carbon_source = "prebuilt"` and
-#                           `carbon_mode = "prebuilt"` in the march identity
-#                           and stage log.
+#                           `carbon_source = "prebuilt"`,
+#                           `carbon_mode = "prebuilt"`, and content SHA-256
+#                           checksums in the march identity and stage log.
 #   WHEP_NBD_ISOLATE_BUILD=1|true
 #                           run the heavy `primary_prod` and `cbs` builds in
 #                           fresh callr subprocesses so their transient
@@ -679,10 +690,13 @@ nbd_stage <- function(label, expr, heavy = FALSE, detail = NA_character_) {
 # refuses to build drivers.
 # WHEP_NBD_REGIME selects the rainfed/irrigated split (#1233):
 # yield_split (default), area_split or none (the unsplit balance).
+# WHEP_NBD_LEACHING selects the leaching method (default ipcc_fracleach;
+# meisinger_drainage persists retained_n_pool/year_<Y>.parquet across years,
+# whep#1532).
 NBD_LOSS_METHODS <- list(
   nh3 = "ipcc",
   n2o = "ipcc2019",
-  leaching = "ipcc_fracleach",
+  leaching = whep:::.nbd_leaching_method(),
   regime = Sys.getenv("WHEP_NBD_REGIME", "yield_split")
 )
 
@@ -705,12 +719,14 @@ NBD_LOSS_METHODS <- list(
 # ---- 0. the balance root and shared series inputs ---------------------------
 
 # Checked before anything is built, so a root holding another commit's or
-# option set's years (including carbon_mode or carbon_spinup_start) fails in
-# seconds rather than after a two-hour build, and years the root already holds
-# are skipped (whep#1411, whep#1826).
+# option set's years (including carbon_mode, carbon_spinup_start, or prebuilt
+# carbon checksum) fails in seconds rather than after a two-hour build, and
+# years the root already holds are skipped (whep#1411, whep#1826, whep#1863).
+whep_state <- NULL
 march_identity <- NULL
 pending_years <- years
 if (nzchar(march_root)) {
+  whep_state <- whep:::.nbd_whep_state()
   march_identity <- whep:::.nbd_driver_march_identity(
     list(
       resolution = resolution,
@@ -723,13 +739,25 @@ if (nzchar(march_root)) {
       skip_heavy = skip_heavy,
       carbon_source = carbon_source,
       carbon_mode = carbon_mode,
-      carbon_spinup_start = carbon_spinup_start
-    )
+      carbon_spinup_start = carbon_spinup_start,
+      carbon_path = if (nzchar(carbon_balance_path)) {
+        carbon_balance_path
+      } else {
+        NULL
+      }
+    ),
+    whep_state = whep_state
   )
   already_written <- vapply(
     years,
     \(yr) {
-      !march_force && whep:::.nbd_march_has_year(march_root, yr, march_identity)
+      !march_force &&
+        whep:::.nbd_driver_march_has_year(
+          march_root,
+          yr,
+          march_identity,
+          carbon_path = carbon_balance_path
+        )
     },
     logical(1L)
   )
@@ -808,6 +836,18 @@ if (carbon_mode == "continuous") {
   } else {
     carbon_dir <- tempfile("whep_nbd_carbon_march_")
     ephemeral_carbon_dir <- TRUE
+  }
+}
+
+use_retained_pool <- identical(NBD_LOSS_METHODS$leaching, "meisinger_drainage")
+pool_root <- NULL
+ephemeral_pool_root <- FALSE
+if (use_retained_pool) {
+  if (nzchar(march_root)) {
+    pool_root <- march_root
+  } else if (multi_year) {
+    pool_root <- tempfile("whep_nbd_pool_march_")
+    ephemeral_pool_root <- TRUE
   }
 }
 
@@ -1046,7 +1086,7 @@ if (carbon_mode == "continuous") {
         cb
       },
       heavy = FALSE,
-      detail = paste0("carbon_source = prebuilt (", carbon_balance_path, ")")
+      detail = whep:::.nbd_prebuilt_carbon_detail(carbon_balance_path, year)
     )
   } else if (carbon_mode == "continuous") {
     if (series_carbon$status != "ok") {
@@ -1350,6 +1390,24 @@ if (carbon_mode == "continuous") {
       series_cache$regime_production <- regime_production
     }
   }
+  initial_retained_pool <- if (
+    !is.null(n_inputs) && use_retained_pool && !is.null(pool_root)
+  ) {
+    whep:::.nbd_read_retained_pool(
+      pool_root,
+      year,
+      march_root = if (nzchar(march_root)) march_root else NULL,
+      identity = march_identity
+    )
+  } else {
+    NULL
+  }
+  if (!is.null(initial_retained_pool)) {
+    cli::cli_inform(
+      "retained_n_pool: loaded {nrow(initial_retained_pool)} key{?s} from year
+       {year - 1L}."
+    )
+  }
   balance <- if (is.null(n_inputs)) {
     NULL
   } else {
@@ -1365,7 +1423,8 @@ if (carbon_mode == "continuous") {
           nbd_data,
           n_inputs,
           regime_areas,
-          regime_production = regime_production
+          regime_production = regime_production,
+          initial_retained_pool = initial_retained_pool
         )
       )
     )
@@ -1468,8 +1527,13 @@ if (carbon_mode == "continuous") {
     cli::cli_alert_success("Saved to {.file {year_out_path}}.")
   }
   # Aborts when the balance stage failed, so a span loop stops on that year
-  # instead of moving past a year it never wrote.
+  # instead of moving past a year it never wrote. Under meisinger_drainage,
+  # persist retained_n_pool/year_<Y>.parquet atomically before updating the
+  # manifest so a manifest year never lacks its pool state (#1532).
   if (nzchar(march_root)) {
+    if (use_retained_pool && !is.null(balance)) {
+      whep:::.nbd_write_retained_pool(march_root, year, balance)
+    }
     whep:::.nbd_write_march_year(
       march_root,
       year,
@@ -1478,6 +1542,8 @@ if (carbon_mode == "continuous") {
       march_identity
     )
     cli::cli_alert_success("Wrote {year} to {.file {march_root}}.")
+  } else if (use_retained_pool && !is.null(pool_root) && !is.null(balance)) {
+    whep:::.nbd_write_retained_pool(pool_root, year, balance)
   }
   list(
     summary = tibble::tibble(
@@ -1504,10 +1570,12 @@ tryCatch(
           resolution = "grid",
           spinup_years = NBD_SPINUP_YEARS,
           method_grazing = "lpjml",
-          force = march_force
+          force = march_force,
+          whep_state = whep_state %||% whep:::.nbd_whep_state()
         ),
         heavy = TRUE
       )
+      whep:::.nbd_check_series_carbon(series_carbon)
       if (series_carbon$status == "ok") {
         reused <- isTRUE(series_carbon$value$reused)
         cli::cli_inform(
@@ -1534,6 +1602,9 @@ tryCatch(
       ephemeral_carbon_dir && !is.null(carbon_dir) && dir.exists(carbon_dir)
     ) {
       unlink(carbon_dir, recursive = TRUE)
+    }
+    if (ephemeral_pool_root && !is.null(pool_root) && dir.exists(pool_root)) {
+      unlink(pool_root, recursive = TRUE)
     }
   }
 )

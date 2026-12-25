@@ -145,7 +145,8 @@ testthat::test_that("the reader returns the source-native contract columns", {
       "grain",
       "nuts_version",
       "source_version",
-      "recorded_at"
+      "recorded_at",
+      "treatment_value"
     )
   )
   testthat::expect_true(is.character(out$source_native_unit_id))
@@ -429,4 +430,8 @@ testthat::test_that("read_admin_stats_sidra(example = TRUE) needs no fetch", {
   testthat::expect_true(all(out$grain == "admin1"))
   testthat::expect_true(all(is.na(out$source_version)))
   testthat::expect_true(all(is.na(out$value) == !is.na(out$value_flag)))
+  testthat::expect_true(
+    all(out$treatment_value[!is.na(out$value)] == "observed")
+  )
+  testthat::expect_true(all(is.na(out$treatment_value[is.na(out$value)])))
 })

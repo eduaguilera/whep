@@ -105,14 +105,16 @@
 }
 
 .example_grassland_extension <- function() {
-  tibble::tribble(
-    ~year, ~polity_code,    ~item_cbs_code, ~impact_u, ~method_grassland,
-    1986L, "AUS-1901-2025", 3000L,          2.5e7,     "occupation",
-    1986L, "IND-1949-2025", 3000L,          8.0e6,     "occupation",
-    1987L, "AUS-1901-2025", 3000L,          2.5e7,     "occupation",
-    1987L, "IND-1949-2025", 3000L,          8.1e6,     "occupation"
+  out <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~impact_u, ~method_grassland, ~luh2_horizon_source,
+    1986L, "AUS-1901-2025", 3000L,          2.5e7,     "occupation",      "observed",
+    1986L, "IND-1949-2025", 3000L,          8.0e6,     "occupation",      "observed",
+    1987L, "AUS-1901-2025", 3000L,          2.5e7,     "occupation",      "observed",
+    1987L, "IND-1949-2025", 3000L,          8.1e6,     "occupation",      "observed"
   ) |>
     .add_reporting_polity_columns()
+  attr(out, "held_years") <- integer(0L)
+  out
 }
 
 .example_ghg_extension <- function() {
@@ -1564,14 +1566,36 @@
 # energy coalesce from edible to whole product.
 .example_build_food_supply <- function() {
   tibble::tribble(
-    ~year, ~polity_code,    ~protein_g_cap_day, ~energy_kcal_cap_day, ~population,
-    ~method_food_supply, ~method_protein_basis, ~method_basket,
-    2010L, "AUS-1901-2025", 42.4643835616,      1204.850834228,       10000,
-    "whep_native",       "edible_portion",      "fao_composition",
-    2010L, "CMR-1961-2025", 26.0273972603,      681.002645433,        5000,
-    "whep_native",       "edible_portion",      "fao_composition",
-    2011L, "AUS-1901-2025", 34.4134434596,      969.375937598,        10200,
-    "whep_native",       "edible_portion",      "fao_composition"
+    ~year, ~polity_code,    ~protein_g_cap_day, ~energy_kcal_cap_day,
+    ~population, ~food_item_count, ~food_balance_source,
+    ~fbs_protein_density_share, ~method_food_supply, ~method_protein_basis,
+    ~method_basket,
+    2010L, "AUS-1901-2025", 42.4643835616,      1204.850834228,
+    10000,       2L,               "unknown",
+    NA_real_,                   "whep_native",       "edible_portion",
+    "fao_composition",
+    2010L, "CMR-1961-2025", 26.0273972603,      681.002645433,
+    5000,        1L,               "unknown",
+    NA_real_,                   "whep_native",       "edible_portion",
+    "fao_composition",
+    2011L, "AUS-1901-2025", 34.4134434596,      969.375937598,
+    10200,       2L,               "unknown",
+    NA_real_,                   "whep_native",       "edible_portion",
+    "fao_composition"
+  ) |>
+    .add_reporting_polity_columns()
+}
+
+# Real 2010 faostat-fbs-new implied protein densities (g protein per kg food)
+# sampled directly from build_fbs_protein_density(years = 2010L) (#1593).
+.example_fbs_protein_density <- function() {
+  tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~protein_g_kg_fm, ~fbs_density_source,
+    2010L, "ESP-1800-2025", 2511L,          80.6,             "FAOSTAT FBS new",
+    2010L, "GTM-1821-2025", 2514L,          71.5,             "FAOSTAT FBS new",
+    2010L, "MEX-1848-2025", 2514L,          62.5,             "FAOSTAT FBS new",
+    2010L, "MWI-1964-2025", 2514L,          65.7,             "FAOSTAT FBS new",
+    2010L, "USA-1959-2025", 2514L,          46.4,             "FAOSTAT FBS new"
   ) |>
     .add_reporting_polity_columns()
 }

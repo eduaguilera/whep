@@ -396,3 +396,88 @@ testthat::test_that("native dimensions cannot silently transpose grass cells", {
     class = "whep_grazing_water_input"
   )
 })
+
+testthat::test_that("pre-fix LPJmL 6.1.1 rainfed blue water aborts", {
+  input <- .gwlp_test_inputs()
+  # Measured pre-fix 6.1.1 rainfed grassland split (whep#710): 134.2 mm green,
+  # 382.2 mm blue (74.0% blue on a rainfed stand).
+  rf <- input$green$band_name == "rainfed grassland"
+  input$green$value[rf] <- 134.2
+  input$blue$value[rf] <- 382.2
+  testthat::expect_error(
+    whep::build_grazing_water_lpjml(data = input),
+    class = "whep_lpjml_rainfed_blue_water"
+  )
+})
+
+testthat::test_that("on-disk NetCDF with pre-fix rainfed blue water aborts", {
+  testthat::skip_if_not_installed("ncdf4")
+  run <- .gwlp_test_run()
+  specs <- tibble::tribble(
+    ~file,                    ~var,              ~units,  ~zero,    ~positive,
+    "cft_consump_water_g.nc", "consump_water_g", "mm/yr", NA_real_, 134.2,
+    "cft_consump_water_b.nc", "consump_water_b", "mm/yr", NA_real_, 382.2
+  )
+  purrr::walk(seq_len(nrow(specs)), function(i) {
+    .gwlp_test_file(specs[i, ], run$run_dir)
+  })
+  testthat::expect_error(
+    whep::build_grazing_water_lpjml(run$run_dir, 1750L, run$config),
+    class = "whep_lpjml_rainfed_blue_water"
+  )
+})
+
+testthat::test_that("rainfed blue guard passes clean runs and handles edges", {
+  # Post-fix LPJmL 6.1.1 split (p71_eq: 503.6 mm green, 0.001 mm blue) passes
+  # even when irrigated grassland is heavily blue.
+  clean <- .gwlp_test_inputs()
+  rf <- clean$green$band_name == "rainfed grassland"
+  ir <- clean$green$band_name == "irrigated grassland"
+  clean$green$value[rf] <- 503.6
+  clean$blue$value[rf] <- 0.001
+  clean$green$value[ir] <- c(NA_real_, 100)
+  clean$blue$value[ir] <- c(NA_real_, 400)
+  out <- whep::build_grazing_water_lpjml(data = clean)
+  testthat::expect_equal(nrow(out), 8L)
+
+  # Boundary around tol = 0.10: 10% passes, 11% aborts.
+  at_tol <- .gwlp_test_inputs()
+  at_tol$green$value[rf] <- 90
+  at_tol$blue$value[rf] <- 10
+  testthat::expect_no_error(whep::build_grazing_water_lpjml(data = at_tol))
+  over_tol <- at_tol
+  over_tol$green$value[rf] <- 89
+  over_tol$blue$value[rf] <- 11
+  testthat::expect_error(
+    whep::build_grazing_water_lpjml(data = over_tol),
+    class = "whep_lpjml_rainfed_blue_water"
+  )
+
+  # One corrupted year among clean years is not diluted below the threshold.
+  multi <- clean
+  bad_yr <- clean
+  bad_yr$green$value[rf] <- 134.2
+  bad_yr$blue$value[rf] <- 382.2
+  cubes <- c("green", "blue", "stand_frac")
+  multi[cubes] <- purrr::map2(
+    clean[cubes],
+    bad_yr[cubes],
+    function(ok, bad) dplyr::bind_rows(ok, dplyr::mutate(bad, year = 2011L))
+  )
+  testthat::expect_error(
+    whep::build_grazing_water_lpjml(data = multi),
+    class = "whep_lpjml_rainfed_blue_water"
+  )
+
+  # Zero-area and zero-ET rainfed stands do not trigger division-by-zero errors.
+  zero_area <- clean
+  zero_area$stand_frac$value[rf] <- 0
+  zero_area$green$value[rf] <- NA_real_
+  zero_area$blue$value[rf] <- NA_real_
+  testthat::expect_no_error(whep::build_grazing_water_lpjml(data = zero_area))
+
+  zero_et <- clean
+  zero_et$green$value[rf] <- 0
+  zero_et$blue$value[rf] <- 0
+  testthat::expect_no_error(whep::build_grazing_water_lpjml(data = zero_et))
+})

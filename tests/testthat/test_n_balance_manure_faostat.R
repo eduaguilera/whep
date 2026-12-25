@@ -419,6 +419,56 @@ testthat::test_that("pasture manure with no proxy cell is reported, not lost", {
   testthat::expect_true("whep_manure_faostat_unplaced" %in% caught)
 })
 
+testthat::test_that("small unplaced FAOSTAT pasture N still warns under large national mass", {
+  species <- tibble::tribble(
+    ~year, ~polity_code,    ~species_group, ~pasture_n_t,
+    2010L, "AUS-1901-2025", "cattle",       1e8,
+    2010L, "ISL-1800-2025", "cattle",       0.01
+  )
+  gridded <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~year, ~species_group, ~pasture_n_t,
+    0.25, 50.25, "AUS-1901-2025", 2010L, "cattle",       1e8
+  )
+  w <- testthat::expect_warning(
+    whep:::.ni_warn_pasture_unplaced(species, gridded),
+    class = "whep_manure_faostat_unplaced"
+  )
+  msg <- cli::ansi_strip(paste(
+    rlang::cnd_message(w, prefix = FALSE),
+    collapse = " "
+  ))
+  testthat::expect_match(msg, "0.01 t", fixed = TRUE)
+  testthat::expect_match(msg, "ISL-1800-2025", fixed = TRUE)
+
+  # Zero-mass unplaced polity stays quiet.
+  zero_species <- tibble::tribble(
+    ~year, ~polity_code,    ~species_group, ~pasture_n_t,
+    2010L, "AUS-1901-2025", "cattle",       10,
+    2010L, "ISL-1800-2025", "cattle",       0
+  )
+  zero_gridded <- dplyr::mutate(gridded, pasture_n_t = 10)
+  testthat::expect_no_warning(
+    whep:::.ni_warn_pasture_unplaced(zero_species, zero_gridded)
+  )
+
+  # Unplaced species group inside a polity whose other species group placed.
+  split_species <- tibble::tribble(
+    ~year, ~polity_code,    ~species_group, ~pasture_n_t,
+    2010L, "AUS-1901-2025", "cattle",       1e8,
+    2010L, "AUS-1901-2025", "pigs",         0.01
+  )
+  w_split <- testthat::expect_warning(
+    whep:::.ni_warn_pasture_unplaced(split_species, gridded),
+    class = "whep_manure_faostat_unplaced"
+  )
+  msg_split <- cli::ansi_strip(paste(
+    rlang::cnd_message(w_split, prefix = FALSE),
+    collapse = " "
+  ))
+  testthat::expect_match(msg_split, "0.01 t", fixed = TRUE)
+  testthat::expect_match(msg_split, "AUS-1901-2025", fixed = TRUE)
+})
+
 testthat::test_that("faostat needs the engine intake for its split", {
   data <- .nmf_polity_data()
   data$livestock_intake <- NULL

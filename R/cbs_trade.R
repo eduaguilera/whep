@@ -648,6 +648,14 @@
   )
 }
 
+# Historical trade reader for the frozen `historical-trade-exports` and
+# `historical-trade-imports` pins (20260325T121518Z-d548c /
+# 20260325T121523Z-72a63). See `?whep_inputs` (section "Historical trade pins")
+# and whep#1329 for the verified multi-source composition, verified upstream
+# compilation defects (Spanish decimal-comma stripping behind whep#1117,
+# stacked with an unverified upstream unit on USA item 831 behind whep#1085,
+# plus pre-1900 USA ASCN/statab + HSCT_1910 double-summing), and the
+# unverified external assembly script.
 .read_historical_trade <- function(
   years = NULL,
   reference = NULL,
@@ -731,7 +739,6 @@
     by = c(
       "year",
       "polity_code",
-      "area",
       "item_cbs",
       "item_cbs_code",
       "element"
@@ -765,7 +772,6 @@
   col_ord <- intersect(
     c(
       "year",
-      "area",
       "area_code",
       "polity_code",
       "item_cbs",
@@ -1026,8 +1032,12 @@
 #     including nineteenth-century British flax, cotton, linseed and cheese
 #     imports that are simply larger than modern Britain's.
 #
-# So the pin is wrong at the producer and has to be fixed there, against the
-# source the byte-copied `total_exports.csv` came from. This screen only
+# So the pin is wrong at the producer and has to be fixed there (whep#1329
+# verified that whep#1117 comes from Spanish decimal-comma stripping on 4,316
+# USA FAOdataset rows plus 748 Mitchell rows, and whep#1085 stacks that comma
+# stripping onto an unverified upstream unit in USA "Tobacco." = 11513,6; the
+# original assembly script for `total_exports.csv` / `total_imports.csv`
+# remains unverified external lineage -- see `?whep_inputs`). This screen only
 # refuses to consume it silently, and now reports the reporter-level class
 # as well so the ten-fold block is visible at all.
 #
@@ -1542,6 +1552,50 @@
   2112
 }
 
+# Resolve a `polity_code`-native table onto a minimal `(area_code, year)` view
+# for Boundary-1 FAOSTAT reporting-window checks (Policy 11, whep#884). Every
+# `polity_code` in `.polity_crosswalk(include_unmapped = FALSE)` maps to a
+# single FAOSTAT `area_code`, so frames lacking `area_code` stay guarded without
+# carrying legacy columns downstream.
+.cbs_off_window_frame <- function(dt) {
+  if (
+    is.null(dt) ||
+      nrow(dt) == 0L ||
+      rlang::has_name(dt, "area_code") ||
+      !rlang::has_name(dt, "year")
+  ) {
+    return(dt)
+  }
+  pol_col <- if (rlang::has_name(dt, "polity_code")) {
+    "polity_code"
+  } else if (rlang::has_name(dt, "reporting_polity_code")) {
+    "reporting_polity_code"
+  } else {
+    NULL
+  }
+  if (is.null(pol_col)) {
+    return(dt)
+  }
+  cw <- .polity_crosswalk(include_unmapped = FALSE)
+  if (!all(c("polity_code", "area_code") %in% names(cw))) {
+    return(dt)
+  }
+  cw_pol <- .subset2(cw, "polity_code")
+  cw_area <- .subset2(cw, "area_code")
+  valid <- !is.na(cw_pol) & !is.na(cw_area)
+  cw_pol <- as.character(cw_pol[valid])
+  cw_area <- as.integer(cw_area[valid])
+  first <- !duplicated(cw_pol)
+  idx <- data.table::chmatch(
+    as.character(.subset2(dt, pol_col)),
+    cw_pol[first]
+  )
+  data.table::data.table(
+    area_code = cw_area[first][idx],
+    year = as.integer(.subset2(dt, "year"))
+  )
+}
+
 # Trade rows whose `(area_code, year)` the area vocabulary does not report
 # cannot become CBS rows: the territory already reports under another code in
 # those years, so a created row duplicates it instead of filling a gap. Dropped
@@ -1549,12 +1603,33 @@
 # the vocabulary WHEP's CBS uses -- is a science decision (whep#884), not
 # something this step may take silently.
 .drop_off_window_trade <- function(trade) {
-  keys <- .off_window_area_keys(trade)
+  checked <- .cbs_off_window_frame(trade)
+  keys <- .off_window_area_keys(checked)
   if (nrow(keys) == 0L) {
     return(trade)
   }
-  key_cols <- c("area_code", "year")
-  keep <- trade[!keys[, key_cols, with = FALSE], on = key_cols]
+  if (rlang::has_name(trade, "area_code")) {
+    key_cols <- c("area_code", "year")
+    keep <- trade[!keys[, key_cols, with = FALSE], on = key_cols]
+  } else {
+    chk_area <- .subset2(checked, "area_code")
+    chk_yr <- .subset2(checked, "year")
+    chk_key <- paste(chk_area, chk_yr, sep = "\r")
+    drop_key <- paste(
+      .subset2(keys, "area_code"),
+      .subset2(keys, "year"),
+      sep = "\r"
+    )
+    drop_mask <- !is.na(chk_area) &
+      !is.na(chk_yr) &
+      !is.na(data.table::chmatch(chk_key, drop_key))
+    keep_i <- which(!drop_mask)
+    keep <- if (data.table::is.data.table(trade)) {
+      trade[keep_i]
+    } else {
+      trade[keep_i, , drop = FALSE]
+    }
+  }
   dropped <- nrow(trade) - nrow(keep)
   tonnes <- round(
     sum(trade$value, na.rm = TRUE) - sum(keep$value, na.rm = TRUE)
@@ -1568,6 +1643,172 @@
      would duplicate the territory that does (whep#884)."
   )
   keep
+}
+
+.cbs_align_to_polity_col <- function(df) {
+  if (!rlang::has_name(df, "year")) {
+    return(NULL)
+  }
+  if (rlang::has_name(df, "polity_code")) {
+    return(df)
+  }
+  if (rlang::has_name(df, "reporting_polity_code")) {
+    out <- tibble::as_tibble(df)
+    out[["polity_code"]] <- as.character(out[["reporting_polity_code"]])
+    return(out)
+  }
+  if (rlang::has_name(df, "area_code")) {
+    return(.ensure_polity_key(df))
+  }
+  NULL
+}
+
+# Report constituent trade rows whose `(year, polity_code)` is absent from `cbs`
+# while a `polity_containment` container polity is present in `cbs` (Policy 12,
+# whep#884). Records whether the year lies strictly before `end_year` so
+# inclusive container end-years such as BLX-1850-1999 in 1999 remain visible.
+# Diagnostic only: folding legacy net-product-weight FishStat rows into
+# live-weight fish CBS waits on whep#1616 and whep#1617 (PR #1665).
+.cbs_trade_union_mismatches <- function(
+  trade,
+  cbs,
+  containment = whep::polity_containment
+) {
+  empty <- tibble::tibble(
+    member_polity = character(),
+    container_polity = character(),
+    in_half_open = logical(),
+    year_min = integer(),
+    year_max = integer(),
+    n_years = integer(),
+    n_rows = integer(),
+    import_tonnes = numeric(),
+    export_tonnes = numeric(),
+    total_tonnes = numeric()
+  )
+  if (
+    is.null(trade) ||
+      is.null(cbs) ||
+      nrow(trade) == 0L ||
+      nrow(cbs) == 0L ||
+      is.null(containment) ||
+      nrow(containment) == 0L
+  ) {
+    return(empty)
+  }
+  if (!all(c("element", "value") %in% names(trade))) {
+    return(empty)
+  }
+
+  tr_pol <- .cbs_align_to_polity_col(trade)
+  cbs_pol <- .cbs_align_to_polity_col(cbs)
+  if (is.null(tr_pol) || is.null(cbs_pol)) {
+    return(empty)
+  }
+
+  tr_dt <- data.table::data.table(
+    year = as.integer(.subset2(tr_pol, "year")),
+    polity_code = as.character(.subset2(tr_pol, "polity_code")),
+    element = as.character(.subset2(tr_pol, "element")),
+    value = as.numeric(.subset2(tr_pol, "value"))
+  )
+  tr_dt <- tr_dt[
+    !is.na(tr_dt[["year"]]) &
+      !is.na(tr_dt[["polity_code"]]) &
+      tr_dt[["element"]] %in% c("import", "export")
+  ]
+  if (nrow(tr_dt) == 0L) {
+    return(empty)
+  }
+
+  cbs_py <- unique(data.table::data.table(
+    year = as.integer(.subset2(cbs_pol, "year")),
+    polity_code = as.character(.subset2(cbs_pol, "polity_code"))
+  ))
+  cbs_py <- cbs_py[
+    !is.na(cbs_py[["year"]]) & !is.na(cbs_py[["polity_code"]])
+  ]
+  if (nrow(cbs_py) == 0L) {
+    return(empty)
+  }
+
+  cbs_key <- paste(cbs_py[["year"]], cbs_py[["polity_code"]], sep = "\r")
+  tr_key <- paste(tr_dt[["year"]], tr_dt[["polity_code"]], sep = "\r")
+  orphan <- tr_dt[is.na(data.table::chmatch(tr_key, cbs_key))]
+  if (nrow(orphan) == 0L) {
+    return(empty)
+  }
+
+  edges <- tibble::as_tibble(containment) |>
+    dplyr::transmute(
+      member_polity = as.character(.data$member_code),
+      container_polity = as.character(.data$container_code),
+      start_year = as.integer(.data$start_year),
+      end_year = as.integer(.data$end_year)
+    ) |>
+    dplyr::filter(
+      !is.na(.data$member_polity),
+      !is.na(.data$container_polity),
+      !is.na(.data$start_year),
+      !is.na(.data$end_year)
+    )
+  if (nrow(edges) == 0L) {
+    return(empty)
+  }
+
+  orphan_py <- tibble::as_tibble(unique(orphan[, c("year", "polity_code")])) |>
+    dplyr::rename(member_polity = "polity_code")
+  matched <- orphan_py |>
+    dplyr::inner_join(
+      edges,
+      by = "member_polity",
+      relationship = "many-to-many"
+    ) |>
+    dplyr::filter(
+      .data$year >= .data$start_year,
+      .data$year <= .data$end_year
+    ) |>
+    dplyr::mutate(
+      in_half_open = .data$year < .data$end_year,
+      container_key = paste(.data$year, .data$container_polity, sep = "\r")
+    ) |>
+    dplyr::filter(
+      !is.na(data.table::chmatch(.data$container_key, cbs_key))
+    ) |>
+    dplyr::distinct(
+      .data$year,
+      .data$member_polity,
+      .data$container_polity,
+      .data$in_half_open
+    )
+  if (nrow(matched) == 0L) {
+    return(empty)
+  }
+
+  tibble::as_tibble(orphan) |>
+    dplyr::rename(member_polity = "polity_code") |>
+    dplyr::inner_join(
+      matched,
+      by = c("year", "member_polity"),
+      relationship = "many-to-many"
+    ) |>
+    dplyr::summarise(
+      year_min = min(.data$year),
+      year_max = max(.data$year),
+      n_years = dplyr::n_distinct(.data$year),
+      n_rows = dplyr::n(),
+      import_tonnes = sum(
+        .data$value[.data$element == "import"],
+        na.rm = TRUE
+      ),
+      export_tonnes = sum(
+        .data$value[.data$element == "export"],
+        na.rm = TRUE
+      ),
+      total_tonnes = sum(.data$value, na.rm = TRUE),
+      .by = c("member_polity", "container_polity", "in_half_open")
+    ) |>
+    dplyr::arrange(dplyr::desc(.data$total_tonnes))
 }
 
 # One `(year, geo_col, item_cbs_code, element)` per trade row, or the dcast
@@ -1669,7 +1910,10 @@
   # Last line of defence, and the reason it is an abort: a recovered row for an
   # area-year the vocabulary does not report is a duplicated territory in the
   # published CBS, which no downstream check would flag as one (whep#884).
-  .abort_if_off_window_areas(recovered, what = "CBS row")
+  .abort_if_off_window_areas(
+    .cbs_off_window_frame(recovered),
+    what = "CBS row"
+  )
   geo_col <- .cbs_active_geo_col(recovered)
   areas <- length(unique(.subset2(recovered, geo_col)))
   items <- length(unique(recovered$item_cbs_code))

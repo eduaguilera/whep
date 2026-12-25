@@ -331,3 +331,92 @@ testthat::test_that("narrowing to the asserted keys keeps the fast path", {
   )
   testthat::expect_false(reached)
 })
+
+testthat::test_that("groups with zero in-lattice keys are reported as missing", {
+  surplus_only <- tibble::tibble(
+    year = c(rep(2000L, 12L), 2001L),
+    month = c(1:12, 13L)
+  )
+  gaps_surplus <- whep::key_lattice_gaps(
+    surplus_only,
+    list(month = 1:12),
+    .by = "year"
+  )
+  testthat::expect_equal(nrow(gaps_surplus), 12L)
+  testthat::expect_identical(unique(gaps_surplus$year), 2001L)
+  testthat::expect_identical(gaps_surplus$month, 1:12)
+  testthat::expect_error(
+    whep::check_keys_complete(surplus_only, list(month = 1:12), .by = "year"),
+    class = "whep_incomplete_lattice"
+  )
+
+  na_only <- tibble::tibble(
+    year = c(rep(2000L, 12L), 2001L),
+    month = c(1:12, NA_integer_)
+  )
+  gaps_na <- whep::key_lattice_gaps(na_only, list(month = 1:12), .by = "year")
+  testthat::expect_equal(nrow(gaps_na), 12L)
+  testthat::expect_identical(unique(gaps_na$year), 2001L)
+  testthat::expect_identical(gaps_na$month, 1:12)
+  testthat::expect_error(
+    whep::check_keys_complete(na_only, list(month = 1:12), .by = "year"),
+    class = "whep_incomplete_lattice"
+  )
+
+  mid_only <- tibble::tibble(
+    year = c(rep(2000L, 12L), rep(2001L, 10L)),
+    month = c(1:12, 2:11)
+  )
+  gaps_mid <- whep::key_lattice_gaps(
+    mid_only,
+    list(month = c(1L, 12L)),
+    .by = "year"
+  )
+  testthat::expect_equal(nrow(gaps_mid), 2L)
+  testthat::expect_identical(gaps_mid$year, c(2001L, 2001L))
+  testthat::expect_identical(gaps_mid$month, c(1L, 12L))
+})
+
+testthat::test_that("count fast path does not overflow 32-bit integers", {
+  # 50,000 x 50,000 = 2.5e9 > .Machine$integer.max (2,147,483,647).
+  wide <- tibble::tibble(group = seq_len(50000L), key = 1L)
+  testthat::expect_no_warning(
+    testthat::expect_error(
+      whep::key_lattice_gaps(
+        wide,
+        list(key = seq_len(50000L)),
+        .by = "group",
+        max_gaps = 10
+      ),
+      "more than"
+    )
+  )
+})
+
+testthat::test_that("overlapping .by and expected columns are refused cleanly", {
+  data <- tibble::tibble(year = 2000L, month = 1:12)
+  testthat::expect_error(
+    whep::key_lattice_gaps(data, list(month = 1:12), .by = "month"),
+    "both"
+  )
+  testthat::expect_error(
+    whep::key_lattice_gaps(data, list(month = 1:12), .by = NA_character_),
+    "character"
+  )
+  testthat::expect_error(
+    whep::key_lattice_gaps(
+      data,
+      list(month = 1:12),
+      .by = "year",
+      max_gaps = NA_real_
+    ),
+    "single non-negative"
+  )
+})
+
+testthat::test_that("a complete group carrying a surplus key still yields zero gaps", {
+  extra <- tibble::tibble(year = 2000L, month = 1:13)
+  gaps <- whep::key_lattice_gaps(extra, list(month = 1:12), .by = "year")
+  testthat::expect_equal(nrow(gaps), 0L)
+  testthat::expect_named(gaps, c("year", "month"))
+})

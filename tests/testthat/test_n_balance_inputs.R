@@ -850,6 +850,142 @@ testthat::test_that("stranded non-item nitrogen still aborts by default", {
   )
 })
 
+# whep#1914: a small non-zero stranded row must still abort under
+# method_unsupported = "abort" (and irreducible "reallocate") even when total
+# placed mass is large enough that relative diff falls under 1e-8.
+testthat::test_that("small non-zero stranded N aborts despite large global mass (#1914)", {
+  carbon_abort <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code, ~land_use,  ~year, ~area_ha, ~son_change_kgn_ha,
+    0.25, 50.25, .nbi_pol,     "Cropland", 2010L, 1e6,      1e4,
+    0.75, 50.25, .nbi_pol,     "Cropland", 2010L, 1,        10
+  )
+  data_abort <- list(
+    carbon_balance = carbon_abort,
+    ag_land_support = .nbi_ag_land_support()
+  )
+
+  err_abort <- testthat::expect_error(
+    suppressMessages(whep::build_n_inputs(
+      years = 2010L,
+      method_unsupported = "abort",
+      data = data_abort
+    )),
+    class = "whep_n_unallocated_non_item"
+  )
+  msg_abort <- cli::ansi_strip(paste(
+    rlang::cnd_message(err_abort, prefix = FALSE),
+    collapse = " "
+  ))
+  testthat::expect_match(msg_abort, "unallocated: 0.01 t N", fixed = TRUE)
+  testthat::expect_match(msg_abort, "1 source row sits on", fixed = TRUE)
+
+  # Irreducible polity under "reallocate" with 0.01 t N vs 1e7 t N placed.
+  carbon_real <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~land_use,  ~year, ~area_ha, ~son_change_kgn_ha,
+    0.25, 50.25, .nbi_pol,        "Cropland", 2010L, 1e6,      1e4,
+    0.75, 50.25, "ISL-1800-2025", "Cropland", 2010L, 1,        10
+  )
+  err_real <- testthat::expect_error(
+    suppressMessages(whep::build_n_inputs(
+      years = 2010L,
+      method_unsupported = "reallocate",
+      data = list(
+        carbon_balance = carbon_real,
+        ag_land_support = .nbi_ag_land_support()
+      )
+    )),
+    class = "whep_n_unallocated_non_item"
+  )
+  msg_real <- cli::ansi_strip(paste(
+    rlang::cnd_message(err_real, prefix = FALSE),
+    collapse = " "
+  ))
+  testthat::expect_match(msg_real, "unallocated: 0.01 t N", fixed = TRUE)
+})
+
+testthat::test_that("zero and NA unplaced rows stay harmless while placed mass still reconciles", {
+  zero_and_na <- dplyr::bind_rows(
+    whep:::.ni_empty(),
+    tibble::tribble(
+      ~lon, ~lat,  ~polity_code, ~year, ~fert_type, ~n_input_t,
+      0.25, 50.25, .nbi_pol,     2010L, "human",    1e7,
+      0.75, 50.25, .nbi_pol,     2010L, "human",    0,
+      0.75, 50.75, .nbi_pol,     2010L, "human",    NA_real_
+    ) |>
+      dplyr::mutate(
+        item_cbs_code = NA_integer_,
+        method_recycling_n = NA_character_,
+        method_synthetic = NA_character_
+      )
+  )
+  out <- suppressMessages(whep:::.ni_allocate_unattributed(
+    zero_and_na,
+    list(ag_land_support = .nbi_ag_land_support()),
+    method_unsupported = "abort"
+  ))
+  testthat::expect_equal(sum(out$n_input_t), 1e7, tolerance = 1e-8)
+
+  # A zero-mass unplaced row alongside a non-zero unplaced row still aborts
+  # and reports only the non-zero lost row.
+  mixed <- dplyr::bind_rows(
+    zero_and_na,
+    tibble::tibble(
+      lon = 1.25,
+      lat = 50.25,
+      polity_code = .nbi_pol,
+      item_cbs_code = NA_integer_,
+      year = 2010L,
+      fert_type = "som_mineralization",
+      n_input_t = 0.01,
+      method_recycling_n = NA_character_,
+      method_synthetic = NA_character_
+    )
+  )
+  err_mixed <- testthat::expect_error(
+    suppressMessages(whep:::.ni_allocate_unattributed(
+      mixed,
+      list(ag_land_support = .nbi_ag_land_support()),
+      method_unsupported = "abort"
+    )),
+    class = "whep_n_unallocated_non_item"
+  )
+  msg_mixed <- cli::ansi_strip(paste(
+    rlang::cnd_message(err_mixed, prefix = FALSE),
+    collapse = " "
+  ))
+  testthat::expect_match(msg_mixed, "unallocated: 0.01 t N", fixed = TRUE)
+  testthat::expect_match(msg_mixed, "1 source row sits on", fixed = TRUE)
+
+  # Even when every row is placed, a scaling mismatch in placement$rows aborts.
+  sourced <- tibble::tibble(
+    .source_row = 1L,
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = .nbi_pol,
+    year = 2010L,
+    fert_type = "human",
+    n_input_t = 100
+  )
+  corrupted <- list(
+    rows = tibble::tibble(n_input_t = 90),
+    placed = 1L
+  )
+  err_placed <- testthat::expect_error(
+    whep:::.ni_check_unallocated(
+      sourced,
+      corrupted,
+      .nbi_ag_land_support(),
+      "cropland_area"
+    ),
+    class = "whep_n_unallocated_non_item"
+  )
+  msg_placed <- cli::ansi_strip(paste(
+    rlang::cnd_message(err_placed, prefix = FALSE),
+    collapse = " "
+  ))
+  testthat::expect_match(msg_placed, "unallocated: 10 t N", fixed = TRUE)
+})
+
 testthat::test_that("reallocate places stranded nitrogen and conserves mass", {
   out <- whep:::.ni_allocate_unattributed(
     .nbi_stranded_inputs(),
@@ -1030,6 +1166,406 @@ testthat::test_that("excluding leaves nothing for the stranded rule to see", {
 
   testthat::expect_equal(nrow(out), 0L)
   testthat::expect_true(all(out$method_unsupported == "abort"))
+})
+
+# Multi-polity offline fixture exercising the full unattributed_method x
+# method_unsupported interaction through public build_n_inputs() (whep#1191):
+# - AUS-1901-2025: cropland+grassland cell (10 t), grassland-only cell (4 t),
+#   landless cell (6 t).
+# - ISL-1800-2025 (no cropland anywhere): grassland-only cell (3 t), landless
+#   cell (2 t).
+# - Optional QAT-1800-2025 (no agricultural land anywhere): landless cell (1 t).
+.nbi_interaction_data <- function(include_empty_polity = FALSE) {
+  pol_grass <- "ISL-1800-2025"
+  pol_empty <- "QAT-1800-2025"
+  support <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code, ~item_cbs_code, ~year, ~land_use,   ~area_ha,
+    0.25, 50.25, .nbi_pol,     2511L,          2010L, "cropland",  700,
+    0.25, 50.25, .nbi_pol,     2807L,          2010L, "cropland",  300,
+    0.25, 50.25, .nbi_pol,     3000L,          2010L, "grassland", 500,
+    0.75, 50.25, .nbi_pol,     3000L,          2010L, "grassland", 200,
+    2.25, 50.25, pol_grass,    3000L,          2010L, "grassland", 300
+  )
+  carbon <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code, ~land_use,  ~year, ~area_ha, ~son_change_kgn_ha,
+    0.25, 50.25, .nbi_pol,     "Cropland", 2010L, 1000,     10,
+    0.75, 50.25, .nbi_pol,     "Cropland", 2010L, 1000,     4,
+    1.25, 50.25, .nbi_pol,     "Cropland", 2010L, 1000,     6,
+    2.25, 50.25, pol_grass,    "Cropland", 2010L, 1000,     3,
+    2.75, 50.25, pol_grass,    "Cropland", 2010L, 1000,     2
+  )
+  if (isTRUE(include_empty_polity)) {
+    carbon <- dplyr::bind_rows(
+      carbon,
+      tibble::tribble(
+        ~lon, ~lat,  ~polity_code, ~land_use,  ~year, ~area_ha, ~son_change_kgn_ha,
+        3.25, 50.25, pol_empty,    "Cropland", 2010L, 1000,     1
+      )
+    )
+  }
+  list(
+    bnf_input = .nbi_to_polity(nb_fixture_bnf_input()),
+    carbon_balance = carbon,
+    ag_land_support = support
+  )
+}
+
+testthat::test_that("build_n_inputs covers all unattributed_method x method_unsupported modes", {
+  data_2pol <- .nbi_interaction_data(include_empty_polity = FALSE)
+  som_rows <- function(x) {
+    dplyr::filter(x, .data$fert_type == "som_mineralization")
+  }
+  grass_t <- function(x) sum(x$n_input_t[x$item_cbs_code == 3000L])
+  crop_t <- function(x) sum(x$n_input_t[x$item_cbs_code != 3000L])
+
+  # 1. cropland_area x abort: 4 stranded cells (4 + 6 + 3 + 2 = 15 t N).
+  err_ca_abort <- testthat::expect_error(
+    suppressMessages(whep::build_n_inputs(
+      years = 2010L,
+      unattributed_method = "cropland_area",
+      method_unsupported = "abort",
+      data = data_2pol
+    )),
+    class = "whep_n_unallocated_non_item"
+  )
+  testthat::expect_match(
+    cli::ansi_strip(paste(
+      rlang::cnd_message(err_ca_abort, prefix = FALSE),
+      collapse = " "
+    )),
+    "unallocated: 15 t N",
+    fixed = TRUE
+  )
+
+  # 2. cropland_area x reallocate: ISL has no cropland -> 5 t irreducible abort.
+  err_ca_real <- testthat::expect_error(
+    suppressMessages(whep::build_n_inputs(
+      years = 2010L,
+      unattributed_method = "cropland_area",
+      method_unsupported = "reallocate",
+      data = data_2pol
+    )),
+    class = "whep_n_unallocated_non_item"
+  )
+  testthat::expect_match(
+    cli::ansi_strip(paste(
+      rlang::cnd_message(err_ca_real, prefix = FALSE),
+      collapse = " "
+    )),
+    "unallocated: 5 t N",
+    fixed = TRUE
+  )
+
+  # 3. cropland_area x reallocate_drop: AUS rescued (20 t crop), ISL dropped (5 t).
+  testthat::expect_warning(
+    ca_rdrop <- suppressMessages(whep::build_n_inputs(
+      years = 2010L,
+      unattributed_method = "cropland_area",
+      method_unsupported = "reallocate_drop",
+      data = data_2pol
+    )),
+    "5 t N"
+  )
+  som_ca_rdrop <- som_rows(ca_rdrop)
+  testthat::expect_equal(sum(som_ca_rdrop$n_input_t), 20, tolerance = 1e-8)
+  testthat::expect_equal(crop_t(som_ca_rdrop), 20, tolerance = 1e-8)
+  testthat::expect_equal(grass_t(som_ca_rdrop), 0)
+  testthat::expect_setequal(ca_rdrop$method_unattributed, "cropland_area")
+  testthat::expect_setequal(ca_rdrop$method_unsupported, "reallocate_drop")
+
+  # 4. cropland_area x drop: 15 t dropped, only cell 0.25 (10 t crop) stays.
+  testthat::expect_warning(
+    ca_drop <- suppressMessages(whep::build_n_inputs(
+      years = 2010L,
+      unattributed_method = "cropland_area",
+      method_unsupported = "drop",
+      data = data_2pol
+    )),
+    "15 t N"
+  )
+  som_ca_drop <- som_rows(ca_drop)
+  testthat::expect_equal(sum(som_ca_drop$n_input_t), 10, tolerance = 1e-8)
+  testthat::expect_equal(grass_t(som_ca_drop), 0)
+  testthat::expect_setequal(ca_drop$method_unsupported, "drop")
+
+  # 5. agricultural_area x abort: grassland-only cells (4 t, 3 t) stay local;
+  #    only truly landless cells (6 t, 2 t = 8 t N) abort.
+  err_ag_abort <- testthat::expect_error(
+    suppressMessages(whep::build_n_inputs(
+      years = 2010L,
+      unattributed_method = "agricultural_area",
+      method_unsupported = "abort",
+      data = data_2pol
+    )),
+    class = "whep_n_unallocated_non_item"
+  )
+  msg_ag_abort <- cli::ansi_strip(paste(
+    rlang::cnd_message(err_ag_abort, prefix = FALSE),
+    collapse = " "
+  ))
+  testthat::expect_match(msg_ag_abort, "unallocated: 8 t N", fixed = TRUE)
+  testthat::expect_match(msg_ag_abort, "2 source rows", fixed = TRUE)
+  testthat::expect_match(
+    msg_ag_abort,
+    "no cropland and grassland support",
+    fixed = TRUE
+  )
+
+  # 6. agricultural_area x reallocate: succeeds where cropland_area aborted;
+  #    conserves all 25 t N, rescuing both AUS (6 t over 1700 ha) and ISL (2 t
+  #    over 300 ha grassland).
+  ag_real <- suppressMessages(whep::build_n_inputs(
+    years = 2010L,
+    unattributed_method = "agricultural_area",
+    method_unsupported = "reallocate",
+    data = data_2pol
+  ))
+  som_ag_real <- som_rows(ag_real)
+  exp_crop_real <- 10 * (1000 / 1500) + 6 * (1000 / 1700)
+  exp_grass_real <- 10 * (500 / 1500) + 4 + 6 * (700 / 1700) + 3 + 2
+  testthat::expect_equal(sum(som_ag_real$n_input_t), 25, tolerance = 1e-8)
+  testthat::expect_equal(crop_t(som_ag_real), exp_crop_real, tolerance = 1e-8)
+  testthat::expect_equal(grass_t(som_ag_real), exp_grass_real, tolerance = 1e-8)
+  testthat::expect_setequal(ag_real$method_unattributed, "agricultural_area")
+  testthat::expect_setequal(ag_real$method_unsupported, "reallocate")
+
+  # 7. agricultural_area x reallocate_drop: 0 irreducible -> no warning,
+  #    identical mass split to reallocate.
+  testthat::expect_no_warning(
+    ag_rdrop <- suppressMessages(whep::build_n_inputs(
+      years = 2010L,
+      unattributed_method = "agricultural_area",
+      method_unsupported = "reallocate_drop",
+      data = data_2pol
+    ))
+  )
+  som_ag_rdrop <- som_rows(ag_rdrop)
+  testthat::expect_equal(sum(som_ag_rdrop$n_input_t), 25, tolerance = 1e-8)
+  testthat::expect_equal(crop_t(som_ag_rdrop), exp_crop_real, tolerance = 1e-8)
+  testthat::expect_equal(
+    grass_t(som_ag_rdrop),
+    exp_grass_real,
+    tolerance = 1e-8
+  )
+  testthat::expect_setequal(ag_rdrop$method_unsupported, "reallocate_drop")
+
+  # 8. agricultural_area x drop: only landless cells (8 t) dropped; grassland-
+  #    only cells (4 t, 3 t) stay local on CBS 3000.
+  w_ag_drop <- testthat::expect_warning(
+    ag_drop <- suppressMessages(whep::build_n_inputs(
+      years = 2010L,
+      unattributed_method = "agricultural_area",
+      method_unsupported = "drop",
+      data = data_2pol
+    )),
+    "8 t N"
+  )
+  testthat::expect_match(
+    cli::ansi_strip(rlang::cnd_message(w_ag_drop, prefix = FALSE)),
+    "no cropland and grassland support",
+    fixed = TRUE
+  )
+  som_ag_drop <- som_rows(ag_drop)
+  testthat::expect_equal(sum(som_ag_drop$n_input_t), 17, tolerance = 1e-8)
+  testthat::expect_equal(
+    crop_t(som_ag_drop),
+    10 * (1000 / 1500),
+    tolerance = 1e-8
+  )
+  testthat::expect_equal(
+    grass_t(som_ag_drop),
+    10 * (500 / 1500) + 4 + 3,
+    tolerance = 1e-8
+  )
+  testthat::expect_setequal(ag_drop$method_unsupported, "drop")
+
+  # 9. exclude x every method_unsupported: never aborts, removes all 25 t SOM,
+  #    keeps crop-attributed BNF untouched, stamps both method columns.
+  for (ms in c("abort", "reallocate", "reallocate_drop", "drop")) {
+    testthat::expect_warning(
+      ex_out <- whep::build_n_inputs(
+        years = 2010L,
+        unattributed_method = "exclude",
+        method_unsupported = ms,
+        data = data_2pol
+      ),
+      class = "whep_n_unattributed_excluded"
+    )
+    testthat::expect_equal(nrow(som_rows(ex_out)), 0L)
+    testthat::expect_true(all(ex_out$fert_type == "bnf"))
+    testthat::expect_setequal(ex_out$method_unattributed, "exclude")
+    testthat::expect_setequal(ex_out$method_unsupported, ms)
+  }
+})
+
+testthat::test_that("agricultural_area still leaves ag-land-free polities irreducible", {
+  data_3pol <- .nbi_interaction_data(include_empty_polity = TRUE)
+  som_rows <- function(x) {
+    dplyr::filter(x, .data$fert_type == "som_mineralization")
+  }
+
+  # QAT has neither cropland nor grassland, so agricultural_area + reallocate
+  # still aborts on QAT's 1 t N.
+  err <- testthat::expect_error(
+    suppressMessages(whep::build_n_inputs(
+      years = 2010L,
+      unattributed_method = "agricultural_area",
+      method_unsupported = "reallocate",
+      data = data_3pol
+    )),
+    class = "whep_n_unallocated_non_item"
+  )
+  msg <- cli::ansi_strip(paste(
+    rlang::cnd_message(err, prefix = FALSE),
+    collapse = " "
+  ))
+  testthat::expect_match(msg, "unallocated: 1 t N", fixed = TRUE)
+  testthat::expect_match(msg, "no cropland and grassland support", fixed = TRUE)
+
+  # reallocate_drop rescues ISL (5 t) onto grassland and drops only QAT (1 t).
+  w_ag <- testthat::expect_warning(
+    ag_rdrop <- suppressMessages(whep::build_n_inputs(
+      years = 2010L,
+      unattributed_method = "agricultural_area",
+      method_unsupported = "reallocate_drop",
+      data = data_3pol
+    )),
+    "1 t N"
+  )
+  testthat::expect_match(
+    cli::ansi_strip(rlang::cnd_message(w_ag, prefix = FALSE)),
+    "no cropland and grassland support",
+    fixed = TRUE
+  )
+  testthat::expect_equal(
+    sum(som_rows(ag_rdrop)$n_input_t),
+    25,
+    tolerance = 1e-8
+  )
+
+  # Under cropland_area, reallocate_drop drops both ISL (5 t) and QAT (1 t).
+  testthat::expect_warning(
+    ca_rdrop <- suppressMessages(whep::build_n_inputs(
+      years = 2010L,
+      unattributed_method = "cropland_area",
+      method_unsupported = "reallocate_drop",
+      data = data_3pol
+    )),
+    "6 t N"
+  )
+  testthat::expect_equal(
+    sum(som_rows(ca_rdrop)$n_input_t),
+    20,
+    tolerance = 1e-8
+  )
+})
+
+testthat::test_that("human_n_method_residual runs before unattributed_method on grassland-only cells", {
+  pol_grass <- "ISL-1800-2025"
+  # Cell (2.25, 50.25) is 4 half-degree steps from AUS's cropland at (0.25, 50.25),
+  # outside ring-1 transport, and has only grassland. ISL has only grassland at
+  # (4.25, 50.25) and no cropland anywhere.
+  cell_polity <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code, ~polity_frac, ~cell_area_ha,
+    0.25, 50.25, .nbi_pol,     1,            3000,
+    2.25, 50.25, .nbi_pol,     1,            3000,
+    4.25, 50.25, pol_grass,    1,            3000
+  )
+  total_pop <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code, ~year, ~population,
+    0.25, 50.25, .nbi_pol,     2010L, 1000,
+    2.25, 50.25, .nbi_pol,     2010L, 1000,
+    4.25, 50.25, pol_grass,    2010L, 1000
+  )
+  cropland_ha <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code, ~year, ~cropland_ha,
+    0.25, 50.25, .nbi_pol,     2010L, 1000
+  )
+  support <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code, ~item_cbs_code, ~year, ~land_use,   ~area_ha,
+    0.25, 50.25, .nbi_pol,     2511L,          2010L, "cropland",  700,
+    0.25, 50.25, .nbi_pol,     2807L,          2010L, "cropland",  300,
+    0.25, 50.25, .nbi_pol,     3000L,          2010L, "grassland", 500,
+    2.25, 50.25, .nbi_pol,     3000L,          2010L, "grassland", 200,
+    4.25, 50.25, pol_grass,    3000L,          2010L, "grassland", 300
+  )
+  base_data <- list(
+    total_population = total_pop,
+    cropland_ha = cropland_ha,
+    cell_polity = cell_polity,
+    nhx = nb_fixture_nhx(),
+    noy = nb_fixture_noy(),
+    ag_land_support = support
+  )
+
+  # Default nearest + cropland_area + abort aborts on ISL (cropland-free polity).
+  testthat::expect_error(
+    suppressMessages(suppressWarnings(whep::build_n_inputs(
+      years = 2010L,
+      unattributed_method = "cropland_area",
+      method_unsupported = "abort",
+      data = base_data
+    ))),
+    class = "whep_n_unallocated_non_item"
+  )
+
+  # Default nearest + agricultural_area + abort succeeds: build_human_n() moves
+  # AUS cell (2.25) onto cropland cell (0.25) BEFORE unattributed_method runs,
+  # while ISL cell (4.25) stays stranded in build_human_n() and lands locally
+  # on ISL's grassland (CBS 3000).
+  ag_nearest <- suppressMessages(suppressWarnings(whep::build_n_inputs(
+    years = 2010L,
+    unattributed_method = "agricultural_area",
+    method_unsupported = "abort",
+    data = base_data
+  )))
+  human_nearest <- dplyr::filter(ag_nearest, .data$fert_type == "human")
+  testthat::expect_equal(
+    sum(human_nearest$n_input_t[human_nearest$lon == 2.25]),
+    0
+  )
+  isl_rows <- dplyr::filter(human_nearest, .data$polity_code == pol_grass)
+  testthat::expect_gt(sum(isl_rows$n_input_t), 0)
+  testthat::expect_setequal(isl_rows$item_cbs_code, 3000L)
+
+  # With human_n_method_residual = "keep", AUS cell (2.25) is not moved to
+  # cropland first, so agricultural_area places its human N locally on CBS 3000.
+  keep_data <- utils::modifyList(
+    base_data,
+    list(human_n_method_residual = "keep")
+  )
+  ag_keep <- suppressMessages(suppressWarnings(whep::build_n_inputs(
+    years = 2010L,
+    unattributed_method = "agricultural_area",
+    method_unsupported = "abort",
+    data = keep_data
+  )))
+  human_keep <- dplyr::filter(ag_keep, .data$fert_type == "human")
+  aus_grass_cell <- dplyr::filter(human_keep, .data$lon == 2.25)
+  testthat::expect_gt(sum(aus_grass_cell$n_input_t), 0)
+  testthat::expect_setequal(aus_grass_cell$item_cbs_code, 3000L)
+  # Both conserve total human N identically.
+  testthat::expect_equal(
+    sum(human_keep$n_input_t),
+    sum(human_nearest$n_input_t),
+    tolerance = 1e-8
+  )
+
+  # Atmospheric deposition joins directly onto ag_land_support (cropland and
+  # grassland) before .ni_allocate_unattributed(), so exclude removes human N
+  # without removing deposition.
+  ex_out <- suppressMessages(suppressWarnings(whep::build_n_inputs(
+    years = 2010L,
+    unattributed_method = "exclude",
+    method_unsupported = "abort",
+    data = base_data
+  )))
+  testthat::expect_equal(sum(ex_out$fert_type == "human"), 0L)
+  testthat::expect_equal(
+    sum(ex_out$n_input_t[ex_out$fert_type == "deposition"]),
+    sum(ag_nearest$n_input_t[ag_nearest$fert_type == "deposition"]),
+    tolerance = 1e-8
+  )
 })
 
 testthat::test_that("build_n_inputs refuses an unknown unsupported rule", {

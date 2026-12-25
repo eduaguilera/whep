@@ -78,6 +78,7 @@ reference:
   - run_spatialize
   - prepare_polity_crop_inputs
   - build_gridded_landuse
+  - build_gridded_crop_yield
   - build_gridded_livestock
   - read_glw_density
   - admin_shares_prototype
@@ -362,6 +363,7 @@ reference:
   - build_n_boundary_country
   - build_n_pathway_exceedance
   - build_food_supply
+  - build_fbs_protein_density
   - build_protein_requirement
   - read_habitual_cv
   - build_intake_dispersion
@@ -482,6 +484,8 @@ reference:
   - whep_clear_cache
   - whep_data_access_status
   - whep_assert_publishable
+  - whep_data_access
+  - whep_carry_access
 
 - title: Code namings
   desc: >
@@ -509,6 +513,9 @@ reference:
   - resolve_polity_label
   - resolve_polity_lineage
   - polity_identity_conventions
+  - harmonize_polity_keys
+  - polity_aggregate_drop_list
+  - validate_polity_keys
 - subtitle: Commodity balance sheet items
   contents:
   - items_cbs
@@ -590,6 +597,18 @@ reference:
   - ensure_columns
   - check_table_schema
   - assert_table_schema
+
+- title: Measurement conversions and bounds
+  desc: >
+    Explicit unit conversions and non-mutating numeric-bound diagnostics.
+    `convert_area_to_kha()` converts canonical area unit codes to thousand
+    hectares; `convert_to_share()` converts canonical percent or fraction
+    codes to share fractions; `check_numeric_bounds()` reports lower, upper,
+    missingness, and non-finite violations without modifying the input table.
+  contents:
+  - convert_area_to_kha
+  - convert_to_share
+  - check_numeric_bounds
 
 - title: Absent-input guards
   desc: >
@@ -732,6 +751,8 @@ reference:
   - summarise_conservation
   - assert_footprint_invariants
   - check_supply_use_balance
+  - diagnose_fbs_trade_mechanisms
+  - diagnose_tobacco_manufacturing
   - check_series_jumps
   - check_keys_complete
   - key_lattice_gaps
@@ -811,6 +832,7 @@ reference:
     Estimate livestock feed demand and allocate it against feed availability.
   contents:
   - redistribute_feed
+  - build_origin_residue_kgdm
 - subtitle: Feed coefficient tables
   desc: >
     Bouwman and Krausmann feed coefficients, feed taxonomy and diet share caps.

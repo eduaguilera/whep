@@ -213,11 +213,13 @@ build_grazing_feed_footprint <- function(
       land = sum(.data$value, na.rm = TRUE),
       .by = c("year", "polity_code")
     )
-  grazer_intake |>
+  intake <- grazer_intake |>
     dplyr::summarise(
       intake = sum(.data$value, na.rm = TRUE),
       .by = c("year", "polity_code", "live_anim_code")
-    ) |>
+    )
+  .check_grazer_intake_joined(land, intake)
+  intake |>
     dplyr::mutate(
       intake_share = .safe_share(.data$intake),
       .by = c("year", "polity_code")
@@ -226,6 +228,34 @@ build_grazing_feed_footprint <- function(
     dplyr::mutate(land_animal = .data$land * .data$intake_share) |>
     dplyr::select("year", "polity_code", "live_anim_code", "land_animal") |>
     dplyr::filter(.data$land_animal > 0)
+}
+
+# A non-empty grazer_intake table keyed on a wrong year or polity vocabulary,
+# or zero/NA everywhere, inner-joins to nothing and returns a silent empty
+# grazing allocation while conservation checks pass at zero (whep#1034). Empty
+# intake and partial polity coverage are left alone.
+.check_grazer_intake_joined <- function(land, intake) {
+  pos_land <- dplyr::filter(land, .data$land > 0)
+  if (nrow(pos_land) == 0L || nrow(intake) == 0L) {
+    return(invisible(NULL))
+  }
+  by_pol <- intake |>
+    dplyr::summarise(
+      intake_total = sum(.data$intake, na.rm = TRUE),
+      .by = c("year", "polity_code")
+    )
+  joined <- dplyr::left_join(pos_land, by_pol, by = c("year", "polity_code"))
+  check_inputs_supplied(
+    joined,
+    c(grazer_intake = "intake_total"),
+    details = c(
+      i = "No {.arg grazer_intake} row matched {.arg grass_land} on
+           {.field year} and {.field polity_code} with positive intake.",
+      i = "Key {.arg grazer_intake} on the same {.field year} and
+           {.field polity_code} vocabulary as {.arg grass_land}."
+    )
+  )
+  invisible(NULL)
 }
 
 # Production-mass weight of each output item within its animal, optionally
@@ -266,6 +296,7 @@ build_grazing_feed_footprint <- function(
       weights,
       by = c("year", "polity_code", "live_anim_code")
     )
+  .check_grazing_outputs_joined(joined, weights)
   .warn_unattributed_output_land(land_by_animal, joined)
   joined |>
     dplyr::filter(!is.na(.data$item_cbs_code)) |>
@@ -274,6 +305,29 @@ build_grazing_feed_footprint <- function(
       .by = c("year", "polity_code", "item_cbs_code")
     ) |>
     dplyr::filter(.data$value > 0)
+}
+
+# Eligible positive output rows that match zero grazing animals on (year,
+# polity_code, live_anim_code) are a key mismatch, not animals producing no
+# eligible product (whep#1034). Empty `weights` (e.g. no eligible items) and
+# partial animal coverage stay on `.warn_unattributed_output_land()`.
+.check_grazing_outputs_joined <- function(joined, weights) {
+  if (nrow(joined) == 0L || nrow(weights) == 0L) {
+    return(invisible(NULL))
+  }
+  check_inputs_supplied(
+    joined,
+    c(livestock_production = "output_share"),
+    details = c(
+      i = "Eligible {.arg livestock_production} rows matched no grazing animal
+           on {.field year}, {.field polity_code} and
+           {.field live_anim_code}.",
+      i = "Key {.arg livestock_production} on the same {.field year},
+           {.field polity_code} and {.field live_anim_code} values as
+           {.arg grazer_intake}."
+    )
+  )
+  invisible(NULL)
 }
 
 # CBS items counted as meat or dairy output (carcass meats, milk, butter).
@@ -321,7 +375,8 @@ build_grazing_feed_footprint <- function(
 .grazing_grass_land <- function(year) {
   build_grassland_land_extension(
     source = "luh2",
-    grassland_metric = "occupation"
+    grassland_metric = "occupation",
+    years = as.integer(year)
   ) |>
     dplyr::filter(.data$year == .env$year) |>
     .ensure_polity_key() |>

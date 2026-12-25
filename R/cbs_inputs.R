@@ -205,9 +205,16 @@
   # unflagged part is WHEP's own estimate, so it blocks the flag too.
   agg <- dt[, .(value = sum(value, na.rm = TRUE)), by = by_cols]
   agg <- .add_folded_fao_flags(agg, dt, by_cols, unflagged = "blocks")
-  agg <- add_polity_name(agg, polity_col = "polity_code", name_col = "area")
   data.table::setDT(agg)
-  agg <- agg[!is.na(area)]
+  known_polities <- .subset2(whep::polities, "polity_code")
+  agg <- agg[
+    data.table::chmatch(
+      as.character(polity_code),
+      known_polities,
+      nomatch = 0L
+    ) >
+      0L
+  ]
   agg <- .cbs_carry_legacy_geo(agg, dt)
 
   feed_dt <- data.table::copy(agg[item_cbs_code %in% fodder_codes])

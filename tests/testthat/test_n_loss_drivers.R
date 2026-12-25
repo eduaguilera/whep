@@ -458,3 +458,76 @@ testthat::test_that("build_n_loss_drivers runs on pure polity_code with parity",
     ref$n_balance_leaching_drivers$moisture_regime
   )
 })
+
+testthat::test_that("dry_climate defaults to MED and opt-in NA leaves dry rows unmapped", {
+  # whep#1533: default maps wet to ATL and dry to MED bit-for-bit; opt-in
+  # dry_climate = "NA" leaves dry rows unmapped so Mediterranean-calibrated
+  # factors are not silently applied to non-Mediterranean dry climates.
+  default <- .nld_build()
+  explicit <- .nld_build(methods = list(dry_climate = "MED"))
+  testthat::expect_identical(default, explicit)
+
+  unmapped <- .nld_build(methods = list(dry_climate = "NA"))
+  testthat::expect_identical(
+    unmapped$n_balance_drivers$moisture_regime,
+    default$n_balance_drivers$moisture_regime
+  )
+  testthat::expect_identical(
+    unmapped$n_balance_drivers$method_moisture_regime,
+    default$n_balance_drivers$method_moisture_regime
+  )
+  testthat::expect_identical(
+    unmapped$n_balance_leaching_drivers,
+    default$n_balance_leaching_drivers
+  )
+
+  drv <- unmapped$n_balance_drivers
+  wet <- drv$moisture_regime == "wet"
+  dry <- drv$moisture_regime == "dry"
+  testthat::expect_true(any(wet) && any(dry))
+
+  # Wet rows stay ATL / from_moisture_regime with identical irrig_type.
+  testthat::expect_identical(drv[wet, ], default$n_balance_drivers[wet, ])
+  # Dry rows leave climate and irrig_type NA and stamp dry_unmapped.
+  testthat::expect_true(all(is.na(drv$climate[dry])))
+  testthat::expect_true(all(is.na(drv$irrig_type[dry])))
+  testthat::expect_true(all(
+    drv$method_climate[dry] == "from_moisture_regime;dry_unmapped"
+  ))
+
+  # Downstream effect: IPCC 2019 wet/dry is unaffected, while ATL/MED methods
+  # abort on the unmapped dry rows rather than extrapolating MED modifiers.
+  sample_rows <- drv |>
+    dplyr::filter(
+      .data$fert_type == "Synthetic",
+      !is.na(.data$item_cbs_code)
+    ) |>
+    dplyr::mutate(n_input_t = 10)
+  ipcc_out <- whep::calculate_soil_n2o(sample_rows, method = "ipcc2019")
+  testthat::expect_false(anyNA(ipcc_out$n2o_direct_n_t))
+  testthat::expect_error(
+    whep::calculate_soil_n2o(sample_rows, method = "aguilera")
+  )
+  testthat::expect_error(
+    whep::calculate_soil_n2o(sample_rows, method = "ipcc2019_atl_med")
+  )
+})
+
+testthat::test_that("dry_climate rejects invalid values", {
+  testthat::expect_identical(
+    whep:::.nld_methods(list())$dry_climate,
+    "MED"
+  )
+  testthat::expect_identical(
+    whep:::.nld_methods(list(dry_climate = "NA"))$dry_climate,
+    "NA"
+  )
+  testthat::expect_error(
+    .nld_build(methods = list(dry_climate = "ATL")),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.nld_methods(list(dry_climate = NA_character_)),
+    class = "rlang_error"
+  )
+})

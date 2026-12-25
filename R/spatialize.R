@@ -1325,6 +1325,7 @@ build_gridded_landuse <- function(
     # default further down (#223).
     mc_dt <- data.table::as.data.table(multicropping)
     base <- mc_dt[base, on = .(lon, lat)]
+    .check_multicropping_joined(base)
     base[is.na(mc_rainfed), mc_rainfed := 1]
     base[is.na(mc_irrigated), mc_irrigated := 1]
   }
@@ -1355,6 +1356,34 @@ build_gridded_landuse <- function(
     c(.compartment_cell_cols(country_lookup), "rf_capacity", "ir_capacity"),
     with = FALSE
   ]
+}
+
+# A supplied `multicropping` layer that joins no cropland cell (shifted grid,
+# or a year-keyed table lacking the current year) silently defaults every cell
+# to mc = 1 while national harvested area totals still conserve to the exact
+# hectare (whep#1034). Partial coverage still defaults uncovered cells to 1;
+# matching nothing at all is a key or year mismatch.
+.check_multicropping_joined <- function(base) {
+  if (nrow(base) == 0L) {
+    return(invisible(base))
+  }
+  joined <- tibble::tibble(
+    mc_joined = as.numeric(
+      !is.na(base$mc_rainfed) | !is.na(base$mc_irrigated)
+    )
+  )
+  check_inputs_supplied(
+    joined,
+    c(multicropping = "mc_joined"),
+    details = c(
+      i = "No {.arg multicropping} cell shares a {.field lon} and
+           {.field lat} with the cropland grid (or covers this year).",
+      i = "Key {.arg multicropping} on the 0.5-degree cell centres of
+           {.arg country_grid}, or pass {.code multicropping = NULL} to cap
+           every cell at 1."
+    )
+  )
+  invisible(base)
 }
 
 #' The unit's own implied multi-cropping factor (decision T31(g)).

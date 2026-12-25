@@ -109,7 +109,8 @@ calculate_nonsymbiotic_bnf <- function(
 #' [calculate_crop_bnf()], [calculate_weed_bnf()] and
 #' [calculate_nonsymbiotic_bnf()]. When a `climate_type` column is present, the
 #' climate-specific parameters from `bnf_climate_params` override the relevant
-#' defaults per climate type.
+#' defaults per climate type. Rows with a missing or unlisted climate type keep
+#' the defaults.
 #'
 #' The weed component uses the `weed_npp_n_t` already present in `x`. In the
 #' standard crop-NPP chain this is non-zero only when
@@ -409,7 +410,7 @@ summarize_bnf <- function(x, group_by = "item_prod_code") {
 }
 
 .bnf_climate_override <- function(clim, climate_type, sp, nsp, soil) {
-  row <- clim[clim$climate_type == climate_type, ]
+  row <- clim[clim$climate_type %in% climate_type, ]
   if (nrow(row) == 0) {
     return(list(sp = sp, nsp = nsp, soil = soil))
   }

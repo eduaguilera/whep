@@ -84,3 +84,49 @@ testthat::test_that(".sjr_reconcile_band, .sjr_band_table, and .sjr_add_populati
     class = "whep_sjr_unreconciled"
   )
 })
+
+testthat::test_that(".sjr_fbs_coverage filters year-aware polity_code coverage offline (#1563)", {
+  cov <- tibble::tribble(
+    ~year, ~polity_code,
+    2010L, "ARM-1991-2025",
+    2015L, "AFG-1919-2025"
+  )
+  out_2015 <- whep:::.sjr_fbs_coverage(2015L, fbs_coverage = cov)
+  testthat::expect_equal(out_2015$year, 2015L)
+  testthat::expect_equal(out_2015$polity_code, "AFG-1919-2025")
+  out_1950 <- whep:::.sjr_fbs_coverage(1950L, fbs_coverage = cov)
+  testthat::expect_equal(nrow(out_1950), 0L)
+})
+
+testthat::test_that(".sjr_drop_untraded_food ignores floating-point import dust (#1926)", {
+  cbs <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit,    ~food, ~import,
+    2010L, "FRA-1919-2025", 2511L,          "tonnes", 25,    0.01,
+    2010L, "FRA-1919-2025", 2731L,          "tonnes", 2,     0,
+    2010L, "PRI-1800-2025", 2731L,          "tonnes", 2645,  0,
+    2010L, "PRI-1800-2025", 2744L,          "tonnes", 1661,  0,
+    2010L, "PRI-1800-2025", 2105L,          "tonnes", 0,     1.136868e-13,
+    2010L, "GLP-1816-2025", 2731L,          "tonnes", 1000,  0,
+    2010L, "GLP-1816-2025", 2105L,          "tonnes", 0,     -1e-13,
+    2010L, "MTQ-1816-2025", 2731L,          "tonnes", 500,   NA_real_
+  )
+
+  testthat::expect_warning(
+    food <- whep:::.sjr_cbs_food(2010L, cbs),
+    class = "whep_sjr_food_untraded"
+  )
+  testthat::expect_setequal(food$polity_code, "FRA-1919-2025")
+  testthat::expect_equal(sum(food$food_t), 27)
+  testthat::expect_warning(
+    whep:::.sjr_cbs_food(2010L, cbs),
+    "Puerto Rico \\(PRI-1800-2025, 1 polity-year\\)"
+  )
+  testthat::expect_warning(
+    whep:::.sjr_cbs_food(2010L, cbs),
+    "Guadeloupe \\(GLP-1816-2025, 1 polity-year\\)"
+  )
+  testthat::expect_warning(
+    whep:::.sjr_cbs_food(2010L, cbs),
+    "Martinique \\(MTQ-1816-2025, 1 polity-year\\)"
+  )
+})

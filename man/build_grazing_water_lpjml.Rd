@@ -57,6 +57,9 @@ This is grassland-domain ET before attribution to consumed feed. It is
 not maximum grazing yield, animal drinking water or a livestock footprint.
 Use \code{\link[=calculate_grazing_water]{calculate_grazing_water()}} to select an attribution basis explicitly.
 Native blue ET remains blue; rainfed stand names do not reclassify water.
+Runs where rainfed grassland reports more than 10\% of its consumptive water
+as blue abort (class \code{whep_lpjml_rainfed_blue_water}), catching the pre-fix
+LPJmL 6.x infiltration split defect (lbm364dl/LPJmL#3).
 No country codes or present-day territorial assignments are inferred.
 
 All three cubes must share their recorded model version, commit and run

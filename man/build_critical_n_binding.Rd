@@ -9,7 +9,8 @@ build_critical_n_binding(
   exceedance = NULL,
   land_use = c("all", "ara", "igl"),
   dir = NULL,
-  example = FALSE
+  example = FALSE,
+  method = c("archive", "reproduced")
 )
 }
 \arguments{
@@ -32,6 +33,12 @@ supplied; read from the archive when both are \code{NULL} (default).}
 
 \item{example}{If \code{TRUE}, return a small fixture instead of reading data.
 Defaults to \code{FALSE}.}
+
+\item{method}{Where the layers come from when \code{critical} is \code{NULL}:
+\code{"archive"} (default) reads the deposited rasters via \code{\link[=read_critical_n]{read_critical_n()}};
+\code{"reproduced"} computes all four thresholds and their exceedances in a
+single \code{\link[=calculate_critical_n]{calculate_critical_n()}} pass. Ignored when \code{critical} is supplied
+(the method stamp is taken from the supplied layers instead).}
 }
 \value{
 A tibble with one row per cell: \code{cell_id}, \code{lon}, \code{lat},
@@ -40,8 +47,9 @@ A tibble with one row per cell: \code{cell_id}, \code{lon}, \code{lat},
 hectare per year), their exceedances \code{exceedance_de_kgn_ha},
 \code{exceedance_gw_kgn_ha}, \code{exceedance_sw_kgn_ha}, the minimum critical
 surplus \code{binding_critical_kgn_ha}, the \code{binding_threshold} label, the
-deposited \code{critical_mi_kgn_ha} and the logical \code{binding_matches_mi} (both
-\code{NA} when \code{mi} is not supplied).
+deposited \code{critical_mi_kgn_ha}, the logical \code{binding_matches_mi} (both
+\code{NA} when \code{mi} is not supplied) and \code{method_critical_n} (\code{"archive"} or
+\code{"reproduced"}).
 }
 \description{
 Identifies, for every 0.5-degree cell, the impact threshold whose critical

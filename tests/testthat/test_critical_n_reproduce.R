@@ -403,6 +403,184 @@ testthat::test_that("read_critical_n stamps a reproduced layer", {
   testthat::expect_equal(input$value, c(90, 80))
 })
 
+testthat::test_that("mixed-cell groundwater scales the other land use by its leaching ratio", {
+  inputs <- whep:::.example_critical_n_inputs()[3, ]
+  # Lower runoff and arable fertiliser so both arable and intensive grassland
+  # exceed their groundwater leaching limits (0 < r < 1), neither floored nor
+  # cut off.
+  inputs$runoff_l <- inputs$runoff_l * 0.2
+  inputs$fertilizer_net_arable_kg <- inputs$fertilizer_net_arable_kg * 0.25
+  prep <- whep:::.critn_prepare(inputs)
+  per_a <- prep$fle_ag * (1 - prep$fsro_ag) * (1 - prep$fnup_ara)
+  per_i <- prep$fle_ag * (1 - prep$fsro_ag) * (1 - prep$fnup_igl)
+  r_ara <- prep$limit_gw_ara / (per_a * prep$input_ara)
+  r_igl <- prep$limit_gw_igl / (per_i * prep$input_igl)
+  testthat::expect_gt(r_ara, 0)
+  testthat::expect_lt(r_ara, 1)
+  testthat::expect_gt(r_igl, 0)
+  testthat::expect_lt(r_igl, 1)
+
+  nh3_ara <- prep$nh3_fer_ara + prep$nh3_man_ara
+  nh3_igl <- prep$nh3_fer_igl + prep$nh3_man_igl
+  x_ara <- whep:::.critn_solve_leaching(prep, "ara", nh3_igl * r_igl)
+  x_igl <- whep:::.critn_solve_leaching(prep, "igl", nh3_ara * r_ara)
+  em_fin <- prep$emission_fixed + prep$c_ara * x_ara + prep$c_igl * x_igl
+
+  out <- whep::calculate_critical_n(inputs = inputs) |>
+    dplyr::filter(.data$critical_threshold == "gw")
+  ara <- dplyr::filter(out, .data$critical_land_use == "ara")
+  igl <- dplyr::filter(out, .data$critical_land_use == "igl")
+  testthat::expect_equal(ara$critical_rule, "environmental_threshold")
+  testthat::expect_equal(igl$critical_rule, "environmental_threshold")
+  testthat::expect_equal(
+    ara$critical_n_input_kgn_ha,
+    (x_ara + prep$fixation_arable_kg + prep$f_ara * em_fin) /
+      prep$area_arable_ha
+  )
+  testthat::expect_equal(
+    igl$critical_n_input_kgn_ha,
+    (x_igl + prep$fixation_intensive_kg + prep$f_igl * em_fin) /
+      prep$area_intensive_ha
+  )
+  # Pre-cut uptake equals current NUE times the leaching-limit input.
+  testthat::expect_equal(
+    (ara$critical_n_input_kgn_ha - ara$critical_n_surplus_kgn_ha) *
+      prep$area_arable_ha,
+    prep$nue_ara * (prep$limit_gw_ara / per_a)
+  )
+  testthat::expect_equal(
+    (igl$critical_n_input_kgn_ha - igl$critical_n_surplus_kgn_ha) *
+      prep$area_intensive_ha,
+    prep$nue_igl * (prep$limit_gw_igl / per_i)
+  )
+})
+
+testthat::test_that("mixed-cell groundwater holds a non-exceeding neighbour at current NH3", {
+  # Cell 59642 itself has arable exceeding (0 < r_ara < 1) and intensive
+  # grassland below its leaching limit (r_igl > 1, cut off at yield potential).
+  inputs <- whep:::.example_critical_n_inputs()[3, ]
+  prep <- whep:::.critn_prepare(inputs)
+  per_a <- prep$fle_ag * (1 - prep$fsro_ag) * (1 - prep$fnup_ara)
+  per_i <- prep$fle_ag * (1 - prep$fsro_ag) * (1 - prep$fnup_igl)
+  r_ara <- prep$limit_gw_ara / (per_a * prep$input_ara)
+  r_igl <- prep$limit_gw_igl / (per_i * prep$input_igl)
+  testthat::expect_gt(r_ara, 0)
+  testthat::expect_lt(r_ara, 1)
+  testthat::expect_gt(r_igl, 1)
+
+  nh3_igl <- prep$nh3_fer_igl + prep$nh3_man_igl
+  x_ara <- whep:::.critn_solve_leaching(prep, "ara", nh3_igl)
+  em_fin <- prep$emission_fixed +
+    prep$c_ara * x_ara +
+    prep$c_igl * prep$x_max_igl
+  em_up_ara <- prep$emission_fixed + prep$c_ara * x_ara + nh3_igl * r_igl
+
+  out <- whep::calculate_critical_n(inputs = inputs) |>
+    dplyr::filter(.data$critical_threshold == "gw")
+  ara <- dplyr::filter(out, .data$critical_land_use == "ara")
+  igl <- dplyr::filter(out, .data$critical_land_use == "igl")
+  testthat::expect_equal(ara$critical_rule, "environmental_threshold")
+  testthat::expect_equal(igl$critical_rule, "yield_potential_cap")
+  testthat::expect_equal(
+    ara$critical_n_input_kgn_ha,
+    (x_ara + prep$fixation_arable_kg + prep$f_ara * em_fin) /
+      prep$area_arable_ha
+  )
+  testthat::expect_equal(
+    (ara$critical_n_input_kgn_ha - ara$critical_n_surplus_kgn_ha) *
+      prep$area_arable_ha,
+    prep$nue_ara * (x_ara + prep$fixation_arable_kg + prep$f_ara * em_up_ara)
+  )
+})
+
+testthat::test_that("mixed-cell groundwater never cuts off a floored land use and cuts negative pre-cut uptake", {
+  # Case 1: arable has fnup > 1 (negative r_ara), forcing arable to the floor
+  # while intensive grassland has positive x_raw and negative pre-cut uptake.
+  inputs <- whep:::.example_critical_n_inputs()[3, ]
+  base_prep <- whep:::.critn_prepare(inputs)
+  inputs$uptake_arable_kg <- 1.005 * base_prep$input_ara
+  inputs$runoff_l <- inputs$runoff_l * 2.5
+  out <- whep::calculate_critical_n(inputs = inputs) |>
+    dplyr::filter(.data$critical_threshold == "gw")
+  ara <- dplyr::filter(out, .data$critical_land_use == "ara")
+  igl <- dplyr::filter(out, .data$critical_land_use == "igl")
+  testthat::expect_equal(ara$critical_rule, "non_agricultural_floor")
+  testthat::expect_equal(igl$critical_rule, "yield_potential_cap")
+
+  # Case 2: arable has large positive r_ara while intensive grassland is
+  # floored (x_raw <= 0); large r_ara lifts pre-cut uptake above uptake_max
+  # but must not promote a floored land use to yield_potential_cap.
+  inputs2 <- whep:::.example_critical_n_inputs()[3, ]
+  base_prep2 <- whep:::.critn_prepare(inputs2)
+  inputs2$uptake_arable_kg <- 0.9999 *
+    base_prep2$input_ara *
+    (1 - base_prep2$fsro_ag)
+  inputs2$runoff_l <- inputs2$runoff_l * 0.04
+  prep2 <- whep:::.critn_prepare(inputs2)
+  gw2 <- whep:::.critn_env_groundwater(prep2)
+  testthat::expect_lt(gw2$x_igl, 0)
+  pre2 <- prep2$emission_fixed + gw2$other_up_igl
+  testthat::expect_gte(
+    prep2$nue_igl * (prep2$fixation_intensive_kg + prep2$f_igl * pre2),
+    prep2$uptake_max_igl
+  )
+  out2 <- whep::calculate_critical_n(inputs = inputs2) |>
+    dplyr::filter(.data$critical_threshold == "gw")
+  igl2 <- dplyr::filter(out2, .data$critical_land_use == "igl")
+  testthat::expect_equal(igl2$critical_rule, "non_agricultural_floor")
+})
+
+testthat::test_that("mixed-cell groundwater guards 0 * Inf when neighbour has no NH3 and zero leaching denominator", {
+  inputs <- whep:::.example_critical_n_inputs()[3, ]
+  base_prep <- whep:::.critn_prepare(inputs)
+  # Intensive grassland emits zero NH3 and has fnup_igl == 1 (per_in == 0,
+  # making r_igl Inf); arable land must still produce a finite allowance.
+  inputs$nh3_fertilizer_intensive_kg <- 0
+  inputs$nh3_spreading_intensive_kg <- 0
+  inputs$nh3_grazing_intensive_kg <- 0
+  inputs$manure_net_intensive_kg <- 0
+  inputs$fertilizer_net_grass_kg <- 1e5
+  prep_zero <- whep:::.critn_prepare(inputs)
+  inputs$uptake_intensive_kg <- prep_zero$input_igl * (1 - prep_zero$fsro_ag)
+  out <- whep::calculate_critical_n(inputs = inputs) |>
+    dplyr::filter(
+      .data$critical_threshold == "gw",
+      .data$critical_land_use == "ara"
+    )
+  testthat::expect_equal(nrow(out), 1L)
+  testthat::expect_true(is.finite(out$critical_n_input_kgn_ha))
+  testthat::expect_true(is.finite(out$critical_n_surplus_kgn_ha))
+})
+
+testthat::test_that("all-impacts in mixed cells carries the binding threshold's pre-cut uptake", {
+  # With desert critical deposition (5 kg N/ha), groundwater strictly binds
+  # arable land while deposition strictly binds intensive grassland.
+  inputs <- whep:::.example_critical_n_inputs()[3, ]
+  inputs$biome <- 16L
+  out <- whep::calculate_critical_n(inputs = inputs)
+  mi_ara <- dplyr::filter(
+    out,
+    .data$critical_threshold == "mi",
+    .data$critical_land_use == "ara"
+  )
+  gw_ara <- dplyr::filter(
+    out,
+    .data$critical_threshold == "gw",
+    .data$critical_land_use == "ara"
+  )
+  # The reported input differs between "gw" and "mi" because intensive
+  # grassland's final NH3 emission is lower under "de" than under "gw", yet
+  # arable land's pre-cut uptake in "mi" still equals its groundwater uptake.
+  testthat::expect_lt(
+    mi_ara$critical_n_input_kgn_ha,
+    gw_ara$critical_n_input_kgn_ha
+  )
+  testthat::expect_equal(
+    mi_ara$critical_n_input_kgn_ha - mi_ara$critical_n_surplus_kgn_ha,
+    gw_ara$critical_n_input_kgn_ha - gw_ara$critical_n_surplus_kgn_ha
+  )
+})
+
 testthat::test_that("read_critical_n refuses a layer it cannot reproduce", {
   testthat::expect_error(
     whep::read_critical_n(
@@ -467,15 +645,21 @@ testthat::test_that("calculate_critical_n reproduces the deposited layers", {
   per_threshold <- dplyr::filter(cells, .data$threshold != "mi")
   testthat::expect_lt(max(per_threshold$diff[per_threshold$single]), 0.01)
   # Deposition is exact in every cell, mixed ones included; surface water
-  # departs in fewer than 1 in 1,000 cells. Measured 2026-10-08.
+  # departs in only 2 of 28,881 cells; groundwater reproduces all 11,432
+  # mixed cells within 0.08% relative (99.9%+ within 0.01 kg N/ha, max
+  # absolute diff < 0.1 kg N/ha on the -9,941 kg/ha Pampas cells).
   de <- dplyr::filter(cells, .data$threshold == "de")
   testthat::expect_lt(max(de$diff), 0.005)
   sw <- dplyr::filter(cells, .data$threshold == "sw")
   testthat::expect_gt(mean(sw$diff <= 0.01), 0.999)
+  gw <- dplyr::filter(cells, .data$threshold == "gw")
+  testthat::expect_gt(mean(gw$diff <= 0.01), 0.999)
+  testthat::expect_lt(max(gw$diff), 0.1)
+  testthat::expect_lt(max(gw$diff / pmax(abs(gw$archive), 1)), 0.001)
   # All impacts in single-use cells departs only where the archive takes the
   # surface-water value although deposition and groundwater sit lower, at
-  # the non-agricultural floor (see .critn_env_minimum()): 53 cells, each in
-  # the arable and the all-land layer.
+  # the non-agricultural floor (see .critn_resolve_minimum()): 53 cells, each
+  # in the arable and the all-land layer.
   wide <- cells |>
     dplyr::filter(.data$single, .data$var == "critical_n_input") |>
     dplyr::select(
@@ -498,15 +682,16 @@ testthat::test_that("calculate_critical_n reproduces the deposited layers", {
   testthat::expect_equal(off$reproduced_mi, off$reproduced_de)
   testthat::expect_equal(off$reproduced_mi, off$reproduced_gw)
   testthat::expect_true(all(off$reproduced_mi < off$archive_sw))
-  # The groundwater rule of mixed cells is a reconstruction: at least 91% of
-  # cells within 1 kg N/ha in every layer, global totals within 2%.
+  # Every deposited layer reproduces at least 99.7% of cells within
+  # 0.01 kg N/ha and global totals within 0.15% (remaining "mi" gap is the
+  # deliberate 57-cell tie-artifact refusal).
   gate <- cells |>
     dplyr::summarise(
-      within_1 = mean(.data$diff <= 1),
+      within_001 = mean(.data$diff <= 0.01),
       total_ratio = sum(.data$reproduced * .data$source_area_ha) /
         sum(.data$archive * .data$source_area_ha),
       .by = c("threshold", "land_use", "var")
     )
-  testthat::expect_true(all(gate$within_1 >= 0.91))
-  testthat::expect_true(all(abs(gate$total_ratio - 1) < 0.02))
+  testthat::expect_true(all(gate$within_001 >= 0.997))
+  testthat::expect_true(all(abs(gate$total_ratio - 1) < 0.0015))
 })

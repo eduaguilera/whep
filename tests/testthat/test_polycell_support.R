@@ -4033,3 +4033,143 @@ testthat::test_that("default world build excludes subnational polities while exp
     c("NAT-2000-2020", "SUB-2000-2020")
   )
 })
+
+testthat::test_that("world overlap_layer admits crosswalk subnationals without ordinary provinces (#1317)", {
+  testthat::skip_if_not_installed("sf")
+
+  world_geoms <- pcs_polities(
+    tibble::tribble(
+      ~polity_code,         ~polity_type,  ~start_year, ~end_year,
+      "MAR-1979-2025",      "national",    1979L,       2025L,
+      "MAR-XESH-1975-2025", "subnational", 1975L,       2025L,
+      "F237-1954-1975",     "aggregate",   1954L,       1975L,
+      "ESP-M-1833-2025",    "subnational", 1833L,       2025L
+    ),
+    list(
+      pcs_inset(10.05, 10.45, lat = 45.25),
+      pcs_inset(10.05, 10.35, lat = 45.25),
+      pcs_inset(11.05, 11.45, lat = 45.25),
+      pcs_inset(12.05, 12.45, lat = 45.25)
+    )
+  )
+
+  part_only <- suppressWarnings(testthat::with_mocked_bindings(
+    whep::build_polycell_support(aggregates = "exclude"),
+    get_polity_geometries = function() world_geoms,
+    .package = "whep"
+  ))
+  testthat::expect_identical(unique(part_only$polity_code), "MAR-1979-2025")
+  testthat::expect_identical(unique(part_only$support_role), "partition")
+
+  with_overlap <- suppressWarnings(suppressMessages(
+    testthat::with_mocked_bindings(
+      whep::build_polycell_support(aggregates = "overlap_layer"),
+      get_polity_geometries = function() world_geoms,
+      .package = "whep"
+    )
+  ))
+  testthat::expect_setequal(
+    unique(with_overlap$polity_code),
+    c("MAR-1979-2025", "MAR-XESH-1975-2025", "F237-1954-1975")
+  )
+  testthat::expect_false("ESP-M-1833-2025" %in% with_overlap$polity_code)
+  testthat::expect_identical(
+    unique(with_overlap$support_role[
+      with_overlap$polity_code == "MAR-1979-2025"
+    ]),
+    "partition"
+  )
+  testthat::expect_identical(
+    unique(with_overlap$support_role[
+      with_overlap$polity_code %in% c("MAR-XESH-1975-2025", "F237-1954-1975")
+    ]),
+    "overlap"
+  )
+  # Admitting overlap polities leaves partition land areas untouched.
+  part_after <- dplyr::filter(
+    with_overlap,
+    .data$support_role == "partition",
+    .data$start_year <= 2015L,
+    .data$end_year > 2015L
+  )
+  part_before <- dplyr::filter(
+    part_only,
+    .data$start_year <= 2015L,
+    .data$end_year > 2015L
+  )
+  testthat::expect_equal(
+    sum(part_after$land_area_ha),
+    sum(part_before$land_area_ha),
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("world overlap_layer covers every crosswalk reporting area without year gaps (#1317)", {
+  testthat::skip_if_not_installed("sf")
+
+  prepared <- whep:::.pcs_prepare_polities(
+    whep::polities,
+    aggregates = "overlap_layer",
+    exclude_subnational = TRUE
+  )
+  usable <- prepared[
+    prepared$coverage_status %in% c("has_geometry", "s2_repaired"),
+  ]
+  usable_df <- sf::st_drop_geometry(usable)
+
+  xw <- tibble::as_tibble(whep::polity_area_crosswalk)
+  xw_mapped <- dplyr::filter(
+    xw,
+    !is.na(.data$area_code),
+    !is.na(.data$polity_code)
+  )
+  # Every crosswalk polity (including aggregates F237/F249 and the 10 reporting-
+  # area subnationals such as MAR-XESH, IDN-XTL, ISR-RA, PAK-WP) is emitted.
+  missing_polities <- setdiff(
+    unique(xw_mapped$polity_code),
+    unique(usable_df$polity_code)
+  )
+  testthat::expect_identical(missing_polities, character())
+
+  # No non-crosswalk subnational polity leaks into the world support.
+  pol_attrs <- sf::st_drop_geometry(whep::polities)
+  sub_emitted <- usable_df$polity_code[
+    usable_df$polity_code %in%
+      pol_attrs$polity_code[pol_attrs$polity_type %in% "subnational"]
+  ]
+  testthat::expect_true(all(sub_emitted %in% xw_mapped$polity_code))
+  testthat::expect_true(all(
+    usable_df$support_role[usable_df$polity_code %in% sub_emitted] == "overlap"
+  ))
+
+  # Invariant from whep#1317: for every reporting area_code in the crosswalk,
+  # the union of its prepared polities' [start_year, end_year) intervals must
+  # have zero gaps between its first and last crosswalk year.
+  spans <- usable_df |>
+    dplyr::summarise(
+      start_year = min(as.integer(.data$start_year)),
+      end_year = max(as.integer(.data$end_year)),
+      .by = "polity_code"
+    )
+  joined <- dplyr::inner_join(xw_mapped, spans, by = "polity_code")
+  gapped_areas <- integer()
+  for (ac in sort(unique(xw_mapped$area_code))) {
+    xw_ac <- xw_mapped[xw_mapped$area_code == ac, , drop = FALSE]
+    lo <- min(as.integer(xw_ac$polity_start_year), na.rm = TRUE)
+    hi <- max(as.integer(xw_ac$polity_end_year), na.rm = TRUE)
+    if (!is.finite(lo) || !is.finite(hi) || lo >= hi) {
+      next
+    }
+    sub <- joined[joined$area_code == ac, , drop = FALSE]
+    yrs <- seq.int(lo, hi - 1L)
+    covered <- vapply(
+      yrs,
+      function(y) any(sub$start_year <= y & sub$end_year > y),
+      logical(1)
+    )
+    if (!all(covered)) {
+      gapped_areas <- c(gapped_areas, ac)
+    }
+  }
+  testthat::expect_identical(gapped_areas, integer())
+})

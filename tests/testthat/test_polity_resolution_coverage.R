@@ -128,11 +128,12 @@ testthat::test_that("an absent polity is one no reporting area names", {
   # until whep#860 gave `F206-2011-2025` a row keyed on the aggregation bucket.
   testthat::expect_gt(nrow(absent), 100L)
   #
-  # 7 -> 21 with whep-polities d45990a3 (#1306), and 21 -> 62 with
-  # whep-polities@f480240b (#1671), which added 41 combined pre-FAOSTAT /
-  # whep-normalize reporting aggregates. None is a FAOSTAT area, so none has a
-  # crosswalk row to be absent from.
-  testthat::expect_equal(sum(absent$polity_type == "aggregate"), 62L)
+  # 7 -> 21 with whep-polities d45990a3 (#1306), 21 -> 62 with
+  # whep-polities@f480240b (#1671), 62 -> 87 with whep-polities@e106d404
+  # (PR #770), and 87 -> 88 with whep-polities@0d8dbab7 (PR #771), which added
+  # FAOF-1960-1961. None is a FAOSTAT area, so none has a crosswalk row to be
+  # absent from.
+  testthat::expect_equal(sum(absent$polity_type == "aggregate"), 88L)
 
   # The invariant that makes absence structural: no absent AGGREGATE carries a
   # prefix that any reporting area carries, so the row space has no slot to put
@@ -156,8 +157,8 @@ testthat::test_that("absent aggregates are label-reachable but for three", {
 
   # Combined pre-FAOSTAT reporting units resolve by the LABEL route instead of
   # by a FAOSTAT area code: they never had a reporting area code to be absent
-  # from. All 41 newly minted aggregates in whep-polities@f480240b are
-  # label-reachable (59 of 62).
+  # from. The newly minted aggregate FAOF-1960-1961 in whep-polities@0d8dbab7
+  # is label-reachable (85 of 88).
   testthat::expect_setequal(
     aggregates$polity_code[reachable],
     c(
@@ -166,18 +167,27 @@ testthat::test_that("absent aggregates are label-reachable but for three", {
       "AOI-1936-1941",
       "ATGKNA-1937-1960",
       "AUS-XVIC-1901-2025",
+      "BBRN-1888-1963",
       "BFCM-1920-1960",
+      "BFCM-1960-1961",
+      "BTFTO-1920-1957",
+      "BURIC-1934-1954",
       "CANUSA-1886-1949",
       "CCKCXR-1888-1958",
+      "CHNMC-1932-1945",
       "CHNT-1947-1949",
+      "CHNTW-1932-1945",
       "CHT-1949-1950",
       "CHT-1950-2025",
+      "CMRAEF-1919-1960",
       "CODRU-1922-1960",
       "COKTKL-1926-1965",
       "EGYSYR-1925-1961",
       "ESP-PEN-1833-2025",
       "ESP-PENC-1833-2025",
       "ESP-XPL-1833-2025",
+      "FAOF-1960-1961",
+      "FMSSG-1909-1946",
       "FNA-1912-1956",
       "FWI-1816-2025",
       "GABCOG-1912-1919",
@@ -188,7 +198,14 @@ testthat::test_that("absent aggregates are label-reachable but for three", {
       "GKMT-1884-1912",
       "GKMT-1912-1916",
       "GKMT-1916-1917",
+      "GMIC-1899-1914",
       "HIM4-1913-2025",
+      "IDN-BO-1951-1963",
+      "IDN-JMS-1800-1949",
+      "IDN-JO-1951-1963",
+      "IDN-JS-1800-1949",
+      "IDNG-1949-1963",
+      "INDCH-1954-1975",
       "INDPAK-1947-1949",
       "INDPAK-1949-1971",
       "JAMCYM-1863-1962",
@@ -200,15 +217,22 @@ testthat::test_that("absent aggregates are label-reachable but for three", {
       "KORP-1948-1953",
       "KORP-1953-2025",
       "LBY-CF-1943-1963",
+      "MARSM-1912-1956",
+      "MARTUN-1911-1956",
       "MASG-1946-1963",
       "MDGCOM-1886-1960",
       "MSRKNA-1937-1960",
       "NGBC-1916-1960",
+      "NGNC-1916-1961",
       "NRUBAN-1900-1952",
       "NZI-1926-1965",
       "PAPNG-1920-1949",
+      "PMS-1909-1946",
       "RHOD-1911-1953",
       "RPM-1934-1952",
+      "SENMLI-1919-1944",
+      "SGPCC-1903-1956",
+      "SGPCXR-1900-1958",
       "SOMBI-1908-1960",
       "SSM-1914-1945",
       "SYL-1920-1944",
@@ -219,6 +243,9 @@ testthat::test_that("absent aggregates are label-reachable but for three", {
       "TCDCAF-1919-1960",
       "UKCD-1800-2025",
       "USA-FLLA-1845-2025",
+      "VNM-AC-1887-1954",
+      "VNM-AT-1887-1954",
+      "VNM-CT-1887-1954",
       "WIF-1958-1962"
     )
   )

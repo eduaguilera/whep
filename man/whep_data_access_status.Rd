@@ -87,12 +87,44 @@ stored in any returned object or message.
 
 \subsection{Republishing restricted data}{
 
-Data read from the restricted board also carries the attribute
-\code{whep_access = "restricted"}. Pin upload code calls
-\code{\link[=whep_assert_publishable]{whep_assert_publishable()}} before writing, which refuses data carrying
-either mark. The marks survive \code{dplyr::filter()} and \code{dplyr::mutate()},
-but a summary can drop both, so whoever publishes derived data must check
-that no restricted input fed it.
+Data read from the restricted board carries the attribute
+\code{whep_access = "restricted"} and, for tables, the S3 class
+\code{whep_restricted_tbl} (or \code{whep_restricted_dt} for \code{data.table}) alongside
+the \code{data_access = "restricted"} column. Pin upload code calls
+\code{\link[=whep_assert_publishable]{whep_assert_publishable()}} before writing, which refuses any object
+carrying restricted provenance.
+
+Restricted provenance propagates automatically through supported derived-data
+operations, even when \code{data_access} is dropped:
+\itemize{
+\item \code{dplyr} row/column verbs (\code{filter}, \code{mutate}, \code{transmute}, \code{select},
+\code{rename}, \code{rename_with}, \code{relocate}, \code{arrange}, \verb{slice*}, \code{distinct},
+\code{count}, \code{tally}), grouping (\code{group_by}, \code{ungroup}, \code{rowwise}) and
+aggregations (\code{summarise} / \code{summarize}, \code{reframe});
+\item \code{dplyr} joins and set operations when the restricted table is on the
+left-hand side, or on the right-hand side while its \code{data_access} column
+is retained;
+\item \code{dplyr::bind_rows()} / \code{dplyr::bind_cols()} when the restricted table is
+first or retains \code{data_access}, and \code{vctrs::vec_rbind()} in any order;
+\item \code{tidyr} reshaping verbs (\code{pivot_wider}, \code{pivot_longer}, \code{complete},
+\code{expand}, \code{nest}, \code{unnest}, \code{drop_na}, \code{fill}, \code{replace_na}, \code{separate},
+\code{unite});
+\item base subsetting and renaming (\code{[}, \verb{[<-}, \verb{[[<-}, \verb{$<-}, \verb{names<-}),
+\code{as.data.frame()}, \code{tibble::as_tibble()}, \code{data.table::as.data.table()},
+\code{data.table} subsetting/aggregation and RDS round-trips (\code{saveRDS()} /
+\code{readRDS()}, including through \code{inst/scripts/prepare_upload.R}).
+}
+
+For operations where R's single-argument S3 dispatch cannot inspect a
+right-hand-side restricted input whose \code{data_access} column was already
+dropped (such as \code{dplyr::left_join(public, restricted_summary)},
+\code{dplyr::bind_rows(public, restricted_summary)}, \code{dplyr::semi_join(public, restricted)}, \code{data.table} right-joins, non-generic transforms, or reading
+back plain CSV/Parquet files without a \code{data_access} column), call
+\code{\link[=whep_carry_access]{whep_carry_access()}} to carry provenance from the inputs onto the result.
+
+Public inputs are returned unmarked for zero overhead, so absence of a
+restricted mark means provenance is \code{"unknown"} (see \code{\link[=whep_data_access]{whep_data_access()}}),
+not verified public provenance.
 }
 
 \subsection{Offering a restricted option (for package authors)}{

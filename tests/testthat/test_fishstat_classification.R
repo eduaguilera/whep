@@ -157,3 +157,243 @@ testthat::test_that("raw classification preserves flags, quantities and gaps", {
     class = "whep_fishstat_source_schema"
   )
 })
+
+testthat::test_that("species bridge covers all 50 official ISSCAAP groups", {
+  bridge <- .fishstat_species_bridge()
+  official <- c(
+    11L:13L,
+    21L:25L,
+    31L:39L,
+    41L:47L,
+    51L:58L,
+    61L:64L,
+    71L:77L,
+    81L:83L,
+    91L:94L
+  )
+  testthat::expect_equal(nrow(bridge), 50L)
+  testthat::expect_equal(bridge$isscaap_group, official)
+  testthat::expect_false(anyDuplicated(bridge$isscaap_group) > 0L)
+
+  expected <- tibble::tribble(
+    ~isscaap_group, ~item_cbs_code, ~classification_status,
+    11L,            2761L,          "classified",
+    12L,            2761L,          "classified",
+    13L,            2761L,          "classified",
+    21L,            2761L,          "classified",
+    22L,            2761L,          "classified",
+    23L,            2761L,          "classified",
+    24L,            2761L,          "classified",
+    25L,            2761L,          "classified",
+    31L,            2762L,          "classified",
+    32L,            2762L,          "classified",
+    33L,            2762L,          "classified",
+    34L,            2762L,          "classified",
+    35L,            2763L,          "classified",
+    36L,            2763L,          "classified",
+    37L,            2763L,          "classified",
+    38L,            2762L,          "classified",
+    39L,            2764L,          "classified",
+    41L,            2765L,          "classified",
+    42L,            2765L,          "classified",
+    43L,            2765L,          "classified",
+    44L,            2765L,          "classified",
+    45L,            2765L,          "classified",
+    46L,            2765L,          "classified",
+    47L,            2765L,          "classified",
+    51L,            2767L,          "classified",
+    52L,            2767L,          "classified",
+    53L,            2767L,          "classified",
+    54L,            2767L,          "classified",
+    55L,            2767L,          "classified",
+    56L,            2767L,          "classified",
+    57L,            2766L,          "classified",
+    58L,            2767L,          "classified",
+    61L,            NA_integer_,    "held_scope",
+    62L,            NA_integer_,    "held_scope",
+    63L,            NA_integer_,    "held_scope",
+    64L,            NA_integer_,    "held_scope",
+    71L,            2769L,          "classified",
+    72L,            NA_integer_,    "held_scope",
+    73L,            NA_integer_,    "held_scope",
+    74L,            2769L,          "classified",
+    75L,            2769L,          "classified",
+    76L,            2769L,          "classified",
+    77L,            2769L,          "classified",
+    81L,            NA_integer_,    "held_scope",
+    82L,            NA_integer_,    "held_scope",
+    83L,            NA_integer_,    "held_scope",
+    91L,            2775L,          "classified",
+    92L,            2775L,          "classified",
+    93L,            2775L,          "classified",
+    94L,            2775L,          "classified"
+  )
+  got <- bridge |>
+    dplyr::transmute(
+      isscaap_group = as.integer(.data$isscaap_group),
+      item_cbs_code = as.integer(.data$item_cbs_code),
+      classification_status = as.character(.data$classification_status)
+    )
+  testthat::expect_equal(got, expected)
+
+  cbs_codes <- stats::na.omit(got$item_cbs_code)
+  testthat::expect_true(all(cbs_codes %in% whep::items_cbs$item_cbs_code))
+})
+
+testthat::test_that("held ISSCAAP groups and nonfood forms never leak to CBS", {
+  bridge <- .fishstat_species_bridge()
+  commodities <- tibble::tribble(
+    ~Code,            ~ISSCAAP,
+    "291.1.5.29",     81L,
+    "291.1.5.10",     82L,
+    "291.9.7.10",     83L,
+    "411.11.9.9.99",  82L,
+    "411.12.9.9.99",  81L,
+    "034.9.9.9.99",   83L,
+    "411.13.1.10",    61L,
+    "411.13.1.20",    62L,
+    "411.13.1.30",    63L,
+    "411.13.1.90",    64L,
+    "081.42.3.1.10",  61L,
+    "081.99.1.1.90",  64L,
+    "034.9.9.72",     72L,
+    "034.9.9.73",     73L,
+    "291.9.6.10",     39L,
+    "291.9.9.20",     47L,
+    "291.9.9.30",     57L,
+    "081.99.1.1.901", 39L,
+    "411.14.1.90",    77L,
+    "411.15",         77L
+  )
+  out <- whep:::.fishstat_classify(commodities, bridge)
+  testthat::expect_equal(nrow(out), nrow(commodities))
+  testthat::expect_true(all(out$classification_status == "held_scope"))
+  testthat::expect_true(all(is.na(out$item_cbs_code)))
+})
+
+testthat::test_that("species oils preserve species and target oil CBS", {
+  bridge <- .fishstat_species_bridge()
+  commodities <- tibble::tribble(
+    ~Code,           ~ISSCAAP,
+    "411.12.4.4.10", 24L,
+    "411.11.5.1.19", 31L,
+    "411.11.5.2.19", 32L,
+    "411.11.5.8.70", 38L,
+    "411.12.5.8.70", 38L
+  )
+  out <- whep:::.fishstat_classify(commodities, bridge)
+  testthat::expect_true(all(out$classification_status == "classified"))
+  testthat::expect_equal(
+    out$species_item_cbs_code,
+    c(2761L, 2762L, 2762L, 2762L, 2762L)
+  )
+  testthat::expect_equal(
+    out$item_cbs_code,
+    c(2781L, 2782L, 2782L, 2782L, 2781L)
+  )
+})
+
+testthat::test_that("bridge rejects bad status and malformed CBS codes", {
+  commodity <- tibble::tibble(Code = "034.1.5.2.19", ISSCAAP = 32L)
+  bridge <- .fishstat_species_bridge()
+
+  held_with_code <- bridge
+  held_with_code$item_cbs_code[held_with_code$isscaap_group == 82L] <- 2782L
+  testthat::expect_error(
+    whep:::.fishstat_classify(commodity, held_with_code),
+    class = "whep_fishstat_classification"
+  )
+
+  classified_missing_code <- bridge
+  classified_missing_code$item_cbs_code[
+    classified_missing_code$isscaap_group == 32L
+  ] <- NA_integer_
+  testthat::expect_error(
+    whep:::.fishstat_classify(commodity, classified_missing_code),
+    class = "whep_fishstat_classification"
+  )
+
+  implicit_missing <- tibble::tibble(
+    isscaap_group = 32L,
+    item_cbs_code = NA_integer_
+  )
+  testthat::expect_error(
+    whep:::.fishstat_classify(commodity, implicit_missing),
+    class = "whep_fishstat_classification"
+  )
+
+  non_numeric_code <- bridge |>
+    dplyr::mutate(item_cbs_code = as.character(.data$item_cbs_code))
+  non_numeric_code$item_cbs_code[non_numeric_code$isscaap_group == 32L] <- "bad"
+  testthat::expect_error(
+    whep:::.fishstat_classify(commodity, non_numeric_code),
+    class = "whep_fishstat_classification"
+  )
+})
+
+testthat::test_that("candidate items conserve mass and reject malformed keys", {
+  bridge <- .fishstat_species_bridge()
+  commodities <- tibble::tribble(
+    ~Code,          ~ISSCAAP,
+    "034.1.4.3.20", 23L,
+    "411.11.5.2.19", 32L,
+    "291.1.5.10",   82L
+  )
+  trade <- tibble::tribble(
+    ~TRADE_FLOW.ALPHA_CODE, ~COUNTRY_REPORTER.UN_CODE, ~COMMODITY.FAO_CODE,
+    ~MEASURE, ~PERIOD, ~STATUS, ~VALUE,
+    "I", 724L, "034.1.4.3.20",  "Q_tpw", 2023L, "A", 12.5,
+    "E", 724L, "411.11.5.2.19", "Q_tpw", 2023L, "E", 3.25,
+    "I", 724L, "291.1.5.10",    "Q_tpw", 2023L, "A", 4.0,
+    "E", 724L, "999.99",        "Q_tpw", 2023L, "X", 1.25
+  )
+  out <- whep:::.fishstat_candidate_items(trade, commodities, bridge)
+  testthat::expect_equal(nrow(out), nrow(trade))
+  testthat::expect_equal(sum(out$value), sum(trade$VALUE))
+  testthat::expect_equal(
+    out$classification_status,
+    c("classified", "classified", "held_scope", "unmapped_commodity")
+  )
+  testthat::expect_equal(out$item_cbs_code, c(2761L, 2782L, NA_integer_, NA))
+
+  empty_sel <- whep:::.fishstat_candidate_items(
+    dplyr::mutate(trade, TRADE_FLOW.ALPHA_CODE = "R"),
+    commodities,
+    bridge
+  )
+  testthat::expect_equal(nrow(empty_sel), 0L)
+
+  na_reporter <- trade[1, ]
+  na_reporter$COUNTRY_REPORTER.UN_CODE <- NA_integer_
+  testthat::expect_error(
+    whep:::.fishstat_candidate_items(na_reporter, commodities, bridge),
+    class = "whep_fishstat_source_schema"
+  )
+
+  na_commodity <- trade[1, ]
+  na_commodity$COMMODITY.FAO_CODE <- NA_character_
+  testthat::expect_error(
+    whep:::.fishstat_candidate_items(na_commodity, commodities, bridge),
+    class = "whep_fishstat_source_schema"
+  )
+
+  num_commodity <- trade[1, ] |>
+    dplyr::mutate(COMMODITY.FAO_CODE = 411.15)
+  testthat::expect_error(
+    whep:::.fishstat_candidate_items(num_commodity, commodities, bridge),
+    class = "whep_fishstat_source_schema"
+  )
+
+  na_period <- trade[1, ]
+  na_period$PERIOD <- NA_integer_
+  testthat::expect_error(
+    whep:::.fishstat_candidate_items(na_period, commodities, bridge),
+    class = "whep_fishstat_source_schema"
+  )
+
+  dup_trade <- dplyr::bind_rows(trade[1, ], trade[1, ])
+  testthat::expect_error(
+    whep:::.fishstat_candidate_items(dup_trade, commodities, bridge),
+    class = "whep_fishstat_source_schema"
+  )
+})

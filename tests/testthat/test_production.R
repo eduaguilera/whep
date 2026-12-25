@@ -277,13 +277,19 @@ testthat::test_that("get_primary_residues resolves a short-form area label", {
 })
 
 testthat::test_that(".residue_polity_from_label resolves each label in its own year", {
-  # A label's referent moves, so alias lookup is asked per (label, year).
-  # "Tanzania" resolves to TZA-1961-1964 (Tanganyika) in 1961 and TZA-1964-2025
-  # from 1964 on; an unknown label stays NA.
+  # whep#1613: "Tanzania" in the frozen FAOSTAT-derived pin carries FAOSTAT
+  # area 215 (Tanganyika + Zanzibar, verified 50/50 crops to 0.0 t in
+  # 1961-1963), so it resolves via FAOSTAT canonical mapping to F215-1961-1964
+  # in 1961-1963 and TZA-1964-2025 from 1964 on; 1960 (outside FAOSTAT) and an
+  # unknown label stay NA.
   dt <- tibble::tribble(
     ~year, ~area,         ~polity_code,
+    1960L, "Tanzania",    NA_character_,
     1961L, "Tanzania",    NA_character_,
+    1963L, "Tanzania",    NA_character_,
+    1964L, "Tanzania",    NA_character_,
     2000L, "Tanzania",    NA_character_,
+    1961L, "Tanganyika",  NA_character_,
     2000L, "Nowhereland", NA_character_,
     2000L, "Spain",       "ESP-1800-2025"
   )
@@ -292,8 +298,19 @@ testthat::test_that(".residue_polity_from_label resolves each label in its own y
 
   testthat::expect_equal(
     out$polity_code,
-    c("TZA-1961-1964", "TZA-1964-2025", NA_character_, "ESP-1800-2025")
+    c(
+      NA_character_,
+      "F215-1961-1964",
+      "F215-1961-1964",
+      "TZA-1964-2025",
+      "TZA-1964-2025",
+      "TZA-1961-1964",
+      NA_character_,
+      "ESP-1800-2025"
+    )
   )
+  # Source `area` strings stay untouched as provenance.
+  testthat::expect_identical(out$area, dt$area)
   testthat::expect_identical(names(out), names(dt))
 })
 
@@ -605,5 +622,129 @@ testthat::test_that("pin recovery and no-area warning run natively on polity_cod
   testthat::expect_error(
     whep:::.residue_gross_from_recovered(zero_rate),
     class = "whep_residue_pin_recovery"
+  )
+})
+
+testthat::test_that("Tanzania 1961-1964 pin resolves to F215-1961-1964 then TZA-1964-2025 (#1613)", {
+  pin_fixture <- tibble::tribble(
+    ~Year, ~Area,      ~Item_prod,       ~Item_cbs,             ~Item_cbs_crop,     ~Name_biomass, ~Product_residue, ~Prod_ygpit_Mg, ~Area_ygpit_ha,
+    1961L, "Tanzania", "Sugar cane",     "Sugar cane",          "Sugar cane",       "Sugarcane",   "Product",        387370,         15000,
+    1961L, "Tanzania", "Sugar cane",     "Other crop residues", "Sugar cane",       "Sugarcane",   "Residue",        156885,         NA_real_,
+    1961L, "Tanzania", "Oil palm fruit", "Oil, palm fruit",     "Oil, palm fruit",  "Oil palm",    "Product",        9000,           1100,
+    1961L, "Tanzania", "Oil palm fruit", "Firewood",            "Oil, palm fruit",  "Oil palm",    "Residue",        36258,          NA_real_,
+    1961L, "Tanzania", "Peas, dry",      "Straw",               "Peas",             "Pea",         "Residue",        90,             NA_real_,
+    1963L, "Tanzania", "Sugar cane",     "Sugar cane",          "Sugar cane",       "Sugarcane",   "Product",        631092,         20200,
+    1963L, "Tanzania", "Sugar cane",     "Other crop residues", "Sugar cane",       "Sugarcane",   "Residue",        255592,         NA_real_,
+    1964L, "Tanzania", "Sugar cane",     "Sugar cane",          "Sugar cane",       "Sugarcane",   "Product",        770322,         25780,
+    1964L, "Tanzania", "Sugar cane",     "Other crop residues", "Sugar cane",       "Sugarcane",   "Residue",        311980,         NA_real_
+  )
+  local_mocked_bindings(whep_read_file = function(name, ...) pin_fixture)
+
+  testthat::expect_no_warning(
+    out <- suppressMessages(whep::get_primary_residues(
+      source = "pin",
+      non_cereal_residue = "pin"
+    ))
+  )
+
+  testthat::expect_false(anyNA(out$polity_code))
+  testthat::expect_false(anyNA(out$reporting_polity_code))
+  testthat::expect_false(anyNA(out$area_code))
+  testthat::expect_true(all(out$area_code == 215L))
+
+  pre_union <- dplyr::filter(out, .data$year %in% c(1961L, 1963L))
+  post_union <- dplyr::filter(out, .data$year == 1964L)
+  testthat::expect_true(all(pre_union$polity_code == "F215-1961-1964"))
+  testthat::expect_true(
+    all(pre_union$reporting_polity_code == "F215-1961-1964")
+  )
+  testthat::expect_true(all(post_union$polity_code == "TZA-1964-2025"))
+  testthat::expect_true(
+    all(post_union$reporting_polity_code == "TZA-1964-2025")
+  )
+
+  cane_61 <- dplyr::filter(
+    out,
+    .data$year == 1961L,
+    .data$item_cbs_code_crop == 2536L
+  )
+  testthat::expect_equal(cane_61$value_dm, 387370 * 0.14)
+  testthat::expect_equal(cane_61$method_residue, "hassuani_2005_provisional")
+
+  palm_61 <- dplyr::filter(
+    out,
+    .data$year == 1961L,
+    .data$item_cbs_code_crop == 254L
+  )
+  testthat::expect_equal(palm_61$method_residue, "malaysia_nbs_per_product")
+  testthat::expect_gt(palm_61$value_dm, 0)
+
+  # CBS destiny split conserves production == feed + other_uses on F215.
+  cbs_el <- whep:::.residue_cbs_elements(pre_union) |>
+    tidyr::pivot_wider(
+      names_from = "element",
+      values_from = "value",
+      values_fill = 0
+    )
+  testthat::expect_true(all(cbs_el$polity_code == "F215-1961-1964"))
+  testthat::expect_equal(cbs_el$production, cbs_el$feed + cbs_el$other_uses)
+})
+
+testthat::test_that("pin alias resolution refuses duplicate Tanzania labels in the same year (#1613)", {
+  both_labels <- tibble::tribble(
+    ~year, ~area,                         ~item_prod,  ~prod_ygpit_mg,
+    1961L, "United Republic of Tanzania", "Peas, dry", 50,
+    1961L, "Tanzania",                    "Peas, dry", 50
+  )
+
+  testthat::expect_error(
+    whep:::.resolve_pin_polity(both_labels),
+    class = "whep_residue_pin_duplicate_polity"
+  )
+
+  # Distinct years or repeated rows of the same label do not collide.
+  distinct_years <- tibble::tribble(
+    ~year, ~area,                         ~item_prod,  ~prod_ygpit_mg,
+    1961L, "Tanzania",                    "Peas, dry", 50,
+    1961L, "Tanzania",                    "Maize",     80,
+    1964L, "United Republic of Tanzania", "Peas, dry", 60
+  )
+  resolved <- suppressMessages(whep:::.resolve_pin_polity(distinct_years))
+  testthat::expect_equal(
+    resolved$polity_code,
+    c("F215-1961-1964", "F215-1961-1964", "TZA-1964-2025")
+  )
+})
+
+testthat::test_that("Tanzania pin handles out-of-window year and missing anchor product (#1613)", {
+  pre_fao <- tibble::tribble(
+    ~Year, ~Area,      ~Item_prod,  ~Item_cbs, ~Item_cbs_crop, ~Name_biomass, ~Product_residue, ~Prod_ygpit_Mg,
+    1960L, "Tanzania", "Peas, dry", "Straw",   "Peas",         "Pea",         "Residue",        10
+  )
+  local_mocked_bindings(whep_read_file = function(name, ...) pre_fao)
+
+  testthat::expect_warning(
+    out <- suppressMessages(whep::get_primary_residues(
+      source = "pin",
+      non_cereal_residue = "pin"
+    )),
+    "resolved to no area"
+  )
+  testthat::expect_true(is.na(out$polity_code))
+  testthat::expect_true(is.na(out$reporting_polity_code))
+  testthat::expect_true(is.na(out$area_code))
+
+  orphan_cane <- tibble::tribble(
+    ~Year, ~Area,      ~Item_prod,   ~Item_cbs,             ~Item_cbs_crop, ~Name_biomass, ~Product_residue, ~Prod_ygpit_Mg,
+    1961L, "Tanzania", "Sugar cane", "Other crop residues", "Sugar cane",   "Sugarcane",   "Residue",        156885
+  )
+  local_mocked_bindings(whep_read_file = function(name, ...) orphan_cane)
+
+  testthat::expect_error(
+    suppressMessages(whep::get_primary_residues(
+      source = "pin",
+      non_cereal_residue = "pin"
+    )),
+    class = "whep_residue_anchor_no_product"
   )
 })

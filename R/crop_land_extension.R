@@ -683,11 +683,11 @@ attribute_fallow_to_crops <- function(cropgrids, fallow_total, alloc_weight) {
   )
   cg_key <- paste(cg$polity_code, cg$item_cbs_code, sep = "\r")
   wt <- as.numeric(alloc_weight$weight)[match(cg_key, wt_key)]
-  wt[is.na(wt)] <- 0
-
   fal <- as.numeric(fallow_total$fallow_ha)[
     match(cg$polity_code, as.character(fallow_total$polity_code))
   ]
+  .check_fallow_attribution(fal, wt, fallow_total)
+  wt[is.na(wt)] <- 0
   fal[is.na(fal)] <- 0
 
   wsum_by_pol <- tapply(wt, cg$polity_code, sum, na.rm = TRUE)
@@ -701,6 +701,41 @@ attribute_fallow_to_crops <- function(cropgrids, fallow_total, alloc_weight) {
     harvested_ha = cg$harvested_ha
   ) |>
     dplyr::arrange(.data$polity_code, .data$item_cbs_code)
+}
+
+# Positive fallow that reaches no crop turns every fallow hectare into zero
+# while `physical_ha >= cropped_physical_ha` still holds on every row
+# (whep#1034). Only checked when positive fallow was supplied and `cropgrids`
+# has rows, so a zero-fallow table or empty cropgrids passes unchanged.
+.check_fallow_attribution <- function(fal, wt, fallow_total) {
+  if (length(fal) == 0L || !any(fallow_total$fallow_ha > 0, na.rm = TRUE)) {
+    return(invisible(NULL))
+  }
+  check_inputs_supplied(
+    tibble::tibble(fallow_ha = fal),
+    c(fallow_total = "fallow_ha"),
+    details = c(
+      i = "No {.arg fallow_total} polity matched {.arg cropgrids}, so
+           reported fallow would become zero everywhere.",
+      i = "Key {.arg fallow_total} on the same {.field polity_code}
+           vocabulary as {.arg cropgrids}."
+    )
+  )
+  has_fal <- !is.na(fal) & fal > 0
+  # Tested on the join rather than the value: an explicit matched weight of 0
+  # is a real answer (downstream reconciliation checks it directly), whereas no
+  # matching row at all is a key mismatch (e.g. item_prod_code vs item_cbs_code).
+  check_inputs_supplied(
+    tibble::tibble(weight_joined = as.numeric(!is.na(wt[has_fal]))),
+    c(alloc_weight = "weight_joined"),
+    details = c(
+      i = "No {.arg alloc_weight} row matched any crop in a polity with
+           positive fallow, so reported fallow would become zero everywhere.",
+      i = "Key {.arg alloc_weight} on the same {.field polity_code} and
+           {.field item_cbs_code} values as {.arg cropgrids}."
+    )
+  )
+  invisible(NULL)
 }
 
 #' Build agro-climatic, rainfed-gated fallow allocation weights.

@@ -1260,9 +1260,10 @@ build_crop_residues <- function(
 
 # Source labels are read once to make local pin-source codes. Resolved rows
 # match only on canonical reporting polity and year. The bounded legacy
-# adapter retains unresolved source rows (not pseudo-polities), with a warning
-# listing the exact label/year/code. Tanzania 1961-1963 is unresolved in this
-# pin; deciding its reported territory is separate work (whep#458, #684).
+# adapter retains any still-unresolved source rows (not pseudo-polities), with
+# a warning listing the exact label/year/code. Tanzania 1961-1963 now resolves
+# to `F215-1961-1964` at Boundary 1 in `.resolve_pin_polity()` (whep#1613), so
+# zero rows in the frozen 2025 pin trigger this fallback.
 .residue_anchor_keys <- function(residue, products) {
   labels <- unique(c(residue[["area"]], products[["area"]]))
   residue <- .residue_anchor_identity(residue, labels)

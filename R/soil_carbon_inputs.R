@@ -145,6 +145,19 @@
 #'   `data$manure` must be keyed on cells (`sub_territory` a `"lon_lat"` cell
 #'   id) under `"livestock"`; a national stream aborts. Recorded in
 #'   `method_manure_placement`.
+#' @param residue_anchor How the turnkey NPP reader prices sugar cane (`156`)
+#'   and oil palm fruit (`254`) residues. `"ensemble"` (default) keeps the
+#'   existing `calculate_crop_npp()` ensemble unchanged. `"cbs_anchored"`
+#'   prices both crops with the commodity-balance field-measurement anchors of
+#'   [get_primary_residues()] (Hassuani, da Silva & Neves 2005, 0.14 t DM per
+#'   t fresh sugar cane stalk; Agensi Inovasi Malaysia 2013, 60 Mt DM /
+#'   83.09 Mt fresh oil palm fruit bunches; whep#1653), reducing global
+#'   cropland soil-returned residue carbon by 20.1 Tg C (2010) and 31.6 Tg C
+#'   (2020), root carbon by 12.5 Tg C (2010) and 19.8 Tg C (2020), and
+#'   soil-returned residue plus root nitrogen by 0.56 Tg N (2010) and 0.89 Tg N
+#'   (2020). Passing `"cbs_anchored"` alongside a pre-computed `data$npp`
+#'   aborts rather than silently ignoring the argument. Recorded in
+#'   `method_residue_anchor` (`"supplied"` when `data$npp` is supplied).
 #' @param example If `TRUE`, return a small fixture instead of reading remote
 #'   data. Defaults to `FALSE`.
 #'
@@ -158,8 +171,8 @@
 #'   `input_cn` times it is their carbon), `residue_n_mgn_ha_yr` and
 #'   `root_n_mgn_ha_yr` (the soil-returned residue and root nitrogen within
 #'   it, `NA` where unknown), `humified_fraction`, `method_c_input`,
-#'   `method_unspatialized`, `method_crop_weights`, `method_manure_placement`
-#'   and
+#'   `method_unspatialized`, `method_crop_weights`, `method_manure_placement`,
+#'   `method_residue_anchor` and
 #'   `crop_area_ha` -- the crop's area at that grain on the basis the
 #'   densities are computed on: the FAOSTAT-renormalised cell area where a
 #'   national harvested area was supplied, the spatialized area otherwise, so
@@ -179,23 +192,27 @@ build_soil_carbon_inputs <- function(
   method_unspatialized = c("fodder_pattern", "reallocate", "drop"),
   method_crop_weights = c("spatialized", "static"),
   method_manure_placement = c("livestock", "crop_area"),
+  residue_anchor = c("ensemble", "cbs_anchored"),
   example = FALSE
 ) {
   resolution <- rlang::arg_match(resolution)
   method_unspatialized <- rlang::arg_match(method_unspatialized)
   method_crop_weights <- rlang::arg_match(method_crop_weights)
   method_manure_placement <- rlang::arg_match(method_manure_placement)
+  residue_anchor <- rlang::arg_match(residue_anchor)
   if (isTRUE(example)) {
     return(.example_soil_carbon_inputs())
   }
   .sci_check_weight_layers(data, method_crop_weights)
+  .sci_check_residue_anchor(data, residue_anchor)
   out <- .sci_build(
     resolution,
     data,
     years,
     method = method_unspatialized,
     weights = method_crop_weights,
-    manure = method_manure_placement
+    manure = method_manure_placement,
+    residue_anchor = residue_anchor
   )
   .attach_polity_label_meta(out)
 }
@@ -215,10 +232,11 @@ build_soil_carbon_inputs <- function(
   reduce = NULL,
   method = "fodder_pattern",
   weights = "spatialized",
-  manure = "livestock"
+  manure = "livestock",
+  residue_anchor = "ensemble"
 ) {
   .crop_alloc_check_years(years)
-  d <- .sci_resolve_inputs(data, years, weights, method, manure)
+  d <- .sci_resolve_inputs(data, years, weights, method, manure, residue_anchor)
   components <- .sci_assemble_components(d$npp, d$manure)
   .sci_grid_and_finalise(components, d, resolution, reduce, method)
 }
@@ -245,6 +263,22 @@ build_soil_carbon_inputs <- function(
              supply {.code data$gridded_crops} instead."
       ),
       class = "whep_sci_weight_layer_mismatch"
+    )
+  }
+  invisible(NULL)
+}
+
+.sci_check_residue_anchor <- function(data, residue_anchor) {
+  if (!identical(residue_anchor, "ensemble") && !is.null(data$npp)) {
+    cli::cli_abort(
+      c(
+        "{.code data$npp} is pre-computed and ignores
+         {.arg residue_anchor} = {.val {residue_anchor}}.",
+        i = "Omit {.code data$npp} to build NPP with
+             {.code residue_anchor = 'cbs_anchored'}, or pre-compute
+             {.code data$npp} with that anchor."
+      ),
+      class = "whep_sci_residue_anchor_conflict"
     )
   }
   invisible(NULL)
@@ -334,7 +368,8 @@ build_soil_carbon_inputs <- function(
       .sci_finalise(resolution, d_yr$residue_humification, method) |>
       dplyr::mutate(
         method_crop_weights = d_yr$method_crop_weights,
-        method_manure_placement = d_yr$manure_placement
+        method_manure_placement = d_yr$manure_placement,
+        method_residue_anchor = d_yr$method_residue_anchor
       )
     collapsed <- if (is.null(reduce)) {
       gridded
@@ -905,13 +940,14 @@ build_soil_carbon_inputs <- function(
   years = NULL,
   weights = "spatialized",
   method = "fodder_pattern",
-  manure = "livestock"
+  manure = "livestock",
+  residue_anchor = "ensemble"
 ) {
   purrr::walk(
     data[c("npp", "manure", "harvested_area", "gridded_crops")],
     .crop_alloc_table_years
   )
-  npp <- data$npp %||% .sci_read_npp(years)
+  npp <- data$npp %||% .sci_read_npp(years, residue_anchor = residue_anchor)
   harvested_area <- data$harvested_area %||%
     (if (is.null(data$npp)) .sci_read_harvested_area(years) else NULL)
   sup <- .sci_resolve_support(data$country_grid)
@@ -932,12 +968,17 @@ build_soil_carbon_inputs <- function(
     fodder_patterns = fodder_patterns,
     npp = npp,
     manure = if (manure == "crop_area") {
-      data$manure %||% .sci_read_manure(years)
+      data$manure %||% .sci_read_manure(years, residue_anchor = residue_anchor)
     },
     cell_manure = if (manure == "livestock") {
       .sci_cell_manure_inputs(data, years)
     },
     manure_placement = manure,
+    method_residue_anchor = if (is.null(data$npp)) {
+      residue_anchor
+    } else {
+      "supplied"
+    },
     country_grid = sup$country_grid,
     raw_support = sup$raw_support,
     year_aware_support = sup$year_aware_support,
@@ -1800,8 +1841,16 @@ build_soil_carbon_inputs <- function(
 # and root dry matter) -> calculate_residue_destinies() (the soil-returned
 # residue fraction) -> calculate_npp_carbon_nitrogen() (the carbon partition,
 # including residue_soil_c_t, root_c_t and weed_npp_c_t).
-.sci_read_npp <- function(years = NULL) {
-  .sci_npp_from_primary_prod(get_primary_production(years = years), years)
+.sci_read_npp <- function(
+  years = NULL,
+  residue_anchor = c("ensemble", "cbs_anchored")
+) {
+  residue_anchor <- rlang::arg_match(residue_anchor)
+  .sci_npp_from_primary_prod(
+    get_primary_production(years = years),
+    years,
+    residue_anchor = residue_anchor
+  )
 }
 
 # FAOSTAT national harvested area (ha) per (area_code, item_prod_code, year),
@@ -1840,10 +1889,15 @@ build_soil_carbon_inputs <- function(
 
 # Run the crop-NPP carbon chain on a get_primary_production() table and keep the
 # soil-carbon input columns build_soil_carbon_inputs() consumes.
-.sci_npp_from_primary_prod <- function(primary_prod, years = NULL) {
+.sci_npp_from_primary_prod <- function(
+  primary_prod,
+  years = NULL,
+  residue_anchor = c("ensemble", "cbs_anchored")
+) {
+  residue_anchor <- rlang::arg_match(residue_anchor)
   out <- primary_prod |>
     .sci_crop_prod_wide(years) |>
-    .sci_crop_npp() |>
+    .sci_crop_npp(residue_anchor = residue_anchor) |>
     calculate_residue_destinies(method = "recovery_regional") |>
     calculate_npp_carbon_nitrogen()
   # Keep the nitrogen of the two components that carry carbon here
@@ -1878,7 +1932,11 @@ build_soil_carbon_inputs <- function(
 # Before whep#1609 the lined non-cereals ran the ensemble here while the CBS
 # ran `"ipcc"`: on the same 2010 production the soil chain booked 778 Tg DM
 # of their residue against the CBS model's 699 Tg.
-.sci_crop_npp <- function(wide) {
+.sci_crop_npp <- function(
+  wide,
+  residue_anchor = c("ensemble", "cbs_anchored")
+) {
+  residue_anchor <- rlang::arg_match(residue_anchor)
   codes <- as.character(wide$item_prod_code)
   cereal <- codes %in% .residue_cereal_codes()
   lined <- !cereal & codes %in% .residue_ipcc_line_codes()
@@ -1887,7 +1945,10 @@ build_soil_carbon_inputs <- function(
   if (any(cereal)) {
     parts[[length(parts) + 1L]] <- wide[cereal, ] |>
       .sci_paddy_basis(1 / .rice_milled_extraction_rate()) |>
-      calculate_crop_npp(residue_method = .cbs_cereal_residue_method()) |>
+      calculate_crop_npp(
+        residue_method = .cbs_cereal_residue_method(),
+        residue_anchor = residue_anchor
+      ) |>
       .sci_paddy_basis(.rice_milled_extraction_rate()) |>
       dplyr::mutate(
         crop_npp_dm_t = .data$product_dm_t +
@@ -1898,11 +1959,15 @@ build_soil_carbon_inputs <- function(
   if (any(lined)) {
     parts[[length(parts) + 1L]] <- calculate_crop_npp(
       wide[lined, ],
-      residue_method = .sci_residue_method(.cbs_non_cereal_residue_method())
+      residue_method = .sci_residue_method(.cbs_non_cereal_residue_method()),
+      residue_anchor = residue_anchor
     )
   }
   if (any(other) || length(parts) == 0L) {
-    parts[[length(parts) + 1L]] <- calculate_crop_npp(wide[other, ])
+    parts[[length(parts) + 1L]] <- calculate_crop_npp(
+      wide[other, ],
+      residue_anchor = residue_anchor
+    )
   }
   dplyr::bind_rows(parts)
 }
@@ -2063,7 +2128,7 @@ build_soil_carbon_inputs <- function(
 # harvested area. The `crop` it emits is the item_prod_code, so it resolves
 # straight back through .sci_manure_crop_prod_code(). The housed litter-using
 # streams are bedded with the straw .sci_bedding_supply() traces (whep#1005).
-.sci_read_manure <- function(years = NULL) {
+.sci_read_manure <- function(years = NULL, residue_anchor = "ensemble") {
   production <- get_primary_production(years = years)
   intake <- get_feed_intake(
     grain = "national",
@@ -2082,7 +2147,11 @@ build_soil_carbon_inputs <- function(
     gridded = list(
       crops = .sci_manure_crop_layer(.cb_to_polity_only(production))
     ),
-    bedding = .sci_bedding_supply(production, years)
+    bedding = .sci_bedding_supply(
+      production,
+      years,
+      residue_anchor = residue_anchor
+    )
   )$applied
 }
 
@@ -2093,10 +2162,15 @@ build_soil_carbon_inputs <- function(
 # not also counted as soil-returned residue. calculate_residue_destinies()'s
 # default bedding rule is the Wirsenius (2000) Table 3.21 share. The manure
 # territory is the stringified area_code (see .manure_territory_to_area_code()).
-.sci_bedding_supply <- function(production, years = NULL) {
+.sci_bedding_supply <- function(
+  production,
+  years = NULL,
+  residue_anchor = c("ensemble", "cbs_anchored")
+) {
+  residue_anchor <- rlang::arg_match(residue_anchor)
   production |>
     .sci_crop_prod_wide(years) |>
-    .sci_crop_npp() |>
+    .sci_crop_npp(residue_anchor = residue_anchor) |>
     calculate_residue_destinies(method = "recovery_regional") |>
     dplyr::transmute(
       year = as.integer(.data$year),

@@ -106,9 +106,14 @@ writes.
 \code{"observed"}, \code{"interpolated"}, \code{"carried"}. Reserved for the gap
 rule; this contract only names the vocabulary.
 \item \code{treatment_value}: how the row's value was obtained, \code{"observed"}
-(reported by the unit) or \code{"reconstructed"} (derived by the source,
-e.g. from a national total). \code{NA} when the source does not say, which is
-every source today; it is never defaulted to \code{"observed"}.
+(directly reported by the unit or transcribed from official
+statistics) or \code{"reconstructed"} (derived, balanced, estimated, or
+disaggregated by the source, e.g. the \code{legacy_balanced} Latin
+American panel, Eurostat rows flagged \code{"e"} or \code{"f"}, or JRC rows
+flagged \code{calculated_value}, \code{calculated_region}, or
+\code{calculated_crop}). \code{NA} only when provenance is genuinely unknown
+(such as legacy pins written before provenance stamping or rows with
+no reported value); never defaulted to \code{"observed"}.
 \item \code{value_flag}: a free-text data-quality flag, \code{NA} when the row is
 clean.
 }

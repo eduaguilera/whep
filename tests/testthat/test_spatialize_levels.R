@@ -6389,3 +6389,513 @@ testthat::test_that("level-0 year-aware polity grid keeps unkeyed historical and
     class = "whep_error_containment_overlap"
   )
 })
+
+testthat::test_that("level-0 polity grid keeps NA area_code polities and legacy fold warns per year (#1318)", {
+  # Representative whep#1318 colonial/historical polities carrying explicit
+  # area_code = NA_integer_, alongside an overlap-layer aggregate (F237) and a
+  # crosswalk reporting-area subnational (MAR-XESH) sharing a cell with ESH.
+  unkeyed_sup <- tibble::tribble(
+    ~lon,   ~lat,   ~polity_code,         ~area_code,  ~start_year, ~end_year, ~cell_area_ha, ~land_area_ha, ~polity_area_ha, ~support_role,
+    -4.25,  14.25,  "AOF-1895-1960",      NA_integer_,       1895L,     1960L,        100000,         90000,           90000,   "partition",
+    16.25,   4.25,  "AEF-1910-1960",      NA_integer_,       1910L,     1960L,        100000,         85000,           85000,   "partition",
+    30.25,  15.25,  "SUD-1899-1934",      NA_integer_,       1899L,     1934L,        100000,         80000,           80000,   "partition",
+    48.75,  40.25,  "AZE-SSR-1920-1991",  NA_integer_,       1920L,     1991L,        100000,         75000,           75000,   "partition",
+    105.75, 21.25,  "F237-1954-1975",     237L,              1954L,     1975L,        100000,         95000,           95000,     "overlap",
+    -11.25, 27.75,  "MAR-XESH-1975-2025", 143L,              1975L,     2025L,        100000,         60000,           60000,     "overlap",
+    -11.25, 27.75,  "ESH-1975-2025",      205L,              1975L,     2025L,        100000,         40000,           40000,   "partition"
+  )
+  part_only <- dplyr::filter(unkeyed_sup, .data$support_role == "partition")
+
+  # Native geographic_key = "polity" keeps every NA area_code polity on both
+  # explicit partition input and default role = "all" + active_polities.
+  part_grid <- whep::read_level_country_grid(
+    level = 0L,
+    support = part_only,
+    grid_vintage = "year_aware",
+    geographic_key = "polity"
+  )
+  testthat::expect_false("area_code" %in% names(part_grid))
+  testthat::expect_setequal(
+    part_grid$polity_code,
+    c(
+      "AOF-1895-1960",
+      "AEF-1910-1960",
+      "SUD-1899-1934",
+      "AZE-SSR-1920-1991",
+      "ESH-1975-2025"
+    )
+  )
+  testthat::expect_equal(
+    part_grid$cell_area_frac,
+    rep(1, nrow(part_grid)),
+    tolerance = 1e-12
+  )
+
+  testthat::local_mocked_bindings(
+    read_polycell_support = function(..., role = "partition") {
+      if (identical(role, "all")) unkeyed_sup else part_only
+    },
+    .package = "whep"
+  )
+  active_1955 <- c(
+    "AOF-1895-1960",
+    "AEF-1910-1960",
+    "AZE-SSR-1920-1991",
+    "F237-1954-1975"
+  )
+  grid_1955 <- whep::read_level_country_grid(
+    level = 0L,
+    reference_year = 1955L,
+    grid_vintage = "year_aware",
+    geographic_key = "polity",
+    active_polities = active_1955
+  )
+  testthat::expect_setequal(grid_1955$polity_code, active_1955)
+  testthat::expect_equal(
+    grid_1955$cell_area_frac,
+    rep(1, length(active_1955)),
+    tolerance = 1e-12
+  )
+
+  # Overlap reporting-area subnational (MAR-XESH) + neighbor (ESH) conserve 1.0.
+  grid_mar <- whep::read_level_country_grid(
+    level = 0L,
+    reference_year = 2000L,
+    grid_vintage = "year_aware",
+    geographic_key = "polity",
+    active_polities = c("MAR-XESH-1975-2025", "ESH-1975-2025")
+  ) |>
+    dplyr::arrange(.data$polity_code)
+  testthat::expect_identical(
+    grid_mar$polity_code,
+    c("ESH-1975-2025", "MAR-XESH-1975-2025")
+  )
+  testthat::expect_equal(
+    grid_mar$cell_area_frac,
+    c(0.4, 0.6),
+    tolerance = 1e-12
+  )
+
+  # Legacy reporting_area fold never drops unkeyed polities silently: it warns
+  # with the per-year Mha range and names the largest unkeyed polity, while
+  # polity_cell_support_map.csv keeps AZE-SSR-1920-1991 under USSR (228) in
+  # 1961-1990.
+  warns <- character()
+  legacy <- suppressMessages(withCallingHandlers(
+    whep::read_level_country_grid(
+      level = 0L,
+      support = part_only,
+      grid_vintage = "year_aware",
+      geographic_key = "reporting_area"
+    ),
+    warning = function(w) {
+      warns <<- c(warns, conditionMessage(w))
+      invokeRestart("muffleWarning")
+    }
+  ))
+  testthat::expect_true(any(grepl("Per year, the dropped land ranges", warns)))
+  testthat::expect_true(any(grepl("AOF-1895-1960", warns)))
+  legacy_1961 <- whep:::.filter_country_grid_year(legacy, 1961L)
+  testthat::expect_true(228L %in% legacy_1961$area_code)
+})
+
+# --- Depth border-cell overlap diagnostic & opt-in reconciliation (#1343) ----
+
+# Four 4,000-ha cells exercising every #1343 regime offline:
+#   (10.25, 40.25) interior province only (exact 4,000 ha) -> untouched
+#   (10.75, 40.25) border cell with exact partition (2,500 + 1,500) -> untouched
+#   (11.25, 40.25) over-full prov x national cell (3,000 + 1,500 = 4,500 ha,
+#                  +12.5%) with water/ice layers so accounting identity is tested
+#   (11.75, 40.25) intra-country multi-province overlap (2,200 + 2,000 = 4,200
+#                  ha, +5%) with zero national neighbor -> untouched by cap_national
+.lv_border_overlap_fixture <- function() {
+  world <- tibble::tribble(
+    ~polycell_id, ~cell_id,  ~lon,  ~lat,    ~polity_code, ~start_year, ~end_year, ~cell_area_ha, ~polity_area_ha, ~land_area_ha, ~inland_water_ha, ~ice_area_ha,
+    "JPN@1",            1L, 10.25, 40.25, "JPN-1952-2025",       1952L,     2025L,          4000,            4000,          3800,              200,            0,
+    "JPN@2",            2L, 10.75, 40.25, "JPN-1952-2025",       1952L,     2025L,          4000,            2500,          2400,              100,            0,
+    "USA@2",            2L, 10.75, 40.25, "USA-1959-2025",       1952L,     2025L,          4000,            1500,          1400,              100,            0,
+    "JPN@3",            3L, 11.25, 40.25, "JPN-1952-2025",       1952L,     2025L,          4000,            2500,          2250,              250,            0,
+    "USA@3",            3L, 11.25, 40.25, "USA-1959-2025",       1952L,     2025L,          4000,            1500,          1200,              200,          100,
+    "JPN@4",            4L, 11.75, 40.25, "JPN-1952-2025",       1952L,     2025L,          4000,            4000,          4000,                0,            0
+  )
+  provinces <- tibble::tribble(
+    ~polycell_id, ~cell_id,  ~lon,  ~lat,       ~polity_code, ~start_year, ~end_year, ~cell_area_ha, ~polity_area_ha, ~land_area_ha, ~inland_water_ha, ~ice_area_ha,
+    "AICHI@1",          1L, 10.25, 40.25, "JPN-23-1871-2025",       1952L,     2025L,          4000,            4000,          3800,              200,            0,
+    "AICHI@2",          2L, 10.75, 40.25, "JPN-23-1871-2025",       1952L,     2025L,          4000,            2500,          2400,              100,            0,
+    "AICHI@3",          3L, 11.25, 40.25, "JPN-23-1871-2025",       1952L,     2025L,          4000,            3000,          2700,              300,            0,
+    "AICHI@4",          4L, 11.75, 40.25, "JPN-23-1871-2025",       1952L,     2025L,          4000,            2200,          2200,                0,            0,
+    "GIFU@4",           4L, 11.75, 40.25, "JPN-21-1871-2025",       1952L,     2025L,          4000,            2000,          2000,                0,            0
+  ) |>
+    dplyr::mutate(layers_supplied = "water,ice")
+  list(
+    world = world,
+    provinces = provinces,
+    edges = .lv_containment(),
+    prov_codes = c("JPN-23-1871-2025", "JPN-21-1871-2025")
+  )
+}
+
+testthat::test_that("border_overlap default is bit-for-bit identical to dilute (#1343)", {
+  fx <- .lv_border_overlap_fixture()
+  comp_default <- suppressMessages(whep:::.level_compose_support(
+    fx$world,
+    fx$provinces,
+    fx$edges
+  ))
+  comp_dilute <- suppressMessages(whep:::.level_compose_support(
+    fx$world,
+    fx$provinces,
+    fx$edges,
+    border_overlap = "dilute"
+  ))
+  testthat::expect_identical(comp_default, comp_dilute)
+
+  testthat::local_mocked_bindings(
+    read_polycell_support = function(...) fx$world,
+    .read_subnational_support = function(...) fx$provinces,
+    .package = "whep"
+  )
+  grid_default <- suppressMessages(whep::read_level_country_grid(
+    level = 1L,
+    containment = fx$edges,
+    geographic_key = "polity"
+  ))
+  grid_dilute <- suppressMessages(whep::read_level_country_grid(
+    level = 1L,
+    containment = fx$edges,
+    geographic_key = "polity",
+    border_overlap = "dilute"
+  ))
+  testthat::expect_identical(grid_default, grid_dilute)
+})
+
+testthat::test_that(".level_border_overlap_summary detects over-full cells and dilution (#1343)", {
+  fx <- .lv_border_overlap_fixture()
+  composed <- suppressMessages(whep:::.level_compose_support(
+    fx$world,
+    fx$provinces,
+    fx$edges
+  ))
+
+  by_year <- whep:::.level_border_overlap_summary(
+    composed,
+    fx$prov_codes,
+    year = 2015L
+  )
+  testthat::expect_identical(nrow(by_year), 2L)
+  testthat::expect_identical(by_year$year, c(2015L, 2015L))
+  # Sorted descending by excess_frac: cell 3 (+12.5%) then cell 4 (+5%).
+  testthat::expect_equal(by_year$lon, c(11.25, 11.75))
+  testthat::expect_equal(by_year$excess_ha, c(500, 200))
+  testthat::expect_equal(by_year$excess_frac, c(0.125, 0.05))
+  testthat::expect_identical(by_year$has_national_neighbor, c(TRUE, FALSE))
+  # Cell 3 dilution: diluted = 2700 / (2700 + 1200), capped = 2700 / (2700 + 800).
+  testthat::expect_equal(by_year$diluted_share[[1L]], 2700 / 3900)
+  testthat::expect_equal(by_year$capped_share[[1L]], 2700 / 3500)
+  testthat::expect_equal(
+    by_year$share_dilution[[1L]],
+    2700 / 3500 - 2700 / 3900
+  )
+  # Cell 4 has no national neighbor so cap_national leaves share unchanged (1.0).
+  testthat::expect_equal(by_year$share_dilution[[2L]], 0)
+
+  # Epoch mode (year = NULL) returns exact aligned intervals.
+  by_epoch <- whep:::.level_border_overlap_summary(
+    composed,
+    fx$prov_codes,
+    year = NULL
+  )
+  testthat::expect_identical(nrow(by_epoch), 2L)
+  testthat::expect_identical(by_epoch$start_year, c(1952L, 1952L))
+  testthat::expect_identical(by_epoch$end_year, c(2025L, 2025L))
+
+  # High tolerance returns typed zero-row tibble in both modes.
+  zero_yr <- whep:::.level_border_overlap_summary(
+    composed,
+    fx$prov_codes,
+    year = 2015L,
+    tol = 0.2
+  )
+  zero_ep <- whep:::.level_border_overlap_summary(
+    composed,
+    fx$prov_codes,
+    year = NULL,
+    tol = 0.2
+  )
+  testthat::expect_identical(nrow(zero_yr), 0L)
+  testthat::expect_true("year" %in% names(zero_yr))
+  testthat::expect_identical(nrow(zero_ep), 0L)
+  testthat::expect_true(all(c("start_year", "end_year") %in% names(zero_ep)))
+
+  # Static support without interval columns populates NA_integer_ bounds.
+  static <- dplyr::select(composed, -"start_year", -"end_year")
+  by_static <- whep:::.level_border_overlap_summary(static, fx$prov_codes)
+  testthat::expect_identical(nrow(by_static), 2L)
+  testthat::expect_true(all(is.na(by_static$start_year)))
+  testthat::expect_true(all(is.na(by_static$end_year)))
+
+  # Invalid tol / year arguments abort cleanly.
+  testthat::expect_error(
+    whep:::.level_border_overlap_summary(composed, fx$prov_codes, tol = -0.1),
+    "tol"
+  )
+  testthat::expect_error(
+    whep:::.level_border_overlap_summary(
+      composed,
+      fx$prov_codes,
+      year = 2015.5
+    ),
+    "year"
+  )
+})
+
+testthat::test_that("cap_national caps national border overlap and preserves invariants (#1343)", {
+  fx <- .lv_border_overlap_fixture()
+  capped <- suppressMessages(whep:::.level_compose_support(
+    fx$world,
+    fx$provinces,
+    fx$edges,
+    border_overlap = "cap_national"
+  ))
+
+  # Cell 3 national neighbor scaled by (4000 - 3000) / 1500 = 2/3 across all layers.
+  usa3 <- dplyr::filter(
+    capped,
+    .data$lon == 11.25,
+    .data$polity_code == "USA-1959-2025"
+  )
+  testthat::expect_equal(usa3$polity_area_ha, 1000, tolerance = 1e-12)
+  testthat::expect_equal(usa3$land_area_ha, 800, tolerance = 1e-12)
+  testthat::expect_equal(usa3$inland_water_ha, 400 / 3, tolerance = 1e-12)
+  testthat::expect_equal(usa3$ice_area_ha, 200 / 3, tolerance = 1e-12)
+  # Territory = land + water + ice accounting invariant holds across every row.
+  testthat::expect_equal(
+    capped$polity_area_ha,
+    capped$land_area_ha + capped$inland_water_ha + capped$ice_area_ha,
+    tolerance = 1e-12
+  )
+
+  # Exact-partition cell 2, interior cell 1, and intra-country cell 4 are untouched.
+  usa2 <- dplyr::filter(
+    capped,
+    .data$lon == 10.75,
+    .data$polity_code == "USA-1959-2025"
+  )
+  testthat::expect_equal(usa2$polity_area_ha, 1500)
+  testthat::expect_equal(usa2$land_area_ha, 1400)
+  aichi1 <- dplyr::filter(capped, .data$lon == 10.25)
+  testthat::expect_equal(aichi1$land_area_ha, 3800)
+
+  # Post-cap diagnostic has 0 over-full prov x national cells; only cell 4 remains.
+  after <- whep:::.level_border_overlap_summary(
+    capped,
+    fx$prov_codes,
+    year = 2015L
+  )
+  testthat::expect_identical(nrow(after), 1L)
+  testthat::expect_equal(after$lon, 11.75)
+  testthat::expect_false(after$has_national_neighbor)
+
+  # Idempotent: applying cap_national a second time is a bit-for-bit no-op.
+  capped2 <- suppressMessages(whep:::.level_reconcile_border(
+    capped,
+    fx$prov_codes,
+    border_overlap = "cap_national"
+  ))
+  testthat::expect_identical(capped, capped2)
+
+  # End-to-end read_level_country_grid() conserves sum(cell_area_frac) <= 1 and
+  # delivers exact un-diluted share in cell 3 via both composed and supplied paths.
+  testthat::local_mocked_bindings(
+    read_polycell_support = function(...) fx$world,
+    .read_subnational_support = function(...) fx$provinces,
+    .package = "whep"
+  )
+  grid_composed <- suppressMessages(whep::read_level_country_grid(
+    level = 1L,
+    containment = fx$edges,
+    geographic_key = "polity",
+    border_overlap = "cap_national"
+  ))
+  comp_raw <- suppressMessages(whep:::.level_compose_support(
+    fx$world,
+    fx$provinces,
+    fx$edges
+  ))
+  grid_supplied <- suppressMessages(whep::read_level_country_grid(
+    level = 1L,
+    support = comp_raw,
+    containment = fx$edges,
+    geographic_key = "polity",
+    border_overlap = "cap_national"
+  ))
+  testthat::expect_equal(
+    dplyr::arrange(
+      grid_composed,
+      .data$lon,
+      .data$lat,
+      .data$level_polity_code
+    ),
+    dplyr::arrange(
+      grid_supplied,
+      .data$lon,
+      .data$lat,
+      .data$level_polity_code
+    ),
+    tolerance = 1e-12
+  )
+  cell_sums <- grid_composed |>
+    dplyr::summarise(s = sum(.data$cell_area_frac), .by = c("lon", "lat"))
+  testthat::expect_true(all(cell_sums$s <= 1 + 1e-12))
+  aichi3 <- dplyr::filter(grid_composed, .data$lon == 11.25)
+  testthat::expect_equal(aichi3$cell_area_frac, 2700 / 3500, tolerance = 1e-12)
+})
+
+testthat::test_that("cap_national aligns non-coinciding epochs and floors room at zero (#1343)", {
+  # National neighbor spans 1952-2025; province only enters in 1980-2025.
+  # Only 1980-2025 is over-full (3,000 + 1,500 > 4,000); 1952-1980 stays intact.
+  sup <- tibble::tribble(
+    ~polycell_id, ~cell_id,  ~lon,  ~lat,       ~polity_code, ~start_year, ~end_year, ~cell_area_ha, ~polity_area_ha, ~land_area_ha,
+    "USA@1",            1L, 11.25, 40.25,    "USA-1959-2025",       1952L,     2025L,          4000,            1500,          1500,
+    "AICHI@1",          1L, 11.25, 40.25, "JPN-23-1871-2025",       1980L,     2025L,          4000,            3000,          3000,
+    # Cell 2: province alone exceeds cell_area_ha beside national neighbor -> floor at 0.
+    "USA@2",            2L, 12.25, 40.25,    "USA-1959-2025",       1952L,     2025L,          4000,             500,           500,
+    "AICHI@2",          2L, 12.25, 40.25, "JPN-23-1871-2025",       1952L,     2025L,          4000,            4100,          4100
+  )
+  rec <- suppressMessages(whep:::.level_reconcile_border(
+    sup,
+    "JPN-23-1871-2025",
+    border_overlap = "cap_national"
+  ))
+  usa1 <- rec |>
+    dplyr::filter(.data$lon == 11.25, .data$polity_code == "USA-1959-2025") |>
+    dplyr::arrange(.data$start_year)
+  testthat::expect_identical(usa1$start_year, c(1952L, 1980L))
+  testthat::expect_identical(usa1$end_year, c(1980L, 2025L))
+  testthat::expect_equal(usa1$land_area_ha, c(1500, 1000))
+
+  usa2 <- dplyr::filter(
+    rec,
+    .data$lon == 12.25,
+    .data$polity_code == "USA-1959-2025"
+  )
+  testthat::expect_equal(usa2$land_area_ha, 0)
+  testthat::expect_equal(usa2$polity_area_ha, 0)
+
+  grid <- suppressMessages(whep::read_level_country_grid(
+    level = 1L,
+    support = sup,
+    containment = .lv_containment(),
+    geographic_key = "polity",
+    border_overlap = "cap_national"
+  ))
+  testthat::expect_equal(
+    dplyr::filter(grid, .data$lon == 11.25)$cell_area_frac,
+    0.75,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    dplyr::filter(grid, .data$lon == 12.25)$cell_area_frac,
+    1,
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("border_overlap guards reject invalid modes, level 0, nested, and double claims (#1343)", {
+  fx <- .lv_border_overlap_fixture()
+  composed <- suppressMessages(whep:::.level_compose_support(
+    fx$world,
+    fx$provinces,
+    fx$edges
+  ))
+
+  testthat::expect_error(
+    whep::read_level_country_grid(
+      level = 1L,
+      support = composed,
+      containment = fx$edges,
+      geographic_key = "polity",
+      border_overlap = "invalid"
+    ),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::read_level_country_grid(
+      level = 0L,
+      support = fx$world,
+      geographic_key = "reporting_area",
+      border_overlap = "cap_national"
+    ),
+    class = "whep_level0_border_overlap"
+  )
+
+  # Nested support refuses cap_national cleanly.
+  nested <- dplyr::bind_rows(
+    dplyr::mutate(fx$world[1L, ], container_area_frac = NA_real_),
+    dplyr::mutate(fx$provinces[1L, ], container_area_frac = 1)
+  )
+  testthat::expect_error(
+    whep::read_level_country_grid(
+      level = 1L,
+      support = nested,
+      containment = fx$edges,
+      geographic_key = "polity",
+      border_overlap = "cap_national"
+    ),
+    class = "whep_level_border_overlap_nested"
+  )
+
+  # Double-claim gate still fires before border capping (both rules).
+  clashing <- dplyr::bind_rows(composed, fx$world[1L, ])
+  testthat::expect_error(
+    whep::read_level_country_grid(
+      level = 1L,
+      support = clashing,
+      containment = fx$edges,
+      geographic_key = "polity",
+      double_claim = "co_presence",
+      border_overlap = "cap_national"
+    ),
+    class = "whep_level_support_double_claim"
+  )
+  testthat::expect_error(
+    whep::read_level_country_grid(
+      level = 1L,
+      support = clashing,
+      containment = fx$edges,
+      geographic_key = "polity",
+      double_claim = "measured",
+      border_overlap = "cap_national"
+    ),
+    class = "whep_level_support_double_claim"
+  )
+
+  # active_polities filters inactive overlap rows BEFORE cap_national runs.
+  dup_world <- dplyr::bind_rows(
+    fx$world,
+    fx$world |>
+      dplyr::filter(.data$lon == 11.25, .data$polity_code == "USA-1959-2025") |>
+      dplyr::mutate(
+        polycell_id = "DUP@3",
+        polity_code = "CAN-1949-2025"
+      )
+  )
+  testthat::local_mocked_bindings(
+    read_polycell_support = function(...) dup_world,
+    .read_subnational_support = function(...) fx$provinces,
+    .package = "whep"
+  )
+  grid_active <- suppressMessages(whep::read_level_country_grid(
+    level = 1L,
+    containment = fx$edges,
+    geographic_key = "polity",
+    active_polities = c(fx$prov_codes, "USA-1959-2025"),
+    border_overlap = "cap_national"
+  ))
+  aichi3_active <- dplyr::filter(grid_active, .data$lon == 11.25)
+  testthat::expect_equal(
+    aichi3_active$cell_area_frac,
+    2700 / 3500,
+    tolerance = 1e-12
+  )
+})

@@ -932,3 +932,51 @@ testthat::test_that("legacy area_code input normalizes at Boundary 1 to identica
   testthat::expect_false("area_code" %in% names(ext_area))
   testthat::expect_equal(ext_area, ext_pol)
 })
+
+# ---- whep#1034: an absent embedded or direct GLEAM energy stage --------------
+
+testthat::test_that("an absent embedded or direct energy stage cannot coalesce to zero", {
+  hierarchy <- suppressWarnings(.energy_hierarchy())
+
+  # Rename energy_type = "embedded" so no embedded factor matches any grouping.
+  # Unguarded, coalesce(ef_embedded, 0) + coalesce(ef_direct, 0) returns
+  # positive ef_total from the direct stage alone while all embedded CO2 vanishes.
+  drifted_emb <- dplyr::mutate(
+    whep::gleam_energy_use_ef,
+    energy_type = dplyr::if_else(
+      .data$energy_type == "embedded",
+      "feed_embedded",
+      .data$energy_type
+    )
+  )
+  unguarded_emb <- testthat::with_mocked_bindings(
+    .energy_intensity_by_country(hierarchy, factors = drifted_emb),
+    check_inputs_supplied = function(data, ...) invisible(data)
+  )
+  expect_supplied_guard(
+    identity = nrow(unguarded_emb) > 0L &&
+      all(is.finite(unguarded_emb$ef_total)) &&
+      any(unguarded_emb$ef_total > 0),
+    guard = .energy_intensity_by_country(hierarchy, factors = drifted_emb)
+  )
+
+  # Same shape for the direct stage: zeroed everywhere for bovine.
+  zero_dir <- dplyr::mutate(
+    whep::gleam_energy_use_ef,
+    emission_factor = dplyr::if_else(
+      .data$species == "large_ruminants" & .data$energy_type == "direct",
+      0,
+      .data$emission_factor
+    )
+  )
+  testthat::expect_error(
+    .energy_intensity_by_country(hierarchy, factors = zero_dir),
+    class = "whep_absent_input"
+  )
+  cnd <- rlang::catch_cnd(
+    .energy_intensity_by_country(hierarchy, factors = drifted_emb),
+    classes = "whep_absent_input"
+  )
+  testthat::expect_s3_class(cnd, "whep_absent_input")
+  testthat::expect_identical(cnd$absent, "ef_embedded")
+})

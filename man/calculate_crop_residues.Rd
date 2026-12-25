@@ -7,7 +7,9 @@
 calculate_crop_residues(
   x,
   method = c("ensemble", "ipcc", "ratio"),
-  weights = list(w_ipcc = 0.5)
+  weights = list(w_ipcc = 0.5),
+  residue_anchor = c("ensemble", "cbs_anchored"),
+  ipcc_crop_scope = c("core", "extended")
 )
 }
 \arguments{
@@ -22,14 +24,34 @@ modern-variety adjustment.}
 
 \item{weights}{Named list; \code{w_ipcc} is the IPCC weight in the ensemble (0-1,
 default 0.5), used only when \code{method = "ensemble"}.}
+
+\item{residue_anchor}{How sugar cane (\code{156}) and oil palm fruit (\code{254})
+residues are priced: \code{"ensemble"} (default, keeps \code{method} unchanged for
+all crops) or \code{"cbs_anchored"} (replaces those two crops with the
+commodity-balance field-measurement anchors from \code{\link[=get_primary_residues]{get_primary_residues()}}:
+0.14 t DM per t fresh sugar cane stalk, Hassuani, da Silva & Neves 2005,
+Proc. ISSCT 25, p. 394; and 60 Mt DM / 83.09 Mt fresh oil palm fruit
+bunches, Agensi Inovasi Malaysia 2013, National Biomass Strategy 2020,
+Exhibit 1; whep#1653). Recorded in \code{method_residue_anchor}.}
+
+\item{ipcc_crop_scope}{Which \code{ipcc_crop_mapping} items enter the IPCC linear
+residue model: \code{"core"} (default, keeps the 62 \code{crop_group = "Other"} rows
+added in whep#1437 at \code{ipcc_crop = NA} so published values stay unchanged)
+or \code{"extended"} (fills missing \code{ipcc_crop} from \code{ipcc_crop_extended}:
+\code{Cotton}, \code{Other_fiber}, \code{Permanent_crops}, \code{Fodder_crops}, \code{Vegetables};
+whep#1498). Note that \code{Cotton}, \code{Other_fiber}, \code{Permanent_crops} and
+\code{Vegetables} carry \verb{assumed, unverified} lines in \code{ipcc_residue_coefs},
+and only \code{Fodder_crops} cites IPCC (2006/2019) Table 11.2. Recorded in
+\code{method_ipcc_crop_scope}.}
 }
 \value{
 The input tibble with \code{product_dm_t}, \code{yield_dm_t_ha}, \code{residue_dm_t},
-\code{method_residue} and \code{method_residue_group}. The latter is \code{"ipcc_group"}
-for an item with an IPCC crop group, and \code{"unmapped_uncorrected"} for one
-without: that item gets no irrigation or modern-variety residue correction
-(both are keyed on the crop group), which is not the same as a correction
-that was computed and found to be 1.
+\code{method_residue}, \code{method_residue_anchor}, \code{method_ipcc_crop_scope} and
+\code{method_residue_group}. The latter is \code{"ipcc_group"} for an item with an
+IPCC crop group, and \code{"unmapped_uncorrected"} for one without: that item
+gets no irrigation or modern-variety residue correction (both are keyed on
+the crop group), which is not the same as a correction that was computed
+and found to be 1.
 }
 \description{
 Estimates crop residue dry matter from production and area using an ensemble

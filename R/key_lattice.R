@@ -215,10 +215,10 @@ check_keys_complete <- function(
   if (is.null(.by)) {
     return(character(0))
   }
-  if (!rlang::is_character(.by)) {
+  if (!rlang::is_character(.by) || anyNA(.by)) {
     cli::cli_abort("{.arg .by} must be a character vector or {.code NULL}.")
   }
-  .by
+  unique(.by)
 }
 
 # Resolve `expected` to a tibble of expected key rows. A named list becomes the
@@ -247,8 +247,22 @@ check_keys_complete <- function(
 }
 
 .lattice_check_args <- function(data, wanted, by_cols, max_gaps) {
-  if (!is.numeric(max_gaps) || length(max_gaps) != 1L || max_gaps < 0) {
+  if (
+    !is.numeric(max_gaps) ||
+      length(max_gaps) != 1L ||
+      is.na(max_gaps) ||
+      max_gaps < 0
+  ) {
     cli::cli_abort("{.arg max_gaps} must be a single non-negative number.")
+  }
+  overlap <- intersect(by_cols, names(wanted))
+  if (length(overlap) > 0L) {
+    cli::cli_abort(c(
+      "{cli::qty(length(overlap))}Column{?s} {.field {overlap}}
+       cannot appear in both {.arg .by} and {.arg expected}.",
+      i = "Group on {.arg .by} and list the varying lattice keys in
+           {.arg expected}."
+    ))
   }
   needed <- c(by_cols, names(wanted))
   absent <- needed[!purrr::map_lgl(needed, \(col) rlang::has_name(data, col))]
@@ -288,7 +302,7 @@ check_keys_complete <- function(
   }
   n_groups <- .lattice_n_distinct(data, by_cols)
   n_tuples <- .lattice_n_distinct(data, c(by_cols, key_cols))
-  n_tuples == n_groups * nrow(wanted)
+  as.numeric(n_tuples) == as.numeric(n_groups) * as.numeric(nrow(wanted))
 }
 
 # Distinct tuple count over `cols`, without copying the frame. No columns means
@@ -325,41 +339,64 @@ check_keys_complete <- function(
 }
 
 # Stage 3: enumerate the gaps, expanding the lattice for the incomplete groups
-# only.
+# only. Refuses before cross-joining when the exact gap count already exceeds
+# `max_gaps`, so an almost-empty wide lattice cannot OOM before aborting.
 .lattice_enumerate_gaps <- function(observed, wanted, by_cols, max_gaps) {
   key_cols <- names(wanted)
   if (length(by_cols) == 0L) {
     return(.lattice_anti_join(wanted, observed, key_cols, max_gaps))
   }
-  groups <- .lattice_incomplete_groups(observed, wanted, by_cols, key_cols)
-  full <- dplyr::cross_join(groups, wanted)
+  incomplete <- .lattice_incomplete_groups(observed, wanted, by_cols, key_cols)
+  if (incomplete$n_gaps == 0) {
+    return(.lattice_no_gaps(observed, wanted, by_cols))
+  }
+  if (incomplete$n_gaps > max_gaps) {
+    .lattice_abort_max_gaps(incomplete$n_gaps, max_gaps)
+  }
+  full <- dplyr::cross_join(incomplete$groups, wanted)
   .lattice_anti_join(full, observed, c(by_cols, key_cols), max_gaps)
 }
 
 # The groups that cannot be complete, by count alone: a group carrying fewer
 # distinct in-lattice keys than the lattice requires is missing at least one.
-# Counting first is what keeps the expansion proportional to the defect rather
-# than to the table.
+# Taking the complement of complete groups against all observed groups keeps
+# groups with zero in-lattice keys visible, and gives the exact gap count
+# before any cross-join is allocated.
 .lattice_incomplete_groups <- function(observed, wanted, by_cols, key_cols) {
-  observed |>
+  counts <- observed |>
     dplyr::semi_join(wanted, by = key_cols) |>
-    dplyr::count(dplyr::pick(dplyr::all_of(by_cols)), name = "n_keys") |>
-    dplyr::filter(.data$n_keys < nrow(wanted)) |>
+    dplyr::count(dplyr::pick(dplyr::all_of(by_cols)), name = "n_keys")
+  n_wanted <- nrow(wanted)
+  complete <- counts |>
+    dplyr::filter(.data$n_keys == n_wanted) |>
     dplyr::select(dplyr::all_of(by_cols))
+  groups <- dplyr::anti_join(
+    dplyr::distinct(observed[by_cols]),
+    complete,
+    by = by_cols
+  )
+  present <- sum(as.numeric(counts$n_keys[counts$n_keys < n_wanted]))
+  n_gaps <- as.numeric(nrow(groups)) * as.numeric(n_wanted) - present
+  list(groups = groups, n_gaps = n_gaps)
 }
 
 .lattice_anti_join <- function(full, observed, join_cols, max_gaps) {
   gaps <- dplyr::anti_join(full, observed, by = join_cols)
   if (nrow(gaps) > max_gaps) {
-    cli::cli_abort(c(
-      "{nrow(gaps)} expected keys are missing, more than {.arg max_gaps}
-       ({max_gaps}).",
-      i = "An input this incomplete is an absent input, not a lattice with
-           gaps in it; enumerating every missing key helps nobody.",
-      i = "Raise {.arg max_gaps} to see them anyway."
-    ))
+    .lattice_abort_max_gaps(nrow(gaps), max_gaps)
   }
   dplyr::arrange(gaps, dplyr::pick(dplyr::all_of(join_cols)))
+}
+
+.lattice_abort_max_gaps <- function(n_gaps, max_gaps) {
+  n_label <- format(n_gaps, scientific = FALSE, trim = TRUE)
+  cli::cli_abort(c(
+    "{n_label} expected keys are missing, more than {.arg max_gaps}
+     ({max_gaps}).",
+    i = "An input this incomplete is an absent input, not a lattice with
+         gaps in it; enumerating every missing key helps nobody.",
+    i = "Raise {.arg max_gaps} to see them anyway."
+  ))
 }
 
 # Name the MISSING keys, not the rows that arrived. The keys are what sends a

@@ -58,12 +58,44 @@
 #'
 #' ## Republishing restricted data
 #'
-#' Data read from the restricted board also carries the attribute
-#' `whep_access = "restricted"`. Pin upload code calls
-#' [whep_assert_publishable()] before writing, which refuses data carrying
-#' either mark. The marks survive `dplyr::filter()` and `dplyr::mutate()`,
-#' but a summary can drop both, so whoever publishes derived data must check
-#' that no restricted input fed it.
+#' Data read from the restricted board carries the attribute
+#' `whep_access = "restricted"` and, for tables, the S3 class
+#' `whep_restricted_tbl` (or `whep_restricted_dt` for `data.table`) alongside
+#' the `data_access = "restricted"` column. Pin upload code calls
+#' [whep_assert_publishable()] before writing, which refuses any object
+#' carrying restricted provenance.
+#'
+#' Restricted provenance propagates automatically through supported derived-data
+#' operations, even when `data_access` is dropped:
+#'
+#' - `dplyr` row/column verbs (`filter`, `mutate`, `transmute`, `select`,
+#'   `rename`, `rename_with`, `relocate`, `arrange`, `slice*`, `distinct`,
+#'   `count`, `tally`), grouping (`group_by`, `ungroup`, `rowwise`) and
+#'   aggregations (`summarise` / `summarize`, `reframe`);
+#' - `dplyr` joins and set operations when the restricted table is on the
+#'   left-hand side, or on the right-hand side while its `data_access` column
+#'   is retained;
+#' - `dplyr::bind_rows()` / `dplyr::bind_cols()` when the restricted table is
+#'   first or retains `data_access`, and `vctrs::vec_rbind()` in any order;
+#' - `tidyr` reshaping verbs (`pivot_wider`, `pivot_longer`, `complete`,
+#'   `expand`, `nest`, `unnest`, `drop_na`, `fill`, `replace_na`, `separate`,
+#'   `unite`);
+#' - base subsetting and renaming (`[`, `[<-`, `[[<-`, `$<-`, `names<-`),
+#'   `as.data.frame()`, `tibble::as_tibble()`, `data.table::as.data.table()`,
+#'   `data.table` subsetting/aggregation and RDS round-trips (`saveRDS()` /
+#'   `readRDS()`, including through `inst/scripts/prepare_upload.R`).
+#'
+#' For operations where R's single-argument S3 dispatch cannot inspect a
+#' right-hand-side restricted input whose `data_access` column was already
+#' dropped (such as `dplyr::left_join(public, restricted_summary)`,
+#' `dplyr::bind_rows(public, restricted_summary)`, `dplyr::semi_join(public,
+#' restricted)`, `data.table` right-joins, non-generic transforms, or reading
+#' back plain CSV/Parquet files without a `data_access` column), call
+#' [whep_carry_access()] to carry provenance from the inputs onto the result.
+#'
+#' Public inputs are returned unmarked for zero overhead, so absence of a
+#' restricted mark means provenance is `"unknown"` (see [whep_data_access()]),
+#' not verified public provenance.
 #'
 #' ## Offering a restricted option (for package authors)
 #'
@@ -132,11 +164,17 @@ whep_data_access_status <- function(check = TRUE) {
 #' Refuse to publish restricted data
 #'
 #' @description
-#' Abort if `data` was read from the restricted board, so it cannot be
-#' uploaded as a public pin. Data counts as restricted when it carries the
-#' attribute `whep_access = "restricted"` or a `data_access` column holding
-#' `"restricted"`, both of which [whep_read_file()] sets. Pin upload scripts
-#' (`inst/scripts/prepare_upload.R`) call it before writing.
+#' Abort if `data` carries restricted-input provenance, so it cannot be
+#' uploaded as a public pin. Data counts as restricted when it carries a
+#' restricted table class (`whep_restricted_tbl` / `whep_restricted_dt`), a
+#' `whep_access` or `data_access` attribute equal to `"restricted"`, a
+#' `data_access` (or join-suffixed `data_access.*`) column holding
+#' `"restricted"`, or a nested/listed element carrying any of those marks.
+#' Pin upload scripts (`inst/scripts/prepare_upload.R`) call it before writing.
+#'
+#' Passing this guard means no restricted provenance was detected; it does not
+#' certify unmarked data as verified public provenance (see
+#' [whep_data_access()]).
 #'
 #' @inheritSection whep_data_access_status Restricted access
 #'
@@ -154,16 +192,10 @@ whep_data_access_status <- function(check = TRUE) {
 #' restricted <- tibble::tibble(x = 1:3, data_access = "restricted")
 #' try(whep_assert_publishable(restricted))
 whep_assert_publishable <- function(data) {
-  marked <- isTRUE(attr(data, "whep_access") == "restricted") ||
-    isTRUE(attr(data, "data_access") == "restricted") ||
-    (is.data.frame(data) &&
-      rlang::has_name(data, "data_access") &&
-      any(data$data_access == "restricted", na.rm = TRUE))
-
-  if (marked) {
+  if (.has_restricted_access(data)) {
     cli::cli_abort(
       c(
-        "Refusing to publish data read from the restricted board.",
+        "Refusing to publish data derived from restricted input.",
         x = "Restricted inputs are licensed or confidential and must not be
              republished as a public pin.",
         i = "Publish only data that no restricted input fed."
@@ -173,6 +205,74 @@ whep_assert_publishable <- function(data) {
   }
 
   invisible(data)
+}
+
+#' Report the recorded access provenance of an object
+#'
+#' @description
+#' Inspects `data` for restricted-input provenance. Returns `"restricted"` when
+#' any restricted class, attribute, `data_access` column or nested restricted
+#' element is present, and `"unknown"` otherwise.
+#'
+#' Public inputs from [whep_read_file()] are returned unmarked so public
+#' pipelines incur zero overhead; accordingly, an unmarked object is reported
+#' as `"unknown"` rather than silently claimed to be verified `"public"`
+#' provenance.
+#'
+#' @param data Any R object, typically a tibble, `data.table`, list or file
+#'   path.
+#'
+#' @returns A length-one character vector: `"restricted"` or `"unknown"`.
+#'
+#' @export
+#'
+#' @examples
+#' whep_data_access(tibble::tibble(x = 1:3))
+#' whep_data_access(tibble::tibble(x = 1:3, data_access = "restricted"))
+whep_data_access <- function(data) {
+  if (.has_restricted_access(data)) "restricted" else "unknown"
+}
+
+#' Carry restricted-input provenance onto a derived object
+#'
+#' @description
+#' Propagates restricted provenance from `data` and any upstream inputs in
+#' `...` onto `data`. If none of the objects carries restricted provenance,
+#' `data` is returned completely unchanged.
+#'
+#' Use this at multi-input or non-generic boundaries where R's single-argument
+#' S3 dispatch cannot inspect a right-hand-side restricted table whose
+#' `data_access` column was already dropped (for example
+#' `dplyr::left_join(public, restricted_summary) |> whep_carry_access(public, restricted_summary)`
+#' or `dplyr::bind_rows(public, restricted_summary) |> whep_carry_access(public, restricted_summary)`),
+#' or to upgrade a manually marked tibble so downstream aggregations preserve
+#' its provenance.
+#'
+#' @param data The derived object to return.
+#' @param ... Optional upstream objects that contributed to `data`.
+#'
+#' @returns `data`, marked as restricted (class `whep_restricted_tbl` /
+#'   `whep_restricted_dt` and attribute `whep_access = "restricted"`, without
+#'   adding columns) if `data` or any object in `...` is restricted; otherwise
+#'   `data` unchanged.
+#'
+#' @export
+#'
+#' @examples
+#' public <- tibble::tibble(year = 2001:2002, k = c(10, 20))
+#' restricted <- whep_carry_access(
+#'   tibble::tibble(year = 2001:2002, value = c(1, 2), data_access = "restricted")
+#' )
+#' agg <- dplyr::summarise(restricted, value = sum(value), .by = year)
+#' joined <- dplyr::left_join(public, agg, by = "year") |>
+#'   whep_carry_access(public, agg)
+#' whep_data_access(joined)
+whep_carry_access <- function(data, ...) {
+  inputs <- list(data, ...)
+  if (any(purrr::map_lgl(inputs, .has_restricted_access))) {
+    return(.mark_restricted_derived(data))
+  }
+  data
 }
 
 # -- Labelling restricted options ----------------------------------------------
@@ -476,23 +576,141 @@ whep_assert_publishable <- function(data) {
 }
 
 # Mark data read from the restricted board: a `data_access` column on tables
-# (an attribute on a returned path) and a `whep_access` attribute, both of
-# which `whep_assert_publishable()` refuses. Public inputs are left untouched.
+# (an attribute on a returned path), a `whep_access` attribute, and a
+# restricted S3 class on tables so derived operations preserve provenance
+# (#1615). Public inputs are left untouched.
 .mark_access <- function(x, data_access) {
   if (is.null(data_access)) {
     return(x)
   }
 
+  is_restricted <- .attr_has_restricted(data_access)
   if (data.table::is.data.table(x)) {
     data.table::set(x, j = "data_access", value = rep(data_access, nrow(x)))
     data.table::setattr(x, "whep_access", data_access)
+    if (is_restricted) {
+      data.table::setattr(
+        x,
+        "class",
+        unique(c("whep_restricted_dt", class(x)))
+      )
+    }
   } else if (is.data.frame(x)) {
     x$data_access <- rep(data_access, nrow(x))
     attr(x, "whep_access") <- data_access
+    if (is_restricted) {
+      class(x) <- unique(c("whep_restricted_tbl", class(x)))
+    }
   } else {
     attr(x, "data_access") <- data_access
     attr(x, "whep_access") <- data_access
   }
+  x
+}
+
+.has_restricted_access <- function(x) {
+  if (is.null(x)) {
+    return(FALSE)
+  }
+  if (inherits(x, c("whep_restricted_tbl", "whep_restricted_dt"))) {
+    return(TRUE)
+  }
+  if (
+    .attr_has_restricted(attr(x, "whep_access")) ||
+      .attr_has_restricted(attr(x, "data_access"))
+  ) {
+    return(TRUE)
+  }
+  if (is.data.frame(x)) {
+    return(.df_has_restricted_col(x) || .df_has_restricted_list(x))
+  }
+  if (is.list(x)) {
+    return(any(purrr::map_lgl(x, .has_restricted_access)))
+  }
+  FALSE
+}
+
+.attr_has_restricted <- function(val) {
+  if (is.null(val)) {
+    return(FALSE)
+  }
+  if (is.list(val)) {
+    return(any(purrr::map_lgl(val, .attr_has_restricted)))
+  }
+  if (!is.atomic(val)) {
+    return(FALSE)
+  }
+  any(as.character(val) == "restricted", na.rm = TRUE)
+}
+
+.df_has_restricted_col <- function(df) {
+  cols <- grep("^data_access(\\.|$)", names(df), value = TRUE)
+  if (length(cols) == 0L) {
+    return(FALSE)
+  }
+  any(purrr::map_lgl(cols, \(col) .attr_has_restricted(df[[col]])))
+}
+
+.df_has_restricted_list <- function(df) {
+  is_list_col <- vapply(df, is.list, logical(1L))
+  if (!any(is_list_col)) {
+    return(FALSE)
+  }
+  any(purrr::map_lgl(unclass(df)[is_list_col], .has_restricted_access))
+}
+
+.mark_restricted_derived <- function(x) {
+  if (data.table::is.data.table(x)) {
+    if (
+      inherits(x, "whep_restricted_dt") &&
+        identical(attr(x, "whep_access"), "restricted")
+    ) {
+      return(x)
+    }
+    out <- data.table::copy(x)
+    data.table::setattr(out, "whep_access", "restricted")
+    data.table::setattr(
+      out,
+      "class",
+      unique(c("whep_restricted_dt", class(out)))
+    )
+    return(out)
+  }
+  if (is.data.frame(x)) {
+    return(.wrap_restricted_df(x))
+  }
+  attr(x, "data_access") <- "restricted"
+  attr(x, "whep_access") <- "restricted"
+  x
+}
+
+.wrap_restricted_df <- function(x) {
+  if (!is.data.frame(x)) {
+    return(x)
+  }
+  if (data.table::is.data.table(x)) {
+    data.table::setattr(x, "whep_access", "restricted")
+    data.table::setattr(x, "class", unique(c("whep_restricted_dt", class(x))))
+    return(x)
+  }
+  attr(x, "whep_access") <- "restricted"
+  class(x) <- unique(c("whep_restricted_tbl", class(x)))
+  x
+}
+
+.strip_restricted_class <- function(x) {
+  if (data.table::is.data.table(x)) {
+    out <- data.table::copy(x)
+    data.table::setattr(
+      out,
+      "class",
+      setdiff(class(out), c("whep_restricted_dt", "whep_restricted_tbl"))
+    )
+    data.table::setattr(out, "whep_access", NULL)
+    return(out)
+  }
+  class(x) <- setdiff(class(x), c("whep_restricted_tbl", "whep_restricted_dt"))
+  attr(x, "whep_access") <- NULL
   x
 }
 
@@ -550,3 +768,481 @@ whep_assert_publishable <- function(data) {
     "unreachable"
   }
 }
+
+# -- Restricted provenance S3 methods (#1615) ----------------------------------
+# nolint start: object_length_linter, object_name_linter.
+
+#' @export
+#' @noRd
+`[.whep_restricted_tbl` <- function(x, ...) {
+  out <- NextMethod()
+  if (is.data.frame(out)) .wrap_restricted_df(out) else out
+}
+
+#' @export
+#' @noRd
+`[<-.whep_restricted_tbl` <- function(x, ..., value) {
+  .wrap_restricted_df(NextMethod())
+}
+
+#' @export
+#' @noRd
+`[[<-.whep_restricted_tbl` <- function(x, ..., value) {
+  .wrap_restricted_df(NextMethod())
+}
+
+#' @export
+#' @noRd
+`$<-.whep_restricted_tbl` <- function(x, name, value) {
+  .wrap_restricted_df(NextMethod())
+}
+
+#' @export
+#' @noRd
+`names<-.whep_restricted_tbl` <- function(x, value) {
+  .wrap_restricted_df(NextMethod())
+}
+
+#' @export
+#' @noRd
+as.data.frame.whep_restricted_tbl <- function(
+  x,
+  row.names = NULL,
+  optional = FALSE,
+  ...
+) {
+  out <- as.data.frame(
+    .strip_restricted_class(x),
+    row.names = row.names,
+    optional = optional,
+    ...
+  )
+  attr(out, "whep_access") <- "restricted"
+  out
+}
+
+#' @export
+#' @noRd
+as.data.frame.whep_restricted_dt <- function(
+  x,
+  row.names = NULL,
+  optional = FALSE,
+  ...
+) {
+  out <- as.data.frame(
+    .strip_restricted_class(x),
+    row.names = row.names,
+    optional = optional,
+    ...
+  )
+  attr(out, "whep_access") <- "restricted"
+  out
+}
+
+#' @exportS3Method tibble::as_tibble
+#' @noRd
+as_tibble.whep_restricted_tbl <- function(x, ...) {
+  .wrap_restricted_df(tibble::as_tibble(.strip_restricted_class(x), ...))
+}
+
+#' @exportS3Method tibble::as_tibble
+#' @noRd
+as_tibble.whep_restricted_dt <- function(x, ...) {
+  .wrap_restricted_df(tibble::as_tibble(.strip_restricted_class(x), ...))
+}
+
+#' @exportS3Method data.table::as.data.table
+#' @noRd
+as.data.table.whep_restricted_tbl <- function(x, keep.rownames = FALSE, ...) {
+  .wrap_restricted_df(
+    data.table::as.data.table(
+      .strip_restricted_class(x),
+      keep.rownames = keep.rownames,
+      ...
+    )
+  )
+}
+
+#' @exportS3Method dplyr::dplyr_reconstruct
+#' @noRd
+dplyr_reconstruct.whep_restricted_tbl <- function(data, template) {
+  .wrap_restricted_df(
+    dplyr::dplyr_reconstruct(data, .strip_restricted_class(template))
+  )
+}
+
+#' @exportS3Method dplyr::dplyr_row_slice
+#' @noRd
+dplyr_row_slice.whep_restricted_tbl <- function(data, i, ...) {
+  .wrap_restricted_df(
+    dplyr::dplyr_row_slice(.strip_restricted_class(data), i, ...)
+  )
+}
+
+#' @exportS3Method dplyr::dplyr_col_modify
+#' @noRd
+dplyr_col_modify.whep_restricted_tbl <- function(data, cols) {
+  .wrap_restricted_df(
+    dplyr::dplyr_col_modify(.strip_restricted_class(data), cols)
+  )
+}
+
+#' @exportS3Method dplyr::summarise
+#' @noRd
+summarise.whep_restricted_tbl <- function(
+  .data,
+  ...,
+  .by = NULL,
+  .groups = NULL
+) {
+  .wrap_restricted_df(
+    dplyr::summarise(
+      .strip_restricted_class(.data),
+      ...,
+      .by = {{ .by }},
+      .groups = .groups
+    )
+  )
+}
+
+#' @exportS3Method dplyr::reframe
+#' @noRd
+reframe.whep_restricted_tbl <- function(.data, ..., .by = NULL) {
+  .wrap_restricted_df(
+    dplyr::reframe(.strip_restricted_class(.data), ..., .by = {{ .by }})
+  )
+}
+
+#' @exportS3Method dplyr::group_by
+#' @noRd
+group_by.whep_restricted_tbl <- function(
+  .data,
+  ...,
+  .add = FALSE,
+  .drop = dplyr::group_by_drop_default(.data)
+) {
+  .wrap_restricted_df(
+    dplyr::group_by(
+      .strip_restricted_class(.data),
+      ...,
+      .add = .add,
+      .drop = .drop
+    )
+  )
+}
+
+#' @exportS3Method dplyr::ungroup
+#' @noRd
+ungroup.whep_restricted_tbl <- function(x, ...) {
+  .wrap_restricted_df(dplyr::ungroup(.strip_restricted_class(x), ...))
+}
+
+#' @exportS3Method dplyr::rowwise
+#' @noRd
+rowwise.whep_restricted_tbl <- function(data, ...) {
+  .wrap_restricted_df(dplyr::rowwise(.strip_restricted_class(data), ...))
+}
+
+#' @exportS3Method dplyr::dplyr_reconstruct
+#' @noRd
+dplyr_reconstruct.whep_restricted_dt <- function(data, template) {
+  .wrap_restricted_df(
+    dplyr::dplyr_reconstruct(data, .strip_restricted_class(template))
+  )
+}
+
+#' @exportS3Method dplyr::dplyr_row_slice
+#' @noRd
+dplyr_row_slice.whep_restricted_dt <- function(data, i, ...) {
+  .wrap_restricted_df(
+    dplyr::dplyr_row_slice(.strip_restricted_class(data), i, ...)
+  )
+}
+
+#' @exportS3Method dplyr::dplyr_col_modify
+#' @noRd
+dplyr_col_modify.whep_restricted_dt <- function(data, cols) {
+  .wrap_restricted_df(
+    dplyr::dplyr_col_modify(.strip_restricted_class(data), cols)
+  )
+}
+
+#' @exportS3Method dplyr::summarise
+#' @noRd
+summarise.whep_restricted_dt <- function(
+  .data,
+  ...,
+  .by = NULL,
+  .groups = NULL
+) {
+  .wrap_restricted_df(
+    dplyr::summarise(
+      .strip_restricted_class(.data),
+      ...,
+      .by = {{ .by }},
+      .groups = .groups
+    )
+  )
+}
+
+#' @exportS3Method dplyr::reframe
+#' @noRd
+reframe.whep_restricted_dt <- function(.data, ..., .by = NULL) {
+  .wrap_restricted_df(
+    dplyr::reframe(.strip_restricted_class(.data), ..., .by = {{ .by }})
+  )
+}
+
+#' @exportS3Method dplyr::group_by
+#' @noRd
+group_by.whep_restricted_dt <- function(
+  .data,
+  ...,
+  .add = FALSE,
+  .drop = dplyr::group_by_drop_default(.data)
+) {
+  .wrap_restricted_df(
+    dplyr::group_by(
+      .strip_restricted_class(.data),
+      ...,
+      .add = .add,
+      .drop = .drop
+    )
+  )
+}
+
+#' @exportS3Method tidyr::pivot_wider
+#' @noRd
+pivot_wider.whep_restricted_tbl <- function(data, ...) {
+  .wrap_restricted_df(tidyr::pivot_wider(.strip_restricted_class(data), ...))
+}
+
+#' @exportS3Method tidyr::pivot_longer
+#' @noRd
+pivot_longer.whep_restricted_tbl <- function(data, cols, ...) {
+  .wrap_restricted_df(
+    tidyr::pivot_longer(.strip_restricted_class(data), cols = {{ cols }}, ...)
+  )
+}
+
+#' @exportS3Method tidyr::complete
+#' @noRd
+complete.whep_restricted_tbl <- function(
+  data,
+  ...,
+  fill = list(),
+  explicit = TRUE
+) {
+  .wrap_restricted_df(
+    tidyr::complete(
+      .strip_restricted_class(data),
+      ...,
+      fill = fill,
+      explicit = explicit
+    )
+  )
+}
+
+#' @exportS3Method tidyr::expand
+#' @noRd
+expand.whep_restricted_tbl <- function(
+  data,
+  ...,
+  .name_repair = "check_unique"
+) {
+  .wrap_restricted_df(
+    tidyr::expand(
+      .strip_restricted_class(data),
+      ...,
+      .name_repair = .name_repair
+    )
+  )
+}
+
+#' @exportS3Method tidyr::nest
+#' @noRd
+nest.whep_restricted_tbl <- function(
+  .data,
+  ...,
+  .by = NULL,
+  .key = NULL,
+  .names_sep = NULL
+) {
+  .wrap_restricted_df(
+    tidyr::nest(
+      .strip_restricted_class(.data),
+      ...,
+      .by = {{ .by }},
+      .key = .key,
+      .names_sep = .names_sep
+    )
+  )
+}
+
+#' @exportS3Method tidyr::unnest
+#' @noRd
+unnest.whep_restricted_tbl <- function(data, cols, ...) {
+  plain <- .strip_restricted_class(data)
+  out <- if (missing(cols)) {
+    tidyr::unnest(plain, ...)
+  } else {
+    tidyr::unnest(plain, cols = {{ cols }}, ...)
+  }
+  .wrap_restricted_df(out)
+}
+
+#' @exportS3Method tidyr::drop_na
+#' @noRd
+drop_na.whep_restricted_tbl <- function(data, ...) {
+  .wrap_restricted_df(tidyr::drop_na(.strip_restricted_class(data), ...))
+}
+
+#' @exportS3Method tidyr::fill
+#' @noRd
+fill.whep_restricted_tbl <- function(
+  data,
+  ...,
+  .direction = c("down", "up", "downup", "updown")
+) {
+  .wrap_restricted_df(
+    tidyr::fill(.strip_restricted_class(data), ..., .direction = .direction)
+  )
+}
+
+#' @exportS3Method tidyr::replace_na
+#' @noRd
+replace_na.whep_restricted_tbl <- function(data, replace, ...) {
+  .wrap_restricted_df(
+    tidyr::replace_na(.strip_restricted_class(data), replace = replace, ...)
+  )
+}
+
+#' @exportS3Method tidyr::separate
+#' @noRd
+separate.whep_restricted_tbl <- function(
+  data,
+  col,
+  into,
+  sep = "[^[:alnum:]]+",
+  remove = TRUE,
+  convert = FALSE,
+  extra = "warn",
+  fill = "warn",
+  ...
+) {
+  .wrap_restricted_df(
+    tidyr::separate(
+      .strip_restricted_class(data),
+      col = {{ col }},
+      into = into,
+      sep = sep,
+      remove = remove,
+      convert = convert,
+      extra = extra,
+      fill = fill,
+      ...
+    )
+  )
+}
+
+#' @exportS3Method tidyr::unite
+#' @noRd
+unite.whep_restricted_tbl <- function(
+  data,
+  col,
+  ...,
+  sep = "_",
+  remove = TRUE,
+  na.rm = FALSE
+) {
+  .wrap_restricted_df(
+    tidyr::unite(
+      .strip_restricted_class(data),
+      col = {{ col }},
+      ...,
+      sep = sep,
+      remove = remove,
+      na.rm = na.rm
+    )
+  )
+}
+
+#' @exportS3Method vctrs::vec_restore
+#' @noRd
+vec_restore.whep_restricted_tbl <- function(x, to, ...) {
+  .wrap_restricted_df(vctrs::vec_restore(x, .strip_restricted_class(to)))
+}
+
+#' @exportS3Method vctrs::vec_ptype2 whep_restricted_tbl.whep_restricted_tbl
+#' @noRd
+vec_ptype2.whep_restricted_tbl.whep_restricted_tbl <- function(x, y, ...) {
+  .wrap_restricted_df(
+    vctrs::vec_ptype2(
+      .strip_restricted_class(x),
+      .strip_restricted_class(y),
+      ...
+    )
+  )
+}
+
+#' @exportS3Method vctrs::vec_ptype2 whep_restricted_tbl.tbl_df
+#' @noRd
+vec_ptype2.whep_restricted_tbl.tbl_df <- function(x, y, ...) {
+  .wrap_restricted_df(vctrs::vec_ptype2(.strip_restricted_class(x), y, ...))
+}
+
+#' @exportS3Method vctrs::vec_ptype2 tbl_df.whep_restricted_tbl
+#' @noRd
+vec_ptype2.tbl_df.whep_restricted_tbl <- function(x, y, ...) {
+  .wrap_restricted_df(vctrs::vec_ptype2(x, .strip_restricted_class(y), ...))
+}
+
+#' @exportS3Method vctrs::vec_ptype2 whep_restricted_tbl.data.frame
+#' @noRd
+vec_ptype2.whep_restricted_tbl.data.frame <- function(x, y, ...) {
+  .wrap_restricted_df(vctrs::vec_ptype2(.strip_restricted_class(x), y, ...))
+}
+
+#' @exportS3Method vctrs::vec_ptype2 data.frame.whep_restricted_tbl
+#' @noRd
+vec_ptype2.data.frame.whep_restricted_tbl <- function(x, y, ...) {
+  .wrap_restricted_df(vctrs::vec_ptype2(x, .strip_restricted_class(y), ...))
+}
+
+#' @exportS3Method vctrs::vec_cast whep_restricted_tbl.whep_restricted_tbl
+#' @noRd
+vec_cast.whep_restricted_tbl.whep_restricted_tbl <- function(x, to, ...) {
+  .wrap_restricted_df(
+    vctrs::vec_cast(
+      .strip_restricted_class(x),
+      .strip_restricted_class(to),
+      ...
+    )
+  )
+}
+
+#' @exportS3Method vctrs::vec_cast whep_restricted_tbl.tbl_df
+#' @noRd
+vec_cast.whep_restricted_tbl.tbl_df <- function(x, to, ...) {
+  .wrap_restricted_df(vctrs::vec_cast(x, .strip_restricted_class(to), ...))
+}
+
+#' @exportS3Method vctrs::vec_cast tbl_df.whep_restricted_tbl
+#' @noRd
+vec_cast.tbl_df.whep_restricted_tbl <- function(x, to, ...) {
+  vctrs::vec_cast(.strip_restricted_class(x), to, ...)
+}
+
+#' @exportS3Method vctrs::vec_cast whep_restricted_tbl.data.frame
+#' @noRd
+vec_cast.whep_restricted_tbl.data.frame <- function(x, to, ...) {
+  .wrap_restricted_df(vctrs::vec_cast(x, .strip_restricted_class(to), ...))
+}
+
+#' @exportS3Method vctrs::vec_cast data.frame.whep_restricted_tbl
+#' @noRd
+vec_cast.data.frame.whep_restricted_tbl <- function(x, to, ...) {
+  vctrs::vec_cast(.strip_restricted_class(x), to, ...)
+}
+
+# nolint end

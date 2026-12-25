@@ -1294,10 +1294,41 @@ admin_shares_perturbations <- function(label = "admin-stats-latam") {
 test_that("the source registry is one well-formed authority", {
   registry <- whep:::.admin_source_registry()
 
-  expect_named(registry, c("source", "is_family", "measure", "consent"))
+  expect_named(
+    registry,
+    c("source", "is_family", "measure", "consent", "treatment_value")
+  )
   expect_equal(anyDuplicated(registry$source), 0L)
   expect_true(all(registry$measure %in% c("value", "share")))
   expect_true(all(registry$consent %in% c("manifest", "public_licence")))
+  expect_true(all(
+    is.na(registry$treatment_value) |
+      registry$treatment_value %in% c("observed", "reconstructed")
+  ))
+  expect_equal(
+    whep:::.admin_treatment_value_of(c(
+      "admin-stats-japan",
+      "admin-stats-spain-provinces",
+      "admin-stats-australia",
+      "admin-stats-france-livestock",
+      "admin-stats-latam",
+      "USDA_NASS",
+      "IBGE_PAM",
+      "Eurostat_apro_cpshr",
+      "JRC_subnational_crops"
+    )),
+    c(
+      "observed",
+      "observed",
+      "observed",
+      "observed",
+      "reconstructed",
+      "observed",
+      "observed",
+      "observed",
+      "observed"
+    )
+  )
   # A family's identity IS its own source label; a public product names
   # no family at all.
   expect_equal(
@@ -1726,4 +1757,285 @@ test_that("an injected tier-1 source naming itself still loads", {
   expect_equal(nrow(built$rows), 2L)
   expect_equal(built$rows$value, c(790001.5, 210002.5))
   expect_equal(unique(built$rows$source), "IBGE_PAM")
+  expect_equal(built$rows$treatment_value, c("observed", "observed"))
+})
+
+# --- #1341: truthful treatment_value provenance across assembly paths --------
+
+test_that("read_admin_shares(example = TRUE) carries populated treatment_value", {
+  ex <- whep::read_admin_shares(example = TRUE)$shares
+
+  expect_equal(
+    ex$treatment_value[ex$source == "admin-stats-japan"],
+    c("observed", "observed")
+  )
+  expect_equal(
+    ex$treatment_value[ex$source == "admin-stats-latam"],
+    c("reconstructed", "reconstructed")
+  )
+  expect_equal(
+    ex$treatment_value[ex$source == "admin-stats-france-livestock"],
+    "observed"
+  )
+})
+
+test_that("family assembly stamps observed vs reconstructed without moving values", {
+  env <- admin_pins_script_env("prepare_admin_shares_pin.R")
+  latam <- admin_share_pin()
+  latam$source_native_unit_id <- c(
+    "BOL-A1",
+    "BOL-A2",
+    "BOL-A3",
+    "BOL-A1",
+    "BOL-A2",
+    "BOL-A3"
+  )
+  japan <- admin_placed_family_pin("admin-stats-japan")
+  spain <- admin_value_pin("admin-stats-spain-provinces", grain = "admin2")
+  spain$source_native_unit_id <- c("ESP-U1", "ESP-U2", "ESP-U3")
+  aus <- admin_value_pin("admin-stats-australia")
+  aus$source_native_unit_id <- c("AUS-U1", "AUS-U2", "AUS-U3")
+  fra <- admin_value_pin("admin-stats-france-livestock")
+  fra$source_native_unit_id <- c("FRA-U1", "FRA-U2", "FRA-U3")
+  fra$source_native_item_code <- "960"
+  fra$quantity <- "heads"
+  fra$indicator_used <- NA_character_
+  fra$value_unit <- "heads"
+
+  pins <- list(
+    "admin-stats-japan" = japan,
+    "admin-stats-spain-provinces" = spain,
+    "admin-stats-australia" = aus,
+    "admin-stats-france-livestock" = fra,
+    "admin-stats-latam" = latam
+  )
+  local_admin_board(pins)
+  manifest <- withr::local_tempfile(fileext = ".csv")
+  readr::write_csv(admin_pins_manifest_fixture(), manifest)
+
+  assembled <- env$assemble_admin_shares(manifest_path = manifest)
+  rows <- assembled$rows
+
+  expect_equal(nrow(rows), 18L)
+  expect_no_error(
+    whep:::.admin_shares_check_pin(rows, admin_pins_manifest_fixture())
+  )
+  obs_sources <- c(
+    "admin-stats-japan",
+    "admin-stats-spain-provinces",
+    "admin-stats-australia",
+    "admin-stats-france-livestock"
+  )
+  expect_true(all(
+    rows$treatment_value[rows$source %in% obs_sources] == "observed"
+  ))
+  expect_true(all(
+    rows$treatment_value[rows$source == "admin-stats-latam"] == "reconstructed"
+  ))
+  # Exact numeric invariance on values and shares.
+  expect_equal(
+    rows$value[rows$source == "admin-stats-japan"],
+    c(500, 300, 200)
+  )
+  expect_equal(
+    rows$share[rows$source == "admin-stats-latam"],
+    c(0.5, 0.3, 0.2, 0.25, 0.65, 0.1)
+  )
+  expect_true(all(is.na(rows$value[rows$source == "admin-stats-latam"])))
+  # Report provenance columns reconcile with rows_out.
+  expect_equal(
+    assembled$report$rows_observed +
+      assembled$report$rows_reconstructed +
+      assembled$report$rows_treatment_na,
+    assembled$report$rows_out
+  )
+  expect_equal(
+    assembled$report$rows_reconstructed[
+      assembled$report$alias == "admin-stats-latam"
+    ],
+    6L
+  )
+})
+
+test_that("lane column stamps LatAm per row and still guards observed families", {
+  env <- admin_pins_script_env("prepare_admin_shares_pin.R")
+
+  latam <- admin_share_pin()[1:3, ]
+  latam$source_native_unit_id <- c("BOL-A1", "BOL-A2", "BOL-A3")
+  latam$lane <- c("legacy_balanced", "observational", "unknown_model")
+
+  expect_warning(
+    built_latam <- env$.shares_from_family(latam, "admin-stats-latam", 3L),
+    "unpermitted lane"
+  )
+  expect_equal(nrow(built_latam$rows), 2L)
+  expect_equal(built_latam$counts$dropped_lane, 1L)
+  expect_equal(
+    built_latam$rows$treatment_value,
+    c("reconstructed", "observed")
+  )
+  expect_equal(built_latam$rows$share, c(0.5, 0.3))
+
+  japan <- admin_placed_family_pin("admin-stats-japan")
+  japan$lane <- c("observational", "legacy_balanced", "observational")
+  expect_warning(
+    built_jpn <- env$.shares_from_family(japan, "admin-stats-japan", 2L),
+    "unpermitted lane"
+  )
+  expect_equal(nrow(built_jpn$rows), 2L)
+  expect_equal(built_jpn$counts$dropped_lane, 1L)
+  expect_equal(built_jpn$rows$treatment_value, c("observed", "observed"))
+})
+
+test_that("explicit NA treatment_value is preserved and never defaulted", {
+  env <- admin_pins_script_env("prepare_admin_shares_pin.R")
+  japan <- admin_placed_family_pin("admin-stats-japan")
+  japan$treatment_value <- c("observed", NA_character_, "reconstructed")
+
+  built <- env$.shares_from_family(japan, "admin-stats-japan", 2L)
+
+  expect_equal(
+    built$rows$treatment_value,
+    c("observed", NA_character_, "reconstructed")
+  )
+  expect_equal(built$counts$rows_observed, 1L)
+  expect_equal(built$counts$rows_reconstructed, 1L)
+  expect_equal(built$counts$rows_treatment_na, 1L)
+})
+
+test_that("species summation combines treatment_value conservatively", {
+  env <- admin_pins_script_env("prepare_admin_shares_pin.R")
+  fra <- tibble::tibble(
+    source = "admin-stats-france-livestock",
+    source_native_unit_id = c(
+      "FRA-U1",
+      "FRA-U1",
+      "FRA-U2",
+      "FRA-U2",
+      "FRA-U3",
+      "FRA-U3"
+    ),
+    source_native_unit_name = rep(c("One", "Two", "Three"), each = 2L),
+    source_native_item_code = rep(c("976", "1016"), times = 3L),
+    source_native_item_name = rep(c("Sheep", "Goats"), times = 3L),
+    indicator_used = NA_character_,
+    quantity = "heads",
+    year = 2000L,
+    value = c(100, 50, 200, 25, 300, 10),
+    value_unit = "heads",
+    value_flag = NA_character_,
+    grain = "admin1",
+    nuts_version = NA_character_,
+    source_version = "PI_COMPILATION:MEDITERRANEAN_SUBNATIONAL",
+    recorded_at = "2026-09-03T00:00:00Z",
+    treatment_value = c(
+      "observed",
+      "observed",
+      "observed",
+      "reconstructed",
+      "observed",
+      NA_character_
+    )
+  )
+
+  built <- env$.shares_from_family(fra, "admin-stats-france-livestock", 2L)
+  ordered <- dplyr::arrange(built$rows, .data$source_native_id)
+
+  expect_equal(nrow(ordered), 3L)
+  expect_equal(ordered$species_group, rep("sheep_goats", 3L))
+  expect_equal(ordered$value, c(150, 225, 310))
+  expect_equal(
+    ordered$treatment_value,
+    c("observed", "reconstructed", NA_character_)
+  )
+})
+
+test_that("tier-1 Eurostat and JRC stamp observed vs reconstructed faithfully", {
+  env <- admin_pins_script_env("prepare_admin_shares_pin.R")
+
+  # Eurostat: reader-stamped and flag-derived paths + sum_member combination.
+  euro_in <- tibble::tibble(
+    source = "Eurostat_apro_cpshr",
+    source_native_unit_id = c("FRF2", "EL41", "FRF2", "FRF2"),
+    source_native_unit_name = c(
+      "Champagne-Ardenne",
+      "Voreio Aigaio",
+      "Champagne-Ardenne",
+      "Champagne-Ardenne"
+    ),
+    source_native_item_code = c("C1100", "C1100", "C1220", "C1420"),
+    source_native_item_name = c(
+      "Wheat and spelt",
+      "Wheat and spelt",
+      "Winter cereal mixtures",
+      "Spring cereal mixtures"
+    ),
+    indicator_used = "area_harvested",
+    year = 2020L,
+    value = c(375000, 270, 1000, 500),
+    grain = "admin1",
+    nuts_version = "2024",
+    source_version = "2026-05",
+    recorded_at = "2026-09-03T00:00:00Z",
+    value_flag = c("b", "e", NA_character_, "e")
+  )
+  euro_out <- env$.shares_from_tier1(euro_in, "Eurostat_apro_cpshr")
+  euro_rows <- dplyr::arrange(
+    euro_out$rows,
+    .data$source_native_id,
+    .data$item_prod_code
+  )
+
+  expect_equal(nrow(euro_rows), 3L)
+  expect_equal(
+    euro_rows$treatment_value[euro_rows$source_native_id == "EL41"],
+    "reconstructed"
+  )
+  # FRF2 C1100 (item 15) has flag "b" -> observed; C1220 + C1420 summed
+  # (one observed + one "e") -> reconstructed with exact sum 1500.
+  fr_exact <- euro_rows[
+    euro_rows$source_native_id == "FRF2" & euro_rows$value == 375000,
+  ]
+  fr_sum <- euro_rows[
+    euro_rows$source_native_id == "FRF2" & euro_rows$value == 1500,
+  ]
+  expect_equal(fr_exact$treatment_value, "observed")
+  expect_equal(fr_sum$treatment_value, "reconstructed")
+
+  # JRC calculated flags mark rows as reconstructed.
+  jrc_in <- tibble::tibble(
+    source = "JRC_subnational_crops",
+    source_native_unit_id = c("FRF2", "FRF1", "ES51", "DE11"),
+    source_native_unit_name = NA_character_,
+    source_native_item_code = "Total wheat",
+    source_native_item_name = "Total wheat",
+    indicator_used = "area_harvested",
+    year = 2020L,
+    value = c(400000, 50000, 90000, 80000),
+    grain = "admin1",
+    nuts_version = "2016",
+    source_version = "2025.01",
+    recorded_at = "2026-09-03T00:00:00Z",
+    calculated_value = c(FALSE, TRUE, FALSE, FALSE),
+    calculated_region = c(FALSE, FALSE, TRUE, FALSE),
+    calculated_crop = c(FALSE, FALSE, FALSE, FALSE),
+    value_flag = c(
+      NA_character_,
+      "calculated_value",
+      "calculated_region",
+      "calculated_crop"
+    )
+  )
+  jrc_out <- env$.shares_from_tier1(jrc_in, "JRC_subnational_crops")
+  jrc_rows <- jrc_out$rows
+
+  expect_equal(nrow(jrc_rows), 4L)
+  expect_equal(
+    jrc_rows$treatment_value[match(
+      c("FRF2", "FRF1", "ES51", "DE11"),
+      jrc_rows$source_native_id
+    )],
+    c("observed", "reconstructed", "reconstructed", "reconstructed")
+  )
+  expect_equal(jrc_rows$value, c(400000, 50000, 90000, 80000))
 })

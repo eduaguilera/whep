@@ -45,9 +45,12 @@ animal category and system, from Table 10.22 (Updated), pp.
 10.96-10.97, weighted over the row's own manure-management split, the
 same split the direct EF3 is weighted over. Pasture/range/paddock N,
 which Table 10.22 does not cover, is priced at the Ch 11 Table 11.3
-FracGASM and FracLEACH-(H) (Eq. 11.9 and 11.10), as the IPCC prices
-grazing deposition; no other WHEP chain prices it, and the direct path
-prices the same N at EF3, so it is counted once. The managed-system
+FracGASM and FracLEACH-(H) (Eq. 11.9 and 11.10) when
+\code{pasture_n2o = "include"}. \code{\link[=build_nitrogen_balance]{build_nitrogen_balance()}} and
+\code{\link[=calculate_soil_n2o]{calculate_soil_n2o()}} also price this grazing N on grassland excreta
+rows (\code{item_cbs_code == 3000}), whereas \code{\link[=build_crop_soil_n2o_extension]{build_crop_soil_n2o_extension()}}
+omits \code{F_PRP} on purpose so WHEP's GHG footprint counts it once
+(whep#1524). The managed-system
 fractions are the 2019 table's under either edition, as in
 \code{\link[=apply_management_losses]{apply_management_losses()}}: the 2006 Table 10.22 leaves most pairs
 blank.
@@ -58,6 +61,30 @@ earlier figures stay reproducible.
 
 \code{method_manure_n2o} records both choices, e.g.
 \code{indirect_ipcc_2019_per_mms} or \code{indirect_ipcc_2006_single}.
+
+\code{pasture_n2o} selects whether direct and indirect N2O from grazing
+deposition (\code{Pasture/Range/Paddock}) are included in \code{manure_n2o_direct},
+\code{manure_n2o_indirect} and \code{manure_n2o_total} (whep#1524):
+\itemize{
+\item \code{"include"} (default): include the grazing share (priced at IPCC 2019
+Vol 4 Ch 11 Table 11.1 \code{EF3PRP} for direct N2O and Table 11.3
+\code{FracGASM} and \code{FracLEACH-(H)} for indirect N2O) inside the manure N2O
+totals, and also report it apart in \code{manure_n2o_direct_pasture} and
+\code{manure_n2o_indirect_pasture}. Keeps \code{\link[=build_livestock_ghg_extension]{build_livestock_ghg_extension()}}
+complete because \code{\link[=build_crop_soil_n2o_extension]{build_crop_soil_n2o_extension()}} omits \code{F_PRP}.
+\item \code{"exclude"}: zero the \code{Pasture/Range/Paddock} share in direct and
+indirect manure N2O (\code{manure_n2o_direct_pasture = 0},
+\code{manure_n2o_indirect_pasture = 0}) and stamp \code{pasture_n2o_excluded} in
+\code{method_manure_n2o}. The resulting totals cover managed manure systems
+only (IPCC Vol 4 Ch 10 categories \verb{3A2} direct and \verb{3C6} indirect;
+UNFCCC CRF \verb{3.B.2}). Use this when combining livestock manure N2O with a
+managed-soils chain that prices grazing excreta under IPCC Ch 11
+(\verb{3C4}/\verb{3C5}; UNFCCC CRF \verb{3.D}), such as \code{\link[=build_nitrogen_balance]{build_nitrogen_balance()}} or
+\code{\link[=calculate_soil_n2o]{calculate_soil_n2o()}}, or when comparing against a
+manure-management-only inventory. Manure CH4 is unchanged because IPCC
+Ch 10 includes \code{Pasture/Range/Paddock} CH4 under Manure Management
+(\verb{3A2}, CRF \verb{3.B.1}).
+}
 
 \code{enteric_ef_source} selects the Tier 1 enteric CH4 emission factors.
 Although it sits among the manure-engine options, it governs the enteric

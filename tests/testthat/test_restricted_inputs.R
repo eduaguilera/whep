@@ -776,3 +776,469 @@ testthat::test_that("attributes on restricted marks do not permit publication", 
     class = "whep_restricted_publish"
   )
 })
+
+# Derived-data provenance (#1615) ---------------------------------------------
+
+.expect_restricted_blocked <- function(x) {
+  testthat::expect_identical(whep::whep_data_access(x), "restricted")
+  testthat::expect_error(
+    whep::whep_assert_publishable(x),
+    class = "whep_restricted_publish"
+  )
+}
+
+testthat::test_that("issue #1615: summarise preserves restricted provenance", {
+  board <- .toy_restricted_board(
+    data = tibble::tibble(year = c(2001L, 2002L), value = c(1, 2))
+  )
+  .local_restricted_env()
+  .mock_available_board(board)
+
+  x <- suppressMessages(whep::whep_read_file("restricted_toy"))
+  y <- dplyr::summarise(x, value = sum(value))
+  y_us <- dplyr::summarize(x, value = sum(value))
+  y_by <- dplyr::summarise(x, value = sum(value), .by = year)
+  y_ref <- dplyr::reframe(x, value = range(value))
+  y_cnt <- dplyr::count(x, year)
+  y_tal <- dplyr::tally(x)
+
+  testthat::expect_identical(names(y), "value")
+  testthat::expect_equal(y$value, 3)
+  purrr::walk(
+    list(y, y_us, y_by, y_ref, y_cnt, y_tal),
+    .expect_restricted_blocked
+  )
+
+  # A manually marked plain tibble upgraded via whep_carry_access() also
+  # survives aggregation.
+  manual <- tibble::tibble(value = c(1, 2), data_access = "restricted")
+  attr(manual, "whep_access") <- "restricted"
+  y_manual <- manual |>
+    whep::whep_carry_access() |>
+    dplyr::summarise(value = sum(value))
+  testthat::expect_equal(y_manual$value, 3)
+  .expect_restricted_blocked(y_manual)
+})
+
+testthat::test_that("row, column, subset and zero-row transforms keep provenance", {
+  board <- .toy_restricted_board(
+    data = tibble::tibble(
+      grp = c("a", "a", "b"),
+      year = c(2001L, 2002L, 2002L),
+      value = c(1, 2, 3)
+    )
+  )
+  .local_restricted_env()
+  .mock_available_board(board)
+
+  r <- suppressMessages(whep::whep_read_file("restricted_toy")) |>
+    dplyr::select(-data_access)
+
+  derived <- list(
+    dplyr::filter(r, year == 2002L),
+    dplyr::mutate(r, doubled = value * 2),
+    dplyr::transmute(r, doubled = value * 2),
+    dplyr::select(r, value),
+    dplyr::rename(r, val = value),
+    dplyr::rename_with(r, toupper),
+    dplyr::relocate(r, value),
+    dplyr::arrange(r, dplyr::desc(value)),
+    dplyr::slice_head(r, n = 1L),
+    dplyr::distinct(r, grp),
+    dplyr::filter(r, year > 9999L) |> dplyr::summarise(total = sum(value)),
+    r[1L, ],
+    r[, "value"],
+    as.data.frame(r),
+    tibble::as_tibble(r)
+  )
+  purrr::walk(derived, .expect_restricted_blocked)
+
+  # Base replacement operators preserve restricted provenance too.
+  r_mod <- r
+  r_mod$extra <- 1
+  r_mod[["extra2"]] <- 2
+  names(r_mod)[1L] <- "group_id"
+  .expect_restricted_blocked(r_mod)
+})
+
+testthat::test_that("group_by and rowwise pipelines keep restricted provenance", {
+  board <- .toy_restricted_board(
+    data = tibble::tibble(
+      g1 = c("a", "a", "b"),
+      g2 = c(1L, 2L, 1L),
+      value = c(1, 2, 3)
+    )
+  )
+  .local_restricted_env()
+  .mock_available_board(board)
+
+  r <- suppressMessages(whep::whep_read_file("restricted_toy")) |>
+    dplyr::select(-data_access)
+
+  g1_sum <- r |>
+    dplyr::group_by(g1) |>
+    dplyr::summarise(total = sum(value), .groups = "drop")
+  g2_drop_last <- r |>
+    dplyr::group_by(g1, g2) |>
+    dplyr::summarise(total = sum(value), .groups = "drop_last")
+  g2_then_sum <- g2_drop_last |>
+    dplyr::summarise(total = sum(total))
+  g_ops <- r |>
+    dplyr::group_by(g1) |>
+    dplyr::filter(value > 0) |>
+    dplyr::mutate(share = value / sum(value)) |>
+    dplyr::select(g1, share) |>
+    dplyr::rename(group = g1) |>
+    dplyr::relocate(share) |>
+    dplyr::ungroup()
+  rw_sum <- r |>
+    dplyr::rowwise() |>
+    dplyr::summarise(shifted = value + 1)
+
+  testthat::expect_identical(dplyr::group_vars(g2_drop_last), "g1")
+  testthat::expect_equal(g1_sum$total, c(3, 3))
+  purrr::walk(
+    list(g1_sum, g2_drop_last, g2_then_sum, g_ops, rw_sum),
+    .expect_restricted_blocked
+  )
+})
+
+testthat::test_that("joins preserve provenance for restricted LHS and RHS", {
+  board <- .toy_restricted_board()
+  .local_restricted_env()
+  .mock_available_board(board)
+
+  r <- suppressMessages(whep::whep_read_file("restricted_toy"))
+  r_sum <- dplyr::summarise(r, total = sum(value), .by = year)
+  pub <- tibble::tibble(year = 2001:2003, weight = c(10, 20, 30))
+  pub_with_col <- dplyr::mutate(pub, data_access = "public")
+
+  # Restricted on LHS propagates automatically even after data_access was
+  # dropped and through a subsequent summary.
+  lhs_joins <- list(
+    dplyr::left_join(r_sum, pub, by = "year"),
+    dplyr::right_join(r_sum, pub, by = "year"),
+    dplyr::inner_join(r_sum, pub, by = "year"),
+    dplyr::full_join(r_sum, pub, by = "year"),
+    dplyr::semi_join(r_sum, pub, by = "year"),
+    dplyr::anti_join(r_sum, dplyr::slice(pub, 1L), by = "year"),
+    dplyr::left_join(r_sum, pub, by = "year") |>
+      dplyr::summarise(grand = sum(total * weight))
+  )
+  purrr::walk(lhs_joins, .expect_restricted_blocked)
+
+  # Restricted on RHS with data_access column propagates automatically,
+  # including when both tables carry a data_access column (data_access.y).
+  rhs_raw <- dplyr::left_join(pub, r, by = "year")
+  rhs_suffixed <- dplyr::left_join(pub_with_col, r, by = "year")
+  testthat::expect_true("data_access.y" %in% names(rhs_suffixed))
+  .expect_restricted_blocked(rhs_raw)
+  .expect_restricted_blocked(rhs_suffixed)
+
+  # Restricted on RHS after dropping data_access uses whep_carry_access() and
+  # then propagates through downstream summaries automatically.
+  rhs_carried <- dplyr::left_join(pub, r_sum, by = "year") |>
+    whep::whep_carry_access(pub, r_sum)
+  rhs_carried_sum <- dplyr::summarise(rhs_carried, grand = sum(total * weight))
+  .expect_restricted_blocked(rhs_carried)
+  .expect_restricted_blocked(rhs_carried_sum)
+})
+
+testthat::test_that("row and column binding preserve mixed restricted provenance", {
+  board <- .toy_restricted_board()
+  .local_restricted_env()
+  .mock_available_board(board)
+
+  r <- suppressMessages(whep::whep_read_file("restricted_toy"))
+  r_sum <- dplyr::summarise(r, value = sum(value), .by = year)
+  pub <- tibble::tibble(year = 2004L, value = 4.5)
+
+  # Restricted first: automatic even without data_access.
+  b_lhs <- dplyr::bind_rows(r_sum, pub)
+  # Public first with raw restricted: automatic via data_access column.
+  b_rhs_raw <- dplyr::bind_rows(pub, r)
+  # Public first with summarised restricted: vctrs::vec_rbind is automatic and
+  # dplyr::bind_rows |> whep_carry_access() carries provenance cleanly.
+  b_vctrs_rhs <- vctrs::vec_rbind(pub, r_sum)
+  b_vctrs_lhs <- vctrs::vec_rbind(r_sum, pub)
+  b_rhs_carried <- dplyr::bind_rows(pub, r_sum) |>
+    whep::whep_carry_access(pub, r_sum) |>
+    dplyr::summarise(total = sum(value))
+  # Column binding with duplicate data_access columns (data_access...4).
+  b_cols <- dplyr::bind_cols(
+    tibble::tibble(k = 1:3, data_access = "public"),
+    r
+  )
+
+  purrr::walk(
+    list(b_lhs, b_rhs_raw, b_vctrs_rhs, b_vctrs_lhs, b_rhs_carried, b_cols),
+    .expect_restricted_blocked
+  )
+})
+
+testthat::test_that("tidyr reshaping and nested containers keep provenance", {
+  board <- .toy_restricted_board(
+    data = tibble::tibble(
+      grp = c("a", "a", "b"),
+      var = c("x", "y", "x"),
+      value = c(1, NA, 3),
+      pair = c("u_1", "u_2", "v_1")
+    )
+  )
+  .local_restricted_env()
+  .mock_available_board(board)
+
+  r <- suppressMessages(whep::whep_read_file("restricted_toy")) |>
+    dplyr::select(-data_access)
+
+  wide <- tidyr::pivot_wider(
+    dplyr::select(r, grp, var, value),
+    names_from = var,
+    values_from = value
+  )
+  long <- tidyr::pivot_longer(wide, cols = c("x", "y"))
+  comp <- tidyr::complete(r, grp, var)
+  expd <- tidyr::expand(r, grp, var)
+  nst <- tidyr::nest(r, data = -grp)
+  unnst <- tidyr::unnest(nst, cols = data)
+  filled <- tidyr::fill(r, value)
+  dropped <- tidyr::drop_na(r, value)
+  replaced <- tidyr::replace_na(r, list(value = 0))
+  sepd <- tidyr::separate(r, pair, into = c("lhs", "rhs"), sep = "_")
+  untd <- tidyr::unite(r, combined, grp, var)
+
+  # Restricted table embedded inside an unmarked tibble list-column or list.
+  nested_in_public <- tibble::tibble(id = 1L, payload = list(wide))
+  bundle_list <- list(pub = tibble::tibble(x = 1), res = wide)
+
+  purrr::walk(
+    list(
+      wide,
+      long,
+      comp,
+      expd,
+      nst,
+      unnst,
+      filled,
+      dropped,
+      replaced,
+      sepd,
+      untd,
+      nested_in_public,
+      bundle_list
+    ),
+    .expect_restricted_blocked
+  )
+})
+
+testthat::test_that("data.table aggregations keep provenance without mutating inputs", {
+  board <- .toy_restricted_board()
+  .local_restricted_env()
+  .mock_available_board(board)
+
+  dt <- suppressMessages(.read_input("restricted_toy"))
+  testthat::expect_s3_class(dt, "whep_restricted_dt")
+
+  dt_sub <- dt[year > 2001L]
+  dt_agg <- dt[, .(total = sum(value)), by = year]
+  tbl_back <- tibble::as_tibble(dt_agg)
+  tbl_sum <- dplyr::summarise(tbl_back, grand = sum(total))
+  dt_via_dplyr <- dplyr::summarise(dt, grand = sum(value))
+  dt_from_tbl <- data.table::as.data.table(tbl_sum)
+
+  purrr::walk(
+    list(dt_sub, dt_agg, tbl_back, tbl_sum, dt_via_dplyr, dt_from_tbl),
+    .expect_restricted_blocked
+  )
+
+  # Original restricted data.table was not stripped by reference.
+  testthat::expect_s3_class(dt, "whep_restricted_dt")
+  testthat::expect_identical(attr(dt, "whep_access"), "restricted")
+
+  # Carrying access onto a public data.table does not mutate it in place.
+  pub_dt <- data.table::data.table(year = 2001L, value = 1)
+  carried_dt <- whep::whep_carry_access(pub_dt, dt_agg)
+  testthat::expect_identical(whep::whep_data_access(pub_dt), "unknown")
+  .expect_restricted_blocked(carried_dt)
+})
+
+testthat::test_that("RDS serialization and pin publication guard reject derived restricted data", {
+  board <- .toy_restricted_board()
+  .local_restricted_env()
+  .mock_available_board(board)
+
+  agg <- suppressMessages(whep::whep_read_file("restricted_toy")) |>
+    dplyr::summarise(total = sum(value))
+
+  rds_path <- withr::local_tempfile(fileext = ".rds")
+  saveRDS(agg, rds_path)
+  reloaded <- readRDS(rds_path)
+  reloaded_tbl <- tibble::as_tibble(reloaded)
+
+  .expect_restricted_blocked(reloaded)
+  .expect_restricted_blocked(reloaded_tbl)
+
+  pub_board <- pins::board_temp(versioned = TRUE)
+  testthat::expect_error(
+    whep:::.create_pin_version(reloaded_tbl, pub_board, "derived_restricted"),
+    class = "whep_restricted_publish"
+  )
+  testthat::expect_length(pins::pin_list(pub_board), 0L)
+
+  # Exercise inst/scripts/prepare_upload.R when available in a source checkout.
+  script <- system.file("scripts", "prepare_upload.R", package = "whep")
+  if (nzchar(script) && file.exists(script)) {
+    env <- new.env(parent = globalenv())
+    source(script, local = env)
+    from_script <- env$read_input(rds_path)
+    .expect_restricted_blocked(from_script)
+    testthat::expect_error(
+      env$create_version(from_script, pub_board, "derived_restricted"),
+      class = "whep_restricted_publish"
+    )
+    testthat::expect_length(pins::pin_list(pub_board), 0L)
+  }
+})
+
+testthat::test_that("unknown provenance is never misreported as verified public", {
+  unmarked <- tibble::tibble(year = 2001:2002, value = c(1, 2))
+  pub_pin <- suppressMessages(whep::whep_read_file("read_example"))
+
+  testthat::expect_identical(whep::whep_data_access(unmarked), "unknown")
+  testthat::expect_identical(whep::whep_data_access(pub_pin), "unknown")
+  testthat::expect_identical(
+    class(pub_pin),
+    c("tbl_df", "tbl", "data.frame")
+  )
+  testthat::expect_identical(
+    whep::whep_carry_access(unmarked, pub_pin),
+    unmarked
+  )
+
+  # Contradictory marks fail closed: restricted always dominates.
+  contradictory <- structure(
+    tibble::tibble(x = 1, data_access = "restricted"),
+    whep_access = "public"
+  )
+  .expect_restricted_blocked(contradictory)
+
+  # Plain CSV/Parquet round-trip without data_access yields unknown provenance;
+  # retaining data_access = "restricted" remains blocked.
+  csv_plain <- withr::local_tempfile(fileext = ".csv")
+  pq_plain <- withr::local_tempfile(fileext = ".parquet")
+  readr::write_csv(unmarked, csv_plain)
+  nanoparquet::write_parquet(unmarked, pq_plain)
+  testthat::expect_identical(
+    whep::whep_data_access(readr::read_csv(csv_plain, show_col_types = FALSE)),
+    "unknown"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(nanoparquet::read_parquet(pq_plain)),
+    "unknown"
+  )
+
+  marked <- tibble::tibble(year = 2001L, value = 1, data_access = "restricted")
+  csv_marked <- withr::local_tempfile(fileext = ".csv")
+  pq_marked <- withr::local_tempfile(fileext = ".parquet")
+  readr::write_csv(marked, csv_marked)
+  nanoparquet::write_parquet(marked, pq_marked)
+  .expect_restricted_blocked(
+    readr::read_csv(csv_marked, show_col_types = FALSE)
+  )
+  .expect_restricted_blocked(nanoparquet::read_parquet(pq_marked))
+})
+
+testthat::test_that("real pipelines preserve restricted provenance with numeric parity", {
+  # 1. build_residue_bedding_supply(): joins bio_coefs + grouped summarise.
+  bed_fixture <- tibble::tribble(
+    ~year, ~territory, ~item_prod_code, ~residue_bedding_dm_t,
+    2020L, "203",      "15",            1000,
+    2020L, "203",      "44",            500
+  )
+  bed_board <- .toy_restricted_board(data = bed_fixture)
+  .local_restricted_env()
+  .mock_available_board(bed_board)
+
+  bed_restricted <- suppressMessages(whep::whep_read_file("restricted_toy")) |>
+    whep::build_residue_bedding_supply()
+  bed_public <- whep::build_residue_bedding_supply(bed_fixture)
+
+  .expect_restricted_blocked(bed_restricted)
+  testthat::expect_identical(
+    whep:::.strip_restricted_class(bed_restricted),
+    bed_public
+  )
+
+  pub_board <- pins::board_temp(versioned = TRUE)
+  testthat::expect_error(
+    whep:::.create_pin_version(bed_restricted, pub_board, "bedding_supply"),
+    class = "whep_restricted_publish"
+  )
+  testthat::expect_length(pins::pin_list(pub_board), 0L)
+
+  ver_bed <- whep:::.create_pin_version(bed_public, pub_board, "bedding_supply")
+  testthat::expect_true(rlang::is_string(ver_bed) && nzchar(ver_bed))
+
+  # 2. build_hayr_land_extension(): transmute + filter + left_join + select.
+  harv_fixture <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~harvested_ha,
+    2000L, "ARM-1991-2025", 2511L,          1000,
+    2000L, "ARM-1991-2025", 2805L,          400
+  )
+  fallow_fixture <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~fallow_ha,
+    2000L, "ARM-1991-2025", 2511L,          200,
+    2000L, "ARM-1991-2025", 2805L,          50
+  )
+  season_fixture <- tibble::tribble(
+    ~item_cbs_code, ~season_months,
+    2511L,          6,
+    2805L,          9
+  )
+  harv_board <- .toy_restricted_board(data = harv_fixture)
+  .mock_available_board(harv_board)
+
+  hayr_restricted <- whep::build_hayr_land_extension(
+    harvested = suppressMessages(whep::whep_read_file("restricted_toy")),
+    fallow = fallow_fixture,
+    season = season_fixture
+  )
+  hayr_public <- whep::build_hayr_land_extension(
+    harvested = harv_fixture,
+    fallow = fallow_fixture,
+    season = season_fixture
+  )
+
+  .expect_restricted_blocked(hayr_restricted)
+  testthat::expect_identical(
+    whep:::.strip_restricted_class(hayr_restricted),
+    hayr_public
+  )
+  testthat::expect_error(
+    whep:::.create_pin_version(hayr_restricted, pub_board, "hayr_ext"),
+    class = "whep_restricted_publish"
+  )
+  ver_hayr <- whep:::.create_pin_version(hayr_public, pub_board, "hayr_ext")
+  testthat::expect_true(rlang::is_string(ver_hayr) && nzchar(ver_hayr))
+})
+
+testthat::test_that("public-only pipelines remain publishable and unchanged", {
+  pub1 <- suppressMessages(whep::whep_read_file("read_example"))
+  pub2 <- tibble::tibble(year = 2001:2002, k = c(2, 3))
+  derived <- tibble::tibble(year = 2001:2002, value = c(10, 20)) |>
+    dplyr::filter(year >= 2001L) |>
+    dplyr::mutate(scaled = value * 2) |>
+    dplyr::left_join(pub2, by = "year") |>
+    dplyr::group_by(year) |>
+    dplyr::summarise(total = sum(scaled * k), .groups = "drop") |>
+    dplyr::bind_rows(tibble::tibble(year = 2003L, total = 5)) |>
+    tidyr::pivot_wider(names_from = year, values_from = total)
+
+  testthat::expect_identical(whep::whep_data_access(pub1), "unknown")
+  testthat::expect_identical(whep::whep_data_access(derived), "unknown")
+  testthat::expect_identical(whep::whep_assert_publishable(derived), derived)
+
+  pub_board <- pins::board_temp(versioned = TRUE)
+  ver <- whep:::.create_pin_version(derived, pub_board, "public_derived")
+  testthat::expect_true(rlang::is_string(ver) && nzchar(ver))
+})

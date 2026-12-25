@@ -7,8 +7,10 @@
 build_food_supply(
   method = c("whep_native", "faostat_fbs"),
   data = list(),
-  protein_basis = c("edible_portion", "whole_commodity", "product_nitrogen"),
+  protein_basis = c("edible_portion", "whole_commodity", "product_nitrogen",
+    "fbs_polity"),
   basket = c("fao_composition", "representative_species"),
+  non_fbs = c("keep", "exclude"),
   example = FALSE
 )
 }
@@ -21,41 +23,79 @@ the FBS pins).}
 \item{data}{Named list of injected inputs. For \code{"whep_native"}:
 \code{cbs_food} (\code{year}, \code{polity_code}, \code{item_cbs_code}, \code{food_t}; legacy
 \code{area_code} is resolved at Boundary 1 via \code{.ensure_polity_key()}) and
-\code{population} (\code{year}, \code{polity_code}, \code{population}) are required, and
+\code{population} (\code{year}, \code{polity_code}, \code{population}) are required,
 \code{biomass_coefs} / \code{items_full} override the packaged
-\code{whep::biomass_coefs} / \code{whep::items_full}. For \code{"faostat_fbs"}:
+\code{whep::biomass_coefs} / \code{whep::items_full}, and optional \code{fbs_coverage}
+supplies the \verb{(year, polity_code)} pairs backed by a FAOSTAT Food Balance
+Sheet (legacy \code{area_code} is resolved year-aware at Boundary 1; an
+optional logical \code{has_fbs} column restricts coverage to \code{TRUE} rows, and
+any \verb{(year, polity_code)} table such as \code{\link[=read_fbs_population]{read_fbs_population()}} or
+\code{build_food_supply(method = "faostat_fbs")} works directly). When
+\code{fbs_coverage} is supplied, every polity-year is stamped \code{"fbs_anchored"}
+or \code{"whep_assembled"} in \code{food_balance_source}; when absent, it is stamped
+\code{"unknown"} (#1563). For \code{protein_basis = "fbs_polity"}, optional
+\code{fbs_protein_density} supplies per-\verb{(year, polity_code, item_cbs_code)}
+implied densities (\code{protein_g_kg_fm}, g protein per kg fresh matter; legacy
+\code{area_code} resolves year-aware at Boundary 1); otherwise densities are
+built via \code{\link[=build_fbs_protein_density]{build_fbs_protein_density()}} from \code{fbs_old}/\code{fbs_new} or the
+FAOSTAT FBS pins. For \code{"faostat_fbs"}:
 \code{fbs_supply} (\code{year}, \code{polity_code}, \code{protein_g_cap_day},
 \code{energy_kcal_cap_day}, \code{population}) is returned on native \code{polity_code} if
 supplied; otherwise \code{fbs_old} and/or \code{fbs_new}, the raw pins in their own
 long FAOSTAT layout (\verb{Area Code}, \verb{Item Code}, \verb{Element Code}, \code{Year},
 \code{Value}), replace the \code{\link[=whep_read_file]{whep_read_file()}} read of whichever is absent.}
 
-\item{protein_basis}{How the inedible fraction is treated when converting
-nitrogen density to protein, for \code{"whep_native"} only:
-\code{"edible_portion"} (default) scales the nitrogen density by
+\item{protein_basis}{Protein density basis for \code{"whep_native"} only:
+\code{"edible_portion"} (default) scales the world food-composition nitrogen
+density (\code{biomass_coefs$N_kgN_kgFM}, falling back to product nitrogen) by
 \code{Edible_portion}, which is correct when \code{food_t} is commodity mass while
-the density applies to the edible part, and agrees best with FAOSTAT FBS;
+the density applies to the edible part;
 \code{"whole_commodity"} applies no edible scaling, the behaviour before this
 argument existed, kept for continuity and sensitivity analysis;
 \code{"product_nitrogen"} uses the agronomic \code{Product_kgN_kgDM} for both the
 edible and inedible fractions, scaled by \code{Edible_portion}, ignoring
-\code{N_kgN_kgFM}. A missing \code{Edible_portion} counts as 1.}
+\code{N_kgN_kgFM};
+\code{"fbs_polity"} (#1593) uses per-\verb{(year, polity_code, item_cbs_code)}
+implied densities from FAOSTAT Food Balance Sheets (via
+\code{data$fbs_protein_density} or \code{\link[=build_fbs_protein_density]{build_fbs_protein_density()}}), falling back
+to the \code{"edible_portion"} world density only for polity-item rows absent
+from FBS and recording the FBS-sourced protein share in
+\code{fbs_protein_density_share}. Aborts with class \code{whep_absent_input} if an
+explicitly supplied \code{data$fbs_protein_density} matches zero rows of a
+non-empty \code{data$cbs_food}. A missing \code{Edible_portion} counts as 1.}
 
 \item{basket}{Protein density of multi-species FBS items, for
-\code{"whep_native"} with \code{protein_basis = "edible_portion"} only:
+\code{"whep_native"} with \code{protein_basis = "edible_portion"} (and the world
+fallback under \code{"fbs_polity"}) only:
 \code{"fao_composition"} (default) weights FAO's FBS food-composition factors
 per species by world production (today FBS 2551 \verb{Nuts and products});
 \code{"representative_species"} uses the one \code{biomass_coefs} row that
 \link{items_full} bridges the item to.}
+
+\item{non_fbs}{Treatment of \code{"whep_native"} polity-years with no FAOSTAT
+Food Balance Sheet behind their commodity balance (#1563): \code{"keep"}
+(default) retains every polity-year with its \code{food_balance_source} and
+\code{food_item_count} stamps, leaving every numeric output unchanged;
+\code{"exclude"} drops \code{"whep_assembled"} polity-years and keeps only
+\code{"fbs_anchored"} ones, aborting with class
+\code{whep_food_missing_fbs_coverage} if \code{data$fbs_coverage} was not supplied
+so the filter never silently becomes a no-op. Ignored for \code{"faostat_fbs"},
+where every row is \code{"fbs_anchored"}.}
 
 \item{example}{If \code{TRUE}, return a small fixture instead of computing.
 Defaults to \code{FALSE}.}
 }
 \value{
 A tibble keyed by \code{year}, \code{polity_code} with \code{protein_g_cap_day},
-\code{energy_kcal_cap_day}, \code{population}, \code{method_food_supply},
-\code{method_protein_basis} and \code{method_basket} (both \code{NA} for
-\code{"faostat_fbs"}), plus the polity columns below.
+\code{energy_kcal_cap_day}, \code{population}, \code{food_item_count} (integer count of
+distinct matched food items with positive \code{food_t} for \code{"whep_native"},
+\code{NA_integer_} for \code{"faostat_fbs"}), \code{food_balance_source}
+(\code{"fbs_anchored"}, \code{"whep_assembled"}, or \code{"unknown"}),
+\code{fbs_protein_density_share} (numeric share in \verb{[0, 1]} of polity-year food
+protein sourced from per-polity FBS densities under
+\code{protein_basis = "fbs_polity"}, \code{NA_real_} otherwise or when total protein
+is zero), \code{method_food_supply}, \code{method_protein_basis} and \code{method_basket}
+(both \code{NA} for \code{"faostat_fbs"}), plus the polity columns below.
 }
 \description{
 Assembles per-capita protein and dietary-energy supply, the state variable
@@ -80,7 +120,26 @@ follow their food-composition rows, \code{Maize} and \code{Oats} carry FAOSTAT's
 FBS density, \code{Rice} is unchanged).
 \code{Wheat} was the largest, at 1.27x FAOSTAT FBS world
 protein until #796, and now ships on the \strong{flour basis}, 93 g of protein
-per kg, sourced and measured in \link{biomass_coefs}. Energy per kilogram
+per kg, sourced and measured in \link{biomass_coefs}.
+
+Four additional CBS-reachable food rows still ship the source workbook's
+agronomic \code{Product_kgN_kgDM * Product_kgDM_kgFM} formula in \code{N_kgN_kgFM}
+(#1096): \code{Barley} (item 2513, 103.0 g protein per kg against 75.3 g per kg
+in the 2010 FAOSTAT FBS World row), \code{Millet} (2517, 84.9 against 82.6),
+\verb{Canary grass} (2520 \verb{Cereals, Other}, 100.1 against 98.0), and \code{Rape}
+(2558, 181.9 against 145.7 over countries reporting both food and protein,
+or 57.0 on the World row because India reports food with zero protein).
+Thirty CBS-reachable non-food rows (oilseed cakes, brans, whey, straw,
+grass, wood, wool) have \code{N_kgN_kgFM = NA} and silently coalesce to
+\code{Product_kgN_kgDM * Product_kgDM_kgFM} if ever supplied with positive
+\code{food_t}, and twelve CBS-reachable food rows carry \code{N_kgN_kgFM = 0}
+(refined sugars, vegetable oils, animal fats, alcoholic beverages).
+\code{N_kgN_kgFM} is also read by \code{\link[=create_n_prov_destiny]{create_n_prov_destiny()}}, which protects
+\code{Wheat}, \code{Rye}, \code{Maize}, and \code{Oats} back onto agronomic product nitrogen
+for non-food flows. Full food-versus-harvested-product contracts and
+nutrition-block provenance remain open under #1096.
+
+Energy per kilogram
 fresh matter follows \code{GE_product_edible_portion_MJ_kgFM}, then
 \code{GE_product_MJ_kgFM} (MJ per kg fresh matter), converted to kilocalories via
 \code{MJ / 0.004184}. The energy term is GROSS (combustion) energy, not Atwater

@@ -28,10 +28,16 @@
 
 # ---- Methods ----------------------------------------------------------------
 
-# The leaching method the drivers are built for and its options, validated.
+# The leaching method and driver options, validated.
 .nld_methods <- function(methods) {
   methods <- as.list(methods)
-  valid <- c("leaching", "som_source", "som_factor", "root_depth")
+  valid <- c(
+    "leaching",
+    "som_source",
+    "som_factor",
+    "root_depth",
+    "dry_climate"
+  )
   unknown <- setdiff(names(methods), valid)
   if (length(unknown) > 0L) {
     cli::cli_abort(
@@ -44,6 +50,7 @@
   som_source <- methods[["som_source"]] %||% "carbon_balance"
   som_factor <- methods[["som_factor"]] %||% "pribyl_2010"
   root_depth <- methods[["root_depth"]] %||% "by_regime"
+  dry_climate <- methods[["dry_climate"]] %||% "MED"
   list(
     leaching = rlang::arg_match(
       leaching,
@@ -59,7 +66,8 @@
     root_depth = rlang::arg_match(
       root_depth,
       c("by_regime", "midpoint", "upper", "lower", "topsoil_30cm", "top_1m")
-    )
+    ),
+    dry_climate = rlang::arg_match(dry_climate, c("MED", "NA"))
   )
 }
 

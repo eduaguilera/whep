@@ -454,17 +454,40 @@ estimate_n_excretion <- function(intake, options = list()) {
       "livestock_category",
       "product_n"
     )
-  out |>
+  joined <- out |>
     dplyr::left_join(
       product_n,
       by = c("year", "territory", "sub_territory", "livestock_category")
-    ) |>
+    )
+  .check_product_n_supplied(joined)
+  joined |>
     dplyr::mutate(
       n_excretion = pmax(
         0,
         .data$n_intake - dplyr::coalesce(.data$product_n, 0)
       )
     )
+}
+
+# Under `method = "intake_minus_product_n"`, a `product_n` table that joins no
+# row (e.g. territory or livestock_category mismatch) or is zero everywhere
+# coalesces to 0 on every row, inflating `n_excretion` to `n_intake` while
+# every row still carries `method_n_excretion == "intake_minus_product_n"` and
+# `0 <= n_excretion <= n_intake` holds identically (whep#1034). One unmatched
+# category keeps a structural zero; none matching anywhere is an absent input.
+.check_product_n_supplied <- function(joined) {
+  check_inputs_supplied(
+    joined,
+    c(product_n = "product_n"),
+    details = c(
+      i = "No {.arg product_n} row matched {.arg intake} with non-zero
+           product nitrogen, so {.val intake_minus_product_n} would treat
+           every animal as retaining zero nitrogen.",
+      i = "Key {.arg product_n} on the same {.field year},
+           {.field territory}, {.field sub_territory} and
+           {.field livestock_category} as {.arg intake}."
+    )
+  )
 }
 
 # Excreted carbon is the carbon of the excreted organic matter: the volatile

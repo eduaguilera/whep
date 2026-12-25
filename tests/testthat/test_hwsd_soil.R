@@ -1897,3 +1897,318 @@ testthat::test_that(".gapfill_soil_hydraulic matches IDW interpolation and skips
   testthat::expect_equal(far$t_wilt, loam$wilting_point)
   testthat::expect_equal(far$porosity, loam$porosity)
 })
+
+# ---- HWSD2 negative sentinel guards and cache bump (whep#1922) --------------
+
+# HWSD2_LAYERS encodes missing attributes on non-soil units as negative codes
+# (-9 to -1). Left unrecoded, t_oc = -9 and t_bulk_density = -9 multiplied to
+# (-9) * (-9) * 30 = +2,430 Mg C/ha, t_bulk_density = -9 yielded -27,000 Mg/ha
+# soil mass, and t_ph_h2o = -9 polluted map-unit pH. Every attribute reader
+# must refuse out-of-range values with class "whep_hwsd_value".
+
+testthat::test_that(".derive_map_unit_soc refuses HWSD2 negative sentinels", {
+  # The exact double-negative failure mode: (-9) * (-9) * 30 = +2,430 Mg C/ha.
+  both_neg <- .hwsd_soc_fixture()
+  both_neg$t_oc[1] <- -9
+  both_neg$t_bulk_density[1] <- -9
+  testthat::expect_error(
+    whep:::.derive_map_unit_soc(both_neg, "measured"),
+    class = "whep_hwsd_value"
+  )
+
+  # Single negative or out-of-range fields.
+  for (case in list(
+    list(col = "t_oc", val = -4, method = "measured"),
+    list(col = "t_oc", val = 105, method = "measured"),
+    list(col = "t_bulk_density", val = -9, method = "measured"),
+    list(col = "t_bulk_density", val = 0, method = "measured"),
+    list(col = "t_ref_bulk_density", val = -9, method = "measured"),
+    list(col = "t_ref_bulk_density", val = 0, method = "reference"),
+    list(col = "t_gravel", val = -9, method = "measured"),
+    list(col = "t_gravel", val = 105, method = "measured"),
+    list(col = "topsoil_depth_cm", val = -20, method = "measured"),
+    list(col = "topsoil_depth_cm", val = 0, method = "measured"),
+    list(col = "share", val = -1, method = "measured"),
+    list(col = "share", val = 0, method = "measured"),
+    list(col = "share", val = 110, method = "measured")
+  )) {
+    bad <- .hwsd_soc_fixture()
+    bad[[case$col]][1] <- case$val
+    testthat::expect_error(
+      whep:::.derive_map_unit_soc(bad, case$method),
+      class = "whep_hwsd_value"
+    )
+  }
+
+  # Legitimate boundary values (0% OC, 0% or 100% gravel) stay accepted.
+  edge <- tibble::tribble(
+    ~mu_global, ~share, ~t_oc, ~t_bulk_density, ~t_ref_bulk_density,
+    ~t_gravel, ~topsoil_depth_cm,
+    1L,         100,    0.0,   1.4,             1.4,
+    0,         30,
+    2L,         100,    2.0,   1.4,             1.4,
+    100,       30
+  )
+  out <- whep:::.derive_map_unit_soc(edge, "measured")
+  testthat::expect_equal(out$soc_obs_mgc_ha, c(0, 0))
+})
+
+testthat::test_that(".derive_map_unit_soil_mass refuses negative sentinels", {
+  # Before the fix, bulk = -9 gave -27,000 Mg/ha soil mass.
+  neg_bulk <- .hwsd_soc_fixture()
+  neg_bulk$t_bulk_density[1] <- -9
+  testthat::expect_error(
+    whep:::.derive_map_unit_soil_mass(neg_bulk, "measured"),
+    class = "whep_hwsd_value"
+  )
+
+  zero_bulk <- .hwsd_soc_fixture()
+  zero_bulk$t_ref_bulk_density[1] <- 0
+  testthat::expect_error(
+    whep:::.derive_map_unit_soil_mass(zero_bulk, "reference"),
+    class = "whep_hwsd_value"
+  )
+
+  neg_gravel <- .hwsd_soc_fixture()
+  neg_gravel$t_gravel[1] <- -3
+  testthat::expect_error(
+    whep:::.derive_map_unit_soil_mass(neg_gravel, "measured"),
+    class = "whep_hwsd_value"
+  )
+})
+
+testthat::test_that("read_hwsd_topsoil_soc and mass abort on -9 CSV", {
+  testthat::skip_if_not_installed("terra")
+  bad <- .hwsd_soc_fixture()
+  bad$t_oc[1] <- -9
+  bad$t_bulk_density[1] <- -9
+  dir <- .write_hwsd_extract(withr::local_tempdir(), bad)
+  .write_hwsd_raster(dir, rep(1L, 144))
+
+  testthat::expect_error(
+    whep::read_hwsd_topsoil_soc(hwsd_dir = dir),
+    class = "whep_hwsd_value"
+  )
+  testthat::expect_error(
+    whep::read_hwsd_topsoil_mass(hwsd_dir = dir),
+    class = "whep_hwsd_value"
+  )
+})
+
+testthat::test_that("pH, texture, clay, and class derivations refuse sentinels", {
+  # pH < 0 (both textured and untextured rows) and pH > 14.
+  for (bad_ph in c(-9, -1, 14.5)) {
+    attr <- .hwsd_attr_fixture()
+    attr$t_ph_h2o[1] <- bad_ph
+    testthat::expect_error(
+      whep:::.derive_dominant_soil(attr),
+      class = "whep_hwsd_value"
+    )
+  }
+  untex_neg_ph <- tibble::tribble(
+    ~mu_global, ~t_usda_tex, ~share, ~t_ph_h2o,
+    1L,         7L,          50,     6.5,
+    1L,         NA_integer_, 50,     -9
+  )
+  testthat::expect_error(
+    whep:::.derive_dominant_soil(untex_neg_ph),
+    class = "whep_hwsd_value"
+  )
+
+  # Negative or zero texture code and non-positive share.
+  neg_tex <- .hwsd_attr_fixture()
+  neg_tex$t_usda_tex[1] <- -9L
+  testthat::expect_error(
+    whep:::.derive_dominant_texture(neg_tex),
+    class = "whep_hwsd_value"
+  )
+  testthat::expect_error(
+    whep:::.derive_dominant_soil(neg_tex),
+    class = "whep_hwsd_value"
+  )
+
+  bad_share <- .hwsd_attr_fixture()
+  bad_share$share[1] <- 0
+  testthat::expect_error(
+    whep:::.derive_dominant_texture(bad_share),
+    class = "whep_hwsd_value"
+  )
+
+  # Clay derivation (used by .cb_hwsd_clay() / .derive_hwsd_clay()).
+  clay_ok <- tibble::tribble(
+    ~mu_global, ~share, ~t_clay,
+    1L,         75,     20,
+    1L,         25,     40,
+    2L,         100,    0
+  )
+  testthat::expect_equal(
+    whep:::.derive_map_unit_clay(clay_ok)$clay_pct,
+    c(25, 0)
+  )
+  clay_neg <- dplyr::mutate(clay_ok, t_clay = c(-9, 40, 0))
+  testthat::expect_error(
+    whep:::.derive_map_unit_clay(clay_neg),
+    class = "whep_hwsd_value"
+  )
+  clay_over <- dplyr::mutate(clay_ok, t_clay = c(105, 40, 0))
+  testthat::expect_error(
+    whep:::.derive_map_unit_clay(clay_over),
+    class = "whep_hwsd_value"
+  )
+
+  # Drainage and FAO texture class share / negative texture checks.
+  cls_bad_share <- .class_attr_fixture()
+  cls_bad_share$share[1] <- -5
+  testthat::expect_error(
+    whep:::.derive_mu_drainage_class(cls_bad_share),
+    class = "whep_hwsd_value"
+  )
+  testthat::expect_error(
+    whep:::.derive_mu_texture_fao(cls_bad_share),
+    class = "whep_hwsd_value"
+  )
+  cls_neg_tex <- .class_attr_fixture()
+  cls_neg_tex$t_usda_tex[1] <- -4L
+  testthat::expect_error(
+    whep:::.derive_mu_texture_fao(cls_neg_tex),
+    class = "whep_hwsd_value"
+  )
+})
+
+testthat::test_that("read_soil_ph aborts on a CSV holding -9 pH sentinels", {
+  testthat::skip_if_not_installed("terra")
+  bad <- .hwsd_attr_fixture()
+  bad$t_ph_h2o[1] <- -9
+  dir <- .write_hwsd_extract(withr::local_tempdir(), bad)
+  .write_hwsd_raster(dir, rep(1L, 144))
+
+  testthat::expect_error(
+    whep::read_soil_ph(hwsd_dir = dir),
+    class = "whep_hwsd_value"
+  )
+})
+
+testthat::test_that("HWSD cache algo version invalidates pre-fix caches", {
+  path <- .fake_hwsd()
+  current <- .cache_key_args(hwsd_path = path)
+  testthat::expect_false(
+    identical(whep:::.hwsd_cache_algo_version(), "2026-09-08.1")
+  )
+  testthat::local_mocked_bindings(
+    .hwsd_cache_algo_version = function() "2026-09-08.1",
+    .package = "whep"
+  )
+  stale <- .cache_key_args(hwsd_path = path)
+  testthat::expect_false(identical(current, stale))
+})
+
+# ---- inst/scripts/download/download_hwsd.R (whep#1922) ----------------------
+
+.download_hwsd_env <- function() {
+  path <- testthat::test_path(
+    "..",
+    "..",
+    "inst",
+    "scripts",
+    "download",
+    "download_hwsd.R"
+  )
+  if (!file.exists(path)) {
+    testthat::skip(paste(
+      "inst/scripts/download/download_hwsd.R is not in the built package",
+      "(`^inst/scripts$` is in .Rbuildignore)."
+    ))
+  }
+  env <- new.env(parent = globalenv())
+  sys.source(path, envir = env)
+  env
+}
+
+testthat::test_that("download_hwsd keeps LAYERS.SHARE and recodes sentinels", {
+  env <- .download_hwsd_env()
+
+  # download_hwsd() must read HWSD2_LAYERS directly without joining HWSD2_SMU
+  # (whose single dominant SHARE per SMU overwrote 48.2% of D1 rows).
+  body_text <- paste(deparse(body(env$download_hwsd)), collapse = "\n")
+  testthat::expect_false(grepl("\\bHWSD2_SMU\\b", body_text))
+  testthat::expect_true(grepl("FROM HWSD2_LAYERS", body_text, fixed = TRUE))
+
+  layers <- tibble::tribble(
+    ~HWSD2_SMU_ID, ~LAYER, ~SHARE, ~WRB2, ~SAND, ~SILT, ~CLAY, ~TEXTURE_USDA,
+    ~PH_WATER, ~ORG_CARBON, ~BULK, ~REF_BULK, ~COARSE,
+    2L, "D1", 50, "AC", 56, 20, 24, 10L, 5.3, 1.40, 1.34, 1.78, 21,
+    2L, "D1", 30, "LV", 62, 22, 16, 11L, 6.3, 1.01, 1.48, 1.65, 2,
+    2L, "D1", 10, "LP", 51, 29, 20, 9L,  6.7, 3.16, 1.37, 1.72, 36,
+    2L, "D1", 10, "GL", 35, 31, 34, 5L,  5.6, 1.78, 1.33, 1.89, 10,
+    # D2 layer must be ignored.
+    2L, "D2", 50, "AC", 40, 30, 30, 5L,  5.0, 0.50, 1.50, 1.80, 15,
+    # Negative sentinel codes (-9 to -1) and non-positive TEXTURE_USDA.
+    3L, "D1", 60, "TC", -9, -9, -9, -9L, -9,  -9,   -9,   -9,   -9,
+    3L, "D1", 40, "WR", -1, -1, -1, 0L,  -1,  -1,   -1,   NA,   -1,
+    # Valid 0% gravel must stay 0, not become NA.
+    4L, "D1", 100, "CM", 40, 40, 20, 9L, 6.8, 2.00, 1.30, 1.50, 0
+  )
+
+  out <- env$extract_hwsd2_topsoil(layers)
+
+  expected_cols <- c(
+    "mu_global",
+    "share",
+    "t_sand",
+    "t_silt",
+    "t_clay",
+    "t_usda_tex",
+    "t_ph_h2o",
+    "t_oc",
+    "t_bulk_density",
+    "t_ref_bulk_density",
+    "t_gravel",
+    "wrb2",
+    "source",
+    "topsoil_depth_cm"
+  )
+  testthat::expect_true(all(expected_cols %in% names(out)))
+  testthat::expect_equal(nrow(out), 7L)
+  testthat::expect_true(all(out$source == "hwsd2"))
+  testthat::expect_true(all(out$topsoil_depth_cm == 20))
+
+  # SMU 2 keeps its true 50/30/10/10 component shares (sum = 100).
+  smu2 <- dplyr::filter(out, .data$mu_global == 2L)
+  testthat::expect_equal(sort(smu2$share, decreasing = TRUE), c(50, 30, 10, 10))
+  testthat::expect_equal(sum(smu2$share), 100)
+
+  # SMU 3 negative sentinels and TEXTURE_USDA <= 0 are recoded to NA.
+  smu3 <- dplyr::filter(out, .data$mu_global == 3L)
+  testthat::expect_equal(nrow(smu3), 2L)
+  for (col in c(
+    "t_sand",
+    "t_silt",
+    "t_clay",
+    "t_usda_tex",
+    "t_ph_h2o",
+    "t_oc",
+    "t_bulk_density",
+    "t_ref_bulk_density",
+    "t_gravel"
+  )) {
+    testthat::expect_true(all(is.na(smu3[[col]])), info = col)
+  }
+
+  # Valid 0% gravel is preserved as 0.
+  smu4 <- dplyr::filter(out, .data$mu_global == 4L)
+  testthat::expect_equal(smu4$t_gravel, 0)
+
+  # Exported CSV feeds every HWSD derivation cleanly with no sentinel errors.
+  soc <- whep:::.derive_map_unit_soc(out, "measured")
+  mass <- whep:::.derive_map_unit_soil_mass(out, "measured")
+  ph <- whep:::.derive_dominant_soil(out)
+  clay <- whep:::.derive_map_unit_clay(out)
+  testthat::expect_setequal(soc$mu_global, c(2L, 4L))
+  testthat::expect_setequal(mass$mu_global, c(2L, 4L))
+  testthat::expect_setequal(ph$mu_global, c(2L, 4L))
+  testthat::expect_setequal(clay$mu_global, c(2L, 4L))
+  testthat::expect_equal(
+    clay$clay_pct[clay$mu_global == 2L],
+    0.5 * 24 + 0.3 * 16 + 0.1 * 20 + 0.1 * 34
+  )
+})

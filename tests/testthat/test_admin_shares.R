@@ -425,6 +425,11 @@ test_that("a crop row and a livestock row of one unit-year are two keys", {
 
 test_that("treatment_value admits only its vocabulary, and missing", {
   rows <- valid_admin_shares_rows()
+  rows$treatment_value <- c("observed", "reconstructed")
+  expect_equal(
+    nrow(whep::check_table_schema(rows, whep::admin_shares_schema())),
+    0
+  )
   rows$treatment_value <- c("observed", NA)
   expect_equal(
     nrow(whep::check_table_schema(rows, whep::admin_shares_schema())),
