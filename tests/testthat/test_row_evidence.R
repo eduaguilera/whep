@@ -542,3 +542,51 @@ test_that("row evidence operates natively on pure (polity_code, year) keys", {
     class = "whep_error_evidence_key"
   )
 })
+
+test_that("fast row_evidence handles NA vs literal 'NA' conflicts and preserves restricted provenance", {
+  tag <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  rows <- tibble::tibble(
+    polity_code = c("ESP-1800-2025", "BRA-1909-2025"),
+    year = c(2020L, 2020L),
+    flag = c(NA_character_, "A"),
+    method = c("m1", "m2")
+  )
+  r_rows <- whep::whep_carry_access(rows, tag)
+
+  ev_a <- whep::row_evidence(
+    r_rows,
+    source_id = "S1",
+    key = c("polity_code", "year"),
+    fields = c("flag", "method"),
+    recorded_at = stamp()
+  )
+  ev_b <- whep::row_evidence(
+    dplyr::mutate(rows, flag = c("NA", "A")),
+    source_id = "S2",
+    key = c("polity_code", "year"),
+    fields = c("flag", "method"),
+    recorded_at = stamp()
+  )
+
+  expect_true(inherits(ev_a, "whep_restricted_tbl"))
+  expect_null(attr(ev_a, ".internal.selfref"))
+
+  comb <- whep::combine_row_evidence(ev_a, ev_b)
+  expect_true(inherits(comb, "whep_restricted_tbl"))
+  expect_null(attr(comb, ".internal.selfref"))
+
+  # NA_character_ vs literal "NA" is a 2-value conflict whose formatted display collapses to "NA".
+  conf <- whep::evidence_conflicts(comb)
+  expect_true(inherits(conf, "whep_restricted_tbl"))
+  expect_null(attr(conf, ".internal.selfref"))
+  expect_equal(nrow(conf), 1L)
+  expect_identical(conf$n_values, 2L)
+  expect_identical(conf$values, "NA")
+  expect_identical(conf$source_ids, "S1, S2")
+
+  carried <- whep::evidence_for(rows[1L, ], comb)
+  expect_true(inherits(carried, "whep_restricted_tbl"))
+  expect_null(attr(carried, ".internal.selfref"))
+})

@@ -573,3 +573,88 @@ testthat::test_that("footprint paths and product stage support polity_code witho
   )
   testthat::expect_lte(sum(paths_cons$value), sum(extensions) + 1e-6)
 })
+
+testthat::test_that("vectorized footprint path builders reconcile totals, strip selfref, and carry restricted provenance", {
+  tag <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  # 4 sectors, 3 FD cols (including one all-zero FD column to exercise skip).
+  z_mat <- Matrix::sparseMatrix(
+    i = c(1L, 2L, 3L),
+    j = c(2L, 3L, 4L),
+    x = c(30, 20, 10),
+    dims = c(4L, 4L)
+  )
+  x_vec <- c(100, 100, 100, 100)
+  y_mat <- Matrix::sparseMatrix(
+    i = c(1L, 2L, 4L, 3L),
+    j = c(1L, 1L, 1L, 3L),
+    x = c(10, 40, 50, 25),
+    dims = c(4L, 3L)
+  )
+  extensions <- c(200, 50, 0, 0)
+  labels <- tibble::tibble(
+    polity_code = c(
+      "ARM-1991-2025",
+      "ARM-1991-2025",
+      "AFG-1919-2025",
+      "AFG-1919-2025"
+    ),
+    item_cbs_code = c(10L, 20L, 10L, 20L)
+  ) |>
+    whep::whep_carry_access(tag)
+  fd_labels <- tibble::tibble(
+    polity_code = c("ARM-1991-2025", "AFG-1919-2025", "AFG-1919-2025"),
+    fd_col = c("food", "other", "food")
+  )
+
+  fp <- whep::compute_footprint(
+    x_vec = x_vec,
+    y_mat = y_mat,
+    extensions = extensions,
+    labels = labels,
+    z_mat = z_mat,
+    fd_labels = fd_labels,
+    conserve_extensions = FALSE
+  )
+  p_first <- whep::compute_footprint_paths(
+    z_mat = z_mat,
+    x_vec = x_vec,
+    y_mat = y_mat,
+    extensions = extensions,
+    labels = labels,
+    fd_labels = fd_labels,
+    conserve_extensions = FALSE
+  )
+  p_prod <- whep::compute_fp_product_paths(
+    z_mat = z_mat,
+    x_vec = x_vec,
+    y_mat = y_mat,
+    extensions = extensions,
+    labels = labels,
+    fd_labels = fd_labels,
+    conserve_extensions = FALSE
+  )
+  staged <- whep::add_footprint_product_stage(
+    footprints = whep::whep_carry_access(fp, tag),
+    y_mat = y_mat,
+    labels = labels,
+    fd_labels = fd_labels
+  )
+  staged_empty <- whep::add_footprint_product_stage(
+    footprints = whep::whep_carry_access(fp, tag),
+    y_mat = y_mat,
+    labels = labels,
+    fd_labels = fd_labels,
+    min_share = 200
+  )
+
+  testthat::expect_equal(sum(p_first$value), sum(fp$value), tolerance = 1e-6)
+  testthat::expect_equal(sum(p_prod$value), sum(fp$value), tolerance = 1e-12)
+  testthat::expect_equal(sum(staged$value), sum(fp$value), tolerance = 1e-12)
+
+  for (tbl in list(p_first, p_prod, staged, staged_empty)) {
+    testthat::expect_null(attr(tbl, ".internal.selfref"))
+    testthat::expect_true(inherits(tbl, "whep_restricted_tbl"))
+  }
+})

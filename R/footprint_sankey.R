@@ -376,30 +376,45 @@ plot_footprint_sankey <- function(
   other_label
 ) {
   stage_cols <- .sankey_stage_cols(stages)
-  paths <- tibble::tibble(value = as.numeric(footprints[[value_col]]))
-
-  for (i in seq_along(stages)) {
-    paths[[stage_cols[i]]] <- .sankey_stage_labels(
-      footprints,
-      stages[i],
-      label_cols
+  val <- as.numeric(.subset2(footprints, value_col))
+  keep <- is.finite(val) & val > 0
+  if (!any(keep)) {
+    empty_cols <- c(
+      list(value = numeric(0L)),
+      stats::setNames(
+        rep(list(character(0L)), length(stage_cols)),
+        stage_cols
+      )
     )
+    return(whep_carry_access(
+      tibble::new_tibble(empty_cols, nrow = 0L),
+      footprints
+    ))
   }
 
-  paths <- paths |>
-    dplyr::filter(is.finite(.data$value), .data$value > 0)
-
-  if (nrow(paths) == 0) {
-    return(paths)
+  idx <- if (all(keep)) NULL else which(keep)
+  cols <- stats::setNames(
+    vector("list", length(stage_cols) + 1L),
+    c(stage_cols, "value")
+  )
+  for (i in seq_along(stages)) {
+    cols[[i]] <- .sankey_stage_labels(footprints, stages[[i]], label_cols, idx)
   }
+  cols[[length(stage_cols) + 1L]] <- if (is.null(idx)) val else val[idx]
 
-  paths |>
-    dplyr::group_by(dplyr::across(dplyr::all_of(stage_cols))) |>
-    dplyr::summarise(value = sum(.data$value), .groups = "drop") |>
-    dplyr::arrange(dplyr::desc(.data$value))
+  dt <- data.table::setDT(cols)
+  agg <- dt[, .(value = sum(value)), by = stage_cols]
+  data.table::setorderv(
+    agg,
+    c("value", stage_cols),
+    order = c(-1L, rep(1L, length(stage_cols))),
+    na.last = TRUE
+  )
+  out <- tibble::new_tibble(as.list(agg), nrow = nrow(agg))
+  whep_carry_access(out, footprints)
 }
 
-.sankey_stage_labels <- function(footprints, stage, label_cols) {
+.sankey_stage_labels <- function(footprints, stage, label_cols, idx = NULL) {
   label_col <- NULL
   if (!is.null(label_cols) && stage %in% names(label_cols)) {
     label_col <- unname(label_cols[[stage]])
@@ -413,11 +428,27 @@ plot_footprint_sankey <- function(
     }
   }
 
-  labels <- as.character(footprints[[label_col]])
-  fallback <- as.character(footprints[[stage]])
-  missing <- is.na(labels) | labels == ""
-  labels[missing] <- fallback[missing]
-  labels[is.na(labels) | labels == ""] <- "(missing)"
+  raw <- .subset2(footprints, label_col)
+  if (!is.null(idx)) {
+    raw <- raw[idx]
+  }
+  labels <- if (is.character(raw)) raw else as.character(raw)
+  missing <- is.na(labels) | !nzchar(labels)
+  if (any(missing)) {
+    if (!identical(label_col, stage)) {
+      miss_pos <- which(missing)
+      fb_raw <- .subset2(footprints, stage)
+      fb_raw <- if (is.null(idx)) fb_raw[miss_pos] else fb_raw[idx[miss_pos]]
+      fb <- if (is.character(fb_raw)) fb_raw else as.character(fb_raw)
+      still <- is.na(fb) | !nzchar(fb)
+      if (any(still)) {
+        fb[still] <- "(missing)"
+      }
+      labels[miss_pos] <- fb
+    } else {
+      labels[missing] <- "(missing)"
+    }
+  }
   labels
 }
 
@@ -427,41 +458,59 @@ plot_footprint_sankey <- function(
   max_nodes,
   other_label
 ) {
-  if (all(is.na(max_nodes) | is.infinite(max_nodes))) {
+  if (nrow(paths) == 0L || all(is.na(max_nodes) | is.infinite(max_nodes))) {
     return(paths)
   }
 
+  cols <- stats::setNames(
+    lapply(c(stage_cols, "value"), function(col) .subset2(paths, col)),
+    c(stage_cols, "value")
+  )
+  dt <- data.table::setDT(cols)
+
   for (i in seq_along(stage_cols)) {
-    stage_col <- stage_cols[i]
-    limit <- max_nodes[i]
+    stage_col <- stage_cols[[i]]
+    limit <- max_nodes[[i]]
     if (is.na(limit) || is.infinite(limit)) {
       next
     }
     limit <- as.integer(limit)
-    other <- other_label[i]
+    other <- other_label[[i]]
     # Rank every node on its own value, including one genuinely labelled
     # `other` (e.g. "Meat, Other" in FAO-style nomenclatures) — it must
     # compete for a keep-slot like any other node, not be forced into the
     # synthetic small-node bucket purely because its label collides with the
     # bucket's display label (#214).
-    keep <- paths |>
-      dplyr::group_by(.data[[stage_col]]) |>
-      dplyr::summarise(total = sum(.data$value), .groups = "drop") |>
-      dplyr::arrange(dplyr::desc(.data$total), .data[[stage_col]]) |>
-      dplyr::slice_head(n = limit) |>
-      dplyr::pull(.data[[stage_col]])
-
-    paths[[stage_col]] <- ifelse(
-      paths[[stage_col]] %in% keep,
-      paths[[stage_col]],
-      other
+    tot <- dt[, .(total = sum(value)), by = stage_col]
+    data.table::setorderv(
+      tot,
+      c("total", stage_col),
+      order = c(-1L, 1L),
+      na.last = TRUE
     )
+    keep <- tot[[stage_col]][seq_len(min(limit, nrow(tot)))]
+    col_v <- dt[[stage_col]]
+    miss <- if (is.character(col_v)) {
+      is.na(data.table::chmatch(col_v, keep))
+    } else {
+      !(col_v %in% keep)
+    }
+    if (any(miss)) {
+      new_v <- col_v
+      new_v[miss] <- other
+      data.table::set(dt, j = stage_col, value = new_v)
+    }
   }
 
-  paths |>
-    dplyr::group_by(dplyr::across(dplyr::all_of(stage_cols))) |>
-    dplyr::summarise(value = sum(.data$value), .groups = "drop") |>
-    dplyr::arrange(dplyr::desc(.data$value))
+  agg <- dt[, .(value = sum(value)), by = stage_cols]
+  data.table::setorderv(
+    agg,
+    c("value", stage_cols),
+    order = c(-1L, rep(1L, length(stage_cols))),
+    na.last = TRUE
+  )
+  out <- tibble::new_tibble(as.list(agg), nrow = nrow(agg))
+  whep_carry_access(out, paths)
 }
 
 .sankey_stage_cols <- function(stages) {

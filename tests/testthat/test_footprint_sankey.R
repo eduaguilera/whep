@@ -170,3 +170,43 @@ testthat::test_that("plot_footprint_sankey rejects invalid NA options", {
     "file"
   )
 })
+
+testthat::test_that("fast sankey aggregation handles label fallbacks, ties, and restricted provenance", {
+  tag <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  fp <- tibble::tribble(
+    ~origin_area, ~origin_area_name, ~target_area, ~value,
+    "A",          "",                "X",          10,
+    "A",          NA_character_,     "X",          5,
+    "",           "",                "Y",          15,
+    "B",          "Beta",            "Z",          0,
+    "C",          "Gamma",           "W",          Inf
+  )
+  r_fp <- whep::whep_carry_access(fp, tag)
+
+  prepared <- whep:::.sankey_prepare_paths(
+    r_fp,
+    stages = c("origin_area", "target_area"),
+    value_col = "value",
+    label_cols = NULL,
+    max_nodes = 10,
+    other_label = "Other"
+  )
+  testthat::expect_true(inherits(prepared, "whep_restricted_tbl"))
+  testthat::expect_null(attr(prepared, ".internal.selfref"))
+  testthat::expect_equal(nrow(prepared), 2L)
+  testthat::expect_equal(prepared$stage_1, c("(missing)", "A"))
+  testthat::expect_equal(prepared$value, c(15, 15))
+
+  grouped <- whep:::.sankey_group_small_nodes(
+    prepared,
+    c("stage_1", "stage_2"),
+    c(1, Inf),
+    c("Other", "Other")
+  )
+  testthat::expect_true(inherits(grouped, "whep_restricted_tbl"))
+  testthat::expect_null(attr(grouped, ".internal.selfref"))
+  testthat::expect_equal(sum(grouped$value), 30)
+  testthat::expect_equal(grouped$stage_1, c("(missing)", "Other"))
+})

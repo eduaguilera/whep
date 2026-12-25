@@ -420,3 +420,48 @@ testthat::test_that("a complete group carrying a surplus key still yields zero g
   testthat::expect_equal(nrow(gaps), 0L)
   testthat::expect_named(gaps, c("year", "month"))
 })
+
+testthat::test_that("key_lattice_gaps handles multi-column expected, mixed types, and restricted provenance", {
+  # Multi-column expected with .by (non-cross-product) + missing key.
+  exp_multi <- tibble::tribble(
+    ~season, ~month,
+    "winter", 1L,
+    "winter", 2L,
+    "summer", 7L
+  )
+  obs_multi <- tibble::tribble(
+    ~year, ~season, ~month,
+    2000L, "winter", 1L,
+    2000L, "winter", 2L,
+    2000L, "summer", 7L,
+    2001L, "winter", 1L,
+    2001L, "summer", 7L
+  )
+  gaps_m <- whep::key_lattice_gaps(obs_multi, exp_multi, .by = "year")
+  testthat::expect_null(attr(gaps_m, ".internal.selfref"))
+  testthat::expect_equal(nrow(gaps_m), 1L)
+  testthat::expect_identical(gaps_m$year, 2001L)
+  testthat::expect_identical(gaps_m$season, "winter")
+  testthat::expect_identical(gaps_m$month, 2L)
+
+  # Mixed integer/double key types fall back cleanly to dplyr parity.
+  obs_dbl <- tibble::tibble(year = c(2000L, 2000L), month = c(1, 2))
+  gaps_mix <- whep::key_lattice_gaps(obs_dbl, list(month = 1:3), .by = "year")
+  testthat::expect_equal(gaps_mix$month, 3)
+
+  # Restricted provenance is preserved across both complete and incomplete paths.
+  tag <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  r_obs <- whep::whep_carry_access(obs_multi, tag)
+  r_gaps <- whep::key_lattice_gaps(r_obs, exp_multi, .by = "year")
+  testthat::expect_true(inherits(r_gaps, "whep_restricted_tbl"))
+
+  r_full <- whep::whep_carry_access(
+    tibble::tibble(year = 2000L, month = 1:12),
+    tag
+  )
+  r_none <- whep::key_lattice_gaps(r_full, list(month = 1:12), .by = "year")
+  testthat::expect_true(inherits(r_none, "whep_restricted_tbl"))
+  testthat::expect_equal(nrow(r_none), 0L)
+})

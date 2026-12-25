@@ -69,21 +69,20 @@ convert_area_to_kha <- function(value, unit) {
   }
 
   numeric_value <- .validate_measurement_value(value, "value", call)
-  valid_unit <- .validate_measurement_unit(
+  unit_idx <- .validate_measurement_unit(
     unit,
     allowed = .area_unit_table$unit,
     arg = "unit",
     call = call
   )
-  aligned <- .recycle_measurement_inputs(numeric_value, valid_unit, call)
-  if (length(aligned$value) == 0L) {
+  .check_measurement_lengths(length(numeric_value), length(unit_idx), call)
+  if (length(numeric_value) == 0L) {
     return(double())
   }
 
-  idx <- match(aligned$unit, .area_unit_table$unit)
-  num <- .area_unit_table$numerator[idx]
-  den <- .area_unit_table$denominator[idx]
-  aligned$value * num / den
+  num <- .area_unit_table$numerator[unit_idx]
+  den <- .area_unit_table$denominator[unit_idx]
+  numeric_value * num / den
 }
 
 #' Convert percentages or fractions to share fractions.
@@ -145,20 +144,19 @@ convert_to_share <- function(value, unit) {
   }
 
   numeric_value <- .validate_measurement_value(value, "value", call)
-  valid_unit <- .validate_measurement_unit(
+  unit_idx <- .validate_measurement_unit(
     unit,
     allowed = .share_unit_table$unit,
     arg = "unit",
     call = call
   )
-  aligned <- .recycle_measurement_inputs(numeric_value, valid_unit, call)
-  if (length(aligned$value) == 0L) {
+  .check_measurement_lengths(length(numeric_value), length(unit_idx), call)
+  if (length(numeric_value) == 0L) {
     return(double())
   }
 
-  idx <- match(aligned$unit, .share_unit_table$unit)
-  den <- .share_unit_table$denominator[idx]
-  aligned$value / den
+  den <- .share_unit_table$denominator[unit_idx]
+  numeric_value / den
 }
 
 #' Diagnose numeric-bound, missingness, and finiteness violations.
@@ -253,15 +251,13 @@ check_numeric_bounds <- function(data, rules) {
     return(.bounds_diag_prototype())
   }
 
-  findings <- seq_len(nrow(parsed_rules)) |>
-    purrr::map(.check_one_bound_rule, rules = parsed_rules, data = data) |>
-    purrr::list_rbind()
-
-  if (nrow(findings) == 0L) {
-    return(.bounds_diag_prototype())
-  }
-
-  ensure_columns(findings, .bounds_diag_prototype(), extra = "drop")
+  parts <- lapply(
+    seq_len(nrow(parsed_rules)),
+    .check_one_bound_rule,
+    rules = parsed_rules,
+    data = data
+  )
+  .bounds_rbind_diags(parts)
 }
 
 # --- Unit tables ---
@@ -384,12 +380,17 @@ check_numeric_bounds <- function(data, rules) {
 
 .match_unit_codes <- function(unit, allowed, arg, call) {
   if (length(unit) == 0L) {
-    return(unit)
+    return(integer())
   }
+  idx <- data.table::chmatch(unit, allowed)
+  if (!anyNA(idx)) {
+    return(idx)
+  }
+  uniq_unit <- unique(unit)
   cnd <- tryCatch(
     {
       rlang::arg_match(
-        unit,
+        uniq_unit,
         values = allowed,
         multiple = TRUE,
         error_arg = arg,
@@ -399,30 +400,24 @@ check_numeric_bounds <- function(data, rules) {
     },
     rlang_error = identity
   )
-  if (!is.null(cnd)) {
-    bad <- setdiff(unique(unit), allowed)
-    .measurement_abort(
-      c(
-        paste0(
-          "{cli::qty(bad)}Unsupported unit code{?s} in {.arg {arg}}: ",
-          "{.val {bad}}."
-        ),
-        "i" = "Accepted unit codes are {.val {allowed}}."
+  bad <- setdiff(uniq_unit, allowed)
+  .measurement_abort(
+    c(
+      paste0(
+        "{cli::qty(bad)}Unsupported unit code{?s} in {.arg {arg}}: ",
+        "{.val {bad}}."
       ),
-      class = "whep_error_measurement_unit",
-      parent = cnd,
-      call = call
-    )
-  }
-  unit
+      "i" = "Accepted unit codes are {.val {allowed}}."
+    ),
+    class = "whep_error_measurement_unit",
+    parent = cnd,
+    call = call
+  )
 }
 
-.recycle_measurement_inputs <- function(value, unit, call) {
-  n_value <- length(value)
-  n_unit <- length(unit)
-
+.check_measurement_lengths <- function(n_value, n_unit, call) {
   if (n_value == 0L && n_unit <= 1L) {
-    return(list(value = double(), unit = character()))
+    return(invisible(NULL))
   }
   if (n_unit == 0L && n_value > 0L) {
     .measurement_abort(
@@ -434,14 +429,8 @@ check_numeric_bounds <- function(data, rules) {
       call = call
     )
   }
-  if (n_value == n_unit) {
-    return(list(value = value, unit = unit))
-  }
-  if (n_unit == 1L) {
-    return(list(value = value, unit = vctrs::vec_recycle(unit, n_value)))
-  }
-  if (n_value == 1L) {
-    return(list(value = vctrs::vec_recycle(value, n_unit), unit = unit))
+  if (n_value == n_unit || n_unit == 1L || n_value == 1L) {
+    return(invisible(NULL))
   }
 
   .measurement_abort(
@@ -813,78 +802,125 @@ check_numeric_bounds <- function(data, rules) {
 
 .check_one_bound_rule <- function(idx, rules, data) {
   rule <- as.list(vctrs::vec_slice(rules, idx))
-  values <- as.double(data[[rule$column]])
+  raw <- .subset2(data, rule$column)
+  values <- if (is.double(raw)) raw else as.double(raw)
 
-  found <- dplyr::bind_rows(
-    .bounds_missing_rows(values, rule),
-    .bounds_nan_rows(values, rule),
-    .bounds_inf_rows(values, rule),
-    .bounds_limit_rows(values, rule, "lower"),
-    .bounds_limit_rows(values, rule, "upper")
-  )
+  has_na <- anyNA(values)
+  if (has_na) {
+    v_min <- suppressWarnings(min(values, na.rm = TRUE))
+    v_max <- suppressWarnings(max(values, na.rm = TRUE))
+  } else {
+    v_min <- min(values)
+    v_max <- max(values)
+  }
+  has_inf <- (v_min == -Inf) || (v_max == Inf)
 
+  parts <- list()
+  if (has_na && (!rule$allow_na || !rule$allow_nonfinite)) {
+    nan_mask <- is.nan(values)
+    if (!rule$allow_na) {
+      parts[[length(parts) + 1L]] <- .bounds_make_diag(
+        which(is.na(values) & !nan_mask),
+        values,
+        "missing_value",
+        "value is missing (NA)",
+        rule
+      )
+    }
+    if (!rule$allow_nonfinite) {
+      parts[[length(parts) + 1L]] <- .bounds_make_diag(
+        which(nan_mask),
+        values,
+        "nan_value",
+        "value is NaN",
+        rule
+      )
+    }
+  }
+  if (has_inf && !rule$allow_nonfinite) {
+    parts[[length(parts) + 1L]] <- .bounds_inf_rows(values, rule)
+  }
+  if (!is.na(rule$lower)) {
+    parts[[length(parts) + 1L]] <- .bounds_limit_rows(
+      values,
+      rule,
+      "lower",
+      v_min,
+      has_inf
+    )
+  }
+  if (!is.na(rule$upper)) {
+    parts[[length(parts) + 1L]] <- .bounds_limit_rows(
+      values,
+      rule,
+      "upper",
+      v_max,
+      has_inf
+    )
+  }
+
+  found <- .bounds_rbind_diags(parts)
   if (nrow(found) < 2L) {
     return(found)
   }
   vctrs::vec_slice(found, order(found$row))
 }
 
-.bounds_missing_rows <- function(values, rule) {
-  if (rule$allow_na) {
-    return(.bounds_diag_prototype())
-  }
-  rows <- which(is.na(values) & !is.nan(values))
-  .bounds_make_diag(
-    rows,
-    values,
-    "missing_value",
-    "value is missing (NA)",
-    rule
+.bounds_rbind_diags <- function(parts) {
+  non_empty <- vapply(
+    parts,
+    function(x) !is.null(x) && nrow(x) > 0L,
+    logical(1L)
   )
-}
-
-.bounds_nan_rows <- function(values, rule) {
-  if (rule$allow_nonfinite) {
+  parts <- parts[non_empty]
+  if (length(parts) == 0L) {
     return(.bounds_diag_prototype())
   }
-  rows <- which(is.nan(values))
-  .bounds_make_diag(rows, values, "nan_value", "value is NaN", rule)
+  if (length(parts) == 1L) {
+    return(parts[[1L]])
+  }
+  dt <- data.table::rbindlist(parts)
+  tibble::new_tibble(as.list(dt), nrow = nrow(dt))
 }
 
 .bounds_inf_rows <- function(values, rule) {
-  if (rule$allow_nonfinite) {
-    return(.bounds_diag_prototype())
-  }
   rows <- which(is.infinite(values))
   if (length(rows) == 0L) {
-    return(.bounds_diag_prototype())
+    return(NULL)
   }
   inf_vals <- values[rows]
   details <- stringr::str_c(
     "value is non-finite (",
-    dplyr::if_else(inf_vals > 0, "Inf", "-Inf"),
+    ifelse(inf_vals > 0, "Inf", "-Inf"),
     ")"
   )
   .bounds_make_diag(rows, values, "nonfinite_value", details, rule)
 }
 
-.bounds_limit_rows <- function(values, rule, side) {
+.bounds_limit_rows <- function(values, rule, side, extreme, has_inf) {
   bound <- rule[[side]]
-  if (is.na(bound)) {
-    return(.bounds_diag_prototype())
-  }
   inclusive <- rule[[stringr::str_c(side, "_inclusive")]]
-  eligible <- if (rule$allow_nonfinite) {
-    is.finite(values) | is.infinite(values)
+  check_needed <- if (side == "lower") {
+    if (inclusive) extreme < bound else extreme <= bound
   } else {
-    is.finite(values)
+    if (inclusive) extreme > bound else extreme >= bound
   }
+  if (!check_needed) {
+    return(NULL)
+  }
+  mask_finite <- has_inf && !rule$allow_nonfinite
   flagged <- if (side == "lower") {
-    if (inclusive) eligible & values < bound else eligible & values <= bound
+    if (inclusive) values < bound else values <= bound
   } else {
-    if (inclusive) eligible & values > bound else eligible & values >= bound
+    if (inclusive) values > bound else values >= bound
+  }
+  if (mask_finite) {
+    flagged <- is.finite(values) & flagged
   }
   rows <- which(flagged)
+  if (length(rows) == 0L) {
+    return(NULL)
+  }
   rule_code <- if (side == "lower") "below_lower" else "above_upper"
   detail <- .bounds_limit_detail(bound, inclusive, side)
   .bounds_make_diag(rows, values, rule_code, detail, rule)
@@ -915,16 +951,19 @@ check_numeric_bounds <- function(data, rules) {
 .bounds_make_diag <- function(rows, values, rule_code, detail, spec) {
   n <- length(rows)
   if (n == 0L) {
-    return(.bounds_diag_prototype())
+    return(NULL)
   }
-  tibble::tibble(
-    row = as.integer(rows),
-    column = rep(spec$column, n),
-    rule = rep(rule_code, n),
-    value = values[rows],
-    lower = rep(spec$lower, n),
-    upper = rep(spec$upper, n),
-    severity = rep(spec$severity, n),
-    detail = vctrs::vec_recycle(detail, n)
+  tibble::new_tibble(
+    list(
+      row = as.integer(rows),
+      column = rep(spec$column, n),
+      rule = rep(rule_code, n),
+      value = values[rows],
+      lower = rep(spec$lower, n),
+      upper = rep(spec$upper, n),
+      severity = rep(spec$severity, n),
+      detail = if (length(detail) == 1L) rep(detail, n) else detail
+    ),
+    nrow = n
   )
 }
