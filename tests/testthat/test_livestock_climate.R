@@ -416,3 +416,52 @@ testthat::test_that("the shared zone helper is reused, not forked", {
     c("Cool", "Cool", "Temperate", "Warm", NA)
   )
 })
+
+testthat::test_that("build_cell_climate_zone preserves data.table and access", {
+  mat <- .mat_fixture()
+  ref <- whep::build_cell_climate_zone(
+    years = c(1899L, 1905L, 1940L),
+    data = mat
+  )
+
+  mat_dt <- data.table::as.data.table(mat)
+  snap <- serialize(mat_dt, NULL)
+  out_dt <- whep::build_cell_climate_zone(
+    years = c(1899L, 1905L, 1940L),
+    data = mat_dt
+  )
+  testthat::expect_identical(serialize(mat_dt, NULL), snap)
+  testthat::expect_identical(out_dt, ref)
+  testthat::expect_null(attr(out_dt, ".internal.selfref"))
+
+  mat_res <- whep::whep_carry_access(
+    dplyr::mutate(mat, data_access = "restricted")
+  )
+  out_res <- whep::build_cell_climate_zone(
+    years = c(1899L, 1905L),
+    data = mat_res
+  )
+  testthat::expect_identical(whep::whep_data_access(out_res), "restricted")
+  testthat::expect_s3_class(out_res, "whep_restricted_tbl")
+})
+
+testthat::test_that("scrambled and irregular grids match aligned climatology", {
+  mat <- .mat_fixture()
+  ref <- whep::build_cell_climate_zone(
+    years = c(1895L, 1902L, 1940L),
+    data = mat
+  )
+  scrambled <- mat[rev(seq_len(nrow(mat))), ]
+  out_scram <- whep::build_cell_climate_zone(
+    years = c(1895L, 1902L, 1940L),
+    data = scrambled
+  )
+  testthat::expect_equal(out_scram, ref, tolerance = 1e-14)
+  testthat::expect_identical(out_scram$climate_zone, ref$climate_zone)
+
+  # Irregular panel: drop one cell in one year so fallback GForce path runs.
+  irreg <- mat[!(mat$year == 1901L & mat$lon == 34.25 & mat$lat == -0.25), ]
+  out_irreg <- whep::build_cell_climate_zone(years = 1895L, data = irreg)
+  testthat::expect_equal(nrow(out_irreg), 4L)
+  testthat::expect_null(attr(out_irreg, ".internal.selfref"))
+})

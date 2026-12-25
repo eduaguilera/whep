@@ -349,3 +349,51 @@ test_that("annual water excludes derived caches but keeps source evidence", {
     attr(inventory, "source_manifest")
   )
 })
+
+test_that("annual water preserves caller data.tables and restricted access", {
+  led_tbl <- .annual_water_ledger()
+  inv_tbl <- .annual_water_inventory()
+  ref <- whep::as_annual_livestock_water(led_tbl, inv_tbl)
+
+  led_dt <- data.table::as.data.table(led_tbl)
+  inv_dt <- data.table::as.data.table(inv_tbl)
+  attr(led_dt, ".cb_extracts") <- list(tag = 1L)
+  snap_led <- serialize(led_dt, NULL)
+  snap_inv <- serialize(inv_dt, NULL)
+
+  out_dt <- whep::as_annual_livestock_water(led_dt, inv_dt)
+  expect_identical(serialize(led_dt, NULL), snap_led)
+  expect_identical(serialize(inv_dt, NULL), snap_inv)
+  expect_s3_class(out_dt, "tbl_df")
+  expect_null(attr(out_dt, ".internal.selfref"))
+  expect_equal(out_dt, ref, ignore_attr = TRUE)
+  expect_identical(names(out_dt), names(ref))
+  expect_null(attr(attr(out_dt, "source_water_ledger"), ".cb_extracts"))
+
+  led_res <- whep::whep_carry_access(
+    dplyr::mutate(led_tbl, data_access = "restricted")
+  )
+  out_res <- whep::as_annual_livestock_water(led_res, inv_tbl)
+  expect_identical(whep::whep_data_access(out_res), "restricted")
+  expect_s3_class(out_res, "whep_restricted_tbl")
+})
+
+test_that("annual water handles shuffled rows, type promotion and non-ASCII", {
+  inv <- .annual_water_inventory()
+  inv$cohort <- c("Espa\u00f1a", "  trimmed ")
+  led <- .annual_water_ledger()
+  led$cohort <- inv$cohort
+  led$year <- as.double(led$year)
+  led_shuf <- led[c(2L, 1L), ]
+
+  out <- whep::as_annual_livestock_water(led_shuf, inv)
+  expect_identical(out$exposure_id, inv$exposure_id)
+  expect_type(out$year, "double")
+  expect_equal(out$impact_u, c(3, 1))
+
+  led_nbsp <- dplyr::mutate(led, boundary_source = "\u00a0")
+  expect_error(
+    whep::as_annual_livestock_water(led_nbsp, inv),
+    class = "whep_annual_water_coverage"
+  )
+})

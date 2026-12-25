@@ -72,11 +72,18 @@ calculate_soc_dynamics <- function(
   if (example) {
     return(.example_soc_dynamics())
   }
-  model <- rlang::arg_match(model)
+  if (missing(model)) {
+    model <- "hsoc"
+  } else if (
+    !is.character(model) ||
+      length(model) != 1L ||
+      !(model %in% c("hsoc", "rothc", "icbm", "amg", "century", "lpjml"))
+  ) {
+    model <- rlang::arg_match(model)
+  }
   climate_modifier <- .soc_climate_modifier(model, data)
   .soc_dispatch(model, data, climate_modifier) |>
-    .soc_pools_long() |>
-    dplyr::mutate(method_soc = model)
+    .soc_pools_long(method_soc = model)
 }
 
 # -- Uniform output schema ----------------------------------------------------
@@ -84,20 +91,48 @@ calculate_soc_dynamics <- function(
 # Reshape any model's native wide trajectory (year, its own pool columns,
 # soc_total) to the uniform long schema. Everything that is neither `year` nor
 # `soc_total` is a pool stock, so this needs no per-model column list.
-.soc_pools_long <- function(traj) {
-  traj |>
-    tidyr::pivot_longer(
-      cols = -c("year", "soc_total"),
-      names_to = "pool",
-      values_to = "stock_mgc_ha"
-    ) |>
-    dplyr::relocate("year", "pool", "stock_mgc_ha", "soc_total")
+.soc_pools_long <- function(traj, method_soc = NULL) {
+  traj_names <- names(traj)
+  pool_cols <- traj_names[!(traj_names %in% c("year", "soc_total"))]
+  n <- nrow(traj)
+  k <- length(pool_cols)
+  n_out <- n * k
+  if (n_out == 0L) {
+    out_list <- list(
+      year = traj[["year"]][0L],
+      pool = character(0L),
+      stock_mgc_ha = numeric(0L),
+      soc_total = traj[["soc_total"]][0L]
+    )
+    if (!is.null(method_soc)) {
+      out_list[["method_soc"]] <- character(0L)
+    }
+    return(whep_carry_access(tibble::new_tibble(out_list, nrow = 0L), traj))
+  }
+  mat <- matrix(
+    unlist(
+      lapply(pool_cols, \(nm) traj[[nm]]),
+      use.names = FALSE
+    ),
+    nrow = n,
+    ncol = k
+  )
+  out_list <- list(
+    year = rep(traj[["year"]], each = k),
+    pool = rep(pool_cols, times = n),
+    stock_mgc_ha = as.vector(t(mat)),
+    soc_total = rep(traj[["soc_total"]], each = k)
+  )
+  if (!is.null(method_soc)) {
+    out_list[["method_soc"]] <- rep(method_soc, n_out)
+  }
+  whep_carry_access(tibble::new_tibble(out_list, nrow = n_out), traj)
 }
 
 # -- Dispatch -----------------------------------------------------------------
 
 .soc_dispatch <- function(model, data, climate_modifier) {
-  data$climate_modifier <- climate_modifier
+  data[["climate_modifier"]] <- climate_modifier
   fn <- switch(
     model,
     hsoc = calculate_soc_hsoc,
@@ -107,7 +142,7 @@ calculate_soc_dynamics <- function(
     century = calculate_soc_century,
     lpjml = calculate_soc_lpjml
   )
-  args <- data[intersect(names(data), rlang::fn_fmls_names(fn))]
+  args <- data[intersect(names(data), names(formals(fn)))]
   do.call(fn, args)
 }
 
@@ -115,10 +150,11 @@ calculate_soc_dynamics <- function(
 
 .soc_climate_modifier <- function(model, data) {
   drivers <- .soc_climate_drivers(model)
-  if (!all(purrr::map_lgl(drivers, \(d) rlang::has_name(data, d)))) {
+  data_names <- names(data)
+  if (!all(drivers %in% data_names)) {
     .soc_refuse_neutral(model, drivers, data)
     .soc_refuse_partial_drivers(model, drivers, data)
-    return(data$climate_modifier %||% 1)
+    return(data[["climate_modifier"]] %||% 1)
   }
   fn <- switch(
     model,
@@ -146,10 +182,10 @@ calculate_soc_dynamics <- function(
 # The other five models keep the permissive behaviour, because for them the
 # modifier genuinely is a refinement on top of a rate that stands without it.
 .soc_refuse_neutral <- function(model, drivers, data) {
-  if (!identical(model, "lpjml") || !is.null(data$climate_modifier)) {
+  if (!identical(model, "lpjml") || !is.null(data[["climate_modifier"]])) {
     return(invisible(NULL))
   }
-  missing <- drivers[!purrr::map_lgl(drivers, \(d) rlang::has_name(data, d))]
+  missing <- drivers[!(drivers %in% names(data))]
   cli::cli_abort(c(
     "{.val lpjml} needs {.field {missing}} and would otherwise run at a
      neutral climate modifier, which is not a coarser answer but no climate
@@ -180,15 +216,16 @@ calculate_soc_dynamics <- function(
 # every model, and a caller passing it for texture has supplied no climate.
 # An explicit `data$climate_modifier` is honoured as before.
 .soc_refuse_partial_drivers <- function(model, drivers, data) {
-  if (!is.null(data$climate_modifier)) {
+  if (!is.null(data[["climate_modifier"]])) {
     return(invisible(NULL))
   }
+  data_names <- names(data)
   climate <- setdiff(drivers, .soc_soil_covariates())
-  if (!any(purrr::map_lgl(climate, \(d) rlang::has_name(data, d)))) {
+  if (!any(climate %in% data_names)) {
     return(invisible(NULL))
   }
-  missing <- drivers[!purrr::map_lgl(drivers, \(d) rlang::has_name(data, d))]
-  got <- intersect(drivers, names(data))
+  missing <- drivers[!(drivers %in% data_names)]
+  got <- intersect(drivers, data_names)
   .signal_absent_inputs(
     missing,
     "abort",

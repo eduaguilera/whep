@@ -390,3 +390,40 @@ testthat::test_that("an explicit modifier is honoured over a partial climate", {
   )
   testthat::expect_equal(out, honoured)
 })
+
+testthat::test_that(".soc_pools_long handles empty, zero-year and restricted input", {
+  zero_yr <- whep::calculate_soc_dynamics(
+    model = "hsoc",
+    data = list(initial_soc_mgc_ha = 50, c_input_mgc_ha_yr = 2, years = 0L)
+  )
+  testthat::expect_equal(nrow(zero_yr), 3L)
+  testthat::expect_true(all(zero_yr$year == 0L))
+  testthat::expect_null(attr(zero_yr, ".internal.selfref"))
+
+  empty_traj <- tibble::tibble(
+    year = integer(0L),
+    y = numeric(0L),
+    o = numeric(0L),
+    soc_total = numeric(0L)
+  )
+  empty_long <- whep:::.soc_pools_long(empty_traj, method_soc = "icbm")
+  testthat::expect_equal(nrow(empty_long), 0L)
+  testthat::expect_named(
+    empty_long,
+    c("year", "pool", "stock_mgc_ha", "soc_total", "method_soc")
+  )
+
+  res_traj <- whep::whep_carry_access(
+    tibble::tibble(
+      year = c(0L, 1L),
+      y = c(10, 11),
+      o = c(40, 40),
+      soc_total = c(50, 51),
+      data_access = "restricted"
+    )
+  )
+  res_traj <- dplyr::select(res_traj, -"data_access")
+  res_long <- whep:::.soc_pools_long(res_traj, method_soc = "icbm")
+  testthat::expect_identical(whep::whep_data_access(res_long), "restricted")
+  testthat::expect_s3_class(res_long, "whep_restricted_tbl")
+})

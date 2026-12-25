@@ -78,17 +78,33 @@ read_image_gnm_runoff <- function(dir = NULL, verify = TRUE, example = FALSE) {
   if (isTRUE(verify)) {
     .gnm_verify_layers(root)
   }
-  fraction <- .gnm_read_layer(root, "fraction")
-  slope <- .gnm_read_layer(root, "slope")
+  fraction <- .gnm_read_layer_raw(root, "fraction")
+  slope <- .gnm_read_layer_raw(root, "slope")
   .gnm_check_same_grid(fraction$header, slope$header)
-  fraction$cells |>
-    dplyr::filter(!is.na(.data$value)) |>
-    dplyr::rename(surface_runoff_fraction = "value") |>
-    dplyr::left_join(
-      dplyr::rename(slope$cells, slope_m_per_km = "value"),
-      by = c("lon", "lat")
-    ) |>
-    dplyr::mutate(source_image_gnm = .gnm_source_doi())
+  header <- fraction$header
+  ncols <- as.integer(header[["ncols"]])
+  nrows <- as.integer(header[["nrows"]])
+  n_cells <- ncols * nrows
+  if (length(fraction$values) != n_cells || length(slope$values) != n_cells) {
+    cli::cli_abort(
+      "IMAGE-GNM layer value count does not match its header dimensions.",
+      class = "whep_image_gnm_source"
+    )
+  }
+  keep <- which(!is.na(fraction$values))
+  cell <- header[["cellsize"]]
+  col <- ((keep - 1L) %% ncols) + 1L
+  row <- ((keep - 1L) %/% ncols) + 1L
+  tibble::new_tibble(
+    list(
+      lon = header[["xllcorner"]] + (col - 0.5) * cell,
+      lat = header[["yllcorner"]] + (nrows - row + 0.5) * cell,
+      surface_runoff_fraction = fraction$values[keep],
+      slope_m_per_km = slope$values[keep],
+      source_image_gnm = rep(.gnm_source_doi(), length(keep))
+    ),
+    nrow = length(keep)
+  )
 }
 
 # ---- Private helpers: the IMAGE-GNM supplement ------------------------------
@@ -250,19 +266,24 @@ read_image_gnm_runoff <- function(dir = NULL, verify = TRUE, example = FALSE) {
   invisible(paths)
 }
 
-# One layer as its header and a lon/lat/value tibble at cell centres, with
-# the NODATA value, where the header declares one, read as missing.
-.gnm_read_layer <- function(root, layer) {
+.gnm_read_layer_raw <- function(root, layer) {
   manifest <- .gnm_layer_manifest()
   path <- file.path(root, manifest$relative_path[manifest$layer == layer])
   .gnm_check_layer_files(path)
   header <- .gnm_asc_header(path)
-  values <- scan(path, skip = length(header), quiet = TRUE)
+  values <- scan(path, what = double(), skip = length(header), quiet = TRUE)
   nodata <- header["nodata_value"]
   if (!is.na(nodata)) {
     values[values == nodata] <- NA_real_
   }
-  list(header = header, cells = .gnm_asc_cells(values, header))
+  list(header = header, values = values)
+}
+
+# One layer as its header and a lon/lat/value tibble at cell centres, with
+# the NODATA value, where the header declares one, read as missing.
+.gnm_read_layer <- function(root, layer) {
+  raw <- .gnm_read_layer_raw(root, layer)
+  list(header = raw$header, cells = .gnm_asc_cells(raw$values, raw$header))
 }
 
 # The ESRI header: the leading lines that open with a header keyword. The
