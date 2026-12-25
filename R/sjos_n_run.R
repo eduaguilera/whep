@@ -625,10 +625,15 @@
 # The tonnes rows of the polity-years that import something, with a warning
 # naming the polity-years that carry food and import nothing, and the share of
 # food that leaves with them.
-.sjr_drop_untraded_food <- function(tonnes) {
+#
+# Use a positive tolerance (1e-6 t = 1 g) instead of exact != 0 (whep#1926):
+# CBS balancing can leave ~1e-13 t floating-point dust (within the 1e-9 t
+# solver tolerance) on untraded items such as 2105 Straw, far below any
+# real national import.
+.sjr_drop_untraded_food <- function(tonnes, import_tol = 1e-6) {
   by_polity <- dplyr::summarise(
     tonnes,
-    traded = any(dplyr::coalesce(.data$import, 0) != 0),
+    traded = any(abs(dplyr::coalesce(.data$import, 0)) > .env$import_tol),
     food_t = sum(.data$food, na.rm = TRUE),
     .by = c("year", "polity_code")
   )
