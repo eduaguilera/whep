@@ -499,3 +499,145 @@ testthat::test_that(".fix_palm_kernels handles empty, partial-destiny, zero-oil,
   )
   testthat::expect_equal(nrow(whep:::.add_palm_kernel_ds(ds_in[0L, ])), 0L)
 })
+
+testthat::test_that("cbs_palm_kernel regression guards: selfref, provenance, non-tonnes unit, missing code, >2013 old, duplicates, and empty/NA years", {
+  fx <- .pk_polity_fixture("IDN-1949-2025")
+  ref <- whep:::.fix_palm_kernels(fx) |>
+    dplyr::arrange(.data$year, .data$element)
+
+  mk_r <- function(df) {
+    d <- df
+    d$data_access <- "restricted"
+    d <- whep::whep_carry_access(d)
+    d$data_access <- NULL
+    d
+  }
+
+  # Bug 16: .cbs_palm_source() strips .internal.selfref, suppresses non-numeric code warnings, carries access.
+  q_old <- list(
+    pin_alias = "faostat-fbs-old",
+    all_years = TRUE,
+    years = NULL,
+    elements = NULL
+  )
+  src_chr <- dplyr::bind_rows(
+    dplyr::mutate(
+      fx$fbs_old,
+      item_cbs_code = as.character(.data$item_cbs_code)
+    ),
+    tibble::tibble(
+      year = 2013L,
+      polity_code = "IDN-1949-2025",
+      item_cbs_code = "non_numeric",
+      item_cbs = "Misc",
+      element = "production",
+      value = 999,
+      unit = "tonnes"
+    )
+  )
+  src_chr_r <- mk_r(src_chr)
+  attr(src_chr_r, "cbs_extract_query") <- q_old
+  src_out <- testthat::expect_no_warning(
+    whep:::.cbs_palm_source(src_chr_r, "faostat-fbs-old", NULL)
+  )
+  testthat::expect_s3_class(src_out, "tbl_df")
+  testthat::expect_null(attr(src_out, ".internal.selfref"))
+  testthat::expect_equal(nrow(src_out), nrow(fx$fbs_old))
+  testthat::expect_identical(whep::whep_data_access(src_out), "restricted")
+  testthat::expect_s3_class(src_out, "whep_restricted_tbl")
+
+  # Bug 17: .fix_palm_kernels() carries restricted provenance when fbs_new is restricted.
+  res_new_r <- whep:::.fix_palm_kernels(list(
+    fbs_old = fx$fbs_old,
+    fbs_new = mk_r(fx$fbs_new)
+  ))
+  testthat::expect_identical(whep::whep_data_access(res_new_r), "restricted")
+  testthat::expect_s3_class(res_new_r, "whep_restricted_tbl")
+
+  res_0_new_r <- whep:::.fix_palm_kernels(list(
+    fbs_old = fx$fbs_old[0L, ],
+    fbs_new = mk_r(fx$fbs_new)[0L, ]
+  ))
+  testthat::expect_identical(whep::whep_data_access(res_0_new_r), "restricted")
+  testthat::expect_s3_class(res_0_new_r, "whep_restricted_tbl")
+
+  # Bug 18: non-"tonnes" unit on fbs_old preserves food & other_uses destinies.
+  fx_unit_t <- list(
+    fbs_old = dplyr::mutate(fx$fbs_old, unit = "t"),
+    fbs_new = dplyr::mutate(fx$fbs_new, unit = "t")
+  )
+  res_unit_t <- whep:::.fix_palm_kernels(fx_unit_t) |>
+    dplyr::arrange(.data$year, .data$element)
+  testthat::expect_setequal(
+    unique(res_unit_t$element),
+    c("processing", "food", "other_uses", "domestic_supply")
+  )
+  testthat::expect_equal(res_unit_t$value, ref$value, tolerance = 1e-12)
+
+  # Bug 19: absent item_cbs_code column works without crashing.
+  fx_nocode <- list(
+    fbs_old = dplyr::select(fx$fbs_old, -"item_cbs_code"),
+    fbs_new = dplyr::select(fx$fbs_new, -"item_cbs_code")
+  )
+  res_nocode <- whep:::.fix_palm_kernels(fx_nocode) |>
+    dplyr::arrange(.data$year, .data$element)
+  testthat::expect_identical(res_nocode, ref)
+
+  # Bug 20: extra year > 2013 rows in fbs_old do not corrupt 2014 or drop 2015.
+  old_over <- dplyr::bind_rows(
+    fx$fbs_old,
+    tibble::tribble(
+      ~year, ~polity_code,    ~item_cbs_code, ~item_cbs,        ~element,     ~value, ~unit,
+      2014L, "IDN-1949-2025", 2562L,          "Palm kernels",   "processing", 999,    "tonnes",
+      2014L, "IDN-1949-2025", 2562L,          "Palm kernels",   "food",       99,     "tonnes",
+      2014L, "IDN-1949-2025", 2562L,          "Palm kernels",   "other_uses", 199,    "tonnes",
+      2014L, "IDN-1949-2025", 2576L,          "Palmkernel Oil", "production", 500,    "tonnes"
+    )
+  )
+  res_over <- whep:::.fix_palm_kernels(list(
+    fbs_old = old_over,
+    fbs_new = fx$fbs_new
+  )) |>
+    dplyr::arrange(.data$year, .data$element)
+  testthat::expect_identical(res_over, ref)
+
+  # Bug 21: duplicate (year, polity_code, item_cbs, element) rows in fbs_old aggregate cleanly.
+  old_split <- dplyr::bind_rows(
+    dplyr::mutate(fx$fbs_old, value = .data$value * 0.4),
+    dplyr::mutate(fx$fbs_old, value = .data$value * 0.6)
+  )
+  res_dup <- testthat::expect_no_warning(
+    whep:::.fix_palm_kernels(list(fbs_old = old_split, fbs_new = fx$fbs_new))
+  ) |>
+    dplyr::arrange(.data$year, .data$element)
+  testthat::expect_equal(res_dup$value, ref$value, tolerance = 1e-12)
+  testthat::expect_identical(res_dup$element, ref$element)
+  testthat::expect_identical(res_dup$year, ref$year)
+
+  # Bug 22: .cbs_palm_support() handles empty and NA years cleanly without warnings or crashes.
+  testthat::expect_no_warning(
+    testthat::expect_null(whep:::.cbs_palm_support(fx, integer(0)))
+  )
+  testthat::expect_no_warning(
+    testthat::expect_null(whep:::.cbs_palm_support(fx, NA_integer_))
+  )
+  testthat::expect_no_warning(
+    testthat::expect_null(whep:::.cbs_palm_support(fx, c(2010L, NA_integer_)))
+  )
+  old_cov <- fx$fbs_old
+  attr(old_cov, "cbs_extract_query") <- q_old
+  new_cov <- fx$fbs_new
+  attr(new_cov, "cbs_extract_query") <- list(
+    pin_alias = "faostat-fbs-new",
+    all_years = TRUE,
+    years = NULL,
+    elements = NULL
+  )
+  sup_na <- testthat::expect_no_warning(
+    whep:::.cbs_palm_support(
+      list(fbs_old = old_cov, fbs_new = new_cov),
+      c(2014L, NA_integer_)
+    )
+  )
+  testthat::expect_equal(unique(sup_na$fbs_new$year), 2014L)
+})

@@ -37,7 +37,10 @@
   )
   .check_columns(cb_processing, "ProcessedItem", "cb_processing")
 
-  prod_flags <- items_prod_full |>
+  items_tbl <- .cbs_diag_as_tibble(items_full)
+  prod_tbl <- .cbs_diag_as_tibble(items_prod_full)
+
+  prod_flags <- prod_tbl |>
     dplyr::filter(!is.na(.data$item_cbs_code)) |>
     dplyr::mutate(item_cbs_code = as.integer(.data$item_cbs_code)) |>
     dplyr::summarise(
@@ -75,7 +78,7 @@
     "Wood"
   )
 
-  out <- items_full |>
+  out <- items_tbl |>
     dplyr::filter(!is.na(.data$item_cbs_code)) |>
     dplyr::transmute(
       item_cbs_code = as.integer(.data$item_cbs_code),
@@ -107,13 +110,19 @@
     "processed_cbs"                        ,
     default = "other_cbs"
   )
-  dplyr::select(
+  out <- dplyr::select(
     out,
     "item_cbs_code",
     "item_cbs",
     "comm_group",
     "item_class",
     "is_cb_proc_output"
+  )
+  whep_carry_access(
+    .cbs_diag_as_tibble(out),
+    items_full,
+    items_prod_full,
+    cb_processing
   )
 }
 
@@ -152,18 +161,18 @@
   prod_rows <- cbs_norm |>
     dplyr::filter(
       .data$element == "production",
-      !is.na(.data$value),
-      .data$value > .env$tol
+      is.finite(.data$value)
     ) |>
     dplyr::summarise(
-      cbs_prod_t = sum(.data$value, na.rm = TRUE),
+      cbs_prod_t = sum(.data$value),
       prod_source = .cbs_diag_first_chr(.data$source),
       prod_flag = .cbs_diag_first_chr(.data$fao_flag),
       .by = dplyr::all_of(c("year", geo_col, "item_cbs_code"))
-    )
+    ) |>
+    dplyr::filter(.data$cbs_prod_t > .env$tol)
 
   if (nrow(prod_rows) == 0L) {
-    return(.cbs_diag_empty_result(geo_col))
+    return(whep_carry_access(.cbs_diag_empty_result(geo_col), cbs, primary))
   }
 
   prim_agg <- .cbs_diag_agg_primary(primary, geo_col)
@@ -176,7 +185,7 @@
     )
 
   if (nrow(flagged) == 0L) {
-    return(.cbs_diag_empty_result(geo_col))
+    return(whep_carry_access(.cbs_diag_empty_result(geo_col), cbs, primary))
   }
 
   flagged <- flagged |>
@@ -188,12 +197,12 @@
   flagged <- flagged[flagged$item_class %in% classes, , drop = FALSE]
 
   if (nrow(flagged) == 0L) {
-    return(.cbs_diag_empty_result(geo_col))
+    return(whep_carry_access(.cbs_diag_empty_result(geo_col), cbs, primary))
   }
 
   ctx <- .cbs_diag_sibling_context(cbs_norm, flagged, join_keys)
 
-  flagged |>
+  out <- flagged |>
     dplyr::left_join(ctx, by = join_keys) |>
     dplyr::mutate(
       mechanism = .cbs_diag_classify_mech(
@@ -234,6 +243,7 @@
       .data$item_cbs_code,
       .data[[geo_col]]
     )
+  whep_carry_access(.cbs_diag_as_tibble(out), cbs, primary)
 }
 
 # Aggregate row-level phantom-production diagnostics by mechanism and by item.
@@ -250,7 +260,21 @@
     ),
     "diag"
   )
-  diag_era <- diag |>
+  diag_tbl <- .cbs_diag_as_tibble(diag)
+  if (!is.numeric(diag_tbl$year) || any(!is.finite(diag_tbl$year))) {
+    cli::cli_abort(
+      "{.field year} in {.arg diag} must contain finite values without
+       {.code NA}.",
+      class = "whep_invalid_cbs_diag_summary"
+    )
+  }
+  if (!is.character(diag_tbl$mechanism) || anyNA(diag_tbl$mechanism)) {
+    cli::cli_abort(
+      "{.field mechanism} in {.arg diag} must be character without {.code NA}.",
+      class = "whep_invalid_cbs_diag_summary"
+    )
+  }
+  diag_era <- diag_tbl |>
     dplyr::mutate(
       era = dplyr::if_else(.data$year <= 2009L, "1961_2009", "2010_2023")
     )
@@ -302,7 +326,10 @@
     ) |>
     dplyr::arrange(.data$item_class, dplyr::desc(.data$total_mt))
 
-  list(by_mechanism = by_mechanism, by_item = by_item)
+  list(
+    by_mechanism = whep_carry_access(.cbs_diag_as_tibble(by_mechanism), diag),
+    by_item = whep_carry_access(.cbs_diag_as_tibble(by_item), diag)
+  )
 }
 
 .cbs_diag_check_tol <- function(tol) {
@@ -327,10 +354,7 @@
       class = "whep_invalid_item_classes"
     )
   }
-  if (identical(item_classes, "all")) {
-    return(valid)
-  }
-  bad <- setdiff(item_classes, valid)
+  bad <- setdiff(item_classes, c("all", valid))
   if (length(bad) > 0L) {
     cli::cli_abort(
       c(
@@ -339,6 +363,9 @@
       ),
       class = "whep_invalid_item_classes"
     )
+  }
+  if ("all" %in% item_classes) {
+    return(valid)
   }
   unique(item_classes)
 }
@@ -362,8 +389,15 @@
   if (identical(geo_col, "area_code")) as.integer(x) else as.character(x)
 }
 
+.cbs_diag_as_tibble <- function(x) {
+  tibble::new_tibble(.subset(x, seq_along(x)), nrow = nrow(x))
+}
+
 .cbs_diag_norm_cbs <- function(cbs, geo_col) {
-  out <- tibble::as_tibble(cbs)
+  out <- .cbs_diag_as_tibble(cbs)
+  if (rlang::has_name(out, "unit")) {
+    out <- dplyr::filter(out, .data$unit == "tonnes")
+  }
   if (!rlang::has_name(out, "source")) {
     out$source <- NA_character_
   }
@@ -383,7 +417,7 @@
 }
 
 .cbs_diag_agg_primary <- function(primary, geo_col) {
-  out <- tibble::as_tibble(primary)
+  out <- .cbs_diag_as_tibble(primary)
   if (rlang::has_name(out, "unit")) {
     out <- dplyr::filter(out, .data$unit == "tonnes")
   }
@@ -396,7 +430,10 @@
       value = as.double(.data$value)
     ) |>
     dplyr::summarise(
-      primary_prod_t = sum(.data$value, na.rm = TRUE),
+      primary_prod_t = {
+        fin <- .data$value[is.finite(.data$value)]
+        if (length(fin) == 0L) NA_real_ else sum(fin)
+      },
       .by = dplyr::all_of(c("year", geo_col, "item_cbs_code"))
     )
 }
@@ -435,10 +472,9 @@
   vals_wide <- sibs |>
     dplyr::filter(.data$element %in% .env$ctx_elems) |>
     dplyr::summarise(
-      value = if (all(is.na(.data$value))) {
-        NA_real_
-      } else {
-        sum(.data$value, na.rm = TRUE)
+      value = {
+        fin <- .data$value[is.finite(.data$value)]
+        if (length(fin) == 0L) NA_real_ else sum(fin)
       },
       .by = dplyr::all_of(c(join_keys, "element"))
     ) |>

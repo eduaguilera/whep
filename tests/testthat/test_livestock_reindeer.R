@@ -852,3 +852,101 @@ testthat::test_that("check_reindeer_item1171_overlap handles zero/NA herds with 
     class = "whep_error_invalid_argument"
   )
 })
+
+testthat::test_that("check_reindeer_item1171_overlap rejects NaN, fractional/overflow years, bad 1171 keys, and normalizes blank units", {
+  herds_ok <- tibble::tribble(
+    ~polity_code,    ~year, ~heads, ~count_date,
+    "NOR-1905-2025", 2020L, 210000, "winter"
+  )
+  fao_ok <- tibble::tribble(
+    ~polity_code,    ~year, ~item_code, ~unit, ~value,
+    "NOR-1905-2025", 2020L, 1171L,      "An",  500
+  )
+
+  # Bug 8: NaN in heads or faostat_1171$value must abort (not silently pass as NA).
+  testthat::expect_error(
+    whep::check_reindeer_item1171_overlap(
+      dplyr::mutate(herds_ok, heads = NaN),
+      fao_ok
+    ),
+    class = "whep_error_invalid_argument"
+  )
+  testthat::expect_error(
+    whep::check_reindeer_item1171_overlap(
+      herds_ok,
+      dplyr::mutate(fao_ok, value = NaN)
+    ),
+    class = "whep_error_invalid_argument"
+  )
+
+  # Bug 9: fractional, non-finite, and overflow years abort cleanly without base warnings.
+  for (bad_yr in list(2020.5, Inf, -Inf, NaN, 1e12, NA_real_)) {
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep::check_reindeer_item1171_overlap(
+          dplyr::mutate(herds_ok, year = bad_yr),
+          fao_ok
+        ),
+        class = "whep_error_invalid_argument"
+      )
+    )
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep::check_reindeer_item1171_overlap(
+          herds_ok,
+          dplyr::mutate(fao_ok, year = bad_yr)
+        ),
+        class = "whep_error_invalid_argument"
+      )
+    )
+  }
+
+  # Bug 9: faostat_1171 polity_code and item_code validated cleanly without warnings.
+  for (bad_pol in list(NA_character_, "", "   ")) {
+    testthat::expect_error(
+      whep::check_reindeer_item1171_overlap(
+        herds_ok,
+        dplyr::mutate(fao_ok, polity_code = bad_pol)
+      ),
+      class = "whep_error_invalid_argument"
+    )
+  }
+  for (bad_ic in list(1171.5, Inf, -Inf, NaN, 1e12, "1171", "abc", TRUE)) {
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep::check_reindeer_item1171_overlap(
+          herds_ok,
+          dplyr::mutate(fao_ok, item_code = bad_ic)
+        ),
+        class = "whep_error_invalid_argument"
+      )
+    )
+  }
+
+  # Valid NA_integer_ item_code still filtered out cleanly without overlap.
+  res_na_ic <- testthat::expect_no_warning(
+    whep::check_reindeer_item1171_overlap(
+      herds_ok,
+      dplyr::mutate(fao_ok, item_code = NA_integer_)
+    )
+  )
+  testthat::expect_equal(res_na_ic$faostat_1171_heads, 0)
+  testthat::expect_identical(res_na_ic$overlap_status, "no_overlap")
+
+  # Bug 10: blank "" and whitespace "   " units count as head counts like NA unit.
+  fao_blank <- tibble::tribble(
+    ~polity_code,    ~year, ~item_code, ~element, ~unit, ~value,
+    "NOR-1905-2025", 2020L, 1171L,      "Stocks", "",    300,
+    "NOR-1905-2025", 2020L, 1171L,      "Stocks", "   ", 200
+  )
+  res_blank <- NULL
+  testthat::expect_warning(
+    res_blank <- whep::check_reindeer_item1171_overlap(herds_ok, fao_blank),
+    class = "whep_warning_reindeer_item1171_overlap"
+  )
+  testthat::expect_equal(res_blank$faostat_1171_heads, 500, tolerance = 1e-12)
+  testthat::expect_false(res_blank$faostat_1171_value_only)
+  testthat::expect_true(res_blank$overlap_flag)
+  testthat::expect_identical(res_blank$overlap_status, "overlap_heads")
+  testthat::expect_true(is.na(res_blank$faostat_1171_units))
+})

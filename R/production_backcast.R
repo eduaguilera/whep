@@ -126,19 +126,25 @@ diagnose_meat_nes_backcast <- function(
     !is.na(yr_int) &
     is.finite(val_num)
   if (!any(keep)) {
-    return(.meat_nes_diag_empty(
-      item_code = item_code,
-      collapse_ratio_threshold = collapse_ratio_threshold,
-      min_anchor_value = min_anchor_value
+    return(whep_carry_access(
+      .meat_nes_diag_empty(
+        item_code = item_code,
+        collapse_ratio_threshold = collapse_ratio_threshold,
+        min_anchor_value = min_anchor_value
+      ),
+      production
     ))
   }
 
   keep <- .meat_nes_filter_units(pol_df, keep)
   if (!any(keep)) {
-    return(.meat_nes_diag_empty(
-      item_code = item_code,
-      collapse_ratio_threshold = collapse_ratio_threshold,
-      min_anchor_value = min_anchor_value
+    return(whep_carry_access(
+      .meat_nes_diag_empty(
+        item_code = item_code,
+        collapse_ratio_threshold = collapse_ratio_threshold,
+        min_anchor_value = min_anchor_value
+      ),
+      production
     ))
   }
 
@@ -166,7 +172,7 @@ diagnose_meat_nes_backcast <- function(
     collapse_ratio_threshold = collapse_ratio_threshold,
     min_anchor_value = min_anchor_value
   )
-  out
+  whep_carry_access(out, production)
 }
 
 .is_meat_nes_proxy_source <- function(source) {
@@ -201,7 +207,8 @@ diagnose_meat_nes_backcast <- function(
     !is.numeric(item_code) ||
       length(item_code) != 1L ||
       !is.finite(item_code) ||
-      item_code != as.integer(item_code)
+      abs(item_code) > .Machine$integer.max ||
+      item_code != trunc(item_code)
   ) {
     cli::cli_abort(
       "{.arg item_code} must be a single finite integer.",
@@ -635,7 +642,7 @@ diagnose_meat_nes_backcast <- function(
   }
   out <- data.table::rbindlist(parts, use.names = TRUE)
   out <- .prod_attach_legacy_col(out)
-  out[]
+  whep_carry_access(out[], pop_raw, land_areas)
 }
 
 .backcast_direct_bridge <- function(years, land_areas = NULL) {
@@ -770,7 +777,7 @@ diagnose_meat_nes_backcast <- function(
   idx_i <- rep(seq_len(n - 1L), times = rev(seq_len(n - 1L)))
   idx_j <- sequence(rev(seq_len(n - 1L)), from = seq.int(2L, n))
   dx <- x[idx_j] - x[idx_i]
-  ok <- dx > 0
+  ok <- !is.na(dx) & dx != 0
   if (!any(ok)) {
     return(0)
   }
@@ -807,6 +814,32 @@ diagnose_meat_nes_backcast <- function(
     .f_hi = call("max", as.name(".f_id"))
   )
   out <- sub[, eval(j_call), by = c("year", "polity_code", "item_prod_code")]
+  out <- out[out[[".f_lo"]] == out[[".f_hi"]]]
+  data.table::set(out, j = "fao_flag", value = vocab[out[[".f_lo"]]])
+  data.table::set(out, j = c(".f_lo", ".f_hi"), value = NULL)
+  whep_carry_access(out, df)
+}
+
+.bc_dedup_flag_lookup <- function(fl_dt, fl_keys) {
+  flg_v <- as.character(fl_dt[["fao_flag"]])
+  ok_f <- which(!is.na(flg_v) & nzchar(flg_v))
+  if (length(ok_f) == 0L) {
+    return(NULL)
+  }
+  flg_k <- flg_v[ok_f]
+  vocab <- unique(flg_k)
+  fl_sub <- data.table::setDT(lapply(as.list(fl_dt)[fl_keys], `[`, ok_f))
+  data.table::set(
+    fl_sub,
+    j = ".f_id",
+    value = data.table::chmatch(flg_k, vocab)
+  )
+  j_fl <- call(
+    "list",
+    .f_lo = call("min", as.name(".f_id")),
+    .f_hi = call("max", as.name(".f_id"))
+  )
+  out <- fl_sub[, eval(j_fl), by = fl_keys]
   out <- out[out[[".f_lo"]] == out[[".f_hi"]]]
   data.table::set(out, j = "fao_flag", value = vocab[out[[".f_lo"]]])
   data.table::set(out, j = c(".f_lo", ".f_hi"), value = NULL)
@@ -1066,6 +1099,7 @@ diagnose_meat_nes_backcast <- function(
   join_keys = c("year", "polity_code"),
   land_label = "LUH2"
 ) {
+  land_wide_in <- land_wide
   ctx <- .prod_enter_polity(df, drop_legacy = TRUE, .copy = FALSE)
   if ("area_code" %in% join_keys) {
     join_keys[join_keys == "area_code"] <- "polity_code"
@@ -1123,7 +1157,12 @@ diagnose_meat_nes_backcast <- function(
     if (!rlang::has_name(out, ".backcast_sd_log")) {
       out$.backcast_sd_log <- NA_real_
     }
-    return(.prod_exit_polity(out, ctx, keep_polity = TRUE))
+    return(whep_carry_access(
+      .prod_exit_polity(out, ctx, keep_polity = TRUE),
+      df,
+      land_wide_in,
+      pop_wide
+    ))
   }
 
   post <- df_dt[!is.na(yr_all) & yr_all > 1961]
@@ -1448,7 +1487,12 @@ diagnose_meat_nes_backcast <- function(
     fill = TRUE
   )
   rm(pre_out, post)
-  .prod_exit_polity(out_dt, ctx, keep_polity = TRUE, .copy = FALSE)
+  whep_carry_access(
+    .prod_exit_polity(out_dt, ctx, keep_polity = TRUE, .copy = FALSE),
+    df,
+    land_wide_in,
+    pop_wide
+  )
 }
 
 .assign_ssm_backcast_proxies <- function(
@@ -1612,6 +1656,7 @@ diagnose_meat_nes_backcast <- function(
   flag_lookup = NULL,
   .copy = TRUE
 ) {
+  wide_in <- wide
   ctx <- .prod_enter_polity(wide, drop_legacy = FALSE, .copy = .copy)
   wide <- ctx$dt
   ctx$dt <- NULL
@@ -1623,11 +1668,16 @@ diagnose_meat_nes_backcast <- function(
     !is.na(wide[["ha"]]) &
     wide[["ha"]] > 0
   if (!any(need_mask)) {
-    return(.prod_exit_polity(
-      wide,
-      ctx,
-      keep_polity = ctx$had_polity,
-      .copy = FALSE
+    return(whep_carry_access(
+      .prod_exit_polity(
+        wide,
+        ctx,
+        keep_polity = ctx$had_polity,
+        .copy = FALSE
+      ),
+      wide_in,
+      pop_wide,
+      flag_lookup
     ))
   }
   w_key <- .bc_group_id(wide, by_cols)
@@ -1735,21 +1785,23 @@ diagnose_meat_nes_backcast <- function(
     )
     fl_keys <- c("year", "polity_code", "item_prod_code")
     if (all(c(fl_keys, "fao_flag") %in% names(fl_dt))) {
-      if (anyDuplicated(fl_dt, by = fl_keys) == 0L) {
-        hit_fl <- .bc_typed_match(sub_agg, fl_dt, fl_keys)
+      fl_lu <- if (anyDuplicated(fl_dt, by = fl_keys) == 0L) {
+        fl_dt
+      } else {
+        .bc_dedup_flag_lookup(fl_dt, fl_keys)
+      }
+      if (!is.null(fl_lu) && nrow(fl_lu) > 0L) {
+        hit_fl <- .bc_typed_match(sub_agg, fl_lu, fl_keys)
         data.table::set(
           sub_agg,
           j = "fao_flag",
-          value = fl_dt[["fao_flag"]][hit_fl]
+          value = fl_lu[["fao_flag"]][hit_fl]
         )
       } else {
-        fl_sub <- fl_dt[, c(fl_keys, "fao_flag"), with = FALSE]
-        sub_agg <- merge(
+        data.table::set(
           sub_agg,
-          fl_sub,
-          by = fl_keys,
-          all.x = TRUE,
-          sort = FALSE
+          j = "fao_flag",
+          value = rep(NA_character_, nrow(sub_agg))
         )
       }
       flag_nm <- "fao_flag"
@@ -1833,11 +1885,16 @@ diagnose_meat_nes_backcast <- function(
       }
     }
   }
-  .prod_exit_polity(
-    wide,
-    ctx,
-    keep_polity = ctx$had_polity,
-    .copy = FALSE
+  whep_carry_access(
+    .prod_exit_polity(
+      wide,
+      ctx,
+      keep_polity = ctx$had_polity,
+      .copy = FALSE
+    ),
+    wide_in,
+    pop_wide,
+    flag_lookup
   )
 }
 
@@ -1852,7 +1909,11 @@ diagnose_meat_nes_backcast <- function(
     .copy = FALSE
   )
   if (!(".backcast_sd_log" %in% names(dt))) {
-    return(data.table::data.table())
+    return(whep_carry_access(
+      data.table::data.table(),
+      prod_long,
+      wide_with_y_sd
+    ))
   }
   bc_v <- dt[[".backcast_sd_log"]]
   ok_bc <- which(is.finite(bc_v) & bc_v >= 0)
@@ -1873,7 +1934,7 @@ diagnose_meat_nes_backcast <- function(
     is.null(wide_with_y_sd) ||
       !(".sd_log_t_ha" %in% names(wide_with_y_sd))
   ) {
-    return(base_sd)
+    return(whep_carry_access(base_sd, prod_long, wide_with_y_sd))
   }
 
   w <- .prod_ensure_polity(
@@ -1939,7 +2000,7 @@ diagnose_meat_nes_backcast <- function(
   } else {
     all_sd <- all_sd[, out_cols, with = FALSE]
   }
-  all_sd
+  whep_carry_access(all_sd, prod_long, wide_with_y_sd)
 }
 
 .attach_production_uncertainty <- function(df, unc_lookup) {
@@ -1952,11 +2013,15 @@ diagnose_meat_nes_backcast <- function(
   n_dt <- nrow(dt)
   data.table::set(dt, j = ".backcast_sd_log", value = rep(NA_real_, n_dt))
   if (n_dt == 0L || is.null(unc_lookup) || nrow(unc_lookup) == 0L) {
-    return(.prod_exit_polity(
-      dt,
-      ctx,
-      keep_polity = ctx$had_polity,
-      .copy = FALSE
+    return(whep_carry_access(
+      .prod_exit_polity(
+        dt,
+        ctx,
+        keep_polity = ctx$had_polity,
+        .copy = FALSE
+      ),
+      df,
+      unc_lookup
     ))
   }
   ul <- .prod_ensure_polity(
@@ -1981,11 +2046,15 @@ diagnose_meat_nes_backcast <- function(
     )
   }
   if (length(cand_i) == 0L) {
-    return(.prod_exit_polity(
-      dt,
-      ctx,
-      keep_polity = ctx$had_polity,
-      .copy = FALSE
+    return(whep_carry_access(
+      .prod_exit_polity(
+        dt,
+        ctx,
+        keep_polity = ctx$had_polity,
+        .copy = FALSE
+      ),
+      df,
+      unc_lookup
     ))
   }
   join_cols <- .production_flag_key()
@@ -2001,10 +2070,26 @@ diagnose_meat_nes_backcast <- function(
     sd_vec[cand_i[hit]] <- ul[[".sd_log"]][idx[hit]]
     data.table::set(dt, j = ".backcast_sd_log", value = sd_vec)
   }
-  .prod_exit_polity(dt, ctx, keep_polity = ctx$had_polity, .copy = FALSE)
+  whep_carry_access(
+    .prod_exit_polity(dt, ctx, keep_polity = ctx$had_polity, .copy = FALSE),
+    df,
+    unc_lookup
+  )
 }
 
 .finalise_prod_uncertainty <- function(df, level = 0.90) {
+  if (
+    !is.numeric(level) ||
+      length(level) != 1L ||
+      !is.finite(level) ||
+      level <= 0 ||
+      level >= 1
+  ) {
+    cli::cli_abort(
+      "{.arg level} must be a single finite number in (0, 1).",
+      class = "whep_error_invalid_argument"
+    )
+  }
   out <- if (data.table::is.data.table(df)) {
     tmp <- data.table::copy(df)
     data.table::setDF(tmp)
@@ -2015,6 +2100,14 @@ diagnose_meat_nes_backcast <- function(
     attr(tmp, ".internal.selfref") <- NULL
     tmp
   }
+  if (nrow(out) == 0L) {
+    out$imputation_status <- character(0L)
+    out$value_sd_log <- double(0L)
+    out$value_lower <- double(0L)
+    out$value_upper <- double(0L)
+    out$.backcast_sd_log <- NULL
+    return(whep_carry_access(out, df))
+  }
   src <- as.character(out$source)
   flg <- as.character(out$fao_flag)
   unt <- as.character(out$unit)
@@ -2022,7 +2115,7 @@ diagnose_meat_nes_backcast <- function(
 
   u_src <- unique(src)
   u_na <- is.na(u_src)
-  u_chr <- ifelse(u_na, "", u_src)
+  u_chr <- dplyr::coalesce(u_src, "")
   u_obs <- !u_na &
     (u_chr %in%
       c("FAOSTAT_prod", "EuropeAgriDB") |
@@ -2122,7 +2215,7 @@ diagnose_meat_nes_backcast <- function(
   n <- nrow(work)
   if (n == 0L) {
     data.table::set(work, j = src_col, value = character(0L))
-    return(work)
+    return(whep_carry_access(work, dt))
   }
 
   orig_val <- as.numeric(work[[value_col]])
@@ -2136,7 +2229,7 @@ diagnose_meat_nes_backcast <- function(
     data.table::set(work, j = ".backcast_sd_log", value = NA_real_)
   }
   if (all(obs_mask) || !any(is.finite(orig_val) & orig_val > 0)) {
-    return(work)
+    return(whep_carry_access(work, dt))
   }
 
   pr <- whep::polity_regions
@@ -2193,7 +2286,7 @@ diagnose_meat_nes_backcast <- function(
   elig_lut <- has_pos_lut & has_na_lut
   if (!any(elig_lut)) {
     data.table::set(work, j = c("..gf_region", "..gf_row_id"), value = NULL)
-    return(work)
+    return(whep_carry_access(work, dt))
   }
 
   if (identical(eff_method, "ssm_local")) {
@@ -2252,7 +2345,7 @@ diagnose_meat_nes_backcast <- function(
   }
 
   data.table::set(work, j = c("..gf_region", "..gf_row_id"), value = NULL)
-  work
+  whep_carry_access(work, dt)
 }
 
 # Collect post-1961 state-space `sd_log` from fodder/livestock (`primary_raw`)
@@ -2335,7 +2428,12 @@ diagnose_meat_nes_backcast <- function(
   }
 
   if (length(pieces) == 0L) {
-    return(.prod_exit_polity(dt, ctx, keep_polity = ctx$had_polity))
+    return(whep_carry_access(
+      .prod_exit_polity(dt, ctx, keep_polity = ctx$had_polity),
+      prod_long,
+      primary_raw,
+      yield_all
+    ))
   }
   key_cols <- c("year", "polity_code", "item_prod_code", "unit")
   lut <- data.table::rbindlist(pieces, use.names = TRUE, fill = TRUE)
@@ -2355,5 +2453,10 @@ diagnose_meat_nes_backcast <- function(
     sd_vec[fill_row] <- lut[[".sd_log"]][idx[fill_row]]
     data.table::set(dt, j = ".backcast_sd_log", value = sd_vec)
   }
-  .prod_exit_polity(dt, ctx, keep_polity = ctx$had_polity)
+  whep_carry_access(
+    .prod_exit_polity(dt, ctx, keep_polity = ctx$had_polity),
+    prod_long,
+    primary_raw,
+    yield_all
+  )
 }
