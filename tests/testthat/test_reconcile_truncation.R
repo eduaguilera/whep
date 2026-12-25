@@ -495,9 +495,10 @@ testthat::test_that("reconcile_cbs_balances auto_bound_active matches single-blo
   )
 })
 
-testthat::test_that("auto_bound_active reduces MC work and wall-clock time vs all-block MC", {
+testthat::test_that("auto_bound_active reduces MC block and draw work vs all-block MC", {
   withr::with_seed(2026L, {
     n <- 250L
+    n_draws <- 150L
     is_ba <- seq_len(n) <= 25L
     cbs <- tibble::tibble(
       year = rep(2015L, n),
@@ -505,20 +506,23 @@ testthat::test_that("auto_bound_active reduces MC work and wall-clock time vs al
       import = ifelse(is_ba, 5, stats::runif(n, 200, 400)),
       export = ifelse(is_ba, 10, stats::runif(n, 150, 300)),
       food = ifelse(is_ba, 110, stats::runif(n, 600, 900)),
-      feed = ifelse(is_ba, 6, stats::runif(n, 150, 350))
+      feed = ifelse(is_ba, 6, stats::runif(n, 150, 350)),
+      feed_sd = ifelse(is_ba, 25, NA_real_)
     )
   })
 
   counter <- new.env(parent = emptyenv())
-  counter$auto <- 0L
-  counter$all <- 0L
+  counter$auto_blocks <- 0L
+  counter$auto_draws <- 0L
+  counter$all_blocks <- 0L
+  counter$all_draws <- 0L
   orig_mc <- whep:::.rb_block_mc_run
 
-  t0_auto <- proc.time()[["elapsed"]]
   testthat::with_mocked_bindings(
-    .rb_block_mc_run = function(...) {
-      counter$auto <- counter$auto + 1L
-      orig_mc(...)
+    .rb_block_mc_run = function(x0, sd, g, rhs, opt) {
+      counter$auto_blocks <- counter$auto_blocks + 1L
+      counter$auto_draws <- counter$auto_draws + as.integer(opt$mc_draws)
+      orig_mc(x0, sd, g, rhs, opt)
     },
     {
       rec_auto <- whep::reconcile_cbs_balances(
@@ -526,40 +530,53 @@ testthat::test_that("auto_bound_active reduces MC work and wall-clock time vs al
         closure = "exact",
         options = list(
           mc_policy = "auto_bound_active",
-          auto_mc_draws = 150L,
+          auto_mc_draws = n_draws,
           mc_seed = 7L
         )
       )
     },
     .package = "whep"
   )
-  dt_auto <- proc.time()[["elapsed"]] - t0_auto
 
-  t0_all <- proc.time()[["elapsed"]]
   testthat::with_mocked_bindings(
-    .rb_block_mc_run = function(...) {
-      counter$all <- counter$all + 1L
-      orig_mc(...)
+    .rb_block_mc_run = function(x0, sd, g, rhs, opt) {
+      counter$all_blocks <- counter$all_blocks + 1L
+      counter$all_draws <- counter$all_draws + as.integer(opt$mc_draws)
+      orig_mc(x0, sd, g, rhs, opt)
     },
     {
       rec_all <- whep::reconcile_cbs_balances(
         cbs,
         closure = "exact",
-        options = list(mc_policy = "manual", mc_draws = 150L, mc_seed = 7L)
+        options = list(
+          mc_policy = "manual",
+          mc_draws = n_draws,
+          mc_seed = 7L
+        )
       )
     },
     .package = "whep"
   )
-  dt_all <- proc.time()[["elapsed"]] - t0_all
 
+  ba <- rec_auto$balance_bound_active
+  testthat::expect_identical(ba, is_ba)
+  testthat::expect_identical(counter$auto_blocks, as.integer(sum(ba)))
+  testthat::expect_identical(counter$all_blocks, n)
+  testthat::expect_lt(counter$auto_blocks, counter$all_blocks / 5)
+  testthat::expect_identical(counter$auto_draws, counter$auto_blocks * n_draws)
+  testthat::expect_identical(counter$all_draws, n * n_draws)
+  testthat::expect_lt(counter$auto_draws, counter$all_draws / 5)
+  testthat::expect_identical(rec_auto$balance_mc_triggered, ba)
   testthat::expect_identical(
-    counter$auto,
-    as.integer(sum(rec_auto$balance_bound_active))
+    rec_auto$uncertainty_method,
+    ifelse(ba, "mc_truncated", "gls_closed_form")
   )
-  testthat::expect_identical(counter$all, n)
-  testthat::expect_lt(counter$auto, counter$all / 5)
-  testthat::expect_lt(dt_auto, dt_all)
-  testthat::expect_identical(rec_auto$food, rec_all$food)
+  testthat::expect_true(all(is.na(rec_auto$food_sd_mc[!ba])))
+  testthat::expect_true(all(!is.na(rec_auto$food_sd_mc[ba])))
+  testthat::expect_true(all(!is.na(rec_all$food_sd_mc)))
+  for (col in c("production", "import", "export", "food", "feed")) {
+    testthat::expect_identical(rec_auto[[col]], rec_all[[col]])
+  }
 })
 
 testthat::test_that("vectorized bounded MC matches scalar dual root to machine precision", {
