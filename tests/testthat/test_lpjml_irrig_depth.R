@@ -516,3 +516,546 @@ testthat::test_that(".lid_annual_depth rejects duplicate months within a 12-row 
     class = "whep_lpjml_irrig_depth_months"
   )
 })
+
+testthat::test_that("multi-year filtering, exact 1900/1901 climate boundary, and lpjml_crop_proxy work end-to-end", {
+  d_multi <- list(
+    airrig_month = dplyr::bind_rows(
+      .lid_airrig(year = 1900L),
+      .lid_airrig(year = 1901L),
+      .lid_airrig(year = 2010L)
+    ),
+    stand_frac = dplyr::bind_rows(
+      .lid_stand_frac(year = 1900L),
+      .lid_stand_frac(year = 1901L),
+      .lid_stand_frac(year = 2010L)
+    ),
+    vintage = .lid_vintage()
+  )
+  # Include item 636L (Forage and silage, maize -> CBS 2000, lpjml_crop = "maize",
+  # lpjml_basis = "proxy" -> method "lpjml_crop_proxy").
+  fodder_row <- function(yr) {
+    tibble::tibble(
+      lon = 0.25,
+      lat = 0.25,
+      polity_code = "ARM-1991-2025",
+      item_prod_code = 636L,
+      rainfed_ha = 4,
+      irrigated_ha = 6,
+      year = yr
+    )
+  }
+  areas_multi <- dplyr::bind_rows(
+    .lid_areas(1900L),
+    fodder_row(1900L),
+    .lid_areas(1901L),
+    fodder_row(1901L),
+    .lid_areas(2010L),
+    fodder_row(2010L)
+  )
+
+  # Explicit years argument filters both areas and crop cubes.
+  out <- whep:::.lpjml_irrig_depth(
+    areas_multi,
+    years = c(1900L, 1901L),
+    data = d_multi
+  )
+  testthat::expect_setequal(unique(out$year), c(1900L, 1901L))
+
+  # Exact 1900 vs 1901 boundary for all three LPJmL methods.
+  out_1900 <- out[out$year == 1900L, ]
+  out_1901 <- out[out$year == 1901L, ]
+  testthat::expect_identical(
+    .lid_row(out_1900, 0.25, 2514L)$method_irrig_depth,
+    "lpjml_airrig_stand_recycled_climate"
+  )
+  testthat::expect_identical(
+    .lid_row(out_1901, 0.25, 2514L)$method_irrig_depth,
+    "lpjml_airrig_stand"
+  )
+  testthat::expect_identical(
+    .lid_row(out_1900, 0.25, 2000L)$method_irrig_depth,
+    "lpjml_crop_proxy_recycled_climate"
+  )
+  testthat::expect_identical(
+    .lid_row(out_1901, 0.25, 2000L)$method_irrig_depth,
+    "lpjml_crop_proxy"
+  )
+  testthat::expect_equal(.lid_row(out_1901, 0.25, 2000L)$irrig_mm, 120)
+  testthat::expect_identical(
+    .lid_row(out_1901, 0.25, 2000L)$lpjml_crop,
+    "maize"
+  )
+  testthat::expect_identical(
+    .lid_row(out_1900, 0.25, 2601L)$method_irrig_depth,
+    "lpjml_others_proxy_recycled_climate"
+  )
+  testthat::expect_identical(
+    .lid_row(out_1901, 0.25, 2601L)$method_irrig_depth,
+    "lpjml_others_proxy"
+  )
+
+  # Stand-fill, missing-stand, and no-band methods never get recycled suffix.
+  non_lpjml <- c(
+    whep:::.lid_stand_fill_methods(),
+    "no_irrigated_stand",
+    "no_band"
+  )
+  stamped <- whep:::.lid_climate_stamp(
+    non_lpjml,
+    rep(1890L, length(non_lpjml))
+  )
+  testthat::expect_identical(stamped, non_lpjml)
+})
+
+testthat::test_that(".lid_cbs_depth enforces method-rank downgrades, NA propagation, and conservation bounds", {
+  # Verify strict ordering of .lid_method_rank().
+  ranks <- whep:::.lid_method_rank()
+  testthat::expect_identical(
+    ranks,
+    c(
+      whep:::.lid_lpjml_methods(),
+      whep:::.lid_stand_fill_methods(),
+      "no_irrigated_stand",
+      "no_band"
+    )
+  )
+
+  # Direct pooling tests across all combinations in one fixture:
+  # - CBS 1001: two items sharing same crop ("maize") -> single crop name, exact depth
+  # - CBS 1002: lpjml_airrig_stand + lpjml_crop_proxy -> downgrades to lpjml_crop_proxy
+  # - CBS 1003: lpjml_airrig_stand + lpjml_others_proxy -> downgrades to lpjml_others_proxy
+  # - CBS 1004: lpjml_airrig_stand + no_irrigated_stand -> NA depth & no_irrigated_stand
+  # - CBS 1005: no_irrigated_stand + no_band -> NA depth & no_band
+  # - CBS 1006: all no_band -> NA lpjml_crop, NA depth, no_band
+  pooled_in <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~item_cbs_code, ~year, ~irrigated_ha, ~irrig_mm, ~lpjml_crop,         ~method_irrig_depth,
+    0.25, 0.25, "ARM-1991-2025", 1001L,          2010L, 10,            120,       "maize",             "lpjml_airrig_stand",
+    0.25, 0.25, "ARM-1991-2025", 1001L,          2010L, 30,            120,       "maize",             "lpjml_airrig_stand",
+    0.25, 0.25, "ARM-1991-2025", 1002L,          2010L, 10,            120,       "maize",             "lpjml_airrig_stand",
+    0.25, 0.25, "ARM-1991-2025", 1002L,          2010L, 30,            200,       "temperate cereals", "lpjml_crop_proxy",
+    0.25, 0.25, "ARM-1991-2025", 1003L,          2010L, 20,            100,       "maize",             "lpjml_airrig_stand",
+    0.25, 0.25, "ARM-1991-2025", 1003L,          2010L, 20,            300,       "others",            "lpjml_others_proxy",
+    0.25, 0.25, "ARM-1991-2025", 1004L,          2010L, 90,            120,       "maize",             "lpjml_airrig_stand",
+    0.25, 0.25, "ARM-1991-2025", 1004L,          2010L, 10,            NA_real_,  "rice",              "no_irrigated_stand",
+    0.25, 0.25, "ARM-1991-2025", 1005L,          2010L, 10,            NA_real_,  "rice",              "no_irrigated_stand",
+    0.25, 0.25, "ARM-1991-2025", 1005L,          2010L, 10,            NA_real_,  NA_character_,       "no_band",
+    0.25, 0.25, "ARM-1991-2025", 1006L,          2010L, 5,             NA_real_,  NA_character_,       "no_band"
+  )
+  pooled <- whep:::.lid_cbs_depth(pooled_in)
+  row_of <- function(code) pooled[pooled$item_cbs_code == code, ]
+
+  testthat::expect_identical(row_of(1001L)$lpjml_crop, "maize")
+  testthat::expect_equal(row_of(1001L)$irrig_mm, 120)
+  testthat::expect_identical(
+    row_of(1001L)$method_irrig_depth,
+    "lpjml_airrig_stand"
+  )
+
+  testthat::expect_identical(
+    row_of(1002L)$lpjml_crop,
+    "maize+temperate cereals"
+  )
+  testthat::expect_equal(row_of(1002L)$irrig_mm, (10 * 120 + 30 * 200) / 40)
+  testthat::expect_identical(
+    row_of(1002L)$method_irrig_depth,
+    "lpjml_crop_proxy"
+  )
+  testthat::expect_gte(row_of(1002L)$irrig_mm, 120)
+  testthat::expect_lte(row_of(1002L)$irrig_mm, 200)
+
+  testthat::expect_identical(row_of(1003L)$lpjml_crop, "maize+others")
+  testthat::expect_equal(row_of(1003L)$irrig_mm, 200)
+  testthat::expect_identical(
+    row_of(1003L)$method_irrig_depth,
+    "lpjml_others_proxy"
+  )
+
+  testthat::expect_true(is.na(row_of(1004L)$irrig_mm))
+  testthat::expect_identical(
+    row_of(1004L)$method_irrig_depth,
+    "no_irrigated_stand"
+  )
+
+  testthat::expect_true(is.na(row_of(1005L)$irrig_mm))
+  testthat::expect_identical(row_of(1005L)$method_irrig_depth, "no_band")
+  testthat::expect_identical(row_of(1005L)$lpjml_crop, "rice")
+
+  testthat::expect_true(is.na(row_of(1006L)$irrig_mm))
+  testthat::expect_true(is.na(row_of(1006L)$lpjml_crop))
+  testthat::expect_identical(row_of(1006L)$method_irrig_depth, "no_band")
+
+  # All finite depths produced by .lpjml_irrig_depth() are non-negative.
+  full <- whep:::.lpjml_irrig_depth(.lid_areas(), data = .lid_data())
+  fin_mm <- full$irrig_mm[is.finite(full$irrig_mm)]
+  testthat::expect_true(all(fin_mm >= 0))
+  # Output is sorted by (year, lon, lat, item_cbs_code).
+  ord_full <- full[
+    order(full$year, full$lon, full$lat, full$item_cbs_code),
+    ,
+    drop = FALSE
+  ]
+  testthat::expect_identical(
+    full[, c("year", "lon", "lat", "item_cbs_code")],
+    ord_full[, c("year", "lon", "lat", "item_cbs_code")]
+  )
+})
+
+testthat::test_that("area validation, coordinate rounding, unbalanced drop, and rainfed-only/zero-ha cases work", {
+  # Duplicate rows differing only in 4th decimal round to 0.25 and sum hectares.
+  dup_areas <- tibble::tribble(
+    ~lon,   ~lat,   ~polity_code,    ~item_prod_code, ~year, ~rainfed_ha, ~irrigated_ha,
+    0.2501, 0.2499, "ARM-1991-2025", 56L,             2010L, 10,          5,
+    0.2499, 0.2501, "ARM-1991-2025", 56L,             2010L, 20,          15
+  )
+  checked <- whep:::.lid_check_areas(dup_areas)
+  testthat::expect_equal(nrow(checked), 1L)
+  testthat::expect_equal(checked$lon, 0.25)
+  testthat::expect_equal(checked$lat, 0.25)
+  testthat::expect_equal(checked$rainfed_ha, 30)
+  testthat::expect_equal(checked$irrigated_ha, 20)
+  testthat::expect_identical(checked$item_cbs_code, 2514L)
+
+  # Balanced rows pass through .lid_drop_unbalanced() unchanged without message.
+  testthat::expect_no_message(
+    kept_bal <- whep:::.lid_drop_unbalanced(checked)
+  )
+  testthat::expect_identical(kept_bal, checked)
+
+  # 0-row areas in .lid_check_areas() and .lid_regime_keys() carry restricted access.
+  a0 <- whep:::.mark_access(dup_areas[0L, ], "restricted")
+  c0 <- whep:::.lid_check_areas(a0)
+  testthat::expect_equal(nrow(c0), 0L)
+  testthat::expect_true("item_cbs_code" %in% names(c0))
+  testthat::expect_identical(whep::whep_data_access(c0), "restricted")
+
+  rk0 <- whep:::.lid_regime_keys(c0)
+  testthat::expect_equal(nrow(rk0), 0L)
+  testthat::expect_true("water_regime" %in% names(rk0))
+  testthat::expect_identical(whep::whep_data_access(rk0), "restricted")
+
+  # Invalid area inputs abort cleanly.
+  bad_cases <- list(
+    dplyr::mutate(dup_areas[1L, ], rainfed_ha = -1),
+    dplyr::mutate(dup_areas[1L, ], irrigated_ha = -0.1),
+    dplyr::mutate(dup_areas[1L, ], polity_code = NA_character_),
+    dplyr::mutate(dup_areas[1L, ], polity_code = "   "),
+    dplyr::mutate(dup_areas[1L, ], lon = NA_real_),
+    dplyr::mutate(dup_areas[1L, ], year = NA_integer_)
+  )
+  for (bc in bad_cases) {
+    testthat::expect_error(
+      whep:::.lid_check_areas(bc),
+      class = "whep_lpjml_irrig_depth_areas"
+    )
+  }
+  testthat::expect_error(
+    whep:::.lid_check_areas(dplyr::select(dup_areas, -"irrigated_ha")),
+    "regime_areas"
+  )
+
+  # Rainfed-only areas produce only rainfed rows (0 mm, NA crop, run vintage).
+  rf_only <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    polity_code = "ARM-1991-2025",
+    item_prod_code = 56L,
+    year = 2010L,
+    rainfed_ha = 25,
+    irrigated_ha = 0
+  )
+  out_rf <- whep:::.lpjml_irrig_depth(rf_only, data = .lid_data())
+  testthat::expect_equal(nrow(out_rf), 1L)
+  testthat::expect_identical(out_rf$water_regime, "rainfed")
+  testthat::expect_equal(out_rf$irrig_mm, 0)
+  testthat::expect_true(is.na(out_rf$lpjml_crop))
+  testthat::expect_identical(out_rf$method_irrig_depth, "rainfed_regime")
+
+  # Zero-hectare areas produce 0 rows with full 12-column schema.
+  zero_ha <- dplyr::mutate(rf_only, rainfed_ha = 0, irrigated_ha = 0)
+  out_z <- whep:::.lpjml_irrig_depth(zero_ha, data = .lid_data())
+  testthat::expect_equal(nrow(out_z), 0L)
+  testthat::expect_true(all(
+    c("water_regime", "irrig_mm", "method_irrig_depth", "lpjml_version") %in%
+      names(out_z)
+  ))
+
+  # Year absent from crop data aborts with whep_lpjml_irrig_depth_vintage (0 vintages).
+  absent_yr <- dplyr::mutate(rf_only, year = 2099L, irrigated_ha = 5)
+  testthat::expect_error(
+    whep:::.lpjml_irrig_depth(absent_yr, data = .lid_data()),
+    class = "whep_lpjml_irrig_depth_vintage"
+  )
+})
+
+testthat::test_that("cube, band, stand, weight, and duplicate-key guards cover every failure arm", {
+  # .lid_crop_prototype() matches exact schema and column types of .lid_crop_depth().
+  proto <- whep:::.lid_crop_prototype()
+  crop <- whep:::.lid_crop_depth(data = .lid_data())
+  testthat::expect_identical(names(proto), names(crop))
+  testthat::expect_identical(
+    vapply(proto, typeof, character(1L)),
+    vapply(crop, typeof, character(1L))
+  )
+
+  # All-zero stand_frac yields a 0-row crop table matching prototype.
+  zero_stands <- .lid_stands()
+  zero_stands$stand_frac <- 0
+  zero_stands$peak_mm <- 0
+  d_zero <- .lid_data(stands = zero_stands)
+  crop_z <- whep:::.lid_band_depth(
+    d_zero$airrig_month,
+    d_zero$stand_frac,
+    d_zero$vintage
+  )
+  testthat::expect_equal(nrow(crop_z), 0L)
+  testthat::expect_identical(names(crop_z), names(proto))
+
+  # Extra years in stand_frac beyond airrig_month do NOT trigger a gap error.
+  d_extra_sf <- .lid_data()
+  d_extra_sf$stand_frac <- dplyr::bind_rows(
+    d_extra_sf$stand_frac,
+    .lid_stand_frac(year = 2011L)
+  )
+  crop_ex <- whep:::.lid_crop_depth(data = d_extra_sf)
+  testthat::expect_true(all(crop_ex$year == 2010L))
+
+  # Missing crop band in stand_frac aborts whep_lpjml_irrig_depth_bands.
+  d_miss_sf <- .lid_data()
+  d_miss_sf$stand_frac <- d_miss_sf$stand_frac[
+    d_miss_sf$stand_frac$band_name != "irrigated pulses",
+  ]
+  testthat::expect_error(
+    whep:::.lid_crop_depth(data = d_miss_sf),
+    class = "whep_lpjml_irrig_depth_bands"
+  )
+
+  # Missing required columns in airrig_month or stand_frac abort.
+  d_bad_col <- .lid_data()
+  d_bad_col$stand_frac <- dplyr::select(d_bad_col$stand_frac, -"band_name")
+  testthat::expect_error(
+    whep:::.lid_crop_depth(data = d_bad_col),
+    "stand_frac"
+  )
+
+  # 13 monthly rows for a stand aborts whep_lpjml_irrig_depth_months.
+  d_13 <- .lid_data()
+  extra_m <- d_13$airrig_month[
+    d_13$airrig_month$band_name == "irrigated maize" &
+      d_13$airrig_month$lon == 0.25 &
+      d_13$airrig_month$month == 1L,
+  ]
+  d_13$airrig_month <- dplyr::bind_rows(d_13$airrig_month, extra_m)
+  testthat::expect_error(
+    whep:::.lid_crop_depth(data = d_13),
+    class = "whep_lpjml_irrig_depth_months"
+  )
+
+  # 0-row monthly input to .lid_annual_depth() preserves access.
+  m0 <- whep::whep_carry_access(
+    tibble::tibble(
+      lon = double(),
+      lat = double(),
+      year = integer(),
+      month = integer(),
+      band_name = character(),
+      airrig_stand_mm = double(),
+      stand_frac = double(),
+      data_access = character()
+    ) |>
+      whep:::.mark_access("restricted")
+  )
+  a0 <- whep:::.lid_annual_depth(m0)
+  testthat::expect_equal(nrow(a0), 0L)
+  testthat::expect_identical(whep::whep_data_access(a0), "restricted")
+
+  # .lid_has_irrigated_stand() boundary arms.
+  testthat::expect_identical(
+    whep:::.lid_has_irrigated_stand(
+      c(0.2, 0, -0.1, NA_real_, Inf, 0.2, 0.2),
+      c(100, 100, 100, 100, 100, NA_real_, Inf)
+    ),
+    c(TRUE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE)
+  )
+
+  # Duplicate crop rows abort .lid_item_depth().
+  testthat::expect_error(
+    whep:::.lid_item_depth(.lid_areas(), dplyr::bind_rows(crop, crop[1L, ])),
+    class = "whep_lpjml_irrig_depth_duplicate_crop"
+  )
+
+  # Missing or NA irrigated_ha weights abort .lid_cbs_depth().
+  items_ok <- whep:::.lid_item_depth(.lid_areas(), crop)
+  testthat::expect_error(
+    whep:::.lid_cbs_depth(dplyr::select(items_ok, -"irrigated_ha")),
+    class = "whep_lpjml_irrig_depth_weights"
+  )
+  items_na_w <- items_ok
+  items_na_w$irrigated_ha[1L] <- NA_real_
+  testthat::expect_error(
+    whep:::.lid_cbs_depth(items_na_w),
+    class = "whep_lpjml_irrig_depth_weights"
+  )
+
+  # All-zero irrigated_ha in .lid_cbs_depth() returns 0 rows carrying access.
+  items_z <- whep:::.mark_access(
+    dplyr::mutate(items_ok, irrigated_ha = 0),
+    "restricted"
+  )
+  cbs_z <- whep:::.lid_cbs_depth(items_z)
+  testthat::expect_equal(nrow(cbs_z), 0L)
+  testthat::expect_identical(whep::whep_data_access(cbs_z), "restricted")
+
+  # Duplicate CBS rows abort .lid_regime_rows().
+  areas_chk <- whep:::.lid_check_areas(.lid_areas())
+  cbs_ok <- whep:::.lid_cbs_depth(
+    whep:::.lid_item_depth(areas_chk[areas_chk$irrigated_ha > 0, ], crop)
+  )
+  testthat::expect_error(
+    whep:::.lid_regime_rows(
+      dplyr::bind_rows(cbs_ok, cbs_ok[1L, ]),
+      areas_chk,
+      .lid_vintage()
+    ),
+    class = "whep_lpjml_irrig_depth_duplicate_cbs"
+  )
+
+  # Unknown lpjml_basis in regime_yield_crop_mapping aborts .lid_item_bands().
+  testthat::local_mocked_bindings(
+    .lid_known_basis = function() c("direct", "direct_aggregate"),
+    .package = "whep"
+  )
+  testthat::expect_error(
+    whep:::.lid_item_bands(),
+    class = "whep_lpjml_irrig_depth_items"
+  )
+})
+
+testthat::test_that("run_dir pipeline, WHEP_LPJML_RUN_DIR override, run labels, and offline NetCDF metadata work", {
+  # 1. Mocked run_dir multi-year path (both explicit years and years = NULL).
+  run <- withr::local_tempdir()
+  file.create(file.path(run, "cft_airrig_month.nc"))
+  file.create(file.path(run, "cftfrac.nc"))
+
+  state <- new.env(parent = emptyenv())
+  state$calls <- list()
+  testthat::local_mocked_bindings(
+    .lid_run_vintage = function(run_dir) .lid_vintage(),
+    .lid_run_years = function(run_dir) c(2009L, 2010L),
+    read_lpjml_hydrology = function(what, run_dir = NULL, years = NULL, ...) {
+      state$calls[[length(state$calls) + 1L]] <- list(
+        what = what,
+        years = years
+      )
+      if (identical(what, "cft_airrig_month")) {
+        .lid_airrig(year = years)
+      } else {
+        .lid_stand_frac(year = years)
+      }
+    },
+    .package = "whep"
+  )
+
+  crop_all <- whep:::.lid_crop_depth(run_dir = run)
+  testthat::expect_setequal(unique(crop_all$year), c(2009L, 2010L))
+  testthat::expect_equal(length(state$calls), 4L)
+
+  # WHEP_LPJML_RUN_DIR env var drives derivation even when pin is registered.
+  withr::local_envvar(WHEP_LPJML_RUN_DIR = run)
+  testthat::local_mocked_bindings(
+    .lid_pin_registered = function() TRUE,
+    .read_lpjml_pin = function(...) {
+      cli::cli_abort("pin should not be read", class = "lid_test_pin_used")
+    },
+    .package = "whep"
+  )
+  out_env <- whep:::.lpjml_irrig_depth(.lid_areas(2010L))
+  testthat::expect_equal(.lid_row(out_env, 0.25, 2514L)$irrig_mm, 120)
+
+  # Missing cftfrac.nc aborts whep_lpjml_irrig_depth_no_run.
+  run_no_sf <- withr::local_tempdir()
+  file.create(file.path(run_no_sf, "cft_airrig_month.nc"))
+  testthat::expect_error(
+    whep:::.lid_resolve_run_dir(run_no_sf),
+    class = "whep_lpjml_irrig_depth_no_run"
+  )
+
+  # Non-existent run_dir aborts with missing cft_airrig_month.nc vintage error.
+  testthat::expect_error(
+    whep:::.lid_resolve_run_dir(file.path(run, "does_not_exist")),
+    class = "whep_lpjml_irrig_depth_vintage"
+  )
+
+  # Unset run_dir and empty WHEP_LPJML_RUN_DIR aborts whep_lpjml_irrig_depth_no_run.
+  withr::with_envvar(
+    c(WHEP_LPJML_RUN_DIR = ""),
+    testthat::expect_error(
+      whep:::.lid_resolve_run_dir(NULL),
+      class = "whep_lpjml_irrig_depth_no_run"
+    )
+  )
+
+  # Bad WHEP_LPJML_RUN_DIR (no cft_airrig_month.nc) aborts, never falls back to pin.
+  run_old <- withr::local_tempdir()
+  file.create(file.path(run_old, "cftfrac.nc"))
+  withr::local_envvar(WHEP_LPJML_RUN_DIR = run_old)
+  testthat::expect_error(
+    whep:::.lid_run_dir_or_pin(NULL),
+    class = "whep_lpjml_irrig_depth_vintage"
+  )
+
+  # .lid_run_label() and .lid_attr() arms.
+  testthat::expect_identical(
+    whep:::.lid_run_label(
+      file.path("runs", "direct_run"),
+      "Mon Aug 31 14:13:10 2026: ./bin/lpjml"
+    ),
+    "direct_run, started Mon Aug 31 14:13:10 2026"
+  )
+  testthat::expect_identical(
+    whep:::.lid_run_label(file.path("runs", "direct_run"), "no timestamp"),
+    "direct_run"
+  )
+  testthat::expect_identical(
+    whep:::.lid_run_label(file.path("runs", "direct_run"), NA_character_),
+    "direct_run"
+  )
+  testthat::expect_true(is.na(whep:::.lid_attr("missing", list(a = "x"))))
+  testthat::expect_identical(whep:::.lid_attr("a", list(a = "x")), "x")
+})
+
+testthat::test_that(".lid_file_attrs and .lid_run_years read offline NetCDF metadata and guard missing source", {
+  testthat::skip_if_not_installed("ncdf4")
+  nc_dir <- withr::local_tempdir()
+  nc_ok <- file.path(nc_dir, "cft_airrig_month.nc")
+  dim_t <- ncdf4::ncdim_def(
+    "time",
+    "days since 1901-01-01",
+    seq_len(24L) * 30 - 15
+  )
+  var_v <- ncdf4::ncvar_def("irrig", "mm/month", list(dim_t), -9999)
+  con <- ncdf4::nc_create(nc_ok, var_v)
+  ncdf4::ncatt_put(con, 0, "source", "LPJmL C Version 6.1.1")
+  ncdf4::ncatt_put(con, 0, "GIT_hash", "deadbeef")
+  ncdf4::ncatt_put(
+    con,
+    0,
+    "history",
+    "Mon Aug 31 14:13:10 2026: ./bin/lpjml config.json"
+  )
+  ncdf4::nc_close(con)
+
+  got_attrs <- whep:::.lid_file_attrs(nc_ok)
+  testthat::expect_identical(got_attrs$source, "LPJmL C Version 6.1.1")
+  testthat::expect_identical(got_attrs$GIT_hash, "deadbeef")
+  testthat::expect_identical(whep:::.lid_run_years(nc_dir), c(1901L, 1902L))
+
+  # Missing `source` global attribute aborts whep_lpjml_irrig_depth_vintage.
+  nc_nosrc <- file.path(nc_dir, "no_source.nc")
+  con2 <- ncdf4::nc_create(nc_nosrc, var_v)
+  ncdf4::ncatt_put(con2, 0, "GIT_hash", "deadbeef")
+  ncdf4::nc_close(con2)
+  testthat::expect_error(
+    whep:::.lid_file_attrs(nc_nosrc),
+    class = "whep_lpjml_irrig_depth_vintage"
+  )
+})
