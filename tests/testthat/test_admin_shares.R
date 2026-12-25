@@ -457,3 +457,338 @@ test_that("a table written before the widening is completed, not refused", {
   lost$value <- NULL
   expect_false("value" %in% names(whep:::.admin_fill_added_columns(lost)))
 })
+
+# --- Full schema vocabularies, bounds, keys, and edge cases ------------------
+
+test_that("the schema accepts every declared crop vocabulary and boundary", {
+  indicators <- c(
+    "area_harvested",
+    "area_planted_or_sown",
+    "area_main",
+    "area_cultivated",
+    "production",
+    "yield"
+  )
+  n <- length(indicators)
+  rows <- tibble::tibble(
+    area_code = rep(840L, n),
+    level_polity_code = c(NA_character_, paste0("USA-S", seq_len(n - 1L))),
+    level = rep(1L, n),
+    item_prod_code = rep(44L, n),
+    species_group = NA_character_,
+    indicator_used = indicators,
+    year = rep(2020L, n),
+    value = c(0, rep(100, n - 1L)),
+    share = c(0, 1, rep(0.25, n - 2L)),
+    source = rep("USDA_NASS", n),
+    tier = rep(c(1L, 2L, 3L), length.out = n),
+    grain = rep(c("admin1", "admin2", "admin3"), length.out = n),
+    concept_break = rep(c(FALSE, TRUE), length.out = n),
+    nuts_version = NA_character_,
+    source_native_id = as.character(seq_len(n)),
+    source_native_name = paste0("State ", seq_len(n)),
+    source_id = rep("USDA_NASS", n),
+    source_version = NA_character_,
+    recorded_at = rep("2026-01-01T00:00:00Z", n),
+    treatment_year = rep(
+      c("observed", "interpolated", "carried"),
+      length.out = n
+    ),
+    treatment_value = rep(
+      c("observed", "reconstructed", NA_character_),
+      length.out = n
+    ),
+    value_flag = NA_character_
+  )
+
+  expect_equal(
+    nrow(whep::check_table_schema(rows, whep::admin_shares_schema())),
+    0L
+  )
+  expect_no_error(whep::ensure_admin_shares(rows))
+})
+
+test_that("the schema accepts every livestock species and shares-only heads", {
+  species <- c(
+    "buffalo",
+    "camels",
+    "cattle_dairy",
+    "cattle_non_dairy",
+    "chickens_broilers",
+    "chickens_layers",
+    "equines",
+    "other",
+    "pigs",
+    "poultry",
+    "sheep_goats"
+  )
+  n <- length(species)
+  rows <- tibble::tibble(
+    area_code = rep(250L, n),
+    level_polity_code = rep("FRA-BRETAGNE", n),
+    level = rep(1L, n),
+    item_prod_code = NA_integer_,
+    species_group = species,
+    indicator_used = rep("head_count", n),
+    year = rep(2020L, n),
+    value = c(NA_real_, rep(500, n - 1L)),
+    share = c(0.5, rep(NA_real_, n - 1L)),
+    source = rep("Eurostat_apro_mt_ls_r", n),
+    tier = rep(1L, n),
+    grain = rep("admin2", n),
+    concept_break = rep(FALSE, n),
+    nuts_version = rep("NUTS2021", n),
+    source_native_id = rep("FRH0", n),
+    source_native_name = rep("Bretagne", n),
+    source_id = rep("Eurostat_apro_mt_ls_r", n),
+    source_version = rep("2025-01", n),
+    recorded_at = rep("2026-01-01T00:00:00Z", n),
+    treatment_year = rep("observed", n),
+    treatment_value = rep("observed", n),
+    value_flag = NA_character_
+  )
+
+  expect_equal(
+    nrow(whep::check_table_schema(rows, whep::admin_shares_schema())),
+    0L
+  )
+  expect_no_error(whep::ensure_admin_shares(rows))
+})
+
+test_that("the schema rejects out-of-range bounds, bad vocab, and duplicates", {
+  check <- function(df) {
+    whep::check_table_schema(df, whep::admin_shares_schema())
+  }
+
+  bad_lvl <- valid_admin_shares_rows()
+  bad_lvl$level[1] <- 0L
+  expect_true(any(
+    check(bad_lvl)$rule == "below_min" & check(bad_lvl)$column == "level"
+  ))
+
+  bad_tier_lo <- valid_admin_shares_rows()
+  bad_tier_lo$tier[1] <- 0L
+  expect_true(any(
+    check(bad_tier_lo)$rule == "below_min" &
+      check(bad_tier_lo)$column == "tier"
+  ))
+
+  bad_tier_hi <- valid_admin_shares_rows()
+  bad_tier_hi$tier[1] <- 4L
+  expect_true(any(
+    check(bad_tier_hi)$rule == "above_max" &
+      check(bad_tier_hi)$column == "tier"
+  ))
+
+  neg_val <- valid_admin_shares_rows()
+  neg_val$value[1] <- -1e-6
+  expect_true(any(
+    check(neg_val)$rule == "below_min" & check(neg_val)$column == "value"
+  ))
+
+  bad_ty <- valid_admin_shares_rows()
+  bad_ty$treatment_year[1] <- "backcast"
+  expect_true(any(
+    check(bad_ty)$rule == "not_allowed" &
+      check(bad_ty)$column == "treatment_year"
+  ))
+
+  miss_req <- valid_admin_shares_rows()
+  miss_req$area_code[1] <- NA_integer_
+  miss_req$year[2] <- NA_integer_
+  miss_req$source[1] <- NA_character_
+  miss_req$concept_break[2] <- NA
+  miss_req$source_id[1] <- NA_character_
+  miss_req$recorded_at[2] <- NA_character_
+  miss_diag <- check(miss_req)
+  expect_true(all(
+    c(
+      "area_code",
+      "year",
+      "source",
+      "concept_break",
+      "source_id",
+      "recorded_at"
+    ) %in%
+      miss_diag$column[miss_diag$rule == "missing_value"]
+  ))
+
+  # Duplicate 7-column key, both resolved and unresolved (NA level_polity_code).
+  dup <- valid_admin_shares_rows()
+  dup$level_polity_code[2] <- dup$level_polity_code[1]
+  expect_true("duplicate_key" %in% check(dup)$rule)
+
+  dup_na <- valid_admin_shares_rows()
+  dup_na$level_polity_code <- NA_character_
+  expect_true("duplicate_key" %in% check(dup_na)$rule)
+
+  # Differing on level, indicator_used, or year keeps keys distinct.
+  diff_ind <- valid_admin_shares_rows()
+  diff_ind$level_polity_code[2] <- diff_ind$level_polity_code[1]
+  diff_ind$indicator_used[2] <- "production"
+  expect_equal(nrow(check(diff_ind)), 0L)
+})
+
+test_that("ensure_admin_shares handles 0-row, coercion, visibility, and extra cols", {
+  proto <- whep::admin_shares_prototype()
+  res_proto <- withVisible(whep::ensure_admin_shares(proto))
+  expect_false(res_proto$visible)
+  expect_identical(res_proto$value, proto)
+
+  res_empty <- whep::ensure_admin_shares(tibble::tibble())
+  expect_identical(res_empty, proto)
+
+  # Numeric doubles cast cleanly to integer contract columns, and integer
+  # value casts cleanly to double.
+  coercible <- valid_admin_shares_rows() |>
+    dplyr::mutate(
+      area_code = as.double(area_code),
+      level = as.double(level),
+      item_prod_code = as.double(item_prod_code),
+      year = as.double(year),
+      tier = as.double(tier),
+      value = as.integer(value)
+    )
+  coerced <- whep::ensure_admin_shares(coercible)
+  expect_true(is.integer(coerced$area_code))
+  expect_true(is.integer(coerced$level))
+  expect_true(is.integer(coerced$item_prod_code))
+  expect_true(is.integer(coerced$year))
+  expect_true(is.integer(coerced$tier))
+  expect_true(is.double(coerced$value))
+
+  # Extra undeclared column is rejected even on 0-row input.
+  with_extra <- dplyr::mutate(proto, bogus = character())
+  expect_error(
+    whep::ensure_admin_shares(with_extra),
+    class = "whep_error_schema_violation"
+  )
+
+  # Livestock partial without item_prod_code completes cleanly.
+  liv_part <- livestock_rows() |>
+    dplyr::select(-item_prod_code, -share, -treatment_value)
+  liv_done <- whep::ensure_admin_shares(liv_part)
+  expect_true(all(is.na(liv_done$item_prod_code)))
+  expect_true(is.integer(liv_done$item_prod_code))
+})
+
+test_that("ensure_admin_shares accepts zeros and enforces nonfinite precedence", {
+  # Zero is a real measurement, distinct from missing.
+  zero_val <- valid_admin_shares_rows()
+  zero_val$value <- c(0, 100)
+  zero_val$share <- NA_real_
+  expect_no_error(whep::ensure_admin_shares(zero_val))
+
+  zero_sh <- shares_only_rows()
+  zero_sh$share <- c(0, 1)
+  expect_no_error(whep::ensure_admin_shares(zero_sh))
+
+  # -Inf on value, +Inf and -Inf on share all abort as non-finite.
+  for (bad in list(
+    dplyr::mutate(valid_admin_shares_rows(), value = c(-Inf, 10)),
+    dplyr::mutate(valid_admin_shares_rows(), share = c(Inf, 0.5)),
+    dplyr::mutate(valid_admin_shares_rows(), share = c(-Inf, 0.5))
+  )) {
+    expect_error(
+      whep::ensure_admin_shares(bad),
+      class = "whep_error_admin_nonfinite"
+    )
+  }
+
+  # NaN value with NA share must raise non-finite (NOT no_measure), proving
+  # non-finite runs before measureless despite is.na(NaN) == TRUE.
+  nan_only <- shares_only_rows()
+  nan_only$value <- c(NaN, NA_real_)
+  nan_only$share <- c(NA_real_, 1)
+  expect_error(
+    whep::ensure_admin_shares(nan_only),
+    class = "whep_error_admin_nonfinite"
+  )
+})
+
+test_that("ensure_admin_shares and .admin_fill_added_columns keep restricted provenance", {
+  mark_res <- function(df) {
+    attr(df, "whep_access") <- "restricted"
+    whep::whep_carry_access(df)
+  }
+
+  res_ens <- whep::ensure_admin_shares(mark_res(valid_admin_shares_rows()))
+  expect_s3_class(res_ens, "whep_restricted_tbl")
+  expect_identical(whep::whep_data_access(res_ens), "restricted")
+
+  old <- valid_admin_shares_rows() |>
+    dplyr::select(-species_group, -treatment_value)
+  res_fill <- whep:::.admin_fill_added_columns(mark_res(old))
+  expect_s3_class(res_fill, "whep_restricted_tbl")
+  expect_identical(whep::whep_data_access(res_fill), "restricted")
+})
+
+test_that(".admin_fill_added_columns handles no-op, partial, 0-row, and extra cols", {
+  full <- valid_admin_shares_rows()
+  expect_identical(whep:::.admin_fill_added_columns(full), full)
+
+  # Only one of the two added columns missing.
+  no_sp <- dplyr::select(full, -species_group)
+  fill_sp <- whep:::.admin_fill_added_columns(no_sp)
+  expect_named(fill_sp, names(whep::admin_shares_prototype()))
+  expect_true(all(is.na(fill_sp$species_group)))
+  expect_true(is.character(fill_sp$species_group))
+
+  no_tv <- dplyr::select(full, -treatment_value)
+  fill_tv <- whep:::.admin_fill_added_columns(no_tv)
+  expect_named(fill_tv, names(whep::admin_shares_prototype()))
+  expect_true(all(is.na(fill_tv$treatment_value)))
+
+  # 0-row legacy table gains typed zero-length columns in contract order.
+  old0 <- full[0, ] |>
+    dplyr::select(-species_group, -treatment_value)
+  fill0 <- whep:::.admin_fill_added_columns(old0)
+  expect_identical(fill0, whep::admin_shares_prototype())
+
+  # Extra undeclared column is retained so downstream schema validation flags it.
+  with_extra <- old0 |>
+    dplyr::mutate(extra_col = character())
+  fill_extra <- whep:::.admin_fill_added_columns(with_extra)
+  expect_true("extra_col" %in% names(fill_extra))
+  expect_equal(
+    names(fill_extra)[seq_along(names(whep::admin_shares_prototype()))],
+    names(whep::admin_shares_prototype())
+  )
+})
+
+test_that("admin row-check helpers guard absent columns without warnings", {
+  bare <- tibble::tibble(other = 1L)
+  expect_no_warning(expect_null(whep:::.abort_itemless_admin_rows(bare)))
+  expect_no_warning(expect_null(whep:::.abort_measureless_admin_rows(bare)))
+  expect_no_warning(expect_null(whep:::.abort_nonfinite_admin_rows(bare)))
+  expect_identical(whep:::.admin_row_field(bare, "missing_col", 1L), NA)
+
+  # Minimal tables missing source_native_id / year / source still raise the
+  # classed error without emitting tibble's unknown-column warning.
+  min_item <- tibble::tibble(
+    item_prod_code = NA_integer_,
+    species_group = NA_character_
+  )
+  expect_no_warning(
+    expect_error(
+      whep:::.abort_itemless_admin_rows(min_item),
+      class = "whep_error_admin_no_item"
+    )
+  )
+
+  min_meas <- tibble::tibble(value = NA_real_, share = NA_real_)
+  expect_no_warning(
+    expect_error(
+      whep:::.abort_measureless_admin_rows(min_meas),
+      class = "whep_error_admin_no_measure"
+    )
+  )
+
+  min_nf <- tibble::tibble(value = NaN)
+  expect_no_warning(
+    expect_error(
+      whep:::.abort_nonfinite_admin_rows(min_nf),
+      class = "whep_error_admin_nonfinite"
+    )
+  )
+})
