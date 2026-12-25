@@ -1129,3 +1129,156 @@ testthat::test_that("additional validation and conservation guards abort with cl
     class = "whep_error_french_dom_conservation"
   )
 })
+
+testthat::test_that("fold_into_france promotes integer value column on fractional or large supplement sums", {
+  prod_int <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~element,     ~unit,    ~value,
+    2006L, "REU-1946-2025", 156L,            "production", "tonnes", 1800000L,
+    2007L, "FRA-1919-2025", 15L,             "production", "tonnes", 32000000L
+  )
+
+  # Fractional supplement value must promote to double instead of truncating
+  supp_frac <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~element,     ~unit,    ~value,
+    2007L, "REU-1946-2025", 156L,            "production", "tonnes", 1800000.5
+  )
+  out_frac <- testthat::expect_no_warning(
+    whep::supplement_french_dom_crops(
+      prod_int,
+      supp_frac,
+      method = "fold_into_france"
+    )
+  )
+  testthat::expect_type(out_frac$value, "double")
+  added_frac <- dplyr::filter(
+    out_frac,
+    .data$method_french_dom == "fold_into_france"
+  )
+  testthat::expect_equal(added_frac$value, 1800000.5)
+  testthat::expect_lt(
+    attr(out_frac, "french_dom_summary")$by_element$conservation_abs_error,
+    1e-12
+  )
+
+  # Supplement sum exceeding .Machine$integer.max must promote cleanly to double
+  supp_big <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~element,     ~unit,    ~value,
+    2007L, "REU-1946-2025", 156L,            "production", "tonnes", 1500000000L,
+    2007L, "GLP-1816-2025", 156L,            "production", "tonnes", 1500000000L
+  )
+  out_big <- testthat::expect_no_warning(
+    whep::supplement_french_dom_crops(
+      prod_int,
+      supp_big,
+      method = "fold_into_france"
+    )
+  )
+  testthat::expect_type(out_big$value, "double")
+  added_big <- dplyr::filter(
+    out_big,
+    .data$method_french_dom == "fold_into_france"
+  )
+  testthat::expect_equal(added_big$value, 3e9)
+  testthat::expect_lt(
+    attr(out_big, "french_dom_summary")$by_element$conservation_abs_error,
+    1e-12
+  )
+
+  # Exact in-range integer supplement preserves integer storage
+  supp_exact <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~element,     ~unit,    ~value,
+    2007L, "REU-1946-2025", 156L,            "production", "tonnes", 1800000L
+  )
+  out_exact <- whep::supplement_french_dom_crops(
+    prod_int,
+    supp_exact,
+    method = "fold_into_france"
+  )
+  testthat::expect_type(out_exact$value, "integer")
+})
+
+testthat::test_that("fold_into_france strips data.table attributes including selfref, sorted, and index", {
+  prod <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~element,     ~unit,    ~value,
+    2006L, "REU-1946-2025", 156L,            "production", "tonnes", 1800000,
+    2007L, "FRA-1919-2025", 15L,             "production", "tonnes", 32000000
+  )
+  supp <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~element,     ~unit,    ~value,
+    2007L, "REU-1946-2025", 156L,            "production", "tonnes", 1750000
+  )
+
+  prod_dt <- data.table::as.data.table(prod)
+  data.table::setkeyv(prod_dt, "year")
+  data.table::setindexv(prod_dt, "item_prod_code")
+  testthat::expect_false(is.null(attr(prod_dt, ".internal.selfref")))
+  testthat::expect_identical(attr(prod_dt, "sorted"), "year")
+  testthat::expect_false(is.null(attr(prod_dt, "index")))
+
+  out <- whep::supplement_french_dom_crops(
+    prod_dt,
+    supp,
+    method = "fold_into_france"
+  )
+  testthat::expect_s3_class(out, "tbl_df")
+  testthat::expect_false(data.table::is.data.table(out))
+  testthat::expect_null(attr(out, ".internal.selfref"))
+  testthat::expect_null(attr(out, "sorted"))
+  testthat::expect_null(attr(out, "index"))
+
+  # Empty-supplement early return also strips data.table attributes
+  out_empty <- whep::supplement_french_dom_crops(
+    prod_dt,
+    supp[0L, , drop = FALSE],
+    method = "fold_into_france"
+  )
+  testthat::expect_s3_class(out_empty, "tbl_df")
+  testthat::expect_false(data.table::is.data.table(out_empty))
+  testthat::expect_null(attr(out_empty, ".internal.selfref"))
+  testthat::expect_null(attr(out_empty, "sorted"))
+  testthat::expect_null(attr(out_empty, "index"))
+
+  # Restricted keyed data.table strips dt attributes while keeping access tag
+  prod_dt_r <- whep::whep_carry_access(
+    prod_dt,
+    whep:::.mark_restricted_derived(prod)
+  )
+  out_r <- whep::supplement_french_dom_crops(
+    prod_dt_r,
+    supp,
+    method = "fold_into_france"
+  )
+  testthat::expect_null(attr(out_r, ".internal.selfref"))
+  testthat::expect_null(attr(out_r, "sorted"))
+  testthat::expect_null(attr(out_r, "index"))
+  testthat::expect_identical(whep::whep_data_access(out_r), "restricted")
+})
+
+testthat::test_that("diagnose_french_dom_crop_gap inherits element unit across NA rows invariant to row order", {
+  prod_na_first <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~element,         ~unit,         ~value,
+    2006L, "REU-1946-2025", 156L,            "production",     NA_character_, 1800,
+    2006L, "GLP-1816-2025", 156L,            "production",     "1000 t",       750,
+    2006L, "MTQ-1816-2025", 486L,            "production",     NA_character_,  200,
+    2006L, "REU-1946-2025", 156L,            "area_harvested", NA_character_,   25,
+    2006L, "GLP-1816-2025", 156L,            "area_harvested", "1000 ha",       12,
+    2007L, "FRA-1919-2025", 15L,             "production",     "1000 t",     32000
+  )
+  prod_unit_first <- prod_na_first[rev(seq_len(nrow(prod_na_first))), ]
+
+  res_a <- whep::diagnose_french_dom_crop_gap(prod_na_first)
+  res_b <- whep::diagnose_french_dom_crop_gap(prod_unit_first)
+
+  testthat::expect_identical(res_a$by_item, res_b$by_item)
+  testthat::expect_identical(res_a$summary, res_b$summary)
+
+  p_items <- dplyr::filter(res_a$by_item, .data$element == "production")
+  a_items <- dplyr::filter(res_a$by_item, .data$element == "area_harvested")
+  testthat::expect_true(all(p_items$unit == "1000 t"))
+  testthat::expect_true(all(a_items$unit == "1000 ha"))
+
+  p_sum <- dplyr::filter(res_a$summary, .data$element == "production")
+  testthat::expect_equal(nrow(p_sum), 1L)
+  testthat::expect_identical(p_sum$unit, "1000 t")
+  testthat::expect_equal(p_sum$dom_baseline_mean_total, 2750)
+})

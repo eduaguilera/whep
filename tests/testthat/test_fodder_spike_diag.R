@@ -1038,3 +1038,108 @@ testthat::test_that("validates all remaining optional-frame and threshold error 
     class = "whep_fsd_invalid_arg"
   )
 })
+
+testthat::test_that("derived_only deltas exclude reported_area rows and empty subsets sum to zero", {
+  base <- .make_arg636_fixture()
+  dm <- .make_arg636_dm()
+
+  # All-reported-area spiked series must contribute zero to derived_only deltas
+  rep_only <- dplyr::mutate(base, area_reported = TRUE)
+  res_rep <- whep::diagnose_fodder_level_jumps(
+    rep_only,
+    dm_yield = dm,
+    treatment = "interpolate_neighbors"
+  )
+  cmp_rep <- dplyr::filter(
+    res_rep$treatment_comparison,
+    .data$treatment == "interpolate_neighbors"
+  )
+  testthat::expect_lt(cmp_rep$delta_fm_tonnes, 0)
+  testthat::expect_lt(cmp_rep$delta_derived_ha, 0)
+  testthat::expect_identical(cmp_rep$delta_fm_derived_only, 0)
+  testthat::expect_identical(cmp_rep$delta_dm_derived_only, 0)
+  testthat::expect_identical(cmp_rep$delta_ha_derived_only, 0)
+
+  # Mixed reported_area + derived_from_production isolates derived rows only
+  der_ser <- base |>
+    dplyr::mutate(
+      polity_code = "BRA-1903-2025",
+      area_reported = FALSE
+    )
+  dm_both <- dplyr::bind_rows(
+    dm,
+    dplyr::mutate(dm, polity_code = "BRA-1903-2025")
+  )
+  res_both <- whep::diagnose_fodder_level_jumps(
+    dplyr::bind_rows(rep_only, der_ser),
+    dm_yield = dm_both
+  )
+  res_der_only <- whep::diagnose_fodder_level_jumps(
+    der_ser,
+    dm_yield = dplyr::mutate(dm, polity_code = "BRA-1903-2025")
+  )
+  cmp_both <- dplyr::filter(
+    res_both$treatment_comparison,
+    .data$treatment == "interpolate_neighbors"
+  )
+  cmp_der <- dplyr::filter(
+    res_der_only$treatment_comparison,
+    .data$treatment == "interpolate_neighbors"
+  )
+  testthat::expect_equal(
+    cmp_both$delta_fm_derived_only,
+    cmp_der$delta_fm_tonnes
+  )
+  testthat::expect_equal(
+    cmp_both$delta_dm_derived_only,
+    cmp_der$delta_dm_tonnes
+  )
+  testthat::expect_equal(
+    cmp_both$delta_ha_derived_only,
+    cmp_der$delta_derived_ha
+  )
+
+  # Direct helper and zero-event subset sums return 0 (not NA_real_)
+  testthat::expect_identical(whep:::.fsd_sum_or_na(numeric(0)), 0)
+  testthat::expect_true(is.na(whep:::.fsd_sum_or_na(NA_real_)))
+
+  clean <- tibble::tibble(
+    polity_code = "ARG-1902-2025",
+    item_prod_code = 636L,
+    year = seq.int(1982L, 1986L),
+    value = rep(15000000, 5L)
+  )
+  res_clean <- whep::diagnose_fodder_level_jumps(clean, dm_yield = dm)
+  testthat::expect_equal(nrow(res_clean$events), 0L)
+  testthat::expect_identical(res_clean$summary$flagged_fm_tonnes, 0)
+  testthat::expect_identical(res_clean$summary$flagged_dm_tonnes, 0)
+  testthat::expect_identical(res_clean$summary$flagged_derived_ha, 0)
+  testthat::expect_true(all(
+    res_clean$treatment_comparison$dm_tonnes_flagged == 0
+  ))
+  testthat::expect_true(all(
+    res_clean$treatment_comparison$derived_ha_flagged == 0
+  ))
+})
+
+testthat::test_that("unit-present non-tonnes inputs such as ha-only return zero scanned rows", {
+  ha_only <- .make_arg636_fixture() |>
+    dplyr::mutate(unit = "ha")
+  res_ha <- whep::diagnose_fodder_level_jumps(ha_only)
+  testthat::expect_equal(res_ha$summary$n_rows_scanned, 0L)
+  testthat::expect_equal(nrow(res_ha$events), 0L)
+  testthat::expect_equal(nrow(res_ha$rows), 0L)
+
+  yield_only <- .make_arg636_fixture() |>
+    dplyr::mutate(unit = "t_ha")
+  res_y <- whep::diagnose_fodder_level_jumps(yield_only)
+  testthat::expect_equal(res_y$summary$n_rows_scanned, 0L)
+  testthat::expect_equal(nrow(res_y$events), 0L)
+
+  # Short "t" mass unit still scans cleanly
+  t_only <- .make_arg636_fixture() |>
+    dplyr::mutate(unit = "t")
+  res_t <- whep::diagnose_fodder_level_jumps(t_only)
+  testthat::expect_equal(nrow(res_t$events), 1L)
+  testthat::expect_equal(res_t$summary$n_rows_scanned, nrow(t_only))
+})

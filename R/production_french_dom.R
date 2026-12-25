@@ -615,7 +615,12 @@ supplement_french_dom_crops <- function(
   }
   na_u <- is.na(u_k)
   if (any(na_u)) {
-    u_k[na_u] <- ifelse(el_k[na_u] == "production", "tonnes", "ha")
+    defaults <- c(production = "tonnes", area_harvested = "ha")
+    el_na <- el_k[na_u]
+    u_k[na_u] <- dplyr::coalesce(
+      unname(norm$unit_map[el_na]),
+      unname(defaults[el_na])
+    )
   }
   data.table::data.table(
     year = as.integer(pol_df[["year"]][keep]),
@@ -1079,7 +1084,7 @@ supplement_french_dom_crops <- function(
   overlap_policy
 ) {
   base_pol <- .ensure_polity_key(production)
-  base_out <- tibble::as_tibble(base_pol)
+  base_out <- .fdom_as_tibble(base_pol)
   base_out <- .fdom_stamp_existing(base_out)
 
   agg <- supp_prep$agg
@@ -1325,9 +1330,28 @@ supplement_french_dom_crops <- function(
   )
 }
 
+.fdom_as_tibble <- function(df) {
+  if (data.table::is.data.table(df)) {
+    out <- tibble::new_tibble(.subset(df, seq_along(df)), nrow = nrow(df))
+    return(whep_carry_access(out, df))
+  }
+  tibble::as_tibble(df)
+}
+
 .fdom_cast_like <- function(x, prototype) {
   if (is.integer(prototype)) {
-    return(as.integer(x))
+    if (is.integer(x)) {
+      return(x)
+    }
+    num <- as.double(x)
+    ok <- num[!is.na(num)]
+    can_int <- all(
+      is.finite(ok) &
+        ok >= -.Machine$integer.max &
+        ok <= .Machine$integer.max &
+        ok == trunc(ok)
+    )
+    return(if (can_int) as.integer(num) else num)
   }
   if (is.double(prototype)) {
     return(as.double(x))
