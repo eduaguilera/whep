@@ -75,6 +75,7 @@ reference:
   - reconcile_cbs_balances
   - diagnose_balance_truncation
   - reconcile_trade_matrix
+  - benchmark_trade_mirror
 
 - title: Spatialization
   desc: >
