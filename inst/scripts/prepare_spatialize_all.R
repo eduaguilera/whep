@@ -377,10 +377,96 @@ cft_to_pft <- c(
   oil_crops_groundnut = 10L,
   oil_crops_rapeseed = 11L,
   sugarcane = 12L,
-  others_annual = 13L,
-  others_perennial = 13L,
-  oil_crops_other = 13L
+  others = 13L
 )
+
+# Resolve LPJmL-level CFT labels (`cft_lpjml`: 12 named CFTs + "others") to
+# LPJmL crop PFT indices 1..13, aborting loudly instead of silently dropping
+# unmatched crops (whep#1523).
+.resolve_lpjml_pft <- function(cft_lpjml) {
+  cft_chr <- as.character(cft_lpjml)
+  pft <- unname(as.integer(cft_to_pft[cft_chr]))
+  bad_idx <- is.na(pft)
+  if (any(bad_idx)) {
+    bad <- unique(cft_chr[bad_idx])
+    bad[is.na(bad)] <- "<NA>"
+    cli::cli_abort(
+      c(
+        "Unmapped LPJmL CFT{?s}: {.val {bad}}.",
+        i = paste0(
+          "Every {.field cft_lpjml} value must be in {.var cft_to_pft} ",
+          "({.val {names(cft_to_pft)}})."
+        )
+      ),
+      class = "whep_lpjml_unmapped_cft"
+    )
+  }
+  pft
+}
+
+.build_lpjml_cft_map <- function(cft_mapping) {
+  req <- c("item_prod_code", "cft_name", "cft_lpjml")
+  missing <- setdiff(req, names(cft_mapping))
+  if (length(missing) > 0L) {
+    cli::cli_abort(
+      "{.arg cft_mapping} is missing required column{?s}: {.field {missing}}.",
+      class = "whep_lpjml_unmapped_cft"
+    )
+  }
+  pft <- .resolve_lpjml_pft(cft_mapping$cft_lpjml)
+  data.table::data.table(
+    item_prod_code = as.integer(cft_mapping$item_prod_code),
+    cft_name = as.character(cft_mapping$cft_name),
+    cft_lpjml = as.character(cft_mapping$cft_lpjml),
+    pft = pft
+  )
+}
+
+.attach_lpjml_cft_pft <- function(crops_dt, cft_map_dt) {
+  if (!"pft" %in% names(cft_map_dt)) {
+    cft_map_dt <- .build_lpjml_cft_map(cft_map_dt)
+  }
+  cc <- data.table::as.data.table(crops_dt)
+  if (nrow(cc) == 0L) {
+    cc[, `:=`(
+      cft_name = character(0L),
+      cft_lpjml = character(0L),
+      pft = integer(0L)
+    )]
+    return(cc)
+  }
+  cc[, `:=`(
+    cft_name = NA_character_,
+    cft_lpjml = NA_character_,
+    pft = NA_integer_
+  )]
+  cc[
+    cft_map_dt,
+    `:=`(
+      cft_name = i.cft_name,
+      cft_lpjml = i.cft_lpjml,
+      pft = i.pft
+    ),
+    on = "item_prod_code"
+  ]
+  unmapped <- unique(cc$item_prod_code[is.na(cc$pft)])
+  if (length(unmapped) > 0L) {
+    cli::cli_abort(
+      c(
+        paste0(
+          "{length(unmapped)} crop code{?s} did not map to an LPJmL PFT: ",
+          "{.val {unmapped}}."
+        ),
+        i = paste0(
+          "Check {.file cft_mapping.csv} ({.field cft_lpjml}) ",
+          "and {.var cft_to_pft}."
+        )
+      ),
+      class = "whep_lpjml_unmapped_cft"
+    )
+  }
+  cc
+}
 
 # ---- Find extdata file (inst/ or installed package) --------------------
 .find_extdata_file <- function(filename) {
@@ -7260,8 +7346,20 @@ prepare_lpjml6_static_inputs <- function(
   landuse_floor = "float32_resolution"
 ) {
   lu <- data.table::as.data.table(cft_chunk)
-  lu[, base_pft := as.integer(cft_to_pft[cft_name])]
-  lu <- lu[!is.na(base_pft)]
+  cft_key <- if ("cft_lpjml" %in% names(lu)) {
+    lu$cft_lpjml
+  } else if ("cft_name" %in% names(lu)) {
+    lu$cft_name
+  } else {
+    cli::cli_abort(
+      paste0(
+        "{.arg cft_chunk} must carry {.field cft_lpjml} ",
+        "(or LPJmL-level {.field cft_name})."
+      ),
+      class = "whep_lpjml_unmapped_cft"
+    )
+  }
+  lu[, base_pft := .resolve_lpjml_pft(cft_key)]
   lu <- coord_to_rowcol(lu, grid)
   lu[, cell_area_ha := row_area_ha[row]]
   lu[, rainfed_frac := pmin(1, pmax(0, rainfed_ha / cell_area_ha))]
@@ -7483,6 +7581,7 @@ run_crop_spatialize <- function(
   }
 
   cft_mapping <- .read_cft_mapping()
+  cft_map_dt <- .build_lpjml_cft_map(cft_mapping)
   mapped_items <- cft_mapping$item_prod_code
   country_areas <- dplyr::filter(
     country_areas,
@@ -7570,9 +7669,6 @@ run_crop_spatialize <- function(
 
   grid <- make_target_grid()
   row_area_ha <- cell_area_ha_by_lat(grid$lat)
-  cft_map_dt <- data.table::as.data.table(
-    dplyr::select(cft_mapping, item_prod_code, cft_name)
-  )
   lu_dir <- file.path(lpjml_out_dir, "landuse")
   dir.create(lu_dir, recursive = TRUE, showWarnings = FALSE)
   yr_label <- sprintf("%d-%d", min(years), max(years))
@@ -7683,14 +7779,12 @@ run_crop_spatialize <- function(
     )
     cli::cli_alert_info("    → {nrow(crops_chunk)} crop-cell rows")
 
-    # Attach cft_name and pft once on crops_chunk; both the landuse CFT
-    # aggregation and the nitrogen/yields helpers reuse it downstream.
-    crops_chunk <- .step("attach cft_name + pft", {
-      cc <- data.table::as.data.table(crops_chunk)
-      cc[cft_map_dt, cft_name := i.cft_name, on = "item_prod_code"]
-      cc[, pft := cft_to_pft[cft_name]]
-      cc[!is.na(pft)]
-    })
+    # Attach cft_name, cft_lpjml, and LPJmL pft once on crops_chunk; both the
+    # landuse CFT aggregation and the nitrogen/yields helpers reuse it.
+    crops_chunk <- .step(
+      "attach cft_name + cft_lpjml + pft",
+      .attach_lpjml_cft_pft(crops_chunk, cft_map_dt)
+    )
 
     cft_chunk <- .step(
       "aggregate to CFT",
@@ -7699,7 +7793,7 @@ run_crop_spatialize <- function(
           rainfed_ha = sum(rainfed_ha),
           irrigated_ha = sum(irrigated_ha)
         ),
-        by = .(lon, lat, year, cft_name)
+        by = .(lon, lat, year, cft_name, cft_lpjml)
       ]
     )
 
