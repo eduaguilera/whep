@@ -171,6 +171,55 @@ testthat::test_that("plot_footprint_sankey rejects invalid NA options", {
   )
 })
 
+testthat::test_that("plot_footprint_sankey rejects invalid other_label at input validation", {
+  testthat::skip_if_not_installed("htmltools")
+  testthat::skip_if_not_installed("jsonlite")
+
+  footprints <- tibble::tribble(
+    ~origin_area, ~origin_item, ~target_item, ~target_area, ~value,
+    "Brazil",     "Soybeans",   "Pigmeat",    "China",      10,
+    "France",     "Wheat",      "Bread",      "Spain",      2
+  )
+
+  for (bad in list(
+    NA_character_,
+    NA,
+    c("X", "Y"),
+    "",
+    123,
+    NULL,
+    character()
+  )) {
+    testthat::expect_error(
+      plot_footprint_sankey(
+        footprints,
+        max_nodes = 1,
+        embed_max_nodes = 1,
+        other_label = bad
+      ),
+      "other_label.*non-empty"
+    )
+  }
+
+  # Validation fires before flow filtering (so invalid other_label aborts on
+  # other_label rather than "No positive footprint flows" or a vctrs crash).
+  fp_zero <- dplyr::mutate(footprints, value = 0)
+  testthat::expect_error(
+    plot_footprint_sankey(fp_zero, other_label = c("X", "Y")),
+    "other_label.*non-empty"
+  )
+
+  # Valid custom other_label still works and appears in rendered HTML.
+  viewer <- plot_footprint_sankey(
+    footprints,
+    max_nodes = 1,
+    embed_max_nodes = 1,
+    other_label = "Rest"
+  )
+  rendered <- as.character(htmltools::renderTags(viewer)$html)
+  testthat::expect_match(rendered, "Rest", fixed = TRUE)
+})
+
 testthat::test_that("fast sankey aggregation handles label fallbacks, ties, and restricted provenance", {
   tag <- whep::whep_carry_access(
     tibble::tibble(x = 1, data_access = "restricted")
@@ -253,6 +302,7 @@ testthat::test_that(".validate_sankey_inputs enforces contracts for every parame
     value_col = "value",
     label_cols = NULL,
     max_nodes = 10,
+    other_label = "Other",
     stage_max_nodes = NULL,
     stage_other_labels = NULL,
     embed_max_nodes = Inf,
@@ -269,6 +319,7 @@ testthat::test_that(".validate_sankey_inputs enforces contracts for every parame
       value_col,
       label_cols,
       max_nodes,
+      other_label,
       stage_max_nodes,
       stage_other_labels,
       embed_max_nodes,
@@ -286,6 +337,7 @@ testthat::test_that(".validate_sankey_inputs enforces contracts for every parame
   testthat::expect_no_error(validate(
     label_cols = c(origin_area = "origin_area_name"),
     max_nodes = Inf,
+    other_label = "Rest",
     stage_max_nodes = c(origin_area = 1, target_area = Inf),
     stage_other_labels = c(origin_area = "Rest"),
     embed_max_nodes = 1,
@@ -379,6 +431,22 @@ testthat::test_that(".validate_sankey_inputs enforces contracts for every parame
   testthat::expect_error(
     validate(stage_embed_max_nodes = c(unknown_stage = 2)),
     "unknown stage"
+  )
+
+  # other_label
+  testthat::expect_error(
+    validate(other_label = NA_character_),
+    "other_label.*non-empty"
+  )
+  testthat::expect_error(
+    validate(other_label = c("X", "Y")),
+    "other_label.*non-empty"
+  )
+  testthat::expect_error(validate(other_label = ""), "other_label.*non-empty")
+  testthat::expect_error(validate(other_label = 123), "other_label.*non-empty")
+  testthat::expect_error(
+    validate(other_label = character()),
+    "other_label.*non-empty"
   )
 
   # stage_other_labels

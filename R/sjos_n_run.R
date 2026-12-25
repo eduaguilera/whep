@@ -697,20 +697,30 @@
 # Polity-native analogue of `.missing_denominator_labels()` for untraded food
 # warnings using base aggregation so year-free reporting adds no join_audit row.
 .sjr_untraded_polity_labels <- function(untraded) {
-  groups <- split(untraded$food_t, as.character(untraded$polity_code))
+  raw_codes <- as.character(untraded$polity_code)
+  groups <- split(untraded$food_t, factor(raw_codes, exclude = NULL))
   codes <- names(groups)
-  food_t <- vapply(groups, function(v) sum(v, na.rm = TRUE), numeric(1L))
-  counts <- lengths(groups)
+  food_t <- unname(vapply(
+    groups,
+    function(v) sum(v, na.rm = TRUE),
+    numeric(1L)
+  ))
+  counts <- unname(lengths(groups))
   ord <- order(food_t, decreasing = TRUE)
   codes <- codes[ord]
   food_t <- food_t[ord]
   counts <- counts[ord]
   pr <- whep::polity_regions
-  pnames <- pr$polity_name[match(codes, pr$polity_code)]
-  labels <- paste0(
-    dplyr::coalesce(pnames, codes),
-    " (",
+  pnames <- pr$polity_name[match(
     codes,
+    pr$polity_code,
+    incomparables = NA_character_
+  )]
+  display_codes <- dplyr::coalesce(codes, "<NA>")
+  labels <- paste0(
+    dplyr::coalesce(pnames, display_codes),
+    " (",
+    display_codes,
     ", ",
     counts,
     " ",

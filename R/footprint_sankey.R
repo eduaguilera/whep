@@ -103,6 +103,7 @@ plot_footprint_sankey <- function(
     value_col,
     label_cols,
     max_nodes,
+    other_label,
     stage_max_nodes,
     stage_other_labels,
     embed_max_nodes,
@@ -206,6 +207,7 @@ plot_footprint_sankey <- function(
   value_col,
   label_cols,
   max_nodes,
+  other_label,
   stage_max_nodes,
   stage_other_labels,
   embed_max_nodes,
@@ -265,6 +267,16 @@ plot_footprint_sankey <- function(
     }
   }
   .validate_sankey_max_nodes(max_nodes, "max_nodes")
+  if (
+    !is.character(other_label) ||
+      length(other_label) != 1 ||
+      is.na(other_label) ||
+      !nzchar(other_label)
+  ) {
+    cli::cli_abort(
+      "{.arg other_label} must be a single non-empty character string."
+    )
+  }
   .validate_stage_max_nodes(stage_max_nodes, stages)
   .validate_stage_other_labels(stage_other_labels, stages)
   .validate_sankey_max_nodes(embed_max_nodes, "embed_max_nodes")
