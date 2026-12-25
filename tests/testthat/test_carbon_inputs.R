@@ -1784,3 +1784,324 @@ testthat::test_that("crop_groups$uncovered_ratio defaults to area_split and abor
     ))
   )
 })
+
+# -- Opt-in CBS residue anchor wiring (#1653) --------------------------------
+
+.ci_anchor_fixture <- function() {
+  prod <- tibble::tribble(
+    ~polity_code,    ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~year, ~unit,    ~value,
+    "BRA-1909-2025", 156L,            2536L,          NA_integer_,     2010L, "tonnes", 717462101,
+    "BRA-1909-2025", 156L,            2536L,          NA_integer_,     2010L, "ha",     9076706,
+    "MYS-1965-2025", 254L,            254L,           NA_integer_,     2010L, "tonnes", 83090935,
+    "MYS-1965-2025", 254L,            254L,           NA_integer_,     2010L, "ha",     4850000,
+    "ESP-1800-2025", 15L,             2511L,          NA_integer_,     2010L, "tonnes", 160,
+    "ESP-1800-2025", 15L,             2511L,          NA_integer_,     2010L, "ha",     40
+  )
+  bound_prod <- tidyr::expand_grid(
+    tibble::tribble(
+      ~item_prod_code, ~yield_base,
+      156L,            717462101 / 9076706,
+      254L,            83090935 / 4850000,
+      15L,             4.0
+    ),
+    tibble::tribble(
+      ~polity_code,    ~factor,
+      "ARG-1861-2025", 3.0,
+      "CHL-1883-2025", 0.2
+    ),
+    year = 2001:2010
+  ) |>
+    dplyr::mutate(
+      tonnes = 1000 * .data$yield_base * .data$factor,
+      ha = 1000
+    ) |>
+    tidyr::pivot_longer(
+      c("tonnes", "ha"),
+      names_to = "unit",
+      values_to = "value"
+    ) |>
+    dplyr::select("year", "polity_code", "item_prod_code", "unit", "value") |>
+    dplyr::bind_rows(dplyr::select(
+      prod,
+      "year",
+      "polity_code",
+      "item_prod_code",
+      "unit",
+      "value"
+    ))
+  country_grid <- tibble::tribble(
+    ~lon,   ~lat,   ~polity_code,    ~cell_area_frac,
+    -47.25, -21.25, "BRA-1909-2025", 1,
+    102.25,   3.25, "MYS-1965-2025", 1,
+     -3.75,  40.25, "ESP-1800-2025", 1
+  )
+  crop_patterns <- tibble::tribble(
+    ~lon,   ~lat,   ~item_prod_code, ~crop_area_ha,
+    -47.25, -21.25, "156",           9076706,
+    102.25,   3.25, "254",           4850000,
+     -3.75,  40.25, "15",            40
+  )
+  shares <- tibble::tribble(
+    ~lon,   ~lat,   ~polity_code,    ~item_prod_code, ~year, ~irrigated_share,
+    -47.25, -21.25, "BRA-1909-2025", 156L,            2010L, 0.4,
+    102.25,   3.25, "MYS-1965-2025", 254L,            2010L, 0.3,
+     -3.75,  40.25, "ESP-1800-2025", 15L,             2010L, 0.25
+  )
+  ratio <- tibble::tribble(
+    ~lon,   ~lat,   ~polity_code,    ~item_prod_code, ~year, ~ratio_unbounded,
+    -47.25, -21.25, "BRA-1909-2025", 156L,            2010L, 1.5,
+    102.25,   3.25, "MYS-1965-2025", 254L,            2010L, 1.4,
+     -3.75,  40.25, "ESP-1800-2025", 15L,             2010L, 1.8
+  )
+  grass <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~year, ~land_use,   ~c_input_mgc_ha_yr,
+    ~humified_fraction, ~method_c_input,
+    -3.75, 40.25, "ESP-1800-2025", 2010L, "grassland", 1.0,
+    0.12,               "g"
+  )
+  manure <- tibble::tribble(
+    ~year, ~territory,      ~sub_territory, ~land_use,  ~crop, ~applied_c, ~applied_n,
+    2010L, "ESP-1800-2025", NA_character_,  "Cropland", "15",  0,          0
+  )
+  fodder_patterns <- tibble::tribble(
+    ~lon,  ~lat,  ~item_prod_code, ~crop_area_ha,
+    -3.75, 40.25, "641",           1
+  )
+  list(
+    prod = prod,
+    data = list(
+      country_grid = country_grid,
+      crop_patterns = crop_patterns,
+      manure = manure,
+      fodder_patterns = fodder_patterns,
+      grass_natural = grass,
+      crop_regime_share = shares,
+      regime_ratio = ratio,
+      regime_production = bound_prod,
+      residue_humification = whep::residue_humification
+    )
+  )
+}
+
+testthat::test_that("build_carbon_inputs threads crop_groups$residue_anchor end-to-end (#1653)", {
+  testthat::expect_identical(
+    whep:::.ci_group_config()$residue_anchor,
+    "ensemble"
+  )
+  testthat::expect_identical(
+    whep:::.ci_group_config(list(
+      residue_anchor = "cbs_anchored"
+    ))$residue_anchor,
+    "cbs_anchored"
+  )
+  testthat::expect_error(
+    whep:::.ci_group_config(list(residue_anchor = "guess")),
+    "crop_groups"
+  )
+  testthat::expect_error(
+    whep:::.ci_part_factors(
+      tibble::tibble(),
+      residue_anchor = "guess"
+    ),
+    class = "rlang_error"
+  )
+
+  fx <- .ci_anchor_fixture()
+  testthat::local_mocked_bindings(
+    get_primary_production = function(years = NULL, example = FALSE) fx$prod,
+    .package = "whep"
+  )
+
+  run_ci <- function(cg, res = "grid", data = fx$data) {
+    suppressWarnings(suppressMessages(whep::build_carbon_inputs(
+      resolution = res,
+      data = data,
+      crop_groups = cg,
+      method_crop_weights = "static",
+      method_manure_placement = "crop_area"
+    )))
+  }
+
+  # Default (omitted) and explicit residue_anchor = "ensemble" are bit-for-bit
+  # identical and stamp "ensemble" on cropland rows, NA on grassland.
+  out_def <- run_ci(list(method = "rotation_groups", regime = "yield_split"))
+  out_ens <- run_ci(list(
+    method = "rotation_groups",
+    regime = "yield_split",
+    residue_anchor = "ensemble"
+  ))
+  out_anc <- run_ci(list(
+    method = "rotation_groups",
+    regime = "yield_split",
+    residue_anchor = "cbs_anchored"
+  ))
+  testthat::expect_identical(out_def, out_ens)
+  is_crop <- whep:::.soc_is_cropland(out_ens$land_use)
+  testthat::expect_true(all(
+    out_ens$method_residue_anchor[is_crop] == "ensemble"
+  ))
+  testthat::expect_true(all(is.na(out_ens$method_residue_anchor[!is_crop])))
+  testthat::expect_true(all(
+    out_anc$method_residue_anchor[whep:::.soc_is_cropland(out_anc$land_use)] ==
+      "cbs_anchored"
+  ))
+  testthat::expect_true(all(is.na(
+    out_anc$method_residue_anchor[!whep:::.soc_is_cropland(out_anc$land_use)]
+  )))
+
+  # Polity resolution carries method_residue_anchor through as well.
+  pol_anc <- run_ci(
+    list(
+      method = "rotation_groups",
+      regime = "yield_split",
+      residue_anchor = "cbs_anchored"
+    ),
+    res = "polity"
+  )
+  pol_crop <- whep:::.soc_is_cropland(pol_anc$land_use)
+  testthat::expect_true(all(
+    pol_anc$method_residue_anchor[pol_crop] == "cbs_anchored"
+  ))
+  testthat::expect_true(all(is.na(pol_anc$method_residue_anchor[!pol_crop])))
+
+  # Sugar cane (BRA) and oil palm (MYS) carbon inputs drop strictly in both
+  # rainfed and irrigated groups; wheat (ESP) is bit-for-bit unchanged.
+  by_pol <- function(df, pol) {
+    sub <- df[df$polity_code == pol & whep:::.soc_is_cropland(df$land_use), ]
+    sub[order(sub$land_use), ]
+  }
+  for (pol in c("BRA-1909-2025", "MYS-1965-2025")) {
+    e_sub <- by_pol(out_ens, pol)
+    a_sub <- by_pol(out_anc, pol)
+    testthat::expect_identical(nrow(a_sub), 2L)
+    testthat::expect_true(all(
+      a_sub$c_input_mgc_ha_yr < e_sub$c_input_mgc_ha_yr
+    ))
+  }
+  esp_ens <- by_pol(out_ens, "ESP-1800-2025")
+  esp_anc <- by_pol(out_anc, "ESP-1800-2025")
+  testthat::expect_identical(
+    dplyr::select(esp_anc, -"method_residue_anchor"),
+    dplyr::select(esp_ens, -"method_residue_anchor")
+  )
+
+  # Exact CBS Hassuani (0.14) and Malaysia NBS (60/83.09) residue conservation
+  # across the two regimes under cbs_anchored (< 1e-9 relative error).
+  sci_anc <- suppressWarnings(suppressMessages(whep::build_soil_carbon_inputs(
+    resolution = "grid",
+    data = fx$data,
+    method_crop_weights = "static",
+    method_manure_placement = "crop_area",
+    residue_anchor = "cbs_anchored"
+  )))
+  sci_ens <- suppressWarnings(suppressMessages(whep::build_soil_carbon_inputs(
+    resolution = "grid",
+    data = fx$data,
+    method_crop_weights = "static",
+    method_manure_placement = "crop_area",
+    residue_anchor = "ensemble"
+  )))
+  ctx_anc <- whep:::.ci_regime_context(
+    fx$data,
+    2010L,
+    whep:::.ci_group_config(list(residue_anchor = "cbs_anchored"))
+  )
+  items_anc <- whep:::.ci_regime_items(
+    sci_anc,
+    fx$data$crop_regime_share,
+    ctx_anc
+  )
+  parts_anc <- dplyr::bind_rows(
+    whep:::.ci_regime_part(items_anc, FALSE, ctx_anc$humification),
+    whep:::.ci_regime_part(items_anc, TRUE, ctx_anc$humification)
+  )
+  sums_anc <- parts_anc |>
+    dplyr::summarise(
+      res_c = sum(.data$residue_c_mgc_ha_yr * .data$crop_area_ha),
+      res_n = sum(.data$residue_n_mgn_ha_yr * .data$crop_area_ha),
+      .by = c("polity_code", "item_prod_code")
+    ) |>
+    dplyr::inner_join(
+      sci_anc |>
+        dplyr::transmute(
+          polity_code = .data$polity_code,
+          item_prod_code = .data$item_prod_code,
+          ref_c = .data$residue_c_mgc_ha_yr * .data$crop_area_ha,
+          ref_n = .data$residue_n_mgn_ha_yr * .data$crop_area_ha
+        ),
+      by = c("polity_code", "item_prod_code")
+    )
+  testthat::expect_equal(sums_anc$res_c, sums_anc$ref_c, tolerance = 1e-9)
+  testthat::expect_equal(sums_anc$res_n, sums_anc$ref_n, tolerance = 1e-9)
+
+  # Pre-built CBS-anchored cropland matches turnkey build_carbon_inputs().
+  d_pre <- fx$data
+  d_pre$cropland <- sci_anc
+  out_pre <- run_ci(
+    list(
+      method = "rotation_groups",
+      regime = "yield_split",
+      residue_anchor = "cbs_anchored"
+    ),
+    data = d_pre
+  )
+  testthat::expect_equal(out_pre, out_anc, tolerance = 1e-12)
+
+  # Single cropland class (method = "none") also threads residue_anchor into
+  # .sci_build() and stamps method_residue_anchor.
+  single_ens <- run_ci(list(method = "none", residue_anchor = "ensemble"))
+  single_anc <- run_ci(list(method = "none", residue_anchor = "cbs_anchored"))
+  testthat::expect_lt(
+    single_anc$c_input_mgc_ha_yr[single_anc$polity_code == "BRA-1909-2025"],
+    single_ens$c_input_mgc_ha_yr[single_ens$polity_code == "BRA-1909-2025"]
+  )
+  testthat::expect_lt(
+    single_anc$c_input_mgc_ha_yr[single_anc$polity_code == "MYS-1965-2025"],
+    single_ens$c_input_mgc_ha_yr[single_ens$polity_code == "MYS-1965-2025"]
+  )
+  testthat::expect_identical(
+    unique(single_anc$method_residue_anchor[
+      single_anc$land_use == "cropland"
+    ]),
+    "cbs_anchored"
+  )
+
+  # Conflict guards abort cleanly on mismatched pre-built cropland or data$npp.
+  d_ens <- fx$data
+  d_ens$cropland <- sci_ens
+  testthat::expect_error(
+    run_ci(
+      list(
+        method = "rotation_groups",
+        regime = "yield_split",
+        residue_anchor = "cbs_anchored"
+      ),
+      data = d_ens
+    ),
+    class = "whep_ci_residue_anchor_conflict"
+  )
+  testthat::expect_error(
+    run_ci(
+      list(
+        method = "rotation_groups",
+        regime = "yield_split",
+        residue_anchor = "ensemble"
+      ),
+      data = d_pre
+    ),
+    class = "whep_ci_residue_anchor_conflict"
+  )
+  d_npp <- fx$data
+  d_npp$npp <- suppressWarnings(whep:::.sci_npp_from_primary_prod(fx$prod))
+  testthat::expect_error(
+    run_ci(
+      list(
+        method = "rotation_groups",
+        regime = "yield_split",
+        residue_anchor = "cbs_anchored"
+      ),
+      data = d_npp
+    ),
+    class = "whep_sci_residue_anchor_conflict"
+  )
+})
