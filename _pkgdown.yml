@@ -858,6 +858,8 @@ reference:
   contents:
   - prepare_livestock_emissions
   - get_carcass_dressing_pct
+  - get_dressing_pct_catalog
+  - diagnose_dressing_percentages
   - calculate_livestock_emissions
   - build_gridded_livestock_emissions
   - build_cell_climate_zone
