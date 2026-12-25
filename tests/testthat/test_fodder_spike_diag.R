@@ -607,3 +607,434 @@ testthat::test_that("output schemas satisfy pointblank column contracts", {
     pointblank::expect_col_vals_not_null("delta_fm_tonnes") |>
     pointblank::expect_col_vals_not_null("delta_derived_ha")
 })
+
+testthat::test_that("thresholds gate min_value, max_width, flank_window, and pow10_dex_tol accurately", {
+  # min_value suppresses small upward spikes and small downward drops
+  small_up <- tibble::tibble(
+    polity_code = "ARG-1902-2025",
+    item_prod_code = 636L,
+    year = seq.int(1980L, 1984L),
+    value = c(100, 100, 800, 100, 100)
+  )
+  small_dn <- tibble::tibble(
+    polity_code = "CHE-1800-2025",
+    item_prod_code = 645L,
+    year = seq.int(1980L, 1984L),
+    value = c(800, 800, 50, 800, 800)
+  )
+  both_small <- dplyr::bind_rows(small_up, small_dn)
+  r_def <- whep::diagnose_fodder_level_jumps(both_small)
+  r_low <- whep::diagnose_fodder_level_jumps(
+    both_small,
+    thresholds = list(min_value = 500)
+  )
+  testthat::expect_equal(nrow(r_def$events), 0L)
+  testthat::expect_equal(nrow(r_low$events), 2L)
+  testthat::expect_setequal(r_low$events$direction, c("up", "down"))
+
+  # max_width = 3L excludes a uniform 4-year plateau when flank_window = 2L
+  flat_4 <- tibble::tibble(
+    polity_code = "ARG-1902-2025",
+    item_prod_code = 636L,
+    year = seq.int(1983L, 1990L),
+    value = c(10000, 10000, 100000, 100000, 100000, 100000, 10000, 10000)
+  )
+  r_w4 <- whep::diagnose_fodder_level_jumps(
+    flat_4,
+    thresholds = list(max_width = 4L, flank_window = 2L)
+  )
+  r_w3 <- whep::diagnose_fodder_level_jumps(
+    flat_4,
+    thresholds = list(max_width = 3L, flank_window = 2L)
+  )
+  testthat::expect_equal(nrow(r_w4$events), 1L)
+  testthat::expect_equal(r_w4$events$span_years, 4L)
+  testthat::expect_equal(nrow(r_w3$events), 0L)
+
+  # flank_window boundary: flank 2 years away detected at 2L, skipped at 1L
+  gap_flank <- tibble::tibble(
+    polity_code = "ARG-1902-2025",
+    item_prod_code = 636L,
+    year = c(1980L, 1981L, 1983L, 1985L, 1986L),
+    value = c(10000, 10000, 100000, 10000, 10000)
+  )
+  r_fw1 <- whep::diagnose_fodder_level_jumps(
+    gap_flank,
+    thresholds = list(flank_window = 1L)
+  )
+  r_fw2 <- whep::diagnose_fodder_level_jumps(
+    gap_flank,
+    thresholds = list(flank_window = 2L)
+  )
+  testthat::expect_equal(nrow(r_fw1$events), 0L)
+  testthat::expect_equal(nrow(r_fw2$events), 1L)
+
+  # pow10_dex_tol: 100x up, 10x down (symmetric), 3.1x (k = 0 -> FALSE), tight tol
+  p10_df <- dplyr::bind_rows(
+    tibble::tibble(
+      polity_code = "ARG-1902-2025",
+      item_prod_code = 636L,
+      year = seq.int(1980L, 1984L),
+      value = c(1000, 1000, 100000, 1000, 1000)
+    ),
+    tibble::tibble(
+      polity_code = "CHE-1800-2025",
+      item_prod_code = 645L,
+      year = seq.int(1980L, 1984L),
+      value = c(10000, 10000, 1000, 10000, 10000)
+    ),
+    tibble::tibble(
+      polity_code = "BRA-1903-2025",
+      item_prod_code = 636L,
+      year = seq.int(1980L, 1984L),
+      value = c(1000, 1000, 3100, 1000, 1000)
+    )
+  )
+  r_p10 <- whep::diagnose_fodder_level_jumps(p10_df)
+  ev_arg <- dplyr::filter(r_p10$events, .data$polity_code == "ARG-1902-2025")
+  ev_che <- dplyr::filter(r_p10$events, .data$polity_code == "CHE-1800-2025")
+  ev_bra <- dplyr::filter(r_p10$events, .data$polity_code == "BRA-1903-2025")
+  testthat::expect_equal(ev_arg$nearest_pow10, 100)
+  testthat::expect_equal(ev_arg$pow10_dex_err, 0, tolerance = 1e-12)
+  testthat::expect_true(ev_arg$is_near_pow10)
+  testthat::expect_equal(ev_che$nearest_pow10, 10)
+  testthat::expect_true(ev_che$is_near_pow10)
+  testthat::expect_equal(ev_bra$nearest_pow10, 1)
+  testthat::expect_false(ev_bra$is_near_pow10)
+
+  # Tight pow10_dex_tol = 0.01 rejects a 12x jump while default accepts it
+  r_12_def <- whep::diagnose_fodder_level_jumps(
+    tibble::tibble(
+      polity_code = "ARG-1902-2025",
+      item_prod_code = 636L,
+      year = seq.int(1980L, 1984L),
+      value = c(1000, 1000, 12000, 1000, 1000)
+    )
+  )
+  r_12_tight <- whep::diagnose_fodder_level_jumps(
+    tibble::tibble(
+      polity_code = "ARG-1902-2025",
+      item_prod_code = 636L,
+      year = seq.int(1980L, 1984L),
+      value = c(1000, 1000, 12000, 1000, 1000)
+    ),
+    thresholds = list(pow10_dex_tol = 0.01)
+  )
+  testthat::expect_true(r_12_def$events$is_near_pow10)
+  testthat::expect_false(r_12_tight$events$is_near_pow10)
+
+  # Helper boundary check for non-positive fold
+  p10_bad <- whep:::.fsd_pow10_info(0, 0.2)
+  testthat::expect_true(is.na(p10_bad$nearest))
+  testthat::expect_false(p10_bad$is_near)
+})
+
+testthat::test_that("multi-series fixture satisfies exact cross-table accounting invariants and event ranking", {
+  df_arg <- .make_arg636_fixture()
+  df_che <- tibble::tribble(
+    ~polity_code,    ~item_prod_code, ~year, ~value,   ~fao_flag,
+    "CHE-1800-2025", 645L,            2001L, 4659000,  "*",
+    "CHE-1800-2025", 645L,            2002L, 4600000,  "F",
+    "CHE-1800-2025", 645L,            2003L, 4800000,  "F",
+    "CHE-1800-2025", 645L,            2004L, 510000,   "F",
+    "CHE-1800-2025", 645L,            2005L, 5432000,  "*",
+    "CHE-1800-2025", 645L,            2006L, 5422500,  "*"
+  )
+  df_ctrl <- tibble::tibble(
+    polity_code = "BRA-1903-2025",
+    item_prod_code = 636L,
+    year = seq.int(1990L, 1995L),
+    value = rep(5000000, 6L),
+    fao_flag = "A"
+  )
+  df_all <- dplyr::bind_rows(df_arg, df_che, df_ctrl)
+  dm_all <- dplyr::bind_rows(
+    .make_arg636_dm(),
+    tibble::tibble(
+      polity_code = "CHE-1800-2025",
+      year = seq.int(2001L, 2006L),
+      yield_dm = rep(5.0, 6L)
+    ),
+    tibble::tibble(
+      polity_code = "BRA-1903-2025",
+      year = seq.int(1990L, 1995L),
+      yield_dm = rep(4.0, 6L)
+    )
+  )
+  eu_part <- tibble::tibble(
+    polity_code = "ARG-1902-2025",
+    item_prod_code = 636L,
+    year = c(1985L, 1986L)
+  )
+
+  res <- whep::diagnose_fodder_level_jumps(
+    df_all,
+    dm_yield = dm_all,
+    euadb_coverage = eu_part,
+    treatment = "interpolate_neighbors"
+  )
+
+  # Events ordered by descending abs(excess_fm_tonnes) with sequential event_id
+  testthat::expect_identical(res$events$event_id, c(1L, 2L))
+  testthat::expect_identical(
+    res$events$polity_code,
+    c("ARG-1902-2025", "CHE-1800-2025")
+  )
+  testthat::expect_gt(
+    abs(res$events$excess_fm_tonnes[[1L]]),
+    abs(res$events$excess_fm_tonnes[[2L]])
+  )
+
+  # Cross-table count and mass/area conservation invariants
+  sm <- res$summary
+  cmp <- res$treatment_comparison
+  cmp_int <- dplyr::filter(cmp, .data$treatment == "interpolate_neighbors")
+
+  testthat::expect_equal(sm$n_series_scanned, 3L)
+  testthat::expect_equal(sm$n_events_up + sm$n_events_down, sm$n_events)
+  testthat::expect_equal(
+    sm$n_events_single_year + sm$n_events_multi_year,
+    sm$n_events
+  )
+  testthat::expect_equal(
+    sm$n_events_derived_area +
+      sm$n_events_euadb_overridden +
+      sm$n_events_reported_area +
+      sm$n_events_mixed_area,
+    sm$n_events
+  )
+  testthat::expect_equal(sum(res$events$n_obs), sm$n_rows_flagged)
+  testthat::expect_equal(sum(res$events$run_fm_tonnes), sm$flagged_fm_tonnes)
+  testthat::expect_equal(sum(res$events$run_dm_tonnes), sm$flagged_dm_tonnes)
+  testthat::expect_equal(sum(res$events$run_derived_ha), sm$flagged_derived_ha)
+
+  # Excess under interpolate_neighbors equals negative treatment delta identically
+  testthat::expect_equal(
+    sum(res$events$excess_fm_tonnes),
+    -cmp_int$delta_fm_tonnes
+  )
+  testthat::expect_equal(
+    sum(res$events$excess_dm_tonnes),
+    -cmp_int$delta_dm_tonnes
+  )
+  testthat::expect_equal(
+    sum(res$events$excess_derived_ha),
+    -cmp_int$delta_derived_ha
+  )
+
+  # Total - delta == legacy baseline for all 4 treatments
+  leg_fm <- sum(res$rows$value_legacy)
+  leg_dm <- sum(res$rows$dm_tonnes_legacy)
+  leg_ha <- sum(res$rows$derived_ha_legacy)
+  testthat::expect_equal(
+    cmp$fm_tonnes_total - cmp$delta_fm_tonnes,
+    rep(leg_fm, 4L)
+  )
+  testthat::expect_equal(
+    cmp$dm_tonnes_total - cmp$delta_dm_tonnes,
+    rep(leg_dm, 4L)
+  )
+  testthat::expect_equal(
+    cmp$derived_ha_total - cmp$delta_derived_ha,
+    rep(leg_ha, 4L)
+  )
+})
+
+testthat::test_that("deduplicates rows/yields, resolves alternate keys, and handles source EuropeAgriDB and unknown items", {
+  # Duplicate rows sum values, collapse sorted unique flags, and OR area flags
+  dup_df <- tibble::tribble(
+    ~polity_code,    ~reporting_polity_code, ~area_code, ~item_prod_code, ~year, ~value,   ~fao_flag, ~source,        ~area_reported,
+    "ARG-1902-2025", NA_character_,          NA_integer_, 636L,           1982L, 10000000, "A",       "FAOSTAT_prod", FALSE,
+    NA_character_,   "ARG-1902-2025",        NA_integer_, 636L,           1983L, 10000000, "F",       "FAOSTAT_prod", FALSE,
+    "",              "",                     9L,          636L,           1984L, 10000000, "A",       "FAOSTAT_prod", FALSE,
+    "ARG-1902-2025", NA_character_,          NA_integer_, 636L,           1985L, 60000000, "F",       "EuropeAgriDB", TRUE,
+    "ARG-1902-2025", NA_character_,          NA_integer_, 636L,           1985L, 40000000, "*",       "FAOSTAT_prod", FALSE,
+    "ARG-1902-2025", NA_character_,          NA_integer_, 636L,           1986L, 10000000, NA,        "FAOSTAT_prod", FALSE,
+    "ARG-1902-2025", NA_character_,          NA_integer_, 636L,           1987L, 10000000, "  ",      "FAOSTAT_prod", FALSE
+  )
+  # Duplicate dm_yield averaged; invalid (<= 0, NA, Inf) yields ignored; area_code key
+  dm_dup <- tibble::tribble(
+    ~area_code, ~year, ~yield_dm,
+    9L,         1985L, 4.0,
+    9L,         1985L, 6.0,
+    9L,         1985L, -1.0,
+    9L,         1985L, NA_real_,
+    9L,         1985L, Inf
+  )
+
+  res <- whep::diagnose_fodder_level_jumps(dup_df, dm_yield = dm_dup)
+  testthat::expect_equal(nrow(res$events), 1L)
+  testthat::expect_equal(res$events$run_fm_tonnes, 100000000)
+  testthat::expect_identical(res$events$fao_flags, "*;F")
+  # source == "EuropeAgriDB" overrides area_reported = TRUE -> euadb_overridden
+  testthat::expect_identical(res$events$area_source, "euadb_overridden")
+  testthat::expect_identical(res$events$n_euadb_years, 1L)
+
+  row_85 <- dplyr::filter(res$rows, .data$year == 1985L)
+  testthat::expect_equal(row_85$yield_dm, 5.0)
+  testthat::expect_equal(row_85$value_legacy, 100000000)
+  testthat::expect_true(is.na(res$rows$fao_flag[res$rows$year == 1986L]))
+  testthat::expect_true(is.na(res$rows$fao_flag[res$rows$year == 1987L]))
+
+  # euadb_coverage with legacy area_code + 0-row dm_yield
+  eu_ac <- tibble::tibble(area_code = 9L, item_prod_code = 636L, year = 1985L)
+  res_e0 <- whep::diagnose_fodder_level_jumps(
+    .make_arg636_fixture(),
+    dm_yield = dm_dup[0L, , drop = FALSE],
+    euadb_coverage = eu_ac
+  )
+  testthat::expect_true(all(is.na(res_e0$rows$yield_dm)))
+  testthat::expect_true(all(is.na(res_e0$rows$derived_ha_legacy)))
+  testthat::expect_identical(res_e0$events$area_source, "mixed")
+  testthat::expect_identical(res_e0$events$n_euadb_years, 1L)
+
+  # Unknown item code with fodder_only = FALSE detects spike with NA DM
+  unk_df <- tibble::tibble(
+    polity_code = "ARG-1902-2025",
+    item_prod_code = 99999L,
+    year = seq.int(1980L, 1984L),
+    value = c(10000, 10000, 100000, 10000, 10000)
+  )
+  res_unk <- whep::diagnose_fodder_level_jumps(
+    unk_df,
+    thresholds = list(fodder_only = FALSE)
+  )
+  testthat::expect_equal(nrow(res_unk$events), 1L)
+  testthat::expect_true(is.na(res_unk$events$item_prod))
+  testthat::expect_true(is.na(res_unk$events$run_dm_tonnes))
+  testthat::expect_equal(res_unk$events$run_fm_tonnes, 100000)
+})
+
+testthat::test_that("carries restricted provenance from euadb_coverage and empty paths, with exact empty schema parity", {
+  df <- .make_arg636_fixture()
+  dm <- .make_arg636_dm()
+  eu <- tibble::tibble(
+    polity_code = "ARG-1902-2025",
+    item_prod_code = 636L,
+    year = 1985L
+  )
+
+  # Attribute-only restricted euadb_coverage propagates to all 4 outputs
+  r_eu <- whep::whep_carry_access(
+    dplyr::mutate(eu, data_access = "restricted")
+  ) |>
+    dplyr::select(-"data_access")
+  res_eu <- whep::diagnose_fodder_level_jumps(
+    df,
+    dm_yield = dm,
+    euadb_coverage = r_eu
+  )
+  for (nm in c("events", "rows", "treatment_comparison", "summary")) {
+    testthat::expect_identical(
+      whep::whep_data_access(res_eu[[nm]]),
+      "restricted"
+    )
+    testthat::expect_error(
+      whep::whep_assert_publishable(res_eu[[nm]]),
+      class = "whep_restricted_publish"
+    )
+  }
+
+  # Empty data path also carries restricted provenance and matches non-empty schemas
+  res_emp <- whep::diagnose_fodder_level_jumps(
+    df[0L, , drop = FALSE],
+    dm_yield = dm,
+    euadb_coverage = r_eu
+  )
+  for (nm in names(res_eu)) {
+    testthat::expect_identical(
+      whep::whep_data_access(res_emp[[nm]]),
+      "restricted"
+    )
+    testthat::expect_identical(names(res_emp[[nm]]), names(res_eu[[nm]]))
+    testthat::expect_identical(
+      vapply(res_emp[[nm]], typeof, character(1L)),
+      vapply(res_eu[[nm]], typeof, character(1L))
+    )
+  }
+})
+
+testthat::test_that("validates all remaining optional-frame and threshold error branches", {
+  df <- .make_arg636_fixture()
+
+  testthat::expect_error(
+    whep::diagnose_fodder_level_jumps(df, euadb_coverage = "bad"),
+    class = "whep_fsd_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::diagnose_fodder_level_jumps(
+      df,
+      dm_yield = tibble::tibble(year = 1985L, yield_dm = 4.0)
+    ),
+    class = "whep_fsd_missing_cols"
+  )
+  testthat::expect_error(
+    whep::diagnose_fodder_level_jumps(
+      df,
+      euadb_coverage = tibble::tibble(
+        polity_code = "ARG-1902-2025",
+        year = 1985L
+      )
+    ),
+    class = "whep_fsd_missing_cols"
+  )
+  testthat::expect_error(
+    whep::diagnose_fodder_level_jumps(df, thresholds = list(4)),
+    class = "whep_fsd_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::diagnose_fodder_level_jumps(
+      df,
+      thresholds = list(ratio_threshold = 4, 5)
+    ),
+    class = "whep_fsd_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::diagnose_fodder_level_jumps(
+      df,
+      thresholds = list(ratio_threshold = Inf)
+    ),
+    class = "whep_fsd_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::diagnose_fodder_level_jumps(df, thresholds = list(max_width = 2.5)),
+    class = "whep_fsd_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::diagnose_fodder_level_jumps(df, thresholds = list(flank_window = 0L)),
+    class = "whep_fsd_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::diagnose_fodder_level_jumps(df, thresholds = list(min_flank = -1L)),
+    class = "whep_fsd_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::diagnose_fodder_level_jumps(df, thresholds = list(min_value = -1)),
+    class = "whep_fsd_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::diagnose_fodder_level_jumps(df, thresholds = list(min_value = Inf)),
+    class = "whep_fsd_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::diagnose_fodder_level_jumps(
+      df,
+      thresholds = list(pow10_dex_tol = 0)
+    ),
+    class = "whep_fsd_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::diagnose_fodder_level_jumps(
+      df,
+      thresholds = list(exclude_years = c(2013L, NA_integer_))
+    ),
+    class = "whep_fsd_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::diagnose_fodder_level_jumps(
+      df,
+      thresholds = list(exclude_years = "2013")
+    ),
+    class = "whep_fsd_invalid_arg"
+  )
+})

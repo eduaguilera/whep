@@ -417,3 +417,419 @@ testthat::test_that("input validation aborts with classed errors on malformed ar
     )
   )
 })
+
+testthat::test_that("basis_check covers all remaining basis statuses, synonyms, and unit omissions", {
+  base_p <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value, ~unit,
+    2020L, "NOR-1800-2025", 2762L,          "export", 1000,   "tonnes"
+  )
+  base_l <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value, ~unit,
+    2020L, "NOR-1800-2025", 2762L,          "export", 2000,   "tonnes"
+  )
+
+  # unlabelled_live_basis: product declared, live unlabelled
+  p_decl <- dplyr::mutate(base_p, weight_basis = "net_product_weight")
+  res_ul <- whep::diagnose_fishstat_weight_basis(p_decl, base_l)
+  testthat::expect_identical(
+    res_ul$basis_check$basis_status,
+    "unlabelled_live_basis"
+  )
+  testthat::expect_true(is.na(res_ul$basis_check$basis_mismatch))
+  testthat::expect_true(res_ul$basis_check$basis_unverified)
+  testthat::expect_error(
+    whep::diagnose_fishstat_weight_basis(
+      p_decl,
+      base_l,
+      basis_policy = "abort"
+    ),
+    class = "whep_fishstat_weight_basis_mismatch"
+  )
+
+  # unrecognised_basis: identical non-standard basis on both sides
+  p_dry <- dplyr::mutate(base_p, weight_basis = "dry_weight")
+  l_dry <- dplyr::mutate(base_l, weight_basis = "dry_weight")
+  res_ur <- whep::diagnose_fishstat_weight_basis(p_dry, l_dry)
+  testthat::expect_identical(
+    res_ur$basis_check$basis_status,
+    "unrecognised_basis"
+  )
+  testthat::expect_true(is.na(res_ur$basis_check$basis_mismatch))
+  testthat::expect_true(res_ur$basis_check$basis_unverified)
+  testthat::expect_error(
+    whep::diagnose_fishstat_weight_basis(p_dry, l_dry, basis_policy = "abort"),
+    class = "whep_fishstat_weight_basis_mismatch"
+  )
+
+  # other_declared_mismatch: swapped known bases and custom vs known basis
+  p_live <- dplyr::mutate(base_p, weight_basis = "live_weight_equivalent")
+  l_prod <- dplyr::mutate(base_l, weight_basis = "net_product_weight")
+  res_sw <- whep::diagnose_fishstat_weight_basis(p_live, l_prod)
+  testthat::expect_identical(
+    res_sw$basis_check$basis_status,
+    "other_declared_mismatch"
+  )
+  testthat::expect_true(res_sw$basis_check$basis_mismatch)
+  testthat::expect_false(res_sw$basis_check$basis_unverified)
+  testthat::expect_true(res_sw$basis_check$equal_unit_different_basis)
+  testthat::expect_error(
+    whep::diagnose_fishstat_weight_basis(
+      p_live,
+      l_prod,
+      basis_policy = "abort"
+    ),
+    class = "whep_fishstat_weight_basis_mismatch"
+  )
+
+  # same_declared_basis on net_product_weight passes abort mode cleanly
+  res_sb <- whep::diagnose_fishstat_weight_basis(
+    p_decl,
+    l_prod,
+    basis_policy = "abort"
+  )
+  testthat::expect_identical(
+    res_sb$basis_check$basis_status,
+    "same_declared_basis"
+  )
+  testthat::expect_false(res_sb$basis_check$basis_mismatch)
+  testthat::expect_false(res_sb$basis_check$basis_unverified)
+
+  # mixed_within_input on live_trade side
+  l_mix <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value, ~unit,    ~weight_basis,
+    2020L, "NOR-1800-2025", 2762L,          "export", 1000,   "tonnes", "live_weight_equivalent",
+    2020L, "NOR-1800-2025", 2765L,          "export", 500,    "tonnes", "net_product_weight"
+  )
+  res_ml <- whep::diagnose_fishstat_weight_basis(p_decl, l_mix)
+  testthat::expect_identical(res_ml$basis_check$live_weight_basis, "mixed")
+  testthat::expect_identical(
+    res_ml$basis_check$basis_status,
+    "mixed_within_input"
+  )
+  testthat::expect_true(res_ml$basis_check$basis_mismatch)
+  testthat::expect_error(
+    whep::diagnose_fishstat_weight_basis(p_decl, l_mix, basis_policy = "abort"),
+    class = "whep_fishstat_weight_basis_mismatch"
+  )
+
+  # Token synonyms, Title Case Unit Basis, and multi-unit mass scaling
+  prod_syn <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value, ~unit,              ~`Unit Basis`,
+    2020L, "NOR-1800-2025", 2762L,          "e",      500000, "kilograms",        "Tonnes - net product weight",
+    2020L, "NOR-1800-2025", 2762L,          "E",      500,    "metric tonnes",    "tpw",
+    2020L, "NOR-1800-2025", 2765L,          "i",      0.5,    "thousand tonnes",  "product_weight"
+  )
+  live_syn <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element,          ~value, ~unit,     ~`Unit Basis`,
+    2020L, "NOR-1800-2025", 2762L,          "Export quantity", 2,      "kt",      "Tonnes - live weight",
+    2020L, "NOR-1800-2025", 2765L,          "Import quantity", 750,    "tonne",   "fbs_live_weight"
+  )
+  res_syn <- whep::diagnose_fishstat_weight_basis(prod_syn, live_syn)
+  testthat::expect_identical(
+    res_syn$basis_check$basis_status,
+    "mismatch_declared"
+  )
+  testthat::expect_true(res_syn$basis_check$both_mass_units)
+  testthat::expect_false(res_syn$basis_check$same_mass_unit_label)
+  testthat::expect_equal(res_syn$cells$product_weight_t, c(1000, 500))
+  testthat::expect_equal(res_syn$cells$live_weight_t, c(2000, 750))
+  testthat::expect_equal(res_syn$cells$live_to_product_ratio, c(2, 1.5))
+
+  # Missing unit column sets both_mass_units = FALSE and keeps unit scale = 1
+  p_no_u <- dplyr::select(p_decl, -"unit")
+  l_no_u <- dplyr::mutate(
+    dplyr::select(base_l, -"unit"),
+    weight_basis = "live_weight_equivalent"
+  )
+  res_no_u <- whep::diagnose_fishstat_weight_basis(p_no_u, l_no_u)
+  testthat::expect_false(res_no_u$basis_check$both_mass_units)
+  testthat::expect_false(res_no_u$basis_check$same_mass_unit_label)
+  testthat::expect_false(res_no_u$basis_check$equal_unit_different_basis)
+  testthat::expect_true(is.na(res_no_u$basis_check$product_units))
+  testthat::expect_equal(res_no_u$cells$live_to_product_ratio, 2)
+
+  # basis_policy = "abort" fires before year filtering even on disjoint years
+  l_disj <- dplyr::mutate(
+    base_l,
+    year = 2021L,
+    weight_basis = "live_weight_equivalent"
+  )
+  testthat::expect_error(
+    whep::diagnose_fishstat_weight_basis(
+      p_decl,
+      l_disj,
+      basis_policy = "abort"
+    ),
+    class = "whep_fishstat_weight_basis_mismatch"
+  )
+})
+
+testthat::test_that("handles zero/NA cells, unknown items, empty/held paths, and schema parity", {
+  # both_zero_or_na cells and unknown item_cbs_code (99999L)
+  prod_z <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value,   ~unit,    ~weight_basis,
+    2020L, "PER-1942-2025", 2763L,          "export", 0,        "tonnes", "net_product_weight",
+    2020L, "PER-1942-2025", 99999L,         "export", NA_real_, "tonnes", "net_product_weight"
+  )
+  live_z <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value,   ~unit,    ~weight_basis,
+    2020L, "PER-1942-2025", 2763L,          "export", 0,        "tonnes", "live_weight_equivalent",
+    2020L, "PER-1942-2025", 99999L,         "export", 0,        "tonnes", "live_weight_equivalent"
+  )
+  res_z <- whep::diagnose_fishstat_weight_basis(prod_z, live_z)
+  testthat::expect_true(all(res_z$cells$cell_status == "both_zero_or_na"))
+  testthat::expect_true(all(is.na(res_z$cells$live_to_product_ratio)))
+  testthat::expect_true(all(is.na(res_z$cells$implied_understatement_t)))
+  testthat::expect_false(any(res_z$cells$flag_unstandardized_ratio))
+  testthat::expect_false(any(res_z$cells$exposed_trade_fill))
+  testthat::expect_true(is.na(
+    res_z$cells$item_cbs_name[res_z$cells$item_cbs_code == 99999L]
+  ))
+  testthat::expect_equal(res_z$summary$n_both_positive, 0L)
+  testthat::expect_true(is.na(res_z$summary$pooled_ratio_both))
+  testthat::expect_true(is.na(res_z$summary$median_cell_ratio))
+  testthat::expect_true(is.na(res_z$summary$share_live_gt_product))
+  testthat::expect_false(res_z$summary$flag_unstandardized_ratio)
+
+  # Duplicate key with mixed NA + numeric preserves numeric sum
+  prod_dup <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value,   ~unit,    ~weight_basis,
+    2020L, "PER-1942-2025", 2763L,          "export", NA_real_, "tonnes", "net_product_weight",
+    2020L, "PER-1942-2025", 2763L,          "export", 400,      "tonnes", "net_product_weight"
+  )
+  live_dup <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value, ~unit,    ~weight_basis,
+    2020L, "PER-1942-2025", 2763L,          "export", 600,    "tonnes", "live_weight_equivalent"
+  )
+  res_dup <- whep::diagnose_fishstat_weight_basis(prod_dup, live_dup)
+  testthat::expect_equal(res_dup$cells$product_weight_t, 400)
+  testthat::expect_equal(res_dup$cells$live_to_product_ratio, 1.5)
+
+  # All-held candidate rows and invalid-key-only rows return typed empty frames
+  all_held <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value, ~unit,    ~weight_basis,        ~coverage_status,  ~classification_status,
+    2020L, "NOR-1800-2025", 2763L,          "export", 100,    "tonnes", "net_product_weight", "polity_not_live", "classified",
+    2020L, "NOR-1800-2025", 2763L,          "export", 200,    "tonnes", "net_product_weight", "adopted",         "held_scope"
+  )
+  res_held <- whep::diagnose_fishstat_weight_basis(all_held, live_dup)
+  testthat::expect_equal(nrow(res_held$cells), 0L)
+  testthat::expect_equal(res_held$summary$n_product_held_coverage, 1L)
+  testthat::expect_equal(res_held$summary$n_product_held_class, 1L)
+
+  bad_key <- tibble::tribble(
+    ~year,         ~polity_code, ~item_cbs_code, ~element, ~value, ~unit,    ~weight_basis,
+    NA_integer_,   "PER-1942-2025", 2763L,       "export", 100,    "tonnes", "net_product_weight",
+    2020L,         "   ",           2763L,       "export", 200,    "tonnes", "net_product_weight"
+  )
+  res_bk <- whep::diagnose_fishstat_weight_basis(bad_key, live_dup)
+  testthat::expect_equal(nrow(res_bk$cells), 0L)
+
+  # All-NA logical value column is accepted without aborting
+  na_lgl <- tibble::tibble(
+    year = 2020L,
+    polity_code = "PER-1942-2025",
+    item_cbs_code = 2763L,
+    element = "export",
+    value = NA,
+    unit = "tonnes",
+    weight_basis = "net_product_weight"
+  )
+  res_na_lgl <- whep::diagnose_fishstat_weight_basis(na_lgl, live_dup)
+  testthat::expect_identical(
+    res_na_lgl$cells$cell_status,
+    "prod_absent_live_pos"
+  )
+
+  # 0-row inputs match non-empty schema names and column types exactly
+  empty_p <- prod_dup[0L, , drop = FALSE]
+  empty_l <- live_dup[0L, , drop = FALSE]
+  res_e0 <- whep::diagnose_fishstat_weight_basis(empty_p, empty_l)
+  for (nm in names(res_dup)) {
+    testthat::expect_identical(names(res_e0[[nm]]), names(res_dup[[nm]]))
+    testthat::expect_identical(
+      vapply(res_e0[[nm]], typeof, character(1L)),
+      vapply(res_dup[[nm]], typeof, character(1L))
+    )
+  }
+})
+
+testthat::test_that("multi-year multi-polity rollups satisfy quantiles, ordering, and invariants", {
+  prod_m <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value, ~unit,    ~weight_basis,
+    2017L, "NOR-1800-2025", 2763L,          "export", 100,    "tonnes", "net_product_weight",
+    2018L, "NOR-1800-2025", 2763L,          "export", 100,    "tonnes", "net_product_weight",
+    2019L, "NOR-1800-2025", 2763L,          "export", 100,    "tonnes", "net_product_weight",
+    2017L, "ESP-1800-2025", 2763L,          "export", 100,    "tonnes", "net_product_weight",
+    2018L, "ESP-1800-2025", 2764L,          "export", 100,    "tonnes", "net_product_weight",
+    2017L, "CHL-1902-2025", 2765L,          "import", 250,    "tonnes", "net_product_weight"
+  )
+  live_m <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value, ~unit,    ~weight_basis,
+    2017L, "NOR-1800-2025", 2763L,          "export", 120,    "tonnes", "live_weight_equivalent",
+    2018L, "NOR-1800-2025", 2763L,          "export", 200,    "tonnes", "live_weight_equivalent",
+    2019L, "NOR-1800-2025", 2763L,          "export", 400,    "tonnes", "live_weight_equivalent",
+    2017L, "ESP-1800-2025", 2763L,          "export", 150,    "tonnes", "live_weight_equivalent",
+    2018L, "ESP-1800-2025", 2764L,          "export", 50,     "tonnes", "live_weight_equivalent",
+    2017L, "CHL-1902-2025", 2765L,          "import", 0,      "tonnes", "live_weight_equivalent"
+  )
+
+  res <- whep::diagnose_fishstat_weight_basis(prod_m, live_m)
+
+  # Exact quantiles and share_live_gt_product on item 2763 export (4 cells)
+  exp_r <- c(1.2, 1.5, 2.0, 4.0)
+  row_2763 <- dplyr::filter(
+    res$by_item,
+    .data$item_cbs_code == 2763L,
+    .data$element == "export"
+  )
+  testthat::expect_equal(row_2763$n_both_positive, 4L)
+  testthat::expect_equal(
+    row_2763$p25_cell_ratio,
+    as.numeric(stats::quantile(exp_r, 0.25, names = FALSE))
+  )
+  testthat::expect_equal(
+    row_2763$median_cell_ratio,
+    as.numeric(stats::quantile(exp_r, 0.5, names = FALSE))
+  )
+  testthat::expect_equal(
+    row_2763$p75_cell_ratio,
+    as.numeric(stats::quantile(exp_r, 0.75, names = FALSE))
+  )
+  testthat::expect_equal(row_2763$share_live_gt_product, 1)
+
+  # ESP cross-item swap cancels in all_items_pooled_ratio (200/200 = 1.0)
+  esp_pol <- dplyr::filter(res$by_polity, .data$polity_code == "ESP-1800-2025")
+  testthat::expect_equal(esp_pol$n_years, 2L)
+  testthat::expect_equal(esp_pol$year_min, 2017L)
+  testthat::expect_equal(esp_pol$year_max, 2018L)
+  testthat::expect_equal(esp_pol$all_items_pooled_ratio, 1)
+  testthat::expect_equal(esp_pol$implied_understatement_all_t, 0)
+  testthat::expect_false(esp_pol$flag_unstandardized_ratio)
+
+  # by_polity ordering: NOR (|420|), CHL (NA -> 0, exposed 250), ESP (0, exp 0)
+  testthat::expect_identical(
+    res$by_polity$polity_code,
+    c("NOR-1800-2025", "CHL-1902-2025", "ESP-1800-2025")
+  )
+  nor_pol <- res$by_polity[1L, ]
+  testthat::expect_equal(nor_pol$n_years, 3L)
+  testthat::expect_equal(nor_pol$year_min, 2017L)
+  testthat::expect_equal(nor_pol$year_max, 2019L)
+
+  # Cross-table count and tonnage invariants
+  sm <- res$summary
+  testthat::expect_equal(sm$n_overlap_years, 3L)
+  testthat::expect_equal(sm$year_min, 2017L)
+  testthat::expect_equal(sm$year_max, 2019L)
+  testthat::expect_equal(sum(res$by_item$n_cells), sm$n_cells)
+  testthat::expect_equal(sum(res$by_polity$n_cells), sm$n_cells)
+  testthat::expect_equal(sum(res$by_year$n_cells), sm$n_cells)
+  testthat::expect_equal(
+    sum(res$by_item$product_weight_both_t),
+    sm$product_weight_both_t
+  )
+  testthat::expect_equal(
+    sum(res$by_polity$live_weight_both_t),
+    sm$live_weight_both_t
+  )
+  testthat::expect_equal(
+    sum(res$by_year$exposed_fill_cells),
+    sm$exposed_fill_cells
+  )
+  testthat::expect_equal(
+    sm$n_both_positive +
+      sm$n_live_zero_prod_pos +
+      sm$n_live_missing_prod_pos +
+      sm$n_prod_absent_live_pos,
+    sm$n_cells
+  )
+
+  # Left-hand restricted product_trade propagates to all 6 outputs
+  prod_r <- whep::whep_carry_access(
+    dplyr::mutate(prod_m, data_access = "restricted")
+  ) |>
+    dplyr::select(-"data_access")
+  res_lr <- whep::diagnose_fishstat_weight_basis(prod_r, live_m)
+  purrr::walk(res_lr, function(tbl) {
+    testthat::expect_identical(whep::whep_data_access(tbl), "restricted")
+    testthat::expect_error(
+      whep::whep_assert_publishable(tbl),
+      class = "whep_restricted_publish"
+    )
+  })
+})
+
+testthat::test_that("additional argument and value validation guards abort with classed errors", {
+  fx <- .fsw_fixture_peru()
+
+  testthat::expect_error(
+    whep::diagnose_fishstat_weight_basis(fx$prod, "not_a_df"),
+    class = "whep_fishstat_weight_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::diagnose_fishstat_weight_basis(
+      fx$prod,
+      dplyr::select(fx$live, -"item_cbs_code")
+    ),
+    class = "whep_fishstat_weight_missing_cols"
+  )
+  testthat::expect_error(
+    whep::diagnose_fishstat_weight_basis(
+      dplyr::mutate(fx$prod, value = as.character(.data$value)),
+      fx$live
+    ),
+    class = "whep_fishstat_weight_invalid_value"
+  )
+  testthat::expect_error(
+    whep::diagnose_fishstat_weight_basis(fx$prod, fx$live, years = integer(0)),
+    class = "whep_fishstat_weight_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::diagnose_fishstat_weight_basis(fx$prod, fx$live, years = c(2017, NA)),
+    class = "whep_fishstat_weight_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::diagnose_fishstat_weight_basis(fx$prod, fx$live, items = integer(0)),
+    class = "whep_fishstat_weight_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::diagnose_fishstat_weight_basis(fx$prod, fx$live, items = 2763.5),
+    class = "whep_fishstat_weight_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::diagnose_fishstat_weight_basis(fx$prod, fx$live, items = "2763"),
+    class = "whep_fishstat_weight_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::diagnose_fishstat_weight_basis(
+      fx$prod,
+      fx$live,
+      ratio_bounds = c(0, 1.1)
+    ),
+    class = "whep_fishstat_weight_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::diagnose_fishstat_weight_basis(
+      fx$prod,
+      fx$live,
+      ratio_bounds = c(1, 1)
+    ),
+    class = "whep_fishstat_weight_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::diagnose_fishstat_weight_basis(
+      fx$prod,
+      fx$live,
+      ratio_bounds = c(0.9, Inf)
+    ),
+    class = "whep_fishstat_weight_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::diagnose_fishstat_weight_basis(
+      fx$prod,
+      fx$live,
+      ratio_bounds = 0.95
+    ),
+    class = "whep_fishstat_weight_invalid_arg"
+  )
+})
