@@ -854,3 +854,46 @@ testthat::test_that("luh2 occupation refuses a moved unit label instead of retur
   testthat::expect_identical(cnd$absent, "ha")
   testthat::expect_true("hectares" %in% cnd$observed)
 })
+
+testthat::test_that("luh2 occupation merges mixed observed and held rows into hold_last provenance", {
+  prod <- tibble::tribble(
+    ~year, ~polity_code, ~item_cbs_code, ~unit, ~value, ~source,
+    2022L, "ESP-1800-2025", 3000L, "ha", 400, "LUH2_grassland",
+    2022L, "ESP-1800-2025", 3000L, "ha", 600, "LUH2_grassland",
+    2023L, "ESP-1800-2025", 3000L, "ha", 300, "LUH2_grassland",
+    2023L, "ESP-1800-2025", 3000L, "ha", 700, "LUH2_grassland_held"
+  )
+  res <- whep::build_grassland_land_extension(
+    source = "luh2",
+    grassland_metric = "occupation",
+    data = list(primary_prod = prod)
+  ) |>
+    dplyr::arrange(.data$year)
+
+  testthat::expect_equal(res$impact_u, c(1000, 1000))
+  testthat::expect_equal(res$luh2_horizon_source, c("observed", "hold_last"))
+  testthat::expect_identical(attr(res, "held_years"), 2023L)
+})
+
+testthat::test_that("active_grazing splits capped total across multiple grass items and zeroes ungrazed polities", {
+  prod <- tibble::tribble(
+    ~year, ~polity_code, ~item_cbs_code, ~unit, ~value,
+    2020L, "ESP-1800-2025", 3000L, "ha", 600,
+    2020L, "ESP-1800-2025", 3002L, "ha", 400,
+    2020L, "FRA-1919-2025", 3000L, "ha", 500
+  )
+  feed <- tibble::tribble(
+    ~year, ~polity_code, ~feed_type, ~intake_dry_matter,
+    2020L, "ESP-1800-2025", "grass", 1000
+  )
+  res <- whep::build_grassland_land_extension(
+    source = "luh2",
+    grassland_metric = "active_grazing",
+    usable_grass_yield_dm_t_ha = 2,
+    data = list(primary_prod = prod, feed_intake = feed)
+  ) |>
+    dplyr::arrange(.data$polity_code, .data$item_cbs_code)
+
+  # ESP total capped at 1000 / 2 = 500 ha, split 600:400 -> 300 and 200; FRA has 0 intake -> 0.
+  testthat::expect_equal(res$impact_u, c(300, 200, 0), tolerance = 1e-12)
+})

@@ -127,7 +127,8 @@ build_livestock_ghg_extension <- function(
       options
     ) |>
     .ghg_co2e_extension(tier, gwp, method_diet) |>
-    .attach_polity_label_meta()
+    .attach_polity_label_meta() |>
+    whep_carry_access(primary_prod, data$feed_intake)
 }
 
 # Run the cohort emissions pipeline, expanding to cohorts only for Tier 2 so
@@ -187,55 +188,118 @@ build_livestock_ghg_extension <- function(
   co2e <- ch4 * factors[["ch4"]] + n2o * factors[["n2o"]]
   .warn_dropped_ghg(co2e, emissions, tier)
 
-  emissions |>
-    dplyr::mutate(co2e_kg = co2e) |>
-    dplyr::filter(!is.na(.data$co2e_kg)) |>
-    ensure_columns(.manure_method_prototype()) |>
-    dplyr::summarise(
-      impact_u = sum(.data$co2e_kg, na.rm = TRUE),
-      method_mms = .collapse_manure_method(.data$method_mms),
-      method_manure_ch4 = .collapse_manure_method(.data$method_manure_ch4),
-      .by = c("year", "polity_code", "item_cbs_code")
-    ) |>
-    dplyr::mutate(
-      year = as.integer(.data$year),
-      polity_code = as.character(.data$polity_code),
-      item_cbs_code = as.integer(.data$item_cbs_code),
-      method_ghg = .ghg_method_label(tier, gwp, method_diet)
-    ) |>
-    dplyr::filter(.data$impact_u > 0) |>
-    dplyr::select(
-      "year",
-      "polity_code",
-      "item_cbs_code",
-      "impact_u",
-      "method_ghg",
-      "method_mms",
-      "method_manure_ch4"
+  keep <- !is.na(co2e)
+  if (!any(keep)) {
+    empty <- tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      item_cbs_code = integer(),
+      impact_u = numeric(),
+      method_ghg = character(),
+      method_mms = character(),
+      method_manure_ch4 = character()
     )
-}
-
-# The manure engine stamps which management split and which climate zone each
-# row took; both are choices `options` can move, so they ride into the
-# extension rather than being lost in the sum. A frame that never reached the
-# engine (a bare emissions fixture) carries neither, hence the prototype.
-.manure_method_prototype <- function() {
-  tibble::tibble(
-    method_mms = character(),
-    method_manure_ch4 = character()
-  )
-}
-
-# One label per sector, so carrying the methods cannot split an IO key. The
-# rows summed into a sector all took the same choice in practice; the
-# distinct-label collapse mirrors `method_synthetic` in the soil-N2O
-# extension rather than picking a row's label and hiding the rest.
-.collapse_manure_method <- function(labels) {
-  present <- sort(unique(labels[!is.na(labels)]))
-  if (length(present) == 0L) {
-    return(NA_character_)
+    return(whep_carry_access(empty, emissions))
   }
-  paste(present, collapse = "|")
+
+  yr <- as.integer(emissions[["year"]][keep])
+  pol <- as.character(emissions[["polity_code"]][keep])
+  item <- as.integer(emissions[["item_cbs_code"]][keep])
+  dt <- data.table::data.table(
+    year = yr,
+    polity_code = pol,
+    item_cbs_code = item,
+    value = co2e[keep]
+  )
+  agg <- dt[,
+    .(impact_u = sum(value, na.rm = TRUE)),
+    by = c("year", "polity_code", "item_cbs_code")
+  ]
+  n_grp <- nrow(agg)
+  mms_vec <- .fep_collapse_ghg_method(emissions, "method_mms", keep, dt, n_grp)
+  ch4_vec <- .fep_collapse_ghg_method(
+    emissions,
+    "method_manure_ch4",
+    keep,
+    dt,
+    n_grp
+  )
+
+  pos <- agg[["impact_u"]] > 0
+  n_out <- sum(pos)
+  out <- tibble::new_tibble(
+    list(
+      year = agg[["year"]][pos],
+      polity_code = agg[["polity_code"]][pos],
+      item_cbs_code = agg[["item_cbs_code"]][pos],
+      impact_u = agg[["impact_u"]][pos],
+      method_ghg = rep.int(.ghg_method_label(tier, gwp, method_diet), n_out),
+      method_mms = mms_vec[pos],
+      method_manure_ch4 = ch4_vec[pos]
+    ),
+    nrow = n_out
+  )
+  whep_carry_access(out, emissions)
+}
+
+# Collapse a character method column to one sorted "|"-joined label per
+# (year, polity_code, item_cbs_code) group via GForce min/max on integer codes,
+# avoiding per-group R evaluation when every row in a group shares one label.
+.fep_collapse_ghg_method <- function(emissions, col, keep, dt, n_grp) {
+  if (!rlang::has_name(emissions, col)) {
+    return(rep.int(NA_character_, n_grp))
+  }
+  vals <- as.character(emissions[[col]][keep])
+  non_na <- !is.na(vals)
+  if (!any(non_na)) {
+    return(rep.int(NA_character_, n_grp))
+  }
+  u_vals <- sort(unique(vals[non_na]))
+  if (length(u_vals) == 1L && all(non_na)) {
+    return(rep.int(u_vals, n_grp))
+  }
+  code <- data.table::chmatch(vals, u_vals)
+  code_lo <- data.table::fcoalesce(code, 2147483647L)
+  code_hi <- data.table::fcoalesce(code, 0L)
+  work <- data.table::data.table(
+    year = dt[["year"]],
+    polity_code = dt[["polity_code"]],
+    item_cbs_code = dt[["item_cbs_code"]],
+    fep_lo = code_lo,
+    fep_hi = code_hi
+  )
+  lo_dt <- work[,
+    lapply(.SD, min),
+    by = c("year", "polity_code", "item_cbs_code"),
+    .SDcols = "fep_lo"
+  ]
+  lo_agg <- lo_dt[["fep_lo"]]
+  hi_agg <- work[,
+    lapply(.SD, max),
+    by = c("year", "polity_code", "item_cbs_code"),
+    .SDcols = "fep_hi"
+  ][["fep_hi"]]
+
+  out <- rep.int(NA_character_, n_grp)
+  single <- hi_agg > 0L & lo_agg == hi_agg
+  if (any(single)) {
+    out[single] <- u_vals[lo_agg[single]]
+  }
+  mixed <- which(hi_agg > 0L & lo_agg < hi_agg)
+  if (length(mixed) > 0L) {
+    key_cols <- c("year", "polity_code", "item_cbs_code")
+    row_g <- vctrs::vec_match(
+      as.data.frame(dt)[key_cols],
+      as.data.frame(lo_dt)[key_cols]
+    )
+    in_mixed <- row_g %in% mixed & non_na
+    by_g <- split(code[in_mixed], row_g[in_mixed])
+    for (g_str in names(by_g)) {
+      g <- as.integer(g_str)
+      out[g] <- paste(u_vals[sort(unique(by_g[[g_str]]))], collapse = "|")
+    }
+  }
+  out
 }
 
 # Row-wise sum of the requested emission columns. An absent column now aborts:
@@ -316,11 +380,15 @@ build_livestock_ghg_extension <- function(
   if (!rlang::has_name(emissions, "species_gen")) {
     return(character())
   }
-  emissions |>
-    dplyr::mutate(.na = is.na(co2e)) |>
-    dplyr::summarise(.all_na = all(.na), .by = species_gen) |>
-    dplyr::filter(.all_na) |>
-    dplyr::pull(species_gen)
+  sp <- emissions[["species_gen"]]
+  na_mask <- is.na(co2e)
+  u_na <- unique(sp[na_mask])
+  if (length(u_na) == 0L) {
+    return(character())
+  }
+  has_ok <- unique(sp[!na_mask])
+  u_sp <- unique(sp)
+  u_sp[u_sp %in% u_na & !(u_sp %in% has_ok)]
 }
 
 .check_ghg_tier <- function(tier) {
