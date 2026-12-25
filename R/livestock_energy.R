@@ -381,7 +381,7 @@ estimate_energy_demand <- function(
     return(logical())
   }
   u <- unique(s)
-  hit <- stringr::str_detect(u, "(?i)camelid")
+  hit <- stringr::str_detect(u, "(?i)\\bcamelids?(_other)?\\b")
   hit[match(s, u)]
 }
 
@@ -401,21 +401,26 @@ estimate_energy_demand <- function(
     return(character())
   }
   u <- unique(s)
+  other_camelid <- .is_other_camelid(u)
   mapped <- dplyr::case_when(
-    stringr::str_detect(u, "(?i)Cattle") ~ "Cattle",
-    stringr::str_detect(u, "(?i)Buffalo") ~ "Buffalo",
-    stringr::str_detect(u, "(?i)Sheep") ~ "Sheep",
-    stringr::str_detect(u, "(?i)Goat") ~ "Goats",
-    stringr::str_detect(u, "(?i)Pig|Swine|Hog") ~ "Swine",
+    stringr::str_detect(u, "(?i)\\bcattle\\b") ~ "Cattle",
+    stringr::str_detect(u, "(?i)\\bbuffalo(e?s)?\\b") ~ "Buffalo",
+    stringr::str_detect(u, "(?i)\\bsheep\\b") ~ "Sheep",
+    stringr::str_detect(u, "(?i)\\bgoats?\\b") ~ "Goats",
+    stringr::str_detect(u, "(?i)\\b(pigs?|pigmeat|swine|hogs?)\\b") ~ "Swine",
     stringr::str_detect(
       u,
-      "(?i)Poultry|Chicken|Hen|Duck|Geese|Goose|Turkey"
+      "(?i)\\b(poultry|chickens?|hens?|ducks?|geese|goose|turkeys?)\\b"
     ) ~
       "Poultry",
-    stringr::str_detect(u, "(?i)Horse") ~ "Horses",
-    camelid_mapping == "distinct" & .is_other_camelid(u) ~ "Camelids, other",
-    stringr::str_detect(u, "(?i)Camel") ~ "Camels",
-    stringr::str_detect(u, "(?i)Mule|Ass|Donkey") ~ "Mules and Asses",
+    stringr::str_detect(u, "(?i)\\bhorses?\\b") ~ "Horses",
+    camelid_mapping == "distinct" & other_camelid ~ "Camelids, other",
+    stringr::str_detect(u, "(?i)\\bcamels?\\b") | other_camelid ~ "Camels",
+    stringr::str_detect(
+      u,
+      "(?i)\\b(mules?|ass(es)?|donkeys?|donkeys?_mules?)\\b"
+    ) ~
+      "Mules and Asses",
     TRUE ~ u
   )
   mapped[match(s, u)]
