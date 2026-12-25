@@ -8,7 +8,8 @@ calculate_crop_roots(
   x,
   method = c("ensemble", "root_shoot", "reference"),
   weights = list(w_ref = 0.5),
-  irrigation = c("except_paddy", "all_crops", "none")
+  irrigation = c("except_paddy", "all_crops", "none"),
+  unmapped_root_n = c("wheat_reference", "uncorrected")
 )
 }
 \arguments{
@@ -34,10 +35,25 @@ al. 2017, doi:10.1002/ece3.3630; Kou et al. 2022,
 doi:10.3389/fpls.2022.1085409; Seidel et al. 2024,
 doi:10.1016/j.scitotenv.2024.176738), implying an irrigated factor of
 about 0.70 to 0.88 (whep#1536).}
+
+\item{unmapped_root_n}{How crops absent from \code{ipcc_crop_mapping} (or whose
+\code{crop_group} is absent from \code{crop_rs_n_response}) are treated when \code{x}
+has \code{n_input_kg_ha}: \code{"wheat_reference"} (default; assumed, unverified,
+fills missing \code{rs_n_sensitivity} with 1, the Wheat reference maximum in
+\code{crop_rs_n_response}, keeping existing outputs unchanged pending
+maintainer decision on whep#1663) or \code{"uncorrected"} (fills missing
+\code{rs_n_sensitivity} with 0, applying no nitrogen root:shoot adjustment,
+matching \code{\link[=calculate_crop_residues]{calculate_crop_residues()}}). Recorded per row in
+\code{method_root_n_group}.}
 }
 \value{
-The input tibble with \code{root_dm_t} and \code{method_root}, plus
-\code{method_root_irrigation} when \code{x} has \code{water_regime}.
+The input tibble with \code{root_dm_t}, \code{method_root} and
+\code{method_root_n_group}, plus \code{method_root_irrigation} when \code{x} has
+\code{water_regime}. \code{method_root_n_group} is \code{"not_applied"} when \code{x} has no
+\code{n_input_kg_ha}, \code{"ipcc_group"} when \code{n_input_kg_ha} is present and the
+item maps to \code{crop_rs_n_response}, and \code{"unmapped_wheat_reference"} or
+\code{"unmapped_uncorrected"} for an unmapped item according to
+\code{unmapped_root_n}.
 }
 \description{
 Estimates root dry matter from above-ground biomass using an ensemble of a
