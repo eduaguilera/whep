@@ -1288,7 +1288,7 @@ testthat::test_that("j4 helpers and diagnose_precision_pooling handle zero, NA, 
     source_col = source,
     priority = prio,
     .by = c("polity_code", "item"),
-    drop_at = list(FAOSTAT_FBS_Old_rebased = 2010L)
+    drop_at = 50L
   )
   testthat::expect_identical(nrow(d_mb$cells), 2L)
   maize_row <- dplyr::filter(d_mb$cells, .data$item == "maize")
