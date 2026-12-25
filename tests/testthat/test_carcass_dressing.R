@@ -439,3 +439,167 @@ test_that("dressing_source validates via arg_match and handles edge cases", {
   # biomass_coefs$Carcass_to_LW remains unmodified pending maintainer sign-off.
   expect_equal(sum(!is.na(whep::biomass_coefs$Carcass_to_LW)), 0L)
 })
+
+test_that(".dressing_species_key() anchors words so pigeons do not match Pigs", {
+  pigeon_labels <- c(
+    "Pigeons and other birds",
+    "Pigeons",
+    "Meat of pigeons",
+    "Meat of pigeons and other birds n.e.c., fresh, chilled or frozen"
+  )
+  keys <- whep:::.dressing_species_key(pigeon_labels)
+  expect_false(any(keys == "Pigs"))
+  expect_identical(keys, pigeon_labels)
+
+  res_gf <- whep::get_carcass_dressing_pct(
+    species = pigeon_labels,
+    polity_code = "DEU-1990-2025"
+  )
+  expect_false(any(res_gf$species == "Pigs"))
+  expect_true(all(is.na(res_gf$dressing_pct)))
+  expect_true(all(res_gf$dressing_source_scope == "unsourced"))
+
+  res_leg <- whep::get_carcass_dressing_pct(
+    species = "Pigeons and other birds",
+    source = "legacy"
+  )
+  expect_false(identical(res_leg$species, "Pigs"))
+  expect_true(is.na(res_leg$dressing_pct))
+  expect_equal(res_leg$dressing_source_scope, "unsourced")
+
+  # Even if an animals table carries 1089 ("Pigeons and other birds"),
+  # .meat_to_weight_gain() must leave dressing_pct and weight_gain NA.
+  meat_1089 <- tibble::tibble(
+    year = 2020L,
+    polity_code = "DEU-1990-2025",
+    item_cbs_code = 1089L,
+    meat_yield_t_head = 0.002
+  )
+  ac_pigeon <- dplyr::bind_rows(
+    whep::animals_codes,
+    tibble::tibble(item_cbs_code = 1089, item_cbs = "Pigeons and other birds")
+  )
+  out_leg <- whep:::.meat_to_weight_gain(
+    meat_1089,
+    ac_pigeon,
+    dressing_source = "legacy"
+  )
+  expect_true(is.na(out_leg$dressing_pct))
+  expect_true(is.na(out_leg$weight_gain_kg_day))
+  expect_equal(out_leg$method_dressing_pct, "unsourced")
+
+  out_gf <- whep:::.meat_to_weight_gain(
+    meat_1089,
+    ac_pigeon,
+    dressing_source = "gleam_fao"
+  )
+  expect_true(is.na(out_gf$dressing_pct))
+  expect_true(is.na(out_gf$weight_gain_kg_day))
+  expect_equal(out_gf$method_dressing_pct, "unsourced")
+})
+
+test_that(".dressing_species_key() blocks false substrings and keeps aliases", {
+  canon <- whep:::.canonical_dressing_species()
+
+  # False-substring traps across every regex arm plus unsourced categories.
+  false_hits <- c(
+    "Pigeons and other birds",
+    "Meat of pigeons",
+    "Meat of pigeons and other birds n.e.c., fresh, chilled or frozen",
+    "Pigeon peas, dry",
+    "Pigment",
+    "Hedgehog",
+    "Warthog",
+    "Groundhog",
+    "Mahogany",
+    "Market share",
+    "Harem",
+    "Gooseberries",
+    "Duckweed",
+    "Geoduck",
+    "Horseradish",
+    "Camelina",
+    "Camellia",
+    "Rodenticide",
+    "Mullet",
+    "Cassava",
+    "Molasses",
+    "Grassland",
+    "Scapegoat",
+    "VEZA HENO PROMEDIO",
+    "Player",
+    "Game",
+    "Other meat n.e.c.",
+    "Mules and Asses",
+    "Donkeys_mules",
+    "Sheep_goats"
+  )
+  false_keys <- whep:::.dressing_species_key(false_hits)
+  expect_false(any(false_keys %in% canon))
+  expect_identical(false_keys, false_hits)
+
+  # Legitimate species labels and aliases map cleanly onto canonical keys.
+  expected_map <- c(
+    "Cattle" = "Cattle",
+    "Cattle, dairy" = "Cattle",
+    "Cattle, non-dairy" = "Cattle",
+    "Buffalo" = "Buffaloes",
+    "Buffaloes" = "Buffaloes",
+    "Sheep" = "Sheep",
+    "Goats" = "Goats",
+    "Mutton & Goat Meat" = "Goats",
+    "Pig" = "Pigs",
+    "Pigs" = "Pigs",
+    "Pigmeat" = "Pigs",
+    "Pig meat" = "Pigs",
+    "Meat of pig with the bone, fresh or chilled" = "Pigs",
+    "Swine" = "Pigs",
+    "Hogs" = "Pigs",
+    "Chicken" = "Chicken",
+    "Chickens, broilers" = "Chicken",
+    "Chickens, layers" = "Chicken",
+    "Hen" = "Chicken",
+    "Hens" = "Chicken",
+    "Ducks" = "Ducks",
+    "Goose" = "Geese",
+    "Geese" = "Geese",
+    "Turkeys" = "Turkeys",
+    "Rabbits and hares" = "Rabbits",
+    "Meat of rabbits and hares, fresh or chilled" = "Rabbits",
+    "Camelids, other" = "Camelids, other",
+    "Camelids_other" = "Camelids, other",
+    "Llamas" = "Camelids, other",
+    "Alpacas" = "Camelids, other",
+    "Camels" = "Camels",
+    "Horses" = "Horses",
+    "Horse meat, fresh or chilled" = "Horses",
+    "Mules" = "Mules",
+    "Meat of mules, fresh or chilled" = "Mules",
+    "Asses" = "Asses",
+    "Donkeys" = "Asses",
+    "Meat of asses, fresh or chilled" = "Asses",
+    "Rodents, other" = "Rodents, other",
+    "Meat of other domestic rodents, fresh or chilled" = "Rodents, other"
+  )
+  expect_identical(
+    whep:::.dressing_species_key(names(expected_map)),
+    unname(expected_map)
+  )
+
+  # Package-wide invariant: no pigeon/pigment/gooseberry item across package
+  # vocabularies ever maps to a canonical dressing species.
+  pkg_labels <- unique(c(
+    whep::items_full$item_cbs,
+    whep::items_full$Name_biomass,
+    whep::items_prod$item_prod_name,
+    whep::animals_codes$item_cbs,
+    whep::biomass_coefs$Name_biomass
+  ))
+  suspect <- pkg_labels[grepl(
+    "(?i)pigeon|pigment|gooseberr",
+    pkg_labels,
+    perl = TRUE
+  )]
+  expect_gt(length(suspect), 0L)
+  expect_false(any(whep:::.dressing_species_key(suspect) %in% canon))
+})
