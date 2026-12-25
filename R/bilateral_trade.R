@@ -329,6 +329,8 @@ get_bilateral_trade <- function(
       "export",
       "import"
     )
+  .check_btd_finite(cbs$export, "CBS export margin")
+  .check_btd_finite(cbs$import, "CBS import margin")
 
   cli::cli_progress_step("Reading raw bilateral trade data")
   # The `bilateral_trade` pin is `build_detailed_trade()`'s own output, run on
@@ -524,6 +526,7 @@ get_bilateral_trade <- function(
   )
 
   vals <- as.numeric(flows$value)
+  .check_btd_finite(vals, "Bilateral trade value")
   vals[is.na(vals)] <- 0
   valid_rc <- !is.na(r_all) & !is.na(c_all)
   ra <- act_pos[r_all]
@@ -683,7 +686,9 @@ get_bilateral_trade <- function(
   if (!identical(u_elem, u_lower)) {
     elem_vec <- u_lower[match(elem_vec, u_elem)]
   }
-  is_export <- elem_vec == "export"
+  .check_btd_element(elem_vec)
+  .check_btd_finite(btd$value, "Bilateral trade value")
+  is_export <- !is.na(elem_vec) & elem_vec == "export"
   from <- btd[[cols$partner]]
   from[is_export] <- btd[[cols$reporter]][is_export]
   to <- btd[[cols$reporter]]
@@ -808,6 +813,44 @@ get_bilateral_trade <- function(
   )
 }
 
+.check_btd_element <- function(elem_vec) {
+  if (length(elem_vec) == 0L) {
+    return(invisible(NULL))
+  }
+  bad <- is.na(elem_vec) | !(elem_vec %in% c("export", "import"))
+  if (any(bad)) {
+    vals <- unique(elem_vec[bad])
+    cli::cli_abort(
+      c(
+        "Bilateral trade {.field element} has invalid value{?s}: \\
+         {.val {vals}}.",
+        "i" = "Expected {.val export} or {.val import} (case-insensitive)."
+      ),
+      class = "whep_btd_invalid_element"
+    )
+  }
+  invisible(NULL)
+}
+
+.check_btd_finite <- function(x, label) {
+  if (length(x) > 0L && any(is.infinite(x))) {
+    cli::cli_abort(
+      "{label} must not contain infinite values.",
+      class = "whep_btd_nonfinite"
+    )
+  }
+  invisible(NULL)
+}
+
+.dedup_unit_family <- function(unit) {
+  u <- as.character(unit)
+  is_head <- !is.na(u) & u %in% c("Head", "1000 Head", "1000 heads")
+  if (any(is_head)) {
+    u[is_head] <- "heads"
+  }
+  u
+}
+
 .report_missing_btd_codes <- function(codes) {
   n_missing <- sum(is.na(codes))
   if (n_missing == 0) {
@@ -836,15 +879,16 @@ get_bilateral_trade <- function(
   if (include_unit) {
     .check_flow_unit_col(bilateral_trade)
   }
-  is_preferred <- bilateral_trade$element == direction
-  need_check <- !is_preferred | is.na(is_preferred)
-  if (!any(need_check) || !any(is_preferred, na.rm = TRUE)) {
+  el <- bilateral_trade$element
+  is_preferred <- !is.na(el) & el == direction
+  need_check <- !is_preferred
+  if (!any(need_check) || !any(is_preferred)) {
     return(bilateral_trade)
   }
   key <- .flow_direction_key(bilateral_trade, include_unit = include_unit)
   has_preferred <- key[need_check] %in% key[is_preferred]
   keep <- is_preferred
-  keep[need_check] <- is_preferred[need_check] | !has_preferred
+  keep[need_check] <- !has_preferred
   .slice_btd_rows(bilateral_trade, keep)
 }
 
@@ -891,7 +935,7 @@ get_bilateral_trade <- function(
   card <- n_from * n_to * n_year * n_item
 
   unit_vec <- if (isTRUE(include_unit)) {
-    as.character(bilateral_trade$unit)
+    .dedup_unit_family(bilateral_trade$unit)
   } else {
     NULL
   }
@@ -902,7 +946,7 @@ get_bilateral_trade <- function(
 
   if (card >= 4.5e15) {
     if (isTRUE(include_unit)) {
-      unit_lbl <- ifelse(is.na(unit_vec), "\037", unit_vec)
+      unit_lbl <- dplyr::if_else(is.na(unit_vec), "\037", unit_vec)
       return(paste(
         from_vec,
         to_vec,
@@ -1305,11 +1349,11 @@ get_bilateral_trade <- function(
     if (any(ok_su)) {
       s_unit[ok_su] <- as.character(single_units$seed_unit[su_hit[ok_su]])
     }
-    cols$unit <- ifelse(nested$has_cbs_totals, m_unit, s_unit)
+    cols$unit <- dplyr::if_else(nested$has_cbs_totals, m_unit, s_unit)
     cols$seed_unit <- s_unit
     cols$method_seed_unit <- rep.int(seed_method, n_rows)
   } else {
-    u_out <- ifelse(nested$has_cbs_totals, m_unit, "tonnes")
+    u_out <- dplyr::if_else(nested$has_cbs_totals, m_unit, "tonnes")
     cols$unit <- u_out
     cols$seed_unit <- if (seed_method == "tonnes") {
       rep.int("tonnes", n_rows)
@@ -1428,6 +1472,7 @@ get_bilateral_trade <- function(
   imp_v <- numeric(n)
   if (nrow(flows) > 0L) {
     val <- as.numeric(flows$value)
+    .check_btd_finite(val, "Bilateral trade value")
     val[is.na(val)] <- 0
     f_chr <- if (is.character(flows$from_code)) {
       flows$from_code
@@ -1439,14 +1484,15 @@ get_bilateral_trade <- function(
     } else {
       as.character(flows$to_code)
     }
+    not_self <- is.na(f_chr) | is.na(t_chr) | f_chr != t_chr
     f_idx <- data.table::chmatch(f_chr, code_chr)
-    ok_f <- !is.na(f_idx)
+    ok_f <- not_self & !is.na(f_idx)
     if (any(ok_f)) {
       agg_f <- rowsum(val[ok_f], f_idx[ok_f], reorder = FALSE)
       exp_v[as.integer(rownames(agg_f))] <- agg_f[, 1L]
     }
     t_idx <- data.table::chmatch(t_chr, code_chr)
-    ok_t <- !is.na(t_idx)
+    ok_t <- not_self & !is.na(t_idx)
     if (any(ok_t)) {
       agg_t <- rowsum(val[ok_t], t_idx[ok_t], reorder = FALSE)
       imp_v[as.integer(rownames(agg_t))] <- agg_t[, 1L]
@@ -1614,6 +1660,8 @@ get_bilateral_trade <- function(
       0L
     ))
   }
+  .check_btd_finite(cbs$export, "CBS export margin")
+  .check_btd_finite(cbs$import, "CBS import margin")
   n <- length(codes)
   code_vals <- levels(codes)
   pol_v <- cbs$polity_code
@@ -1630,36 +1678,34 @@ get_bilateral_trade <- function(
   g <- .group_year_item_rows(cbs$year, cbs$item_cbs_code)
   tt_list <- lapply(g$rows, function(idx) {
     pos <- pol_idx[idx]
-    if (!anyNA(pos) && !anyDuplicated(pos)) {
-      exp_v <- numeric(n)
-      imp_v <- numeric(n)
+    ok <- !is.na(pos)
+    exp_v <- numeric(n)
+    imp_v <- numeric(n)
+    if (all(ok) && !anyDuplicated(pos)) {
       exp_v[pos] <- exp_all[idx]
       imp_v[pos] <- imp_all[idx]
-      tot_e <- sum(exp_v)
-      tot_i <- sum(imp_v)
-      b_exp <- if (tot_e > tot_i) tot_i * exp_v / tot_e else exp_v
-      b_imp <- if (tot_i > tot_e) tot_e * imp_v / tot_i else imp_v
-      return(.fast_tbl(
-        list(
-          polity_code = codes,
-          export = exp_v,
-          import = imp_v,
-          balanced_export = b_exp,
-          balanced_import = b_imp
-        ),
-        n
-      ))
+    } else if (any(ok)) {
+      pos_ok <- pos[ok]
+      idx_ok <- idx[ok]
+      agg_e <- rowsum(exp_all[idx_ok], pos_ok, reorder = FALSE)
+      agg_i <- rowsum(imp_all[idx_ok], pos_ok, reorder = FALSE)
+      exp_v[as.integer(rownames(agg_e))] <- agg_e[, 1L]
+      imp_v[as.integer(rownames(agg_i))] <- agg_i[, 1L]
     }
-    cbs[idx, , drop = FALSE] |>
-      .complete_total_trade(codes) |>
-      .balance_total_trade() |>
-      dplyr::select(
-        "polity_code",
-        "export",
-        "import",
-        "balanced_export",
-        "balanced_import"
-      )
+    tot_e <- sum(exp_v)
+    tot_i <- sum(imp_v)
+    b_exp <- if (tot_e > tot_i) tot_i * exp_v / tot_e else exp_v
+    b_imp <- if (tot_i > tot_e) tot_e * imp_v / tot_i else imp_v
+    .fast_tbl(
+      list(
+        polity_code = codes,
+        export = exp_v,
+        import = imp_v,
+        balanced_export = b_exp,
+        balanced_import = b_imp
+      ),
+      n
+    )
   })
   .fast_tbl(
     list(
@@ -1889,6 +1935,9 @@ get_bilateral_trade <- function(
   max_iter = 1000L,
   tol = 0.1
 ) {
+  .check_btd_finite(m, "IPF seed matrix")
+  .check_btd_finite(target_rows, "IPF target_rows")
+  .check_btd_finite(target_cols, "IPF target_cols")
   nr <- nrow(m)
   nc <- ncol(m)
   rs <- .rowSums(m, nr, nc)
