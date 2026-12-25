@@ -294,17 +294,20 @@
 #'   `production * seed_rate`; it moves with yield, but reaches keys the
 #'   production build gives no harvested area.
 #'
-#'   **The default moves published values**, because neither is what shipped:
-#'   a rate defined per hectare used to be spent on production, giving
-#'   `t x t/ha`. Measured on a real 1850-2023 build, pre-1962 `seed` falls
-#'   from 38.62 Gt to 7.13 Gt while the number of keys carrying one rises
-#'   from 87,882 to 118,332, total tonnage moves -0.934% and pre-1962
-#'   tonnage -2.716%, and no 1962-or-later value changes at all. World seed
-#'   at 1960 goes from 680.3 Mt to 77.7 Mt against the 126.1 Mt FAOSTAT
-#'   reports for 1961, and [check_series_jumps()] on `seed` over 1950-1970
-#'   falls from 582 jumps to 176, of which the 1960-1961 seam holds 3 rather
-#'   than 295. Under `"production_share"` pre-1962 `seed` is 5.22 Gt, total
-#'   tonnage moves -1.023%, and the seam holds 5 jumps.
+#'   **The default moves published values**, because the legacy code multiplied
+#'   a per-hectare rate by production to yield `t x t/ha`. Before whep#699, that
+#'   formula produced 38.62 Gt of pre-1962 `seed`, 680.3 Mt in 1960, and 582
+#'   [check_series_jumps()] hits over 1950-1970 with 295 at the 1960-1961 seam.
+#'   Re-measured on a full 1850-2023 build (commit `67341de7`, whep#1177) after
+#'   Policy 10 dissolved-federation LUH2 bridging and `ssm_proxy` backcasting
+#'   restored pre-1961 coverage, `"area_rate"` gives 11.17 Gt of pre-1962 `seed`
+#'   across 134,390 positive keys. World seed is 123.6 Mt in 1960 against
+#'   126.2 Mt in 1961, and [check_series_jumps()] reports 182 hits over
+#'   1950-1970 with 7 at the 1960-1961 seam. Under `"production_share"`,
+#'   pre-1962 `seed` is 7.72 Gt across 152,439 keys, world seed in 1960 is
+#'   123.4 Mt, and [check_series_jumps()] reports 333 hits over 1950-1970 with
+#'   17 at the 1960-1961 seam. Zero post-1961 values differ between the two
+#'   options.
 #' @param aggregate_proxy One of `"member_sum"` (default) or `"none"`,
 #'   selecting what Rest of World (area code 999) grows on in the pre-1962
 #'   back-cast (whep#724). Every other area grows its `food`, `other_uses`
