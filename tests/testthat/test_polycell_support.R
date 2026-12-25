@@ -2081,7 +2081,12 @@ testthat::test_that("an unreadable clip piece is measured, never dropped", {
   # +6.85e-04. The global signed range (-0.447% at the equator to +0.888% at
   # latitude 84.75) does not apply here -- the WGS84-over-sphere area ratio
   # crosses 1 near latitude 35.3 and this polity spans 36.25 to 39.75.
-  greece <- whep::get_polity_geometries("GRC-1881-1913")
+  # Frozen cshapes-europe GRC-1881-1913 polygon (pre-b1fa9d9f): upstream PR #776
+  # migrated live GRC-1881-1913 to cshapes-2.0, which removes the s2-unreadable
+  # clip hazard this regression test exists to exercise.
+  greece <- readRDS(
+    testthat::test_path("fixtures", "grc_1881_1913_s2_unreadable.rds")
+  )
   testthat::expect_equal(nrow(whep:::.pcs_prepare_polities(greece)), 1L)
   # The hazard must still be present, read from the geometry stack rather than
   # from the producer's own report: with no unreadable piece left there is
@@ -2287,7 +2292,10 @@ testthat::test_that("an ice layer over an unreadable piece does not abort", {
   # Every tolerance below is derived from those three figures, so the block
   # accepts either engine on any piece and nothing looser.
   covered <- c(407256L, 408256L)
-  greece <- whep::get_polity_geometries("GRC-1881-1913")
+  # Frozen cshapes-europe GRC-1881-1913 polygon (pre-b1fa9d9f); see above.
+  greece <- readRDS(
+    testthat::test_path("fixtures", "grc_1881_1913_s2_unreadable.rds")
+  )
   testthat::expect_equal(nrow(whep:::.pcs_prepare_polities(greece)), 1L)
   # The unreadable piece this block is named for must still exist, read from
   # the geometry stack and not from the producer's own report: with none left
