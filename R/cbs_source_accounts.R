@@ -132,7 +132,17 @@
 ) {
   method <- rlang::arg_match(method)
   if (method == "balance_residual") {
-    return(dplyr::mutate(model, method_cbs_account = method))
+    src <- if (data.table::is.data.table(model)) {
+      data.table::copy(model)
+    } else {
+      model
+    }
+    cols <- .subset(src, seq_along(src))
+    cols[["method_cbs_account"]] <- rep(method, nrow(src))
+    return(whep_carry_access(
+      tibble::new_tibble(cols, nrow = nrow(src)),
+      model
+    ))
   }
   polity_key <- if (
     rlang::has_name(model, "polity_code") &&
@@ -391,7 +401,14 @@
     for (j in seq_along(model_els)) {
       idx <- which(m_id == j)
       if (length(idx) > 0L) {
-        q[[j]][keep_kid[idx]] <- m_val[idx]
+        kid_j <- keep_kid[idx]
+        if (anyDuplicated(kid_j) > 0L) {
+          cli::cli_abort(
+            "Model balance identities must be unique per element.",
+            class = "whep_cbs_account_identity"
+          )
+        }
+        q[[j]][kid_j] <- m_val[idx]
       }
     }
   }
@@ -406,7 +423,14 @@
     for (j in seq_along(acct_els)) {
       idx <- which(o_id == j)
       if (length(idx) > 0L) {
-        q[[off + j]][obs_kid[idx]] <- o_val[idx]
+        kid_j <- obs_kid[idx]
+        if (anyDuplicated(kid_j) > 0L) {
+          cli::cli_abort(
+            "Source account identities must be resolved and unique per element.",
+            class = "whep_cbs_account_identity"
+          )
+        }
+        q[[off + j]][kid_j] <- o_val[idx]
       }
     }
   }
@@ -512,6 +536,16 @@
       class = "whep_cbs_account_identity"
     )
   }
+  dup_cols <- c(keys, "element")
+  if (nrow(model) > 0L) {
+    mod_k <- data.table::setDT(as.list(model)[dup_cols])
+    if (anyDuplicated(mod_k, by = dup_cols) > 0L) {
+      cli::cli_abort(
+        "Model balance identities must be unique per element.",
+        class = "whep_cbs_account_identity"
+      )
+    }
+  }
   el <- observations[["element"]]
   keep <- !is.na(el) & el %in% .cbs_account_elements()
   if (!any(keep)) {
@@ -525,7 +559,6 @@
       class = "whep_cbs_account_identity"
     )
   }
-  dup_cols <- c(keys, "element")
   obs_k <- data.table::setDT(lapply(
     as.list(observations)[dup_cols],
     function(x) x[keep_idx]
@@ -606,7 +639,14 @@
   for (j in seq_along(quantities)) {
     idx <- which(ek == j)
     if (length(idx) > 0L) {
-      q[[j]][gid[idx]] <- vk[idx]
+      gid_j <- gid[idx]
+      if (anyDuplicated(gid_j) > 0L) {
+        cli::cli_abort(
+          "CBS account identities must be unique per element.",
+          class = "whep_cbs_account_identity"
+        )
+      }
+      q[[j]][gid_j] <- vk[idx]
     }
   }
   ds <- q[["food"]] +
@@ -750,16 +790,26 @@
 .normalise_fao_stock_sign <- function(dt, pin_alias) {
   old <- c("faostat-fbs-old", "faostat-cbs-old-crops", "faostat-cbs-old-animal")
   known <- c(old, "faostat-fbs-new", "faostat-cbs-new")
-  if (any(dt$element == "stock_variation") && !pin_alias %in% known) {
+  el <- dt[["element"]]
+  is_sv <- !is.na(el) & el == "stock_variation"
+  if (any(is_sv) && !pin_alias %in% known) {
     cli::cli_abort(
       "The stock convention of source {.val {pin_alias}} is not registered.",
       class = "whep_cbs_stock_convention"
     )
   }
-  if (pin_alias %in% old) {
-    dt[element == "stock_variation", value := -value]
+  is_dt <- data.table::is.data.table(dt)
+  out <- if (is_dt) data.table::copy(dt) else dt
+  if (pin_alias %in% old && any(is_sv)) {
+    val <- out[["value"]]
+    val[is_sv] <- -val[is_sv]
+    if (is_dt) {
+      data.table::set(out, j = "value", value = val)
+    } else {
+      out[["value"]] <- val
+    }
   }
-  dt
+  out
 }
 
 .fao_stock_convention <- function(pin_alias) {

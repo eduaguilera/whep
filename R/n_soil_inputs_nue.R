@@ -89,14 +89,64 @@ create_n_soil_inputs <- function(example = FALSE) {
   whep_carry_access(out, ...)
 }
 
+.nsi_check_cols <- function(df, required, arg, call = rlang::caller_env()) {
+  missing <- required[!rlang::has_name(df, required)]
+  if (length(missing) > 0L) {
+    cli::cli_abort(
+      "{.arg {arg}} is missing required {cli::qty(length(missing))}column{?s}:
+       {.field {missing}}.",
+      class = "whep_missing_columns",
+      call = call
+    )
+  }
+  invisible(NULL)
+}
+
 .calculate_n_soil_inputs <- function(
   n_balance_ygpit_all,
   names_biomass_cb
 ) {
+  .nsi_check_cols(
+    n_balance_ygpit_all,
+    c(
+      "Year",
+      "Province_name",
+      "Name_biomass",
+      "LandUse",
+      "Irrig_cat",
+      "Deposition",
+      "BNF",
+      "Synthetic",
+      "Excreta",
+      "Solid",
+      "Liquid",
+      "Urban"
+    ),
+    "n_balance_ygpit_all"
+  )
+  .nsi_check_cols(
+    names_biomass_cb,
+    c("Name_biomass", "Item"),
+    "names_biomass_cb"
+  )
   categories <- .assign_items()
   nb_dt <- .nsi_as_dt(n_balance_ygpit_all)
   cb_dt <- .nsi_as_dt(names_biomass_cb)
   items_dt <- unique(cb_dt[, c("Name_biomass", "Item"), with = FALSE])
+  items_dt <- items_dt[!is.na(items_dt[["Name_biomass"]])]
+  if (anyDuplicated(items_dt[["Name_biomass"]]) > 0L) {
+    dup_nb <- unique(
+      items_dt[["Name_biomass"]][duplicated(items_dt[["Name_biomass"]])]
+    )
+    cli::cli_abort(
+      c(
+        "{.arg names_biomass_cb} maps {length(dup_nb)} {.field Name_biomass}
+         value{?s} to multiple {.field Item} values: {.val {dup_nb}}.",
+        i = "A many-to-many join would duplicate nitrogen inputs."
+      ),
+      class = "whep_n_soil_inputs_duplicate_map"
+    )
+  }
 
   if (nrow(nb_dt) == 0L) {
     empty <- tibble::tibble(
@@ -114,15 +164,9 @@ create_n_soil_inputs <- function(example = FALSE) {
     return(whep_carry_access(empty, n_balance_ygpit_all, names_biomass_cb))
   }
 
-  if (anyDuplicated(items_dt[["Name_biomass"]]) > 0L) {
-    work <- items_dt[nb_dt, on = "Name_biomass", allow.cartesian = TRUE]
-    item_vec <- as.character(work[["Item"]])
-    nb_src <- work
-  } else {
-    idx <- match(nb_dt[["Name_biomass"]], items_dt[["Name_biomass"]])
-    item_vec <- as.character(items_dt[["Item"]][idx])
-    nb_src <- nb_dt
-  }
+  idx <- match(nb_dt[["Name_biomass"]], items_dt[["Name_biomass"]])
+  item_vec <- as.character(items_dt[["Item"]][idx])
+  nb_src <- nb_dt
 
   is_fw <- nb_src[["Name_biomass"]] %in% categories$Firewood_biomass
   item_vec[is_fw] <- "Firewood"
@@ -411,6 +455,15 @@ calculate_nue_livestock <- function(example = FALSE) {
   dt_in <- .nsi_as_dt(intake_n)
   dt_pr <- .nsi_as_dt(prod_n)
   dt_ex <- .nsi_as_dt(excretion_n)
+  if (nrow(dt_ex) > 0L && anyDuplicated(dt_ex, by = key) > 0L) {
+    dt_ex <- dt_ex[,
+      lapply(.SD, function(x) {
+        if (all(is.na(x))) NA_real_ else sum(x, na.rm = TRUE)
+      }),
+      by = key,
+      .SDcols = "excretion_n"
+    ]
+  }
 
   joined <- dt_pr[dt_in, on = key, nomatch = NULL, allow.cartesian = TRUE]
   joined <- dt_ex[joined, on = key, allow.cartesian = TRUE]
@@ -439,6 +492,7 @@ calculate_nue_livestock <- function(example = FALSE) {
   prod_vec <- joined[["prod_n"]]
   feed_vec <- joined[["feed_n"]]
   excr_vec <- joined[["excretion_n"]]
+  zero_feed <- !is.na(feed_vec) & feed_vec == 0
 
   out <- tibble::new_tibble(
     list(
@@ -449,8 +503,12 @@ calculate_nue_livestock <- function(example = FALSE) {
       prod_n = prod_vec,
       feed_n = feed_vec,
       excretion_n = excr_vec,
-      nue = prod_vec / feed_vec * 100,
-      mass_balance = (prod_sum + excr_vec) / feed_vec
+      nue = ifelse(zero_feed, NA_real_, prod_vec / feed_vec * 100),
+      mass_balance = ifelse(
+        zero_feed,
+        NA_real_,
+        (prod_sum + excr_vec) / feed_vec
+      )
     ),
     nrow = nrow(joined)
   )
@@ -527,13 +585,14 @@ calculate_system_nue <- function(
     joined[["manure"]] +
     joined[["urban"]]
   tp_vec <- joined[["total_prod"]]
+  zero_in <- !is.na(inputs_vec) & inputs_vec == 0
   out <- tibble::new_tibble(
     list(
       year = joined[["year"]],
       province_name = joined[["province_name"]],
       total_prod = tp_vec,
       inputs = inputs_vec,
-      nue_system = tp_vec / inputs_vec * 100
+      nue_system = ifelse(zero_in, NA_real_, tp_vec / inputs_vec * 100)
     ),
     nrow = nrow(joined)
   )

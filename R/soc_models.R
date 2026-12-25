@@ -59,6 +59,8 @@ calculate_soc_hsoc <- function(
   climate_modifier = 1,
   humification_fraction = 0.3
 ) {
+  .soc_validate_years(years)
+  .soc_validate_climate_mod(climate_modifier)
   # The effective humification coefficient is the tabulated one scaled by
   # soil texture. `.cb_hsoc_hf()` is shared with the closed-form
   # equilibrium in R/carbon_balance.R rather than duplicated here,
@@ -117,6 +119,8 @@ calculate_soc_rothc <- function(
   clay_pct = NA,
   climate_modifier = 1
 ) {
+  .soc_validate_years(years)
+  .soc_validate_climate_mod(climate_modifier)
   iom <- 0.049 * initial_soc_mgc_ha^1.139
   pools <- .rothc_init_pools(initial_soc_mgc_ha - iom)
   splits <- .rothc_splits(clay_pct)
@@ -163,6 +167,8 @@ calculate_soc_icbm <- function(
   clay_pct = NA,
   climate_modifier = 1
 ) {
+  .soc_validate_years(years)
+  .soc_validate_climate_mod(climate_modifier)
   k_y <- .soc_param("icbm", "young", "decomposition_rate") * climate_modifier
   k_o <- .soc_param("icbm", "old", "decomposition_rate") * climate_modifier
   h <- .soc_param("icbm", "transfer", "humification_coefficient")
@@ -210,6 +216,8 @@ calculate_soc_amg <- function(
   c_input_type = NA,
   init_mode = c("fixed_iom", "steady_state")
 ) {
+  .soc_validate_years(years)
+  .soc_validate_climate_mod(climate_modifier)
   init_mode <- rlang::arg_match(init_mode)
   k <- .soc_param("amg", "active", "decomposition_rate") * climate_modifier
   f_iom <- .soc_param("amg", "stable", "inert_fraction")
@@ -264,6 +272,8 @@ calculate_soc_century <- function(
   silt_pct = NA
 ) {
   rlang::check_installed("deSolve")
+  .soc_validate_years(years)
+  .soc_validate_climate_mod(climate_modifier)
   params <- .century_params(clay_pct, climate_modifier, silt_pct)
   state <- .century_init(initial_soc_mgc_ha)
   .century_solve(state, params, c_input_mgc_ha_yr, years)
@@ -341,6 +351,8 @@ calculate_soc_lpjml <- function(
   clay_pct = NA,
   climate_modifier = 1
 ) {
+  .soc_validate_years(years)
+  .soc_validate_climate_mod(climate_modifier)
   soil_in <- c_input_mgc_ha_yr *
     (1 - .soc_param("lpjml", "litter", "atmosphere_fraction"))
   fast_share <- .soc_param("lpjml", "soil", "fast_fraction")
@@ -354,6 +366,42 @@ calculate_soc_lpjml <- function(
 }
 
 # -- Shared parameter accessors -----------------------------------------------
+
+.soc_validate_years <- function(years, call = rlang::caller_env()) {
+  ok <- is.numeric(years) &&
+    length(years) == 1L &&
+    !is.na(years) &&
+    is.finite(years) &&
+    years >= 0 &&
+    years == trunc(years)
+  if (!ok) {
+    cli::cli_abort(
+      "{.arg years} must be a single finite non-negative whole number.",
+      class = "whep_soc_invalid_input",
+      call = call
+    )
+  }
+  invisible(years)
+}
+
+.soc_validate_climate_mod <- function(
+  climate_modifier,
+  call = rlang::caller_env()
+) {
+  ok <- is.numeric(climate_modifier) &&
+    length(climate_modifier) == 1L &&
+    !is.na(climate_modifier) &&
+    is.finite(climate_modifier) &&
+    climate_modifier >= 0
+  if (!ok) {
+    cli::cli_abort(
+      "{.arg climate_modifier} must be a single finite non-negative number.",
+      class = "whep_soc_invalid_input",
+      call = call
+    )
+  }
+  invisible(climate_modifier)
+}
 
 .soc_param_cache <- new.env(parent = emptyenv())
 .amg_h_cache <- new.env(parent = emptyenv())
@@ -712,7 +760,19 @@ calculate_soc_lpjml <- function(
 }
 
 .amg_h <- function(c_input_type) {
-  if (is.null(c_input_type) || is.na(c_input_type)) {
+  if (is.null(c_input_type)) {
+    return(.amg_default_h())
+  }
+  if (
+    length(c_input_type) != 1L ||
+      (!is.na(c_input_type) && !is.character(c_input_type))
+  ) {
+    cli::cli_abort(
+      "{.arg c_input_type} must be `NULL` or a single character value.",
+      class = "whep_soc_invalid_input"
+    )
+  }
+  if (is.na(c_input_type)) {
     return(.amg_default_h())
   }
   cache <- .amg_ensure_h_cache()
@@ -867,6 +927,25 @@ calculate_soc_lpjml <- function(
 }
 
 .century_solve <- function(state, params, input, years) {
+  str0 <- as.double(state[["str"]])
+  met0 <- as.double(state[["met"]])
+  act0 <- as.double(state[["act"]])
+  slw0 <- as.double(state[["slw"]])
+  pas0 <- as.double(state[["pas"]])
+  if (years == 0) {
+    return(tibble::new_tibble(
+      list(
+        year = 0,
+        str = str0,
+        met = met0,
+        act = act0,
+        slw = slw0,
+        pas = pas0,
+        soc_total = str0 + met0 + act0 + slw0 + pas0
+      ),
+      nrow = 1L
+    ))
+  }
   p_vec <- c(
     params$k_str,
     params$k_met,
@@ -884,6 +963,22 @@ calculate_soc_lpjml <- function(
     params$fs * input,
     params$fm * input
   )
+  if (anyNA(p_vec) || anyNA(state)) {
+    n_rows <- as.integer(years) + 1L
+    na_tail <- rep(NA_real_, n_rows - 1L)
+    return(tibble::new_tibble(
+      list(
+        year = as.double(seq.int(0L, as.integer(years))),
+        str = c(str0, na_tail),
+        met = c(met0, na_tail),
+        act = c(act0, na_tail),
+        slw = c(slw0, na_tail),
+        pas = c(pas0, na_tail),
+        soc_total = c(str0 + met0 + act0 + slw0 + pas0, na_tail)
+      ),
+      nrow = n_rows
+    ))
+  }
   sol <- deSolve::lsoda(
     y = state,
     times = seq(0, years),

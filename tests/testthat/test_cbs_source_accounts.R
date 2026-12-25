@@ -897,3 +897,128 @@ test_that("CBS account helper utilities preserve access, coalesce keys, and hand
     1L
   )
 })
+
+test_that(".cbs_restore_accounts balance_residual returns clean tibble and preserves DT immutability and access", {
+  model_dt <- data.table::data.table(
+    year = c(2015L, 2015L),
+    reporting_polity_code = c("ESP-1800-2025", "ESP-1800-2025"),
+    item_cbs_code = c(2511L, 2511L),
+    element = c("production", "food"),
+    value = c(100, 90),
+    source = c("m", "m")
+  )
+  snap <- serialize(model_dt, NULL)
+  out <- whep:::.cbs_restore_accounts(
+    model_dt,
+    model_dt[0L, ],
+    method = "balance_residual"
+  )
+  expect_s3_class(out, "tbl_df")
+  expect_false(data.table::is.data.table(out))
+  expect_null(attr(out, ".internal.selfref", exact = TRUE))
+  expect_identical(
+    out$method_cbs_account,
+    c("balance_residual", "balance_residual")
+  )
+  expect_identical(serialize(model_dt, NULL), snap)
+  out_snap <- serialize(out, NULL)
+  data.table::setorderv(model_dt, "value")
+  expect_identical(serialize(out, NULL), out_snap)
+
+  model_res <- whep:::.mark_restricted_derived(data.table::copy(model_dt))
+  out_res <- whep:::.cbs_restore_accounts(
+    model_res,
+    model_dt[0L, ],
+    method = "balance_residual"
+  )
+  expect_s3_class(out_res, "tbl_df")
+  expect_false(data.table::is.data.table(out_res))
+  expect_null(attr(out_res, ".internal.selfref", exact = TRUE))
+  expect_identical(whep::whep_data_access(out_res), "restricted")
+})
+
+test_that("duplicate (keys, element) rows in model or restored abort instead of silently overwriting", {
+  model_dup <- tibble::tribble(
+    ~year, ~reporting_polity_code, ~item_cbs_code, ~element,     ~value, ~source,
+    2015L, "ESP-1800-2025",        2511L,          "production", 100,    "m",
+    2015L, "ESP-1800-2025",        2511L,          "food",       40,     "m",
+    2015L, "ESP-1800-2025",        2511L,          "food",       60,     "m"
+  )
+  expect_error(
+    whep:::.cbs_restore_accounts(model_dup, model_dup[0L, ]),
+    class = "whep_cbs_account_identity"
+  )
+
+  keys <- c("year", "reporting_polity_code", "item_cbs_code")
+  expect_error(
+    whep:::.cbs_account_totals(model_dup, keys),
+    class = "whep_cbs_account_identity"
+  )
+
+  expect_error(
+    whep:::.cbs_account_totals_vec(
+      model_dup,
+      c(1L, 1L, 1L),
+      model_dup[0L, ],
+      integer(0L),
+      1L
+    ),
+    class = "whep_cbs_account_identity"
+  )
+})
+
+test_that(".normalise_fao_stock_sign handles NA elements, tibbles, and caller DT immutability", {
+  dt_na <- data.table::data.table(
+    element = c(NA_character_, "losses"),
+    value = c(1, 2)
+  )
+  out_na <- whep:::.normalise_fao_stock_sign(dt_na, "custom-unregistered")
+  expect_equal(out_na$value, c(1, 2))
+
+  dt_na_sv <- data.table::data.table(
+    element = c(NA_character_, "stock_variation"),
+    value = c(1, -5)
+  )
+  expect_error(
+    whep:::.normalise_fao_stock_sign(dt_na_sv, "custom-unregistered"),
+    class = "whep_cbs_stock_convention"
+  )
+
+  # Tibble input works without error, flips only stock_variation, preserves class & access
+  tb_old <- whep::whep_carry_access(
+    tibble::tribble(
+      ~element,          ~value,
+      NA_character_,     7,
+      "stock_variation", -25,
+      "losses",          10
+    ),
+    tibble::tibble(data_access = "restricted")
+  )
+  tb_snap <- serialize(tb_old, NULL)
+  tb_norm <- whep:::.normalise_fao_stock_sign(tb_old, "faostat-fbs-old")
+  expect_s3_class(tb_norm, "tbl_df")
+  expect_equal(tb_norm$value, c(7, 25, 10))
+  expect_identical(whep::whep_data_access(tb_norm), "restricted")
+  expect_identical(serialize(tb_old, NULL), tb_snap)
+
+  # data.table input is not mutated in place and stays isolated from caller edits
+  dt_old <- data.table::data.table(
+    element = c(NA_character_, "stock_variation", "losses"),
+    value = c(7, -25, 10)
+  )
+  dt_snap <- serialize(dt_old, NULL)
+  dt_norm <- whep:::.normalise_fao_stock_sign(dt_old, "faostat-fbs-old")
+  expect_true(data.table::is.data.table(dt_norm))
+  expect_equal(dt_norm$value, c(7, 25, 10))
+  expect_identical(serialize(dt_old, NULL), dt_snap)
+  data.table::set(dt_old, i = 2L, j = "value", value = 999)
+  expect_equal(dt_norm$value, c(7, 25, 10))
+
+  dt_new <- data.table::data.table(
+    element = c("stock_variation", "losses"),
+    value = c(-25, 10)
+  )
+  dt_new_out <- whep:::.normalise_fao_stock_sign(dt_new, "faostat-fbs-new")
+  data.table::set(dt_new, i = 1L, j = "value", value = 999)
+  expect_equal(dt_new_out$value, c(-25, 10))
+})
