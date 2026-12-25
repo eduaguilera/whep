@@ -371,7 +371,32 @@ get_soc_climate_drivers <- function(
 
 # Fill missing method members with their defaults and validate each choice.
 .wb_resolve_method <- function(method) {
+  if (!is.list(method) || is.data.frame(method)) {
+    cli::cli_abort(
+      "{.arg method} must be a named list of method choices.",
+      class = "whep_wb_invalid_method"
+    )
+  }
   choices <- .wb_method_choices()
+  if (length(method) > 0L) {
+    nms <- names(method)
+    if (is.null(nms) || any(is.na(nms) | !nzchar(nms))) {
+      cli::cli_abort(
+        "Every entry in {.arg method} must be named.",
+        class = "whep_wb_invalid_method"
+      )
+    }
+    unknown <- setdiff(nms, names(choices))
+    if (length(unknown) > 0L) {
+      cli::cli_abort(
+        c(
+          "Unknown {.arg method} entr{?y/ies}: {.field {unknown}}.",
+          i = "Allowed keys are {.field {names(choices)}}."
+        ),
+        class = "whep_wb_invalid_method"
+      )
+    }
+  }
   resolved <- purrr::imap(choices, function(allowed, key) {
     rlang::arg_match0(method[[key]] %||% allowed[[1]], allowed, arg_nm = key)
   })
@@ -491,11 +516,17 @@ get_soc_climate_drivers <- function(
   }
   tot_b <- sum(blue[["value"]][rf_b], na.rm = TRUE)
   tot_g <- sum(green[["value"]][rf_g], na.rm = TRUE)
-  if (tot_b + tot_g <= 0) {
-    return(invisible(NULL))
+  tot <- tot_b + tot_g
+  if (!is.finite(tot) || tot <= 0) {
+    if (is.infinite(tot_b) && tot_b > 0 && is.finite(tot_g)) {
+      share <- 1
+    } else {
+      return(invisible(NULL))
+    }
+  } else {
+    share <- tot_b / tot
   }
-  share <- tot_b / (tot_b + tot_g)
-  if (share <= tol) {
+  if (!is.finite(share) || share <= tol) {
     return(invisible(NULL))
   }
   pct <- round(100 * share, 1)
@@ -1035,10 +1066,18 @@ get_soc_climate_drivers <- function(
     g_ord <- order(lon_s, lat_s, method = "radix")
     glon <- lon_s[g_ord]
     glat <- lat_s[g_ord]
+    gyr <- yr_s[g_ord]
     gdec <- dec_s[g_ord]
-    same_lon <- (glon[-1L] == glon[-n]) | (is.na(glon[-1L]) & is.na(glon[-n]))
-    same_lat <- (glat[-1L] == glat[-n]) | (is.na(glat[-1L]) & is.na(glat[-n]))
-    same <- c(FALSE, same_lon & same_lat)
+    same_lon <- (!is.na(glon[-1L]) &
+      !is.na(glon[-n]) &
+      glon[-1L] == glon[-n]) |
+      (is.na(glon[-1L]) & is.na(glon[-n]))
+    same_lat <- (!is.na(glat[-1L]) &
+      !is.na(glat[-n]) &
+      glat[-1L] == glat[-n]) |
+      (is.na(glat[-1L]) & is.na(glat[-n]))
+    same_yr <- !is.na(gyr[-1L]) & !is.na(gyr[-n]) & (gyr[-1L] == gyr[-n] + 1L)
+    same <- c(FALSE, same_lon & same_lat & same_yr)
     lag_g <- c(NA_real_, gdec[-n])
     lag_g[!same] <- NA_real_
     lag_dec <- numeric(n)
@@ -1105,7 +1144,8 @@ get_soc_climate_drivers <- function(
   target <- if (dropped_group) swc else boundary
   if (identical(partial_year, "drop")) {
     gaps <- key_lattice_gaps(target, expected, .by = by_cols)
-    return(dplyr::anti_join(swc, dplyr::distinct(gaps[by_cols]), by = by_cols))
+    cell_yr <- c("lon", "lat", "year")
+    return(dplyr::anti_join(swc, dplyr::distinct(gaps[cell_yr]), by = cell_yr))
   }
   check_keys_complete(
     target,
@@ -1139,7 +1179,7 @@ get_soc_climate_drivers <- function(
   thickness <- .wb_layer_thickness_mm(swc)
   porosity <- .wb_soil_porosity_factor()
   m <- swc[["month"]]
-  depth <- swc[["value"]] * thickness[swc[["layer"]]] * porosity
+  depth <- swc[["value"]] * thickness[as.integer(swc[["layer"]])] * porosity
   if (isTRUE(bounds_complete)) {
     is_jan <- m == 1L
     dt_b <- data.table::setDT(list(
@@ -1204,7 +1244,33 @@ get_soc_climate_drivers <- function(
 # 200/500/1000/2000/3000/13000 mm: 200, 300, 500, 1000, 1000, 10000.
 .wb_layer_thickness_mm <- function(swc) {
   boundaries <- c(200, 500, 1000, 2000, 3000, 13000)
-  n_layer <- max(swc$layer)
+  lay <- swc[["layer"]]
+  if (!is.numeric(lay)) {
+    cli::cli_abort(
+      "{.field swc$layer} must contain finite integer layer indices in
+       1..{length(boundaries)}.",
+      class = "whep_wb_invalid_layer"
+    )
+  }
+  if (length(lay) == 0L) {
+    return(numeric(0L))
+  }
+  bad <- !is.finite(lay) |
+    lay < 1 |
+    lay > length(boundaries) |
+    lay != trunc(lay)
+  if (any(bad)) {
+    cli::cli_abort(
+      c(
+        "{.field swc$layer} must contain finite integer layer indices in
+         1..{length(boundaries)}.",
+        i = "LPJmL defines {length(boundaries)} soil layers with cumulative
+             depths {boundaries} mm."
+      ),
+      class = "whep_wb_invalid_layer"
+    )
+  }
+  n_layer <- as.integer(max(lay))
   diff(c(0, boundaries))[seq_len(n_layer)]
 }
 
@@ -1520,8 +1586,15 @@ get_soc_climate_drivers <- function(
     return(whep_carry_access(tibble::new_tibble(out, nrow = 0L), grid))
   }
 
-  weight <- grid[["polity_frac"]] * grid[["cell_area_ha"]]
-  keep <- is.finite(weight) & weight > 0
+  pf <- grid[["polity_frac"]]
+  ca <- grid[["cell_area_ha"]]
+  weight <- pf * ca
+  keep <- is.finite(pf) &
+    pf > 0 &
+    is.finite(ca) &
+    ca > 0 &
+    is.finite(weight) &
+    weight > 0
   keep_idx <- which(keep)
   w_all <- numeric(n)
   w_all[keep_idx] <- weight[keep_idx]
@@ -1710,7 +1783,8 @@ get_soc_climate_drivers <- function(
   }
   if (rlang::has_name(swc, "layer")) {
     lay <- swc[["layer"]]
-    idx <- which(lay == min(lay))
+    fin <- is.finite(lay)
+    idx <- if (any(fin)) which(fin & lay == min(lay[fin])) else integer(0L)
     return(whep_carry_access(
       tibble::new_tibble(
         list(
@@ -1771,7 +1845,24 @@ get_soc_climate_drivers <- function(
   groups <- purrr::map(sources, \(x) .wbp_split_year_idx(x[["year"]]))
   shared <- Reduce(intersect, purrr::map(groups, names))
   if (length(shared) == 0L) {
-    return(whep_carry_access(tibble::tibble(), sources, pin))
+    yr_is_dbl <- any(vapply(
+      sources,
+      \(s) is.double(s[["year"]]),
+      logical(1L)
+    ))
+    empty <- tibble::tibble(
+      lon = sources$temp[["lon"]][0L],
+      lat = sources$temp[["lat"]][0L],
+      year = if (yr_is_dbl) numeric(0L) else integer(0L),
+      month = sources$temp[["month"]][0L],
+      temp_c = numeric(0L),
+      precip_mm = numeric(0L),
+      pet_mm = numeric(0L),
+      water_minus_pet_mm = numeric(0L),
+      water_balance_mm = numeric(0L),
+      method_water_input = character(0L)
+    )
+    return(whep_carry_access(empty, sources, pin))
   }
   sf_list <- purrr::map(shared, \(year) {
     .socd_cell_shortfall(sources, groups, year)
@@ -2023,7 +2114,11 @@ get_soc_climate_drivers <- function(
   if (nrow(shortfall) == 0L || all(shortfall$n_lost == 0L)) {
     return(invisible(shortfall))
   }
-  share <- shortfall$n_lost / shortfall$n_grid
+  valid <- is.finite(shortfall$n_grid) & shortfall$n_grid > 0L
+  if (!any(valid)) {
+    return(invisible(shortfall))
+  }
+  share <- ifelse(valid, shortfall$n_lost / shortfall$n_grid, 0)
   worst <- shortfall[which.max(share), ]
   pct <- signif(100 * max(share), 2)
   tol_pct <- 100 * .socd_max_cell_loss()
@@ -2448,22 +2543,41 @@ get_soc_climate_drivers <- function(
   if (any(purrr::map_lgl(layers, \(x) is.null(x) || nrow(x) == 0L))) {
     return(NULL)
   }
-  weights <- c(2 / 3, 1 / 3)
-  dt <- data.table::setDT(list(
-    lon = c(layers[[1L]][["lon"]], layers[[2L]][["lon"]]),
-    lat = c(layers[[1L]][["lat"]], layers[[2L]][["lat"]]),
-    year = c(layers[[1L]][["year"]], layers[[2L]][["year"]]),
-    month = c(layers[[1L]][["month"]], layers[[2L]][["month"]]),
-    value = c(
-      layers[[1L]][["value"]] * weights[[1L]],
-      layers[[2L]][["value"]] * weights[[2L]]
-    )
-  ))
-  agg <- dt[,
-    list(temp_soil_c = sum(value)),
-    by = c("lon", "lat", "year", "month")
-  ]
-  whep_carry_access(tibble::new_tibble(as.list(agg), nrow = nrow(agg)), layers)
+  l1 <- tibble::new_tibble(
+    list(
+      lon = layers[[1L]][["lon"]],
+      lat = layers[[1L]][["lat"]],
+      year = layers[[1L]][["year"]],
+      month = layers[[1L]][["month"]],
+      v1 = layers[[1L]][["value"]]
+    ),
+    nrow = nrow(layers[[1L]])
+  )
+  l2 <- tibble::new_tibble(
+    list(
+      lon = layers[[2L]][["lon"]],
+      lat = layers[[2L]][["lat"]],
+      year = layers[[2L]][["year"]],
+      month = layers[[2L]][["month"]],
+      v2 = layers[[2L]][["value"]]
+    ),
+    nrow = nrow(layers[[2L]])
+  )
+  joined <- .wbp_inner_join_dt(l1, l2, c("lon", "lat", "year", "month"))
+  if (nrow(joined) == 0L) {
+    return(NULL)
+  }
+  out <- tibble::new_tibble(
+    list(
+      lon = joined[["lon"]],
+      lat = joined[["lat"]],
+      year = joined[["year"]],
+      month = joined[["month"]],
+      temp_soil_c = joined[["v1"]] * (2 / 3) + joined[["v2"]] * (1 / 3)
+    ),
+    nrow = nrow(joined)
+  )
+  whep_carry_access(out, layers)
 }
 
 # Read (or accept via data$soil_hydraulic) the per-cell soil hydraulic
