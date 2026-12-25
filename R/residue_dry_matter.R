@@ -163,6 +163,12 @@ build_origin_residue_kgdm <- function(
 # both the fresh `value` and its `value_dm`. Legacy `(area_code, year)` frames
 # are resolved once at Boundary 1 via `.ensure_polity_key()`.
 .residue_feed_kgdm <- function(residues, feed_items = c(2105L, 2106L)) {
+  if (!is.data.frame(residues)) {
+    cli::cli_abort(
+      "{.arg residues} must be a data frame.",
+      class = "whep_invalid_residue_kgdm"
+    )
+  }
   if (!rlang::has_name(residues, "value_dm")) {
     cli::cli_abort(
       c(
@@ -172,6 +178,13 @@ build_origin_residue_kgdm <- function(
       class = "whep_residue_no_dry_matter"
     )
   }
+  if (!rlang::has_name(residues, "value")) {
+    cli::cli_abort(
+      "{.arg residues} is missing required column {.field value}.",
+      class = "whep_invalid_residue_kgdm"
+    )
+  }
+  feed_items <- .validate_residue_feed_items(feed_items)
   keyed <- .ensure_residue_dm_polity(residues)
   item_res <- as.integer(keyed$item_cbs_code_residue)
   keep_in <- !is.na(keyed$polity_code) &
@@ -180,14 +193,31 @@ build_origin_residue_kgdm <- function(
   if (!any(keep_in)) {
     return(whep_carry_access(.empty_residue_kgdm(), residues))
   }
+  val <- as.numeric(keyed$value[keep_in])
+  val_dm <- as.numeric(keyed$value_dm[keep_in])
+  bad_nonfin <- .is_nonfinite_val(val) | .is_nonfinite_val(val_dm)
+  bad_neg <- (!is.na(val) & val < 0) | (!is.na(val_dm) & val_dm < 0)
+  both_present <- !is.na(val) & !is.na(val_dm)
+  bad_bounds <- both_present & (val_dm > val | (val > 0 & val_dm <= 0))
+  if (any(bad_nonfin | bad_neg | bad_bounds)) {
+    cli::cli_abort(
+      c(
+        "{.arg residues} contains invalid {.field value} or \\
+         {.field value_dm} mass.",
+        i = "Every non-missing residue row must be finite with \\
+             {.code 0 < value_dm <= value} (or both zero)."
+      ),
+      class = "whep_invalid_residue_kgdm"
+    )
+  }
   feed <- tibble::new_tibble(
     list(
       year = keyed$year[keep_in],
       polity_code = keyed$polity_code[keep_in],
       item_cbs_code_crop = keyed$item_cbs_code_crop[keep_in],
       item_cbs_code_residue = keyed$item_cbs_code_residue[keep_in],
-      value = keyed$value[keep_in],
-      value_dm = keyed$value_dm[keep_in]
+      value = val,
+      value_dm = val_dm
     ),
     nrow = sum(keep_in)
   )
@@ -204,7 +234,7 @@ build_origin_residue_kgdm <- function(
     polity_code = as.character(split_res$polity_code[pos]),
     item_cbs_code = as.integer(split_res$item_cbs_code_residue[pos]),
     feed_fm_t = fm[pos],
-    feed_true_dm_t = fm[pos] * split_res$value_dm[pos] / split_res$value[pos]
+    feed_true_dm_t = fm[pos] * (split_res$value_dm[pos] / split_res$value[pos])
   ))
   agg <- dt[,
     lapply(.SD, sum),
@@ -213,6 +243,12 @@ build_origin_residue_kgdm <- function(
   ]
   kgdm <- agg[["feed_true_dm_t"]] / agg[["feed_fm_t"]]
   ok <- !is.na(kgdm)
+  if (any(!is.finite(kgdm[ok]) | kgdm[ok] <= 0 | kgdm[ok] > 1)) {
+    cli::cli_abort(
+      "Computed {.field residue_kgdm_kgfm} must lie strictly in {.val (0, 1]}.",
+      class = "whep_invalid_residue_kgdm"
+    )
+  }
   tibble::new_tibble(
     list(
       year = agg[["year"]][ok],
@@ -223,6 +259,18 @@ build_origin_residue_kgdm <- function(
     nrow = sum(ok)
   ) |>
     whep_carry_access(residues)
+}
+
+.is_nonfinite_val <- function(x) {
+  is.infinite(x) | is.nan(x)
+}
+
+.as_clean_tibble <- function(x) {
+  if (tibble::is_tibble(x)) {
+    return(x)
+  }
+  tibble::new_tibble(.subset(x, seq_along(x)), nrow = nrow(x)) |>
+    whep_carry_access(x)
 }
 
 # Boundary-1 territorial key normaliser for residue dry-matter tables: trusts
@@ -337,15 +385,26 @@ build_origin_residue_kgdm <- function(
       feed_fm_t = numeric()
     ))
   }
-  prod_v <- as.numeric(keyed$production[in_scope])
-  prod_v[is.na(prod_v)] <- 0
-  imp_v <- as.numeric(keyed$import[in_scope])
-  imp_v[is.na(imp_v)] <- 0
+  prod_raw <- as.numeric(keyed$production[in_scope])
+  imp_raw <- as.numeric(keyed$import[in_scope])
   feed_v <- if (has_feed) {
     as.numeric(keyed$feed[in_scope])
   } else {
     rep.int(NA_real_, sum(in_scope))
   }
+  bad_nonfin <- .is_nonfinite_val(prod_raw) |
+    .is_nonfinite_val(imp_raw) |
+    (has_feed & .is_nonfinite_val(feed_v))
+  if (any(bad_nonfin)) {
+    cli::cli_abort(
+      "{.arg cbs} contains non-finite residue production, import or feed mass.",
+      class = "whep_invalid_residue_supply"
+    )
+  }
+  prod_v <- prod_raw
+  prod_v[is.na(prod_v)] <- 0
+  imp_v <- imp_raw
+  imp_v[is.na(imp_v)] <- 0
   bad_neg <- prod_v < 0 |
     imp_v < 0 |
     (has_feed & !is.na(feed_v) & feed_v < 0)
@@ -413,11 +472,18 @@ build_origin_residue_kgdm <- function(
   pol <- as.character(keyed$polity_code)
   item <- as.integer(keyed$item_cbs_code)
   val <- as.numeric(keyed$residue_kgdm_kgfm)
-  keep <- !is.na(item) &
+  in_scope <- !is.na(item) &
     item %in% feed_items &
     !is.na(yr) &
-    !is.na(pol) &
-    !is.na(val)
+    !is.na(pol)
+  if (any(is.nan(val[in_scope]))) {
+    cli::cli_abort(
+      "{.arg domestic_kgdm} contains {.field residue_kgdm_kgfm} outside \\
+       {.val (0, 1]}.",
+      class = "whep_invalid_residue_kgdm"
+    )
+  }
+  keep <- in_scope & !is.na(val)
   if (!any(keep)) {
     return(tibble::tibble(
       year = integer(),
@@ -484,9 +550,18 @@ build_origin_residue_kgdm <- function(
       class = "whep_invalid_residue_kgdm"
     )
   }
+  ic_raw <- as.integer(item_kgdm$item_cbs_code)
+  ik_raw <- as.numeric(item_kgdm$product_kgdm_kgfm)
+  if (any(is.nan(ik_raw[!is.na(ic_raw)]))) {
+    cli::cli_abort(
+      "{.arg item_kgdm} contains {.field product_kgdm_kgfm} outside \\
+       {.val (0, 1]}.",
+      class = "whep_invalid_residue_kgdm"
+    )
+  }
   out <- tibble::tibble(
-    item_cbs_code = as.integer(item_kgdm$item_cbs_code),
-    item_kgdm_kgfm = as.numeric(item_kgdm$product_kgdm_kgfm)
+    item_cbs_code = ic_raw,
+    item_kgdm_kgfm = ik_raw
   ) |>
     dplyr::filter(!is.na(.data$item_cbs_code), !is.na(.data$item_kgdm_kgfm))
   bad_val <- !is.finite(out$item_kgdm_kgfm) |
@@ -574,6 +649,12 @@ build_origin_residue_kgdm <- function(
     ,
     drop = FALSE
   ]
+  if (any(.is_nonfinite_val(bt$value))) {
+    cli::cli_abort(
+      "{.arg bilateral_trade} contains non-finite trade flows.",
+      class = "whep_invalid_bilateral_trade"
+    )
+  }
   if (any(!is.na(bt$value) & bt$value < 0)) {
     cli::cli_abort(
       "{.arg bilateral_trade} contains negative trade flows.",
@@ -660,6 +741,13 @@ build_origin_residue_kgdm <- function(
     ),
     .SDcols = "value"
   ]
+  if (any(!is.finite(agg[["value"]]))) {
+    cli::cli_abort(
+      "{.arg bilateral_trade} summed trade flows overflowed to non-finite \\
+       values.",
+      class = "whep_invalid_bilateral_trade"
+    )
+  }
   tibble::new_tibble(
     list(
       year = agg[["year"]],
@@ -791,6 +879,13 @@ build_origin_residue_kgdm <- function(
       by = c("year", "item_cbs_code", "exporter_polity_code"),
       .SDcols = c("val_w", "val")
     ]
+    if (any(!is.finite(reexp_agg[["val"]]))) {
+      cli::cli_abort(
+        "{.arg bilateral_trade} re-export flows overflowed to non-finite \\
+         values.",
+        class = "whep_invalid_bilateral_trade"
+      )
+    }
     reexp_vec <- reexp_agg[["val_w"]] / reexp_agg[["val"]]
     r_hit <- reexp_agg[
       edges_dt,
@@ -803,11 +898,11 @@ build_origin_residue_kgdm <- function(
   }
 
   has_re <- !has_dir & !is.na(reexp_kgdm)
-  eff_kgdm <- ifelse(has_dir, direct_kgdm, reexp_kgdm)
-  direct_t <- ifelse(has_dir, val, 0)
-  reexp_t <- ifelse(has_re, val, 0)
+  eff_kgdm <- dplyr::if_else(has_dir, direct_kgdm, reexp_kgdm)
+  direct_t <- dplyr::if_else(has_dir, val, 0)
+  reexp_t <- dplyr::if_else(has_re, val, 0)
   resolved_t <- direct_t + reexp_t
-  resolved_dm_t <- ifelse(!is.na(eff_kgdm), val * eff_kgdm, 0)
+  resolved_dm_t <- dplyr::if_else(!is.na(eff_kgdm), val * eff_kgdm, 0)
 
   agg_dt <- data.table::setDT(list(
     year = edges_dt[["year"]],
@@ -831,6 +926,12 @@ build_origin_residue_kgdm <- function(
   ]
 
   imp_t <- agg_dt[["bilateral_import_t"]]
+  if (any(!is.finite(imp_t))) {
+    cli::cli_abort(
+      "{.arg bilateral_trade} importer flows overflowed to non-finite values.",
+      class = "whep_invalid_bilateral_trade"
+    )
+  }
   res_t <- agg_dt[["resolved_t"]]
   res_dm <- agg_dt[["resolved_dm_t"]]
   tibble::new_tibble(
@@ -838,11 +939,15 @@ build_origin_residue_kgdm <- function(
       year = agg_dt[["year"]],
       polity_code = agg_dt[["importer_polity_code"]],
       item_cbs_code = agg_dt[["item_cbs_code"]],
-      import_kgdm_kgfm = ifelse(res_t > 0, res_dm / res_t, NA_real_),
+      import_kgdm_kgfm = dplyr::if_else(res_t > 0, res_dm / res_t, NA_real_),
       bilateral_import_t = imp_t,
       bilateral_direct_t = agg_dt[["bilateral_direct_t"]],
       bilateral_reexport_t = agg_dt[["bilateral_reexport_t"]],
-      bilateral_resolved_share = ifelse(imp_t > 0, res_t / imp_t, NA_real_)
+      bilateral_resolved_share = dplyr::if_else(
+        imp_t > 0,
+        res_t / imp_t,
+        NA_real_
+      )
     ),
     nrow = nrow(agg_dt)
   )
@@ -912,16 +1017,33 @@ build_origin_residue_kgdm <- function(
   total_supply <- prod_v + imp_v
   has_dom <- !is.na(dom_kgdm)
   has_imp <- !is.na(imp_kgdm)
-  raw_dom_share <- ifelse(
+  raw_dom_share <- dplyr::if_else(
     total_supply > 0,
     prod_v / total_supply,
-    ifelse(has_dom, 1, 0)
+    dplyr::if_else(has_dom, 1, 0)
   )
-  raw_imp_share <- ifelse(total_supply > 0, imp_v / total_supply, 0)
+  raw_imp_share <- dplyr::if_else(total_supply > 0, imp_v / total_supply, 0)
+  ovf <- !is.finite(total_supply)
+  if (any(ovf)) {
+    scale <- pmax(prod_v[ovf], imp_v[ovf])
+    p_s <- prod_v[ovf] / scale
+    i_s <- imp_v[ovf] / scale
+    denom <- p_s + i_s
+    raw_dom_share[ovf] <- p_s / denom
+    raw_imp_share[ovf] <- i_s / denom
+  }
   pure_dom <- raw_imp_share <= share_tol & raw_dom_share > share_tol
   pure_imp <- raw_dom_share <= share_tol & raw_imp_share > share_tol
-  domestic_share <- ifelse(pure_dom, 1, ifelse(pure_imp, 0, raw_dom_share))
-  import_share <- ifelse(pure_dom, 0, ifelse(pure_imp, 1, raw_imp_share))
+  domestic_share <- dplyr::if_else(
+    pure_dom,
+    1,
+    dplyr::if_else(pure_imp, 0, raw_dom_share)
+  )
+  import_share <- dplyr::if_else(
+    pure_dom,
+    0,
+    dplyr::if_else(pure_imp, 1, raw_imp_share)
+  )
 
   dom_needed <- domestic_share > 0
   imp_needed <- import_share > 0
@@ -958,8 +1080,8 @@ build_origin_residue_kgdm <- function(
     }
   }
 
-  eff_dom <- ifelse(has_dom, dom_kgdm, item_kgdm)
-  eff_imp <- ifelse(has_imp, imp_kgdm, item_kgdm)
+  eff_dom <- dplyr::if_else(has_dom, dom_kgdm, item_kgdm)
+  eff_imp <- dplyr::if_else(has_imp, imp_kgdm, item_kgdm)
   blended <- rep.int(NA_real_, n_c)
   m_dom <- !imp_needed & has_dom
   m_imp <- !dom_needed & imp_needed & has_imp
@@ -970,32 +1092,32 @@ build_origin_residue_kgdm <- function(
     dom_kgdm[m_mix] +
     import_share[m_mix] * imp_kgdm[m_mix]
 
-  fallback_kgdm <- ifelse(
+  fallback_kgdm <- dplyr::if_else(
     total_supply > 0,
     domestic_share * eff_dom + import_share * eff_imp,
     item_kgdm
   )
   res_kgdm <- if (unresolved_policy == "item_fallback") {
-    ifelse(is_unresolved, fallback_kgdm, blended)
+    dplyr::if_else(is_unresolved, fallback_kgdm, blended)
   } else {
-    ifelse(is_unresolved, NA_real_, blended)
+    dplyr::if_else(is_unresolved, NA_real_, blended)
   }
   unres_label <- if (unresolved_policy == "item_fallback") {
     "item_fallback"
   } else {
     "unresolved_na"
   }
-  method_dm <- ifelse(
+  method_dm <- dplyr::if_else(
     is_unresolved,
     unres_label,
-    ifelse(
+    dplyr::if_else(
       !imp_needed,
       "domestic_mix",
-      ifelse(!dom_needed, "import_origin_mix", "mixed_origin_mix")
+      dplyr::if_else(!dom_needed, "import_origin_mix", "mixed_origin_mix")
     )
   )
   feed_fm <- cbs_norm$feed_fm_t
-  feed_dm <- ifelse(!is.na(feed_fm), feed_fm * res_kgdm, NA_real_)
+  feed_dm <- dplyr::if_else(!is.na(feed_fm), feed_fm * res_kgdm, NA_real_)
 
   tibble::new_tibble(
     list(
@@ -1020,6 +1142,19 @@ build_origin_residue_kgdm <- function(
 }
 
 .assert_origin_residue_bounds <- function(tbl) {
+  if (
+    !is.character(tbl$method_residue_dm) ||
+      anyNA(tbl$method_residue_dm) ||
+      !is.numeric(tbl$domestic_share) ||
+      !is.numeric(tbl$import_share) ||
+      any(!is.finite(tbl$domestic_share)) ||
+      any(!is.finite(tbl$import_share))
+  ) {
+    cli::cli_abort(
+      "Origin residue table has invalid share or provenance column types.",
+      class = "whep_invalid_residue_kgdm"
+    )
+  }
   resolved <- !is.na(tbl$residue_kgdm_kgfm)
   if (!any(resolved)) {
     return(invisible(tbl))
@@ -1115,14 +1250,14 @@ build_origin_residue_kgdm <- function(
 ) {
   unresolved_policy <- rlang::arg_match(unresolved_policy)
   if (is.null(residue_kgdm)) {
-    return(x)
+    return(.as_clean_tibble(x))
   }
   feed_items_int <- as.integer(feed_items)
   item_int <- as.integer(x$item_cbs_code)
   res_idx <- which(!is.na(item_int) & item_int %in% feed_items_int)
   if (length(res_idx) == 0L) {
     .ensure_residue_dm_polity(x)
-    out <- x
+    out <- .as_clean_tibble(x)
     if (isTRUE(add_provenance)) {
       out$method_residue_dm <- rep.int(NA_character_, nrow(out))
     }
@@ -1140,12 +1275,22 @@ build_origin_residue_kgdm <- function(
   k_item <- as.integer(kgdm_keyed$item_cbs_code)
   k_val <- as.numeric(kgdm_keyed$residue_kgdm_kgfm)
   k_ok <- !is.na(k_yr) & !is.na(k_pol) & !is.na(k_item)
+  k_v_ok <- k_val[k_ok]
+  bad_k_val <- is.nan(k_v_ok) |
+    (!is.na(k_v_ok) & (!is.finite(k_v_ok) | k_v_ok <= 0 | k_v_ok > 1))
+  if (any(bad_k_val)) {
+    cli::cli_abort(
+      "{.arg residue_kgdm} contains {.field residue_kgdm_kgfm} outside \\
+       {.val (0, 1]}.",
+      class = "whep_invalid_residue_kgdm"
+    )
+  }
 
   has_method <- rlang::has_name(kgdm_keyed, "method_residue_dm")
   k_meth <- if (has_method) {
     as.character(kgdm_keyed$method_residue_dm)
   } else {
-    ifelse(!is.na(k_val), "domestic_mix", NA_character_)
+    dplyr::if_else(!is.na(k_val), "domestic_mix", NA_character_)
   }
 
   matched_val <- rep.int(NA_real_, length(res_idx))
@@ -1199,7 +1344,7 @@ build_origin_residue_kgdm <- function(
     }
   }
 
-  out <- x
+  out <- .as_clean_tibble(x)
   if (unresolved_policy == "na") {
     out$product_kgdm_kgfm[res_idx] <- matched_val
   } else {
@@ -1215,7 +1360,7 @@ build_origin_residue_kgdm <- function(
     } else {
       "unresolved_na"
     }
-    prov[res_idx] <- ifelse(gap, unres_lbl, matched_meth)
+    prov[res_idx] <- dplyr::if_else(gap, unres_lbl, matched_meth)
     out$method_residue_dm <- prov
   }
   whep_carry_access(out, x, residue_kgdm)

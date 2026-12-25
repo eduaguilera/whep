@@ -7,9 +7,10 @@
 \format{
 A tibble with columns:
 \describe{
-\item{land_use}{Land-use class: \code{"cropland"}, \code{"grassland"} or
-\code{"natural"} (matched case-insensitively; a class absent from the
-table, such as \code{"urban"}, is treated as bare soil).}
+\item{land_use}{Land-use class: \code{"cropland"},
+\code{"woody_cropland"}, \code{"grassland"} or \code{"natural"}
+(matched case-insensitively; a class absent from the table, such as
+\code{"urban"}, is treated as bare soil).}
 \item{months_from_peak}{Signed month offset from the warmest month of the
 cell-year (integer \code{-5} to \code{6}; \code{0} is the peak-canopy
 mid-season month).}
@@ -58,9 +59,10 @@ late-season stages): a low establishment cover during the initial stage
 (about 10 percent ground cover), rising through the development stage to an
 effective full canopy at mid-season (the peak, offset 0), then declining
 through late-season senescence, with the remaining fallow/off-season months
-at a low bare-soil cover. Grassland and natural land carry a sustained high
-perennial cover in every month (no bare fallow period), following the RothC
-convention that permanent vegetation is treated as covered year-round.
+at a low bare-soil cover. Woody cropland, grassland and natural land carry a
+sustained high perennial cover in every month (no bare fallow period),
+following the RothC convention that permanent vegetation is treated as
+covered year-round.
 }
 \examples{
 soc_soil_cover_curve

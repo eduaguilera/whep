@@ -8,19 +8,20 @@
 #' Soil organic carbon turnover parameters by model.
 #'
 #' @description
-#' Per-model structural parameters for the five soil organic carbon
+#' Per-model structural parameters for the six soil organic carbon
 #' turnover models ported in Module B: HSOC (Spain two-pool plus inert
 #' organic matter), RothC (five pools), ICBM (two pools), AMG (active
-#' plus stable), and Century (five pools). Stored in long form so a
-#' builder can assemble each model's pool rate constants, initial pool
-#' fractions, inter-pool transfer fractions, and texture/lignin
-#' defaults. Climate rate modifiers are model-native and live in the
-#' turnover functions, not in this table.
+#' plus stable), Century (five pools), and LPJmL (fast and slow soil
+#' pools plus litter split). Stored in long form so a builder can
+#' assemble each model's pool rate constants, initial pool fractions,
+#' inter-pool transfer fractions, and texture/lignin defaults. Climate
+#' rate modifiers are model-native and live in the turnover functions,
+#' not in this table.
 #'
 #' @format A tibble in long form with columns:
 #' \describe{
 #'   \item{model}{Model namespace: one of \code{"hsoc"}, \code{"rothc"},
-#'     \code{"icbm"}, \code{"amg"}, \code{"century"}.}
+#'     \code{"icbm"}, \code{"amg"}, \code{"century"}, \code{"lpjml"}.}
 #'   \item{component}{Pool or structural component the parameter belongs
 #'     to (e.g. \code{"fresh"}, \code{"dpm"}, \code{"young"},
 #'     \code{"active"}, \code{"str"}, \code{"defaults"}).}
@@ -61,6 +62,12 @@
 #'   content for use in the Rothamsted carbon model. *Soil Biology and
 #'   Biochemistry*, 30(8-9), 1207-1211.
 #'   \doi{10.1016/S0038-0717(97)00256-3}.
+#'   LPJmL: Schaphoff, S., von Bloh, W., Rammig, A., Thonicke, K.,
+#'   Biemans, H., Forkel, M., ... Waha, K. (2018). LPJmL4 - a dynamic
+#'   global vegetation model with managed land - Part 1: Model
+#'   description. *Geoscientific Model Development*, 11, 1343-1375.
+#'   \doi{10.5194/gmd-11-1343-2018}, with WHEP LPJmL 6.1.1 run
+#'   configuration values.
 #'
 #' @examples
 #' soc_turnover_params
@@ -215,15 +222,17 @@
 #' (about 10 percent ground cover), rising through the development stage to an
 #' effective full canopy at mid-season (the peak, offset 0), then declining
 #' through late-season senescence, with the remaining fallow/off-season months
-#' at a low bare-soil cover. Grassland and natural land carry a sustained high
-#' perennial cover in every month (no bare fallow period), following the RothC
-#' convention that permanent vegetation is treated as covered year-round.
+#' at a low bare-soil cover. Woody cropland, grassland and natural land carry a
+#' sustained high perennial cover in every month (no bare fallow period),
+#' following the RothC convention that permanent vegetation is treated as
+#' covered year-round.
 #'
 #' @format A tibble with columns:
 #' \describe{
-#'   \item{land_use}{Land-use class: \code{"cropland"}, \code{"grassland"} or
-#'     \code{"natural"} (matched case-insensitively; a class absent from the
-#'     table, such as \code{"urban"}, is treated as bare soil).}
+#'   \item{land_use}{Land-use class: \code{"cropland"},
+#'     \code{"woody_cropland"}, \code{"grassland"} or \code{"natural"}
+#'     (matched case-insensitively; a class absent from the table, such as
+#'     \code{"urban"}, is treated as bare soil).}
 #'   \item{months_from_peak}{Signed month offset from the warmest month of the
 #'     cell-year (integer \code{-5} to \code{6}; \code{0} is the peak-canopy
 #'     mid-season month).}
@@ -349,9 +358,10 @@
 #' nitrogen source. Mediterranean factors follow the Cayuela et al.
 #' (2017) meta-analysis for synthetic, solid and liquid sources and the
 #' IPCC (2019) dry-area values for excreta; Atlantic factors follow the
-#' IPCC (2019) wet-area values. Missing factors mark sources whose N2O
-#' is not modelled through this pathway in the Mediterranean (recycled
-#' organic fertilisers, soil organic matter, human-population N).
+#' IPCC (2019) wet-area values. Mediterranean solid-organic pathways
+#' (recycled organic fertilisers, soil organic matter, and
+#' human-population N) carry a modifying factor of \code{0} rather than
+#' \code{NA}.
 #'
 #' @format A tibble with columns:
 #' \describe{
@@ -363,8 +373,8 @@
 #'     read, with a deprecation warning).}
 #'   \item{climate}{Climate zone: \code{"MED"} or \code{"ATL"}.}
 #'   \item{mf}{Multiplicative modifying factor on the N2O emission
-#'     factor; \code{NA} where the source is not modelled through this
-#'     pathway.}
+#'     factor (\code{0} for Mediterranean solid-organic streams:
+#'     \code{"Recycling"}, \code{"SOM"}, and \code{"Human"}).}
 #'   \item{source}{Provenance note transcribed from the coefficient
 #'     workbook (Cayuela et al. 2017 or IPCC 2019).}
 #' }
@@ -542,6 +552,10 @@
 #' of its erosion slope factor. \code{water_flux_floor_mm} is the lowest
 #' drainage or total runoff accepted as a float residue of zero, shared by
 #' the Meisinger and IMAGE-GNM checks of [calculate_n_leaching()].
+#' \code{som_soc_factor_pribyl} and \code{som_soc_factor_conventional}
+#' convert soil organic carbon to soil organic matter, and
+#' \code{root_depth_topsoil_cm} gives the HWSD v1.2 topsoil root-zone
+#' depth option for the Meisinger transport method.
 #'
 #' @format A tibble with columns:
 #' \describe{
@@ -560,7 +574,10 @@
 #'     \code{"image_gnm_erosion_slope_offset"},
 #'     \code{"image_gnm_erosion_slope_range"},
 #'     \code{"image_gnm_erosion_slope_intercept"},
-#'     \code{"image_gnm_erosion_slope_rate"}.}
+#'     \code{"image_gnm_erosion_slope_rate"},
+#'     \code{"som_soc_factor_pribyl"},
+#'     \code{"som_soc_factor_conventional"},
+#'     \code{"root_depth_topsoil_cm"}.}
 #'   \item{value}{Numeric value of the constant.}
 #'   \item{description}{Human-readable description of the constant.}
 #' }
@@ -598,7 +615,11 @@
 #'   slope factor \code{a + b / (1 + exp(c - d S / 1000))} with
 #'   \code{a = -1.5}, \code{b = 17}, \code{c = 2.3} and \code{d = 6.1}: the
 #'   authors' code, \code{n_erosion.py}, line 50, for the soil loss of
-#'   Cerdan et al. (2010) the paper cites on p. 4052.
+#'   Cerdan et al. (2010) the paper cites on p. 4052. SOM-to-SOC conversion
+#'   factors 2 and 1.724: Pribyl, D. W. (2010), *Geoderma*, 156, 75-83,
+#'   \doi{10.1016/j.geoderma.2010.02.003}; Minasny et al. (2020), *Geoderma
+#'   Regional*, 22, e00306, p. 4. Topsoil root-zone depth 30 cm: HWSD v1.2
+#'   topsoil layer (0-30 cm; FAO/IIASA/ISRIC/ISSCAS/JRC 2012).
 #'
 #' @examples
 #' n_attenuation_constants

@@ -207,6 +207,7 @@ test_that("fertiliser_n2o_modifiers transcribes the MF anchors", {
   testthat::expect_equal(mf("Synthetic", "ATL"), 1.60)
   # The MED solid-organic streams are the DOI-verified 0.00, not NA (a missing
   # value would make calculate_soil_n2o(method = "aguilera") return NA).
+  testthat::expect_false(anyNA(whep::fertiliser_n2o_modifiers))
   testthat::expect_equal(mf("Recycling", "MED"), 0.00)
   testthat::expect_equal(mf("SOM", "MED"), 0.00)
   testthat::expect_equal(mf("Human", "MED"), 0.00)
@@ -401,6 +402,10 @@ test_that("n_attenuation_constants transcribes A_CN and indirect EFs", {
   testthat::expect_equal(lookup[["som_soc_factor_pribyl"]], 2)
   testthat::expect_equal(lookup[["som_soc_factor_conventional"]], 1.724)
   testthat::expect_equal(lookup[["root_depth_topsoil_cm"]], 30)
+  testthat::expect_identical(nrow(whep::n_attenuation_constants), 26L)
+  testthat::expect_false(
+    anyDuplicated(whep::n_attenuation_constants$constant) > 0L
+  )
 })
 
 test_that("image_gnm_runoff_factors transcribes the authors' runoff inputs", {
