@@ -832,6 +832,7 @@ reference:
     Estimate livestock feed demand and allocate it against feed availability.
   contents:
   - redistribute_feed
+  - diagnose_grass_shortage
   - build_origin_residue_kgdm
 - subtitle: Feed coefficient tables
   desc: >

@@ -16,7 +16,9 @@ build_feed_intake_local(
   grass_availability = NULL,
   grass_availability_path = NULL,
   feed_eligibility = c("feed_table", "none"),
-  feed_loss = c("wirsenius", "flat", "none")
+  feed_loss = c("wirsenius", "flat", "none"),
+  grass_shortage = c("drop", "polity_room", "polity_room_and_beyond"),
+  format = c("cbs", "redistribute")
 )
 }
 \arguments{
@@ -76,11 +78,38 @@ applies 10\% to every item, the unsourced factor used before whep#1420.
 \code{"none"} takes the \code{feed} element as intake. Grass from the grassland
 sink and scavenging are not Commodity Balance Sheet items and carry no
 loss under any method.}
+
+\item{grass_shortage}{How to handle cellular grass demand that remains unmet
+after own-cell capping and immediate-neighbour border grazing (whep#1864).
+Recorded in \code{method_grass_shortage}:
+\itemize{
+\item \code{"drop"} (default): keep the own-cell plus neighbour-grazing ceiling;
+any remaining unmet grass demand stays dropped (legacy behaviour).
+\item \code{"polity_room"}: meet remaining unmet grass demand from unused grass in
+other cells of the same polity, weighted proportionally to each cell's
+remaining spare grass (booked on donor cells as \verb{9_grass_polity_room},
+strictly conserving polity grass availability and never crossing
+borders).
+\item \code{"polity_room_and_beyond"}: apply \code{"polity_room"} first, then book any
+still-unmet grass demand on the animals' own cells as separate
+\verb{10_grass_beyond_estimate} rows so total local intake matches the
+national run while keeping the beyond-estimate gap visible.
+}}
+
+\item{format}{Output schema to return:
+\itemize{
+\item \code{"cbs"} (default): the reshaped per-animal Commodity Balance Sheet view
+plus \code{sub_territory} (0.5-degree cell) and \code{method_grass_shortage}.
+\item \code{"redistribute"}: the canonical \code{\link[=redistribute_feed]{redistribute_feed()}} per-cell schema
+carrying \code{hierarchy_level} (including \verb{9_grass_polity_room} and
+\verb{10_grass_beyond_estimate} when selected) and \code{method_grass_shortage}.
+}}
 }
 \value{
-When \code{out_dir} is \code{NULL}, a tibble in the \code{get_feed_intake(format = "cbs")}
-contract plus a \code{sub_territory} (0.5-degree cell) column. Otherwise,
-invisibly, the written file paths.
+When \code{out_dir} is \code{NULL}, a tibble in the requested \code{format} (\code{"cbs"} by
+default, carrying \code{sub_territory} and \code{method_grass_shortage}; or
+\code{"redistribute"} carrying \code{hierarchy_level} and \code{method_grass_shortage}).
+Otherwise, invisibly, the written file paths.
 }
 \description{
 Runs the \code{redistribute_feed} local path (0.5-degree cell grain) one year
@@ -135,4 +164,5 @@ column.
 
 \examples{
 build_feed_intake_local(example = TRUE)
+build_feed_intake_local(example = TRUE, format = "redistribute")
 }
