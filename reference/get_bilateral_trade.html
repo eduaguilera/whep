@@ -48,7 +48,7 @@
 <span>  example <span class="op">=</span> <span class="cn">FALSE</span>,</span>
 <span>  cbs <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  method_items_not_in_cbs <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"drop"</span>, <span class="st">"keep"</span>, <span class="st">"abort"</span><span class="op">)</span>,</span>
-<span>  method_seed_unit <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"target"</span>, <span class="st">"tonnes"</span><span class="op">)</span></span>
+<span>  method_seed_unit <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"target"</span>, <span class="st">"tonnes"</span>, <span class="st">"match_single_unit"</span><span class="op">)</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -91,6 +91,11 @@ tonnes for everything else.</p></li>
 <li><p><code>"tonnes"</code>: seed every matrix from its tonnes rows only, the
 behaviour before whep#1031. A live-animal (year, item) with no
 tonnes rows gets no matrix at all.</p></li>
+<li><p><code>"match_single_unit"</code>: seed from tonnes whenever a <code>(year, item)</code>
+group carries any tonnes row (dropping non-mass rows so units never
+mix); when a group has zero tonnes rows and all observed rows share a
+single non-tonnes physical unit (such as <code>"heads"</code>), keep that
+homogeneous unit as its seed; refuse mixed non-tonnes groups.</p></li>
 </ul><p><code>example = TRUE</code> always returns the <code>"target"</code> fixture.</p></dd>
 
 </dl></div>
@@ -129,8 +134,14 @@ is holding.</p></li>
 <li><p><code>unit</code>: the denomination of the matrix values, taken from the CBS
 margins it was balanced onto: <code>"tonnes"</code>, or <code>"heads"</code> for the live
 animals. A matrix balanced onto its own reported flows
-(<code>has_cbs_totals == FALSE</code>) is seeded from, and so denominated in,
-tonnes.</p></li>
+(<code>has_cbs_totals == FALSE</code>) takes the unit of its seed (<code>"tonnes"</code>
+under <code>"target"</code> and <code>"tonnes"</code>, or the single homogeneous <code>seed_unit</code>
+under <code>"match_single_unit"</code>).</p></li>
+<li><p><code>seed_unit</code>: the physical unit (<code>"tonnes"</code> or <code>"heads"</code>) of the
+observed bilateral seed rows that supplied partner structure before
+balancing. Matches <code>unit</code> under <code>"target"</code>, is always <code>"tonnes"</code> under
+<code>"tonnes"</code>, and is <code>"heads"</code> for homogeneous head-only groups under
+<code>"match_single_unit"</code>.</p></li>
 <li><p><code>method_seed_unit</code>: the seed-unit method chosen, see
 <code>method_seed_unit</code>.</p></li>
 </ul><p>The step by step approach to obtain this data tries to follow the FABIO
@@ -414,7 +425,7 @@ versions differ by 0.056%.</p>
     <div class="section level2">
     <h2 id="ref-examples">Examples<a class="anchor" aria-label="anchor" href="#ref-examples"></a></h2>
     <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="fu">get_bilateral_trade</span><span class="op">(</span>example <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 10 × 7</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 10 × 8</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>     year item_cbs_code bilateral_trade   has_cbs_totals method_items_not_in_cbs</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>    <span style="color: #949494; font-style: italic;">&lt;int&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;list&gt;</span>            <span style="color: #949494; font-style: italic;">&lt;lgl&gt;</span>          <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                  </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 1</span>  <span style="text-decoration: underline;">2</span>003          <span style="text-decoration: underline;">2</span>552 <span style="color: #949494;">&lt;dbl [187 × 187]&gt;</span> TRUE           drop                   </span>
@@ -427,7 +438,7 @@ versions differ by 0.056%.</p>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 8</span>  <span style="text-decoration: underline;">2</span>003          <span style="text-decoration: underline;">2</span>613 <span style="color: #949494;">&lt;dbl [187 × 187]&gt;</span> TRUE           drop                   </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;"> 9</span>  <span style="text-decoration: underline;">2</span>018          <span style="text-decoration: underline;">2</span>671 <span style="color: #949494;">&lt;dbl [187 × 187]&gt;</span> TRUE           drop                   </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">10</span>  <span style="text-decoration: underline;">2</span>021          <span style="text-decoration: underline;">2</span>582 <span style="color: #949494;">&lt;dbl [187 × 187]&gt;</span> TRUE           drop                   </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 2 more variables: unit &lt;chr&gt;, method_seed_unit &lt;chr&gt;</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 3 more variables: unit &lt;chr&gt;, seed_unit &lt;chr&gt;, method_seed_unit &lt;chr&gt;</span></span>
 </code></pre></div>
     </div>
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>

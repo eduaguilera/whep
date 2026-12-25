@@ -757,6 +757,8 @@ Bilateral trade datasets.
 
 - [`get_bilateral_trade()`](https://eduaguilera.github.io/whep/reference/get_bilateral_trade.md)
   : Bilateral trade data
+- [`diagnose_head_trade_seeding()`](https://eduaguilera.github.io/whep/reference/diagnose_head_trade_seeding.md)
+  : Diagnose head-denominated bilateral trade seeding
 
 ### Nitrogen cycles
 

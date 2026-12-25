@@ -9,7 +9,7 @@ get_bilateral_trade(
   example = FALSE,
   cbs = NULL,
   method_items_not_in_cbs = c("drop", "keep", "abort"),
-  method_seed_unit = c("target", "tonnes")
+  method_seed_unit = c("target", "tonnes", "match_single_unit")
 )
 ```
 
@@ -60,6 +60,12 @@ get_bilateral_trade(
   - `"tonnes"`: seed every matrix from its tonnes rows only, the
     behaviour before whep#1031. A live-animal (year, item) with no
     tonnes rows gets no matrix at all.
+
+  - `"match_single_unit"`: seed from tonnes whenever a `(year, item)`
+    group carries any tonnes row (dropping non-mass rows so units never
+    mix); when a group has zero tonnes rows and all observed rows share
+    a single non-tonnes physical unit (such as `"heads"`), keep that
+    homogeneous unit as its seed; refuse mixed non-tonnes groups.
 
   `example = TRUE` always returns the `"target"` fixture.
 
@@ -117,8 +123,15 @@ following columns:
 - `unit`: the denomination of the matrix values, taken from the CBS
   margins it was balanced onto: `"tonnes"`, or `"heads"` for the live
   animals. A matrix balanced onto its own reported flows
-  (`has_cbs_totals == FALSE`) is seeded from, and so denominated in,
-  tonnes.
+  (`has_cbs_totals == FALSE`) takes the unit of its seed (`"tonnes"`
+  under `"target"` and `"tonnes"`, or the single homogeneous `seed_unit`
+  under `"match_single_unit"`).
+
+- `seed_unit`: the physical unit (`"tonnes"` or `"heads"`) of the
+  observed bilateral seed rows that supplied partner structure before
+  balancing. Matches `unit` under `"target"`, is always `"tonnes"` under
+  `"tonnes"`, and is `"heads"` for homogeneous head-only groups under
+  `"match_single_unit"`.
 
 - `method_seed_unit`: the seed-unit method chosen, see
   `method_seed_unit`.
@@ -459,7 +472,7 @@ versions differ by 0.056%.
 
 ``` r
 get_bilateral_trade(example = TRUE)
-#> # A tibble: 10 × 7
+#> # A tibble: 10 × 8
 #>     year item_cbs_code bilateral_trade   has_cbs_totals method_items_not_in_cbs
 #>    <int>         <dbl> <list>            <lgl>          <chr>                  
 #>  1  2003          2552 <dbl [187 × 187]> TRUE           drop                   
@@ -472,5 +485,5 @@ get_bilateral_trade(example = TRUE)
 #>  8  2003          2613 <dbl [187 × 187]> TRUE           drop                   
 #>  9  2018          2671 <dbl [187 × 187]> TRUE           drop                   
 #> 10  2021          2582 <dbl [187 × 187]> TRUE           drop                   
-#> # ℹ 2 more variables: unit <chr>, method_seed_unit <chr>
+#> # ℹ 3 more variables: unit <chr>, seed_unit <chr>, method_seed_unit <chr>
 ```
