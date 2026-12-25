@@ -2374,6 +2374,20 @@ utils::globalVariables(
     ".hwsd_den",
     ".na_s",
     ".na_v",
+    # key_lattice.R, row_evidence.R, footprint_paths.R, footprint_grazing.R —
+    # data.table NSE columns for vectorized key-lattice, conflict, product-
+    # stage, and grazing-allocation hot paths
+    ".kl_in_w",
+    "n_keys",
+    ".re_v",
+    ".re_s",
+    "product_share",
+    "product_total",
+    "product_value",
+    ".gz_pos",
+    ".gz_alloc",
+    "land_animal",
+    "output_share",
     NULL
   )
 )

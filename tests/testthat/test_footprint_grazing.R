@@ -570,3 +570,68 @@ testthat::test_that("unmatched eligible livestock_production aborts instead of d
   )
   testthat::expect_equal(nrow(out_empty), 0L)
 })
+
+testthat::test_that("vectorized grazing allocation harmonizes keys, splits zero-intake equally, and carries restricted provenance", {
+  tag <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  inp <- .grazing_inputs()
+
+  # Double year in grass_land joins cleanly against integer year in intake/prod.
+  grass_dbl <- dplyr::mutate(inp$grass_land, year = as.numeric(year)) |>
+    whep::whep_carry_access(tag)
+  out_r <- whep::allocate_grazing_to_products(
+    grass_dbl,
+    inp$grazer_intake,
+    inp$livestock_production
+  )
+  testthat::expect_true(inherits(out_r, "whep_restricted_tbl"))
+  testthat::expect_null(attr(out_r, ".internal.selfref"))
+  testthat::expect_equal(sum(out_r$value), 100, tolerance = 1e-12)
+
+  # Restricted provenance from grazer_intake or livestock_production also carries.
+  out_r2 <- whep::allocate_grazing_to_products(
+    inp$grass_land,
+    whep::whep_carry_access(inp$grazer_intake, tag),
+    inp$livestock_production
+  )
+  out_r3 <- whep::allocate_grazing_to_products(
+    inp$grass_land,
+    inp$grazer_intake,
+    whep::whep_carry_access(inp$livestock_production, tag)
+  )
+  testthat::expect_true(inherits(out_r2, "whep_restricted_tbl"))
+  testthat::expect_true(inherits(out_r3, "whep_restricted_tbl"))
+
+  # A polity with zero intake alongside a polity with positive intake gets equal
+  # split across its animals (.safe_share fallback), conserving total land.
+  grass_2 <- dplyr::bind_rows(
+    inp$grass_land,
+    tibble::tibble(year = 2010L, polity_code = "BRA-1909-2025", value = 60)
+  )
+  intake_2 <- dplyr::bind_rows(
+    inp$grazer_intake,
+    tibble::tibble(
+      year = 2010L,
+      polity_code = "BRA-1909-2025",
+      live_anim_code = c(960L, 976L),
+      value = c(0, -5)
+    )
+  )
+  prod_2 <- dplyr::bind_rows(
+    inp$livestock_production,
+    tibble::tibble(
+      year = 2010L,
+      polity_code = "BRA-1909-2025",
+      live_anim_code = c(960L, 976L),
+      item_cbs_code = c(2848L, 2732L),
+      value = c(10, 10)
+    )
+  )
+  out_eq <- whep::allocate_grazing_to_products(grass_2, intake_2, prod_2)
+  bra <- out_eq |>
+    dplyr::filter(polity_code == "BRA-1909-2025") |>
+    dplyr::arrange(item_cbs_code)
+  testthat::expect_equal(bra$value, c(30, 30), tolerance = 1e-12)
+  testthat::expect_equal(sum(out_eq$value), 160, tolerance = 1e-12)
+})

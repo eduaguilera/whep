@@ -560,3 +560,76 @@ test_that("a seam schema skips the NA rule on an untyped key", {
   expect_equal(schema$columns[[1]]$type, "any")
   expect_equal(nrow(whep::check_table_schema(data, schema)), 0L)
 })
+
+test_that("fast schema checks match edge cases and preserve restricted class", {
+  schema <- list(
+    columns = list(
+      list(
+        name = "id",
+        type = "character",
+        allow_missing = FALSE,
+        unique = TRUE
+      ),
+      list(name = "d", type = "double", min = 0, max = 10),
+      list(name = "dt", type = "Date", min = as.Date("2020-01-01")),
+      list(name = "cat", type = "character", allowed = c("a", "b")),
+      list(name = "code", type = "integer", allowed = c(1L, 2L))
+    ),
+    key = c("id", "code")
+  )
+
+  # All-NA bounded columns produce no spurious min/max warnings or violations.
+  all_na <- tibble::tibble(
+    id = c("x", "y"),
+    d = c(NA_real_, NaN),
+    dt = as.Date(c(NA, NA)),
+    cat = c("a", NA_character_),
+    code = c(1L, NA_integer_)
+  )
+  expect_no_warning(
+    diags_clean <- whep::check_table_schema(all_na, schema)
+  )
+  expect_equal(nrow(diags_clean), 0L)
+  expect_null(attr(diags_clean, ".internal.selfref"))
+
+  # Multi-copy duplicates, Inf/-Inf, Date bounds, and allowed violations.
+  dirty <- tibble::tibble(
+    id = c("k1", "k1", "k1", "k2"),
+    d = c(-Inf, 5, Inf, NaN),
+    dt = as.Date(c("2019-12-31", "2020-01-01", NA, "2021-01-01")),
+    cat = c("a", "bad", NA_character_, "b"),
+    code = c(1L, 1L, 1L, 99L)
+  )
+  diags <- whep::check_table_schema(dirty, schema)
+  expect_null(attr(diags, ".internal.selfref"))
+  expect_equal(
+    diags$row[diags$rule == "duplicate_value"],
+    c(1L, 2L, 3L)
+  )
+  expect_equal(
+    diags$row[diags$rule == "duplicate_key"],
+    c(1L, 2L, 3L)
+  )
+  expect_equal(diags$row[diags$rule == "below_min"], c(1L, 1L))
+  expect_equal(diags$row[diags$rule == "above_max"], 3L)
+  expect_equal(diags$row[diags$rule == "not_allowed"], c(2L, 4L))
+
+  # Factor/non-atomic key column falls back cleanly without error.
+  fac_schema <- list(
+    columns = list(list(name = "f", type = "any")),
+    key = "f"
+  )
+  fac_tbl <- tibble::tibble(f = factor(c("a", "b", "a")))
+  fac_diags <- whep::check_table_schema(fac_tbl, fac_schema)
+  expect_equal(fac_diags$rule, c("duplicate_key", "duplicate_key"))
+  expect_equal(fac_diags$row, c(1L, 3L))
+
+  # assert_table_schema() preserves whep_restricted_tbl class untouched.
+  tag <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  r_tbl <- whep::whep_carry_access(all_na, tag)
+  out <- whep::assert_table_schema(r_tbl, schema)
+  expect_true(inherits(out, "whep_restricted_tbl"))
+  expect_identical(out, r_tbl)
+})

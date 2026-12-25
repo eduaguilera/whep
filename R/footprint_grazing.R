@@ -92,8 +92,11 @@ allocate_grazing_to_products <- function(
 
   land_by_animal <- .grazing_land_to_animal(grass_land, grazer_intake)
   weights <- .grazing_output_weights(livestock_production, products)
-  .grazing_land_to_products(land_by_animal, weights) |>
-    dplyr::mutate(method_allocation = products)
+  out <- .grazing_land_to_products(land_by_animal, weights)
+  cols <- as.list(out)
+  cols$method_allocation <- rep(products, nrow(out))
+  tibble::new_tibble(cols, nrow = nrow(out)) |>
+    whep_carry_access(grass_land, grazer_intake, livestock_production)
 }
 
 .grazing_norm_table <- function(df) {
@@ -189,45 +192,114 @@ build_grazing_feed_footprint <- function(
     dplyr::select("polity_code", "item_cbs_code", "value")
 
   out_items <- sort(unique(extension$item_cbs_code))
-  prod_wide <- production |>
-    dplyr::filter(.data$item_cbs_code %in% out_items) |>
-    dplyr::summarise(
-      value = sum(.data$value),
-      .by = c("year", "polity_code", "item_cbs_code")
-    ) |>
-    dplyr::select("polity_code", "item_cbs_code", "value")
+  prod_dt <- .gz_shallow_dt(
+    production,
+    c("year", "polity_code", "item_cbs_code", "value")
+  )
+  prod_sub <- prod_dt[item_cbs_code %in% out_items]
+  prod_agg <- prod_sub[,
+    .(value = sum(value)),
+    by = c("year", "polity_code", "item_cbs_code")
+  ]
+  prod_wide <- tibble::new_tibble(
+    list(
+      polity_code = prod_agg[["polity_code"]],
+      item_cbs_code = prod_agg[["item_cbs_code"]],
+      value = prod_agg[["value"]]
+    ),
+    nrow = nrow(prod_agg)
+  ) |>
+    whep_carry_access(production)
   trade <- data$trade %||% .grazing_meat_trade(year, out_items)
 
   compute_footprint_balance(prod_wide, trade, extension) |>
-    dplyr::mutate(method = "grazing_feed_allocation")
+    dplyr::mutate(method = "grazing_feed_allocation") |>
+    whep_carry_access(grass_land, grazer_intake, production, trade)
 }
 
 # --- Allocation helpers ---
+
+.gz_shallow_dt <- function(df, cols) {
+  lst <- stats::setNames(
+    lapply(cols, function(col) .subset2(df, col)),
+    cols
+  )
+  data.table::setDT(lst)
+}
+
+.gz_harmonize_keys <- function(dt_a, dt_b, cols) {
+  for (col in cols) {
+    va <- dt_a[[col]]
+    vb <- dt_b[[col]]
+    if (identical(typeof(va), typeof(vb)) && identical(class(va), class(vb))) {
+      next
+    }
+    ptype <- vctrs::vec_ptype_common(va, vb)
+    data.table::set(dt_a, j = col, value = vctrs::vec_cast(va, ptype))
+    data.table::set(dt_b, j = col, value = vctrs::vec_cast(vb, ptype))
+  }
+  invisible(NULL)
+}
 
 # Pool grazing land per polity and split it across grazing animals by
 # their share of total forage intake. Conserves the per-polity land
 # total whenever any animal fed there.
 .grazing_land_to_animal <- function(grass_land, grazer_intake) {
-  land <- grass_land |>
-    dplyr::summarise(
-      land = sum(.data$value, na.rm = TRUE),
-      .by = c("year", "polity_code")
-    )
-  intake <- grazer_intake |>
-    dplyr::summarise(
-      intake = sum(.data$value, na.rm = TRUE),
-      .by = c("year", "polity_code", "live_anim_code")
-    )
+  land_dt <- .gz_shallow_dt(grass_land, c("year", "polity_code", "value"))
+  land <- land_dt[,
+    .(land = sum(value, na.rm = TRUE)),
+    by = c("year", "polity_code")
+  ]
+  intake_dt <- .gz_shallow_dt(
+    grazer_intake,
+    c("year", "polity_code", "live_anim_code", "value")
+  )
+  intake <- intake_dt[,
+    .(intake = sum(value, na.rm = TRUE)),
+    by = c("year", "polity_code", "live_anim_code")
+  ]
+  .gz_harmonize_keys(land, intake, c("year", "polity_code"))
   .check_grazer_intake_joined(land, intake)
-  intake |>
-    dplyr::mutate(
-      intake_share = .safe_share(.data$intake),
-      .by = c("year", "polity_code")
-    ) |>
-    dplyr::inner_join(land, by = c("year", "polity_code")) |>
-    dplyr::mutate(land_animal = .data$land * .data$intake_share) |>
-    dplyr::select("year", "polity_code", "live_anim_code", "land_animal") |>
-    dplyr::filter(.data$land_animal > 0)
+
+  if (nrow(intake) == 0L || nrow(land) == 0L) {
+    return(data.table::data.table(
+      year = intake[["year"]][0L],
+      polity_code = intake[["polity_code"]][0L],
+      live_anim_code = intake[["live_anim_code"]][0L],
+      land_animal = numeric(0L)
+    ))
+  }
+
+  raw_in <- intake[["intake"]]
+  data.table::set(
+    intake,
+    j = ".gz_pos",
+    value = data.table::fifelse(is.na(raw_in) | raw_in < 0, 0, raw_in)
+  )
+  intake[,
+    `:=`(.gz_tot = sum(.gz_pos), .gz_n = .N),
+    by = c("year", "polity_code")
+  ]
+  data.table::set(
+    intake,
+    j = "intake_share",
+    value = data.table::fifelse(
+      intake[[".gz_tot"]] > 0,
+      intake[[".gz_pos"]] / intake[[".gz_tot"]],
+      1 / intake[[".gz_n"]]
+    )
+  )
+
+  joined <- land[intake, on = c("year", "polity_code"), nomatch = NULL]
+  data.table::set(
+    joined,
+    j = "land_animal",
+    value = joined[["land"]] * joined[["intake_share"]]
+  )
+  joined[
+    !is.na(land_animal) & land_animal > 0,
+    .(year, polity_code, live_anim_code, land_animal)
+  ]
 }
 
 # A non-empty grazer_intake table keyed on a wrong year or polity vocabulary,
@@ -235,16 +307,15 @@ build_grazing_feed_footprint <- function(
 # grazing allocation while conservation checks pass at zero (whep#1034). Empty
 # intake and partial polity coverage are left alone.
 .check_grazer_intake_joined <- function(land, intake) {
-  pos_land <- dplyr::filter(land, .data$land > 0)
+  pos_land <- land[!is.na(land) & land > 0]
   if (nrow(pos_land) == 0L || nrow(intake) == 0L) {
     return(invisible(NULL))
   }
-  by_pol <- intake |>
-    dplyr::summarise(
-      intake_total = sum(.data$intake, na.rm = TRUE),
-      .by = c("year", "polity_code")
-    )
-  joined <- dplyr::left_join(pos_land, by_pol, by = c("year", "polity_code"))
+  by_pol <- intake[,
+    .(intake_total = sum(intake, na.rm = TRUE)),
+    by = c("year", "polity_code")
+  ]
+  joined <- by_pol[pos_land, on = c("year", "polity_code")]
   check_inputs_supplied(
     joined,
     c(grazer_intake = "intake_total"),
@@ -261,29 +332,41 @@ build_grazing_feed_footprint <- function(
 # Production-mass weight of each output item within its animal, optionally
 # restricted to meat and dairy so all grazing land lands on those items.
 .grazing_output_weights <- function(livestock_production, products) {
+  prod_dt <- .gz_shallow_dt(
+    livestock_production,
+    c("year", "polity_code", "live_anim_code", "item_cbs_code", "value")
+  )
   if (products == "meat_milk") {
-    livestock_production <- dplyr::filter(
-      livestock_production,
-      .data$item_cbs_code %in% .meat_milk_item_codes()
-    )
+    prod_dt <- prod_dt[item_cbs_code %in% .meat_milk_item_codes()]
   }
-  livestock_production |>
-    dplyr::summarise(
-      value = sum(.data$value, na.rm = TRUE),
-      .by = c("year", "polity_code", "live_anim_code", "item_cbs_code")
-    ) |>
-    dplyr::filter(.data$value > 0) |>
-    dplyr::mutate(
-      output_share = .safe_share(.data$value),
-      .by = c("year", "polity_code", "live_anim_code")
-    ) |>
-    dplyr::select(
-      "year",
-      "polity_code",
-      "live_anim_code",
-      "item_cbs_code",
-      "output_share"
+  agg <- prod_dt[,
+    .(value = sum(value, na.rm = TRUE)),
+    by = c("year", "polity_code", "live_anim_code", "item_cbs_code")
+  ]
+  agg <- agg[!is.na(value) & value > 0]
+  if (nrow(agg) == 0L) {
+    return(data.table::data.table(
+      year = agg[["year"]][0L],
+      polity_code = agg[["polity_code"]][0L],
+      live_anim_code = agg[["live_anim_code"]][0L],
+      item_cbs_code = agg[["item_cbs_code"]][0L],
+      output_share = numeric(0L)
+    ))
+  }
+  agg[,
+    `:=`(.gz_tot = sum(value), .gz_n = .N),
+    by = c("year", "polity_code", "live_anim_code")
+  ]
+  data.table::set(
+    agg,
+    j = "output_share",
+    value = data.table::fifelse(
+      agg[[".gz_tot"]] > 0,
+      agg[["value"]] / agg[[".gz_tot"]],
+      1 / agg[[".gz_n"]]
     )
+  )
+  agg[, .(year, polity_code, live_anim_code, item_cbs_code, output_share)]
 }
 
 # Combine the per-animal land with the per-animal output weights. A left
@@ -291,20 +374,53 @@ build_grazing_feed_footprint <- function(
 # item, which an inner join would silently drop; that land is surfaced by
 # .warn_unattributed_output_land() before being set aside.
 .grazing_land_to_products <- function(land_by_animal, weights) {
-  joined <- land_by_animal |>
-    dplyr::left_join(
-      weights,
-      by = c("year", "polity_code", "live_anim_code")
-    )
+  .gz_harmonize_keys(
+    land_by_animal,
+    weights,
+    c("year", "polity_code", "live_anim_code")
+  )
+  if (nrow(land_by_animal) == 0L) {
+    return(tibble::new_tibble(
+      list(
+        year = land_by_animal[["year"]][0L],
+        polity_code = land_by_animal[["polity_code"]][0L],
+        item_cbs_code = weights[["item_cbs_code"]][0L],
+        value = numeric(0L)
+      ),
+      nrow = 0L
+    ))
+  }
+  joined <- weights[
+    land_by_animal,
+    on = c("year", "polity_code", "live_anim_code"),
+    allow.cartesian = TRUE
+  ]
   .check_grazing_outputs_joined(joined, weights)
   .warn_unattributed_output_land(land_by_animal, joined)
-  joined |>
-    dplyr::filter(!is.na(.data$item_cbs_code)) |>
-    dplyr::summarise(
-      value = sum(.data$land_animal * .data$output_share),
-      .by = c("year", "polity_code", "item_cbs_code")
-    ) |>
-    dplyr::filter(.data$value > 0)
+
+  matched <- joined[!is.na(item_cbs_code)]
+  if (nrow(matched) == 0L) {
+    return(tibble::new_tibble(
+      list(
+        year = land_by_animal[["year"]][0L],
+        polity_code = land_by_animal[["polity_code"]][0L],
+        item_cbs_code = weights[["item_cbs_code"]][0L],
+        value = numeric(0L)
+      ),
+      nrow = 0L
+    ))
+  }
+  data.table::set(
+    matched,
+    j = ".gz_alloc",
+    value = matched[["land_animal"]] * matched[["output_share"]]
+  )
+  res <- matched[,
+    .(value = sum(.gz_alloc)),
+    by = c("year", "polity_code", "item_cbs_code")
+  ]
+  res <- res[!is.na(value) & value > 0]
+  tibble::new_tibble(as.list(res), nrow = nrow(res))
 }
 
 # Eligible positive output rows that match zero grazing animals on (year,
@@ -515,23 +631,24 @@ build_grazing_feed_footprint <- function(
 # product-output join cannot place it on any traded item, so it is set
 # aside rather than silently conserved. Reported, never hidden.
 .warn_unattributed_output_land <- function(land_by_animal, joined) {
-  total <- sum(land_by_animal$land_animal, na.rm = TRUE)
+  if (!anyNA(joined[["item_cbs_code"]])) {
+    return(invisible(NULL))
+  }
+  total <- sum(land_by_animal[["land_animal"]], na.rm = TRUE)
   if (total <= 0) {
     return(invisible(NULL))
   }
-  dropped <- joined |>
-    dplyr::filter(is.na(.data$item_cbs_code)) |>
-    dplyr::distinct(
-      .data$year,
-      .data$polity_code,
-      .data$live_anim_code,
-      .data$land_animal
-    )
-  lost <- sum(dropped$land_animal, na.rm = TRUE)
+  dropped <- unique(
+    joined[
+      is.na(item_cbs_code),
+      .(year, polity_code, live_anim_code, land_animal)
+    ]
+  )
+  lost <- sum(dropped[["land_animal"]], na.rm = TRUE)
   if (lost <= 0) {
     return(invisible(NULL))
   }
-  areas <- length(unique(dropped$polity_code))
+  areas <- length(unique(dropped[["polity_code"]]))
   cli::cli_warn(c(
     "!" = "{round(100 * lost / total, 1)}% of grazing land is fed to
       animals in {areas} countr{?y/ies} that produced no eligible output
