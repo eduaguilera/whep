@@ -1962,3 +1962,368 @@ testthat::test_that("GForce LPJmL aggregation and polity finalise handle edge ca
     2.0
   )
 })
+
+# ---- Opt-in carbon-mass humified_fraction weighting (whep#2002) -------------
+
+.gn_hw_fixture <- function() {
+  # Two polities x two heterogeneous cells each:
+  # - ESP: grassland has heterogeneous NPP (1.0 vs 6.0 MgC/ha/yr) + uniform
+  #   excreta -> higher humified_fraction on low-NPP cell (Cov(h, c) < 0);
+  #   natural has low-input herbaceous cell (1.5, woody_share = 0.1) vs
+  #   high-input woody cell (7.5, woody_share = 0.9) -> Cov(h, c) > 0.
+  # - AUT: constant woody_share & equal grassland NPP -> Cov(h, c) == 0.
+  net_c <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~land_use,   ~npp_c_mgc_ha_yr, ~net_c_mgc_ha_yr, ~litterfall_c_mgc_ha_yr, ~woody_share,
+    -3.75, 40.25, 2010L, "grassland", 1.0,              0.8,              NA_real_,                NA_real_,
+    -2.75, 40.25, 2010L, "grassland", 6.0,              5.0,              NA_real_,                NA_real_,
+    -3.75, 40.25, 2010L, "natural",   2.0,              NA_real_,         1.5,                     0.10,
+    -2.75, 40.25, 2010L, "natural",   9.0,              NA_real_,         7.5,                     0.90,
+    14.25, 47.75, 2010L, "grassland", 4.0,              3.0,              NA_real_,                NA_real_,
+    15.25, 47.75, 2010L, "grassland", 4.0,              3.0,              NA_real_,                NA_real_,
+    14.25, 47.75, 2010L, "natural",   5.0,              NA_real_,         4.0,                     0.75,
+    15.25, 47.75, 2010L, "natural",   7.0,              NA_real_,         6.0,                     0.75
+  )
+  cg <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~cell_area_frac,
+    -3.75, 40.25, "ESP-1978-2025", 1,
+    -2.75, 40.25, "ESP-1978-2025", 1,
+    14.25, 47.75, "AUT-1955-2025", 1,
+    15.25, 47.75, "AUT-1955-2025", 1
+  )
+  lu <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~year, ~land_use,   ~area_ha,
+    -3.75, 40.25, "ESP-1978-2025", 2010L, "grassland", 300,
+    -2.75, 40.25, "ESP-1978-2025", 2010L, "grassland", 700,
+    -3.75, 40.25, "ESP-1978-2025", 2010L, "natural",   400,
+    -2.75, 40.25, "ESP-1978-2025", 2010L, "natural",   600,
+    14.25, 47.75, "AUT-1955-2025", 2010L, "grassland", 200,
+    15.25, 47.75, "AUT-1955-2025", 2010L, "grassland", 300,
+    14.25, 47.75, "AUT-1955-2025", 2010L, "natural",   250,
+    15.25, 47.75, "AUT-1955-2025", 2010L, "natural",   550
+  )
+  intake <- tibble::tribble(
+    ~year, ~polity_code,    ~feed_quality, ~intake_dm_t,
+    2010L, "ESP-1978-2025", "grass",       400,
+    2010L, "AUT-1955-2025", "grass",       200
+  )
+  excreta <- tibble::tribble(
+    ~year, ~polity_code,    ~land_use,   ~applied_c,
+    2010L, "ESP-1978-2025", "Grassland", 500,
+    2010L, "AUT-1955-2025", "Grassland", 150
+  )
+  list(
+    net_c = net_c,
+    country_grid = cg,
+    land_use = lu,
+    livestock_intake = intake,
+    excreta = excreta,
+    residue_humification = whep::residue_humification
+  )
+}
+
+testthat::test_that("humified_weighting = 'c_mass' conserves humified C while default 'area' holds legacy parity (#2002)", {
+  d <- .gn_hw_fixture()
+
+  grid_area <- whep::build_grass_natural_carbon_inputs(
+    resolution = "grid",
+    humified_weighting = "area",
+    data = d
+  )
+  grid_cmass <- whep::build_grass_natural_carbon_inputs(
+    resolution = "grid",
+    humified_weighting = "c_mass",
+    data = d
+  )
+  # Grid pass-through leaves cell values untouched and stamps provenance.
+  testthat::expect_identical(
+    unique(grid_area$method_humified_weighting),
+    "area"
+  )
+  testthat::expect_identical(
+    unique(grid_cmass$method_humified_weighting),
+    "c_mass"
+  )
+  testthat::expect_identical(
+    dplyr::select(grid_cmass, -"method_humified_weighting"),
+    dplyr::select(grid_area, -"method_humified_weighting")
+  )
+
+  pol_default <- whep::build_grass_natural_carbon_inputs(
+    resolution = "polity",
+    data = d
+  )
+  pol_area <- whep::build_grass_natural_carbon_inputs(
+    resolution = "polity",
+    humified_weighting = "area",
+    data = d
+  )
+  pol_cmass <- whep::build_grass_natural_carbon_inputs(
+    resolution = "polity",
+    humified_weighting = "c_mass",
+    data = d
+  )
+
+  # Default matches explicit "area" bit-for-bit (Policy 18).
+  testthat::expect_identical(pol_default, pol_area)
+  testthat::expect_identical(
+    unique(pol_area$method_humified_weighting),
+    "area"
+  )
+  testthat::expect_identical(
+    unique(pol_cmass$method_humified_weighting),
+    "c_mass"
+  )
+
+  # c_input_mgc_ha_yr is identical between "area" and "c_mass".
+  ord <- c("polity_code", "year", "land_use")
+  pol_area <- dplyr::arrange(pol_area, dplyr::across(dplyr::all_of(ord)))
+  pol_cmass <- dplyr::arrange(pol_cmass, dplyr::across(dplyr::all_of(ord)))
+  testthat::expect_equal(
+    pol_cmass$c_input_mgc_ha_yr,
+    pol_area$c_input_mgc_ha_yr,
+    tolerance = 0
+  )
+
+  # Cell-level ground truth for every (polity_code, year, land_use) group.
+  truth <- grid_area |>
+    dplyr::left_join(
+      d$land_use,
+      by = c("lon", "lat", "polity_code", "year", "land_use")
+    ) |>
+    dplyr::summarise(
+      area_tot = sum(.data$area_ha),
+      c_mass_tot = sum(.data$area_ha * .data$c_input_mgc_ha_yr),
+      hc_tot = sum(
+        .data$area_ha * .data$c_input_mgc_ha_yr * .data$humified_fraction
+      ),
+      hf_area_exp = sum(.data$area_ha * .data$humified_fraction) /
+        sum(.data$area_ha),
+      hf_cmass_exp = sum(
+        .data$area_ha * .data$c_input_mgc_ha_yr * .data$humified_fraction
+      ) /
+        sum(.data$area_ha * .data$c_input_mgc_ha_yr),
+      .by = c("polity_code", "year", "land_use")
+    ) |>
+    dplyr::arrange(dplyr::across(dplyr::all_of(ord)))
+
+  # Exact float64 conservation under "c_mass" across all groups.
+  testthat::expect_equal(
+    pol_cmass$humified_fraction,
+    truth$hf_cmass_exp,
+    tolerance = 1e-14
+  )
+  hc_cmass <- truth$area_tot *
+    pol_cmass$c_input_mgc_ha_yr *
+    pol_cmass$humified_fraction
+  testthat::expect_lte(max(abs(hc_cmass - truth$hc_tot)), 1e-12)
+
+  # Exact legacy area weighting under "area".
+  testthat::expect_equal(
+    pol_area$humified_fraction,
+    truth$hf_area_exp,
+    tolerance = 1e-14
+  )
+
+  # ESP natural has Cov(h, c) > 0 -> c_mass > area; ESP grassland has
+  # Cov(h, c) < 0 -> c_mass < area; AUT has Cov(h, c) == 0 -> identical.
+  esp_nat <- pol_cmass$polity_code == "ESP-1978-2025" &
+    pol_cmass$land_use == "natural"
+  esp_gr <- pol_cmass$polity_code == "ESP-1978-2025" &
+    pol_cmass$land_use == "grassland"
+  aut <- pol_cmass$polity_code == "AUT-1955-2025"
+  testthat::expect_gt(
+    pol_cmass$humified_fraction[esp_nat],
+    pol_area$humified_fraction[esp_nat]
+  )
+  testthat::expect_lt(
+    pol_cmass$humified_fraction[esp_gr],
+    pol_area$humified_fraction[esp_gr]
+  )
+  testthat::expect_equal(
+    pol_cmass$humified_fraction[aut],
+    pol_area$humified_fraction[aut],
+    tolerance = 1e-14
+  )
+})
+
+testthat::test_that(".gn_finalise handles zero-C, NA, zero-area, empty, invalid args, and restricted provenance (#2002)", {
+  x_edge <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~year, ~land_use,   ~c_input_mgc_ha_yr, ~humified_fraction, ~method_c_input, ~method_excreta_area, ~method_grazed_area,
+    # P1 grassland: all zero C, unequal areas -> c_mass uses area-weighted mean
+    0.25, 0.25, "P01-2000-2025", 2010L, "grassland", 0.0,                0.10,               "m",             "luh2_grassland",     "luh2_grassland",
+    0.75, 0.25, "P01-2000-2025", 2010L, "grassland", 0.0,                0.30,               "m",             "luh2_grassland",     "luh2_grassland",
+    # P2 grassland: all zero C, all NA hf -> c_mass returns 0 (never NaN)
+    0.25, 0.25, "P02-2000-2025", 2010L, "grassland", 0.0,                NA_real_,           "m",             "luh2_grassland",     "luh2_grassland",
+    0.75, 0.25, "P02-2000-2025", 2010L, "grassland", 0.0,                NA_real_,           "m",             "luh2_grassland",     "luh2_grassland",
+    # P3 grassland: positive C with one NA hf -> conserves sum(h*c*w, na.rm=T)
+    0.25, 0.25, "P03-2000-2025", 2010L, "grassland", 2.0,                NA_real_,           "m",             "luh2_grassland",     "luh2_grassland",
+    0.75, 0.25, "P03-2000-2025", 2010L, "grassland", 4.0,                0.25,               "m",             "luh2_grassland",     "luh2_grassland",
+    # P4 grassland: one zero-C cell + one positive-C cell
+    0.25, 0.25, "P04-2000-2025", 2010L, "grassland", 0.0,                0.40,               "m",             "luh2_grassland",     "luh2_grassland",
+    0.75, 0.25, "P04-2000-2025", 2010L, "grassland", 4.0,                0.15,               "m",             "luh2_grassland",     "luh2_grassland",
+    # P5 natural: absent from land_use (zero area), positive C -> equal-weight C mass
+    0.25, 0.25, "P05-2000-2025", 2010L, "natural",   0.0,                0.325,              "m",             "luh2_grassland",     "luh2_grassland",
+    0.75, 0.25, "P05-2000-2025", 2010L, "natural",   4.0,                0.2725,             "m",             "luh2_grassland",     "luh2_grassland",
+    # P6 natural: absent from land_use (zero area), all zero C -> plain mean
+    0.25, 0.25, "P06-2000-2025", 2010L, "natural",   0.0,                0.10,               "m",             "luh2_grassland",     "luh2_grassland",
+    0.75, 0.25, "P06-2000-2025", 2010L, "natural",   0.0,                0.30,               "m",             "luh2_grassland",     "luh2_grassland",
+    # P7 natural: absent from land_use, all zero C, all NA hf -> 0 (not NaN)
+    0.25, 0.25, "P07-2000-2025", 2010L, "natural",   0.0,                NA_real_,           "m",             "luh2_grassland",     "luh2_grassland",
+    0.75, 0.25, "P07-2000-2025", 2010L, "natural",   0.0,                NA_real_,           "m",             "luh2_grassland",     "luh2_grassland",
+    # P8 natural: NA c_input propagates NA to both c_input and humified_fraction
+    0.25, 0.25, "P08-2000-2025", 2010L, "natural",   NA_real_,           0.20,               "m",             "luh2_grassland",     "luh2_grassland",
+    0.75, 0.25, "P08-2000-2025", 2010L, "natural",   4.0,                0.30,               "m",             "luh2_grassland",     "luh2_grassland"
+  )
+  lu_edge <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~year, ~land_use,   ~area_ha,
+    0.25, 0.25, "P01-2000-2025", 2010L, "grassland", 100,
+    0.75, 0.25, "P01-2000-2025", 2010L, "grassland", 300,
+    0.25, 0.25, "P02-2000-2025", 2010L, "grassland", 100,
+    0.75, 0.25, "P02-2000-2025", 2010L, "grassland", 300,
+    0.25, 0.25, "P03-2000-2025", 2010L, "grassland", 100,
+    0.75, 0.25, "P03-2000-2025", 2010L, "grassland", 100,
+    0.25, 0.25, "P04-2000-2025", 2010L, "grassland", 300,
+    0.75, 0.25, "P04-2000-2025", 2010L, "grassland", 500,
+    0.25, 0.25, "P08-2000-2025", 2010L, "natural",   100,
+    0.75, 0.25, "P08-2000-2025", 2010L, "natural",   100
+  )
+
+  res_cm <- whep:::.gn_finalise(
+    x_edge,
+    "polity",
+    lu_edge,
+    humified_weighting = "c_mass"
+  )
+  res_ar <- whep:::.gn_finalise(
+    x_edge,
+    "polity",
+    lu_edge,
+    humified_weighting = "area"
+  )
+  get_hf <- function(df, p) df$humified_fraction[df$polity_code == p]
+
+  testthat::expect_false(any(is.nan(res_cm$humified_fraction)))
+  # P1: area-weighted fallback (0.10*100 + 0.30*300)/400 = 0.25 vs legacy 0.20
+  testthat::expect_equal(
+    get_hf(res_cm, "P01-2000-2025"),
+    0.25,
+    tolerance = 1e-14
+  )
+  testthat::expect_equal(
+    get_hf(res_ar, "P01-2000-2025"),
+    0.20,
+    tolerance = 1e-14
+  )
+  # P2: all NA hf with zero C -> 0 (not NaN)
+  testthat::expect_equal(get_hf(res_cm, "P02-2000-2025"), 0, tolerance = 1e-14)
+  # P3: H = 0 + 0.25*4*100 = 100 on C = 600 -> hf = 1/6
+  testthat::expect_equal(
+    get_hf(res_cm, "P03-2000-2025"),
+    100 / 600,
+    tolerance = 1e-14
+  )
+  # P4: zero-C cell gets 0 weight -> hf = 0.15 vs legacy area 195/800
+  testthat::expect_equal(
+    get_hf(res_cm, "P04-2000-2025"),
+    0.15,
+    tolerance = 1e-14
+  )
+  testthat::expect_equal(
+    get_hf(res_ar, "P04-2000-2025"),
+    195 / 800,
+    tolerance = 1e-14
+  )
+  # P5: zero-area fallback still weights by C mass -> 0.2725 vs legacy plain mean
+  testthat::expect_equal(
+    get_hf(res_cm, "P05-2000-2025"),
+    0.2725,
+    tolerance = 1e-14
+  )
+  testthat::expect_equal(
+    get_hf(res_ar, "P05-2000-2025"),
+    mean(c(0.325, 0.2725)),
+    tolerance = 1e-14
+  )
+  # P6 & P7: zero-area + zero-C fallback -> plain mean / 0
+  testthat::expect_equal(
+    get_hf(res_cm, "P06-2000-2025"),
+    0.20,
+    tolerance = 1e-14
+  )
+  testthat::expect_equal(get_hf(res_cm, "P07-2000-2025"), 0, tolerance = 1e-14)
+  # P8: NA c_input propagates NA
+  p8_cm <- dplyr::filter(res_cm, .data$polity_code == "P08-2000-2025")
+  testthat::expect_true(is.na(p8_cm$c_input_mgc_ha_yr))
+  testthat::expect_true(is.na(p8_cm$humified_fraction))
+
+  # Empty input at both resolutions
+  empty_pol <- whep:::.gn_finalise(
+    x_edge[0L, ],
+    "polity",
+    lu_edge,
+    humified_weighting = "c_mass"
+  )
+  testthat::expect_identical(nrow(empty_pol), 0L)
+  testthat::expect_true("method_humified_weighting" %in% names(empty_pol))
+  empty_grid <- whep:::.gn_finalise(
+    x_edge[0L, ],
+    "grid",
+    lu_edge,
+    humified_weighting = "c_mass"
+  )
+  testthat::expect_identical(nrow(empty_grid), 0L)
+
+  # Invalid humified_weighting aborts via rlang::arg_match()
+  testthat::expect_error(
+    whep::build_grass_natural_carbon_inputs(
+      humified_weighting = "mass",
+      example = TRUE
+    ),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.gn_finalise(
+      x_edge,
+      "polity",
+      lu_edge,
+      humified_weighting = "bogus"
+    ),
+    class = "rlang_error"
+  )
+
+  # Restricted provenance preserved directly through .gn_finalise() and builder
+  tag <- whep:::.mark_access(tibble::tibble(x = 1), "restricted")
+  x_r <- whep::whep_carry_access(x_edge, tag)
+  pol_r <- whep:::.gn_finalise(
+    x_r,
+    "polity",
+    lu_edge,
+    humified_weighting = "c_mass"
+  )
+  grid_r <- whep:::.gn_finalise(
+    x_r,
+    "grid",
+    lu_edge,
+    humified_weighting = "c_mass"
+  )
+  empty_r <- whep:::.gn_finalise(
+    x_r[0L, ],
+    "polity",
+    lu_edge,
+    humified_weighting = "c_mass"
+  )
+  testthat::expect_identical(whep::whep_data_access(pol_r), "restricted")
+  testthat::expect_s3_class(pol_r, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(grid_r), "restricted")
+  testthat::expect_identical(whep::whep_data_access(empty_r), "restricted")
+
+  d_r <- .gn_hw_fixture()
+  d_r$net_c <- whep::whep_carry_access(d_r$net_c, tag)
+  built_r <- whep::build_grass_natural_carbon_inputs(
+    resolution = "polity",
+    humified_weighting = "c_mass",
+    data = d_r
+  )
+  testthat::expect_identical(whep::whep_data_access(built_r), "restricted")
+  testthat::expect_s3_class(built_r, "whep_restricted_tbl")
+})

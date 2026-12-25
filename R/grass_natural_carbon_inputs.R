@@ -176,13 +176,26 @@
 #'   `"charged_grassland"`. See the section below; the choice is recorded in
 #'   `method_grazed_area`. Only bites under `method_grazing = "whep"`;
 #'   `"lpjml"` takes the run's own harvest, which is already per cell.
+#' @param humified_weighting How `humified_fraction` is aggregated across cells
+#'   within each `(polity_code, year, land_use)` group when
+#'   `resolution = "polity"` (whep#2002). `"area"` (default) retains the legacy
+#'   area-weighted mean (`sum(humified_fraction * area_ha) / sum(area_ha)`),
+#'   held unchanged until validation review (Policy 18). `"c_mass"` weights
+#'   `humified_fraction` by per-cell total carbon input mass
+#'   (`c_input_mgc_ha_yr * area_ha`), strictly conserving total humified carbon
+#'   input `sum(humified_fraction * c_input_mgc_ha_yr * area_ha)` across cells
+#'   and falling back to the area-weighted mean when total carbon mass is zero
+#'   (or an equal-weight carbon/plain mean when total land-use area is zero,
+#'   returning `0` rather than `NaN` when all fractions are `NA`). Recorded in
+#'   `method_humified_weighting`.
 #' @param example If `TRUE`, return a small fixture instead of reading remote
 #'   data. Defaults to `FALSE`.
 #' @return A tibble keyed by `(lon, lat, area_code, year, land_use)` at `"grid"`
 #'   resolution (or `(area_code, year, land_use)` at `"polity"`), with
 #'   `c_input_mgc_ha_yr`, `humified_fraction`, `method_c_input`,
-#'   `method_excreta_area` and `method_grazed_area`, for `land_use` in
-#'   `"grassland"` and `"natural"`, plus the polity columns below.
+#'   `method_excreta_area`, `method_grazed_area` and
+#'   `method_humified_weighting`, for `land_use` in `"grassland"` and
+#'   `"natural"`, plus the polity columns below.
 #' @section Which grassland hectares the grazing excreta is divided by:
 #' The excreta carbon is a polity total, so it becomes a per-hectare density by
 #' division, and `excreta_area_basis` picks the hectares to divide by. It
@@ -288,6 +301,7 @@ build_grass_natural_carbon_inputs <- function(
     "luh2_all_grassland"
   ),
   grazed_area_basis = c("luh2_grassland", "charged_grassland"),
+  humified_weighting = c("area", "c_mass"),
   example = FALSE
 ) {
   resolution <- rlang::arg_match(resolution)
@@ -296,6 +310,7 @@ build_grass_natural_carbon_inputs <- function(
   method_natural_c <- rlang::arg_match(method_natural_c)
   basis <- rlang::arg_match(excreta_area_basis)
   grazed_basis <- rlang::arg_match(grazed_area_basis)
+  humified_weighting <- rlang::arg_match(humified_weighting)
   if (isTRUE(example)) {
     return(.example_grass_natural_carbon_inputs())
   }
@@ -305,9 +320,14 @@ build_grass_natural_carbon_inputs <- function(
   out <- dplyr::bind_rows(natural, grassland) |>
     dplyr::mutate(
       method_excreta_area = basis,
-      method_grazed_area = grazed_basis
+      method_grazed_area = grazed_basis,
+      method_humified_weighting = humified_weighting
     ) |>
-    .gn_finalise(resolution, d$land_use) |>
+    .gn_finalise(
+      resolution,
+      d$land_use,
+      humified_weighting = humified_weighting
+    ) |>
     tibble::as_tibble()
   .scip_carry_list(out, c(d, data))
 }
@@ -1711,14 +1731,24 @@ build_grass_natural_carbon_inputs <- function(
 
 # Grid output keeps the per-cell per-class rows; polity output aggregates to
 # (polity_code, year, land_use) area-weighting the per-hectare densities by the
-# matching land-use area so total carbon mass is conserved. A class absent from
-# the supplied land-use layer retains the historical plain-mean fallback.
-.gn_finalise <- function(x, resolution, land_use) {
+# matching land-use area so total carbon mass is conserved. Under
+# `humified_weighting = "area"` (default, Policy 18), `humified_fraction` uses
+# the legacy area-weighted mean; under `"c_mass"`, it weights by total carbon
+# input mass (`c_input * area_ha`) to conserve total humified carbon input.
+# A class absent from the supplied land-use layer retains the equal-weight
+# fallback.
+.gn_finalise <- function(
+  x,
+  resolution,
+  land_use,
+  humified_weighting = c("area", "c_mass")
+) {
+  humified_weighting <- rlang::arg_match(humified_weighting)
   if (resolution == "grid") {
-    return(tibble::as_tibble(x))
+    return(whep_carry_access(tibble::as_tibble(x), x, land_use))
   }
   if (nrow(x) == 0L) {
-    return(tibble::tibble(
+    empty <- tibble::tibble(
       polity_code = x$polity_code[0L],
       year = x$year[0L],
       land_use = x$land_use[0L],
@@ -1726,8 +1756,10 @@ build_grass_natural_carbon_inputs <- function(
       humified_fraction = numeric(),
       method_c_input = character(),
       method_excreta_area = character(),
-      method_grazed_area = character()
-    ))
+      method_grazed_area = character(),
+      method_humified_weighting = character()
+    )
+    return(whep_carry_access(empty, x, land_use))
   }
   lu_keys <- c("lon", "lat", "polity_code", "year", "land_use")
   lu_dt <- data.table::setDT(list(
@@ -1757,14 +1789,37 @@ build_grass_natural_carbon_inputs <- function(
   c_val <- joined[[".c"]]
   hf_val <- joined[[".hf"]]
   cw <- c_val * w
+  use_cmass <- identical(humified_weighting, "c_mass")
   data.table::set(joined, j = ".w", value = w)
   data.table::set(joined, j = ".cw", value = cw)
-  data.table::set(joined, j = ".hfw", value = hf_val * w)
+  if (use_cmass) {
+    hcw <- hf_val * cw
+    hfw <- hf_val * w
+    data.table::set(
+      joined,
+      j = ".hcw",
+      value = data.table::fifelse(is.na(hcw), 0, hcw)
+    )
+    data.table::set(
+      joined,
+      j = ".hfw",
+      value = data.table::fifelse(is.na(hfw), 0, hfw)
+    )
+    data.table::set(
+      joined,
+      j = ".w_hf",
+      value = data.table::fifelse(is.na(hf_val), 0, w)
+    )
+    sd_cols <- c(".w", ".cw", ".hcw", ".hfw", ".w_hf")
+  } else {
+    data.table::set(joined, j = ".hfw", value = hf_val * w)
+    sd_cols <- c(".w", ".cw", ".hfw")
+  }
   pol_keys <- c("polity_code", "year", "land_use")
   agg_s <- joined[,
     lapply(.SD, sum),
     by = pol_keys,
-    .SDcols = c(".w", ".cw", ".hfw")
+    .SDcols = sd_cols
   ]
   agg_m <- joined[,
     lapply(.SD, `[`, 1L),
@@ -1774,7 +1829,6 @@ build_grass_natural_carbon_inputs <- function(
   sw <- agg_s[[".w"]]
   scw <- agg_s[[".cw"]]
   c_out <- scw / sw
-  hf_out <- agg_s[[".hfw"]] / sw
   zero_w <- which(!is.na(sw) & sw == 0)
   if (length(zero_w) > 0L) {
     zm <- joined[
@@ -1786,6 +1840,62 @@ build_grass_natural_carbon_inputs <- function(
     ]
     c_out[zero_w] <- zm[[".c"]]
   }
+  hf_out <- .gn_finalise_hf(
+    joined,
+    agg_s,
+    pol_keys,
+    sw,
+    scw,
+    c_out,
+    zero_w,
+    use_cmass
+  )
+  out <- tibble::tibble(
+    polity_code = agg_s$polity_code,
+    year = agg_s$year,
+    land_use = agg_s$land_use,
+    c_input_mgc_ha_yr = c_out,
+    humified_fraction = hf_out,
+    method_c_input = agg_m[[".mc"]],
+    method_excreta_area = agg_m[[".me"]],
+    method_grazed_area = agg_m[[".mg"]],
+    method_humified_weighting = rep(humified_weighting, nrow(agg_s))
+  )
+  whep_carry_access(out, x, land_use)
+}
+
+.gn_finalise_hf <- function(
+  joined,
+  agg_s,
+  pol_keys,
+  sw,
+  scw,
+  c_out,
+  zero_w,
+  use_cmass
+) {
+  if (use_cmass) {
+    hf_area <- data.table::fifelse(
+      agg_s[[".w_hf"]] > 0,
+      agg_s[[".hfw"]] / agg_s[[".w_hf"]],
+      0
+    )
+    hf_out <- data.table::fifelse(
+      !is.na(scw) & scw > 0,
+      agg_s[[".hcw"]] / scw,
+      hf_area
+    )
+    if (length(zero_w) > 0L) {
+      hf_out[zero_w] <- .gn_zero_area_hf_cmass(
+        joined,
+        agg_s[zero_w, pol_keys, with = FALSE],
+        pol_keys
+      )
+    }
+    hf_out[is.na(c_out)] <- NA_real_
+    return(hf_out)
+  }
+  hf_out <- agg_s[[".hfw"]] / sw
   zero_hf <- which((!is.na(sw) & sw == 0) | (!is.na(c_out) & c_out == 0))
   if (length(zero_hf) > 0L) {
     zm_hf <- joined[
@@ -1798,16 +1908,38 @@ build_grass_natural_carbon_inputs <- function(
     hf_out[zero_hf] <- zm_hf[[".hf"]]
   }
   hf_out[is.na(c_out)] <- NA_real_
-  tibble::tibble(
-    polity_code = agg_s$polity_code,
-    year = agg_s$year,
-    land_use = agg_s$land_use,
-    c_input_mgc_ha_yr = c_out,
-    humified_fraction = hf_out,
-    method_c_input = agg_m[[".mc"]],
-    method_excreta_area = agg_m[[".me"]],
-    method_grazed_area = agg_m[[".mg"]]
+  hf_out
+}
+
+.gn_zero_area_hf_cmass <- function(joined, keys_dt, pol_keys) {
+  sub <- joined[keys_dt, on = pol_keys, nomatch = NULL]
+  c_v <- sub[[".c"]]
+  hf_v <- sub[[".hf"]]
+  hc <- hf_v * c_v
+  data.table::set(
+    sub,
+    j = ".hc0",
+    value = data.table::fifelse(is.na(hc), 0, hc)
   )
+  data.table::set(
+    sub,
+    j = ".hf0",
+    value = data.table::fifelse(is.na(hf_v), 0, hf_v)
+  )
+  data.table::set(sub, j = ".n_hf0", value = as.integer(!is.na(hf_v)))
+  agg0 <- sub[,
+    lapply(.SD, sum),
+    by = pol_keys,
+    .SDcols = c(".c", ".hc0", ".hf0", ".n_hf0")
+  ]
+  agg0 <- agg0[keys_dt, on = pol_keys]
+  sc <- agg0[[".c"]]
+  hf_plain <- data.table::fifelse(
+    agg0[[".n_hf0"]] > 0L,
+    agg0[[".hf0"]] / agg0[[".n_hf0"]],
+    0
+  )
+  data.table::fifelse(!is.na(sc) & sc > 0, agg0[[".hc0"]] / sc, hf_plain)
 }
 
 # -- Default input readers ----------------------------------------------------
