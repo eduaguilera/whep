@@ -256,6 +256,8 @@ read_population <- function(
   if (isTRUE(example)) {
     return(.example_population())
   }
+  .pop_validate_data(data)
+  years <- .pop_validate_years(years)
   population_source <- rlang::arg_match(population_source)
   territory_overlap <- rlang::arg_match(territory_overlap)
   raw <- data$gdp_population %||% whep_read_file("gdp-population")
@@ -269,10 +271,111 @@ read_population <- function(
     dplyr::arrange(.data$year, .data$polity_code) |>
     .pop_resolve_overlaps(territory_overlap) |>
     .attach_polity_code_metadata(role = "reporting")
-  whep_carry_access(out, raw, data$wpp_population, data$fbs_population)
+  whep_carry_access(out, raw)
 }
 
 # ---- Private helpers -------------------------------------------------------
+
+.pop_validate_data <- function(data) {
+  if (!is.list(data) || is.data.frame(data)) {
+    cli::cli_abort(
+      "{.arg data} must be a named list of input tables, not
+       {.obj_type_friendly {data}}.",
+      class = "whep_population_invalid_input"
+    )
+  }
+  invisible(data)
+}
+
+.pop_validate_years <- function(years, arg = "years") {
+  if (is.null(years)) {
+    return(NULL)
+  }
+  if (
+    !is.numeric(years) ||
+      any(!is.finite(years)) ||
+      any(years != floor(years)) ||
+      any(abs(years) > .Machine$integer.max)
+  ) {
+    cli::cli_abort(
+      "{.arg {arg}} must be {.code NULL} or a vector of finite whole calendar
+       years.",
+      class = "whep_population_invalid_input"
+    )
+  }
+  as.integer(years)
+}
+
+.pop_validate_tol <- function(val, arg, strict_pos = FALSE) {
+  bad <- !is.numeric(val) ||
+    length(val) != 1L ||
+    !is.finite(val) ||
+    (if (strict_pos) val <= 0 else val < 0)
+  if (bad) {
+    bound <- if (strict_pos) "strictly positive" else "non-negative"
+    cli::cli_abort(
+      "{.arg {arg}} must be a single finite {bound} number.",
+      class = "whep_population_invalid_input"
+    )
+  }
+  as.numeric(val)
+}
+
+.pop_check_df <- function(x, arg_name) {
+  if (!is.data.frame(x)) {
+    cli::cli_abort(
+      "{.arg {arg_name}} must be a data frame, not {.obj_type_friendly {x}}.",
+      class = "whep_population_invalid_input"
+    )
+  }
+  invisible(x)
+}
+
+.pop_as_tibble <- function(x) {
+  if (inherits(x, "data.table")) {
+    out <- tibble::new_tibble(.subset(x, seq_along(x)), nrow = nrow(x))
+    return(whep_carry_access(out, x))
+  }
+  orig <- x
+  if (inherits(x, "grouped_df")) {
+    x <- dplyr::ungroup(x)
+  }
+  out <- tibble::as_tibble(x)
+  whep_carry_access(out, orig)
+}
+
+.pop_parse_year <- function(x) {
+  if (is.integer(x)) {
+    return(x)
+  }
+  num <- if (is.numeric(x)) {
+    x
+  } else {
+    suppressWarnings(as.numeric(as.character(x)))
+  }
+  ok <- is.finite(num) &
+    num == floor(num) &
+    abs(num) <= .Machine$integer.max
+  out <- rep(NA_integer_, length(num))
+  if (any(ok)) {
+    out[ok] <- as.integer(num[ok])
+  }
+  out
+}
+
+.pop_parse_num <- function(x) {
+  if (is.double(x)) {
+    return(x)
+  }
+  if (is.integer(x)) {
+    return(as.numeric(x))
+  }
+  suppressWarnings(as.numeric(as.character(x)))
+}
+
+.pop_escape_cli <- function(x) {
+  stringr::str_replace_all(x, "([{}])", "\\1\\1")
+}
 
 .pop_is_native_input <- function(raw) {
   is.data.frame(raw) &&
@@ -286,9 +389,11 @@ read_population <- function(
 # dropped; they are not a meaningful denominator and would produce Inf
 # per-capita supply.
 .pop_parse <- function(raw, years) {
-  raw <- tibble::as_tibble(raw)
+  .pop_check_df(raw, "gdp_population")
+  orig <- raw
+  raw <- .pop_as_tibble(raw)
   if (.pop_is_native_input(raw)) {
-    return(.pop_parse_native(raw, years))
+    return(.pop_parse_native(raw, years) |> whep_carry_access(orig))
   }
   .check_columns(raw, c("Year", "area_code", "pop"), "gdp_population")
   source_pop <- if (rlang::has_name(raw, "Source_pop")) {
@@ -298,9 +403,9 @@ read_population <- function(
   }
   out <- raw |>
     dplyr::transmute(
-      year = as.integer(.data$Year),
+      year = .pop_parse_year(.data$Year),
       iso3c = as.character(.data$area_code),
-      population = as.numeric(.data$pop) * .persons_per_thousand(),
+      population = .pop_parse_num(.data$pop) * .persons_per_thousand(),
       source_pop = .env$source_pop
     ) |>
     dplyr::filter(
@@ -314,7 +419,8 @@ read_population <- function(
   dplyr::mutate(
     out,
     polity_code = .pop_iso3c_year_to_polity(.data$iso3c, .data$year)
-  )
+  ) |>
+    whep_carry_access(orig)
 }
 
 # Native `polity_code`-only ingest path (zero `area_code` column). Accepts
@@ -332,9 +438,9 @@ read_population <- function(
     )
   }
   pop_vals <- if (rlang::has_name(raw, "population")) {
-    as.numeric(raw$population)
+    .pop_parse_num(raw$population)
   } else if (rlang::has_name(raw, "pop")) {
-    as.numeric(raw$pop) * .persons_per_thousand()
+    .pop_parse_num(raw$pop) * .persons_per_thousand()
   } else {
     cli::cli_abort(
       "{.arg gdp_population} must contain a {.field population} or
@@ -350,7 +456,7 @@ read_population <- function(
   }
   checked <- .ensure_polity_key(raw, year_col = year_col)
   out <- tibble::tibble(
-    year = as.integer(checked[[year_col]]),
+    year = .pop_parse_year(checked[[year_col]]),
     iso3c = rep(NA_character_, nrow(checked)),
     population = pop_vals,
     source_pop = source_pop,
@@ -364,7 +470,7 @@ read_population <- function(
   if (!is.null(years)) {
     out <- dplyr::filter(out, .data$year %in% years)
   }
-  out
+  whep_carry_access(out, raw)
 }
 
 # Boundary-1 ISO3 + year -> `polity_code` resolution with pre-split sibling
@@ -394,7 +500,8 @@ read_population <- function(
 # Fast per-(year, polity_code) reduction: >99% of keys carry a single row and
 # bypass per-group `.pop_collapse_source()` completely.
 .pop_summarise_polity <- function(parsed) {
-  keep <- !is.na(parsed$polity_code)
+  yr <- .pop_parse_year(parsed$year)
+  keep <- !is.na(parsed$polity_code) & !is.na(yr)
   if (!any(keep)) {
     empty <- tibble::tibble(
       year = integer(0L),
@@ -405,10 +512,10 @@ read_population <- function(
     return(whep_carry_access(empty, parsed))
   }
   dt <- data.table::data.table(
-    year = parsed$year[keep],
-    polity_code = parsed$polity_code[keep],
-    population = parsed$population[keep],
-    source_pop = parsed$source_pop[keep]
+    year = yr[keep],
+    polity_code = as.character(parsed$polity_code[keep]),
+    population = .pop_parse_num(parsed$population[keep]),
+    source_pop = as.character(parsed$source_pop[keep])
   )
   key_cols <- c("year", "polity_code")
   dup <- duplicated(dt, by = key_cols) |
@@ -424,7 +531,7 @@ read_population <- function(
     ]
     dt <- data.table::rbindlist(list(dt[!dup], dup_agg), use.names = TRUE)
   }
-  out <- tibble::new_tibble(as.list(dt), nrow = nrow(dt))
+  out <- tibble::new_tibble(.subset(dt, seq_along(dt)), nrow = nrow(dt))
   whep_carry_access(out, parsed)
 }
 
@@ -432,7 +539,11 @@ read_population <- function(
 # so the summary keeps every distinct value rather than the first. Reporting one
 # would hide that half a row is interpolated.
 .pop_collapse_source <- function(source_pop) {
-  paste(sort(unique(source_pop)), collapse = " + ")
+  vals <- sort(unique(as.character(source_pop[!is.na(source_pop)])))
+  if (length(vals) == 0L) {
+    return(NA_character_)
+  }
+  paste(vals, collapse = " + ")
 }
 
 # `pin_wpp_fallback`: fill ONLY the polity-years the pin does not reach, from
@@ -453,19 +564,25 @@ read_population <- function(
     return(pinned)
   }
   wpp <- wpp %||% read_wpp_population(years = years)
+  .pop_check_df(wpp, "data$wpp_population")
   .check_columns(wpp, c("year", "population"), "data$wpp_population")
   wpp_res <- .ensure_polity_key(wpp)
-  keep <- !is.na(wpp_res$polity_code)
+  wpp_yr <- .pop_parse_year(wpp_res$year)
+  wpp_pop <- .pop_parse_num(wpp_res$population)
+  keep <- !is.na(wpp_res$polity_code) &
+    !is.na(wpp_yr) &
+    is.finite(wpp_pop) &
+    wpp_pop > 0
   if (!is.null(years)) {
-    keep <- keep & (as.integer(wpp_res$year) %in% years)
+    keep <- keep & (wpp_yr %in% years)
   }
   if (!any(keep)) {
     return(whep_carry_access(pinned, wpp))
   }
   w_dt <- data.table::data.table(
-    year = as.integer(wpp_res$year[keep]),
+    year = wpp_yr[keep],
     polity_code = as.character(wpp_res$polity_code[keep]),
-    population = as.numeric(wpp_res$population[keep])
+    population = wpp_pop[keep]
   )
   key_cols <- c("year", "polity_code")
   if (anyDuplicated(w_dt, by = key_cols) > 0L) {
@@ -509,7 +626,7 @@ read_population <- function(
 # Summary of Results, figure notes). On the real inputs this drops 17,710 rows.
 .pop_drop_wpp_projections <- function(fill) {
   last <- .wpp_last_estimate_year()
-  projected <- fill$year > last
+  projected <- !is.na(fill$year) & fill$year > last
   if (any(projected)) {
     n <- sum(projected)
     cli::cli_inform(c(
@@ -518,7 +635,8 @@ read_population <- function(
              projections, not estimates."
     ))
   }
-  fill[!projected, ]
+  keep <- !is.na(fill$year) & !projected
+  whep_carry_access(fill[keep, , drop = FALSE], fill)
 }
 
 .wpp_last_estimate_year <- function() {
@@ -547,20 +665,34 @@ read_population <- function(
     return(filled)
   }
   fbs <- fbs %||% read_fbs_population(years = years)
+  .pop_check_df(fbs, "data$fbs_population")
   .check_columns(fbs, c("year", "population"), "data$fbs_population")
   fbs_res <- .ensure_polity_key(fbs)
-  keep <- !is.na(fbs_res$polity_code)
+  fbs_yr <- .pop_parse_year(fbs_res$year)
+  fbs_pop <- .pop_parse_num(fbs_res$population)
+  keep <- !is.na(fbs_res$polity_code) &
+    !is.na(fbs_yr) &
+    is.finite(fbs_pop) &
+    fbs_pop > 0
   if (!is.null(years)) {
-    keep <- keep & (as.integer(fbs_res$year) %in% years)
+    keep <- keep & (fbs_yr %in% years)
   }
   if (!any(keep)) {
     return(whep_carry_access(filled, fbs))
   }
   f_dt <- data.table::data.table(
-    year = as.integer(fbs_res$year[keep]),
+    year = fbs_yr[keep],
     polity_code = as.character(fbs_res$polity_code[keep]),
-    population = as.numeric(fbs_res$population[keep])
+    population = fbs_pop[keep]
   )
+  key_cols <- c("year", "polity_code")
+  if (anyDuplicated(f_dt, by = key_cols) > 0L) {
+    f_dt <- f_dt[,
+      lapply(.SD, sum),
+      by = c("year", "polity_code"),
+      .SDcols = "population"
+    ]
+  }
   if (nrow(filled) > 0L) {
     fil_keys <- data.table::data.table(
       year = as.integer(filled$year),
@@ -613,9 +745,15 @@ read_population <- function(
   out <- if (is.null(dropped) || nrow(dropped) == 0L) {
     filled
   } else {
-    dplyr::anti_join(filled, dropped, by = c("year", "polity_code"))
+    dplyr::anti_join(
+      filled,
+      dropped,
+      by = c("year", "polity_code"),
+      na_matches = "never"
+    )
   }
-  dplyr::mutate(out, method_territory_overlap = .env$territory_overlap)
+  dplyr::mutate(out, method_territory_overlap = .env$territory_overlap) |>
+    whep_carry_access(filled)
 }
 
 # The (year, federation polity, successor polity) triples the table carries,
@@ -626,24 +764,35 @@ read_population <- function(
 # polity never overlaps itself while flagging any two distinct polities
 # reporting the same ground in the same year.
 .pop_overlap_pairs <- function(filled) {
-  live <- filled |>
-    dplyr::filter(!is.na(.data$polity_code)) |>
-    dplyr::distinct(.data$year, .data$polity_code) |>
-    dplyr::mutate(
-      reporting_polity_code = .routed_part_container(
-        .data$polity_code,
-        .data$year
-      )
+  empty <- tibble::tibble(
+    year = integer(),
+    federation_polity_code = character(),
+    successor_polity_code = character()
+  )
+  live <- .pop_as_tibble(filled) |>
+    dplyr::filter(!is.na(.data$year), !is.na(.data$polity_code)) |>
+    dplyr::distinct(.data$year, .data$polity_code)
+  if (nrow(live) == 0L) {
+    return(empty)
+  }
+  live <- dplyr::mutate(
+    live,
+    reporting_polity_code = .routed_part_container(
+      .data$polity_code,
+      .data$year
     )
+  )
   descendants <- .polity_descendant_map(live$reporting_polity_code)
+  succ <- unlist(descendants, use.names = FALSE)
   edges <- tibble::tibble(
     reporting_polity_code = rep(names(descendants), lengths(descendants)),
-    successor_polity = unlist(descendants, use.names = FALSE)
+    successor_polity = if (is.null(succ)) character() else as.character(succ)
   )
   live |>
     dplyr::inner_join(
       edges,
       by = "reporting_polity_code",
+      na_matches = "never",
       relationship = "many-to-many"
     ) |>
     dplyr::inner_join(
@@ -654,6 +803,7 @@ read_population <- function(
         successor_polity = "reporting_polity_code"
       ),
       by = c("year", "successor_polity"),
+      na_matches = "never",
       relationship = "many-to-many"
     ) |>
     dplyr::filter(.data$polity_code != .data$successor_polity_code) |>
@@ -691,7 +841,7 @@ read_population <- function(
   emit <- if (territory_overlap == "none") cli::cli_warn else cli::cli_inform
   emit(c(
     i = headline,
-    stats::setNames(groups$label, rep("*", nrow(groups))),
+    stats::setNames(.pop_escape_cli(groups$label), rep("*", nrow(groups))),
     i = detail
   ))
   invisible(NULL)
@@ -701,6 +851,12 @@ read_population <- function(
 # The display name is attached here from `whep::polity_regions`, at the
 # reporting stage only.
 .pop_overlap_groups <- function(overlaps) {
+  if (nrow(overlaps) == 0L) {
+    return(tibble::tibble(
+      federation_polity_code = character(),
+      label = character()
+    ))
+  }
   groups <- split(overlaps, overlaps$federation_polity_code)
   feds <- sort(names(groups))
   pr <- whep::polity_regions
@@ -748,15 +904,20 @@ read_population <- function(
     )
   }
   in_range <- dplyr::filter(filled, .data$year %in% unique(overlaps$year))
-  total <- sum(in_range$population)
-  duplicated <- sum(
-    dplyr::semi_join(
-      in_range,
-      losing,
-      by = c("year", "polity_code")
-    )$population
-  )
-  if (total > 0) signif(100 * duplicated / total, 3) else NA_real_
+  pop_vals <- in_range$population
+  total <- sum(pop_vals[is.finite(pop_vals)])
+  dup_vals <- dplyr::semi_join(
+    in_range,
+    losing,
+    by = c("year", "polity_code"),
+    na_matches = "never"
+  )$population
+  duplicated <- sum(dup_vals[is.finite(dup_vals)])
+  if (is.finite(total) && total > 0) {
+    signif(100 * duplicated / total, 3)
+  } else {
+    NA_real_
+  }
 }
 
 # Name the ISO3 codes that carry population but resolve to no `polity_code`.
@@ -772,7 +933,14 @@ read_population <- function(
     return(invisible(NULL))
   }
   codes <- sort(unique(unmapped$iso3c))
-  share <- sum(unmapped$population) / sum(parsed$population)
+  pop_all <- parsed$population
+  pop_unmap <- unmapped$population
+  total <- sum(pop_all[is.finite(pop_all)])
+  share <- if (is.finite(total) && total > 0) {
+    sum(pop_unmap[is.finite(pop_unmap)]) / total
+  } else {
+    NA_real_
+  }
   cli::cli_inform(c(
     i = "Dropped {length(codes)} population code{?s} with no
          {.field polity_code}: {.val {codes}}.",
@@ -791,7 +959,14 @@ read_population <- function(
     return(invisible(NULL))
   }
   buckets <- .pop_folded_buckets(cells)
-  share <- sum(cells$population) / sum(parsed$population)
+  pop_all <- parsed$population
+  pop_cells <- cells$population
+  total <- sum(pop_all[is.finite(pop_all)])
+  share <- if (is.finite(total) && total > 0) {
+    sum(pop_cells[is.finite(pop_cells)]) / total
+  } else {
+    NA_real_
+  }
   cli::cli_inform(c(
     i = "Folded {sum(buckets$n_iso3)} ISO3 code{?s} into {nrow(buckets)}
          predecessor {.field polity_code} row{?s}: {buckets$label}.",
@@ -804,11 +979,14 @@ read_population <- function(
 # The rows the pre-split collapse actually merges, counted per year: a polity
 # with a single ISO3 member in a given year is that territory's own row.
 .pop_folded_cells <- function(parsed) {
-  keep <- !is.na(parsed$polity_code) & !is.na(parsed$iso3c)
-  sub <- parsed[keep, , drop = FALSE]
+  parsed_tbl <- .pop_as_tibble(parsed)
+  keep <- !is.na(parsed_tbl$polity_code) &
+    !is.na(parsed_tbl$iso3c) &
+    !is.na(parsed_tbl$year)
+  sub <- parsed_tbl[keep, , drop = FALSE]
   if (nrow(sub) == 0L) {
     sub$n_iso3 <- integer(0L)
-    return(sub)
+    return(whep_carry_access(sub, parsed))
   }
   key_dt <- data.table::data.table(
     year = sub$year,
@@ -818,7 +996,7 @@ read_population <- function(
   if (!any(dup)) {
     out <- sub[0L, , drop = FALSE]
     out$n_iso3 <- integer(0L)
-    return(out)
+    return(whep_carry_access(out, parsed))
   }
   cand <- sub[dup, , drop = FALSE]
   dt <- data.table::data.table(
@@ -830,12 +1008,20 @@ read_population <- function(
   n_iso <- dt[["n_iso3"]]
   out <- cand[n_iso > 1L, , drop = FALSE]
   out$n_iso3 <- as.integer(n_iso[n_iso > 1L])
-  out
+  whep_carry_access(out, parsed)
 }
 
 # One row per polity code that sums multiple ISO3 series, naming its members
 # over the whole range in hand, for the message.
 .pop_folded_buckets <- function(cells) {
+  if (nrow(cells) == 0L) {
+    return(tibble::tibble(
+      polity_code = character(),
+      n_iso3 = integer(),
+      codes = character(),
+      label = character()
+    ))
+  }
   groups <- split(cells$iso3c, cells$polity_code)
   pols <- sort(names(groups))
   n_iso3 <- unname(vapply(
@@ -879,15 +1065,21 @@ read_population <- function(
   if (nrow(dropped) == 0L) {
     return(invisible(dropped))
   }
-  total <- sum(agg[[mass_col]], na.rm = TRUE)
-  share <- if (total > 0) sum(dropped$mass) / total else NA_real_
+  agg_vals <- .pop_parse_num(agg[[mass_col]])
+  total <- sum(agg_vals[is.finite(agg_vals)])
+  dropped_vals <- dropped$mass
+  share <- if (is.finite(total) && total > 0) {
+    sum(dropped_vals[is.finite(dropped_vals)]) / total
+  } else {
+    NA_real_
+  }
   cli::cli_warn(c(
     "!" = "{nrow(dropped)} area{?s} carrying {quantity}
            {cli::qty(nrow(dropped))}{?has/have} no population
            row, so {cli::qty(sum(dropped$area_years))}
            {sum(dropped$area_years)} area-year{?s} {?is/are} dropped from the
            per-capita output rather than reported.",
-    stats::setNames(dropped$label, rep("*", nrow(dropped))),
+    stats::setNames(.pop_escape_cli(dropped$label), rep("*", nrow(dropped))),
     "i" = "{.val {signif(100 * share, 3)}}% of the {quantity} in range goes
            with them. See {.fun read_population} for what the denominator
            covers.",
@@ -902,6 +1094,16 @@ read_population <- function(
 # heaviest first. Uses base aggregation so year-free reporting does not add a
 # territorial grouping to `join_audit`.
 .missing_denominator_rows <- function(agg, population, mass_col) {
+  .pop_check_df(agg, "agg")
+  .pop_check_df(population, "population")
+  if (!rlang::is_string(mass_col)) {
+    cli::cli_abort(
+      "{.arg mass_col} must be a single column name.",
+      class = "whep_population_invalid_input"
+    )
+  }
+  .check_columns(agg, c("year", "polity_code", mass_col), "agg")
+  .check_columns(population, c("year", "polity_code"), "population")
   empty <- tibble::tibble(
     polity_code = character(),
     mass = numeric(),
@@ -912,17 +1114,24 @@ read_population <- function(
     return(empty)
   }
   if (nrow(population) > 0L) {
-    agg_dt <- data.table::data.table(
-      year = as.integer(agg$year),
-      polity_code = as.character(agg$polity_code),
-      row_id = seq_len(nrow(agg))
-    )
-    pop_dt <- unique(data.table::data.table(
-      year = as.integer(population$year),
-      polity_code = as.character(population$polity_code)
-    ))
-    miss_dt <- agg_dt[!pop_dt, on = c("year", "polity_code")]
-    miss_idx <- miss_dt[["row_id"]]
+    pop_yr <- .pop_parse_year(population$year)
+    pop_pol <- as.character(population$polity_code)
+    pop_ok <- !is.na(pop_yr) & !is.na(pop_pol)
+    if (any(pop_ok)) {
+      agg_dt <- data.table::data.table(
+        year = .pop_parse_year(agg$year),
+        polity_code = as.character(agg$polity_code),
+        row_id = seq_len(nrow(agg))
+      )
+      pop_dt <- unique(data.table::data.table(
+        year = pop_yr[pop_ok],
+        polity_code = pop_pol[pop_ok]
+      ))
+      miss_dt <- agg_dt[!pop_dt, on = c("year", "polity_code")]
+      miss_idx <- miss_dt[["row_id"]]
+    } else {
+      miss_idx <- seq_len(nrow(agg))
+    }
   } else {
     miss_idx <- seq_len(nrow(agg))
   }
@@ -930,24 +1139,31 @@ read_population <- function(
     return(empty)
   }
   miss <- agg[miss_idx, , drop = FALSE]
-  groups <- split(miss[[mass_col]], as.character(miss$polity_code))
-  codes <- names(groups)
-  mass <- vapply(groups, function(v) sum(v, na.rm = TRUE), numeric(1L))
+  grp_key <- factor(as.character(miss$polity_code), exclude = NULL)
+  groups <- split(.pop_parse_num(miss[[mass_col]]), grp_key)
+  codes <- levels(grp_key)
+  mass <- vapply(
+    groups,
+    function(v) sum(v[is.finite(v)]),
+    numeric(1L)
+  )
   counts <- lengths(groups)
   ord <- order(mass, decreasing = TRUE)
   codes <- unname(codes[ord])
   mass <- unname(mass[ord])
   counts <- unname(counts[ord])
   pr <- whep::polity_regions
-  pnames <- pr$polity_name[match(codes, pr$polity_code)]
+  pnames <- pr$polity_name[match(codes, pr$polity_code, incomparables = NA)]
+  disp_name <- dplyr::coalesce(pnames, codes, "unmapped polity")
+  disp_code <- dplyr::coalesce(codes, "NA")
   labels <- paste0(
-    dplyr::coalesce(pnames, codes),
+    disp_name,
     " (",
-    codes,
+    disp_code,
     ", ",
     counts,
     " ",
-    ifelse(counts == 1L, "polity-year", "polity-years"),
+    dplyr::if_else(counts == 1L, "polity-year", "polity-years"),
     ")"
   )
   tibble::tibble(
@@ -988,6 +1204,14 @@ read_population <- function(
   madison_ratio_max = 1.5,
   gdppc_tol = 0.05
 ) {
+  years <- .pop_validate_years(years)
+  pop_tol <- .pop_validate_tol(pop_tol, "pop_tol")
+  madison_ratio_max <- .pop_validate_tol(
+    madison_ratio_max,
+    "madison_ratio_max",
+    strict_pos = TRUE
+  )
+  gdppc_tol <- .pop_validate_tol(gdppc_tol, "gdppc_tol")
   parsed <- .pop_parse(raw, years)
   pin_pol <- parsed |>
     dplyr::filter(!is.na(.data$polity_code)) |>
@@ -1039,23 +1263,47 @@ read_population <- function(
   if (is.null(reference)) {
     return(empty)
   }
+  .pop_check_df(reference, "reference")
   .check_columns(reference, c("year", "population"), "reference")
   ref_pol <- .ensure_polity_key(reference) |>
-    dplyr::filter(!is.na(.data$polity_code)) |>
+    .pop_as_tibble() |>
+    dplyr::mutate(
+      year = .pop_parse_year(.data$year),
+      population = .pop_parse_num(.data$population)
+    ) |>
+    dplyr::filter(
+      !is.na(.data$polity_code),
+      !is.na(.data$year),
+      is.finite(.data$population),
+      .data$population > 0
+    ) |>
     dplyr::summarise(
-      ref_population = sum(as.numeric(.data$population)),
+      ref_population = sum(.data$population),
       .by = c("year", "polity_code")
     )
+  pin_clean <- .pop_as_tibble(pin_pol) |>
+    dplyr::mutate(
+      year = .pop_parse_year(.data$year),
+      population = .pop_parse_num(.data$population)
+    ) |>
+    dplyr::filter(
+      !is.na(.data$polity_code),
+      !is.na(.data$year),
+      is.finite(.data$population),
+      .data$population > 0
+    )
   joined <- dplyr::inner_join(
-    pin_pol,
+    pin_clean,
     ref_pol,
-    by = c("year", "polity_code")
+    by = c("year", "polity_code"),
+    na_matches = "never"
   ) |>
     dplyr::filter(
       is.finite(.data$ref_population),
       .data$ref_population > 0
     ) |>
-    dplyr::mutate(ratio = .data$population / .data$ref_population)
+    dplyr::mutate(ratio = .data$population / .data$ref_population) |>
+    dplyr::filter(is.finite(.data$ratio))
   if (nrow(joined) == 0L) {
     return(empty)
   }
@@ -1066,7 +1314,7 @@ read_population <- function(
     function(g) stats::median(g$ratio),
     numeric(1L)
   ))
-  keep <- abs(med - 1) > pop_tol
+  keep <- !is.na(med) & abs(med - 1) > pop_tol
   if (!any(keep)) {
     return(empty)
   }
@@ -1076,8 +1324,16 @@ read_population <- function(
   out <- tibble::tibble(
     polity_code = pols,
     n_years = unname(vapply(groups, nrow, integer(1L))),
-    min_year = unname(vapply(groups, function(g) min(g$year), integer(1L))),
-    max_year = unname(vapply(groups, function(g) max(g$year), integer(1L))),
+    min_year = unname(vapply(
+      groups,
+      function(g) as.integer(min(g$year)),
+      integer(1L)
+    )),
+    max_year = unname(vapply(
+      groups,
+      function(g) as.integer(max(g$year)),
+      integer(1L)
+    )),
     median_ratio = med,
     max_rel_diff = unname(vapply(
       groups,
@@ -1103,10 +1359,10 @@ read_population <- function(
   if (!all(needed %in% names(raw))) {
     return(empty)
   }
-  yr <- as.integer(raw[["Year"]])
+  yr <- .pop_parse_year(raw[["Year"]])
   code <- as.character(raw[["area_code"]])
-  num <- as.numeric(raw[[num_col]])
-  den <- as.numeric(raw[[den_col]])
+  num <- .pop_parse_num(raw[[num_col]])
+  den <- .pop_parse_num(raw[[den_col]])
   ok <- !is.na(yr) &
     !is.na(code) &
     nzchar(code) &
@@ -1122,6 +1378,7 @@ read_population <- function(
   }
   ratio <- num[ok] / den[ok]
   bad <- flag_fn(ratio)
+  bad <- !is.na(bad) & as.logical(bad)
   if (!any(bad)) {
     return(empty)
   }
@@ -1134,8 +1391,16 @@ read_population <- function(
   out <- tibble::tibble(
     area_code = names(groups),
     n_years = unname(vapply(groups, nrow, integer(1L))),
-    min_year = unname(vapply(groups, function(g) min(g$year), integer(1L))),
-    max_year = unname(vapply(groups, function(g) max(g$year), integer(1L))),
+    min_year = unname(vapply(
+      groups,
+      function(g) as.integer(min(g$year)),
+      integer(1L)
+    )),
+    max_year = unname(vapply(
+      groups,
+      function(g) as.integer(max(g$year)),
+      integer(1L)
+    )),
     min_ratio = unname(vapply(groups, function(g) min(g$ratio), numeric(1L))),
     max_ratio = unname(vapply(groups, function(g) max(g$ratio), numeric(1L)))
   )
