@@ -15,8 +15,8 @@
       method_enteric = "IPCC_2019_Tier1"
     )
 
-  data <- if (source == "ipcc_2019") {
-    .join_enteric_ef_ipcc_2019(data)
+  data <- if (source %in% c("ipcc_2019", "ipcc_2019_refinement")) {
+    .join_enteric_ef_ipcc_2019(data, source = source)
   } else {
     .join_enteric_ef_as_shipped(data)
   }
@@ -101,7 +101,7 @@
 #' editions say "insufficient data for calculation" and the shipped table
 #' holds 0.
 #' @noRd
-.join_enteric_ef_ipcc_2019 <- function(data) {
+.join_enteric_ef_ipcc_2019 <- function(data, source = "ipcc_2019") {
   region_added <- !rlang::has_name(data, "region") &&
     .has_gleam_region_key(data)
   if (region_added) {
@@ -125,12 +125,12 @@
     dplyr::pull("enteric_ef_kgch4")
 
   out <- keyed |>
-    .lookup_enteric_ef_ipcc_2019() |>
+    .lookup_enteric_ef_ipcc_2019(source = source) |>
     dplyr::mutate(enteric_ef_kgch4 = dplyr::coalesce(ef_2019, shipped))
   out <- out |>
     .stamp_assumption(
       "method_enteric",
-      "enteric_ef_ipcc_2019",
+      paste0("enteric_ef_", source),
       !is.na(out$ef_2019)
     ) |>
     .stamp_assumption(
@@ -147,13 +147,31 @@
 
 #' The 2019 Tier 1 factor per keyed row, `NA` where the edition has none.
 #'
-#' A category is in exactly one of three shapes in [ipcc_enteric_ef_tier1]:
-#' regional (cattle and buffalo), split by productivity (sheep, goats,
-#' swine), or one value for every region (the rest), so at most one of the
-#' three joins matches a row.
+#' A category is in exactly one of three shapes in [ipcc_enteric_ef_tier1]
+#' (or `get_ipcc_2019_refinement_coefs("enteric_ef")`): regional (cattle and
+#' buffalo), split by productivity (sheep, goats, swine), or one value for
+#' every region (the rest), so at most one of the three joins matches a row.
 #' @noRd
-.lookup_enteric_ef_ipcc_2019 <- function(keyed) {
-  ef <- dplyr::filter(ipcc_enteric_ef_tier1, edition == "ipcc_2019")
+.lookup_enteric_ef_ipcc_2019 <- function(keyed, source = "ipcc_2019") {
+  ef <- if (identical(source, "ipcc_2019_refinement")) {
+    get_ipcc_2019_refinement_coefs("enteric_ef") |>
+      dplyr::filter(
+        .data$tier_level == "Tier 1",
+        !is.na(.data$ef_kg_ch4_head_yr)
+      ) |>
+      dplyr::transmute(
+        region = .data$region,
+        category = .data$category,
+        productivity = dplyr::if_else(
+          .data$productivity_system == "Mean",
+          "All",
+          .data$productivity_system
+        ),
+        ef_kg_head_yr = .data$ef_kg_ch4_head_yr
+      )
+  } else {
+    dplyr::filter(ipcc_enteric_ef_tier1, edition == "ipcc_2019")
+  }
   regional <- ef |>
     dplyr::filter(region != "All") |>
     dplyr::select(
