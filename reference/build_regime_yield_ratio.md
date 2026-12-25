@@ -198,6 +198,19 @@ A tibble with one row per cell-crop-year of `cells`:
 
 Plus the polity columns below.
 
+The returned tibble also carries an `"lpjml_stand_alignment"` attribute
+(built from the LPJmL stands and cell grid already loaded for the
+anomaly), a list of three tibbles (`summary`, `by_cause`, `by_cft`)
+counting matched and missing irrigated and rainfed LPJmL stands per
+year, cause (`"matched"`, `"lpjml_crop_absent_from_cell"`,
+`"lpjml_crop_other_regime_only"`, `"no_lpjml_crop_stand_in_cell"`,
+`"outside_lpjml_grid"`, `"unmapped_item"`), and LPJmL CFT. When `cells`
+also carries finite non-negative `rainfed_ha` and `irrigated_ha` (for
+example from `.ryr_item_split()`), `summary` records `total_ha`,
+`matched_ha`, `missing_lpjml_stand_ha`, `missing_lpjml_stand_share`,
+`vintage_mismatch_ha`, and `outside_lpjml_grid_ha`; otherwise those area
+columns are `NA_real_` and row counts remain populated.
+
 ## Details
 
 Four implementation choices:

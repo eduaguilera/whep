@@ -247,6 +247,18 @@ before 1901), <code>"no_lpjml_cell"</code>, <code>"no_cell_ratio"</code> or
 <code>"anchor_floor"</code> (SPAM ratio below 1), <code>"level_cap"</code> (long-term ratio
 above 10 before the cap), or <code>"none"</code>.</p></li>
 </ul><p>Plus the polity columns below.</p>
+<p>The returned tibble also carries an <code>"lpjml_stand_alignment"</code> attribute
+(built from the LPJmL stands and cell grid already loaded for the anomaly),
+a list of three tibbles (<code>summary</code>, <code>by_cause</code>, <code>by_cft</code>) counting matched
+and missing irrigated and rainfed LPJmL stands per year, cause
+(<code>"matched"</code>, <code>"lpjml_crop_absent_from_cell"</code>,
+<code>"lpjml_crop_other_regime_only"</code>, <code>"no_lpjml_crop_stand_in_cell"</code>,
+<code>"outside_lpjml_grid"</code>, <code>"unmapped_item"</code>), and LPJmL CFT. When <code>cells</code>
+also carries finite non-negative <code>rainfed_ha</code> and <code>irrigated_ha</code> (for
+example from <code>.ryr_item_split()</code>), <code>summary</code> records <code>total_ha</code>,
+<code>matched_ha</code>, <code>missing_lpjml_stand_ha</code>, <code>missing_lpjml_stand_share</code>,
+<code>vintage_mismatch_ha</code>, and <code>outside_lpjml_grid_ha</code>; otherwise those area
+columns are <code>NA_real_</code> and row counts remain populated.</p>
     </div>
     <div class="section level2">
     <h2 id="details">Details<a class="anchor" aria-label="anchor" href="#details"></a></h2>
