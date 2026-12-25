@@ -863,6 +863,7 @@ reference:
   - build_cell_moisture_regime
   - livestock_emissions_to_kt
   - calculate_enteric_ch4
+  - diagnose_enteric_ch4_tier_gap
   - calculate_manure_emissions
   - manure_engine_options
   - get_typical_animal_mass
