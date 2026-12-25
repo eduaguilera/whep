@@ -12,7 +12,8 @@ calculate_crop_residues(
   x,
   method = c("ensemble", "ipcc", "ratio"),
   weights = list(w_ipcc = 0.5),
-  residue_anchor = c("ensemble", "cbs_anchored")
+  residue_anchor = c("ensemble", "cbs_anchored"),
+  ipcc_crop_scope = c("core", "extended")
 )
 ```
 
@@ -48,15 +49,27 @@ calculate_crop_residues(
   fruit bunches, Agensi Inovasi Malaysia 2013, National Biomass Strategy
   2020, Exhibit 1; whep#1653). Recorded in `method_residue_anchor`.
 
+- ipcc_crop_scope:
+
+  Which `ipcc_crop_mapping` items enter the IPCC linear residue model:
+  `"core"` (default, keeps the 62 `crop_group = "Other"` rows added in
+  whep#1437 at `ipcc_crop = NA` so published values stay unchanged) or
+  `"extended"` (fills missing `ipcc_crop` from `ipcc_crop_extended`:
+  `Cotton`, `Other_fiber`, `Permanent_crops`, `Fodder_crops`,
+  `Vegetables`; whep#1498). Note that `Cotton`, `Other_fiber`,
+  `Permanent_crops` and `Vegetables` carry `assumed, unverified` lines
+  in `ipcc_residue_coefs`, and only `Fodder_crops` cites IPCC
+  (2006/2019) Table 11.2. Recorded in `method_ipcc_crop_scope`.
+
 ## Value
 
 The input tibble with `product_dm_t`, `yield_dm_t_ha`, `residue_dm_t`,
-`method_residue`, `method_residue_anchor` and `method_residue_group`.
-The latter is `"ipcc_group"` for an item with an IPCC crop group, and
-`"unmapped_uncorrected"` for one without: that item gets no irrigation
-or modern-variety residue correction (both are keyed on the crop group),
-which is not the same as a correction that was computed and found to be
-1.
+`method_residue`, `method_residue_anchor`, `method_ipcc_crop_scope` and
+`method_residue_group`. The latter is `"ipcc_group"` for an item with an
+IPCC crop group, and `"unmapped_uncorrected"` for one without: that item
+gets no irrigation or modern-variety residue correction (both are keyed
+on the crop group), which is not the same as a correction that was
+computed and found to be 1.
 
 ## Examples
 
@@ -64,10 +77,11 @@ which is not the same as a correction that was computed and found to be
 calculate_crop_residues(
   tibble::tibble(item_prod_code = "15", production_t = 100, area_ha = 40)
 )
-#> # A tibble: 1 × 9
+#> # A tibble: 1 × 10
 #>   item_prod_code production_t area_ha product_dm_t yield_dm_t_ha
 #>   <chr>                 <dbl>   <dbl>        <dbl>         <dbl>
 #> 1 15                      100      40         87.9          2.20
-#> # ℹ 4 more variables: method_residue_group <chr>, residue_dm_t <dbl>,
-#> #   method_residue <chr>, method_residue_anchor <chr>
+#> # ℹ 5 more variables: method_residue_group <chr>, residue_dm_t <dbl>,
+#> #   method_residue <chr>, method_residue_anchor <chr>,
+#> #   method_ipcc_crop_scope <chr>
 ```

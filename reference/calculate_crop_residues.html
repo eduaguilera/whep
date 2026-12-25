@@ -57,7 +57,8 @@ columns are present in <code>x</code>.</p>
 <span>  <span class="va">x</span>,</span>
 <span>  method <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"ensemble"</span>, <span class="st">"ipcc"</span>, <span class="st">"ratio"</span><span class="op">)</span>,</span>
 <span>  weights <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span>w_ipcc <span class="op">=</span> <span class="fl">0.5</span><span class="op">)</span>,</span>
-<span>  residue_anchor <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"ensemble"</span>, <span class="st">"cbs_anchored"</span><span class="op">)</span></span>
+<span>  residue_anchor <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"ensemble"</span>, <span class="st">"cbs_anchored"</span><span class="op">)</span>,</span>
+<span>  ipcc_crop_scope <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"core"</span>, <span class="st">"extended"</span><span class="op">)</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -93,16 +94,28 @@ Proc. ISSCT 25, p. 394; and 60 Mt DM / 83.09 Mt fresh oil palm fruit
 bunches, Agensi Inovasi Malaysia 2013, National Biomass Strategy 2020,
 Exhibit 1; whep#1653). Recorded in <code>method_residue_anchor</code>.</p></dd>
 
+
+<dt id="arg-ipcc-crop-scope">ipcc_crop_scope<a class="anchor" aria-label="anchor" href="#arg-ipcc-crop-scope"></a></dt>
+<dd><p>Which <code>ipcc_crop_mapping</code> items enter the IPCC linear
+residue model: <code>"core"</code> (default, keeps the 62 <code>crop_group = "Other"</code> rows
+added in whep#1437 at <code>ipcc_crop = NA</code> so published values stay unchanged)
+or <code>"extended"</code> (fills missing <code>ipcc_crop</code> from <code>ipcc_crop_extended</code>:
+<code>Cotton</code>, <code>Other_fiber</code>, <code>Permanent_crops</code>, <code>Fodder_crops</code>, <code>Vegetables</code>;
+whep#1498). Note that <code>Cotton</code>, <code>Other_fiber</code>, <code>Permanent_crops</code> and
+<code>Vegetables</code> carry <code>assumed, unverified</code> lines in <code>ipcc_residue_coefs</code>,
+and only <code>Fodder_crops</code> cites IPCC (2006/2019) Table 11.2. Recorded in
+<code>method_ipcc_crop_scope</code>.</p></dd>
+
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
     <p>The input tibble with <code>product_dm_t</code>, <code>yield_dm_t_ha</code>, <code>residue_dm_t</code>,
-<code>method_residue</code>, <code>method_residue_anchor</code> and <code>method_residue_group</code>. The
-latter is <code>"ipcc_group"</code>
-for an item with an IPCC crop group, and <code>"unmapped_uncorrected"</code> for one
-without: that item gets no irrigation or modern-variety residue correction
-(both are keyed on the crop group), which is not the same as a correction
-that was computed and found to be 1.</p>
+<code>method_residue</code>, <code>method_residue_anchor</code>, <code>method_ipcc_crop_scope</code> and
+<code>method_residue_group</code>. The latter is <code>"ipcc_group"</code> for an item with an
+IPCC crop group, and <code>"unmapped_uncorrected"</code> for one without: that item
+gets no irrigation or modern-variety residue correction (both are keyed on
+the crop group), which is not the same as a correction that was computed
+and found to be 1.</p>
     </div>
 
     <div class="section level2">
@@ -110,12 +123,13 @@ that was computed and found to be 1.</p>
     <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="fu">calculate_crop_residues</span><span class="op">(</span></span></span>
 <span class="r-in"><span>  <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tibble.html" class="external-link">tibble</a></span><span class="op">(</span>item_prod_code <span class="op">=</span> <span class="st">"15"</span>, production_t <span class="op">=</span> <span class="fl">100</span>, area_ha <span class="op">=</span> <span class="fl">40</span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="op">)</span></span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 1 × 9</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 1 × 10</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   item_prod_code production_t area_ha product_dm_t yield_dm_t_ha</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>        <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span> 15                      100      40         87.9          2.20</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 4 more variables: method_residue_group &lt;chr&gt;, residue_dm_t &lt;dbl&gt;,</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   method_residue &lt;chr&gt;, method_residue_anchor &lt;chr&gt;</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 5 more variables: method_residue_group &lt;chr&gt;, residue_dm_t &lt;dbl&gt;,</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   method_residue &lt;chr&gt;, method_residue_anchor &lt;chr&gt;,</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   method_ipcc_crop_scope &lt;chr&gt;</span></span>
 </code></pre></div>
     </div>
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>

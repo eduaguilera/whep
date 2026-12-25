@@ -19,7 +19,8 @@ calculate_crop_roots(
   method = c("ensemble", "root_shoot", "reference"),
   weights = list(w_ref = 0.5),
   irrigation = c("except_paddy", "all_crops", "none"),
-  unmapped_root_n = c("wheat_reference", "uncorrected")
+  unmapped_root_n = c("wheat_reference", "uncorrected"),
+  ipcc_crop_scope = c("core", "extended")
 )
 ```
 
@@ -69,11 +70,26 @@ calculate_crop_roots(
   [`calculate_crop_residues()`](https://eduaguilera.github.io/whep/reference/calculate_crop_residues.md)).
   Recorded per row in `method_root_n_group`.
 
+- ipcc_crop_scope:
+
+  Which `ipcc_crop_mapping` items enter `ipcc_root_coefs`: `"core"`
+  (default, keeps the 62 `crop_group = "Other"` rows added in whep#1437
+  at `ipcc_crop = NA` so published values stay unchanged) or
+  `"extended"` (fills missing `ipcc_crop` from `ipcc_crop_extended`:
+  `Cotton`, `Other_fiber`, `Permanent_crops`, `Fodder_crops`,
+  `Vegetables`; whep#1498). Note that `Cotton`, `Other_fiber`,
+  `Permanent_crops` and `Vegetables` carry `assumed, unverified`
+  `rs_default` rows, `Fodder_crops` applies perennial-grass
+  `rs_default = 0.80` (vs 0.54 non-N-fixing forages and 0.22 grain
+  maize), and all five carry unverified `bg_ref_dm_t_ha`. Recorded in
+  `method_ipcc_crop_scope`.
+
 ## Value
 
-The input tibble with `root_dm_t`, `method_root` and
-`method_root_n_group`, plus `method_root_irrigation` when `x` has
-`water_regime`. `method_root_n_group` is `"not_applied"` when `x` has no
+The input tibble with `root_dm_t`, `method_root`,
+`method_ipcc_crop_scope` and `method_root_n_group`, plus
+`method_root_irrigation` when `x` has `water_regime`.
+`method_root_n_group` is `"not_applied"` when `x` has no
 `n_input_kg_ha`, `"ipcc_group"` when `n_input_kg_ha` is present and the
 item maps to `crop_rs_n_response`, and `"unmapped_wheat_reference"` or
 `"unmapped_uncorrected"` for an unmapped item according to
@@ -90,9 +106,9 @@ calculate_crop_roots(
     area_ha = 40
   )
 )
-#> # A tibble: 1 × 7
+#> # A tibble: 1 × 8
 #>   item_prod_code product_dm_t residue_dm_t area_ha method_root_n_group root_dm_t
 #>   <chr>                 <dbl>        <dbl>   <dbl> <chr>                   <dbl>
 #> 1 15                     87.9         136.      40 not_applied              67.4
-#> # ℹ 1 more variable: method_root <chr>
+#> # ℹ 2 more variables: method_root <chr>, method_ipcc_crop_scope <chr>
 ```
