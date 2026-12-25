@@ -13,6 +13,7 @@ testthat::test_that("get_bilateral_trade returns expected structure", {
       "has_cbs_totals",
       "method_items_not_in_cbs",
       "unit",
+      "seed_unit",
       "method_seed_unit"
     )
   )

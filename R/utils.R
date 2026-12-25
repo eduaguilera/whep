@@ -2303,6 +2303,9 @@ utils::globalVariables(
     ".dl_obs",
     ".dl_zero",
     ".dl_prod",
+    # bilateral_trade.R (whep#1031) -- physical unit of the observed bilateral
+    # seed rows supplying partner structure before balancing
+    "seed_unit",
     NULL
   )
 )
