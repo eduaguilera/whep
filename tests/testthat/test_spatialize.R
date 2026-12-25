@@ -522,15 +522,18 @@ testthat::test_that("type-aware allocation excludes cells lacking the crop's LUH
     0.25, 50.25, 2000L, "c3ann", 500, 0
   )
 
-  result <- whep::build_gridded_landuse(
-    country_areas,
-    crop_patterns,
-    gridded_cropland,
-    country_grid,
-    config = list(
-      type_cropland = type_cropland,
-      type_mapping = type_mapping
-    )
+  testthat::expect_warning(
+    result <- whep::build_gridded_landuse(
+      country_areas,
+      crop_patterns,
+      gridded_cropland,
+      country_grid,
+      config = list(
+        type_cropland = type_cropland,
+        type_mapping = type_mapping
+      )
+    ),
+    class = "whep_spatialize_capacity_breach"
   )
 
   # The cell lacking the crop's LUH2 type must get zero allocation.
@@ -1061,10 +1064,11 @@ testthat::test_that("a pattern cell no compartment claims gets no allocation", {
       0.25, 50.25,         1L,               1
     )
   )
-  testthat::expect_warning(
-    result <- do.call(whep::build_gridded_landuse, fix),
-    "in no polity compartment"
+  warnings <- testthat::capture_warnings(
+    result <- do.call(whep::build_gridded_landuse, fix)
   )
+  testthat::expect_match(warnings, "in no polity compartment", all = FALSE)
+  testthat::expect_match(warnings, "no allocatable grid cell", all = FALSE)
   testthat::expect_false(any(is.na(result$area_code)))
   testthat::expect_false(any(result$lon == 9.25))
   # The unkeyed national total is not fabricated onto the orphan cell.
@@ -1810,16 +1814,17 @@ testthat::test_that("expansion_threshold is not a live config key", {
 
 testthat::test_that("a supplied expansion_threshold warns, changes nothing", {
   baseline <- suppressWarnings(.run_pattern_full())
-  warned <- NULL
+  state <- new.env(parent = emptyenv())
+  state$warned <- NULL
   out <- withCallingHandlers(
     .run_pattern_full(list(expansion_threshold = 1L)),
     whep_defunct_config_key = function(w) {
-      warned <<- w
+      state$warned <- w
       invokeRestart("muffleWarning")
     },
     warning = function(w) invokeRestart("muffleWarning")
   )
-  testthat::expect_s3_class(warned, "whep_defunct_config_key")
+  testthat::expect_s3_class(state$warned, "whep_defunct_config_key")
   testthat::expect_equal(out, baseline)
 })
 
@@ -2644,4 +2649,1368 @@ testthat::test_that("build_gridded_landuse and .share_pattern_groups preserve re
     c(0.5, 0.5),
     tolerance = 1e-12
   )
+})
+
+# Offline invariants, edge cases, data.table safety & provenance --------------
+
+.inv_native_fixture <- function() {
+  list(
+    country_areas = tibble::tribble(
+      ~year, ~polity_code,    ~item_prod_code, ~harvested_area_ha, ~irrigated_area_ha,
+      2000L, "ARM-1991-2025", 15L,             900,                200,
+      2000L, "ARM-1991-2025", 44L,             300,                 50,
+      2000L, "GEO-1991-2025", 15L,             400,                100,
+      2001L, "ARM-1991-2025", 15L,             950,                220,
+      2001L, "ARM-1991-2025", 44L,             250,                 30,
+      2001L, "GEO-1991-2025", 15L,             450,                120
+    ),
+    crop_patterns = tibble::tribble(
+      ~lon,  ~lat,  ~item_prod_code, ~harvest_fraction,
+      0.25,  40.25, 15L,             0.8,
+      0.75,  40.25, 15L,             0.2,
+      1.25,  40.25, 15L,             0.5,
+      0.25,  40.25, 44L,             0.3,
+      0.75,  40.25, 44L,             0.7
+    ),
+    gridded_cropland = tibble::tribble(
+      ~lon,  ~lat,  ~year, ~cropland_ha, ~irrigated_ha,
+      0.25,  40.25, 2000L, 650,          180,
+      0.75,  40.25, 2000L, 1200,         400,
+      1.25,  40.25, 2000L, 900,          300,
+      0.25,  40.25, 2001L, 650,          180,
+      0.75,  40.25, 2001L, 1200,         400,
+      1.25,  40.25, 2001L, 900,          300
+    ),
+    country_grid = tibble::tribble(
+      ~lon,  ~lat,  ~polity_code,    ~cell_area_frac,
+      0.25,  40.25, "ARM-1991-2025", 1.0,
+      0.75,  40.25, "ARM-1991-2025", 0.6,
+      0.75,  40.25, "GEO-1991-2025", 0.4,
+      1.25,  40.25, "GEO-1991-2025", 1.0
+    )
+  )
+}
+
+.mk_restricted_nocol <- function(df) {
+  df |>
+    dplyr::mutate(data_access = "restricted") |>
+    whep::whep_carry_access() |>
+    dplyr::select(-"data_access")
+}
+
+testthat::test_that("native spatialization satisfies conservation, non-negativity, and provenance invariants", {
+  testthat::skip_if_not_installed("pointblank")
+  fix <- .inv_native_fixture()
+  out <- suppressMessages(do.call(whep::build_gridded_landuse, fix))
+
+  out |>
+    pointblank::expect_col_exists(c(
+      "year",
+      "polity_code",
+      "lon",
+      "lat",
+      "item_prod_code",
+      "rainfed_ha",
+      "irrigated_ha",
+      "method_weight_rainfed",
+      "method_weight_irrigated"
+    )) |>
+    pointblank::expect_col_vals_not_null(c(
+      "year",
+      "polity_code",
+      "lon",
+      "lat",
+      "item_prod_code",
+      "rainfed_ha",
+      "irrigated_ha"
+    )) |>
+    pointblank::expect_col_vals_gte("rainfed_ha", 0) |>
+    pointblank::expect_col_vals_gte("irrigated_ha", 0) |>
+    pointblank::expect_col_vals_in_set(
+      "method_weight_rainfed",
+      c("crop_pattern", "cropland_proportional", "no_land")
+    ) |>
+    pointblank::expect_col_vals_in_set(
+      "method_weight_irrigated",
+      c("crop_pattern", "cropland_proportional", "no_land")
+    )
+
+  testthat::expect_true(all(is.finite(out$rainfed_ha)))
+  testthat::expect_true(all(is.finite(out$irrigated_ha)))
+  testthat::expect_false(
+    anyDuplicated(
+      out[c("year", "polity_code", "lon", "lat", "item_prod_code")]
+    ) >
+      0L
+  )
+
+  totals <- out |>
+    dplyr::summarise(
+      rf = sum(.data$rainfed_ha),
+      ir = sum(.data$irrigated_ha),
+      .by = c("year", "polity_code", "item_prod_code")
+    ) |>
+    dplyr::inner_join(
+      fix$country_areas,
+      by = c("year", "polity_code", "item_prod_code")
+    )
+  testthat::expect_equal(nrow(totals), nrow(fix$country_areas))
+  testthat::expect_equal(
+    totals$rf,
+    totals$harvested_area_ha - totals$irrigated_area_ha,
+    tolerance = 1e-9
+  )
+  testthat::expect_equal(
+    totals$ir,
+    totals$irrigated_area_ha,
+    tolerance = 1e-9
+  )
+
+  # All physical cell capacities were feasible, so every polycell stays within
+  # tolerance after redistribution.
+  caps <- fix$gridded_cropland |>
+    dplyr::inner_join(
+      fix$country_grid,
+      by = c("lon", "lat"),
+      relationship = "many-to-many"
+    ) |>
+    dplyr::mutate(
+      rf_cap = (.data$cropland_ha - .data$irrigated_ha) * .data$cell_area_frac,
+      ir_cap = .data$irrigated_ha * .data$cell_area_frac
+    )
+  cell_tot <- out |>
+    dplyr::summarise(
+      rf = sum(.data$rainfed_ha),
+      ir = sum(.data$irrigated_ha),
+      .by = c("year", "polity_code", "lon", "lat")
+    ) |>
+    dplyr::inner_join(
+      caps,
+      by = c("year", "polity_code", "lon", "lat")
+    )
+  testthat::expect_lte(max(cell_tot$rf - cell_tot$rf_cap), 1e-4)
+  testthat::expect_lte(max(cell_tot$ir - cell_tot$ir_cap), 1e-4)
+})
+
+testthat::test_that("spatialization obeys unconstrained scaling linearity and pattern-weight invariance", {
+  fix <- .inv_native_fixture()
+  fix$gridded_cropland <- fix$gridded_cropland |>
+    dplyr::mutate(
+      cropland_ha = .data$cropland_ha * 10,
+      irrigated_ha = .data$irrigated_ha * 10
+    )
+  base <- suppressMessages(do.call(whep::build_gridded_landuse, fix)) |>
+    dplyr::arrange(year, polity_code, lon, lat, item_prod_code)
+
+  for (scale_k in c(0.25, 2.5)) {
+    scaled_fix <- fix
+    scaled_fix$country_areas <- fix$country_areas |>
+      dplyr::mutate(
+        harvested_area_ha = .data$harvested_area_ha * scale_k,
+        irrigated_area_ha = .data$irrigated_area_ha * scale_k
+      )
+    got <- suppressMessages(do.call(whep::build_gridded_landuse, scaled_fix)) |>
+      dplyr::arrange(year, polity_code, lon, lat, item_prod_code)
+    testthat::expect_equal(
+      got$rainfed_ha,
+      base$rainfed_ha * scale_k,
+      tolerance = 1e-12
+    )
+    testthat::expect_equal(
+      got$irrigated_ha,
+      base$irrigated_ha * scale_k,
+      tolerance = 1e-12
+    )
+  }
+
+  # Rescaling crop_patterns by any positive constant preserves exact placement.
+  pat_fix <- fix
+  pat_fix$crop_patterns <- fix$crop_patterns |>
+    dplyr::mutate(harvest_fraction = .data$harvest_fraction * 7.3)
+  got_pat <- suppressMessages(do.call(whep::build_gridded_landuse, pat_fix)) |>
+    dplyr::arrange(year, polity_code, lon, lat, item_prod_code)
+  testthat::expect_equal(got_pat$rainfed_ha, base$rainfed_ha, tolerance = 1e-12)
+  testthat::expect_equal(
+    got_pat$irrigated_ha,
+    base$irrigated_ha,
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("joint target-and-cropland scaling is homogeneous under binding capacity", {
+  fix <- .inv_native_fixture()
+  base <- suppressMessages(do.call(whep::build_gridded_landuse, fix)) |>
+    dplyr::arrange(year, polity_code, lon, lat, item_prod_code)
+
+  scale_k <- 3
+  scaled <- fix
+  scaled$country_areas <- fix$country_areas |>
+    dplyr::mutate(
+      harvested_area_ha = .data$harvested_area_ha * scale_k,
+      irrigated_area_ha = .data$irrigated_area_ha * scale_k
+    )
+  scaled$gridded_cropland <- fix$gridded_cropland |>
+    dplyr::mutate(
+      cropland_ha = .data$cropland_ha * scale_k,
+      irrigated_ha = .data$irrigated_ha * scale_k
+    )
+  got <- suppressMessages(do.call(whep::build_gridded_landuse, scaled)) |>
+    dplyr::arrange(year, polity_code, lon, lat, item_prod_code)
+
+  testthat::expect_equal(
+    got$rainfed_ha,
+    base$rainfed_ha * scale_k,
+    tolerance = 1e-3
+  )
+  testthat::expect_equal(
+    got$irrigated_ha,
+    base$irrigated_ha * scale_k,
+    tolerance = 1e-3
+  )
+})
+
+testthat::test_that("build_gridded_landuse is invariant to row permutations across all inputs", {
+  fix <- .inv_native_fixture()
+  cft_map <- tibble::tribble(
+    ~item_prod_code, ~cft_name,
+    15L,             "cereals",
+    44L,             "cereals"
+  )
+  tc <- fix$gridded_cropland |>
+    dplyr::mutate(
+      luh2_type = "c3ann",
+      type_ha = .data$cropland_ha,
+      type_irrig_ha = .data$irrigated_ha
+    ) |>
+    dplyr::select("lon", "lat", "year", "luh2_type", "type_ha", "type_irrig_ha")
+  tm <- tibble::tribble(
+    ~item_prod_code, ~luh2_type,
+    15L,             "c3ann",
+    44L,             "c3ann"
+  )
+  mc <- fix$gridded_cropland |>
+    dplyr::select("lon", "lat", "year") |>
+    dplyr::mutate(mc_rainfed = 1.2, mc_irrigated = 1.2)
+
+  rev_rows <- function(df) df[rev(seq_len(nrow(df))), , drop = FALSE]
+
+  ref <- suppressMessages(whep::build_gridded_landuse(
+    fix$country_areas,
+    fix$crop_patterns,
+    fix$gridded_cropland,
+    fix$country_grid,
+    config = list(type_cropland = tc, type_mapping = tm, multicropping = mc)
+  )) |>
+    dplyr::arrange(year, polity_code, lon, lat, item_prod_code)
+
+  perm <- suppressMessages(whep::build_gridded_landuse(
+    rev_rows(fix$country_areas),
+    rev_rows(fix$crop_patterns),
+    rev_rows(fix$gridded_cropland),
+    rev_rows(fix$country_grid),
+    config = list(
+      type_cropland = rev_rows(tc),
+      type_mapping = rev_rows(tm),
+      multicropping = rev_rows(mc)
+    )
+  )) |>
+    dplyr::arrange(year, polity_code, lon, lat, item_prod_code)
+
+  testthat::expect_equal(perm, ref, tolerance = 1e-12)
+
+  # Permutation invariance holds through CFT aggregation as well.
+  ref_cft <- suppressMessages(whep::build_gridded_landuse(
+    fix$country_areas,
+    fix$crop_patterns,
+    fix$gridded_cropland,
+    fix$country_grid,
+    config = list(cft_mapping = cft_map)
+  )) |>
+    dplyr::arrange(year, polity_code, lon, lat, cft_name)
+
+  perm_cft <- suppressMessages(whep::build_gridded_landuse(
+    rev_rows(fix$country_areas),
+    rev_rows(fix$crop_patterns),
+    rev_rows(fix$gridded_cropland),
+    rev_rows(fix$country_grid),
+    config = list(cft_mapping = rev_rows(cft_map))
+  )) |>
+    dplyr::arrange(year, polity_code, lon, lat, cft_name)
+
+  testthat::expect_equal(perm_cft, ref_cft, tolerance = 1e-12)
+})
+
+testthat::test_that("polity, year, and CFT partition-recombination identities hold", {
+  fix <- .inv_native_fixture()
+  full <- suppressMessages(do.call(whep::build_gridded_landuse, fix)) |>
+    dplyr::arrange(year, polity_code, lon, lat, item_prod_code)
+
+  # Partition by polity (even across shared cell 0.75 with binding capacity).
+  pols <- c("ARM-1991-2025", "GEO-1991-2025")
+  by_pol <- purrr::map(pols, \(p) {
+    grid_p <- dplyr::filter(fix$country_grid, .data$polity_code == p)
+    pat_p <- dplyr::semi_join(fix$crop_patterns, grid_p, by = c("lon", "lat"))
+    suppressMessages(whep::build_gridded_landuse(
+      dplyr::filter(fix$country_areas, .data$polity_code == p),
+      pat_p,
+      fix$gridded_cropland,
+      grid_p
+    ))
+  }) |>
+    dplyr::bind_rows() |>
+    dplyr::arrange(year, polity_code, lon, lat, item_prod_code)
+  testthat::expect_equal(by_pol, full, tolerance = 1e-12)
+
+  # Partition by year (including with dynamic validity intervals + year-keyed mc).
+  dyn_grid <- fix$country_grid |>
+    dplyr::mutate(start_year = 1995L, end_year = 2005L)
+  mc_yr <- fix$gridded_cropland |>
+    dplyr::select("lon", "lat", "year") |>
+    dplyr::mutate(
+      mc_rainfed = dplyr::if_else(.data$year == 2000L, 1, 2),
+      mc_irrigated = dplyr::if_else(.data$year == 2000L, 1, 2)
+    )
+  full_yr <- suppressMessages(whep::build_gridded_landuse(
+    fix$country_areas,
+    fix$crop_patterns,
+    fix$gridded_cropland,
+    dyn_grid,
+    config = list(multicropping = mc_yr)
+  )) |>
+    dplyr::arrange(year, polity_code, lon, lat, item_prod_code)
+
+  by_yr <- purrr::map(c(2000L, 2001L), \(yr) {
+    suppressMessages(whep::build_gridded_landuse(
+      fix$country_areas,
+      fix$crop_patterns,
+      fix$gridded_cropland,
+      dyn_grid,
+      config = list(years = yr, multicropping = mc_yr)
+    ))
+  }) |>
+    dplyr::bind_rows() |>
+    dplyr::arrange(year, polity_code, lon, lat, item_prod_code)
+  testthat::expect_equal(by_yr, full_yr, tolerance = 1e-12)
+
+  # CFT aggregation conserves total rainfed and irrigated area identically.
+  cft_map <- tibble::tribble(
+    ~item_prod_code, ~cft_name,
+    15L,             "cereals",
+    44L,             "cereals"
+  )
+  cft_out <- suppressMessages(whep::build_gridded_landuse(
+    fix$country_areas,
+    fix$crop_patterns,
+    fix$gridded_cropland,
+    fix$country_grid,
+    config = list(cft_mapping = cft_map)
+  ))
+  testthat::expect_equal(
+    sum(cft_out$rainfed_ha),
+    sum(full$rainfed_ha),
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    sum(cft_out$irrigated_ha),
+    sum(full$irrigated_ha),
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("capacity redistribution and constraint application are idempotent", {
+  work <- data.table::data.table(
+    polity_code = "ARM-1991-2025",
+    lon = c(0.25, 0.75, 0.25, 0.75),
+    lat = 40.25,
+    item_prod_code = c(15L, 15L, 44L, 44L),
+    rainfed_ha = c(700, 100, 150, 50),
+    irrigated_ha = c(160, 40, 40, 10),
+    rf_capacity = c(500, 800, 500, 800),
+    ir_capacity = c(120, 200, 120, 200)
+  )
+  opts <- list(
+    alloc_cols = c("polity_code", "item_prod_code"),
+    max_iterations = 1000L,
+    mc_factor = "unit",
+    native = TRUE
+  )
+  once <- whep:::.redistribute_country_dt(data.table::copy(work), opts)
+  twice <- whep:::.redistribute_country_dt(data.table::copy(once), opts)
+  testthat::expect_equal(twice$rainfed_ha, once$rainfed_ha, tolerance = 1e-12)
+  testthat::expect_equal(
+    twice$irrigated_ha,
+    once$irrigated_ha,
+    tolerance = 1e-12
+  )
+
+  # Same idempotency at .apply_capacity_constraint() boundary.
+  cl <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~cropland_ha, ~irrigated_ha,
+    0.25,  40.25, 2000L, 620,          120,
+    0.75,  40.25, 2000L, 1000,         200
+  )
+  cg <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~cell_area_frac,
+    0.25,  40.25, "ARM-1991-2025", 1,
+    0.75,  40.25, "ARM-1991-2025", 1
+  )
+  alloc_in <- tibble::as_tibble(work[,
+    c(
+      "polity_code",
+      "lon",
+      "lat",
+      "item_prod_code",
+      "rainfed_ha",
+      "irrigated_ha"
+    )
+  ])
+  res1 <- whep:::.apply_capacity_constraint(alloc_in, cl, cg, NULL, opts)
+  res2 <- whep:::.apply_capacity_constraint(
+    res1$allocated,
+    cl,
+    cg,
+    NULL,
+    opts
+  )
+  testthat::expect_equal(
+    res2$allocated$rainfed_ha,
+    res1$allocated$rainfed_ha,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    res2$allocated$irrigated_ha,
+    res1$allocated$irrigated_ha,
+    tolerance = 1e-12
+  )
+  testthat::expect_identical(nrow(res2$breach), 0L)
+})
+
+testthat::test_that("multicropping relaxation monotonically reduces breach and preserves pro-rata breach sum", {
+  ca <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~harvested_area_ha, ~irrigated_area_ha,
+    2000L, "ARM-1991-2025", 15L,             450,                150,
+    2000L, "ARM-1991-2025", 44L,             150,                 50
+  )
+  cp <- tibble::tribble(
+    ~lon,  ~lat,  ~item_prod_code, ~harvest_fraction,
+    0.25,  40.25, 15L,             1.0,
+    0.25,  40.25, 44L,             1.0
+  )
+  cl <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~cropland_ha, ~irrigated_ha,
+    0.25,  40.25, 2000L, 250,          50
+  )
+  cg <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~cell_area_frac,
+    0.25,  40.25, "ARM-1991-2025", 1
+  )
+
+  breach_at <- function(mc_val) {
+    mc <- tibble::tibble(
+      lon = 0.25,
+      lat = 40.25,
+      mc_rainfed = mc_val,
+      mc_irrigated = mc_val
+    )
+    suppressWarnings(suppressMessages(whep:::.gridded_landuse_parts(
+      ca,
+      cp,
+      cl,
+      cg,
+      config = list(multicropping = mc)
+    )))
+  }
+
+  p1 <- breach_at(1)
+  p15 <- breach_at(1.5)
+  p4 <- breach_at(4)
+
+  # At mc = 1: rainfed target 400 vs cap 200 -> 200 over (3:1 split -> 150, 50);
+  # irrigated target 200 vs cap 50 -> 150 over (3:1 split -> 112.5, 37.5).
+  b1 <- dplyr::arrange(p1$breach, item_prod_code)
+  testthat::expect_equal(b1$rf_over, c(150, 50), tolerance = 1e-9)
+  testthat::expect_equal(b1$ir_over, c(112.5, 37.5), tolerance = 1e-9)
+
+  # Monotonicity across increasing mc factors.
+  s1 <- sum(p1$breach$rf_over) + sum(p1$breach$ir_over)
+  s15 <- sum(p15$breach$rf_over) + sum(p15$breach$ir_over)
+  s4 <- if (nrow(p4$breach) == 0L) {
+    0
+  } else {
+    sum(p4$breach$rf_over) + sum(p4$breach$ir_over)
+  }
+  testthat::expect_gt(s1, s15)
+  testthat::expect_gt(s15, s4)
+  testthat::expect_equal(s4, 0)
+})
+
+testthat::test_that("expansion_mode argument validation and expand_after_threshold invariants hold", {
+  ca <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~harvested_area_ha, ~irrigated_area_ha,
+    2000L, "ARM-1991-2025", 15L,             900,                250
+  )
+  cp <- tibble::tribble(
+    ~lon,  ~lat,  ~item_prod_code, ~harvest_fraction,
+    0.25,  40.25, 15L,             1.0
+  )
+  cl <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~cropland_ha, ~irrigated_ha,
+    0.25,  40.25, 2000L, 500,          100,
+    0.75,  40.25, 2000L, 600,          200
+  )
+  cg <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~cell_area_frac,
+    0.25,  40.25, "ARM-1991-2025", 1,
+    0.75,  40.25, "ARM-1991-2025", 1
+  )
+
+  # Conflicting top-level and config expansion_mode must abort.
+  testthat::expect_error(
+    whep::build_gridded_landuse(
+      ca,
+      cp,
+      cl,
+      cg,
+      config = list(expansion_mode = "expand_after_threshold"),
+      expansion_mode = "none"
+    ),
+    class = "whep_spe_invalid_config"
+  )
+
+  # Invalid expansion_threshold values under expand_after_threshold abort.
+  for (bad_thr in list(0L, -5L, 1.5, NA_integer_, "10")) {
+    testthat::expect_error(
+      whep::build_gridded_landuse(
+        ca,
+        cp,
+        cl,
+        cg,
+        config = list(expansion_threshold = bad_thr),
+        expansion_mode = "expand_after_threshold"
+      ),
+      class = "whep_spe_invalid_threshold"
+    )
+  }
+
+  # Matching top-level and config expansion_mode relieves overflow and conserves
+  # both rainfed and irrigated targets with capacity_expansion provenance.
+  out <- suppressMessages(whep::build_gridded_landuse(
+    ca,
+    cp,
+    cl,
+    cg,
+    config = list(
+      expansion_mode = "expand_after_threshold",
+      expansion_threshold = 5L
+    ),
+    expansion_mode = "expand_after_threshold"
+  ))
+  testthat::expect_equal(nrow(out), 2L)
+  testthat::expect_equal(sum(out$rainfed_ha), 650, tolerance = 1e-9)
+  testthat::expect_equal(sum(out$irrigated_ha), 250, tolerance = 1e-9)
+  testthat::expect_true(all(out$rainfed_ha >= 0 & out$irrigated_ha >= 0))
+  exp_cell <- dplyr::filter(out, .data$lon == 0.75)
+  testthat::expect_equal(exp_cell$rainfed_ha, 250, tolerance = 1e-4)
+  testthat::expect_equal(exp_cell$irrigated_ha, 150, tolerance = 1e-4)
+  testthat::expect_identical(
+    exp_cell$method_weight_rainfed,
+    "capacity_expansion"
+  )
+  testthat::expect_identical(
+    exp_cell$method_weight_irrigated,
+    "capacity_expansion"
+  )
+})
+
+testthat::test_that("zero targets, zero cropland, and empty helper inputs behave cleanly", {
+  ca_zero <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~harvested_area_ha,
+    2000L, "ARM-1991-2025", 15L,             0
+  )
+  cp <- tibble::tribble(
+    ~lon,  ~lat,  ~item_prod_code, ~harvest_fraction,
+    0.25,  40.25, 15L,             1.0
+  )
+  cl <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~cropland_ha,
+    0.25,  40.25, 2000L, 500
+  )
+  cg <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~cell_area_frac,
+    0.25,  40.25, "ARM-1991-2025", 1
+  )
+  cft <- tibble::tibble(item_prod_code = 15L, cft_name = "wheat")
+
+  testthat::expect_no_warning(
+    res_zero <- suppressMessages(whep::build_gridded_landuse(
+      ca_zero,
+      cp,
+      cl,
+      cg
+    ))
+  )
+  testthat::expect_identical(nrow(res_zero), 0L)
+  testthat::expect_true(all(
+    c(
+      "year",
+      "polity_code",
+      "lon",
+      "lat",
+      "item_prod_code",
+      "rainfed_ha",
+      "irrigated_ha"
+    ) %in%
+      names(res_zero)
+  ))
+
+  testthat::expect_no_warning(
+    res_zero_cft <- suppressMessages(whep::build_gridded_landuse(
+      ca_zero,
+      cp,
+      cl,
+      cg,
+      config = list(cft_mapping = cft)
+    ))
+  )
+  testthat::expect_identical(nrow(res_zero_cft), 0L)
+  testthat::expect_true("cft_name" %in% names(res_zero_cft))
+
+  # Zero cropland warns and drops cleanly.
+  ca_pos <- dplyr::mutate(ca_zero, harvested_area_ha = 500)
+  cl_zero <- dplyr::mutate(cl, cropland_ha = 0)
+  testthat::expect_warning(
+    res_cl0 <- suppressMessages(whep::build_gridded_landuse(
+      ca_pos,
+      cp,
+      cl_zero,
+      cg
+    )),
+    "no allocatable grid cell"
+  )
+  testthat::expect_identical(nrow(res_cl0), 0L)
+
+  # Empty gridded_cropland for that year also warns and returns 0 rows.
+  testthat::expect_warning(
+    res_cl_empty <- suppressMessages(whep::build_gridded_landuse(
+      ca_pos,
+      cp,
+      cl[0L, ],
+      cg
+    )),
+    "no allocatable grid cell"
+  )
+  testthat::expect_identical(nrow(res_cl_empty), 0L)
+
+  # 0-row .redistribute_country_dt()
+  empty_work <- data.table::data.table(
+    polity_code = character(),
+    lon = numeric(),
+    lat = numeric(),
+    item_prod_code = integer(),
+    rainfed_ha = numeric(),
+    irrigated_ha = numeric(),
+    rf_capacity = numeric(),
+    ir_capacity = numeric()
+  )
+  res_rd0 <- whep:::.redistribute_country_dt(
+    empty_work,
+    list(alloc_cols = c("polity_code", "item_prod_code"), max_iterations = 10L)
+  )
+  testthat::expect_identical(nrow(res_rd0), 0L)
+
+  # 0-row .country_mean_yield()
+  empty_cy <- tibble::tibble(
+    polity_code = character(),
+    item_prod_code = integer(),
+    yield_t_ha = numeric(),
+    harvest_fraction = numeric()
+  )
+  testthat::expect_no_warning(
+    res_cy0 <- whep:::.country_mean_yield(empty_cy)
+  )
+  testthat::expect_identical(nrow(res_cy0), 0L)
+  testthat::expect_identical(
+    names(res_cy0),
+    c("polity_code", "item_prod_code", "country_mean")
+  )
+
+  # 0-row .share_pattern_groups() and non-matching crosswalk group
+  xw <- tibble::tibble(item_prod_code = 99L, pattern_group = "g1")
+  res_sp0 <- whep:::.share_pattern_groups(cp[0L, ], xw)
+  testthat::expect_identical(nrow(res_sp0), 0L)
+  res_sp_unmatched <- whep:::.share_pattern_groups(cp, xw)
+  testthat::expect_equal(res_sp_unmatched, cp)
+})
+
+testthat::test_that("validation guards reject bad config, missing columns, and invalid native inputs", {
+  fix <- .inv_native_fixture()
+  ca <- fix$country_areas
+  cp <- fix$crop_patterns
+  cl <- fix$gridded_cropland
+  cg <- fix$country_grid
+
+  # Bad config structures and unknown/invalid keys.
+  testthat::expect_error(
+    whep:::.resolve_landuse_config("not-a-list"),
+    "named list"
+  )
+  testthat::expect_error(
+    whep:::.resolve_landuse_config(list(2000L)),
+    "named list"
+  )
+  testthat::expect_error(
+    whep:::.resolve_landuse_config(list(unknown_opt = TRUE)),
+    "unknown_opt"
+  )
+  testthat::expect_error(
+    whep:::.resolve_landuse_config(list(mc_factor = "bad")),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.resolve_landuse_config(list(pattern_extension = "bad")),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::build_gridded_landuse(
+      ca,
+      cp,
+      cl,
+      cg,
+      config = list(area_key = "polity_area")
+    ),
+    class = "whep_polity_key"
+  )
+
+  # Missing required columns across all four core inputs.
+  testthat::expect_error(
+    whep::build_gridded_landuse(
+      ca,
+      dplyr::select(cp, -"harvest_fraction"),
+      cl,
+      cg
+    ),
+    "harvest_fraction"
+  )
+  testthat::expect_error(
+    whep::build_gridded_landuse(ca, cp, dplyr::select(cl, -"cropland_ha"), cg),
+    "cropland_ha"
+  )
+  testthat::expect_error(
+    whep::build_gridded_landuse(ca, cp, cl, dplyr::select(cg, -"lat")),
+    "lat"
+  )
+
+  # Native polity key, duplicate target, negative/non-finite target, missing
+  # support, duplicate grid cell, and missing physical irrigation guards.
+  cg_legacy <- dplyr::mutate(cg, area_code = 1L) |>
+    dplyr::select(-"polity_code")
+  testthat::expect_error(
+    whep::build_gridded_landuse(ca, cp, cl, cg_legacy),
+    class = "whep_polity_key"
+  )
+  testthat::expect_error(
+    whep::build_gridded_landuse(
+      dplyr::mutate(ca, polity_code = NA_character_),
+      cp,
+      cl,
+      cg
+    ),
+    class = "whep_polity_key"
+  )
+  testthat::expect_error(
+    whep::build_gridded_landuse(
+      dplyr::bind_rows(ca[1L, ], ca[1L, ]),
+      cp,
+      cl,
+      cg
+    ),
+    class = "whep_polity_key"
+  )
+  for (bad_area in c(-1, NA_real_, NaN, Inf)) {
+    ca_bad <- ca[1L, ]
+    ca_bad$harvested_area_ha <- bad_area
+    testthat::expect_error(
+      whep::build_gridded_landuse(ca_bad, cp, cl, cg),
+      class = "whep_polity_key"
+    )
+  }
+  testthat::expect_error(
+    whep::build_gridded_landuse(
+      dplyr::mutate(
+        ca[1L, ],
+        polity_code = "ZZZ-1900-2025",
+        irrigated_area_ha = 0
+      ),
+      cp,
+      cl,
+      cg
+    ),
+    class = "whep_polity_support"
+  )
+  testthat::expect_error(
+    whep::build_gridded_landuse(
+      ca[1L, ],
+      cp,
+      cl,
+      dplyr::bind_rows(cg, cg[1L, ])
+    ),
+    class = "whep_polity_key"
+  )
+  testthat::expect_error(
+    whep::build_gridded_landuse(
+      ca[1L, ],
+      cp,
+      dplyr::mutate(cl, irrigated_ha = 0),
+      cg
+    ),
+    class = "whep_polity_input_irrigation"
+  )
+
+  # .check_irrigation_within_area() tolerance boundary and 0-row guard.
+  ok_tol <- tibble::tibble(
+    polity_code = "ARM-1991-2025",
+    item_prod_code = 15L,
+    harvested_area_ha = 100,
+    irrigated_area_ha = 100 + 5e-7
+  )
+  testthat::expect_no_error(whep:::.check_irrigation_within_area(ok_tol))
+  testthat::expect_no_error(whep:::.check_irrigation_within_area(ok_tol[0L, ]))
+  bad_tol <- dplyr::mutate(ok_tol, irrigated_area_ha = 100 + 2e-6)
+  testthat::expect_error(
+    whep:::.check_irrigation_within_area(bad_tol),
+    class = "whep_spatialize_irrigation_over_area"
+  )
+})
+
+testthat::test_that("NA, NaN, Inf, and numeric helper edge cases hold", {
+  # NA and NaN harvest_fraction fall back to uniform cropland-proportional.
+  ca <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~harvested_area_ha,
+    2000L, "ARM-1991-2025", 15L,             1000
+  )
+  cp_nan <- tibble::tribble(
+    ~lon,  ~lat,  ~item_prod_code, ~harvest_fraction,
+    0.25,  40.25, 15L,             NA_real_,
+    0.75,  40.25, 15L,             NaN
+  )
+  cl <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~cropland_ha,
+    0.25,  40.25, 2000L, 750,
+    0.75,  40.25, 2000L, 250
+  )
+  cg <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~cell_area_frac,
+    0.25,  40.25, "ARM-1991-2025", 1,
+    0.75,  40.25, "ARM-1991-2025", 1
+  )
+  out_nan <- suppressMessages(whep::build_gridded_landuse(
+    ca,
+    cp_nan,
+    cl,
+    cg
+  )) |>
+    dplyr::arrange(lon)
+  testthat::expect_equal(out_nan$rainfed_ha, c(750, 250), tolerance = 1e-12)
+  testthat::expect_identical(
+    unique(out_nan$method_weight_rainfed),
+    "cropland_proportional"
+  )
+
+  # Unit intensity clamping helper.
+  testthat::expect_equal(
+    whep:::.safe_intensity(
+      c(0, 10, 50, 150, NA_real_),
+      c(0, 0, 100, 100, 100)
+    ),
+    c(1, 1, 1, 1.5, 1)
+  )
+  testthat::expect_identical(
+    whep:::.safe_intensity(numeric(0), numeric(0)),
+    numeric(0)
+  )
+
+  # Positive excess helper.
+  testthat::expect_identical(
+    whep:::.max_positive_diff(numeric(0), numeric(0)),
+    0
+  )
+  testthat::expect_identical(whep:::.max_positive_diff(c(-5, -1), c(-2)), 0)
+  testthat::expect_identical(
+    whep:::.max_positive_diff(c(-Inf, NA_real_), c(-3, NA_real_)),
+    0
+  )
+  testthat::expect_identical(
+    whep:::.max_positive_diff(c(-1, 3.5), c(2.0, 5.25)),
+    5.25
+  )
+
+  # .spatial_weight_method() covers every potential x land branch
+  testthat::expect_identical(
+    whep:::.spatial_weight_method(
+      c(1, 0, 0, NA_real_, NA_real_, NA_real_, 0, 1),
+      c(10, 10, 0, 10, 0, NA_real_, NA_real_, NA_real_)
+    ),
+    c(
+      "crop_pattern",
+      "cropland_proportional",
+      "no_land",
+      "cropland_proportional",
+      "no_land",
+      "no_land",
+      "no_land",
+      "crop_pattern"
+    )
+  )
+  testthat::expect_identical(
+    whep:::.spatial_weight_method(numeric(0), numeric(0)),
+    character(0)
+  )
+
+  # .sum_by_matrix() and .sum_by_group() with NA / NaN / gaps
+  grp <- c(2L, 4L, 2L, 1L)
+  wts <- c(3, NaN, 7, NA_real_)
+  mat <- whep:::.build_group_sum_matrix(grp, 4L)
+  cp_fn <- methods::selectMethod(Matrix::crossprod, c("dgCMatrix", "numeric"))
+  testthat::expect_equal(
+    whep:::.sum_by_matrix(mat, wts, cp_fn, may_have_na = TRUE),
+    c(0, 10, 0, 0)
+  )
+  testthat::expect_equal(whep:::.sum_by_group(grp, wts, 4L), c(0, 10, 0, 0))
+  testthat::expect_identical(
+    whep:::.sum_by_matrix(mat, numeric(0), cp_fn),
+    c(0, 0, 0, 0)
+  )
+
+  # .ensure_irrigation_cols() and .ensure_gridded_irrigation()
+  ca_no_ir <- tibble::tibble(year = 2000L, harvested_area_ha = 10)
+  testthat::expect_identical(
+    whep:::.ensure_irrigation_cols(ca_no_ir)$irrigated_area_ha,
+    0
+  )
+  ca_has_ir <- dplyr::mutate(ca_no_ir, irrigated_area_ha = 4)
+  testthat::expect_identical(
+    whep:::.ensure_irrigation_cols(ca_has_ir)$irrigated_area_ha,
+    4
+  )
+  cl_no_ir <- tibble::tibble(lon = 0.25, lat = 40.25, cropland_ha = 10)
+  testthat::expect_identical(
+    whep:::.ensure_gridded_irrigation(cl_no_ir)$irrigated_ha,
+    0
+  )
+  cl_has_ir <- dplyr::mutate(cl_no_ir, irrigated_ha = 3)
+  testthat::expect_identical(
+    whep:::.ensure_gridded_irrigation(cl_has_ir)$irrigated_ha,
+    3
+  )
+
+  # .warn_capacity_breach() silent on 0 rows and formats native/legacy/unit
+  empty_br <- data.table::data.table(
+    polity_code = character(),
+    rf_over = numeric(),
+    ir_over = numeric()
+  )
+  testthat::expect_no_warning(whep:::.warn_capacity_breach(
+    empty_br,
+    native = TRUE
+  ))
+  unit_br <- data.table::data.table(
+    polity_code = "ARM-1991-2025",
+    level_polity_code = "ARM-U1-1991-2025",
+    rf_over = 25,
+    ir_over = 0
+  )
+  testthat::expect_warning(
+    whep:::.warn_capacity_breach(unit_br, native = TRUE),
+    "unit total was preserved"
+  )
+})
+
+testthat::test_that("data.table inputs stay immutable and outputs leak no .internal.selfref", {
+  fix <- .inv_native_fixture()
+  cp_dt <- data.table::as.data.table(fix$crop_patterns)
+  cl_dt <- data.table::as.data.table(fix$gridded_cropland)
+  cg_dt <- data.table::as.data.table(fix$country_grid)
+  tc_dt <- data.table::as.data.table(
+    fix$gridded_cropland |>
+      dplyr::transmute(
+        lon = .data$lon,
+        lat = .data$lat,
+        year = .data$year,
+        luh2_type = "c3ann",
+        type_ha = .data$cropland_ha,
+        type_irrig_ha = .data$irrigated_ha
+      )
+  )
+  tm_dt <- data.table::data.table(
+    item_prod_code = c(15L, 44L),
+    luh2_type = c("c3ann", "c3ann")
+  )
+  mc_dt <- data.table::data.table(
+    lon = c(0.25, 0.75, 1.25),
+    lat = 40.25,
+    mc_rainfed = 1.5,
+    mc_irrigated = 1.5
+  )
+  cft_dt <- data.table::data.table(
+    item_prod_code = c(15L, 44L),
+    cft_name = "cereals"
+  )
+
+  snap_cp <- data.table::copy(cp_dt)
+  snap_cl <- data.table::copy(cl_dt)
+  snap_cg <- data.table::copy(cg_dt)
+  snap_tc <- data.table::copy(tc_dt)
+  snap_tm <- data.table::copy(tm_dt)
+  snap_mc <- data.table::copy(mc_dt)
+  snap_cft <- data.table::copy(cft_dt)
+
+  ca_rf <- dplyr::select(fix$country_areas, -"irrigated_area_ha")
+  parts <- suppressMessages(whep:::.gridded_landuse_parts(
+    ca_rf,
+    cp_dt,
+    cl_dt,
+    cg_dt,
+    config = list(
+      type_cropland = tc_dt,
+      type_mapping = tm_dt,
+      multicropping = mc_dt,
+      cft_mapping = cft_dt
+    )
+  ))
+  ref <- suppressMessages(whep::build_gridded_landuse(
+    ca_rf,
+    fix$crop_patterns,
+    fix$gridded_cropland,
+    fix$country_grid,
+    config = list(
+      type_cropland = tibble::as_tibble(tc_dt),
+      type_mapping = tibble::as_tibble(tm_dt),
+      multicropping = tibble::as_tibble(mc_dt),
+      cft_mapping = tibble::as_tibble(cft_dt)
+    )
+  ))
+
+  testthat::expect_s3_class(parts$allocation, "tbl_df")
+  testthat::expect_s3_class(parts$breach, "tbl_df")
+  testthat::expect_null(attr(
+    parts$allocation,
+    ".internal.selfref",
+    exact = TRUE
+  ))
+  testthat::expect_null(attr(parts$breach, ".internal.selfref", exact = TRUE))
+  testthat::expect_equal(parts$allocation, ref, tolerance = 1e-12)
+
+  # Every caller data.table must be untouched.
+  testthat::expect_identical(cp_dt, snap_cp)
+  testthat::expect_identical(cl_dt, snap_cl)
+  testthat::expect_identical(cg_dt, snap_cg)
+  testthat::expect_identical(tc_dt, snap_tc)
+  testthat::expect_identical(tm_dt, snap_tm)
+  testthat::expect_identical(mc_dt, snap_mc)
+  testthat::expect_identical(cft_dt, snap_cft)
+
+  # Legacy country_areas as data.table also stays immutable with clean tibble out.
+  ca_leg_dt <- data.table::data.table(
+    year = 2000L,
+    area_code = 1L,
+    item_prod_code = 15L,
+    harvested_area_ha = 400
+  )
+  cg_leg_dt <- data.table::data.table(
+    lon = 0.25,
+    lat = 40.25,
+    area_code = 1L,
+    cell_area_frac = 1
+  )
+  snap_leg <- data.table::copy(ca_leg_dt)
+  out_leg <- suppressMessages(whep::build_gridded_landuse(
+    ca_leg_dt,
+    cp_dt[lon == 0.25 & item_prod_code == 15L],
+    cl_dt[year == 2000L & lon == 0.25],
+    cg_leg_dt
+  ))
+  testthat::expect_identical(ca_leg_dt, snap_leg)
+  testthat::expect_s3_class(out_leg, "tbl_df")
+  testthat::expect_null(attr(out_leg, ".internal.selfref", exact = TRUE))
+
+  # .spatial_legacy_rename_in() / _out() do not mutate caller data.table.
+  rn_dt <- data.table::data.table(area_code = 1L, x = 2)
+  rn_snap <- data.table::copy(rn_dt)
+  rn_in <- whep:::.spatial_legacy_rename_in(rn_dt)
+  testthat::expect_identical(rn_dt, rn_snap)
+  testthat::expect_true("polity_code" %in% names(rn_in))
+  rn_in_snap <- data.table::copy(rn_in)
+  rn_out <- whep:::.spatial_legacy_rename_out(rn_in)
+  testthat::expect_identical(rn_in, rn_in_snap)
+  testthat::expect_identical(names(rn_out), c("area_code", "x"))
+
+  # .aggregate_to_cft() and .share_pattern_groups() keep caller data.table
+  # immutable and strip .internal.selfref.
+  alloc_dt <- data.table::data.table(
+    polity_code = "ARM-1991-2025",
+    lon = 0.25,
+    lat = 40.25,
+    year = 2000L,
+    item_prod_code = c(15L, 44L),
+    rainfed_ha = c(300, 200),
+    irrigated_ha = c(50, 25)
+  )
+  alloc_snap <- data.table::copy(alloc_dt)
+  cft_res <- whep:::.aggregate_to_cft(alloc_dt, cft_dt)
+  testthat::expect_identical(alloc_dt, alloc_snap)
+  testthat::expect_s3_class(cft_res, "tbl_df")
+  testthat::expect_null(attr(cft_res, ".internal.selfref", exact = TRUE))
+  testthat::expect_equal(cft_res$rainfed_ha, 500)
+  testthat::expect_equal(cft_res$irrigated_ha, 75)
+
+  xw_grp <- tibble::tribble(
+    ~item_prod_code, ~pattern_group,
+    15L,             "grp_a",
+    44L,             "grp_a"
+  )
+  shared_dt <- whep:::.share_pattern_groups(cp_dt, xw_grp)
+  testthat::expect_identical(cp_dt, snap_cp)
+  testthat::expect_s3_class(shared_dt, "tbl_df")
+  testthat::expect_null(attr(shared_dt, ".internal.selfref", exact = TRUE))
+  # Cell (0.25, 40.25) sums 0.8 + 0.3 = 1.1 for both 15 and 44; cell 1.25 has
+  # only crop 15 (0.5), which now also populates crop 44.
+  c025 <- dplyr::filter(shared_dt, .data$lon == 0.25)
+  testthat::expect_equal(c025$harvest_fraction, c(1.1, 1.1), tolerance = 1e-12)
+  c125 <- dplyr::filter(shared_dt, .data$lon == 1.25)
+  testthat::expect_setequal(c125$item_prod_code, c(15L, 44L))
+  testthat::expect_equal(c125$harvest_fraction, c(0.5, 0.5), tolerance = 1e-12)
+})
+
+testthat::test_that(".collapse_encoded_col matches radix sort across bitmask and wide boundaries", {
+  # n_lev = 0 (all NA) and n_grp = 0
+  testthat::expect_identical(
+    whep:::.collapse_encoded_col(
+      c(1L, 2L),
+      c(NA_integer_, NA_integer_),
+      character(0),
+      2L
+    ),
+    c("", "")
+  )
+  testthat::expect_identical(
+    whep:::.collapse_encoded_col(integer(0), integer(0), character(0), 0L),
+    character(0)
+  )
+
+  # Homogeneous-only n_lev >= 2 takes fast path without mixed decoding.
+  testthat::expect_identical(
+    whep:::.collapse_encoded_col(
+      c(1L, 1L, 2L, 3L),
+      c(2L, 2L, 1L, NA_integer_),
+      c("a", "b"),
+      3L
+    ),
+    c("b", "a", "")
+  )
+
+  # Bitmask upper boundary (30L) and first non-bitmask level (31L), plus 1L.
+  for (n_lev in c(1L, 2L, 30L, 31L)) {
+    lv <- sprintf("m_%02d", seq_len(n_lev))
+    gid <- c(rep.int(1L, n_lev), 2L, 3L, 3L)
+    code <- c(rev(seq_len(n_lev)), NA_integer_, 1L, 1L)
+    got <- whep:::.collapse_encoded_col(gid, code, lv, 3L)
+    want <- c(paste(lv, collapse = ";"), "", lv[[1L]])
+    testthat::expect_identical(got, want)
+  }
+})
+
+testthat::test_that(".spatial_encode_legacy, .spatial_decode_legacy, and .sum_rekeyed_national preserve schema", {
+  tbl <- tibble::tibble(
+    year = c(2000L, 2000L),
+    area_code = c(15L, 68L),
+    lon = c(0.25, 0.75),
+    rainfed_ha = c(10, 20)
+  )
+  enc <- whep:::.spatial_encode_legacy(tbl)
+  testthat::expect_identical(
+    names(enc),
+    c("year", "polity_code", "lon", "rainfed_ha")
+  )
+  testthat::expect_identical(enc$polity_code, c("15", "68"))
+
+  dec <- whep:::.spatial_decode_legacy(enc)
+  testthat::expect_identical(dec, tbl)
+
+  # .spatial_decode_legacy() is a no-op when polity_code is absent.
+  no_pol <- tibble::tibble(year = 2000L, rainfed_ha = 5)
+  testthat::expect_identical(whep:::.spatial_decode_legacy(no_pol), no_pol)
+
+  # .sum_rekeyed_national() on unique keys returns unchanged; on unit-keyed
+  # duplicates sums per (year, polity_code, level_polity_code, item_prod_code).
+  uniq <- tibble::tibble(
+    year = 2000L,
+    polity_code = "ARM-1991-2025",
+    item_prod_code = 15L,
+    harvested_area_ha = 100,
+    irrigated_area_ha = 20
+  )
+  testthat::expect_identical(whep:::.sum_rekeyed_national(uniq), uniq)
+
+  unit_dup <- tibble::tribble(
+    ~year, ~polity_code,    ~level_polity_code, ~item_prod_code, ~harvested_area_ha, ~irrigated_area_ha,
+    2000L, "ARM-1991-2025", "U1",               15L,             100,                25,
+    2000L, "ARM-1991-2025", "U1",               15L,              50,                10,
+    2000L, "ARM-1991-2025", "U2",               15L,              80,                20
+  )
+  unit_sum <- whep:::.sum_rekeyed_national(unit_dup) |>
+    dplyr::arrange(level_polity_code)
+  testthat::expect_identical(unit_sum$level_polity_code, c("U1", "U2"))
+  testthat::expect_equal(unit_sum$harvested_area_ha, c(150, 80))
+  testthat::expect_equal(unit_sum$irrigated_area_ha, c(35, 20))
+})
+
+testthat::test_that("whep_restricted_tbl provenance propagates across all supported inputs even without data_access column", {
+  fix <- .inv_native_fixture()
+  tc <- fix$gridded_cropland |>
+    dplyr::transmute(
+      lon = .data$lon,
+      lat = .data$lat,
+      year = .data$year,
+      luh2_type = "c3ann",
+      type_ha = .data$cropland_ha,
+      type_irrig_ha = .data$irrigated_ha
+    )
+  tm <- tibble::tribble(
+    ~item_prod_code, ~luh2_type,
+    15L,             "c3ann",
+    44L,             "c3ann"
+  )
+  mc <- fix$gridded_cropland |>
+    dplyr::select("lon", "lat", "year") |>
+    dplyr::mutate(mc_rainfed = 1, mc_irrigated = 1)
+  cft <- tibble::tribble(
+    ~item_prod_code, ~cft_name,
+    15L,             "cereals",
+    44L,             "cereals"
+  )
+
+  # Public baseline stays unmarked ("unknown").
+  pub <- suppressMessages(whep:::.gridded_landuse_parts(
+    fix$country_areas,
+    fix$crop_patterns,
+    fix$gridded_cropland,
+    fix$country_grid,
+    config = list(
+      type_cropland = tc,
+      type_mapping = tm,
+      multicropping = mc,
+      cft_mapping = cft
+    )
+  ))
+  testthat::expect_identical(whep::whep_data_access(pub$allocation), "unknown")
+  testthat::expect_identical(whep::whep_data_access(pub$breach), "unknown")
+
+  # Each restricted input (with data_access column stripped) taints output.
+  cases <- list(
+    ca = list(ca = .mk_restricted_nocol(fix$country_areas)),
+    cp = list(cp = .mk_restricted_nocol(fix$crop_patterns)),
+    cl = list(cl = .mk_restricted_nocol(fix$gridded_cropland)),
+    cg = list(cg = .mk_restricted_nocol(fix$country_grid)),
+    tc = list(tc = .mk_restricted_nocol(tc)),
+    mc = list(mc = .mk_restricted_nocol(mc)),
+    cft = list(cft = .mk_restricted_nocol(cft))
+  )
+  for (nm in names(cases)) {
+    cc <- cases[[nm]]
+    parts <- suppressMessages(whep:::.gridded_landuse_parts(
+      cc$ca %||% fix$country_areas,
+      cc$cp %||% fix$crop_patterns,
+      cc$cl %||% fix$gridded_cropland,
+      cc$cg %||% fix$country_grid,
+      config = list(
+        type_cropland = cc$tc %||% tc,
+        type_mapping = tm,
+        multicropping = cc$mc %||% mc,
+        cft_mapping = cc$cft %||% cft
+      )
+    ))
+    testthat::expect_identical(
+      whep::whep_data_access(parts$allocation),
+      "restricted",
+      info = nm
+    )
+    testthat::expect_error(
+      whep::whep_assert_publishable(parts$allocation),
+      class = "whep_restricted_publish"
+    )
+    if (nm != "cft") {
+      testthat::expect_identical(
+        whep::whep_data_access(parts$breach),
+        "restricted",
+        info = nm
+      )
+    }
+  }
+
+  # Legacy area_key = "polity_area" preserves restricted provenance too.
+  leg <- off_bucket_fixture()
+  testthat::local_mocked_bindings(
+    .cell_polity_bucket_lookup = function() {
+      tibble::tibble(
+        area_code = c(68L, 276L, 277L),
+        polity_area_code = c(68L, 206L, 206L)
+      )
+    },
+    .package = "whep"
+  )
+  leg_r <- suppressMessages(whep::build_gridded_landuse(
+    .mk_restricted_nocol(leg$country_areas),
+    leg$crop_patterns,
+    leg$gridded_cropland,
+    leg$country_grid,
+    config = list(area_key = "polity_area")
+  ))
+  testthat::expect_identical(whep::whep_data_access(leg_r), "restricted")
+
+  # Helper provenance propagation (without data_access column).
+  r_enc <- whep:::.spatial_encode_legacy(
+    .mk_restricted_nocol(leg$country_areas)
+  )
+  r_dec <- whep:::.spatial_decode_legacy(r_enc)
+  testthat::expect_identical(whep::whep_data_access(r_enc), "restricted")
+  testthat::expect_identical(whep::whep_data_access(r_dec), "restricted")
+
+  r_sum <- whep:::.sum_rekeyed_national(
+    dplyr::bind_rows(
+      dplyr::mutate(r_enc[1L, ], irrigated_area_ha = 0),
+      dplyr::mutate(r_enc[1L, ], irrigated_area_ha = 0)
+    )
+  )
+  testthat::expect_identical(whep::whep_data_access(r_sum), "restricted")
+
+  r_cy <- whep:::.country_mean_yield(.mk_restricted_nocol(tibble::tibble(
+    polity_code = "ARM-1991-2025",
+    item_prod_code = 15L,
+    yield_t_ha = 4.0,
+    harvest_fraction = 0.5
+  )))
+  testthat::expect_identical(whep::whep_data_access(r_cy), "restricted")
+})
+
+testthat::test_that("n_workers > 1 matches sequential multi-year output on Unix", {
+  testthat::skip_if(.Platform$OS.type == "windows")
+  fix <- .inv_native_fixture()
+  seq_out <- suppressMessages(whep::build_gridded_landuse(
+    fix$country_areas,
+    fix$crop_patterns,
+    fix$gridded_cropland,
+    fix$country_grid,
+    config = list(n_workers = 1L)
+  )) |>
+    dplyr::arrange(year, polity_code, lon, lat, item_prod_code)
+  par_out <- suppressMessages(whep::build_gridded_landuse(
+    fix$country_areas,
+    fix$crop_patterns,
+    fix$gridded_cropland,
+    fix$country_grid,
+    config = list(n_workers = 2L)
+  )) |>
+    dplyr::arrange(year, polity_code, lon, lat, item_prod_code)
+
+  testthat::expect_equal(par_out, seq_out, tolerance = 1e-12)
 })
