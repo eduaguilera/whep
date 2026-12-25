@@ -122,7 +122,10 @@ testthat::test_that(".sps_containers() drops aggregate containers (USA-FLLA)", {
   provs <- env$.sps_provinces(attrs, live, env$.sps_iso3(), edges)
   containers <- env$.sps_containers(attrs, live, provs, edges)
 
-  testthat::expect_length(provs, 409L)
+  # 409 -> 408 with whep-polities@e106d404: ESP-35-1927-2025 and
+  # ESP-38-1927-2025 moved under ICN-1800-2025 (-2), and RYU-1879-1937 was
+  # added directly under JPN-1800-1895 / JPN-1895-1945 (+1).
+  testthat::expect_length(provs, 408L)
   testthat::expect_true("FRA-ALS-1919-2025" %in% provs)
   testthat::expect_false("RYU-1937-1945" %in% provs)
   testthat::expect_false("USA-FLLA-1845-2025" %in% containers)
