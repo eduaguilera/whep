@@ -1403,3 +1403,588 @@ testthat::test_that(".admin_gate_shares fast path covers all three bases, empty 
     "repeat 2 unit-year"
   )
 })
+
+# --- Expanded offline branch, invariant & error coverage ---------------------
+
+testthat::test_that("path validation and resolution cover error and default branches", {
+  val_paths <- whep:::.validate_paths
+  res_paths <- whep:::.resolve_paths
+
+  testthat::expect_silent(val_paths(list()))
+  testthat::expect_silent(val_paths(list(out_dir = "/tmp")))
+  testthat::expect_error(val_paths(list("/tmp")), "fully named")
+  testthat::expect_error(
+    val_paths(list(out_dir = "/tmp", "/extra")),
+    "fully named"
+  )
+  testthat::expect_error(
+    val_paths(list(bogus_path = "/tmp")),
+    "bogus_path"
+  )
+
+  # Non-existent l_files_dir aborts
+  missing_dir <- file.path(withr::local_tempdir(), "does_not_exist")
+  testthat::expect_error(
+    res_paths(list(l_files_dir = missing_dir), "whep", list()),
+    "existing directory"
+  )
+
+  # Existing l_files_dir derives input_dir and preset out_dir (and _custom)
+  root <- withr::local_tempdir()
+  r_base <- res_paths(list(l_files_dir = root), "lpjml", list())
+  testthat::expect_identical(
+    r_base$input_dir,
+    file.path(root, "whep", "inputs")
+  )
+  testthat::expect_identical(
+    r_base$out_dir,
+    file.path(root, "whep", "spatialize", "lpjml")
+  )
+
+  r_custom <- res_paths(
+    list(l_files_dir = root),
+    "lpjml",
+    list(max_iterations = 10L)
+  )
+  testthat::expect_match(r_custom$out_dir, "lpjml_custom$")
+
+  # Pin-backed out_dir appends _custom when overrides are supplied
+  pin_base <- res_paths(list(), "whep", list())
+  pin_custom <- res_paths(list(), "whep", list(max_iterations = 10L))
+  testthat::expect_false(identical(pin_base$out_dir, pin_custom$out_dir))
+  testthat::expect_match(pin_custom$out_dir, "whep_custom$")
+
+  # Occupied directory warning truncates list beyond 4 parquet files
+  occ <- withr::local_tempdir()
+  for (i in seq_len(5L)) {
+    file.create(file.path(occ, paste0("f", i, ".parquet")))
+  }
+  testthat::expect_warning(
+    whep:::.warn_if_out_dir_occupied(occ),
+    "\\(\\.\\.\\.\\)"
+  )
+})
+
+testthat::test_that("level, constraint_exclude, and override config validation aborts cleanly", {
+  val_cfg <- whep:::.validate_level_config
+  base_cfg <- whep:::.resolve_spatialize_config(
+    "lpjml",
+    list(geographic_key = "reporting_area")
+  )
+
+  # output_level > level aborts
+  bad_out <- utils::modifyList(
+    base_cfg,
+    list(level = 1L, output_level = 2L, granted_containers = 110L)
+  )
+  testthat::expect_error(val_cfg(bad_out, "landuse"), "finer than")
+
+  # Non-integer level aborts
+  bad_lvl <- utils::modifyList(base_cfg, list(level = 1.5))
+  testthat::expect_error(val_cfg(bad_lvl, "landuse"), class = "rlang_error")
+
+  # Unknown geographic_key, double_claim, livestock_proxy, glw variant, expansion_mode
+  testthat::expect_error(
+    val_cfg(
+      utils::modifyList(base_cfg, list(geographic_key = "bad")),
+      "landuse"
+    ),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    val_cfg(
+      utils::modifyList(base_cfg, list(double_claim = "allow_all")),
+      "landuse"
+    ),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    val_cfg(
+      utils::modifyList(base_cfg, list(livestock_proxy = "census")),
+      "livestock"
+    ),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    val_cfg(
+      utils::modifyList(base_cfg, list(livestock_glw_variant = "XX")),
+      "livestock"
+    ),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    val_cfg(
+      utils::modifyList(base_cfg, list(expansion_mode = "bogus")),
+      "landuse"
+    ),
+    class = "rlang_error"
+  )
+
+  # Empty / NULL constraint_exclude stays a recorded NULL key in config
+  ok_cfg <- val_cfg(
+    utils::modifyList(base_cfg, list(constraint_exclude = list())),
+    "landuse"
+  )
+  testthat::expect_true("constraint_exclude" %in% names(ok_cfg))
+  testthat::expect_null(ok_cfg$constraint_exclude)
+  testthat::expect_true("granted_containers" %in% names(ok_cfg))
+  testthat::expect_null(ok_cfg$granted_containers)
+
+  # Invalid constraint_exclude shapes abort
+  check_ex <- whep:::.check_constraint_exclude
+  testthat::expect_error(check_ex(list(1961:1965)), "fully named")
+  testthat::expect_error(check_ex(list("840" = numeric())), "fully named")
+  testthat::expect_error(check_ex(list("840" = "1961")), "fully named")
+  testthat::expect_error(
+    check_ex(list("840" = c(1961L, NA_integer_))),
+    "fully named"
+  )
+  testthat::expect_error(check_ex(c("840" = 1961L)), "fully named")
+
+  # Level > 0 with livestock warns that livestock stays at grid grain
+  lv_cfg <- utils::modifyList(
+    base_cfg,
+    list(level = 1L, granted_containers = 110L)
+  )
+  testthat::expect_warning(
+    val_cfg(lv_cfg, "livestock"),
+    "Two-level livestock allocation"
+  )
+
+  # Static crosswalks refuse level > 0
+  testthat::expect_error(
+    suppressMessages(whep:::.load_country_grid(NULL, "centroid", level = 1L)),
+    "carries no containment depth"
+  )
+  testthat::expect_error(
+    suppressMessages(whep:::.load_country_grid(NULL, "fraction", level = 1L)),
+    "carries no containment depth"
+  )
+})
+
+testthat::test_that("spatial input readers, polity support loader, and livestock loader handle all arms", {
+  tmp_in <- withr::local_tempdir()
+  read_in <- whep:::.read_spatial_input
+
+  # Missing file in input_dir: required aborts, optional returns NULL
+  testthat::expect_error(
+    read_in(tmp_in, "missing.parquet", "alias-x", required = TRUE),
+    "missing\\.parquet"
+  )
+  testthat::expect_null(
+    read_in(tmp_in, "missing.parquet", "alias-x", required = FALSE)
+  )
+
+  # Pin read failure: required aborts naming alias, optional returns NULL
+  testthat::local_mocked_bindings(
+    whep_read_file = function(file_alias, ...) {
+      cli::cli_abort("offline stub failure for {file_alias}")
+    },
+    .package = "whep"
+  )
+  testthat::expect_error(
+    read_in(
+      NULL,
+      "missing.parquet",
+      "spatialize-crop-patterns",
+      required = TRUE
+    ),
+    "spatialize-crop-patterns"
+  )
+  testthat::expect_null(
+    read_in(
+      NULL,
+      "missing.parquet",
+      "spatialize-multicropping",
+      required = FALSE
+    )
+  )
+
+  # .load_polity_support reads support only for polycell + level 0 + year_aware
+  calls <- new.env(parent = emptyenv())
+  calls$n <- 0L
+  marker <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = "ESP-1800-2025"
+  )
+  testthat::local_mocked_bindings(
+    read_polycell_support = function(...) {
+      calls$n <- calls$n + 1L
+      marker
+    },
+    .package = "whep"
+  )
+  load_sup <- whep:::.load_polity_support
+  testthat::expect_identical(
+    load_sup(list(
+      country_grid = "polycell",
+      level = 0L,
+      grid_vintage = "year_aware"
+    )),
+    marker
+  )
+  testthat::expect_identical(calls$n, 1L)
+  testthat::expect_null(
+    load_sup(list(
+      country_grid = "polycell",
+      level = 0L,
+      grid_vintage = "snapshot_2015"
+    ))
+  )
+  testthat::expect_null(
+    load_sup(list(
+      country_grid = "polycell",
+      level = 1L,
+      grid_vintage = "year_aware"
+    ))
+  )
+  testthat::expect_null(
+    load_sup(list(
+      country_grid = "centroid",
+      level = 0L,
+      grid_vintage = "year_aware"
+    ))
+  )
+  testthat::expect_identical(calls$n, 1L)
+
+  # .load_country_grid(NULL, "fraction") delegates polity_fraction_path = NULL
+  frac_seen <- new.env(parent = emptyenv())
+  testthat::local_mocked_bindings(
+    build_cell_polity = function(polity_fraction_path = NULL, ...) {
+      frac_seen$path <- polity_fraction_path
+      tibble::tribble(
+        ~lon, ~lat,  ~area_code, ~polity_frac,
+        0.25, 50.25, 1L,         1.0
+      )
+    },
+    .package = "whep"
+  )
+  frac_grid <- suppressMessages(whep:::.load_country_grid(NULL, "fraction"))
+  testthat::expect_null(frac_seen$path)
+  testthat::expect_identical(frac_grid$area_code, 1L)
+
+  # .load_livestock_inputs respects skip_country_grid, skip_polity_support, optional manure_pattern
+  .write_livestock_fixture(tmp_in)
+  ls_skip <- whep:::.load_livestock_inputs(
+    tmp_in,
+    list(skip_country_grid = TRUE, skip_polity_support = TRUE)
+  )
+  testthat::expect_null(ls_skip$country_grid)
+  testthat::expect_null(ls_skip$polity_support)
+  testthat::expect_null(ls_skip$manure_pattern)
+  testthat::expect_null(ls_skip$glw_density)
+  testthat::expect_s3_class(ls_skip$species_proxy, "tbl_df")
+
+  nanoparquet::write_parquet(
+    tibble::tibble(lon = 0.25, lat = 50.25, manure_intensity = 1.5),
+    file.path(tmp_in, "manure_pattern.parquet")
+  )
+  ls_man <- whep:::.load_livestock_inputs(
+    tmp_in,
+    list(skip_country_grid = TRUE, skip_polity_support = TRUE)
+  )
+  testthat::expect_equal(ls_man$manure_pattern$manure_intensity, 1.5)
+})
+
+testthat::test_that("run_spatialize runs combined components, aggregate_to_cft = FALSE, type constraint, and expansion", {
+  tmp_in <- withr::local_tempdir()
+  .write_landuse_fixture(tmp_in)
+  .write_livestock_fixture(tmp_in)
+  # Add type_cropland and multicropping for preset = "whep" (use_type_constraint = TRUE)
+  nanoparquet::write_parquet(
+    tibble::tribble(
+      ~lon, ~lat,  ~year, ~luh2_type, ~type_ha, ~type_irrig_ha,
+      0.25, 50.25, 2000L, "c3ann",    600,      0,
+      0.75, 50.25, 2000L, "c3ann",    500,      0
+    ),
+    file.path(tmp_in, "type_cropland.parquet")
+  )
+  nanoparquet::write_parquet(
+    tibble::tribble(
+      ~lon, ~lat,  ~mc_rainfed, ~mc_irrigated,
+      0.25, 50.25, 1.0,         1.0,
+      0.75, 50.25, 1.0,         1.0
+    ),
+    file.path(tmp_in, "multicropping.parquet")
+  )
+
+  # 1. Combined landuse + livestock with preset = "whep" and years = NULL
+  out_both <- withr::local_tempdir()
+  res_both <- suppressMessages(whep::run_spatialize(
+    preset = "whep",
+    years = NULL,
+    components = c("landuse", "livestock"),
+    overrides = list(
+      geographic_key = "reporting_area",
+      country_grid = "centroid"
+    ),
+    paths = list(input_dir = tmp_in, out_dir = out_both)
+  ))
+  testthat::expect_identical(res_both$years, 2000L)
+  testthat::expect_true(file.exists(res_both$output_paths$landuse_crops))
+  testthat::expect_true(file.exists(res_both$output_paths$landuse_cft))
+  testthat::expect_true(file.exists(res_both$output_paths$livestock))
+
+  crops_df <- nanoparquet::read_parquet(res_both$output_paths$landuse_crops)
+  cft_df <- nanoparquet::read_parquet(res_both$output_paths$landuse_cft)
+  ls_df <- nanoparquet::read_parquet(res_both$output_paths$livestock)
+  testthat::expect_equal(sum(crops_df$rainfed_ha + crops_df$irrigated_ha), 400)
+  testthat::expect_equal(sum(cft_df$rainfed_ha + cft_df$irrigated_ha), 400)
+  testthat::expect_equal(sum(ls_df$heads), 15000)
+  testthat::expect_identical(
+    unique(crops_df$method_grid_vintage),
+    "static_crosswalk"
+  )
+  testthat::expect_identical(
+    unique(cft_df$method_grid_vintage),
+    "static_crosswalk"
+  )
+  testthat::expect_identical(
+    unique(ls_df$method_grid_vintage),
+    "static_crosswalk"
+  )
+
+  # 2. aggregate_to_cft = FALSE skips gridded_landuse.parquet
+  out_nocft <- withr::local_tempdir()
+  res_nocft <- suppressMessages(whep::run_spatialize(
+    preset = "lpjml",
+    years = 2000L,
+    components = "landuse",
+    overrides = list(
+      geographic_key = "reporting_area",
+      country_grid = "centroid",
+      aggregate_to_cft = FALSE
+    ),
+    paths = list(input_dir = tmp_in, out_dir = out_nocft)
+  ))
+  testthat::expect_true(file.exists(res_nocft$output_paths$landuse_crops))
+  testthat::expect_null(res_nocft$output_paths$landuse_cft)
+  testthat::expect_false(file.exists(file.path(
+    out_nocft,
+    "gridded_landuse.parquet"
+  )))
+
+  # 3. .write_landuse_outputs aborts when cft_mapping lacks selected agg_col
+  testthat::expect_error(
+    whep:::.write_landuse_outputs(
+      crops_df,
+      tibble::tibble(item_prod_code = 15L, cft_name = "temperate_cereals"),
+      withr::local_tempdir(),
+      list(aggregate_to_cft = TRUE),
+      cft_target = "lpjml"
+    ),
+    "cft_lpjml"
+  )
+
+  # 4. expansion_mode = "expand_after_threshold" keeps expansion_threshold;
+  #    expansion_mode = "none" warns and drops defunct expansion_threshold
+  out_exp <- withr::local_tempdir()
+  res_exp <- testthat::expect_no_warning(suppressMessages(whep::run_spatialize(
+    preset = "lpjml",
+    years = 2000L,
+    components = "landuse",
+    overrides = list(
+      geographic_key = "reporting_area",
+      country_grid = "centroid",
+      expansion_mode = "expand_after_threshold",
+      expansion_threshold = 50L
+    ),
+    paths = list(input_dir = tmp_in, out_dir = out_exp)
+  )))
+  testthat::expect_identical(
+    res_exp$config$expansion_mode,
+    "expand_after_threshold"
+  )
+  testthat::expect_identical(res_exp$config$expansion_threshold, 50L)
+
+  out_def <- withr::local_tempdir()
+  testthat::expect_warning(
+    res_def <- suppressMessages(whep::run_spatialize(
+      preset = "lpjml",
+      years = 2000L,
+      components = "landuse",
+      overrides = list(
+        geographic_key = "reporting_area",
+        country_grid = "centroid",
+        expansion_threshold = 50L
+      ),
+      paths = list(input_dir = tmp_in, out_dir = out_def)
+    )),
+    class = "whep_defunct_config_key"
+  )
+  testthat::expect_null(res_def$config$expansion_threshold)
+})
+
+testthat::test_that("run_spatialize forwards livestock_proxy = 'glw3' and variant to read_glw_density", {
+  tmp_in <- withr::local_tempdir()
+  .write_livestock_fixture(tmp_in)
+  tmp_out <- withr::local_tempdir()
+
+  seen <- new.env(parent = emptyenv())
+  testthat::local_mocked_bindings(
+    read_glw_density = function(variant = "DA", ...) {
+      seen$variant <- variant
+      tibble::tribble(
+        ~lon, ~lat,  ~species_group, ~density, ~glw_variant,
+        0.25, 50.25, "cattle_dairy", 80,       variant,
+        0.75, 50.25, "cattle_dairy", 20,       variant,
+        0.25, 50.25, "pigs",         30,       variant,
+        0.75, 50.25, "pigs",         70,       variant
+      )
+    },
+    .package = "whep"
+  )
+
+  res <- suppressMessages(whep::run_spatialize(
+    preset = "lpjml",
+    years = 2000L,
+    components = "livestock",
+    overrides = list(
+      geographic_key = "reporting_area",
+      country_grid = "centroid",
+      livestock_proxy = "glw3",
+      livestock_glw_variant = "AW"
+    ),
+    paths = list(input_dir = tmp_in, out_dir = tmp_out)
+  ))
+
+  testthat::expect_identical(seen$variant, "AW")
+  testthat::expect_identical(res$config$livestock_proxy, "glw3")
+  testthat::expect_identical(res$config$livestock_glw_variant, "AW")
+
+  out <- nanoparquet::read_parquet(res$output_paths$livestock)
+  testthat::expect_identical(unique(out$method_livestock_proxy), "glw3_aw")
+  cattle <- out[out$species_group == "cattle_dairy", ]
+  pigs <- out[out$species_group == "pigs", ]
+  testthat::expect_equal(sum(cattle$heads), 10000)
+  testthat::expect_equal(sum(pigs$heads), 5000)
+  testthat::expect_equal(cattle$heads[cattle$lon == 0.25], 8000)
+  testthat::expect_equal(pigs$heads[pigs$lon == 0.75], 3500)
+
+  meta <- yaml::read_yaml(file.path(tmp_out, "run_metadata.yaml"))
+  testthat::expect_identical(meta$config$livestock_glw_variant, "AW")
+})
+
+testthat::test_that("run_spatialize executes native polity mode and writes manifest and provenance", {
+  prep <- .polity_preparation_data()
+  tmp_in <- withr::local_tempdir()
+  tmp_out <- withr::local_tempdir()
+  whep::prepare_polity_crop_inputs(prep, method = "luh2", output_dir = tmp_in)
+
+  res <- suppressMessages(whep::run_spatialize(
+    preset = "whep",
+    years = 1900L,
+    components = "landuse",
+    paths = list(input_dir = tmp_in, out_dir = tmp_out)
+  ))
+
+  testthat::expect_identical(res$config$geographic_key, "polity")
+  testthat::expect_true(file.exists(res$output_paths$polity_input_manifest))
+
+  crops <- nanoparquet::read_parquet(res$output_paths$landuse_crops)
+  cft <- nanoparquet::read_parquet(res$output_paths$landuse_cft)
+  testthat::expect_equal(sum(crops$rainfed_ha + crops$irrigated_ha), 100)
+  testthat::expect_equal(sum(cft$rainfed_ha + cft$irrigated_ha), 100)
+  testthat::expect_identical(unique(crops$geographic_key), "polity")
+  testthat::expect_identical(unique(crops$territorial_basis), "source_reported")
+  testthat::expect_identical(unique(crops$method_grid_vintage), "year_aware")
+  testthat::expect_identical(unique(cft$geographic_key), "polity")
+  testthat::expect_true("source_area_code" %in% names(crops))
+
+  meta <- yaml::read_yaml(file.path(tmp_out, "run_metadata.yaml"))
+  testthat::expect_identical(meta$polity_inputs$geographic_key, "polity")
+  testthat::expect_identical(meta$admin_constraint, "none")
+})
+
+testthat::test_that("admin helper edge cases cover partial unit resolution, lost containers, zero sums, and empty counts", {
+  # 1. Partial unit resolution warns and retains resolved rows only
+  testthat::local_mocked_bindings(
+    resolve_admin_units = function(x, code_system, ...) {
+      rows <- dplyr::mutate(
+        x,
+        alias_source = as.character(code_system),
+        level_polity_code = ifelse(
+          x$source_native_unit_id == "JPN-AICHI",
+          "JPN-23-1871-2025",
+          NA_character_
+        )
+      )
+      list(rows = rows, diagnostics = tibble::tibble(n_unresolved = 1L))
+    },
+    .package = "whep"
+  )
+  res_partial <- NULL
+  testthat::expect_warning(
+    res_partial <- whep:::.admin_resolve_units(.rs_depth_shares()),
+    "resolved to no polity"
+  )
+  testthat::expect_identical(nrow(res_partial$shares), 1L)
+  testthat::expect_identical(
+    res_partial$shares$level_polity_code,
+    "JPN-23-1871-2025"
+  )
+
+  # 2. .admin_check_resolved aborts when a granted container loses all rows
+  testthat::expect_error(
+    whep:::.admin_check_resolved(
+      list(shares = tibble::tibble(area_code = 110L)),
+      c(110L, 724L)
+    ),
+    class = "whep_run_admin_container_absent"
+  )
+  testthat::expect_silent(
+    whep:::.admin_check_resolved(
+      list(shares = tibble::tibble(area_code = c(110L, 724L))),
+      c(110L, 724L)
+    )
+  )
+
+  # 3. .admin_gate_shares handles partial share + full value, zero sum, and data.table non-mutation
+  mixed <- tibble::tribble(
+    ~polity_code,    ~level, ~item_prod_code, ~level_polity_code, ~year, ~share,  ~value,
+    "JPN-1952-2025", 1L,     15L,             "JPN-01",           2000L, 0.4,     40,
+    "JPN-1952-2025", 1L,     15L,             "JPN-02",           2000L, NA_real_, 60,
+    "JPN-1952-2025", 1L,     27L,             "JPN-01",           2000L, NA_real_, 0,
+    "JPN-1952-2025", 1L,     27L,             "JPN-02",           2000L, NA_real_, 0
+  )
+  gated <- whep:::.admin_gate_shares(mixed)
+  testthat::expect_identical(
+    gated$share_basis,
+    c("value_normalised", "value_normalised", "unavailable", "unavailable")
+  )
+  testthat::expect_equal(gated$share[1:2], c(0.4, 0.6), tolerance = 1e-12)
+  testthat::expect_true(all(is.na(gated$share[3:4])))
+  testthat::expect_false(any(is.nan(gated$share)))
+
+  dt_in <- data.table::as.data.table(mixed)
+  snap <- serialize(dt_in, NULL)
+  dt_out <- whep:::.admin_gate_shares(dt_in)
+  testthat::expect_identical(serialize(dt_in, NULL), snap)
+  testthat::expect_equal(dt_out$share[1:2], c(0.4, 0.6), tolerance = 1e-12)
+
+  # 4. .admin_method_counts & .admin_share_basis_counts handle empty and populated inputs
+  testthat::expect_identical(whep:::.admin_method_counts(NULL), list())
+  testthat::expect_identical(
+    whep:::.admin_method_counts(tibble::tibble(
+      method_crop_alloc = character()
+    )),
+    list()
+  )
+  testthat::expect_identical(
+    whep:::.admin_method_counts(
+      tibble::tibble(
+        method_crop_alloc = c("admin_area_shares", "admin_area_shares")
+      )
+    ),
+    list(admin_area_shares = 2L)
+  )
+  testthat::expect_identical(
+    whep:::.admin_share_basis_counts(tibble::tibble(share_basis = character())),
+    list()
+  )
+  testthat::expect_identical(
+    whep:::.admin_share_basis_counts(gated),
+    list(unavailable = 2L, value_normalised = 2L)
+  )
+})

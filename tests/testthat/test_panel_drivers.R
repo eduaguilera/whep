@@ -1139,3 +1139,731 @@ testthat::test_that("panel_drivers preserves restricted provenance and has no se
     testthat::expect_null(attr(tbl, ".internal.selfref"))
   }
 })
+
+# Expanded offline branch, invariant & edge-case coverage ----------------------
+
+testthat::test_that("build_backcast_drivers handles 1-row, 2-row, all-NA, custom columns, wide without sd, and duplicates", {
+  # 1. Single-row panel across all 5 candidates
+  p1 <- tibble::tribble(
+    ~polity_code,    ~yr,  ~crop_x, ~past_x, ~pop_x, ~stock_driver, ~yld_x, ~anc_x, ~ref_x,
+    "ESP-1800-2025", 1960L, 100,    50,      200,    80,            1.5,    120,    120
+  )
+  out1 <- whep::build_backcast_drivers(
+    p1,
+    time_col = yr,
+    .by = "polity_code",
+    options = list(
+      cropland_col = "crop_x",
+      pasture_col = "past_x",
+      population_col = "pop_x",
+      yield_col = "yld_x",
+      anchor_col = "anc_x",
+      ref_col = "ref_x",
+      trend_prior_sd = 0.03
+    )
+  )
+  testthat::expect_identical(nrow(out1), 5L)
+  testthat::expect_true(all(
+    is.finite(out1$driver_value) & out1$driver_value > 0
+  ))
+  ht1 <- out1[out1$candidate == "hist_trend_model_var", ]
+  testthat::expect_equal(ht1$driver_value, 100)
+  testthat::expect_equal(ht1$driver_sd_log, 0.03)
+  testthat::expect_identical(ht1$driver_basis, "covariate_trend_var")
+  anc1 <- out1[out1$candidate == "anchor_backcast", ]
+  testthat::expect_equal(anc1$driver_value, 120)
+  testthat::expect_identical(anc1$driver_basis, "anchor_ratio_linear(n=1)")
+  gz1 <- out1[out1$candidate == "grazing_driver", ]
+  testthat::expect_identical(gz1$driver_basis, "pasture+stock+population+yield")
+  testthat::expect_equal(
+    gz1$driver_value,
+    (50 * 80 * 200)^(1 / 3) * 1.5^0.25,
+    tolerance = 1e-12
+  )
+
+  # 2. Two-row panel for hist_trend_model_var (length(rates) == 1)
+  p2 <- tibble::tribble(
+    ~polity_code,    ~year, ~luh2_cropland,
+    "ESP-1800-2025", 1959L, 100,
+    "ESP-1800-2025", 1960L, 110
+  )
+  out2 <- whep::build_backcast_drivers(
+    p2,
+    .by = "polity_code",
+    candidates = "hist_trend_model_var",
+    options = list(trend_prior_sd = 0.025)
+  )
+  testthat::expect_true(all(
+    is.finite(out2$driver_value) & out2$driver_value > 0
+  ))
+  testthat::expect_true(all(out2$driver_sd_log >= 0.025))
+
+  # 3. All-NA covariates stay NA without NaN/Inf
+  p_na <- tibble::tibble(
+    polity_code = rep("ESP-1800-2025", 3L),
+    year = 1960L:1962L,
+    luh2_cropland = rep(NA_real_, 3L),
+    luh2_pasture = rep(NA_real_, 3L),
+    population = rep(NA_real_, 3L),
+    anchor_value = rep(NA_real_, 3L),
+    value = rep(NA_real_, 3L)
+  )
+  out_na <- whep::build_backcast_drivers(
+    p_na,
+    .by = "polity_code",
+    options = list(ref_col = "value")
+  )
+  testthat::expect_true(all(is.na(out_na$driver_value)))
+  testthat::expect_false(any(is.nan(out_na$driver_value)))
+  testthat::expect_true(all(is.na(out_na$driver_sd_log)))
+
+  # 4. Wide format without hist_trend_model_var omits driver_sd_log (both non-empty & 0-row)
+  w_no_ht <- whep::build_backcast_drivers(
+    p2,
+    .by = "polity_code",
+    candidates = c("luh2_baseline", "luh2_baseline"),
+    options = list(format = "wide")
+  )
+  testthat::expect_identical(
+    names(w_no_ht),
+    c("polity_code", "year", "luh2_baseline")
+  )
+  w_emp <- whep::build_backcast_drivers(
+    p2[0L, ],
+    .by = "polity_code",
+    candidates = "luh2_baseline",
+    options = list(format = "wide")
+  )
+  testthat::expect_identical(
+    names(w_emp),
+    c("polity_code", "year", "luh2_baseline")
+  )
+  testthat::expect_identical(nrow(w_emp), 0L)
+})
+
+testthat::test_that("grazing_driver renormalizes weights per series and handles mid-series gaps and zero weights", {
+  # Polity A: pasture + stock + pop + yield (with one zero stock row -> NA)
+  # Polity B: pasture + pop only (stock & yield all NA)
+  # Polity C: pasture only (stock, pop, yield all NA)
+  df <- tibble::tribble(
+    ~polity_code, ~year, ~luh2_pasture, ~stock_driver, ~population, ~yield_driver,
+    "A",          1950L, 100,           64,            25,          16,
+    "A",          1951L, 100,           0,             25,          16,
+    "B",          1950L, 100,           NA_real_,      25,          NA_real_,
+    "B",          1951L, 144,           NA_real_,      36,          NA_real_,
+    "C",          1950L, 80,            NA_real_,      NA_real_,    NA_real_,
+    "C",          1951L, 90,            NA_real_,      NA_real_,    NA_real_
+  )
+  out <- whep::build_backcast_drivers(
+    df,
+    .by = "polity_code",
+    candidates = "grazing_driver",
+    options = list(
+      grazing_weights = c(pasture = 2, stock = 1, population = 1),
+      grazing_yield_exp = 0.5
+    )
+  ) |>
+    dplyr::arrange(.data$polity_code, .data$year)
+
+  a_rows <- out[out$polity_code == "A", ]
+  b_rows <- out[out$polity_code == "B", ]
+  c_rows <- out[out$polity_code == "C", ]
+
+  testthat::expect_identical(
+    a_rows$driver_basis,
+    rep("pasture+stock+population+yield", 2L)
+  )
+  testthat::expect_equal(
+    a_rows$driver_value[[1L]],
+    (100^0.5 * 64^0.25 * 25^0.25) * 16^0.5,
+    tolerance = 1e-12
+  )
+  # Mid-series zero stock yields NA rather than shifting weights mid-series
+  testthat::expect_true(is.na(a_rows$driver_value[[2L]]))
+
+  testthat::expect_identical(b_rows$driver_basis, rep("pasture+population", 2L))
+  # Weights renormalize: pasture = 2/3, pop = 1/3
+  testthat::expect_equal(
+    b_rows$driver_value,
+    c(100^(2 / 3) * 25^(1 / 3), 144^(2 / 3) * 36^(1 / 3)),
+    tolerance = 1e-12
+  )
+
+  testthat::expect_identical(c_rows$driver_basis, rep("pasture", 2L))
+  testthat::expect_equal(c_rows$driver_value, c(80, 90), tolerance = 1e-12)
+
+  # Zero stock/population weights and zero yield exponent collapse to pasture
+  out_p <- whep::build_backcast_drivers(
+    df,
+    .by = "polity_code",
+    candidates = "grazing_driver",
+    options = list(
+      grazing_weights = c(pasture = 1, stock = 0, population = 0),
+      grazing_yield_exp = 0
+    )
+  ) |>
+    dplyr::arrange(.data$polity_code, .data$year)
+  testthat::expect_true(all(out_p$driver_basis == "pasture"))
+  testthat::expect_equal(out_p$driver_value, df$luh2_pasture)
+})
+
+testthat::test_that("anchor_backcast handles single anchor, clamping, ref_col precedence, and zero cross-series bleed", {
+  # Series A: anchored at 1951 & 1953 (trailing unanchored 1954 & 1955)
+  # Series B: single anchor at 1952 (leading 1950-1951, trailing 1953-1955)
+  # Series C: zero anchor (treated as unanchored)
+  df <- tibble::tribble(
+    ~polity_code, ~year, ~luh2_cropland, ~anchor_value, ~ref_value,
+    "A",          1950L, 100,            NA_real_,      NA_real_,
+    "A",          1951L, 100,            200,           999,
+    "A",          1952L, 100,            NA_real_,      NA_real_,
+    "A",          1953L, 100,            400,           NA_real_,
+    "A",          1954L, 100,            NA_real_,      NA_real_,
+    "A",          1955L, 100,            NA_real_,      800,
+    "B",          1950L, 50,             NA_real_,      NA_real_,
+    "B",          1951L, 60,             NA_real_,      NA_real_,
+    "B",          1952L, 70,             210,           NA_real_,
+    "B",          1953L, 80,             NA_real_,      NA_real_,
+    "C",          1950L, 40,             0,             NA_real_,
+    "C",          1951L, 44,             NA_real_,      NA_real_
+  )
+
+  for (interp_m in c("linear", "monotone_cubic")) {
+    out <- whep::build_backcast_drivers(
+      df,
+      .by = "polity_code",
+      candidates = "anchor_backcast",
+      options = list(anchor_interp = interp_m, ref_col = "ref_value")
+    ) |>
+      dplyr::arrange(.data$polity_code, .data$year)
+
+    a_out <- out[out$polity_code == "A", ]
+    b_out <- out[out$polity_code == "B", ]
+    c_out <- out[out$polity_code == "C", ]
+
+    # Series A: anchor_col (200) beats ref_col (999) at 1951; ref_col fills 1955 (800);
+    # leading 1950 clamps to 1951 log-ratio (200 / 100 = 2).
+    testthat::expect_equal(a_out$driver_value[[1L]], 200, tolerance = 1e-10)
+    testthat::expect_equal(a_out$driver_value[[2L]], 200, tolerance = 1e-10)
+    testthat::expect_equal(a_out$driver_value[[4L]], 400, tolerance = 1e-10)
+    testthat::expect_equal(a_out$driver_value[[6L]], 800, tolerance = 1e-10)
+    if (identical(interp_m, "linear")) {
+      # Exact geometric midpoint between 200 (1951) and 400 (1953) at 1952
+      testthat::expect_equal(
+        a_out$driver_value[[3L]],
+        sqrt(200 * 400),
+        tolerance = 1e-10
+      )
+      testthat::expect_equal(
+        a_out$driver_value[[5L]],
+        sqrt(400 * 800),
+        tolerance = 1e-10
+      )
+    }
+
+    # Series B: single anchor at 1952 gives constant 3x ratio across ALL years
+    # (proves zero cross-series bleed from Series A's 8x trailing anchor!).
+    testthat::expect_identical(
+      unique(b_out$driver_basis),
+      paste0("anchor_ratio_", interp_m, "(n=1)")
+    )
+    testthat::expect_equal(
+      b_out$driver_value,
+      c(150, 180, 210, 240),
+      tolerance = 1e-10
+    )
+
+    # Series C: zero anchor is treated as absent -> luh2_baseline_unanchored
+    testthat::expect_identical(
+      unique(c_out$driver_basis),
+      "luh2_baseline_unanchored"
+    )
+    testthat::expect_equal(c_out$driver_value, c(40, 44), tolerance = 1e-10)
+  }
+
+  # All-unanchored panel takes early-return path
+  no_anc <- dplyr::mutate(df, anchor_value = NA_real_)
+  out_unanc <- whep::build_backcast_drivers(
+    no_anc,
+    .by = "polity_code",
+    candidates = "anchor_backcast"
+  )
+  testthat::expect_true(all(
+    out_unanc$driver_basis == "luh2_baseline_unanchored"
+  ))
+})
+
+testthat::test_that("hist_trend_model_var switches at >=3 ref obs, respects half-life damping, and stays finite on extreme growth", {
+  yrs <- 1950L:1965L
+  t_idx <- seq_along(yrs) - 1L
+  df <- dplyr::bind_rows(
+    tibble::tibble(
+      polity_code = "SHORT_REF",
+      year = yrs,
+      luh2_cropland = 100 * exp(0.01 * t_idx),
+      ref_val = ifelse(yrs >= 1964L, 200 * exp(0.03 * t_idx), NA_real_)
+    ),
+    tibble::tibble(
+      polity_code = "LONG_REF",
+      year = yrs,
+      luh2_cropland = 100 * exp(0.01 * t_idx),
+      ref_val = ifelse(yrs >= 1961L, 200 * exp(0.03 * t_idx), NA_real_)
+    ),
+    tibble::tibble(
+      polity_code = "CONST",
+      year = yrs,
+      luh2_cropland = rep(100, length(yrs)),
+      ref_val = ifelse(yrs >= 1961L, 250, NA_real_)
+    ),
+    tibble::tibble(
+      polity_code = "STEEP",
+      year = yrs,
+      luh2_cropland = 100 * exp(0.01 * t_idx),
+      ref_val = ifelse(yrs >= 1961L, 10 * exp(0.8 * (yrs - 1961L)), NA_real_)
+    )
+  )
+
+  out_short_hl <- whep::build_backcast_drivers(
+    df,
+    .by = "polity_code",
+    candidates = "hist_trend_model_var",
+    options = list(
+      ref_col = "ref_val",
+      trend_half_life = 10,
+      trend_prior_sd = 0.02
+    )
+  )
+  out_long_hl <- whep::build_backcast_drivers(
+    df,
+    .by = "polity_code",
+    candidates = "hist_trend_model_var",
+    options = list(
+      ref_col = "ref_val",
+      trend_half_life = 60,
+      trend_prior_sd = 0.02
+    )
+  )
+
+  # SHORT_REF (2 ref obs) uses covariate_trend_var; LONG_REF (5 ref obs) uses ref_trend_elasticity
+  testthat::expect_true(all(
+    out_short_hl$driver_basis[out_short_hl$polity_code == "SHORT_REF"] ==
+      "covariate_trend_var"
+  ))
+  testthat::expect_true(all(
+    out_short_hl$driver_basis[out_short_hl$polity_code == "LONG_REF"] ==
+      "ref_trend_elasticity"
+  ))
+
+  # At t_lo = 1961, LONG_REF reproduces ref_val exactly
+  lr_1961 <- out_short_hl[
+    out_short_hl$polity_code == "LONG_REF" & out_short_hl$year == 1961L,
+  ]
+  ref_1961 <- df$ref_val[df$polity_code == "LONG_REF" & df$year == 1961L]
+  testthat::expect_equal(lr_1961$driver_value, ref_1961, tolerance = 1e-10)
+
+  # Shorter half-life produces larger backcast uncertainty at 1950 (dist / half_life larger)
+  sd_sh <- out_short_hl$driver_sd_log[
+    out_short_hl$polity_code == "LONG_REF" & out_short_hl$year == 1950L
+  ]
+  sd_lg <- out_long_hl$driver_sd_log[
+    out_long_hl$polity_code == "LONG_REF" & out_long_hl$year == 1950L
+  ]
+  testthat::expect_gt(sd_sh, sd_lg)
+
+  # Constant base + constant ref stays non-singular at 250 with finite sd >= prior
+  c_out <- out_short_hl[out_short_hl$polity_code == "CONST", ]
+  testthat::expect_equal(
+    c_out$driver_value,
+    rep(250, length(yrs)),
+    tolerance = 1e-10
+  )
+  testthat::expect_true(all(
+    is.finite(c_out$driver_sd_log) & c_out$driver_sd_log >= 0.02
+  ))
+
+  # Extreme steep growth stays finite & strictly positive (mu_obs clamped to [-0.15, 0.15])
+  s_out <- out_short_hl[out_short_hl$polity_code == "STEEP", ]
+  testthat::expect_true(all(
+    is.finite(s_out$driver_value) & s_out$driver_value > 0
+  ))
+  testthat::expect_true(all(
+    is.finite(s_out$driver_sd_log) & s_out$driver_sd_log >= 0.02
+  ))
+})
+
+testthat::test_that("validation guards in build_backcast_drivers and benchmark_driver_candidates abort cleanly", {
+  p <- drv_make_synthetic_panel(yrs = 1951:1970, polities = "ESP-1800-2025")
+
+  # Non-data.frame data, bad candidates, bad .by, bad time_col
+  testthat::expect_error(
+    whep::build_backcast_drivers(
+      list(year = 1960L),
+      candidates = "luh2_baseline"
+    ),
+    "data frame"
+  )
+  testthat::expect_error(
+    whep::build_backcast_drivers(p, candidates = character(0)),
+    "non-empty character"
+  )
+  testthat::expect_error(
+    whep::build_backcast_drivers(p, candidates = NA_character_),
+    "non-empty character"
+  )
+  testthat::expect_error(
+    whep::build_backcast_drivers(p, .by = 1L, candidates = "luh2_baseline"),
+    "character vector"
+  )
+  testthat::expect_error(
+    whep::build_backcast_drivers(p, .by = "", candidates = "luh2_baseline"),
+    "character vector"
+  )
+  testthat::expect_error(
+    whep::build_backcast_drivers(
+      p,
+      .by = "missing_grp",
+      candidates = "luh2_baseline"
+    ),
+    class = "whep_driver_input_error"
+  )
+
+  p_frac_yr <- dplyr::mutate(p, year = .data$year + 0.5)
+  testthat::expect_error(
+    whep::build_backcast_drivers(p_frac_yr, candidates = "luh2_baseline"),
+    "integer-valued"
+  )
+
+  # Non-numeric, Inf, and NaN covariates
+  p_chr <- dplyr::mutate(p, luh2_cropland = as.character(.data$luh2_cropland))
+  testthat::expect_error(
+    whep::build_backcast_drivers(p_chr, candidates = "luh2_baseline"),
+    class = "whep_driver_input_error"
+  )
+  p_inf <- p
+  p_inf$luh2_cropland[[1L]] <- Inf
+  testthat::expect_error(
+    whep::build_backcast_drivers(p_inf, candidates = "luh2_baseline"),
+    class = "whep_driver_input_error"
+  )
+  p_nan <- p
+  p_nan$luh2_cropland[[1L]] <- NaN
+  testthat::expect_error(
+    whep::build_backcast_drivers(p_nan, candidates = "luh2_baseline"),
+    class = "whep_driver_input_error"
+  )
+
+  # Invalid option domains and bounds
+  testthat::expect_error(
+    whep::build_backcast_drivers(
+      p,
+      candidates = "luh2_baseline",
+      options = list(domain = "forest")
+    ),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::build_backcast_drivers(
+      p,
+      candidates = "anchor_backcast",
+      options = list(anchor_interp = "spline")
+    ),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::build_backcast_drivers(
+      p,
+      candidates = "luh2_baseline",
+      options = list(format = "matrix")
+    ),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::build_backcast_drivers(
+      p,
+      candidates = "per_capita_land",
+      options = list(pop_elasticity = 1.5)
+    ),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::build_backcast_drivers(
+      p,
+      candidates = "grazing_driver",
+      options = list(grazing_yield_exp = -0.1)
+    ),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::build_backcast_drivers(
+      p,
+      candidates = "hist_trend_model_var",
+      options = list(trend_half_life = 0)
+    ),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::build_backcast_drivers(
+      p,
+      candidates = "hist_trend_model_var",
+      options = list(trend_prior_sd = 0)
+    ),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::build_backcast_drivers(
+      p,
+      candidates = "grazing_driver",
+      options = list(grazing_weights = c(1, 1))
+    ),
+    class = "whep_driver_input_error"
+  )
+  testthat::expect_error(
+    whep::build_backcast_drivers(
+      p,
+      candidates = "grazing_driver",
+      options = list(grazing_weights = c(foo = 1))
+    ),
+    class = "whep_driver_input_error"
+  )
+  testthat::expect_error(
+    whep::build_backcast_drivers(
+      p,
+      candidates = "luh2_baseline",
+      options = list(cropland_col = "")
+    ),
+    class = "whep_driver_input_error"
+  )
+  testthat::expect_error(
+    whep::build_backcast_drivers(
+      p,
+      candidates = "luh2_baseline",
+      options = list(ref_col = "missing_ref")
+    ),
+    class = "whep_driver_input_error"
+  )
+  # Explicit population_col aborts if missing even when per_capita_land is not requested
+  testthat::expect_error(
+    whep::build_backcast_drivers(
+      p,
+      candidates = "grazing_driver",
+      options = list(population_col = "no_such_pop")
+    ),
+    class = "whep_driver_input_error"
+  )
+
+  # benchmark_driver_candidates input/option guards
+  testthat::expect_error(
+    whep::benchmark_driver_candidates(
+      p,
+      value,
+      drivers = list(),
+      candidates = "luh2_baseline"
+    ),
+    "data frame"
+  )
+  testthat::expect_error(
+    whep::benchmark_driver_candidates(
+      p,
+      value,
+      candidates = "luh2_baseline",
+      options = list(driver_options = "bad")
+    ),
+    "named list"
+  )
+  testthat::expect_error(
+    whep::benchmark_driver_candidates(
+      p,
+      value,
+      candidates = "luh2_baseline",
+      options = list(use_driver_sd = "yes")
+    ),
+    "TRUE or FALSE"
+  )
+  testthat::expect_error(
+    whep::benchmark_driver_candidates(
+      p,
+      value,
+      candidates = "luh2_baseline",
+      options = list(baseline = 123)
+    ),
+    "single candidate name"
+  )
+
+  # Duplicate keys in long, wide, and raw drivers abort
+  drv_l <- whep::build_backcast_drivers(p, candidates = "luh2_baseline")
+  drv_w <- whep::build_backcast_drivers(
+    p,
+    candidates = "luh2_baseline",
+    options = list(format = "wide")
+  )
+  drv_r <- dplyr::select(p, -"value")
+  testthat::expect_error(
+    whep::benchmark_driver_candidates(
+      p,
+      value,
+      drivers = dplyr::bind_rows(drv_l, drv_l[1L, ]),
+      candidates = "luh2_baseline"
+    ),
+    "Duplicate"
+  )
+  testthat::expect_error(
+    whep::benchmark_driver_candidates(
+      p,
+      value,
+      drivers = dplyr::bind_rows(drv_w, drv_w[1L, ]),
+      candidates = "luh2_baseline"
+    ),
+    "Duplicate"
+  )
+  testthat::expect_error(
+    whep::benchmark_driver_candidates(
+      p,
+      value,
+      drivers = dplyr::bind_rows(drv_r, drv_r[1L, ]),
+      candidates = "luh2_baseline"
+    ),
+    "Duplicate"
+  )
+})
+
+testthat::test_that("benchmark_driver_candidates covers .by = NULL, baseline = NULL, wide/long sd options, restricted drivers, data.table drivers, and zero-MAE delta", {
+  yrs <- 1951L:1970L
+  t_idx <- seq_along(yrs) - 1L
+  p <- tibble::tibble(
+    polity_code = rep("ESP-1800-2025", length(yrs)),
+    year = yrs,
+    luh2_cropland = 100 * exp(0.01 * t_idx),
+    population = 200 * exp(0.02 * t_idx),
+    value = 250 * exp(0.015 * t_idx)
+  )
+
+  # 1. .by = NULL + explicit baseline = NULL
+  bm_null <- whep::benchmark_driver_candidates(
+    dplyr::select(p, -"polity_code"),
+    value,
+    .by = NULL,
+    candidates = c("luh2_baseline", "per_capita_land"),
+    options = list(
+      scenarios = "backcast",
+      backcast_len = 5L,
+      baseline = NULL,
+      seed = 1L
+    )
+  )
+  testthat::expect_identical(nrow(bm_null$summary), 2L)
+  testthat::expect_true(all(is.na(bm_null$delta_vs_baseline$baseline)))
+  testthat::expect_true(all(is.na(
+    bm_null$delta_vs_baseline$delta_mean_mae_log
+  )))
+
+  # 2. Pre-built long without driver_sd_log and wide with use_driver_sd = FALSE vs TRUE
+  drv_l <- whep::build_backcast_drivers(
+    p,
+    candidates = c("luh2_baseline", "hist_trend_model_var")
+  )
+  drv_l_nosd <- dplyr::select(drv_l, -"driver_sd_log")
+  bm_nosd_col <- whep::benchmark_driver_candidates(
+    p,
+    value,
+    drivers = drv_l_nosd,
+    candidates = c("luh2_baseline", "hist_trend_model_var"),
+    options = list(scenarios = "backcast", backcast_len = 5L, seed = 2L)
+  )
+  testthat::expect_identical(nrow(bm_nosd_col$summary), 2L)
+
+  drv_w <- whep::build_backcast_drivers(
+    p,
+    candidates = c("luh2_baseline", "hist_trend_model_var"),
+    options = list(format = "wide")
+  )
+  bm_w_sd <- whep::benchmark_driver_candidates(
+    p,
+    value,
+    drivers = drv_w,
+    candidates = c("luh2_baseline", "hist_trend_model_var"),
+    options = list(
+      scenarios = "backcast",
+      backcast_len = 5L,
+      use_driver_sd = TRUE,
+      seed = 2L
+    )
+  )
+  bm_w_nosd <- whep::benchmark_driver_candidates(
+    p,
+    value,
+    drivers = drv_w,
+    candidates = c("luh2_baseline", "hist_trend_model_var"),
+    options = list(
+      scenarios = "backcast",
+      backcast_len = 5L,
+      use_driver_sd = FALSE,
+      seed = 2L
+    )
+  )
+  testthat::expect_gt(
+    bm_w_sd$summary$mean_width_log[
+      bm_w_sd$summary$candidate == "hist_trend_model_var"
+    ],
+    bm_w_nosd$summary$mean_width_log[
+      bm_w_nosd$summary$candidate == "hist_trend_model_var"
+    ]
+  )
+
+  # 3. Restricted drivers with public data propagate provenance to all 5 tables (non-empty & empty)
+  tag <- structure(tibble::tibble(a = 1), whep_access = "restricted")
+  drv_rest <- whep::whep_carry_access(drv_l, tag)
+  bm_rest <- whep::benchmark_driver_candidates(
+    p,
+    value,
+    drivers = drv_rest,
+    candidates = "luh2_baseline",
+    options = list(scenarios = "backcast", backcast_len = 5L, seed = 1L)
+  )
+  bm_rest_empty <- whep::benchmark_driver_candidates(
+    p[0L, ],
+    value,
+    drivers = drv_rest,
+    candidates = "luh2_baseline"
+  )
+  for (tbl in c(bm_rest, bm_rest_empty)) {
+    testthat::expect_identical(whep::whep_data_access(tbl), "restricted")
+  }
+
+  # 4. data.table drivers (long, wide, raw) are never mutated
+  for (d_dt in list(
+    data.table::as.data.table(drv_l),
+    data.table::as.data.table(drv_w),
+    data.table::as.data.table(dplyr::select(p, -"value"))
+  )) {
+    snap <- serialize(d_dt, NULL)
+    whep::benchmark_driver_candidates(
+      p,
+      value,
+      drivers = d_dt,
+      candidates = "luh2_baseline",
+      options = list(scenarios = "backcast", backcast_len = 5L, seed = 1L)
+    )
+    testthat::expect_identical(serialize(d_dt, NULL), snap)
+  }
+
+  # 5. .drv_build_delta handles zero baseline MAE without Inf or NaN
+  sum_zero <- tibble::tribble(
+    ~scenario,  ~candidate,        ~mean_mae_log, ~med_mae_log, ~med_mase, ~mean_crps,
+    "backcast", "luh2_baseline",   0,             0,            0,         0,
+    "backcast", "per_capita_land", 0.1,           0.1,          0.5,       0.05
+  )
+  cap_zero <- tibble::tribble(
+    ~scenario,  ~candidate,        ~horizon_cap,
+    "backcast", "luh2_baseline",   10L,
+    "backcast", "per_capita_land", 8L
+  )
+  d_zero <- whep:::.drv_build_delta(sum_zero, cap_zero, "luh2_baseline")
+  testthat::expect_equal(
+    d_zero$rel_mae_change_pct[d_zero$candidate == "luh2_baseline"],
+    0
+  )
+  testthat::expect_true(
+    is.na(d_zero$rel_mae_change_pct[d_zero$candidate == "per_capita_land"])
+  )
+  testthat::expect_false(any(is.infinite(d_zero$rel_mae_change_pct)))
+  testthat::expect_false(any(is.nan(d_zero$rel_mae_change_pct)))
+})
