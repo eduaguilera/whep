@@ -306,9 +306,26 @@ build_primary_production <- function(
 
   clean <- raw |>
     .ensure_fao_flag() |>
-    .fix_production() |>
-    dplyr::mutate(value = .round_reproducible(.data$value)) |>
-    tibble::as_tibble()
+    .fix_production()
+  if (data.table::is.data.table(clean)) {
+    if (!is.null(.raw_data) && identical(clean, .raw_data)) {
+      clean <- data.table::copy(clean)
+    } else {
+      clean <- data.table::setDT(as.list(clean))
+    }
+    data.table::set(
+      clean,
+      j = "value",
+      value = .round_reproducible(clean[["value"]])
+    )
+    data.table::setDF(clean)
+    attr(clean, ".internal.selfref") <- NULL
+    clean <- whep_carry_access(tibble::as_tibble(clean), raw)
+  } else {
+    clean <- tibble::as_tibble(clean)
+    clean[["value"]] <- .round_reproducible(clean[["value"]])
+    clean <- whep_carry_access(clean, raw)
+  }
   rm(raw)
 
   if (show_duplicates) {
@@ -323,39 +340,39 @@ build_primary_production <- function(
   clean <- .qc_production(clean, smooth = smooth_carry_forward)
   clean <- .prod_ensure_polity(clean, .copy = FALSE)
   clean <- .prod_attach_legacy_col(clean)
-  result <- tibble::as_tibble(clean) |>
-    dplyr::mutate(
-      item_prod_code = as.numeric(item_prod_code),
-      live_anim_code = as.numeric(live_anim_code)
-    ) |>
-    dplyr::select(
-      year,
-      polity_code,
-      area_code,
-      item_prod_code,
-      item_cbs_code,
-      live_anim_code,
-      unit,
-      value,
-      source,
-      # `all_of()`, not `any_of()`. `any_of()` cannot fail on a missing column
-      # by design, so for as long as `.read_production()` did not carry the
-      # flag this line silently selected nothing and the code still read as
-      # though the flag reached the CBS -- which is what hid whep#1044. The
-      # column is now guaranteed upstream by `.ensure_fao_flag()`, so a future
-      # rename should stop the build rather than empty the column.
-      dplyr::all_of("fao_flag"),
-      # `any_of()` here on purpose, unlike the flag: a frame without the
-      # identity is resolved by the tail exactly as before, so its absence
-      # costs a resolution and no value. `.read_production()` carries it
-      # (whep#707); a `.raw_data` frame need not.
-      dplyr::any_of(.reporting_polity_cols()),
-      dplyr::any_of(
-        if (include_uncertainty) ".backcast_sd_log" else character()
-      )
-    ) |>
+  clean_in <- clean
+  if (data.table::is.data.table(clean)) {
+    clean <- data.table::setDT(as.list(clean))
+    data.table::setDF(clean)
+    attr(clean, ".internal.selfref") <- NULL
+    clean <- tibble::as_tibble(clean)
+  } else if (!tibble::is_tibble(clean)) {
+    clean <- tibble::as_tibble(clean)
+  }
+  if (!"fao_flag" %in% names(clean)) {
+    cli::cli_abort("Column {.field fao_flag} does not exist.")
+  }
+  clean[["item_prod_code"]] <- as.numeric(clean[["item_prod_code"]])
+  clean[["live_anim_code"]] <- as.numeric(clean[["live_anim_code"]])
+  keep_cols <- c(
+    "year",
+    "polity_code",
+    "area_code",
+    "item_prod_code",
+    "item_cbs_code",
+    "live_anim_code",
+    "unit",
+    "value",
+    "source",
+    "fao_flag",
+    intersect(.reporting_polity_cols(), names(clean)),
+    if (include_uncertainty && ".backcast_sd_log" %in% names(clean)) {
+      ".backcast_sd_log"
+    }
+  )
+  result <- whep_carry_access(clean[, keep_cols, drop = FALSE], clean_in) |>
     .add_reporting_polity_columns()
-  rm(clean)
+  rm(clean, clean_in)
 
   if (include_uncertainty) {
     result <- .finalise_prod_uncertainty(result)
@@ -467,16 +484,23 @@ build_primary_production <- function(
 
 # -- Policy 11 Boundary-1 / Boundary-2 polity helpers --------------------------
 
-.prod_polity_legacy_map <- function() {
-  cw <- whep::polity_area_crosswalk
-  ok <- !is.na(cw[["polity_code"]]) & !is.na(cw[["area_code"]])
-  sub <- cw[ok, c("polity_code", "area_code"), drop = FALSE]
-  sub <- sub[!duplicated(sub[["polity_code"]]), , drop = FALSE]
-  stats::setNames(
-    as.integer(sub[["area_code"]]),
-    as.character(sub[["polity_code"]])
-  )
-}
+.prod_polity_legacy_map <- local({
+  cache <- NULL
+
+  function() {
+    if (is.null(cache)) {
+      cw <- whep::polity_area_crosswalk
+      ok <- !is.na(cw[["polity_code"]]) & !is.na(cw[["area_code"]])
+      sub <- cw[ok, c("polity_code", "area_code"), drop = FALSE]
+      sub <- sub[!duplicated(sub[["polity_code"]]), , drop = FALSE]
+      cache <<- stats::setNames(
+        as.integer(sub[["area_code"]]),
+        as.character(sub[["polity_code"]])
+      )
+    }
+    cache
+  }
+})
 
 .prod_polity_to_legacy <- function(polity_codes, map = NULL) {
   codes <- as.character(polity_codes)
@@ -548,14 +572,23 @@ build_primary_production <- function(
   out
 }
 
-.is_blank_chr <- function(x) {
+.any_blank_chr <- function(x) {
   if (length(x) == 0L) {
+    return(FALSE)
+  }
+  u <- unique(x)
+  any(is.na(u) | !nzchar(trimws(u)))
+}
+
+.is_blank_chr <- function(x) {
+  n <- length(x)
+  if (n == 0L) {
     return(logical(0L))
   }
   u <- unique(x)
   bad <- u[is.na(u) | !nzchar(trimws(u))]
   if (length(bad) == 0L) {
-    return(rep(FALSE, length(x)))
+    return(logical(n))
   }
   bad_chr <- bad[!is.na(bad)]
   if (length(bad_chr) == 0L) {
@@ -598,6 +631,24 @@ build_primary_production <- function(
 
 .prod_ensure_polity <- function(df, fallback_retired = FALSE, .copy = TRUE) {
   was_dt <- data.table::is.data.table(df)
+  if (
+    "polity_code" %in%
+      names(df) &&
+      is.character(df[["polity_code"]]) &&
+      !.any_blank_chr(df[["polity_code"]])
+  ) {
+    if (was_dt) {
+      return(
+        if (isTRUE(.copy)) {
+          data.table::copy(df)
+        } else {
+          data.table::setDT(as.list(df))
+        }
+      )
+    }
+    return(if (tibble::is_tibble(df)) df else tibble::as_tibble(df))
+  }
+
   out <- if (was_dt) {
     if (isTRUE(.copy)) {
       data.table::copy(df)
@@ -611,48 +662,62 @@ build_primary_production <- function(
   has_rep <- "reporting_polity_code" %in% names(out)
   if (!"polity_code" %in% names(out)) {
     if (has_rep) {
-      out[, polity_code := as.character(reporting_polity_code)]
+      data.table::set(
+        out,
+        j = "polity_code",
+        value = as.character(out[["reporting_polity_code"]])
+      )
     } else {
-      out[, polity_code := NA_character_]
+      data.table::set(
+        out,
+        j = "polity_code",
+        value = rep(NA_character_, nrow(out))
+      )
     }
   } else if (!is.character(out[["polity_code"]])) {
-    out[, polity_code := as.character(polity_code)]
-  }
-  need <- .is_blank_chr(out[["polity_code"]])
-  if (any(need) && (has_rep || has_legacy) && !isTRUE(.copy)) {
     data.table::set(
       out,
       j = "polity_code",
-      value = data.table::copy(out[["polity_code"]])
+      value = as.character(out[["polity_code"]])
     )
   }
-  if (any(need) && has_rep) {
-    rep_v <- as.character(out[["reporting_polity_code"]])
-    fill_rep <- need & !.is_blank_chr(rep_v)
-    if (any(fill_rep)) {
+  if (.any_blank_chr(out[["polity_code"]]) && (has_rep || has_legacy)) {
+    need <- .is_blank_chr(out[["polity_code"]])
+    if (!isTRUE(.copy)) {
       data.table::set(
         out,
-        i = which(fill_rep),
         j = "polity_code",
-        value = rep_v[fill_rep]
+        value = data.table::copy(out[["polity_code"]])
       )
-      need <- .is_blank_chr(out[["polity_code"]])
+    }
+    if (has_rep) {
+      rep_v <- as.character(out[["reporting_polity_code"]])
+      fill_rep <- need & !.is_blank_chr(rep_v)
+      if (any(fill_rep)) {
+        data.table::set(
+          out,
+          i = which(fill_rep),
+          j = "polity_code",
+          value = rep_v[fill_rep]
+        )
+        need <- .is_blank_chr(out[["polity_code"]])
+      }
+    }
+    if (any(need) && has_legacy) {
+      resolved <- .prod_resolve_polity_vec(
+        out[["area_code"]][need],
+        out[["year"]][need],
+        fallback_retired = fallback_retired
+      )
+      data.table::set(out, i = which(need), j = "polity_code", value = resolved)
     }
   }
-  if (any(need) && has_legacy) {
-    resolved <- .prod_resolve_polity_vec(
-      out[["area_code"]][need],
-      out[["year"]][need],
-      fallback_retired = fallback_retired
-    )
-    data.table::set(out, i = which(need), j = "polity_code", value = resolved)
-  }
   if (was_dt) {
-    return(out)
+    return(whep_carry_access(out, df))
   }
   data.table::setDF(out)
   attr(out, ".internal.selfref") <- NULL
-  tibble::as_tibble(out)
+  whep_carry_access(tibble::as_tibble(out), df)
 }
 
 .prod_enter_polity <- function(
@@ -671,16 +736,26 @@ build_primary_production <- function(
   )
   leg_map <- NULL
   if (has_legacy && nrow(dt) > 0L) {
-    ok <- !is.na(dt[["polity_code"]]) & !is.na(dt[["area_code"]])
-    if (any(ok)) {
-      pc <- as.character(dt[["polity_code"]][ok])
-      lc <- as.integer(dt[["area_code"]][ok])
-      keep <- !duplicated(pc)
-      leg_map <- stats::setNames(lc[keep], pc[keep])
+    pc_raw <- dt[["polity_code"]]
+    lc_raw <- dt[["area_code"]]
+    if (!anyNA(pc_raw) && !anyNA(lc_raw)) {
+      keep <- !duplicated(pc_raw)
+      leg_map <- stats::setNames(
+        as.integer(lc_raw[keep]),
+        as.character(pc_raw[keep])
+      )
+    } else {
+      ok <- !is.na(pc_raw) & !is.na(lc_raw)
+      if (any(ok)) {
+        pc <- as.character(pc_raw[ok])
+        lc <- as.integer(lc_raw[ok])
+        keep <- !duplicated(pc)
+        leg_map <- stats::setNames(lc[keep], pc[keep])
+      }
     }
   }
   if (isTRUE(drop_legacy) && has_legacy) {
-    dt[, area_code := NULL]
+    data.table::set(dt, j = "area_code", value = NULL)
   }
   list(
     dt = dt,
@@ -759,49 +834,58 @@ build_primary_production <- function(
 # multi-polity reporting area so year-axis completions never fabricate phantom
 # out-of-span rows across polity transitions (e.g., DEU-1949-1990 vs
 # DEU-1990-2025, EGY-1925-1967 vs EGY-1967-1979 vs EGY-1979-2025).
-.prod_multi_polity_spans <- function() {
-  cw <- whep::polity_area_crosswalk
-  ok <- !is.na(cw[["area_code"]]) &
-    !is.na(cw[["polity_code"]]) &
-    !is.na(cw[["polity_start_year"]]) &
-    !is.na(cw[["polity_end_year"]])
-  sub <- unique(
-    data.table::data.table(
-      .leg = as.integer(cw[["area_code"]][ok]),
-      polity_code = as.character(cw[["polity_code"]][ok]),
-      .p_start = as.integer(cw[["polity_start_year"]][ok]),
-      .p_end = as.integer(cw[["polity_end_year"]][ok])
-    ),
-    by = c(".leg", "polity_code")
-  )
-  counts <- table(sub[[".leg"]])
-  multi_legs <- as.integer(names(counts)[counts > 1L])
-  if (length(multi_legs) == 0L) {
-    return(data.table::data.table(
-      polity_code = character(),
-      valid_start = numeric(),
-      valid_end = numeric()
-    ))
+.prod_multi_polity_spans <- local({
+  cache <- NULL
+
+  function() {
+    if (!is.null(cache)) {
+      return(cache)
+    }
+    cw <- whep::polity_area_crosswalk
+    ok <- !is.na(cw[["area_code"]]) &
+      !is.na(cw[["polity_code"]]) &
+      !is.na(cw[["polity_start_year"]]) &
+      !is.na(cw[["polity_end_year"]])
+    sub <- unique(
+      data.table::data.table(
+        .leg = as.integer(cw[["area_code"]][ok]),
+        polity_code = as.character(cw[["polity_code"]][ok]),
+        .p_start = as.integer(cw[["polity_start_year"]][ok]),
+        .p_end = as.integer(cw[["polity_end_year"]][ok])
+      ),
+      by = c(".leg", "polity_code")
+    )
+    counts <- table(sub[[".leg"]])
+    multi_legs <- as.integer(names(counts)[counts > 1L])
+    if (length(multi_legs) == 0L) {
+      cache <<- data.table::data.table(
+        polity_code = character(),
+        valid_start = numeric(),
+        valid_end = numeric()
+      )
+      return(cache)
+    }
+    sub_m <- sub[sub[[".leg"]] %in% multi_legs]
+    data.table::setorderv(sub_m, c(".leg", ".p_start", ".p_end"))
+    legs <- sub_m[[".leg"]]
+    starts <- as.numeric(sub_m[[".p_start"]])
+    ends <- as.numeric(sub_m[[".p_end"]])
+    n <- nrow(sub_m)
+    is_first <- c(TRUE, legs[-1L] != legs[-n])
+    is_last <- c(legs[-n] != legs[-1L], TRUE)
+    next_start <- c(starts[-1L], NA_real_)
+    next_start[is_last] <- NA_real_
+    v_start <- ifelse(is_first, -Inf, starts)
+    v_end <- ifelse(is_last, Inf, pmin(ends, next_start, na.rm = TRUE))
+    res <- data.table::data.table(
+      polity_code = sub_m[["polity_code"]],
+      valid_start = v_start,
+      valid_end = v_end
+    )
+    cache <<- unique(res, by = "polity_code")
+    cache
   }
-  sub_m <- sub[sub[[".leg"]] %in% multi_legs]
-  data.table::setorderv(sub_m, c(".leg", ".p_start", ".p_end"))
-  legs <- sub_m[[".leg"]]
-  starts <- as.numeric(sub_m[[".p_start"]])
-  ends <- as.numeric(sub_m[[".p_end"]])
-  n <- nrow(sub_m)
-  is_first <- c(TRUE, legs[-1L] != legs[-n])
-  is_last <- c(legs[-n] != legs[-1L], TRUE)
-  next_start <- c(starts[-1L], NA_real_)
-  next_start[is_last] <- NA_real_
-  v_start <- ifelse(is_first, -Inf, starts)
-  v_end <- ifelse(is_last, Inf, pmin(ends, next_start, na.rm = TRUE))
-  res <- data.table::data.table(
-    polity_code = sub_m[["polity_code"]],
-    valid_start = v_start,
-    valid_end = v_end
-  )
-  unique(res, by = "polity_code")
-}
+})
 
 .prod_trim_polity_skeleton <- function(grid, polity_col = "polity_code") {
   if (
@@ -891,7 +975,33 @@ build_primary_production <- function(
 # for a year no source labelled (one the chain completed into), the polity's
 # nearest labelled year's.
 .attach_area_label <- function(df, labels) {
-  ctx <- .prod_enter_polity(df, drop_legacy = FALSE)
+  was_dt <- data.table::is.data.table(df)
+  has_complete_pol <- "polity_code" %in%
+    names(df) &&
+    is.character(df[["polity_code"]]) &&
+    !.any_blank_chr(df[["polity_code"]])
+  if (has_complete_pol) {
+    query <- data.table::data.table(
+      polity_code = df[["polity_code"]],
+      year = as.numeric(df[["year"]])
+    )
+    hit <- labels[
+      query,
+      on = c("polity_code", "year"),
+      roll = "nearest",
+      which = TRUE
+    ]
+    area_vals <- labels[["area"]][hit]
+    if (was_dt) {
+      out <- data.table::copy(df)
+      data.table::set(out, j = "area", value = area_vals)
+      return(whep_carry_access(out, df))
+    }
+    out <- tibble::as_tibble(df)
+    out[["area"]] <- area_vals
+    return(whep_carry_access(out, df))
+  }
+  ctx <- .prod_enter_polity(df, drop_legacy = FALSE, .copy = was_dt)
   dt <- ctx$dt
   query <- data.table::data.table(
     polity_code = as.character(dt[["polity_code"]]),
@@ -903,8 +1013,8 @@ build_primary_production <- function(
     roll = "nearest",
     which = TRUE
   ]
-  dt[, area := labels$area[hit]]
-  .prod_exit_polity(dt, ctx, keep_polity = ctx$had_polity)
+  data.table::set(dt, j = "area", value = labels[["area"]][hit])
+  .prod_exit_polity(dt, ctx, keep_polity = ctx$had_polity, .copy = FALSE)
 }
 
 .read_production <- function(
@@ -1782,12 +1892,23 @@ build_primary_production <- function(
 .int_yield_spike_tag <- ":yield_spike_replaced"
 
 .strip_int_yield_spike_tag <- function(source) {
-  u <- unique(source)
-  stripped <- stringr::str_remove(u, paste0(.int_yield_spike_tag, "$"))
-  if (identical(stripped, u)) {
+  if (length(source) == 0L) {
     return(source)
   }
-  stripped[match(source, u)]
+  u <- unique(source)
+  tag <- .int_yield_spike_tag
+  u_chr <- as.character(u)
+  hit <- !is.na(u_chr) & endsWith(u_chr, tag)
+  if (!any(hit)) {
+    return(source)
+  }
+  u_chr[hit] <- substr(u_chr[hit], 1L, nchar(u_chr[hit]) - nchar(tag))
+  idx <- if (is.character(source)) {
+    data.table::chmatch(source, u)
+  } else {
+    match(source, u)
+  }
+  u_chr[idx]
 }
 
 # Damp the spikes among `rows` of `dt`, judging each against every row of its
@@ -1884,10 +2005,34 @@ build_primary_production <- function(
     return(filled)
   }
   if (identical(backcast_method, "ssm_proxy")) {
-    ok_iy <- is.finite(wide[["yield"]]) & wide[["yield"]] > 0
-    w_key <- paste(wide[["polity_code"]], wide[["item_prod_code"]], sep = "\r")
-    iy_anchored <- w_key %in% unique(w_key[ok_iy & wide[["year"]] >= 1961L])
-    return(filled & iy_anchored)
+    # Check anchoring only for the handful of series that actually have a
+    # flagged spike row instead of pasting keys across the full table.
+    fill_i <- which(filled)
+    cand_pol <- unique(wide[["polity_code"]][fill_i])
+    cand_ipc <- unique(wide[["item_prod_code"]][fill_i])
+    anc_i <- which(
+      wide[["year"]] >= 1961L &
+        is.finite(wide[["yield"]]) &
+        wide[["yield"]] > 0 &
+        wide[["polity_code"]] %in% cand_pol &
+        wide[["item_prod_code"]] %in% cand_ipc
+    )
+    if (length(anc_i) == 0L) {
+      return(logical(n))
+    }
+    anc_keys <- unique(paste(
+      wide[["polity_code"]][anc_i],
+      wide[["item_prod_code"]][anc_i],
+      sep = "\r"
+    ))
+    fill_keys <- paste(
+      wide[["polity_code"]][fill_i],
+      wide[["item_prod_code"]][fill_i],
+      sep = "\r"
+    )
+    out <- logical(n)
+    out[fill_i] <- fill_keys %in% anc_keys
+    return(out)
   }
   if ("source_t_ha" %in% names(wide)) {
     return(filled & !(wide[["source_t_ha"]] %in% "Linear interpolation"))
@@ -1916,13 +2061,122 @@ build_primary_production <- function(
   long
 }
 
+# Exact Batcher odd-even merge comparator list (top-level, no nested helpers).
+.oem_merge_pairs <- function(lo, len, r) {
+  step <- r * 2L
+  if (step < len) {
+    i_seq <- seq.int(lo + r, lo + len - r - 1L, by = step)
+    tail_pairs <- lapply(i_seq, function(i) c(i, i + r))
+    c(
+      .oem_merge_pairs(lo, len, step),
+      .oem_merge_pairs(lo + r, len, step),
+      tail_pairs
+    )
+  } else {
+    list(c(lo, lo + r))
+  }
+}
+
+.oem_sort_pairs_rec <- function(lo, len) {
+  if (len <= 1L) {
+    return(list())
+  }
+  m <- len %/% 2L
+  c(
+    .oem_sort_pairs_rec(lo, m),
+    .oem_sort_pairs_rec(lo + m, m),
+    .oem_merge_pairs(lo, len, 1L)
+  )
+}
+
+.oem_sort_pairs <- local({
+  cache <- list()
+
+  function(n) {
+    key <- as.character(n)
+    if (!is.null(cache[[key]])) {
+      return(cache[[key]])
+    }
+    p2 <- 1L
+    while (p2 < n) {
+      p2 <- p2 * 2L
+    }
+    pairs <- .oem_sort_pairs_rec(1L, p2)
+    keep <- vapply(pairs, function(p) p[1L] <= n && p[2L] <= n, logical(1L))
+    res <- pairs[keep]
+    cache[[key]] <<- res
+    res
+  }
+})
+
 # The median yield of each of `rows`' own (area, item) series over the years
-# within `.int_yield_half_window` of it, in the order of `rows`. Each target is
-# expanded to one row per window year and joined to the series on that year.
+# within `.int_yield_half_window` of it, in the order of `rows`.
 .int_yield_window_median <- function(dt, rows = seq_len(nrow(dt))) {
-  dt <- .prod_ensure_polity(data.table::as.data.table(dt))
+  dt <- .prod_ensure_polity(
+    if (data.table::is.data.table(dt)) dt else data.table::setDT(as.list(dt)),
+    .copy = FALSE
+  )
+  nr <- length(rows)
+  if (nr == 0L || nrow(dt) == 0L) {
+    return(rep(NA_real_, nr))
+  }
   offsets <- seq(-.int_yield_half_window, .int_yield_half_window)
   each <- length(offsets)
+
+  yr_all <- as.double(dt[["year"]])
+  y_all <- as.double(dt[["yield"]])
+  can_fast <- all(!is.na(yr_all)) &&
+    all(is.finite(yr_all)) &&
+    all(yr_all == floor(yr_all)) &&
+    all(is.finite(y_all[!is.na(y_all)]))
+
+  if (can_fast) {
+    gid <- .bc_group_id(dt, c("polity_code", "item_prod_code"))
+    y_min <- min(yr_all)
+    y_max <- max(yr_all)
+    span <- (y_max - y_min) + 2 * .int_yield_half_window + 3
+    if (max(gid) * span < 4.5e15) {
+      pk <- as.double(gid) * span + (yr_all - y_min)
+      if (anyDuplicated(pk) == 0L) {
+        base_pk <- pk[rows]
+        cols <- vector("list", each)
+        cnt <- integer(nr)
+        has_na <- logical(nr)
+        for (k in seq_len(each)) {
+          idx <- match(base_pk + offsets[[k]], pk)
+          v <- y_all[idx]
+          found <- !is.na(idx)
+          has_na <- has_na | (found & is.na(v))
+          ok_v <- found & !is.na(v)
+          cnt <- cnt + as.integer(ok_v)
+          v[!ok_v] <- Inf
+          cols[[k]] <- v
+        }
+        for (p in .oem_sort_pairs(each)) {
+          i <- p[1L]
+          j <- p[2L]
+          a <- pmin(cols[[i]], cols[[j]])
+          b <- pmax(cols[[i]], cols[[j]])
+          cols[[i]] <- a
+          cols[[j]] <- b
+        }
+        out <- rep(NA_real_, nr)
+        has_any <- cnt > 0L & !has_na
+        if (any(has_any)) {
+          mat <- do.call(cbind, cols)
+          hi_rows <- which(has_any)
+          c_hi <- cnt[hi_rows]
+          lo_c <- (c_hi + 1L) %/% 2L
+          hi_c <- (c_hi + 2L) %/% 2L
+          v_lo <- mat[cbind(hi_rows, lo_c)]
+          v_hi <- mat[cbind(hi_rows, hi_c)]
+          out[hi_rows] <- ifelse(lo_c == hi_c, v_lo, (v_lo + v_hi) / 2)
+        }
+        return(out)
+      }
+    }
+  }
+
   windows <- data.table::data.table(
     .row = rep(seq_along(rows), each = each),
     polity_code = rep(dt[["polity_code"]][rows], each = each),
@@ -1943,7 +2197,7 @@ build_primary_production <- function(
     list(.median = stats::median(yield)),
     by = ".row"
   ]
-  out <- rep(NA_real_, length(rows))
+  out <- rep(NA_real_, nr)
   out[medians$.row] <- medians$.median
   out
 }
@@ -2397,29 +2651,109 @@ build_primary_production <- function(
 }
 
 .compute_dm_yield <- function(fao_crop_liv, items_prod, biomass) {
-  crops_dm <- items_prod |>
-    dplyr::left_join(
-      biomass |> dplyr::select(Name_biomass, Product_kgDM_kgFM),
-      by = "Name_biomass"
-    ) |>
-    dplyr::select(item_prod_code, Product_kgDM_kgFM) |>
-    dplyr::filter(!is.na(Product_kgDM_kgFM))
+  ip_dt <- data.table::setDT(as.list(items_prod))[,
+    c("item_prod_code", "Name_biomass"),
+    with = FALSE
+  ]
+  bio_dt <- data.table::setDT(as.list(biomass))[,
+    c("Name_biomass", "Product_kgDM_kgFM"),
+    with = FALSE
+  ]
+  if (anyDuplicated(bio_dt[["Name_biomass"]]) == 0L) {
+    dm_val <- bio_dt[["Product_kgDM_kgFM"]][data.table::chmatch(
+      as.character(ip_dt[["Name_biomass"]]),
+      as.character(bio_dt[["Name_biomass"]])
+    )]
+    crops_dm <- data.table::data.table(
+      item_prod_code = ip_dt[["item_prod_code"]],
+      Product_kgDM_kgFM = dm_val
+    )[!is.na(Product_kgDM_kgFM)]
+  } else {
+    crops_dm <- merge(
+      ip_dt,
+      bio_dt,
+      by = "Name_biomass",
+      all.x = TRUE,
+      sort = FALSE,
+      allow.cartesian = TRUE
+    )[
+      !is.na(Product_kgDM_kgFM),
+      c("item_prod_code", "Product_kgDM_kgFM"),
+      with = FALSE
+    ]
+  }
 
-  ctx <- .prod_enter_polity(fao_crop_liv, drop_legacy = TRUE)
-  out <- tibble::as_tibble(ctx$dt) |>
-    dplyr::filter(unit %in% c("ha", "t")) |>
-    tidyr::pivot_wider(
-      names_from = "unit",
-      values_from = "value"
-    ) |>
-    dplyr::left_join(crops_dm, by = "item_prod_code") |>
-    dplyr::mutate(dm = t * Product_kgDM_kgFM) |>
+  ctx <- .prod_enter_polity(fao_crop_liv, drop_legacy = TRUE, .copy = FALSE)
+  dt <- ctx$dt
+  u_v <- dt[["unit"]]
+  keep_i <- which(u_v %in% c("ha", "t"))
+  if (length(keep_i) == 0L) {
+    out <- tibble::tibble(
+      year = dt[["year"]][0L],
+      polity_code = character(0L),
+      ha = numeric(0L),
+      dm = numeric(0L),
+      yield_dm = numeric(0L)
+    )
+    return(.prod_exit_polity(
+      whep_carry_access(out, fao_crop_liv),
+      ctx,
+      keep_polity = TRUE
+    ))
+  }
+
+  sub <- data.table::data.table(
+    year = dt[["year"]][keep_i],
+    polity_code = dt[["polity_code"]][keep_i],
+    item_prod_code = dt[["item_prod_code"]][keep_i],
+    unit = u_v[keep_i],
+    value = as.double(dt[["value"]][keep_i])
+  )
+  if (anyDuplicated(crops_dm[["item_prod_code"]]) == 0L) {
+    ipc <- sub[["item_prod_code"]]
+    cdm_ipc <- crops_dm[["item_prod_code"]]
+    idx_c <- if (is.character(ipc) && is.character(cdm_ipc)) {
+      data.table::chmatch(ipc, cdm_ipc)
+    } else {
+      match(ipc, cdm_ipc)
+    }
+    coef_v <- as.double(crops_dm[["Product_kgDM_kgFM"]][idx_c])
+  } else {
+    sub <- merge(
+      sub,
+      crops_dm,
+      by = "item_prod_code",
+      all.x = TRUE,
+      sort = FALSE,
+      allow.cartesian = TRUE
+    )
+    coef_v <- as.double(sub[["Product_kgDM_kgFM"]])
+  }
+  val_v <- sub[["value"]]
+  is_ha <- sub[["unit"]] == "ha"
+  dm_raw <- val_v * coef_v
+  gid <- .bc_group_id(sub, c("year", "polity_code"))
+  fi <- which(!duplicated(gid))
+  s_ha <- rlang::sym(".ha_v")
+  s_dm <- rlang::sym(".dm_v")
+  sums <- tibble::tibble(
+    .gid = gid,
+    .ha_v = data.table::fifelse(is_ha & !is.na(val_v), val_v, 0),
+    .dm_v = data.table::fifelse(!is_ha & !is.na(dm_raw), dm_raw, 0)
+  ) |>
     dplyr::summarise(
-      ha = sum(ha, na.rm = TRUE),
-      dm = sum(dm, na.rm = TRUE),
-      .by = c(year, polity_code)
-    ) |>
-    dplyr::mutate(yield_dm = dm * 4 / ha)
+      ha = sum(!!s_ha),
+      dm = sum(!!s_dm),
+      .by = ".gid"
+    )
+  agg <- tibble::tibble(
+    year = sub[["year"]][fi],
+    polity_code = sub[["polity_code"]][fi],
+    ha = sums[["ha"]],
+    dm = sums[["dm"]],
+    yield_dm = sums[["dm"]] * 4 / sums[["ha"]]
+  )
+  out <- whep_carry_access(agg, fao_crop_liv)
   .prod_exit_polity(out, ctx, keep_polity = TRUE)
 }
 
@@ -2434,20 +2768,33 @@ build_primary_production <- function(
 ) {
   fodder_split <- rlang::arg_match(fodder_split)
   gapfill_method <- rlang::arg_match(gapfill_method)
-  crops_dm <- items_prod |>
-    dplyr::left_join(
-      biomass |> dplyr::select(Name_biomass, Product_kgDM_kgFM),
-      by = "Name_biomass"
-    ) |>
-    dplyr::select(item_prod_code, Product_kgDM_kgFM) |>
-    dplyr::filter(!is.na(Product_kgDM_kgFM))
+  ip_dt <- data.table::setDT(as.list(items_prod))[,
+    c("item_prod_code", "Name_biomass"),
+    with = FALSE
+  ]
+  bio_dt <- data.table::setDT(as.list(biomass))[,
+    c("Name_biomass", "Product_kgDM_kgFM"),
+    with = FALSE
+  ]
+  crops_dm <- merge(
+    ip_dt,
+    bio_dt,
+    by = "Name_biomass",
+    all.x = TRUE,
+    sort = FALSE,
+    allow.cartesian = TRUE
+  )[
+    !is.na(Product_kgDM_kgFM),
+    c("item_prod_code", "Product_kgDM_kgFM"),
+    with = FALSE
+  ]
 
-  ctx_i <- .prod_enter_polity(i_fodder, drop_legacy = TRUE)
-  ctx_e <- .prod_enter_polity(fodder_euadb, drop_legacy = TRUE)
-  ctx_d <- .prod_enter_polity(dm_yield, drop_legacy = TRUE)
-  i_fod <- tibble::as_tibble(ctx_i$dt)
-  eu_fod <- tibble::as_tibble(ctx_e$dt)
-  dm_y <- tibble::as_tibble(ctx_d$dt)
+  ctx_i <- .prod_enter_polity(i_fodder, drop_legacy = TRUE, .copy = FALSE)
+  ctx_e <- .prod_enter_polity(fodder_euadb, drop_legacy = TRUE, .copy = FALSE)
+  ctx_d <- .prod_enter_polity(dm_yield, drop_legacy = TRUE, .copy = FALSE)
+  i_fod <- ctx_i$dt
+  eu_fod <- ctx_e$dt
+  dm_y <- ctx_d$dt
 
   # The area label is a property of `(year, polity_code)`, never a join or
   # grouping key: keying on it split one country's series into one series per
@@ -2456,36 +2803,57 @@ build_primary_production <- function(
   # once, at the end.
   source_labels <- .fodder_source_labels(i_fod, eu_fod)
 
-  fodder_inherited <- i_fod |>
-    dplyr::filter(year != 2013) |>
-    dplyr::mutate(
-      value = dplyr::if_else(value == 0, NA_real_, value)
-    ) |>
-    .inherit_predecessor_fodder(dm_y)
+  fod_filt <- i_fod[i_fod[["year"]] != 2013]
+  v_f <- as.double(fod_filt[["value"]])
+  v_f[v_f == 0] <- NA_real_
+  data.table::set(fod_filt, j = "value", value = v_f)
+  fodder_inherited <- .inherit_predecessor_fodder(fod_filt, dm_y)
 
-  pred_split_keys <- fodder_inherited |>
-    dplyr::filter(.data$source == "DM_yield_estimate_predecessor_split") |>
-    dplyr::distinct(.data$year, .data$polity_code, .data$item_prod_code)
+  fi_dt <- if (data.table::is.data.table(fodder_inherited)) {
+    data.table::setDT(as.list(fodder_inherited))
+  } else {
+    data.table::setDT(as.list(fodder_inherited))
+  }
+  pred_mask <- !is.na(fi_dt[["source"]]) &
+    fi_dt[["source"]] == "DM_yield_estimate_predecessor_split"
+  pred_split_keys <- if (any(pred_mask)) {
+    unique(
+      fi_dt[
+        pred_mask,
+        c("year", "polity_code", "item_prod_code"),
+        with = FALSE
+      ]
+    )
+  } else {
+    fi_dt[0L, c("year", "polity_code", "item_prod_code"), with = FALSE]
+  }
 
-  fodder_all <- fodder_inherited |>
-    dplyr::select(-dplyr::any_of(c("area", "source"))) |>
-    # `inner_join`, not `right_join`: the 7705 `dm_yield` keys with no fodder
-    # record added rows carrying nothing but a `yield_dm`, and the old
-    # `!is.na(area)` drop in `.fill_fodder_gaps()` removed every one of them --
-    # swapping the join type on `main` leaves that build byte-identical. Once
-    # that drop keys on `polity_code`, which those rows do have, they would
-    # instead reach the cross join and hand it 12 years (2013-2024) no fodder
-    # source covers, so the join type has to say what the label filter used to.
-    dplyr::inner_join(
-      dm_y |> dplyr::select(year, polity_code, yield_dm),
-      by = c("year", "polity_code")
-    ) |>
-    dplyr::left_join(crops_dm, by = "item_prod_code") |>
-    dplyr::rename(t = value) |>
-    dplyr::mutate(
-      t_dm = t * Product_kgDM_kgFM,
-      ha = t_dm / yield_dm
-    ) |>
+  drop_fi <- intersect(c("area", "source"), names(fi_dt))
+  if (length(drop_fi) > 0L) {
+    data.table::set(fi_dt, j = drop_fi, value = NULL)
+  }
+  dm_y_sub <- dm_y[, c("year", "polity_code", "yield_dm"), with = FALSE]
+  fod_in <- merge(
+    fi_dt,
+    dm_y_sub,
+    by = c("year", "polity_code"),
+    sort = FALSE,
+    allow.cartesian = TRUE
+  )
+  fod_in <- merge(
+    fod_in,
+    crops_dm,
+    by = "item_prod_code",
+    all.x = TRUE,
+    sort = FALSE,
+    allow.cartesian = TRUE
+  )
+  data.table::setnames(fod_in, "value", "t")
+  t_dm_v <- fod_in[["t"]] * fod_in[["Product_kgDM_kgFM"]]
+  data.table::set(fod_in, j = "t_dm", value = t_dm_v)
+  data.table::set(fod_in, j = "ha", value = t_dm_v / fod_in[["yield_dm"]])
+
+  fodder_all <- fod_in |>
     .merge_euadb_fodder(eu_fod, items_prod) |>
     .fill_fodder_gaps(
       dm_y,
@@ -2495,42 +2863,55 @@ build_primary_production <- function(
       gapfill_method = gapfill_method
     )
 
-  if (nrow(pred_split_keys) > 0L) {
-    hit_key <- paste(
-      fodder_all$year,
-      fodder_all$polity_code,
-      fodder_all$item_prod_code,
-      sep = "\r"
+  fa_dt <- if (data.table::is.data.table(fodder_all)) {
+    data.table::setDT(as.list(fodder_all))
+  } else {
+    data.table::setDT(as.list(fodder_all))
+  }
+  if (nrow(pred_split_keys) > 0L && nrow(fa_dt) > 0L) {
+    hit_sp <- .bc_typed_match(
+      fa_dt,
+      pred_split_keys,
+      c("year", "polity_code", "item_prod_code")
     )
-    split_key <- paste(
-      pred_split_keys$year,
-      pred_split_keys$polity_code,
-      pred_split_keys$item_prod_code,
-      sep = "\r"
-    )
-    fodder_all$source[hit_key %in% split_key] <-
-      "DM_yield_estimate_predecessor_split"
+    sp_i <- which(!is.na(hit_sp))
+    if (length(sp_i) > 0L) {
+      src_v <- as.character(fa_dt[["source"]])
+      src_v[sp_i] <- "DM_yield_estimate_predecessor_split"
+      data.table::set(fa_dt, j = "source", value = src_v)
+    }
   }
 
-  out <- fodder_all |>
-    .attach_fodder_area(source_labels) |>
-    dplyr::select(
-      year,
-      polity_code,
-      area,
-      item_prod,
-      item_prod_code,
-      source,
-      t_2,
-      ha,
-      dplyr::any_of(".backcast_sd_log")
-    ) |>
-    dplyr::rename(t = t_2) |>
-    tidyr::pivot_longer(
-      t:ha,
-      names_to = "unit",
-      values_to = "value"
-    )
+  fa_dt <- .attach_fodder_area(fa_dt, source_labels)
+  if (!data.table::is.data.table(fa_dt)) {
+    fa_dt <- data.table::setDT(as.list(fa_dt))
+  }
+  id_out_cols <- c(
+    "year",
+    "polity_code",
+    "area",
+    "item_prod",
+    "item_prod_code",
+    "source",
+    if (".backcast_sd_log" %in% names(fa_dt)) ".backcast_sd_log"
+  )
+  n_f <- nrow(fa_dt)
+  idx2 <- rep(seq_len(n_f), each = 2L)
+  out_dt <- data.table::setDT(lapply(as.list(fa_dt)[id_out_cols], `[`, idx2))
+  data.table::set(out_dt, j = "unit", value = rep(c("t", "ha"), times = n_f))
+  data.table::set(
+    out_dt,
+    j = "value",
+    value = as.double(rbind(fa_dt[["t_2"]], fa_dt[["ha"]]))
+  )
+  data.table::setDF(out_dt)
+  attr(out_dt, ".internal.selfref") <- NULL
+  out <- whep_carry_access(
+    tibble::as_tibble(out_dt),
+    i_fodder,
+    fodder_euadb,
+    dm_yield
+  )
 
   ctx_out <- list(
     was_dt = FALSE,
@@ -2545,15 +2926,20 @@ build_primary_production <- function(
 # `.predecessor_successor_areas()`, resolved to `polity_code` once at Boundary 1.
 .fodder_polity_splits <- function() {
   splits <- .predecessor_successor_areas()
-  if (nrow(splits) == 0L) {
+  n_sp <- nrow(splits)
+  if (n_sp == 0L) {
     return(tibble::tibble(
       pred_polity = character(0),
       pred_last = integer(0),
       succ_polity = character(0)
     ))
   }
-  pred_pol <- .prod_resolve_polity_vec(splits$pred_area, splits$pred_last)
-  succ_pol <- .prod_resolve_polity_vec(splits$succ_area, splits$succ_first)
+  all_pol <- .prod_resolve_polity_vec(
+    c(splits$pred_area, splits$succ_area),
+    c(splits$pred_last, splits$succ_first)
+  )
+  pred_pol <- all_pol[seq_len(n_sp)]
+  succ_pol <- all_pol[seq.int(n_sp + 1L, 2L * n_sp)]
   ok <- !is.na(pred_pol) & !is.na(succ_pol)
   tibble::tibble(
     pred_polity = pred_pol[ok],
@@ -2781,31 +3167,57 @@ build_primary_production <- function(
 # The label each source gave the territory, one row per `(year, polity_code)` so
 # it cannot fan a row out.
 .fodder_source_labels <- function(i_fodder, fodder_euadb) {
-  dplyr::bind_rows(
-    i_fodder |>
-      .prod_ensure_polity() |>
-      tibble::as_tibble() |>
-      dplyr::select(year, polity_code, area),
-    fodder_euadb |>
-      .prod_ensure_polity() |>
-      tibble::as_tibble() |>
-      dplyr::select(year, polity_code, area)
-  ) |>
-    dplyr::filter(!is.na(area), !is.na(polity_code)) |>
-    dplyr::distinct(year, polity_code, area) |>
-    dplyr::slice_head(n = 1, by = c(year, polity_code)) |>
-    dplyr::rename(source_area = area)
+  d1 <- .prod_ensure_polity(
+    if (data.table::is.data.table(i_fodder)) {
+      i_fodder
+    } else {
+      data.table::setDT(as.list(i_fodder))
+    },
+    .copy = FALSE
+  )
+  d2 <- .prod_ensure_polity(
+    if (data.table::is.data.table(fodder_euadb)) {
+      fodder_euadb
+    } else {
+      data.table::setDT(as.list(fodder_euadb))
+    },
+    .copy = FALSE
+  )
+  cols <- c("year", "polity_code", "area")
+  sub1 <- d1[, cols, with = FALSE]
+  sub2 <- d2[, cols, with = FALSE]
+  dt <- data.table::rbindlist(list(sub1, sub2), use.names = TRUE)
+  dt <- dt[!is.na(dt[["area"]]) & !is.na(dt[["polity_code"]])]
+  dt <- dt[!duplicated(dt, by = c("year", "polity_code"))]
+  data.table::setnames(dt, "area", "source_area")
+  data.table::setDF(dt)
+  attr(dt, ".internal.selfref") <- NULL
+  tibble::as_tibble(dt)
 }
 
 # Attach the display area label at the end from `(year, polity_code)` via
 # `whep::polity_regions` / `whep::polities`, falling back to source labels.
 .attach_fodder_area <- function(fodder, source_labels) {
+  was_dt <- data.table::is.data.table(fodder)
   pol_names <- .prod_polity_display_name(fodder[["polity_code"]])
-  fodder |>
-    dplyr::mutate(area = pol_names) |>
-    dplyr::left_join(source_labels, by = c("year", "polity_code")) |>
-    dplyr::mutate(area = dplyr::coalesce(area, source_area)) |>
-    dplyr::select(-"source_area")
+  if (anyNA(pol_names) && nrow(source_labels) > 0L) {
+    sl <- data.table::setDT(as.list(source_labels))
+    f_dt <- if (was_dt) {
+      fodder
+    } else {
+      data.table::setDT(as.list(fodder))
+    }
+    hit <- .bc_typed_match(f_dt, sl, c("year", "polity_code"))
+    pol_names <- dplyr::coalesce(pol_names, sl[["source_area"]][hit])
+  }
+  if (was_dt) {
+    out <- data.table::setDT(as.list(fodder))
+    data.table::set(out, j = "area", value = pol_names)
+    return(whep_carry_access(out, fodder))
+  }
+  out <- tibble::as_tibble(fodder)
+  out[["area"]] <- pol_names
+  whep_carry_access(out, fodder)
 }
 
 .merge_euadb_fodder <- function(
@@ -2813,69 +3225,117 @@ build_primary_production <- function(
   fodder_euadb,
   items_prod
 ) {
-  ctx_f <- .prod_enter_polity(fodder, drop_legacy = TRUE)
-  ctx_e <- .prod_enter_polity(fodder_euadb, drop_legacy = TRUE)
-  fod_tb <- tibble::as_tibble(ctx_f$dt)
-  eu_tb <- tibble::as_tibble(ctx_e$dt)
+  ctx_f <- .prod_enter_polity(fodder, drop_legacy = TRUE, .copy = FALSE)
+  ctx_e <- .prod_enter_polity(fodder_euadb, drop_legacy = TRUE, .copy = FALSE)
+  fod_dt <- ctx_f$dt
+  eu_dt <- ctx_e$dt
 
-  euadb_area <- eu_tb |>
-    dplyr::filter(Unit == "Mha") |>
-    dplyr::mutate(ha_euadb = value * 1e6) |>
-    dplyr::select(
-      year,
-      polity_code,
-      Name_Eurostat,
-      ha_euadb
-    ) |>
-    dplyr::left_join(
-      items_prod |>
-        dplyr::select(item_prod, item_prod_code, Name_Eurostat),
-      by = "Name_Eurostat"
-    )
+  ip_sub <- data.table::setDT(as.list(items_prod))[,
+    c("item_prod", "item_prod_code", "Name_Eurostat"),
+    with = FALSE
+  ]
+  eu_a_idx <- which(eu_dt[["Unit"]] == "Mha")
+  euadb_area <- data.table::data.table(
+    year = eu_dt[["year"]][eu_a_idx],
+    polity_code = eu_dt[["polity_code"]][eu_a_idx],
+    Name_Eurostat = eu_dt[["Name_Eurostat"]][eu_a_idx],
+    ha_euadb = eu_dt[["value"]][eu_a_idx] * 1e6
+  )
+  euadb_area <- merge(
+    euadb_area,
+    ip_sub,
+    by = "Name_Eurostat",
+    all.x = TRUE,
+    sort = FALSE,
+    allow.cartesian = TRUE
+  )
 
-  euadb_yield <- eu_tb |>
-    dplyr::filter(Label == "Yield") |>
-    dplyr::mutate(kgnha_euadb = value) |>
-    dplyr::select(year, polity_code, Name_Eurostat, kgnha_euadb)
+  eu_y_idx <- which(eu_dt[["Label"]] == "Yield")
+  euadb_yield <- data.table::data.table(
+    year = eu_dt[["year"]][eu_y_idx],
+    polity_code = eu_dt[["polity_code"]][eu_y_idx],
+    Name_Eurostat = eu_dt[["Name_Eurostat"]][eu_y_idx],
+    kgnha_euadb = eu_dt[["value"]][eu_y_idx]
+  )
 
-  out <- fod_tb |>
-    dplyr::full_join(
-      euadb_area,
-      by = c(
-        "year",
-        "polity_code",
-        "item_prod",
-        "item_prod_code"
-      )
-    ) |>
-    dplyr::left_join(
+  out_dt <- merge(
+    fod_dt,
+    euadb_area,
+    by = c("year", "polity_code", "item_prod", "item_prod_code"),
+    all = TRUE,
+    sort = FALSE,
+    allow.cartesian = TRUE
+  )
+  if (
+    anyDuplicated(
       euadb_yield,
       by = c("year", "polity_code", "Name_Eurostat")
-    ) |>
-    dplyr::mutate(
-      ha_tot = sum(ha, na.rm = TRUE),
-      .by = c(year, polity_code)
-    ) |>
-    # A label FAO gives no item area for has no item mix in that year: `NA`,
-    # so `.fill_fodder_gaps()` takes the mix from the nearest years that have
-    # one. It used to be 1 for every item, copying the area onto each (#654).
-    dplyr::mutate(
-      sum_ha = sum(ha, na.rm = TRUE),
-      ha_share = dplyr::if_else(
-        ha_tot == 0 | sum_ha == 0,
-        NA_real_,
-        ha / sum_ha
-      ),
-      .by = c(year, polity_code, Name_Eurostat)
+    ) ==
+      0L
+  ) {
+    hit_y <- .bc_typed_match(
+      out_dt,
+      euadb_yield,
+      c("year", "polity_code", "Name_Eurostat")
     )
+    data.table::set(
+      out_dt,
+      j = "kgnha_euadb",
+      value = euadb_yield[["kgnha_euadb"]][hit_y]
+    )
+  } else {
+    out_dt <- merge(
+      out_dt,
+      euadb_yield,
+      by = c("year", "polity_code", "Name_Eurostat"),
+      all.x = TRUE,
+      sort = FALSE,
+      allow.cartesian = TRUE
+    )
+  }
+
+  if (nrow(out_dt) > 0L) {
+    ha_v <- as.double(out_dt[["ha"]])
+    s_v <- rlang::sym(".v")
+    gid_t <- .bc_group_id(out_dt, c("year", "polity_code"))
+    tot_s <- tibble::tibble(.gid = gid_t, .v = ha_v) |>
+      dplyr::summarise(.s = sum(!!s_v, na.rm = TRUE), .by = ".gid")
+    ha_tot_v <- tot_s[[".s"]][gid_t]
+
+    gid_s <- .bc_group_id(out_dt, c("year", "polity_code", "Name_Eurostat"))
+    sub_s <- tibble::tibble(.gid = gid_s, .v = ha_v) |>
+      dplyr::summarise(.s = sum(!!s_v, na.rm = TRUE), .by = ".gid")
+    sum_ha_v <- sub_s[[".s"]][gid_s]
+  } else {
+    ha_tot_v <- numeric(0L)
+    sum_ha_v <- numeric(0L)
+  }
+
+  data.table::set(out_dt, j = "ha_tot", value = ha_tot_v)
+  data.table::set(out_dt, j = "sum_ha", value = sum_ha_v)
+  data.table::set(
+    out_dt,
+    j = "ha_share",
+    value = data.table::fifelse(
+      ha_tot_v == 0 | sum_ha_v == 0,
+      NA_real_,
+      out_dt[["ha"]] / sum_ha_v
+    )
+  )
 
   ctx_out <- list(
-    was_dt = FALSE,
+    was_dt = ctx_f$was_dt,
     has_legacy = ctx_f$has_legacy || ctx_e$has_legacy,
     had_polity = ctx_f$had_polity || ctx_e$had_polity,
     map = c(ctx_f$map, ctx_e$map)
   )
-  .prod_exit_polity(out, ctx_out, keep_polity = ctx_out$had_polity)
+  out_dt <- whep_carry_access(out_dt, fodder, fodder_euadb)
+  .prod_exit_polity(
+    out_dt,
+    ctx_out,
+    keep_polity = ctx_out$had_polity,
+    .copy = FALSE
+  )
 }
 
 .fill_fodder_gaps <- function(
@@ -2887,8 +3347,8 @@ build_primary_production <- function(
   gapfill_method = c("legacy", "ssm_peer", "ssm_proxy", "ssm_local")
 ) {
   gapfill_method <- rlang::arg_match(gapfill_method)
-  ctx_f <- .prod_enter_polity(fodder, drop_legacy = TRUE)
-  ctx_d <- .prod_enter_polity(dm_yield, drop_legacy = TRUE)
+  ctx_f <- .prod_enter_polity(fodder, drop_legacy = TRUE, .copy = FALSE)
+  ctx_d <- .prod_enter_polity(dm_yield, drop_legacy = TRUE, .copy = FALSE)
   grp_cols <- c(
     "polity_code",
     "item_prod",
@@ -2900,27 +3360,69 @@ build_primary_production <- function(
   # EU AgriDB rows that resolve to no WHEP territory
   # (`.warn_unmapped_adb_regions()` names them) have nothing to be keyed on, so
   # they are dropped here.
-  dt <- dt[!is.na(polity_code)]
-  dt <- dt[,
-    .(
-      t = .sum_if_any(t),
-      t_dm = .sum_if_any(t_dm),
-      ha = .sum_if_any(ha),
-      ha_euadb = .sum_if_any(ha_euadb),
-      ha_share = .mean_if_any(ha_share),
-      kgnha_euadb = .mean_if_any(kgnha_euadb)
-    ),
-    by = c("year", grp_cols)
-  ]
+  if (anyNA(dt[["polity_code"]])) {
+    dt <- dt[!is.na(polity_code)]
+  }
+  data.table::set(dt, j = ".t_ok", value = as.integer(!is.na(dt[["t"]])))
+  data.table::set(dt, j = ".tdm_ok", value = as.integer(!is.na(dt[["t_dm"]])))
+  data.table::set(dt, j = ".ha_ok", value = as.integer(!is.na(dt[["ha"]])))
+  data.table::set(
+    dt,
+    j = ".heu_ok",
+    value = as.integer(!is.na(dt[["ha_euadb"]]))
+  )
+  j_agg <- call(
+    "list",
+    t = call("sum", as.name("t"), na.rm = TRUE),
+    .t_n = call("sum", as.name(".t_ok")),
+    t_dm = call("sum", as.name("t_dm"), na.rm = TRUE),
+    .tdm_n = call("sum", as.name(".tdm_ok")),
+    ha = call("sum", as.name("ha"), na.rm = TRUE),
+    .ha_n = call("sum", as.name(".ha_ok")),
+    ha_euadb = call("sum", as.name("ha_euadb"), na.rm = TRUE),
+    .heu_n = call("sum", as.name(".heu_ok")),
+    ha_share = call("mean", as.name("ha_share"), na.rm = TRUE),
+    kgnha_euadb = call("mean", as.name("kgnha_euadb"), na.rm = TRUE)
+  )
+  dt <- dt[, eval(j_agg), by = c("year", grp_cols)]
+  t_v <- dt[["t"]]
+  t_v[dt[[".t_n"]] == 0L] <- NA_real_
+  data.table::set(dt, j = "t", value = t_v)
+  tdm_v <- dt[["t_dm"]]
+  tdm_v[dt[[".tdm_n"]] == 0L] <- NA_real_
+  data.table::set(dt, j = "t_dm", value = tdm_v)
+  ha_v <- dt[["ha"]]
+  ha_v[dt[[".ha_n"]] == 0L] <- NA_real_
+  data.table::set(dt, j = "ha", value = ha_v)
+  heu_v <- dt[["ha_euadb"]]
+  heu_v[dt[[".heu_n"]] == 0L] <- NA_real_
+  data.table::set(dt, j = "ha_euadb", value = heu_v)
+  hs_v <- dt[["ha_share"]]
+  hs_v[is.nan(hs_v)] <- NA_real_
+  data.table::set(dt, j = "ha_share", value = hs_v)
+  kg_v <- dt[["kgnha_euadb"]]
+  kg_v[is.nan(kg_v)] <- NA_real_
+  data.table::set(dt, j = "kgnha_euadb", value = kg_v)
+  data.table::set(
+    dt,
+    j = c(".t_n", ".tdm_n", ".ha_n", ".heu_n"),
+    value = NULL
+  )
 
   # tidyr::complete equivalent: cross join all years x all group combos,
   # trimmed to valid spans for multi-polity reporting areas so polity
   # transitions never fabricate phantom out-of-span rows.
-  skel <- .cross_join(
-    dt[, .(year = unique(year))],
-    unique(dt[, ..grp_cols])
-  ) |>
-    .prod_trim_polity_skeleton()
+  u_yr <- unique(dt[["year"]])
+  u_grp <- unique(dt[, grp_cols, with = FALSE])
+  n_y <- length(u_yr)
+  n_g <- nrow(u_grp)
+  skel <- if (n_y > 0L && n_g > 0L) {
+    s <- u_grp[rep.int(seq_len(n_g), n_y)]
+    data.table::set(s, j = "year", value = rep(u_yr, each = n_g))
+    .prod_trim_polity_skeleton(s)
+  } else {
+    dt[0L, c("year", grp_cols), with = FALSE]
+  }
   dt <- merge(
     skel,
     dt,
@@ -2946,7 +3448,15 @@ build_primary_production <- function(
     .copy = FALSE
   )
   dt <- .split_euadb_area(dt, fodder_split)
-  dt[, ha := data.table::fifelse(is.na(ha_euadb), ha, ha_euadb * ha_share)]
+  data.table::set(
+    dt,
+    j = "ha",
+    value = data.table::fifelse(
+      is.na(dt[["ha_euadb"]]),
+      dt[["ha"]],
+      dt[["ha_euadb"]] * dt[["ha_share"]]
+    )
+  )
   if (identical(gapfill_method, "legacy")) {
     dt <- .fill_linear_dt(
       dt,
@@ -2997,38 +3507,84 @@ build_primary_production <- function(
   )
   dt <- dt[, keep_cols, with = FALSE]
 
-  dm_dt <- ctx_d$dt[, .(year, polity_code, yield_dm)]
-  items_dt <- data.table::as.data.table(items_prod)[, .(
-    item_prod,
-    Name_biomass
-  )]
-  bio_dt <- data.table::as.data.table(biomass)[,
-    .(Name_biomass, Product_kgDM_kgFM, Product_kgN_kgDM)
+  dm_dt <- ctx_d$dt[, c("year", "polity_code", "yield_dm"), with = FALSE]
+  items_dt <- data.table::setDT(as.list(items_prod))[,
+    c("item_prod", "Name_biomass"),
+    with = FALSE
+  ]
+  bio_dt <- data.table::setDT(as.list(biomass))[,
+    c("Name_biomass", "Product_kgDM_kgFM", "Product_kgN_kgDM"),
+    with = FALSE
   ]
 
-  dt <- merge(
-    dt,
-    dm_dt,
-    by = c("year", "polity_code"),
-    all.x = TRUE,
-    sort = FALSE
-  )
-  dt <- merge(dt, items_dt, by = "item_prod", all.x = TRUE, sort = FALSE)
-  dt <- merge(dt, bio_dt, by = "Name_biomass", all.x = TRUE, sort = FALSE)
+  if (anyDuplicated(dm_dt, by = c("year", "polity_code")) == 0L) {
+    hit_dm <- .bc_typed_match(dt, dm_dt, c("year", "polity_code"))
+    data.table::set(dt, j = "yield_dm", value = dm_dt[["yield_dm"]][hit_dm])
+  } else {
+    dt <- merge(
+      dt,
+      dm_dt,
+      by = c("year", "polity_code"),
+      all.x = TRUE,
+      sort = FALSE
+    )
+  }
+  if (anyDuplicated(items_dt[["item_prod"]]) == 0L) {
+    idx_ip <- data.table::chmatch(
+      as.character(dt[["item_prod"]]),
+      as.character(items_dt[["item_prod"]])
+    )
+    data.table::set(
+      dt,
+      j = "Name_biomass",
+      value = items_dt[["Name_biomass"]][idx_ip]
+    )
+  } else {
+    dt <- merge(dt, items_dt, by = "item_prod", all.x = TRUE, sort = FALSE)
+  }
+  if (anyDuplicated(bio_dt[["Name_biomass"]]) == 0L) {
+    idx_b <- data.table::chmatch(
+      as.character(dt[["Name_biomass"]]),
+      as.character(bio_dt[["Name_biomass"]])
+    )
+    data.table::set(
+      dt,
+      j = "Product_kgDM_kgFM",
+      value = bio_dt[["Product_kgDM_kgFM"]][idx_b]
+    )
+    data.table::set(
+      dt,
+      j = "Product_kgN_kgDM",
+      value = bio_dt[["Product_kgN_kgDM"]][idx_b]
+    )
+  } else {
+    dt <- merge(dt, bio_dt, by = "Name_biomass", all.x = TRUE, sort = FALSE)
+  }
 
-  dt[, `:=`(
-    t_euadb = ha * kgnha_euadb / (Product_kgN_kgDM * Product_kgDM_kgFM * 1000),
-    t_dmbased = ha * yield_dm / Product_kgDM_kgFM
-  )]
-  dt[, t_2 := data.table::fifelse(!is.na(t_euadb), t_euadb, t_dmbased)]
-  dt[, source := .fodder_row_source(t, t_euadb, source_ha)]
-  dt[, source_ha := NULL]
+  t_eu_v <- dt[["ha"]] *
+    dt[["kgnha_euadb"]] /
+    (dt[["Product_kgN_kgDM"]] * dt[["Product_kgDM_kgFM"]] * 1000)
+  t_dm_v <- dt[["ha"]] * dt[["yield_dm"]] / dt[["Product_kgDM_kgFM"]]
+  t_2_v <- data.table::fifelse(!is.na(t_eu_v), t_eu_v, t_dm_v)
+  data.table::set(dt, j = "t_euadb", value = t_eu_v)
+  data.table::set(dt, j = "t_dmbased", value = t_dm_v)
+  data.table::set(dt, j = "t_2", value = t_2_v)
+  data.table::set(
+    dt,
+    j = "source",
+    value = .fodder_row_source(dt[["t"]], t_eu_v, dt[["source_ha"]])
+  )
+  data.table::set(dt, j = "source_ha", value = NULL)
 
   # A zero share is an item FAOSTAT never reports under that label: it has no
   # area to carry, so it is left out rather than written as a zero row.
-  out <- tibble::as_tibble(
-    dt[!is.na(item_prod) & !is.na(t_2) & !(ha_share %in% 0)]
-  )
+  keep_out <- !is.na(dt[["item_prod"]]) &
+    !is.na(dt[["t_2"]]) &
+    !(dt[["ha_share"]] %in% 0)
+  out_dt <- dt[keep_out]
+  data.table::setDF(out_dt)
+  attr(out_dt, ".internal.selfref") <- NULL
+  out <- whep_carry_access(tibble::as_tibble(out_dt), fodder, dm_yield)
   ctx_out <- list(
     was_dt = FALSE,
     has_legacy = ctx_f$has_legacy || ctx_d$has_legacy,
@@ -3050,12 +3606,44 @@ build_primary_production <- function(
 #   has no mix to use and is split evenly.
 # * `"equal"`: every item sharing the label gets the same share.
 .split_euadb_area <- function(dt, fodder_split) {
-  by <- c("year", "polity_code", "Name_Eurostat")
-  if (identical(fodder_split, "equal")) {
-    dt[!is.na(ha_euadb), ha_share := 1 / .N, by = by]
+  eu_idx <- which(!is.na(dt[["ha_euadb"]]))
+  if (length(eu_idx) == 0L) {
     return(dt)
   }
-  dt[!is.na(ha_euadb), ha_share := .normalise_shares(ha_share), by = by]
+  by <- c("year", "polity_code", "Name_Eurostat")
+  sub <- data.table::setDT(lapply(
+    as.list(dt)[c(by, "ha_share")],
+    `[`,
+    eu_idx
+  ))
+  if (identical(fodder_split, "equal")) {
+    agg <- sub[, list(.n_g = .N), by = by]
+    hit <- .bc_typed_match(sub, agg, by)
+    data.table::set(
+      dt,
+      i = eu_idx,
+      j = "ha_share",
+      value = 1 / agg[[".n_g"]][hit]
+    )
+    return(dt)
+  }
+  gid <- .bc_group_id(sub, by)
+  s_sh <- rlang::sym(".sh")
+  agg_s <- tibble::tibble(.gid = gid, .sh = as.double(sub[["ha_share"]])) |>
+    dplyr::summarise(
+      .tot = sum(!!s_sh, na.rm = TRUE),
+      .n_g = dplyr::n(),
+      .by = ".gid"
+    )
+  tot_v <- agg_s[[".tot"]][gid]
+  ng_v <- agg_s[[".n_g"]][gid]
+  sh_v <- sub[["ha_share"]]
+  norm_v <- data.table::fifelse(
+    tot_v > 0,
+    data.table::fcoalesce(sh_v, 0) / tot_v,
+    1 / ng_v
+  )
+  data.table::set(dt, i = eu_idx, j = "ha_share", value = norm_v)
   dt
 }
 
@@ -3402,55 +3990,95 @@ build_primary_production <- function(
 }
 
 .finalise_livestock <- function(fao_liv_raw, animals, liv_lu) {
-  ctx <- .prod_enter_polity(fao_liv_raw, drop_legacy = TRUE)
-  out <- tibble::as_tibble(ctx$dt) |>
-    dplyr::select(
-      year,
-      polity_code,
-      item_cbs_code,
-      item_cbs,
-      value,
-      source_value,
-      dplyr::any_of(".backcast_sd_log")
-    ) |>
-    dplyr::left_join(
-      animals |> dplyr::select(item_cbs, Animal_class),
-      by = "item_cbs"
-    ) |>
-    dplyr::left_join(liv_lu, by = "Animal_class") |>
-    dplyr::mutate(value_lu = value * LU_head) |>
-    (\(df) {
-      dplyr::bind_rows(
-        df |>
-          dplyr::mutate(value = value_lu, unit = "LU"),
-        df |>
-          dplyr::mutate(unit = "heads")
-      )
-    })() |>
-    dplyr::mutate(element = "Stock") |>
-    dplyr::rename(
-      item_prod = item_cbs,
-      item_prod_code = item_cbs_code
-    ) |>
-    dplyr::mutate(item_prod_code = as.character(item_prod_code)) |>
-    dplyr::mutate(
-      source = dplyr::case_when(
-        source_value == "Original" ~ "FAOSTAT_prod",
-        stringr::str_starts(source_value, "SSM_") ~
-          paste0(source_value, "_stock"),
-        TRUE ~ "fill_linear"
-      )
-    ) |>
-    dplyr::select(
-      year,
-      polity_code,
-      item_prod_code,
-      item_prod,
-      unit,
-      value,
-      source,
-      dplyr::any_of(".backcast_sd_log")
+  ctx <- .prod_enter_polity(fao_liv_raw, drop_legacy = TRUE, .copy = FALSE)
+  dt <- ctx$dt
+  has_sd <- ".backcast_sd_log" %in% names(dt)
+  keep_in <- c(
+    "year",
+    "polity_code",
+    "item_cbs_code",
+    "item_cbs",
+    "value",
+    "source_value",
+    if (has_sd) ".backcast_sd_log"
+  )
+  work <- data.table::setDT(as.list(dt)[keep_in])
+  an_dt <- data.table::setDT(as.list(animals))[,
+    c("item_cbs", "Animal_class"),
+    with = FALSE
+  ]
+  lu_dt <- data.table::setDT(as.list(liv_lu))
+  if (anyDuplicated(an_dt[["item_cbs"]]) == 0L) {
+    idx_a <- data.table::chmatch(
+      as.character(work[["item_cbs"]]),
+      as.character(an_dt[["item_cbs"]])
     )
+    data.table::set(
+      work,
+      j = "Animal_class",
+      value = an_dt[["Animal_class"]][idx_a]
+    )
+  } else {
+    work <- merge(
+      work,
+      an_dt,
+      by = "item_cbs",
+      all.x = TRUE,
+      sort = FALSE,
+      allow.cartesian = TRUE
+    )
+  }
+  if (anyDuplicated(lu_dt[["Animal_class"]]) == 0L) {
+    idx_l <- data.table::chmatch(
+      as.character(work[["Animal_class"]]),
+      as.character(lu_dt[["Animal_class"]])
+    )
+    lu_head_v <- lu_dt[["LU_head"]][idx_l]
+  } else {
+    work <- merge(
+      work,
+      lu_dt,
+      by = "Animal_class",
+      all.x = TRUE,
+      sort = FALSE,
+      allow.cartesian = TRUE
+    )
+    lu_head_v <- work[["LU_head"]]
+  }
+
+  sv <- as.character(work[["source_value"]])
+  u_sv <- unique(sv)
+  u_na <- is.na(u_sv)
+  u_src <- rep("fill_linear", length(u_sv))
+  u_src[!u_na & u_sv == "Original"] <- "FAOSTAT_prod"
+  ssm_hit <- !u_na & startsWith(u_sv, "SSM_")
+  if (any(ssm_hit)) {
+    u_src[ssm_hit] <- paste0(u_sv[ssm_hit], "_stock")
+  }
+  src_v <- u_src[data.table::chmatch(sv, u_sv)]
+
+  n_w <- nrow(work)
+  ipc_chr <- as.character(work[["item_cbs_code"]])
+  val_h <- work[["value"]]
+  val_lu <- val_h * lu_head_v
+
+  out_cols <- list(
+    year = c(work[["year"]], work[["year"]]),
+    polity_code = c(work[["polity_code"]], work[["polity_code"]]),
+    item_prod_code = c(ipc_chr, ipc_chr),
+    item_prod = c(work[["item_cbs"]], work[["item_cbs"]]),
+    unit = c(rep("LU", n_w), rep("heads", n_w)),
+    value = c(val_lu, val_h),
+    source = c(src_v, src_v)
+  )
+  if (has_sd) {
+    sd_v <- work[[".backcast_sd_log"]]
+    out_cols[[".backcast_sd_log"]] <- c(sd_v, sd_v)
+  }
+  out_dt <- data.table::setDT(out_cols)
+  data.table::setDF(out_dt)
+  attr(out_dt, ".internal.selfref") <- NULL
+  out <- whep_carry_access(tibble::as_tibble(out_dt), fao_liv_raw)
   .prod_exit_polity(out, ctx, keep_polity = TRUE)
 }
 
@@ -3494,48 +4122,83 @@ build_primary_production <- function(
 }
 
 .read_slaughter_raw <- function(fao_combined, smap) {
-  ctx <- .prod_enter_polity(fao_combined, drop_legacy = TRUE)
-  out <- tibble::as_tibble(ctx$dt) |>
-    dplyr::filter(element == "Producing Animals/Slaughtered") |>
-    dplyr::mutate(
-      value = dplyr::if_else(
-        unit == "1000 An",
-        value * 1000,
-        value
-      ),
-      item_prod_code = as.numeric(item_prod_code)
-    ) |>
-    dplyr::inner_join(
-      smap,
-      by = c("item_prod_code" = "meat_prod_code")
-    ) |>
-    dplyr::summarise(
-      value = sum(value, na.rm = TRUE),
-      .by = c(year, area, polity_code, item_cbs_code)
-    ) |>
-    dplyr::filter(value > 0)
+  ctx <- .prod_enter_polity(fao_combined, drop_legacy = TRUE, .copy = FALSE)
+  dt <- ctx$dt
+  sl_idx <- which(dt[["element"]] == "Producing Animals/Slaughtered")
+  if (length(sl_idx) == 0L) {
+    out <- tibble::tibble(
+      year = dt[["year"]][0L],
+      area = character(0L),
+      polity_code = character(0L),
+      item_cbs_code = as.numeric(smap[["item_cbs_code"]])[0L],
+      value = numeric(0L)
+    )
+    return(.prod_exit_polity(
+      whep_carry_access(out, fao_combined),
+      ctx,
+      keep_polity = TRUE
+    ))
+  }
+  sub <- data.table::data.table(
+    year = dt[["year"]][sl_idx],
+    area = dt[["area"]][sl_idx],
+    polity_code = dt[["polity_code"]][sl_idx],
+    item_prod_code = as.numeric(dt[["item_prod_code"]][sl_idx]),
+    value = data.table::fifelse(
+      dt[["unit"]][sl_idx] == "1000 An",
+      as.double(dt[["value"]][sl_idx]) * 1000,
+      as.double(dt[["value"]][sl_idx])
+    )
+  )
+  smap_dt <- data.table::setDT(list(
+    item_prod_code = as.numeric(smap[["meat_prod_code"]]),
+    item_cbs_code = smap[["item_cbs_code"]]
+  ))
+  joined <- merge(
+    sub,
+    smap_dt,
+    by = "item_prod_code",
+    sort = FALSE,
+    allow.cartesian = TRUE
+  )
+  agg <- joined[,
+    .(value = sum(value, na.rm = TRUE)),
+    by = c("year", "area", "polity_code", "item_cbs_code")
+  ]
+  agg <- agg[agg[["value"]] > 0]
+  data.table::setDF(agg)
+  attr(agg, ".internal.selfref") <- NULL
+  out <- whep_carry_access(tibble::as_tibble(agg), fao_combined)
   .prod_exit_polity(out, ctx, keep_polity = TRUE)
 }
 
 .split_slaughter_by_shares <- function(slaughter_raw, fao_stocks = NULL) {
-  ctx <- .prod_enter_polity(slaughter_raw, drop_legacy = TRUE)
-  sr <- tibble::as_tibble(ctx$dt)
-  split_parents <- whep::animals_codes |>
-    dplyr::count(Item_Code) |>
-    dplyr::filter(n > 1) |>
-    dplyr::pull(Item_Code)
-  split_cbs <- whep::animals_codes |>
-    dplyr::filter(Item_Code %in% split_parents) |>
-    dplyr::select(Item_Code, item_cbs_code)
+  ctx <- .prod_enter_polity(slaughter_raw, drop_legacy = TRUE, .copy = FALSE)
+  sr_dt <- ctx$dt
+  ac <- whep::animals_codes
+  ic_tab <- table(ac[["Item_Code"]])
+  split_parents <- as.numeric(names(ic_tab)[ic_tab > 1L])
+  sc_idx <- which(ac[["Item_Code"]] %in% split_parents)
+  split_cbs <- data.table::data.table(
+    Item_Code = ac[["Item_Code"]][sc_idx],
+    item_cbs_code = ac[["item_cbs_code"]][sc_idx]
+  )
 
-  needs_split <- sr |>
-    dplyr::inner_join(split_cbs, by = "item_cbs_code")
-  no_split <- sr |>
-    dplyr::anti_join(split_cbs, by = "item_cbs_code")
-
-  if (nrow(needs_split) == 0L) {
-    return(.prod_exit_polity(no_split, ctx, keep_polity = TRUE))
+  in_split <- sr_dt[["item_cbs_code"]] %in% split_cbs[["item_cbs_code"]]
+  no_split <- sr_dt[!in_split]
+  if (!any(in_split)) {
+    data.table::setDF(no_split)
+    attr(no_split, ".internal.selfref") <- NULL
+    out <- whep_carry_access(tibble::as_tibble(no_split), slaughter_raw)
+    return(.prod_exit_polity(out, ctx, keep_polity = TRUE))
   }
+  needs_split <- merge(
+    sr_dt[in_split],
+    split_cbs,
+    by = "item_cbs_code",
+    sort = FALSE,
+    allow.cartesian = TRUE
+  )
   # Stock shares come from the faostat-emissions-livestock pin, which lags
   # QCL slaughter by 1-2 years. Carry the latest known share forward (and
   # interpolate/back-fill) so split species keep their slaughter counts in
@@ -3543,38 +4206,70 @@ build_primary_production <- function(
   # .combine_livestock(). Without this the inner_join drops those years and
   # cattle/swine/chicken slaughtered_heads silently vanish.
   shares <- .compute_stock_shares(fao_stocks = fao_stocks) |>
-    .carry_forward_shares(sort(unique(needs_split$year))) |>
-    .prod_ensure_polity()
-  split_result <- needs_split |>
-    dplyr::select(-item_cbs_code) |>
-    dplyr::distinct() |>
-    dplyr::inner_join(
-      shares,
-      by = c("year", "polity_code", "Item_Code")
-    ) |>
-    dplyr::mutate(value = value * share) |>
-    dplyr::select(year, area, polity_code, item_cbs_code, value)
-
-  out <- dplyr::bind_rows(no_split, split_result)
+    .carry_forward_shares(sort(unique(needs_split[["year"]]))) |>
+    .prod_ensure_polity(.copy = FALSE)
+  sh_dt <- if (data.table::is.data.table(shares)) {
+    shares
+  } else {
+    data.table::setDT(as.list(shares))
+  }
+  data.table::set(needs_split, j = "item_cbs_code", value = NULL)
+  needs_split <- unique(needs_split)
+  split_res <- merge(
+    needs_split,
+    sh_dt,
+    by = c("year", "polity_code", "Item_Code"),
+    sort = FALSE,
+    allow.cartesian = TRUE
+  )
+  data.table::set(
+    split_res,
+    j = "value",
+    value = split_res[["value"]] * split_res[["share"]]
+  )
+  out_cols <- c("year", "area", "polity_code", "item_cbs_code", "value")
+  out_dt <- data.table::rbindlist(
+    list(
+      no_split[, out_cols, with = FALSE],
+      split_res[, out_cols, with = FALSE]
+    ),
+    use.names = TRUE
+  )
+  data.table::setDF(out_dt)
+  attr(out_dt, ".internal.selfref") <- NULL
+  out <- whep_carry_access(tibble::as_tibble(out_dt), slaughter_raw, fao_stocks)
   .prod_exit_polity(out, ctx, keep_polity = TRUE)
 }
 
 .carry_forward_shares <- function(shares, target_years) {
-  ctx <- .prod_enter_polity(shares, drop_legacy = TRUE)
-  out <- tibble::as_tibble(ctx$dt) |>
-    dplyr::select(year, polity_code, Item_Code, item_cbs_code, share) |>
-    tidyr::complete(
-      year = target_years,
-      tidyr::nesting(polity_code, Item_Code, item_cbs_code)
-    ) |>
-    fill_linear(
+  ctx <- .prod_enter_polity(shares, drop_legacy = TRUE, .copy = FALSE)
+  cols <- c("year", "polity_code", "Item_Code", "item_cbs_code", "share")
+  dt <- data.table::setDT(as.list(ctx$dt)[cols])
+  nest_cols <- c("polity_code", "Item_Code", "item_cbs_code")
+  u_nest <- unique(dt[, nest_cols, with = FALSE])
+  all_years <- sort(unique(c(dt[["year"]], target_years)))
+  n_y <- length(all_years)
+  n_k <- nrow(u_nest)
+  if (n_y == 0L || n_k == 0L) {
+    out <- dt[0L]
+  } else {
+    grid <- u_nest[rep.int(seq_len(n_k), n_y)]
+    data.table::set(grid, j = "year", value = rep(all_years, each = n_k))
+    by_cols <- c("year", nest_cols)
+    comp <- dt[grid, on = by_cols, allow.cartesian = TRUE]
+    comp <- .fill_linear_dt(
+      comp,
       share,
       time_col = year,
-      .by = c("polity_code", "Item_Code", "item_cbs_code")
-    ) |>
-    dplyr::filter(!is.na(share)) |>
-    dplyr::select(year, polity_code, Item_Code, item_cbs_code, share)
-  .prod_exit_polity(out, ctx, keep_polity = ctx$had_polity)
+      .by = nest_cols,
+      .copy = FALSE
+    )
+    out <- comp[!is.na(comp[["share"]]), cols, with = FALSE]
+  }
+  data.table::setDF(out)
+  attr(out, ".internal.selfref") <- NULL
+  out_tb <- whep_carry_access(tibble::as_tibble(out), shares)
+  .prod_exit_polity(out_tb, ctx, keep_polity = ctx$had_polity)
 }
 
 .compute_stock_shares <- function(fao_stocks = NULL) {
@@ -3589,64 +4284,108 @@ build_primary_production <- function(
   if (is.null(fao_stocks)) {
     fao_stocks <- .read_livestock_stocks(years = NULL)
   }
-  ctx <- .prod_enter_polity(fao_stocks, drop_legacy = TRUE)
-  split_parents <- whep::animals_codes |>
-    dplyr::count(Item_Code) |>
-    dplyr::filter(n > 1) |>
-    dplyr::pull(Item_Code)
-  split_cbs <- whep::animals_codes |>
-    dplyr::filter(Item_Code %in% split_parents) |>
-    dplyr::select(Item_Code, item_cbs_code)
+  ctx <- .prod_enter_polity(fao_stocks, drop_legacy = TRUE, .copy = FALSE)
+  ac <- whep::animals_codes
+  ic_tab <- table(ac[["Item_Code"]])
+  split_parents <- as.numeric(names(ic_tab)[ic_tab > 1L])
+  sc_idx <- which(ac[["Item_Code"]] %in% split_parents)
+  split_cbs <- data.table::data.table(
+    Item_Code = ac[["Item_Code"]][sc_idx],
+    item_cbs_code = ac[["item_cbs_code"]][sc_idx]
+  )
 
   # Keyed on `polity_code` without the display name `area`.
-  out <- tibble::as_tibble(ctx$dt) |>
-    dplyr::inner_join(split_cbs, by = "item_cbs_code") |>
-    dplyr::summarise(
-      value = sum(value, na.rm = TRUE),
-      .by = c(year, polity_code, Item_Code, item_cbs_code)
-    ) |>
-    dplyr::mutate(
-      share = value / sum(value, na.rm = TRUE),
-      .by = c(year, polity_code, Item_Code)
-    ) |>
-    dplyr::filter(!is.na(share)) |>
-    dplyr::select(year, polity_code, Item_Code, item_cbs_code, share)
+  dt <- ctx$dt
+  keep_i <- which(dt[["item_cbs_code"]] %in% split_cbs[["item_cbs_code"]])
+  if (length(keep_i) == 0L) {
+    out <- tibble::tibble(
+      year = dt[["year"]][0L],
+      polity_code = character(0L),
+      Item_Code = split_cbs[["Item_Code"]][0L],
+      item_cbs_code = dt[["item_cbs_code"]][0L],
+      share = numeric(0L)
+    )
+    return(.prod_exit_polity(
+      whep_carry_access(out, fao_stocks),
+      ctx,
+      keep_polity = TRUE
+    ))
+  }
+  sub <- data.table::setDT(lapply(
+    as.list(dt)[c("year", "polity_code", "item_cbs_code", "value")],
+    `[`,
+    keep_i
+  ))
+  joined <- merge(
+    sub,
+    split_cbs,
+    by = "item_cbs_code",
+    sort = FALSE,
+    allow.cartesian = TRUE
+  )
+  agg <- joined[,
+    .(value = sum(value, na.rm = TRUE)),
+    by = c("year", "polity_code", "Item_Code", "item_cbs_code")
+  ]
+  tot <- agg[,
+    .(tot_val = sum(value, na.rm = TRUE)),
+    by = c("year", "polity_code", "Item_Code")
+  ]
+  hit <- .bc_typed_match(agg, tot, c("year", "polity_code", "Item_Code"))
+  sh <- agg[["value"]] / tot[["tot_val"]][hit]
+  data.table::set(agg, j = "share", value = sh)
+  agg <- agg[
+    !is.na(agg[["share"]]),
+    c("year", "polity_code", "Item_Code", "item_cbs_code", "share"),
+    with = FALSE
+  ]
+  data.table::setDF(agg)
+  attr(agg, ".internal.selfref") <- NULL
+  out <- whep_carry_access(tibble::as_tibble(agg), fao_stocks)
   .prod_exit_polity(out, ctx, keep_polity = TRUE)
 }
 
 .build_livestock_slaughter <- function(fao_combined, fao_stocks = NULL) {
   cli::cli_progress_step("Building livestock slaughter counts")
-  ctx <- .prod_enter_polity(fao_combined, drop_legacy = TRUE)
+  ctx <- .prod_enter_polity(fao_combined, drop_legacy = TRUE, .copy = FALSE)
   items <- .slaughter_item_names()
   smap <- .build_slaughter_map()
   raw <- .read_slaughter_raw(ctx$dt, smap)
   result <- .split_slaughter_by_shares(raw, fao_stocks = fao_stocks)
 
-  out <- result |>
-    dplyr::left_join(items, by = "item_cbs_code") |>
-    dplyr::mutate(
-      item_prod = item_cbs_name,
-      item_prod_code = as.character(item_cbs_code),
-      item_cbs = item_cbs_name,
-      live_anim = NA_character_,
-      live_anim_code = NA_character_,
-      unit = "slaughtered_heads",
-      source = "FAOSTAT_prod"
-    ) |>
-    dplyr::select(
-      year,
-      polity_code,
-      area,
-      item_prod,
-      item_prod_code,
-      item_cbs,
-      item_cbs_code,
-      live_anim,
-      live_anim_code,
-      unit,
-      value,
-      source
+  res_dt <- data.table::setDT(as.list(result))
+  it_dt <- data.table::setDT(as.list(items))
+  if (anyDuplicated(it_dt[["item_cbs_code"]]) == 0L) {
+    idx_it <- match(res_dt[["item_cbs_code"]], it_dt[["item_cbs_code"]])
+    it_nm <- it_dt[["item_cbs_name"]][idx_it]
+  } else {
+    res_dt <- merge(
+      res_dt,
+      it_dt,
+      by = "item_cbs_code",
+      all.x = TRUE,
+      sort = FALSE
     )
+    it_nm <- res_dt[["item_cbs_name"]]
+  }
+  n_r <- nrow(res_dt)
+  out_dt <- data.table::data.table(
+    year = res_dt[["year"]],
+    polity_code = res_dt[["polity_code"]],
+    area = res_dt[["area"]],
+    item_prod = it_nm,
+    item_prod_code = as.character(res_dt[["item_cbs_code"]]),
+    item_cbs = it_nm,
+    item_cbs_code = res_dt[["item_cbs_code"]],
+    live_anim = rep(NA_character_, n_r),
+    live_anim_code = rep(NA_character_, n_r),
+    unit = rep("slaughtered_heads", n_r),
+    value = res_dt[["value"]],
+    source = rep("FAOSTAT_prod", n_r)
+  )
+  data.table::setDF(out_dt)
+  attr(out_dt, ".internal.selfref") <- NULL
+  out <- whep_carry_access(tibble::as_tibble(out_dt), fao_combined, fao_stocks)
   .prod_exit_polity(out, ctx, keep_polity = TRUE)
 }
 
@@ -3668,22 +4407,22 @@ build_primary_production <- function(
 
 .combine_primary_raw <- function(fao_combined, fao_liv_all) {
   cli::cli_progress_step("Combining primary raw dataset")
-  ctx_c <- .prod_enter_polity(fao_combined, drop_legacy = TRUE)
-  ctx_l <- .prod_enter_polity(fao_liv_all, drop_legacy = TRUE)
+  ctx_c <- .prod_enter_polity(fao_combined, drop_legacy = TRUE, .copy = FALSE)
+  ctx_l <- .prod_enter_polity(fao_liv_all, drop_legacy = TRUE, .copy = FALSE)
   fc <- ctx_c$dt[unit %in% c("ha", "t")]
   if (!"source" %in% names(fc)) {
-    fc[, source := "FAOSTAT_prod"]
+    data.table::set(fc, j = "source", value = rep("FAOSTAT_prod", nrow(fc)))
   } else {
-    fc[,
-      source := data.table::fifelse(
-        is.na(source),
-        "FAOSTAT_prod",
-        as.character(source)
-      )
-    ]
+    src_fc <- as.character(fc[["source"]])
+    na_s <- is.na(src_fc)
+    if (any(na_s)) {
+      src_fc[na_s] <- "FAOSTAT_prod"
+    }
+    data.table::set(fc, j = "source", value = src_fc)
   }
   fl <- ctx_l$dt
   bound <- data.table::rbindlist(list(fc, fl), use.names = TRUE, fill = TRUE)
+  rm(fc)
   by_cols <- c(
     "year",
     "polity_code",
@@ -3692,11 +4431,16 @@ build_primary_production <- function(
     "unit"
   )
   if (!"source" %in% names(bound)) {
-    bound[, source := NA_character_]
+    data.table::set(
+      bound,
+      j = "source",
+      value = rep(NA_character_, nrow(bound))
+    )
   }
   has_flag <- "fao_flag" %in% names(bound)
   vocab <- if (has_flag) {
-    as.character(unique(bound$fao_flag[!is.na(bound$fao_flag)]))
+    u_fl <- unique(bound[["fao_flag"]])
+    as.character(u_fl[!is.na(u_fl)])
   } else {
     character()
   }
@@ -3705,11 +4449,17 @@ build_primary_production <- function(
       .(value = sum(value), source = data.table::first(source)),
       by = by_cols
     ]
-    out[, fao_flag := NA_character_]
+    data.table::set(out, j = "fao_flag", value = rep(NA_character_, nrow(out)))
   } else {
-    f_id <- match(bound$fao_flag, vocab)
-    f_id[is.na(f_id)] <- 0L
-    bound[, .bp_fid := f_id]
+    fl_v <- bound[["fao_flag"]]
+    f_id <- if (is.character(fl_v)) {
+      data.table::chmatch(fl_v, vocab, nomatch = 0L)
+    } else {
+      m <- match(fl_v, vocab)
+      m[is.na(m)] <- 0L
+      m
+    }
+    data.table::set(bound, j = ".bp_fid", value = f_id)
     out <- bound[,
       .(
         value = sum(value),
@@ -3720,30 +4470,44 @@ build_primary_production <- function(
       by = by_cols
     ]
     idx <- data.table::fifelse(
-      out$.bp_flo == out$.bp_fhi & out$.bp_flo > 0L,
-      out$.bp_flo,
+      out[[".bp_flo"]] == out[[".bp_fhi"]] & out[[".bp_flo"]] > 0L,
+      out[[".bp_flo"]],
       NA_integer_
     )
-    out[, fao_flag := vocab[idx]]
-    out[, c(".bp_flo", ".bp_fhi") := NULL]
+    data.table::set(out, j = "fao_flag", value = vocab[idx])
+    data.table::set(out, j = c(".bp_flo", ".bp_fhi"), value = NULL)
   }
   if (".backcast_sd_log" %in% names(bound)) {
     sd_b <- as.numeric(bound[[".backcast_sd_log"]])
     if (any(is.finite(sd_b))) {
-      sd_agg <- bound[
-        is.finite(sd_b),
-        list(.backcast_sd_log = mean(.SD[[".backcast_sd_log"]], na.rm = TRUE)),
-        by = by_cols
-      ]
-      out <- merge(out, sd_agg, by = by_cols, all.x = TRUE, sort = FALSE)
+      j_sd <- call(
+        "list",
+        .backcast_sd_log = call(
+          "mean",
+          as.name(".backcast_sd_log"),
+          na.rm = TRUE
+        )
+      )
+      sd_agg <- bound[is.finite(sd_b), eval(j_sd), by = by_cols]
+      hit_sd <- .bc_typed_match(out, sd_agg, by_cols)
+      data.table::set(
+        out,
+        j = ".backcast_sd_log",
+        value = sd_agg[[".backcast_sd_log"]][hit_sd]
+      )
     } else {
-      data.table::set(out, j = ".backcast_sd_log", value = NA_real_)
+      data.table::set(
+        out,
+        j = ".backcast_sd_log",
+        value = rep(NA_real_, nrow(out))
+      )
     }
   }
+  rm(bound)
+  out <- .add_game_meat(out)
   data.table::setDF(out)
   attr(out, ".internal.selfref") <- NULL
-  res <- tibble::as_tibble(out) |>
-    .add_game_meat()
+  res <- whep_carry_access(tibble::as_tibble(out), fao_combined, fao_liv_all)
   ctx_out <- list(
     was_dt = FALSE,
     has_legacy = ctx_c$has_legacy || ctx_l$has_legacy,
@@ -3766,26 +4530,37 @@ build_primary_production <- function(
 # tonnes come back exactly -- only the reported Game LU and heads depend on
 # them. No `fao_flag`: FAOSTAT publishes no Game stock (whep#1044).
 .add_game_meat <- function(df) {
-  game <- df |>
-    dplyr::filter(item_prod_code == "1163", unit == "t") |>
-    dplyr::mutate(
-      value = value * 3,
-      unit = "LU",
-      item_prod = "Game",
-      item_prod_code = "1190",
-      fao_flag = NA_character_
-    )
-  if (nrow(game) == 0L) {
+  was_dt <- data.table::is.data.table(df)
+  dt <- if (was_dt) df else data.table::setDT(as.list(df))
+  g_idx <- which(dt[["item_prod_code"]] == "1163" & dt[["unit"]] == "t")
+  if (length(g_idx) == 0L) {
     return(df)
   }
+  game <- dt[g_idx]
+  n_g <- nrow(game)
+  data.table::set(game, j = "value", value = game[["value"]] * 3)
+  data.table::set(game, j = "unit", value = rep("LU", n_g))
+  data.table::set(game, j = "item_prod", value = rep("Game", n_g))
+  data.table::set(game, j = "item_prod_code", value = rep("1190", n_g))
+  data.table::set(game, j = "fao_flag", value = rep(NA_character_, n_g))
   if (".backcast_sd_log" %in% names(game)) {
-    game[[".backcast_sd_log"]] <- NA_real_
+    data.table::set(game, j = ".backcast_sd_log", value = rep(NA_real_, n_g))
   }
+  game_heads <- data.table::copy(game)
+  data.table::set(game_heads, j = "value", value = game_heads[["value"]] / 10)
+  data.table::set(game_heads, j = "unit", value = rep("heads", n_g))
 
-  game_heads <- game |>
-    dplyr::mutate(value = value / 10, unit = "heads")
-
-  dplyr::bind_rows(df, game, game_heads)
+  out <- data.table::rbindlist(
+    list(dt, game, game_heads),
+    use.names = TRUE,
+    fill = TRUE
+  )
+  if (was_dt) {
+    return(whep_carry_access(out, df))
+  }
+  data.table::setDF(out)
+  attr(out, ".internal.selfref") <- NULL
+  whep_carry_access(tibble::as_tibble(out), df)
 }
 
 .compute_yields <- function(
@@ -3877,7 +4652,7 @@ build_primary_production <- function(
   target_years = NULL
 ) {
   primary_raw <- .ensure_fao_flag(primary_raw)
-  ctx <- .prod_enter_polity(primary_raw, drop_legacy = TRUE)
+  ctx <- .prod_enter_polity(primary_raw, drop_legacy = TRUE, .copy = FALSE)
   pr_dt <- ctx$dt
   crop_dt <- pr_dt[unit %in% c("ha", "t")]
   crop_yield <- data.table::dcast(
@@ -4008,12 +4783,12 @@ build_primary_production <- function(
   prev <- sub[year < y_lo]
   if (nrow(prev) > 0L) {
     data.table::setorderv(prev, c(by_cols, "year"))
-    prev <- prev[prev[, .I[.N], by = by_cols]$V1]
+    prev <- prev[!duplicated(prev, by = by_cols, fromLast = TRUE)]
   }
   nxt <- sub[year > y_hi]
   if (nrow(nxt) > 0L) {
     data.table::setorderv(nxt, c(by_cols, "year"))
-    nxt <- nxt[nxt[, .I[1L], by = by_cols]$V1]
+    nxt <- nxt[!duplicated(nxt, by = by_cols)]
   }
   data.table::rbindlist(list(prev, nxt), use.names = TRUE)
 }
@@ -4274,7 +5049,8 @@ build_primary_production <- function(
     year %in% target_years,
     .(year, item_prod_code, live_anim_code, unit, yield_glo)
   ]
-  win_dt <- merge(win_dt, global, by = glob_by, all.x = TRUE, sort = FALSE)
+  hit_g <- .bc_typed_match(win_dt, global, glob_by)
+  data.table::set(win_dt, j = "yield_glo", value = global[["yield_glo"]][hit_g])
 
   ip_dt <- unique(
     data.table::setDT(as.list(items_prod))[,
@@ -4282,20 +5058,37 @@ build_primary_production <- function(
     ],
     by = "item_prod_code"
   )
-  win_dt[
-    ip_dt,
-    `:=`(item_cbs_code = i.item_cbs_code, group = i.group),
-    on = "item_prod_code"
-  ]
-  cbs_win <- cbs_dt[year %in% target_years]
-  win_dt <- merge(
-    win_dt,
-    cbs_win,
-    by = c("year", "polity_code", "item_cbs_code"),
-    all.x = TRUE,
-    sort = FALSE,
-    allow.cartesian = TRUE
+  idx_ip <- data.table::chmatch(
+    as.character(win_dt[["item_prod_code"]]),
+    as.character(ip_dt[["item_prod_code"]])
   )
+  data.table::set(
+    win_dt,
+    j = "item_cbs_code",
+    value = ip_dt[["item_cbs_code"]][idx_ip]
+  )
+  data.table::set(win_dt, j = "group", value = ip_dt[["group"]][idx_ip])
+  cbs_win <- cbs_dt[year %in% target_years]
+  cbs_join_cols <- c("year", "polity_code", "item_cbs_code")
+  cbs_extra <- setdiff(names(cbs_win), cbs_join_cols)
+  if (
+    anyDuplicated(cbs_win, by = cbs_join_cols) == 0L &&
+      !any(cbs_extra %in% names(win_dt))
+  ) {
+    hit_c <- .bc_typed_match(win_dt, cbs_win, cbs_join_cols)
+    for (col in cbs_extra) {
+      data.table::set(win_dt, j = col, value = cbs_win[[col]][hit_c])
+    }
+  } else {
+    win_dt <- merge(
+      win_dt,
+      cbs_win,
+      by = cbs_join_cols,
+      all.x = TRUE,
+      sort = FALSE,
+      allow.cartesian = TRUE
+    )
+  }
 
   data.table::setalloccol(win_dt)
   win_dt[, prod_cbs_ratio := t / t_cbs]
@@ -4385,17 +5178,26 @@ build_primary_production <- function(
 # -- so they are arbitrated with `.prod_source_rank()`, the same ranking
 # `.dedup_production()` and `.add_historical_yields()` use.
 .best_source_by_key <- function(crop_dt) {
-  ctx <- .prod_enter_polity(crop_dt, drop_legacy = TRUE)
+  ctx <- .prod_enter_polity(crop_dt, drop_legacy = TRUE, .copy = FALSE)
   key <- c("year", "polity_code", "item_prod", "item_prod_code")
   src <- ctx$dt[!is.na(source), c(key, "source"), with = FALSE]
   if (nrow(src) == 0L) {
-    return(.prod_exit_polity(src, ctx, keep_polity = ctx$had_polity))
+    return(.prod_exit_polity(
+      src,
+      ctx,
+      keep_polity = ctx$had_polity,
+      .copy = FALSE
+    ))
   }
-  src[, .src_rank := .prod_source_rank(source)]
+  data.table::set(
+    src,
+    j = ".src_rank",
+    value = .prod_source_rank(src[["source"]])
+  )
   data.table::setorderv(src, c(key, ".src_rank", "source"))
-  src <- src[src[, .I[1L], by = key]$V1]
-  src[, .src_rank := NULL]
-  .prod_exit_polity(src[], ctx, keep_polity = ctx$had_polity)
+  src <- src[!duplicated(src, by = key)]
+  data.table::set(src, j = ".src_rank", value = NULL)
+  .prod_exit_polity(src[], ctx, keep_polity = ctx$had_polity, .copy = FALSE)
 }
 
 .add_crop_yield_flags <- function(crop_yield, crop_dt) {
@@ -4421,45 +5223,73 @@ build_primary_production <- function(
 }
 
 .handle_double_products <- function(yield_raw, primary_double) {
-  ctx <- .prod_enter_polity(yield_raw, drop_legacy = TRUE)
-  dbl_dt <- ctx$dt[item_prod %in% primary_double$item_prod]
-  yield_double_all <- tibble::as_tibble(dbl_dt) |>
-    dplyr::right_join(
-      primary_double |> dplyr::select(item_prod, Multi_type),
-      by = "item_prod"
-    ) |>
+  ctx <- .prod_enter_polity(yield_raw, drop_legacy = TRUE, .copy = FALSE)
+  pd_dt <- data.table::setDT(as.list(primary_double))
+  dbl_dt <- ctx$dt[item_prod %in% pd_dt[["item_prod"]]]
+  pd_mt <- pd_dt[, c("item_prod", "Multi_type"), with = FALSE]
+  dbl_dt <- merge(
+    dbl_dt,
+    pd_mt,
+    by = "item_prod",
+    all.y = TRUE,
+    sort = FALSE,
+    allow.cartesian = TRUE
+  )
+  yield_double_all <- dbl_dt |>
     .suppress_empty_series() |>
     .build_double_combined(primary_double) |>
     .deduplicate_doubles()
 
-  out <- yield_double_all |>
-    dplyr::select(
-      year,
-      polity_code,
-      item_prod,
-      item_prod_code,
-      Multi_type,
-      unit,
-      yield_c,
-      fu,
-      t
-    )
+  out_cols <- c(
+    "year",
+    "polity_code",
+    "item_prod",
+    "item_prod_code",
+    "Multi_type",
+    "unit",
+    "yield_c",
+    "fu",
+    "t"
+  )
+  res_dt <- if (data.table::is.data.table(yield_double_all)) {
+    yield_double_all[, out_cols, with = FALSE]
+  } else {
+    data.table::setDT(as.list(yield_double_all)[out_cols])
+  }
+  data.table::setDF(res_dt)
+  attr(res_dt, ".internal.selfref") <- NULL
+  out <- whep_carry_access(tibble::as_tibble(res_dt), yield_raw)
   .prod_exit_polity(out, ctx, keep_polity = TRUE)
 }
 
 .suppress_empty_series <- function(df) {
   if (rlang::has_name(df, "polity_code")) {
+    was_dt <- data.table::is.data.table(df)
+    dt <- data.table::setDT(as.list(df))
+    if (nrow(dt) == 0L) {
+      return(df)
+    }
     grp_cols <- c("polity_code", "item_prod", "item_prod_code")
-    return(
-      df |>
-        dplyr::mutate(
-          check_t = sum(.data$t, na.rm = TRUE),
-          check_fu = sum(.data$fu, na.rm = TRUE),
-          check = .data$check_t + .data$check_fu,
-          .by = dplyr::all_of(grp_cols)
-        ) |>
-        dplyr::filter(.data$check != 0)
+    j_chk <- call(
+      "list",
+      check_t = call("sum", as.name("t"), na.rm = TRUE),
+      check_fu = call("sum", as.name("fu"), na.rm = TRUE)
     )
+    agg <- dt[, eval(j_chk), by = grp_cols]
+    hit <- .bc_typed_match(dt, agg, grp_cols)
+    ct <- agg[["check_t"]][hit]
+    cf <- agg[["check_fu"]][hit]
+    ck <- ct + cf
+    data.table::set(dt, j = "check_t", value = ct)
+    data.table::set(dt, j = "check_fu", value = cf)
+    data.table::set(dt, j = "check", value = ck)
+    out <- dt[ck != 0]
+    if (was_dt) {
+      return(whep_carry_access(out, df))
+    }
+    data.table::setDF(out)
+    attr(out, ".internal.selfref") <- NULL
+    return(whep_carry_access(tibble::as_tibble(out), df))
   }
   df |>
     dplyr::mutate(
@@ -4472,97 +5302,146 @@ build_primary_production <- function(
 }
 
 .build_double_combined <- function(df, primary_double) {
-  ctx <- .prod_enter_polity(df, drop_legacy = TRUE)
-  df_pol <- tibble::as_tibble(ctx$dt)
-  multi_stripped <- df_pol |>
-    dplyr::mutate(
-      fu = dplyr::if_else(
-        Multi_type == "Multi",
-        NA_real_,
-        fu
-      ),
-      yield_c = dplyr::if_else(
-        Multi_type == "Multi",
-        NA_real_,
-        yield_c
-      )
-    )
+  ctx <- .prod_enter_polity(df, drop_legacy = TRUE, .copy = FALSE)
+  dt <- ctx$dt
+  is_multi <- !is.na(dt[["Multi_type"]]) & dt[["Multi_type"]] == "Multi"
 
-  combined <- df_pol |>
-    dplyr::filter(Multi_type %in% c("Multi", "Primary")) |>
-    dplyr::select(-Multi_type, -item_prod_code) |>
-    dplyr::left_join(
-      primary_double |>
-        dplyr::select(item_prod, Item_area) |>
-        dplyr::left_join(
-          primary_double |>
-            dplyr::select(
-              item_prod,
-              item_prod_code,
-              Multi_type
-            ) |>
-            dplyr::mutate(
-              item_prod_code = as.character(item_prod_code)
-            ) |>
-            dplyr::rename(Item_area = item_prod),
-          by = "Item_area"
-        ),
-      by = "item_prod"
-    ) |>
-    dplyr::mutate(item_prod = Item_area) |>
-    dplyr::summarise(
-      t = sum(t, na.rm = TRUE),
-      fu_sum = sum(fu, na.rm = TRUE),
-      fu_mean = mean(fu, na.rm = TRUE),
-      distinct = dplyr::n_distinct(fu),
-      .by = c(
-        year,
-        item_prod,
-        item_prod_code,
-        polity_code,
-        unit,
-        Multi_type
-      )
-    ) |>
-    dplyr::mutate(
-      fu = dplyr::if_else(
-        distinct == 1,
-        fu_mean,
-        fu_sum
-      ),
-      fu = dplyr::if_else(is.nan(fu), NA_real_, fu),
-      yield_c = t / fu,
-      source = "Estimated"
-    )
+  multi_stripped <- data.table::copy(dt)
+  if (any(is_multi)) {
+    m_i <- which(is_multi)
+    fu_m <- multi_stripped[["fu"]]
+    fu_m[m_i] <- NA_real_
+    yc_m <- multi_stripped[["yield_c"]]
+    yc_m[m_i] <- NA_real_
+    data.table::set(multi_stripped, j = "fu", value = fu_m)
+    data.table::set(multi_stripped, j = "yield_c", value = yc_m)
+  }
+  data.table::set(
+    multi_stripped,
+    j = ".double_combined",
+    value = logical(nrow(multi_stripped))
+  )
+
+  mp_idx <- which(dt[["Multi_type"]] %in% c("Multi", "Primary"))
+  if (length(mp_idx) == 0L) {
+    out <- whep_carry_access(multi_stripped, df)
+    return(.prod_exit_polity(out, ctx, keep_polity = TRUE, .copy = FALSE))
+  }
+  comb_in <- dt[mp_idx]
+  data.table::set(comb_in, j = c("Multi_type", "item_prod_code"), value = NULL)
+
+  pd_dt <- data.table::setDT(as.list(primary_double))
+  pd_left <- pd_dt[, c("item_prod", "Item_area"), with = FALSE]
+  pd_right <- data.table::data.table(
+    Item_area = pd_dt[["item_prod"]],
+    item_prod_code = as.character(pd_dt[["item_prod_code"]]),
+    Multi_type = pd_dt[["Multi_type"]]
+  )
+  pd_map <- merge(
+    pd_left,
+    pd_right,
+    by = "Item_area",
+    all.x = TRUE,
+    sort = FALSE,
+    allow.cartesian = TRUE
+  )
+  comb_in <- merge(
+    comb_in,
+    pd_map,
+    by = "item_prod",
+    all.x = TRUE,
+    sort = FALSE,
+    allow.cartesian = TRUE
+  )
+  data.table::set(comb_in, j = "item_prod", value = comb_in[["Item_area"]])
+
+  fu_v <- as.double(comb_in[["fu"]])
+  na_fu <- is.na(fu_v)
+  data.table::set(comb_in, j = ".fu_na", value = as.integer(na_fu))
+  data.table::set(
+    comb_in,
+    j = ".fu_lo",
+    value = data.table::fifelse(na_fu, Inf, fu_v)
+  )
+  data.table::set(
+    comb_in,
+    j = ".fu_hi",
+    value = data.table::fifelse(na_fu, -Inf, fu_v)
+  )
+  comb_by <- c(
+    "year",
+    "item_prod",
+    "item_prod_code",
+    "polity_code",
+    "unit",
+    "Multi_type"
+  )
+  j_comb <- call(
+    "list",
+    t = call("sum", as.name("t"), na.rm = TRUE),
+    fu_sum = call("sum", as.name("fu"), na.rm = TRUE),
+    fu_mean = call("mean", as.name("fu"), na.rm = TRUE),
+    .n_na = call("sum", as.name(".fu_na")),
+    .n_g = quote(.N),
+    .lo = call("min", as.name(".fu_lo")),
+    .hi = call("max", as.name(".fu_hi"))
+  )
+  combined <- comb_in[, eval(j_comb), by = comb_by]
+  dist_is_1 <- (combined[[".n_na"]] == combined[[".n_g"]]) |
+    (combined[[".n_na"]] == 0L & combined[[".lo"]] == combined[[".hi"]])
+  fu_out <- data.table::fifelse(
+    dist_is_1,
+    combined[["fu_mean"]],
+    combined[["fu_sum"]]
+  )
+  fu_out[is.nan(fu_out)] <- NA_real_
+  data.table::set(combined, j = "fu", value = fu_out)
+  data.table::set(combined, j = "yield_c", value = combined[["t"]] / fu_out)
+  data.table::set(
+    combined,
+    j = "source",
+    value = rep("Estimated", nrow(combined))
+  )
+  data.table::set(combined, j = "distinct", value = ifelse(dist_is_1, 1L, 2L))
+  data.table::set(
+    combined,
+    j = ".double_combined",
+    value = rep(TRUE, nrow(combined))
+  )
+  data.table::set(
+    combined,
+    j = c(".n_na", ".n_g", ".lo", ".hi"),
+    value = NULL
+  )
 
   # `.deduplicate_doubles()` has to tell the two copies of a key apart, and used
   # to do it by asking whether `source` was `NA` -- which only worked while the
   # yield table carried no source at all. Say which copy is which instead.
-  out <- dplyr::bind_rows(
-    multi_stripped |> dplyr::mutate(.double_combined = FALSE),
-    combined |> dplyr::mutate(.double_combined = TRUE)
+  out <- data.table::rbindlist(
+    list(multi_stripped, combined),
+    use.names = TRUE,
+    fill = TRUE
   )
-  .prod_exit_polity(out, ctx, keep_polity = TRUE)
+  out <- whep_carry_access(out, df)
+  .prod_exit_polity(out, ctx, keep_polity = TRUE, .copy = FALSE)
 }
 
 .deduplicate_doubles <- function(df) {
-  ctx <- .prod_enter_polity(df, drop_legacy = TRUE)
-  out <- tibble::as_tibble(ctx$dt) |>
-    dplyr::filter(!is.na(t)) |>
-    dplyr::mutate(
-      n = dplyr::n(),
-      .by = c(
-        year,
-        polity_code,
-        item_prod,
-        item_prod_code,
-        unit
-      )
-    ) |>
-    # Where the primary item and its combined recomputation both landed on one
-    # key, the combined copy goes and the original stays.
-    dplyr::filter(n == 1 | (n == 2 & !.double_combined))
-  .prod_exit_polity(out, ctx, keep_polity = TRUE)
+  ctx <- .prod_enter_polity(df, drop_legacy = TRUE, .copy = FALSE)
+  dt <- ctx$dt[!is.na(ctx$dt[["t"]])]
+  if (nrow(dt) > 0L) {
+    by_d <- c("year", "polity_code", "item_prod", "item_prod_code", "unit")
+    cnt <- dt[, list(.n_d = .N), by = by_d]
+    hit <- .bc_typed_match(dt, cnt, by_d)
+    n_v <- cnt[[".n_d"]][hit]
+    data.table::set(dt, j = "n", value = n_v)
+    keep <- (n_v == 1L) | (n_v == 2L & !(dt[[".double_combined"]] %in% TRUE))
+    dt <- dt[keep]
+  } else {
+    data.table::set(dt, j = "n", value = integer(0L))
+  }
+  out <- whep_carry_access(dt, df)
+  .prod_exit_polity(out, ctx, keep_polity = TRUE, .copy = FALSE)
 }
 
 .fill_yields <- function(
@@ -4607,21 +5486,38 @@ build_primary_production <- function(
     ],
     by = "item_prod_code"
   )
-  dt[
-    ip_dt,
-    `:=`(item_cbs_code = i.item_cbs_code, group = i.group),
-    on = "item_prod_code"
-  ]
+  idx_ip <- data.table::chmatch(
+    as.character(dt[["item_prod_code"]]),
+    as.character(ip_dt[["item_prod_code"]])
+  )
+  data.table::set(
+    dt,
+    j = "item_cbs_code",
+    value = ip_dt[["item_cbs_code"]][idx_ip]
+  )
+  data.table::set(dt, j = "group", value = ip_dt[["group"]][idx_ip])
   cbs_dt <- ctx_c$dt
   ctx_c$dt <- NULL
-  dt <- merge(
-    dt,
-    cbs_dt,
-    by = c("year", "polity_code", "item_cbs_code"),
-    all.x = TRUE,
-    sort = FALSE,
-    allow.cartesian = TRUE
-  )
+  cbs_join_cols <- c("year", "polity_code", "item_cbs_code")
+  cbs_extra <- setdiff(names(cbs_dt), cbs_join_cols)
+  if (
+    anyDuplicated(cbs_dt, by = cbs_join_cols) == 0L &&
+      !any(cbs_extra %in% names(dt))
+  ) {
+    hit_c <- .bc_typed_match(dt, cbs_dt, cbs_join_cols)
+    for (col in cbs_extra) {
+      data.table::set(dt, j = col, value = cbs_dt[[col]][hit_c])
+    }
+  } else {
+    dt <- merge(
+      dt,
+      cbs_dt,
+      by = cbs_join_cols,
+      all.x = TRUE,
+      sort = FALSE,
+      allow.cartesian = TRUE
+    )
+  }
   rm(cbs_dt, ip_dt)
   dt <- .compute_cbs_ratios(dt, .copy = FALSE)
   out <- .impute_missing_values(dt, .copy = FALSE)
@@ -4671,14 +5567,11 @@ build_primary_production <- function(
   if (isTRUE(ctx$has_legacy)) {
     out <- .prod_attach_legacy_col(out, map = ctx$map)
   }
-  out
+  whep_carry_access(out, df)
 }
 
 .add_global_yields <- function(df) {
-  if (!data.table::is.data.table(df)) {
-    data.table::setDT(df)
-  }
-  dt <- df
+  dt <- data.table::setDT(as.list(df))
 
   global <- dt[,
     .(
@@ -4704,15 +5597,10 @@ build_primary_production <- function(
   if (!data.table::is.data.table(global)) {
     data.table::setDT(global)
   }
-  global <- global[, .(year, item_prod_code, live_anim_code, unit, yield_glo)]
-
-  merge(
-    dt,
-    global,
-    by = c("year", "item_prod_code", "live_anim_code", "unit"),
-    all.x = TRUE,
-    sort = FALSE
-  )
+  glob_by <- c("year", "item_prod_code", "live_anim_code", "unit")
+  hit_g <- .bc_typed_match(dt, global, glob_by)
+  data.table::set(dt, j = "yield_glo", value = global[["yield_glo"]][hit_g])
+  dt
 }
 
 .compute_cbs_ratios <- function(df, .copy = TRUE) {
@@ -4762,7 +5650,7 @@ build_primary_production <- function(
   if (isTRUE(ctx$has_legacy)) {
     out <- .prod_attach_legacy_col(out, map = ctx$map)
   }
-  out
+  whep_carry_access(out, df)
 }
 
 .collapse_cbs_ratio_rows <- function(df) {
@@ -4824,20 +5712,33 @@ build_primary_production <- function(
   if (".backcast_sd_log" %in% names(dt)) {
     sd_v <- as.numeric(dt[[".backcast_sd_log"]])
     if (any(is.finite(sd_v))) {
-      sd_agg <- dt[
-        is.finite(sd_v),
-        list(.backcast_sd_log = mean(.SD[[".backcast_sd_log"]], na.rm = TRUE)),
-        by = by_cols
-      ]
-      out <- merge(out, sd_agg, by = by_cols, all.x = TRUE, sort = FALSE)
+      j_sd <- call(
+        "list",
+        .backcast_sd_log = call(
+          "mean",
+          as.name(".backcast_sd_log"),
+          na.rm = TRUE
+        )
+      )
+      sd_agg <- dt[is.finite(sd_v), eval(j_sd), by = by_cols]
+      hit_sd <- .bc_typed_match(out, sd_agg, by_cols)
+      data.table::set(
+        out,
+        j = ".backcast_sd_log",
+        value = sd_agg[[".backcast_sd_log"]][hit_sd]
+      )
     } else {
-      data.table::set(out, j = ".backcast_sd_log", value = NA_real_)
+      data.table::set(
+        out,
+        j = ".backcast_sd_log",
+        value = rep(NA_real_, nrow(out))
+      )
     }
   }
   if (isTRUE(ctx$has_legacy)) {
     out <- .prod_attach_legacy_col(out, map = ctx$map)
   }
-  out
+  whep_carry_access(out, df)
 }
 
 .impute_missing_values <- function(df, .copy = TRUE) {
@@ -5004,7 +5905,7 @@ build_primary_production <- function(
   data.table::setDF(live_anim_dt)
   attr(live_anim_dt, ".internal.selfref") <- NULL
   stocks_pol <- if (!is.null(stocks) && nrow(stocks) > 0L) {
-    .prod_enter_polity(stocks, drop_legacy = TRUE)$dt
+    .prod_enter_polity(stocks, drop_legacy = TRUE, .copy = FALSE)$dt
   } else {
     stocks
   }
@@ -5017,18 +5918,58 @@ build_primary_production <- function(
     use.names = TRUE,
     fill = TRUE
   )
-  main_dt[, item_prod := NULL]
+  rm(ha_dt, tonnes_dt, herdless_dt, yield_dt)
   ip_dt <- data.table::setDT(as.list(whep::items_prim))[,
     .(item_prod, item_prod_code, item_cbs, item_cbs_code)
   ]
-  main_dt <- merge(
-    main_dt,
-    ip_dt,
-    by = "item_prod_code",
-    all.x = TRUE,
-    sort = FALSE,
-    allow.cartesian = TRUE
-  )
+  ip_ok <- ip_dt[!is.na(ip_dt[["item_prod_code"]])]
+  if (
+    !anyNA(main_dt[["item_prod_code"]]) &&
+      anyDuplicated(ip_ok[["item_prod_code"]]) == 0L
+  ) {
+    idx_ip <- data.table::chmatch(
+      as.character(main_dt[["item_prod_code"]]),
+      as.character(ip_ok[["item_prod_code"]])
+    )
+    data.table::set(
+      main_dt,
+      j = "item_prod",
+      value = ip_ok[["item_prod"]][idx_ip]
+    )
+    data.table::set(
+      main_dt,
+      j = "item_cbs",
+      value = ip_ok[["item_cbs"]][idx_ip]
+    )
+    data.table::set(
+      main_dt,
+      j = "item_cbs_code",
+      value = ip_ok[["item_cbs_code"]][idx_ip]
+    )
+    data.table::setcolorder(
+      main_dt,
+      c(
+        "item_prod_code",
+        setdiff(
+          names(main_dt),
+          c("item_prod_code", "item_prod", "item_cbs", "item_cbs_code")
+        ),
+        "item_prod",
+        "item_cbs",
+        "item_cbs_code"
+      )
+    )
+  } else {
+    main_dt[, item_prod := NULL]
+    main_dt <- merge(
+      main_dt,
+      ip_dt,
+      by = "item_prod_code",
+      all.x = TRUE,
+      sort = FALSE,
+      allow.cartesian = TRUE
+    )
+  }
   main_dt <- main_dt[!is.na(value) & !is.infinite(value) & value != 0]
 
   out <- data.table::rbindlist(
@@ -5036,39 +5977,67 @@ build_primary_production <- function(
     use.names = TRUE,
     fill = TRUE
   )
+  rm(main_dt, live_anim_df)
   out[,
     unit := data.table::fifelse(unit == "t", "tonnes", as.character(unit))
   ]
   data.table::setDF(out)
   attr(out, ".internal.selfref") <- NULL
-  .prod_exit_polity(tibble::as_tibble(out), ctx, keep_polity = TRUE)
+  res <- whep_carry_access(tibble::as_tibble(out), yield_all, stocks)
+  .prod_exit_polity(res, ctx, keep_polity = TRUE)
 }
 
 .herdless_tonnes <- function(yield_all) {
   ctx <- .prod_enter_polity(yield_all, drop_legacy = TRUE, .copy = FALSE)
-  ya <- tibble::as_tibble(ctx$dt)
-  carried <- ya |>
-    dplyr::filter(unit %in% c("t_LU", "t_head"))
-  out <- ya |>
-    dplyr::filter(is.na(unit), !is.na(live_anim_code), !is.na(t)) |>
-    dplyr::anti_join(
-      carried,
-      by = c("year", "polity_code", "item_prod_code")
-    ) |>
-    dplyr::mutate(unit = "t") |>
-    dplyr::select(
-      year,
-      area,
-      polity_code,
-      item_prod,
-      item_prod_code,
-      live_anim,
-      live_anim_code,
-      unit,
-      source,
-      value = t,
-      fao_flag = flag_t
+  ya <- ctx$dt
+  cand_i <- which(
+    is.na(ya[["unit"]]) & !is.na(ya[["live_anim_code"]]) & !is.na(ya[["t"]])
+  )
+  if (length(cand_i) == 0L) {
+    out <- tibble::tibble(
+      year = ya[["year"]][0L],
+      area = character(0L),
+      polity_code = character(0L),
+      item_prod = character(0L),
+      item_prod_code = as.character(ya[["item_prod_code"]])[0L],
+      live_anim = character(0L),
+      live_anim_code = as.character(ya[["live_anim_code"]])[0L],
+      unit = character(0L),
+      source = character(0L),
+      value = numeric(0L),
+      fao_flag = character(0L)
     )
+    return(.prod_exit_polity(
+      whep_carry_access(out, yield_all),
+      ctx,
+      keep_polity = TRUE
+    ))
+  }
+  cand <- ya[cand_i]
+  car_i <- which(ya[["unit"]] %in% c("t_LU", "t_head"))
+  if (length(car_i) > 0L) {
+    key3 <- c("year", "polity_code", "item_prod_code")
+    carried <- data.table::setDT(lapply(as.list(ya)[key3], `[`, car_i))
+    hit_c <- .bc_typed_match(cand, carried, key3)
+    cand <- cand[is.na(hit_c)]
+  }
+  n_c <- nrow(cand)
+  out_dt <- data.table::data.table(
+    year = cand[["year"]],
+    area = cand[["area"]],
+    polity_code = cand[["polity_code"]],
+    item_prod = cand[["item_prod"]],
+    item_prod_code = cand[["item_prod_code"]],
+    live_anim = cand[["live_anim"]],
+    live_anim_code = cand[["live_anim_code"]],
+    unit = rep("t", n_c),
+    source = cand[["source"]],
+    value = cand[["t"]],
+    fao_flag = cand[["flag_t"]]
+  )
+  data.table::setDF(out_dt)
+  attr(out_dt, ".internal.selfref") <- NULL
+  out <- whep_carry_access(tibble::as_tibble(out_dt), yield_all)
   .prod_exit_polity(out, ctx, keep_polity = TRUE)
 }
 
@@ -5089,36 +6058,79 @@ build_primary_production <- function(
   if (is.null(stocks) || nrow(stocks) == 0L) {
     return(live_anim_df)
   }
-  ctx_l <- .prod_enter_polity(live_anim_df, drop_legacy = TRUE)
-  la <- tibble::as_tibble(ctx_l$dt)
+  ctx_l <- .prod_enter_polity(live_anim_df, drop_legacy = TRUE, .copy = FALSE)
+  la_dt <- ctx_l$dt
   eligible <- .eligible_stock_rows(stocks)
   named <- .report_unnamed_live_anim(eligible, items)
-  restored <- named |>
-    dplyr::anti_join(
-      la,
-      by = c("year", "polity_code", "item_prod_code", "unit")
+  n_dt <- data.table::setDT(as.list(named))
+  if (nrow(n_dt) > 0L && nrow(la_dt) > 0L) {
+    hit <- .bc_typed_match(
+      n_dt,
+      la_dt,
+      c("year", "polity_code", "item_prod_code", "unit")
     )
-  out <- dplyr::bind_rows(la, restored)
+    n_dt <- n_dt[is.na(hit)]
+  }
+  out_dt <- data.table::rbindlist(
+    list(la_dt, n_dt),
+    use.names = TRUE,
+    fill = TRUE
+  )
+  data.table::setDF(out_dt)
+  attr(out_dt, ".internal.selfref") <- NULL
+  out <- whep_carry_access(tibble::as_tibble(out_dt), live_anim_df, stocks)
   .prod_exit_polity(out, ctx_l, keep_polity = TRUE)
 }
 
 .eligible_stock_rows <- function(stocks) {
-  live_codes <- as.character(whep::animals_codes$item_cbs_code)
-  ctx <- .prod_enter_polity(stocks, drop_legacy = TRUE)
-  tibble::as_tibble(ctx$dt) |>
-    dplyr::filter(
-      .data$unit %in% c("LU", "heads"),
-      as.character(.data$item_prod_code) %in% live_codes,
-      !is.na(.data$value),
-      .data$value != 0
-    ) |>
-    dplyr::summarise(
-      area = .data$area[1L],
-      value = sum(.data$value, na.rm = TRUE),
-      source = .data$source[1L],
-      fao_flag = NA_character_,
-      .by = c("year", "polity_code", "item_prod_code", "unit")
-    )
+  live_codes <- as.character(whep::animals_codes[["item_cbs_code"]])
+  ctx <- .prod_enter_polity(stocks, drop_legacy = TRUE, .copy = FALSE)
+  dt <- ctx$dt
+  ipc_chr <- as.character(dt[["item_prod_code"]])
+  val_v <- dt[["value"]]
+  keep_i <- which(
+    dt[["unit"]] %in%
+      c("LU", "heads") &
+      ipc_chr %in% live_codes &
+      !is.na(val_v) &
+      val_v != 0
+  )
+  if (length(keep_i) == 0L) {
+    return(whep_carry_access(
+      tibble::tibble(
+        year = dt[["year"]][0L],
+        polity_code = character(0L),
+        item_prod_code = dt[["item_prod_code"]][0L],
+        unit = character(0L),
+        area = character(0L),
+        value = numeric(0L),
+        source = character(0L),
+        fao_flag = character(0L)
+      ),
+      stocks
+    ))
+  }
+  sub <- data.table::data.table(
+    year = dt[["year"]][keep_i],
+    polity_code = dt[["polity_code"]][keep_i],
+    item_prod_code = dt[["item_prod_code"]][keep_i],
+    unit = dt[["unit"]][keep_i],
+    area = dt[["area"]][keep_i],
+    value = as.double(val_v[keep_i]),
+    source = dt[["source"]][keep_i]
+  )
+  agg <- sub[,
+    .(
+      area = area[1L],
+      value = sum(value, na.rm = TRUE),
+      source = source[1L]
+    ),
+    by = c("year", "polity_code", "item_prod_code", "unit")
+  ]
+  data.table::set(agg, j = "fao_flag", value = rep(NA_character_, nrow(agg)))
+  data.table::setDF(agg)
+  attr(agg, ".internal.selfref") <- NULL
+  whep_carry_access(tibble::as_tibble(agg), stocks)
 }
 
 # A live animal with no `items_full` row has no CBS identity, so it cannot be
@@ -5603,28 +6615,45 @@ build_primary_production <- function(
     .copy = FALSE
   )
   pc <- dt[["polity_code"]]
-  yr <- dt[["year"]]
-  c1 <- !(pc == "F51-1947-1993" & yr > 1992)
-  c2 <- !(pc %in% c("CZE-1993-2025", "SVK-1993-2025") & yr < 1993)
-  c3 <- !(pc %in%
-    c(
-      "LTU-1991-2025",
-      "LVA-1991-2025",
-      "EST-1991-2025",
-      "SVN-1992-2025",
-      "HRV-1992-2025"
-    ) &
-    yr < 1992)
-  c4 <- !(pc == "BLX-1850-1999" & yr > 1999)
-  c5 <- !(pc %in% c("BEL-1831-2025", "LUX-1839-2025") & yr < 2000)
-  keep <- (c1 %in% TRUE) &
-    (c2 %in% TRUE) &
-    (c3 %in% TRUE) &
-    (c4 %in% TRUE) &
-    (c5 %in% TRUE)
-  if (all(keep)) {
+  if (length(pc) == 0L) {
     return(df)
   }
+  watch_pols <- c(
+    "F51-1947-1993",
+    "CZE-1993-2025",
+    "SVK-1993-2025",
+    "LTU-1991-2025",
+    "LVA-1991-2025",
+    "EST-1991-2025",
+    "SVN-1992-2025",
+    "HRV-1992-2025",
+    "BLX-1850-1999",
+    "BEL-1831-2025",
+    "LUX-1839-2025"
+  )
+  u_pc <- unique(pc)
+  if (!any(u_pc %in% watch_pols)) {
+    return(df)
+  }
+  yr <- dt[["year"]]
+  drop <- (!is.na(pc) & !is.na(yr)) &
+    ((pc == "F51-1947-1993" & yr > 1992) |
+      (pc %in% c("CZE-1993-2025", "SVK-1993-2025") & yr < 1993) |
+      (pc %in%
+        c(
+          "LTU-1991-2025",
+          "LVA-1991-2025",
+          "EST-1991-2025",
+          "SVN-1992-2025",
+          "HRV-1992-2025"
+        ) &
+        yr < 1992) |
+      (pc == "BLX-1850-1999" & yr > 1999) |
+      (pc %in% c("BEL-1831-2025", "LUX-1839-2025") & yr < 2000))
+  if (!any(drop)) {
+    return(df)
+  }
+  keep <- !drop
   if (data.table::is.data.table(df)) {
     return(df[keep])
   }
@@ -5908,37 +6937,64 @@ build_primary_production <- function(
 .land_wide_from_areas <- function(land_areas, area_key = "polity_code") {
   varnames_cropland <- c("c3ann", "c3per", "c4ann", "c4per", "c3nfx")
   varnames_pasture <- c("pastr", "range")
+  dt <- if (data.table::is.data.table(land_areas)) {
+    data.table::setDT(as.list(land_areas))
+  } else {
+    data.table::setDT(as.list(land_areas))
+  }
   if (identical(area_key, "polity_code")) {
-    land_areas <- .prod_ensure_polity(land_areas)
+    dt <- .prod_ensure_polity(dt, .copy = FALSE)
   }
-
-  land_wide <- land_areas |>
-    dplyr::mutate(
-      land_use = dplyr::case_when(
-        Land_Use %in% varnames_cropland ~ "Cropland",
-        Land_Use %in% varnames_pasture ~ "Pasture",
-        TRUE ~ "Other"
-      )
-    ) |>
-    dplyr::filter(land_use != "Other") |>
-    dplyr::summarise(
-      area_mha = sum(Area_Mha, na.rm = TRUE),
-      .by = dplyr::all_of(c("year", area_key, "land_use"))
-    ) |>
-    dplyr::filter(!is.na(.data[[area_key]])) |>
-    tidyr::pivot_wider(
-      names_from = land_use,
-      values_from = area_mha
+  lu_v <- dt[["Land_Use"]]
+  is_crop <- lu_v %in% varnames_cropland
+  is_past <- lu_v %in% varnames_pasture
+  keep_i <- which((is_crop | is_past) & !is.na(dt[[area_key]]))
+  if (length(keep_i) == 0L) {
+    out <- tibble::tibble(
+      year = dt[["year"]][0L],
+      Cropland = numeric(0L),
+      Pasture = numeric(0L),
+      agriland = numeric(0L)
     )
+    out[[area_key]] <- dt[[area_key]][0L]
+    out <- out[, c("year", area_key, "Cropland", "Pasture", "agriland")]
+    return(whep_carry_access(out, land_areas))
+  }
 
-  if (!"Cropland" %in% names(land_wide)) {
-    land_wide$Cropland <- 0
+  sub <- data.table::data.table(
+    year = dt[["year"]][keep_i],
+    .ak = dt[[area_key]][keep_i],
+    land_use = ifelse(is_crop[keep_i], "Cropland", "Pasture"),
+    Area_Mha = as.double(dt[["Area_Mha"]][keep_i])
+  )
+  gid <- .bc_group_id(sub, c("year", ".ak", "land_use"))
+  fi <- which(!duplicated(gid))
+  s_v <- rlang::sym(".v")
+  sums <- tibble::tibble(.gid = gid, .v = sub[["Area_Mha"]]) |>
+    dplyr::summarise(.s = sum(!!s_v, na.rm = TRUE), .by = ".gid")
+  agg_dt <- data.table::data.table(
+    year = sub[["year"]][fi],
+    .ak = sub[[".ak"]][fi],
+    land_use = sub[["land_use"]][fi],
+    area_mha = sums[[".s"]]
+  )
+  data.table::setnames(agg_dt, ".ak", area_key)
+  form <- stats::as.formula(paste0("year + ", area_key, " ~ land_use"))
+  wide <- data.table::dcast(agg_dt, form, value.var = "area_mha")
+  if (!"Cropland" %in% names(wide)) {
+    data.table::set(wide, j = "Cropland", value = rep(0, nrow(wide)))
   }
-  if (!"Pasture" %in% names(land_wide)) {
-    land_wide$Pasture <- 0
+  if (!"Pasture" %in% names(wide)) {
+    data.table::set(wide, j = "Pasture", value = rep(0, nrow(wide)))
   }
-  land_wide |>
-    dplyr::mutate(agriland = .data$Cropland + .data$Pasture)
+  data.table::set(
+    wide,
+    j = "agriland",
+    value = wide[["Cropland"]] + wide[["Pasture"]]
+  )
+  data.table::setDF(wide)
+  attr(wide, ".internal.selfref") <- NULL
+  whep_carry_access(tibble::as_tibble(wide), land_areas)
 }
 
 .add_federation_land_rows <- function(
@@ -6047,12 +7103,16 @@ build_primary_production <- function(
   join_keys = c("year", "area"),
   land_label = "LUH2"
 ) {
-  ctx <- .prod_enter_polity(df, drop_legacy = TRUE)
+  ctx <- .prod_enter_polity(df, drop_legacy = TRUE, .copy = FALSE)
   if ("area_code" %in% join_keys) {
     join_keys[join_keys == "area_code"] <- "polity_code"
   }
   if ("polity_code" %in% join_keys) {
-    land_wide <- .prod_enter_polity(land_wide, drop_legacy = TRUE)$dt
+    land_wide <- .prod_enter_polity(
+      land_wide,
+      drop_legacy = TRUE,
+      .copy = FALSE
+    )$dt
   }
 
   # `area` is not in the series key: it is a year-varying label, and a key cut
@@ -6071,26 +7131,33 @@ build_primary_production <- function(
   livestock_units <- c("t_head", "t_LU")
   fill_cols <- setdiff(id_cols, c("live_anim", "live_anim_code"))
 
-  df_pol <- tibble::as_tibble(ctx$dt)
-  pre_years <- df_pol |>
-    dplyr::filter(year < 1962) |>
-    dplyr::pull(year) |>
-    unique() |>
-    sort()
+  df_dt <- ctx$dt
+  ctx$dt <- NULL
+  yr_all <- df_dt[["year"]]
+  pre_years <- sort(unique(yr_all[!is.na(yr_all) & yr_all < 1962]))
 
-  pre_base <- df_pol |>
-    dplyr::filter(
-      year < 1962,
-      !is.na(area),
-      !is.na(polity_code),
-      !is.na(item_prod),
-      !is.na(item_prod_code),
-      !is.na(unit)
-    ) |>
-    dplyr::mutate(
-      .observed_value = !is.na(.data$value),
-      .observed_source = .data$source
-    )
+  pre_keep <- !is.na(yr_all) &
+    yr_all < 1962 &
+    !is.na(df_dt[["area"]]) &
+    !is.na(df_dt[["polity_code"]]) &
+    !is.na(df_dt[["item_prod"]]) &
+    !is.na(df_dt[["item_prod_code"]]) &
+    !is.na(df_dt[["unit"]])
+
+  pre_base <- df_dt[pre_keep]
+  data.table::set(
+    pre_base,
+    j = ".observed_value",
+    value = !is.na(pre_base[["value"]])
+  )
+  data.table::set(
+    pre_base,
+    j = ".observed_source",
+    value = pre_base[["source"]]
+  )
+
+  post <- df_dt[!is.na(yr_all) & yr_all > 1961]
+  rm(df_dt, yr_all, pre_keep)
 
   pre <- .complete_year_nesting_dt(
     pre_base,
@@ -6098,103 +7165,172 @@ build_primary_production <- function(
     years = pre_years
   ) |>
     .label_completed_rows(id_cols)
+  rm(pre_base)
 
-  pre <- merge(
-    data.table::as.data.table(pre),
-    data.table::as.data.table(land_wide),
-    by = join_keys,
-    all.x = TRUE,
-    sort = FALSE
-  )
+  lw_dt <- if (data.table::is.data.table(land_wide)) {
+    land_wide
+  } else {
+    data.table::setDT(as.list(land_wide))
+  }
+  lw_val_cols <- setdiff(names(lw_dt), join_keys)
+  if (
+    length(lw_val_cols) > 0L &&
+      anyDuplicated(lw_dt, by = join_keys) == 0L &&
+      !any(lw_val_cols %in% names(pre))
+  ) {
+    hit_lw <- .bc_typed_match(pre, lw_dt, join_keys)
+    for (col in lw_val_cols) {
+      data.table::set(pre, j = col, value = lw_dt[[col]][hit_lw])
+    }
+    rm(hit_lw)
+  } else {
+    pre <- merge(
+      pre,
+      lw_dt,
+      by = join_keys,
+      all.x = TRUE,
+      sort = FALSE
+    )
+  }
   .warn_unmatched_land(pre, land_wide, join_keys, livestock_units)
-  pre[, `:=`(
-    value_cropland = value,
-    value_agriland = value,
-    value_livestockyield = value
+
+  val_pre <- pre[["value"]]
+  data.table::set(pre, j = "value_cropland", value = val_pre)
+  data.table::set(pre, j = "value_agriland", value = val_pre)
+  data.table::set(pre, j = "value_livestockyield", value = val_pre)
+
+  obs_src_v <- pre[[".observed_source"]]
+  obs_idx <- which((pre[[".observed_value"]] %in% TRUE) & !is.na(obs_src_v))
+  hist_hit <- obs_idx[startsWith(
+    as.character(obs_src_v[obs_idx]),
+    "historical_"
   )]
-  pre[,
-    .historical_anchor := any(
-      .observed_value %in%
-        TRUE &
-        !is.na(.observed_source) &
-        stringr::str_starts(.observed_source, "historical_")
-    ),
-    by = id_cols
-  ]
-
-  pre_liv <- pre |>
-    dplyr::filter(unit %in% livestock_units) |>
-    fill_linear(
-      value_livestockyield,
-      time_col = year,
-      .by = fill_cols
+  if (length(hist_hit) > 0L) {
+    id_key <- .bc_group_id(pre, id_cols)
+    hist_lut <- logical(max(id_key))
+    hist_lut[id_key[hist_hit]] <- TRUE
+    data.table::set(pre, j = ".historical_anchor", value = hist_lut[id_key])
+    rm(id_key, hist_lut)
+  } else {
+    data.table::set(
+      pre,
+      j = ".historical_anchor",
+      value = logical(nrow(pre))
     )
+  }
 
-  pre_crop <- pre |>
-    dplyr::filter(!(unit %in% livestock_units), land_use == "Cropland") |>
-    fill_proxy_growth(
-      value_col = value_cropland,
-      proxy_col = "Cropland",
-      time_col = year,
-      .by = fill_cols,
-      verbose = FALSE
-    )
+  is_liv <- pre[["unit"]] %in% livestock_units
+  is_crop <- !is_liv &
+    !is.na(pre[["land_use"]]) &
+    pre[["land_use"]] == "Cropland"
+  is_agri <- !is_liv & !is_crop
 
-  pre_agri <- pre |>
-    dplyr::filter(
-      !(unit %in% livestock_units),
-      land_use != "Cropland" | is.na(land_use)
-    ) |>
-    fill_proxy_growth(
-      value_col = value_agriland,
-      proxy_col = "agriland",
-      time_col = year,
-      .by = fill_cols,
-      verbose = FALSE
-    )
+  pre_liv <- .fill_linear_dt(
+    pre[is_liv],
+    value_livestockyield,
+    time_col = year,
+    .by = fill_cols,
+    .copy = FALSE
+  )
+  pre_crop <- fill_proxy_growth(
+    pre[is_crop],
+    value_col = value_cropland,
+    proxy_col = "Cropland",
+    time_col = year,
+    .by = fill_cols,
+    verbose = FALSE
+  )
+  pre_agri <- fill_proxy_growth(
+    pre[is_agri],
+    value_col = value_agriland,
+    proxy_col = "agriland",
+    time_col = year,
+    .by = fill_cols,
+    verbose = FALSE
+  )
+  rm(pre, is_liv, is_crop, is_agri)
 
-  pre <- dplyr::bind_rows(pre_liv, pre_crop, pre_agri)
+  pre <- data.table::rbindlist(
+    list(pre_liv, pre_crop, pre_agri),
+    use.names = TRUE,
+    fill = TRUE
+  )
+  rm(pre_liv, pre_crop, pre_agri)
+
   # A land table can mix two borders (`.add_federation_land_wide()`) and then
   # says per row which one it is; otherwise one label covers the whole table.
-  row_label <- if (rlang::has_name(pre, ".land_label")) {
-    dplyr::coalesce(pre$.land_label, land_label)
+  has_ll <- ".land_label" %in% names(pre)
+  row_label <- if (has_ll) {
+    data.table::fcoalesce(as.character(pre[[".land_label"]]), land_label)
   } else {
     land_label
   }
-  pre <- pre |>
-    dplyr::mutate(
-      value = dplyr::case_when(
-        land_use == "Cropland" ~ value_cropland,
-        unit %in% livestock_units ~ value_livestockyield,
-        TRUE ~ value_agriland
-      ),
-      source = dplyr::case_when(
-        .data$.observed_value %in% TRUE & !is.na(.data$.observed_source) ~
-          .data$.observed_source,
-        .data$.historical_anchor %in% TRUE & land_use == "Cropland" ~
-          paste0("historical_", row_label, "_cropland"),
-        .data$.historical_anchor %in% TRUE & unit %in% livestock_units ~
-          "historical_fill_linear",
-        .data$.historical_anchor %in% TRUE ~
-          paste0("historical_", row_label, "_agriland"),
-        land_use == "Cropland" ~ paste0(row_label, "_cropland"),
-        unit %in% livestock_units ~ "fill_linear_historical",
-        TRUE ~ paste0(row_label, "_agriland")
-      )
-    ) |>
-    dplyr::select(
-      -dplyr::any_of(c(
-        ".observed_value",
-        ".observed_source",
-        ".historical_anchor",
-        ".land_label"
-      ))
+  lu_v <- pre[["land_use"]]
+  u_v <- pre[["unit"]]
+  is_c_row <- !is.na(lu_v) & lu_v == "Cropland"
+  is_l_row <- u_v %in% livestock_units
+  obs_v <- pre[[".observed_value"]] %in% TRUE
+  obs_s <- as.character(pre[[".observed_source"]])
+  hist_a <- pre[[".historical_anchor"]] %in% TRUE
+
+  val_out <- data.table::fifelse(
+    is_c_row,
+    pre[["value_cropland"]],
+    data.table::fifelse(
+      is_l_row,
+      pre[["value_livestockyield"]],
+      pre[["value_agriland"]]
     )
+  )
+  n_pre <- nrow(pre)
+  src_out <- if (has_ll) {
+    data.table::fcase(
+      obs_v & !is.na(obs_s) , obs_s                                         ,
+      hist_a & is_c_row     , paste0("historical_", row_label, "_cropland") ,
+      hist_a & is_l_row     , "historical_fill_linear"                      ,
+      hist_a                , paste0("historical_", row_label, "_agriland") ,
+      is_c_row              , paste0(row_label, "_cropland")                ,
+      is_l_row              , "fill_linear_historical"                      ,
+      default = paste0(row_label, "_agriland")
+    )
+  } else {
+    h_crop <- paste0("historical_", land_label, "_cropland")
+    h_agri <- paste0("historical_", land_label, "_agriland")
+    b_crop <- paste0(land_label, "_cropland")
+    b_agri <- paste0(land_label, "_agriland")
+    data.table::fcase(
+      obs_v & !is.na(obs_s) , obs_s                                ,
+      hist_a & is_c_row     , rep(h_crop, n_pre)                   ,
+      hist_a & is_l_row     , rep("historical_fill_linear", n_pre) ,
+      hist_a                , rep(h_agri, n_pre)                   ,
+      is_c_row              , rep(b_crop, n_pre)                   ,
+      is_l_row              , rep("fill_linear_historical", n_pre) ,
+      default = b_agri
+    )
+  }
+  data.table::set(pre, j = "value", value = val_out)
+  data.table::set(pre, j = "source", value = src_out)
+  drop_cols <- intersect(
+    c(
+      ".observed_value",
+      ".observed_source",
+      ".historical_anchor",
+      ".land_label"
+    ),
+    names(pre)
+  )
+  if (length(drop_cols) > 0L) {
+    data.table::set(pre, j = drop_cols, value = NULL)
+  }
 
-  post <- df_pol |> dplyr::filter(year > 1961)
-
-  out <- dplyr::bind_rows(pre, post)
-  .prod_exit_polity(out, ctx, keep_polity = TRUE)
+  out_dt <- data.table::rbindlist(
+    list(pre, post),
+    use.names = TRUE,
+    fill = TRUE
+  )
+  rm(pre, post)
+  out_dt <- whep_carry_access(out_dt, df)
+  .prod_exit_polity(out_dt, ctx, keep_polity = TRUE, .copy = FALSE)
 }
 
 # Warn loudly when pre-1962 crop/agriland rows cannot be back-cast, so the
@@ -6207,12 +7343,28 @@ build_primary_production <- function(
   if (length(area_col) != 1 || !area_col %in% names(land_wide)) {
     return(invisible(NULL))
   }
-  land_rows <- pre[
-    !(pre$unit %in% livestock_units) & !is.na(pre[[area_col]]),
-  ]
-  is_matched <- land_rows[[area_col]] %in% unique(land_wide[[area_col]])
-  bad <- unique(land_rows$area[!is_matched])
-  zero <- .zero_proxy_land_areas(land_rows[is_matched, ], area_col)
+  ak_all <- pre[[area_col]]
+  keep_idx <- which(!(pre[["unit"]] %in% livestock_units) & !is.na(ak_all))
+  if (length(keep_idx) == 0L) {
+    return(invisible(NULL))
+  }
+  ak_land <- ak_all[keep_idx]
+  lw_u <- unique(land_wide[[area_col]])
+  is_matched <- if (is.character(ak_land) && is.character(lw_u)) {
+    !is.na(data.table::chmatch(ak_land, lw_u))
+  } else {
+    ak_land %in% lw_u
+  }
+  bad <- unique(pre[["area"]][keep_idx[!is_matched]])
+  matched_idx <- keep_idx[is_matched]
+  need_cols <- intersect(
+    c(area_col, "area", "land_use", "Cropland", "agriland", "year"),
+    names(pre)
+  )
+  matched_sub <- data.table::setDT(
+    lapply(as.list(pre)[need_cols], `[`, matched_idx)
+  )
+  zero <- .zero_proxy_land_areas(matched_sub, area_col)
   if (length(bad) > 0) {
     cli::cli_warn(c(
       "!" = "Historical extension: {length(bad)} area{?s} {?has/have} no LUH2
@@ -6242,22 +7394,48 @@ build_primary_production <- function(
 # as silently (whep#548). Reported separately from the no-match bucket so
 # the two causes stay distinguishable.
 .zero_proxy_land_areas <- function(land_rows, area_col) {
-  if (!all(c("Cropland", "agriland") %in% names(land_rows))) {
+  if (
+    nrow(land_rows) == 0L ||
+      !all(c("Cropland", "agriland") %in% names(land_rows))
+  ) {
     return(character())
   }
-  is_cropland <- land_rows$land_use %in% "Cropland"
-  proxy <- dplyr::if_else(
-    is_cropland,
-    as.numeric(land_rows[["Cropland"]]),
-    as.numeric(land_rows[["agriland"]])
+  ar <- land_rows[["area"]]
+  keep_i <- which(!is.na(ar))
+  if (length(keep_i) == 0L) {
+    return(character())
+  }
+  is_crop <- if ("land_use" %in% names(land_rows)) {
+    lu_k <- land_rows[["land_use"]][keep_i]
+    !is.na(lu_k) & lu_k == "Cropland"
+  } else {
+    rep(FALSE, length(keep_i))
+  }
+  proxy <- data.table::fifelse(
+    is_crop,
+    as.numeric(land_rows[["Cropland"]][keep_i]),
+    as.numeric(land_rows[["agriland"]][keep_i])
   )
-  tibble::tibble(
-    area_key = land_rows[[area_col]],
-    area = land_rows$area,
-    proxy_class = dplyr::if_else(is_cropland, "cropland", "agriland"),
+  # Deduplicate across items/units per year before the year-free diagnostic
+  # summary so multi-million-row panels collapse to a few thousand year-area
+  # states first.
+  z_cols <- c("area_key", "area", "proxy_class", "zero_proxy")
+  z_dt <- data.table::data.table(
+    area_key = land_rows[[area_col]][keep_i],
+    area = ar[keep_i],
+    proxy_class = c("agriland", "cropland")[is_crop + 1L],
     zero_proxy = is.na(proxy) | proxy <= 0
-  ) |>
-    dplyr::filter(!is.na(area)) |>
+  )
+  if ("year" %in% names(land_rows)) {
+    data.table::set(z_dt, j = "year", value = land_rows[["year"]][keep_i])
+    z_dt <- unique(z_dt, by = c("year", z_cols))
+    data.table::set(z_dt, j = "year", value = NULL)
+  } else {
+    z_dt <- unique(z_dt, by = z_cols)
+  }
+  data.table::setDF(z_dt)
+  attr(z_dt, ".internal.selfref") <- NULL
+  tibble::as_tibble(z_dt) |>
     dplyr::summarise(
       all_zero = all(zero_proxy),
       .by = c("area_key", "area", "proxy_class")
@@ -6271,90 +7449,143 @@ build_primary_production <- function(
 # label is not in the series key. It takes its series' label from the nearest
 # year that has one, as it had while the label was part of that key.
 .label_completed_rows <- function(pre, id_cols) {
+  na_idx <- which(is.na(pre[["area"]]))
+  if (length(na_idx) == 0L) {
+    return(pre)
+  }
+  ok_idx <- which(!is.na(pre[["area"]]))
+  if (length(ok_idx) == 0L) {
+    return(pre)
+  }
+  # Fast path: when every polity carries a single display label across all
+  # observed rows, rolling nearest by 10-column series key returns that same
+  # label and reduces to one chmatch() on polity_code.
+  if ("polity_code" %in% id_cols) {
+    pol_lbl <- unique(data.table::data.table(
+      polity_code = pre[["polity_code"]][ok_idx],
+      area = pre[["area"]][ok_idx]
+    ))
+    if (anyDuplicated(pol_lbl[["polity_code"]]) == 0L) {
+      idx_p <- data.table::chmatch(
+        pre[["polity_code"]][na_idx],
+        pol_lbl[["polity_code"]]
+      )
+      data.table::set(
+        pre,
+        i = na_idx,
+        j = "area",
+        value = pol_lbl[["area"]][idx_p]
+      )
+      return(pre[])
+    }
+  }
   key <- c(id_cols, "year")
-  labelled <- unique(pre[!is.na(area), c(key, "area"), with = FALSE], by = key)
-  hit <- labelled[
-    pre[is.na(area), key, with = FALSE],
-    on = key,
-    roll = "nearest",
-    which = TRUE
-  ]
-  pre[is.na(area), area := labelled$area[hit]]
+  labelled <- data.table::setDT(lapply(
+    as.list(pre)[c(key, "area")],
+    `[`,
+    ok_idx
+  ))
+  labelled <- unique(labelled, by = key)
+  q <- data.table::setDT(lapply(as.list(pre)[key], `[`, na_idx))
+  hit <- labelled[q, on = key, roll = "nearest", which = TRUE]
+  data.table::set(pre, i = na_idx, j = "area", value = labelled[["area"]][hit])
   pre[]
 }
 
 .complete_year_nesting_dt <- function(df, id_cols, years = NULL) {
-  dt <- data.table::as.data.table(df)
+  dt <- if (data.table::is.data.table(df)) {
+    data.table::setDT(as.list(df))
+  } else {
+    data.table::setDT(as.list(df))
+  }
   complete_years <- if (is.null(years)) {
-    sort(unique(dt$year))
+    sort(unique(dt[["year"]]))
   } else {
     sort(unique(years))
   }
-  years_dt <- data.table::data.table(year = complete_years)
   keys_dt <- unique(dt[, id_cols, with = FALSE])
-  years_dt[, .cross_key := 1L]
-  keys_dt[, .cross_key := 1L]
-  skeleton <- merge(
-    years_dt,
-    keys_dt,
-    by = ".cross_key",
-    allow.cartesian = TRUE,
-    sort = FALSE
-  )
-  skeleton[, .cross_key := NULL]
-
-  merge(
-    skeleton,
-    dt,
-    by = c("year", id_cols),
-    all.x = TRUE,
-    sort = FALSE
-  )
+  n_y <- length(complete_years)
+  n_k <- nrow(keys_dt)
+  if (n_y == 0L || n_k == 0L) {
+    return(dt[0L])
+  }
+  skeleton <- keys_dt[rep.int(seq_len(n_k), n_y)]
+  data.table::set(skeleton, j = "year", value = rep(complete_years, each = n_k))
+  by_cols <- c("year", id_cols)
+  out <- dt[skeleton, on = by_cols, allow.cartesian = TRUE]
+  rest <- setdiff(names(dt), by_cols)
+  data.table::setcolorder(out, c(by_cols, rest))
+  out
 }
 
 .build_grassland <- function(land_areas) {
   cli::cli_progress_step("Building grassland")
   held_years <- as.integer(attr(land_areas, "held_years") %||% integer(0L))
   varnames_pasture <- c("pastr", "range")
-  ctx <- .prod_enter_polity(land_areas, drop_legacy = TRUE)
+  ctx <- .prod_enter_polity(land_areas, drop_legacy = TRUE, .copy = FALSE)
   folded <- .fold_federation_grassland(ctx$dt)
-
-  out <- tibble::as_tibble(folded) |>
-    dplyr::filter(.data$Land_Use %in% varnames_pasture) |>
-    dplyr::mutate(
-      item_prod = dplyr::if_else(
-        .data$Land_Use == "pastr",
-        "Pasture",
-        "range"
-      ),
-      item_prod_code = dplyr::if_else(
-        .data$Land_Use == "pastr",
-        "3001",
-        "3002"
-      ),
-      item_cbs = "Grassland",
-      item_cbs_code = 3000L
-    ) |>
-    dplyr::summarise(
-      value = sum(.data$Area_Mha, na.rm = TRUE) * 1e6,
-      .by = c(
-        "year",
-        "area",
-        "polity_code",
-        "item_prod",
-        "item_prod_code",
-        "item_cbs",
-        "item_cbs_code"
-      )
-    ) |>
-    dplyr::mutate(
-      unit = "ha",
-      source = dplyr::if_else(
-        .data$year %in% held_years,
-        "LUH2_grassland_held",
-        "LUH2_grassland"
-      )
+  if (!data.table::is.data.table(folded)) {
+    folded <- data.table::setDT(as.list(folded))
+  }
+  p_idx <- which(folded[["Land_Use"]] %in% varnames_pasture)
+  if (length(p_idx) == 0L) {
+    out <- tibble::tibble(
+      year = folded[["year"]][0L],
+      area = character(0L),
+      polity_code = character(0L),
+      item_prod = character(0L),
+      item_prod_code = character(0L),
+      item_cbs = character(0L),
+      item_cbs_code = integer(0L),
+      value = numeric(0L),
+      unit = character(0L),
+      source = character(0L)
     )
+    return(.prod_exit_polity(
+      whep_carry_access(out, land_areas),
+      ctx,
+      keep_polity = TRUE
+    ))
+  }
+  is_pastr <- folded[["Land_Use"]][p_idx] == "pastr"
+  n_p <- length(p_idx)
+  sub <- data.table::data.table(
+    year = folded[["year"]][p_idx],
+    area = folded[["area"]][p_idx],
+    polity_code = folded[["polity_code"]][p_idx],
+    item_prod = ifelse(is_pastr, "Pasture", "range"),
+    item_prod_code = ifelse(is_pastr, "3001", "3002"),
+    item_cbs = rep("Grassland", n_p),
+    item_cbs_code = rep(3000L, n_p),
+    Area_Mha = as.double(folded[["Area_Mha"]][p_idx])
+  )
+  agg <- sub[,
+    .(value = sum(Area_Mha, na.rm = TRUE) * 1e6),
+    by = c(
+      "year",
+      "area",
+      "polity_code",
+      "item_prod",
+      "item_prod_code",
+      "item_cbs",
+      "item_cbs_code"
+    )
+  ]
+  n_a <- nrow(agg)
+  data.table::set(agg, j = "unit", value = rep("ha", n_a))
+  src_g <- if (length(held_years) > 0L) {
+    ifelse(
+      agg[["year"]] %in% held_years,
+      "LUH2_grassland_held",
+      "LUH2_grassland"
+    )
+  } else {
+    rep("LUH2_grassland", n_a)
+  }
+  data.table::set(agg, j = "source", value = src_g)
+  data.table::setDF(agg)
+  attr(agg, ".internal.selfref") <- NULL
+  out <- whep_carry_access(tibble::as_tibble(agg), land_areas)
   .prod_exit_polity(out, ctx, keep_polity = TRUE)
 }
 
@@ -6434,32 +7665,27 @@ build_primary_production <- function(
     return(work)
   }
 
-  map_tbl <- dplyr::bind_rows(expanded)
-  ord <- order(
-    map_tbl[["iso3c"]],
-    map_tbl[["year"]],
-    map_tbl[["active_end"]],
-    map_tbl[["fed_area_code"]]
+  map_tbl <- data.table::rbindlist(expanded, use.names = TRUE)
+  data.table::setorderv(
+    map_tbl,
+    c("iso3c", "year", "active_end", "fed_area_code")
   )
-  map_tbl <- map_tbl[ord, , drop = FALSE]
-  map_key <- paste(map_tbl[["iso3c"]], map_tbl[["year"]], sep = "\r")
-  keep_u <- !duplicated(map_key)
-  map_tbl <- map_tbl[keep_u, , drop = FALSE]
-  map_key <- map_key[keep_u]
-  map_tbl[["fed_polity"]] <- .prod_resolve_polity_vec(
-    map_tbl[["fed_area_code"]],
-    map_tbl[["year"]],
-    fallback_retired = TRUE
+  map_tbl <- map_tbl[!duplicated(map_tbl, by = c("iso3c", "year"))]
+  data.table::set(
+    map_tbl,
+    j = "fed_polity",
+    value = .prod_resolve_polity_vec(
+      map_tbl[["fed_area_code"]],
+      map_tbl[["year"]],
+      fallback_retired = TRUE
+    )
   )
 
-  row_iso <- as.character(work[["iso3c"]])
-  row_yr <- as.integer(work[["year"]])
-  row_key <- ifelse(
-    is.na(row_iso) | is.na(row_yr),
-    NA_character_,
-    paste(row_iso, row_yr, sep = "\r")
+  q_dt <- data.table::data.table(
+    iso3c = as.character(work[["iso3c"]]),
+    year = as.integer(work[["year"]])
   )
-  idx <- match(row_key, map_key)
+  idx <- map_tbl[q_dt, on = c("iso3c", "year"), which = TRUE]
   hit <- !is.na(idx) & !is.na(map_tbl[["fed_polity"]][idx])
   if (any(hit)) {
     hit_i <- which(hit)
@@ -6582,19 +7808,24 @@ build_primary_production <- function(
     c(source_key, "unit", "source"),
     with = FALSE
   ]
-  ranked[, .src_rank := .prod_source_rank(source)]
-  ranked[is.na(.src_rank), .src_rank := .Machine$integer.max]
+  sr_v <- .prod_source_rank(ranked[["source"]])
+  sr_v[is.na(sr_v)] <- .Machine$integer.max
+  data.table::set(ranked, j = ".src_rank", value = sr_v)
   data.table::setorderv(ranked, c(".src_rank", "source"))
-  src_lookup_prod <- ranked[
-    unit %in% c("tonnes", "t"),
-    .(source_prod = source[1L]),
-    by = source_key
+  ranked_prod <- ranked[ranked[["unit"]] %in% c("tonnes", "t")]
+  src_lookup_prod <- ranked_prod[
+    !duplicated(ranked_prod, by = source_key),
+    c(source_key, "source"),
+    with = FALSE
   ]
-  src_lookup_any <- ranked[,
-    .(source_any = source[1L]),
-    by = source_key
+  data.table::setnames(src_lookup_prod, "source", "source_prod")
+  src_lookup_any <- ranked[
+    !duplicated(ranked, by = source_key),
+    c(source_key, "source"),
+    with = FALSE
   ]
-  rm(ranked)
+  data.table::setnames(src_lookup_any, "source", "source_any")
+  rm(ranked, ranked_prod)
 
   agg <- dt[,
     .(value = sum(value, na.rm = TRUE)),
@@ -6631,40 +7862,32 @@ build_primary_production <- function(
   )
   rm(agg)
 
-  wide <- merge(
-    wide,
-    src_lookup_prod,
-    by = source_key,
-    all.x = TRUE,
-    sort = FALSE
-  )
-  rm(src_lookup_prod)
-  wide <- merge(
-    wide,
-    src_lookup_any,
-    by = source_key,
-    all.x = TRUE,
-    sort = FALSE
-  )
-  rm(src_lookup_any)
-  wide[,
-    .preserve_historical_tonnes := !is.na(source_prod) &
-      stringr::str_starts(source_prod, "historical_")
-  ]
-  wide[, source := dplyr::coalesce(source_prod, source_any)]
-  wide[, source_prod := NULL]
-  wide[, source_any := NULL]
+  hit_sp <- .bc_typed_match(wide, src_lookup_prod, source_key)
+  sp_v <- src_lookup_prod[["source_prod"]][hit_sp]
+  rm(src_lookup_prod, hit_sp)
+  hit_sa <- .bc_typed_match(wide, src_lookup_any, source_key)
+  sa_v <- src_lookup_any[["source_any"]][hit_sa]
+  rm(src_lookup_any, hit_sa)
+
+  pres_hist <- !is.na(sp_v) & startsWith(as.character(sp_v), "historical_")
+  data.table::set(wide, j = ".preserve_historical_tonnes", value = pres_hist)
+  data.table::set(wide, j = "source", value = data.table::fcoalesce(sp_v, sa_v))
+  rm(sp_v, sa_v, pres_hist)
 
   iy_dt <- .prod_enter_polity(int_yields, drop_legacy = TRUE, .copy = FALSE)$dt
   iy_dt <- .aggregate_int_yields(iy_dt)
-  wide <- merge(
+  hit_iy <- .bc_typed_match(
     wide,
     iy_dt,
-    by = c("year", "polity_code", "item_prod_code"),
-    all.x = TRUE,
-    sort = FALSE
+    c("year", "polity_code", "item_prod_code")
   )
-  rm(iy_dt)
+  data.table::set(wide, j = "yield", value = iy_dt[["yield"]][hit_iy])
+  data.table::set(
+    wide,
+    j = "yield_spike_replaced",
+    value = iy_dt[["yield_spike_replaced"]][hit_iy]
+  )
+  rm(iy_dt, hit_iy)
 
   wide[, t_ha_raw := tonnes / ha]
   wide[,
@@ -6830,7 +8053,7 @@ build_primary_production <- function(
   cli::cli_progress_step("Finalising primary production")
   ctx <- .prod_enter_polity(df, drop_legacy = TRUE, .copy = FALSE)
   has_spike <- "yield_spike_replaced" %in% names(ctx$dt)
-  keep_cols <- c(
+  key9 <- c(
     "year",
     "area",
     "polity_code",
@@ -6839,7 +8062,10 @@ build_primary_production <- function(
     "item_cbs",
     "item_cbs_code",
     "live_anim",
-    "live_anim_code",
+    "live_anim_code"
+  )
+  keep_cols <- c(
+    key9,
     "source",
     if (has_spike) "yield_spike_replaced",
     "ha",
@@ -6853,6 +8079,10 @@ build_primary_production <- function(
   dt <- data.table::setDT(as.list(ctx$dt)[keep_cols])
   ctx$dt <- NULL
 
+  # If wide rows are already unique on the 9 non-unit keys, melted rows are
+  # guaranteed unique on (key9, unit), skipping a multi-million-row collapse.
+  is_unique_keys <- anyDuplicated(dt, by = key9) == 0L
+
   long <- data.table::melt(
     dt,
     measure.vars = c("ha", "LU", "heads", "tonnes", "t_ha", "t_LU", "t_head"),
@@ -6865,30 +8095,27 @@ build_primary_production <- function(
   long <- long[value != 0]
   long <- .stamp_yield_spike_source(long)
 
-  out <- long[,
-    .(
-      value = mean(value, na.rm = TRUE),
-      source = data.table::first(source)
-    ),
-    by = c(
-      "year",
-      "area",
-      "polity_code",
-      "item_prod",
-      "item_prod_code",
-      "item_cbs",
-      "item_cbs_code",
-      "live_anim",
-      "live_anim_code",
-      "unit"
-    )
-  ]
-  rm(long)
+  if (is_unique_keys) {
+    if (has_spike) {
+      data.table::set(long, j = "yield_spike_replaced", value = NULL)
+    }
+    data.table::setcolorder(long, c(key9, "unit", "value", "source"))
+    out <- long
+  } else {
+    out <- long[,
+      .(
+        value = mean(value, na.rm = TRUE),
+        source = data.table::first(source)
+      ),
+      by = c(key9, "unit")
+    ]
+    rm(long)
+  }
 
   if (isTRUE(ctx$has_legacy)) {
     out <- .prod_attach_legacy_col(out, map = ctx$map)
   }
-  out
+  whep_carry_access(out, df)
 }
 
 # The grain both ends of the wide detour below share: one row per production
@@ -6942,11 +8169,16 @@ build_primary_production <- function(
 }
 
 .attach_production_flags <- function(df, flags) {
-  ctx <- .prod_enter_polity(df, drop_legacy = FALSE, .copy = FALSE)
+  ctx <- .prod_enter_polity(
+    df,
+    drop_legacy = FALSE,
+    .copy = data.table::is.data.table(df)
+  )
   dt <- ctx$dt
   ctx$dt <- NULL
-  dt[, fao_flag := NA_character_]
-  if (nrow(flags) == 0L) {
+  n_dt <- nrow(dt)
+  data.table::set(dt, j = "fao_flag", value = rep(NA_character_, n_dt))
+  if (n_dt == 0L || nrow(flags) == 0L) {
     return(.prod_exit_polity(
       dt,
       ctx,
@@ -6954,67 +8186,125 @@ build_primary_production <- function(
       .copy = FALSE
     ))
   }
-  flags <- .prod_ensure_polity(data.table::copy(data.table::as.data.table(
-    flags
-  )))
-  # `.finalise_primary()`'s `melt` leaves `unit` a factor; the lookup keys on
-  # the character labels, so the join gets a character column of its own rather
-  # than either side being coerced under it.
-  dt[, .join_unit := as.character(unit)]
-  join_cols <- c(setdiff(.production_flag_key(), "unit"), ".join_unit")
-  data.table::setnames(flags, "unit", ".join_unit")
-  dt[flags, fao_flag := i.fao_flag_folded, on = join_cols]
-  dt[, .join_unit := NULL]
+  flags <- .prod_ensure_polity(
+    if (data.table::is.data.table(flags)) {
+      flags
+    } else {
+      data.table::setDT(as.list(flags))
+    },
+    .copy = FALSE
+  )
+  # Pre-filter to candidate rows whose unit and year range can match `flags`
+  # so pre-1961 back-cast rows and derived units skip the 10-column join.
+  u_units <- unique(as.character(flags[["unit"]]))
+  f_yr <- flags[["year"]]
+  yr_dt <- dt[["year"]]
+  u_dt <- dt[["unit"]]
+  cand_i <- if (all(is.na(f_yr))) {
+    integer(0L)
+  } else {
+    which(
+      (as.character(u_dt) %in% u_units) &
+        !is.na(yr_dt) &
+        yr_dt >= min(f_yr, na.rm = TRUE) &
+        yr_dt <= max(f_yr, na.rm = TRUE)
+    )
+  }
+  if (length(cand_i) == 0L) {
+    return(.prod_exit_polity(
+      dt,
+      ctx,
+      keep_polity = ctx$had_polity,
+      .copy = FALSE
+    ))
+  }
+  join_cols <- .production_flag_key()
+  q_dt <- if (length(cand_i) == n_dt) {
+    data.table::setDT(as.list(dt)[join_cols])
+  } else {
+    data.table::setDT(lapply(as.list(dt)[join_cols], `[`, cand_i))
+  }
+  hit <- .bc_typed_match(q_dt, flags, join_cols)
+  ok <- which(!is.na(hit))
+  if (length(ok) > 0L) {
+    fl_vec <- dt[["fao_flag"]]
+    fl_vec[cand_i[ok]] <- flags[["fao_flag_folded"]][hit[ok]]
+    data.table::set(dt, j = "fao_flag", value = fl_vec)
+  }
   .prod_exit_polity(dt, ctx, keep_polity = ctx$had_polity, .copy = FALSE)
 }
 
 .prod_source_rank <- function(source) {
-  source <- .strip_int_yield_spike_tag(source)
-  dplyr::case_when(
-    source == "FAOSTAT_prod" ~ 1L,
-    source == "EuropeAgriDB" ~ 2L,
-    stringr::str_starts(source, "historical_") ~ 3L,
-    stringr::str_starts(source, "imputed_yield") ~ 4L,
-    source == "imputed_cbs_ratio" ~ 5L,
-    stringr::str_starts(source, "DM_yield_estimate") ~ 6L,
-    source %in%
-      c(
-        "fill_linear",
-        "SSM_peer_stock",
-        "SSM_proxy_stock",
-        "SSM_local_stock"
-      ) ~
-      7L,
-    source == "fill_linear_historical" ~ 8L,
-    source == "LUH2_cropland" |
-      stringr::str_starts(source, "LUH2_SSM_cropland") |
-      stringr::str_starts(source, "LUH2_polity_SSM_cropland") ~ 9L,
-    source == "LUH2_agriland" |
-      stringr::str_starts(source, "LUH2_SSM_agriland") |
-      stringr::str_starts(source, "LUH2_polity_SSM_agriland") |
-      stringr::str_starts(source, "SSM_") ~ 10L,
-    source == "LUH2_grassland" ~ 11L,
-    source == "Estimated" ~ 12L,
-    TRUE ~ 13L
-  )
+  n <- length(source)
+  if (n == 0L) {
+    return(integer(0L))
+  }
+  u <- unique(source)
+  u_str <- .strip_int_yield_spike_tag(as.character(u))
+  u_na <- is.na(u_str)
+  u_chr <- ifelse(u_na, "", u_str)
+  u_rank <- rep(13L, length(u_chr))
+  u_rank[!u_na & u_chr == "Estimated"] <- 12L
+  u_rank[!u_na & u_chr == "LUH2_grassland"] <- 11L
+  u_rank[
+    !u_na &
+      (u_chr == "LUH2_agriland" |
+        startsWith(u_chr, "LUH2_SSM_agriland") |
+        startsWith(u_chr, "LUH2_polity_SSM_agriland") |
+        startsWith(u_chr, "SSM_"))
+  ] <- 10L
+  u_rank[
+    !u_na &
+      (u_chr == "LUH2_cropland" |
+        startsWith(u_chr, "LUH2_SSM_cropland") |
+        startsWith(u_chr, "LUH2_polity_SSM_cropland"))
+  ] <- 9L
+  u_rank[!u_na & u_chr == "fill_linear_historical"] <- 8L
+  u_rank[
+    !u_na &
+      u_chr %in%
+        c(
+          "fill_linear",
+          "SSM_peer_stock",
+          "SSM_proxy_stock",
+          "SSM_local_stock"
+        )
+  ] <- 7L
+  u_rank[!u_na & startsWith(u_chr, "DM_yield_estimate")] <- 6L
+  u_rank[!u_na & u_chr == "imputed_cbs_ratio"] <- 5L
+  u_rank[!u_na & startsWith(u_chr, "imputed_yield")] <- 4L
+  u_rank[!u_na & startsWith(u_chr, "historical_")] <- 3L
+  u_rank[!u_na & u_chr == "EuropeAgriDB"] <- 2L
+  u_rank[!u_na & u_chr == "FAOSTAT_prod"] <- 1L
+  idx <- if (is.character(source)) {
+    data.table::chmatch(source, u)
+  } else {
+    match(source, u)
+  }
+  u_rank[idx]
 }
 
 .dedup_production <- function(df) {
-  ctx <- .prod_enter_polity(df, drop_legacy = FALSE, .copy = FALSE)
+  ctx <- .prod_enter_polity(
+    df,
+    drop_legacy = FALSE,
+    .copy = data.table::is.data.table(df)
+  )
   dt <- ctx$dt
   by_cols <- c("year", "polity_code", "item_prod_code", "unit")
   key_dt <- data.table::setDT(as.list(dt)[by_cols])
-  is_dup <- duplicated(key_dt, by = by_cols) |
-    duplicated(key_dt, by = by_cols, fromLast = TRUE)
-  rm(key_dt)
-  if (!any(is_dup)) {
+  if (anyDuplicated(key_dt, by = by_cols) == 0L) {
+    rm(key_dt)
     if (!isTRUE(ctx$had_polity) && "polity_code" %in% names(dt)) {
       data.table::set(dt, j = "polity_code", value = NULL)
     }
     data.table::setDF(dt)
     attr(dt, ".internal.selfref") <- NULL
-    return(tibble::as_tibble(dt))
+    return(whep_carry_access(tibble::as_tibble(dt), df))
   }
+  is_dup <- duplicated(key_dt, by = by_cols) |
+    duplicated(key_dt, by = by_cols, fromLast = TRUE)
+  rm(key_dt)
   dup_idx <- which(is_dup)
   rm(is_dup)
   dup_cols <- intersect(c(by_cols, "source", "value"), names(dt))
@@ -7026,14 +8316,16 @@ build_primary_production <- function(
   )
   data.table::set(dup, j = ".orig_row", value = dup_idx)
   data.table::setorderv(dup, c(by_cols, ".src_rank", ".orig_row"))
-  .warn_same_source_dupes(dup, by_cols)
-  keep_pos <- dup[, .I[1L], by = by_cols]$V1
-  drop_idx <- dup[[".orig_row"]][-keep_pos]
-  out <- tibble::as_tibble(dt[-drop_idx])
+  .warn_same_source_dupes(dup, by_cols, .already_dup = TRUE)
+  keep_mask <- !duplicated(dup, by = by_cols)
+  drop_idx <- dup[[".orig_row"]][!keep_mask]
+  out <- dt[-drop_idx]
   if (!isTRUE(ctx$had_polity) && "polity_code" %in% names(out)) {
-    out[["polity_code"]] <- NULL
+    data.table::set(out, j = "polity_code", value = NULL)
   }
-  out
+  data.table::setDF(out)
+  attr(out, ".internal.selfref") <- NULL
+  whep_carry_access(tibble::as_tibble(out), df)
 }
 
 # `.dedup_production()` exists to arbitrate between competing SOURCES: two
@@ -7046,11 +8338,11 @@ build_primary_production <- function(
 # because summing here would double-count a FAOSTAT aggregate that legitimately
 # arrives alongside its own components. Expects `dt` already ordered by
 # `c(by_cols, ".src_rank")`, so the first row of each key is the survivor.
-.warn_same_source_dupes <- function(dt, by_cols) {
+.warn_same_source_dupes <- function(dt, by_cols, .already_dup = FALSE) {
   if (!isTRUE(getOption("whep.warn_prod_dupes", TRUE))) {
     return(invisible(NULL))
   }
-  collided <- .same_source_collisions(dt, by_cols)
+  collided <- .same_source_collisions(dt, by_cols, .already_dup = .already_dup)
   if (nrow(collided) == 0L) {
     return(invisible(collided))
   }
@@ -7080,7 +8372,7 @@ build_primary_production <- function(
 
 # One row per key that keeps a source with duplicate rows, carrying the value
 # that dedup drops (group total minus the surviving first row).
-.same_source_collisions <- function(dt, by_cols) {
+.same_source_collisions <- function(dt, by_cols, .already_dup = FALSE) {
   needed <- c(by_cols, "source", "value")
   if (!all(needed %in% names(dt)) || nrow(dt) == 0L) {
     return(data.table::data.table(unit = character(), dropped = numeric()))
@@ -7088,15 +8380,28 @@ build_primary_production <- function(
   # Subset to duplicated keys first. The build hands this 6.3M rows of which
   # normally none is duplicated, and grouping that whole table by key costs
   # more than the dedup it reports on.
-  is_dup <- duplicated(dt, by = by_cols) |
-    duplicated(dt, by = by_cols, fromLast = TRUE)
-  if (!any(is_dup)) {
-    return(data.table::data.table(unit = character(), dropped = numeric()))
+  if (isTRUE(.already_dup)) {
+    dup <- dt[, c(by_cols, "source", "value"), with = FALSE]
+  } else {
+    if (anyDuplicated(dt, by = by_cols) == 0L) {
+      return(data.table::data.table(unit = character(), dropped = numeric()))
+    }
+    is_dup <- duplicated(dt, by = by_cols) |
+      duplicated(dt, by = by_cols, fromLast = TRUE)
+    dup <- dt[is_dup, c(by_cols, "source", "value"), with = FALSE]
   }
-  dup <- dt[is_dup, c(by_cols, "source", "value"), with = FALSE]
-  dup[, .keep_source := source[1L], by = by_cols]
+  first_src <- dup[
+    !duplicated(dup, by = by_cols),
+    c(by_cols, "source"),
+    with = FALSE
+  ]
+  hit_fs <- .bc_typed_match(dup, first_src, by_cols)
+  keep_src <- first_src[["source"]][hit_fs]
+  same_mask <- !is.na(dup[["source"]]) &
+    !is.na(keep_src) &
+    dup[["source"]] == keep_src
   collided <- dup[
-    source == .keep_source,
+    same_mask,
     .(rows = .N, dropped = sum(value, na.rm = TRUE) - value[1L]),
     by = by_cols
   ][rows > 1L]
@@ -7123,58 +8428,61 @@ build_primary_production <- function(
 }
 
 .show_prod_duplicates <- function(df) {
-  ctx <- .prod_enter_polity(df, drop_legacy = TRUE)
-  df_pol <- tibble::as_tibble(ctx$dt)
+  ctx <- .prod_enter_polity(df, drop_legacy = TRUE, .copy = FALSE)
+  dt <- ctx$dt
   key_cols <- c("year", "polity_code", "item_prod_code", "unit")
-  dupes <- df_pol |>
-    dplyr::add_count(
-      dplyr::across(dplyr::all_of(key_cols)),
-      name = ".n"
-    ) |>
-    dplyr::filter(.n > 1L) |>
-    dplyr::select(!.n)
+  key_dt <- data.table::setDT(as.list(dt)[key_cols])
+  if (anyDuplicated(key_dt, by = key_cols) == 0L) {
+    dupes_dt <- dt[0L, c(key_cols, "source", "value"), with = FALSE]
+  } else {
+    is_dup <- duplicated(key_dt, by = key_cols) |
+      duplicated(key_dt, by = key_cols, fromLast = TRUE)
+    dupes_dt <- dt[is_dup, c(key_cols, "source", "value"), with = FALSE]
+  }
+  rm(key_dt)
 
-  n_keys <- dplyr::n_distinct(
-    dupes$year,
-    dupes$polity_code,
-    dupes$item_prod_code,
-    dupes$unit
-  )
+  n_keys <- if (nrow(dupes_dt) == 0L) {
+    0L
+  } else {
+    sum(!duplicated(dupes_dt, by = key_cols))
+  }
   cli::cli_alert_info(
     "{n_keys} key{?s} with competing sources found."
   )
   # A key repeating one source is not a competition (whep#650), and
   # `pivot_wider()` below then puts a list in that source's cell instead of a
   # number. Name it, so the shape is explained rather than merely warned about.
-  same_src <- dupes |>
-    dplyr::count(dplyr::across(dplyr::all_of(c(key_cols, "source")))) |>
-    dplyr::filter(n > 1L)
-  if (nrow(same_src) > 0L) {
+  same_src_n <- if (nrow(dupes_dt) == 0L) {
+    0L
+  } else {
+    sc <- dupes_dt[, list(.n_s = .N), by = c(key_cols, "source")]
+    sum(sc[[".n_s"]] > 1L)
+  }
+  if (same_src_n > 0L) {
     cli::cli_alert_warning(
-      "{nrow(same_src)} of them repeat a single {.field source}, so that
+      "{same_src_n} of them repeat a single {.field source}, so that
        cell holds a list of values rather than one number: same-source rows
        are duplicates or unsummed addends, not competitors."
     )
   }
 
-  out <- dupes |>
-    dplyr::select(
-      dplyr::all_of(key_cols),
-      source,
-      value
-    ) |>
-    dplyr::mutate(
-      .src_rank = .prod_source_rank(source)
-    ) |>
-    dplyr::arrange(
-      dplyr::across(dplyr::all_of(key_cols)),
-      .src_rank
-    ) |>
-    dplyr::select(!.src_rank) |>
+  if (nrow(dupes_dt) > 0L) {
+    data.table::set(
+      dupes_dt,
+      j = ".src_rank",
+      value = .prod_source_rank(dupes_dt[["source"]])
+    )
+    data.table::setorderv(dupes_dt, c(key_cols, ".src_rank"))
+    data.table::set(dupes_dt, j = ".src_rank", value = NULL)
+  }
+  data.table::setDF(dupes_dt)
+  attr(dupes_dt, ".internal.selfref") <- NULL
+  out <- tibble::as_tibble(dupes_dt) |>
     tidyr::pivot_wider(
       names_from = source,
       values_from = value
-    )
+    ) |>
+    whep_carry_access(df)
   .prod_exit_polity(out, ctx, keep_polity = ctx$had_polity)
 }
 

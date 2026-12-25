@@ -5532,3 +5532,187 @@ test_that(".cb_extract_prod_rows filters production rows and .with_prod_extracts
     tibble::as_tibble(without_ext)
   )
 })
+
+test_that(".int_yield_window_median matches reference on sparse, edge, and duplicate years", {
+  set.seed(11L)
+  dt <- data.table::data.table(
+    polity_code = c(rep("ESP-1800-2025", 15L), rep("FRA-1800-2025", 4L)),
+    item_prod_code = c(rep("15", 15L), rep("56", 4L)),
+    year = c(
+      c(1900L:1906L, 1909L, 1911L:1917L),
+      c(1900L, 1901L, 1901L, 1905L)
+    ),
+    yield = c(
+      c(
+        1.1,
+        2.5,
+        0.9,
+        100.0,
+        1.3,
+        NA_real_,
+        1.7,
+        2.1,
+        1.4,
+        1.8,
+        1.2,
+        1.9,
+        1.6,
+        1.5,
+        2.0
+      ),
+      c(2.0, 4.0, 6.0, 8.0)
+    )
+  )
+  ref_fn <- function(d) {
+    vapply(
+      seq_len(nrow(d)),
+      function(i) {
+        ok <- d$polity_code == d$polity_code[i] &
+          d$item_prod_code == d$item_prod_code[i] &
+          abs(d$year - d$year[i]) <= 5L
+        stats::median(d$yield[ok])
+      },
+      numeric(1L)
+    )
+  }
+  # Unique-year fast path (sorting network)
+  esp_dt <- dt[polity_code == "ESP-1800-2025"]
+  expect_identical(whep:::.int_yield_window_median(esp_dt), ref_fn(esp_dt))
+
+  # Duplicate-year fallback path
+  expect_identical(whep:::.int_yield_window_median(dt), ref_fn(dt))
+
+  # Empty input
+  expect_identical(whep:::.int_yield_window_median(dt[0L]), numeric(0L))
+})
+
+test_that("optimized build_production helpers keep caller data.table immutable and carry access", {
+  dt <- data.table::data.table(
+    year = c(2010L, 2010L),
+    area = c("Spain", "Spain"),
+    area_code = c(203L, 203L),
+    polity_code = c("ESP-1800-2025", "ESP-1800-2025"),
+    item_prod = c("Wheat", "Game meat"),
+    item_prod_code = c("15", "1163"),
+    item_cbs = c("Wheat and products", "Meat, Other"),
+    item_cbs_code = c("2511", "2735"),
+    live_anim = c(NA_character_, NA_character_),
+    live_anim_code = c(NA_character_, NA_character_),
+    unit = c("t", "t"),
+    value = c(100, 10),
+    source = c("FAOSTAT_prod", "FAOSTAT_prod")
+  )
+  attr(dt, "whep_access") <- "restricted"
+  orig <- data.table::copy(dt)
+
+  # .attach_area_label
+  lbls <- data.table::data.table(
+    polity_code = "ESP-1800-2025",
+    year = 2010,
+    area = "Spain"
+  )
+  out_lbl <- whep:::.attach_area_label(dt, lbls)
+  expect_identical(dt, orig)
+  expect_true(data.table::is.data.table(dt))
+  expect_identical(attr(out_lbl, "whep_access"), "restricted")
+
+  # .attach_production_flags (including all-NA year edge case)
+  na_fl <- data.table::data.table(
+    year = NA_integer_,
+    polity_code = "ESP-1800-2025",
+    item_prod = "Wheat",
+    item_prod_code = "15",
+    item_cbs = "Wheat and products",
+    item_cbs_code = "2511",
+    live_anim = NA_character_,
+    live_anim_code = NA_character_,
+    unit = "t",
+    fao_flag_folded = "A"
+  )
+  expect_no_warning(out_fl_na <- whep:::.attach_production_flags(dt, na_fl))
+  expect_identical(dt, orig)
+  expect_true(data.table::is.data.table(dt))
+  expect_identical(attr(out_fl_na, "whep_access"), "restricted")
+
+  # .dedup_production (unique fast path & duplicate path)
+  out_dd <- whep:::.dedup_production(dt)
+  expect_identical(dt, orig)
+  expect_true(data.table::is.data.table(dt))
+  expect_s3_class(out_dd, "tbl_df")
+  expect_null(attr(out_dd, ".internal.selfref"))
+  expect_identical(attr(out_dd, "whep_access"), "restricted")
+
+  # .add_game_meat
+  out_gm <- whep:::.add_game_meat(dt)
+  expect_identical(dt, orig)
+  expect_true(data.table::is.data.table(dt))
+  expect_equal(nrow(out_gm), 4L)
+  expect_identical(attr(out_gm, "whep_access"), "restricted")
+})
+
+test_that(".label_completed_rows, .zero_proxy_land_areas, and .finalise_primary handle edge paths", {
+  # Multi-label polity fallback in .label_completed_rows
+  pre <- tibble::tibble(
+    polity_code = c("ESP-1800-2025", "ESP-1800-2025", "ESP-1800-2025"),
+    year = c(1950L, 1961L, 1962L),
+    area = c(NA_character_, "Spain A", "Spain B")
+  )
+  out_multi <- whep:::.label_completed_rows(pre, "polity_code")
+  expect_identical(out_multi$area[1L], "Spain A")
+
+  # Single-label fast path
+  pre_single <- tibble::tibble(
+    polity_code = c("ESP-1800-2025", "ESP-1800-2025"),
+    year = c(1950L, 1961L),
+    area = c(NA_character_, "Spain")
+  )
+  out_single <- whep:::.label_completed_rows(pre_single, "polity_code")
+  expect_identical(out_single$area, c("Spain", "Spain"))
+
+  # .zero_proxy_land_areas with missing land_use column and empty rows
+  no_lu <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    area = "Spain",
+    year = 1950L,
+    Cropland = 10,
+    agriland = 0
+  )
+  expect_identical(
+    whep:::.zero_proxy_land_areas(no_lu, "polity_code"),
+    "Spain"
+  )
+  expect_identical(
+    whep:::.zero_proxy_land_areas(no_lu[0L, ], "polity_code"),
+    character()
+  )
+
+  # .finalise_primary carries access on both unique and duplicate key paths
+  wide_u <- tibble::tibble(
+    year = 2010L,
+    area = "Spain",
+    polity_code = "ESP-1800-2025",
+    item_prod = "Wheat",
+    item_prod_code = "15",
+    item_cbs = "Wheat and products",
+    item_cbs_code = "2511",
+    live_anim = NA_character_,
+    live_anim_code = NA_character_,
+    source = "FAOSTAT_prod",
+    ha = 10,
+    LU = NA_real_,
+    heads = NA_real_,
+    tonnes = 30,
+    t_ha = 3,
+    t_LU = NA_real_,
+    t_head = NA_real_
+  )
+  attr(wide_u, "whep_access") <- "restricted"
+  fin_u <- suppressMessages(whep:::.finalise_primary(wide_u))
+  expect_identical(attr(fin_u, "whep_access"), "restricted")
+
+  wide_d <- dplyr::bind_rows(wide_u, wide_u)
+  attr(wide_d, "whep_access") <- "restricted"
+  fin_d <- suppressMessages(whep:::.finalise_primary(wide_d))
+  expect_identical(attr(fin_d, "whep_access"), "restricted")
+  expect_equal(nrow(fin_d), nrow(fin_u))
+})

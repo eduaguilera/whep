@@ -748,3 +748,65 @@ testthat::test_that("Tanzania pin handles out-of-window year and missing anchor 
     class = "whep_residue_anchor_no_product"
   )
 })
+
+testthat::test_that(".add_residue_dm_content preserves many-to-one error class, caller DT immutability, and access", {
+  dt <- data.table::data.table(
+    name_biomass = c("Wheat", "Maize"),
+    value = c(100, 200)
+  )
+  attr(dt, "whep_access") <- "restricted"
+  orig <- data.table::copy(dt)
+
+  bio_ok <- tibble::tibble(
+    Name_biomass = c("Wheat", "Maize"),
+    Residue_kgDM_kgFM = c(0.86, 0.85)
+  )
+  out <- whep:::.add_residue_dm_content(dt, biomass_coefs = bio_ok)
+  testthat::expect_identical(dt, orig)
+  testthat::expect_true(data.table::is.data.table(dt))
+  testthat::expect_equal(out$residue_kgdm_kgfm, c(0.86, 0.85))
+  testthat::expect_identical(attr(out, "whep_access"), "restricted")
+
+  bio_dup <- tibble::tibble(
+    Name_biomass = c("Wheat", "Wheat"),
+    Residue_kgDM_kgFM = c(0.86, 0.87)
+  )
+  testthat::expect_error(
+    whep:::.add_residue_dm_content(dt, biomass_coefs = bio_dup),
+    class = "dplyr_error_join_relationship_many_to_one"
+  )
+  testthat::expect_error(
+    whep:::.add_residue_dm_content(dt, biomass_coefs = bio_dup),
+    class = "whep_error_residue_dm_duplicate"
+  )
+})
+
+testthat::test_that("pin residue helpers preserve caller data.table immutability and restricted access", {
+  dt_pol <- data.table::data.table(
+    area = c("Spain", "Spain"),
+    year = c(2010L, 2011L),
+    item_prod = c("Peas, dry", "Peas, dry"),
+    item_cbs = c("Straw", "Straw"),
+    value = c(10, 20)
+  )
+  attr(dt_pol, "whep_access") <- "restricted"
+  orig_pol <- data.table::copy(dt_pol)
+
+  res_pol <- suppressMessages(whep:::.resolve_pin_polity(dt_pol))
+  testthat::expect_identical(dt_pol, orig_pol)
+  testthat::expect_true(data.table::is.data.table(dt_pol))
+  testthat::expect_identical(attr(res_pol, "whep_access"), "restricted")
+
+  res_cbs <- whep:::.pin_add_cbs_code_fast(
+    res_pol,
+    name_column = "item_cbs",
+    code_column = "item_cbs_code"
+  )
+  testthat::expect_identical(attr(res_cbs, "whep_access"), "restricted")
+
+  res_leg <- whep:::.pin_attach_legacy_code(res_pol)
+  testthat::expect_identical(attr(res_leg, "whep_access"), "restricted")
+
+  res_gross <- whep:::.residue_gross_from_recovered(res_pol)
+  testthat::expect_identical(attr(res_gross, "whep_access"), "restricted")
+})

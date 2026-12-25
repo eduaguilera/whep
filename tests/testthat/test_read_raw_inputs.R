@@ -1088,3 +1088,119 @@ test_that(".filter_years avoids data.table copy for tibbles and preserves attrib
   expect_true(data.table::is.data.table(out_dt))
   expect_equal(out_dt$year, c(2005L, 2010L))
 })
+
+test_that(".fold_fao_flag_by matches .fold_fao_flag and preserves caller data.table", {
+  dt <- data.table::data.table(
+    g = c(1L, 1L, 2L, 2L, 3L, 3L, 4L, 4L, 5L),
+    fao_flag = c(
+      "A",
+      "A",
+      "A",
+      "E",
+      "A",
+      NA_character_,
+      NA_character_,
+      NA_character_,
+      "I"
+    )
+  )
+  orig <- data.table::copy(dt)
+
+  for (mode in c("ignore", "blocks")) {
+    out <- whep:::.fold_fao_flag_by(dt, by_cols = "g", unflagged = mode)
+    expect_identical(dt, orig)
+    expect_true(data.table::is.data.table(dt))
+
+    ref <- vapply(
+      out$g,
+      function(gv) {
+        xs <- dt$fao_flag[dt$g == gv]
+        if (identical(mode, "blocks") && anyNA(xs)) {
+          NA_character_
+        } else {
+          whep:::.fold_fao_flag(xs)
+        }
+      },
+      character(1L)
+    )
+    expect_identical(out$fao_flag_folded, ref)
+  }
+
+  empty_dt <- dt[0L]
+  out_empty <- whep:::.fold_fao_flag_by(empty_dt, by_cols = "g")
+  expect_equal(nrow(out_empty), 0L)
+  expect_identical(names(out_empty), c("g", "fao_flag_folded"))
+
+  all_na <- data.table::data.table(
+    g = c(1L, 1L, 2L),
+    fao_flag = c(NA_character_, NA_character_, NA_character_)
+  )
+  out_na <- whep:::.fold_fao_flag_by(
+    all_na,
+    by_cols = "g",
+    unflagged = "ignore"
+  )
+  expect_true(all(is.na(out_na$fao_flag_folded)))
+})
+
+test_that(".harmonize_element_names, .normalise_units, .rice_source_is_paddy handle fast paths", {
+  dt_el <- data.table::data.table(
+    element = c("Production", "Domestic supply quantity", "Seed", "Other")
+  )
+  out_el <- whep:::.harmonize_element_names(dt_el)
+  expect_identical(
+    out_el$element,
+    c("production", "domestic_supply", "seed", "Other")
+  )
+  expect_equal(nrow(whep:::.harmonize_element_names(dt_el[0L])), 0L)
+
+  dt_noop <- data.table::data.table(
+    unit = c("tonnes", "ha"),
+    value = c(10, 20)
+  )
+  out_noop <- whep:::.normalise_units(data.table::copy(dt_noop))
+  expect_identical(out_noop, dt_noop)
+
+  dt_scale <- data.table::data.table(
+    unit = c("1000 t", "1000 tonnes", "1000 US$", "ha"),
+    value = c(2, 3, 4, 5)
+  )
+  out_scale <- whep:::.normalise_units(dt_scale)
+  expect_equal(out_scale$value, c(2000, 3000, 4, 5))
+  expect_identical(out_scale$unit, c("tonnes", "tonnes", "kdollars", "ha"))
+
+  srcs <- c("FAOSTAT_prod", "EuropeAgriDB", "historical_x", "LUH2_cropland", NA)
+  expect_identical(
+    whep:::.rice_source_is_paddy(srcs),
+    c(TRUE, FALSE, TRUE, TRUE, FALSE)
+  )
+  expect_identical(whep:::.rice_source_is_paddy(character()), logical())
+})
+
+test_that(".correct_processed does not mutate caller data.table", {
+  proc <- data.table::data.table(
+    year = 2010L,
+    area = "Spain",
+    area_code = 203L,
+    polity_code = "ESP-1800-2025",
+    item_cbs = "Soyabean Oil",
+    item_cbs_code = 2571L,
+    element = "production",
+    value_proc = 100
+  )
+  orig <- data.table::copy(proc)
+  cbs <- tibble::tibble(
+    year = 2010L,
+    area = "Spain",
+    area_code = 203L,
+    polity_code = "ESP-1800-2025",
+    item_cbs = "Soyabeans",
+    item_cbs_code = 2555L,
+    element = "processing",
+    value = 500
+  )
+  out <- whep:::.correct_processed(proc, cbs)
+  expect_identical(proc, orig)
+  expect_true(data.table::is.data.table(proc))
+  expect_true(data.table::is.data.table(out))
+})

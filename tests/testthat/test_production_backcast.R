@@ -1239,3 +1239,161 @@ testthat::test_that("diagnose_meat_nes_backcast handles empty, missing-item, pre
     class = "rlang_error"
   )
 })
+
+testthat::test_that(".bc_median3/4/6 match stats::median across ties and permutations", {
+  set.seed(42L)
+  m3 <- matrix(sample(c(-2, 0, 1, 1, 5, 9), 300L, replace = TRUE), ncol = 3L)
+  ref3 <- apply(m3, 1L, stats::median)
+  testthat::expect_identical(
+    whep:::.bc_median3(m3[, 1L], m3[, 2L], m3[, 3L]),
+    ref3
+  )
+
+  m4 <- matrix(sample(c(-3, 0, 2, 2, 7, 11), 400L, replace = TRUE), ncol = 4L)
+  ref4 <- apply(m4, 1L, stats::median)
+  testthat::expect_identical(
+    whep:::.bc_median4(m4[, 1L], m4[, 2L], m4[, 3L], m4[, 4L]),
+    ref4
+  )
+
+  m6 <- matrix(
+    sample(c(-4, 0, 1, 1, 3, 8, 12), 600L, replace = TRUE),
+    ncol = 6L
+  )
+  ref6 <- apply(m6, 1L, stats::median)
+  testthat::expect_identical(
+    whep:::.bc_median6(
+      m6[, 1L],
+      m6[, 2L],
+      m6[, 3L],
+      m6[, 4L],
+      m6[, 5L],
+      m6[, 6L]
+    ),
+    ref6
+  )
+})
+
+testthat::test_that(".compute_robust_anchor_sd handles empty, 4/5-yr fast paths, >5-yr and dup fallbacks", {
+  empty_dt <- data.table::data.table(
+    polity_code = character(),
+    item_prod_code = character(),
+    year = integer(),
+    value = numeric(),
+    source = character(),
+    fao_flag = character()
+  )
+  testthat::expect_identical(
+    whep:::.compute_robust_anchor_sd(
+      empty_dt,
+      group_cols = c("polity_code", "item_prod_code"),
+      value_col = "value",
+      flag_col = "fao_flag"
+    ),
+    numeric(0L)
+  )
+
+  # 5-yr spike (fast path), 4-yr spike (fast path), >5-yr window (fallback),
+  # duplicate year in window (fallback), and pre-1961 historical anchor (skip).
+  dt <- data.table::data.table(
+    polity_code = c(
+      rep("ESP-1800-2025", 5L),
+      rep("FRA-1800-2025", 4L),
+      rep("DEU-1800-2025", 6L),
+      rep("ITA-1800-2025", 5L),
+      rep("PRT-1800-2025", 6L)
+    ),
+    item_prod_code = "15",
+    year = c(
+      1961L:1965L,
+      c(1961L, 1962L, 1964L, 1965L),
+      1961L:1966L,
+      c(1961L, 1961L, 1962L, 1963L, 1964L),
+      c(1955L, 1961L:1965L)
+    ),
+    value = c(
+      c(500, 100, 101, 100, 99),
+      c(400, 100, 100, 101),
+      c(500, 100, 101, 100, 99, 100),
+      c(500, 500, 100, 101, 100),
+      c(95, 500, 100, 101, 100, 99)
+    ),
+    source = c(
+      rep("FAOSTAT_prod", 20L),
+      "historical_x",
+      rep("FAOSTAT_prod", 5L)
+    ),
+    fao_flag = "A"
+  )
+
+  sd_5 <- whep:::.compute_robust_anchor_sd(
+    dt,
+    group_cols = c("polity_code", "item_prod_code"),
+    value_col = "value",
+    flag_col = "fao_flag",
+    anchor_window = 1961L:1966L
+  )
+  # ESP (5 obs), FRA (4 obs), DEU (6 obs >5 fallback), ITA (dup yr fallback)
+  # all inflate 1961 above baseline 0.03; PRT has historical_x so stays 0.03.
+  testthat::expect_gt(sd_5[1L], 0.03)
+  testthat::expect_gt(sd_5[6L], 0.03)
+  testthat::expect_gt(sd_5[10L], 0.03)
+  testthat::expect_gt(sd_5[16L], 0.03)
+  testthat::expect_equal(sd_5[22L], 0.03)
+})
+
+testthat::test_that(".attach_production_uncertainty and .finalise_prod_uncertainty keep caller DT immutable and carry access", {
+  df_dt <- data.table::data.table(
+    year = c(1950L, 1970L),
+    area = c("Spain", "Spain"),
+    polity_code = c("ESP-1800-2025", "ESP-1800-2025"),
+    item_prod = c("Wheat", "Wheat"),
+    item_prod_code = c("15", "15"),
+    item_cbs = c("Wheat and products", "Wheat and products"),
+    item_cbs_code = c("2511", "2511"),
+    live_anim = c(NA_character_, NA_character_),
+    live_anim_code = c(NA_character_, NA_character_),
+    unit = c("tonnes", "tonnes"),
+    value = c(100, 200),
+    source = c("LUH2_SSM_cropland", "FAOSTAT_prod"),
+    fao_flag = c(NA_character_, "A")
+  )
+  attr(df_dt, "whep_access") <- "restricted"
+  orig <- data.table::copy(df_dt)
+
+  # All-NA lookup years edge case must not warn.
+  na_lu <- data.table::data.table(
+    year = NA_integer_,
+    area = "Spain",
+    polity_code = "ESP-1800-2025",
+    item_prod = "Wheat",
+    item_prod_code = "15",
+    item_cbs = "Wheat and products",
+    item_cbs_code = "2511",
+    live_anim = NA_character_,
+    live_anim_code = NA_character_,
+    unit = "tonnes",
+    .sd_log = 0.25
+  )
+  testthat::expect_no_warning(
+    att_na <- whep:::.attach_production_uncertainty(df_dt, na_lu)
+  )
+  testthat::expect_identical(df_dt, orig)
+  testthat::expect_true(data.table::is.data.table(df_dt))
+  testthat::expect_identical(attr(att_na, "whep_access"), "restricted")
+
+  lu <- data.table::copy(na_lu)
+  lu[, year := 1950L]
+  att <- whep:::.attach_production_uncertainty(df_dt, lu)
+  testthat::expect_identical(df_dt, orig)
+  testthat::expect_equal(att$.backcast_sd_log, c(0.25, NA_real_))
+  testthat::expect_identical(attr(att, "whep_access"), "restricted")
+
+  att_orig <- data.table::copy(att)
+  fin <- whep:::.finalise_prod_uncertainty(att)
+  testthat::expect_identical(att, att_orig)
+  testthat::expect_true(data.table::is.data.table(att))
+  testthat::expect_s3_class(fin, "tbl_df")
+  testthat::expect_null(attr(fin, ".internal.selfref"))
+  testthat::expect_identical(attr(fin, "whep_access"), "restricted")
+})
