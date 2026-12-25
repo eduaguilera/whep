@@ -1734,3 +1734,681 @@ testthat::test_that("vectorised nbx helpers handle NA, NaN, zero rows, and multi
     "image2010_density_rank;no_grassland;no_image_grassland"
   )
 })
+
+testthat::test_that("build_n_boundary_exceedance derives surplus_n_t from surplus_kgn_ha and normalizes minimal critical", {
+  # Minimal critical layer (value + source_area_ha only) defaults metadata cleanly.
+  min_crit <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    value = 50,
+    source_area_ha = 100
+  )
+  # Surplus with surplus_kgn_ha only (no surplus_n_t): 80 kg/ha * 50 ha / 1000 = 4 t.
+  surp_rate <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~item_cbs_code, ~year, ~area_ha, ~surplus_kgn_ha,
+    0.25, 0.25, "ARM-1991-2025", 2511L,          2015L, 50,       80,
+    0.25, 0.25, "ARM-1991-2025", 2513L,          2015L, 50,       40
+  )
+  surp_mass <- dplyr::mutate(
+    surp_rate,
+    surplus_n_t = .data$surplus_kgn_ha * .data$area_ha / 1000
+  ) |>
+    dplyr::select(-"surplus_kgn_ha")
+
+  out_rate <- whep::build_n_boundary_exceedance(
+    surplus = surp_rate,
+    critical = min_crit,
+    land_use = "ara",
+    resolution = "grid",
+    actual_year = 2015L,
+    critical_reference_year = 2010L
+  )
+  out_mass <- whep::build_n_boundary_exceedance(
+    surplus = surp_mass,
+    critical = min_crit,
+    land_use = "ara",
+    resolution = "grid",
+    actual_year = 2015L,
+    critical_reference_year = 2010L
+  )
+  testthat::expect_equal(out_rate, out_mass, tolerance = 1e-12)
+  testthat::expect_equal(out_rate$actual_n_t, c(4, 2))
+  testthat::expect_equal(sum(out_rate$exceedance_n_t), 1)
+  testthat::expect_true(all(is.na(out_rate$image_region)))
+  testthat::expect_true(all(out_rate$critical_threshold == "mi"))
+
+  # Missing both surplus_n_t and surplus_kgn_ha aborts.
+  no_mass <- dplyr::select(surp_rate, -"surplus_kgn_ha")
+  testthat::expect_error(
+    whep::build_n_boundary_exceedance(
+      surplus = no_mass,
+      critical = min_crit,
+      land_use = "ara",
+      resolution = "cell",
+      actual_year = 2015L,
+      critical_reference_year = 2010L
+    ),
+    "surplus_kgn_ha"
+  )
+})
+
+testthat::test_that("build_n_boundary_exceedance validates arguments, years, critical metadata, and coordinates", {
+  surp <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    polity_code = "ARM-1991-2025",
+    item_cbs_code = 2511L,
+    year = 2015L,
+    area_ha = 50,
+    surplus_n_t = 4,
+    n_input_std_t = 4
+  )
+  crit <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    value = 50,
+    source_area_ha = 100,
+    image_region = 11L,
+    critical_var = "critical_n_surplus",
+    critical_land_use = "ara",
+    critical_threshold = "mi",
+    critical_year = 2010L
+  )
+
+  # Missing surplus or critical.
+  testthat::expect_error(
+    whep::build_n_boundary_exceedance(
+      surplus = NULL,
+      critical = crit,
+      actual_year = 2015L,
+      critical_reference_year = 2010L
+    ),
+    "required"
+  )
+  testthat::expect_error(
+    whep::build_n_boundary_exceedance(
+      surplus = surp,
+      critical = NULL,
+      actual_year = 2015L,
+      critical_reference_year = 2010L
+    ),
+    "required"
+  )
+  # Invalid metric / scenario.
+  testthat::expect_error(
+    whep::build_n_boundary_exceedance(surp, crit, metric = "bogus"),
+    "metric"
+  )
+  testthat::expect_error(
+    whep::build_n_boundary_exceedance(
+      surp,
+      crit,
+      allocation_scenario = "bogus"
+    ),
+    "allocation_scenario"
+  )
+  # Invalid actual_year / critical_reference_year / critical$critical_year.
+  testthat::expect_error(
+    whep::build_n_boundary_exceedance(
+      surp,
+      crit,
+      actual_year = 2016L,
+      critical_reference_year = 2010L
+    ),
+    "actual_year"
+  )
+  testthat::expect_error(
+    whep::build_n_boundary_exceedance(
+      surp,
+      crit,
+      actual_year = c(2015L, 2016L),
+      critical_reference_year = 2010L
+    ),
+    "actual_year"
+  )
+  testthat::expect_error(
+    whep::build_n_boundary_exceedance(
+      surp,
+      crit,
+      actual_year = 2015L,
+      critical_reference_year = 2015L
+    ),
+    "2010"
+  )
+  testthat::expect_error(
+    whep::build_n_boundary_exceedance(
+      surp,
+      dplyr::mutate(crit, critical_year = 2015L),
+      actual_year = 2015L,
+      critical_reference_year = 2010L
+    ),
+    "2010"
+  )
+  # Mismatched impact_scope, critical_var, critical_land_use.
+  testthat::expect_error(
+    whep::build_n_boundary_exceedance(
+      surp,
+      crit,
+      impact_scope = "gw",
+      actual_year = 2015L,
+      critical_reference_year = 2010L
+    ),
+    "impact scope"
+  )
+  testthat::expect_error(
+    whep::build_n_boundary_exceedance(
+      surp,
+      crit,
+      metric = "input",
+      actual_year = 2015L,
+      critical_reference_year = 2010L
+    ),
+    "critical_n_input"
+  )
+  testthat::expect_error(
+    whep::build_n_boundary_exceedance(
+      surp,
+      dplyr::mutate(crit, critical_land_use = "igl"),
+      land_use = "ara",
+      actual_year = 2015L,
+      critical_reference_year = 2010L
+    ),
+    "land_use"
+  )
+  # Invalid source_area_ha, image_region, and out-of-range coordinates.
+  testthat::expect_error(
+    whep::build_n_boundary_exceedance(
+      surp,
+      dplyr::mutate(crit, source_area_ha = -10),
+      actual_year = 2015L,
+      critical_reference_year = 2010L
+    ),
+    "non-negative"
+  )
+  testthat::expect_error(
+    whep::build_n_boundary_exceedance(
+      surp,
+      dplyr::mutate(crit, source_area_ha = Inf),
+      actual_year = 2015L,
+      critical_reference_year = 2010L
+    ),
+    "non-negative"
+  )
+  testthat::expect_error(
+    whep::build_n_boundary_exceedance(
+      surp,
+      dplyr::mutate(crit, image_region = 27L),
+      actual_year = 2015L,
+      critical_reference_year = 2010L
+    ),
+    "1--26"
+  )
+  testthat::expect_error(
+    whep::build_n_boundary_exceedance(
+      dplyr::mutate(surp, lon = 180.25),
+      crit,
+      actual_year = 2015L,
+      critical_reference_year = 2010L
+    ),
+    "0.5-degree"
+  )
+  testthat::expect_error(
+    whep::build_n_boundary_exceedance(
+      dplyr::mutate(surp, lat = NA_real_),
+      crit,
+      actual_year = 2015L,
+      critical_reference_year = 2010L
+    ),
+    "0.5-degree"
+  )
+})
+
+testthat::test_that("unsplit negative_critical = 'clamp' satisfies within-boundary and overshoot invariants", {
+  # Four cells covering negative/positive critical x negative/positive actual + NA critical.
+  surp <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~item_cbs_code, ~year, ~area_ha, ~surplus_n_t,
+    0.25, 0.25, "ARM-1991-2025", 2511L,          2015L, 50,       3,
+    0.25, 0.25, "ARM-1991-2025", 2513L,          2015L, 50,       1,
+    0.75, 0.25, "ARM-1991-2025", 2511L,          2015L, 50,       -3,
+    1.25, 0.25, "ARM-1991-2025", 2511L,          2015L, 50,       6,
+    1.75, 0.25, "ARM-1991-2025", 2511L,          2015L, 50,       2
+  )
+  crit <- tibble::tribble(
+    ~lon, ~lat, ~value,   ~source_area_ha, ~image_region,
+    0.25, 0.25, -20,      100,             11L,
+    0.75, 0.25, -20,      100,             11L,
+    1.25, 0.25, 50,       100,             11L,
+    1.75, 0.25, NA_real_, 100,             11L
+  )
+
+  keep_c <- whep::build_n_boundary_exceedance(
+    surp,
+    crit,
+    land_use = "ara",
+    resolution = "cell",
+    actual_year = 2015L,
+    critical_reference_year = 2010L,
+    negative_critical = "keep"
+  )
+  clamp_c <- whep::build_n_boundary_exceedance(
+    surp,
+    crit,
+    land_use = "ara",
+    resolution = "cell",
+    actual_year = 2015L,
+    critical_reference_year = 2010L,
+    negative_critical = "clamp"
+  )
+  clamp_g <- whep::build_n_boundary_exceedance(
+    surp,
+    crit,
+    land_use = "ara",
+    resolution = "grid",
+    actual_year = 2015L,
+    critical_reference_year = 2010L,
+    negative_critical = "clamp"
+  )
+
+  # Clamp preserves deposited rate in source_critical_kgn_ha, floors negatives to 0, keeps NA missing.
+  testthat::expect_identical(
+    clamp_c$source_critical_kgn_ha,
+    c(-20, -20, 50, NA_real_)
+  )
+  testthat::expect_identical(clamp_c$critical_kgn_ha, c(0, 0, 50, NA_real_))
+  testthat::expect_identical(
+    clamp_c$coverage_state[4L],
+    "missing_critical"
+  )
+  valid <- clamp_c$coverage_state == "valid"
+  testthat::expect_true(all(
+    clamp_c$cell_positive_overshoot_n_t[valid] <=
+      keep_c$cell_positive_overshoot_n_t[valid] + 1e-12
+  ))
+
+  # Algebraic invariant on every defined crop row: exceedance + within_boundary == actual.
+  testthat::expect_equal(
+    clamp_g$exceedance_n_t + clamp_g$within_boundary_n_t,
+    clamp_g$actual_n_t,
+    tolerance = 1e-12
+  )
+  by_cell <- dplyr::summarise(
+    clamp_g,
+    wb = sum(.data$within_boundary_n_t),
+    act = dplyr::first(.data$cell_actual_n_t),
+    crit = dplyr::first(.data$cell_critical_n_t),
+    .by = "lon"
+  )
+  testthat::expect_equal(
+    by_cell$wb,
+    pmin(by_cell$act, by_cell$crit),
+    tolerance = 1e-12
+  )
+  # Cell 0.25 (actual +4, clamped crit 0) -> wb = 0; cell 0.75 (actual -3, crit 0) -> wb = -3.
+  testthat::expect_equal(by_cell$wb[by_cell$lon == 0.25], 0)
+  testthat::expect_equal(by_cell$wb[by_cell$lon == 0.75], -3)
+})
+
+testthat::test_that("binding validation guards mismatches and supports clamp and non-mi scopes", {
+  surp <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    polity_code = "ARM-1991-2025",
+    item_cbs_code = 2511L,
+    year = 2015L,
+    area_ha = 100,
+    surplus_n_t = 4
+  )
+  crit_mi <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    value = -20,
+    source_area_ha = 100,
+    image_region = 11L,
+    critical_var = "critical_n_surplus",
+    critical_land_use = "ara",
+    critical_threshold = "mi",
+    critical_year = 2010L
+  )
+  cid <- whep:::.nbx_add_cell_key(crit_mi, "test")$cell_id
+  binding_ok <- tibble::tibble(
+    cell_id = cid,
+    binding_threshold = "surface_water",
+    binding_matches_mi = TRUE,
+    critical_mi_kgn_ha = -20,
+    critical_land_use = "ara"
+  )
+
+  # Under negative_critical = "clamp", binding still matches unclamped source_critical_kgn_ha.
+  res_clamp <- whep::build_n_boundary_exceedance(
+    surp,
+    crit_mi,
+    land_use = "ara",
+    resolution = "cell",
+    actual_year = 2015L,
+    critical_reference_year = 2010L,
+    negative_critical = "clamp",
+    binding = binding_ok
+  )
+  testthat::expect_identical(res_clamp$binding_threshold, "surface_water")
+  testthat::expect_true(res_clamp$binding_matches_mi)
+
+  # Non-mi scope ("gw") does not compare critical_mi_kgn_ha against gw value.
+  crit_gw <- dplyr::mutate(crit_mi, value = 40, critical_threshold = "gw")
+  res_gw <- whep::build_n_boundary_exceedance(
+    surp,
+    crit_gw,
+    land_use = "ara",
+    impact_scope = "gw",
+    resolution = "cell",
+    actual_year = 2015L,
+    critical_reference_year = 2010L,
+    binding = binding_ok
+  )
+  testthat::expect_identical(res_gw$binding_threshold, "surface_water")
+
+  # Failure branches: missing col, wrong land_use, duplicate cell_id, mi value mismatch.
+  testthat::expect_error(
+    whep::build_n_boundary_exceedance(
+      surp,
+      crit_mi,
+      land_use = "ara",
+      resolution = "cell",
+      actual_year = 2015L,
+      critical_reference_year = 2010L,
+      binding = dplyr::select(binding_ok, -"binding_threshold")
+    ),
+    "binding_threshold"
+  )
+  testthat::expect_error(
+    whep::build_n_boundary_exceedance(
+      surp,
+      crit_mi,
+      land_use = "ara",
+      resolution = "cell",
+      actual_year = 2015L,
+      critical_reference_year = 2010L,
+      binding = dplyr::mutate(binding_ok, critical_land_use = "all")
+    ),
+    "land_use"
+  )
+  testthat::expect_error(
+    whep::build_n_boundary_exceedance(
+      surp,
+      crit_mi,
+      land_use = "ara",
+      resolution = "cell",
+      actual_year = 2015L,
+      critical_reference_year = 2010L,
+      binding = dplyr::bind_rows(binding_ok, binding_ok)
+    ),
+    "duplicate"
+  )
+  testthat::expect_error(
+    whep::build_n_boundary_exceedance(
+      surp,
+      crit_mi,
+      land_use = "ara",
+      resolution = "cell",
+      actual_year = 2015L,
+      critical_reference_year = 2010L,
+      binding = dplyr::mutate(binding_ok, critical_mi_kgn_ha = 99)
+    ),
+    "critical_mi_kgn_ha"
+  )
+})
+
+testthat::test_that("grassland-split validation covers class/budget/layer defects and edge states", {
+  base_cls <- .gs_classes()
+  cls_2015 <- base_cls[base_cls$year == 2015L, ]
+  bad_cases <- list(
+    dplyr::mutate(base_cls, cell_id = .data$cell_id + 1L),
+    dplyr::bind_rows(base_cls, cls_2015[1L, ]),
+    dplyr::mutate(base_cls, method_grassland_split = "invented"),
+    dplyr::mutate(base_cls, image_class_2010 = "savanna"),
+    dplyr::mutate(base_cls, a_crop_ha = -1),
+    dplyr::mutate(
+      base_cls,
+      whep_grass_ha = dplyr::if_else(
+        .data$method_grassland_split == "no_image_grassland",
+        -5,
+        .data$whep_grass_ha
+      )
+    ),
+    dplyr::mutate(
+      base_cls,
+      grass_ha_image = dplyr::if_else(
+        .data$method_grassland_split == "no_image_grassland",
+        10,
+        .data$grass_ha_image
+      )
+    ),
+    dplyr::mutate(
+      base_cls,
+      image_class_2010 = dplyr::if_else(
+        .data$cell_id == .gs_cell_id("A"),
+        NA_character_,
+        .data$image_class_2010
+      )
+    )
+  )
+  for (bad_cls in bad_cases) {
+    testthat::expect_error(
+      .gs_run("cell", grassland = .gs_grassland(classes = bad_cls)),
+      class = "whep_nbx_grassland_bad_classes"
+    )
+  }
+
+  # Duplicated cell_id in extensive_budget and in critical_ara.
+  dup_bud <- dplyr::bind_rows(.gs_budget(), .gs_budget()[1L, ])
+  testthat::expect_error(
+    .gs_run("cell", grassland = .gs_grassland(budget = dup_bud)),
+    class = "whep_nbx_grassland_bad_budget"
+  )
+  dup_ara <- .gs_grassland()
+  dup_ara$critical_ara <- dplyr::bind_rows(
+    dup_ara$critical_ara,
+    dup_ara$critical_ara[1L, ]
+  )
+  testthat::expect_error(
+    .gs_run("cell", grassland = dup_ara),
+    class = "whep_nbx_grassland_bad_layer"
+  )
+
+  # critical_ara with critical_kgn_ha instead of value works cleanly.
+  alt_ara <- .gs_grassland()
+  alt_ara$critical_ara <- dplyr::rename(
+    alt_ara$critical_ara,
+    critical_kgn_ha = "value"
+  )
+  out_alt <- suppressMessages(.gs_run("cell", grassland = alt_ara))
+  testthat::expect_equal(out_alt, .gs_split("cell"), tolerance = 1e-12)
+
+  # Unclassified cropland cell G missing its ara_rate reports missing_critical.
+  no_g_ara <- .gs_grassland()
+  no_g_ara$critical_ara <- dplyr::filter(
+    no_g_ara$critical_ara,
+    .data$lon != .gs_lon()[["G"]]
+  )
+  out_nog <- suppressMessages(.gs_run("cell", grassland = no_g_ara))
+  g_row <- .gs_cell(out_nog, "G")
+  testthat::expect_identical(g_row$managed_coverage_state, "missing_critical")
+  testthat::expect_identical(g_row$method_allowance_managed, "none")
+  testthat::expect_identical(g_row$coverage_state, "missing_critical")
+
+  # NA actual pressure in one row of split cell B yields missing_actual cleanly.
+  na_surp <- .gs_surplus()
+  b_idx <- which(na_surp$lon == .gs_lon()[["B"]])[1L]
+  na_surp$surplus_n_t[b_idx] <- NA_real_
+  out_na <- suppressMessages(whep::build_n_boundary_exceedance(
+    surplus = na_surp,
+    critical = .gs_critical(),
+    land_use = "all",
+    resolution = "cell",
+    actual_year = 2015L,
+    critical_reference_year = 2010L,
+    grassland = .gs_grassland()
+  ))
+  b_na <- .gs_cell(out_na, "B")
+  testthat::expect_identical(b_na$coverage_state, "missing_actual")
+  testthat::expect_true(is.na(b_na$managed_actual_n_t))
+  testthat::expect_true(is.na(b_na$extensive_actual_n_t))
+
+  # Split + regime_comparison = "separate" + rowless extensive component reconciles.
+  sep_surp <- dplyr::filter(
+    .gs_surplus(),
+    !(.data$lon == .gs_lon()[["B"]] & .data$item_cbs_code == 3000L)
+  ) |>
+    dplyr::mutate(water_regime = "rainfed")
+  sep_cell <- suppressMessages(whep::build_n_boundary_exceedance(
+    surplus = sep_surp,
+    critical = .gs_critical(),
+    land_use = "all",
+    resolution = "cell",
+    actual_year = 2015L,
+    critical_reference_year = 2010L,
+    grassland = .gs_grassland(),
+    regime_comparison = "separate"
+  ))
+  sep_grid <- suppressMessages(whep::build_n_boundary_exceedance(
+    surplus = sep_surp,
+    critical = .gs_critical(),
+    land_use = "all",
+    resolution = "grid",
+    actual_year = 2015L,
+    critical_reference_year = 2010L,
+    grassland = .gs_grassland(),
+    regime_comparison = "separate"
+  ))
+  valid_sc <- dplyr::filter(sep_cell, .data$coverage_state == "valid")
+  testthat::expect_equal(
+    sum(sep_grid$critical_n_t) + sum(sep_grid$unallocated_critical_n_t),
+    sum(valid_sc$cell_critical_n_t),
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    sum(sep_grid$exceedance_n_t) +
+      sum(sep_grid$unallocated_positive_overshoot_n_t),
+    sum(valid_sc$cell_positive_overshoot_n_t),
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("zero-row filtered surplus, data.table inputs, NA-key aggregate, and pathway helpers work cleanly", {
+  # 1. 0-row filtered surplus across all resolutions (netted, separate, and split).
+  grass_only <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    polity_code = "ARM-1991-2025",
+    item_cbs_code = 3000L,
+    year = 2015L,
+    water_regime = "rainfed",
+    area_ha = 50,
+    surplus_n_t = 4
+  )
+  crit_ara <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    value = 50,
+    source_area_ha = 100,
+    image_region = 11L,
+    critical_var = "critical_n_surplus",
+    critical_land_use = "ara",
+    critical_threshold = "mi",
+    critical_year = 2010L
+  )
+  for (rc in c("netted", "separate")) {
+    c0 <- whep::build_n_boundary_exceedance(
+      grass_only,
+      crit_ara,
+      land_use = "ara",
+      resolution = "cell",
+      actual_year = 2015L,
+      critical_reference_year = 2010L,
+      regime_comparison = rc
+    )
+    testthat::expect_identical(nrow(c0), 1L)
+    testthat::expect_identical(c0$coverage_state, "missing_actual")
+    for (res in c("grid", "polity", "country", "image_region")) {
+      r0 <- whep::build_n_boundary_exceedance(
+        grass_only,
+        crit_ara,
+        land_use = "ara",
+        resolution = res,
+        actual_year = 2015L,
+        critical_reference_year = 2010L,
+        regime_comparison = rc
+      )
+      testthat::expect_identical(nrow(r0), 0L)
+    }
+  }
+
+  # 2. data.table inputs remain immutable across unsplit and split runs.
+  dt_s <- data.table::as.data.table(.gs_surplus())
+  dt_c <- data.table::as.data.table(.gs_critical())
+  dt_g <- lapply(.gs_grassland(), data.table::as.data.table)
+  snap_s <- serialize(dt_s, NULL)
+  snap_c <- serialize(dt_c, NULL)
+  snap_g <- lapply(dt_g, serialize, NULL)
+  out_dt <- suppressMessages(whep::build_n_boundary_exceedance(
+    surplus = dt_s,
+    critical = dt_c,
+    land_use = "all",
+    resolution = "grid",
+    actual_year = 2015L,
+    critical_reference_year = 2010L,
+    grassland = dt_g
+  ))
+  testthat::expect_identical(serialize(dt_s, NULL), snap_s)
+  testthat::expect_identical(serialize(dt_c, NULL), snap_c)
+  for (nm in names(dt_g)) {
+    testthat::expect_identical(serialize(dt_g[[nm]], NULL), snap_g[[nm]])
+  }
+  testthat::expect_null(attr(out_dt, ".internal.selfref", exact = TRUE))
+  testthat::expect_equal(out_dt, .gs_split("grid"), tolerance = 1e-12)
+
+  # 3. .nbx_aggregate handles NA keys (cell_residual rows) with multi-method collapse.
+  na_key_tbl <- tibble::tribble(
+    ~polity_code,    ~item_cbs_code, ~year, ~actual_n_t, ~method_grassland_split,
+    NA_character_,   NA_integer_,    2015L, 0,           "no_grassland",
+    "ESP-1800-2025", 2511L,          2015L, 1,           "b_method",
+    NA_character_,   NA_integer_,    2015L, 0,           "image2010_density_rank",
+    "ESP-1800-2025", 2511L,          2015L, 2,           "a_method"
+  )
+  agg_na <- whep:::.nbx_aggregate(
+    na_key_tbl,
+    c("polity_code", "item_cbs_code", "year")
+  )
+  testthat::expect_identical(nrow(agg_na), 2L)
+  testthat::expect_identical(
+    agg_na$method_grassland_split,
+    c("image2010_density_rank;no_grassland", "a_method;b_method")
+  )
+
+  # 4. .n_join_critical_complete passes on covered or zero-area rows, aborts on uncovered positive area.
+  x_cov <- tibble::tribble(
+    ~lon, ~lat, ~area_ha,
+    0.25, 0.25, 10,
+    0.75, 0.25, 0
+  )
+  c_cov <- tibble::tibble(lon = 0.25, lat = 0.25, crit = 50)
+  j_ok <- whep:::.n_join_critical_complete(x_cov, c_cov, "crit", "test_layer")
+  testthat::expect_equal(j_ok$crit, c(50, NA_real_))
+
+  x_uncov <- tibble::tribble(
+    ~lon, ~lat, ~area_ha,
+    0.25, 0.25, 10,
+    0.75, 0.25, 25
+  )
+  testthat::expect_error(
+    whep:::.n_join_critical_complete(x_uncov, c_cov, "crit", "test_layer"),
+    "0.75, 0.25"
+  )
+
+  # 5. .n_exceed_split covers all regimes and obeys [0, 1] bounds.
+  act_v <- c(-5, 0, 10, 50, 100, 20, NA_real_)
+  crt_v <- c(10, 10, 50, 50, 40, -10, 10)
+  sp <- whep:::.n_exceed_split(act_v, crt_v)
+  testthat::expect_equal(sp[1:6], c(0, 0, 0, 0, 0.6, 1), tolerance = 1e-12)
+  testthat::expect_true(is.na(sp[7L]))
+  testthat::expect_true(all(sp[1:6] >= 0 & sp[1:6] <= 1))
+})

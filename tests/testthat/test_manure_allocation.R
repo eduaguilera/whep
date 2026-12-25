@@ -983,3 +983,435 @@ test_that("manure allocation preserves data.table immutability, provenance, and 
   expect_equal(slim_sum$field_available_n, c(130, 15))
   expect_equal(slim_sum$balanced, c(TRUE, FALSE))
 })
+
+test_that("subnational allocation redistributes clamped excess by room and harmonizes keys", {
+  # Two years, two territories, non-NA integer sub_territory, and double year in
+  # crops/grass to exercise .ma_norm_sub(), .ma_harmonize_key_pair(), and
+  # second-pass room-weighted crop redistribution.
+  app_sub <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~stream,     ~manure_type, ~applied_n, ~applied_c, ~applied_vs,
+    2019L, "ESP",      1L,             "collected", "Solid",      60,         600,        30,
+    2019L, "ESP",      1L,             "collected", "Liquid",     40,         300,        20,
+    2019L, "ESP",      1L,             "grazing",   "Excreta",    15,         225,        9,
+    2019L, "ESP",      2L,             "collected", "Solid",      50,         500,        25,
+    2020L, "FRA",      1L,             "collected", "Liquid",     30,         240,        15
+  )
+  # Cell (2019, ESP, 1): collected = 100, weights 50:30:20, caps (f=1):
+  #   barley cap 20 -> pass 1 gives 50 clamped to 20 (excess = 30, room = 0)
+  #   wheat  cap 60 -> pass 1 gives 30 (room = 30)
+  #   maize  cap 80 -> pass 1 gives 20 (room = 60)
+  #   pass 2 splits 30 by room 30:60 -> +10 to wheat (40), +20 to maize (40).
+  crops_sub <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~crop,    ~manure_n_receptivity, ~crop_n_cap,
+    2019,  "ESP",      1L,             "barley", 50,                    20,
+    2019,  "ESP",      1L,             "wheat",  30,                    60,
+    2019,  "ESP",      1L,             "maize",  20,                    80,
+    2019,  "ESP",      2L,             "barley", 10,                    30,
+    2020,  "FRA",      1L,             "wheat",  10,                    50
+  )
+  grass_sub <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~grass_n_cap,
+    2019,  "ESP",      1L,             10,
+    2019,  "ESP",      2L,             12,
+    2020,  "FRA",      1L,             5
+  )
+
+  res <- suppressWarnings(whep::allocate_manure_to_land(
+    app_sub,
+    list(crops = crops_sub, grass = grass_sub),
+    options = list(
+      cap_method = "realised_removal",
+      f_n_tolerance = 1.0,
+      disposal_method = "polity_room"
+    )
+  ))
+
+  expect_true(all(res$method_cap == "realised_removal"))
+  expect_true(all(res$disposal_method == "polity_room"))
+  expect_type(res$sub_territory, "character")
+
+  c1_crop <- res |>
+    dplyr::filter(
+      .data$year == 2019L,
+      .data$territory == "ESP",
+      .data$sub_territory == "1",
+      .data$land_use == "Cropland"
+    ) |>
+    dplyr::summarise(n = sum(.data$applied_n), .by = "crop")
+  expect_equal(c1_crop$n[c1_crop$crop == "barley"], 20, tolerance = 1e-12)
+  expect_equal(c1_crop$n[c1_crop$crop == "wheat"], 40, tolerance = 1e-12)
+  expect_equal(c1_crop$n[c1_crop$crop == "maize"], 40, tolerance = 1e-12)
+
+  # Cell (2019, ESP, 2): 50 collected -> 30 crop, 12 grass spill, 8 over_cap.
+  c2_rows <- dplyr::filter(
+    res,
+    .data$year == 2019L,
+    .data$territory == "ESP",
+    .data$sub_territory == "2"
+  )
+  expect_equal(
+    sum(c2_rows$applied_n[c2_rows$land_use == "Grassland"]),
+    12,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    sum(c2_rows$applied_n[c2_rows$over_cap]),
+    8,
+    tolerance = 1e-12
+  )
+  expect_true(all(c2_rows$land_use[c2_rows$over_cap] == "Cropland"))
+
+  # Mass conservation per (year, territory, sub_territory) and per manure_type.
+  ledger <- whep::summarize_manure_fates(
+    res,
+    group_by = c("year", "territory", "sub_territory"),
+    field_available = app_sub
+  )
+  expect_true(all(ledger$balanced))
+  expect_equal(sum(res$applied_n), sum(app_sub$applied_n), tolerance = 1e-12)
+  expect_equal(sum(res$applied_c), sum(app_sub$applied_c), tolerance = 1e-12)
+  expect_equal(sum(res$applied_vs), sum(app_sub$applied_vs), tolerance = 1e-12)
+
+  # data.table subnational inputs with integer sub_territory remain immutable.
+  app_dt <- data.table::as.data.table(app_sub)
+  crop_dt <- data.table::as.data.table(crops_sub)
+  grass_dt <- data.table::as.data.table(grass_sub)
+  snap_a <- serialize(app_dt, NULL)
+  snap_c <- serialize(crop_dt, NULL)
+  snap_g <- serialize(grass_dt, NULL)
+  res_dt <- suppressWarnings(whep::allocate_manure_to_land(
+    app_dt,
+    list(crops = crop_dt, grass = grass_dt),
+    options = list(
+      cap_method = "realised_removal",
+      f_n_tolerance = 1.0,
+      disposal_method = "polity_room"
+    )
+  ))
+  expect_identical(serialize(app_dt, NULL), snap_a)
+  expect_identical(serialize(crop_dt, NULL), snap_c)
+  expect_identical(serialize(grass_dt, NULL), snap_g)
+  expect_equal(res_dt, res, tolerance = 1e-12)
+})
+
+test_that("fixed_ceiling custom rate applies to crops and grass without f_n_tolerance", {
+  crops <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~crop,    ~crop_area_ha, ~manure_n_receptivity,
+    2020L, "ESP",      NA_character_,  "barley", 500,           6,
+    2020L, "ESP",      NA_character_,  "wheat",  400,           4
+  )
+  grass <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~grass_area_ha,
+    2020L, "ESP",      NA_character_,  100
+  )
+  # 100 kg N/ha -> barley 50 t, wheat 40 t (sum 90 t), grass 10 t, residual 10 t.
+  # Setting f_n_tolerance = 5 must NOT alter fixed_ceiling caps.
+  res <- suppressWarnings(whep::allocate_manure_to_land(
+    .toy_applied(),
+    list(crops = crops, grass = grass),
+    options = list(
+      cap_method = "fixed_ceiling",
+      fixed_ceiling_kg_ha = 100,
+      f_n_tolerance = 5
+    )
+  ))
+  crop_rows <- dplyr::filter(
+    res,
+    .data$land_use == "Cropland",
+    !.data$over_cap
+  )
+  expect_equal(crop_rows$applied_n[crop_rows$crop == "barley"], 50)
+  expect_equal(crop_rows$applied_n[crop_rows$crop == "wheat"], 40)
+  spill <- dplyr::filter(
+    res,
+    .data$land_use == "Grassland",
+    .data$source_stream == "collected"
+  )
+  expect_equal(spill$applied_n, 10)
+  expect_equal(sum(res$applied_n[res$over_cap]), 10)
+  expect_equal(sum(res$applied_n), 130, tolerance = 1e-12)
+})
+
+test_that("factor and multi-type grazing streams conserve mass per manure_type", {
+  app_mt <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~stream,     ~manure_type, ~applied_n, ~applied_c, ~applied_vs,
+    2020L, "ESP",      NA_character_,  "collected", "Solid",      80,         800,        40,
+    2020L, "ESP",      NA_character_,  "collected", "Liquid",     30,         270,        18,
+    2020L, "ESP",      NA_character_,  "grazing",   "Excreta",    15,         285,        9,
+    2020L, "ESP",      NA_character_,  "grazing",   "Solid",      5,          95,         3
+  )
+  app_mt$manure_type <- factor(
+    app_mt$manure_type,
+    levels = c("Excreta", "Solid", "Liquid")
+  )
+  res <- whep::allocate_manure_to_land(app_mt, .toy_gridded())
+  by_mt <- dplyr::summarise(
+    res,
+    applied_n = sum(.data$applied_n),
+    .by = "manure_type"
+  )
+  expect_equal(
+    by_mt$applied_n[by_mt$manure_type == "Solid"],
+    85,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    by_mt$applied_n[by_mt$manure_type == "Liquid"],
+    30,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    by_mt$applied_n[by_mt$manure_type == "Excreta"],
+    15,
+    tolerance = 1e-12
+  )
+  graz <- dplyr::filter(res, .data$source_stream == "grazing")
+  expect_setequal(graz$manure_type, c("Excreta", "Solid"))
+  expect_equal(sum(res$applied_n), 130, tolerance = 1e-12)
+  expect_equal(sum(res$applied_c), 1450, tolerance = 1e-12)
+  expect_equal(sum(res$applied_vs), 70, tolerance = 1e-12)
+})
+
+test_that("allocate_manure_to_land handles zero-row layers, NA grass cap, zero mass, and 5% warn boundary", {
+  # 0-row crops with positive collected manure routes through grass/disposal.
+  res_zc <- suppressWarnings(whep::allocate_manure_to_land(
+    .toy_applied(),
+    list(crops = .toy_crops()[0L, ], grass = .toy_grass(cap = 50))
+  ))
+  expect_equal(sum(res_zc$applied_n), 130, tolerance = 1e-12)
+  expect_equal(
+    sum(res_zc$applied_n[
+      res_zc$land_use == "Grassland" & res_zc$source_stream == "collected"
+    ]),
+    60,
+    tolerance = 1e-12
+  )
+  expect_equal(sum(res_zc$applied_n[res_zc$over_cap]), 50, tolerance = 1e-12)
+
+  # 0-row grass behaves like grass = NULL (does not trigger join guard).
+  res_zg <- whep::allocate_manure_to_land(
+    .toy_applied(),
+    list(crops = .toy_crops(), grass = .toy_grass()[0L, ])
+  )
+  res_ng <- whep::allocate_manure_to_land(
+    .toy_applied(),
+    list(crops = .toy_crops())
+  )
+  expect_identical(res_zg, res_ng)
+
+  # NA grass_n_cap joins cleanly and coalesces to 0 capacity without dropping N.
+  res_nag <- whep::allocate_manure_to_land(
+    .toy_applied(),
+    .toy_gridded(grass_cap = NA_real_)
+  )
+  expect_identical(res_nag, res_ng)
+
+  # All-zero applied_n produces clean 0-row output schema.
+  zero_app <- dplyr::mutate(
+    .toy_applied(),
+    applied_n = 0,
+    applied_c = 0,
+    applied_vs = 0
+  )
+  res_zero <- whep::allocate_manure_to_land(zero_app, .toy_gridded())
+  expect_identical(nrow(res_zero), 0L)
+  expect_true(all(
+    c("land_use", "manure_type", "applied_n", "over_cap") %in% names(res_zero)
+  ))
+
+  # 5% disposal warning boundary: 5.0% stays silent, 5.1% warns.
+  app_100 <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~stream,     ~applied_n, ~applied_c, ~applied_vs,
+    2020L, "ESP",      NA_character_,  "collected", 100,        1000,       50
+  )
+  crop_at_5 <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~crop,    ~manure_n_receptivity, ~crop_n_cap,
+    2020L, "ESP",      NA_character_,  "barley", 1,                     95
+  )
+  expect_no_warning(whep::allocate_manure_to_land(
+    app_100,
+    list(crops = crop_at_5),
+    options = list(f_n_tolerance = 1.0)
+  ))
+  crop_over_5 <- dplyr::mutate(crop_at_5, crop_n_cap = 94.9)
+  expect_warning(
+    whep::allocate_manure_to_land(
+      app_100,
+      list(crops = crop_over_5),
+      options = list(f_n_tolerance = 1.0)
+    ),
+    "ESP"
+  )
+})
+
+test_that("allocate_manure_to_land aborts on missing cols, NA stream, invalid manure_type, and layer cols", {
+  expect_error(
+    whep::allocate_manure_to_land(
+      dplyr::select(.toy_applied(), -"applied_vs"),
+      .toy_gridded()
+    ),
+    "applied_vs"
+  )
+  na_stream <- .toy_applied()
+  na_stream$stream[1L] <- NA_character_
+  expect_error(
+    whep::allocate_manure_to_land(na_stream, .toy_gridded()),
+    "stream"
+  )
+  bad_mt <- .toy_applied_multitype()
+  bad_mt$manure_type[1L] <- "Slurry"
+  expect_error(
+    whep::allocate_manure_to_land(bad_mt, .toy_gridded()),
+    "manure_type"
+  )
+  expect_error(
+    whep::allocate_manure_to_land(
+      .toy_applied(),
+      .toy_gridded(),
+      options = list(method = "crop_n_demand")
+    ),
+    "crop_n_demand"
+  )
+  expect_error(
+    whep::allocate_manure_to_land(
+      .toy_applied(),
+      list(crops = dplyr::select(.toy_crops(), -"crop_area_ha")),
+      options = list(cap_method = "fixed_ceiling")
+    ),
+    "crop_area_ha"
+  )
+  expect_error(
+    whep::allocate_manure_to_land(
+      .toy_applied(),
+      list(
+        crops = .toy_crops(),
+        grass = dplyr::select(.toy_grass(), -"grass_area_ha")
+      ),
+      options = list(cap_method = "fixed_ceiling")
+    ),
+    "grass_area_ha"
+  )
+  expect_error(
+    whep::allocate_manure_to_land(
+      .toy_applied(),
+      list(
+        crops = .toy_crops(),
+        grass = dplyr::select(.toy_grass(), -"grass_n_cap")
+      ),
+      options = list(cap_method = "realised_removal")
+    ),
+    "grass_n_cap"
+  )
+})
+
+test_that("restricted provenance propagates from crops, grass, and list-wrapped applied", {
+  r_crops <- whep::whep_carry_access(
+    dplyr::mutate(.toy_crops(), data_access = "restricted")
+  )
+  r_grass <- whep::whep_carry_access(
+    dplyr::mutate(.toy_grass(), data_access = "restricted")
+  )
+  out_c <- whep::allocate_manure_to_land(
+    .toy_applied(),
+    list(crops = r_crops, grass = .toy_grass())
+  )
+  out_g <- whep::allocate_manure_to_land(
+    .toy_applied(),
+    list(crops = .toy_crops(), grass = r_grass)
+  )
+  expect_identical(whep::whep_data_access(out_c), "restricted")
+  expect_identical(whep::whep_data_access(out_g), "restricted")
+
+  sum_list <- whep::summarize_manure_fates(
+    list(applied = out_c),
+    field_available = .toy_applied()
+  )
+  expect_identical(whep::whep_data_access(sum_list), "restricted")
+  expect_true(sum_list$balanced)
+})
+
+test_that("summarize_manure_fates covers list input, 0-row, key types, and validation aborts", {
+  alloc <- whep::allocate_manure_to_land(.toy_applied(), .toy_gridded())
+
+  # List extraction matches direct tibble input.
+  expect_identical(
+    whep::summarize_manure_fates(list(applied = alloc)),
+    whep::summarize_manure_fates(alloc)
+  )
+
+  # group_by = character(0) matches group_by = NULL; absent C/VS/over_cap work.
+  slim <- dplyr::select(alloc, "year", "territory", "land_use", "applied_n")
+  s_null <- whep::summarize_manure_fates(slim, group_by = NULL)
+  s_chr0 <- whep::summarize_manure_fates(slim, group_by = character(0L))
+  expect_identical(s_null, s_chr0)
+  expect_true(is.na(s_null$over_cap_n))
+  expect_false("total_c" %in% names(s_null))
+  expect_false("total_vs" %in% names(s_null))
+
+  # 0-row applied under both NULL and grouped modes (with/without C/VS).
+  z_alloc <- alloc[0L, ]
+  z_null <- whep::summarize_manure_fates(
+    z_alloc,
+    group_by = NULL,
+    field_available = .toy_applied()[0L, ]
+  )
+  expect_identical(nrow(z_null), 1L)
+  expect_equal(z_null$total_n, 0)
+  expect_true(z_null$balanced)
+
+  z_grp <- whep::summarize_manure_fates(
+    z_alloc,
+    group_by = c("year", "territory"),
+    field_available = .toy_applied()[0L, ]
+  )
+  expect_identical(nrow(z_grp), 0L)
+  expect_true(all(c("ag_c", "ag_vs", "balanced") %in% names(z_grp)))
+
+  # Double year in field_available harmonizes against integer year in applied.
+  fa_dbl <- dplyr::mutate(.toy_applied(), year = as.double(.data$year))
+  s_dbl <- whep::summarize_manure_fates(
+    alloc,
+    group_by = c("year", "territory"),
+    field_available = fa_dbl
+  )
+  expect_true(s_dbl$balanced)
+
+  # Factor land_use works when valid and aborts when invalid.
+  fac_ok <- dplyr::mutate(alloc, land_use = factor(.data$land_use))
+  expect_equal(
+    whep::summarize_manure_fates(fac_ok)$total_n,
+    130,
+    tolerance = 1e-12
+  )
+  fac_bad <- dplyr::mutate(alloc, land_use = factor("Bogus"))
+  expect_error(
+    whep::summarize_manure_fates(fac_bad),
+    class = "whep_manure_fate_unknown_land_use"
+  )
+
+  # Validation failure branches.
+  expect_error(whep::summarize_manure_fates("not_a_df"), "tibble")
+  expect_error(
+    whep::summarize_manure_fates(dplyr::select(alloc, -"land_use")),
+    "land_use"
+  )
+  expect_error(whep::summarize_manure_fates(alloc, group_by = 1L), "group_by")
+  expect_error(
+    whep::summarize_manure_fates(alloc, group_by = c("year", NA_character_)),
+    "group_by"
+  )
+  expect_error(whep::summarize_manure_fates(alloc, tol = NA_real_), "tol")
+  expect_error(whep::summarize_manure_fates(alloc, tol = Inf), "tol")
+  expect_error(whep::summarize_manure_fates(alloc, tol = TRUE), "tol")
+  expect_error(
+    whep::summarize_manure_fates(alloc, field_available = "not_a_df"),
+    "field_available"
+  )
+  expect_error(
+    whep::summarize_manure_fates(
+      alloc,
+      field_available = dplyr::select(.toy_applied(), -"applied_n")
+    ),
+    "applied_n"
+  )
+})

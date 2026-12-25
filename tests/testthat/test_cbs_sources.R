@@ -1044,3 +1044,541 @@ testthat::test_that(".select_best_source keeps caller DT immutable and carries a
     c(11L, 1L, 8L, 2L, 9L, 11L)
   )
 })
+
+testthat::test_that(".assemble_cbs_sources filters tea/palm, copies pp production only, and handles hist/mixed keys", {
+  empty_pol <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    item_cbs = character(),
+    item_cbs_code = integer(),
+    element = character(),
+    unit = character(),
+    value = numeric(),
+    fao_flag = character()
+  )
+  fbs_new <- tibble::tribble(
+    ~year, ~polity_code,    ~area,   ~item_cbs,      ~item_cbs_code, ~element,          ~unit,    ~value, ~fao_flag,
+    2015L, "ESP-1800-2025", "Spain", "Tea",          2635L,          "processing",      "tonnes", 10,     "A",
+    2015L, "ESP-1800-2025", "Spain", "Tea",          2635L,          "domestic_supply", "tonnes", 20,     "A",
+    2015L, "ESP-1800-2025", "Spain", "Tea",          2635L,          "stock_variation", "tonnes", 5,      "A",
+    2015L, "ESP-1800-2025", "Spain", "Tea",          2635L,          "food",            "tonnes", 30,     "A",
+    2015L, "ESP-1800-2025", "Spain", "Palm kernels", 2562L,          "production",      "tonnes", 50,     "A",
+    2015L, "ESP-1800-2025", "Spain", "Palm kernels", 2562L,          "food",            "tonnes", 15,     "A",
+    2015L, "ESP-1800-2025", "Spain", "Palm kernels", 2562L,          "import",          "tonnes", 12,     "A",
+    2015L, "ESP-1800-2025", "Spain", "Hops",         2659L,          "production",      "tonnes", 40,     "A",
+    2015L, "ESP-1800-2025", "Spain", "Hops",         2659L,          "import",          "tonnes", 7,      "A"
+  )
+  # trade_hist carries pre-1961, 1961 boundary, post-1961, and NA year rows.
+  trade_hist <- data.table::data.table(
+    year = c(1950L, 1961L, 1970L, NA_integer_),
+    polity_code = rep("ESP-1800-2025", 4L),
+    item_cbs = rep("Wheat", 4L),
+    item_cbs_code = rep(2511L, 4L),
+    element = rep("import", 4L),
+    unit = rep("tonnes", 4L),
+    value = c(15, 25, 35, 45),
+    fao_flag = rep("E", 4L)
+  )
+  th_snap <- serialize(trade_hist, NULL)
+
+  inputs <- list(
+    fbs_new = fbs_new,
+    fbs_old = empty_pol,
+    cbs_animals = empty_pol,
+    cbs_crops = empty_pol,
+    primary_cbs = empty_pol,
+    crop_residues = empty_pol,
+    trade_hist = trade_hist
+  )
+  asm <- whep:::.assemble_cbs_sources(
+    inputs,
+    palm_kernels = empty_pol,
+    traded_res = empty_pol,
+    fiber_tobacco = empty_pol,
+    items = whep::items_full
+  )
+  testthat::expect_identical(serialize(trade_hist, NULL), th_snap)
+  testthat::expect_false("area" %in% names(asm))
+
+  # Tea drops processing/domestic_supply/stock_variation, keeps food.
+  tea_el <- asm[item_cbs_code == 2635L]$element
+  testthat::expect_identical(tea_el, "food")
+
+  # Palm kernels drops production/food/etc., keeps import.
+  pk_el <- asm[item_cbs == "Palm kernels"]$element
+  testthat::expect_identical(pk_el, "import")
+
+  # Hops (in .cbs_pp_items()) copies production -> processing_primary, not import.
+  hops <- asm[item_cbs == "Hops"]
+  testthat::expect_setequal(
+    hops$element,
+    c("production", "import", "processing_primary")
+  )
+  testthat::expect_equal(
+    hops[element == "processing_primary"]$value,
+    40
+  )
+
+  # trade_hist retains strictly year < 1961L and labels source = "trade_hist".
+  th_rows <- asm[source == "trade_hist"]
+  testthat::expect_identical(nrow(th_rows), 1L)
+  testthat::expect_identical(th_rows$year, 1950L)
+  testthat::expect_equal(th_rows$value, 15)
+
+  # All-NULL / empty parts return an empty data.table.
+  all_null <- whep:::.assemble_cbs_sources(
+    list(
+      fbs_new = data.table::data.table(),
+      fbs_old = NULL,
+      cbs_animals = NULL,
+      cbs_crops = NULL,
+      primary_cbs = NULL,
+      crop_residues = NULL,
+      trade_hist = NULL
+    ),
+    palm_kernels = NULL,
+    traded_res = NULL,
+    fiber_tobacco = NULL,
+    items = whep::items_full
+  )
+  testthat::expect_s3_class(all_null, "data.table")
+  testthat::expect_identical(nrow(all_null), 0L)
+
+  # .cbs_prep_source_part edge cases: NULL, 0-col, source/area-only, missing keys, NA keys.
+  testthat::expect_null(whep:::.cbs_prep_source_part(NULL))
+  testthat::expect_null(whep:::.cbs_prep_source_part(tibble::tibble()))
+  testthat::expect_null(whep:::.cbs_prep_source_part(
+    tibble::tibble(area = "Spain", source = "FAOSTAT_prod")
+  ))
+  miss_key <- whep:::.cbs_prep_source_part(
+    tibble::tibble(polity_code = "ESP-1800-2025", value = 10)
+  )
+  testthat::expect_identical(nrow(miss_key), 0L)
+  na_key <- whep:::.cbs_prep_source_part(tibble::tribble(
+    ~year,       ~polity_code,    ~element, ~value,
+    2015L,       "ESP-1800-2025", "food",   10,
+    NA_integer_, "ESP-1800-2025", "food",   20,
+    2015L,       NA_character_,   "food",   30,
+    2015L,       "ESP-1800-2025", NA_character_, 40
+  ))
+  testthat::expect_identical(nrow(na_key), 1L)
+  testthat::expect_equal(na_key$value, 10)
+
+  # Mixed polity-native + legacy area_code parts resolve legacy rows once.
+  legacy_part <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs, ~item_cbs_code, ~element, ~unit,    ~value,
+    2015L, 203L,       "Barley",  2513L,          "food",   "tonnes", 90
+  )
+  mixed_asm <- whep:::.assemble_cbs_sources(
+    list(
+      fbs_new = fbs_new[4L, ],
+      fbs_old = legacy_part,
+      cbs_animals = NULL,
+      cbs_crops = NULL,
+      primary_cbs = NULL,
+      crop_residues = NULL,
+      trade_hist = NULL
+    ),
+    palm_kernels = NULL,
+    traded_res = NULL,
+    fiber_tobacco = NULL,
+    items = whep::items_full
+  )
+  testthat::expect_true("polity_code" %in% names(mixed_asm))
+  testthat::expect_false(anyNA(mixed_asm$polity_code))
+  testthat::expect_identical(nrow(mixed_asm), 2L)
+})
+
+testthat::test_that(".get_traded_residues and .get_fiber_tobacco cover cartesian joins, units, and access", {
+  # Duplicate item_code_trade triggers cartesian join branch in both helpers.
+  cbs_trade_dup <- tibble::tribble(
+    ~item_code_trade, ~item_cbs,
+    100,              "Soyabean cake",
+    100,              "Molasses",
+    837,              "Rubber",
+    828,              "Tobacco",
+    829,              "Tobacco",
+    831,              "Tobacco",
+    826,              "Tobacco"
+  )
+  items_dup <- tibble::tribble(
+    ~item_cbs,       ~item_cbs_code, ~comm_group,
+    "Soyabean cake", 2590L,          "Oil cakes",
+    "Molasses",      2544L,          "Sweeteners",
+    "Rubber",        2899L,          "Industrial",
+    "Tobacco",       2659L,          "Stimulants"
+  )
+
+  # Non-mass units ("An", "No") are dropped; "t" survives; restricted access carries.
+  trade_in <- whep::whep_carry_access(tibble::tribble(
+    ~year, ~polity_code,    ~item_code_trade, ~element, ~unit, ~value, ~data_access,
+    2015L, "ESP-1800-2025", 100L,             "import", "t",   25,     "restricted",
+    2015L, "ESP-1800-2025", 100L,             "import", "An",  999,    "restricted",
+    2015L, "ESP-1800-2025", 100L,             "import", "No",  888,    "restricted"
+  ))
+  testthat::expect_warning(
+    whep:::.get_traded_residues(trade_in, cbs_trade_dup, items_dup),
+    "not denominated in mass"
+  )
+  tr_dup <- suppressWarnings(whep:::.get_traded_residues(
+    trade_in,
+    cbs_trade_dup,
+    items_dup
+  ))
+  testthat::expect_identical(nrow(tr_dup), 2L)
+  testthat::expect_setequal(tr_dup$item_cbs, c("Soyabean cake", "Molasses"))
+  testthat::expect_true(all(tr_dup$value == 25))
+  testthat::expect_identical(whep::whep_data_access(tr_dup), "restricted")
+
+  # Double item_code_trade in trade vs integer in cbs_trade_dup.
+  cbs_trade_int <- dplyr::mutate(
+    cbs_trade_dup,
+    item_code_trade = as.integer(.data$item_code_trade)
+  )
+  trade_dbl <- dplyr::mutate(
+    trade_in,
+    item_code_trade = as.double(.data$item_code_trade)
+  )
+  testthat::expect_warning(
+    whep:::.get_traded_residues(trade_dbl, cbs_trade_int, items_dup),
+    "not denominated in mass"
+  )
+  tr_dbl <- suppressWarnings(whep:::.get_traded_residues(
+    trade_dbl,
+    cbs_trade_int,
+    items_dup
+  ))
+  testthat::expect_equal(tr_dbl$value, c(25, 25))
+
+  # Empty traded_residues still preserves restricted access.
+  tr_empty_r <- whep:::.get_traded_residues(
+    dplyr::filter(trade_in, .data$year < 2014L),
+    cbs_trade_dup,
+    items_dup
+  )
+  testthat::expect_identical(nrow(tr_empty_r), 0L)
+  testthat::expect_identical(whep::whep_data_access(tr_empty_r), "restricted")
+
+  # .get_fiber_tobacco drops production for all 4 downstream codes (837,828,829,831),
+  # keeps trade for them, exercises cartesian join, and propagates restricted access.
+  cbs_new_in <- whep::whep_carry_access(tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element,     ~unit,  ~value, ~data_access,
+    2015L, "ESP-1800-2025", 837L,           "production", "TRUE", 500,    "restricted",
+    2015L, "ESP-1800-2025", 837L,           "export",     "TRUE", 40,     "restricted",
+    2015L, "ESP-1800-2025", 828L,           "production", "TRUE", 50,     "restricted",
+    2015L, "ESP-1800-2025", 829L,           "production", "TRUE", 60,     "restricted",
+    2015L, "ESP-1800-2025", 831L,           "production", "TRUE", 70,     "restricted",
+    2015L, "ESP-1800-2025", 826L,           "production", "TRUE", 80,     "restricted"
+  ))
+  ft_dup <- whep:::.get_fiber_tobacco(cbs_new_in, cbs_trade_dup, items_dup)
+  testthat::expect_identical(nrow(ft_dup), 2L)
+  testthat::expect_equal(
+    dplyr::filter(ft_dup, .data$element == "production")$value,
+    80
+  )
+  testthat::expect_equal(
+    dplyr::filter(ft_dup, .data$element == "export")$value,
+    40
+  )
+  testthat::expect_identical(whep::whep_data_access(ft_dup), "restricted")
+
+  # Mixed units in cbs_new abort cleanly.
+  cbs_mixed_u <- dplyr::mutate(
+    cbs_new_in[1:2, ],
+    unit = c("tonnes", "heads")
+  )
+  testthat::expect_error(
+    whep:::.get_fiber_tobacco(cbs_mixed_u, cbs_trade_dup, items_dup),
+    "mixes 2 units"
+  )
+})
+
+testthat::test_that(".select_best_source and fallback match on ratio clamps, rebase, wide keys, and non-primary edge cases", {
+  # Covers: lower clamp (0.2 via ratio 0 and ratio 0.05), upper clamp (5.0 via
+  # ratio 20), non-finite median (all Inf overlap ratios -> unscaled), double
+  # year & wide year span (> 1000 yr), wide item_cbs_code span (> 50000),
+  # unknown polity codes, factor item/element/flag, and rebase with custom SD.
+  raw <- tibble::tribble(
+    ~polity_code,    ~year, ~item_cbs,    ~item_cbs_code, ~element,          ~source,           ~unit,    ~value, ~fao_flag,
+    # Lower clamp: ratio = 0 / 100 = 0 -> clamped to 0.2
+    "ZZZ-1900-2025", 2010,  "LowerClamp", 10L,            "food",            "FAOSTAT_FBS_Old", "tonnes", 100,    "E",
+    "ZZZ-1900-2025", 2010,  "LowerClamp", 10L,            "food",            "FAOSTAT_FBS_New", "tonnes", 0,      "A",
+    "ZZZ-1900-2025", 2011,  "LowerClamp", 10L,            "food",            "FAOSTAT_FBS_Old", "tonnes", 100,    "E",
+    "ZZZ-1900-2025", 2011,  "LowerClamp", 10L,            "food",            "FAOSTAT_FBS_New", "tonnes", 5,      "A",
+    "ZZZ-1900-2025", 900,   "LowerClamp", 10L,            "food",            "FAOSTAT_FBS_Old", "tonnes", 50,     "E",
+    # Upper clamp: ratio = 2000 / 100 = 20 -> clamped to 5.0
+    "ZZZ-1900-2025", 2010,  "UpperClamp", 90000L,         "food",            "FAOSTAT_FBS_Old", "tonnes", 100,    "E",
+    "ZZZ-1900-2025", 2010,  "UpperClamp", 90000L,         "food",            "FAOSTAT_FBS_New", "tonnes", 2000,   "A",
+    "ZZZ-1900-2025", 2011,  "UpperClamp", 90000L,         "food",            "FAOSTAT_FBS_Old", "tonnes", 100,    "E",
+    "ZZZ-1900-2025", 2011,  "UpperClamp", 90000L,         "food",            "FAOSTAT_FBS_New", "tonnes", 2000,   "A",
+    "ZZZ-1900-2025", 2005,  "UpperClamp", 90000L,         "food",            "FAOSTAT_FBS_Old", "tonnes", 10,     "E",
+    # Non-finite median (Inf/1 = Inf in both overlap years -> left unscaled)
+    "ZZZ-1900-2025", 2010,  "InfMed",     2511L,          "food",            "FAOSTAT_FBS_Old", "tonnes", 1,      "E",
+    "ZZZ-1900-2025", 2010,  "InfMed",     2511L,          "food",            "FAOSTAT_FBS_New", "tonnes", Inf,    "A",
+    "ZZZ-1900-2025", 2011,  "InfMed",     2511L,          "food",            "FAOSTAT_FBS_Old", "tonnes", 1,      "E",
+    "ZZZ-1900-2025", 2011,  "InfMed",     2511L,          "food",            "FAOSTAT_FBS_New", "tonnes", Inf,    "A",
+    "ZZZ-1900-2025", 2005,  "InfMed",     2511L,          "food",            "FAOSTAT_FBS_Old", "tonnes", 7,      "E",
+    # Mixed-sign non-primary cell (+10 vs -30) -> linear fallback in precision
+    "ESP-1800-2025", 2015,  "Wheat",      2511L,          "stock_variation", "FAOSTAT_CBS",     "tonnes", 10,     "A",
+    "ESP-1800-2025", 2015,  "Wheat",      2511L,          "stock_variation", "FAOSTAT_trade",   "tonnes", -30,    "I",
+    # Single-source zero non-primary cell -> value 0 and sd_log 0
+    "ESP-1800-2025", 2015,  "Wheat",      2511L,          "seed",            "FAOSTAT_CBS",     "tonnes", 0,      "E"
+  )
+  raw_fac <- dplyr::mutate(
+    raw,
+    item_cbs = factor(.data$item_cbs),
+    element = factor(.data$element),
+    fao_flag = factor(.data$fao_flag)
+  )
+
+  key_cols <- c("polity_code", "year", "item_cbs", "item_cbs_code", "element")
+  prim <- c("FAOSTAT_prod", "FAOSTAT_FBS_New", "FAOSTAT_FBS_Old")
+
+  for (mode in c("priority", "precision")) {
+    fast <- whep:::.select_best_source(
+      raw,
+      combine_mode = mode,
+      include_uncertainty = TRUE
+    )
+    fb <- whep:::.cbs_select_best_fallback(
+      data.table::as.data.table(raw),
+      key_cols,
+      prim,
+      rebase = NULL,
+      combine_mode = mode,
+      include_uncertainty = TRUE
+    )
+    .cbs_sources_polity_compare(fast, fb, "polity_code")
+  }
+
+  # Factor-encoded strings produce identical values to character strings.
+  fast_chr <- whep:::.select_best_source(raw, combine_mode = "priority")
+  fast_fac <- whep:::.select_best_source(raw_fac, combine_mode = "priority")
+  .cbs_sources_polity_compare(fast_fac, fast_chr, "polity_code")
+
+  f_tbl <- tibble::as_tibble(fast_chr)
+  testthat::expect_equal(
+    dplyr::filter(
+      f_tbl,
+      .data$item_cbs == "LowerClamp",
+      .data$year == 900
+    )$value,
+    10
+  )
+  testthat::expect_identical(
+    dplyr::filter(
+      f_tbl,
+      .data$item_cbs == "LowerClamp",
+      .data$year == 900
+    )$source,
+    "FAOSTAT_FBS_Old_scaled"
+  )
+  testthat::expect_equal(
+    dplyr::filter(
+      f_tbl,
+      .data$item_cbs == "UpperClamp",
+      .data$year == 2005
+    )$value,
+    50
+  )
+  testthat::expect_equal(
+    dplyr::filter(f_tbl, .data$item_cbs == "InfMed", .data$year == 2005)$value,
+    7
+  )
+  testthat::expect_identical(
+    dplyr::filter(f_tbl, .data$item_cbs == "InfMed", .data$year == 2005)$source,
+    "FAOSTAT_FBS_Old"
+  )
+
+  # Single-source zero non-primary gets sd_log = 0 in precision mode.
+  p_tbl <- tibble::as_tibble(whep:::.select_best_source(
+    raw,
+    combine_mode = "precision",
+    include_uncertainty = TRUE
+  ))
+  seed_r <- dplyr::filter(p_tbl, .data$element == "seed")
+  testthat::expect_equal(seed_r$value, 0)
+  testthat::expect_equal(seed_r$value_sd_log, 0)
+  sv_r <- dplyr::filter(p_tbl, .data$element == "stock_variation")
+  testthat::expect_gt(sv_r$value, 0)
+  testthat::expect_lt(sv_r$value, 10)
+
+  # Non-primary-only input exercises nrow(src_agg) == 0L in fallback & absent fao_flag.
+  nonprim <- tibble::tribble(
+    ~polity_code,    ~year, ~item_cbs, ~item_cbs_code, ~element, ~source,         ~unit,    ~value,
+    "ESP-1800-2025", 2015L, "Wheat",   2511L,          "import", "FAOSTAT_CBS",   "tonnes", 40,
+    "ESP-1800-2025", 2015L, "Wheat",   2511L,          "import", "FAOSTAT_trade", "tonnes", 60
+  )
+  .cbs_sources_polity_compare(
+    whep:::.select_best_source(nonprim),
+    whep:::.cbs_select_best_fallback(
+      data.table::as.data.table(nonprim),
+      key_cols,
+      prim,
+      rebase = NULL
+    ),
+    "polity_code"
+  )
+
+  # Rebase non-NULL parity + rebased source SD normalization (FAOSTAT_FBS_New_rebased).
+  reb_raw <- tibble::tribble(
+    ~polity_code,    ~year, ~item_cbs,           ~item_cbs_code, ~element,          ~source,           ~unit,    ~value, ~fao_flag,
+    "ESP-1800-2025", 2015L, "Nuts and products", 2551L,          "import",          "FAOSTAT_FBS_New", "tonnes", 100,    "A",
+    "ESP-1800-2025", 2015L, "Nuts and products", 2551L,          "export",          "FAOSTAT_FBS_New", "tonnes", 20,     "A",
+    "ESP-1800-2025", 2015L, "Nuts and products", 2551L,          "domestic_supply", "FAOSTAT_FBS_New", "tonnes", 180,    "A",
+    "ESP-1800-2025", 2015L, "Nuts and products", 2551L,          "food",            "FAOSTAT_FBS_New", "tonnes", 180,    "A"
+  )
+  reb_fac <- data.table::data.table(
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 2551L,
+    element = "import",
+    rebase_old_new = 0.5
+  )
+  rel_src <- c(FAOSTAT_FBS_New = 0.07)
+  reb_fast <- whep:::.select_best_source(
+    reb_raw,
+    rebase = reb_fac,
+    combine_mode = "priority",
+    reliability = rel_src,
+    include_uncertainty = TRUE
+  )
+  reb_fb <- whep:::.cbs_select_best_fallback(
+    data.table::as.data.table(reb_raw),
+    key_cols,
+    prim,
+    rebase = reb_fac,
+    combine_mode = "priority",
+    reliability = rel_src,
+    include_uncertainty = TRUE
+  )
+  .cbs_sources_polity_compare(reb_fast, reb_fb, "polity_code")
+  imp_reb <- tibble::as_tibble(reb_fast) |>
+    dplyr::filter(.data$element == "import")
+  testthat::expect_identical(imp_reb$source, "FAOSTAT_FBS_New_rebased")
+  testthat::expect_equal(imp_reb$value, 50)
+  testthat::expect_equal(imp_reb$value_sd_log, 0.07)
+})
+
+testthat::test_that(".collapse_cbs_observations, .cbs_source_rank, .extract_source_lookup, and .cbs_combine_sources handle edge cases", {
+  # Missing source, partial area (drops area per whep#731), all-NA value dropped,
+  # all-NA fao_flag vs disagreeing fao_flag, and 0-row input.
+  coll_edge <- tibble::tribble(
+    ~year, ~polity_code,    ~area,         ~item_cbs, ~item_cbs_code, ~element, ~value,   ~fao_flag,
+    2015L, "ESP-1800-2025", "Spain",       "Wheat",   2511L,          "food",   100,      "A",
+    2015L, "ESP-1800-2025", NA_character_, "Wheat",   2511L,          "food",   200,      "E",
+    2015L, "ESP-1800-2025", "Spain",       "Barley",  2513L,          "food",   NA_real_, "A"
+  )
+  res_edge <- whep:::.collapse_cbs_observations(coll_edge)
+  testthat::expect_false("area" %in% names(res_edge))
+  testthat::expect_identical(nrow(res_edge), 1L)
+  testthat::expect_equal(res_edge$value, 150)
+  testthat::expect_true(is.na(res_edge$source))
+  testthat::expect_true(is.na(res_edge$fao_flag))
+
+  # All-NA fao_flag branch and missing fao_flag branch.
+  all_na_flg <- dplyr::mutate(coll_edge[1:2, ], fao_flag = NA_character_)
+  res_naf <- whep:::.collapse_cbs_observations(all_na_flg)
+  testthat::expect_true(is.na(res_naf$fao_flag))
+  res_nof <- whep:::.collapse_cbs_observations(
+    dplyr::select(coll_edge[1:2, ], -"fao_flag")
+  )
+  testthat::expect_false("fao_flag" %in% names(res_nof))
+
+  # 0-row collapse returns clean 0-row tibble.
+  res_zero <- whep:::.collapse_cbs_observations(coll_edge[0L, ])
+  testthat::expect_identical(nrow(res_zero), 0L)
+
+  # .cbs_source_rank scalar pre-1961 vs post-1961 year & all rank tiers.
+  srcs <- c(
+    "historical_mitchell",
+    "FAOSTAT_prod",
+    "FAOSTAT_FBS_New",
+    "FAOSTAT_FBS_New_rebased",
+    "FAOSTAT_FBS_Old_scaled",
+    "FAOSTAT_FBS_Old_rebased",
+    "FAOSTAT_FBS_Old",
+    "FAOSTAT_CBS",
+    "FAOSTAT_trade",
+    "mean",
+    "FAOSTAT_CBS,FAOSTAT_trade",
+    "unknown_src"
+  )
+  testthat::expect_identical(
+    whep:::.cbs_source_rank(srcs, 1950L),
+    c(1L, 2L, 3L, 3L, 4L, 4L, 5L, 6L, 7L, 9L, 9L, 11L)
+  )
+  testthat::expect_identical(
+    whep:::.cbs_source_rank(srcs, 2015L),
+    c(8L, 2L, 3L, 3L, 4L, 4L, 5L, 6L, 7L, 9L, 9L, 11L)
+  )
+
+  # .extract_source_lookup without fao_flag and deduplication.
+  dup_src <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~source,
+    2015L, "ESP-1800-2025", 2511L,          "food",   "FAOSTAT_FBS_New",
+    2015L, "ESP-1800-2025", 2511L,          "food",   "FAOSTAT_FBS_Old"
+  )
+  sl <- whep:::.extract_source_lookup(dup_src)
+  testthat::expect_identical(nrow(sl), 1L)
+  testthat::expect_identical(sl$source, "FAOSTAT_FBS_New")
+  testthat::expect_false("fao_flag" %in% names(sl))
+
+  # .cbs_combine_sources parks account-only elements in source_accounts attr,
+  # excludes them from selected rows, keeps DT inputs immutable, and carries data_access.
+  empty_dt <- data.table::data.table(
+    year = integer(),
+    polity_code = character(),
+    item_cbs = character(),
+    item_cbs_code = integer(),
+    element = character(),
+    unit = character(),
+    value = numeric(),
+    fao_flag = character()
+  )
+  fbs_dt <- data.table::data.table(
+    year = c(2015L, 2015L),
+    polity_code = c("ESP-1800-2025", "ESP-1800-2025"),
+    item_cbs = c("Wheat", "Wheat"),
+    item_cbs_code = c(2511L, 2511L),
+    element = c("food", "losses"),
+    unit = c("tonnes", "tonnes"),
+    value = c(200, 15),
+    fao_flag = c("A", "E"),
+    data_access = c("restricted", "restricted")
+  )
+  fbs_snap <- serialize(fbs_dt, NULL)
+  inputs <- list(
+    fbs_new = fbs_dt,
+    fbs_old = data.table::copy(empty_dt),
+    cbs_animals = data.table::copy(empty_dt),
+    cbs_crops = data.table::copy(empty_dt),
+    cbs_new = data.table::data.table(
+      year = integer(),
+      polity_code = character(),
+      item_cbs = character(),
+      item_cbs_code = integer(),
+      element = character(),
+      unit = character(),
+      value = numeric()
+    ),
+    fao_trade = data.table::data.table(
+      year = integer(),
+      polity_code = character(),
+      item_code_trade = integer(),
+      element = character(),
+      unit = character(),
+      value = numeric()
+    ),
+    primary_cbs = data.table::copy(empty_dt),
+    crop_residues = data.table::copy(empty_dt),
+    trade_hist = data.table::copy(empty_dt),
+    fbs_rebase = NULL
+  )
+  comb <- whep:::.cbs_combine_sources(inputs)
+  testthat::expect_identical(serialize(fbs_dt, NULL), fbs_snap)
+  testthat::expect_identical(comb$element, "food")
+  accts <- attr(comb, "source_accounts")
+  testthat::expect_true(is.data.frame(accts))
+  testthat::expect_true("losses" %in% accts$element)
+  testthat::expect_identical(whep::whep_data_access(comb), "restricted")
+})
