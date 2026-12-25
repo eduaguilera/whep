@@ -2306,6 +2306,9 @@ utils::globalVariables(
     # bilateral_trade.R (whep#1031) -- physical unit of the observed bilateral
     # seed rows supplying partner structure before balancing
     "seed_unit",
+    # nh3_wind_wiring.R (whep#1078). Data.table NSE column for monthly
+    # windspeed aggregation
+    ".nh3w_val",
     NULL
   )
 )

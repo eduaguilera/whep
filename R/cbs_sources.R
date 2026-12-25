@@ -2187,15 +2187,6 @@
   out_area
 }
 
-# Take the provenance columns off before a pivot cycle, so `src_lookup` can
-# put them back afterwards. Both have to go, not just `source`: a surviving
-# `fao_flag` becomes an id column of `tidyr::pivot_wider()` -- splitting one
-# key into a row per flag -- and collides with the re-joined copy on the way
-# out, arriving as `fao_flag.x` / `fao_flag.y`.
-.drop_cbs_provenance <- function(df) {
-  dplyr::select(df, -dplyr::any_of(c("source", "fao_flag")))
-}
-
 # The provenance the `.fix_cbs()` steps park here and re-join at their end,
 # because the pivot cycles in between cannot carry a non-numeric passenger.
 # `fao_flag` travels with `source` rather than beside it, so the row that

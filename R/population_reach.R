@@ -117,6 +117,11 @@
 #' @param crosswalk Optional crosswalk overriding [polity_area_crosswalk], for
 #'   testing. May be a pure `polity_code`-keyed table (such as [polities])
 #'   without numeric area columns.
+#' @param reused_iso3_policy How the successor walk treats a polity that reuses
+#'   one of its own direct successors' ISO3 codes (#933): `"stop_at_iso3"`
+#'   (default, legacy behavior stopping on the first reachable ISO3) or
+#'   `"descend_partition"` (expanding reused-ISO3 partition nodes into their
+#'   direct successors).
 #' @return A tibble with one row per `polity_code` reporting period (plus
 #'   `area_code` when supplied by `crosswalk`), sorted by territorial key then
 #'   first reported year: `polity_code`, `polity_name`, `map_year_start`,
@@ -125,42 +130,82 @@
 #'   standing in for the territory, `NA` when unreachable) and
 #'   `extent_exceeds_iso3` (`TRUE` where those codes cover less ground than the
 #'   period's territory).
+#' @seealso [diagnose_reused_iso3_partitions()]
 #' @export
 #' @examples
 #' population_source_reach(c("BEL", "LUX", "CZE", "SVK", "CUW"))
-population_source_reach <- function(iso3_codes, crosswalk = NULL) {
+population_source_reach <- function(
+  iso3_codes,
+  crosswalk = NULL,
+  reused_iso3_policy = c("stop_at_iso3", "descend_partition")
+) {
   if (!is.character(iso3_codes) || length(iso3_codes) == 0L) {
     cli::cli_abort(
       "{.arg iso3_codes} must be a non-empty character vector of ISO3 codes.",
       class = "whep_bad_iso3_vocabulary"
     )
   }
+  reused_iso3_policy <- rlang::arg_match(reused_iso3_policy)
   available <- unique(iso3_codes[!is.na(iso3_codes)])
   periods <- .reporting_periods(crosswalk)
-  stops <- .successor_stop_map(periods$polity_code, available)
+  edges <- .polity_successor_edges()
   iso3 <- .polity_iso3_lookup()
+  narrower <- .ri3_reused_nodes(edges, iso3)
+  reused_nodes <- if (reused_iso3_policy == "descend_partition") {
+    narrower
+  } else {
+    character(0)
+  }
+  uniq_codes <- unique(periods$polity_code[!is.na(periods$polity_code)])
+  traces <- purrr::map(
+    rlang::set_names(uniq_codes),
+    \(code) {
+      .ri3_walk_trace(
+        code,
+        edges,
+        iso3,
+        available,
+        12L,
+        reused_nodes = reused_nodes
+      )
+    }
+  )
+  stops <- purrr::map(traces, "found")
+  unreached <- purrr::map(traces, "unreached_leaves")
   reached <- purrr::map(stops, \(nodes) sort(unique(unname(iso3[nodes]))))
-  narrower <- .successor_code_reuse()$polity_code
+  is_direct <- if (reused_iso3_policy == "stop_at_iso3") {
+    !is.na(periods$own_iso3) & periods$own_iso3 %in% available
+  } else {
+    purrr::map2_lgl(
+      periods$polity_code,
+      stops[periods$polity_code],
+      \(code, nodes) code %in% nodes
+    )
+  }
+  exceeds <- if (reused_iso3_policy == "stop_at_iso3") {
+    purrr::map_lgl(
+      stops[periods$polity_code],
+      \(nodes) any(nodes %in% narrower)
+    )
+  } else {
+    purrr::map2_lgl(
+      stops[periods$polity_code],
+      unreached[periods$polity_code],
+      \(nodes, miss) {
+        length(nodes) > 0L && (any(nodes %in% narrower) || length(miss) > 0L)
+      }
+    )
+  }
   periods |>
     dplyr::mutate(
-      # The walk stops a branch as soon as it lands in the vocabulary, so a
-      # period whose own ISO3 is available resolves to itself. That single code
-      # is the answer for a direct reach, and the successor codes are the answer
-      # for the rest.
       n_iso3 = as.integer(lengths(reached[.data$polity_code])),
       iso3_reached = .reach_iso3_label(.data$polity_code, reached),
       reach = dplyr::case_when(
-        !is.na(.data$own_iso3) & .data$own_iso3 %in% available ~ "direct",
+        is_direct ~ "direct",
         .data$n_iso3 > 0L ~ "successor",
         .default = "unreachable"
       ),
-      # Reached is not the same extent: a stop on a polity that reuses one of
-      # its own parts' ISO3 answers with a code narrower than the territory,
-      # and on the `"direct"` branch it looks certain (#863).
-      extent_exceeds_iso3 = purrr::map_lgl(
-        stops[.data$polity_code],
-        \(nodes) any(nodes %in% narrower)
-      )
+      extent_exceeds_iso3 = exceeds
     ) |>
     dplyr::relocate("reach", .before = "n_iso3") |>
     dplyr::arrange(dplyr::pick(dplyr::any_of(c(

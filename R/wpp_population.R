@@ -40,10 +40,15 @@
 #'   the tests so the whole path stays offline.
 #' @param dir Optional directory holding the WPP CSV,
 #'   `WPP2024_PopulationByAge5GroupSex_Medium.csv.gz`.
+#' @param polity_resolution How WPP `(iso3c, year)` rows resolve to
+#'   `polity_code` (#933): `"crosswalk"` (default, legacy behavior routing
+#'   through [polity_area_crosswalk], which drops non-FAOSTAT territories such
+#'   as Kosovo `XKX`) or `"polities"` (falls back to [polities] by `iso3_code`
+#'   for crosswalk-unmapped codes, translating UN WPP `XKX` to `KOS` so Kosovo
+#'   resolves to `KOS-2008-2025` while preserving crosswalk pre-split mappings).
 #' @return A tibble with `year`, `polity_code`, `iso3c`, `population` (persons)
 #'   and, for `by = "age_sex"`, `age_start`, `age_span` and `sex` (`"m"` /
-#'   `"f"`). ISO3 codes the crosswalk does not resolve to a polity are
-#'   dropped and named.
+#'   `"f"`). ISO3 codes that still resolve to no polity are dropped and named.
 #' @export
 #' @examples
 #' read_wpp_population(
@@ -59,11 +64,13 @@ read_wpp_population <- function(
   years = NULL,
   by = c("total", "age_sex"),
   data = NULL,
-  dir = NULL
+  dir = NULL,
+  polity_resolution = c("crosswalk", "polities")
 ) {
   by <- rlang::arg_match(by)
+  polity_resolution <- rlang::arg_match(polity_resolution)
   raw <- data %||% .wpp_read_file(dir)
-  parsed <- .wpp_parse(raw, years)
+  parsed <- .wpp_parse(raw, years, polity_resolution = polity_resolution)
   if (by == "total") {
     return(.wpp_totals(parsed))
   }
@@ -151,7 +158,12 @@ read_wpp_population <- function(
 # WPP publishes population in thousands, male and female in separate columns,
 # and mixes country rows with regional and income-group aggregates. Keep only
 # Country/Area rows carrying an ISO3 code, then pivot the two sex columns long.
-.wpp_parse <- function(raw, years) {
+.wpp_parse <- function(
+  raw,
+  years,
+  polity_resolution = c("crosswalk", "polities")
+) {
+  polity_resolution <- rlang::arg_match(polity_resolution)
   needed <- c(
     "ISO3_code",
     "LocTypeName",
@@ -194,7 +206,7 @@ read_wpp_population <- function(
     ) |>
     dplyr::mutate(sex = dplyr::if_else(.data$sex == "male", "m", "f")) |>
     dplyr::filter(is.finite(.data$population), .data$population > 0) |>
-    .wpp_resolve_polity() |>
+    .wpp_resolve_polity(polity_resolution = polity_resolution) |>
     dplyr::select(
       "year",
       "polity_code",
@@ -207,10 +219,16 @@ read_wpp_population <- function(
     .wpp_drop_unmapped()
 }
 
-# Boundary-1 WPP `(iso3c, year)` -> `polity_code` resolution (#1674).
+# Boundary-1 WPP `(iso3c, year)` -> `polity_code` resolution (#1674, #933).
 # Resolves once per unique `(iso3c, year)` pair via the pre-split bridge and
-# `.ensure_polity_key()`.
-.wpp_resolve_polity <- function(parsed) {
+# `.ensure_polity_key()`. Under `polity_resolution = "polities"`, any ISO3
+# still unmapped by `polity_area_crosswalk` (such as `XKX`, `BES`, `SXM`,
+# `GGY`, `IMN`, `JEY`) falls back directly to `whep::polities` by `iso3_code`.
+.wpp_resolve_polity <- function(
+  parsed,
+  polity_resolution = c("crosswalk", "polities")
+) {
+  polity_resolution <- rlang::arg_match(polity_resolution)
   if (nrow(parsed) == 0L) {
     return(dplyr::mutate(
       parsed,
@@ -226,6 +244,15 @@ read_wpp_population <- function(
       )
     ) |>
     .ensure_polity_key()
+  if (polity_resolution == "polities") {
+    miss <- is.na(pairs$polity_code)
+    if (any(miss)) {
+      pairs$polity_code[miss] <- .ri3_resolve_iso3_year_polity(
+        pairs$iso3c[miss],
+        pairs$year[miss]
+      )
+    }
+  }
   idx <- match(
     paste(parsed$iso3c, parsed$year, sep = "\r"),
     paste(pairs$iso3c, pairs$year, sep = "\r")

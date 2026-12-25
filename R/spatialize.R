@@ -1916,14 +1916,6 @@ build_gridded_landuse <- function(
   values * scale[ctx$crop_group]
 }
 
-.restore_crop_targets <- function(values, group, target) {
-  current <- .sum_by_group(group, values, length(target))
-  scale <- rep(1, length(target))
-  positive <- current > 0 & target > 0
-  scale[positive] <- target[positive] / current[positive]
-  values * scale[group]
-}
-
 #' Sum numeric values by precomputed positive integer group.
 #' @noRd
 .sum_by_group <- function(group, weights, n_groups) {

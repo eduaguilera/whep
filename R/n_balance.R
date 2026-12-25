@@ -61,7 +61,12 @@
 #' reconstruction.
 #'
 #' @param methods A named list of method choices: `nh3` (forwarded to
-#'   [calculate_nh3()], default `"manner"`), `n2o` (forwarded to
+#'   [calculate_nh3()], default `"manner"`), `nh3_wind_source` (forwarded to
+#'   [calculate_nh3()] as `wind_source`, default `"none"` holding legacy
+#'   behaviour; `"lpjml"` opts into joining gridded LPJmL windspeed via
+#'   [attach_nh3_windspeed()] at `resolution = "grid"`, using optional
+#'   `data$wind` and `data$nh3_wind_options` and stamping `method_windspeed`),
+#'   `n2o` (forwarded to
 #'   [calculate_soil_n2o()], default `"ipcc2019"`, the IPCC 2019 Tier 1
 #'   wet/dry factors of Table 11.1 (Updated) p. 11.13; `"ipcc2019_atl_med"`,
 #'   `"aguilera"` and `"ipcc2006"` are selectable), `rice_ef_regime`
@@ -210,8 +215,14 @@
 #'     drivers abort inside the called `calculate_*()` function, naming the
 #'     exact column; for the MANNER `nh3` methods the check runs on
 #'     `n_balance_drivers` before any input is assembled, because no
-#'     function in the package supplies those drivers (only `windspeed_ms`
-#'     has a reader, [read_lpjml_wind()], not wired in).
+#'     function in the package supplies the non-wind MANNER drivers
+#'     (`windspeed_ms` can be attached via `methods$nh3_wind_source = "lpjml"`
+#'     at grid resolution, reading `data$wind` or [read_lpjml_wind()] with
+#'     optional `data$nh3_wind_options`).
+#'   * `wind`, `nh3_wind_options`: optional pre-loaded monthly windspeed tibble
+#'     matching [read_lpjml_wind()] and options list for
+#'     [attach_nh3_windspeed()], forwarded when
+#'     `methods$nh3_wind_source = "lpjml"`.
 #'   * `drainage_mm`: annual drainage (mm) for [calculate_n_leaching()]'s
 #'     `"meisinger_drainage"` (`"image_gnm"` reads `runoff_mm` instead), as
 #'     a numeric vector aligned to the balance-key rows, or already present
@@ -301,7 +312,9 @@
 #'   term, and `method_residue_anchor` (`"ensemble"` or `"cbs_anchored"`,
 #'   when the regime split ran), plus `method_som_seq_allocation`
 #'   (`"mirror_unattributed"` or `"mirror_unattributed_cell_fallback"`,
-#'   present when `som_seq_allocation = "mirror_unattributed"`), and the
+#'   present when `som_seq_allocation = "mirror_unattributed"`),
+#'   `method_windspeed` (present when `methods$nh3_wind_source = "lpjml"` and
+#'   `methods$nh3` is a MANNER method), and the
 #'   polity columns below. When the
 #'   supplied `n_inputs` carry them, the
 #'   `method_recycling_n`, `method_synthetic`, `method_deposition`,
@@ -460,10 +473,25 @@ build_nitrogen_balance <- function(
     ))
   }
   m <- .nb_methods(methods)
+  if (
+    m$nh3_wind_source == "lpjml" && m$nh3 != "ipcc" && resolution == "polity"
+  ) {
+    cli::cli_abort(
+      c(
+        "{.code methods$nh3_wind_source = \"lpjml\"} requires \\
+         {.code resolution = \"grid\"}.",
+        i = "LPJmL windspeed joins on gridded {.field (lon, lat, year)} cells; \\
+             supply {.field windspeed_ms} on {.code data$n_balance_drivers} \\
+             at polity resolution."
+      ),
+      class = "whep_error_nh3_wind_resolution"
+    )
+  }
   .nh3_check_drivers_supplied(
     m$nh3,
     data$n_balance_drivers,
-    "data$n_balance_drivers"
+    "data$n_balance_drivers",
+    wind_source = m$nh3_wind_source
   )
   .nb_check_driver_sources(data, m, resolution)
   # Compute calculate_npp_carbon_nitrogen() once and cache it on data, so
@@ -768,6 +796,7 @@ build_nitrogen_balance <- function(
 .nb_methods <- function(methods) {
   valid_names <- c(
     "nh3",
+    "nh3_wind_source",
     "n2o",
     "rice_ef_regime",
     "aguilera_excreta",
@@ -794,6 +823,7 @@ build_nitrogen_balance <- function(
   # [[ ]], not $: `$` partial-matches on a list, so methods$n2o read
   # n2o_indirect's value whenever n2o itself was not given.
   nh3 <- methods[["nh3"]] %||% "manner"
+  nh3_wind_source <- methods[["nh3_wind_source"]] %||% "none"
   n2o <- methods[["n2o"]] %||% "ipcc2019"
   rice_ef_regime <- methods[["rice_ef_regime"]] %||% "all_flooded"
   aguilera_excreta <- methods[["aguilera_excreta"]] %||% "species_blend"
@@ -807,6 +837,7 @@ build_nitrogen_balance <- function(
   residue_anchor <- methods[["residue_anchor"]] %||% "ensemble"
   list(
     nh3 = rlang::arg_match(nh3, c("manner", "ipcc", "manner_default")),
+    nh3_wind_source = rlang::arg_match(nh3_wind_source, c("none", "lpjml")),
     n2o = rlang::arg_match(
       n2o,
       c("ipcc2019", "ipcc2019_atl_med", "aguilera", "ipcc2006")
@@ -1654,8 +1685,10 @@ build_nitrogen_balance <- function(
 .nb_losses <- function(x, n_inputs, key, m, data) {
   rows <- .nb_loss_rows(n_inputs, key, data)
   no_loss <- .nb_no_loss_stamps(m)
+  wind_source <- m[["nh3_wind_source"]] %||% "none"
+  carry_wind <- identical(wind_source, "lpjml") && !identical(m$nh3, "ipcc")
   if (nrow(rows) == 0L) {
-    return(dplyr::mutate(
+    out <- dplyr::mutate(
       x,
       nh3_n_t = 0,
       n2o_direct_n_t = 0,
@@ -1663,16 +1696,32 @@ build_nitrogen_balance <- function(
       method_nh3 = m$nh3,
       method_soil_n2o = no_loss$soil,
       method_n2o_indirect_nh3 = no_loss$indirect
-    ))
+    )
+    if (carry_wind) {
+      out$method_windspeed <- rep("lpjml_no_loss_row", nrow(out))
+    }
+    return(out)
   }
   no_volat <- c("Recycling", "SOM")
+  no_volat_rows <- rows |>
+    dplyr::filter(.data$fert_type %in% no_volat) |>
+    dplyr::mutate(nh3_n_t = 0, method_nh3 = m$nh3)
+  if (carry_wind) {
+    no_volat_rows$method_windspeed <- rep(
+      "not_used_no_volat",
+      nrow(no_volat_rows)
+    )
+  }
   with_nh3 <- dplyr::bind_rows(
     rows |>
       dplyr::filter(!.data$fert_type %in% no_volat) |>
-      calculate_nh3(method = m$nh3),
-    rows |>
-      dplyr::filter(.data$fert_type %in% no_volat) |>
-      dplyr::mutate(nh3_n_t = 0, method_nh3 = m$nh3)
+      calculate_nh3(
+        method = m$nh3,
+        wind_source = wind_source,
+        wind = data$wind,
+        wind_options = data$nh3_wind_options %||% list()
+      ),
+    no_volat_rows
   )
   # The soil-N2O and indirect stamps name the factor each loss row took, so
   # a balance row pooling several of them lists every one ("|"-joined).
@@ -1683,11 +1732,11 @@ build_nitrogen_balance <- function(
       aguilera_excreta = m$aguilera_excreta
     ) |>
     calculate_indirect_n2o_nh3(method = m$n2o_indirect) |>
-    .nb_summarise_losses(key, m$nh3)
+    .nb_summarise_losses(key, m$nh3, carry_wind = carry_wind)
   # A balance row with no loss row (no N2O-relevant input) emits nothing;
   # its zeros are structural, and it is stamped with the method chosen and
   # the reason, apart from the rows that method priced.
-  x |>
+  out <- x |>
     dplyr::left_join(losses, by = key) |>
     dplyr::mutate(
       nh3_n_t = tidyr::replace_na(.data$nh3_n_t, 0),
@@ -1703,6 +1752,13 @@ build_nitrogen_balance <- function(
         no_loss$indirect
       )
     )
+  if (carry_wind) {
+    out$method_windspeed <- tidyr::replace_na(
+      out$method_windspeed,
+      "lpjml_no_loss_row"
+    )
+  }
+  out
 }
 
 # The N2O stamps of a balance row with no loss row. Several methods stamp
@@ -1762,28 +1818,37 @@ build_nitrogen_balance <- function(
 # the grazing excreta of its key rather than erasing their mix: a key can
 # then carry two "Excreta" loss rows. build_n_inputs() already keeps the two
 # apart; this holds the rule for a supplied input table too.
-.nb_summarise_losses <- function(loss_rows, key, method_nh3) {
+.nb_summarise_losses <- function(
+  loss_rows,
+  key,
+  method_nh3,
+  carry_wind = FALSE
+) {
   grp <- .nb_group_index(loss_rows, key)
   num_cols <- c("nh3_n_t", "n2o_direct_n_t", "n2o_indirect_nh3_n_t")
   sums <- .nb_sum_cols_gid(loss_rows, num_cols, grp$gid, grp$n, na_rm = TRUE)
-  tibble::new_tibble(
-    c(
-      as.list(grp$keys),
-      sums,
-      list(
-        method_soil_n2o = .nb_stamp_by_group(
-          loss_rows$method_soil_n2o,
-          grp$gid,
-          grp$n
-        ),
-        method_n2o_indirect_nh3 = .nb_stamp_by_group(
-          loss_rows$method_n2o_indirect_nh3,
-          grp$gid,
-          grp$n
-        ),
-        method_nh3 = rep(method_nh3, grp$n)
-      )
+  stamps <- list(
+    method_soil_n2o = .nb_stamp_by_group(
+      loss_rows$method_soil_n2o,
+      grp$gid,
+      grp$n
     ),
+    method_n2o_indirect_nh3 = .nb_stamp_by_group(
+      loss_rows$method_n2o_indirect_nh3,
+      grp$gid,
+      grp$n
+    ),
+    method_nh3 = rep(method_nh3, grp$n)
+  )
+  if (carry_wind && rlang::has_name(loss_rows, "method_windspeed")) {
+    stamps$method_windspeed <- .nb_stamp_by_group(
+      loss_rows$method_windspeed,
+      grp$gid,
+      grp$n
+    )
+  }
+  tibble::new_tibble(
+    c(as.list(grp$keys), sums, stamps),
     nrow = grp$n
   )
 }
@@ -2537,6 +2602,7 @@ build_nitrogen_balance <- function(
     intersect(.nb_driver_cols(), names(x)),
     intersect(
       c(
+        "method_windspeed",
         "method_regime",
         "method_regime_split",
         "method_residue_regime",
