@@ -92,14 +92,15 @@ compute_aggregate_flags <- function(
     threshold = threshold
   )
 
-  df <- .imp_as_tibble(tbl)
-  if (nrow(df) == 0L) {
-    return(.imp_empty_agg_output(df, group_cols))
+  if (nrow(tbl) == 0L) {
+    return(whep_carry_access(
+      .imp_empty_agg_output(.imp_as_tibble(tbl), group_cols),
+      tbl
+    ))
   }
 
-  work <- dplyr::arrange(df, dplyr::across(dplyr::all_of(group_cols)))
-  val_vec <- as.numeric(work[[val_nm]])
-  flag_vec <- as.character(work[[flag_nm]])
+  val_vec <- as.numeric(tbl[[val_nm]])
+  flag_vec <- as.character(tbl[[flag_nm]])
 
   .imp_warn_unknown_flags(
     val_vec = val_vec,
@@ -110,31 +111,47 @@ compute_aggregate_flags <- function(
     user_official = !is.null(official_flags)
   )
 
-  rank_tbl <- .imp_rank_reliability(rel)
-  grp_id <- data.table::rleidv(work, cols = group_cols)
-  first_rows <- !duplicated(grp_id)
-  keys_out <- work[first_rows, group_cols, drop = FALSE]
-  idx_list <- unname(split(seq_len(nrow(work)), grp_id))
+  work_list <- as.list(tbl)[group_cols]
+  work_list[[".whep_val"]] <- val_vec
+  work_list[[".whep_flg"]] <- flag_vec
+  work_dt <- data.table::as.data.table(work_list)
+  data.table::setorderv(work_dt, group_cols, na.last = TRUE)
 
-  agg_list <- purrr::map(
-    idx_list,
-    .imp_agg_group_slice,
-    val_vec = val_vec,
-    flag_vec = flag_vec,
+  n_work <- nrow(work_dt)
+  grp_id <- data.table::rleidv(work_dt, cols = group_cols)
+  n_grp <- grp_id[[n_work]]
+  first_pos <- if (n_work == 1L) {
+    1L
+  } else {
+    c(1L, which(grp_id[-1L] != grp_id[-n_work]) + 1L)
+  }
+  keys_list <- lapply(as.list(work_dt)[group_cols], `[`, first_pos)
+
+  rank_tbl <- if (identical(rule, "weakest_flag")) {
+    .imp_rank_reliability(rel)
+  } else {
+    NULL
+  }
+  agg <- .imp_agg_groups_vec(
+    grp_id = grp_id,
+    val_vec = work_dt[[".whep_val"]],
+    flag_vec = work_dt[[".whep_flg"]],
+    n_grp = n_grp,
     rule = rule,
     off_flags = off_flags,
     threshold = threshold,
     rank_tbl = rank_tbl
   )
 
-  out <- keys_out
-  out[["aggregate_value"]] <- purrr::map_dbl(agg_list, "aggregate_value")
-  out[["aggregate_flag"]] <- purrr::map_chr(agg_list, "aggregate_flag")
-  out[["official_share"]] <- purrr::map_dbl(agg_list, "official_share")
-  out[["estimated_share"]] <- purrr::map_dbl(agg_list, "estimated_share")
-  out[["n_components"]] <- purrr::map_int(agg_list, "n_components")
-  out[["flag_rule"]] <- rep(rule, nrow(out))
-  tibble::as_tibble(out)
+  out_list <- keys_list
+  out_list[["aggregate_value"]] <- agg$aggregate_value
+  out_list[["aggregate_flag"]] <- agg$aggregate_flag
+  out_list[["official_share"]] <- agg$official_share
+  out_list[["estimated_share"]] <- agg$estimated_share
+  out_list[["n_components"]] <- agg$n_components
+  out_list[["flag_rule"]] <- rep(rule, n_grp)
+  out <- tibble::new_tibble(out_list, nrow = n_grp)
+  whep_carry_access(out, tbl)
 }
 
 #' Diagnose headline selection and beyond-cap policies side by side
@@ -322,10 +339,17 @@ diagnose_headline_policy <- function(
     cell_keys = cell_keys,
     truth_info = truth_info
   )
-  summary_tbl <- dplyr::bind_rows(summary_rows) |> tibble::as_tibble()
-  pairwise_tbl <- .imp_build_pairwise(runs, val_nm)
-  shift_tbl <- .imp_build_flag_shifts(runs)
-  headlines <- purrr::map(runs, "headline")
+  summary_tbl <- dplyr::bind_rows(summary_rows) |>
+    tibble::as_tibble() |>
+    whep_carry_access(candidates, truth)
+  pairwise_tbl <- .imp_build_pairwise(runs, val_nm) |>
+    whep_carry_access(candidates, truth)
+  shift_tbl <- .imp_build_flag_shifts(runs) |>
+    whep_carry_access(candidates, truth)
+  headlines <- purrr::map(
+    runs,
+    function(r) whep_carry_access(r$headline, candidates, truth)
+  )
 
   structure(
     list(
@@ -349,9 +373,10 @@ diagnose_headline_policy <- function(
 
 .imp_as_tibble <- function(x) {
   if (data.table::is.data.table(x)) {
-    return(tibble::as_tibble(as.data.frame(x)))
+    out <- tibble::new_tibble(as.list(x), nrow = nrow(x))
+    return(whep_carry_access(out, x))
   }
-  tibble::as_tibble(x)
+  whep_carry_access(tibble::as_tibble(x), x)
 }
 
 .imp_col_as_char <- function(col_nm, df) {
@@ -617,46 +642,81 @@ diagnose_headline_policy <- function(
   )
 }
 
-.imp_agg_group_slice <- function(
-  idx,
+.imp_agg_groups_vec <- function(
+  grp_id,
   val_vec,
   flag_vec,
+  n_grp,
   rule,
   off_flags,
   threshold,
   rank_tbl
 ) {
-  v <- val_vec[idx]
-  f <- flag_vec[idx]
-  fin <- is.finite(v)
-  agg_val <- if (any(fin)) sum(v[fin]) else NA_real_
+  agg_val <- rep(NA_real_, n_grp)
+  agg_flag <- rep(NA_character_, n_grp)
+  off_share <- rep(NA_real_, n_grp)
+  est_share <- rep(NA_real_, n_grp)
+  n_comp <- integer(n_grp)
 
-  active <- fin & (v != 0)
-  n_comp <- as.integer(sum(active))
-  if (n_comp == 0L) {
+  fin <- is.finite(val_vec)
+  if (any(fin)) {
+    dt_fin <- data.table::data.table(.g = grp_id[fin], .v = val_vec[fin])
+    sum_fin <- dt_fin[, lapply(.SD, sum), by = ".g", .SDcols = ".v"]
+    agg_val[sum_fin[[".g"]]] <- sum_fin[[".v"]]
+  }
+
+  active <- fin & (val_vec != 0)
+  if (!any(active)) {
     return(list(
       aggregate_value = agg_val,
-      aggregate_flag = NA_character_,
-      official_share = NA_real_,
-      estimated_share = NA_real_,
-      n_components = 0L
+      aggregate_flag = agg_flag,
+      official_share = off_share,
+      estimated_share = est_share,
+      n_components = n_comp
     ))
   }
 
-  w <- abs(v[active])
-  f_act <- f[active]
-  tot_w <- sum(w)
-  is_off <- !is.na(f_act) & (f_act %in% off_flags)
+  g_act <- grp_id[active]
+  w_act <- abs(val_vec[active])
+  f_act <- flag_vec[active]
+  n_comp <- as.integer(tabulate(g_act, nbins = n_grp))
 
-  off_share <- min(1, max(0, sum(w[is_off]) / tot_w))
-  est_share <- min(1, max(0, sum(w[!is_off]) / tot_w))
+  is_off <- !is.na(f_act) &
+    (data.table::chmatch(f_act, off_flags, nomatch = 0L) > 0L)
+  dt_act <- data.table::data.table(
+    .g = g_act,
+    .w = w_act,
+    .woff = data.table::fifelse(is_off, w_act, 0),
+    .west = data.table::fifelse(is_off, 0, w_act)
+  )
+  s_act <- dt_act[,
+    lapply(.SD, sum),
+    by = ".g",
+    .SDcols = c(".w", ".woff", ".west")
+  ]
+  g_a <- s_act[[".g"]]
+  tot_w <- s_act[[".w"]]
+  off_s <- pmin(1, pmax(0, s_act[[".woff"]] / tot_w))
+  est_s <- pmin(1, pmax(0, s_act[[".west"]] / tot_w))
+  off_share[g_a] <- off_s
+  est_share[g_a] <- est_s
 
-  agg_flag <- if (identical(rule, "estimated_share")) {
-    .imp_format_est_flag(est_share)
+  if (identical(rule, "estimated_share")) {
+    agg_flag[g_a] <- .imp_format_est_flags_vec(est_s)
   } else if (identical(rule, "fao_two_thirds")) {
-    if (off_share + 1e-12 >= threshold) "A" else "E"
+    agg_flag[g_a] <- data.table::fifelse(
+      off_s + 1e-12 >= threshold,
+      "A",
+      "E"
+    )
   } else {
-    .imp_pick_weakest_flag(f_act, w, rank_tbl)
+    agg_flag <- .imp_pick_weakest_vec(
+      g_act = g_act,
+      f_act = f_act,
+      w_act = w_act,
+      rank_tbl = rank_tbl,
+      n_grp = n_grp
+    )
   }
 
   list(
@@ -668,43 +728,57 @@ diagnose_headline_policy <- function(
   )
 }
 
-.imp_format_est_flag <- function(est_share) {
-  if (est_share <= 1e-12) {
-    return("A")
+.imp_format_est_flags_vec <- function(est_share) {
+  lbl <- rep("A", length(est_share))
+  mid <- est_share > 1e-12 & est_share < 0.0005
+  hi <- est_share >= 0.0005
+  if (any(mid)) {
+    lbl[mid] <- "E(<0.1%)"
   }
-  if (est_share < 0.0005) {
-    return("E(<0.1%)")
+  if (any(hi)) {
+    lbl[hi] <- sprintf("E(%.1f%%)", 100 * est_share[hi])
   }
-  sprintf("E(%.1f%%)", 100 * est_share)
+  lbl
 }
 
-.imp_pick_weakest_flag <- function(f_act, w, rank_tbl) {
+.imp_pick_weakest_vec <- function(g_act, f_act, w_act, rank_tbl, n_grp) {
   na_tok <- "\x1d__NA_FLAG__"
-  tok <- ifelse(is.na(f_act), na_tok, f_act)
-  uniq_tok <- sort(unique(tok))
+  tok <- data.table::fifelse(is.na(f_act), na_tok, f_act)
+  u_tok <- unique(tok)
+  fid <- data.table::chmatch(tok, u_tok)
 
-  hit <- match(uniq_tok, rank_tbl$flag)
-  is_na_tok <- uniq_tok == na_tok
-
-  sd_r <- ifelse(is.na(hit), Inf, rank_tbl$sd_rank[hit])
-  tier_r <- ifelse(
+  hit <- match(u_tok, rank_tbl$flag)
+  is_na_tok <- u_tok == na_tok
+  u_sd_r <- ifelse(is.na(hit), Inf, rank_tbl$sd_rank[hit])
+  u_tier_r <- ifelse(
     is_na_tok,
     8L,
     ifelse(is.na(hit), 7L, rank_tbl$tier_rank[hit])
   )
-  pos_r <- ifelse(is.na(hit), nrow(rank_tbl) + 1L, rank_tbl$table_pos[hit])
-  mass_tbl <- tapply(w, tok, sum)
-  mass_r <- as.numeric(mass_tbl[uniq_tok])
-  lbl_out <- ifelse(is_na_tok, "unknown", uniq_tok)
+  u_pos_r <- ifelse(is.na(hit), nrow(rank_tbl) + 1L, rank_tbl$table_pos[hit])
+  u_lbl <- ifelse(is_na_tok, "unknown", u_tok)
+  u_tie <- integer(length(u_tok))
+  u_tie[order(u_pos_r, u_lbl)] <- seq_along(u_tok)
 
-  ord <- order(
-    -sd_r,
-    -tier_r,
-    -mass_r,
-    pos_r,
-    lbl_out
+  dt_f <- data.table::data.table(.g = g_act, .fid = fid, .w = w_act)
+  mass_dt <- dt_f[, lapply(.SD, sum), by = c(".g", ".fid"), .SDcols = ".w"]
+
+  mfid <- mass_dt[[".fid"]]
+  data.table::set(mass_dt, j = ".sd", value = u_sd_r[mfid])
+  data.table::set(mass_dt, j = ".tier", value = u_tier_r[mfid])
+  data.table::set(mass_dt, j = ".tie", value = u_tie[mfid])
+  data.table::setorderv(
+    mass_dt,
+    cols = c(".g", ".sd", ".tier", ".w", ".tie"),
+    order = c(1L, -1L, -1L, -1L, 1L)
   )
-  lbl_out[[ord[[1L]]]]
+
+  mg <- mass_dt[[".g"]]
+  m <- length(mg)
+  first_m <- if (m == 1L) 1L else c(1L, which(mg[-1L] != mg[-m]) + 1L)
+  out <- rep(NA_character_, n_grp)
+  out[mg[first_m]] <- u_lbl[mass_dt[[".fid"]][first_m]]
+  out
 }
 
 # diagnose_headline_policy() helpers -------------------------------------------

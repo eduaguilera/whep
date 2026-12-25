@@ -570,3 +570,152 @@ testthat::test_that("estimate_source_reliability does not mutate caller inputs",
     testthat::expect_true("flag" %in% names(res_empty))
   }
 })
+
+testthat::test_that("pool_sources_precision vectorized buckets and restricted provenance", {
+  # Cover k = 1, 2, 3, 4, 5 sources per cell, mixed zero+positive, and corr GLS
+  df <- tibble::tribble(
+    ~polity, ~year, ~source, ~flag, ~value,
+    "P1",    2020L, "s1",    "A",   100,
+    "P2",    2020L, "s2",    "E",   120,
+    "P2",    2020L, "s1",    "A",   100,
+    "P3",    2020L, "s3",    "I",   130,
+    "P3",    2020L, "s1",    "A",   100,
+    "P3",    2020L, "s2",    "E",   110,
+    "P4",    2020L, "s4",    "X",   140,
+    "P4",    2020L, "s2",    "E",   110,
+    "P4",    2020L, "s1",    "A",   100,
+    "P4",    2020L, "s3",    "I",   125,
+    "P5",    2020L, "s5",    "F",   150,
+    "P5",    2020L, "s4",    "X",   140,
+    "P5",    2020L, "s3",    "I",   130,
+    "P5",    2020L, "s2",    "E",   115,
+    "P5",    2020L, "s1",    "A",   100,
+    "P6",    2020L, "s1",    "A",   100,
+    "P6",    2020L, "s2",    "E",   0
+  )
+
+  res_ind <- pool_sources_precision(
+    df,
+    value,
+    source,
+    .by = "polity",
+    options = list(flag_col = "flag")
+  )
+  testthat::expect_null(attr(res_ind, ".internal.selfref"))
+  testthat::expect_identical(res_ind$n_sources, c(1L, 2L, 3L, 4L, 5L, 2L))
+  testthat::expect_identical(
+    res_ind$sources,
+    c(
+      "s1",
+      "s1,s2",
+      "s1,s2,s3",
+      "s1,s2,s3,s4",
+      "s1,s2,s3,s4,s5",
+      "s1,s2"
+    )
+  )
+
+  # Match analytical .pool_combine_log() on k = 4 and k = 5 cells
+  p4 <- df[df$polity == "P4", ]
+  sd_map <- c(A = 0.03, E = 0.15, I = 0.25, X = 0.08, F = 0.15)
+  ref4 <- whep:::.pool_combine_log(p4$value, unname(sd_map[p4$flag]), 3)
+  testthat::expect_equal(res_ind$value[4L], ref4$value, tolerance = 1e-12)
+  testthat::expect_equal(res_ind$sd_log[4L], ref4$sd_out, tolerance = 1e-12)
+  testthat::expect_equal(res_ind$max_z[4L], ref4$max_z, tolerance = 1e-12)
+
+  p5 <- df[df$polity == "P5", ]
+  ref5 <- whep:::.pool_combine_log(p5$value, unname(sd_map[p5$flag]), 3)
+  testthat::expect_equal(res_ind$value[5L], ref5$value, tolerance = 1e-12)
+  testthat::expect_equal(res_ind$sd_log[5L], ref5$sd_out, tolerance = 1e-12)
+  testthat::expect_equal(res_ind$max_z[5L], ref5$max_z, tolerance = 1e-12)
+
+  # Correlated GLS across multi-pattern & mixed zero+positive cells matches
+  # direct matrix GLS solve (1' Sigma^-1 y / 1' Sigma^-1 1)
+  corr <- tibble::tibble(source_a = "s1", source_b = "s2", rho = 0.5)
+  res_corr <- pool_sources_precision(
+    df,
+    value,
+    source,
+    .by = "polity",
+    options = list(flag_col = "flag"),
+    source_correlation = corr
+  )
+  testthat::expect_null(attr(res_corr, ".internal.selfref"))
+  for (idx in c(2L, 3L, 4L, 5L)) {
+    sub <- df[df$polity == paste0("P", idx), ]
+    k <- nrow(sub)
+    s_v <- unname(sd_map[sub$flag])
+    y_v <- log(sub$value)
+    r_mat <- diag(k)
+    i1 <- which(sub$source == "s1")
+    i2 <- which(sub$source == "s2")
+    r_mat[i1, i2] <- 0.5
+    r_mat[i2, i1] <- 0.5
+    sig <- diag(s_v, k) %*% r_mat %*% diag(s_v, k)
+    inv1 <- solve(sig, rep(1, k))
+    mu_ref <- sum(inv1 * y_v) / sum(inv1)
+    sd_ref <- 1 / sqrt(sum(inv1))
+    testthat::expect_equal(res_corr$value[idx], exp(mu_ref), tolerance = 1e-12)
+    testthat::expect_equal(res_corr$sd_log[idx], sd_ref, tolerance = 1e-12)
+  }
+  # Mixed zero+positive correlated cell P6 matches linear-scale GLS
+  sub6 <- df[df$polity == "P6", ]
+  s6 <- pmax(100 * unname(sd_map[sub6$flag]), 1e-6)
+  sig6 <- diag(s6, 2L) %*% matrix(c(1, 0.5, 0.5, 1), 2L, 2L) %*% diag(s6, 2L)
+  inv6 <- solve(sig6, c(1, 1))
+  mu6 <- sum(inv6 * sub6$value) / sum(inv6)
+  sd6 <- (1 / sqrt(sum(inv6))) / max(abs(mu6), 1e-6)
+  testthat::expect_equal(res_corr$value[6L], mu6, tolerance = 1e-12)
+  testthat::expect_equal(res_corr$sd_log[6L], sd6, tolerance = 1e-12)
+
+  # Restricted provenance preserved for both non-empty and empty inputs
+  r_df <- whep::whep_carry_access(
+    dplyr::mutate(df, data_access = "restricted")
+  ) |>
+    dplyr::select(-"data_access")
+  r_pool <- pool_sources_precision(
+    r_df,
+    value,
+    source,
+    .by = "polity",
+    options = list(flag_col = "flag")
+  )
+  testthat::expect_s3_class(r_pool, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(r_pool), "restricted")
+  testthat::expect_null(attr(r_pool, ".internal.selfref"))
+
+  r_pool_empty <- pool_sources_precision(
+    r_df[0L, ],
+    value,
+    source,
+    .by = "polity"
+  )
+  testthat::expect_s3_class(r_pool_empty, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(r_pool_empty), "restricted")
+
+  b_df <- tibble::tibble(
+    polity = c("P1", "P2"),
+    year = c(2020L, 2020L),
+    value = c(105, 110)
+  )
+  a_df <- whep::whep_carry_access(
+    tibble::tibble(
+      polity = c("P1", "P2"),
+      year = c(2020L, 2020L),
+      tier = c("t1", "t2"),
+      value = c(100, 120),
+      data_access = "restricted"
+    )
+  ) |>
+    dplyr::select(-"data_access")
+  r_est <- estimate_source_reliability(
+    a_df,
+    b_df,
+    value,
+    by = c("polity", "year"),
+    stratum = "tier"
+  )
+  testthat::expect_s3_class(r_est, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(r_est), "restricted")
+  testthat::expect_null(attr(r_est, ".internal.selfref"))
+})

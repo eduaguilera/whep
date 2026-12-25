@@ -673,3 +673,36 @@ testthat::test_that("typed validation errors fire on invalid inputs, thresholds,
     class = "whep_zero_audit_rules_error"
   )
 })
+
+testthat::test_that("diagnose_zero_fills preserves restricted provenance without selfref", {
+  panel <- tibble::tribble(
+    ~polity_code,    ~item_code, ~year, ~value, ~fao_flag,
+    "ESP-1800-2025", "15",       2018L, 100,    "A",
+    "ESP-1800-2025", "15",       2019L, 0,      NA_character_,
+    "ESP-1800-2025", "15",       2020L, 120,    "A"
+  )
+  r_panel <- whep::whep_carry_access(
+    dplyr::mutate(panel, data_access = "restricted")
+  ) |>
+    dplyr::select(-"data_access")
+
+  res <- diagnose_zero_fills(
+    r_panel,
+    value_col = value,
+    flag_col = "fao_flag",
+    threshold = 10
+  )
+  res_emp <- diagnose_zero_fills(
+    r_panel[0L, ],
+    value_col = value,
+    flag_col = "fao_flag"
+  )
+
+  for (r in list(res, res_emp)) {
+    for (tbl in r) {
+      testthat::expect_s3_class(tbl, "whep_restricted_tbl")
+      testthat::expect_identical(whep::whep_data_access(tbl), "restricted")
+      testthat::expect_null(attr(tbl, ".internal.selfref"))
+    }
+  }
+})
