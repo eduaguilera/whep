@@ -29,9 +29,21 @@ for an explicit signed statistical discrepancy term (default \code{NULL}
 for exact closure).
 \item \code{mc_draws}: Non-negative integer number of Monte Carlo prior draws
 propagated through the exact bounded solver to compute empirical
-\code{sd_mc}, \code{q05}, and \code{q95} (default \code{0L}).
+\code{sd_mc}, \code{q05}, and \code{q95} when \code{mc_policy = "manual"} (default \code{0L}).
+\item \code{mc_policy}: Truncation uncertainty policy: \code{"manual"} (default,
+reproducing closed-form active-set GLS when \code{mc_draws = 0L} or running
+\code{mc_draws} draws on every block) or \code{"auto_bound_active"} (opt-in;
+automatically triggers deterministic seeded Monte Carlo draws of size
+\code{auto_mc_draws} only when \code{any(bound_active)} is \code{TRUE}, keeping fast
+closed-form GLS on unconstrained blocks without altering \code{value}).
+\item \code{auto_mc_draws}: Integer \verb{>= 2L} number of Monte Carlo draws used when
+\code{mc_policy = "auto_bound_active"} triggers on a bound-active block
+(default \code{200L}).
 \item \code{seed}: Optional scalar RNG seed for reproducible Monte Carlo draws,
-scoped with \code{\link[withr:with_seed]{withr::with_preserve_seed()}} (default \code{NULL}).
+scoped with \code{\link[withr:with_seed]{withr::with_preserve_seed()}} (default \code{NULL}; under
+\code{mc_policy = "auto_bound_active"}, defaults to \code{2026L} when neither
+\code{seed} nor \code{mc_seed} is provided).
+\item \code{mc_seed}: Optional alias for \code{seed} (default \code{NULL}).
 }}
 }
 \value{
@@ -39,7 +51,11 @@ A list of class \code{"whep_balance_fit"} with components:
 \itemize{
 \item \code{elements}: A tibble with columns \code{index}, \code{x0}, \code{value},
 \code{adjustment}, \code{sd_prior}, \code{sd_post}, and \code{bound_active}, plus
-\code{sd_mc}, \code{q05}, and \code{q95} when \code{options$mc_draws > 0L}.
+\code{sd_mc}, \code{q05}, and \code{q95} when \code{options$mc_draws > 0L}. Under
+\code{options$mc_policy = "auto_bound_active"}, also includes \code{sd_post_gls},
+\code{sd_mc}, \code{q05}, \code{q95}, \code{mc_triggered}, and \code{uncertainty_method}, with
+\code{sd_post} set to \code{sd_mc} on triggered bound-active blocks and
+closed-form GLS on unconstrained blocks.
 \item \code{discrepancy}: Numeric scalar statistical discrepancy (\code{0} when
 \code{discrepancy_sd} is \code{NULL}).
 \item \code{feasible}: Logical scalar indicating whether the bounded problem
@@ -47,6 +63,8 @@ is feasible.
 \item \code{residual}: Numeric scalar constraint residual
 \code{sum(g * value) - discrepancy - rhs}.
 \item \code{lambda}: Numeric scalar dual multiplier (\code{NA_real_} if infeasible).
+\item \code{mc_triggered}, \code{uncertainty_method}, \code{mc_draws_used}: Provenance
+fields appended when \code{options$mc_policy = "auto_bound_active"}.
 }
 }
 \description{
