@@ -333,6 +333,7 @@ reference:
   - read_soil_drainage
   - read_soil_texture_fao
   - build_cell_polity
+  - backcast_synthetic_n_smil
   - spatialize_country_n_to_crops
   - build_ag_land_support
   - build_synthetic_n_products
@@ -821,6 +822,7 @@ reference:
     methods for enteric methane, manure methane, and manure nitrous oxide.
   contents:
   - prepare_livestock_emissions
+  - get_carcass_dressing_pct
   - calculate_livestock_emissions
   - build_gridded_livestock_emissions
   - build_cell_climate_zone
@@ -829,6 +831,7 @@ reference:
   - calculate_enteric_ch4
   - calculate_manure_emissions
   - manure_engine_options
+  - get_typical_animal_mass
   - estimate_n_excretion
   - get_ipcc_2019_refinement_coefs
   - diagnose_ipcc_2019_divergence

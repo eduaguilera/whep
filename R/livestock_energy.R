@@ -356,9 +356,24 @@ estimate_energy_demand <- function(
   hit[match(species, u)]
 }
 
-#' Map species string to general category.
+#' TRUE when a species string names non-camel camelids (e.g. "Camelids, other").
 #' @noRd
-.get_general_species <- function(s) {
+.is_other_camelid <- function(s) {
+  stringr::str_detect(s, "(?i)camelid")
+}
+
+#' Map species string to general category.
+#'
+#' `camelid_mapping = "legacy_camels"` (default) preserves the historical regex
+#' behaviour that collapses `"Camelids, other"` onto `"Camels"` (Policy 18).
+#' `"distinct"` keeps non-camel camelids as `"Camelids, other"` so downstream
+#' lookups do not silently borrow camel coefficients (whep#1935).
+#' @noRd
+.get_general_species <- function(
+  s,
+  camelid_mapping = c("legacy_camels", "distinct")
+) {
+  camelid_mapping <- rlang::arg_match(camelid_mapping)
   if (length(s) == 0L) {
     return(character())
   }
@@ -375,6 +390,7 @@ estimate_energy_demand <- function(
     ) ~
       "Poultry",
     stringr::str_detect(u, "(?i)Horse") ~ "Horses",
+    camelid_mapping == "distinct" & .is_other_camelid(u) ~ "Camelids, other",
     stringr::str_detect(u, "(?i)Camel") ~ "Camels",
     stringr::str_detect(u, "(?i)Mule|Ass|Donkey") ~ "Mules and Asses",
     TRUE ~ u
