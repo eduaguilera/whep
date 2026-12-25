@@ -117,3 +117,32 @@ testthat::test_that("calculate_n_surplus runs on pure polity_code with parity", 
     testthat::expect_equal(out_pol$surplus_kgn_ha, out_area$surplus_kgn_ha)
   }
 })
+
+testthat::test_that("calculate_n_surplus handles zero rows, non-positive areas, and full_balance without harvest cols", {
+  bal <- .n_surplus_balance_fixture()
+  bal$area_ha <- c(100, 0, -5, NA_real_)
+  out <- whep::calculate_n_surplus(bal, method = "harvest_removal")
+  testthat::expect_equal(out$surplus_kgn_ha[[1L]], out$surplus_n_t[[1L]] * 10)
+  testthat::expect_true(all(is.na(out$surplus_kgn_ha[2:4])))
+
+  # Zero-row input preserves types
+  empty_out <- whep::calculate_n_surplus(bal[0L, ], method = "harvest_removal")
+  testthat::expect_identical(nrow(empty_out), 0L)
+  testthat::expect_true(is.double(empty_out$surplus_kgn_ha))
+  testthat::expect_true(is.character(empty_out$method_surplus))
+
+  # full_balance without production columns emits NA_real_ production_n_t
+  fb_min <- dplyr::select(
+    bal,
+    "lon",
+    "lat",
+    "area_code",
+    "item_cbs_code",
+    "year",
+    "n_balance_t"
+  )
+  fb_out <- whep::calculate_n_surplus(fb_min, method = "full_balance")
+  testthat::expect_equal(fb_out$surplus_n_t, fb_min$n_balance_t)
+  testthat::expect_true(all(is.na(fb_out$production_n_t)))
+  testthat::expect_true(is.double(fb_out$production_n_t))
+})

@@ -60,11 +60,8 @@ calculate_n_surplus <- function(
   }
   method <- rlang::arg_match(method)
   .check_columns(balance, .n_surplus_required(method), "balance")
-  balance |>
-    .n_surplus_add_value(method) |>
-    .n_surplus_add_production() |>
-    .n_surplus_add_intensity() |>
-    .add_polity_columns_if_keyed()
+  out <- .nbsp_surplus_columns(balance, method)
+  .add_polity_columns_if_keyed(out)
 }
 
 # ---- Private helpers -------------------------------------------------------
@@ -77,54 +74,34 @@ calculate_n_surplus <- function(
   c("n_input_std_t", "prod_n_t", "used_residue_n_t", "grazed_weeds_n_t")
 }
 
-# Add surplus_n_t and the method stamp. harvest_removal = net inputs minus
-# harvested-nitrogen exports (product + used residue + grazed); full_balance =
-# the balance's own post-loss residual.
-.n_surplus_add_value <- function(balance, method) {
-  if (method == "full_balance") {
-    return(dplyr::mutate(
-      balance,
-      surplus_n_t = .data$n_balance_t,
-      method_surplus = "full_balance"
-    ))
-  }
-  dplyr::mutate(
-    balance,
-    surplus_n_t = .data$n_input_std_t -
-      (.data$prod_n_t + .data$used_residue_n_t + .data$grazed_weeds_n_t),
-    method_surplus = "harvest_removal"
-  )
-}
-
-# Carry the nitrogen embodied in agricultural production separately from the
-# soil-surface surplus. The footprint's `production` category must trace this
-# harvest output, not relabel total surplus as production.
-.n_surplus_add_production <- function(x) {
+# Compute surplus_n_t, method_surplus, production_n_t, and (when area_ha is
+# present) surplus_kgn_ha in a single vectorised pass without rebuilding the
+# tibble across sequential mutate calls.
+.nbsp_surplus_columns <- function(balance, method) {
+  n_rows <- nrow(balance)
+  out <- tibble::as_tibble(balance)
   terms <- c("prod_n_t", "used_residue_n_t", "grazed_weeds_n_t")
-  if (!all(rlang::has_name(x, terms))) {
-    return(dplyr::mutate(x, production_n_t = NA_real_))
+  has_prod <- all(rlang::has_name(out, terms))
+  prod_n <- if (has_prod) {
+    out$prod_n_t + out$used_residue_n_t + out$grazed_weeds_n_t
+  } else {
+    rep(NA_real_, n_rows)
   }
-  dplyr::mutate(
-    x,
-    production_n_t = .data$prod_n_t +
-      .data$used_residue_n_t +
-      .data$grazed_weeds_n_t
-  )
-}
-
-# Emit the per-hectare surplus when the harvested-area column is available
-# (needed by the per-hectare boundary comparison, Task 2.2); a zero or missing
-# area yields NA rather than a non-finite rate.
-.n_surplus_add_intensity <- function(x) {
-  if (!rlang::has_name(x, "area_ha")) {
-    return(x)
+  surplus_n <- if (method == "full_balance") {
+    out$n_balance_t
+  } else {
+    out$n_input_std_t - prod_n
   }
-  dplyr::mutate(
-    x,
-    surplus_kgn_ha = dplyr::if_else(
-      .data$area_ha > 0,
-      .data$surplus_n_t * .kg_per_tonne() / .data$area_ha,
+  out$surplus_n_t <- surplus_n
+  out$method_surplus <- rep(method, n_rows)
+  out$production_n_t <- prod_n
+  if (rlang::has_name(out, "area_ha")) {
+    area <- out$area_ha
+    out$surplus_kgn_ha <- data.table::fifelse(
+      !is.na(area) & area > 0,
+      as.numeric(surplus_n) * .kg_per_tonne() / area,
       NA_real_
     )
-  )
+  }
+  out
 }

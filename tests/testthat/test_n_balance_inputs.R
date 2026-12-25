@@ -3202,6 +3202,128 @@ testthat::test_that("build_n_inputs strips .cb_extracts and scopes primary_prod 
   testthat::expect_identical(sort(unique(seen$year)), 2010L)
 })
 
+testthat::test_that(".nbsp_summarise_excreta_dt covers non-excreta, single, and multi-method branches", {
+  # 1. Pure non-excreta fast path (all NA method and share)
+  non_exc <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~crop, ~land_use,  ~manure_type,
+    ~applied_n, ~disposal_method,
+    2010L, .nbi_pol,   "0.25_50.25",   "15",  "Cropland", "Solid",
+    12,         "polity_room",
+    2010L, .nbi_pol,   "0.25_50.25",   "15",  "Cropland", "Solid",
+    8,          "polity_room",
+    2010L, .nbi_pol,   "0.75_50.25",   "27",  "Cropland", "Liquid",
+    5,          "polity_room"
+  )
+  out_ne <- whep:::.manure_to_n_inputs(non_exc)
+  testthat::expect_identical(nrow(out_ne), 2L)
+  testthat::expect_equal(out_ne$n_input_t, c(20, 5))
+  testthat::expect_true(all(is.na(out_ne$excreta_cpp_share)))
+  testthat::expect_true(all(is.na(out_ne$method_excreta_species)))
+
+  # 2. Multi-method excreta collapse (sorted "|" delimiter + unknown share precedence + no_excreta_n)
+  mix_rows <- tibble::tribble(
+    ~polity_code, ~item_cbs_code, ~year, ~fert_type, ~n_input_t,
+    ~excreta_cpp_share, ~method_excreta_species,
+    .nbi_pol,     3000L,          2010L, "excreta",  10,
+    0.8,                "faostat_species_group",
+    .nbi_pol,     3000L,          2010L, "excreta",  30,
+    0.4,                "engine_livestock_category",
+    .nbi_pol,     3001L,          2010L, "excreta",  10,
+    0.6,                "engine_livestock_category",
+    .nbi_pol,     3001L,          2010L, "excreta",  5,
+    NA_real_,           "faostat_species_group",
+    .nbi_pol,     3002L,          2010L, "excreta",  0,
+    NA_real_,           "engine_livestock_category"
+  )
+  res_mix <- whep:::.nbsp_summarise_excreta_dt(
+    key_list = as.list(mix_rows[c(
+      "polity_code",
+      "item_cbs_code",
+      "year",
+      "fert_type"
+    )]),
+    by_cols = c("polity_code", "item_cbs_code", "year", "fert_type"),
+    n_vec = mix_rows$n_input_t,
+    share_vec = mix_rows$excreta_cpp_share,
+    method_vec = mix_rows$method_excreta_species
+  )
+  testthat::expect_equal(res_mix$n_input_t, c(40, 15, 0))
+  testthat::expect_equal(
+    res_mix$excreta_cpp_share[[1L]],
+    0.5,
+    tolerance = 1e-12
+  )
+  testthat::expect_true(is.na(res_mix$excreta_cpp_share[[2L]]))
+  testthat::expect_true(is.na(res_mix$excreta_cpp_share[[3L]]))
+  testthat::expect_identical(
+    res_mix$method_excreta_species,
+    c(
+      "engine_livestock_category|faostat_species_group",
+      "faostat_species_group",
+      "no_excreta_n"
+    )
+  )
+
+  # 3. Zero-row input preserves schema (with and without method emission)
+  empty_keys <- list(
+    polity_code = character(),
+    year = integer()
+  )
+  e_with <- whep:::.nbsp_summarise_excreta_dt(
+    empty_keys,
+    c("polity_code", "year"),
+    double(),
+    double(),
+    character()
+  )
+  e_without <- whep:::.nbsp_summarise_excreta_dt(
+    empty_keys,
+    c("polity_code", "year"),
+    double(),
+    double(),
+    NULL
+  )
+  testthat::expect_identical(nrow(e_with), 0L)
+  testthat::expect_true("method_excreta_species" %in% names(e_with))
+  testthat::expect_false("method_excreta_species" %in% names(e_without))
+})
+
+testthat::test_that(".ni_spread_over_support and .ni_manure_coords handle edge cases", {
+  # Deduplicated sub_territory coordinates match unique parsing
+  sub_t <- c("0.25_50.25", "0.75_50.25", "0.25_50.25", "0.75_50.25")
+  coords <- whep:::.ni_manure_coords(sub_t)
+  testthat::expect_equal(coords$lon, c(0.25, 0.75, 0.25, 0.75))
+  testthat::expect_equal(coords$lat, c(50.25, 50.25, 50.25, 50.25))
+
+  # Spread over support conserves mass across multiple streams and handles empty join
+  sourced <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code, ~year, ~fert_type, ~n_input_t, ~.source_row,
+    0.25, 50.25, .nbi_pol,     2010L, "human",    100,        1L,
+    0.25, 50.25, .nbi_pol,     2010L, "som",      40,         2L,
+    9.25, 50.25, .nbi_pol,     2010L, "human",    25,         3L
+  )
+  cropland <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code, ~item_cbs_code, ~year, ~land_use,  ~area_ha,
+    0.25, 50.25, .nbi_pol,     2511L,          2010L, "cropland", 75,
+    0.25, 50.25, .nbi_pol,     2807L,          2010L, "cropland", 25
+  )
+  out <- whep:::.ni_spread_over_support(
+    sourced,
+    cropland,
+    c("lon", "lat", "polity_code", "year")
+  )
+  testthat::expect_identical(nrow(out), 4L)
+  testthat::expect_equal(out$n_input_t, c(75, 25, 30, 10), tolerance = 1e-12)
+
+  empty_out <- whep:::.ni_spread_over_support(
+    sourced[3L, ],
+    cropland,
+    c("lon", "lat", "polity_code", "year")
+  )
+  testthat::expect_identical(nrow(empty_out), 0L)
+  testthat::expect_identical(names(empty_out), names(out))
+})
+
 # Runs last: every fixture the tests above shared must still be exactly what
 # a fresh build produces, so no test's edits leaked into another's input.
 testthat::test_that("the shared input fixtures were never mutated", {

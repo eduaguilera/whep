@@ -508,16 +508,30 @@ spatialize_country_n_to_crops <- function(
 # dropped polity's hectares to its neighbour behind shares that still sum to 1,
 # which no conservation check can see.
 .n_land_share <- function(support) {
-  out <- dplyr::mutate(
-    support,
-    cell_land_ha = sum(.data$land_area_ha),
-    .by = c(lon, lat)
-  )
-  .n_warn_landless(out)
-  out |>
-    dplyr::filter(.data$cell_land_ha > 0) |>
-    dplyr::mutate(cell_frac = .data$land_area_ha / .data$cell_land_ha) |>
-    dplyr::select(-"cell_land_ha")
+  if (nrow(support) == 0L) {
+    out <- support
+    out$cell_frac <- double()
+    return(out)
+  }
+  dt <- data.table::setDT(list(
+    lon = support$lon,
+    lat = support$lat,
+    ..nbsp_v = as.numeric(support$land_area_ha)
+  ))
+  tot <- dt[, lapply(.SD, sum), by = c("lon", "lat"), .SDcols = "..nbsp_v"]
+  cell_land_ha <- tot[dt, on = c("lon", "lat")]$..nbsp_v
+  if (any(cell_land_ha <= 0)) {
+    out <- support
+    out$cell_land_ha <- cell_land_ha
+    .n_warn_landless(out)
+    keep <- cell_land_ha > 0
+    out <- support[keep, , drop = FALSE]
+    out$cell_frac <- out$land_area_ha / cell_land_ha[keep]
+    return(out)
+  }
+  out <- support
+  out$cell_frac <- out$land_area_ha / cell_land_ha
+  out
 }
 
 # A share needs a finite, non-negative land area on every row. An `NA` would
@@ -835,18 +849,39 @@ spatialize_country_n_to_crops <- function(
 .n_crop_area_ha <- function(primary_prod) {
   .crop_alloc_table_years(primary_prod)
   grass <- c(3000L, 3002L, 3003L)
-  primary_prod |>
-    dplyr::mutate(year = as.integer(.data$year)) |>
-    dplyr::filter(
-      .data$unit == "ha",
-      !is.na(.data$item_cbs_code),
-      !.data$item_cbs_code %in% grass,
-      .data$value > 0
-    ) |>
-    dplyr::summarise(
-      area_ha = sum(.data$value),
-      .by = c("year", "polity_code", "item_cbs_code")
-    )
+  yr <- if (is.integer(primary_prod$year)) {
+    primary_prod$year
+  } else {
+    as.integer(primary_prod$year)
+  }
+  ic <- primary_prod$item_cbs_code
+  val <- primary_prod$value
+  keep <- !is.na(primary_prod$unit) &
+    primary_prod$unit == "ha" &
+    !is.na(ic) &
+    !(ic %in% grass) &
+    !is.na(val) &
+    val > 0
+  if (!any(keep)) {
+    return(tibble::tibble(
+      year = integer(),
+      polity_code = primary_prod$polity_code[0L],
+      item_cbs_code = ic[0L],
+      area_ha = double()
+    ))
+  }
+  dt <- data.table::setDT(list(
+    year = yr[keep],
+    polity_code = primary_prod$polity_code[keep],
+    item_cbs_code = ic[keep],
+    area_ha = as.numeric(val[keep])
+  ))
+  agg <- dt[,
+    lapply(.SD, sum),
+    by = c("year", "polity_code", "item_cbs_code"),
+    .SDcols = "area_ha"
+  ]
+  .nbsp_dt_to_tibble(agg)
 }
 
 # Each crop's share of national harvested cropland area per polity-year
@@ -854,12 +889,33 @@ spatialize_country_n_to_crops <- function(
 # legacy `area_code` inputs only at Boundary 1.
 .n_crop_area_shares <- function(primary_prod) {
   boundary <- .n_boundary_enter(primary_prod)
-  out <- .n_crop_area_ha(boundary$data) |>
-    dplyr::mutate(
-      area_share = .data$area_ha / sum(.data$area_ha),
-      .by = c("year", "polity_code")
-    ) |>
-    dplyr::select("year", "polity_code", "item_cbs_code", "area_share")
+  ha <- .n_crop_area_ha(boundary$data)
+  if (nrow(ha) == 0L) {
+    out <- tibble::tibble(
+      year = integer(),
+      polity_code = ha$polity_code[0L],
+      item_cbs_code = ha$item_cbs_code[0L],
+      area_share = double()
+    )
+    return(.n_boundary_exit(out, boundary))
+  }
+  dt <- data.table::setDT(list(
+    year = ha$year,
+    polity_code = ha$polity_code,
+    area_ha = ha$area_ha
+  ))
+  tot <- dt[,
+    lapply(.SD, sum),
+    by = c("year", "polity_code"),
+    .SDcols = "area_ha"
+  ]
+  idx <- tot[dt, on = c("year", "polity_code"), which = TRUE]
+  out <- tibble::tibble(
+    year = ha$year,
+    polity_code = ha$polity_code,
+    item_cbs_code = ha$item_cbs_code,
+    area_share = ha$area_ha / tot$area_ha[idx]
+  )
   .n_boundary_exit(out, boundary)
 }
 
@@ -887,42 +943,61 @@ spatialize_country_n_to_crops <- function(
 # missing a rate are imputed the polity-year mean rate so every cropland crop
 # still receives a share; polity-years with no coverage use area weights.
 .n_rate_shares_resolve <- function(joined) {
-  joined |>
-    dplyr::mutate(
-      rate_observed = is.finite(.data$kg_n_ha) & .data$kg_n_ha >= 0,
-      covered = any(.data$rate_observed & .data$kg_n_ha > 0),
-      mean_rate = mean(
-        dplyr::if_else(.data$rate_observed, .data$kg_n_ha, NA_real_),
-        na.rm = TRUE
-      ),
-      rate = dplyr::if_else(
-        .data$rate_observed,
-        .data$kg_n_ha,
-        .data$mean_rate
-      ),
-      .by = c("year", "polity_code")
-    ) |>
-    dplyr::mutate(
-      weight = dplyr::if_else(
-        .data$covered,
-        .data$rate * .data$area_ha,
-        .data$area_ha
-      ),
-      area_share = .data$weight / sum(.data$weight),
-      method_synthetic = dplyr::if_else(
-        .data$covered,
-        "coello",
-        "area_share"
-      ),
-      .by = c("year", "polity_code")
-    ) |>
-    dplyr::select(
-      "year",
-      "polity_code",
-      "item_cbs_code",
-      "area_share",
-      "method_synthetic"
-    )
+  .nbsp_rate_shares_dt(joined)
+}
+
+.nbsp_rate_shares_dt <- function(joined) {
+  if (nrow(joined) == 0L) {
+    return(tibble::tibble(
+      year = joined$year[0L],
+      polity_code = joined$polity_code[0L],
+      item_cbs_code = joined$item_cbs_code[0L],
+      area_share = double(),
+      method_synthetic = character()
+    ))
+  }
+  kg <- as.numeric(joined$kg_n_ha)
+  area <- as.numeric(joined$area_ha)
+  obs <- is.finite(kg) & kg >= 0
+  dt <- data.table::setDT(list(
+    year = joined$year,
+    polity_code = joined$polity_code,
+    obs_pos = as.integer(obs & kg > 0),
+    obs_cnt = as.integer(obs),
+    obs_val = data.table::fifelse(obs, kg, 0)
+  ))
+  g1 <- dt[,
+    lapply(.SD, sum),
+    by = c("year", "polity_code"),
+    .SDcols = c("obs_pos", "obs_cnt", "obs_val")
+  ]
+  g1_cov <- g1$obs_pos > 0L
+  g1_mean <- data.table::fifelse(
+    g1$obs_cnt > 0L,
+    g1$obs_val / g1$obs_cnt,
+    NaN
+  )
+  idx <- g1[dt, on = c("year", "polity_code"), which = TRUE]
+  covered <- g1_cov[idx]
+  rate <- data.table::fifelse(obs, kg, g1_mean[idx])
+  weight <- data.table::fifelse(covered, rate * area, area)
+  dt2 <- data.table::setDT(list(
+    year = joined$year,
+    polity_code = joined$polity_code,
+    weight = weight
+  ))
+  g2 <- dt2[,
+    lapply(.SD, sum),
+    by = c("year", "polity_code"),
+    .SDcols = "weight"
+  ]
+  tibble::tibble(
+    year = joined$year,
+    polity_code = joined$polity_code,
+    item_cbs_code = joined$item_cbs_code,
+    area_share = weight / g2$weight[idx],
+    method_synthetic = data.table::fifelse(covered, "coello", "area_share")
+  )
 }
 
 # Shared synthetic-N crop-share origin for both the build_n_inputs() and
@@ -1013,7 +1088,7 @@ spatialize_country_n_to_crops <- function(
     polity_crop
   )
   component_stamp <- .crop_component_check(audit, component_policy)
-  pattern_weights <- .crop_allocation_cbs(allocation, item_prod_codes) |>
+  pattern_weights <- .nbsp_allocation_cbs(allocation, item_prod_codes) |>
     .n_as_polity_code()
   cropland_weights <- allocation$fallback |>
     .n_as_polity_code() |>
@@ -1025,29 +1100,47 @@ spatialize_country_n_to_crops <- function(
     cropland_weights,
     key
   )
-  out <- dplyr::bind_rows(matched, unmatched) |>
-    dplyr::mutate(method_crop_components = .env$component_stamp)
+  out <- dplyr::bind_rows(matched, unmatched)
+  out$method_crop_components <- rep(component_stamp, nrow(out))
   attr(out, "crop_component_coverage") <- audit
   out
 }
 
 # Polity-crops that have crop-pattern weights: distribute by cell_share.
 .n_grid_matched <- function(polity_crop, pattern_weights, key) {
-  polity_crop |>
-    dplyr::inner_join(
-      pattern_weights,
-      by = c("year", "polity_code", "item_cbs_code"),
-      relationship = "many-to-many"
-    ) |>
-    dplyr::transmute(
-      lon = .data$lon,
-      lat = .data$lat,
-      polity_code = .data$polity_code,
-      year = .data$year,
-      item_cbs_code = .data$item_cbs_code,
-      n_t = .data$n_t * .data$cell_share,
-      method_polity_split = key
-    )
+  if (nrow(polity_crop) == 0L || nrow(pattern_weights) == 0L) {
+    return(.n_empty_grid())
+  }
+  pc_dt <- data.table::setDT(list(
+    year = polity_crop$year,
+    polity_code = polity_crop$polity_code,
+    item_cbs_code = polity_crop$item_cbs_code,
+    n_t = polity_crop$n_t
+  ))
+  pw_dt <- data.table::setDT(list(
+    year = pattern_weights$year,
+    polity_code = pattern_weights$polity_code,
+    item_cbs_code = pattern_weights$item_cbs_code,
+    lon = pattern_weights$lon,
+    lat = pattern_weights$lat,
+    cell_share = pattern_weights$cell_share
+  ))
+  joined <- pw_dt[
+    pc_dt,
+    on = c("year", "polity_code", "item_cbs_code"),
+    nomatch = NULL,
+    allow.cartesian = TRUE
+  ]
+  n_out <- nrow(joined)
+  tibble::tibble(
+    lon = joined$lon,
+    lat = joined$lat,
+    polity_code = joined$polity_code,
+    year = joined$year,
+    item_cbs_code = joined$item_cbs_code,
+    n_t = joined$n_t * joined$cell_share,
+    method_polity_split = rep(key, n_out)
+  )
 }
 
 # Polity-crops absent from the crop-pattern weights: warn on the reallocated
@@ -1059,24 +1152,46 @@ spatialize_country_n_to_crops <- function(
   cropland_weights,
   key
 ) {
-  unmatched <- polity_crop |>
-    dplyr::anti_join(
-      dplyr::distinct(
-        pattern_weights,
-        .data$year,
-        .data$polity_code,
-        .data$item_cbs_code
-      ),
-      by = c("year", "polity_code", "item_cbs_code")
-    )
+  if (nrow(polity_crop) == 0L) {
+    return(.n_empty_grid())
+  }
+  if (nrow(pattern_weights) == 0L) {
+    unmatched <- polity_crop
+  } else {
+    pc_dt <- data.table::setDT(list(
+      year = polity_crop$year,
+      polity_code = polity_crop$polity_code,
+      item_cbs_code = polity_crop$item_cbs_code
+    ))
+    pw_dt <- unique(data.table::setDT(list(
+      year = pattern_weights$year,
+      polity_code = pattern_weights$polity_code,
+      item_cbs_code = pattern_weights$item_cbs_code
+    )))
+    hit <- pw_dt[
+      pc_dt,
+      on = c("year", "polity_code", "item_cbs_code"),
+      which = TRUE
+    ]
+    unmatched <- polity_crop[is.na(hit), , drop = FALSE]
+  }
   if (nrow(unmatched) == 0L) {
     return(.n_empty_grid())
   }
-  missing_support <- unmatched |>
-    dplyr::anti_join(
-      dplyr::distinct(cropland_weights, .data$year, .data$polity_code),
-      by = c("year", "polity_code")
-    )
+  if (nrow(cropland_weights) == 0L) {
+    missing_support <- unmatched
+  } else {
+    um_dt <- data.table::setDT(list(
+      year = unmatched$year,
+      polity_code = unmatched$polity_code
+    ))
+    cw_u <- unique(data.table::setDT(list(
+      year = cropland_weights$year,
+      polity_code = cropland_weights$polity_code
+    )))
+    hit_cw <- cw_u[um_dt, on = c("year", "polity_code"), which = TRUE]
+    missing_support <- unmatched[is.na(hit_cw), , drop = FALSE]
+  }
   if (nrow(missing_support) > 0L) {
     cli::cli_abort(c(
       paste0(
@@ -1091,21 +1206,35 @@ spatialize_country_n_to_crops <- function(
     ))
   }
   .n_warn_unmatched(unmatched)
-  unmatched |>
-    dplyr::inner_join(
-      cropland_weights,
-      by = c("year", "polity_code"),
-      relationship = "many-to-many"
-    ) |>
-    dplyr::transmute(
-      lon = .data$lon,
-      lat = .data$lat,
-      polity_code = .data$polity_code,
-      year = .data$year,
-      item_cbs_code = .data$item_cbs_code,
-      n_t = .data$n_t * .data$cropland_share,
-      method_polity_split = key
-    )
+  um_join <- data.table::setDT(list(
+    year = unmatched$year,
+    polity_code = unmatched$polity_code,
+    item_cbs_code = unmatched$item_cbs_code,
+    n_t = unmatched$n_t
+  ))
+  cw_dt <- data.table::setDT(list(
+    year = cropland_weights$year,
+    polity_code = cropland_weights$polity_code,
+    lon = cropland_weights$lon,
+    lat = cropland_weights$lat,
+    cropland_share = cropland_weights$cropland_share
+  ))
+  joined <- cw_dt[
+    um_join,
+    on = c("year", "polity_code"),
+    nomatch = NULL,
+    allow.cartesian = TRUE
+  ]
+  n_out <- nrow(joined)
+  tibble::tibble(
+    lon = joined$lon,
+    lat = joined$lat,
+    polity_code = joined$polity_code,
+    year = joined$year,
+    item_cbs_code = joined$item_cbs_code,
+    n_t = joined$n_t * joined$cropland_share,
+    method_polity_split = rep(key, n_out)
+  )
 }
 
 # The cell support the crop allocation is built on: the polity's share of
@@ -1158,16 +1287,20 @@ spatialize_country_n_to_crops <- function(
 # item_cbs_code -> item_prod_code lookup (the same crosswalk used by
 # build_crop_land_extension()), restricted to the requested codes.
 .n_item_prod_codes <- function(item_cbs_codes) {
-  whep::items_prod_full |>
-    dplyr::transmute(
-      item_prod_code = .as_integer_quiet(.data$item_prod_code),
-      item_cbs_code = .as_integer_quiet(.data$item_cbs_code)
-    ) |>
-    dplyr::filter(
-      .data$item_cbs_code %in% item_cbs_codes,
-      !is.na(.data$item_prod_code)
-    ) |>
-    dplyr::distinct(.data$item_cbs_code, .data$item_prod_code)
+  ip <- .as_integer_quiet(whep::items_prod_full$item_prod_code)
+  ic <- .as_integer_quiet(whep::items_prod_full$item_cbs_code)
+  keep <- (ic %in% item_cbs_codes) & !is.na(ip)
+  if (!any(keep)) {
+    return(tibble::tibble(
+      item_prod_code = integer(),
+      item_cbs_code = integer()
+    ))
+  }
+  dt <- unique(data.table::setDT(list(
+    item_prod_code = ip[keep],
+    item_cbs_code = ic[keep]
+  )))
+  .nbsp_dt_to_tibble(dt)
 }
 
 # Per-cell total cropland hectares = type_ha summed over luh2_type, for the
@@ -1469,15 +1602,38 @@ spatialize_country_n_to_crops <- function(
       relationship = "many-to-many"
     )
   boundary <- .n_boundary_enter(joined)
-  out <- boundary$data |>
-    dplyr::mutate(weighted_ha = .data$type_ha * .data$cell_frac) |>
-    dplyr::mutate(
-      group_ha = sum(.data$weighted_ha),
-      .by = c("year", "polity_code")
-    ) |>
-    dplyr::filter(.data$group_ha > 0) |>
-    dplyr::mutate(cropland_share = .data$weighted_ha / .data$group_ha) |>
-    dplyr::select("lon", "lat", "polity_code", "year", "cropland_share")
+  bd <- boundary$data
+  if (nrow(bd) == 0L) {
+    out <- tibble::tibble(
+      lon = bd$lon[0L],
+      lat = bd$lat[0L],
+      polity_code = bd$polity_code[0L],
+      year = bd$year[0L],
+      cropland_share = double()
+    )
+    return(if (legacy) .n_boundary_exit(out, boundary) else out)
+  }
+  w_ha <- as.numeric(bd$type_ha) * as.numeric(bd$cell_frac)
+  dt <- data.table::setDT(list(
+    year = bd$year,
+    polity_code = bd$polity_code,
+    w_ha = w_ha
+  ))
+  tot <- dt[,
+    lapply(.SD, sum),
+    by = c("year", "polity_code"),
+    .SDcols = "w_ha"
+  ]
+  idx <- tot[dt, on = c("year", "polity_code"), which = TRUE]
+  g_ha <- tot$w_ha[idx]
+  keep <- !is.na(g_ha) & g_ha > 0
+  out <- tibble::tibble(
+    lon = bd$lon[keep],
+    lat = bd$lat[keep],
+    polity_code = bd$polity_code[keep],
+    year = bd$year[keep],
+    cropland_share = w_ha[keep] / g_ha[keep]
+  )
   if (legacy) {
     .n_boundary_exit(out, boundary)
   } else {
@@ -1689,10 +1845,14 @@ spatialize_country_n_to_crops <- function(
 }
 
 .n_prepare_coello_rates <- function(coello_rates, years) {
-  rates <- tibble::as_tibble(coello_rates) |>
-    dplyr::mutate(year = as.integer(.data$year)) |>
-    dplyr::filter(.data$year %in% as.integer(years))
-  if (nrow(rates) == 0L) {
+  yrs <- as.integer(years)
+  yr_vec <- if (is.integer(coello_rates$year)) {
+    coello_rates$year
+  } else {
+    as.integer(coello_rates$year)
+  }
+  keep <- yr_vec %in% yrs
+  if (!any(keep)) {
     return(tibble::tibble(
       year = integer(),
       polity_code = character(),
@@ -1700,6 +1860,8 @@ spatialize_country_n_to_crops <- function(
       kg_n_ha = numeric()
     ))
   }
+  rates <- tibble::as_tibble(coello_rates[keep, , drop = FALSE])
+  rates$year <- yr_vec[keep]
   .n_resolve_polity_key(rates) |>
     dplyr::filter(!is.na(.data$polity_code)) |>
     dplyr::select("year", "polity_code", "item_cbs_code", "kg_n_ha")
@@ -1794,7 +1956,11 @@ spatialize_country_n_to_crops <- function(
   }
   purrr::walk(tables, function(tbl) {
     code <- tbl$polity_code
-    if (!is.character(code) || anyNA(code) || any(!nzchar(trimws(code)))) {
+    if (
+      !is.character(code) ||
+        anyNA(code) ||
+        any(!nzchar(trimws(unique(code))))
+    ) {
       cli::cli_abort(
         "{.field polity_code} must contain nonmissing, nonempty strings.",
         class = "whep_crop_allocation_identity"
@@ -1806,11 +1972,14 @@ spatialize_country_n_to_crops <- function(
 
 .n_check_polity_key <- function(support) {
   key_cols <- c("lon", "lat", "polity_code", intersect("year", names(support)))
-  if (
-    anyNA(support$polity_code) ||
-      any(!nzchar(trimws(support$polity_code))) ||
-      anyDuplicated(support[key_cols]) > 0L
-  ) {
+  code <- support$polity_code
+  dup <- nrow(support) > 1L &&
+    anyDuplicated(
+      data.table::setDT(as.list(support[key_cols])),
+      by = key_cols
+    ) >
+      0L
+  if (anyNA(code) || any(!nzchar(trimws(unique(code)))) || dup) {
     cli::cli_abort(
       "{.arg cell_polity} must hold one row per cell and {.field polity_code}.",
       class = "whep_crop_allocation_identity"
@@ -1861,42 +2030,206 @@ spatialize_country_n_to_crops <- function(
     "data$gridded_crops"
   )
   .crop_alloc_table_years(gridded_crops)
-  placed <- gridded_crops |>
-    dplyr::mutate(year = as.integer(.data$year)) |>
-    dplyr::filter(.data$year %in% as.integer(years)) |>
-    dplyr::transmute(
-      lon = round(.data$lon, 2),
-      lat = round(.data$lat, 2),
-      polity_code = .data$polity_code,
-      item_prod_code = .as_integer_quiet(.data$item_prod_code),
-      year = .data$year,
-      crop_area_ha = .data$rainfed_ha + .data$irrigated_ha
-    ) |>
-    dplyr::summarise(
-      crop_area_ha = sum(.data$crop_area_ha),
-      .by = c("lon", "lat", "polity_code", "item_prod_code", "year")
-    ) |>
-    dplyr::filter(is.finite(.data$crop_area_ha), .data$crop_area_ha > 0)
-  weights <- placed |>
-    dplyr::mutate(
-      area_weight = .data$crop_area_ha / sum(.data$crop_area_ha),
-      .by = c("polity_code", "item_prod_code", "year")
-    )
-  fallback <- placed |>
-    dplyr::summarise(
-      total_ha = sum(.data$crop_area_ha),
-      .by = c("lon", "lat", "polity_code", "year")
-    ) |>
-    dplyr::mutate(
-      cropland_weight = .data$total_ha / sum(.data$total_ha),
-      .by = c("polity_code", "year")
-    ) |>
-    dplyr::select("lon", "lat", "polity_code", "year", "cropland_weight")
+  yrs <- as.integer(years)
+  yr_vec <- if (is.integer(gridded_crops$year)) {
+    gridded_crops$year
+  } else {
+    as.integer(gridded_crops$year)
+  }
+  keep_yr <- yr_vec %in% yrs
+  if (!any(keep_yr)) {
+    return(.crop_allocation_check(
+      .nbsp_empty_gridded_alloc(key),
+      years,
+      supplied = FALSE
+    ))
+  }
+  if (!all(keep_yr)) {
+    gridded_crops <- gridded_crops[keep_yr, , drop = FALSE]
+    yr_vec <- yr_vec[keep_yr]
+  }
+  dt <- data.table::setDT(list(
+    lon = round(gridded_crops$lon, 2),
+    lat = round(gridded_crops$lat, 2),
+    polity_code = gridded_crops$polity_code,
+    item_prod_code = .as_integer_quiet(gridded_crops$item_prod_code),
+    year = yr_vec,
+    crop_area_ha = as.numeric(gridded_crops$rainfed_ha) +
+      as.numeric(gridded_crops$irrigated_ha)
+  ))
+  placed <- dt[,
+    lapply(.SD, sum),
+    by = c("lon", "lat", "polity_code", "item_prod_code", "year"),
+    .SDcols = "crop_area_ha"
+  ]
+  ok <- is.finite(placed$crop_area_ha) & placed$crop_area_ha > 0
+  if (!all(ok)) {
+    placed <- placed[ok]
+  }
+  if (nrow(placed) == 0L) {
+    return(.crop_allocation_check(
+      .nbsp_empty_gridded_alloc(key),
+      years,
+      supplied = FALSE
+    ))
+  }
+  w_tot <- placed[,
+    lapply(.SD, sum),
+    by = c("polity_code", "item_prod_code", "year"),
+    .SDcols = "crop_area_ha"
+  ]
+  w_idx <- w_tot[
+    placed,
+    on = c("polity_code", "item_prod_code", "year"),
+    which = TRUE
+  ]
+  weights <- tibble::tibble(
+    lon = placed$lon,
+    lat = placed$lat,
+    polity_code = placed$polity_code,
+    item_prod_code = placed$item_prod_code,
+    year = placed$year,
+    crop_area_ha = placed$crop_area_ha,
+    area_weight = placed$crop_area_ha / w_tot$crop_area_ha[w_idx]
+  )
+  fb_dt <- placed[,
+    lapply(.SD, sum),
+    by = c("lon", "lat", "polity_code", "year"),
+    .SDcols = "crop_area_ha"
+  ]
+  fb_tot <- fb_dt[,
+    lapply(.SD, sum),
+    by = c("polity_code", "year"),
+    .SDcols = "crop_area_ha"
+  ]
+  fb_idx <- fb_tot[fb_dt, on = c("polity_code", "year"), which = TRUE]
+  fallback <- tibble::tibble(
+    lon = fb_dt$lon,
+    lat = fb_dt$lat,
+    polity_code = fb_dt$polity_code,
+    year = fb_dt$year,
+    cropland_weight = fb_dt$crop_area_ha / fb_tot$crop_area_ha[fb_idx]
+  )
   .crop_allocation_check(
     list(weights = weights, fallback = fallback, share = key),
     years,
     supplied = FALSE
   )
+}
+
+.nbsp_empty_gridded_alloc <- function(key) {
+  list(
+    weights = tibble::tibble(
+      lon = double(),
+      lat = double(),
+      polity_code = character(),
+      item_prod_code = integer(),
+      year = integer(),
+      crop_area_ha = double(),
+      area_weight = double()
+    ),
+    fallback = tibble::tibble(
+      lon = double(),
+      lat = double(),
+      polity_code = character(),
+      year = integer(),
+      cropland_weight = double()
+    ),
+    share = key
+  )
+}
+
+.nbsp_empty_alloc_cbs <- function(weights, geo, has_reporting) {
+  out <- tibble::tibble(
+    lon = double(),
+    lat = double()
+  )
+  out[[geo]] <- weights[[geo]][0L]
+  if (identical(geo, "polity_code") && has_reporting) {
+    out$reporting_polity_code <- character()
+  }
+  out$year <- integer()
+  out$item_cbs_code <- integer()
+  out$cell_share <- double()
+  out
+}
+
+.nbsp_allocation_cbs <- function(allocation, item_prod_codes) {
+  has_reporting <- rlang::has_name(allocation$weights, "reporting_polity_code")
+  weights <- .crop_alloc_identity(allocation$weights)
+  geo <- .crop_alloc_key(weights)
+  if (nrow(weights) == 0L || nrow(item_prod_codes) == 0L) {
+    return(.nbsp_empty_alloc_cbs(weights, geo, has_reporting))
+  }
+  w_prod <- weights$item_prod_code
+  m_prod <- item_prod_codes$item_prod_code
+  if (anyDuplicated(m_prod) == 0L) {
+    idx <- match(w_prod, m_prod)
+    ok <- !is.na(idx)
+    if (!any(ok)) {
+      return(.nbsp_empty_alloc_cbs(weights, geo, has_reporting))
+    }
+    dt <- data.table::setDT(list(
+      lon = weights$lon[ok],
+      lat = weights$lat[ok],
+      geo_val = weights[[geo]][ok],
+      year = weights$year[ok],
+      item_cbs_code = item_prod_codes$item_cbs_code[idx[ok]],
+      ha = as.numeric(weights$crop_area_ha[ok])
+    ))
+  } else {
+    w_dt <- data.table::setDT(list(
+      lon = weights$lon,
+      lat = weights$lat,
+      geo_val = weights[[geo]],
+      year = weights$year,
+      item_prod_code = w_prod,
+      ha = as.numeric(weights$crop_area_ha)
+    ))
+    m_dt <- data.table::setDT(list(
+      item_prod_code = m_prod,
+      item_cbs_code = item_prod_codes$item_cbs_code
+    ))
+    dt <- m_dt[
+      w_dt,
+      on = "item_prod_code",
+      nomatch = NULL,
+      allow.cartesian = TRUE
+    ]
+    if (nrow(dt) == 0L) {
+      return(.nbsp_empty_alloc_cbs(weights, geo, has_reporting))
+    }
+  }
+  agg <- dt[,
+    lapply(.SD, sum),
+    by = c("lon", "lat", "geo_val", "year", "item_cbs_code"),
+    .SDcols = "ha"
+  ]
+  keep <- is.finite(agg$ha) & agg$ha > 0
+  if (!all(keep)) {
+    agg <- agg[keep]
+  }
+  if (nrow(agg) == 0L) {
+    return(.nbsp_empty_alloc_cbs(weights, geo, has_reporting))
+  }
+  tot <- agg[,
+    lapply(.SD, sum),
+    by = c("geo_val", "year", "item_cbs_code"),
+    .SDcols = "ha"
+  ]
+  t_idx <- tot[agg, on = c("geo_val", "year", "item_cbs_code"), which = TRUE]
+  out <- tibble::tibble(
+    lon = agg$lon,
+    lat = agg$lat
+  )
+  out[[geo]] <- agg$geo_val
+  if (identical(geo, "polity_code") && has_reporting) {
+    out$reporting_polity_code <- agg$geo_val
+  }
+  out$year <- agg$year
+  out$item_cbs_code <- agg$item_cbs_code
+  out$cell_share <- agg$ha / tot$ha[t_idx]
+  out
 }
 
 .n_as_polity_code <- function(tbl) {
