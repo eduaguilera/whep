@@ -1358,3 +1358,48 @@ testthat::test_that(".read_polycell_country_grid succeeds on polity-only polycel
   testthat::expect_identical(grid$polity_code, "ESP-1800-2025")
   testthat::expect_equal(grid$cell_area_frac, 1, tolerance = 1e-12)
 })
+
+
+testthat::test_that(".admin_gate_shares fast path covers all three bases, empty input, and restricted access", {
+  shares <- whep::whep_carry_access(
+    tibble::tribble(
+      ~polity_code,    ~level, ~item_prod_code, ~level_polity_code, ~year, ~share,  ~value,  ~data_access,
+      "JPN-1952-2025", 1L,     15L,             "JPN-01",           2000L, 0.4,     40,      "restricted",
+      "JPN-1952-2025", 1L,     15L,             "JPN-02",           2000L, 0.6,     60,      "restricted",
+      "JPN-1952-2025", 1L,     27L,             "JPN-01",           2000L, NA_real_, 30,     "restricted",
+      "JPN-1952-2025", 1L,     27L,             "JPN-02",           2000L, NA_real_, 70,     "restricted",
+      "JPN-1952-2025", 1L,     44L,             "JPN-01",           2000L, NA_real_, NA_real_, "restricted",
+      "JPN-1952-2025", 1L,     44L,             "JPN-02",           2000L, NA_real_, 50,     "restricted"
+    )
+  )
+  out <- whep:::.admin_gate_shares(shares)
+  testthat::expect_identical(
+    out$share_basis,
+    c(
+      "reported",
+      "reported",
+      "value_normalised",
+      "value_normalised",
+      "unavailable",
+      "unavailable"
+    )
+  )
+  testthat::expect_equal(
+    out$share,
+    c(0.4, 0.6, 0.3, 0.7, NA_real_, NA_real_),
+    tolerance = 1e-12
+  )
+  testthat::expect_identical(whep::whep_data_access(out), "restricted")
+
+  empty_out <- whep:::.admin_gate_shares(shares[0L, ])
+  testthat::expect_identical(nrow(empty_out), 0L)
+  testthat::expect_true("share_basis" %in% names(empty_out))
+  testthat::expect_identical(whep::whep_data_access(empty_out), "restricted")
+
+  # .admin_check_gate_key reports exact extra duplicate count (3 copies -> 2)
+  tripled <- dplyr::bind_rows(shares[1L, ], shares[1L, ], shares[1L, ])
+  testthat::expect_error(
+    whep:::.admin_check_gate_key(tripled),
+    "repeat 2 unit-year"
+  )
+})

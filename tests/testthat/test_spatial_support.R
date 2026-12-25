@@ -819,3 +819,50 @@ testthat::test_that(".carbon_year_support carves pre-1947 missing polities witho
   testthat::expect_identical(out_succ$polity_code, "BGD-1947-1971")
   testthat::expect_equal(out_succ$cell_area_frac, 1, tolerance = 1e-12)
 })
+
+
+testthat::test_that(".carbon_fold_area_code fast paths preserve order, sums, and restricted provenance", {
+  # Zero-duplicate fast path
+  uniq_sup <- whep::whep_carry_access(
+    tibble::tribble(
+      ~lon, ~lat,  ~area_code, ~polity_code,    ~cell_area_ha, ~land_area_ha, ~data_access,
+      0.25, 40.25, 10L,        "AAA-1900-2025", 250000,        180000,        "restricted",
+      0.75, 40.25, 20L,        "BBB-1900-2025", 250000,        200000,        "restricted"
+    )
+  )
+  folded_u <- whep:::.carbon_fold_area_code(uniq_sup)
+  testthat::expect_identical(folded_u$lon, c(0.25, 0.75))
+  testthat::expect_identical(whep::whep_data_access(folded_u), "restricted")
+
+  # Partial-duplicate path preserves exact first-appearance row order
+  mixed_sup <- whep::whep_carry_access(
+    tibble::tribble(
+      ~lon, ~lat,  ~area_code, ~polity_code,    ~cell_area_ha, ~land_area_ha, ~data_access,
+      0.25, 40.25, 10L,        "AAA-1900-2025", 250000,        100000,        "restricted",
+      0.75, 40.25, 20L,        "BBB-1900-2025", 250000,        200000,        "restricted",
+      0.25, 40.25, 10L,        "AAC-1900-2025", 250000,         50000,        "restricted",
+      1.25, 40.25, 30L,        "CCC-1900-2025", 250000,        120000,        "restricted"
+    )
+  )
+  testthat::expect_warning(
+    folded_m <- whep:::.carbon_fold_area_code(mixed_sup),
+    "fold more than"
+  )
+  testthat::expect_identical(folded_m$lon, c(0.25, 0.75, 1.25))
+  testthat::expect_equal(folded_m$land_area_ha, c(150000, 200000, 120000))
+  testthat::expect_identical(whep::whep_data_access(folded_m), "restricted")
+
+  # Restricted provenance preserved end-to-end through .carbon_cell_support
+  sup_r <- whep::whep_carry_access(
+    tibble::tribble(
+      ~lon, ~lat,  ~polity_code,    ~cell_area_ha, ~land_area_ha, ~data_access,
+      0.25, 40.25, "ESP-1800-2025", 250000,        200000,        "restricted"
+    )
+  )
+  out_p <- whep:::.carbon_cell_support(
+    sup_r,
+    year = 2015L,
+    geographic_key = "polity"
+  )
+  testthat::expect_identical(whep::whep_data_access(out_p), "restricted")
+})

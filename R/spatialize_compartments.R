@@ -325,22 +325,33 @@
 }
 
 .polity_unmatched_pairs <- function(national, country_grid) {
-  years <- sort(unique(as.integer(national$year)))
-  purrr::map(years, \(yr) {
-    wanted <- national |>
-      dplyr::filter(as.integer(.data$year) == yr) |>
-      dplyr::distinct(
-        polity_code = as.character(.data$polity_code),
-        year = yr
-      )
-    available <- .filter_country_grid_year(country_grid, yr) |>
-      dplyr::distinct(
-        polity_code = as.character(.data$polity_code),
-        year = yr
-      )
-    dplyr::anti_join(wanted, available, by = c("polity_code", "year"))
-  }) |>
-    dplyr::bind_rows()
+  nat_year <- as.integer(national$year)
+  nat_pol <- as.character(national$polity_code)
+  u_nat <- vctrs::vec_unique(tibble::new_tibble(
+    list(polity_code = nat_pol, year = nat_year),
+    nrow = length(nat_year)
+  ))
+  years <- sort(unique(u_nat$year))
+  by_yr <- split(u_nat$polity_code, u_nat$year)
+  miss_list <- lapply(years, function(yr) {
+    wanted_codes <- by_yr[[as.character(yr)]]
+    avail_codes <- as.character(
+      .filter_country_grid_year(country_grid, yr)$polity_code
+    )
+    bad <- wanted_codes[!(wanted_codes %in% avail_codes)]
+    if (length(bad) == 0L) {
+      return(NULL)
+    }
+    tibble::new_tibble(
+      list(polity_code = bad, year = rep.int(yr, length(bad))),
+      nrow = length(bad)
+    )
+  })
+  miss_list <- purrr::compact(miss_list)
+  if (length(miss_list) == 0L) {
+    return(tibble::tibble(polity_code = character(), year = integer()))
+  }
+  dplyr::bind_rows(miss_list)
 }
 
 #' National quantity carried by territories the grid cannot represent.
@@ -462,21 +473,92 @@
   dt[!is.na(polity_bucket), area_code := polity_bucket]
   dt[, polity_bucket := NULL]
   group_cols <- setdiff(names(dt), c(value_cols, "grid_area_code"))
-  out <- dt[,
-    c(
-      lapply(.SD, sum, na.rm = TRUE),
-      list(
-        grid_area_code = paste(sort(unique(grid_area_code)), collapse = "+")
-      )
-    ),
-    by = group_cols,
-    .SDcols = value_cols
-  ]
+  if (nrow(dt) == 0L) {
+    out <- dt[, c(group_cols, value_cols), with = FALSE]
+    data.table::set(out, j = "grid_area_code", value = character())
+    data.table::setcolorder(
+      out,
+      c(intersect(names(result), names(out)), "grid_area_code")
+    )
+    data.table::setDF(out)
+    attr(out, ".internal.selfref") <- NULL
+    return(whep_carry_access(tibble::as_tibble(out), result))
+  }
+
+  has_na <- anyNA(dt$grid_area_code)
+  if (has_na) {
+    data.table::set(
+      dt,
+      j = ".g_non_na",
+      value = as.integer(!is.na(dt$grid_area_code))
+    )
+    out <- dt[,
+      c(
+        lapply(.SD, sum, na.rm = TRUE),
+        list(
+          .g_min = min(grid_area_code, na.rm = TRUE),
+          .g_max = max(grid_area_code, na.rm = TRUE),
+          .g_ok = sum(.g_non_na)
+        )
+      ),
+      by = group_cols,
+      .SDcols = value_cols
+    ]
+    data.table::set(dt, j = ".g_non_na", value = NULL)
+    g_ok <- out$.g_ok
+    data.table::set(out, j = ".g_ok", value = NULL)
+  } else {
+    out <- dt[,
+      c(
+        lapply(.SD, sum, na.rm = TRUE),
+        list(
+          .g_min = min(grid_area_code),
+          .g_max = max(grid_area_code)
+        )
+      ),
+      by = group_cols,
+      .SDcols = value_cols
+    ]
+    g_ok <- rep.int(1L, nrow(out))
+  }
+
+  g_min <- out$.g_min
+  g_max <- out$.g_max
+  data.table::set(out, j = ".g_min", value = NULL)
+  data.table::set(out, j = ".g_max", value = NULL)
+
+  grid_labels <- rep.int("", nrow(out))
+  single <- g_ok > 0L & g_min == g_max
+  if (any(single)) {
+    grid_labels[single] <- as.character(g_min[single])
+  }
+  mixed <- which(g_ok > 0L & g_min < g_max)
+  if (length(mixed) > 0L) {
+    mixed_keys <- out[mixed, group_cols, with = FALSE]
+    data.table::set(mixed_keys, j = ".mid", value = mixed)
+    src <- dt[
+      !is.na(grid_area_code),
+      c(group_cols, "grid_area_code"),
+      with = FALSE
+    ]
+    joined <- src[mixed_keys, on = group_cols, nomatch = 0L]
+    joined <- unique(joined[, list(.mid, grid_area_code)])
+    data.table::setorderv(joined, c(".mid", "grid_area_code"))
+    collapsed <- joined[,
+      list(label = paste(grid_area_code, collapse = "+")),
+      by = .mid
+    ]
+    grid_labels[collapsed$.mid] <- collapsed$label
+  }
+
+  data.table::set(out, j = "grid_area_code", value = grid_labels)
   data.table::setcolorder(
     out,
     c(intersect(names(result), names(out)), "grid_area_code")
   )
-  tibble::as_tibble(out)
+  data.table::setDF(out)
+  attr(out, ".internal.selfref") <- NULL
+  whep_carry_access(tibble::as_tibble(out), result)
 }
 
 #' Detect whether a country grid changes through time.
@@ -500,7 +582,7 @@
 #' @noRd
 .filter_country_grid_year <- function(country_grid, yr) {
   if ("year" %in% names(country_grid)) {
-    return(dplyr::filter(country_grid, .data$year == yr))
+    return(country_grid[which(country_grid$year == yr), , drop = FALSE])
   }
 
   start_col <- intersect(
@@ -765,7 +847,7 @@
       class = "whep_polity_key"
     )
   }
-  if (anyDuplicated(national[keys])) {
+  if (vctrs::vec_duplicate_any(national[keys])) {
     cli::cli_abort(
       "Crop targets repeat a polity, year and item; resolve the observations.",
       class = "whep_polity_key"
@@ -791,10 +873,12 @@
 
 .check_crop_polity_support <- function(national, grid) {
   years <- sort(unique(national$year))
+  u_nat <- vctrs::vec_unique(national[, c("year", "polity_code"), drop = FALSE])
+  nat_by_yr <- split(u_nat, u_nat$year)
   missing <- purrr::map_dfr(years, \(yr) {
-    wanted <- dplyr::filter(national, .data$year == yr)
+    wanted <- nat_by_yr[[as.character(yr)]]
     available <- .filter_country_grid_year(grid, yr)
-    if (anyDuplicated(available[c("polity_code", "lon", "lat")])) {
+    if (vctrs::vec_duplicate_any(available[c("polity_code", "lon", "lat")])) {
       cli::cli_abort(
         "The grid repeats a polity cell in year {yr}.",
         class = "whep_polity_key"

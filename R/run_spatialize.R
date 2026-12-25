@@ -1191,9 +1191,10 @@ run_spatialize <- function(
 # point at a local build.
 .read_polycell_country_grid <- function(geographic_key = "polity") {
   grid <- .carbon_cell_support(geographic_key = geographic_key)
+  n_cells <- vctrs::vec_unique_count(grid[c("lon", "lat")])
   cli::cli_alert_info(
     "country_grid: polycell support, {nrow(grid)} compartment{?s} over \\
-     {dplyr::n_distinct(paste(grid$lon, grid$lat))} cell{?s}"
+     {n_cells} cell{?s}"
   )
   grid
 }
@@ -1219,9 +1220,10 @@ run_spatialize <- function(
   }
   grid <- build_cell_polity(polity_fraction_path = path) |>
     dplyr::select(lon, lat, area_code, polity_frac)
+  n_cells <- vctrs::vec_unique_count(grid[c("lon", "lat")])
   cli::cli_alert_info(
     "country_grid: fractional crosswalk, {nrow(grid)} compartment{?s} over \\
-     {dplyr::n_distinct(paste(grid$lon, grid$lat))} cell{?s}"
+     {n_cells} cell{?s}"
   )
   grid
 }
@@ -1823,30 +1825,49 @@ run_spatialize <- function(
 
 .admin_gate_shares <- function(shares) {
   entered <- .nb_enter_polity(shares)
-  entered$data |>
-    dplyr::mutate(
-      share_basis = .admin_share_basis(share, value),
-      share = dplyr::if_else(
-        .data$share_basis == "value_normalised",
-        value / sum(value, na.rm = TRUE),
-        share
-      ),
-      .by = c("polity_code", "level", "item_prod_code", "year")
-    ) |>
-    .nb_exit_polity(entered)
-}
-
-# One basis per group, never per row: mixing a reported share with a
-# value-derived one inside a group would give a "share sum" adding two
-# different denominators.
-.admin_share_basis <- function(share, value) {
-  if (length(share) > 0L && !anyNA(share)) {
-    return(rep("reported", length(share)))
+  d <- entered$data
+  if (nrow(d) == 0L) {
+    d$share_basis <- character()
+    return(whep_carry_access(.nb_exit_polity(d, entered), shares))
   }
-  usable <- length(value) > 0L &&
-    !anyNA(value) &&
-    sum(value, na.rm = TRUE) > 0
-  rep(if (usable) "value_normalised" else "unavailable", length(share))
+  by_cols <- c("polity_code", "level", "item_prod_code", "year")
+  share_num <- as.numeric(d$share)
+  val_num <- as.numeric(d$value)
+  dt <- data.table::setDT(list(
+    polity_code = d$polity_code,
+    level = d$level,
+    item_prod_code = d$item_prod_code,
+    year = d$year,
+    .na_s = as.integer(is.na(share_num)),
+    .na_v = as.integer(is.na(val_num)),
+    .val = val_num
+  ))
+  dt[,
+    `:=`(
+      .n_na_s = sum(.na_s),
+      .n_na_v = sum(.na_v),
+      .val_sum = sum(.val, na.rm = TRUE)
+    ),
+    by = by_cols
+  ]
+  basis <- data.table::fifelse(
+    dt$.n_na_s == 0L,
+    "reported",
+    data.table::fifelse(
+      dt$.n_na_v == 0L & dt$.val_sum > 0,
+      "value_normalised",
+      "unavailable"
+    )
+  )
+  new_share <- data.table::fifelse(
+    basis == "value_normalised",
+    val_num / dt$.val_sum,
+    share_num
+  )
+  out <- tibble::as_tibble(d)
+  out$share_basis <- basis
+  out$share <- new_share
+  whep_carry_access(.nb_exit_polity(out, entered), shares)
 }
 
 .admin_share_basis_counts <- function(shares) {
@@ -1863,7 +1884,7 @@ run_spatialize <- function(
     "level_polity_code",
     "year"
   )
-  dup <- sum(duplicated(shares[key]))
+  dup <- nrow(shares) - vctrs::vec_unique_count(shares[key])
   if (dup == 0L) {
     return(invisible(NULL))
   }
