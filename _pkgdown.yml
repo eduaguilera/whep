@@ -335,6 +335,7 @@ reference:
   - read_soil_drainage
   - read_soil_texture_fao
   - build_cell_polity
+  - backcast_synthetic_n_smil
   - spatialize_country_n_to_crops
   - build_ag_land_support
   - build_synthetic_n_products
@@ -832,6 +833,7 @@ reference:
   - calculate_enteric_ch4
   - calculate_manure_emissions
   - manure_engine_options
+  - get_typical_animal_mass
   - estimate_n_excretion
   - get_live_animal_nutrients
   - check_live_animal_n_retention
