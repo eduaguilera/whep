@@ -1191,8 +1191,8 @@ test_that("temporary meadows handle aggregation, clamping, NA rows, empty cropla
   )
   expect_identical(.plu_run(temporary_meadows = meadows_na), .plu_run())
 
-  # Meadow area exceeding cropland level clamps meadow_ha to level_ha in
-  # .plu_split_meadows(); strict partial split keeps both core and meadow rows.
+  # Meadow area exceeding cropland level clamps meadow_ha to level_ha while
+  # keeping the 0-ha core cropland anchor so LUH2 cropland stays anchored.
   crop_in <- tibble::tribble(
     ~polity_code,    ~year, ~land_use,  ~level_ha, ~level_source,
     "AUS-1901-2025", 2000L, "cropland", 76,        "fao_cropland"
@@ -1204,8 +1204,8 @@ test_that("temporary meadows handle aggregation, clamping, NA rows, empty cropla
       "AUS-1901-2025", 2000L, 500
     )
   )
-  expect_equal(clamped$level_ha, 76)
-  expect_equal(clamped$pattern_class, "grassland")
+  expect_equal(clamped$level_ha, c(0, 76))
+  expect_equal(clamped$pattern_class, c("cropland", "grassland"))
 
   # Empty cropland table with non-empty meadows hits .plu_split_meadows n == 0L.
   empty_split <- whep:::.plu_split_meadows(crop_in[0L, ], meadows_multi)
@@ -1819,4 +1819,202 @@ test_that("input validation aborts on invalid args, negative land, and missing c
     ),
     "nonforest_share"
   )
+})
+
+test_that("0-row and all-NA cropland_level stay pattern_only without crashing", {
+  empty_crop <- .plu_fx_cropland()[0L, ]
+  all_na_crop <- dplyr::mutate(.plu_fx_cropland(), cropland_ha = NA_real_)
+  out_of_span_crop <- dplyr::mutate(.plu_fx_cropland(), year = 1999L)
+
+  expect_type(
+    whep:::.plu_cropland_level(empty_crop, NULL, years = 2000L)$level_source,
+    "character"
+  )
+
+  for (crop_in in list(empty_crop, all_na_crop, out_of_span_crop)) {
+    out <- whep::build_polycell_land_uses(
+      years = 2000L,
+      data = .plu_fx_data(cropland_level = crop_in)
+    )
+    crop_rows <- dplyr::filter(out, .data$land_use == "cropland")
+    expect_true(nrow(crop_rows) > 0L)
+    expect_true(all(crop_rows$area_source == "pattern_only"))
+    expect_true(all(crop_rows$level_source == "luh2"))
+    expect_true(all(crop_rows$allocation_status == "level_missing"))
+
+    grass_tot <- out |>
+      dplyr::filter(.data$land_use == "grassland") |>
+      dplyr::summarise(total = sum(.data$area_ha), .by = "polity_code")
+    expect_equal(
+      grass_tot$total[match(
+        c("AUS-1901-2025", "BWA-1966-2025"),
+        grass_tot$polity_code
+      )],
+      c(13, 8)
+    )
+
+    expect_equal(.plu_polycell_totals(out), c(60, 40, 100))
+  }
+})
+
+test_that("meadow_ha >= cropland_ha and zero cropland_ha conserve area without duplicates", {
+  meadows_full <- tibble::tribble(
+    ~polity_code,    ~year, ~meadow_ha,
+    "AUS-1901-2025", 2000L, 100,
+    "BWA-1966-2025", 2000L, 6
+  )
+  out_full <- .plu_run(temporary_meadows = meadows_full)
+
+  # Exactly one row per (polycell_id, year, land_use).
+  dup_keys <- out_full |>
+    dplyr::count(.data$polycell_id, .data$year, .data$land_use) |>
+    dplyr::filter(.data$n > 1L)
+  expect_equal(nrow(dup_keys), 0L)
+
+  crop_full <- dplyr::filter(out_full, .data$land_use == "cropland")
+  expect_true(all(crop_full$area_source == "anchored"))
+  expect_true(all(crop_full$level_source == "fao_cropland"))
+  expect_true(all(crop_full$allocation_status == "ok"))
+
+  crop_tot <- crop_full |>
+    dplyr::summarise(total = sum(.data$area_ha), .by = "polity_code")
+  expect_equal(
+    crop_tot$total[match(
+      c("AUS-1901-2025", "BWA-1966-2025"),
+      crop_tot$polity_code
+    )],
+    c(76, 6),
+    tolerance = 1e-10
+  )
+  expect_equal(
+    crop_full$area_ha[crop_full$polycell_id == "A-X"],
+    76 * (6 / 26),
+    tolerance = 1e-10
+  )
+  expect_equal(.plu_polycell_totals(out_full), c(60, 40, 100))
+
+  # Zero-fraction cropland pattern with meadow_ha >= cropland_ha still emits
+  # one anchored cropland row without splitting into pattern_only + anchored.
+  pat_zero_crop <- dplyr::mutate(
+    .plu_fx_pattern(),
+    fraction = dplyr::if_else(.data$land_use == "cropland", 0, .data$fraction)
+  )
+  out_zc <- .plu_run(
+    pattern = pat_zero_crop,
+    temporary_meadows = meadows_full
+  )
+  dup_zc <- out_zc |>
+    dplyr::count(.data$polycell_id, .data$year, .data$land_use) |>
+    dplyr::filter(.data$n > 1L)
+  expect_equal(nrow(dup_zc), 0L)
+  expect_equal(
+    sum(out_zc$area_ha[
+      out_zc$polity_code == "AUS-1901-2025" & out_zc$land_use == "cropland"
+    ]),
+    76,
+    tolerance = 1e-10
+  )
+  expect_equal(.plu_polycell_totals(out_zc), c(60, 40, 100))
+
+  # Explicit cropland_ha == 0 stays anchored at 0 regardless of temporary_meadows.
+  crop_zero_bwa <- tibble::tribble(
+    ~polity_code,    ~year, ~cropland_ha, ~source,
+    "AUS-1901-2025", 2000L, 76,           "fao",
+    "BWA-1966-2025", 2000L, 0,            "fao"
+  )
+  ref_null <- .plu_run(
+    cropland_level = crop_zero_bwa,
+    temporary_meadows = .plu_fx_no_meadows()
+  )
+  with_other_mead <- .plu_run(
+    cropland_level = crop_zero_bwa,
+    temporary_meadows = tibble::tribble(
+      ~polity_code,    ~year, ~meadow_ha,
+      "AUS-1901-2025", 2000L, 38
+    )
+  )
+  with_bwa_mead <- .plu_run(
+    cropland_level = crop_zero_bwa,
+    temporary_meadows = tibble::tribble(
+      ~polity_code,    ~year, ~meadow_ha,
+      "BWA-1966-2025", 2000L, 10
+    )
+  )
+  with_na_mead <- .plu_run(
+    cropland_level = crop_zero_bwa,
+    temporary_meadows = tibble::tribble(
+      ~polity_code,    ~year, ~meadow_ha,
+      "AUS-1901-2025", 2000L, NA_real_
+    )
+  )
+
+  for (res in list(ref_null, with_other_mead, with_bwa_mead, with_na_mead)) {
+    bwa_crop <- dplyr::filter(
+      res,
+      .data$polity_code == "BWA-1966-2025",
+      .data$land_use == "cropland"
+    )
+    expect_equal(nrow(bwa_crop), 1L)
+    expect_equal(bwa_crop$area_ha, 0)
+    expect_equal(bwa_crop$area_source, "anchored")
+    expect_equal(bwa_crop$level_source, "fao_cropland")
+    expect_equal(bwa_crop$allocation_status, "ok")
+  }
+  expect_identical(with_na_mead, ref_null)
+  expect_identical(with_bwa_mead, ref_null)
+})
+
+test_that("all-NA grassland impact_u stays level_missing instead of anchoring to zero", {
+  grass_mixed <- tibble::tribble(
+    ~polity_code,    ~year, ~impact_u,
+    "AUS-1901-2025", 2000L, 5,
+    "AUS-1901-2025", 2000L, NA_real_,
+    "AUS-1901-2025", 2000L, 8,
+    "BWA-1966-2025", 2000L, NA_real_,
+    "BWA-1966-2025", 2000L, NA_real_
+  )
+  out_mixed <- .plu_run(grassland_level = grass_mixed)
+
+  bwa_g <- dplyr::filter(
+    out_mixed,
+    .data$polity_code == "BWA-1966-2025",
+    .data$land_use == "grassland"
+  )
+  expect_equal(bwa_g$area_ha, 0.10 * 40)
+  expect_equal(bwa_g$area_source, "pattern_only")
+  expect_equal(bwa_g$level_source, "luh2")
+  expect_equal(bwa_g$allocation_status, "level_missing")
+
+  aus_g <- dplyr::filter(
+    out_mixed,
+    .data$polity_code == "AUS-1901-2025",
+    .data$land_use == "grassland"
+  )
+  expect_true(all(aus_g$area_source == "anchored"))
+  expect_equal(sum(aus_g$area_ha), 13)
+  expect_equal(.plu_polycell_totals(out_mixed), c(60, 40, 100))
+
+  # All-NA grassland table leaves every polity level_missing.
+  grass_all_na <- dplyr::mutate(.plu_fx_grassland(), impact_u = NA_real_)
+  out_all_na <- .plu_run(grassland_level = grass_all_na)
+  g_all <- dplyr::filter(out_all_na, .data$land_use == "grassland")
+  expect_true(all(g_all$area_source == "pattern_only"))
+  expect_true(all(g_all$allocation_status == "level_missing"))
+
+  # Explicit zero alongside NA still anchors at zero.
+  grass_zero_na <- tibble::tribble(
+    ~polity_code,    ~year, ~impact_u,
+    "AUS-1901-2025", 2000L, 13,
+    "BWA-1966-2025", 2000L, 0,
+    "BWA-1966-2025", 2000L, NA_real_
+  )
+  out_zero <- .plu_run(grassland_level = grass_zero_na)
+  bwa_zero <- dplyr::filter(
+    out_zero,
+    .data$polity_code == "BWA-1966-2025",
+    .data$land_use == "grassland"
+  )
+  expect_equal(bwa_zero$area_ha, 0)
+  expect_equal(bwa_zero$area_source, "anchored")
+  expect_equal(bwa_zero$allocation_status, "ok")
 })
