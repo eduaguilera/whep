@@ -845,8 +845,8 @@ build_total_population_grid <- function(
     polity_code = .data$pair_key,
     .data$polity_frac
   )
-  mod_interp <- .tp_shares_from_grids(grids, mod_polity) |>
-    .tp_interpolate_shares(plan, shares = _)
+  mod_shares <- .tp_shares_from_grids(grids, mod_polity)
+  mod_interp <- .tp_interpolate_shares(plan, shares = mod_shares)
   joined <- mod_interp$shares |>
     dplyr::inner_join(
       pair_years,
