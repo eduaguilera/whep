@@ -751,6 +751,7 @@ reference:
   - assert_footprint_invariants
   - check_supply_use_balance
   - diagnose_fbs_trade_mechanisms
+  - diagnose_tobacco_manufacturing
   - check_series_jumps
   - check_keys_complete
   - key_lattice_gaps
