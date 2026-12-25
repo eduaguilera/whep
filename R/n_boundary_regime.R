@@ -71,18 +71,26 @@
 # regime, so both regime rows of a crop fall in the same component.
 .nbx_regime_rows <- function(rows, actual) {
   if (!rlang::has_name(actual, "boundary_component")) {
-    return(dplyr::mutate(rows, boundary_component = NA_character_))
+    rows$boundary_component <- rep(NA_character_, nrow(rows))
+    return(rows)
   }
   key <- c("cell_id", "polity_code", "item_cbs_code", "year")
-  dplyr::left_join(
-    rows,
-    dplyr::distinct(
-      actual,
-      dplyr::across(dplyr::all_of(c(key, "boundary_component")))
-    ),
-    by = key,
-    relationship = "many-to-one"
-  )
+  comp_dt <- unique(data.table::setDT(as.list(actual[c(
+    key,
+    "boundary_component"
+  )])))
+  if (anyDuplicated(comp_dt, by = key) > 0L) {
+    return(dplyr::left_join(
+      rows,
+      tibble::as_tibble(comp_dt),
+      by = key,
+      relationship = "many-to-one"
+    ))
+  }
+  r_dt <- data.table::setDT(as.list(rows[key]))
+  idx <- comp_dt[r_dt, on = key, which = TRUE]
+  rows$boundary_component <- comp_dt$boundary_component[idx]
+  rows
 }
 
 # One row per compared unit and regime: the part's actual pressure, area,
@@ -91,67 +99,154 @@
 # grassland) are excluded here exactly as they are from the netted unit.
 .nbx_regime_parts <- function(rows, cells, split) {
   unit_key <- c("cell_id", "year", "boundary_component")
-  rows |>
-    dplyr::summarise(
-      part_actual_n_t = sum(.data$actual_n_t),
-      part_absolute_n_t = sum(abs(.data$actual_n_t)),
-      part_area_ha = sum(.data$area_ha),
-      .by = dplyr::all_of(c(unit_key, "water_regime"))
-    ) |>
-    dplyr::inner_join(
-      .nbx_regime_units(cells, split),
-      by = unit_key,
-      relationship = "many-to-one"
-    ) |>
-    .nbx_check_part_areas() |>
-    dplyr::mutate(
-      unit_area_ha = sum(.data$part_area_ha),
-      n_pressured = sum(.data$part_actual_n_t != 0),
-      part_share = .nbx_part_share(
-        .data$part_area_ha,
-        .data$unit_area_ha,
-        .data$part_actual_n_t,
-        .data$water_regime
-      ),
-      .by = dplyr::all_of(unit_key)
-    ) |>
-    .nbx_check_zero_area_units() |>
-    dplyr::mutate(
-      part_critical_n_t = .data$unit_critical_n_t * .data$part_share,
-      part_signed_margin_n_t = .data$part_actual_n_t - .data$part_critical_n_t,
-      part_positive_overshoot_n_t = pmax(.data$part_signed_margin_n_t, 0),
-      part_condition_ratio = .nbx_condition_ratio(
-        .data$part_actual_n_t,
-        .data$part_absolute_n_t
-      )
-    ) |>
-    dplyr::select(-"n_pressured", -"unit_area_ha", -"part_absolute_n_t")
+  part_key <- c(unit_key, "water_regime")
+  if (nrow(rows) == 0L) {
+    return(.nbrp_empty_regime_parts())
+  }
+  units <- .nbx_regime_units(cells, split)
+  if (nrow(units) == 0L) {
+    return(.nbrp_empty_regime_parts())
+  }
+  dt <- data.table::setDT(list(
+    cell_id = rows$cell_id,
+    year = rows$year,
+    boundary_component = rows$boundary_component,
+    water_regime = rows$water_regime,
+    part_actual_n_t = rows$actual_n_t,
+    part_absolute_n_t = abs(rows$actual_n_t),
+    part_area_ha = rows$area_ha
+  ))
+  agg <- dt[,
+    lapply(.SD, sum),
+    by = part_key,
+    .SDcols = c("part_actual_n_t", "part_absolute_n_t", "part_area_ha")
+  ]
+  u_dt <- data.table::setDT(as.list(units[unit_key]))
+  a_dt <- data.table::setDT(as.list(agg[, unit_key, with = FALSE]))
+  u_idx <- u_dt[a_dt, on = unit_key, which = TRUE]
+  keep <- !is.na(u_idx)
+  if (!any(keep)) {
+    return(.nbrp_empty_regime_parts())
+  }
+  parts <- agg[keep]
+  data.table::set(
+    parts,
+    j = "unit_critical_n_t",
+    value = units$unit_critical_n_t[u_idx[keep]]
+  )
+  .nbx_check_part_areas(parts)
+  data.table::set(
+    parts,
+    j = ".is_pres",
+    value = as.integer(parts$part_actual_n_t != 0)
+  )
+  parts[,
+    c("unit_area_ha", "n_pressured") := lapply(.SD, sum),
+    by = unit_key,
+    .SDcols = c("part_area_ha", ".is_pres")
+  ]
+  .nbx_check_zero_area_units(parts)
+  u_area <- parts$unit_area_ha
+  part_share <- parts$part_area_ha / u_area
+  zero_idx <- which(u_area == 0)
+  if (length(zero_idx) > 0L) {
+    part_share[zero_idx] <- .nbrp_zero_area_part_shares(
+      parts[zero_idx],
+      unit_key
+    )
+  }
+  part_actual <- parts$part_actual_n_t
+  part_crit <- parts$unit_critical_n_t * part_share
+  part_margin <- part_actual - part_crit
+  tibble::tibble(
+    cell_id = parts$cell_id,
+    year = parts$year,
+    boundary_component = parts$boundary_component,
+    water_regime = parts$water_regime,
+    part_actual_n_t = part_actual,
+    part_area_ha = parts$part_area_ha,
+    unit_critical_n_t = parts$unit_critical_n_t,
+    part_share = part_share,
+    part_critical_n_t = part_crit,
+    part_signed_margin_n_t = part_margin,
+    part_positive_overshoot_n_t = pmax(part_margin, 0),
+    part_condition_ratio = .nbx_condition_ratio(
+      part_actual,
+      parts$part_absolute_n_t
+    )
+  )
+}
+
+.nbrp_empty_regime_parts <- function() {
+  tibble::tibble(
+    cell_id = integer(),
+    year = integer(),
+    boundary_component = character(),
+    water_regime = character(),
+    part_actual_n_t = numeric(),
+    part_area_ha = numeric(),
+    unit_critical_n_t = numeric(),
+    part_share = numeric(),
+    part_critical_n_t = numeric(),
+    part_signed_margin_n_t = numeric(),
+    part_positive_overshoot_n_t = numeric(),
+    part_condition_ratio = numeric()
+  )
+}
+
+# Vectorized zero-area allowance share: a unit with unit_area_ha == 0 and at
+# most one pressured part sends its whole allowance to that part (or to the
+# rainfed part, or the first part, when none carries pressure). Two pressured
+# parts without area are refused by .nbx_check_zero_area_units().
+.nbrp_zero_area_part_shares <- function(zdt, unit_key) {
+  n_pres <- zdt$n_pressured
+  share <- as.numeric(zdt$part_actual_n_t != 0)
+  unpres <- which(n_pres == 0L)
+  if (length(unpres) == 0L) {
+    return(share)
+  }
+  sub <- zdt[unpres]
+  is_rf <- sub$water_regime == "rainfed"
+  data.table::set(sub, j = ".is_rf", value = as.integer(is_rf))
+  sub[, (".rf_cnt") := lapply(.SD, sum), by = unit_key, .SDcols = ".is_rf"]
+  is_first <- !duplicated(sub, by = unit_key)
+  share[unpres] <- as.numeric(data.table::fifelse(
+    sub[[".rf_cnt"]] > 0L,
+    is_rf,
+    is_first
+  ))
+  share
 }
 
 # The allowance of every compared unit: the cell's without the grassland
 # split, else each compared component's.
 .nbx_regime_units <- function(cells, split) {
-  valid <- dplyr::filter(cells, .data$coverage_state == "valid")
+  valid_idx <- which(
+    !is.na(cells$coverage_state) & cells$coverage_state == "valid"
+  )
   if (!split) {
-    return(dplyr::transmute(
-      valid,
-      .data$cell_id,
-      .data$year,
-      boundary_component = NA_character_,
-      unit_critical_n_t = .data$cell_critical_n_t
+    return(tibble::tibble(
+      cell_id = cells$cell_id[valid_idx],
+      year = cells$year[valid_idx],
+      boundary_component = rep(NA_character_, length(valid_idx)),
+      unit_critical_n_t = cells$cell_critical_n_t[valid_idx]
     ))
   }
-  purrr::map(c("managed", "extensive"), \(component) {
-    state <- valid[[paste0(component, "_coverage_state")]]
-    valid[state %in% .nbx_compared_states(), ] |>
-      dplyr::transmute(
-        .data$cell_id,
-        .data$year,
-        boundary_component = component,
-        unit_critical_n_t = .data[[paste0(component, "_critical_n_t")]]
-      )
-  }) |>
-    dplyr::bind_rows()
+  compared <- .nbx_compared_states()
+  m_idx <- valid_idx[cells$managed_coverage_state[valid_idx] %in% compared]
+  e_idx <- valid_idx[cells$extensive_coverage_state[valid_idx] %in% compared]
+  tibble::tibble(
+    cell_id = c(cells$cell_id[m_idx], cells$cell_id[e_idx]),
+    year = c(cells$year[m_idx], cells$year[e_idx]),
+    boundary_component = c(
+      rep("managed", length(m_idx)),
+      rep("extensive", length(e_idx))
+    ),
+    unit_critical_n_t = c(
+      cells$managed_critical_n_t[m_idx],
+      cells$extensive_critical_n_t[e_idx]
+    )
+  )
 }
 
 # A part's area is its share of the allowance, so a missing or negative area
@@ -172,26 +267,6 @@
     )
   }
   parts
-}
-
-# The area share of each part. A unit whose rows hold no area at all (a cell
-# where WHEP books pressure but no harvested hectares) has no area to share
-# the allowance by. If one part at most carries pressure the share is not a
-# choice: the whole allowance goes to that part (to the rainfed part when none
-# does), which is exactly the netted comparison. Two pressured parts without
-# area are refused by .nbx_check_zero_area_units().
-.nbx_part_share <- function(area, unit_area, actual, regime) {
-  if (unit_area[[1L]] > 0) {
-    return(area / unit_area)
-  }
-  pressured <- actual != 0
-  if (!any(pressured)) {
-    pressured <- regime == "rainfed"
-    if (!any(pressured)) {
-      pressured <- seq_along(regime) == 1L
-    }
-  }
-  as.numeric(pressured)
 }
 
 .nbx_check_zero_area_units <- function(parts) {
@@ -218,177 +293,204 @@
 # compared component without pressure rows (an allowance with nothing to
 # meet it) keeps its own overshoot, as no part exists to separate.
 .nbx_regime_cells <- function(cells, parts, split) {
-  unit_os <- dplyr::summarise(
-    parts,
-    unit_overshoot = sum(.data$part_positive_overshoot_n_t),
-    .by = c("cell_id", "year", "boundary_component")
-  )
-  cells <- if (split) {
-    .nbx_regime_unit_overshoot(cells, unit_os)
-  } else {
-    cells |>
-      dplyr::left_join(
-        dplyr::select(unit_os, -"boundary_component"),
-        by = c("cell_id", "year"),
-        relationship = "one-to-one"
-      ) |>
-      dplyr::mutate(
-        cell_positive_overshoot_n_t = dplyr::if_else(
-          .data$coverage_state == "valid",
-          .data$unit_overshoot,
-          .data$cell_positive_overshoot_n_t
-        )
-      ) |>
-      dplyr::select(-"unit_overshoot")
-  }
-  # A valid cell with no part (its compared components carry no pressure
-  # row) sums an empty set of parts: a structural zero, not a missing value.
-  # Cells outside the comparison have no regime totals.
-  cells |>
-    dplyr::left_join(
-      .nbx_regime_cell_totals(parts),
-      by = c("cell_id", "year"),
-      relationship = "one-to-one"
-    ) |>
-    dplyr::mutate(
-      dplyr::across(
-        dplyr::all_of(.nbx_regime_output_cols()),
-        \(v) {
-          dplyr::if_else(
-            .data$coverage_state == "valid",
-            dplyr::coalesce(v, 0),
-            NA_real_
-          )
-        }
+  out_cols <- .nbx_regime_output_cols()
+  is_valid <- cells$coverage_state == "valid"
+  if (nrow(parts) == 0L) {
+    if (!split) {
+      cells$cell_positive_overshoot_n_t <- data.table::fifelse(
+        is_valid,
+        NA_real_,
+        cells$cell_positive_overshoot_n_t
       )
+    } else {
+      cells$cell_positive_overshoot_n_t <- data.table::fifelse(
+        is_valid,
+        .nbx_pick(cells$use_managed, cells$managed_positive_overshoot_n_t) +
+          .nbx_pick(
+            cells$use_extensive,
+            cells$extensive_positive_overshoot_n_t
+          ),
+        cells$cell_positive_overshoot_n_t
+      )
+    }
+    zero_or_na <- data.table::fifelse(is_valid, 0, NA_real_)
+    for (col in out_cols) {
+      cells[[col]] <- zero_or_na
+    }
+    return(cells)
+  }
+  agg <- .nbrp_regime_cell_agg(parts, split)
+  c_dt <- data.table::setDT(list(cell_id = cells$cell_id, year = cells$year))
+  a_key <- data.table::setDT(list(cell_id = agg$cell_id, year = agg$year))
+  idx <- a_key[c_dt, on = c("cell_id", "year"), which = TRUE]
+  if (split) {
+    has_m <- !is.na(idx) & agg$managed_n[idx] > 0L
+    has_e <- !is.na(idx) & agg$extensive_n[idx] > 0L
+    m_os <- data.table::fifelse(
+      has_m,
+      agg$managed_parts_overshoot[idx],
+      cells$managed_positive_overshoot_n_t
     )
+    e_os <- data.table::fifelse(
+      has_e,
+      agg$extensive_parts_overshoot[idx],
+      cells$extensive_positive_overshoot_n_t
+    )
+    cells$managed_positive_overshoot_n_t <- m_os
+    cells$extensive_positive_overshoot_n_t <- e_os
+    cells$cell_positive_overshoot_n_t <- data.table::fifelse(
+      is_valid,
+      .nbx_pick(cells$use_managed, m_os) + .nbx_pick(cells$use_extensive, e_os),
+      cells$cell_positive_overshoot_n_t
+    )
+  } else {
+    cells$cell_positive_overshoot_n_t <- data.table::fifelse(
+      is_valid,
+      agg$unit_overshoot[idx],
+      cells$cell_positive_overshoot_n_t
+    )
+  }
+  for (col in out_cols) {
+    vals <- agg[[col]][idx]
+    cells[[col]] <- data.table::fifelse(
+      is_valid,
+      data.table::fifelse(is.na(vals), 0, vals),
+      NA_real_
+    )
+  }
+  cells
 }
 
-.nbx_regime_unit_overshoot <- function(cells, unit_os) {
-  wide <- unit_os |>
-    tidyr::pivot_wider(
-      names_from = "boundary_component",
-      values_from = "unit_overshoot",
-      names_glue = "{boundary_component}_parts_overshoot"
-    ) |>
-    ensure_columns(tibble::tibble(
-      managed_parts_overshoot = numeric(),
-      extensive_parts_overshoot = numeric()
-    ))
-  cells |>
-    dplyr::left_join(
-      wide,
-      by = c("cell_id", "year"),
-      relationship = "one-to-one"
-    ) |>
-    dplyr::mutate(
-      managed_positive_overshoot_n_t = dplyr::coalesce(
-        .data$managed_parts_overshoot,
-        .data$managed_positive_overshoot_n_t
-      ),
-      extensive_positive_overshoot_n_t = dplyr::coalesce(
-        .data$extensive_parts_overshoot,
-        .data$extensive_positive_overshoot_n_t
-      ),
-      cell_positive_overshoot_n_t = dplyr::if_else(
-        .data$coverage_state == "valid",
-        .nbx_pick(.data$use_managed, .data$managed_positive_overshoot_n_t) +
-          .nbx_pick(
-            .data$use_extensive,
-            .data$extensive_positive_overshoot_n_t
-          ),
-        .data$cell_positive_overshoot_n_t
-      )
-    ) |>
-    dplyr::select(-"managed_parts_overshoot", -"extensive_parts_overshoot")
+# Single-pass GForce aggregation of regime parts to (cell_id, year), computing
+# both per-regime totals and unit overshoots without pivot_wider().
+.nbrp_regime_cell_agg <- function(parts, split) {
+  is_rf <- !is.na(parts$water_regime) & parts$water_regime == "rainfed"
+  is_ir <- !is.na(parts$water_regime) & parts$water_regime == "irrigated"
+  p_act <- parts$part_actual_n_t
+  p_crit <- parts$part_critical_n_t
+  p_os <- parts$part_positive_overshoot_n_t
+  cols_list <- list(
+    cell_id = parts$cell_id,
+    year = parts$year,
+    rainfed_actual_n_t = data.table::fifelse(is_rf, p_act, 0),
+    rainfed_critical_n_t = data.table::fifelse(is_rf, p_crit, 0),
+    rainfed_positive_overshoot_n_t = data.table::fifelse(is_rf, p_os, 0),
+    irrigated_actual_n_t = data.table::fifelse(is_ir, p_act, 0),
+    irrigated_critical_n_t = data.table::fifelse(is_ir, p_crit, 0),
+    irrigated_positive_overshoot_n_t = data.table::fifelse(is_ir, p_os, 0)
+  )
+  sum_cols <- .nbx_regime_output_cols()
+  if (split) {
+    is_m <- !is.na(parts$boundary_component) &
+      parts$boundary_component == "managed"
+    is_e <- !is.na(parts$boundary_component) &
+      parts$boundary_component == "extensive"
+    cols_list$managed_parts_overshoot <- data.table::fifelse(is_m, p_os, 0)
+    cols_list$extensive_parts_overshoot <- data.table::fifelse(is_e, p_os, 0)
+    cols_list$managed_n <- as.integer(is_m)
+    cols_list$extensive_n <- as.integer(is_e)
+    sum_cols <- c(
+      sum_cols,
+      "managed_parts_overshoot",
+      "extensive_parts_overshoot",
+      "managed_n",
+      "extensive_n"
+    )
+  } else {
+    cols_list$unit_overshoot <- p_os
+    sum_cols <- c(sum_cols, "unit_overshoot")
+  }
+  dt <- data.table::setDT(cols_list)
+  dt[, lapply(.SD, sum), by = c("cell_id", "year"), .SDcols = sum_cols]
 }
 
 # Per-cell rainfed and irrigated totals over the compared parts. A compared
 # component with no pressure rows has no part, so its allowance is in neither.
 .nbx_regime_cell_totals <- function(parts) {
-  parts |>
-    dplyr::summarise(
-      actual = sum(.data$part_actual_n_t),
-      critical = sum(.data$part_critical_n_t),
-      positive_overshoot = sum(.data$part_positive_overshoot_n_t),
-      .by = c("cell_id", "year", "water_regime")
-    ) |>
-    tidyr::pivot_wider(
-      names_from = "water_regime",
-      values_from = c("actual", "critical", "positive_overshoot"),
-      names_glue = "{water_regime}_{.value}_n_t",
-      values_fill = 0
-    ) |>
-    # A regime no compared row carries holds an exact zero of every quantity.
-    ensure_columns(
-      .nbx_regime_prototype(),
-      defaults = purrr::map(.nbx_regime_prototype(), \(col) 0)
-    ) |>
-    dplyr::select("cell_id", "year", dplyr::all_of(.nbx_regime_output_cols()))
-}
-
-.nbx_regime_prototype <- function() {
-  .nbx_regime_output_cols() |>
-    rlang::set_names() |>
-    purrr::map(\(col) numeric()) |>
-    tibble::as_tibble()
+  if (nrow(parts) == 0L) {
+    return(tibble::tibble(
+      cell_id = integer(),
+      year = integer(),
+      rainfed_actual_n_t = numeric(),
+      rainfed_critical_n_t = numeric(),
+      rainfed_positive_overshoot_n_t = numeric(),
+      irrigated_actual_n_t = numeric(),
+      irrigated_critical_n_t = numeric(),
+      irrigated_positive_overshoot_n_t = numeric()
+    ))
+  }
+  agg <- .nbrp_regime_cell_agg(parts, split = FALSE)
+  cols <- c("cell_id", "year", .nbx_regime_output_cols())
+  tibble::new_tibble(as.list(agg)[cols], nrow = nrow(agg))
 }
 
 # Under "netted" the regime columns exist but are empty, so the schema does
 # not depend on the method.
 .nbx_no_regime_cols <- function(cells) {
-  empty <- rlang::set_names(
-    rep(list(NA_real_), length(.nbx_regime_output_cols())),
-    .nbx_regime_output_cols()
-  )
-  dplyr::mutate(cells, !!!empty)
+  na_vec <- rep(NA_real_, nrow(cells))
+  for (col in .nbx_regime_output_cols()) {
+    cells[[col]] <- na_vec
+  }
+  cells
 }
 
 # The part a crop row shares its allowance with. Without the regime
 # separation the part is the unit itself.
 .nbx_attribution_parts <- function(x, parts) {
   if (is.null(parts)) {
-    return(dplyr::mutate(
+    x$part_actual_n_t <- x$unit_actual_n_t
+    x$part_critical_n_t <- x$unit_critical_n_t
+    x$part_signed_margin_n_t <- x$unit_signed_margin_n_t
+    x$part_positive_overshoot_n_t <- x$unit_positive_overshoot_n_t
+    x$part_condition_ratio <- x$unit_condition_ratio
+    return(x)
+  }
+  key <- c("cell_id", "year", "boundary_component", "water_regime")
+  p_dt <- data.table::setDT(as.list(parts[key]))
+  if (anyDuplicated(p_dt, by = key) > 0L) {
+    return(dplyr::left_join(
       x,
-      part_actual_n_t = .data$unit_actual_n_t,
-      part_critical_n_t = .data$unit_critical_n_t,
-      part_signed_margin_n_t = .data$unit_signed_margin_n_t,
-      part_positive_overshoot_n_t = .data$unit_positive_overshoot_n_t,
-      part_condition_ratio = .data$unit_condition_ratio
+      dplyr::select(
+        parts,
+        "cell_id",
+        "year",
+        "boundary_component",
+        "water_regime",
+        dplyr::starts_with("part_"),
+        -"part_area_ha",
+        -"part_share"
+      ),
+      by = key,
+      relationship = "many-to-one"
     ))
   }
-  dplyr::left_join(
-    x,
-    dplyr::select(
-      parts,
-      "cell_id",
-      "year",
-      "boundary_component",
-      "water_regime",
-      dplyr::starts_with("part_"),
-      -"part_area_ha",
-      -"part_share"
-    ),
-    by = c("cell_id", "year", "boundary_component", "water_regime"),
-    relationship = "many-to-one"
-  )
+  x_dt <- data.table::setDT(as.list(x[key]))
+  idx <- p_dt[x_dt, on = key, which = TRUE]
+  x$part_actual_n_t <- parts$part_actual_n_t[idx]
+  x$part_critical_n_t <- parts$part_critical_n_t[idx]
+  x$part_signed_margin_n_t <- parts$part_signed_margin_n_t[idx]
+  x$part_positive_overshoot_n_t <- parts$part_positive_overshoot_n_t[idx]
+  x$part_condition_ratio <- parts$part_condition_ratio[idx]
+  x
 }
 
 # Grid rows name the part they were compared in; empty under "netted".
 .nbx_regime_grid_cols <- function(x) {
   separate <- !is.na(x$water_regime)
-  dplyr::mutate(
-    x,
-    regime_actual_n_t = dplyr::if_else(separate, .data$part_actual_n_t, NA),
-    regime_critical_n_t = dplyr::if_else(
-      separate,
-      .data$part_critical_n_t,
-      NA
-    ),
-    regime_positive_overshoot_n_t = dplyr::if_else(
-      separate,
-      .data$part_positive_overshoot_n_t,
-      NA
-    )
+  x$regime_actual_n_t <- data.table::fifelse(
+    separate,
+    x$part_actual_n_t,
+    NA_real_
   )
+  x$regime_critical_n_t <- data.table::fifelse(
+    separate,
+    x$part_critical_n_t,
+    NA_real_
+  )
+  x$regime_positive_overshoot_n_t <- data.table::fifelse(
+    separate,
+    x$part_positive_overshoot_n_t,
+    NA_real_
+  )
+  x
 }

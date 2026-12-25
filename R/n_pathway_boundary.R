@@ -158,10 +158,41 @@ build_n_pathway_exceedance <- function(
 # Broadcast each cell's three critical loads to every crop in the cell,
 # renaming value to the medium-specific critical column.
 .npb_join_critical <- function(balance, critical_loads) {
+  coords <- data.table::setDT(list(lon = balance$lon, lat = balance$lat))
   balance |>
-    .npb_join_one(critical_loads$crit_nh3_emission, "critical_air_kgn_ha") |>
-    .npb_join_one(critical_loads$crit_leaching_gw, "critical_gw_kgn_ha") |>
-    .npb_join_one(critical_loads$crit_load_sw, "critical_sw_kgn_ha")
+    .nbrp_join_critical_layer(
+      coords,
+      critical_loads$crit_nh3_emission,
+      "critical_air_kgn_ha"
+    ) |>
+    .nbrp_join_critical_layer(
+      coords,
+      critical_loads$crit_leaching_gw,
+      "critical_gw_kgn_ha"
+    ) |>
+    .nbrp_join_critical_layer(
+      coords,
+      critical_loads$crit_load_sw,
+      "critical_sw_kgn_ha"
+    )
+}
+
+# Match one critical layer onto the balance grid without copying the full table.
+# Duplicate keys or uncovered positive-area rows delegate to
+# .n_join_critical_complete() so abort conditions stay identical.
+.nbrp_join_critical_layer <- function(x, coords, layer, name) {
+  crit_dt <- data.table::setDT(list(lon = layer$lon, lat = layer$lat))
+  if (anyDuplicated(crit_dt, by = c("lon", "lat")) > 0L) {
+    return(.npb_join_one(x, layer, name))
+  }
+  idx <- crit_dt[coords, on = c("lon", "lat"), which = TRUE]
+  vals <- layer$value[idx]
+  uncovered <- is.finite(x$area_ha) & x$area_ha > 0 & is.na(vals)
+  if (any(uncovered)) {
+    return(.npb_join_one(x, layer, name))
+  }
+  x[[name]] <- vals
+  x
 }
 
 # Left-join one critical layer by cell and explicitly require coverage for
@@ -193,15 +224,13 @@ build_n_pathway_exceedance <- function(
 # The per-hectare ammonia pressure. area_ha == 0 yields NA rather than a
 # non-finite rate.
 .npb_air_pressure <- function(x, nh3_source, data) {
-  x |>
-    .npb_air_nh3(nh3_source, data) |>
-    dplyr::mutate(
-      actual_air_kgn_ha = dplyr::if_else(
-        .data$area_ha > 0,
-        .data$nh3_air_n_t * .kg_per_tonne() / .data$area_ha,
-        NA_real_
-      )
-    )
+  x <- .npb_air_nh3(x, nh3_source, data)
+  x$actual_air_kgn_ha <- data.table::fifelse(
+    x$area_ha > 0,
+    x$nh3_air_n_t * .kg_per_tonne() / x$area_ha,
+    NA_real_
+  )
+  x
 }
 
 # The ammonia mass feeding the air pressure: field nh3_n_t for "soil"; field
@@ -211,7 +240,8 @@ build_n_pathway_exceedance <- function(
 .npb_air_nh3 <- function(x, nh3_source, data) {
   manure <- data$manure_mgmt_nh3_n_t
   if (nh3_source != "total_agricultural") {
-    return(dplyr::mutate(x, nh3_air_n_t = .data$nh3_n_t))
+    x$nh3_air_n_t <- x$nh3_n_t
+    return(x)
   }
   if (is.null(manure)) {
     cli::cli_abort(c(
@@ -226,21 +256,23 @@ build_n_pathway_exceedance <- function(
     c(key, "manure_mgmt_nh3_n_t"),
     "manure_mgmt_nh3_n_t"
   )
-  x |>
-    dplyr::left_join(
-      dplyr::select(
-        manure,
-        dplyr::all_of(key),
-        "manure_mgmt_nh3_n_t"
-      ),
+  m_dt <- data.table::setDT(as.list(manure[key]))
+  if (anyDuplicated(m_dt, by = key) > 0L) {
+    x <- dplyr::left_join(
+      x,
+      dplyr::select(manure, dplyr::all_of(key), "manure_mgmt_nh3_n_t"),
       by = key,
       relationship = "many-to-one"
-    ) |>
-    .npb_share_manure_by_regime(key) |>
-    dplyr::mutate(
-      nh3_air_n_t = .data$nh3_n_t +
-        tidyr::replace_na(.data$manure_mgmt_nh3_n_t, 0)
     )
+  } else {
+    x_dt <- data.table::setDT(as.list(x[key]))
+    idx <- m_dt[x_dt, on = key, which = TRUE]
+    x$manure_mgmt_nh3_n_t <- manure$manure_mgmt_nh3_n_t[idx]
+  }
+  x <- .npb_share_manure_by_regime(x, key)
+  mm <- x$manure_mgmt_nh3_n_t
+  x$nh3_air_n_t <- x$nh3_n_t + data.table::fifelse(is.na(mm), 0, mm)
+  x
 }
 
 # A balance split into rainfed and irrigated rows carries two rows per key,
@@ -251,53 +283,61 @@ build_n_pathway_exceedance <- function(
 # N input (the split applied to its manure), and one with neither books it
 # on the rainfed row.
 .npb_share_manure_by_regime <- function(x, key) {
-  if (!rlang::has_name(x, "water_regime")) {
+  if (!rlang::has_name(x, "water_regime") || nrow(x) == 0L) {
     return(x)
   }
+  n <- nrow(x)
+  area <- data.table::fifelse(is.na(x$area_ha), 0, as.numeric(x$area_ha))
   input <- if (rlang::has_name(x, "n_input_std_t")) {
-    dplyr::coalesce(x$n_input_std_t, 0)
+    data.table::fifelse(
+      is.na(x$n_input_std_t),
+      0,
+      as.numeric(x$n_input_std_t)
+    )
   } else {
-    rep(0, nrow(x))
+    numeric(n)
   }
-  x$.input <- input
-  x |>
-    dplyr::mutate(
-      area_total = sum(.data$area_ha, na.rm = TRUE),
-      input_total = sum(.data$.input),
-      manure_share = dplyr::case_when(
-        .data$area_total > 0 ~
-          dplyr::coalesce(.data$area_ha, 0) / .data$area_total,
-        .data$input_total > 0 ~ .data$.input / .data$input_total,
-        .data$water_regime == "rainfed" ~ 1,
-        .default = 0
-      ),
-      manure_mgmt_nh3_n_t = .data$manure_mgmt_nh3_n_t * .data$manure_share,
-      .by = dplyr::all_of(key)
-    ) |>
-    dplyr::select(-".input", -"area_total", -"input_total", -"manure_share")
+  dt <- data.table::setDT(c(
+    as.list(x[key]),
+    list(.area = area, .inp = input)
+  ))
+  dt[,
+    c(".area_tot", ".inp_tot") := lapply(.SD, sum),
+    by = key,
+    .SDcols = c(".area", ".inp")
+  ]
+  area_tot <- dt[[".area_tot"]]
+  inp_tot <- dt[[".inp_tot"]]
+  share <- data.table::fifelse(
+    area_tot > 0,
+    area / area_tot,
+    data.table::fifelse(
+      inp_tot > 0,
+      input / inp_tot,
+      data.table::fifelse(x$water_regime == "rainfed", 1, 0, na = 0)
+    )
+  )
+  x$manure_mgmt_nh3_n_t <- x$manure_mgmt_nh3_n_t * share
+  x
 }
 
 # Water medium: the per-hectare nitrate pressure, the binding (tighter) water
 # critical load and which sub-medium binds, then the decomposition.
 .npb_water <- function(x) {
-  x |>
-    dplyr::mutate(
-      actual_water_kgn_ha = dplyr::if_else(
-        .data$area_ha > 0,
-        .data$no3_n_t * .kg_per_tonne() / .data$area_ha,
-        NA_real_
-      ),
-      critical_water_kgn_ha = pmin(
-        .data$critical_gw_kgn_ha,
-        .data$critical_sw_kgn_ha
-      ),
-      binding_water_medium = dplyr::if_else(
-        .data$critical_gw_kgn_ha <= .data$critical_sw_kgn_ha,
-        "groundwater",
-        "surface_water"
-      )
-    ) |>
-    .npb_decompose_medium("water")
+  gw <- x$critical_gw_kgn_ha
+  sw <- x$critical_sw_kgn_ha
+  x$actual_water_kgn_ha <- data.table::fifelse(
+    x$area_ha > 0,
+    x$no3_n_t * .kg_per_tonne() / x$area_ha,
+    NA_real_
+  )
+  x$critical_water_kgn_ha <- pmin(gw, sw)
+  x$binding_water_medium <- data.table::fifelse(
+    gw <= sw,
+    "groundwater",
+    "surface_water"
+  )
+  .npb_decompose_medium(x, "water")
 }
 
 # Decompose one medium's per-hectare pressure into the within/exceedance parts
@@ -311,44 +351,47 @@ build_n_pathway_exceedance <- function(
   # that is rather than let it through unseen (#378). Values are unchanged.
   .warn_out_of_bounds(actual, paste0("actual_", medium, "_kgn_ha"), lower = 0)
   share <- .n_exceed_split(actual, critical)
-  dplyr::mutate(
-    x,
-    "exceed_share_{medium}" := share,
-    "exceedance_{medium}_kgn_ha" := actual * share,
-    "within_{medium}_kgn_ha" := actual * (1 - share),
-    "exceedance_{medium}_n_t" := actual * share * area / .kg_per_tonne(),
-    "within_{medium}_n_t" := actual * (1 - share) * area / .kg_per_tonne(),
-    "actual_{medium}_n_t" := actual * area / .kg_per_tonne()
-  )
+  kg_per_t <- .kg_per_tonne()
+  exc_rate <- actual * share
+  wit_rate <- actual * (1 - share)
+  x[[paste0("exceed_share_", medium)]] <- share
+  x[[paste0("exceedance_", medium, "_kgn_ha")]] <- exc_rate
+  x[[paste0("within_", medium, "_kgn_ha")]] <- wit_rate
+  x[[paste0("exceedance_", medium, "_n_t")]] <- exc_rate * area / kg_per_t
+  x[[paste0("within_", medium, "_n_t")]] <- wit_rate * area / kg_per_t
+  x[[paste0("actual_", medium, "_n_t")]] <- actual * area / kg_per_t
+  x
 }
 
 # The medium exceeded most: NA when a share is NA (a per-cell row with no
 # agricultural area, e.g. the deposition/human/SOM non-crop rows, cannot have a
 # binding medium), "none" when neither medium exceeds, otherwise the medium with
-# the strictly greater exceedance share, or "both" on an exact positive tie. The
-# NA clause comes first so those rows are not swept into the "both" default by
-# case_when's non-TRUE-on-NA comparisons.
+# the strictly greater exceedance share, or "both" on an exact positive tie.
 .npb_binding <- function(x) {
-  dplyr::mutate(
-    x,
-    binding_boundary = dplyr::case_when(
-      is.na(.data$exceed_share_air) | is.na(.data$exceed_share_water) ~
-        NA_character_,
-      .data$exceed_share_air <= 0 & .data$exceed_share_water <= 0 ~ "none",
-      .data$exceed_share_air > .data$exceed_share_water ~ "air",
-      .data$exceed_share_water > .data$exceed_share_air ~ "water",
-      .default = "both"
+  air <- x$exceed_share_air
+  water <- x$exceed_share_water
+  x$binding_boundary <- data.table::fifelse(
+    is.na(air) | is.na(water),
+    NA_character_,
+    data.table::fifelse(
+      air <= 0 & water <= 0,
+      "none",
+      data.table::fifelse(
+        air > water,
+        "air",
+        data.table::fifelse(water > air, "water", "both")
+      )
     )
   )
+  x
 }
 
 # Stamp the air-pressure scope and the boundary mode.
 .npb_stamp <- function(x, nh3_source) {
-  dplyr::mutate(
-    x,
-    nh3_source = nh3_source,
-    method_boundary = "pathway"
-  )
+  n <- nrow(x)
+  x$nh3_source <- rep(nh3_source, n)
+  x$method_boundary <- rep("pathway", n)
+  x
 }
 
 # Return the requested resolution: the per-crop grid table or the
@@ -362,13 +405,12 @@ build_n_pathway_exceedance <- function(
 
 # The per-crop grid table Module 4 consumes.
 .npb_grid_cols <- function(x) {
-  dplyr::select(
-    x,
+  keep <- c(
     "lon",
     "lat",
     "polity_code",
     "item_cbs_code",
-    dplyr::any_of("water_regime"),
+    intersect("water_regime", names(x)),
     "year",
     "area_ha",
     "critical_air_kgn_ha",
@@ -393,28 +435,82 @@ build_n_pathway_exceedance <- function(
     "binding_boundary",
     "nh3_source",
     "method_boundary",
-    dplyr::any_of(c("method_nh3", "method_leaching"))
+    intersect(c("method_nh3", "method_leaching"), names(x))
   )
+  x[keep]
 }
 
 # Sum the per-medium mass terms over cells to the requested key, carrying the
 # constant provenance stamps.
 .npb_aggregate <- function(x, key) {
-  method_cols <- intersect(c("method_nh3", "method_leaching"), names(x))
-  dplyr::summarise(
-    x,
-    exceedance_air_n_t = .sum_if_any(.data$exceedance_air_n_t),
-    within_air_n_t = .sum_if_any(.data$within_air_n_t),
-    actual_air_n_t = .sum_if_any(.data$actual_air_n_t),
-    exceedance_water_n_t = .sum_if_any(.data$exceedance_water_n_t),
-    within_water_n_t = .sum_if_any(.data$within_water_n_t),
-    actual_water_n_t = .sum_if_any(.data$actual_water_n_t),
-    nh3_source = dplyr::first(.data$nh3_source),
-    method_boundary = dplyr::first(.data$method_boundary),
-    dplyr::across(
-      dplyr::all_of(method_cols),
-      \(v) paste(sort(unique(stats::na.omit(v))), collapse = "|")
-    ),
-    .by = dplyr::all_of(key)
+  mass_cols <- c(
+    "exceedance_air_n_t",
+    "within_air_n_t",
+    "actual_air_n_t",
+    "exceedance_water_n_t",
+    "within_water_n_t",
+    "actual_water_n_t"
   )
+  method_cols <- intersect(c("method_nh3", "method_leaching"), names(x))
+  if (nrow(x) == 0L) {
+    empty <- c(
+      as.list(x[key]),
+      rlang::set_names(rep(list(numeric()), length(mass_cols)), mass_cols),
+      list(nh3_source = character(), method_boundary = character()),
+      rlang::set_names(rep(list(character()), length(method_cols)), method_cols)
+    )
+    return(tibble::as_tibble(empty))
+  }
+  out <- .nbrp_sum_if_any_dt(x, mass_cols, key)
+  n_out <- nrow(out)
+  data.table::set(out, j = "nh3_source", value = rep(x$nh3_source[[1L]], n_out))
+  data.table::set(
+    out,
+    j = "method_boundary",
+    value = rep(x$method_boundary[[1L]], n_out)
+  )
+  for (mc in method_cols) {
+    v <- x[[mc]]
+    u <- unique(v)
+    if (length(u) == 1L) {
+      val <- if (is.na(u)) "" else u
+      data.table::set(out, j = mc, value = rep(val, n_out))
+    } else {
+      mdt <- data.table::setDT(c(as.list(x[key]), list(.m = v)))
+      magg <- mdt[,
+        list(
+          .val = paste(sort(unique(stats::na.omit(.SD[[1L]]))), collapse = "|")
+        ),
+        by = key,
+        .SDcols = ".m"
+      ]
+      data.table::set(out, j = mc, value = magg[[".val"]])
+    }
+  }
+  tibble::new_tibble(as.list(out), nrow = nrow(out))
+}
+
+# Grouped sum with .sum_if_any() NA semantics (all-NA group -> NA_real_),
+# using base::sum() for 80-bit extended-precision parity with dplyr/base sums.
+.nbrp_sum_if_any_dt <- function(x, cols, by) {
+  dt <- data.table::setDT(as.list(x[c(by, cols)]))
+  has_na <- vapply(cols, \(col) anyNA(dt[[col]]), logical(1L))
+  if (!any(has_na)) {
+    return(dt[, lapply(.SD, base::sum), by = by, .SDcols = cols])
+  }
+  res <- dt[, lapply(.SD, base::sum, na.rm = TRUE), by = by, .SDcols = cols]
+  na_cols <- cols[has_na]
+  nn_list <- lapply(na_cols, \(col) as.integer(!is.na(dt[[col]])))
+  names(nn_list) <- na_cols
+  nn_dt <- data.table::setDT(c(as.list(x[by]), nn_list))
+  cnt <- nn_dt[, lapply(.SD, sum), by = by, .SDcols = na_cols]
+  for (col in na_cols) {
+    zero <- cnt[[col]] == 0L
+    if (any(zero)) {
+      vals <- res[[col]]
+      vals[zero] <- NA_real_
+      data.table::set(res, j = col, value = vals)
+    }
+  }
+  res
 }

@@ -15,17 +15,11 @@
     }
     scoped <- .crop_alloc_pair(targets, groups)
     geo_year <- c(.crop_alloc_key(scoped$table), "year")
-    requested <- scoped$reference |>
-      dplyr::distinct(dplyr::across(dplyr::all_of(c(
-        geo_year,
-        "item_cbs_code"
-      )))) |>
-      dplyr::mutate(component_requested = TRUE)
-    targets <- scoped$table |>
-      dplyr::semi_join(scoped$reference, by = geo_year) |>
-      dplyr::left_join(requested, by = c(geo_year, "item_cbs_code")) |>
-      dplyr::filter(is.na(.data$item_cbs_code) | .data$component_requested) |>
-      dplyr::select(-"component_requested")
+    targets <- .nbrp_scope_targets_groups(
+      scoped$table,
+      scoped$reference,
+      geo_year
+    )
   }
   if (nrow(targets) == 0L) {
     return(tibble::tibble())
@@ -35,25 +29,65 @@
   targets <- paired$table
   geo <- .crop_alloc_key(targets)
   keys <- c(geo, "year", "item_prod_code")
-  support <- paired$reference |>
-    dplyr::filter(.data$area_weight > 0) |>
-    dplyr::distinct(dplyr::across(dplyr::all_of(keys))) |>
-    dplyr::mutate(component_present = TRUE)
-  targets |>
-    dplyr::left_join(support, by = keys) |>
-    dplyr::mutate(
-      component_present = dplyr::coalesce(.data$component_present, FALSE),
-      coverage_status = dplyr::case_when(
-        .data$mapping_status != "mapped" ~ .data$mapping_status,
-        is.na(.data$target_area_ha) ~ "missing_target",
-        !is.finite(.data$target_area_ha) | .data$target_area_ha < 0 ~
-          "invalid_target",
-        .data$component_present ~ "placed",
-        any(.data$component_present) ~ "missing_component",
-        TRUE ~ "whole_cbs_fallback"
-      ),
-      .by = dplyr::all_of(c(geo, "year", "item_cbs_code"))
+  ref <- paired$reference
+  pos <- !is.na(ref$area_weight) & ref$area_weight > 0
+  sup_dt <- unique(
+    data.table::setDT(lapply(ref[keys], `[`, pos)),
+    by = keys
+  )
+  t_dt <- data.table::setDT(as.list(targets[keys]))
+  present <- !is.na(sup_dt[t_dt, on = keys, which = TRUE])
+  grp_keys <- c(geo, "year", "item_cbs_code")
+  g_dt <- data.table::setDT(c(
+    as.list(targets[grp_keys]),
+    list(.pres = as.integer(present))
+  ))
+  g_dt[, (".any_pres") := lapply(.SD, sum), by = grp_keys, .SDcols = ".pres"]
+  has_any <- g_dt[[".any_pres"]] > 0L
+  ms <- targets$mapping_status
+  th <- targets$target_area_ha
+  targets$component_present <- present
+  targets$coverage_status <- data.table::fifelse(
+    ms != "mapped",
+    ms,
+    data.table::fifelse(
+      is.na(th),
+      "missing_target",
+      data.table::fifelse(
+        !is.finite(th) | th < 0,
+        "invalid_target",
+        data.table::fifelse(
+          present,
+          "placed",
+          data.table::fifelse(
+            has_any,
+            "missing_component",
+            "whole_cbs_fallback"
+          )
+        )
+      )
     )
+  )
+  targets
+}
+
+.nbrp_scope_targets_groups <- function(targets, groups, geo_year) {
+  if (nrow(targets) == 0L || nrow(groups) == 0L) {
+    return(targets[integer(0L), , drop = FALSE])
+  }
+  gy_ref <- unique(data.table::setDT(as.list(groups[geo_year])), by = geo_year)
+  gy_tab <- data.table::setDT(as.list(targets[geo_year]))
+  in_gy <- !is.na(gy_ref[gy_tab, on = geo_year, which = TRUE])
+  if (!any(in_gy)) {
+    return(targets[integer(0L), , drop = FALSE])
+  }
+  sub <- targets[in_gy, , drop = FALSE]
+  req_cols <- c(geo_year, "item_cbs_code")
+  req_ref <- unique(data.table::setDT(as.list(groups[req_cols])), by = req_cols)
+  req_tab <- data.table::setDT(as.list(sub[req_cols]))
+  is_req <- is.na(sub$item_cbs_code) |
+    !is.na(req_ref[req_tab, on = req_cols, which = TRUE])
+  sub[is_req, , drop = FALSE]
 }
 
 .crop_component_policies <- function() {
@@ -216,26 +250,43 @@
 }
 
 .crop_domain_match <- function(table, reference, table_col, ref_col) {
-  table <- dplyr::mutate(
-    table,
-    .k_geo = as.character(.data[[table_col]]),
-    .k_year = as.integer(.data$year)
-  )
-  reference <- dplyr::mutate(
-    reference,
-    .k_geo = as.character(.data[[ref_col]]),
-    .k_year = as.integer(.data$year)
-  )
-  in_year <- dplyr::semi_join(table, reference, by = ".k_year")
-  is_missing <- is.na(in_year$.k_geo) | trimws(in_year$.k_geo) == ""
-  matched <- dplyr::semi_join(
-    in_year[!is_missing, , drop = FALSE],
-    reference,
-    by = c(".k_geo", ".k_year")
-  )
+  if (nrow(table) == 0L || nrow(reference) == 0L) {
+    return(table[integer(0L), , drop = FALSE])
+  }
+  t_year <- as.integer(table$year)
+  r_year <- as.integer(reference$year)
+  in_yr_idx <- which(t_year %in% unique(r_year))
+  if (length(in_yr_idx) == 0L) {
+    return(table[integer(0L), , drop = FALSE])
+  }
+  t_geo <- as.character(table[[table_col]][in_yr_idx])
+  u_geo <- unique(t_geo)
+  bad_u <- is.na(u_geo) | trimws(u_geo) == ""
+  is_missing <- if (!any(bad_u)) {
+    rep(FALSE, length(t_geo))
+  } else {
+    is.na(t_geo) | t_geo %in% u_geo[bad_u]
+  }
+  non_miss_pos <- which(!is_missing)
+  matched_idx <- if (length(non_miss_pos) > 0L) {
+    ref_dt <- unique(
+      data.table::setDT(list(
+        .k_geo = as.character(reference[[ref_col]]),
+        .k_year = r_year
+      )),
+      by = c(".k_geo", ".k_year")
+    )
+    tab_dt <- data.table::setDT(list(
+      .k_geo = t_geo[non_miss_pos],
+      .k_year = t_year[in_yr_idx[non_miss_pos]]
+    ))
+    hit <- !is.na(ref_dt[tab_dt, on = c(".k_geo", ".k_year"), which = TRUE])
+    in_yr_idx[non_miss_pos[hit]]
+  } else {
+    integer(0L)
+  }
   # Retain missing/blank polity identities inside requested years so
   # `.crop_alloc_identity()` refuses them loudly rather than narrowing to zero.
-  missing_geo <- in_year[is_missing, , drop = FALSE]
-  dplyr::bind_rows(matched, missing_geo) |>
-    dplyr::select(-".k_geo", -".k_year")
+  missing_idx <- in_yr_idx[is_missing]
+  table[c(matched_idx, missing_idx), , drop = FALSE]
 }
