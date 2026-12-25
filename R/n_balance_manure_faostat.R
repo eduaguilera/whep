@@ -67,15 +67,19 @@
 # `data$manure` partial-matches `data$manure_method`.
 .n_inputs_manure_faostat <- function(data) {
   .ni_check_faostat_inputs(data)
-  out <- dplyr::bind_rows(
-    .ni_faostat_applied(data),
-    .ni_faostat_pasture(data)
+  applied <- .ni_faostat_applied(data)
+  pasture <- .ni_faostat_pasture(data)
+  out <- whep_carry_access(
+    dplyr::bind_rows(applied, pasture),
+    applied,
+    pasture
   )
   if (identical(data$.geo_key, "area_code")) {
-    return(.nb_exit_polity(
-      out,
-      list(legacy = TRUE, map = .ni_faostat_raw_polity_map(data[["manure"]]))
-    ))
+    map <- .ni_faostat_exit_map(data, out)
+    out <- whep_carry_access(
+      .nb_exit_polity(out, list(legacy = TRUE, map = map)),
+      out
+    )
   }
   out
 }
@@ -645,38 +649,39 @@
   pol <- rows[["polity_code"]]
   nt <- rows[["n_t"]]
 
-  is_tot <- ic == 1755L
+  is_tot <- !is.na(ic) & ic == 1755L
   is_leaf <- !(ic %in% aggregates)
-  if (any(is_tot) && any(is_leaf)) {
+  if (any(is_tot)) {
     tot_agg <- .nmf_sum_by_2(
       yr[is_tot],
       pol[is_tot],
       matrix(nt[is_tot], ncol = 1L)
     )
-    leaf_agg <- .nmf_sum_by_2(
-      yr[is_leaf],
-      pol[is_leaf],
-      matrix(nt[is_leaf], ncol = 1L)
-    )
-    m <- .nmf_match_2(leaf_agg$k1, leaf_agg$k2, tot_agg$k1, tot_agg$k2)
-    hit <- !is.na(m)
-    if (any(hit)) {
-      lsum <- leaf_agg$sums[hit, 1L]
-      asum <- tot_agg$sums[m[hit], 1L]
-      diffs <- abs(lsum - asum)
-      bad <- diffs > 1e-6 * pmax(asum, 1)
-      if (any(bad)) {
-        n_bad <- sum(bad)
-        cli::cli_abort(
-          c(
-            "FAOSTAT per-species pasture manure N does not add up to
-             {.val All Animals} in {n_bad} country-year{?s}.",
-            i = "Largest gap: {signif(max(diffs[bad]), 6)} t N. The pin may
-                 have gained an aggregate item or lost a species."
-          ),
-          class = "whep_manure_faostat_leaves"
-        )
-      }
+    lsum <- numeric(length(tot_agg$k1))
+    if (any(is_leaf)) {
+      leaf_agg <- .nmf_sum_by_2(
+        yr[is_leaf],
+        pol[is_leaf],
+        matrix(nt[is_leaf], ncol = 1L)
+      )
+      m <- .nmf_match_2(tot_agg$k1, tot_agg$k2, leaf_agg$k1, leaf_agg$k2)
+      hit <- !is.na(m)
+      lsum[hit] <- leaf_agg$sums[m[hit], 1L]
+    }
+    asum <- tot_agg$sums[, 1L]
+    diffs <- abs(lsum - asum)
+    bad <- diffs > 1e-6 * pmax(asum, 1)
+    if (any(bad)) {
+      n_bad <- sum(bad)
+      cli::cli_abort(
+        c(
+          "FAOSTAT per-species pasture manure N does not add up to
+           {.val All Animals} in {n_bad} country-year{?s}.",
+          i = "Largest gap: {signif(max(diffs[bad]), 6)} t N. The pin may
+               have gained an aggregate item or lost a species."
+        ),
+        class = "whep_manure_faostat_leaves"
+      )
     }
   }
   rows[is_leaf, , drop = FALSE]
@@ -715,25 +720,27 @@
   keep_u <- !duplicated(paste(p_sg, p_sp, sep = "\r"))
   p_sg <- p_sg[keep_u]
   p_sp <- p_sp[keep_u]
-  if (anyDuplicated(p_sg) == 0L) {
-    return(tibble::new_tibble(
-      list(
-        item_code = mapping$item_code,
-        species_group = mapping$species_group,
-        spatial_proxy = p_sp[match(mapping$species_group, p_sg)]
+  if (anyDuplicated(p_sg) > 0L) {
+    dup_sg <- unique(p_sg[duplicated(p_sg)])
+    cli::cli_abort(
+      c(
+        "Conflicting {.field spatial_proxy} assignments in
+         {.field data$livestock_spatial$species_proxy} for species
+         group{?s} {.val {dup_sg}}.",
+        i = "Each {.field species_group} must map to a single
+             {.field spatial_proxy}."
       ),
-      nrow = nrow(mapping)
-    ))
-  }
-  mapping |>
-    dplyr::select(-"spatial_proxy") |>
-    dplyr::left_join(
-      tibble::new_tibble(
-        list(species_group = p_sg, spatial_proxy = p_sp),
-        nrow = length(p_sg)
-      ),
-      by = "species_group"
+      class = "whep_manure_faostat_proxy"
     )
+  }
+  tibble::new_tibble(
+    list(
+      item_code = mapping$item_code,
+      species_group = mapping$species_group,
+      spatial_proxy = p_sp[match(mapping$species_group, p_sg)]
+    ),
+    nrow = nrow(mapping)
+  )
 }
 
 # Map each leaf item to its species group. An item the mapping does not name
@@ -752,65 +759,49 @@
       species
     ))
   }
-  if (anyDuplicated(mapping$item_code) == 0L) {
-    idx <- match(species$item_code, mapping$item_code)
-    sg <- mapping$species_group[idx]
-    sp <- mapping$spatial_proxy[idx]
-    unmapped_m <- is.na(sg)
-    if (any(unmapped_m)) {
-      .ni_warn_unmapped_species(species[unmapped_m, , drop = FALSE])
-    }
-    ok <- !unmapped_m
-    if (!any(ok)) {
-      return(whep_carry_access(
-        tibble::tibble(
-          year = integer(),
-          polity_code = character(),
-          species_group = character(),
-          pasture_n_t = numeric()
-        ),
-        species
-      ))
-    }
-    sg_ok <- sg[ok]
-    sp_ok <- sp[ok]
-    no_proxy <- unique(sg_ok[is.na(sp_ok)])
-    if (length(no_proxy) > 0L) {
-      cli::cli_abort(c(
-        "No spatial proxy for species group{?s} {.val {no_proxy}}.",
-        i = "Every group needs a {.field spatial_proxy} in
-             {.file livestock_mapping.csv} or
-             {.field data$livestock_spatial$species_proxy}."
-      ))
-    }
-    agg <- .nmf_sum_by_3(
-      species$year[ok],
-      species$polity_code[ok],
-      sg_ok,
-      species$n_t[ok]
+  if (anyDuplicated(mapping$item_code) > 0L) {
+    dedup_k <- paste(
+      mapping$item_code,
+      mapping$species_group,
+      mapping$spatial_proxy,
+      sep = "\r"
     )
-    return(whep_carry_access(
-      tibble::new_tibble(
-        list(
-          year = agg$k1,
-          polity_code = agg$k2,
-          species_group = agg$k3,
-          pasture_n_t = agg$sum
+    mapping <- mapping[!duplicated(dedup_k), , drop = FALSE]
+    if (anyDuplicated(mapping$item_code) > 0L) {
+      dup_ic <- unique(mapping$item_code[duplicated(mapping$item_code)])
+      cli::cli_abort(
+        c(
+          "Conflicting livestock mapping entries for item
+           code{?s} {.val {dup_ic}}.",
+          i = "Each {.field item_code} must map to a single
+               {.field species_group} and {.field spatial_proxy}."
         ),
-        nrow = length(agg$sum)
+        class = "whep_manure_faostat_proxy"
+      )
+    }
+  }
+  idx <- match(species$item_code, mapping$item_code)
+  sg <- mapping$species_group[idx]
+  sp <- mapping$spatial_proxy[idx]
+  unmapped_m <- is.na(sg)
+  if (any(unmapped_m)) {
+    .ni_warn_unmapped_species(species[unmapped_m, , drop = FALSE])
+  }
+  ok <- !unmapped_m
+  if (!any(ok)) {
+    return(whep_carry_access(
+      tibble::tibble(
+        year = integer(),
+        polity_code = character(),
+        species_group = character(),
+        pasture_n_t = numeric()
       ),
       species
     ))
   }
-
-  joined <- dplyr::left_join(
-    species,
-    dplyr::select(mapping, "item_code", "species_group", "spatial_proxy"),
-    by = "item_code"
-  )
-  .ni_warn_unmapped_species(dplyr::filter(joined, is.na(.data$species_group)))
-  mapped <- dplyr::filter(joined, !is.na(.data$species_group))
-  no_proxy <- unique(mapped$species_group[is.na(mapped$spatial_proxy)])
+  sg_ok <- sg[ok]
+  sp_ok <- sp[ok]
+  no_proxy <- unique(sg_ok[is.na(sp_ok)])
   if (length(no_proxy) > 0L) {
     cli::cli_abort(c(
       "No spatial proxy for species group{?s} {.val {no_proxy}}.",
@@ -819,11 +810,24 @@
            {.field data$livestock_spatial$species_proxy}."
     ))
   }
-  mapped |>
-    dplyr::summarise(
-      pasture_n_t = sum(.data$n_t),
-      .by = c("year", "polity_code", "species_group")
-    )
+  agg <- .nmf_sum_by_3(
+    species$year[ok],
+    species$polity_code[ok],
+    sg_ok,
+    species$n_t[ok]
+  )
+  whep_carry_access(
+    tibble::new_tibble(
+      list(
+        year = agg$k1,
+        polity_code = agg$k2,
+        species_group = agg$k3,
+        pasture_n_t = agg$sum
+      ),
+      nrow = length(agg$sum)
+    ),
+    species
+  )
 }
 
 .ni_warn_unmapped_species <- function(unmapped) {
@@ -936,7 +940,12 @@
         n_input_t = numeric(),
         excreta_cpp_share = numeric()
       ),
-      species
+      species,
+      gridded,
+      spatial$gridded_pasture,
+      spatial$gridded_cropland,
+      spatial$manure_pattern,
+      data$cell_polity
     ))
   }
   cpp_g <- .ni_faostat_cpp_n(gridded, "pasture_n_t")
@@ -965,7 +974,15 @@
     nrow = nrow(agg)
   ) |>
     .ni_faostat_species_mix()
-  whep_carry_access(out, species, gridded)
+  whep_carry_access(
+    out,
+    species,
+    gridded,
+    spatial$gridded_pasture,
+    spatial$gridded_cropland,
+    spatial$manure_pattern,
+    data$cell_polity
+  )
 }
 
 .ni_faostat_grid_polity <- function(cell_polity, years) {
@@ -1006,43 +1023,41 @@
 # build_gridded_livestock() warns about countries it could not place but counts
 # heads, not nitrogen; this says how much pasture N that cost.
 .ni_warn_pasture_unplaced <- function(species, gridded) {
-  national <- sum(species$pasture_n_t, na.rm = TRUE)
-  placed <- sum(gridded$pasture_n_t, na.rm = TRUE)
   if (nrow(species) == 0L) {
     return(invisible(NULL))
   }
-  if (nrow(gridded) == 0L) {
-    in_placed <- rep(FALSE, nrow(species))
-  } else {
-    sp_k <- paste(
-      species$year,
-      species$polity_code,
-      species$species_group,
-      sep = "\r"
-    )
-    gr_k <- unique(paste(
+  sp_val <- ifelse(is.na(species$pasture_n_t), 0, species$pasture_n_t)
+  national <- sum(sp_val)
+  sp_agg <- .nmf_sum_by_3(
+    species$year,
+    species$polity_code,
+    species$species_group,
+    sp_val
+  )
+  sp_k <- paste(sp_agg$k1, sp_agg$k2, sp_agg$k3, sep = "\r")
+  placed_k <- numeric(length(sp_k))
+  in_placed <- rep(FALSE, length(sp_k))
+  if (nrow(gridded) > 0L) {
+    gr_val <- ifelse(is.na(gridded$pasture_n_t), 0, gridded$pasture_n_t)
+    gr_agg <- .nmf_sum_by_3(
       gridded$year,
       gridded$polity_code,
       gridded$species_group,
-      sep = "\r"
-    ))
-    in_placed <- sp_k %in% gr_k
+      gr_val
+    )
+    gr_k <- paste(gr_agg$k1, gr_agg$k2, gr_agg$k3, sep = "\r")
+    m <- match(sp_k, gr_k)
+    in_placed <- !is.na(m)
+    placed_k[in_placed] <- gr_agg$sum[m[in_placed]]
   }
-  nt <- species$pasture_n_t
-  lost_mask <- !in_placed & !is.na(nt) & nt != 0
-  placed_national <- sum(nt[in_placed], na.rm = TRUE)
-  has_lost_mass <- any(lost_mask)
-  placed_reconciles <- placed_national - placed <=
-    1e-9 * max(placed_national, 1)
-  if (!has_lost_mass && placed_reconciles) {
+  shortfall <- sp_agg$sum - placed_k
+  lost_mask <- (!in_placed & sp_agg$sum != 0) |
+    (in_placed & shortfall > 1e-9 * pmax(sp_agg$sum, 1))
+  if (!any(lost_mask)) {
     return(invisible(NULL))
   }
-  unplaced_mass <- if (has_lost_mass && placed_reconciles) {
-    sum(nt[lost_mask], na.rm = TRUE)
-  } else {
-    national - placed
-  }
-  codes <- sort(unique(species$polity_code[lost_mask]))
+  unplaced_mass <- sum(shortfall[lost_mask])
+  codes <- sort(unique(sp_agg$k2[lost_mask]))
   cli::cli_warn(
     c(
       "{signif(unplaced_mass, 6)} t of {signif(national, 6)} t FAOSTAT
@@ -1054,29 +1069,111 @@
   )
 }
 
-# Boundary-1 mapper for raw FAOSTAT `"Area Code"` tables (#1674).
+# Boundary-1 mapper for raw FAOSTAT `"Area Code"` tables (#1674), with reverse
+# derivation via `whep::polity_area_crosswalk` when `manure` uses `polity_code`.
 .ni_faostat_raw_polity_map <- function(manure) {
-  yr_col <- if (rlang::has_name(manure, "Year")) "Year" else "year"
-  yr_v <- as.integer(manure[[yr_col]])
-  ar_v <- as.integer(manure[["Area Code"]])
-  u_yr <- unique(yr_v)
-  u_ar <- unique(ar_v)
-  if (
-    as.double(length(u_yr)) * as.double(length(u_ar)) <= .Machine$integer.max
-  ) {
-    pk <- (match(yr_v, u_yr) - 1L) * length(u_ar) + match(ar_v, u_ar)
-    u_pos <- which(!duplicated(pk))
-    raw <- tibble::new_tibble(
-      list(year = yr_v[u_pos], area_code = ar_v[u_pos]),
-      nrow = length(u_pos)
-    )
+  yr_col <- if (rlang::has_name(manure, "Year")) {
+    "Year"
+  } else if (rlang::has_name(manure, "year")) {
+    "year"
   } else {
-    raw <- tibble::as_tibble(unique(data.table::data.table(
-      year = yr_v,
-      area_code = ar_v
-    )))
+    return(NULL)
   }
-  .nb_enter_polity(raw, legacy = TRUE)$map
+  yr_v <- as.integer(manure[[yr_col]])
+  area_col <- if (rlang::has_name(manure, "Area Code")) {
+    "Area Code"
+  } else if (rlang::has_name(manure, "area_code")) {
+    "area_code"
+  } else {
+    NULL
+  }
+  if (!is.null(area_col)) {
+    ar_v <- as.integer(manure[[area_col]])
+    u_yr <- unique(yr_v)
+    u_ar <- unique(ar_v)
+    if (
+      as.double(length(u_yr)) * as.double(length(u_ar)) <= .Machine$integer.max
+    ) {
+      pk <- (match(yr_v, u_yr) - 1L) * length(u_ar) + match(ar_v, u_ar)
+      u_pos <- which(!duplicated(pk))
+      raw <- tibble::new_tibble(
+        list(year = yr_v[u_pos], area_code = ar_v[u_pos]),
+        nrow = length(u_pos)
+      )
+    } else {
+      raw <- tibble::as_tibble(unique(data.table::data.table(
+        year = yr_v,
+        area_code = ar_v
+      )))
+    }
+    return(.nb_enter_polity(raw, legacy = TRUE)$map)
+  }
+  if (!rlang::has_name(manure, "polity_code")) {
+    return(NULL)
+  }
+  pol_v <- as.character(manure[["polity_code"]])
+  ok <- !is.na(yr_v) & !is.na(pol_v)
+  if (!any(ok)) {
+    return(tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      area_code = integer()
+    ))
+  }
+  pairs <- dplyr::distinct(tibble::new_tibble(
+    list(year = yr_v[ok], polity_code = pol_v[ok]),
+    nrow = sum(ok)
+  ))
+  cw <- whep::polity_area_crosswalk
+  cw_ok <- !is.na(cw[["polity_code"]]) & !is.na(cw[["area_code"]])
+  cw_pol <- as.character(cw[["polity_code"]][cw_ok])
+  cw_ar <- as.integer(cw[["area_code"]][cw_ok])
+  pairs[["area_code"]] <- cw_ar[match(pairs[["polity_code"]], cw_pol)]
+  pairs[!is.na(pairs[["area_code"]]), , drop = FALSE]
+}
+
+.ni_faostat_exit_map <- function(data, out) {
+  maps <- list(.ni_faostat_raw_polity_map(data[["manure"]]))
+  for (slot in c("primary_prod", "cell_polity")) {
+    tbl <- data[[slot]]
+    if (
+      is.data.frame(tbl) &&
+        rlang::has_name(tbl, "area_code") &&
+        rlang::has_name(tbl, "year")
+    ) {
+      maps[[length(maps) + 1L]] <- .nb_enter_polity(tbl, legacy = TRUE)$map
+    }
+  }
+  map <- do.call(.nb_merge_polity_maps, maps)
+  if (is.null(map)) {
+    map <- tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      area_code = integer()
+    )
+  }
+  if (nrow(out) > 0L) {
+    pol_out <- out[["polity_code"]]
+    idx <- match(
+      paste(out[["year"]], pol_out, sep = "\r"),
+      paste(map[["year"]], map[["polity_code"]], sep = "\r")
+    )
+    unmapped <- unique(pol_out[
+      !is.na(pol_out) & (is.na(idx) | is.na(map[["area_code"]][idx]))
+    ])
+    if (length(unmapped) > 0L) {
+      cli::cli_abort(
+        c(
+          "Cannot convert FAOSTAT manure output to legacy {.field area_code}:
+           no reverse map for {.field polity_code}{?s} {.val {unmapped}}.",
+          i = "Supply {.field Area Code} in {.field data$manure} or use
+               native {.field polity_code} output."
+        ),
+        class = "whep_manure_faostat_geo_map"
+      )
+    }
+  }
+  map
 }
 
 # The surfaces .ni_pasture_grid() spreads over, read from the same pins
