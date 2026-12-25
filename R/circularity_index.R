@@ -23,6 +23,7 @@ create_finn_indicator <- function(n_prov_destiny = NULL, example = FALSE) {
   if (is.null(n_prov_destiny)) {
     n_prov_destiny <- create_n_prov_destiny()
   }
+  .finn_validate_input(n_prov_destiny)
 
   mapping <- .finn_mapping()
   .finn_compute_all(n_prov_destiny, mapping)
@@ -104,6 +105,26 @@ plot_finn_circularity <- function(
 
 
 # --- Private helpers: FCI calculation ----------------------------------------
+
+.finn_validate_input <- function(n_prov_destiny) {
+  if (!is.data.frame(n_prov_destiny)) {
+    cli::cli_abort(
+      "{.arg n_prov_destiny} must be a data frame or tibble, not
+       {.obj_type_friendly {n_prov_destiny}}.",
+      class = "whep_finn_invalid_input"
+    )
+  }
+  req_cols <- c("year", "province_name", "origin", "destiny", "mg_n")
+  missing_cols <- req_cols[!rlang::has_name(n_prov_destiny, req_cols)]
+  if (length(missing_cols) > 0L) {
+    cli::cli_abort(
+      "{.arg n_prov_destiny} is missing required column{?s}:
+       {.field {missing_cols}}.",
+      class = "whep_finn_missing_cols"
+    )
+  }
+  invisible(n_prov_destiny)
+}
 
 .finn_mapping <- function() {
   list(
@@ -482,6 +503,7 @@ plot_finn_circularity <- function(
 
   means <- .fci_period_means(fci_df, ranges) |>
     dplyr::mutate(Typology_base = factor(Typology_base, levels = typo_order))
+  has_facet_data <- nrow(df) > 0L || nrow(means) > 0L
 
   ggplot2::ggplot(
     df,
@@ -498,6 +520,7 @@ plot_finn_circularity <- function(
     ggplot2::facet_wrap(
       ~Typology_base,
       nrow = 1,
+      drop = has_facet_data,
       labeller = ggplot2::label_wrap_gen(width = 18)
     ) +
     ggplot2::scale_color_manual(values = colors) +
@@ -535,6 +558,7 @@ plot_finn_circularity <- function(
     dplyr::ungroup() |>
     dplyr::filter(period_label != "1860-1870") |>
     dplyr::mutate(
+      period_label = factor(period_label, levels = ranges$period_label[-1L]),
       change_pct = dplyr::if_else(
         is.na(mean_fci) | is.na(prev_fci) | prev_fci == 0,
         NA_real_,
@@ -551,6 +575,7 @@ plot_finn_circularity <- function(
     dplyr::mutate(
       Typology_base = factor(Typology_base, levels = sort_order)
     )
+  has_facet_data <- nrow(change_df) > 0L
 
   ggplot2::ggplot(
     change_df,
@@ -570,7 +595,7 @@ plot_finn_circularity <- function(
       size = 3,
       color = "grey30"
     ) +
-    ggplot2::facet_wrap(~period_label, ncol = 3) +
+    ggplot2::facet_wrap(~period_label, ncol = 3, drop = has_facet_data) +
     ggplot2::scale_fill_manual(values = typo_colors) +
     ggplot2::scale_x_continuous(
       expand = ggplot2::expansion(mult = c(0.2, 0.2))

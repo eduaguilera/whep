@@ -715,3 +715,293 @@ test_that("pin family parity covers empty, all missing directions, tolerances, a
   pointblank::expect_col_vals_gte(res, "diff_prod_n", 0)
   pointblank::expect_col_vals_gte(res, "diff_area_ha", 0)
 })
+
+test_that("numeric argument validators reject Inf, -Inf, and NaN", {
+  expect_error(
+    whep:::.spain_check_nonneg_num(Inf, "max_tvd"),
+    class = "whep_spain_diag_arg"
+  )
+  expect_error(
+    whep:::.spain_check_nonneg_num(-Inf, "max_tvd"),
+    class = "whep_spain_diag_arg"
+  )
+  expect_error(
+    whep:::.spain_check_nonneg_num(NaN, "max_tvd"),
+    class = "whep_spain_diag_arg"
+  )
+  expect_error(
+    whep:::.spain_check_pos_num(Inf, "max_ratio"),
+    class = "whep_spain_diag_arg"
+  )
+  expect_error(
+    whep:::.spain_check_pos_num(-Inf, "max_ratio"),
+    class = "whep_spain_diag_arg"
+  )
+  expect_error(
+    whep:::.spain_check_pos_num(NaN, "max_ratio"),
+    class = "whep_spain_diag_arg"
+  )
+
+  empty_crops <- tibble::tibble(
+    Year = integer(),
+    Province_name = character(),
+    Name_biomass = character(),
+    Prod_ygpit_Mg = double(),
+    Area_ygpit_ha = double()
+  )
+  expect_error(
+    whep:::.spain_coprod_coherence(empty_crops, max_tvd = Inf),
+    class = "whep_spain_diag_arg"
+  )
+  expect_error(
+    whep:::.spain_coprod_coherence(empty_crops, max_ratio_spread = Inf),
+    class = "whep_spain_diag_arg"
+  )
+  expect_error(
+    whep:::.spain_area_double_count(
+      empty_crops,
+      tibble::tibble(year = integer(), parent_area_ha = double()),
+      max_ratio = Inf
+    ),
+    class = "whep_spain_diag_arg"
+  )
+  expect_error(
+    whep:::.spain_clone_fallback_scan(empty_crops, 2020L, max_tvd = Inf),
+    class = "whep_spain_diag_arg"
+  )
+  expect_error(
+    whep:::.spain_carryover_flatlines(empty_crops, min_run = Inf),
+    class = "whep_spain_diag_arg"
+  )
+})
+
+test_that("NA_character_ Province_name is handled without crash or vector-recycling corruption", {
+  na_prov <- tibble::tribble(
+    ~Year, ~Province_name, ~Name_biomass,  ~Prod_ygpit_Mg, ~Area_ygpit_ha,
+    2015L, "Cuenca",       "Cotton fiber",  900,            900,
+    2015L, "Albacete",     "Cotton fiber",  100,            100,
+    2015L, NA_character_,  "Cotton fiber",  500,            500,
+    2015L, "Cuenca",       "Cottonseed",    900,            900,
+    2015L, "Albacete",     "Cottonseed",    100,            100
+  )
+
+  # Clone scan excludes NA Province_name before matrix indexing and normalizes
+  # shares cleanly across named provinces (TVD == 0 between identical shares).
+  cl <- expect_no_warning(
+    whep:::.spain_clone_fallback_scan(
+      na_prov,
+      year_target = 2015L,
+      max_tvd = 0.05,
+      min_area_ha = 500
+    )
+  )
+  expect_equal(nrow(cl), 1L)
+  expect_equal(cl$tvd_area, 0, tolerance = 1e-12)
+  expect_equal(cl$area_a_ha, 1000)
+  expect_equal(cl$area_b_ha, 1000)
+
+  # Co-product coherence excludes NA Province_name without recycling warning or
+  # length-mismatch corruption in sa - sb.
+  cp <- expect_no_warning(whep:::.spain_coprod_coherence(na_prov))
+  expect_equal(nrow(cp), 1L)
+  expect_equal(cp$prod_a_t, 1000)
+  expect_equal(cp$prod_b_t, 1000)
+  expect_equal(cp$tvd_prod, 0, tolerance = 1e-12)
+  expect_equal(cp$tvd_area, 0, tolerance = 1e-12)
+  expect_false(cp$flag_incoherent)
+
+  # All-NA Province_name rows return clean empty/zero results without crashing.
+  all_na_prov <- tibble::tribble(
+    ~Year, ~Province_name, ~Name_biomass,  ~Prod_ygpit_Mg, ~Area_ygpit_ha,
+    2015L, NA_character_,  "Cotton fiber", 1000,           1000,
+    2015L, NA_character_,  "Cottonseed",   1000,           1000
+  )
+  cl_na <- whep:::.spain_clone_fallback_scan(
+    all_na_prov,
+    year_target = 2015L,
+    min_area_ha = 100
+  )
+  expect_equal(nrow(cl_na), 0L)
+  expect_identical(names(cl_na), names(whep:::.spain_empty_clone_tbl()))
+
+  cp_na <- expect_no_warning(whep:::.spain_coprod_coherence(all_na_prov))
+  expect_equal(nrow(cp_na), 1L)
+  expect_identical(names(cp_na), names(whep:::.spain_empty_coprod_tbl()))
+  expect_equal(cp_na$prod_a_t, 0)
+  expect_true(is.na(cp_na$tvd_prod))
+})
+
+test_that("all-NA and mixed-NA Year rows return typed prototypes without crashing", {
+  # All-NA Year in coprod coherence returns 18-column typed 0-row prototype.
+  all_na_yr <- tibble::tribble(
+    ~Year,       ~Province_name, ~Name_biomass,  ~Prod_ygpit_Mg, ~Area_ygpit_ha,
+    NA_integer_, "Sevilla",      "Cotton fiber", 100,            50,
+    NA_integer_, "Sevilla",      "Cottonseed",   150,            75
+  )
+  r_na_yr <- whep:::.spain_coprod_coherence(all_na_yr)
+  expect_equal(nrow(r_na_yr), 0L)
+  expect_identical(names(r_na_yr), names(whep:::.spain_empty_coprod_tbl()))
+  expect_identical(ncol(r_na_yr), 18L)
+
+  # Mixed valid + NA_integer_ Year where the NA row matches the previous year's
+  # production previously produced NA in rle(is_flat)$values and crashed.
+  mix_na_yr <- tibble::tribble(
+    ~Year,       ~Province_name, ~Name_biomass, ~Prod_ygpit_Mg,
+    2015L,       "Sevilla",      "Wheat",       100,
+    2016L,       "Sevilla",      "Wheat",       200,
+    NA_integer_, "Sevilla",      "Wheat",       200
+  )
+  r_mix <- whep:::.spain_carryover_flatlines(mix_na_yr, min_run = 3L)
+  expect_equal(nrow(r_mix), 0L)
+  expect_identical(names(r_mix), names(whep:::.spain_empty_flatline_tbl()))
+
+  # Genuine flatline still detected even alongside an NA_integer_ Year row.
+  mix_flat <- dplyr::bind_rows(
+    tibble::tibble(
+      Year = 2015L:2019L,
+      Province_name = "Sevilla",
+      Name_biomass = "Cottonseed",
+      Prod_ygpit_Mg = rep(500, 5L)
+    ),
+    tibble::tibble(
+      Year = NA_integer_,
+      Province_name = "Sevilla",
+      Name_biomass = "Cottonseed",
+      Prod_ygpit_Mg = 500
+    )
+  )
+  r_flat <- whep:::.spain_carryover_flatlines(mix_flat, min_run = 5L)
+  expect_equal(nrow(r_flat), 1L)
+  expect_equal(r_flat$max_flat_run, 5L)
+  expect_equal(r_flat$run_start_year, 2015L)
+  expect_equal(r_flat$run_end_year, 2019L)
+
+  # All-NA Name_biomass in carryover flatlines returns typed 0-row prototype.
+  na_crop <- tibble::tibble(
+    Year = 2015L:2016L,
+    Province_name = "Sevilla",
+    Name_biomass = NA_character_,
+    Prod_ygpit_Mg = c(100, 100)
+  )
+  r_na_crop <- whep:::.spain_carryover_flatlines(na_crop)
+  expect_equal(nrow(r_na_crop), 0L)
+  expect_identical(names(r_na_crop), names(whep:::.spain_empty_flatline_tbl()))
+})
+
+test_that("all Spain GRAFS diagnostic helpers preserve whep_carry_access provenance", {
+  tag <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  crop_pub <- tibble::tribble(
+    ~Year, ~Province_name, ~Name_biomass,  ~Product_residue, ~Prod_ygpit_Mg, ~Area_ygpit_ha,
+    2015L, "Sevilla",      "Cotton fiber", "Product",        500,            600,
+    2015L, "Sevilla",      "Cottonseed",   "Product",        500,            600,
+    2016L, "Sevilla",      "Cotton fiber", "Product",        500,            600,
+    2017L, "Sevilla",      "Cotton fiber", "Product",        500,            600
+  )
+  ref_pub <- tibble::tibble(year = 2015L:2017L, parent_area_ha = 1000)
+  npp_pub <- tibble::tibble(
+    Year = 2015L,
+    Province_name = "Sevilla",
+    Name_biomass = "Cotton fiber",
+    Area_ygpit_ha = 600,
+    Prod_ygpit_Mg = 500,
+    Prod_MgN = 10
+  )
+  nbal_pub <- tibble::tibble(
+    Year = 2015L,
+    Province_name = "Sevilla",
+    Name_biomass = "Cotton fiber",
+    Area_ygpit_ha = 600,
+    Prod_MgN = 10
+  )
+
+  # Public inputs stay unmarked.
+  expect_equal(
+    whep::whep_data_access(whep:::.spain_coprod_coherence(crop_pub)),
+    "unknown"
+  )
+  expect_equal(
+    whep::whep_data_access(whep:::.spain_area_double_count(crop_pub, ref_pub)),
+    "unknown"
+  )
+  expect_equal(
+    whep::whep_data_access(whep:::.spain_clone_fallback_scan(crop_pub, 2015L)),
+    "unknown"
+  )
+  expect_equal(
+    whep::whep_data_access(
+      whep:::.spain_carryover_flatlines(crop_pub, min_run = 3L)
+    ),
+    "unknown"
+  )
+  expect_equal(
+    whep::whep_data_access(
+      whep:::.spain_pin_family_parity(crop_pub, npp_pub, nbal_pub)
+    ),
+    "unknown"
+  )
+
+  # Restricted inputs propagate provenance on non-empty AND empty returns.
+  crop_res <- whep::whep_carry_access(crop_pub, tag)
+  crop_res_empty <- whep::whep_carry_access(crop_pub[0L, ], tag)
+  ref_res <- whep::whep_carry_access(ref_pub, tag)
+  nbal_res <- whep::whep_carry_access(nbal_pub, tag)
+
+  expect_equal(
+    whep::whep_data_access(whep:::.spain_coprod_coherence(crop_res)),
+    "restricted"
+  )
+  expect_equal(
+    whep::whep_data_access(whep:::.spain_coprod_coherence(crop_res_empty)),
+    "restricted"
+  )
+  expect_equal(
+    whep::whep_data_access(whep:::.spain_area_double_count(crop_pub, ref_res)),
+    "restricted"
+  )
+  expect_equal(
+    whep::whep_data_access(
+      whep:::.spain_area_double_count(crop_res_empty, ref_pub)
+    ),
+    "restricted"
+  )
+  expect_equal(
+    whep::whep_data_access(whep:::.spain_clone_fallback_scan(crop_res, 2015L)),
+    "restricted"
+  )
+  expect_equal(
+    whep::whep_data_access(
+      whep:::.spain_clone_fallback_scan(crop_res_empty, 2015L)
+    ),
+    "restricted"
+  )
+  expect_equal(
+    whep::whep_data_access(
+      whep:::.spain_carryover_flatlines(crop_res, min_run = 3L)
+    ),
+    "restricted"
+  )
+  expect_equal(
+    whep::whep_data_access(
+      whep:::.spain_carryover_flatlines(crop_res_empty, min_run = 3L)
+    ),
+    "restricted"
+  )
+  expect_equal(
+    whep::whep_data_access(
+      whep:::.spain_pin_family_parity(crop_pub, npp_pub, nbal_res)
+    ),
+    "restricted"
+  )
+  expect_equal(
+    whep::whep_data_access(
+      whep:::.spain_pin_family_parity(
+        crop_res_empty,
+        npp_pub[0L, ],
+        nbal_pub[0L, ]
+      )
+    ),
+    "restricted"
+  )
+})

@@ -533,6 +533,18 @@ diagnose_admin_treatment <- function(
   list(matched = matched, cls = cls, basis = basis)
 }
 
+.atd_flag_is_true <- function(v) {
+  if (is.logical(v)) {
+    return(!is.na(v) & v)
+  }
+  if (is.character(v) || is.factor(v)) {
+    vc <- .atd_canon(v)
+    return(!is.na(vc) & vc %in% c("true", "t", "yes", "1"))
+  }
+  lv <- suppressWarnings(as.logical(v))
+  !is.na(lv) & lv
+}
+
 .atd_flag_reconstructed <- function(df, src_canon) {
   n <- nrow(df)
   out <- rep(FALSE, n)
@@ -550,8 +562,7 @@ diagnose_admin_treatment <- function(
     calc <- rep(FALSE, length(jrc_idx))
     for (col in c("calculated_value", "calculated_region", "calculated_crop")) {
       if (rlang::has_name(df, col)) {
-        v <- df[[col]][jrc_idx]
-        calc <- calc | (!is.na(v) & as.logical(v))
+        calc <- calc | .atd_flag_is_true(df[[col]][jrc_idx])
       }
     }
     if (has_flag) {
@@ -739,6 +750,12 @@ diagnose_admin_treatment <- function(
 
 .atd_count_pairs <- function(a, b) {
   ok <- !is.na(a) & !is.na(b)
+  if (is.character(a)) {
+    ok <- ok & nzchar(trimws(a))
+  }
+  if (is.character(b)) {
+    ok <- ok & nzchar(trimws(b))
+  }
   if (!any(ok)) {
     return(0L)
   }

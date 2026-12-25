@@ -32,11 +32,15 @@
     dplyr::filter(.data$Name_biomass %in% c(crop_a, crop_b))
 
   if (nrow(agg) == 0L) {
-    return(.spain_empty_coprod_tbl())
+    return(whep_carry_access(.spain_empty_coprod_tbl(), crop_df))
   }
 
   years <- sort(unique(agg$year))
-  purrr::map(
+  if (length(years) == 0L) {
+    return(whep_carry_access(.spain_empty_coprod_tbl(), crop_df))
+  }
+
+  out <- purrr::map(
     years,
     .spain_coprod_year_row,
     agg = agg,
@@ -46,6 +50,7 @@
     max_ratio_spread = max_ratio_spread
   ) |>
     dplyr::bind_rows()
+  whep_carry_access(out, crop_df)
 }
 
 .spain_area_double_count <- function(
@@ -72,7 +77,7 @@
     )
 
   if (nrow(agg) == 0L) {
-    return(tibble::tibble(
+    empty <- tibble::tibble(
       year = integer(),
       combined_area_ha = double(),
       parent_area_ha = double(),
@@ -80,7 +85,8 @@
       n_crops_present = integer(),
       missing_ref = logical(),
       flag_double_counted = logical()
-    ))
+    )
+    return(whep_carry_access(empty, crop_df, parent_area_df))
   }
 
   ref <- parent_area_df |>
@@ -93,7 +99,7 @@
       .by = "year"
     )
 
-  agg |>
+  out <- agg |>
     dplyr::left_join(ref, by = "year") |>
     dplyr::mutate(
       missing_ref = is.na(.data$parent_area_ha) | .data$parent_area_ha <= 0,
@@ -114,6 +120,7 @@
       "missing_ref",
       "flag_double_counted"
     )
+  whep_carry_access(out, crop_df, parent_area_df)
 }
 
 .spain_clone_fallback_scan <- function(
@@ -131,7 +138,11 @@
 
   yr <- as.integer(year_target)
   agg <- .spain_product_agg(crop_df, require_prod = FALSE) |>
-    dplyr::filter(.data$year == yr) |>
+    dplyr::filter(
+      .data$year == yr,
+      !is.na(.data$Province_name),
+      !is.na(.data$Name_biomass)
+    ) |>
     dplyr::mutate(
       tot_area_ha = sum(.data$area_ha, na.rm = TRUE),
       .by = c("year", "Name_biomass")
@@ -141,7 +152,7 @@
 
   crops <- sort(unique(agg$Name_biomass))
   if (length(crops) < 2L) {
-    return(.spain_empty_clone_tbl())
+    return(whep_carry_access(.spain_empty_clone_tbl(), crop_df))
   }
 
   provs <- sort(unique(agg$Province_name))
@@ -171,9 +182,10 @@
     dplyr::bind_rows()
 
   if (nrow(rows) == 0L) {
-    return(.spain_empty_clone_tbl())
+    return(whep_carry_access(.spain_empty_clone_tbl(), crop_df))
   }
-  dplyr::arrange(rows, .data$tvd_area, .data$crop_a, .data$crop_b)
+  out <- dplyr::arrange(rows, .data$tvd_area, .data$crop_a, .data$crop_b)
+  whep_carry_access(out, crop_df)
 }
 
 .spain_carryover_flatlines <- function(
@@ -198,11 +210,15 @@
     dplyr::arrange(.data$Name_biomass, .data$year)
 
   if (nrow(nat) == 0L) {
-    return(.spain_empty_flatline_tbl())
+    return(whep_carry_access(.spain_empty_flatline_tbl(), crop_df))
   }
 
   crops <- sort(unique(nat$Name_biomass))
-  purrr::map(
+  if (length(crops) == 0L) {
+    return(whep_carry_access(.spain_empty_flatline_tbl(), crop_df))
+  }
+
+  out <- purrr::map(
     crops,
     .spain_flat_run_stats,
     nat = nat,
@@ -213,6 +229,7 @@
     dplyr::bind_rows() |>
     dplyr::filter(.data$flag_flatline) |>
     dplyr::arrange(dplyr::desc(.data$max_flat_run), .data$Name_biomass)
+  whep_carry_access(out, crop_df)
 }
 
 .spain_pin_family_parity <- function(
@@ -284,10 +301,15 @@
     dplyr::full_join(b_agg, by = c("year", "Province_name", "Name_biomass"))
 
   if (nrow(joined) == 0L) {
-    return(.spain_empty_parity_tbl())
+    return(whep_carry_access(
+      .spain_empty_parity_tbl(),
+      crop_df,
+      npp_df,
+      nbal_df
+    ))
   }
 
-  joined |>
+  out <- joined |>
     dplyr::mutate(
       missing_in_crop = is.na(.data$crop_prod_t),
       missing_in_npp = is.na(.data$npp_prod_t),
@@ -312,6 +334,7 @@
         (.data$diff_area_ha > tol)
     ) |>
     dplyr::arrange(.data$year, .data$Name_biomass, .data$Province_name)
+  whep_carry_access(out, crop_df, npp_df, nbal_df)
 }
 
 # Private helpers --------------------------------------------------------------
@@ -334,7 +357,7 @@
 }
 
 .spain_check_nonneg_num <- function(x, arg_name) {
-  if (!is.numeric(x) || length(x) != 1L || is.na(x) || x < 0) {
+  if (!is.numeric(x) || length(x) != 1L || !is.finite(x) || x < 0) {
     cli::cli_abort(
       "{.arg {arg_name}} must be a single non-negative finite number.",
       class = "whep_spain_diag_arg"
@@ -344,7 +367,7 @@
 }
 
 .spain_check_pos_num <- function(x, arg_name) {
-  if (!is.numeric(x) || length(x) != 1L || is.na(x) || x <= 0) {
+  if (!is.numeric(x) || length(x) != 1L || !is.finite(x) || x <= 0) {
     cli::cli_abort(
       "{.arg {arg_name}} must be a single positive finite number.",
       class = "whep_spain_diag_arg"
@@ -385,7 +408,7 @@
   max_tvd,
   max_ratio_spread
 ) {
-  sub <- dplyr::filter(agg, .data$year == yr)
+  sub <- dplyr::filter(agg, .data$year == yr, !is.na(.data$Province_name))
   provs <- sort(unique(sub$Province_name))
   pa <- stats::setNames(rep(0, length(provs)), provs)
   pb <- pa
@@ -485,7 +508,7 @@
 }
 
 .spain_flat_run_stats <- function(crop, nat, min_run, rel_tol, min_prod_t) {
-  sub <- dplyr::filter(nat, .data$Name_biomass == crop) |>
+  sub <- dplyr::filter(nat, .data$Name_biomass == crop, !is.na(.data$year)) |>
     dplyr::arrange(.data$year)
   p <- sub$prod_t
   yrs <- sub$year
@@ -503,8 +526,9 @@
   is_flat <- (rel_diff < rel_tol) &
     (p[-1L] >= min_prod_t) &
     (diff(yrs) == 1L)
+  is_flat <- !is.na(is_flat) & is_flat
   rl <- rle(is_flat)
-  if (!any(rl$values)) {
+  if (!any(rl$values, na.rm = TRUE)) {
     return(tibble::tibble(
       Name_biomass = crop,
       max_flat_run = 0L,
