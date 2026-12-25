@@ -30,7 +30,11 @@ remaining cropland room and puts the rest on grassland, the same priority
 \code{"room_share"} splits it in proportion to the remaining cropland and
 grassland room; \code{"cropland_only"} books all of it as cropland, the
 behaviour before whep#341, which counts grassland room as cropland. The
-total delivered to each cell is the same under all three.}
+total delivered to each cell is the same under all three. \code{allocation}
+accepts \code{disposal_method = "split_fates"} with caller-supplied
+\code{residual_fate_shares} across \code{"cropland"}, \code{"grassland"},
+\code{"forest_natural"}, and \code{"disposal"}, partitioning post-transport
+residual on each source cell without long-distance transport (whep#391).}
 
 \item{gridded}{The land-surface layer (\code{crops} and optional \code{grass} tibbles)
 passed to \code{\link[=allocate_manure_to_land]{allocate_manure_to_land()}}; required for the default
