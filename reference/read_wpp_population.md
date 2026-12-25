@@ -22,7 +22,8 @@ read_wpp_population(
   years = NULL,
   by = c("total", "age_sex"),
   data = NULL,
-  dir = NULL
+  dir = NULL,
+  polity_resolution = c("crosswalk", "polities")
 )
 ```
 
@@ -48,12 +49,24 @@ read_wpp_population(
   Optional directory holding the WPP CSV,
   `WPP2024_PopulationByAge5GroupSex_Medium.csv.gz`.
 
+- polity_resolution:
+
+  How WPP `(iso3c, year)` rows resolve to `polity_code` (#933):
+  `"crosswalk"` (default, legacy behavior routing through
+  [polity_area_crosswalk](https://eduaguilera.github.io/whep/reference/polity_area_crosswalk.md),
+  which drops non-FAOSTAT territories such as Kosovo `XKX`) or
+  `"polities"` (falls back to
+  [polities](https://eduaguilera.github.io/whep/reference/polities.md)
+  by `iso3_code` for crosswalk-unmapped codes, translating UN WPP `XKX`
+  to `KOS` so Kosovo resolves to `KOS-2008-2025` while preserving
+  crosswalk pre-split mappings).
+
 ## Value
 
 A tibble with `year`, `polity_code`, `iso3c`, `population` (persons)
 and, for `by = "age_sex"`, `age_start`, `age_span` and `sex` (`"m"` /
-`"f"`). ISO3 codes the crosswalk does not resolve to a polity are
-dropped and named.
+`"f"`). ISO3 codes that still resolve to no polity are dropped and
+named.
 
 ## Examples
 

@@ -50,6 +50,7 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/assert_footprint_invariants.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/assert_parquet_integrity.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/assert_table_schema.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/attach_nh3_windspeed.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/attach_provenance.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/attach_scope.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/attribute_fallow_to_crops.html</loc></url>
@@ -260,10 +261,12 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_ipcc_2019_divergence.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_irrig_rf_coverage.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_meat_nes_backcast.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/diagnose_nh3_wind_driver.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_other_birds_gap.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_precision_pooling.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_processing_reconcile.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_regime_ratio_divergence.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/diagnose_reused_iso3_partitions.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_soc_depth_profile.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_stock_vintage_footprint.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_tobacco_manufacturing.html</loc></url>

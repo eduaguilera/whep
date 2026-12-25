@@ -54,7 +54,11 @@ crosswalk period of its own.
 ## Usage
 
 ``` r
-population_source_reach(iso3_codes, crosswalk = NULL)
+population_source_reach(
+  iso3_codes,
+  crosswalk = NULL,
+  reused_iso3_policy = c("stop_at_iso3", "descend_partition")
+)
 ```
 
 ## Arguments
@@ -72,6 +76,14 @@ population_source_reach(iso3_codes, crosswalk = NULL)
   [polities](https://eduaguilera.github.io/whep/reference/polities.md))
   without numeric area columns.
 
+- reused_iso3_policy:
+
+  How the successor walk treats a polity that reuses one of its own
+  direct successors' ISO3 codes (#933): `"stop_at_iso3"` (default,
+  legacy behavior stopping on the first reachable ISO3) or
+  `"descend_partition"` (expanding reused-ISO3 partition nodes into
+  their direct successors).
+
 ## Value
 
 A tibble with one row per `polity_code` reporting period (plus
@@ -82,6 +94,10 @@ then first reported year: `polity_code`, `polity_name`,
 `iso3_reached` (the ISO3 codes standing in for the territory, `NA` when
 unreachable) and `extent_exceeds_iso3` (`TRUE` where those codes cover
 less ground than the period's territory).
+
+## See also
+
+[`diagnose_reused_iso3_partitions()`](https://eduaguilera.github.io/whep/reference/diagnose_reused_iso3_partitions.md)
 
 ## Examples
 

@@ -16,7 +16,14 @@ gross-assumption blend rather than required as driver columns.
 ## Usage
 
 ``` r
-calculate_nh3(x, method = "manner", example = FALSE)
+calculate_nh3(
+  x,
+  method = "manner",
+  wind_source = c("none", "lpjml"),
+  wind = NULL,
+  wind_options = list(),
+  example = FALSE
+)
 ```
 
 ## Arguments
@@ -27,7 +34,10 @@ calculate_nh3(x, method = "manner", example = FALSE)
   `method = "manner"` additionally requires `manner_fertiliser` and the
   driver columns listed in Details. `method = "manner_default"`
   additionally requires `manner_fertiliser` and the driver columns
-  listed in Details, but NOT `technique`/`incorporation_delay_h`.
+  listed in Details, but NOT `technique`/`incorporation_delay_h`. When
+  `wind_source = "lpjml"`, organic rows must carry `lon`, `lat` and
+  `year` (plus `month` for monthly matching) instead of pre-populated
+  `windspeed_ms`.
 
 - method:
 
@@ -36,6 +46,30 @@ calculate_nh3(x, method = "manner", example = FALSE)
   gross-assumption technique/incorporation-delay blend, no
   `technique`/`incorporation_delay_h` columns required).
 
+- wind_source:
+
+  How organic MANNER rows obtain `windspeed_ms`: `"none"` (default,
+  legacy behaviour requiring `windspeed_ms` already on `x`) or `"lpjml"`
+  (opt-in join from
+  [`read_lpjml_wind()`](https://eduaguilera.github.io/whep/reference/read_lpjml_wind.md)
+  via
+  [`attach_nh3_windspeed()`](https://eduaguilera.github.io/whep/reference/attach_nh3_windspeed.md)).
+  Ignored when `method = "ipcc"`.
+
+- wind:
+
+  Optional pre-loaded monthly windspeed tibble matching
+  [`read_lpjml_wind()`](https://eduaguilera.github.io/whep/reference/read_lpjml_wind.md),
+  forwarded to
+  [`attach_nh3_windspeed()`](https://eduaguilera.github.io/whep/reference/attach_nh3_windspeed.md)
+  when `wind_source = "lpjml"`. Defaults to `NULL`.
+
+- wind_options:
+
+  Optional named list forwarded as `options` to
+  [`attach_nh3_windspeed()`](https://eduaguilera.github.io/whep/reference/attach_nh3_windspeed.md)
+  when `wind_source = "lpjml"`.
+
 - example:
 
   If `TRUE`, return a small fixture instead of computing from `x`.
@@ -43,7 +77,9 @@ calculate_nh3(x, method = "manner", example = FALSE)
 
 ## Value
 
-`x` with `nh3_n_t` and `method_nh3` appended.
+`x` with `nh3_n_t` and `method_nh3` appended (plus `windspeed_ms`,
+`method_windspeed` and `wind_fill_km` when `wind_source = "lpjml"` and
+`method` is a MANNER method).
 
 ## Details
 
@@ -78,20 +114,24 @@ covers that path) plus `rainfall_mm`, `irrigated`, `windspeed_ms`,
 [`calculate_manner_nh3_default()`](https://eduaguilera.github.io/whep/reference/calculate_manner_nh3_default.md)'s
 Details for the gross-assumption reasoning), never invented per-row.
 
-Where the MANNER drivers come from: nothing in the package produces them
-on any build path, so a caller supplies them. The one exception with a
-reader is `windspeed_ms`, which
+Where the MANNER drivers come from: nothing in the package produces the
+non-wind MANNER drivers on any build path, so a caller supplies them.
+The one driver with an in-package reader is `windspeed_ms`, which
 [`read_lpjml_wind()`](https://eduaguilera.github.io/whep/reference/read_lpjml_wind.md)
 returns as monthly 0.5-degree GSWP3-W5E5 wind speed (m/s, the forcing
-LPJmL is driven with, from the `lpjml-wind-isimip-1901-2019` input via
-`WHEP_WIND_DIR`). It is not joined onto the N-loss rows by any builder:
-the grain of that join, the averaging window (growing season,
-application month or year) and the rule for years outside the wind
-record are open modelling choices (whep#1078).
+LPJmL is driven with, from `WHEP_WIND_DIR` or the registered
+`lpjml-wind-isimip-1901-2019` pin). Legacy calls default to
+`wind_source = "none"` (Policy 18) and keep requiring `windspeed_ms` on
+`x`. Passing `wind_source = "lpjml"` opts into joining LPJmL windspeed
+onto gridded organic rows via
+[`attach_nh3_windspeed()`](https://eduaguilera.github.io/whep/reference/attach_nh3_windspeed.md),
+recording provenance in `method_windspeed` and `wind_fill_km`; synthetic
+rows do not read windspeed and are stamped `"not_used_synthetic"`.
 [`build_nitrogen_balance()`](https://eduaguilera.github.io/whep/reference/build_nitrogen_balance.md)
-therefore refuses a MANNER `nh3` method before assembling anything
-unless its `data$n_balance_drivers` carries the columns listed above.
-`"ipcc"` needs none of them.
+refuses a MANNER `nh3` method before assembling anything unless
+`data$n_balance_drivers` carries the required columns (omitting
+`windspeed_ms` only when `methods$nh3_wind_source = "lpjml"` at grid
+resolution). `"ipcc"` needs none of them.
 
 ## Examples
 

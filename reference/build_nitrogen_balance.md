@@ -36,7 +36,14 @@ build_nitrogen_balance(
 
   A named list of method choices: `nh3` (forwarded to
   [`calculate_nh3()`](https://eduaguilera.github.io/whep/reference/calculate_nh3.md),
-  default `"manner"`), `n2o` (forwarded to
+  default `"manner"`), `nh3_wind_source` (forwarded to
+  [`calculate_nh3()`](https://eduaguilera.github.io/whep/reference/calculate_nh3.md)
+  as `wind_source`, default `"none"` holding legacy behaviour; `"lpjml"`
+  opts into joining gridded LPJmL windspeed via
+  [`attach_nh3_windspeed()`](https://eduaguilera.github.io/whep/reference/attach_nh3_windspeed.md)
+  at `resolution = "grid"`, using optional `data$wind` and
+  `data$nh3_wind_options` and stamping `method_windspeed`), `n2o`
+  (forwarded to
   [`calculate_soil_n2o()`](https://eduaguilera.github.io/whep/reference/calculate_soil_n2o.md),
   default `"ipcc2019"`, the IPCC 2019 Tier 1 wet/dry factors of Table
   11.1 (Updated) p. 11.13; `"ipcc2019_atl_med"`, `"aguilera"` and
@@ -244,9 +251,18 @@ build_nitrogen_balance(
     inside the called `calculate_*()` function, naming the exact column;
     for the MANNER `nh3` methods the check runs on `n_balance_drivers`
     before any input is assembled, because no function in the package
-    supplies those drivers (only `windspeed_ms` has a reader,
-    [`read_lpjml_wind()`](https://eduaguilera.github.io/whep/reference/read_lpjml_wind.md),
-    not wired in).
+    supplies the non-wind MANNER drivers (`windspeed_ms` can be attached
+    via `methods$nh3_wind_source = "lpjml"` at grid resolution, reading
+    `data$wind` or
+    [`read_lpjml_wind()`](https://eduaguilera.github.io/whep/reference/read_lpjml_wind.md)
+    with optional `data$nh3_wind_options`).
+
+  - `wind`, `nh3_wind_options`: optional pre-loaded monthly windspeed
+    tibble matching
+    [`read_lpjml_wind()`](https://eduaguilera.github.io/whep/reference/read_lpjml_wind.md)
+    and options list for
+    [`attach_nh3_windspeed()`](https://eduaguilera.github.io/whep/reference/attach_nh3_windspeed.md),
+    forwarded when `methods$nh3_wind_source = "lpjml"`.
 
   - `drainage_mm`: annual drainage (mm) for
     [`calculate_n_leaching()`](https://eduaguilera.github.io/whep/reference/calculate_n_leaching.md)'s
@@ -352,12 +368,13 @@ production items), `NA` on a row with no residue term, and
 `method_residue_anchor` (`"ensemble"` or `"cbs_anchored"`, when the
 regime split ran), plus `method_som_seq_allocation`
 (`"mirror_unattributed"` or `"mirror_unattributed_cell_fallback"`,
-present when `som_seq_allocation = "mirror_unattributed"`), and the
-polity columns below. When the supplied `n_inputs` carry them, the
-`method_recycling_n`, `method_synthetic`, `method_deposition`,
-`method_deposition_scope`, `method_human_population`,
-`method_human_kgn_cap`, `method_unsupported`, `method_manure` and
-`method_unattributed` stamps from
+present when `som_seq_allocation = "mirror_unattributed"`),
+`method_windspeed` (present when `methods$nh3_wind_source = "lpjml"` and
+`methods$nh3` is a MANNER method), and the polity columns below. When
+the supplied `n_inputs` carry them, the `method_recycling_n`,
+`method_synthetic`, `method_deposition`, `method_deposition_scope`,
+`method_human_population`, `method_human_kgn_cap`, `method_unsupported`,
+`method_manure` and `method_unattributed` stamps from
 [`build_n_inputs()`](https://eduaguilera.github.io/whep/reference/build_n_inputs.md)
 are carried through as well, so a balance names the input conventions
 that produced it. Gains `reporting_polity_out_of_span` when

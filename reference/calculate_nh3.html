@@ -74,7 +74,14 @@ driver columns.</p>
 
     <div class="section level2">
     <h2 id="ref-usage">Usage<a class="anchor" aria-label="anchor" href="#ref-usage"></a></h2>
-    <div class="sourceCode"><pre class="sourceCode r"><code><span><span class="fu">calculate_nh3</span><span class="op">(</span><span class="va">x</span>, method <span class="op">=</span> <span class="st">"manner"</span>, example <span class="op">=</span> <span class="cn">FALSE</span><span class="op">)</span></span></code></pre></div>
+    <div class="sourceCode"><pre class="sourceCode r"><code><span><span class="fu">calculate_nh3</span><span class="op">(</span></span>
+<span>  <span class="va">x</span>,</span>
+<span>  method <span class="op">=</span> <span class="st">"manner"</span>,</span>
+<span>  wind_source <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"none"</span>, <span class="st">"lpjml"</span><span class="op">)</span>,</span>
+<span>  wind <span class="op">=</span> <span class="cn">NULL</span>,</span>
+<span>  wind_options <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span><span class="op">)</span>,</span>
+<span>  example <span class="op">=</span> <span class="cn">FALSE</span></span>
+<span><span class="op">)</span></span></code></pre></div>
     </div>
 
     <div class="section level2">
@@ -86,7 +93,10 @@ driver columns.</p>
 <code>method = "manner"</code> additionally requires <code>manner_fertiliser</code> and the
 driver columns listed in Details. <code>method = "manner_default"</code>
 additionally requires <code>manner_fertiliser</code> and the driver columns listed
-in Details, but NOT <code>technique</code>/<code>incorporation_delay_h</code>.</p></dd>
+in Details, but NOT <code>technique</code>/<code>incorporation_delay_h</code>. When
+<code>wind_source = "lpjml"</code>, organic rows must carry <code>lon</code>, <code>lat</code> and <code>year</code>
+(plus <code>month</code> for monthly matching) instead of pre-populated
+<code>windspeed_ms</code>.</p></dd>
 
 
 <dt id="arg-method">method<a class="anchor" aria-label="anchor" href="#arg-method"></a></dt>
@@ -96,6 +106,24 @@ path with a gross-assumption technique/incorporation-delay blend, no
 <code>technique</code>/<code>incorporation_delay_h</code> columns required).</p></dd>
 
 
+<dt id="arg-wind-source">wind_source<a class="anchor" aria-label="anchor" href="#arg-wind-source"></a></dt>
+<dd><p>How organic MANNER rows obtain <code>windspeed_ms</code>: <code>"none"</code>
+(default, legacy behaviour requiring <code>windspeed_ms</code> already on <code>x</code>) or
+<code>"lpjml"</code> (opt-in join from <code><a href="read_lpjml_wind.html">read_lpjml_wind()</a></code> via
+<code><a href="attach_nh3_windspeed.html">attach_nh3_windspeed()</a></code>). Ignored when <code>method = "ipcc"</code>.</p></dd>
+
+
+<dt id="arg-wind">wind<a class="anchor" aria-label="anchor" href="#arg-wind"></a></dt>
+<dd><p>Optional pre-loaded monthly windspeed tibble matching
+<code><a href="read_lpjml_wind.html">read_lpjml_wind()</a></code>, forwarded to <code><a href="attach_nh3_windspeed.html">attach_nh3_windspeed()</a></code> when
+<code>wind_source = "lpjml"</code>. Defaults to <code>NULL</code>.</p></dd>
+
+
+<dt id="arg-wind-options">wind_options<a class="anchor" aria-label="anchor" href="#arg-wind-options"></a></dt>
+<dd><p>Optional named list forwarded as <code>options</code> to
+<code><a href="attach_nh3_windspeed.html">attach_nh3_windspeed()</a></code> when <code>wind_source = "lpjml"</code>.</p></dd>
+
+
 <dt id="arg-example">example<a class="anchor" aria-label="anchor" href="#arg-example"></a></dt>
 <dd><p>If <code>TRUE</code>, return a small fixture instead of computing
 from <code>x</code>. Defaults to <code>FALSE</code>.</p></dd>
@@ -103,7 +131,9 @@ from <code>x</code>. Defaults to <code>FALSE</code>.</p></dd>
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
-    <p><code>x</code> with <code>nh3_n_t</code> and <code>method_nh3</code> appended.</p>
+    <p><code>x</code> with <code>nh3_n_t</code> and <code>method_nh3</code> appended (plus <code>windspeed_ms</code>,
+<code>method_windspeed</code> and <code>wind_fill_km</code> when <code>wind_source = "lpjml"</code> and
+<code>method</code> is a MANNER method).</p>
     </div>
     <div class="section level2">
     <h2 id="details">Details<a class="anchor" aria-label="anchor" href="#details"></a></h2>
@@ -130,18 +160,21 @@ It does NOT require <code>technique</code> or <code>incorporation_delay_h</code>
 filled in from <a href="manner_default_technique_mix.html">manner_default_technique_mix</a> (see
 <code><a href="calculate_manner_nh3_default.html">calculate_manner_nh3_default()</a></code>'s Details for the gross-assumption
 reasoning), never invented per-row.</p>
-<p>Where the MANNER drivers come from: nothing in the package produces them
-on any build path, so a caller supplies them. The one exception with a
-reader is <code>windspeed_ms</code>, which <code><a href="read_lpjml_wind.html">read_lpjml_wind()</a></code> returns as monthly
-0.5-degree GSWP3-W5E5 wind speed (m/s, the forcing LPJmL is driven with,
-from the <code>lpjml-wind-isimip-1901-2019</code> input via <code>WHEP_WIND_DIR</code>). It is
-not joined onto the N-loss rows by any builder: the grain of that join,
-the averaging window (growing season, application month or year) and the
-rule for years outside the wind record are open modelling choices
-(whep#1078). <code><a href="build_nitrogen_balance.html">build_nitrogen_balance()</a></code> therefore refuses a MANNER
-<code>nh3</code> method before assembling anything unless its
-<code>data$n_balance_drivers</code> carries the columns listed above. <code>"ipcc"</code>
-needs none of them.</p>
+<p>Where the MANNER drivers come from: nothing in the package produces the
+non-wind MANNER drivers on any build path, so a caller supplies them. The
+one driver with an in-package reader is <code>windspeed_ms</code>, which
+<code><a href="read_lpjml_wind.html">read_lpjml_wind()</a></code> returns as monthly 0.5-degree GSWP3-W5E5 wind speed
+(m/s, the forcing LPJmL is driven with, from <code>WHEP_WIND_DIR</code> or the
+registered <code>lpjml-wind-isimip-1901-2019</code> pin). Legacy calls default to
+<code>wind_source = "none"</code> (Policy 18) and keep requiring <code>windspeed_ms</code> on <code>x</code>.
+Passing <code>wind_source = "lpjml"</code> opts into joining LPJmL windspeed onto
+gridded organic rows via <code><a href="attach_nh3_windspeed.html">attach_nh3_windspeed()</a></code>, recording provenance in
+<code>method_windspeed</code> and <code>wind_fill_km</code>; synthetic rows do not read windspeed
+and are stamped <code>"not_used_synthetic"</code>. <code><a href="build_nitrogen_balance.html">build_nitrogen_balance()</a></code> refuses a
+MANNER <code>nh3</code> method before assembling anything unless
+<code>data$n_balance_drivers</code> carries the required columns (omitting
+<code>windspeed_ms</code> only when <code>methods$nh3_wind_source = "lpjml"</code> at grid
+resolution). <code>"ipcc"</code> needs none of them.</p>
     </div>
 
     <div class="section level2">

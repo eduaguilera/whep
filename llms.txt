@@ -822,6 +822,10 @@ balance.
   : Estimate indirect N2O from volatilised ammonia.
 - [`read_lpjml_wind()`](https://eduaguilera.github.io/whep/reference/read_lpjml_wind.md)
   : Read gridded LPJmL-forcing windspeed onto WHEP's grid.
+- [`attach_nh3_windspeed()`](https://eduaguilera.github.io/whep/reference/attach_nh3_windspeed.md)
+  : Attach gridded LPJmL windspeed to nitrogen-loss records.
+- [`diagnose_nh3_wind_driver()`](https://eduaguilera.github.io/whep/reference/diagnose_nh3_wind_driver.md)
+  : Diagnose ammonia-volatilisation sensitivity to LPJmL windspeed.
 - [`read_soil_ph()`](https://eduaguilera.github.io/whep/reference/read_soil_ph.md)
   : Read gridded soil pH onto WHEP's grid.
 - [`read_soil_drainage()`](https://eduaguilera.github.io/whep/reference/read_soil_drainage.md)
@@ -1144,6 +1148,9 @@ Add name columns in dataframes from their codes or viceversa.
 - [`diagnose_containment_overlap()`](https://eduaguilera.github.io/whep/reference/diagnose_containment_overlap.md)
   : Diagnose active territorial containment overlaps in reporting polity
   sets
+- [`diagnose_reused_iso3_partitions()`](https://eduaguilera.github.io/whep/reference/diagnose_reused_iso3_partitions.md)
+  : Diagnose parent-reused-ISO3 partitions in the polity succession
+  graph
 - [`add_area_code()`](https://eduaguilera.github.io/whep/reference/add_area_code.md)
   : Get area codes from area names
 - [`add_area_name()`](https://eduaguilera.github.io/whep/reference/add_area_name.md)

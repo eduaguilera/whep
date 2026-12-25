@@ -89,7 +89,12 @@ reconstruction.</p>
 
 <dl><dt id="arg-methods">methods<a class="anchor" aria-label="anchor" href="#arg-methods"></a></dt>
 <dd><p>A named list of method choices: <code>nh3</code> (forwarded to
-<code><a href="calculate_nh3.html">calculate_nh3()</a></code>, default <code>"manner"</code>), <code>n2o</code> (forwarded to
+<code><a href="calculate_nh3.html">calculate_nh3()</a></code>, default <code>"manner"</code>), <code>nh3_wind_source</code> (forwarded to
+<code><a href="calculate_nh3.html">calculate_nh3()</a></code> as <code>wind_source</code>, default <code>"none"</code> holding legacy
+behaviour; <code>"lpjml"</code> opts into joining gridded LPJmL windspeed via
+<code><a href="attach_nh3_windspeed.html">attach_nh3_windspeed()</a></code> at <code>resolution = "grid"</code>, using optional
+<code>data$wind</code> and <code>data$nh3_wind_options</code> and stamping <code>method_windspeed</code>),
+<code>n2o</code> (forwarded to
 <code><a href="calculate_soil_n2o.html">calculate_soil_n2o()</a></code>, default <code>"ipcc2019"</code>, the IPCC 2019 Tier 1
 wet/dry factors of Table 11.1 (Updated) p. 11.13; <code>"ipcc2019_atl_med"</code>,
 <code>"aguilera"</code> and <code>"ipcc2006"</code> are selectable), <code>rice_ef_regime</code>
@@ -253,8 +258,14 @@ over the year, stamped in <code>method_c_input</code> (an item with none aborts,
 drivers abort inside the called <code>calculate_*()</code> function, naming the
 exact column; for the MANNER <code>nh3</code> methods the check runs on
 <code>n_balance_drivers</code> before any input is assembled, because no
-function in the package supplies those drivers (only <code>windspeed_ms</code>
-has a reader, <code><a href="read_lpjml_wind.html">read_lpjml_wind()</a></code>, not wired in).</p></li>
+function in the package supplies the non-wind MANNER drivers
+(<code>windspeed_ms</code> can be attached via <code>methods$nh3_wind_source = "lpjml"</code>
+at grid resolution, reading <code>data$wind</code> or <code><a href="read_lpjml_wind.html">read_lpjml_wind()</a></code> with
+optional <code>data$nh3_wind_options</code>).</p></li>
+<li><p><code>wind</code>, <code>nh3_wind_options</code>: optional pre-loaded monthly windspeed tibble
+matching <code><a href="read_lpjml_wind.html">read_lpjml_wind()</a></code> and options list for
+<code><a href="attach_nh3_windspeed.html">attach_nh3_windspeed()</a></code>, forwarded when
+<code>methods$nh3_wind_source = "lpjml"</code>.</p></li>
 <li><p><code>drainage_mm</code>: annual drainage (mm) for <code><a href="calculate_n_leaching.html">calculate_n_leaching()</a></code>'s
 <code>"meisinger_drainage"</code> (<code>"image_gnm"</code> reads <code>runoff_mm</code> instead), as
 a numeric vector aligned to the balance-key rows, or already present
@@ -358,7 +369,9 @@ supplied without production items), <code>NA</code> on a row with no residue
 term, and <code>method_residue_anchor</code> (<code>"ensemble"</code> or <code>"cbs_anchored"</code>,
 when the regime split ran), plus <code>method_som_seq_allocation</code>
 (<code>"mirror_unattributed"</code> or <code>"mirror_unattributed_cell_fallback"</code>,
-present when <code>som_seq_allocation = "mirror_unattributed"</code>), and the
+present when <code>som_seq_allocation = "mirror_unattributed"</code>),
+<code>method_windspeed</code> (present when <code>methods$nh3_wind_source = "lpjml"</code> and
+<code>methods$nh3</code> is a MANNER method), and the
 polity columns below. When the
 supplied <code>n_inputs</code> carry them, the
 <code>method_recycling_n</code>, <code>method_synthetic</code>, <code>method_deposition</code>,
