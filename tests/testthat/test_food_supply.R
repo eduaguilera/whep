@@ -2009,7 +2009,7 @@ testthat::test_that("whep_native handles zero food, missing energy coefs, and cr
       dplyr::arrange(.data$polity_code)
   })
   ref <- res_list[[1L]]
-  for (i in seq_len(length(res_list))) {
+  for (i in seq_along(res_list)) {
     cur <- res_list[[i]]
     testthat::expect_identical(cur$energy_kcal_cap_day, ref$energy_kcal_cap_day)
     testthat::expect_identical(cur$population, ref$population)
@@ -2364,7 +2364,7 @@ testthat::test_that("food supply preserves data.table immutability and restricte
   testthat::expect_identical(whep::whep_data_access(out_nat), "unknown")
   testthat::expect_no_error(whep::whep_assert_publishable(out_nat))
   cur_dts <- list(cbs_dt, pop_dt, coefs_dt, items_dt, cov_dt, dens_dt)
-  for (i in seq_len(length(cur_dts))) {
+  for (i in seq_along(cur_dts)) {
     testthat::expect_identical(cur_dts[[i]], snaps[[i]])
   }
 
