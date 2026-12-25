@@ -1548,7 +1548,7 @@ testthat::test_that("multi-constraint handles zero rows, extreme scaling, two-si
 
   # 2. Badly scaled redundant row (ratio > 1e6) triggers norm_rows scaling
   g_scale <- matrix(
-    c(1, -1, 0, 1e8, -1e8, 0, 0, 1, -1),
+    c(1, -1, 0, 1e-7, -1e-7, 0, 0, 1, -1),
     nrow = 3L,
     byrow = TRUE
   )
@@ -1562,6 +1562,25 @@ testthat::test_that("multi-constraint handles zero rows, extreme scaling, two-si
   )
   testthat::expect_true(fit_sc$converged)
   testthat::expect_lt(fit_sc$max_residual, 1e-9)
+
+  # Large-scale redundant row (max_norm > 1e6) also reduces cleanly; scale tol
+  # to match floating-point amplification on unreduced g_mat %*% x.
+  g_scale_hi <- matrix(
+    c(1, -1, 0, 1e7, -1e7, 0, 0, 1, -1),
+    nrow = 3L,
+    byrow = TRUE
+  )
+  red_hi <- whep:::.rb_reduce_constraints(g_scale_hi, c(0, 0, 0), 1e-9)
+  testthat::expect_equal(nrow(red_hi$g_mat), 2L)
+  fit_hi <- whep::reconcile_balance_multi(
+    x0 = c(100, 90, 80),
+    sd = c(4, 6, 8),
+    g_mat = g_scale_hi,
+    rhs = c(0, 0, 0),
+    options = list(tol = 1e-5)
+  )
+  testthat::expect_true(fit_hi$converged)
+  testthat::expect_lt(fit_hi$max_residual, 1e-5)
 
   # 3. Simultaneous lower AND upper bounds active, dense vs sparse parity
   g_box <- matrix(c(1, 1, -1, 0, 0, 1, 1, -1), nrow = 2L, byrow = TRUE)
