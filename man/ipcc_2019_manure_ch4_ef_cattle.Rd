@@ -5,7 +5,7 @@
 \alias{ipcc_2019_manure_ch4_ef_cattle}
 \title{IPCC 2019 manure CH4 EF for cattle.}
 \format{
-A tibble with \code{region}, \code{category},
+A tibble with \code{region}, \code{category}, \code{climate},
 \code{ef_kg_head_yr}.
 }
 \source{

@@ -763,6 +763,22 @@ test_that("gleam_feed_composition is a clean tibble", {
     "gleam_feed_composition",
     "feed_use_efficiency"
   )
+  expect_setequal(
+    unique(obj$feed_type),
+    c("mixed", "grassland", "all production systems")
+  )
+  man_path <- testthat::test_path(
+    "..",
+    "..",
+    "man",
+    "gleam_feed_composition.Rd"
+  )
+  if (file.exists(man_path)) {
+    rd_text <- paste(readLines(man_path, warn = FALSE), collapse = " ")
+    expect_true(
+      stringr::str_detect(rd_text, stringr::fixed("all production systems"))
+    )
+  }
 })
 
 test_that("gleam_feed_digestibility is a clean tibble", {
@@ -2182,71 +2198,284 @@ testthat::test_that("coello_synthetic_n has the expected schema + range", {
 # -- Documented @format columns match the built data ---------------------------
 
 # Nothing checked a dataset's @format against the dataset itself, which is how
-# #173 happened: five documented datasets named columns that do not exist
-# (`nex_kg_per_1000kg_day`, `annual_temp_c`, `mms_type`, ...), and only one had
-# been spotted. Report the column names the \format section of one Rd topic
-# claims but its dataset does not have.
-format_column_mismatches <- function(rd_path, ignore) {
-  lines <- readLines(rd_path, warn = FALSE)
-  topic <- stringr::str_match(lines, "^\\\\name\\{(.+)\\}$")[, 2]
-  topic <- topic[!is.na(topic)][1]
-  obj <- tryCatch(
-    getExportedValue("whep", topic),
-    error = function(e) NULL
-  )
-  claimed <- rd_format_claims(lines)
-  if (!is.data.frame(obj) || length(claimed) == 0L) {
+# #173 happened (five documented datasets named columns that do not exist) and
+# how omissions like `climate` on `ipcc_2019_manure_ch4_ef_*` or
+# `ym_uncertainty` on `ipcc_2019_ym` slipped in silently. Parse each Rd file's
+# \format AST and check both directions: claimed-not-present and
+# present-not-documented.
+rd_node_text <- function(node) {
+  if (is.character(node)) {
+    return(paste(node, collapse = ""))
+  }
+  if (is.list(node)) {
+    return(paste(vapply(node, rd_node_text, character(1)), collapse = ""))
+  }
+  ""
+}
+
+rd_describe_cols <- function(node) {
+  cols <- character(0)
+  for (el in node) {
+    if (identical(attr(el, "Rd_tag"), "\\item") && length(el) >= 1L) {
+      term <- trimws(rd_node_text(el[[1]]))
+      parts <- trimws(strsplit(term, ",", fixed = TRUE)[[1]])
+      cols <- c(cols, parts[nzchar(parts)])
+    }
+  }
+  unique(cols)
+}
+
+# Extract leading `\code{col}:` or `\code{a}, \code{b}:` headers from one
+# `\itemize` item so narrative bullets inside a `\format` block are ignored.
+rd_itemize_item_cols <- function(nodes) {
+  i <- 1L
+  n <- length(nodes)
+  cols <- character(0)
+  while (i <= n) {
+    nd <- nodes[[i]]
+    tag <- attr(nd, "Rd_tag") %||% ""
+    if (is.character(nd) && grepl("^\\s*$", paste(nd, collapse = ""))) {
+      i <- i + 1L
+      next
+    }
+    if (identical(tag, "\\code")) {
+      tok <- trimws(rd_node_text(nd))
+      if (!grepl("^[A-Za-z][A-Za-z0-9_]*$", tok)) {
+        return(character(0))
+      }
+      cols <- c(cols, tok)
+      i <- i + 1L
+      if (i > n || !is.character(nodes[[i]])) {
+        return(character(0))
+      }
+      txt <- paste(nodes[[i]], collapse = "")
+      if (grepl("^\\s*:", txt)) {
+        return(cols)
+      }
+      if (grepl("^\\s*,\\s*$", txt)) {
+        i <- i + 1L
+        next
+      }
+      return(character(0))
+    }
     return(character(0))
   }
-  missing <- setdiff(claimed, c(names(obj), ignore))
-  if (length(missing) == 0L) {
-    return(character(0))
+  character(0)
+}
+
+rd_itemize_cols <- function(node) {
+  cols <- character(0)
+  cur <- list()
+  in_item <- FALSE
+  for (el in node) {
+    if (identical(attr(el, "Rd_tag"), "\\item")) {
+      if (in_item) {
+        cols <- c(cols, rd_itemize_item_cols(cur))
+      }
+      cur <- list()
+      in_item <- TRUE
+    } else if (in_item) {
+      cur[[length(cur) + 1L]] <- el
+    }
   }
-  paste0(
-    topic,
-    " @format names ",
-    paste(missing, collapse = ", "),
-    "; columns are ",
-    paste(names(obj), collapse = ", ")
+  if (in_item) {
+    cols <- c(cols, rd_itemize_item_cols(cur))
+  }
+  unique(cols)
+}
+
+rd_walk_format <- function(node, in_list = FALSE) {
+  tag <- attr(node, "Rd_tag") %||% ""
+  if (identical(tag, "\\describe")) {
+    return(list(
+      listed = rd_describe_cols(node),
+      prose = character(0),
+      links = character(0),
+      saw_list = TRUE
+    ))
+  }
+  if (identical(tag, "\\itemize")) {
+    return(list(
+      listed = rd_itemize_cols(node),
+      prose = character(0),
+      links = character(0),
+      saw_list = TRUE
+    ))
+  }
+  if (identical(tag, "\\tabular")) {
+    return(list(
+      listed = character(0),
+      prose = character(0),
+      links = character(0),
+      saw_list = TRUE
+    ))
+  }
+  if (identical(tag, "\\link")) {
+    return(list(
+      listed = character(0),
+      prose = character(0),
+      links = trimws(rd_node_text(node)),
+      saw_list = FALSE
+    ))
+  }
+  if (identical(tag, "\\code") && !in_list) {
+    return(list(
+      listed = character(0),
+      prose = trimws(rd_node_text(node)),
+      links = character(0),
+      saw_list = FALSE
+    ))
+  }
+  if (!is.list(node)) {
+    return(list(
+      listed = character(0),
+      prose = character(0),
+      links = character(0),
+      saw_list = FALSE
+    ))
+  }
+  listed <- character(0)
+  prose <- character(0)
+  links <- character(0)
+  seen_list <- in_list
+  for (el in node) {
+    res <- rd_walk_format(el, in_list = seen_list)
+    listed <- c(listed, res$listed)
+    prose <- c(prose, res$prose)
+    links <- c(links, res$links)
+    if (isTRUE(res$saw_list)) {
+      seen_list <- TRUE
+    }
+  }
+  list(
+    listed = unique(listed),
+    prose = unique(prose),
+    links = unique(links),
+    saw_list = seen_list
   )
 }
 
-# Column names claimed by the prose part of a \format section, i.e. the
-# "A tibble with \code{a}, \code{b}." form. Per-column \itemize / \describe
-# lists are left out: their bullets mix column names with the column's own
-# values and cross-references, so reading them as column names would flag
-# prose. Only snake_case tokens can be column names here.
-rd_format_claims <- function(lines) {
-  block <- rd_section_lines(lines, "format")
-  listed <- stringr::str_which(block, "\\\\(itemize|describe|tabular)\\{")
-  if (length(listed) > 0L) {
-    block <- block[seq_len(listed[1] - 1L)]
+rd_format_info <- function(rd_path) {
+  rd <- tools::parse_Rd(rd_path)
+  tags <- vapply(rd, function(x) attr(x, "Rd_tag") %||% "", character(1))
+  name_idx <- which(tags == "\\name")
+  topic <- if (length(name_idx) > 0L) {
+    trimws(rd_node_text(rd[[name_idx[1]]]))
+  } else {
+    NA_character_
   }
-  tokens <- stringr::str_match_all(block, "\\\\code\\{([^{}]+)\\}")
-  tokens <- unique(unlist(lapply(tokens, function(m) m[, 2])))
-  tokens[stringr::str_detect(tokens, "^[a-z][a-z0-9_]*$")]
-}
-
-# Lines of one Rd section, delimited by brace depth so nested environments
-# stay whole.
-rd_section_lines <- function(lines, tag) {
-  start <- which(stringr::str_detect(lines, paste0("^\\\\", tag, "\\{")))[1]
-  if (is.na(start)) {
-    return(character(0))
+  fmt_idx <- which(tags == "\\format")
+  if (length(fmt_idx) == 0L) {
+    return(list(
+      topic = topic,
+      listed = character(0),
+      prose = character(0),
+      links = character(0)
+    ))
   }
-  depth <- cumsum(
-    stringr::str_count(lines, stringr::fixed("{")) -
-      stringr::str_count(lines, stringr::fixed("}"))
+  walked <- rd_walk_format(rd[[fmt_idx[1]]])
+  prose <- walked$prose[stringr::str_detect(walked$prose, "^[a-z][a-z0-9_]*$")]
+  list(
+    topic = topic,
+    listed = walked$listed,
+    prose = unique(prose),
+    links = walked$links
   )
-  end <- which(depth == 0L)
-  end <- end[end >= start][1]
-  if (is.na(end)) {
-    return(character(0))
-  }
-  lines[start:end]
 }
 
-testthat::test_that("documented @format columns exist in the dataset", {
+format_column_audit <- function(man_dir, ignore) {
+  rd_files <- sort(list.files(man_dir, pattern = "\\.Rd$", full.names = TRUE))
+  mismatches <- character(0)
+  delegated_cols <- list()
+  n_checked <- 0L
+
+  for (rd_path in rd_files) {
+    info <- rd_format_info(rd_path)
+    if (is.na(info$topic)) {
+      next
+    }
+    obj <- tryCatch(
+      getExportedValue("whep", info$topic),
+      error = function(e) NULL
+    )
+    if (!is.data.frame(obj)) {
+      next
+    }
+    n_checked <- n_checked + 1L
+    actual <- names(obj)
+    claimed_prose <- setdiff(info$prose, ignore)
+    direct <- unique(c(info$listed, claimed_prose))
+
+    if (length(direct) == 0L && length(info$links) == 1L) {
+      target <- info$links[1]
+      target_rd <- file.path(man_dir, paste0(target, ".Rd"))
+      if (file.exists(target_rd)) {
+        target_info <- rd_format_info(target_rd)
+        documented <- unique(c(
+          target_info$listed,
+          setdiff(target_info$prose, ignore)
+        ))
+        undoc <- setdiff(actual, documented)
+        delegated_cols[[target]] <- unique(c(delegated_cols[[target]], actual))
+      } else {
+        undoc <- actual
+      }
+      extra <- character(0)
+    } else {
+      extra <- setdiff(direct, actual)
+      undoc <- setdiff(actual, direct)
+    }
+
+    if (length(extra) > 0L) {
+      mismatches <- c(
+        mismatches,
+        paste0(
+          info$topic,
+          " @format names nonexistent column(s) ",
+          paste(extra, collapse = ", "),
+          "; columns are ",
+          paste(actual, collapse = ", ")
+        )
+      )
+    }
+    if (length(undoc) > 0L) {
+      mismatches <- c(
+        mismatches,
+        paste0(
+          info$topic,
+          " @format omits column(s) ",
+          paste(undoc, collapse = ", "),
+          "; columns are ",
+          paste(actual, collapse = ", ")
+        )
+      )
+    }
+  }
+
+  for (target in names(delegated_cols)) {
+    target_rd <- file.path(man_dir, paste0(target, ".Rd"))
+    target_info <- rd_format_info(target_rd)
+    claimed <- unique(c(
+      target_info$listed,
+      setdiff(target_info$prose, ignore)
+    ))
+    extra <- setdiff(claimed, delegated_cols[[target]])
+    if (length(extra) > 0L) {
+      mismatches <- c(
+        mismatches,
+        paste0(
+          target,
+          " delegated @format names nonexistent column(s) ",
+          paste(extra, collapse = ", ")
+        )
+      )
+    }
+  }
+
+  list(n_checked = n_checked, mismatches = mismatches)
+}
+
+testthat::test_that("documented @format columns match dataset columns bidirectionally", {
   man_dir <- testthat::test_path("..", "..", "man")
   testthat::skip_if_not(
     dir.exists(man_dir),
@@ -2259,11 +2488,61 @@ testthat::test_that("documented @format columns exist in the dataset", {
     utils::data(package = "whep")$results[, "Item"],
     "tibble"
   )
-  mismatches <- list.files(man_dir, pattern = "\\.Rd$", full.names = TRUE) |>
-    lapply(format_column_mismatches, ignore = ignore) |>
-    unlist() |>
-    as.character()
-  testthat::expect_equal(mismatches, character(0))
+  audit <- format_column_audit(man_dir, ignore = ignore)
+  testthat::expect_gt(audit$n_checked, 100L)
+  testthat::expect_equal(audit$mismatches, character(0))
+})
+
+testthat::test_that("format_column_audit flags missing and nonexistent columns", {
+  tmp_dir <- tempfile("rd_audit_")
+  dir.create(tmp_dir)
+  on.exit(unlink(tmp_dir, recursive = TRUE), add = TRUE)
+
+  writeLines(
+    c(
+      "\\name{ipcc_2019_ym}",
+      "\\alias{ipcc_2019_ym}",
+      "\\title{Synthetic prose mismatch}",
+      "\\format{A tibble with \\code{category}, \\code{feed_situation}, \\code{ym_percent}, \\code{ghost_col}.}"
+    ),
+    file.path(tmp_dir, "ipcc_2019_ym.Rd")
+  )
+  writeLines(
+    c(
+      "\\name{gleam_feed_composition}",
+      "\\alias{gleam_feed_composition}",
+      "\\title{Synthetic describe mismatch}",
+      "\\format{",
+      "A tibble with columns:",
+      "\\describe{",
+      "  \\item{feed_group}{Group.}",
+      "  \\item{gleam_region}{Region.}",
+      "  \\item{feed_use_efficiency}{FUE.}",
+      "  \\item{bogus_col}{Does not exist.}",
+      "}",
+      "}"
+    ),
+    file.path(tmp_dir, "gleam_feed_composition.Rd")
+  )
+
+  audit <- format_column_audit(tmp_dir, ignore = "tibble")
+  testthat::expect_equal(audit$n_checked, 2L)
+  testthat::expect_true(any(grepl(
+    "ipcc_2019_ym @format names nonexistent column\\(s\\) ghost_col",
+    audit$mismatches
+  )))
+  testthat::expect_true(any(grepl(
+    "ipcc_2019_ym @format omits column\\(s\\) ym_uncertainty",
+    audit$mismatches
+  )))
+  testthat::expect_true(any(grepl(
+    "gleam_feed_composition @format names nonexistent column\\(s\\) bogus_col",
+    audit$mismatches
+  )))
+  testthat::expect_true(any(grepl(
+    "gleam_feed_composition @format omits column\\(s\\) feed_type",
+    audit$mismatches
+  )))
 })
 
 

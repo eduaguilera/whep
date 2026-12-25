@@ -6,7 +6,7 @@
 \title{IPCC Ym values.}
 \format{
 A tibble with \code{category}, \code{feed_situation},
-\code{ym_percent}.
+\code{ym_percent}, \code{ym_uncertainty}.
 }
 \source{
 Mixed across editions.
