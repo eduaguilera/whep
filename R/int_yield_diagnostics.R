@@ -268,7 +268,11 @@ diagnose_int_yield_seam_jumps <- function(
   if (length(overrides) == 0L) {
     return(defaults)
   }
-  bad <- setdiff(names(overrides), names(defaults))
+  nms <- names(overrides)
+  if (is.null(nms) || anyNA(nms) || any(!nzchar(nms))) {
+    cli::cli_abort("Every entry in {.arg thresholds} must be named.")
+  }
+  bad <- setdiff(nms, names(defaults))
   if (length(bad) > 0L) {
     cli::cli_abort("Unknown threshold{?s}: {.field {bad}}.")
   }
