@@ -2895,8 +2895,9 @@ testthat::test_that("shared_from_carbon builds one ratio table and forwards iden
 
   # Forwarding through carbon continuous march + nitrogen balance data gives
   # BOTH chains the exact same regime_ratio table.
-  carbon_seen_data <- NULL
-  carbon_seen_groups <- NULL
+  carbon_state <- new.env(parent = emptyenv())
+  carbon_state$seen_data <- NULL
+  carbon_state$seen_groups <- NULL
   testthat::local_mocked_bindings(
     build_carbon_balance = function(
       resolution,
@@ -2906,8 +2907,8 @@ testthat::test_that("shared_from_carbon builds one ratio table and forwards iden
       data = list(),
       crop_groups = list()
     ) {
-      carbon_seen_data <<- data
-      carbon_seen_groups <<- crop_groups
+      carbon_state$seen_data <- data
+      carbon_state$seen_groups <- crop_groups
       tibble::tibble(
         lon = 0.25,
         lat = 40.25,
@@ -2929,8 +2930,8 @@ testthat::test_that("shared_from_carbon builds one ratio table and forwards iden
     spinup_years = 1L,
     whep_state = tree
   )
-  testthat::expect_null(carbon_seen_data$regime_ratio)
-  testthat::expect_identical(carbon_seen_groups, list())
+  testthat::expect_null(carbon_state$seen_data$regime_ratio)
+  testthat::expect_identical(carbon_state$seen_groups, list())
   sep_nbd <- whep:::.nbd_balance_data(
     list(cell_polity = mock_grid),
     n_inputs = tibble::tibble(year = 2010L)
@@ -2976,9 +2977,9 @@ testthat::test_that("shared_from_carbon builds one ratio table and forwards iden
     regime_ratio_policy = "shared_from_carbon",
     uncovered_ratio = "abort"
   )
-  testthat::expect_identical(carbon_seen_data$regime_ratio, shared)
+  testthat::expect_identical(carbon_state$seen_data$regime_ratio, shared)
   testthat::expect_identical(
-    carbon_seen_groups,
+    carbon_state$seen_groups,
     list(uncovered_ratio = "abort")
   )
 
@@ -2988,7 +2989,7 @@ testthat::test_that("shared_from_carbon builds one ratio table and forwards iden
     regime_ratio = whep:::.nbd_slice_regime_ratio(shared, 2010L)
   )
   carbon_2010 <- dplyr::filter(
-    carbon_seen_data$regime_ratio,
+    carbon_state$seen_data$regime_ratio,
     .data$year == 2010L
   )
   testthat::expect_identical(n_data$regime_ratio, carbon_2010)
@@ -3000,8 +3001,8 @@ testthat::test_that("shared_from_carbon builds one ratio table and forwards iden
   testthat::expect_equal(diag_same$summary$max_abs_diff, 0)
 
   # Rolling 30-year mode also forwards identical regime_ratio & uncovered_ratio.
-  carbon_seen_data <- NULL
-  carbon_seen_groups <- NULL
+  carbon_state$seen_data <- NULL
+  carbon_state$seen_groups <- NULL
   whep:::.nbd_build_carbon_year(
     year = 2010L,
     mode = "rolling_30yr",
@@ -3009,9 +3010,9 @@ testthat::test_that("shared_from_carbon builds one ratio table and forwards iden
     regime_ratio = shared,
     uncovered_ratio = "abort"
   )
-  testthat::expect_identical(carbon_seen_data$regime_ratio, shared)
+  testthat::expect_identical(carbon_state$seen_data$regime_ratio, shared)
   testthat::expect_identical(
-    carbon_seen_groups,
+    carbon_state$seen_groups,
     list(uncovered_ratio = "abort")
   )
 })
