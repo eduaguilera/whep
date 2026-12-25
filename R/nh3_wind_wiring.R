@@ -95,22 +95,22 @@ attach_nh3_windspeed <- function(
   .nh3w_validate_x(x, opts$aggregation)
   x_tbl <- tibble::as_tibble(x)
   if (nrow(x_tbl) == 0L) {
-    return(.nh3w_empty_attached(x_tbl))
+    return(whep_carry_access(.nh3w_empty_attached(x_tbl), x, wind))
   }
   supplied <- .nh3w_supplied_mask(x_tbl, opts$overwrite)
   if (all(supplied)) {
-    return(dplyr::mutate(
-      x_tbl,
-      method_windspeed = "supplied",
-      wind_fill_km = 0
-    ))
+    n_x <- nrow(x_tbl)
+    x_tbl$method_windspeed <- rep("supplied", n_x)
+    x_tbl$wind_fill_km <- rep(0, n_x)
+    return(whep_carry_access(x_tbl, x, wind))
   }
   need_idx <- which(!supplied)
-  need <- x_tbl[need_idx, , drop = FALSE]
+  need <- vctrs::vec_slice(x_tbl, need_idx)
   wind_raw <- .nh3w_load_wind(need, wind, opts, wind_dir)
   wind_agg <- .nh3w_prep_wind(wind_raw, opts)
   matched <- .nh3w_match_rows(need, wind_agg, opts)
-  .nh3w_merge_back(x_tbl, matched, need_idx, supplied)
+  out <- .nh3w_merge_back(x_tbl, matched, need_idx, supplied)
+  whep_carry_access(out, x, wind_raw)
 }
 
 #' Diagnose ammonia-volatilisation sensitivity to LPJmL windspeed.
@@ -191,10 +191,19 @@ diagnose_nh3_wind_driver <- function(
     wind_dir = wind_dir
   )
   list(
-    coverage = .nh3w_diag_coverage(attached, opts),
-    comparison = .nh3w_diag_compare(attached, constant_wind_ms),
-    by_wind_class = .nh3w_diag_by_class(attached),
-    unmatched = .nh3w_diag_unmatched(attached, opts$aggregation)
+    coverage = whep_carry_access(.nh3w_diag_coverage(attached, opts), attached),
+    comparison = whep_carry_access(
+      .nh3w_diag_compare(attached, constant_wind_ms),
+      attached
+    ),
+    by_wind_class = whep_carry_access(
+      .nh3w_diag_by_class(attached),
+      attached
+    ),
+    unmatched = whep_carry_access(
+      .nh3w_diag_unmatched(attached, opts$aggregation),
+      attached
+    )
   )
 }
 
@@ -474,24 +483,28 @@ diagnose_nh3_wind_driver <- function(
   }
   if (opts$aggregation == "monthly") {
     by_cols <- c(".nh3w_lon", ".nh3w_lat", ".nh3w_year", ".nh3w_month")
-    dup <- anyDuplicated(dt, by = by_cols)
-    if (dup > 0L) {
+    key_tbl <- tibble::new_tibble(as.list(dt)[by_cols], nrow = nrow(dt))
+    if (vctrs::vec_duplicate_any(key_tbl)) {
       cli::cli_abort(
         "{.arg wind} has duplicate {.field (lon, lat, year, month)} rows.",
         class = "whep_error_nh3_wind_duplicate"
       )
     }
-    return(tibble::tibble(
-      .nh3w_lon = dt[[".nh3w_lon"]],
-      .nh3w_lat = dt[[".nh3w_lat"]],
-      .nh3w_year = dt[[".nh3w_year"]],
-      .nh3w_month = dt[[".nh3w_month"]],
-      windspeed_ms = dt[[".nh3w_val"]]
+    return(tibble::new_tibble(
+      list(
+        .nh3w_lon = dt[[".nh3w_lon"]],
+        .nh3w_lat = dt[[".nh3w_lat"]],
+        .nh3w_year = dt[[".nh3w_year"]],
+        .nh3w_month = dt[[".nh3w_month"]],
+        windspeed_ms = dt[[".nh3w_val"]]
+      ),
+      nrow = nrow(dt)
     ))
   }
   by_cols <- c(".nh3w_lon", ".nh3w_lat", ".nh3w_year")
-  agg <- dt[, list(windspeed_ms = mean(.nh3w_val)), by = by_cols]
-  tibble::as_tibble(agg)
+  agg <- dt[, lapply(.SD, mean), by = by_cols, .SDcols = ".nh3w_val"]
+  data.table::setnames(agg, ".nh3w_val", "windspeed_ms")
+  tibble::new_tibble(as.list(agg), nrow = nrow(agg))
 }
 
 .nh3w_empty_wind_agg <- function(aggregation) {
@@ -617,72 +630,97 @@ diagnose_nh3_wind_driver <- function(
 }
 
 .nh3w_make_keys <- function(need, aggregation, yr_plan) {
-  base <- tibble::tibble(
-    .nh3w_row = seq_len(nrow(need)),
+  n <- nrow(need)
+  yr <- as.integer(need$year)
+  yr_pos <- match(yr, yr_plan$map$.nh3w_year)
+  cols <- list(
     .nh3w_lon = round(as.numeric(need$lon), 2),
     .nh3w_lat = round(as.numeric(need$lat), 2),
-    .nh3w_year = as.integer(need$year)
+    .nh3w_year = yr,
+    .nh3w_src_year = yr_plan$map$.nh3w_src_year[yr_pos],
+    .nh3w_use_clim = yr_plan$map$.nh3w_use_clim[yr_pos],
+    .nh3w_yr_tag = yr_plan$map$.nh3w_yr_tag[yr_pos],
+    .nh3w_yr_pos = yr_pos
   )
   if (aggregation == "monthly") {
-    base$.nh3w_month <- as.integer(need$month)
+    cols$.nh3w_month <- as.integer(need$month)
   }
-  dplyr::left_join(
-    base,
-    yr_plan$map,
-    by = ".nh3w_year",
-    relationship = "many-to-one"
-  )
+  tibble::new_tibble(cols, nrow = n)
 }
 
 .nh3w_join_exact <- function(keys, wind_agg, opts, yr_plan, base_stamp) {
   is_monthly <- opts$aggregation == "monthly"
-  yr_keys <- keys[!keys$.nh3w_use_clim, , drop = FALSE]
-  cl_keys <- keys[keys$.nh3w_use_clim, , drop = FALSE]
-  yr_joined <- .nh3w_join_by_year(yr_keys, wind_agg, is_monthly)
-  cl_joined <- .nh3w_join_climatology(cl_keys, wind_agg, is_monthly)
-  combined <- dplyr::bind_rows(yr_joined, cl_joined) |>
-    dplyr::arrange(.data$.nh3w_row)
-  matched <- !is.na(combined$windspeed_ms)
-  stamp <- ifelse(
-    !matched,
-    "missing_wind",
-    ifelse(
-      is.na(combined$.nh3w_yr_tag),
-      base_stamp,
-      paste0(base_stamp, ";", combined$.nh3w_yr_tag)
-    )
+  n <- nrow(keys)
+  w_val <- rep(NA_real_, n)
+  use_clim <- keys$.nh3w_use_clim
+  yr_idx <- which(!use_clim)
+  cl_idx <- which(use_clim)
+
+  if (length(yr_idx) > 0L) {
+    w_val[yr_idx] <- .nh3w_match_by_year(keys, yr_idx, wind_agg, is_monthly)
+  }
+  if (length(cl_idx) > 0L) {
+    clim <- .nh3w_build_climatology(wind_agg, is_monthly)
+    w_val[cl_idx] <- .nh3w_match_climatology(keys, cl_idx, clim, is_monthly)
+  }
+
+  yr_tags <- yr_plan$map$.nh3w_yr_tag
+  yr_stamps <- ifelse(
+    is.na(yr_tags),
+    base_stamp,
+    paste0(base_stamp, ";", yr_tags)
   )
-  combined$method_windspeed <- stamp
-  combined$wind_fill_km <- ifelse(matched, 0, NA_real_)
-  combined
+  matched <- !is.na(w_val)
+  stamp <- rep("missing_wind", n)
+  stamp[matched] <- yr_stamps[keys$.nh3w_yr_pos[matched]]
+  fill_km <- rep(NA_real_, n)
+  fill_km[matched] <- 0
+
+  keys$windspeed_ms <- w_val
+  keys$method_windspeed <- stamp
+  keys$wind_fill_km <- fill_km
+  keys
 }
 
-.nh3w_join_by_year <- function(yr_keys, wind_agg, is_monthly) {
-  if (nrow(yr_keys) == 0L) {
-    yr_keys$windspeed_ms <- double()
-    return(yr_keys)
+.nh3w_match_by_year <- function(keys, yr_idx, wind_agg, is_monthly) {
+  if (nrow(wind_agg) == 0L) {
+    return(rep(NA_real_, length(yr_idx)))
   }
-  w_ren <- dplyr::rename(wind_agg, .nh3w_src_year = ".nh3w_year")
-  by_cols <- if (is_monthly) {
-    c(".nh3w_lon", ".nh3w_lat", ".nh3w_src_year", ".nh3w_month")
-  } else {
-    c(".nh3w_lon", ".nh3w_lat", ".nh3w_src_year")
+  lhs_cols <- list(
+    .nh3w_lon = keys$.nh3w_lon[yr_idx],
+    .nh3w_lat = keys$.nh3w_lat[yr_idx],
+    .nh3w_year = keys$.nh3w_src_year[yr_idx]
+  )
+  rhs_names <- c(".nh3w_lon", ".nh3w_lat", ".nh3w_year")
+  if (is_monthly) {
+    lhs_cols$.nh3w_month <- keys$.nh3w_month[yr_idx]
+    rhs_names <- c(rhs_names, ".nh3w_month")
   }
-  dplyr::left_join(yr_keys, w_ren, by = by_cols, relationship = "many-to-one")
+  pos <- vctrs::vec_match(
+    tibble::new_tibble(lhs_cols, nrow = length(yr_idx)),
+    wind_agg[rhs_names]
+  )
+  wind_agg$windspeed_ms[pos]
 }
 
-.nh3w_join_climatology <- function(cl_keys, wind_agg, is_monthly) {
-  if (nrow(cl_keys) == 0L) {
-    cl_keys$windspeed_ms <- double()
-    return(cl_keys)
+.nh3w_match_climatology <- function(keys, cl_idx, clim, is_monthly) {
+  if (nrow(clim) == 0L) {
+    return(rep(NA_real_, length(cl_idx)))
   }
-  clim <- .nh3w_build_climatology(wind_agg, is_monthly)
-  by_cols <- if (is_monthly) {
-    c(".nh3w_lon", ".nh3w_lat", ".nh3w_month")
-  } else {
-    c(".nh3w_lon", ".nh3w_lat")
+  lhs_cols <- list(
+    .nh3w_lon = keys$.nh3w_lon[cl_idx],
+    .nh3w_lat = keys$.nh3w_lat[cl_idx]
+  )
+  rhs_names <- c(".nh3w_lon", ".nh3w_lat")
+  if (is_monthly) {
+    lhs_cols$.nh3w_month <- keys$.nh3w_month[cl_idx]
+    rhs_names <- c(rhs_names, ".nh3w_month")
   }
-  dplyr::left_join(cl_keys, clim, by = by_cols, relationship = "many-to-one")
+  pos <- vctrs::vec_match(
+    tibble::new_tibble(lhs_cols, nrow = length(cl_idx)),
+    clim[rhs_names]
+  )
+  clim$windspeed_ms[pos]
 }
 
 .nh3w_build_climatology <- function(wind_agg, is_monthly) {
@@ -691,9 +729,9 @@ diagnose_nh3_wind_driver <- function(
   } else {
     c(".nh3w_lon", ".nh3w_lat")
   }
-  dt <- data.table::as.data.table(wind_agg)
-  dt[, list(windspeed_ms = mean(windspeed_ms)), by = by_cols] |>
-    tibble::as_tibble()
+  dt <- data.table::setDT(as.list(wind_agg[c(by_cols, "windspeed_ms")]))
+  agg <- dt[, lapply(.SD, mean), by = by_cols, .SDcols = "windspeed_ms"]
+  tibble::new_tibble(as.list(agg), nrow = nrow(agg))
 }
 
 # ---- Private helpers: nearest-cell fill and unmatched guard -----------------
@@ -711,69 +749,53 @@ diagnose_nh3_wind_driver <- function(
     ".nh3w_src_year",
     if (is_monthly) ".nh3w_month"
   )
-  groups <- dplyr::distinct(res[miss, grp_cols, drop = FALSE])
-  purrr::reduce(
-    seq_len(nrow(groups)),
-    \(acc, g) {
-      .nh3w_fill_one_group(
-        acc,
-        groups[g, , drop = FALSE],
-        wind_agg,
-        clim,
-        is_monthly,
-        base_stamp
+  miss_idx <- which(miss)
+  miss_grp_df <- vctrs::vec_slice(res[grp_cols], miss_idx)
+  grp_id <- vctrs::vec_group_id(miss_grp_df)
+  grp_first <- vctrs::vec_unique_loc(miss_grp_df)
+  by_grp <- split(miss_idx, grp_id)
+
+  for (g in seq_along(grp_first)) {
+    idx <- by_grp[[g]]
+    grp_row <- vctrs::vec_slice(miss_grp_df, grp_first[[g]])
+    donors <- .nh3w_group_donors(grp_row, wind_agg, clim, is_monthly)
+    if (nrow(donors) == 0L) {
+      next
+    }
+    coord_df <- tibble::new_tibble(
+      list(
+        .nh3w_lon = res$.nh3w_lon[idx],
+        .nh3w_lat = res$.nh3w_lat[idx]
+      ),
+      nrow = length(idx)
+    )
+    lacking <- vctrs::vec_unique(coord_df)
+    filled <- .nh3w_nearest_coords(lacking, donors)
+    pos <- vctrs::vec_match(coord_df, lacking)
+    res$windspeed_ms[idx] <- filled$windspeed_ms[pos]
+    res$wind_fill_km[idx] <- filled$wind_fill_km[pos]
+    dist_tags <- paste0(
+      "nearest_wind_cell=",
+      round(filled$wind_fill_km, 1),
+      "km"
+    )[pos]
+    yr_tag <- res$.nh3w_yr_tag[idx]
+    no_yr <- is.na(yr_tag)
+    stamps <- character(length(idx))
+    if (any(no_yr)) {
+      stamps[no_yr] <- paste0(base_stamp, ";", dist_tags[no_yr])
+    }
+    if (any(!no_yr)) {
+      stamps[!no_yr] <- paste0(
+        base_stamp,
+        ";",
+        yr_tag[!no_yr],
+        ";",
+        dist_tags[!no_yr]
       )
-    },
-    .init = res
-  )
-}
-
-.nh3w_same_val <- function(a, b) {
-  (is.na(a) & is.na(b)) | (!is.na(a) & !is.na(b) & a == b)
-}
-
-.nh3w_fill_one_group <- function(
-  res,
-  grp,
-  wind_agg,
-  clim,
-  is_monthly,
-  base_stamp
-) {
-  in_grp <- is.na(res$windspeed_ms) &
-    res$.nh3w_use_clim == grp$.nh3w_use_clim &
-    .nh3w_same_val(res$.nh3w_src_year, grp$.nh3w_src_year)
-  if (is_monthly) {
-    in_grp <- in_grp & res$.nh3w_month == grp$.nh3w_month
+    }
+    res$method_windspeed[idx] <- stamps
   }
-  if (!any(in_grp)) {
-    return(res)
-  }
-  donors <- .nh3w_group_donors(grp, wind_agg, clim, is_monthly)
-  if (nrow(donors) == 0L) {
-    return(res)
-  }
-  lacking <- dplyr::distinct(
-    res[in_grp, c(".nh3w_lon", ".nh3w_lat"), drop = FALSE]
-  )
-  filled <- .nh3w_nearest_coords(lacking, donors)
-  idx <- which(in_grp)
-  key_r <- paste(res$.nh3w_lon[idx], res$.nh3w_lat[idx], sep = "|")
-  key_f <- paste(filled$.nh3w_lon, filled$.nh3w_lat, sep = "|")
-  pos <- match(key_r, key_f)
-  res$windspeed_ms[idx] <- filled$windspeed_ms[pos]
-  res$wind_fill_km[idx] <- filled$wind_fill_km[pos]
-  dist_tag <- paste0(
-    "nearest_wind_cell=",
-    round(filled$wind_fill_km[pos], 1),
-    "km"
-  )
-  yr_tag <- res$.nh3w_yr_tag[idx]
-  res$method_windspeed[idx] <- ifelse(
-    is.na(yr_tag),
-    paste0(base_stamp, ";", dist_tag),
-    paste0(base_stamp, ";", yr_tag, ";", dist_tag)
-  )
   res
 }
 
@@ -782,36 +804,77 @@ diagnose_nh3_wind_driver <- function(
     donors <- clim
   } else {
     src_y <- grp$.nh3w_src_year
-    donors <- wind_agg[wind_agg$.nh3w_year == src_y, , drop = FALSE]
+    donors <- vctrs::vec_slice(wind_agg, wind_agg$.nh3w_year == src_y)
   }
   if (is_monthly) {
     m <- grp$.nh3w_month
-    donors <- donors[donors$.nh3w_month == m, , drop = FALSE]
+    donors <- vctrs::vec_slice(donors, donors$.nh3w_month == m)
   }
   donors
 }
 
 .nh3w_nearest_coords <- function(lacking, donors) {
+  n_lack <- nrow(lacking)
   rad <- pi / 180
   d_lat <- donors$.nh3w_lat * rad
   d_lon <- donors$.nh3w_lon * rad
   sin_d <- sin(d_lat)
   cos_d <- cos(d_lat)
-  hits <- purrr::map(seq_len(nrow(lacking)), function(i) {
-    lat1 <- lacking$.nh3w_lat[i] * rad
-    lon1 <- lacking$.nh3w_lon[i] * rad
-    cos_ang <- pmin(
-      1,
-      pmax(-1, sin(lat1) * sin_d + cos(lat1) * cos_d * cos(d_lon - lon1))
-    )
-    j <- which.max(cos_ang)
-    list(val = donors$windspeed_ms[j], km = 6371.0088 * acos(cos_ang[j]))
-  })
-  tibble::tibble(
-    .nh3w_lon = lacking$.nh3w_lon,
-    .nh3w_lat = lacking$.nh3w_lat,
-    windspeed_ms = purrr::map_dbl(hits, "val"),
-    wind_fill_km = purrr::map_dbl(hits, "km")
+  dx <- cos_d * cos(d_lon)
+  dy <- cos_d * sin(d_lon)
+
+  l_lat <- lacking$.nh3w_lat * rad
+  l_lon <- lacking$.nh3w_lon * rad
+  sin_l <- sin(l_lat)
+  cos_l <- cos(l_lat)
+  lx <- cos_l * cos(l_lon)
+  ly <- cos_l * sin(l_lon)
+
+  d_vals <- donors$windspeed_ms
+  out_val <- numeric(n_lack)
+  out_km <- numeric(n_lack)
+
+  for (i in seq_len(n_lack)) {
+    dot <- lx[[i]] * dx + ly[[i]] * dy + sin_l[[i]] * sin_d
+    j <- which.max(dot)
+    mx <- dot[[j]]
+    cand <- which(dot >= mx - 1e-12)
+    if (length(cand) > 1L) {
+      exact_c <- pmin(
+        1,
+        pmax(
+          -1,
+          sin_l[[i]] *
+            sin_d[cand] +
+            cos_l[[i]] * cos_d[cand] * cos(d_lon[cand] - l_lon[[i]])
+        )
+      )
+      best <- which.max(exact_c)
+      j <- cand[[best]]
+      cos_best <- exact_c[[best]]
+    } else {
+      cos_best <- min(
+        1,
+        max(
+          -1,
+          sin_l[[i]] *
+            sin_d[[j]] +
+            cos_l[[i]] * cos_d[[j]] * cos(d_lon[[j]] - l_lon[[i]])
+        )
+      )
+    }
+    out_val[[i]] <- d_vals[[j]]
+    out_km[[i]] <- 6371.0088 * acos(cos_best)
+  }
+
+  tibble::new_tibble(
+    list(
+      .nh3w_lon = lacking$.nh3w_lon,
+      .nh3w_lat = lacking$.nh3w_lat,
+      windspeed_ms = out_val,
+      wind_fill_km = out_km
+    ),
+    nrow = n_lack
   )
 }
 
@@ -865,7 +928,7 @@ diagnose_nh3_wind_driver <- function(
   }
   x_tbl <- tibble::as_tibble(x)
   if (nrow(x_tbl) == 0L) {
-    return(.nh3w_empty_attached(x_tbl))
+    return(whep_carry_access(.nh3w_empty_attached(x_tbl), x, wind))
   }
   is_org <- if (method == "manner_default") {
     rep(TRUE, nrow(x_tbl))
@@ -878,11 +941,11 @@ diagnose_nh3_wind_driver <- function(
     }
     x_tbl$method_windspeed <- rep("not_used_synthetic", nrow(x_tbl))
     x_tbl$wind_fill_km <- rep(NA_real_, nrow(x_tbl))
-    return(x_tbl)
+    return(whep_carry_access(x_tbl, x, wind))
   }
   org_idx <- which(is_org)
   org_attached <- attach_nh3_windspeed(
-    x_tbl[org_idx, , drop = FALSE],
+    vctrs::vec_slice(x_tbl, org_idx),
     wind = wind,
     options = options
   )
@@ -899,7 +962,7 @@ diagnose_nh3_wind_driver <- function(
   x_tbl$windspeed_ms <- w_out
   x_tbl$method_windspeed <- m_out
   x_tbl$wind_fill_km <- k_out
-  x_tbl
+  whep_carry_access(x_tbl, x, org_attached)
 }
 
 .nh3w_check_organic_wind <- function(x, org_mask, arg = "x") {
@@ -994,26 +1057,22 @@ diagnose_nh3_wind_driver <- function(
   n_rows <- nrow(attached)
   is_org <- .nh3w_is_organic_row(attached)
   matched <- !is.na(attached$windspeed_ms)
-  cell_cols <- c(
-    "lon",
-    "lat",
-    "year",
-    if (opts$aggregation == "monthly") "month"
-  )
-  cell_tbl <- attached |>
-    dplyr::mutate(
-      .lon = round(as.numeric(.data$lon), 2),
-      .lat = round(as.numeric(.data$lat), 2),
-      .matched = .env$matched
-    ) |>
-    dplyr::summarise(
-      .matched = any(.data$.matched),
-      .by = dplyr::all_of(c(
-        ".lon",
-        ".lat",
-        setdiff(cell_cols, c("lon", "lat"))
-      ))
+  if (n_rows == 0L) {
+    n_cells <- 0L
+    n_matched_cells <- 0L
+  } else {
+    cell_cols <- list(
+      .lon = round(as.numeric(attached$lon), 2),
+      .lat = round(as.numeric(attached$lat), 2),
+      year = attached$year
     )
+    if (opts$aggregation == "monthly") {
+      cell_cols$month <- attached$month
+    }
+    gid <- vctrs::vec_group_id(tibble::new_tibble(cell_cols, nrow = n_rows))
+    n_cells <- max(gid)
+    n_matched_cells <- sum(tabulate(gid[matched], nbins = n_cells) > 0L)
+  }
   w_ok <- attached$windspeed_ms[matched]
   cls_ok <- .nh3w_classify_wind(w_ok)
   n_m <- length(w_ok)
@@ -1021,14 +1080,14 @@ diagnose_nh3_wind_driver <- function(
     n_rows = n_rows,
     n_organic_rows = sum(is_org),
     n_synthetic_rows = sum(!is_org),
-    n_cells = nrow(cell_tbl),
+    n_cells = n_cells,
     n_matched_rows = n_m,
     n_unmatched_rows = n_rows - n_m,
     share_matched_rows = if (n_rows > 0L) n_m / n_rows else NA_real_,
-    n_matched_cells = sum(cell_tbl$.matched),
-    n_unmatched_cells = sum(!cell_tbl$.matched),
-    share_matched_cells = if (nrow(cell_tbl) > 0L) {
-      mean(cell_tbl$.matched)
+    n_matched_cells = n_matched_cells,
+    n_unmatched_cells = n_cells - n_matched_cells,
+    share_matched_cells = if (n_cells > 0L) {
+      n_matched_cells / n_cells
     } else {
       NA_real_
     },
@@ -1052,39 +1111,62 @@ diagnose_nh3_wind_driver <- function(
 }
 
 .nh3w_diag_by_class <- function(attached) {
+  n_rows <- nrow(attached)
   cls <- .nh3w_classify_wind(attached$windspeed_ms)
   tot_n <- sum(attached$n_input_t, na.rm = TRUE)
   levels <- c("nowind", "moderawind", "strongwind", "missing")
-  purrr::map_dfr(levels, function(lv) {
+  if (n_rows > 0L) {
+    cell_df <- tibble::new_tibble(
+      list(
+        lon = round(as.numeric(attached$lon), 2),
+        lat = round(as.numeric(attached$lat), 2),
+        year = as.integer(attached$year)
+      ),
+      nrow = n_rows
+    )
+    gid <- vctrs::vec_group_id(cell_df)
+    n_tot_cells <- max(gid)
+  } else {
+    gid <- integer()
+    n_tot_cells <- 0L
+  }
+  n_lv <- length(levels)
+  out_rows <- integer(n_lv)
+  out_cells <- integer(n_lv)
+  out_n <- numeric(n_lv)
+  out_share <- rep(NA_real_, n_lv)
+  out_mean <- rep(NA_real_, n_lv)
+  for (k in seq_len(n_lv)) {
+    lv <- levels[[k]]
     sel <- cls == lv
-    sub <- attached[sel, , drop = FALSE]
-    n_cells <- if (nrow(sub) == 0L) {
+    n_k <- sum(sel)
+    out_rows[[k]] <- n_k
+    out_cells[[k]] <- if (n_k == 0L) {
       0L
     } else {
-      nrow(dplyr::distinct(
-        dplyr::transmute(
-          sub,
-          lon = round(as.numeric(.data$lon), 2),
-          lat = round(as.numeric(.data$lat), 2),
-          year = as.integer(.data$year)
-        )
-      ))
+      sum(tabulate(gid[sel], nbins = n_tot_cells) > 0L)
     }
-    n_in <- sum(sub$n_input_t, na.rm = TRUE)
-    tibble::tibble(
-      wind_class = lv,
-      wind_factor = .nh3w_wind_factor(lv),
-      n_rows = nrow(sub),
-      n_cells = n_cells,
-      n_input_t = n_in,
-      share_n_input = if (tot_n > 0) n_in / tot_n else NA_real_,
-      mean_windspeed_ms = if (nrow(sub) > 0L && lv != "missing") {
-        mean(sub$windspeed_ms)
-      } else {
-        NA_real_
-      }
-    )
-  })
+    n_in <- sum(attached$n_input_t[sel], na.rm = TRUE)
+    out_n[[k]] <- n_in
+    if (tot_n > 0) {
+      out_share[[k]] <- n_in / tot_n
+    }
+    if (n_k > 0L && lv != "missing") {
+      out_mean[[k]] <- mean(attached$windspeed_ms[sel])
+    }
+  }
+  tibble::new_tibble(
+    list(
+      wind_class = levels,
+      wind_factor = .nh3w_wind_factor(levels),
+      n_rows = out_rows,
+      n_cells = out_cells,
+      n_input_t = out_n,
+      share_n_input = out_share,
+      mean_windspeed_ms = out_mean
+    ),
+    nrow = n_lv
+  )
 }
 
 .nh3w_diag_unmatched <- function(attached, aggregation) {
@@ -1096,13 +1178,26 @@ diagnose_nh3_wind_driver <- function(
     out$n_input_t <- double()
     return(tibble::as_tibble(out))
   }
-  attached[miss, c(key_cols, "n_input_t"), drop = FALSE] |>
-    dplyr::summarise(
-      n_rows = dplyr::n(),
-      n_input_t = sum(.data$n_input_t, na.rm = TRUE),
-      .by = dplyr::all_of(key_cols)
-    ) |>
-    dplyr::arrange(dplyr::desc(.data$n_input_t))
+  sub <- vctrs::vec_slice(attached[c(key_cols, "n_input_t")], miss)
+  key_df <- sub[key_cols]
+  gid <- vctrs::vec_group_id(key_df)
+  first_pos <- vctrs::vec_unique_loc(key_df)
+  n_grp <- length(first_pos)
+  n_rows_g <- tabulate(gid, nbins = n_grp)
+  dt <- data.table::data.table(.gid = gid, n_input_t = sub$n_input_t)
+  s_dt <- dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = ".gid",
+    .SDcols = "n_input_t"
+  ]
+  n_in_g <- numeric(n_grp)
+  n_in_g[s_dt$.gid] <- s_dt$n_input_t
+  out_dt <- data.table::setDT(c(
+    as.list(vctrs::vec_slice(key_df, first_pos)),
+    list(n_rows = n_rows_g, n_input_t = n_in_g)
+  ))
+  data.table::setorderv(out_dt, "n_input_t", -1L)
+  tibble::new_tibble(as.list(out_dt), nrow = n_grp)
 }
 
 .nh3w_diag_compare <- function(attached, constant_wind_ms) {
@@ -1267,42 +1362,58 @@ diagnose_nh3_wind_driver <- function(
   ipcc_total
 ) {
   n_in <- sum(sub$n_input_t, na.rm = TRUE)
-  scenarios <- c(
-    list(
-      lpjml_wind = sub$windspeed_ms,
-      missing_wind_nowind = rep(0, nrow(sub))
-    ),
-    rlang::set_names(
-      purrr::map(constant_wind_ms, \(v) rep(as.numeric(v), nrow(sub))),
-      paste0("constant_", constant_wind_ms, "ms")
-    )
+  base_nh3 <- calculate_nh3(sub, method = method, wind_source = "none")$nh3_n_t
+  is_org <- if (method == "manner_default") {
+    rep(TRUE, nrow(sub))
+  } else {
+    !sub$manner_fertiliser %in% .nh3w_synthetic_keys()
+  }
+  synth_total <- sum(base_nh3[!is_org])
+  org_base <- base_nh3[is_org]
+  org_wf <- .nh3w_wind_factor(.nh3w_classify_wind(sub$windspeed_ms[is_org]))
+  org_unit <- sum(org_base / org_wf)
+
+  scen_names <- c(
+    "lpjml_wind",
+    "missing_wind_nowind",
+    paste0("constant_", constant_wind_ms, "ms")
   )
-  totals <- purrr::map_dbl(scenarios, function(w_vec) {
-    df <- sub
-    df$windspeed_ms <- w_vec
-    sum(calculate_nh3(df, method = method, wind_source = "none")$nh3_n_t)
-  })
-  base <- totals[["lpjml_wind"]]
-  tibble::tibble(
-    method = method,
-    scope = scope,
-    wind_scenario = names(totals),
-    n_rows = nrow(sub),
-    n_input_t = n_in,
-    nh3_n_t = unname(totals),
-    implied_ef = if (n_in > 0) unname(totals) / n_in else NA_real_,
-    delta_vs_lpjml_t = unname(totals) - base,
-    pct_vs_lpjml = if (base > 0) {
-      100 * (unname(totals) - base) / base
-    } else {
-      NA_real_
-    },
-    delta_vs_ipcc_t = unname(totals) - ipcc_total,
-    pct_vs_ipcc = if (ipcc_total > 0) {
-      100 * (unname(totals) - ipcc_total) / ipcc_total
-    } else {
-      NA_real_
-    }
+  const_wf <- .nh3w_wind_factor(.nh3w_classify_wind(as.numeric(
+    constant_wind_ms
+  )))
+  totals <- c(
+    sum(base_nh3),
+    synth_total + org_unit * 1.0,
+    synth_total + org_unit * const_wf
+  )
+  base <- totals[[1L]]
+  tibble::new_tibble(
+    list(
+      method = rep(method, length(scen_names)),
+      scope = rep(scope, length(scen_names)),
+      wind_scenario = scen_names,
+      n_rows = rep(nrow(sub), length(scen_names)),
+      n_input_t = rep(n_in, length(scen_names)),
+      nh3_n_t = totals,
+      implied_ef = if (n_in > 0) {
+        totals / n_in
+      } else {
+        rep(NA_real_, length(totals))
+      },
+      delta_vs_lpjml_t = totals - base,
+      pct_vs_lpjml = if (base > 0) {
+        100 * (totals - base) / base
+      } else {
+        rep(NA_real_, length(totals))
+      },
+      delta_vs_ipcc_t = totals - ipcc_total,
+      pct_vs_ipcc = if (ipcc_total > 0) {
+        100 * (totals - ipcc_total) / ipcc_total
+      } else {
+        rep(NA_real_, length(totals))
+      }
+    ),
+    nrow = length(scen_names)
   )
 }
 

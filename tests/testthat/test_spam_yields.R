@@ -766,3 +766,105 @@ testthat::test_that(".read_spam_country_totals aborts on NAs, missing cells/crop
     "guestbook"
   )
 })
+
+testthat::test_that("read_spam_yields matches .spam_combine_variables on shuffled cells and carries no selfref", {
+  base <- withr::local_tempdir()
+  ext <- file.path(base, "2010", "extracted")
+  dir.create(ext, recursive = TRUE)
+  mk_tbl <- function(cells, v1, v2, suf) {
+    out <- tibble::tibble(
+      iso3 = rep("ESP", length(cells)),
+      alloc_key = sprintf("%08d", cells),
+      cell5m = cells,
+      x = -3.75 + cells * 0.5,
+      y = rep(40.25, length(cells)),
+      name_cntr = rep("Spain", length(cells)),
+      name_adm1 = rep("Madrid", length(cells)),
+      name_adm2 = rep("Center", length(cells))
+    )
+    out[[paste0("whea", suf)]] <- v1
+    out[[paste0("maiz", suf)]] <- v2
+    out
+  }
+  utils::write.csv(
+    mk_tbl(c(10L, 20L, 30L), c(1, 2, 3), c(4, 5, 6), "_i"),
+    file.path(ext, "spam_2010_harvested_area_i.csv"),
+    row.names = FALSE
+  )
+  utils::write.csv(
+    mk_tbl(c(10L, 20L, 30L), c(7, 8, 9), c(10, 11, 12), "_r"),
+    file.path(ext, "spam_2010_harvested_area_r.csv"),
+    row.names = FALSE
+  )
+  # Shuffled cell order and missing cell 30 in production.
+  utils::write.csv(
+    mk_tbl(c(20L, 10L), c(200, 100), c(500, 400), "_i"),
+    file.path(ext, "spam_2010_production_i.csv"),
+    row.names = FALSE
+  )
+  utils::write.csv(
+    mk_tbl(c(30L, 10L, 20L), c(900, 700, 800), c(1200, 1000, 1100), "_r"),
+    file.path(ext, "spam_2010_production_r.csv"),
+    row.names = FALSE
+  )
+  # Missing crop column (maiz_i) in irrigated yield.
+  yi <- mk_tbl(c(30L, 20L, 10L), c(30, 20, 10), c(0, 0, 0), "_i")
+  yi$maiz_i <- NULL
+  utils::write.csv(
+    yi,
+    file.path(ext, "spam_2010_yield_i.csv"),
+    row.names = FALSE
+  )
+  utils::write.csv(
+    mk_tbl(c(10L, 20L, 30L), c(70, 80, 90), c(100, 110, 120), "_r"),
+    file.path(ext, "spam_2010_yield_r.csv"),
+    row.names = FALSE
+  )
+
+  got <- whep::read_spam_yields("2010", dir = base)
+  resolved <- whep:::.resolve_spam_dir("2010", base)
+  ref_tables <- list(
+    harvested_area = whep:::.spam_read_variable(
+      "2010",
+      "harvested_area",
+      resolved
+    ),
+    production = whep:::.spam_read_variable("2010", "production", resolved),
+    yield = whep:::.spam_read_variable("2010", "yield", resolved)
+  )
+  ref <- whep:::.spam_combine_variables(ref_tables)
+
+  testthat::expect_null(attr(got, ".internal.selfref"))
+  testthat::expect_identical(got$cell5m, ref$cell5m)
+  testthat::expect_identical(got$spam_crop, ref$spam_crop)
+  testthat::expect_identical(got$technology, ref$technology)
+  testthat::expect_identical(got$harvested_area_ha, ref$harvested_area_ha)
+  testthat::expect_identical(got$production_t, ref$production_t)
+  testthat::expect_identical(got$yield_kg_ha, ref$yield_kg_ha)
+
+  # Restricted provenance carries through .spam_combine_variables().
+  ref_tables$production <- whep::whep_carry_access(
+    dplyr::mutate(ref_tables$production, data_access = "restricted")
+  )
+  comb_res <- whep:::.spam_combine_variables(ref_tables)
+  testthat::expect_identical(whep::whep_data_access(comb_res), "restricted")
+  testthat::expect_null(attr(comb_res, ".internal.selfref"))
+
+  # Identically ordered duplicate keys still abort.
+  dup <- tibble::tibble(
+    cell5m = c(1L, 1L),
+    technology = c("I", "I"),
+    spam_crop = c("whea", "whea"),
+    harvested_area_ha = c(1, 2),
+    production_t = c(3, 4),
+    yield_kg_ha = c(5, 6)
+  )
+  testthat::expect_error(
+    whep:::.spam_combine_variables(list(
+      harvested_area = dup,
+      production = dup,
+      yield = dup
+    )),
+    "Duplicate"
+  )
+})

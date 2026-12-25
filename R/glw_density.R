@@ -202,13 +202,15 @@ read_glw_density <- function(
   cli::cli_alert_info(
     "GLW3 {variant}: reading {length(wanted)} species from {.path {dir}}"
   )
-  purrr::map(
+  counts <- purrr::map(
     wanted,
     \(sp) .read_glw_species(sp, crosswalk, dir, variant)
   ) |>
-    dplyr::bind_rows() |>
-    .apply_glw_crosswalk(crosswalk) |>
-    dplyr::mutate(glw_variant = variant)
+    data.table::rbindlist()
+  counts_tbl <- tibble::new_tibble(as.list(counts), nrow = nrow(counts))
+  out <- .apply_glw_crosswalk(counts_tbl, crosswalk)
+  out$glw_variant <- rep(variant, nrow(out))
+  out
 }
 
 
@@ -420,10 +422,7 @@ read_glw_density <- function(
 # conversion.
 .read_glw_species <- function(sp, crosswalk, dir, variant) {
   rlang::check_installed("terra", "to read the GLW3 GeoTIFFs.")
-  code <- crosswalk |>
-    dplyr::filter(glw_species == sp) |>
-    dplyr::pull(glw_code) |>
-    unique()
+  code <- unique(crosswalk$glw_code[crosswalk$glw_species == sp])
   raster <- terra::rast(.glw_raster_path(dir, code, variant))
   fact <- .glw_agg_factor(terra::res(raster))
   .check_glw_alignment(raster)
@@ -434,11 +433,18 @@ read_glw_density <- function(
       na.rm = TRUE
     ) |>
     terra::as.data.frame(xy = TRUE, na.rm = TRUE)
-  names(cells) <- c("lon", "lat", "heads")
-  cells |>
-    tibble::as_tibble() |>
-    dplyr::filter(!is.na(heads), heads > 0) |>
-    dplyr::mutate(glw_species = sp)
+  heads <- cells[[3L]]
+  keep <- !is.na(heads) & heads > 0
+  n_keep <- sum(keep)
+  tibble::new_tibble(
+    list(
+      lon = cells[[1L]][keep],
+      lat = cells[[2L]][keep],
+      heads = heads[keep],
+      glw_species = rep(sp, n_keep)
+    ),
+    nrow = n_keep
+  )
 }
 
 
@@ -451,16 +457,51 @@ read_glw_density <- function(
     c("lon", "lat", "heads", "glw_species"),
     "counts"
   )
-  counts |>
-    dplyr::inner_join(
-      dplyr::select(crosswalk, glw_species, species_group),
-      by = "glw_species",
-      relationship = "many-to-many"
-    ) |>
-    dplyr::summarise(
-      density = sum(heads, na.rm = TRUE),
-      .by = c(lon, lat, species_group)
-    ) |>
-    dplyr::filter(density > 0) |>
-    dplyr::arrange(species_group, dplyr::desc(lat), lon)
+  cw_sp <- as.character(crosswalk$glw_species)
+  cw_grp <- as.character(crosswalk$species_group)
+  c_sp <- as.character(counts$glw_species)
+  by_sp <- split(cw_grp, cw_sp)
+  sp_names <- names(by_sp)
+  sp_id <- match(c_sp, sp_names)
+  keep_in <- !is.na(sp_id)
+  if (!any(keep_in)) {
+    empty <- tibble::tibble(
+      lon = double(),
+      lat = double(),
+      species_group = character(),
+      density = double()
+    )
+    return(whep_carry_access(empty, counts, crosswalk))
+  }
+  in_idx <- which(keep_in)
+  sp_hit <- sp_id[in_idx]
+  sp_n <- lengths(by_sp)
+  sp_off <- cumsum(c(0L, sp_n[-length(sp_n)]))
+  all_grps <- unlist(by_sp, use.names = FALSE)
+  counts_rep <- sp_n[sp_hit]
+  row_idx <- rep.int(in_idx, counts_rep)
+  tot <- length(row_idx)
+  n_hit <- length(in_idx)
+  starts <- cumsum(c(1L, counts_rep[-n_hit]))
+  within <- seq_len(tot) - rep.int(starts, counts_rep) + 1L
+  grp_vec <- all_grps[rep.int(sp_off[sp_hit], counts_rep) + within]
+
+  dt <- data.table::data.table(
+    lon = counts$lon[row_idx],
+    lat = counts$lat[row_idx],
+    species_group = grp_vec,
+    density = as.numeric(counts$heads[row_idx])
+  )
+  agg <- dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c("lon", "lat", "species_group"),
+    .SDcols = "density"
+  ]
+  pos <- !is.na(agg$density) & agg$density > 0
+  if (!all(pos)) {
+    agg <- agg[pos]
+  }
+  data.table::setorderv(agg, c("species_group", "lat", "lon"), c(1L, -1L, 1L))
+  out <- tibble::new_tibble(as.list(agg), nrow = nrow(agg))
+  whep_carry_access(out, counts, crosswalk)
 }

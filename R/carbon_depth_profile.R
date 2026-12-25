@@ -272,7 +272,11 @@ diagnose_soc_depth_profile <- function(
   )
   drv <- .cdp_resolve_kinetics_drivers(soc_tbl, kinetics, opts)
   if (nrow(soc_tbl) == 0L) {
-    return(.cdp_empty_diagnosis(soc_tbl))
+    return(whep_carry_access(
+      .cdp_empty_diagnosis(soc_tbl),
+      soc_tbl,
+      depth_stock_ratios
+    ))
   }
   groups <- .cdp_series_groups(soc_tbl, opts)
   stock_base <- as.numeric(soc_tbl[[opts$stock_col]])
@@ -297,7 +301,8 @@ diagnose_soc_depth_profile <- function(
     drv$method
   )
   out <- .cdp_attach_subsoil(out, stock_base, ratio_spec)
-  .cdp_attach_area_mass(out, opts)
+  out <- .cdp_attach_area_mass(out, opts)
+  whep_carry_access(out, soc_tbl, depth_stock_ratios)
 }
 
 # -- Input and column validators ----------------------------------------------
@@ -504,13 +509,13 @@ diagnose_soc_depth_profile <- function(
   }
   n_h <- length(shares)
   idx <- rep(seq_len(n_rows), each = n_h)
-  out <- tibble::as_tibble(tbl[idx, , drop = FALSE])
+  out <- vctrs::vec_slice(tibble::as_tibble(tbl), idx)
   h_shares <- rep(unname(shares), times = n_rows)
   out$depth_horizon <- rep(names(shares), times = n_rows)
   out$depth_share <- h_shares
   out$horizon_c_input <- as.numeric(out[[input_name]]) * h_shares
   out$method_depth_split <- rep("uniform_depth_shares", nrow(out))
-  out
+  whep_carry_access(out, tbl)
 }
 
 .cdp_expand_by_class <- function(tbl, shares_list, input_name, lu_name) {
@@ -521,20 +526,29 @@ diagnose_soc_depth_profile <- function(
     lu_name,
     "depth_shares"
   )
-  if (nrow(tbl) == 0L) {
+  n_rows <- nrow(tbl)
+  if (n_rows == 0L) {
     return(.cdp_empty_split(tbl))
   }
-  lu_vals <- as.character(tbl[[lu_name]])
-  matched <- shares_list[lu_vals]
-  idx <- rep(seq_len(nrow(tbl)), times = lengths(matched))
-  out <- tibble::as_tibble(tbl[idx, , drop = FALSE])
-  h_names <- unlist(lapply(matched, names), use.names = FALSE)
-  h_shares <- unlist(lapply(matched, unname), use.names = FALSE)
-  out$depth_horizon <- as.character(h_names)
-  out$depth_share <- as.numeric(h_shares)
-  out$horizon_c_input <- as.numeric(out[[input_name]]) * out$depth_share
-  out$method_depth_split <- rep("class_depth_shares", nrow(out))
-  out
+  cls_names <- names(shares_list)
+  cls_n <- lengths(shares_list)
+  cls_off <- cumsum(c(0L, cls_n[-length(cls_n)]))
+  all_names <- unlist(lapply(shares_list, names), use.names = FALSE)
+  all_shares <- as.numeric(unlist(shares_list, use.names = FALSE))
+  lu_id <- match(as.character(tbl[[lu_name]]), cls_names)
+  counts <- cls_n[lu_id]
+  idx <- rep.int(seq_len(n_rows), counts)
+  tot <- length(idx)
+  starts <- cumsum(c(1L, counts[-n_rows]))
+  within <- seq_len(tot) - rep.int(starts, counts) + 1L
+  flat_pos <- rep.int(cls_off[lu_id], counts) + within
+  h_shares <- all_shares[flat_pos]
+  out <- vctrs::vec_slice(tibble::as_tibble(tbl), idx)
+  out$depth_horizon <- all_names[flat_pos]
+  out$depth_share <- h_shares
+  out$horizon_c_input <- as.numeric(out[[input_name]]) * h_shares
+  out$method_depth_split <- rep("class_depth_shares", tot)
+  whep_carry_access(out, tbl)
 }
 
 .cdp_empty_split <- function(tbl) {
@@ -543,7 +557,7 @@ diagnose_soc_depth_profile <- function(
   out$depth_share <- numeric()
   out$horizon_c_input <- numeric()
   out$method_depth_split <- character()
-  out
+  whep_carry_access(out, tbl)
 }
 
 # -- Diagnostic options, shares, and stock ratios -----------------------------
@@ -930,7 +944,13 @@ diagnose_soc_depth_profile <- function(
   n_rows <- nrow(soc_tbl)
   has_year <- rlang::has_name(soc_tbl, opts$year_col)
   if (!has_year) {
-    return(list(has_year = FALSE, groups = as.list(seq_len(n_rows))))
+    return(list(
+      has_year = FALSE,
+      ord = seq_len(n_rows),
+      y_ord = integer(),
+      pos_slots = list(seq_len(n_rows)),
+      max_len = 1L
+    ))
   }
   yr <- soc_tbl[[opts$year_col]]
   ok_yr <- is.numeric(yr) && all(is.finite(yr) & yr == round(yr))
@@ -942,18 +962,10 @@ diagnose_soc_depth_profile <- function(
   }
   yr <- as.integer(yr)
   gcols <- .cdp_detect_group_cols(soc_tbl, opts)
-  raw_groups <- if (length(gcols) == 0L) {
-    list(seq_len(n_rows))
-  } else {
-    key <- do.call(
-      paste,
-      c(lapply(gcols, \(nm) as.character(soc_tbl[[nm]])), list(sep = "\r"))
-    )
-    unname(split(seq_len(n_rows), key))
-  }
-  ordered_groups <- lapply(raw_groups, function(idx) {
-    sub_yr <- yr[idx]
-    if (anyDuplicated(sub_yr)) {
+  if (length(gcols) == 0L) {
+    ord <- order(yr, method = "radix")
+    y_ord <- yr[ord]
+    if (n_rows > 1L && any(y_ord[-1L] == y_ord[-n_rows])) {
       cli::cli_abort(
         c(
           "Duplicate values in {.field {opts$year_col}} within a trajectory series.",
@@ -962,9 +974,39 @@ diagnose_soc_depth_profile <- function(
         class = "whep_cdp_duplicate_year"
       )
     }
-    idx[order(sub_yr)]
-  })
-  list(has_year = TRUE, years = yr, groups = ordered_groups)
+    return(list(
+      has_year = TRUE,
+      ord = ord,
+      y_ord = y_ord,
+      pos_slots = as.list(seq_len(n_rows)),
+      max_len = n_rows
+    ))
+  }
+  gid <- vctrs::vec_group_id(soc_tbl[gcols])
+  ord <- order(gid, yr, method = "radix")
+  g_ord <- gid[ord]
+  y_ord <- yr[ord]
+  same_g <- if (n_rows > 1L) g_ord[-1L] == g_ord[-n_rows] else logical()
+  if (n_rows > 1L && any(same_g & y_ord[-1L] == y_ord[-n_rows])) {
+    cli::cli_abort(
+      c(
+        "Duplicate values in {.field {opts$year_col}} within a trajectory series.",
+        i = "Specify trajectory key columns via {.code options$group_cols}."
+      ),
+      class = "whep_cdp_duplicate_year"
+    )
+  }
+  starts <- which(c(TRUE, !same_g))
+  lens <- diff(c(starts, n_rows + 1L))
+  pos <- seq_len(n_rows) - rep.int(starts, lens) + 1L
+  pos_slots <- unname(split(seq_len(n_rows), pos))
+  list(
+    has_year = TRUE,
+    ord = ord,
+    y_ord = y_ord,
+    pos_slots = pos_slots,
+    max_len = length(pos_slots)
+  )
 }
 
 .cdp_detect_group_cols <- function(soc_tbl, opts) {
@@ -1035,24 +1077,47 @@ diagnose_soc_depth_profile <- function(
   }
   eq_base <- ifelse(rate > 0, c_in / rate, 0)
   eq_adj <- eq_base * f_top
-  series_vals <- lapply(groups$groups, function(idx) {
-    dts <- if (groups$has_year && length(idx) > 1L) {
-      diff(groups$years[idx])
-    } else {
-      integer()
+  n <- length(stock_base)
+  ord <- groups$ord
+  pos_slots <- groups$pos_slots
+  adj_stock <- numeric(n)
+  d_slot <- numeric(n)
+  s1 <- pos_slots[[1L]]
+  r1 <- ord[s1]
+  d0 <- if (identical(opts$init_mode, "scaled_equilibrium")) {
+    (f_top[r1] - 1) * stock_base[r1]
+  } else {
+    numeric(length(r1))
+  }
+  adj_stock[r1] <- pmax(stock_base[r1] + d0, 0)
+  d_slot[s1] <- d0
+  if (groups$max_len > 1L) {
+    y_ord <- groups$y_ord
+    for (p in seq.int(2L, groups$max_len)) {
+      next_s <- pos_slots[[p]]
+      prev_s <- next_s - 1L
+      prev_r <- ord[prev_s]
+      next_r <- ord[next_s]
+      prev_d <- d_slot[prev_s]
+      k <- rate[prev_r]
+      delta_in <- (f_top[prev_r] - 1) * c_in[prev_r]
+      dt <- y_ord[next_s] - y_ord[prev_s]
+      zero_k <- k == 0
+      next_d <- numeric(length(next_s))
+      if (any(zero_k)) {
+        next_d[zero_k] <- prev_d[zero_k] + delta_in[zero_k] * dt[zero_k]
+      }
+      if (any(!zero_k)) {
+        kn <- k[!zero_k]
+        d_eq <- delta_in[!zero_k] / kn
+        next_d[!zero_k] <- d_eq +
+          (prev_d[!zero_k] - d_eq) * (1 - kn)^dt[!zero_k]
+      }
+      adj_next <- pmax(stock_base[next_r] + next_d, 0)
+      d_slot[next_s] <- adj_next - stock_base[next_r]
+      adj_stock[next_r] <- adj_next
     }
-    .cdp_first_order_series(
-      stock_base[idx],
-      c_in[idx],
-      f_top[idx],
-      rate[idx],
-      dts,
-      opts$init_mode
-    )
-  })
-  flat_idx <- unlist(groups$groups, use.names = FALSE)
-  adj_stock <- numeric(length(stock_base))
-  adj_stock[flat_idx] <- unlist(series_vals, use.names = FALSE)
+  }
   list(
     decay_rate = rate,
     eq_base = eq_base,
@@ -1061,78 +1126,133 @@ diagnose_soc_depth_profile <- function(
   )
 }
 
-.cdp_first_order_series <- function(
-  stock_s,
-  c_in_s,
-  f_top_s,
-  rate_s,
-  dts,
-  init_mode
-) {
-  d0 <- if (identical(init_mode, "scaled_equilibrium")) {
-    (f_top_s[1L] - 1) * stock_s[1L]
-  } else {
-    0
-  }
-  n_s <- length(stock_s)
-  if (n_s == 1L) {
-    return(pmax(stock_s + d0, 0))
-  }
-  step_idx <- seq_len(n_s - 1L)
-  shifts <- purrr::accumulate(
-    step_idx,
-    function(prev_d, j) {
-      k <- rate_s[j]
-      delta_in <- (f_top_s[j] - 1) * c_in_s[j]
-      dt <- dts[j]
-      next_d <- if (k == 0) {
-        prev_d + delta_in * dt
-      } else {
-        d_eq <- delta_in / k
-        d_eq + (prev_d - d_eq) * (1 - k)^dt
-      }
-      adj_next <- max(stock_s[j + 1L] + next_d, 0)
-      adj_next - stock_s[j + 1L]
-    },
-    .init = d0
-  )
-  pmax(stock_s + shifts, 0)
-}
-
 .cdp_march_rothc <- function(stock_base, c_in, f_top, drv, groups, opts) {
+  rates <- .soc_rates("rothc", c("dpm", "rpm", "bio", "hum"))
+  init_fracs <- .soc_rates_named("rothc", "init_active_fraction")
+  ratio <- .soc_param("rothc", "input", "dpm_rpm_ratio")
+  frac_dpm <- ratio / (1 + ratio)
+  frac_rpm <- 1 - frac_dpm
+
   active_eq_base <- .cdp_rothc_active_eq(
     c_in,
     drv$climate_modifier,
-    drv$clay_pct
+    drv$clay_pct,
+    rates = rates,
+    frac_dpm = frac_dpm
   )
   active_eq_adj <- active_eq_base * f_top
-  series_res <- lapply(groups$groups, function(idx) {
-    dts <- if (groups$has_year && length(idx) > 1L) {
-      diff(groups$years[idx])
-    } else {
-      integer()
+
+  n <- length(stock_base)
+  ord <- groups$ord
+  pos_slots <- groups$pos_slots
+  iom_slot <- numeric(n)
+  iom_vec <- numeric(n)
+  adj_stock <- numeric(n)
+  dpm_b <- numeric(n)
+  rpm_b <- numeric(n)
+  bio_b <- numeric(n)
+  hum_b <- numeric(n)
+  dpm_a <- numeric(n)
+  rpm_a <- numeric(n)
+  bio_a <- numeric(n)
+  hum_a <- numeric(n)
+
+  s1 <- pos_slots[[1L]]
+  r1 <- ord[s1]
+  iom1 <- 0.049 * stock_base[r1]^1.139
+  active0 <- pmax(stock_base[r1] - iom1, 0)
+  iom_slot[s1] <- iom1
+  iom_vec[r1] <- iom1
+  dpm_b[s1] <- active0 * init_fracs[["dpm"]]
+  rpm_b[s1] <- active0 * init_fracs[["rpm"]]
+  bio_b[s1] <- active0 * init_fracs[["bio"]]
+  hum_b[s1] <- active0 * init_fracs[["hum"]]
+  if (identical(opts$init_mode, "scaled_equilibrium")) {
+    f1 <- f_top[r1]
+    dpm_a[s1] <- dpm_b[s1] * f1
+    rpm_a[s1] <- rpm_b[s1] * f1
+    bio_a[s1] <- bio_b[s1] * f1
+    hum_a[s1] <- hum_b[s1] * f1
+  } else {
+    dpm_a[s1] <- dpm_b[s1]
+    rpm_a[s1] <- rpm_b[s1]
+    bio_a[s1] <- bio_b[s1]
+    hum_a[s1] <- hum_b[s1]
+  }
+  shift1 <- (dpm_a[s1] + rpm_a[s1] + bio_a[s1] + hum_a[s1]) -
+    (dpm_b[s1] + rpm_b[s1] + bio_b[s1] + hum_b[s1])
+  adj_stock[r1] <- pmax(stock_base[r1] + shift1, 0)
+
+  if (groups$max_len > 1L) {
+    y_ord <- groups$y_ord
+    r_dpm <- rates[["dpm"]]
+    r_rpm <- rates[["rpm"]]
+    r_bio <- rates[["bio"]]
+    r_hum <- rates[["hum"]]
+    r_max <- max(rates)
+    for (p in seq.int(2L, groups$max_len)) {
+      next_s <- pos_slots[[p]]
+      prev_s <- next_s - 1L
+      prev_r <- ord[prev_s]
+      next_r <- ord[next_s]
+      iom_slot[next_s] <- iom_slot[prev_s]
+      iom_vec[next_r] <- iom_slot[next_s]
+      dts <- y_ord[next_s] - y_ord[prev_s]
+      cm <- drv$climate_modifier[prev_r]
+      clay <- drv$clay_pct[prev_r]
+      inp_b <- c_in[prev_r]
+      inp_a <- inp_b * f_top[prev_r]
+      x <- 1.67 * (1.85 + 1.60 * exp(-0.0786 * clay))
+      f_bio <- 0.46 / (x + 0.46 + 0.54)
+      f_hum <- 0.54 / (x + 0.46 + 0.54)
+      n_sub <- pmax(1L, as.integer(ceiling(r_max * cm * (1 / 12))))
+      step_dt <- (1 / 12) / n_sub
+      fd_dpm <- 1 - exp(-r_dpm * cm * step_dt)
+      fd_rpm <- 1 - exp(-r_rpm * cm * step_dt)
+      fd_bio <- 1 - exp(-r_bio * cm * step_dt)
+      fd_hum <- 1 - exp(-r_hum * cm * step_dt)
+      cd_b <- inp_b / 12 * frac_dpm / n_sub
+      cr_b <- inp_b / 12 * frac_rpm / n_sub
+      cd_a <- inp_a / 12 * frac_dpm / n_sub
+      cr_a <- inp_a / 12 * frac_rpm / n_sub
+      n_steps <- 12L * dts * n_sub
+
+      adv <- .cdp_rothc_step_vec(
+        pools = list(
+          db = dpm_b[prev_s],
+          rb = rpm_b[prev_s],
+          bb = bio_b[prev_s],
+          hb = hum_b[prev_s],
+          da = dpm_a[prev_s],
+          ra = rpm_a[prev_s],
+          ba = bio_a[prev_s],
+          ha = hum_a[prev_s]
+        ),
+        dec = list(
+          fd_d = fd_dpm,
+          fd_r = fd_rpm,
+          fd_b = fd_bio,
+          fd_h = fd_hum,
+          f_bio = f_bio,
+          f_hum = f_hum
+        ),
+        inp = list(cd_b = cd_b, cr_b = cr_b, cd_a = cd_a, cr_a = cr_a),
+        n_steps = n_steps
+      )
+      dpm_b[next_s] <- adv$db
+      rpm_b[next_s] <- adv$rb
+      bio_b[next_s] <- adv$bb
+      hum_b[next_s] <- adv$hb
+      dpm_a[next_s] <- adv$da
+      rpm_a[next_s] <- adv$ra
+      bio_a[next_s] <- adv$ba
+      hum_a[next_s] <- adv$ha
+      shifts <- (adv$da + adv$ra + adv$ba + adv$ha) -
+        (adv$db + adv$rb + adv$bb + adv$hb)
+      adj_stock[next_r] <- pmax(stock_base[next_r] + shifts, 0)
     }
-    .cdp_rothc_series(
-      stock_base[idx],
-      c_in[idx],
-      f_top[idx],
-      drv$clay_pct[idx],
-      drv$climate_modifier[idx],
-      dts,
-      opts$init_mode
-    )
-  })
-  flat_idx <- unlist(groups$groups, use.names = FALSE)
-  iom_vec <- numeric(length(stock_base))
-  adj_stock <- numeric(length(stock_base))
-  iom_vec[flat_idx] <- unlist(
-    lapply(series_res, `[[`, "iom"),
-    use.names = FALSE
-  )
-  adj_stock[flat_idx] <- unlist(
-    lapply(series_res, `[[`, "adj_stock"),
-    use.names = FALSE
-  )
+  }
+
   eq_base <- active_eq_base + iom_vec
   eq_adj <- active_eq_adj + iom_vec
   decay_rate <- ifelse(eq_base > 0, c_in / eq_base, 0)
@@ -1144,98 +1264,109 @@ diagnose_soc_depth_profile <- function(
   )
 }
 
-.cdp_rothc_active_eq <- function(input, climate_modifier, clay_pct) {
-  rates <- .soc_rates("rothc", c("dpm", "rpm", "bio", "hum"))
+.cdp_rothc_step_block <- function(p, d, c_in, n_steps) {
+  db <- p$db
+  rb <- p$rb
+  bb <- p$bb
+  hb <- p$hb
+  da <- p$da
+  ra <- p$ra
+  ba <- p$ba
+  ha <- p$ha
+  fd_d <- d$fd_d
+  fd_r <- d$fd_r
+  fd_b <- d$fd_b
+  fd_h <- d$fd_h
+  fb <- d$f_bio
+  fh <- d$f_hum
+  cd_b <- c_in$cd_b
+  cr_b <- c_in$cr_b
+  cd_a <- c_in$cd_a
+  cr_a <- c_in$cr_a
+  for (s_i in seq_len(n_steps)) {
+    dd <- db * fd_d
+    dr <- rb * fd_r
+    dbi <- bb * fd_b
+    dh <- hb * fd_h
+    td <- dd + dr + dbi + dh
+    db <- db - dd + cd_b
+    rb <- rb - dr + cr_b
+    bb <- bb - dbi + td * fb
+    hb <- hb - dh + td * fh
+
+    dd <- da * fd_d
+    dr <- ra * fd_r
+    dbi <- ba * fd_b
+    dh <- ha * fd_h
+    td <- dd + dr + dbi + dh
+    da <- da - dd + cd_a
+    ra <- ra - dr + cr_a
+    ba <- ba - dbi + td * fb
+    ha <- ha - dh + td * fh
+  }
+  list(
+    db = db,
+    rb = rb,
+    bb = bb,
+    hb = hb,
+    da = da,
+    ra = ra,
+    ba = ba,
+    ha = ha
+  )
+}
+
+.cdp_rothc_step_vec <- function(pools, dec, inp, n_steps) {
+  u_steps <- unique(n_steps)
+  if (length(u_steps) == 1L) {
+    return(.cdp_rothc_step_block(pools, dec, inp, u_steps))
+  }
+  out <- pools
+  for (ns in u_steps) {
+    m <- which(n_steps == ns)
+    blk <- .cdp_rothc_step_block(
+      lapply(pools, `[`, m),
+      lapply(dec, `[`, m),
+      lapply(inp, `[`, m),
+      ns
+    )
+    for (nm in names(out)) {
+      out[[nm]][m] <- blk[[nm]]
+    }
+  }
+  out
+}
+
+.cdp_rothc_active_eq <- function(
+  input,
+  climate_modifier,
+  clay_pct,
+  rates = NULL,
+  frac_dpm = NULL
+) {
+  rates <- rates %||% .soc_rates("rothc", c("dpm", "rpm", "bio", "hum"))
+  if (is.null(frac_dpm)) {
+    ratio <- .soc_param("rothc", "input", "dpm_rpm_ratio")
+    frac_dpm <- ratio / (1 + ratio)
+  }
+  frac_rpm <- 1 - frac_dpm
+  x <- 1.67 * (1.85 + 1.60 * exp(-0.0786 * clay_pct))
+  frac_bio <- 0.46 / (x + 0.46 + 0.54)
+  frac_hum <- 0.54 / (x + 0.46 + 0.54)
   n_sub <- .rothc_substeps(rates, climate_modifier, 1 / 12)
   step_dt <- 1 / (12 * n_sub)
-  splits <- .rothc_splits(clay_pct)
-  c_dpm <- input / 12 * splits$frac_dpm / n_sub
-  c_rpm <- input / 12 * splits$frac_rpm / n_sub
+  c_dpm <- input / 12 * frac_dpm / n_sub
+  c_rpm <- input / 12 * frac_rpm / n_sub
   dpm <- c_dpm / (1 - exp(-rates[["dpm"]] * climate_modifier * step_dt))
   rpm <- c_rpm / (1 - exp(-rates[["rpm"]] * climate_modifier * step_dt))
-  total_dec <- (c_dpm + c_rpm) / (1 - splits$frac_bio - splits$frac_hum)
+  total_dec <- (c_dpm + c_rpm) / (1 - frac_bio - frac_hum)
   bio <- total_dec *
-    splits$frac_bio /
+    frac_bio /
     (1 - exp(-rates[["bio"]] * climate_modifier * step_dt))
   hum <- total_dec *
-    splits$frac_hum /
+    frac_hum /
     (1 - exp(-rates[["hum"]] * climate_modifier * step_dt))
   dpm + rpm + bio + hum
-}
-
-.cdp_rothc_series <- function(
-  stock_s,
-  c_in_s,
-  f_top_s,
-  clay_s,
-  cm_s,
-  dts,
-  init_mode
-) {
-  iom <- 0.049 * stock_s[1L]^1.139
-  active_0 <- max(stock_s[1L] - iom, 0)
-  pools_base <- .rothc_init_pools(active_0)
-  pools_adj <- if (identical(init_mode, "scaled_equilibrium")) {
-    lapply(pools_base, \(p) p * f_top_s[1L])
-  } else {
-    pools_base
-  }
-  rates <- .soc_rates("rothc", c("dpm", "rpm", "bio", "hum"))
-  n_s <- length(stock_s)
-  if (n_s == 1L) {
-    shift_0 <- sum(unlist(pools_adj)) - sum(unlist(pools_base))
-    return(list(iom = iom, adj_stock = max(stock_s[1L] + shift_0, 0)))
-  }
-  states <- purrr::accumulate(
-    seq_len(n_s - 1L),
-    function(st, j) {
-      n_months <- 12L * dts[j]
-      list(
-        base = .cdp_rothc_advance(
-          st$base,
-          rates,
-          clay_s[j],
-          c_in_s[j],
-          cm_s[j],
-          n_months
-        ),
-        adj = .cdp_rothc_advance(
-          st$adj,
-          rates,
-          clay_s[j],
-          c_in_s[j] * f_top_s[j],
-          cm_s[j],
-          n_months
-        )
-      )
-    },
-    .init = list(base = pools_base, adj = pools_adj)
-  )
-  shifts <- purrr::map_dbl(
-    states,
-    \(st) sum(unlist(st$adj)) - sum(unlist(st$base))
-  )
-  list(
-    iom = rep(iom, n_s),
-    adj_stock = pmax(stock_s + shifts, 0)
-  )
-}
-
-.cdp_rothc_advance <- function(pools, rates, clay_pct, input, cm, n_months) {
-  splits <- .rothc_splits(clay_pct)
-  dt <- 1 / 12
-  n_sub <- .rothc_substeps(rates, cm, dt)
-  step <- list(
-    c_in_dpm = input / 12 * splits$frac_dpm / n_sub,
-    c_in_rpm = input / 12 * splits$frac_rpm / n_sub,
-    dt = dt / n_sub,
-    n_sub = n_sub
-  )
-  purrr::reduce(
-    seq_len(n_months),
-    \(s, step_i) .rothc_step(s, rates, splits, cm, step),
-    .init = pools
-  )
 }
 
 # -- Output assembly and subsoil extrapolation --------------------------------
@@ -1299,7 +1430,7 @@ diagnose_soc_depth_profile <- function(
     n_rows <- nrow(out)
     n_d <- nrow(tbl_r)
     idx <- rep(seq_len(n_rows), each = n_d)
-    exp_out <- tibble::as_tibble(out[idx, , drop = FALSE])
+    exp_out <- vctrs::vec_slice(out, idx)
     r <- rep(as.numeric(tbl_r$topsoil_stock_ratio), times = n_rows)
     s <- rep(stock_base, each = n_d)
     exp_out$profile_depth <- rep(tbl_r$profile_depth, times = n_rows)
@@ -1314,24 +1445,28 @@ diagnose_soc_depth_profile <- function(
 .cdp_expand_subsoil_by_class <- function(out, stock_base, ratio_spec) {
   tbl_r <- ratio_spec$table
   lu_name <- ratio_spec$lu_name
-  by_cls <- split(tbl_r, as.character(tbl_r[[lu_name]]))
-  lu_vals <- as.character(out[[lu_name]])
-  matched <- by_cls[lu_vals]
-  counts <- vapply(matched, nrow, integer(1L))
-  idx <- rep(seq_len(nrow(out)), times = counts)
-  exp_out <- tibble::as_tibble(out[idx, , drop = FALSE])
-  depths <- unlist(lapply(matched, `[[`, "profile_depth"), use.names = FALSE)
-  ratios <- unlist(
-    lapply(matched, `[[`, "topsoil_stock_ratio"),
-    use.names = FALSE
-  )
+  n_rows <- nrow(out)
+  by_cls <- split(seq_len(nrow(tbl_r)), as.character(tbl_r[[lu_name]]))
+  cls_names <- names(by_cls)
+  cls_n <- lengths(by_cls)
+  cls_off <- cumsum(c(0L, cls_n[-length(cls_n)]))
+  flat_r <- unlist(by_cls, use.names = FALSE)
+  all_depths <- as.character(tbl_r$profile_depth[flat_r])
+  all_ratios <- as.numeric(tbl_r$topsoil_stock_ratio[flat_r])
+  lu_id <- match(as.character(out[[lu_name]]), cls_names)
+  counts <- cls_n[lu_id]
+  idx <- rep.int(seq_len(n_rows), counts)
+  tot <- length(idx)
+  starts <- cumsum(c(1L, counts[-n_rows]))
+  within <- seq_len(tot) - rep.int(starts, counts) + 1L
+  flat_pos <- rep.int(cls_off[lu_id], counts) + within
+  r <- all_ratios[flat_pos]
   s <- stock_base[idx]
-  exp_out$profile_depth <- as.character(depths)
-  exp_out$topsoil_stock_ratio <- as.numeric(ratios)
-  exp_out$implied_profile_stock_mgc_ha <- s / exp_out$topsoil_stock_ratio
-  exp_out$unmodelled_subsoil_mgc_ha <- s *
-    (1 - exp_out$topsoil_stock_ratio) /
-    exp_out$topsoil_stock_ratio
+  exp_out <- vctrs::vec_slice(out, idx)
+  exp_out$profile_depth <- all_depths[flat_pos]
+  exp_out$topsoil_stock_ratio <- r
+  exp_out$implied_profile_stock_mgc_ha <- s / r
+  exp_out$unmodelled_subsoil_mgc_ha <- s * (1 - r) / r
   exp_out
 }
 

@@ -698,3 +698,47 @@ testthat::test_that("diagnose_nh3_wind_driver handles mixed synthetic+organic an
   ex <- whep::diagnose_nh3_wind_driver(example = TRUE)
   testthat::expect_gt(nrow(ex$comparison), 0L)
 })
+
+testthat::test_that("attach_nh3_windspeed and diagnose_nh3_wind_driver preserve restricted access and symmetric tie order", {
+  x_res <- whep::whep_carry_access(
+    dplyr::mutate(.nh3w_test_organic_rows(), data_access = "restricted")
+  )
+  w_pub <- .nh3w_test_wind()
+  w_res <- whep::whep_carry_access(
+    dplyr::mutate(w_pub, data_access = "restricted")
+  )
+
+  att_x <- whep::attach_nh3_windspeed(
+    x_res,
+    wind = w_pub,
+    options = list(missing_policy = "nearest_cell")
+  )
+  att_w <- whep::attach_nh3_windspeed(
+    .nh3w_test_organic_rows(),
+    wind = w_res,
+    options = list(missing_policy = "keep_na")
+  )
+  testthat::expect_identical(whep::whep_data_access(att_x), "restricted")
+  testthat::expect_identical(whep::whep_data_access(att_w), "restricted")
+  testthat::expect_null(attr(att_x, ".internal.selfref"))
+  testthat::expect_null(attr(att_w, ".internal.selfref"))
+
+  diag_res <- whep::diagnose_nh3_wind_driver(x_res, wind = w_pub)
+  for (nm in names(diag_res)) {
+    testthat::expect_identical(
+      whep::whep_data_access(diag_res[[nm]]),
+      "restricted"
+    )
+    testthat::expect_null(attr(diag_res[[nm]], ".internal.selfref"))
+  }
+
+  # Exact symmetric grid tie picks the first donor in input order.
+  lacking <- tibble::tibble(.nh3w_lon = 0, .nh3w_lat = 40)
+  donors <- tibble::tibble(
+    .nh3w_lon = c(-0.5, 0.5),
+    .nh3w_lat = c(40, 40),
+    windspeed_ms = c(3.3, 7.7)
+  )
+  near <- whep:::.nh3w_nearest_coords(lacking, donors)
+  testthat::expect_identical(near$windspeed_ms, 3.3)
+})

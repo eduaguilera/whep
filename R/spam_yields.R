@@ -122,34 +122,33 @@ read_spam_yields <- function(
   }
   vintage <- rlang::arg_match(vintage)
   resolved <- .resolve_spam_dir(vintage, dir)
-  vars <- c("harvested_area", "production", "yield")
-  tables <- purrr::map(vars, \(v) .spam_read_variable(vintage, v, resolved))
-  names(tables) <- vars
-  .spam_combine_variables(tables) |>
-    dplyr::rename(lon = "x", lat = "y") |>
-    dplyr::mutate(
-      vintage = vintage,
-      method_spam_source = resolved$origin
-    ) |>
-    dplyr::relocate(
-      "cell5m",
-      "lon",
-      "lat",
-      "iso3",
-      "name_cntr",
-      "name_adm1",
-      "name_adm2",
-      "alloc_key",
-      "spam_crop",
-      "technology",
-      "harvested_area_ha",
-      "production_t",
-      "yield_kg_ha",
-      "vintage",
-      "method_spam_source"
-    ) |>
-    tibble::as_tibble() |>
-    attach_provenance(.spam_provenance(vintage, resolved))
+  parts <- purrr::map(
+    c("I", "R"),
+    \(tech) .spam_read_tech_combined(vintage, tech, resolved)
+  )
+  combined <- data.table::rbindlist(parts)
+  n_out <- nrow(combined)
+  out <- tibble::new_tibble(
+    list(
+      cell5m = combined$cell5m,
+      lon = combined$x,
+      lat = combined$y,
+      iso3 = combined$iso3,
+      name_cntr = combined$name_cntr,
+      name_adm1 = combined$name_adm1,
+      name_adm2 = combined$name_adm2,
+      alloc_key = combined$alloc_key,
+      spam_crop = combined$spam_crop,
+      technology = combined$technology,
+      harvested_area_ha = combined$harvested_area_ha,
+      production_t = combined$production_t,
+      yield_kg_ha = combined$yield_kg_ha,
+      vintage = rep(vintage, n_out),
+      method_spam_source = rep(resolved$origin, n_out)
+    ),
+    nrow = n_out
+  )
+  attach_provenance(out, .spam_provenance(vintage, resolved))
 }
 
 # ---- Private helpers --------------------------------------------------
@@ -395,20 +394,31 @@ read_spam_yields <- function(
   }
   data.table::set(dt, j = "year", value = rep.int(as.integer(year), nrow(dt)))
   wide <- dt[, lapply(.SD, sum), by = c("iso3", "year"), .SDcols = crop_cols]
+  stripped <- .spam_strip_suffix(crop_cols, suffix)
+  can_rename <- !any(stripped %in% c("iso3", "year")) &&
+    !anyDuplicated(stripped)
+  if (can_rename) {
+    data.table::setnames(wide, old = crop_cols, new = stripped)
+    measure_cols <- stripped
+  } else {
+    measure_cols <- crop_cols
+  }
   long <- data.table::melt(
     wide,
     id.vars = c("iso3", "year"),
-    measure.vars = crop_cols,
+    measure.vars = measure_cols,
     variable.name = "spam_crop",
     value.name = value_col,
     variable.factor = FALSE
   )
-  data.table::set(
-    long,
-    j = "spam_crop",
-    value = .spam_strip_suffix(long$spam_crop, suffix)
-  )
-  tibble::as_tibble(long)
+  if (!can_rename) {
+    data.table::set(
+      long,
+      j = "spam_crop",
+      value = .spam_strip_suffix(long$spam_crop, suffix)
+    )
+  }
+  tibble::new_tibble(as.list(long), nrow = nrow(long))
 }
 
 .spam_prod_country_long <- function(
@@ -497,6 +507,96 @@ read_spam_yields <- function(
     dplyr::mutate(technology = tech)
 }
 
+.spam_align_wide_var <- function(path, tech, ha_cell5m, h_crops) {
+  v_cols <- .spam_member_crop_cols(path, tech)
+  suffix <- .spam_tech_suffix(tech)
+  dt <- .spam_fread_quiet(
+    path,
+    select = c("cell5m", v_cols),
+    colClasses = list(numeric = v_cols)
+  )
+  .spam_check_unique_cells(dt$cell5m, path)
+  v_crops <- .spam_strip_suffix(v_cols, suffix)
+  col_pos <- match(h_crops, v_crops)
+  row_idx <- if (identical(dt$cell5m, ha_cell5m)) {
+    NULL
+  } else {
+    match(ha_cell5m, dt$cell5m)
+  }
+  n_pix <- length(ha_cell5m)
+  n_c <- length(h_crops)
+  out <- rep(NA_real_, n_pix * n_c)
+  pix_seq <- seq_len(n_pix)
+  for (k in seq_len(n_c)) {
+    vc <- col_pos[[k]]
+    if (!is.na(vc)) {
+      col_v <- dt[[v_cols[[vc]]]]
+      off <- (k - 1L) * n_pix
+      out[off + pix_seq] <- if (is.null(row_idx)) col_v else col_v[row_idx]
+    }
+  }
+  out
+}
+
+.spam_read_tech_combined <- function(
+  vintage,
+  tech,
+  resolved,
+  download = .spam_download_zip
+) {
+  id_cols <- .spam_full_id_cols()
+  h_path <- .spam_locate_member(
+    resolved,
+    vintage,
+    "harvested_area",
+    tech,
+    download
+  )
+  p_path <- .spam_locate_member(resolved, vintage, "production", tech, download)
+  y_path <- .spam_locate_member(resolved, vintage, "yield", tech, download)
+
+  h_cols <- .spam_member_crop_cols(h_path, tech)
+  suffix <- .spam_tech_suffix(tech)
+  h_crops <- .spam_strip_suffix(h_cols, suffix)
+  h_dt <- .spam_fread_quiet(
+    h_path,
+    select = c(id_cols, h_cols),
+    colClasses = list(numeric = h_cols)
+  )
+  .spam_check_unique_cells(h_dt$cell5m, h_path)
+  ha_cell5m <- h_dt$cell5m
+
+  prod_vec <- .spam_align_wide_var(p_path, tech, ha_cell5m, h_crops)
+  yield_vec <- .spam_align_wide_var(y_path, tech, ha_cell5m, h_crops)
+
+  can_rename <- !any(h_crops %in% id_cols) && !anyDuplicated(h_crops)
+  if (can_rename) {
+    data.table::setnames(h_dt, old = h_cols, new = h_crops)
+    measure_cols <- h_crops
+  } else {
+    measure_cols <- h_cols
+  }
+  long <- data.table::melt(
+    h_dt,
+    id.vars = id_cols,
+    measure.vars = measure_cols,
+    variable.name = "spam_crop",
+    value.name = "harvested_area_ha",
+    variable.factor = FALSE
+  )
+  if (!can_rename) {
+    data.table::set(
+      long,
+      j = "spam_crop",
+      value = .spam_strip_suffix(long$spam_crop, suffix)
+    )
+  }
+  data.table::set(long, j = "technology", value = rep(tech, nrow(long)))
+  data.table::set(long, j = "production_t", value = prod_vec)
+  data.table::set(long, j = "yield_kg_ha", value = yield_vec)
+  long
+}
+
 # One technology's long table for one variable: `id_cols` are read verbatim
 # (untransformed except x/y renamed by the caller), the matching `_i`/`_r`
 # crop columns are pivoted to (spam_crop, <value_col>).
@@ -508,17 +608,31 @@ read_spam_yields <- function(
     select = c(id_cols, tech_crop_cols),
     colClasses = list(numeric = tech_crop_cols)
   )
+  stripped <- .spam_strip_suffix(tech_crop_cols, suffix)
+  can_rename <- !any(stripped %in% id_cols) && !anyDuplicated(stripped)
+  if (can_rename) {
+    data.table::setnames(dt, old = tech_crop_cols, new = stripped)
+    measure_cols <- stripped
+  } else {
+    measure_cols <- tech_crop_cols
+  }
   long <- data.table::melt(
     dt,
     id.vars = id_cols,
-    measure.vars = tech_crop_cols,
+    measure.vars = measure_cols,
     variable.name = "spam_crop",
     value.name = value_col,
     variable.factor = FALSE
   )
-  long[, spam_crop := .spam_strip_suffix(spam_crop, suffix)]
-  long[, technology := tech]
-  tibble::as_tibble(long)
+  if (!can_rename) {
+    data.table::set(
+      long,
+      j = "spam_crop",
+      value = .spam_strip_suffix(long$spam_crop, suffix)
+    )
+  }
+  data.table::set(long, j = "technology", value = rep(tech, nrow(long)))
+  tibble::new_tibble(as.list(long), nrow = nrow(long))
 }
 
 # fread() of a SPAM2010 member, muffling only its "improper quoting" warning.
@@ -557,28 +671,65 @@ read_spam_yields <- function(
   }
   i_path <- .spam_locate_member(resolved, vintage, var, "I", download)
   r_path <- .spam_locate_member(resolved, vintage, var, "R", download)
-  dplyr::bind_rows(
+  dt <- data.table::rbindlist(list(
     .spam_read_member(i_path, "I", value_col, id_cols),
     .spam_read_member(r_path, "R", value_col, id_cols)
-  )
+  ))
+  tibble::new_tibble(as.list(dt), nrow = nrow(dt))
+}
+
+.spam_match_one_to_one <- function(lhs, rhs, join_keys, value_col) {
+  lhs_k <- lhs[join_keys]
+  if (
+    nrow(lhs) == nrow(rhs) &&
+      identical(lhs$cell5m, rhs$cell5m) &&
+      identical(lhs$technology, rhs$technology) &&
+      identical(lhs$spam_crop, rhs$spam_crop)
+  ) {
+    if (nrow(lhs_k) > 0L && vctrs::vec_duplicate_any(lhs_k)) {
+      cli::cli_abort(
+        "Duplicate (cell5m, technology, spam_crop) keys in SPAM {.field {value_col}} table."
+      )
+    }
+    return(rhs[[value_col]])
+  }
+  rhs_k <- rhs[join_keys]
+  if (nrow(rhs_k) > 0L && vctrs::vec_duplicate_any(rhs_k)) {
+    cli::cli_abort(
+      "Duplicate (cell5m, technology, spam_crop) keys in SPAM {.field {value_col}} table."
+    )
+  }
+  pos <- vctrs::vec_match(lhs_k, rhs_k)
+  if (vctrs::vec_duplicate_any(pos[!is.na(pos)])) {
+    cli::cli_abort(
+      "Duplicate (cell5m, technology, spam_crop) keys in SPAM harvested area table."
+    )
+  }
+  rhs[[value_col]][pos]
 }
 
 .spam_combine_variables <- function(tables) {
   join_keys <- c("cell5m", "technology", "spam_crop")
-  tables$harvested_area |>
-    dplyr::left_join(
-      dplyr::select(
-        tables$production,
-        dplyr::all_of(c(join_keys, "production_t"))
-      ),
-      by = join_keys,
-      relationship = "one-to-one"
-    ) |>
-    dplyr::left_join(
-      dplyr::select(tables$yield, dplyr::all_of(c(join_keys, "yield_kg_ha"))),
-      by = join_keys,
-      relationship = "one-to-one"
-    )
+  ha <- tables$harvested_area
+  out <- tibble::as_tibble(ha)
+  out$production_t <- .spam_match_one_to_one(
+    ha,
+    tables$production,
+    join_keys,
+    "production_t"
+  )
+  out$yield_kg_ha <- .spam_match_one_to_one(
+    ha,
+    tables$yield,
+    join_keys,
+    "yield_kg_ha"
+  )
+  whep_carry_access(
+    out,
+    tables$harvested_area,
+    tables$production,
+    tables$yield
+  )
 }
 
 # The normalized cache path WHEP controls (not SPAM's own member file name,

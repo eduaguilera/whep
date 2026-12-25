@@ -152,25 +152,43 @@ build_gridded_crop_yield <- function(
   areas <- .gcy_align_regime(areas, idx)
 
   if (nrow(areas$dt) == 0L) {
-    return(.gcy_empty_result(areas$has_regime, areas$keep_wide))
+    return(whep_carry_access(
+      .gcy_empty_result(areas$has_regime, areas$keep_wide),
+      gridded_areas,
+      national_production,
+      spatial_yield_index
+    ))
   }
 
-  dt <- merge(
-    areas$dt,
-    prod_dt,
-    by = c("polity_code", "year", "item_prod_code"),
-    all.x = TRUE,
-    sort = FALSE
+  dt <- areas$dt
+  n <- nrow(dt)
+  grp_keys <- c("polity_code", "year", "item_prod_code")
+  p_pos <- vctrs::vec_match(
+    tibble::new_tibble(as.list(dt)[grp_keys], nrow = n),
+    tibble::new_tibble(as.list(prod_dt)[grp_keys], nrow = nrow(prod_dt))
   )
-  .gcy_check_missing_prod(dt)
+  .gcy_check_missing_prod(dt, p_pos)
+  nat_prod <- prod_dt[[".nat_prod_t"]][p_pos]
 
-  dt <- if (identical(method, "uniform_national")) {
-    .gcy_solve_uniform(dt)
+  solved <- if (identical(method, "uniform_national")) {
+    .gcy_solve_uniform(dt, prod_dt, p_pos, nat_prod)
   } else {
-    .gcy_solve_indexed(dt, idx, bounds)
+    .gcy_solve_indexed(dt, prod_dt, p_pos, nat_prod, idx, bounds)
   }
 
-  .gcy_finalize_output(dt, method, areas$has_regime, areas$keep_wide)
+  out <- .gcy_finalize_output(
+    dt,
+    solved,
+    method,
+    areas$has_regime,
+    areas$keep_wide
+  )
+  whep_carry_access(
+    out,
+    gridded_areas,
+    national_production,
+    spatial_yield_index
+  )
 }
 
 # ---- Private helpers --------------------------------------------------
@@ -277,7 +295,8 @@ build_gridded_crop_yield <- function(
       "whep_gridded_yield_schema"
     )
   }
-  if (anyNA(x) || any(!nzchar(trimws(x)))) {
+  u <- unique(x)
+  if (anyNA(u) || any(!nzchar(trimws(u)))) {
     .gcy_abort(
       "{.field polity_code} in {.arg {arg_name}} cannot be missing or blank.",
       "whep_gridded_yield_schema"
@@ -358,7 +377,14 @@ build_gridded_crop_yield <- function(
 }
 
 .gcy_norm_regime <- function(x, arg_name) {
-  if (!is.character(x) || anyNA(x) || any(!nzchar(trimws(x)))) {
+  if (!is.character(x)) {
+    .gcy_abort(
+      "{.field regime} in {.arg {arg_name}} must be non-empty character.",
+      "whep_gridded_yield_schema"
+    )
+  }
+  u <- unique(x)
+  if (anyNA(u) || any(!nzchar(trimws(u)))) {
     .gcy_abort(
       "{.field regime} in {.arg {arg_name}} must be non-empty character.",
       "whep_gridded_yield_schema"
@@ -368,7 +394,11 @@ build_gridded_crop_yield <- function(
 }
 
 .gcy_check_duplicates <- function(dt, keys, arg_name) {
-  if (nrow(dt) > 0L && anyDuplicated(dt, by = keys) > 0L) {
+  n <- nrow(dt)
+  if (
+    n > 0L &&
+      vctrs::vec_duplicate_any(tibble::new_tibble(as.list(dt)[keys], nrow = n))
+  ) {
     .gcy_abort(
       "Duplicate keys in {.arg {arg_name}} on {.field {keys}}.",
       "whep_gridded_yield_duplicate"
@@ -415,7 +445,6 @@ build_gridded_crop_yield <- function(
   }
 
   dt <- data.table::data.table(
-    .row_id = seq_len(nrow(gridded_areas)),
     lon = .gcy_norm_coord(gridded_areas$lon, "lon", "gridded_areas"),
     lat = .gcy_norm_coord(gridded_areas$lat, "lat", "gridded_areas"),
     polity_code = .gcy_norm_polity(gridded_areas$polity_code, "gridded_areas"),
@@ -587,28 +616,20 @@ build_gridded_crop_yield <- function(
     return(areas)
   }
   base <- areas$dt
-  rf <- data.table::data.table(
-    .row_id = base[[".row_id"]] * 2L - 1L,
-    lon = base[["lon"]],
-    lat = base[["lat"]],
-    polity_code = base[["polity_code"]],
-    year = base[["year"]],
-    item_prod_code = base[["item_prod_code"]],
-    regime = rep("rainfed", nrow(base)),
-    cell_area_ha = base[["rainfed_ha"]]
+  n <- nrow(base)
+  row_rep <- rep(seq_len(n), each = 2L)
+  long_dt <- data.table::data.table(
+    lon = base[["lon"]][row_rep],
+    lat = base[["lat"]][row_rep],
+    polity_code = base[["polity_code"]][row_rep],
+    year = base[["year"]][row_rep],
+    item_prod_code = base[["item_prod_code"]][row_rep],
+    regime = rep.int(c("rainfed", "irrigated"), n),
+    cell_area_ha = as.vector(rbind(
+      base[["rainfed_ha"]],
+      base[["irrigated_ha"]]
+    ))
   )
-  ir <- data.table::data.table(
-    .row_id = base[[".row_id"]] * 2L,
-    lon = base[["lon"]],
-    lat = base[["lat"]],
-    polity_code = base[["polity_code"]],
-    year = base[["year"]],
-    item_prod_code = base[["item_prod_code"]],
-    regime = rep("irrigated", nrow(base)),
-    cell_area_ha = base[["irrigated_ha"]]
-  )
-  long_dt <- data.table::rbindlist(list(rf, ir))
-  data.table::setorderv(long_dt, ".row_id")
   list(
     dt = long_dt,
     is_wide = FALSE,
@@ -617,15 +638,20 @@ build_gridded_crop_yield <- function(
   )
 }
 
-.gcy_check_missing_prod <- function(dt) {
-  miss <- is.na(dt[[".nat_prod_t"]])
+.gcy_check_missing_prod <- function(dt, p_pos) {
+  miss <- is.na(p_pos)
   if (!any(miss)) {
     return(invisible(NULL))
   }
   n_miss <- sum(miss)
-  sample_dt <- unique(
-    dt[miss, c("polity_code", "year", "item_prod_code"), with = FALSE]
-  )
+  sample_dt <- vctrs::vec_unique(tibble::new_tibble(
+    list(
+      polity_code = dt[["polity_code"]][miss],
+      year = dt[["year"]][miss],
+      item_prod_code = dt[["item_prod_code"]][miss]
+    ),
+    nrow = n_miss
+  ))
   first_keys <- paste(
     sample_dt[["polity_code"]][seq_len(min(5L, nrow(sample_dt)))],
     sample_dt[["year"]][seq_len(min(5L, nrow(sample_dt)))],
@@ -645,20 +671,23 @@ build_gridded_crop_yield <- function(
   )
 }
 
-.gcy_check_zero_area <- function(grp) {
-  bad <- grp[[".area_tot"]] <= 0 & grp[[".nat_prod_t"]] > 0
+.gcy_check_zero_area <- function(grp_gids, area_tot, prod_dt) {
+  nat_p <- prod_dt[[".nat_prod_t"]][grp_gids]
+  bad <- area_tot <= 0 & nat_p > 0
   if (!any(bad)) {
     return(invisible(NULL))
   }
-  bad_dt <- grp[bad]
-  lost_t <- sum(bad_dt[[".nat_prod_t"]])
+  bad_gids <- grp_gids[bad]
+  lost_t <- sum(nat_p[bad])
+  k_n <- min(5L, length(bad_gids))
+  k_idx <- bad_gids[seq_len(k_n)]
   first_keys <- paste(
-    bad_dt[["polity_code"]][seq_len(min(5L, nrow(bad_dt)))],
-    bad_dt[["year"]][seq_len(min(5L, nrow(bad_dt)))],
-    bad_dt[["item_prod_code"]][seq_len(min(5L, nrow(bad_dt)))],
+    prod_dt[["polity_code"]][k_idx],
+    prod_dt[["year"]][k_idx],
+    prod_dt[["item_prod_code"]][k_idx],
     sep = "/"
   )
-  n_bad <- nrow(bad_dt)
+  n_bad <- length(bad_gids)
   .gcy_abort(
     c(
       "{n_bad} (polity_code, year, item_prod_code) {cli::qty(n_bad)}group{?s}
@@ -671,50 +700,38 @@ build_gridded_crop_yield <- function(
   )
 }
 
-.gcy_solve_uniform <- function(dt) {
-  grp <- dt[,
-    list(
-      .area_tot = sum(.SD[[1L]]),
-      .nat_prod_t = .SD[[2L]][1L]
-    ),
-    by = c("polity_code", "year", "item_prod_code"),
-    .SDcols = c("cell_area_ha", ".nat_prod_t")
-  ]
-  .gcy_check_zero_area(grp)
-
-  dt <- merge(
-    dt,
-    grp[,
-      c("polity_code", "year", "item_prod_code", ".area_tot"),
-      with = FALSE
-    ],
-    by = c("polity_code", "year", "item_prod_code"),
-    all.x = TRUE,
-    sort = FALSE
-  )
-
+.gcy_solve_uniform <- function(dt, prod_dt, p_pos, nat_prod) {
   area <- dt[["cell_area_ha"]]
-  area_tot <- dt[[".area_tot"]]
-  nat_prod <- dt[[".nat_prod_t"]]
-  y <- data.table::fifelse(area > 0 & area_tot > 0, nat_prod / area_tot, 0)
+  dt_s <- data.table::data.table(.gid = p_pos, area = area)
+  grp <- dt_s[, lapply(.SD, sum), by = ".gid", .SDcols = "area"]
+  .gcy_check_zero_area(grp[[".gid"]], grp[["area"]], prod_dt)
 
+  tot_by_p <- numeric(nrow(prod_dt))
+  tot_by_p[grp[[".gid"]]] <- grp[["area"]]
+  area_tot <- tot_by_p[p_pos]
+  y <- data.table::fifelse(area > 0 & area_tot > 0, nat_prod / area_tot, 0)
   n <- nrow(dt)
-  data.table::set(dt, j = "yield_t_ha", value = y)
-  data.table::set(dt, j = "production_t", value = area * y)
-  data.table::set(dt, j = "yield_index_raw", value = rep(NA_real_, n))
-  data.table::set(dt, j = "yield_index_used", value = rep(1, n))
-  data.table::set(dt, j = "renorm_factor", value = rep(1, n))
-  data.table::set(dt, j = "index_status", value = rep("uniform", n))
-  dt
+  list(
+    yield_t_ha = y,
+    production_t = area * y,
+    yield_index_raw = rep(NA_real_, n),
+    yield_index_used = rep(1, n),
+    renorm_factor = rep(1, n),
+    index_status = rep("uniform", n)
+  )
 }
 
-.gcy_solve_indexed <- function(dt, idx, bounds) {
-  dt <- merge(dt, idx$dt, by = idx$keys, all.x = TRUE, sort = FALSE)
-
-  raw <- dt[["yield_index_raw"]]
+.gcy_solve_indexed <- function(dt, prod_dt, p_pos, nat_prod, idx, bounds) {
+  n <- nrow(dt)
+  idx_n <- nrow(idx$dt)
+  i_pos <- vctrs::vec_match(
+    tibble::new_tibble(as.list(dt)[idx$keys], nrow = n),
+    tibble::new_tibble(as.list(idx$dt)[idx$keys], nrow = idx_n)
+  )
+  raw <- idx$dt[["yield_index_raw"]][i_pos]
   is_valid <- is.finite(raw) & raw > 0
   bounded <- raw
-  status <- rep("missing_fallback_mean", nrow(dt))
+  status <- rep("missing_fallback_mean", n)
   status[is_valid] <- "observed"
 
   if (!is.null(bounds)) {
@@ -727,108 +744,68 @@ build_gridded_crop_yield <- function(
   }
 
   area <- dt[["cell_area_ha"]]
-  data.table::set(dt, j = ".is_valid", value = is_valid)
-  data.table::set(dt, j = ".bounded", value = bounded)
-  data.table::set(dt, j = "index_status", value = status)
-  data.table::set(
-    dt,
-    j = ".valid_area",
-    value = data.table::fifelse(is_valid, area, 0)
-  )
-  data.table::set(
-    dt,
-    j = ".valid_w",
-    value = data.table::fifelse(is_valid, area * bounded, 0)
-  )
+  valid_area <- data.table::fifelse(is_valid, area, 0)
+  valid_w <- data.table::fifelse(is_valid, area * bounded, 0)
 
-  grp <- dt[,
-    list(
-      .area_tot = sum(.SD[[1L]]),
-      .valid_area_tot = sum(.SD[[2L]]),
-      .valid_w_tot = sum(.SD[[3L]]),
-      .nat_prod_t = .SD[[4L]][1L]
-    ),
-    by = c("polity_code", "year", "item_prod_code"),
-    .SDcols = c("cell_area_ha", ".valid_area", ".valid_w", ".nat_prod_t")
+  dt_s <- data.table::data.table(
+    .gid = p_pos,
+    area = area,
+    valid_area = valid_area,
+    valid_w = valid_w
+  )
+  grp <- dt_s[,
+    lapply(.SD, sum),
+    by = ".gid",
+    .SDcols = c("area", "valid_area", "valid_w")
   ]
-  .gcy_check_zero_area(grp)
+  grp_gids <- grp[[".gid"]]
+  .gcy_check_zero_area(grp_gids, grp[["area"]], prod_dt)
 
-  has_valid <- grp[[".valid_area_tot"]] > 0
-  data.table::set(
-    grp,
-    j = ".fallback_mean",
-    value = data.table::fifelse(
-      has_valid,
-      grp[[".valid_w_tot"]] / grp[[".valid_area_tot"]],
-      1
-    )
+  n_prod <- nrow(prod_dt)
+  has_valid_g <- grp[["valid_area"]] > 0
+  fallback_g <- data.table::fifelse(
+    has_valid_g,
+    grp[["valid_w"]] / grp[["valid_area"]],
+    1
   )
-  data.table::set(grp, j = ".has_valid_grp", value = has_valid)
-
-  dt <- merge(
-    dt,
-    grp[,
-      c(
-        "polity_code",
-        "year",
-        "item_prod_code",
-        ".area_tot",
-        ".fallback_mean",
-        ".has_valid_grp"
-      ),
-      with = FALSE
-    ],
-    by = c("polity_code", "year", "item_prod_code"),
-    all.x = TRUE,
-    sort = FALSE
+  w_tot_g <- data.table::fifelse(
+    has_valid_g & grp[["area"]] == grp[["valid_area"]],
+    grp[["valid_w"]],
+    grp[["area"]] * fallback_g
   )
+  area_tot_p <- numeric(n_prod)
+  fallback_p <- numeric(n_prod)
+  has_valid_p <- logical(n_prod)
+  w_tot_p <- numeric(n_prod)
+  area_tot_p[grp_gids] <- grp[["area"]]
+  fallback_p[grp_gids] <- fallback_g
+  has_valid_p[grp_gids] <- has_valid_g
+  w_tot_p[grp_gids] <- w_tot_g
 
-  is_valid <- dt[[".is_valid"]]
-  idx_used <- data.table::fifelse(
-    is_valid,
-    dt[[".bounded"]],
-    dt[[".fallback_mean"]]
-  )
-  status <- dt[["index_status"]]
-  status[!is_valid & !dt[[".has_valid_grp"]]] <- "all_missing_uniform"
+  idx_used <- data.table::fifelse(is_valid, bounded, fallback_p[p_pos])
+  status[!is_valid & !has_valid_p[p_pos]] <- "all_missing_uniform"
+  w_tot <- w_tot_p[p_pos]
 
-  data.table::set(dt, j = "yield_index_used", value = idx_used)
-  data.table::set(dt, j = "index_status", value = status)
-  data.table::set(dt, j = ".w_cell", value = dt[["cell_area_ha"]] * idx_used)
-
-  w_grp <- dt[,
-    list(.w_tot = sum(.SD[[1L]])),
-    by = c("polity_code", "year", "item_prod_code"),
-    .SDcols = ".w_cell"
-  ]
-  dt <- merge(
-    dt,
-    w_grp,
-    by = c("polity_code", "year", "item_prod_code"),
-    all.x = TRUE,
-    sort = FALSE
-  )
-
-  area <- dt[["cell_area_ha"]]
-  w_tot <- dt[[".w_tot"]]
   y <- data.table::fifelse(
     area > 0 & w_tot > 0,
-    (dt[[".nat_prod_t"]] / w_tot) * dt[["yield_index_used"]],
+    (nat_prod / w_tot) * idx_used,
     0
   )
-  renorm <- data.table::fifelse(w_tot > 0, dt[[".area_tot"]] / w_tot, 1)
+  renorm <- data.table::fifelse(w_tot > 0, area_tot_p[p_pos] / w_tot, 1)
 
-  data.table::set(dt, j = "yield_t_ha", value = y)
-  data.table::set(dt, j = "production_t", value = area * y)
-  data.table::set(dt, j = "renorm_factor", value = renorm)
-  dt
+  list(
+    yield_t_ha = y,
+    production_t = area * y,
+    yield_index_raw = raw,
+    yield_index_used = idx_used,
+    renorm_factor = renorm,
+    index_status = status
+  )
 }
 
-.gcy_finalize_output <- function(dt, method, has_regime, keep_wide) {
-  data.table::setorderv(dt, ".row_id")
-  data.table::set(dt, j = "method_crop_yield", value = rep(method, nrow(dt)))
-
-  cols <- c(
+.gcy_finalize_output <- function(dt, solved, method, has_regime, keep_wide) {
+  n <- nrow(dt)
+  base_cols <- c(
     "lon",
     "lat",
     "polity_code",
@@ -836,16 +813,14 @@ build_gridded_crop_yield <- function(
     "item_prod_code",
     if (has_regime) "regime",
     if (keep_wide) c("rainfed_ha", "irrigated_ha"),
-    "cell_area_ha",
-    "yield_t_ha",
-    "production_t",
-    "yield_index_raw",
-    "yield_index_used",
-    "renorm_factor",
-    "index_status",
-    "method_crop_yield"
+    "cell_area_ha"
   )
-  tibble::as_tibble(dt[, cols, with = FALSE])
+  out_cols <- c(
+    as.list(dt)[base_cols],
+    solved,
+    list(method_crop_yield = rep(method, n))
+  )
+  tibble::new_tibble(out_cols, nrow = n)
 }
 
 .gcy_empty_result <- function(has_regime, keep_wide) {
