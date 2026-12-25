@@ -2596,3 +2596,182 @@ testthat::test_that("nex_source = 'ipcc_2006' enforces strict missing-cell polic
   testthat::expect_equal(nrow(empty), 0L)
   testthat::expect_true("n_excretion" %in% names(empty))
 })
+
+# whep#1935: opt-in distinct camelid mapping and visible legacy borrowing ------
+
+testthat::test_that(".get_general_species separates Camelids, other under distinct mode", {
+  inputs <- c(
+    "Camelids, other",
+    "Camelids other",
+    "Camels",
+    "Rabbits and hares",
+    "Llamas"
+  )
+
+  # Policy 18 default keeps historical behaviour bit-for-bit unchanged.
+  testthat::expect_identical(
+    whep:::.get_general_species(inputs),
+    c("Camels", "Camels", "Camels", "Rabbits and hares", "Llamas")
+  )
+  testthat::expect_identical(
+    whep:::.get_general_species(inputs, camelid_mapping = "legacy_camels"),
+    whep:::.get_general_species(inputs)
+  )
+
+  # Opt-in distinct mode keeps other camelids separate without touching Camels.
+  testthat::expect_identical(
+    whep:::.get_general_species(inputs, camelid_mapping = "distinct"),
+    c(
+      "Camelids, other",
+      "Camelids, other",
+      "Camels",
+      "Rabbits and hares",
+      "Llamas"
+    )
+  )
+  testthat::expect_error(
+    whep:::.get_general_species(inputs, camelid_mapping = "invalid"),
+    class = "rlang_error"
+  )
+})
+
+testthat::test_that("camelid_mapping = 'distinct' prevents silent camel borrowing", {
+  camelid_df <- tibble::tibble(
+    year = 2020L,
+    polity_code = "PER-1942-2025",
+    species = "Camelids, other",
+    heads = 1000
+  )
+  camel_df <- dplyr::mutate(camelid_df, species = "Camels")
+
+  # Default legacy_camels reproduces exact camel numbers but warns once and
+  # stamps both manure method columns instead of borrowing silently.
+  warn_state <- new.env(parent = emptyenv())
+  warn_state$msgs <- character()
+  res_legacy <- withCallingHandlers(
+    whep::calculate_manure_emissions(camelid_df, tier = 1),
+    warning = function(w) {
+      if (inherits(w, "whep_camelid_borrowed_camels")) {
+        warn_state$msgs <- c(warn_state$msgs, conditionMessage(w))
+        invokeRestart("muffleWarning")
+      }
+    }
+  )
+  res_camels <- whep::calculate_manure_emissions(camel_df, tier = 1)
+
+  testthat::expect_length(warn_state$msgs, 1L)
+  testthat::expect_identical(res_legacy$species_gen, "Camels")
+  testthat::expect_identical(
+    res_legacy$manure_ch4_tier1,
+    res_camels$manure_ch4_tier1
+  )
+  testthat::expect_identical(res_legacy$n_excretion, res_camels$n_excretion)
+  testthat::expect_identical(
+    res_legacy$manure_n2o_total,
+    res_camels$manure_n2o_total
+  )
+  testthat::expect_match(
+    res_legacy$method_manure_ch4,
+    "camelid_borrowed_camels",
+    fixed = TRUE
+  )
+  testthat::expect_match(
+    res_legacy$method_manure_n2o,
+    "camelid_borrowed_camels",
+    fixed = TRUE
+  )
+  testthat::expect_false(grepl(
+    "camelid_borrowed_camels",
+    res_camels$method_manure_n2o,
+    fixed = TRUE
+  ))
+
+  # Distinct mode refuses to borrow camel Tier 1 N excretion (whep_missing_nex).
+  err <- rlang::catch_cnd(whep::calculate_manure_emissions(
+    camelid_df,
+    tier = 1,
+    options = list(camelid_mapping = "distinct")
+  ))
+  testthat::expect_s3_class(err, "whep_missing_nex")
+  testthat::expect_identical(
+    err$missing_coefficients$species,
+    "Camelids, other"
+  )
+  testthat::expect_identical(
+    err$missing_coefficients$category,
+    "Camelids, other"
+  )
+
+  # Even when a frame arrives with pre-computed species_gen = "Camels",
+  # distinct mode still un-borrows it.
+  pre_keyed <- dplyr::mutate(camelid_df, species_gen = "Camels")
+  testthat::expect_error(
+    whep:::.calc_manure_n2o_tier1(
+      pre_keyed,
+      options = list(camelid_mapping = "distinct")
+    ),
+    class = "whep_missing_nex"
+  )
+
+  # Tier 1 manure CH4 and enteric CH4 do not borrow camel EFs under distinct.
+  ch4_distinct <- whep:::.calc_manure_ch4_tier1(
+    camelid_df,
+    options = list(camelid_mapping = "distinct")
+  )
+  testthat::expect_identical(ch4_distinct$species_gen, "Camelids, other")
+  testthat::expect_true(is.na(ch4_distinct$manure_ef_kgch4))
+
+  ent_distinct <- whep::calculate_enteric_ch4(
+    camelid_df,
+    tier = 1,
+    options = list(camelid_mapping = "distinct")
+  )
+  testthat::expect_identical(ent_distinct$species_gen, "Camelids, other")
+  testthat::expect_true(is.na(ent_distinct$enteric_ef_kgch4))
+
+  # Full Tier 1 livestock pipeline warns once across enteric + manure and stamps
+  # all three method columns under legacy_camels.
+  full_state <- new.env(parent = emptyenv())
+  full_state$n <- 0L
+  full_legacy <- withCallingHandlers(
+    whep::calculate_livestock_emissions(camelid_df, tier = 1),
+    warning = function(w) {
+      if (inherits(w, "whep_camelid_borrowed_camels")) {
+        full_state$n <- full_state$n + 1L
+        invokeRestart("muffleWarning")
+      }
+    }
+  )
+  testthat::expect_identical(full_state$n, 1L)
+  testthat::expect_match(full_legacy$method_enteric, "camelid_borrowed_camels")
+  testthat::expect_match(
+    full_legacy$method_manure_ch4,
+    "camelid_borrowed_camels"
+  )
+  testthat::expect_match(
+    full_legacy$method_manure_n2o,
+    "camelid_borrowed_camels"
+  )
+
+  # Real Camels and covered species are completely unchanged between modes.
+  covered <- tibble::tribble(
+    ~year, ~polity_code,    ~species,        ~heads,
+    2020L, "KEN-1963-2025", "Camels",        500,
+    2020L, "DEU-1990-2025", "Cattle, dairy", 1000,
+    2020L, "BRA-1909-2025", "Sheep",         800
+  )
+  testthat::expect_identical(
+    whep::calculate_manure_emissions(covered, tier = 1),
+    whep::calculate_manure_emissions(
+      covered,
+      tier = 1,
+      options = list(camelid_mapping = "distinct")
+    )
+  )
+
+  # Invalid camelid_mapping aborts via manure options validation.
+  testthat::expect_error(
+    whep:::.manure_options(list(camelid_mapping = "unknown")),
+    class = "rlang_error"
+  )
+})

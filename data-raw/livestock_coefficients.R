@@ -1689,11 +1689,18 @@ generate_ipcc_tier1_editions <- function(table_10_21) {
 # Buffalo has no North America or Oceania value ("NA ... these animal
 # categories do not occur in these regions", footnote 2), so those two rows
 # are absent. Horses and mules and asses share one rate row in Table 10.19
-# and take their own weights from Table 10A.5. Pullets, the swine and
-# chicken aggregates and the per-head rows (ostrich, deer, reindeer, fur
-# animals, rabbits) are not carried: no FAOSTAT live-animal item WHEP holds
-# keys on them, except the chicken aggregate, kept as "Chickens" for a
-# chicken row that is neither layer nor broiler.
+# and take their own weights from Table 10A.5. Pullets, the swine aggregate
+# and the minor-species rows (ostrich, deer, reindeer, fur animals, rabbits)
+# are not carried here: the chicken aggregate is kept as "Chickens" for a
+# chicken row that is neither layer nor broiler, while ostrich, deer, reindeer
+# and fur animals have no FAOSTAT live-animal item in `animals_codes`. Rabbits
+# DO have a FAOSTAT live-animal item in `animals_codes` (item 1140, "Rabbits
+# and hares"), but Table 10.19 (Updated) p. 10.84 prints rabbits directly as a
+# per-doe annual rate (8.10 kg N head-1 yr-1, footnote 10) with no Table 10A.5
+# TAM row; their IPCC 2006 Annex 10A.2 Table 10A-9 (continued) p. 10.83
+# typical animal mass (1.60 kg) is catalogued in
+# `inst/extdata/coefs/typical_animal_mass.csv` (`get_typical_animal_mass()`,
+# whep#1935) rather than added to this rate-times-mass table.
 #
 # The 2019 edition follows the package's edition precedent. External
 # comparisons with Lazzari & Schlegel (2025, Agrarforschung Schweiz

@@ -830,6 +830,7 @@ reference:
   - calculate_enteric_ch4
   - calculate_manure_emissions
   - manure_engine_options
+  - get_typical_animal_mass
   - estimate_n_excretion
   - get_live_animal_nutrients
   - check_live_animal_n_retention
