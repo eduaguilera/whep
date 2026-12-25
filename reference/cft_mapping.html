@@ -87,7 +87,21 @@ Linum (772), not linseed (333) or flax (773); Hemp (776), not hempseed
 takes linseed's <code>cft_name</code> and Hemp takes true hemp's, after the product
 with the larger FAOSTAT harvested area (2010: linseed 2.35 Mha against
 flax 0.22 Mha; true hemp 0.051 Mha against hempseed 0.005 Mha).</p>
-    </div>
+<p>Three harvested-area groups are deliberately excluded from gridded cropland:</p><ul><li><p><strong>16 FAOSTAT forage crops</strong> (<code>636</code>-<code>649</code>, <code>651</code>, <code>655</code>; commodity-balance
+items <code>2000</code>-<code>2003</code>; 83.68 Mha in 2010), excluded pending the science
+decision in <code>whep#1372</code>. While absent from <code>cft_mapping</code>,
+<code><a href="build_soil_carbon_inputs.html">build_soil_carbon_inputs()</a></code> and <code><a href="spatialize_country_n_to_crops.html">spatialize_country_n_to_crops()</a></code> place
+their carbon and nitrogen fluxes via the static pooled Monfreda et al.
+(2008) <code>spatialize-fodder-patterns</code> pin instead of
+<code><a href="build_gridded_landuse.html">build_gridded_landuse()</a></code>.</p></li>
+<li><p><strong>Temporary grassland</strong> (<code>996</code>; commodity-balance item <code>3002</code>; 9.23 Mha in
+2010 across 26 European polities from <code>EuropeAgriDB</code>), which has no
+EarthStat raster, is excluded from the crop NPP, nitrogen, and soil-carbon
+chains alongside permanent grassland, and is handled on the grassland side
+(<code>whep#342</code>, <code>whep#1372</code>).</p></li>
+<li><p><strong>Permanent pasture (<code>3001</code>) and rangeland (<code>3002</code>)</strong>, gridded separately
+via <code>spatialize-gridded-pasture</code> rather than as cropland.</p></li>
+</ul></div>
 
     <div class="section level2">
     <h2 id="ref-examples">Examples<a class="anchor" aria-label="anchor" href="#ref-examples"></a></h2>
