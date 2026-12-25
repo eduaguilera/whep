@@ -141,11 +141,32 @@
 #'   so the example runs offline.
 #' @param year `NULL` (default) returns the year-invariant crosswalk. One year
 #'   returns the year-aware support described in *Year-aware support*.
-#' @param reporting_areas Required with `year`: the area codes carrying national
-#'   data in `year`, in the code space `area_key` selects.
-#' @return A tibble with `lon`, `lat`, `area_code`, `polity_frac` and
-#'   `cell_area_ha`. With `year` it also carries `cell_area_frac`,
-#'   `polity_rule` and `method_cell_polity` (`"year_aware"`).
+#' @param reporting_areas Required with `year`: the area codes (or character
+#'   polity codes) carrying national data in `year`, in the code space
+#'   `area_key` selects.
+#' @param containment_overlap How year-aware builds handle active
+#'   [polity_containment] overlaps in `reporting_areas`:
+#'   * `"abort"` (default): enforces the Policy 13 containment conflict guard
+#'     bit-for-bit, aborting with class `whep_error_containment_overlap` in
+#'     polity-native mode whenever both a container and an active descendant
+#'     appear in `year`.
+#'   * `"carve_children"`: opt-in mass-conserving carving. Keeps full child
+#'     territory on shared cells, subtracts active contained children's land
+#'     and territory from overlapping parents (transitively reduced per cell,
+#'     clamped at zero), emits a typed warning of class
+#'     `whep_containment_overlap_carved` naming carved pairs whenever overlaps
+#'     are active, stamps `method_containment_overlap = "carve_children"` on
+#'     the output, and attaches the per-pair summary in the
+#'     `"containment_carved"` attribute. Requires `year`. Use
+#'     [diagnose_containment_overlap()] to inspect active collisions offline.
+#' @return A tibble with `lon`, `lat`, `area_code` (or `polity_code` when
+#'   `reporting_areas` is character), `polity_frac` and `cell_area_ha`. With
+#'   `year` it also carries `cell_area_frac`, `polity_rule` and
+#'   `method_cell_polity` (`"year_aware"`). Under
+#'   `containment_overlap = "carve_children"`, also includes
+#'   `method_containment_overlap` (`"carve_children"`).
+#' @seealso [diagnose_containment_overlap()] for auditing active containment
+#'   overlaps offline.
 #' @export
 #' @examples
 #' build_cell_polity(example = TRUE)
@@ -155,9 +176,11 @@ build_cell_polity <- function(
   version = NULL,
   example = FALSE,
   year = NULL,
-  reporting_areas = NULL
+  reporting_areas = NULL,
+  containment_overlap = c("abort", "carve_children")
 ) {
   area_key <- rlang::arg_match(area_key)
+  containment_overlap <- rlang::arg_match(containment_overlap)
   if (isTRUE(example)) {
     return(.example_cell_polity())
   }
@@ -168,7 +191,20 @@ build_cell_polity <- function(
          year-aware support is read from {.fn read_polycell_support}."
       )
     }
-    return(.cell_polity_at_year(year, reporting_areas, area_key, version))
+    return(.cell_polity_at_year(
+      year,
+      reporting_areas,
+      area_key,
+      version,
+      containment_overlap = containment_overlap
+    ))
+  }
+  if (!identical(containment_overlap, "abort")) {
+    cli::cli_abort(
+      "{.arg containment_overlap} = {.val {containment_overlap}} requires
+       {.arg year}; the year-invariant crosswalk carries no containment graph.",
+      class = "whep_cell_polity_containment_mode"
+    )
   }
   raw <- .read_cell_polity_fraction(polity_fraction_path, version)
   .check_columns(

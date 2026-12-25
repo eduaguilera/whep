@@ -521,6 +521,7 @@ reference:
   - polity_anchor_drift
   - polity_coverage_gaps
   - polity_mapping_provenance
+  - diagnose_containment_overlap
   - add_area_code
   - add_area_name
   - get_polity_geometries
