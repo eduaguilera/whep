@@ -8,7 +8,7 @@
 A tibble in long form with columns:
 \describe{
 \item{model}{Model namespace: one of \code{"hsoc"}, \code{"rothc"},
-\code{"icbm"}, \code{"amg"}, \code{"century"}.}
+\code{"icbm"}, \code{"amg"}, \code{"century"}, \code{"lpjml"}.}
 \item{component}{Pool or structural component the parameter belongs
 to (e.g. \code{"fresh"}, \code{"dpm"}, \code{"young"},
 \code{"active"}, \code{"str"}, \code{"defaults"}).}
@@ -50,19 +50,26 @@ of the inert organic matter pool from total soil organic carbon
 content for use in the Rothamsted carbon model. \emph{Soil Biology and
 Biochemistry}, 30(8-9), 1207-1211.
 \doi{10.1016/S0038-0717(97)00256-3}.
+LPJmL: Schaphoff, S., von Bloh, W., Rammig, A., Thonicke, K.,
+Biemans, H., Forkel, M., ... Waha, K. (2018). LPJmL4 - a dynamic
+global vegetation model with managed land - Part 1: Model
+description. \emph{Geoscientific Model Development}, 11, 1343-1375.
+\doi{10.5194/gmd-11-1343-2018}, with WHEP LPJmL 6.1.1 run
+configuration values.
 }
 \usage{
 soc_turnover_params
 }
 \description{
-Per-model structural parameters for the five soil organic carbon
+Per-model structural parameters for the six soil organic carbon
 turnover models ported in Module B: HSOC (Spain two-pool plus inert
 organic matter), RothC (five pools), ICBM (two pools), AMG (active
-plus stable), and Century (five pools). Stored in long form so a
-builder can assemble each model's pool rate constants, initial pool
-fractions, inter-pool transfer fractions, and texture/lignin
-defaults. Climate rate modifiers are model-native and live in the
-turnover functions, not in this table.
+plus stable), Century (five pools), and LPJmL (fast and slow soil
+pools plus litter split). Stored in long form so a builder can
+assemble each model's pool rate constants, initial pool fractions,
+inter-pool transfer fractions, and texture/lignin defaults. Climate
+rate modifiers are model-native and live in the turnover functions,
+not in this table.
 }
 \examples{
 soc_turnover_params

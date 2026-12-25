@@ -15,8 +15,8 @@ keyed \code{"Urban"} before it was renamed; the former key is still
 read, with a deprecation warning).}
 \item{climate}{Climate zone: \code{"MED"} or \code{"ATL"}.}
 \item{mf}{Multiplicative modifying factor on the N2O emission
-factor; \code{NA} where the source is not modelled through this
-pathway.}
+factor (\code{0} for Mediterranean solid-organic streams:
+\code{"Recycling"}, \code{"SOM"}, and \code{"Human"}).}
 \item{source}{Provenance note transcribed from the coefficient
 workbook (Cayuela et al. 2017 or IPCC 2019).}
 }
@@ -38,9 +38,10 @@ the climate-by-irrigation emission factor up or down according to the
 nitrogen source. Mediterranean factors follow the Cayuela et al.
 (2017) meta-analysis for synthetic, solid and liquid sources and the
 IPCC (2019) dry-area values for excreta; Atlantic factors follow the
-IPCC (2019) wet-area values. Missing factors mark sources whose N2O
-is not modelled through this pathway in the Mediterranean (recycled
-organic fertilisers, soil organic matter, human-population N).
+IPCC (2019) wet-area values. Mediterranean solid-organic pathways
+(recycled organic fertilisers, soil organic matter, and
+human-population N) carry a modifying factor of \code{0} rather than
+\code{NA}.
 }
 \examples{
 fertiliser_n2o_modifiers

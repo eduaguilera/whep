@@ -22,7 +22,10 @@ A tibble with columns:
 \code{"image_gnm_erosion_slope_offset"},
 \code{"image_gnm_erosion_slope_range"},
 \code{"image_gnm_erosion_slope_intercept"},
-\code{"image_gnm_erosion_slope_rate"}.}
+\code{"image_gnm_erosion_slope_rate"},
+\code{"som_soc_factor_pribyl"},
+\code{"som_soc_factor_conventional"},
+\code{"root_depth_topsoil_cm"}.}
 \item{value}{Numeric value of the constant.}
 \item{description}{Human-readable description of the constant.}
 }
@@ -61,7 +64,11 @@ eq. 9, p. 4052, and \code{C_sro,N} of Table 3, p. 4056. The erosion
 slope factor \code{a + b / (1 + exp(c - d S / 1000))} with
 \code{a = -1.5}, \code{b = 17}, \code{c = 2.3} and \code{d = 6.1}: the
 authors' code, \code{n_erosion.py}, line 50, for the soil loss of
-Cerdan et al. (2010) the paper cites on p. 4052.
+Cerdan et al. (2010) the paper cites on p. 4052. SOM-to-SOC conversion
+factors 2 and 1.724: Pribyl, D. W. (2010), \emph{Geoderma}, 156, 75-83,
+\doi{10.1016/j.geoderma.2010.02.003}; Minasny et al. (2020), \emph{Geoderma
+Regional}, 22, e00306, p. 4. Topsoil root-zone depth 30 cm: HWSD v1.2
+topsoil layer (0-30 cm; FAO/IIASA/ISRIC/ISSCAS/JRC 2012).
 }
 \usage{
 n_attenuation_constants
@@ -84,6 +91,10 @@ calibration factor of its surface runoff nitrogen and the four constants
 of its erosion slope factor. \code{water_flux_floor_mm} is the lowest
 drainage or total runoff accepted as a float residue of zero, shared by
 the Meisinger and IMAGE-GNM checks of \code{\link[=calculate_n_leaching]{calculate_n_leaching()}}.
+\code{som_soc_factor_pribyl} and \code{som_soc_factor_conventional}
+convert soil organic carbon to soil organic matter, and
+\code{root_depth_topsoil_cm} gives the HWSD v1.2 topsoil root-zone
+depth option for the Meisinger transport method.
 }
 \examples{
 n_attenuation_constants

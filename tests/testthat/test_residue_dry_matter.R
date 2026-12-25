@@ -1252,3 +1252,238 @@ testthat::test_that(".apply_residue_kgdm and .warn_residue_kgdm_gap cover edge b
     whep:::.warn_residue_kgdm_gap(ok_df, mass_col = "feed")
   )
 })
+
+# ---- Regression guards: non-finite inputs, DM ratio bounds & DT hygiene -----
+
+testthat::test_that("build_origin_residue_kgdm rejects non-finite supply and trade flows and preserves types", {
+  ok_cbs <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~production, ~import, ~feed,
+    2015L, "SGP-1965-2025", 2105L,          0,           500,     300
+  )
+  ok_dom <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~residue_kgdm_kgfm,
+    2015L, "FRA-1800-2025", 2105L,          0.870
+  )
+  ok_bt <- tibble::tribble(
+    ~year, ~item_cbs_code, ~exporter_polity_code, ~importer_polity_code, ~value,
+    2015L, 2105L,          "FRA-1800-2025",       "SGP-1965-2025",       500
+  )
+
+  # Inf / -Inf / NaN in cbs production, import, or feed must abort loudly and
+  # never bypass unresolved_policy = "abort" or coerce outputs to <lgl> NA.
+  for (bad_val in c(Inf, -Inf, NaN)) {
+    for (col in c("production", "import", "feed")) {
+      bad_cbs <- ok_cbs
+      bad_cbs[[col]] <- bad_val
+      testthat::expect_error(
+        whep::build_origin_residue_kgdm(
+          bad_cbs,
+          ok_dom,
+          unresolved_policy = "abort"
+        ),
+        class = "whep_invalid_residue_supply"
+      )
+    }
+  }
+
+  # Finite float64 sum overflow (production + import == Inf) must preserve
+  # valid shares summing to 1 and typed output columns.
+  ovf_cbs <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~production, ~import, ~feed,
+    2015L, "FRA-1800-2025", 2105L,          1e308,       1e308,   100
+  )
+  ovf_bt <- tibble::tribble(
+    ~year, ~item_cbs_code, ~exporter_polity_code, ~importer_polity_code, ~value,
+    2015L, 2105L,          "THA-1800-2025",       "FRA-1800-2025",       500
+  )
+  ovf_dom <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~residue_kgdm_kgfm,
+    2015L, "FRA-1800-2025", 2105L,          0.860,
+    2015L, "THA-1800-2025", 2105L,          0.900
+  )
+  ovf_out <- whep::build_origin_residue_kgdm(
+    ovf_cbs,
+    ovf_dom,
+    bilateral_trade = ovf_bt,
+    unresolved_policy = "abort"
+  )
+  testthat::expect_equal(ovf_out$domestic_share, 0.5)
+  testthat::expect_equal(ovf_out$import_share, 0.5)
+  testthat::expect_equal(ovf_out$residue_kgdm_kgfm, 0.880)
+  testthat::expect_identical(ovf_out$method_residue_dm, "mixed_origin_mix")
+
+  # Inf / -Inf / NaN in bilateral_trade$value (directed and pin schemas) and
+  # summed overflow must abort loudly with whep_invalid_bilateral_trade.
+  for (bad_val in c(Inf, -Inf, NaN)) {
+    bad_bt <- dplyr::mutate(ok_bt, value = bad_val)
+    testthat::expect_error(
+      whep::build_origin_residue_kgdm(
+        ok_cbs,
+        ok_dom,
+        bilateral_trade = bad_bt,
+        unresolved_policy = "na"
+      ),
+      class = "whep_invalid_bilateral_trade"
+    )
+    bad_pin <- tibble::tribble(
+      ~year, ~item_cbs_code, ~reporting_polity_code, ~partner_polity_code, ~element, ~value,
+      2015L, 2105L,          "FRA-1800-2025",        "SGP-1965-2025",      "export", bad_val
+    )
+    testthat::expect_error(
+      whep::build_origin_residue_kgdm(
+        ok_cbs,
+        ok_dom,
+        bilateral_trade = bad_pin,
+        unresolved_policy = "na"
+      ),
+      class = "whep_invalid_bilateral_trade"
+    )
+  }
+  ovf_bt_dup <- tibble::tribble(
+    ~year, ~item_cbs_code, ~exporter_polity_code, ~importer_polity_code, ~value,
+    2015L, 2105L,          "FRA-1800-2025",       "SGP-1965-2025",       1e308,
+    2015L, 2105L,          "FRA-1800-2025",       "SGP-1965-2025",       1e308
+  )
+  testthat::expect_error(
+    whep::build_origin_residue_kgdm(
+      ok_cbs,
+      ok_dom,
+      bilateral_trade = ovf_bt_dup,
+      unresolved_policy = "na"
+    ),
+    class = "whep_invalid_bilateral_trade"
+  )
+
+  # NaN in domestic_kgdm or item_kgdm must abort (distinct from genuine NA).
+  testthat::expect_error(
+    whep::build_origin_residue_kgdm(
+      ok_cbs,
+      dplyr::mutate(ok_dom, residue_kgdm_kgfm = NaN)
+    ),
+    class = "whep_invalid_residue_kgdm"
+  )
+  testthat::expect_error(
+    whep::build_origin_residue_kgdm(
+      ok_cbs,
+      ok_dom,
+      item_kgdm = tibble::tibble(item_cbs_code = 2105L, product_kgdm_kgfm = NaN)
+    ),
+    class = "whep_invalid_residue_kgdm"
+  )
+})
+
+testthat::test_that(".residue_feed_kgdm rejects non-finite, negative, zero-DM, and >1 DM-ratio inputs", {
+  base_res <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code_crop, ~item_cbs_code_residue, ~value, ~value_dm,
+    2010L, "ESP-1800-2025", 2511L,               2105L,                  500,    433
+  )
+
+  invalid_cases <- list(
+    dm_gt_fm = dplyr::mutate(base_res, value_dm = 750),
+    zero_fm_pos_dm = dplyr::mutate(base_res, value = 0, value_dm = 10),
+    zero_dm_pos_fm = dplyr::mutate(base_res, value_dm = 0),
+    neg_dm = dplyr::mutate(base_res, value_dm = -50),
+    neg_fm = dplyr::mutate(base_res, value = -500, value_dm = -400),
+    dm_inf = dplyr::mutate(base_res, value_dm = Inf),
+    dm_ninf = dplyr::mutate(base_res, value_dm = -Inf),
+    dm_nan = dplyr::mutate(base_res, value_dm = NaN),
+    fm_inf = dplyr::mutate(base_res, value = Inf),
+    fm_ninf = dplyr::mutate(base_res, value = -Inf),
+    fm_nan = dplyr::mutate(base_res, value = NaN)
+  )
+  for (nm in names(invalid_cases)) {
+    testthat::expect_error(
+      whep:::.residue_feed_kgdm(invalid_cases[[nm]]),
+      class = "whep_invalid_residue_kgdm",
+      info = nm
+    )
+  }
+
+  # Non-data.frame or missing value column aborts cleanly.
+  testthat::expect_error(
+    whep:::.residue_feed_kgdm(dplyr::select(base_res, -"value")),
+    class = "whep_invalid_residue_kgdm"
+  )
+
+  # Legitimate boundary cases: value_dm == value stays strictly <= 1.0 (exact
+  # 1.0 without IEEE-754 +1 ULP drift), and zero-flow rows alongside positive
+  # crops do not abort or bias the ratio.
+  exact_one <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code_crop, ~item_cbs_code_residue, ~value, ~value_dm,
+    2010L, "ESP-1800-2025", 2511L,               2105L,                  123.456, 123.456,
+    2010L, "ESP-1800-2025", 2513L,               2105L,                  0,       0
+  )
+  out_one <- whep:::.residue_feed_kgdm(exact_one)
+  testthat::expect_identical(nrow(out_one), 1L)
+  testthat::expect_lte(out_one$residue_kgdm_kgfm, 1)
+  testthat::expect_equal(out_one$residue_kgdm_kgfm, 1)
+})
+
+testthat::test_that(".apply_residue_kgdm validates bounds and strips data.table attributes", {
+  x <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~feed, ~product_kgdm_kgfm,
+    2015L, "FRA-1800-2025", 2105L,          1000,  0.876
+  )
+
+  # Invalid residue_kgdm_kgfm values abort loudly; genuine NA remains a valid gap.
+  for (bad_val in c(0, -0.5, 1.25, Inf, -Inf, NaN)) {
+    bad_k <- tibble::tribble(
+      ~year, ~polity_code,    ~item_cbs_code, ~residue_kgdm_kgfm,
+      2015L, "FRA-1800-2025", 2105L,          bad_val
+    )
+    testthat::expect_error(
+      whep:::.apply_residue_kgdm(x, bad_k),
+      class = "whep_invalid_residue_kgdm"
+    )
+  }
+  na_k <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~residue_kgdm_kgfm,
+    2015L, "FRA-1800-2025", 2105L,          NA_real_
+  )
+  out_na <- whep:::.apply_residue_kgdm(
+    x,
+    na_k,
+    unresolved_policy = "na",
+    add_provenance = TRUE
+  )
+  testthat::expect_true(is.na(out_na$product_kgdm_kgfm))
+  testthat::expect_identical(out_na$method_residue_dm, "unresolved_na")
+
+  # 0-row residue_kgdm without method_residue_dm keeps character provenance type.
+  empty_k <- whep:::.empty_residue_kgdm()
+  out_ek <- whep:::.apply_residue_kgdm(x, empty_k, add_provenance = TRUE)
+  testthat::expect_identical(typeof(out_ek$method_residue_dm), "character")
+  testthat::expect_identical(out_ek$method_residue_dm, "item_fallback")
+
+  # data.table input returns a clean tibble (no .internal.selfref) while
+  # preserving restricted provenance across all return branches.
+  tag <- whep::whep_carry_access(
+    tibble::tibble(k = 1, data_access = "restricted")
+  )
+  x_dt <- whep::whep_carry_access(data.table::as.data.table(x), tag)
+  ok_k <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~residue_kgdm_kgfm,
+    2015L, "FRA-1800-2025", 2105L,          0.850
+  )
+  out_dt <- whep:::.apply_residue_kgdm(x_dt, ok_k)
+  testthat::expect_true(tibble::is_tibble(out_dt))
+  testthat::expect_false(data.table::is.data.table(out_dt))
+  testthat::expect_null(attr(out_dt, ".internal.selfref"))
+  testthat::expect_identical(whep::whep_data_access(out_dt), "restricted")
+
+  out_dt_null <- whep:::.apply_residue_kgdm(x_dt, NULL)
+  testthat::expect_true(tibble::is_tibble(out_dt_null))
+  testthat::expect_false(data.table::is.data.table(out_dt_null))
+  testthat::expect_null(attr(out_dt_null, ".internal.selfref"))
+  testthat::expect_identical(whep::whep_data_access(out_dt_null), "restricted")
+
+  x_nores_dt <- whep::whep_carry_access(
+    data.table::as.data.table(dplyr::mutate(x, item_cbs_code = 2591L)),
+    tag
+  )
+  out_dt_nores <- whep:::.apply_residue_kgdm(x_nores_dt, ok_k)
+  testthat::expect_true(tibble::is_tibble(out_dt_nores))
+  testthat::expect_false(data.table::is.data.table(out_dt_nores))
+  testthat::expect_null(attr(out_dt_nores, ".internal.selfref"))
+  testthat::expect_identical(whep::whep_data_access(out_dt_nores), "restricted")
+})
