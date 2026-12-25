@@ -8,7 +8,8 @@ prepare_livestock_emissions(
   data,
   expand_cohorts = FALSE,
   system_shares = NULL,
-  method_cohorts = c("milk_animals", "uniform")
+  method_cohorts = c("milk_animals", "uniform"),
+  dressing_source = c("legacy", "gleam_fao")
 )
 }
 \arguments{
@@ -34,11 +35,20 @@ its system's cohorts, the behaviour before whep#1127. It books five
 sixths of the milking cows as bulls, heifers and calves, and is kept for
 sensitivity analysis.
 }}
+
+\item{dressing_source}{Carcass dressing-percentage source used by
+\code{.meat_to_weight_gain()} when converting \code{t_head} meat yields to
+\code{weight_gain_kg_day}: \code{"legacy"} (default, keeps the five legacy
+species-level constants unchanged per Policy 18) or \code{"gleam_fao"}
+(reads sourced country/regional values from \code{\link[=get_carcass_dressing_pct]{get_carcass_dressing_pct()}},
+combining GLEAM 3.0 Supplement S1 Table S.9.1 and FAO Technical
+Conversion Factors).}
 }
 \value{
 A tibble with columns \code{species}, \code{heads}, \code{iso3}
 (if \code{polity_code} present), and optionally
-\code{milk_yield_kg_day}, \code{method_milk_yield}, \code{weight_gain_kg_day}, cohort
+\code{milk_yield_kg_day}, \code{method_milk_yield}, \code{dressing_pct},
+\code{weight_gain_kg_day}, \code{method_dressing_pct}, cohort
 columns, plus all extra columns from the input. Milk is read for every
 milked species FAOSTAT reports (cattle, buffalo, sheep, goats, camels),
 not only for an animal's designated product, and with \code{expand_cohorts = TRUE} it sits on the milked cohort only (see
