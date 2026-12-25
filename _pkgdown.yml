@@ -482,6 +482,7 @@ reference:
   contents:
   - get_bilateral_trade
   - diagnose_head_trade_seeding
+  - diagnose_bilateral_unit_dedup
 - subtitle: Nitrogen cycles
   desc: >
     Nitrogen inputs, outputs, production, and destinies for Spain.

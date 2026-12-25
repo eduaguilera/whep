@@ -39,6 +39,24 @@
 #'     homogeneous unit as its seed; refuse mixed non-tonnes groups.
 #'
 #'   `example = TRUE` always returns the `"target"` fixture.
+#' @param dedup_unit_policy Whether export-preference deduplication in
+#'   `.clean_bilateral_trade()` matches mirror reports without `unit` or by
+#'   `unit` (`whep#2000`). One of:
+#'   - `"legacy_unitless"` (default): deduplicate on
+#'     `(from_code, to_code, year, item_cbs_code)` without `unit`, keeping
+#'     legacy outputs bit-for-bit identical (Policy 18). When one partner
+#'     reports a dual-unit live-animal flow in `heads` and the other in
+#'     `tonnes`, the exporter's row drops the importer's cross-unit row
+#'     (measured on pinned `bilateral_trade` `20261001T135651Z-ca7b3`: 2,643
+#'     rows across 15 live-animal items in 2014 to 2021, comprising 201 `heads`
+#'     rows totalling 2,749,329 head and 2,442 `tonnes` rows totalling
+#'     7,662,613 t).
+#'   - `"by_unit"`: include `unit` in `.flow_direction_key()` so an exporter's
+#'     `heads` report never suppresses an importer's `tonnes` report (or vice
+#'     versa), while same-unit export and import mirrors still deduplicate by
+#'     export preference.
+#'
+#'   `example = TRUE` always returns the `"legacy_unitless"` fixture.
 #'
 #' @section Which unit seeds a matrix:
 #' Each matrix is balanced onto the CBS `export`/`import` margins of its
@@ -285,10 +303,12 @@ get_bilateral_trade <- function(
   example = FALSE,
   cbs = NULL,
   method_items_not_in_cbs = c("drop", "keep", "abort"),
-  method_seed_unit = c("target", "tonnes", "match_single_unit")
+  method_seed_unit = c("target", "tonnes", "match_single_unit"),
+  dedup_unit_policy = c("legacy_unitless", "by_unit")
 ) {
   method <- rlang::arg_match(method_items_not_in_cbs)
   seed_method <- rlang::arg_match(method_seed_unit)
+  dedup_policy <- rlang::arg_match(dedup_unit_policy)
 
   if (example) {
     return(.example_get_bilateral_trade())
@@ -317,7 +337,10 @@ get_bilateral_trade <- function(
   # held and dropped (#1054).
   btd <- "bilateral_trade" |>
     whep_read_file() |>
-    .clean_bilateral_trade(resolve_legacy = TRUE)
+    .clean_bilateral_trade(
+      resolve_legacy = TRUE,
+      dedup_unit_policy = dedup_policy
+    )
 
   codes <- .get_all_country_codes(btd, cbs)
 
@@ -612,7 +635,12 @@ get_bilateral_trade <- function(
 # Put `build_detailed_trade()`'s bilateral trade table onto the six columns
 # the rest of this file works in (`year`, `from_code`, `to_code`,
 # `item_cbs_code`, `unit`, `value`), resolving legacy pin codes at Boundary 1.
-.clean_bilateral_trade <- function(btd, resolve_legacy = FALSE) {
+.clean_bilateral_trade <- function(
+  btd,
+  resolve_legacy = FALSE,
+  dedup_unit_policy = c("legacy_unitless", "by_unit")
+) {
+  dedup_policy <- rlang::arg_match(dedup_unit_policy)
   cols <- .resolve_btd_geo_cols(btd, resolve_legacy = resolve_legacy)
   if (isTRUE(cols$resolve_legacy)) {
     btd <- .btd_resolve_legacy_polities(btd)
@@ -653,7 +681,11 @@ get_bilateral_trade <- function(
     ),
     nrow = length(year_vec)
   )
-  slim <- .prefer_flow_direction(slim, "export")
+  slim <- .prefer_flow_direction(
+    slim,
+    "export",
+    dedup_unit_policy = dedup_policy
+  )
   if (isTRUE(cols$resolve_legacy)) {
     keep_pol <- !is.na(slim$from_code) & !is.na(slim$to_code)
     slim <- .slice_btd_rows(slim, keep_pol)
@@ -764,20 +796,54 @@ get_bilateral_trade <- function(
 
 # Keep all rows with preferred direction (Import, Export)
 # when both of them exist. Otherwise use the one present.
-.prefer_flow_direction <- function(bilateral_trade, direction) {
+.prefer_flow_direction <- function(
+  bilateral_trade,
+  direction,
+  dedup_unit_policy = c("legacy_unitless", "by_unit")
+) {
+  dedup_policy <- rlang::arg_match(dedup_unit_policy)
+  include_unit <- dedup_policy == "by_unit"
+  if (include_unit) {
+    .check_flow_unit_col(bilateral_trade)
+  }
   is_preferred <- bilateral_trade$element == direction
   need_check <- !is_preferred | is.na(is_preferred)
   if (!any(need_check) || !any(is_preferred, na.rm = TRUE)) {
     return(bilateral_trade)
   }
-  key <- .flow_direction_key(bilateral_trade)
+  key <- .flow_direction_key(bilateral_trade, include_unit = include_unit)
   has_preferred <- key[need_check] %in% key[is_preferred]
   keep <- is_preferred
   keep[need_check] <- is_preferred[need_check] | !has_preferred
   .slice_btd_rows(bilateral_trade, keep)
 }
 
-.flow_direction_key <- function(bilateral_trade) {
+.check_flow_unit_col <- function(bilateral_trade) {
+  if (rlang::has_name(bilateral_trade, "unit")) {
+    return(invisible(bilateral_trade))
+  }
+  cli::cli_abort(
+    c(
+      "{.arg dedup_unit_policy} = {.val by_unit} requires a \\
+       {.field unit} column.",
+      "i" = "Columns present: {.field {names(bilateral_trade)}}."
+    ),
+    class = "whep_btd_missing_unit"
+  )
+}
+
+.match_key_index <- function(vec, u_vec) {
+  if (is.character(vec)) {
+    data.table::chmatch(vec, u_vec) - 1L
+  } else {
+    match(vec, u_vec) - 1L
+  }
+}
+
+.flow_direction_key <- function(bilateral_trade, include_unit = FALSE) {
+  if (isTRUE(include_unit)) {
+    .check_flow_unit_col(bilateral_trade)
+  }
   from_vec <- bilateral_trade$from_code
   to_vec <- bilateral_trade$to_code
   year_vec <- bilateral_trade$year
@@ -794,31 +860,52 @@ get_bilateral_trade <- function(
   n_item <- as.numeric(length(u_item))
   card <- n_from * n_to * n_year * n_item
 
-  if (card < 4.5e15) {
-    i_from <- if (is.character(from_vec)) {
-      data.table::chmatch(from_vec, u_from) - 1L
-    } else {
-      match(from_vec, u_from) - 1L
-    }
-    i_to <- if (is.character(to_vec)) {
-      data.table::chmatch(to_vec, u_to) - 1L
-    } else {
-      match(to_vec, u_to) - 1L
-    }
-    i_year <- match(year_vec, u_year) - 1L
-    i_item <- match(item_vec, u_item) - 1L
-    if (card < 2147483647) {
-      return(
-        i_from +
-          length(u_from) *
-            (i_to +
-              length(u_to) * (i_year + length(u_year) * i_item))
-      )
-    }
-    return(i_from + n_from * (i_to + n_to * (i_year + n_year * i_item)))
+  unit_vec <- if (isTRUE(include_unit)) {
+    as.character(bilateral_trade$unit)
+  } else {
+    NULL
+  }
+  u_unit <- if (isTRUE(include_unit)) unique(unit_vec) else NULL
+  if (isTRUE(include_unit)) {
+    card <- card * as.numeric(length(u_unit))
   }
 
-  paste(from_vec, to_vec, year_vec, item_vec, sep = "\r")
+  if (card >= 4.5e15) {
+    if (isTRUE(include_unit)) {
+      unit_lbl <- ifelse(is.na(unit_vec), "\037", unit_vec)
+      return(paste(
+        from_vec,
+        to_vec,
+        year_vec,
+        item_vec,
+        unit_lbl,
+        sep = "\r"
+      ))
+    }
+    return(paste(from_vec, to_vec, year_vec, item_vec, sep = "\r"))
+  }
+
+  i_from <- .match_key_index(from_vec, u_from)
+  i_to <- .match_key_index(to_vec, u_to)
+  i_year <- match(year_vec, u_year) - 1L
+  i_item <- match(item_vec, u_item) - 1L
+  if (isTRUE(include_unit)) {
+    i_unit <- data.table::chmatch(unit_vec, u_unit) - 1L
+    i_item <- if (card < 2147483647) {
+      i_item + length(u_item) * i_unit
+    } else {
+      i_item + n_item * i_unit
+    }
+  }
+  if (card < 2147483647) {
+    return(
+      i_from +
+        length(u_from) *
+          (i_to +
+            length(u_to) * (i_year + length(u_year) * i_item))
+    )
+  }
+  i_from + n_from * (i_to + n_to * (i_year + n_year * i_item))
 }
 
 .slice_btd_rows <- function(df, keep) {
