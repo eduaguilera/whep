@@ -321,4 +321,378 @@ test_that(".check_fodder_vs_arable validates inputs and aborts with condition cl
     ),
     class = "whep_fodder_diag_invalid_arg"
   )
+  expect_error(
+    whep:::.check_fodder_vs_arable(
+      valid_prod,
+      valid_arable,
+      fodder_cbs_codes = c(2003, NA_real_)
+    ),
+    class = "whep_fodder_diag_invalid_arg"
+  )
+  expect_error(
+    whep:::.check_fodder_vs_arable(
+      valid_prod,
+      valid_arable,
+      fodder_cbs_codes = "2003"
+    ),
+    class = "whep_fodder_diag_invalid_arg"
+  )
+  expect_error(
+    whep:::.check_fodder_vs_arable(
+      valid_prod,
+      valid_arable,
+      min_flat_years = 2.5
+    ),
+    class = "whep_fodder_diag_invalid_arg"
+  )
+  expect_error(
+    whep:::.check_fodder_vs_arable(
+      valid_prod,
+      valid_arable,
+      min_flat_years = Inf
+    ),
+    class = "whep_fodder_diag_invalid_arg"
+  )
+  expect_error(
+    whep:::.check_fodder_vs_arable(
+      valid_prod,
+      valid_arable,
+      min_flat_years = c(2L, 3L)
+    ),
+    class = "whep_fodder_diag_invalid_arg"
+  )
+  expect_error(
+    whep:::.check_fodder_vs_arable(valid_prod, valid_arable, warn = NA),
+    class = "whep_fodder_diag_invalid_arg"
+  )
+  expect_error(
+    whep:::.check_fodder_vs_arable(
+      valid_prod,
+      valid_arable,
+      warn = c(TRUE, FALSE)
+    ),
+    class = "whep_fodder_diag_invalid_arg"
+  )
+})
+
+test_that(".check_fodder_vs_arable satisfies partition, summary, order, and idempotency invariants", {
+  prod_quad <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~unit, ~value, ~source,
+    # Q1: fodder > arable with partial carry-back (carried_back < excess)
+    1980L, "AUS-1901-2025", "645",           2003L,          "ha",  300,    "DM_yield_estimate_carried_backward",
+    1980L, "AUS-1901-2025", "641",           2001L,          "ha",  900,    "FAOSTAT_prod",
+    1980L, "AUS-1901-2025", "15",            2511L,          "ha",  200,    "FAOSTAT_prod",
+    # Q2: fodder <= arable, non_fodder <= arable, total > arable (triggered_by_fodder)
+    1980L, "ESP-1978-2025", "645",           2003L,          "ha",  600,    "FAOSTAT_prod",
+    1980L, "ESP-1978-2025", "15",            2511L,          "ha",  700,    "FAOSTAT_prod",
+    # Q3: non_fodder > arable already (total_exceeds = TRUE, triggered_by_fodder = FALSE)
+    1980L, "FRA-1958-2025", "645",           2003L,          "ha",  300,    "FAOSTAT_prod",
+    1980L, "FRA-1958-2025", "15",            2511L,          "ha",  1200,   "FAOSTAT_prod",
+    # Q4: clean polity-year within arable ceiling
+    1980L, "CAN-1949-2025", "645",           2003L,          "ha",  200,    "FAOSTAT_prod",
+    1980L, "CAN-1949-2025", "15",            2511L,          "ha",  300,    "FAOSTAT_prod",
+    # Q5: missing arable_land entry
+    1980L, "PRY-1938-2025", "645",           2003L,          "ha",  400,    "FAOSTAT_prod"
+  )
+  arable_quad <- tibble::tribble(
+    ~year, ~polity_code,    ~arable_ha,
+    1980L, "AUS-1901-2025", 700,
+    1980L, "ESP-1978-2025", 1000,
+    1980L, "FRA-1958-2025", 1000,
+    1980L, "CAN-1949-2025", 1000
+  )
+
+  res_quad <- whep:::.check_fodder_vs_arable(
+    prod_quad,
+    arable_quad,
+    min_flat_years = 2L
+  )
+  ex_tbl <- res_quad$arable_excess
+  sum_tbl <- res_quad$summary
+
+  # Exact row-level algebraic invariants
+  expect_equal(
+    ex_tbl$total_arable_crop_ha,
+    ex_tbl$fodder_ha + ex_tbl$non_fodder_arable_ha
+  )
+  expect_true(all(
+    ex_tbl$carried_back_share >= 0 & ex_tbl$carried_back_share <= 1
+  ))
+
+  checked_rows <- dplyr::filter(
+    ex_tbl,
+    !is.na(.data$arable_ha) & .data$arable_ha > 0
+  )
+  expect_equal(nrow(checked_rows), 4L)
+  expect_equal(
+    checked_rows$fodder_arable_ratio,
+    checked_rows$fodder_ha / checked_rows$arable_ha
+  )
+  expect_equal(
+    checked_rows$fodder_excess_ha,
+    pmax(0, checked_rows$fodder_ha - checked_rows$arable_ha)
+  )
+  expect_equal(
+    checked_rows$total_excess_ha,
+    pmax(0, checked_rows$total_arable_crop_ha - checked_rows$arable_ha)
+  )
+  expect_true(all(
+    checked_rows$total_excess_ha >= checked_rows$fodder_excess_ha
+  ))
+  expect_true(all(
+    !checked_rows$exceeds_arable | checked_rows$total_exceeds_arable
+  ))
+  expect_true(all(
+    !checked_rows$triggered_by_fodder | checked_rows$total_exceeds_arable
+  ))
+
+  # Quadrant-specific flags
+  q_flag <- function(pol, col) {
+    ex_tbl[[col]][match(pol, ex_tbl$polity_code)]
+  }
+  expect_true(q_flag("AUS-1901-2025", "exceeds_arable"))
+  expect_false(q_flag("ESP-1978-2025", "exceeds_arable"))
+  expect_true(q_flag("ESP-1978-2025", "total_exceeds_arable"))
+  expect_true(q_flag("ESP-1978-2025", "triggered_by_fodder"))
+  expect_true(q_flag("FRA-1958-2025", "total_exceeds_arable"))
+  expect_false(q_flag("FRA-1958-2025", "triggered_by_fodder"))
+  expect_false(q_flag("CAN-1949-2025", "total_exceeds_arable"))
+  expect_true(is.na(q_flag("PRY-1938-2025", "arable_ha")))
+  expect_true(is.na(q_flag("PRY-1938-2025", "fodder_excess_ha")))
+  expect_false(q_flag("PRY-1938-2025", "exceeds_arable"))
+
+  # Summary conservation and pmin() backfill attribution capping
+  expect_equal(sum_tbl$n_polity_years_checked, 4L)
+  expect_equal(sum_tbl$n_exceeds_arable, 1L)
+  expect_equal(sum_tbl$n_exceeds_with_backfill, 1L)
+  expect_equal(sum_tbl$total_fodder_excess_ha, 500)
+  expect_equal(sum_tbl$backfill_driven_excess_ha, 500)
+  expect_equal(sum_tbl$backfill_attrib_excess_ha, 300)
+  expect_lte(
+    sum_tbl$backfill_attrib_excess_ha,
+    sum_tbl$backfill_driven_excess_ha
+  )
+  expect_lte(
+    sum_tbl$backfill_driven_excess_ha,
+    sum_tbl$total_fodder_excess_ha
+  )
+  expect_lte(sum_tbl$n_exceeds_with_backfill, sum_tbl$n_exceeds_arable)
+  expect_lte(sum_tbl$n_exceeds_arable, sum_tbl$n_total_exceeds_arable)
+  expect_lte(sum_tbl$n_total_exceeds_arable, sum_tbl$n_polity_years_checked)
+  expect_equal(
+    sum_tbl$total_backfilled_ha_yr,
+    sum(res_quad$flat_backfills$backfilled_ha_yr)
+  )
+
+  # Row-order invariance and idempotency
+  res_shuf <- whep:::.check_fodder_vs_arable(
+    prod_quad[rev(seq_len(nrow(prod_quad))), ],
+    arable_quad[rev(seq_len(nrow(arable_quad))), ],
+    min_flat_years = 2L
+  )
+  res_again <- whep:::.check_fodder_vs_arable(
+    prod_quad,
+    arable_quad,
+    min_flat_years = 2L
+  )
+  expect_identical(res_shuf, res_quad)
+  expect_identical(res_again, res_quad)
+})
+
+test_that(".check_fodder_vs_arable flat_backfills handles monotonicity, branches, and tolerances", {
+  prod_mono <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~unit, ~value,     ~source,
+    # Series A: untagged 3-year flat run + anchor + change (n_bf = 3)
+    1980L, "PRY-1938-2025", "651",           2002L,          "ha",  1000,       "FAOSTAT_prod",
+    1981L, "PRY-1938-2025", "651",           2002L,          "ha",  1000,       "FAOSTAT_prod",
+    1982L, "PRY-1938-2025", "651",           2002L,          "ha",  1000,       "FAOSTAT_prod",
+    1983L, "PRY-1938-2025", "651",           2002L,          "ha",  1000,       "FAOSTAT_prod",
+    1984L, "PRY-1938-2025", "651",           2002L,          "ha",  900,        "FAOSTAT_prod",
+    # Series B: untagged all-flat 4-year series (anchor_year = NA, n_bf = 3)
+    1980L, "ARG-1861-2025", "645",           2003L,          "ha",  500,        "FAOSTAT_prod",
+    1981L, "ARG-1861-2025", "645",           2003L,          "ha",  500,        "FAOSTAT_prod",
+    1982L, "ARG-1861-2025", "645",           2003L,          "ha",  500,        "FAOSTAT_prod",
+    1983L, "ARG-1861-2025", "645",           2003L,          "ha",  500,        "FAOSTAT_prod",
+    # Series C: tagged non-flat carry-back (detected_by = "source_tag")
+    1980L, "BRA-1889-2025", "645",           2003L,          "ha",  100,        "DM_yield_estimate_carried_backward",
+    1981L, "BRA-1889-2025", "645",           2003L,          "ha",  120,        "DM_yield_estimate_carried_backward",
+    1982L, "BRA-1889-2025", "645",           2003L,          "ha",  150,        "FAOSTAT_prod",
+    # Series D: all-tagged flat carry-back with no later anchor (anchor_year = NA)
+    1980L, "CHL-1818-2025", "645",           2003L,          "ha",  250,        "DM_yield_estimate_carried_backward",
+    1981L, "CHL-1818-2025", "645",           2003L,          "ha",  250,        "DM_yield_estimate_carried_backward",
+    1982L, "CHL-1818-2025", "645",           2003L,          "ha",  250,        "DM_yield_estimate_carried_backward"
+  )
+  arable_mono <- tibble::tibble(
+    year = 1980L,
+    polity_code = "PRY-1938-2025",
+    arable_ha = 1e6
+  )
+
+  res_m2 <- whep:::.check_fodder_vs_arable(
+    prod_mono,
+    arable_mono,
+    min_flat_years = 2L
+  )
+  res_m3 <- whep:::.check_fodder_vs_arable(
+    prod_mono,
+    arable_mono,
+    min_flat_years = 3L
+  )
+  res_m5 <- whep:::.check_fodder_vs_arable(
+    prod_mono,
+    arable_mono,
+    min_flat_years = 5L
+  )
+
+  # Monotonicity in min_flat_years
+  expect_gte(nrow(res_m2$flat_backfills), nrow(res_m3$flat_backfills))
+  expect_gte(nrow(res_m3$flat_backfills), nrow(res_m5$flat_backfills))
+  expect_equal(nrow(res_m3$flat_backfills), 4L)
+  expect_equal(nrow(res_m5$flat_backfills), 2L)
+
+  bf_m3 <- res_m3$flat_backfills
+  det_of <- function(tbl, pol) tbl$detected_by[match(pol, tbl$polity_code)]
+  expect_equal(det_of(bf_m3, "PRY-1938-2025"), "flat_run")
+  expect_equal(det_of(bf_m3, "ARG-1861-2025"), "flat_run")
+  expect_true(is.na(bf_m3$anchor_year[match(
+    "ARG-1861-2025",
+    bf_m3$polity_code
+  )]))
+  expect_equal(det_of(bf_m3, "BRA-1889-2025"), "source_tag")
+  expect_equal(det_of(bf_m3, "CHL-1818-2025"), "both")
+  expect_true(is.na(bf_m3$anchor_year[match(
+    "CHL-1818-2025",
+    bf_m3$polity_code
+  )]))
+  # Raising min_flat_years above 3 downgrades CHL from "both" to "source_tag"
+  expect_equal(det_of(res_m5$flat_backfills, "CHL-1818-2025"), "source_tag")
+
+  # Relative tolerance boundary (1e-9): tiny jitter stays flat; larger breaks it
+  prod_tol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~unit, ~value,
+    1980L, "URY-1828-2025", "645",           2003L,          "ha",  1000,
+    1981L, "URY-1828-2025", "645",           2003L,          "ha",  1000 + 1e-8,
+    1982L, "URY-1828-2025", "645",           2003L,          "ha",  1000 - 1e-8,
+    1983L, "URY-1828-2025", "645",           2003L,          "ha",  1000,
+    1984L, "URY-1828-2025", "645",           2003L,          "ha",  900,
+    1980L, "BOL-1825-2025", "645",           2003L,          "ha",  1000,
+    1981L, "BOL-1825-2025", "645",           2003L,          "ha",  1000.01,
+    1982L, "BOL-1825-2025", "645",           2003L,          "ha",  1000,
+    1983L, "BOL-1825-2025", "645",           2003L,          "ha",  1000
+  )
+  res_tol <- whep:::.check_fodder_vs_arable(
+    prod_tol,
+    arable_mono,
+    min_flat_years = 2L
+  )
+  expect_equal(res_tol$flat_backfills$polity_code, "URY-1828-2025")
+})
+
+test_that(".check_fodder_vs_arable handles duplicates, NAs, zeros, warnings, dt, and mocks", {
+  # Constant-zero and non-ha-only inputs return clean 0-row typed schemas
+  prod_zero_neg <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~unit,    ~value,
+    1980L, "AUS-1901-2025", "645",           2003L,          "ha",     0,
+    1981L, "AUS-1901-2025", "645",           2003L,          "tonnes", 500
+  )
+  arable_big <- tibble::tribble(
+    ~year, ~polity_code,    ~arable_ha,
+    1980L, "AUS-1901-2025", 10000
+  )
+  res_z <- whep:::.check_fodder_vs_arable(prod_zero_neg, arable_big)
+  expect_equal(nrow(res_z$arable_excess), 0L)
+  expect_equal(nrow(res_z$flat_backfills), 0L)
+  expect_equal(res_z$summary$n_polity_years_checked, 0L)
+
+  # Duplicate arable_land rows are summed; mixed NA + numeric keeps sum; all NA -> NA
+  prod_dup <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~unit, ~value, ~source,
+    1980L, "AUS-1901-2025", "645",           2003L,          "ha",  400,    "FAOSTAT_prod",
+    1980L, "AUS-1901-2025", "645",           2003L,          "ha",  200,    "FAOSTAT_prod",
+    1980L, "NZL-1907-2025", "645",           2003L,          "ha",  300,    "FAOSTAT_prod",
+    NA_integer_, "AUS-1901-2025", "645",     2003L,          "ha",  999,    "FAOSTAT_prod",
+    1980L, NA_character_,   "645",           2003L,          "ha",  999,    "FAOSTAT_prod",
+    1980L, "AUS-1901-2025", "645",           2003L,          "ha",  NaN,    "FAOSTAT_prod"
+  )
+  arable_dup <- tibble::tribble(
+    ~year, ~polity_code,    ~arable_ha,
+    1980L, "AUS-1901-2025", 300,
+    1980L, "AUS-1901-2025", 200,
+    1980L, "AUS-1901-2025", NA_real_,
+    1980L, "NZL-1907-2025", NA_real_,
+    1980L, "NZL-1907-2025", NaN
+  )
+  res_dup <- whep:::.check_fodder_vs_arable(prod_dup, arable_dup)
+  aus_row <- dplyr::filter(
+    res_dup$arable_excess,
+    .data$polity_code == "AUS-1901-2025"
+  )
+  nzl_row <- dplyr::filter(
+    res_dup$arable_excess,
+    .data$polity_code == "NZL-1907-2025"
+  )
+  expect_equal(aus_row$fodder_ha, 600)
+  expect_equal(aus_row$arable_ha, 500)
+  expect_equal(aus_row$fodder_excess_ha, 100)
+  expect_true(is.na(nzl_row$arable_ha))
+  expect_false(nzl_row$exceeds_arable)
+
+  # Warning fires on flat-backfills-only AND on excess-only, silent when neither
+  prod_only_bf <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~unit, ~value, ~source,
+    1980L, "AUS-1901-2025", "645",           2003L,          "ha",  100,    "DM_yield_estimate_carried_backward",
+    1981L, "AUS-1901-2025", "645",           2003L,          "ha",  100,    "FAOSTAT_prod"
+  )
+  expect_warning(
+    whep:::.check_fodder_vs_arable(prod_only_bf, arable_big, warn = TRUE),
+    class = "whep_warn_fodder_exceeds_arable"
+  )
+  prod_only_exc <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~unit, ~value, ~source,
+    1980L, "AUS-1901-2025", "645",           2003L,          "ha",  20000,  "FAOSTAT_prod"
+  )
+  expect_warning(
+    whep:::.check_fodder_vs_arable(prod_only_exc, arable_big, warn = TRUE),
+    class = "whep_warn_fodder_exceeds_arable"
+  )
+  prod_clean_tot <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~unit, ~value, ~source,
+    1980L, "AUS-1901-2025", "645",           2003L,          "ha",  4000,   "FAOSTAT_prod",
+    1980L, "AUS-1901-2025", "15",            2511L,          "ha",  8000,   "FAOSTAT_prod"
+  )
+  expect_no_warning(
+    whep:::.check_fodder_vs_arable(prod_clean_tot, arable_big, warn = TRUE)
+  )
+
+  # data.table inputs remain immutable and leak no selfref
+  dt_prod <- data.table::as.data.table(prod_only_bf)
+  dt_arable <- data.table::as.data.table(arable_big)
+  snap_prod <- serialize(dt_prod, NULL)
+  snap_arable <- serialize(dt_arable, NULL)
+  res_dt <- whep:::.check_fodder_vs_arable(dt_prod, dt_arable)
+  expect_identical(serialize(dt_prod, NULL), snap_prod)
+  expect_identical(serialize(dt_arable, NULL), snap_arable)
+  expect_null(attr(res_dt$arable_excess, ".internal.selfref"))
+  expect_null(attr(res_dt$flat_backfills, ".internal.selfref"))
+  expect_null(attr(res_dt$summary, ".internal.selfref"))
+
+  # Restricted provenance propagates onto non-empty arable_excess
+  r_prod <- whep::whep_carry_access(
+    prod_only_exc,
+    tibble::tibble(data_access = "restricted")
+  )
+  res_restr <- whep:::.check_fodder_vs_arable(r_prod, arable_big)
+  expect_identical(
+    whep::whep_data_access(res_restr$arable_excess),
+    "restricted"
+  )
+
+  # Mocked .item_cbs_fodder() drives default fodder_cbs_codes resolution
+  testthat::local_mocked_bindings(
+    .item_cbs_fodder = function() 9999L,
+    .package = "whep"
+  )
+  res_mock <- whep:::.check_fodder_vs_arable(prod_only_exc, arable_big)
+  expect_equal(res_mock$arable_excess$fodder_ha, 0)
+  expect_equal(res_mock$arable_excess$non_fodder_arable_ha, 20000)
 })
