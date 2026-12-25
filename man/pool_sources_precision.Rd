@@ -10,7 +10,8 @@ pool_sources_precision(
   source_col,
   time_col = year,
   .by = NULL,
-  options = list()
+  options = list(),
+  source_correlation = NULL
 )
 }
 \arguments{
@@ -34,7 +35,16 @@ pool_sources_precision(
 \item \code{scale}: Pooling scale, \code{"log"} (default) or \code{"linear"}.
 \item \code{conflict_z}: Positive z-score threshold flagging conflict (default \code{3}).
 \item \code{default_sd}: Fallback observation SD for unmapped rows (default \code{0.20}).
+\item \code{source_correlation}: Optional fallback location for \code{source_correlation}
+when the top-level argument is \code{NULL}.
 }}
+
+\item{source_correlation}{Optional pairwise error correlation specification
+for derived source pairs: \code{NULL} (default, independent \code{rho = 0}), a data
+frame or tibble with columns \code{source_a}, \code{source_b}, and \code{rho} (such as
+\code{\link[=default_source_correlations]{default_source_correlations()}}), or a list of \verb{(source_a, source_b, rho)}
+entries. Every \code{rho} must lie in \verb{[0, 0.99]} and imply a strictly positive
+definite correlation matrix.}
 }
 \value{
 An ungrouped tibble with one row per \verb{(.by, time_col)} cell sorted
@@ -48,6 +58,23 @@ inverse-variance weights \eqn{w_i = 1 / \sigma_i^2} on either the log scale
 (default, for positive quantities) or the linear scale. Flags inter-source
 conflicts whenever the maximum standardized pairwise discrepancy exceeds
 \code{options$conflict_z}.
+
+When opt-in \code{source_correlation} is supplied (\code{eduaguilera/whep#1773},
+Decision J4), correlated pairs share off-diagonal correlation \eqn{\rho_{ij}}
+in \verb{[0, 0.99]} and pooling uses generalized least squares (GLS) over
+\eqn{\Sigma = \mathrm{diag}(\sigma) R \mathrm{diag}(\sigma)} with weights
+\eqn{w = \Sigma^{-1} \mathbf{1} / (\mathbf{1}^\top \Sigma^{-1} \mathbf{1})},
+pooled mean \eqn{\mu = \sum_i w_i y_i}, pooled variance
+\eqn{1 / (\mathbf{1}^\top \Sigma^{-1} \mathbf{1})}, and pairwise conflict
+denominator \eqn{\sqrt{\sigma_i^2 + \sigma_j^2 - 2\rho_{ij}\sigma_i\sigma_j}}.
+Leaving \code{source_correlation = NULL} (default) assumes independent sources
+(\code{rho = 0}) and preserves legacy behavior bit-for-bit.
+
+Note that under unconstrained GLS with strongly unequal observation SDs
+(\eqn{\rho > \sigma_{\min} / \sigma_{\max}}), the noisier correlated source
+receives a negative weight to cancel shared error; use
+\code{\link[=diagnose_precision_pooling]{diagnose_precision_pooling()}} to inspect point shifts and SD inflation
+before adopting a correlation setting.
 }
 \examples{
 multi <- tibble::tibble(

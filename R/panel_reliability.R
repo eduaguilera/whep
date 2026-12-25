@@ -147,6 +147,23 @@ estimate_source_reliability <- function(
 #' conflicts whenever the maximum standardized pairwise discrepancy exceeds
 #' `options$conflict_z`.
 #'
+#' When opt-in `source_correlation` is supplied (`eduaguilera/whep#1773`,
+#' Decision J4), correlated pairs share off-diagonal correlation \eqn{\rho_{ij}}
+#' in `[0, 0.99]` and pooling uses generalized least squares (GLS) over
+#' \eqn{\Sigma = \mathrm{diag}(\sigma) R \mathrm{diag}(\sigma)} with weights
+#' \eqn{w = \Sigma^{-1} \mathbf{1} / (\mathbf{1}^\top \Sigma^{-1} \mathbf{1})},
+#' pooled mean \eqn{\mu = \sum_i w_i y_i}, pooled variance
+#' \eqn{1 / (\mathbf{1}^\top \Sigma^{-1} \mathbf{1})}, and pairwise conflict
+#' denominator \eqn{\sqrt{\sigma_i^2 + \sigma_j^2 - 2\rho_{ij}\sigma_i\sigma_j}}.
+#' Leaving `source_correlation = NULL` (default) assumes independent sources
+#' (`rho = 0`) and preserves legacy behavior bit-for-bit.
+#'
+#' Note that under unconstrained GLS with strongly unequal observation SDs
+#' (\eqn{\rho > \sigma_{\min} / \sigma_{\max}}), the noisier correlated source
+#' receives a negative weight to cancel shared error; use
+#' [diagnose_precision_pooling()] to inspect point shifts and SD inflation
+#' before adopting a correlation setting.
+#'
 #' @param data A data frame containing multi-source observations.
 #' @param value_col Numeric value column to pool (unquoted or string).
 #' @param source_col Column identifying the data source (unquoted or string).
@@ -161,6 +178,14 @@ estimate_source_reliability <- function(
 #'   - `scale`: Pooling scale, `"log"` (default) or `"linear"`.
 #'   - `conflict_z`: Positive z-score threshold flagging conflict (default `3`).
 #'   - `default_sd`: Fallback observation SD for unmapped rows (default `0.20`).
+#'   - `source_correlation`: Optional fallback location for `source_correlation`
+#'     when the top-level argument is `NULL`.
+#' @param source_correlation Optional pairwise error correlation specification
+#'   for derived source pairs: `NULL` (default, independent `rho = 0`), a data
+#'   frame or tibble with columns `source_a`, `source_b`, and `rho` (such as
+#'   [default_source_correlations()]), or a list of `(source_a, source_b, rho)`
+#'   entries. Every `rho` must lie in `[0, 0.99]` and imply a strictly positive
+#'   definite correlation matrix.
 #'
 #' @return An ungrouped tibble with one row per `(.by, time_col)` cell sorted
 #'   by `c(.by, time_col)`, containing the cell keys, the pooled value column
@@ -190,12 +215,25 @@ pool_sources_precision <- function(
   source_col,
   time_col = year,
   .by = NULL,
-  options = list()
+  options = list(),
+  source_correlation = NULL
 ) {
   val_name <- .panel_resolve_col(rlang::enquo(value_col), "value_col")
   src_name <- .panel_resolve_col(rlang::enquo(source_col), "source_col")
   time_name <- .panel_resolve_col(rlang::enquo(time_col), "time_col")
   opts <- .pool_parse_options(options)
+  if (!is.null(source_correlation) && !is.null(opts$source_correlation)) {
+    cli::cli_abort(
+      "Supply {.arg source_correlation} either directly or in {.code options$source_correlation}, not both.",
+      class = "whep_source_correlation_error"
+    )
+  }
+  corr_raw <- if (!is.null(source_correlation)) {
+    source_correlation
+  } else {
+    opts$source_correlation
+  }
+  corr_spec <- .cj4_parse_source_corr(corr_raw)
   by_cols <- if (is.null(.by)) character(0) else .by
 
   .pool_validate_inputs(
@@ -243,7 +281,8 @@ pool_sources_precision <- function(
     val_vec = val_vec,
     src_vec = src_vec,
     sd_vec = sd_vec,
-    opts = opts
+    opts = opts,
+    corr_spec = corr_spec
   )
 
   res <- keys_out
@@ -566,7 +605,8 @@ pool_sources_precision <- function(
     reliability = NULL,
     scale = "log",
     conflict_z = 3,
-    default_sd = 0.20
+    default_sd = 0.20,
+    source_correlation = NULL
   )
   defaults <- .panel_merge_options(options, defaults)
   scale <- defaults$scale
@@ -673,7 +713,14 @@ pool_sources_precision <- function(
   out
 }
 
-.pool_cell_slice <- function(idx, val_vec, src_vec, sd_vec, opts) {
+.pool_cell_slice <- function(
+  idx,
+  val_vec,
+  src_vec,
+  sd_vec,
+  opts,
+  corr_spec = NULL
+) {
   v <- val_vec[idx]
   s <- sd_vec[idx]
   src <- src_vec[idx]
@@ -701,10 +748,17 @@ pool_sources_precision <- function(
   }
   n_src <- as.integer(length(v))
 
-  combined <- if (opts$scale == "log") {
-    .pool_combine_log(v, s, opts$conflict_z)
+  use_corr <- !is.null(corr_spec) && corr_spec$has_nonzero && n_src >= 2L
+  combined <- if (!use_corr) {
+    if (opts$scale == "log") {
+      .pool_combine_log(v, s, opts$conflict_z)
+    } else {
+      .pool_combine_linear(v, s, opts$conflict_z)
+    }
+  } else if (opts$scale == "log") {
+    .cj4_combine_log_corr(v, s, src, opts$conflict_z, corr_spec)
   } else {
-    .pool_combine_linear(v, s, opts$conflict_z)
+    .cj4_combine_linear_corr(v, s, src, opts$conflict_z, corr_spec)
   }
 
   list(
