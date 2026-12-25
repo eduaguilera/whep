@@ -340,6 +340,8 @@ reference:
   - read_image_gnm_runoff
   - calculate_indirect_n2o_nh3
   - read_lpjml_wind
+  - attach_nh3_windspeed
+  - diagnose_nh3_wind_driver
   - read_soil_ph
   - read_soil_drainage
   - read_soil_texture_fao

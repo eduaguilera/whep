@@ -2303,6 +2303,9 @@ utils::globalVariables(
     ".dl_obs",
     ".dl_zero",
     ".dl_prod",
+    # nh3_wind_wiring.R (whep#1078). Data.table NSE column for monthly
+    # windspeed aggregation
+    ".nh3w_val",
     NULL
   )
 )

@@ -50,42 +50,71 @@
 #' [calculate_manner_nh3_default()]'s Details for the gross-assumption
 #' reasoning), never invented per-row.
 #'
-#' Where the MANNER drivers come from: nothing in the package produces them
-#' on any build path, so a caller supplies them. The one exception with a
-#' reader is `windspeed_ms`, which [read_lpjml_wind()] returns as monthly
-#' 0.5-degree GSWP3-W5E5 wind speed (m/s, the forcing LPJmL is driven with,
-#' from the `lpjml-wind-isimip-1901-2019` input via `WHEP_WIND_DIR`). It is
-#' not joined onto the N-loss rows by any builder: the grain of that join,
-#' the averaging window (growing season, application month or year) and the
-#' rule for years outside the wind record are open modelling choices
-#' (whep#1078). [build_nitrogen_balance()] therefore refuses a MANNER
-#' `nh3` method before assembling anything unless its
-#' `data$n_balance_drivers` carries the columns listed above. `"ipcc"`
-#' needs none of them.
+#' Where the MANNER drivers come from: nothing in the package produces the
+#' non-wind MANNER drivers on any build path, so a caller supplies them. The
+#' one driver with an in-package reader is `windspeed_ms`, which
+#' [read_lpjml_wind()] returns as monthly 0.5-degree GSWP3-W5E5 wind speed
+#' (m/s, the forcing LPJmL is driven with, from `WHEP_WIND_DIR` or the
+#' registered `lpjml-wind-isimip-1901-2019` pin). Legacy calls default to
+#' `wind_source = "none"` (Policy 18) and keep requiring `windspeed_ms` on `x`.
+#' Passing `wind_source = "lpjml"` opts into joining LPJmL windspeed onto
+#' gridded organic rows via [attach_nh3_windspeed()], recording provenance in
+#' `method_windspeed` and `wind_fill_km`; synthetic rows do not read windspeed
+#' and are stamped `"not_used_synthetic"`. [build_nitrogen_balance()] refuses a
+#' MANNER `nh3` method before assembling anything unless
+#' `data$n_balance_drivers` carries the required columns (omitting
+#' `windspeed_ms` only when `methods$nh3_wind_source = "lpjml"` at grid
+#' resolution). `"ipcc"` needs none of them.
 #'
 #' @param x A tibble with `n_input_t` (numeric, tonnes N) and `fert_type`.
 #'   `method = "manner"` additionally requires `manner_fertiliser` and the
 #'   driver columns listed in Details. `method = "manner_default"`
 #'   additionally requires `manner_fertiliser` and the driver columns listed
-#'   in Details, but NOT `technique`/`incorporation_delay_h`.
+#'   in Details, but NOT `technique`/`incorporation_delay_h`. When
+#'   `wind_source = "lpjml"`, organic rows must carry `lon`, `lat` and `year`
+#'   (plus `month` for monthly matching) instead of pre-populated
+#'   `windspeed_ms`.
 #' @param method `"manner"` (default, process-based, per-row), `"ipcc"`
 #'   (Tier 1, global fraction) or `"manner_default"` (process-based organic
 #'   path with a gross-assumption technique/incorporation-delay blend, no
 #'   `technique`/`incorporation_delay_h` columns required).
+#' @param wind_source How organic MANNER rows obtain `windspeed_ms`: `"none"`
+#'   (default, legacy behaviour requiring `windspeed_ms` already on `x`) or
+#'   `"lpjml"` (opt-in join from [read_lpjml_wind()] via
+#'   [attach_nh3_windspeed()]). Ignored when `method = "ipcc"`.
+#' @param wind Optional pre-loaded monthly windspeed tibble matching
+#'   [read_lpjml_wind()], forwarded to [attach_nh3_windspeed()] when
+#'   `wind_source = "lpjml"`. Defaults to `NULL`.
+#' @param wind_options Optional named list forwarded as `options` to
+#'   [attach_nh3_windspeed()] when `wind_source = "lpjml"`.
 #' @param example If `TRUE`, return a small fixture instead of computing
 #'   from `x`. Defaults to `FALSE`.
-#' @return `x` with `nh3_n_t` and `method_nh3` appended.
+#' @return `x` with `nh3_n_t` and `method_nh3` appended (plus `windspeed_ms`,
+#'   `method_windspeed` and `wind_fill_km` when `wind_source = "lpjml"` and
+#'   `method` is a MANNER method).
 #' @export
 #' @examples
 #' calculate_nh3(example = TRUE)
-calculate_nh3 <- function(x, method = "manner", example = FALSE) {
+calculate_nh3 <- function(
+  x,
+  method = "manner",
+  wind_source = c("none", "lpjml"),
+  wind = NULL,
+  wind_options = list(),
+  example = FALSE
+) {
   method <- rlang::arg_match(method, c("manner", "ipcc", "manner_default"))
+  wind_source <- rlang::arg_match(wind_source)
   if (isTRUE(example)) {
     return(.example_nh3())
   }
   if (method == "ipcc") {
-    .nh3_ipcc(x)
-  } else if (method == "manner_default") {
+    return(.nh3_ipcc(x))
+  }
+  if (wind_source == "lpjml") {
+    x <- .nh3w_attach_for_nh3(x, method, wind = wind, options = wind_options)
+  }
+  if (method == "manner_default") {
     .nh3_manner_default(x)
   } else {
     .nh3_manner(x)
@@ -839,9 +868,10 @@ calculate_indirect_n2o_nh3 <- function(
 .nh3_driver_provenance <- function() {
   c(
     i = "Only {.field windspeed_ms} has a reader in whep,
-         {.fn read_lpjml_wind} (monthly, 0.5-degree, needs
-         {.envvar WHEP_WIND_DIR}); no function supplies the other MANNER
-         drivers.",
+         {.fn read_lpjml_wind} (monthly, 0.5-degree, via
+         {.envvar WHEP_WIND_DIR} or the registered wind pin; opt-in wiring
+         via {.fn attach_nh3_windspeed} or {.code wind_source = \"lpjml\"});
+         no function supplies the other MANNER drivers.",
     i = "{.fn build_n_loss_drivers} supplies the wet/dry and ATL/MED
          drivers, not these.",
     i = "Supply them yourself, or use the IPCC Tier 1 method,
@@ -856,7 +886,12 @@ calculate_indirect_n2o_nh3 <- function(
 # `drivers` is the table the caller will join onto the loss rows. Recycling
 # and SOM rows are dropped first because .nb_losses() never sends them to
 # calculate_nh3(), so an NA manner_fertiliser there must not demand drivers.
-.nh3_check_drivers_supplied <- function(method, drivers, arg = "drivers") {
+.nh3_check_drivers_supplied <- function(
+  method,
+  drivers,
+  arg = "drivers",
+  wind_source = "none"
+) {
   if (method == "ipcc") {
     return(invisible(NULL))
   }
@@ -876,10 +911,11 @@ calculate_indirect_n2o_nh3 <- function(
       !.data$fert_type %in% c("Recycling", "SOM")
     )
   }
+  require_wind <- wind_source == "none"
   if (method == "manner") {
-    .nh3_manner_require_columns(drivers, arg)
+    .nh3_manner_require_columns(drivers, arg, require_wind = require_wind)
   } else {
-    .nh3_manner_default_req_cols(drivers, arg)
+    .nh3_manner_default_req_cols(drivers, arg, require_wind = require_wind)
   }
   invisible(NULL)
 }
@@ -935,7 +971,11 @@ calculate_indirect_n2o_nh3 <- function(
   "incorporation_delay_h"
 )
 
-.nh3_manner_require_columns <- function(x, arg = "x") {
+.nh3_manner_require_columns <- function(
+  x,
+  arg = "x",
+  require_wind = TRUE
+) {
   if (!rlang::has_name(x, "manner_fertiliser")) {
     cli::cli_abort(
       c(
@@ -950,12 +990,18 @@ calculate_indirect_n2o_nh3 <- function(
     )
   }
   synthetic <- c("Urea", "AN", "CAN", "AS")
+  org_mask <- !x$manner_fertiliser %in% synthetic
   needs_species <- !all(x$manner_fertiliser %in% c(synthetic, "urban"))
+  org_cols <- if (require_wind) {
+    .nh3_manner_organic_cols
+  } else {
+    setdiff(.nh3_manner_organic_cols, "windspeed_ms")
+  }
   required <- c(
     if (any(x$manner_fertiliser %in% synthetic)) {
       .nh3_manner_synthetic_cols
     },
-    if (any(!x$manner_fertiliser %in% synthetic)) .nh3_manner_organic_cols,
+    if (any(org_mask)) org_cols,
     if (needs_species) "species"
   )
   missing <- required[!purrr::map_lgl(required, \(col) rlang::has_name(x, col))]
@@ -968,6 +1014,9 @@ calculate_indirect_n2o_nh3 <- function(
       ),
       class = "whep_error_nh3_missing_driver"
     )
+  }
+  if (require_wind) {
+    .nh3w_check_organic_wind(x, org_mask, arg)
   }
 }
 
@@ -1015,7 +1064,11 @@ calculate_indirect_n2o_nh3 <- function(
   "temp_c"
 )
 
-.nh3_manner_default_req_cols <- function(x, arg = "x") {
+.nh3_manner_default_req_cols <- function(
+  x,
+  arg = "x",
+  require_wind = TRUE
+) {
   if (!rlang::has_name(x, "manner_fertiliser")) {
     cli::cli_abort(
       c(
@@ -1030,8 +1083,13 @@ calculate_indirect_n2o_nh3 <- function(
     )
   }
   needs_species <- !all(x$manner_fertiliser == "urban")
+  base_cols <- if (require_wind) {
+    .nh3_manner_default_cols
+  } else {
+    setdiff(.nh3_manner_default_cols, "windspeed_ms")
+  }
   required <- c(
-    .nh3_manner_default_cols,
+    base_cols,
     if (needs_species) "species"
   )
   missing <- required[!purrr::map_lgl(required, \(col) rlang::has_name(x, col))]
@@ -1044,6 +1102,9 @@ calculate_indirect_n2o_nh3 <- function(
       ),
       class = "whep_error_nh3_missing_driver"
     )
+  }
+  if (require_wind) {
+    .nh3w_check_organic_wind(x, rep(TRUE, nrow(x)), arg)
   }
 }
 
