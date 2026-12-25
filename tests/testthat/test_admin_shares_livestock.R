@@ -1133,3 +1133,71 @@ testthat::test_that("species_map overrides, validation, mocked default map, and 
     class = "whep_restricted_publish"
   )
 })
+
+testthat::test_that("diagnostics propagate restricted provenance on populated and empty outputs (BUG-LSK-1)", {
+  rows_drop <- tibble::tibble(
+    source = "admin-stats-australia",
+    polity_code = "AUS-1901-2025",
+    source_native_id = "AUS-NSW",
+    item_code = "866",
+    item_name = "Cattle",
+    quantity = "heads",
+    year = 2000L,
+    value = 900,
+    data_access = "restricted"
+  ) |>
+    whep::whep_carry_access() |>
+    dplyr::select(-"data_access")
+
+  res_drop <- whep::assemble_admin_livestock(rows_drop)
+  diag_drop <- whep::diagnose_admin_livestock_drops(rows_drop)
+
+  testthat::expect_identical(
+    whep::whep_data_access(res_drop$diagnostics),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(diag_drop),
+    "restricted"
+  )
+  testthat::expect_error(
+    whep::whep_assert_publishable(res_drop$diagnostics),
+    class = "whep_restricted_publish"
+  )
+  testthat::expect_error(
+    whep::whep_assert_publishable(diag_drop),
+    class = "whep_restricted_publish"
+  )
+
+  # Empty diagnostics (0-row input and non-livestock input) also stay restricted
+  res_empty <- whep::assemble_admin_livestock(rows_drop[0L, ])
+  testthat::expect_identical(
+    whep::whep_data_access(res_empty$diagnostics),
+    "restricted"
+  )
+  testthat::expect_error(
+    whep::whep_assert_publishable(res_empty$diagnostics),
+    class = "whep_restricted_publish"
+  )
+
+  rows_crop <- dplyr::mutate(rows_drop, quantity = "area_ha")
+  diag_crop <- whep::diagnose_admin_livestock_drops(rows_crop)
+  testthat::expect_identical(nrow(diag_crop), 0L)
+  testthat::expect_identical(
+    whep::whep_data_access(diag_crop),
+    "restricted"
+  )
+  testthat::expect_error(
+    whep::whep_assert_publishable(diag_crop),
+    class = "whep_restricted_publish"
+  )
+
+  # Mapped single-member livestock (0 audit events) also keeps restricted diag
+  rows_ok <- dplyr::mutate(rows_drop, item_code = "960", item_name = "Dairy")
+  res_ok <- whep::assemble_admin_livestock(rows_ok)
+  testthat::expect_identical(nrow(res_ok$diagnostics), 0L)
+  testthat::expect_identical(
+    whep::whep_data_access(res_ok$diagnostics),
+    "restricted"
+  )
+})

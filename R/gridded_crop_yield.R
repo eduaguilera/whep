@@ -306,11 +306,13 @@ build_gridded_crop_yield <- function(
 }
 
 .gcy_norm_year <- function(x, arg_name) {
+  max_int <- .Machine$integer.max
   if (
     !is.numeric(x) ||
       anyNA(x) ||
       any(!is.finite(x)) ||
-      any(x != floor(x))
+      any(x != floor(x)) ||
+      any(abs(x) > max_int)
   ) {
     .gcy_abort(
       "{.field year} in {.arg {arg_name}} must contain finite whole years.",
@@ -321,6 +323,7 @@ build_gridded_crop_yield <- function(
 }
 
 .gcy_norm_item_code <- function(x, arg_name) {
+  max_int <- .Machine$integer.max
   if (is.integer(x)) {
     if (anyNA(x)) {
       .gcy_abort(
@@ -331,7 +334,12 @@ build_gridded_crop_yield <- function(
     return(x)
   }
   if (is.numeric(x)) {
-    if (anyNA(x) || any(!is.finite(x)) || any(x != floor(x))) {
+    if (
+      anyNA(x) ||
+        any(!is.finite(x)) ||
+        any(x != floor(x)) ||
+        any(abs(x) > max_int)
+    ) {
       .gcy_abort(
         "{.field item_prod_code} in {.arg {arg_name}} must be whole integers.",
         "whep_gridded_yield_measure"
@@ -347,7 +355,14 @@ build_gridded_crop_yield <- function(
         "whep_gridded_yield_measure"
       )
     }
-    return(as.integer(trimmed))
+    num <- as.numeric(trimmed)
+    if (anyNA(num) || any(!is.finite(num)) || any(num > max_int)) {
+      .gcy_abort(
+        "{.field item_prod_code} in {.arg {arg_name}} must be integer codes.",
+        "whep_gridded_yield_measure"
+      )
+    }
+    return(as.integer(num))
   }
   .gcy_abort(
     "{.field item_prod_code} in {.arg {arg_name}} must be integer or numeric.",
@@ -793,6 +808,30 @@ build_gridded_crop_yield <- function(
   )
   renorm <- data.table::fifelse(w_tot > 0, area_tot_p[p_pos] / w_tot, 1)
 
+  needs_scale <- !is.finite(grp[["valid_w"]]) |
+    !is.finite(w_tot_g) |
+    (has_valid_g &
+      (grp[["valid_w"]] == 0 |
+        grp[["valid_w"]] > 1e150 |
+        grp[["valid_w"]] < 1e-150))
+  if (any(needs_scale)) {
+    rescaled <- .gcy_rescale_extreme_groups(
+      grp_gids = grp_gids,
+      needs_scale = needs_scale,
+      p_pos = p_pos,
+      area = area,
+      is_valid = is_valid,
+      bounded = bounded,
+      nat_prod = nat_prod,
+      idx_used = idx_used,
+      y = y,
+      renorm = renorm
+    )
+    idx_used <- rescaled$idx_used
+    y <- rescaled$y
+    renorm <- rescaled$renorm
+  }
+
   list(
     yield_t_ha = y,
     production_t = area * y,
@@ -801,6 +840,47 @@ build_gridded_crop_yield <- function(
     renorm_factor = renorm,
     index_status = status
   )
+}
+
+.gcy_rescale_extreme_groups <- function(
+  grp_gids,
+  needs_scale,
+  p_pos,
+  area,
+  is_valid,
+  bounded,
+  nat_prod,
+  idx_used,
+  y,
+  renorm
+) {
+  bad_gids <- grp_gids[needs_scale]
+  for (g in bad_gids) {
+    rows_g <- which(p_pos == g)
+    a_g <- area[rows_g]
+    v_g <- is_valid[rows_g]
+    v_pos <- v_g & a_g > 0
+    if (!any(v_pos)) {
+      next
+    }
+    b_g <- bounded[rows_g]
+    s_g <- max(b_g[v_pos])
+    b_sc <- dplyr::if_else(v_pos, b_g / s_g, 0)
+    a_tot <- sum(a_g)
+    va_tot <- sum(a_g[v_pos])
+    vw_sc <- sum(a_g[v_pos] * b_sc[v_pos])
+    fb_sc <- vw_sc / va_tot
+    w_tot_sc <- if (a_tot == va_tot) vw_sc else a_tot * fb_sc
+    idx_sc <- dplyr::if_else(v_g, b_sc, fb_sc)
+    idx_used[rows_g] <- dplyr::if_else(v_g, b_g, fb_sc * s_g)
+    y[rows_g] <- dplyr::if_else(
+      a_g > 0 & w_tot_sc > 0,
+      (nat_prod[rows_g] / w_tot_sc) * idx_sc,
+      0
+    )
+    renorm[rows_g] <- if (w_tot_sc > 0) (a_tot / w_tot_sc) / s_g else 1
+  }
+  list(idx_used = idx_used, y = y, renorm = renorm)
 }
 
 .gcy_finalize_output <- function(dt, solved, method, has_regime, keep_wide) {
