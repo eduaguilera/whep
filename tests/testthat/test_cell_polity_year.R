@@ -1669,3 +1669,153 @@ testthat::test_that("cell_polity_year handles data.table support and propagates 
   testthat::expect_false(inherits(o_dt_res, "data.table"))
   testthat::expect_null(attr(o_dt_res, ".internal.selfref", exact = TRUE))
 })
+
+# --- Mechanical bug regressions (W672 bugs 19-23) ----------------------------
+
+testthat::test_that(".cpy_check_args and .cpy_check_polity_args reject Inf, -Inf, 1e20, and non-finite reporting_areas", {
+  for (bad_yr in list(Inf, -Inf, 1e20, -1e20)) {
+    testthat::expect_error(
+      whep:::.cpy_check_args(bad_yr, 203L),
+      class = "whep_cell_polity_year"
+    )
+    testthat::expect_error(
+      whep:::.cpy_check_polity_args(bad_yr, "ESP-1800-2025"),
+      class = "whep_cell_polity_year"
+    )
+  }
+  for (bad_ra in list(NA_real_, NA_integer_, Inf, -Inf, 1e20, 203.5)) {
+    testthat::expect_error(
+      whep:::.cpy_check_args(1980L, bad_ra),
+      class = "whep_cell_polity_reporting_areas"
+    )
+  }
+})
+
+testthat::test_that(".cpy_check_map rejects NA start_year or end_year with structured invalid-row error", {
+  bad_start <- tibble::tibble(
+    polity_code = "X",
+    target_polity_code = "Y",
+    area_code = 1L,
+    start_year = NA_integer_,
+    end_year = 1995L,
+    rule = "contained_fold"
+  )
+  bad_end <- tibble::tibble(
+    polity_code = "X",
+    target_polity_code = "Y",
+    area_code = 1L,
+    start_year = 1950L,
+    end_year = NA_integer_,
+    rule = "contained_fold"
+  )
+  testthat::expect_error(whep:::.cpy_check_map(bad_start), "invalid row")
+  testthat::expect_error(whep:::.cpy_check_map(bad_end), "invalid row")
+})
+
+testthat::test_that(".cpy_recorded_polity and .cpy_recorded_code handle NA bounds and reject inverted intervals", {
+  multi_map <- tibble::tribble(
+    ~polity_code, ~target_polity_code, ~area_code, ~start_year, ~end_year, ~rule,
+    "P1",         "T1",                10L,        1950L,       1960L,     "contained_fold",
+    "P1",         "T2",                20L,        1960L,       1970L,     "contained_fold"
+  )
+  testthat::expect_identical(
+    whep:::.cpy_recorded_polity("P1", NA_integer_, 1955L, map = multi_map),
+    NA_character_
+  )
+  testthat::expect_identical(
+    whep:::.cpy_recorded_polity("P1", 1965L, NA_integer_, map = multi_map),
+    NA_character_
+  )
+  testthat::expect_identical(
+    whep:::.cpy_recorded_code("P1", NA_integer_, 1955L, map = multi_map),
+    NA_integer_
+  )
+
+  single_map <- tibble::tribble(
+    ~polity_code, ~target_polity_code, ~area_code, ~start_year, ~end_year, ~rule,
+    "P1",         "T1",                10L,        1950L,       1990L,     "contained_fold"
+  )
+  testthat::expect_identical(
+    whep:::.cpy_recorded_polity("P1", 1970L, 1960L, map = single_map),
+    NA_character_
+  )
+  testthat::expect_identical(
+    whep:::.cpy_recorded_code("P1", 1970L, 1960L, map = single_map),
+    NA_integer_
+  )
+  testthat::expect_identical(
+    whep:::.cpy_recorded_polity("P1", 1970L, 1970L, map = single_map),
+    NA_character_
+  )
+  testthat::expect_identical(
+    whep:::.cpy_recorded_code("P1", 1970L, 1970L, map = single_map),
+    NA_integer_
+  )
+})
+
+testthat::test_that(".cpy_mark_removed_by rejects infinite land_area_ha instead of emitting NaN fractions", {
+  sup <- .cpy_role_row(-3.75, 40.25, "ESP-1800-2025", 1950, 2025, 100)
+  for (bad_land in c(Inf, -Inf)) {
+    bad_sup <- sup
+    bad_sup$land_area_ha <- bad_land
+    testthat::expect_error(
+      whep:::.cell_polity_support_polity(bad_sup, 1980L, "ESP-1800-2025"),
+      "non-negative and non-missing"
+    )
+  }
+})
+
+testthat::test_that("open modern polities stay active at 2025 and containment_carved carries restricted provenance", {
+  testthat::expect_identical(
+    whep:::.cpy_inactive_in_year("ESP-1800-2025", 2025L, "polity_code"),
+    character(0L)
+  )
+  sup_fra_2026 <- .cpy_role_row(2.25, 48.75, "FRA-1919-2025", 1919, 2026, 100)
+  w <- testthat::expect_warning(
+    suppressMessages(whep:::.cell_polity_support_polity(
+      sup_fra_2026,
+      2025L,
+      c("FRA-1919-2025", "ESP-1800-2025")
+    )),
+    class = "whep_cell_polity_unplaced"
+  )
+  testthat::expect_identical(w$unplaced, "ESP-1800-2025")
+
+  mark_res <- function(df) {
+    whep::whep_carry_access(dplyr::mutate(df, data_access = "restricted")) |>
+      dplyr::select(-"data_access")
+  }
+  sup_fr <- mark_res(dplyr::bind_rows(
+    .cpy_role_row(7.75, 48.5, "FRA-1919-2025", 1919, 2025, 100, "partition"),
+    .cpy_role_row(7.75, 48.5, "FRA-67-1919-2025", 1919, 2025, 40, "overlap")
+  ))
+  out_carve_pol <- suppressWarnings(suppressMessages(
+    whep:::.cell_polity_support_polity(
+      sup_fr,
+      1980L,
+      reporting_polities = c("FRA-1919-2025", "FRA-67-1919-2025"),
+      containment_overlap = "carve_children"
+    )
+  ))
+  testthat::expect_identical(
+    whep::whep_data_access(attr(out_carve_pol, "containment_carved")),
+    "restricted"
+  )
+
+  sup_mys <- mark_res(dplyr::bind_rows(
+    .cpy_role_row(103.75, 1.25, "MYS-1963-1965", 1963, 1965, 100, "partition"),
+    .cpy_role_row(103.75, 1.25, "SGP-1963-1965", 1963, 1965, 30, "overlap")
+  ))
+  out_carve_area <- suppressWarnings(suppressMessages(
+    whep:::.cell_polity_year_support(
+      sup_mys,
+      1963L,
+      reporting_areas = c(131L, 200L),
+      containment_overlap = "carve_children"
+    )
+  ))
+  testthat::expect_identical(
+    whep::whep_data_access(attr(out_carve_area, "containment_carved")),
+    "restricted"
+  )
+})
