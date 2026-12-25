@@ -145,6 +145,25 @@
 #                           fresh callr subprocesses so their transient
 #                           allocator pools (~19 GB, whep#777) return to the OS
 #                           on exit (default `FALSE`, in-process).
+#   WHEP_NBD_PRE1961_SYNTH=none|smil_2001
+#                           how national synthetic fertiliser is obtained
+#                           before 1961 (whep#1827). `none` (default, Policy
+#                           18) reads only `faostat-fertilizer-nutrients` for
+#                           the driven year, preserving the loud
+#                           `whep_absent_input` abort before 1961. `smil_2001`
+#                           uses `backcast_synthetic_n_smil()` (1913-1960 Smil
+#                           2001 backcast; <1913 zero pre-Haber-Bosch) while
+#                           keeping 1961+ FAOSTAT values untouched.
+#   WHEP_NBD_PRE1950_POP=wpp|historical_panel
+#                           national population level source before 1950
+#                           (whep#1827). `wpp` (default, Policy 18) uses UN
+#                           WPP 2024 only and preserves the loud
+#                           `whep_total_population_uncovered` abort before
+#                           1950. `historical_panel` passes
+#                           `pop_source = "historical_panel"` to
+#                           `build_total_population_grid()`, reading
+#                           `read_population()` before 1950 and UN WPP from
+#                           1950 onward.
 #
 # Requires the local surfaces (AGENTS.md, "Where input data comes from"):
 #   WHEP_TYPE_CROPLAND_PATH   WHEP_GRIDDED_PASTURE_PATH
@@ -208,6 +227,8 @@ isolate_build <- whep:::.nbd_parse_flag(
 )
 regime_ratio_policy <- whep:::.nbd_regime_ratio_policy()
 uncovered_ratio <- whep:::.nbd_uncovered_ratio_policy()
+pre1961_synth <- whep:::.nbd_pre1961_synth_policy()
+pre1950_pop <- whep:::.nbd_pre1950_pop_policy()
 
 # ---- staging ----------------------------------------------------------------
 
@@ -658,16 +679,11 @@ nbd_stage <- function(label, expr, heavy = FALSE, detail = NA_character_) {
 }
 
 # The area codes carrying national data in the driven year: any positive
-# production row, or positive synthetic nitrogen. Both tables are already on
-# the polity bucket the support is keyed on.
+# production row, or positive synthetic nitrogen. Delegates to the package
+# helper so both raw FAOSTAT and polity-keyed Smil backcast tables work
+# identically (#1827).
 .nbd_reporting_areas <- function(primary_prod, fertilizer) {
-  produced <- primary_prod |>
-    dplyr::filter(is.finite(.data$value), .data$value > 0) |>
-    dplyr::pull("area_code")
-  fertilised <- whep:::.synthetic_n_country(fertilizer) |>
-    dplyr::filter(.data$synthetic_n_t > 0) |>
-    dplyr::pull("area_code")
-  sort(unique(as.integer(c(produced, fertilised))))
+  whep:::.nbd_reporting_areas(primary_prod, fertilizer)
 }
 
 # What the support did, for the saved result: the polycells it removed from
@@ -761,7 +777,9 @@ if (nzchar(march_root)) {
         NULL
       },
       regime_ratio_policy = regime_ratio_policy,
-      uncovered_ratio = uncovered_ratio
+      uncovered_ratio = uncovered_ratio,
+      pre1961_synth = pre1961_synth,
+      pre1950_pop = pre1950_pop
     ),
     whep_state = whep_state
   )
@@ -903,11 +921,20 @@ if (use_retained_pool) {
     reuse_detail = "sliced from shared series primary_prod build"
   )
   # Same reason: the raw pin carries every year, and the synthetic-N country
-  # totals derived from it must cover the same span as the crop shares.
+  # totals derived from it must cover the same span as the crop shares. Under
+  # WHEP_NBD_PRE1961_SYNTH=smil_2001, pre-1961 years use
+  # backcast_synthetic_n_smil() (#1827).
   fertilizer <- nbd_stage(
     "fertilizer",
-    whep_read_file("faostat-fertilizer-nutrients") |>
-      dplyr::filter(as.integer(.data$Year) == year)
+    whep:::.nbd_driver_fertilizer(
+      year = year,
+      pre1961_synth = pre1961_synth
+    ),
+    detail = if (year < 1961L && identical(pre1961_synth, "smil_2001")) {
+      if (year < 1913L) "zero_pre_haber_bosch" else "smil_2001_backcast"
+    } else {
+      NA_character_
+    }
   )
 
   # ---- 2. spatial and land surfaces -----------------------------------------
@@ -1046,10 +1073,16 @@ if (use_retained_pool) {
   } else {
     total_population <- nbd_stage(
       "total_population",
-      build_total_population_grid(
-        years = year,
-        data = list(cell_polity = cell_polity)
-      )
+      whep:::.nbd_build_total_population(
+        year = year,
+        cell_polity = cell_polity,
+        pop_source = pre1950_pop
+      ),
+      detail = if (year < 1950L && identical(pre1950_pop, "historical_panel")) {
+        "pop_source = historical_panel"
+      } else {
+        NA_character_
+      }
     )
   }
   total_population_coverage <- attr(total_population, "coverage")
@@ -1062,10 +1095,13 @@ if (use_retained_pool) {
       "exact or interpolated"
     }
     unplaced <- total_population_coverage$unplaced
+    unmatched <- total_population_coverage$unmatched_hyde
+    pop_src <- total_population_coverage$pop_source %||% "wpp"
     cli::cli_inform(c(
-      i = "total population: HYDE pattern {pattern};
+      i = "total population ({pop_src}): HYDE pattern {pattern};
            {signif(sum(unplaced$wpp_population), 4)} persons in
-           {nrow(unplaced)} countr{?y/ies} not placed."
+           {nrow(unplaced)} countr{?y/ies} not placed;
+           {nrow(unmatched)} HYDE countr{?y/ies} without national level."
     ))
   }
   nhx <- nbd_stage("nhx", read_n_deposition("nhx", years = year))
@@ -1364,7 +1400,11 @@ if (use_retained_pool) {
     ag_land_support = ag_land_support,
     cropland_ha = cropland_ha,
     primary_prod = primary_prod,
-    fertilizer = fertilizer,
+    fertilizer = whep:::.nbd_fertilizer_for_balance(
+      fertilizer,
+      pre1961_synth = pre1961_synth,
+      year = year
+    ),
     # No `primary_residues` here: the residue recycling comes from
     # `npp_n_input` (.ni_stream_inputs()). `manure` enters only through
     # `manure_inputs` below, when WHEP_NBD_MANURE_METHOD selects the FAOSTAT
@@ -1576,6 +1616,8 @@ if (use_retained_pool) {
     carbon_spinup_start = carbon_spinup_start,
     regime_ratio_policy = regime_ratio_policy,
     uncovered_ratio = uncovered_ratio,
+    pre1961_synth = pre1961_synth,
+    pre1950_pop = pre1950_pop,
     human_n_population_basis = human_n_basis,
     total_population_coverage = total_population_coverage,
     report = final_report,

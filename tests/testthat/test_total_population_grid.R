@@ -827,3 +827,196 @@ testthat::test_that("legacy area_code handover with flat area_code modern suppor
   )
   testthat::expect_equal(nrow(attr(out, "coverage")$unplaced), 0L)
 })
+
+# -- Opt-in pre-1950 population (`pop_source = "historical_panel"`, #1827) ---
+
+.tp_hist_cell_polity <- function() {
+  tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~polity_frac,
+    -3.75, 40.25, "ESP-1800-2025", 1.0,
+    -0.25, 42.75, "ESP-1800-2025", 0.6,
+    -0.25, 42.75, "FRA-1919-2025", 0.4,
+    2.25,  46.25, "FRA-1919-2025", 1.0
+  )
+}
+
+.tp_hist_hyde <- function() {
+  tibble::tribble(
+    ~lon,  ~lat,  ~year, ~popc,
+    -3.75, 40.25, 1940L, 3000,
+    -0.25, 42.75, 1940L, 1000,
+    2.25,  46.25, 1940L, 5000,
+    -3.75, 40.25, 1950L, 2000,
+    -0.25, 42.75, 1950L, 2000,
+    2.25,  46.25, 1950L, 5000
+  )
+}
+
+testthat::test_that("default pop_source = 'wpp' still aborts for 1940 even when data$population is supplied (#1827)", {
+  hist_pop <- tibble::tribble(
+    ~year, ~polity_code,    ~population,
+    1940L, "ESP-1800-2025", 25.9e6,
+    1940L, "FRA-1919-2025", 41.3e6
+  )
+  wpp_1950 <- tibble::tribble(
+    ~year, ~polity_code,    ~population,
+    1950L, "ESP-1800-2025", 28.0e6,
+    1950L, "FRA-1919-2025", 41.8e6
+  )
+  testthat::expect_error(
+    whep::build_total_population_grid(
+      years = 1940L,
+      data = list(
+        cell_polity = .tp_hist_cell_polity(),
+        wpp = wpp_1950,
+        population = hist_pop,
+        hyde = .tp_hist_hyde()
+      )
+    ),
+    class = "whep_total_population_uncovered"
+  )
+  # Default WPP rows stamp method_population == "wpp".
+  out_1950 <- whep::build_total_population_grid(
+    years = 1950L,
+    data = list(
+      cell_polity = .tp_hist_cell_polity(),
+      wpp = wpp_1950,
+      hyde = .tp_hist_hyde()
+    )
+  )
+  testthat::expect_true(all(out_1950$method_population == "wpp"))
+  testthat::expect_identical(attr(out_1950, "coverage")$pop_source, "wpp")
+  testthat::expect_null(attr(out_1950, "coverage")$source_transition)
+})
+
+testthat::test_that("pop_source = 'historical_panel' builds 1940 cleanly and keeps 1950 bit-for-bit identical to 'wpp' (#1827)", {
+  # Simulate the 1949 -> 1950 polity-coverage step (163 -> 207 in real data):
+  # in 1949 only Spain is in the historical panel while France is absent; in
+  # 1950 WPP carries both Spain and France.
+  hist_pop <- tibble::tribble(
+    ~year, ~polity_code,    ~population,
+    1940L, "ESP-1800-2025", 25.9e6,
+    1940L, "FRA-1919-2025", 41.3e6,
+    1949L, "ESP-1800-2025", 27.6e6
+  )
+  wpp_1950 <- tibble::tribble(
+    ~year, ~polity_code,    ~population,
+    1950L, "ESP-1800-2025", 28.0e6,
+    1950L, "FRA-1919-2025", 41.8e6
+  )
+
+  # Pure pre-1950 build (1940): conserves each polity's historical total and
+  # never reads WPP.
+  out_1940 <- whep::build_total_population_grid(
+    years = 1940L,
+    pop_source = "historical_panel",
+    data = list(
+      cell_polity = .tp_hist_cell_polity(),
+      population = hist_pop,
+      hyde = .tp_hist_hyde()
+    )
+  )
+  testthat::expect_true(all(out_1940$method_population == "historical_panel"))
+  totals_1940 <- out_1940 |>
+    dplyr::summarise(pop = sum(.data$population), .by = "polity_code") |>
+    dplyr::arrange(.data$polity_code)
+  testthat::expect_equal(totals_1940$pop, c(25.9e6, 41.3e6), tolerance = 1e-12)
+  cov_1940 <- attr(out_1940, "coverage")
+  testthat::expect_identical(cov_1940$pop_source, "historical_panel")
+  testthat::expect_null(cov_1940$source_transition)
+
+  # Crossing 1949 -> 1950: logs transition note, warns about France missing in
+  # 1949, stamps historical_panel for 1949 and wpp for 1950, and keeps 1950
+  # bit-for-bit identical to pop_source = "wpp".
+  testthat::expect_message(
+    testthat::expect_warning(
+      out_seam <- whep::build_total_population_grid(
+        years = c(1949L, 1950L),
+        pop_source = "historical_panel",
+        data = list(
+          cell_polity = .tp_hist_cell_polity(),
+          wpp = wpp_1950,
+          population = hist_pop,
+          hyde = .tp_hist_hyde()
+        )
+      ),
+      "no national population total"
+    ),
+    "Population source switches"
+  )
+
+  row_1949 <- dplyr::filter(out_seam, .data$year == 1949L)
+  row_1950 <- dplyr::filter(out_seam, .data$year == 1950L)
+  testthat::expect_true(all(row_1949$method_population == "historical_panel"))
+  testthat::expect_true(all(row_1950$method_population == "wpp"))
+  testthat::expect_equal(sum(row_1949$population), 27.6e6, tolerance = 1e-12)
+
+  ref_1950 <- whep::build_total_population_grid(
+    years = 1950L,
+    pop_source = "wpp",
+    data = list(
+      cell_polity = .tp_hist_cell_polity(),
+      wpp = wpp_1950,
+      hyde = .tp_hist_hyde()
+    )
+  )
+  attr(row_1950, "coverage") <- NULL
+  attr(ref_1950, "coverage") <- NULL
+  testthat::expect_identical(row_1950, ref_1950)
+
+  cov_seam <- attr(out_seam, "coverage")
+  testthat::expect_identical(cov_seam$source_transition$pre_year, 1949L)
+  testthat::expect_identical(cov_seam$source_transition$post_year, 1950L)
+  testthat::expect_identical(cov_seam$source_transition$pre_polities, 1L)
+  testthat::expect_identical(cov_seam$source_transition$post_polities, 2L)
+  testthat::expect_identical(cov_seam$source_transition$polity_step, 1L)
+  testthat::expect_identical(cov_seam$source_transition$added_polities, 1L)
+  testthat::expect_identical(cov_seam$source_transition$dropped_polities, 0L)
+  testthat::expect_identical(
+    cov_seam$unmatched_hyde$polity_code,
+    "FRA-1919-2025"
+  )
+  testthat::expect_identical(nrow(cov_seam$by_year_coverage), 2L)
+})
+
+testthat::test_that("uncovered_polities = 'abort' stops loudly on 1949 coverage gap and missing pre-1950 years abort (#1827)", {
+  hist_pop <- tibble::tribble(
+    ~year, ~polity_code,    ~population,
+    1949L, "ESP-1800-2025", 27.6e6
+  )
+  wpp_1950 <- tibble::tribble(
+    ~year, ~polity_code,    ~population,
+    1950L, "ESP-1800-2025", 28.0e6,
+    1950L, "FRA-1919-2025", 41.8e6
+  )
+
+  # France has HYDE population in 1949 but no row in hist_pop.
+  testthat::expect_error(
+    suppressMessages(whep::build_total_population_grid(
+      years = c(1949L, 1950L),
+      pop_source = "historical_panel",
+      uncovered_polities = "abort",
+      data = list(
+        cell_polity = .tp_hist_cell_polity(),
+        wpp = wpp_1950,
+        population = hist_pop,
+        hyde = .tp_hist_hyde()
+      )
+    )),
+    class = "whep_total_population_uncovered_polities"
+  )
+
+  # Year 1940 absent from hist_pop still aborts with uncovered year class.
+  testthat::expect_error(
+    whep::build_total_population_grid(
+      years = 1940L,
+      pop_source = "historical_panel",
+      data = list(
+        cell_polity = .tp_hist_cell_polity(),
+        population = hist_pop,
+        hyde = .tp_hist_hyde()
+      )
+    ),
+    class = "whep_total_population_uncovered"
+  )
+})
