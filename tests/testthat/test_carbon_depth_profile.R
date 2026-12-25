@@ -719,3 +719,559 @@ test_that("carbon depth profile carries restricted access and matches single-ser
   expect_identical(whep::whep_data_access(split_out), "restricted")
   expect_null(attr(split_out, ".internal.selfref"))
 })
+
+test_that("split_soc_inputs_by_depth supports boundary shares and custom tol", {
+  inputs <- tibble::tribble(
+    ~row_id, ~land_use,   ~c_input_t_ha,
+    1L,      "cropland",  3.5,
+    2L,      "grassland", 0.0
+  )
+
+  # Single-horizon 100% share preserves row count and carbon mass identically.
+  one_h <- whep::split_soc_inputs_by_depth(
+    inputs,
+    depth_shares = c("0-300 cm" = 1)
+  )
+  expect_identical(nrow(one_h), nrow(inputs))
+  expect_equal(one_h$horizon_c_input, inputs$c_input_t_ha, tolerance = 1e-12)
+
+  # Zero-share horizon carries exact zero while preserving mass conservation.
+  zero_h <- whep::split_soc_inputs_by_depth(
+    inputs,
+    depth_shares = c("0-30 cm" = 1, "30-300 cm" = 0)
+  )
+  expect_equal(
+    zero_h$horizon_c_input[zero_h$depth_horizon == "30-300 cm"],
+    c(0, 0)
+  )
+  expect_equal(
+    sum(zero_h$horizon_c_input),
+    sum(inputs$c_input_t_ha),
+    tolerance = 1e-12
+  )
+
+  # Custom tol accepts small rounding drift that default tol = 1e-12 rejects.
+  drifted <- c("0-30 cm" = 0.42, "30-300 cm" = 0.58 + 1e-6)
+  expect_error(
+    whep::split_soc_inputs_by_depth(inputs, depth_shares = drifted),
+    class = "whep_cdp_bad_depth_shares"
+  )
+  res_tol <- whep::split_soc_inputs_by_depth(
+    inputs,
+    depth_shares = drifted,
+    tol = 1e-5
+  )
+  expect_identical(nrow(res_tol), 4L)
+})
+
+test_that("split_soc_inputs_by_depth rejects malformed tol, columns, and share structures", {
+  inputs <- tibble::tibble(land_use = "cropland", c_input_t_ha = 2.0)
+
+  expect_error(
+    whep::split_soc_inputs_by_depth(inputs, c("0-30 cm" = 1), tol = 1),
+    class = "whep_cdp_bad_tol"
+  )
+  expect_error(
+    whep::split_soc_inputs_by_depth(inputs, c("0-30 cm" = 1), tol = NA_real_),
+    class = "whep_cdp_bad_tol"
+  )
+  expect_error(
+    whep::split_soc_inputs_by_depth(
+      tibble::tibble(land_use = "cropland", c_input_t_ha = "two"),
+      c("0-30 cm" = 1)
+    ),
+    class = "whep_cdp_bad_input_values"
+  )
+  expect_error(
+    whep::split_soc_inputs_by_depth(
+      tibble::tibble(land_use = "cropland", c_input_t_ha = Inf),
+      c("0-30 cm" = 1)
+    ),
+    class = "whep_cdp_bad_input_values"
+  )
+  expect_error(
+    whep::split_soc_inputs_by_depth(inputs, "not_numeric"),
+    class = "whep_cdp_bad_depth_shares"
+  )
+  expect_error(
+    whep::split_soc_inputs_by_depth(inputs, numeric()),
+    class = "whep_cdp_bad_depth_shares"
+  )
+  expect_error(
+    whep::split_soc_inputs_by_depth(
+      inputs,
+      c("0-30 cm" = 0.5, "0-30 cm" = 0.5)
+    ),
+    class = "whep_cdp_bad_depth_shares"
+  )
+  expect_error(
+    whep::split_soc_inputs_by_depth(inputs, c("0-30 cm" = NA_real_)),
+    class = "whep_cdp_bad_depth_shares"
+  )
+  expect_error(
+    whep::split_soc_inputs_by_depth(inputs, list()),
+    class = "whep_cdp_bad_depth_shares"
+  )
+  expect_error(
+    whep::split_soc_inputs_by_depth(inputs, list(c("0-30 cm" = 1))),
+    class = "whep_cdp_bad_depth_shares"
+  )
+  expect_error(
+    whep::split_soc_inputs_by_depth(
+      inputs,
+      list(cropland = c("0-30 cm" = 1), cropland = c("0-30 cm" = 1))
+    ),
+    class = "whep_cdp_bad_depth_shares"
+  )
+  expect_error(
+    whep::split_soc_inputs_by_depth(
+      tibble::tibble(c_input_t_ha = 2),
+      list(cropland = c("0-30 cm" = 1))
+    ),
+    class = "whep_cdp_missing_column"
+  )
+  expect_error(
+    whep::split_soc_inputs_by_depth(
+      tibble::tibble(land_use = NA_character_, c_input_t_ha = 2),
+      list(cropland = c("0-30 cm" = 1))
+    ),
+    class = "whep_cdp_unmatched_land_use"
+  )
+  expect_error(
+    whep::split_soc_inputs_by_depth(
+      inputs,
+      list(cropland = c("0-30 cm" = 1)),
+      land_use_col = 42
+    ),
+    class = "whep_cdp_bad_column"
+  )
+})
+
+test_that("diagnose_soc_depth_profile follows decay-rate precedence and boundary kinetics", {
+  # Precedence: options$decay_rate > decay_rate_yr > mineralization / stock.
+  tbl <- tibble::tribble(
+    ~land_use,  ~year, ~stock_mgc_ha, ~c_input_mgc_ha, ~mineralization_mgc_ha, ~decay_rate_yr,
+    "cropland", 2000L, 50,            2.5,             1.0,                    0.04,
+    "cropland", 2001L, 50,            2.5,             1.0,                    0.04
+  )
+
+  d_arg <- whep::diagnose_soc_depth_profile(
+    tbl,
+    topsoil_input_share = 0.5,
+    options = list(decay_rate = 0.1)
+  )
+  expect_true(all(d_arg$method_decay_rate == "argument_decay_rate"))
+  expect_equal(d_arg$decay_rate_yr, c(0.1, 0.1))
+  expect_equal(d_arg$baseline_eq_stock_mgc_ha, c(25, 25))
+
+  d_col <- whep::diagnose_soc_depth_profile(tbl, topsoil_input_share = 0.5)
+  expect_true(all(d_col$method_decay_rate == "supplied_decay_rate"))
+  expect_equal(d_col$decay_rate_yr, c(0.04, 0.04))
+
+  d_imp <- whep::diagnose_soc_depth_profile(
+    dplyr::select(tbl, -"decay_rate_yr"),
+    topsoil_input_share = 0.5
+  )
+  expect_true(all(d_imp$method_decay_rate == "implied_from_balance"))
+  expect_equal(d_imp$decay_rate_yr, c(0.02, 0.02))
+
+  # Boundary decay_rate = 1 reaches new steady state in a single year step.
+  d_one <- whep::diagnose_soc_depth_profile(
+    tbl,
+    topsoil_input_share = 0.4,
+    options = list(decay_rate = 1)
+  )
+  expect_equal(d_one$adjusted_stock_mgc_ha[1L], 50, tolerance = 1e-12)
+  expect_equal(
+    d_one$adjusted_stock_mgc_ha[2L],
+    50 + (0.4 - 1) * 2.5,
+    tolerance = 1e-12
+  )
+
+  # Boundary zero decay rate with zero flux holds constant shift across years.
+  tbl_zero_k <- tibble::tribble(
+    ~land_use, ~year, ~stock_mgc_ha, ~c_input_mgc_ha, ~mineralization_mgc_ha,
+    "urban",   2000L, 10,            0,               0,
+    "urban",   2005L, 10,            0,               0
+  )
+  d_zk <- whep::diagnose_soc_depth_profile(
+    tbl_zero_k,
+    topsoil_input_share = 0.5,
+    options = list(init_mode = "scaled_equilibrium")
+  )
+  expect_equal(d_zk$decay_rate_yr, c(0, 0))
+  expect_equal(d_zk$adjusted_stock_mgc_ha, c(5, 5), tolerance = 1e-12)
+})
+
+test_that("diagnose_soc_depth_profile handles yearless, single-series, and custom-schema tables", {
+  # Yearless snapshot table: fixed_opening keeps stock, scaled_equilibrium scales it.
+  snap <- tibble::tribble(
+    ~land_use,   ~stock_mgc_ha, ~c_input_mgc_ha, ~mineralization_mgc_ha,
+    "cropland",  60,            3.0,             3.0,
+    "grassland", 90,            4.5,             3.6
+  )
+  s_fix <- whep::diagnose_soc_depth_profile(snap, topsoil_input_share = 0.4)
+  s_sca <- whep::diagnose_soc_depth_profile(
+    snap,
+    topsoil_input_share = 0.4,
+    options = list(init_mode = "scaled_equilibrium")
+  )
+  expect_equal(s_fix$adjusted_stock_mgc_ha, snap$stock_mgc_ha)
+  expect_equal(s_sca$adjusted_stock_mgc_ha, 0.4 * snap$stock_mgc_ha)
+  expect_equal(
+    s_fix$adjusted_eq_stock_mgc_ha,
+    0.4 * s_fix$baseline_eq_stock_mgc_ha
+  )
+
+  # Single-series table with no group columns at all (length(gcols) == 0L).
+  single_ts <- tibble::tribble(
+    ~year, ~stock_mgc_ha, ~c_input_mgc_ha, ~mineralization_mgc_ha,
+    2002L, 50,            2.5,             2.5,
+    2000L, 50,            2.5,             2.5,
+    2001L, 50,            2.5,             2.5
+  )
+  d_single <- whep::diagnose_soc_depth_profile(
+    single_ts,
+    topsoil_input_share = 0.5
+  )
+  k <- 0.05
+  exp_s <- 50 * (0.5 + 0.5 * (1 - k)^c(2, 0, 1))
+  expect_equal(d_single$adjusted_stock_mgc_ha, exp_s, tolerance = 1e-12)
+
+  # Duplicate year in a single-series table aborts with whep_cdp_duplicate_year.
+  expect_error(
+    whep::diagnose_soc_depth_profile(
+      dplyr::bind_rows(single_ts, single_ts[1L, ]),
+      topsoil_input_share = 0.5
+    ),
+    class = "whep_cdp_duplicate_year"
+  )
+
+  # Custom column names + explicit options$group_cols.
+  custom <- tibble::tribble(
+    ~site_id, ~cover,     ~yr,   ~soc, ~cin, ~min_c, ~area_ha,
+    "S1",     "cropland", 2000L, 40,   2.0,  2.0,    100,
+    "S1",     "cropland", 2001L, 40,   2.0,  2.0,    100,
+    "S2",     "cropland", 2000L, 80,   4.0,  4.0,    50,
+    "S2",     "cropland", 2001L, 80,   4.0,  4.0,    50
+  )
+  d_cust <- whep::diagnose_soc_depth_profile(
+    custom,
+    topsoil_input_share = c(cropland = 0.5),
+    depth_stock_ratios = NULL,
+    options = list(
+      stock_col = "soc",
+      input_col = "cin",
+      mineralization_col = "min_c",
+      land_use_col = "cover",
+      year_col = "yr",
+      group_cols = c("site_id", "cover")
+    )
+  )
+  expect_true(all(is.na(d_cust$profile_depth)))
+  expect_true(all(is.na(d_cust$unmodelled_subsoil_mgc_ha)))
+  expect_true(all(is.na(d_cust$unmodelled_subsoil_mgc)))
+  expect_equal(
+    d_cust$baseline_stock_mgc,
+    custom$soc * custom$area_ha,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    d_cust$adjusted_stock_mgc - d_cust$baseline_stock_mgc,
+    d_cust$stock_shift_mgc,
+    tolerance = 1e-12
+  )
+})
+
+test_that("diagnose_soc_depth_profile RothC option drivers, neutral climate, and scaled_equilibrium work", {
+  s0 <- 50
+  c_in <- 2.5
+  f_top <- 0.45
+  clay <- 25
+  base_neu <- whep::calculate_soc_rothc(
+    s0,
+    c_in,
+    years = 4,
+    clay_pct = clay,
+    climate_modifier = 1
+  )
+  adj_neu <- whep::calculate_soc_rothc(
+    s0,
+    c_in * f_top,
+    years = 4,
+    clay_pct = clay,
+    climate_modifier = 1
+  )
+  tbl <- tibble::tibble(
+    year = base_neu$year + 2000L,
+    land_use = "cropland",
+    stock_mgc_ha = base_neu$soc_total,
+    c_input_mgc_ha = c_in
+  )
+
+  # Neutral climate default when neither column nor option is supplied.
+  d_neu <- whep::diagnose_soc_depth_profile(
+    tbl,
+    topsoil_input_share = f_top,
+    kinetics = "rothc",
+    options = list(clay_pct = clay)
+  )
+  expect_true(all(d_neu$method_decay_rate == "rothc_neutral_climate"))
+  expect_equal(
+    d_neu$adjusted_stock_mgc_ha,
+    adj_neu$soc_total,
+    tolerance = 1e-12
+  )
+
+  # Supplied options$climate_modifier overrides neutral default.
+  cm_opt <- 1.4
+  base_cm <- whep::calculate_soc_rothc(
+    s0,
+    c_in,
+    years = 4,
+    clay_pct = clay,
+    climate_modifier = cm_opt
+  )
+  adj_cm <- whep::calculate_soc_rothc(
+    s0,
+    c_in * f_top,
+    years = 4,
+    clay_pct = clay,
+    climate_modifier = cm_opt
+  )
+  tbl_cm <- dplyr::mutate(tbl, stock_mgc_ha = base_cm$soc_total)
+  d_cm <- whep::diagnose_soc_depth_profile(
+    tbl_cm,
+    topsoil_input_share = f_top,
+    kinetics = "rothc",
+    options = list(clay_pct = clay, climate_modifier = cm_opt)
+  )
+  expect_true(all(d_cm$method_decay_rate == "rothc_supplied_climate"))
+  expect_equal(
+    d_cm$adjusted_stock_mgc_ha,
+    adj_cm$soc_total,
+    tolerance = 1e-12
+  )
+
+  # scaled_equilibrium scales opening active SOC while leaving Falloon IOM intact.
+  d_sca <- whep::diagnose_soc_depth_profile(
+    tbl,
+    topsoil_input_share = f_top,
+    kinetics = "rothc",
+    options = list(clay_pct = clay, init_mode = "scaled_equilibrium")
+  )
+  iom <- 0.049 * s0^1.139
+  expect_equal(
+    d_sca$adjusted_stock_mgc_ha[1L],
+    iom + f_top * (s0 - iom),
+    tolerance = 1e-12
+  )
+
+  # Zero opening stock with positive input stays finite without NaN.
+  tbl_zero <- tibble::tibble(
+    year = c(2000L, 2001L),
+    land_use = "cropland",
+    stock_mgc_ha = c(0, 1.5),
+    c_input_mgc_ha = c(2.0, 2.0)
+  )
+  d_zero <- whep::diagnose_soc_depth_profile(
+    tbl_zero,
+    topsoil_input_share = 0.5,
+    kinetics = "rothc",
+    options = list(clay_pct = 20)
+  )
+  expect_true(all(is.finite(d_zero$adjusted_stock_mgc_ha)))
+  expect_true(all(d_zero$adjusted_stock_mgc_ha >= 0))
+  expect_equal(d_zero$stock_shift_pct[1L], 0)
+})
+
+test_that("diagnose_soc_depth_profile covers all remaining typed error guards", {
+  base <- tibble::tibble(
+    land_use = "cropland",
+    year = 2000L,
+    stock_mgc_ha = 50,
+    c_input_mgc_ha = 2.5,
+    mineralization_mgc_ha = 2.5
+  )
+
+  # Options validation.
+  expect_error(
+    whep::diagnose_soc_depth_profile(base, 0.5, options = "bad"),
+    class = "whep_cdp_bad_options"
+  )
+  expect_error(
+    whep::diagnose_soc_depth_profile(base, 0.5, options = list("unnamed")),
+    class = "whep_cdp_bad_options"
+  )
+  expect_error(
+    whep::diagnose_soc_depth_profile(base, 0.5, options = list(stock_col = "")),
+    class = "whep_cdp_bad_options"
+  )
+  expect_error(
+    whep::diagnose_soc_depth_profile(
+      base,
+      0.5,
+      options = list(group_cols = 123)
+    ),
+    class = "whep_cdp_bad_options"
+  )
+  expect_error(
+    whep::diagnose_soc_depth_profile(
+      base,
+      0.5,
+      options = list(group_cols = "no_such_col")
+    ),
+    class = "whep_cdp_missing_column"
+  )
+
+  # topsoil_input_share validation.
+  expect_error(
+    whep::diagnose_soc_depth_profile(base, "0.5"),
+    class = "whep_cdp_bad_topsoil_share"
+  )
+  expect_error(
+    whep::diagnose_soc_depth_profile(base, NA_real_),
+    class = "whep_cdp_bad_topsoil_share"
+  )
+  expect_error(
+    whep::diagnose_soc_depth_profile(base, c(cropland = 0.4, cropland = 0.5)),
+    class = "whep_cdp_bad_topsoil_share"
+  )
+
+  # depth_stock_ratios validation.
+  expect_error(
+    whep::diagnose_soc_depth_profile(base, 0.5, depth_stock_ratios = "bad"),
+    class = "whep_cdp_bad_stock_ratios"
+  )
+  expect_error(
+    whep::diagnose_soc_depth_profile(
+      base,
+      0.5,
+      depth_stock_ratios = c(0.4, 0.5)
+    ),
+    class = "whep_cdp_bad_stock_ratios"
+  )
+  expect_error(
+    whep::diagnose_soc_depth_profile(
+      base,
+      0.5,
+      depth_stock_ratios = tibble::tibble(
+        profile_depth = character(),
+        topsoil_stock_ratio = numeric()
+      )
+    ),
+    class = "whep_cdp_bad_stock_ratios"
+  )
+  expect_error(
+    whep::diagnose_soc_depth_profile(
+      base,
+      0.5,
+      depth_stock_ratios = tibble::tibble(
+        profile_depth = c("0-100 cm", "0-100 cm"),
+        topsoil_stock_ratio = c(0.6, 0.7)
+      )
+    ),
+    class = "whep_cdp_bad_stock_ratios"
+  )
+  expect_error(
+    whep::diagnose_soc_depth_profile(
+      base,
+      0.5,
+      depth_stock_ratios = tibble::tibble(
+        profile_depth = "",
+        topsoil_stock_ratio = 0.5
+      )
+    ),
+    class = "whep_cdp_bad_stock_ratios"
+  )
+  expect_error(
+    whep::diagnose_soc_depth_profile(
+      base,
+      0.5,
+      depth_stock_ratios = tibble::tibble(
+        land_use = c("cropland", "cropland"),
+        profile_depth = c("0-100 cm", "0-100 cm"),
+        topsoil_stock_ratio = c(0.6, 0.7)
+      )
+    ),
+    class = "whep_cdp_bad_stock_ratios"
+  )
+  expect_error(
+    whep::diagnose_soc_depth_profile(
+      base,
+      0.5,
+      depth_stock_ratios = tibble::tibble(
+        land_use = "grassland",
+        profile_depth = "0-300 cm",
+        topsoil_stock_ratio = 0.45
+      )
+    ),
+    class = "whep_cdp_unmatched_land_use"
+  )
+
+  # Decay-rate & area_ha guards.
+  expect_error(
+    whep::diagnose_soc_depth_profile(
+      dplyr::mutate(base, decay_rate_yr = 1.2),
+      0.5
+    ),
+    class = "whep_cdp_bad_decay_rate"
+  )
+  expect_error(
+    whep::diagnose_soc_depth_profile(
+      dplyr::mutate(base, stock_mgc_ha = 0, mineralization_mgc_ha = 1),
+      0.5
+    ),
+    class = "whep_cdp_bad_decay_rate"
+  )
+  expect_error(
+    whep::diagnose_soc_depth_profile(
+      dplyr::mutate(base, stock_mgc_ha = 1, mineralization_mgc_ha = 2),
+      0.5
+    ),
+    class = "whep_cdp_bad_decay_rate"
+  )
+  expect_error(
+    whep::diagnose_soc_depth_profile(
+      dplyr::mutate(base, area_ha = -10),
+      0.5
+    ),
+    class = "whep_cdp_bad_input_values"
+  )
+
+  # RothC driver guards.
+  expect_error(
+    whep::diagnose_soc_depth_profile(
+      dplyr::mutate(base, clay_pct = 120),
+      0.5,
+      kinetics = "rothc"
+    ),
+    class = "whep_cdp_missing_rothc_inputs"
+  )
+  expect_error(
+    whep::diagnose_soc_depth_profile(
+      base,
+      0.5,
+      kinetics = "rothc",
+      options = list(clay_pct = -5)
+    ),
+    class = "whep_cdp_missing_rothc_inputs"
+  )
+  expect_error(
+    whep::diagnose_soc_depth_profile(
+      base,
+      0.5,
+      kinetics = "rothc",
+      options = list(clay_pct = 20, climate_modifier = 0)
+    ),
+    class = "whep_cdp_missing_rothc_inputs"
+  )
+  expect_error(
+    whep::diagnose_soc_depth_profile(
+      dplyr::mutate(base, clay_pct = 20, climate_modifier = 0),
+      0.5,
+      kinetics = "rothc"
+    ),
+    class = "whep_cdp_bad_input_values"
+  )
+})
