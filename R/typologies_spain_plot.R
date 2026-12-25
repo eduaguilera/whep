@@ -322,8 +322,12 @@ create_typo_ts_plot <- function(
 
   combined <- patchwork::wrap_plots(map_list, ncol = ncols)
 
-  final_plot <- (combined / legend_plot) +
-    patchwork::plot_layout(heights = c(n_rows * 3, 1.8)) +
+  final_plot <- patchwork::wrap_plots(
+    combined,
+    legend_plot,
+    ncol = 1,
+    heights = c(n_rows * 3, 1.8)
+  ) +
     patchwork::plot_annotation(
       title = paste0(
         "Typologies in Spain (",

@@ -28,9 +28,8 @@
   shp
 }
 
-.tsp_fixture_inputs <- function() {
-  # Four provinces spanning distinct typology branches across two benchmark
-  # years (1900, 2000):
+.tsp_fixture_inputs <- function(years = c(1900, 2000)) {
+  # Four provinces spanning distinct typology branches across requested years:
   # - Lugo: Specialized cropping systems (intensive)
   # - Rioja: Semi-natural agroecosystems (renamed from "La Rioja" in shapefile)
   # - Araba: Specialized livestock systems (intensive) (renamed from "Álava")
@@ -84,9 +83,9 @@
   }
 
   list(
-    flows = dplyr::bind_rows(yr_flows(1900), yr_flows(2000)),
-    stock = dplyr::bind_rows(yr_stock(1900), yr_stock(2000)),
-    npp = dplyr::bind_rows(yr_npp(1900), yr_npp(2000))
+    flows = dplyr::bind_rows(lapply(years, yr_flows)),
+    stock = dplyr::bind_rows(lapply(years, yr_stock)),
+    npp = dplyr::bind_rows(lapply(years, yr_npp))
   )
 }
 
@@ -346,4 +345,81 @@ testthat::test_that("create_typo_ts_plot invokes create_n_prov_destiny when NULL
   png_path <- file.path(out_dir, "typologies_spain.png")
   testthat::expect_true(file.exists(png_path))
   testthat::expect_gt(file.info(png_path)$size, 0)
+})
+
+testthat::test_that("create_typo_ts_plot renders multi-year single-column and multi-column layouts", {
+  testthat::skip_if_not_installed("ggplot2")
+  testthat::skip_if_not_installed("ggpattern")
+  testthat::skip_if_not_installed("patchwork")
+  testthat::skip_if_not_installed("sf")
+
+  tmp <- withr::local_tempdir()
+  shp <- .tsp_write_shapefile(tmp)
+  fx <- .tsp_fixture_inputs(years = c(1900, 2000, 2020))
+
+  grDevices::pdf(NULL)
+  withr::defer(grDevices::dev.off())
+
+  testthat::local_mocked_bindings(
+    whep_read_file = function(alias, ...) {
+      if (identical(alias, "stock_prod_ygps")) fx$stock else fx$npp
+    },
+    .package = "whep"
+  )
+
+  out_nc1 <- file.path(tmp, "ncols1_2yr")
+  res_nc1 <- whep:::create_typo_ts_plot(
+    n_prov_destiny = fx$flows,
+    shapefile_path = shp,
+    benchmark_years = c(1900, 2000),
+    ncols = 1,
+    out_dir = out_nc1
+  )
+  testthat::expect_s3_class(res_nc1, "tbl_df")
+  png_nc1 <- file.path(out_nc1, "typologies_spain.png")
+  testthat::expect_true(file.exists(png_nc1))
+  testthat::expect_gt(file.info(png_nc1)$size, 0)
+
+  cap <- rlang::env()
+  testthat::local_mocked_bindings(
+    ggsave = function(filename, plot, width, height, dpi, ...) {
+      cap$plot <- plot
+      cap$width <- width
+      cap$height <- height
+      invisible(filename)
+    },
+    .package = "ggplot2"
+  )
+
+  cases <- list(
+    list(years = 2000, ncols = 1, n_rows = 1),
+    list(years = c(1900, 2000), ncols = 1, n_rows = 2),
+    list(years = c(1900, 2000, 2020), ncols = 1, n_rows = 3),
+    list(years = c(1900, 2000, 2020), ncols = 2, n_rows = 2),
+    list(years = c(1900, 2000, 2020), ncols = 3, n_rows = 1)
+  )
+
+  purrr::walk(cases, function(cs) {
+    whep:::create_typo_ts_plot(
+      n_prov_destiny = fx$flows,
+      shapefile_path = shp,
+      benchmark_years = cs$years,
+      ncols = cs$ncols,
+      out_dir = tmp
+    )
+
+    grob <- patchwork::patchworkGrob(cap$plot)
+    testthat::expect_s3_class(grob, "gtable")
+    testthat::expect_equal(cap$width, cs$ncols * 4.5)
+    testthat::expect_equal(cap$height, cs$n_rows * 3.5 + 4)
+
+    combined <- cap$plot[[1L]]
+    panel_titles <- vapply(
+      seq_along(cs$years),
+      function(i) combined[[i]]$labels$title,
+      character(1)
+    )
+    testthat::expect_identical(panel_titles, paste("Year", cs$years))
+    testthat::expect_identical(nrow(cap$plot[[2L]]$data), 10L)
+  })
 })
