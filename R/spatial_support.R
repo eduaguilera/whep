@@ -22,6 +22,36 @@
 # made explicit instead of being implicit in an undated pin.
 .carbon_support_year <- function() 2015L
 
+.carbon_as_tibble <- function(x) {
+  if (!data.table::is.data.table(x)) {
+    return(x)
+  }
+  out <- tibble::new_tibble(.subset(x, seq_along(x)), nrow = nrow(x))
+  whep_carry_access(out, x)
+}
+
+.carbon_cols <- function(x, cols, idx = NULL) {
+  if (is.null(idx)) {
+    return(tibble::new_tibble(.subset(x, cols), nrow = nrow(x)))
+  }
+  if (is.logical(idx)) {
+    idx <- which(idx)
+  }
+  sub <- lapply(.subset(x, cols), function(v) v[idx])
+  tibble::new_tibble(sub, nrow = length(idx))
+}
+
+.carbon_check_land_area <- function(support, arg = "country_grid") {
+  land <- support$land_area_ha
+  if (!is.numeric(land) || anyNA(land) || any(!is.finite(land) | land < 0)) {
+    cli::cli_abort(
+      "{.field {arg}$land_area_ha} must be finite and non-negative.",
+      class = "whep_polity_grid_area"
+    )
+  }
+  invisible(NULL)
+}
+
 # Resolve the polycell support to the carbon path's grain: one row per cell and
 # `polity_code` (native) or legacy `area_code` (under `geographic_key =
 # "reporting_area"`), carrying the cell's own area, the polycell's land, and
@@ -57,12 +87,14 @@
       arg_nm = "geographic_key"
     )
   }
-  raw <- support %||%
-    if (!is.null(overlap_polities)) {
-      read_polycell_support(role = "all")
-    } else {
-      read_polycell_support()
-    }
+  raw <- .carbon_as_tibble(
+    support %||%
+      if (!is.null(overlap_polities)) {
+        read_polycell_support(role = "all")
+      } else {
+        read_polycell_support()
+      }
+  )
   if (geographic_key == "polity") {
     return(
       raw |>
@@ -134,19 +166,14 @@
 # Polity-native single-year carbon support: keeps `polity_code` directly
 # without folding through numeric buckets.
 .carbon_support_to_polity <- function(support, year, active_polities = NULL) {
+  support <- .carbon_as_tibble(support)
   .check_columns(
     support,
     c("lon", "lat", "polity_code", "cell_area_ha", "land_area_ha"),
     "country_grid"
   )
   .carbon_check_polity_key(support, "country_grid")
-  land <- support$land_area_ha
-  if (!is.numeric(land) || anyNA(land) || any(!is.finite(land) | land < 0)) {
-    cli::cli_abort(
-      "{.field country_grid$land_area_ha} must be finite and non-negative.",
-      class = "whep_polity_grid_area"
-    )
-  }
+  .carbon_check_land_area(support, "country_grid")
   support <- .filter_active_support(support, active_polities, year = year)
   cell_land <- .carbon_cell_land_dt(support, na_rm = FALSE)
   .carbon_attach_land_share(
@@ -196,6 +223,7 @@
   year,
   map = .cell_polity_support_map()
 ) {
+  support <- .carbon_as_tibble(support)
   if (!rlang::has_name(support, "polity_code")) {
     return(support)
   }
@@ -247,11 +275,13 @@
 # code from `polity_code` so frozen pre-#907 pins do not stay on retired 206 /
 # 999 buckets.
 .carbon_support_to_area_code <- function(support) {
+  support <- .carbon_as_tibble(support)
   .check_columns(
     support,
     c("lon", "lat", "area_code", "cell_area_ha", "land_area_ha"),
     "country_grid"
   )
+  .carbon_check_land_area(support, "country_grid")
   support <- .carbon_rekey_area_code(support) |>
     .carbon_discount_duplicates(by = c("lon", "lat"))
   # The share denominator is the cell's WHOLE measured land, taken before any
@@ -280,6 +310,7 @@
 # regenerated after whep#907 and the correction for every pin published before
 # it.
 .carbon_rekey_area_code <- function(support) {
+  support <- .carbon_as_tibble(support)
   if (!rlang::has_name(support, "polity_code")) {
     return(support)
   }
@@ -336,6 +367,8 @@
 # `by` is the cell, or the cell-epoch on the year-aware fold, whose intervals
 # inside one cell coincide or are disjoint (`.level0_check_epochs()`).
 .carbon_discount_duplicates <- function(support, by) {
+  orig <- support
+  support <- .carbon_as_tibble(support)
   key_col <- .carbon_support_geo_key(support)
   removable <- is.na(support[[key_col]])
   if (!any(removable)) {
@@ -367,22 +400,25 @@
   if (length(nz) > 0L) {
     out$land_area_ha[nz] <- out$land_area_ha[nz] * (1 - adj[nz])
   }
-  tibble::as_tibble(out)
+  whep_carry_access(
+    tibble::new_tibble(.subset(out, seq_along(out)), nrow = nrow(out)),
+    orig
+  )
 }
 
 .carbon_discount_fracs <- function(support, by, removable) {
   tol <- .cpy_overlap_tolerance()
   dup_frac <- numeric(nrow(support))
   cand_idx <- which(vctrs::vec_in(
-    support[by],
-    support[which(removable), by, drop = FALSE]
+    .carbon_cols(support, by),
+    .carbon_cols(support, by, which(removable))
   ))
   if (length(cand_idx) == 0L) {
     return(dup_frac)
   }
 
   cand <- data.table::as.data.table(
-    support[cand_idx, c(by, "polity_area_ha", "cell_area_ha"), drop = FALSE]
+    .carbon_cols(support, c(by, "polity_area_ha", "cell_area_ha"), cand_idx)
   )
   rem_cand <- removable[cand_idx]
   data.table::set(cand, j = ".row_id", value = cand_idx)
@@ -524,13 +560,15 @@
 # the caller and an NA land area silently deletes one polity's claim while
 # the rest of the cell still looks like a complete partition.
 .carbon_drop_unkeyed <- function(support) {
+  orig <- support
+  support <- .carbon_as_tibble(support)
   key_col <- .carbon_support_geo_key(support)
   keep <- !is.na(support[[key_col]]) & !is.na(support$land_area_ha)
   if (!all(keep)) {
     lost <- support[!keep, , drop = FALSE]
     .carbon_warn_unkeyed(lost, key_col = key_col)
   }
-  support[keep, , drop = FALSE]
+  whep_carry_access(support[keep, , drop = FALSE], orig)
 }
 
 .carbon_warn_unkeyed <- function(lost, key_col = "polity_code") {
@@ -563,17 +601,19 @@
     return(character())
   }
   years <- sort(unique(lost$start_year[!is.na(lost$start_year)]))
+  if (length(years) == 0L) {
+    return(character())
+  }
+  s_yr <- lost$start_year
+  e_yr <- lost$end_year
   per_year <- vapply(
     years,
     function(y) {
-      covered <- lost$start_year <= y & lost$end_year >= y
+      covered <- (is.na(s_yr) | s_yr <= y) & (is.na(e_yr) | y < e_yr)
       sum(lost$land_area_ha[covered], na.rm = TRUE) / 1e6
     },
     numeric(1)
   )
-  if (length(years) == 0L) {
-    return(character())
-  }
   worst <- which.max(per_year)
   c(
     i = paste0(
@@ -603,7 +643,11 @@
 # Sum the land of polycells sharing an `area_code` in one cell (DA-23's fold),
 # reporting it. `cell_area_ha` is a property of the cell, so it is taken once.
 .carbon_fold_area_code <- function(support) {
-  dup <- vctrs::vec_duplicate_detect(support[c("lon", "lat", "area_code")])
+  orig <- support
+  support <- .carbon_as_tibble(support)
+  dup <- vctrs::vec_duplicate_detect(
+    .carbon_cols(support, c("lon", "lat", "area_code"))
+  )
   if (!any(dup)) {
     return(whep_carry_access(
       tibble::new_tibble(
@@ -616,7 +660,7 @@
         ),
         nrow = nrow(support)
       ),
-      support
+      orig
     ))
   }
   dup_idx <- which(dup)
@@ -629,7 +673,7 @@
       .by = c("lon", "lat", "area_code")
     )
   .carbon_warn_fold(folded, support)
-  dup_keys <- dup_rows[c("lon", "lat", "area_code")]
+  dup_keys <- .carbon_cols(dup_rows, c("lon", "lat", "area_code"))
   first_dup_pos <- dup_idx[
     vctrs::vec_duplicate_id(dup_keys) == seq_along(dup_idx)
   ]
@@ -652,7 +696,7 @@
       ),
       nrow = length(out_idx)
     ),
-    support
+    orig
   )
 }
 
@@ -688,17 +732,15 @@
   year = NULL
 ) {
   idx <- vctrs::vec_match(
-    support[c("lon", "lat")],
-    cell_land[c("lon", "lat")]
+    .carbon_cols(support, c("lon", "lat")),
+    .carbon_cols(cell_land, c("lon", "lat"))
   )
   cl_ha <- cell_land$cell_land_ha[idx]
   dry_idx <- which(cl_ha <= 0)
   if (length(dry_idx) > 0L) {
-    n_dry <- vctrs::vec_unique_count(support[
-      dry_idx,
-      c("lon", "lat"),
-      drop = FALSE
-    ])
+    n_dry <- vctrs::vec_unique_count(
+      .carbon_cols(support, c("lon", "lat"), dry_idx)
+    )
     cli::cli_warn(
       "{n_dry} cell{?s} hold no land and carry no
        carbon; dropped from the carbon support."
@@ -729,6 +771,7 @@
 # folding it silently would merge two territories' land under one label, and
 # the fold belongs at the boundary that can report it.
 .normalize_carbon_support <- function(support, arg = "country_grid") {
+  support <- .carbon_as_tibble(support)
   geo_key <- .carbon_support_geo_key(support)
   if (geo_key == "reporting_polity_code") {
     support <- .ensure_polity_key(support)
@@ -765,7 +808,7 @@
     names(support)
   )
   key_cols <- c("lon", "lat", "polity_code", time_cols)
-  if (vctrs::vec_duplicate_any(support[key_cols])) {
+  if (vctrs::vec_duplicate_any(.carbon_cols(support, key_cols))) {
     cli::cli_abort(
       "{.arg {arg}} must hold one row per cell and {.field polity_code}.",
       class = "whep_polity_grid_duplicate"
@@ -777,7 +820,9 @@
 .carbon_check_support_key <- function(support, arg = "country_grid") {
   if (
     !anyNA(support$area_code) &&
-      !vctrs::vec_duplicate_any(support[c("lon", "lat", "area_code")])
+      !vctrs::vec_duplicate_any(
+        .carbon_cols(support, c("lon", "lat", "area_code"))
+      )
   ) {
     return(invisible(NULL))
   }
@@ -923,7 +968,7 @@
     )
   }
   yr <- as.integer(year)
-  raw <- support %||% read_polycell_support(role = "all")
+  raw <- .carbon_as_tibble(support %||% read_polycell_support(role = "all"))
   if (!all(c("start_year", "end_year") %in% names(raw))) {
     return(.carbon_cell_support(
       raw,
@@ -946,6 +991,7 @@
     ),
     "polycell_support"
   )
+  .carbon_check_land_area(raw, "polycell_support")
   active <- if (!is.null(active_polities)) {
     unique(as.character(
       active_polities[!is.na(active_polities) & nzchar(trimws(active_polities))]
@@ -960,7 +1006,7 @@
     rows <- .carbon_year_align_active(rows, yr, active, raw = raw)
   }
   rows <- .carbon_year_dedup(rows, active)
-  .carbon_year_shares(rows, yr)
+  whep_carry_access(.carbon_year_shares(rows, yr), raw)
 }
 
 # Restore an active partition polity dropped as an overlap ancestor/descendant
@@ -1488,6 +1534,8 @@
   ref_fams,
   active
 ) {
+  orig_rows <- rows
+  rows <- .carbon_as_tibble(rows)
   res_cell <- rescued |>
     dplyr::summarise(
       res_land = sum(.data$land_area_ha),
@@ -1517,8 +1565,8 @@
     )
   }
   in_touched <- vctrs::vec_in(
-    rows[c("lon", "lat")],
-    res_cell[c("lon", "lat")]
+    .carbon_cols(rows, c("lon", "lat")),
+    .carbon_cols(res_cell, c("lon", "lat"))
   )
   untouched <- rows[!in_touched, , drop = FALSE]
   ed <- rows[in_touched, , drop = FALSE]
@@ -1540,10 +1588,14 @@
       ) |>
       .carbon_year_carve_active() |>
       .carbon_year_carve_inactive()
-    ed <- ed[ed$land_area_ha > 0, names(rows), drop = FALSE]
+    ed <- .carbon_cols(ed, names(rows), which(ed$land_area_ha > 0))
   }
   keep_cols <- intersect(names(rows), names(rescued))
-  dplyr::bind_rows(untouched, ed, rescued[, keep_cols, drop = FALSE])
+  whep_carry_access(
+    dplyr::bind_rows(untouched, ed, .carbon_cols(rescued, keep_cols)),
+    orig_rows,
+    rescued
+  )
 }
 
 .carbon_year_carve_active <- function(ed) {
@@ -1605,6 +1657,8 @@
 
 # Fast data.table deduplication of overlapping double-claimed cells.
 .carbon_year_dedup <- function(rows, active) {
+  orig_rows <- rows
+  rows <- .carbon_as_tibble(rows)
   if (!rlang::has_name(rows, "polity_area_ha") || nrow(rows) == 0L) {
     return(rows)
   }
@@ -1613,8 +1667,8 @@
   if (any(is_fold)) {
     key_cols <- c("lon", "lat", "polity_code")
     dup_container[is_fold] <- vctrs::vec_in(
-      rows[is_fold, key_cols, drop = FALSE],
-      rows[!is_fold, key_cols, drop = FALSE]
+      .carbon_cols(rows, key_cols, which(is_fold)),
+      .carbon_cols(rows, key_cols, which(!is_fold))
     )
   }
   inactive <- if (!is.null(active) && length(active) > 0L) {
@@ -1634,12 +1688,13 @@
   if (length(nz) > 0L) {
     out$land_area_ha[nz] <- out$land_area_ha[nz] * (1 - adj[nz])
   }
-  out
+  whep_carry_access(out, orig_rows)
 }
 
 # Aggregate year-aware polycells to (lon, lat, polity_code) and compute land
 # shares with full cell denominator taken before dropping unkeyed rows (S-A11).
 .carbon_year_shares <- function(rows, yr) {
+  .carbon_check_land_area(rows, "polycell_support")
   dt <- data.table::data.table(
     lon = as.numeric(rows$lon),
     lat = as.numeric(rows$lat),

@@ -1303,3 +1303,264 @@ testthat::test_that(".carbon_year_support validates year, handles static/termina
   testthat::expect_identical(rec$version, "v1")
   testthat::expect_identical(rec$target_grid, out_tbl)
 })
+
+# Regression guards: data.table inputs, land_area_ha bounds, DA-24 epochs ------
+
+testthat::test_that("spatial_support helpers accept data.table inputs with tibble parity and provenance", {
+  r_tag <- tibble::tibble(data_access = "restricted")
+
+  # 1. .carbon_cell_support (polity) on restricted data.table
+  sup_p <- .ss_polity_support()
+  dt_p <- whep::whep_carry_access(data.table::as.data.table(sup_p), r_tag)
+  snap_p <- serialize(dt_p, NULL)
+  ref_p <- whep:::.carbon_cell_support(sup_p, year = 2015L)
+  out_p <- whep:::.carbon_cell_support(dt_p, year = 2015L)
+  testthat::expect_identical(serialize(dt_p, NULL), snap_p)
+  testthat::expect_s3_class(out_p, "tbl_df")
+  testthat::expect_null(attr(out_p, ".internal.selfref"))
+  testthat::expect_identical(whep::whep_data_access(out_p), "restricted")
+  testthat::expect_equal(
+    out_p,
+    whep::whep_carry_access(ref_p, r_tag),
+    tolerance = 1e-12
+  )
+
+  # 2. .carbon_cell_support (reporting_area) with duplicates, unkeyed, and fold
+  sup_leg <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~area_code,  ~start_year, ~end_year, ~cell_area_ha, ~land_area_ha, ~polity_area_ha,
+    0.25, 40.25, "AAA-1900-2025",         10L,        1900L,     2025L,        100000,         30000,           30000,
+    0.25, 40.25, "AAB-1900-2025",         10L,        1900L,     2025L,        100000,         30000,           30000,
+    0.25, 40.25, "UNK-1900-2025", NA_integer_,        1900L,     2025L,        100000,         80000,           80000,
+    0.75, 40.25, "CCC-1900-2025",         20L,        1900L,     2025L,        100000,         50000,           50000
+  )
+  dt_leg <- whep::whep_carry_access(data.table::as.data.table(sup_leg), r_tag)
+  snap_leg <- serialize(dt_leg, NULL)
+  ref_leg <- suppressWarnings(suppressMessages(
+    whep:::.carbon_cell_support(
+      sup_leg,
+      year = 2015L,
+      geographic_key = "reporting_area"
+    )
+  ))
+  out_leg <- suppressWarnings(suppressMessages(
+    whep:::.carbon_cell_support(
+      dt_leg,
+      year = 2015L,
+      geographic_key = "reporting_area"
+    )
+  ))
+  testthat::expect_identical(serialize(dt_leg, NULL), snap_leg)
+  testthat::expect_s3_class(out_leg, "tbl_df")
+  testthat::expect_null(attr(out_leg, ".internal.selfref"))
+  testthat::expect_identical(whep::whep_data_access(out_leg), "restricted")
+  testthat::expect_equal(
+    out_leg,
+    whep::whep_carry_access(ref_leg, r_tag),
+    tolerance = 1e-12
+  )
+
+  # 3. Direct helper calls with data.table inputs
+  frac_tbl <- whep:::.carbon_discount_fracs(
+    sup_leg,
+    by = c("lon", "lat"),
+    removable = is.na(sup_leg$area_code)
+  )
+  frac_dt <- whep:::.carbon_discount_fracs(
+    dt_leg,
+    by = c("lon", "lat"),
+    removable = is.na(dt_leg$area_code)
+  )
+  testthat::expect_equal(frac_dt, frac_tbl, tolerance = 1e-12)
+
+  fold_in <- sup_leg[!is.na(sup_leg$area_code), , drop = FALSE]
+  fold_dt_in <- whep::whep_carry_access(
+    data.table::as.data.table(fold_in),
+    r_tag
+  )
+  fold_ref <- suppressWarnings(whep:::.carbon_fold_area_code(fold_in))
+  fold_got <- suppressWarnings(whep:::.carbon_fold_area_code(fold_dt_in))
+  testthat::expect_s3_class(fold_got, "tbl_df")
+  testthat::expect_null(attr(fold_got, ".internal.selfref"))
+  testthat::expect_identical(whep::whep_data_access(fold_got), "restricted")
+  testthat::expect_equal(fold_got, whep::whep_carry_access(fold_ref, r_tag))
+
+  # .carbon_attach_land_share on data.table including a single dry cell
+  dry_sup <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~cell_area_ha, ~land_area_ha,
+    0.25, 40.25, "AUS-1901-2025",        100000,             0,
+    0.75, 40.25, "BWA-1966-2025",        100000,         40000
+  )
+  dry_cl <- whep:::.carbon_cell_land_dt(dry_sup)
+  dry_dt <- whep::whep_carry_access(data.table::as.data.table(dry_sup), r_tag)
+  dry_cl_dt <- data.table::as.data.table(dry_cl)
+  testthat::expect_warning(
+    att_got <- whep:::.carbon_attach_land_share(
+      dry_dt,
+      dry_cl_dt,
+      key_col = "polity_code",
+      year = 2015L
+    ),
+    "1 cell hold no land"
+  )
+  testthat::expect_s3_class(att_got, "tbl_df")
+  testthat::expect_null(attr(att_got, ".internal.selfref"))
+  testthat::expect_identical(whep::whep_data_access(att_got), "restricted")
+  testthat::expect_equal(att_got$cell_area_frac, 1)
+
+  # .carbon_check_polity_key and .carbon_check_support_key on data.table
+  testthat::expect_no_error(whep:::.carbon_check_polity_key(dt_p))
+  testthat::expect_error(
+    whep:::.carbon_check_polity_key(
+      data.table::rbindlist(list(dt_p, dt_p[1L]))
+    ),
+    class = "whep_polity_grid_duplicate"
+  )
+  leg_ok_dt <- data.table::as.data.table(
+    whep:::.carbon_cell_support(.ss_legacy_support(), year = 2015L)
+  )
+  testthat::expect_no_error(whep:::.carbon_check_support_key(leg_ok_dt))
+  testthat::expect_error(
+    whep:::.carbon_check_support_key(
+      data.table::rbindlist(list(leg_ok_dt, leg_ok_dt[1L]))
+    ),
+    "duplicated or"
+  )
+
+  # .carbon_year_carve_holders and .carbon_year_dedup on data.table
+  rows_base <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~cell_area_ha, ~land_area_ha, ~polity_area_ha, ~polity_rule,
+    90.25, 23.75, "IND-1937-1947",        100000,        100000,          100000, "direct"
+  )
+  rescued <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~cell_area_ha, ~land_area_ha, ~polity_area_ha, ~polity_rule,
+    90.25, 23.75, "BGD-1947-1971",        100000,        100000,          100000, "reference_carve"
+  )
+  empty_rc <- tibble::tibble(
+    lon = numeric(),
+    lat = numeric(),
+    ref_cell_land = numeric()
+  )
+  empty_rf <- tibble::tibble(
+    lon = numeric(),
+    lat = numeric(),
+    fam = character(),
+    ref_fam_land = numeric()
+  )
+  carve_ref <- whep:::.carbon_year_carve_holders(
+    rows_base,
+    rescued,
+    empty_rc,
+    empty_rf,
+    c("IND-1949-2025", "BGD-1947-1971")
+  )
+  rows_dt <- whep::whep_carry_access(
+    data.table::as.data.table(rows_base),
+    r_tag
+  )
+  carve_got <- whep:::.carbon_year_carve_holders(
+    rows_dt,
+    rescued,
+    empty_rc,
+    empty_rf,
+    c("IND-1949-2025", "BGD-1947-1971")
+  )
+  testthat::expect_s3_class(carve_got, "tbl_df")
+  testthat::expect_null(attr(carve_got, ".internal.selfref"))
+  testthat::expect_identical(whep::whep_data_access(carve_got), "restricted")
+  testthat::expect_equal(carve_got, whep::whep_carry_access(carve_ref, r_tag))
+
+  dedup_rows <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,     ~cell_area_ha, ~land_area_ha, ~polity_area_ha, ~polity_rule,
+    24.75, 59.25, "F228-1945-1991",        100000,         40000,           40000, "direct",
+    24.75, 59.25, "F228-1945-1991",        100000,         40000,           40000, "contained_fold"
+  )
+  dedup_dt <- whep::whep_carry_access(
+    data.table::as.data.table(dedup_rows),
+    r_tag
+  )
+  dedup_ref <- whep:::.carbon_year_dedup(dedup_rows, "F228-1945-1991")
+  dedup_got <- whep:::.carbon_year_dedup(dedup_dt, "F228-1945-1991")
+  testthat::expect_s3_class(dedup_got, "tbl_df")
+  testthat::expect_null(attr(dedup_got, ".internal.selfref"))
+  testthat::expect_identical(whep::whep_data_access(dedup_got), "restricted")
+  testthat::expect_equal(dedup_got, whep::whep_carry_access(dedup_ref, r_tag))
+})
+
+testthat::test_that("reporting_area and year-aware supports reject negative and non-finite land_area_ha", {
+  sup_l <- .ss_legacy_support()
+  sup_y <- dplyr::mutate(
+    .ss_polity_support(),
+    polity_area_ha = .data$land_area_ha,
+    support_role = "partition"
+  )
+
+  for (bad_val in list(-100, -1e-6, Inf, -Inf, NaN, NA_real_)) {
+    bad_l <- dplyr::mutate(sup_l, land_area_ha = c(bad_val, 60000, 40000))
+    testthat::expect_error(
+      whep:::.carbon_cell_support(
+        bad_l,
+        year = 2015L,
+        geographic_key = "reporting_area"
+      ),
+      class = "whep_polity_grid_area"
+    )
+    testthat::expect_error(
+      whep:::.carbon_support_to_area_code(bad_l),
+      class = "whep_polity_grid_area"
+    )
+
+    bad_y <- dplyr::mutate(sup_y, land_area_ha = c(bad_val, 60000, 40000))
+    testthat::expect_error(
+      whep:::.carbon_year_support(bad_y, year = 2015L),
+      class = "whep_polity_grid_area"
+    )
+    testthat::expect_error(
+      whep:::.carbon_year_shares(bad_y, 2015L),
+      class = "whep_polity_grid_area"
+    )
+  }
+
+  bad_chr_l <- dplyr::mutate(sup_l, land_area_ha = c("20000", "60", "40"))
+  testthat::expect_error(
+    whep:::.carbon_support_to_area_code(bad_chr_l),
+    class = "whep_polity_grid_area"
+  )
+  bad_chr_y <- dplyr::mutate(sup_y, land_area_ha = c("20000", "60", "40"))
+  testthat::expect_error(
+    whep:::.carbon_year_support(bad_chr_y, year = 2015L),
+    class = "whep_polity_grid_area"
+  )
+})
+
+testthat::test_that(".carbon_unkeyed_by_year follows DA-24 half-open intervals and open-ended NA bounds", {
+  # Adjacent [1900, 1950) + [1950, 2000) must not double-count at 1950
+  adj <- tibble::tribble(
+    ~lon, ~lat, ~land_area_ha, ~start_year, ~end_year,
+    0.25, 0.25, 5e6,           1900L,       1950L,
+    0.25, 0.25, 5e6,           1950L,       2000L
+  )
+  msg_adj <- whep:::.carbon_unkeyed_by_year(adj)
+  testthat::expect_true(any(grepl("ranges 5 to 5 Mha", msg_adj, fixed = TRUE)))
+  testthat::expect_false(any(grepl("10 Mha", msg_adj, fixed = TRUE)))
+
+  # Open-ended end_year = NA_integer_ stays active instead of dropping to 0 Mha
+  open_end <- tibble::tribble(
+    ~lon, ~lat, ~land_area_ha, ~start_year, ~end_year,
+    0.25, 0.25, 5e6,           1900L,       NA_integer_
+  )
+  msg_open <- whep:::.carbon_unkeyed_by_year(open_end)
+  testthat::expect_true(any(grepl("ranges 5 to 5 Mha", msg_open, fixed = TRUE)))
+
+  # Open-ended start_year = NA_integer_ + end_year = NA_integer_ adds cleanly
+  mixed <- tibble::tribble(
+    ~lon, ~lat, ~land_area_ha, ~start_year, ~end_year,
+    0.25, 0.25, 3e6,           NA_integer_, NA_integer_,
+    0.75, 0.25, 4e6,           1950L,       2000L
+  )
+  msg_mixed <- whep:::.carbon_unkeyed_by_year(mixed)
+  testthat::expect_true(any(grepl(
+    "ranges 7 to 7 Mha",
+    msg_mixed,
+    fixed = TRUE
+  )))
+})

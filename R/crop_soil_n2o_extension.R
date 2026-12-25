@@ -93,12 +93,12 @@ build_crop_soil_n2o_extension <- function(
   if (isTRUE(example)) {
     return(.example_soil_n2o_extension())
   }
-  if (!is.null(synthetic_method)) {
-    data$synthetic_method <- rlang::arg_match(
-      synthetic_method,
-      c("coello", "area_share")
-    )
-  }
+  method_synth <- synthetic_method %||% data$synthetic_method %||% "coello"
+  method_synth <- rlang::arg_match(
+    method_synth,
+    c("coello", "area_share"),
+    error_arg = "synthetic_method"
+  )
 
   primary_prod <- if (is.null(data$primary_prod)) {
     get_primary_production()
@@ -121,6 +121,8 @@ build_crop_soil_n2o_extension <- function(
     data$primary_residues
   }
 
+  primary_prod_in <- primary_prod
+  primary_residues_in <- primary_residues
   primary_prod <- .ensure_polity_key(primary_prod)
   primary_residues <- .ensure_polity_key(primary_residues)
 
@@ -128,7 +130,7 @@ build_crop_soil_n2o_extension <- function(
   area_shares <- .cnwp_area_shares_from_ha(area_ha)
   synth_shares <- .cnwp_synth_shares_from_ha(
     area_ha,
-    data$synthetic_method %||% "coello",
+    method_synth,
     data$coello_rates,
     area_shares = area_shares
   )
@@ -137,7 +139,14 @@ build_crop_soil_n2o_extension <- function(
   residue <- .residue_n_inputs(primary_residues, residue_removed_frac)
   out <- .soil_n2o_co2e(synthetic, manure_n, residue, gwp)
 
-  .attach_polity_label_meta(out)
+  whep_carry_access(
+    .attach_polity_label_meta(out),
+    primary_prod_in,
+    fertilizer,
+    manure,
+    primary_residues_in,
+    data$coello_rates
+  )
 }
 
 # Synthetic fertiliser N (tonnes N) per crop: polity total split by share.
@@ -216,7 +225,8 @@ build_crop_soil_n2o_extension <- function(
 }
 
 .cnwp_sum_polity_n <- function(yr, pol, val, out_col) {
-  keep <- !is.na(pol) & !is.na(val) & val >= 0
+  val_num <- as.numeric(val)
+  keep <- !is.na(pol) & is.finite(val_num) & val_num >= 0
   if (!any(keep)) {
     out <- tibble::tibble(
       year = integer(),
@@ -228,7 +238,7 @@ build_crop_soil_n2o_extension <- function(
   dt <- data.table::data.table(
     year = as.integer(yr[keep]),
     polity_code = as.character(pol[keep]),
-    ..cnwp_val = as.numeric(val[keep])
+    ..cnwp_val = val_num[keep]
   )
   res <- dt[,
     lapply(.SD, sum),
@@ -237,6 +247,7 @@ build_crop_soil_n2o_extension <- function(
   ]
   data.table::setnames(res, "..cnwp_val", out_col)
   data.table::setDF(res)
+  attr(res, ".internal.selfref") <- NULL
   tibble::as_tibble(res)
 }
 
@@ -248,8 +259,25 @@ build_crop_soil_n2o_extension <- function(
     fertilizer <- .ensure_polity_key(fertilizer)
     val_col <- if (rlang::has_name(fertilizer, "synthetic_n_t")) {
       "synthetic_n_t"
-    } else {
+    } else if (rlang::has_name(fertilizer, "Value")) {
       "Value"
+    } else {
+      cli::cli_abort(
+        "Polity-keyed {.arg fertilizer} must carry {.field synthetic_n_t} or
+         {.field Value}.",
+        class = "whep_missing_column"
+      )
+    }
+    yr_col <- if (rlang::has_name(fertilizer, "year")) {
+      "year"
+    } else if (rlang::has_name(fertilizer, "Year")) {
+      "Year"
+    } else {
+      cli::cli_abort(
+        "Polity-keyed {.arg fertilizer} must carry {.field year} or
+         {.field Year}.",
+        class = "whep_missing_column"
+      )
     }
     keep <- rep(TRUE, nrow(fertilizer))
     if (rlang::has_name(fertilizer, "Element")) {
@@ -272,7 +300,6 @@ build_crop_soil_n2o_extension <- function(
       it <- fertilizer[["Item"]]
       keep <- keep & !is.na(it) & it == "Nutrient nitrogen N (total)"
     }
-    yr_col <- if (rlang::has_name(fertilizer, "year")) "year" else "Year"
     return(.cnwp_sum_polity_n(
       fertilizer[[yr_col]][keep],
       fertilizer[["polity_code"]][keep],
@@ -294,12 +321,12 @@ build_crop_soil_n2o_extension <- function(
   )
   el <- fertilizer[["Element"]]
   it <- fertilizer[["Item"]]
-  val <- fertilizer[["Value"]]
+  val <- as.numeric(fertilizer[["Value"]])
   keep <- !is.na(el) &
     el == "Agricultural Use" &
     !is.na(it) &
     it == "Nutrient nitrogen N (total)" &
-    !is.na(val) &
+    is.finite(val) &
     val >= 0
   if (!any(keep)) {
     return(tibble::tibble(
@@ -311,7 +338,7 @@ build_crop_soil_n2o_extension <- function(
   sub <- tibble::tibble(
     year = as.integer(fertilizer[["Year"]][keep]),
     area_code = as.integer(fertilizer[["Area Code"]][keep]),
-    synthetic_n_t = as.numeric(val[keep])
+    synthetic_n_t = val[keep]
   ) |>
     add_polity_code(code_column = "area_code", year_column = "year")
   .cnwp_sum_polity_n(
@@ -328,14 +355,38 @@ build_crop_soil_n2o_extension <- function(
       !rlang::has_name(manure, "Area Code")
   ) {
     manure <- .ensure_polity_key(manure)
-    yr_col <- if (rlang::has_name(manure, "year")) "year" else "Year"
+    yr_col <- if (rlang::has_name(manure, "year")) {
+      "year"
+    } else if (rlang::has_name(manure, "Year")) {
+      "Year"
+    } else {
+      cli::cli_abort(
+        "Polity-keyed {.arg manure} must carry {.field year} or {.field Year}.",
+        class = "whep_missing_column"
+      )
+    }
     if (rlang::has_name(manure, "manure_applied_n_t")) {
+      pol <- manure[["polity_code"]]
+      valid_key <- !is.na(pol)
+      .cnwp_check_unique_manure(
+        manure[[yr_col]][valid_key],
+        pol[valid_key],
+        "polity_code",
+        "polity"
+      )
       return(.cnwp_sum_polity_n(
         manure[[yr_col]],
-        manure[["polity_code"]],
+        pol,
         manure[["manure_applied_n_t"]],
         "manure_applied_n_t"
       ))
+    }
+    if (!rlang::has_name(manure, "Value")) {
+      cli::cli_abort(
+        "Polity-keyed {.arg manure} must carry {.field manure_applied_n_t} or
+         {.field Value}.",
+        class = "whep_missing_column"
+      )
     }
     keep <- rep(TRUE, nrow(manure))
     if (rlang::has_name(manure, "Source")) {
@@ -364,6 +415,15 @@ build_crop_soil_n2o_extension <- function(
       it <- manure[["Item"]]
       keep <- keep & !is.na(it) & it == "All Animals"
     }
+    valid_dup <- keep & !is.na(manure[["polity_code"]])
+    if (any(valid_dup)) {
+      .cnwp_check_unique_manure(
+        manure[[yr_col]][valid_dup],
+        manure[["polity_code"]][valid_dup],
+        "polity_code",
+        "polity"
+      )
+    }
     return(.cnwp_sum_polity_n(
       manure[[yr_col]][keep],
       manure[["polity_code"]][keep],
@@ -391,7 +451,7 @@ build_crop_soil_n2o_extension <- function(
     it == "All Animals" &
     !is.na(el) &
     el == "Manure applied to soils (N content)" &
-    !is.na(val) &
+    is.finite(val) &
     val >= 0
   if (!any(keep)) {
     return(tibble::tibble(
@@ -427,12 +487,12 @@ build_crop_soil_n2o_extension <- function(
   )
   u <- primary_prod[["unit"]]
   it <- primary_prod[["item_cbs_code"]]
-  val <- primary_prod[["value"]]
+  val <- as.numeric(primary_prod[["value"]])
   keep <- !is.na(u) &
     u == "ha" &
     !is.na(it) &
     !(it %in% grass_items) &
-    !is.na(val) &
+    is.finite(val) &
     val > 0
   if (!any(keep)) {
     return(tibble::tibble(
@@ -446,7 +506,7 @@ build_crop_soil_n2o_extension <- function(
     year = primary_prod[["year"]][keep],
     polity_code = primary_prod[["polity_code"]][keep],
     item_cbs_code = it[keep],
-    area_ha = as.numeric(val[keep])
+    area_ha = val[keep]
   )
   res <- dt[,
     lapply(.SD, sum, na.rm = TRUE),
@@ -454,6 +514,7 @@ build_crop_soil_n2o_extension <- function(
     .SDcols = "area_ha"
   ]
   data.table::setDF(res)
+  attr(res, ".internal.selfref") <- NULL
   tibble::as_tibble(res)
 }
 
@@ -501,9 +562,8 @@ build_crop_soil_n2o_extension <- function(
   }
   coello_sub <- coello_rates[keep, , drop = FALSE]
   if (rlang::has_name(coello_sub, "polity_code")) {
-    return(coello_sub)
-  }
-  if (
+    pol_vec <- coello_sub[["polity_code"]]
+  } else if (
     nrow(coello_sub) > 0L &&
       rlang::has_name(coello_sub, "area_code") &&
       rlang::has_name(coello_sub, "year") &&
@@ -550,6 +610,7 @@ build_crop_soil_n2o_extension <- function(
   ]
   data.table::setnames(agg, "..cnwp_kg", "kg_n_ha")
   data.table::setDF(agg)
+  attr(agg, ".internal.selfref") <- NULL
   tibble::as_tibble(agg)
 }
 
@@ -571,6 +632,7 @@ build_crop_soil_n2o_extension <- function(
   coello_rates = NULL,
   area_shares = NULL
 ) {
+  method <- rlang::arg_match(method, c("coello", "area_share"))
   if (identical(method, "area_share")) {
     shares <- area_shares %||% .cnwp_area_shares_from_ha(area_ha)
     shares$method_synthetic <- rep("area_share", nrow(shares))
@@ -610,8 +672,7 @@ build_crop_soil_n2o_extension <- function(
     )
     joined <- c_dt[
       a_dt,
-      on = c("year", "polity_code", "item_cbs_code"),
-      allow.cartesian = TRUE
+      on = c("year", "polity_code", "item_cbs_code")
     ]
   }
   kg <- joined[["kg_n_ha"]]
@@ -684,6 +745,25 @@ build_crop_soil_n2o_extension <- function(
 # The uniqueness assertion is the part that does not depend on today's
 # vocabulary: a third source, or a renamed one, would otherwise re-open the
 # same double count silently.
+.cnwp_check_unique_manure <- function(yr, key, key_field, unit_label) {
+  if (length(yr) == 0L) {
+    return(invisible(NULL))
+  }
+  key_dt <- data.table::data.table(year = yr, unit = key)
+  if (anyDuplicated(key_dt) > 0L) {
+    n_dup <- nrow(unique(key_dt[duplicated(key_dt)]))
+    cli::cli_abort(c(
+      "FAOSTAT manure N is reported more than once for
+       {n_dup} {unit_label}-year{?s}.",
+      x = "Summing them would count the same manure twice.",
+      i = "Expected one row per {.field {key_field}} and year after
+           keeping {.val FAO TIER 1}; check whether the pin gained a
+           reporting source."
+    ))
+  }
+  invisible(NULL)
+}
+
 .faostat_tier1_only <- function(manure) {
   if (rlang::has_name(manure, "Source")) {
     src <- manure[["Source"]]
@@ -696,21 +776,12 @@ build_crop_soil_n2o_extension <- function(
     !is.na(el) &
     el == "Manure applied to soils (N content)"
   if (any(mask)) {
-    key_dt <- data.table::data.table(
-      year = manure[["Year"]][mask],
-      area_code = manure[["Area Code"]][mask]
+    .cnwp_check_unique_manure(
+      manure[["Year"]][mask],
+      manure[["Area Code"]][mask],
+      "Area Code",
+      "area"
     )
-    if (anyDuplicated(key_dt) > 0L) {
-      n_dup <- nrow(unique(key_dt[duplicated(key_dt)]))
-      cli::cli_abort(c(
-        "FAOSTAT manure N is reported more than once for
-         {n_dup} area-year{?s}.",
-        x = "Summing them would count the same manure twice.",
-        i = "Expected one row per {.field Area Code} and {.field Year} after
-             keeping {.val FAO TIER 1}; check whether the pin gained a
-             reporting source."
-      ))
-    }
   }
   manure
 }
@@ -747,7 +818,7 @@ build_crop_soil_n2o_extension <- function(
       synthetic_n_t = .data$Value
     ) |>
     dplyr::filter(
-      !is.na(.data$synthetic_n_t),
+      is.finite(.data$synthetic_n_t),
       .data$synthetic_n_t >= 0,
       .data$area_code %in% valid_areas
     ) |>
@@ -775,7 +846,9 @@ build_crop_soil_n2o_extension <- function(
       class = "whep_residue_no_dry_matter"
     )
   }
-  if (nrow(primary_residues) == 0L) {
+  dm <- as.numeric(primary_residues[["value_dm"]])
+  keep <- is.finite(dm) & dm >= 0
+  if (!any(keep)) {
     return(tibble::tibble(
       year = primary_residues[["year"]][0L],
       polity_code = primary_residues[["polity_code"]][0L],
@@ -785,10 +858,10 @@ build_crop_soil_n2o_extension <- function(
     ))
   }
   dt <- data.table::data.table(
-    year = primary_residues[["year"]],
-    polity_code = primary_residues[["polity_code"]],
-    item_cbs_code = primary_residues[["item_cbs_code_crop"]],
-    ..cnwp_dm = as.numeric(primary_residues[["value_dm"]])
+    year = primary_residues[["year"]][keep],
+    polity_code = primary_residues[["polity_code"]][keep],
+    item_cbs_code = primary_residues[["item_cbs_code_crop"]][keep],
+    ..cnwp_dm = dm[keep]
   )
   agg <- dt[,
     lapply(.SD, sum, na.rm = TRUE),
@@ -856,7 +929,7 @@ build_crop_soil_n2o_extension <- function(
     .SDcols = "impact_u"
   ]
   imp <- agg[["impact_u"]]
-  keep <- !is.na(imp) & imp > 0
+  keep <- is.finite(imp) & imp > 0
   agg <- agg[keep]
   n_out <- nrow(agg)
   if (n_out == 0L) {
