@@ -95,10 +95,14 @@ build_grazing_water_lpjml <- function(
   }
   cubes <- purrr::map(parts, "data")
   purrr::walk(cubes[c("green", "blue")], .gwlp_coverage, cubes$stand_frac)
-  land <- cubes$stand_frac |>
-    dplyr::filter(!is.na(.data$value)) |>
-    dplyr::distinct(.data$lon, .data$lat, .data$year)
-  cubes <- purrr::map(cubes, .gwlp_land, land)
+  sf_cube <- cubes$stand_frac
+  keep_sf <- !is.na(sf_cube$value)
+  land_dt <- unique(data.table::setDT(list(
+    lon = sf_cube$lon[keep_sf],
+    lat = sf_cube$lat[keep_sf],
+    year = sf_cube$year[keep_sf]
+  )))
+  cubes <- purrr::map(cubes, .gwlp_land, land_dt)
   cubes$vintage <- dplyr::bind_rows(purrr::map(parts, "vintage"), .id = "input")
   .gwlp_vintage(cubes$vintage)
   cubes
@@ -217,14 +221,27 @@ build_grazing_water_lpjml <- function(
 }
 
 .gwlp_land <- function(data, land) {
-  outside <- dplyr::anti_join(data, land, by = c("lon", "lat", "year"))
-  if (any(!is.na(outside$value))) {
+  if (nrow(data) == 0L) {
+    return(data)
+  }
+  land_dt <- data.table::setDT(list(
+    lon = land$lon,
+    lat = land$lat,
+    year = land$year
+  ))
+  data_dt <- data.table::setDT(list(
+    lon = data$lon,
+    lat = data$lat,
+    year = data$year
+  ))
+  hit <- !is.na(land_dt[data_dt, on = c("lon", "lat", "year"), which = TRUE])
+  if (any(!hit & !is.na(data$value))) {
     .gwlp_abort(
       "Native values exist outside the supplied stand-fraction domain.",
       "coverage"
     )
   }
-  dplyr::semi_join(data, land, by = c("lon", "lat", "year"))
+  data[hit, , drop = FALSE]
 }
 
 # Native grass-stand ET, before any biomass or economic attribution. Keys
@@ -233,22 +250,150 @@ build_grazing_water_lpjml <- function(
   inputs <- c("green", "blue", "stand_frac")
   .gwlp_require(data, c(inputs, "vintage"))
   vintage <- .gwlp_vintage(data$vintage)
-  cubes <- purrr::map(data[inputs], .gwlp_cube, years = years)
-  purrr::walk(cubes[c("green", "blue")], .gwlp_coverage, cubes$stand_frac)
-  stands <- dplyr::rename(cubes$stand_frac, stand_frac = "value")
-  .gwlp_fractions(stands)
-  dplyr::bind_rows(cubes[c("green", "blue")], .id = "component") |>
-    dplyr::rename(water_mm = "value") |>
-    dplyr::left_join(stands, by = .gwlp_keys(), relationship = "many-to-one") |>
-    .gwlp_volumes(vintage) |>
-    .gwlp_check_rainfed_blue() |>
-    dplyr::arrange(
-      .data$lon,
-      .data$lat,
-      .data$year,
-      .data$band_name,
-      .data$component
+  cubes <- lapply(data[inputs], .gwlp_cube, years = years)
+  names(cubes) <- inputs
+  g_cube <- cubes$green
+  b_cube <- cubes$blue
+  s_cube <- cubes$stand_frac
+
+  for (nm in c("green", "blue")) {
+    w <- cubes[[nm]]
+    if (
+      nrow(w) != nrow(s_cube) ||
+        any(w$lon != s_cube$lon) ||
+        any(w$lat != s_cube$lat) ||
+        any(w$year != s_cube$year) ||
+        any(w$band_name != s_cube$band_name)
+    ) {
+      .gwlp_abort(
+        "Water and stand-fraction cell-year-band coverage differs.",
+        "coverage"
+      )
+    }
+  }
+
+  sf <- s_cube$value
+  if (any(!is.finite(sf) | sf < 0 | sf > 1)) {
+    .gwlp_abort(
+      "Each grass stand fraction must be supplied and within [0, 1]."
     )
+  }
+  m_rows <- length(sf)
+  odd <- seq.int(1L, m_rows, by = 2L)
+  even <- odd + 1L
+  if (any(sf[odd] + sf[even] > 1)) {
+    .gwlp_abort("Combined grass stands cannot exceed their cell's area.")
+  }
+
+  s_lon <- s_cube$lon
+  s_lat <- s_cube$lat
+  s_year <- s_cube$year
+  if (
+    !identical(typeof(g_cube$lon), typeof(b_cube$lon)) ||
+      !identical(typeof(g_cube$lon), typeof(s_lon))
+  ) {
+    s_lon <- vctrs::vec_cast_common(g_cube$lon, b_cube$lon, s_lon)[[3L]]
+  }
+  if (
+    !identical(typeof(g_cube$lat), typeof(b_cube$lat)) ||
+      !identical(typeof(g_cube$lat), typeof(s_lat))
+  ) {
+    s_lat <- vctrs::vec_cast_common(g_cube$lat, b_cube$lat, s_lat)[[3L]]
+  }
+  if (
+    !identical(typeof(g_cube$year), typeof(b_cube$year)) ||
+      !identical(typeof(g_cube$year), typeof(s_year))
+  ) {
+    s_year <- vctrs::vec_cast_common(g_cube$year, b_cube$year, s_year)[[3L]]
+  }
+  b_val <- b_cube$value
+  g_val <- g_cube$value
+  if (!identical(typeof(b_val), typeof(g_val))) {
+    cast_v <- vctrs::vec_cast_common(b_val, g_val)
+    b_val <- cast_v[[1L]]
+    g_val <- cast_v[[2L]]
+  }
+
+  n2 <- 2L * m_rows
+  blue_pos <- seq.int(1L, n2, by = 2L)
+  green_pos <- blue_pos + 1L
+  water_mm <- vector(typeof(b_val), n2)
+  water_mm[blue_pos] <- b_val
+  water_mm[green_pos] <- g_val
+  stand_frac <- rep(sf, each = 2L)
+
+  bad <- !is.na(water_mm) & (!is.finite(water_mm) | water_mm < 0)
+  if (any(bad)) {
+    .gwlp_abort("Supplied ET depths must be finite and nonnegative.")
+  }
+  if (any(stand_frac > 0 & is.na(water_mm))) {
+    .gwlp_abort("A positive-area grass stand has no ET depth.", "coverage")
+  }
+
+  u_lat <- unique(s_lat)
+  u_area <- .cell_area_ha_lat(u_lat)
+  cell_area_base <- u_area[match(s_lat, u_lat)]
+  cell_area_ha <- rep(cell_area_base, each = 2L)
+  grass_area_ha <- stand_frac * cell_area_ha
+  is_zero <- stand_frac == 0
+  # 1 mm over 1 ha is 10 m3. A supplied zero-area stand has zero volume
+  # even when LPJmL does not report an intensive depth for that stand.
+  grass_water_m3 <- water_mm * grass_area_ha * 10
+  grass_water_m3[is_zero] <- 0
+  water_status <- rep("supplied", n2)
+  water_status[is_zero] <- "no_grass_stand"
+
+  rf_pos <- even[sf[even] > 0]
+  if (length(rf_pos) > 0L) {
+    .gwlp_check_rainfed_vecs(
+      grass_water_m3[2L * rf_pos - 1L],
+      grass_water_m3[2L * rf_pos],
+      s_year[rf_pos]
+    )
+  }
+
+  i_blue <- match("blue", vintage$input)
+  i_green <- match("green", vintage$input)
+  i_sf <- match("stand_frac", vintage$input)
+  lpjml_run <- rep(vintage$lpjml_run[[i_blue]], n2)
+
+  out <- tibble::new_tibble(
+    list(
+      component = rep(c("blue", "green"), times = m_rows),
+      lon = rep(s_lon, each = 2L),
+      lat = rep(s_lat, each = 2L),
+      year = rep(s_year, each = 2L),
+      band_name = rep(s_cube$band_name, each = 2L),
+      water_mm = water_mm,
+      stand_frac = stand_frac,
+      cell_area_ha = cell_area_ha,
+      grass_area_ha = grass_area_ha,
+      grass_water_m3 = grass_water_m3,
+      water_input_status = water_status,
+      source_water = rep("LPJmL_native_grassland_ET", n2),
+      lpjml_version = rep(vintage$lpjml_version[[i_blue]], n2),
+      lpjml_git_hash = rep(vintage$lpjml_git_hash[[i_blue]], n2),
+      lpjml_run = lpjml_run,
+      water_input_basis = rep(
+        c(vintage$spatial_basis[[i_blue]], vintage$spatial_basis[[i_green]]),
+        times = m_rows
+      ),
+      source_water_basis = rep(
+        c(vintage$source_basis[[i_blue]], vintage$source_basis[[i_green]]),
+        times = m_rows
+      ),
+      water_scenario = lpjml_run,
+      source_fraction_basis = rep(vintage$source_basis[[i_sf]], n2)
+    ),
+    nrow = n2
+  )
+  whep_carry_access(
+    out,
+    data$green,
+    data$blue,
+    data$stand_frac,
+    data$vintage
+  )
 }
 
 .gwlp_keys <- function() {
@@ -262,66 +407,179 @@ build_grazing_water_lpjml <- function(
 .gwlp_cube <- function(data, years) {
   keys <- .gwlp_keys()
   .gwlp_require(data, c(keys, "value"))
-  data <- data |>
-    dplyr::select(dplyr::all_of(c(keys, "value"))) |>
-    dplyr::filter(.data$band_name %in% .gwlp_bands())
-  if (!nrow(data)) {
+  sorted_bands <- c("irrigated grassland", "rainfed grassland")
+  bn_raw <- data$band_name
+  b_idx <- match(bn_raw, sorted_bands)
+  keep_b <- !is.na(b_idx)
+  if (!any(keep_b)) {
     .gwlp_abort("Each input must supply both grassland bands.", "coverage")
   }
-  numeric_cols <- c("lon", "lat", "year", "value")
-  if (!all(vapply(data[numeric_cols], is.numeric, logical(1)))) {
+  all_b <- all(keep_b)
+  lon <- if (all_b) data$lon else data$lon[keep_b]
+  lat <- if (all_b) data$lat else data$lat[keep_b]
+  year <- if (all_b) data$year else data$year[keep_b]
+  b_idx <- if (all_b) b_idx else b_idx[keep_b]
+  band_name <- if (all_b) bn_raw else bn_raw[keep_b]
+  if (!is.character(band_name)) {
+    band_name <- as.character(band_name)
+  }
+  value <- if (all_b) data$value else data$value[keep_b]
+
+  if (
+    !is.numeric(lon) ||
+      !is.numeric(lat) ||
+      !is.numeric(year) ||
+      !is.numeric(value)
+  ) {
     .gwlp_abort("Coordinates, years and cube values must be numeric.")
   }
-  .gwlp_grid(data)
-  .gwlp_years(data$year, years)
-  data <- dplyr::filter(data, .data$year %in% years)
-  if (anyDuplicated(data[keys])) {
-    .gwlp_abort("Grassland cube keys must be unique.")
+  .gwlp_grid_vecs(lon, lat)
+  u_yr <- unique(year)
+  .gwlp_years_unique(u_yr, years)
+
+  if (!all(u_yr %in% years)) {
+    keep_y <- !is.na(match(year, years))
+    lon <- lon[keep_y]
+    lat <- lat[keep_y]
+    year <- year[keep_y]
+    b_idx <- b_idx[keep_y]
+    band_name <- band_name[keep_y]
+    value <- value[keep_y]
   }
-  counts <- dplyr::count(data, .data$lon, .data$lat, .data$year)
-  if (any(counts$n != length(.gwlp_bands()))) {
+
+  ord <- order(lon, lat, year, b_idx, method = "radix")
+  if (is.unsorted(ord)) {
+    lon <- lon[ord]
+    lat <- lat[ord]
+    year <- year[ord]
+    b_idx <- b_idx[ord]
+    band_name <- band_name[ord]
+    value <- value[ord]
+  }
+
+  n <- length(lon)
+  if (n > 1L) {
+    same_b <- which(b_idx[-n] == b_idx[-1L])
+    if (length(same_b) > 0L) {
+      next_b <- same_b + 1L
+      if (
+        any(
+          lon[same_b] == lon[next_b] &
+            lat[same_b] == lat[next_b] &
+            year[same_b] == year[next_b]
+        )
+      ) {
+        .gwlp_abort("Grassland cube keys must be unique.")
+      }
+    }
+  }
+
+  if (n %% 2L != 0L) {
     .gwlp_abort("Each cell-year needs both grassland bands.", "coverage")
   }
-  coverage <- dplyr::count(counts, .data$lon, .data$lat)
-  if (any(coverage$n != length(unique(years)))) {
+  odd <- seq.int(1L, n, by = 2L)
+  even <- odd + 1L
+  if (
+    any(
+      lon[odd] != lon[even] |
+        lat[odd] != lat[even] |
+        year[odd] != year[even]
+    )
+  ) {
+    .gwlp_abort("Each cell-year needs both grassland bands.", "coverage")
+  }
+
+  n_yrs <- length(unique(years))
+  n_cy <- length(odd)
+  if (n_cy %% n_yrs != 0L) {
     .gwlp_abort(
       "Each supplied cell must cover every requested year.",
       "coverage"
     )
   }
-  data
+  if (n_yrs > 1L) {
+    cy_lon <- lon[odd]
+    cy_lat <- lat[odd]
+    blk_s <- seq.int(1L, n_cy, by = n_yrs)
+    blk_e <- blk_s + n_yrs - 1L
+    if (any(cy_lon[blk_s] != cy_lon[blk_e] | cy_lat[blk_s] != cy_lat[blk_e])) {
+      .gwlp_abort(
+        "Each supplied cell must cover every requested year.",
+        "coverage"
+      )
+    }
+  }
+
+  tibble::new_tibble(
+    list(
+      lon = lon,
+      lat = lat,
+      year = year,
+      band_name = band_name,
+      value = value
+    ),
+    nrow = n
+  )
 }
 
-.gwlp_grid <- function(data) {
-  coords <- c(data$lon, data$lat)
+.gwlp_grid_vecs <- function(lon, lat) {
+  u_lon <- unique(lon)
+  u_lat <- unique(lat)
   if (
-    any(!is.finite(coords)) ||
-      any(abs(data$lon) > 179.75 | abs(data$lat) > 89.75) ||
-      any((coords - 0.25) %% 0.5 != 0)
+    any(!is.finite(u_lon)) ||
+      any(!is.finite(u_lat)) ||
+      any(abs(u_lon) > 179.75) ||
+      any(abs(u_lat) > 89.75) ||
+      any((u_lon - 0.25) %% 0.5 != 0) ||
+      any((u_lat - 0.25) %% 0.5 != 0)
   ) {
     .gwlp_abort("Input coordinates must be centres of WHEP's 0.5-degree grid.")
   }
 }
 
-.gwlp_years <- function(available, requested) {
+.gwlp_grid <- function(data) {
+  .gwlp_grid_vecs(data$lon, data$lat)
+}
+
+.gwlp_years_unique <- function(u_avail, requested) {
   if (
     !is.numeric(requested) ||
       !length(requested) ||
       any(!is.finite(requested) | requested != trunc(requested)) ||
-      any(!is.finite(available) | available != trunc(available))
+      !is.numeric(u_avail)
   ) {
     .gwlp_abort("Supply finite integer calendar years.")
   }
-  if (length(setdiff(requested, available))) {
+  bad_av <- if (is.integer(u_avail)) {
+    anyNA(u_avail)
+  } else {
+    any(!is.finite(u_avail) | u_avail != trunc(u_avail))
+  }
+  if (bad_av) {
+    .gwlp_abort("Supply finite integer calendar years.")
+  }
+  if (length(setdiff(requested, u_avail))) {
     .gwlp_abort("Each input must cover every requested year.", "coverage")
   }
 }
 
+.gwlp_years <- function(available, requested) {
+  .gwlp_years_unique(unique(available), requested)
+}
+
 .gwlp_coverage <- function(water, stands) {
   keys <- .gwlp_keys()
+  w_dt <- data.table::setDT(stats::setNames(
+    lapply(keys, function(k) water[[k]]),
+    keys
+  ))
+  s_dt <- data.table::setDT(stats::setNames(
+    lapply(keys, function(k) stands[[k]]),
+    keys
+  ))
   if (
-    nrow(dplyr::anti_join(stands, water, by = keys)) ||
-      nrow(dplyr::anti_join(water, stands, by = keys))
+    anyNA(w_dt[s_dt, on = keys, which = TRUE, mult = "first"]) ||
+      anyNA(s_dt[w_dt, on = keys, which = TRUE, mult = "first"])
   ) {
     .gwlp_abort(
       "Water and stand-fraction cell-year-band coverage differs.",
@@ -336,12 +594,18 @@ build_grazing_water_lpjml <- function(
   ) {
     .gwlp_abort("Each grass stand fraction must be supplied and within [0, 1].")
   }
-  totals <- dplyr::summarise(
-    data,
-    total = sum(.data$stand_frac),
-    .by = c("lon", "lat", "year")
-  )
-  if (any(totals$total > 1)) {
+  dt <- data.table::setDT(list(
+    lon = data$lon,
+    lat = data$lat,
+    year = data$year,
+    stand_frac = data$stand_frac
+  ))
+  totals <- dt[,
+    lapply(.SD, sum),
+    by = c("lon", "lat", "year"),
+    .SDcols = "stand_frac"
+  ]
+  if (any(totals$stand_frac > 1)) {
     .gwlp_abort("Combined grass stands cannot exceed their cell's area.")
   }
 }
@@ -441,29 +705,28 @@ build_grazing_water_lpjml <- function(
 # <= 1.6e-5 on fixed runs (p71_eq 1901-1905: 2.1e-6 to 3.2e-6;
 # preindustrial_v2 2005: 1.6e-5; 5.9.7: 0.0). tol = 0.10 matches
 # .wb_warn_rainfed_blue() in R/water_balance.R.
-.gwlp_check_rainfed_blue <- function(data, tol = 0.10) {
-  rainfed <- dplyr::filter(
-    data,
-    .data$band_name == "rainfed grassland",
-    .data$stand_frac > 0
-  )
-  if (!nrow(rainfed)) {
-    return(data)
+.gwlp_check_rainfed_vecs <- function(rf_blue, rf_green, rf_year, tol = 0.10) {
+  if (length(rf_year) == 0L) {
+    return(invisible(NULL))
   }
-  by_year <- dplyr::summarise(
-    rainfed,
-    blue = sum(.data$grass_water_m3[.data$component == "blue"]),
-    green = sum(.data$grass_water_m3[.data$component == "green"]),
-    .by = "year"
-  )
+  dt <- data.table::setDT(list(
+    year = rf_year,
+    blue = rf_blue,
+    green = rf_green
+  ))
+  by_year <- dt[,
+    lapply(.SD, sum),
+    by = "year",
+    .SDcols = c("blue", "green")
+  ]
   total <- by_year$blue + by_year$green
   active <- total > 0
   if (!any(active)) {
-    return(data)
+    return(invisible(NULL))
   }
   shares <- by_year$blue[active] / total[active]
   if (!any(shares > tol)) {
-    return(data)
+    return(invisible(NULL))
   }
   worst <- which.max(shares)
   pct <- round(100 * shares[[worst]], 1)
@@ -481,6 +744,24 @@ build_grazing_water_lpjml <- function(
     ),
     class = c("whep_lpjml_rainfed_blue_water", "whep_grazing_water_input")
   )
+}
+
+.gwlp_check_rainfed_blue <- function(data, tol = 0.10) {
+  keep <- data$band_name == "rainfed grassland" & data$stand_frac > 0
+  if (!any(keep)) {
+    return(data)
+  }
+  comp <- data$component[keep]
+  vol <- data$grass_water_m3[keep]
+  yr <- data$year[keep]
+  is_blue <- comp == "blue"
+  is_green <- comp == "green"
+  rf_b <- numeric(length(vol))
+  rf_g <- numeric(length(vol))
+  rf_b[is_blue] <- vol[is_blue]
+  rf_g[is_green] <- vol[is_green]
+  .gwlp_check_rainfed_vecs(rf_b, rf_g, yr, tol = tol)
+  data
 }
 
 .gwlp_provenance <- function(data, vintage) {

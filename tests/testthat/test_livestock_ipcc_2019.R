@@ -606,3 +606,62 @@ testthat::test_that("opt-in ipcc_2019_refinement and ef_edition preserve default
     class = "whep_manure_options"
   )
 })
+
+testthat::test_that("check_excretion_faostat_floor preserves dt immutability, access, and NA edges", {
+  w_dt <- data.table::data.table(
+    polity_code = c(
+      "DEU-1990-2025",
+      "DEU-1990-2025",
+      "NPL-1950-2025",
+      NA_character_
+    ),
+    year = c(2020L, 2020L, 2020L, 2020L),
+    species_group = c("cattle", "cattle", "cattle", "cattle"),
+    whep_excreted_n = c(0, NA_real_, NA_real_, 100)
+  )
+  f_dt <- data.table::data.table(
+    polity_code = c("DEU-1990-2025", "NPL-1950-2025", NA_character_),
+    year = c(2020, 2020, 2020),
+    species_group = c("cattle", "cattle", "cattle"),
+    faostat_excreted_n = c(100, 200, 100),
+    faostat_pasture_n = c(NA_real_, 50, 20),
+    faostat_treated_n = c(NA_real_, 50, 80)
+  )
+  w_snap <- data.table::copy(w_dt)
+  f_snap <- data.table::copy(f_dt)
+
+  res <- whep::check_excretion_faostat_floor(w_dt, f_dt)
+  testthat::expect_identical(w_dt, w_snap)
+  testthat::expect_identical(f_dt, f_snap)
+  testthat::expect_null(attr(res, ".internal.selfref"))
+  testthat::expect_identical(nrow(res), 3L)
+
+  # Real zero stays 0, all-NA group stays NA_real_, NA key sorts last
+  deu <- res[res$polity_code %in% "DEU-1990-2025", ]
+  npl <- res[res$polity_code %in% "NPL-1950-2025", ]
+  testthat::expect_identical(deu$whep_excreted_n, 0)
+  testthat::expect_true(is.na(npl$whep_excreted_n))
+  testthat::expect_true(is.na(res$polity_code[[3L]]))
+  testthat::expect_equal(res$whep_to_faostat_ratio[[3L]], 1)
+
+  # Single-sided empty inputs preserve schema and values
+  one_side <- whep::check_excretion_faostat_floor(w_dt[0L], f_dt)
+  testthat::expect_identical(nrow(one_side), 3L)
+  testthat::expect_true(all(is.na(one_side$whep_excreted_n)))
+
+  # Restricted provenance propagates on both non-empty and empty outputs
+  w_res <- tibble::as_tibble(w_dt) |>
+    dplyr::mutate(data_access = "restricted") |>
+    whep::whep_carry_access()
+  out_res <- whep::check_excretion_faostat_floor(w_res, tibble::as_tibble(f_dt))
+  testthat::expect_identical(whep::whep_data_access(out_res), "restricted")
+  testthat::expect_s3_class(out_res, "whep_restricted_tbl")
+  testthat::expect_null(attr(out_res, ".internal.selfref"))
+
+  empty_res <- whep::check_excretion_faostat_floor(
+    w_res[0L, ],
+    tibble::as_tibble(f_dt)[0L, ]
+  )
+  testthat::expect_identical(whep::whep_data_access(empty_res), "restricted")
+  testthat::expect_identical(nrow(empty_res), 0L)
+})

@@ -85,7 +85,9 @@
   applied <- if (is.null(d$cell_manure$manure)) {
     .sci_cell_applied(yr, d, cell_area)
   } else {
-    dplyr::filter(d$cell_manure$manure, as.integer(.data$year) == yr)
+    m <- d$cell_manure$manure
+    keep <- !is.na(m$year) & as.integer(m$year) == as.integer(yr)
+    whep_carry_access(m[keep, , drop = FALSE], m)
   }
   .sci_place_cell_manure(applied, cell_area)
 }
@@ -97,40 +99,104 @@
 # as it carries no other carbon (the NPP chain needs harvested area too) and
 # the nitrogen layer leaves it out as well (.n_manure_crop_layer()).
 .sci_manure_cell_area <- function(weights, yr, harvested_area) {
-  w_dt <- data.table::setDT(as.list(weights))
-  w_dt[, year := as.integer(yr)]
-  w_dt <- data.table::setDT(as.list(.cb_to_polity_only(w_dt)))
-  faostat <- .sci_manure_faostat_area(harvested_area)
+  w_in <- weights
+  ha_in <- harvested_area
+  if (data.table::is.data.table(weights)) {
+    weights <- data.table::copy(weights)
+  }
+  yr_int <- as.integer(yr)
+  w_cols <- as.list(weights)
+  attr(w_cols, ".internal.selfref") <- NULL
+  w_cols$year <- rep(yr_int, nrow(weights))
+  w_dt <- data.table::setDT(w_cols)
+  w_dt <- .sci_fast_polity_only(w_dt)
+  faostat <- .sci_manure_faostat_area(harvested_area, yr = yr_int)
   if (!is.null(faostat)) {
     join_keys <- c("polity_code", "item_prod_code", "year")
-    f_dt <- unique(data.table::setDT(as.list(faostat[join_keys])))
-    w_dt <- w_dt[f_dt, on = join_keys, nomatch = NULL]
-    w_dt <- .sci_manure_rescale_dt(w_dt, faostat, join_keys)
+    if (nrow(faostat) == 0L) {
+      w_dt <- w_dt[0L]
+    } else {
+      f_dt <- data.table::setDT(as.list(faostat))
+      w_dt <- w_dt[
+        f_dt,
+        on = join_keys,
+        nomatch = NULL,
+        allow.cartesian = TRUE
+      ]
+      data.table::set(
+        w_dt,
+        j = "crop_area_ha",
+        value = as.numeric(w_dt$area_weight) *
+          as.numeric(w_dt$faostat_area_ha)
+      )
+      data.table::set(w_dt, j = "faostat_area_ha", value = NULL)
+    }
   }
-  cells <- .ma_dt_to_tibble(w_dt)
-  cells[c(
+  out_cols <- c(
     "lon",
     "lat",
     "polity_code",
     "item_prod_code",
     "year",
     "crop_area_ha"
-  )]
+  )
+  lst <- as.list(w_dt[, out_cols, with = FALSE])
+  attr(lst, ".internal.selfref") <- NULL
+  whep_carry_access(
+    tibble::new_tibble(lst, nrow = nrow(w_dt)),
+    w_in,
+    ha_in
+  )
 }
 
-.sci_manure_faostat_area <- function(harvested_area) {
+.sci_fast_polity_only <- function(dt, allow_static = FALSE) {
+  if (
+    rlang::has_name(dt, "polity_code") &&
+      !rlang::has_name(dt, "area_code") &&
+      !rlang::has_name(dt, "reporting_polity_code")
+  ) {
+    vals <- dt$polity_code
+    if (length(vals) > 0L) {
+      .validate_polity_key_vec(unique(vals), "polity_code")
+    }
+    return(dt)
+  }
+  pol <- .cb_to_polity_only(dt, allow_static = allow_static)
+  pol_cols <- as.list(pol)
+  attr(pol_cols, ".internal.selfref") <- NULL
+  data.table::setDT(pol_cols)
+}
+
+.sci_manure_faostat_area <- function(harvested_area, yr = NULL) {
   .crop_alloc_table_years(harvested_area)
   if (is.null(harvested_area) || nrow(harvested_area) == 0L) {
     return(NULL)
   }
+  if (!is.null(yr)) {
+    yr_match <- as.integer(harvested_area$year) == as.integer(yr)
+    if (!all(yr_match)) {
+      harvested_area <- harvested_area[yr_match, , drop = FALSE]
+    }
+    if (nrow(harvested_area) == 0L) {
+      return(tibble::tibble(
+        polity_code = character(0L),
+        item_prod_code = character(0L),
+        year = integer(0L),
+        faostat_area_ha = numeric(0L)
+      ))
+    }
+  }
   harvested_area <- .ensure_polity_key(harvested_area)
   area <- as.numeric(harvested_area$faostat_area_ha)
   keep <- is.finite(area) & area > 0
-  tibble::tibble(
-    polity_code = as.character(harvested_area$polity_code[keep]),
-    item_prod_code = as.character(harvested_area$item_prod_code[keep]),
-    year = as.integer(harvested_area$year[keep]),
-    faostat_area_ha = area[keep]
+  tibble::new_tibble(
+    list(
+      polity_code = as.character(harvested_area$polity_code[keep]),
+      item_prod_code = as.character(harvested_area$item_prod_code[keep]),
+      year = as.integer(harvested_area$year[keep]),
+      faostat_area_ha = area[keep]
+    ),
+    nrow = sum(keep)
   )
 }
 
@@ -184,23 +250,40 @@
 }
 
 .sci_place_cell_manure <- function(applied, cell_area) {
-  cell_area <- .cb_to_polity_only(cell_area, allow_static = TRUE)
+  applied_in <- applied
+  ca_in <- cell_area
+  if (data.table::is.data.table(cell_area)) {
+    cell_area <- data.table::copy(cell_area)
+  }
+  ca_cols <- as.list(cell_area)
+  attr(ca_cols, ".internal.selfref") <- NULL
+  ca_dt <- .sci_fast_polity_only(
+    data.table::setDT(ca_cols),
+    allow_static = TRUE
+  )
+  data.table::set(ca_dt, j = ".sci_hit", value = rep(1L, nrow(ca_dt)))
+
   rows <- .sci_cell_manure_rows(applied)
   keys <- c("lon", "lat", "polity_code", "item_prod_code", "year")
+  idx_cols <- c("polity_code", "year", "lon", "lat", "item_prod_code")
   k_dt <- data.table::setDT(as.list(rows$kept))
-  ca_dt <- data.table::setDT(as.list(cell_area))
+  data.table::setindexv(ca_dt, idx_cols)
 
-  direct_dt <- ca_dt[k_dt, on = keys, nomatch = NULL]
-  miss_dt <- k_dt[!ca_dt, on = keys]
+  m_dt <- ca_dt[k_dt, on = idx_cols, nomatch = NA, allow.cartesian = TRUE]
+  hit <- !is.na(m_dt[[".sci_hit"]])
+  direct_dt <- m_dt[hit]
+  miss_dt <- m_dt[!hit, c(keys, "c_mass_mg", "n_mass_mg"), with = FALSE]
   in_cell <- .sci_spread_manure(
     miss_dt,
     ca_dt,
-    c("lon", "lat", "polity_code", "year")
+    c("lon", "lat", "polity_code", "year"),
+    on_cols = c("polity_code", "year", "lon", "lat")
   )
   in_polity <- .sci_spread_manure(
     in_cell$unplaced,
     ca_dt,
-    c("polity_code", "year")
+    c("polity_code", "year"),
+    on_cols = c("polity_code", "year")
   )
   out_cols <- c(keys, "c_mass_mg", "n_mass_mg", "crop_area_ha")
   all_dt <- data.table::rbindlist(
@@ -211,86 +294,179 @@
     ),
     use.names = TRUE
   )
-  all_dt[, input_type := "manure"]
+  data.table::set(
+    all_dt,
+    j = "input_type",
+    value = rep("manure", nrow(all_dt))
+  )
   data.table::setcolorder(
     all_dt,
     c(keys, "input_type", "c_mass_mg", "n_mass_mg", "crop_area_ha")
   )
   list(
-    rows = .ma_dt_to_tibble(all_dt),
-    over_cap = rows$over_cap,
-    reallocated = .ma_dt_to_tibble(in_cell$unplaced),
-    dropped = .ma_dt_to_tibble(in_polity$unplaced)
+    rows = whep_carry_access(.ma_dt_to_tibble(all_dt), applied_in, ca_in),
+    over_cap = whep_carry_access(rows$over_cap, applied_in, ca_in),
+    reallocated = whep_carry_access(
+      .ma_dt_to_tibble(in_cell$unplaced),
+      applied_in,
+      ca_in
+    ),
+    dropped = whep_carry_access(
+      .ma_dt_to_tibble(in_polity$unplaced),
+      applied_in,
+      ca_in
+    )
   )
 }
 
 .sci_cell_manure_rows <- function(applied) {
-  dt <- data.table::setDT(as.list(applied))
-  if (!rlang::has_name(dt, "applied_n")) {
-    dt[, applied_n := NA_real_]
+  applied_in <- applied
+  if (data.table::is.data.table(applied)) {
+    applied <- data.table::copy(applied)
   }
-  if (!rlang::has_name(dt, "over_cap")) {
-    dt[, over_cap := NA]
-  }
-  crop_dt <- dt[land_use == "Cropland"]
-  if (nrow(crop_dt) == 0L) {
+  lu <- applied$land_use
+  crop_idx <- which(!is.na(lu) & lu == "Cropland")
+  if (length(crop_idx) == 0L) {
+    empty_oc <- as.list(applied[0L, , drop = FALSE])
+    attr(empty_oc, ".internal.selfref") <- NULL
+    if (!rlang::has_name(empty_oc, "applied_n")) {
+      empty_oc$applied_n <- numeric(0L)
+    }
+    if (!rlang::has_name(empty_oc, "over_cap")) {
+      empty_oc$over_cap <- logical(0L)
+    }
     return(list(
-      kept = tibble::tibble(
-        lon = numeric(),
-        lat = numeric(),
-        polity_code = character(),
-        item_prod_code = character(),
-        year = integer(),
-        c_mass_mg = numeric(),
-        n_mass_mg = numeric()
+      kept = whep_carry_access(
+        tibble::tibble(
+          lon = numeric(),
+          lat = numeric(),
+          polity_code = character(),
+          item_prod_code = character(),
+          year = integer(),
+          c_mass_mg = numeric(),
+          n_mass_mg = numeric()
+        ),
+        applied_in
       ),
-      over_cap = .ma_dt_to_tibble(crop_dt)
+      over_cap = whep_carry_access(
+        tibble::new_tibble(empty_oc, nrow = 0L),
+        applied_in
+      )
     ))
   }
-  cell <- .parse_cell_id(crop_dt$sub_territory)
-  terr_src <- if (rlang::has_name(crop_dt, "territory")) {
-    crop_dt$territory
+
+  n_crop <- length(crop_idx)
+  cell <- .parse_cell_id(applied$sub_territory[crop_idx])
+  lon_v <- round(cell$lon, 2)
+  lat_v <- round(cell$lat, 2)
+  yr_v <- as.integer(applied$year[crop_idx])
+  if (rlang::has_name(applied, "territory")) {
+    terr_chr <- as.character(applied$territory[crop_idx])
+    pol_val <- .sci_resolve_terr_polity(terr_chr, yr_v)
   } else {
-    .ensure_polity_key(crop_dt)$polity_code
+    pol_src <- .ensure_polity_key(applied[crop_idx, , drop = FALSE])$polity_code
+    pol_val <- .sci_resolve_terr_polity(as.character(pol_src), yr_v)
   }
-  pol_val <- .nb_territory_to_polity(terr_src, crop_dt$year)
-  u_crop <- unique(crop_dt$crop)
+
+  crop_v <- applied$crop[crop_idx]
+  u_crop <- unique(crop_v)
   crop_map <- .sci_manure_crop_prod_code(u_crop)
-  crop_dt[, `:=`(
-    lon = round(cell$lon, 2),
-    lat = round(cell$lat, 2),
+  prod_v <- crop_map[match(crop_v, u_crop)]
+  app_c <- applied$applied_c[crop_idx]
+  app_n <- if (rlang::has_name(applied, "applied_n")) {
+    applied$applied_n[crop_idx]
+  } else {
+    rep(NA_real_, n_crop)
+  }
+  oc_v <- if (rlang::has_name(applied, "over_cap")) {
+    applied$over_cap[crop_idx]
+  } else {
+    rep(NA, n_crop)
+  }
+
+  g_dt <- data.table::setDT(list(
+    lon = lon_v,
+    lat = lat_v,
     polity_code = pol_val,
-    item_prod_code = crop_map[match(crop, u_crop)],
-    year = as.integer(year)
-  )]
-  kept <- crop_dt[,
+    item_prod_code = prod_v,
+    year = yr_v,
+    applied_c = app_c,
+    applied_n = app_n
+  ))
+  kept <- g_dt[,
     .(
       c_mass_mg = sum(applied_c, na.rm = TRUE),
       n_mass_mg = sum(applied_n)
     ),
     by = c("lon", "lat", "polity_code", "item_prod_code", "year")
   ]
-  over_cap <- crop_dt[over_cap %in% TRUE]
+
+  oc_local <- which(oc_v %in% TRUE)
+  oc_src <- applied[crop_idx[oc_local], , drop = FALSE]
+  oc_cols <- as.list(oc_src)
+  attr(oc_cols, ".internal.selfref") <- NULL
+  if (!rlang::has_name(oc_cols, "applied_n")) {
+    oc_cols$applied_n <- app_n[oc_local]
+  }
+  if (!rlang::has_name(oc_cols, "over_cap")) {
+    oc_cols$over_cap <- oc_v[oc_local]
+  }
+  oc_cols$lon <- lon_v[oc_local]
+  oc_cols$lat <- lat_v[oc_local]
+  oc_cols$polity_code <- pol_val[oc_local]
+  oc_cols$item_prod_code <- prod_v[oc_local]
+  oc_cols$year <- yr_v[oc_local]
+  over_cap <- tibble::new_tibble(oc_cols, nrow = length(oc_local))
+
   list(
-    kept = .ma_dt_to_tibble(kept),
-    over_cap = .ma_dt_to_tibble(over_cap)
+    kept = whep_carry_access(.ma_dt_to_tibble(kept), applied_in),
+    over_cap = whep_carry_access(over_cap, applied_in)
   )
 }
 
-.sci_spread_manure <- function(rows, cell_area, by) {
+.sci_resolve_terr_polity <- function(terr_chr, yr_int) {
+  n <- length(terr_chr)
+  if (n == 0L) {
+    return(character(0L))
+  }
+  y1 <- yr_int[[1L]]
+  if (!is.na(y1) && !anyNA(yr_int) && all(yr_int == y1)) {
+    u_terr <- unique(terr_chr)
+    u_pol <- .nb_territory_to_polity(u_terr, rep(y1, length(u_terr)))
+    return(u_pol[match(terr_chr, u_terr)])
+  }
+  pair_dt <- data.table::setDT(list(t = terr_chr, y = yr_int))
+  u_idx <- which(!duplicated(pair_dt))
+  u_dt <- pair_dt[u_idx]
+  u_pol <- .nb_territory_to_polity(u_dt$t, u_dt$y)
+  u_pol[u_dt[pair_dt, on = c("t", "y"), which = TRUE]]
+}
+
+.sci_spread_manure <- function(rows, cell_area, by, on_cols = by) {
   r_dt <- if (data.table::is.data.table(rows)) {
     rows
   } else {
     data.table::setDT(as.list(rows))
   }
-  ca_dt <- if (data.table::is.data.table(cell_area)) {
-    cell_area
+  if (
+    data.table::is.data.table(cell_area) &&
+      rlang::has_name(cell_area, ".sci_hit")
+  ) {
+    ca_dt <- cell_area
   } else {
-    data.table::setDT(as.list(cell_area))
+    if (data.table::is.data.table(cell_area)) {
+      cell_area <- data.table::copy(cell_area)
+    }
+    ca_cols <- as.list(cell_area)
+    attr(ca_cols, ".internal.selfref") <- NULL
+    ca_cols[[".sci_hit"]] <- rep(1L, nrow(cell_area))
+    ca_dt <- data.table::setDT(ca_cols)
   }
   if (nrow(r_dt) == 0L) {
     empty_r <- ca_dt[0L]
-    empty_r[, `:=`(c_mass_mg = numeric(), n_mass_mg = numeric())]
+    data.table::set(empty_r, j = ".sci_hit", value = NULL)
+    data.table::set(empty_r, j = "c_mass_mg", value = numeric(0L))
+    data.table::set(empty_r, j = "n_mass_mg", value = numeric(0L))
     empty_u <- r_dt[0L, c(by, "c_mass_mg", "n_mass_mg"), with = FALSE]
     return(list(rows = empty_r, unplaced = empty_u))
   }
@@ -298,26 +474,45 @@
     .(c_mass_mg = sum(c_mass_mg), n_mass_mg = sum(n_mass_mg)),
     by = by
   ]
-  tot_a <- ca_dt[, .(tot_crop_ha = sum(crop_area_ha)), by = by]
-  matched_ca <- ca_dt[
+  data.table::set(
     per_group,
-    on = by,
-    nomatch = NULL,
+    j = ".sci_pg",
+    value = seq_len(nrow(per_group))
+  )
+  joined <- ca_dt[
+    per_group,
+    on = on_cols,
+    nomatch = NA,
     allow.cartesian = TRUE
   ]
+  hit <- !is.na(joined[[".sci_hit"]])
+  unplaced <- joined[!hit, c(by, "c_mass_mg", "n_mass_mg"), with = FALSE]
+  matched_ca <- joined[hit]
   if (nrow(matched_ca) > 0L) {
-    matched_ca[tot_a, tot_crop_ha := i.tot_crop_ha, on = by]
-    matched_ca[, .sh := crop_area_ha / tot_crop_ha]
-    matched_ca[, `:=`(
-      c_mass_mg = c_mass_mg * .sh,
-      n_mass_mg = n_mass_mg * .sh
-    )]
-    matched_ca[, c("tot_crop_ha", ".sh") := NULL]
+    tot_m <- matched_ca[,
+      lapply(.SD, sum),
+      by = ".sci_pg",
+      .SDcols = "crop_area_ha"
+    ]
+    pg_idx <- match(matched_ca[[".sci_pg"]], tot_m[[".sci_pg"]])
+    sh <- matched_ca[["crop_area_ha"]] / tot_m[["crop_area_ha"]][pg_idx]
+    data.table::set(
+      matched_ca,
+      j = "c_mass_mg",
+      value = matched_ca[["c_mass_mg"]] * sh
+    )
+    data.table::set(
+      matched_ca,
+      j = "n_mass_mg",
+      value = matched_ca[["n_mass_mg"]] * sh
+    )
+    data.table::set(matched_ca, j = c(".sci_hit", ".sci_pg"), value = NULL)
   } else {
     matched_ca <- ca_dt[0L]
-    matched_ca[, `:=`(c_mass_mg = numeric(), n_mass_mg = numeric())]
+    data.table::set(matched_ca, j = ".sci_hit", value = NULL)
+    data.table::set(matched_ca, j = "c_mass_mg", value = numeric(0L))
+    data.table::set(matched_ca, j = "n_mass_mg", value = numeric(0L))
   }
-  unplaced <- per_group[!tot_a, on = by]
   list(rows = matched_ca, unplaced = unplaced)
 }
 
@@ -352,7 +547,14 @@
 }
 
 .sci_sum_part <- function(parts, part, column) {
-  sum(dplyr::bind_rows(purrr::map(parts, part))[[column]], na.rm = TRUE)
+  total <- 0
+  for (p in parts) {
+    tbl <- if (is.list(p)) p[[part]] else NULL
+    if (!is.null(tbl) && rlang::has_name(tbl, column)) {
+      total <- total + sum(tbl[[column]], na.rm = TRUE)
+    }
+  }
+  total
 }
 
 .sci_warn_manure_no_cropland <- function(dropped) {

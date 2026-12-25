@@ -185,6 +185,14 @@ check_excretion_faostat_floor <- function(
       class = "whep_error_excretion_floor_input"
     )
   }
+  whep_in <- whep_excretion
+  fao_in <- faostat_manure
+  if (data.table::is.data.table(whep_excretion)) {
+    whep_excretion <- data.table::copy(whep_excretion)
+  }
+  if (data.table::is.data.table(faostat_manure)) {
+    faostat_manure <- data.table::copy(faostat_manure)
+  }
 
   terr_col <- .i19_pick_shared_col(
     whep_excretion,
@@ -206,10 +214,11 @@ check_excretion_faostat_floor <- function(
   fao_agg <- .i19_prepare_faostat_nex(faostat_manure, key_cols)
 
   if (nrow(whep_agg) == 0L && nrow(fao_agg) == 0L) {
-    return(.i19_empty_floor_tbl(key_cols))
+    return(whep_carry_access(.i19_empty_floor_tbl(key_cols), whep_in, fao_in))
   }
 
-  .i19_assemble_floor_tbl(whep_agg, fao_agg, key_cols, ratio_bounds)
+  out <- .i19_assemble_floor_tbl(whep_agg, fao_agg, key_cols, ratio_bounds)
+  whep_carry_access(out, whep_in, fao_in)
 }
 
 # Private helpers (.i19_*) ----
@@ -625,130 +634,217 @@ check_excretion_faostat_floor <- function(
       class = "whep_error_excretion_floor_input"
     )
   }
-  df_k <- df[keep, , drop = FALSE]
-  ec_k <- ec[keep]
-  val_k <- val[keep]
+  keep_idx <- which(keep)
+  ec_k <- ec[keep_idx]
+  val_k <- val[keep_idx]
+  n_k <- length(keep_idx)
+  key_df <- tibble::new_tibble(
+    stats::setNames(
+      lapply(key_cols, function(col) df[[col]][keep_idx]),
+      key_cols
+    ),
+    nrow = n_k
+  )
+  ex <- rep(NA_real_, n_k)
+  pa <- rep(NA_real_, n_k)
+  tr <- rep(NA_real_, n_k)
+  m_ex <- ec_k == 72538L
+  m_pa <- ec_k == 72380L
+  m_tr <- ec_k == 72386L
+  ex[m_ex] <- val_k[m_ex]
+  pa[m_pa] <- val_k[m_pa]
+  tr[m_tr] <- val_k[m_tr]
   .i19_agg_by_key(
-    df_k,
+    key_df,
     key_cols,
     list(
-      faostat_excreted_n = ifelse(ec_k == 72538L, val_k, NA_real_),
-      faostat_pasture_n = ifelse(ec_k == 72380L, val_k, NA_real_),
-      faostat_treated_n = ifelse(ec_k == 72386L, val_k, NA_real_)
+      faostat_excreted_n = ex,
+      faostat_pasture_n = pa,
+      faostat_treated_n = tr
     )
   )
 }
 
 .i19_agg_by_key <- function(df, key_cols, value_lists) {
-  if (nrow(df) == 0L) {
-    key_df <- tibble::as_tibble(df[, key_cols, drop = FALSE])
-    for (nm in names(value_lists)) {
-      key_df[[nm]] <- numeric(0L)
-    }
-    key_df$.i19_key <- character(0L)
-    return(key_df)
-  }
-  key_parts <- lapply(key_cols, function(col) as.character(df[[col]]))
-  keys <- do.call(paste, c(key_parts, list(sep = "\r")))
-  uniq_keys <- unique(keys)
-  first_idx <- match(uniq_keys, keys)
-  groups <- split(seq_len(nrow(df)), factor(keys, levels = uniq_keys))
-
-  out <- tibble::as_tibble(df[first_idx, key_cols, drop = FALSE])
-  for (nm in names(value_lists)) {
-    vec <- value_lists[[nm]]
-    out[[nm]] <- vapply(
-      groups,
-      function(idx) {
-        sub <- vec[idx]
-        if (all(is.na(sub))) NA_real_ else sum(sub, na.rm = TRUE)
-      },
-      numeric(1L),
-      USE.NAMES = FALSE
+  n <- nrow(df)
+  val_names <- names(value_lists)
+  if (n == 0L) {
+    empty_cols <- stats::setNames(
+      lapply(key_cols, function(col) df[[col]][0L]),
+      key_cols
     )
+    for (nm in val_names) {
+      empty_cols[[nm]] <- numeric(0L)
+    }
+    return(tibble::new_tibble(empty_cols, nrow = 0L))
   }
-  out$.i19_key <- uniq_keys
-  out
+  cols <- stats::setNames(
+    lapply(key_cols, function(col) df[[col]]),
+    key_cols
+  )
+  cnt_names <- paste0(".i19_n_", seq_along(val_names))
+  for (i in seq_along(val_names)) {
+    v <- value_lists[[i]]
+    cols[[val_names[[i]]]] <- v
+    cols[[cnt_names[[i]]]] <- as.integer(!is.na(v))
+  }
+  dt <- data.table::setDT(cols)
+  sum_cols <- c(val_names, cnt_names)
+  agg <- dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = key_cols,
+    .SDcols = sum_cols
+  ]
+  for (i in seq_along(val_names)) {
+    nm <- val_names[[i]]
+    cnt <- agg[[cnt_names[[i]]]]
+    if (any(cnt == 0L)) {
+      v <- agg[[nm]]
+      v[cnt == 0L] <- NA_real_
+      data.table::set(agg, j = nm, value = v)
+    }
+  }
+  out_cols <- c(key_cols, val_names)
+  lst <- as.list(agg[, out_cols, with = FALSE])
+  attr(lst, ".internal.selfref") <- NULL
+  tibble::new_tibble(lst, nrow = nrow(agg))
 }
 
 .i19_assemble_floor_tbl <- function(whep_agg, fao_agg, key_cols, ratio_bounds) {
-  all_keys <- unique(c(whep_agg$.i19_key, fao_agg$.i19_key))
-  iw <- match(all_keys, whep_agg$.i19_key)
-  ifa <- match(all_keys, fao_agg$.i19_key)
+  n_w <- nrow(whep_agg)
+  n_f <- nrow(fao_agg)
+  w_keys <- vector("list", length(key_cols))
+  f_keys <- vector("list", length(key_cols))
+  names(w_keys) <- key_cols
+  names(f_keys) <- key_cols
+  for (col in key_cols) {
+    cast <- vctrs::vec_cast_common(whep_agg[[col]], fao_agg[[col]])
+    w_keys[[col]] <- cast[[1L]]
+    f_keys[[col]] <- cast[[2L]]
+  }
+  w_key_df <- tibble::new_tibble(w_keys, nrow = n_w)
+  f_key_df <- tibble::new_tibble(f_keys, nrow = n_f)
+  in_w <- vctrs::vec_match(f_key_df, w_key_df)
+  fao_only <- which(is.na(in_w))
+  n_f_only <- length(fao_only)
+  n_out <- n_w + n_f_only
 
-  key_tbl <- tibble::as_tibble(
-    stats::setNames(
-      lapply(key_cols, function(col) {
-        dplyr::coalesce(whep_agg[[col]][iw], fao_agg[[col]][ifa])
-      }),
-      key_cols
-    )
+  out_cols <- vector("list", length(key_cols) + 14L)
+  names(out_cols) <- c(
+    key_cols,
+    "whep_excreted_n",
+    "faostat_excreted_n",
+    "faostat_pasture_n",
+    "faostat_treated_n",
+    "faostat_pasture_share",
+    "faostat_residual_n",
+    "whep_to_faostat_ratio",
+    "ratio_flag",
+    "is_extreme_ratio",
+    "abs_floor_n",
+    "abs_floor_infeasibility_n",
+    "is_below_abs_floor",
+    "residual_infeasibility_n",
+    "is_below_residual_floor"
   )
+  for (col in key_cols) {
+    out_cols[[col]] <- if (n_f_only == 0L) {
+      w_keys[[col]]
+    } else if (n_w == 0L) {
+      f_keys[[col]][fao_only]
+    } else {
+      vctrs::vec_c(w_keys[[col]], f_keys[[col]][fao_only])
+    }
+  }
 
-  w_ex <- whep_agg$whep_excreted_n[iw]
-  f_ex <- fao_agg$faostat_excreted_n[ifa]
-  f_pa <- fao_agg$faostat_pasture_n[ifa]
-  f_tr <- fao_agg$faostat_treated_n[ifa]
+  w_ex <- if (n_f_only == 0L) {
+    whep_agg$whep_excreted_n
+  } else {
+    c(whep_agg$whep_excreted_n, rep(NA_real_, n_f_only))
+  }
+  f_ex <- rep(NA_real_, n_out)
+  f_pa <- rep(NA_real_, n_out)
+  f_tr <- rep(NA_real_, n_out)
+  hit_f <- which(!is.na(in_w))
+  if (length(hit_f) > 0L) {
+    w_pos <- in_w[hit_f]
+    f_ex[w_pos] <- fao_agg$faostat_excreted_n[hit_f]
+    f_pa[w_pos] <- fao_agg$faostat_pasture_n[hit_f]
+    f_tr[w_pos] <- fao_agg$faostat_treated_n[hit_f]
+  }
+  if (n_f_only > 0L) {
+    tail_pos <- seq.int(n_w + 1L, n_out)
+    f_ex[tail_pos] <- fao_agg$faostat_excreted_n[fao_only]
+    f_pa[tail_pos] <- fao_agg$faostat_pasture_n[fao_only]
+    f_tr[tail_pos] <- fao_agg$faostat_treated_n[fao_only]
+  }
 
-  p_share <- ifelse(
-    !is.na(f_pa) & !is.na(f_ex) & f_ex > 0,
-    f_pa / f_ex,
-    NA_real_
-  )
-  f_res <- ifelse(
-    !is.na(f_ex) & !is.na(f_pa) & !is.na(f_tr),
-    pmax(0, f_ex - f_pa - f_tr),
-    NA_real_
-  )
-  ratio <- ifelse(
-    !is.na(w_ex) & !is.na(f_ex) & f_ex > 0,
-    w_ex / f_ex,
-    NA_real_
-  )
+  valid_f_ex <- !is.na(f_ex) & f_ex > 0
+  p_share <- rep(NA_real_, n_out)
+  ok_p <- valid_f_ex & !is.na(f_pa)
+  p_share[ok_p] <- f_pa[ok_p] / f_ex[ok_p]
+
+  f_res <- rep(NA_real_, n_out)
+  ok_r <- !is.na(f_ex) & !is.na(f_pa) & !is.na(f_tr)
+  f_res[ok_r] <- pmax(0, f_ex[ok_r] - f_pa[ok_r] - f_tr[ok_r])
+
+  ratio <- rep(NA_real_, n_out)
+  ok_rat <- valid_f_ex & !is.na(w_ex)
+  ratio[ok_rat] <- w_ex[ok_rat] / f_ex[ok_rat]
+
   r_flag <- .i19_classify_ratio(ratio, ratio_bounds)
+  is_ext <- r_flag == "below_lower" | r_flag == "above_upper"
 
-  abs_floor <- ifelse(!is.na(f_pa) & !is.na(f_res), f_pa + f_res, NA_real_)
-  abs_inf <- ifelse(
-    !is.na(abs_floor) & !is.na(w_ex),
-    pmax(0, abs_floor - w_ex),
-    NA_real_
-  )
-  res_inf <- ifelse(
-    !is.na(f_res) & !is.na(p_share) & !is.na(w_ex),
-    pmax(0, f_res - w_ex * (1 - p_share)),
-    NA_real_
-  )
+  abs_floor <- rep(NA_real_, n_out)
+  ok_af <- !is.na(f_pa) & !is.na(f_res)
+  abs_floor[ok_af] <- f_pa[ok_af] + f_res[ok_af]
 
-  out <- dplyr::bind_cols(
-    key_tbl,
-    tibble::tibble(
-      whep_excreted_n = w_ex,
-      faostat_excreted_n = f_ex,
-      faostat_pasture_n = f_pa,
-      faostat_treated_n = f_tr,
-      faostat_pasture_share = p_share,
-      faostat_residual_n = f_res,
-      whep_to_faostat_ratio = ratio,
-      ratio_flag = r_flag,
-      is_extreme_ratio = r_flag %in% c("below_lower", "above_upper"),
-      abs_floor_n = abs_floor,
-      abs_floor_infeasibility_n = abs_inf,
-      is_below_abs_floor = !is.na(abs_inf) & abs_inf > 0,
-      residual_infeasibility_n = res_inf,
-      is_below_residual_floor = !is.na(res_inf) & res_inf > 0
-    )
-  )
-  ord <- do.call(order, lapply(key_cols, function(col) out[[col]]))
-  out[ord, , drop = FALSE]
+  abs_inf <- rep(NA_real_, n_out)
+  ok_ai <- !is.na(abs_floor) & !is.na(w_ex)
+  abs_inf[ok_ai] <- pmax(0, abs_floor[ok_ai] - w_ex[ok_ai])
+
+  res_inf <- rep(NA_real_, n_out)
+  ok_ri <- !is.na(f_res) & !is.na(p_share) & !is.na(w_ex)
+  res_inf[ok_ri] <- pmax(0, f_res[ok_ri] - w_ex[ok_ri] * (1 - p_share[ok_ri]))
+
+  out_cols$whep_excreted_n <- w_ex
+  out_cols$faostat_excreted_n <- f_ex
+  out_cols$faostat_pasture_n <- f_pa
+  out_cols$faostat_treated_n <- f_tr
+  out_cols$faostat_pasture_share <- p_share
+  out_cols$faostat_residual_n <- f_res
+  out_cols$whep_to_faostat_ratio <- ratio
+  out_cols$ratio_flag <- r_flag
+  out_cols$is_extreme_ratio <- is_ext
+  out_cols$abs_floor_n <- abs_floor
+  out_cols$abs_floor_infeasibility_n <- abs_inf
+  out_cols$is_below_abs_floor <- !is.na(abs_inf) & abs_inf > 0
+  out_cols$residual_infeasibility_n <- res_inf
+  out_cols$is_below_residual_floor <- !is.na(res_inf) & res_inf > 0
+
+  ord_keys <- lapply(out_cols[key_cols], .i19_order_key)
+  ord <- do.call(order, c(ord_keys, list(method = "radix")))
+  out_cols <- lapply(out_cols, `[`, ord)
+  tibble::new_tibble(out_cols, nrow = n_out)
+}
+
+.i19_order_key <- function(x) {
+  if (is.character(x)) {
+    u <- unique(x)
+    u_ord <- u[order(u)]
+    return(match(x, u_ord))
+  }
+  x
 }
 
 .i19_classify_ratio <- function(ratio, ratio_bounds) {
-  dplyr::case_when(
-    is.na(ratio) ~ "uncomparable",
-    ratio < ratio_bounds[[1L]] ~ "below_lower",
-    ratio > ratio_bounds[[2L]] ~ "above_upper",
-    TRUE ~ "within_bounds"
-  )
+  out <- rep("within_bounds", length(ratio))
+  na_mask <- is.na(ratio)
+  out[na_mask] <- "uncomparable"
+  ok <- !na_mask
+  out[ok & ratio < ratio_bounds[[1L]]] <- "below_lower"
+  out[ok & ratio > ratio_bounds[[2L]]] <- "above_upper"
+  out
 }
 
 .i19_empty_floor_tbl <- function(key_cols) {

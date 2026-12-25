@@ -366,3 +366,81 @@ testthat::test_that("consumption joins reject conflicting quantities and context
     class = "whep_livestock_water_input"
   )
 })
+
+testthat::test_that("livestock water preserves dt immutability, access, factors, and empty inputs", {
+  x_dt <- data.table::as.data.table(.water_cohort_fixture())
+  r_dt <- data.table::as.data.table(.water_rates_fixture())
+  r_dt[, item_cbs_code := as.numeric(item_cbs_code)]
+  c_dt <- data.table::data.table(
+    rate_id = r_dt$rate_id,
+    drinking_fraction = c(0.8, 0.8),
+    service_fraction = c(0.05, 0.05),
+    consumption_source = "synthetic fixture",
+    consumption_basis = "assumed"
+  )
+  x_snap <- data.table::copy(x_dt)
+  r_snap <- data.table::copy(r_dt)
+  c_snap <- data.table::copy(c_dt)
+
+  out_dt <- whep::calculate_livestock_water(x_dt, r_dt, c_dt)
+  testthat::expect_identical(x_dt, x_snap)
+  testthat::expect_identical(r_dt, r_snap)
+  testthat::expect_identical(c_dt, c_snap)
+  testthat::expect_null(attr(out_dt, ".internal.selfref"))
+  testthat::expect_equal(out_dt$consumption_m3, c(2.44, 0.162))
+
+  # Empty exposure with consumption returns typed 0-row tibble
+  empty_c <- whep::calculate_livestock_water(x_dt[0L], r_dt, c_dt)
+  testthat::expect_identical(nrow(empty_c), 0L)
+  testthat::expect_true("consumption_m3" %in% names(empty_c))
+  testthat::expect_null(attr(empty_c, ".internal.selfref"))
+
+  # Factor provenance checks observed levels only
+  x_fac <- .water_cohort_fixture()
+  x_fac$exposure_source <- factor(
+    x_fac$exposure_source,
+    levels = c("synthetic fixture", "   ")
+  )
+  testthat::expect_no_error(
+    whep::calculate_livestock_water(x_fac, .water_rates_fixture())
+  )
+  x_fac$exposure_source[[1L]] <- "   "
+  testthat::expect_error(
+    whep::calculate_livestock_water(x_fac, .water_rates_fixture()),
+    class = "whep_livestock_water_input"
+  )
+
+  # Restricted provenance propagates through calculate_livestock_water and estimate_dairy_drinking
+  x_res <- .water_cohort_fixture() |>
+    dplyr::mutate(data_access = "restricted") |>
+    whep::whep_carry_access()
+  out_res <- whep::calculate_livestock_water(x_res, .water_rates_fixture())
+  testthat::expect_identical(whep::whep_data_access(out_res), "restricted")
+  testthat::expect_s3_class(out_res, "whep_restricted_tbl")
+
+  d_dt <- data.table::as.data.table(.dairy_water_fixture())
+  d_snap <- data.table::copy(d_dt)
+  d_out <- whep::estimate_dairy_drinking(d_dt)
+  testthat::expect_identical(d_dt, d_snap)
+  testthat::expect_null(attr(d_out, ".internal.selfref"))
+  testthat::expect_identical(nrow(whep::estimate_dairy_drinking(d_dt[0L])), 0L)
+  testthat::expect_identical(
+    nrow(whep::estimate_dairy_drinking(d_dt[0L], method = "legacy_adult")),
+    0L
+  )
+
+  d_res <- .dairy_water_fixture() |>
+    dplyr::mutate(data_access = "restricted") |>
+    whep::whep_carry_access()
+  testthat::expect_identical(
+    whep::whep_data_access(whep::estimate_dairy_drinking(d_res)),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(whep::estimate_dairy_drinking(
+      d_res,
+      "legacy_adult"
+    )),
+    "restricted"
+  )
+})

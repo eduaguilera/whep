@@ -642,3 +642,85 @@ testthat::test_that("crop allocation pure polity_code matches area_code numerica
     class = "whep_crop_allocation_identity"
   )
 })
+
+testthat::test_that("crop allocation fast paths preserve dt immutability, access, and edges", {
+  alloc <- .ca_native_allocation()
+  alloc_dt <- list(
+    weights = data.table::as.data.table(alloc$weights),
+    fallback = data.table::as.data.table(alloc$fallback)
+  )
+  w_snap <- data.table::copy(alloc_dt$weights)
+  fb_snap <- data.table::copy(alloc_dt$fallback)
+
+  chk <- whep:::.crop_allocation_check(alloc_dt, 2010L)
+  testthat::expect_identical(alloc_dt$weights, w_snap)
+  testthat::expect_identical(alloc_dt$fallback, fb_snap)
+  testthat::expect_null(attr(chk$weights, ".internal.selfref"))
+  testthat::expect_null(attr(chk$fallback, ".internal.selfref"))
+
+  # Empty table spread and all-matched spread (fallback untouched)
+  tot_dt <- data.table::as.data.table(.ca_native_totals())
+  tot_snap <- data.table::copy(tot_dt)
+  sp_all <- whep:::.crop_allocation_spread(tot_dt, chk, "n_t")
+  testthat::expect_identical(tot_dt, tot_snap)
+  testthat::expect_identical(nrow(sp_all$unplaced), 0L)
+  testthat::expect_null(attr(sp_all$spread, ".internal.selfref"))
+
+  sp_empty <- whep:::.crop_allocation_spread(tot_dt[0L], chk, "n_t")
+  testthat::expect_identical(nrow(sp_empty$spread), 0L)
+  testthat::expect_identical(nrow(sp_empty$unplaced), 0L)
+  testthat::expect_true(all(c("lon", "lat") %in% names(sp_empty$spread)))
+
+  # Many-to-many CBS mapping and empty CBS mapping
+  m2m <- tibble::tribble(
+    ~item_prod_code, ~item_cbs_code,
+    15L,             2511L,
+    15L,             2520L
+  )
+  cbs_m2m <- whep:::.crop_allocation_cbs(chk, m2m)
+  testthat::expect_identical(nrow(cbs_m2m), 4L)
+  testthat::expect_equal(cbs_m2m$cell_share, rep(1, 4L))
+  cbs_empty <- whep:::.crop_allocation_cbs(chk, m2m[0L, ])
+  testthat::expect_identical(nrow(cbs_empty), 0L)
+  testthat::expect_true("reporting_polity_code" %in% names(cbs_empty))
+
+  # Whitespace polity and NA integer year abort with expected classes
+  bad_ws <- alloc
+  bad_ws$weights$reporting_polity_code[[1L]] <- "   "
+  testthat::expect_error(
+    whep:::.crop_allocation_check(bad_ws, 2010L),
+    class = "whep_crop_allocation_identity"
+  )
+  testthat::expect_error(
+    whep:::.crop_alloc_check_years(c(2010L, NA_integer_)),
+    class = "whep_crop_allocation_year"
+  )
+
+  # Restricted provenance propagates across check, cbs, and spread
+  res_alloc <- list(
+    weights = alloc$weights |>
+      dplyr::mutate(data_access = "restricted") |>
+      whep::whep_carry_access(),
+    fallback = alloc$fallback
+  )
+  chk_res <- whep:::.crop_allocation_check(res_alloc, 2010L)
+  testthat::expect_identical(
+    whep::whep_data_access(chk_res$weights),
+    "restricted"
+  )
+  cbs_res <- whep:::.crop_allocation_cbs(res_alloc, m2m)
+  testthat::expect_identical(whep::whep_data_access(cbs_res), "restricted")
+  sp_res <- whep:::.crop_allocation_spread(
+    .ca_native_totals(),
+    res_alloc,
+    "n_t"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(sp_res$spread),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(sp_res$unplaced),
+    "restricted"
+  )
+})
