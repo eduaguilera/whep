@@ -1,0 +1,862 @@
+# Offline tests for J13 aggregate flag rules and headline policy diagnostics
+
+.imp_test_hostile_orders <- function(df) {
+  n <- nrow(df)
+  scramble <- c(seq(2L, n, by = 2L), seq(1L, n, by = 2L))
+  list(
+    as_given = df,
+    reversed = df[rev(seq_len(n)), ],
+    scrambled = df[scramble, ]
+  )
+}
+
+# compute_aggregate_flags() ----------------------------------------------------
+
+testthat::test_that("compute_aggregate_flags implements all three J13 rules", {
+  tbl <- tibble::tribble(
+    ~region, ~year, ~value, ~flag,
+    # Group G1 with 100 pct official (including blank "" and Official)
+    "G1",    2020L, 100,    "A",
+    "G1",    2020L, 50,     "",
+    "G1",    2020L, 50,     "Official",
+    # Group G2 with 80 pct official/semi-official and 20 pct imputed
+    "G2",    2020L, 60,     "A",
+    "G2",    2020L, 20,     "X",
+    "G2",    2020L, 20,     "I",
+    # Group G3 with 50 pct official and 50 pct estimated
+    "G3",    2020L, 50,     "A",
+    "G3",    2020L, 50,     "E",
+    # Group G4 with 100 pct non-official (E and carry_forward)
+    "G4",    2020L, 90,     "E",
+    "G4",    2020L, 10,     "carry_forward",
+    # Group G5 with tiny positive estimated share below 0.05 pct
+    "G5",    2020L, 9999,   "A",
+    "G5",    2020L, 1,      "E"
+  )
+
+  res_est <- compute_aggregate_flags(
+    tbl,
+    group_cols = c("region", "year"),
+    rule = "estimated_share"
+  )
+  res_wk <- compute_aggregate_flags(
+    tbl,
+    group_cols = c("region", "year"),
+    rule = "weakest_flag"
+  )
+  res_fao <- compute_aggregate_flags(
+    tbl,
+    group_cols = c("region", "year"),
+    rule = "fao_two_thirds"
+  )
+
+  # Shared invariants across all three rules
+  for (res in list(res_est, res_wk, res_fao)) {
+    testthat::expect_s3_class(res, "tbl_df")
+    testthat::expect_equal(nrow(res), 5L)
+    testthat::expect_equal(
+      res$official_share + res$estimated_share,
+      rep(1, 5L),
+      tolerance = 1e-14
+    )
+    testthat::expect_equal(res$n_components, c(3L, 3L, 2L, 2L, 2L))
+    testthat::expect_equal(res$aggregate_value, c(200, 100, 100, 100, 10000))
+  }
+  testthat::expect_equal(res_est$official_share, res_wk$official_share)
+  testthat::expect_equal(res_est$official_share, res_fao$official_share)
+  testthat::expect_equal(
+    res_est$official_share,
+    c(1.0, 0.8, 0.5, 0.0, 0.9999),
+    tolerance = 1e-12
+  )
+
+  # Rule-specific aggregate flags and flag_rule stamps
+  testthat::expect_equal(res_est$flag_rule, rep("estimated_share", 5L))
+  testthat::expect_equal(
+    res_est$aggregate_flag,
+    c("A", "E(20.0%)", "E(50.0%)", "E(100.0%)", "E(<0.1%)")
+  )
+
+  testthat::expect_equal(res_wk$flag_rule, rep("weakest_flag", 5L))
+  testthat::expect_equal(
+    res_wk$aggregate_flag,
+    c("A", "I", "E", "carry_forward", "E")
+  )
+
+  testthat::expect_equal(res_fao$flag_rule, rep("fao_two_thirds", 5L))
+  testthat::expect_equal(
+    res_fao$aggregate_flag,
+    c("A", "A", "E", "E", "A")
+  )
+
+  # Strict official_flags excluding semi-official "X" flips G2 (60% < 2/3)
+  res_strict <- compute_aggregate_flags(
+    tbl,
+    group_cols = c("region", "year"),
+    rule = "fao_two_thirds",
+    official_flags = c("A", "Official", "")
+  )
+  g2_strict <- res_strict[res_strict$region == "G2", ]
+  testthat::expect_equal(g2_strict$official_share, 0.6, tolerance = 1e-12)
+  testthat::expect_equal(g2_strict$aggregate_flag, "E")
+
+  if (requireNamespace("pointblank", quietly = TRUE)) {
+    pointblank::expect_col_exists(res_est, "aggregate_flag")
+    pointblank::expect_col_exists(res_est, "official_share")
+    pointblank::expect_col_exists(res_est, "estimated_share")
+    pointblank::expect_col_exists(res_est, "n_components")
+    pointblank::expect_col_exists(res_est, "flag_rule")
+    pointblank::expect_col_vals_in_set(res_fao, "aggregate_flag", c("A", "E"))
+  }
+})
+
+testthat::test_that("compute_aggregate_flags excludes zero and NA components", {
+  tbl <- tibble::tribble(
+    ~region, ~year, ~value,   ~flag,
+    # Active A only; zero I/carry_forward and NA unknown flag must be ignored
+    "R1",    2020L, 120,      "A",
+    "R1",    2020L, 0,        "I",
+    "R1",    2020L, 0,        "carry_forward",
+    "R1",    2020L, NA_real_, "UNMAPPED_ZERO_NA",
+    "R1",    2020L, 0,        "UNMAPPED_ZERO",
+    # All-zero group: 0 contributing components, aggregate_value == 0, NA flag
+    "R2",    2020L, 0,        "A",
+    "R2",    2020L, 0,        "E",
+    # All-NA group: 0 contributing components, aggregate_value == NA, NA flag
+    "R3",    2020L, NA_real_, "A",
+    "R3",    2020L, NA_real_, "I"
+  )
+
+  # Zero/NA rows with unmapped flags must NOT emit unknown-flag warnings
+  for (r in c("estimated_share", "weakest_flag", "fao_two_thirds")) {
+    res <- testthat::expect_no_warning(
+      compute_aggregate_flags(tbl, c("region", "year"), rule = r)
+    )
+    r1 <- res[res$region == "R1", ]
+    r2 <- res[res$region == "R2", ]
+    r3 <- res[res$region == "R3", ]
+
+    testthat::expect_equal(r1$n_components, 1L)
+    testthat::expect_equal(r1$aggregate_value, 120)
+    testthat::expect_equal(r1$aggregate_flag, "A")
+    testthat::expect_equal(r1$official_share, 1)
+    testthat::expect_equal(r1$estimated_share, 0)
+
+    testthat::expect_equal(r2$n_components, 0L)
+    testthat::expect_equal(r2$aggregate_value, 0)
+    testthat::expect_true(is.na(r2$aggregate_flag))
+    testthat::expect_true(is.na(r2$official_share))
+    testthat::expect_true(is.na(r2$estimated_share))
+
+    testthat::expect_equal(r3$n_components, 0L)
+    testthat::expect_true(is.na(r3$aggregate_value))
+    testthat::expect_true(is.na(r3$aggregate_flag))
+    testthat::expect_true(is.na(r3$official_share))
+    testthat::expect_true(is.na(r3$estimated_share))
+  }
+})
+
+testthat::test_that("compute_aggregate_flags honours exact 2/3 FAO boundary", {
+  tbl <- tibble::tribble(
+    ~grp,       ~value,      ~flag,
+    # Exact 2/3 (integer weights)
+    "exact_int", 200,        "A",
+    "exact_int", 100,        "E",
+    # Exact 2/3 via decimal sums prone to IEEE-754 ULP drift
+    "exact_dec", 0.2,        "A",
+    "exact_dec", 0.4,        "A",
+    "exact_dec", 0.3,        "I",
+    # Just below 2/3 by 1e-6
+    "below",     2 / 3 - 1e-6, "A",
+    "below",     1 / 3 + 1e-6, "E",
+    # Just above 2/3 by 1e-6
+    "above",     2 / 3 + 1e-6, "A",
+    "above",     1 / 3 - 1e-6, "E"
+  )
+
+  res <- compute_aggregate_flags(
+    tbl,
+    group_cols = "grp",
+    rule = "fao_two_thirds",
+    threshold = 2 / 3
+  )
+  flags <- stats::setNames(res$aggregate_flag, res$grp)
+  testthat::expect_equal(flags[["exact_int"]], "A")
+  testthat::expect_equal(flags[["exact_dec"]], "A")
+  testthat::expect_equal(flags[["below"]], "E")
+  testthat::expect_equal(flags[["above"]], "A")
+
+  # Custom threshold = 0.80 flips exact 2/3 to "E"
+  res_80 <- compute_aggregate_flags(
+    tbl,
+    group_cols = "grp",
+    rule = "fao_two_thirds",
+    threshold = 0.80
+  )
+  testthat::expect_true(all(res_80$aggregate_flag == "E"))
+})
+
+testthat::test_that("compute_aggregate_flags handles unknown flags and ties", {
+  # Unknown string flag and NA flag on active rows warn and act conservatively
+  unk_tbl <- tibble::tribble(
+    ~grp, ~value, ~flag,
+    "U1", 200,    "A",
+    "U1", 100,    "Z_CUSTOM",
+    "U2", 100,    "A",
+    "U2", 100,    NA_character_,
+    "U3", 100,    "A",
+    "U3", 50,     "M"
+  )
+
+  box <- new.env(parent = emptyenv())
+  testthat::expect_warning(
+    box$res_wk <- compute_aggregate_flags(
+      unk_tbl,
+      "grp",
+      rule = "weakest_flag"
+    ),
+    class = "whep_unknown_flag_warning"
+  )
+  wk_map <- stats::setNames(box$res_wk$aggregate_flag, box$res_wk$grp)
+  testthat::expect_equal(wk_map[["U1"]], "Z_CUSTOM")
+  testthat::expect_equal(wk_map[["U2"]], "unknown")
+  testthat::expect_equal(wk_map[["U3"]], "M")
+
+  testthat::expect_warning(
+    box$res_fao <- compute_aggregate_flags(
+      unk_tbl,
+      "grp",
+      rule = "fao_two_thirds"
+    ),
+    class = "whep_unknown_flag_warning"
+  )
+  fao_map <- stats::setNames(box$res_fao$aggregate_flag, box$res_fao$grp)
+  # U1 has 200/300 = 2/3 official -> "A"; U2 has 100/200 = 0.5 -> "E"
+  testthat::expect_equal(fao_map[["U1"]], "A")
+  testthat::expect_equal(fao_map[["U2"]], "E")
+
+  # Equal-SD tie breaking in weakest_flag is mass-then-registry ordered and
+  # strictly invariant to hostile input row permutations
+  tie_tbl <- tibble::tribble(
+    ~grp, ~value, ~flag,
+    # E (0.15) vs F (0.15): F has strictly larger mass (80 vs 20) -> F wins
+    "T1", 20,     "E",
+    "T1", 80,     "F",
+    # E (0.15) vs F (0.15): equal mass (50 vs 50) -> registry order puts E first
+    "T2", 50,     "F",
+    "T2", 50,     "E",
+    # Signed components (+100 A, -100 E) use abs(value) weights (50/50)
+    "S1", 100,    "A",
+    "S1", -100,   "E"
+  )
+
+  orders <- .imp_test_hostile_orders(tie_tbl)
+  ord_res <- purrr::map(
+    orders,
+    function(df) compute_aggregate_flags(df, "grp", rule = "weakest_flag")
+  )
+  testthat::expect_equal(ord_res$as_given, ord_res$reversed)
+  testthat::expect_equal(ord_res$as_given, ord_res$scrambled)
+
+  t_map <- stats::setNames(
+    ord_res$as_given$aggregate_flag,
+    ord_res$as_given$grp
+  )
+  testthat::expect_equal(t_map[["T1"]], "F")
+  testthat::expect_equal(t_map[["T2"]], "E")
+  s1 <- ord_res$as_given[ord_res$as_given$grp == "S1", ]
+  testthat::expect_equal(s1$aggregate_value, 0)
+  testthat::expect_equal(s1$official_share, 0.5)
+  testthat::expect_equal(s1$estimated_share, 0.5)
+  testthat::expect_equal(s1$aggregate_flag, "E")
+
+  # Custom official_flags recognises a custom code without warning in share rules
+  custom_tbl <- tibble::tribble(
+    ~grp, ~value, ~flag,
+    "C1", 80,     "C_OFF",
+    "C1", 20,     "E"
+  )
+  res_custom_fao <- testthat::expect_no_warning(
+    compute_aggregate_flags(
+      custom_tbl,
+      "grp",
+      rule = "fao_two_thirds",
+      official_flags = c("A", "C_OFF")
+    )
+  )
+  testthat::expect_equal(res_custom_fao$aggregate_flag, "A")
+  testthat::expect_equal(res_custom_fao$official_share, 0.8, tolerance = 1e-12)
+
+  # Custom reliability table overrides default ranking
+  custom_rel <- tibble::tribble(
+    ~flag, ~obs_sd_log, ~tier,
+    "E",   0.05,        "official",
+    "A",   0.30,        "imputed"
+  )
+  res_custom_rel <- compute_aggregate_flags(
+    tibble::tribble(~grp, ~value, ~flag, "R", 50, "A", "R", 50, "E"),
+    "grp",
+    rule = "weakest_flag",
+    reliability = custom_rel
+  )
+  testthat::expect_equal(res_custom_rel$aggregate_flag, "A")
+})
+
+testthat::test_that("compute_aggregate_flags handles types, empty, dt, errors", {
+  # Quoted column names, factor flag column, data.table immutability
+  df <- tibble::tribble(
+    ~grp, ~qty, ~obs_flag,
+    "A",  100,  "A",
+    "A",  50,   "E"
+  )
+  df$obs_flag <- factor(df$obs_flag, levels = c("A", "E"))
+
+  dt <- data.table::as.data.table(df)
+  dt_snap <- data.table::copy(dt)
+  res_dt <- compute_aggregate_flags(
+    dt,
+    group_cols = "grp",
+    value_col = "qty",
+    flag_col = "obs_flag",
+    rule = "fao_two_thirds"
+  )
+  testthat::expect_equal(dt, dt_snap)
+  testthat::expect_s3_class(res_dt, "tbl_df")
+  testthat::expect_equal(res_dt$aggregate_flag, "A")
+
+  # Empty table returns typed zero-row tibble
+  emp <- compute_aggregate_flags(
+    df[0L, ],
+    group_cols = "grp",
+    value_col = qty,
+    flag_col = obs_flag
+  )
+  testthat::expect_equal(nrow(emp), 0L)
+  testthat::expect_true(all(
+    c(
+      "grp",
+      "aggregate_value",
+      "aggregate_flag",
+      "official_share",
+      "estimated_share",
+      "n_components",
+      "flag_rule"
+    ) %in%
+      names(emp)
+  ))
+
+  # Error branches
+  testthat::expect_error(compute_aggregate_flags("not_df", "grp"))
+  testthat::expect_error(compute_aggregate_flags(
+    df,
+    character(0),
+    qty,
+    obs_flag
+  ))
+  testthat::expect_error(compute_aggregate_flags(df, NULL, qty, obs_flag))
+  testthat::expect_error(compute_aggregate_flags(
+    df,
+    c("grp", "grp"),
+    qty,
+    obs_flag
+  ))
+  testthat::expect_error(compute_aggregate_flags(df, "qty", qty, obs_flag))
+  testthat::expect_error(compute_aggregate_flags(
+    df,
+    "missing_col",
+    qty,
+    obs_flag
+  ))
+  testthat::expect_error(compute_aggregate_flags(
+    df,
+    "grp",
+    qty,
+    obs_flag,
+    rule = "bogus"
+  ))
+  testthat::expect_error(compute_aggregate_flags(
+    df,
+    "grp",
+    qty,
+    obs_flag,
+    threshold = 0
+  ))
+  testthat::expect_error(compute_aggregate_flags(
+    df,
+    "grp",
+    qty,
+    obs_flag,
+    threshold = 1.1
+  ))
+  testthat::expect_error(compute_aggregate_flags(
+    df,
+    "grp",
+    qty,
+    obs_flag,
+    official_flags = character(0)
+  ))
+  testthat::expect_error(compute_aggregate_flags(
+    df,
+    "grp",
+    qty,
+    obs_flag,
+    official_flags = NA_character_
+  ))
+
+  bad_val <- tibble::tibble(grp = "A", value = Inf, flag = "A")
+  testthat::expect_error(compute_aggregate_flags(bad_val, "grp"))
+
+  bad_type <- tibble::tibble(grp = "A", value = "ten", flag = "A")
+  testthat::expect_error(compute_aggregate_flags(bad_type, "grp"))
+
+  bad_flg <- tibble::tibble(grp = "A", value = 10, flag = 1L)
+  testthat::expect_error(compute_aggregate_flags(bad_flg, "grp"))
+
+  bad_rel <- tibble::tibble(
+    flag = c("A", "A"),
+    obs_sd_log = c(0.03, 0.05),
+    tier = c("official", "official")
+  )
+  testthat::expect_error(compute_aggregate_flags(
+    df,
+    "grp",
+    qty,
+    obs_flag,
+    reliability = bad_rel
+  ))
+
+  neg_rel <- tibble::tibble(flag = "A", obs_sd_log = -0.1, tier = "official")
+  testthat::expect_error(compute_aggregate_flags(
+    df,
+    "grp",
+    qty,
+    obs_flag,
+    reliability = neg_rel
+  ))
+})
+
+# diagnose_headline_policy() ---------------------------------------------------
+
+testthat::test_that("diagnose_headline_policy compares 2x2 grid without truth", {
+  yrs <- 2005L:2020L
+  t_idx <- seq_along(yrs) - 1L
+  panel <- tibble::tibble(
+    polity_code = rep(c("ESP-1800-2025", "PRT-1800-2025"), each = length(yrs)),
+    year = rep(yrs, times = 2L),
+    value = c(
+      # ESP: 6-year backward gap (2005-2010), 2-year interior gap (2015-2016)
+      c(
+        rep(NA_real_, 6L),
+        100 * exp(0.06 * t_idx[7:10]),
+        NA_real_,
+        NA_real_,
+        100 * exp(0.06 * t_idx[13:16])
+      ),
+      # PRT: 4-year backward gap (2005-2008)
+      c(rep(NA_real_, 4L), 50 * exp(0.04 * t_idx[5:16]))
+    )
+  )
+
+  # Deliberately omit "leave_open" from candidates to verify synthesis works
+  cands <- impute_series(
+    panel,
+    value,
+    methods = c("ssm_local", "kalman_llt", "linear"),
+    include_uncertainty = TRUE
+  )
+
+  diag <- diagnose_headline_policy(
+    cands,
+    value,
+    max_horizon = 3L
+  )
+
+  testthat::expect_s3_class(diag, "whep_headline_policy_diag")
+  testthat::expect_named(
+    diag,
+    c("summary", "pairwise", "flag_shifts", "headlines")
+  )
+
+  sm <- diag$summary
+  testthat::expect_equal(nrow(sm), 4L)
+  testthat::expect_equal(
+    sm$policy,
+    c(
+      "tree__flag",
+      "tree__leave_open",
+      "stacking__flag",
+      "stacking__leave_open"
+    )
+  )
+  # Lean schema without truth omits truth-evaluation columns
+  testthat::expect_false(any(
+    c("n_truth_eval", "med_ale", "rmse", "rms_log_err", "coverage") %in%
+      names(sm)
+  ))
+
+  # Exact missing and beyond-cap counts:
+  # ESP: 6 backward (3 with dist > 3) + 2 interior = 8 missing, 3 beyond
+  # PRT: 4 backward (1 with dist > 3) = 4 missing, 1 beyond
+  # Total: 12 missing, 4 beyond cap
+  testthat::expect_true(all(sm$n_cells == 32L))
+  testthat::expect_true(all(sm$n_missing_cells == 12L))
+  testthat::expect_true(all(sm$n_beyond_cap == 4L))
+
+  flag_rows <- sm[sm$beyond_cap == "flag", ]
+  lo_rows <- sm[sm$beyond_cap == "leave_open", ]
+  testthat::expect_true(all(flag_rows$n_na == 0L))
+  testthat::expect_true(all(flag_rows$na_rate == 0))
+  testthat::expect_true(all(lo_rows$n_na == 4L))
+  testthat::expect_equal(lo_rows$na_rate, c(4 / 12, 4 / 12), tolerance = 1e-12)
+
+  # Dropping far-horizon extrapolations narrows mean log interval width
+  t_flag <- sm[sm$policy == "tree__flag", ]
+  t_lo <- sm[sm$policy == "tree__leave_open", ]
+  testthat::expect_lt(t_lo$mean_width_log, t_flag$mean_width_log)
+
+  # Baseline policy has 0 divergence and 0 flag shifts; stacking diverges > 0
+  testthat::expect_equal(t_flag$med_rel_divergence, 0)
+  testthat::expect_equal(t_flag$max_rel_divergence, 0)
+  testthat::expect_equal(t_flag$flag_shift_rate, 0)
+  testthat::expect_gt(
+    sm$max_rel_divergence[sm$policy == "stacking__flag"],
+    0
+  )
+  # leave_open shifts exactly the 4 beyond-cap cells out of 12 missing cells
+  testthat::expect_equal(t_lo$flag_shift_rate, 4 / 12, tolerance = 1e-12)
+
+  # Pairwise table covers all choose(4, 2) = 6 unordered pairs
+  testthat::expect_equal(nrow(diag$pairwise), 6L)
+  p_tree_bcap <- diag$pairwise[
+    diag$pairwise$policy_a == "tree__flag" &
+      diag$pairwise$policy_b == "tree__leave_open",
+  ]
+  testthat::expect_equal(p_tree_bcap$n_overlap, 8L)
+  testthat::expect_equal(p_tree_bcap$n_only_a_na, 0L)
+  testthat::expect_equal(p_tree_bcap$n_only_b_na, 4L)
+  testthat::expect_equal(p_tree_bcap$n_status_shifts, 4L)
+
+  # Policy 8 invariant: observed values untouched across every headline
+  obs_ref <- dplyr::arrange(panel, .data$polity_code, .data$year)
+  obs_mask <- is.finite(obs_ref$value)
+  for (pol in names(diag$headlines)) {
+    hl <- diag$headlines[[pol]]
+    testthat::expect_equal(
+      hl$value[obs_mask],
+      obs_ref$value[obs_mask],
+      tolerance = 1e-14
+    )
+    testthat::expect_true(all(hl$imputation_status[obs_mask] == "observed"))
+  }
+
+  # flag_shifts shares sum to 1 within each policy
+  for (pol in unique(diag$flag_shifts$policy)) {
+    sub <- diag$flag_shifts[diag$flag_shifts$policy == pol, ]
+    testthat::expect_equal(sum(sub$n_cells), 32L)
+    testthat::expect_equal(sum(sub$share), 1, tolerance = 1e-14)
+  }
+})
+
+testthat::test_that("diagnose_headline_policy computes exact truth metrics", {
+  # Hand-built candidate table with exact closed-form point & CI expectations
+  cands <- tibble::tribble(
+    ~polity_code,    ~year, ~value,   ~candidate,  ~method_imputed, ~cell_status, ~gap_position, ~distance, ~gap_length, ~value_sd_log,
+    "ESP-1800-2025", 2018L, 100,      "ssm_local", "observed",      "observed",   "observed",    0L,        NA_integer_, 0.03,
+    "ESP-1800-2025", 2018L, 100,      "linear",    "observed",      "observed",   "observed",    0L,        NA_integer_, 0.03,
+    # Within-cap missing cell (dist = 1 <= 1): ssm_local=100, linear=144
+    "ESP-1800-2025", 2019L, 100,      "ssm_local", "ssm_local",     "missing",    "forward",     1L,        2L,          0.10,
+    "ESP-1800-2025", 2019L, 144,      "linear",    "linear",        "missing",    "forward",     1L,        2L,          0.10,
+    # Beyond-cap missing cell (dist = 2 > 1): ssm_local=200, linear=200
+    "ESP-1800-2025", 2020L, 200,      "ssm_local", "ssm_local",     "missing",    "forward",     2L,        2L,          0.20,
+    "ESP-1800-2025", 2020L, 200,      "linear",    "linear",        "missing",    "forward",     2L,        2L,          0.20
+  )
+
+  # Truth with column named "truth"
+  # 2019 truth = 110 (inside 90% CI for 100 with sd=0.10: [84.8, 117.9])
+  # 2020 truth = 350 (outside 90% CI for 200 with sd=0.20: [143.9, 277.9])
+  truth_tbl <- tibble::tribble(
+    ~polity_code,    ~year, ~truth,
+    "ESP-1800-2025", 2018L, 100,
+    "ESP-1800-2025", 2019L, 110,
+    "ESP-1800-2025", 2020L, 350
+  )
+
+  diag <- diagnose_headline_policy(
+    cands,
+    value,
+    options = list(max_horizon = 1L, level = 0.90),
+    truth = truth_tbl
+  )
+  sm <- diag$summary
+
+  # tree__flag evaluates both missing cells: est = (100, 200), truth = (110, 350)
+  tf <- sm[sm$policy == "tree__flag", ]
+  exp_ale_tf <- stats::median(abs(c(log(100 / 110), log(200 / 350))))
+  exp_rmse_tf <- sqrt(mean(c((100 - 110)^2, (200 - 350)^2)))
+  exp_rle_tf <- sqrt(mean(c(log(100 / 110)^2, log(200 / 350)^2)))
+  testthat::expect_equal(tf$n_truth_eval, 2L)
+  testthat::expect_equal(tf$med_ale, exp_ale_tf, tolerance = 1e-12)
+  testthat::expect_equal(tf$rmse, exp_rmse_tf, tolerance = 1e-12)
+  testthat::expect_equal(tf$rms_log_err, exp_rle_tf, tolerance = 1e-12)
+  testthat::expect_equal(tf$coverage, 0.5, tolerance = 1e-12)
+
+  # tree__leave_open evaluates only 2019 (within cap): est = 100, truth = 110
+  tlo <- sm[sm$policy == "tree__leave_open", ]
+  testthat::expect_equal(tlo$n_truth_eval, 1L)
+  testthat::expect_equal(tlo$med_ale, abs(log(100 / 110)), tolerance = 1e-12)
+  testthat::expect_equal(tlo$rmse, 10, tolerance = 1e-12)
+  testthat::expect_equal(tlo$coverage, 1.0, tolerance = 1e-12)
+
+  # stacking__leave_open combines equal-SD (0.10 vs 0.10) on log scale:
+  # geometric mean sqrt(100 * 144) = 120
+  slo <- sm[sm$policy == "stacking__leave_open", ]
+  testthat::expect_equal(slo$n_truth_eval, 1L)
+  testthat::expect_equal(slo$med_ale, abs(log(120 / 110)), tolerance = 1e-12)
+  testthat::expect_equal(slo$rmse, 10, tolerance = 1e-12)
+  testthat::expect_equal(slo$coverage, 1.0, tolerance = 1e-12)
+
+  # Truth table using value column name (or custom truth_col) yields same result
+  truth_same <- dplyr::rename(truth_tbl, value = "truth")
+  diag_same <- diagnose_headline_policy(
+    cands,
+    value,
+    max_horizon = 1L,
+    truth = truth_same
+  )
+  testthat::expect_equal(diag_same$summary, diag$summary)
+
+  # Explicit MSE scores + custom baseline_policy shift stacking weights cleanly
+  mse_scores <- tibble::tribble(
+    ~candidate,  ~mse,
+    "ssm_local", 0.01,
+    "linear",    0.09
+  )
+  diag_sc <- diagnose_headline_policy(
+    cands,
+    value,
+    options = list(
+      max_horizon = 1L,
+      scores = mse_scores,
+      baseline_policy = "stacking__flag"
+    ),
+    truth = truth_tbl
+  )
+  sf_row <- diag_sc$summary[diag_sc$summary$policy == "stacking__flag", ]
+  testthat::expect_equal(sf_row$med_rel_divergence, 0)
+  testthat::expect_equal(sf_row$max_rel_divergence, 0)
+  testthat::expect_equal(sf_row$flag_shift_rate, 0)
+  exp_2019_wt <- exp(0.9 * log(100) + 0.1 * log(144))
+  testthat::expect_equal(
+    diag_sc$headlines$stacking__flag$value[
+      diag_sc$headlines$stacking__flag$year == 2019L
+    ],
+    exp_2019_wt,
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("diagnose_headline_policy handles edge cases, order, errors", {
+  yrs <- 2015L:2020L
+  panel <- tibble::tibble(
+    polity_code = rep("ESP-1800-2025", length(yrs)),
+    item_code = rep("wheat", length(yrs)),
+    year = yrs,
+    value = c(NA_real_, NA_real_, 100, NA_real_, 121, 133)
+  )
+  cands <- impute_series(
+    panel,
+    value,
+    methods = c("ssm_local", "linear", "leave_open"),
+    include_uncertainty = TRUE,
+    options = list(.by = "item_code")
+  )
+
+  # Order invariance across hostile row orders and data.table immutability
+  orders <- .imp_test_hostile_orders(cands)
+  d_list <- purrr::map(
+    orders,
+    function(df) {
+      diagnose_headline_policy(
+        df,
+        value,
+        .by = "item_code",
+        max_horizon = 1L
+      )
+    }
+  )
+  testthat::expect_equal(d_list$as_given$summary, d_list$reversed$summary)
+  testthat::expect_equal(d_list$as_given$summary, d_list$scrambled$summary)
+  testthat::expect_equal(d_list$as_given$pairwise, d_list$reversed$pairwise)
+
+  dt_c <- data.table::as.data.table(cands)
+  dt_snap <- data.table::copy(dt_c)
+  d_dt <- diagnose_headline_policy(
+    dt_c,
+    value,
+    .by = "item_code",
+    max_horizon = 1L
+  )
+  testthat::expect_equal(dt_c, dt_snap)
+  testthat::expect_equal(d_dt$summary, d_list$as_given$summary)
+
+  # Upstream beyond_cap from impute_whep_panel() recognized across tree+stacking
+  cands_up <- impute_series(
+    panel,
+    value,
+    methods = c("ssm_local", "linear"),
+    include_uncertainty = TRUE,
+    options = list(
+      .by = "item_code",
+      panel_options = list(max_distance = 1L, beyond_cap = "flag")
+    )
+  )
+  d_up <- diagnose_headline_policy(cands_up, value, .by = "item_code")
+  testthat::expect_true(all(d_up$summary$n_beyond_cap == 1L))
+  testthat::expect_equal(
+    d_up$summary$n_na[d_up$summary$beyond_cap == "leave_open"],
+    c(1L, 1L)
+  )
+
+  # max_interior_gap cap applies to interior gaps too
+  d_int <- diagnose_headline_policy(
+    cands,
+    value,
+    .by = "item_code",
+    max_interior_gap = 0L
+  )
+  testthat::expect_true(all(d_int$summary$n_beyond_cap == 1L))
+
+  # Single policy produces 0-row pairwise table cleanly
+  d_one <- diagnose_headline_policy(
+    cands,
+    value,
+    .by = "item_code",
+    strategies = "tree",
+    beyond_cap = "flag"
+  )
+  testthat::expect_equal(nrow(d_one$summary), 1L)
+  testthat::expect_equal(nrow(d_one$pairwise), 0L)
+
+  # Empty candidates returns valid zero-cell diagnostic
+  d_emp <- diagnose_headline_policy(
+    cands[0L, ],
+    value,
+    .by = "item_code",
+    truth = panel[0L, ]
+  )
+  testthat::expect_equal(nrow(d_emp$summary), 4L)
+  testthat::expect_true(all(d_emp$summary$n_cells == 0L))
+  testthat::expect_true(all(d_emp$summary$n_truth_eval == 0L))
+  testthat::expect_equal(nrow(d_emp$flag_shifts), 0L)
+
+  # All-observed panel and leave_open-only candidates produce finite/NA cleanly
+  full_panel <- panel
+  full_panel$value <- c(80, 90, 100, 110, 121, 133)
+  cands_obs <- impute_series(
+    full_panel,
+    value,
+    methods = c("ssm_local", "linear"),
+    options = list(.by = "item_code")
+  )
+  d_obs <- diagnose_headline_policy(cands_obs, value, .by = "item_code")
+  testthat::expect_true(all(d_obs$summary$n_missing_cells == 0L))
+  testthat::expect_true(all(is.na(d_obs$summary$na_rate)))
+  testthat::expect_true(all(d_obs$summary$overall_na_rate == 0))
+
+  cands_lo_only <- impute_series(
+    panel,
+    value,
+    methods = "leave_open",
+    options = list(.by = "item_code")
+  )
+  d_lo_only <- diagnose_headline_policy(
+    cands_lo_only,
+    value,
+    .by = "item_code"
+  )
+  testthat::expect_true(all(d_lo_only$summary$na_rate == 1))
+  testthat::expect_true(all(is.na(d_lo_only$summary$max_rel_divergence)))
+
+  # Error branches
+  testthat::expect_error(diagnose_headline_policy("not_df"))
+  testthat::expect_error(diagnose_headline_policy(cands[, 1:2], value))
+  testthat::expect_error(
+    diagnose_headline_policy(cands, value, .by = "item_code", bogus_arg = 1)
+  )
+  testthat::expect_error(
+    diagnose_headline_policy(cands, value, .by = "item_code", 123)
+  )
+  testthat::expect_error(
+    diagnose_headline_policy(
+      cands,
+      value,
+      options = list(.by = "item_code", bogus = 1)
+    )
+  )
+  testthat::expect_error(
+    diagnose_headline_policy(
+      cands,
+      value,
+      .by = "item_code",
+      strategies = "bogus"
+    )
+  )
+  testthat::expect_error(
+    diagnose_headline_policy(
+      cands,
+      value,
+      .by = "item_code",
+      beyond_cap = "bogus"
+    )
+  )
+  testthat::expect_error(
+    diagnose_headline_policy(
+      cands,
+      value,
+      .by = "item_code",
+      max_horizon = -1
+    )
+  )
+  testthat::expect_error(
+    diagnose_headline_policy(
+      cands,
+      value,
+      .by = "item_code",
+      baseline_policy = "nonexistent__flag"
+    )
+  )
+  testthat::expect_error(
+    diagnose_headline_policy(
+      cands,
+      value,
+      .by = "item_code",
+      truth = "not_df"
+    )
+  )
+  testthat::expect_error(
+    diagnose_headline_policy(
+      cands,
+      value,
+      .by = "item_code",
+      truth = dplyr::bind_rows(full_panel, full_panel[1L, ])
+    )
+  )
+  bad_truth <- full_panel
+  bad_truth$value[1L] <- Inf
+  testthat::expect_error(
+    diagnose_headline_policy(
+      cands,
+      value,
+      .by = "item_code",
+      truth = bad_truth
+    )
+  )
+
+  # Existing select_headline() defaults remain strictly unchanged (Policy 18)
+  formals_hl <- formals(select_headline)
+  testthat::expect_identical(
+    eval(formals_hl$strategy),
+    c("tree", "stacking")
+  )
+  testthat::expect_false(isTRUE(formals_hl$include_uncertainty))
+})
