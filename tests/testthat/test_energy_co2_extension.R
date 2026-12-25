@@ -980,3 +980,41 @@ testthat::test_that("an absent embedded or direct energy stage cannot coalesce t
   testthat::expect_s3_class(cnd, "whep_absent_input")
   testthat::expect_identical(cnd$absent, "ef_embedded")
 })
+
+testthat::test_that("build_energy_co2_extension handles empty meat rows and partial missing heads", {
+  no_meat <- tibble::tribble(
+    ~year, ~polity_code, ~item_cbs_code, ~unit, ~value,
+    2000L, "USA-1959-2025", 2511L, "tonnes", 1000
+  )
+  empty_out <- suppressWarnings(
+    whep::build_energy_co2_extension(data = list(primary_prod = no_meat))
+  )
+  testthat::expect_equal(nrow(empty_out), 0L)
+  testthat::expect_true(all(
+    c("year", "polity_code", "item_cbs_code", "impact_u", "method_energy") %in%
+      names(empty_out)
+  ))
+
+  partial <- tibble::tribble(
+    ~year, ~polity_code, ~item_cbs_code, ~unit, ~value,
+    2000L, "USA-1959-2025", 2731L, "tonnes", 1000,
+    2000L, "USA-1959-2025", 2732L, "tonnes", 400,
+    2000L, "USA-1959-2025", 961L, "slaughtered_heads", 300,
+    2000L, "USA-1959-2025", 946L, "slaughtered_heads", 100
+  )
+  res_warned <- testthat::capture_warnings(
+    res2 <- whep::build_energy_co2_extension(
+      data = list(primary_prod = partial)
+    )
+  )
+  testthat::expect_true(any(grepl("lack slaughtered-head counts", res_warned)))
+  bov <- res2$impact_u[res2$item_cbs_code == 961L] /
+    res2$impact_u[res2$item_cbs_code == 946L]
+  testthat::expect_equal(bov, 3, tolerance = 1e-12)
+  # Mutton/goat lacked heads so sectors 976 and 1016 split equally (1:1).
+  testthat::expect_equal(
+    res2$impact_u[res2$item_cbs_code == 976L],
+    res2$impact_u[res2$item_cbs_code == 1016L],
+    tolerance = 1e-12
+  )
+})

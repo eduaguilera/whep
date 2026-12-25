@@ -134,37 +134,79 @@ build_grassland_land_extension <- function(
   }
   primary_prod <- .ensure_polity_key(primary_prod)
   .check_luh2_grass_unit(primary_prod)
-  prod_years <- sort(unique(as.integer(primary_prod$year[
-    !is.na(primary_prod$year)
-  ])))
+  yr_all <- primary_prod[["year"]]
+  target_years <- if (!is.null(years)) {
+    years
+  } else {
+    sort(unique(as.integer(yr_all[!is.na(yr_all)])))
+  }
   grass_items <- setdiff(.grass_item_cbs(), .fallow_item_cbs())
-  has_source <- rlang::has_name(primary_prod, "source")
-  occupation <- primary_prod |>
-    dplyr::filter(
-      .data$unit == "ha",
-      !is.na(.data$item_cbs_code),
-      .data$item_cbs_code %in% grass_items
-    ) |>
-    dplyr::mutate(
-      year = as.integer(.data$year),
-      polity_code = as.character(.data$polity_code),
-      item_cbs_code = as.integer(.data$item_cbs_code),
-      is_held_row = if (has_source) {
-        !is.na(.data$source) & .data$source == "LUH2_grassland_held"
-      } else {
-        FALSE
-      }
-    ) |>
-    dplyr::summarise(
-      impact_u = sum(.data$value, na.rm = TRUE),
-      luh2_horizon_source = dplyr::if_else(
-        any(.data$is_held_row),
-        "hold_last",
-        "observed"
-      ),
-      .by = c("year", "polity_code", "item_cbs_code")
+  units <- primary_prod[["unit"]]
+  items <- primary_prod[["item_cbs_code"]]
+  keep <- !is.na(units) &
+    units == "ha" &
+    !is.na(items) &
+    items %in% grass_items
+
+  if (!any(keep)) {
+    occupation <- tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      item_cbs_code = integer(),
+      impact_u = numeric(),
+      luh2_horizon_source = character()
     )
-  target_years <- if (!is.null(years)) years else prod_years
+  } else {
+    has_source <- rlang::has_name(primary_prod, "source")
+    held_flag <- if (has_source) {
+      src <- primary_prod[["source"]][keep]
+      !is.na(src) & src == "LUH2_grassland_held"
+    } else {
+      FALSE
+    }
+    dt <- data.table::data.table(
+      year = as.integer(yr_all[keep]),
+      polity_code = as.character(primary_prod[["polity_code"]][keep]),
+      item_cbs_code = as.integer(items[keep]),
+      value = primary_prod[["value"]][keep]
+    )
+    if (!any(held_flag)) {
+      agg <- dt[,
+        .(impact_u = sum(value, na.rm = TRUE)),
+        by = c("year", "polity_code", "item_cbs_code")
+      ]
+      n_out <- nrow(agg)
+      occupation <- tibble::new_tibble(
+        c(
+          as.list(agg),
+          list(luh2_horizon_source = rep.int("observed", n_out))
+        ),
+        nrow = n_out
+      )
+    } else {
+      data.table::set(dt, j = "fep_held", value = as.integer(held_flag))
+      agg <- dt[,
+        lapply(.SD, sum, na.rm = TRUE),
+        by = c("year", "polity_code", "item_cbs_code"),
+        .SDcols = c("value", "fep_held")
+      ]
+      n_out <- nrow(agg)
+      occupation <- tibble::new_tibble(
+        list(
+          year = agg[["year"]],
+          polity_code = agg[["polity_code"]],
+          item_cbs_code = agg[["item_cbs_code"]],
+          impact_u = agg[["value"]],
+          luh2_horizon_source = ifelse(
+            agg[["fep_held"]] > 0L,
+            "hold_last",
+            "observed"
+          )
+        ),
+        nrow = n_out
+      )
+    }
+  }
   .grassland_apply_horizon(
     occupation,
     target_years = target_years,
@@ -195,17 +237,24 @@ build_grassland_land_extension <- function(
     landuse <- whep_read_file("faostat-landuse")
   }
   landuse <- .check_landuse_labels(landuse)
-  occupation <- landuse |>
-    dplyr::filter(.data[["Item Code"]] == 6655, .data$Element == "Area") |>
-    dplyr::transmute(
-      year = as.integer(.data$Year),
-      area_code = as.integer(.data[["Area Code"]]),
-      item_cbs_code = 3000L,
-      impact_u = round(.data$Value * 1000, 1)
-    ) |>
-    dplyr::filter(!is.na(.data$impact_u), .data$impact_u > 0) |>
-    .grassland_faostat_to_polities() |>
-    dplyr::mutate(luh2_horizon_source = "observed")
+  ic <- landuse[["Item Code"]]
+  el <- landuse[["Element"]]
+  keep <- !is.na(ic) & ic == 6655 & !is.na(el) & el == "Area"
+  imp <- round(landuse[["Value"]][keep] * 1000, 1)
+  pos <- !is.na(imp) & imp > 0
+  idx <- which(keep)[pos]
+  n_pos <- length(idx)
+  filtered <- tibble::new_tibble(
+    list(
+      year = as.integer(landuse[["Year"]][idx]),
+      area_code = as.integer(landuse[["Area Code"]][idx]),
+      item_cbs_code = rep.int(3000L, n_pos),
+      impact_u = imp[pos]
+    ),
+    nrow = n_pos
+  )
+  occupation <- .grassland_faostat_to_polities(filtered)
+  occupation[["luh2_horizon_source"]] <- rep.int("observed", nrow(occupation))
   .grassland_apply_horizon(
     occupation,
     target_years = years,
@@ -245,25 +294,38 @@ build_grassland_land_extension <- function(
 # `polity_code` via the canonical crosswalk, dropping unmapped statistical
 # aggregates while keeping real post-split and small polities unfolded.
 .grassland_faostat_to_polities <- function(occupation) {
-  occupation |>
-    add_polity_code(code_column = "area_code", year_column = "year") |>
-    dplyr::filter(!is.na(.data$polity_code)) |>
-    dplyr::mutate(
-      year = as.integer(.data$year),
-      polity_code = as.character(.data$polity_code)
-    ) |>
-    dplyr::summarise(
-      impact_u = sum(.data$impact_u, na.rm = TRUE),
-      .by = c("year", "polity_code", "item_cbs_code")
-    )
+  resolved <- add_polity_code(
+    occupation,
+    code_column = "area_code",
+    year_column = "year"
+  )
+  pol <- resolved[["polity_code"]]
+  keep <- !is.na(pol)
+  if (!any(keep)) {
+    return(tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      item_cbs_code = integer(),
+      impact_u = numeric()
+    ))
+  }
+  dt <- data.table::data.table(
+    year = as.integer(resolved[["year"]][keep]),
+    polity_code = as.character(pol[keep]),
+    item_cbs_code = as.integer(resolved[["item_cbs_code"]][keep]),
+    impact_u = resolved[["impact_u"]][keep]
+  )
+  out <- dt[,
+    .(impact_u = sum(impact_u, na.rm = TRUE)),
+    by = c("year", "polity_code", "item_cbs_code")
+  ]
+  tibble::new_tibble(as.list(out), nrow = nrow(out))
 }
 
 .fallow_item_cbs <- function() {
-  whep::items_full |>
-    dplyr::filter(.data$item_cbs == "Fallow") |>
-    dplyr::pull(.data$item_cbs_code) |>
-    unique() |>
-    as.integer()
+  it <- whep::items_full
+  nm <- it[["item_cbs"]]
+  as.integer(unique(it[["item_cbs_code"]][!is.na(nm) & nm == "Fallow"]))
 }
 
 # Cap grassland area at the area implied by grazing intake and usable yield.
@@ -280,27 +342,55 @@ build_grassland_land_extension <- function(
 ) {
   occupation <- .ensure_polity_key(occupation)
   feed_intake <- .ensure_polity_key(feed_intake)
-  intake <- feed_intake |>
-    dplyr::filter(.data$feed_type == "grass") |>
-    dplyr::mutate(
-      year = as.integer(.data$year),
-      polity_code = as.character(.data$polity_code)
-    ) |>
-    dplyr::summarise(
-      grazing_intake_dm_t = sum(.data$intake_dry_matter, na.rm = TRUE),
-      .by = c("year", "polity_code")
+  ft <- feed_intake[["feed_type"]]
+  keep_fi <- !is.na(ft) & ft == "grass"
+  if (any(keep_fi)) {
+    fi_dt <- data.table::data.table(
+      year = as.integer(feed_intake[["year"]][keep_fi]),
+      polity_code = as.character(feed_intake[["polity_code"]][keep_fi]),
+      value = feed_intake[["intake_dry_matter"]][keep_fi]
     )
+    intake <- fi_dt[,
+      .(value = sum(value, na.rm = TRUE)),
+      by = c("year", "polity_code")
+    ]
+  } else {
+    intake <- data.table::data.table(
+      year = integer(),
+      polity_code = character(),
+      value = numeric()
+    )
+  }
 
-  joined <- occupation |>
-    dplyr::mutate(
-      year = as.integer(.data$year),
-      polity_code = as.character(.data$polity_code)
-    ) |>
-    dplyr::mutate(
-      occupation_total = sum(.data$impact_u, na.rm = TRUE),
-      .by = c("year", "polity_code")
-    ) |>
-    dplyr::left_join(intake, by = c("year", "polity_code"))
+  n_occ <- nrow(occupation)
+  yr <- as.integer(occupation[["year"]])
+  pol <- as.character(occupation[["polity_code"]])
+  imp_raw <- occupation[["impact_u"]]
+  if (n_occ > 0L) {
+    occ_keys <- tibble::new_tibble(
+      list(year = yr, polity_code = pol),
+      nrow = n_occ
+    )
+    gid <- vctrs::vec_group_id(occ_keys)
+    imp_no_na <- data.table::fcoalesce(as.numeric(imp_raw), 0)
+    tot_by_g <- as.numeric(rowsum.default(imp_no_na, gid, reorder = FALSE))
+    occ_total <- tot_by_g[gid]
+    in_idx <- if (nrow(intake) > 0L) {
+      vctrs::vec_match(
+        occ_keys,
+        tibble::new_tibble(
+          list(year = intake[["year"]], polity_code = intake[["polity_code"]]),
+          nrow = nrow(intake)
+        )
+      )
+    } else {
+      rep.int(NA_integer_, n_occ)
+    }
+    intake_vec <- intake[["value"]][in_idx]
+  } else {
+    occ_total <- numeric()
+    intake_vec <- numeric()
+  }
 
   # One polity with grassland and no grazing is an observation, and the
   # zero-fill below is the right answer for it. NO polity with any grazing at
@@ -309,7 +399,10 @@ build_grassland_land_extension <- function(
   # conservation all still hold, because zero satisfies them (whep#1034). The
   # join is checked rather than `intake`, so a partial match still passes.
   check_inputs_supplied(
-    joined,
+    tibble::new_tibble(
+      list(grazing_intake_dm_t = intake_vec),
+      nrow = n_occ
+    ),
     c("grass feed intake" = "grazing_intake_dm_t"),
     details = c(
       i = "No row of {.arg feed_intake} joined a grassland row, so
@@ -321,29 +414,25 @@ build_grassland_land_extension <- function(
     )
   )
 
-  joined |>
-    dplyr::mutate(
-      grazing_intake_dm_t = tidyr::replace_na(.data$grazing_intake_dm_t, 0),
-      capped_total = pmin(
-        .data$occupation_total,
-        .data$grazing_intake_dm_t / usable_grass_yield_dm_t_ha,
-        na.rm = TRUE
-      ),
-      impact_u = dplyr::if_else(
-        .data$occupation_total > 0,
-        .data$impact_u * .data$capped_total / .data$occupation_total,
-        0
-      ),
-      method_grassland = "active_grazing"
-    ) |>
-    dplyr::select(
-      "year",
-      "polity_code",
-      "item_cbs_code",
-      "impact_u",
-      "method_grassland",
-      "luh2_horizon_source"
-    )
+  intake_clean <- data.table::fcoalesce(as.numeric(intake_vec), 0)
+  capped_total <- pmin(
+    occ_total,
+    intake_clean / usable_grass_yield_dm_t_ha,
+    na.rm = TRUE
+  )
+  impact_u <- ifelse(occ_total > 0, imp_raw * capped_total / occ_total, 0)
+
+  tibble::new_tibble(
+    list(
+      year = yr,
+      polity_code = pol,
+      item_cbs_code = occupation[["item_cbs_code"]],
+      impact_u = impact_u,
+      method_grassland = rep.int("active_grazing", n_occ),
+      luh2_horizon_source = occupation[["luh2_horizon_source"]]
+    ),
+    nrow = n_occ
+  )
 }
 
 .check_usable_grass_yield <- function(usable_grass_yield_dm_t_ha) {

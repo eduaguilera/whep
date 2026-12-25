@@ -69,31 +69,59 @@ build_n_exceedance_extension <- function(
   legacy_area <- is.data.frame(exceedance) &&
     !rlang::has_name(exceedance, "polity_code") &&
     rlang::has_name(exceedance, "area_code")
+  pol_col <- if (legacy_area) "area_code" else "polity_code"
+  val_col <- .nex_category_col(category)
   if (legacy_area) {
-    exceedance <- dplyr::rename(exceedance, polity_code = "area_code")
-  }
-  .check_columns(
-    exceedance,
-    c("year", "polity_code", "item_cbs_code", .nex_category_col(category)),
-    "exceedance"
-  )
-  .nex_validate_attribution(exceedance)
-  out <- exceedance |>
-    .nex_select_impact(category) |>
-    .nex_drop_bad_keys() |>
-    .nex_validate_impact() |>
-    dplyr::mutate(method_n_exceedance = category) |>
-    dplyr::select(
-      "year",
-      "polity_code",
-      "item_cbs_code",
-      "impact_u",
-      "method_n_exceedance"
+    # Validate using the canonical error message column names.
+    .check_columns(
+      dplyr::rename(exceedance, polity_code = "area_code"),
+      c("year", "polity_code", "item_cbs_code", val_col),
+      "exceedance"
     )
-  if (legacy_area) {
-    return(dplyr::rename(out, area_code = "polity_code"))
+  } else {
+    .check_columns(
+      exceedance,
+      c("year", "polity_code", "item_cbs_code", val_col),
+      "exceedance"
+    )
   }
-  if (nrow(out) > 0L) {
+  .nex_validate_attribution(exceedance)
+
+  yr <- exceedance[["year"]]
+  pol <- exceedance[[pol_col]]
+  item <- exceedance[["item_cbs_code"]]
+  imp <- exceedance[[val_col]]
+
+  complete <- !is.na(yr) & !is.na(pol) & !is.na(item)
+  if (!all(complete)) {
+    .nex_report_bad_keys(tibble::new_tibble(
+      list(impact_u = imp[!complete]),
+      nrow = sum(!complete)
+    ))
+    yr <- yr[complete]
+    pol <- pol[complete]
+    item <- item[complete]
+    imp <- imp[complete]
+  }
+  if (any(!is.finite(imp))) {
+    cli::cli_abort(
+      "The selected nitrogen footprint category must be finite."
+    )
+  }
+  n_out <- length(imp)
+  cols <- list(
+    year = yr,
+    polity_code = pol,
+    item_cbs_code = item,
+    impact_u = imp,
+    method_n_exceedance = rep.int(category, n_out)
+  )
+  if (legacy_area) {
+    names(cols)[2L] <- "area_code"
+    return(tibble::new_tibble(cols, nrow = n_out))
+  }
+  out <- tibble::new_tibble(cols, nrow = n_out)
+  if (n_out > 0L) {
     .ensure_polity_key(out)
   }
   out
@@ -101,7 +129,10 @@ build_n_exceedance_extension <- function(
 
 .nex_validate_attribution <- function(x) {
   undefined <- rlang::has_name(x, "attribution_status") &&
-    any(grepl("^undefined_", x$attribution_status), na.rm = TRUE)
+    any(
+      startsWith(as.character(x$attribution_status), "undefined_"),
+      na.rm = TRUE
+    )
   residual <- rlang::has_name(x, "attribution_record_type") &&
     any(x$attribution_record_type == "cell_residual", na.rm = TRUE)
   if (undefined || residual) {
@@ -130,30 +161,6 @@ build_n_exceedance_extension <- function(
   )
 }
 
-# Copy the chosen category's mass into the footprint intensity column impact_u.
-.nex_select_impact <- function(exceedance, category) {
-  dplyr::mutate(
-    exceedance,
-    impact_u = .data[[.nex_category_col(category)]]
-  )
-}
-
-# Drop rows whose footprint key is incomplete, keeping zero-impact crops (they
-# still consume trade). Nothing on the package's own chain reaches here with an
-# incomplete key: the only crop-less rows build_n_boundary_exceedance() emits
-# are its cell residuals, and .nex_validate_attribution() aborts on those
-# first. So a drop here means a hand-assembled table, and it is reported rather
-# than decided in silence (#1173) -- including the part that matters most, that
-# dropping a row is also what stops .nex_validate_impact() from ever seeing a
-# non-finite impact on it.
-.nex_drop_bad_keys <- function(x) {
-  complete <- !is.na(x$year) & !is.na(x$polity_code) & !is.na(x$item_cbs_code)
-  if (!all(complete)) {
-    .nex_report_bad_keys(dplyr::filter(x, !.env$complete))
-  }
-  dplyr::filter(x, .env$complete)
-}
-
 .nex_report_bad_keys <- function(dropped) {
   n_dropped <- nrow(dropped)
   mass <- sum(dropped$impact_u, na.rm = TRUE)
@@ -172,15 +179,4 @@ build_n_exceedance_extension <- function(
     class = "whep_nex_incomplete_key"
   )
   invisible(NULL)
-}
-
-# Crop-attributed boundary quantities may be signed, but missing or infinite
-# values cannot enter the footprint extension.
-.nex_validate_impact <- function(x) {
-  if (any(!is.finite(x$impact_u))) {
-    cli::cli_abort(
-      "The selected nitrogen footprint category must be finite."
-    )
-  }
-  x
 }

@@ -738,3 +738,58 @@ testthat::test_that("build_sjos_n_footprint runs natively on polity_code with ex
     40
   )
 })
+
+testthat::test_that("build_sjos_n_footprint preserves NA semantics and zero-food schemas", {
+  flows <- tibble::tribble(
+    ~year, ~origin_polity_code, ~origin_item, ~target_polity_code,
+    ~target_item, ~target_fd, ~value,
+    2000L, "ARM-1991-2025", 10L, "ARM-1991-2025", 10L, "other_uses", NA_real_,
+    2000L, "ARM-1991-2025", 10L, "ARM-1991-2025", 10L, "other_uses", NA_real_,
+    2000L, "ARM-1991-2025", 20L, "ALB-1913-2025", 20L, "other_uses", NA_real_,
+    2000L, "ARM-1991-2025", 20L, "ALB-1913-2025", 20L, "other_uses", 25
+  )
+  out <- whep::build_sjos_n_footprint(
+    category = "exceedance",
+    data = list(fp_flows = flows)
+  )
+  all_na_row <- dplyr::filter(out$fp_all, .data$origin_item == 10L)
+  part_na_row <- dplyr::filter(out$fp_all, .data$origin_item == 20L)
+  testthat::expect_true(is.na(all_na_row$impact_u))
+  testthat::expect_equal(part_na_row$impact_u, 25)
+  testthat::expect_equal(nrow(out$fp_food), 0L)
+  testthat::expect_identical(names(out$fp_food), names(out$fp_all))
+})
+
+testthat::test_that("signed SJOS trace cancels equal opposing sector flows to zero", {
+  code_map <- c("1" = "ARM-1991-2025", "2" = "AFG-1919-2025")
+  io_legacy <- .sjos_fp_io()
+  io_pol <- io_legacy |>
+    dplyr::mutate(
+      labels = list(
+        io_legacy$labels[[1]] |>
+          dplyr::mutate(
+            polity_code = unname(code_map[as.character(.data$area_code)])
+          ) |>
+          dplyr::select(-"area_code")
+      ),
+      fd_labels = list(
+        io_legacy$fd_labels[[1]] |>
+          dplyr::mutate(
+            polity_code = unname(code_map[as.character(.data$area_code)])
+          ) |>
+          dplyr::select(-"area_code")
+      )
+    )
+  exc_cancel <- tibble::tribble(
+    ~year, ~polity_code, ~item_cbs_code, ~exceedance_n_t,
+    ~within_boundary_n_t, ~actual_n_t,
+    2000L, "ARM-1991-2025", 10L, 50, 10, 60,
+    2000L, "ARM-1991-2025", 10L, -50, 10, 60,
+    2000L, "AFG-1919-2025", 20L, 15, 5, 20
+  )
+  out <- suppressMessages(
+    whep::build_sjos_n_footprint(exc_cancel, io = io_pol)
+  )
+  testthat::expect_equal(sum(out$fp_all$impact_u), 15)
+  testthat::expect_false(any(out$fp_all$origin_polity_code == "ARM-1991-2025"))
+})

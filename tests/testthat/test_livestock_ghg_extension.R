@@ -861,3 +861,49 @@ testthat::test_that("build_livestock_ghg_extension Tier 2 pure polity_code match
   testthat::expect_false("area_code" %in% names(t1_rep))
   testthat::expect_equal(t1_rep$impact_u, t1_pol$impact_u, tolerance = 1e-12)
 })
+
+testthat::test_that(".ghg_co2e_extension collapses mixed, partial-NA, and all-NA method labels", {
+  emissions <- tibble::tribble(
+    ~year, ~polity_code, ~item_cbs_code, ~enteric_ch4_tier2,
+    ~manure_ch4_tier2, ~manure_n2o_total, ~method_mms, ~method_manure_ch4,
+    2000L, "AUS-1901-2025", 961L, 10, 2, 1, "Z_mms", "Tier2",
+    2000L, "AUS-1901-2025", 961L, 5, 1, 0.5, "A_mms", "Tier1",
+    2000L, "AUS-1901-2025", 961L, 2, 0, 0, NA_character_, "Tier2",
+    2000L, "AUS-1901-2025", 976L, 8, 1, 0.2, NA_character_, "Tier1",
+    2000L, "AUS-1901-2025", 976L, 4, 1, 0.1, "Only_mms", NA_character_,
+    2000L, "AUS-1901-2025", 1016L, 3, 1, 0.1, NA_character_, NA_character_
+  )
+  out <- whep:::.ghg_co2e_extension(
+    emissions,
+    tier = 2L,
+    gwp = "ar6",
+    method_diet = "uniform_medium"
+  )
+  testthat::expect_equal(out$item_cbs_code, c(961L, 976L, 1016L))
+  testthat::expect_equal(
+    out$method_mms,
+    c("A_mms|Z_mms", "Only_mms", NA_character_)
+  )
+  testthat::expect_equal(
+    out$method_manure_ch4,
+    c("Tier1|Tier2", "Tier1", NA_character_)
+  )
+
+  all_na <- dplyr::mutate(emissions, enteric_ch4_tier2 = NA_real_)
+  empty_out <- suppressWarnings(
+    whep:::.ghg_co2e_extension(all_na, tier = 2L, gwp = "ar6")
+  )
+  testthat::expect_equal(nrow(empty_out), 0L)
+  testthat::expect_named(
+    empty_out,
+    c(
+      "year",
+      "polity_code",
+      "item_cbs_code",
+      "impact_u",
+      "method_ghg",
+      "method_mms",
+      "method_manure_ch4"
+    )
+  )
+})
