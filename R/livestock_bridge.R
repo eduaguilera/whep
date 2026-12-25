@@ -18,11 +18,19 @@
 #'   `calculate_cohorts_systems()`. Default `FALSE`.
 #' @param system_shares Optional dataframe with custom system
 #'   shares. Passed to `calculate_cohorts_systems()`.
+#' @param dressing_source Carcass dressing-percentage source used by
+#'   `.meat_to_weight_gain()` when converting `t_head` meat yields to
+#'   `weight_gain_kg_day`: `"legacy"` (default, keeps the five legacy
+#'   species-level constants unchanged per Policy 18) or `"gleam_fao"`
+#'   (reads sourced country/regional values from [get_carcass_dressing_pct()],
+#'   combining GLEAM 3.0 Supplement S1 Table S.9.1 and FAO Technical
+#'   Conversion Factors).
 #' @inheritParams calculate_cohorts_systems
 #'
 #' @return A tibble with columns `species`, `heads`, `iso3`
 #'   (if `polity_code` present), and optionally
-#'   `milk_yield_kg_day`, `method_milk_yield`, `weight_gain_kg_day`, cohort
+#'   `milk_yield_kg_day`, `method_milk_yield`, `dressing_pct`,
+#'   `weight_gain_kg_day`, `method_dressing_pct`, cohort
 #'   columns, plus all extra columns from the input. Milk is read for every
 #'   milked species FAOSTAT reports (cattle, buffalo, sheep, goats, camels),
 #'   not only for an animal's designated product, and with `expand_cohorts =
@@ -42,9 +50,11 @@ prepare_livestock_emissions <- function(
   data,
   expand_cohorts = FALSE,
   system_shares = NULL,
-  method_cohorts = c("milk_animals", "uniform")
+  method_cohorts = c("milk_animals", "uniform"),
+  dressing_source = c("legacy", "gleam_fao")
 ) {
   method_cohorts <- rlang::arg_match(method_cohorts)
+  dressing_source <- rlang::arg_match(dressing_source)
   .validate_production_input(data)
   .check_head_unit(data)
   data <- .as_livestock_tibble(data)
@@ -76,7 +86,11 @@ prepare_livestock_emissions <- function(
     dplyr::rename(heads = value)
 
   # Extract production yields (milk, meat)
-  yields <- .extract_production_yields(data, animals)
+  yields <- .extract_production_yields(
+    data,
+    animals,
+    dressing_source = dressing_source
+  )
 
   if (!is.null(yields)) {
     heads_data <- heads_data |>
@@ -107,6 +121,90 @@ prepare_livestock_emissions <- function(
   }
 
   heads_data
+}
+
+#' Retrieve carcass dressing percentages by species and polity.
+#'
+#' @description
+#' Unified accessor for carcass-to-live-weight ratios (`dressing_pct`,
+#' expressed as a proportion in `(0, 1)`) across livestock species
+#' (`whep#1937`). Under `source = "gleam_fao"` (default), it joins:
+#' - **GLEAM 3.0 Supplement S1, Table S.9.1** ([gleam_dressing_percentages])
+#'   for Cattle (Beef production-system cohort mean, matching
+#'   `R/energy_co2_extension.R`), Buffaloes (three-cohort mean), Sheep, Goats,
+#'   Pigs (country-specific industrial values for 32 Western European countries
+#'   and regional industrial values elsewhere), and Chicken (Broilers).
+#' - **FAO (2000) Technical Conversion Factors for Agricultural Commodities**
+#'   (1992--1996 national annual averages,
+#'   `inst/extdata/coefs/carcass_dressing_percentages.csv`) for Ducks, Geese,
+#'   Turkeys, Rabbits, Camels, and Horses, with country-level rows where
+#'   reported and global medians across reporting countries as fallback.
+#' - **Explicit `NA`** (`dressing_source_scope = "unsourced"`) for species with
+#'   no verified primary value in GLEAM 3.0 or FAO TCF: Asses, Mules,
+#'   `Camelids, other` (llamas and alpacas, never borrowed from Camels), and
+#'   `Rodents, other`.
+#'
+#' Resolution order for a `(species, polity_code)` query under `"gleam_fao"` is:
+#' (1) exact country `polity_code` match, (2) same-ISO3 country match via
+#' [polity_regions] for historical epochs of a reported country, (3) GLEAM
+#' regional value via the polity's `gleam_region`, (4) global median across
+#' reporting regions or countries, and (5) `NA` for unsourced species. Every
+#' returned row records its resolution tier in `dressing_source_scope`.
+#'
+#' @param species Optional character vector of species names (e.g., `"Cattle"`,
+#'   `"Pigs"`, `"Ducks"`, `"Camels"`, `"Camelids, other"`). Common WHEP aliases
+#'   such as `"Buffalo"`, `"Swine"`, `"Cattle, non-dairy"`,
+#'   `"Chickens, broilers"`, `"Rabbits and hares"`, `"Llamas"`, and `"Alpacas"`
+#'   are normalized to canonical species keys. If `NULL` and `polity_code` is
+#'   also `NULL`, returns the full reference catalog; if `NULL` while
+#'   `polity_code` is supplied, resolves all 16 canonical species for each
+#'   polity.
+#' @param polity_code Optional character vector of canonical `polity_code`
+#'   values (e.g., `"DEU-1990-2025"`, `"EGY-1979-2025"`, `"IRN-1828-2025"`).
+#'   If `NULL` while `species` is supplied, resolves `"GLOBAL"` medians.
+#' @param source Dressing-percentage source: `"gleam_fao"` (default, unified
+#'   GLEAM 3.0 + FAO TCF table) or `"legacy"` (the five legacy species-level
+#'   constants from `.meat_to_weight_gain()`).
+#'
+#' @return A tibble with columns `species`, `polity_code`, `gleam_region`,
+#'   `dressing_pct` (proportion in `(0, 1)` or `NA_real_`),
+#'   `dressing_source_scope` (`"country"`, `"gleam_region"`, `"global_median"`,
+#'   `"legacy_species"`, or `"unsourced"`), `source`, `source_page_or_table`,
+#'   `n_countries`, and `notes`.
+#' @export
+#'
+#' @examples
+#' get_carcass_dressing_pct(
+#'   species = c("Cattle", "Pigs", "Ducks", "Camels", "Asses"),
+#'   polity_code = c("DEU-1990-2025", "IRN-1828-2025")
+#' )
+get_carcass_dressing_pct <- function(
+  species = NULL,
+  polity_code = NULL,
+  source = c("gleam_fao", "legacy")
+) {
+  source <- rlang::arg_match(source)
+  if (!is.null(species) && !is.character(species)) {
+    cli::cli_abort("{.arg species} must be a character vector or {.code NULL}.")
+  }
+  if (!is.null(polity_code) && !is.character(polity_code)) {
+    cli::cli_abort(
+      "{.arg polity_code} must be a character vector or {.code NULL}."
+    )
+  }
+  if (is.null(species) && is.null(polity_code)) {
+    if (identical(source, "legacy")) {
+      return(.legacy_dressing_catalog())
+    }
+    return(.gleam_fao_dressing_catalog())
+  }
+  sp_req <- if (is.null(species)) .canonical_dressing_species() else species
+  pol_req <- if (is.null(polity_code)) "GLOBAL" else polity_code
+  grid <- tidyr::expand_grid(
+    species = unique(sp_req),
+    polity_code = unique(pol_req)
+  )
+  .resolve_dressing_pairs(grid$species, grid$polity_code, source = source)
 }
 
 # Private helpers ----
@@ -197,7 +295,11 @@ prepare_livestock_emissions <- function(
 }
 
 #' @noRd
-.extract_production_yields <- function(data, animals) {
+.extract_production_yields <- function(
+  data,
+  animals,
+  dressing_source = "legacy"
+) {
   if (!rlang::has_name(data, "unit")) {
     return(NULL)
   }
@@ -240,8 +342,8 @@ prepare_livestock_emissions <- function(
     )
 
   # Meat/egg yields: convert carcass weight per head to daily live-weight gain
-  # for the energy model's ne_growth term via IPCC dressing fractions and
-  # typical fattening periods (IPCC 2019 Vol 4, Ch 10).
+  # for the energy model's ne_growth term using either legacy species constants
+  # (default per Policy 18) or sourced GLEAM 3.0 + FAO TCF dressing shares.
   meat_yields_raw <- tagged |>
     dplyr::filter(Liv_prod_cat != "Milk") |>
     dplyr::mutate(
@@ -253,7 +355,11 @@ prepare_livestock_emissions <- function(
       item_cbs_code,
       meat_yield_t_head
     )
-  meat_yields <- .meat_to_weight_gain(meat_yields_raw, animals)
+  meat_yields <- .meat_to_weight_gain(
+    meat_yields_raw,
+    animals,
+    dressing_source = dressing_source
+  )
 
   if (nrow(milk_yields) > 0 && nrow(meat_yields) > 0) {
     yields <- milk_yields |>
@@ -318,38 +424,65 @@ prepare_livestock_emissions <- function(
 }
 
 # Convert `meat_yield_t_head` (FAOSTAT carcass weight per head, tonnes) to
-# `weight_gain_kg_day` (average daily live-weight gain over the fattening period)
-# using IPCC-standard dressing fractions and fattening period lengths (IPCC 2019
-# Vol 4, Ch 10, Table 10.1 / GLEAM defaults). Applied at the species level —
-# the same granularity as the existing `livestock_production_defaults` baseline
-# it replaces — so country-specific realised carcass weights drive the energy
-# model instead of a fixed global default.
-.meat_to_weight_gain <- function(meat_yields_raw, animals) {
+# `weight_gain_kg_day` (average daily live-weight gain over the fattening
+# period). The five legacy dressing fractions (0.55, 0.55, 0.45, 0.45, 0.75)
+# and fattening-period / birth-weight parameters are unsourced WHEP legacy
+# assumptions; an earlier comment mis-cited IPCC 2019 Vol 4 Ch 10 Table 10.1,
+# which lists livestock categories rather than carcass shares (whep#1937).
+#
+# Under `dressing_source = "legacy"` (default per Policy 18), those legacy
+# dressing fractions are retained unchanged so published weight gains do not
+# move. Under `dressing_source = "gleam_fao"`, dressing shares are read from
+# `get_carcass_dressing_pct()` (GLEAM 3.0 Supplement S1 Table S.9.1 and FAO
+# 2000 Technical Conversion Factors). Species without verified fattening
+# parameters keep `weight_gain_kg_day = NA_real_` rather than inventing
+# fattening periods or borrowing cattle values (whep#1034).
+.meat_to_weight_gain <- function(
+  meat_yields_raw,
+  animals,
+  dressing_source = c("legacy", "gleam_fao")
+) {
+  dressing_source <- rlang::arg_match(dressing_source)
   fattening_params <- tibble::tribble(
-    ~species_gen, ~dressing_frac, ~fattening_days, ~birth_weight_kg,
-    "Cattle",     0.55,           547.5,           40,
-    "Buffalo",    0.55,           547.5,           40,
-    "Sheep",      0.45,           365.0,            4,
-    "Goats",      0.45,           365.0,            3,
-    "Swine",      0.75,           183.0,            1.5
+    ~species_gen, ~fattening_days, ~birth_weight_kg,
+    "Cattle",     547.5,           40,
+    "Buffalo",    547.5,           40,
+    "Sheep",      365.0,            4,
+    "Goats",      365.0,            3,
+    "Swine",      183.0,            1.5
   )
   species_key <- tibble::as_tibble(animals) |>
     dplyr::transmute(
-      item_cbs_code = as.integer(item_cbs_code),
-      species_gen = .get_general_species(item_cbs)
+      item_cbs_code = as.integer(.data$item_cbs_code),
+      item_cbs = as.character(.data$item_cbs),
+      species_gen = .get_general_species(.data$item_cbs)
     ) |>
-    dplyr::distinct(item_cbs_code, .keep_all = TRUE)
-  meat_yields_raw |>
+    dplyr::distinct(.data$item_cbs_code, .keep_all = TRUE)
+  joined <- meat_yields_raw |>
     dplyr::left_join(species_key, by = "item_cbs_code") |>
-    dplyr::left_join(fattening_params, by = "species_gen") |>
+    dplyr::left_join(fattening_params, by = "species_gen")
+  pol_vec <- if (rlang::has_name(joined, "polity_code")) {
+    joined$polity_code
+  } else if (rlang::has_name(joined, "reporting_polity_code")) {
+    joined$reporting_polity_code
+  } else {
+    rep("GLOBAL", nrow(joined))
+  }
+  resolved <- .resolve_dressing_pairs(
+    joined$item_cbs,
+    pol_vec,
+    source = dressing_source
+  )
+  joined |>
     dplyr::mutate(
-      # A species with no row above stays NA: it has no dressing fraction or
-      # fattening period, and borrowing cattle's 0.55 / 547.5 d would invent a
-      # weight gain for it (whep#1034).
-      live_weight_kg = meat_yield_t_head * 1000 / dressing_frac,
+      dressing_pct = resolved$dressing_pct,
+      method_dressing_pct = .dressing_method_label(resolved, dressing_source),
+      live_weight_kg = .data$meat_yield_t_head * 1000 / .data$dressing_pct,
       weight_gain_kg_day = dplyr::if_else(
-        !is.na(dressing_frac) & live_weight_kg > birth_weight_kg,
-        (live_weight_kg - birth_weight_kg) / fattening_days,
+        !is.na(.data$dressing_pct) &
+          !is.na(.data$fattening_days) &
+          .data$live_weight_kg > .data$birth_weight_kg,
+        (.data$live_weight_kg - .data$birth_weight_kg) / .data$fattening_days,
         NA_real_
       )
     ) |>
@@ -359,8 +492,10 @@ prepare_livestock_emissions <- function(
         "polity_code",
         "reporting_polity_code"
       )),
-      item_cbs_code,
-      weight_gain_kg_day
+      "item_cbs_code",
+      "dressing_pct",
+      "weight_gain_kg_day",
+      "method_dressing_pct"
     )
 }
 
@@ -448,5 +583,455 @@ prepare_livestock_emissions <- function(
   intersect(
     c("year", "polity_code", "item_cbs_code"),
     intersect(names(heads_data), names(yields))
+  )
+}
+
+# Carcass dressing-percentage catalog and lookup helpers ----
+
+.dressing_cache <- new.env(parent = emptyenv())
+
+#' @noRd
+.canonical_dressing_species <- function() {
+  c(
+    "Cattle",
+    "Buffaloes",
+    "Sheep",
+    "Goats",
+    "Pigs",
+    "Chicken",
+    "Ducks",
+    "Geese",
+    "Turkeys",
+    "Rabbits",
+    "Camels",
+    "Horses",
+    "Asses",
+    "Mules",
+    "Camelids, other",
+    "Rodents, other"
+  )
+}
+
+#' @noRd
+.dressing_region_abbrev <- function() {
+  c(
+    "NA" = "North America",
+    "RUS" = "Russian Federation",
+    "WE" = "Western Europe",
+    "EE" = "Eastern Europe",
+    "NENA" = "West Asia & Northern Africa",
+    "ESEA" = "East Asia",
+    "OCE" = "Oceania",
+    "SA" = "South Asia",
+    "LAC" = "Central & South America",
+    "SSA" = "Sub-Saharan Africa"
+  )
+}
+
+#' Normalize species names onto the dressing-percentage catalog vocabulary.
+#'
+#' Keeps minor poultry (`Ducks`, `Geese`, `Turkeys`, `Chicken`) distinct and
+#' keeps `Camelids, other` (llamas/alpacas) distinct from `Camels`, so an
+#' unsourced species never borrows a sibling species' dressing share.
+#' @noRd
+.dressing_species_key <- function(species) {
+  if (length(species) == 0L) {
+    return(character())
+  }
+  s <- stringr::str_trim(as.character(species))
+  u <- unique(s)
+  mapped <- dplyr::case_when(
+    is.na(u) ~ NA_character_,
+    stringr::str_detect(u, "(?i)cattle") ~ "Cattle",
+    stringr::str_detect(u, "(?i)buffalo") ~ "Buffaloes",
+    stringr::str_detect(u, "(?i)sheep") ~ "Sheep",
+    stringr::str_detect(u, "(?i)goat") ~ "Goats",
+    stringr::str_detect(u, "(?i)pig|swine|hog") ~ "Pigs",
+    stringr::str_detect(u, "(?i)chicken|broiler|layer|\\bhen\\b") ~ "Chicken",
+    stringr::str_detect(u, "(?i)duck") ~ "Ducks",
+    stringr::str_detect(u, "(?i)geese|goose") ~ "Geese",
+    stringr::str_detect(u, "(?i)turkey") ~ "Turkeys",
+    stringr::str_detect(u, "(?i)rabbit|hare") ~ "Rabbits",
+    stringr::str_detect(u, "(?i)camelid|llama|alpaca") ~ "Camelids, other",
+    stringr::str_detect(u, "(?i)camel") ~ "Camels",
+    stringr::str_detect(u, "(?i)horse") ~ "Horses",
+    stringr::str_detect(u, "(?i)^mules?\\b") &
+      !stringr::str_detect(u, "(?i)ass|donkey") ~ "Mules",
+    stringr::str_detect(u, "(?i)\\bass(es)?\\b|donkey") &
+      !stringr::str_detect(u, "(?i)mule") ~ "Asses",
+    stringr::str_detect(u, "(?i)rodent") ~ "Rodents, other",
+    .default = u
+  )
+  mapped[match(s, u)]
+}
+
+#' @noRd
+.legacy_dressing_catalog <- function() {
+  src <- paste0(
+    "WHEP legacy hardcoded defaults (unsourced; previously mis-cited ",
+    "as IPCC 2019 Table 10.1)"
+  )
+  note <- paste0(
+    "Legacy species-level constant retained as default under Policy 18 ",
+    "(whep#1937)."
+  )
+  tibble::tribble(
+    ~species,    ~dressing_pct,
+    "Cattle",    0.55,
+    "Buffaloes", 0.55,
+    "Sheep",     0.45,
+    "Goats",     0.45,
+    "Pigs",      0.75
+  ) |>
+    dplyr::mutate(
+      polity_code = "GLOBAL",
+      gleam_region = NA_character_,
+      dressing_source_scope = "legacy_species",
+      source = src,
+      source_page_or_table = "R/livestock_bridge.R",
+      n_countries = NA_integer_,
+      notes = note
+    ) |>
+    dplyr::select(
+      "species",
+      "polity_code",
+      "gleam_region",
+      "dressing_pct",
+      "dressing_source_scope",
+      "source",
+      "source_page_or_table",
+      "n_countries",
+      "notes"
+    )
+}
+
+#' @noRd
+.gleam_dressing_catalog <- function() {
+  gleam_src <- "FAO (2022) GLEAM 3.0 Supplement S1"
+  abbrev <- .dressing_region_abbrev()
+  gdp <- whep::gleam_dressing_percentages |>
+    dplyr::mutate(
+      reg = dplyr::coalesce(
+        unname(abbrev[.data$gleam_region]),
+        .data$gleam_region
+      )
+    )
+
+  # Country-specific industrial pig values (32 non-NA WE countries; Monaco NA).
+  country_raw <- gdp |>
+    dplyr::filter(!is.na(.data$country), !is.na(.data$dressing_percent))
+  norm_country <- stringr::str_replace(
+    country_raw$country,
+    "^U\\.K\\.",
+    "United Kingdom"
+  )
+  pol_country <- dplyr::coalesce(
+    suppressWarnings(resolve_polity_label(norm_country, year = 2020L)),
+    suppressWarnings(
+      resolve_polity_label(norm_country, source = "faostat", year = 2020L)
+    )
+  )
+  country_rows <- country_raw |>
+    dplyr::transmute(
+      species = "Pigs",
+      polity_code = pol_country,
+      gleam_region = .data$reg,
+      dressing_pct = .data$dressing_percent / 100,
+      dressing_source_scope = "country",
+      source = gleam_src,
+      source_page_or_table = "Table S.9.1",
+      n_countries = 1L,
+      notes = paste0(
+        "Country-specific industrial pig value: ",
+        .data$country,
+        "."
+      )
+    ) |>
+    dplyr::filter(!is.na(.data$polity_code))
+
+  # Regional rows: Beef cohorts mean for Cattle, 3-cohort mean for Buffaloes,
+  # direct regional values for Sheep, Goats, Chicken (Broilers), and Pigs
+  # (Industrial; WE regional fallback is median of the 32 WE country values).
+  reg_non_pig <- gdp |>
+    dplyr::filter(
+      is.na(.data$country),
+      (.data$species == "Cattle" & .data$production_system == "Beef") |
+        .data$species %in% c("Buffaloes", "Sheep", "Goats") |
+        (.data$species == "Chicken" & .data$production_system == "Broilers")
+    ) |>
+    dplyr::summarise(
+      dressing_pct = mean(.data$dressing_percent, na.rm = TRUE) / 100,
+      .by = c("species", "reg")
+    )
+  reg_pig_other <- gdp |>
+    dplyr::filter(
+      is.na(.data$country),
+      .data$species == "Pigs",
+      .data$production_system == "Industrial",
+      !is.na(.data$dressing_percent)
+    ) |>
+    dplyr::transmute(
+      species = "Pigs",
+      reg = .data$reg,
+      dressing_pct = .data$dressing_percent / 100
+    )
+  reg_pig_we <- tibble::tibble(
+    species = "Pigs",
+    reg = "Western Europe",
+    dressing_pct = stats::median(country_rows$dressing_pct)
+  )
+  regional_rows <- dplyr::bind_rows(reg_non_pig, reg_pig_other, reg_pig_we) |>
+    dplyr::transmute(
+      species = .data$species,
+      polity_code = NA_character_,
+      gleam_region = .data$reg,
+      dressing_pct = .data$dressing_pct,
+      dressing_source_scope = "gleam_region",
+      source = gleam_src,
+      source_page_or_table = "Table S.9.1",
+      n_countries = NA_integer_,
+      notes = dplyr::case_when(
+        .data$species == "Cattle" ~
+          "Mean of GLEAM 3.0 Beef cattle cohorts in region.",
+        .data$species == "Buffaloes" ~
+          "Mean of GLEAM 3.0 buffalo cohorts in region.",
+        .data$species == "Chicken" ~
+          "GLEAM 3.0 broiler chicken value in region.",
+        .data$species == "Pigs" & .data$reg == "Western Europe" ~
+          "Median of 32 Western European industrial pig countries in Table S.9.1.",
+        .data$species == "Pigs" ~
+          "GLEAM 3.0 industrial pig value in region.",
+        .default = "GLEAM 3.0 regional value."
+      )
+    )
+
+  global_rows <- regional_rows |>
+    dplyr::summarise(
+      dressing_pct = stats::median(.data$dressing_pct),
+      .by = "species"
+    ) |>
+    dplyr::mutate(
+      polity_code = "GLOBAL",
+      gleam_region = NA_character_,
+      dressing_source_scope = "global_median",
+      source = gleam_src,
+      source_page_or_table = "Table S.9.1",
+      n_countries = NA_integer_,
+      notes = "Median across the 10 GLEAM 3.0 regions."
+    ) |>
+    dplyr::select(dplyr::all_of(names(regional_rows)))
+
+  dplyr::bind_rows(global_rows, regional_rows, country_rows)
+}
+
+#' @noRd
+.tcf_dressing_catalog <- function() {
+  whep_coef_table("carcass_dressing_percentages") |>
+    dplyr::mutate(
+      gleam_region = NA_character_,
+      dressing_source_scope = dplyr::case_when(
+        is.na(.data$dressing_pct) ~ "unsourced",
+        .data$polity_code == "GLOBAL" ~ "global_median",
+        .default = "country"
+      ),
+      n_countries = as.integer(.data$n_countries)
+    ) |>
+    dplyr::select(
+      "species",
+      "polity_code",
+      "gleam_region",
+      "dressing_pct",
+      "dressing_source_scope",
+      "source",
+      "source_page_or_table",
+      "n_countries",
+      "notes"
+    )
+}
+
+#' @noRd
+.gleam_fao_dressing_catalog <- function() {
+  cached <- .dressing_cache[["gleam_fao"]]
+  if (!is.null(cached)) {
+    return(cached)
+  }
+  out <- dplyr::bind_rows(
+    .gleam_dressing_catalog(),
+    .tcf_dressing_catalog()
+  )
+  .dressing_cache[["gleam_fao"]] <- out
+  out
+}
+
+#' @noRd
+.dressing_empty_result <- function() {
+  tibble::tibble(
+    species = character(),
+    polity_code = character(),
+    gleam_region = character(),
+    dressing_pct = numeric(),
+    dressing_source_scope = character(),
+    source = character(),
+    source_page_or_table = character(),
+    n_countries = integer(),
+    notes = character()
+  )
+}
+
+#' @noRd
+.resolve_dressing_pairs <- function(species_vec, polity_vec, source) {
+  n <- length(species_vec)
+  if (n == 0L) {
+    return(.dressing_empty_result())
+  }
+  sp_key <- .dressing_species_key(species_vec)
+  pol_req <- as.character(polity_vec)
+  pol_req[is.na(pol_req) | pol_req == ""] <- "GLOBAL"
+
+  if (identical(source, "legacy")) {
+    leg <- .legacy_dressing_catalog()
+    idx <- match(sp_key, leg$species)
+    hit <- !is.na(idx)
+    return(tibble::tibble(
+      species = sp_key,
+      polity_code = pol_req,
+      gleam_region = NA_character_,
+      dressing_pct = dplyr::if_else(hit, leg$dressing_pct[idx], NA_real_),
+      dressing_source_scope = dplyr::if_else(
+        hit,
+        "legacy_species",
+        "unsourced"
+      ),
+      source = dplyr::if_else(hit, leg$source[idx], "none"),
+      source_page_or_table = dplyr::if_else(
+        hit,
+        leg$source_page_or_table[idx],
+        "none"
+      ),
+      n_countries = dplyr::if_else(hit, NA_integer_, 0L),
+      notes = dplyr::if_else(
+        hit,
+        leg$notes[idx],
+        "No legacy dressing fraction defined for this species."
+      )
+    ))
+  }
+
+  cat_tbl <- .gleam_fao_dressing_catalog()
+  country_tbl <- cat_tbl |>
+    dplyr::filter(.data$dressing_source_scope == "country") |>
+    dplyr::mutate(iso3 = .bridge_polity_iso3(.data$polity_code))
+  region_tbl <- cat_tbl |>
+    dplyr::filter(.data$dressing_source_scope == "gleam_region")
+  global_tbl <- cat_tbl |>
+    dplyr::filter(.data$polity_code == "GLOBAL")
+
+  # Preallocate outputs with unsourced defaults.
+  unsourced_note <- paste0(
+    "No verified primary source found in FAO TCF (1992-1996) ",
+    "or GLEAM 3.0 Supplement S1."
+  )
+  out <- tibble::tibble(
+    species = sp_key,
+    polity_code = pol_req,
+    gleam_region = rep(NA_character_, n),
+    dressing_pct = rep(NA_real_, n),
+    dressing_source_scope = rep("unsourced", n),
+    source = rep("none", n),
+    source_page_or_table = rep("none", n),
+    n_countries = rep(0L, n),
+    notes = rep(unsourced_note, n)
+  )
+  resolved <- rep(FALSE, n)
+
+  # 1. Exact country polity_code match.
+  not_global <- pol_req != "GLOBAL"
+  c_key_pol <- paste(country_tbl$species, country_tbl$polity_code, sep = "\r")
+  m_exact <- match(paste(sp_key, pol_req, sep = "\r"), c_key_pol)
+  hit1 <- not_global & !is.na(m_exact)
+  if (any(hit1)) {
+    out <- .fill_dressing_rows(out, which(hit1), country_tbl, m_exact[hit1])
+    resolved[hit1] <- TRUE
+  }
+
+  # 2. Same-ISO3 country match for historical epochs of a reported country.
+  rem2 <- !resolved & not_global
+  if (any(rem2)) {
+    req_iso3 <- .bridge_polity_iso3(pol_req[rem2])
+    c_iso <- country_tbl |> dplyr::filter(!is.na(.data$iso3))
+    c_key_iso <- paste(c_iso$species, c_iso$iso3, sep = "\r")
+    m_iso <- match(paste(sp_key[rem2], req_iso3, sep = "\r"), c_key_iso)
+    sub_hit <- !is.na(req_iso3) & !is.na(m_iso)
+    if (any(sub_hit)) {
+      idx_all <- which(rem2)[sub_hit]
+      out <- .fill_dressing_rows(out, idx_all, c_iso, m_iso[sub_hit])
+      resolved[idx_all] <- TRUE
+    }
+  }
+
+  # 3. GLEAM regional match via polity_regions / overrides.
+  rem3 <- !resolved & not_global
+  if (any(rem3)) {
+    req_reg <- .gleam_region_for_polity(pol_req[rem3])
+    r_key <- paste(region_tbl$species, region_tbl$gleam_region, sep = "\r")
+    m_reg <- match(paste(sp_key[rem3], req_reg, sep = "\r"), r_key)
+    sub_hit <- !is.na(req_reg) & !is.na(m_reg)
+    if (any(sub_hit)) {
+      idx_all <- which(rem3)[sub_hit]
+      out <- .fill_dressing_rows(out, idx_all, region_tbl, m_reg[sub_hit])
+      resolved[idx_all] <- TRUE
+    }
+  }
+
+  # 4. Global median or explicit unsourced catalog row.
+  rem4 <- !resolved
+  if (any(rem4)) {
+    m_glob <- match(sp_key[rem4], global_tbl$species)
+    sub_hit <- !is.na(m_glob)
+    if (any(sub_hit)) {
+      idx_all <- which(rem4)[sub_hit]
+      out <- .fill_dressing_rows(out, idx_all, global_tbl, m_glob[sub_hit])
+    }
+  }
+
+  out
+}
+
+#' @noRd
+.fill_dressing_rows <- function(out, idx_out, tbl, idx_tbl) {
+  cols <- c(
+    "gleam_region",
+    "dressing_pct",
+    "dressing_source_scope",
+    "source",
+    "source_page_or_table",
+    "n_countries",
+    "notes"
+  )
+  out[idx_out, cols] <- tbl[idx_tbl, cols]
+  out
+}
+
+#' @noRd
+.dressing_method_label <- function(resolved, dressing_source) {
+  if (identical(dressing_source, "legacy")) {
+    return(dplyr::if_else(
+      resolved$dressing_source_scope == "legacy_species",
+      "legacy",
+      "unsourced"
+    ))
+  }
+  is_gleam <- stringr::str_detect(resolved$source, "GLEAM")
+  is_tcf <- stringr::str_detect(resolved$source, "Technical Conversion Factors")
+  dplyr::case_when(
+    is_gleam & resolved$dressing_source_scope == "country" ~ "gleam_country",
+    is_gleam & resolved$dressing_source_scope == "gleam_region" ~
+      "gleam_region",
+    is_gleam & resolved$dressing_source_scope == "global_median" ~
+      "gleam_global_median",
+    is_tcf & resolved$dressing_source_scope == "country" ~ "fao_tcf_country",
+    is_tcf & resolved$dressing_source_scope == "global_median" ~
+      "fao_tcf_global_median",
+    .default = "unsourced"
   )
 }
