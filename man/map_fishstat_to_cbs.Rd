@@ -41,7 +41,7 @@ Maps FishStat Global Production observations onto WHEP Commodity Balance
 Sheet (CBS) fish items (\code{2761} through \code{2767}, \code{2769}, and \code{2775}) via the
 verified FAO ISSCAAP concordance in
 \code{inst/extdata/harmonization/fishstat_cbs_bridge.csv} (FAO Yearbook 2021
-\link{2024}, Annex A.8, \doi{10.4060/cc9523en}).
+(published 2024), Annex A.8, \doi{10.4060/cc9523en}).
 
 Primary live-weight capture and aquaculture cover the nine primary CBS fish
 and aquatic-plant items. Processed fish oils (\code{2781} Fish, Body Oil and

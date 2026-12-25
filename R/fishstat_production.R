@@ -132,7 +132,7 @@ read_fishstat_production <- function(
 #' Sheet (CBS) fish items (`2761` through `2767`, `2769`, and `2775`) via the
 #' verified FAO ISSCAAP concordance in
 #' `inst/extdata/harmonization/fishstat_cbs_bridge.csv` (FAO Yearbook 2021
-#' [2024], Annex A.8, \doi{10.4060/cc9523en}).
+#' (published 2024), Annex A.8, \doi{10.4060/cc9523en}).
 #'
 #' Primary live-weight capture and aquaculture cover the nine primary CBS fish
 #' and aquatic-plant items. Processed fish oils (`2781` Fish, Body Oil and
