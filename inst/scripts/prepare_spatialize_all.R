@@ -1376,10 +1376,33 @@ prepare_country_grid <- function(l_files_dir, target_res) {
 
 build_cell_polity_fraction <- function(
   l_files_dir,
-  country_grid,
+  country_grid = NULL,
   target_res = 0.5,
-  subcells = 6L
+  subcells = 6L,
+  restrict_to_grid = TRUE
 ) {
+  if (
+    !is.logical(restrict_to_grid) ||
+      length(restrict_to_grid) != 1L ||
+      is.na(restrict_to_grid)
+  ) {
+    cli::cli_abort(
+      "{.arg restrict_to_grid} must be {.val {TRUE}} or {.val {FALSE}}.",
+      class = "whep_polity_fraction_restrict_arg"
+    )
+  }
+  if (isTRUE(restrict_to_grid) && is.null(country_grid)) {
+    cli::cli_abort(
+      c(
+        "{.arg country_grid} is required when {.code restrict_to_grid = TRUE}.",
+        i = "Pass the simulated {.arg country_grid} or set
+          {.code restrict_to_grid = FALSE} for the unrestricted Natural Earth
+          fractional grid."
+      ),
+      class = "whep_polity_fraction_missing_grid"
+    )
+  }
+
   cli::cli_h2("Section 1b: Cell x polity fractions")
   shp_path <- file.path(
     l_files_dir,
@@ -1389,8 +1412,8 @@ build_cell_polity_fraction <- function(
   )
   countries <- terra::vect(shp_path)
   iso3c <- .natural_earth_iso3c(countries)
-  # Same iso3c -> area_code lookup as the country grid (regions.csv), so the
-  # crosswalk covers exactly the same countries as the simulated grid.
+  # Same iso3c -> area_code lookup as the country grid, so the crosswalk covers
+  # the same vocabulary as the simulated grid.
   matched <- dplyr::left_join(
     tibble::tibble(iso3c = iso3c),
     .spatialize_area_lookup(),
@@ -1431,24 +1454,112 @@ build_cell_polity_fraction <- function(
   # area_code and the surviving fractions still sum to 1.
   counts[, area_code := as.integer(area_code)]
   counts <- counts[!is.na(area_code)]
-  # Restrict to the simulated model grid: without this the Natural Earth land
-  # mask (Antarctica, small territories, etc.) injects cells LPJmL never
-  # simulates, which arrive downstream with non-finite drainage (see #381). The
-  # cell filter keeps every polity fragment of a retained cell.
-  grid_cells <- unique(
-    data.table::as.data.table(country_grid)[, .(lon, lat)]
-  )
+
+  matched_codes <- sort(unique(as.integer(matched[!is.na(matched)])))
+  raw_codes <- sort(unique(counts$area_code))
   before <- nrow(unique(counts[, .(lon, lat)]))
-  counts <- merge(counts, grid_cells, by = c("lon", "lat"))
-  after <- nrow(unique(counts[, .(lon, lat)]))
-  cli::cli_alert_info(
-    "restricted crosswalk to the simulated grid: {before} -> {after} cells"
+  grid_cells_missing <- 0L
+
+  if (isTRUE(restrict_to_grid)) {
+    # Restrict to the simulated model grid: without this the Natural Earth land
+    # mask (Antarctica, small territories, etc.) injects cells LPJmL never
+    # simulates, which arrive downstream with non-finite drainage (see #381 and
+    # #695). The cell filter keeps every polity fragment of a retained cell.
+    grid_cells <- unique(
+      data.table::as.data.table(country_grid)[, .(lon, lat)]
+    )
+    counts <- merge(counts, grid_cells, by = c("lon", "lat"))
+    after <- nrow(unique(counts[, .(lon, lat)]))
+    grid_cells_missing <- as.integer(nrow(grid_cells) - after)
+    cli::cli_alert_info(
+      "restricted crosswalk to the simulated grid: {before} -> {after} cells"
+    )
+  } else {
+    after <- before
+  }
+
+  kept_codes <- sort(unique(counts$area_code))
+  diag <- .polity_frac_coverage(
+    matched_codes = matched_codes,
+    raw_codes = raw_codes,
+    kept_codes = kept_codes,
+    grid_stats = list(
+      restrict_to_grid = isTRUE(restrict_to_grid),
+      n_cells_before_grid = as.integer(before),
+      n_cells_after_grid = as.integer(after),
+      grid_cells_missing = grid_cells_missing
+    ),
+    subcell_spec = list(
+      subcells = as.integer(subcells),
+      target_res = target_res
+    )
   )
+
   # Renormalise so each retained cell's polity fractions still sum to 1 after
   # dropping unassigned subcells.
   counts[, polity_frac := n / sum(n), by = .(lon, lat)]
   cli::cli_alert_success("cell x polity: {nrow(counts)} (cell, polity) rows")
-  tibble::as_tibble(counts[, .(lon, lat, area_code, polity_frac)])
+  out <- tibble::as_tibble(counts[, .(lon, lat, area_code, polity_frac)])
+  attr(out, "coverage_diagnostics") <- diag
+  out
+}
+
+.polity_frac_coverage <- function(
+  matched_codes,
+  raw_codes,
+  kept_codes,
+  grid_stats,
+  subcell_spec
+) {
+  dropped_sub <- sort(setdiff(matched_codes, raw_codes))
+  dropped_grid <- if (isTRUE(grid_stats$restrict_to_grid)) {
+    sort(setdiff(raw_codes, kept_codes))
+  } else {
+    integer(0)
+  }
+  if (length(dropped_sub) > 0L) {
+    sub_deg <- signif(subcell_spec$target_res / subcell_spec$subcells, 3)
+    cli::cli_warn(
+      c(
+        "!" = "{length(dropped_sub)} matched area code{?s} produced no subcell
+          at {sub_deg}-degree spacing ({subcell_spec$subcells}x subcells) and
+          contribute no cells.",
+        x = "Dropped area_code{cli::qty(length(dropped_sub))}{?s}:
+          {.val {dropped_sub}}.",
+        i = "Use the polygon-intersection {.fn read_polycell_support} /
+          {.fn build_cell_polity} (year-aware) support to retain sub-grid
+          territories (see #695)."
+      ),
+      class = "whep_polity_fraction_subcell_dropped"
+    )
+  }
+  if (length(dropped_grid) > 0L) {
+    cli::cli_warn(
+      c(
+        "!" = "{length(dropped_grid)} area code{?s} had subcell coverage but
+          lost all cells when restricted to {.arg country_grid}.",
+        x = "Dropped area_code{cli::qty(length(dropped_grid))}{?s}:
+          {.val {dropped_grid}}.",
+        i = "Their cells lie outside the simulated grid mask; pass
+          {.code restrict_to_grid = FALSE} for an unrestricted Natural Earth
+          grid or use {.fn read_polycell_support} (see #695)."
+      ),
+      class = "whep_polity_fraction_grid_dropped"
+    )
+  }
+  if (grid_stats$grid_cells_missing > 0L) {
+    cli::cli_alert_info(
+      "{grid_stats$grid_cells_missing} simulated grid cell{?s} had no valid
+       subcell in Natural Earth and are absent from the fractional crosswalk."
+    )
+  }
+  c(
+    grid_stats,
+    list(
+      dropped_by_subcells = dropped_sub,
+      dropped_by_grid_mask = dropped_grid
+    )
+  )
 }
 
 
