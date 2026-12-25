@@ -847,20 +847,6 @@ read_lpjml_hydrology <- function(
   land
 }
 
-# Select the long-form output columns, keeping `layer` only for cubes that have
-# one and `month` only for monthly cubes.
-.hydro_select_long <- function(dt, has_layer, monthly) {
-  keep <- c(
-    "lon",
-    "lat",
-    "year",
-    if (monthly) "month",
-    if (has_layer) "layer",
-    "value"
-  )
-  dt[, .SD, .SDcols = keep]
-}
-
 # The generic 4-D decoder calls the third dimension `layer`, which is correct
 # for SWC but not for the per-CFT cft_nir cube. Give that dimension its public
 # `band` name before returning or aggregating; injected data already using

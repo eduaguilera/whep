@@ -663,14 +663,6 @@ build_crop_soil_n2o_extension <- function(
   )
 }
 
-.synth_shares_polity <- function(primary_prod, method, coello_rates = NULL) {
-  .cnwp_synth_shares_from_ha(
-    .crop_area_ha_polity(primary_prod),
-    method = method,
-    coello_rates = coello_rates
-  )
-}
-
 # Keep one FAOSTAT reporting system, then prove the key is unique.
 #
 # FAOSTAT publishes the livestock emissions domain under two sources, `FAO

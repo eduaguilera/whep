@@ -592,21 +592,6 @@ estimate_n_excretion <- function(intake, options = list()) {
   )
 }
 
-# Excreted carbon is the carbon of the excreted organic matter: the volatile
-# solids times their carbon fraction. It used to be n_excretion times the
-# bio_coefs "Excreta" C:N, but that table's cattle value (19.07) is a fresh-dung
-# composition (C 0.44 and N 0.023 kg/kg DM) applied to the WHOLE excreted N,
-# of which some 60% is urinary and carries almost no carbon (Chadwick et al.
-# 2018, doi:10.1016/j.scitotenv.2018.04.152; Dijkstra et al. 2018,
-# doi:10.3389/fsufs.2018.00063, Table 5: dairy faeces C:N 13.4, urine 0.9,
-# whole excreta 6.6). Carbon then came out at 0.73 kg per kg of volatile
-# solids, more than organic matter can hold, so about 1.5x too high for the
-# global herd. Deriving it from the volatile solids makes it inherit the same
-# intake-and-digestibility mass balance as the feed it came from.
-.calc_excretion_c <- function(out, opt) {
-  dplyr::mutate(out, c_excretion = .data$vs_excretion * opt$c_vs_fraction)
-}
-
 # Default carbon fraction of excreted volatile solids (kg C / kg VS); the
 # sources are in estimate_n_excretion()'s Details.
 .excreta_c_vs_fraction <- function() {

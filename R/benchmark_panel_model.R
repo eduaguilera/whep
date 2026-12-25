@@ -314,27 +314,6 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
   as.integer(val)
 }
 
-.bm_safe_mean <- function(x) {
-  if (all(is.na(x))) {
-    return(NA_real_)
-  }
-  mean(x, na.rm = TRUE)
-}
-
-.bm_safe_median <- function(x) {
-  if (all(is.na(x))) {
-    return(NA_real_)
-  }
-  stats::median(x, na.rm = TRUE)
-}
-
-.bm_safe_rms <- function(x) {
-  if (all(is.na(x))) {
-    return(NA_real_)
-  }
-  sqrt(mean(x^2, na.rm = TRUE))
-}
-
 .bm_run_benchmark <- function(data, val_nm, time_nm, .by, methods, opt) {
   if (nrow(data) == 0L) {
     return(.bm_empty_benchmark(data, time_nm, .by))
@@ -537,11 +516,6 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
 
 .bm_select_mask_rows <- function(pos_idx, val_vec, scenario, mask_len) {
   st_p <- .bm_mask_start_pos(pos_idx, val_vec, scenario, mask_len)
-  pos_idx[seq.int(st_p, st_p + mask_len - 1L)]
-}
-
-.bm_trough_window <- function(pos_idx, val_vec, mask_len) {
-  st_p <- .bm_trough_start(pos_idx, val_vec, mask_len)
   pos_idx[seq.int(st_p, st_p + mask_len - 1L)]
 }
 
@@ -1126,24 +1100,5 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
     rel_sd = rel_sd,
     raw_coverage = raw_cov,
     calibrated_coverage = cal_cov
-  )
-}
-
-.bm_calibrate_group <- function(grp, level, min_cells, z_nom) {
-  res <- .bm_calibrate_vecs(
-    err = as.numeric(grp$abs_log_err),
-    sd_l = as.numeric(grp$sd_log),
-    level = level,
-    min_cells = min_cells,
-    z_nom = z_nom
-  )
-  data.table::data.table(
-    method = as.character(grp$method[[1L]]),
-    gap_position = as.character(grp$gap_position[[1L]]),
-    n_cells = res$n_cells,
-    scale_factor = res$scale_factor,
-    rel_sd = res$rel_sd,
-    raw_coverage = res$raw_coverage,
-    calibrated_coverage = res$calibrated_coverage
   )
 }

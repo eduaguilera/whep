@@ -593,7 +593,6 @@ build_gridded_livestock <- function(
   )
 }
 
-
 # --- Private helpers : livestock spatialization ---------------------------
 
 #' Default species-group → spatial-proxy mapping.
@@ -611,7 +610,6 @@ build_gridded_livestock <- function(
     "other",         "mixed"
   )
 }
-
 
 #' Build proxy weight grid for one proxy type.
 #'
@@ -719,7 +717,6 @@ build_gridded_livestock <- function(
   tibble::as_tibble(out)
 }
 
-
 # A proxy layer that was passed but joins no cell of a non-empty grid is a key
 # mismatch -- a pattern on another lattice, or keyed on rounded coordinates --
 # and it leaves no trace. A manure pattern that matches nothing has nothing to
@@ -763,7 +760,6 @@ build_gridded_livestock <- function(
     )
   )
 }
-
 
 #' Build proxy weight grid from GLW3 species-specific density,
 #' scaled by LUH2 time trend.
@@ -836,7 +832,6 @@ build_gridded_livestock <- function(
   data.table::setDF(out)
   tibble::as_tibble(out)
 }
-
 
 #' Spatialize all species groups for a single year.
 #'
@@ -988,7 +983,6 @@ build_gridded_livestock <- function(
   .slp_ls_bind_rows(parts)
 }
 
-
 #' Resolve each species group's spatial proxy, or abort naming the group.
 #'
 #' Returns a named character vector, group -> proxy class. Where a group
@@ -1039,7 +1033,6 @@ build_gridded_livestock <- function(
   stats::setNames(lookup$spatial_proxy, lookup$species_group)
 }
 
-
 #' Check the proxy table the requested method needs.
 #'
 #' `"glw3"` is a selected method, not an opportunistic one: a missing table
@@ -1088,7 +1081,6 @@ build_gridded_livestock <- function(
   invisible(NULL)
 }
 
-
 #' A density table must not mix the two GLW3 products.
 #'
 #' The dasymetric and areal-weighted rasters are alternatives on
@@ -1115,7 +1107,6 @@ build_gridded_livestock <- function(
   invisible(NULL)
 }
 
-
 #' The `method_livestock_proxy` value one species group runs under.
 #'
 #' Constant within a group: the grass weighting in `.build_proxy_grid()` is
@@ -1133,7 +1124,6 @@ build_gridded_livestock <- function(
   grazed <- proxy_type %in% c("pasture", "rangeland")
   if (!is.null(grass_productivity) && grazed) "luh2_grass" else "luh2_area"
 }
-
 
 #' Which GLW3 product a density table was read from, as a method label.
 #'
@@ -1156,7 +1146,6 @@ build_gridded_livestock <- function(
   paste0("glw3_", tolower(unique(glw_density$glw_variant)))
 }
 
-
 #' Report a species group whose proxy has no positive cell this year.
 #'
 #' The group's national totals are dropped for the year -- the early return
@@ -1170,7 +1159,6 @@ build_gridded_livestock <- function(
     "x" = "The group's national totals are dropped for that year."
   ))
 }
-
 
 #' Proportionally allocate country totals to grid cells.
 #'
@@ -1862,7 +1850,6 @@ build_gridded_livestock <- function(
   )
 }
 
-
 # --- Private helpers : depth-1 subnational livestock allocation (#1339) ---
 
 .check_livestock_level <- function(level) {
@@ -2411,10 +2398,6 @@ build_gridded_livestock <- function(
     )
   })
   .slp_ls_bind_rows(parts)
-}
-
-.sum_or_na <- function(x) {
-  if (all(is.na(x))) NA_real_ else sum(x, na.rm = TRUE)
 }
 
 # Roll up depth-2 admin-share units (e.g. FRA-67/68 beneath FRA-ALS-1919-2025,

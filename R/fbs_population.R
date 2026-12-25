@@ -136,15 +136,6 @@ read_fbs_population <- function(years = NULL, data = list(), example = FALSE) {
 
 # ---- Private helpers -------------------------------------------------------
 
-# One pin, reduced to the population item and resolved onto the polity bucket
-# the year-aware way -- the same resolution the commodity balances use for the
-# numerator, so the two agree on which bucket a FAOSTAT area belongs to in a
-# given year. `rank` orders the two vintages for `.fbs_pop_prefer_new()`.
-.fbs_pop_parse <- function(raw, years, label, rank) {
-  .fbs_pop_extract(raw, years, label, rank) |>
-    .fbs_pop_resolve()
-}
-
 .fbs_pop_extract <- function(raw, years, label, rank) {
   needed <- c("Area Code", "Item Code", "Element Code", "Year", "Value")
   .check_columns(raw, needed, "the FAOSTAT FBS table")

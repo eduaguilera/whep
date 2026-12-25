@@ -578,41 +578,6 @@ build_cell_climate_zone <- function(
   tibble::new_tibble(out_cols, nrow = n_out)
 }
 
-# The per-cell mean over a climatology window, held constant across `years`.
-# The label carries the window's own span so a backcast year is never confusable
-# with a measured one.
-.held_climatology <- function(annual, window, years) {
-  if (length(years) == 0L) {
-    return(NULL)
-  }
-  val_cols <- setdiff(names(annual), c("lon", "lat", "year"))
-  out <- .clim_expand_window(
-    annual,
-    window,
-    years,
-    val_cols,
-    stamp_zone = FALSE
-  )
-  whep_carry_access(out, annual)
-}
-
-# Attach the IPCC zone, reusing the verified cuts rather than restating them.
-.stamp_climate_zone <- function(cells) {
-  n <- nrow(cells)
-  out <- tibble::new_tibble(
-    list(
-      lon = cells[["lon"]],
-      lat = cells[["lat"]],
-      year = cells[["year"]],
-      mean_annual_temp_c = cells[["mean_annual_temp_c"]],
-      climate_zone = .climate_zone_from_mat(cells[["mean_annual_temp_c"]]),
-      method_climate_zone = cells[["climate_record"]]
-    ),
-    nrow = n
-  )
-  whep_carry_access(out, cells)
-}
-
 # Validate a caller-supplied annual-mean table before it stands in for CRU.
 .check_supplied_mat <- function(data) {
   out <- if (data.table::is.data.table(data)) {

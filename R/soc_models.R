@@ -659,33 +659,6 @@ calculate_soc_lpjml <- function(
   pmax(1L, as.integer(ceiling(max(rates) * abc * dt)))
 }
 
-.rothc_step <- function(state, rates, splits, abc, step) {
-  f_dpm <- 1 - exp(-rates[["dpm"]] * abc * step$dt)
-  f_rpm <- 1 - exp(-rates[["rpm"]] * abc * step$dt)
-  f_bio <- 1 - exp(-rates[["bio"]] * abc * step$dt)
-  f_hum <- 1 - exp(-rates[["hum"]] * abc * step$dt)
-  d <- state$dpm
-  r <- state$rpm
-  b <- state$bio
-  h <- state$hum
-  cd <- step$c_in_dpm
-  cr <- step$c_in_rpm
-  fb <- splits$frac_bio
-  fh <- splits$frac_hum
-  for (i in seq_len(step$n_sub)) {
-    dd <- d * f_dpm
-    dr <- r * f_rpm
-    db <- b * f_bio
-    dh <- h * f_hum
-    tot <- dd + dr + db + dh
-    d <- d - dd + cd
-    r <- r - dr + cr
-    b <- b - db + tot * fb
-    h <- h - dh + tot * fh
-  }
-  list(dpm = d, rpm = r, bio = b, hum = h)
-}
-
 # -- ICBM helpers -------------------------------------------------------------
 
 .icbm_trajectory <- function(soc0, input, years, k_y, k_o, h) {

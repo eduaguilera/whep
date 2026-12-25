@@ -2255,14 +2255,6 @@ check_arable_composition <- function(
   )
 }
 
-.min_or_na <- function(x) {
-  if (length(x) == 0L) NA_integer_ else min(x)
-}
-
-.max_or_na <- function(x) {
-  if (length(x) == 0L) NA_integer_ else max(x)
-}
-
 # One aggregated warning per broken term. Warn-only: the numbers are unchanged,
 # but a term that switches off inside the panel is no longer silent
 # (whep#937, whep#938).

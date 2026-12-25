@@ -279,13 +279,6 @@ read_image_gnm_runoff <- function(dir = NULL, verify = TRUE, example = FALSE) {
   list(header = header, values = values)
 }
 
-# One layer as its header and a lon/lat/value tibble at cell centres, with
-# the NODATA value, where the header declares one, read as missing.
-.gnm_read_layer <- function(root, layer) {
-  raw <- .gnm_read_layer_raw(root, layer)
-  list(header = raw$header, cells = .gnm_asc_cells(raw$values, raw$header))
-}
-
 # The ESRI header: the leading lines that open with a header keyword. The
 # authors' slope.map has five (no NODATA line), fQsro.map six.
 .gnm_asc_header <- function(path) {
@@ -305,20 +298,6 @@ read_image_gnm_runoff <- function(dir = NULL, verify = TRUE, example = FALSE) {
   rlang::set_names(
     as.numeric(parts[seq_len(n_header), 2]),
     first[seq_len(n_header)]
-  )
-}
-
-# Expand a row-major, north-first value vector to cell-centre coordinates.
-.gnm_asc_cells <- function(values, header) {
-  ncols <- header[["ncols"]]
-  nrows <- header[["nrows"]]
-  cell <- header[["cellsize"]]
-  col <- rep(seq_len(ncols), times = nrows)
-  row <- rep(seq_len(nrows), each = ncols)
-  tibble::tibble(
-    lon = header[["xllcorner"]] + (col - 0.5) * cell,
-    lat = header[["yllcorner"]] + (nrows - row + 0.5) * cell,
-    value = values
   )
 }
 

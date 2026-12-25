@@ -712,20 +712,6 @@ reconcile_cbs_balances <- function(
   )
 }
 
-.rb_dual_eval <- function(lambda, x0, v, g, lower, upper, free_cap, h_fix) {
-  if (!any(free_cap)) {
-    return(h_fix)
-  }
-  x_free <- pmin.int(
-    pmax.int(
-      x0[free_cap] + lambda * v[free_cap] * g[free_cap],
-      lower[free_cap]
-    ),
-    upper[free_cap]
-  )
-  h_fix + sum(g[free_cap] * x_free)
-}
-
 .rb_solve_block_core <- function(x0, sd, g, rhs, lower, upper) {
   n <- length(x0)
   scale_ref <- max(1, abs(rhs), sum(abs(g * x0)))

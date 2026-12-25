@@ -879,7 +879,6 @@ create_n_nat_destiny <- function(example = FALSE) {
   .npd_to_tbl(combined, prov_raw)
 }
 
-
 # Splits each `population_food` row into its edible-portion-scaled nitrogen
 # (kept as `population_food`) and the inedible remainder, tagged as its own
 # `population_food_inedible` destiny so the total stays conserved -- see
@@ -1944,7 +1943,6 @@ build_food_protein_destiny <- function(
   }
   result
 }
-
 
 #' @title Expand processed input mass into processed item quantities -----------
 #' @description Aggregates the processed input mass per item and converts it
@@ -3557,7 +3555,6 @@ build_food_protein_destiny <- function(
   whep_carry_access(out, grafs_prod_item_n)
 }
 
-
 #' @title Prepare final dataset
 #' @description Assigns Box to item groups and Irrig_cat to Cropland.
 #' @param grafs_prod_item_trade A dataset containing consumptiom and trade data.
@@ -3614,7 +3611,6 @@ build_food_protein_destiny <- function(
   out <- tibble::new_tibble(cols, nrow = nrow(src))
   whep_carry_access(out, grafs_prod_item_trade, codes_coefs_items_full)
 }
-
 
 #' @title Calculate consumption shares
 #' @description Calculates food, feed, and other uses shares for each item.
@@ -3736,7 +3732,6 @@ build_food_protein_destiny <- function(
   .npd_to_tbl(stacked, local_vs_import, feed_share_rum_mono)
 }
 
-
 #' @title Split imported consumption
 #' @description Splits imports by consumption and assigns origins.
 #' Livestock feed is split into livestock_rum (ruminants), livestock_mono
@@ -3832,7 +3827,6 @@ build_food_protein_destiny <- function(
   .npd_to_tbl(stacked, local_vs_import, feed_share_rum_mono)
 }
 
-
 #' @title Adding exports
 #' @description Adds exports to the final dataset.
 #' @param grafs_prod_destiny_final A dataset containing consumption and trade.
@@ -3880,7 +3874,6 @@ build_food_protein_destiny <- function(
   )
   whep_carry_access(out, grafs_prod_destiny_final)
 }
-
 
 #' @title Finalize N flow output
 #' @description Combines consumption, import, and export N flows.
@@ -4121,12 +4114,6 @@ build_food_protein_destiny <- function(
   .npd_to_tbl(combined, grafs_prod_destiny_final, soil_inputs)
 }
 
-.ensure_livestock_cols <- function(df) {
-  required <- c("ruminant", "monogastric", "pets", "aquaculture")
-  missing <- setdiff(required, names(df))
-  dplyr::mutate(df, !!!purrr::map(rlang::set_names(missing), ~0))
-}
-
 #' @title Nitrogen concentration of the two wood items by tissue
 #' @description Pooled medians of Thurner et al. (2025), *Biogeosciences*
 #' 22(5), 1475-1493, doi:10.5194/bg-22-1475-2025, Sect. 3, p. 1480: stem
@@ -4206,7 +4193,6 @@ build_food_protein_destiny <- function(
     dplyr::coalesce(direct, product)
   )
 }
-
 
 # Modelled crop-origin support, not observed industrial plant locations.
 # Retain the exact province, year, parent and regime of the processed input;
@@ -4305,7 +4291,6 @@ build_food_protein_destiny <- function(
   ]
   .npd_to_tbl(agg, candidate, outputs, scaling)
 }
-
 
 # Preserve residue parents before .add_grass_wood() replaces the crop name
 # of Firewood and before production aggregates across source crop parents.

@@ -233,17 +233,6 @@ read_admin_family <- function(families = NULL, example = FALSE) {
   named
 }
 
-# Whether each label names a declared family. `FALSE`, not `NA`, for an
-# undeclared label: this answers "is this one of the five", and the
-# undeclared case is refused by `.admin_shares_check_declared()` on its
-# own terms rather than by an `NA` leaking into a subscript.
-.admin_registry_is_family <- function(labels) {
-  is_family <- .admin_source_registry()$is_family[
-    .admin_registry_match(labels)
-  ]
-  !is.na(is_family) & is_family
-}
-
 # The measurement a label's source is PERMITTED to ship, `NA` where the
 # label is not declared.
 .admin_measure_of <- function(labels) {

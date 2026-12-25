@@ -945,15 +945,6 @@ interp_vec <- function(x, y, xout, log_space = FALSE, rule = 1) {
   zoo::rollmean(vals, k = window, fill = NA, align = "center")
 }
 
-# A grouped `:=` writes into the existing column and keeps its type, so values
-# filled into an integer column would lose their decimals.
-.integer_to_double <- function(dt, col) {
-  if (is.integer(dt[[col]])) {
-    data.table::set(dt, j = col, value = as.double(dt[[col]]))
-  }
-  invisible(dt)
-}
-
 # Sort `dt` by `sort_cols` in place unless it verifiably already is in that
 # order. A data.table key is trusted because data.table drops it whenever the
 # rows move; anything else is verified with `.is_sorted_by()`. An earlier
@@ -2498,7 +2489,6 @@ fill_proxy_growth <- function(
   data.table::set(dt, j = o_col, value = rep(0L, n))
   dt
 }
-
 
 # --- 3. Filling Logic (Vectorized) ---
 

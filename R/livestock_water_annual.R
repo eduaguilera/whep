@@ -202,11 +202,6 @@ as_annual_livestock_water <- function(
   .annual_water_numbers(data[["item_cbs_code"]])
 }
 
-.annual_water_match <- function(ledger, inventory, keys) {
-  .annual_water_match_idx(ledger, inventory, keys)
-  invisible(NULL)
-}
-
 .annual_water_match_idx <- function(ledger, inventory, keys) {
   led_id <- ledger[["exposure_id"]]
   inv_id <- inventory[["exposure_id"]]
@@ -378,20 +373,6 @@ as_annual_livestock_water <- function(
   )
 }
 
-.annual_water_status <- function(data, coverage) {
-  n <- nrow(data)
-  keep_names <- setdiff(names(data), ".record_present")
-  out_cols <- lapply(keep_names, \(k) data[[k]])
-  names(out_cols) <- keep_names
-  out <- .annual_water_compute_status(
-    out_cols = out_cols,
-    present = !is.na(data[[".record_present"]]),
-    n = n,
-    coverage = coverage
-  )
-  whep_carry_access(out, data)
-}
-
 .annual_water_compute_status <- function(out_cols, present, n, coverage) {
   cons <- out_cols[["consumption_m3"]]
   .annual_water_numbers(cons, allow_na = TRUE)
@@ -445,10 +426,6 @@ as_annual_livestock_water <- function(
     cli::cli_warn(text, class = "whep_annual_water_partial")
   }
   tibble::new_tibble(out_cols, nrow = n)
-}
-
-.annual_water_withdrawal <- function(data) {
-  .annual_water_withdrawal_idx(data, seq_len(nrow(data)))
 }
 
 .annual_water_withdrawal_idx <- function(data, idx) {

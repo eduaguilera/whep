@@ -580,40 +580,6 @@ build_land_balance_footprint <- function(
   tmat
 }
 
-.balance_one_item <- function(prod_i, trade_i, ext_i, item) {
-  p_pol <- as.character(prod_i$polity_code)
-  t_from <- as.character(trade_i$polity_code)
-  t_to <- as.character(trade_i$partner_polity_code)
-  e_pol <- as.character(ext_i$polity_code)
-  pols <- sort(unique(c(p_pol, t_from, t_to, e_pol)))
-  if (length(pols) == 0L) {
-    return(.empty_balance())
-  }
-  res <- .balance_one_item_id(
-    data.table::chmatch(p_pol, pols),
-    as.numeric(prod_i$value),
-    data.table::chmatch(t_from, pols),
-    data.table::chmatch(t_to, pols),
-    as.numeric(trade_i$value),
-    data.table::chmatch(e_pol, pols),
-    as.numeric(ext_i$value),
-    length(pols)
-  )
-  if (is.null(res)) {
-    return(.empty_balance())
-  }
-  n_r <- length(res$value)
-  tibble::new_tibble(
-    list(
-      polity_code = pols[res$pol_id],
-      item_cbs_code = rep.int(as.integer(item), n_r),
-      value = res$value,
-      method = rep.int("land_balance", n_r)
-    ),
-    nrow = n_r
-  )
-}
-
 # Solve (D - M) s = L for the embodied-land intensity s, where
 # M[i, j] = tmat[j, i] routes exporter j's intensity into importer
 # i. Sectors with no supply throughput carry zero intensity.
@@ -645,53 +611,12 @@ build_land_balance_footprint <- function(
   s
 }
 
-.trade_matrix <- function(trade_i, pols) {
-  .trade_matrix_id(
-    data.table::chmatch(as.character(trade_i$polity_code), pols),
-    data.table::chmatch(as.character(trade_i$partner_polity_code), pols),
-    trade_i$value,
-    length(pols)
-  )
-}
-
-.vec_by_area <- function(area, value, areas) {
-  if (length(area) == 0L) {
-    return(numeric(length(areas)))
-  }
-  idx <- data.table::chmatch(area, areas)
-  ok <- !is.na(idx)
-  if (!any(ok)) {
-    return(numeric(length(areas)))
-  }
-  if (!all(ok)) {
-    idx <- idx[ok]
-    value <- value[ok]
-  }
-  .sum_by_int_idx(idx, value, length(areas))
-}
-
 .empty_balance <- function() {
   tibble::tibble(
     polity_code = character(),
     item_cbs_code = integer(),
     value = numeric(),
     method = character()
-  )
-}
-
-.melt_one_trade_matrix <- function(year, item, m) {
-  m <- as.matrix(m)
-  idx <- which(m != 0 & !is.na(m), arr.ind = TRUE)
-  idx <- idx[idx[, 1] != idx[, 2], , drop = FALSE]
-  if (nrow(idx) == 0) {
-    return(NULL)
-  }
-  tibble::tibble(
-    year = as.integer(year),
-    polity_code = as.character(rownames(m)[idx[, 1]]),
-    partner_polity_code = as.character(colnames(m)[idx[, 2]]),
-    item_cbs_code = as.integer(item),
-    value = m[idx]
   )
 }
 

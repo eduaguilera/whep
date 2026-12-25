@@ -662,27 +662,6 @@ build_urban_n <- function(...) {
   .nbrp_cap_local_residual(flows, room_dt, r_idx, keys)
 }
 
-# "room_cap": a cropland source cell keeps the part of its residual that fits
-# in the room the transport step left it -- room_n minus the N transported onto
-# it, the same room "nearest" sees -- and the rest becomes an "undelivered"
-# row on the same cell. The transport step never fills a sink past room_n, so
-# the room left is never negative but for rounding, which pmax() absorbs. An
-# excess under 1e-12 of the residual is that rounding, not nitrogen, and is
-# left where it is.
-.human_cap_local_residual <- function(routed, sink_cells) {
-  keys <- c("year", "territory", "sub_territory")
-  if (nrow(sink_cells) == 0L) {
-    room_dt <- NULL
-    r_idx <- rep(NA_integer_, nrow(routed))
-  } else {
-    s_dt <- data.table::setDT(as.list(sink_cells[c(keys, "room_n")]))
-    room_dt <- s_dt[, lapply(.SD, sum), by = keys, .SDcols = "room_n"]
-    f_dt <- data.table::setDT(as.list(routed[keys]))
-    r_idx <- room_dt[f_dt, on = keys, which = TRUE]
-  }
-  .nbrp_cap_local_residual(routed, room_dt, r_idx, keys)
-}
-
 .nbrp_cap_local_residual <- function(routed, room_dt, r_idx, keys) {
   is_local <- routed$route == "residual_local"
   if (!any(is_local) || is.null(room_dt)) {
@@ -1137,7 +1116,6 @@ build_urban_n <- function(...) {
   }
   invisible(NULL)
 }
-
 
 # Parse sub_territory back to lon/lat, aggregate transported, residual and
 # relocated flows to the final schema, and stamp the methods. The two

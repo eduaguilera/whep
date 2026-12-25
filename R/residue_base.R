@@ -796,12 +796,6 @@ build_crop_residues <- function(
   )])
 }
 
-.residue_item_category <- function(dt) {
-  out <- dt
-  out$cat_krausmann <- .residue_item_category_vec(dt$item_prod)
-  out
-}
-
 # Row-aligned Wirsenius Table 3.16 ratios for a `polity_code`-keyed residue
 # table via direct `chmatch()` into `whep::polity_regions` (zero `area_code`
 # needed and no year-free territorial join).
@@ -1412,7 +1406,6 @@ build_crop_residues <- function(
     )
   )
 }
-
 
 .check_anchor_year <- function(x) {
   if (

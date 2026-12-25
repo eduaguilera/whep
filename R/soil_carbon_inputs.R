@@ -1747,30 +1747,6 @@ build_soil_carbon_inputs <- function(
   tibble::as_tibble(out)
 }
 
-# Sum component masses to the requested grain, derive per-hectare values and the
-# carbon-weighted humified fraction, stamp the method.
-.sci_finalise <- function(
-  gridded,
-  resolution,
-  residue_humification,
-  method = "fodder_pattern"
-) {
-  keys <- if (resolution == "polity") {
-    c("polity_code", "item_prod_code", "year")
-  } else {
-    c("lon", "lat", "polity_code", "item_prod_code", "year")
-  }
-  gridded |>
-    .sci_sum_components(keys) |>
-    .sci_per_hectare() |>
-    .sci_humified_fraction(keys, residue_humification) |>
-    dplyr::mutate(
-      method_c_input = "humified_weighted",
-      method_unspatialized = method
-    ) |>
-    tibble::as_tibble()
-}
-
 # Wide per-component carbon mass plus the crop area, summed to the grain. The
 # crop area is summed once per cell (the components share a cell's area) so the
 # polity grain recovers the polity crop area, the grid grain the cell area.

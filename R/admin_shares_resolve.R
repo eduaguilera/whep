@@ -253,17 +253,6 @@ resolve_admin_shares <- function(
   c("polity_code", "level", "item_prod_code", "species_group")
 }
 
-.admin_seam_cols <- function() {
-  c(
-    .admin_series_cols(),
-    "seam_year",
-    "seam_kind",
-    "previous_year",
-    "value_from",
-    "value_to"
-  )
-}
-
 # Input validation -------------------------------------------------------
 
 .admin_is_legacy_area <- function(df) {

@@ -1853,68 +1853,6 @@ build_cell_moisture_regime <- function(
     )
 }
 
-# Rainfed land receives no irrigation, by definition of the regime, so its
-# water term is the cell's precipitation and every rainfed row of a cell
-# takes one class, computed once per cell.
-.cmr_rainfed_rows <- function(rows, climate, ctx) {
-  rainfed <- dplyr::filter(rows, .data$water_regime == "rainfed")
-  if (nrow(rainfed) == 0L) {
-    return(NULL)
-  }
-  cells <- climate |>
-    dplyr::semi_join(rainfed, by = c("lon", "lat")) |>
-    dplyr::mutate(water_regime = "rainfed", irrig_mm = 0) |>
-    .cmr_run_classifier(ctx, "precip_irrig") |>
-    dplyr::select(-"water_regime")
-  rainfed |>
-    dplyr::left_join(
-      cells,
-      by = c("lon", "lat", "year"),
-      relationship = "many-to-one"
-    ) |>
-    dplyr::mutate(
-      method_irrig_depth = "rainfed_regime",
-      lpjml_crop = NA_character_
-    )
-}
-
-.cmr_irrigated_rows <- function(rows, climate, ctx) {
-  irrigated <- dplyr::filter(rows, .data$water_regime == "irrigated")
-  if (nrow(irrigated) == 0L) {
-    return(NULL)
-  }
-  key <- .cmr_series_key()
-  series <- dplyr::distinct(irrigated, dplyr::pick(dplyr::all_of(key)))
-  depth <- dplyr::semi_join(ctx$depth$rows, series, by = key)
-  input <- series |>
-    dplyr::inner_join(
-      climate,
-      by = c("lon", "lat"),
-      relationship = "many-to-many"
-    ) |>
-    dplyr::mutate(water_regime = "irrigated")
-  classes <- .cmr_run_classifier(
-    input,
-    ctx,
-    "precip_irrig",
-    irrigation = dplyr::mutate(
-      dplyr::select(depth, dplyr::all_of(c(key, "year", "irrig_mm"))),
-      water_regime = "irrigated"
-    )
-  )
-  irrigated |>
-    dplyr::left_join(
-      classes,
-      by = c(.cmr_row_key(), "year"),
-      relationship = "one-to-one"
-    ) |>
-    dplyr::left_join(
-      .cmr_irrigation_stamps(irrigated, depth, ctx),
-      by = c(key, "year"),
-      relationship = "one-to-one"
-    )
-}
-
 # Per irrigated row: the least direct depth method over its window years,
 # "_recycled_climate" when a window year predates the CRU record LPJmL's
 # weather starts with, the fill of years outside the run, the crops behind

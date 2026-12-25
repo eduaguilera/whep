@@ -925,31 +925,6 @@ build_grassland_intensity_classes <- function(
   2 * earth_radius_km * asin(sqrt(clamped))
 }
 
-# Nearest donor's cell_id for each row of `recipients`, processed in
-# chunks of at most `chunk_size` rows so no single distance matrix spans
-# the whole group. Donors are sorted by cell_id first, so max.col()'s
-# "first" tie rule resolves an exact distance tie to the smallest donor
-# cell_id.
-.nearest_donor_id <- function(recipients, donors, chunk_size = 1000L) {
-  ord <- order(donors$cell_id)
-  dlon <- donors$lon[ord]
-  dlat <- donors$lat[ord]
-  dcid <- donors$cell_id[ord]
-  pos <- .nbrp_nearest_donor_pos(
-    recipients$lon,
-    recipients$lat,
-    .nbrp_unit_sphere_xyz(recipients$lon, recipients$lat),
-    dlon,
-    dlat,
-    .nbrp_unit_sphere_xyz(dlon, dlat),
-    chunk_size = chunk_size
-  )
-  tibble::tibble(
-    cell_id = recipients$cell_id,
-    donor_cell_id = dcid[pos]
-  )
-}
-
 # ---- build_grassland_intensity_classes() wiring ----------------------------
 
 # The year every density ratio is taken against: the IMAGE map's own year.

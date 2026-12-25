@@ -5439,7 +5439,6 @@ build_level_crop_targets <- function(
   invisible(NULL)
 }
 
-
 # An admin row whose unit the layer cannot reach would vanish in the join
 # that builds the targets, taking its evidence with it: the group would
 # then look like one with fewer reporters, `admin_sum` would fall, and a
@@ -6279,14 +6278,6 @@ build_level_crop_targets <- function(
       .data$level_polity_code,
       .data$item_prod_code
     )
-}
-
-.alloc_share_of <- function(value, flag) {
-  total <- sum(value)
-  if (!isTRUE(total > 0)) {
-    return(NA_real_)
-  }
-  sum(value[!is.na(flag) & flag]) / total
 }
 
 # Conservation at both grains, because they fail differently: a unit target

@@ -537,10 +537,6 @@ build_grazing_water_lpjml <- function(
   }
 }
 
-.gwlp_grid <- function(data) {
-  .gwlp_grid_vecs(data$lon, data$lat)
-}
-
 .gwlp_years_unique <- function(u_avail, requested) {
   if (
     !is.numeric(requested) ||
@@ -585,28 +581,6 @@ build_grazing_water_lpjml <- function(
       "Water and stand-fraction cell-year-band coverage differs.",
       "coverage"
     )
-  }
-}
-
-.gwlp_fractions <- function(data) {
-  if (
-    any(!is.finite(data$stand_frac) | data$stand_frac < 0 | data$stand_frac > 1)
-  ) {
-    .gwlp_abort("Each grass stand fraction must be supplied and within [0, 1].")
-  }
-  dt <- data.table::setDT(list(
-    lon = data$lon,
-    lat = data$lat,
-    year = data$year,
-    stand_frac = data$stand_frac
-  ))
-  totals <- dt[,
-    lapply(.SD, sum),
-    by = c("lon", "lat", "year"),
-    .SDcols = "stand_frac"
-  ]
-  if (any(totals$stand_frac > 1)) {
-    .gwlp_abort("Combined grass stands cannot exceed their cell's area.")
   }
 }
 
@@ -669,36 +643,6 @@ build_grazing_water_lpjml <- function(
   }
 }
 
-.gwlp_volumes <- function(data, vintage) {
-  bad <- !is.na(data$water_mm) &
-    (!is.finite(data$water_mm) | data$water_mm < 0)
-  if (any(bad)) {
-    .gwlp_abort("Supplied ET depths must be finite and nonnegative.")
-  }
-  if (any(data$stand_frac > 0 & is.na(data$water_mm))) {
-    .gwlp_abort("A positive-area grass stand has no ET depth.", "coverage")
-  }
-  data |>
-    dplyr::mutate(
-      cell_area_ha = .cell_area_ha_lat(.data$lat),
-      grass_area_ha = .data$stand_frac * .data$cell_area_ha,
-      # 1 mm over 1 ha is 10 m3. A supplied zero-area stand has zero volume
-      # even when LPJmL does not report an intensive depth for that stand.
-      grass_water_m3 = dplyr::if_else(
-        .data$stand_frac == 0,
-        0,
-        .data$water_mm * .data$grass_area_ha * 10
-      ),
-      water_input_status = dplyr::if_else(
-        .data$stand_frac == 0,
-        "no_grass_stand",
-        "supplied"
-      ),
-      source_water = "LPJmL_native_grassland_ET"
-    ) |>
-    .gwlp_provenance(vintage)
-}
-
 # Refuse pre-fix LPJmL 6.x runs (whep#710; upstream LPJmL PR 3, commit
 # bb25d2a4), where infiltrating rain is booked as blue water and rainfed
 # grassland reports ~74% blue. Measured rainfed grassland blue share is
@@ -744,42 +688,6 @@ build_grazing_water_lpjml <- function(
     ),
     class = c("whep_lpjml_rainfed_blue_water", "whep_grazing_water_input")
   )
-}
-
-.gwlp_check_rainfed_blue <- function(data, tol = 0.10) {
-  keep <- data$band_name == "rainfed grassland" & data$stand_frac > 0
-  if (!any(keep)) {
-    return(data)
-  }
-  comp <- data$component[keep]
-  vol <- data$grass_water_m3[keep]
-  yr <- data$year[keep]
-  is_blue <- comp == "blue"
-  is_green <- comp == "green"
-  rf_b <- numeric(length(vol))
-  rf_g <- numeric(length(vol))
-  rf_b[is_blue] <- vol[is_blue]
-  rf_g[is_green] <- vol[is_green]
-  .gwlp_check_rainfed_vecs(rf_b, rf_g, yr, tol = tol)
-  data
-}
-
-.gwlp_provenance <- function(data, vintage) {
-  water <- vintage |>
-    dplyr::filter(.data$input != "stand_frac") |>
-    dplyr::rename(
-      component = "input",
-      water_input_basis = "spatial_basis",
-      source_water_basis = "source_basis"
-    )
-  data |>
-    dplyr::left_join(water, by = "component", relationship = "many-to-one") |>
-    dplyr::mutate(
-      water_scenario = .data$lpjml_run,
-      source_fraction_basis = vintage$source_basis[
-        vintage$input == "stand_frac"
-      ]
-    )
 }
 
 .gwlp_require <- function(data, columns, kind = "input") {

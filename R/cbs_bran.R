@@ -902,13 +902,6 @@ carve_cereal_bran <- function(
   tibble::new_tibble(as.list(agg), nrow = nrow(agg))
 }
 
-.bran_sum_or_na <- function(x) {
-  if (all(is.na(x))) {
-    return(NA_real_)
-  }
-  sum(x, na.rm = TRUE)
-}
-
 .bran_diag_global <- function(pol_tbl) {
   if (nrow(pol_tbl) == 0L) {
     return(tibble::tibble(

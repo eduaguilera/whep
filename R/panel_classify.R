@@ -402,31 +402,6 @@ classify_panel_cells <- function(
   list(value = val_out, status = status)
 }
 
-.cls_segment_ids <- function(idx, is_brk_key) {
-  brk <- is_brk_key[idx]
-  if (length(brk) == 0L) {
-    return(integer(0))
-  }
-  1L + as.integer(cumsum(brk & seq_along(brk) > 1L))
-}
-
-.cls_carry_forward <- function(idx, val, status, min_run) {
-  v <- val[idx]
-  st <- status[idx]
-  n <- length(v)
-  if (n < min_run) {
-    return(rep(FALSE, n))
-  }
-  is_pos <- st == "observed" & is.finite(v) & v > 0
-  same_prev <- c(
-    FALSE,
-    is_pos[-1L] & is_pos[-n] & (v[-1L] == v[-n])
-  )
-  run_id <- cumsum(!same_prev)
-  run_len <- stats::ave(as.integer(is_pos), run_id, FUN = sum)
-  is_pos & run_len >= min_run
-}
-
 .cls_gap_geometry_vec <- function(
   time_vec,
   status,

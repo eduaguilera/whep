@@ -325,13 +325,6 @@ summarize_bnf <- function(x, group_by = "item_prod_code") {
   exp(-((temp_c - t_opt)^2) / (2 * sigma_eff^2))
 }
 
-.bnf_f_water <- function(water_mm, pet_mm, ai_threshold = 0.45, floor = 0.35) {
-  ai <- data.table::fifelse(pet_mm > 0, water_mm / pet_mm, 1)
-  ai_cap <- data.table::fifelse(ai < ai_threshold, ai, ai_threshold)
-  val <- floor + (1 - floor) * ai_cap / ai_threshold
-  data.table::fifelse(val < 1, val, 1)
-}
-
 .bnf_f_som <- function(som_pct, k_som = 2.0, som_ref = 2.5) {
   (som_pct / (som_pct + k_som)) / (som_ref / (som_ref + k_som))
 }
@@ -342,18 +335,6 @@ summarize_bnf <- function(x, group_by = "item_prod_code") {
 
 .bnf_f_clay <- function(clay_pct, k_clay = 20, clay_ref = 25) {
   (clay_pct / (clay_pct + k_clay)) / (clay_ref / (clay_ref + k_clay))
-}
-
-.bnf_dampen_product <- function(...) {
-  factors <- list(...)
-  n <- length(factors)
-  if (n == 0L) {
-    return(1)
-  }
-  # Soft-dampen the product (exponent 2/n, deliberately NOT the geometric mean's
-  # 1/n) so several moderate stresses do not collapse the combined factor toward
-  # zero. Calibrated against Keuter et al. (2014) and Ladha et al. (2022).
-  Reduce(`*`, factors)^(2 / n)
 }
 
 .bnfp_temp_factor <- function(temp_c, t_opt, t_sigma) {

@@ -116,7 +116,6 @@ create_grafs_plot_df <- function(
   dplyr::select(flow_df, province, year, label, data, align)
 }
 
-
 # The provincial/national N flow builders on main return snake_case output
 # columns, while the GRAFS helpers and the raw pins they read (n_balance,
 # livestock_prod_ygps, ...) work in the pins' native PascalCase. Rename the
@@ -1896,10 +1895,6 @@ create_grafs_plot_df <- function(
   land_use == "Cropland" & biomass %in% biomass_set & irrig_cat == irrig
 }
 
-.sum_land_area <- function(area, mask) {
-  sum(area[mask], na.rm = TRUE)
-}
-
 .sum_land_n <- function(prod_n, residue_n, grazed_n, mask) {
   sum((prod_n + residue_n + grazed_n)[mask], na.rm = TRUE)
 }
@@ -3153,7 +3148,6 @@ create_grafs_plot_df <- function(
     dplyr::select(-grafs_geography_key)
 }
 
-
 .grafs_destiny_bundle <- function() {
   raw <- .build_n_prov_destiny_raw(return_support = TRUE)
   provincial <- raw$flows |>
@@ -3272,7 +3266,6 @@ create_grafs_plot_df <- function(
   whep_carry_access(out, support)
 }
 
-
 .check_crop_type_coverage <- function(targets, booked) {
   target <- targets |>
     dplyr::summarise(target_n = sum(MgN), .by = c(Province_name, Year))
@@ -3298,17 +3291,6 @@ create_grafs_plot_df <- function(
   }
   invisible(booked)
 }
-
-
-.sum_crop_type_n <- function(cropland_flows, biomass_set, irrig) {
-  cropland_flows |>
-    dplyr::filter(Name_biomass %in% biomass_set, Irrig_cat == irrig) |>
-    dplyr::summarise(
-      data = sum(MgN, na.rm = TRUE),
-      .by = c(Province_name, Year)
-    )
-}
-
 
 # The curated crop-category pin omits industrial chicory roots, although the
 # historical crop input contains them (1961-2001). FADN RI/CC 1680 v1.3,

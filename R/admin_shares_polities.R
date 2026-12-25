@@ -258,11 +258,6 @@ resolve_admin_units <- function(
   code_system
 }
 
-.admin_code_system_arg <- function(code_system, n) {
-  cs <- .admin_check_code_system(code_system, n)
-  if (length(cs) == 1L) rep(cs, n) else cs
-}
-
 .admin_alias_slug_fast <- function(code_system, x, n) {
   if (length(code_system) != 1L) {
     return(.admin_alias_slug(code_system, x))
@@ -643,15 +638,4 @@ resolve_admin_units <- function(
   )
   ex[hit] <- unname(pasted)
   ex
-}
-
-# Up to `max_ids` distinct identifiers, "|"-joined in the C locale, the
-# convention `.admin_join_unique()` uses in `R/admin_shares_resolve.R` so
-# the table writes to parquet and CSV unchanged.
-.admin_example_ids <- function(ids, max_ids = 5L) {
-  present <- sort(unique(as.character(ids[!is.na(ids)])), method = "radix")
-  if (length(present) == 0L) {
-    return(NA_character_)
-  }
-  paste(present[seq_len(min(length(present), max_ids))], collapse = "|")
 }

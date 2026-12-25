@@ -362,10 +362,6 @@ build_critical_n_binding <- function(
   "threshold_exceedance"
 }
 
-.critn_threshold_names <- function() {
-  c(de = "deposition", gw = "groundwater", sw = "surface_water")
-}
-
 .critn_read_thresholds <- function(
   land_use,
   dir,
@@ -677,17 +673,6 @@ build_critical_n_binding <- function(
     paste0("exceedance_", exc_th, "_kgn_ha")
   )
   .critn_merge_keyed(c(crit_layers, exc_layers))
-}
-
-.critn_threshold_wide <- function(layers, prefix) {
-  th_names <- intersect(c("de", "gw", "sw", "mi"), names(layers))
-  keyed <- rlang::set_names(
-    lapply(th_names, \(th) {
-      .critn_keyed_layer(layers[[th]], paste0(prefix, "$", th))
-    }),
-    paste0(prefix, "_", th_names, "_kgn_ha")
-  )
-  .critn_merge_keyed(keyed)
 }
 
 # Argmin of the three threshold-specific critical surpluses, with a two-way tie

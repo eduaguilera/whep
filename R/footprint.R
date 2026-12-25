@@ -361,12 +361,6 @@ compute_footprint <- function(
   .empty_footprint()
 }
 
-.fp_attach_polities <- function(tbl, labels, target_labels) {
-  tbl |>
-    .add_role_polity_meta(labels, "origin") |>
-    .add_role_polity_meta(target_labels, "target")
-}
-
 .fp_label_meta_vecs <- function(labels) {
   raw_codes <- labels[["polity_code"]]
   codes <- if (is.character(raw_codes)) raw_codes else as.character(raw_codes)
@@ -1289,16 +1283,6 @@ compute_footprint <- function(
       value = val
     ),
     nrow = length(val)
-  )
-}
-
-.build_item_grouping <- function(labels, items) {
-  item_idx <- match(labels$item_cbs_code, items)
-  Matrix::sparseMatrix(
-    i = seq_len(nrow(labels)),
-    j = item_idx,
-    x = rep(1, nrow(labels)),
-    dims = c(nrow(labels), length(items))
   )
 }
 

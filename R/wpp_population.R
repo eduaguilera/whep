@@ -419,59 +419,6 @@ read_wpp_population <- function(
   pol_u[match(key, u_key)]
 }
 
-.wpp_resolve_polity <- function(
-  parsed,
-  polity_resolution = c("crosswalk", "polities")
-) {
-  polity_resolution <- rlang::arg_match(polity_resolution)
-  if (nrow(parsed) == 0L) {
-    return(dplyr::mutate(
-      parsed,
-      polity_code = character()
-    ))
-  }
-  base <- if (data.table::is.data.table(parsed)) {
-    data.table::copy(parsed)
-  } else {
-    parsed
-  }
-  cols <- as.list(base)
-  cols$polity_code <- .wpp_resolve_polity_vec(
-    cols$iso3c,
-    cols$year,
-    polity_resolution
-  )
-  out <- tibble::new_tibble(cols, nrow = nrow(parsed))
-  whep_carry_access(out, parsed)
-}
-
-# An ISO3 code the crosswalk does not resolve to a polity keeps a row with a
-# missing `polity_code`, which is worse than no row: downstream builders would
-# group it onto NA and join nothing. Drop it, and name what went, the same way
-# read_population() names its own unresolved codes.
-.wpp_drop_unmapped <- function(parsed) {
-  unmapped <- is.na(parsed$polity_code)
-  if (!any(unmapped)) {
-    return(parsed)
-  }
-  codes <- sort(unique(parsed$iso3c[unmapped]))
-  share <- sum(parsed$population[unmapped]) / sum(parsed$population)
-  cli::cli_inform(c(
-    i = "Dropped {length(codes)} WPP ISO3 code{?s} with no
-         {.field polity_code}: {.val {codes}}.",
-    i = "{round(100 * share, 2)}% of the population in range."
-  ))
-  keep <- which(!unmapped)
-  base <- if (data.table::is.data.table(parsed)) {
-    data.table::copy(parsed)
-  } else {
-    parsed
-  }
-  cols <- lapply(as.list(base), `[`, keep)
-  out <- tibble::new_tibble(cols, nrow = length(keep))
-  whep_carry_access(out, parsed)
-}
-
 .wpp_totals <- function(parsed) {
   keyed <- .ensure_polity_key(parsed)
   if (nrow(keyed) == 0L) {

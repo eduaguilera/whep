@@ -703,14 +703,6 @@ build_io_model <- function(
     whep_carry_access(btd)
 }
 
-.btd_one_polity_mat <- function(sub) {
-  .btd_one_polity_mat_vecs(
-    as.character(sub$polity_code),
-    as.character(sub$partner_polity_code),
-    as.numeric(sub$value)
-  )
-}
-
 .btd_one_polity_mat_vecs <- function(pol, par, vals) {
   pols <- sort(unique(c(pol, par)))
   n <- length(pols)
@@ -1141,18 +1133,6 @@ build_io_model <- function(
 .build_mr_supply <- function(su, dims) {
   sup <- su[!is.na(su$type) & su$type == "supply", , drop = FALSE]
   .build_block_diag_matrix(sup, dims)
-}
-
-# Export prices for one year, used to weight co-product allocation by value.
-.io_prices_for_year <- function(prices, yr) {
-  if (is.null(prices)) {
-    return(NULL)
-  }
-  keep <- !is.na(prices$year) &
-    prices$year == yr &
-    !is.na(prices$element) &
-    prices$element == "export"
-  prices[keep, , drop = FALSE]
 }
 
 # Value-weighted supply matrix: scale each supply quantity by its export price

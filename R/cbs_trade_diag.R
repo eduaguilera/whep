@@ -790,16 +790,6 @@ diagnose_fbs_trade_mechanisms <- function(
   out
 }
 
-.cbs_diag_safe_min <- function(x) {
-  ok <- x[!is.na(x)]
-  if (length(ok) == 0L) NA_real_ else min(ok)
-}
-
-.cbs_diag_safe_max <- function(x) {
-  ok <- x[!is.na(x)]
-  if (length(ok) == 0L) NA_real_ else max(ok)
-}
-
 .cbs_diag_empty_annual <- function(with_old) {
   base <- tibble::tibble(
     item_cbs_code = integer(),
@@ -2275,25 +2265,12 @@ diagnose_fbs_trade_mechanisms <- function(
   )
 }
 
-.cbs_mech_top_pol <- function(pols, vals) {
-  ok <- !is.na(vals) & vals > 0 & !is.na(pols)
-  if (!any(ok)) {
-    return(NA_character_)
-  }
-  pols[ok][which.max(vals[ok])]
-}
-
 .cbs_mech_top_dest <- function(els, shares) {
   ok <- !is.na(shares) & shares > 0
   if (!any(ok)) {
     return("none")
   }
   els[ok][which.max(shares[ok])]
-}
-
-.cbs_mech_safe_mean <- function(x) {
-  ok <- x[is.finite(x)]
-  if (length(ok) == 0L) NA_real_ else mean(ok)
 }
 
 .cbs_mech_wt_mean <- function(val, wt) {
