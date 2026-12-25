@@ -264,3 +264,423 @@ test_that("diagnostic aborts loudly on schema, unit, and argument faults", {
     class = "whep_cbs_trade_diag_unit_mismatch"
   )
 })
+
+# -- Offline fixture tests for diagnose_fbs_trade_mechanisms() (whep#1584) ----
+
+.cbs_mech_fixture_all <- function() {
+  # Six items in one fixture covering all five whep#1584 mechanism classes plus
+  # a balanced control (2633). All volumes are in tonnes.
+  fbs_new <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~item_cbs,                 ~element,     ~value,  ~unit,
+    # 2605 Vegetables-like: 4 polities x 2 years, fresh=1x both sides,
+    # processed=4x import vs 1x export -> processed_import_inflation, food
+    2010L, "AAA-1900-2025", 2605L,          "Vegetables, Other",       "import",     22e6,    "tonnes",
+    2010L, "AAA-1900-2025", 2605L,          "Vegetables, Other",       "food",       22e6,    "tonnes",
+    2010L, "BBB-1900-2025", 2605L,          "Vegetables, Other",       "import",     14e6,    "tonnes",
+    2010L, "BBB-1900-2025", 2605L,          "Vegetables, Other",       "food",       14e6,    "tonnes",
+    2010L, "CCC-1900-2025", 2605L,          "Vegetables, Other",       "import",     16e6,    "tonnes",
+    2010L, "CCC-1900-2025", 2605L,          "Vegetables, Other",       "food",       16e6,    "tonnes",
+    2010L, "CCC-1900-2025", 2605L,          "Vegetables, Other",       "export",     12e6,    "tonnes",
+    2010L, "DDD-1900-2025", 2605L,          "Vegetables, Other",       "export",     16e6,    "tonnes",
+    2011L, "AAA-1900-2025", 2605L,          "Vegetables, Other",       "import",     27e6,    "tonnes",
+    2011L, "AAA-1900-2025", 2605L,          "Vegetables, Other",       "food",       27e6,    "tonnes",
+    2011L, "BBB-1900-2025", 2605L,          "Vegetables, Other",       "import",     20e6,    "tonnes",
+    2011L, "BBB-1900-2025", 2605L,          "Vegetables, Other",       "food",       20e6,    "tonnes",
+    2011L, "CCC-1900-2025", 2605L,          "Vegetables, Other",       "import",     14e6,    "tonnes",
+    2011L, "CCC-1900-2025", 2605L,          "Vegetables, Other",       "food",       14e6,    "tonnes",
+    2011L, "CCC-1900-2025", 2605L,          "Vegetables, Other",       "export",     15e6,    "tonnes",
+    2011L, "DDD-1900-2025", 2605L,          "Vegetables, Other",       "export",     18e6,    "tonnes",
+    # 2532 Cassava-like: 2 starch-inflated importers booking into other_uses
+    # plus a large domestic food producer -> import_excess_non_food
+    2010L, "TWN-1945-2025", 2532L,          "Cassava and products",    "import",     5.7e6,   "tonnes",
+    2010L, "TWN-1945-2025", 2532L,          "Cassava and products",    "other_uses", 5.7e6,   "tonnes",
+    2010L, "MYS-1965-2025", 2532L,          "Cassava and products",    "import",     3.5e6,   "tonnes",
+    2010L, "MYS-1965-2025", 2532L,          "Cassava and products",    "other_uses", 3.46e6,  "tonnes",
+    2010L, "MYS-1965-2025", 2532L,          "Cassava and products",    "food",       0.04e6,  "tonnes",
+    2010L, "CHN-1950-2025", 2532L,          "Cassava and products",    "import",     20.0e6,  "tonnes",
+    2010L, "CHN-1950-2025", 2532L,          "Cassava and products",    "feed",       18.0e6,  "tonnes",
+    2010L, "CHN-1950-2025", 2532L,          "Cassava and products",    "food",       2.0e6,   "tonnes",
+    2010L, "THA-1909-2025", 2532L,          "Cassava and products",    "export",     21.0e6,  "tonnes",
+    2010L, "THA-1909-2025", 2532L,          "Cassava and products",    "food",       30.0e6,  "tonnes",
+    # 2562 Palm-kernel-like: single-polity spike (NGA 95% of imports & jump)
+    2010L, "NGA-1961-2025", 2562L,          "Palm kernels",            "import",     0.515e6, "tonnes",
+    2010L, "NGA-1961-2025", 2562L,          "Palm kernels",            "processing", 0.515e6, "tonnes",
+    2010L, "NGA-1961-2025", 2562L,          "Palm kernels",            "export",     0.010e6, "tonnes",
+    2010L, "PHL-1800-2025", 2562L,          "Palm kernels",            "import",     0.028e6, "tonnes",
+    2010L, "PHL-1800-2025", 2562L,          "Palm kernels",            "processing", 0.028e6, "tonnes",
+    # 2616 Plantain-like: upstream fresh trade itself is 1.5x, 1:1 passthrough
+    2010L, "USA-1959-2025", 2616L,          "Plantains",               "import",     0.30e6,  "tonnes",
+    2010L, "USA-1959-2025", 2616L,          "Plantains",               "food",       0.30e6,  "tonnes",
+    2010L, "NLD-1830-2025", 2616L,          "Plantains",               "import",     0.20e6,  "tonnes",
+    2010L, "NLD-1830-2025", 2616L,          "Plantains",               "food",       0.20e6,  "tonnes",
+    2010L, "ESP-1800-2025", 2616L,          "Plantains",               "import",     0.12e6,  "tonnes",
+    2010L, "ESP-1800-2025", 2616L,          "Plantains",               "food",       0.12e6,  "tonnes",
+    2010L, "COL-1922-2025", 2616L,          "Plantains",               "export",     0.20e6,  "tonnes",
+    2010L, "GTM-1821-2025", 2616L,          "Plantains",               "export",     0.15e6,  "tonnes",
+    # 2518 Sorghum-like: exports > imports because JPN & SUD are absent
+    2010L, "MEX-1848-2025", 2518L,          "Sorghum and products",    "import",     4.6e6,   "tonnes",
+    2010L, "MEX-1848-2025", 2518L,          "Sorghum and products",    "feed",       4.6e6,   "tonnes",
+    2010L, "USA-1959-2025", 2518L,          "Sorghum and products",    "export",     4.5e6,   "tonnes",
+    2010L, "ARG-1902-2025", 2518L,          "Sorghum and products",    "export",     1.8e6,   "tonnes",
+    # 2633 Balanced control
+    2010L, "AAA-1900-2025", 2633L,          "Cocoa Beans",             "import",     2.0e6,   "tonnes",
+    2010L, "AAA-1900-2025", 2633L,          "Cocoa Beans",             "food",       2.0e6,   "tonnes",
+    2010L, "BBB-1900-2025", 2633L,          "Cocoa Beans",             "export",     2.0e6,   "tonnes"
+  )
+
+  fbs_old <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element,     ~value,  ~unit,
+    # 2605 closed in old vintage
+    2010L, "AAA-1900-2025", 2605L,          "import",     10e6,    "tonnes",
+    2010L, "BBB-1900-2025", 2605L,          "import",     8e6,     "tonnes",
+    2010L, "CCC-1900-2025", 2605L,          "import",     10e6,    "tonnes",
+    2010L, "CCC-1900-2025", 2605L,          "export",     12e6,    "tonnes",
+    2010L, "DDD-1900-2025", 2605L,          "export",     16e6,    "tonnes",
+    # 2532: CHN unchanged (jump = 0); TWN & MYS jumped ~4x in new
+    2010L, "TWN-1945-2025", 2532L,          "import",     1.2e6,   "tonnes",
+    2010L, "MYS-1965-2025", 2532L,          "import",     0.9e6,   "tonnes",
+    2010L, "CHN-1950-2025", 2532L,          "import",     20.0e6,  "tonnes",
+    2010L, "THA-1909-2025", 2532L,          "export",     21.0e6,  "tonnes",
+    # 2562: NGA was only 15 kt in old
+    2010L, "NGA-1961-2025", 2562L,          "import",     0.015e6, "tonnes",
+    2010L, "NGA-1961-2025", 2562L,          "export",     0.010e6, "tonnes",
+    2010L, "PHL-1800-2025", 2562L,          "import",     0.005e6, "tonnes",
+    # 2616: same as new on imports; PER had 0.09 Mt export
+    2010L, "USA-1959-2025", 2616L,          "import",     0.30e6,  "tonnes",
+    2010L, "NLD-1830-2025", 2616L,          "import",     0.20e6,  "tonnes",
+    2010L, "ESP-1800-2025", 2616L,          "import",     0.12e6,  "tonnes",
+    2010L, "COL-1922-2025", 2616L,          "export",     0.20e6,  "tonnes",
+    2010L, "GTM-1821-2025", 2616L,          "export",     0.15e6,  "tonnes",
+    2010L, "PER-1942-2025", 2616L,          "export",     0.09e6,  "tonnes",
+    # 2518: JPN (1.6 Mt) and SUD (0.44 Mt) present in old, absent in new!
+    2010L, "MEX-1848-2025", 2518L,          "import",     4.6e6,   "tonnes",
+    2010L, "JPN-1952-2025", 2518L,          "import",     1.6e6,   "tonnes",
+    2010L, "SUD-1956-2011", 2518L,          "import",     0.44e6,  "tonnes",
+    2010L, "USA-1959-2025", 2518L,          "export",     4.5e6,   "tonnes",
+    2010L, "ARG-1902-2025", 2518L,          "export",     1.8e6,   "tonnes"
+  )
+
+  trade_totals <- tibble::tribble(
+    ~year, ~polity_code,    ~item_trade_code, ~element, ~value,  ~unit,
+    # 2605: fresh (358) passes 1x both sides; processed (471) passes 4x imp vs 1x exp
+    2010L, "AAA-1900-2025", 358L,             "import", 6e6,     "tonnes",
+    2010L, "AAA-1900-2025", 471L,             "import", 4e6,     "tonnes",
+    2010L, "BBB-1900-2025", 358L,             "import", 6e6,     "tonnes",
+    2010L, "BBB-1900-2025", 471L,             "import", 2e6,     "tonnes",
+    2010L, "CCC-1900-2025", 358L,             "import", 8e6,     "tonnes",
+    2010L, "CCC-1900-2025", 471L,             "import", 2e6,     "tonnes",
+    2010L, "CCC-1900-2025", 358L,             "export", 8e6,     "tonnes",
+    2010L, "CCC-1900-2025", 471L,             "export", 4e6,     "tonnes",
+    2010L, "DDD-1900-2025", 358L,             "export", 12e6,    "tonnes",
+    2010L, "DDD-1900-2025", 471L,             "export", 4e6,     "tonnes",
+    2011L, "AAA-1900-2025", 358L,             "import", 7e6,     "tonnes",
+    2011L, "AAA-1900-2025", 471L,             "import", 5e6,     "tonnes",
+    2011L, "BBB-1900-2025", 358L,             "import", 4e6,     "tonnes",
+    2011L, "BBB-1900-2025", 471L,             "import", 4e6,     "tonnes",
+    2011L, "CCC-1900-2025", 358L,             "import", 10e6,    "tonnes",
+    2011L, "CCC-1900-2025", 471L,             "import", 1e6,     "tonnes",
+    2011L, "CCC-1900-2025", 358L,             "export", 9e6,     "tonnes",
+    2011L, "CCC-1900-2025", 471L,             "export", 6e6,     "tonnes",
+    2011L, "DDD-1900-2025", 358L,             "export", 14e6,    "tonnes",
+    2011L, "DDD-1900-2025", 471L,             "export", 4e6,     "tonnes",
+    # 2532 Cassava starch (129) & dry (128)
+    2010L, "TWN-1945-2025", 129L,             "import", 0.29e6,  "tonnes",
+    2010L, "MYS-1965-2025", 129L,             "import", 0.18e6,  "tonnes",
+    2010L, "CHN-1950-2025", 128L,             "import", 6.50e6,  "tonnes",
+    2010L, "THA-1909-2025", 128L,             "export", 6.50e6,  "tonnes",
+    2010L, "THA-1909-2025", 129L,             "export", 0.47e6,  "tonnes",
+    # 2616 Plantains (489): raw itself is 0.62 vs 0.44 Mt (1.41x)
+    2010L, "USA-1959-2025", 489L,             "import", 0.30e6,  "tonnes",
+    2010L, "NLD-1830-2025", 489L,             "import", 0.20e6,  "tonnes",
+    2010L, "ESP-1800-2025", 489L,             "import", 0.12e6,  "tonnes",
+    2010L, "COL-1922-2025", 489L,             "export", 0.20e6,  "tonnes",
+    2010L, "GTM-1821-2025", 489L,             "export", 0.15e6,  "tonnes",
+    2010L, "PER-1942-2025", 489L,             "export", 0.09e6,  "tonnes",
+    # 2518 Sorghum (83): raw closes tightly (6.64 vs 6.30 Mt)
+    2010L, "MEX-1848-2025", 83L,              "import", 4.60e6,  "tonnes",
+    2010L, "JPN-1952-2025", 83L,              "import", 1.60e6,  "tonnes",
+    2010L, "SUD-1956-2011", 83L,              "import", 0.44e6,  "tonnes",
+    2010L, "USA-1959-2025", 83L,              "export", 4.50e6,  "tonnes",
+    2010L, "ARG-1902-2025", 83L,              "export", 1.80e6,  "tonnes"
+  )
+
+  trade_map <- tibble::tribble(
+    ~item_cbs_code, ~item_trade_code, ~trade_class,
+    2605L,          358L,             "fresh",
+    2605L,          471L,             "processed",
+    2532L,          128L,             "starch_derived",
+    2532L,          129L,             "starch_derived",
+    2616L,          489L,             "fresh",
+    2518L,          83L,              "fresh"
+  )
+
+  list(
+    fbs_new = fbs_new,
+    fbs_old = fbs_old,
+    trade_totals = trade_totals,
+    trade_map = trade_map
+  )
+}
+
+test_that("diagnose_fbs_trade_mechanisms classifies all five mechanisms", {
+  fx <- .cbs_mech_fixture_all()
+  res <- whep::diagnose_fbs_trade_mechanisms(
+    fbs_new = fx$fbs_new,
+    fbs_old = fx$fbs_old,
+    trade_totals = fx$trade_totals,
+    trade_map = fx$trade_map
+  )
+
+  expect_named(res, c("summary", "polities", "trade_classes", "destinies"))
+  s <- res$summary
+  mech <- stats::setNames(s$mechanism, as.character(s$item_cbs_code))
+
+  expect_equal(mech[["2605"]], "processed_import_inflation")
+  expect_equal(mech[["2532"]], "import_excess_non_food")
+  expect_equal(mech[["2562"]], "single_country_spike")
+  expect_equal(mech[["2616"]], "import_excess_fresh_asymmetry")
+  expect_equal(mech[["2518"]], "export_excess")
+  expect_equal(mech[["2633"]], "balanced")
+
+  # 2605: exact recovery of fresh=1x both sides & processed=4x vs 1x
+  veg_row <- s[s$item_cbs_code == 2605L, ]
+  expect_equal(veg_row$fresh_import_factor, 1, tolerance = 1e-6)
+  expect_equal(veg_row$fresh_export_factor, 1, tolerance = 1e-6)
+  expect_equal(veg_row$processed_import_factor, 4, tolerance = 1e-6)
+  expect_equal(veg_row$processed_export_factor, 1, tolerance = 1e-6)
+  expect_equal(veg_row$fd_fresh_factor_ratio, 1, tolerance = 1e-6)
+  expect_equal(veg_row$fd_proc_factor_ratio, 4, tolerance = 1e-6)
+  expect_equal(veg_row$dominant_destiny, "food")
+
+  # 2532: importer-weighted non-food share reflects TWN/MYS other_uses (>99%),
+  # not THA's 30 Mt domestic food
+  cas_row <- s[s$item_cbs_code == 2532L, ]
+  expect_gt(cas_row$non_food_share, 0.98)
+  expect_equal(cas_row$dominant_destiny, "other_uses")
+  expect_equal(cas_row$top_polity_code, "TWN-1945-2025")
+
+  # 2562: NGA dominates both total imports and overlap jump (>94%)
+  pk_row <- s[s$item_cbs_code == 2562L, ]
+  expect_gt(pk_row$top_import_share, 0.94)
+  expect_gt(pk_row$top_jump_share, 0.94)
+  expect_equal(pk_row$top_polity_code, "NGA-1961-2025")
+  expect_equal(pk_row$dominant_destiny, "processing")
+
+  # 2616: raw fresh trade itself is >1.4x and PER missing export gap is surfaced
+  pl_row <- s[s$item_cbs_code == 2616L, ]
+  expect_equal(pl_row$raw_pooled_ratio, 0.62 / 0.44, tolerance = 1e-6)
+  expect_equal(pl_row$missing_polity_export_gap, 0.09e6)
+
+  # 2518: missing polities (JPN 1.6 Mt + SUD 0.44 Mt) account for 2.04 Mt gap
+  sg_row <- s[s$item_cbs_code == 2518L, ]
+  expect_equal(sg_row$missing_polity_import_gap, 2.04e6)
+  expect_equal(sg_row$top_polity_code, "JPN-1952-2025")
+  absent_sg <- dplyr::filter(
+    res$polities,
+    .data$item_cbs_code == 2518L,
+    !.data$in_fbs_new
+  )
+  expect_setequal(absent_sg$polity_code, c("JPN-1952-2025", "SUD-1956-2011"))
+
+  if (requireNamespace("pointblank", quietly = TRUE)) {
+    pointblank::expect_col_exists(s, "mechanism")
+    pointblank::expect_col_exists(res$polities, "polity_code")
+    pointblank::expect_col_vals_not_null(s, "mechanism")
+    pointblank::expect_col_vals_in_set(
+      s,
+      "mechanism",
+      c(
+        "balanced",
+        "export_excess",
+        "single_country_spike",
+        "import_excess_non_food",
+        "import_excess_fresh_asymmetry",
+        "processed_import_inflation",
+        "import_excess_unclassified"
+      )
+    )
+  }
+})
+
+test_that("first-difference de-confounding resolves cross-sectional fresh bias", {
+  # Build a 2-year fixture where fresh and processed are correlated across
+  # countries in levels, while year-to-year changes move independently with
+  # true factors fresh = 1x (both sides) and processed = 5x import vs 1x export.
+  tr <- tibble::tribble(
+    ~year, ~polity_code,    ~item_trade_code, ~element, ~value,
+    2010L, "AAA-1900-2025", 358L,             "import", 100,
+    2010L, "AAA-1900-2025", 471L,             "import", 50,
+    2010L, "BBB-1900-2025", 358L,             "import", 200,
+    2010L, "BBB-1900-2025", 471L,             "import", 100,
+    2010L, "CCC-1900-2025", 358L,             "import", 300,
+    2010L, "CCC-1900-2025", 471L,             "import", 150,
+    2011L, "AAA-1900-2025", 358L,             "import", 140,
+    2011L, "AAA-1900-2025", 471L,             "import", 50,
+    2011L, "BBB-1900-2025", 358L,             "import", 200,
+    2011L, "BBB-1900-2025", 471L,             "import", 130,
+    2011L, "CCC-1900-2025", 358L,             "import", 320,
+    2011L, "CCC-1900-2025", 471L,             "import", 170,
+    2010L, "DDD-1900-2025", 358L,             "export", 300,
+    2010L, "DDD-1900-2025", 471L,             "export", 150,
+    2010L, "EEE-1900-2025", 358L,             "export", 300,
+    2010L, "EEE-1900-2025", 471L,             "export", 150,
+    2011L, "DDD-1900-2025", 358L,             "export", 340,
+    2011L, "DDD-1900-2025", 471L,             "export", 150,
+    2011L, "EEE-1900-2025", 358L,             "export", 320,
+    2011L, "EEE-1900-2025", 471L,             "export", 200
+  )
+  fbs <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value,
+    2010L, "AAA-1900-2025", 2605L,          "import", 100 + 5 * 50,
+    2010L, "AAA-1900-2025", 2605L,          "food",   350,
+    2010L, "BBB-1900-2025", 2605L,          "import", 200 + 5 * 100,
+    2010L, "BBB-1900-2025", 2605L,          "food",   700,
+    2010L, "CCC-1900-2025", 2605L,          "import", 300 + 5 * 150,
+    2010L, "CCC-1900-2025", 2605L,          "food",   1050,
+    2011L, "AAA-1900-2025", 2605L,          "import", 140 + 5 * 50,
+    2011L, "AAA-1900-2025", 2605L,          "food",   390,
+    2011L, "BBB-1900-2025", 2605L,          "import", 200 + 5 * 130,
+    2011L, "BBB-1900-2025", 2605L,          "food",   850,
+    2011L, "CCC-1900-2025", 2605L,          "import", 320 + 5 * 170,
+    2011L, "CCC-1900-2025", 2605L,          "food",   1170,
+    2010L, "DDD-1900-2025", 2605L,          "export", 300 + 150,
+    2010L, "EEE-1900-2025", 2605L,          "export", 300 + 150,
+    2011L, "DDD-1900-2025", 2605L,          "export", 340 + 150,
+    2011L, "EEE-1900-2025", 2605L,          "export", 320 + 200
+  )
+  tmap <- tibble::tribble(
+    ~item_cbs_code, ~item_trade_code, ~trade_class,
+    2605L,          358L,             "fresh",
+    2605L,          471L,             "processed"
+  )
+
+  res <- whep::diagnose_fbs_trade_mechanisms(
+    fbs_new = fbs,
+    trade_totals = tr,
+    trade_map = tmap,
+    options = list(excess_threshold = 0, spike_share = 0.80)
+  )
+  s <- res$summary
+  expect_equal(s$mechanism, "processed_import_inflation")
+  expect_equal(s$fd_fresh_factor_ratio, 1, tolerance = 1e-6)
+  expect_equal(s$fd_proc_factor_ratio, 5, tolerance = 1e-6)
+})
+
+test_that("reporting_polity_code, default trade_map, options$items, and empty inputs work", {
+  fx <- .cbs_mech_fixture_all()
+  fn_rep <- dplyr::rename(fx$fbs_new, reporting_polity_code = "polity_code")
+  tr_rep <- dplyr::rename(
+    fx$trade_totals,
+    reporting_polity_code = "polity_code"
+  )
+
+  # Default trade_map built from cbs_trade_codes + items filter
+  res <- whep::diagnose_fbs_trade_mechanisms(
+    fbs_new = fn_rep,
+    trade_totals = tr_rep,
+    options = list(items = c(2518L, 2616L))
+  )
+  expect_setequal(res$summary$item_cbs_code, c(2518L, 2616L))
+  expect_true("polity_code" %in% names(res$polities))
+  expect_equal(
+    res$summary$mechanism[res$summary$item_cbs_code == 2518L],
+    "export_excess"
+  )
+  expect_equal(
+    res$summary$mechanism[res$summary$item_cbs_code == 2616L],
+    "import_excess_fresh_asymmetry"
+  )
+
+  # Unclassified import excess when no trade_totals, balanced spread, food
+  uncl <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value,
+    2010L, "AAA-1900-2025", 2605L,          "import", 3e6,
+    2010L, "AAA-1900-2025", 2605L,          "food",   3e6,
+    2010L, "BBB-1900-2025", 2605L,          "import", 3e6,
+    2010L, "BBB-1900-2025", 2605L,          "food",   3e6,
+    2010L, "CCC-1900-2025", 2605L,          "import", 3e6,
+    2010L, "CCC-1900-2025", 2605L,          "food",   3e6,
+    2010L, "DDD-1900-2025", 2605L,          "export", 4e6
+  )
+  res_u <- whep::diagnose_fbs_trade_mechanisms(uncl)
+  expect_equal(res_u$summary$mechanism, "import_excess_unclassified")
+
+  # Empty inputs return typed zero-row frames with zero warnings
+  empty_fbs <- fx$fbs_new[0L, ]
+  empty_tr <- fx$trade_totals[0L, ]
+  expect_no_warning(
+    res_e <- whep::diagnose_fbs_trade_mechanisms(
+      fbs_new = empty_fbs,
+      fbs_old = empty_fbs,
+      trade_totals = empty_tr,
+      trade_map = fx$trade_map
+    )
+  )
+  expect_equal(nrow(res_e$summary), 0L)
+  expect_equal(nrow(res_e$polities), 0L)
+  expect_equal(nrow(res_e$trade_classes), 0L)
+  expect_equal(nrow(res_e$destinies), 0L)
+  expect_true(all(c("mechanism", "top_polity_code") %in% names(res_e$summary)))
+  expect_true("import_over_raw" %in% names(res_e$polities))
+})
+
+test_that("diagnose_fbs_trade_mechanisms aborts on missing cols and bad args", {
+  fx <- .cbs_mech_fixture_all()
+
+  expect_error(
+    whep::diagnose_fbs_trade_mechanisms(
+      dplyr::select(fx$fbs_new, -"polity_code")
+    ),
+    class = "whep_cbs_trade_diag_missing_cols"
+  )
+  expect_error(
+    whep::diagnose_fbs_trade_mechanisms(
+      fx$fbs_new,
+      trade_totals = dplyr::select(fx$trade_totals, -"item_trade_code")
+    ),
+    class = "whep_cbs_trade_diag_missing_cols"
+  )
+  expect_error(
+    whep::diagnose_fbs_trade_mechanisms(
+      fx$fbs_new,
+      trade_totals = fx$trade_totals,
+      trade_map = dplyr::select(fx$trade_map, -"trade_class")
+    ),
+    class = "whep_cbs_trade_diag_missing_cols"
+  )
+  expect_error(
+    whep::diagnose_fbs_trade_mechanisms(
+      fx$fbs_new,
+      trade_totals = dplyr::mutate(fx$trade_totals, unit = "1000 t")
+    ),
+    class = "whep_cbs_trade_diag_unit_mismatch"
+  )
+  expect_error(
+    whep::diagnose_fbs_trade_mechanisms(
+      fx$fbs_new,
+      options = list(unknown_knob = 1)
+    ),
+    class = "whep_cbs_trade_diag_invalid_arg"
+  )
+  expect_error(
+    whep::diagnose_fbs_trade_mechanisms(
+      fx$fbs_new,
+      options = list(spike_share = 0)
+    ),
+    class = "whep_cbs_trade_diag_invalid_arg"
+  )
+  expect_error(
+    whep::diagnose_fbs_trade_mechanisms(
+      fx$fbs_new,
+      options = list(factor_ratio = 0.8)
+    ),
+    class = "whep_cbs_trade_diag_invalid_arg"
+  )
+  expect_error(
+    whep::diagnose_fbs_trade_mechanisms(
+      fx$fbs_new,
+      trade_totals = "not_a_df"
+    ),
+    class = "whep_cbs_trade_diag_invalid_arg"
+  )
+})
