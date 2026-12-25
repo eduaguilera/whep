@@ -2713,3 +2713,321 @@ testthat::test_that("inst/scripts/run_nitrogen_balance.R wires retained_n_pool p
   testthat::expect_match(src, ".nbd_write_retained_pool", fixed = TRUE)
   testthat::expect_match(src, "initial_retained_pool", fixed = TRUE)
 })
+
+# -- Opt-in shared regime_ratio control (#1537) ------------------------------
+
+testthat::test_that(".nbd_regime_ratio_policy and .nbd_uncovered_ratio_policy default cleanly and validate (#1537)", {
+  testthat::expect_identical(whep:::.nbd_regime_ratio_policy(""), "separate")
+  testthat::expect_identical(
+    whep:::.nbd_regime_ratio_policy("separate"),
+    "separate"
+  )
+  testthat::expect_identical(
+    whep:::.nbd_regime_ratio_policy("shared_from_carbon"),
+    "shared_from_carbon"
+  )
+  testthat::expect_error(
+    whep:::.nbd_regime_ratio_policy("bogus"),
+    "WHEP_NBD_SHARED_RATIO"
+  )
+
+  testthat::expect_identical(
+    whep:::.nbd_uncovered_ratio_policy(""),
+    "area_split"
+  )
+  testthat::expect_identical(
+    whep:::.nbd_uncovered_ratio_policy("area_split"),
+    "area_split"
+  )
+  testthat::expect_identical(
+    whep:::.nbd_uncovered_ratio_policy("abort"),
+    "abort"
+  )
+  testthat::expect_error(
+    whep:::.nbd_uncovered_ratio_policy("guess"),
+    "WHEP_NBD_UNCOVERED_RATIO"
+  )
+  testthat::expect_true(
+    "whep_regime_ratio_uncovered" %in% whep:::.nbd_fatal_error_classes()
+  )
+})
+
+testthat::test_that("march identity and carbon cache record regime_ratio_policy and refuse mixing (#1537)", {
+  root <- withr::local_tempdir()
+  tree <- list(
+    sha = strrep("f", 40L),
+    clean = TRUE,
+    diff_sha256 = NA_character_
+  )
+  base_cfg <- list(
+    resolution = "grid",
+    loss_methods = list(
+      nh3 = "ipcc",
+      n2o = "ipcc2019",
+      leaching = "ipcc_fracleach",
+      regime = "yield_split"
+    ),
+    unsupported_fertilizer = "drop",
+    human_n_basis = "total",
+    manure_method = "livestock_intake",
+    cell_support = "year_aware",
+    component_policy = "pool_missing",
+    skip_heavy = FALSE
+  )
+
+  id_sep <- whep:::.nbd_driver_march_identity(base_cfg, whep_state = tree)
+  testthat::expect_identical(id_sep$options$regime_ratio_policy, "separate")
+  testthat::expect_identical(id_sep$options$uncovered_ratio, "area_split")
+
+  id_shared <- whep:::.nbd_driver_march_identity(
+    utils::modifyList(
+      base_cfg,
+      list(
+        regime_ratio_policy = "shared_from_carbon",
+        uncovered_ratio = "abort"
+      )
+    ),
+    whep_state = tree
+  )
+  testthat::expect_identical(
+    id_shared$options$regime_ratio_policy,
+    "shared_from_carbon"
+  )
+  testthat::expect_identical(id_shared$options$uncovered_ratio, "abort")
+
+  bal <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    year = 2010L,
+    n_input_std_t = 10
+  )
+  rep <- whep:::.nbd_stage_row("nitrogen_balance", "ok", 0.1, 1L, NA_character_)
+  whep:::.nbd_write_march_year(root, 2010L, bal, rep, id_sep)
+  testthat::expect_true(whep:::.nbd_march_has_year(root, 2010L, id_sep))
+  testthat::expect_error(
+    whep:::.nbd_march_has_year(root, 2010L, id_shared),
+    class = "whep_nbd_march_incompatible"
+  )
+
+  # Invalid policy values abort cleanly.
+  testthat::expect_error(
+    whep:::.nbd_driver_march_identity(
+      utils::modifyList(base_cfg, list(regime_ratio_policy = "invalid")),
+      whep_state = tree
+    ),
+    "regime_ratio_policy"
+  )
+  testthat::expect_error(
+    whep:::.nbd_driver_march_identity(
+      utils::modifyList(base_cfg, list(uncovered_ratio = "invalid")),
+      whep_state = tree
+    ),
+    "uncovered_ratio"
+  )
+})
+
+testthat::test_that("shared_from_carbon builds one ratio table and forwards identical tables to both chains (#1537)", {
+  cb_dir <- withr::local_tempdir()
+  tree <- list(
+    sha = strrep("c", 40L),
+    clean = TRUE,
+    diff_sha256 = NA_character_
+  )
+  mock_grid <- tibble::tibble(
+    lon = c(0.25, 0.75),
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    cell_area_frac = 1
+  )
+  mock_crops <- function(years, country_grid, engine_inputs = NULL) {
+    tibble::tibble(
+      lon = c(0.25, 0.75),
+      lat = 40.25,
+      polity_code = "ESP-1800-2025",
+      item_prod_code = 15L,
+      year = as.integer(years[[1L]]),
+      rainfed_ha = c(60, 40),
+      irrigated_ha = c(40, 10)
+    )
+  }
+  ratio_calls <- 0L
+  seen_caches <- list()
+  mock_ratio <- function(cells, run_dir = NULL, data = NULL, example = FALSE) {
+    ratio_calls <<- ratio_calls + 1L
+    seen_caches[[ratio_calls]] <<- data$cache
+    dplyr::distinct(
+      cells,
+      .data$lon,
+      .data$lat,
+      .data$polity_code,
+      .data$item_prod_code,
+      .data$year
+    ) |>
+      dplyr::mutate(ratio_unbounded = 1.4 + 0.1 * (.data$year - 2009L))
+  }
+
+  testthat::local_mocked_bindings(
+    .sci_read_country_grid = function(geographic_key = "polity") mock_grid,
+    .sci_engine_crops = mock_crops,
+    build_regime_yield_ratio = mock_ratio,
+    .package = "whep"
+  )
+
+  shared <- whep:::.nbd_build_shared_regime_ratio(2009:2010)
+  testthat::expect_identical(ratio_calls, 2L)
+  testthat::expect_true(is.environment(seen_caches[[1L]]))
+  testthat::expect_identical(seen_caches[[1L]], seen_caches[[2L]])
+  testthat::expect_identical(sort(unique(shared$year)), 2009L:2010L)
+
+  # Slicing preserves identical() on single-year tables and slices multi-year.
+  shared_2010 <- whep:::.nbd_slice_regime_ratio(shared, 2010L)
+  testthat::expect_identical(unique(shared_2010$year), 2010L)
+  testthat::expect_identical(
+    whep:::.nbd_slice_regime_ratio(shared_2010, 2010L),
+    shared_2010
+  )
+  testthat::expect_null(whep:::.nbd_slice_regime_ratio(NULL, 2010L))
+
+  # Forwarding through carbon continuous march + nitrogen balance data gives
+  # BOTH chains the exact same regime_ratio table.
+  carbon_seen_data <- NULL
+  carbon_seen_groups <- NULL
+  testthat::local_mocked_bindings(
+    build_carbon_balance = function(
+      resolution,
+      years,
+      method_grazing,
+      output_dir = NULL,
+      data = list(),
+      crop_groups = list()
+    ) {
+      carbon_seen_data <<- data
+      carbon_seen_groups <<- crop_groups
+      tibble::tibble(
+        lon = 0.25,
+        lat = 40.25,
+        polity_code = "ESP-1800-2025",
+        year = as.integer(years),
+        land_use = "cropland",
+        son_change_kgn_ha = 1.0,
+        area_ha = 100
+      )
+    },
+    .package = "whep"
+  )
+
+  # Default "separate" + "area_split" passes no regime_ratio and default args.
+  sep_dir <- file.path(cb_dir, "sep")
+  whep:::.nbd_ensure_continuous_carbon(
+    years = 2010L,
+    carbon_dir = sep_dir,
+    spinup_years = 1L,
+    whep_state = tree
+  )
+  testthat::expect_null(carbon_seen_data$regime_ratio)
+  testthat::expect_identical(carbon_seen_groups, list())
+  sep_nbd <- whep:::.nbd_balance_data(
+    list(cell_polity = mock_grid),
+    n_inputs = tibble::tibble(year = 2010L)
+  )
+  testthat::expect_false("regime_ratio" %in% names(sep_nbd))
+
+  # Reusing a "separate" cache under "shared_from_carbon" aborts loudly.
+  testthat::expect_error(
+    whep:::.nbd_ensure_continuous_carbon(
+      years = 2010L,
+      carbon_dir = sep_dir,
+      spinup_years = 1L,
+      whep_state = tree,
+      regime_ratio = shared,
+      regime_ratio_policy = "shared_from_carbon",
+      uncovered_ratio = "abort"
+    ),
+    class = "whep_nbd_carbon_cache_mismatch"
+  )
+
+  # shared_from_carbon with NULL regime_ratio refuses to stamp a fake shared build.
+  testthat::expect_error(
+    whep:::.nbd_ensure_continuous_carbon(
+      years = 2010L,
+      carbon_dir = file.path(cb_dir, "missing_ratio"),
+      spinup_years = 1L,
+      whep_state = tree,
+      regime_ratio = NULL,
+      regime_ratio_policy = "shared_from_carbon"
+    ),
+    class = "whep_nbd_shared_ratio_missing"
+  )
+
+  # Opt-in "shared_from_carbon" delivers identical ratio table to carbon and
+  # nitrogen chains (and forwards uncovered_ratio = "abort").
+  sh_dir <- file.path(cb_dir, "shared")
+  whep:::.nbd_ensure_continuous_carbon(
+    years = 2010L,
+    carbon_dir = sh_dir,
+    spinup_years = 1L,
+    whep_state = tree,
+    regime_ratio = shared,
+    regime_ratio_policy = "shared_from_carbon",
+    uncovered_ratio = "abort"
+  )
+  testthat::expect_identical(carbon_seen_data$regime_ratio, shared)
+  testthat::expect_identical(
+    carbon_seen_groups,
+    list(uncovered_ratio = "abort")
+  )
+
+  n_data <- whep:::.nbd_balance_data(
+    list(cell_polity = mock_grid),
+    n_inputs = tibble::tibble(year = 2010L),
+    regime_ratio = whep:::.nbd_slice_regime_ratio(shared, 2010L)
+  )
+  carbon_2010 <- dplyr::filter(
+    carbon_seen_data$regime_ratio,
+    .data$year == 2010L
+  )
+  testthat::expect_identical(n_data$regime_ratio, carbon_2010)
+  diag_same <- whep::diagnose_regime_ratio_divergence(
+    carbon_2010,
+    n_data$regime_ratio
+  )
+  testthat::expect_identical(diag_same$summary$n_divergent, 0L)
+  testthat::expect_equal(diag_same$summary$max_abs_diff, 0)
+
+  # Rolling 30-year mode also forwards identical regime_ratio & uncovered_ratio.
+  carbon_seen_data <- NULL
+  carbon_seen_groups <- NULL
+  whep:::.nbd_build_carbon_year(
+    year = 2010L,
+    mode = "rolling_30yr",
+    spinup_years = 1L,
+    regime_ratio = shared,
+    uncovered_ratio = "abort"
+  )
+  testthat::expect_identical(carbon_seen_data$regime_ratio, shared)
+  testthat::expect_identical(
+    carbon_seen_groups,
+    list(uncovered_ratio = "abort")
+  )
+})
+
+testthat::test_that("inst/scripts/run_nitrogen_balance.R wires WHEP_NBD_SHARED_RATIO and WHEP_NBD_UNCOVERED_RATIO (#1537)", {
+  script <- testthat::test_path(
+    "..",
+    "..",
+    "inst",
+    "scripts",
+    "run_nitrogen_balance.R"
+  )
+  testthat::skip_if_not(file.exists(script), "inst/scripts absent in tarball")
+  exprs <- parse(file = script)
+  testthat::expect_gt(length(exprs), 0L)
+  src <- paste(readLines(script, warn = FALSE), collapse = "\n")
+  testthat::expect_match(src, "WHEP_NBD_SHARED_RATIO", fixed = TRUE)
+  testthat::expect_match(src, "WHEP_NBD_UNCOVERED_RATIO", fixed = TRUE)
+  testthat::expect_match(src, ".nbd_regime_ratio_policy", fixed = TRUE)
+  testthat::expect_match(src, ".nbd_uncovered_ratio_policy", fixed = TRUE)
+  testthat::expect_match(src, ".nbd_build_shared_regime_ratio", fixed = TRUE)
+  testthat::expect_match(src, ".nbd_slice_regime_ratio", fixed = TRUE)
+})

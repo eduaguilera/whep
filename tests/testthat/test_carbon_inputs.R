@@ -1694,3 +1694,93 @@ testthat::test_that("build_carbon_inputs yield_split runs natively on polity_cod
   testthat::expect_true("polity_code" %in% names(empty_cls))
   testthat::expect_false("area_code" %in% names(empty_cls))
 })
+
+# -- Opt-in uncovered_ratio guard (#1537) ------------------------------------
+
+testthat::test_that("crop_groups$uncovered_ratio defaults to area_split and aborts loudly when requested (#1537)", {
+  testthat::expect_identical(
+    whep:::.ci_group_config()$uncovered_ratio,
+    "area_split"
+  )
+  testthat::expect_identical(
+    whep:::.ci_group_config(list(uncovered_ratio = "abort"))$uncovered_ratio,
+    "abort"
+  )
+  testthat::expect_error(
+    whep:::.ci_group_config(list(uncovered_ratio = "guess")),
+    "crop_groups"
+  )
+
+  # Drop wheat at 0.25 (dual-regime) from the supplied ratio table.
+  data_gap <- .rs_carbon_data(.rs_ratio()[-1, ])
+
+  # Default (omitted) and explicit uncovered_ratio = "area_split" are
+  # bit-for-bit identical and stamp "no_ratio".
+  out_default <- suppressMessages(whep::build_carbon_inputs(
+    data = data_gap,
+    crop_groups = list(method = "rotation_groups", regime = "yield_split")
+  ))
+  out_explicit <- suppressMessages(whep::build_carbon_inputs(
+    data = data_gap,
+    crop_groups = list(
+      method = "rotation_groups",
+      regime = "yield_split",
+      uncovered_ratio = "area_split"
+    )
+  ))
+  testthat::expect_identical(out_explicit, out_default)
+  testthat::expect_true(any(grepl("no_ratio", out_default$method_regime_split)))
+
+  # uncovered_ratio = "abort" fails loudly naming the uncovered key.
+  err <- testthat::expect_error(
+    suppressMessages(whep::build_carbon_inputs(
+      data = data_gap,
+      crop_groups = list(
+        method = "rotation_groups",
+        regime = "yield_split",
+        uncovered_ratio = "abort"
+      )
+    )),
+    class = "whep_regime_ratio_uncovered"
+  )
+  testthat::expect_match(conditionMessage(err), "ESP-1975-2025|ESP-1800-2025")
+  testthat::expect_match(conditionMessage(err), "15")
+  testthat::expect_match(conditionMessage(err), "2010")
+  testthat::expect_match(conditionMessage(err), "0\\.25")
+
+  # When all dual-regime cells are covered (olives at 0.25 is rainfed-only and
+  # absent from .rs_ratio()), uncovered_ratio = "abort" succeeds identically to
+  # default.
+  data_full <- .rs_carbon_data(.rs_ratio())
+  out_full_default <- suppressMessages(whep::build_carbon_inputs(
+    data = data_full,
+    crop_groups = list(method = "rotation_groups", regime = "yield_split")
+  ))
+  out_full_abort <- suppressMessages(whep::build_carbon_inputs(
+    data = data_full,
+    crop_groups = list(
+      method = "rotation_groups",
+      regime = "yield_split",
+      uncovered_ratio = "abort"
+    )
+  ))
+  testthat::expect_identical(out_full_abort, out_full_default)
+
+  # Under regime = "area_split", ratios are unused so uncovered_ratio = "abort"
+  # does not abort.
+  out_area <- suppressMessages(whep::build_carbon_inputs(
+    data = data_gap,
+    crop_groups = list(
+      method = "rotation_groups",
+      regime = "area_split",
+      uncovered_ratio = "abort"
+    )
+  ))
+  testthat::expect_identical(
+    out_area,
+    suppressMessages(whep::build_carbon_inputs(
+      data = data_gap,
+      crop_groups = list(method = "rotation_groups", regime = "area_split")
+    ))
+  )
+})

@@ -87,7 +87,13 @@
 #'   through the years of the balance on each key without its year) and
 #'   `regime`, how each grid
 #'   row is split into a rainfed and an irrigated part (see Details):
-#'   `"yield_split"` (default), `"area_split"` or `"none"`. The IPCC 2019
+#'   `"yield_split"` (default), `"area_split"` or `"none"`, and
+#'   `uncovered_ratio`, what to do under `regime = "yield_split"` when a
+#'   dual-regime cell-crop-year has no matching ratio in `data$regime_ratio`
+#'   (or `ratio_unbounded` is `NA`): `"area_split"` (default, falls back to
+#'   the area share and stamps `method_regime_split = "no_ratio"`) or
+#'   `"abort"` (aborts with `whep_regime_ratio_uncovered` naming the
+#'   uncovered keys; ignored when `regime != "yield_split"`). The IPCC 2019
 #'   wet/dry methods read `moisture_regime` from the driver tables in `data`.
 #' @param resolution `"grid"` (default) or `"polity"`, as in
 #'   [build_n_inputs()]; `"polity"` sums every term (and re-derives every
@@ -255,6 +261,8 @@
 #'   (`method_moisture_regime`) and `climate_fill_km`,
 #'   `method_regime`
 #'   and `method_regime_split` when the split ran (`"yield_ratio"`;
+#'   `"no_ratio"` where a dual-regime cell-crop-year had known production but
+#'   no matching yield ratio and fell back to the area share;
 #'   `"area_no_production"` where the crop's production could not be
 #'   expressed in fresh weight and the area share was used for everything;
 #'   `"regime_shares"` for shares supplied as `data$regime_shares`; or
@@ -441,7 +449,13 @@ build_nitrogen_balance <- function(
   data$.polity_validity <- polity_validity
   data$ag_land_support <- .ni_resolve_land_support(data, years = NULL)
   key <- .nb_key(resolution)
-  data <- .nb_attach_regime_layer(data, key, resolution, m$regime)
+  data <- .nb_attach_regime_layer(
+    data,
+    key,
+    resolution,
+    m$regime,
+    uncovered_ratio = m$uncovered_ratio
+  )
   n_inputs <- (data$n_inputs %||%
     build_n_inputs(
       resolution = resolution,
@@ -455,7 +469,14 @@ build_nitrogen_balance <- function(
   data <- .human_upgrade_legacy_drivers(data)
   .nb_validate_input_grain(n_inputs, resolution)
 
-  split <- .nb_split_balance(n_inputs, data, key, resolution, m$regime)
+  split <- .nb_split_balance(
+    n_inputs,
+    data,
+    key,
+    resolution,
+    m$regime,
+    uncovered_ratio = m$uncovered_ratio
+  )
   drivers <- .nb_resolve_drivers(data, split, m)
   data[names(drivers$tables)] <- drivers$tables
   pass2 <- split$x |>
@@ -721,7 +742,8 @@ build_nitrogen_balance <- function(
     "leaching_transport",
     "leaching_none_class",
     "leaching_initial_pool",
-    "regime"
+    "regime",
+    "uncovered_ratio"
   )
   unknown <- setdiff(names(methods), valid_names)
   if (length(unknown) > 0L) {
@@ -746,6 +768,7 @@ build_nitrogen_balance <- function(
   none_class <- methods[["leaching_none_class"]] %||% "retention"
   initial_pool <- methods[["leaching_initial_pool"]] %||% "steady_state"
   regime <- methods[["regime"]] %||% "yield_split"
+  uncovered_ratio <- methods[["uncovered_ratio"]] %||% "area_split"
   list(
     nh3 = rlang::arg_match(nh3, c("manner", "ipcc", "manner_default")),
     n2o = rlang::arg_match(
@@ -788,6 +811,10 @@ build_nitrogen_balance <- function(
     regime = rlang::arg_match(
       regime,
       c("yield_split", "area_split", "none")
+    ),
+    uncovered_ratio = rlang::arg_match(
+      uncovered_ratio,
+      c("area_split", "abort")
     )
   )
 }

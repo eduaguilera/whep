@@ -161,6 +161,7 @@ reference:
   - read_spam_yields
   - build_regime_yield_ratio
   - split_regime_yield
+  - diagnose_regime_ratio_divergence
   - read_cru_climate
   - read_soil_hydraulic
   - build_water_balance
