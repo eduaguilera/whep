@@ -285,14 +285,9 @@ get_carcass_dressing_pct <- function(
   keep_m <- anim_m[!is_excl]
   out <- data[keep_pos, , drop = FALSE]
   if (rlang::has_name(out, "species")) {
-    sp_map <- tibble::new_tibble(
-      list(item_cbs_code = sp_codes, species = sp_names),
-      nrow = length(sp_codes)
-    )
-    out <- dplyr::left_join(out, sp_map, by = "item_cbs_code")
-  } else {
-    out$species <- sp_names[keep_m]
+    out$species <- NULL
   }
+  out$species <- sp_names[keep_m]
   val_idx <- match("value", names(out))
   names(out)[val_idx] <- "heads"
   out
@@ -792,6 +787,10 @@ get_carcass_dressing_pct <- function(
     stringr::str_detect(u, "(?i)\\bbuffalo(e?s)?\\b") ~ "Buffaloes",
     stringr::str_detect(u, "(?i)\\bsheep\\b") ~ "Sheep",
     stringr::str_detect(u, "(?i)\\bgoats?\\b") ~ "Goats",
+    stringr::str_detect(
+      u,
+      "(?i)\\b(rodents?|guinea[-\\s]*pigs?)\\b"
+    ) ~ "Rodents, other",
     stringr::str_detect(u, "(?i)\\b(pigs?|pigmeat|swine|hogs?)\\b") ~ "Pigs",
     stringr::str_detect(
       u,
@@ -806,12 +805,15 @@ get_carcass_dressing_pct <- function(
       "(?i)\\b(camelids?(_other)?|llamas?|alpacas?)\\b"
     ) ~ "Camelids, other",
     stringr::str_detect(u, "(?i)\\bcamels?\\b") ~ "Camels",
-    stringr::str_detect(u, "(?i)\\bhorses?\\b") ~ "Horses",
+    stringr::str_detect(u, "(?i)\\bhorses?\\b") &
+      !stringr::str_detect(
+        u,
+        "(?i)\\bhorse[-\\s]+(beans?|grams?|radish(es)?|chestnuts?)\\b"
+      ) ~ "Horses",
     stringr::str_detect(u, "(?i)\\bmules?\\b") &
       !stringr::str_detect(u, "(?i)\\b(ass(es)?|donkeys?)\\b") ~ "Mules",
     stringr::str_detect(u, "(?i)\\b(ass(es)?|donkeys?)\\b") &
       !stringr::str_detect(u, "(?i)\\bmules?\\b") ~ "Asses",
-    stringr::str_detect(u, "(?i)\\brodents?\\b") ~ "Rodents, other",
     .default = u
   )
   mapped[match(sc, u_raw)]

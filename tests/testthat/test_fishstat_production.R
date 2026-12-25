@@ -634,12 +634,11 @@ testthat::test_that("read_fishstat_production validates dir, sources, years, and
   testthat::expect_error(
     whep::read_fishstat_production(dir = td_ok, sources = "wild")
   )
-  # Empty sources subset returns 0 rows cleanly under arg_match(multiple = TRUE)
-  res_empty_src <- whep::read_fishstat_production(
-    dir = td_ok,
-    sources = character(0)
+  # Empty sources subset must abort cleanly (doc requires non-empty subset)
+  testthat::expect_error(
+    whep::read_fishstat_production(dir = td_ok, sources = character(0)),
+    class = "whep_fishstat_prod_invalid_sources"
   )
-  testthat::expect_equal(nrow(res_empty_src), 0L)
   for (bad_yr in list(integer(0), NA_integer_, c(1955, Inf), "1955")) {
     testthat::expect_error(
       whep::read_fishstat_production(dir = td_ok, years = bad_yr),
@@ -1175,6 +1174,104 @@ testthat::test_that("map_fishstat_to_cbs validates schemas, bridge invariants, n
   pointblank::expect_col_exists(res_zero, "capture_tonnes")
   pointblank::expect_col_exists(res_zero, "aquaculture_tonnes")
   pointblank::expect_col_exists(res_zero, "method_fish_prod")
+})
+
+testthat::test_that("map_fishstat_to_cbs preserves capture/aquaculture totals in mixed groups", {
+  # Regression for dplyr::summarise() shadowing `.data$value` before computing
+  # capture_tonnes and aquaculture_tonnes in mixed-source groups.
+  mix_cap_first <- tibble::tribble(
+    ~year, ~polity_code,    ~isscaap_group_name,             ~production_source, ~value,
+    1955L, "JPN-1952-2025", "Herrings, sardines, anchovies", "capture",          120,
+    1955L, "JPN-1952-2025", "Herrings, sardines, anchovies", "aquaculture",      30
+  )
+  mix_aq_first <- mix_cap_first[c(2L, 1L), ]
+
+  res_cap <- whep::map_fishstat_to_cbs(mix_cap_first, aggregate = TRUE)
+  res_aq <- whep::map_fishstat_to_cbs(mix_aq_first, aggregate = TRUE)
+
+  testthat::expect_identical(res_cap, res_aq)
+  testthat::expect_equal(res_cap$value, 150)
+  testthat::expect_equal(res_cap$capture_tonnes, 120)
+  testthat::expect_equal(res_cap$aquaculture_tonnes, 30)
+  testthat::expect_equal(res_cap$n_obs, 2L)
+  testthat::expect_equal(
+    res_cap$capture_tonnes + res_cap$aquaculture_tonnes,
+    res_cap$value
+  )
+  # Preserve exact output column order (`value` before source breakdown).
+  val_i <- match("value", names(res_cap))
+  cap_i <- match("capture_tonnes", names(res_cap))
+  aq_i <- match("aquaculture_tonnes", names(res_cap))
+  testthat::expect_identical(c(cap_i, aq_i), c(val_i + 1L, val_i + 2L))
+
+  # 3-row mixed group across multiple row permutations.
+  mix_three <- tibble::tribble(
+    ~year, ~polity_code,    ~isscaap_group_name,             ~production_source, ~value,
+    1960L, "CHN-1949-2025", "Miscellaneous freshwater fishes", "aquaculture",    45,
+    1960L, "CHN-1949-2025", "Miscellaneous freshwater fishes", "capture",        100,
+    1960L, "CHN-1949-2025", "Miscellaneous freshwater fishes", "capture",        25,
+    1960L, "CHN-1949-2025", "Brown seaweeds",                  "capture",        10,
+    1960L, "CHN-1949-2025", "Brown seaweeds",                  "aquaculture",    90
+  )
+  res_three <- whep::map_fishstat_to_cbs(mix_three, aggregate = TRUE)
+  res_three_rev <- whep::map_fishstat_to_cbs(
+    mix_three[rev(seq_len(nrow(mix_three))), ],
+    aggregate = TRUE
+  )
+  testthat::expect_identical(res_three, res_three_rev)
+  testthat::expect_equal(res_three$value, c(170, 100))
+  testthat::expect_equal(res_three$capture_tonnes, c(125, 10))
+  testthat::expect_equal(res_three$aquaculture_tonnes, c(45, 90))
+  testthat::expect_equal(res_three$n_obs, c(3L, 2L))
+  testthat::expect_equal(
+    res_three$capture_tonnes + res_three$aquaculture_tonnes,
+    res_three$value
+  )
+})
+
+testthat::test_that("map_fishstat_to_cbs rejects missing bridge keys and never NA-matches", {
+  obs_na <- tibble::tribble(
+    ~year, ~polity_code,    ~isscaap_group_name, ~value,
+    1955L, "PER-1942-2025", NA_character_,       100,
+    1955L, "PER-1942-2025", "   ",               50
+  )
+  for (bad_desc in c(NA_character_, "", "   ", "---")) {
+    br_bad <- tibble::tibble(
+      isscaap_group = 11L,
+      isscaap_description = bad_desc,
+      item_cbs_code = 2761L,
+      classification_status = "classified"
+    )
+    testthat::expect_error(
+      whep::map_fishstat_to_cbs(obs_na, bridge = br_bad),
+      class = "whep_fishstat_map_bridge"
+    )
+  }
+
+  # Defense-in-depth: even if .fsp_join_bridge() sees an NA key in bridge_tbl,
+  # na_matches = "never" prevents NA observations from silently matching.
+  br_na_key <- tibble::tibble(
+    isscaap_group = 11L,
+    isscaap_description = NA_character_,
+    isscaap_key = NA_character_,
+    item_cbs_code = 2761L,
+    item_cbs_name = "Freshwater Fish",
+    bridge_status = "classified"
+  )
+  joined_name <- whep:::.fsp_join_bridge(obs_na, br_na_key)
+  testthat::expect_true(all(joined_name$mapping_status == "unmapped"))
+  testthat::expect_true(all(is.na(joined_name$item_cbs_code)))
+
+  obs_na_grp <- tibble::tibble(
+    year = 1955L,
+    polity_code = "PER-1942-2025",
+    isscaap_group = NA_integer_,
+    value = 75
+  )
+  br_na_grp <- dplyr::mutate(br_na_key, isscaap_group = NA_integer_)
+  joined_grp <- whep:::.fsp_join_bridge(obs_na_grp, br_na_grp)
+  testthat::expect_identical(joined_grp$mapping_status, "unmapped")
+  testthat::expect_true(is.na(joined_grp$item_cbs_code))
 })
 
 testthat::test_that("diagnose_pre1961_fish_production validates args, walks multi-hop/reverse lineage, and handles empty inputs", {
