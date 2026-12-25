@@ -1988,3 +1988,128 @@ testthat::test_that("admin helper edge cases cover partial unit resolution, lost
     list(unavailable = 2L, value_normalised = 2L)
   )
 })
+
+testthat::test_that(".admin_gate_shares strips data.table attributes on non-empty and 0-row inputs while preserving access", {
+  tag <- structure(tibble::tibble(a = 1), whep_access = "restricted")
+  mixed <- tibble::tribble(
+    ~polity_code,    ~level, ~item_prod_code, ~level_polity_code, ~year, ~share,  ~value,
+    "JPN-1952-2025", 1L,     15L,             "JPN-01",           2000L, 0.4,     40,
+    "JPN-1952-2025", 1L,     15L,             "JPN-02",           2000L, NA_real_, 60
+  )
+
+  # Non-empty keyed data.table input: clean tibble, no DT attributes, immutable.
+  dt_in <- data.table::as.data.table(mixed)
+  data.table::setkeyv(dt_in, "polity_code")
+  snap_dt <- serialize(dt_in, NULL)
+  out_dt <- whep:::.admin_gate_shares(dt_in)
+  testthat::expect_identical(serialize(dt_in, NULL), snap_dt)
+  testthat::expect_s3_class(out_dt, "tbl_df")
+  testthat::expect_false(data.table::is.data.table(out_dt))
+  testthat::expect_null(attr(out_dt, ".internal.selfref"))
+  testthat::expect_null(attr(out_dt, "sorted"))
+  testthat::expect_equal(out_dt$share, c(0.4, 0.6), tolerance = 1e-12)
+  testthat::expect_identical(whep::whep_data_access(out_dt), "unknown")
+
+  # 0-row data.table input: clean 0-row tibble, no DT attributes, immutable.
+  dt0_in <- dt_in[0L, ]
+  snap_dt0 <- serialize(dt0_in, NULL)
+  out_dt0 <- whep:::.admin_gate_shares(dt0_in)
+  testthat::expect_identical(serialize(dt0_in, NULL), snap_dt0)
+  testthat::expect_s3_class(out_dt0, "tbl_df")
+  testthat::expect_false(data.table::is.data.table(out_dt0))
+  testthat::expect_identical(nrow(out_dt0), 0L)
+  testthat::expect_identical(out_dt0$share_basis, character())
+  testthat::expect_null(attr(out_dt0, ".internal.selfref"))
+  testthat::expect_null(attr(out_dt0, "sorted"))
+
+  # Restricted data.table input preserves restricted provenance on both paths.
+  dt_r <- whep::whep_carry_access(data.table::copy(dt_in), tag)
+  out_r <- whep:::.admin_gate_shares(dt_r)
+  testthat::expect_identical(whep::whep_data_access(out_r), "restricted")
+  testthat::expect_null(attr(out_r, ".internal.selfref"))
+
+  dt0_r <- whep::whep_carry_access(data.table::copy(dt0_in), tag)
+  out0_r <- whep:::.admin_gate_shares(dt0_r)
+  testthat::expect_identical(whep::whep_data_access(out0_r), "restricted")
+  testthat::expect_null(attr(out0_r, ".internal.selfref"))
+
+  # Legacy area_code data.table input (non-empty and 0-row) also strips DT attrs.
+  dt_leg <- data.table::as.data.table(tibble::tribble(
+    ~area_code, ~level, ~item_prod_code, ~level_polity_code, ~year, ~share, ~value,
+    110L,       1L,     15L,             "JPN-01",           2000L, 0.5,    50
+  ))
+  out_leg <- whep:::.admin_gate_shares(dt_leg)
+  testthat::expect_s3_class(out_leg, "tbl_df")
+  testthat::expect_null(attr(out_leg, ".internal.selfref"))
+  testthat::expect_true("area_code" %in% names(out_leg))
+
+  out_leg0 <- whep:::.admin_gate_shares(dt_leg[0L, ])
+  testthat::expect_s3_class(out_leg0, "tbl_df")
+  testthat::expect_identical(nrow(out_leg0), 0L)
+  testthat::expect_null(attr(out_leg0, ".internal.selfref"))
+})
+
+testthat::test_that("run_spatialize rejects empty or invalid years upfront with zero base warnings", {
+  tmp_in <- withr::local_tempdir()
+  .write_landuse_fixture(tmp_in)
+  .write_livestock_fixture(tmp_in)
+
+  bad_years <- list(
+    empty_int = integer(0),
+    empty_num = numeric(0),
+    na_int = NA_integer_,
+    inf_yr = Inf,
+    frac_yr = 2000.5,
+    char_yr = "2000"
+  )
+  for (comp in c("landuse", "livestock")) {
+    for (nm in names(bad_years)) {
+      out_dir <- file.path(withr::local_tempdir(), paste0(comp, "_", nm))
+      testthat::expect_no_warning(
+        testthat::expect_error(
+          whep::run_spatialize(
+            preset = "lpjml",
+            years = bad_years[[nm]],
+            components = comp,
+            overrides = list(
+              geographic_key = "reporting_area",
+              country_grid = "centroid"
+            ),
+            paths = list(input_dir = tmp_in, out_dir = out_dir)
+          ),
+          class = "whep_spatialize_years",
+          info = paste(comp, nm)
+        )
+      )
+      testthat::expect_false(dir.exists(out_dir))
+    }
+  }
+
+  # Empty country_areas under years = NULL also aborts cleanly with zero warnings.
+  tmp_empty <- withr::local_tempdir()
+  .write_landuse_fixture(tmp_empty)
+  nanoparquet::write_parquet(
+    tibble::tibble(
+      year = integer(),
+      area_code = integer(),
+      item_prod_code = integer(),
+      harvested_area_ha = double()
+    ),
+    file.path(tmp_empty, "country_areas.parquet")
+  )
+  testthat::expect_no_warning(
+    testthat::expect_error(
+      suppressMessages(whep::run_spatialize(
+        preset = "lpjml",
+        years = NULL,
+        components = "landuse",
+        overrides = list(
+          geographic_key = "reporting_area",
+          country_grid = "centroid"
+        ),
+        paths = list(input_dir = tmp_empty, out_dir = withr::local_tempdir())
+      )),
+      class = "whep_spatialize_years"
+    )
+  )
+})
