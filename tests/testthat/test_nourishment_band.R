@@ -440,3 +440,442 @@ testthat::test_that("build_nourishment_band handles empty inputs, mixed year typ
   testthat::expect_identical(nrow(out_mix), 1L)
   testthat::expect_true(is.finite(out_mix$floor_g_cap_day))
 })
+
+testthat::test_that("build_nourishment_band enforces tail-sum conservation, monotonicity, quality ceiling round-trip, and zero supply", {
+  multi <- list(
+    requirement = tibble::tribble(
+      ~year, ~polity_code,    ~requirement_g_cap_day, ~population,
+      2005L, "AUS-1901-2025", 32,                     2.0e7,
+      2010L, "AUS-1901-2025", 33,                     2.2e7,
+      2010L, "ESP-1800-2025", 34,                     4.6e7,
+      2010L, "JPN-1952-2025", 31,                     1.2e8
+    ),
+    requirement_safe = tibble::tribble(
+      ~year, ~polity_code,    ~requirement_g_cap_day,
+      2005L, "AUS-1901-2025", 40,
+      2010L, "AUS-1901-2025", 41,
+      2010L, "ESP-1800-2025", 42,
+      2010L, "JPN-1952-2025", 39
+    ),
+    dispersion = tibble::tribble(
+      ~year, ~polity_code,    ~sigma,
+      2005L, "AUS-1901-2025", 0.22,
+      2010L, "AUS-1901-2025", 0.26,
+      2010L, "ESP-1800-2025", 0.30,
+      2010L, "JPN-1952-2025", 0.20
+    ),
+    loss_wedge = tibble::tribble(
+      ~year, ~polity_code,    ~omega,
+      2005L, "AUS-1901-2025", 0.02,
+      2010L, "AUS-1901-2025", 0.03,
+      2010L, "ESP-1800-2025", 0.05,
+      2010L, "JPN-1952-2025", 0.01
+    ),
+    quality = tibble::tribble(
+      ~year, ~polity_code,    ~quality,
+      2005L, "AUS-1901-2025", 0.90,
+      2010L, "AUS-1901-2025", 0.88,
+      2010L, "ESP-1800-2025", 0.85,
+      2010L, "JPN-1952-2025", 0.92
+    ),
+    supply = tibble::tribble(
+      ~year, ~polity_code,    ~protein_g_cap_day,
+      2005L, "AUS-1901-2025", 45,
+      2010L, "AUS-1901-2025", 80,
+      2010L, "ESP-1800-2025", 105,
+      2010L, "JPN-1952-2025", 0
+    )
+  )
+
+  out <- whep::build_nourishment_band(data = multi)
+  testthat::expect_equal(nrow(out), 4L)
+  testthat::expect_true(all(out$floor_g_cap_day > 0))
+  testthat::expect_true(all(out$floor_g_cap_day < out$ceiling_g_cap_day))
+  testthat::expect_true(all(out$method_quality == "supplied"))
+
+  # Exact probability & headcount conservation: deficit + excess <= 1
+  testthat::expect_true(all(
+    out$prevalence_protein_deficit >= 0 & out$prevalence_protein_deficit <= 1
+  ))
+  testthat::expect_true(all(
+    out$prevalence_protein_excess >= 0 & out$prevalence_protein_excess <= 1
+  ))
+  testthat::expect_true(all(
+    out$prevalence_protein_deficit + out$prevalence_protein_excess <= 1 + 1e-12
+  ))
+  pop_vec <- multi$requirement$population
+  testthat::expect_true(all(
+    out$people_under + out$people_over <= pop_vec * (1 + 1e-12)
+  ))
+
+  # Zero supply limit: 100% deficit, 0% excess
+  jpn_row <- out[out$polity_code == "JPN-1952-2025", ]
+  testthat::expect_equal(jpn_row$prevalence_protein_deficit, 1)
+  testthat::expect_equal(jpn_row$prevalence_protein_excess, 0)
+  testthat::expect_equal(jpn_row$people_under, 1.2e8)
+  testthat::expect_equal(jpn_row$people_over, 0)
+
+  # Monotonicity across supply levels
+  sup_grid <- c(25, 50, 75, 110, 160)
+  defs <- vapply(
+    sup_grid,
+    function(s) {
+      whep::build_nourishment_band(
+        data = c(.nb_inputs(), list(supply = .nb_supply(s)))
+      )$prevalence_protein_deficit
+    },
+    numeric(1L)
+  )
+  excs <- vapply(
+    sup_grid,
+    function(s) {
+      whep::build_nourishment_band(
+        data = c(.nb_inputs(), list(supply = .nb_supply(s)))
+      )$prevalence_protein_excess
+    },
+    numeric(1L)
+  )
+  testthat::expect_true(all(diff(defs) < 0))
+  testthat::expect_true(all(diff(excs) > 0))
+
+  # Ceiling round-trip with quality correction and non-0.5 share
+  q_tbl <- tibble::tribble(
+    ~year, ~polity_code,    ~quality,
+    2010L, "AUS-1901-2025", 0.82
+  )
+  ceil_cfg <- list(multiple = 2, share = 0.3)
+  base_q <- whep::build_nourishment_band(
+    data = c(.nb_inputs(), list(quality = q_tbl)),
+    ceiling = ceil_cfg
+  )
+  rt_q <- whep::build_nourishment_band(
+    data = c(
+      .nb_inputs(),
+      list(quality = q_tbl, supply = .nb_supply(base_q$ceiling_g_cap_day))
+    ),
+    ceiling = ceil_cfg
+  )
+  testthat::expect_equal(
+    rt_q$prevalence_protein_excess,
+    0.3,
+    tolerance = 1e-8
+  )
+  testthat::expect_identical(rt_q$method_ceiling, "2x_safe_level_at_30pct")
+  testthat::expect_identical(rt_q$method_quality, "supplied")
+
+  testthat::skip_if_not_installed("pointblank")
+  pointblank::expect_col_exists(out, "floor_g_cap_day")
+  pointblank::expect_col_exists(out, "ceiling_g_cap_day")
+  pointblank::expect_col_vals_between(
+    out,
+    "prevalence_protein_deficit",
+    left = 0,
+    right = 1
+  )
+  pointblank::expect_col_vals_between(
+    out,
+    "prevalence_protein_excess",
+    left = 0,
+    right = 1
+  )
+})
+
+testthat::test_that("build_nourishment_band requirement_sd sensitivity follows tail sign rules", {
+  sds <- c(0, 0.12, 0.24)
+  res_half <- lapply(
+    sds,
+    function(sd_v) {
+      whep::build_nourishment_band(data = .nb_inputs(), requirement_sd = sd_v)
+    }
+  )
+  testthat::expect_equal(res_half[[1L]]$sigma_deficit, 0.26)
+  floors <- vapply(res_half, `[[`, numeric(1L), "floor_g_cap_day")
+  ceils_half <- vapply(res_half, `[[`, numeric(1L), "ceiling_g_cap_day")
+  testthat::expect_true(all(diff(floors) > 0))
+  # At share = 0.5, qnorm(0.5) == 0 so ceiling is invariant to requirement_sd
+  testthat::expect_equal(ceils_half, rep(ceils_half[[1L]], 3L))
+
+  ceils_low <- vapply(
+    sds,
+    function(sd_v) {
+      whep::build_nourishment_band(
+        data = .nb_inputs(),
+        ceiling = list(multiple = 2, share = 0.25),
+        requirement_sd = sd_v
+      )$ceiling_g_cap_day
+    },
+    numeric(1L)
+  )
+  ceils_high <- vapply(
+    sds,
+    function(sd_v) {
+      whep::build_nourishment_band(
+        data = .nb_inputs(),
+        ceiling = list(multiple = 2, share = 0.75),
+        requirement_sd = sd_v
+      )$ceiling_g_cap_day
+    },
+    numeric(1L)
+  )
+  testthat::expect_true(all(diff(ceils_low) < 0))
+  testthat::expect_true(all(diff(ceils_high) > 0))
+})
+
+testthat::test_that("build_nourishment_band handles reordered keys, partial/0-row joins, population priority, and mixed keys", {
+  aligned <- list(
+    requirement = tibble::tribble(
+      ~year, ~polity_code,    ~requirement_g_cap_day, ~population,
+      2010L, "AUS-1901-2025", 32,                     2e7,
+      2010L, "ESP-1800-2025", 34,                     4e7
+    ),
+    requirement_safe = tibble::tribble(
+      ~year, ~polity_code,    ~requirement_g_cap_day,
+      2010L, "AUS-1901-2025", 40,
+      2010L, "ESP-1800-2025", 42
+    ),
+    dispersion = tibble::tribble(
+      ~year, ~polity_code,    ~sigma,
+      2010L, "AUS-1901-2025", 0.26,
+      2010L, "ESP-1800-2025", 0.30
+    ),
+    loss_wedge = tibble::tribble(
+      ~year, ~polity_code,    ~omega,
+      2010L, "AUS-1901-2025", 0.02,
+      2010L, "ESP-1800-2025", 0.05
+    ),
+    quality = tibble::tribble(
+      ~year, ~polity_code,    ~quality, ~method_quality,
+      2010L, "AUS-1901-2025", 0.90,     "digestibility_share",
+      2010L, "ESP-1800-2025", 0.85,     "digestibility_share"
+    ),
+    supply = tibble::tribble(
+      ~year, ~polity_code,    ~protein_g_cap_day,
+      2010L, "AUS-1901-2025", 80,
+      2010L, "ESP-1800-2025", 95
+    )
+  )
+
+  # Reordered tables + extra rows in optional quality/supply match aligned parity
+  perm <- aligned
+  perm$requirement_safe <- aligned$requirement_safe[c(2L, 1L), ]
+  perm$dispersion <- aligned$dispersion[c(2L, 1L), ]
+  perm$loss_wedge <- aligned$loss_wedge[c(2L, 1L), ]
+  perm$quality <- dplyr::bind_rows(
+    aligned$quality[c(2L, 1L), ],
+    tibble::tibble(
+      year = 2010L,
+      polity_code = "ISL-1800-2025",
+      quality = 0.95,
+      method_quality = "digestibility_share"
+    )
+  )
+  perm$supply <- dplyr::bind_rows(
+    aligned$supply[c(2L, 1L), ],
+    tibble::tibble(
+      year = 2010L,
+      polity_code = "ISL-1800-2025",
+      protein_g_cap_day = 120
+    )
+  )
+
+  out_al <- whep::build_nourishment_band(data = aligned) |>
+    dplyr::arrange(.data$year, .data$polity_code)
+  out_pm <- whep::build_nourishment_band(data = perm) |>
+    dplyr::arrange(.data$year, .data$polity_code)
+  testthat::expect_identical(out_pm, out_al)
+
+  # Partial quality coverage and NA method_quality default cleanly to "none"
+  part_q <- aligned[c(
+    "requirement",
+    "requirement_safe",
+    "dispersion",
+    "loss_wedge"
+  )]
+  part_q$quality <- tibble::tibble(
+    year = 2010L,
+    polity_code = "AUS-1901-2025",
+    quality = 0.90,
+    method_quality = NA_character_
+  )
+  out_pq <- whep::build_nourishment_band(data = part_q)
+  testthat::expect_identical(out_pq$method_quality, c("none", "none"))
+  testthat::expect_true(is.finite(out_pq$floor_g_cap_day[1L]))
+  testthat::expect_true(is.na(out_pq$floor_g_cap_day[2L]))
+
+  # 0-row optional supply/quality and 0-row requirement against non-empty tables
+  out_0opt <- whep::build_nourishment_band(
+    data = c(
+      .nb_inputs(),
+      list(
+        quality = aligned$quality[0L, ],
+        supply = aligned$supply[0L, ]
+      )
+    )
+  )
+  testthat::expect_true(is.na(out_0opt$floor_g_cap_day))
+  testthat::expect_identical(out_0opt$method_quality, "none")
+  testthat::expect_true(is.na(out_0opt$prevalence_protein_deficit))
+
+  zero_req <- .nb_inputs()
+  zero_req$requirement <- zero_req$requirement[0L, ]
+  out_0req <- whep::build_nourishment_band(data = zero_req)
+  testthat::expect_equal(nrow(out_0req), 1L)
+  testthat::expect_true(is.na(out_0req$floor_g_cap_day))
+  testthat::expect_true(is.finite(out_0req$ceiling_g_cap_day))
+
+  # Population precedence: supply > requirement > NA when absent
+  both_pop <- c(
+    .nb_inputs(population = 1e6),
+    list(supply = dplyr::mutate(.nb_supply(60), population = 5e6))
+  )
+  out_bp <- whep::build_nourishment_band(data = both_pop)
+  testthat::expect_equal(
+    out_bp$people_under,
+    out_bp$prevalence_protein_deficit * 5e6
+  )
+
+  no_pop <- .nb_inputs()
+  no_pop$requirement <- dplyr::select(no_pop$requirement, -"population")
+  out_np <- whep::build_nourishment_band(
+    data = c(no_pop, list(supply = .nb_supply(60)))
+  )
+  testthat::expect_true(is.finite(out_np$prevalence_protein_deficit))
+  testthat::expect_true(is.na(out_np$people_under))
+  testthat::expect_true(is.na(out_np$people_over))
+
+  # Without supply, prevalence and headcount columns are absent
+  out_nosup <- whep::build_nourishment_band(data = .nb_inputs())
+  testthat::expect_false(any(
+    c(
+      "prevalence_protein_deficit",
+      "prevalence_protein_excess",
+      "people_under",
+      "people_over"
+    ) %in%
+      names(out_nosup)
+  ))
+
+  # Mixed polity_code + area_code preserves both columns on exit
+  mixed_geo <- .nb_inputs()
+  mixed_geo$dispersion <- tibble::tibble(
+    year = 2010L,
+    area_code = 10L,
+    sigma = 0.26
+  )
+  out_mg <- whep::build_nourishment_band(data = mixed_geo)
+  testthat::expect_identical(out_mg$polity_code, "AUS-1901-2025")
+  testthat::expect_identical(out_mg$area_code, 10L)
+
+  # method_requirement == "average" or NA emits no warning
+  avg_in <- .nb_inputs()
+  avg_in$requirement <- dplyr::mutate(
+    avg_in$requirement,
+    method_requirement = "average"
+  )
+  testthat::expect_no_warning(whep::build_nourishment_band(data = avg_in))
+  na_mr_in <- .nb_inputs()
+  na_mr_in$requirement <- dplyr::mutate(
+    na_mr_in$requirement,
+    method_requirement = NA_character_
+  )
+  testthat::expect_no_warning(whep::build_nourishment_band(data = na_mr_in))
+})
+
+testthat::test_that("build_nourishment_band carries restricted provenance from every slot, protects data.tables, and validates edge errors", {
+  full_in <- c(
+    .nb_inputs(),
+    list(
+      quality = tibble::tribble(
+        ~year, ~polity_code,    ~quality,
+        2010L, "AUS-1901-2025", 0.90
+      ),
+      supply = .nb_supply(65)
+    )
+  )
+  tag <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+
+  # Restricted provenance from each individual slot propagates to output
+  for (slot in names(full_in)) {
+    tagged_in <- full_in
+    tagged_in[[slot]] <- whep::whep_carry_access(tagged_in[[slot]], tag)
+    out_r <- whep::build_nourishment_band(data = tagged_in)
+    testthat::expect_s3_class(out_r, "whep_restricted_tbl")
+    testthat::expect_identical(whep::whep_data_access(out_r), "restricted")
+    testthat::expect_error(
+      whep::whep_assert_publishable(out_r),
+      class = "whep_restricted_publish"
+    )
+  }
+
+  # data.table in all 6 slots: zero mutation, zero leaked selfref
+  dt_in <- lapply(full_in, data.table::as.data.table)
+  snaps <- lapply(dt_in, serialize, connection = NULL)
+  out_dt <- whep::build_nourishment_band(data = dt_in)
+  for (slot in names(dt_in)) {
+    testthat::expect_identical(serialize(dt_in[[slot]], NULL), snaps[[slot]])
+  }
+  testthat::expect_s3_class(out_dt, "tbl_df")
+  testthat::expect_null(attr(out_dt, ".internal.selfref"))
+
+  # Complete argument & schema validation errors
+  testthat::expect_error(
+    whep::build_nourishment_band(data = list()),
+    "data\\$requirement"
+  )
+  testthat::expect_error(
+    whep::build_nourishment_band(
+      data = .nb_inputs()[c("requirement", "requirement_safe", "dispersion")]
+    ),
+    "loss_wedge"
+  )
+  for (bad_sf in list(1, -0.05, NA_real_, Inf, c(0.025, 0.05), "0.025")) {
+    testthat::expect_error(
+      whep::build_nourishment_band(data = .nb_inputs(), shortfall = bad_sf),
+      "shortfall"
+    )
+  }
+  testthat::expect_error(
+    whep::build_nourishment_band(
+      data = .nb_inputs(),
+      ceiling = list(multiple = 2)
+    ),
+    "share"
+  )
+  testthat::expect_error(
+    whep::build_nourishment_band(
+      data = .nb_inputs(),
+      ceiling = list(share = 0.5)
+    ),
+    "multiple"
+  )
+  for (bad_sh in list(0, 1, NA_real_, Inf, c(0.2, 0.5))) {
+    testthat::expect_error(
+      whep::build_nourishment_band(
+        data = .nb_inputs(),
+        ceiling = list(multiple = 2, share = bad_sh)
+      ),
+      "share"
+    )
+  }
+  for (bad_mult in list(0, NA_real_, Inf, c(2, 3), "2")) {
+    testthat::expect_error(
+      whep::build_nourishment_band(
+        data = .nb_inputs(),
+        ceiling = list(multiple = bad_mult, share = 0.5)
+      ),
+      "multiple"
+    )
+  }
+
+  # Duplicate key guards across requirement, requirement_safe, loss_wedge, quality
+  for (slot in c("requirement", "requirement_safe", "loss_wedge", "quality")) {
+    dup_in <- full_in
+    dup_in[[slot]] <- dplyr::bind_rows(dup_in[[slot]], dup_in[[slot]])
+    testthat::expect_error(
+      whep::build_nourishment_band(data = dup_in),
+      "one row per"
+    )
+  }
+})

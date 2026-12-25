@@ -718,3 +718,487 @@ testthat::test_that("diagnose_zero_fills preserves restricted provenance without
   testthat::expect_identical(serialize(conv, NULL), snap_conv)
   testthat::expect_identical(serialize(aud, NULL), snap_aud)
 })
+
+testthat::test_that("diagnose_zero_fills resolves NSE/expression columns and factor/all-NA inputs", {
+  panel <- tibble::tribble(
+    ~polity_code,    ~item_code, ~yr_num, ~val_col, ~fao_flag,
+    "ESP-1800-2025", "15",       2018,    100,      "A",
+    "ESP-1800-2025", "15",       2019,    0,        "A",
+    "ESP-1800-2025", "15",       2020,    120,      "A"
+  )
+
+  val_var <- "val_col"
+  yr_var <- "yr_num"
+  null_flag <- NULL
+  res_ind <- whep::diagnose_zero_fills(
+    panel,
+    value_col = val_var,
+    flag_col = paste0("fao_", "flag"),
+    group_cols = c("polity_code", "polity_code", "item_code"),
+    year_col = yr_var
+  )
+  .iza_test_check_invariants(res_ind)
+  testthat::expect_equal(res_ind$summary$n_explicit_observed_zero, 1L)
+  testthat::expect_type(res_ind$interior_zero_runs$start_year, "integer")
+  testthat::expect_identical(res_ind$interior_zero_runs$start_year, 2019L)
+
+  res_null_var <- whep::diagnose_zero_fills(
+    panel,
+    value_col = val_col,
+    flag_col = null_flag,
+    year_col = yr_num
+  )
+  testthat::expect_equal(res_null_var$summary$n_explicit_observed_zero, 0L)
+  testthat::expect_equal(res_null_var$summary$n_undocumented_zero_fill, 1L)
+
+  # Column name in panel_tbl takes precedence over a local variable of same name
+  val_col <- "not_a_column"
+  res_col_wins <- whep::diagnose_zero_fills(
+    panel,
+    value_col = val_col,
+    flag_col = fao_flag,
+    year_col = yr_num
+  )
+  testthat::expect_identical(res_col_wins$cells, res_ind$cells)
+
+  # Factor group_cols and factor flag_col work cleanly
+  fac_panel <- tibble::tibble(
+    polity_code = factor(c("ESP-1800-2025", "ESP-1800-2025", "ESP-1800-2025")),
+    item_code = factor(c("15", "15", "15")),
+    year = c(2018L, 2019L, 2020L),
+    value = c(100L, 0L, 120L),
+    fao_flag = factor(c("A", "Official", "A"))
+  )
+  res_fac <- whep::diagnose_zero_fills(fac_panel, flag_col = fao_flag)
+  .iza_test_check_invariants(res_fac)
+  testthat::expect_equal(
+    res_fac$cells$zero_class,
+    c("positive", "explicit_observed_zero", "positive")
+  )
+
+  # All-NA logical value and flag columns classify as missing_na cleanly
+  all_na <- tibble::tibble(
+    polity_code = c("ESP-1800-2025", "ESP-1800-2025"),
+    item_code = c("15", "15"),
+    year = c(2018L, 2019L),
+    value = c(NA, NA),
+    fao_flag = c(NA, NA)
+  )
+  res_na <- whep::diagnose_zero_fills(all_na, flag_col = fao_flag)
+  .iza_test_check_invariants(res_na)
+  testthat::expect_equal(res_na$summary$n_missing_na, 2L)
+  testthat::expect_true(is.na(res_na$summary$zero_rule_coverage_share))
+  testthat::expect_true(is.na(res_na$by_group$undocumented_zero_share))
+})
+
+testthat::test_that("diagnose_zero_fills matches reporting_polity_code, domain, element, and typed item rules", {
+  rules_tbl <- tibble::tribble(
+    ~rule_id, ~domain,      ~polity_code,    ~item_code_type, ~item_code, ~element,     ~start_year, ~end_year, ~decision,
+    "R_POL",  "production", "ESP-1800-2025", "item_code",     "15",       "production", 2000L,       2005L,     "structural_zero",
+    "R_POL2", "production", "ESP-1800-2025", "item_code",     "15",       "production", 2000L,       2005L,     "not_applicable",
+    "R_WILD", "*",          "*",             "item_code",     "99",       "*",          2000L,       2005L,     "structural_zero",
+    "R_SEED", "*",          "ESP-1800-2025", "item_code",     "15",       "seed",       2000L,       2005L,     "not_applicable",
+    "R_NAPP", "*",          "ESP-1800-2025", "item_code",     "77",       "production", 2000L,       2005L,     "not_applicable",
+    "R_OUT",  "*",          "ESP-1800-2025", "item_code",     "15",       "*",          1900L,       1950L,     "structural_zero"
+  )
+
+  # reporting_polity_code fallback + case/whitespace-insensitive domain matching
+  rep_panel <- tibble::tribble(
+    ~reporting_polity_code, ~item_code, ~domain,          ~element,     ~year, ~value,
+    "ESP-1800-2025",        "15",       " Production ",   "Production", 2000L, 0,
+    "ESP-1800-2025",        "15",       "trade",          "Production", 2001L, 0,
+    "ESP-1800-2025",        "15",       NA_character_,    "Production", 2002L, 0,
+    "ESP-1800-2025",        "15",       "production",     "Production", 2005L, 0,
+    "ESP-1800-2025",        "15",       "production",     "Production", 2006L, 0
+  )
+  res_rep <- whep::diagnose_zero_fills(
+    rep_panel,
+    group_cols = c("reporting_polity_code", "item_code", "domain", "element"),
+    rules = rules_tbl
+  )
+  .iza_test_check_invariants(res_rep)
+  c_rep <- res_rep$cells
+  # 2000 and 2005 match R_POL (earlier specific rule wins over R_POL2)
+  matched_yrs <- c_rep$year[c_rep$rule_matched]
+  testthat::expect_setequal(matched_yrs, c(2000L, 2005L))
+  testthat::expect_true(all(c_rep$rule_id[c_rep$rule_matched] == "R_POL"))
+  # Both R_POL and R_POL2 count 2 matches in rule_coverage; R_OUT counts 0
+  rc <- res_rep$rule_coverage
+  testthat::expect_equal(rc$n_matched_cells[rc$rule_id == "R_POL"], 2L)
+  testthat::expect_equal(rc$n_matched_cells[rc$rule_id == "R_POL2"], 2L)
+  testthat::expect_equal(rc$n_matched_cells[rc$rule_id == "R_OUT"], 0L)
+
+  # Panel without any polity column matches wildcard "*" polity rules only
+  no_pol <- tibble::tribble(
+    ~item_code, ~year, ~value,
+    "99",       2002L, 0,
+    "15",       2002L, 0
+  )
+  res_np <- whep::diagnose_zero_fills(
+    no_pol,
+    group_cols = "item_code",
+    rules = rules_tbl
+  )
+  .iza_test_check_invariants(res_np)
+  testthat::expect_equal(
+    res_np$cells$rule_id[res_np$cells$item_code == "99"],
+    "R_WILD"
+  )
+  testthat::expect_false(
+    res_np$cells$rule_matched[res_np$cells$item_code == "15"]
+  )
+
+  # Without element column: value_col == "seed" matches element == "seed",
+  # while value_col == "value" does not match not_applicable production rule
+  seed_panel <- tibble::tribble(
+    ~polity_code,    ~item_code, ~year, ~seed, ~value,
+    "ESP-1800-2025", "15",       2002L, 0,     0,
+    "ESP-1800-2025", "77",       2002L, 0,     0
+  )
+  res_seed <- whep::diagnose_zero_fills(
+    seed_panel,
+    value_col = seed,
+    rules = rules_tbl
+  )
+  testthat::expect_equal(
+    res_seed$cells$rule_id[res_seed$cells$item_code == "15"],
+    "R_SEED"
+  )
+  res_val <- whep::diagnose_zero_fills(
+    seed_panel,
+    value_col = value,
+    rules = rules_tbl
+  )
+  testthat::expect_false(
+    res_val$cells$rule_matched[res_val$cells$item_code == "77"]
+  )
+
+  # Typed item_code_type isolation & custom item_code_type & missing item col
+  typed_rules <- tibble::tribble(
+    ~rule_id,  ~polity_code,    ~item_code_type,  ~item_code,
+    "T_PROD",  "ESP-1800-2025", "item_prod_code", "254",
+    "T_GEN",   "ESP-1800-2025", "item_code",      "254",
+    "T_CUST",  "ESP-1800-2025", "custom_item",    "X1"
+  )
+  cbs_only <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = "254",
+    year = 2010L,
+    value = 0
+  )
+  res_iso <- whep::diagnose_zero_fills(
+    cbs_only,
+    group_cols = c("polity_code", "item_cbs_code"),
+    rules = typed_rules
+  )
+  # T_PROD must not match item_cbs_code; T_GEN falls back onto item_cbs_code
+  testthat::expect_equal(res_iso$cells$rule_id, "T_GEN")
+  testthat::expect_equal(
+    res_iso$rule_coverage$n_matched_cells[
+      res_iso$rule_coverage$rule_id == "T_PROD"
+    ],
+    0L
+  )
+
+  cust_panel <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    custom_item = "X1",
+    year = 2010L,
+    value = 0
+  )
+  res_cust <- whep::diagnose_zero_fills(
+    cust_panel,
+    group_cols = c("polity_code", "custom_item"),
+    rules = typed_rules
+  )
+  testthat::expect_equal(res_cust$cells$rule_id, "T_CUST")
+
+  no_item_panel <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    year = 2010L,
+    value = 0
+  )
+  res_no_item <- whep::diagnose_zero_fills(
+    no_item_panel,
+    group_cols = "polity_code",
+    rules = typed_rules
+  )
+  testthat::expect_equal(res_no_item$summary$n_rules_matched, 0L)
+
+  # Optional rule columns with NA/blank fall back to defaults cleanly
+  blank_opt <- tibble::tibble(
+    rule_id = c(NA_character_, "  "),
+    domain = c("", NA_character_),
+    polity_code = c("ESP-1800-2025", "FRA-1919-2025"),
+    item_code = c("15", "15"),
+    element = c(" ", NA_character_),
+    decision = c(NA_character_, "")
+  )
+  res_opt <- whep::diagnose_zero_fills(
+    tibble::tibble(
+      polity_code = "ESP-1800-2025",
+      item_code = "15",
+      year = 2020L,
+      value = 0
+    ),
+    rules = blank_opt
+  )
+  testthat::expect_equal(
+    res_opt$rule_coverage$rule_id,
+    c("CUSTOM_001", "CUSTOM_002")
+  )
+  testthat::expect_equal(res_opt$cells$rule_decision, "structural_zero")
+})
+
+testthat::test_that("diagnose_zero_fills enforces MNAR boundaries, run splits, NA/negative rules, and NULL groups", {
+  # Leading/trailing MNAR at exact 2*threshold boundary vs just above
+  mnar_panel <- tibble::tribble(
+    ~polity_code,    ~item_code, ~year, ~value,
+    "LEAD-1900-2025", "15",      2010L, 0,
+    "LEAD-1900-2025", "15",      2011L, 20,
+    "TRAIL-1900-2025", "15",     2010L, 20,
+    "TRAIL-1900-2025", "15",     2011L, 0,
+    "ABOVE-1900-2025", "15",     2010L, 20.01,
+    "ABOVE-1900-2025", "15",     2011L, 0
+  )
+  empty_rules <- tibble::tibble(
+    polity_code = character(0),
+    item_code = character(0)
+  )
+  res_thr <- whep::diagnose_zero_fills(
+    mnar_panel,
+    rules = empty_rules,
+    threshold = 10
+  )
+  .iza_test_check_invariants(res_thr)
+  z_rows <- res_thr$cells[res_thr$cells$value == 0, ]
+  testthat::expect_equal(
+    z_rows$zero_class[z_rows$polity_code == "LEAD-1900-2025"],
+    "mnar_below_threshold"
+  )
+  testthat::expect_equal(
+    z_rows$zero_class[z_rows$polity_code == "TRAIL-1900-2025"],
+    "mnar_below_threshold"
+  )
+  testthat::expect_equal(
+    z_rows$zero_class[z_rows$polity_code == "ABOVE-1900-2025"],
+    "undocumented_zero_fill"
+  )
+
+  # Multi-run series: run lengths 1, 3, 2; mixed interior run; negative split
+  run_panel <- tibble::tribble(
+    ~polity_code,    ~item_code, ~year, ~value, ~fao_flag,
+    "ESP-1800-2025", "15",       2000L, 15,     "A",
+    "ESP-1800-2025", "15",       2001L, 0,      NA_character_,
+    "ESP-1800-2025", "15",       2002L, -3,     "A",
+    "ESP-1800-2025", "15",       2003L, 0,      "A",
+    "ESP-1800-2025", "15",       2004L, 0,      NA_character_,
+    "ESP-1800-2025", "15",       2005L, 0,      NA_character_,
+    "ESP-1800-2025", "15",       2006L, 18,     "A",
+    "ESP-1800-2025", "15",       2007L, 0,      NA_character_,
+    "ESP-1800-2025", "15",       2008L, 0,      NA_character_,
+    "ESP-1800-2025", "15",       2009L, 500,    "A"
+  )
+  one_yr_rule <- tibble::tibble(
+    rule_id = "R_2004",
+    polity_code = "ESP-1800-2025",
+    item_code = "15",
+    start_year = 2004L,
+    end_year = 2004L
+  )
+  res_runs <- whep::diagnose_zero_fills(
+    run_panel,
+    flag_col = "fao_flag",
+    rules = one_yr_rule,
+    threshold = 10
+  )
+  .iza_test_check_invariants(res_runs)
+  ir <- res_runs$interior_zero_runs
+  testthat::expect_equal(nrow(ir), 3L)
+  testthat::expect_equal(ir$run_length, c(1L, 3L, 2L))
+  testthat::expect_equal(res_runs$by_group$max_interior_zero_run, 3L)
+  # Second run (2003-2005): official flag (2003), rule-backed (2004), MNAR (2005)
+  testthat::expect_true(ir$any_rule_backed[2L])
+  testthat::expect_true(ir$any_official_flag[2L])
+  testthat::expect_equal(ir$n_mnar_below_threshold[2L], 1L)
+  testthat::expect_equal(ir$n_undocumented_zero_fill[2L], 0L)
+  # Third run (2007-2008): next_pos = 500 > 20 -> undocumented
+  testthat::expect_equal(ir$n_undocumented_zero_fill[3L], 2L)
+
+  # NA + zero + negative matching a rule: zero_rule_coverage_share stays <= 1
+  mixed_rule_panel <- tibble::tribble(
+    ~polity_code,    ~item_code, ~year, ~value,
+    "ISL-1800-2025", "254",      2018L, 0,
+    "ISL-1800-2025", "254",      2019L, NA_real_,
+    "ISL-1800-2025", "254",      2020L, NA_real_,
+    "ISL-1800-2025", "254",      2021L, -2
+  )
+  res_mix <- whep::diagnose_zero_fills(mixed_rule_panel)
+  .iza_test_check_invariants(res_mix)
+  testthat::expect_equal(res_mix$summary$n_zero, 1L)
+  testthat::expect_equal(res_mix$summary$n_structural_zero_rule, 3L)
+  testthat::expect_equal(res_mix$summary$zero_rule_coverage_share, 1)
+  neg_row <- res_mix$cells[res_mix$cells$year == 2021L, ]
+  testthat::expect_equal(neg_row$zero_class, "negative")
+  testthat::expect_true(neg_row$rule_matched)
+  testthat::expect_false(neg_row$rule_conflict)
+
+  # NA in group_cols and group_cols = NULL on empty & no-interior-run panels
+  na_grp <- tibble::tribble(
+    ~polity_code,    ~item_code, ~year, ~value,
+    NA_character_,   "15",       2018L, 10,
+    NA_character_,   "15",       2019L, 0,
+    NA_character_,   "15",       2020L, 20,
+    "ESP-1800-2025", "15",       2018L, 10,
+    "ESP-1800-2025", "15",       2019L, 0,
+    "ESP-1800-2025", "15",       2020L, 20
+  )
+  res_ng <- whep::diagnose_zero_fills(na_grp, rules = empty_rules)
+  .iza_test_check_invariants(res_ng)
+  testthat::expect_equal(res_ng$summary$n_series, 2L)
+  testthat::expect_equal(res_ng$summary$n_interior_zero_runs, 2L)
+
+  res_empty_ng <- whep::diagnose_zero_fills(
+    tibble::tibble(year = integer(0), value = numeric(0)),
+    group_cols = NULL,
+    rules = empty_rules
+  )
+  .iza_test_check_invariants(res_empty_ng)
+  testthat::expect_equal(nrow(res_empty_ng$cells), 0L)
+  testthat::expect_equal(nrow(res_empty_ng$by_group), 0L)
+})
+
+testthat::test_that("diagnose_zero_fills carries restricted rules provenance and aborts on extra invalid inputs", {
+  panel <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    item_code = "15",
+    year = 2020L,
+    value = 0,
+    fao_flag = "A"
+  )
+  rules_dt <- data.table::data.table(
+    polity_code = "ESP-1800-2025",
+    item_code = "15"
+  )
+  rules_snap <- serialize(rules_dt, NULL)
+  r_rules <- whep::whep_carry_access(
+    tibble::tibble(
+      polity_code = "ESP-1800-2025",
+      item_code = "15",
+      data_access = "restricted"
+    )
+  )
+
+  res_dt_r <- whep::diagnose_zero_fills(panel, rules = rules_dt)
+  testthat::expect_identical(serialize(rules_dt, NULL), rules_snap)
+  testthat::expect_equal(res_dt_r$summary$n_structural_zero_rule, 1L)
+
+  res_rr <- whep::diagnose_zero_fills(panel, rules = r_rules)
+  res_rr_emp <- whep::diagnose_zero_fills(panel[0L, ], rules = r_rules)
+  for (res_obj in list(res_rr, res_rr_emp)) {
+    for (tbl in res_obj) {
+      testthat::expect_s3_class(tbl, "whep_restricted_tbl")
+      testthat::expect_identical(whep::whep_data_access(tbl), "restricted")
+      testthat::expect_null(attr(tbl, ".internal.selfref"))
+    }
+  }
+
+  null_v <- NULL
+  bad_f <- 42
+  testthat::expect_error(
+    whep:::.iza_resolve_col(rlang::quo(), "value_col", names(panel)),
+    class = "whep_zero_audit_input_error"
+  )
+  testthat::expect_error(
+    whep::diagnose_zero_fills(panel, value_col = ""),
+    class = "whep_zero_audit_input_error"
+  )
+  testthat::expect_error(
+    whep::diagnose_zero_fills(panel, value_col = null_v),
+    class = "whep_zero_audit_input_error"
+  )
+  testthat::expect_error(
+    whep::diagnose_zero_fills(panel, flag_col = ""),
+    class = "whep_zero_audit_input_error"
+  )
+  testthat::expect_error(
+    whep::diagnose_zero_fills(panel, flag_col = bad_f),
+    class = "whep_zero_audit_input_error"
+  )
+  testthat::expect_error(
+    whep::diagnose_zero_fills(panel, flag_col = stop("boom")),
+    class = "whep_zero_audit_input_error"
+  )
+  testthat::expect_error(
+    whep::diagnose_zero_fills(panel, flag_col = c("a", "b")),
+    class = "whep_zero_audit_input_error"
+  )
+  testthat::expect_error(
+    whep::diagnose_zero_fills(panel, year_col = NULL),
+    class = "whep_zero_audit_input_error"
+  )
+  testthat::expect_error(
+    whep::diagnose_zero_fills(panel, group_cols = c("polity_code", NA)),
+    class = "whep_zero_audit_input_error"
+  )
+  testthat::expect_error(
+    whep::diagnose_zero_fills(panel, group_cols = c("polity_code", "")),
+    class = "whep_zero_audit_input_error"
+  )
+  testthat::expect_error(
+    whep::diagnose_zero_fills(panel, group_cols = 1L),
+    class = "whep_zero_audit_input_error"
+  )
+
+  for (bad_v in c(-Inf, NaN)) {
+    p_bad <- dplyr::mutate(panel, value = bad_v)
+    testthat::expect_error(
+      whep::diagnose_zero_fills(p_bad),
+      class = "whep_zero_audit_input_error"
+    )
+  }
+  for (bad_y in list(NA_integer_, Inf, NaN, "2020")) {
+    p_bad <- dplyr::mutate(panel, year = bad_y)
+    testthat::expect_error(
+      whep::diagnose_zero_fills(p_bad),
+      class = "whep_zero_audit_input_error"
+    )
+  }
+
+  testthat::expect_error(
+    whep::diagnose_zero_fills(
+      panel,
+      rules = tibble::tibble(polity_code = "ESP-1800-2025", item_code = NA)
+    ),
+    class = "whep_zero_audit_rules_error"
+  )
+  testthat::expect_error(
+    whep::diagnose_zero_fills(
+      panel,
+      rules = tibble::tibble(polity_code = "  ", item_code = "15")
+    ),
+    class = "whep_zero_audit_rules_error"
+  )
+  testthat::expect_error(
+    whep::diagnose_zero_fills(
+      panel,
+      rules = tibble::tibble(
+        polity_code = "ESP-1800-2025",
+        item_code = "15",
+        start_year = NA_integer_
+      )
+    ),
+    class = "whep_zero_audit_rules_error"
+  )
+  testthat::expect_error(
+    whep::diagnose_zero_fills(
+      panel,
+      rules = tibble::tibble(
+        polity_code = "ESP-1800-2025",
+        item_code = "15",
+        end_year = Inf
+      )
+    ),
+    class = "whep_zero_audit_rules_error"
+  )
+})
