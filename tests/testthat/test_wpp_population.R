@@ -132,6 +132,73 @@ testthat::test_that("an unresolved ISO3 is dropped and named, not kept as NA", {
   out <- suppressMessages(
     whep::read_wpp_population(data = raw, by = "age_sex")
   )
-  testthat::expect_false(any(is.na(out$area_code)))
+  testthat::expect_false(any(is.na(out$polity_code)))
+  testthat::expect_false("area_code" %in% names(out))
   testthat::expect_setequal(out$iso3c, "ESP")
+})
+
+
+testthat::test_that("read_wpp_population maps pre-split SDN+SSD to SUD-1956-2011 under un-fold (#680)", {
+  skip_if_not_installed("withr")
+  withr::local_options(whep.unfold_predecessor_bucket = "all")
+
+  raw <- tibble::tribble(
+    ~ISO3_code, ~LocTypeName,   ~Time, ~AgeGrpStart, ~AgeGrpSpan, ~PopMale, ~PopFemale,
+    "SDN",      "Country/Area", 1955L, 0L,           5L,          3500,     3500,
+    "SSD",      "Country/Area", 1955L, 0L,           5L,          1500,     1500,
+    "SDN",      "Country/Area", 2011L, 0L,           5L,          17000,    17000,
+    "SSD",      "Country/Area", 2011L, 0L,           5L,          5000,     5000,
+    "SDN",      "Country/Area", 2012L, 0L,           5L,          17500,    17500,
+    "SSD",      "Country/Area", 2012L, 0L,           5L,          5250,     5250
+  )
+
+  out <- suppressWarnings(whep::read_wpp_population(data = raw))
+  pre <- dplyr::filter(out, .data$year <= 2011L)
+  post <- dplyr::filter(out, .data$year >= 2012L)
+
+  testthat::expect_false("area_code" %in% names(out))
+  # Total persons conserved across every year.
+  testthat::expect_equal(
+    sum(out$population),
+    sum(raw$PopMale + raw$PopFemale) * 1000
+  )
+  testthat::expect_true(all(pre$polity_code == "SUD-1956-2011"))
+  testthat::expect_equal(
+    post$polity_code[match(c("SDN", "SSD"), post$iso3c)],
+    c("SDN-2011-2025", "SSD-2011-2025")
+  )
+})
+
+testthat::test_that("read_wpp_population emits native polity_code and totals run without area_code", {
+  age_sex <- whep::read_wpp_population(
+    by = "age_sex",
+    years = 2010L,
+    data = .wpp_raw()
+  )
+  total <- whep::read_wpp_population(
+    by = "total",
+    years = 2010L,
+    data = .wpp_raw()
+  )
+  testthat::expect_false("area_code" %in% names(age_sex))
+  testthat::expect_false("area_code" %in% names(total))
+  testthat::expect_setequal(
+    unique(age_sex$polity_code),
+    c("ESP-1800-2025", "FRA-1919-2025")
+  )
+  testthat::expect_setequal(
+    total$polity_code,
+    c("ESP-1800-2025", "FRA-1919-2025")
+  )
+
+  tot_pol <- whep:::.wpp_totals(age_sex)
+  testthat::expect_false("area_code" %in% names(tot_pol))
+  testthat::expect_equal(
+    dplyr::arrange(tot_pol, .data$polity_code)$population,
+    dplyr::arrange(total, .data$polity_code)$population
+  )
+  testthat::expect_equal(
+    dplyr::arrange(tot_pol, .data$polity_code)$polity_code,
+    dplyr::arrange(total, .data$polity_code)$polity_code
+  )
 })

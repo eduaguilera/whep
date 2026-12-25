@@ -17,7 +17,9 @@
     ensure_columns(tibble::tibble(classification_status = character())) |>
     dplyr::transmute(
       isscaap_group = as.integer(.data$isscaap_group),
-      species_item_cbs_code = as.integer(.data$item_cbs_code),
+      species_item_cbs_code = as.integer(
+        dplyr::na_if(as.character(.data$item_cbs_code), "")
+      ),
       classification_status = dplyr::coalesce(
         .data$classification_status,
         "classified"
@@ -76,6 +78,30 @@
   ) {
     cli::cli_abort(
       "FishStat classification requires unique, nonmissing commodity keys.",
+      class = "whep_fishstat_classification"
+    )
+  }
+  .check_fishstat_bridge_codes(bridge)
+  invisible(NULL)
+}
+
+.check_fishstat_bridge_codes <- function(bridge) {
+  status <- if (rlang::has_name(bridge, "classification_status")) {
+    bridge$classification_status
+  } else {
+    rep("classified", nrow(bridge))
+  }
+  raw_cbs <- dplyr::na_if(as.character(bridge$item_cbs_code), "")
+  has_code <- !is.na(raw_cbs)
+  bad_code <- has_code & !stringr::str_detect(raw_cbs, "^[0-9]+$")
+  bad_classified <- status == "classified" & !has_code
+  bad_held <- status == "held_scope" & has_code
+  if (any(bad_code) || any(bad_classified) || any(bad_held)) {
+    cli::cli_abort(
+      paste(
+        "FishStat bridge requires integer CBS codes for classified groups",
+        "and missing codes for held_scope groups."
+      ),
       class = "whep_fishstat_classification"
     )
   }
@@ -143,11 +169,13 @@
     )
   }
   groups <- .fishstat_classify(commodities, bridge)
-  tibble::as_tibble(trade) |>
+  selected <- tibble::as_tibble(trade) |>
     dplyr::filter(
       .data$MEASURE == "Q_tpw",
       .data$TRADE_FLOW.ALPHA_CODE %in% c("I", "E")
-    ) |>
+    )
+  .check_fishstat_trade_keys(selected)
+  selected |>
     dplyr::transmute(
       reporter_code = sprintf(
         "%03d",
@@ -167,4 +195,47 @@
         "unmapped_commodity"
       )
     )
+}
+
+.check_fishstat_trade_keys <- function(selected) {
+  codes <- selected$COMMODITY.FAO_CODE
+  if (!is.character(codes)) {
+    cli::cli_abort(
+      "FishStat trade rows require character commodity codes.",
+      class = "whep_fishstat_source_schema"
+    )
+  }
+  if (nrow(selected) == 0L) {
+    return(invisible(NULL))
+  }
+  reporters <- as.character(selected$COUNTRY_REPORTER.UN_CODE)
+  periods <- as.character(selected$PERIOD)
+  bad_keys <- anyNA(codes) ||
+    any(!nzchar(codes)) ||
+    anyNA(reporters) ||
+    any(!stringr::str_detect(reporters, "^[0-9]+$")) ||
+    anyNA(periods) ||
+    any(!stringr::str_detect(periods, "^[0-9]+$"))
+  if (bad_keys) {
+    cli::cli_abort(
+      paste(
+        "FishStat trade rows require valid reporter, commodity",
+        "and period keys."
+      ),
+      class = "whep_fishstat_source_schema"
+    )
+  }
+  obs_keys <- tibble::tibble(
+    reporter_code = sprintf("%03d", as.integer(reporters)),
+    fao_code = codes,
+    year = as.integer(periods),
+    flow = selected$TRADE_FLOW.ALPHA_CODE
+  )
+  if (vctrs::vec_duplicate_any(obs_keys)) {
+    cli::cli_abort(
+      "FishStat trade contains duplicate reporter-commodity-year-flow rows.",
+      class = "whep_fishstat_source_schema"
+    )
+  }
+  invisible(NULL)
 }

@@ -5,6 +5,7 @@
 # cells. Each component is filled with its own constant, so a wrong component
 # choice or a missing one changes the result.
 .emep_fixture_file <- function(dir, year, emis_year = year, fills = NULL) {
+  testthat::skip_if_not_installed("ncdf4")
   fills <- fills %||%
     c(
       DDEP_RDN_m2Grid = 100,
@@ -100,6 +101,7 @@ testthat::test_that("read_emep_deposition aborts without a directory", {
 })
 
 testthat::test_that("read_emep_deposition example fixture is schema-complete", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::read_emep_deposition(example = TRUE)
   pointblank::expect_col_exists(
     out,
@@ -158,6 +160,7 @@ testthat::test_that("read_emep_deposition example fixture is schema-complete", {
 }
 
 testthat::test_that("correct_n_deposition imposes EMEP's trajectory", {
+  testthat::skip_if_not_installed("pointblank")
   out <- .ndc_run(reference_years = 1992L)
 
   # Anchored on 1992, EMEP is 2x and 1.5x its 1992 level in 1990 and 1991
@@ -185,6 +188,7 @@ testthat::test_that("correct_n_deposition keeps HaNi's reference-period level", 
 })
 
 testthat::test_that("correct_n_deposition does not read a level gap as a trend", {
+  testthat::skip_if_not_installed("pointblank")
   # EMEP a constant 3x HaNi, as a coastal cell reads when HaNi books land only
   # and EMEP the whole cell: no trend difference, so nothing moves.
   emep <- .ndc_emep() |> dplyr::mutate(deposition_kgn_ha = 0.3)
@@ -228,6 +232,7 @@ testthat::test_that("correct_n_deposition can lower a year as well as raise one"
 })
 
 testthat::test_that("correct_n_deposition leaves rows without a reference alone", {
+  testthat::skip_if_not_installed("pointblank")
   out <- .ndc_run(reference_years = 1992L)
 
   untouched <- dplyr::filter(
@@ -282,6 +287,7 @@ testthat::test_that("correct_n_deposition defaults to the EMEP core countries", 
 })
 
 testthat::test_that("correct_n_deposition method none returns HaNi as read", {
+  testthat::skip_if_not_installed("pointblank")
   out <- .ndc_run(method = "none")
 
   testthat::expect_equal(out$value_g, .ndc_hani()$value_g)
@@ -376,6 +382,7 @@ testthat::test_that("a corrected field keeps its stamp through build_n_depositio
 })
 
 testthat::test_that("correct_n_deposition example runs", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::correct_n_deposition(
     hani = whep::read_n_deposition(example = TRUE),
     emep = whep::read_emep_deposition(example = TRUE),
@@ -390,5 +397,95 @@ testthat::test_that("correct_n_deposition example runs", {
     out,
     "method_deposition",
     "hani_emep_trend"
+  )
+})
+
+testthat::test_that("EMEP core membership derives from polity_regions with full parity", {
+  emep_iso <- whep:::.emep_core_iso3()
+  emep_pols <- whep:::.emep_core_polities()
+
+  testthat::expect_identical(length(emep_iso), 39L)
+  testthat::expect_gt(length(emep_pols), 300L)
+  testthat::expect_true("ESP-1800-2025" %in% emep_pols)
+  testthat::expect_false("BRA-1909-2025" %in% emep_pols)
+  testthat::expect_true(all(
+    emep_pols %in%
+      whep::polity_regions$polity_code[whep::polity_regions$iso3c %in% emep_iso]
+  ))
+})
+
+testthat::test_that("correct_n_deposition runs natively on polity_code with parity", {
+  cells_pol <- tibble::tribble(
+    ~lon, ~lat, ~polity_code, ~polity_frac, ~cell_area_ha,
+    0.25, 0.25, "DEU-1990-2025", 1, 100000,
+    10.25, 0.25, "CHN-1949-2025", 1, 100000
+  )
+  testthat::expect_false("area_code" %in% names(cells_pol))
+
+  legacy_default <- whep::correct_n_deposition(
+    hani = .ndc_hani(),
+    emep = .ndc_emep(),
+    cell_polity = .ndc_cells(),
+    reference_years = 1992L
+  )
+  pol_default <- whep::correct_n_deposition(
+    hani = .ndc_hani(),
+    emep = .ndc_emep(),
+    cell_polity = cells_pol,
+    reference_years = 1992L
+  )
+  pol_named <- whep::correct_n_deposition(
+    hani = .ndc_hani(),
+    emep = .ndc_emep(),
+    cell_polity = cells_pol,
+    reference_years = 1992L,
+    area_codes = "DEU-1990-2025"
+  )
+  pol_legacy_arg <- whep::correct_n_deposition(
+    hani = .ndc_hani(),
+    emep = .ndc_emep(),
+    cell_polity = cells_pol,
+    reference_years = 1992L,
+    area_codes = 79L
+  )
+  pol_rep <- whep::correct_n_deposition(
+    hani = .ndc_hani(),
+    emep = .ndc_emep(),
+    cell_polity = dplyr::rename(
+      cells_pol,
+      reporting_polity_code = "polity_code"
+    ),
+    reference_years = 1992L
+  )
+
+  testthat::expect_identical(pol_default, legacy_default)
+  testthat::expect_identical(pol_named, legacy_default)
+  testthat::expect_identical(pol_legacy_arg, legacy_default)
+  testthat::expect_identical(pol_rep, legacy_default)
+
+  # Border cell winner-take-all on pure polity_code
+  border_pol <- tibble::tribble(
+    ~lon, ~lat, ~polity_code, ~polity_frac, ~cell_area_ha,
+    0.25, 0.25, "DEU-1990-2025", 0.6, 100000,
+    0.25, 0.25, "BIH-1992-2025", 0.4, 100000
+  )
+  hani_one <- dplyr::filter(.ndc_hani(), .data$lon == 0.25)
+  out_border <- whep::correct_n_deposition(
+    hani = hani_one,
+    emep = .ndc_emep(),
+    cell_polity = border_pol,
+    reference_years = 1992L
+  )
+  testthat::expect_equal(.ndc_mass(out_border, 0.25, 1990L), 2e7)
+
+  # Incomplete reference year aborts cleanly on pure polity_code
+  testthat::expect_error(
+    whep::correct_n_deposition(
+      hani = .ndc_hani(),
+      emep = .ndc_emep(),
+      cell_polity = cells_pol,
+      reference_years = 1992:2019
+    ),
+    class = "whep_deposition_reference"
   )
 })

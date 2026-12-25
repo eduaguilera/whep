@@ -14,6 +14,7 @@ test_that("soil_cn_ratios has the expected Cropland/Conventional ratios", {
 })
 
 test_that("soil_cn_ratios covers all class-management combinations", {
+  testthat::skip_if_not_installed("pointblank")
   combos <- whep::soil_cn_ratios |>
     dplyr::distinct(cropland_class, management)
 
@@ -112,6 +113,7 @@ test_that("amg_h_by_input_type values match the published h table", {
 })
 
 test_that("residue_humification has the expected columns", {
+  testthat::skip_if_not_installed("pointblank")
   pointblank::expect_col_exists(
     whep::residue_humification,
     columns = c("input_type", "humified_fraction", "description")
@@ -151,6 +153,7 @@ test_that("residue_humification transcribes the source anchors", {
 })
 
 test_that("residue_humification fractions are valid proportions", {
+  testthat::skip_if_not_installed("pointblank")
   pointblank::expect_col_vals_between(
     whep::residue_humification,
     columns = "humified_fraction",
@@ -162,6 +165,7 @@ test_that("residue_humification fractions are valid proportions", {
 # Module C (Task C1) nitrogen-loss coefficient datasets.
 
 test_that("n2o_efs_disaggregated has the expected columns", {
+  testthat::skip_if_not_installed("pointblank")
   pointblank::expect_col_exists(
     whep::n2o_efs_disaggregated,
     columns = c("irrig_type", "climate", "ef")
@@ -184,6 +188,7 @@ test_that("n2o_efs_disaggregated transcribes the Cayuela 2017 anchors", {
 })
 
 test_that("fertiliser_n2o_modifiers transcribes the MF anchors", {
+  testthat::skip_if_not_installed("pointblank")
   pointblank::expect_col_exists(
     whep::fertiliser_n2o_modifiers,
     columns = c("fert_type", "climate", "mf", "source")
@@ -208,6 +213,7 @@ test_that("fertiliser_n2o_modifiers transcribes the MF anchors", {
 })
 
 test_that("meisinger_denitrification has the expected columns and size", {
+  testthat::skip_if_not_installed("pointblank")
   pointblank::expect_col_exists(
     whep::meisinger_denitrification,
     columns = c(
@@ -255,6 +261,7 @@ test_that("meisinger_denitrification transcribes spot values", {
 })
 
 test_that("drainage_ranges has the expected bins", {
+  testthat::skip_if_not_installed("pointblank")
   pointblank::expect_col_exists(
     whep::drainage_ranges,
     columns = c("drainage_rate", "s_min", "s_max")
@@ -272,6 +279,7 @@ test_that("drainage_ranges has the expected bins", {
 })
 
 test_that("subsoil_no3_reduction transcribes the NO3 reduction anchors", {
+  testthat::skip_if_not_installed("pointblank")
   pointblank::expect_col_exists(
     whep::subsoil_no3_reduction,
     columns = c("fert_type", "climate", "irrig_cat", "no3_red")
@@ -300,6 +308,7 @@ test_that("subsoil_no3_reduction transcribes the NO3 reduction anchors", {
 })
 
 test_that("manner_params transcribes the MANNER factor anchors", {
+  testthat::skip_if_not_installed("pointblank")
   pointblank::expect_col_exists(
     whep::manner_params,
     columns = c("category", "key", "sub_key", "factor")
@@ -334,6 +343,7 @@ test_that("manner_params transcribes the MANNER factor anchors", {
 })
 
 test_that("n_attenuation_constants transcribes A_CN and indirect EFs", {
+  testthat::skip_if_not_installed("pointblank")
   pointblank::expect_col_exists(
     whep::n_attenuation_constants,
     columns = c("constant", "value", "description")
@@ -394,6 +404,7 @@ test_that("n_attenuation_constants transcribes A_CN and indirect EFs", {
 })
 
 test_that("image_gnm_runoff_factors transcribes the authors' runoff inputs", {
+  testthat::skip_if_not_installed("pointblank")
   x <- whep::image_gnm_runoff_factors
   pointblank::expect_col_exists(
     x,
@@ -456,6 +467,7 @@ test_that("image_gnm_runoff_factors transcribes the authors' runoff inputs", {
 })
 
 test_that("image_gnm_leaching_factors transcribes Beusen et al. Table 2", {
+  testthat::skip_if_not_installed("pointblank")
   x <- whep::image_gnm_leaching_factors
   pointblank::expect_col_exists(
     x,
@@ -538,6 +550,7 @@ test_that("image_gnm_leaching_factors transcribes Beusen et al. Table 2", {
 })
 
 test_that("ipcc_2019_soil_n_ef transcribes every Tier 1 factor", {
+  testthat::skip_if_not_installed("pointblank")
   pointblank::expect_col_exists(
     whep::ipcc_2019_soil_n_ef,
     columns = c("parameter", "disaggregation", "value", "unit", "source")
@@ -623,6 +636,7 @@ test_that("ipcc_2019_soil_n_ef agrees with indirect_n2o_ef", {
 # Module C (Task C3) human-population nitrogen benchmark series.
 
 testthat::test_that("human_n_reference keys its area by FAOSTAT code", {
+  testthat::skip_if_not_installed("pointblank")
   # whep#401: the vendored CSV labels the series with the ISO3 string "ESP",
   # but the column is named area_code, which everywhere else in this package
   # means the numeric FAOSTAT code. The other half of this same derivation,
@@ -656,6 +670,7 @@ testthat::test_that("human_n_reference keys its area by FAOSTAT code", {
 })
 
 testthat::test_that("human_n_reference names its territory by polity code", {
+  testthat::skip_if_not_installed("pointblank")
   # whep#495 (epic whep#458): resolving the ISO3 label to 203 made the series
   # joinable, and 203 is still a FABIO aggregation bucket rather than the
   # identity of a territory. Every place in WHEP that identifies a territory has
@@ -804,6 +819,7 @@ testthat::test_that("soc_turnover_params reads identically through two readers",
 })
 
 testthat::test_that("human_kgn_cap_total_reference is rebased on its total", {
+  testthat::skip_if_not_installed("pointblank")
   # The per-TOTAL-inhabitant rate divides the same calibration nitrogen as
   # human_kgn_cap_reference by the calibration WPP total population, which
   # the table carries so the rebasing is checkable here without the WPP file.
@@ -897,6 +913,7 @@ testthat::test_that("the renamed Human level keeps the former Urban coefficients
 })
 
 test_that("fao56_root_depth has unique, known production items", {
+  testthat::skip_if_not_installed("pointblank")
   x <- whep::fao56_root_depth
   pointblank::expect_col_exists(
     x,
@@ -924,6 +941,7 @@ test_that("fao56_root_depth has unique, known production items", {
 })
 
 test_that("fao56_root_depth ranges are ordered and typed by method", {
+  testthat::skip_if_not_installed("pointblank")
   x <- whep::fao56_root_depth
   pointblank::expect_col_vals_in_set(
     x,

@@ -263,3 +263,126 @@ testthat::test_that("native interval aliases cannot select conflicting periods",
   fix$country_grid$end_year <- 1950L
   testthat::expect_error(.run_polity_crop(fix), class = "whep_polity_key")
 })
+
+testthat::test_that("prepared water check inspects only requested years (whep#1832)", {
+  # Mirrors the Cyprus-1851 failure when requesting 2010: a polity has a
+  # positive irrigation target in 1851 with zero gridded irrigated area, while
+  # 2010 has full irrigated cell support.
+  fix <- list(
+    country_areas = tibble::tribble(
+      ~year, ~polity_code,    ~item_prod_code, ~harvested_area_ha, ~irrigated_area_ha,
+      1851L, "CYP-1850-1960", 15L,             5000,               3495,
+      2010L, "ESP-1800-2025", 15L,             200,                50
+    ),
+    crop_patterns = tibble::tribble(
+      ~lon,  ~lat,  ~item_prod_code, ~harvest_fraction,
+      33.25, 35.25, 15L,             1,
+      0.25,  40.25, 15L,             1
+    ),
+    gridded_cropland = tibble::tribble(
+      ~lon,  ~lat,  ~year, ~cropland_ha, ~irrigated_ha,
+      33.25, 35.25, 1851L, 6000,         0,
+      0.25,  40.25, 2010L, 400,          100
+    ),
+    country_grid = tibble::tribble(
+      ~lon,  ~lat,  ~polity_code,    ~cell_area_frac, ~start_year, ~end_year,
+      33.25, 35.25, "CYP-1850-1960", 1,               1850L,       1960L,
+      33.25, 35.25, "CYP-1975-2025", 1,               1975L,       2025L,
+      0.25,  40.25, "ESP-1800-2025", 1,               1800L,       2025L
+    )
+  )
+
+  # Requesting 2010 must succeed without tripping over 1851.
+  out_2010 <- .run_polity_crop(fix, config = list(years = 2010L))
+  testthat::expect_identical(unique(out_2010$year), 2010L)
+  testthat::expect_identical(unique(out_2010$polity_code), "ESP-1800-2025")
+  testthat::expect_equal(out_2010$irrigated_ha, 50, tolerance = 1e-12)
+  testthat::expect_equal(out_2010$rainfed_ha, 150, tolerance = 1e-12)
+
+  # Requesting 1851 (or all years) still aborts on the un-irrigated 1851 target.
+  testthat::expect_error(
+    .run_polity_crop(fix, config = list(years = 1851L)),
+    class = "whep_polity_input_irrigation"
+  )
+  testthat::expect_error(
+    .run_polity_crop(fix),
+    class = "whep_polity_input_irrigation"
+  )
+
+  # Direct helper respects optional `years`, handles zero positive targets, and
+  # aborts when positive targets sit in a year missing from gridded_cropland.
+  testthat::expect_no_error(whep:::.check_polity_prepared_water(
+    fix,
+    years = 2010L
+  ))
+  testthat::expect_error(
+    whep:::.check_polity_prepared_water(fix, years = 1851L),
+    class = "whep_polity_input_irrigation"
+  )
+  no_irrig <- fix
+  no_irrig$country_areas$irrigated_area_ha <- 0
+  testthat::expect_no_error(whep:::.check_polity_prepared_water(no_irrig))
+  missing_year <- fix
+  missing_year$country_areas <- dplyr::filter(
+    fix$country_areas,
+    .data$year == 2010L
+  )
+  missing_year$gridded_cropland <- dplyr::filter(
+    fix$gridded_cropland,
+    .data$year == 1851L
+  )
+  testthat::expect_error(
+    whep:::.check_polity_prepared_water(missing_year),
+    class = "whep_polity_input_irrigation"
+  )
+  testthat::expect_error(
+    whep:::.check_polity_prepared_water(missing_year, years = 2010L),
+    class = "whep_polity_input_measure"
+  )
+})
+
+testthat::test_that("dual-key national pin runs cleanly on legacy area_code-only grid", {
+  # A national pin carrying BOTH polity_code and area_code paired with a legacy
+  # area_code-only grid gracefully falls back to the grid's area_code key,
+  # while a polity_code-only national table still aborts.
+  legacy <- list(
+    country_areas = tibble::tribble(
+      ~year, ~area_code, ~item_prod_code, ~harvested_area_ha,
+      2000L,         1L,             15L,                 30,
+      2000L,         2L,             15L,                 70
+    ),
+    crop_patterns = tibble::tribble(
+      ~lon, ~lat, ~item_prod_code, ~harvest_fraction,
+      0.25, 0.25,             15L,                 1,
+      0.75, 0.25,             15L,                 1
+    ),
+    gridded_cropland = tibble::tribble(
+      ~lon, ~lat, ~year, ~cropland_ha,
+      0.25, 0.25, 2000L,          100,
+      0.75, 0.25, 2000L,          100
+    ),
+    country_grid = tibble::tribble(
+      ~lon, ~lat, ~area_code, ~cell_area_frac,
+      0.25, 0.25,         1L,               1,
+      0.75, 0.25,         2L,               1
+    )
+  )
+  dual <- legacy
+  dual$country_areas$polity_code <- c("ARM-1991-2025", "AFG-1919-2025")
+
+  expected <- suppressMessages(.run_polity_crop(legacy))
+  got <- suppressMessages(.run_polity_crop(dual))
+  testthat::expect_equal(got, expected, tolerance = 1e-12)
+  testthat::expect_true("area_code" %in% names(got))
+
+  # Pure polity_code national (no area_code) on area_code-only grid still aborts.
+  polity_only <- dual
+  polity_only$country_areas <- dplyr::select(
+    polity_only$country_areas,
+    -"area_code"
+  )
+  testthat::expect_error(
+    .run_polity_crop(polity_only),
+    class = "whep_polity_key"
+  )
+})

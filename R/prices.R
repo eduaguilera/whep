@@ -64,11 +64,31 @@ build_trade_prices <- function(raw_trade = NULL, example = FALSE) {
 #'   If `NULL`, it is computed internally.
 #' @param example Logical. If `TRUE`, return a small example tibble.
 #'   Default `FALSE`.
+#' @param imputation_method Character scalar selecting the price gap-filling
+#'   method. One of `"legacy"` (default; linear interpolation and flat edge
+#'   carry via [fill_linear()], bitwise identical to prior releases),
+#'   `"monotone_cubic"` (Hyman monotone cubic Hermite interpolation),
+#'   `"kalman_llt"` (log-space local linear trend Kalman smoother), or
+#'   `"ssm_peer"` (commodity-group peer-drift state-space model via
+#'   [impute_whep_panel()]). Raw observed prices are never modified (Policy 8).
+#' @param max_gap Numeric scalar maximum calendar-year interior gap or
+#'   extrapolation distance allowed to be filled. Default `Inf` (unbounded).
+#' @param max_jump Numeric scalar (`>= 1` or `Inf`) maximum allowed
+#'   multiplicative ratio between bracketing anchors of an interior gap.
+#'   Default `Inf` (unbounded).
+#' @param breaks Optional numeric vector of finite regime boundary years across
+#'   which interpolation and carry-forward/backward do not bridge. Default
+#'   `NULL`.
+#' @param include_uncertainty Logical scalar. If `FALSE` (default), return the
+#'   standard 3-column schema. If `TRUE`, append Policy 8 metadata columns
+#'   (`imputation_status`, `value_sd_log`, `value_lower`, `value_upper`).
 #'
 #' @returns A tibble with columns:
 #'   - `year`: Integer year.
 #'   - `item_prod_code`: Production item code (character).
 #'   - `price`: Price in KDollars per tonne.
+#'   - When `include_uncertainty = TRUE`: `imputation_status`, `value_sd_log`,
+#'     `value_lower`, and `value_upper`.
 #'
 #' @export
 #'
@@ -78,11 +98,29 @@ build_primary_prices <- function(
   primary_prod,
   value_of_production = NULL,
   trade_prices = NULL,
-  example = FALSE
+  example = FALSE,
+  imputation_method = c(
+    "legacy",
+    "monotone_cubic",
+    "kalman_llt",
+    "ssm_peer"
+  ),
+  max_gap = Inf,
+  max_jump = Inf,
+  breaks = NULL,
+  include_uncertainty = FALSE
 ) {
   if (example) {
     return(.example_build_primary_prices())
   }
+  gap_opts <- .apl_validate_gap_opts(
+    imputation_method = imputation_method,
+    choices = c("legacy", "monotone_cubic", "kalman_llt", "ssm_peer"),
+    max_gap = max_gap,
+    max_jump = max_jump,
+    breaks = breaks,
+    include_uncertainty = include_uncertainty
+  )
   cli::cli_h1("Building primary prices")
 
   if (is.null(trade_prices)) {
@@ -90,7 +128,12 @@ build_primary_prices <- function(
   }
 
   tibble::as_tibble(
-    .compute_primary_prices(primary_prod, value_of_production, trade_prices)
+    .compute_primary_prices(
+      primary_prod,
+      value_of_production,
+      trade_prices,
+      gap_opts = gap_opts
+    )
   )
 }
 
@@ -117,12 +160,31 @@ build_primary_prices <- function(
 #'   compared to the product. Default `0.1`.
 #' @param example Logical. If `TRUE`, return a small example tibble.
 #'   Default `FALSE`.
+#' @param imputation_method Character scalar selecting the price gap-filling
+#'   method for both palm-kernel ratio back-filling and final CBS price
+#'   interpolation. One of `"legacy"` (default; [fill_linear()], bitwise
+#'   identical to prior releases), `"monotone_cubic"`, `"kalman_llt"`, or
+#'   `"ssm_peer"` (commodity-group peer-drift state-space model via
+#'   [impute_whep_panel()]). Raw observed prices are never modified (Policy 8).
+#' @param max_gap Numeric scalar maximum calendar-year interior gap or
+#'   extrapolation distance allowed to be filled. Default `Inf` (unbounded).
+#' @param max_jump Numeric scalar (`>= 1` or `Inf`) maximum allowed
+#'   multiplicative ratio between bracketing anchors of an interior gap.
+#'   Default `Inf` (unbounded).
+#' @param breaks Optional numeric vector of finite regime boundary years across
+#'   which interpolation and carry-forward/backward do not bridge. Default
+#'   `NULL`.
+#' @param include_uncertainty Logical scalar. If `FALSE` (default), return the
+#'   standard 4-column schema. If `TRUE`, append Policy 8 metadata columns
+#'   (`imputation_status`, `value_sd_log`, `value_lower`, `value_upper`).
 #'
 #' @returns A tibble with columns:
 #'   - `year`: Integer year.
 #'   - `element`: `"import"` or `"export"`.
 #'   - `item_cbs_code`: Numeric CBS item code.
 #'   - `price`: Price in KDollars per tonne.
+#'   - When `include_uncertainty = TRUE`: `imputation_status`, `value_sd_log`,
+#'     `value_lower`, and `value_upper`.
 #'
 #' @export
 #'
@@ -132,11 +194,29 @@ build_cbs_prices <- function(
   cbs,
   trade_prices = NULL,
   residue_price_factor = 0.1,
-  example = FALSE
+  example = FALSE,
+  imputation_method = c(
+    "legacy",
+    "monotone_cubic",
+    "kalman_llt",
+    "ssm_peer"
+  ),
+  max_gap = Inf,
+  max_jump = Inf,
+  breaks = NULL,
+  include_uncertainty = FALSE
 ) {
   if (example) {
     return(.example_build_cbs_prices())
   }
+  gap_opts <- .apl_validate_gap_opts(
+    imputation_method = imputation_method,
+    choices = c("legacy", "monotone_cubic", "kalman_llt", "ssm_peer"),
+    max_gap = max_gap,
+    max_jump = max_jump,
+    breaks = breaks,
+    include_uncertainty = include_uncertainty
+  )
   cli::cli_h1("Building CBS item prices")
 
   if (is.null(trade_prices)) {
@@ -144,10 +224,10 @@ build_cbs_prices <- function(
   }
 
   dt <- .compute_cbs_prices_raw(trade_prices)
-  dt <- .estimate_missing_prices(dt)
+  dt <- .estimate_missing_prices(dt, gap_opts = gap_opts)
   dt <- .add_residue_prices(dt, residue_price_factor)
   dt <- .add_proxy_prices(dt)
-  dt <- .finalise_cbs_prices(dt, cbs)
+  dt <- .finalise_cbs_prices(dt, cbs, gap_opts = gap_opts)
 
   tibble::as_tibble(dt)
 }
@@ -229,9 +309,11 @@ build_cbs_prices <- function(
 .compute_primary_prices <- function(
   primary_prod,
   value_of_production,
-  trade_prices
+  trade_prices,
+  gap_opts = NULL
 ) {
   cli::cli_progress_step("Computing primary prices")
+  gap_opts <- gap_opts %||% .px_default_gap_opts()
   if (!data.table::is.data.table(primary_prod)) {
     data.table::setDT(primary_prod)
   }
@@ -310,20 +392,28 @@ build_cbs_prices <- function(
   ]
 
   # Gap-fill
-  dt <- fill_linear(
+  dt <- .px_fill_series(
     dt,
-    price,
-    time_col = year,
-    .by = c("item_prod_code")
+    by_cols = c("item_prod_code"),
+    peer_kind = "prod",
+    gap_opts = gap_opts
   )
-  data.table::setDT(dt)
-
-  dt <- dt[!is.na(price)]
-  dt[, .(year, item_prod_code, price)]
+  dt <- dt[!is.na(dt[["price"]])]
+  keep_cols <- c("year", "item_prod_code", "price")
+  if (isTRUE(gap_opts$include_uncertainty)) {
+    keep_cols <- c(
+      keep_cols,
+      "imputation_status",
+      "value_sd_log",
+      "value_lower",
+      "value_upper"
+    )
+  }
+  dt[, keep_cols, with = FALSE]
 }
 
 .clean_value_of_production <- function(vop) {
-  vop <- data.table::as.data.table(vop)
+  vop <- data.table::copy(data.table::as.data.table(vop))
 
   # Handle raw FAOSTAT columns (spaced or dotted) and pre-cleaned names
   data.table::setnames(vop, tolower)
@@ -366,7 +456,19 @@ build_cbs_prices <- function(
   ]
   vop[, `:=`(unit = "kdollars", element = "production")]
 
-  # Aggregate to polity level
+  if (
+    .has_populated_polity_key(vop, "polity_code") ||
+      .has_populated_polity_key(vop, "reporting_polity_code")
+  ) {
+    pol_vop <- data.table::as.data.table(.ensure_polity_key(vop))
+    pol_vop <- pol_vop[!is.na(polity_code)]
+    return(pol_vop[,
+      .(value = sum(value, na.rm = TRUE)),
+      by = c("year", "polity_code", "unit", "element", "item_prod_code")
+    ])
+  }
+
+  # Boundary-1 FAOSTAT ingest: aggregate legacy area_code to polity level
   .aggregate_to_polities(
     vop,
     item_prod_code,
@@ -407,8 +509,9 @@ build_cbs_prices <- function(
   dt
 }
 
-.estimate_missing_prices <- function(dt) {
+.estimate_missing_prices <- function(dt, gap_opts = NULL) {
   cli::cli_progress_step("Estimating missing prices")
+  gap_opts <- gap_opts %||% .px_default_gap_opts()
 
   # Palm kernel prices: estimate from palm oil price ratio
   pk <- dt[item_cbs_code %in% c(2562L, 2577L)]
@@ -419,18 +522,7 @@ build_cbs_prices <- function(
       value.var = "price"
     )
     if (all(c("x2562", "x2577") %in% names(pk_wide))) {
-      pk_wide[, price_scaling := x2562 / x2577]
-      pk_wide <- fill_linear(
-        pk_wide,
-        price_scaling,
-        time_col = year,
-        .by = "element"
-      )
-      data.table::setDT(pk_wide)
-
-      pk_fill <- pk_wide[
-        source_price_scaling == "First value carried backwards"
-      ]
+      pk_fill <- .px_pk_fill_ratio(pk_wide, gap_opts)
       if (nrow(pk_fill) > 0) {
         pk_fill[, x2562 := x2577 * price_scaling]
         pk_new <- pk_fill[, .(
@@ -706,13 +798,16 @@ build_cbs_prices <- function(
     data.table::setnames(dt_wide, "original", "price")
   } else if ("estimated" %in% names(dt_wide)) {
     data.table::setnames(dt_wide, "estimated", "price")
+  } else {
+    dt_wide[, price := numeric(0)]
   }
 
   dt_wide
 }
 
-.finalise_cbs_prices <- function(dt, cbs) {
+.finalise_cbs_prices <- function(dt, cbs, gap_opts = NULL) {
   cli::cli_progress_step("Finalising CBS prices")
+  gap_opts <- gap_opts %||% .px_default_gap_opts()
   if (!data.table::is.data.table(cbs)) {
     data.table::setDT(cbs)
   }
@@ -749,14 +844,190 @@ build_cbs_prices <- function(
   )
 
   # Gap-fill prices over time, within each item's own CBS year span
-  dt <- fill_linear(
+  dt <- .px_fill_series(
+    dt,
+    by_cols = c("item_cbs_code", "element"),
+    peer_kind = "cbs",
+    gap_opts = gap_opts
+  )
+
+  dt <- dt[!is.na(dt[["item_cbs"]]) & !is.na(dt[["element"]])]
+  keep_cols <- c("year", "element", "item_cbs_code", "price")
+  if (isTRUE(gap_opts$include_uncertainty)) {
+    keep_cols <- c(
+      keep_cols,
+      "imputation_status",
+      "value_sd_log",
+      "value_lower",
+      "value_upper"
+    )
+  }
+  dt[, keep_cols, with = FALSE]
+}
+
+# -- Internal: bounded gapfilling and panel-model helpers ----------------------
+
+.px_default_gap_opts <- function() {
+  list(
+    method = "legacy",
+    max_gap = Inf,
+    max_jump = Inf,
+    breaks = NULL,
+    include_uncertainty = FALSE
+  )
+}
+
+.px_peer_group <- function(dt, peer_kind) {
+  if (identical(peer_kind, "prod")) {
+    tbl <- whep::items_prod_full
+    codes <- as.character(dt[["item_prod_code"]])
+    idx <- match(codes, as.character(tbl[["item_prod_code"]]))
+  } else {
+    tbl <- whep::items_full
+    codes <- as.integer(dt[["item_cbs_code"]])
+    idx <- match(codes, as.integer(tbl[["item_cbs_code"]]))
+  }
+  cat1 <- as.character(tbl[["Cat_1"]][idx])
+  grp <- as.character(tbl[["group"]][idx])
+  out <- ifelse(!is.na(cat1) & nzchar(cat1), cat1, grp)
+  out[is.na(out) | !nzchar(out)] <- "__global__"
+  out
+}
+
+.px_pk_fill_ratio <- function(pk_wide, gap_opts) {
+  pk_wide[, price_scaling := x2562 / x2577]
+  if (identical(gap_opts$method, "legacy")) {
+    pk_wide <- fill_linear(
+      pk_wide,
+      price_scaling,
+      time_col = year,
+      .by = "element",
+      max_gap = gap_opts$max_gap,
+      max_jump = gap_opts$max_jump,
+      breaks = gap_opts$breaks
+    )
+    data.table::setDT(pk_wide)
+    return(pk_wide[source_price_scaling == "First value carried backwards"])
+  }
+  p_opts <- list(
+    denoise_observed = FALSE,
+    max_distance = gap_opts$max_gap,
+    max_interior_gap = gap_opts$max_gap,
+    beyond_cap = "leave_open",
+    breaks = .apl_breaks_tbl(gap_opts$breaks)
+  )
+  if (identical(gap_opts$method, "ssm_peer")) {
+    data.table::set(pk_wide, j = ".pk_peer", value = rep("all", nrow(pk_wide)))
+    p_opts$peer_by <- ".pk_peer"
+  }
+  imp <- data.table::as.data.table(.apl_run_panel_impute(
+    pk_wide,
+    val_nm = "price_scaling",
+    by_cols = "element",
+    method = gap_opts$method,
+    opts = p_opts
+  ))
+  mask <- imp[["status"]] == "imputed" &
+    imp[["gap_position"]] == "backward" &
+    is.finite(imp[["price_scaling"]]) &
+    imp[["price_scaling"]] > 0
+  imp[mask]
+}
+
+.px_fill_series <- function(dt, by_cols, peer_kind, gap_opts) {
+  if (identical(gap_opts$method, "legacy")) {
+    return(.px_fill_legacy(dt, by_cols, gap_opts))
+  }
+  .px_fill_panel(dt, by_cols, peer_kind, gap_opts)
+}
+
+.px_fill_legacy <- function(dt, by_cols, gap_opts) {
+  res <- fill_linear(
     dt,
     price,
     time_col = year,
-    .by = c("item_cbs_code", "element")
+    .by = by_cols,
+    max_gap = gap_opts$max_gap,
+    max_jump = gap_opts$max_jump,
+    breaks = gap_opts$breaks
   )
-  data.table::setDT(dt)
+  data.table::setDT(res)
+  if (isTRUE(gap_opts$include_uncertainty)) {
+    src <- as.character(res[["source_price"]])
+    val <- as.numeric(res[["price"]])
+    st <- data.table::fifelse(
+      src == "Original",
+      "observed",
+      data.table::fifelse(src == "Gap not filled", "unfilled", "imputed")
+    )
+    is_obs <- st == "observed"
+    data.table::set(res, j = "imputation_status", value = st)
+    data.table::set(
+      res,
+      j = "value_sd_log",
+      value = data.table::fifelse(is_obs, 0, NA_real_)
+    )
+    data.table::set(
+      res,
+      j = "value_lower",
+      value = data.table::fifelse(is_obs, val, NA_real_)
+    )
+    data.table::set(
+      res,
+      j = "value_upper",
+      value = data.table::fifelse(is_obs, val, NA_real_)
+    )
+  }
+  res
+}
 
-  dt <- dt[!is.na(item_cbs) & !is.na(element)]
-  dt[, .(year, element, item_cbs_code, price)]
+.px_fill_panel <- function(dt, by_cols, peer_kind, gap_opts) {
+  work <- data.table::copy(data.table::as.data.table(dt))
+  p_opts <- list(
+    denoise_observed = FALSE,
+    max_distance = gap_opts$max_gap,
+    max_interior_gap = gap_opts$max_gap,
+    beyond_cap = "leave_open",
+    breaks = .apl_breaks_tbl(gap_opts$breaks)
+  )
+  if (identical(gap_opts$method, "ssm_peer")) {
+    data.table::set(
+      work,
+      j = ".px_peer_grp",
+      value = .px_peer_group(work, peer_kind)
+    )
+    p_opts$peer_by <- if ("element" %in% by_cols) {
+      c("element", ".px_peer_grp")
+    } else {
+      ".px_peer_grp"
+    }
+  }
+  imp <- .apl_run_panel_impute(
+    work,
+    val_nm = "price",
+    by_cols = by_cols,
+    method = gap_opts$method,
+    opts = p_opts
+  )
+  imp <- .apl_panel_max_jump(
+    imp,
+    by_cols = by_cols,
+    val_nm = "price",
+    max_jump = gap_opts$max_jump
+  )
+  if (isTRUE(gap_opts$include_uncertainty)) {
+    data.table::set(
+      imp,
+      j = "imputation_status",
+      value = as.character(imp[["status"]])
+    )
+    data.table::set(
+      imp,
+      j = "value_sd_log",
+      value = as.numeric(imp[["sd_log"]])
+    )
+    data.table::set(imp, j = "value_lower", value = as.numeric(imp[["lower"]]))
+    data.table::set(imp, j = "value_upper", value = as.numeric(imp[["upper"]]))
+  }
+  imp
 }

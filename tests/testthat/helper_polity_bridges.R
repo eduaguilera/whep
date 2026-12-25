@@ -1,29 +1,19 @@
-# The reporting areas whose `polity_area_code` the shipped
-# `polity_area_crosswalk` and the crosswalk the pipeline resolves through
-# (`.polity_crosswalk()`, the one place `.unfold_rest_of_world()` is applied)
-# disagree about.
-#
-# Under the whep#628 default (`whep.unfold_rest_of_world = "all"`) these are the
-# Rest-of-World members promoted to their own bucket: the shipped object still
-# says 999, the pipeline says the area's own code. Any helper building a
-# `polity_area_code` bridge from the shipped object sums their data into a
-# bucket nothing downstream keys on (whep#716), so a bridge is correct when it
-# agrees with `.polity_crosswalk()` on this set.
+# The reporting areas whose FABIO export code is 999 (Rest of World) and that
+# are permanently unfolded onto their own `polity_area_code == area_code`
+# (Policy 2, whep#680).
 .promoted_row_members <- function() {
-  bucket <- function(cw, key) {
-    cw <- as.data.frame(cw)
-    cw <- cw[!is.na(cw[[key]]) & !is.na(cw$polity_area_code), ]
-    cw <- cw[!duplicated(cw[[key]]), ]
-    stats::setNames(as.integer(cw$polity_area_code), as.character(cw[[key]]))
-  }
-  shipped <- bucket(whep::polity_area_crosswalk, "area_code")
-  pipeline <- bucket(whep:::.polity_crosswalk(), "area_code")
-  keys <- intersect(names(shipped), names(pipeline))
-  moved <- keys[shipped[keys] != pipeline[keys]]
+  cw <- as.data.frame(whep::polity_area_crosswalk)
+  keep <- !is.na(cw$area_code) &
+    !is.na(cw$fabio_code) &
+    cw$fabio_code == 999L &
+    cw$area_code != 999L &
+    !is.na(cw$polity_code)
+  cw <- cw[keep, , drop = FALSE]
+  cw <- cw[!duplicated(cw$area_code), , drop = FALSE]
   tibble::tibble(
-    area_code = as.integer(moved),
-    shipped_bucket = unname(shipped[moved]),
-    area_code_expected = unname(pipeline[moved])
+    area_code = as.integer(cw$area_code),
+    shipped_bucket = as.integer(cw$fabio_code),
+    area_code_expected = as.integer(cw$polity_area_code)
   ) |>
     dplyr::arrange(.data$area_code)
 }

@@ -131,15 +131,15 @@
   )
   weights <- tibble::as_tibble(allocation$weights) |>
     dplyr::mutate(
-      dplyr::across(dplyr::any_of("area_code"), as.integer),
       item_prod_code = .as_integer_quiet(.data$item_prod_code),
       year = as.integer(.data$year)
     )
   fallback <- tibble::as_tibble(allocation$fallback) |>
-    dplyr::mutate(
-      dplyr::across(dplyr::any_of("area_code"), as.integer),
-      year = as.integer(.data$year)
-    )
+    dplyr::mutate(year = as.integer(.data$year))
+  if (identical(geo, "area_code")) {
+    weights[[geo]] <- as.integer(weights[[geo]])
+    fallback[[geo]] <- as.integer(fallback[[geo]])
+  }
   absent <- setdiff(as.integer(years), fallback$year)
   if (supplied && length(absent) > 0L) {
     cli::cli_abort(
@@ -182,9 +182,10 @@
 # Returns `lon`, `lat`, `area_code`, `year`, `item_cbs_code`, `cell_share`
 # summing to 1 per polity-item-year.
 .crop_allocation_cbs <- function(allocation, item_prod_codes) {
+  has_reporting <- rlang::has_name(allocation$weights, "reporting_polity_code")
   weights <- .crop_alloc_identity(allocation$weights)
   geo <- .crop_alloc_key(weights)
-  weights |>
+  out <- weights |>
     dplyr::inner_join(
       item_prod_codes,
       by = "item_prod_code",
@@ -207,6 +208,14 @@
       "item_cbs_code",
       "cell_share"
     )
+  if (identical(geo, "polity_code") && has_reporting) {
+    out <- dplyr::mutate(
+      out,
+      reporting_polity_code = .data$polity_code,
+      .after = "polity_code"
+    )
+  }
+  out
 }
 
 # Spread the extensive columns of a table keyed by polity, production item and
@@ -302,43 +311,48 @@
 .crop_alloc_identity <- function(table) {
   .crop_alloc_table_years(table)
 
-  if (rlang::has_name(table, "polity_code")) {
-    if (
-      rlang::has_name(table, "reporting_polity_code") &&
-        !identical(table$polity_code, table$reporting_polity_code)
-    ) {
+  has_pol <- rlang::has_name(table, "polity_code")
+  has_rep <- rlang::has_name(table, "reporting_polity_code")
+  if (
+    has_pol &&
+      has_rep &&
+      !identical(table$polity_code, table$reporting_polity_code)
+  ) {
+    cli::cli_abort(
+      "Conflicting polity identity columns.",
+      class = "whep_crop_allocation_identity"
+    )
+  }
+  if (!has_pol && has_rep) {
+    table$polity_code <- table$reporting_polity_code
+    has_pol <- TRUE
+  }
+  if (has_pol) {
+    vals <- table$polity_code
+    if (!is.character(vals) || any(is.na(vals) | trimws(vals) == "")) {
       cli::cli_abort(
-        "Conflicting polity identity columns.",
+        "Crop allocation contains a missing polity identity.",
         class = "whep_crop_allocation_identity"
       )
     }
-    table$reporting_polity_code <- table$polity_code
-  }
-  if (
-    rlang::has_name(table, "reporting_polity_code") &&
-      any(
-        is.na(table$reporting_polity_code) |
-          table$reporting_polity_code == ""
-      )
-  ) {
-    cli::cli_abort(
-      "Crop allocation contains a missing polity identity.",
-      class = "whep_crop_allocation_identity"
-    )
   }
   table
 }
 
 .crop_alloc_key <- function(table) {
-  if (rlang::has_name(table, "reporting_polity_code")) {
-    "reporting_polity_code"
-  } else {
-    "area_code"
+  if (rlang::has_name(table, "polity_code")) {
+    return("polity_code")
   }
+  if (rlang::has_name(table, "reporting_polity_code")) {
+    return("reporting_polity_code")
+  }
+  "area_code"
 }
 
-# A mixed native/legacy boundary needs a one-to-one source-code/year map.
-# Never turn a bucket shared by distinct polities into a territorial match.
+# Both sides must share the same territorial key mode (both native
+# `polity_code`/`reporting_polity_code`, or both legacy `area_code` for
+# unmigrated external callers). Mixed native/legacy pairs are refused rather
+# than silently bridged through numeric codes.
 .crop_alloc_pair <- function(table, reference) {
   table <- .crop_alloc_identity(table)
   reference <- .crop_alloc_identity(reference)
@@ -347,50 +361,13 @@
     .crop_alloc_has_identity(reference)
   )
   if (native[1] != native[2]) {
-    if (native[1]) {
-      reference <- .crop_alloc_resolve(reference, table)
-    } else {
-      table <- .crop_alloc_resolve(table, reference)
-    }
-  }
-  list(table = table, reference = reference)
-}
-
-.crop_alloc_resolve <- function(table, reference) {
-  .crop_alloc_table_years(table)
-  .crop_alloc_table_years(reference)
-
-  .check_columns(table, c("area_code", "year"), "legacy crop input")
-  .check_columns(reference, c("area_code", "year"), "identity crosswalk")
-  map <- reference |>
-    dplyr::transmute(
-      .k_area = as.character(.data$area_code),
-      .k_year = as.integer(.data$year),
-      .data$reporting_polity_code
-    ) |>
-    dplyr::distinct()
-  keyed <- table |>
-    dplyr::mutate(
-      .k_area = as.character(.data$area_code),
-      .k_year = as.integer(.data$year)
-    )
-  ambiguous <- map |>
-    dplyr::count(.data$.k_area, .data$.k_year) |>
-    dplyr::filter(.data$n > 1L)
-  missing <- dplyr::anti_join(keyed, map, by = c(".k_area", ".k_year"))
-  if (nrow(ambiguous) > 0L || nrow(missing) > 0L) {
     cli::cli_abort(
-      "Legacy crop geography has an ambiguous or missing polity mapping.",
+      "Cannot pair a native {.field polity_code} table with a legacy numeric
+       crop table; resolve inputs to {.field polity_code} at entry.",
       class = "whep_crop_allocation_identity"
     )
   }
-  keyed |>
-    dplyr::left_join(
-      map,
-      by = c(".k_area", ".k_year"),
-      relationship = "many-to-one"
-    ) |>
-    dplyr::select(-".k_area", -".k_year")
+  list(table = table, reference = reference)
 }
 
 # Legacy callers can retain their numeric output contract only where every
@@ -413,7 +390,7 @@
   ambiguous <- table |>
     dplyr::distinct(dplyr::across(dplyr::all_of(c(
       keys,
-      "reporting_polity_code"
+      "polity_code"
     )))) |>
     dplyr::count(dplyr::across(dplyr::all_of(keys))) |>
     dplyr::filter(.data$n > 1L)

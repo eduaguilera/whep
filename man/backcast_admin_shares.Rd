@@ -14,16 +14,16 @@ backcast_admin_shares(
 }
 \arguments{
 \item{shares}{An admin-shares table (see \code{\link[=admin_shares_schema]{admin_shares_schema()}}).
-Minimum columns: \code{area_code}, \code{level}, \code{item_prod_code},
-\code{indicator_used}, \code{level_polity_code}, \code{year}, \code{share},
-\code{treatment_year}. Every other contract column present is carried onto
-the produced rows from their anchor row.}
+Minimum columns: \code{polity_code} (or legacy \code{area_code}), \code{level},
+\code{item_prod_code}, \code{indicator_used}, \code{level_polity_code}, \code{year},
+\code{share}, \code{treatment_year}. Every other contract column present is
+carried onto the produced rows from their anchor row.}
 
 \item{extent}{A per-unit extent table from \code{\link[=aggregate_unit_extent]{aggregate_unit_extent()}}.
 Its year range is the range the shares are completed to.}
 
-\item{seam}{Optional tibble overriding \code{t0} per series: \code{area_code},
-\code{item_prod_code}, \code{t0}, optionally \code{level}. An override is the
+\item{seam}{Optional tibble overriding \code{t0} per series: \code{polity_code}
+(or legacy \code{area_code}), \code{item_prod_code}, \code{t0}, optionally \code{level}. An override is the
 temporal hold-out lever: every year below the given \code{t0} becomes a
 back-cast year even where an observation exists, and the superseded
 observations are counted (\code{seam_supersedes_observed}).}
@@ -182,7 +182,7 @@ cannot bite, there being no interior run inside the window.
 
 \examples{
 shares <- tibble::tibble(
-  area_code = 900L,
+  polity_code = "ESP-1800-2025",
   level = 1L,
   item_prod_code = 15L,
   indicator_used = "area_harvested",
@@ -192,7 +192,7 @@ shares <- tibble::tibble(
   treatment_year = "observed"
 )
 extent <- tibble::tibble(
-  area_code = 900L,
+  polity_code = "ESP-1800-2025",
   level_polity_code = rep(c("A1", "A2"), each = 3),
   level = 1L,
   year = rep(1900:1902, times = 2),

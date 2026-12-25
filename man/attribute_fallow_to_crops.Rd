@@ -7,17 +7,17 @@
 attribute_fallow_to_crops(cropgrids, fallow_total, alloc_weight)
 }
 \arguments{
-\item{cropgrids}{Tibble of national crop areas with columns \code{area_code},
+\item{cropgrids}{Tibble of national crop areas with columns \code{polity_code},
 \code{item_cbs_code}, \code{physical_ha} (cropped physical area), \code{harvested_ha}.}
 
-\item{fallow_total}{Tibble of reported fallow area with columns \code{area_code}
+\item{fallow_total}{Tibble of reported fallow area with columns \code{polity_code}
 and \code{fallow_ha}.}
 
-\item{alloc_weight}{Tibble of \code{area_code}, \code{item_cbs_code}, \code{weight} giving
-the within-country allocation weight, e.g. from \code{\link[=gridded_fallow_weights]{gridded_fallow_weights()}}.}
+\item{alloc_weight}{Tibble of \code{polity_code}, \code{item_cbs_code}, \code{weight} giving
+the within-polity allocation weight, e.g. from \code{\link[=gridded_fallow_weights]{gridded_fallow_weights()}}.}
 }
 \value{
-A tibble with \code{area_code}, \code{item_cbs_code}, \code{physical_ha} (cropped
+A tibble with \code{polity_code}, \code{item_cbs_code}, \code{physical_ha} (cropped
 physical area plus attributed fallow), and \code{harvested_ha}.
 }
 \description{
@@ -33,16 +33,16 @@ it isolates real fallow from fodder.
 }
 \examples{
 cropgrids <- tibble::tribble(
-  ~area_code, ~item_cbs_code, ~physical_ha, ~harvested_ha,
-  1L, 2511L, 500, 500,
-  1L, 2807L, 400, 400
+  ~polity_code, ~item_cbs_code, ~physical_ha, ~harvested_ha,
+  "ARM-1991-2025", 2511L, 500, 500,
+  "ARM-1991-2025", 2807L, 400, 400
 )
-fallow_total <- tibble::tribble(~area_code, ~fallow_ha, 1L, 200)
+fallow_total <- tibble::tribble(~polity_code, ~fallow_ha, "ARM-1991-2025", 200)
 # all weight on wheat -> the 200 ha reported fallow goes to wheat
 alloc_weight <- tibble::tribble(
-  ~area_code, ~item_cbs_code, ~weight,
-  1L, 2511L, 1,
-  1L, 2807L, 0
+  ~polity_code, ~item_cbs_code, ~weight,
+  "ARM-1991-2025", 2511L, 1,
+  "ARM-1991-2025", 2807L, 0
 )
 attribute_fallow_to_crops(cropgrids, fallow_total, alloc_weight)
 }

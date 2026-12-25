@@ -34,7 +34,7 @@
 #' column says which applied to each row.
 #'
 #' @param data Dataframe with `species`, `heads`, and
-#'   optionally `iso3` or `region`.
+#'   optionally `polity_code`, `iso3`, or `region`.
 #' @param system_shares Optional dataframe with `species_gen`,
 #'   `system`, `system_share` columns. If `NULL`, a herd whose commodity names
 #'   a production system goes wholly to it, and every other herd uses WHEP's
@@ -180,55 +180,60 @@ calculate_cohorts_systems <- function(
     return(dplyr::select(data, -".herd_row"))
   }
   if (!rlang::has_name(data, "method_milk_yield")) {
-    data <- dplyr::mutate(
-      data,
-      method_milk_yield = dplyr::if_else(
-        is.na(.data$milk_yield_kg_day),
-        NA_character_,
-        "whole_herd"
-      )
+    data$method_milk_yield <- data.table::fifelse(
+      is.na(data$milk_yield_kg_day),
+      NA_character_,
+      "whole_herd"
     )
   }
-  data <- data |>
-    dplyr::mutate(
-      .milked_species = .data$species_gen %in% .milked_species(),
-      .milked = .data$.milked_species &
-        .data$system %in% "Dairy" &
-        .data$cohort %in% "Adult Female",
-      .milked_fraction = sum(
-        .data$cohort_fraction[.data$.milked],
-        na.rm = TRUE
-      ),
-      .has_cohorts = any(!is.na(.data$cohort)),
-      .by = ".herd_row"
-    )
+  if (nrow(data) == 0L) {
+    return(dplyr::select(data, -".herd_row"))
+  }
+  milked_sp <- .milked_species()
+  is_milked_sp <- data$species_gen %in% milked_sp
+  is_milked <- is_milked_sp &
+    data$system %in% "Dairy" &
+    data$cohort %in% "Adult Female"
+  mf_contrib <- data.table::fifelse(
+    is_milked,
+    as.numeric(data$cohort_fraction),
+    0
+  )
+  mf_contrib[is.na(mf_contrib)] <- 0
+  has_c <- as.numeric(!is.na(data$cohort))
+  hr <- data$.herd_row
+  grp <- match(hr, unique(hr))
+  sums <- rowsum(cbind(mf_contrib, has_c), grp, reorder = FALSE)
+  data$.milked_species <- is_milked_sp
+  data$.milked <- is_milked
+  data$.milked_fraction <- unname(sums[grp, 1L])
+  data$.has_cohorts <- unname(sums[grp, 2L]) > 0
   .check_milked_cohort(data)
-  data |>
-    dplyr::mutate(
-      .routed = !is.na(.data$milk_yield_kg_day) &
-        .data$.has_cohorts &
-        .data$.milked_species,
-      milk_yield_kg_day = dplyr::case_when(
-        !.data$.routed ~ .data$milk_yield_kg_day,
-        .data$.milked ~ .data$milk_yield_kg_day / .data$.milked_fraction,
-        TRUE ~ 0
-      ),
-      method_milk_yield = dplyr::case_when(
-        !.data$.routed ~ .data$method_milk_yield,
-        .data$.milked ~ "milked_cohort",
-        TRUE ~ "not_milked_cohort"
-      )
-    ) |>
-    dplyr::select(
-      -dplyr::any_of(c(
-        ".herd_row",
-        ".milked_species",
-        ".milked",
-        ".milked_fraction",
-        ".has_cohorts",
-        ".routed"
-      ))
-    )
+
+  routed <- !is.na(data$milk_yield_kg_day) &
+    data$.has_cohorts &
+    data$.milked_species
+  my <- as.numeric(data$milk_yield_kg_day)
+  data$milk_yield_kg_day <- data.table::fifelse(
+    !routed,
+    my,
+    data.table::fifelse(data$.milked, my / data$.milked_fraction, 0)
+  )
+  data$method_milk_yield <- data.table::fifelse(
+    !routed,
+    as.character(data$method_milk_yield),
+    data.table::fifelse(data$.milked, "milked_cohort", "not_milked_cohort")
+  )
+  dplyr::select(
+    data,
+    -dplyr::any_of(c(
+      ".herd_row",
+      ".milked_species",
+      ".milked",
+      ".milked_fraction",
+      ".has_cohorts"
+    ))
+  )
 }
 
 # General species whose GLEAM taxonomy has a dairy system.
@@ -351,16 +356,21 @@ calculate_cohorts_systems <- function(
 #' the other system. Ducks, turkeys and geese name no system and keep it.
 #' @noRd
 .commodity_subcategory <- function(species) {
-  is_swine <- .get_general_species(species) == "Swine"
-  dplyr::case_when(
-    .is_dairy(species) ~ "Dairy",
-    stringr::str_detect(species, "(?i)non[- ]?dairy") ~ "Non-Dairy",
-    is_swine & .is_breeding_swine(species) ~ "Breeding",
+  if (length(species) == 0L) {
+    return(character())
+  }
+  u <- unique(species)
+  is_swine <- .get_general_species(u) == "Swine"
+  mapped <- dplyr::case_when(
+    .is_dairy(u) ~ "Dairy",
+    stringr::str_detect(u, "(?i)non[- ]?dairy") ~ "Non-Dairy",
+    is_swine & .is_breeding_swine(u) ~ "Breeding",
     is_swine ~ "Market",
-    stringr::str_detect(species, "(?i)chicken.*layer") ~ "Layers",
-    stringr::str_detect(species, "(?i)chicken.*broiler") ~ "Broilers",
+    stringr::str_detect(u, "(?i)chicken.*layer") ~ "Layers",
+    stringr::str_detect(u, "(?i)chicken.*broiler") ~ "Broilers",
     TRUE ~ NA_character_
   )
+  mapped[match(species, u)]
 }
 
 #' Production system each commodity subcategory routes to, by species.

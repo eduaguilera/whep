@@ -41,6 +41,7 @@ testthat::test_that("read_critical_n parses an ESRI grid at cell centres", {
 })
 
 testthat::test_that("critical layers carry source land, IMAGE, and integer keys", {
+  testthat::skip_if_not_installed("pointblank")
   tmp <- withr::local_tempdir()
   .critical_n_write_asc(tmp)
   out <- whep::read_critical_n("critical_n_surplus", dir = tmp)
@@ -56,6 +57,7 @@ testthat::test_that("critical layers carry source land, IMAGE, and integer keys"
 })
 
 testthat::test_that("source manifest pins every grid-boundary raster", {
+  testthat::skip_if_not_installed("pointblank")
   manifest <- whep:::.critn_manifest()
   pointblank::expect_col_exists(
     manifest,
@@ -121,6 +123,7 @@ testthat::test_that("selected source rasters fail closed on content drift", {
 })
 
 testthat::test_that("read_critical_n(example = TRUE) returns lon/lat/value", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::read_critical_n(example = TRUE)
   pointblank::expect_col_exists(
     out,
@@ -131,6 +134,7 @@ testthat::test_that("read_critical_n(example = TRUE) returns lon/lat/value", {
 })
 
 testthat::test_that("read_critical_n(data=) bypasses the file read", {
+  testthat::skip_if_not_installed("pointblank")
   grid <- tibble::tribble(
     ~lon, ~lat, ~value,
     -0.25, 51.75, 84,
@@ -333,6 +337,23 @@ testthat::test_that("the libarchive back-end unpacks a real 7z archive", {
   dir.create(exdir, recursive = TRUE)
   whep:::.critn_extract_archive(critn_mini_archive(), exdir)
   testthat::expect_true(all(file.exists(critn_mini_files(exdir))))
+})
+
+testthat::test_that("the libarchive back-end checks that archive is installed", {
+  record <- new.env(parent = emptyenv())
+  testthat::local_mocked_bindings(
+    check_installed = function(pkg, ...) {
+      record$pkg <- pkg
+      cli::cli_abort("Stub guard.", class = "whep_test_stub_guard")
+    },
+    .package = "rlang"
+  )
+
+  testthat::expect_error(
+    whep:::.critn_extract_archive("a.7z", "out"),
+    class = "whep_test_stub_guard"
+  )
+  testthat::expect_equal(record$pkg, "archive")
 })
 
 testthat::test_that("the 7-Zip binary back-end unpacks a real 7z archive", {
@@ -1096,6 +1117,55 @@ testthat::test_that("binding_threshold is a deprecated alias of the exc map", {
   spec <- whep:::.critical_n_var_spec("threshold_exceedance", "mi", "all")
   testthat::expect_equal(spec$subdir, "Threshold exceedance by impact")
   testthat::expect_equal(spec$file, "threshold_exc_all.asc")
+})
+
+testthat::test_that("build_critical_n_binding supports method = 'reproduced' offline", {
+  reproduced <- tibble::tribble(
+    ~cell_id, ~lon, ~lat, ~critical_threshold, ~critical_land_use, ~critical_n_surplus_kgn_ha, ~current_n_surplus_kgn_ha,
+    1L,       0.25, 0.25, "de",                "ara",              10,                         25,
+    1L,       0.25, 0.25, "gw",                "ara",              20,                         25,
+    1L,       0.25, 0.25, "sw",                "ara",              30,                         25,
+    1L,       0.25, 0.25, "mi",                "ara",              10,                         25,
+    2L,       0.75, 0.25, "de",                "ara",              40,                         15,
+    2L,       0.75, 0.25, "gw",                "ara",              40,                         15,
+    2L,       0.75, 0.25, "sw",                "ara",              40,                         15,
+    2L,       0.75, 0.25, "mi",                "ara",              40,                         15
+  )
+  calls <- 0L
+  testthat::local_mocked_bindings(
+    calculate_critical_n = function(...) {
+      calls <<- calls + 1L
+      reproduced
+    }
+  )
+  out <- whep::build_critical_n_binding(
+    land_use = "ara",
+    dir = "archive",
+    method = "reproduced"
+  )
+  # Single calculate_critical_n() evaluation, not seven separate reads.
+  testthat::expect_equal(calls, 1L)
+  testthat::expect_equal(
+    out$binding_threshold,
+    c("deposition", "yield_potential_cap")
+  )
+  testthat::expect_true(all(out$binding_matches_mi))
+  testthat::expect_equal(unique(out$method_critical_n), "reproduced")
+})
+
+testthat::test_that("build_critical_n_binding refuses mixed methods and bad method values", {
+  layers <- .binding_layers(.binding_values())
+  layers$de$method_critical_n <- "reproduced"
+  layers$gw$method_critical_n <- "archive"
+  exceedance <- .binding_exceedance(rep(-1, 7))
+  testthat::expect_error(
+    whep::build_critical_n_binding(layers, exceedance, land_use = "ara"),
+    class = "whep_critn_mixed_method"
+  )
+  testthat::expect_error(
+    whep::build_critical_n_binding(method = "invalid", example = TRUE),
+    "method"
+  )
 })
 
 # ---- real archive: the binding surface --------------------------------------

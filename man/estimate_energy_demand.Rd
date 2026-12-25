@@ -12,7 +12,7 @@ estimate_energy_demand(
 }
 \arguments{
 \item{data}{A dataframe with columns \code{species}, \code{cohort}, \code{heads},
-and optionally \code{iso3}. Optional production columns: \code{weight},
+and optionally \code{polity_code} or \code{iso3}. Optional production columns: \code{weight},
 \code{milk_yield_kg_day}, \code{fat_percent}, \code{weight_gain_kg_day},
 \code{work_hours_day}, \code{work_coef}, \code{cfi}, \code{pregnant_fraction},
 \code{temperature_c}, \code{diet_quality}, \code{grazing_distance_km}, \code{system}.
@@ -74,7 +74,7 @@ mature cohorts (\code{"Adult Female"}, \code{"Adult Male"}, \code{"Adult"}, \cod
 the species pregnancy fraction (IPCC 2019 Vol 4 Ch 10, pp. 10.18 and
 10.28). Beef breeding cows (\code{"Adult Female"} of non-dairy cattle) take the
 "Pregnant, \%" of the IPCC 2019 Table 10A.2 "Mature Females" row for their
-IPCC region, resolved from \code{iso3} or \code{area_code}. A cohort of \code{NA} or
+IPCC region, resolved from \code{polity_code} or \code{iso3}. A cohort of \code{NA} or
 \code{"All"} is a whole-herd row and keeps both species defaults. Any other
 cohort label aborts. Values the caller supplies are kept.
 }

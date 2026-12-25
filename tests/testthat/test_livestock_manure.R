@@ -3,6 +3,7 @@
 # .calc_manure_ch4_tier1 --------------------------------------------------------
 
 testthat::test_that("Manure Tier 1 returns expected columns", {
+  testthat::skip_if_not_installed("pointblank")
   result <- tier1_fixture() |>
     whep:::.calc_manure_ch4_tier1()
 
@@ -48,6 +49,7 @@ testthat::test_that("Manure Tier 1 Poultry exact subcategory match", {
 })
 
 testthat::test_that("Manure Tier 1 all species non-NA", {
+  testthat::skip_if_not_installed("pointblank")
   all_species <- tibble::tibble(
     species = c(
       "Dairy Cattle",
@@ -86,6 +88,7 @@ testthat::test_that("Manure Tier 1 uses regional EF when iso3 is supplied", {
 # .calc_manure_ch4_tier2 --------------------------------------------------------
 
 testthat::test_that("Manure Tier 2 returns expected columns", {
+  testthat::skip_if_not_installed("pointblank")
   result <- dairy_tier2_fixture() |>
     estimate_energy_demand() |>
     whep:::.calc_manure_ch4_tier2()
@@ -125,6 +128,7 @@ testthat::test_that("VS is positive", {
 # .calc_manure_n2o --------------------------------------------------------------
 
 testthat::test_that("N2O calculation returns expected columns", {
+  testthat::skip_if_not_installed("pointblank")
   result <- dairy_tier2_fixture() |>
     estimate_energy_demand() |>
     whep:::.calc_manure_n2o()
@@ -1326,7 +1330,7 @@ testthat::test_that("nex_source as_shipped restores the old Nex", {
     whep::calculate_manure_emissions(
       data,
       tier = 1,
-      options = list(nex_source = "ipcc_2006")
+      options = list(nex_source = "bogus")
     ),
     class = "rlang_error"
   )
@@ -2083,6 +2087,512 @@ testthat::test_that("Nex policies agree on covered rows and preserve empty input
   testthat::expect_equal(strict$n_excretion, 0.36 * 40 / 1000 * 365)
   testthat::expect_equal(strict$method_manure_n2o, "nex_ipcc_2019")
   empty <- whep:::.join_n_excretion_tier1(data[0, ])
+  testthat::expect_equal(nrow(empty), 0L)
+  testthat::expect_true("n_excretion" %in% names(empty))
+})
+
+testthat::test_that("calculate_manure_emissions matches area_code runs natively on polity_code", {
+  pol_t1 <- tibble::tribble(
+    ~species,       ~polity_code,     ~heads,
+    "Dairy Cattle", "DEU-1990-2025",  1000,
+    "Beef Cattle",  "IND-1949-2025",  2000,
+    "Sheep",        "BRA-1909-2025",  5000,
+    "Dairy Cattle", "F228-1945-1991", 1500
+  )
+  area_t1 <- tibble::tribble(
+    ~species,       ~area_code, ~heads,
+    "Dairy Cattle", 79L,        1000,
+    "Beef Cattle",  100L,       2000,
+    "Sheep",        21L,        5000,
+    "Dairy Cattle", 228L,       1500
+  )
+
+  res_pol_t1 <- whep::calculate_manure_emissions(pol_t1, tier = 1)
+  res_area_t1 <- whep::calculate_manure_emissions(area_t1, tier = 1)
+
+  testthat::expect_false("area_code" %in% names(res_pol_t1))
+  testthat::expect_equal(
+    res_pol_t1$manure_ch4_tier1,
+    res_area_t1$manure_ch4_tier1
+  )
+  testthat::expect_equal(
+    res_pol_t1$manure_n2o_total,
+    res_area_t1$manure_n2o_total
+  )
+
+  pol_t2 <- tibble::tribble(
+    ~species,       ~cohort,        ~polity_code,    ~heads, ~diet_quality, ~milk_yield_kg_day,
+    "Dairy Cattle", "Adult Female", "DEU-1990-2025", 1000,   "High",        20,
+    "Beef Cattle",  "Adult Female", "IND-1949-2025", 2000,   "Medium",      0
+  )
+  area_t2 <- tibble::tribble(
+    ~species,       ~cohort,        ~area_code, ~heads, ~diet_quality, ~milk_yield_kg_day,
+    "Dairy Cattle", "Adult Female", 79L,        1000,   "High",        20,
+    "Beef Cattle",  "Adult Female", 100L,       2000,   "Medium",      0
+  )
+
+  opts <- list(mms_region = "resolve")
+  res_pol_t2 <- whep::calculate_manure_emissions(
+    pol_t2,
+    tier = 2,
+    options = opts
+  )
+  res_area_t2 <- whep::calculate_manure_emissions(
+    area_t2,
+    tier = 2,
+    options = opts
+  )
+
+  testthat::expect_false("area_code" %in% names(res_pol_t2))
+  testthat::expect_equal(
+    res_pol_t2$manure_ch4_tier2,
+    res_area_t2$manure_ch4_tier2
+  )
+  testthat::expect_equal(
+    res_pol_t2$manure_n2o_total,
+    res_area_t2$manure_n2o_total
+  )
+})
+
+testthat::test_that("calculate_manure_emissions achieves exact (polity_code, year) parity and invariants", {
+  pol_t1 <- tibble::tribble(
+    ~year, ~polity_code,     ~species,       ~heads,
+    1980L, "BLX-1850-1999",  "Dairy Cattle", 500,
+    1980L, "F51-1947-1993",  "Dairy Cattle", 600,
+    1980L, "F228-1945-1991", "Dairy Cattle", 1500,
+    1980L, "F248-1947-1991", "Beef Cattle",  800,
+    2020L, "DEU-1990-2025",  "Dairy Cattle", 1000,
+    2020L, "IND-1949-2025",  "Buffalo",      2000,
+    2020L, "BRA-1909-2025",  "Sheep",        3000
+  )
+  area_t1 <- tibble::tribble(
+    ~year, ~area_code, ~species,       ~heads,
+    1980L, 15L,        "Dairy Cattle", 500,
+    1980L, 51L,        "Dairy Cattle", 600,
+    1980L, 228L,       "Dairy Cattle", 1500,
+    1980L, 248L,       "Beef Cattle",  800,
+    2020L, 79L,        "Dairy Cattle", 1000,
+    2020L, 100L,       "Buffalo",      2000,
+    2020L, 21L,        "Sheep",        3000
+  )
+
+  res_pol <- whep::calculate_manure_emissions(pol_t1, tier = 1)
+  res_area <- whep::calculate_manure_emissions(area_t1, tier = 1)
+
+  testthat::expect_false("area_code" %in% names(res_pol))
+  testthat::expect_equal(res_pol$manure_ch4_tier1, res_area$manure_ch4_tier1)
+  testthat::expect_equal(res_pol$n_excretion, res_area$n_excretion)
+  testthat::expect_equal(res_pol$manure_n2o_direct, res_area$manure_n2o_direct)
+  testthat::expect_equal(
+    res_pol$manure_n2o_indirect,
+    res_area$manure_n2o_indirect
+  )
+  testthat::expect_equal(res_pol$manure_n2o_total, res_area$manure_n2o_total)
+  testthat::expect_equal(
+    res_pol$manure_n2o_total,
+    res_pol$manure_n2o_direct + res_pol$manure_n2o_indirect
+  )
+  testthat::expect_true(all(
+    res_pol$manure_n2o_direct_pasture + res_pol$manure_n2o_indirect_pasture <=
+      res_pol$manure_n2o_total
+  ))
+
+  # Missing Tier 1 Nex reports polity_code (and never area_code) even when a
+  # legacy caller supplied (area_code, year).
+  err_pol <- rlang::catch_cnd(whep::calculate_manure_emissions(
+    tibble::tibble(
+      year = 2020L,
+      polity_code = "IND-1949-2025",
+      species = "Geese",
+      heads = 10
+    ),
+    tier = 1
+  ))
+  err_area <- rlang::catch_cnd(whep::calculate_manure_emissions(
+    tibble::tibble(
+      year = 2020L,
+      area_code = 100L,
+      species = "Geese",
+      heads = 10
+    ),
+    tier = 1
+  ))
+  testthat::expect_s3_class(err_pol, "whep_missing_nex")
+  testthat::expect_s3_class(err_area, "whep_missing_nex")
+  testthat::expect_false("area_code" %in% names(err_pol$missing_coefficients))
+  testthat::expect_false("area_code" %in% names(err_area$missing_coefficients))
+  testthat::expect_identical(
+    err_pol$missing_coefficients$polity_code,
+    "IND-1949-2025"
+  )
+  testthat::expect_identical(
+    err_area$missing_coefficients$polity_code,
+    "IND-1949-2025"
+  )
+
+  # mms_region = "resolve" honours pure polity_code natively and warns on a
+  # retired polity_area_code-only frame.
+  pol_t2 <- tibble::tibble(
+    year = 2020L,
+    polity_code = "DEU-1990-2025",
+    species = "Dairy Cattle",
+    cohort = "Adult Female",
+    heads = 1000,
+    diet_quality = "High",
+    milk_yield_kg_day = 20
+  )
+  out_pol <- whep::calculate_manure_emissions(
+    pol_t2,
+    tier = 2,
+    options = list(mms_region = "resolve")
+  )
+  testthat::expect_false("area_code" %in% names(out_pol))
+  testthat::expect_identical(out_pol$method_mms, "gleam_2_0/region_specific")
+
+  pac_only <- dairy_tier2_fixture() |>
+    dplyr::mutate(polity_area_code = 228L)
+  testthat::expect_warning(
+    whep::calculate_manure_emissions(
+      pac_only,
+      tier = 2,
+      options = list(mms_region = "resolve")
+    ),
+    class = "whep_no_region_key"
+  )
+})
+
+# Opt-in grazing N2O exclusion (whep#1524) ------------------------------------
+
+testthat::test_that("pasture_n2o default is identical to explicit include", {
+  t1_in <- tibble::tribble(
+    ~year, ~polity_code,    ~species,            ~heads,
+    2020L, "DEU-1990-2025", "Cattle, dairy",     1000,
+    2020L, "DEU-1990-2025", "Sheep",             500,
+    2020L, "KEN-1963-2025", "Camels",            200,
+    2020L, "DEU-1990-2025", "Pigs",              1000
+  )
+  t1_def <- whep::calculate_livestock_emissions(t1_in, tier = 1)
+  t1_inc <- whep::calculate_livestock_emissions(
+    t1_in,
+    tier = 1,
+    options = list(pasture_n2o = "include")
+  )
+  testthat::expect_identical(t1_def, t1_inc)
+  testthat::expect_false(any(grepl(
+    "pasture_n2o_excluded",
+    t1_def$method_manure_n2o,
+    fixed = TRUE
+  )))
+
+  t2_in <- dairy_tier2_fixture()
+  t2_def <- whep::calculate_livestock_emissions(t2_in, tier = 2)
+  t2_inc <- whep::calculate_livestock_emissions(
+    t2_in,
+    tier = 2,
+    options = list(pasture_n2o = "include")
+  )
+  testthat::expect_identical(t2_def, t2_inc)
+})
+
+testthat::test_that("pasture_n2o = 'exclude' removes exactly the PRP share", {
+  t1_in <- tibble::tribble(
+    ~year, ~polity_code,    ~species,            ~heads,
+    2020L, "DEU-1990-2025", "Cattle, dairy",     1000,
+    2020L, "BRA-1909-2025", "Cattle, non-dairy", 1000,
+    2020L, "DEU-1990-2025", "Sheep",             500,
+    2020L, "KEN-1963-2025", "Camels",            200,
+    2020L, "DEU-1990-2025", "Pigs",              1000
+  )
+  incl <- whep::calculate_livestock_emissions(t1_in, tier = 1)
+  excl <- whep::calculate_livestock_emissions(
+    t1_in,
+    tier = 1,
+    options = list(pasture_n2o = "exclude")
+  )
+
+  # Pasture columns are zeroed and the exclusion is stamped once per row.
+  testthat::expect_identical(
+    excl$manure_n2o_direct_pasture,
+    rep(0, nrow(t1_in))
+  )
+  testthat::expect_identical(
+    excl$manure_n2o_indirect_pasture,
+    rep(0, nrow(t1_in))
+  )
+  stamp_hits <- stringr::str_count(
+    excl$method_manure_n2o,
+    stringr::fixed("pasture_n2o_excluded")
+  )
+  testthat::expect_identical(stamp_hits, rep(1L, nrow(t1_in)))
+
+  # Managed (excluded) + grazing (pasture) partitions sum exactly to total.
+  testthat::expect_equal(
+    excl$manure_n2o_direct + incl$manure_n2o_direct_pasture,
+    incl$manure_n2o_direct,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    excl$manure_n2o_indirect + incl$manure_n2o_indirect_pasture,
+    incl$manure_n2o_indirect,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    excl$manure_n2o_total +
+      incl$manure_n2o_direct_pasture +
+      incl$manure_n2o_indirect_pasture,
+    incl$manure_n2o_total,
+    tolerance = 1e-12
+  )
+
+  # 100%-pasture species (Camels) reach exact zero with no floating residue.
+  camel_row <- which(excl$species == "Camels")
+  testthat::expect_identical(excl$manure_n2o_direct[camel_row], 0)
+  testthat::expect_identical(excl$manure_n2o_indirect[camel_row], 0)
+  testthat::expect_identical(excl$manure_n2o_total[camel_row], 0)
+
+  # CH4 is unchanged: IPCC Ch. 10 includes Pasture/Range/Paddock CH4 (3A2).
+  testthat::expect_identical(excl$enteric_ch4_tier1, incl$enteric_ch4_tier1)
+  testthat::expect_identical(excl$manure_ch4_tier1, incl$manure_ch4_tier1)
+
+  # Same exact partition at Tier 2 and under indirect_n2o_fractions = "single".
+  t2_incl <- whep::calculate_livestock_emissions(
+    dairy_tier2_fixture(),
+    tier = 2
+  )
+  t2_excl <- whep::calculate_livestock_emissions(
+    dairy_tier2_fixture(),
+    tier = 2,
+    options = list(pasture_n2o = "exclude")
+  )
+  testthat::expect_equal(
+    t2_excl$manure_n2o_total +
+      t2_incl$manure_n2o_direct_pasture +
+      t2_incl$manure_n2o_indirect_pasture,
+    t2_incl$manure_n2o_total,
+    tolerance = 1e-12
+  )
+  testthat::expect_identical(
+    t2_excl$manure_ch4_tier2,
+    t2_incl$manure_ch4_tier2
+  )
+
+  single_incl <- whep::calculate_manure_emissions(
+    t1_in,
+    tier = 1,
+    options = list(indirect_n2o_fractions = "single")
+  )
+  single_excl <- whep::calculate_manure_emissions(
+    t1_in,
+    tier = 1,
+    options = list(
+      indirect_n2o_fractions = "single",
+      pasture_n2o = "exclude"
+    )
+  )
+  testthat::expect_equal(
+    single_excl$manure_n2o_indirect + single_incl$manure_n2o_indirect_pasture,
+    single_incl$manure_n2o_indirect,
+    tolerance = 1e-12
+  )
+  testthat::expect_identical(single_excl$manure_n2o_indirect[camel_row], 0)
+})
+
+testthat::test_that("pasture_n2o = 'exclude' propagates to GHG extension", {
+  prod <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit,   ~value,
+    2020L, "DEU-1990-2025", 960L,           "heads", 1000,
+    2020L, "BRA-1909-2025", 961L,           "heads", 1000
+  )
+  ext_incl <- whep::build_livestock_ghg_extension(
+    tier = 1,
+    gwp = "ar6",
+    data = list(primary_prod = prod)
+  )
+  ext_excl <- whep::build_livestock_ghg_extension(
+    tier = 1,
+    gwp = "ar6",
+    options = list(pasture_n2o = "exclude"),
+    data = list(primary_prod = prod)
+  )
+  emis <- whep::prepare_livestock_emissions(prod, expand_cohorts = FALSE) |>
+    whep::calculate_livestock_emissions(tier = 1) |>
+    dplyr::arrange(polity_code, item_cbs_code)
+  ext_incl <- dplyr::arrange(ext_incl, polity_code, item_cbs_code)
+  ext_excl <- dplyr::arrange(ext_excl, polity_code, item_cbs_code)
+
+  pasture_co2e <- (emis$manure_n2o_direct_pasture +
+    emis$manure_n2o_indirect_pasture) *
+    273
+  testthat::expect_equal(
+    ext_incl$impact_u - ext_excl$impact_u,
+    pasture_co2e,
+    tolerance = 1e-9
+  )
+})
+
+testthat::test_that("an unknown pasture_n2o value aborts", {
+  testthat::expect_error(
+    whep:::.manure_options(list(pasture_n2o = "zero")),
+    "pasture_n2o"
+  )
+})
+
+# whep#1589: selectable IPCC 2006 Tier 1 N excretion (Table 10.19 x Annex 10A.2)
+
+testthat::test_that("nex_source = 'ipcc_2006' computes exact Eq. 10.30 values", {
+  # Direct printed values from IPCC (2006) Vol. 4 Ch. 10:
+  # Table 10.19 (p. 10.59) x Annex 10A.2 Tables 10A-4 to 10A-9 (pp. 10.77-10.82).
+  # Table 10.19 has 8 region columns; Indian Subcontinent uses the Asia column
+  # paired with the Indian Subcontinent (Tables 10A-4..8) or Developing
+  # (Table 10A-9) TAM row.
+  data <- tibble::tribble(
+    ~species,             ~polity_code,    ~expected_rate, ~expected_tam,
+    "Dairy Cattle",       "USA-1959-2025", 0.44,           604,
+    "Dairy Cattle",       "DEU-1990-2025", 0.48,           600,
+    "Dairy Cattle",       "IND-1949-2025", 0.47,           275,
+    "Dairy Cattle",       "KEN-1963-2025", 0.60,           275,
+    "Cattle, non-dairy",  "USA-1959-2025", 0.31,           389,
+    "Cattle, non-dairy",  "AUS-1901-2025", 0.50,           330,
+    "Cattle, non-dairy",  "IND-1949-2025", 0.34,           110,
+    "Buffalo",            "DEU-1990-2025", 0.32,           380,
+    "Buffalo",            "IND-1949-2025", 0.32,           295,
+    "Buffalo",            "CHN-1950-2025", 0.32,           380,
+    "Pigs",               "USA-1959-2025", 0.42,            46,
+    "Pigs",               "BRA-1909-2025", 1.57,            28,
+    "Pigs",               "CHN-1950-2025", 0.42,            28,
+    "Hogs",               "USA-1959-2025", 0.24,           198,
+    "Hogs",               "DEU-1990-2025", 0.42,           198,
+    "Hogs",               "CHN-1950-2025", 0.24,            28,
+    "Sheep",              "USA-1959-2025", 0.42,            48.5,
+    "Sheep",              "DEU-1990-2025", 0.85,            48.5,
+    "Sheep",              "AUS-1901-2025", 1.13,            48.5,
+    "Sheep",              "IND-1949-2025", 1.17,            28,
+    "Goats",              "USA-1959-2025", 0.45,            38.5,
+    "Goats",              "DEU-1990-2025", 1.28,            38.5,
+    "Goats",              "AUS-1901-2025", 1.42,            38.5,
+    "Goats",              "KEN-1963-2025", 1.37,            30,
+    "Horses",             "DEU-1990-2025", 0.26,           377,
+    "Horses",             "BRA-1909-2025", 0.46,           238,
+    "Asses",              "USA-1959-2025", 0.30,           130,
+    "Mules",              "BRA-1909-2025", 0.46,           130,
+    "Camels",             "AUS-1901-2025", 0.38,           217,
+    "Camels",             "KEN-1963-2025", 0.46,           217,
+    "Chickens, layers",   "USA-1959-2025", 0.83,             1.8,
+    "Chickens, layers",   "DEU-1990-2025", 0.96,             1.8,
+    "Chickens, broilers", "USA-1959-2025", 1.10,             0.9,
+    "Turkeys",            "DEU-1990-2025", 0.74,             6.8,
+    "Ducks",              "AUS-1901-2025", 0.83,             2.7
+  ) |>
+    dplyr::mutate(heads = 1000)
+
+  res_2006 <- whep::calculate_manure_emissions(
+    data,
+    tier = 1,
+    options = list(nex_source = "ipcc_2006")
+  )
+  res_2019 <- whep::calculate_manure_emissions(
+    data,
+    tier = 1,
+    options = list(nex_source = "ipcc_2019")
+  )
+  res_default <- whep::calculate_manure_emissions(data, tier = 1)
+
+  # Policy 18: default remains ipcc_2019 bit-for-bit identical.
+  testthat::expect_identical(res_default, res_2019)
+  testthat::expect_false("area_code" %in% names(res_2006))
+
+  expected_nex <- data$expected_rate * data$expected_tam / 1000 * 365
+  testthat::expect_equal(res_2006$n_excretion, expected_nex, tolerance = 1e-12)
+  testthat::expect_true(all(
+    stringr::str_detect(res_2006$method_manure_n2o, "nex_ipcc_2006")
+  ))
+  testthat::expect_false(any(
+    stringr::str_detect(res_2006$method_manure_n2o, "nex_ipcc_2019")
+  ))
+
+  # Tier 1 manure N2O scales linearly with Nex (same MMS, EF3, indirect EFs).
+  testthat::expect_equal(
+    res_2006$manure_n2o_total / res_2019$manure_n2o_total,
+    res_2006$n_excretion / res_2019$n_excretion,
+    tolerance = 1e-12
+  )
+
+  # Sheep and goats outside North America sit ~2.6-5.0x higher in 2006 than 2019.
+  sg_non_na <- data$species %in%
+    c("Sheep", "Goats") &
+    data$polity_code != "USA-1959-2025"
+  ratios <- res_2006$n_excretion[sg_non_na] / res_2019$n_excretion[sg_non_na]
+  testthat::expect_true(all(ratios > 2.5 & ratios < 5.2))
+})
+
+testthat::test_that("nex_source = 'ipcc_2006' enforces strict missing-cell policy", {
+  # IPCC (2006) omits Geese, prints Buffalo TAM as (not applicable) in North
+  # America, Oceania and Africa (Table 10A-6), prints Developing Poultry TAM as
+  # NR (Table 10A-9), and publishes no aggregate Chickens mass column.
+  unsupported <- tibble::tribble(
+    ~species,             ~species_gen, ~region,               ~heads,
+    "Geese",              "Poultry",    "Asia",                500,
+    "Buffalo",            "Buffalo",    "North America",       10,
+    "Buffalo",            "Buffalo",    "Oceania",             163,
+    "Buffalo",            "Buffalo",    "Africa",              25,
+    "Chickens, layers",   "Poultry",    "Asia",                1000,
+    "Chickens, broilers", "Poultry",    "Indian Subcontinent", 1000,
+    "Turkeys",            "Poultry",    "Latin America",       200,
+    "Ducks",              "Poultry",    "Middle East",         300,
+    "Chickens",           "Poultry",    "Western Europe",      400,
+    "Sheep",              "Sheep",      NA_character_,         100
+  )
+
+  err <- rlang::catch_cnd(
+    whep:::.join_n_excretion_tier1(unsupported, nex_source = "ipcc_2006")
+  )
+  testthat::expect_s3_class(err, "whep_missing_nex")
+  testthat::expect_equal(nrow(err$missing_coefficients), nrow(unsupported))
+  testthat::expect_equal(err$missing_coefficients$species, unsupported$species)
+  testthat::expect_equal(err$missing_coefficients$region, unsupported$region)
+  testthat::expect_equal(err$missing_coefficients$heads, unsupported$heads)
+
+  # Explicit fallback to as_shipped stamps every missing row as fallback.
+  hybrid <- whep:::.join_n_excretion_tier1(
+    unsupported,
+    nex_source = "ipcc_2006",
+    nex_missing = "as_shipped"
+  )
+  testthat::expect_false(anyNA(hybrid$n_excretion))
+  testthat::expect_true(all(
+    grepl("nex_as_shipped_fallback", hybrid$method_manure_n2o)
+  ))
+  testthat::expect_false(any(
+    grepl("nex_ipcc_2006", hybrid$method_manure_n2o)
+  ))
+
+  # Unknown species absent from both IPCC 2006 and as_shipped still aborts.
+  unknown <- tibble::tibble(
+    species = "Unknown animal",
+    species_gen = "Unknown animal",
+    region = "Asia",
+    heads = 1
+  )
+  testthat::expect_error(
+    whep:::.join_n_excretion_tier1(
+      unknown,
+      nex_source = "ipcc_2006",
+      nex_missing = "as_shipped"
+    ),
+    class = "whep_missing_nex"
+  )
+
+  # Invalid nex_source aborts in both public options and direct helper.
+  testthat::expect_error(
+    whep:::.join_n_excretion_tier1(unsupported[0, ], nex_source = "invalid"),
+    class = "rlang_error"
+  )
+
+  # Empty input returns 0 rows cleanly under ipcc_2006.
+  empty <- whep:::.join_n_excretion_tier1(
+    unsupported[0, ],
+    nex_source = "ipcc_2006"
+  )
   testthat::expect_equal(nrow(empty), 0L)
   testthat::expect_true("n_excretion" %in% names(empty))
 })

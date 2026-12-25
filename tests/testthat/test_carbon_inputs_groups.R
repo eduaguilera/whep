@@ -5,36 +5,36 @@
   # Two crops in one cell-year: wheat (herbaceous, 15) and olives (woody,
   # 260), with distinct densities so weighting is visible.
   tibble::tribble(
-    ~lon, ~lat, ~area_code, ~item_prod_code, ~year,
+    ~lon, ~lat, ~polity_code, ~item_prod_code, ~year,
     ~total_c_input_mgc_ha_yr, ~humified_fraction, ~method_c_input,
     ~crop_area_ha,
-    0.25, 0.25, 1L, "15", 2000L, 2.0, 0.20, "x", 100,
-    0.25, 0.25, 1L, "260", 2000L, 4.0, 0.30, "x", 50
+    0.25, 0.25, "ARM-1991-2025", "15", 2000L, 2.0, 0.20, "x", 100,
+    0.25, 0.25, "ARM-1991-2025", "260", 2000L, 4.0, 0.30, "x", 50
   )
 }
 
 .cig_area <- function() {
   tibble::tribble(
-    ~lon, ~lat, ~area_code, ~item_prod_code, ~year, ~crop_area_ha,
-    0.25, 0.25, 1L, "15", 2000L, 100,
-    0.25, 0.25, 1L, "260", 2000L, 50
+    ~lon, ~lat, ~polity_code, ~item_prod_code, ~year, ~crop_area_ha,
+    0.25, 0.25, "ARM-1991-2025", "15", 2000L, 100,
+    0.25, 0.25, "ARM-1991-2025", "260", 2000L, 50
   )
 }
 
 .cig_share <- function(wheat = 0.5, olive = 0) {
   tibble::tribble(
-    ~lon, ~lat, ~area_code, ~item_prod_code, ~year, ~irrigated_share,
-    0.25, 0.25, 1L, 15L, 2000L, wheat,
-    0.25, 0.25, 1L, 260L, 2000L, olive
+    ~lon, ~lat, ~polity_code, ~item_prod_code, ~year, ~irrigated_share,
+    0.25, 0.25, "ARM-1991-2025", 15L, 2000L, wheat,
+    0.25, 0.25, "ARM-1991-2025", 260L, 2000L, olive
   )
 }
 
 .cig_grass <- function() {
   tibble::tribble(
-    ~lon, ~lat, ~area_code, ~year, ~land_use,
+    ~lon, ~lat, ~polity_code, ~year, ~land_use,
     ~c_input_mgc_ha_yr, ~humified_fraction, ~method_c_input,
-    0.25, 0.25, 1L, 2000L, "grassland", 1.0, 0.1, "g",
-    0.25, 0.25, 1L, 2000L, "natural", 1.5, 0.3, "n"
+    0.25, 0.25, "ARM-1991-2025", 2000L, "grassland", 1.0, 0.1, "g",
+    0.25, 0.25, "ARM-1991-2025", 2000L, "natural", 1.5, 0.3, "n"
   )
 }
 
@@ -232,11 +232,11 @@ testthat::test_that("the spatialized split rides the carbon path's polycell supp
   seen <- NULL
   testthat::local_mocked_bindings(
     .read_spatial_input = function(...) tibble::tibble(),
-    .sci_read_country_grid = function() {
+    .sci_read_country_grid = function(...) {
       tibble::tibble(
         lon = c(0.25, 0.25),
         lat = 5.25,
-        area_code = c(1L, 2L),
+        polity_code = c("ARM-1991-2025", "AFG-1919-2025"),
         cell_area_frac = c(0.6, 0.4),
         land_area_ha = 100
       )
@@ -252,7 +252,7 @@ testthat::test_that("the spatialized split rides the carbon path's polycell supp
       tibble::tibble(
         lon = 0.25,
         lat = 5.25,
-        area_code = c(1L, 1L, 2L),
+        polity_code = c("ARM-1991-2025", "ARM-1991-2025", "AFG-1919-2025"),
         item_prod_code = c("15", "260", "15"),
         year = 2010L,
         rainfed_ha = c(30, 0, 5),
@@ -265,7 +265,7 @@ testthat::test_that("the spatialized split rides the carbon path's polycell supp
   share <- whep:::.ci_regime_shares(list(), 2010L, cfg)
   testthat::expect_named(
     seen,
-    c("lon", "lat", "area_code", "cell_area_frac")
+    c("lon", "lat", "polity_code", "cell_area_frac")
   )
   testthat::expect_equal(seen$cell_area_frac, c(0.6, 0.4))
   testthat::expect_equal(share$irrigated_share, c(0.25, 0, 0))
@@ -276,7 +276,7 @@ testthat::test_that("the spatialized split rides the carbon path's polycell supp
       country_grid = tibble::tibble(
         lon = 0.75,
         lat = 5.25,
-        area_code = 3L,
+        polity_code = "ALB-1912-2025",
         cell_area_frac = 1
       )
     ),
@@ -295,8 +295,13 @@ testthat::test_that("shares are built for the years the crop layer carries", {
   asked <- list()
   testthat::local_mocked_bindings(
     .read_spatial_input = function(...) tibble::tibble(),
-    .sci_read_country_grid = function() {
-      tibble::tibble(lon = 0.25, lat = 5.25, area_code = 1L, cell_area_frac = 1)
+    .sci_read_country_grid = function(...) {
+      tibble::tibble(
+        lon = 0.25,
+        lat = 5.25,
+        polity_code = "ARM-1991-2025",
+        cell_area_frac = 1
+      )
     },
     build_gridded_landuse = function(
       country_areas,
@@ -309,7 +314,7 @@ testthat::test_that("shares are built for the years the crop layer carries", {
       tidyr::expand_grid(
         lon = 0.25,
         lat = 5.25,
-        area_code = 1L,
+        polity_code = "ARM-1991-2025",
         item_prod_code = "15",
         year = config$years
       ) |>
@@ -320,7 +325,7 @@ testthat::test_that("shares are built for the years the crop layer carries", {
   cropland <- tidyr::expand_grid(
     lon = 0.25,
     lat = 5.25,
-    area_code = 1L,
+    polity_code = "ARM-1991-2025",
     item_prod_code = "15",
     year = c(2000L, 2001L, 2002L)
   ) |>
@@ -333,7 +338,7 @@ testthat::test_that("shares are built for the years the crop layer carries", {
   crop_area <- tibble::tibble(
     lon = 0.25,
     lat = 5.25,
-    area_code = 1L,
+    polity_code = "ARM-1991-2025",
     item_prod_code = "15",
     crop_area_ha = 100
   )
@@ -369,4 +374,71 @@ testthat::test_that("an injected share layer is trimmed to the years asked", {
     nrow(whep:::.ci_regime_shares(list(crop_regime_share = layer), NULL, cfg)),
     2L
   )
+})
+
+testthat::test_that("spatialized crop build runs the engine once per year for weights and shares", {
+  calls <- 0L
+  layer <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~item_prod_code, ~year, ~rainfed_ha, ~irrigated_ha,
+    0.25, 5.25, "ARM-1991-2025", "15",            2000L, 60,          40,
+    0.25, 5.25, "ARM-1991-2025", "15",            2001L, 70,          30
+  )
+  testthat::local_mocked_bindings(
+    .sci_read_engine_inputs = function() list(),
+    .sci_engine_crops = function(yrs, country_grid, inputs = NULL) {
+      calls <<- calls + 1L
+      layer[layer$year %in% yrs, ]
+    },
+    .package = "whep"
+  )
+  data <- list(
+    npp = tibble::tribble(
+      ~area_code, ~item_prod_code, ~year, ~residue_soil_c_t, ~root_c_t,
+      ~weed_npp_c_t, ~residue_soil_n_t, ~root_n_t, ~weed_npp_n_t,
+      1L,         15L,             2000L, 100,               50,
+      10,            2,                 1,         0.5,
+      1L,         15L,             2001L, 120,               60,
+      12,            2.4,               1.2,       0.6
+    ),
+    manure = tibble::tibble(
+      year = integer(),
+      territory = character(),
+      land_use = character(),
+      crop = character(),
+      applied_c = numeric(),
+      applied_n = numeric()
+    ),
+    harvested_area = tibble::tribble(
+      ~area_code, ~item_prod_code, ~year, ~faostat_area_ha,
+      1L,         15L,             2000L, 100,
+      1L,         15L,             2001L, 100
+    ),
+    country_grid = tibble::tibble(
+      lon = 0.25,
+      lat = 5.25,
+      area_code = 1L,
+      cell_area_ha = 1000,
+      land_area_ha = 1000,
+      cell_area_frac = 1
+    ),
+    grass_natural = tibble::tribble(
+      ~lon, ~lat, ~area_code, ~year, ~land_use, ~c_input_mgc_ha_yr,
+      ~humified_fraction, ~input_cn, ~method_c_input,
+      0.25, 5.25, 1L,         2000L, "natural", 2, 0.3, 30, "test",
+      0.25, 5.25, 1L,         2001L, "natural", 2, 0.3, 30, "test"
+    )
+  )
+  out <- suppressMessages(whep::build_carbon_inputs(
+    resolution = "grid",
+    years = 2000:2001,
+    method_unspatialized = "drop",
+    method_crop_weights = "spatialized",
+    method_manure_placement = "crop_area",
+    crop_groups = list(method = "rotation_groups", regime = "area_split"),
+    data = data
+  ))
+  testthat::expect_identical(calls, 2L)
+  irr <- out[out$land_use == "cropland_irrigated_herbaceous", ]
+  irr <- irr[order(irr$year), ]
+  testthat::expect_equal(irr$group_area_ha, c(40, 30))
 })

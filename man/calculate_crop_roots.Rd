@@ -8,13 +8,16 @@ calculate_crop_roots(
   x,
   method = c("ensemble", "root_shoot", "reference"),
   weights = list(w_ref = 0.5),
-  irrigation = c("except_paddy", "all_crops", "none")
+  irrigation = c("except_paddy", "all_crops", "none"),
+  unmapped_root_n = c("wheat_reference", "uncorrected"),
+  ipcc_crop_scope = c("core", "extended")
 )
 }
 \arguments{
 \item{x}{A tibble with \code{item_prod_code}, \code{product_dm_t}, \code{residue_dm_t} and
 \code{area_ha}. Optional \code{n_input_kg_ha} enables the nitrogen adjustment;
-optional \code{water_regime} enables the irrigation adjustment.}
+optional \code{water_regime} (\code{"Irrigated"}, \code{"Rainfed"} or \code{"Mixed"}; any
+other value, including \code{NA}, aborts) enables the irrigation adjustment.}
 
 \item{method}{Root method: \code{"ensemble"} (default, weighted root:shoot +
 reference), \code{"root_shoot"} (root:shoot ratio only) or \code{"reference"}
@@ -33,14 +36,47 @@ al. 2017, doi:10.1002/ece3.3630; Kou et al. 2022,
 doi:10.3389/fpls.2022.1085409; Seidel et al. 2024,
 doi:10.1016/j.scitotenv.2024.176738), implying an irrigated factor of
 about 0.70 to 0.88 (whep#1536).}
+
+\item{unmapped_root_n}{How crops absent from \code{ipcc_crop_mapping} (or whose
+\code{crop_group} is absent from \code{crop_rs_n_response}) are treated when \code{x}
+has \code{n_input_kg_ha}: \code{"wheat_reference"} (default; assumed, unverified,
+fills missing \code{rs_n_sensitivity} with 1, the Wheat reference maximum in
+\code{crop_rs_n_response}, keeping existing outputs unchanged pending
+maintainer decision on whep#1663) or \code{"uncorrected"} (fills missing
+\code{rs_n_sensitivity} with 0, applying no nitrogen root:shoot adjustment,
+matching \code{\link[=calculate_crop_residues]{calculate_crop_residues()}}). Recorded per row in
+\code{method_root_n_group}.}
+
+\item{ipcc_crop_scope}{Which \code{ipcc_crop_mapping} items enter
+\code{ipcc_root_coefs}: \code{"core"} (default, keeps the 62 \code{crop_group = "Other"}
+rows added in whep#1437 at \code{ipcc_crop = NA} so published values stay
+unchanged) or \code{"extended"} (fills missing \code{ipcc_crop} from
+\code{ipcc_crop_extended}: \code{Cotton}, \code{Other_fiber}, \code{Permanent_crops},
+\code{Fodder_crops}, \code{Vegetables}; whep#1498). Note that \code{Cotton},
+\code{Other_fiber}, \code{Permanent_crops} and \code{Vegetables} carry \verb{assumed, unverified} \code{rs_default} rows, \code{Fodder_crops} applies perennial-grass
+\code{rs_default = 0.80} (vs 0.54 non-N-fixing forages and 0.22 grain maize),
+and all five carry unverified \code{bg_ref_dm_t_ha}. Recorded in
+\code{method_ipcc_crop_scope}.}
 }
 \value{
-The input tibble with \code{root_dm_t} and \code{method_root}, plus
+The input tibble with \code{root_dm_t}, \code{method_root},
+\code{method_ipcc_crop_scope} and \code{method_root_n_group}, plus
 \code{method_root_irrigation} when \code{x} has \code{water_regime}.
+\code{method_root_n_group} is \code{"not_applied"} when \code{x} has no \code{n_input_kg_ha},
+\code{"ipcc_group"} when \code{n_input_kg_ha} is present and the item maps to
+\code{crop_rs_n_response}, and \code{"unmapped_wheat_reference"} or
+\code{"unmapped_uncorrected"} for an unmapped item according to
+\code{unmapped_root_n}.
 }
 \description{
-Estimates root dry matter from above-ground biomass using an ensemble of an
-IPCC root:shoot ratio and a reference below-ground biomass per hectare. The
+Estimates root dry matter from above-ground biomass using an ensemble of a
+root:shoot ratio (\code{rs_default}) and a reference below-ground biomass per
+hectare (\code{bg_ref_dm_t_ha}). Both come from \code{ipcc_root_coefs}, with
+\code{bio_coefs} fallbacks. Verified rows in \code{ipcc_root_coefs} cite IPCC (2006)
+Vol. 4 Ch. 11 Table 11.2 and IPCC (2019) Vol. 4 Ch. 11 Table 11.1a. Eleven
+crop rows absent from those tables (permanent crops, vegetables, groundnuts,
+oilseeds, sugar crops, and fiber crops) and all \code{bg_ref_dm_t_ha} values are
+marked assumed or origin unverified in the table's provenance columns. The
 nitrogen-input and irrigation adjustments activate only when their driver
 columns are present in \code{x}.
 }

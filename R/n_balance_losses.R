@@ -105,13 +105,23 @@ calculate_nh3 <- function(x, method = "manner", example = FALSE) {
 #'   0.016 for synthetic fertiliser and 0.006 for every other N input in wet
 #'   climates, 0.005 for all N inputs in dry climates. Stamped
 #'   `"ipcc2019_wet_dry"`.
-#' * `EF1FR` (same table): 0.004, the aggregated flooded-rice factor, on
-#'   every rice row in both moisture and both water regimes. No drainage
-#'   layer exists for its continuous-flooding (0.003) versus drained (0.005)
-#'   split, and upland rice, which the table prices with `EF1`, has no layer
-#'   of its own either. Rice rows are those whose `item_cbs_code` is the CBS
-#'   item of a production item classed `Crop_irrig == "Rice"` in
-#'   [items_prod_full] (2807, rice and products). Stamped `"ipcc2019_ef1fr"`.
+#' * `EF1FR` (same table): 0.004, the aggregated flooded-rice factor. Under the
+#'   default `rice_ef_regime = "all_flooded"`, every non-excreta rice row takes
+#'   `EF1FR` in both moisture and both water regimes, stamped
+#'   `"ipcc2019_ef1fr"`. No drainage layer exists for its continuous-flooding
+#'   (0.003) versus drained (0.005) split, and no WHEP layer separates flooded
+#'   rainfed lowland rice from non-flooded upland rice (nor does LPJmL's
+#'   rainfed rice stand, which applies paddy water to every rainfed rice cell).
+#'   Footnote 7 of Table 11.1 (Updated), p. 11.13 states: "The EF1 should be
+#'   used for upland rice." Opting into `rice_ef_regime = "irrigated_flooded"`
+#'   keeps `EF1FR` on irrigated rice (`water_regime == "irrigated"`, stamped
+#'   `"ipcc2019_ef1fr"`) and prices rainfed rice (`water_regime == "rainfed"`)
+#'   with `EF1` (0.016 wet synthetic, 0.006 wet other N, 0.005 dry), stamped
+#'   `"ipcc2019_ef1_rainfed_rice"`. Because rainfed lowland rice is flooded
+#'   too, `"irrigated_flooded"` is an upper-bound sensitivity for the upland
+#'   rice rule rather than an exact upland split (whep#1534). Rice rows are
+#'   those whose `item_cbs_code` is the CBS item of a production item classed
+#'   `Crop_irrig == "Rice"` in [items_prod_full] (2807, rice and products).
 #' * `EF3PRP` (same table) on excreta deposited by grazing animals, as the
 #'   N-weighted blend `excreta_cpp_share * EF3PRP,CPP + (1 -
 #'   excreta_cpp_share) * EF3PRP,SO`, with `EF3PRP,CPP` 0.006 wet and 0.002
@@ -136,24 +146,50 @@ calculate_nh3 <- function(x, method = "manner", example = FALSE) {
 #' (Cayuela et al. 2017), selectable where its `irrig_type`/`fert_type`
 #' granularity is available and its regional emission factors apply:
 #' `ef * mf`, `ef` from [n2o_efs_disaggregated] on `(irrig_type, climate)`,
-#' `mf` from [fertiliser_n2o_modifiers] on `(fert_type, climate)`. An
-#' `"Excreta"` row, whose species are carried as a share rather than in its
-#' label, takes `excreta_cpp_share * mf(Excreta_cattle_monog) + (1 -
-#' excreta_cpp_share) * mf(Excreta_other)`, stamped
-#' `"aguilera_excreta_blend"`; a fallback-labelled `"Excreta"` row, which is
+#' `mf` from [fertiliser_n2o_modifiers] on `(fert_type, climate)`. Under the
+#' default `aguilera_excreta = "species_blend"`, an `"Excreta"` row, whose
+#' species are carried as a share rather than in its label, takes
+#' `excreta_cpp_share * mf(Excreta_cattle_monog) + (1 - excreta_cpp_share) *
+#' mf(Excreta_other)` (ATL: 0.60 / 0.30; MED: 0.20 / 0.30), stamped
+#' `"aguilera_excreta_blend"`. Opting into
+#' `aguilera_excreta = "excreta_other"` restores the pre-whep#1526 mapping
+#' where every pooled grazing `"Excreta"` row takes `mf(Excreta_other)` (0.30
+#' on both ATL and MED) regardless of `excreta_cpp_share`, stamped
+#' `"aguilera_excreta_other"`. A fallback-labelled `"Excreta"` row, which is
 #' collected manure applied to the land and not grazing deposition, takes
 #' `mf(Solid)` (0.38 on MED, 0.60 on ATL), stamped
-#' `"aguilera_fallback_applied_manure"`.
+#' `"aguilera_fallback_applied_manure"`, under either `aguilera_excreta`
+#' mode; rows already labelled by species (`"Excreta_cattle_monog"`,
+#' `"Excreta_other"`) keep their own modifier.
 #' `"ipcc2006"` uses the [n2o_efs_ipcc2006]
 #' table (IPCC 2006 Tier 1 defaults, flat 0.010 except flooded rice 0.003),
-#' keyed like `"aguilera"` on `(irrig_type, climate)` with no `mf`.
+#' keyed like `"aguilera"` on `(irrig_type, climate)` with no `mf`. Under
+#' `rice_ef_regime = "irrigated_flooded"`, rainfed `"Flooded"` rows take
+#' `EF1` (0.010) instead of `EF1FR` (0.003) and are stamped
+#' `"ipcc2006_ef1_rainfed_rice"`.
 #'
 #' @details
 #' `method = "ipcc2019"` aborts when `moisture_regime` is absent
 #' (`whep_missing_moisture_regime`), missing on any row
 #' (`whep_moisture_regime_na`, naming the count) or neither `"wet"` nor
 #' `"dry"` (`whep_moisture_regime_value`): which class a row belongs to is
-#' decided where the drivers are built, not here. An excreta row carrying N
+#' decided where the drivers are built, not here. Under
+#' `rice_ef_regime = "irrigated_flooded"`, non-excreta rice rows (under
+#' `"ipcc2019"`) or `"Flooded"` rows (under `"ipcc2006"`) require
+#' `water_regime` (`"rainfed"` or `"irrigated"`): an absent column aborts
+#' (`whep_missing_water_regime`, also `whep_absent_input`), as does a missing
+#' or unknown value on any such row (`whep_water_regime_value`).
+#' `rice_ef_regime` does not apply to `"ipcc2019_atl_med"` or `"aguilera"`.
+#' `aguilera_excreta` applies only to `"aguilera"` (not `"ipcc2019"`,
+#' `"ipcc2019_atl_med"` or `"ipcc2006"`). Moving pooled grazing excreta from
+#' `"excreta_other"` (pre-whep#1526) to `"species_blend"` changed 2010 global
+#' direct N2O-N under `"aguilera"` (manure and excreta on, SOM mineralisation
+#' off) by +30.7 kt N2O-N (+2.3%, from 1,343.6 kt to 1,374.3 kt): +35.7 kt on
+#' wet (ATL) rows (modifier 0.30 toward 0.60) and -5.0 kt on dry (MED) rows
+#' (modifier 0.30 toward 0.20), all on grassland excreta (whep#1533). Under
+#' `aguilera_excreta = "excreta_other"`, `excreta_cpp_share` is not required
+#' on `"Excreta"` rows.
+#' An excreta row carrying N
 #' without an `excreta_cpp_share` aborts (`whep_excreta_share_missing`), as
 #' does a share outside 0 to 1 (`whep_excreta_share_invalid`) and a share on
 #' a species-labelled row that contradicts its label
@@ -162,46 +198,78 @@ calculate_nh3 <- function(x, method = "manner", example = FALSE) {
 #' factor in Equation 11.1 (`"BNF"`, `"Deposition"`) aborts
 #' (`whep_soil_n2o_fert_type`).
 #'
+#' **IPCC Ch. 11 / Ch. 10 boundary for grazing excreta.** `"Excreta"` rows
+#' price urine and dung deposited by grazing animals under IPCC Vol. 4 Ch. 11
+#' Managed Soils (`3C4`, UNFCCC CRF `3.D.1.c`, `EF3PRP`).
+#' [calculate_livestock_emissions()] and [calculate_manure_emissions()] also
+#' include this grazing N2O by default (exposed separately as
+#' `manure_n2o_direct_pasture` and `manure_n2o_indirect_pasture`). Never sum
+#' soil-balance excreta N2O with livestock manure N2O without passing
+#' `options = list(pasture_n2o = "exclude")` to the livestock chain (or
+#' subtracting its pasture columns; whep#1524).
+#'
 #' @param x A tibble with `n_input_t`. `method = "ipcc2019"` requires
 #'   `fert_type` (`"Synthetic"`, `"Solid"`, `"Liquid"`, `"Human"`,
 #'   `"Recycling"`, `"SOM"` or an excreta label: `"Excreta"`,
 #'   `"Excreta_cattle_monog"`, `"Excreta_other"`), `item_cbs_code` and
-#'   `moisture_regime`, plus `excreta_cpp_share` on `"Excreta"` rows.
+#'   `moisture_regime`, plus `excreta_cpp_share` on `"Excreta"` rows and
+#'   `water_regime` (`"rainfed"` or `"irrigated"`) on rice rows when
+#'   `rice_ef_regime = "irrigated_flooded"`.
 #'   `"ipcc2019_atl_med"` requires `climate`. `"aguilera"` and `"ipcc2006"`
-#'   require `climate` and `irrig_type`, and aguilera `fert_type` (and
-#'   `excreta_cpp_share` on `"Excreta"` rows).
+#'   require `climate` and `irrig_type`, aguilera requires `fert_type` (and
+#'   `excreta_cpp_share` on `"Excreta"` rows), and `"ipcc2006"` requires
+#'   `water_regime` on `"Flooded"` rows when
+#'   `rice_ef_regime = "irrigated_flooded"`.
 #' @param method `"ipcc2019"` (default, IPCC 2019 Tier 1 wet/dry),
 #'   `"ipcc2019_atl_med"` (IPCC 2019 Tier 1 on ATL/MED), `"aguilera"`
 #'   (Mediterranean-calibrated) or `"ipcc2006"` (IPCC 2006 Tier 1).
+#' @param rice_ef_regime Which rice rows take the flooded-rice factor `EF1FR`
+#'   under `"ipcc2019"` and `"ipcc2006"`: `"all_flooded"` (default, every
+#'   non-excreta rice row) or `"irrigated_flooded"` (irrigated rice keeps
+#'   `EF1FR` while rainfed rice takes `EF1`, an upper-bound sensitivity for
+#'   IPCC 2019 Table 11.1 footnote 7; requires `water_regime` on rice rows).
+#' @param aguilera_excreta How pooled grazing `"Excreta"` rows are priced
+#'   under `method = "aguilera"`: `"species_blend"` (default, blends
+#'   `Excreta_cattle_monog` and `Excreta_other` modifiers by
+#'   `excreta_cpp_share`) or `"excreta_other"` (pre-whep#1526 behaviour,
+#'   applying `Excreta_other` modifiers regardless of `excreta_cpp_share`).
 #' @param example If `TRUE`, return a small fixture instead of computing
 #'   from `x`. Defaults to `FALSE`.
 #' @return `x` with `n2o_direct_n_t` and `method_soil_n2o` appended.
 #'   `method_soil_n2o` names the factor each row took: the method name, or
 #'   for `"ipcc2019"` one of `"ipcc2019_wet_dry"`, `"ipcc2019_ef1fr"`,
-#'   `"ipcc2019_ef3prp_blend"`, `"ipcc2019_fallback_applied_manure"`, and for
-#'   `"aguilera"` `"aguilera_excreta_blend"` on blended excreta rows and
+#'   `"ipcc2019_ef1_rainfed_rice"`, `"ipcc2019_ef3prp_blend"`,
+#'   `"ipcc2019_fallback_applied_manure"`, for `"ipcc2006"` `"ipcc2006"` or
+#'   `"ipcc2006_ef1_rainfed_rice"`, and for `"aguilera"`
+#'   `"aguilera_excreta_blend"` on species-blended excreta rows,
+#'   `"aguilera_excreta_other"` on `"excreta_other"` pooled excreta rows and
 #'   `"aguilera_fallback_applied_manure"` on fallback-labelled ones.
 #' @source IPCC (2019) 2019 Refinement to the 2006 IPCC Guidelines for
 #'   National Greenhouse Gas Inventories, Vol 4, Ch 11, Table 11.1
-#'   (Updated), p. 11.13.
+#'   (Updated), p. 11.13 (including footnote 7: "The EF1 should be used for
+#'   upland rice.").
 #' @export
 #' @examples
 #' calculate_soil_n2o(example = TRUE)
 calculate_soil_n2o <- function(
   x,
   method = c("ipcc2019", "ipcc2019_atl_med", "aguilera", "ipcc2006"),
+  rice_ef_regime = c("all_flooded", "irrigated_flooded"),
+  aguilera_excreta = c("species_blend", "excreta_other"),
   example = FALSE
 ) {
   method <- rlang::arg_match(method)
+  rice_ef_regime <- rlang::arg_match(rice_ef_regime)
+  aguilera_excreta <- rlang::arg_match(aguilera_excreta)
   if (isTRUE(example)) {
     return(.example_soil_n2o())
   }
   switch(
     method,
-    ipcc2019 = .soil_n2o_ipcc2019(x),
+    ipcc2019 = .soil_n2o_ipcc2019(x, rice_ef_regime),
     ipcc2019_atl_med = .soil_n2o_ipcc2019_atl_med(x),
-    aguilera = .soil_n2o_aguilera(x),
-    ipcc2006 = .soil_n2o_ipcc2006(x)
+    aguilera = .soil_n2o_aguilera(x, aguilera_excreta),
+    ipcc2006 = .soil_n2o_ipcc2006(x, rice_ef_regime)
   )
 }
 
@@ -363,7 +431,12 @@ calculate_soil_n2o <- function(
 #' steady state does. A key whose first year does not
 #' drain has no finite steady state and starts at 0 (field
 #' `initial_vadose_zero`) under either. Later rows carry the field
-#' `carried_pool`. A key absent from a year of the run keeps its pool on the
+#' `carried_pool`. When `initial_retained_pool` is supplied, each matching
+#' `carry_over_by` key starts its first year of this call from that carried-in
+#' pool (including zero-drainage deep vadose storage, which stays stored until
+#' a later year drains) and carries the field `carried_pool`, while keys absent
+#' from `initial_retained_pool` initialize from `initial_pool` as usual. A key
+#' absent from a year of the run keeps its pool on the
 #' key: the pool is neither moved to another key nor dropped, and re-enters
 #' when the key reappears. The row whose pool waits that way, the key's last
 #' row before a run year it lacks, carries the field `pool_held_absent_key`.
@@ -517,6 +590,10 @@ calculate_soil_n2o <- function(
 #'   or field capacity outside (0, 1], or a drainage at or below -0.1 mm.
 #' - `whep_leaching_carry_key`: `carry_over_by` names an absent column, `x`
 #'   has no `year`, or a key occurs twice in one year.
+#' - `whep_leaching_initial_pool`: `initial_retained_pool` is not a data frame,
+#'   is passed without `carry_over_by`, lacks a key or pool column, holds
+#'   duplicate keys, or carries a non-numeric, non-finite or negative pool
+#'   value.
 #'
 #' For `method = "image_gnm"`:
 #'
@@ -588,6 +665,13 @@ calculate_soil_n2o <- function(
 #' @param initial_pool The nitrate a key's first year of `"meisinger_drainage"`
 #'   starts with: `"steady_state"` (default), the pool of that year's fluxes
 #'   repeated, or `"zero"`.
+#' @param initial_retained_pool Optional tibble giving the carried-in nitrate
+#'   pool from a previous year for `"meisinger_drainage"`, keyed by
+#'   `carry_over_by` with either `retained_profile_n_t` (preferred when both
+#'   are present) or `retained_carried_in_n_t`. Matching keys start from that
+#'   pool (stamped `carried_pool`) instead of `initial_pool`, while keys
+#'   absent from `initial_retained_pool` initialize from `initial_pool`.
+#'   Defaults to `NULL`.
 #' @param example If `TRUE`, return a small fixture instead of computing
 #'   from `x`. Defaults to `FALSE`.
 #' @return `x` with `no3_n_t`, `denitrification_n_t`,
@@ -620,6 +704,7 @@ calculate_n_leaching <- function(
   none_class = c("retention", "waterlogged"),
   carry_over_by = NULL,
   initial_pool = c("steady_state", "zero"),
+  initial_retained_pool = NULL,
   example = FALSE
 ) {
   method <- rlang::arg_match(method)
@@ -638,13 +723,23 @@ calculate_n_leaching <- function(
   if (method == "image_gnm") {
     return(.leaching_image_gnm(x))
   }
-  drainage <- .leaching_drainage_values(x, drainage_mm)
+  drainage <- if (is.character(drainage_mm) && length(drainage_mm) == 1) {
+    x[[drainage_mm]]
+  } else {
+    drainage_mm
+  }
   options <- list(
     transport = transport,
     none_class = none_class,
     initial_pool = initial_pool
   )
-  .leaching_meisinger(x, drainage, options, carry_over_by)
+  .leaching_meisinger(
+    x,
+    drainage,
+    options,
+    carry_over_by,
+    initial_retained_pool = initial_retained_pool
+  )
 }
 
 #' Estimate indirect N2O from volatilised ammonia.
@@ -972,33 +1067,51 @@ calculate_indirect_n2o_nh3 <- function(
 # aguilera: full disaggregated ef * mf, exposed separately so
 # calculate_indirect_n2o_nh3() can reuse the raw ef*mf product without a
 # second EF join.
-.soil_n2o_aguilera <- function(x) {
+.soil_n2o_aguilera <- function(x, aguilera_excreta = "species_blend") {
   fallback <- .n_excreta_fallback(x, x$fert_type)
-  blended <- x$fert_type %in% "Excreta" & !fallback
+  pooled <- x$fert_type %in% "Excreta" & !fallback
+  excreta_stamp <- if (aguilera_excreta == "species_blend") {
+    "aguilera_excreta_blend"
+  } else {
+    "aguilera_excreta_other"
+  }
   x |>
     dplyr::mutate(
-      n2o_direct_n_t = .data$n_input_t * .soil_n2o_ef_mf_aguilera(x),
+      n2o_direct_n_t = .data$n_input_t *
+        .soil_n2o_ef_mf_aguilera(x, aguilera_excreta),
       method_soil_n2o = dplyr::case_when(
         .env$fallback ~ "aguilera_fallback_applied_manure",
-        .env$blended ~ "aguilera_excreta_blend",
+        .env$pooled ~ .env$excreta_stamp,
         .default = "aguilera"
       )
     )
 }
 
 # An "Excreta" row carries its species as `excreta_cpp_share` rather than in
-# its label, so its modifier is the N-weighted blend of the cattle and
-# monogastric row (the CPP animals of IPCC 2019 Table 11.1) and the
-# other-animal row of fertiliser_n2o_modifiers. Rows already labelled by
+# its label. Under "species_blend" (default) its modifier is the N-weighted
+# blend of the cattle and monogastric row (the CPP animals of IPCC 2019
+# Table 11.1) and the other-animal row of fertiliser_n2o_modifiers; under
+# "excreta_other" (pre-whep#1526 behaviour) it takes the Excreta_other
+# modifier regardless of `excreta_cpp_share`. Rows already labelled by
 # species keep their own modifier. A fallback-labelled "Excreta" row carries
 # no species at all and is collected manure applied to the land, not grazing
 # deposition: it takes the Solid modifier of fertiliser_n2o_modifiers.
-.soil_n2o_ef_mf_aguilera <- function(x) {
+.soil_n2o_ef_mf_aguilera <- function(x, aguilera_excreta = "species_blend") {
   ef <- .soil_n2o_ef_disaggregated(x)
-  .soil_n2o_check_ef(ef)
+  # Any missing factor in the direct-N2O path is unsupported. The source
+  # table's ATL non-Tier_1/Flooded rows deliberately carry NA, while every
+  # supported MED irrigation key has a finite factor; neither case may silently
+  # propagate NA.
+  if (anyNA(ef)) {
+    cli::cli_abort(c(
+      "{.field n2o_efs_disaggregated} has no direct N2O factor for a row.",
+      i = "Check irrig_type/climate against whep::n2o_efs_disaggregated."
+    ))
+  }
   fert_type <- .human_legacy_fert_type(x$fert_type)
   fallback <- .n_excreta_fallback(x, fert_type)
-  blended <- fert_type == "Excreta" & !fallback
+  pooled <- fert_type == "Excreta" & !fallback
+  blended <- pooled & aguilera_excreta == "species_blend"
   share <- .n_excreta_share(x, blended, fert_type)
   mf_cpp <- .soil_n2o_mf("Excreta_cattle_monog", x$climate)
   mf_other <- .soil_n2o_mf("Excreta_other", x$climate)
@@ -1006,6 +1119,7 @@ calculate_indirect_n2o_nh3 <- function(
   mf <- dplyr::case_when(
     fallback ~ mf_applied,
     blended ~ share * mf_cpp + (1 - share) * mf_other,
+    pooled ~ mf_other,
     .default = .soil_n2o_mf(fert_type, x$climate)
   )
   .soil_n2o_check_mf(x, mf)
@@ -1058,19 +1172,6 @@ calculate_indirect_n2o_nh3 <- function(
   ef
 }
 
-# Any missing factor in the direct-N2O path is unsupported. The source table's
-# ATL non-Tier_1/Flooded rows deliberately carry NA, while every supported MED
-# irrigation key has a finite factor; neither case may silently propagate NA.
-# The separate indirect-NH3 path still bypasses this lookup entirely for ATL.
-.soil_n2o_check_ef <- function(ef) {
-  if (anyNA(ef)) {
-    cli::cli_abort(c(
-      "{.field n2o_efs_disaggregated} has no direct N2O factor for a row.",
-      i = "Check irrig_type/climate against whep::n2o_efs_disaggregated."
-    ))
-  }
-}
-
 # An NA mf must abort, not multiply the ef into a silent NA that a downstream
 # na.rm sum would drop: a missing modifier is a real data gap
 # (fertiliser_n2o_modifiers) that has to be visible.
@@ -1091,12 +1192,13 @@ calculate_indirect_n2o_nh3 <- function(
 
 # ipcc2019: the IPCC 2019 Tier 1 wet/dry factors of Table 11.1 (Updated),
 # p. 11.13, read from ipcc_2019_soil_n_ef. Excreta deposited by grazing
-# animals take the EF3PRP blend of their species share, every other input on
-# a rice item takes EF1FR, and the rest take EF1 split by moisture regime
+# animals take the EF3PRP blend of their species share, flooded rice rows
+# take EF1FR (all rice under "all_flooded", irrigated rice only under
+# "irrigated_flooded"), and the rest take EF1 split by moisture regime
 # (and, in wet climates, synthetic versus other N). Excreta labelled so only
 # as the fallback of a manure-type split is collected manure applied to the
 # land, so it is priced as applied manure, an "other" N input.
-.soil_n2o_ipcc2019 <- function(x) {
+.soil_n2o_ipcc2019 <- function(x, rice_ef_regime = "all_flooded") {
   .n_check_moisture_regime(x)
   .soil_n2o_check_ipcc2019_cols(x)
   fert_type <- .human_legacy_fert_type(x$fert_type)
@@ -1104,11 +1206,13 @@ calculate_indirect_n2o_nh3 <- function(
   fallback <- .n_excreta_fallback(x, fert_type)
   excreta <- fert_type %in% .n_excreta_fert_types() & !fallback
   rice <- !excreta & x$item_cbs_code %in% .n_rice_item_cbs_codes()
+  flooded_rice <- .soil_n2o_flooded_rice(x, rice, rice_ef_regime)
+  rainfed_rice <- rice & !flooded_rice
   share <- .n_excreta_share(x, excreta, fert_type)
   wet <- x$moisture_regime == "wet"
   ef <- dplyr::case_when(
     excreta ~ .soil_n2o_ef3prp(share, wet),
-    rice ~ .ipcc2019_soil_ef("EF1FR", "aggregated"),
+    flooded_rice ~ .ipcc2019_soil_ef("EF1FR", "aggregated"),
     wet & fert_type == "Synthetic" ~ .ipcc2019_soil_ef("EF1", "synthetic_wet"),
     wet ~ .ipcc2019_soil_ef("EF1", "other_wet"),
     .default = .ipcc2019_soil_ef("EF1", "all_dry")
@@ -1116,7 +1220,8 @@ calculate_indirect_n2o_nh3 <- function(
   method <- dplyr::case_when(
     fallback ~ "ipcc2019_fallback_applied_manure",
     excreta ~ "ipcc2019_ef3prp_blend",
-    rice ~ "ipcc2019_ef1fr",
+    flooded_rice ~ "ipcc2019_ef1fr",
+    rainfed_rice ~ "ipcc2019_ef1_rainfed_rice",
     .default = "ipcc2019_wet_dry"
   )
   x |>
@@ -1124,6 +1229,42 @@ calculate_indirect_n2o_nh3 <- function(
       n2o_direct_n_t = .data$n_input_t * .env$ef,
       method_soil_n2o = .env$method
     )
+}
+
+# TRUE on rice rows priced with EF1FR. Under "all_flooded" every flagged rice
+# row takes EF1FR. Under "irrigated_flooded" only irrigated rice takes EF1FR
+# and rainfed rice falls back to EF1 (an upper-bound sensitivity for IPCC
+# 2019 Vol 4 Ch 11 Table 11.1 footnote 7, "The EF1 should be used for upland
+# rice", because rainfed lowland rice is flooded too; whep#1534).
+.soil_n2o_flooded_rice <- function(x, rice, rice_ef_regime) {
+  if (rice_ef_regime == "all_flooded" || !any(rice)) {
+    return(rice)
+  }
+  if (!rlang::has_name(x, "water_regime")) {
+    cli::cli_abort(
+      c(
+        "{.arg x} has {sum(rice)} rice row{?s} but no {.field water_regime}.",
+        i = "{.code rice_ef_regime = \"irrigated_flooded\"} keeps EF1FR on
+             irrigated rice and prices rainfed rice with EF1; build the
+             balance at grid resolution with the rainfed/irrigated split, or
+             supply {.field water_regime}."
+      ),
+      class = c("whep_missing_water_regime", "whep_absent_input")
+    )
+  }
+  regime <- x$water_regime
+  bad <- rice & !regime %in% c("rainfed", "irrigated")
+  if (any(bad)) {
+    cli::cli_abort(
+      c(
+        "{sum(bad)} rice row{?s} of {.arg x} {?has/have} no valid
+         {.field water_regime}: {.val {unique(regime[bad])}}.",
+        i = "Expected {.val rainfed} or {.val irrigated}."
+      ),
+      class = "whep_water_regime_value"
+    )
+  }
+  rice & regime == "irrigated"
 }
 
 # The N-weighted EF3PRP of a row whose share `share` of excreta N comes from
@@ -1201,10 +1342,15 @@ calculate_indirect_n2o_nh3 <- function(
 }
 
 # ipcc2006: flat IPCC 2006 Tier 1 defaults, keyed like aguilera but with no
-# mf multiplier.
-.soil_n2o_ipcc2006 <- function(x) {
-  ef <- x |>
-    dplyr::select("irrig_type", "climate") |>
+# mf multiplier. Under rice_ef_regime = "irrigated_flooded", rainfed Flooded
+# rows look up Rainfed (0.010) instead of Flooded (0.003).
+.soil_n2o_ipcc2006 <- function(x, rice_ef_regime = "all_flooded") {
+  keys <- dplyr::select(x, "irrig_type", "climate")
+  flooded <- keys$irrig_type %in% "Flooded"
+  flooded_kept <- .soil_n2o_flooded_rice(x, flooded, rice_ef_regime)
+  reclassified <- flooded & !flooded_kept
+  keys$irrig_type <- dplyr::if_else(reclassified, "Rainfed", keys$irrig_type)
+  ef <- keys |>
     dplyr::left_join(whep::n2o_efs_ipcc2006, by = c("irrig_type", "climate")) |>
     dplyr::pull("ef")
   if (anyNA(ef)) {
@@ -1216,19 +1362,15 @@ calculate_indirect_n2o_nh3 <- function(
   x |>
     dplyr::mutate(
       n2o_direct_n_t = .data$n_input_t * .env$ef,
-      method_soil_n2o = "ipcc2006"
+      method_soil_n2o = dplyr::if_else(
+        .env$reclassified,
+        "ipcc2006_ef1_rainfed_rice",
+        "ipcc2006"
+      )
     )
 }
 
 # ---- Private helpers: calculate_n_leaching -----------------------------
-
-.leaching_drainage_values <- function(x, drainage_mm) {
-  if (is.character(drainage_mm) && length(drainage_mm) == 1) {
-    x[[drainage_mm]]
-  } else {
-    drainage_mm
-  }
-}
 
 # ipcc_fracleach: FracLEACH-(H) of IPCC 2019 Section 11.2.2.2 (p. 11.25) and
 # EF5 of Table 11.3 (p. 11.26), read from ipcc_2019_soil_n_ef. Dry land
@@ -1347,11 +1489,27 @@ calculate_indirect_n2o_nh3 <- function(
 # attenuation; the transport factor moves part of the rest out of the root
 # zone, where subsoil reduction acts on it, and the remainder is retained and
 # carried into the key's next year.
-.leaching_meisinger <- function(x, drainage_mm, options, carry_over_by) {
+.leaching_meisinger <- function(
+  x,
+  drainage_mm,
+  options,
+  carry_over_by,
+  initial_retained_pool = NULL
+) {
   drainage_mm <- .leaching_check_drainage(drainage_mm, nrow(x))
   .leaching_check_soil(x, options$transport)
+  init_pool <- .leaching_check_initial_pool(
+    initial_retained_pool,
+    carry_over_by
+  )
   rates <- .leaching_rates(x, drainage_mm, options)
-  pool <- .leaching_thread_pool(x, rates, carry_over_by, options$initial_pool)
+  pool <- .leaching_thread_pool(
+    x,
+    rates,
+    carry_over_by,
+    options$initial_pool,
+    init_pool = init_pool
+  )
   flows <- .leaching_cascade(x$n_surplus_t, pool$carried_in, rates)
   ef5 <- .n_constant("ef5_no3_to_n2o")
   x |>
@@ -1395,14 +1553,35 @@ calculate_indirect_n2o_nh3 <- function(
     "som_min",
     "som_max"
   )
+  # The top drainage bin is open: drainage at or beyond its tabulated 3,000 mm
+  # upper bound is still Very_high rather than an unmatched row. The other
+  # bins keep the source's strictly-open edges.
+  drainage_bins <- dplyr::mutate(
+    whep::drainage_ranges,
+    s_max = dplyr::if_else(
+      .data$s_max == max(.data$s_max),
+      Inf,
+      .data$s_max
+    )
+  )
   drainage_rate <- .bin_range(
     drainage_mm,
-    .leaching_drainage_bins(),
+    drainage_bins,
     "drainage_rate",
     "s_min",
     "s_max"
-  ) |>
-    .leaching_none_class(none_class)
+  )
+  # Meisinger's None class (drainage below 0.1 mm/yr) denitrifies the whole
+  # surplus in the literal table ("waterlogged"). Under "retention" it takes
+  # the Very_low row's share, so what does not denitrify is retained or
+  # stored rather than booked as denitrified.
+  if (none_class != "waterlogged") {
+    drainage_rate <- dplyr::if_else(
+      drainage_rate %in% "None",
+      "Very_low",
+      drainage_rate
+    )
+  }
   tibble::tibble(
     fert_cat = fert_cat,
     tillage = tillage_join,
@@ -1425,31 +1604,6 @@ calculate_indirect_n2o_nh3 <- function(
       "meisinger_denitrification",
       "fert_cat/tillage/som_content/drainage_rate/climate"
     )
-}
-
-# The top drainage bin is open: drainage at or beyond its tabulated 3,000 mm
-# upper bound is still Very_high rather than an unmatched row. The other
-# bins keep the source's strictly-open edges.
-.leaching_drainage_bins <- function() {
-  dplyr::mutate(
-    whep::drainage_ranges,
-    s_max = dplyr::if_else(
-      .data$s_max == max(.data$s_max),
-      Inf,
-      .data$s_max
-    )
-  )
-}
-
-# Meisinger's None class (drainage below 0.1 mm/yr) denitrifies the whole
-# surplus in the literal table ("waterlogged"). Under "retention" it takes
-# the Very_low row's share, so what does not denitrify is retained or
-# stored rather than booked as denitrified.
-.leaching_none_class <- function(drainage_rate, none_class) {
-  if (none_class == "waterlogged") {
-    return(drainage_rate)
-  }
-  dplyr::if_else(drainage_rate %in% "None", "Very_low", drainage_rate)
 }
 
 # meisinger_denitrification and subsoil_no3_reduction are lookup tables with
@@ -1581,21 +1735,16 @@ calculate_indirect_n2o_nh3 <- function(
   drainage
 }
 
-# The soil columns each transport reads (see calculate_n_leaching()).
-.leaching_soil_cols <- function(transport) {
-  switch(
+# A transport without its soil columns has no defensible value, so an absent
+# column or a missing value aborts here instead of becoming a zero transport.
+.leaching_check_soil <- function(x, transport) {
+  needed <- switch(
     transport,
     swat_mixing = ,
     swat_uniform = c("root_depth_cm", "soil_porosity"),
     burns = c("root_depth_cm", "soil_field_capacity"),
     unlimited = character()
   )
-}
-
-# A transport without its soil columns has no defensible value, so an absent
-# column or a missing value aborts here instead of becoming a zero transport.
-.leaching_check_soil <- function(x, transport) {
-  needed <- .leaching_soil_cols(transport)
   present <- needed[rlang::has_name(x, needed)]
   with_na <- present[purrr::map_lgl(present, \(col) anyNA(x[[col]]))]
   missing <- c(setdiff(needed, present), with_na)
@@ -1609,10 +1758,15 @@ calculate_indirect_n2o_nh3 <- function(
       class = c("whep_missing_leaching_driver", "whep_absent_input")
     )
   }
-  bad <- needed[purrr::map_lgl(
-    needed,
-    \(col) any(.leaching_soil_value_bad(x[[col]], col))
-  )]
+  bad <- needed[purrr::map_lgl(needed, \(col) {
+    values <- x[[col]]
+    any(switch(
+      col,
+      root_depth_cm = values <= 0,
+      soil_porosity = values <= 0 | values > 1,
+      soil_field_capacity = values <= 0 | values > 1
+    ))
+  })]
   if (length(bad) > 0L) {
     cli::cli_abort(
       c(
@@ -1625,15 +1779,6 @@ calculate_indirect_n2o_nh3 <- function(
     )
   }
   invisible(x)
-}
-
-.leaching_soil_value_bad <- function(values, col) {
-  switch(
-    col,
-    root_depth_cm = values <= 0,
-    soil_porosity = values <= 0 | values > 1,
-    soil_field_capacity = values <= 0 | values > 1
-  )
 }
 
 # The per-row shares of the cascade: topsoil denitrification `denit_share`,
@@ -1783,9 +1928,130 @@ calculate_indirect_n2o_nh3 <- function(
   dplyr::if_else(rates$drained & initial_pool == "steady_state", steady, 0)
 }
 
+# Validate an externally supplied initial retained-nitrate pool at Boundary 1:
+# data frame keyed uniquely by carry_over_by with finite non-negative values in
+# retained_profile_n_t (preferred when both exist) or retained_carried_in_n_t.
+.leaching_check_initial_pool <- function(initial_retained_pool, carry_over_by) {
+  if (is.null(initial_retained_pool)) {
+    return(NULL)
+  }
+  if (!is.data.frame(initial_retained_pool)) {
+    cli::cli_abort(
+      "{.arg initial_retained_pool} must be a data frame or tibble, not
+       {.obj_type_friendly {initial_retained_pool}}.",
+      class = "whep_leaching_initial_pool"
+    )
+  }
+  if (!is.character(carry_over_by) || length(carry_over_by) == 0L) {
+    cli::cli_abort(
+      c(
+        "{.arg initial_retained_pool} requires {.arg carry_over_by}.",
+        i = "Supply {.arg carry_over_by} naming the key columns that match
+             {.arg initial_retained_pool} to {.arg x}."
+      ),
+      class = "whep_leaching_initial_pool"
+    )
+  }
+  missing_keys <- setdiff(carry_over_by, names(initial_retained_pool))
+  if (length(missing_keys) > 0L) {
+    cli::cli_abort(
+      c(
+        "{.arg initial_retained_pool} is missing key column{?s}
+         {.field {missing_keys}}.",
+        i = "It must carry every column of {.arg carry_over_by}:
+             {.field {carry_over_by}}."
+      ),
+      class = "whep_leaching_initial_pool"
+    )
+  }
+  val_col <- .leaching_initial_pool_col(initial_retained_pool)
+  values <- initial_retained_pool[[val_col]]
+  if (!is.numeric(values)) {
+    cli::cli_abort(
+      "{.field {val_col}} in {.arg initial_retained_pool} must be numeric, not
+       {.obj_type_friendly {values}}.",
+      class = "whep_leaching_initial_pool"
+    )
+  }
+  if (any(!is.finite(values)) || any(values < 0)) {
+    cli::cli_abort(
+      c(
+        "{.field {val_col}} in {.arg initial_retained_pool} must hold finite
+         non-negative numeric values.",
+        x = "{sum(!is.finite(values))} non-finite and
+             {sum(is.finite(values) & values < 0)} negative value{?s}."
+      ),
+      class = "whep_leaching_initial_pool"
+    )
+  }
+  keys <- initial_retained_pool[carry_over_by]
+  if (vctrs::vec_duplicate_any(keys)) {
+    cli::cli_abort(
+      c(
+        "{.arg initial_retained_pool} must hold at most one row per
+         {.field {carry_over_by}} key.",
+        x = "{sum(vctrs::vec_duplicate_detect(keys))} row{?s} share a key."
+      ),
+      class = "whep_leaching_initial_pool"
+    )
+  }
+  tibble::as_tibble(keys) |>
+    dplyr::mutate(retained_profile_n_t = as.double(values))
+}
+
+.leaching_initial_pool_col <- function(pool) {
+  if (rlang::has_name(pool, "retained_profile_n_t")) {
+    return("retained_profile_n_t")
+  }
+  if (rlang::has_name(pool, "retained_carried_in_n_t")) {
+    return("retained_carried_in_n_t")
+  }
+  cli::cli_abort(
+    c(
+      "{.arg initial_retained_pool} must carry {.field retained_profile_n_t}
+       or {.field retained_carried_in_n_t}.",
+      i = "Found columns: {.field {names(pool)}}."
+    ),
+    class = "whep_leaching_initial_pool"
+  )
+}
+
+# Seed state$pool per key_id from a validated initial_retained_pool table.
+.leaching_seed_pool <- function(x, carry_over_by, key_id, init_pool) {
+  n_keys <- max(key_id, 0L)
+  seeded <- rep(NA_real_, n_keys)
+  if (is.null(init_pool) || n_keys == 0L || nrow(init_pool) == 0L) {
+    return(seeded)
+  }
+  hit <- tryCatch(
+    vctrs::vec_match(x[carry_over_by], init_pool[carry_over_by]),
+    vctrs_error_incompatible_type = function(e) {
+      cli::cli_abort(
+        c(
+          "{.arg initial_retained_pool} key columns are incompatible with
+           {.arg x}.",
+          x = conditionMessage(e)
+        ),
+        class = "whep_leaching_initial_pool"
+      )
+    }
+  )
+  matched <- !is.na(hit)
+  if (any(matched)) {
+    seeded[key_id[matched]] <- init_pool$retained_profile_n_t[hit[matched]]
+  }
+  seeded
+}
+
 # Each row's carried-in pool, its pool field and whether its pool waits on an
 # absent key. Without `carry_over_by` every row is a first year.
-.leaching_thread_pool <- function(x, rates, carry_over_by, initial_pool) {
+.leaching_thread_pool <- function(
+  x,
+  rates,
+  carry_over_by,
+  initial_pool,
+  init_pool = NULL
+) {
   steady <- .leaching_steady_pool(x$n_surplus_t, rates, initial_pool)
   n <- nrow(x)
   if (is.null(carry_over_by)) {
@@ -1796,6 +2062,7 @@ calculate_indirect_n2o_nh3 <- function(
     ))
   }
   key_id <- .leaching_carry_key(x, carry_over_by)
+  init_vec <- .leaching_seed_pool(x, carry_over_by, key_id, init_pool)
   context <- list(
     key_id = key_id,
     surplus = x$n_surplus_t,
@@ -1806,7 +2073,7 @@ calculate_indirect_n2o_nh3 <- function(
     split(seq_len(n), x$year),
     \(state, rows) .leaching_thread_year(state, rows, context),
     .init = list(
-      pool = rep(NA_real_, max(key_id, 0L)),
+      pool = init_vec,
       carried_in = rep(NA_real_, n),
       first = rep(FALSE, n)
     )
@@ -1889,6 +2156,9 @@ calculate_indirect_n2o_nh3 <- function(
 # method_leaching fields joined by ";": method, transport, None-class rule,
 # pool field, then the optional vadose_storage and pool_held_absent_key.
 .leaching_stamp <- function(options, drained, pool) {
+  if (length(drained) == 0L) {
+    return(character())
+  }
   base <- paste(
     c(
       "meisinger_drainage",
@@ -2196,36 +2466,6 @@ calculate_indirect_n2o_nh3 <- function(
   )
 }
 
-# The columns image_gnm reads from `x`: the balance's own terms, then the
-# drivers a caller supplies. drainage_mm is not among them: eq. 14 reads the
-# eq. 5 split of the total runoff, and nothing else in the method reads the
-# deep seepage.
-.gnm_driver_cols <- function() {
-  c(.gnm_balance_cols(), .gnm_external_cols())
-}
-
-# The image_gnm columns a nitrogen balance row already carries.
-.gnm_balance_cols <- function() {
-  c("n_surplus_t", "n_input_std_t", "nh3_n_t", "area_ha")
-}
-
-# The image_gnm drivers a nitrogen balance does not hold, supplied in its
-# leaching driver table.
-.gnm_external_cols <- function() {
-  c(
-    "runoff_mm",
-    "surface_runoff_fraction",
-    "slope_m_per_km",
-    "land_use",
-    "temp_c_annual_mean",
-    "soil_field_capacity",
-    "soil_wilting_point",
-    "soil_texture_class",
-    "soil_drainage_class",
-    "soil_organic_carbon_pct"
-  )
-}
-
 # An absent or missing driver has no defensible value, so it aborts here
 # rather than becoming a zero factor; then every value must be physical.
 .gnm_check_drivers <- function(x) {
@@ -2240,7 +2480,24 @@ calculate_indirect_n2o_nh3 <- function(
       class = "whep_gnm_runoff_supplied"
     )
   }
-  needed <- .gnm_driver_cols()
+  # The balance's own terms plus the external drivers; drainage_mm is absent
+  # because eq. 14 reads the eq. 5 split of total runoff.
+  needed <- c(
+    "n_surplus_t",
+    "n_input_std_t",
+    "nh3_n_t",
+    "area_ha",
+    "runoff_mm",
+    "surface_runoff_fraction",
+    "slope_m_per_km",
+    "land_use",
+    "temp_c_annual_mean",
+    "soil_field_capacity",
+    "soil_wilting_point",
+    "soil_texture_class",
+    "soil_drainage_class",
+    "soil_organic_carbon_pct"
+  )
   present <- needed[rlang::has_name(x, needed)]
   with_na <- present[purrr::map_lgl(present, \(col) anyNA(x[[col]]))]
   missing <- c(setdiff(needed, present), with_na)
@@ -2512,57 +2769,5 @@ calculate_indirect_n2o_nh3 <- function(
       i = "{.fn build_n_inputs} carries the share on its excreta rows."
     ),
     class = c("whep_excreta_share_missing", "whep_absent_input")
-  )
-}
-
-# ---- Private helpers: examples -------------------------------------------
-
-.example_nh3 <- function() {
-  tibble::tribble(
-    ~n_input_t, ~fert_type, ~nh3_n_t, ~method_nh3,
-    10, "Synthetic", 1.1, "ipcc"
-  )
-}
-
-# Wet synthetic N at EF1 0.016, dry other N at 0.005, flooded rice at EF1FR
-# 0.004, and grazing excreta at the EF3PRP blend 0.5 * 0.006 + 0.5 * 0.003.
-.example_soil_n2o <- function() {
-  tibble::tribble(
-    ~n_input_t, ~fert_type, ~item_cbs_code, ~moisture_regime,
-    ~excreta_cpp_share, ~n2o_direct_n_t, ~method_soil_n2o,
-    10, "Synthetic", 2511L, "wet", NA, 0.16, "ipcc2019_wet_dry",
-    10, "Solid", 2511L, "dry", NA, 0.05, "ipcc2019_wet_dry",
-    10, "Synthetic", 2807L, "wet", NA, 0.04, "ipcc2019_ef1fr",
-    10, "Excreta", 3000L, "wet", 0.5, 0.045, "ipcc2019_ef3prp_blend"
-  )
-}
-
-.example_n_leaching <- function() {
-  tibble::tribble(
-    ~n_surplus_t,
-    ~moisture_regime,
-    ~n_input_for_n2o_t,
-    ~no3_n_t,
-    ~denitrification_n_t,
-    ~retained_profile_n_t,
-    ~n2o_indirect_no3_n_t,
-    ~method_leaching,
-    60,
-    "wet",
-    100,
-    24,
-    36,
-    0,
-    0.264,
-    "ipcc_fracleach_wet"
-  )
-}
-
-.example_indirect_n2o_nh3 <- function() {
-  tibble::tribble(
-    ~nh3_n_t, ~moisture_regime, ~n2o_indirect_nh3_n_t,
-    ~method_n2o_indirect_nh3,
-    1.1, "wet", 0.0154, "ipcc2019_wet_dry",
-    1.1, "dry", 0.0055, "ipcc2019_wet_dry"
   )
 }

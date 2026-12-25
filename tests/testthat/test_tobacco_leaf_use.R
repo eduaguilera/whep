@@ -8,26 +8,26 @@
 # so a 1:1 leaf content cannot hold there.
 .tobacco_fixture <- function() {
   tibble::tribble(
-    ~area_code, ~item_cbs_code, ~element,          ~value,
-    150L,       826L,           "import",          94,
-    150L,       826L,           "export",          28,
-    150L,       826L,           "other_uses",      66,
-    150L,       831L,           "production",      54,
-    150L,       831L,           "import",          10,
-    150L,       831L,           "export",          64,
-    230L,       826L,           "production",      2,
-    230L,       826L,           "import",          28,
-    230L,       826L,           "other_uses",      30,
-    230L,       828L,           "production",      55,
-    230L,       828L,           "export",          26,
-    230L,       828L,           "other_uses",      29,
-    230L,       829L,           "production",      1.5,
-    230L,       829L,           "other_uses",      1.5,
-    203L,       836L,           "other_uses",      7
+    ~polity_code,    ~item_cbs_code, ~element,          ~value,
+    "NLD-1830-2025", 826L,           "import",          94,
+    "NLD-1830-2025", 826L,           "export",          28,
+    "NLD-1830-2025", 826L,           "other_uses",      66,
+    "NLD-1830-2025", 831L,           "production",      54,
+    "NLD-1830-2025", 831L,           "import",          10,
+    "NLD-1830-2025", 831L,           "export",          64,
+    "UKR-1991-2025", 826L,           "production",      2,
+    "UKR-1991-2025", 826L,           "import",          28,
+    "UKR-1991-2025", 826L,           "other_uses",      30,
+    "UKR-1991-2025", 828L,           "production",      55,
+    "UKR-1991-2025", 828L,           "export",          26,
+    "UKR-1991-2025", 828L,           "other_uses",      29,
+    "UKR-1991-2025", 829L,           "production",      1.5,
+    "UKR-1991-2025", 829L,           "other_uses",      1.5,
+    "ESP-1800-2025", 836L,           "other_uses",      7
   ) |>
     dplyr::mutate(
       year = 2019L,
-      area = as.character(area_code),
+      area = polity_code,
       item_cbs = "x",
       unit = "TRUE",
       fao_flag = "A"
@@ -54,12 +54,12 @@
   ) |>
     dplyr::filter(item_cbs == "Tobacco") |>
     tidyr::pivot_wider(
-      id_cols = area_code,
+      id_cols = polity_code,
       names_from = element,
       values_from = value,
       values_fill = 0
     ) |>
-    dplyr::arrange(area_code)
+    dplyr::arrange(polity_code)
 }
 
 # The stock change the aggregated Tobacco item needs to close, positive
@@ -95,7 +95,7 @@ test_that("one_to_one touches only the leaf's other_uses", {
   out <- whep:::.cbs_tobacco_leaf_use(cbs_new, "one_to_one")
   is_leaf_use <- out$item_cbs_code == 826L & out$element == "other_uses"
 
-  key <- c("area_code", "item_cbs_code", "element")
+  key <- c("polity_code", "item_cbs_code", "element")
   untouched <- dplyr::inner_join(
     cbs_new[!(item_cbs_code == 826L & element == "other_uses")],
     out[!is_leaf_use],
@@ -116,8 +116,8 @@ test_that("one_to_one leaves an area with no manufacture alone", {
   out <- whep:::.cbs_tobacco_leaf_use(cbs_new, "one_to_one")
 
   expect_equal(
-    out[order(area_code, item_cbs_code, element)],
-    cbs_new[order(area_code, item_cbs_code, element)]
+    out[order(polity_code, item_cbs_code, element)],
+    cbs_new[order(polity_code, item_cbs_code, element)]
   )
 })
 
@@ -127,7 +127,10 @@ test_that("as_published is the default", {
 
 test_that("build_commodity_balances validates tobacco_leaf_use", {
   expect_error(
-    build_commodity_balances(example = TRUE, tobacco_leaf_use = "half"),
+    build_commodity_balances(
+      example = TRUE,
+      options = cbs_options(tobacco_leaf_use = "half")
+    ),
     class = "rlang_error"
   )
   expect_warning(
@@ -135,15 +138,286 @@ test_that("build_commodity_balances validates tobacco_leaf_use", {
       .fixed_data = tibble::tibble(
         year = c(2010L, 2011L),
         area = "Spain",
-        area_code = 203L,
+        polity_code = "ESP-1800-2025",
         item_cbs = "Wheat and products",
         item_cbs_code = 2511L,
         element = "import",
         value = c(1, 2),
         source = "FAOSTAT_trade"
       ),
-      tobacco_leaf_use = "one_to_one"
+      options = cbs_options(tobacco_leaf_use = "one_to_one")
     ),
     "tobacco_leaf_use"
+  )
+})
+
+# Policy 11: pure polity_code operation (#1674) ------------------------------
+
+test_that(".cbs_tobacco_leaf_use runs natively on polity_code and reporting_polity_code", {
+  pol <- .tobacco_fixture()
+  out_pol <- whep:::.cbs_tobacco_leaf_use(pol, "one_to_one")
+
+  expect_false("area_code" %in% names(out_pol))
+  expect_true("polity_code" %in% names(out_pol))
+  # Input table is not mutated in place.
+  expect_equal(pol$value[3], 66)
+
+  # reporting_polity_code-only table also runs cleanly without leaking polity_code.
+  rpc <- data.table::copy(pol)
+  data.table::setnames(rpc, "polity_code", "reporting_polity_code")
+  out_rpc <- whep:::.cbs_tobacco_leaf_use(rpc, "one_to_one")
+  expect_false("area_code" %in% names(out_rpc))
+  expect_false("polity_code" %in% names(out_rpc))
+  expect_equal(
+    out_rpc[
+      order(reporting_polity_code, item_cbs_code, element),
+      .(value, fao_flag)
+    ],
+    out_pol[order(polity_code, item_cbs_code, element), .(value, fao_flag)]
+  )
+})
+
+test_that(".cbs_tobacco_leaf_use supports custom leaf_ratio and empty input", {
+  cbs_new <- .tobacco_fixture()
+  expect_equal(
+    whep:::.cbs_tobacco_leaf_use(cbs_new, "as_published", leaf_ratio = 0.5),
+    cbs_new
+  )
+
+  out_half <- whep:::.cbs_tobacco_leaf_use(
+    cbs_new,
+    "one_to_one",
+    leaf_ratio = 0.5
+  )
+  wide_half <- .tobacco_booked(out_half)
+  # At half leaf ratio, NLD retains 39 and UKR keeps 1.75 leaf plus 30.5 product.
+  expect_equal(wide_half$other_uses, c(39, 32.25))
+  expect_true(all(out_half$value >= 0))
+
+  empty_in <- cbs_new[0L]
+  expect_equal(
+    nrow(whep:::.cbs_tobacco_leaf_use(empty_in, "one_to_one")),
+    0L
+  )
+
+  for (bad in list(0, -0.5, NA_real_, Inf, c(1, 1), "1")) {
+    expect_error(
+      whep:::.cbs_tobacco_leaf_use(cbs_new, "one_to_one", leaf_ratio = bad),
+      class = "whep_error_tobacco_leaf_ratio"
+    )
+  }
+})
+
+# diagnose_tobacco_manufacturing() (whep#1390) --------------------------------
+
+test_that("diagnose_tobacco_manufacturing quantifies NLD and UKR accurately", {
+  cbs_new <- .tobacco_fixture()
+  res <- whep::diagnose_tobacco_manufacturing(cbs_new)
+
+  expect_s3_class(res, "tbl_df")
+  expect_equal(nrow(res), 2L)
+  expect_equal(res$polity_code, c("NLD-1830-2025", "UKR-1991-2025"))
+  expect_equal(res$year, c(2019L, 2019L))
+  expect_equal(res$leaf_production, c(0, 2))
+  expect_equal(res$leaf_other_uses, c(66, 30))
+  expect_equal(res$manuf_production, c(54, 56.5))
+  expect_equal(res$manuf_net_outflow, c(54, 56.5))
+  expect_equal(res$deducted_other_uses, c(54, 30))
+  expect_equal(res$uncovered_manuf_production, c(0, 26.5))
+  expect_equal(res$net_leaf_other_uses_after, c(12, 0))
+  expect_equal(res$implied_phantom_withdrawal, c(54, 56.5))
+  expect_equal(res$phantom_withdrawal_after, c(0, 26.5))
+  expect_equal(res$manuf_codes, c("831", "828,829"))
+  expect_equal(
+    res$source_mechanism,
+    c("reported_production", "reported_production")
+  )
+
+  # Exact accounting identities hold on every row.
+  expect_equal(
+    res$deducted_other_uses + res$uncovered_manuf_production,
+    res$manuf_production
+  )
+  expect_equal(
+    res$deducted_other_uses + res$net_leaf_other_uses_after,
+    res$leaf_other_uses
+  )
+  expect_equal(
+    res$implied_phantom_withdrawal - res$deducted_other_uses,
+    res$phantom_withdrawal_after
+  )
+  expect_true(all(res$net_leaf_other_uses_after >= 0))
+
+  sm <- attr(res, "summary")
+  expect_equal(sm$leaf_ratio, 1)
+  expect_equal(sm$n_polity_years, 2L)
+  expect_equal(sm$n_polities, 2L)
+  expect_equal(sm$total_leaf_other_uses, 96)
+  expect_equal(sm$total_manuf_production, 110.5)
+  expect_equal(sm$total_deducted_other_uses, 84)
+  expect_equal(sm$total_uncovered_manuf, 26.5)
+  expect_equal(sm$total_phantom_withdrawal, 110.5)
+  expect_equal(sm$total_phantom_after, 26.5)
+  expect_equal(sm$unreported_polity_years, 0L)
+})
+
+test_that("diagnose_tobacco_manufacturing scales cleanly with leaf_ratio", {
+  res <- whep::diagnose_tobacco_manufacturing(
+    .tobacco_fixture(),
+    leaf_ratio = 0.5
+  )
+
+  expect_equal(res$deducted_other_uses, c(27, 28.25))
+  expect_equal(res$uncovered_manuf_production, c(0, 0))
+  expect_equal(res$net_leaf_other_uses_after, c(39, 1.75))
+  expect_equal(res$phantom_withdrawal_after, c(27, 28.25))
+  expect_equal(
+    res$deducted_other_uses + res$uncovered_manuf_production,
+    res$manuf_production * 0.5
+  )
+  expect_equal(attr(res, "summary")$leaf_ratio, 0.5)
+})
+
+test_that("diagnose_tobacco_manufacturing tracks unreported manufacturing", {
+  # NLD 2020 shape: leaf other_uses = 49, 831 net outflow = 94 + 11 - 46 = 59,
+  # zero reported 831 production; plus a zero-value 829 placeholder row.
+  unrep_rows <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element,     ~value,
+    2020L, "NLD-1830-2025", 826L,           "import",     60,
+    2020L, "NLD-1830-2025", 826L,           "export",     11,
+    2020L, "NLD-1830-2025", 826L,           "other_uses", 49,
+    2020L, "NLD-1830-2025", 831L,           "import",     46,
+    2020L, "NLD-1830-2025", 831L,           "export",     94,
+    2020L, "NLD-1830-2025", 831L,           "other_uses", 11,
+    2020L, "JOR-1946-2025", 828L,           "production", 0
+  ) |>
+    dplyr::mutate(unit = "TRUE")
+  combined <- dplyr::bind_rows(
+    tibble::as_tibble(.tobacco_fixture()) |>
+      dplyr::select(
+        "year",
+        "polity_code",
+        "item_cbs_code",
+        "element",
+        "value",
+        "unit"
+      ),
+    unrep_rows
+  )
+
+  # Default excludes unreported rows from output but summarizes them.
+  rep_only <- whep::diagnose_tobacco_manufacturing(combined)
+  expect_equal(nrow(rep_only), 2L)
+  sm_rep <- attr(rep_only, "summary")
+  expect_equal(sm_rep$unreported_polity_years, 1L)
+  expect_equal(sm_rep$unreported_polities, 1L)
+  expect_equal(sm_rep$unreported_net_outflow, 59)
+  expect_equal(sm_rep$unreported_leaf_overlap, 49)
+  expect_equal(sm_rep$unreported_phantom_withdrawal, 59)
+
+  # Opt-in includes unreported rows alongside reported rows.
+  with_unrep <- whep::diagnose_tobacco_manufacturing(
+    combined,
+    include_unreported = TRUE
+  )
+  expect_equal(nrow(with_unrep), 3L)
+  nld20 <- dplyr::filter(
+    with_unrep,
+    .data$year == 2020L & .data$polity_code == "NLD-1830-2025"
+  )
+  expect_equal(nld20$source_mechanism, "unreported_net_outflow")
+  expect_equal(nld20$manuf_production, 0)
+  expect_equal(nld20$manuf_net_outflow, 59)
+  expect_equal(nld20$deducted_other_uses, 0)
+  expect_equal(nld20$implied_phantom_withdrawal, 59)
+  expect_equal(nld20$phantom_withdrawal_after, 59)
+  expect_equal(nld20$manuf_codes, "")
+  expect_equal(attr(with_unrep, "summary")$n_polity_years, 3L)
+})
+
+test_that("diagnose_tobacco_manufacturing respects min_year, Policy 11, and empty input", {
+  base_tbl <- tibble::as_tibble(.tobacco_fixture())
+  pre_2014 <- dplyr::mutate(base_tbl, year = 2012L)
+  both_yrs <- dplyr::bind_rows(pre_2014, base_tbl)
+
+  # Default min_year = 2014L excludes 2012; min_year = NULL keeps all years.
+  expect_equal(nrow(whep::diagnose_tobacco_manufacturing(both_yrs)), 2L)
+  expect_equal(
+    nrow(whep::diagnose_tobacco_manufacturing(both_yrs, min_year = NULL)),
+    4L
+  )
+
+  # Accepts reporting_polity_code (from .extract_fao()) and outputs polity_code.
+  rpc_tbl <- dplyr::rename(base_tbl, reporting_polity_code = "polity_code")
+  res_rpc <- whep::diagnose_tobacco_manufacturing(rpc_tbl)
+  expect_equal(res_rpc$polity_code, c("NLD-1830-2025", "UKR-1991-2025"))
+  expect_false("area_code" %in% names(res_rpc))
+
+  # Empty and non-tobacco inputs return zero-row tibble with full schema.
+  empty_res <- whep::diagnose_tobacco_manufacturing(base_tbl[0L, ])
+  expect_equal(nrow(empty_res), 0L)
+  expect_true(all(
+    c(
+      "year",
+      "polity_code",
+      "leaf_production",
+      "leaf_other_uses",
+      "manuf_production",
+      "deducted_other_uses",
+      "uncovered_manuf_production",
+      "net_leaf_other_uses_after",
+      "implied_phantom_withdrawal",
+      "manuf_codes"
+    ) %in%
+      names(empty_res)
+  ))
+  expect_equal(attr(empty_res, "summary")$n_polity_years, 0L)
+
+  rubber_only <- dplyr::filter(base_tbl, .data$item_cbs_code == 836L)
+  expect_equal(nrow(whep::diagnose_tobacco_manufacturing(rubber_only)), 0L)
+})
+
+test_that("diagnose_tobacco_manufacturing aborts on invalid inputs", {
+  base_tbl <- tibble::as_tibble(.tobacco_fixture())
+
+  expect_error(
+    whep::diagnose_tobacco_manufacturing("not_a_df"),
+    class = "whep_error_tobacco_diag_input"
+  )
+  expect_error(
+    whep::diagnose_tobacco_manufacturing(dplyr::select(base_tbl, -"value")),
+    class = "whep_error_tobacco_diag_input"
+  )
+  # Policy 11: area_code-only frame without polity_code/reporting_polity_code aborts.
+  area_only <- base_tbl |>
+    dplyr::select(-"polity_code") |>
+    dplyr::mutate(area_code = 150L)
+  expect_error(
+    whep::diagnose_tobacco_manufacturing(area_only),
+    class = "whep_missing_polity_key"
+  )
+  expect_error(
+    whep::diagnose_tobacco_manufacturing(base_tbl, leaf_ratio = 0),
+    class = "whep_error_tobacco_leaf_ratio"
+  )
+  expect_error(
+    whep::diagnose_tobacco_manufacturing(base_tbl, leaf_ratio = NA_real_),
+    class = "whep_error_tobacco_leaf_ratio"
+  )
+  expect_error(
+    whep::diagnose_tobacco_manufacturing(base_tbl, min_year = "2014"),
+    class = "whep_error_tobacco_diag_input"
+  )
+  expect_error(
+    whep::diagnose_tobacco_manufacturing(base_tbl, include_unreported = "yes"),
+    class = "whep_error_tobacco_diag_input"
+  )
+
+  # Mixed unit column aborts rather than silently summing incomparable units.
+  mixed_unit <- base_tbl
+  mixed_unit$unit[1L] <- "1000 No"
+  expect_error(
+    whep::diagnose_tobacco_manufacturing(mixed_unit),
+    "unit"
   )
 })

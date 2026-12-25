@@ -53,8 +53,8 @@
 #' @param value_col The unquoted nourishment column to normalize. Defaults to
 #'   `protein_g_cap_day`.
 #' @param thresholds Either a named `floor`/`ceiling` pair applied to every row
-#'   (a named numeric vector or list), or a **data frame of per-country-year
-#'   bounds** keyed by `year` and `area_code` with either
+#'   (a named numeric vector or list), or a **data frame of per-polity-year
+#'   bounds** keyed by `year` and `polity_code` with either
 #'   `floor_g_cap_day`/`ceiling_g_cap_day` or `floor`/`ceiling` — so a
 #'   [build_nourishment_band()] output passes straight through. A row that
 #'   matches no band is classified `NA` and named in a warning, never silently
@@ -66,10 +66,10 @@
 #' @examples
 #' normalize_nourishment(
 #'   tibble::tribble(
-#'     ~area_code, ~protein_g_cap_day,
-#'     10L, 30,
-#'     20L, 70,
-#'     30L, 100
+#'     ~polity_code,    ~protein_g_cap_day,
+#'     "AUS-1901-2025", 30,
+#'     "BWA-1966-2025", 70,
+#'     "ESP-1800-2025", 100
 #'   )
 #' )
 normalize_nourishment <- function(
@@ -123,38 +123,100 @@ normalize_nourishment <- function(
   list(floor = thresholds[["floor"]], ceiling = thresholds[["ceiling"]])
 }
 
-# A per-country-year band instead of one scalar pair. The arithmetic below is
-# already vectorised, so the only work is joining the bounds onto the rows and
-# refusing to let a row that finds none pass as if it had.
+# Shared Boundary-1/2 territorial key normalisers kept solely for unmigrated
+# external callers (`R/protein_requirement.R`, `R/protein_quality.R`, #1674).
+.nourish_boundary_enter <- function(df, required_cols, arg) {
+  .check_columns(df, required_cols, arg)
+  has_area <- rlang::has_name(df, "area_code")
+  legacy <- has_area && !.has_populated_polity_key(df, "polity_code")
+  resolved <- .ensure_polity_key(df)
+  if (has_area && anyNA(resolved$polity_code)) {
+    codes <- resolved[["area_code"]]
+    missing <- is.na(resolved$polity_code) & !is.na(codes)
+    resolved$polity_code[missing] <- paste0(
+      "UNMAPPED_AREA_",
+      as.integer(codes[missing])
+    )
+  }
+  area_map <- if (legacy) {
+    dplyr::distinct(resolved, .data$year, .data$polity_code, .data$area_code)
+  } else {
+    NULL
+  }
+  list(data = resolved, legacy = legacy, map = area_map)
+}
+
+.nourish_boundary_exit <- function(out, boundary) {
+  if (!isTRUE(boundary$legacy)) {
+    return(.add_reporting_polity_columns(out))
+  }
+  out |>
+    dplyr::left_join(
+      boundary$map,
+      by = c("year", "polity_code"),
+      relationship = "many-to-one"
+    ) |>
+    dplyr::select(-"polity_code") |>
+    dplyr::relocate("area_code", .after = "year") |>
+    .add_reporting_polity_columns()
+}
+
+.nourish_ensure_polity <- function(df, arg) {
+  .check_columns(df, "year", arg)
+  .ensure_polity_key(df)
+}
+
+.nourish_check_unique <- function(bounds, arg) {
+  keys <- dplyr::select(bounds, "year", "polity_code")
+  extra <- nrow(keys) - nrow(dplyr::distinct(keys))
+  if (extra == 0L) {
+    return(invisible())
+  }
+  cli::cli_abort(c(
+    "{.field {arg}} must be one row per {.field year} and {.field polity_code}.",
+    "x" = "Found {extra} duplicate key{?s} in {nrow(keys)} row{?s}.",
+    "i" = "An item or element dimension left in the table multiplies every
+           per-capita figure it joins to."
+  ))
+}
+
+# A per-polity-year band instead of one scalar pair. The arithmetic below is
+# already vectorised, so the only work is joining the bounds onto the rows on
+# `(year, polity_code)` and refusing to let a row that finds none pass as if
+# it had.
 .nourish_join_bounds <- function(x, thresholds) {
   bounds <- .nourish_band_columns(thresholds)
-  .check_columns(x, c("year", "area_code"), "x")
-  # A band carrying two rows for one country-year would not error here: it
-  # would DUPLICATE the country, once per candidate band, and every headcount
+  # A band carrying two rows for one polity-year would not error here: it
+  # would DUPLICATE the polity, once per candidate band, and every headcount
   # and class downstream would count it twice. build_nourishment_band() output
   # is unique by construction, but this argument takes any data frame, so the
   # same guard the band applies to its own inputs applies here.
-  .nb_check_unique(bounds, "thresholds")
-  joined <- dplyr::left_join(x, bounds, by = c("year", "area_code"))
+  .nourish_check_unique(bounds, "thresholds")
+  x_had_polity <- rlang::has_name(x, "polity_code")
+  x_keyed <- .nourish_ensure_polity(x, "x")
+  joined <- dplyr::left_join(x_keyed, bounds, by = c("year", "polity_code"))
   .nourish_warn_unbanded(joined)
+  if (!x_had_polity) {
+    joined <- dplyr::select(joined, -"polity_code")
+  }
   joined
 }
 
 # The band's own column names, or the short pair, so a caller can pass a
 # build_nourishment_band() output straight through.
 .nourish_band_columns <- function(thresholds) {
-  .check_columns(thresholds, c("year", "area_code"), "thresholds")
+  keyed <- .nourish_ensure_polity(thresholds, "thresholds")
   pairs <- list(
     c("floor_g_cap_day", "ceiling_g_cap_day"),
     c("floor", "ceiling")
   )
   for (nm in pairs) {
-    if (all(rlang::has_name(thresholds, nm))) {
+    if (all(rlang::has_name(keyed, nm))) {
       return(tibble::tibble(
-        year = thresholds$year,
-        area_code = thresholds$area_code,
-        .nourish_floor = thresholds[[nm[1]]],
-        .nourish_ceiling = thresholds[[nm[2]]]
+        year = keyed$year,
+        polity_code = keyed$polity_code,
+        .nourish_floor = keyed[[nm[1]]],
+        .nourish_ceiling = keyed[[nm[2]]]
       ))
     }
   }
@@ -179,11 +241,11 @@ normalize_nourishment <- function(
   if (nrow(missing) == 0L) {
     return(invisible())
   }
-  areas <- unique(missing$area_code)
+  polities <- unique(missing$polity_code)
   cli::cli_warn(c(
     "!" = "{nrow(missing)} row{?s} have no threshold band, so their
            {.field nourish} class is {.val {NA}}.",
-    "i" = "Area code{cli::qty(length(areas))}{?s}: {areas}."
+    "i" = "Polity code{cli::qty(length(polities))}{?s}: {polities}."
   ))
 }
 

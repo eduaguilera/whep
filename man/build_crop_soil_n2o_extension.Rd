@@ -39,7 +39,7 @@ removal (\code{gleam_fracremove}) is a future refinement.}
 data. Defaults to \code{FALSE}.}
 }
 \value{
-A tibble with columns \code{year}, \code{area_code}, \code{item_cbs_code},
+A tibble with columns \code{year}, \code{polity_code}, \code{item_cbs_code},
 \code{impact_u} (soil N2O in kilograms CO2e) and \code{method_soil_n2o}, plus
 \code{method_synthetic}, \code{method_residue_n} (which residue-N source fed the
 row: \code{ipcc_2019_table_11_1a}, or \code{generic_default_0.008} for crops the
@@ -47,14 +47,14 @@ table does not list) and the polity columns below.
 }
 \description{
 Estimate IPCC 2019 Tier 1 nitrous-oxide emissions from nitrogen applied to
-managed soils, as a footprint extension keyed by \verb{(year, area_code, item_cbs_code)} in kilograms of carbon-dioxide equivalent (CO2e). This is the
+managed soils, as a footprint extension keyed by \verb{(year, polity_code, item_cbs_code)} in kilograms of carbon-dioxide equivalent (CO2e). This is the
 soil-N2O analogue of \code{\link[=build_livestock_ghg_extension]{build_livestock_ghg_extension()}} and feeds
 \code{\link[=build_footprint]{build_footprint()}} / \code{\link[=compute_footprint]{compute_footprint()}} the same way.
 
 Three nitrogen inputs to soil are included:
 \itemize{
 \item \strong{Synthetic fertiliser} (F_SN): FAOSTAT reports it only as a country total
-(tonnes N per \code{area_code} per year), so it is allocated to crops by the
+(tonnes N per polity per year), so it is allocated to crops by the
 Coello 2025 rate-weighted, FAOSTAT-conserving crop share (default; the
 national total is preserved), or by harvested-area share when
 \code{synthetic_method = "area_share"}.
@@ -68,13 +68,9 @@ fraction) times the crop's residue nitrogen content (IPCC 2019 Table
 }
 
 Both country totals are read under raw FAOSTAT \verb{Area Code} values and
-harmonised to the whep polity \code{area_code} through \link{polity_area_crosswalk}
-before they are split to crops, so reporting units that FABIO folds into one
-bucket are summed rather than dropped (Sudan 276 + South Sudan 277 to 206,
-Ethiopia PDR 62 to 238). The fold state is the one the rest of the pipeline
-resolves through, so under the default
-\code{options(whep.unfold_rest_of_world = "all")} the Rest-of-World members keep
-their own code rather than being summed into bucket 999.
+resolved through \link{polity_area_crosswalk} before they are split to crops,
+keeping every reporting area unfolded at native \code{polity_code} resolution
+(Policies 2 & 3).
 FAOSTAT rows that are not territories carry no polity and are
 dropped: 5000 "World", the continent, region, EU-27, OECD and income-group
 rollups, and the "China" aggregate 351, which overlaps 41/96/128/214. This

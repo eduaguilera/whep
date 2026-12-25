@@ -387,17 +387,13 @@ read_lpjml_regime_yield <- function(
 # pin cannot be registered in whep_inputs.csv without its board URL and
 # version.
 .lrg_resolve_run_dir <- function(run_dir) {
-  resolved <- run_dir %||% Sys.getenv("WHEP_LPJML_RUN_DIR")
-  if (!.has_path(resolved)) {
-    cli::cli_abort(
-      c(
-        "No LPJmL run to derive the regime yields from.",
-        i = "Pass {.arg run_dir} or set {.envvar WHEP_LPJML_RUN_DIR} to a
-             finished LPJmL run's output directory."
-      ),
-      class = "whep_lpjml_regime_yield_no_run"
-    )
-  }
+  resolved <- .resolve_whep_path(
+    run_dir,
+    "WHEP_LPJML_RUN_DIR",
+    label = "LPJmL run to derive the regime yields from",
+    arg = "run_dir",
+    class = "whep_lpjml_regime_yield_no_run"
+  )
   files <- file.path(resolved, c("pft_harvestc.nc", "cftfrac.nc"))
   absent <- basename(files[!file.exists(files)])
   if (length(absent) > 0L) {
@@ -419,7 +415,10 @@ read_lpjml_regime_yield <- function(
 # as for the other LPJmL-derived layers. A run that is named but incomplete
 # still aborts: it is never silently swapped for the pin.
 .lrg_run_dir_or_pin <- function(run_dir) {
-  if (is.null(run_dir) && !.has_path(Sys.getenv("WHEP_LPJML_RUN_DIR"))) {
+  if (
+    is.null(run_dir) &&
+      is.null(.resolve_whep_path(NULL, "WHEP_LPJML_RUN_DIR", required = FALSE))
+  ) {
     return(NULL)
   }
   .lrg_resolve_run_dir(run_dir)

@@ -32,13 +32,16 @@
 # `XKX`. So the walk returns a code that is correct as an identifier and 1.8-2.0
 # million people short as a territory.
 #
-# Only part, though, and the split was measured for #863. In 1990 the pin's
+# Only part, though, and the root cause was traced in #930. In 1990 the pin's
 # figure for area 248 is 26,487,416; the six ISO3 codes the walk reaches sum to
-# 21,840,518 (the 17.5%); WPP's own `XKX` row adds 1,973,790, which closes 42%
-# of the gap and no more. The remaining 2,673,108 -- 10.1% of the pin -- is the
-# pin's Yugoslav level disagreeing with WPP's seven territories, and the other
-# four aggregates agree to 1.5%, so it is specific to this series. Attributing
-# the whole 17.5% to Kosovo, as this file used to, overstates it.
+# 21,840,518 in WPP 2024 (the 17.5% gap, 4,646,898). The pin's `YUG` series
+# does NOT include Kosovo (`XKX`) either: the external builder
+# (`Edu/Global/input/new_old_countries.csv:146`) mapped Republic of Moldova
+# (`MDA`, 4,480,206 in OWID/WPP 2022) to `Yugoslav SFR` instead of `USSR`,
+# accounting for 96.4% of the 17.5% gap on `YUG` and the entire -1.5% shortfall
+# on `SUN`. The remaining 166,692 (0.76%) is the WPP 2022 vs WPP 2024 revision
+# on the six Yugoslav republics (`22,007,210` vs `21,840,518`). Kosovo
+# (`1,973,790` in WPP 2024) is omitted from both the pin and the walk.
 #
 # One more hop would not repair the Kosovo half either, for two reasons that
 # stack. `KOS-2008-2025` IS published as a successor of `SRB-2006-2008` -- so
@@ -91,9 +94,10 @@
 #'
 #' `"successor"` says the ISO3 codes exist, **not** that summing them is a safe
 #' denominator. In general it is not: a successor sum for the Yugoslav SFR falls
-#' 17.5% short of the `gdp-population` pin's own figure for the same aggregate,
-#' of which Kosovo is 42% and a level disagreement between the pin and WPP on
-#' that series is the rest. Use this to see what a source can cover, and read
+#' 17.5% short of the current `gdp-population` pin (because the external pin
+#' builder mis-assigned Republic of Moldova to `YUG` instead of `SUN`, #930),
+#' and still omits Kosovo (`XKX`, 1.97 million in 1990) relative to WPP's full
+#' seven-territory sum (#863). Use this to see what a source can cover, and read
 #' the note at the top of `R/population_reach.R` before turning any of it into a
 #' population.
 #'
@@ -111,14 +115,16 @@
 #' @param iso3_codes Character vector of the present-day ISO3 codes the
 #'   population source publishes, e.g. `unique(read_wpp_population()$iso3c)`.
 #' @param crosswalk Optional crosswalk overriding [polity_area_crosswalk], for
-#'   testing.
-#' @return A tibble with one row per `area_code` and `polity_code` reporting
-#'   period, sorted by area code then first reported year: `area_code`,
-#'   `polity_code`, `polity_name`, `map_year_start`, `map_year_end`,
-#'   `own_iso3` (the period's own ISO3), `reach` (`"direct"` / `"successor"` /
-#'   `"unreachable"`), `n_iso3`, `iso3_reached` (the ISO3 codes standing in
-#'   for the area, `NA` when unreachable) and `extent_exceeds_iso3` (`TRUE`
-#'   where those codes cover less ground than the period's territory).
+#'   testing. May be a pure `polity_code`-keyed table (such as [polities])
+#'   without numeric area columns.
+#' @return A tibble with one row per `polity_code` reporting period (plus
+#'   `area_code` when supplied by `crosswalk`), sorted by territorial key then
+#'   first reported year: `polity_code`, `polity_name`, `map_year_start`,
+#'   `map_year_end`, `own_iso3` (the period's own ISO3), `reach` (`"direct"` /
+#'   `"successor"` / `"unreachable"`), `n_iso3`, `iso3_reached` (the ISO3 codes
+#'   standing in for the territory, `NA` when unreachable) and
+#'   `extent_exceeds_iso3` (`TRUE` where those codes cover less ground than the
+#'   period's territory).
 #' @export
 #' @examples
 #' population_source_reach(c("BEL", "LUX", "CZE", "SVK", "CUW"))
@@ -157,34 +163,69 @@ population_source_reach <- function(iso3_codes, crosswalk = NULL) {
       )
     ) |>
     dplyr::relocate("reach", .before = "n_iso3") |>
-    dplyr::arrange(.data$area_code, .data$map_year_start, .data$polity_code)
+    dplyr::arrange(dplyr::pick(dplyr::any_of(c(
+      "area_code",
+      "map_year_start",
+      "polity_code"
+    ))))
 }
 
 # ---- Private helpers -------------------------------------------------------
 
-# One row per (area code, polity) period the crosswalk declares REPORTING years
-# for. `map_year_start` is the authority on when an area reports under a period
-# (see `.polity_join_end_year()`), and a period nothing reports under cannot
-# want a denominator, so crosswalk rows with no map span are dropped. One pair
-# carries two spans; take the union, so the output key stays
-# (area_code, polity_code).
+# One row per reporting period declared by `crosswalk`: pure `polity_code`
+# tables (no numeric area column) reduce per `polity_code`, while legacy
+# crosswalks carrying `polity_area_code` / `area_code` preserve `area_code`
+# alongside `polity_code`. Crosswalk rows with no span are dropped.
 .reporting_periods <- function(crosswalk = NULL) {
-  (crosswalk %||% polity_area_crosswalk) |>
-    tibble::as_tibble() |>
-    dplyr::filter(
-      !is.na(.data$polity_area_code),
-      !is.na(.data$polity_code),
-      !is.na(.data$map_year_start)
-    ) |>
-    dplyr::mutate(area_code = as.integer(.data$polity_area_code)) |>
+  prepared <- .reach_period_frame(crosswalk)
+  out <- prepared$data |>
     dplyr::summarise(
       polity_name = dplyr::first(.data$polity_name),
       own_iso3 = as.character(dplyr::first(.data$iso3_code)),
       map_year_start = as.integer(min(.data$map_year_start)),
       map_year_end = as.integer(max(.data$map_year_end)),
       .by = c("area_code", "polity_code")
-    ) |>
-    dplyr::relocate("area_code", "polity_code", "polity_name")
+    )
+  if (!prepared$has_area) {
+    out <- out[setdiff(names(out), prepared$legacy_col)]
+  }
+  dplyr::relocate(
+    out,
+    dplyr::any_of(c(prepared$legacy_col, "polity_code", "polity_name"))
+  )
+}
+
+.reach_period_frame <- function(crosswalk = NULL, legacy_col = "area_code") {
+  tbl <- crosswalk %||% polity_area_crosswalk
+  if (inherits(tbl, "sf")) {
+    tbl <- tbl[setdiff(names(tbl), attr(tbl, "sf_column"))]
+  }
+  tbl <- tibble::as_tibble(tbl)
+  if (
+    !rlang::has_name(tbl, "map_year_start") &&
+      rlang::has_name(tbl, "start_year")
+  ) {
+    tbl$map_year_start <- tbl$start_year
+  }
+  if (
+    !rlang::has_name(tbl, "map_year_end") &&
+      rlang::has_name(tbl, "end_year")
+  ) {
+    tbl$map_year_end <- tbl$end_year
+  }
+  key_col <- intersect(c("polity_area_code", legacy_col), names(tbl))
+  has_area <- length(key_col) > 0L
+  vals <- if (has_area) as.integer(tbl[[key_col[[1L]]]]) else NA_integer_
+  tbl[[legacy_col]] <- vals
+  if (has_area) {
+    tbl <- tbl[!is.na(vals), , drop = FALSE]
+  }
+  tbl <- dplyr::filter(
+    tbl,
+    !is.na(.data$polity_code),
+    !is.na(.data$map_year_start)
+  )
+  list(data = tbl, has_area = has_area, legacy_col = legacy_col)
 }
 
 .reach_iso3_label <- function(polity_code, reached) {

@@ -24,8 +24,8 @@ test_that("the feed-fraction table is keyed by UN M49 sub-region", {
   testthat::expect_false("region_hanpp" %in% names(feed))
 
   named <- setdiff(feed$region_un_sub, "Global")
-  un_sub <- unique(stats::na.omit(whep::regions_full$region_UN_sub))
-  hanpp <- unique(stats::na.omit(whep::regions_full$region_HANPP))
+  un_sub <- unique(stats::na.omit(whep::polity_regions$region_un_sub))
+  hanpp <- unique(stats::na.omit(whep::polity_regions$region_hanpp))
 
   # 15 of the 17 named rows are exactly a regions_full region_UN_sub value.
   # ZERO of them are a region_HANPP value -- that second expectation is the one

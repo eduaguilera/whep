@@ -1,9 +1,9 @@
 test_that("cropland_apportion splits cell cropland by harvested share", {
   gridded_crops <- tibble::tribble(
-    ~lon, ~lat, ~year, ~area_code, ~item_prod_code, ~rainfed_ha, ~irrigated_ha,
-    0.25, 50.25, 2000L, 1L, 15L, 600, 0,
-    0.25, 50.25, 2000L, 1L, 27L, 200, 0,
-    0.75, 50.25, 2000L, 1L, 15L, 400, 0
+    ~lon, ~lat, ~year, ~polity_code, ~item_prod_code, ~rainfed_ha, ~irrigated_ha,
+    0.25, 50.25, 2000L, "ARM-1991-2025", 15L, 600, 0,
+    0.25, 50.25, 2000L, "ARM-1991-2025", 27L, 200, 0,
+    0.75, 50.25, 2000L, "ARM-1991-2025", 15L, 400, 0
   )
   gridded_cropland <- tibble::tribble(
     ~lon, ~lat, ~year, ~cropland_ha,
@@ -38,8 +38,8 @@ test_that("cropland_apportion splits cell cropland by harvested share", {
 
 test_that("intensity_divide divides harvested by multi-cropping factor", {
   gridded_crops <- tibble::tribble(
-    ~lon, ~lat, ~year, ~area_code, ~item_prod_code, ~rainfed_ha, ~irrigated_ha,
-    0.25, 50.25, 2000L, 1L, 15L, 600, 200
+    ~lon, ~lat, ~year, ~polity_code, ~item_prod_code, ~rainfed_ha, ~irrigated_ha,
+    0.25, 50.25, 2000L, "ARM-1991-2025", 15L, 600, 200
   )
   gridded_cropland <- tibble::tribble(
     ~lon, ~lat, ~year, ~cropland_ha,
@@ -66,9 +66,9 @@ test_that("intensity_divide divides harvested by multi-cropping factor", {
 
 test_that("crops without a CBS mapping are dropped with a warning", {
   gridded_crops <- tibble::tribble(
-    ~lon, ~lat, ~year, ~area_code, ~item_prod_code, ~rainfed_ha, ~irrigated_ha,
-    0.25, 50.25, 2000L, 1L, 15L, 500, 0,
-    0.25, 50.25, 2000L, 1L, 99L, 500, 0
+    ~lon, ~lat, ~year, ~polity_code, ~item_prod_code, ~rainfed_ha, ~irrigated_ha,
+    0.25, 50.25, 2000L, "ARM-1991-2025", 15L, 500, 0,
+    0.25, 50.25, 2000L, "ARM-1991-2025", 99L, 500, 0
   )
   gridded_cropland <- tibble::tribble(
     ~lon, ~lat, ~year, ~cropland_ha,
@@ -90,8 +90,8 @@ test_that("crops without a CBS mapping are dropped with a warning", {
 
 test_that("intensity_divide requires multicropping", {
   gridded_crops <- tibble::tribble(
-    ~lon, ~lat, ~year, ~area_code, ~item_prod_code, ~rainfed_ha, ~irrigated_ha,
-    0.25, 50.25, 2000L, 1L, 15L, 500, 0
+    ~lon, ~lat, ~year, ~polity_code, ~item_prod_code, ~rainfed_ha, ~irrigated_ha,
+    0.25, 50.25, 2000L, "ARM-1991-2025", 15L, 500, 0
   )
   gridded_cropland <- tibble::tribble(
     ~lon, ~lat, ~year, ~cropland_ha,
@@ -125,7 +125,7 @@ test_that("missing input columns abort", {
 test_that("get_crop_land_extension(example = TRUE) returns the expected shape", {
   res <- whep::get_crop_land_extension(example = TRUE)
   expect_true(all(
-    c("year", "area_code", "item_cbs_code", "impact_u", "method_land") %in%
+    c("year", "polity_code", "item_cbs_code", "impact_u", "method_land") %in%
       names(res)
   ))
   expect_true(all(res$impact_u > 0))
@@ -133,14 +133,14 @@ test_that("get_crop_land_extension(example = TRUE) returns the expected shape", 
 
 test_that("build_cropgrids_land_extension applies per-crop physical ratio", {
   harvested <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~harvested_ha,
-    2000L, 33L, 2511L, 1000,
-    2000L, 33L, 2807L, 500
+    ~year, ~polity_code, ~item_cbs_code, ~harvested_ha,
+    2000L, "CAN-1949-2025", 2511L, 1000,
+    2000L, "CAN-1949-2025", 2807L, 500
   )
   cropgrids <- tibble::tribble(
-    ~area_code, ~item_cbs_code, ~physical_ha, ~harvested_ha,
-    33L, 2511L, 990, 1000,
-    33L, 2807L, 400, 500
+    ~polity_code, ~item_cbs_code, ~physical_ha, ~harvested_ha,
+    "CAN-1949-2025", 2511L, 990, 1000,
+    "CAN-1949-2025", 2807L, 400, 500
   )
   res <- whep::build_cropgrids_land_extension(harvested, cropgrids)
   expect_equal(res$impact_u[res$item_cbs_code == 2511L], 990) # ratio 0.99 of 1000
@@ -149,51 +149,42 @@ test_that("build_cropgrids_land_extension applies per-crop physical ratio", {
 })
 
 test_that("build_cropgrids_land_extension falls back to the global item ratio", {
-  # area 99 absent from cropgrids -> use the item's global physical/harvested
+  # polity absent from cropgrids -> use the item's global physical/harvested
   harvested <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~harvested_ha,
-    2000L, 99L, 2807L, 1000
+    ~year, ~polity_code, ~item_cbs_code, ~harvested_ha,
+    2000L, "ESP-1800-2025", 2807L, 1000
   )
   cropgrids <- tibble::tribble(
-    ~area_code, ~item_cbs_code, ~physical_ha, ~harvested_ha,
-    33L, 2807L, 800, 1000,
-    50L, 2807L, 800, 1000
+    ~polity_code, ~item_cbs_code, ~physical_ha, ~harvested_ha,
+    "CAN-1949-2025", 2807L, 800, 1000,
+    "FRA-1919-2025", 2807L, 800, 1000
   )
   res <- whep::build_cropgrids_land_extension(harvested, cropgrids)
   expect_equal(res$impact_u, 800) # global ratio 1600/2000 = 0.8
 })
 
 test_that("build_cropgrids_land_extension ignores tiny-area CROPGRIDS stubs", {
-  # area 44 is a few-hectare CROPGRIDS rounding stub with an implausible ratio;
+  # FRA is a few-hectare CROPGRIDS rounding stub with an implausible ratio;
   # below min_cropgrids_ha it must fall through to the global item ratio rather
   # than use (the cap of) its own stub ratio.
   harvested <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~harvested_ha,
-    2000L, 44L, 2807L, 1000
+    ~year, ~polity_code, ~item_cbs_code, ~harvested_ha,
+    2000L, "FRA-1919-2025", 2807L, 1000
   )
   cropgrids <- tibble::tribble(
-    ~area_code, ~item_cbs_code, ~physical_ha, ~harvested_ha,
-    33L, 2807L, 900, 1000, # real producer
-    44L, 2807L, 50, 5 # stub: 5 ha harvested, ratio 10 (would cap to 1.5)
+    ~polity_code, ~item_cbs_code, ~physical_ha, ~harvested_ha,
+    "CAN-1949-2025", 2807L, 900, 1000, # real producer
+    "FRA-1919-2025", 2807L, 50, 5 # stub: 5 ha harvested, ratio 10 (would cap to 1.5)
   )
   res <- whep::build_cropgrids_land_extension(harvested, cropgrids)
   # global ratio = (900+50)/(1000+5) = 0.945 -> impact_u ~ 945, NOT 1500
   expect_equal(round(res$impact_u), 945)
 })
 
-test_that(".cropgrids_to_polity_area re-keys CROPGRIDS onto polity area codes", {
-  # The cropgrids-land pin is built at CROPGRIDS' own reporting grain, the raw
-  # FAOSTAT `code`, but `harvested` comes from production, which is keyed on
-  # `polity_area_code`. Sudan (276) and South Sudan (277) both map to
-  # polity_area_code 206, a code the pin never carries, so before this re-key
-  # neither matched `harvested` and both silently took the global per-item ratio
-  # instead of their own CROPGRIDS multi-cropping ratio.
-  #
-  # MEASURED on the shipped pin: 7 areas, 276 of 6269 rows, 1.71% of pin
-  # harvested area were mis-keyed; re-keying moves Sudan's crop land extension
-  # +4.78% (18.04 -> 18.90 Mha, using the pin's own harvested area as a proxy
-  # base). The pin sits behind whep_read_file(), so this exercises the helper
-  # against a fixture rather than the shipped data.
+test_that(".cropgrids_to_polity_area keeps unfolded Sudan codes separate", {
+  # With buckets unfolded (#680), Sudan (276) and South Sudan (277) are each
+  # their own polity_area_code, so CROPGRIDS preserves both reporting areas
+  # separately and neither collapses into Sudan (former) 206.
   cropgrids <- tibble::tribble(
     ~area_code, ~item_cbs_code, ~physical_ha, ~harvested_ha,
     276L, 2518L, 999, 1000, # Sudan, sorghum
@@ -203,31 +194,24 @@ test_that(".cropgrids_to_polity_area re-keys CROPGRIDS onto polity area codes", 
   )
   res <- whep:::.cropgrids_to_polity_area(cropgrids)
 
-  expect_false(any(c(276L, 277L) %in% res$area_code))
-  expect_true(206L %in% res$area_code)
-  sdn <- res[res$area_code == 206L, ]
-  expect_equal(nrow(sdn), 1L)
-  # Physical and harvested area are summed BEFORE the ratio is taken, so the
-  # merged ratio is the area-weighted 1239/1300 = 0.953, not the unweighted mean
-  # of 0.999 and 0.8.
-  expect_equal(sdn$physical_ha, 1239)
-  expect_equal(sdn$harvested_ha, 1300)
+  expect_setequal(res$area_code, c(33L, 276L, 277L, 8888L))
+  expect_false(206L %in% res$area_code)
+  expect_equal(res$physical_ha[res$area_code == 276L], 999)
+  expect_equal(res$harvested_ha[res$area_code == 276L], 1000)
+  expect_equal(res$physical_ha[res$area_code == 277L], 240)
+  expect_equal(res$harvested_ha[res$area_code == 277L], 300)
   expect_equal(res$harvested_ha[res$area_code == 33L], 1000)
   # An area the crosswalk cannot resolve keeps its own code instead of being
-  # dropped, so the re-key degrades to the previous behaviour rather than losing
-  # the area. This guards the coalesce fallback, which nothing else exercises.
+  # dropped.
   expect_true(8888L %in% res$area_code)
-  # The re-key is an aggregation, so it neither creates nor loses area.
+  # Total physical and harvested area are conserved.
   expect_equal(sum(res$physical_ha), sum(cropgrids$physical_ha))
   expect_equal(sum(res$harvested_ha), sum(cropgrids$harvested_ha))
 })
 
 test_that(".cropgrids_to_polity_area is idempotent", {
-  # The pin may one day be rebuilt directly on polity_area_code. Re-keying an
-  # already-re-keyed table must then be a no-op rather than aggregate twice.
-  # This holds because every polity_area_code in polity_area_crosswalk maps to
-  # itself: checked over all 266 crosswalk area codes, 0 non-identity targets.
-  # Verified against the real pin too (6101 rows unchanged on a second pass).
+  # Re-keying an already-re-keyed table must be a no-op rather than aggregate
+  # twice.
   cropgrids <- tibble::tribble(
     ~area_code, ~item_cbs_code, ~physical_ha, ~harvested_ha,
     276L, 2518L, 999, 1000,
@@ -241,10 +225,8 @@ test_that(".cropgrids_to_polity_area is idempotent", {
 })
 
 test_that(".read_cropgrids_land re-keys both CROPGRIDS pins on read", {
-  # The re-key has to happen at the read boundary, because that is where the
-  # raw-FAOSTAT-keyed pins enter the package. Both aliases must get it: the
-  # cropgrids-fallow-land pin is built from cropgrids-land, so it inherits the
-  # same keying. The pins are remote, so mock the read.
+  # Both aliases pass through .cropgrids_to_polity_area() on read; with
+  # buckets unfolded (#680), 276 and 277 stay distinct and conserve area.
   pin <- tibble::tribble(
     ~area_code, ~item_cbs_code, ~physical_ha, ~harvested_ha,
     276L, 2518L, 999, 1000,
@@ -259,21 +241,21 @@ test_that(".read_cropgrids_land re-keys both CROPGRIDS pins on read", {
   )
   for (source in c("cropgrids", "cropgrids_fallow")) {
     res <- whep:::.read_cropgrids_land(source)
-    expect_equal(res$area_code, 206L)
-    expect_equal(res$physical_ha, 1239)
-    expect_equal(res$harvested_ha, 1300)
+    expect_equal(res$area_code, c(276L, 277L))
+    expect_equal(res$physical_ha, c(999, 240))
+    expect_equal(res$harvested_ha, c(1000, 300))
   }
   expect_equal(seen, c("cropgrids-land", "cropgrids-fallow-land"))
 })
 
-test_that("re-keyed CROPGRIDS gives merged areas their own ratio", {
-  # End-to-end statement of the defect: harvested area keyed on polity_area_code
-  # 206 finds no 206 row in a raw-FAOSTAT-keyed table and falls through to the
-  # global per-item ratio, which here is dragged far below Sudan's actual one by
-  # a heavily multi-cropped third area.
+test_that("re-keyed CROPGRIDS gives unfolded areas their own ratio", {
+  # With Sudan (276) and South Sudan (277) unfolded (#680), each receives its
+  # own CROPGRIDS multi-cropping ratio directly rather than falling through to
+  # the global per-item ratio.
   harvested <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~harvested_ha,
-    2020L, 206L, 2518L, 1000
+    ~year, ~polity_code, ~item_cbs_code, ~harvested_ha,
+    2020L, "SDN-2011-2025", 2518L, 1000,
+    2020L, "SSD-2011-2025", 2518L, 300
   )
   raw_keyed <- tibble::tribble(
     ~area_code, ~item_cbs_code, ~physical_ha, ~harvested_ha,
@@ -281,27 +263,23 @@ test_that("re-keyed CROPGRIDS gives merged areas their own ratio", {
     277L, 2518L, 240, 300,
     33L, 2518L, 500, 1000
   )
-  fallback <- whep::build_cropgrids_land_extension(harvested, raw_keyed)
-  # global ratio = (999 + 240 + 500) / (1000 + 300 + 1000) = 1739/2300 = 0.756
-  expect_equal(fallback$impact_u, 1000 * 1739 / 2300)
-
-  merged <- whep::build_cropgrids_land_extension(
+  out <- whep::build_cropgrids_land_extension(
     harvested,
     whep:::.cropgrids_to_polity_area(raw_keyed)
-  )
-  # Sudan's own merged ratio, 1239/1300 = 0.953, now applies instead.
-  expect_equal(merged$impact_u, 1000 * 1239 / 1300)
-  expect_gt(merged$impact_u, fallback$impact_u)
+  ) |>
+    dplyr::arrange(.data$polity_code)
+  expect_equal(out$polity_code, c("SDN-2011-2025", "SSD-2011-2025"))
+  expect_equal(out$impact_u, c(999, 240))
 })
 
 test_that("build_cropgrids_land_extension validates harvested columns", {
   cropgrids <- tibble::tribble(
-    ~area_code, ~item_cbs_code, ~physical_ha, ~harvested_ha,
-    33L, 2511L, 990, 1000
+    ~polity_code, ~item_cbs_code, ~physical_ha, ~harvested_ha,
+    "CAN-1949-2025", 2511L, 990, 1000
   )
   expect_error(
     whep::build_cropgrids_land_extension(
-      tibble::tibble(year = 2000L, area_code = 33L),
+      tibble::tibble(year = 2000L, polity_code = "CAN-1949-2025"),
       cropgrids
     ),
     "harvested"
@@ -310,15 +288,15 @@ test_that("build_cropgrids_land_extension validates harvested columns", {
 
 test_that("attribute_fallow_to_crops distributes fallow by allocation weight", {
   cropgrids <- tibble::tribble(
-    ~area_code, ~item_cbs_code, ~physical_ha, ~harvested_ha,
-    1L, 2511L, 500, 500,
-    1L, 2807L, 400, 400
+    ~polity_code, ~item_cbs_code, ~physical_ha, ~harvested_ha,
+    "ARM-1991-2025", 2511L, 500, 500,
+    "ARM-1991-2025", 2807L, 400, 400
   )
-  fallow_total <- tibble::tribble(~area_code, ~fallow_ha, 1L, 200)
+  fallow_total <- tibble::tribble(~polity_code, ~fallow_ha, "ARM-1991-2025", 200)
   alloc_weight <- tibble::tribble(
-    ~area_code, ~item_cbs_code, ~weight,
-    1L, 2511L, 1, # all weight on wheat
-    1L, 2807L, 0
+    ~polity_code, ~item_cbs_code, ~weight,
+    "ARM-1991-2025", 2511L, 1, # all weight on wheat
+    "ARM-1991-2025", 2807L, 0
   )
   res <- whep::attribute_fallow_to_crops(cropgrids, fallow_total, alloc_weight)
   expect_equal(res$physical_ha[res$item_cbs_code == 2511L], 700) # 500 cropped plus 200 fallow
@@ -328,11 +306,14 @@ test_that("attribute_fallow_to_crops distributes fallow by allocation weight", {
 
 test_that("attribute_fallow_to_crops leaves crops unchanged when fallow is zero", {
   cropgrids <- tibble::tribble(
-    ~area_code, ~item_cbs_code, ~physical_ha, ~harvested_ha,
-    1L, 2511L, 500, 500
+    ~polity_code, ~item_cbs_code, ~physical_ha, ~harvested_ha,
+    "ARM-1991-2025", 2511L, 500, 500
   )
-  fallow_total <- tibble::tribble(~area_code, ~fallow_ha, 1L, 0)
-  alloc_weight <- tibble::tribble(~area_code, ~item_cbs_code, ~weight, 1L, 2511L, 1)
+  fallow_total <- tibble::tribble(~polity_code, ~fallow_ha, "ARM-1991-2025", 0)
+  alloc_weight <- tibble::tribble(
+    ~polity_code, ~item_cbs_code, ~weight,
+    "ARM-1991-2025", 2511L, 1
+  )
   res <- whep::attribute_fallow_to_crops(cropgrids, fallow_total, alloc_weight)
   expect_equal(res$physical_ha, 500)
 })
@@ -340,9 +321,9 @@ test_that("attribute_fallow_to_crops leaves crops unchanged when fallow is zero"
 test_that("build_hayr_land_extension occupation counts every harvest", {
   # rice double-cropped (200 ha harvested on its fields), wheat single-cropped
   harvested <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~harvested_ha,
-    2000L, 1L, 2807L, 200,
-    2000L, 1L, 2511L, 100
+    ~year, ~polity_code, ~item_cbs_code, ~harvested_ha,
+    2000L, "ARM-1991-2025", 2807L, 200,
+    2000L, "ARM-1991-2025", 2511L, 100
   )
   season <- tibble::tribble(
     ~item_cbs_code, ~season_months,
@@ -352,9 +333,9 @@ test_that("build_hayr_land_extension occupation counts every harvest", {
   # Wheat carries some fallow: the default base is fallow-inclusive, and a
   # fallow table that is zero everywhere is refused under that label.
   fallow <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~fallow_ha,
-    2000L, 1L, 2807L, 0,
-    2000L, 1L, 2511L, 10
+    ~year, ~polity_code, ~item_cbs_code, ~fallow_ha,
+    2000L, "ARM-1991-2025", 2807L, 0,
+    2000L, "ARM-1991-2025", 2511L, 10
   )
   res <- whep::build_hayr_land_extension(harvested, fallow, season)
   # occupation is harvested area times cycle fraction of the year
@@ -365,13 +346,13 @@ test_that("build_hayr_land_extension occupation counts every harvest", {
 
 test_that("build_hayr_land_extension adds rotational fallow", {
   harvested <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~harvested_ha,
-    2000L, 1L, 2511L, 100
+    ~year, ~polity_code, ~item_cbs_code, ~harvested_ha,
+    2000L, "ARM-1991-2025", 2511L, 100
   )
   season <- tibble::tribble(~item_cbs_code, ~season_months, 2511L, 6)
   fallow <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~fallow_ha,
-    2000L, 1L, 2511L, 30
+    ~year, ~polity_code, ~item_cbs_code, ~fallow_ha,
+    2000L, "ARM-1991-2025", 2511L, 30
   )
   res <- whep::build_hayr_land_extension(harvested, fallow, season)
   # growing 100*6/12 = 50, plus 30 fallow = 80
@@ -380,8 +361,8 @@ test_that("build_hayr_land_extension adds rotational fallow", {
 
 test_that("build_hayr_land_extension base = 'cropgrids' excludes fallow", {
   harvested <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~harvested_ha,
-    2000L, 1L, 2807L, 200
+    ~year, ~polity_code, ~item_cbs_code, ~harvested_ha,
+    2000L, "ARM-1991-2025", 2807L, 200
   )
   season <- tibble::tribble(~item_cbs_code, ~season_months, 2807L, 6)
   res <- whep::build_hayr_land_extension(
@@ -395,9 +376,9 @@ test_that("build_hayr_land_extension base = 'cropgrids' excludes fallow", {
 
 test_that("build_hayr_land_extension drops grass and validates inputs", {
   harvested <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~harvested_ha,
-    2000L, 1L, 2511L, 100,
-    2000L, 1L, 3000L, 500 # grassland item, excluded
+    ~year, ~polity_code, ~item_cbs_code, ~harvested_ha,
+    2000L, "ARM-1991-2025", 2511L, 100,
+    2000L, "ARM-1991-2025", 3000L, 500 # grassland item, excluded
   )
   season <- tibble::tribble(~item_cbs_code, ~season_months, 2511L, 6)
   res <- whep::build_hayr_land_extension(
@@ -409,7 +390,7 @@ test_that("build_hayr_land_extension drops grass and validates inputs", {
   expect_equal(res$item_cbs_code, 2511L)
   expect_error(
     whep::build_hayr_land_extension(
-      tibble::tibble(year = 2000L, area_code = 1L),
+      tibble::tibble(year = 2000L, polity_code = "ARM-1991-2025"),
       season = season,
       base = "cropgrids"
     ),
@@ -419,11 +400,12 @@ test_that("build_hayr_land_extension drops grass and validates inputs", {
 
 test_that("build_hayr_land_extension rejects a degenerate season table", {
   harvested <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~harvested_ha,
-    2000L, 1L, 2807L, 100
+    ~year, ~polity_code, ~item_cbs_code, ~harvested_ha,
+    2000L, "ARM-1991-2025", 2807L, 100
   )
   fallow <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~fallow_ha, 2000L, 1L, 2807L, 0
+    ~year, ~polity_code, ~item_cbs_code, ~fallow_ha,
+    2000L, "ARM-1991-2025", 2807L, 0
   )
   expect_error(
     whep::build_hayr_land_extension(
@@ -453,10 +435,10 @@ test_that("build_hayr_land_extension rejects a degenerate season table", {
 
 test_that("build_hayr_land_extension warns on crops with no MIRCA season", {
   harvested <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~harvested_ha,
-    2000L, 1L, 2511L, 100,
-    2000L, 1L, 9998L, 100,
-    2000L, 1L, 9999L, 100
+    ~year, ~polity_code, ~item_cbs_code, ~harvested_ha,
+    2000L, "ARM-1991-2025", 2511L, 100,
+    2000L, "ARM-1991-2025", 9998L, 100,
+    2000L, "ARM-1991-2025", 9999L, 100
   )
   season <- tibble::tribble(~item_cbs_code, ~season_months, 2511L, 8)
   expect_warning(
@@ -471,13 +453,13 @@ test_that("build_hayr_land_extension warns on crops with no MIRCA season", {
 
 test_that("build_cropgrids_land_extension drops grass items from crop land", {
   harvested <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~harvested_ha,
-    2000L, 33L, 2511L, 1000,
-    2000L, 33L, 3000L, 5000 # grassland -> separate grass extension, must drop
+    ~year, ~polity_code, ~item_cbs_code, ~harvested_ha,
+    2000L, "CAN-1949-2025", 2511L, 1000,
+    2000L, "CAN-1949-2025", 3000L, 5000 # grassland -> separate grass extension, must drop
   )
   cropgrids <- tibble::tribble(
-    ~area_code, ~item_cbs_code, ~physical_ha, ~harvested_ha,
-    33L, 2511L, 990, 1000
+    ~polity_code, ~item_cbs_code, ~physical_ha, ~harvested_ha,
+    "CAN-1949-2025", 2511L, 990, 1000
   )
   res <- whep::build_cropgrids_land_extension(harvested, cropgrids)
   expect_false(3000L %in% res$item_cbs_code)
@@ -487,14 +469,14 @@ test_that("build_cropgrids_land_extension drops grass items from crop land", {
 test_that("build_cropgrids_land_extension warns on the ratio=1 coverage fallback", {
   # two absent items, so the cli pluralization + vector listing is exercised
   harvested <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~harvested_ha,
-    2000L, 33L, 2511L, 1000,
-    2000L, 33L, 2050L, 1000, # absent from cropgrids -> ratio 1 fallback
-    2000L, 33L, 2051L, 1000 # absent from cropgrids -> ratio 1 fallback
+    ~year, ~polity_code, ~item_cbs_code, ~harvested_ha,
+    2000L, "CAN-1949-2025", 2511L, 1000,
+    2000L, "CAN-1949-2025", 2050L, 1000, # absent from cropgrids -> ratio 1 fallback
+    2000L, "CAN-1949-2025", 2051L, 1000 # absent from cropgrids -> ratio 1 fallback
   )
   cropgrids <- tibble::tribble(
-    ~area_code, ~item_cbs_code, ~physical_ha, ~harvested_ha,
-    33L, 2511L, 990, 1000
+    ~polity_code, ~item_cbs_code, ~physical_ha, ~harvested_ha,
+    "CAN-1949-2025", 2511L, 990, 1000
   )
   expect_warning(
     res <- whep::build_cropgrids_land_extension(harvested, cropgrids),
@@ -505,9 +487,9 @@ test_that("build_cropgrids_land_extension warns on the ratio=1 coverage fallback
 
 test_that("build_crop_land_extension drops grass items", {
   gridded_crops <- tibble::tribble(
-    ~lon, ~lat, ~year, ~area_code, ~item_prod_code, ~rainfed_ha, ~irrigated_ha,
-    0.25, 50.25, 2000L, 1L, 15L, 600, 0,
-    0.25, 50.25, 2000L, 1L, 99L, 400, 0
+    ~lon, ~lat, ~year, ~polity_code, ~item_prod_code, ~rainfed_ha, ~irrigated_ha,
+    0.25, 50.25, 2000L, "ARM-1991-2025", 15L, 600, 0,
+    0.25, 50.25, 2000L, "ARM-1991-2025", 99L, 400, 0
   )
   gridded_cropland <- tibble::tribble(
     ~lon, ~lat, ~year, ~cropland_ha,
@@ -529,9 +511,9 @@ test_that("build_crop_land_extension drops grass items", {
 
 test_that("gridded_fallow_weights scores rainfed crops by agro-climatic zone", {
   gridded_crops <- tibble::tribble(
-    ~lon, ~lat, ~area_code, ~item_cbs_code, ~rainfed_ha,
-    0.25, 50.25, 1L, 2511L, 100, # wheat, arid cell
-    0.25, 50.25, 1L, 2536L, 100 # sugar cane (minor), same cell
+    ~lon, ~lat, ~polity_code, ~item_cbs_code, ~rainfed_ha,
+    0.25, 50.25, "ARM-1991-2025", 2511L, 100, # wheat, arid cell
+    0.25, 50.25, "ARM-1991-2025", 2536L, 100 # sugar cane (minor), same cell
   )
   grid_aez <- tibble::tribble(~lon, ~lat, ~lgp, ~thermal, 0.25, 50.25, 60, 7L)
   propensity <- tibble::tribble(
@@ -547,9 +529,9 @@ test_that("gridded_fallow_weights scores rainfed crops by agro-climatic zone", {
 test_that("gridded_fallow_weights uses the cell's agro-climatic zone", {
   # same crop, two cells: arid (high propensity) vs humid (low) -> different weight
   gridded_crops <- tibble::tribble(
-    ~lon, ~lat, ~area_code, ~item_cbs_code, ~rainfed_ha,
-    0.25, 50.25, 1L, 2511L, 100, # arid cell
-    0.75, 50.25, 1L, 2511L, 100 # humid cell
+    ~lon, ~lat, ~polity_code, ~item_cbs_code, ~rainfed_ha,
+    0.25, 50.25, "ARM-1991-2025", 2511L, 100, # arid cell
+    0.75, 50.25, "ARM-1991-2025", 2511L, 100 # humid cell
   )
   grid_aez <- tibble::tribble(
     ~lon, ~lat, ~lgp, ~thermal,
@@ -567,8 +549,8 @@ test_that("gridded_fallow_weights uses the cell's agro-climatic zone", {
 
 test_that("gridded_fallow_weights default reads the grid-aez pin", {
   gridded_crops <- tibble::tribble(
-    ~lon, ~lat, ~area_code, ~item_cbs_code, ~rainfed_ha,
-    0.25, 50.25, 1L, 2511L, 100
+    ~lon, ~lat, ~polity_code, ~item_cbs_code, ~rainfed_ha,
+    0.25, 50.25, "ARM-1991-2025", 2511L, 100
   )
   asked <- character()
   testthat::local_mocked_bindings(
@@ -602,9 +584,9 @@ test_that("gridded_fallow_weights default reads the grid-aez pin", {
 # crop, so nothing downstream could see that no climate was read (whep#1034).
 test_that("gridded_fallow_weights refuses an AEZ grid that classifies nothing", {
   gridded_crops <- tibble::tribble(
-    ~lon, ~lat, ~area_code, ~item_cbs_code, ~rainfed_ha,
-    0.25, 50.25, 1L, 2511L, 100,
-    0.75, 50.25, 1L, 2511L, 100
+    ~lon, ~lat, ~polity_code, ~item_cbs_code, ~rainfed_ha,
+    0.25, 50.25, "ARM-1991-2025", 2511L, 100,
+    0.75, 50.25, "ARM-1991-2025", 2511L, 100
   )
   grid_aez <- tibble::tribble(
     ~lon, ~lat, ~lgp, ~thermal,
@@ -631,9 +613,9 @@ test_that("gridded_fallow_weights refuses an AEZ grid that classifies nothing", 
 
 test_that("a crop cell with no AEZ class is booked as subhumid, and says so", {
   gridded_crops <- tibble::tribble(
-    ~lon, ~lat, ~area_code, ~item_cbs_code, ~rainfed_ha,
-    0.25, 50.25, 1L, 2511L, 100, # arid
-    0.75, 50.25, 1L, 2511L, 40 # not in the AEZ grid
+    ~lon, ~lat, ~polity_code, ~item_cbs_code, ~rainfed_ha,
+    0.25, 50.25, "ARM-1991-2025", 2511L, 100, # arid
+    0.75, 50.25, "ARM-1991-2025", 2511L, 40 # not in the AEZ grid
   )
   grid_aez <- tibble::tribble(~lon, ~lat, ~lgp, ~thermal, 0.25, 50.25, 60, 7L)
 
@@ -652,9 +634,9 @@ test_that("an unknown growing period is not read as 200 days", {
   # A tropical cell with no LGP used to take 200 days, which is >= 180 and so
   # tropical_humid -- the rice-fallow zone -- on no evidence at all.
   gridded_crops <- tibble::tribble(
-    ~lon, ~lat, ~area_code, ~item_cbs_code, ~rainfed_ha,
-    0.25, 10.25, 1L, 2511L, 100, # arid
-    0.75, 10.25, 1L, 2511L, 100 # tropical, no LGP
+    ~lon, ~lat, ~polity_code, ~item_cbs_code, ~rainfed_ha,
+    0.25, 10.25, "ARM-1991-2025", 2511L, 100, # arid
+    0.75, 10.25, "ARM-1991-2025", 2511L, 100 # tropical, no LGP
   )
   grid_aez <- tibble::tribble(
     ~lon, ~lat, ~lgp, ~thermal,
@@ -705,10 +687,10 @@ test_that("get_arable_permanent_land reconstructs FAO cropland = arable + perman
   # arable + permanent == cropland exactly (all fixture rows have arable<=cropland)
   expect_equal(ap$arable_ha + ap$permanent_ha, ap$cropland_ha)
   # missing-permanent country: permanent filled from cropland - arable
-  alb <- ap[ap$area_code == 3L, ]
+  alb <- ap[ap$polity_code == "ALB-1913-2025", ]
   expect_equal(alb$permanent_ha, 300000) # inferred remainder, converted to ha
   # missing-arable country: arable filled from cropland - permanent
-  dza <- ap[ap$area_code == 4L, ]
+  dza <- ap[ap$polity_code == "DZA-1962-2025", ]
   expect_equal(dza$arable_ha, 380000) # inferred remainder, converted to ha
   expect_true(all(ap$source == "fao"))
 })
@@ -726,8 +708,8 @@ test_that("reported zero land components remain distinct from missing reports", 
     data = zero_components,
     years = 2020L
   )
-  all_permanent <- ap[ap$area_code == 3L, ]
-  all_arable <- ap[ap$area_code == 4L, ]
+  all_permanent <- ap[ap$polity_code == "ALB-1913-2025", ]
+  all_arable <- ap[ap$polity_code == "DZA-1962-2025", ]
 
   expect_equal(all_permanent$arable_ha, 0)
   expect_equal(all_permanent$permanent_ha, 10000)
@@ -735,13 +717,15 @@ test_that("reported zero land components remain distinct from missing reports", 
   expect_equal(all_arable$permanent_ha, 0)
 })
 
-# whep#716: both land legs aggregate onto `polity_area_code`, and must read the
-# crosswalk the pipeline resolves through (`.polity_crosswalk()`). On the shipped
-# `polity_area_crosswalk` the Rest-of-World members promoted by whep#628 still
-# carry 999, so their land area would be summed into a bucket that
-# get_primary_production() no longer keys on.
-test_that("get_arable_permanent_land keys FAO land on the pipeline's bucket", {
+# whep#716: both land legs resolve onto native `polity_code` via the live
+# crosswalk so former Rest-of-World members promoted by whep#628 stay on their
+# own polity codes instead of collapsing into `ROW-1850-2025`.
+test_that("get_arable_permanent_land keys FAO land on native polity_code", {
   expected <- .promoted_row_members()
+  expected_pol <- whep::add_polity_code(tibble::tibble(
+    area_code = expected$area_code_expected,
+    year = 2020L
+  ))$polity_code
   fao <- tibble::tibble(
     `Area Code` = rep(expected$area_code, each = 2L),
     `Item Code` = rep(c(6620, 6621), times = nrow(expected)),
@@ -753,14 +737,19 @@ test_that("get_arable_permanent_land keys FAO land on the pipeline's bucket", {
 
   ap <- whep::get_arable_permanent_land(data = fao, years = 2020)
 
-  expect_setequal(ap$area_code, expected$area_code_expected)
-  expect_false(999L %in% ap$area_code)
+  expect_setequal(ap$polity_code, expected_pol)
+  expect_false("ROW-1850-2025" %in% ap$polity_code)
+  expect_false("area_code" %in% names(ap))
   # Syria (212) files its own FAOSTAT returns and is not a residual territory.
-  expect_equal(ap$cropland_ha[ap$area_code == 212L], 10000)
+  expect_equal(ap$cropland_ha[ap$polity_code == "SYR-1967-2025"], 10000)
 })
 
-test_that("get_arable_permanent_land keys the LUH2 backcast on the same bucket", {
+test_that("get_arable_permanent_land keys the LUH2 backcast on native polity_code", {
   expected <- .promoted_row_members_iso3()
+  expected_pol <- whep::add_polity_code(tibble::tibble(
+    area_code = expected$area_code_expected,
+    year = 1960L
+  ))$polity_code
   fao <- tibble::tibble(
     `Area Code` = rep(expected$area_code_expected, each = 2L),
     `Item Code` = rep(c(6620, 6621), times = nrow(expected)),
@@ -783,20 +772,21 @@ test_that("get_arable_permanent_land keys the LUH2 backcast on the same bucket",
   )
   pre <- ap[ap$year == 1960L, ]
 
-  expect_setequal(pre$area_code, expected$area_code_expected)
-  expect_false(999L %in% pre$area_code)
-  expect_true(212L %in% pre$area_code)
+  expect_setequal(pre$polity_code, expected_pol)
+  expect_false("ROW-1850-2025" %in% pre$polity_code)
+  expect_true("SYR-1946-1967" %in% pre$polity_code)
 })
 
 test_that("get_arable_permanent_land drops the FAOSTAT China aggregate 351", {
   ap <- whep::get_arable_permanent_land(data = .rl_fixture(), years = 2020)
-  expect_false(351L %in% ap$area_code)
+  expect_false(anyNA(ap$polity_code))
+  expect_equal(nrow(ap), 4L)
 })
 
 test_that("get_arable_permanent_land gives TUN/PRT the physical permanent share (~0.43/0.47, not 0.73)", {
   ap <- whep::get_arable_permanent_land(data = .rl_fixture(), years = 2020)
-  tun <- ap[ap$area_code == 222L, ]
-  prt <- ap[ap$area_code == 174L, ]
+  tun <- ap[ap$polity_code == "TUN-1881-2025", ]
+  prt <- ap[ap$polity_code == "PRT-1800-2025", ]
   tun_share <- tun$permanent_ha / tun$cropland_ha
   prt_share <- prt$permanent_ha / prt$cropland_ha
   # Tunisia physical permanent share is ~0.43, NOT the ~0.73 of harvested-area
@@ -864,7 +854,7 @@ test_that("land-base readers accept snake case without mutating supplied data ta
   )
   luh2_names <- names(luh2)
   cft <- whep:::.read_luh2_cft(luh2)
-  tun <- cft[cft$area_code == 222L, ]
+  tun <- cft[cft$polity_code == "TUN-1881-2025", ]
 
   expect_named(luh2, luh2_names)
   expect_equal(tun$annual, 1e6)
@@ -1021,11 +1011,15 @@ test_that("fallow weights fall back independently for unsupported areas", {
   )
 
   totals <- res |>
-    dplyr::summarise(impact_u = sum(.data$impact_u), .by = area_code)
-  expect_equal(totals$impact_u[match(1:3, totals$area_code)], c(600, 500, 500))
-  expect_equal(res$impact_u[res$area_code == 1L], c(400, 200))
-  expect_equal(res$impact_u[res$area_code == 2L], c(125, 375))
-  expect_equal(res$impact_u[res$area_code == 3L], c(250, 250))
+    dplyr::summarise(impact_u = sum(.data$impact_u), .by = polity_code)
+  pol_ord <- c("ARM-1991-2025", "AFG-1919-2025", "ALB-1913-2025")
+  expect_equal(
+    totals$impact_u[match(pol_ord, totals$polity_code)],
+    c(600, 500, 500)
+  )
+  expect_equal(res$impact_u[res$polity_code == "ARM-1991-2025"], c(400, 200))
+  expect_equal(res$impact_u[res$polity_code == "AFG-1919-2025"], c(125, 375))
+  expect_equal(res$impact_u[res$polity_code == "ALB-1913-2025"], c(250, 250))
 })
 
 test_that("impossible arable reconciliation fails explicitly", {
@@ -1168,7 +1162,7 @@ test_that("area 127's 500 ha of arable land with no crop rows is carried", {
   unallocated <- out[is.na(out$item_cbs_code), ]
   expect_equal(nrow(unallocated), 1L)
   expect_equal(unallocated$impact_u, 500)
-  expect_equal(unallocated$area_code, 127L)
+  expect_equal(unallocated$polity_code, "MHL-1874-2025")
   # The perennial half of the same country-year still reconciles to FAO.
   peren <- out[!is.na(out$item_cbs_code), ]
   expect_equal(sum(peren$impact_u), 900)
@@ -1366,24 +1360,31 @@ test_that("check_fodder_land_share reports the fodder share of arable land", {
   )
   expect_setequal(
     names(res),
-    c("year", "area_code", "fodder_ha", "arable_ha", "fodder_share", "flagged")
+    c(
+      "year",
+      "polity_code",
+      "fodder_ha",
+      "arable_ha",
+      "fodder_share",
+      "flagged"
+    )
   )
-  au <- res[res$area_code == 10L, ]
+  au <- res[res$polity_code == "AUS-1901-2025", ]
   expect_equal(au$fodder_ha, 700)
   expect_equal(au$arable_ha, 1000) # perennial 2560 excluded
   expect_equal(au$fodder_share, 0.7)
   expect_true(au$flagged)
-  ok <- res[res$area_code == 20L, ]
+  ok <- res[res$polity_code == "BWA-1966-2025", ]
   expect_equal(ok$fodder_share, 0.1)
   expect_false(ok$flagged)
 })
 
 test_that("check_fodder_land_share honours threshold and perennial-only years", {
   extension <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~impact_u,
-    2020L, 10L, 2003L, 700,
-    2020L, 10L, 2511L, 300,
-    2020L, 30L, 2560L, 400 # perennial only: no arable land to attribute
+    ~year, ~polity_code,    ~item_cbs_code, ~impact_u,
+    2020L, "AUS-1901-2025", 2003L,          700,
+    2020L, "AUS-1901-2025", 2511L,          300,
+    2020L, "FRA-1919-2025", 2560L,          400 # perennial only: no arable land
   )
   lenient <- whep::check_fodder_land_share(
     extension,
@@ -1391,8 +1392,8 @@ test_that("check_fodder_land_share honours threshold and perennial-only years", 
     items_prod_full = .fao_fodder_items()
   )
   expect_false(any(lenient$flagged))
-  # a country-year with no arable row has no arable attribution to check
-  expect_equal(nrow(lenient[lenient$area_code == 30L, ]), 0L)
+  # a polity-year with no arable row has no arable attribution to check
+  expect_equal(nrow(lenient[lenient$polity_code == "FRA-1919-2025", ]), 0L)
 })
 
 test_that("check_fodder_land_share rejects a missing column and a bad threshold", {
@@ -1791,9 +1792,9 @@ test_that("temp_grassland_source names the source of each filled year", {
 
 .hayr_harvested_fixture <- function() {
   tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~harvested_ha,
-    2000L, 1L, 2807L, 200,
-    2000L, 1L, 2511L, 100
+    ~year, ~polity_code, ~item_cbs_code, ~harvested_ha,
+    2000L, "ARM-1991-2025", 2807L, 200,
+    2000L, "ARM-1991-2025", 2511L, 100
   )
 }
 
@@ -1806,13 +1807,13 @@ test_that("temp_grassland_source names the source of each filled year", {
 }
 
 test_that("fallow that lands nowhere cannot ship under the fallow label", {
-  # The fallow table is real, but keyed on a code space the harvested rows do
+  # The fallow table is real, but keyed on a polity the harvested rows do
   # not share. Unguarded, every row is cropped-only land stamped
   # `cropgrids_fallow_hayr`, and it is still non-negative and still sums.
   fallow <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~fallow_ha,
-    2000L, 901L, 2807L, 40,
-    2000L, 901L, 2511L, 30
+    ~year, ~polity_code, ~item_cbs_code, ~fallow_ha,
+    2000L, "AFG-1919-2025", 2807L, 40,
+    2000L, "AFG-1919-2025", 2511L, 30
   )
   unguarded <- testthat::with_mocked_bindings(
     whep::build_hayr_land_extension(
@@ -1836,9 +1837,9 @@ test_that("fallow that lands nowhere cannot ship under the fallow label", {
 
 test_that("zero fallow everywhere is refused only under the fallow label", {
   fallow <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~fallow_ha,
-    2000L, 1L, 2807L, 0,
-    2000L, 1L, 2511L, 0
+    ~year, ~polity_code, ~item_cbs_code, ~fallow_ha,
+    2000L, "ARM-1991-2025", 2807L, 0,
+    2000L, "ARM-1991-2025", 2511L, 0
   )
   expect_error(
     whep::build_hayr_land_extension(
@@ -1859,9 +1860,9 @@ test_that("zero fallow everywhere is refused only under the fallow label", {
 
 test_that("a moved harvested-area unit cannot read as no cropland", {
   prod <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~unit, ~value,
-    2000L, 1L, 2511L, "hectares", 100,
-    2000L, 1L, 2511L, "tonnes", 300
+    ~year, ~polity_code, ~item_cbs_code, ~unit, ~value,
+    2000L, "ARM-1991-2025", 2511L, "hectares", 100,
+    2000L, "ARM-1991-2025", 2511L, "tonnes", 300
   )
   unguarded <- testthat::with_mocked_bindings(
     whep:::.harvested_area_by_cbs(prod),
@@ -1872,4 +1873,361 @@ test_that("a moved harvested-area unit cannot read as no cropland", {
     guard = whep:::.harvested_area_by_cbs(prod),
     class = "whep_absent_label"
   )
+})
+
+test_that("crop land extensions support polity_code natively without area_code", {
+  gridded_crops <- tibble::tribble(
+    ~lon, ~lat, ~year, ~polity_code,    ~item_prod_code, ~rainfed_ha, ~irrigated_ha,
+    0.25, 50.25, 2015L, "ESP-1800-2025", 15L,             600,         0,
+    0.25, 50.25, 2015L, "ESP-1800-2025", 27L,             200,         0,
+    0.75, 50.25, 2015L, "SDN-2011-2025", 15L,             400,         0
+  )
+  gridded_cropland <- tibble::tribble(
+    ~lon, ~lat, ~year, ~cropland_ha,
+    0.25, 50.25, 2015L, 1000,
+    0.75, 50.25, 2015L, 500
+  )
+  items <- tibble::tribble(
+    ~item_prod_code, ~item_cbs_code,
+    15L, 2511L,
+    27L, 2805L
+  )
+
+  ext <- whep::build_crop_land_extension(
+    gridded_crops,
+    gridded_cropland,
+    items_prod_full = items
+  )
+  expect_false("area_code" %in% names(ext))
+  expect_true("polity_code" %in% names(ext))
+  expect_equal(sum(ext$impact_u), 1500, tolerance = 1e-6)
+
+  harv <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~harvested_ha,
+    2015L, "ESP-1800-2025", 2511L,          1000,
+    2015L, "SDN-2011-2025", 2807L,          500
+  )
+  cg <- tibble::tribble(
+    ~polity_code,    ~item_cbs_code, ~physical_ha, ~harvested_ha,
+    "ESP-1800-2025", 2511L,          950,          1000,
+    "SDN-2011-2025", 2807L,          400,          500
+  )
+  cg_ext <- whep::build_cropgrids_land_extension(harv, cg)
+  expect_false("area_code" %in% names(cg_ext))
+  expect_equal(sum(cg_ext$impact_u), 1350, tolerance = 1e-6)
+
+  fallow <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~fallow_ha,
+    2015L, "ESP-1800-2025", 2511L,          50,
+    2015L, "SDN-2011-2025", 2807L,          20
+  )
+  hayr <- whep::build_hayr_land_extension(
+    harv,
+    fallow,
+    .hayr_season_fixture()
+  )
+  expect_false("area_code" %in% names(hayr))
+  expect_equal(
+    sum(hayr$impact_u),
+    1000 * 8 / 12 + 50 + 500 * 5 / 12 + 20,
+    tolerance = 1e-6
+  )
+
+  # attribute_fallow_to_crops & gridded_fallow_weights on polity_code
+  fal_tot <- tibble::tribble(~polity_code, ~fallow_ha, "ESP-1800-2025", 100)
+  wt <- whep::gridded_fallow_weights(
+    tibble::tribble(
+      ~lon, ~lat, ~polity_code, ~item_cbs_code, ~rainfed_ha,
+      0.25, 50.25, "ESP-1800-2025", 2511L, 500
+    ),
+    grid_aez = tibble::tribble(~lon, ~lat, ~lgp, ~thermal, 0.25, 50.25, 100, 7L),
+    propensity = tibble::tribble(
+      ~item_cbs_code, ~zone, ~fallow_propensity,
+      2511L, "semiarid", 0.8
+    )
+  )
+  expect_false("area_code" %in% names(wt))
+  attr_fal <- whep::attribute_fallow_to_crops(cg, fal_tot, wt)
+  expect_false("area_code" %in% names(attr_fal))
+  expect_equal(
+    attr_fal$physical_ha[attr_fal$polity_code == "ESP-1800-2025"],
+    1050
+  )
+})
+
+test_that("crop land and hayr extensions match exactly between polity_code and Boundary-1 area_code", {
+  gc_pol <- tibble::tribble(
+    ~lon, ~lat, ~year, ~polity_code,    ~item_prod_code, ~rainfed_ha, ~irrigated_ha,
+    0.25, 50.25, 2015L, "ESP-1800-2025", 15L,             600,         100,
+    0.25, 50.25, 2015L, "ESP-1800-2025", 27L,             200,         50,
+    0.75, 50.25, 2015L, "SDN-2011-2025", 15L,             400,         0,
+    0.75, 50.75, 2015L, "SSD-2011-2025", 15L,             300,         0
+  )
+  gc_area <- tibble::tribble(
+    ~lon, ~lat, ~year, ~area_code, ~item_prod_code, ~rainfed_ha, ~irrigated_ha,
+    0.25, 50.25, 2015L, 203L,       15L,             600,         100,
+    0.25, 50.25, 2015L, 203L,       27L,             200,         50,
+    0.75, 50.25, 2015L, 276L,       15L,             400,         0,
+    0.75, 50.75, 2015L, 277L,       15L,             300,         0
+  )
+  cropland <- tibble::tribble(
+    ~lon, ~lat, ~year, ~cropland_ha,
+    0.25, 50.25, 2015L, 1000,
+    0.75, 50.25, 2015L, 500,
+    0.75, 50.75, 2015L, 400
+  )
+  mc <- tibble::tribble(
+    ~lon, ~lat, ~mc_rainfed, ~mc_irrigated,
+    0.25, 50.25, 1.5,         2.0,
+    0.75, 50.25, 1.2,         1.0,
+    0.75, 50.75, 1.0,         1.0
+  )
+  items <- tibble::tribble(
+    ~item_prod_code, ~item_cbs_code,
+    15L, 2511L,
+    27L, 2805L
+  )
+
+  for (m in c("cropland_apportion", "intensity_divide")) {
+    out_pol <- whep::build_crop_land_extension(
+      gc_pol,
+      cropland,
+      items_prod_full = items,
+      method = m,
+      multicropping = mc
+    )
+    out_area <- whep::build_crop_land_extension(
+      gc_area,
+      cropland,
+      items_prod_full = items,
+      method = m,
+      multicropping = mc
+    )
+    expect_equal(out_pol, out_area)
+    expect_false("area_code" %in% names(out_pol))
+    expect_setequal(
+      unique(out_pol$polity_code),
+      c("ESP-1800-2025", "SDN-2011-2025", "SSD-2011-2025")
+    )
+  }
+
+  harv_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~harvested_ha,
+    2015L, "ESP-1800-2025", 2511L,          1000,
+    2015L, "SDN-2011-2025", 2807L,          500,
+    2015L, "SSD-2011-2025", 2807L,          300
+  )
+  harv_area <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code, ~harvested_ha,
+    2015L, 203L,       2511L,          1000,
+    2015L, 276L,       2807L,          500,
+    2015L, 277L,       2807L,          300
+  )
+  fal_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~fallow_ha,
+    2015L, "ESP-1800-2025", 2511L,          50,
+    2015L, "SDN-2011-2025", 2807L,          20,
+    2015L, "SSD-2011-2025", 2807L,          15
+  )
+  fal_area <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code, ~fallow_ha,
+    2015L, 203L,       2511L,          50,
+    2015L, 276L,       2807L,          20,
+    2015L, 277L,       2807L,          15
+  )
+  hayr_pol <- whep::build_hayr_land_extension(
+    harv_pol,
+    fal_pol,
+    .hayr_season_fixture()
+  )
+  hayr_area <- whep::build_hayr_land_extension(
+    harv_area,
+    fal_area,
+    .hayr_season_fixture()
+  )
+  expect_equal(hayr_pol, hayr_area)
+  expect_false("area_code" %in% names(hayr_area))
+})
+
+test_that(".build_cropgrids_polity matches unfolded SDN, SSD and RoW pin ratios without FABIO folding", {
+  # Regression guard: previously `.build_cropgrids_polity()` projected
+  # `polity_code` via `.project_to_fabio_regions()`, turning SDN/SSD into 206
+  # and Andorra into 999 so none of them matched unfolded CROPGRIDS pin rows
+  # (276, 277, 6) and all fell through to the global item ratio.
+  harvested <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~harvested_ha,
+    2020L, "SDN-2011-2025", 2518L,          1000,
+    2020L, "SSD-2011-2025", 2518L,          300,
+    2020L, "AND-1800-2025", 2518L,          200
+  )
+  unfolded_pin <- tibble::tribble(
+    ~area_code, ~item_cbs_code, ~physical_ha, ~harvested_ha,
+    276L,       2518L,          990,          1000, # ratio 0.99
+    277L,       2518L,          240,          300, # ratio 0.80
+    6L,         2518L,          120,          200, # ratio 0.60
+    33L,        2518L,          500,          1000 # pulls global ratio to 0.74
+  )
+  out <- whep::build_cropgrids_land_extension(
+    harvested,
+    whep:::.cropgrids_to_polity_area(unfolded_pin)
+  ) |>
+    dplyr::arrange(.data$polity_code)
+
+  expect_false("area_code" %in% names(out))
+  expect_equal(
+    out$polity_code,
+    c("AND-1800-2025", "SDN-2011-2025", "SSD-2011-2025")
+  )
+  expect_equal(out$impact_u, c(120, 990, 240))
+})
+
+test_that(".harvested_area_by_cbs and .cropgrids_to_polity_area support native polity_code", {
+  prod_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit, ~value,
+    2020L, "ESP-1800-2025", 2511L,          "ha",  400,
+    2020L, "ESP-1800-2025", 2511L,          "ha",  100,
+    2020L, "ESP-1800-2025", 3000L,          "ha",  999,
+    2020L, "SDN-2011-2025", 2807L,          "ha",  250
+  )
+  harv <- whep:::.harvested_area_by_cbs(prod_pol)
+  expect_false("area_code" %in% names(harv))
+  expect_setequal(harv$polity_code, c("ESP-1800-2025", "SDN-2011-2025"))
+  expect_equal(harv$harvested_ha[harv$polity_code == "ESP-1800-2025"], 500)
+
+  cg_pol <- tibble::tribble(
+    ~polity_code,    ~item_cbs_code, ~physical_ha, ~harvested_ha,
+    "SDN-2011-2025", 2518L,          600,          600,
+    "SDN-2011-2025", 2518L,          390,          400
+  )
+  cg_norm <- whep:::.cropgrids_to_polity_area(cg_pol)
+  expect_false("area_code" %in% names(cg_norm))
+  expect_equal(nrow(cg_norm), 1L)
+  expect_equal(cg_norm$physical_ha, 990)
+  expect_equal(cg_norm$harvested_ha, 1000)
+})
+
+test_that("polity-native crop land extension conserves footprint totals", {
+  gridded_crops <- tibble::tribble(
+    ~lon, ~lat, ~year, ~polity_code,    ~item_prod_code, ~rainfed_ha, ~irrigated_ha,
+    0.25, 50.25, 2015L, "ESP-1800-2025", 15L,             600,         0,
+    0.75, 50.25, 2015L, "SDN-2011-2025", 15L,             400,         0
+  )
+  cropland <- tibble::tribble(
+    ~lon, ~lat, ~year, ~cropland_ha,
+    0.25, 50.25, 2015L, 800,
+    0.75, 50.25, 2015L, 500
+  )
+  items <- tibble::tribble(~item_prod_code, ~item_cbs_code, 15L, 2511L)
+  ext <- whep::build_crop_land_extension(
+    gridded_crops,
+    cropland,
+    items_prod_full = items
+  )
+  io <- tibble::tibble(
+    year = 2015L,
+    Z = list(matrix(c(0, 15, 5, 0), nrow = 2)),
+    X = list(c(100, 80)),
+    Y = list(matrix(c(95, 0, 0, 65), nrow = 2)),
+    labels = list(tibble::tibble(
+      index = 1:2,
+      polity_code = c("ESP-1800-2025", "SDN-2011-2025"),
+      item_cbs_code = c(2511L, 2511L)
+    )),
+    fd_labels = list(tibble::tibble(
+      polity_code = c("ESP-1800-2025", "SDN-2011-2025"),
+      fd_col = c("food", "food")
+    ))
+  )
+  fp <- whep::build_footprint(ext, io = io)
+  cons <- whep::check_footprint_conservation(
+    fp,
+    whep::align_extension(ext, io$labels[[1]], 2015L),
+    io$labels[[1]],
+    io$X[[1]]
+  )
+  expect_true(all(cons$status == "ok"))
+  expect_equal(cons$embodied, cons$direct, tolerance = 1e-6)
+  expect_equal(sum(fp$value), 1300, tolerance = 1e-6)
+})
+
+# whep#1034: absent-input guards ----------------------------------------------
+
+test_that("attribute_fallow_to_crops refuses fallow_total or alloc_weight that joins nothing", {
+  cropgrids <- tibble::tribble(
+    ~polity_code,    ~item_cbs_code, ~physical_ha, ~harvested_ha,
+    "ARM-1991-2025", 2511L,          500,          500,
+    "ARM-1991-2025", 2807L,          400,          400
+  )
+  # Case 1: fallow_total keyed on a different polity vocabulary. Unguarded,
+  # fal[is.na(fal)] <- 0 drops all 200 ha of fallow while physical_ha >= cropped
+  # still holds on every row.
+  bad_fallow <- tibble::tribble(
+    ~polity_code, ~fallow_ha,
+    "ARM",        200
+  )
+  good_weight <- tibble::tribble(
+    ~polity_code,    ~item_cbs_code, ~weight,
+    "ARM-1991-2025", 2511L,          1,
+    "ARM-1991-2025", 2807L,          0
+  )
+  unguarded_fal <- testthat::with_mocked_bindings(
+    whep::attribute_fallow_to_crops(cropgrids, bad_fallow, good_weight),
+    check_inputs_supplied = function(data, ...) invisible(data)
+  )
+  expect_supplied_guard(
+    identity = all(unguarded_fal$physical_ha >= cropgrids$physical_ha) &&
+      isTRUE(all.equal(
+        sum(unguarded_fal$physical_ha),
+        sum(cropgrids$physical_ha)
+      )),
+    guard = whep::attribute_fallow_to_crops(cropgrids, bad_fallow, good_weight)
+  )
+  cnd_fal <- expect_error(
+    whep::attribute_fallow_to_crops(cropgrids, bad_fallow, good_weight),
+    class = "whep_absent_input"
+  )
+  expect_identical(cnd_fal$absent, "fallow_total")
+
+  # Case 2: fallow_total matches, but alloc_weight uses item_prod_code instead
+  # of item_cbs_code. Unguarded, wt[is.na(wt)] <- 0 zeroes all 200 ha of fallow.
+  good_fallow <- tibble::tribble(
+    ~polity_code,    ~fallow_ha,
+    "ARM-1991-2025", 200
+  )
+  bad_weight <- tibble::tribble(
+    ~polity_code,    ~item_cbs_code, ~weight,
+    "ARM-1991-2025", 15L,            1,
+    "ARM-1991-2025", 27L,            0
+  )
+  unguarded_wt <- testthat::with_mocked_bindings(
+    whep::attribute_fallow_to_crops(cropgrids, good_fallow, bad_weight),
+    check_inputs_supplied = function(data, ...) invisible(data)
+  )
+  expect_supplied_guard(
+    identity = all(unguarded_wt$physical_ha >= cropgrids$physical_ha) &&
+      isTRUE(all.equal(
+        sum(unguarded_wt$physical_ha),
+        sum(cropgrids$physical_ha)
+      )),
+    guard = whep::attribute_fallow_to_crops(cropgrids, good_fallow, bad_weight)
+  )
+  cnd_wt <- expect_error(
+    whep::attribute_fallow_to_crops(cropgrids, good_fallow, bad_weight),
+    class = "whep_absent_input"
+  )
+  expect_identical(cnd_wt$absent, "alloc_weight")
+
+  # Legitimate empty cropgrids and empty fallow_total still pass.
+  empty_res <- whep::attribute_fallow_to_crops(
+    cropgrids[0L, ],
+    good_fallow,
+    good_weight
+  )
+  expect_equal(nrow(empty_res), 0L)
+  no_fal_res <- whep::attribute_fallow_to_crops(
+    cropgrids,
+    good_fallow[0L, ],
+    bad_weight
+  )
+  expect_equal(no_fal_res$physical_ha, cropgrids$physical_ha)
 })

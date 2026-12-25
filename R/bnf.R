@@ -25,9 +25,6 @@ calculate_crop_bnf <- function(x, symbiotic_params = list()) {
     c("item_prod_code", "crop_npp_n_t", "product_n_t"),
     "calculate_crop_bnf"
   )
-  if (nrow(x) == 0) {
-    return(x)
-  }
   p <- .bnf_symbiotic_params(symbiotic_params)
   x |>
     .bnf_ensure_env_cols() |>
@@ -65,9 +62,6 @@ calculate_weed_bnf <- function(x, symbiotic_params = list()) {
     c("weed_npp_n_t", "land_use", "legumes_seeded", "seeded_cover_crop_share"),
     "calculate_weed_bnf"
   )
-  if (nrow(x) == 0) {
-    return(x)
-  }
   p <- .bnf_symbiotic_params(symbiotic_params)
   x |>
     .bnf_ensure_env_cols() |>
@@ -100,9 +94,6 @@ calculate_nonsymbiotic_bnf <- function(
   soil_params = list()
 ) {
   .bnf_validate_input(x, "area_ha", "calculate_nonsymbiotic_bnf")
-  if (nrow(x) == 0) {
-    return(x)
-  }
   ns <- .bnf_nonsymbiotic_params(nonsymbiotic_params)
   soil <- .bnf_soil_params(soil_params)
   x |>
@@ -118,7 +109,8 @@ calculate_nonsymbiotic_bnf <- function(
 #' [calculate_crop_bnf()], [calculate_weed_bnf()] and
 #' [calculate_nonsymbiotic_bnf()]. When a `climate_type` column is present, the
 #' climate-specific parameters from `bnf_climate_params` override the relevant
-#' defaults per climate type.
+#' defaults per climate type. Rows with a missing or unlisted climate type keep
+#' the defaults.
 #'
 #' The weed component uses the `weed_npp_n_t` already present in `x`. In the
 #' standard crop-NPP chain this is non-zero only when
@@ -147,7 +139,8 @@ calculate_bnf <- function(
   nonsymbiotic_params = list(),
   soil_params = list()
 ) {
-  if (rlang::has_name(x, "climate_type")) {
+  # Without rows there is no climate to split by.
+  if (rlang::has_name(x, "climate_type") && nrow(x) > 0) {
     return(.bnf_by_climate(
       x,
       symbiotic_params,
@@ -233,10 +226,6 @@ summarize_bnf <- function(x, group_by = "item_prod_code") {
   if (!is.data.frame(x)) {
     cli::cli_abort("{fn}: input must be a data frame.")
   }
-  if (nrow(x) == 0) {
-    cli::cli_warn("{fn}: input has zero rows.")
-    return(invisible(x))
-  }
   missing <- required[
     !purrr::map_lgl(required, function(col) {
       rlang::has_name(x, col)
@@ -244,6 +233,9 @@ summarize_bnf <- function(x, group_by = "item_prod_code") {
   ]
   if (length(missing) > 0) {
     cli::cli_abort("{fn}: missing required column{?s} {.field {missing}}.")
+  }
+  if (nrow(x) == 0) {
+    cli::cli_warn("{fn}: input has zero rows.")
   }
   invisible(x)
 }
@@ -418,7 +410,7 @@ summarize_bnf <- function(x, group_by = "item_prod_code") {
 }
 
 .bnf_climate_override <- function(clim, climate_type, sp, nsp, soil) {
-  row <- clim[clim$climate_type == climate_type, ]
+  row <- clim[clim$climate_type %in% climate_type, ]
   if (nrow(row) == 0) {
     return(list(sp = sp, nsp = nsp, soil = soil))
   }
@@ -470,13 +462,6 @@ summarize_bnf <- function(x, group_by = "item_prod_code") {
 
 .bnf_pct <- function(part, total) {
   dplyr::if_else(total > 0, 100 * part / total, NA_real_)
-}
-
-.mean_or_na <- function(x) {
-  if (all(is.na(x))) {
-    return(NA_real_)
-  }
-  mean(x, na.rm = TRUE)
 }
 
 .bnf_nonsymbiotic_params <- function(p) {

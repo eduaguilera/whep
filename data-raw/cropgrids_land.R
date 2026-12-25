@@ -74,9 +74,14 @@ xwalk <- cg2fao |>
 # applied where the aggregation happens: .read_cropgrids_land() re-keys and sums
 # the pin to polity_area_code on read, which is the basis the WHEP harvested area
 # it is joined against uses. Do not pre-aggregate here.
-iso2area <- whep::regions_full |>
-  filter(!is.na(code)) |>
-  transmute(iso3 = legacy_polity_prefix, area_code = as.integer(code)) |>
+iso2area <- whep::polity_area_crosswalk |>
+  filter(
+    !is.na(area_code),
+    !is.na(area_iso3c),
+    !is.na(polity_end_year),
+    polity_end_year >= 2025L
+  ) |>
+  transmute(iso3 = area_iso3c, area_code = as.integer(area_code)) |>
   distinct(iso3, .keep_all = TRUE)
 
 read_cou <- function(sheet, valcol) {

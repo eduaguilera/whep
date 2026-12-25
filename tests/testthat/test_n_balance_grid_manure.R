@@ -469,13 +469,25 @@ test_that("polity manure intake uses the same residue mix as public intake", {
   expect_equal(residue_dm, sum(avail$avail_dm_t))
   expect_equal(actual, expected)
 
+  public_redist <- whep:::.build_redistribute_intake(
+    "national",
+    "ipcc",
+    "historical",
+    production,
+    cbs,
+    years = 2010L,
+    format = "redistribute"
+  )
+  expect_equal(dplyr::select(public_redist, -area_code), actual)
+
   public <- whep:::.build_redistribute_intake(
     "national",
     "ipcc",
     "historical",
     production,
     cbs,
-    years = 2010L
+    years = 2010L,
+    format = "cbs"
   )
   expect_equal(
     public,
@@ -551,5 +563,284 @@ test_that("raw national intake reports missing crop-mix coverage", {
       .gm_residue_cbs()
     ),
     "1000 t fresh"
+  )
+})
+
+test_that(".n_manure_crop_layer runs natively on polity_code with parity", {
+  prod_area <- .gm_production(203L)
+  support_area <- .gm_support(203L)
+  alloc_area <- .gm_allocation(support_area, year = 2010L)
+
+  prod_pol <- prod_area |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-"area_code")
+  support_pol <- support_area |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-"area_code")
+  alloc_pol <- purrr::map(alloc_area, \(tbl) {
+    tbl |>
+      dplyr::mutate(polity_code = "ESP-1800-2025") |>
+      dplyr::select(-"area_code")
+  })
+
+  nat_area <- whep:::.n_manure_crop_layer("polity", prod_area)
+  nat_pol <- whep:::.n_manure_crop_layer("polity", prod_pol)
+  expect_identical(nat_pol$territory, "ESP-1800-2025")
+  expect_equal(nat_pol$crop_area_ha, nat_area$crop_area_ha)
+
+  grid_area <- suppressMessages(whep:::.n_manure_crop_layer(
+    "grid",
+    prod_area,
+    support_area,
+    alloc_area
+  ))
+  grid_pol <- suppressMessages(whep:::.n_manure_crop_layer(
+    "grid",
+    prod_pol,
+    support_pol,
+    alloc_pol
+  ))
+  expect_true(all(grid_pol$territory == "ESP-1800-2025"))
+  expect_setequal(grid_pol$sub_territory, .gm_cells())
+  expect_equal(sum(grid_pol$crop_area_ha), 2e4)
+  expect_equal(grid_pol$crop_area_ha, grid_area$crop_area_ha)
+  expect_equal(grid_pol$manure_n_receptivity, grid_area$manure_n_receptivity)
+})
+
+# ---- Gridded manure disposal policy (whep#1704) ----------------------------
+
+# Trace-cropland cell (1e-12 ha) holding the herd plus a distant sibling cell
+# in the same polity outside the 100 km transport radius.
+.gm_trace_fixture <- function(far_crop_ha = 1000) {
+  pol <- "ESP-1800-2025"
+  intake <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~livestock_category, ~item_cbs_code,
+    ~feed_quality,  ~intake_dm_t,
+    2020L, pol,        "0.25_50.25",   "Cattle_milk",       2513L,
+    "high_quality", 200,
+    2020L, pol,        "0.25_50.25",   "Cattle_milk",       NA_integer_,
+    "grass",        600
+  )
+  crops <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~crop, ~crop_area_ha,
+    ~manure_n_receptivity,
+    2020L, pol,        "0.25_50.25",   "15",  1e-12,         1e-12,
+    2020L, pol,        "10.25_50.25",  "15",  far_crop_ha,   far_crop_ha
+  )
+  support <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code, ~item_cbs_code, ~year, ~land_use,   ~area_ha,
+    0.25,  50.25, pol,          2511L,          2020L, "cropland",  1e-12,
+    0.25,  50.25, pol,          3000L,          2020L, "grassland", 5000,
+    10.25, 50.25, pol,          2511L,          2020L, "cropland",  far_crop_ha,
+    10.25, 50.25, pol,          3000L,          2020L, "grassland", 5000
+  )
+  cell_area <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code, ~item_prod_code, ~year, ~crop_area_ha,
+    0.25,  50.25, pol,          "15",            2020L, 1e-12,
+    10.25, 50.25, pol,          "15",            2020L, far_crop_ha
+  )
+  list(
+    intake = intake,
+    crops = crops,
+    support = support,
+    cell_area = cell_area,
+    data = list(
+      livestock_intake = intake,
+      gridded = list(crops = crops),
+      methods = list(allocation = list(cap_method = "fixed_ceiling")),
+      ag_land_support = support
+    )
+  )
+}
+
+test_that("gridded manure defaults to polity_room and matches soil carbon cell-for-cell", {
+  fx <- .gm_trace_fixture(far_crop_ha = 1000)
+
+  out_room <- suppressMessages(
+    whep::build_n_inputs(resolution = "grid", data = fx$data)
+  )
+  out_local <- suppressMessages(
+    whep::build_n_inputs(
+      resolution = "grid",
+      disposal_method = "over_apply_local",
+      data = fx$data
+    )
+  )
+
+  expect_true("method_manure_disposal" %in% names(out_room))
+  expect_true(all(out_room$method_manure_disposal == "polity_room"))
+  expect_true(all(out_local$method_manure_disposal == "over_apply_local"))
+
+  # Exact 100% polity N conservation overall and by fert_type.
+  expect_equal(
+    sum(out_room$n_input_t),
+    sum(out_local$n_input_t),
+    tolerance = 1e-12
+  )
+  by_type_room <- dplyr::summarise(
+    out_room,
+    n = sum(.data$n_input_t),
+    .by = "fert_type"
+  ) |>
+    dplyr::arrange(.data$fert_type)
+  by_type_local <- dplyr::summarise(
+    out_local,
+    n = sum(.data$n_input_t),
+    .by = "fert_type"
+  ) |>
+    dplyr::arrange(.data$fert_type)
+  expect_equal(by_type_room, by_type_local, tolerance = 1e-12)
+
+  # Trace-cropland cell stays <= 170 kg N/ha and sibling cropland receives the spillover.
+  crop_room <- dplyr::filter(
+    out_room,
+    .data$fert_type %in% c("manure_solid", "manure_liquid")
+  ) |>
+    dplyr::summarise(n_t = sum(.data$n_input_t), .by = c("lon", "lat")) |>
+    dplyr::arrange(.data$lon)
+  trace_n <- crop_room$n_t[crop_room$lon == 0.25]
+  far_n <- crop_room$n_t[crop_room$lon == 10.25]
+  expect_lte(trace_n * 1000 / 1e-12, 170 + 1e-6)
+  expect_gt(far_n, 0)
+  expect_lte(far_n * 1000 / 1000, 170 + 1e-6)
+
+  # Cell-for-cell parity with soil carbon (#1703) on identical intake and crops.
+  testthat::local_mocked_bindings(
+    .sci_cell_intake = function(yr, ctx, country_grid) fx$intake,
+    .package = "whep"
+  )
+  sci_applied <- whep:::.sci_cell_applied(
+    2020L,
+    list(cell_manure = list(intake_ctx = list()), country_grid = NULL),
+    fx$cell_area
+  )
+  sci_cells <- whep:::.sci_place_cell_manure(sci_applied, fx$cell_area)$rows |>
+    dplyr::summarise(n_t = sum(.data$n_mass_mg), .by = c("lon", "lat")) |>
+    dplyr::arrange(.data$lon)
+  expect_equal(crop_room, sci_cells, tolerance = 1e-12)
+})
+
+test_that("polity_room spreads polity-wide overflow proportionally by cropland area", {
+  fx <- .gm_trace_fixture(far_crop_ha = 10)
+  out_room <- suppressMessages(
+    whep::build_n_inputs(resolution = "grid", data = fx$data)
+  )
+  out_local <- suppressMessages(
+    whep::build_n_inputs(
+      resolution = "grid",
+      disposal_method = "over_apply_local",
+      data = fx$data
+    )
+  )
+
+  expect_equal(
+    sum(out_room$n_input_t),
+    sum(out_local$n_input_t),
+    tolerance = 1e-12
+  )
+  crop_room <- dplyr::filter(
+    out_room,
+    .data$fert_type %in% c("manure_solid", "manure_liquid")
+  ) |>
+    dplyr::summarise(n_t = sum(.data$n_input_t), .by = "lon") |>
+    dplyr::arrange(.data$lon)
+  ha <- c(1e-12, 10)
+  dens <- crop_room$n_t * 1000 / ha
+  expect_gt(dens[1], 170)
+  expect_equal(dens[1], dens[2], tolerance = 1e-6)
+})
+
+test_that("explicit over_apply_local keeps legacy local over-application", {
+  fx <- .gm_trace_fixture(far_crop_ha = 1000)
+
+  by_arg <- suppressMessages(
+    whep::build_n_inputs(
+      resolution = "grid",
+      disposal_method = "over_apply_local",
+      data = fx$data
+    )
+  )
+  by_data <- suppressMessages(
+    whep::build_n_inputs(
+      resolution = "grid",
+      data = c(fx$data, list(disposal_method = "over_apply_local"))
+    )
+  )
+  data_methods <- fx$data
+  data_methods$methods$allocation$disposal_method <- "over_apply_local"
+  by_methods <- suppressMessages(
+    whep::build_n_inputs(resolution = "grid", data = data_methods)
+  )
+
+  expect_identical(by_arg, by_data)
+  expect_identical(by_arg, by_methods)
+  expect_true(all(by_arg$method_manure_disposal == "over_apply_local"))
+
+  crop_local <- dplyr::filter(
+    by_arg,
+    .data$fert_type %in% c("manure_solid", "manure_liquid")
+  )
+  trace_n <- sum(crop_local$n_input_t[crop_local$lon == 0.25])
+  far_n <- sum(crop_local$n_input_t[crop_local$lon == 10.25])
+  expect_gt(trace_n * 1000 / 1e-12, 1e13)
+  expect_equal(far_n, 0)
+})
+
+test_that("invalid disposal_method aborts via rlang::arg_match", {
+  fx <- .gm_trace_fixture(far_crop_ha = 1000)
+
+  expect_error(
+    whep:::.n_manure_disposal_method("bogus"),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep::build_n_inputs(
+      resolution = "grid",
+      disposal_method = "bogus",
+      data = fx$data
+    ),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep::build_n_inputs(
+      resolution = "grid",
+      data = c(fx$data, list(disposal_method = "bogus"))
+    ),
+    class = "rlang_error"
+  )
+})
+
+test_that("polity resolution preserves method_manure_disposal and conserves mass", {
+  fx <- .gm_trace_fixture(far_crop_ha = 1000)
+  nat_data <- fx$data
+  nat_data$livestock_intake <- dplyr::mutate(
+    fx$intake,
+    sub_territory = NA_character_
+  )
+  nat_data$gridded$crops <- dplyr::summarise(
+    fx$crops,
+    crop_area_ha = sum(.data$crop_area_ha),
+    manure_n_receptivity = sum(.data$manure_n_receptivity),
+    .by = c("year", "territory", "crop")
+  ) |>
+    dplyr::mutate(sub_territory = NA_character_, .after = "territory")
+
+  out_room <- suppressMessages(
+    whep::build_n_inputs(resolution = "polity", data = nat_data)
+  )
+  out_local <- suppressMessages(
+    whep::build_n_inputs(
+      resolution = "polity",
+      disposal_method = "over_apply_local",
+      data = nat_data
+    )
+  )
+
+  expect_true(all(out_room$method_manure_disposal == "polity_room"))
+  expect_true(all(out_local$method_manure_disposal == "over_apply_local"))
+  expect_equal(
+    sum(out_room$n_input_t),
+    sum(out_local$n_input_t),
+    tolerance = 1e-12
   )
 })

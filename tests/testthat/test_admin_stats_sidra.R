@@ -21,10 +21,6 @@
 # absent from these slices because none of the sampled cells is suppressed;
 # it is exercised from a constructed value vector, which is stated where it
 # happens.
-#
-# The package's NAMESPACE is not regenerated in this wave, so the exported
-# reader is reached as `whep:::read_admin_stats_sidra()` rather than
-# `whep::`.
 
 sidra_payload <- function(name) {
   testthat::skip_if_not_installed("jsonlite")
@@ -108,7 +104,7 @@ testthat::test_that("the reader pages by year block and concatenates", {
     .package = "whep"
   )
 
-  out <- whep:::read_admin_stats_sidra(
+  out <- whep::read_admin_stats_sidra(
     "5457",
     years = 1990:1999,
     years_per_request = 5
@@ -130,7 +126,7 @@ testthat::test_that("the reader returns the source-native contract columns", {
     .package = "whep"
   )
 
-  out <- whep:::read_admin_stats_sidra("5457", years = 2020)
+  out <- whep::read_admin_stats_sidra("5457", years = 2020)
 
   testthat::expect_named(
     out,
@@ -149,7 +145,8 @@ testthat::test_that("the reader returns the source-native contract columns", {
       "grain",
       "nuts_version",
       "source_version",
-      "recorded_at"
+      "recorded_at",
+      "treatment_value"
     )
   )
   testthat::expect_true(is.character(out$source_native_unit_id))
@@ -191,7 +188,7 @@ testthat::test_that("special value codes parse as documented", {
   # The fixture spans 1985, so the pre-1988 planted-area warning fires; it
   # has its own test below.
   out <- suppressWarnings(
-    whep:::read_admin_stats_sidra("5457", years = c(1985L, 1990L, 2020L))
+    whep::read_admin_stats_sidra("5457", years = c(1985L, 1990L, 2020L))
   )
 
   # "-" is an absolute zero: Rondonia (UF 11) grows no wheat (40127).
@@ -221,7 +218,7 @@ testthat::test_that("special value codes parse as documented", {
   testthat::expect_true(all(is.na(out$value) == !is.na(out$value_flag)))
 
   # ".." is not applicable: the "Total" category has no production in tonnes.
-  not_applicable <- whep:::read_admin_stats_sidra(
+  not_applicable <- whep::read_admin_stats_sidra(
     "5457",
     years = 2020,
     items = "0"
@@ -262,7 +259,7 @@ testthat::test_that("planted area is a proxy indicator absent before 1988", {
 
   # Asking for pre-1988 years warns rather than silently returning nothing.
   testthat::expect_warning(
-    out <- whep:::read_admin_stats_sidra("5457", years = c(1985L, 1990L)),
+    out <- whep::read_admin_stats_sidra("5457", years = c(1985L, 1990L)),
     "planted-or-sown"
   )
 
@@ -286,7 +283,7 @@ testthat::test_that("planted area is a proxy indicator absent before 1988", {
   testthat::expect_true(any(!is.na(harvested_1985$value)))
 
   testthat::expect_no_warning(
-    whep:::read_admin_stats_sidra("5457", years = 1990:1994)
+    whep::read_admin_stats_sidra("5457", years = 1990:1994)
   )
 })
 
@@ -298,8 +295,8 @@ testthat::test_that("the reader drops the all-crops Total category", {
     .package = "whep"
   )
 
-  default <- whep:::read_admin_stats_sidra("5457", years = 2020)
-  requested <- whep:::read_admin_stats_sidra(
+  default <- whep::read_admin_stats_sidra("5457", years = 2020)
+  requested <- whep::read_admin_stats_sidra(
     "5457",
     years = 2020,
     items = c("0", "40122")
@@ -317,7 +314,7 @@ testthat::test_that("PPM herd rows come back as head counts", {
     .package = "whep"
   )
 
-  out <- whep:::read_admin_stats_sidra("3939", years = 2020)
+  out <- whep::read_admin_stats_sidra("3939", years = 2020)
 
   testthat::expect_equal(unique(out$source), "IBGE_PPM")
   testthat::expect_equal(unique(out$quantity), "heads")
@@ -347,7 +344,7 @@ testthat::test_that("table 94 supplies the milked-cow dairy split", {
     .package = "whep"
   )
 
-  out <- whep:::read_admin_stats_sidra("94", years = 2020)
+  out <- whep::read_admin_stats_sidra("94", years = 2020)
 
   testthat::expect_equal(unique(out$source), "IBGE_PPM")
   # The table has no classification, so the item code is NA and the item
@@ -363,7 +360,7 @@ testthat::test_that("table 94 supplies the milked-cow dairy split", {
   testthat::expect_equal(sao_paulo$value, 1008099)
 
   testthat::expect_error(
-    whep:::read_admin_stats_sidra("94", years = 2020, items = "2670"),
+    whep::read_admin_stats_sidra("94", years = 2020, items = "2670"),
     class = "rlang_error"
   )
 })
@@ -386,7 +383,7 @@ testthat::test_that("a changed unit of measure aborts instead of converting", {
   )
 
   testthat::expect_error(
-    whep:::read_admin_stats_sidra("5457", years = 2020),
+    whep::read_admin_stats_sidra("5457", years = 2020),
     class = "rlang_error"
   )
 })
@@ -410,7 +407,7 @@ testthat::test_that("a malformed payload aborts and an empty one is empty", {
   )
   # SIDRA drops years it has not published, so a future year is an empty
   # result, not an error.
-  out <- whep:::read_admin_stats_sidra("94", years = 2100)
+  out <- whep::read_admin_stats_sidra("94", years = 2100)
 
   testthat::expect_equal(nrow(out), 0)
   testthat::expect_true("value_flag" %in% names(out))
@@ -424,7 +421,7 @@ testthat::test_that("read_admin_stats_sidra(example = TRUE) needs no fetch", {
     .package = "whep"
   )
 
-  out <- whep:::read_admin_stats_sidra(example = TRUE)
+  out <- whep::read_admin_stats_sidra(example = TRUE)
 
   testthat::expect_s3_class(out, "tbl_df")
   testthat::expect_gte(nrow(out), 10)
@@ -433,4 +430,8 @@ testthat::test_that("read_admin_stats_sidra(example = TRUE) needs no fetch", {
   testthat::expect_true(all(out$grain == "admin1"))
   testthat::expect_true(all(is.na(out$source_version)))
   testthat::expect_true(all(is.na(out$value) == !is.na(out$value_flag)))
+  testthat::expect_true(
+    all(out$treatment_value[!is.na(out$value)] == "observed")
+  )
+  testthat::expect_true(all(is.na(out$treatment_value[is.na(out$value)])))
 })

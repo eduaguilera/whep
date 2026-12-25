@@ -13,21 +13,23 @@ resolve_admin_shares(
 }
 \arguments{
 \item{shares}{Admin-shares table, conforming to \code{\link[=admin_shares_schema]{admin_shares_schema()}}
-except that \code{source} joins the key: a multi-source union is exactly
-what resolution consumes, and the contract's key holds within one
-source. Every row must have \code{treatment_year == "observed"} and must
-carry \code{value}, \code{share} or both; a row with neither aborts with class
+(keyed on \code{polity_code}, or legacy \code{area_code} resolved at entry via
+\code{.ensure_polity_key()}) except that \code{source} joins the key: a multi-source
+union is exactly what resolution consumes, and the contract's key holds
+within one source. Every row must have \code{treatment_year == "observed"} and
+must carry \code{value}, \code{share} or both; a row with neither aborts with class
 \code{whep_error_admin_no_measure}, and a non-finite \code{value} or \code{share}
 with class \code{whep_error_admin_nonfinite}.}
 
 \item{overrides}{Optional tibble of forced choices, with columns
-\code{area_code}, \code{source} and optionally \code{item_prod_code} (\code{NA}, or the
-column absent, means every item of that container). An item-specific
-row beats a container-wide one. A row that never forces a winner
-warns.}
+\code{polity_code} (or legacy \code{area_code}), \code{source} and optionally
+\code{item_prod_code} (\code{NA}, or the column absent, means every item of that
+container). An item-specific row beats a container-wide one. A row that
+never forces a winner warns.}
 
 \item{constraint_exclude}{Optional named list of years to withhold, keyed by
-\code{area_code} as a character name, such as \code{list("840" = 1961:1989)}.
+\code{polity_code} (such as \code{list("USA-1959-2025" = 1961:1989)}) or legacy
+\code{area_code} as a character name (such as \code{list("840" = 1961:1989)}).
 Those container-years leave the constraint set and are returned in
 \code{excluded}, never silently dropped. This is the leave-years-out
 validation switch.}
@@ -55,11 +57,13 @@ Every input row appears in exactly one of \code{shares}, \code{excluded} and
 \code{dropped}.
 }
 \description{
-Choose, for every \verb{(area_code, level, item_prod_code, year)} the
+Choose, for every \verb{(polity_code, level, item_prod_code, year)} the
 admin-shares table covers, the single source whose reported units set
 the within-country shape, and record why it won. Operates on \strong{observed}
 rows only: gap filling is a separate step that runs after resolution, so
-an \code{interpolated} or \code{carried} row here is an error, not an input.
+an \code{interpolated} or \code{carried} row here is an error, not an input. Legacy
+\code{area_code} inputs are resolved once at Boundary 1 via
+\code{.ensure_polity_key()}.
 
 The result is a list of five tibbles rather than one table with
 attributes, because every piece is itself evidence a later task reads,
@@ -67,7 +71,7 @@ and an attribute does not survive a write to parquet or CSV.
 }
 \section{Precedence}{
 
-Within one candidate group -- \verb{(area_code, level, item_prod_code, indicator_used, year)} -- each source is one candidate. Candidates are
+Within one candidate group -- \verb{(polity_code, level, item_prod_code, indicator_used, year)} -- each source is one candidate. Candidates are
 ranked, best first, by:
 \enumerate{
 \item \strong{Override}: a source named for this container in \code{overrides} wins
@@ -99,7 +103,7 @@ exactly the same terms as a source shipping absolute areas. Its rows
 arrive in \code{shares} still carrying \code{value = NA}; nothing here fills that
 in, and nothing downstream may.
 
-Before any of that, the indicator in force is chosen per \verb{(area_code, level, item_prod_code, year)} by decision 8's order of acceptance --
+Before any of that, the indicator in force is chosen per \verb{(polity_code, level, item_prod_code, year)} by decision 8's order of acceptance --
 \code{"area_harvested"}, \code{"area_planted_or_sown"}, \code{"area_main"},
 \code{"area_cultivated"}, then \code{"production"} only where no area exists.
 Rows of a losing indicator go to \code{dropped} with \code{drop_reason = "indicator_precedence"}. \code{"yield"} is in the table's vocabulary but
@@ -111,7 +115,7 @@ never binds an allocation (a share of a ratio is not a share), so a
 
 The run length of source \code{s} at year \code{y} is the number of years in the
 maximal block of \strong{consecutive} years containing \code{y} in which \code{s}
-supplies at least one row for the same \verb{(area_code, level, item_prod_code, indicator_used)} -- the candidate group's columns except
+supplies at least one row for the same \verb{(polity_code, level, item_prod_code, indicator_used)} -- the candidate group's columns except
 \code{year}. So a source present in 1990:2000 has run length 11 at every one
 of those years; if it is absent in 1997, its run length is 7 at 1996 and
 3 at 1998. The run is measured on the rows that actually reach ranking,
@@ -122,7 +126,7 @@ withheld for validation is not evidence of coverage.
 
 \section{Seams}{
 
-One row per \verb{(area_code, level, item_prod_code)} series, seam year and
+One row per \verb{(polity_code, level, item_prod_code)} series, seam year and
 \code{seam_kind}:
 \itemize{
 \item \code{"start"}: the series' first resolved year. \code{value_to} is the source
@@ -141,7 +145,7 @@ do not.
 
 \section{Coverage report}{
 
-One row per \verb{(area_code, level, item_prod_code, year)}, carrying the
+One row per \verb{(polity_code, level, item_prod_code, year)}, carrying the
 resolved source, tier, grain, indicator, NUTS version and rule, the
 number of reporting units, the units themselves as a \code{"|"}-joined string
 of \code{level_polity_code} sorted in the C locale (a string, not a
@@ -155,7 +159,7 @@ source family is withheld from the pin board (T23).
 # Spain 2010: Eurostat NUTS-2 (tier 1, admin1) against the in-house
 # NUTS-3 provinces (tier 2, admin2). Grain beats tier, so tier 2 wins.
 rows <- tibble::tibble(
-  area_code = 724L,
+  polity_code = "ESP-1800-2025",
   level_polity_code = c("ES-N2-A", "ES-N2-B", "ES-N3-1", "ES-N3-2"),
   level = 1L,
   item_prod_code = 15L,

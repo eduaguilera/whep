@@ -147,3 +147,76 @@ testthat::test_that("a manifest mismatch aborts and discards the file", {
   )
   testthat::expect_false(file.exists(file.path(dir, whep:::.fs_file_name())))
 })
+
+testthat::test_that("read_habitual_cv emits native polity_code and drops aggregates", {
+  raw <- tibble::tribble(
+    ~`Area Code`, ~`Item Code`, ~Year, ~Value,
+    2L,           21058L,       2010L, 0.25,
+    4L,           21058L,       2010L, 0.31,
+    351L,         21058L,       2010L, 0.22,
+    5000L,        21058L,       2010L, 0.28
+  )
+  out <- whep::read_habitual_cv(data = raw)
+  testthat::expect_false("area_code" %in% names(out))
+  testthat::expect_setequal(
+    out$polity_code,
+    c("AFG-1919-2025", "DZA-1962-2025")
+  )
+  testthat::expect_equal(nrow(out), 2L)
+})
+
+testthat::test_that("build_intake_dispersion runs purely on polity_code with exact parity", {
+  cv_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~cv,
+    2001L, "AUS-1901-2025", 0.25,
+    2002L, "AUS-1901-2025", 0.24,
+    2001L, "BWA-1966-2025", 0.17
+  )
+  out_pol <- whep::build_intake_dispersion(
+    data = list(habitual_cv = cv_pol),
+    years = 1999:2002,
+    nutrient = "protein",
+    estimand = "calibrated"
+  )
+  out_area <- whep::build_intake_dispersion(
+    data = list(habitual_cv = .id_cv()),
+    years = 1999:2002,
+    nutrient = "protein",
+    estimand = "calibrated"
+  )
+
+  testthat::expect_false("area_code" %in% names(out_pol))
+  testthat::expect_true("polity_code" %in% names(out_pol))
+  testthat::expect_equal(
+    dplyr::arrange(out_pol, .data$polity_code, .data$year)$sigma,
+    dplyr::arrange(out_area, .data$polity_code, .data$year)$sigma
+  )
+  testthat::expect_equal(
+    dplyr::arrange(out_pol, .data$polity_code, .data$year)$cv,
+    dplyr::arrange(out_area, .data$polity_code, .data$year)$cv
+  )
+  testthat::expect_equal(
+    dplyr::arrange(out_pol, .data$polity_code, .data$year)$method_cv_year,
+    dplyr::arrange(out_area, .data$polity_code, .data$year)$method_cv_year
+  )
+  testthat::expect_equal(
+    dplyr::arrange(
+      out_pol,
+      .data$polity_code,
+      .data$year
+    )$reporting_polity_code,
+    dplyr::arrange(
+      out_area,
+      .data$polity_code,
+      .data$year
+    )$reporting_polity_code
+  )
+
+  # Missing territorial key aborts cleanly at Boundary 1.
+  testthat::expect_error(
+    whep::build_intake_dispersion(
+      data = list(habitual_cv = dplyr::select(cv_pol, -"polity_code"))
+    ),
+    class = "whep_missing_polity_key"
+  )
+})

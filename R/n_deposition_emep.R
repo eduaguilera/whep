@@ -186,7 +186,9 @@ correct_n_deposition <- function(
            read."
     )
   )
-  cells <- .ndc_cells(cell_polity, area_codes %||% .emep_core_area_codes())
+  polity <- .cb_to_polity_only(cell_polity, allow_static = TRUE)
+  polities <- .ndc_target_polities(area_codes)
+  cells <- .ndc_cells(polity, polities)
   factors <- .ndc_country_totals(hani, emep, cells) |>
     .ndc_trend_factors(reference_years)
   .ndc_apply(hani, cells, factors)
@@ -194,71 +196,28 @@ correct_n_deposition <- function(
 
 # ---- Private helpers --------------------------------------------------
 
-# The countries EMEP is built to represent, by ISO3. The model domain reaches
-# Xinjiang and the Arabian peninsula, where HaNi and EMEP disagree by factors
-# of 3-5 in BOTH directions; correcting there would read the domain edge as a
-# bias. Same list as `validation/n_deposition_emep.R`.
-.emep_core_iso3 <- function() {
-  c(
-    "ALB",
-    "AUT",
-    "BEL",
-    "BGR",
-    "BIH",
-    "BLR",
-    "CHE",
-    "CYP",
-    "CZE",
-    "DEU",
-    "DNK",
-    "ESP",
-    "EST",
-    "FIN",
-    "FRA",
-    "GBR",
-    "GRC",
-    "HRV",
-    "HUN",
-    "IRL",
-    "ISL",
-    "ITA",
-    "LTU",
-    "LUX",
-    "LVA",
-    "MDA",
-    "MKD",
-    "MLT",
-    "MNE",
-    "NLD",
-    "NOR",
-    "POL",
-    "PRT",
-    "ROU",
-    "SRB",
-    "SVK",
-    "SVN",
-    "SWE",
-    "UKR"
-  )
+# The countries EMEP is built to represent, read from `whep::polity_regions`
+# (`emep_core == TRUE`). The model domain reaches Xinjiang and the Arabian
+# peninsula, where HaNi and EMEP disagree by factors of 3-5 in BOTH directions;
+# correcting there would read the domain edge as a bias.
+.emep_core_polities <- function() {
+  pr <- whep::polity_regions
+  sort(unique(pr$polity_code[pr$emep_core %in% TRUE & !is.na(pr$polity_code)]))
 }
 
-.emep_core_area_codes <- function() {
-  whep::regions_full |>
-    dplyr::filter(.data$iso3c %in% .emep_core_iso3()) |>
-    dplyr::pull("code") |>
-    unique()
+.emep_core_iso3 <- function() {
+  pr <- whep::polity_regions
+  sort(unique(pr$iso3c[pr$emep_core %in% TRUE & !is.na(pr$iso3c)]))
 }
 
 .resolve_emep_dir <- function(emep_dir) {
-  resolved <- emep_dir %||% Sys.getenv("WHEP_EMEP_DIR")
-  if (!.has_path(resolved)) {
-    cli::cli_abort(c(
-      "No EMEP deposition directory available.",
-      i = "Pass {.arg emep_dir} or set {.envvar WHEP_EMEP_DIR}; see
-           {.file inst/scripts/download/download_emep.R}."
-    ))
-  }
-  resolved
+  .resolve_whep_path(
+    emep_dir,
+    "WHEP_EMEP_DIR",
+    label = "EMEP deposition directory",
+    arg = "emep_dir",
+    hint = c(i = "See {.file inst/scripts/download/download_emep.R}.")
+  )
 }
 
 # One file per year; the met year and the emission year are the same in the
@@ -344,9 +303,25 @@ correct_n_deposition <- function(
   invisible(hani)
 }
 
+.ndc_target_polities <- function(target_codes) {
+  if (is.null(target_codes)) {
+    return(.emep_core_polities())
+  }
+  if (is.character(target_codes)) {
+    return(unique(target_codes[!is.na(target_codes)]))
+  }
+  cw <- whep::polity_area_crosswalk
+  hits <- cw$polity_code[
+    as.integer(cw$area_code) %in%
+      as.integer(target_codes) &
+      !is.na(cw$polity_code)
+  ]
+  unique(as.character(hits))
+}
+
 # One country per cell: the polity holding the largest share, so a border cell
 # is counted once in the country totals and gets one factor.
-.ndc_cells <- function(cell_polity, area_codes) {
+.ndc_cells <- function(cell_polity, polities) {
   cell_polity |>
     dplyr::slice_max(
       .data$polity_frac,
@@ -354,8 +329,8 @@ correct_n_deposition <- function(
       by = c("lon", "lat"),
       with_ties = FALSE
     ) |>
-    dplyr::filter(.data$area_code %in% area_codes) |>
-    dplyr::select("lon", "lat", "area_code", "cell_area_ha")
+    dplyr::filter(.data$polity_code %in% polities) |>
+    dplyr::select("lon", "lat", "polity_code", "cell_area_ha")
 }
 
 # HaNi and EMEP mass per country-year over the cells where both are positive.
@@ -375,19 +350,18 @@ correct_n_deposition <- function(
     dplyr::summarise(
       hani_g = sum(.data$value_g),
       emep_g = sum(.data$emep_g),
-      .by = c("area_code", "year")
+      .by = c("polity_code", "year")
     )
 }
 
 .ndc_trend_factors <- function(totals, reference_years) {
   reference <- .ndc_reference(totals, reference_years)
-  totals |>
-    dplyr::inner_join(reference, by = "area_code") |>
+  dplyr::inner_join(totals, reference, by = "polity_code") |>
     dplyr::mutate(
       deposition_correction = (.data$emep_g / .data$emep_ref) /
         (.data$hani_g / .data$hani_ref)
     ) |>
-    dplyr::select("area_code", "year", "deposition_correction")
+    dplyr::select("polity_code", "year", "deposition_correction")
 }
 
 # Each country's mean mass over the reference years. A country short of any
@@ -395,11 +369,13 @@ correct_n_deposition <- function(
 # so that aborts rather than averaging whatever is there.
 .ndc_reference <- function(totals, reference_years) {
   in_ref <- dplyr::filter(totals, .data$year %in% reference_years)
-  short <- in_ref |>
-    dplyr::summarise(n_years = dplyr::n(), .by = "area_code") |>
-    dplyr::filter(.data$n_years < length(unique(reference_years)))
-  missing <- setdiff(unique(totals$area_code), in_ref$area_code)
-  bad <- c(short$area_code, missing)
+  counts <- dplyr::summarise(in_ref, n_years = dplyr::n(), .by = "polity_code")
+  short <- dplyr::filter(
+    counts,
+    .data$n_years < length(unique(reference_years))
+  )
+  missing <- setdiff(unique(totals$polity_code), in_ref$polity_code)
+  bad <- c(short$polity_code, missing)
   if (nrow(totals) == 0L || length(bad) > 0L) {
     .ndc_abort_reference(bad, reference_years)
   }
@@ -407,7 +383,7 @@ correct_n_deposition <- function(
     in_ref,
     hani_ref = mean(.data$hani_g),
     emep_ref = mean(.data$emep_g),
-    .by = "area_code"
+    .by = "polity_code"
   )
 }
 
@@ -415,8 +391,8 @@ correct_n_deposition <- function(
   cli::cli_abort(
     c(
       "HaNi and EMEP do not both cover every reference year.",
-      x = "{cli::qty(length(bad))}Area code{?s} short of a reference year:
-           {.val {bad}}.",
+      x = "{cli::qty(length(bad))}{.field polity_code} value{?s} short of a
+           reference year: {.val {bad}}.",
       x = if (length(bad) == 0L) "No country has both products at all.",
       i = "Read both products for {.arg reference_years}
            ({min(reference_years)}-{max(reference_years)}) as well as the
@@ -429,10 +405,10 @@ correct_n_deposition <- function(
 .ndc_apply <- function(hani, cells, factors) {
   hani |>
     dplyr::left_join(
-      dplyr::select(cells, "lon", "lat", "area_code"),
+      dplyr::select(cells, "lon", "lat", "polity_code"),
       by = c("lon", "lat")
     ) |>
-    dplyr::left_join(factors, by = c("area_code", "year")) |>
+    dplyr::left_join(factors, by = c("polity_code", "year")) |>
     dplyr::mutate(
       corrected = !is.na(.data$deposition_correction),
       # An uncorrected row is returned as read and keeps its "hani" stamp:
@@ -446,7 +422,7 @@ correct_n_deposition <- function(
         .data$method_deposition
       )
     ) |>
-    dplyr::select(-"area_code", -"corrected")
+    dplyr::select(-"polity_code", -"corrected")
 }
 
 # Toy fixture for a runnable example (one cell, one year, one species).

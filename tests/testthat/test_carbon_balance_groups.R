@@ -148,17 +148,17 @@ testthat::test_that("the C:N lookup treats every crop group as cropland", {
 
 testthat::test_that("LUH2 cropland is split over groups in proportion to area", {
   land_use <- tibble::tribble(
-    ~lon, ~lat, ~area_code, ~year, ~land_use, ~area_ha,
-    0.25, 0.25, 1L, 2000L, "cropland", 100,
-    0.25, 0.25, 1L, 2000L, "natural", 300,
-    0.75, 0.25, 1L, 2000L, "cropland", 50
+    ~lon, ~lat, ~polity_code, ~year, ~land_use, ~area_ha,
+    0.25, 0.25, "ARM-1991-2025", 2000L, "cropland", 100,
+    0.25, 0.25, "ARM-1991-2025", 2000L, "natural", 300,
+    0.75, 0.25, "ARM-1991-2025", 2000L, "cropland", 50
   )
   c_inputs <- tibble::tribble(
-    ~lon, ~lat, ~area_code, ~year, ~land_use, ~c_input_mgc_ha_yr,
+    ~lon, ~lat, ~polity_code, ~year, ~land_use, ~c_input_mgc_ha_yr,
     ~humified_fraction, ~group_area_ha,
-    0.25, 0.25, 1L, 2000L, "cropland_rainfed_herbaceous", 2, 0.2, 30,
-    0.25, 0.25, 1L, 2000L, "cropland_rainfed_olive", 4, 0.3, 10,
-    0.25, 0.25, 1L, 2000L, "natural", 1, 0.3, NA
+    0.25, 0.25, "ARM-1991-2025", 2000L, "cropland_rainfed_herbaceous", 2, 0.2, 30,
+    0.25, 0.25, "ARM-1991-2025", 2000L, "cropland_rainfed_olive", 4, 0.3, 10,
+    0.25, 0.25, "ARM-1991-2025", 2000L, "natural", 1, 0.3, NA
   )
   out <- whep:::.cb_split_cropland_groups(land_use, c_inputs)
   cell_a <- out[out$lon == 0.25, ]
@@ -185,15 +185,15 @@ testthat::test_that("LUH2 cropland is split over groups in proportion to area", 
 
 testthat::test_that("an ungrouped run leaves the land-use table untouched", {
   land_use <- tibble::tribble(
-    ~lon, ~lat, ~area_code, ~year, ~land_use, ~area_ha,
-    0.25, 0.25, 1L, 2000L, "cropland", 100,
-    0.25, 0.25, 1L, 2000L, "natural", 300
+    ~lon, ~lat, ~polity_code, ~year, ~land_use, ~area_ha,
+    0.25, 0.25, "ARM-1991-2025", 2000L, "cropland", 100,
+    0.25, 0.25, "ARM-1991-2025", 2000L, "natural", 300
   )
   c_inputs <- tibble::tribble(
-    ~lon, ~lat, ~area_code, ~year, ~land_use, ~c_input_mgc_ha_yr,
+    ~lon, ~lat, ~polity_code, ~year, ~land_use, ~c_input_mgc_ha_yr,
     ~humified_fraction,
-    0.25, 0.25, 1L, 2000L, "cropland", 2, 0.2,
-    0.25, 0.25, 1L, 2000L, "natural", 1, 0.3
+    0.25, 0.25, "ARM-1991-2025", 2000L, "cropland", 2, 0.2,
+    0.25, 0.25, "ARM-1991-2025", 2000L, "natural", 1, 0.3
   )
   testthat::expect_identical(
     whep:::.cb_split_cropland_groups(land_use, c_inputs),
@@ -260,13 +260,15 @@ testthat::test_that("crop_groups reaches the carbon-input reader on the real pat
     ),
     class = "cbg_stop"
   )
-  # The validated configuration, so the default `regime` is filled in.
+  # The validated configuration, so the default `regime` and `uncovered_ratio`
+  # are filled in.
   testthat::expect_identical(
     captured,
     list(
       method = "rotation_groups",
       irrigation = "none",
-      regime = "yield_split"
+      regime = "yield_split",
+      uncovered_ratio = "area_split"
     )
   )
 })
@@ -299,13 +301,15 @@ testthat::test_that("the deprecated method reaches the reader renamed", {
     ),
     class = "whep_crop_groups_method_deprecated"
   )
-  # The validated configuration, so the default `regime` is filled in.
+  # The validated configuration, so the default `regime` and `uncovered_ratio`
+  # are filled in.
   testthat::expect_identical(
     captured,
     list(
       method = "rotation_groups",
       irrigation = "none",
-      regime = "yield_split"
+      regime = "yield_split",
+      uncovered_ratio = "area_split"
     )
   )
 })
@@ -393,7 +397,7 @@ testthat::test_that("the spec is the irrigated groups' share of the cell", {
   classes <- tibble::tibble(
     lon = 0.25,
     lat = 5.25,
-    area_code = 1L,
+    polity_code = "ARM-1991-2025",
     year = c(2010L, 2010L, 2010L, 2011L),
     land_use = c(
       "cropland_irrigated_olive",
@@ -525,7 +529,7 @@ testthat::test_that("grouped inputs with no LUH2 cropland to draw are reported",
   land_use <- tibble::tibble(
     lon = c(0.25, 0.75, 0.75),
     lat = 5.25,
-    area_code = 1L,
+    polity_code = "ARM-1991-2025",
     year = 2010L,
     land_use = c("cropland", "grassland", "natural"),
     area_ha = c(100, 50, 50)
@@ -533,7 +537,7 @@ testthat::test_that("grouped inputs with no LUH2 cropland to draw are reported",
   c_inputs <- tibble::tibble(
     lon = c(0.25, 0.75),
     lat = 5.25,
-    area_code = 1L,
+    polity_code = "ARM-1991-2025",
     year = 2010L,
     land_use = c("cropland_rainfed_herbaceous", "cropland_rainfed_olive"),
     group_area_ha = c(80, 2e6),

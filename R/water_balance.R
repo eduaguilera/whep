@@ -185,12 +185,15 @@ build_water_balance <- function(
   if (isTRUE(example)) {
     return(.wb_example(method, resolution, polity_validity))
   }
-  .wb_read_inputs(data, method, bands) |>
+  attached <- .wb_read_inputs(data, method, bands) |>
     .wb_compute_terms(method) |>
     .wb_blue_green(method) |>
-    .wb_attach_polity(data) |>
+    .wb_attach_polity(data)
+  entered <- .nb_enter_polity(attached)
+  entered$data |>
     .wb_finalise(method, resolution) |>
-    .resolve_polity_validity(polity_validity)
+    .nb_exit_polity(entered) |>
+    .balance_polity_tail(polity_validity)
 }
 
 #' Assemble monthly SOC climate drivers from CRU climate and LPJmL hydrology.
@@ -306,9 +309,16 @@ get_soc_climate_drivers <- function(
       polity_validity
     ))
   }
+  out <- .socd_build(run_dir, years, polity_validity, partial_year, data)
+  if (rlang::has_name(out, "polity_code")) {
+    return(.apply_polity_validity(
+      tibble::as_tibble(out),
+      polity_validity,
+      attach_flag = TRUE
+    ))
+  }
   status <- if (polity_validity == "flag") "flag" else NULL
-  .socd_build(run_dir, years, polity_validity, partial_year, data) |>
-    .add_reporting_polity_columns(mapping_status = status)
+  .add_reporting_polity_columns(out, mapping_status = status)
 }
 
 # The monthly SOC climate drivers WITHOUT the reporting polity columns.
@@ -331,9 +341,9 @@ get_soc_climate_drivers <- function(
   # applies to the four monthly source series .socd_monthly_climate() holds
   # internally; reclaiming here releases those too.
   rm(pin)
-  .socd_collect_garbage()
+  .collect_garbage()
   clay <- .wb_require_input(data$clay, "clay", c("clay_pct"))
-  polity <- .wb_require_input(data$cell_polity, "cell_polity", c("area_code"))
+  polity <- .wb_normalize_cell_polity(data$cell_polity)
   hydraulic <- .socd_soil_hydraulic(data)
   soil_temp <- .socd_soil_temp(data, run_dir, years)
   .assemble_soc_drivers(swc, monthly, clay, polity, hydraulic, soil_temp) |>
@@ -341,14 +351,6 @@ get_soc_climate_drivers <- function(
 }
 
 # ---- Private helpers --------------------------------------------------
-
-# The full collection after the pin is released. It changes no value, only how
-# much memory .assemble_soc_drivers() starts from; it is its own function so
-# that tests, which build drivers for a few cells many times over, can mock it
-# away (as .cb_collect_garbage() is in the carbon tests).
-.socd_collect_garbage <- function() {
-  invisible(gc(full = TRUE))
-}
 
 # Allowed members per method, with the default (first element) the most
 # rigorous. Members the caller omits take their default; bad values abort.
@@ -724,10 +726,39 @@ get_soc_climate_drivers <- function(
       ),
       by = c("lon", "lat", "year", key)
     ) |>
+    .wb_check_stand_supplied(out_col) |>
     .wb_check_stand_match(out_col, key) |>
     dplyr::mutate(
       weighted = .data$value * dplyr::coalesce(.data$stand_frac, 0)
     )
+}
+
+# Refuse a vacuous or completely unmatched stand_frac on a cube carrying
+# positive water. When every stand fraction is zero, `.wb_check_stand_match()`
+# sees no NA and stays silent while `build_water_balance()` closes the budget
+# with `aet_blue_mm = 0` stamped `bg:cft_native` (whep#1034). Partial
+# mismatches and individual zero-area stands still pass here.
+.wb_check_stand_supplied <- function(joined, out_col) {
+  pos <- joined[which(joined$value > 0), , drop = FALSE]
+  if (nrow(pos) == 0L) {
+    return(joined)
+  }
+  check_inputs_supplied(
+    pos,
+    c(stand_frac = "stand_frac"),
+    details = c(
+      i = paste0(
+        "No positive ",
+        out_col,
+        " row matched a positive {.field stand_frac}, so stand-weighted ",
+        "water would collapse to zero everywhere."
+      ),
+      i = "Check that {.code data$stand_frac} shares the {.field lon},
+           {.field lat}, {.field year} and band vocabulary of the per-CFT
+           cube."
+    )
+  )
+  joined
 }
 
 # An UNMATCHED band is an input defect, never a real zero, so say so before
@@ -777,11 +808,10 @@ get_soc_climate_drivers <- function(
 # cubes come from the SAME run, which is the one case where the index is
 # stable; a cube carrying neither cannot be weighted at all.
 .wb_band_key <- function(raw, stand_frac) {
-  both <- \(col) rlang::has_name(raw, col) && rlang::has_name(stand_frac, col)
-  if (both("band_name")) {
+  if (.wb_both_have(raw, stand_frac, "band_name")) {
     return("band_name")
   }
-  if (both("band")) {
+  if (.wb_both_have(raw, stand_frac, "band")) {
     return("band")
   }
   cli::cli_abort(c(
@@ -789,6 +819,10 @@ get_soc_climate_drivers <- function(
     i = "Weighting needs {.field band_name} (preferred) or {.field band} on",
     i = "both the per-CFT cube and {.code data$stand_frac}."
   ))
+}
+
+.wb_both_have <- function(x, y, col) {
+  rlang::has_name(x, col) && rlang::has_name(y, col)
 }
 
 # Coerce one flux input to annual cell-year totals named `name`. Monthly inputs
@@ -870,22 +904,26 @@ get_soc_climate_drivers <- function(
 # Refuse (or, on "drop", remove) a cell-year-layer whose January or December
 # soil-water state never arrived.
 #
-# The frame is narrowed to the two boundary months BEFORE the check, and that
-# is load-bearing rather than tidiness: the count fast path applies only while
-# the observed vocabulary lies inside the expected one, so asserting
-# {1, 12} against a frame that also holds months 2-11 would send every call
-# down the enumerating path -- on a full-span layered soil-water read that is
-# 6 x 86.8e6 rows of needless work. Narrowing first restores the scalar path.
+# Narrowing to months 1 and 12 keeps the scalar count fast path alive on
+# complete full-span soil-water tables (6 x 86.8e6 rows), because asserting
+# {1, 12} against months 1..12 defeats Stage 1's vocabulary containment check.
+# That shortcut is sound only while every (lon, lat, year, layer) group retains
+# at least one boundary row; if filtering drops a group altogether (missing
+# both January and December), check the full `swc` frame instead so those
+# groups are caught rather than silently dropped.
 .wb_check_swc_boundary <- function(swc, partial_year) {
   expected <- list(month = c(1L, 12L))
   by_cols <- c("lon", "lat", "year", "layer")
   boundary <- dplyr::filter(swc, month %in% c(1L, 12L))
+  dropped_group <- nrow(boundary) < nrow(swc) &&
+    .lattice_n_distinct(boundary, by_cols) < .lattice_n_distinct(swc, by_cols)
+  target <- if (dropped_group) swc else boundary
   if (identical(partial_year, "drop")) {
-    gaps <- key_lattice_gaps(boundary, expected, .by = by_cols)
+    gaps <- key_lattice_gaps(target, expected, .by = by_cols)
     return(dplyr::anti_join(swc, dplyr::distinct(gaps[by_cols]), by = by_cols))
   }
   check_keys_complete(
-    boundary,
+    target,
     expected,
     .by = by_cols,
     action = partial_year,
@@ -1046,19 +1084,43 @@ get_soc_climate_drivers <- function(
   )
 }
 
-# Attach area_code, polity_frac and cell_area_ha from the cell-polity crosswalk.
+# Attach polity key, polity_frac and cell_area_ha from the cell-polity crosswalk.
 .wb_attach_polity <- function(terms, data) {
   crosswalk <- data$cell_polity
   if (is.null(crosswalk)) {
     cli::cli_abort(c(
       "No {.field cell_polity} crosswalk supplied.",
       i = "Pass {.code data$cell_polity} with {.field lon}, {.field lat},
-           {.field area_code}, {.field polity_frac}, {.field cell_area_ha}."
+           {.field polity_code}, {.field polity_frac}, {.field cell_area_ha}."
     ))
   }
+  crosswalk <- .wb_normalize_cell_polity(
+    crosswalk,
+    c("polity_frac", "cell_area_ha")
+  )
   .wb_warn_uncovered_cells(terms, crosswalk)
   dplyr::inner_join(terms, crosswalk, by = c("lon", "lat")) |>
     .wb_drop_unsimulated()
+}
+
+.wb_normalize_cell_polity <- function(cell_polity, extra_cols = character()) {
+  if (is.null(cell_polity)) {
+    return(.wb_require_input(
+      cell_polity,
+      "cell_polity",
+      c("polity_code", extra_cols)
+    ))
+  }
+  has_legacy <- rlang::has_name(cell_polity, "area_code")
+  if (
+    !has_legacy &&
+      !rlang::has_name(cell_polity, "polity_code") &&
+      .has_populated_polity_key(cell_polity, "reporting_polity_code")
+  ) {
+    cell_polity <- .ensure_polity_key(cell_polity, year_col = NULL)
+  }
+  geo_key <- if (has_legacy) "area_code" else "polity_code"
+  .wb_require_input(cell_polity, "cell_polity", c(geo_key, extra_cols))
 }
 
 # Warn when simulated cells have no polity in the crosswalk (they are dropped by
@@ -1109,7 +1171,7 @@ get_soc_climate_drivers <- function(
     dplyr::select(
       lon,
       lat,
-      area_code,
+      polity_code,
       year,
       water_input_mm,
       prec_mm,
@@ -1140,7 +1202,7 @@ get_soc_climate_drivers <- function(
   dplyr::select(grid, -polity_frac, -cell_area_ha)
 }
 
-# Aggregate the grid to (year, area_code): depth columns area-weighted mean,
+# Aggregate the grid to (year, polity_code): depth columns area-weighted mean,
 # weighting by the cell's polity-allocated land area (polity_frac*cell_area_ha).
 .wb_aggregate_polity <- function(grid) {
   depth_cols <- c(
@@ -1166,7 +1228,7 @@ get_soc_climate_drivers <- function(
         \(col) .wb_weighted_mean(col, weight)
       ),
       method_water = dplyr::first(method_water),
-      .by = c(year, area_code)
+      .by = c("year", "polity_code")
     )
 }
 
@@ -1238,7 +1300,9 @@ get_soc_climate_drivers <- function(
   out <- if (resolution == "grid") {
     .wb_drop_polity_cols(grid)
   } else {
-    .wb_aggregate_polity(grid)
+    entered <- .nb_enter_polity(grid)
+    .wb_aggregate_polity(entered$data) |>
+      .nb_exit_polity(entered)
   }
   .resolve_polity_validity(out, polity_validity)
 }
@@ -1342,13 +1406,19 @@ get_soc_climate_drivers <- function(
 # an 11.9 GB result, and that peak alone is what a full-span
 # build_carbon_balance() could not fit (#624).
 .socd_monthly_year <- function(sources, groups, year, partial_year) {
-  rows <- function(name) {
-    sources[[name]][groups[[name]][[year]], , drop = FALSE]
-  }
-  rows("temp") |>
-    dplyr::inner_join(rows("pet"), by = c("lon", "lat", "year", "month")) |>
-    dplyr::inner_join(rows("prec"), by = c("lon", "lat", "year", "month")) |>
-    dplyr::inner_join(rows("irrig"), by = c("lon", "lat", "year", "month")) |>
+  .socd_year_slice(sources, groups, "temp", year) |>
+    dplyr::inner_join(
+      .socd_year_slice(sources, groups, "pet", year),
+      by = c("lon", "lat", "year", "month")
+    ) |>
+    dplyr::inner_join(
+      .socd_year_slice(sources, groups, "prec", year),
+      by = c("lon", "lat", "year", "month")
+    ) |>
+    dplyr::inner_join(
+      .socd_year_slice(sources, groups, "irrig", year),
+      by = c("lon", "lat", "year", "month")
+    ) |>
     dplyr::mutate(
       pet_mm = pet_mm_day * .days_in_month(year, month),
       water_minus_pet_mm = (precip_mm + irrig_mm) - pet_mm,
@@ -1367,6 +1437,10 @@ get_soc_climate_drivers <- function(
       water_balance_mm,
       method_water_input
     )
+}
+
+.socd_year_slice <- function(sources, groups, name, year) {
+  sources[[name]][groups[[name]][[year]], , drop = FALSE]
 }
 
 # Which cells of the LPJmL grid a year's CRU temperature, CRU PET and LPJmL
@@ -1524,7 +1598,9 @@ get_soc_climate_drivers <- function(
   supplied <- !is.null(data$swc) &&
     !is.null(data$prec) &&
     !is.null(data$irrig)
-  has_run <- .has_path(run_dir) || .has_path(Sys.getenv("WHEP_LPJML_RUN_DIR"))
+  has_run <- !is.null(
+    .resolve_whep_path(run_dir, "WHEP_LPJML_RUN_DIR", required = FALSE)
+  )
   !supplied && !has_run
 }
 
@@ -1602,15 +1678,21 @@ get_soc_climate_drivers <- function(
   hydraulic,
   soil_temp = NULL
 ) {
-  out <- swc |>
+  pol_cols <- intersect(
+    c("lon", "lat", "polity_code", "area_code"),
+    names(polity)
+  )
+  joined <- swc |>
     dplyr::inner_join(monthly, by = c("lon", "lat", "year", "month")) |>
     dplyr::left_join(clay, by = c("lon", "lat")) |>
     dplyr::inner_join(
-      dplyr::select(polity, lon, lat, area_code),
+      dplyr::select(polity, dplyr::all_of(pol_cols)),
       by = c("lon", "lat")
     ) |>
     dplyr::left_join(hydraulic, by = c("lon", "lat")) |>
     dplyr::mutate(theta = .data$swc_topsoil * .data$porosity)
+  entered <- .nb_enter_polity(joined)
+  out <- entered$data
   if (!is.null(soil_temp)) {
     out <- dplyr::left_join(
       out,
@@ -1618,11 +1700,12 @@ get_soc_climate_drivers <- function(
       by = c("lon", "lat", "year", "month")
     )
   }
+  .socd_check_assembled(out, soil_temp)
   dplyr::select(
     out,
     lon,
     lat,
-    area_code,
+    polity_code,
     year,
     month,
     temp_c,
@@ -1638,7 +1721,46 @@ get_soc_climate_drivers <- function(
     t_wilt,
     porosity,
     method_water_input
+  ) |>
+    .nb_exit_polity(entered)
+}
+
+# Shifted or vacuous clay, soil_hydraulic or supplied soil_temp left-join to
+# all-NA or all-zero columns while every climate row and month-lattice check
+# still passes (whep#1034). Soil temperature is checked for join presence
+# rather than non-zero values because 0 C is a real temperature.
+.socd_check_assembled <- function(out, soil_temp) {
+  if (nrow(out) == 0L) {
+    return(invisible(NULL))
+  }
+  check_inputs_supplied(
+    out,
+    c(
+      clay = "clay_pct",
+      t_field = "t_field",
+      t_wilt = "t_wilt",
+      porosity = "porosity"
+    ),
+    details = c(
+      i = "Soil texture ({.field clay}) and hydraulic properties
+           ({.field soil_hydraulic}) left-join onto the climate grid on
+           {.field lon} and {.field lat}.",
+      i = "Verify that both inputs use the same grid coordinates and carry
+           positive physical values."
+    )
   )
+  if (!is.null(soil_temp) && nrow(soil_temp) > 0L) {
+    check_inputs_supplied(
+      tibble::tibble(soil_temp_joined = as.numeric(!is.na(out$temp_soil_c))),
+      c(soil_temp = "soil_temp_joined"),
+      details = c(
+        i = "No supplied {.field soil_temp} row matched the assembled climate
+             grid on {.field lon}, {.field lat}, {.field year} and
+             {.field month}."
+      )
+    )
+  }
+  invisible(NULL)
 }
 
 # Soil temperature for the 0-30 cm carbon pool, depth-weighted across the two

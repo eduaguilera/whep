@@ -8,8 +8,8 @@ unit_cropland_extent(allocation_layer, gridded_cropland)
 }
 \arguments{
 \item{allocation_layer}{The country grid the allocation ran on, from
-\code{\link[=build_allocation_layer]{build_allocation_layer()}}: \code{lon}, \code{lat}, \code{area_code},
-\code{cell_area_frac} and, where a depth is granted,
+\code{\link[=build_allocation_layer]{build_allocation_layer()}}: \code{lon}, \code{lat}, \code{polity_code} (or legacy
+\code{area_code}), \code{cell_area_frac} and, where a depth is granted,
 \code{level_polity_code}.}
 
 \item{gridded_cropland}{Per-cell cropland extent, as
@@ -17,7 +17,7 @@ unit_cropland_extent(allocation_layer, gridded_cropland)
 \code{cropland_ha}.}
 }
 \value{
-A tibble of \code{year}, \code{area_code}, \code{level_polity_code},
+A tibble of \code{year}, \code{polity_code}, \code{level_polity_code},
 \code{cropland_ha} and \code{n_cells}.
 }
 \description{
@@ -37,7 +37,7 @@ returns the unit that existed in each cropland year.
 }
 \examples{
 layer <- tibble::tibble(
-  lon = c(0.25, 0.75, 0.75), lat = 50.25, area_code = 1L,
+  lon = c(0.25, 0.75, 0.75), lat = 50.25, polity_code = "ARM-1991-2025",
   level_polity_code = c("A1", "A1", "A2"), level = 1L,
   cell_area_frac = c(1, 0.25, 0.75)
 )

@@ -122,18 +122,20 @@ image_gnm_runoff_factors <- .read_balance_csv("image_gnm_runoff_factors.csv")
 # crosswalk that disagreed with the package convention on 313 (ISO3, year)
 # pairs: 299 abort loudly with two candidates, and 14 resolved SILENTLY to the
 # interval that had ended on that very year -- a coefficient booked to a polity
-# that no longer existed (#565). The resolver now lives in R/polities.R, reads
-# its bound through `.polity_join_end_year()` like every other call site, and is
-# tested there against a synthetic succession, which is the only place the
-# defect can be made to fail: `human_n_reference` is one country over 1860-2022
-# and one continuous polity covers all ten benchmark years, so its OUTPUT cannot
-# witness the bug.
-#
-# `.Rprofile` loads the package in a plain `R`/`Rscript` session, and the
-# data-raw freshness gate (test_data_raw_freshness.R) re-runs this script with
-# the package already loaded, so the namespace is reachable in both.
+# Resolve each benchmark (iso3, year) through `whep::resolve_polity_label()`,
+# aborting loudly if any row fails to resolve cleanly so a re-dated or split
+# territory becomes a build error rather than shipping NA.
 .iso3_year_to_polity_code <- function(iso3, year) {
-  whep:::.iso3_year_to_polity_code(iso3, year)
+  resolved <- whep::resolve_polity_label(iso3, year = as.integer(year))
+  missing <- is.na(resolved)
+  if (any(missing)) {
+    labels <- paste(iso3[missing], year[missing])
+    cli::cli_abort(c(
+      "Cannot resolve an ISO3 area label and year to a polity code.",
+      "x" = "Unresolved: {.val {labels}}."
+    ))
+  }
+  resolved
 }
 
 # Module C (Task C3) human-population nitrogen coefficient datasets.

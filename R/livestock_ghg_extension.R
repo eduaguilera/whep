@@ -2,7 +2,7 @@
 #'
 #' @description
 #' Aggregate per-animal IPCC livestock emissions into a footprint extension
-#' keyed by `(year, area_code, item_cbs_code)`, expressed in kilograms of
+#' keyed by `(year, polity_code, item_cbs_code)`, expressed in kilograms of
 #' carbon-dioxide equivalent (CO2e). This bridges the cohort-level emissions
 #' pipeline ([calculate_livestock_emissions()]) to the input-output grain used
 #' by [build_io_model()] and [compute_footprint()], exactly like
@@ -72,14 +72,15 @@
 #' @param data Optional named list of pre-loaded inputs to avoid remote reads:
 #'   `primary_prod` (the [get_primary_production()] output) and, for Tier 2
 #'   with either feed-derived diet, `feed_intake` (the
-#'   [get_feed_intake()] output). `primary_prod` falls back to its reader when
-#'   absent; `feed_intake` does not, because [get_feed_intake()] rebuilds the
-#'   whole feed allocation and would silently turn this extension into an
-#'   hours-long build. Supply it, or choose `method_diet = "uniform_medium"`.
+#'   `get_feed_intake(format = "cbs")` output). `primary_prod` falls back to its
+#'   reader when absent; `feed_intake` does not, because [get_feed_intake()]
+#'   rebuilds the whole feed allocation and would silently turn this extension
+#'   into an hours-long build. Supply it, or choose
+#'   `method_diet = "uniform_medium"`.
 #' @param example If `TRUE`, return a small fixture instead of reading remote
 #'   data. Defaults to `FALSE`.
 #'
-#' @return A tibble with columns `year`, `area_code`, `item_cbs_code`,
+#' @return A tibble with columns `year`, `polity_code`, `item_cbs_code`,
 #'   `impact_u` (livestock emissions in kilograms CO2e), `method_ghg` (the
 #'   chosen tier and GWP standard, e.g. `"IPCC_2019_Tier1_AR6"`), `method_mms`
 #'   and `method_manure_ch4` (the manure-engine choices the summed rows took,
@@ -115,6 +116,8 @@ build_livestock_ghg_extension <- function(
   } else {
     data$primary_prod
   }
+  primary_prod <- .ensure_polity_key(primary_prod) |>
+    dplyr::select(-dplyr::any_of(c("area_code", "polity_area_code")))
 
   primary_prod |>
     .livestock_emissions_by_sector(
@@ -124,12 +127,12 @@ build_livestock_ghg_extension <- function(
       options
     ) |>
     .ghg_co2e_extension(tier, gwp, method_diet) |>
-    .add_reporting_polity_columns()
+    .attach_polity_label_meta()
 }
 
 # Run the cohort emissions pipeline, expanding to cohorts only for Tier 2 so
 # Tier 1 stays at the lighter species grain. The IO-grain keys (year,
-# area_code, item_cbs_code) are carried through unchanged.
+# polity_code, item_cbs_code) are carried through unchanged.
 #
 # Tier 2 needs a diet before it can solve its energy balance, and it no longer
 # invents one: the requested rung of the diet ladder is applied here, on the
@@ -142,8 +145,12 @@ build_livestock_ghg_extension <- function(
   options = list()
 ) {
   if (tier != 2L) {
+    prepared <- prepare_livestock_emissions(
+      primary_prod,
+      expand_cohorts = FALSE
+    )
     return(calculate_livestock_emissions(
-      prepare_livestock_emissions(primary_prod),
+      prepared,
       tier = tier,
       options = options
     ))
@@ -153,9 +160,9 @@ build_livestock_ghg_extension <- function(
       "Tier 2 with {.arg method_diet} {.val {method_diet}} needs a
        feed-intake table.",
       i = "Pass it as {.code data$feed_intake}, e.g. from
-           {.fun get_feed_intake} -- which rebuilds the whole feed allocation
-           and is not read for you, because that would turn this extension
-           into an hours-long build without saying so.",
+           {.code get_feed_intake(format = \"cbs\")} -- which rebuilds the whole
+           feed allocation and is not read for you, because that would turn this
+           extension into an hours-long build without saying so.",
       i = "Or select {.val uniform_medium} to assume the IPCC {.val Medium}
            diet explicitly."
     ))
@@ -167,8 +174,9 @@ build_livestock_ghg_extension <- function(
 }
 
 # Convert enteric + manure CH4 (and Tier 2 manure N2O) to CO2e with the chosen
-# GWP100 factors, then sum to (year, area_code, item_cbs_code).
+# GWP100 factors, then sum to (year, polity_code, item_cbs_code).
 .ghg_co2e_extension <- function(emissions, tier, gwp, method_diet = NULL) {
+  emissions <- .ensure_polity_key(emissions)
   .check_emission_keys(emissions)
   factors <- .ghg_gwp_factors(gwp)
   ch4 <- .sum_emission_cols(
@@ -187,23 +195,23 @@ build_livestock_ghg_extension <- function(
       impact_u = sum(.data$co2e_kg, na.rm = TRUE),
       method_mms = .collapse_manure_method(.data$method_mms),
       method_manure_ch4 = .collapse_manure_method(.data$method_manure_ch4),
-      .by = c(year, area_code, item_cbs_code)
+      .by = c("year", "polity_code", "item_cbs_code")
     ) |>
     dplyr::mutate(
       year = as.integer(.data$year),
-      area_code = as.integer(.data$area_code),
+      polity_code = as.character(.data$polity_code),
       item_cbs_code = as.integer(.data$item_cbs_code),
       method_ghg = .ghg_method_label(tier, gwp, method_diet)
     ) |>
     dplyr::filter(.data$impact_u > 0) |>
     dplyr::select(
-      year,
-      area_code,
-      item_cbs_code,
-      impact_u,
-      method_ghg,
-      method_mms,
-      method_manure_ch4
+      "year",
+      "polity_code",
+      "item_cbs_code",
+      "impact_u",
+      "method_ghg",
+      "method_mms",
+      "method_manure_ch4"
     )
 }
 
@@ -328,7 +336,7 @@ build_livestock_ghg_extension <- function(
 }
 
 .check_emission_keys <- function(emissions) {
-  keys <- c("year", "area_code", "item_cbs_code")
+  keys <- c("year", "polity_code", "item_cbs_code")
   missing <- keys[!keys %in% names(emissions)]
   if (length(missing) > 0L) {
     cli::cli_abort(

@@ -7,18 +7,18 @@
 compute_footprint_balance(production, trade, extension)
 }
 \arguments{
-\item{production}{Tibble with \code{area_code}, \code{item_cbs_code} and
+\item{production}{Tibble with \code{polity_code}, \code{item_cbs_code} and
 \code{value} (quantity produced).}
 
-\item{trade}{Tibble with \code{from_code}, \code{to_code},
-\code{item_cbs_code} and \code{value} (quantity exported from \code{from_code}
-to \code{to_code}).}
+\item{trade}{Tibble with \code{polity_code}, \code{partner_polity_code} (or
+\code{from_polity_code}, \code{to_polity_code}), \code{item_cbs_code} and \code{value}
+(quantity exported from \code{polity_code} to \code{partner_polity_code}).}
 
-\item{extension}{Tibble with \code{area_code}, \code{item_cbs_code} and
+\item{extension}{Tibble with \code{polity_code}, \code{item_cbs_code} and
 \code{value} (direct land use of domestic production).}
 }
 \value{
-A tibble with \code{area_code} (consuming country),
+A tibble with \code{polity_code} (consuming polity),
 \code{item_cbs_code}, \code{value} (embodied land in consumption) and
 \code{method} (\code{"land_balance"}).
 }
@@ -42,15 +42,18 @@ data.
 }
 \examples{
 production <- tibble::tibble(
-  area_code = c(1L, 2L),
+  polity_code = c("ESP-1800-2025", "FRA-1919-2025"),
   item_cbs_code = c(10L, 10L),
   value = c(100, 0)
 )
 trade <- tibble::tibble(
-  from_code = 1L, to_code = 2L, item_cbs_code = 10L, value = 40
+  polity_code = "ESP-1800-2025",
+  partner_polity_code = "FRA-1919-2025",
+  item_cbs_code = 10L,
+  value = 40
 )
 extension <- tibble::tibble(
-  area_code = c(1L, 2L),
+  polity_code = c("ESP-1800-2025", "FRA-1919-2025"),
   item_cbs_code = c(10L, 10L),
   value = c(50, 0)
 )

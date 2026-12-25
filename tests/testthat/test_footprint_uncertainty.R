@@ -33,6 +33,7 @@
 }
 
 testthat::test_that("zero CoV gives a degenerate (zero-spread) interval", {
+  testthat::skip_if_not_installed("pointblank")
   res <- whep::propagate_fp_uncertainty(
     .linear_run_fn(),
     extensions = c(60, 40),
@@ -85,6 +86,7 @@ testthat::test_that("combine_cov adds components in quadrature", {
 })
 
 testthat::test_that("sensitivity elasticity equals the contribution share", {
+  testthat::skip_if_not_installed("pointblank")
   sens <- whep::footprint_sensitivity(
     .linear_run_fn(),
     extensions = c(60, 40)

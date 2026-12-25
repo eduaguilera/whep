@@ -73,7 +73,7 @@
   if (!rlang::has_name(actual, "boundary_component")) {
     return(dplyr::mutate(rows, boundary_component = NA_character_))
   }
-  key <- c("cell_id", "area_code", "item_cbs_code", "year")
+  key <- c("cell_id", "polity_code", "item_cbs_code", "year")
   dplyr::left_join(
     rows,
     dplyr::distinct(

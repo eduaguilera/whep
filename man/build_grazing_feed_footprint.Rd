@@ -30,7 +30,7 @@ Each falls back to its builder when absent.}
 downloading remote data. Default is \code{FALSE}.}
 }
 \value{
-A tibble with \code{area_code} (consuming country),
+A tibble with \code{polity_code} (consuming polity),
 \code{item_cbs_code} (meat or milk item), \code{value} (embodied grazing
 land) and \code{method} (\code{"grazing_feed_allocation"}).
 }
@@ -45,7 +45,7 @@ the Leontief footprint leaks because grass is non-productive and not
 traded.
 
 The inputs are assembled from \code{\link[=build_grassland_land_extension]{build_grassland_land_extension()}},
-\code{\link[=get_feed_intake]{get_feed_intake()}}, \code{\link[=get_primary_production]{get_primary_production()}} and
+\code{get_feed_intake(format = "cbs")}, \code{\link[=get_primary_production]{get_primary_production()}} and
 \code{\link[=get_bilateral_trade]{get_bilateral_trade()}}. Supply any of them through \code{data} to reuse
 cached inputs or to test without remote reads.
 

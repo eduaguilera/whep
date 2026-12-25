@@ -506,3 +506,136 @@ test_that("the shares method records no feed-share variant", {
   )
   testthat::expect_true(is.na(out$method_residue_feed))
 })
+
+test_that("calculate_residue_destinies resolves polity_code via polity_regions", {
+  pol_in <- tibble::tribble(
+    ~polity_code,    ~item_prod_code, ~residue_dm_t,
+    "ESP-1800-2025", "15",            100,
+    "IND-1949-2025", "15",            200,
+    "BRA-1909-2025", "56",            150
+  )
+  pr <- whep::polity_regions
+  idx <- match(pol_in$polity_code, pr$polity_code)
+  reg_in <- tibble::tibble(
+    item_prod_code = pol_in$item_prod_code,
+    residue_dm_t = pol_in$residue_dm_t,
+    region_krausmann = pr$region_krausmann[idx],
+    region_un_sub = pr$region_un_sub[idx]
+  )
+
+  out_pol <- whep::calculate_residue_destinies(pol_in)
+  out_reg <- whep::calculate_residue_destinies(reg_in)
+
+  testthat::expect_false("area_code" %in% names(out_pol))
+  testthat::expect_equal(out_pol$residue_feed_dm_t, out_reg$residue_feed_dm_t)
+  testthat::expect_equal(
+    out_pol$residue_bedding_dm_t,
+    out_reg$residue_bedding_dm_t
+  )
+  testthat::expect_equal(out_pol$residue_burn_dm_t, out_reg$residue_burn_dm_t)
+  testthat::expect_equal(out_pol$residue_soil_dm_t, out_reg$residue_soil_dm_t)
+  testthat::expect_equal(
+    out_pol$residue_feed_dm_t +
+      out_pol$residue_bedding_dm_t +
+      out_pol$residue_burn_dm_t +
+      out_pol$residue_soil_dm_t,
+    pol_in$residue_dm_t
+  )
+})
+
+test_that("calculate_residue_destinies matches across polity_code, reporting_polity_code, and legacy area_code", {
+  pol_in <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~residue_dm_t,
+    2010L, "ESP-1800-2025", "15",            100,
+    2010L, "IND-1949-2025", "15",            200,
+    2000L, "RUS-1991-2014", "15",            150
+  )
+  rep_in <- dplyr::rename(pol_in, reporting_polity_code = "polity_code")
+  area_in <- tibble::tribble(
+    ~year, ~area_code, ~item_prod_code, ~residue_dm_t,
+    2010L, 203L,       "15",            100,
+    2010L, 100L,       "15",            200,
+    2000L, 185L,       "15",            150
+  )
+
+  out_pol <- whep::calculate_residue_destinies(pol_in)
+  out_rep <- whep::calculate_residue_destinies(rep_in)
+  out_area <- whep::calculate_residue_destinies(area_in)
+
+  testthat::expect_false("area_code" %in% names(out_pol))
+  testthat::expect_false("area_code" %in% names(out_rep))
+  for (col in c(
+    "residue_feed_dm_t",
+    "residue_bedding_dm_t",
+    "residue_burn_dm_t",
+    "residue_soil_dm_t"
+  )) {
+    testthat::expect_equal(out_pol[[col]], out_rep[[col]])
+    testthat::expect_equal(out_pol[[col]], out_area[[col]])
+  }
+
+  # All-NA unresolved polity_code rows stay visible via unmatched warning
+  na_pol <- tibble::tibble(
+    year = 2010L,
+    polity_code = NA_character_,
+    item_prod_code = "15",
+    residue_dm_t = 50
+  )
+  testthat::expect_warning(
+    out_na <- whep::calculate_residue_destinies(na_pol),
+    class = "whep_unmatched_recovery"
+  )
+  testthat::expect_equal(out_na$residue_soil_dm_t, 50)
+  testthat::expect_false(out_na$residue_recovery_matched)
+})
+
+test_that("calculate_residue_destinies handles empty frames and multi-row mixed inputs cleanly", {
+  empty_reg <- whep::calculate_residue_destinies(tibble::tibble(
+    item_prod_code = character(),
+    residue_dm_t = double(),
+    region_krausmann = character(),
+    region_un_sub = character()
+  ))
+  testthat::expect_identical(nrow(empty_reg), 0L)
+  testthat::expect_true(is.null(attr(empty_reg, ".internal.selfref")))
+  testthat::expect_identical(typeof(empty_reg$residue_feed_dm_t), "double")
+  testthat::expect_identical(
+    typeof(empty_reg$residue_recovery_matched),
+    "logical"
+  )
+  testthat::expect_identical(
+    typeof(empty_reg$method_residue_feed),
+    "character"
+  )
+
+  # Mixed cereal, pulse (legacy feed fallback), USSR NA sub-region override,
+  # and unmatched region conserve mass on every row without losing attributes.
+  mixed <- tibble::tribble(
+    ~item_prod_code, ~residue_dm_t, ~region_krausmann,       ~region_un_sub,
+    "15",            100,           "Western Europe",        "Western Europe",
+    "176",           200,           "Eastern Asia",          "Eastern Asia",
+    "15",            300,           "South and Central Asia", NA_character_,
+    "15",            50,            "Nowhere",               "Nowhere"
+  )
+  out <- suppressWarnings(whep::calculate_residue_destinies(mixed))
+  testthat::expect_true(is.null(attr(out, ".internal.selfref")))
+  testthat::expect_equal(
+    out$residue_feed_dm_t +
+      out$residue_bedding_dm_t +
+      out$residue_burn_dm_t +
+      out$residue_soil_dm_t,
+    mixed$residue_dm_t
+  )
+  testthat::expect_identical(
+    out$region_krausmann,
+    c("West Europe", "East Asia", "East Europe", "Nowhere")
+  )
+  testthat::expect_identical(
+    out$method_residue_feed,
+    c("wirsenius", "legacy", "wirsenius", "legacy")
+  )
+  testthat::expect_identical(
+    out$residue_recovery_matched,
+    c(TRUE, TRUE, TRUE, FALSE)
+  )
+})

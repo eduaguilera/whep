@@ -1,9 +1,5 @@
 # Tests for R/admin_shares_gate.R (plan T29, the seam gate).
 #
-# Reached through `whep:::`: roxygen has not run on this branch yet, so
-# `seam_gate()` and `seam_gate_tolerances()` are not in NAMESPACE and the
-# dispatcher's documentation pass exports them.
-#
 # T29b adds the tier-B basis, and the hold-out leg that stands in where
 # tier B is vacuous. Its evidence is the two-history fixture below: one
 # panel, two extent proxies with opposite per-unit trends, which tier B
@@ -47,7 +43,7 @@ gate_backcast_1890 <- function(seam = NULL) {
 }
 
 gate_backcast_1890_build <- function(seam = NULL) {
-  whep:::backcast_admin_shares(
+  whep::backcast_admin_shares(
     .seam1890_shares(),
     .seam1890_extent(),
     seam = seam
@@ -170,7 +166,7 @@ gate_noisy_observed <- function(extent, t0 = 1900L, log_sd = 0.15, seed = 1L) {
 gate_trend_backcast <- function(extent, observed) {
   key <- rlang::hash(list(extent, observed))
   if (is.null(gate_cache$trend[[key]])) {
-    gate_cache$trend[[key]] <- whep:::backcast_admin_shares(
+    gate_cache$trend[[key]] <- whep::backcast_admin_shares(
       observed,
       extent
     )$shares
@@ -229,7 +225,7 @@ gate_cells <- function(
 # --- tolerances ---------------------------------------------------------------
 
 test_that("tolerances carry the plan's numbers and derive the rest", {
-  tol <- whep:::seam_gate_tolerances()
+  tol <- whep::seam_gate_tolerances()
 
   expect_equal(tol$identity_rel, 1e-8)
   expect_equal(tol$reference_quantile, 0.95)
@@ -240,12 +236,12 @@ test_that("tolerances carry the plan's numbers and derive the rest", {
   expect_equal(tol$cell_ratio_bounds, c(0.55, 1.6))
   expect_equal(tol$holdout_k, 10L)
 
-  expect_error(whep:::seam_gate_tolerances(holdout_k = 0), "whole number")
-  expect_error(whep:::seam_gate_tolerances(holdout_k = 2.5), "whole number")
+  expect_error(whep::seam_gate_tolerances(holdout_k = 0), "whole number")
+  expect_error(whep::seam_gate_tolerances(holdout_k = 2.5), "whole number")
 })
 
 test_that("min_gated is the count below which one pair cannot pass", {
-  tol <- whep:::seam_gate_tolerances()
+  tol <- whep::seam_gate_tolerances()
   n <- seq_len(10L)
   band <- tol$null_rate +
     tol$binomial_sigma * sqrt(tol$null_rate * (1 - tol$null_rate) / n)
@@ -257,17 +253,17 @@ test_that("min_gated is the count below which one pair cannot pass", {
   expect_equal(tol$min_gated, 4L)
 
   # It follows the band rather than being pinned to it.
-  wider <- whep:::seam_gate_tolerances(binomial_sigma = 4)
+  wider <- whep::seam_gate_tolerances(binomial_sigma = 4)
   expect_lt(wider$min_gated, tol$min_gated)
 })
 
 test_that("tolerances round-trip through seam_gate", {
-  tol <- whep:::seam_gate_tolerances(identity_rel = 1e-3, cell_excess = 0.2)
+  tol <- whep::seam_gate_tolerances(identity_rel = 1e-3, cell_excess = 0.2)
   shares <- gate_backcast_1890()
 
   # The list a caller gets back is accepted unchanged, derived members
   # included, and is not silently replaced by the defaults.
-  out <- whep:::seam_gate(shares, gate_seams(), tolerances = tol)
+  out <- whep::seam_gate(shares, gate_seams(), tolerances = tol)
   expect_type(out$verdict, "logical")
   expect_setequal(
     names(out$verdict),
@@ -275,15 +271,15 @@ test_that("tolerances round-trip through seam_gate", {
   )
 
   expect_error(
-    whep:::seam_gate(shares, gate_seams(), tolerances = list(nonsense = 1)),
+    whep::seam_gate(shares, gate_seams(), tolerances = list(nonsense = 1)),
     "unknown element"
   )
   expect_error(
-    whep:::seam_gate_tolerances(reference_quantile = 1),
+    whep::seam_gate_tolerances(reference_quantile = 1),
     "strictly in"
   )
   expect_error(
-    whep:::seam_gate_tolerances(cell_ratio_bounds = c(2, 1)),
+    whep::seam_gate_tolerances(cell_ratio_bounds = c(2, 1)),
     "low then high"
   )
 })
@@ -298,15 +294,15 @@ test_that("a tightened identity tolerance is the one that decides", {
       )
     )
 
-  loose <- whep:::seam_gate(
+  loose <- whep::seam_gate(
     shares,
     gate_seams(),
-    tolerances = whep:::seam_gate_tolerances(identity_rel = 1e-3)
+    tolerances = whep::seam_gate_tolerances(identity_rel = 1e-3)
   )
-  tight <- whep:::seam_gate(
+  tight <- whep::seam_gate(
     shares,
     gate_seams(),
-    tolerances = whep:::seam_gate_tolerances(identity_rel = 1e-12)
+    tolerances = whep::seam_gate_tolerances(identity_rel = 1e-12)
   )
 
   expect_true(loose$tier_a$pass)
@@ -317,7 +313,7 @@ test_that("a tightened identity tolerance is the one that decides", {
 # --- tier A -------------------------------------------------------------------
 
 test_that("tier A passes the 1890 back-cast at its anchor", {
-  out <- whep:::seam_gate(gate_backcast_1890(), gate_seams())
+  out <- whep::seam_gate(gate_backcast_1890(), gate_seams())
 
   expect_equal(nrow(out$tier_a), 1L)
   expect_true(out$tier_a$pass)
@@ -335,7 +331,7 @@ test_that("tier A passes the 1890 back-cast at its anchor", {
 
 test_that("tier A falls back to the share column with no value", {
   shares <- dplyr::select(gate_backcast_1890(), -"value")
-  out <- whep:::seam_gate(shares, gate_seams())
+  out <- whep::seam_gate(shares, gate_seams())
 
   expect_equal(out$tier_a$basis, "share_only")
   expect_true(is.na(out$tier_a$max_rel_diff))
@@ -356,7 +352,7 @@ test_that("tier A fails a share that disagrees with its own value", {
         share
       )
     )
-  out <- whep:::seam_gate(shares, gate_seams())
+  out <- whep::seam_gate(shares, gate_seams())
 
   # The unit total is untouched, so only the value comparison can catch
   # this one.
@@ -366,7 +362,7 @@ test_that("tier A fails a share that disagrees with its own value", {
 })
 
 test_that("tier A reports an anchor that is not the seam list's start", {
-  out <- whep:::seam_gate(gate_backcast_1890(), gate_seams(seam_year = 1899L))
+  out <- whep::seam_gate(gate_backcast_1890(), gate_seams(seam_year = 1899L))
 
   expect_false(out$tier_a$matches_seam_start)
   expect_false(out$tier_a$pass)
@@ -387,7 +383,7 @@ test_that("tier A fails a back-cast row standing at the anchor", {
         treatment
       )
     )
-  out <- whep:::seam_gate(shares, gate_seams())
+  out <- whep::seam_gate(shares, gate_seams())
 
   # Only `treatment` moved, so every other tier-A check still passes and
   # the observed-row check is the only thing that can fail this.
@@ -410,7 +406,7 @@ test_that("a series with no observed row is a row, not a silence", {
   # is the one state a table of tier-A rows cannot otherwise show, and
   # it is what a mislabelled `treatment` column produces.
   shares <- dplyr::mutate(gate_backcast_1890(), treatment = "luh2_clamped")
-  out <- whep:::seam_gate(shares, gate_seams())
+  out <- whep::seam_gate(shares, gate_seams())
 
   expect_equal(nrow(out$tier_a), 1L)
   expect_equal(out$tier_a$reason, "no_observed_anchor")
@@ -428,7 +424,7 @@ test_that("a passing tier C does not certify an unanchored table", {
   # uncertified rather than passed.
   shares <- dplyr::mutate(gate_backcast_1890(), treatment = "luh2_clamped")
   expect_message(
-    out <- whep:::seam_gate(shares, gate_seams(), cells = gate_cells()),
+    out <- whep::seam_gate(shares, gate_seams(), cells = gate_cells()),
     "Coverage: 0 of 1"
   )
 
@@ -439,7 +435,7 @@ test_that("a passing tier C does not certify an unanchored table", {
 test_that("a series no seam names is reported ungated, never passed", {
   # An empty seam list gates nothing at all, and a gate that was handed
   # nothing to check must not read as a pass.
-  out <- whep:::seam_gate(gate_backcast_1890(), gate_seams()[0, ])
+  out <- whep::seam_gate(gate_backcast_1890(), gate_seams()[0, ])
 
   expect_equal(nrow(out$tier_a), 1L)
   expect_equal(out$tier_a$reason, "no_start_seam")
@@ -458,7 +454,7 @@ test_that("tier A withholds a pass where only a non-start seam names it", {
   # check withheld, not satisfied. Deciding "gated" on "some seam names
   # the series" while checking "a start seam names the series" is what
   # let a source switch certify an anchor nothing had looked at.
-  out <- whep:::seam_gate(
+  out <- whep::seam_gate(
     gate_backcast_1890(),
     gate_seams(seam_kind = "source_switch")
   )
@@ -483,7 +479,7 @@ test_that("a non-start seam tier B can judge does gate its series", {
   # The mirror of the test above, and the reason tier A's withheld pass
   # is not a failure: where the seam lands between two observations,
   # tier B judges the series and the run is certifiable on that.
-  out <- whep:::seam_gate(
+  out <- whep::seam_gate(
     gate_wide_shares(),
     gate_seams(seam_year = 1910L, seam_kind = "source_switch", area_code = 700L)
   )
@@ -504,7 +500,7 @@ test_that("an ungated series never hides an identity failure", {
         share
       )
     )
-  out <- whep:::seam_gate(broken, gate_seams()[0, ])
+  out <- whep::seam_gate(broken, gate_seams()[0, ])
 
   expect_equal(out$tier_a$reason, "anchor_shares_not_unit_sum")
   expect_false(out$tier_a$pass)
@@ -516,7 +512,7 @@ test_that("one gated series does not certify an ungated sibling", {
     gate_backcast_1890(),
     dplyr::mutate(gate_backcast_1890(), item_prod_code = 44L)
   )
-  expect_message(out <- whep:::seam_gate(two, gate_seams()), "Coverage: 1 of 2")
+  expect_message(out <- whep::seam_gate(two, gate_seams()), "Coverage: 1 of 2")
 
   expect_equal(nrow(out$tier_a), 2L)
   gated <- dplyr::filter(out$tier_a, item_prod_code == 15L)
@@ -545,7 +541,7 @@ test_that("the series key is compared by value, not by how it prints", {
     as.character(unique(seams$area_code))
   ))
 
-  out <- whep:::seam_gate(shares, seams)
+  out <- whep::seam_gate(shares, seams)
   expect_equal(out$tier_a$seam_start_year, .seam1890_first_observed())
   expect_true(out$tier_a$matches_seam_start)
   expect_equal(out$tier_a$reason, "")
@@ -553,7 +549,7 @@ test_that("the series key is compared by value, not by how it prints", {
   expect_true(out$verdict[["overall"]])
 
   # The mirror image: the double on the seam side instead.
-  mirrored <- whep:::seam_gate(
+  mirrored <- whep::seam_gate(
     dplyr::mutate(gate_backcast_1890(), area_code = 100000L),
     dplyr::mutate(gate_seams(), area_code = 1e5)
   )
@@ -569,7 +565,7 @@ test_that("a start seam is reported vacuous, never passed", {
   # observed year-to-year moves. It is a comparison the tier cannot
   # fail, and the numbers are reported saying so rather than as a pass.
   shares <- gate_wide_shares()
-  out <- whep:::seam_gate(shares, gate_seams(area_code = 700L))
+  out <- whep::seam_gate(shares, gate_seams(area_code = 700L))
 
   gate <- dplyr::distinct(
     out$tier_b,
@@ -597,7 +593,7 @@ test_that("the pure-LUH2 reduction passes tier B at an observed seam", {
   # Every year observed, so a source switch mid-record has an
   # observation on both sides and the tier means what it says.
   shares <- gate_wide_shares(t0 = 1890L)
-  out <- whep:::seam_gate(
+  out <- whep::seam_gate(
     shares,
     gate_seams(1902L, "source_switch", area_code = 700L)
   )
@@ -625,7 +621,7 @@ test_that("the pure-LUH2 reduction passes tier B at an observed seam", {
 test_that("an injected 30% step at an observed seam fails tier B", {
   shares <- gate_inject_step(gate_wide_shares(t0 = 1890L), t0 = 1902L)
   seams <- gate_seams(1902L, "source_switch", area_code = 700L)
-  out <- whep:::seam_gate(shares, seams)
+  out <- whep::seam_gate(shares, seams)
 
   gate <- dplyr::distinct(
     out$tier_b,
@@ -654,14 +650,14 @@ test_that("an injected 30% step at an observed seam fails tier B", {
   expect_lt(unique(out$tier_b$q_reference), 0.15)
 
   # Nothing else moved: the same fixture without the injection passes.
-  clean <- whep:::seam_gate(gate_wide_shares(t0 = 1890L), seams)
+  clean <- whep::seam_gate(gate_wide_shares(t0 = 1890L), seams)
   expect_true(unique(clean$tier_b$pass))
 })
 
 test_that("a three-unit container is reported, not pronounced on", {
   # A source switch inside the observed run, so the pair is real and the
   # only thing stopping a verdict is how few pairs there are.
-  out <- whep:::seam_gate(
+  out <- whep::seam_gate(
     gate_backcast_1890(),
     gate_seams(1905L, "source_switch")
   )
@@ -687,7 +683,7 @@ test_that("every seam kind is gated, not just the start", {
   years <- c(1900L, 1902L, 1904L, 1906L, 1908L, 1910L)
   seams <- purrr::map2(years, kinds, gate_seams, area_code = 700L) |>
     purrr::list_rbind()
-  out <- whep:::seam_gate(gate_wide_shares(), seams)
+  out <- whep::seam_gate(gate_wide_shares(), seams)
 
   expect_setequal(out$tier_b$seam_year, years)
   expect_setequal(unique(out$tier_b$seam_kinds), kinds)
@@ -716,7 +712,7 @@ test_that("a year that is two seams at once is gated once", {
     gate_seams(1902L, "source_switch", area_code = 700L),
     gate_seams(1902L, "coverage_change", area_code = 700L)
   )
-  out <- whep:::seam_gate(gate_wide_shares(), seams)
+  out <- whep::seam_gate(gate_wide_shares(), seams)
 
   expect_equal(nrow(out$tier_b), 12L)
   expect_equal(
@@ -740,7 +736,7 @@ test_that("unjudgeable pairs are named, never counted as passes", {
       )
     ) |>
     dplyr::filter(!(year == 1899L & level_polity_code == "U03"))
-  out <- whep:::seam_gate(shares, gate_seams(area_code = 700L))
+  out <- whep::seam_gate(shares, gate_seams(area_code = 700L))
 
   status <- dplyr::select(out$tier_b, level_polity_code, status)
   expect_equal(status$status[status$level_polity_code == "U01"], "na_share")
@@ -754,7 +750,7 @@ test_that("unjudgeable pairs are named, never counted as passes", {
 
 test_that("a reference too small to have a Q95 is refused, not judged", {
   shares <- dplyr::filter(gate_wide_shares(), year <= 1902L)
-  out <- whep:::seam_gate(
+  out <- whep::seam_gate(
     shares,
     gate_seams(1902L, "source_switch", area_code = 700L)
   )
@@ -770,8 +766,8 @@ test_that("a reference too small to have a Q95 is refused, not judged", {
 
 test_that("gated pairs are held out of their own reference", {
   shares <- gate_wide_shares()
-  one <- whep:::seam_gate(shares, gate_seams(area_code = 700L))
-  two <- whep:::seam_gate(
+  one <- whep::seam_gate(shares, gate_seams(area_code = 700L))
+  two <- whep::seam_gate(
     shares,
     dplyr::bind_rows(
       gate_seams(area_code = 700L),
@@ -818,8 +814,8 @@ test_that("tier B cannot tell two opposite extent proxies apart", {
   expect_lt(min(ratio$share_wrong / ratio$share_right), 0.5)
   expect_gt(max(ratio$share_wrong / ratio$share_right), 1.6)
 
-  ga <- whep:::seam_gate(a, seams)
-  gb <- whep:::seam_gate(b, seams)
+  ga <- whep::seam_gate(a, seams)
+  gb <- whep::seam_gate(b, seams)
   expect_equal(unique(ga$tier_b$n_beyond), 0L)
   expect_equal(unique(gb$tier_b$n_beyond), 0L)
   # The seam step is a single year of smooth extent change; the
@@ -838,12 +834,12 @@ test_that("the hold-out separates the two histories tier B cannot", {
   observed <- gate_noisy_observed(right)
   seams <- gate_seams(area_code = 700L)
 
-  ga <- whep:::seam_gate(
+  ga <- whep::seam_gate(
     gate_trend_backcast(right, observed),
     seams,
     holdout = list(extent = right)
   )
-  gb <- whep:::seam_gate(
+  gb <- whep::seam_gate(
     gate_trend_backcast(wrong, observed),
     seams,
     holdout = list(extent = wrong)
@@ -894,15 +890,15 @@ test_that("a hold-out shallower than the error says nothing, and says so", {
   wrong <- gate_trend_extent(-1)
   observed <- gate_noisy_observed(right)
   seams <- gate_seams(area_code = 700L)
-  shallow <- whep:::seam_gate_tolerances(holdout_k = 3L)
+  shallow <- whep::seam_gate_tolerances(holdout_k = 3L)
 
-  ga <- whep:::seam_gate(
+  ga <- whep::seam_gate(
     gate_trend_backcast(right, observed),
     seams,
     holdout = list(extent = right),
     tolerances = shallow
   )
-  gb <- whep:::seam_gate(
+  gb <- whep::seam_gate(
     gate_trend_backcast(wrong, observed),
     seams,
     holdout = list(extent = wrong),
@@ -922,12 +918,12 @@ test_that("the hold-out band counts units, not pairs", {
   # are right.
   right <- gate_trend_extent(1)
   observed <- gate_noisy_observed(right)
-  out <- whep:::seam_gate(
+  out <- whep::seam_gate(
     gate_trend_backcast(right, observed),
     gate_seams(area_code = 700L),
     holdout = list(extent = right)
   )
-  tol <- whep:::seam_gate_tolerances()
+  tol <- whep::seam_gate_tolerances()
 
   expect_equal(unique(out$tier_b_holdout$n_gated), 120L)
   expect_equal(unique(out$tier_b_holdout$n_units_gated), 12L)
@@ -944,12 +940,12 @@ test_that("the hold-out holds its own window out of the reference", {
   shares <- gate_trend_backcast(right, observed)
   seams <- gate_seams(area_code = 700L)
 
-  ten <- whep:::seam_gate(shares, seams, holdout = list(extent = right))
-  twelve <- whep:::seam_gate(
+  ten <- whep::seam_gate(shares, seams, holdout = list(extent = right))
+  twelve <- whep::seam_gate(
     shares,
     seams,
     holdout = list(extent = right),
-    tolerances = whep:::seam_gate_tolerances(holdout_k = 12L)
+    tolerances = whep::seam_gate_tolerances(holdout_k = 12L)
   )
 
   # Observed 1900:1930. With the anchor at 1910 the reference is the 20
@@ -962,7 +958,7 @@ test_that("a series too short to withhold is not applicable, not a pass", {
   right <- gate_trend_extent(1)
   observed <- gate_noisy_observed(right, t0 = 1925L)
   shares <- gate_trend_backcast(right, observed)
-  out <- whep:::seam_gate(
+  out <- whep::seam_gate(
     shares,
     gate_seams(1925L, area_code = 700L),
     holdout = list(extent = right)
@@ -982,7 +978,7 @@ test_that("a series too short to withhold is not applicable, not a pass", {
 test_that("without an extent the start seam is left with no evidence", {
   right <- gate_trend_extent(1)
   observed <- gate_noisy_observed(right)
-  out <- whep:::seam_gate(
+  out <- whep::seam_gate(
     gate_trend_backcast(right, observed),
     gate_seams(area_code = 700L)
   )
@@ -1000,7 +996,7 @@ test_that("without an extent the start seam is left with no evidence", {
 test_that("a series with no start seam is not the hold-out's business", {
   right <- gate_trend_extent(1)
   observed <- gate_noisy_observed(right)
-  out <- whep:::seam_gate(
+  out <- whep::seam_gate(
     gate_trend_backcast(right, observed),
     gate_seams(1905L, "source_switch", area_code = 700L),
     holdout = list(extent = right)
@@ -1018,15 +1014,15 @@ test_that("the hold-out refuses to be handed its own anchor", {
   seams <- gate_seams(area_code = 700L)
 
   expect_error(
-    whep:::seam_gate(shares, seams, holdout = list(args = list())),
+    whep::seam_gate(shares, seams, holdout = list(args = list())),
     "must be a list with an"
   )
   expect_error(
-    whep:::seam_gate(shares, seams, holdout = list(extent = right, k = 3)),
+    whep::seam_gate(shares, seams, holdout = list(extent = right, k = 3)),
     "unknown element"
   )
   expect_error(
-    whep:::seam_gate(
+    whep::seam_gate(
       shares,
       seams,
       holdout = list(extent = dplyr::select(right, -"extent_ha"))
@@ -1034,7 +1030,7 @@ test_that("the hold-out refuses to be handed its own anchor", {
     "missing column"
   )
   expect_error(
-    whep:::seam_gate(
+    whep::seam_gate(
       shares,
       seams,
       holdout = list(extent = right, args = list(seam = "mine"))
@@ -1044,7 +1040,7 @@ test_that("the hold-out refuses to be handed its own anchor", {
   # The back-cast reads two provenance columns the gate's own contract
   # does not ask for; without them the leg cannot run at all.
   expect_error(
-    whep:::seam_gate(
+    whep::seam_gate(
       dplyr::select(shares, -"indicator_used"),
       seams,
       holdout = list(extent = right)
@@ -1061,7 +1057,7 @@ test_that("an override that does not take is unscored, not a pass", {
   # very years it was supposed to withhold.
   right <- gate_trend_extent(1)
   observed <- gate_noisy_observed(right)
-  out <- whep:::seam_gate(
+  out <- whep::seam_gate(
     gate_trend_backcast(right, observed),
     gate_seams(area_code = 700L),
     holdout = list(
@@ -1082,7 +1078,7 @@ test_that("the hold-out passes its settings to the back-cast", {
   # unscored rather than as a pass.
   right <- gate_trend_extent(1)
   observed <- gate_noisy_observed(right)
-  out <- whep:::seam_gate(
+  out <- whep::seam_gate(
     gate_trend_backcast(right, observed),
     gate_seams(area_code = 700L),
     holdout = list(
@@ -1120,7 +1116,7 @@ test_that("moving t0 moves treatment, and the gate says which", {
 
   # The gate reads t0 off the table, so it sees the move against a seam
   # list that still says 1900.
-  gated <- whep:::seam_gate(late, gate_seams())
+  gated <- whep::seam_gate(late, gate_seams())
   expect_equal(gated$tier_a$t0, 1905L)
   expect_equal(gated$tier_a$seam_start_year, 1900L)
   expect_equal(gated$tier_a$reason, "anchor_not_seam_start")
@@ -1148,12 +1144,12 @@ test_that("a t0 at the first fixture year is a no-op the gate reads", {
       "share",
       "treatment_year"
     )
-  full <- whep:::backcast_admin_shares(every_year, .seam1890_extent())$shares
+  full <- whep::backcast_admin_shares(every_year, .seam1890_extent())$shares
 
   expect_equal(nrow(full), nrow(every_year))
   expect_true(all(full$treatment == "observed"))
 
-  out <- whep:::seam_gate(full, gate_seams(seam_year = first))
+  out <- whep::seam_gate(full, gate_seams(seam_year = first))
   expect_equal(out$tier_a$t0, first)
   expect_true(out$tier_a$pass)
   # The seam is the first year there is, so it has no pair to score:
@@ -1169,14 +1165,14 @@ test_that("a t0 at the first fixture year is a no-op the gate reads", {
 # --- tier C -------------------------------------------------------------------
 
 test_that("tier C is unevaluated without cells", {
-  out <- whep:::seam_gate(gate_backcast_1890(), gate_seams())
+  out <- whep::seam_gate(gate_backcast_1890(), gate_seams())
 
   expect_equal(nrow(out$tier_c), 0L)
   expect_true(is.na(out$verdict[["tier_c"]]))
 })
 
 test_that("tier C passes a smooth cell table", {
-  out <- whep:::seam_gate(
+  out <- whep::seam_gate(
     gate_backcast_1890(),
     gate_seams(),
     cells = gate_cells()
@@ -1202,7 +1198,7 @@ test_that("tier C fails a seam pair that flags where its neighbours do not", {
         rainfed_ha
       )
     )
-  out <- whep:::seam_gate(gate_backcast_1890(), gate_seams(), cells = cells)
+  out <- whep::seam_gate(gate_backcast_1890(), gate_seams(), cells = cells)
 
   expect_equal(out$tier_c$n_flag_prev, 0L)
   expect_equal(out$tier_c$n_flag_next, 0L)
@@ -1219,7 +1215,7 @@ test_that("tier C says when it had no regime column to check", {
   # passed while saying nothing about it would read as evidence that no
   # regime flipped: the report says how many gates are in that state.
   expect_message(
-    out <- whep:::seam_gate(
+    out <- whep::seam_gate(
       gate_backcast_1890(),
       gate_seams(),
       cells = gate_cells()
@@ -1233,7 +1229,7 @@ test_that("tier C says when it had no regime column to check", {
   expect_true(out$tier_c$pass)
 
   expect_message(
-    whep:::seam_gate(
+    whep::seam_gate(
       gate_backcast_1890(),
       gate_seams(),
       cells = gate_cells(regime = function(cell, year) "type_aware")
@@ -1250,8 +1246,8 @@ test_that("tier C fails a regime flip on its own", {
     }
   )
 
-  ok <- whep:::seam_gate(gate_backcast_1890(), gate_seams(), cells = steady)
-  bad <- whep:::seam_gate(gate_backcast_1890(), gate_seams(), cells = flipped)
+  ok <- whep::seam_gate(gate_backcast_1890(), gate_seams(), cells = steady)
+  bad <- whep::seam_gate(gate_backcast_1890(), gate_seams(), cells = flipped)
 
   expect_true(ok$tier_c$regime_checked)
   expect_equal(ok$tier_c$n_regime_mismatch, 0L)
@@ -1278,16 +1274,16 @@ test_that("tier C drops cells under the hectare floor before scanning", {
   )
   cells <- dplyr::bind_rows(gate_cells(), tiny)
 
-  floored <- whep:::seam_gate(
+  floored <- whep::seam_gate(
     gate_backcast_1890(),
     gate_seams(),
     cells = cells
   )
-  raised <- whep:::seam_gate(
+  raised <- whep::seam_gate(
     gate_backcast_1890(),
     gate_seams(),
     cells = cells,
-    tolerances = whep:::seam_gate_tolerances(cell_min_ha = 1)
+    tolerances = whep::seam_gate_tolerances(cell_min_ha = 1)
   )
 
   expect_equal(floored$tier_c$n_series_seam, 6L)
@@ -1299,7 +1295,7 @@ test_that("tier C drops cells under the hectare floor before scanning", {
 test_that("tier C scans exactly the three pairs of each seam", {
   # Cells reach 1901, so (t0, t0+1) is scannable; drop 1897 and the
   # (t0-2, t0-1) pair still is, because it needs 1898 and 1899 only.
-  out <- whep:::seam_gate(
+  out <- whep::seam_gate(
     gate_backcast_1890(),
     gate_seams(),
     cells = gate_cells(years = 1898:1901)
@@ -1312,7 +1308,7 @@ test_that("tier C scans exactly the three pairs of each seam", {
 
   # With no year after t0 the next pair cannot be scanned and the
   # neighbour mean falls back to the one pair that could be.
-  short <- whep:::seam_gate(
+  short <- whep::seam_gate(
     gate_backcast_1890(),
     gate_seams(),
     cells = gate_cells(years = 1898:1900)
@@ -1322,7 +1318,7 @@ test_that("tier C scans exactly the three pairs of each seam", {
   expect_equal(short$tier_c$neighbour_rate, short$tier_c$flag_rate_prev)
 
   # With no neighbour at all the gate reports itself unevaluable.
-  none <- whep:::seam_gate(
+  none <- whep::seam_gate(
     gate_backcast_1890(),
     gate_seams(),
     cells = gate_cells(years = 1899:1900)
@@ -1342,7 +1338,7 @@ test_that("tier C says so when it drops a cell row it cannot use", {
       )
     )
   expect_warning(
-    out <- whep:::seam_gate(gate_backcast_1890(), gate_seams(), cells = holed),
+    out <- whep::seam_gate(gate_backcast_1890(), gate_seams(), cells = holed),
     "harvested area is missing"
   )
   # The dropped row leaves its series with only one of the seam pair's
@@ -1357,7 +1353,7 @@ test_that("tier C keys on the compartment, so one cell's units differ", {
     dplyr::mutate(base, level_polity_code = "A1"),
     dplyr::mutate(base, level_polity_code = "A2")
   )
-  out <- whep:::seam_gate(gate_backcast_1890(), gate_seams(), cells = split)
+  out <- whep::seam_gate(gate_backcast_1890(), gate_seams(), cells = split)
 
   # Four compartment series, not two: the same (lon, lat) held by two
   # units is two series.
@@ -1370,19 +1366,19 @@ test_that("seam_gate refuses malformed input but never a failed gate", {
   shares <- gate_backcast_1890()
 
   expect_error(
-    whep:::seam_gate(dplyr::select(shares, -"share"), gate_seams()),
+    whep::seam_gate(dplyr::select(shares, -"share"), gate_seams()),
     "missing column"
   )
   expect_error(
-    whep:::seam_gate(shares, dplyr::select(gate_seams(), -"seam_kind")),
+    whep::seam_gate(shares, dplyr::select(gate_seams(), -"seam_kind")),
     "missing column"
   )
   expect_error(
-    whep:::seam_gate(dplyr::bind_rows(shares, shares), gate_seams()),
+    whep::seam_gate(dplyr::bind_rows(shares, shares), gate_seams()),
     "repeats"
   )
   expect_error(
-    whep:::seam_gate(
+    whep::seam_gate(
       shares,
       gate_seams(),
       cells = dplyr::select(gate_cells(), -"rainfed_ha")
@@ -1392,7 +1388,7 @@ test_that("seam_gate refuses malformed input but never a failed gate", {
 
   # A failing gate is a return value, not a condition.
   failing <- expect_no_error(
-    whep:::seam_gate(
+    whep::seam_gate(
       gate_inject_step(gate_wide_shares(t0 = 1890L), t0 = 1902L),
       gate_seams(1902L, "source_switch", area_code = 700L)
     )
@@ -1406,36 +1402,38 @@ test_that("a seam naming a series the shares do not carry is refused", {
   # The whole seam list from another run: every tier evaluates nothing
   # and the gate used to pronounce the run passed.
   expect_error(
-    whep:::seam_gate(shares, gate_seams(area_code = 901L)),
+    whep::seam_gate(shares, gate_seams(area_code = 901L)),
     class = "whep_seam_gate_seams_unmatched"
   )
   # The realistic shape is partial: most seams match, one names a series
-  # the table does not carry and so is gated by nothing.
+  # the table does not carry and so is gated by nothing (area_code 902L
+  # resolves at Boundary 1 to RASI-1850-2025).
   expect_error(
-    whep:::seam_gate(
+    whep::seam_gate(
       shares,
       dplyr::bind_rows(gate_seams(), gate_seams(area_code = 902L))
     ),
-    "902"
+    "RASI-1850-2025",
+    class = "whep_seam_gate_seams_unmatched"
   )
   # A seam for an item the share table does not carry is the same
   # mismatch, on a key the container code cannot show.
   expect_error(
-    whep:::seam_gate(shares, gate_seams(item_prod_code = 44L)),
+    whep::seam_gate(shares, gate_seams(item_prod_code = 44L)),
     class = "whep_seam_gate_seams_unmatched"
   )
 
   # A matched pair is untouched, and so is the documented tier-C-only
   # call, which passes a zero-row share table on purpose.
-  expect_no_error(whep:::seam_gate(shares, gate_seams()))
+  expect_no_error(whep::seam_gate(shares, gate_seams()))
   expect_no_error(
-    whep:::seam_gate(shares[0, ], gate_seams(), cells = gate_cells())
+    whep::seam_gate(shares[0, ], gate_seams(), cells = gate_cells())
   )
 })
 
 test_that("the gate reports a summary and returns five elements", {
   expect_message(
-    out <- whep:::seam_gate(gate_wide_shares(), gate_seams(area_code = 700L)),
+    out <- whep::seam_gate(gate_wide_shares(), gate_seams(area_code = 700L)),
     "seam_gate"
   )
   expect_setequal(
@@ -1451,7 +1449,7 @@ test_that("the gate reports a summary and returns five elements", {
 
 test_that("an empty seam list leaves every tier's shape intact", {
   empty <- gate_seams()[0, ]
-  out <- whep:::seam_gate(gate_backcast_1890(), empty)
+  out <- whep::seam_gate(gate_backcast_1890(), empty)
 
   expect_equal(nrow(out$tier_b), 0L)
   expect_equal(nrow(out$tier_b_holdout), 0L)
@@ -1534,11 +1532,89 @@ test_that("the shared 1890 back-cast is the one a fresh build gives", {
   observed <- gate_noisy_observed(right)
   expect_identical(
     gate_trend_backcast(right, observed),
-    whep:::backcast_admin_shares(observed, right)$shares
+    whep::backcast_admin_shares(observed, right)$shares
   )
   expect_identical(
     gate_trend_backcast(wrong, observed),
-    whep:::backcast_admin_shares(observed, wrong)$shares
+    whep::backcast_admin_shares(observed, wrong)$shares
   )
   expect_gte(length(gate_cache$trend), 2L)
+})
+
+# --- Native polity_code execution and parity (Policy 11, #1674) ---------------
+
+test_that("seam_gate runs natively on polity_code across all tiers with parity", {
+  extent_legacy <- gate_trend_extent(1, area_code = 203L)
+  observed_legacy <- gate_noisy_observed(extent_legacy)
+  shares_legacy <- gate_trend_backcast(extent_legacy, observed_legacy)
+  seams_legacy <- dplyr::bind_rows(
+    gate_seams(1900L, "start", area_code = 203L),
+    gate_seams(1915L, "source_switch", area_code = 203L)
+  )
+  cells_legacy <- gate_cells(years = 1898:1917, area_code = 203L)
+
+  to_polity <- function(tbl) {
+    tbl |>
+      dplyr::mutate(polity_code = "ESP-1800-2025") |>
+      dplyr::select(-"area_code")
+  }
+  shares_polity <- to_polity(shares_legacy)
+  seams_polity <- to_polity(seams_legacy)
+  cells_polity <- to_polity(cells_legacy)
+  extent_polity <- to_polity(extent_legacy)
+
+  out_polity <- suppressMessages(whep::seam_gate(
+    shares_polity,
+    seams_polity,
+    cells = cells_polity,
+    holdout = list(extent = extent_polity)
+  ))
+  out_legacy <- suppressMessages(whep::seam_gate(
+    shares_legacy,
+    seams_legacy,
+    cells = cells_legacy,
+    holdout = list(extent = extent_legacy)
+  ))
+
+  for (tier_nm in c("tier_a", "tier_b", "tier_b_holdout", "tier_c")) {
+    expect_false("area_code" %in% names(out_polity[[tier_nm]]))
+    expect_true("polity_code" %in% names(out_polity[[tier_nm]]))
+    expect_identical(
+      unique(out_polity[[tier_nm]]$polity_code),
+      "ESP-1800-2025"
+    )
+  }
+  expect_identical(out_polity$verdict, out_legacy$verdict)
+  expect_equal(out_polity$tier_a, out_legacy$tier_a, tolerance = 1e-12)
+  expect_equal(out_polity$tier_b, out_legacy$tier_b, tolerance = 1e-12)
+  expect_equal(
+    out_polity$tier_b_holdout,
+    out_legacy$tier_b_holdout,
+    tolerance = 1e-12
+  )
+  expect_equal(out_polity$tier_c, out_legacy$tier_c, tolerance = 1e-12)
+  expect_equal(out_polity$tier_a$share_sum, 1, tolerance = 1e-12)
+  expect_true(out_polity$verdict[["overall"]])
+})
+
+test_that("seam_gate aborts on unmatched polity_code seams or missing key", {
+  shares_polity <- gate_backcast_1890() |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-"area_code")
+  seams_bad <- gate_seams() |>
+    dplyr::mutate(polity_code = "FRA-1945-2025") |>
+    dplyr::select(-"area_code")
+
+  expect_error(
+    whep::seam_gate(shares_polity, seams_bad),
+    "FRA-1945-2025",
+    class = "whep_seam_gate_seams_unmatched"
+  )
+  expect_error(
+    whep::seam_gate(
+      dplyr::select(shares_polity, -"polity_code"),
+      seams_bad
+    ),
+    class = "whep_missing_polity_key"
+  )
 })

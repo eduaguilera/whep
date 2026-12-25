@@ -1,9 +1,5 @@
 # Tests for R/admin_shares_seam.R (plan T28, the seam back-cast core).
 #
-# The three new functions are reached through `whep:::` rather than
-# `whep::`: roxygen has not run on this branch yet, so they are not in
-# NAMESPACE, and the dispatcher's documentation pass exports them.
-#
 # Fixtures: `helper_level1_grid.R` (T37) for the main path and
 # `helper_seam_1890.R` for the reduction and seam-agnosticism proofs
 # T29 reuses.
@@ -31,7 +27,7 @@ seam_tilted_cropland <- function() {
 }
 
 seam_extent_a <- function(cropland = seam_tilted_cropland()) {
-  whep:::aggregate_unit_extent(cropland, seam_grid_a(), "cropland_ha")
+  whep::aggregate_unit_extent(cropland, seam_grid_a(), "cropland_ha")
 }
 
 # A minimal shares table: one container, one item, the binding indicator.
@@ -115,7 +111,7 @@ test_that("the livestock proxy classes are expressible as quantities", {
   pasture <- .level1_gridded_pasture()
 
   # `pasture` class: pasture_ha + rangeland_ha (spatialize_livestock.R).
-  ext_pasture <- whep:::aggregate_unit_extent(
+  ext_pasture <- whep::aggregate_unit_extent(
     pasture,
     grid,
     c("pasture_ha", "rangeland_ha")
@@ -126,7 +122,7 @@ test_that("the livestock proxy classes are expressible as quantities", {
   expect_equal(unique(ext_pasture$extent_basis), "pasture_ha+rangeland_ha")
 
   # `rangeland` class: rangeland_ha alone.
-  ext_range <- whep:::aggregate_unit_extent(pasture, grid, "rangeland_ha")
+  ext_range <- whep::aggregate_unit_extent(pasture, grid, "rangeland_ha")
   expect_equal(
     ext_range |>
       dplyr::filter(level_polity_code == "A-A1-1900-2100", year == 1975L) |>
@@ -150,7 +146,7 @@ test_that("a weighted lookup expresses the mixed class and per-item bases", {
     "other",        "cropland_ha",  0.5
   )
 
-  extent <- whep:::aggregate_unit_extent(
+  extent <- whep::aggregate_unit_extent(
     wide,
     grid,
     lookup,
@@ -192,7 +188,7 @@ test_that("a gridded key column becomes an extent key", {
     ) |>
     dplyr::select(lon, lat, year, luh2_type, type_ha)
 
-  extent <- whep:::aggregate_unit_extent(
+  extent <- whep::aggregate_unit_extent(
     typed,
     seam_grid_a(),
     "type_ha",
@@ -212,7 +208,7 @@ test_that("a gridded key column becomes an extent key", {
 })
 
 test_that("the residual unit is the container minus its units", {
-  extent <- whep:::aggregate_unit_extent(
+  extent <- whep::aggregate_unit_extent(
     .level1_gridded_cropland(),
     seam_grid_a(),
     "cropland_ha",
@@ -231,7 +227,7 @@ test_that("the residual unit is the container minus its units", {
 
 test_that("a residual without container fractions aborts", {
   expect_error(
-    whep:::aggregate_unit_extent(
+    whep::aggregate_unit_extent(
       .level1_gridded_cropland(),
       seam_grid_a(),
       "cropland_ha",
@@ -243,7 +239,7 @@ test_that("a residual without container fractions aborts", {
 
 test_that("a residual code that names a real unit aborts", {
   expect_error(
-    whep:::aggregate_unit_extent(
+    whep::aggregate_unit_extent(
       .level1_gridded_cropland(),
       seam_grid_a(),
       "cropland_ha",
@@ -257,7 +253,7 @@ test_that("a residual code that names a real unit aborts", {
 test_that("duplicate compartments and missing quantities abort", {
   doubled <- dplyr::bind_rows(seam_grid_a(), seam_grid_a()[1, ])
   expect_error(
-    whep:::aggregate_unit_extent(
+    whep::aggregate_unit_extent(
       .level1_gridded_cropland(),
       doubled,
       "cropland_ha"
@@ -268,14 +264,14 @@ test_that("duplicate compartments and missing quantities abort", {
   holed <- .level1_gridded_cropland()
   holed$cropland_ha[1] <- NA_real_
   expect_error(
-    whep:::aggregate_unit_extent(holed, seam_grid_a(), "cropland_ha"),
+    whep::aggregate_unit_extent(holed, seam_grid_a(), "cropland_ha"),
     "missing value"
   )
 })
 
 test_that("an unknown quantity column aborts naming it", {
   expect_error(
-    whep:::aggregate_unit_extent(
+    whep::aggregate_unit_extent(
       .level1_gridded_cropland(),
       seam_grid_a(),
       "grassland_ha"
@@ -292,7 +288,7 @@ test_that("an isolated extent collapse is flagged, extent_basis aside", {
     1900:1903,
     c(1000, 1010, 5, 1020)
   )
-  flags <- whep:::check_extent_jumps(extent)
+  flags <- whep::check_extent_jumps(extent)
 
   expect_equal(flags$year, c(1902L, 1903L))
   expect_false("extent_basis" %in% names(flags))
@@ -306,7 +302,7 @@ test_that("an isolated extent collapse is flagged, extent_basis aside", {
 
 test_that("a smooth extent is not flagged", {
   extent <- seam_extent(rep("Z1", 4), 1900:1903, c(1000, 1010, 1020, 1030))
-  expect_equal(nrow(whep:::check_extent_jumps(extent)), 0L)
+  expect_equal(nrow(whep::check_extent_jumps(extent)), 0L)
 })
 
 # --- backcast_admin_shares: the main path -------------------------------------
@@ -315,7 +311,7 @@ test_that("an empty back-cast window is a no-op on the observed rows", {
   # t0 resolves to 1974, the extent's first year, so there is nothing
   # before the seam. Every observed row must survive untouched.
   shares <- .level1_admin_shares()
-  out <- whep:::backcast_admin_shares(shares, seam_extent_a())
+  out <- whep::backcast_admin_shares(shares, seam_extent_a())
 
   observed <- dplyr::filter(out$shares, treatment == "observed")
   expect_equal(nrow(observed), nrow(shares))
@@ -335,7 +331,7 @@ test_that("the T37 fixture back-casts 1974 on t0 = 1975 geometry", {
     item_prod_code = c(15L, 44L),
     t0 = 1975L
   )
-  out <- whep:::backcast_admin_shares(shares, extent, seam = seam)
+  out <- whep::backcast_admin_shares(shares, extent, seam = seam)
 
   back <- out$shares |>
     dplyr::filter(year == 1974L, item_prod_code == 15L) |>
@@ -375,7 +371,7 @@ test_that("the superseded observations of a seam override are counted", {
     item_prod_code = c(15L, 44L),
     t0 = 1976L
   )
-  out <- whep:::backcast_admin_shares(shares, seam_extent_a(), seam = seam)
+  out <- whep::backcast_admin_shares(shares, seam_extent_a(), seam = seam)
 
   # 1974 (A1 only, both items) and 1975 (both units, both items) sit
   # below t0 = 1976: 2 + 4 = 6 observed rows superseded.
@@ -392,7 +388,7 @@ test_that("shares sum to 1 per container, item and back-cast year", {
     item_prod_code = c(15L, 44L),
     t0 = 1975L
   )
-  out <- whep:::backcast_admin_shares(
+  out <- whep::backcast_admin_shares(
     .level1_admin_shares(),
     seam_extent_a(),
     seam = seam
@@ -412,7 +408,7 @@ test_that("the observed subset still conforms to the T33 contract", {
     item_prod_code = c(15L, 44L),
     t0 = 1975L
   )
-  out <- whep:::backcast_admin_shares(
+  out <- whep::backcast_admin_shares(
     .level1_admin_shares(),
     seam_extent_a(),
     seam = seam
@@ -435,7 +431,7 @@ test_that("the observed subset still conforms to the T33 contract", {
 # --- Tier A identity, reduction and seam-agnosticism --------------------------
 
 test_that("at t0 the back-cast equals the observed shares exactly", {
-  out <- whep:::backcast_admin_shares(
+  out <- whep::backcast_admin_shares(
     .seam1890_shares(),
     .seam1890_extent()
   )
@@ -451,7 +447,7 @@ test_that("at t0 the back-cast equals the observed shares exactly", {
 })
 
 test_that("shares proportional to the extent reduce to the LUH2 vector", {
-  out <- whep:::backcast_admin_shares(
+  out <- whep::backcast_admin_shares(
     .seam1890_shares(),
     .seam1890_extent()
   )
@@ -469,8 +465,8 @@ test_that("shares proportional to the extent reduce to the LUH2 vector", {
 test_that("moving t0 moves treatment, not the shares", {
   shares <- .seam1890_shares()
   extent <- .seam1890_extent()
-  early <- whep:::backcast_admin_shares(shares, extent)
-  late <- whep:::backcast_admin_shares(
+  early <- whep::backcast_admin_shares(shares, extent)
+  late <- whep::backcast_admin_shares(
     shares,
     extent,
     seam = tibble::tibble(area_code = 910L, item_prod_code = 15L, t0 = 1905L)
@@ -494,7 +490,7 @@ test_that("moving t0 moves treatment, not the shares", {
 })
 
 test_that("the chained fill and the plan's direct ratio agree", {
-  out <- whep:::backcast_admin_shares(
+  out <- whep::backcast_admin_shares(
     .seam1890_shares(),
     .seam1890_extent()
   )
@@ -539,7 +535,7 @@ test_that("case (a) holds a zero-extent t0 share outside the renormalisation", {
     rep(1900:1902, times = 3),
     c(50, 50, 0, 100, 130, 160, 100, 100, 100)
   )
-  out <- whep:::backcast_admin_shares(shares, extent)
+  out <- whep::backcast_admin_shares(shares, extent)
 
   expect_equal(seam_count(out, "zero_extent_t0_held"), 1L)
   expect_equal(seam_share_at(out, "Z", 1900L), 0.2)
@@ -571,7 +567,7 @@ test_that("case (b) zeroes a zero-extent year and gives its mass away", {
     rep(1900:1902, times = 2),
     c(0, 100, 150, 100, 100, 100)
   )
-  out <- whep:::backcast_admin_shares(shares, extent)
+  out <- whep::backcast_admin_shares(shares, extent)
 
   expect_equal(seam_count(out, "zero_extent_year_zeroed"), 1L)
   expect_equal(seam_share_at(out, "P", 1900L), 0)
@@ -593,7 +589,7 @@ test_that("a zero year later in the chain still yields the plan's ratio", {
     rep(1900:1902, times = 2),
     c(150, 0, 200, 100, 100, 100)
   )
-  out <- whep:::backcast_admin_shares(shares, extent)
+  out <- whep::backcast_admin_shares(shares, extent)
 
   expect_equal(seam_count(out, "direct_ratio_repair"), 1L)
   expect_equal(seam_count(out, "zero_extent_year_zeroed"), 1L)
@@ -612,7 +608,7 @@ test_that("case (c) refuses a year whose whole unit set has no extent", {
     rep(1900:1902, times = 2),
     c(0, 100, 150, 0, 100, 100)
   )
-  out <- whep:::backcast_admin_shares(shares, extent)
+  out <- whep::backcast_admin_shares(shares, extent)
 
   expect_equal(seam_count(out, "zero_sum_year_refused"), 1L)
   expect_equal(seam_count(out, "zero_extent_year_zeroed"), 2L)
@@ -629,7 +625,7 @@ test_that("case (d) contributes nothing and is counted", {
     rep(1900:1902, times = 2),
     c(10, 10, 0, 100, 100, 100)
   )
-  out <- whep:::backcast_admin_shares(shares, extent)
+  out <- whep::backcast_admin_shares(shares, extent)
 
   expect_equal(seam_count(out, "zero_extent_t0_no_share"), 1L)
   expect_equal(seam_count(out, "zero_extent_t0_held"), 0L)
@@ -639,7 +635,7 @@ test_that("case (d) contributes nothing and is counted", {
 })
 
 test_that("every diagnostic in the vocabulary has a counter row", {
-  out <- whep:::backcast_admin_shares(
+  out <- whep::backcast_admin_shares(
     .seam1890_shares(),
     .seam1890_extent()
   )
@@ -650,7 +646,7 @@ test_that("every diagnostic in the vocabulary has a counter row", {
   # The same identity where the diagnostics are not empty: a diagnostic
   # name outside the vocabulary would be dropped by the counter join and
   # would show up here as a shortfall.
-  noisy <- whep:::backcast_admin_shares(
+  noisy <- whep::backcast_admin_shares(
     seam_shares(c("Z", "Y"), rep(1902L, 2), c(0.2, 0.8)),
     seam_extent(
       rep(c("Z", "Y"), each = 3),
@@ -678,7 +674,7 @@ test_that("a residual unit is renormalised with the reporting units", {
     rep(1900:1902, times = 3),
     c(100, 100, 100, 200, 200, 200, 100, 140, 200)
   )
-  out <- whep:::backcast_admin_shares(shares, extent)
+  out <- whep::backcast_admin_shares(shares, extent)
 
   # The residual's own extent shrinks fastest going back, so its share
   # falls and the reporting units take the mass.
@@ -708,7 +704,7 @@ test_that("interior and trailing gaps are refused and counted", {
     rep(1900:1904, times = 2),
     rep(100, 10)
   )
-  out <- whep:::backcast_admin_shares(shares, extent)
+  out <- whep::backcast_admin_shares(shares, extent)
 
   # 1902 sits between two observed years; 1904 after the last one.
   expect_equal(seam_count(out, "interior_gap_refused"), 2L)
@@ -725,7 +721,7 @@ test_that("max_gap bounds the back-cast run and max_gap_linear is inert", {
     rep(1900:1904, times = 2),
     rep(100, 10)
   )
-  bounded <- whep:::backcast_admin_shares(
+  bounded <- whep::backcast_admin_shares(
     shares,
     extent,
     settings = list(max_gap = 2)
@@ -739,12 +735,12 @@ test_that("max_gap bounds the back-cast run and max_gap_linear is inert", {
   expect_equal(bounded$settings$max_gap, 2)
 
   # `max_gap_linear` cannot bite while the window ends at t0.
-  a <- whep:::backcast_admin_shares(
+  a <- whep::backcast_admin_shares(
     shares,
     extent,
     settings = list(max_gap_linear = 0)
   )
-  b <- whep:::backcast_admin_shares(
+  b <- whep::backcast_admin_shares(
     shares,
     extent,
     settings = list(max_gap_linear = 3)
@@ -764,7 +760,7 @@ test_that("a t0 beyond the extent uses the clamped slice", {
     rep(1900:1902, times = 2),
     c(100, 150, 200, 100, 100, 100)
   )
-  out <- whep:::backcast_admin_shares(shares, extent)
+  out <- whep::backcast_admin_shares(shares, extent)
 
   expect_equal(seam_count(out, "luh2_clamped_t0"), 2L)
   produced <- dplyr::filter(out$shares, year <= 1902L)
@@ -787,7 +783,7 @@ test_that("a flagged extent refuses the series by default", {
     rep(1900:1903, times = 2),
     c(1000, 1010, 5, 1020, 100, 100, 100, 100)
   )
-  out <- whep:::backcast_admin_shares(shares, extent)
+  out <- whep::backcast_admin_shares(shares, extent)
 
   expect_gt(seam_count(out, "extent_jump_refused"), 0L)
   expect_equal(seam_count(out, "extent_jump_repaired"), 0L)
@@ -803,7 +799,7 @@ test_that("repair = TRUE mends an isolated collapse and back-casts on", {
     rep(1900:1903, times = 2),
     c(1000, 1010, 5, 1020, 100, 100, 100, 100)
   )
-  out <- whep:::backcast_admin_shares(
+  out <- whep::backcast_admin_shares(
     shares,
     extent,
     settings = list(repair = TRUE)
@@ -832,7 +828,7 @@ test_that("a series with no observed binding indicator is refused", {
     rep(1900:1902, times = 2),
     rep(100, 6)
   )
-  out <- whep:::backcast_admin_shares(shares, extent)
+  out <- whep::backcast_admin_shares(shares, extent)
 
   expect_equal(seam_count(out, "no_binding_anchor"), 1L)
   expect_equal(nrow(out$shares), 2L)
@@ -845,7 +841,7 @@ test_that("a seam t0 with no observation there is refused", {
     rep(1900:1902, times = 2),
     rep(100, 6)
   )
-  out <- whep:::backcast_admin_shares(
+  out <- whep::backcast_admin_shares(
     shares,
     extent,
     seam = tibble::tibble(area_code = 920L, item_prod_code = 15L, t0 = 1901L)
@@ -862,7 +858,7 @@ test_that("a unit unresolved at t0 refuses its whole series", {
     rep(1900:1902, times = 2),
     rep(100, 6)
   )
-  out <- whep:::backcast_admin_shares(shares, extent)
+  out <- whep::backcast_admin_shares(shares, extent)
 
   expect_equal(seam_count(out, "unresolved_unit_at_t0"), 1L)
   expect_equal(nrow(out$shares), 2L)
@@ -875,7 +871,7 @@ test_that("a unit-year without an extent row refuses that year", {
     c(1900:1902, 1901L, 1902L),
     c(100, 100, 100, 100, 100)
   )
-  out <- whep:::backcast_admin_shares(shares, extent)
+  out <- whep::backcast_admin_shares(shares, extent)
 
   expect_equal(seam_count(out, "missing_extent"), 1L)
   expect_equal(seam_count(out, "incomplete_unit_set"), 1L)
@@ -891,14 +887,14 @@ test_that("a bad zero_policy, repair or duplicated key aborts", {
   )
 
   expect_error(
-    whep:::backcast_admin_shares(
+    whep::backcast_admin_shares(
       shares,
       extent,
       settings = list(zero_policy = "hold_inside")
     )
   )
   expect_error(
-    whep:::backcast_admin_shares(
+    whep::backcast_admin_shares(
       shares,
       extent,
       settings = list(repair = NA)
@@ -909,7 +905,7 @@ test_that("a bad zero_policy, repair or duplicated key aborts", {
   # rather than be dropped, which is the one thing a bundle can lose that
   # eight formals could not.
   expect_error(
-    whep:::backcast_admin_shares(
+    whep::backcast_admin_shares(
       shares,
       extent,
       settings = list(max_gaps = 2)
@@ -917,29 +913,29 @@ test_that("a bad zero_policy, repair or duplicated key aborts", {
     "max_gaps"
   )
   expect_error(
-    whep:::backcast_admin_shares(shares, extent, settings = list(2)),
+    whep::backcast_admin_shares(shares, extent, settings = list(2)),
     "named list"
   )
   expect_error(
-    whep:::backcast_admin_shares(dplyr::bind_rows(shares, shares), extent),
+    whep::backcast_admin_shares(dplyr::bind_rows(shares, shares), extent),
     "row key"
   )
   expect_error(
-    whep:::backcast_admin_shares(
+    whep::backcast_admin_shares(
       dplyr::mutate(shares, treatment = "observed"),
       extent
     ),
     "treatment"
   )
   expect_error(
-    whep:::backcast_admin_shares(
+    whep::backcast_admin_shares(
       dplyr::mutate(shares, extent_ha = 1),
       extent
     ),
     "extent_ha"
   )
   expect_error(
-    whep:::backcast_admin_shares(shares, extent[0, ]),
+    whep::backcast_admin_shares(shares, extent[0, ]),
     "empty"
   )
 })
@@ -980,7 +976,7 @@ test_that("a non-binding indicator at t0 is not an anchor", {
     rep(1900:1902, times = 2),
     c(100, 150, 200, 100, 100, 100)
   )
-  out <- whep:::backcast_admin_shares(
+  out <- whep::backcast_admin_shares(
     dplyr::bind_rows(area, production),
     extent
   )
@@ -1009,7 +1005,7 @@ test_that("an extent keyed more finely than the shares aborts", {
     tidyr::crossing(luh2_type = c("c3ann", "c4ann"))
 
   expect_error(
-    whep:::backcast_admin_shares(shares, extent),
+    whep::backcast_admin_shares(shares, extent),
     "more than one"
   )
 })
@@ -1025,7 +1021,7 @@ test_that("an empty shares table and a one-year extent are no-ops", {
     share = double(),
     treatment_year = character()
   )
-  empty <- whep:::backcast_admin_shares(
+  empty <- whep::backcast_admin_shares(
     proto,
     seam_extent("U1", 1900L, 100)
   )
@@ -1037,7 +1033,7 @@ test_that("an empty shares table and a one-year extent are no-ops", {
   )
 
   # One year of extent, with t0 on it: nothing precedes the seam.
-  out <- whep:::backcast_admin_shares(
+  out <- whep::backcast_admin_shares(
     seam_shares(c("U1", "U2"), rep(1900L, 2), c(0.6, 0.4)),
     seam_extent(c("U1", "U2"), rep(1900L, 2), c(100, 200))
   )
@@ -1056,7 +1052,7 @@ test_that("a residual is refused where the units sit at two depths", {
       )
     )
   expect_error(
-    whep:::aggregate_unit_extent(
+    whep::aggregate_unit_extent(
       .level1_gridded_cropland(),
       mixed_depth,
       "cropland_ha",
@@ -1065,4 +1061,161 @@ test_that("a residual is refused where the units sit at two depths", {
     ),
     "different"
   )
+})
+
+# --- Policy 11: pure polity_code-only execution and numerical parity ----------
+
+test_that("aggregate_unit_extent runs on pure polity_code with exact parity", {
+  grid_legacy <- seam_grid_a()
+  grid_polity <- grid_legacy |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-area_code)
+  cfrac_legacy <- .level1_level0_shares()
+  cfrac_polity <- cfrac_legacy |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-area_code)
+  cropland <- seam_tilted_cropland()
+
+  ext_legacy <- whep::aggregate_unit_extent(
+    cropland,
+    grid_legacy,
+    "cropland_ha",
+    container_frac = cfrac_legacy,
+    residual_code = "A-RESIDUAL"
+  )
+  ext_polity <- whep::aggregate_unit_extent(
+    cropland,
+    grid_polity,
+    "cropland_ha",
+    container_frac = cfrac_polity,
+    residual_code = "A-RESIDUAL"
+  )
+
+  expect_false("area_code" %in% names(ext_polity))
+  expect_true("polity_code" %in% names(ext_polity))
+  expect_equal(unique(ext_polity$polity_code), "ESP-1800-2025")
+  expect_equal(
+    dplyr::select(ext_polity, -polity_code),
+    dplyr::select(ext_legacy, -area_code),
+    tolerance = 1e-12
+  )
+
+  # Boundary-1 promotion of reporting_polity_code without area_code.
+  grid_rep <- dplyr::rename(grid_polity, reporting_polity_code = polity_code)
+  ext_rep <- whep::aggregate_unit_extent(cropland, grid_rep, "cropland_ha")
+  expect_false("area_code" %in% names(ext_rep))
+  expect_equal(
+    ext_rep,
+    whep::aggregate_unit_extent(cropland, grid_polity, "cropland_ha")
+  )
+})
+
+test_that("check_extent_jumps runs on pure polity_code with exact parity", {
+  ext_legacy <- seam_extent(
+    rep("Z1", 4),
+    1900:1903,
+    c(1000, 1010, 5, 1020)
+  )
+  ext_polity <- ext_legacy |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-area_code)
+
+  flags_legacy <- whep::check_extent_jumps(ext_legacy)
+  flags_polity <- whep::check_extent_jumps(ext_polity)
+
+  expect_false("area_code" %in% names(flags_polity))
+  expect_true("polity_code" %in% names(flags_polity))
+  expect_equal(
+    dplyr::select(flags_polity, -polity_code),
+    dplyr::select(flags_legacy, -area_code)
+  )
+})
+
+test_that("backcast_admin_shares runs on pure polity_code with exact parity", {
+  shares_legacy <- .level1_admin_shares()
+  extent_legacy <- seam_extent_a()
+  seam_legacy <- tibble::tibble(
+    area_code = 900L,
+    item_prod_code = c(15L, 44L),
+    t0 = 1975L
+  )
+
+  shares_polity <- shares_legacy |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-area_code)
+  extent_polity <- extent_legacy |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-area_code)
+  seam_polity <- seam_legacy |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-area_code)
+
+  out_legacy <- whep::backcast_admin_shares(
+    shares_legacy,
+    extent_legacy,
+    seam = seam_legacy
+  )
+  out_polity <- whep::backcast_admin_shares(
+    shares_polity,
+    extent_polity,
+    seam = seam_polity
+  )
+
+  expect_false("area_code" %in% names(out_polity$shares))
+  expect_false("area_code" %in% names(out_polity$diagnostics))
+  expect_true("polity_code" %in% names(out_polity$shares))
+  expect_true("polity_code" %in% names(out_polity$diagnostics))
+  expect_equal(
+    dplyr::select(out_polity$shares, -polity_code),
+    dplyr::select(out_legacy$shares, -area_code),
+    tolerance = 1e-12
+  )
+  expect_equal(out_polity$counters, out_legacy$counters)
+  expect_equal(
+    dplyr::select(out_polity$diagnostics, -polity_code),
+    dplyr::select(out_legacy$diagnostics, -area_code)
+  )
+  expect_true(all(out_polity$diagnostics$polity_code == "ESP-1800-2025"))
+
+  # Share conservation holds natively on polity_code.
+  sums <- out_polity$shares |>
+    dplyr::filter(!is.na(share)) |>
+    dplyr::summarise(
+      total = sum(share),
+      .by = c(polity_code, item_prod_code, year)
+    )
+  expect_equal(sums$total, rep(1, nrow(sums)), tolerance = 1e-12)
+})
+
+test_that("backcast_admin_shares matches real FAOSTAT area_code and polity_code", {
+  shares_legacy <- seam_shares(
+    c("A1", "A2"),
+    rep(1992L, 2),
+    c(0.6, 0.4),
+    area_code = 203L
+  )
+  extent_legacy <- seam_extent(
+    rep(c("A1", "A2"), each = 3),
+    rep(1990:1992, times = 2),
+    c(800, 900, 1000, 600, 550, 500),
+    area_code = 203L
+  )
+  shares_polity <- shares_legacy |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-area_code)
+  extent_polity <- extent_legacy |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-area_code)
+
+  out_legacy <- whep::backcast_admin_shares(shares_legacy, extent_legacy)
+  out_polity <- whep::backcast_admin_shares(shares_polity, extent_polity)
+  out_mixed <- whep::backcast_admin_shares(shares_polity, extent_legacy)
+
+  expect_equal(
+    dplyr::select(out_polity$shares, -polity_code),
+    dplyr::select(out_legacy$shares, -area_code),
+    tolerance = 1e-12
+  )
+  expect_equal(out_mixed$shares, out_polity$shares, tolerance = 1e-12)
+  expect_false("area_code" %in% names(out_mixed$shares))
 })

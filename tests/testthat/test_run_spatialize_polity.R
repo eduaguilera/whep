@@ -23,7 +23,6 @@ testthat::test_that("native runner consumes prepared artifacts without external 
     "whep",
     years = 1900L,
     components = "landuse",
-    overrides = list(geographic_key = "polity"),
     paths = paths
   )
   crops <- nanoparquet::read_parquet(run$output_paths$landuse_crops)
@@ -69,10 +68,7 @@ testthat::test_that("native runner requires a manifest and checked artifacts", {
   testthat::skip_if_not_installed("jsonlite")
   paths <- .polity_run_fixture()
   withr::defer(unlink(unlist(paths), recursive = TRUE))
-  config <- whep:::.resolve_spatialize_config(
-    "whep",
-    list(geographic_key = "polity")
-  )
+  config <- whep:::.resolve_spatialize_config("whep", list())
   manifest_path <- file.path(paths$input_dir, "polity_input_manifest.json")
   manifest <- jsonlite::read_json(manifest_path, simplifyVector = FALSE)
   manifest$input_revisions$support <- ""
@@ -97,19 +93,11 @@ testthat::test_that("native runner requires a manifest and checked artifacts", {
 
 testthat::test_that("native runner rejects unsupported modes before loading", {
   testthat::expect_error(
-    whep::run_spatialize(
-      "whep",
-      components = "livestock",
-      overrides = list(geographic_key = "polity")
-    ),
+    whep::run_spatialize("whep", components = "livestock"),
     class = "whep_polity_run_mode"
   )
   testthat::expect_error(
-    whep::run_spatialize(
-      "whep",
-      components = "landuse",
-      overrides = list(geographic_key = "polity")
-    ),
+    whep::run_spatialize("whep", components = "landuse"),
     class = "whep_polity_run_mode"
   )
   for (override in list(
@@ -123,7 +111,7 @@ testthat::test_that("native runner rejects unsupported modes before loading", {
       whep::run_spatialize(
         "whep",
         components = "landuse",
-        overrides = c(list(geographic_key = "polity"), override)
+        overrides = override
       ),
       class = "whep_polity_run_mode"
     )
@@ -143,10 +131,7 @@ testthat::test_that("native loader requires supplied irrigation for positive tar
   testthat::skip_if_not_installed("jsonlite")
   paths <- .polity_run_fixture()
   withr::defer(unlink(unlist(paths), recursive = TRUE))
-  config <- whep:::.resolve_spatialize_config(
-    "whep",
-    list(geographic_key = "polity")
-  )
+  config <- whep:::.resolve_spatialize_config("whep", list())
   water <- nanoparquet::read_parquet(file.path(
     paths$input_dir,
     "gridded_cropland.parquet"
@@ -169,10 +154,7 @@ testthat::test_that("native loader checks grid fractions even with valid checksu
   testthat::skip_if_not_installed("jsonlite")
   paths <- .polity_run_fixture()
   withr::defer(unlink(unlist(paths), recursive = TRUE))
-  config <- whep:::.resolve_spatialize_config(
-    "whep",
-    list(geographic_key = "polity")
-  )
+  config <- whep:::.resolve_spatialize_config("whep", list())
   grid <- nanoparquet::read_parquet(file.path(
     paths$input_dir,
     "polity_country_grid.parquet"
@@ -189,10 +171,7 @@ testthat::test_that("checksummed native targets require valid hectare measures",
   testthat::skip_if_not_installed("jsonlite")
   paths <- .polity_run_fixture()
   withr::defer(unlink(unlist(paths), recursive = TRUE))
-  config <- whep:::.resolve_spatialize_config(
-    "whep",
-    list(geographic_key = "polity")
-  )
+  config <- whep:::.resolve_spatialize_config("whep", list())
   targets <- nanoparquet::read_parquet(file.path(
     paths$input_dir,
     "polity_country_areas.parquet"
@@ -219,10 +198,7 @@ testthat::test_that("native target methods and intervals agree with provenance",
   testthat::skip_if_not_installed("jsonlite")
   paths <- .polity_run_fixture()
   withr::defer(unlink(unlist(paths), recursive = TRUE))
-  config <- whep:::.resolve_spatialize_config(
-    "whep",
-    list(geographic_key = "polity")
-  )
+  config <- whep:::.resolve_spatialize_config("whep", list())
   targets <- nanoparquet::read_parquet(file.path(
     paths$input_dir,
     "polity_country_areas.parquet"
@@ -256,10 +232,7 @@ testthat::test_that("native loader validates MIRCA method and inclusive starts",
     method = "mirca",
     output_dir = paths$input_dir
   )
-  config <- whep:::.resolve_spatialize_config(
-    "whep",
-    list(geographic_key = "polity")
-  )
+  config <- whep:::.resolve_spatialize_config("whep", list())
   targets <- nanoparquet::read_parquet(file.path(
     paths$input_dir,
     "polity_country_areas.parquet"

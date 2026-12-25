@@ -13,19 +13,20 @@
 #'
 #' @param supply_use Tibble from [build_supply_use()]. By default,
 #'   this function calls [build_supply_use()] internally. Must have
-#'   columns: `year`, `area_code`, `proc_group`, `proc_cbs_code`,
+#'   columns: `year`, `polity_code`, `proc_group`, `proc_cbs_code`,
 #'   `item_cbs_code`, `type`, `value`.
 #' @param bilateral_trade Tibble from [get_bilateral_trade()]. By
 #'   default, this function calls [get_bilateral_trade()]
 #'   internally. Must have columns: `year`, `item_cbs_code`,
-#'   `bilateral_trade` (list-column of matrices).
+#'   `bilateral_trade` (list-column of matrices) or long-format
+#'   `year`, `polity_code`, `partner_polity_code`, `item_cbs_code`, `value`.
 #' @param cbs Tibble from [get_wide_cbs()]. By default, this
 #'   function calls [get_wide_cbs()] internally. Must have
-#'   columns: `year`, `area_code`, `item_cbs_code`, `production`,
+#'   columns: `year`, `polity_code`, `item_cbs_code`, `production`,
 #'   `export`, `stock_withdrawal`, `stock_addition`,
 #'   plus final demand columns (`food`, `other_uses`). `import` is read
 #'   only when `bilateral_trade` is `NULL`, by [get_bilateral_trade()],
-#'   which balances the trade matrices against it. `year`, `area_code`
+#'   which balances the trade matrices against it. `year`, `polity_code`
 #'   and `item_cbs_code` must hold no `NA`, here and in `supply_use`: a row
 #'   with a missing code cannot be placed in the model.
 #' @param years Numeric vector of years to compute, or NULL.
@@ -70,9 +71,9 @@
 #'   - `X`: Total output vector.
 #'   - `method_stock_coverage`: the `stock_coverage` choice.
 #'   - `labels`: Tibble mapping row/column indices to
-#'     `area_code`, `item_cbs_code`, and reporting polity metadata.
+#'     `polity_code`, `item_cbs_code`, and reporting polity metadata.
 #'   - `fd_labels`: Tibble mapping each Y column to its
-#'     `area_code` (consuming polity), `fd_col` (demand
+#'     `polity_code` (consuming polity), `fd_col` (demand
 #'     category, e.g. `"food"`), and reporting polity metadata. Pass to
 #'     [compute_footprint()] as `fd_labels` to get a
 #'     `target_fd` column in the footprint output.
@@ -156,7 +157,8 @@ build_io_model <- function(
             feed_mode = "historical",
             production = primary_prod_build,
             cbs = cbs,
-            years = build_years
+            years = build_years,
+            format = "cbs"
           )
 
           cli::cli_progress_step("Assembling supply-use tables")
@@ -183,6 +185,11 @@ build_io_model <- function(
       }
     )
   }
+  prep <- .io_prepare_inputs(supply_use, bilateral_trade, cbs)
+  supply_use <- prep$su
+  bilateral_trade <- prep$btd
+  cbs <- prep$cbs
+  area_map <- prep$area_map
   .validate_io_inputs(supply_use, bilateral_trade, cbs)
   if (method == "value" && is.null(prices)) {
     prices <- .cache_get(
@@ -226,7 +233,7 @@ build_io_model <- function(
     cli::cli_inform(c(
       ">" = paste0("Year ", yr, " (", i, "/", n_years, ")...")
     ))
-    .build_io_year(
+    res <- .build_io_year(
       su = dplyr::filter(supply_use, year == yr),
       btd = dplyr::filter(bilateral_trade, year == yr),
       cbs_yr = dplyr::filter(cbs, year == yr),
@@ -235,6 +242,7 @@ build_io_model <- function(
       method = method,
       prices_yr = .io_prices_for_year(prices, yr)
     )
+    .io_attach_legacy_area(res, yr, area_map)
   })
 
   cli::cli_alert_success("IO model complete.")
@@ -409,9 +417,8 @@ build_io_model <- function(
     )
   }
 
-  io_year <- unique(cbs_yr$year)[1]
-  labels <- .build_io_labels(dims, year = io_year)
-  fd_labels <- .build_fd_labels(dims, fd_cols, year = io_year)
+  labels <- .build_io_labels(dims)
+  fd_labels <- .build_fd_labels(dims, fd_cols)
   list(
     Z = z_mat,
     Y = fixed$Y,
@@ -421,12 +428,210 @@ build_io_model <- function(
   )
 }
 
-# --- Input validation ---
+# --- Boundary-1 input normalisation and validation ---
+
+# Temporary Boundary-1/2 shim for un-migrated callers (test_fabio_fixes.R,
+# test_polity_output_coverage.R, toy_examples.R). Internal MRIO computation runs
+# 100% on `polity_code`; legacy `area_code`-only inputs are converted once at
+# entry via `.ensure_polity_key()` and paired with a `(year, polity_code) ->
+# area_code` map for Boundary-2 label attachment.
+.io_prepare_inputs <- function(su, btd, cbs) {
+  has_pol <- is.data.frame(su) &&
+    is.data.frame(cbs) &&
+    rlang::has_name(su, "polity_code") &&
+    rlang::has_name(cbs, "polity_code")
+  has_area <- is.data.frame(su) &&
+    is.data.frame(cbs) &&
+    rlang::has_name(su, "area_code") &&
+    rlang::has_name(cbs, "area_code")
+  is_legacy <- !has_pol && has_area
+
+  if (!is_legacy) {
+    btd <- .io_normalize_btd(btd)
+    return(list(su = su, btd = btd, cbs = cbs, area_map = NULL))
+  }
+
+  .validate_io_legacy_keys(su, cbs)
+  su_pol <- .ensure_polity_key(su)
+  cbs_pol <- .ensure_polity_key(cbs)
+  area_map <- .io_legacy_area_map(su_pol, cbs_pol)
+  btd_pol <- .io_btd_area_to_polity(btd, area_map)
+  drop_cols <- c("area_code", "polity_area_code")
+  list(
+    su = dplyr::select(su_pol, -dplyr::any_of(drop_cols)),
+    btd = btd_pol,
+    cbs = dplyr::select(cbs_pol, -dplyr::any_of(drop_cols)),
+    area_map = area_map
+  )
+}
+
+.validate_io_legacy_keys <- function(su, cbs) {
+  keys <- c("year", "area_code", "item_cbs_code")
+  assert_table_schema(su, .seam_schema(su, keys, keys), "supply_use")
+  assert_table_schema(cbs, .seam_schema(cbs, keys, keys), "cbs")
+  invisible(NULL)
+}
+
+.io_legacy_area_map <- function(su_pol, cbs_pol) {
+  yr <- c(as.integer(su_pol$year), as.integer(cbs_pol$year))
+  ac <- c(as.integer(su_pol$area_code), as.integer(cbs_pol$area_code))
+  pc <- c(as.character(su_pol$polity_code), as.character(cbs_pol$polity_code))
+  keep <- !is.na(yr) & !is.na(ac) & !is.na(pc)
+  pair <- paste(yr[keep], ac[keep], sep = "\r")
+  uniq <- !duplicated(pair)
+  tibble::tibble(
+    year = yr[keep][uniq],
+    area_code = ac[keep][uniq],
+    polity_code = pc[keep][uniq]
+  )
+}
+
+.io_btd_area_to_polity <- function(btd, area_map) {
+  if (!is.data.frame(btd) || !rlang::has_name(btd, "bilateral_trade")) {
+    return(.io_normalize_btd(btd))
+  }
+  if (nrow(btd) == 0L || nrow(area_map) == 0L) {
+    return(btd)
+  }
+  mats <- purrr::map2(btd$year, btd$bilateral_trade, function(yr, m) {
+    if (!is.matrix(m) || nrow(m) == 0L) {
+      return(m)
+    }
+    ym <- area_map[area_map$year == as.integer(yr), , drop = FALSE]
+    if (nrow(ym) == 0L) {
+      return(m)
+    }
+    ym <- ym[order(ym$area_code), , drop = FALSE]
+    rn <- rownames(m)
+    cn <- colnames(m)
+    if (!is.null(rn) && !is.null(cn)) {
+      if (any(rn %in% ym$polity_code)) {
+        return(m)
+      }
+      r_idx <- match(rn, as.character(ym$area_code))
+      c_idx <- match(cn, as.character(ym$area_code))
+      rownames(m) <- ifelse(is.na(r_idx), rn, ym$polity_code[r_idx])
+      colnames(m) <- ifelse(is.na(c_idx), cn, ym$polity_code[c_idx])
+      return(m)
+    }
+    if (nrow(m) == nrow(ym) && ncol(m) == nrow(ym)) {
+      dimnames(m) <- list(ym$polity_code, ym$polity_code)
+    }
+    m
+  })
+  dplyr::mutate(btd, bilateral_trade = mats)
+}
+
+# Boundary-2 helper: attach legacy `area_code` + `polity_area_code` onto
+# `labels` and `fd_labels` only when the caller passed legacy `area_code` inputs.
+.io_attach_legacy_area <- function(res, yr, area_map) {
+  if (is.null(area_map)) {
+    return(res)
+  }
+  ym <- area_map[area_map$year == as.integer(yr), , drop = FALSE]
+  attach_one <- function(df) {
+    idx <- match(as.character(df$polity_code), ym$polity_code)
+    df |>
+      dplyr::mutate(area_code = ym$area_code[idx]) |>
+      dplyr::select(
+        -dplyr::any_of(c(
+          "polity_code",
+          "reporting_polity_code",
+          "reporting_polity_name",
+          "reporting_polity_has_geometry"
+        ))
+      ) |>
+      .add_label_polity_cols(year = yr) |>
+      dplyr::relocate("area_code", .before = 1L)
+  }
+  res$labels <- attach_one(res$labels)
+  res$fd_labels <- attach_one(res$fd_labels)
+  res
+}
+
+.io_normalize_btd <- function(btd) {
+  if (!is.data.frame(btd) || rlang::has_name(btd, "bilateral_trade")) {
+    return(btd)
+  }
+  if (
+    rlang::has_name(btd, "polity_code") &&
+      rlang::has_name(btd, "partner_polity_code")
+  ) {
+    return(.btd_long_to_matrices(btd))
+  }
+  btd
+}
+
+.btd_long_to_matrices <- function(btd) {
+  req <- c(
+    "year",
+    "polity_code",
+    "partner_polity_code",
+    "item_cbs_code",
+    "value"
+  )
+  keys <- c("year", "polity_code", "partner_polity_code", "item_cbs_code")
+  btd |>
+    assert_table_schema(.seam_schema(btd, req, keys), "bilateral_trade")
+
+  if (nrow(btd) == 0L) {
+    return(tibble::tibble(
+      year = integer(0L),
+      item_cbs_code = integer(0L),
+      bilateral_trade = list()
+    ))
+  }
+
+  pairs <- btd |>
+    dplyr::distinct(.data$year, .data$item_cbs_code) |>
+    dplyr::arrange(.data$year, .data$item_cbs_code)
+
+  mats <- purrr::map2(pairs$year, pairs$item_cbs_code, function(yr, it) {
+    sub <- btd[btd$year == yr & btd$item_cbs_code == it, , drop = FALSE]
+    .btd_one_polity_mat(sub)
+  })
+
+  tibble::tibble(
+    year = pairs$year,
+    item_cbs_code = pairs$item_cbs_code,
+    bilateral_trade = mats
+  )
+}
+
+.btd_one_polity_mat <- function(sub) {
+  pols <- sort(unique(c(
+    as.character(sub$polity_code),
+    as.character(sub$partner_polity_code)
+  )))
+  n <- length(pols)
+  mat <- matrix(0, nrow = n, ncol = n, dimnames = list(pols, pols))
+  if (nrow(sub) == 0L) {
+    return(mat)
+  }
+  ii <- match(as.character(sub$polity_code), pols)
+  jj <- match(as.character(sub$partner_polity_code), pols)
+  vals <- as.numeric(sub$value)
+  keep <- !is.na(vals) & ii != jj
+  if (!any(keep)) {
+    return(mat)
+  }
+  pair_key <- paste(ii[keep], jj[keep], sep = "\r")
+  agg <- rowsum(
+    matrix(vals[keep], ncol = 1L),
+    group = pair_key,
+    reorder = FALSE
+  )
+  parts <- strsplit(rownames(agg), "\r", fixed = TRUE)
+  ri <- as.integer(vapply(parts, `[[`, character(1L), 1L))
+  ci <- as.integer(vapply(parts, `[[`, character(1L), 2L))
+  mat[cbind(ri, ci)] <- agg[, 1L]
+  mat
+}
 
 .validate_io_inputs <- function(su, btd, cbs) {
   required_su <- c(
     "year",
-    "area_code",
+    "polity_code",
     "proc_group",
     "proc_cbs_code",
     "item_cbs_code",
@@ -444,7 +649,7 @@ build_io_model <- function(
   # (whep#181).
   required_cbs <- c(
     "year",
-    "area_code",
+    "polity_code",
     "item_cbs_code",
     "production",
     "export",
@@ -453,16 +658,18 @@ build_io_model <- function(
     "food",
     "other_uses"
   )
-  # A NA area or item code cannot be placed on the model's axes, which
+  # A NA polity or item code cannot be placed on the model's axes, which
   # `.get_io_dims()` builds with `sort(unique())`: the row is dropped, with
   # its mass, and nothing says so (whep#181).
-  keys <- c("year", "area_code", "item_cbs_code")
+  keys <- c("year", "polity_code", "item_cbs_code")
   su |>
     assert_table_schema(.seam_schema(su, required_su, keys), "supply_use")
   btd |>
     assert_table_schema(.seam_schema(btd, required_btd), "bilateral_trade")
   cbs |>
     assert_table_schema(.seam_schema(cbs, required_cbs, keys), "cbs")
+  .ensure_polity_key(su)
+  .ensure_polity_key(cbs)
   invisible(NULL)
 }
 
@@ -470,8 +677,8 @@ build_io_model <- function(
 
 .get_io_dims <- function(su, cbs_yr) {
   areas <- sort(unique(c(
-    su$area_code,
-    cbs_yr$area_code
+    as.character(su$polity_code),
+    as.character(cbs_yr$polity_code)
   )))
   items <- sort(unique(c(
     su$item_cbs_code,
@@ -531,8 +738,8 @@ build_io_model <- function(
     dplyr::filter(is.na(stock_addition) | is.na(stock_withdrawal)) |>
     dplyr::select(dplyr::any_of(c(
       "year",
+      "polity_code",
       "reporting_polity_code",
-      "area_code",
       "item_cbs_code"
     )))
   if (nrow(unknown) > 0L) {
@@ -619,7 +826,7 @@ build_io_model <- function(
     ) |>
     dplyr::mutate(
       group_ok = all(.data$price_ok | .data$type != "supply"),
-      .by = c(area_code, proc_group, proc_cbs_code)
+      .by = c("year", "polity_code", "proc_group", "proc_cbs_code")
     ) |>
     dplyr::mutate(
       value = dplyr::if_else(
@@ -647,16 +854,15 @@ build_io_model <- function(
 }
 
 .build_use_flat <- function(su, dims) {
-  use_data <- dplyr::filter(su, type == "use")
-  blocks <- purrr::map(dims$areas, function(area) {
-    .tidy_to_matrix(
-      dplyr::filter(use_data, area_code == area),
-      proc_rows = dims$procs,
-      item_cols = dims$items
-    ) |>
-      Matrix::t()
-  })
-  do.call(cbind, blocks)
+  use_data <- dplyr::filter(su, .data$type == "use")
+  idx <- .match_su_indices(use_data, dims)
+  Matrix::sparseMatrix(
+    i = idx$item,
+    j = (idx$area - 1L) * dims$n_procs + idx$proc,
+    x = idx$value,
+    dims = c(dims$n_items, dims$n_areas * dims$n_procs),
+    repr = "C"
+  )
 }
 
 .expand_with_shares <- function(
@@ -665,17 +871,105 @@ build_io_model <- function(
   n_areas,
   n_cols_per_area
 ) {
-  n_items <- nrow(flat_mat)
-  x_exp <- flat_mat[
-    rep(seq_len(n_items), n_areas),
-    ,
-    drop = FALSE
-  ]
-  y_exp <- shares_mat[,
-    rep(seq_len(n_areas), each = n_cols_per_area),
-    drop = FALSE
-  ]
-  methods::as(y_exp * x_exp, "CsparseMatrix")
+  flat_c <- .as_dgc_matrix(flat_mat)
+  shares_c <- .as_dgc_matrix(shares_mat)
+  n_areas <- as.integer(n_areas)
+  n_cols_per_area <- as.integer(n_cols_per_area)
+  if (ncol(shares_c) != n_areas) {
+    shares_c <- shares_c[, seq_len(n_areas), drop = FALSE]
+  }
+
+  n_items <- nrow(flat_c)
+  n_cols <- ncol(flat_c)
+  n_rows_out <- n_areas * n_items
+  dn <- .expand_dimnames(flat_c, shares_c, n_areas, n_cols_per_area)
+
+  if (
+    n_items == 0L ||
+      n_cols == 0L ||
+      n_areas == 0L ||
+      n_cols_per_area == 0L ||
+      length(flat_c@x) == 0L ||
+      length(shares_c@x) == 0L
+  ) {
+    return(.empty_dgc(n_rows_out, n_cols, dn))
+  }
+
+  sh_r0 <- shares_c@i
+  sh_a <- rep.int(seq_len(n_areas), diff(shares_c@p))
+  sh_key <- (sh_a - 1L) * n_items + (sh_r0 %% n_items) + 1L
+  n_keys <- n_areas * n_items
+
+  ord <- order(sh_key, sh_r0, method = "radix")
+  sh_r0_ord <- sh_r0[ord]
+  sh_x_ord <- shares_c@x[ord]
+  sh_cnt <- tabulate(sh_key, nbins = n_keys)
+  sh_end <- cumsum(sh_cnt)
+  sh_start <- sh_end - sh_cnt + 1L
+
+  fl_p <- flat_c@p
+  fl_j <- rep.int(seq_len(n_cols), diff(fl_p))
+  fl_a <- ((fl_j - 1L) %/% n_cols_per_area) + 1L
+  fl_key <- (fl_a - 1L) * n_items + flat_c@i + 1L
+  cnt <- sh_cnt[fl_key]
+
+  cs_cnt <- c(0L, cumsum(cnt))
+  out_p <- cs_cnt[fl_p + 1L]
+  if (out_p[n_cols + 1L] == 0L) {
+    return(.empty_dgc(n_rows_out, n_cols, dn))
+  }
+
+  keep <- cnt > 0L
+  cnt_k <- cnt[keep]
+  st_k <- sh_start[fl_key[keep]]
+  out_idx <- sequence(cnt_k, from = st_k)
+  out_i0 <- sh_r0_ord[out_idx]
+  out_x <- sh_x_ord[out_idx] * rep.int(flat_c@x[keep], cnt_k)
+
+  surv_per_col <- tabulate(fl_j[keep], nbins = n_cols)
+  multi_cols <- which(surv_per_col > 1L)
+  if (length(multi_cols) > 0L) {
+    if (length(multi_cols) * 2L >= n_cols) {
+      out_j <- rep.int(fl_j[keep], cnt_k)
+      ord_out <- order(out_j, out_i0, method = "radix")
+      out_i0 <- out_i0[ord_out]
+      out_x <- out_x[ord_out]
+    } else {
+      m_st <- out_p[multi_cols] + 1L
+      m_len <- out_p[multi_cols + 1L] - out_p[multi_cols]
+      m_pos <- sequence(m_len, from = m_st)
+      m_col <- rep.int(seq_along(multi_cols), m_len)
+      m_ord <- order(m_col, out_i0[m_pos], method = "radix")
+      out_i0[m_pos] <- out_i0[m_pos[m_ord]]
+      out_x[m_pos] <- out_x[m_pos[m_ord]]
+    }
+  }
+
+  res <- methods::new(
+    "dgCMatrix",
+    i = out_i0,
+    p = out_p,
+    x = out_x,
+    Dim = c(n_rows_out, as.integer(n_cols)),
+    Dimnames = dn
+  )
+  if (any(out_x == 0, na.rm = TRUE)) {
+    res <- Matrix::drop0(res)
+  }
+  res
+}
+
+.expand_dimnames <- function(flat_c, shares_c, n_areas, n_cols_per_area) {
+  rn <- rownames(shares_c)
+  if (is.null(rn) && !is.null(rownames(flat_c))) {
+    rn <- rep(rownames(flat_c), n_areas)
+  }
+  cn <- if (!is.null(colnames(shares_c))) {
+    rep(colnames(shares_c), each = n_cols_per_area)
+  } else {
+    colnames(flat_c)
+  }
+  list(rn, cn)
 }
 
 # --- Trade shares ---
@@ -689,9 +983,9 @@ build_io_model <- function(
 
 .item_trade_shares <- function(btd, cbs_yr, item, areas) {
   n <- length(areas)
-  btd_row <- dplyr::filter(btd, item_cbs_code == item)
+  btd_row <- dplyr::filter(btd, .data$item_cbs_code == item)
 
-  if (nrow(btd_row) == 0) {
+  if (nrow(btd_row) == 0L) {
     return(diag(n))
   }
 
@@ -699,11 +993,7 @@ build_io_model <- function(
     btd_row$bilateral_trade[[1]],
     areas
   )
-  diag(trade_mat) <- .domestic_own_use(
-    cbs_yr,
-    item,
-    areas
-  )
+  diag(trade_mat) <- .domestic_own_use(cbs_yr, item, areas)
   .col_normalize(trade_mat)
 }
 
@@ -742,13 +1032,13 @@ build_io_model <- function(
 }
 
 .domestic_own_use <- function(cbs_yr, item, areas) {
-  cbs_item <- dplyr::filter(cbs_yr, item_cbs_code == item)
+  cbs_item <- dplyr::filter(cbs_yr, .data$item_cbs_code == item)
   result <- rep(0, length(areas))
-  if (nrow(cbs_item) == 0) {
+  if (nrow(cbs_item) == 0L) {
     return(result)
   }
 
-  idx <- match(cbs_item$area_code, areas)
+  idx <- match(cbs_item$polity_code, areas)
   valid <- !is.na(idx)
   own <- cbs_item$production[valid] +
     dplyr::coalesce(cbs_item$stock_withdrawal[valid], 0) -
@@ -765,21 +1055,62 @@ build_io_model <- function(
   n_areas,
   n_items
 ) {
-  share_blocks <- purrr::map(
-    as.character(items),
-    ~ trade_shares[[.x]]
+  n_areas <- as.integer(n_areas)
+  n_items <- as.integer(n_items)
+  n_rows <- n_areas * n_items
+  if (n_areas == 0L || n_items == 0L) {
+    return(.empty_dgc(n_rows, n_areas))
+  }
+  item_keys <- as.character(items)
+  triplets <- purrr::imap(
+    item_keys,
+    .shares_block_triplets,
+    trade_shares = trade_shares,
+    n_areas = n_areas,
+    n_items = n_items
+  ) |>
+    purrr::compact()
+  if (length(triplets) == 0L) {
+    return(.empty_dgc(n_rows, n_areas))
+  }
+  Matrix::sparseMatrix(
+    i = unlist(purrr::map(triplets, "i"), use.names = FALSE),
+    j = unlist(purrr::map(triplets, "j"), use.names = FALSE),
+    x = unlist(purrr::map(triplets, "x"), use.names = FALSE),
+    dims = c(n_rows, n_areas),
+    repr = "C"
   )
-  big <- do.call(rbind, share_blocks)
-  row_order <- .interleave_index(n_areas, n_items)
-  methods::as(big[row_order, , drop = FALSE], "CsparseMatrix")
 }
 
-.interleave_index <- function(n_areas, n_items) {
-  as.vector(t(matrix(
-    seq_len(n_items * n_areas),
-    nrow = n_areas,
-    ncol = n_items
-  )))
+.shares_block_triplets <- function(key, k, trade_shares, n_areas, n_items) {
+  m <- trade_shares[[key]]
+  if (methods::is(m, "sparseMatrix")) {
+    mc <- .as_dgc_matrix(m)
+    x <- mc@x
+    nz <- which(is.na(x) | x != 0)
+    if (length(nz) == 0L) {
+      return(NULL)
+    }
+    a_src <- mc@i[nz] + 1L
+    a_dst <- findInterval(nz - 1L, mc@p)
+    return(list(
+      i = (a_src - 1L) * n_items + k,
+      j = a_dst,
+      x = x[nz]
+    ))
+  }
+  vals <- as.numeric(m)
+  nz <- which(is.na(vals) | vals != 0)
+  if (length(nz) == 0L) {
+    return(NULL)
+  }
+  a_src <- ((nz - 1L) %% n_areas) + 1L
+  a_dst <- ((nz - 1L) %/% n_areas) + 1L
+  list(
+    i = (a_src - 1L) * n_items + k,
+    j = a_dst,
+    x = vals[nz]
+  )
 }
 
 # --- Final demand ---
@@ -800,65 +1131,69 @@ build_io_model <- function(
 }
 
 .build_fd_flat <- function(cbs_yr, dims, fd_cols) {
-  template <- tidyr::expand_grid(
-    area_code = dims$areas,
-    item_cbs_code = dims$items
-  )
-  fd_data <- cbs_yr |>
-    dplyr::select(
-      area_code,
-      item_cbs_code,
-      dplyr::all_of(fd_cols)
-    )
-  merged <- template |>
-    dplyr::left_join(
-      fd_data,
-      by = c("area_code", "item_cbs_code")
-    ) |>
-    dplyr::mutate(dplyr::across(
-      dplyr::all_of(fd_cols),
-      ~ tidyr::replace_na(.x, 0)
+  n_items <- dims$n_items
+  n_areas <- dims$n_areas
+  n_fd <- length(fd_cols)
+  n_cols <- n_areas * n_fd
+  if (nrow(cbs_yr) == 0L || n_items == 0L || n_cols == 0L) {
+    return(Matrix::sparseMatrix(
+      i = integer(0L),
+      j = integer(0L),
+      x = numeric(0L),
+      dims = c(n_items, n_cols)
     ))
-  blocks <- purrr::map(dims$areas, function(area) {
-    merged |>
-      dplyr::filter(area_code == area) |>
-      dplyr::arrange(
-        match(item_cbs_code, dims$items)
-      ) |>
-      dplyr::select(dplyr::all_of(fd_cols)) |>
-      as.matrix() |>
-      methods::as("CsparseMatrix")
-  })
-  do.call(cbind, blocks)
+  }
+  a_idx <- match(cbs_yr$polity_code, dims$areas)
+  i_idx <- match(cbs_yr$item_cbs_code, dims$items)
+  valid <- !is.na(a_idx) & !is.na(i_idx)
+  if (!any(valid)) {
+    return(Matrix::sparseMatrix(
+      i = integer(0L),
+      j = integer(0L),
+      x = numeric(0L),
+      dims = c(n_items, n_cols)
+    ))
+  }
+  a_v <- a_idx[valid]
+  i_v <- i_idx[valid]
+  ii <- integer(0L)
+  jj <- integer(0L)
+  xx <- numeric(0L)
+  for (k in seq_len(n_fd)) {
+    vals <- as.numeric(cbs_yr[[fd_cols[[k]]]][valid])
+    keep <- !is.na(vals) & vals != 0
+    if (any(keep)) {
+      ii <- c(ii, i_v[keep])
+      jj <- c(jj, (a_v[keep] - 1L) * n_fd + k)
+      xx <- c(xx, vals[keep])
+    }
+  }
+  Matrix::sparseMatrix(
+    i = ii,
+    j = jj,
+    x = xx,
+    dims = c(n_items, n_cols)
+  )
 }
 
 .build_output_vector <- function(cbs_yr, dims, fallback = NULL) {
-  template <- tidyr::expand_grid(
-    area_code = dims$areas,
-    item_cbs_code = dims$items
-  )
-  output <- template |>
-    dplyr::left_join(
-      cbs_yr |>
-        dplyr::select(area_code, item_cbs_code, production),
-      by = c("area_code", "item_cbs_code")
-    ) |>
-    dplyr::arrange(
-      match(.data$area_code, dims$areas),
-      match(.data$item_cbs_code, dims$items)
-    ) |>
-    dplyr::mutate(
-      production = tidyr::replace_na(.data$production, 0)
-    ) |>
-    dplyr::pull(.data$production)
-
-  if (is.null(fallback)) {
-    return(as.numeric(output))
+  n_areas <- length(dims$areas)
+  n_items <- length(dims$items)
+  output <- numeric(n_areas * n_items)
+  if (nrow(cbs_yr) > 0L) {
+    a_idx <- match(cbs_yr$polity_code, dims$areas)
+    i_idx <- match(cbs_yr$item_cbs_code, dims$items)
+    ok <- !is.na(a_idx) & !is.na(i_idx) & !is.na(cbs_yr$production)
+    if (any(ok)) {
+      pos <- (a_idx[ok] - 1L) * n_items + i_idx[ok]
+      output[pos] <- as.numeric(cbs_yr$production[ok])
+    }
   }
-
+  if (is.null(fallback)) {
+    return(output)
+  }
   fallback <- as.numeric(fallback)
-  output <- ifelse(output > 0, output, fallback)
-  as.numeric(output)
+  ifelse(output > 0, output, fallback)
 }
 
 # --- Stock and leftover adjustments ---
@@ -871,7 +1206,7 @@ build_io_model <- function(
   }
   su_used <- .compute_su_used(su, has_processing, has_seed)
   cbs_yr |>
-    dplyr::left_join(su_used, by = c("area_code", "item_cbs_code")) |>
+    dplyr::left_join(su_used, by = c("year", "polity_code", "item_cbs_code")) |>
     .apply_leftovers(has_processing, has_seed)
 }
 
@@ -880,23 +1215,23 @@ build_io_model <- function(
   if (has_processing) {
     parts$proc <- su |>
       dplyr::filter(
-        type == "use",
-        proc_group %in% c("processing", "slaughtering")
+        .data$type == "use",
+        .data$proc_group %in% c("processing", "slaughtering")
       ) |>
       dplyr::summarise(
-        processing_used = sum(value),
-        .by = c(area_code, item_cbs_code)
+        processing_used = sum(.data$value),
+        .by = c("year", "polity_code", "item_cbs_code")
       )
   }
   if (has_seed) {
     parts$seed <- su |>
       dplyr::filter(
-        type == "use",
-        proc_group == "crop_production"
+        .data$type == "use",
+        .data$proc_group == "crop_production"
       ) |>
       dplyr::summarise(
-        seed_used = sum(value),
-        .by = c(area_code, item_cbs_code)
+        seed_used = sum(.data$value),
+        .by = c("year", "polity_code", "item_cbs_code")
       )
   }
   if (length(parts) == 1L) {
@@ -905,7 +1240,7 @@ build_io_model <- function(
   dplyr::full_join(
     parts$proc,
     parts$seed,
-    by = c("area_code", "item_cbs_code")
+    by = c("year", "polity_code", "item_cbs_code")
   )
 }
 
@@ -948,33 +1283,48 @@ build_io_model <- function(
   # from its own stocks. Build a domestic-block vector (no trade
   # share expansion) and subtract from the stock_addition column.
   sw_domestic <- .build_sw_domestic(cbs_yr, dims)
-  n_fd <- length(fd_cols)
-  for (a in seq_len(dims$n_areas)) {
-    y_col <- (a - 1L) * n_fd + sa_idx
-    rows <- ((a - 1L) * dims$n_items + 1L):(a * dims$n_items)
-    y_mat[rows, y_col] <- y_mat[rows, y_col] -
-      sw_domestic[
-        ((a - 1L) * dims$n_items + 1L):(a * dims$n_items)
-      ]
+  nz <- which(sw_domestic != 0)
+  if (length(nz) == 0L) {
+    return(y_mat)
   }
+  n_fd <- length(fd_cols)
+  a_idx <- ((nz - 1L) %/% dims$n_items) + 1L
+  y_col <- (a_idx - 1L) * n_fd + sa_idx
+  if (methods::is(y_mat, "sparseMatrix")) {
+    delta <- Matrix::sparseMatrix(
+      i = nz,
+      j = y_col,
+      x = -sw_domestic[nz],
+      dims = dim(y_mat),
+      dimnames = dimnames(y_mat),
+      repr = "C"
+    )
+    return(Matrix::drop0(y_mat + delta))
+  }
+  idx <- cbind(nz, y_col)
+  y_mat[idx] <- y_mat[idx] - sw_domestic[nz]
   y_mat
 }
 
 .build_sw_domestic <- function(cbs_yr, dims) {
-  template <- tidyr::expand_grid(
-    area_code = dims$areas,
-    item_cbs_code = dims$items
-  )
-  merged <- template |>
-    dplyr::left_join(
-      cbs_yr |>
-        dplyr::select(area_code, item_cbs_code, stock_withdrawal),
-      by = c("area_code", "item_cbs_code")
-    ) |>
-    dplyr::mutate(
-      stock_withdrawal = tidyr::replace_na(stock_withdrawal, 0)
-    )
-  merged$stock_withdrawal
+  key_col <- if (rlang::has_name(cbs_yr, "polity_code")) {
+    "polity_code"
+  } else {
+    "area_code"
+  }
+  n_areas <- length(dims$areas)
+  n_items <- length(dims$items)
+  sw <- numeric(n_areas * n_items)
+  if (nrow(cbs_yr) > 0L) {
+    a_idx <- match(cbs_yr[[key_col]], dims$areas)
+    i_idx <- match(cbs_yr$item_cbs_code, dims$items)
+    ok <- !is.na(a_idx) & !is.na(i_idx) & !is.na(cbs_yr$stock_withdrawal)
+    if (any(ok)) {
+      pos <- (a_idx[ok] - 1L) * n_items + i_idx[ok]
+      sw[pos] <- as.numeric(cbs_yr$stock_withdrawal[ok])
+    }
+  }
+  sw
 }
 
 # --- Losses endogenization ---
@@ -1023,8 +1373,9 @@ build_io_model <- function(
   x_vec <- Matrix::rowSums(z_mat) + Matrix::rowSums(y_mat)
   diag_z <- Matrix::diag(z_mat)
   valid <- (x_vec != 0) & (diag_z >= x_vec)
-  n_fix <- sum(valid)
-  if (n_fix == 0) {
+  fix_idx <- which(valid)
+  n_fix <- length(fix_idx)
+  if (n_fix == 0L) {
     return(list(Z = z_mat, Y = y_mat))
   }
 
@@ -1032,116 +1383,227 @@ build_io_model <- function(
     "  Rebalancing {n_fix} sector{?s} with diag(Z) >= X."
   )
 
-  # Pre-compute global Y totals per (item, fd_category) by
-  # summing across all countries for each commodity.
   n_fd <- length(fd_cols)
   n_items <- dims$n_items
   n_areas <- dims$n_areas
+  area_idx <- ((fix_idx - 1L) %/% n_items) + 1L
+  item_idx <- ((fix_idx - 1L) %% n_items) + 1L
+
+  dom <- .rebal_domestic_fd(y_mat, fix_idx, area_idx, n_areas, n_items, n_fd)
+  y_rows <- dom$y_rows
+  rs <- rowSums(y_rows)
+  use_global <- rs <= 0
+  if (any(use_global)) {
+    y_rows[use_global, ] <- dom$y_global[item_idx[use_global], , drop = FALSE]
+    rs[use_global] <- rowSums(y_rows[use_global, , drop = FALSE])
+  }
+
+  apply_fix <- rs > 0
+  if (!any(apply_fix)) {
+    return(list(Z = z_mat, Y = y_mat))
+  }
+
+  f_idx <- fix_idx[apply_fix]
+  f_area <- area_idx[apply_fix]
+  f_bal <- diag_z[f_idx] * 0.8
+  f_delta_y <- f_bal * (y_rows[apply_fix, , drop = FALSE] / rs[apply_fix])
+
+  dy_i <- rep.int(f_idx, n_fd)
+  dy_j <- rep.int((f_area - 1L) * n_fd, n_fd) +
+    rep(seq_len(n_fd), each = length(f_idx))
+  dy_x <- as.vector(f_delta_y)
+  keep_y <- dy_x != 0
+  if (any(keep_y)) {
+    if (methods::is(y_mat, "sparseMatrix")) {
+      delta_y <- Matrix::sparseMatrix(
+        i = dy_i[keep_y],
+        j = dy_j[keep_y],
+        x = dy_x[keep_y],
+        dims = dim(y_mat),
+        dimnames = dimnames(y_mat),
+        repr = "C"
+      )
+      y_mat <- Matrix::drop0(y_mat + delta_y)
+    } else {
+      idx_y <- cbind(dy_i[keep_y], dy_j[keep_y])
+      y_mat[idx_y] <- y_mat[idx_y] + dy_x[keep_y]
+    }
+  }
+
+  diag_z[f_idx] <- diag_z[f_idx] * 0.2
+  Matrix::diag(z_mat) <- diag_z
+
+  list(Z = z_mat, Y = y_mat)
+}
+
+.rebal_domestic_fd <- function(
+  y_mat,
+  fix_idx,
+  area_idx,
+  n_areas,
+  n_items,
+  n_fd
+) {
+  n_fix <- length(fix_idx)
+  if (methods::is(y_mat, "sparseMatrix")) {
+    y_c <- .as_dgc_matrix(y_mat)
+    y_i <- y_c@i + 1L
+    y_j <- rep.int(seq_len(ncol(y_c)), diff(y_c@p))
+    row_area <- ((y_i - 1L) %/% n_items) + 1L
+    col_area <- ((y_j - 1L) %/% n_fd) + 1L
+    is_dom <- row_area == col_area
+    dom_r <- y_i[is_dom]
+    dom_item <- ((dom_r - 1L) %% n_items) + 1L
+    dom_fd <- ((y_j[is_dom] - 1L) %% n_fd) + 1L
+    dom_x <- y_c@x[is_dom]
+
+    y_global <- as.matrix(Matrix::sparseMatrix(
+      i = dom_item,
+      j = dom_fd,
+      x = dom_x,
+      dims = c(n_items, n_fd),
+      repr = "C"
+    ))
+    y_rows <- matrix(0, nrow = n_fix, ncol = n_fd)
+    pos <- match(dom_r, fix_idx)
+    ok <- !is.na(pos)
+    if (any(ok)) {
+      y_rows[cbind(pos[ok], dom_fd[ok])] <- dom_x[ok]
+    }
+    return(list(y_global = y_global, y_rows = y_rows))
+  }
+
   y_global <- matrix(0, nrow = n_items, ncol = n_fd)
   for (a in seq_len(n_areas)) {
     y_cols_a <- ((a - 1L) * n_fd + 1L):(a * n_fd)
     rows_a <- ((a - 1L) * n_items + 1L):(a * n_items)
-    block <- as.matrix(
-      y_mat[rows_a, y_cols_a, drop = FALSE]
-    )
-    y_global <- y_global + block
+    y_global <- y_global + as.matrix(y_mat[rows_a, y_cols_a, drop = FALSE])
   }
-
-  for (i in which(valid)) {
-    # Find which country and item this sector belongs to
-    area_idx <- ((i - 1) %/% n_items) + 1L
-    item_idx <- ((i - 1) %% n_items) + 1L
-    # Columns of Y belonging to this country
-    y_cols <- ((area_idx - 1L) * n_fd + 1L):(area_idx * n_fd)
-    y_row <- as.numeric(y_mat[i, y_cols])
-
-    # If this sector has no positive domestic final demand, use
-    # global average across all countries for this commodity
-    if (sum(y_row) <= 0) {
-      y_row <- y_global[item_idx, ]
-    }
-
-    if (sum(y_row) > 0) {
-      bal <- diag_z[i] * 0.8
-      share <- y_row / sum(y_row)
-      y_mat[i, y_cols] <- y_mat[i, y_cols] + bal * share
-      z_mat[i, i] <- diag_z[i] * 0.2
-    }
-  }
-
-  list(Z = z_mat, Y = y_mat)
+  row_rep <- rep.int(fix_idx, n_fd)
+  col_rep <- rep.int((area_idx - 1L) * n_fd, n_fd) +
+    rep(seq_len(n_fd), each = n_fix)
+  y_rows <- matrix(
+    as.numeric(y_mat[cbind(row_rep, col_rep)]),
+    nrow = n_fix,
+    ncol = n_fd
+  )
+  list(y_global = y_global, y_rows = y_rows)
 }
 
 # --- Output fixing ---
 
 .fix_negative_output <- function(z_mat, y_mat) {
-  x_vec <- Matrix::rowSums(z_mat) + Matrix::rowSums(y_mat)
+  rs_z <- Matrix::rowSums(z_mat)
+  x_vec <- rs_z + Matrix::rowSums(y_mat)
   neg <- which(x_vec < 0)
-  if (length(neg) == 0) {
+  if (length(neg) == 0L) {
     return(list(X = as.numeric(x_vec), Y = y_mat))
   }
 
-  for (i in neg) {
-    deficit <- -x_vec[i]
-    y_row <- y_mat[i, ]
-    y_neg <- which(y_row < 0)
-    if (length(y_neg) > 0) {
-      y_mat[i, y_neg[1]] <- y_mat[i, y_neg[1]] + deficit
+  if (methods::is(y_mat, "sparseMatrix")) {
+    y_c <- .as_dgc_matrix(y_mat)
+    neg_pos <- which(y_c@x < 0)
+    if (length(neg_pos) > 0L) {
+      neg_r <- y_c@i[neg_pos] + 1L
+      hit <- match(neg, neg_r)
+      found <- !is.na(hit)
+      if (any(found)) {
+        fix_i <- neg[found]
+        fix_j <- findInterval(neg_pos[hit[found]] - 1L, y_c@p)
+        delta <- Matrix::sparseMatrix(
+          i = fix_i,
+          j = fix_j,
+          x = -x_vec[fix_i],
+          dims = dim(y_mat),
+          dimnames = dimnames(y_mat),
+          repr = "C"
+        )
+        y_mat <- Matrix::drop0(y_mat + delta)
+      }
+    }
+  } else {
+    sub <- y_mat[neg, , drop = FALSE]
+    sub_neg <- !is.na(sub) & (sub < 0)
+    has_neg <- rowSums(sub_neg) > 0
+    if (any(has_neg)) {
+      fix_i <- neg[has_neg]
+      fix_j <- max.col(sub_neg[has_neg, , drop = FALSE], ties.method = "first")
+      idx <- cbind(fix_i, fix_j)
+      y_mat[idx] <- y_mat[idx] - x_vec[fix_i]
     }
   }
+
   list(
-    X = as.numeric(
-      Matrix::rowSums(z_mat) + Matrix::rowSums(y_mat)
-    ),
+    X = as.numeric(rs_z + Matrix::rowSums(y_mat)),
     Y = y_mat
   )
 }
 
 # --- Matrix utilities ---
 
-.tidy_to_matrix <- function(data, proc_rows, item_cols) {
-  n_procs <- nrow(proc_rows)
-  n_items <- length(item_cols)
-  if (nrow(data) == 0) {
-    return(Matrix::sparseMatrix(
-      i = integer(0),
-      j = integer(0),
-      x = numeric(0),
-      dims = c(n_procs, n_items)
+.as_dgc_matrix <- function(mat) {
+  if (methods::is(mat, "dgCMatrix")) {
+    return(mat)
+  }
+  methods::as(
+    methods::as(methods::as(mat, "dMatrix"), "generalMatrix"),
+    "CsparseMatrix"
+  )
+}
+
+.empty_dgc <- function(nrow, ncol, dimnames = list(NULL, NULL)) {
+  methods::new(
+    "dgCMatrix",
+    i = integer(0L),
+    p = integer(as.integer(ncol) + 1L),
+    x = numeric(0L),
+    Dim = c(as.integer(nrow), as.integer(ncol)),
+    Dimnames = dimnames
+  )
+}
+
+.match_su_indices <- function(data, dims) {
+  if (
+    nrow(data) == 0L ||
+      dims$n_areas == 0L ||
+      dims$n_procs == 0L ||
+      dims$n_items == 0L
+  ) {
+    return(list(
+      area = integer(0L),
+      proc = integer(0L),
+      item = integer(0L),
+      value = numeric(0L)
     ))
   }
-
-  agg <- data |>
-    dplyr::inner_join(
-      proc_rows |>
-        dplyr::mutate(proc_idx = dplyr::row_number()),
-      by = c("proc_group", "proc_cbs_code")
-    ) |>
-    dplyr::mutate(
-      item_idx = match(item_cbs_code, item_cols)
-    ) |>
-    dplyr::filter(!is.na(item_idx)) |>
-    dplyr::summarise(
-      value = sum(value),
-      .by = c(proc_idx, item_idx)
-    )
-  Matrix::sparseMatrix(
-    i = agg$proc_idx,
-    j = agg$item_idx,
-    x = agg$value,
-    dims = c(n_procs, n_items)
+  a_idx <- match(
+    as.character(data$polity_code),
+    as.character(dims$areas),
+    incomparables = NA_character_
+  )
+  p_idx <- vctrs::vec_match(
+    data[, c("proc_group", "proc_cbs_code"), drop = FALSE],
+    dims$procs[, c("proc_group", "proc_cbs_code"), drop = FALSE]
+  )
+  i_idx <- match(data$item_cbs_code, dims$items, incomparables = NA)
+  valid <- !is.na(a_idx) & !is.na(p_idx) & !is.na(i_idx)
+  list(
+    area = a_idx[valid],
+    proc = p_idx[valid],
+    item = i_idx[valid],
+    value = as.numeric(data$value[valid])
   )
 }
 
 .build_block_diag_matrix <- function(data, dims) {
-  blocks <- purrr::map(dims$areas, function(area) {
-    .tidy_to_matrix(
-      dplyr::filter(data, area_code == area),
-      proc_rows = dims$procs,
-      item_cols = dims$items
-    )
-  })
-  .block_diag(blocks)
+  idx <- .match_su_indices(data, dims)
+  Matrix::sparseMatrix(
+    i = (idx$area - 1L) * dims$n_procs + idx$proc,
+    j = (idx$area - 1L) * dims$n_items + idx$item,
+    x = idx$value,
+    dims = c(dims$n_areas * dims$n_procs, dims$n_areas * dims$n_items),
+    repr = "C"
+  )
 }
 
 .block_diag <- function(matrices) {
@@ -1162,24 +1624,55 @@ build_io_model <- function(
 
 # --- Labels and output formatting ---
 
-.build_io_labels <- function(dims, year = NULL) {
+.build_io_labels <- function(dims) {
   tidyr::expand_grid(
-    area_code = dims$areas,
+    polity_code = as.character(dims$areas),
     item_cbs_code = dims$items
   ) |>
     dplyr::mutate(index = dplyr::row_number()) |>
-    .add_label_polity_cols(year = year)
+    .attach_polity_label_meta()
 }
 
-.build_fd_labels <- function(dims, fd_cols, year = NULL) {
+.build_fd_labels <- function(dims, fd_cols) {
   tibble::tibble(
-    area_code = rep(
-      dims$areas,
+    polity_code = rep(
+      as.character(dims$areas),
       each = length(fd_cols)
     ),
     fd_col = rep(fd_cols, times = dims$n_areas)
   ) |>
-    .add_label_polity_cols(year = year)
+    .attach_polity_label_meta()
+}
+
+# Attach reporting polity metadata directly from `whep::polities` via `match()`
+# on `polity_col`, avoiding any integer `area_code` round-trip.
+.attach_polity_label_meta <- function(df, polity_col = "polity_code") {
+  out <- tibble::as_tibble(df)
+  codes <- as.character(out[[polity_col]])
+  pol <- whep::polities
+  idx <- match(
+    codes,
+    .subset2(pol, "polity_code"),
+    incomparables = NA_character_
+  )
+  out[["reporting_polity_code"]] <- codes
+  out[["reporting_polity_name"]] <- .subset2(pol, "polity_name")[idx]
+  out[["reporting_polity_has_geometry"]] <- .subset2(pol, "has_geometry")[idx]
+  out
+}
+
+# Resolve ISO3 codes directly from `whep::polities` for polity-native inputs.
+.polity_iso3_vec <- function(polity_codes) {
+  pol <- whep::polities
+  idx <- match(
+    as.character(polity_codes),
+    .subset2(pol, "polity_code"),
+    incomparables = NA_character_
+  )
+  dplyr::coalesce(
+    .subset2(pol, "iso3c")[idx],
+    .subset2(pol, "iso3_code")[idx]
+  )
 }
 
 .io_results_to_tibble <- function(results, years) {

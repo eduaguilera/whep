@@ -74,7 +74,7 @@
 #'
 #' @examples
 #' cbs <- tibble::tibble(
-#'   area_code = c(724L, 724L, 76L),
+#'   polity_code = c("ESP-1800-2025", "ESP-1800-2025", "BRA-1909-2025"),
 #'   item_cbs_code = c(2511L, 2513L, 2511L),
 #'   year = 2020L,
 #'   value = c(1.5, 2.5, 3.5),
@@ -85,7 +85,7 @@
 #' evidence <- row_evidence(
 #'   cbs,
 #'   source_id = "FAOSTAT_FBS_New",
-#'   key = c("area_code", "item_cbs_code", "year"),
+#'   key = c("polity_code", "item_cbs_code", "year"),
 #'   fields = list(
 #'     fao_flag = cbs$fao_flag,
 #'     imputed = cbs$fao_flag == "E"
@@ -179,7 +179,7 @@ row_evidence_schema <- function() {
 #' explicitly.
 #'
 #' All inputs must agree on `key_columns`: evidence keyed on
-#' `(area_code, year)` and evidence keyed on `(area_code)` address
+#' `(polity_code, year)` and evidence keyed on `(polity_code)` address
 #' different things, and merging them would change what a `row_key`
 #' means. That aborts rather than being reconciled.
 #'
@@ -192,8 +192,11 @@ row_evidence_schema <- function() {
 #' @export
 #'
 #' @examples
-#' production <- tibble::tibble(area_code = c(724L, 76L), year = 2020L)
-#' key <- c("area_code", "year")
+#' production <- tibble::tibble(
+#'   polity_code = c("ESP-1800-2025", "BRA-1909-2025"),
+#'   year = 2020L
+#' )
+#' key <- c("polity_code", "year")
 #' recorded_at <- as.POSIXct("2026-01-01", tz = "UTC")
 #'
 #' faostat <- row_evidence(
@@ -252,8 +255,8 @@ combine_row_evidence <- function(...) {
 #' @export
 #'
 #' @examples
-#' rows <- tibble::tibble(area_code = 724L, year = 2020L)
-#' key <- c("area_code", "year")
+#' rows <- tibble::tibble(polity_code = "ESP-1800-2025", year = 2020L)
+#' key <- c("polity_code", "year")
 #' recorded_at <- as.POSIXct("2026-01-01", tz = "UTC")
 #' agreeing <- combine_row_evidence(
 #'   row_evidence(rows, "A", key, list(flag = "E"), recorded_at = recorded_at),
@@ -306,21 +309,24 @@ evidence_conflicts <- function(evidence) {
 #' @export
 #'
 #' @examples
-#' rows <- tibble::tibble(area_code = c(724L, 76L), year = 2020L)
+#' rows <- tibble::tibble(
+#'   polity_code = c("ESP-1800-2025", "BRA-1909-2025"),
+#'   year = 2020L
+#' )
 #' evidence <- row_evidence(
 #'   rows,
 #'   source_id = "FAOSTAT_prod",
-#'   key = c("area_code", "year"),
+#'   key = c("polity_code", "year"),
 #'   fields = list(fao_flag = c("A", "E")),
 #'   recorded_at = as.POSIXct("2026-01-01", tz = "UTC")
 #' )
 #'
 #' # A filter narrows the evidence to the rows that survive.
-#' evidence_for(dplyr::filter(rows, area_code == 724L), evidence)
+#' evidence_for(dplyr::filter(rows, polity_code == "ESP-1800-2025"), evidence)
 #'
 #' # A row with no evidence is reported rather than passed over.
 #' extended <- dplyr::bind_rows(rows, tibble::tibble(
-#'   area_code = 231L,
+#'   polity_code = "ETH-1993-2025",
 #'   year = 2020L
 #' ))
 #' suppressWarnings(evidence_for(extended, evidence))

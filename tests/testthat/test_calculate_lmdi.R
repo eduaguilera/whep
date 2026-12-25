@@ -1220,6 +1220,7 @@ test_that("limit decomposition is perfect with zeros at start, end, both", {
 })
 
 test_that("limit gives the whole change to the factor leaving zero", {
+  testthat::skip_if_not_installed("pointblank")
   data <- tibble::tribble(
     ~year, ~activity, ~intensity, ~emissions,
     2010,  100,       0,          0,
@@ -1289,6 +1290,7 @@ test_that("limit is the small-value result as the constant tends to zero", {
 })
 
 test_that("limit and small value move attribution by a measurable amount", {
+  testthat::skip_if_not_installed("pointblank")
   data <- tibble::tribble(
     ~year, ~activity, ~intensity, ~emissions,
     2010,  100,       0,          0,
@@ -1432,4 +1434,210 @@ test_that("calculate_lmdi rejects an unknown zero_method", {
     ),
     class = "rlang_error"
   )
+})
+
+# Vectorized multi-group & multi-level structural parity -----------------------
+
+test_that("vectorized LMDI closes on multi-.by 2-level structural panels with zeros", {
+  set.seed(99)
+  panel <- tidyr::expand_grid(
+    region = factor(c("EU", "NA"), levels = c("NA", "EU")),
+    country = c("ESP", "FRA"),
+    year = 2010:2012,
+    sector = c("crop", "livestock"),
+    fuel = c("diesel", "elec")
+  ) |>
+    dplyr::mutate(
+      activity = stats::runif(dplyr::n(), 20, 200),
+      activity = dplyr::if_else(
+        country == "ESP" & year == 2011 & sector == "crop" & fuel == "elec",
+        0,
+        activity
+      ),
+      emissions = activity * stats::runif(dplyr::n(), 0.1, 0.5)
+    ) |>
+    dplyr::mutate(
+      total_activity = sum(activity),
+      .by = c(region, country, year)
+    )
+
+  identity <- paste0(
+    "emissions:total_activity*",
+    "(activity[sector]/total_activity)*",
+    "(activity[sector+fuel]/activity[sector])*",
+    "(emissions[sector+fuel]/activity[sector+fuel])"
+  )
+
+  res_lim <- expect_no_warning(
+    calculate_lmdi(
+      panel,
+      identity = identity,
+      time_var = year,
+      periods = c(2010, 2011, 2012),
+      periods_2 = c(2010, 2012),
+      .by = c("region", "country"),
+      output_format = "total",
+      verbose = FALSE,
+      zero_method = "limit"
+    )
+  )
+
+  # Factor levels and schema preserved
+  expect_s3_class(res_lim$region, "factor")
+  expect_identical(levels(res_lim$region), c("NA", "EU"))
+  expect_equal(nrow(res_lim), 4L * 3L * 5L)
+
+  # Exact additive closure across all (region, country, period)
+  gaps <- res_lim |>
+    dplyr::summarise(
+      gap = abs(
+        sum(additive[component_type == "target"]) -
+          sum(additive[component_type == "factor"])
+      ),
+      .by = c(region, country, period)
+    )
+  expect_lt(max(gaps$gap), 1e-12)
+
+  # Matches per-period `.lmdi_calc_period()` to <= 1e-12
+  prepared <- whep:::.lmdi_prepare_data(
+    panel,
+    identity,
+    "emissions",
+    year,
+    1,
+    FALSE,
+    "limit",
+    .by = c("region", "country")
+  )
+  periods_tbl <- whep:::.lmdi_setup_periods(
+    prepared,
+    year,
+    c(2010, 2011, 2012),
+    c(2010, 2012)
+  )
+  id_parsed <- whep:::.parse_identity(identity)
+  id_info <- list(
+    identity = identity,
+    target_var = id_parsed$target,
+    factors = id_parsed$factors,
+    factor_labels = id_parsed$factors,
+    target_label_final = id_parsed$target,
+    zero_method = "limit"
+  )
+  esp_eu <- dplyr::filter(prepared, region == "EU", country == "ESP")
+  per1 <- whep:::.lmdi_calc_period(
+    esp_eu,
+    periods_tbl,
+    1L,
+    year,
+    c("sector", "fuel"),
+    id_info,
+    list(
+      cols = c("region", "country"),
+      values = list(
+        region = factor("EU", levels = c("NA", "EU")),
+        country = "ESP"
+      )
+    )
+  )
+  vec1 <- dplyr::filter(
+    res_lim,
+    region == "EU",
+    country == "ESP",
+    period == "2010-2011"
+  )
+  expect_equal(vec1$additive, per1$additive, tolerance = 1e-12)
+  expect_equal(vec1$multiplicative, per1$multiplicative, tolerance = 1e-12)
+})
+
+test_that("vectorized LMDI handles NA keys, missing periods, and multi-group warnings", {
+  # NA in .by is skipped cleanly; panel balancing completes FRA 2011 as zero,
+  # while unbalanced .lmdi_process_all_groups() skips FRA's missing period.
+  data_na_by <- tibble::tribble(
+    ~country, ~year, ~activity, ~intensity, ~emissions,
+    "ESP",    2010,  100,       0.1,        10,
+    "ESP",    2011,  120,       0.1,        12,
+    "FRA",    2010,  200,       0.2,        40,
+    NA,       2010,  50,        0.1,        5,
+    NA,       2011,  60,        0.1,        6
+  )
+  res_na <- calculate_lmdi(
+    data_na_by,
+    identity = "emissions:activity*intensity",
+    time_var = year,
+    periods = c(2010, 2011),
+    .by = "country",
+    verbose = FALSE
+  )
+  expect_equal(unique(res_na$country), c("ESP", "FRA"))
+  unbal_res <- whep:::.lmdi_process_all_groups(
+    data_na_by,
+    tibble::tibble(t0 = 2010, t_t = 2011),
+    year,
+    NULL,
+    list(
+      identity = "emissions:activity*intensity",
+      target_var = "emissions",
+      factors = c("activity", "intensity"),
+      factor_labels = c("activity", "intensity"),
+      target_label_final = "emissions",
+      zero_method = "limit"
+    ),
+    "country"
+  )
+  expect_equal(unique(unbal_res$results[[1L]]$country), "ESP")
+
+  # NA in selector column routes cleanly through fallback with exact closure
+  data_na_sel <- tibble::tribble(
+    ~year, ~sector, ~activity, ~emissions,
+    2010,  "a",     100,       10,
+    2010,  NA,      50,        5,
+    2011,  "a",     120,       12,
+    2011,  NA,      60,        6
+  ) |>
+    dplyr::mutate(total_activity = sum(activity), .by = year)
+  res_sel <- suppressWarnings(
+    calculate_lmdi(
+      data_na_sel,
+      identity = paste0(
+        "emissions:total_activity*",
+        "(activity[sector]/total_activity)*",
+        "(emissions[sector]/activity[sector])"
+      ),
+      time_var = year,
+      verbose = FALSE
+    )
+  )
+  expect_true(tibble::is_tibble(res_sel))
+  expect_gt(nrow(res_sel), 0L)
+
+  # Multi-group closure warnings include group context
+  bad <- tibble::tribble(
+    ~country, ~year, ~activity, ~intensity, ~emissions,
+    "ESP",    2010,  1000,      0.10,       100,
+    "ESP",    2011,  1100,      0.10,       200,
+    "FRA",    2010,  500,       0.20,       100,
+    "FRA",    2011,  600,       0.20,       150
+  )
+  warns <- testthat::capture_warnings(
+    calculate_lmdi(
+      bad,
+      identity = "emissions:activity*intensity",
+      time_var = year,
+      .by = "country",
+      verbose = FALSE
+    )
+  )
+  expect_true(any(grepl("2010-2011, ESP", warns)))
+  expect_true(any(grepl("2010-2011, FRA", warns)))
+
+  # Empty periods produces empty tibble without error
+  empty_res <- calculate_lmdi(
+    lmdi_basic_fixture(),
+    identity = "emissions:activity*intensity",
+    time_var = year,
+    periods = c(2090, 2091),
+    verbose = FALSE
+  )
+  expect_identical(empty_res, tibble::tibble())
 })

@@ -3,6 +3,7 @@
 # .calc_enteric_ch4_tier1 -------------------------------------------------------
 
 testthat::test_that("Tier 1 returns expected columns", {
+  testthat::skip_if_not_installed("pointblank")
   result <- tier1_fixture() |>
     whep:::.calc_enteric_ch4_tier1()
 
@@ -46,6 +47,7 @@ testthat::test_that("Tier 1 total equals heads * EF", {
 })
 
 testthat::test_that("Tier 1 all 10 species have non-NA EFs", {
+  testthat::skip_if_not_installed("pointblank")
   all_species <- tibble::tibble(
     species = c(
       "Dairy Cattle",
@@ -136,18 +138,18 @@ testthat::test_that("dissolved states get a real region, not the Global EF", {
   # FAOSTAT production input (USSR 10.2e9 head-years, Yugoslav SFR 6.7e8,
   # Czechoslovakia 4.1e8, Belgium-Luxembourg 3.0e8, Serbia and Montenegro
   # 1.1e8, plus the RoW aggregate at 1.45e9 which is asserted separately below).
-  areas <- tibble::tribble(
-    ~area_code, ~species,
-    15L, "Dairy Cattle", # Belgium-Luxembourg -> Western Europe
-    51L, "Dairy Cattle", # Czechoslovakia     -> Eastern Europe
-    151L, "Dairy Cattle", # Netherlands Antilles -> Central & South America
-    186L, "Dairy Cattle", # Serbia and Montenegro -> Western Europe
-    228L, "Dairy Cattle", # USSR -> Russian Federation, IPCC Eastern Europe
-    248L, "Dairy Cattle" # Yugoslav SFR -> Western Europe
+  polities <- tibble::tribble(
+    ~polity_code,     ~species,
+    "BLX-1850-1999",  "Dairy Cattle", # Belgium-Luxembourg -> Western Europe
+    "F51-1947-1993",  "Dairy Cattle", # Czechoslovakia     -> Eastern Europe
+    "ANT-1961-2010",  "Dairy Cattle", # Netherlands Antilles -> Central & South America
+    "SCG-1992-2006",  "Dairy Cattle", # Serbia and Montenegro -> Western Europe
+    "F228-1945-1991", "Dairy Cattle", # USSR -> Russian Federation, IPCC Eastern Europe
+    "F248-1947-1991", "Dairy Cattle"  # Yugoslav SFR -> Western Europe
   ) |>
     dplyr::mutate(heads = 1)
 
-  result <- areas |>
+  result <- polities |>
     whep:::.calc_enteric_ch4_tier1()
 
   # IPCC 2019 Table 10.11 (Updated) dairy: Western Europe 126, Eastern Europe
@@ -159,12 +161,12 @@ testthat::test_that("dissolved states get a real region, not the Global EF", {
 })
 
 testthat::test_that("worldwide residual aggregates keep the Global EF", {
-  # `polity_area_code` 999 (Rest of World) spans every continent -- it also
-  # absorbs some 40 dependent territories such as Bermuda and Guam -- so the
-  # Global average is the right factor for it and it is deliberately left out
-  # of the #465 override table. This pins that as a decision, not an oversight.
+  # ROW-1850-2025 (Rest of World) spans every continent -- it also absorbs
+  # dependent territories such as Bermuda and Guam -- so the Global average is
+  # the right factor for it and it is deliberately left out of the #465
+  # override table. This pins that as a decision, not an oversight.
   result <- tibble::tibble(
-    area_code = 999L,
+    polity_code = "ROW-1850-2025",
     species = "Dairy Cattle",
     heads = 1
   ) |>
@@ -173,32 +175,46 @@ testthat::test_that("worldwide residual aggregates keep the Global EF", {
   testthat::expect_equal(result$enteric_ef_kgch4, 80)
 })
 
-testthat::test_that("the region resolves from polity_area_code without iso3", {
-  # The polity-keyed leg tested on a FIXTURE: every frame the shipped pipeline
-  # produces carries `iso3` as well, because `prepare_livestock_emissions()`
-  # attaches both, so an assertion over real data could not tell the two legs
-  # apart. Dropping `iso3` here forces the resolution through
-  # `polity_area_code` alone, which is what #465 asked for.
-  result <- tibble::tibble(polity_area_code = c(228L, 51L, 999L)) |>
+testthat::test_that("the region resolves natively from polity_code without iso3 or area_code", {
+  # Periodised dissolved-federation polities (including pre-1961 periods absent
+  # from polity_area_crosswalk) resolve natively on polity_code via
+  # polity_prefix overrides; ROW-1850-2025 intentionally keeps NA (Global EF).
+  result <- tibble::tibble(
+    polity_code = c(
+      "F228-1945-1991",
+      "F228-1921-1940",
+      "F51-1947-1993",
+      "F51-1918-1938",
+      "SCG-XK-1999-2006",
+      "ROW-1850-2025"
+    )
+  ) |>
     whep:::.add_ipcc_region()
 
   testthat::expect_equal(
     result$region,
-    c("Eastern Europe", "Eastern Europe", NA_character_)
+    c(
+      "Eastern Europe",
+      "Eastern Europe",
+      "Eastern Europe",
+      "Eastern Europe",
+      "Western Europe",
+      NA_character_
+    )
+  )
+  # Legacy numeric polity_area_code bucket is retired as a region key (#1674).
+  testthat::expect_false(
+    whep:::.has_gleam_region_key(tibble::tibble(polity_area_code = 228L))
   )
 })
 
-testthat::test_that("a plain country resolves from area_code alone", {
-  # Regression for #678. `.has_gleam_region_key()` accepts `area_code`, but the
-  # resolver had no leg for it: the ISO3 leg needed an `iso3` column and the
-  # polity leg only covered dissolved federations. MEASURED on `origin/main`,
-  # all four of these returned region = NA and the Global dairy EF of 80.
+testthat::test_that("a plain country resolves from polity_code alone", {
   result <- tibble::tribble(
-    ~area_code, ~species,
-    203L, "Dairy Cattle", # Spain  -> Western Europe
-    231L, "Dairy Cattle", # USA    -> North America
-    21L, "Dairy Cattle", # Brazil -> Latin America
-    79L, "Dairy Cattle" # Germany -> Western Europe
+    ~polity_code,    ~species,
+    "ESP-1800-2025", "Dairy Cattle", # Spain   -> Western Europe
+    "USA-1959-2025", "Dairy Cattle", # USA     -> North America
+    "BRA-1909-2025", "Dairy Cattle", # Brazil  -> Latin America
+    "DEU-1990-2025", "Dairy Cattle"  # Germany -> Western Europe
   ) |>
     dplyr::mutate(heads = 1) |>
     whep:::.calc_enteric_ch4_tier1()
@@ -208,42 +224,29 @@ testthat::test_that("a plain country resolves from area_code alone", {
   testthat::expect_equal(result$enteric_ef_kgch4, c(126, 138, 87, 126))
 })
 
-testthat::test_that("area_code and iso3 keys resolve to the same region", {
-  # The invariant behind #678: attaching the ISO3 that `.current_area_lookup()`
-  # already holds for an `area_code` must not change the answer, over EVERY
-  # reporting area rather than a handful. Before the fix the `area_code`-only
-  # frame resolved 8 of 266 areas (the override table) against 214 with the
-  # ISO3 attached.
-  lookup <- tibble::as_tibble(
-    whep:::.current_area_lookup(include_unmapped = TRUE)
-  )
-  by_code <- tibble::tibble(area_code = lookup$area_code)
-  by_both <- dplyr::mutate(by_code, iso3 = as.character(lookup$area_iso3c))
+testthat::test_that("polity_code and iso3 keys resolve to the same region", {
+  pr <- whep::polity_regions |>
+    dplyr::filter(!is.na(.data$iso3c), !is.na(.data$gleam_region))
+  by_pol <- tibble::tibble(polity_code = pr$polity_code)
+  by_both <- dplyr::mutate(by_pol, iso3 = as.character(pr$iso3c))
 
   testthat::expect_equal(
-    whep:::.gleam_region_of(by_code),
+    whep:::.gleam_region_of(by_pol),
     whep:::.gleam_region_of(by_both)
   )
-  # Guards the measurement itself: a lookup that stopped carrying ISO3 codes
-  # would make the equality above hold vacuously.
-  testthat::expect_gt(sum(!is.na(whep:::.gleam_region_of(by_code))), 200L)
+  testthat::expect_gt(sum(!is.na(whep:::.gleam_region_of(by_pol))), 200L)
 })
 
-testthat::test_that("the derived ISO3 leg never displaces an override", {
-  # The middle leg runs BEFORE the polity overrides, so an area whose derived
-  # ISO3 happens to sit in `gleam_geographic_hierarchy` would take the ISO3
-  # region instead of the region #465 assigned it. MEASURED: no reporting area
-  # is in both sets, so the ordering is currently unobservable. This pins it,
-  # so a future ISO3 that lands in both fails here rather than silently
-  # re-routing a dissolved federation.
-  lookup <- tibble::as_tibble(
-    whep:::.current_area_lookup(include_unmapped = TRUE)
-  )
+testthat::test_that("no polity_regions row disagrees with a polity_prefix override", {
+  # Polity-prefix overrides only fill polities that polity_regions leaves NA
+  # (or agree identically, as for Russian Empire F228-1800-1856/1856-1905).
+  pr <- whep::polity_regions
   overrides <- whep:::.gleam_region_overrides()
-  in_hierarchy <- lookup$area_iso3c %in% whep::gleam_geographic_hierarchy$iso3
-  has_override <- lookup$polity_area_code %in% overrides$polity_area_code
+  prefix <- stringr::str_extract(pr$polity_code, "^[^-]+")
+  ov_reg <- overrides$gleam_region[match(prefix, overrides$polity_prefix)]
+  both <- !is.na(pr$gleam_region) & !is.na(ov_reg)
 
-  testthat::expect_equal(sum(in_hierarchy & has_override), 0L)
+  testthat::expect_true(all(pr$gleam_region[both] == ov_reg[both]))
 })
 
 testthat::test_that("every override region is a key the IPCC crosswalk knows", {
@@ -255,7 +258,9 @@ testthat::test_that("every override region is a key the IPCC crosswalk knows", {
   known <- unique(whep::gleam_geographic_hierarchy$gleam_region)
   testthat::expect_true(all(overrides$gleam_region %in% known))
 
-  resolved <- tibble::tibble(polity_area_code = overrides$polity_area_code) |>
+  resolved <- tibble::tibble(
+    polity_code = paste0(overrides$polity_prefix, "-1980-1990")
+  ) |>
     whep:::.add_ipcc_region()
   testthat::expect_false(anyNA(resolved$region))
 })
@@ -341,6 +346,7 @@ testthat::test_that("Tier 2 scales cohort rows by cohort_heads, not heads", {
 })
 
 testthat::test_that("Tier 2 adds Method_Enteric column", {
+  testthat::skip_if_not_installed("pointblank")
   result <- dairy_tier2_fixture() |>
     estimate_energy_demand() |>
     whep:::.calc_enteric_ch4_tier2()
@@ -540,5 +546,134 @@ testthat::test_that("the productivity footnote splits on IPCC region", {
       )
     ),
     c("High", "High", "High", "High", "Low", NA, NA)
+  )
+})
+
+testthat::test_that(".gleam_region_of resolves polity_code natively and matches gleam_geographic_hierarchy", {
+  # Direct polity_code and reporting_polity_code lookup via polity_regions.
+  by_pol <- tibble::tibble(
+    polity_code = c("ESP-1800-2025", "IND-1949-2025", "BRA-1909-2025")
+  )
+  testthat::expect_true(whep:::.has_gleam_region_key(by_pol))
+  testthat::expect_identical(
+    whep:::.gleam_region_of(by_pol),
+    c("Western Europe", "South Asia", "Central & South America")
+  )
+
+  by_rep <- dplyr::rename(by_pol, reporting_polity_code = "polity_code")
+  testthat::expect_true(whep:::.has_gleam_region_key(by_rep))
+  testthat::expect_identical(
+    whep:::.gleam_region_of(by_rep),
+    c("Western Europe", "South Asia", "Central & South America")
+  )
+
+  # 100% parity with gleam_geographic_hierarchy across all 204 ISO3 codes.
+  ggh <- whep::gleam_geographic_hierarchy
+  testthat::expect_identical(
+    whep:::.gleam_region_of(tibble::tibble(iso3 = ggh$iso3)),
+    ggh$gleam_region
+  )
+})
+
+testthat::test_that("calculate_enteric_ch4 matches area_code runs natively on polity_code", {
+  pol_t1 <- tibble::tribble(
+    ~species,       ~polity_code,     ~heads,
+    "Dairy Cattle", "DEU-1990-2025",  1000,
+    "Beef Cattle",  "IND-1949-2025",  2000,
+    "Sheep",        "BRA-1909-2025",  5000,
+    "Dairy Cattle", "F228-1945-1991", 1500
+  )
+  area_t1 <- tibble::tribble(
+    ~species,       ~area_code, ~heads,
+    "Dairy Cattle", 79L,        1000,
+    "Beef Cattle",  100L,       2000,
+    "Sheep",        21L,        5000,
+    "Dairy Cattle", 228L,       1500
+  )
+
+  res_pol_t1 <- whep::calculate_enteric_ch4(pol_t1, tier = 1)
+  res_area_t1 <- whep::calculate_enteric_ch4(area_t1, tier = 1)
+
+  testthat::expect_false("area_code" %in% names(res_pol_t1))
+  testthat::expect_equal(
+    res_pol_t1$enteric_ef_kgch4,
+    res_area_t1$enteric_ef_kgch4
+  )
+  testthat::expect_equal(
+    res_pol_t1$enteric_ch4_tier1,
+    res_area_t1$enteric_ch4_tier1
+  )
+
+  pol_t2 <- tibble::tribble(
+    ~species,       ~cohort,        ~polity_code,    ~heads, ~diet_quality, ~milk_yield_kg_day,
+    "Dairy Cattle", "Adult Female", "DEU-1990-2025", 1000,   "High",        20,
+    "Beef Cattle",  "Adult Female", "IND-1949-2025", 2000,   "Medium",      0
+  )
+  area_t2 <- tibble::tribble(
+    ~species,       ~cohort,        ~area_code, ~heads, ~diet_quality, ~milk_yield_kg_day,
+    "Dairy Cattle", "Adult Female", 79L,        1000,   "High",        20,
+    "Beef Cattle",  "Adult Female", 100L,       2000,   "Medium",      0
+  )
+
+  res_pol_t2 <- whep::calculate_enteric_ch4(pol_t2, tier = 2)
+  res_area_t2 <- whep::calculate_enteric_ch4(area_t2, tier = 2)
+
+  testthat::expect_false("area_code" %in% names(res_pol_t2))
+  testthat::expect_equal(
+    res_pol_t2$enteric_ch4_tier2,
+    res_area_t2$enteric_ch4_tier2
+  )
+})
+
+testthat::test_that("calculate_enteric_ch4 achieves exact (polity_code, year) parity with Boundary-1 area_code", {
+  pol_t1 <- tibble::tribble(
+    ~year, ~polity_code,     ~species,       ~heads,
+    1980L, "BLX-1850-1999",  "Dairy Cattle", 100,
+    1980L, "F51-1947-1993",  "Dairy Cattle", 200,
+    1980L, "ANT-1961-2010",  "Dairy Cattle", 50,
+    1995L, "SCG-1992-2006",  "Dairy Cattle", 75,
+    1980L, "F228-1945-1991", "Dairy Cattle", 500,
+    1980L, "F248-1947-1991", "Dairy Cattle", 150,
+    2020L, "DEU-1990-2025",  "Beef Cattle",  300,
+    2020L, "IND-1949-2025",  "Buffalo",      400,
+    2020L, "ROW-1850-2025",  "Dairy Cattle", 25
+  )
+  area_t1 <- tibble::tribble(
+    ~year, ~area_code, ~species,       ~heads,
+    1980L, 15L,        "Dairy Cattle", 100,
+    1980L, 51L,        "Dairy Cattle", 200,
+    1980L, 151L,       "Dairy Cattle", 50,
+    1995L, 186L,       "Dairy Cattle", 75,
+    1980L, 228L,       "Dairy Cattle", 500,
+    1980L, 248L,       "Dairy Cattle", 150,
+    2020L, 79L,        "Beef Cattle",  300,
+    2020L, 100L,       "Buffalo",      400,
+    2020L, 999L,       "Dairy Cattle", 25
+  )
+
+  res_pol <- whep::calculate_enteric_ch4(pol_t1, tier = 1)
+  res_area <- whep::calculate_enteric_ch4(area_t1, tier = 1)
+  res_rep <- pol_t1 |>
+    dplyr::rename(reporting_polity_code = "polity_code") |>
+    whep::calculate_enteric_ch4(tier = 1)
+
+  testthat::expect_false("area_code" %in% names(res_pol))
+  testthat::expect_false("area_code" %in% names(res_rep))
+  testthat::expect_equal(res_pol$enteric_ef_kgch4, res_area$enteric_ef_kgch4)
+  testthat::expect_equal(res_pol$enteric_ch4_tier1, res_area$enteric_ch4_tier1)
+  testthat::expect_equal(res_pol$enteric_ch4_tier1, res_rep$enteric_ch4_tier1)
+  testthat::expect_equal(
+    res_pol$enteric_ch4_tier1,
+    res_pol$heads * res_pol$enteric_ef_kgch4
+  )
+
+  # Empty 0-row and invalid polity_code edge cases.
+  testthat::expect_identical(
+    whep:::.gleam_region_of(pol_t1[0, ]),
+    character(0L)
+  )
+  testthat::expect_error(
+    whep:::.gleam_region_of(tibble::tibble(polity_code = "")),
+    class = "whep_invalid_polity_key"
   )
 })

@@ -2,28 +2,16 @@
 # Remember doing the manual steps. See prepare_for_upload call at the end
 # of the script, fill with your data, run and follow printed instructions.
 
-create_version <- function(data, board, name, ...) {
-  # Restricted inputs must never be republished as a public pin (#1386).
-  whep::whep_assert_publishable(data)
+# Pins whose rows carry polity codes must record the upstream `polities`
+# identity SHA256 they were built against (#1671) so readers can detect
+# cross-rename pin vintage drift. Both helpers delegate to internal package
+# functions so the contract is tested in built tarballs too (#1823).
+polity_keyed_pin_names <- function() {
+  whep:::.polity_keyed_pin_aliases()
+}
 
-  paths <- file.path(
-    tempdir(),
-    c(
-      stringr::str_glue("{name}.csv"),
-      stringr::str_glue("{name}.parquet")
-    )
-  )
-
-  readr::write_csv(data, paths[[1]])
-  nanoparquet::write_parquet(data, paths[[2]])
-
-  board |>
-    pins::pin_upload(paths, name, ...)
-
-  board |>
-    pins::pin_versions(name) |>
-    tail(1) |>
-    dplyr::pull(version)
+create_version <- function(data, board, name, ..., metadata = list()) {
+  whep:::.create_pin_version(data, board, name, ..., metadata = metadata)
 }
 
 # Change this accordingly if your data is not CSV.
@@ -87,8 +75,3 @@ prepare_for_upload <- function(input_path, data_name, ...) {
     )
   )
 }
-
-prepare_for_upload(
-  "C:/PhD/GRAFS/Inputs_SACO/inputs_saco_new/n_balance_ygpit_all.csv",
-  "n_balance_ygpit_all"
-)

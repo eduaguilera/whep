@@ -291,33 +291,23 @@ read_glw_density <- function(
 
 
 .resolve_glw_dir <- function(glw_dir) {
-  resolved <- glw_dir %||% Sys.getenv("WHEP_GLW3_DIR")
-  if (!.has_path(resolved)) {
-    cli::cli_abort(c(
-      "No GLW3 raster directory available.",
-      "i" = "Pass {.arg glw_dir} or set {.envvar WHEP_GLW3_DIR}.",
+  .resolve_whep_path(
+    glw_dir,
+    "WHEP_GLW3_DIR",
+    must_exist = TRUE,
+    label = "GLW3 raster directory",
+    arg = "glw_dir",
+    hint = c(
       "i" = "Fetch the rasters with {.code download_glw3(dest_dir)} from
              {.file inst/scripts/download/download_glw3.R}; the variable
              points at {.path <dest_dir>/GLW3}."
-    ))
-  }
-  if (!dir.exists(resolved)) {
-    cli::cli_abort(c(
-      "The GLW3 raster directory does not exist:",
-      "x" = "{.path {resolved}}."
-    ))
-  }
-  resolved
+    )
+  )
 }
 
 
 .require_terra_for_glw <- function() {
-  if (!rlang::is_installed("terra")) {
-    cli::cli_abort(c(
-      "Package {.pkg terra} is required to read the GLW3 GeoTIFFs.",
-      "i" = "Install it with {.code install.packages(\"terra\")}."
-    ))
-  }
+  rlang::check_installed("terra", "to read the GLW3 GeoTIFFs.")
   invisible(NULL)
 }
 
@@ -399,6 +389,7 @@ read_glw_density <- function(
 # offset hides under it) and exists only to absorb the floating-point
 # representation of an extent accumulated from repeated 1/12 additions.
 .check_glw_alignment <- function(raster, target = 0.5) {
+  rlang::check_installed("terra", "to check GLW3 raster alignment.")
   edges <- c(
     xmin = terra::xmin(raster),
     xmax = terra::xmax(raster),
@@ -428,6 +419,7 @@ read_glw_density <- function(
 # entirely missing stays NA and is dropped by `na.rm` in the data-frame
 # conversion.
 .read_glw_species <- function(sp, crosswalk, dir, variant) {
+  rlang::check_installed("terra", "to read the GLW3 GeoTIFFs.")
   code <- crosswalk |>
     dplyr::filter(glw_species == sp) |>
     dplyr::pull(glw_code) |>

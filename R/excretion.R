@@ -55,16 +55,16 @@
 #' straw 49 and crop tops 52, the same as the ruminant straws.
 #'
 #' @param intake A tibble of realised feed intake with at least `year`,
-#'   `territory`, `sub_territory`, `livestock_category`, `item_cbs_code`,
-#'   `feed_quality` and `intake_dm_t` (the [redistribute_feed()] result).
-#'   The output of [get_feed_intake()] does not fit: it is keyed by
-#'   `area_code` and `live_anim_code` and carries no `intake_dm_t`, and it is
-#'   refused with a pointer to [redistribute_feed()].
-#'   `territory` is a stringified `area_code` (`as.character(area_code)`, what
-#'   [redistribute_feed()] emits and what the whole manure chain carries
-#'   through to the nitrogen inputs); an `iso3c` literal is still resolved
-#'   there but is deprecated, since it can only answer with an aggregation
-#'   bucket and so loses the territory for 62 of the 257 codes it knows.
+#'   `territory` (or `polity_code` / `reporting_polity_code`), `sub_territory`,
+#'   `livestock_category`, `item_cbs_code`, `feed_quality` and `intake_dm_t`
+#'   (the default `format = "redistribute"` output of [get_feed_intake()] or
+#'   [redistribute_feed()]). The reshaped CBS view
+#'   (`get_feed_intake(format = "cbs")`) does not fit: it carries
+#'   `live_anim_code` and `intake_dry_matter` instead of `intake_dm_t`, and is
+#'   refused with a pointer to [get_feed_intake()] / [redistribute_feed()].
+#'   `territory` carries the row's `polity_code` (e.g. `"ESP-1800-2025"`),
+#'   populated automatically when `intake` supplies `polity_code` or
+#'   `reporting_polity_code` without a `territory` column.
 #' @param options A named list of method options:
 #'   * `method`: `"intake_minus_retention"` (default,
 #'     `n_intake * (1 - n_retention_frac)`) or `"intake_minus_product_n"`
@@ -108,33 +108,21 @@
 #' @export
 #' @examples
 #' intake <- tibble::tribble(
-#'   ~year, ~territory, ~sub_territory, ~livestock_category,
-#'   ~item_cbs_code, ~feed_quality, ~intake_dm_t,
-#'   2020L, "203", NA, "Cattle_milk", 2513L, "high_quality", 100,
-#'   2020L, "203", NA, "Cattle_milk", NA, "grass", 500
+#'   ~year, ~territory,      ~sub_territory, ~livestock_category,
+#'   ~item_cbs_code, ~feed_quality,  ~intake_dm_t,
+#'   2020L, "ESP-1800-2025", NA,             "Cattle_milk",
+#'   2513L,          "high_quality", 100,
+#'   2020L, "ESP-1800-2025", NA,             "Cattle_milk",
+#'   NA,             "grass",        500
 #' )
 #' estimate_n_excretion(intake)
 estimate_n_excretion <- function(intake, options = list()) {
   opt <- .excretion_options(options)
+  .check_cbs_shaped_intake(intake)
+  intake <- .ensure_excretion_territory(intake)
   .check_intake_cols(intake)
 
-  rows <- intake |>
-    .join_excretion_bridge(.species_taxonomy_bridge()) |>
-    .attach_feed_n(.forage_n_kgn_kgdm(opt$forage_n)) |>
-    .attach_vs_components(opt$method_digestibility)
-
-  rows |>
-    dplyr::summarise(
-      n_intake = sum(.data$intake_dm_t * .data$feed_n_content, na.rm = TRUE),
-      vs_excretion = sum(.data$vs_dm, na.rm = TRUE),
-      .by = c(
-        "year",
-        "territory",
-        "sub_territory",
-        "livestock_category",
-        "bo_category"
-      )
-    ) |>
+  .excretion_aggregate(intake, opt) |>
     .calc_excretion_n(opt) |>
     .calc_excretion_c(opt) |>
     dplyr::mutate(
@@ -214,8 +202,8 @@ estimate_n_excretion <- function(intake, options = list()) {
   opt
 }
 
-.check_intake_cols <- function(intake) {
-  req <- c(
+.excretion_required_cols <- function() {
+  c(
     "year",
     "territory",
     "sub_territory",
@@ -224,101 +212,158 @@ estimate_n_excretion <- function(intake, options = list()) {
     "feed_quality",
     "intake_dm_t"
   )
-  # `get_feed_intake()` is the documented feed-intake accessor, but it returns
-  # the CBS-shaped allocation (`area_code`, `live_anim_code`, `supply`,
-  # `intake_dry_matter`), not the `redistribute_feed()` rows read here. The two
-  # vocabularies share only `year` and `item_cbs_code`, and no mapping between
-  # them is lossless (whep#181), so name the right source instead of only
-  # listing columns.
+}
+
+# Promote `polity_code` or `reporting_polity_code` to `territory` when absent.
+.ensure_excretion_territory <- function(df) {
+  if (!is.data.frame(df) || rlang::has_name(df, "territory")) {
+    return(df)
+  }
+  has_key <- .has_populated_polity_key(df, "polity_code") ||
+    .has_populated_polity_key(df, "reporting_polity_code")
+  if (!has_key) {
+    return(df)
+  }
+  resolved <- .ensure_polity_key(df)
+  resolved$territory <- as.character(resolved$polity_code)
+  resolved
+}
+
+.check_cbs_shaped_intake <- function(intake) {
+  if (!is.data.frame(intake)) {
+    return(invisible(NULL))
+  }
+  req <- .excretion_required_cols()
+  # `get_feed_intake(format = "cbs")` returns the reshaped CBS allocation
+  # (`live_anim_code`, `supply`, `intake_dry_matter`), not the canonical
+  # `redistribute_feed()` rows read here. The two vocabularies share only `year`
+  # and `item_cbs_code`, and no mapping between them is lossless (whep#181), so
+  # name the right source instead of only listing columns.
   cbs_shaped <- c("live_anim_code", "intake_dry_matter")
-  if (
-    !all(rlang::has_name(intake, req)) &&
-      all(rlang::has_name(intake, cbs_shaped))
-  ) {
+  has_terr <- rlang::has_name(intake, "territory") ||
+    .has_populated_polity_key(intake, "polity_code") ||
+    .has_populated_polity_key(intake, "reporting_polity_code")
+  has_canonical <- has_terr &&
+    all(rlang::has_name(intake, setdiff(req, "territory")))
+  if (!has_canonical && all(rlang::has_name(intake, cbs_shaped))) {
     cli::cli_abort(
       c(
-        "{.arg intake} looks like {.fn get_feed_intake} output, which
-         {.fn estimate_n_excretion} cannot read.",
-        i = "Pass the realised intake from {.fn redistribute_feed}, with
-             columns {.field {req}}."
+        "{.arg intake} looks like {.code get_feed_intake(format = \"cbs\")}
+         output, which {.fn estimate_n_excretion} cannot read.",
+        i = "Pass {.fn get_feed_intake} (default {.code format = \"redistribute\"})
+             or {.fn redistribute_feed} output, with columns {.field {req}}."
       ),
       class = c("whep_error_schema_violation", "whep_error_table_schema")
     )
   }
+  invisible(NULL)
+}
+
+.check_intake_cols <- function(intake) {
+  req <- .excretion_required_cols()
   assert_table_schema(intake, .seam_schema(intake, req), "intake")
   invisible(NULL)
 }
 
-.join_excretion_bridge <- function(intake, bridge) {
-  out <- dplyr::left_join(
-    tibble::as_tibble(intake),
-    dplyr::select(
-      bridge,
-      "livestock_category",
-      "species_gen",
-      "bo_category"
-    ),
-    by = "livestock_category"
-  )
-  unmatched <- unique(out$livestock_category[is.na(out$bo_category)])
-  if (length(unmatched) > 0) {
+# Vectorised lookup + aggregation of feed N intake and volatile-solids dry
+# matter directly on the intake columns (no full-table copies via left_join).
+.excretion_aggregate <- function(intake, opt) {
+  n_rows <- nrow(intake)
+  if (n_rows == 0L) {
+    return(tibble::tibble(
+      year = intake$year[0],
+      territory = intake$territory[0],
+      sub_territory = intake$sub_territory[0],
+      livestock_category = intake$livestock_category[0],
+      bo_category = character(),
+      n_intake = numeric(),
+      vs_excretion = numeric()
+    ))
+  }
+  bridge <- .species_taxonomy_bridge()
+  lc_idx <- match(intake$livestock_category, bridge$livestock_category)
+  if (anyNA(lc_idx)) {
+    bad <- unique(intake$livestock_category[is.na(lc_idx)])
     cli::cli_abort(
-      "No taxonomy bridge row for livestock_category {.val {unmatched}}."
+      "No taxonomy bridge row for livestock_category {.val {bad}}."
     )
   }
-  out
+
+  forage <- .forage_n_kgn_kgdm(opt$forage_n)
+  feed_n <- .lookup_feed_n(intake$item_cbs_code, forage)
+  dig <- .lookup_digestibility(
+    lc_idx,
+    intake$feed_quality,
+    bridge$livestock_category,
+    opt$method_digestibility
+  )
+  ash_pct <- .lookup_ash_percent(lc_idx, bridge$species_gen)
+
+  dm <- as.numeric(intake$intake_dm_t)
+  dt <- data.table::setDT(list(
+    year = intake$year,
+    territory = intake$territory,
+    sub_territory = intake$sub_territory,
+    livestock_category = intake$livestock_category,
+    bo_category = bridge$bo_category[lc_idx],
+    .n_in = dm * feed_n,
+    .vs_dm = dm * (1 - dig) * (1 - ash_pct / 100)
+  ))
+  out <- dt[,
+    .(
+      n_intake = sum(.n_in, na.rm = TRUE),
+      vs_excretion = sum(.vs_dm, na.rm = TRUE)
+    ),
+    by = c(
+      "year",
+      "territory",
+      "sub_territory",
+      "livestock_category",
+      "bo_category"
+    )
+  ]
+  data.table::setDF(out)
+  attr(out, ".internal.selfref") <- NULL
+  tibble::as_tibble(out)
 }
 
-.attach_feed_n <- function(rows, forage = .forage_n_kgn_kgdm()) {
-  rows |>
-    dplyr::left_join(
-      dplyr::select(
-        .feed_n_content_lookup(),
-        "item_cbs_code",
-        "feed_n_kgn_kgdm"
-      ),
-      by = "item_cbs_code"
-    ) |>
-    dplyr::mutate(
-      feed_n_content = dplyr::if_else(
-        is.na(.data$item_cbs_code),
-        forage,
-        dplyr::coalesce(.data$feed_n_kgn_kgdm, forage)
-      )
-    )
+.lookup_feed_n <- function(item_cbs_code, forage) {
+  tbl <- .feed_n_content_lookup()
+  idx <- match(item_cbs_code, tbl$item_cbs_code)
+  val <- tbl$feed_n_kgn_kgdm[idx]
+  val[is.na(item_cbs_code) | is.na(val)] <- forage
+  val
 }
 
-# Volatile solids on the intake path: VS dry matter = intake DM that is neither
-# digested (1 - digestibility) nor mineral ash. Digestibility is looked up per
-# livestock category and feed quality (see .digestibility_table()); ash is the
-# IPCC Tier-2 per-species value.
-.attach_vs_components <- function(rows, method = "species_feed_quality") {
-  out <- rows |>
-    dplyr::left_join(
-      .digestibility_table(method),
-      by = c("livestock_category", "feed_quality")
-    ) |>
-    dplyr::left_join(
-      dplyr::select(
-        whep::ipcc_tier2_manure_ash,
-        "species_gen" = "category",
-        "ash_percent"
-      ),
-      by = "species_gen"
-    )
-  if (anyNA(out$digestibility)) {
-    bad <- unique(out$feed_quality[is.na(out$digestibility)])
+.lookup_digestibility <- function(lc_idx, feed_quality, lc_vocab, method) {
+  tbl <- .digestibility_table(method)
+  fq_vocab <- unique(tbl$feed_quality)
+  fq_idx <- match(feed_quality, fq_vocab)
+  if (anyNA(fq_idx)) {
+    bad <- unique(feed_quality[is.na(fq_idx)])
     cli::cli_abort("No digestibility for feed_quality {.val {bad}}.")
   }
-  if (anyNA(out$ash_percent)) {
+  n_lc <- length(lc_vocab)
+  mat <- rep(NA_real_, n_lc * length(fq_vocab))
+  t_lc <- match(tbl$livestock_category, lc_vocab)
+  t_fq <- match(tbl$feed_quality, fq_vocab)
+  mat[(t_fq - 1L) * n_lc + t_lc] <- tbl$digestibility
+  dig <- mat[(fq_idx - 1L) * n_lc + lc_idx]
+  if (anyNA(dig)) {
+    bad <- unique(feed_quality[is.na(dig)])
+    cli::cli_abort("No digestibility for feed_quality {.val {bad}}.")
+  }
+  dig
+}
+
+.lookup_ash_percent <- function(lc_idx, species_gen_vocab) {
+  ash <- whep::ipcc_tier2_manure_ash
+  by_lc <- ash$ash_percent[match(species_gen_vocab, ash$category)]
+  val <- by_lc[lc_idx]
+  if (anyNA(val)) {
     cli::cli_abort("No ash content for some species.")
   }
-  dplyr::mutate(
-    out,
-    vs_dm = .data$intake_dm_t *
-      (1 - .data$digestibility) *
-      (1 - .data$ash_percent / 100)
-  )
+  val
 }
 
 # One digestibility per livestock_category x feed_quality. "feed_quality" gives
@@ -390,35 +435,59 @@ estimate_n_excretion <- function(intake, options = list()) {
 }
 
 .calc_excretion_n <- function(agg, opt) {
-  out <- dplyr::left_join(
-    agg,
-    dplyr::select(
-      whep::ipcc_tier2_n_retention,
-      "bo_category" = "category",
-      "n_retention_frac"
-    ),
-    by = "bo_category"
-  )
-  if (anyNA(out$n_retention_frac)) {
+  ret <- whep::ipcc_tier2_n_retention
+  ret_frac <- ret$n_retention_frac[match(agg$bo_category, ret$category)]
+  if (anyNA(ret_frac)) {
     cli::cli_abort("Missing N retention fraction for some bo_category.")
   }
+  out <- agg
+  out$n_retention_frac <- ret_frac
   if (opt$method == "intake_minus_retention") {
-    return(dplyr::mutate(
-      out,
-      n_excretion = .data$n_intake * (1 - .data$n_retention_frac)
-    ))
+    out$n_excretion <- out$n_intake * (1 - ret_frac)
+    return(out)
   }
-  out |>
+  product_n <- .ensure_excretion_territory(tibble::as_tibble(opt$product_n)) |>
+    dplyr::select(
+      "year",
+      "territory",
+      "sub_territory",
+      "livestock_category",
+      "product_n"
+    )
+  joined <- out |>
     dplyr::left_join(
-      tibble::as_tibble(opt$product_n),
+      product_n,
       by = c("year", "territory", "sub_territory", "livestock_category")
-    ) |>
+    )
+  .check_product_n_supplied(joined)
+  joined |>
     dplyr::mutate(
       n_excretion = pmax(
         0,
         .data$n_intake - dplyr::coalesce(.data$product_n, 0)
       )
     )
+}
+
+# Under `method = "intake_minus_product_n"`, a `product_n` table that joins no
+# row (e.g. territory or livestock_category mismatch) or is zero everywhere
+# coalesces to 0 on every row, inflating `n_excretion` to `n_intake` while
+# every row still carries `method_n_excretion == "intake_minus_product_n"` and
+# `0 <= n_excretion <= n_intake` holds identically (whep#1034). One unmatched
+# category keeps a structural zero; none matching anywhere is an absent input.
+.check_product_n_supplied <- function(joined) {
+  check_inputs_supplied(
+    joined,
+    c(product_n = "product_n"),
+    details = c(
+      i = "No {.arg product_n} row matched {.arg intake} with non-zero
+           product nitrogen, so {.val intake_minus_product_n} would treat
+           every animal as retaining zero nitrogen.",
+      i = "Key {.arg product_n} on the same {.field year},
+           {.field territory}, {.field sub_territory} and
+           {.field livestock_category} as {.arg intake}."
+    )
+  )
 }
 
 # Excreted carbon is the carbon of the excreted organic matter: the volatile

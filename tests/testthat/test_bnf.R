@@ -183,3 +183,53 @@ testthat::test_that("weed BNF recognizes crop groups and missing land use", {
   testthat::expect_equal(out$seeded_cover_crop_share[4:5], c(0, 0))
   testthat::expect_false(anyNA(out$weed_bnf_t))
 })
+
+testthat::test_that("calculate_bnf uses the defaults for a missing climate", {
+  data <- tibble::tibble(
+    item_prod_code = "176",
+    crop_npp_n_t = 10,
+    product_n_t = 5,
+    weed_npp_n_t = 4,
+    land_use = "Cropland",
+    legumes_seeded = 0,
+    seeded_cover_crop_share = 0,
+    area_ha = 40,
+    temp_c = 10
+  )
+  missing <- dplyr::mutate(data, climate_type = NA_character_)
+  defaults <- whep::calculate_bnf(data)
+
+  # As many missing rows as there are climates in the parameter table.
+  three <- whep::calculate_bnf(missing[c(1, 1, 1), ])
+  testthat::expect_equal(three$bnf_t, rep(defaults$bnf_t, 3))
+
+  one <- whep::calculate_bnf(missing)
+  testthat::expect_equal(one$bnf_t, defaults$bnf_t)
+  # exp(-(10 - 22)^2 / (2 * 12^2)) with the default t_opt and t_sigma.
+  testthat::expect_equal(one$f_temperature_symbiotic, exp(-0.5))
+})
+
+testthat::test_that("zero rows give zero rows with the BNF columns", {
+  x <- tibble::tibble(
+    item_prod_code = "176",
+    crop_npp_n_t = 10,
+    product_n_t = 5,
+    weed_npp_n_t = 4,
+    land_use = "Cropland",
+    legumes_seeded = 0,
+    seeded_cover_crop_share = 0,
+    area_ha = 40
+  )
+  with_climate <- dplyr::mutate(x, climate_type = "Temperate")
+  missing_climate <- dplyr::mutate(x, climate_type = NA_character_)
+
+  for (input in list(x, with_climate, missing_climate)) {
+    out <- suppressWarnings(whep::calculate_bnf(input[0, ]))
+    testthat::expect_identical(out, whep::calculate_bnf(input)[0, ])
+  }
+  testthat::expect_warning(whep::calculate_weed_bnf(x[0, ]), "zero rows")
+  testthat::expect_error(
+    suppressWarnings(whep::calculate_crop_bnf(tibble::tibble())),
+    "missing required column"
+  )
+})

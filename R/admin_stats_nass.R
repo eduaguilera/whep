@@ -147,7 +147,13 @@ read_admin_stats_nass <- function(
   example = FALSE
 ) {
   if (example) {
-    return(.example_admin_stats_nass())
+    ex <- .example_admin_stats_nass()
+    ex$treatment_value <- dplyr::if_else(
+      is.na(ex$value),
+      NA_character_,
+      "observed"
+    )
+    return(ex)
   }
   domain <- rlang::arg_match(domain)
   agg_level <- rlang::arg_match(agg_level)
@@ -260,15 +266,14 @@ read_admin_stats_nass <- function(
 }
 
 .resolve_nass_dir <- function(nass_dir) {
-  resolved <- nass_dir %||% Sys.getenv("WHEP_NASS_DIR")
-  if (!.has_path(resolved) || !dir.exists(resolved)) {
-    cli::cli_abort(c(
-      "No NASS Quick Stats directory available.",
-      i = "Pass {.arg nass_dir} or set {.envvar WHEP_NASS_DIR}.",
-      i = "{.file inst/scripts/download/download_nass.R} fills it."
-    ))
-  }
-  resolved
+  .resolve_whep_path(
+    nass_dir,
+    "WHEP_NASS_DIR",
+    must_exist = TRUE,
+    label = "NASS Quick Stats directory",
+    arg = "nass_dir",
+    hint = c(i = "{.file inst/scripts/download/download_nass.R} fills it.")
+  )
 }
 
 # The published names are qs.crops_YYYYMMDD.txt.gz and
@@ -485,7 +490,12 @@ read_admin_stats_nass <- function(
     grain = rep(.nass_grain(agg_level), n),
     nuts_version = rep(NA_character_, n),
     source_version = rep(source_version, n),
-    recorded_at = rep(.format_evidence_stamp(Sys.time()), n)
+    recorded_at = rep(.format_evidence_stamp(Sys.time()), n),
+    treatment_value = dplyr::if_else(
+      is.na(x$value),
+      NA_character_,
+      "observed"
+    )
   ) |>
     dplyr::arrange(
       .data$year,

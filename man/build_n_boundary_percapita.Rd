@@ -13,19 +13,20 @@ build_n_boundary_percapita(
 )
 }
 \arguments{
-\item{n_percapita}{A tibble keyed by \code{year}, \code{area_code} with
-\code{n_percapita_kg}, the country total anthropogenic reactive N per capita
-(kg N/cap/yr, synthetic plus biological fixation), from
-\code{\link[=build_n_percapita]{build_n_percapita()}} or injected directly.}
+\item{n_percapita}{A tibble keyed by \code{year}, \code{polity_code} (or legacy
+\code{area_code}) with \code{n_percapita_kg}, the country total anthropogenic
+reactive N per capita (kg N/cap/yr, synthetic plus biological fixation),
+from \code{\link[=build_n_percapita]{build_n_percapita()}} or injected directly.}
 
-\item{nourishment}{A tibble keyed by \code{year}, \code{area_code} with \code{value_norm}
-(the nourishment normalization, for example a \code{\link[=normalize_nourishment]{normalize_nourishment()}}
-output) and \code{population} (absolute persons), whose per-year population sum
-sets the world per-capita boundary.}
+\item{nourishment}{A tibble keyed by \code{year}, \code{polity_code} (or legacy
+\code{area_code}) with \code{value_norm} (the nourishment normalization, for example
+a \code{\link[=normalize_nourishment]{normalize_nourishment()}} output) and \code{population} (absolute persons),
+whose per-year population sum sets the world per-capita boundary.}
 
 \item{population}{Optional complete population tibble keyed by \code{year},
-\code{area_code}, with \code{population} in persons. Supplying it prevents countries
-missing nourishment data from being omitted from the world denominator.}
+\code{polity_code} (or legacy \code{area_code}), with \code{population} in persons.
+Supplying it prevents countries missing nourishment data from being
+omitted from the world denominator.}
 
 \item{params}{Boundary parameters, defaulting to \link{n_boundary_params}, read
 for the \code{boundary_low} and \code{boundary_high} Tg N/yr limits.}
@@ -34,7 +35,7 @@ for the \code{boundary_low} and \code{boundary_high} Tg N/yr limits.}
 to the normalized boundary pressure. Defaults to \code{0.8} (provisional).}
 }
 \value{
-A tibble keyed by \code{year}, \code{area_code} with \code{nourish_norm} (the
+A tibble keyed by \code{year}, \code{polity_code} with \code{nourish_norm} (the
 nourishment normalization), \code{boundary_norm} (the afs-scaled per-capita
 boundary normalization) and \code{population}.
 }
@@ -56,14 +57,14 @@ parameter, default 0.8, flagged provisional).
 \examples{
 build_n_boundary_percapita(
   n_percapita = tibble::tribble(
-    ~year, ~area_code, ~n_percapita_kg,
-    2000L, 10L, 5,
-    2000L, 20L, 15
+    ~year, ~polity_code, ~n_percapita_kg,
+    2000L, "AUS-1901-2025", 5,
+    2000L, "BWA-1966-2025", 15
   ),
   nourishment = tibble::tribble(
-    ~year, ~area_code, ~value_norm, ~population,
-    2000L, 10L, 0.8, 3e9,
-    2000L, 20L, 1.5, 3e9
+    ~year, ~polity_code, ~value_norm, ~population,
+    2000L, "AUS-1901-2025", 0.8, 3e9,
+    2000L, "BWA-1966-2025", 1.5, 3e9
   )
 )
 }

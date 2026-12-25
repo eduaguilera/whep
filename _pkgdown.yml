@@ -28,13 +28,50 @@ reference:
     and balance validation.
   contents:
   - build_primary_production
+  - build_crop_residues
   - build_historical_land_areas
   - build_commodity_balances
+  - cbs_options
+  - carve_cereal_bran
   - build_processing_coefs
   - build_detailed_trade
   - build_trade_prices
   - build_primary_prices
   - build_cbs_prices
+
+- title: Panel imputation and balance reconciliation
+  desc: >
+    Imputation provenance and domain registries, empirical observation
+    reliability, precision-weighted multi-source pooling, Step 0 missingness
+    classification, 1D hierarchical state-space panel imputation, temporal
+    disaggregation and historical census benchmarking, hierarchical
+    donor-share imputation, multi-candidate dispatch and headline selection,
+    multi-source overlap splicing, masking benchmarks, conformal uncertainty
+    calibration, and exact bounded Stone-Byron balance reconciliation.
+  contents:
+  - read_imputation_methods
+  - read_imputation_catalogue
+  - read_flag_reliability
+  - read_structural_zeros
+  - validate_imputation_registries
+  - default_flag_reliability
+  - estimate_source_reliability
+  - pool_sources_precision
+  - classify_panel_cells
+  - impute_whep_panel
+  - disaggregate_benchmark_series
+  - fill_donor_share
+  - impute_series
+  - select_headline
+  - splice_panel_sources
+  - build_backcast_drivers
+  - benchmark_panel_model
+  - benchmark_driver_candidates
+  - calibrate_panel_sd
+  - reconcile_balance_block
+  - reconcile_balance_multi
+  - reconcile_cbs_balances
+  - reconcile_trade_matrix
 
 - title: Spatialization
   desc: >
@@ -46,6 +83,7 @@ reference:
   - run_spatialize
   - prepare_polity_crop_inputs
   - build_gridded_landuse
+  - build_gridded_crop_yield
   - build_gridded_livestock
   - read_glw_density
   - admin_shares_prototype
@@ -122,13 +160,11 @@ reference:
     soil hydraulic properties) for the soil-organic-carbon dynamics.
   contents:
   - read_lpjml_hydrology
-  - read_lpjml_litterfall
-  - read_lpjml_natural_cover
-  - read_lpjml_npp
   - read_lpjml_regime_yield
   - read_spam_yields
   - build_regime_yield_ratio
   - split_regime_yield
+  - diagnose_regime_ratio_divergence
   - read_cru_climate
   - read_soil_hydraulic
   - build_water_balance
@@ -333,6 +369,7 @@ reference:
   - build_n_boundary_country
   - build_n_pathway_exceedance
   - build_food_supply
+  - build_fbs_protein_density
   - build_protein_requirement
   - read_habitual_cv
   - build_intake_dispersion
@@ -453,6 +490,8 @@ reference:
   - whep_clear_cache
   - whep_data_access_status
   - whep_assert_publishable
+  - whep_data_access
+  - whep_carry_access
 
 - title: Code namings
   desc: >
@@ -460,26 +499,29 @@ reference:
 - subtitle: Polities
   contents:
   - polities
+  - polity_regions
+  - iso3_successor_map
   - polity_area_crosswalk
   - polity_label_aliases
   - polity_containment
   - polity_label_item_corrections
-  - polities_cats
-  - regions_full
+  - polity_code_renames
   - add_polity_code
+  - add_polity_name
+  - add_polity_region
   - polity_anchor_drift
-  - polity_bucket_coverage
   - polity_coverage_gaps
   - polity_mapping_provenance
   - add_area_code
   - add_area_name
   - get_polity_geometries
-  - folded_reporting_areas
-  - row_promotion_status
   - whep_polity_columns
   - resolve_polity_label
   - resolve_polity_lineage
   - polity_identity_conventions
+  - harmonize_polity_keys
+  - polity_aggregate_drop_list
+  - validate_polity_keys
 - subtitle: Commodity balance sheet items
   contents:
   - items_cbs
@@ -543,14 +585,6 @@ reference:
   - create_typologies_grafs_spain
   - create_alfredos_typologies
   - create_typologies_whep
-  - create_grafs_plot_df
-  - create_n_prov_destiny
-  - create_n_soil_inputs
-  - create_n_production
-  - calculate_nue_crops
-  - calculate_nue_livestock
-  - calculate_system_nue
-  - create_n_nat_destiny
   - run_typology_sensitivity
   - run_typology_area_sensitivity
   - plot_typology_indicators_panel
@@ -570,6 +604,18 @@ reference:
   - check_table_schema
   - assert_table_schema
 
+- title: Measurement conversions and bounds
+  desc: >
+    Explicit unit conversions and non-mutating numeric-bound diagnostics.
+    `convert_area_to_kha()` converts canonical area unit codes to thousand
+    hectares; `convert_to_share()` converts canonical percent or fraction
+    codes to share fractions; `check_numeric_bounds()` reports lower, upper,
+    missingness, and non-finite violations without modifying the input table.
+  contents:
+  - convert_area_to_kha
+  - convert_to_share
+  - check_numeric_bounds
+
 - title: Absent-input guards
   desc: >
     Assert that an input *arrived*, never that the totals it feeds reconcile.
@@ -584,6 +630,7 @@ reference:
   contents:
   - check_inputs_supplied
   - check_labels_supplied
+  - check_crop_area_coverage
   - stamp_inputs_supplied
 
 - title: Gap filling functions
@@ -711,6 +758,9 @@ reference:
   - summarise_conservation
   - assert_footprint_invariants
   - check_supply_use_balance
+  - diagnose_fbs_trade_mechanisms
+  - diagnose_tobacco_manufacturing
+  - diagnose_cereal_bran
   - check_series_jumps
   - check_keys_complete
   - key_lattice_gaps
@@ -775,6 +825,8 @@ reference:
   - calculate_manure_emissions
   - manure_engine_options
   - estimate_n_excretion
+  - get_live_animal_nutrients
+  - check_live_animal_n_retention
   - split_manure_management
   - add_manure_bedding
   - apply_management_losses
@@ -790,6 +842,8 @@ reference:
     Estimate livestock feed demand and allocate it against feed availability.
   contents:
   - redistribute_feed
+  - diagnose_grass_shortage
+  - build_origin_residue_kgdm
 - subtitle: Feed coefficient tables
   desc: >
     Bouwman and Krausmann feed coefficients, feed taxonomy and diet share caps.

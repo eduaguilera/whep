@@ -304,9 +304,9 @@ test_that("area sensitivity refuses incomplete or invalid UAA support", {
 test_that("area sensitivity exposes unresolved historical identity", {
   x <- .uaa_alias_fixture()
   x$baseline <- x$baseline |>
-    dplyr::mutate(year = 1900, province_name = "Tenerife")
+    dplyr::mutate(year = 1859, province_name = "Tenerife")
   x$npp <- x$npp |>
-    dplyr::mutate(Year = 1900, Province_name = "Tenerife")
+    dplyr::mutate(Year = 1859, Province_name = "Tenerife")
   expect_error(
     whep::run_typology_area_sensitivity(
       baseline = x$baseline,

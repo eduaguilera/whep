@@ -40,13 +40,26 @@
 #' climate variables takes them from its nearest CRU land cell (see
 #' [build_cell_moisture_regime()]). Every row ends with a class.
 #'
-#' `climate` is `"ATL"` on wet rows and `"MED"` on dry rows. `irrig_type`,
-#' the [n2o_efs_disaggregated] key of the Atlantic/Mediterranean options, is
+#' Under the default `methods$dry_climate = "MED"`, `climate` is `"ATL"` on
+#' wet rows and `"MED"` on every dry row worldwide, and `irrig_type`, the
+#' [n2o_efs_disaggregated] key of the Atlantic/Mediterranean options, is
 #' `"Flooded"` on every rice row (the commodity balance item of the
 #' production items classed `Crop_irrig == "Rice"` in [items_prod_full]) in
 #' both climates and both water regimes, `"Med_average"` on other irrigated
 #' MED rows, `"Rainfed"` on other rainfed MED rows and `"Tier_1"` on every
 #' other ATL row (the ATL table defines only `"Tier_1"` and `"Flooded"`).
+#' Because `build_n_loss_drivers()` reads only annual CRU climate variables
+#' (not monthly temperature/precipitation series), it cannot separate
+#' Mediterranean dry-summer climates from other IPCC-dry regions (such as cold
+#' steppe, the Sahel or arid Australia): under `dry_climate = "MED"`, every
+#' IPCC-dry cell globally receives the Mediterranean-calibrated factors of
+#' Cayuela et al. (2017) when `n2o = "aguilera"` or `"ipcc2019_atl_med"` is
+#' selected (whep#1533). Opting into `methods = list(dry_climate = "NA")`
+#' leaves dry rows unmapped (`climate = NA`, `irrig_type = NA`,
+#' `method_climate = "from_moisture_regime;dry_unmapped"`), leaving the
+#' default IPCC 2019 wet/dry methods (`moisture_regime`) unchanged while
+#' causing ATL/MED methods to abort on unmapped dry rows rather than
+#' extrapolating Mediterranean modifiers globally.
 #'
 #' @details
 #' Which driver columns each loss method reads, and which this function
@@ -189,23 +202,27 @@
 #'   `soil_hydraulic`, `soil_mass`, `soil_texture_fao`, `soil_drainage`,
 #'   `image_gnm_runoff` (their readers' results), `carbon_inputs` (a gridded
 #'   [build_soil_carbon_inputs()] result) and `regime_areas`.
-#' @param methods Named list choosing which leaching drivers are built and
+#' @param methods Named list choosing which drivers are built and
 #'   how: `leaching`, the [calculate_n_leaching()] method (`"ipcc_fracleach"`,
 #'   the default, `"fracleach_surplus"`, `"meisinger_drainage"` or
 #'   `"image_gnm"`); `som_source`,
 #'   `"carbon_balance"` (default) or `"hwsd"` (HWSD's observed topsoil
 #'   carbon); `som_factor`, `"pribyl_2010"` (default, 2) or `"conventional"`
 #'   (1.724); `root_depth`, `"by_regime"` (default), `"midpoint"`, `"upper"`,
-#'   `"lower"`, `"topsoil_30cm"` or `"top_1m"`.
+#'   `"lower"`, `"topsoil_30cm"` or `"top_1m"`; and `dry_climate`, how
+#'   IPCC-dry rows map onto `climate`: `"MED"` (default, global wet/dry
+#'   extrapolation) or `"NA"` (leave dry rows unmapped, stamped
+#'   `"from_moisture_regime;dry_unmapped"`, with `irrig_type = NA`).
 #' @param example If `TRUE`, return a small fixture instead of reading data.
 #'   Defaults to `FALSE`.
 #'
 #' @return A named list of two tibbles:
 #'   - `n_balance_drivers`: one row per balance key (`lon`, `lat`,
 #'     `area_code`, `item_cbs_code`, `year`, `water_regime`) and `fert_type`,
-#'     with `moisture_regime` (`"wet"` or `"dry"`), `climate` (`"ATL"` or
-#'     `"MED"`), `irrig_type`, `method_moisture_regime`, `method_climate`
-#'     (`"from_moisture_regime"`) and `climate_fill_km`.
+#'     with `moisture_regime` (`"wet"` or `"dry"`), `climate` (`"ATL"`,
+#'     `"MED"`, or `NA` on dry rows under `dry_climate = "NA"`), `irrig_type`,
+#'     `method_moisture_regime`, `method_climate` (`"from_moisture_regime"` or
+#'     `"from_moisture_regime;dry_unmapped"`) and `climate_fill_km`.
 #'   - `n_balance_leaching_drivers`: one row per balance key, with
 #'     `moisture_regime`, `method_moisture_regime` and `climate_fill_km`, plus
 #'     the drivers of `methods$leaching` and their stamps (see Leaching
@@ -241,7 +258,8 @@ build_n_loss_drivers <- function(
   window <- rlang::arg_match(window)
   water <- rlang::arg_match(water)
   opts <- .nld_methods(methods)
-  rows <- .nld_check_rows(rows)
+  entered <- .nbc_enter_input(rows)
+  rows <- .nld_check_rows(entered$data)
   years <- sort(unique(rows$.year))
   spec <- .cmr_spec(years, window, water, config)
   data <- as.list(data)
@@ -255,15 +273,32 @@ build_n_loss_drivers <- function(
   )
   drivers <- .nld_row_classes(rows, classes, cells) |>
     .nld_check_classified() |>
-    .nld_atl_med()
+    .nld_atl_med(opts$dry_climate)
   leaching <- .nld_leaching_drivers(drivers, opts, data, spec)
-  .nld_tables(drivers, rows, leaching, opts$leaching)
+  tables <- .nld_tables(drivers, rows, leaching, opts$leaching)
+  if (isTRUE(entered$legacy)) {
+    tables <- purrr::map(tables, \(t) .nb_exit_polity(t, entered))
+  }
+  tables
 }
 
 # ---- Private helpers ---------------------------------------------------------
 
+.nld_polity_values <- function(df, arg) {
+  if (
+    rlang::has_name(df, "area_code") &&
+      !rlang::has_name(df, "polity_code") &&
+      rlang::has_name(df, "year")
+  ) {
+    df <- .nb_enter_polity(df)$data
+  } else if (!rlang::has_name(df, "polity_code")) {
+    .check_columns(df, "polity_code", arg)
+  }
+  as.character(df$polity_code)
+}
+
 .nld_key <- function() {
-  c("lon", "lat", "area_code", "item_cbs_code", "year", "water_regime")
+  c("lon", "lat", "polity_code", "item_cbs_code", "year", "water_regime")
 }
 
 # The loss fert_types of .nb_loss_rows() (R/n_balance.R), in the loss
@@ -289,8 +324,8 @@ build_n_loss_drivers <- function(
 # centres and integer codes, the form build_cell_moisture_regime() keys on),
 # so the tables are returned in the caller's own key values.
 .nld_check_rows <- function(rows) {
-  key <- .nld_key()
   if (!is.data.frame(rows) || nrow(rows) == 0L) {
+    key <- .nld_key()
     cli::cli_abort(
       c(
         "{.arg rows} must be a data frame of balance rows.",
@@ -299,6 +334,7 @@ build_n_loss_drivers <- function(
       class = "whep_n_loss_drivers_rows"
     )
   }
+  key <- .nld_key()
   missing <- setdiff(key, names(rows))
   if (length(missing) > 0L) {
     cli::cli_abort(
@@ -311,11 +347,12 @@ build_n_loss_drivers <- function(
     )
   }
   .nld_check_row_values(rows)
+  geo_val <- .nld_polity_values(rows, "rows")
   tibble::as_tibble(rows) |>
     dplyr::mutate(
       .lon = round(as.numeric(.data$lon), 2),
       .lat = round(as.numeric(.data$lat), 2),
-      .area = as.integer(.data$area_code),
+      .polity = .env$geo_val,
       .item = as.integer(.data$item_cbs_code),
       .year = as.integer(.data$year)
     )
@@ -340,13 +377,14 @@ build_n_loss_drivers <- function(
 # build_cell_moisture_regime() classed it, else its cell's on precipitation
 # alone, stamped with the reason.
 .nld_row_classes <- function(rows, classes, cells) {
-  join <- c(".lon", ".lat", ".area", ".item", "water_regime", ".year")
+  join <- c(".lon", ".lat", ".polity", ".item", "water_regime", ".year")
+  own_geo <- .nld_polity_values(classes, "moisture_regime")
   own <- classes |>
     ensure_columns(tibble::tibble(climate_fill_km = double())) |>
     dplyr::transmute(
       .lon = round(as.numeric(.data$lon), 2),
       .lat = round(as.numeric(.data$lat), 2),
-      .area = as.integer(.data$area_code),
+      .polity = .env$own_geo,
       .item = as.integer(.data$item_cbs_code),
       water_regime = .data$water_regime,
       .year = as.integer(.data$year),
@@ -503,14 +541,32 @@ build_n_loss_drivers <- function(
   )
 }
 
-# The Atlantic/Mediterranean drivers, from the wet/dry class.
-.nld_atl_med <- function(drivers) {
+# The Atlantic/Mediterranean drivers, from the wet/dry class. Under the
+# default dry_climate = "MED" every IPCC-dry cell globally maps to "MED"
+# (whep#1533); opt-in dry_climate = "NA" leaves dry rows unmapped so ATL/MED
+# methods abort rather than extrapolating Mediterranean modifiers worldwide.
+.nld_atl_med <- function(drivers, dry_climate = "MED") {
   rice <- drivers$.item %in% .n_rice_item_cbs_codes()
+  dry_val <- if (dry_climate == "MED") "MED" else NA_character_
+  dry_stamp <- if (dry_climate == "MED") {
+    "from_moisture_regime"
+  } else {
+    "from_moisture_regime;dry_unmapped"
+  }
   drivers |>
     dplyr::mutate(
-      climate = dplyr::if_else(.data$moisture_regime == "wet", "ATL", "MED"),
-      method_climate = "from_moisture_regime",
+      climate = dplyr::if_else(
+        .data$moisture_regime == "wet",
+        "ATL",
+        .env$dry_val
+      ),
+      method_climate = dplyr::if_else(
+        .data$moisture_regime == "wet",
+        "from_moisture_regime",
+        .env$dry_stamp
+      ),
       irrig_type = dplyr::case_when(
+        is.na(.data$climate) ~ NA_character_,
         .env$rice ~ "Flooded",
         .data$climate == "MED" & .data$water_regime == "irrigated" ~
           "Med_average",

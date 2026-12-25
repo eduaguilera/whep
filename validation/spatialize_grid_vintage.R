@@ -412,13 +412,13 @@ if (nrow(reporters) > 0L) {
     dplyr::mutate(year = yr, table = label, .before = 1L)
 }
 
-# `regions_full` keys the reporting vocabulary on `code`; the FAOSTAT name is
-# the one the national tables are compiled under, with `name` as the fallback.
+# `polity_area_crosswalk` keys the reporting vocabulary on `area_code`.
 .gv_area_names <- function() {
-  whep::regions_full |>
+  whep::polity_area_crosswalk |>
+    dplyr::filter(!is.na(.data$area_code)) |>
     dplyr::transmute(
-      area_code = as.integer(.data$code),
-      area_name = dplyr::coalesce(.data$FAOSTAT_name, .data$name)
+      area_code = as.integer(.data$area_code),
+      area_name = .data$area_name
     ) |>
     dplyr::distinct(.data$area_code, .keep_all = TRUE)
 }

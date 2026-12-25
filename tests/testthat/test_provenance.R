@@ -11,6 +11,7 @@
 }
 
 testthat::test_that("record_provenance records all inputs by default", {
+  testthat::skip_if_not_installed("pointblank")
   prov <- whep::record_provenance(
     inputs = .inputs_fixture(),
     recorded_at = .fixed_time()

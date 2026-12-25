@@ -82,24 +82,38 @@ get_primary_production <- function(years = NULL, example = FALSE) {
 #'
 #' @param example If `TRUE`, return a small example output without downloading
 #'   remote data. Default is `FALSE`.
+#' @param source Where crop residues come from:
+#'   - `"production"` (default): computed live from primary crop production and
+#'     harvested area via [build_crop_residues()] with zero name-keyed joins
+#'     (Policy 5, whep#1676).
+#'   - `"pin"`: read from the legacy frozen 2025 `crop_residues` pin for
+#'     sensitivity comparison.
+#' @param production Optional primary production tibble passed through to
+#'   [build_crop_residues()] when `source = "production"`. When `NULL`
+#'   (default), [get_primary_production()] is called. Passing `production` with
+#'   `source = "pin"` aborts.
+#' @param years Optional integer vector of calendar years to keep. `NULL`
+#'   (default) returns all available years.
 #' @param cereal_residue How cereal residue is estimated. One of:
 #'   - `"ipcc"` (default): the IPCC yield-dependent line, above-ground residue
 #'     dry matter = slope x grain dry-matter yield + intercept, through
 #'     [calculate_crop_residues()] with its modern-variety correction.
 #'   - `"ensemble"`: the same estimator's mean of that line and the static
-#'     [biomass_coefs] ratio, as the soil carbon and nitrogen chain uses it.
+#'     [biomass_coefs] ratio, its default for crops without a line.
 #'   - `"ratio"`: the static [biomass_coefs] ratio alone.
 #'   - `"wirsenius"`: the predecessor's model, Wirsenius (2000) Table 3.16
 #'     regional ratios, applied directly on Wirsenius's own region membership.
 #'
-#'   See the "Cereal residue" section. Other crops are not affected.
+#'   See the "Cereal residue" section. Other crops are not affected. The soil
+#'   carbon and nitrogen chain prices cereals with this argument's default.
 #' @param non_cereal_residue How the residue of a non-cereal crop with its
 #'   own line in IPCC (2006) Table 11.2 is estimated: soybean, groundnut, dry
 #'   beans, peas, chickpeas, lentils and the other pulses, potato, and,
 #'   through IPCC's "Tubers" line, cassava, sweet potato, yams and the other
 #'   roots. One of `"ipcc"` (default), `"ensemble"` and `"ratio"`, the same
 #'   estimators as for `cereal_residue`, or `"pin"`, the pin's ratio as for
-#'   every other crop. See the "Non-cereal residue" section.
+#'   every other crop. See the "Non-cereal residue" section. The soil carbon
+#'   and nitrogen chain prices these crops with this argument's default.
 #' @param oil_palm_residue How oil palm residue (fronds and trunks) is
 #'   obtained. One of:
 #'   - `"per_product"` (default): 60 Mt DM / 83.09 Mt of fresh fruit bunches
@@ -131,6 +145,10 @@ get_primary_production <- function(years = NULL, example = FALSE) {
 #'     undone and the ratio re-keyed like every other non-cereal crop.
 #'
 #'   See the "Sugar cane residue" section.
+#' @param other_residue How all other primary crops (without an IPCC Table 11.2
+#'   line and not oil palm or sugar cane) are estimated when
+#'   `source = "production"`: `"ensemble"` (default, matching the soil carbon
+#'   and nitrogen chain) or `"ratio"`. Ignored when `source = "pin"`.
 #' @param sugar_cane_data For `sugar_cane_residue = "supplied"`, a tibble
 #'   with `reporting_polity_code`, `year`, `residue_dm_t` and `source`.
 #'   Supply one nonnegative finite gross field-trash total (tonnes DM) per
@@ -167,13 +185,16 @@ get_primary_production <- function(years = NULL, example = FALSE) {
 #'    `Residue_kgDM_kgFM` in [biomass_coefs], summed per row. `NA` where a
 #'    crop with residue mass carries no such coefficient, so the gap stays
 #'    visible rather than reading as zero.
+#' - `residue_kgdm_kgfm`: The effective dry-matter content of the row
+#'    (`value_dm / value`), so `value_dm == value * residue_kgdm_kgfm`.
 #' - `method_residue`: how the row's residue was estimated: the
 #'    `cereal_residue` method for a cereal, the `non_cereal_residue` method
 #'    for a non-cereal crop with its own IPCC line,
 #'    `"malaysia_nbs_per_product"` or `"malaysia_nbs_per_hectare"` for oil
 #'    palm unless `oil_palm_residue` is `"pin"`; sugar cane uses
 #'    `"hassuani_2005_provisional"`, `"supplied_gross_dm:<source>"`, or
-#'    `"pin"` for its selected method; `"pin"` is used for
+#'    `"pin"` for its selected method; `other_residue` (under
+#'    `source = "production"`) or `"pin"` (under `source = "pin"`) is used for
 #'    every other crop.
 #'
 #' The pin's residue quantities are fresh matter. Across its crops the ratio of
@@ -317,6 +338,18 @@ get_primary_production <- function(years = NULL, example = FALSE) {
 #' global non-cereal series exists to check them against independently
 #' (whep#1399).
 #'
+#' The soil carbon and nitrogen chain prices these crops with this argument's
+#' default as well, so the residue it returns to the soil and the residue the
+#' commodity balance books come from one model (whep#1609). Soybean, the crop
+#' whose residue moves most, has one independent check: the field trials
+#' compiled by Ludemann et al. (2025), \doi{10.5061/dryad.djh9w0w4m}, with
+#' 348 paired grain and residue dry-matter yields from 21 articles. Evaluated
+#' at each trial's yield and averaged per article, without the modern-variety
+#' correction, the Table 11.2 line books 8.6% less residue than measured, the
+#' `"ensemble"` 8.0% more and the `"ratio"` 24.6% more; their mean absolute
+#' errors are 1.20, 1.28 and 1.77 t DM/ha. Trials are not a random sample of
+#' farms, and no such check exists for the other crops.
+#'
 #' @section Oil palm residue:
 #' Oil palm residue is replaced rather than taken from the pin (whep#1424).
 #' Read as gross residue, the pin's oil palm residue is far above an oil palm
@@ -378,13 +411,34 @@ get_primary_production <- function(years = NULL, example = FALSE) {
 #'
 #' SUCRE (2020), *SUCRE Project Final Report*, p. 95, gives 0.12 for
 #' Center-South Brazil, citing Menandro et al. (2017), doi:10.1002/bbb.1760;
-#' those are one evidence lineage. Leite et al. (2016), doi:10.3389/fpls.2016.00466,
-#' Table 2, gives mean dry leaves 9 and tops 11 Mg/ha, and fresh stalk yield
-#' 125 Mg/ha in 102 first-ratoon plots at three Southeast Brazil sites.
-#' (9 + 11)/125 = 0.16 is a ratio of rounded experimental means, not a
-#' reported mean field ratio or representative national estimate. These are
-#' sensitivity comparisons, not alternate universal constants or an uncertainty
-#' interval. The underlying Menandro full text was not read in this review.
+#' those are one evidence lineage. Leite et al. (2016),
+#' \doi{10.3389/fpls.2016.00466}, Table 2, gives mean dry leaves 9 and tops
+#' 11 Mg/ha, and fresh stalk yield 125 Mg/ha in 102 first-ratoon plots at
+#' three Southeast Brazil sites ((9 + 11)/125 = 0.16 ratio of rounded means).
+#' Franco et al. (2013), *Scientia Agricola* 70(5):305-312,
+#' \doi{10.1590/s0103-90162013000500004}, reports 10.7 t DM/ha gross trash
+#' (tops and dry leaves) on 133 t/ha fresh stalks across eight Brazilian
+#' varieties (0.0805 ratio of means in high-yield plant cane).
+#'
+#' Outside Brazil and South Africa, two primary field datasets confirm both
+#' the ~0.14-0.16 magnitude at commercial yields and strong yield/cultivar
+#' dispersion (whep#1551). In Queensland, Australia, Mitchell & Larsen (2000),
+#' *A simple method for estimating the return of nutrients in sugarcane trash*,
+#' Proc. Aust. Soc. Sugar Cane Technol. 22:212-216, Fig. 1 (seven field
+#' experiments; adopted by Queensland ABBA Technical Methods, March 2018),
+#' fit total gross unburnt trash (tops plus attached leaves) as
+#' `y = 0.18 * y_c - 2.5` t DM/ha (`R^2 = 0.88`, valid over 50-125 t/ha FW),
+#' implying 0.130 t DM/t at 50 t/ha, 0.145 t DM/t at the 2020 global mean
+#' yield (70.5 t/ha), 0.150 t DM/t at 82.6 t/ha (2020 Australia mean), and
+#' 0.160 t DM/t at 125 t/ha. In Tucuman, Argentina, Romero et al. (2007),
+#' *Sugarcane potential trash estimation: variety and cane yield effect*,
+#' Proc. ISSCT 26:421-425, Table 1 (79 replicated cases across four cultivars
+#' covering 95% of area), measure pre-harvest gross dry trash (tops, green
+#' and dry leaves) spanning 0.121-0.234 t DM/t fresh stalk (6.9-16.0 t DM/ha
+#' over 32-104 t/ha) with an overall mean near 0.16 t DM/t and declining
+#' trash-to-stalk ratios at higher yields. These are cross-regional
+#' sensitivity references, not alternate universal constants. The underlying
+#' Menandro (2017) full text was not read in this review.
 #'
 #' Select `"supplied"` for a site/region-specific model aggregated to canonical
 #' polity-years, with its gross-trash boundary and sources established. It
@@ -396,10 +450,13 @@ get_primary_production <- function(years = NULL, example = FALSE) {
 #'
 #' Gross DM is converted to fresh residue with the existing sugar cane
 #' `Residue_kgDM_kgFM` (0.48); recovery is not applied again to this anchor.
-#' The separate soil chain still uses its existing ensemble including an
-#' assumed sugarcane line. This estimate does not validate that line or claim the
-#' two chains now agree. On the same frozen pin, 2010 cane trash changes
-#' 344.822 to 234.670 Tg DM; 2020 changes 383.588 to 261.053 Tg DM.
+#' The separate soil chain still defaults to its `"ensemble"` estimator
+#' (which includes an assumed sugarcane line), with opt-in CBS parity
+#' available via `residue_anchor = "cbs_anchored"` in
+#' [calculate_crop_residues()] and [build_soil_carbon_inputs()] (whep#1653).
+#' On the same frozen pin, 2010 cane trash changes 344.822 to 234.670 Tg DM
+#' (-110.151 Tg DM, -48.343 Tg C, -0.881 Tg N); 2020 changes 383.588 to
+#' 261.053 Tg DM (-122.535 Tg DM, -53.778 Tg C, -0.980 Tg N).
 #'
 #' Resolved anchor rows match on canonical reporting polity and year. Existing
 #' unresolved source labels use a flagged local pin-source-code adapter and
@@ -415,21 +472,98 @@ get_primary_production <- function(years = NULL, example = FALSE) {
 #' get_primary_residues(example = TRUE)
 get_primary_residues <- function(
   example = FALSE,
+  source = c("production", "pin"),
+  production = NULL,
+  years = NULL,
   cereal_residue = c("ipcc", "ensemble", "ratio", "wirsenius"),
   oil_palm_residue = c("per_product", "per_hectare", "pin"),
   non_cereal_residue = c("ipcc", "ensemble", "ratio", "pin"),
   sugar_cane_residue = c("per_product", "pin", "supplied"),
+  other_residue = c("ensemble", "ratio"),
   sugar_cane_data = NULL
 ) {
+  source <- rlang::arg_match(source)
   cereal_residue <- rlang::arg_match(cereal_residue)
   sugar_cane_residue <- rlang::arg_match(sugar_cane_residue)
   .check_cane_data_method(sugar_cane_residue, sugar_cane_data)
   non_cereal_residue <- rlang::arg_match(non_cereal_residue)
   oil_palm_residue <- rlang::arg_match(oil_palm_residue)
+  other_residue <- rlang::arg_match(other_residue)
+  .check_residue_source_args(
+    source = source,
+    production = production,
+    oil_palm_residue = oil_palm_residue,
+    non_cereal_residue = non_cereal_residue,
+    sugar_cane_residue = sugar_cane_residue
+  )
   if (example) {
     return(.example_get_primary_residues())
   }
+  if (identical(source, "production")) {
+    return(build_crop_residues(
+      production = production,
+      years = years,
+      cereal_residue = cereal_residue,
+      oil_palm_residue = oil_palm_residue,
+      non_cereal_residue = non_cereal_residue,
+      sugar_cane_residue = sugar_cane_residue,
+      other_residue = other_residue,
+      sugar_cane_data = sugar_cane_data
+    ))
+  }
+  .primary_residues_from_pin(
+    years = years,
+    cereal_residue = cereal_residue,
+    oil_palm_residue = oil_palm_residue,
+    non_cereal_residue = non_cereal_residue,
+    sugar_cane_residue = sugar_cane_residue,
+    sugar_cane_data = sugar_cane_data
+  )
+}
 
+.check_residue_source_args <- function(
+  source,
+  production,
+  oil_palm_residue,
+  non_cereal_residue,
+  sugar_cane_residue
+) {
+  if (identical(source, "pin") && !is.null(production)) {
+    cli::cli_abort(
+      "{.arg production} is only used with {.code source = \"production\"}.",
+      class = "whep_residue_unused_production"
+    )
+  }
+  if (identical(source, "production")) {
+    pin_only <- c(
+      oil_palm_residue = oil_palm_residue,
+      non_cereal_residue = non_cereal_residue,
+      sugar_cane_residue = sugar_cane_residue
+    )
+    bad <- names(pin_only)[pin_only == "pin"]
+    if (length(bad) > 0L) {
+      cli::cli_abort(
+        c(
+          "{.val pin} is not available for {.arg {bad}} when
+           {.code source = \"production\"}.",
+          "i" = "Pass {.code source = \"pin\"} for legacy pin sensitivity runs,
+           or select a live estimator."
+        ),
+        class = "whep_residue_source_conflict"
+      )
+    }
+  }
+  invisible(NULL)
+}
+
+.primary_residues_from_pin <- function(
+  years = NULL,
+  cereal_residue = "ipcc",
+  oil_palm_residue = "per_product",
+  non_cereal_residue = "ipcc",
+  sugar_cane_residue = "per_product",
+  sugar_cane_data = NULL
+) {
   # The `crop_residues` pin is predecessor-pipeline output, not a curated
   # input: its `Product` rows equal the `primary_prod` pin's tonnes to the last
   # digit, and its `Residue` rows are the RECOVERED residue of the
@@ -447,10 +581,9 @@ get_primary_residues <- function(
     whep_read_file() |>
     dplyr::rename_with(tolower) |>
     dplyr::filter(product_residue %in% c("Residue", "Product")) |>
-    add_area_code(name_column = "area") |>
-    .residue_area_from_polity()
+    .resolve_pin_polity()
   products <- dplyr::filter(pin, product_residue == "Product")
-  pin |>
+  out <- pin |>
     dplyr::filter(product_residue == "Residue") |>
     .warn_residues_no_area() |>
     .residue_gross_from_recovered() |>
@@ -485,121 +618,160 @@ get_primary_residues <- function(
       value_dm = .sum_residue_dm(prod_ygpit_mg, residue_kgdm_kgfm),
       .by = c(
         year,
-        area_code,
+        polity_code,
         item_cbs_code_crop,
         item_cbs_code_residue,
         method_residue
       )
     ) |>
     dplyr::filter(value > 0) |>
+    dplyr::mutate(residue_kgdm_kgfm = .data$value_dm / .data$value) |>
     dplyr::select(
       year,
-      area_code,
+      polity_code,
       item_cbs_code_crop,
       item_cbs_code_residue,
       value,
       value_dm,
+      residue_kgdm_kgfm,
       method_residue
     ) |>
-    .use_crop_process_cbs_item() |>
-    .add_reporting_polity_columns()
+    .attach_polity_code_metadata(role = "reporting") |>
+    .pin_attach_legacy_code()
+  .filter_years(out, years)
 }
 
-# Resolve a residue area label the NAME join could not, through the polity the
-# label names.
+# Boundary-1 ingest for the frozen 2025 `crop_residues` pin: resolves legacy
+# text `area` labels to `(polity_code, year)` once -- canonical names via
+# `add_area_code()` + `.ensure_polity_key()`, then remaining short-form labels
+# directly via `resolve_polity_label()` -- and drops `area_code` so all
+# internal recovery, ratio, anchor, and grouping steps run natively.
+.resolve_pin_polity <- function(dt) {
+  dt |>
+    add_area_code(name_column = "area") |>
+    .ensure_polity_key(year_col = "year") |>
+    dplyr::select(-"area_code") |>
+    .residue_polity_from_label()
+}
+
+# Boundary-2 legacy code attachment for `source = "pin"` callers on main.
+.pin_attach_legacy_code <- function(df) {
+  cw <- whep::polity_area_crosswalk
+  cw <- cw[!is.na(cw$polity_code) & !is.na(cw$area_code), ]
+  idx <- match(as.character(df$polity_code), as.character(cw$polity_code))
+  df$area_code <- as.integer(cw$area_code[idx])
+  df
+}
+
+# Resolve a residue area label the canonical name lookup could not match,
+# directly onto `polity_code` per `(area, year)` via `resolve_polity_label()`.
 #
-# `add_area_code()` matches the crosswalk's canonical area names exactly, and
-# this pin -- the only source resolved by name -- spells 14 of its 185 labels in
-# the common short form: "Tanzania" against "United Republic of Tanzania",
-# "Turkey" against "Turkiye", "Netherlands" against "Netherlands (Kingdom of
-# the)". Measured on the current pin, those 14 labels are 44,985 of 475,688 rows
-# (9.5%) and 16,651,046,476 t of residue fresh matter (5.08%), and every one of
-# them then took a missing-value path through the rest of the package:
-# `.read_crop_residues()` drops a row that reaches no polity, and
-# `calculate_residue_destinies()` gives a row with no `region_krausmann` a
-# recovery rate of 0, so the whole residue is booked to soil with nothing
-# recovered, nothing fed and nothing burned (whep#1175, whep#684).
-#
-# NOTHING IS INVENTED HERE. The label goes through `resolve_polity_label()` --
-# WHEP's curated alias table, regenerated together with `polities` from one
-# upstream revision -- and the polity it names is mapped back to the single area
-# that reports it. All 14 resolve, and none of the 14 target codes is already
-# carried by another label in the pin, so no country is counted twice.
-#
-# It is asked per (label, year) because a label's referent moves. "Tanzania" is
-# TZA-1964-2025 from 1964 on but the pre-union TZA-1961-1964 before it, and no
-# FAOSTAT area reports Tanganyika: those 150 rows (23,413,534 t, 0.14% of the
-# gap) keep `NA` rather than being booked to the United Republic, and
-# `.warn_residues_no_area()` below names what is left.
-#
-# Only rows the name join left `NA` are touched, so the 171 labels that already
-# resolve keep exactly the code they had.
-.residue_area_from_polity <- function(dt) {
-  if (!all(c("area", "area_code", "year") %in% names(dt))) {
+# The frozen 2025 `crop_residues` pin (version `20250714T123350Z-1d7be`) spells
+# 14 of its 185 FAOSTAT area labels in common short form ("Tanzania", "Turkey",
+# "Netherlands", etc., whep#1175 / whep#684). Measured against
+# `faostat-production` (`20260325T111448Z-4fffe`) and `primary_prod`
+# (`20250714T123350Z-74e7f`), all 300 raw "Tanzania" rows in 1961-1963 (150
+# product and 150 residue across 50 crops; 12 sugarcane/oil-palm anchor rows)
+# match FAOSTAT area 215 ("United Republic of Tanzania") to 0.0 t, including
+# Zanzibar cloves (9,500 / 9,000 / 13,000 t) and coconuts (230,856 / 222,900 /
+# 250,000 t). Routing "Tanzania" through FAOSTAT's canonical label consumes the
+# upstream `whep-polities` mapping (`F215-1961-1964` in 1961-1963,
+# `TZA-1964-2025` from 1964 on; whep#1613) while keeping `area` untouched as
+# provenance. Only rows still NA after canonical lookup are touched.
+.residue_polity_from_label <- function(dt) {
+  if (!all(c("area", "polity_code", "year") %in% names(dt))) {
     return(dt)
   }
-  unresolved <- is.na(dt$area_code)
+  unresolved <- is.na(dt$polity_code) & !is.na(dt$area)
   if (!any(unresolved)) {
     return(dt)
   }
   keys <- tibble::tibble(
-    .residue_label = as.character(dt$area[unresolved]),
-    .residue_year = as.integer(dt$year[unresolved])
+    area = as.character(dt$area[unresolved]),
+    year = as.integer(dt$year[unresolved])
   ) |>
-    dplyr::distinct() |>
-    dplyr::mutate(
-      polity_code = resolve_polity_label(
-        .data$.residue_label,
-        year = .data$.residue_year
-      )
-    ) |>
-    dplyr::left_join(.unique_polity_area(), by = "polity_code") |>
-    dplyr::filter(!is.na(.data$area_code_from_polity)) |>
-    dplyr::select(-"polity_code")
-  if (nrow(keys) == 0L) {
-    return(dt)
-  }
-  out <- dt |>
-    dplyr::mutate(
-      .residue_label = as.character(.data$area),
-      .residue_year = as.integer(.data$year)
-    ) |>
-    dplyr::left_join(keys, by = c(".residue_label", ".residue_year")) |>
-    dplyr::mutate(
-      area_code = dplyr::coalesce(
-        .data$area_code,
-        .data$area_code_from_polity
-      )
-    )
+    dplyr::distinct()
+  keys$polity_from_label <- resolve_polity_label(
+    .residue_pin_faostat_label(keys$area),
+    source = "faostat",
+    year = keys$year
+  )
+  idx <- match(
+    paste(
+      as.character(dt$area[unresolved]),
+      as.integer(dt$year[unresolved]),
+      sep = "\r"
+    ),
+    paste(keys$area, keys$year, sep = "\r")
+  )
+  out <- dt
+  out$polity_code[unresolved] <- keys$polity_from_label[idx]
+  .check_pin_alias_collision(out, unresolved)
   .inform_residue_area_route(
     dt$area[unresolved],
-    out$area_code[unresolved]
+    out$polity_code[unresolved]
   )
-  dplyr::select(
-    out,
-    -".residue_label",
-    -".residue_year",
-    -"area_code_from_polity"
+  out
+}
+
+# Translate verified FAOSTAT-pin short-form labels whose generic blanket alias
+# in `whep::polity_label_aliases` points to a different historical footprint
+# than FAOSTAT reports ("Tanzania" -> "United Republic of Tanzania", area 215,
+# `F215-1961-1964` in 1961-1963; whep#1613).
+.residue_pin_faostat_label <- function(area) {
+  out <- as.character(area)
+  dplyr::if_else(
+    !is.na(out) & out == "Tanzania",
+    "United Republic of Tanzania",
+    out
   )
 }
 
-# The one area that reports each polity. A polity several areas map to resolves
-# to none: in the shipped crosswalk that is only the Rest-of-World bucket
-# ROW-1850-2025, which 15 areas share, and picking one of them would be a guess.
-.unique_polity_area <- function() {
-  .current_area_lookup(include_unmapped = TRUE) |>
-    tibble::as_tibble() |>
-    dplyr::filter(!is.na(.data$polity_code), !is.na(.data$area_code)) |>
-    dplyr::distinct(.data$polity_code, .data$area_code) |>
-    dplyr::filter(dplyr::n() == 1L, .by = "polity_code") |>
-    dplyr::transmute(
-      polity_code = .data$polity_code,
-      area_code_from_polity = as.integer(.data$area_code)
-    )
+# Refuse alias resolution that would merge two distinct source labels into the
+# same `(polity_code, year)` and double-count their residue totals (whep#1613).
+.check_pin_alias_collision <- function(out, unresolved) {
+  gained <- unresolved & !is.na(out$polity_code)
+  if (!any(gained)) {
+    return(invisible(NULL))
+  }
+  new_keys <- unique(paste(
+    out$polity_code[gained],
+    as.integer(out$year[gained]),
+    sep = "\r"
+  ))
+  resolved <- !is.na(out$polity_code) & !is.na(out$area)
+  dups <- tibble::tibble(
+    area = as.character(out$area[resolved]),
+    year = as.integer(out$year[resolved]),
+    polity_code = as.character(out$polity_code[resolved])
+  ) |>
+    dplyr::distinct() |>
+    dplyr::add_count(.data$polity_code, .data$year) |>
+    dplyr::filter(.data$n > 1L)
+  if (nrow(dups) == 0L) {
+    return(invisible(NULL))
+  }
+  hit <- paste(dups$polity_code, dups$year, sep = "\r") %in% new_keys
+  if (!any(hit)) {
+    return(invisible(NULL))
+  }
+  dups <- dups[hit, ]
+  desc <- sort(unique(paste0(dups$polity_code, " (", dups$year, ")")))
+  labels <- sort(unique(dups$area))
+  cli::cli_abort(
+    c(
+      "Crop-residue alias lookup would double-count an existing polity.",
+      "i" = "Colliding polity/years: {.val {desc}}.",
+      "i" = "Source labels involved: {.val {labels}}."
+    ),
+    class = "whep_residue_pin_duplicate_polity",
+    collisions = dups
+  )
 }
 
-# Changing where a row's area comes from is a change of attribution, so say it.
-# No cli pluralisation markers, for the reason `.warn_residues_no_area()` gives.
+# Changing where a row's polity comes from is a change of attribution, so say
+# it. No cli pluralisation markers, for the reason `.warn_residues_no_area()`
+# gives.
 .inform_residue_area_route <- function(labels, codes) {
   gained <- !is.na(codes)
   if (!any(gained)) {
@@ -609,36 +781,24 @@ get_primary_residues <- function(
   named <- sort(unique(as.character(labels[gained])))
   n_labels <- length(named)
   cli::cli_inform(c(
-    "v" = "{n_rows} crop-residue rows took their area code from the polity
-       their label names, because no canonical area name matched it.",
+    "v" = "{n_rows} crop-residue rows resolved their polity from alias lookup,
+       because no canonical area name matched their label.",
     "i" = "{n_labels} labels resolved this way: {.val {named}}"
   ))
   invisible(NULL)
 }
 
-# Say when a residue row cannot be attributed to any area, instead of emitting
-# it silently.
-#
-# `add_area_code()` resolves this source by NAME -- it is the only builder that
-# does -- and leaves `area_code` as NA where no name matches.
-# `.residue_area_from_polity()` above now recovers the 14 short-form labels that
-# caused nearly all of it; what reaches here is what neither route resolves.
-# Those rows travel all the way to the output with NA polity columns and reach
-# `build_supply_use()` from there, so the gap stays named rather than silent.
-#
-# Nothing said so before whep#684. Every other unattributable-row path in this
-# package names itself; this was the exception, and it is the origin of the gap,
-# so tracing it from downstream took a full-range run instead of reading a
-# warning.
+# Say when a residue row cannot be attributed to any polity, instead of
+# emitting it silently.
 #
 # Reports rather than drops. The rows stay in the output, because whether an
 # unattributable residue row should be dropped is a modelling question and this
 # is a diagnostic.
 .warn_residues_no_area <- function(dt) {
-  if (!all(c("area", "area_code", "year") %in% names(dt))) {
+  if (!all(c("area", "polity_code", "year") %in% names(dt))) {
     return(dt)
   }
-  missing <- is.na(dt$area_code)
+  missing <- is.na(dt$polity_code)
   if (!any(missing)) {
     return(dt)
   }
@@ -698,17 +858,15 @@ get_primary_residues <- function(
       class = "whep_residue_pin_recovery"
     )
   }
-  rated <- dplyr::left_join(
+  rated <- dplyr::mutate(
     dt,
-    .residue_pin_recovery_rates(dt),
-    by = c("item_prod", "area_code"),
-    relationship = "many-to-one"
+    pin_recovery_rate = .residue_pin_recovery_polity(dt)
   )
   .check_pin_recovery(rated)
   rated |>
     dplyr::mutate(
       prod_ygpit_mg = dplyr::case_when(
-        is.na(.data$area_code) ~ .data$prod_ygpit_mg,
+        is.na(.data$polity_code) ~ .data$prod_ygpit_mg,
         .data$pin_recovery_rate > 0 ~ .data$prod_ygpit_mg /
           .data$pin_recovery_rate,
         .default = .data$prod_ygpit_mg
@@ -717,52 +875,35 @@ get_primary_residues <- function(
     dplyr::select(-"pin_recovery_rate")
 }
 
-# The legacy recovery rate behind each (item_prod, area_code) pair the pin
-# carries. The pin names its crops, so the production item is resolved through
-# `add_item_prod_code()` and everything after it joins on codes.
-#
-# Keyed on `regions_full$region_HANPP` ON PURPOSE, and it must stay so. That
-# membership files Southeast Asia, Russia and the Caucasus under the wrong
-# Wirsenius region (whep#1430), but it is the membership the predecessor
-# WROTE the pin with, so it is the only one that inverts it exactly. Correcting
-# the membership belongs to the forward recovery rate and residue ratio, never
-# to this undo.
-.residue_pin_recovery_rates <- function(dt) {
-  categories <- whep::items_prod_full |>
-    dplyr::distinct(
-      item_prod_code = as.character(.data$item_prod_code),
-      cat_krausmann = .data$Cat_Krausmann
-    )
-  regions <- whep::regions_full |>
-    dplyr::filter(!is.na(.data$code)) |>
-    dplyr::distinct(
-      area_code = as.integer(.data$code),
-      region_krausmann = .data$region_HANPP
-    )
-  dt |>
-    dplyr::filter(!is.na(.data$area_code)) |>
-    dplyr::distinct(.data$item_prod, .data$area_code) |>
+# Native `polity_code` lookup of the predecessor's legacy recovery rate via
+# direct `match()` into `whep::polity_regions$region_hanpp` (zero joins).
+.residue_pin_recovery_polity <- function(dt) {
+  item_codes <- tibble::tibble(item_prod = as.character(dt$item_prod)) |>
     add_item_prod_code(name_column = "item_prod") |>
-    dplyr::mutate(item_prod_code = as.character(.data$item_prod_code)) |>
-    dplyr::left_join(categories, by = "item_prod_code") |>
-    dplyr::left_join(regions, by = "area_code") |>
-    dplyr::left_join(
-      .residue_recovery_rates("legacy"),
-      by = c("cat_krausmann", "region_krausmann")
-    ) |>
-    dplyr::select(
-      "item_prod",
-      "area_code",
-      pin_recovery_rate = "recovery_rates"
-    )
+    dplyr::pull("item_prod_code") |>
+    as.character()
+  ipf <- whep::items_prod_full
+  cat_k <- ipf$Cat_Krausmann[match(
+    item_codes,
+    as.character(ipf$item_prod_code)
+  )]
+  pr <- whep::polity_regions
+  reg_h <- pr$region_hanpp[match(
+    as.character(dt$polity_code),
+    pr$polity_code
+  )]
+  rr <- .residue_recovery_rates("legacy")
+  r_key <- paste(rr$cat_krausmann, rr$region_krausmann, sep = "\r")
+  matched <- rr$recovery_rates[match(paste(cat_k, reg_h, sep = "\r"), r_key)]
+  dplyr::if_else(is.na(cat_k) | is.na(reg_h), NA_real_, matched)
 }
 
 # No cli pluralisation markers, for the reason `.warn_residues_no_area()`
 # gives.
 .check_pin_recovery <- function(rated) {
-  has_area <- !is.na(rated$area_code)
-  no_rate <- has_area & is.na(rated$pin_recovery_rate)
-  zero_rate_mass <- has_area &
+  has_polity <- !is.na(rated$polity_code)
+  no_rate <- has_polity & is.na(rated$pin_recovery_rate)
+  zero_rate_mass <- has_polity &
     !no_rate &
     rated$pin_recovery_rate == 0 &
     !is.na(rated$prod_ygpit_mg) &
@@ -848,10 +989,4 @@ get_primary_residues <- function(
     return(NA_real_)
   }
   sum(fresh_t[has_mass] * kgdm_kgfm[has_mass])
-}
-
-# TODO: This is dirty, revisit when we build the data here directly.
-# Keep crop residue rows keyed to the crop production process item.
-.use_crop_process_cbs_item <- function(crop_residues) {
-  crop_residues
 }

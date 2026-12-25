@@ -144,12 +144,13 @@
 # WHEP bucket that carries its ISO3, falling back to its own code when WHEP
 # has no area for that ISO3 at all.
 .fabio_bridge_fabio_side <- function(fabio_regions, crosswalk) {
-  iso_bucket <- tibble::as_tibble(crosswalk) |>
-    dplyr::filter(!is.na(.data$area_iso3c), !is.na(.data$polity_area_code)) |>
-    dplyr::distinct(
-      iso3c = .data$area_iso3c,
-      whep_bucket = as.integer(.data$polity_area_code)
-    )
+  iso_bucket <- .iso3_year_area_bridge(
+    years = NULL,
+    crosswalk = crosswalk,
+    code_col = "polity_area_code",
+    include_unmapped = TRUE
+  ) |>
+    dplyr::rename(whep_bucket = "area_code")
 
   tibble::as_tibble(fabio_regions) |>
     dplyr::distinct(area_code = as.integer(.data$code), iso3c = .data$iso3c) |>
@@ -193,4 +194,96 @@
     )
   }
   dplyr::coalesce(lookup$bucket[match(areas, lookup$area_code)], areas)
+}
+
+# Boundary-2 FABIO comparison bridge for native `polity_code`-keyed WHEP
+# outputs (Policy 11, whep#1674). Maps WHEP `polity_code` identities onto
+# FABIO's published numeric region space via ISO3 identity, pooling every
+# polity FABIO does not enumerate into FABIO's Rest-of-World code so zero mass
+# is silently dropped and no `area_code` column is needed.
+.fabio_polity_bridge <- function(
+  fabio_regions,
+  whep_polity_codes,
+  crosswalk = NULL
+) {
+  required <- c("code", "iso3c")
+  missing <- required[!rlang::has_name(fabio_regions, required)]
+  if (length(missing) > 0L) {
+    cli::cli_abort("{.arg fabio_regions} is missing {.field {missing}}.")
+  }
+  .validate_polity_key_vec(whep_polity_codes, "whep_polity_codes")
+  polities <- sort(unique(whep_polity_codes[!is.na(whep_polity_codes)]))
+  if (length(polities) == 0L) {
+    cli::cli_abort(
+      "{.arg whep_polity_codes} must name at least one polity."
+    )
+  }
+
+  row_code <- .fabio_row_code(fabio_regions)
+  fab <- .fabio_distinct_regions(fabio_regions)
+  cw <- crosswalk %||% whep::polity_area_crosswalk
+  pol_iso <- .fabio_polity_iso3(polities, cw)
+
+  matched_code <- fab$fabio_code[match(pol_iso, fab$iso3c)]
+  pooled <- is.na(matched_code)
+  target <- dplyr::if_else(pooled, row_code, matched_code)
+  non_row_counts <- table(target[!pooled & target != row_code])
+  folded_targets <- as.integer(names(non_row_counts)[non_row_counts > 1L])
+
+  whep_side <- tibble::tibble(
+    side = "whep",
+    polity_code = polities,
+    fabio_code = NA_integer_,
+    compare_fabio_code = as.integer(target),
+    bridge_kind = dplyr::case_when(
+      pooled ~ "pooled_into_row",
+      target %in% folded_targets ~ "whep_fold",
+      .default = "direct"
+    )
+  )
+  matched_all <- unique(whep_side$compare_fabio_code)
+  fabio_side <- tibble::tibble(
+    side = "fabio",
+    polity_code = NA_character_,
+    fabio_code = fab$fabio_code,
+    compare_fabio_code = fab$fabio_code,
+    bridge_kind = dplyr::if_else(
+      fab$fabio_code %in% matched_all,
+      "direct",
+      "unmatched"
+    )
+  )
+  dplyr::bind_rows(fabio_side, whep_side)
+}
+
+.fabio_distinct_regions <- function(fabio_regions) {
+  codes <- as.integer(fabio_regions$code)
+  isos <- as.character(fabio_regions$iso3c)
+  keep <- !duplicated(paste(codes, isos, sep = "\r"))
+  ord <- order(codes[keep], isos[keep])
+  tibble::tibble(
+    fabio_code = codes[keep][ord],
+    iso3c = isos[keep][ord]
+  )
+}
+
+.fabio_polity_iso3 <- function(polities, crosswalk) {
+  cw <- tibble::as_tibble(crosswalk)
+  n <- length(polities)
+  iso <- rep(NA_character_, n)
+  if (rlang::has_name(cw, "polity_code")) {
+    idx <- match(polities, as.character(cw$polity_code))
+    if (rlang::has_name(cw, "iso3_code")) {
+      iso <- dplyr::coalesce(iso, as.character(cw$iso3_code[idx]))
+    }
+    if (rlang::has_name(cw, "area_iso3c")) {
+      iso <- dplyr::coalesce(iso, as.character(cw$area_iso3c[idx]))
+    }
+  }
+  if (anyNA(iso)) {
+    pol_tbl <- whep::polities
+    pidx <- match(polities, as.character(pol_tbl$polity_code))
+    iso <- dplyr::coalesce(iso, as.character(pol_tbl$iso3_code[pidx]))
+  }
+  iso
 }

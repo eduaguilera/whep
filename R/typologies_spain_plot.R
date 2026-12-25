@@ -174,51 +174,10 @@ create_typo_ts_plot <- function(
       )
     )
 
-  layer_name <- tools::file_path_sans_ext(basename(shapefile_path))
-  sf_provinces <- sf::st_read(
-    shapefile_path,
-    query = paste0("SELECT * FROM ", layer_name, " WHERE iso_a2='ES'"),
-    quiet = TRUE
-  )
+  sf_provinces <- .read_spain_provinces(shapefile_path) |>
+    .clean_spain_provinces()
 
-  province_col <- intersect(
-    c("NAME_1", "name", "NAME", "province"),
-    colnames(sf_provinces)
-  )[1]
-
-  sf_provinces <- sf_provinces |>
-    dplyr::mutate(
-      name_clean = stringi::stri_trans_general(
-        .data[[province_col]],
-        "Latin-ASCII"
-      ),
-      name_clean = gsub(" ", "_", name_clean)
-    )
-
-  sf_provinces$name_clean[sf_provinces$name_clean == "La_Rioja"] <- "Rioja"
-  sf_provinces$name_clean[sf_provinces$name_clean == "Alava"] <- "Araba"
-  sf_provinces$name_clean[sf_provinces$name_clean == "Lerida"] <- "Lleida"
-  sf_provinces$name_clean[sf_provinces$name_clean == "Castellon"] <- "Castello"
-  sf_provinces$name_clean[sf_provinces$name_clean == "La_Coruna"] <- "A_Coruna"
-  sf_provinces$name_clean[sf_provinces$name_clean == "Orense"] <- "Ourense"
-  sf_provinces$name_clean[sf_provinces$name_clean == "Gerona"] <- "Girona"
-
-  sf_provinces <- sf_provinces[
-    !sf_provinces$name_clean %in% c("Las_Palmas", "Tenerife"),
-  ]
-
-  typology_colors <- c(
-    "Specialized cropping systems (intensive)" = "#F7DD5A",
-    "Specialized cropping systems (extensive)" = "#FFF7C2",
-    "Specialized livestock systems (intensive)" = "#b3001b",
-    "Specialized livestock systems (extensive)" = "#C94F6B",
-    "Disconnected crop-livestock systems (intensive)" = "#E67E00",
-    "Disconnected crop-livestock systems (extensive)" = "#F6A640",
-    "Connected crop-livestock systems (intensive)" = "#7A4F20",
-    "Connected crop-livestock systems (extensive)" = "#AF814B",
-    "Semi-natural agroecosystems" = "#66a61e",
-    "Urban systems" = "#6A5ACD"
-  )
+  typology_colors <- .spain_typology_colors()
 
   typology_levels <- c(
     "Specialized cropping systems (intensive)",
@@ -285,7 +244,106 @@ create_typo_ts_plot <- function(
     map_list[[as.character(yr)]] <- p
   }
 
-  final_plot <- patchwork::wrap_plots(map_list, ncol = ncols)
+  legend_ncols <- 5
+  row_height <- 2.0
+  col_width <- 3.8
+  n_items <- length(typology_levels)
+  n_legend_rows <- ceiling(n_items / legend_ncols)
+
+  pw <- ncols * 4.5
+  ph <- n_rows * 3.5 + 4
+  leg_h <- ph * 1.8 / (n_rows * 3 + 1.8)
+  x_range <- legend_ncols * col_width
+  y_range <- (n_legend_rows - 1) * row_height + 2.0
+  sq_height_y <- 1.2
+  sq_size <- sq_height_y * (leg_h / y_range) / (pw / x_range)
+
+  legend_df <- tibble::tibble(
+    Typology = typology_levels,
+    Color = unname(typology_colors[typology_levels]),
+    is_urban = typology_levels == "Urban systems",
+    item_idx = seq_len(n_items) - 1
+  )
+  legend_df$Label <- stringr::str_replace(
+    legend_df$Typology,
+    " systems \\(",
+    "\nsystems ("
+  )
+  legend_df$col <- legend_df$item_idx %% legend_ncols
+  legend_df$row <- legend_df$item_idx %/% legend_ncols
+  legend_df$sq_xmin <- legend_df$col * col_width
+  legend_df$sq_xmax <- legend_df$col * col_width + sq_size
+  legend_df$sq_ymin <- -legend_df$row * row_height - sq_height_y / 2
+  legend_df$sq_ymax <- -legend_df$row * row_height + sq_height_y / 2
+  legend_df$label_x <- legend_df$col * col_width + sq_size + 0.12
+  legend_df$label_y <- -legend_df$row * row_height
+
+  urban_row <- legend_df[legend_df$is_urban, ]
+  xs <- seq(urban_row$sq_xmin, urban_row$sq_xmax, length.out = 8)
+  stripe_lines <- tibble::tibble(
+    x = xs,
+    xend = xs,
+    y = rep(urban_row$sq_ymin, 8),
+    yend = rep(urban_row$sq_ymax, 8)
+  )
+
+  legend_plot <- ggplot2::ggplot(legend_df) +
+    ggplot2::geom_rect(
+      ggplot2::aes(
+        xmin = sq_xmin,
+        xmax = sq_xmax,
+        ymin = sq_ymin,
+        ymax = sq_ymax,
+        fill = ifelse(is_urban, "white", Color)
+      ),
+      color = "black",
+      linewidth = 0.3
+    ) +
+    ggplot2::geom_segment(
+      data = stripe_lines,
+      ggplot2::aes(x = x, xend = xend, y = y, yend = yend),
+      color = "#6A5ACD",
+      linewidth = 0.28
+    ) +
+    ggplot2::geom_text(
+      ggplot2::aes(x = label_x, y = label_y, label = Label),
+      hjust = 0,
+      vjust = 0.5,
+      size = 9,
+      lineheight = 0.9
+    ) +
+    ggplot2::scale_fill_identity() +
+    ggplot2::scale_x_continuous(
+      limits = c(0, legend_ncols * col_width),
+      expand = c(0.01, 0)
+    ) +
+    ggplot2::scale_y_continuous(
+      limits = c(-(n_legend_rows - 1) * row_height - 1.0, 1.0),
+      expand = c(0, 0)
+    ) +
+    ggplot2::theme_void() +
+    ggplot2::theme(plot.margin = ggplot2::margin(5, 5, 5, 5))
+
+  combined <- patchwork::wrap_plots(map_list, ncol = ncols)
+
+  final_plot <- (combined / legend_plot) +
+    patchwork::plot_layout(heights = c(n_rows * 3, 1.8)) +
+    patchwork::plot_annotation(
+      title = paste0(
+        "Typologies in Spain (",
+        min(benchmark_years),
+        "-",
+        max(benchmark_years),
+        ")"
+      ),
+      theme = ggplot2::theme(
+        plot.title = ggplot2::element_text(
+          size = 32,
+          face = "bold",
+          margin = ggplot2::margin(t = 0, b = 20)
+        )
+      )
+    )
 
   grid::grid.newpage()
   print(final_plot)

@@ -274,3 +274,109 @@ testthat::test_that("the example runs the real pipeline", {
     9
   )
 })
+
+testthat::test_that("build_crop_water_consumption runs natively on polity_code without area_code", {
+  inputs_area <- .cwc_inputs()
+  area_pol <- whep::build_crop_water_consumption(
+    resolution = "polity",
+    data = inputs_area
+  )
+
+  code_map <- c("11" = "AUT-1919-2025", "203" = "ESP-1978-2025")
+  inputs_pol <- inputs_area
+  inputs_pol$cell_polity <- inputs_pol$cell_polity |>
+    dplyr::mutate(
+      polity_code = unname(code_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::select(-"area_code")
+  testthat::expect_false("area_code" %in% names(inputs_pol$cell_polity))
+
+  pol_agg <- whep::build_crop_water_consumption(
+    resolution = "polity",
+    data = inputs_pol
+  )
+  testthat::expect_true("polity_code" %in% names(pol_agg))
+  testthat::expect_false("area_code" %in% names(pol_agg))
+
+  area_cmp <- area_pol |>
+    dplyr::mutate(
+      polity_code = unname(code_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::arrange(.data$year, .data$polity_code, .data$band)
+  pol_cmp <- dplyr::arrange(pol_agg, .data$year, .data$polity_code, .data$band)
+  testthat::expect_equal(
+    pol_cmp[c(
+      "stand_area_ha",
+      "blue_consump_m3",
+      "green_consump_m3",
+      "cft_nir_m3"
+    )],
+    area_cmp[c(
+      "stand_area_ha",
+      "blue_consump_m3",
+      "green_consump_m3",
+      "cft_nir_m3"
+    )],
+    tolerance = 1e-12
+  )
+})
+
+# ---- whep#1034: vacuous or unmatched cell_polity crosswalk ------------------
+
+testthat::test_that("shifted or vacuous cell_polity cannot zero-fill polity water volumes", {
+  inputs <- .cwc_inputs()
+
+  shifted <- inputs
+  shifted$cell_polity <- dplyr::mutate(inputs$cell_polity, lon = .data$lon + 5)
+  unguarded_shift <- testthat::with_mocked_bindings(
+    whep::build_crop_water_consumption(resolution = "polity", data = shifted),
+    check_inputs_supplied = function(data, ...) invisible(data)
+  )
+  expect_supplied_guard(
+    identity = nrow(unguarded_shift) == 0L &&
+      sum(unguarded_shift$blue_consump_m3) == 0,
+    guard = whep::build_crop_water_consumption(
+      resolution = "polity",
+      data = shifted
+    )
+  )
+
+  # All-NA polity_frac turned positive depths into literal 0 m3 through
+  # sum(depth_mm * NA * 10, na.rm = TRUE) in .cwc_volume().
+  na_frac <- inputs
+  na_frac$cell_polity <- dplyr::mutate(
+    inputs$cell_polity,
+    polity_frac = NA_real_
+  )
+  unguarded_na <- testthat::with_mocked_bindings(
+    whep::build_crop_water_consumption(resolution = "polity", data = na_frac),
+    check_inputs_supplied = function(data, ...) invisible(data)
+  )
+  expect_supplied_guard(
+    identity = nrow(unguarded_na) > 0L &&
+      all(unguarded_na$blue_consump_m3 == 0) &&
+      all(unguarded_na$green_consump_m3 == 0),
+    guard = whep::build_crop_water_consumption(
+      resolution = "polity",
+      data = na_frac
+    )
+  )
+
+  zero_area <- inputs
+  zero_area$cell_polity <- dplyr::mutate(
+    inputs$cell_polity,
+    cell_area_ha = 0
+  )
+  testthat::expect_error(
+    whep::build_crop_water_consumption(resolution = "polity", data = zero_area),
+    class = "whep_absent_input"
+  )
+
+  # Partial coverage (one cell unmatched) remains valid.
+  partial <- inputs
+  partial$cell_polity <- inputs$cell_polity[1, , drop = FALSE]
+  out_partial <- testthat::expect_no_error(
+    whep::build_crop_water_consumption(resolution = "polity", data = partial)
+  )
+  testthat::expect_true(all(out_partial$green_consump_m3 > 0))
+})

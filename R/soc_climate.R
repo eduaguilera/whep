@@ -273,15 +273,15 @@ soc_rate_modifier_lpjml <- function(temp_soil_c, theta) {
   rs <- 0.5
   topt <- 0.2 + 1.26 * t_field^2.03
   tth <- 0.0965 * log(t_wilt) + 0.3
-  lo <- min(topt, t_field)
-  hi <- max(topt, t_field)
-  re_wat <- dplyr::case_when(
-    theta < tth ~ 0,
-    theta < lo ~ (theta - tth) / (lo - tth),
-    theta <= hi ~ 1,
-    TRUE ~ 1 - (1 - rs) * (theta - hi) / (porosity - hi)
+  lo <- pmin.int(topt, t_field)
+  hi <- pmax.int(topt, t_field)
+  re_wat <- data.table::fcase(
+    theta < tth ,                          0 ,
+    theta < lo  , (theta - tth) / (lo - tth) ,
+    theta <= hi ,                          1 ,
+    default = 1 - (1 - rs) * (theta - hi) / (porosity - hi)
   )
-  pmax(pmin(re_wat, 1), 0)
+  pmax.int(pmin.int(re_wat, 1), 0)
 }
 
 .amg_temperature_factor <- function(temp_c) {

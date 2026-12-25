@@ -61,3 +61,52 @@ test_that(".calculate_lu_total handles unmapped Livestock_cat as zero LU", {
 
   expect_equal(out$LU_total, 0)
 })
+
+# .clean_spain_provinces & .spain_typology_colors ----------------------------
+
+test_that(".clean_spain_provinces normalises names and drops island rows", {
+  provs <- tibble::tibble(
+    name = c(
+      "La Rioja",
+      "Álava",
+      "Lérida",
+      "Castellón",
+      "La Coruña",
+      "Orense",
+      "Gerona",
+      "Las Palmas",
+      "Tenerife",
+      "Illes Balears"
+    )
+  )
+
+  kept_balears <- whep:::.clean_spain_provinces(provs)
+  expect_equal(
+    kept_balears$name_clean,
+    c(
+      "Rioja",
+      "Araba",
+      "Lleida",
+      "Castello",
+      "A_Coruna",
+      "Ourense",
+      "Girona",
+      "Illes_Balears"
+    )
+  )
+
+  dropped_balears <- whep:::.clean_spain_provinces(
+    provs,
+    out_col = "name",
+    drop_balears = TRUE
+  )
+  expect_false("Illes_Balears" %in% dropped_balears$name)
+  expect_equal(nrow(dropped_balears), 7L)
+})
+
+test_that(".spain_typology_colors covers all 10 typology classes", {
+  pal <- whep:::.spain_typology_colors()
+  expect_length(pal, 10L)
+  expect_true("Urban systems" %in% names(pal))
+  expect_true(all(grepl("^#[0-9A-Fa-f]{6}$", pal)))
+})

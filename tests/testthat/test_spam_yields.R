@@ -127,6 +127,7 @@
 }
 
 testthat::test_that("read_spam_yields parses the real column layout end to end", {
+  testthat::skip_if_not_installed("pointblank")
   dir <- .spam_fixture_dir()
   out <- whep::read_spam_yields(vintage = "2010", dir = dir)
 
@@ -371,6 +372,7 @@ testthat::test_that("an unknown vintage is rejected", {
 })
 
 testthat::test_that("read_spam_yields(example = TRUE) returns the real schema", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::read_spam_yields(example = TRUE)
   testthat::expect_s3_class(out, "tbl_df")
   testthat::expect_gt(nrow(out), 0L)
@@ -459,5 +461,308 @@ testthat::test_that("download_spam.R's manifest matches the package's", {
     dplyr::arrange(script[cols], .data$var),
     dplyr::arrange(tibble::as_tibble(pkg[cols]), .data$var),
     ignore_attr = TRUE
+  )
+})
+
+# ---- Streaming SPAM country totals (#1825) -----------------------------------
+
+.spam_write_custom_member <- function(path, df) {
+  dir.create(dirname(path), recursive = TRUE, showWarnings = FALSE)
+  utils::write.csv(df, path, row.names = FALSE)
+  path
+}
+
+.spam_rich_member_df <- function(
+  iso3,
+  cell5m,
+  letter,
+  tech,
+  unit,
+  crops
+) {
+  n <- length(cell5m)
+  df <- data.frame(
+    iso3 = iso3,
+    alloc_key = sprintf("AK%04d", seq_len(n)),
+    cell5m = cell5m,
+    x = seq(-10, length.out = n, by = 0.5),
+    y = seq(40, length.out = n, by = 0.25),
+    rec_type = rep(letter, n),
+    tech_type = rep(tech, n),
+    unit = rep(unit, n),
+    name_cntr = iso3,
+    name_adm1 = rep("Adm1", n),
+    name_adm2 = rep("Adm2", n),
+    check.names = FALSE,
+    stringsAsFactors = FALSE
+  )
+  for (nm in names(crops)) {
+    df[[nm]] <- crops[[nm]]
+  }
+  df
+}
+
+testthat::test_that(".read_spam_country_totals matches legacy path identically on fixture", {
+  dir <- .spam_fixture_dir()
+  legacy <- whep:::.ryr_spam_totals(
+    whep::read_spam_yields(vintage = "2010", dir = dir)
+  )
+  streamed <- whep:::.read_spam_country_totals(vintage = "2010", dir = dir)
+  testthat::expect_identical(streamed, legacy)
+})
+
+testthat::test_that(".read_spam_country_totals matches legacy across floats, quirks and shuffled cells", {
+  base <- withr::local_tempdir()
+  ext <- file.path(base, "2010", "extracted")
+
+  # Irrigated: ESP, CHN (2 cells, one whose production CSV carries the real
+  # SPAM2010 iso3="ind" quirk), and IRR (present in I only).
+  h_i <- .spam_rich_member_df(
+    iso3 = c("ESP", "CHN", "CHN", "IRR"),
+    cell5m = c(101L, 201L, 202L, 301L),
+    letter = "H",
+    tech = "I",
+    unit = "ha",
+    crops = list(
+      whea_i = c(10.25, 0.0, 4.75, 2.5),
+      maiz_i = c(0.0, 0.0, 0.0, 0.0),
+      pota_i = c(1.1, 3.3, 5.5, 0.0)
+    )
+  )
+  # Production I: shuffled cell5m order, cell 202 carries iso3="ind" instead
+  # of "CHN", plus an extra cell 999 not in harvested_area (ignored by left
+  # join) and an extra crop column `barl_i` not in harvested_area.
+  p_i <- .spam_rich_member_df(
+    iso3 = c("IRR", "ind", "ESP", "CHN", "EXT"),
+    cell5m = c(301L, 202L, 101L, 201L, 999L),
+    letter = "P",
+    tech = "I",
+    unit = "mt",
+    crops = list(
+      whea_i = c(7.5, 19.25, 41.5, 0.0, 999.0),
+      maiz_i = c(0.0, 0.0, 0.0, 0.0, 50.0),
+      pota_i = c(0.0, 438.3, 12.1, 33.3, NA_real_),
+      barl_i = c(1.0, 2.0, 3.0, 4.0, 5.0)
+    )
+  )
+  y_i <- .spam_rich_member_df(
+    iso3 = c("ESP", "CHN", "CHN", "IRR"),
+    cell5m = c(101L, 201L, 202L, 301L),
+    letter = "Y",
+    tech = "I",
+    unit = "kg/ha",
+    crops = list(
+      whea_i = c(4048.8, 0.0, 4052.6, 3000.0),
+      maiz_i = c(0.0, 0.0, 0.0, 0.0),
+      pota_i = c(11000.0, 10090.9, 79690.9, 0.0)
+    )
+  )
+
+  # Rainfed: ESP, CHN (cell 202 also carries iso3="ind" in production), and
+  # RNF (present in R only).
+  h_r <- .spam_rich_member_df(
+    iso3 = c("ESP", "CHN", "CHN", "RNF"),
+    cell5m = c(101L, 201L, 202L, 401L),
+    letter = "H",
+    tech = "R",
+    unit = "ha",
+    crops = list(
+      whea_r = c(20.5, 10.0, 8.25, 15.0),
+      maiz_r = c(0.0, 1.5, 2.5, 0.0),
+      pota_r = c(0.0, 4.0, 6.0, 0.0)
+    )
+  )
+  p_r <- .spam_rich_member_df(
+    iso3 = c("ESP", "CHN", "ind", "RNF"),
+    cell5m = c(101L, 201L, 202L, 401L),
+    letter = "P",
+    tech = "R",
+    unit = "mt",
+    crops = list(
+      whea_r = c(61.5, 30.0, 24.75, 45.0),
+      maiz_r = c(0.0, 4.5, 4.3, 0.0),
+      pota_r = c(0.0, 40.0, 438.3, 0.0)
+    )
+  )
+  y_r <- .spam_rich_member_df(
+    iso3 = c("ESP", "CHN", "CHN", "RNF"),
+    cell5m = c(101L, 201L, 202L, 401L),
+    letter = "Y",
+    tech = "R",
+    unit = "kg/ha",
+    crops = list(
+      whea_r = c(3000.0, 3000.0, 3000.0, 3000.0),
+      maiz_r = c(0.0, 3000.0, 1720.0, 0.0),
+      pota_r = c(0.0, 10000.0, 73050.0, 0.0)
+    )
+  )
+
+  .spam_write_custom_member(
+    file.path(ext, "spam_2010_harvested_area_i.csv"),
+    h_i
+  )
+  .spam_write_custom_member(
+    file.path(ext, "spam_2010_harvested_area_r.csv"),
+    h_r
+  )
+  .spam_write_custom_member(file.path(ext, "spam_2010_production_i.csv"), p_i)
+  .spam_write_custom_member(file.path(ext, "spam_2010_production_r.csv"), p_r)
+  .spam_write_custom_member(file.path(ext, "spam_2010_yield_i.csv"), y_i)
+  .spam_write_custom_member(file.path(ext, "spam_2010_yield_r.csv"), y_r)
+
+  legacy <- whep:::.ryr_spam_totals(
+    whep::read_spam_yields(vintage = "2010", dir = base)
+  )
+  streamed <- whep:::.read_spam_country_totals(vintage = "2010", dir = base)
+
+  testthat::expect_identical(streamed, legacy)
+  # The quirk cell (iso3 = "ind" in production) is attributed to CHN, not "ind".
+  testthat::expect_false("ind" %in% streamed$country$iso3)
+  chn_pota <- dplyr::filter(
+    streamed$country,
+    .data$iso3 == "CHN",
+    .data$spam_crop == "pota"
+  )
+  testthat::expect_equal(chn_pota$p_i, 33.3 + 438.3)
+  testthat::expect_equal(chn_pota$p_r, 40.0 + 438.3)
+  # One-regime countries zero-fill the missing regime identically.
+  irr_whea <- dplyr::filter(
+    streamed$country,
+    .data$iso3 == "IRR",
+    .data$spam_crop == "whea"
+  )
+  testthat::expect_identical(irr_whea$h_r, 0)
+  testthat::expect_identical(irr_whea$p_r, 0)
+
+  # Removing yield files completely still succeeds without touching network.
+  unlink(c(
+    file.path(ext, "spam_2010_yield_i.csv"),
+    file.path(ext, "spam_2010_yield_r.csv")
+  ))
+  boom <- function(...) testthat::fail("must not download or touch yield")
+  no_yield <- whep:::.read_spam_country_totals(
+    vintage = "2010",
+    dir = base,
+    download = boom
+  )
+  testthat::expect_identical(no_yield, legacy)
+})
+
+testthat::test_that(".read_spam_country_totals aborts on NAs, missing cells/crops, empty and duplicate inputs", {
+  make_extracted <- function(h_i, h_r, p_i, p_r) {
+    base <- withr::local_tempdir(.local_envir = parent.frame())
+    ext <- file.path(base, "2010", "extracted")
+    .spam_write_custom_member(
+      file.path(ext, "spam_2010_harvested_area_i.csv"),
+      h_i
+    )
+    .spam_write_custom_member(
+      file.path(ext, "spam_2010_harvested_area_r.csv"),
+      h_r
+    )
+    .spam_write_custom_member(file.path(ext, "spam_2010_production_i.csv"), p_i)
+    .spam_write_custom_member(file.path(ext, "spam_2010_production_r.csv"), p_r)
+    base
+  }
+
+  ok_i <- .spam_rich_member_df(
+    c("ESP", "FRA"),
+    c(1L, 2L),
+    "H",
+    "I",
+    "ha",
+    list(whea_i = c(10, 5), maiz_i = c(0, 2))
+  )
+  ok_r <- .spam_rich_member_df(
+    c("ESP", "FRA"),
+    c(1L, 2L),
+    "H",
+    "R",
+    "ha",
+    list(whea_r = c(20, 10), maiz_r = c(1, 3))
+  )
+  ok_pi <- .spam_rich_member_df(
+    c("ESP", "FRA"),
+    c(1L, 2L),
+    "P",
+    "I",
+    "mt",
+    list(whea_i = c(40, 20), maiz_i = c(0, 8))
+  )
+  ok_pr <- .spam_rich_member_df(
+    c("ESP", "FRA"),
+    c(1L, 2L),
+    "P",
+    "R",
+    "mt",
+    list(whea_r = c(60, 30), maiz_r = c(3, 9))
+  )
+
+  # NA in harvested area.
+  na_hi <- ok_i
+  na_hi$whea_i[1] <- NA_real_
+  testthat::expect_error(
+    whep:::.read_spam_country_totals(
+      "2010",
+      dir = make_extracted(na_hi, ok_r, ok_pi, ok_pr)
+    ),
+    class = "whep_regime_yield_spam"
+  )
+
+  # NA in production.
+  na_pi <- ok_pi
+  na_pi$maiz_i[2] <- NA_real_
+  testthat::expect_error(
+    whep:::.read_spam_country_totals(
+      "2010",
+      dir = make_extracted(ok_i, ok_r, na_pi, ok_pr)
+    ),
+    class = "whep_regime_yield_spam"
+  )
+
+  # Missing cell5m in production.
+  testthat::expect_error(
+    whep:::.read_spam_country_totals(
+      "2010",
+      dir = make_extracted(ok_i, ok_r, ok_pi[1, ], ok_pr)
+    ),
+    class = "whep_regime_yield_spam"
+  )
+
+  # Missing crop column in production.
+  drop_crop <- ok_pi[, setdiff(names(ok_pi), "maiz_i")]
+  testthat::expect_error(
+    whep:::.read_spam_country_totals(
+      "2010",
+      dir = make_extracted(ok_i, ok_r, drop_crop, ok_pr)
+    ),
+    class = "whep_regime_yield_spam"
+  )
+
+  # Empty (0-row) CSVs.
+  testthat::expect_error(
+    whep:::.read_spam_country_totals(
+      "2010",
+      dir = make_extracted(ok_i[0, ], ok_r[0, ], ok_pi[0, ], ok_pr[0, ])
+    ),
+    class = "whep_regime_yield_spam"
+  )
+
+  # Duplicated cell5m in harvested_area.
+  dup_hi <- ok_i
+  dup_hi$cell5m <- c(1L, 1L)
+  testthat::expect_error(
+    whep:::.read_spam_country_totals(
+      "2010",
+      dir = make_extracted(dup_hi, ok_r, ok_pi, ok_pr)
+    ),
+    "duplicated"
+  )
+
+  # SPAM2020 without dir still aborts naming the guestbook.
+  withr::local_envvar(WHEP_SPAM_DIR = "")
+  testthat::expect_error(
+    whep:::.read_spam_country_totals(vintage = "2020"),
+    "guestbook"
   )
 })

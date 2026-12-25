@@ -57,14 +57,15 @@
 #' did not beat it: it wins RMSE by 2.7% and loses MAE over 1,332 country-years.
 #'
 #' @param data Named list of injected inputs. `habitual_cv` (`year`,
-#'   `area_code`, `cv`) overrides the FAOSTAT read.
+#'   `polity_code`, `cv`; legacy `area_code` is resolved at Boundary 1 via
+#'   `.ensure_polity_key()`) overrides the FAOSTAT read.
 #' @param years Optional integer vector of years to return. Years before the
 #'   series begins are filled per `temporal`.
 #' @param nutrient `"protein"` (default) or `"energy"`.
 #' @param estimand `"faostat"` (default) or `"calibrated"`.
 #' @param temporal `"hold_constant"` (default) or `"observed_only"`, which
 #'   returns nothing before the series begins rather than carrying it back.
-#' @return A tibble keyed by `year`, `area_code` with `cv`, `sigma`,
+#' @return A tibble keyed by `year`, `polity_code` with `cv`, `sigma`,
 #'   `method_dispersion` and `method_cv_year`, plus the polity columns below.
 #' @inheritSection whep_polity_columns Polity columns
 #' @export
@@ -72,9 +73,9 @@
 #' build_intake_dispersion(
 #'   data = list(
 #'     habitual_cv = tibble::tribble(
-#'       ~year, ~area_code, ~cv,
-#'       2001L, 10L,        0.25,
-#'       2002L, 10L,        0.24
+#'       ~year, ~polity_code,    ~cv,
+#'       2001L, "AUS-1901-2025", 0.25,
+#'       2002L, "AUS-1901-2025", 0.24
 #'     )
 #'   ),
 #'   years = 2000:2002
@@ -90,14 +91,15 @@ build_intake_dispersion <- function(
   estimand <- rlang::arg_match(estimand)
   temporal <- rlang::arg_match(temporal)
   cv <- data$habitual_cv %||% read_habitual_cv()
-  .check_columns(cv, c("year", "area_code", "cv"), "data$habitual_cv")
+  norm <- .food_norm_polity(cv, c("year", "cv"), "data$habitual_cv")
 
-  cv |>
+  dplyr::select(norm$df, "year", "polity_code", "cv") |>
     .id_extend(years, temporal) |>
     .id_sigma(nutrient, estimand) |>
     dplyr::mutate(
       method_dispersion = paste(nutrient, estimand, sep = "_")
     ) |>
+    .food_attach_legacy_area(norm$area_map, fallback_polity = TRUE) |>
     .add_reporting_polity_columns()
 }
 
@@ -116,7 +118,7 @@ build_intake_dispersion <- function(
 #' @param years Optional integer vector of years to keep.
 #' @param data Optional pre-read table, bypassing the file. Used by the tests.
 #' @param dir Optional directory holding the bulk zip.
-#' @return A tibble with `year`, `area_code`, `cv`.
+#' @return A tibble with `year`, `polity_code`, `cv`.
 #' @export
 #' @examples
 #' read_habitual_cv(
@@ -152,10 +154,10 @@ read_habitual_cv <- function(years = NULL, data = NULL, dir = NULL) {
   dplyr::mutate(cv, sigma = sqrt(log(1 + .data$cv^2)) * scale)
 }
 
-# Carry each area's earliest published value back over years the series does not
-# cover. FAO's own rule for unsupported country-years, and a covariate hindcast
-# did not beat it. The filled rows are stamped so they are never mistaken for
-# observations.
+# Carry each polity's earliest published value back over years the series does
+# not cover. FAO's own rule for unsupported country-years, and a covariate
+# hindcast did not beat it. The filled rows are stamped so they are never
+# mistaken for observations.
 .id_extend <- function(cv, years, temporal) {
   observed <- dplyr::mutate(cv, method_cv_year = "faostat_observed")
   if (is.null(years)) {
@@ -165,21 +167,21 @@ read_habitual_cv <- function(years = NULL, data = NULL, dir = NULL) {
     return(dplyr::filter(observed, .data$year %in% years))
   }
   earliest <- observed |>
-    dplyr::slice_min(.data$year, n = 1L, by = "area_code") |>
-    dplyr::select("area_code", first_year = "year", first_cv = "cv")
+    dplyr::slice_min(.data$year, n = 1L, by = "polity_code") |>
+    dplyr::select("polity_code", first_year = "year", first_cv = "cv")
   back <- tidyr::expand_grid(
     year = as.integer(years),
-    dplyr::select(earliest, "area_code", "first_year", "first_cv")
+    dplyr::select(earliest, "polity_code", "first_year", "first_cv")
   ) |>
     dplyr::filter(.data$year < .data$first_year) |>
     dplyr::transmute(
       year = .data$year,
-      area_code = .data$area_code,
+      polity_code = .data$polity_code,
       cv = .data$first_cv,
       method_cv_year = "hold_constant"
     )
   dplyr::bind_rows(dplyr::filter(observed, .data$year %in% years), back) |>
-    dplyr::arrange(.data$area_code, .data$year)
+    dplyr::arrange(.data$polity_code, .data$year)
 }
 
 .fs_file_name <- function() {
@@ -199,11 +201,8 @@ read_habitual_cv <- function(years = NULL, data = NULL, dir = NULL) {
 }
 
 .resolve_fs_dir <- function(dir = NULL) {
-  resolved <- dir %||% Sys.getenv("WHEP_FAOSTAT_FS_DIR")
-  if (.has_path(resolved)) {
-    return(resolved)
-  }
-  .fs_cache_dir()
+  .resolve_whep_path(dir, "WHEP_FAOSTAT_FS_DIR", required = FALSE) %||%
+    .fs_cache_dir()
 }
 
 .fs_read_file <- function(dir = NULL, download = .fs_download) {
@@ -284,12 +283,16 @@ read_habitual_cv <- function(years = NULL, data = NULL, dir = NULL) {
     ) |>
     dplyr::transmute(
       year = as.integer(.data$Year),
-      fao_area_code = as.integer(.data[["Area Code"]]),
+      area_code = as.integer(.data[["Area Code"]]),
       cv = as.numeric(.data$Value)
     ) |>
     dplyr::filter(is.finite(.data$cv), .data$cv > 0)
   if (!is.null(years)) {
     out <- dplyr::filter(out, .data$year %in% years)
   }
-  dplyr::rename(out, area_code = "fao_area_code")
+  # Boundary-1 FAOSTAT area -> polity_code resolution; drops non-polity
+  # regional/statistical aggregates (e.g. World >= 5000, China 351).
+  .ensure_polity_key(out) |>
+    dplyr::filter(!is.na(.data$polity_code)) |>
+    dplyr::select("year", "polity_code", "cv")
 }

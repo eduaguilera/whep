@@ -419,6 +419,56 @@ testthat::test_that("pasture manure with no proxy cell is reported, not lost", {
   testthat::expect_true("whep_manure_faostat_unplaced" %in% caught)
 })
 
+testthat::test_that("small unplaced FAOSTAT pasture N still warns under large national mass", {
+  species <- tibble::tribble(
+    ~year, ~polity_code,    ~species_group, ~pasture_n_t,
+    2010L, "AUS-1901-2025", "cattle",       1e8,
+    2010L, "ISL-1800-2025", "cattle",       0.01
+  )
+  gridded <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~year, ~species_group, ~pasture_n_t,
+    0.25, 50.25, "AUS-1901-2025", 2010L, "cattle",       1e8
+  )
+  w <- testthat::expect_warning(
+    whep:::.ni_warn_pasture_unplaced(species, gridded),
+    class = "whep_manure_faostat_unplaced"
+  )
+  msg <- cli::ansi_strip(paste(
+    rlang::cnd_message(w, prefix = FALSE),
+    collapse = " "
+  ))
+  testthat::expect_match(msg, "0.01 t", fixed = TRUE)
+  testthat::expect_match(msg, "ISL-1800-2025", fixed = TRUE)
+
+  # Zero-mass unplaced polity stays quiet.
+  zero_species <- tibble::tribble(
+    ~year, ~polity_code,    ~species_group, ~pasture_n_t,
+    2010L, "AUS-1901-2025", "cattle",       10,
+    2010L, "ISL-1800-2025", "cattle",       0
+  )
+  zero_gridded <- dplyr::mutate(gridded, pasture_n_t = 10)
+  testthat::expect_no_warning(
+    whep:::.ni_warn_pasture_unplaced(zero_species, zero_gridded)
+  )
+
+  # Unplaced species group inside a polity whose other species group placed.
+  split_species <- tibble::tribble(
+    ~year, ~polity_code,    ~species_group, ~pasture_n_t,
+    2010L, "AUS-1901-2025", "cattle",       1e8,
+    2010L, "AUS-1901-2025", "pigs",         0.01
+  )
+  w_split <- testthat::expect_warning(
+    whep:::.ni_warn_pasture_unplaced(split_species, gridded),
+    class = "whep_manure_faostat_unplaced"
+  )
+  msg_split <- cli::ansi_strip(paste(
+    rlang::cnd_message(w_split, prefix = FALSE),
+    collapse = " "
+  ))
+  testthat::expect_match(msg_split, "0.01 t", fixed = TRUE)
+  testthat::expect_match(msg_split, "AUS-1901-2025", fixed = TRUE)
+})
+
 testthat::test_that("faostat needs the engine intake for its split", {
   data <- .nmf_polity_data()
   data$livestock_intake <- NULL
@@ -647,5 +697,134 @@ testthat::test_that("FAOSTAT regional rollups never reach the pasture term", {
     sum(out$n_input_t[out$fert_type == "excreta"]),
     4.5,
     tolerance = 1e-10
+  )
+})
+
+testthat::test_that("faostat manure runs natively on polity_code at polity and grid resolution", {
+  # Pure polity_code inputs (zero area_code column) at polity resolution
+  pol_data <- list(
+    livestock_intake = .nmf_intake(NA_character_) |>
+      dplyr::mutate(territory = "AUS-1901-2025"),
+    gridded = .nmf_gridded(NA_character_) |>
+      purrr::modify_at(
+        "crops",
+        \(df) dplyr::mutate(df, territory = "AUS-1901-2025")
+      ),
+    methods = list(allocation = list(cap_method = "potential_uptake")),
+    primary_prod = .nmf_primary_prod() |>
+      dplyr::mutate(polity_code = "AUS-1901-2025") |>
+      dplyr::select(-"area_code"),
+    manure = .nmf_manure_pin() |>
+      dplyr::filter(.data[["Area Code"]] == 10L) |>
+      dplyr::mutate(polity_code = "AUS-1901-2025") |>
+      dplyr::select(-"Area Code"),
+    manure_method = "faostat"
+  )
+
+  out_legacy_pol <- .nmf_quiet(
+    whep::build_n_inputs(resolution = "polity", data = .nmf_polity_data())
+  )
+  out_native_pol <- .nmf_quiet(
+    whep::build_n_inputs(resolution = "polity", data = pol_data)
+  )
+
+  testthat::expect_true("polity_code" %in% names(out_native_pol))
+  testthat::expect_false("area_code" %in% names(out_native_pol))
+  testthat::expect_equal(
+    .nmf_mass(out_native_pol, c("manure_solid", "manure_liquid")),
+    .nmf_mass(out_legacy_pol, c("manure_solid", "manure_liquid")),
+    tolerance = 1e-10
+  )
+  testthat::expect_equal(
+    .nmf_mass(out_native_pol, "manure_solid"),
+    .nmf_mass(out_legacy_pol, "manure_solid"),
+    tolerance = 1e-10
+  )
+  testthat::expect_equal(
+    .nmf_mass(out_native_pol, "excreta"),
+    .nmf_mass(out_legacy_pol, "excreta"),
+    tolerance = 1e-10
+  )
+  testthat::expect_equal(
+    out_native_pol$excreta_cpp_share[out_native_pol$fert_type == "excreta"],
+    out_legacy_pol$excreta_cpp_share[out_legacy_pol$fert_type == "excreta"],
+    tolerance = 1e-10
+  )
+
+  # Boundary 1 raw FAOSTAT manure pin into polity_code-native inputs
+  pol_raw_pin <- pol_data
+  pol_raw_pin$manure <- .nmf_manure_pin()
+  out_raw_pin <- .nmf_quiet(
+    whep::build_n_inputs(resolution = "polity", data = pol_raw_pin)
+  )
+  testthat::expect_false("area_code" %in% names(out_raw_pin))
+  testthat::expect_equal(
+    .nmf_mass(out_raw_pin, c("manure_solid", "manure_liquid", "excreta")),
+    24.5,
+    tolerance = 1e-10
+  )
+
+  # Pure polity_code inputs at grid resolution (exact cell-by-cell parity)
+  cell_pol <- .nmf_cell_polity() |>
+    dplyr::mutate(polity_code = "AUS-1901-2025") |>
+    dplyr::select(-"area_code")
+  gridded_crops_pol <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~item_prod_code, ~year, ~rainfed_ha, ~irrigated_ha,
+    0.25, 50.25, "AUS-1901-2025", 15L,            2010L, 100,         0,
+    0.75, 50.25, "AUS-1901-2025", 56L,            2010L, 300,         0
+  )
+  grid_data_pol <- c(
+    pol_data,
+    list(
+      cell_polity = cell_pol,
+      livestock_spatial = .nmf_livestock_spatial(),
+      gridded_crops = gridded_crops_pol,
+      ag_land_support = .nmf_grid_data()$ag_land_support |>
+        dplyr::mutate(polity_code = "AUS-1901-2025") |>
+        dplyr::select(-"area_code")
+    )
+  )
+
+  out_legacy_grid <- .nmf_quiet(
+    whep::build_n_inputs(resolution = "grid", data = .nmf_grid_data())
+  )
+  out_native_grid <- .nmf_quiet(
+    whep:::.n_inputs_manure_faostat(grid_data_pol)
+  )
+  testthat::expect_true("polity_code" %in% names(out_native_grid))
+  testthat::expect_false("area_code" %in% names(out_native_grid))
+  for (ft in c("manure_solid", "manure_liquid", "excreta")) {
+    got <- out_native_grid |>
+      dplyr::filter(.data$fert_type == ft) |>
+      dplyr::arrange(.data$lon, .data$lat, .data$item_cbs_code)
+    want <- out_legacy_grid |>
+      dplyr::filter(.data$fert_type == ft) |>
+      dplyr::arrange(.data$lon, .data$lat, .data$item_cbs_code)
+    testthat::expect_equal(got$n_input_t, want$n_input_t, tolerance = 1e-10)
+  }
+
+  # .n_drop_uncelled_manure() on pure polity_code inputs
+  manure_pol <- dplyr::bind_rows(
+    pol_data$manure,
+    .nmf_row(
+      1755L,
+      "All Animals",
+      "Manure applied to soils (N content)",
+      8000,
+      area = 203L
+    ) |>
+      dplyr::mutate(polity_code = "ESP-1800-2025") |>
+      dplyr::select(-"Area Code")
+  )
+  supported_pol <- tibble::tibble(year = 2010L, polity_code = "AUS-1901-2025")
+  dropped <- whep:::.n_drop_uncelled_manure(manure_pol, supported_pol, "drop")
+  testthat::expect_false("area_code" %in% names(dropped$removed))
+  testthat::expect_equal(dropped$removed$polity_code, "ESP-1800-2025")
+  testthat::expect_equal(dropped$removed$manure_applied_n_t, 8)
+  testthat::expect_equal(dropped$removed$share_of_global, 8 / 28)
+  testthat::expect_equal(nrow(manure_pol) - nrow(dropped$manure), 1L)
+  testthat::expect_error(
+    whep:::.n_drop_uncelled_manure(manure_pol, supported_pol, "abort"),
+    class = "whep_uncelled_manure"
   )
 })

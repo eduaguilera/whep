@@ -77,10 +77,14 @@ soc_crop_group <- function(
            and rebuild with {.file data-raw/harmonization_tables.R}."
     ))
   }
-  regime <- dplyr::if_else(irrig, "irrigated", "rainfed")
-  species <- .soc_species_slug(voc$Name_biomass[idx])
-  kind_slug <- dplyr::if_else(kind == "Woody", species, "herbaceous")
-  paste("cropland", regime, kind_slug, sep = "_")
+  voc_slug <- ifelse(
+    voc$Herb_Woody == "Woody",
+    .soc_species_slug(voc$Name_biomass),
+    "herbaceous"
+  )
+  rainfed_lab <- paste0("cropland_rainfed_", voc_slug)
+  irrig_lab <- paste0("cropland_irrigated_", voc_slug)
+  data.table::fifelse(irrig, irrig_lab[idx], rainfed_lab[idx])
 }
 
 # A species name as a label slug: lowercase, non-alphanumerics folded to one

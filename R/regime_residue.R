@@ -38,12 +38,13 @@
 # root, in carbon and in nitrogen, all scale by the part's two factors.
 
 # The residue and root factors of each part. `parts` has `item_prod_code`,
-# `area_code`, `year`, `yield_mean` and `yield_part` (fresh t/ha, in the units
-# of the production the crop's residue was computed from) and `water_regime`
-# (`"rainfed"` or `"irrigated"`). Returns `residue_factor` and `root_factor`,
-# one row per row of `parts`, in its order. A factor is 1 where the model
-# gives the crop no residue (root) at its mean yield: there is nothing to
-# scale, and the crop's own density is then zero on the default chains.
+# `polity_code`, `year`, `yield_mean` and `yield_part` (fresh t/ha, in the
+# units of the production the crop's residue was computed from) and
+# `water_regime` (`"rainfed"` or `"irrigated"`). Returns `residue_factor` and
+# `root_factor`, one row per row of `parts`, in its order. A factor is 1 where
+# the model gives the crop no residue (root) at its mean yield: there is
+# nothing to scale, and the crop's own density is then zero on the default
+# chains.
 .rr_part_factors <- function(parts) {
   .rr_check_model_labels()
   base <- .rr_model_rows(parts)
@@ -69,50 +70,42 @@
       class = "whep_regime_part_yield"
     )
   }
-  regions <- dplyr::select(.sci_crop_regions(), "area_code", "region_hanpp")
-  parts |>
+  .ensure_polity_key(parts) |>
     dplyr::transmute(
       item_prod_code = as.character(.data$item_prod_code),
-      area_code = as.integer(.data$area_code),
+      polity_code = as.character(.data$polity_code),
       year = as.integer(.data$year),
       yield_mean = as.numeric(.data$yield_mean),
       yield_part = as.numeric(.data$yield_part),
       water_regime = .rr_model_regime(.data$water_regime)
     ) |>
-    dplyr::left_join(regions, by = "area_code", relationship = "many-to-one")
+    add_polity_region(cols = "region_hanpp", polity_col = "polity_code")
 }
 
 # Residue and root dry matter on one hectare at the yield in `yield_col`,
 # with the part's regime or with none (the crop's own evaluation). Each
 # distinct row is evaluated once and joined back, through the soil chain's
-# own `.sci_crop_npp()` (cereals on the CBS's residue method, rice on a paddy
-# basis; whep#1519), so the denominator is the evaluation the crop's own
-# residue and root come from.
+# own `.sci_crop_npp()` (cereals and the IPCC-lined non-cereals on the CBS's
+# residue methods, rice on a paddy basis; whep#1519, whep#1609), so the
+# denominator is the evaluation the crop's own residue and root come from.
 .rr_model_at <- function(base, yield_col, with_regime) {
-  covariates <- c("item_prod_code", "area_code", "year", "region_hanpp")
+  covariates <- c("item_prod_code", "year", "region_hanpp")
   if (with_regime) {
     covariates <- c(covariates, "water_regime")
   }
-  rows <- base |>
-    dplyr::select(
-      dplyr::all_of(covariates),
-      yield_t_ha = dplyr::all_of(yield_col)
-    )
-  evaluated <- rows |>
-    dplyr::distinct() |>
-    dplyr::mutate(production_t = .data$yield_t_ha, area_ha = 1) |>
-    .sci_crop_npp() |>
-    dplyr::select(
-      dplyr::all_of(c(covariates, "yield_t_ha")),
-      "residue_dm_t",
-      "root_dm_t"
-    )
-  dplyr::left_join(
-    rows,
-    evaluated,
-    by = c(covariates, "yield_t_ha"),
-    relationship = "many-to-one"
+  join_cols <- c(covariates, "yield_t_ha")
+  rows_dt <- data.table::as.data.table(base[, covariates, drop = FALSE])
+  rows_dt[, yield_t_ha := base[[yield_col]]]
+  distinct_dt <- unique(rows_dt)
+  distinct_dt[, `:=`(production_t = yield_t_ha, area_ha = 1)]
+  data.table::setDF(distinct_dt)
+  evaluated <- .sci_crop_npp(tibble::as_tibble(distinct_dt))
+  ev_dt <- data.table::as.data.table(
+    evaluated[, c(join_cols, "residue_dm_t", "root_dm_t"), drop = FALSE]
   )
+  out <- ev_dt[rows_dt, on = join_cols]
+  data.table::setDF(out)
+  tibble::as_tibble(out)
 }
 
 .rr_ratio <- function(part, mean) {

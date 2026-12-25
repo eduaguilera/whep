@@ -848,3 +848,114 @@ testthat::test_that("an all-zero irrigation layer is refused", {
     guard = .mr_classify_irrig(vacuous, window = "annual")
   )
 })
+
+testthat::test_that("classifier supports pure polity_code across shared cells with parity", {
+  # Two polities sharing one cell (9.25, 47.75), zero area_code column.
+  # Before Policy 11 migration, polity_code was omitted from .moisture_series_key()
+  # so two polities sharing a cell triggered a duplicate-key abort.
+  pol_base <- tibble::tribble(
+    ~polity_code,    ~water_regime, ~irrig_mm,
+    "DEU-1990-2025", "rainfed",     0,
+    "DEU-1990-2025", "irrigated",   700,
+    "CHE-1800-2025", "rainfed",     0,
+    "CHE-1800-2025", "irrigated",   200
+  ) |>
+    dplyr::mutate(
+      lon = 9.25,
+      lat = 47.75,
+      year = 2010L,
+      item_cbs_code = 2514L,
+      mat_c = 15,
+      frost_days = 30,
+      prec_mm = 400,
+      pet_mm = 1000
+    )
+  out_pol <- .mr_classify_irrig(pol_base, window = "annual") |>
+    dplyr::arrange(.data$polity_code, .data$water_regime)
+
+  testthat::expect_false("area_code" %in% names(out_pol))
+  testthat::expect_equal(nrow(out_pol), 4L)
+  testthat::expect_equal(
+    out_pol$water_mm,
+    c(600, 400, 1100, 400),
+    tolerance = 1e-12
+  )
+  testthat::expect_identical(
+    out_pol$moisture_regime,
+    c("dry", "dry", "wet", "dry")
+  )
+
+  # Separate irrigation record on native polity_code without area_code.
+  pol_climate <- dplyr::select(pol_base, -"irrig_mm")
+  pol_irrig <- dplyr::select(
+    pol_base,
+    "lon",
+    "lat",
+    "polity_code",
+    "item_cbs_code",
+    "water_regime",
+    "year",
+    "irrig_mm"
+  )
+  out_sep <- .mr_classify(
+    pol_climate,
+    years = 2010L,
+    window = "annual",
+    water = "precip_irrig",
+    irrigation = pol_irrig
+  ) |>
+    dplyr::arrange(.data$polity_code, .data$water_regime)
+  testthat::expect_false("area_code" %in% names(out_sep))
+  testthat::expect_equal(out_sep$water_mm, out_pol$water_mm, tolerance = 1e-12)
+})
+
+testthat::test_that("build_cell_moisture_regime succeeds when polycell_support has only polity_code (whep#1811)", {
+  poly_support <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~start_year, ~end_year, ~cell_area_ha, ~land_area_ha,
+    9.25, 47.75, "DEU-1990-2025", 1990L,       2025L,     3000,          3000
+  )
+  engine_inputs <- list(
+    country_areas = tibble::tribble(
+      ~year, ~polity_code,    ~item_prod_code, ~harvested_area_ha, ~irrigated_area_ha,
+      2010L, "DEU-1990-2025", 56L,             100,                40
+    ),
+    crop_patterns = tibble::tribble(
+      ~lon, ~lat,  ~item_prod_code, ~harvest_fraction,
+      9.25, 47.75, 56L,             1
+    ),
+    gridded_cropland = tibble::tribble(
+      ~lon, ~lat,  ~year, ~cropland_ha, ~irrigated_ha,
+      9.25, 47.75, 2010L, 200,          100
+    )
+  )
+  climate <- tibble::tribble(
+    ~lon, ~lat,  ~year, ~mean_annual_temp_c, ~annual_precip_mm, ~annual_pet_mm, ~annual_frost_days,
+    9.25, 47.75, 2010L, 12,                  400,               1000,           30
+  )
+  testthat::local_mocked_bindings(
+    read_polycell_support = function(...) poly_support,
+    .sci_read_engine_inputs = function() engine_inputs,
+    .package = "whep"
+  )
+
+  # Direct fallback in .cmr_regime_areas() (lines 1083-1088).
+  areas <- suppressMessages(
+    whep:::.cmr_regime_areas(list(), needed = 2010L)
+  )
+  testthat::expect_true("polity_code" %in% names(areas))
+  testthat::expect_false("area_code" %in% names(areas))
+  testthat::expect_equal(areas$irrigated_ha, 40, tolerance = 1e-12)
+
+  # Full wrapper fallback in build_cell_moisture_regime() (lines 288-292).
+  out <- suppressMessages(whep::build_cell_moisture_regime(
+    years = 2010L,
+    window = "annual",
+    water = "precip",
+    data = list(climate = climate)
+  ))
+  testthat::expect_identical(nrow(out), 2L)
+  testthat::expect_true("polity_code" %in% names(out))
+  testthat::expect_false("area_code" %in% names(out))
+  testthat::expect_setequal(out$water_regime, c("rainfed", "irrigated"))
+  testthat::expect_true(all(out$moisture_regime == "dry"))
+})

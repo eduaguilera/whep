@@ -63,10 +63,9 @@ For code details see e.g. \code{add_item_cbs_name()}.
 total number of countries being considered. The matrix row and column
 names are exactly equal and they represent country codes.
 \itemize{
-\item Row name: The code of the country where the data is from. For code
-details see e.g. \code{add_area_name()}.
-\item Column name: FAOSTAT internal code for the country that is importing the
-item. See row name explanation above.
+\item Row name: Canonical reporting \code{polity_code} (e.g. \code{"ESP-1800-2025"}) of
+the exporting polity.
+\item Column name: Canonical reporting \code{polity_code} of the importing polity.
 }
 
 If \code{m} is the matrix, the value at \code{m["A", "B"]} is the trade from
@@ -405,7 +404,7 @@ that tonnage difference in CBS items 5001-5003, which no commodity
 balance carries: item 1293's unbacked tonnage, screened by
 \code{method_unbacked_quantity} (#1023), and three CBS names with no
 \code{item_cbs_code}. On the tonnes that do reach a trade matrix the two
-versions differ by 0.056\%. \code{.clean_bilateral_trade()} reads either schema.
+versions differ by 0.056\%.
 }
 }
 

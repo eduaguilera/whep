@@ -58,8 +58,8 @@
 #' @param x A tibble with `item_prod_code` and `residue_dm_t`. The
 #'   `recovery_regional` method also needs `region_krausmann` (for the recovery
 #'   rate) and `region_un_sub` (for the feed-use fraction, the UN M49
-#'   sub-regions of `regions_full$region_UN_sub`). `region_krausmann` can use
-#'   the recovery-table labels or the matching `regions_full` labels. The
+#'   sub-regions of `polity_regions$region_un_sub`). `region_krausmann` can use
+#'   the recovery-table labels or the matching `polity_regions` labels. The
 #'   `shares` method needs `year`.
 #' @param method Destiny method: `"recovery_regional"` (default, the regional
 #'   recovery rate times the UN-sub-regional feed-use fraction) or `"shares"`
@@ -289,18 +289,16 @@ calculate_residue_destinies <- function(
       method_residue_feed = NA_character_
     )
   )
-  out |>
-    .residue_carve_bedding(bedding, bedding_fraction) |>
-    dplyr::mutate(
-      method_residue_bedding = bedding,
-      method_residue_destiny = method,
-      # The recovery table is read by the recovery_regional method only.
-      method_residue_recovery = if (method == "shares") {
-        NA_character_
-      } else {
-        recovery
-      }
-    )
+  out <- .residue_carve_bedding(out, bedding, bedding_fraction)
+  n_out <- nrow(out)
+  out$method_residue_bedding <- rep.int(bedding, n_out)
+  out$method_residue_destiny <- rep.int(method, n_out)
+  # The recovery table is read by the recovery_regional method only.
+  out$method_residue_recovery <- rep.int(
+    if (method == "shares") NA_character_ else recovery,
+    n_out
+  )
+  out
 }
 
 # ---- Private helpers --------------------------------------------------
@@ -344,27 +342,25 @@ calculate_residue_destinies <- function(
 # because it is a magnitude and a downstream reader has to be able to tell a
 # build with bedding switched on from one without it.
 .residue_carve_bedding <- function(out, bedding, bedding_fraction) {
+  out <- tibble::as_tibble(out)
+  n_out <- nrow(out)
+  burn <- out$residue_burn_dm_t
   if (bedding == "fraction") {
-    return(dplyr::mutate(
-      out,
-      residue_bedding_dm_t = .data$residue_burn_dm_t * bedding_fraction,
-      residue_burn_dm_t = .data$residue_burn_dm_t - .data$residue_bedding_dm_t,
-      residue_bedding_fraction = bedding_fraction
-    ))
+    bed <- burn * bedding_fraction
+    out$residue_bedding_dm_t <- bed
+    out$residue_burn_dm_t <- burn - bed
+    out$residue_bedding_fraction <- rep.int(bedding_fraction, n_out)
+    return(out)
   }
-  share <- dplyr::if_else(
-    .residue_beds_straw(out$item_prod_code),
-    .wirsenius_bedding_share(),
-    0
-  )
-  wanted <- (out$residue_feed_dm_t + out$residue_burn_dm_t) * share
-  .warn_bedding_capped(wanted, out$residue_burn_dm_t)
-  dplyr::mutate(
-    out,
-    residue_bedding_dm_t = pmin(wanted, .data$residue_burn_dm_t),
-    residue_burn_dm_t = .data$residue_burn_dm_t - .data$residue_bedding_dm_t,
-    residue_bedding_fraction = share
-  )
+  share <- rep.int(0, n_out)
+  share[.residue_beds_straw(out$item_prod_code)] <- .wirsenius_bedding_share()
+  wanted <- (out$residue_feed_dm_t + burn) * share
+  .warn_bedding_capped(wanted, burn)
+  bed <- pmin(wanted, burn)
+  out$residue_bedding_dm_t <- bed
+  out$residue_burn_dm_t <- burn - bed
+  out$residue_bedding_fraction <- share
+  out
 }
 
 # Wirsenius (2000), PhD thesis, Chalmers University of Technology, Table 3.21
@@ -387,11 +383,9 @@ calculate_residue_destinies <- function(
     "Sorghum",
     "Millet"
   )
-  cats <- whep::items_prod_full |>
-    dplyr::filter(.data$Cat_Krausmann %in% cereals) |>
-    dplyr::pull("item_prod_code") |>
-    as.character()
-  as.character(item_prod_code) %in% cats
+  ipf <- whep::items_prod_full
+  cats <- as.character(ipf$item_prod_code[ipf$Cat_Krausmann %in% cereals])
+  data.table::chmatch(as.character(item_prod_code), cats, nomatch = 0L) > 0L
 }
 
 # The sourced share is of the recovered residue, but bedding can only come out
@@ -400,6 +394,9 @@ calculate_residue_destinies <- function(
 # loud rather than vanishing.
 .warn_bedding_capped <- function(wanted, burn) {
   short <- wanted - burn
+  if (!any(short > 0, na.rm = TRUE)) {
+    return(invisible(NULL))
+  }
   capped <- !is.na(short) & short > 1e-9 * pmax(wanted, 1)
   if (!any(capped)) {
     return(invisible(NULL))
@@ -434,7 +431,7 @@ calculate_residue_destinies <- function(
 # recovery rates are Wirsenius (2000) Table 3.17, which that thesis
 # coordinates with its own Table 3.20 feed shares, and the legacy fraction is
 # a different and smaller set (whep#1132). `feed_share = "wirsenius"` reads
-# Table 3.20 itself (whep#1398); see .residue_feed_use_fraction().
+# Table 3.20 itself (whep#1398); see .residue_feed_share_vec().
 .residue_destiny_recovery <- function(
   x,
   unmatched_recovery = "report",
@@ -442,48 +439,119 @@ calculate_residue_destinies <- function(
   feed_share = "wirsenius"
 ) {
   if (!all(c("region_krausmann", "region_un_sub") %in% names(x))) {
+    x <- .attach_destiny_regions(x)
+  }
+  if (!all(c("region_krausmann", "region_un_sub") %in% names(x))) {
     cli::cli_abort(
       "method {.val recovery_regional} needs {.field region_krausmann} \\
        and {.field region_un_sub}."
     )
   }
-  cat_map <- whep::items_prod_full |>
-    dplyr::transmute(
-      item_prod_code = as.character(item_prod_code),
-      cat_krausmann = Cat_Krausmann
-    )
-  recovery <- .residue_recovery_rates(recovery)
-  joined <- x |>
-    dplyr::mutate(
-      item_prod_code = as.character(item_prod_code),
-      # The rates are Wirsenius's, keyed on his eight regions, so the row
-      # takes his region membership, not the HANPP label's (whep#1430).
-      region_krausmann = .residue_wirsenius_region(
-        .residue_recovery_region(.data$region_krausmann),
-        .data$region_un_sub
-      )
-    ) |>
-    dplyr::left_join(cat_map, by = "item_prod_code") |>
-    dplyr::left_join(recovery, by = c("cat_krausmann", "region_krausmann")) |>
-    .residue_feed_use_fraction(feed_share) |>
-    dplyr::mutate(
-      # A rate the table GIVES as zero -- 18 of its 160 rows, e.g. fodder crops
-      # in West Europe -- and a zero standing in for a rate the join never
-      # found are the same number with opposite meanings, and `replace_na()`
-      # erased the difference. The row is then booked entirely to soil, no
-      # total moves, and a mass balance reconciles exactly, so nothing
-      # downstream could see it (whep#1175). Record which it was, per row,
-      # BEFORE the substitution makes the two indistinguishable.
-      residue_recovery_matched = !is.na(recovery_rates),
-      recovery_rates = tidyr::replace_na(recovery_rates, 0),
-      residue_feed_dm_t = residue_dm_t * recovery_rates * feed_use_fraction,
-      residue_burn_dm_t = residue_dm_t *
-        recovery_rates *
-        (1 - feed_use_fraction),
-      residue_soil_dm_t = residue_dm_t * (1 - recovery_rates)
-    )
-  .check_unmatched_recovery(joined, unmatched_recovery)
-  dplyr::select(joined, -cat_krausmann, -recovery_rates, -feed_use_fraction)
+  rate_col <- switch(
+    recovery,
+    wirsenius = "recovery_rates_wirsenius",
+    legacy = "recovery_rates"
+  )
+  rec_tbl <- whep::whep_coef_table("residue_recovery")
+  rec_cat <- as.character(rec_tbl$cat_krausmann)
+  rec_reg <- as.character(rec_tbl$region_krausmann)
+  u_cat <- unique(rec_cat)
+  u_reg <- unique(rec_reg)
+  asgn <- NULL
+  if (identical(feed_share, "wirsenius")) {
+    asgn <- whep::whep_coef_table("residue_feed_assignment")
+    u_cat <- unique(c(u_cat, as.character(asgn$cat_krausmann)))
+    u_reg <- unique(c(u_reg, as.character(asgn$region_wirsenius)))
+  }
+  u_cat <- u_cat[!is.na(u_cat)]
+  u_reg <- u_reg[!is.na(u_reg)]
+  n_cat <- length(u_cat)
+
+  rec_mat <- rep.int(NA_real_, n_cat * length(u_reg))
+  rec_idx <- data.table::chmatch(rec_cat, u_cat) +
+    (data.table::chmatch(rec_reg, u_reg) - 1L) * n_cat
+  rec_mat[rec_idx] <- as.numeric(rec_tbl[[rate_col]])
+
+  ipf <- whep::items_prod_full
+  ipf_cat_id <- data.table::chmatch(as.character(ipf$Cat_Krausmann), u_cat)
+  item_chr <- as.character(x$item_prod_code)
+  cat_id <- ipf_cat_id[
+    data.table::chmatch(item_chr, as.character(ipf$item_prod_code))
+  ]
+
+  # The rates are Wirsenius's, keyed on his eight regions, so the row
+  # takes his region membership, not the HANPP label's (whep#1430).
+  reg_w <- .residue_wirsenius_region(
+    .residue_recovery_region(x$region_krausmann),
+    x$region_un_sub
+  )
+  reg_id <- data.table::chmatch(reg_w, u_reg)
+  cell_idx <- cat_id + (reg_id - 1L) * n_cat
+
+  rec_rate <- rec_mat[cell_idx]
+  # A rate the table GIVES as zero -- 18 of its 160 rows, e.g. fodder crops
+  # in West Europe -- and a zero standing in for a rate the join never
+  # found are the same number with opposite meanings, and `replace_na()`
+  # erased the difference. Record which it was, per row, BEFORE the
+  # substitution makes the two indistinguishable (whep#1175).
+  matched <- !is.na(rec_rate)
+  if (!all(matched)) {
+    rec_rate[!matched] <- 0
+  }
+
+  feed_info <- .residue_feed_share_vec(
+    x$region_un_sub,
+    cell_idx,
+    u_cat,
+    u_reg,
+    feed_share,
+    asgn
+  )
+  feed_frac <- feed_info$fraction
+  dm <- x$residue_dm_t
+  rec_dm <- dm * rec_rate
+
+  out <- tibble::as_tibble(x)
+  out$item_prod_code <- item_chr
+  out$region_krausmann <- reg_w
+  out$method_residue_feed <- feed_info$method
+  out$residue_recovery_matched <- matched
+  out$residue_feed_dm_t <- rec_dm * feed_frac
+  out$residue_burn_dm_t <- rec_dm * (1 - feed_frac)
+  out$residue_soil_dm_t <- dm * (1 - rec_rate)
+
+  .check_unmatched_recovery(out, unmatched_recovery)
+  out
+}
+
+# Attach `region_krausmann` and `region_un_sub` from `whep::polity_regions`
+# using native `polity_code` / `reporting_polity_code` or Boundary-1
+# `.ensure_polity_key()` resolution for legacy `(area_code, year)` frames.
+.attach_destiny_regions <- function(x) {
+  keyed <- tryCatch(
+    .ensure_polity_key(x),
+    whep_missing_polity_key = function(e) NULL
+  )
+  pol_codes <- if (!is.null(keyed)) {
+    as.character(keyed$polity_code)
+  } else if (rlang::has_name(x, "polity_code")) {
+    .validate_polity_key_vec(x$polity_code, "polity_code")
+    as.character(x$polity_code)
+  } else if (rlang::has_name(x, "reporting_polity_code")) {
+    .validate_polity_key_vec(x$reporting_polity_code, "reporting_polity_code")
+    as.character(x$reporting_polity_code)
+  } else {
+    return(x)
+  }
+  pr <- whep::polity_regions
+  idx <- data.table::chmatch(pol_codes, pr$polity_code)
+  if (!rlang::has_name(x, "region_krausmann")) {
+    x$region_krausmann <- pr$region_krausmann[idx]
+  }
+  if (!rlang::has_name(x, "region_un_sub")) {
+    x$region_un_sub <- pr$region_un_sub[idx]
+  }
+  x
 }
 
 # Say -- or refuse -- when a residue row reached no recovery rate.
@@ -498,18 +566,22 @@ calculate_residue_destinies <- function(
 # residue stays on the field -- so the default moves no published value. What
 # it stops being is silent.
 .check_unmatched_recovery <- function(joined, action) {
-  unmatched <- !joined$residue_recovery_matched
-  if (!any(unmatched)) {
+  if (all(joined$residue_recovery_matched)) {
     return(invisible(NULL))
   }
-  # No cli pluralisation markers: `{?s}` beside a bare numeric vector aborts
-  # inside its own message. Plain wording cannot fail.
+  unmatched <- !joined$residue_recovery_matched
   n_rows <- sum(unmatched)
   mass_mt <- round(sum(joined$residue_dm_t[unmatched], na.rm = TRUE) / 1e6)
   regions <- sort(unique(dplyr::coalesce(
     as.character(joined$region_krausmann[unmatched]),
     "<no region>"
   )))
+  .emit_unmatched_recovery(n_rows, mass_mt, regions, action)
+}
+
+.emit_unmatched_recovery <- function(n_rows, mass_mt, regions, action) {
+  # No cli pluralisation markers: `{?s}` beside a bare numeric vector aborts
+  # inside its own message. Plain wording cannot fail.
   msg <- c(
     "!" = "{n_rows} residue rows reached no recovery rate, so all of their
        residue is booked to soil: {mass_mt} Mt of dry matter.",
@@ -540,71 +612,79 @@ calculate_residue_destinies <- function(
     )
 }
 
-# The feed-use fraction a `feed_share =` variant reads, attached per row as
-# `feed_use_fraction` (share of the RECOVERED residue fed) with the variant
-# that priced the row in `method_residue_feed` (whep#1398).
+# The feed-use fraction a `feed_share =` variant reads, as a matched vector
+# pair (`fraction`, `method`) without allocating full-table joins (whep#1398).
 #
 # `"wirsenius"` reads Wirsenius (2000) Table 3.20 on the recovery table's own
-# key, (crop category, Wirsenius region): by this point `region_krausmann`
-# holds the row's Wirsenius region, from `.residue_wirsenius_region()`
-# (whep#1430). The categories that table has no row for
-# keep the legacy UN-sub-region fraction, and their rows say `"legacy"`, so a
-# coefficient the source does not give is never passed off as one it does.
-.residue_feed_use_fraction <- function(joined, feed_share) {
-  legacy <- whep::whep_coef_table("residue_feed_fraction") |>
-    dplyr::select(region_un_sub, legacy_fraction = feed_use_fraction)
-  global_feed <- legacy$legacy_fraction[legacy$region_un_sub == "Global"]
-  out <- joined |>
-    dplyr::left_join(legacy, by = "region_un_sub") |>
-    dplyr::mutate(
-      legacy_fraction = tidyr::replace_na(.data$legacy_fraction, global_feed)
-    )
-  if (feed_share == "legacy") {
-    return(
-      out |>
-        dplyr::mutate(
-          feed_use_fraction = .data$legacy_fraction,
-          method_residue_feed = "legacy"
-        ) |>
-        dplyr::select(-"legacy_fraction")
-    )
+# key, (crop category, Wirsenius region), already indexed by `cell_idx`.
+# Categories Table 3.20 omits keep the legacy UN-sub-region fraction and carry
+# `"legacy"` in `method`, so a coefficient the source does not give is never
+# passed off as one it does.
+.residue_feed_share_vec <- function(
+  region_un_sub,
+  cell_idx,
+  u_cat,
+  u_reg,
+  feed_share,
+  asgn = NULL
+) {
+  n <- length(cell_idx)
+  leg_tbl <- whep::whep_coef_table("residue_feed_fraction")
+  leg_reg <- as.character(leg_tbl$region_un_sub)
+  leg_val <- as.numeric(leg_tbl$feed_use_fraction)
+  global_feed <- leg_val[leg_reg == "Global"]
+
+  leg_frac <- leg_val[data.table::chmatch(as.character(region_un_sub), leg_reg)]
+  if (anyNA(leg_frac)) {
+    leg_frac[is.na(leg_frac)] <- global_feed
   }
-  assignment <- whep::whep_coef_table("residue_feed_assignment") |>
-    dplyr::select(cat_krausmann, region_wirsenius, feed_use_fraction)
-  out |>
-    dplyr::left_join(
-      assignment,
-      by = c("cat_krausmann", region_krausmann = "region_wirsenius")
-    ) |>
-    dplyr::mutate(
-      method_residue_feed = dplyr::if_else(
-        is.na(.data$feed_use_fraction),
-        "legacy",
-        "wirsenius"
-      ),
-      feed_use_fraction = dplyr::coalesce(
-        .data$feed_use_fraction,
-        .data$legacy_fraction
-      )
-    ) |>
-    dplyr::select(-"legacy_fraction")
+  if (identical(feed_share, "legacy")) {
+    return(list(fraction = leg_frac, method = rep.int("legacy", n)))
+  }
+  if (is.null(asgn)) {
+    asgn <- whep::whep_coef_table("residue_feed_assignment")
+  }
+  n_cat <- length(u_cat)
+  feed_mat <- rep.int(NA_real_, n_cat * length(u_reg))
+  f_idx <- data.table::chmatch(as.character(asgn$cat_krausmann), u_cat) +
+    (data.table::chmatch(as.character(asgn$region_wirsenius), u_reg) - 1L) *
+      n_cat
+  feed_mat[f_idx] <- as.numeric(asgn$feed_use_fraction)
+
+  w_frac <- feed_mat[cell_idx]
+  is_w <- !is.na(w_frac)
+  fraction <- leg_frac
+  fraction[is_w] <- w_frac[is_w]
+  method <- rep.int("legacy", n)
+  method[is_w] <- "wirsenius"
+  list(fraction = fraction, method = method)
 }
 
 .residue_recovery_region <- function(region) {
   region <- as.character(region)
-  lookup <- whep::regions_full |>
-    dplyr::transmute(
-      input_region = .data$region_krausmann,
-      recovery_region = .data$region_HANPP
-    ) |>
-    dplyr::filter(
-      !is.na(.data$input_region),
-      !is.na(.data$recovery_region)
-    ) |>
-    dplyr::distinct(.data$input_region, .data$recovery_region)
+  if (length(region) == 0L) {
+    return(character(0L))
+  }
+  pr <- whep::polity_regions
+  rk <- as.character(pr$region_krausmann)
+  rh <- as.character(pr$region_hanpp)
+  keep <- !is.na(rk) & !is.na(rh)
+  rk <- rk[keep]
+  rh <- rh[keep]
+  first <- !duplicated(paste(rk, rh, sep = "\r"))
+  lookup <- tibble::tibble(
+    input_region = rk[first],
+    recovery_region = rh[first]
+  )
   .assert_unique_region_map(lookup)
-  mapped <- lookup$recovery_region[match(region, lookup$input_region)]
-  dplyr::coalesce(mapped, region)
+  mapped <- lookup$recovery_region[
+    data.table::chmatch(region, lookup$input_region)
+  ]
+  if (anyNA(mapped)) {
+    miss <- is.na(mapped)
+    mapped[miss] <- region[miss]
+  }
+  mapped
 }
 
 # Guard the krausmann -> HANPP region map against silent fan-out: the earlier

@@ -5,7 +5,7 @@
 # here into the four carbon-balance classes (cropland, grassland, natural,
 # urban) and converted to areas via the spherical 0.5-degree cell area; finer
 # native cells are area-aggregated to the 0.5-degree grid. The output matches
-# the land_use input contract of build_carbon_balance(): (lon, lat, area_code,
+# the land_use input contract of build_carbon_balance(): (lon, lat, polity_code,
 # year, land_use, fraction, area_ha) with lowercase class names.
 #
 # WHERE states.nc COMES FROM (issue #457, settled 2026-08-04): the reference
@@ -58,7 +58,7 @@
 #' different years and do not agree.
 #'
 #' @param resolution `"grid"` (default, per cell and class) or `"polity"`
-#'   (aggregated to `area_code` per year and class).
+#'   (aggregated to `polity_code` per year and class).
 #' @param area_basis Which land definition the class areas are measured on:
 #'   `"polycell_land"` (default) spreads each class's share of the cell's LUH2
 #'   land over the polycell's measured `land_area_ha`; `"luh2_fraction"` keeps
@@ -74,27 +74,40 @@
 #'   (`WHEP_LUH2_DIR` only, an error without it) or `"zenodo"` (the
 #'   checksum-verified reference vintage only, ignoring any local tree). Recorded
 #'   in the provenance record's `input_origin`.
+#' @param beyond_horizon Policy when `years` requests calendar years past the
+#'   last year present in the LUH2 archive (`2022` for reference LUH2-GCB2022):
+#'   `"error"` (default) aborts with a `whep_luh2_horizon` error naming the
+#'   requested years and archive range; `"hold_last"` reuses the last available
+#'   slice, emits a `whep_luh2_horizon_held` warning naming the held years,
+#'   stamps `method_luh2 = "luh2_held"` on held rows, and records the held
+#'   years in `attr(result, "held_years")` and (for NetCDF reads) in
+#'   [get_provenance()]. Years preceding the archive start (`850`) always abort.
 #' @param data Named list of pre-loaded inputs bypassing the readers: `states`
 #'   (raw per-cell-year-state fractions with `lon`, `lat`, `year`, `land_use`,
 #'   `fraction`) and `country_grid`, the polycell support resolved to one row
-#'   per cell and `area_code` (`lon`, `lat`, `area_code`, `cell_area_frac` and,
-#'   for `area_basis = "polycell_land"`, `land_area_ha`). Each falls back to its
-#'   reader when absent. A support carrying more than one row per cell and
-#'   `area_code`, or an `NA` one, is refused rather than folded (DA-23).
+#'   per cell and `polity_code` (columns `lon`, `lat`, `polity_code`,
+#'   `cell_area_frac` and, for `area_basis = "polycell_land"`, `land_area_ha`).
+#'   Each falls back to its reader when absent. A support carrying more than one
+#'   row per cell and territory, or an `NA` key, is refused rather than folded
+#'   (DA-23).
 #' @param example If `TRUE`, return a small fixture instead of reading remote
 #'   data. Defaults to `FALSE`.
-#' @return A tibble with columns `lon`, `lat`, `area_code`, `year`, `land_use`,
-#'   `fraction`, `area_ha` and `method_land_area` at `"grid"` resolution; at
-#'   `"polity"` resolution `lon` and `lat` are dropped and `area_ha` is summed
-#'   per `(area_code, year, land_use)`. `fraction` stays LUH2's share of the
-#'   whole cell and is repeated on every polycell of that cell, so under
+#' @return A tibble with columns `lon`, `lat`, `polity_code`, `year`,
+#'   `land_use`, `fraction`, `area_ha`, `method_land_area` and `method_luh2`
+#'   (`"luh2"` for in-horizon years, `"luh2_held"` for years held past the
+#'   archive end under `beyond_horizon = "hold_last"`) at `"grid"` resolution;
+#'   at `"polity"` resolution `lon` and `lat` are dropped and `area_ha` is
+#'   summed per `(polity_code, year, land_use)`. `fraction` stays LUH2's share
+#'   of the whole cell and is repeated on every polycell of that cell, so under
 #'   `"polycell_land"` it is a source datum rather than a factor `area_ha` can
 #'   be recovered from. Both resolutions carry the polity columns below,
-#'   resolved from the `area_code` the support assigns and the row's `year`;
-#'   the cell-to-area assignment itself is a static snapshot, which is what LUH2
-#'   has, so a pre-modern year is the snapshot cell's area read at that year.
-#'   When the states grid was read from a NetCDF, a provenance record naming the
-#'   vintage is attached; read it back with [get_provenance()].
+#'   resolved from the territorial key the support assigns and the row's
+#'   `year`; the cell-to-area assignment itself is a static snapshot, which is
+#'   what LUH2 has, so a pre-modern year is the snapshot cell's area read at
+#'   that year. Any held years are recorded on `attr(result, "held_years")`
+#'   (`integer(0)` when none were held). When the states grid was read from a
+#'   NetCDF, a provenance record naming the vintage and held years is attached;
+#'   read it back with [get_provenance()].
 #' @inheritSection whep_polity_columns Polity columns
 #' @source LUH2 v2h, Hurtt, G. C. et al. (2020). Harmonization of global land
 #'   use change and management for the period 850-2100 (LUH2) for CMIP6.
@@ -112,32 +125,55 @@ read_luh2_landuse <- function(
   years = NULL,
   states_source = c("auto", "local", "zenodo"),
   area_basis = c("polycell_land", "luh2_fraction"),
+  beyond_horizon = c("error", "hold_last"),
   data = NULL,
   example = FALSE
 ) {
+  beyond_horizon <- rlang::arg_match(beyond_horizon)
   if (isTRUE(example)) {
-    return(.example_luh2_landuse())
+    out <- dplyr::mutate(.example_luh2_landuse(), method_luh2 = "luh2")
+    attr(out, "held_years") <- integer(0L)
+    return(out)
   }
   resolution <- rlang::arg_match(resolution)
   states_source <- rlang::arg_match(states_source)
   area_basis <- rlang::arg_match(area_basis)
   data <- data %||% list()
-  states <- data$states %||%
-    .luh2_read_states_source(years = years, states_source = states_source)
-  if (!is.null(years)) {
-    states <- dplyr::filter(states, .data$year %in% years)
+  if (!is.null(data$states)) {
+    states <- .luh2_resolve_states_years(data$states, years, beyond_horizon)
+  } else if (beyond_horizon == "error") {
+    states <- .luh2_read_states_source(
+      years = years,
+      states_source = states_source
+    )
+  } else {
+    states <- .luh2_read_states_source(
+      years = years,
+      states_source = states_source,
+      beyond_horizon = beyond_horizon
+    )
   }
-  country_grid <- data$country_grid %||% .luh2_read_country_grid()
+  prov <- get_provenance(states)
+  held_years <- as.integer(attr(states, "held_years") %||% integer(0L))
+  country_grid <- data$country_grid %||%
+    .sci_read_country_grid(geographic_key = "polity")
 
   grid <- states |>
     .luh2_map_classes() |>
-    dplyr::mutate(area_ha = .data$fraction * .luh2_cell_area_ha(.data$lat))
+    dplyr::mutate(area_ha = .data$fraction * .cell_area_ha_lat(.data$lat))
 
-  # attach_provenance() goes last: .add_reporting_polity_columns() reshapes the
-  # table, and an attribute set before it would not survive.
-  .luh2_to_polity(grid, country_grid, resolution, area_basis) |>
-    .add_reporting_polity_columns() |>
-    attach_provenance(get_provenance(states))
+  # attach_provenance() and held_years go last: .add_reporting_polity_columns()
+  # reshapes the table, and attributes set before it would not survive.
+  out <- .luh2_to_polity(
+    grid,
+    country_grid,
+    resolution,
+    area_basis,
+    held_years
+  ) |>
+    .add_reporting_polity_columns()
+  attr(out, "held_years") <- held_years
+  attach_provenance(out, prov)
 }
 
 # Aggregate the 12 LUH2 states into the four lowercase carbon-balance classes,
@@ -176,57 +212,69 @@ read_luh2_landuse <- function(
   )
 }
 
-# Spherical area (ha) of a 0.5-degree grid cell centred at latitude `lat`:
-# R^2 * dlon * (sin(lat + dlat/2) - sin(lat - dlat/2)). A cell at the equator is
-# ~3091 km2 = 309100 ha, shrinking with cos(lat).
-.luh2_cell_area_ha <- function(lat) {
-  earth_radius_m <- 6371000
-  half_step_rad <- 0.25 * pi / 180
-  lon_step_rad <- 0.5 * pi / 180
-  band <- sin(lat * pi / 180 + half_step_rad) -
-    sin(lat * pi / 180 - half_step_rad)
-  earth_radius_m^2 * lon_step_rad * band / 1e4
-}
-
 # Assign each cell to its overlapping polities via the support table and, for
-# resolution "polity", sum area_ha to (area_code, year, land_use). A border cell
-# keeps every polity it overlaps.
-.luh2_to_polity <- function(grid, country_grid, resolution, area_basis) {
-  joined <- .luh2_class_areas(grid, country_grid, area_basis) |>
-    dplyr::mutate(method_land_area = area_basis)
-
-  if (resolution == "grid") {
-    return(
-      joined |>
-        dplyr::select(
-          "lon",
-          "lat",
-          "area_code",
-          "year",
-          "land_use",
-          "fraction",
-          "area_ha",
-          "method_land_area"
-        ) |>
-        tibble::as_tibble()
+# resolution "polity", sum area_ha to (polity_code, year, land_use). A border
+# cell keeps every polity it overlaps.
+.luh2_to_polity <- function(
+  grid,
+  country_grid,
+  resolution,
+  area_basis,
+  held_years = integer(0L)
+) {
+  if (
+    !rlang::has_name(country_grid, "polity_code") &&
+      rlang::has_name(country_grid, "reporting_polity_code")
+  ) {
+    country_grid <- .ensure_polity_key(
+      country_grid,
+      year_col = NULL,
+      area_col = NULL
     )
   }
+  .check_columns(country_grid, "polity_code", "country_grid")
+  cg <- .normalize_carbon_support(country_grid)
+  joined <- .luh2_class_areas(grid, cg, area_basis) |>
+    dplyr::mutate(
+      method_land_area = area_basis,
+      method_luh2 = dplyr::if_else(
+        .data$year %in% held_years,
+        "luh2_held",
+        "luh2"
+      )
+    )
 
-  joined |>
-    dplyr::summarise(
-      area_ha = sum(.data$area_ha, na.rm = TRUE),
-      method_land_area = dplyr::first(.data$method_land_area),
-      .by = c("area_code", "year", "land_use")
-    ) |>
-    tibble::as_tibble()
+  if (resolution == "grid") {
+    joined |>
+      dplyr::select(
+        "lon",
+        "lat",
+        "polity_code",
+        "year",
+        "land_use",
+        "fraction",
+        "area_ha",
+        "method_land_area",
+        "method_luh2"
+      ) |>
+      tibble::as_tibble()
+  } else {
+    joined |>
+      dplyr::summarise(
+        area_ha = sum(.data$area_ha, na.rm = TRUE),
+        method_land_area = dplyr::first(.data$method_land_area),
+        method_luh2 = dplyr::first(.data$method_luh2),
+        .by = c("polity_code", "year", "land_use")
+      ) |>
+      tibble::as_tibble()
+  }
 }
 
 # Dispatch the class area onto the chosen land definition. The two bases split
 # the SAME cell between the same polities and differ only in the total they
 # spread: LUH2's own land (~12.99 Gha) or the support's measured land
 # (~12.78 Gha).
-.luh2_class_areas <- function(grid, country_grid, area_basis) {
-  cg <- .normalize_carbon_support(country_grid)
+.luh2_class_areas <- function(grid, cg, area_basis) {
   if (area_basis == "polycell_land") {
     return(.luh2_areas_polycell_land(grid, cg))
   }
@@ -257,7 +305,7 @@ read_luh2_landuse <- function(
     )
   out <- shares |>
     dplyr::inner_join(
-      dplyr::select(cg, "lon", "lat", "area_code", "land_area_ha"),
+      dplyr::select(cg, "lon", "lat", "polity_code", "land_area_ha"),
       by = c("lon", "lat"),
       # Classes on one side, polities on the other: the cartesian product IS
       # the polycell-class grain this function produces.
@@ -275,7 +323,7 @@ read_luh2_landuse <- function(
 .luh2_areas_luh2_fraction <- function(grid, cg) {
   grid |>
     dplyr::inner_join(
-      dplyr::select(cg, "lon", "lat", "area_code", "cell_area_frac"),
+      dplyr::select(cg, "lon", "lat", "polity_code", "cell_area_frac"),
       by = c("lon", "lat"),
       relationship = "many-to-many"
     ) |>
@@ -291,7 +339,7 @@ read_luh2_landuse <- function(
     dplyr::distinct(
       .data$lon,
       .data$lat,
-      .data$area_code,
+      .data$polity_code,
       .data$year,
       .data$land_area_ha
     )
@@ -313,10 +361,20 @@ read_luh2_landuse <- function(
 # source_id, then falls back to the Zenodo cache. "zenodo" ignores the local tree
 # and insists on the checksum-verified reference vintage, which is the lever for
 # a reproducible run; "local" insists on the local tree and aborts without one.
-.luh2_read_states_source <- function(years = NULL, states_source = "auto") {
+.luh2_read_states_source <- function(
+  years = NULL,
+  states_source = "auto",
+  beyond_horizon = c("error", "hold_last")
+) {
+  beyond_horizon <- rlang::arg_match(beyond_horizon)
   local_nc <- if (states_source == "zenodo") NULL else .luh2_local_states_nc()
   if (!is.null(local_nc)) {
-    return(.luh2_read_states_nc(local_nc, years = years, origin = "local"))
+    return(.luh2_read_states_nc(
+      local_nc,
+      years = years,
+      origin = "local",
+      beyond_horizon = beyond_horizon
+    ))
   }
   if (states_source == "local") {
     cli::cli_abort(c(
@@ -325,7 +383,12 @@ read_luh2_landuse <- function(
            {.file states.nc}, or use {.code states_source = \"zenodo\"}."
     ))
   }
-  .luh2_read_states_nc(.luh2_zenodo_states(), years = years, origin = "zenodo")
+  .luh2_read_states_nc(
+    .luh2_zenodo_states(),
+    years = years,
+    origin = "zenodo",
+    beyond_horizon = beyond_horizon
+  )
 }
 
 # WHEP_LUH2_DIR/states.nc when it exists, else NULL. An unset variable must not
@@ -340,7 +403,7 @@ read_luh2_landuse <- function(
 }
 
 .luh2_states_dir <- function() {
-  Sys.getenv("WHEP_LUH2_DIR", "")
+  .resolve_whep_path(NULL, "WHEP_LUH2_DIR", required = FALSE) %||% ""
 }
 
 # -- states.nc reader (pin payload and local fallback alike) ------------------
@@ -349,7 +412,13 @@ read_luh2_landuse <- function(
 # and area-aggregate the 0.25-degree native grid to the 0.5-degree carbon grid.
 # Returns long (lon, lat, year, land_use, fraction) on the 0.5-degree cell
 # centres, carrying the vintage record. LUH2 v2h time index 1 = year 850 CE.
-.luh2_read_states_nc <- function(nc_path, years = NULL, origin = "local") {
+.luh2_read_states_nc <- function(
+  nc_path,
+  years = NULL,
+  origin = "local",
+  beyond_horizon = c("error", "hold_last")
+) {
+  beyond_horizon <- rlang::arg_match(beyond_horizon)
   provenance <- .luh2_states_provenance(nc_path, origin)
   vintage <- provenance$input_source_id
   span <- paste(
@@ -359,9 +428,30 @@ read_luh2_landuse <- function(
   )
   cli::cli_alert_info("LUH2 v2h states ({origin}): {.val {vintage}}, {span}.")
   .luh2_warn_off_vintage(provenance)
-  years <- years %||% .luh2_nc_years(nc_path)
-  purrr::map_dfr(years, \(yr) .luh2_read_states_nc_year(nc_path, yr)) |>
-    attach_provenance(provenance)
+  avail_years <- seq(
+    provenance$input_first_year,
+    provenance$input_last_year
+  )
+  plan <- .luh2_plan_years(years, avail_years, beyond_horizon)
+  if (length(plan$req_years) == 0L) {
+    out <- .luh2_empty_states()
+  } else {
+    unique_src <- unique(plan$src_years)
+    cache <- rlang::set_names(
+      lapply(unique_src, \(yr) .luh2_read_states_nc_year(nc_path, yr)),
+      as.character(unique_src)
+    )
+    layers <- purrr::map2(plan$req_years, plan$src_years, \(req_yr, src_yr) {
+      layer <- cache[[as.character(src_yr)]]
+      layer$year <- as.integer(req_yr)
+      layer
+    })
+    out <- data.table::rbindlist(layers) |> tibble::as_tibble()
+  }
+  provenance$beyond_horizon <- beyond_horizon
+  provenance$held_years <- list(plan$held_years)
+  attr(out, "held_years") <- plan$held_years
+  attach_provenance(out, provenance)
 }
 
 # Record which LUH2 product a states.nc actually is, in the record_provenance()
@@ -434,18 +524,22 @@ read_luh2_landuse <- function(
 }
 
 # Read one year's 12 states from states.nc and aggregate to 0.5 degrees.
-.luh2_read_states_nc_year <- function(nc_path, year) {
+.luh2_read_states_nc_year <- function(
+  nc_path,
+  year,
+  beyond_horizon = c("error", "hold_last")
+) {
+  beyond_horizon <- rlang::arg_match(beyond_horizon)
   vars <- .luh2_class_lookup()$state
   nc <- ncdf4::nc_open(nc_path)
   on.exit(ncdf4::nc_close(nc))
   lat <- ncdf4::ncvar_get(nc, "lat")
-  time_idx <- year - 850L + 1L
-  time_len <- nc$dim$time$len
-  if (time_idx < 1L || time_idx > time_len) {
-    cli::cli_abort(
-      "Year {year} outside LUH2 v2h range {850L}-{850L + time_len - 1L}."
-    )
-  }
+  time_idx <- .luh2_clamped_time_idx(
+    nc_path,
+    year,
+    beyond_horizon = beyond_horizon,
+    time_len = nc$dim$time$len
+  )
   lon <- ncdf4::ncvar_get(nc, "lon")
   long <- purrr::map_dfr(vars, \(v) {
     .luh2_slice_to_cells(
@@ -488,25 +582,14 @@ read_luh2_landuse <- function(
   dt <- data.table::as.data.table(long)
   dt[, lon5 := floor((lon + 180) / 0.5) * 0.5 - 180 + 0.25]
   dt[, lat5 := floor((lat + 90) / 0.5) * 0.5 - 90 + 0.25]
-  dt[, native_area := .luh2_native_cell_area_ha(lat)]
+  dt[, native_area := .cell_area_ha_lat(lat, step_deg = 0.25)]
   agg <- dt[,
     .(state_area = sum(fraction * native_area)),
     by = .(lon = lon5, lat = lat5, land_use)
   ]
-  agg[, fraction := state_area / .luh2_cell_area_ha(lat)]
+  agg[, fraction := state_area / .cell_area_ha_lat(lat)]
   agg[, year := as.integer(year)]
   tibble::as_tibble(agg[, .(lon, lat, year, land_use, fraction)])
-}
-
-# Spherical area (ha) of a native 0.25-degree LUH2 cell centred at latitude
-# `lat`. Four of these tile one 0.5-degree carbon cell.
-.luh2_native_cell_area_ha <- function(lat) {
-  earth_radius_m <- 6371000
-  half_step_rad <- 0.125 * pi / 180
-  lon_step_rad <- 0.25 * pi / 180
-  band <- sin(lat * pi / 180 + half_step_rad) -
-    sin(lat * pi / 180 - half_step_rad)
-  earth_radius_m^2 * lon_step_rad * band / 1e4
 }
 
 .luh2_time_len_nc <- function(nc_path) {
@@ -515,32 +598,194 @@ read_luh2_landuse <- function(
   nc$dim$time$len
 }
 
-# Resolve a calendar year to a 1-based LUH2 v2h time index, clamping past the
-# end of the record. LUH2 v2h time index 1 is year 850 CE (the axis declares
-# "years since 850-01-01" with time[1] == 0), so `year - 850 + 1` is exact for
-# every vintage; only the record LENGTH differs (1166 steps to 2015 for the base
-# v2h release, 1173 to 2022 for GCB2022). WHEP's spatialization runs to 2023
-# because FAOSTAT extends further than LUH2, so the last slice is reused for the
-# overhang -- deliberately, but audibly: an unwarned clamp writes a year label
-# the data does not belong to. Years before 850 have no slice to reuse and abort
-# instead of inventing one. See whep#256.
-.luh2_clamped_time_idx <- function(nc_path, year) {
-  time_len <- .luh2_time_len_nc(nc_path)
-  time_idx <- as.integer(year) - 850L + 1L
+# Resolve a calendar year to a 1-based LUH2 v2h time index under the unified
+# beyond_horizon policy (whep#1822): abort by default past the archive end,
+# reuse the last available slice with a warning when beyond_horizon =
+# "hold_last" is requested explicitly, and always abort before 850 CE.
+# LUH2 v2h time index 1 is year 850 CE ("years since 850-01-01", time[1] == 0),
+# so `year - 850 + 1` is exact for every vintage; only the record length
+# differs (1166 steps to 2015 for base v2h, 1173 to 2022 for GCB2022).
+.luh2_clamped_time_idx <- function(
+  nc_path,
+  year,
+  beyond_horizon = c("error", "hold_last"),
+  time_len = .luh2_time_len_nc(nc_path),
+  warn = TRUE
+) {
+  beyond_horizon <- rlang::arg_match(beyond_horizon)
+  year <- as.integer(year)
+  first_year <- 850L
+  time_len <- as.integer(time_len)
+  last_year <- first_year + time_len - 1L
+  time_idx <- year - first_year + 1L
   if (time_idx < 1L) {
     cli::cli_abort(
-      "Year {year} precedes the LUH2 v2h record, which starts at {850L}."
+      c(
+        "Year {year} precedes the LUH2 v2h record, which starts at
+         {first_year}.",
+        i = "Archive covers {first_year}-{last_year}; no earlier slice exists
+             to reuse."
+      ),
+      class = "whep_luh2_horizon",
+      requested_years = year,
+      first_year = first_year,
+      last_year = last_year
     )
   }
   if (time_idx > time_len) {
-    last_year <- 850L + time_len - 1L
-    cli::cli_warn(c(
-      "LUH2 v2h covers up to year {last_year}.",
-      i = "Year {year} requested; reusing the {last_year} slice."
-    ))
+    if (beyond_horizon == "error") {
+      cli::cli_abort(
+        c(
+          "Year {year} is outside the LUH2 v2h range
+           {first_year}-{last_year}.",
+          i = "Pass {.code beyond_horizon = \"hold_last\"} to reuse the
+               {last_year} slice explicitly."
+        ),
+        class = "whep_luh2_horizon",
+        requested_years = year,
+        first_year = first_year,
+        last_year = last_year
+      )
+    }
+    if (isTRUE(warn)) {
+      cli::cli_warn(
+        c(
+          "LUH2 v2h covers up to year {last_year}.",
+          i = "Year {year} requested; reusing the {last_year} slice."
+        ),
+        class = "whep_luh2_horizon_held",
+        held_years = year,
+        last_year = last_year
+      )
+    }
     return(time_len)
   }
-  time_idx
+  as.integer(time_idx)
+}
+
+# Shared LUH2 year-horizon planner used by .luh2_read_states_nc(),
+# read_luh2_landuse(), and build_ag_land_support() (whep#1822).
+.luh2_plan_years <- function(years, available_years, beyond_horizon) {
+  first_year <- min(available_years)
+  last_year <- max(available_years)
+  if (is.null(years)) {
+    return(list(
+      req_years = as.integer(available_years),
+      src_years = as.integer(available_years),
+      held_years = integer(0L)
+    ))
+  }
+  if (!is.numeric(years) || anyNA(years)) {
+    cli::cli_abort("{.arg years} must be a numeric vector with no {.val NA}.")
+  }
+  req_years <- sort(unique(as.integer(years)))
+  if (length(req_years) == 0L) {
+    return(list(
+      req_years = integer(0L),
+      src_years = integer(0L),
+      held_years = integer(0L)
+    ))
+  }
+  before <- req_years[req_years < first_year]
+  if (length(before) > 0L) {
+    n_before <- length(before)
+    cli::cli_abort(
+      c(
+        "Requested LUH2 {cli::qty(n_before)}year{?s} {.val {before}}
+         {cli::qty(n_before)}{?precedes/precede} the LUH2 v2h record
+         ({first_year}-{last_year}).",
+        i = "No earlier slice exists to reuse before {first_year}."
+      ),
+      class = "whep_luh2_horizon",
+      requested_years = before,
+      first_year = first_year,
+      last_year = last_year
+    )
+  }
+  beyond <- req_years[req_years > last_year]
+  if (length(beyond) > 0L) {
+    n_beyond <- length(beyond)
+    if (beyond_horizon == "error") {
+      cli::cli_abort(
+        c(
+          "Requested LUH2 {cli::qty(n_beyond)}year{?s} {.val {beyond}}
+           {cli::qty(n_beyond)}{?exceeds/exceed} the LUH2 v2h range
+           {first_year}-{last_year}.",
+          i = "Pass {.code beyond_horizon = \"hold_last\"} to reuse the
+               {last_year} slice explicitly."
+        ),
+        class = "whep_luh2_horizon",
+        requested_years = beyond,
+        first_year = first_year,
+        last_year = last_year
+      )
+    }
+    cli::cli_warn(
+      c(
+        "LUH2 v2h covers up to year {last_year}; holding the {last_year}
+         slice for {cli::qty(n_beyond)}year{?s} {.val {beyond}}.",
+        i = "Held rows are stamped {.code method_luh2 = \"luh2_held\"}."
+      ),
+      class = "whep_luh2_horizon_held",
+      held_years = beyond,
+      last_year = last_year
+    )
+  }
+  src_years <- ifelse(req_years > last_year, last_year, req_years)
+  list(
+    req_years = as.integer(req_years),
+    src_years = as.integer(src_years),
+    held_years = as.integer(beyond)
+  )
+}
+
+# Apply the unified LUH2 beyond_horizon policy to an injected `data$states`
+# table (shared between read_luh2_landuse() and build_ag_land_support()).
+.luh2_resolve_states_years <- function(
+  states,
+  years,
+  beyond_horizon = c("error", "hold_last")
+) {
+  beyond_horizon <- rlang::arg_match(beyond_horizon)
+  prov <- get_provenance(states)
+  prior_held <- attr(states, "held_years") %||% integer(0L)
+  states <- tibble::as_tibble(states)
+  if (is.null(years) || nrow(states) == 0L) {
+    attr(states, "held_years") <- as.integer(prior_held)
+    return(attach_provenance(states, prov))
+  }
+  avail_years <- sort(unique(as.integer(states$year)))
+  plan <- .luh2_plan_years(years, avail_years, beyond_horizon)
+  if (length(plan$req_years) == 0L) {
+    out <- states[0L, , drop = FALSE]
+    attr(out, "held_years") <- integer(0L)
+    return(attach_provenance(out, prov))
+  }
+  last_year <- max(avail_years)
+  in_range <- plan$req_years[plan$req_years <= last_year]
+  out <- dplyr::filter(states, .data$year %in% in_range)
+  if (length(plan$held_years) > 0L) {
+    last_slice <- dplyr::filter(states, .data$year == last_year)
+    held_rows <- purrr::map(plan$held_years, \(yr) {
+      dplyr::mutate(last_slice, year = as.integer(yr))
+    })
+    out <- dplyr::bind_rows(out, held_rows)
+  }
+  attr(out, "held_years") <- sort(unique(as.integer(c(
+    prior_held,
+    plan$held_years
+  ))))
+  attach_provenance(out, prov)
+}
+
+.luh2_empty_states <- function() {
+  tibble::tibble(
+    lon = double(),
+    lat = double(),
+    year = integer(),
+    land_use = character(),
+    fraction = double()
+  )
 }
 
 # -- Zenodo states cache ------------------------------------------------------
@@ -647,12 +892,4 @@ read_luh2_landuse <- function(
   }
   cli::cli_alert_success("LUH2-GCB2022 states.nc verified against its MD5.")
   invisible(path)
-}
-
-# The carbon path's shared polycell support (see `.carbon_cell_support()` in
-# R/carbon_balance.R). NOT the centroid country grid: that pin carries only
-# (lon, lat, area_code), so `.normalize_country_grid()` defaulted
-# `cell_area_frac` to 1 and gave a border cell's whole land to one polity (EA4).
-.luh2_read_country_grid <- function() {
-  .carbon_cell_support()
 }

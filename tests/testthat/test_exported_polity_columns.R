@@ -53,7 +53,7 @@
   }
   nm <- names(frame)
   area <- grepl(
-    "^(area|area_code|area_name|country|iso3c?|region|sub_territory)$",
+    "^(area|area_code|area_name|country|iso3c?|polity_code|region|sub_territory)$",
     nm,
     ignore.case = TRUE
   )
@@ -81,18 +81,12 @@ testthat::test_that("area-keyed exports carry the reporting-polity columns", {
   testthat::expect_setequal(
     without,
     c(
-      # Footprints aggregated over time. They have no `year`, so resolving a
-      # polity means CHOOSING one, which is a modelling decision and not
-      # plumbing. Left out until that convention is decided.
-      "build_grazing_feed_footprint",
-      "build_land_balance_footprint",
       # read_spam_yields() is a faithful low-level reader of SPAM's own
       # `iso3` codes, on a multi-year vintage average ("avg(2009-2011)" for
       # SPAM2010) rather than a single reporting year -- resolving a polity
-      # needs choosing which year backs that average, the same "choosing a
-      # year is a modelling decision" shape as the two exceptions above.
-      # Mapping SPAM's countries (and crops) onto WHEP's own codes is
-      # build_regime_yield_ratio()'s job (issue #1233), not this reader's.
+      # needs choosing which year backs that average. Mapping SPAM's countries
+      # (and crops) onto WHEP's own codes is build_regime_yield_ratio()'s job
+      # (issue #1233), not this reader's.
       "read_spam_yields"
     )
   )
@@ -138,6 +132,7 @@ testthat::test_that("area-keyed exports carry the reporting-polity columns", {
 })
 
 testthat::test_that("the attached polity columns are populated, not just present", {
+  testthat::skip_if_not_installed("pointblank")
   # A left join that matched nothing would satisfy the name check above while
   # telling the caller nothing, which is the failure mode of attaching columns
   # with the wrong code column or an incompatible code type. So check the
@@ -145,7 +140,7 @@ testthat::test_that("the attached polity columns are populated, not just present
   # `build_human_n` is in this list on purpose: its fixtures used to key cells
   # by the string "ESP", which cannot resolve against the numeric crosswalk.
   cols <- c(
-    "polity_area_code",
+    "polity_code",
     "reporting_polity_code",
     "reporting_polity_name",
     "reporting_polity_has_geometry"
@@ -204,7 +199,7 @@ testthat::test_that("every example row resolves to a polity", {
     if (is.null(frame)) {
       next
     }
-    cols <- grep("_polity_code$", names(frame), value = TRUE)
+    cols <- grep("(^|_)polity_code$", names(frame), value = TRUE)
     if (length(cols) == 0L) {
       next
     }
@@ -221,7 +216,7 @@ testthat::test_that("every example row resolves to a polity", {
   testthat::expect_setequal(unresolved, character())
 })
 
-testthat::test_that("gridded example cells carry the grid's own area code", {
+testthat::test_that("gridded example cells carry the grid's own polity or area", {
   # whep#686. The guard above only asks that a code RESOLVES, which five fixture
   # rows did -- to the wrong country: cells in the Kenyan Rift Valley coded 79
   # (Germany) and cells in Baden-Wurttemberg coded 11 (Austria). A wrong-country
@@ -238,21 +233,35 @@ testthat::test_that("gridded example cells carry the grid's own area code", {
   # left alone. Every cell an example emits must be listed -- a new fixture cell
   # has to be looked up, not invented.
   #
-  # A cell may list MORE THAN ONE area, and a fixture row only has to name one of
-  # them. The country grid assigns each cell to its majority country, but a
-  # polycell-based output splits a border cell between every polity that owns
-  # part of it, so both codes are right for the same cell. (9.25, 47.75) is such
-  # a cell -- Lake Constance, majority Germany (79), shared with Switzerland
-  # (211), which is why `.example_luh2_landuse()`, sampled from a real polycell
-  # run, emits both. The three cells at lon -0.25 are the same situation on the
-  # Ghana/Togo/Burkina Faso corner, sampled from the fractional crosswalk for
-  # `.example_cell_polity()`: 10.25 is Ghana (81) alone, 10.75 splits 81/217 and
-  # 11.25 splits 233/81/217, and all owners of each are listed. Membership still catches the defect this guards: the Kenyan
-  # Rift Valley cells list 114 only, so coding them 79 fails.
+  # Native Policy 11 gridded examples carry `polity_code`; frozen Boundary-1
+  # pins (`build_cell_polity`) still carry `area_code`. Both are verified
+  # against the grid cell's owners (via `polity_area_crosswalk` for polity
+  # codes).
   grid <- tibble::as_tibble(utils::read.csv(
     testthat::test_path("fixtures", "country_grid_example_cells.csv")
   ))
   testthat::expect_true(any(!is.na(grid$area_code)))
+
+  cw_map <- whep::polity_area_crosswalk |>
+    dplyr::filter(!is.na(.data$polity_code)) |>
+    dplyr::distinct(.data$area_code, .data$polity_code)
+  grid_area_owners <- grid |>
+    dplyr::filter(!is.na(.data$area_code)) |>
+    dplyr::summarise(
+      owners = list(.data$area_code),
+      .by = c("lon", "lat")
+    )
+  grid_polity_owners <- grid |>
+    dplyr::filter(!is.na(.data$area_code)) |>
+    dplyr::inner_join(
+      cw_map,
+      by = "area_code",
+      relationship = "many-to-many"
+    ) |>
+    dplyr::summarise(
+      owners = list(unique(.data$polity_code)),
+      .by = c("lon", "lat")
+    )
 
   fns <- .exports_with_example()
   testthat::expect_gt(length(fns), 50L)
@@ -262,33 +271,35 @@ testthat::test_that("gridded example cells carry the grid's own area code", {
   unlisted <- character()
   for (nm in fns) {
     frame <- tryCatch(as.data.frame(.run_example(nm)), error = function(e) NULL)
-    if (is.null(frame)) {
+    if (is.null(frame) || !all(c("lon", "lat") %in% names(frame))) {
       next
     }
-    if (!all(c("lon", "lat", "area_code") %in% names(frame))) {
+    key_col <- if ("polity_code" %in% names(frame)) {
+      "polity_code"
+    } else if ("area_code" %in% names(frame)) {
+      "area_code"
+    } else {
       next
     }
     checked <- c(checked, nm)
     cells <- frame |>
-      dplyr::select("lon", "lat", "area_code") |>
+      dplyr::select(dplyr::all_of(c("lon", "lat", key_col))) |>
       dplyr::distinct()
     missing <- dplyr::anti_join(cells, grid, by = c("lon", "lat"))
     unlisted <- c(
       unlisted,
       sprintf("%s (%s, %s)", nm, missing$lon, missing$lat)
     )
+    owner_tbl <- if (identical(key_col, "polity_code")) {
+      grid_polity_owners
+    } else {
+      grid_area_owners
+    }
     bad <- cells |>
-      dplyr::inner_join(
-        dplyr::filter(grid, !is.na(.data$area_code)) |>
-          dplyr::summarise(
-            owners = list(.data$area_code),
-            .by = c("lon", "lat")
-          ),
-        by = c("lon", "lat")
-      ) |>
+      dplyr::inner_join(owner_tbl, by = c("lon", "lat")) |>
       dplyr::filter(
         !purrr::map2_lgl(
-          .data$area_code,
+          .data[[key_col]],
           .data$owners,
           \(code, owners) code %in% owners
         )
@@ -296,11 +307,11 @@ testthat::test_that("gridded example cells carry the grid's own area code", {
     disagree <- c(
       disagree,
       sprintf(
-        "%s (%s, %s): fixture %d, grid %s",
+        "%s (%s, %s): fixture %s, grid %s",
         nm,
         bad$lon,
         bad$lat,
-        bad$area_code,
+        as.character(bad[[key_col]]),
         purrr::map_chr(bad$owners, \(o) paste(o, collapse = "/"))
       )
     )
@@ -318,7 +329,7 @@ testthat::test_that("the mapping-status switch is off, and adds one column", {
   # explicit decision -- and that when it is asked for, it arrives as exactly one
   # extra column rather than as a wider re-shaping.
   cols <- c(
-    "polity_area_code",
+    "polity_code",
     "reporting_polity_code",
     "reporting_polity_name",
     "reporting_polity_has_geometry"
@@ -359,16 +370,14 @@ testthat::test_that("the mapping-status switch is off, and adds one column", {
   }
 })
 
-testthat::test_that("the two carve-outs are carved out for the stated reason", {
-  # The reasons are the load-bearing part of the exception list, so they are
-  # asserted, not asserted-in-a-comment. If a `year` column ever appears on the
-  # footprints, this fails and the exception should be revisited.
+testthat::test_that("year-less balance footprints carry native polity_code", {
   for (nm in c(
     "build_grazing_feed_footprint",
     "build_land_balance_footprint"
   )) {
     out <- .run_example(nm)
-    testthat::expect_true(rlang::has_name(out, "area_code"), info = nm)
+    testthat::expect_true(rlang::has_name(out, "polity_code"), info = nm)
+    testthat::expect_false(rlang::has_name(out, "area_code"), info = nm)
     testthat::expect_false(rlang::has_name(out, "year"), info = nm)
   }
 })

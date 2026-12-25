@@ -427,29 +427,6 @@ test_that(".read_land_areas_wide gives Rest of World its members' land", {
   expect_equal(result$agriland[result$area_code == 212L], 2)
 })
 
-test_that(".read_land_areas_wide sums members into 999 under the fold too", {
-  # Under the explicit fold the members' own rows are held back, because they
-  # report through the bucket; the bucket's proxy is the same member sum, so it
-  # is counted once and only on 999.
-  withr::local_options(whep.unfold_rest_of_world = "none")
-  local_mocked_bindings(
-    .read_land_areas = function(years = NULL) {
-      tibble::tibble(
-        year = rep(1950L, 3),
-        iso3c = c("ESP", "GNQ", "SYR"),
-        area = c("Spain", "Equatorial Guinea", "Syrian Arab Republic"),
-        Land_Use = "c3ann",
-        Area_Mha = c(10, 1, 2)
-      )
-    }
-  )
-
-  result <- suppressWarnings(whep:::.read_land_areas_wide(years = 1950L))
-
-  expect_equal(sort(result$area_code), c(203L, 999L))
-  expect_equal(result$agriland[result$area_code == 999L], 3)
-})
-
 test_that(".fix_palm_kernels tolerates single-year inputs without old palm-kernel anchors", {
   empty_fbs <- tibble::tibble(
     year = integer(),
@@ -597,6 +574,8 @@ test_that(".cbs_impute_trade balances a net-exported item with no production", {
   )
 }
 
+# The record names its dataset, as `.cbs_all_trade()` does for the real one:
+# a recovered row's `source` is read from it, not assumed (whep#1650).
 .recovery_trade <- function() {
   tibble::tribble(
     ~year, ~area_code, ~item_cbs_code, ~element, ~value,
@@ -610,7 +589,8 @@ test_that(".cbs_impute_trade balances a net-exported item with no production", {
     2010, 200L, 1049, "import", 290549,
     2010, 13L, 2807, "import", 1000,
     2009, 200L, 2531, "import", 700
-  )
+  ) |>
+    dplyr::mutate(source = "FAOSTAT_trade")
 }
 
 test_that(".cbs_trade_recovery_rows creates the row the trade join cannot", {
@@ -735,9 +715,9 @@ test_that("a passed-through row balances with no supply of its own", {
   )
   attr(raw, ".years") <- 2010L
   attr(raw, ".fao_trade") <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~element, ~value,
-    2010, 200L, 2633, "import", 132832,
-    2010, 200L, 2633, "export", 155467
+    ~year, ~area_code, ~item_cbs_code, ~element, ~value, ~source,
+    2010, 200L, 2633, "import", 132832, "FAOSTAT_trade",
+    2010, 200L, 2633, "export", 155467, "FAOSTAT_trade"
   )
 
   cocoa <- suppressMessages(whep:::.fix_cbs(raw)) |>
@@ -748,7 +728,11 @@ test_that("a passed-through row balances with no supply of its own", {
   expect_equal(nrow(skipped), 0L)
   expect_setequal(cocoa$element, c("import", "export"))
   expect_equal(cocoa$value, c(132832, 132832))
-  expect_equal(unique(cocoa$source), "FAOSTAT_trade")
+  # The capped export is no longer the record's number (whep#1650).
+  expect_equal(
+    cocoa$source[order(cocoa$element)],
+    c("FAOSTAT_trade_capped_at_import", "FAOSTAT_trade")
+  )
 })
 
 test_that("by-product recovery keeps Meat Meal's export beyond its import", {
@@ -984,12 +968,13 @@ test_that("recovered rows bind onto a CBS carrying fao_flag", {
 
   expect_true("fao_flag" %in% names(bound))
   expect_equal(nrow(bound), nrow(cbs) + nrow(recovered))
-  # The flag is NA on the created rows and untouched on the existing ones.
-  created <- dplyr::filter(bound, source == "FAOSTAT_trade")
+  # The flag is NA on the created rows (their record supplies none) and
+  # untouched on the existing ones.
+  created <- dplyr::filter(bound, source != "FAOSTAT_prod")
   expect_equal(nrow(created), nrow(recovered))
   expect_true(all(is.na(created$fao_flag)))
   expect_true(all(
-    dplyr::filter(bound, source != "FAOSTAT_trade")$fao_flag == "A"
+    dplyr::filter(bound, source == "FAOSTAT_prod")$fao_flag == "A"
   ))
 })
 
@@ -1007,7 +992,7 @@ test_that("recovered sources reach the frozen source lookup", {
   expect_equal(sum(duplicated(result[, key])), 0L)
   expect_equal(
     sort(unique(result$source)),
-    c("FAOSTAT_prod", "FAOSTAT_trade")
+    c("FAOSTAT_prod", "FAOSTAT_trade", "FAOSTAT_trade_capped_at_import")
   )
   expect_equal(whep:::.add_recovered_sources(src, recovered[0, ]), src)
 })
@@ -1025,8 +1010,277 @@ test_that("recovered sources reach a lookup carrying fao_flag", {
 
   expect_equal(nrow(result), nrow(src) + nrow(recovered))
   expect_true(all(
-    is.na(dplyr::filter(result, source == "FAOSTAT_trade")$fao_flag)
+    is.na(dplyr::filter(result, source != "FAOSTAT_prod")$fao_flag)
   ))
+})
+
+# -- provenance of recovered rows (#1650) --------------------------------------
+
+# Peru carries wheat and no Marine Fish, Other (2764), the issue's fixture:
+# FishStat supplies the fish trade, FAOSTAT the maize, and Meat Meal (2112)
+# is the residual by-product whose export is kept beyond its import.
+.provenance_cbs <- function() {
+  tibble::tribble(
+    ~year, ~area, ~area_code, ~item_cbs, ~item_cbs_code, ~element, ~value, ~source, ~fao_flag,
+    2017L, "Peru", 170L, "Wheat and products", 2511, "production", 100, "FAOSTAT_prod", "A",
+    2017L, "Peru", 170L, "Wheat and products", 2511, "food", 100, "FAOSTAT_prod", "A"
+  )
+}
+
+.provenance_trade <- function() {
+  tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code, ~element, ~value, ~source, ~fao_flag,
+    2017L, 170L, 2764, "import", 20, "FishStat_trade", NA,
+    2017L, 170L, 2764, "export", 10, "FishStat_trade", NA,
+    2017L, 170L, 2514, "import", 50, "FAOSTAT_trade", "A",
+    2017L, 170L, 2514, "export", 80, "FAOSTAT_trade", "A",
+    2017L, 170L, 2112, "import", 5, "FAOSTAT_trade", "E",
+    2017L, 170L, 2112, "export", 40, "FAOSTAT_trade", "E"
+  )
+}
+
+.provenance_of <- function(rows, item, el) {
+  rows |>
+    dplyr::filter(item_cbs_code == item, element == el) |>
+    dplyr::select(value, source, fao_flag) |>
+    as.list()
+}
+
+test_that("a recovered row names the dataset and flag that supplied it", {
+  # The defect: every recovered row was labelled `"FAOSTAT_trade"` with no
+  # flag, so FishStat's fish trade read as a FAOSTAT observation.
+  rows <- suppressMessages(whep:::.cbs_trade_recovery_rows(
+    .provenance_cbs(),
+    .provenance_trade(),
+    2017L
+  ))
+
+  # Net importer, unchanged: FishStat, and no flag because FishStat has none.
+  expect_equal(
+    .provenance_of(rows, 2764, "import"),
+    list(value = 20, source = "FishStat_trade", fao_flag = NA_character_)
+  )
+  expect_equal(
+    .provenance_of(rows, 2764, "export"),
+    list(value = 10, source = "FishStat_trade", fao_flag = NA_character_)
+  )
+  # An unchanged FAOSTAT import keeps its supplied flag.
+  expect_equal(
+    .provenance_of(rows, 2514, "import"),
+    list(value = 50, source = "FAOSTAT_trade", fao_flag = "A")
+  )
+  # The residual by-product's export is kept in full, so it is still the
+  # record's observation, flag included.
+  expect_equal(
+    .provenance_of(rows, 2112, "export"),
+    list(value = 40, source = "FAOSTAT_trade", fao_flag = "E")
+  )
+})
+
+test_that("a capped recovered export is labelled derived, without a flag", {
+  # Maize exports 80 against an import of 50: the 50 kept is not the number
+  # FAOSTAT published, so it keeps the lineage but drops the claim of being an
+  # observation. The import beside it is untouched.
+  for (method in c("byproduct_residual", "pass_through")) {
+    rows <- suppressMessages(whep:::.cbs_trade_recovery_rows(
+      .provenance_cbs(),
+      .provenance_trade(),
+      2017L,
+      method = method
+    ))
+    expect_equal(
+      .provenance_of(rows, 2514, "export"),
+      list(
+        value = 50,
+        source = "FAOSTAT_trade_capped_at_import",
+        fao_flag = NA_character_
+      )
+    )
+    expect_equal(.provenance_of(rows, 2514, "import")$fao_flag, "A")
+  }
+  # The issue's capped FishStat case: 30 t of export against 20 t of import.
+  trade <- dplyr::mutate(
+    .provenance_trade(),
+    value = dplyr::if_else(
+      item_cbs_code == 2764 & element == "export",
+      30,
+      value
+    )
+  )
+  rows <- suppressMessages(
+    whep:::.cbs_trade_recovery_rows(.provenance_cbs(), trade, 2017L)
+  )
+  expect_equal(
+    .provenance_of(rows, 2764, "export"),
+    list(
+      value = 20,
+      source = "FishStat_trade_capped_at_import",
+      fao_flag = NA_character_
+    )
+  )
+  # Under `"pass_through"` Meat Meal is capped like any other net exporter.
+  capped <- suppressMessages(whep:::.cbs_trade_recovery_rows(
+    .provenance_cbs(),
+    .provenance_trade(),
+    2017L,
+    method = "pass_through"
+  ))
+  expect_equal(
+    .provenance_of(capped, 2112, "export")$source,
+    "FAOSTAT_trade_capped_at_import"
+  )
+})
+
+test_that("net-import recovery carries the record's provenance unchanged", {
+  rows <- whep:::.cbs_trade_recovery_rows(
+    .provenance_cbs(),
+    .provenance_trade(),
+    2017L,
+    method = "net_import"
+  )
+
+  expect_equal(unique(rows$item_cbs_code), 2764)
+  expect_equal(unique(rows$source), "FishStat_trade")
+  expect_true(all(is.na(rows$fao_flag)))
+})
+
+test_that("absent or mixed trade metadata is not invented", {
+  bare <- dplyr::select(.provenance_trade(), -source, -fao_flag)
+  rows <- suppressMessages(
+    whep:::.cbs_trade_recovery_rows(.provenance_cbs(), bare, 2017L)
+  )
+  # An unlabelled record is unknown, not FAOSTAT; a changed value from it is
+  # still declared derived.
+  expect_true(all(is.na(rows$fao_flag)))
+  expect_true(all(is.na(rows$source[
+    rows$item_cbs_code != 2514 |
+      rows$element == "import"
+  ])))
+  expect_equal(
+    .provenance_of(rows, 2514, "export")$source,
+    "trade_capped_at_import"
+  )
+  # Provenance moves no quantity: the same rows and values either way.
+  labelled <- suppressMessages(whep:::.cbs_trade_recovery_rows(
+    .provenance_cbs(),
+    .provenance_trade(),
+    2017L
+  ))
+  expect_equal(
+    dplyr::select(rows, -source, -fao_flag),
+    dplyr::select(labelled, -source, -fao_flag)
+  )
+
+  # A key summed from two datasets names both, each with its own suffix.
+  mixed <- dplyr::mutate(
+    .provenance_trade(),
+    source = "FAOSTAT_trade + FishStat_trade"
+  )
+  rows <- suppressMessages(
+    whep:::.cbs_trade_recovery_rows(.provenance_cbs(), mixed, 2017L)
+  )
+  expect_equal(
+    .provenance_of(rows, 2764, "import")$source,
+    "FAOSTAT_trade + FishStat_trade"
+  )
+  expect_equal(
+    .provenance_of(rows, 2514, "export")$source,
+    "FAOSTAT_trade_capped_at_import + FishStat_trade_capped_at_import"
+  )
+})
+
+test_that("recovered rows bind onto a CBS without fao_flag", {
+  # The recovered rows now carry a flag column; a flagless CBS frame must still
+  # take them rather than abort on the column it lacks.
+  cbs <- dplyr::select(.provenance_cbs(), -fao_flag)
+  rows <- suppressMessages(
+    whep:::.cbs_trade_recovery_rows(cbs, .provenance_trade(), 2017L)
+  )
+  bound <- tibble::as_tibble(suppressMessages(
+    whep:::.cbs_bind_recovered(cbs, rows)
+  ))
+
+  expect_equal(nrow(bound), nrow(cbs) + nrow(rows))
+  expect_setequal(names(bound), names(cbs))
+})
+
+test_that("recovered provenance survives the whole fixing cascade", {
+  # Every balancing step pivots and rejoins the source lookup, so a label set
+  # at recovery has to reach the published rows intact.
+  raw <- .provenance_cbs()
+  attr(raw, ".years") <- 2017L
+  attr(raw, ".fao_trade") <- .provenance_trade()
+  bare <- raw
+  attr(bare, ".fao_trade") <- dplyr::select(
+    .provenance_trade(),
+    -source,
+    -fao_flag
+  )
+
+  out <- suppressMessages(whep:::.fix_cbs(raw))
+  traded <- dplyr::filter(
+    out,
+    item_cbs_code %in% c(2764, 2514, 2112),
+    element %in% c("import", "export")
+  )
+  expect_equal(
+    .provenance_of(traded, 2764, "import"),
+    list(value = 20, source = "FishStat_trade", fao_flag = NA_character_)
+  )
+  expect_equal(
+    .provenance_of(traded, 2514, "export"),
+    list(
+      value = 50,
+      source = "FAOSTAT_trade_capped_at_import",
+      fao_flag = NA_character_
+    )
+  )
+  expect_equal(
+    .provenance_of(traded, 2112, "export"),
+    list(value = 40, source = "FAOSTAT_trade", fao_flag = "E")
+  )
+  # And moves no quantity anywhere in the cascade.
+  unlabelled <- suppressMessages(whep:::.fix_cbs(bare))
+  expect_equal(
+    dplyr::select(out, -source, -fao_flag),
+    dplyr::select(unlabelled, -source, -fao_flag)
+  )
+})
+
+test_that(".cbs_all_trade names each dataset it combines", {
+  fao <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code, ~element, ~value, ~unit,
+    2017L, 170L, 2514, "import", 50, "t"
+  )
+  fish <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code, ~element, ~value, ~unit,
+    2017L, 170L, 2764, "import", 20, "t",
+    2017L, 170L, 2514, "import", 1, "t"
+  )
+  # The stub stands in for the item bridge only. It stamps the dataset label
+  # the real aggregator stamps (whep#1647), which
+  # test_cbs_trade_provenance.R checks against the unstubbed function.
+  testthat::local_mocked_bindings(
+    .aggregate_fao_trade_to_cbs = function(x) {
+      data.table::as.data.table(x)[, source := "FAOSTAT_trade"][]
+    },
+    .package = "whep"
+  )
+
+  only_fao <- tibble::as_tibble(whep:::.cbs_all_trade(fao, NULL))
+  expect_equal(only_fao$source, "FAOSTAT_trade")
+  # The record carries no flag, so the aggregate states none rather than
+  # inventing one (whep#1647 carries the column; it stays NA here).
+  expect_identical(only_fao$fao_flag, NA_character_)
+
+  both <- suppressMessages(whep:::.cbs_all_trade(fao, fish)) |>
+    tibble::as_tibble() |>
+    dplyr::arrange(item_cbs_code)
+  expect_equal(both$value, c(51, 20))
+  expect_equal(
+    both$source,
+    c("FAOSTAT_trade + FishStat_trade", "FishStat_trade")
+  )
 })
 
 test_that(".fix_cbs wires trade recovery through the whole cascade", {
@@ -1045,9 +1299,9 @@ test_that(".fix_cbs wires trade recovery through the whole cascade", {
   )
   attr(raw, ".years") <- 2010L
   attr(raw, ".fao_trade") <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~element, ~value,
-    2010, 200L, 2807, "import", 620863,
-    2010, 200L, 2807, "export", 91318
+    ~year, ~area_code, ~item_cbs_code, ~element, ~value, ~source,
+    2010, 200L, 2807, "import", 620863, "FAOSTAT_trade",
+    2010, 200L, 2807, "export", 91318, "FAOSTAT_trade"
   )
 
   off <- whep:::.fix_cbs(raw, trade_recovery = "none")
@@ -1099,9 +1353,9 @@ test_that("a recovered row takes the item's world-average destiny split", {
   )
   attr(raw, ".years") <- 2010L
   attr(raw, ".fao_trade") <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~element, ~value,
-    2010, 200L, 2807, "import", 620863,
-    2010, 200L, 2807, "export", 91318
+    ~year, ~area_code, ~item_cbs_code, ~element, ~value, ~source,
+    2010, 200L, 2807, "import", 620863, "FAOSTAT_trade",
+    2010, 200L, 2807, "export", 91318, "FAOSTAT_trade"
   )
 
   rice <- whep:::.fix_cbs(raw, trade_recovery = "net_import") |>
@@ -1117,7 +1371,10 @@ test_that("a recovered row takes the item's world-average destiny split", {
 
 test_that("build_commodity_balances validates trade_recovery", {
   expect_error(
-    build_commodity_balances(example = TRUE, trade_recovery = "everything"),
+    build_commodity_balances(
+      example = TRUE,
+      options = cbs_options(trade_recovery = "everything")
+    ),
     class = "rlang_error"
   )
   expect_warning(
@@ -1132,7 +1389,7 @@ test_that("build_commodity_balances validates trade_recovery", {
         value = c(1, 2),
         source = "FAOSTAT_trade"
       ),
-      trade_recovery = "none"
+      options = cbs_options(trade_recovery = "none")
     ),
     "ignored"
   )
@@ -1286,7 +1543,10 @@ test_that("the tier-1 fill counts both elements and validates its choice", {
     class = "rlang_error"
   )
   expect_error(
-    build_commodity_balances(example = TRUE, trade_zero = "always"),
+    build_commodity_balances(
+      example = TRUE,
+      options = cbs_options(trade_zero = "always")
+    ),
     class = "rlang_error"
   )
 })
@@ -1680,6 +1940,85 @@ test_that(".test_cbs tolerates missing standard element columns", {
   expect_true("check" %in% names(result))
 })
 
+test_that(".test_cbs handles empty input, multi_type, and fallback keys", {
+  empty_in <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    item_cbs = character(),
+    item_cbs_code = double(),
+    element = character(),
+    value = double()
+  )
+  empty_res <- whep:::.test_cbs(empty_in)
+  expect_equal(nrow(empty_res), 0L)
+  expect_true(all(
+    c(
+      "domestic_supply",
+      "production",
+      "food",
+      "feed",
+      "ds_destinies",
+      "balance",
+      "balance2",
+      "multi_type",
+      "destiny_replacement",
+      "check"
+    ) %in%
+      names(empty_res)
+  ))
+
+  # Multi-type item (328 = Primary_area in primary_double) vs Single item,
+  # plus double item_cbs_code and factor element column.
+  mixed <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs,         ~item_cbs_code, ~element,          ~value,
+    2017L, "ESP-1800-2025", "Seed cotton",     328,            "production",      100,
+    2017L, "ESP-1800-2025", "Seed cotton",     328,            "domestic_supply", 100,
+    2017L, "ESP-1800-2025", "Palmkernel Cake", 2595,           "import",          500,
+    2017L, "ESP-1800-2025", "Palmkernel Cake", 2595,           "domestic_supply", 500,
+    2017L, "ESP-1800-2025", "Palmkernel Cake", 2595,           "food",            10
+  ) |>
+    dplyr::mutate(element = factor(.data$element))
+  res_mix <- whep:::.test_cbs(mixed) |>
+    tibble::as_tibble() |>
+    dplyr::arrange(.data$item_cbs_code)
+
+  expect_equal(res_mix$multi_type, c("Primary_area", "Single"))
+  expect_equal(res_mix$destiny_replacement, c("none", "default_prone"))
+  expect_equal(res_mix$check, c(TRUE, FALSE))
+
+  # Two distinct area labels sharing one code must not collapse into one row.
+  split_lbl <- tibble::tribble(
+    ~year, ~area,     ~area_code, ~item_cbs, ~item_cbs_code, ~element,     ~value,
+    2017L, "Spain A", 203L,       "Wheat",   2511,           "production", 100,
+    2017L, "Spain B", 203L,       "Wheat",   2511,           "production", 200
+  )
+  res_split <- whep:::.test_cbs(split_lbl)
+  expect_equal(nrow(res_split), 2L)
+  expect_equal(sort(res_split$production), c(100, 200))
+
+  # Duplicate (id_cols, element) rows fall back to dcast with its warning.
+  dup_in <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs, ~item_cbs_code, ~element,     ~value,
+    2017L, "ESP-1800-2025", "Wheat",   2511,           "production", 100,
+    2017L, "ESP-1800-2025", "Wheat",   2511,           "production", 50
+  )
+  expect_warning(
+    res_dup <- whep:::.test_cbs(dup_in),
+    "defaulting to length"
+  )
+  expect_equal(res_dup$production, 2)
+
+  # NA key + non-standard element fall back cleanly without dropping rows.
+  na_in <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs, ~item_cbs_code, ~element,       ~value,
+    2017L, NA_character_,   "Wheat",   2511,           "production",   40,
+    2017L, "ESP-1800-2025", "Wheat",   2511,           "custom_elem",  15
+  )
+  res_na <- whep:::.test_cbs(na_in)
+  expect_equal(nrow(res_na), 2L)
+  expect_true("custom_elem" %in% names(res_na))
+})
+
 
 # -- .untest_cbs ---------------------------------------------------------------
 
@@ -1966,7 +2305,10 @@ test_that("'redistribute' does not duplicate mass on an NA destiny (#179)", {
 
 test_that("build_commodity_balances validates unmatched_processing", {
   expect_error(
-    build_commodity_balances(example = TRUE, unmatched_processing = "food"),
+    build_commodity_balances(
+      example = TRUE,
+      options = cbs_options(unmatched_processing = "food")
+    ),
     class = "rlang_error"
   )
   expect_warning(
@@ -1981,7 +2323,7 @@ test_that("build_commodity_balances validates unmatched_processing", {
         value = c(1, 2),
         source = "FAOSTAT_trade"
       ),
-      unmatched_processing = "redistribute"
+      options = cbs_options(unmatched_processing = "redistribute")
     ),
     "ignored"
   )
@@ -2881,18 +3223,10 @@ test_that(".resolve_hist_trade_polities keys on the reported year, not today", {
 })
 
 test_that(".resolve_hist_trade_polities drops pre-range aggregate rows", {
-  # Scoped to the explicit fold. WHEP now models the reporting members of
-  # bucket 999 in their own right (#459), so there is no Rest-of-World fold
-  # by default; what this pins is the fold behaviour itself, which still has
-  # to work for anyone reproducing a published-before number.
-  withr::local_options(whep.unfold_rest_of_world = "none")
-  # Guadeloupe and Martinique are folded into the ROW bucket, whose only polity
-  # ROW-1850-2025 is of type "aggregate". .add_polity_columns_dt refuses to
-  # extend aggregate reporting areas outside their range, so an 1830 figure has
-  # no polity and must be dropped rather than back-filled into ROW. That is the
-  # 64 rows / 1,722,000 t the year-aware lookup removes from the feed.
+  # ROW-1850-2025 (area 999) is an aggregate polity starting in 1850:
+  # .add_polity_columns_dt refuses to extend aggregates outside their range.
   resolved <- whep:::.resolve_hist_trade_polities(data.table::data.table(
-    iso3c = c("GLP", "GLP"),
+    iso3c = c("ROW", "ROW"),
     year = c(1830L, 1900L),
     value = 1
   ))
@@ -2930,15 +3264,16 @@ test_that("a promoted member's pre-1850 trade resolves instead of dropping", {
     )
   )
   expect_equal(resolved$area_code, c(87L, 135L, 87L))
-  # And a year before even the member's own period still drops, so this is not
-  # a licence to back-fill: `GLP-1816-2025` starts in 1816.
+  # And a year before even the member's own period drops to NA, so this is not
+  # a licence to back-fill: `GLP-1816-2025` starts in 1816, and Pakistan had no
+  # polity in 1920.
   early <- whep:::.resolve_hist_trade_polities(data.table::data.table(
-    iso3c = "GLP",
-    year = 1700L,
+    iso3c = c("GLP", "PAK"),
+    year = c(1700L, 1920L),
     value = 1
   ))
-  expect_equal(early$polity_code, "GLP-1816-2025")
-  expect_equal(early$area_code, 87L)
+  expect_true(all(is.na(early$polity_code)))
+  expect_true(all(is.na(early$area_code)))
 })
 
 test_that(".resolve_hist_trade_polities leaves unknown iso3 labels unresolved", {
@@ -2956,23 +3291,14 @@ test_that(".resolve_hist_trade_polities leaves unknown iso3 labels unresolved", 
   expect_false(is.na(resolved$polity_code[2]))
 })
 
-test_that("an ISO3 naming two areas resolves to the canonical one", {
-  # Issue whep#719, the same defect as whep#586 and whep#718. The ISO3 bridge
-  # used to be built here by taking the first row of each ISO3, and the area
-  # lookup orders by `area_code`, so `ETH` entered as the LOWEST code: 62, the
-  # "Ethiopia PDR" entity dissolved in 1993, rather than 238, plain
-  # "Ethiopia". Two things followed. The label came out "Ethiopia PDR" on an
-  # `area_code` whose own name is "Ethiopia", in every year including 2015;
-  # and because the polity resolution is year-aware on the code it is handed,
-  # a 2015 row resolved to `ETH-1952-1993` -- a polity that had ended 22
-  # years earlier.
+test_that("an ISO3 naming two areas resolves year-aware across Ethiopia's split", {
   resolved <- whep:::.resolve_hist_trade_polities(data.table::data.table(
     iso3c = c("ETH", "ETH"),
     year = c(1980L, 2015L),
     value = 1
   ))
 
-  expect_equal(resolved$area_code, c(238L, 238L))
+  expect_equal(resolved$area_code, c(62L, 238L))
   expect_equal(resolved$polity_code, c("ETH-1952-1993", "ETH-1993-2025"))
   expect_false(any(resolved$area == "Ethiopia PDR"))
 })
@@ -3480,7 +3806,7 @@ test_that("two labels for one code collapse to one observation", {
 
 test_that("a second area label does not double the historical skeleton", {
   # The whep#563 shape, and the one that multiplies rows rather than only
-  # mislabelling them: `.cbs_complete_year_nesting_dt()` crosses its id_cols
+  # mislabelling them: `.complete_year_nesting_dt()` crosses its id_cols
   # with the year axis, so a code with two labels used to get two full year
   # skeletons -- 154 rows over 77 keys, every value counted twice.
   result <- whep:::.cbs_extend_historical(
@@ -4366,7 +4692,10 @@ test_that("share_overflow rejects an unknown method", {
 
 test_that("build_commodity_balances validates share_overflow", {
   expect_error(
-    build_commodity_balances(example = TRUE, share_overflow = "renormalise"),
+    build_commodity_balances(
+      example = TRUE,
+      options = cbs_options(share_overflow = "renormalise")
+    ),
     class = "rlang_error"
   )
   expect_warning(
@@ -4381,7 +4710,7 @@ test_that("build_commodity_balances validates share_overflow", {
         value = c(1, 2),
         source = "FAOSTAT_trade"
       ),
-      share_overflow = "clamp"
+      options = cbs_options(share_overflow = "clamp")
     ),
     "ignored"
   )
@@ -5607,7 +5936,10 @@ test_that("a share of exactly one is not an overflow", {
 
 test_that("build_commodity_balances validates export_share_overflow", {
   expect_error(
-    build_commodity_balances(example = TRUE, export_share_overflow = "clamp"),
+    build_commodity_balances(
+      example = TRUE,
+      options = cbs_options(export_share_overflow = "clamp")
+    ),
     class = "rlang_error"
   )
 })
@@ -5834,7 +6166,10 @@ test_that("export_share_basis rejects an unknown basis", {
 
 test_that("build_commodity_balances validates export_share_basis", {
   expect_error(
-    build_commodity_balances(example = TRUE, export_share_basis = "world"),
+    build_commodity_balances(
+      example = TRUE,
+      options = cbs_options(export_share_basis = "world")
+    ),
     class = "rlang_error"
   )
 })
@@ -6047,7 +6382,10 @@ test_that("the harvested-area table is keyed on the code, not the label", {
 
 test_that("build_commodity_balances validates seed_backcast", {
   expect_error(
-    build_commodity_balances(example = TRUE, seed_backcast = "production"),
+    build_commodity_balances(
+      example = TRUE,
+      options = cbs_options(seed_backcast = "production")
+    ),
     class = "rlang_error"
   )
 })
@@ -6078,6 +6416,933 @@ test_that("the seed back-cast names its method and its blocked rows", {
 
   expect_message(no_area_1951(), "booked as zero")
   expect_equal(.seed_at(suppressMessages(no_area_1951()), 1951L), 0)
+})
+
+test_that("cbs_options returns a validated options object and rejects raw lists", {
+  opts <- whep::cbs_options()
+  expect_s3_class(opts, "whep_cbs_options")
+  expect_length(opts, 21L)
+  expect_equal(opts$trade_recovery, "byproduct_residual")
+  expect_equal(opts$method_cbs_account, "source")
+  expect_equal(opts$method_balance, "legacy")
+  expect_equal(opts$backcast_method, "legacy")
+  expect_equal(opts$combine_mode, "priority")
+  expect_false(opts$reconcile_mirror)
+  expect_false(opts$include_uncertainty)
+
+  expect_error(
+    whep::build_commodity_balances(example = TRUE, options = list()),
+    class = "whep_cbs_invalid_options"
+  )
+  expect_error(
+    whep::cbs_options(method_balance = "unknown"),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep::cbs_options(backcast_method = "kalman"),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep::cbs_options(combine_mode = "average"),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep::cbs_options(reconcile_mirror = "yes"),
+    "reconcile_mirror"
+  )
+  expect_error(
+    whep::cbs_options(reconcile_mirror = NA),
+    "reconcile_mirror"
+  )
+  expect_error(
+    whep::cbs_options(include_uncertainty = 1),
+    "include_uncertainty"
+  )
+})
+
+test_that(".resolve_hist_trade_polities and .hist_trade_reporter_reference work under un-fold (#680)", {
+  skip_if_not_installed("withr")
+  withr::local_options(whep.unfold_predecessor_bucket = "all")
+
+  resolved <- suppressWarnings(whep:::.resolve_hist_trade_polities(
+    data.table::data.table(
+      iso3c = c("SDN", "SDN", "SSD"),
+      year = c(2011L, 2012L, 2012L),
+      value = c(10, 20, 5)
+    )
+  ))
+  resolved <- resolved[order(resolved$year, resolved$iso3c), ]
+  expect_equal(resolved$area_code, c(206L, 276L, 277L))
+  expect_equal(
+    resolved$polity_code,
+    c("SUD-1956-2011", "SDN-2011-2025", "SSD-2011-2025")
+  )
+
+  fao_trade <- data.table::data.table(
+    year = c(2011L, 2012L, 2012L),
+    area_code = c(206L, 276L, 277L),
+    item_code_trade = c(162L, 162L, 162L),
+    element = c("import", "import", "import"),
+    unit = c("t", "t", "t"),
+    value = c(100, 150, 40)
+  )
+  ref <- suppressWarnings(whep:::.hist_trade_reporter_reference(fao_trade))
+  expect_equal(ref$reporter_max[ref$iso3c == "SDN"], 150)
+  expect_equal(ref$reporter_max[ref$iso3c == "SSD"], 40)
+})
+
+test_that(".hist_trade_reporter_reference handles folded many-to-many bridge keys", {
+  # When a bridge maps one area_code to two ISO3 codes (e.g. a folded bucket
+  # 206 -> SDN + SSD) and that bucket carries more rows than the bridge itself,
+  # merge() must allow the intentional 1-to-2 expansion instead of throwing a
+  # cartesian error.
+  testthat::local_mocked_bindings(
+    .iso3_year_area_bridge = function(...) {
+      tibble::tibble(
+        iso3c = c("SDN", "SSD"),
+        year = c(2010L, 2010L),
+        area_code = c(206L, 206L)
+      )
+    },
+    .package = "whep"
+  )
+  n_items <- 400L
+  fao_trade <- data.table::data.table(
+    year = rep(2010L, n_items),
+    area_code = rep(206L, n_items),
+    item_code_trade = seq_len(n_items),
+    element = rep("import", n_items),
+    unit = rep("t", n_items),
+    value = as.numeric(seq_len(n_items))
+  )
+  ref <- whep:::.hist_trade_reporter_reference(fao_trade)
+  expect_equal(nrow(ref), 2L * n_items)
+  expect_setequal(unique(ref$iso3c), c("SDN", "SSD"))
+  expect_equal(
+    ref[iso3c == "SDN"][order(item_code_trade)]$reporter_max,
+    as.numeric(seq_len(n_items))
+  )
+  expect_equal(
+    ref[iso3c == "SSD"][order(item_code_trade)]$reporter_max,
+    as.numeric(seq_len(n_items))
+  )
+})
+
+test_that(".cbs_final_balance Stone-Byron preserves official exports and closes balance", {
+  cbs_raw7 <- tibble::tribble(
+    ~year, ~polity_code,    ~area,   ~item_cbs, ~item_cbs_code, ~element,          ~value, ~source,           ~fao_flag,
+    2012L, "ESP-1800-2025", "Spain", "Wheat",   2511L,          "production",      1000,   "FAOSTAT_prod",    "A",
+    2012L, "ESP-1800-2025", "Spain", "Wheat",   2511L,          "import",          200,    "FAOSTAT_trade",   "A",
+    2012L, "ESP-1800-2025", "Spain", "Wheat",   2511L,          "export",          300,    "FAOSTAT_trade",   "A",
+    2012L, "ESP-1800-2025", "Spain", "Wheat",   2511L,          "food",            800,    "FAOSTAT_FBS_New", "I",
+    2012L, "ESP-1800-2025", "Spain", "Wheat",   2511L,          "other_uses",      250,    "FAOSTAT_FBS_New", "I",
+    2012L, "ESP-1800-2025", "Spain", "Wheat",   2511L,          "domestic_supply", 1050,   "FAOSTAT_FBS_New", "I",
+    2012L, "ESP-1800-2025", "Spain", "Wheat",   2511L,          "stock_variation", 0,      "FAOSTAT_FBS_New", "I"
+  )
+
+  leg <- whep:::.cbs_final_balance(
+    cbs_raw7,
+    years = 2012L,
+    method_balance = "legacy"
+  )
+  sbd <- whep:::.cbs_final_balance(
+    cbs_raw7,
+    years = 2012L,
+    method_balance = "stone_byron_discrepancy"
+  )
+  sbe <- whep:::.cbs_final_balance(
+    cbs_raw7,
+    years = 2012L,
+    method_balance = "stone_byron_exact"
+  )
+
+  # Legacy cuts official "A" export from 300 down to 150 to absorb the 150 t gap.
+  leg_exp <- leg$value[leg$element == "export"]
+  sbd_exp <- sbd$value[sbd$element == "export"]
+  sbe_exp <- sbe$value[sbe$element == "export"]
+  expect_equal(leg_exp, 150)
+  expect_gt(sbd_exp, 290)
+  expect_gt(sbe_exp, 290)
+  expect_lt(abs(sbd_exp - 300), abs(leg_exp - 300))
+
+  # Stone-Byron never fabricates absent elements (seed, processing_primary).
+  expect_false(any(c("seed", "processing_primary", "feed") %in% sbd$element))
+  expect_false(any(c("seed", "processing_primary", "feed") %in% sbe$element))
+
+  # Both Stone-Byron closures record method_balance and satisfy accounting balance.
+  expect_true(all(sbd$method_balance == "stone_byron_discrepancy"))
+  expect_true(all(sbe$method_balance == "stone_byron_exact"))
+  expect_true("balance_discrepancy" %in% sbd$element)
+  expect_false(is.na(sbd$value[sbd$element == "balance_discrepancy"]))
+
+  bal_sbd <- whep:::.pivot_cbs_wide(sbd) |>
+    whep:::.ensure_wide_cbs_destinies() |>
+    whep::check_supply_use_balance()
+  bal_sbe <- whep:::.pivot_cbs_wide(sbe) |>
+    whep:::.ensure_wide_cbs_destinies() |>
+    whep::check_supply_use_balance()
+  expect_true(all(bal_sbd$accounting_balanced))
+  expect_true(all(bal_sbe$accounting_balanced))
+  expect_true(all(bal_sbe$balanced))
+  expect_equal(bal_sbe$balance_discrepancy, 0, tolerance = 1e-9)
+})
+
+test_that(".cbs_reconcile_stone_byron handles empty input, default destiny, and infeasibility", {
+  empty_in <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    item_cbs_code = integer(),
+    element = character(),
+    value = numeric(),
+    source = character(),
+    fao_flag = character()
+  )
+  empty_out <- whep:::.cbs_reconcile_stone_byron(
+    empty_in,
+    method_balance = "stone_byron_discrepancy"
+  )
+  expect_equal(nrow(empty_out), 0L)
+  expect_true("method_balance" %in% names(empty_out))
+  expect_equal(attr(empty_out, "balance_reconciliation")$n_rows, 0L)
+
+  # A supply-only row for an item with default_destiny seeds that destiny
+  # rather than zeroing production.
+  food_code <- as.integer(
+    whep::items_full$item_cbs_code[
+      which(whep::items_full$default_destiny == "Food")[[1L]]
+    ]
+  )
+  sup_only <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element,     ~value, ~source,        ~fao_flag,
+    2012L, "ESP-1800-2025", food_code,      "production", 500,    "FAOSTAT_prod", "A"
+  )
+  seeded <- whep:::.cbs_reconcile_stone_byron(
+    sup_only,
+    method_balance = "stone_byron_exact"
+  )
+  expect_equal(
+    seeded$value[seeded$element == "production"],
+    500,
+    tolerance = 1e-6
+  )
+  expect_equal(seeded$value[seeded$element == "food"], 500, tolerance = 1e-6)
+  expect_equal(
+    seeded$source[seeded$element == "food"],
+    "WHEP_default_destiny"
+  )
+
+  # An impossible exact closure (only use > 0 and positive RHS residual) warns loudly.
+  infeas <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element,    ~value, ~source,           ~fao_flag,
+    2012L, "ESP-1800-2025", 2511L,          "food",      100,    "FAOSTAT_FBS_New", "I",
+    2012L, "ESP-1800-2025", 2511L,          "residuals", 50,     "FAOSTAT_FBS_New", "I"
+  )
+  expect_warning(
+    whep:::.cbs_reconcile_stone_byron(
+      infeas,
+      method_balance = "stone_byron_exact"
+    ),
+    class = "whep_cbs_reconcile_infeasible"
+  )
+})
+
+test_that("build_commodity_balances wires Stone-Byron and include_uncertainty on .fixed_data", {
+  fixed <- tibble::tribble(
+    ~year, ~area,   ~area_code, ~item_cbs, ~item_cbs_code, ~element,          ~value, ~source,           ~fao_flag,
+    2012L, "Spain", 203L,       "Wheat",   2511L,          "production",      1000,   "FAOSTAT_prod",    "A",
+    2012L, "Spain", 203L,       "Wheat",   2511L,          "import",          100,    "FAOSTAT_trade",   "A",
+    2012L, "Spain", 203L,       "Wheat",   2511L,          "export",          200,    "FAOSTAT_trade",   "A",
+    2012L, "Spain", 203L,       "Wheat",   2511L,          "food",            750,    "FAOSTAT_FBS_New", "I",
+    2012L, "Spain", 203L,       "Wheat",   2511L,          "domestic_supply", 750,    "FAOSTAT_FBS_New", "I",
+    2012L, "Spain", 203L,       "Wheat",   2511L,          "stock_variation", 150,    "FAOSTAT_FBS_New", "I"
+  )
+  attr(fixed, "source_accounts") <- tibble::tribble(
+    ~year, ~reporting_polity_code, ~item_cbs_code, ~element,    ~value, ~source,           ~fao_flag,
+    2012L, "ESP-1800-2025",        2511L,          "losses",    40,     "FAOSTAT_FBS_New", "I",
+    2012L, "ESP-1800-2025",        2511L,          "residuals", -10,    "FAOSTAT_FBS_New", "I"
+  )
+
+  leg <- whep::build_commodity_balances(.fixed_data = fixed)
+  expect_false("method_balance" %in% names(leg))
+  expect_false("value_sd_log" %in% names(leg))
+
+  sbd <- whep::build_commodity_balances(
+    .fixed_data = fixed,
+    options = whep::cbs_options(
+      method_balance = "stone_byron_discrepancy",
+      include_uncertainty = TRUE
+    )
+  )
+  sbe <- whep::build_commodity_balances(
+    .fixed_data = fixed,
+    options = whep::cbs_options(method_balance = "stone_byron_exact")
+  )
+
+  # Unobserved stock stays NA (never invented) while accounting closes cleanly.
+  unobs_sbd <- sbd$element == "stock_variation"
+  expect_true(all(is.na(sbd$value[unobs_sbd])))
+  expect_equal(sbd$source[unobs_sbd], "unobserved_stock")
+  expect_true(all(is.na(sbe$value[sbe$element == "stock_variation"])))
+
+  bal_sbd <- whep:::.pivot_cbs_wide(sbd) |>
+    whep:::.ensure_wide_cbs_destinies() |>
+    whep::check_supply_use_balance()
+  bal_sbe <- whep:::.pivot_cbs_wide(sbe) |>
+    whep:::.ensure_wide_cbs_destinies() |>
+    whep::check_supply_use_balance()
+  expect_true(all(bal_sbd$accounting_balanced))
+  expect_true(all(bal_sbe$accounting_balanced))
+  expect_equal(bal_sbe$balance_discrepancy, 0, tolerance = 1e-8)
+
+  # Uncertainty columns obey Policy 8 contracts.
+  expect_true(all(
+    c("imputation_status", "value_sd_log", "value_lower", "value_upper") %in%
+      names(sbd)
+  ))
+  pos <- is.finite(sbd$value) &
+    sbd$value > 0 &
+    !sbd$element %in% c("residuals", "balance_discrepancy")
+  expect_true(all(sbd$value_lower[pos] <= sbd$value[pos]))
+  expect_true(all(sbd$value[pos] <= sbd$value_upper[pos]))
+  expect_equal(sbd$imputation_status[unobs_sbd], "missing")
+  expect_true(is.na(sbd$value_sd_log[unobs_sbd]))
+
+  # Non-.fixed_data options still warn when .fixed_data is supplied.
+  expect_warning(
+    whep::build_commodity_balances(
+      .fixed_data = fixed,
+      options = whep::cbs_options(combine_mode = "precision")
+    ),
+    "combine_mode"
+  )
+  expect_warning(
+    whep::build_commodity_balances(
+      .fixed_data = fixed,
+      options = whep::cbs_options(backcast_method = "ssm_proxy")
+    ),
+    "backcast_method"
+  )
+  expect_warning(
+    whep::build_commodity_balances(
+      .fixed_data = fixed,
+      options = whep::cbs_options(reconcile_mirror = TRUE)
+    ),
+    "reconcile_mirror"
+  )
+})
+
+test_that("build_commodity_balances wires combine_mode, backcast_method, and reconcile_mirror", {
+  seen <- new.env(parent = emptyenv())
+  seen$combine_mode <- NULL
+  seen$backcast_method <- NULL
+  seen$hist_unc <- NULL
+  seen$bilat_called <- FALSE
+
+  raw_tbl <- tibble::tribble(
+    ~year, ~area,   ~area_code, ~polity_code,    ~item_cbs, ~item_cbs_code, ~element,          ~value, ~source,           ~fao_flag,
+    2012L, "Spain", 203L,       "ESP-1800-2025", "Wheat",   2511L,          "production",      1000,   "FAOSTAT_prod",    "A",
+    2012L, "Spain", 203L,       "ESP-1800-2025", "Wheat",   2511L,          "food",            850,    "FAOSTAT_FBS_New", "I",
+    2012L, "Spain", 203L,       "ESP-1800-2025", "Wheat",   2511L,          "domestic_supply", 850,    "FAOSTAT_FBS_New", "I"
+  )
+  bilat_tbl <- tibble::tribble(
+    ~year, ~polity_code,    ~partner_polity_code, ~item_cbs_code, ~element, ~unit,    ~value, ~fao_flag,
+    2012L, "ESP-1800-2025", "FRA-1919-2025",      2511L,          "export", "tonnes", 100,    "A",
+    2012L, "FRA-1919-2025", "ESP-1800-2025",      2511L,          "import", "tonnes", 120,    "E"
+  )
+
+  testthat::local_mocked_bindings(
+    .cbs_read_inputs = function(...) {
+      list(
+        fbs_new = tibble::tibble(),
+        fbs_old = tibble::tibble(),
+        cbs_crops = tibble::tibble(),
+        cbs_animals = tibble::tibble(),
+        cbs_new = tibble::tibble(),
+        fao_trade = tibble::tibble(
+          year = integer(),
+          area_code = integer(),
+          item_code_trade = integer(),
+          element = character(),
+          unit = character(),
+          value = numeric()
+        ),
+        fishstat_trade = NULL,
+        trade_hist = NULL,
+        residue_feed_kgdm = NULL
+      )
+    },
+    .cbs_combine_sources = function(
+      inputs,
+      combine_mode = "priority",
+      include_uncertainty = FALSE,
+      ...
+    ) {
+      seen$combine_mode <- combine_mode
+      out <- raw_tbl
+      if (identical(combine_mode, "precision")) {
+        out$method_consolidation <- "precision"
+        out$conflict_flag <- out$element == "food"
+        out$value_sd_log <- ifelse(out$element == "production", 0.03, 0.18)
+      }
+      attr(out, "source_accounts") <- tibble::tibble(
+        year = 2012L,
+        polity_code = "ESP-1800-2025",
+        reporting_polity_code = "ESP-1800-2025",
+        item_cbs_code = 2511L,
+        element = "stock_variation",
+        source = "FAOSTAT_FBS_New",
+        value = 0,
+        fao_flag = "A"
+      )
+      out
+    },
+    .cbs_extend_historical = function(
+      cbs_raw0,
+      inputs,
+      years,
+      backcast_method = "legacy",
+      include_uncertainty = FALSE,
+      ...
+    ) {
+      seen$backcast_method <- backcast_method
+      seen$hist_unc <- include_uncertainty
+      out <- cbs_raw0
+      if (isTRUE(include_uncertainty)) {
+        out$imputation_status <- "observed"
+        out$value_sd_log <- 0.15
+        out$value_lower <- out$value * 0.8
+        out$value_upper <- out$value * 1.2
+      }
+      out
+    },
+    .cbs_read_bilateral_trade = function(years, silk_basis) {
+      seen$bilat_called <- TRUE
+      bilat_tbl
+    },
+    .cbs_all_trade = function(...) tibble::tibble(),
+    .package = "whep"
+  )
+
+  res <- suppressMessages(whep::build_commodity_balances(
+    primary_all = tibble::tibble(),
+    start_year = 2012L,
+    end_year = 2012L,
+    options = whep::cbs_options(
+      combine_mode = "precision",
+      backcast_method = "ssm_proxy",
+      reconcile_mirror = TRUE,
+      method_balance = "stone_byron_discrepancy",
+      include_uncertainty = TRUE
+    )
+  ))
+
+  expect_identical(seen$combine_mode, "precision")
+  expect_identical(seen$backcast_method, "ssm_proxy")
+  expect_true(seen$hist_unc)
+  expect_true(seen$bilat_called)
+
+  expect_true(all(res$method_consolidation == "precision"))
+  expect_true(all(res$method_balance == "stone_byron_discrepancy"))
+  expect_true(res$conflict_flag[
+    res$reporting_polity_code == "ESP-1800-2025" & res$element == "food"
+  ])
+  # Precision-pooled value_sd_log (0.18 on food) survived .cbs_extend_historical()
+  # overwriting post-1960 rows with 0.15.
+  expect_equal(
+    res$value_sd_log[
+      res$reporting_polity_code == "ESP-1800-2025" & res$element == "food"
+    ],
+    0.18
+  )
+  expect_s3_class(attr(res, "trade_mirror_summary"), "tbl_df")
+  expect_gt(nrow(attr(res, "trade_mirror_summary")), 0L)
+  expect_true(
+    "export" %in%
+      res$element[
+        res$reporting_polity_code == "ESP-1800-2025"
+      ]
+  )
+
+  bal <- whep:::.pivot_cbs_wide(res) |>
+    whep:::.ensure_wide_cbs_destinies() |>
+    whep::check_supply_use_balance()
+  expect_true(all(bal$accounting_balanced))
+})
+
+test_that(".fix_cbs aborts on direct reconcile_mirror = TRUE with unilateral trade", {
+  df <- tibble::tribble(
+    ~year, ~polity_code,    ~area,   ~item_cbs, ~item_cbs_code, ~element,          ~value, ~source,           ~fao_flag,
+    2012L, "ESP-1800-2025", "Spain", "Wheat",   2511L,          "production",      1000,   "FAOSTAT_prod",    "A",
+    2012L, "ESP-1800-2025", "Spain", "Wheat",   2511L,          "food",            900,    "FAOSTAT_FBS_New", "I",
+    2012L, "ESP-1800-2025", "Spain", "Wheat",   2511L,          "domestic_supply", 900,    "FAOSTAT_FBS_New", "I"
+  )
+  attr(df, ".years") <- 2012L
+  attr(df, ".fao_trade") <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value, ~source,
+    2012L, "ESP-1800-2025", 2511L,          "export", 100,    "FAOSTAT_trade"
+  )
+  expect_error(
+    suppressMessages(whep:::.fix_cbs(df, reconcile_mirror = TRUE)),
+    "partner_polity_code"
+  )
+})
+
+test_that(".cbs_reconcile_stone_byron applies unc_lookup across polity_code and reporting_polity_code", {
+  # build_commodity_balances() passes reporting_polity_code after
+  # .format_cbs_output(), whereas .cbs_park_unc_lookup() keys unc_lookup on
+  # polity_code. Stone-Byron must match across those two column names rather
+  # than silently dropping propagated value_sd_log priors.
+  df_rep <- tibble::tribble(
+    ~year, ~polity_code,    ~reporting_polity_code, ~item_cbs_code, ~element,     ~value, ~source,           ~fao_flag,
+    2012L, "ESP-1800-2025", "ESP-1800-2025",          2511L,          "production", 1000,   "FAOSTAT_prod",    "A",
+    2012L, "ESP-1800-2025", "ESP-1800-2025",          2511L,          "food",        900,   "FAOSTAT_FBS_New", "I"
+  )
+  unc_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element,     ~value_sd_log,
+    2012L, "ESP-1800-2025", 2511L,          "production", 0.80,
+    2012L, "ESP-1800-2025", 2511L,          "food",       0.001
+  )
+
+  no_unc <- whep:::.cbs_reconcile_stone_byron(
+    df_rep,
+    method_balance = "stone_byron_exact",
+    unc_lookup = NULL
+  )
+  with_unc <- whep:::.cbs_reconcile_stone_byron(
+    df_rep,
+    method_balance = "stone_byron_exact",
+    unc_lookup = unc_pol
+  )
+
+  # Without unc_lookup, official "A" production dominates and food rises near 998.
+  expect_gt(no_unc$value[no_unc$element == "food"], 990)
+  # With tight food SD (0.001) and loose production SD (0.80), production absorbs
+  # the imbalance and drops to ~900 while food stays anchored at ~900.
+  expect_lt(with_unc$value[with_unc$element == "production"], 905)
+  expect_lt(with_unc$value[with_unc$element == "food"], 905)
+
+  # Reverse direction: df keyed on polity_code, unc_lookup on reporting_polity_code.
+  df_pol <- dplyr::select(df_rep, -"reporting_polity_code")
+  unc_rep <- dplyr::rename(unc_pol, reporting_polity_code = "polity_code")
+  rev_unc <- whep:::.cbs_reconcile_stone_byron(
+    df_pol,
+    method_balance = "stone_byron_exact",
+    unc_lookup = unc_rep
+  )
+  expect_equal(
+    rev_unc$value[rev_unc$element == "production"],
+    with_unc$value[with_unc$element == "production"],
+    tolerance = 1e-8
+  )
+})
+
+test_that(".cbs_reconcile_stone_byron accounts for stock_variation and avoids duplicating zero destinies", {
+  food_code <- as.integer(
+    whep::items_full$item_cbs_code[
+      which(whep::items_full$default_destiny == "Food")[[1L]]
+    ]
+  )
+
+  # 1. Production fully booked as stock addition is already balanced: must NOT
+  # fabricate a default destiny row or move official production/stock values.
+  stock_add <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element,          ~value, ~source,           ~fao_flag,
+    2012L, "ESP-1800-2025", food_code,      "production",      500,    "FAOSTAT_prod",    "A",
+    2012L, "ESP-1800-2025", food_code,      "stock_variation", 500,    "FAOSTAT_FBS_New", "A"
+  )
+  r_add <- whep:::.cbs_reconcile_stone_byron(
+    stock_add,
+    method_balance = "stone_byron_discrepancy"
+  )
+  expect_false("food" %in% r_add$element)
+  expect_equal(
+    r_add$value[r_add$element == "production"],
+    500,
+    tolerance = 1e-8
+  )
+  expect_equal(
+    r_add$value[r_add$element == "stock_variation"],
+    500,
+    tolerance = 1e-8
+  )
+  expect_equal(
+    r_add$value[r_add$element == "balance_discrepancy"],
+    0,
+    tolerance = 1e-8
+  )
+
+  # 1b. Production fully explained by a source residual is also balanced: must
+  # not fabricate a default destiny row.
+  res_bal <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element,     ~value, ~source,           ~fao_flag,
+    2012L, "ESP-1800-2025", food_code,      "production", 500,    "FAOSTAT_prod",    "A",
+    2012L, "ESP-1800-2025", food_code,      "residuals",  500,    "FAOSTAT_FBS_New", "I"
+  )
+  r_res <- whep:::.cbs_reconcile_stone_byron(
+    res_bal,
+    method_balance = "stone_byron_discrepancy"
+  )
+  expect_false("food" %in% r_res$element)
+  expect_equal(
+    r_res$value[r_res$element == "production"],
+    500,
+    tolerance = 1e-8
+  )
+  expect_equal(
+    r_res$value[r_res$element == "balance_discrepancy"],
+    0,
+    tolerance = 1e-8
+  )
+
+  # 2. Pure stock withdrawal supplies domestic use: seed default destiny at 300.
+  stock_draw <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element,          ~value, ~source,           ~fao_flag,
+    2012L, "ESP-1800-2025", food_code,      "production",      0,      "FAOSTAT_prod",    "A",
+    2012L, "ESP-1800-2025", food_code,      "stock_variation", -300,   "FAOSTAT_FBS_New", "A"
+  )
+  r_draw <- whep:::.cbs_reconcile_stone_byron(
+    stock_draw,
+    method_balance = "stone_byron_exact"
+  )
+  expect_equal(r_draw$value[r_draw$element == "food"], 300, tolerance = 1e-6)
+  expect_equal(
+    r_draw$source[r_draw$element == "food"],
+    "WHEP_default_destiny"
+  )
+
+  # 3. Existing explicit zero row for the item's default destiny must never be
+  # duplicated (which crashes .pivot_cbs_wide()) or overwritten with fabricated
+  # provenance.
+  zero_food <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element,     ~value, ~source,           ~fao_flag,
+    2012L, "ESP-1800-2025", food_code,      "production", 500,    "FAOSTAT_prod",    "A",
+    2012L, "ESP-1800-2025", food_code,      "food",       0,      "FAOSTAT_FBS_New", "I"
+  )
+  for (mb in c("stone_byron_discrepancy", "stone_byron_exact")) {
+    r_zero <- whep:::.cbs_reconcile_stone_byron(zero_food, method_balance = mb)
+    expect_equal(
+      anyDuplicated(r_zero[, c(
+        "year",
+        "polity_code",
+        "item_cbs_code",
+        "element"
+      )]),
+      0L
+    )
+    expect_no_error(wide_z <- whep:::.pivot_cbs_wide(r_zero))
+    bal_z <- wide_z |>
+      whep:::.ensure_wide_cbs_destinies() |>
+      whep::check_supply_use_balance()
+    expect_true(all(bal_z$accounting_balanced))
+  }
+})
+
+test_that("build_commodity_balances wires backcast_method and Stone-Byron end-to-end with Policy 8 invariance", {
+  empty_src <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    item_cbs = character(),
+    item_cbs_code = integer(),
+    element = character(),
+    unit = character(),
+    value = numeric(),
+    fao_flag = character()
+  )
+  fbs_old <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs,           ~item_cbs_code, ~element,          ~unit,    ~value, ~fao_flag,
+    1961L, "ESP-1800-2025", "Wheat and products", 2511L,         "production",      "tonnes", 4000,   "A",
+    1961L, "ESP-1800-2025", "Wheat and products", 2511L,         "import",          "tonnes",  200,   "A",
+    1961L, "ESP-1800-2025", "Wheat and products", 2511L,         "export",          "tonnes",  100,   "A",
+    1961L, "ESP-1800-2025", "Wheat and products", 2511L,         "stock_variation", "tonnes",  -50,   "E",
+    1961L, "ESP-1800-2025", "Wheat and products", 2511L,         "food",            "tonnes", 3000,   "I",
+    1961L, "ESP-1800-2025", "Wheat and products", 2511L,         "feed",            "tonnes",  800,   "I",
+    1961L, "ESP-1800-2025", "Wheat and products", 2511L,         "seed",            "tonnes",  200,   "I",
+    1961L, "ESP-1800-2025", "Wheat and products", 2511L,         "losses",          "tonnes",  100,   "I",
+    1961L, "ESP-1800-2025", "Wheat and products", 2511L,         "domestic_supply", "tonnes", 4100,   "I",
+    1962L, "ESP-1800-2025", "Wheat and products", 2511L,         "production",      "tonnes", 4200,   "A",
+    1962L, "ESP-1800-2025", "Wheat and products", 2511L,         "import",          "tonnes",  150,   "A",
+    1962L, "ESP-1800-2025", "Wheat and products", 2511L,         "export",          "tonnes",  120,   "A",
+    1962L, "ESP-1800-2025", "Wheat and products", 2511L,         "food",            "tonnes", 3050,   "I",
+    1962L, "ESP-1800-2025", "Wheat and products", 2511L,         "feed",            "tonnes",  850,   "I",
+    1962L, "ESP-1800-2025", "Wheat and products", 2511L,         "seed",            "tonnes",  210,   "I",
+    1962L, "ESP-1800-2025", "Wheat and products", 2511L,         "losses",          "tonnes",  120,   "I",
+    1962L, "ESP-1800-2025", "Wheat and products", 2511L,         "domestic_supply", "tonnes", 4230,   "I",
+    1961L, "FRA-1919-2025", "Wheat and products", 2511L,         "production",      "tonnes", 9000,   "A",
+    1961L, "FRA-1919-2025", "Wheat and products", 2511L,         "export",          "tonnes", 1000,   "A",
+    1961L, "FRA-1919-2025", "Wheat and products", 2511L,         "food",            "tonnes", 5000,   "I",
+    1961L, "FRA-1919-2025", "Wheat and products", 2511L,         "feed",            "tonnes", 2500,   "I",
+    1961L, "FRA-1919-2025", "Wheat and products", 2511L,         "seed",            "tonnes",  500,   "I",
+    1961L, "FRA-1919-2025", "Wheat and products", 2511L,         "domestic_supply", "tonnes", 8000,   "I",
+    1962L, "FRA-1919-2025", "Wheat and products", 2511L,         "production",      "tonnes", 9500,   "A",
+    1962L, "FRA-1919-2025", "Wheat and products", 2511L,         "export",          "tonnes", 1200,   "A",
+    1962L, "FRA-1919-2025", "Wheat and products", 2511L,         "food",            "tonnes", 5200,   "I",
+    1962L, "FRA-1919-2025", "Wheat and products", 2511L,         "feed",            "tonnes", 2600,   "I",
+    1962L, "FRA-1919-2025", "Wheat and products", 2511L,         "seed",            "tonnes",  500,   "I",
+    1962L, "FRA-1919-2025", "Wheat and products", 2511L,         "domestic_supply", "tonnes", 8300,   "I"
+  )
+  primary_cbs <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs,           ~item_cbs_code, ~element,     ~unit,    ~value, ~fao_flag,
+    1958L, "ESP-1800-2025", "Wheat and products", 2511L,         "production", "tonnes", 3700,   "A",
+    1959L, "ESP-1800-2025", "Wheat and products", 2511L,         "production", "tonnes", 3800,   "A",
+    1960L, "ESP-1800-2025", "Wheat and products", 2511L,         "production", "tonnes", 3900,   "A",
+    1961L, "ESP-1800-2025", "Wheat and products", 2511L,         "production", "tonnes", 4000,   "A",
+    1962L, "ESP-1800-2025", "Wheat and products", 2511L,         "production", "tonnes", 4200,   "A",
+    1958L, "FRA-1919-2025", "Wheat and products", 2511L,         "production", "tonnes", 8200,   "A",
+    1959L, "FRA-1919-2025", "Wheat and products", 2511L,         "production", "tonnes", 8500,   "A",
+    1960L, "FRA-1919-2025", "Wheat and products", 2511L,         "production", "tonnes", 8700,   "A",
+    1961L, "FRA-1919-2025", "Wheat and products", 2511L,         "production", "tonnes", 9000,   "A",
+    1962L, "FRA-1919-2025", "Wheat and products", 2511L,         "production", "tonnes", 9500,   "A"
+  )
+  fake_inputs <- list(
+    fbs_new = empty_src,
+    fbs_old = fbs_old,
+    cbs_animals = tibble::tribble(
+      ~year, ~polity_code,    ~item_cbs,           ~item_cbs_code, ~element, ~unit,    ~value, ~fao_flag,
+      1961L, "ESP-1800-2025", "Wheat and products", 2511L,         "feed",   "tonnes",  820,   "E"
+    ),
+    cbs_crops = tibble::tribble(
+      ~year, ~polity_code,    ~item_cbs,           ~item_cbs_code, ~element, ~unit,    ~value, ~fao_flag,
+      1961L, "ESP-1800-2025", "Wheat and products", 2511L,         "feed",   "tonnes",  780,   "I"
+    ),
+    cbs_new = empty_src,
+    fao_trade = tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      item_code_trade = integer(),
+      element = character(),
+      unit = character(),
+      value = numeric()
+    ),
+    fishstat_trade = NULL,
+    primary_cbs = primary_cbs,
+    primary_cbs_area = tibble::tibble(
+      year = rep(1958:1962, 2L),
+      polity_code = rep(c("ESP-1800-2025", "FRA-1919-2025"), each = 5L),
+      item_cbs = "Wheat and products",
+      item_cbs_code = 2511L,
+      area_ha = c(3700, 3800, 3900, 4000, 4200, 4100, 4250, 4350, 4500, 4750)
+    ),
+    crop_residues = empty_src,
+    residue_backcast = NULL,
+    residue_feed_kgdm = NULL,
+    trade_hist = empty_src,
+    fbs_rebase = NULL,
+    gdp_pop = tibble::tibble(
+      year = rep(1958:1962, 2L),
+      polity_code = rep(c("ESP-1800-2025", "FRA-1919-2025"), each = 5L),
+      pop = c(29.8, 30.1, 30.4, 30.7, 31.1, 44.8, 45.2, 45.7, 46.2, 47.0),
+      gdppc = c(3100, 3200, 3300, 3500, 3700, 6200, 6400, 6800, 7100, 7500)
+    ),
+    land_areas_wide = tibble::tibble(
+      year = rep(1958:1962, 2L),
+      polity_code = rep(c("ESP-1800-2025", "FRA-1919-2025"), each = 5L),
+      Cropland = rep(20, 10L),
+      Pasture = rep(10, 10L),
+      agriland = rep(30, 10L)
+    )
+  )
+  primary_stub <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    item_cbs_code = integer(),
+    live_anim_code = integer(),
+    unit = character(),
+    value = numeric()
+  )
+
+  testthat::local_mocked_bindings(
+    .cbs_read_inputs = function(...) fake_inputs,
+    .get_livestock_trade_totals = function(...) {
+      tibble::tibble(
+        year = integer(),
+        polity_code = character(),
+        item_cbs_code = integer(),
+        import = numeric(),
+        export = numeric()
+      )
+    },
+    .package = "whep"
+  )
+
+  run_cbs <- function(opts, fmt = "long") {
+    suppressMessages(whep::build_commodity_balances(
+      primary_all = primary_stub,
+      start_year = 1958L,
+      end_year = 1962L,
+      format = fmt,
+      options = opts
+    ))
+  }
+
+  # 1. Default legacy parity and lean schema.
+  def <- run_cbs(whep::cbs_options())
+  leg_explicit <- run_cbs(whep::cbs_options(
+    backcast_method = "legacy",
+    method_balance = "legacy",
+    combine_mode = "priority",
+    include_uncertainty = FALSE
+  ))
+  expect_identical(def, leg_explicit)
+  expect_false("method_balance" %in% names(def))
+  expect_false("value_sd_log" %in% names(def))
+
+  # 2. Real backcast_method = "ssm_proxy" moves pre-1961 destinies while leaving
+  # 1961-1962 observations untouched.
+  ssm_leg <- run_cbs(whep::cbs_options(backcast_method = "ssm_proxy"))
+  pre_def <- dplyr::filter(def, .data$year == 1958L, .data$element == "food") |>
+    dplyr::arrange(.data$reporting_polity_code)
+  pre_ssm <- dplyr::filter(
+    ssm_leg,
+    .data$year == 1958L,
+    .data$element == "food"
+  ) |>
+    dplyr::arrange(.data$reporting_polity_code)
+  expect_false(isTRUE(all.equal(pre_def$value, pre_ssm$value)))
+  post_def <- dplyr::filter(def, .data$year >= 1961L) |>
+    dplyr::arrange(
+      .data$year,
+      .data$reporting_polity_code,
+      .data$item_cbs_code,
+      .data$element
+    )
+  post_ssm <- dplyr::filter(ssm_leg, .data$year >= 1961L) |>
+    dplyr::arrange(
+      .data$year,
+      .data$reporting_polity_code,
+      .data$item_cbs_code,
+      .data$element
+    )
+  expect_equal(post_def$value, post_ssm$value)
+
+  # 3. Policy 8 point-estimate invariance: toggling include_uncertainty must
+  # never alter reconciled point values for any combination of options.
+  combos <- list(
+    list(
+      backcast_method = "legacy",
+      method_balance = "stone_byron_discrepancy"
+    ),
+    list(
+      backcast_method = "ssm_proxy",
+      method_balance = "stone_byron_discrepancy"
+    ),
+    list(backcast_method = "ssm_proxy", method_balance = "stone_byron_exact"),
+    list(
+      combine_mode = "precision",
+      backcast_method = "ssm_proxy",
+      method_balance = "stone_byron_discrepancy"
+    )
+  )
+  sort_key <- function(x) {
+    dplyr::arrange(
+      x,
+      .data$year,
+      .data$reporting_polity_code,
+      .data$item_cbs_code,
+      .data$element
+    )
+  }
+  for (cfg in combos) {
+    r_no <- sort_key(run_cbs(do.call(
+      whep::cbs_options,
+      c(cfg, list(include_uncertainty = FALSE))
+    )))
+    r_yes <- sort_key(run_cbs(do.call(
+      whep::cbs_options,
+      c(cfg, list(include_uncertainty = TRUE))
+    )))
+    expect_equal(r_no$value, r_yes$value, tolerance = 0)
+    expect_true(all(
+      c("imputation_status", "value_sd_log", "value_lower", "value_upper") %in%
+        names(r_yes)
+    ))
+    expect_false("value_sd_log" %in% names(r_no))
+  }
+
+  # 4. Under ssm_proxy + Stone-Byron, propagated wide pre-1961 SSM value_sd_log
+  # actually reaches the solver (1958 production stays closer to observed 3700
+  # than if generic 0.25 fallback SDs were used on 1958 food).
+  sbd_ssm <- run_cbs(whep::cbs_options(
+    backcast_method = "ssm_proxy",
+    method_balance = "stone_byron_discrepancy"
+  ))
+  sbe_ssm <- run_cbs(whep::cbs_options(
+    backcast_method = "ssm_proxy",
+    method_balance = "stone_byron_exact"
+  ))
+  # Compare against calling .cbs_reconcile_stone_byron without unc_lookup on
+  # the exact same pre-balance 1958 ESP rows: with wide SSM food SD (~0.64 vs
+  # fallback 0.25), food moves MORE and production moves LESS.
+  sbd_ssm_no_unc <- whep:::.cbs_reconcile_stone_byron(
+    ssm_leg,
+    method_balance = "stone_byron_discrepancy",
+    unc_lookup = NULL
+  )
+  esp58_prod_with <- sbd_ssm$value[
+    sbd_ssm$year == 1958L &
+      sbd_ssm$reporting_polity_code == "ESP-1800-2025" &
+      sbd_ssm$element == "production"
+  ]
+  esp58_prod_without <- sbd_ssm_no_unc$value[
+    sbd_ssm_no_unc$year == 1958L &
+      sbd_ssm_no_unc$reporting_polity_code == "ESP-1800-2025" &
+      sbd_ssm_no_unc$element == "production"
+  ]
+  expect_lt(abs(esp58_prod_with - 3700), abs(esp58_prod_without - 3700))
+
+  # 5. Closure, non-negativity, wide format, and balance_residual compatibility.
+  non_signed <- !sbd_ssm$element %in%
+    c("stock_variation", "residuals", "balance_discrepancy")
+  expect_true(all(sbd_ssm$value[non_signed] >= 0, na.rm = TRUE))
+  expect_true(all(
+    sbe_ssm$value[
+      !sbe_ssm$element %in%
+        c("stock_variation", "residuals", "balance_discrepancy")
+    ] >=
+      0,
+    na.rm = TRUE
+  ))
+
+  bal_sbd <- whep:::.pivot_cbs_wide(sbd_ssm) |>
+    whep:::.ensure_wide_cbs_destinies() |>
+    whep::check_supply_use_balance()
+  bal_sbe <- whep:::.pivot_cbs_wide(sbe_ssm) |>
+    whep:::.ensure_wide_cbs_destinies() |>
+    whep::check_supply_use_balance()
+  expect_true(all(bal_sbd$accounting_balanced))
+  expect_true(all(bal_sbe$accounting_balanced))
+  expect_equal(
+    bal_sbe$balance_discrepancy,
+    rep(0, nrow(bal_sbe)),
+    tolerance = 1e-8
+  )
+
+  wide_sbd <- run_cbs(
+    whep::cbs_options(
+      backcast_method = "ssm_proxy",
+      method_balance = "stone_byron_discrepancy"
+    ),
+    fmt = "wide"
+  )
+  wide_sbe <- run_cbs(
+    whep::cbs_options(
+      backcast_method = "ssm_proxy",
+      method_balance = "stone_byron_exact"
+    ),
+    fmt = "wide"
+  )
+  expect_true(all(wide_sbd$method_balance == "stone_byron_discrepancy"))
+  expect_true(all(wide_sbe$method_balance == "stone_byron_exact"))
+  expect_true(all(whep::check_supply_use_balance(wide_sbd)$accounting_balanced))
+  expect_true(all(whep::check_supply_use_balance(wide_sbe)$accounting_balanced))
+
+  br_sbe <- run_cbs(whep::cbs_options(
+    method_cbs_account = "balance_residual",
+    method_balance = "stone_byron_exact"
+  ))
+  bal_br <- whep:::.pivot_cbs_wide(br_sbe) |>
+    whep:::.ensure_wide_cbs_destinies() |>
+    whep::check_supply_use_balance()
+  expect_true(all(bal_br$balanced))
 })
 
 test_that("the shared CBS runs were never mutated", {

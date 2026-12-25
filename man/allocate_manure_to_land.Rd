@@ -32,8 +32,11 @@ with \code{grass_n_cap} (t N) or \code{grass_area_ha}. The grassland cap is scal
 (\code{"potential_uptake"} default, \code{"realised_removal"}, or \code{"fixed_ceiling"}),
 \code{f_n_tolerance} (default 1.2, applied to the uptake-based caps),
 \code{fixed_ceiling_kg_ha} (default 170, EU Nitrates) and \code{disposal_method}
-(\code{"over_apply_local"} default, \code{"unmanaged_disposal"}, or
-\code{"retain_unallocated"}).}
+(\code{"over_apply_local"} default, \code{"polity_room"}, \code{"unmanaged_disposal"}, or
+\code{"retain_unallocated"}). Under \code{"polity_room"}, subnational post-transport
+residual fills remaining cropland room within the same polity before
+spreading any polity-wide overflow proportionally by cropland area; at
+national resolution it matches \code{"over_apply_local"}.}
 }
 \value{
 A tibble with one row per allocation target: \code{year}, \code{territory},

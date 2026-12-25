@@ -1136,7 +1136,8 @@ create_grafs_plot_df <- function(
 #' @noRd
 .processing_item_shares <- function(item_lookup, exclude_items) {
   get_processing_coefs(years = 1961:2023) |>
-    dplyr::filter(area_code == .spain_area_code) |>
+    .ensure_polity_key() |>
+    dplyr::filter(.data$polity_code == .spain_polity_code) |>
     add_item_cbs_name(
       code_column = "item_cbs_code_to_process",
       name_column = "Item"
@@ -2136,8 +2137,9 @@ create_grafs_plot_df <- function(
 
 # Nitrogen-Spain labels are provincial names, not the similarly named cities
 # or Canary islands. These spelling expansions name existing upstream records;
-# resolve_polity_label applies their validity years. In particular Tenerife
-# before 1927 stays unresolved, not relabelled as the later province.
+# resolve_polity_label applies their validity years and source-scoped back_cast
+# aliases (Tenerife resolves to ESP-38-1927-2025 from 1860 via whep-polities
+# #757, while earlier years remain unresolved).
 # Canonical records: whep-polities d45990a3, wiki/polities/esp-{01,03,12,26,
 # 38,46}-*.md. The shorter Araba/Rioja/Castello spellings also have explicit
 # mappings in this package's existing typology-map adapters.

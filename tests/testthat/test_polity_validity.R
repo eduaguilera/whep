@@ -26,24 +26,20 @@ testthat::test_that("the gap set names the out-of-span pair and nothing else", {
 })
 
 testthat::test_that("a back-cast row is not a year-validity gap", {
-  # The gap diagnostic now also reports the back-cast anchor class -- a
-  # pre-anchor row labelled with the polity live at the anchor (whep#763) --
-  # and this argument must NOT inherit it. Area 238's 1850 row carries
-  # `ETH-1952-1993` by WHEP's own back-cast convention, which is a modelling
-  # question about the convention (whep#748), not the year-less cell crosswalk
-  # `polity_validity` exists for; letting it through would make `"drop"` delete
-  # most of the pre-1961 record.
+  # Area 62 Ethiopia PDR's 1850 row carries `ETH-1952-1993` by WHEP's own
+  # back-cast convention, which is a modelling question about the convention
+  # (whep#748), not the year-less cell crosswalk `polity_validity` exists for.
   table <- tibble::tribble(
     ~area_code, ~year, ~value,
-    238L, 1850L, 1,
+    62L, 1850L, 1,
     277L, 1990L, 2
   )
   reported <- whep::polity_coverage_gaps(table)
   gaps <- whep:::.polity_validity_gaps(table)
 
-  testthat::expect_setequal(reported$area_code, c(238L, 277L))
+  testthat::expect_setequal(reported$area_code, c(62L, 277L))
   testthat::expect_equal(
-    reported$gap_kind[reported$area_code == 238L],
+    reported$gap_kind[reported$area_code == 62L],
     "backcast_anchor"
   )
   testthat::expect_equal(nrow(gaps), 1L)
@@ -52,7 +48,7 @@ testthat::test_that("a back-cast row is not a year-validity gap", {
   testthat::expect_warning(
     out <- whep:::.resolve_polity_validity(table, "drop")
   )
-  testthat::expect_equal(out$area_code, 238L)
+  testthat::expect_equal(out$area_code, 62L)
 })
 
 testthat::test_that("a table with no area_code or year has an empty gap set", {
@@ -112,6 +108,7 @@ testthat::test_that("an all-in-span table warns about nothing", {
 })
 
 testthat::test_that("flag marks exactly the out-of-span rows, moving nothing", {
+  testthat::skip_if_not_installed("pointblank")
   testthat::expect_warning(
     kept <- whep:::.resolve_polity_validity(.pv_fixture(), "keep")
   )

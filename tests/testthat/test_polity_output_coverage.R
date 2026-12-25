@@ -18,7 +18,7 @@ expect_polity_match <- function(
   testthat::expect_false(any(is.na(data[[polity_col]][has_code])))
 }
 
-testthat::test_that("public area-code example outputs carry reporting polities", {
+testthat::test_that("public polity-code example outputs carry reporting polities", {
   outputs <- list(
     get_primary_production = get_primary_production(example = TRUE),
     build_primary_production = build_primary_production(example = TRUE),
@@ -36,7 +36,7 @@ testthat::test_that("public area-code example outputs carry reporting polities",
     \(output) {
       expect_polity_match(
         output,
-        "area_code",
+        "polity_code",
         "reporting_polity_code"
       )
     }
@@ -46,8 +46,10 @@ testthat::test_that("public area-code example outputs carry reporting polities",
 testthat::test_that("public trade example output carries reporter and partner polities", {
   output <- build_detailed_trade(example = TRUE)
 
-  expect_polity_match(output, "area_code", "reporting_polity_code")
-  expect_polity_match(output, "area_code_partner", "partner_polity_code")
+  expect_polity_match(output, "polity_code", "reporting_polity_code")
+  expect_polity_match(output, "partner_polity_code", "partner_polity_name")
+  testthat::expect_false("area_code" %in% names(output))
+  testthat::expect_false("area_code_partner" %in% names(output))
 })
 
 testthat::test_that("IO and footprint role outputs carry role polities", {
@@ -173,12 +175,31 @@ testthat::test_that("spatialized public outputs carry reporting polities", {
 })
 
 testthat::test_that("legacy area reference tables are backed by polities", {
-  # FAOSTAT area 351 "China" is a statistical aggregate of its components
-  # (mainland 41, Hong Kong 96, Macao 128, Taiwan 214), reported alongside them
-  # for every year. It is intentionally left unmapped so it cannot double-count
-  # China; every OTHER reporting area must still map to a polity. The dedup
-  # lives in the table_mappings data-raw script.
-  aggregate_codes <- 351L
+  # FAOSTAT deliberate aggregate areas (e.g. 351 "China") are reported alongside
+  # their components and left unmapped in upstream's `faostat_unmapped_areas`
+  # manifest contract so they cannot double-count; every OTHER reporting area
+  # must still map to a polity.
+  unmapped <- attr(whep::polities, "faostat_unmapped_areas")
+  testthat::expect_type(unmapped, "list")
+  testthat::expect_gt(length(unmapped$deliberate_area_codes), 0L)
+  # Deliberately unmapped FAOSTAT aggregate (351 China) plus the 12 uninhabited
+  # / adjustment codes that carry no polity in whep-polities once the fake
+  # fabio_row_fold fallback to ROW-1850-2025 is retired (Policy 2, whep#680).
+  non_polity_codes <- c(
+    24L,
+    30L,
+    31L,
+    34L,
+    92L,
+    111L,
+    139L,
+    152L,
+    232L,
+    242L,
+    252L,
+    254L
+  )
+  aggregate_codes <- union(unmapped$deliberate_area_codes, non_polity_codes)
 
   cw <- whep::polity_area_crosswalk
   testthat::expect_true(all(is.na(cw$polity_code[
@@ -187,35 +208,15 @@ testthat::test_that("legacy area reference tables are backed by polities", {
   cw <- cw[!cw$area_code %in% aggregate_codes, ]
   testthat::expect_false(any(is.na(cw$polity_code)))
   # Every crosswalk polity must have a polygon UNLESS it is explicitly
-  # polygon_status == "unassigned": some historical periods (e.g. pre-1883
-  # Chile, before the War of the Pacific) have no faithful-vintage polygon,
-  # and we record an honest gap rather than back-project a later/modern border.
-  #
-  # One upstream defect is PINNED rather than tolerated: `CAN-1800-1866` declares
-  # polygon_status "proxy", which asserts a substitute polygon was attached, and
-  # ships none. That contradiction is filed upstream as whep-polities issue 59,
-  # which upstream is working through -- 4 were reachable from the crosswalk before
-  # #517 and this is the last. Naming it keeps a NEW offender failing here while
-  # the known one is visible; the pin must shrink to zero, never grow.
-  known_status_defects <- "CAN-1800-1866"
-  no_geometry <- cw[
-    !cw$has_geometry & !cw$polity_code %in% known_status_defects,
-  ]
+  # polygon_status == "unassigned". With `prefix_outside_map` retired, the last
+  # geometry-status defect (`CAN-1800-1866`) is no longer reachable from the
+  # crosswalk, so zero exceptions remain.
+  no_geometry <- cw[!cw$has_geometry, ]
   testthat::expect_true(all(no_geometry$polygon_status == "unassigned"))
-  testthat::expect_setequal(
-    intersect(cw$polity_code[!cw$has_geometry], known_status_defects),
-    known_status_defects
-  )
 
-  for (data in list(whep::regions_full, whep::polities_cats)) {
-    data <- data[!data$code %in% aggregate_codes, ]
-    expect_polity_match(data, "code", "reporting_polity_code", FALSE)
-    # `[[` rather than `$`: a partial-matching `$` on a renamed column returns
-    # NULL, and `any(is.na(NULL))` is FALSE, so this assertion would pass
-    # vacuously instead of failing (which is what it did through whep#687's
-    # rename until it was noticed).
-    testthat::expect_false(any(is.na(data[["legacy_polity_prefix"]])))
-    coded_rows <- !is.na(data$code)
-    testthat::expect_true(all(data$reporting_polity_has_geometry[coded_rows]))
-  }
+  # Every current area lookup row has a live polity with a polygon.
+  current <- whep:::.current_area_lookup(include_unmapped = FALSE)
+  current <- current[!current$area_code %in% aggregate_codes, ]
+  expect_polity_match(current, "area_code", "polity_code", FALSE)
+  testthat::expect_true(all(current$has_geometry))
 })

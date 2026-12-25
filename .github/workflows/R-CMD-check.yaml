@@ -38,12 +38,10 @@ jobs:
     #
     # The job budget then only has to absorb setup, which is pure download and
     # is not steady: setup-r p50 0.6 min but 16.4 on a bad CDN day, and the
-    # dependency install p50 1.2 min warm. 60 covers the worst observed setup
-    # alongside a full check budget, and still kills a runaway job well inside
-    # GitHub's 360-minute default. The 45 this replaces could not: the one leg
-    # that crossed it spent 36 of its 45 minutes in setup with the check step
-    # on pace.
-    timeout-minutes: 60
+    # dependency install p50 1.2 min warm. 80 covers the worst observed setup
+    # alongside the 60-minute check budget below, and still kills a runaway job
+    # well inside GitHub's 360-minute default (#1102, #1823).
+    timeout-minutes: 80
 
     name: ${{ matrix.config.os }} (${{ matrix.config.r }})
 
@@ -110,11 +108,13 @@ jobs:
           cache-hit: ${{ steps.apt-cache.outputs.cache-hit }}
 
       - uses: r-lib/actions/check-r-package@v2
-        # The hang backstop, on the step that can hang. Over the window above,
-        # the slowest check that PASSED on any platform took 19.9 min and the
-        # slowest that failed took 33.5, so 40 clears both without giving a
-        # hang half an hour of runner time it does not need.
-        timeout-minutes: 40
+        # The hang backstop, on the step that can hang. By December 2026
+        # (29,336 assertions; parallel testthat workers OOM past 16 GB per
+        # #1347), the sequential check step on main ran 27-39m on Windows
+        # (timing out at 40m05s in run 51243017051) and up to 36m on Ubuntu
+        # oldrel-1. 60 clears normal runner variance while still bounding a
+        # true hang (#1823).
+        timeout-minutes: 60
         with:
           upload-snapshots: true
           build_args: 'c("--no-manual","--compact-vignettes=gs+qpdf")'
@@ -179,6 +179,8 @@ jobs:
           cache-hit: ${{ steps.apt-cache.outputs.cache-hit }}
 
       - uses: r-lib/actions/check-r-package@v2
+        timeout-minutes: 60
         with:
           upload-snapshots: true
+          args: 'c("--no-manual", "--as-cran", "--ignore-vignettes")'
           build_args: 'c("--no-manual","--compact-vignettes=gs+qpdf")'

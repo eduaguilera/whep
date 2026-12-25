@@ -43,7 +43,7 @@ data. Defaults to \code{FALSE}.}
 }
 \value{
 A tibble with one row per polycell-year-class: \code{polycell_id}, \code{lon},
-\code{lat}, \code{polity_code}, \code{area_code}, \code{year}, \code{land_use}, \code{area_ha},
+\code{lat}, \code{polity_code}, \code{year}, \code{land_use}, \code{area_ha},
 \code{area_source} (\code{anchored}, \code{pattern_only}, \code{residual} or \code{unclassified}),
 \code{level_source}, \code{pattern_source}, \code{allocation_status},
 \code{statistical_pattern_disagreement_ha} (\code{NA} where no statistical level
@@ -82,7 +82,7 @@ while LUH2 books that ground as grassland. That component is therefore
 spread over the LUH2 \strong{grassland} pattern but still emitted as
 \code{cropland}, because FAO's class definition is the one being anchored.
 \item Each agricultural class is rescaled so its polycells sum to the
-statistical national total for that \verb{(area_code, year)}.
+statistical national total for that \verb{(polity_code, year)}.
 \item Where the anchored area exceeds a polycell's land, it is reconciled by
 \code{overfull_method}, never renormalised in silence.
 \item \code{natural} takes the remainder of \code{land_area_ha}.

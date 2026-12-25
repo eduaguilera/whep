@@ -136,16 +136,9 @@ testthat::test_that("no reporting area outside bucket 999 is stranded", {
   # is the whole subject of whep#787; it is a thing to go and fix upstream, not
   # a reason to widen the filter.
   #
-  # Two came back with the whep-polities d45990a3 re-sync (#1306). Upstream now
-  # routes 186 to `SCG-XK-1999-2006` from 1999 and 215 to `F215-1961-1964`
-  # over 1961-1963, and publishes both with no successor, so no present-day
-  # ISO3 is reachable from either (asked of upstream in whep-polities#740). The population DEFAULT is unaffected (its pin
-  # carries both rows), and `read_population()`'s overlap check reads a routed
-  # part through its container (`.routed_part_container()`).
-  testthat::expect_setequal(
-    stranded$polity_code,
-    c("SCG-XK-1999-2006", "F215-1961-1964")
-  )
+  # whep-polities@58c198e9 (whep-polities#740) added successor/lineage edges
+  # for `SCG-XK-1999-2006` and `F215-1961-1964`, emptying the stranded set.
+  testthat::expect_identical(stranded$polity_code, character(0))
 })
 
 testthat::test_that("the other dissolved federations do read through successors", {
@@ -253,4 +246,37 @@ testthat::test_that("the extent flag fires where the ISO3 is narrower", {
   # An unreachable period reaches nothing, so nothing can be short of it.
   unreachable <- dplyr::filter(out, .data$reach == "unreachable")
   testthat::expect_false(any(unreachable$extent_exceeds_iso3))
+})
+
+# Policy 11: pure polity_code-only execution and exact parity -----------------
+
+testthat::test_that("population_source_reach runs on pure polity_code with exact parity", {
+  vocab <- union(.live_polity_iso3(), c("CUW", "SXM", "BES", "ABW", "XKX"))
+  legacy <- whep::population_source_reach(vocab)
+
+  polity_only_cw <- whep::polity_area_crosswalk |>
+    dplyr::select(-dplyr::any_of(c("area_code", "polity_area_code")))
+  native <- whep::population_source_reach(vocab, crosswalk = polity_only_cw)
+
+  testthat::expect_false("area_code" %in% names(native))
+  testthat::expect_true("polity_code" %in% names(native))
+  testthat::expect_identical(nrow(native), nrow(legacy))
+  testthat::expect_identical(
+    dplyr::arrange(native, .data$polity_code),
+    legacy |>
+      dplyr::select(-"area_code") |>
+      dplyr::arrange(.data$polity_code)
+  )
+})
+
+testthat::test_that("population_source_reach accepts whep::polities directly", {
+  vocab <- union(.live_polity_iso3(), c("CUW", "SXM", "BES", "ABW", "XKX"))
+  out <- whep::population_source_reach(vocab, crosswalk = whep::polities)
+
+  testthat::expect_false("area_code" %in% names(out))
+  testthat::expect_true("polity_code" %in% names(out))
+  testthat::expect_gt(nrow(out), 300L)
+  csk <- dplyr::filter(out, .data$polity_code == "F51-1947-1993")
+  testthat::expect_identical(csk$reach, "successor")
+  testthat::expect_identical(csk$iso3_reached, "CZE, SVK")
 })

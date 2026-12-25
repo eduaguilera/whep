@@ -56,21 +56,15 @@
 #'
 #' # The trap this register exists to make visible
 #'
-#' [regions_full] and [polities_cats] carry a column of ISO3-like stems
-#' (`"AFG"`, `"ROW"`, `"RAFR"`) kept for older callers, of which **not one value
-#' is a [polities] code**. Until whep#687 that column was literally named
-#' `polity_code`, so a join from either dataset to [polities] or
-#' [polity_area_crosswalk] on the one column whose name promised identity came
-#' back empty and nothing warned. It is now `legacy_polity_prefix`, which claims
-#' nothing. Their real carrier is `reporting_polity_code`, a [polities] code on
-#' all 259 of `regions_full`'s non-`NA` rows and all 198 of `polities_cats`'s.
-#'
-#' [polity_area_crosswalk] vendors the same stems, and shipped them under
-#' `reporting_polity_code` — the name that means the opposite — until whep#711
-#' renamed them `legacy_polity_prefix`/`legacy_polity_name` to match. The
-#' register does not reach that table, because it enumerates year-*less*
-#' objects and the crosswalk carries a year; the guard for it lives in
-#' `tests/testthat/test_territorial_identity.R` alongside #687's.
+#' [polity_area_crosswalk] vendors a column of ISO3-like stems
+#' (`"AFG"`, `"ROW"`, `"RAFR"`) kept from `regions_full.csv` for older callers,
+#' of which **not one value is a [polities] code**. Until whep#711 those stems
+#' shipped under `reporting_polity_code` -- the name that means the opposite --
+#' before being renamed `legacy_polity_prefix`/`legacy_polity_name` (the same
+#' trap whep#687 removed from the now-retired `regions_full` table). The
+#' register does not reach `polity_area_crosswalk`, because it enumerates
+#' year-*less* objects and the crosswalk carries a year; the guard for it lives
+#' in `tests/testthat/test_territorial_identity.R`.
 #'
 #' @param kind Optional character vector restricting the result to one or more
 #'   of `"package_data"`, `"input_pin"` and `"function_output"`. `NULL`
@@ -104,7 +98,11 @@
 #' polity_identity_conventions(kind = "package_data") |>
 #'   dplyr::select(object, carrier, resolver)
 polity_identity_conventions <- function(kind = NULL) {
-  registry <- .yearless_identity_registry()
+  registry <- dplyr::bind_rows(
+    .yearless_identity_data(),
+    .yearless_identity_inputs()
+  ) |>
+    dplyr::mutate(dplyr::across(dplyr::everything(), stringr::str_squish))
   if (is.null(kind)) {
     return(registry)
   }
@@ -129,13 +127,6 @@ polity_identity_conventions <- function(kind = NULL) {
 # tests/testthat/test_territorial_identity.R can check every claim against the
 # object it is made about, and so a new year-less territory-keyed dataset
 # cannot arrive without an answer.
-.yearless_identity_registry <- function() {
-  dplyr::bind_rows(
-    .yearless_identity_data(),
-    .yearless_identity_inputs()
-  ) |>
-    dplyr::mutate(dplyr::across(dplyr::everything(), .squish_registry_text))
-}
 
 # Registries and coefficient tables shipped as package data.
 .yearless_identity_data <- function() {
@@ -148,26 +139,15 @@ polity_identity_conventions <- function(kind = NULL) {
     ~carrier,
     ~resolver,
     ~rationale,
-    "regions_full",
+    "polity_regions",
     "package_data",
-    "legacy_polity_prefix, polity_name, iso3c, uISO3c, polity_area_code,
-     reporting_polity_code",
-    "present_day_polity",
+    "polity_code, polity_name, iso3c",
+    "polity_period",
     "carried",
-    "reporting_polity_code",
-    "add_polity_code(year_column = NULL)",
-    "A registry of the areas that report today, so the present-day polity is
-     what it means; legacy_polity_prefix is an ISO3-like stem and is not one.",
-    "polities_cats",
-    "package_data",
-    "legacy_polity_prefix, polity_name, iso3c, uISO3c, polity_area_code,
-     reporting_polity_code",
-    "present_day_polity",
-    "carried",
-    "reporting_polity_code",
-    "add_polity_code(year_column = NULL)",
-    "The sovereign-country subset of regions_full, derived from it, so it
-     carries the same present-day identity.",
+    "polity_code",
+    "whep::polities",
+    "Regional and supranational grouping attributes keyed 1:1 on whep::polities$polity_code;
+     every row already carries its epoch-qualified polity code rather than a year-less area code.",
     "gleam_geographic_hierarchy",
     "package_data",
     "iso3, country, reporting_polity_code",
@@ -175,9 +155,9 @@ polity_identity_conventions <- function(kind = NULL) {
     "carried",
     "reporting_polity_code",
     "resolve_polity_label(iso3, year = )",
-    "GLEAM's own present-day country registry, the same shape as regions_full
-     and the same answer; it carries the polity the present-day year resolves
-     its iso3 to, NA for the three territories upstream has no polity for.",
+    "GLEAM's own present-day country registry; it carries the polity the
+     present-day year resolves its iso3 to, NA for any territory upstream has
+     no polity for.",
     "mueller_synthetic_n",
     "package_data",
     "iso3c",
@@ -274,13 +254,6 @@ polity_identity_conventions <- function(kind = NULL) {
   )
 }
 
-# The tribbles above are wrapped to 80 columns, which puts newlines and runs of
-# spaces inside the long strings. Squish once here rather than making every
-# consumer do it.
-.squish_registry_text <- function(x) {
-  ifelse(is.na(x), NA_character_, stringr::str_squish(x))
-}
-
 # The year "the present day" means when a LABEL is resolved to its present-day
 # polity, i.e. the year `resolve_polity_label()` has to be asked about for the
 # open period to be the one it answers with.
@@ -340,21 +313,20 @@ polity_identity_conventions <- function(kind = NULL) {
 # forbids.
 .yearless_territorial_datasets <- function() {
   names <- .exposed_dataset_names()
-  keys <- purrr::map(names, .territorial_keys_if_yearless)
-  keep <- purrr::map_lgl(keys, ~ length(.x) > 0)
+  ns <- asNamespace("whep")
+  keys <- purrr::map(names, \(name) {
+    value <- try(get(name, envir = ns), silent = TRUE)
+    if (inherits(value, "try-error") || !is.data.frame(value)) {
+      return(character())
+    }
+    columns <- names(value)
+    if (any(grepl("year", columns, ignore.case = TRUE))) {
+      return(character())
+    }
+    columns[.is_territory_key(columns)]
+  })
+  keep <- purrr::map_lgl(keys, \(x) length(x) > 0L)
   stats::setNames(keys[keep], names[keep])
-}
-
-.territorial_keys_if_yearless <- function(name) {
-  value <- .exposed_dataset(name)
-  if (!is.data.frame(value)) {
-    return(character())
-  }
-  columns <- names(value)
-  if (any(grepl("year", columns, ignore.case = TRUE))) {
-    return(character())
-  }
-  columns[.is_territory_key(columns)]
 }
 
 # `utils::data()` indexes the .rda FILES, so it cannot see the 45 coefficient
@@ -367,9 +339,4 @@ polity_identity_conventions <- function(kind = NULL) {
   lazy <- .getNamespaceInfo(asNamespace("whep"), "lazydata")
   from_lazy <- if (is.null(lazy)) character() else ls(lazy)
   sort(unique(sub("\\s.*$", "", c(from_index, from_lazy))))
-}
-
-.exposed_dataset <- function(name) {
-  value <- try(get(name, envir = asNamespace("whep")), silent = TRUE)
-  if (inherits(value, "try-error")) NULL else value
 }

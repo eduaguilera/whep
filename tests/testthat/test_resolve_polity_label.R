@@ -127,7 +127,7 @@ test_that("a missing year bound is unbounded on that side, not unscoped", {
   )
   expect_equal(
     resolve_polity_label("italy", source = "iia", year = 2000L),
-    "ITA-1919-2025"
+    "ITA-1947-2025"
   )
 })
 
@@ -139,14 +139,18 @@ test_that("a year-scoped alias is silent outside its span, not contradicted", {
 })
 
 test_that("ambiguous identifiers return NA instead of picking by row order", {
-  # Panama in 1970 is the live case: `PAN-1903-1979` and `CZN-1903-1979`, the
-  # Canal Zone, both carry ISO3 `PAN` and both cover that year. They are a real
-  # territorial overlap rather than a data defect -- the Zone was administered
-  # separately inside Panama's borders -- so no re-sync will remove it, which is
-  # what makes it the right case to pin the guard on. Resolving by row order
-  # would invent an answer; NA says the label needs an alias.
-  expect_true(is.na(resolve_polity_label("PAN", year = 1970L)))
-  # And unambiguous once the Zone ends: exactly one live polity carries `PAN`.
+  # Malaysia in 1950 is a live non-nested ambiguity: `BNB-1881-1963` (North
+  # Borneo), `BSW-1841-1963` (Sarawak), and `MASG-1946-1963` (Malaya &
+  # Singapore) all carry ISO3 `MYS` and are territorially disjoint. Resolving
+  # by row order would invent an answer; NA says the label needs an alias.
+  expect_true(is.na(resolve_polity_label("MYS", year = 1950L)))
+  expect_equal(resolve_polity_label("MYS", year = 1970L), "MYS-1965-2025")
+
+  # Panama in 1970 used to be ambiguous before whep-polities@3c8f9007 declared
+  # `CZN-1903-1979` (Panama Canal Zone) contained inside `PAN-1903-1979`. With
+  # that edge shipped, `.drop_contained_candidates()` drops the contained Zone
+  # and resolves `"PAN"` cleanly to Panama in both eras.
+  expect_equal(resolve_polity_label("PAN", year = 1970L), "PAN-1903-1979")
   expect_equal(resolve_polity_label("PAN", year = 2000L), "PAN-1979-2025")
 
   # Montenegro USED to be this test's case, on `MNE-1913-1915` overlapping
@@ -503,4 +507,53 @@ testthat::test_that(".drop_contained_candidates() only drops members of a presen
   # Outside the edge's years the member is not contained by that container.
   out_early <- whep:::.drop_contained_candidates(cand, 1900L)
   testthat::expect_equal(sort(out_early$polity_code), sort(cand$polity_code))
+})
+
+testthat::test_that(".drop_contained_candidates() walks multi-hop containment transitively", {
+  # FRA-67/68 -> FRA-ALS-1919-2025 (iso3 NA) -> FRA-1919-2025: without
+  # transitive traversal, FRA-67 and FRA-68 survive beside FRA-1919-2025 when
+  # the intermediate union is absent from `cand`.
+  fra_cand <- tibble::tibble(
+    polity_code = c(
+      "FRA-1919-2025",
+      "FRA-67-1919-2025",
+      "FRA-68-1919-2025"
+    )
+  )
+  testthat::expect_equal(
+    whep:::.drop_contained_candidates(fra_cand, 2000L)$polity_code,
+    "FRA-1919-2025"
+  )
+  testthat::expect_equal(
+    whep::resolve_polity_label("FRA", year = 2000L),
+    "FRA-1919-2025"
+  )
+
+  # Chile 2-hop union: CHL-BI-1976-2025 -> CHL-BINB-1976-2025 -> CHL-1902-2025.
+  chl_cand <- tibble::tibble(
+    polity_code = c("CHL-1902-2025", "CHL-BI-1976-2025")
+  )
+  testthat::expect_equal(
+    whep:::.drop_contained_candidates(chl_cand, 2000L)$polity_code,
+    "CHL-1902-2025"
+  )
+  testthat::expect_equal(
+    whep::resolve_polity_label("CHL", year = 2000L),
+    "CHL-1902-2025"
+  )
+
+  # Libya 2-hop union: CYR-1951-1963 -> LBY-CT-1934-1963 -> LBY-1951-2025.
+  lby_cand <- tibble::tibble(
+    polity_code = c("LBY-1951-2025", "CYR-1951-1963")
+  )
+  testthat::expect_equal(
+    whep:::.drop_contained_candidates(lby_cand, 1955L)$polity_code,
+    "LBY-1951-2025"
+  )
+  # Outside the 2-hop edge interval (1970 > 1963), neither is dropped.
+  lby_late <- whep:::.drop_contained_candidates(lby_cand, 1970L)
+  testthat::expect_equal(
+    sort(lby_late$polity_code),
+    sort(lby_cand$polity_code)
+  )
 })

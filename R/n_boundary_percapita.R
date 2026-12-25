@@ -41,36 +41,37 @@
 #' scaled by `afs_share`, the agri-food-system share of the boundary (a
 #' parameter, default 0.8, flagged provisional).
 #'
-#' @param n_percapita A tibble keyed by `year`, `area_code` with
-#'   `n_percapita_kg`, the country total anthropogenic reactive N per capita
-#'   (kg N/cap/yr, synthetic plus biological fixation), from
-#'   [build_n_percapita()] or injected directly.
-#' @param nourishment A tibble keyed by `year`, `area_code` with `value_norm`
-#'   (the nourishment normalization, for example a [normalize_nourishment()]
-#'   output) and `population` (absolute persons), whose per-year population sum
-#'   sets the world per-capita boundary.
+#' @param n_percapita A tibble keyed by `year`, `polity_code` (or legacy
+#'   `area_code`) with `n_percapita_kg`, the country total anthropogenic
+#'   reactive N per capita (kg N/cap/yr, synthetic plus biological fixation),
+#'   from [build_n_percapita()] or injected directly.
+#' @param nourishment A tibble keyed by `year`, `polity_code` (or legacy
+#'   `area_code`) with `value_norm` (the nourishment normalization, for example
+#'   a [normalize_nourishment()] output) and `population` (absolute persons),
+#'   whose per-year population sum sets the world per-capita boundary.
 #' @param population Optional complete population tibble keyed by `year`,
-#'   `area_code`, with `population` in persons. Supplying it prevents countries
-#'   missing nourishment data from being omitted from the world denominator.
+#'   `polity_code` (or legacy `area_code`), with `population` in persons.
+#'   Supplying it prevents countries missing nourishment data from being
+#'   omitted from the world denominator.
 #' @param params Boundary parameters, defaulting to [n_boundary_params], read
 #'   for the `boundary_low` and `boundary_high` Tg N/yr limits.
 #' @param afs_share The agri-food-system share of the planetary boundary applied
 #'   to the normalized boundary pressure. Defaults to `0.8` (provisional).
-#' @return A tibble keyed by `year`, `area_code` with `nourish_norm` (the
+#' @return A tibble keyed by `year`, `polity_code` with `nourish_norm` (the
 #'   nourishment normalization), `boundary_norm` (the afs-scaled per-capita
 #'   boundary normalization) and `population`.
 #' @export
 #' @examples
 #' build_n_boundary_percapita(
 #'   n_percapita = tibble::tribble(
-#'     ~year, ~area_code, ~n_percapita_kg,
-#'     2000L, 10L, 5,
-#'     2000L, 20L, 15
+#'     ~year, ~polity_code, ~n_percapita_kg,
+#'     2000L, "AUS-1901-2025", 5,
+#'     2000L, "BWA-1966-2025", 15
 #'   ),
 #'   nourishment = tibble::tribble(
-#'     ~year, ~area_code, ~value_norm, ~population,
-#'     2000L, 10L, 0.8, 3e9,
-#'     2000L, 20L, 1.5, 3e9
+#'     ~year, ~polity_code, ~value_norm, ~population,
+#'     2000L, "AUS-1901-2025", 0.8, 3e9,
+#'     2000L, "BWA-1966-2025", 1.5, 3e9
 #'   )
 #' )
 build_n_boundary_percapita <- function(
@@ -83,19 +84,25 @@ build_n_boundary_percapita <- function(
   params <- params %||% whep::n_boundary_params
   .check_columns(
     n_percapita,
-    c("year", "area_code", "n_percapita_kg"),
+    c("year", "n_percapita_kg"),
     "n_percapita"
   )
   .check_columns(
     nourishment,
-    c("year", "area_code", "value_norm", "population"),
+    c("year", "value_norm", "population"),
     "nourishment"
   )
-  population <- population %||% nourishment
-  .check_columns(population, c("year", "area_code", "population"), "population")
-  n_percapita |>
+  npc <- .nb_enter_polity(n_percapita)
+  nour <- .nb_enter_polity(nourishment, legacy = FALSE)
+  pop_tbl <- if (is.null(population)) {
+    nour$data
+  } else {
+    .check_columns(population, c("year", "population"), "population")
+    .nb_enter_polity(population, legacy = FALSE)$data
+  }
+  npc$data |>
     dplyr::left_join(
-      .n_boundary_world_bounds(population, params),
+      .n_boundary_world_bounds(pop_tbl, params),
       by = "year"
     ) |>
     dplyr::mutate(
@@ -106,7 +113,8 @@ build_n_boundary_percapita <- function(
       ) *
         afs_share
     ) |>
-    .n_boundary_join_nourishment(nourishment)
+    .n_boundary_join_nourishment(nour$data) |>
+    .nb_exit_polity(npc)
 }
 
 # ---- Private helpers -------------------------------------------------------
@@ -153,15 +161,15 @@ build_n_boundary_percapita <- function(
       dplyr::select(
         nourishment,
         "year",
-        "area_code",
+        "polity_code",
         "value_norm",
         "population"
       ),
-      by = c("year", "area_code")
+      by = c("year", "polity_code")
     ) |>
     dplyr::transmute(
       year = .data$year,
-      area_code = .data$area_code,
+      polity_code = .data$polity_code,
       nourish_norm = .data$value_norm,
       boundary_norm = .data$boundary_norm,
       population = .data$population

@@ -9,6 +9,8 @@ build_grassland_land_extension(
   grassland_metric = c("occupation", "active_grazing"),
   usable_grass_yield_dm_t_ha = 2.06,
   data = list(),
+  years = NULL,
+  beyond_horizon = c("warn", "error", "hold_last"),
   example = FALSE
 )
 }
@@ -26,19 +28,41 @@ hectare, used only by \code{"active_grazing"}. Defaults to \code{2.06}.}
 \code{primary_prod} (for \code{source = "luh2"}), \code{landuse} (the \code{faostat-landuse}
 pin, for \code{source = "faostat_pasture"}) and \code{feed_intake} (for
 \code{grassland_metric = "active_grazing"}). Each falls back to its reader
-(\code{\link[=get_primary_production]{get_primary_production()}}, \code{\link[=whep_read_file]{whep_read_file()}}, \code{\link[=get_feed_intake]{get_feed_intake()}}) when
-absent.}
+(\code{\link[=get_primary_production]{get_primary_production()}}, \code{\link[=whep_read_file]{whep_read_file()}},
+\code{get_feed_intake(format = "cbs")}) when absent.}
+
+\item{years}{Optional numeric vector of calendar years to keep. When \code{NULL}
+(default), all years in the source are returned; for \code{source = "luh2"},
+years present in \code{primary_prod} past the last year carrying grassland area
+(2022 under \code{LUH2-GCB2022}) are still checked against \code{beyond_horizon}.}
+
+\item{beyond_horizon}{Policy when requested years (or, under \code{source = "luh2"} with \code{years = NULL}, years present in \code{primary_prod}) extend past
+the last year carrying grassland area:
+\itemize{
+\item \code{"warn"} (default): emit a \code{whep_luh2_areas_horizon} warning naming the
+missing years and archive range and return only the in-horizon years
+(non-breaking for existing 2023 callers while making the cutoff visible).
+\item \code{"error"}: abort with a \code{whep_luh2_areas_horizon} error.
+\item \code{"hold_last"}: carry the last available grassland year forward to the
+beyond-horizon years, emit a \code{whep_luh2_areas_horizon_held} warning,
+stamp carried rows \code{luh2_horizon_source = "hold_last"}, and record the
+held years on \code{attr(result, "held_years")}.
+}}
 
 \item{example}{If \code{TRUE}, return a small fixture instead of reading remote
 data. Defaults to \code{FALSE}.}
 }
 \value{
-A tibble with columns \code{year}, \code{area_code}, \code{item_cbs_code},
-\code{impact_u} (grassland area in hectares) and \code{method_grassland} (the chosen
-metric), plus the polity columns below.
+A tibble with columns \code{year}, \code{polity_code}, \code{item_cbs_code},
+\code{impact_u} (grassland area in hectares), \code{method_grassland} (the chosen
+metric), and \code{luh2_horizon_source} (\code{"observed"} for in-horizon rows,
+\code{"hold_last"} for rows carried forward under \code{beyond_horizon = "hold_last"}
+or inherited from \code{LUH2_grassland_held} rows in \code{primary_prod}), plus the
+reporting polity metadata columns. Carried years are also recorded on
+\code{attr(result, "held_years")} (\code{integer(0)} when none were held).
 }
 \description{
-Produce a grassland land extension keyed by \verb{(year, area_code, item_cbs_code)}, replacing the grassland rows that used to come from the
+Produce a grassland land extension keyed by \verb{(year, polity_code, item_cbs_code)}, replacing the grassland rows that used to come from the
 external \code{land_fp} pin.
 
 Two area sources are available, selected with \code{source}:
@@ -60,8 +84,9 @@ Two metrics are available, selected with \code{grassland_metric}:
 \item \code{"occupation"} (default): the full grassland area is charged as occupied
 land.
 \item \code{"active_grazing"}: grassland is capped at the area implied by actual
-grazing intake (the \code{"grass"} feed in \code{\link[=get_feed_intake]{get_feed_intake()}}) divided by a
-usable grass yield, so ungrazed or marginal rangeland is not charged.
+grazing intake (the \code{"grass"} feed in \code{get_feed_intake(format = "cbs")})
+divided by a usable grass yield, so ungrazed or marginal rangeland is not
+charged.
 }
 }
 \section{Polity columns}{

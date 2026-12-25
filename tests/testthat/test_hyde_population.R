@@ -13,6 +13,7 @@
   members = c(urbc = fill_value),
   .local_envir = parent.frame()
 ) {
+  testthat::skip_if_not_installed("zip")
   dir <- withr::local_tempdir(.local_envir = .local_envir)
   cellsize <- 0.0833333
   ncols <- 6L * n_lon_blocks
@@ -54,6 +55,7 @@
 }
 
 testthat::test_that("read_hyde_population sums fine cells into one 0.5-deg cell", {
+  testthat::skip_if_not_installed("pointblank")
   fixture <- .hyde_fixture_zip(
     year = 1900L,
     n_lon_blocks = 1L,
@@ -191,6 +193,7 @@ testthat::test_that("read_hyde_population aborts on BC years", {
 })
 
 testthat::test_that("read_hyde_population example fixture is schema-complete", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::read_hyde_population(example = TRUE)
   pointblank::expect_col_exists(out, c("lon", "lat", "year", "total_pop"))
   pointblank::expect_col_vals_gte(out, "total_pop", 0)

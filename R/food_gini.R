@@ -8,7 +8,7 @@
 # their 1992 population shares, so the early series carries the successor states
 # rather than one lumped polity (the Global sjos_n.R USSR bind_rows).
 #
-# Integration note: ussr_shares (the ussr_area_code -> successor_area_code
+# Integration note: ussr_shares (the ussr_polity_code -> successor_polity_code
 # population-share lookup) is injected as a small package-data / integration
 # input; deriving it from a 1992 population table is a wiring step out of scope
 # for this fixture-tested function.
@@ -43,10 +43,10 @@
 #' @examples
 #' calculate_food_gini(
 #'   tibble::tribble(
-#'     ~year, ~area_code, ~protein_g_cap_day, ~population,
-#'     2000L, 10L, 40, 100,
-#'     2000L, 20L, 40, 100,
-#'     2000L, 30L, 40, 100
+#'     ~year, ~polity_code,    ~protein_g_cap_day, ~population,
+#'     2000L, "AUS-1901-2025", 40,                 100,
+#'     2000L, "BWA-1966-2025", 40,                 100,
+#'     2000L, "ESP-1800-2025", 40,                 100
 #'   )
 #' )
 calculate_food_gini <- function(
@@ -68,22 +68,20 @@ calculate_food_gini <- function(
 #'
 #' @description
 #' For years before `cutoff_year`, replaces the single aggregate USSR row
-#' (the `area_code` listed as `ussr_area_code` in `ussr_shares`) with one row
-#' per successor state, inheriting the aggregate's per-capita supply values and
-#' scaling its population by the successor's 1992 population share, so the split
-#' conserves the aggregate population and each successor carries the aggregate
-#' per-capita supply. Rows at or after `cutoff_year`, and all non-USSR rows,
-#' pass through unchanged. This mirrors the Global SJOS-N pre-1992 USSR
-#' disaggregation, which distributes the Russian Federation Food Balance Sheet
-#' supply across the ex-USSR states by their 1992 population weights.
+#' (the `polity_code` listed as `ussr_polity_code` in `ussr_shares`) with one
+#' row per successor state, inheriting the aggregate's per-capita supply values
+#' and scaling its population by the successor's 1992 population share, so the
+#' split conserves the aggregate population and each successor carries the
+#' aggregate per-capita supply. Rows at or after `cutoff_year`, and all non-USSR
+#' rows, pass through unchanged.
 #'
-#' @param x A tibble with `year`, `area_code` and `population` columns (plus any
-#'   per-capita supply columns to inherit), for example a [build_food_supply()]
-#'   output.
-#' @param ussr_shares A lookup tibble with `ussr_area_code` (the aggregate USSR
-#'   area code), `successor_area_code` (a successor state's area code) and
-#'   `pop_share` (the successor's 1992 population share, summing to one per
-#'   aggregate). Injected as a package-data / integration input.
+#' @param x A tibble with `year`, `polity_code`, and `population` columns (plus
+#'   any per-capita supply columns to inherit), for example a
+#'   [build_food_supply()] output.
+#' @param ussr_shares A lookup tibble with `ussr_polity_code` (the aggregate
+#'   USSR polity code), `successor_polity_code` (a successor state's polity
+#'   code), and `pop_share` (the successor's 1992 population share, summing to
+#'   one per aggregate).
 #' @param cutoff_year The first year for which successor states report
 #'   separately; the split applies to years strictly before it. Defaults to
 #'   `1992L`.
@@ -93,34 +91,31 @@ calculate_food_gini <- function(
 #' @examples
 #' disaggregate_ussr(
 #'   tibble::tribble(
-#'     ~year, ~area_code, ~protein_g_cap_day, ~population,
-#'     1990L, 228L, 50, 100,
-#'     1995L, 228L, 55, 120
+#'     ~year, ~polity_code,     ~protein_g_cap_day, ~population,
+#'     1990L, "F228-1945-1991", 50,                 100,
+#'     1995L, "F228-1945-1991", 55,                 120
 #'   ),
 #'   tibble::tribble(
-#'     ~ussr_area_code, ~successor_area_code, ~pop_share,
-#'     228L, 1L, 0.6,
-#'     228L, 2L, 0.4
+#'     ~ussr_polity_code, ~successor_polity_code, ~pop_share,
+#'     "F228-1945-1991",  "ARM-1991-2025",        0.6,
+#'     "F228-1945-1991",  "RUS-1991-2025",        0.4
 #'   )
 #' )
 disaggregate_ussr <- function(x, ussr_shares, cutoff_year = 1992L) {
-  .check_columns(x, c("year", "area_code", "population"), "x")
-  .check_columns(
-    ussr_shares,
-    c("ussr_area_code", "successor_area_code", "pop_share"),
-    "ussr_shares"
-  )
-  ussr_codes <- unique(ussr_shares$ussr_area_code)
+  .check_columns(x, c("year", "population"), "x")
+  x_pol <- .ensure_polity_key(x)
+  shares <- .ussr_norm_shares(ussr_shares)
+  ussr_codes <- unique(shares$ussr_polity_code)
   to_split <- dplyr::filter(
-    x,
+    x_pol,
     .data$year < cutoff_year,
-    .data$area_code %in% ussr_codes
+    .data$polity_code %in% ussr_codes
   )
   kept <- dplyr::filter(
-    x,
-    !(.data$year < cutoff_year & .data$area_code %in% ussr_codes)
+    x_pol,
+    !(.data$year < cutoff_year & .data$polity_code %in% ussr_codes)
   )
-  dplyr::bind_rows(kept, .ussr_split_rows(to_split, ussr_shares))
+  dplyr::bind_rows(kept, .ussr_split_rows(to_split, shares))
 }
 
 # ---- Private helpers -------------------------------------------------------
@@ -138,25 +133,35 @@ disaggregate_ussr <- function(x, ussr_shares, cutoff_year = 1992L) {
   value_frac * (pop_frac + 2 * richer_frac)
 }
 
+# Validate and select the native `(ussr_polity_code, successor_polity_code,
+# pop_share)` lookup columns.
+.ussr_norm_shares <- function(ussr_shares) {
+  cols <- c("ussr_polity_code", "successor_polity_code", "pop_share")
+  .check_columns(ussr_shares, cols, "ussr_shares")
+  dplyr::select(ussr_shares, dplyr::all_of(cols))
+}
+
 # Expand the aggregate USSR rows into successor-state rows: match each aggregate
-# to its successors, adopt the successor area code, scale the population by the
-# successor share (per-capita supply columns are inherited unchanged) and drop
-# the lookup helper columns.
+# polity to its successors, adopt the successor polity code, scale the
+# population by the successor share (per-capita supply columns are inherited
+# unchanged), and drop the lookup helper columns.
 .ussr_split_rows <- function(to_split, ussr_shares) {
   to_split |>
-    dplyr::rename(ussr_area_code = area_code) |>
+    dplyr::rename(ussr_polity_code = "polity_code") |>
     dplyr::inner_join(
       ussr_shares,
-      by = "ussr_area_code",
+      by = "ussr_polity_code",
       relationship = "many-to-many"
     ) |>
     dplyr::mutate(
-      area_code = .data$successor_area_code,
+      polity_code = .data$successor_polity_code,
       population = .data$population * .data$pop_share
     ) |>
     dplyr::select(
-      -"ussr_area_code",
-      -"successor_area_code",
-      -"pop_share"
+      -dplyr::any_of(c(
+        "ussr_polity_code",
+        "successor_polity_code",
+        "pop_share"
+      ))
     )
 }

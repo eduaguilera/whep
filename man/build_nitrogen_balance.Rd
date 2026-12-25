@@ -19,7 +19,14 @@ build_nitrogen_balance(
 \code{\link[=calculate_nh3]{calculate_nh3()}}, default \code{"manner"}), \code{n2o} (forwarded to
 \code{\link[=calculate_soil_n2o]{calculate_soil_n2o()}}, default \code{"ipcc2019"}, the IPCC 2019 Tier 1
 wet/dry factors of Table 11.1 (Updated) p. 11.13; \code{"ipcc2019_atl_med"},
-\code{"aguilera"} and \code{"ipcc2006"} are selectable), \code{n2o_indirect}
+\code{"aguilera"} and \code{"ipcc2006"} are selectable), \code{rice_ef_regime}
+(forwarded to \code{\link[=calculate_soil_n2o]{calculate_soil_n2o()}}, default \code{"all_flooded"};
+\code{"irrigated_flooded"} keeps \code{EF1FR} on irrigated rice and prices rainfed
+rice with \code{EF1}, requiring \code{water_regime} on rice rows),
+\code{aguilera_excreta} (forwarded to \code{\link[=calculate_soil_n2o]{calculate_soil_n2o()}}, default
+\code{"species_blend"}; \code{"excreta_other"} restores the pre-whep#1526
+\code{Excreta_other} modifier mapping for pooled grazing excreta under
+\code{n2o = "aguilera"}), \code{n2o_indirect}
 (forwarded to \code{\link[=calculate_indirect_n2o_nh3]{calculate_indirect_n2o_nh3()}}, default \code{"ipcc2019"}, the
 wet/dry EF4 of Table 11.3 (Updated) p. 11.26, or \code{"ipcc2019_atl_med"}),
 \code{leaching} (forwarded to \code{\link[=calculate_n_leaching]{calculate_n_leaching()}}, default
@@ -35,7 +42,13 @@ under \code{"meisinger_drainage"}, which threads the retained nitrate
 through the years of the balance on each key without its year) and
 \code{regime}, how each grid
 row is split into a rainfed and an irrigated part (see Details):
-\code{"yield_split"} (default), \code{"area_split"} or \code{"none"}. The IPCC 2019
+\code{"yield_split"} (default), \code{"area_split"} or \code{"none"}, and
+\code{uncovered_ratio}, what to do under \code{regime = "yield_split"} when a
+dual-regime cell-crop-year has no matching ratio in \code{data$regime_ratio}
+(or \code{ratio_unbounded} is \code{NA}): \code{"area_split"} (default, falls back to
+the area share and stamps \code{method_regime_split = "no_ratio"}) or
+\code{"abort"} (aborts with \code{whep_regime_ratio_uncovered} naming the
+uncovered keys; ignored when \code{regime != "yield_split"}). The IPCC 2019
 wet/dry methods read \code{moisture_regime} from the driver tables in \code{data}.}
 
 \item{resolution}{\code{"grid"} (default) or \code{"polity"}, as in
@@ -70,7 +83,7 @@ carries.
 \item \code{residue_destiny_input}: \code{\link[=calculate_residue_destinies]{calculate_residue_destinies()}}'s required
 input (\code{item_prod_code}, \code{residue_dm_t}, plus whatever the chosen
 \code{residue_destiny_method} needs; the polity's \code{region_krausmann} and
-\code{region_un_sub} are taken from \code{area_code} when absent), for
+\code{region_un_sub} are resolved from \code{polity_code} when absent), for
 \code{used_residue_n_t}/\code{bedding_residue_n_t}/\code{burnt_residue_n_t}.
 \code{residue_destiny_method} selects the method (default
 \code{"recovery_regional"}), \code{residue_destiny_recovery} its recovery-rate
@@ -97,13 +110,13 @@ The bedded straw also comes back as a manure input, through
 \item \code{regime_areas}, \code{regime_ratio}, \code{regime_production}, \code{regime_shares}:
 the rainfed/irrigated split's inputs (see Details), each read or built
 when absent: the rainfed and irrigated hectares per cell and
-production item (\code{lon}, \code{lat}, \code{area_code}, \code{item_prod_code}, \code{year},
+production item (\code{lon}, \code{lat}, \code{polity_code}, \code{item_prod_code}, \code{year},
 \code{rainfed_ha}, \code{irrigated_ha}; built with \code{\link[=build_gridded_landuse]{build_gridded_landuse()}}),
 the \code{\link[=build_regime_yield_ratio]{build_regime_yield_ratio()}} table (built on the NPP rows; pass
 the table \code{\link[=build_carbon_inputs]{build_carbon_inputs()}} reads to make both chains apply one
 ratio), and the \code{\link[=get_primary_production]{get_primary_production()}} table the yield bounds of
 \code{\link[=split_regime_yield]{split_regime_yield()}} are pooled from. \code{regime_shares} replaces all
-three with pre-built shares per grid key (\code{lon}, \code{lat}, \code{area_code},
+three with pre-built shares per grid key (\code{lon}, \code{lat}, \code{polity_code},
 \code{item_cbs_code}, \code{year}, \code{irrigated_area_share},
 \code{irrigated_yield_share}), which carry no production item: the residue
 terms then follow the production share.
@@ -126,8 +139,8 @@ table is supplied. At polity resolution both must be supplied.
 \code{lpjml_years}, \code{lpjml_grid}, \code{regime_areas}, \code{moisture_regime}, and
 the leaching layers it lists); the balance's own \code{country_grid} and
 \code{carbon_balance} are shared with it. \code{n_loss_driver_methods}: optional
-list of its \code{methods} (\code{som_source}, \code{som_factor}, \code{root_depth}); its
-\code{leaching} is always \code{methods$leaching}.
+list of its \code{methods} (\code{som_source}, \code{som_factor}, \code{root_depth},
+\code{dry_climate}); its \code{leaching} is always \code{methods$leaching}.
 \item \code{n_balance_drivers}: additional per-\verb{(key, fert_type)} driver
 columns \code{\link[=calculate_nh3]{calculate_nh3()}}/\code{\link[=calculate_soil_n2o]{calculate_soil_n2o()}}/
 \code{\link[=calculate_indirect_n2o_nh3]{calculate_indirect_n2o_nh3()}} need beyond \code{n_input_t}/\code{fert_type}
@@ -165,6 +178,13 @@ as a \code{drainage_mm} column via \code{n_balance_leaching_drivers}. At grid
 resolution the rainfed/irrigated split doubles the rows, so an aligned
 vector only fits with \code{methods$regime = "none"}; otherwise supply
 drainage as a column of \code{n_balance_leaching_drivers}.
+\item \code{initial_retained_pool}: optional tibble carrying the end-of-previous-year
+retained nitrate pool into \code{"meisinger_drainage"}, keyed by the balance
+key without \code{year} plus \code{fert_type} (the shape attached as
+\code{attr(balance, "retained_pool")} by a prior \code{"meisinger_drainage"}
+call) and \code{retained_profile_n_t} (or \code{retained_carried_in_n_t}).
+Forwarded to \code{\link[=calculate_n_leaching]{calculate_n_leaching()}} so a sequence of single-year calls
+matches a single multi-year call. Ignored under other leaching methods.
 }}
 
 \item{gwp}{100-year global warming potential standard for N2O, \code{"ar6"}
@@ -174,7 +194,7 @@ drainage as a column of \code{n_balance_leaching_drivers}.
 real data. Defaults to \code{FALSE}.}
 }
 \value{
-A tibble keyed by \code{year}/\code{area_code}/\code{item_cbs_code} (plus
+A tibble keyed by \code{year}/\code{polity_code}/\code{item_cbs_code} (plus
 \code{lon}/\code{lat} at \code{resolution = "grid"}, and \code{water_regime}, \code{"rainfed"} or
 \code{"irrigated"}, at grid resolution unless \code{methods$regime = "none"}) with
 \code{area_ha} (each crop's harvested hectares in the cell, summed over cells
@@ -212,6 +232,8 @@ built ones do), the row's wet/dry \code{moisture_regime}, how it was obtained
 (\code{method_moisture_regime}) and \code{climate_fill_km},
 \code{method_regime}
 and \code{method_regime_split} when the split ran (\code{"yield_ratio"};
+\code{"no_ratio"} where a dual-regime cell-crop-year had known production but
+no matching yield ratio and fell back to the area share;
 \code{"area_no_production"} where the crop's production could not be
 expressed in fresh weight and the area share was used for everything;
 \code{"regime_shares"} for shares supplied as \code{data$regime_shares}; or
@@ -232,7 +254,12 @@ supplied \code{n_inputs} carry them, the
 \code{method_unattributed} stamps from
 \code{\link[=build_n_inputs]{build_n_inputs()}} are carried through as well, so a balance names the
 input conventions that produced it. Gains
-\code{reporting_polity_out_of_span} when \code{polity_validity = "flag"}.
+\code{reporting_polity_out_of_span} when \code{polity_validity = "flag"}. Under
+\code{methods$leaching = "meisinger_drainage"}, the returned tibble carries a
+\code{retained_pool} attribute holding the end-of-run per-part
+\code{retained_profile_n_t} state keyed by the balance key without \code{year} and
+\code{fert_type}, ready to pass as \code{data$initial_retained_pool} into the next
+year.
 }
 \description{
 Assembles \code{\link[=build_n_inputs]{build_n_inputs()}}'s long-format nitrogen inputs into the

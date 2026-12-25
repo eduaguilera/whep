@@ -15,8 +15,8 @@ A tibble with the supply and use data for processes.
 It contains the following columns:
 \itemize{
 \item \code{year}: The year in which the recorded event occurred.
-\item \code{area_code}: The code of the country where the data is from. For code
-details see e.g. \code{add_area_name()}.
+\item \code{polity_code}: The canonical polity code where the data is from (for
+example \code{"ESP-1800-2025"}).
 \item \code{proc_group}: The type of process taking place. It can be one of:
 \itemize{
 \item \code{crop_production}: Production of crops and their residues, e.g. rice

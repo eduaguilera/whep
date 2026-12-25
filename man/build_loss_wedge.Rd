@@ -14,12 +14,11 @@ build_loss_wedge(
 }
 \arguments{
 \item{data}{Named list of injected inputs. Supply the basket either as
-\code{protein_supply} (\code{year}, \code{area_code}, \code{item_cbs_code}, \code{protein_t}) or as
-\code{cbs_food} (\code{year}, \code{area_code}, \code{item_cbs_code}, \code{food_t}), which is
+\code{protein_supply} (\code{year}, \code{polity_code}, \code{item_cbs_code}, \code{protein_t}) or
+as \code{cbs_food} (\code{year}, \code{polity_code}, \code{item_cbs_code}, \code{food_t}), which is
 converted through the same nutrition lookup \code{\link[=build_food_supply]{build_food_supply()}} uses.
-\code{biomass_coefs}, \code{items_full}, \code{food_loss_wedge},
-\code{food_loss_item_groups} and \code{food_loss_regions} override the packaged
-tables.}
+\code{biomass_coefs}, \code{items_full}, \code{food_loss_wedge}, \code{food_loss_item_groups}
+and \code{food_loss_regions} override the packaged tables.}
 
 \item{method}{\code{"gustavsson_half_min"} (default), \code{"gustavsson_min"},
 \code{"gustavsson_regional_actual"} or \code{"none"}.}
@@ -33,9 +32,9 @@ as \code{cbs_food}; see \code{\link[=build_food_supply]{build_food_supply()}}. D
 matching the supply the floor is compared against.}
 }
 \value{
-A tibble keyed by \code{year}, \code{area_code} with \code{omega}, \code{floor_divisor},
-\code{protein_grouped_share}, \code{method_loss_wedge} and \code{method_region}, plus the
-polity columns below.
+A tibble keyed by \code{year}, \code{polity_code} with \code{omega},
+\code{floor_divisor}, \code{protein_grouped_share}, \code{method_loss_wedge} and
+\code{method_region}, plus the polity columns below.
 }
 \description{
 Returns the share of retail-level protein supply that does not become intake,
@@ -143,9 +142,9 @@ column.
 build_loss_wedge(
   data = list(
     protein_supply = tibble::tribble(
-      ~year, ~area_code, ~item_cbs_code, ~protein_t,
-      2010L, 10L,        2511L,          100,
-      2010L, 10L,        2605L,          100
+      ~year, ~polity_code,    ~item_cbs_code, ~protein_t,
+      2010L, "AUS-1901-2025", 2511L,          100,
+      2010L, "AUS-1901-2025", 2605L,          100
     )
   )
 )

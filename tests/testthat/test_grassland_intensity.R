@@ -483,21 +483,21 @@ testthat::test_that("the step rule matches a brute-force prefix scan", {
 
 testthat::test_that("non-grazer items and non-LU units are excluded", {
   stock_lu <- tibble::tribble(
-    ~year, ~area_code, ~item_prod_code, ~unit,   ~value,
-    2010L, 10L,        961L,            "LU",    50,
-    2010L, 10L,        1049L,           "LU",    30,
-    2010L, 10L,        961L,            "heads", 500
+    ~year, ~polity_code,    ~item_prod_code, ~unit,   ~value,
+    2010L, "AUS-1901-2025", 961L,            "LU",    50,
+    2010L, "AUS-1901-2025", 1049L,           "LU",    30,
+    2010L, "AUS-1901-2025", 961L,            "heads", 500
   )
   grassland_ha <- tibble::tribble(
-    ~area_code, ~year, ~grassland_ha,
-    10L,        2010L, 100
+    ~polity_code,    ~year, ~grassland_ha,
+    "AUS-1901-2025", 2010L, 100
   )
 
   out <- whep:::.grazing_density(stock_lu, grassland_ha)
 
   testthat::expect_named(
     out,
-    c("area_code", "year", "grazing_lu", "grassland_ha", "grazing_density")
+    c("polity_code", "year", "grazing_lu", "grassland_ha", "grazing_density")
   )
   testthat::expect_equal(out$grazing_lu, 50)
   testthat::expect_equal(out$grazing_density, 0.5)
@@ -505,13 +505,13 @@ testthat::test_that("non-grazer items and non-LU units are excluded", {
 
 testthat::test_that("two grazer items sum per country-year", {
   stock_lu <- tibble::tribble(
-    ~year, ~area_code, ~item_prod_code, ~unit, ~value,
-    2010L, 10L,        961L,            "LU",  40,
-    2010L, 10L,        976L,            "LU",  10
+    ~year, ~polity_code,    ~item_prod_code, ~unit, ~value,
+    2010L, "AUS-1901-2025", 961L,            "LU",  40,
+    2010L, "AUS-1901-2025", 976L,            "LU",  10
   )
   grassland_ha <- tibble::tribble(
-    ~area_code, ~year, ~grassland_ha,
-    10L,        2010L, 50
+    ~polity_code,    ~year, ~grassland_ha,
+    "AUS-1901-2025", 2010L, 50
   )
 
   out <- whep:::.grazing_density(stock_lu, grassland_ha)
@@ -522,12 +522,12 @@ testthat::test_that("two grazer items sum per country-year", {
 
 testthat::test_that("zero grassland gives NA density", {
   stock_lu <- tibble::tribble(
-    ~year, ~area_code, ~item_prod_code, ~unit, ~value,
-    2010L, 10L,        961L,            "LU",  20
+    ~year, ~polity_code,    ~item_prod_code, ~unit, ~value,
+    2010L, "AUS-1901-2025", 961L,            "LU",  20
   )
   grassland_ha <- tibble::tribble(
-    ~area_code, ~year, ~grassland_ha,
-    10L,        2010L, 0
+    ~polity_code,    ~year, ~grassland_ha,
+    "AUS-1901-2025", 2010L, 0
   )
 
   out <- whep:::.grazing_density(stock_lu, grassland_ha)
@@ -538,16 +538,16 @@ testthat::test_that("zero grassland gives NA density", {
 
 testthat::test_that("grassland with no grazer rows gives NA lu and density", {
   stock_lu <- tibble::tribble(
-    ~year, ~area_code, ~item_prod_code, ~unit, ~value,
-    2010L, 20L,        961L,            "LU",  20
+    ~year, ~polity_code,    ~item_prod_code, ~unit, ~value,
+    2010L, "BWA-1966-2025", 961L,            "LU",  20
   )
   grassland_ha <- tibble::tribble(
-    ~area_code, ~year, ~grassland_ha,
-    10L,        2010L, 100
+    ~polity_code,    ~year, ~grassland_ha,
+    "AUS-1901-2025", 2010L, 100
   )
 
   out <- whep:::.grazing_density(stock_lu, grassland_ha)
-  row10 <- dplyr::filter(out, .data$area_code == 10L)
+  row10 <- dplyr::filter(out, .data$polity_code == "AUS-1901-2025")
 
   testthat::expect_equal(row10$grassland_ha, 100)
   testthat::expect_true(is.na(row10$grazing_lu))
@@ -556,13 +556,13 @@ testthat::test_that("grassland with no grazer rows gives NA lu and density", {
 
 testthat::test_that("grazer rows summing to zero give an undefined density", {
   stock_lu <- tibble::tribble(
-    ~year, ~area_code, ~item_prod_code, ~unit, ~value,
-    2010L, 10L,        961L,            "LU",  0,
-    2010L, 10L,        976L,            "LU",  0
+    ~year, ~polity_code,    ~item_prod_code, ~unit, ~value,
+    2010L, "AUS-1901-2025", 961L,            "LU",  0,
+    2010L, "AUS-1901-2025", 976L,            "LU",  0
   )
   grassland_ha <- tibble::tribble(
-    ~area_code, ~year, ~grassland_ha,
-    10L,        2010L, 100
+    ~polity_code,    ~year, ~grassland_ha,
+    "AUS-1901-2025", 2010L, 100
   )
 
   out <- whep:::.grazing_density(stock_lu, grassland_ha)
@@ -573,13 +573,13 @@ testthat::test_that("grazer rows summing to zero give an undefined density", {
 
 testthat::test_that("a duplicated grassland_ha key aborts", {
   stock_lu <- tibble::tribble(
-    ~year, ~area_code, ~item_prod_code, ~unit, ~value,
-    2010L, 10L,        961L,            "LU",  20
+    ~year, ~polity_code,    ~item_prod_code, ~unit, ~value,
+    2010L, "AUS-1901-2025", 961L,            "LU",  20
   )
   grassland_ha <- tibble::tribble(
-    ~area_code, ~year, ~grassland_ha,
-    10L,        2010L, 100,
-    10L,        2010L, 90
+    ~polity_code,    ~year, ~grassland_ha,
+    "AUS-1901-2025", 2010L, 100,
+    "AUS-1901-2025", 2010L, 90
   )
 
   testthat::expect_error(
@@ -852,15 +852,15 @@ testthat::test_that("the antimeridian is treated as near, not far", {
 
 .gic_fx_cell_polity <- function() {
   tibble::tribble(
-    ~lon,   ~lat,   ~area_code, ~polity_frac,
-    40.25,  55.25,  185L,       1,
-    40.75,  55.25,  185L,       1,
-    41.25,  55.25,  185L,       1,
-    -60.25, -34.75, 9L,         1,
-    -59.75, -34.75, 9L,         1,
-    -59.25, -34.75, 9L,         1,
-    -50.25, -10.25, 21L,        1,
-    -49.75, -10.25, 21L,        1
+    ~lon,   ~lat,   ~polity_code,    ~polity_frac,
+    40.25,  55.25,  "RUS-2014-2025", 1,
+    40.75,  55.25,  "RUS-2014-2025", 1,
+    41.25,  55.25,  "RUS-2014-2025", 1,
+    -60.25, -34.75, "ARG-1902-2025", 1,
+    -59.75, -34.75, "ARG-1902-2025", 1,
+    -59.25, -34.75, "ARG-1902-2025", 1,
+    -50.25, -10.25, "BRA-1909-2025", 1,
+    -49.75, -10.25, "BRA-1909-2025", 1
   )
 }
 
@@ -881,18 +881,18 @@ testthat::test_that("the antimeridian is treated as near, not far", {
 
 .gic_fx_stock_lu <- function() {
   tibble::tribble(
-    ~year, ~area_code, ~item_prod_code, ~unit,   ~value,
-    1961L, 228L,       961L,            "LU",    60,
-    1991L, 228L,       961L,            "LU",    100,
-    1992L, 185L,       961L,            "LU",    80,
-    1961L, 9L,         961L,            "LU",    100,
-    1961L, 21L,        961L,            "LU",    50,
-    2010L, 185L,       961L,            "LU",    100,
-    2010L, 9L,         961L,            "LU",    100,
-    2010L, 21L,        961L,            "LU",    0,
+    ~year, ~polity_code,     ~item_prod_code, ~unit,   ~value,
+    1961L, "F228-1945-1991", 961L,            "LU",    60,
+    1991L, "F228-1945-1991", 961L,            "LU",    100,
+    1992L, "RUS-1991-2014",  961L,            "LU",    80,
+    1961L, "ARG-1902-2025",  961L,            "LU",    100,
+    1961L, "BRA-1909-2025",  961L,            "LU",    50,
+    2010L, "RUS-1991-2014",  961L,            "LU",    100,
+    2010L, "ARG-1902-2025",  961L,            "LU",    100,
+    2010L, "BRA-1909-2025",  961L,            "LU",    0,
     # A non-grazer row and a head count, both excluded.
-    2010L, 185L,       1049L,           "LU",    500,
-    1961L, 228L,       961L,            "heads", 9999
+    2010L, "RUS-1991-2014",  1049L,           "LU",    500,
+    1961L, "F228-1945-1991", 961L,            "heads", 9999
   )
 }
 
@@ -1070,13 +1070,17 @@ testthat::test_that("an all-zero grazer LU table is refused", {
   data$stock_lu <- dplyr::mutate(data$stock_lu, value = 0)
   rows <- dplyr::filter(
     data$stock_lu,
-    .data$area_code == 9L,
+    .data$polity_code == "ARG-1902-2025",
     .data$year == 2010L,
     .data$item_prod_code %in% whep:::.grazer_item_codes()
   )
   dens <- whep:::.grazing_density(
     rows,
-    tibble::tibble(area_code = 9L, year = 2010L, grassland_ha = 250)
+    tibble::tibble(
+      polity_code = "ARG-1902-2025",
+      year = 2010L,
+      grassland_ha = 250
+    )
   )
   expect_supplied_guard(
     # The national LU is the sum of its item rows: 0 = 0 on the vacuous
@@ -1144,49 +1148,55 @@ testthat::test_that("grazer rows that match nothing are refused", {
 
 testthat::test_that("successors and aggregates reach their reporting polity", {
   grazers <- tibble::tribble(
-    ~year, ~area_code, ~item_prod_code, ~unit, ~value,
-    1961L, 228L,       961L,            "LU",  10,
-    1961L, 15L,        961L,            "LU",  10,
-    1961L, 150L,       961L,            "LU",  10
+    ~year, ~polity_code,     ~item_prod_code, ~unit, ~value,
+    1961L, "F228-1945-1991", 961L,            "LU",  10,
+    1961L, "BLX-1850-1999",  961L,            "LU",  10,
+    1961L, "NLD-1830-2025",  961L,            "LU",  10
+  )
+  polities_present <- c(
+    "BEL-1831-2025",
+    "EST-1991-2025",
+    "LUX-1839-2025",
+    "NLD-1830-2025",
+    "RUS-2014-2025"
   )
   map <- whep:::.gic_reporting_map(
-    c(63L, 150L, 185L, 255L, 256L),
+    polities_present,
     1961L,
     grazers
   )$map |>
-    dplyr::arrange(.data$area_code)
-  # Russia walks its predecessor edge to the USSR. Estonia's predecessor
-  # chain is its own pre-1940 polities, so the successor walk places it on
-  # the USSR. Belgium and Luxembourg reach Belgium-Luxembourg through the
-  # aggregate's successor list in the lineage itself (whep#1298).
+    dplyr::arrange(.data$present_polity)
+  # Russia and Estonia both walk their predecessor edges directly to the USSR.
+  # Belgium and Luxembourg reach Belgium-Luxembourg through the aggregate's
+  # successor list in the lineage itself (whep#1298).
   testthat::expect_equal(
     map$polity_code,
     c(
-      "F228-1945-1991",
-      "NLD-1830-2025",
+      "BLX-1850-1999",
       "F228-1945-1991",
       "BLX-1850-1999",
-      "BLX-1850-1999"
+      "NLD-1830-2025",
+      "F228-1945-1991"
     )
   )
   testthat::expect_equal(
     map$method_polity_lineage,
     c(
-      "successor_walk",
-      "anchor",
+      "aggregate",
       "predecessor",
       "aggregate",
-      "aggregate"
+      "anchor",
+      "predecessor"
     )
   )
 })
 
-testthat::test_that("a sibling interval anchored by another code is refused", {
+testthat::test_that("a sibling interval anchored by another polity is refused", {
   map <- tibble::tribble(
-    ~area_code, ~year, ~polity_code,    ~method_polity_lineage,
-    150L,       1961L, "NLD-1830-2025", "anchor",
-    255L,       1961L, "NLD-1830-2025", "sibling_interval",
-    272L,       1961L, "F248-1947-1991", "sibling_interval"
+    ~present_polity, ~year, ~polity_code,     ~method_polity_lineage,
+    "NLD-1830-2025", 1961L, "NLD-1830-2025",  "anchor",
+    "BEL-1831-2025", 1961L, "NLD-1830-2025",  "sibling_interval",
+    "SRB-2008-2025", 1961L, "F248-1947-1991", "sibling_interval"
   )
   out <- whep:::.gic_drop_sibling_collisions(map)
   testthat::expect_equal(
@@ -1241,26 +1251,31 @@ testthat::test_that("the example fixture carries the output contract", {
   testthat::expect_equal(got$target_share, ranked$target_share)
 })
 
-testthat::test_that("codes folded into a reporting bucket use the bucket", {
-  # From 2012 Sudan (276) and South Sudan (277) report folded into area 206;
-  # in 2010 area 206 is the pre-2011 Sudan both descend from.
+testthat::test_that("unfolded Sudan polities map to predecessor pre-2011 and direct post-2011", {
+  # With buckets unfolded (#680), in 2010 SUD-1956-2011 is the pre-2011 Sudan
+  # that both SDN-2011-2025 and SSD-2011-2025 descend from; in 2020 each
+  # reports directly under its own polity_code.
   grazers <- tibble::tribble(
-    ~year, ~area_code, ~item_prod_code, ~unit, ~value,
-    2010L, 206L,       961L,            "LU",  10,
-    2020L, 206L,       961L,            "LU",  10
+    ~year, ~polity_code,    ~item_prod_code, ~unit, ~value,
+    2010L, "SUD-1956-2011", 961L,            "LU",  10,
+    2020L, "SDN-2011-2025", 961L,            "LU",  7,
+    2020L, "SSD-2011-2025", 961L,            "LU",  3
   )
   map <- whep:::.gic_reporting_map(
-    c(276L, 277L),
+    c("SDN-2011-2025", "SSD-2011-2025"),
     c(2010L, 2020L),
     grazers
   )$map |>
-    dplyr::arrange(.data$year, .data$area_code)
+    dplyr::arrange(.data$year, .data$present_polity)
   testthat::expect_equal(
     map$method_polity_lineage,
-    c("predecessor", "predecessor", "bucket_fold", "bucket_fold")
+    c("predecessor", "predecessor", "anchor", "anchor")
   )
   testthat::expect_equal(map$polity_code[1:2], rep("SUD-1956-2011", 2))
-  testthat::expect_true(all(startsWith(map$polity_code[3:4], "F206-")))
+  testthat::expect_equal(
+    map$polity_code[3:4],
+    c("SDN-2011-2025", "SSD-2011-2025")
+  )
 })
 
 testthat::test_that("equidistant donors in a grid row tie to the smaller id", {
@@ -1284,9 +1299,9 @@ testthat::test_that("equidistant donors in a grid row tie to the smaller id", {
 
 # ---- density chaining (maintainer decision 2026-09-24) ----------------------
 
-.gic_chain_ratio <- function(map, density, code) {
+.gic_chain_ratio <- function(map, density, polity) {
   code_density <- whep:::.gic_code_density(map, density)
-  cells <- tibble::tibble(cell_id = 1L, country_2010 = code)
+  cells <- tibble::tibble(cell_id = 1L, polity_2010 = polity)
   list(
     density = code_density,
     ratio = whep:::.gic_cell_ratios(cells, code_density, 1961L)
@@ -1297,11 +1312,11 @@ testthat::test_that("a successor keeps its level and borrows the trend", {
   # Kazakhstan-like: the USSR at 0.3 (1961) and 0.25 (1991); Kazakhstan on
   # its own at 0.04 (1992) and 0.045 (2010).
   map <- tibble::tribble(
-    ~area_code, ~year, ~polity_code,     ~method_polity_lineage,
-    108L,       1961L, "F228-1945-1991", "predecessor",
-    108L,       1991L, "F228-1945-1991", "predecessor",
-    108L,       1992L, "KAZ-1991-2025",  "anchor",
-    108L,       2010L, "KAZ-1991-2025",  "anchor"
+    ~present_polity, ~year, ~polity_code,     ~method_polity_lineage,
+    "KAZ-1991-2025", 1961L, "F228-1945-1991", "predecessor",
+    "KAZ-1991-2025", 1991L, "F228-1945-1991", "predecessor",
+    "KAZ-1991-2025", 1992L, "KAZ-1991-2025",  "anchor",
+    "KAZ-1991-2025", 2010L, "KAZ-1991-2025",  "anchor"
   )
   density <- tibble::tribble(
     ~polity_code,     ~year, ~grazing_density,
@@ -1310,7 +1325,7 @@ testthat::test_that("a successor keeps its level and borrows the trend", {
     "KAZ-1991-2025",  1992L, 0.04,
     "KAZ-1991-2025",  2010L, 0.045
   )
-  got <- .gic_chain_ratio(map, density, 108L)
+  got <- .gic_chain_ratio(map, density, "KAZ-1991-2025")
   d <- dplyr::arrange(got$density, .data$year)
   testthat::expect_equal(d$code_density, c(0.048, 0.04, 0.04, 0.045))
   testthat::expect_equal(
@@ -1327,13 +1342,13 @@ testthat::test_that("a two-link chain is linked from the present back", {
   # D(1995) = 1.2 * 0.8 / 1.0 = 0.96, D(2005) = 1.2; then the older link
   # onto it: D(1961) = 0.96 * 1.2 / 1.0 = 1.152, D(1990) = 0.96.
   map <- tibble::tribble(
-    ~area_code, ~year, ~polity_code,     ~method_polity_lineage,
-    272L,       1961L, "F248-1947-1991", "sibling_interval",
-    272L,       1990L, "F248-1947-1991", "sibling_interval",
-    272L,       1995L, "SCG-1992-2006",  "predecessor",
-    272L,       2005L, "SCG-1992-2006",  "predecessor",
-    272L,       2006L, "SRB-2006-2008",  "anchor",
-    272L,       2010L, "SRB-2008-2025",  "anchor"
+    ~present_polity, ~year, ~polity_code,     ~method_polity_lineage,
+    "SRB-2008-2025", 1961L, "F248-1947-1991", "sibling_interval",
+    "SRB-2008-2025", 1990L, "F248-1947-1991", "sibling_interval",
+    "SRB-2008-2025", 1995L, "SCG-1992-2006",  "predecessor",
+    "SRB-2008-2025", 2005L, "SCG-1992-2006",  "predecessor",
+    "SRB-2008-2025", 2006L, "SRB-2006-2008",  "anchor",
+    "SRB-2008-2025", 2010L, "SRB-2008-2025",  "anchor"
   )
   density <- tibble::tribble(
     ~polity_code,     ~year, ~grazing_density,
@@ -1344,7 +1359,7 @@ testthat::test_that("a two-link chain is linked from the present back", {
     "SRB-2006-2008",  2006L, 1.2,
     "SRB-2008-2025",  2010L, 1.5
   )
-  got <- .gic_chain_ratio(map, density, 272L)
+  got <- .gic_chain_ratio(map, density, "SRB-2008-2025")
   d <- dplyr::arrange(got$density, .data$year)
   testthat::expect_equal(
     d$code_density,
@@ -1359,11 +1374,11 @@ testthat::test_that("a two-link chain is linked from the present back", {
 
 testthat::test_that("an undefined link leaves the chained density NA", {
   map <- tibble::tribble(
-    ~area_code, ~year, ~polity_code,     ~method_polity_lineage,
-    108L,       1961L, "F228-1945-1991", "predecessor",
-    108L,       1991L, "F228-1945-1991", "predecessor",
-    108L,       1992L, "KAZ-1991-2025",  "anchor",
-    108L,       2010L, "KAZ-1991-2025",  "anchor"
+    ~present_polity, ~year, ~polity_code,     ~method_polity_lineage,
+    "KAZ-1991-2025", 1961L, "F228-1945-1991", "predecessor",
+    "KAZ-1991-2025", 1991L, "F228-1945-1991", "predecessor",
+    "KAZ-1991-2025", 1992L, "KAZ-1991-2025",  "anchor",
+    "KAZ-1991-2025", 2010L, "KAZ-1991-2025",  "anchor"
   )
   no_pred <- tibble::tribble(
     ~polity_code,     ~year, ~grazing_density,
@@ -1372,7 +1387,7 @@ testthat::test_that("an undefined link leaves the chained density NA", {
     "KAZ-1991-2025",  1992L, 0.04,
     "KAZ-1991-2025",  2010L, 0.045
   )
-  got <- .gic_chain_ratio(map, no_pred, 108L)
+  got <- .gic_chain_ratio(map, no_pred, "KAZ-1991-2025")
   testthat::expect_true(is.na(got$ratio$density_ratio))
   testthat::expect_equal(got$ratio$density_basis, "chained_predecessor_trend")
 
@@ -1381,21 +1396,21 @@ testthat::test_that("an undefined link leaves the chained density NA", {
     no_pred,
     grazing_density = c(0.3, 0.25, NA, NA)
   )
-  got <- .gic_chain_ratio(map, no_own, 108L)
+  got <- .gic_chain_ratio(map, no_own, "KAZ-1991-2025")
   testthat::expect_true(all(is.na(got$density$code_density)))
   testthat::expect_true(is.na(got$ratio$density_ratio))
 })
 
 testthat::test_that("a shared bucket keeps the bucket density", {
-  # Sudan (276): the pre-2011 Sudan in 2010, folded into area 206 from 2012.
-  # The bucket years are not chained; 2010 is chained onto the bucket's
+  # Sudan: the pre-2011 Sudan in 2010, folded into bucket F206-2011-2025 from
+  # 2012. The bucket years are not chained; 2010 is chained onto the bucket's
   # first year: 0.7 * 0.6 / 0.65.
   map <- tibble::tribble(
-    ~area_code, ~year, ~polity_code,     ~method_polity_lineage,
-    276L,       2010L, "SUD-1956-2011",  "predecessor",
-    276L,       2011L, "SUD-1956-2011",  "predecessor",
-    276L,       2012L, "F206-2011-2025", "bucket_fold",
-    276L,       2020L, "F206-2011-2025", "bucket_fold"
+    ~present_polity, ~year, ~polity_code,     ~method_polity_lineage,
+    "SDN-2011-2025", 2010L, "SUD-1956-2011",  "predecessor",
+    "SDN-2011-2025", 2011L, "SUD-1956-2011",  "predecessor",
+    "SDN-2011-2025", 2012L, "F206-2011-2025", "bucket_fold",
+    "SDN-2011-2025", 2020L, "F206-2011-2025", "bucket_fold"
   )
   density <- tibble::tribble(
     ~polity_code,     ~year, ~grazing_density,
@@ -1426,13 +1441,13 @@ testthat::test_that("a shared bucket keeps the bucket density", {
     dplyr::transmute(
       lon = .data$lon,
       lat = .data$lat,
-      polity_code = dplyr::case_match(
-        .data$area_code,
-        185L ~ "RUS-2014-2025",
-        9L ~ "ARG-1800-2025",
-        21L ~ "BRA-1889-2025"
+      polity_code = .data$polity_code,
+      area_code = dplyr::case_match(
+        .data$polity_code,
+        "RUS-2014-2025" ~ 185L,
+        "ARG-1902-2025" ~ 9L,
+        "BRA-1909-2025" ~ 21L
       ),
-      area_code = .data$area_code,
       start_year = 1800L,
       end_year = 2026L,
       cell_area_ha = 2e5,
@@ -1489,5 +1504,45 @@ testthat::test_that("an unknown cell support is refused", {
       cell_support = "pin"
     ),
     class = "rlang_error"
+  )
+})
+
+# ---- Native polity_code inputs and exact parity (Policy 11, #1674) ----------
+
+testthat::test_that("build_grassland_intensity_classes() runs natively on polity_code and guards missing keys", {
+  native <- .gic_fx_default()
+
+  # Boundary-1 legacy cell_polity (e.g. build_cell_polity() area_code output)
+  # resolves to identical results.
+  leg_cell <- .gic_fx_cell_polity() |>
+    dplyr::transmute(
+      lon = .data$lon,
+      lat = .data$lat,
+      area_code = dplyr::case_match(
+        .data$polity_code,
+        "RUS-2014-2025" ~ 185L,
+        "ARG-1902-2025" ~ 9L,
+        "BRA-1909-2025" ~ 21L
+      ),
+      polity_frac = .data$polity_frac
+    )
+  leg_data <- .gic_fx_data()
+  leg_data$cell_polity <- leg_cell
+  from_legacy <- .gic_fx_run(years = c(1961L, 2010L), data = leg_data)
+  testthat::expect_identical(from_legacy, native)
+
+  # Missing territorial key aborts cleanly on stock_lu or cell_polity.
+  pol_data <- .gic_fx_data()
+  bad_stock <- pol_data
+  bad_stock$stock_lu <- dplyr::select(pol_data$stock_lu, -"polity_code")
+  testthat::expect_error(
+    .gic_fx_run(data = bad_stock),
+    class = "whep_grassland_input"
+  )
+  bad_cp <- pol_data
+  bad_cp$cell_polity <- dplyr::select(pol_data$cell_polity, -"polity_code")
+  testthat::expect_error(
+    .gic_fx_run(data = bad_cp),
+    class = "whep_grassland_input"
   )
 })

@@ -377,10 +377,96 @@ cft_to_pft <- c(
   oil_crops_groundnut = 10L,
   oil_crops_rapeseed = 11L,
   sugarcane = 12L,
-  others_annual = 13L,
-  others_perennial = 13L,
-  oil_crops_other = 13L
+  others = 13L
 )
+
+# Resolve LPJmL-level CFT labels (`cft_lpjml`: 12 named CFTs + "others") to
+# LPJmL crop PFT indices 1..13, aborting loudly instead of silently dropping
+# unmatched crops (whep#1523).
+.resolve_lpjml_pft <- function(cft_lpjml) {
+  cft_chr <- as.character(cft_lpjml)
+  pft <- unname(as.integer(cft_to_pft[cft_chr]))
+  bad_idx <- is.na(pft)
+  if (any(bad_idx)) {
+    bad <- unique(cft_chr[bad_idx])
+    bad[is.na(bad)] <- "<NA>"
+    cli::cli_abort(
+      c(
+        "Unmapped LPJmL CFT{?s}: {.val {bad}}.",
+        i = paste0(
+          "Every {.field cft_lpjml} value must be in {.var cft_to_pft} ",
+          "({.val {names(cft_to_pft)}})."
+        )
+      ),
+      class = "whep_lpjml_unmapped_cft"
+    )
+  }
+  pft
+}
+
+.build_lpjml_cft_map <- function(cft_mapping) {
+  req <- c("item_prod_code", "cft_name", "cft_lpjml")
+  missing <- setdiff(req, names(cft_mapping))
+  if (length(missing) > 0L) {
+    cli::cli_abort(
+      "{.arg cft_mapping} is missing required column{?s}: {.field {missing}}.",
+      class = "whep_lpjml_unmapped_cft"
+    )
+  }
+  pft <- .resolve_lpjml_pft(cft_mapping$cft_lpjml)
+  data.table::data.table(
+    item_prod_code = as.integer(cft_mapping$item_prod_code),
+    cft_name = as.character(cft_mapping$cft_name),
+    cft_lpjml = as.character(cft_mapping$cft_lpjml),
+    pft = pft
+  )
+}
+
+.attach_lpjml_cft_pft <- function(crops_dt, cft_map_dt) {
+  if (!"pft" %in% names(cft_map_dt)) {
+    cft_map_dt <- .build_lpjml_cft_map(cft_map_dt)
+  }
+  cc <- data.table::as.data.table(crops_dt)
+  if (nrow(cc) == 0L) {
+    cc[, `:=`(
+      cft_name = character(0L),
+      cft_lpjml = character(0L),
+      pft = integer(0L)
+    )]
+    return(cc)
+  }
+  cc[, `:=`(
+    cft_name = NA_character_,
+    cft_lpjml = NA_character_,
+    pft = NA_integer_
+  )]
+  cc[
+    cft_map_dt,
+    `:=`(
+      cft_name = i.cft_name,
+      cft_lpjml = i.cft_lpjml,
+      pft = i.pft
+    ),
+    on = "item_prod_code"
+  ]
+  unmapped <- unique(cc$item_prod_code[is.na(cc$pft)])
+  if (length(unmapped) > 0L) {
+    cli::cli_abort(
+      c(
+        paste0(
+          "{length(unmapped)} crop code{?s} did not map to an LPJmL PFT: ",
+          "{.val {unmapped}}."
+        ),
+        i = paste0(
+          "Check {.file cft_mapping.csv} ({.field cft_lpjml}) ",
+          "and {.var cft_to_pft}."
+        )
+      ),
+      class = "whep_lpjml_unmapped_cft"
+    )
+  }
+  cc
+}
 
 # ---- Find extdata file (inst/ or installed package) --------------------
 .find_extdata_file <- function(filename) {
@@ -454,7 +540,7 @@ cft_to_pft <- c(
 # how barley -- the fourth-largest crop on Earth -- was missing until
 # whep#877: 169 rows against the 172 crop directories the EarthStat tree
 # ships. `tests/testthat/test_earthstat_mapping.R` is the guard; it asserts
-# the set of `cft_mapping.csv` crops with no row here is exactly the seven
+# the set of `cft_mapping.csv` crops with no row here is exactly the six
 # EarthStat publishes no raster for. Adding a row is inert until the
 # `spatialize-crop-patterns` pin is rebuilt from it.
 .read_earthstat_mapping <- function() {
@@ -917,6 +1003,72 @@ cft_to_pft <- c(
   dplyr::bind_rows(other_rows, redistributed)
 }
 
+# ---- Dual-key polity attachment (epic #458 / Policy 14) ------------------
+# Attach canonical year-aware `polity_code` alongside legacy `area_code` on
+# `country_areas` and `livestock_country_data`. Dual-key pins work natively on
+# `polity_code` grids and fall back cleanly to legacy `area_code`-only grids
+# (PR #1858). Resolves distinct `(area_code, year)` pairs once via
+# `whep::add_polity_code()` and aborts if any row fails to resolve or collides
+# onto a duplicate native key.
+.attach_spatial_polity_code <- function(df, key_cols, label) {
+  out <- tibble::as_tibble(df)
+  if (nrow(out) == 0L) {
+    out$polity_code <- character(0L)
+    return(dplyr::relocate(out, "polity_code", .after = "area_code"))
+  }
+
+  pairs <- dplyr::distinct(out, .data$area_code, .data$year)
+  resolved <- whep::add_polity_code(
+    pairs,
+    code_column = "area_code",
+    year_column = "year",
+    polity_code_column = "polity_code"
+  ) |>
+    dplyr::select("area_code", "year", "polity_code")
+
+  missing_rows <- resolved |>
+    dplyr::filter(
+      is.na(.data$polity_code) | !nzchar(trimws(.data$polity_code))
+    )
+  if (nrow(missing_rows) > 0L) {
+    bad_areas <- sort(unique(missing_rows$area_code))
+    cli::cli_abort(
+      c(
+        "{label} has {nrow(missing_rows)} {.code (area_code, year)} pair{?s}
+         with no canonical {.field polity_code}.",
+        x = "Unresolved area_code{?s}: {.val {utils::head(bad_areas, 10L)}}.",
+        i = "Every row in dual-key spatialize pins must carry a non-missing
+             {.field polity_code}."
+      ),
+      class = "whep_spatialize_polity_unresolved"
+    )
+  }
+
+  out <- out |>
+    dplyr::select(-dplyr::any_of("polity_code")) |>
+    dplyr::left_join(
+      resolved,
+      by = c("area_code", "year"),
+      relationship = "many-to-one"
+    ) |>
+    dplyr::relocate("polity_code", .after = "area_code")
+
+  dup_mask <- duplicated(out[key_cols])
+  if (any(dup_mask)) {
+    bad_pols <- sort(unique(out$polity_code[dup_mask]))
+    cli::cli_abort(
+      c(
+        "{label} repeats a native {.field polity_code} key after resolution.",
+        x = "Duplicate polity_code{?s}: {.val {utils::head(bad_pols, 10L)}}.",
+        i = "Distinct {.field area_code} rows collided onto the same
+             {.val {key_cols}} key."
+      ),
+      class = "whep_spatialize_polity_duplicate"
+    )
+  }
+  out
+}
+
 # ---- Save parquet helper -------------------------------------------------
 .save_parquet <- function(data, dir, name) {
   path <- file.path(dir, paste0(name, ".parquet"))
@@ -994,21 +1146,43 @@ cft_to_pft <- c(
 #
 # Rasterize NaturalEarth to a 0.5-degree grid with WHEP area_code.
 
-# iso3c -> area_code from inst/extdata/regions.csv. whep::polities dropped its
-# area_code column in the polity restructure, which silently broke both
-# rasterisation sections against the current schema (#381); this is the
-# canonical replacement, shared so the country grid and the cell x polity
-# crosswalk stay consistent. Verified to reproduce the 58,795-cell
-# country_grid pin cell-for-cell with identical codes before the Natural Earth
-# aliases of `.natural_earth_iso3c_aliases()` were added (whep#1297).
+# Present-day iso3c -> area_code from whep::polity_area_crosswalk.
+# Shared by prepare_country_grid() and build_cell_polity_fraction() so the
+# country grid and the cell x polity crosswalk stay consistent.
 .spatialize_area_lookup <- function() {
-  path <- system.file("extdata", "regions.csv", package = "whep")
-  regions <- utils::read.csv(path, stringsAsFactors = FALSE)
-  lookup <- regions[
-    !is.na(regions$iso3c) & !is.na(regions$area_code),
+  tbl <- .spatialize_regions_table()
+  lookup <- tbl[
+    !is.na(tbl$iso3c) & !is.na(tbl$area_code),
     c("iso3c", "area_code")
   ]
-  lookup[!duplicated(lookup$iso3c), ]
+  lookup[!duplicated(lookup$iso3c), , drop = FALSE]
+}
+
+.spatialize_regions_table <- function() {
+  cw <- whep::polity_area_crosswalk
+  open_end_year <- max(cw$polity_end_year, na.rm = TRUE)
+  is_current <- !is.na(cw$polity_end_year) & cw$polity_end_year >= open_end_year
+  keep <- !is.na(cw$area_code) &
+    !is.na(cw$polity_code) &
+    (is_current | cw$area_code %in% c(15L, 51L, 151L, 186L, 228L, 248L))
+  cw <- cw[keep, , drop = FALSE]
+  ord <- order(
+    as.integer(cw$area_code),
+    !is_current[keep],
+    -ifelse(is.na(cw$polity_end_year), -Inf, cw$polity_end_year)
+  )
+  cw <- cw[ord, , drop = FALSE]
+  cw <- cw[!duplicated(as.integer(cw$area_code)), , drop = FALSE]
+  pr <- whep::polity_regions
+  idx <- match(cw$polity_code, pr$polity_code)
+  tibble::tibble(
+    iso3c = as.character(cw$area_iso3c),
+    area_code = as.integer(cw$area_code),
+    area_name = as.character(cw$area_name),
+    continent = pr$continent[idx],
+    region = pr$region[idx],
+    EU27 = pr$eu27[idx]
+  )
 }
 
 # The iso3c a Natural Earth admin-0 feature is looked up under: ISO_A3, then
@@ -1288,10 +1462,33 @@ prepare_country_grid <- function(l_files_dir, target_res) {
 
 build_cell_polity_fraction <- function(
   l_files_dir,
-  country_grid,
+  country_grid = NULL,
   target_res = 0.5,
-  subcells = 6L
+  subcells = 6L,
+  restrict_to_grid = TRUE
 ) {
+  if (
+    !is.logical(restrict_to_grid) ||
+      length(restrict_to_grid) != 1L ||
+      is.na(restrict_to_grid)
+  ) {
+    cli::cli_abort(
+      "{.arg restrict_to_grid} must be {.val {TRUE}} or {.val {FALSE}}.",
+      class = "whep_polity_fraction_restrict_arg"
+    )
+  }
+  if (isTRUE(restrict_to_grid) && is.null(country_grid)) {
+    cli::cli_abort(
+      c(
+        "{.arg country_grid} is required when {.code restrict_to_grid = TRUE}.",
+        i = "Pass the simulated {.arg country_grid} or set
+          {.code restrict_to_grid = FALSE} for the unrestricted Natural Earth
+          fractional grid."
+      ),
+      class = "whep_polity_fraction_missing_grid"
+    )
+  }
+
   cli::cli_h2("Section 1b: Cell x polity fractions")
   shp_path <- file.path(
     l_files_dir,
@@ -1301,8 +1498,8 @@ build_cell_polity_fraction <- function(
   )
   countries <- terra::vect(shp_path)
   iso3c <- .natural_earth_iso3c(countries)
-  # Same iso3c -> area_code lookup as the country grid (regions.csv), so the
-  # crosswalk covers exactly the same countries as the simulated grid.
+  # Same iso3c -> area_code lookup as the country grid, so the crosswalk covers
+  # the same vocabulary as the simulated grid.
   matched <- dplyr::left_join(
     tibble::tibble(iso3c = iso3c),
     .spatialize_area_lookup(),
@@ -1343,24 +1540,112 @@ build_cell_polity_fraction <- function(
   # area_code and the surviving fractions still sum to 1.
   counts[, area_code := as.integer(area_code)]
   counts <- counts[!is.na(area_code)]
-  # Restrict to the simulated model grid: without this the Natural Earth land
-  # mask (Antarctica, small territories, etc.) injects cells LPJmL never
-  # simulates, which arrive downstream with non-finite drainage (see #381). The
-  # cell filter keeps every polity fragment of a retained cell.
-  grid_cells <- unique(
-    data.table::as.data.table(country_grid)[, .(lon, lat)]
-  )
+
+  matched_codes <- sort(unique(as.integer(matched[!is.na(matched)])))
+  raw_codes <- sort(unique(counts$area_code))
   before <- nrow(unique(counts[, .(lon, lat)]))
-  counts <- merge(counts, grid_cells, by = c("lon", "lat"))
-  after <- nrow(unique(counts[, .(lon, lat)]))
-  cli::cli_alert_info(
-    "restricted crosswalk to the simulated grid: {before} -> {after} cells"
+  grid_cells_missing <- 0L
+
+  if (isTRUE(restrict_to_grid)) {
+    # Restrict to the simulated model grid: without this the Natural Earth land
+    # mask (Antarctica, small territories, etc.) injects cells LPJmL never
+    # simulates, which arrive downstream with non-finite drainage (see #381 and
+    # #695). The cell filter keeps every polity fragment of a retained cell.
+    grid_cells <- unique(
+      data.table::as.data.table(country_grid)[, .(lon, lat)]
+    )
+    counts <- merge(counts, grid_cells, by = c("lon", "lat"))
+    after <- nrow(unique(counts[, .(lon, lat)]))
+    grid_cells_missing <- as.integer(nrow(grid_cells) - after)
+    cli::cli_alert_info(
+      "restricted crosswalk to the simulated grid: {before} -> {after} cells"
+    )
+  } else {
+    after <- before
+  }
+
+  kept_codes <- sort(unique(counts$area_code))
+  diag <- .polity_frac_coverage(
+    matched_codes = matched_codes,
+    raw_codes = raw_codes,
+    kept_codes = kept_codes,
+    grid_stats = list(
+      restrict_to_grid = isTRUE(restrict_to_grid),
+      n_cells_before_grid = as.integer(before),
+      n_cells_after_grid = as.integer(after),
+      grid_cells_missing = grid_cells_missing
+    ),
+    subcell_spec = list(
+      subcells = as.integer(subcells),
+      target_res = target_res
+    )
   )
+
   # Renormalise so each retained cell's polity fractions still sum to 1 after
   # dropping unassigned subcells.
   counts[, polity_frac := n / sum(n), by = .(lon, lat)]
   cli::cli_alert_success("cell x polity: {nrow(counts)} (cell, polity) rows")
-  tibble::as_tibble(counts[, .(lon, lat, area_code, polity_frac)])
+  out <- tibble::as_tibble(counts[, .(lon, lat, area_code, polity_frac)])
+  attr(out, "coverage_diagnostics") <- diag
+  out
+}
+
+.polity_frac_coverage <- function(
+  matched_codes,
+  raw_codes,
+  kept_codes,
+  grid_stats,
+  subcell_spec
+) {
+  dropped_sub <- sort(setdiff(matched_codes, raw_codes))
+  dropped_grid <- if (isTRUE(grid_stats$restrict_to_grid)) {
+    sort(setdiff(raw_codes, kept_codes))
+  } else {
+    integer(0)
+  }
+  if (length(dropped_sub) > 0L) {
+    sub_deg <- signif(subcell_spec$target_res / subcell_spec$subcells, 3)
+    cli::cli_warn(
+      c(
+        "!" = "{length(dropped_sub)} matched area code{?s} produced no subcell
+          at {sub_deg}-degree spacing ({subcell_spec$subcells}x subcells) and
+          contribute no cells.",
+        x = "Dropped area_code{cli::qty(length(dropped_sub))}{?s}:
+          {.val {dropped_sub}}.",
+        i = "Use the polygon-intersection {.fn read_polycell_support} /
+          {.fn build_cell_polity} (year-aware) support to retain sub-grid
+          territories (see #695)."
+      ),
+      class = "whep_polity_fraction_subcell_dropped"
+    )
+  }
+  if (length(dropped_grid) > 0L) {
+    cli::cli_warn(
+      c(
+        "!" = "{length(dropped_grid)} area code{?s} had subcell coverage but
+          lost all cells when restricted to {.arg country_grid}.",
+        x = "Dropped area_code{cli::qty(length(dropped_grid))}{?s}:
+          {.val {dropped_grid}}.",
+        i = "Their cells lie outside the simulated grid mask; pass
+          {.code restrict_to_grid = FALSE} for an unrestricted Natural Earth
+          grid or use {.fn read_polycell_support} (see #695)."
+      ),
+      class = "whep_polity_fraction_grid_dropped"
+    )
+  }
+  if (grid_stats$grid_cells_missing > 0L) {
+    cli::cli_alert_info(
+      "{grid_stats$grid_cells_missing} simulated grid cell{?s} had no valid
+       subcell in Natural Earth and are absent from the fractional crosswalk."
+    )
+  }
+  c(
+    grid_stats,
+    list(
+      dropped_by_subcells = dropped_sub,
+      dropped_by_grid_mask = dropped_grid
+    )
+  )
 }
 
 
@@ -1595,6 +1880,10 @@ prepare_country_areas <- function(
       "item_prod_code",
       "harvested_area_ha",
       "irrigated_area_ha"
+    ) |>
+    .attach_spatial_polity_code(
+      key_cols = c("year", "polity_code", "item_prod_code"),
+      label = "country_areas"
     )
 }
 
@@ -2148,18 +2437,22 @@ prepare_mirca_irrigation <- function(
   )
 
   # Process all 26 MIRCA crop classes in parallel
-  Sys.setenv(R_PROFILE_USER = nullfile())
-  on.exit(Sys.unsetenv("R_PROFILE_USER"), add = TRUE)
-  old_plan <- suppressMessages(future::plan(future::multisession))
-  on.exit(future::plan(old_plan), add = TRUE)
-
-  cli::cli_alert_info("Processing 26 MIRCA crops in parallel...")
-  all_crops <- suppressMessages(furrr::future_map(
-    1:26,
-    \(crop_num) .mirca_process_crop(crop_num, mirca_dir, target_res, dims),
-    .options = furrr::furrr_options(seed = NULL)
-  )) |>
-    purrr::compact()
+  n_workers <- .auto_spatialize_workers(26L, worker_mb_default = 2000)
+  cli::cli_alert_info(
+    "Processing 26 MIRCA crops ({n_workers} worker{?s})..."
+  )
+  all_crops <- if (.Platform$OS.type == "windows") {
+    lapply(1:26, \(crop_num) {
+      .mirca_process_crop(crop_num, mirca_dir, target_res, dims)
+    })
+  } else {
+    parallel::mclapply(
+      1:26,
+      \(crop_num) .mirca_process_crop(crop_num, mirca_dir, target_res, dims),
+      mc.cores = n_workers
+    )
+  }
+  all_crops <- purrr::compact(all_crops)
 
   gridded_mirca <- dplyr::bind_rows(all_crops) |>
     dplyr::inner_join(country_grid, by = c("lon", "lat"))
@@ -2620,10 +2913,7 @@ prepare_nitrogen_inputs <- function(
     "Lassaletta grassland share keyed by {.val {grass_share_route}}."
   )
 
-  regions <- readr::read_csv(
-    system.file("extdata", "regions.csv", package = "whep"),
-    show_col_types = FALSE
-  )
+  regions <- .spatialize_regions_table()
   items_prod <- readr::read_csv(
     system.file("extdata", "items_prod.csv", package = "whep"),
     show_col_types = FALSE
@@ -3846,9 +4136,7 @@ prepare_multicropping <- function(l_files_dir, output_dir) {
   species_to_ipcc <- .species_to_ipcc_2019_category()
   krausmann_to_ipcc <- .krausmann_to_ipcc_nex_region()
 
-  area_to_region <- whep::regions_full |>
-    dplyr::select(area_code = code, region_krausmann) |>
-    dplyr::distinct() |>
+  area_to_region <- whep:::.area_region_attributes("region_krausmann") |>
     dplyr::left_join(krausmann_to_ipcc, by = "region_krausmann") |>
     dplyr::select(area_code, ipcc_region)
 
@@ -4306,7 +4594,11 @@ prepare_multicropping <- function(l_files_dir, output_dir) {
     # A beehive is a colony count, not a herd: there is no grazing fraction,
     # no excretion rate and no FAOSTAT emission item for it, and no spatial
     # proxy the livestock engine could place it on.
-    1181L, "Beehives"
+    1181L, "Beehives",
+    # Synthetic yield-scaffold herd for wild game meat (1163 -> 1190,
+    # whep#1487): hunting, not managed livestock; FAOSTAT publishes no stock,
+    # excretion rate or emission item, and no farm spatial proxy applies.
+    1190L, "Game"
   )
 }
 
@@ -4379,31 +4671,45 @@ prepare_multicropping <- function(l_files_dir, output_dir) {
   )
 }
 
-# Each predecessor bucket (`whep:::.predecessor_bucket_codes()`), the last year
-# its own area reported, and the successor areas folded into it.
+# Each retired FABIO predecessor bucket (whose own area stopped reporting before
+# its successor areas did), the last year its own area reported, and its
+# successor areas.
 .livestock_predecessor_buckets <- function(
   crosswalk = whep::polity_area_crosswalk
 ) {
   cw <- tibble::as_tibble(crosswalk)
-  codes <- whep:::.predecessor_bucket_codes(cw)
   last <- cw |>
-    dplyr::filter(.data$area_code %in% codes, !is.na(.data$map_year_end)) |>
+    dplyr::filter(!is.na(.data$area_code), !is.na(.data$map_year_end)) |>
     dplyr::summarise(
       last_year = as.integer(max(.data$map_year_end)),
       .by = "area_code"
     ) |>
-    dplyr::transmute(bucket = as.integer(.data$area_code), .data$last_year)
+    dplyr::transmute(
+      area_code = as.integer(.data$area_code),
+      .data$last_year
+    )
   members <- cw |>
     dplyr::filter(
-      .data$polity_area_code %in% codes,
       !is.na(.data$area_code),
-      .data$area_code != .data$polity_area_code
+      !is.na(.data$fabio_code),
+      .data$area_code != .data$fabio_code,
+      .data$fabio_code != 999L
     ) |>
     dplyr::distinct(
-      bucket = as.integer(.data$polity_area_code),
+      bucket = as.integer(.data$fabio_code),
       member = as.integer(.data$area_code)
     )
-  dplyr::inner_join(last, members, by = "bucket")
+  members |>
+    dplyr::inner_join(
+      dplyr::rename(last, member = "area_code", member_last_year = "last_year"),
+      by = "member"
+    ) |>
+    dplyr::inner_join(
+      dplyr::rename(last, bucket = "area_code"),
+      by = "bucket"
+    ) |>
+    dplyr::filter(.data$member_last_year > .data$last_year) |>
+    dplyr::select("bucket", "last_year", "member")
 }
 
 # National head counts per species group, from the production table's
@@ -4573,6 +4879,10 @@ prepare_multicropping <- function(l_files_dir, output_dir) {
       manure_ch4_kt,
       manure_n2o_kt,
       manure_n_mg
+    ) |>
+    .attach_spatial_polity_code(
+      key_cols = c("year", "polity_code", "species_group"),
+      label = "livestock_country_data"
     )
   .check_livestock_heads_conserved(livestock_out, prod, livestock_mapping)
   livestock_out
@@ -7036,8 +7346,20 @@ prepare_lpjml6_static_inputs <- function(
   landuse_floor = "float32_resolution"
 ) {
   lu <- data.table::as.data.table(cft_chunk)
-  lu[, base_pft := as.integer(cft_to_pft[cft_name])]
-  lu <- lu[!is.na(base_pft)]
+  cft_key <- if ("cft_lpjml" %in% names(lu)) {
+    lu$cft_lpjml
+  } else if ("cft_name" %in% names(lu)) {
+    lu$cft_name
+  } else {
+    cli::cli_abort(
+      paste0(
+        "{.arg cft_chunk} must carry {.field cft_lpjml} ",
+        "(or LPJmL-level {.field cft_name})."
+      ),
+      class = "whep_lpjml_unmapped_cft"
+    )
+  }
+  lu[, base_pft := .resolve_lpjml_pft(cft_key)]
   lu <- coord_to_rowcol(lu, grid)
   lu[, cell_area_ha := row_area_ha[row]]
   lu[, rainfed_frac := pmin(1, pmax(0, rainfed_ha / cell_area_ha))]
@@ -7259,6 +7581,7 @@ run_crop_spatialize <- function(
   }
 
   cft_mapping <- .read_cft_mapping()
+  cft_map_dt <- .build_lpjml_cft_map(cft_mapping)
   mapped_items <- cft_mapping$item_prod_code
   country_areas <- dplyr::filter(
     country_areas,
@@ -7346,9 +7669,6 @@ run_crop_spatialize <- function(
 
   grid <- make_target_grid()
   row_area_ha <- cell_area_ha_by_lat(grid$lat)
-  cft_map_dt <- data.table::as.data.table(
-    dplyr::select(cft_mapping, item_prod_code, cft_name)
-  )
   lu_dir <- file.path(lpjml_out_dir, "landuse")
   dir.create(lu_dir, recursive = TRUE, showWarnings = FALSE)
   yr_label <- sprintf("%d-%d", min(years), max(years))
@@ -7459,14 +7779,12 @@ run_crop_spatialize <- function(
     )
     cli::cli_alert_info("    → {nrow(crops_chunk)} crop-cell rows")
 
-    # Attach cft_name and pft once on crops_chunk; both the landuse CFT
-    # aggregation and the nitrogen/yields helpers reuse it downstream.
-    crops_chunk <- .step("attach cft_name + pft", {
-      cc <- data.table::as.data.table(crops_chunk)
-      cc[cft_map_dt, cft_name := i.cft_name, on = "item_prod_code"]
-      cc[, pft := cft_to_pft[cft_name]]
-      cc[!is.na(pft)]
-    })
+    # Attach cft_name, cft_lpjml, and LPJmL pft once on crops_chunk; both the
+    # landuse CFT aggregation and the nitrogen/yields helpers reuse it.
+    crops_chunk <- .step(
+      "attach cft_name + cft_lpjml + pft",
+      .attach_lpjml_cft_pft(crops_chunk, cft_map_dt)
+    )
 
     cft_chunk <- .step(
       "aggregate to CFT",
@@ -7475,7 +7793,7 @@ run_crop_spatialize <- function(
           rainfed_ha = sum(rainfed_ha),
           irrigated_ha = sum(irrigated_ha)
         ),
-        by = .(lon, lat, year, cft_name)
+        by = .(lon, lat, year, cft_name, cft_lpjml)
       ]
     )
 

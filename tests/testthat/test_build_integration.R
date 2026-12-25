@@ -34,6 +34,7 @@ test_that("build_primary_production returns expected columns", {
     "reporting_polity_code",
     "reporting_polity_name",
     "reporting_polity_has_geometry",
+    "polity_code",
     "item_prod_code",
     "item_cbs_code",
     "live_anim_code",
@@ -117,6 +118,10 @@ test_that("build_primary_production matches expected output", {
   # column is completed as all-NA rather than regenerated into the fixture.
   expected <- prod_expected_fixture() |>
     whep:::.add_reporting_polity_columns() |>
+    dplyr::mutate(
+      polity_code = .data$reporting_polity_code,
+      .after = "reporting_polity_has_geometry"
+    ) |>
     dplyr::mutate(fao_flag = NA_character_)
   expect_equal(result, expected, ignore_attr = TRUE)
 })
@@ -154,27 +159,15 @@ test_that("build_commodity_balances returns expected columns", {
     "value",
     "source",
     "fao_flag",
-    "method_cbs_account",
-    "method_cbs_coverage"
+    "method_cbs_account"
   )
   expect_equal(names(result), expected_cols)
-})
-
-test_that("fixed CBS data reports an unused coverage method", {
-  expect_warning(
-    out <- whep::build_commodity_balances(
-      bucket_coverage = "world_shares",
-      .fixed_data = cbs_fixed_fixture()
-    ),
-    "bucket_coverage.*ignored"
-  )
-  expect_equal(unique(out$method_cbs_coverage), "not_checked")
 })
 
 test_that("build_commodity_balances warns that fbs_trade_basis is unused", {
   expect_warning(
     whep::build_commodity_balances(
-      fbs_trade_basis = "as_published",
+      options = whep::cbs_options(fbs_trade_basis = "as_published"),
       .fixed_data = cbs_fixed_fixture()
     ),
     "fbs_trade_basis"
@@ -198,7 +191,7 @@ test_that("build_commodity_balances has no duplicate keys", {
 test_that("build_commodity_balances preserves row count", {
   result <- whep::build_commodity_balances(
     .fixed_data = cbs_fixed_fixture(),
-    method_cbs_account = "balance_residual"
+    options = whep::cbs_options(method_cbs_account = "balance_residual")
   )
   expected <- cbs_expected_fixture()
   expect_equal(nrow(result), nrow(expected))
@@ -292,7 +285,7 @@ test_that("build_commodity_balances output balances supply against use", {
   # Under the earlier contract stock closes every row physically.
   old <- whep::build_commodity_balances(
     .fixed_data = cbs_fixed_fixture(),
-    method_cbs_account = "balance_residual"
+    options = whep::cbs_options(method_cbs_account = "balance_residual")
   )
   old_balance <- whep::check_supply_use_balance(whep:::.pivot_cbs_wide(old))
   expect_false(any(is.na(old_balance$rel_diff)))
@@ -309,14 +302,11 @@ test_that("build_commodity_balances matches expected output", {
   # the "balance_residual" alternative must still reproduce it exactly.
   result <- whep::build_commodity_balances(
     .fixed_data = cbs_fixed_fixture(),
-    method_cbs_account = "balance_residual"
+    options = whep::cbs_options(method_cbs_account = "balance_residual")
   )
   expected <- cbs_expected_fixture() |>
     whep:::.add_reporting_polity_columns() |>
-    dplyr::mutate(
-      method_cbs_account = "balance_residual",
-      method_cbs_coverage = "not_checked"
-    )
+    dplyr::mutate(method_cbs_account = "balance_residual")
   expect_equal(
     result,
     expected,

@@ -1,6 +1,6 @@
 # NSE globals for admin_shares_gate.R (#1000):
 # c(
-#   "area_code", "level", "item_prod_code", "level_polity_code", "year",
+#   "polity_code", "level", "item_prod_code", "level_polity_code", "year",
 #   "share", "treatment", "seam_year", "seam_kind", "seam_kinds", "t0",
 #   "n_units", "n_observed", "share_sum", "max_rel_diff", "basis",
 #   "seam_start_year", "matches_seam_start", "pass", "reason",
@@ -349,12 +349,13 @@ seam_gate_tolerances <- function(
 #' that state, so a pass is not read as evidence that no regime flipped.
 #'
 #' @param shares_backcast A back-cast share table, the `shares` element
-#'   of [backcast_admin_shares()]. Columns: `area_code`, `level`,
+#'   of [backcast_admin_shares()]. Columns: `polity_code` (or legacy
+#'   `area_code`, resolved at entry via `.ensure_polity_key()`), `level`,
 #'   `item_prod_code`, `level_polity_code`, `year`, `share`, `treatment`,
 #'   optionally `value`. One row per unit and year.
 #' @param seams A seam list, the `seams` element of
-#'   [resolve_admin_shares()]: `area_code`, `level`, `item_prod_code`,
-#'   `seam_year`, `seam_kind`. Every seam must name a series
+#'   [resolve_admin_shares()]: `polity_code` (or legacy `area_code`), `level`,
+#'   `item_prod_code`, `seam_year`, `seam_kind`. Every seam must name a series
 #'   `shares_backcast` carries, or the gate aborts
 #'   (`whep_seam_gate_seams_unmatched`): such a seam is gated by nothing
 #'   and leaves no row in any tier, so it can be reported nowhere else.
@@ -363,9 +364,9 @@ seam_gate_tolerances <- function(
 #'   come from different runs, or one of them was filtered. A zero-row
 #'   `shares_backcast` -- the tier-C-only call -- is exempt.
 #' @param cells Optional crop-level engine output for tier C: `lon`,
-#'   `lat`, `year`, `area_code`, `crop_name`, and either `harvested_ha`
-#'   or `rainfed_ha` plus `irrigated_ha`. `polycell_id`, `cell_id`,
-#'   `level_polity_code` and `regime` are used when present. `NULL`
+#'   `lat`, `year`, `polity_code` (or legacy `area_code`), `crop_name`, and
+#'   either `harvested_ha` or `rainfed_ha` plus `irrigated_ha`. `polycell_id`,
+#'   `cell_id`, `level_polity_code` and `regime` are used when present. `NULL`
 #'   (default) leaves tier C unevaluated.
 #' @param holdout What the tier-B hold-out needs, or `NULL` (default),
 #'   which leaves it unevaluated. A list of `extent`, the per-unit extent
@@ -400,7 +401,7 @@ seam_gate_tolerances <- function(
 #'     keyed on the series alone, for every start-seam series the leg
 #'     could not run (`status` beginning `"not_applicable"`). Zero rows
 #'     when no series has a `"start"` seam.
-#'   - `tier_c`: one row per gated `(area_code, seam_year)`, with the
+#'   - `tier_c`: one row per gated `(polity_code, seam_year)`, with the
 #'     three pairs' scanned series counts and flag rates,
 #'     `neighbour_rate`, `excess`, `n_regime_mismatch`, `pass` and
 #'     `reason`. Zero rows when `cells` is `NULL`.
@@ -423,7 +424,7 @@ seam_gate_tolerances <- function(
 #' # Two units back-cast to 1898 from an anchor at 1900, with the seam
 #' # list the resolver would have emitted for that series.
 #' shares <- tibble::tibble(
-#'   area_code = 900L,
+#'   polity_code = "ESP-1800-2025",
 #'   level = 1L,
 #'   item_prod_code = 15L,
 #'   level_polity_code = rep(c("A1", "A2"), each = 3),
@@ -435,7 +436,7 @@ seam_gate_tolerances <- function(
 #'   )
 #' )
 #' seams <- tibble::tibble(
-#'   area_code = 900L,
+#'   polity_code = "ESP-1800-2025",
 #'   level = 1L,
 #'   item_prod_code = 15L,
 #'   seam_year = 1900L,
@@ -450,8 +451,8 @@ seam_gate <- function(
   tolerances = seam_gate_tolerances()
 ) {
   tolerances <- .sg_validate_tolerances(tolerances)
-  .sg_validate_shares(shares_backcast)
-  .sg_validate_seams(seams)
+  shares_backcast <- .sg_validate_shares(shares_backcast)
+  seams <- .sg_validate_seams(seams)
   .sg_validate_series_match(shares_backcast, seams)
   holdout <- .sg_validate_holdout(holdout, shares_backcast)
   tiers <- list(
@@ -474,7 +475,7 @@ seam_gate <- function(
 # --- Keys and input validation ------------------------------------------------
 
 .sg_series_key <- function() {
-  c("area_code", "level", "item_prod_code")
+  c("polity_code", "level", "item_prod_code")
 }
 
 .sg_unit_key <- function() {
@@ -556,12 +557,20 @@ seam_gate <- function(
 .sg_validate_shares <- function(shares) {
   .require_cols(
     shares,
-    c(.sg_unit_key(), "year", "share", "treatment"),
+    c(
+      "level",
+      "item_prod_code",
+      "level_polity_code",
+      "year",
+      "share",
+      "treatment"
+    ),
     "shares_backcast"
   )
   if (!is.numeric(shares$year)) {
     cli::cli_abort("{.arg shares_backcast} needs a numeric {.field year}.")
   }
+  shares <- .admin_to_polity(shares, year_col = "year")
   dup <- shares |>
     dplyr::summarise(
       n = dplyr::n(),
@@ -575,15 +584,19 @@ seam_gate <- function(
            not a gateable series."
     ))
   }
-  invisible(NULL)
+  shares
 }
 
 .sg_validate_seams <- function(seams) {
-  .require_cols(seams, c(.sg_series_key(), "seam_year", "seam_kind"), "seams")
+  .require_cols(
+    seams,
+    c("level", "item_prod_code", "seam_year", "seam_kind"),
+    "seams"
+  )
   if (!is.numeric(seams$seam_year)) {
     cli::cli_abort("{.arg seams} needs a numeric {.field seam_year}.")
   }
-  invisible(NULL)
+  .admin_to_polity(seams, year_col = "seam_year")
 }
 
 # The hold-out re-runs the back-cast, so it needs the extent table and
@@ -603,7 +616,7 @@ seam_gate <- function(
   }
   .require_cols(
     holdout$extent,
-    c("area_code", "level_polity_code", "level", "year", "extent_ha"),
+    c("level_polity_code", "level", "year", "extent_ha"),
     "holdout$extent"
   )
   .require_cols(
@@ -611,7 +624,10 @@ seam_gate <- function(
     c("indicator_used", "treatment_year"),
     "shares_backcast"
   )
-  list(extent = holdout$extent, args = .sg_holdout_args(holdout$args))
+  list(
+    extent = .admin_to_polity(holdout$extent, year_col = "year"),
+    args = .sg_holdout_args(holdout$args)
+  )
 }
 
 .sg_holdout_args <- function(args) {
@@ -648,7 +664,12 @@ seam_gate <- function(
   if (nrow(unmatched) == 0L) {
     return(invisible(NULL))
   }
-  shown <- .sg_series_labels(unmatched)
+  shown <- sprintf(
+    "polity_code %s, level %s, item %s",
+    unmatched$polity_code,
+    unmatched$level,
+    unmatched$item_prod_code
+  )
   cli::cli_abort(
     c(
       "{nrow(unmatched)} seam series {?is/are} absent from
@@ -661,19 +682,10 @@ seam_gate <- function(
   )
 }
 
-.sg_series_labels <- function(keys) {
-  sprintf(
-    "area_code %s, level %s, item %s",
-    keys$area_code,
-    keys$level,
-    keys$item_prod_code
-  )
-}
-
 .sg_validate_cells <- function(cells) {
   .require_cols(
     cells,
-    c("lon", "lat", "year", "area_code", "crop_name"),
+    c("lon", "lat", "year", "crop_name"),
     "cells"
   )
   has_area <- rlang::has_name(cells, "harvested_ha") ||
@@ -685,7 +697,7 @@ seam_gate <- function(
            {.field irrigated_ha} as the crop-level engine output does."
     ))
   }
-  invisible(NULL)
+  .admin_to_polity(cells, year_col = "year")
 }
 
 # --- Tier A: identity at the anchor -------------------------------------------
@@ -805,19 +817,16 @@ seam_gate <- function(
       n_units = dplyr::n(),
       n_observed = sum(treatment == "observed", na.rm = TRUE),
       share_sum = sum(share),
-      max_rel_diff = .sg_full_max(rel_diff),
+      # `max()` only where every element is present: a partial maximum would
+      # claim a value basis the series does not have.
+      max_rel_diff = if (length(rel_diff) == 0L || anyNA(rel_diff)) {
+        NA_real_
+      } else {
+        max(rel_diff)
+      },
       basis = if (all(!is.na(rel_diff))) "value" else "share_only",
       .by = dplyr::all_of(.sg_series_key())
     )
-}
-
-# `max()` only where every element is present: a partial maximum would
-# claim a value basis the series does not have.
-.sg_full_max <- function(x) {
-  if (length(x) == 0L || anyNA(x)) {
-    return(NA_real_)
-  }
-  max(x)
 }
 
 # The two withholding reasons come last, so a series nothing gates still
@@ -852,37 +861,28 @@ seam_gate <- function(
       ),
       pass = dplyr::case_when(
         reason == "" ~ TRUE,
-        reason %in% .sg_tier_a_ungated() ~ NA,
+        reason %in% c("no_start_seam", "no_observed_anchor") ~ NA,
         .default = FALSE
       )
     ) |>
-    dplyr::select(dplyr::all_of(.sg_tier_a_cols()))
-}
-
-# The tier-A reasons that withhold a verdict instead of failing one.
-.sg_tier_a_ungated <- function() {
-  c("no_start_seam", "no_observed_anchor")
-}
-
-.sg_tier_a_cols <- function() {
-  c(
-    .sg_series_key(),
-    "t0",
-    "n_units",
-    "n_observed",
-    "share_sum",
-    "max_rel_diff",
-    "basis",
-    "seam_start_year",
-    "matches_seam_start",
-    "pass",
-    "reason"
-  )
+    dplyr::select(dplyr::all_of(c(
+      .sg_series_key(),
+      "t0",
+      "n_units",
+      "n_observed",
+      "share_sum",
+      "max_rel_diff",
+      "basis",
+      "seam_start_year",
+      "matches_seam_start",
+      "pass",
+      "reason"
+    )))
 }
 
 .sg_tier_a_prototype <- function() {
   tibble::tibble(
-    area_code = integer(),
+    polity_code = character(),
     level = integer(),
     item_prod_code = integer(),
     t0 = integer(),
@@ -907,7 +907,13 @@ seam_gate <- function(
   }
   pairs <- .sg_consecutive_pairs(shares)
   reference <- .sg_reference_quantiles(pairs, gates, tol)
-  .sg_gated_pairs(shares, pairs, gates) |>
+  # Every unit present at a seam year, whether or not the year before it
+  # holds a row: a unit that simply appears at the seam is a gap in the
+  # gate, not a pass, and is reported as one.
+  shares |>
+    dplyr::select(dplyr::all_of(c(.sg_unit_key(), "year"))) |>
+    dplyr::inner_join(gates, by = c(.sg_series_key(), "year")) |>
+    dplyr::left_join(pairs, by = c(.sg_unit_key(), "year")) |>
     dplyr::left_join(reference, by = .sg_series_key()) |>
     .sg_score_pairs(tol) |>
     .sg_container_gate(tol)
@@ -979,33 +985,22 @@ seam_gate <- function(
     )
 }
 
-# Every unit present at a seam year, whether or not the year before it
-# holds a row: a unit that simply appears at the seam is a gap in the
-# gate, not a pass, and is reported as one.
-.sg_gated_pairs <- function(shares, pairs, gates) {
-  shares |>
-    dplyr::select(dplyr::all_of(c(.sg_unit_key(), "year"))) |>
-    dplyr::inner_join(gates, by = c(.sg_series_key(), "year")) |>
-    dplyr::left_join(pairs, by = c(.sg_unit_key(), "year"))
-}
-
-# A seam log-ratio is evidence only where both its rows are
-# observations. Read off the two treatments rather than off the seam
-# kind, because that is the operative fact: at a `"start"` seam the year
-# before `t0` is a row the back-cast produced from `t0` (or is absent),
-# so the comparison is with a construction and cannot fail.
-.sg_pair_basis <- function(treatment, prev_treatment) {
-  observed <- !is.na(treatment) &
-    !is.na(prev_treatment) &
-    treatment == "observed" &
-    prev_treatment == "observed"
-  dplyr::if_else(observed, "observed_both_sides", "vacuous_by_construction")
-}
-
+# A seam log-ratio is evidence only where both its rows are observations.
+# Read off the two treatments rather than off the seam kind, because that is
+# the operative fact: at a `"start"` seam the year before `t0` is a row the
+# back-cast produced from `t0` (or is absent), so the comparison is with a
+# construction and cannot fail.
 .sg_score_pairs <- function(scored, tol) {
   scored |>
     dplyr::mutate(
-      basis = .sg_pair_basis(treatment, prev_treatment),
+      basis = dplyr::if_else(
+        !is.na(treatment) &
+          !is.na(prev_treatment) &
+          treatment == "observed" &
+          prev_treatment == "observed",
+        "observed_both_sides",
+        "vacuous_by_construction"
+      ),
       n_reference = dplyr::coalesce(n_reference, 0L),
       status = dplyr::case_when(
         is.na(prev_year) ~ "no_previous_row",
@@ -1036,7 +1031,7 @@ seam_gate <- function(
     dplyr::mutate(
       n_gated = sum(status == "gated"),
       n_beyond = sum(beyond_quantile, na.rm = TRUE),
-      .by = dplyr::all_of(c("area_code", "level", "basis"))
+      .by = dplyr::all_of(c("polity_code", "level", "basis"))
     ) |>
     dplyr::mutate(
       frac_beyond = dplyr::if_else(n_gated > 0L, n_beyond / n_gated, NA_real_),
@@ -1092,7 +1087,7 @@ seam_gate <- function(
 
 .sg_tier_b_prototype <- function() {
   tibble::tibble(
-    area_code = integer(),
+    polity_code = character(),
     level = integer(),
     item_prod_code = integer(),
     level_polity_code = character(),
@@ -1162,20 +1157,26 @@ seam_gate <- function(
     ) |>
     dplyr::inner_join(starts, by = .sg_series_key()) |>
     dplyr::inner_join(.sg_anchor_years(shares), by = .sg_series_key()) |>
-    dplyr::left_join(.sg_series_first_year(shares), by = .sg_series_key()) |>
+    dplyr::left_join(
+      dplyr::summarise(
+        shares,
+        first_year = min(year),
+        .by = dplyr::all_of(.sg_series_key())
+      ),
+      by = .sg_series_key()
+    ) |>
     dplyr::mutate(
       holdout_k = as.integer(tol$holdout_k),
       n_backcast_years = as.integer(t0 - first_year)
     ) |>
-    dplyr::select(dplyr::all_of(.sg_holdout_series_cols()))
-}
-
-.sg_series_first_year <- function(shares) {
-  dplyr::summarise(
-    shares,
-    first_year = min(year),
-    .by = dplyr::all_of(.sg_series_key())
-  )
+    dplyr::select(dplyr::all_of(c(
+      .sg_series_key(),
+      "t0",
+      "anchor_year",
+      "holdout_k",
+      "n_observed_years",
+      "n_backcast_years"
+    )))
 }
 
 .sg_nth_year <- function(years, n) {
@@ -1186,20 +1187,9 @@ seam_gate <- function(
   as.integer(years[[n]])
 }
 
-.sg_holdout_series_cols <- function() {
-  c(
-    .sg_series_key(),
-    "t0",
-    "anchor_year",
-    "holdout_k",
-    "n_observed_years",
-    "n_backcast_years"
-  )
-}
-
 .sg_holdout_series_prototype <- function() {
   tibble::tibble(
-    area_code = integer(),
+    polity_code = character(),
     level = integer(),
     item_prod_code = integer(),
     t0 = integer(),
@@ -1301,25 +1291,37 @@ seam_gate <- function(
 # that is not observed, a refused extent) would otherwise hand back the
 # observations themselves and score a perfect reconstruction of them.
 .sg_holdout_backcast <- function(shares, series, holdout) {
+  polities <- sort(unique(c(
+    shares$polity_code,
+    series$polity_code,
+    holdout$extent$polity_code
+  )))
+  id_map <- stats::setNames(seq_along(polities), polities)
   input <- shares |>
     dplyr::semi_join(series, by = .sg_series_key()) |>
     dplyr::filter(treatment == "observed") |>
     dplyr::select(
       -dplyr::any_of(c("treatment", "gap_rule", "extent_ha", "extent_basis"))
-    )
+    ) |>
+    dplyr::mutate(area_code = unname(id_map[polity_code])) |>
+    dplyr::select(-"polity_code")
+  extent_in <- holdout$extent |>
+    dplyr::mutate(area_code = unname(id_map[polity_code])) |>
+    dplyr::select(-"polity_code")
   seam <- dplyr::transmute(
     series,
-    area_code,
+    area_code = unname(id_map[polity_code]),
     level,
     item_prod_code,
     t0 = anchor_year
   )
   args <- c(
-    list(shares = input, extent = holdout$extent, seam = seam),
+    list(shares = input, extent = extent_in, seam = seam),
     holdout$args
   )
   do.call(backcast_admin_shares, args)$shares |>
     dplyr::filter(!dplyr::coalesce(treatment == "observed", FALSE)) |>
+    dplyr::mutate(polity_code = polities[area_code]) |>
     dplyr::select(
       dplyr::all_of(c(.sg_unit_key(), "year")),
       share_backcast = share
@@ -1411,7 +1413,7 @@ seam_gate <- function(
 
 .sg_holdout_prototype <- function() {
   tibble::tibble(
-    area_code = integer(),
+    polity_code = character(),
     level = integer(),
     item_prod_code = integer(),
     level_polity_code = character(),
@@ -1442,25 +1444,21 @@ seam_gate <- function(
 # --- Tier C: cell smoke -------------------------------------------------------
 
 .sg_tier_c <- function(cells, seams, tol) {
-  gates <- dplyr::distinct(seams, area_code, seam_year)
+  gates <- dplyr::distinct(seams, polity_code, seam_year)
   if (is.null(cells) || nrow(gates) == 0L) {
     return(.sg_tier_c_prototype())
   }
-  .sg_validate_cells(cells)
-  keys <- .sg_cell_keys(cells)
+  cells <- .sg_validate_cells(cells)
+  # The engine's own compartment key plus the crop. `.compartment_cell_cols()`
+  # resolves to `(polity_code, lon, lat)` on a level-0 output and adds
+  # `polycell_id` / `cell_id` / `level_polity_code` where the run carried
+  # them, which is what keeps one physical cell's compartments apart.
+  keys <- unique(c(.compartment_cell_cols(cells), "crop_name"))
   scored <- .sg_cell_shares(cells)
   plan <- .sg_cell_pair_plan(gates)
   rates <- .sg_scan_cell_pairs(scored, plan, keys, tol)
   regime <- .sg_regime_mismatch(scored, gates, keys)
   .sg_tier_c_gate(plan, rates, regime, tol)
-}
-
-# The engine's own compartment key plus the crop. `.compartment_cell_cols()`
-# resolves to `(area_code, lon, lat)` on a level-0 output and adds
-# `polycell_id` / `cell_id` / `level_polity_code` where the run carried
-# them, which is what keeps one physical cell's compartments apart.
-.sg_cell_keys <- function(cells) {
-  unique(c(.compartment_cell_cols(cells), "crop_name"))
 }
 
 .sg_cell_shares <- function(cells) {
@@ -1482,25 +1480,21 @@ seam_gate <- function(
     dplyr::filter(is.finite(harvested_ha)) |>
     dplyr::mutate(
       cell_share = harvested_ha / sum(harvested_ha),
-      .by = dplyr::all_of(c("area_code", "crop_name", "year"))
+      .by = dplyr::all_of(c("polity_code", "crop_name", "year"))
     )
 }
 
 # The three pairs the plan names, as the offset of each pair's FIRST year
 # from the seam: the seam pair is (t0 - 1, t0), so its offset is -1.
-.sg_pair_offsets <- function() {
-  c(prev = -2L, seam = -1L, `next` = 0L)
-}
-
 .sg_cell_pair_plan <- function(gates) {
-  offsets <- .sg_pair_offsets()
+  offsets <- c(prev = -2L, seam = -1L, `next` = 0L)
   tidyr::expand_grid(gates, role = names(offsets)) |>
     dplyr::mutate(
       offset = unname(offsets[role]),
       y1 = as.integer(seam_year) + offset,
       y2 = y1 + 1L
     ) |>
-    dplyr::select(area_code, seam_year, role, y1, y2)
+    dplyr::select(polity_code, seam_year, role, y1, y2)
 }
 
 .sg_scan_cell_pairs <- function(scored, plan, keys, tol) {
@@ -1509,7 +1503,7 @@ seam_gate <- function(
     windows$y1,
     windows$y2,
     function(from, to) {
-      codes <- unique(plan$area_code[plan$y1 == from & plan$y2 == to])
+      codes <- unique(plan$polity_code[plan$y1 == from & plan$y2 == to])
       .sg_scan_one_pair(scored, from, to, codes, keys, tol)
     }
   ) |>
@@ -1518,21 +1512,24 @@ seam_gate <- function(
 
 # One `check_series_jumps()` call, on this pair's two years only.
 .sg_scan_one_pair <- function(scored, from, to, codes, keys, tol) {
-  pair <- scored |>
-    dplyr::filter(year %in% c(from, to), area_code %in% codes) |>
-    .sg_apply_ha_floor(keys, tol$cell_min_ha)
+  pair <- dplyr::filter(scored, year %in% c(from, to), polity_code %in% codes)
+  # Hectare floor `check_series_jumps()` cannot express (its floor sees shares).
+  keep <- pair |>
+    dplyr::summarise(max_ha = max(harvested_ha), .by = dplyr::all_of(keys)) |>
+    dplyr::filter(max_ha >= tol$cell_min_ha)
+  pair <- dplyr::semi_join(pair, keep, by = keys)
   both <- pair |>
     dplyr::summarise(n = dplyr::n_distinct(year), .by = dplyr::all_of(keys)) |>
     dplyr::filter(n == 2L)
   flags <- .sg_scan_jumps(dplyr::semi_join(pair, both, by = keys), keys, tol)
-  tibble::tibble(area_code = codes, y1 = from, y2 = to) |>
+  tibble::tibble(polity_code = codes, y1 = from, y2 = to) |>
     dplyr::left_join(
-      dplyr::count(both, area_code, name = "n_series"),
-      by = "area_code"
+      dplyr::count(both, polity_code, name = "n_series"),
+      by = "polity_code"
     ) |>
     dplyr::left_join(
-      dplyr::count(flags, area_code, name = "n_flag"),
-      by = "area_code"
+      dplyr::count(flags, polity_code, name = "n_flag"),
+      by = "polity_code"
     ) |>
     dplyr::mutate(
       n_series = dplyr::coalesce(n_series, 0L),
@@ -1541,18 +1538,9 @@ seam_gate <- function(
     )
 }
 
-# The hectare floor `check_series_jumps()` cannot express: `min_value`
-# applies to the scanned column, and the scanned column is a share.
-.sg_apply_ha_floor <- function(pair, keys, min_ha) {
-  keep <- pair |>
-    dplyr::summarise(max_ha = max(harvested_ha), .by = dplyr::all_of(keys)) |>
-    dplyr::filter(max_ha >= min_ha)
-  dplyr::semi_join(pair, keep, by = keys)
-}
-
 .sg_scan_jumps <- function(pair, keys, tol) {
   if (nrow(pair) == 0L) {
-    return(dplyr::select(pair, dplyr::all_of("area_code")))
+    return(dplyr::select(pair, dplyr::all_of("polity_code")))
   }
   check_series_jumps(
     pair,
@@ -1579,12 +1567,12 @@ seam_gate <- function(
   wanted <- gates |>
     tidyr::expand_grid(offset = c(-1L, 0L)) |>
     dplyr::mutate(year = as.integer(seam_year) + offset) |>
-    dplyr::select(area_code, seam_year, year)
+    dplyr::select(polity_code, seam_year, year)
   mismatched <- scored |>
     dplyr::select(dplyr::all_of(c(keys, "year")), regime) |>
     dplyr::inner_join(
       wanted,
-      by = c("area_code", "year"),
+      by = c("polity_code", "year"),
       relationship = "many-to-many"
     ) |>
     dplyr::summarise(
@@ -1593,9 +1581,9 @@ seam_gate <- function(
       .by = dplyr::all_of(c(keys, "seam_year"))
     ) |>
     dplyr::filter(n_years == 2L, n_regime > 1L) |>
-    dplyr::count(area_code, seam_year, name = "n_regime_mismatch")
+    dplyr::count(polity_code, seam_year, name = "n_regime_mismatch")
   gates |>
-    dplyr::left_join(mismatched, by = c("area_code", "seam_year")) |>
+    dplyr::left_join(mismatched, by = c("polity_code", "seam_year")) |>
     dplyr::mutate(
       regime_checked = TRUE,
       n_regime_mismatch = dplyr::coalesce(n_regime_mismatch, 0L)
@@ -1604,13 +1592,13 @@ seam_gate <- function(
 
 .sg_tier_c_gate <- function(plan, rates, regime, tol) {
   plan |>
-    dplyr::left_join(rates, by = c("area_code", "y1", "y2")) |>
-    dplyr::select(area_code, seam_year, role, n_series, n_flag, flag_rate) |>
+    dplyr::left_join(rates, by = c("polity_code", "y1", "y2")) |>
+    dplyr::select(polity_code, seam_year, role, n_series, n_flag, flag_rate) |>
     tidyr::pivot_wider(
       names_from = role,
       values_from = c(n_series, n_flag, flag_rate)
     ) |>
-    dplyr::left_join(regime, by = c("area_code", "seam_year")) |>
+    dplyr::left_join(regime, by = c("polity_code", "seam_year")) |>
     dplyr::mutate(
       neighbour_rate = .sg_neighbour_mean(flag_rate_prev, flag_rate_next),
       excess = flag_rate_seam - neighbour_rate,
@@ -1640,7 +1628,7 @@ seam_gate <- function(
 
 .sg_tier_c_prototype <- function() {
   tibble::tibble(
-    area_code = integer(),
+    polity_code = character(),
     seam_year = integer(),
     n_series_prev = integer(),
     n_series_seam = integer(),
@@ -1669,7 +1657,19 @@ seam_gate <- function(
     tier_b_holdout = .sg_tier_verdict(tiers$tier_b_holdout$pass),
     tier_c = .sg_tier_verdict(tiers$tier_c$pass)
   )
-  c(by_tier, overall = .sg_overall_verdict(by_tier, coverage$n_ungated))
+  # A failure is a failure whatever else was measured, so it is read first.
+  # Short of one, a run is certified only if every series it carries was
+  # judged: a tier verdict of `TRUE` over the series that were gated says
+  # nothing about the ones that were not, and `TRUE` here would be read as
+  # saying it did.
+  overall <- if (any(!by_tier, na.rm = TRUE)) {
+    FALSE
+  } else if (coverage$n_ungated > 0L || all(is.na(by_tier))) {
+    NA
+  } else {
+    TRUE
+  }
+  c(by_tier, overall = overall)
 }
 
 .sg_tier_verdict <- function(pass) {
@@ -1678,21 +1678,6 @@ seam_gate <- function(
     return(NA)
   }
   all(pass)
-}
-
-# A failure is a failure whatever else was measured, so it is read
-# first. Short of one, a run is certified only if every series it
-# carries was judged: a tier verdict of `TRUE` over the series that were
-# gated says nothing about the ones that were not, and `TRUE` here would
-# be read as saying it did.
-.sg_overall_verdict <- function(tiers, n_ungated) {
-  if (any(!tiers, na.rm = TRUE)) {
-    return(FALSE)
-  }
-  if (n_ungated > 0L || all(is.na(tiers))) {
-    return(NA)
-  }
-  TRUE
 }
 
 # Judged means one thing in this file: a gate returned a `pass` that is
@@ -1723,7 +1708,7 @@ seam_gate <- function(
   n_series <- coverage$n_series
   n_judged <- n_series - coverage$n_ungated
   n_scored <- sum(tier_b$status == "gated")
-  b_judged <- dplyr::n_distinct(tier_b$area_code[!is.na(tier_b$pass)])
+  b_judged <- dplyr::n_distinct(tier_b$polity_code[!is.na(tier_b$pass)])
   vacuous <- sum(tier_b$basis == "vacuous_by_construction")
   n_holdout <- holdout_b |>
     dplyr::distinct(dplyr::pick(dplyr::all_of(.sg_series_key()))) |>
@@ -1742,7 +1727,7 @@ seam_gate <- function(
            {a_no_anchor} with no observed row.",
     "*" = "Tier B {.val {verdict[['tier_b']]}}: {n_scored} of
            {nrow(tier_b)} unit-seam pair{?s} scored,
-           {b_judged} of {dplyr::n_distinct(tier_b$area_code)}
+           {b_judged} of {dplyr::n_distinct(tier_b$polity_code)}
            container{?s} judged; {vacuous} pair{?s} vacuous by
            construction and out of the verdict.",
     "*" = "Tier B hold-out {.val {verdict[['tier_b_holdout']]}}:

@@ -370,7 +370,7 @@ testthat::test_that("the written tables are the build_sjos_nitrogen() tables", {
   testthat::expect_true(all(
     c(
       "year",
-      "area_code",
+      "polity_code",
       "item_cbs_code",
       "exceedance_n_t",
       "critical_reference_year"
@@ -487,9 +487,9 @@ testthat::test_that("the country table carries the chain's own population", {
   country <- .sjr_read(run$out, "whep_sjos_n_country", 2015L)
   nourishment <- .sjr_read(run$out, "whep_sjos_n_nourishment", 2015L)
   joined <- dplyr::left_join(
-    dplyr::select(country, "area_code", "population"),
-    dplyr::select(nourishment, "area_code", expected = "population"),
-    by = "area_code"
+    dplyr::select(country, "polity_code", "population"),
+    dplyr::select(nourishment, "polity_code", expected = "population"),
+    by = "polity_code"
   )
   testthat::expect_equal(joined$population, joined$expected)
   testthat::expect_equal(
@@ -1162,7 +1162,7 @@ testthat::test_that("an area-year whose balance carries no imports has no food",
   testthat::expect_equal(sum(food$food_t), 27)
   testthat::expect_warning(
     whep:::.sjr_cbs_food(2010L, cbs),
-    "Guadeloupe \\(87, 1 area-year\\)"
+    "Guadeloupe \\(GLP-1816-2025, 1 polity-year\\)"
   )
 })
 
@@ -1360,8 +1360,7 @@ testthat::test_that("the band table carries the chain's band and headcounts", {
     band,
     c(
       "year",
-      "area_code",
-      "polity_area_code",
+      "polity_code",
       "reporting_polity_code",
       "reporting_polity_name",
       "reporting_polity_has_geometry",
@@ -1409,9 +1408,9 @@ testthat::test_that("the band table carries the chain's band and headcounts", {
   # Population is the country table's, and the headcounts are its shares.
   country <- .sjr_read(run$out, "whep_sjos_n_country", year)
   joined <- dplyr::inner_join(
-    dplyr::select(band, "area_code", "population"),
-    dplyr::select(country, "area_code", expected = "population"),
-    by = "area_code"
+    dplyr::select(band, "reporting_polity_code", "population"),
+    dplyr::select(country, "reporting_polity_code", expected = "population"),
+    by = "reporting_polity_code"
   )
   testthat::expect_equal(nrow(joined), nrow(country))
   testthat::expect_identical(joined$population, joined$expected)
@@ -1637,6 +1636,34 @@ testthat::test_that("a balance root the balance run wrote reads back (#1411)", {
     diag$uniform_spread_note[[2]],
     "not captured in stage n_inputs"
   )
+})
+
+testthat::test_that("readers$fbs_coverage stamps food_balance_source on whep_sjos_n_nourishment (#1563)", {
+  dir <- withr::local_tempdir()
+  march <- .sjr_gs_march(file.path(dir, "march"), years = 2015L)
+  out <- file.path(dir, "out")
+  readers <- c(
+    .sjr_gs_readers(),
+    list(
+      fbs_coverage = \(year) {
+        tibble::tibble(year = as.integer(year), polity_code = "ARM-1991-2025")
+      }
+    )
+  )
+  manifest_path <- .sjr_quiet(whep:::.sjr_run(
+    years = 2015L,
+    march_root = march,
+    out_root = out,
+    context = list(readers = readers, whep = .sjr_sha())
+  ))
+  nour <- .sjr_read(out, "whep_sjos_n_nourishment", 2015L)
+  src <- stats::setNames(nour$food_balance_source, nour$reporting_polity_code)
+  testthat::expect_identical(unname(src["ARM-1991-2025"]), "fbs_anchored")
+  testthat::expect_identical(unname(src["AFG-1919-2025"]), "whep_assembled")
+  testthat::expect_type(nour$food_item_count, "integer")
+  testthat::expect_true(all(nour$food_item_count > 0L))
+  manifest <- jsonlite::read_json(manifest_path)
+  testthat::expect_equal(manifest$resolved_defaults$food_supply_non_fbs, "keep")
 })
 
 testthat::test_that("the shared driver fixtures were never mutated", {

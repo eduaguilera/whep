@@ -1,18 +1,20 @@
 #' Resolve one source per container from the admin-shares table
 #'
 #' @description
-#' Choose, for every `(area_code, level, item_prod_code, year)` the
+#' Choose, for every `(polity_code, level, item_prod_code, year)` the
 #' admin-shares table covers, the single source whose reported units set
 #' the within-country shape, and record why it won. Operates on **observed**
 #' rows only: gap filling is a separate step that runs after resolution, so
-#' an `interpolated` or `carried` row here is an error, not an input.
+#' an `interpolated` or `carried` row here is an error, not an input. Legacy
+#' `area_code` inputs are resolved once at Boundary 1 via
+#' `.ensure_polity_key()`.
 #'
 #' The result is a list of five tibbles rather than one table with
 #' attributes, because every piece is itself evidence a later task reads,
 #' and an attribute does not survive a write to parquet or CSV.
 #'
 #' @section Precedence:
-#' Within one candidate group -- `(area_code, level, item_prod_code,
+#' Within one candidate group -- `(polity_code, level, item_prod_code,
 #' indicator_used, year)` -- each source is one candidate. Candidates are
 #' ranked, best first, by:
 #'
@@ -44,7 +46,7 @@
 #' arrive in `shares` still carrying `value = NA`; nothing here fills that
 #' in, and nothing downstream may.
 #'
-#' Before any of that, the indicator in force is chosen per `(area_code,
+#' Before any of that, the indicator in force is chosen per `(polity_code,
 #' level, item_prod_code, year)` by decision 8's order of acceptance --
 #' `"area_harvested"`, `"area_planted_or_sown"`, `"area_main"`,
 #' `"area_cultivated"`, then `"production"` only where no area exists.
@@ -56,7 +58,7 @@
 #' @section Contiguous run:
 #' The run length of source `s` at year `y` is the number of years in the
 #' maximal block of **consecutive** years containing `y` in which `s`
-#' supplies at least one row for the same `(area_code, level,
+#' supplies at least one row for the same `(polity_code, level,
 #' item_prod_code, indicator_used)` -- the candidate group's columns except
 #' `year`. So a source present in 1990:2000 has run length 11 at every one
 #' of those years; if it is absent in 1997, its run length is 7 at 1996 and
@@ -66,7 +68,7 @@
 #' withheld for validation is not evidence of coverage.
 #'
 #' @section Seams:
-#' One row per `(area_code, level, item_prod_code)` series, seam year and
+#' One row per `(polity_code, level, item_prod_code)` series, seam year and
 #' `seam_kind`:
 #'
 #' - `"start"`: the series' first resolved year. `value_to` is the source
@@ -82,7 +84,7 @@
 #' do not.
 #'
 #' @section Coverage report:
-#' One row per `(area_code, level, item_prod_code, year)`, carrying the
+#' One row per `(polity_code, level, item_prod_code, year)`, carrying the
 #' resolved source, tier, grain, indicator, NUTS version and rule, the
 #' number of reporting units, the units themselves as a `"|"`-joined string
 #' of `level_polity_code` sorted in the C locale (a string, not a
@@ -92,22 +94,24 @@
 #' source family is withheld from the pin board (T23).
 #'
 #' @param shares Admin-shares table, conforming to [admin_shares_schema()]
-#'   except that `source` joins the key: a multi-source union is exactly
-#'   what resolution consumes, and the contract's key holds within one
-#'   source. Every row must have `treatment_year == "observed"` and must
-#'   carry `value`, `share` or both; a row with neither aborts with class
+#'   (keyed on `polity_code`, or legacy `area_code` resolved at entry via
+#'   `.ensure_polity_key()`) except that `source` joins the key: a multi-source
+#'   union is exactly what resolution consumes, and the contract's key holds
+#'   within one source. Every row must have `treatment_year == "observed"` and
+#'   must carry `value`, `share` or both; a row with neither aborts with class
 #'   `whep_error_admin_no_measure`, and a non-finite `value` or `share`
 #'   with class `whep_error_admin_nonfinite`.
 #' @param overrides Optional tibble of forced choices, with columns
-#'   `area_code`, `source` and optionally `item_prod_code` (`NA`, or the
-#'   column absent, means every item of that container). An item-specific
-#'   row beats a container-wide one. A row that never forces a winner
-#'   warns.
+#'   `polity_code` (or legacy `area_code`), `source` and optionally
+#'   `item_prod_code` (`NA`, or the column absent, means every item of that
+#'   container). An item-specific row beats a container-wide one. A row that
+#'   never forces a winner warns.
 #' @param not_shipped Character vector of `source` labels whose family is
 #'   withheld from the pin board (plan T23/T24); the coverage report flags
 #'   every resolved row whose source is one of them. Empty by default.
 #' @param constraint_exclude Optional named list of years to withhold, keyed by
-#'   `area_code` as a character name, such as `list("840" = 1961:1989)`.
+#'   `polity_code` (such as `list("USA-1959-2025" = 1961:1989)`) or legacy
+#'   `area_code` as a character name (such as `list("840" = 1961:1989)`).
 #'   Those container-years leave the constraint set and are returned in
 #'   `excluded`, never silently dropped. This is the leave-years-out
 #'   validation switch.
@@ -134,7 +138,7 @@
 #' # Spain 2010: Eurostat NUTS-2 (tier 1, admin1) against the in-house
 #' # NUTS-3 provinces (tier 2, admin2). Grain beats tier, so tier 2 wins.
 #' rows <- tibble::tibble(
-#'   area_code = 724L,
+#'   polity_code = "ESP-1800-2025",
 #'   level_polity_code = c("ES-N2-A", "ES-N2-B", "ES-N3-1", "ES-N3-2"),
 #'   level = 1L,
 #'   item_prod_code = 15L,
@@ -164,20 +168,28 @@ resolve_admin_shares <- function(
   constraint_exclude = NULL,
   not_shipped = character()
 ) {
-  shares <- .assert_resolvable_shares(shares)
-  overrides <- .parse_admin_overrides(overrides)
-  split <- .split_excluded_shares(shares, constraint_exclude)
+  input <- .assert_resolvable_shares(shares)
+  overrides <- .parse_admin_overrides(overrides, input$area_map)
+  split <- .split_excluded_shares(
+    input$shares,
+    constraint_exclude,
+    legacy_area = input$legacy_area
+  )
   by_indicator <- .apply_indicator_precedence(split$kept)
   ranked <- .rank_admin_candidates(by_indicator$kept, overrides)
   coverage <- .admin_coverage_report(ranked$winners, not_shipped)
 
-  list(
+  result <- list(
     shares = ranked$winners,
     seams = .admin_seam_list(coverage),
     coverage = coverage,
     excluded = split$excluded,
     dropped = dplyr::bind_rows(by_indicator$dropped, ranked$dropped)
   )
+  if (input$legacy_area) {
+    return(.admin_project_result(result, input$area_map))
+  }
+  result
 }
 
 # Vocabularies and keys --------------------------------------------------
@@ -216,7 +228,7 @@ resolve_admin_shares <- function(
 
 .admin_group_cols <- function() {
   c(
-    "area_code",
+    "polity_code",
     "level",
     "item_prod_code",
     "species_group",
@@ -226,11 +238,17 @@ resolve_admin_shares <- function(
 }
 
 .admin_run_cols <- function() {
-  c("area_code", "level", "item_prod_code", "species_group", "indicator_used")
+  c(
+    "polity_code",
+    "level",
+    "item_prod_code",
+    "species_group",
+    "indicator_used"
+  )
 }
 
 .admin_series_cols <- function() {
-  c("area_code", "level", "item_prod_code", "species_group")
+  c("polity_code", "level", "item_prod_code", "species_group")
 }
 
 .admin_seam_cols <- function() {
@@ -246,12 +264,96 @@ resolve_admin_shares <- function(
 
 # Input validation -------------------------------------------------------
 
+.admin_is_legacy_area <- function(df) {
+  is.data.frame(df) &&
+    !rlang::has_name(df, "polity_code") &&
+    !rlang::has_name(df, "reporting_polity_code") &&
+    rlang::has_name(df, "area_code")
+}
+
+# Boundary-1 territorial key normaliser shared by the admin-shares subsystem:
+# trusts native `polity_code`, promotes `reporting_polity_code`, or resolves
+# legacy `(area_code, year_col)` once via `.ensure_polity_key()`. Synthetic /
+# unmapped integer container codes keep a deterministic `"AREA-<code>"` token
+# so distinct fixtures never collide on `NA`.
+.admin_to_polity <- function(df, year_col = "year", drop_area = TRUE) {
+  out <- tibble::as_tibble(.ensure_polity_key(df, year_col = year_col))
+  raw_area <- out[["area_code"]]
+  if (!is.null(raw_area) && nrow(out) > 0L) {
+    unmapped <- is.na(out$polity_code) & !is.na(raw_area)
+    if (any(unmapped)) {
+      out$polity_code[unmapped] <- paste0(
+        "AREA-",
+        as.integer(raw_area[unmapped])
+      )
+    }
+  }
+  if (drop_area) {
+    return(dplyr::select(out, -dplyr::any_of("area_code")))
+  }
+  out
+}
+
+.admin_area_map <- function(df) {
+  raw <- df[["area_code"]]
+  if (is.null(raw) || length(raw) == 0L) {
+    return(stats::setNames(integer(), character()))
+  }
+  keep <- !duplicated(df$polity_code)
+  stats::setNames(as.integer(raw[keep]), as.character(df$polity_code[keep]))
+}
+
+.admin_project_legacy_area <- function(tbl, area_map) {
+  if (!rlang::has_name(tbl, "polity_code")) {
+    return(tbl)
+  }
+  pos <- match("polity_code", names(tbl))
+  codes <- if (nrow(tbl) == 0L) {
+    integer()
+  } else {
+    unname(area_map[tbl$polity_code])
+  }
+  tbl |>
+    dplyr::mutate(area_code = as.integer(codes)) |>
+    dplyr::relocate("area_code", .before = dplyr::all_of(pos)) |>
+    dplyr::select(-"polity_code")
+}
+
+.admin_project_result <- function(result, area_map) {
+  purrr::map(result, \(tbl) .admin_project_legacy_area(tbl, area_map))
+}
+
+.admin_prepend_geo <- function(proto, geo_col = "polity_code") {
+  empty_col <- if (identical(geo_col, "polity_code")) character() else integer()
+  proto[[geo_col]] <- empty_col
+  dplyr::relocate(proto, dplyr::all_of(geo_col), .before = 1L)
+}
+
+.admin_resolve_schema_base <- function(geo_col = "polity_code") {
+  schema <- admin_shares_schema()
+  if (identical(geo_col, "polity_code")) {
+    schema$columns <- purrr::map(schema$columns, function(col) {
+      if (identical(col$name, "area_code")) {
+        list(name = "polity_code", type = "character", allow_missing = FALSE)
+      } else {
+        col
+      }
+    })
+    schema$key <- replace(schema$key, schema$key == "area_code", "polity_code")
+  }
+  schema
+}
+
 # The contract keyed on `source` as well: within one source the contract's
 # key holds, and a multi-source union is what resolution exists to consume.
-.admin_resolve_schema <- function() {
-  schema <- admin_shares_schema()
+.admin_resolve_schema <- function(geo_col = "polity_code") {
+  schema <- .admin_resolve_schema_base(geo_col)
   schema$key <- c(schema$key, "source")
   schema
+}
+
+.admin_shares_proto <- function(geo_col = "polity_code") {
+  empty_table_from_schema(.admin_resolve_schema_base(geo_col))
 }
 
 .assert_resolvable_shares <- function(shares) {
@@ -263,6 +365,8 @@ resolve_admin_shares <- function(
     )
   }
   shares <- tibble::as_tibble(shares)
+  legacy_area <- .admin_is_legacy_area(shares)
+  geo_col <- if (legacy_area) "area_code" else "polity_code"
   # COMPLETED BEFORE IT IS ASSERTED, the order `ensure_admin_shares()` uses.
   # The two disagreed: this one validated the caller's raw table, so a
   # producer had to supply every optional column by hand or fail on presence
@@ -271,7 +375,14 @@ resolve_admin_shares <- function(
   # complete crop table, not a malformed one. A column the schema requires to
   # carry a value still fails, one line later, on the value.
   completed <- .admin_fill_added_columns(shares)
-  assert_table_schema(completed, .admin_resolve_schema(), arg = "shares")
+  if (rlang::has_name(completed, "polity_code")) {
+    completed <- dplyr::relocate(completed, "polity_code", .before = 1L)
+  }
+  assert_table_schema(
+    completed,
+    .admin_resolve_schema(geo_col),
+    arg = "shares"
+  )
   .abort_unobserved_shares(completed)
   # The contract's cross-column rule, which no schema specification can
   # carry: `value` may be missing where `share` is present (the consented
@@ -282,7 +393,12 @@ resolve_admin_shares <- function(
   .abort_nonfinite_admin_rows(completed, arg = "shares")
   .abort_measureless_admin_rows(completed, arg = "shares")
   .abort_itemless_admin_rows(completed, arg = "shares")
-  completed
+  resolved <- .admin_to_polity(completed, year_col = "year", drop_area = FALSE)
+  area_map <- if (legacy_area) .admin_area_map(resolved) else NULL
+  native <- resolved |>
+    dplyr::relocate("polity_code", .before = 1L) |>
+    dplyr::select(-dplyr::any_of("area_code"))
+  list(shares = native, legacy_area = legacy_area, area_map = area_map)
 }
 
 .abort_unobserved_shares <- function(shares) {
@@ -303,19 +419,29 @@ resolve_admin_shares <- function(
 
 # Exclusion --------------------------------------------------------------
 
-.split_excluded_shares <- function(shares, constraint_exclude) {
-  withheld <- .parse_exclude_years(constraint_exclude)
+.split_excluded_shares <- function(
+  shares,
+  constraint_exclude,
+  legacy_area = FALSE
+) {
+  key <- if (legacy_area) "area_code" else "polity_code"
+  withheld <- .parse_exclude_years(constraint_exclude, key = key)
   if (nrow(withheld) == 0L) {
     return(list(kept = shares, excluded = shares[0L, ]))
   }
-  keys <- c("area_code", "year")
+  if (legacy_area) {
+    withheld <- .admin_to_polity(withheld, year_col = "year") |>
+      dplyr::select("polity_code", "year") |>
+      dplyr::distinct()
+  }
+  keys <- c("polity_code", "year")
   list(
     kept = dplyr::anti_join(shares, withheld, by = keys),
     excluded = dplyr::semi_join(shares, withheld, by = keys)
   )
 }
 
-.parse_exclude_years <- function(constraint_exclude) {
+.parse_exclude_years <- function(constraint_exclude, key = "area_code") {
   # An empty list is a caller withholding nothing, not a malformed
   # argument: a configuration that builds the list programmatically will
   # hand one over whenever no container is being held out.
@@ -323,9 +449,17 @@ resolve_admin_shares <- function(
     is.null(constraint_exclude) ||
       (is.list(constraint_exclude) && length(constraint_exclude) == 0L)
   ) {
-    return(tibble::tibble(area_code = integer(), year = integer()))
+    return(.admin_prepend_geo(tibble::tibble(year = integer()), key))
   }
-  .abort_bad_exclude_shape(constraint_exclude)
+  .abort_bad_exclude_shape(constraint_exclude, key)
+  if (identical(key, "polity_code")) {
+    codes <- names(constraint_exclude)
+    return(
+      purrr::map2(codes, constraint_exclude, .admin_exclude_polity_rows) |>
+        dplyr::bind_rows() |>
+        dplyr::distinct()
+    )
+  }
   codes <- suppressWarnings(as.integer(names(constraint_exclude)))
   if (anyNA(codes)) {
     cli::cli_abort(
@@ -342,42 +476,63 @@ resolve_admin_shares <- function(
     dplyr::distinct()
 }
 
-.abort_bad_exclude_shape <- function(constraint_exclude) {
+.abort_bad_exclude_shape <- function(constraint_exclude, key = "area_code") {
   named <- is.list(constraint_exclude) &&
     !is.null(names(constraint_exclude)) &&
-    !any(is.na(names(constraint_exclude)) | names(constraint_exclude) == "")
+    !any(
+      is.na(names(constraint_exclude)) |
+        !nzchar(trimws(names(constraint_exclude)))
+    )
   if (named) {
     return(invisible(NULL))
   }
+  example <- if (identical(key, "polity_code")) {
+    "list(\"USA-1959-2025\" = 1961:1989)"
+  } else {
+    "list(\"840\" = 1961:1989)"
+  }
   cli::cli_abort(
     c(
-      "{.arg constraint_exclude} must be a list named by {.field area_code}.",
-      "i" = "For example {.code list(\"840\" = 1961:1989)}."
+      "{.arg constraint_exclude} must be a list named by {.field {key}}.",
+      "i" = "For example {.code {example}}."
     ),
     class = "whep_error_admin_exclude"
   )
 }
 
 .admin_exclude_rows <- function(code, years) {
-  whole <- is.numeric(years) && !anyNA(years) && all(years == trunc(years))
-  if (!whole) {
-    cli::cli_abort(
-      c(
-        "Each {.arg constraint_exclude} element must be whole years.",
-        "x" = "Container {.val {code}} was given
-               {.obj_type_friendly {years}}."
-      ),
-      class = "whep_error_admin_exclude"
-    )
-  }
+  .abort_bad_exclude_years(code, years)
   tibble::tibble(area_code = as.integer(code), year = as.integer(years))
+}
+
+.admin_exclude_polity_rows <- function(code, years) {
+  .abort_bad_exclude_years(code, years)
+  tibble::tibble(polity_code = as.character(code), year = as.integer(years))
+}
+
+.abort_bad_exclude_years <- function(code, years) {
+  whole <- is.numeric(years) && !anyNA(years) && all(years == trunc(years))
+  if (whole) {
+    return(invisible(NULL))
+  }
+  cli::cli_abort(
+    c(
+      "Each {.arg constraint_exclude} element must be whole years.",
+      "x" = "Container {.val {code}} was given
+             {.obj_type_friendly {years}}."
+    ),
+    class = "whep_error_admin_exclude"
+  )
 }
 
 # Indicator precedence ---------------------------------------------------
 
 .apply_indicator_precedence <- function(shares) {
   if (nrow(shares) == 0L) {
-    return(list(kept = shares, dropped = .dropped_shares_prototype()))
+    return(list(
+      kept = shares,
+      dropped = .dropped_shares_prototype("polity_code")
+    ))
   }
   accepted <- .admin_indicator_order()
   never <- shares |>
@@ -412,8 +567,8 @@ resolve_admin_shares <- function(
 .rank_admin_candidates <- function(shares, overrides) {
   if (nrow(shares) == 0L) {
     return(list(
-      winners = .resolved_shares_prototype(),
-      dropped = .dropped_shares_prototype()
+      winners = .resolved_shares_prototype("polity_code"),
+      dropped = .dropped_shares_prototype("polity_code")
     ))
   }
   ranked <- shares |>
@@ -487,7 +642,7 @@ resolve_admin_shares <- function(
     # key on both: left out, a crop series and a livestock series of one
     # container interleave by year and `diff()` reads a false gap.
     dplyr::arrange(
-      area_code,
+      polity_code,
       level,
       item_prod_code,
       species_group,
@@ -510,7 +665,7 @@ resolve_admin_shares <- function(
 .rank_candidate_groups <- function(candidates) {
   candidates |>
     dplyr::arrange(
-      area_code,
+      polity_code,
       level,
       item_prod_code,
       indicator_used,
@@ -606,33 +761,47 @@ resolve_admin_shares <- function(
 
 # Overrides --------------------------------------------------------------
 
-.parse_admin_overrides <- function(overrides) {
+.parse_admin_overrides <- function(overrides, area_map = NULL) {
   prototype <- tibble::tibble(
-    area_code = integer(),
+    polity_code = character(),
     item_prod_code = integer(),
-    source = character()
+    source = character(),
+    override_id = integer()
   )
   if (is.null(overrides)) {
     return(prototype)
   }
-  .abort_bad_override_shape(overrides)
+  geo_col <- .abort_bad_override_shape(overrides)
+  raw_proto <- .admin_prepend_geo(
+    tibble::tibble(item_prod_code = integer(), source = character()),
+    geo_col
+  )
   parsed <- overrides |>
     tibble::as_tibble() |>
-    ensure_columns(prototype, extra = "drop") |>
+    ensure_columns(raw_proto, extra = "drop") |>
     dplyr::distinct()
-  .abort_bad_override_values(parsed)
-  parsed
+  .abort_bad_override_values(parsed, geo_col)
+  if (identical(geo_col, "polity_code")) {
+    return(dplyr::mutate(parsed, override_id = dplyr::row_number()))
+  }
+  .admin_expand_overrides(parsed, area_map)
 }
 
 .abort_bad_override_shape <- function(overrides) {
-  required <- c("area_code", "source")
-  if (is.data.frame(overrides) && all(rlang::has_name(overrides, required))) {
-    return(invisible(NULL))
+  has_polity <- is.data.frame(overrides) &&
+    all(rlang::has_name(overrides, c("polity_code", "source")))
+  if (has_polity) {
+    return("polity_code")
+  }
+  has_area <- is.data.frame(overrides) &&
+    all(rlang::has_name(overrides, c("area_code", "source")))
+  if (has_area) {
+    return("area_code")
   }
   cli::cli_abort(
     c(
-      "{.arg overrides} must be a table with {.field area_code} and
-       {.field source}.",
+      "{.arg overrides} must be a table with {.field polity_code} (or legacy
+       {.field area_code}) and {.field source}.",
       "i" = "{.field item_prod_code} is optional; absent or missing means
              every item of that container."
     ),
@@ -640,20 +809,20 @@ resolve_admin_shares <- function(
   )
 }
 
-.abort_bad_override_values <- function(overrides) {
-  incomplete <- is.na(overrides$area_code) | is.na(overrides$source)
+.abort_bad_override_values <- function(overrides, geo_col = "polity_code") {
+  incomplete <- is.na(overrides[[geo_col]]) | is.na(overrides$source)
   # `duplicated()` rather than a grouped count: this is a key check on a
   # user-supplied policy table, not an aggregation of data, and a grouped
   # count would put a year-free territorial grouping on the whep#669
   # ledger for something that reads no value.
-  repeated <- duplicated(overrides[, c("area_code", "item_prod_code")])
+  repeated <- duplicated(overrides[, c(geo_col, "item_prod_code")])
   if (!any(incomplete) && !any(repeated)) {
     return(invisible(NULL))
   }
   cli::cli_abort(
     c(
       "{.arg overrides} must name one source per container and item.",
-      "x" = "{sum(incomplete)} row{?s} miss{?es/} {.field area_code} or
+      "x" = "{sum(incomplete)} row{?s} miss{?es/} {.field {geo_col}} or
              {.field source}.",
       "x" = "{sum(repeated)} row{?s} repeat{?s/} a container-item pair."
     ),
@@ -661,20 +830,56 @@ resolve_admin_shares <- function(
   )
 }
 
+.admin_expand_overrides <- function(parsed, area_map) {
+  if (nrow(parsed) == 0L) {
+    return(tibble::tibble(
+      polity_code = character(),
+      item_prod_code = integer(),
+      source = character(),
+      override_id = integer()
+    ))
+  }
+  numbered <- dplyr::mutate(parsed, override_id = dplyr::row_number())
+  rows <- purrr::pmap(
+    list(
+      numbered[[1L]],
+      numbered$item_prod_code,
+      numbered$source,
+      numbered$override_id
+    ),
+    function(code, item, src, oid) {
+      matched <- if (length(area_map) > 0L) {
+        names(area_map)[area_map == as.integer(code)]
+      } else {
+        character()
+      }
+      if (length(matched) == 0L) {
+        matched <- paste0("AREA-", as.integer(code))
+      }
+      tibble::tibble(
+        polity_code = matched,
+        item_prod_code = rep(as.integer(item), length(matched)),
+        source = rep(as.character(src), length(matched)),
+        override_id = rep(as.integer(oid), length(matched))
+      )
+    }
+  )
+  purrr::list_rbind(rows)
+}
+
 .match_admin_overrides <- function(candidates, overrides) {
-  numbered <- dplyr::mutate(overrides, override_id = dplyr::row_number())
-  specific <- numbered |>
+  specific <- overrides |>
     dplyr::filter(!is.na(item_prod_code)) |>
     dplyr::select(
-      area_code,
+      polity_code,
       item_prod_code,
       forced_source = source,
       override_id
     )
-  general <- numbered |>
+  general <- overrides |>
     dplyr::filter(is.na(item_prod_code)) |>
     dplyr::select(
-      area_code,
+      polity_code,
       forced_source_all = source,
       override_id_all = override_id
     )
@@ -682,12 +887,12 @@ resolve_admin_shares <- function(
   candidates |>
     dplyr::left_join(
       specific,
-      by = c("area_code", "item_prod_code"),
+      by = c("polity_code", "item_prod_code"),
       relationship = "many-to-one"
     ) |>
     dplyr::left_join(
       general,
-      by = "area_code",
+      by = "polity_code",
       relationship = "many-to-one"
     ) |>
     dplyr::mutate(
@@ -699,14 +904,17 @@ resolve_admin_shares <- function(
 }
 
 .warn_unused_overrides <- function(ranked, overrides) {
-  used <- ranked$override_id[ranked$candidate_rank == 1L & ranked$forced]
-  unused <- overrides[!seq_len(nrow(overrides)) %in% unique(used), ]
+  used <- unique(ranked$override_id[
+    ranked$candidate_rank == 1L & ranked$forced
+  ])
+  unused <- overrides[!overrides$override_id %in% used, , drop = FALSE]
+  unused <- unused[!duplicated(unused$override_id), , drop = FALSE]
   if (nrow(unused) == 0L) {
     return(invisible(NULL))
   }
   cli::cli_warn(c(
     "{nrow(unused)} {.arg overrides} row{?s} forced no winner.",
-    "i" = "Container{?s}: {.val {unique(unused$area_code)}}.",
+    "i" = "Container{?s}: {.val {unique(unused$polity_code)}}.",
     "i" = "Source{?s}: {.val {unique(unused$source)}}.",
     "i" = "Either the source is no candidate there, or a more specific
            override covers it."
@@ -736,7 +944,7 @@ resolve_admin_shares <- function(
 .admin_coverage_report <- function(winners, not_shipped = character()) {
   not_shipped <- as.character(not_shipped)
   if (nrow(winners) == 0L) {
-    return(.admin_coverage_prototype())
+    return(.admin_coverage_prototype("polity_code"))
   }
   winners |>
     dplyr::summarise(
@@ -750,7 +958,7 @@ resolve_admin_shares <- function(
       reporting_units = .admin_join_units(level_polity_code),
       .by = dplyr::all_of(c(.admin_series_cols(), "year"))
     ) |>
-    dplyr::arrange(area_code, level, item_prod_code, year) |>
+    dplyr::arrange(polity_code, level, item_prod_code, year) |>
     dplyr::mutate(
       has_previous = dplyr::row_number() > 1L,
       not_shipped = resolved_source %in% not_shipped,
@@ -781,9 +989,9 @@ resolve_admin_shares <- function(
 
 .admin_seam_list <- function(coverage) {
   if (nrow(coverage) == 0L) {
-    return(.admin_seams_prototype())
+    return(.admin_seams_prototype("polity_code"))
   }
-  ordered <- dplyr::arrange(coverage, area_code, level, item_prod_code, year)
+  ordered <- dplyr::arrange(coverage, polity_code, level, item_prod_code, year)
   switches <- purrr::map2(
     c(
       "resolved_source",
@@ -804,7 +1012,7 @@ resolve_admin_shares <- function(
   )
   dplyr::bind_rows(.admin_start_seams(ordered), dplyr::bind_rows(switches)) |>
     dplyr::arrange(
-      area_code,
+      polity_code,
       level,
       item_prod_code,
       seam_year,
@@ -850,9 +1058,9 @@ resolve_admin_shares <- function(
 
 # Output prototypes ------------------------------------------------------
 
-.resolved_shares_prototype <- function() {
+.resolved_shares_prototype <- function(geo_col = "area_code") {
   dplyr::mutate(
-    admin_shares_prototype(),
+    .admin_shares_proto(geo_col),
     resolved_source = character(),
     resolved_tier = integer(),
     resolved_grain = character(),
@@ -860,13 +1068,12 @@ resolve_admin_shares <- function(
   )
 }
 
-.dropped_shares_prototype <- function() {
-  dplyr::mutate(admin_shares_prototype(), drop_reason = character())
+.dropped_shares_prototype <- function(geo_col = "area_code") {
+  dplyr::mutate(.admin_shares_proto(geo_col), drop_reason = character())
 }
 
-.admin_coverage_prototype <- function() {
+.admin_coverage_prototype <- function(geo_col = "area_code") {
   tibble::tibble(
-    area_code = integer(),
     level = integer(),
     item_prod_code = integer(),
     species_group = character(),
@@ -881,12 +1088,12 @@ resolve_admin_shares <- function(
     reporting_units = character(),
     not_shipped = logical(),
     coverage_change = logical()
-  )
+  ) |>
+    .admin_prepend_geo(geo_col)
 }
 
-.admin_seams_prototype <- function() {
+.admin_seams_prototype <- function(geo_col = "area_code") {
   tibble::tibble(
-    area_code = integer(),
     level = integer(),
     item_prod_code = integer(),
     species_group = character(),
@@ -895,5 +1102,6 @@ resolve_admin_shares <- function(
     previous_year = integer(),
     value_from = character(),
     value_to = character()
-  )
+  ) |>
+    .admin_prepend_geo(geo_col)
 }

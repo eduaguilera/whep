@@ -14,13 +14,13 @@ build_n_percapita(
 }
 \arguments{
 \item{n_inputs}{A \code{\link[=build_n_inputs]{build_n_inputs()}} long-format output with \code{fert_type},
-\code{n_input_t} and the \code{year}, \code{area_code} keys (finer grid keys such as
-\code{lon}/\code{lat}/\code{item_cbs_code} are summed away).}
+\code{n_input_t} and the \code{year}, \code{polity_code} (or legacy \code{area_code}) keys
+(finer grid keys such as \code{lon}/\code{lat}/\code{item_cbs_code} are summed away).}
 
-\item{population}{A tibble keyed by \code{year}, \code{area_code} with \code{population}
-(absolute persons). Defaults to \code{NULL}, which reads
-\code{\link[=read_population]{read_population()}} at its own default composition over the years of
-\code{n_inputs}; supply a table to use any other source (for instance
+\item{population}{A tibble keyed by \code{year}, \code{polity_code} (or legacy
+\code{area_code}) with \code{population} (absolute persons). Defaults to \code{NULL},
+which reads \code{\link[=read_population]{read_population()}} at its own default composition over the
+years of \code{n_inputs}; supply a table to use any other source (for instance
 \code{read_population(population_source = "pin")}).}
 
 \item{framing}{How the total anthropogenic reactive nitrogen is defined.
@@ -34,7 +34,7 @@ here for \code{syn_tot_agri_ratio}.}
 \code{n_inputs}/\code{population}. Defaults to \code{FALSE}.}
 }
 \value{
-A tibble keyed by \code{year}, \code{area_code} with \code{n_percapita_kg}, the
+A tibble keyed by \code{year}, \code{polity_code} with \code{n_percapita_kg}, the
 country total anthropogenic reactive nitrogen per capita (kg N/cap/yr),
 \code{framing}, the anthropogenic definition it was computed under, and
 \code{method_population}, \code{"read_population"} when the denominator was read by

@@ -49,22 +49,18 @@
 #'   pre-traced tidy footprint flows (as from [build_footprint()]) directly,
 #'   bypassing the model build, for testing the split logic in isolation.
 #'   `data$origin_classes` may supply producer classifications keyed by `year`,
-#'   `area_code`, `item_cbs_code` (for example [classify_sjos_n()] output).
-#'   `data$target_classes` may supply consumer classifications, one row per
-#'   country-year keyed by `year` and `area_code`, carrying `nourish` (for
-#'   example [normalize_nourishment()] output) and optionally a country-year
-#'   `boundary_side` and `sjos_class`. They join on `target_area` and `year` as
-#'   `target_nourish`, `target_boundary_side` and `target_sjos_class`. Its
-#'   `area_code` must be in the same code space as `target_area`, which is the
-#'   IO model's `fd_labels$area_code`: the commodity balances'
-#'   `polity_area_code` bucket (see [get_wide_cbs()]), not the source FAOSTAT
-#'   area. A consumer bucket with no row in the table is reported as
-#'   unclassified; a table keyed in another code space can match the wrong
-#'   country wherever the two numberings share a code, so key it on the
-#'   bucket. This function classifies nothing: a country-year boundary class is
-#'   the caller's to classify after aggregation, and a table with more than one
-#'   class per country-year (a crop-level [classify_sjos_n()] output, for
-#'   instance) aborts rather than duplicating flows.
+#'   `polity_code` (or legacy `area_code`), `item_cbs_code` (for example
+#'   [classify_sjos_n()] output). `data$target_classes` may supply consumer
+#'   classifications, one row per country-year keyed by `year` and
+#'   `polity_code` (or legacy `area_code`), carrying `nourish` (for example
+#'   [normalize_nourishment()] output) and optionally a country-year
+#'   `boundary_side` and `sjos_class`. They join on `target_polity_code` and
+#'   `year` as `target_nourish`, `target_boundary_side` and
+#'   `target_sjos_class`. A consumer polity with no row in the table is
+#'   reported as unclassified. This function classifies nothing: a country-year
+#'   boundary class is the caller's to classify after aggregation, and a table
+#'   with more than one class per country-year (a crop-level [classify_sjos_n()]
+#'   output, for instance) aborts rather than duplicating flows.
 #' @param example If `TRUE`, return a small hardcoded fixture instead of running
 #'   the pipeline. Defaults to `FALSE`.
 #'
@@ -103,20 +99,23 @@ build_sjos_n_footprint <- function(
   }
   category <- rlang::arg_match(category)
   flows <- .sjos_fp_flows(exceedance, io, category, years, data)
+  entered <- .sjos_fp_enter_flows(flows)
   target_classes <- .sjos_fp_target_class_table(data[["target_classes"]])
   out <- list(
     fp_all = .sjos_fp_consumption(
-      flows,
+      entered$data,
       category,
       data$origin_classes,
       target_classes
-    ),
+    ) |>
+      .sjos_fp_exit_flows(entered),
     fp_food = .sjos_fp_consumption(
-      dplyr::filter(flows, .data$target_fd == "food"),
+      dplyr::filter(entered$data, .data$target_fd == "food"),
       category,
       data$origin_classes,
       target_classes
-    )
+    ) |>
+      .sjos_fp_exit_flows(entered)
   )
   if (is.null(target_classes)) {
     return(out)
@@ -152,24 +151,10 @@ build_sjos_n_footprint <- function(
 # rule without changing the generic engine's contract or dropping negative
 # crop contributions.
 .sjos_fp_trace_signed <- function(extension, io, years) {
-  trace_part <- function(sign) {
-    part <- dplyr::mutate(
-      extension,
-      impact_u = pmax(sign * .data$impact_u, 0)
-    ) |>
-      dplyr::filter(.data$impact_u > 0)
-    if (nrow(part) == 0L) {
-      return(NULL)
-    }
-    build_footprint(
-      part,
-      years = years,
-      io = io,
-      value_col = "impact_u"
-    ) |>
-      dplyr::mutate(value = sign * .data$value)
-  }
-  flows <- dplyr::bind_rows(trace_part(1), trace_part(-1))
+  flows <- dplyr::bind_rows(
+    .sjos_fp_trace_part(extension, io, years, 1),
+    .sjos_fp_trace_part(extension, io, years, -1)
+  )
   key <- setdiff(names(flows), "value")
   dplyr::summarise(
     flows,
@@ -179,31 +164,84 @@ build_sjos_n_footprint <- function(
     dplyr::filter(.data$value != 0)
 }
 
+.sjos_fp_trace_part <- function(extension, io, years, sign) {
+  part <- dplyr::mutate(
+    extension,
+    impact_u = pmax(sign * .data$impact_u, 0)
+  ) |>
+    dplyr::filter(.data$impact_u > 0)
+  if (nrow(part) == 0L) {
+    return(NULL)
+  }
+  build_footprint(
+    part,
+    years = years,
+    io = io,
+    value_col = "impact_u"
+  ) |>
+    dplyr::mutate(value = sign * .data$value)
+}
+
+# Boundary-1 territorial key normaliser for footprint flows: native IO/flow
+# tables carry `origin_polity_code` and `target_polity_code` untouched; legacy
+# `origin_area`/`target_area` flows resolve once here and restore only at exit.
+.sjos_fp_enter_flows <- function(flows) {
+  .check_columns(
+    flows,
+    c("year", "origin_item", "target_item", "target_fd", "value"),
+    "footprint flows"
+  )
+  is_legacy <- rlang::has_name(flows, "origin_area") ||
+    rlang::has_name(flows, "target_area")
+  orig <- .nb_enter_polity(
+    flows,
+    polity_col = "origin_polity_code",
+    area_col = "origin_area",
+    legacy = is_legacy
+  )
+  targ <- .nb_enter_polity(
+    orig$data,
+    polity_col = "target_polity_code",
+    area_col = "target_area",
+    legacy = is_legacy
+  )
+  list(
+    data = targ$data,
+    legacy = is_legacy,
+    origin_map = orig$map,
+    target_map = targ$map
+  )
+}
+
+.sjos_fp_exit_flows <- function(df, entered) {
+  if (!isTRUE(entered$legacy)) {
+    return(df)
+  }
+  df |>
+    .nb_exit_polity(
+      list(legacy = TRUE, map = entered$origin_map),
+      polity_col = "origin_polity_code",
+      area_col = "origin_area"
+    ) |>
+    .nb_exit_polity(
+      list(legacy = TRUE, map = entered$target_map),
+      polity_col = "target_polity_code",
+      area_col = "target_area"
+    )
+}
+
 # Relabel each flow domestic vs traded and aggregate the consumption-side
-# embodied nitrogen by consuming area, origin split, and consumed crop.
+# embodied nitrogen by consuming polity, origin split, and consumed crop.
 .sjos_fp_consumption <- function(
   flows,
   category,
   origin_classes = NULL,
   target_classes = NULL
 ) {
-  .check_columns(
-    flows,
-    c(
-      "year",
-      "origin_area",
-      "origin_item",
-      "target_area",
-      "target_item",
-      "target_fd",
-      "value"
-    ),
-    "footprint flows"
-  )
   out <- flows |>
     dplyr::mutate(
       origin = dplyr::if_else(
-        .data$origin_area == .data$target_area,
+        .data$origin_polity_code == .data$target_polity_code,
         "Domestic consumption",
         "Traded"
       )
@@ -211,13 +249,13 @@ build_sjos_n_footprint <- function(
     dplyr::summarise(
       impact_u = .sum_if_any(.data$value),
       .by = c(
-        year,
-        origin_area,
-        origin_item,
-        target_area,
-        target_item,
-        target_fd,
-        origin
+        "year",
+        "origin_polity_code",
+        "origin_item",
+        "target_polity_code",
+        "target_item",
+        "target_fd",
+        "origin"
       )
     ) |>
     dplyr::mutate(
@@ -235,9 +273,10 @@ build_sjos_n_footprint <- function(
   }
   .check_columns(
     origin_classes,
-    c("year", "area_code", "item_cbs_code"),
+    c("year", "item_cbs_code"),
     "origin_classes"
   )
+  origin_classes <- .nb_enter_polity(origin_classes, legacy = FALSE)$data
   class_cols <- intersect(
     c("nourish", "boundary_side", "sjos_class"),
     names(origin_classes)
@@ -245,45 +284,46 @@ build_sjos_n_footprint <- function(
   classes <- origin_classes |>
     dplyr::select(
       "year",
-      "area_code",
+      "polity_code",
       "item_cbs_code",
       dplyr::all_of(class_cols)
     ) |>
     dplyr::rename(
-      origin_area = area_code,
-      origin_item = item_cbs_code
+      origin_polity_code = "polity_code",
+      origin_item = "item_cbs_code"
     ) |>
     dplyr::distinct()
   dplyr::left_join(
     flows,
     classes,
-    by = c("year", "origin_area", "origin_item"),
+    by = c("year", "origin_polity_code", "origin_item"),
     relationship = "many-to-one"
   )
 }
 
 # The consumer-side class table, reduced to one row per country-year and renamed
-# onto the flow keys (target_area, target_*). Returns NULL when none is given,
-# so the producer-side output is untouched.
+# onto the flow keys (target_polity_code, target_*). Returns NULL when none is
+# given, so the producer-side output is untouched.
 .sjos_fp_target_class_table <- function(target_classes) {
   if (is.null(target_classes)) {
     return(NULL)
   }
   .check_columns(
     target_classes,
-    c("year", "area_code", "nourish"),
+    c("year", "nourish"),
     "target_classes"
   )
+  target_classes <- .nb_enter_polity(target_classes, legacy = FALSE)$data
   class_cols <- intersect(
     c("nourish", "boundary_side", "sjos_class"),
     names(target_classes)
   )
   classes <- target_classes |>
-    dplyr::select("year", "area_code", dplyr::all_of(class_cols)) |>
+    dplyr::select("year", "polity_code", dplyr::all_of(class_cols)) |>
     dplyr::distinct()
   .sjos_fp_check_country_year(classes)
   classes |>
-    dplyr::rename(target_area = "area_code") |>
+    dplyr::rename(target_polity_code = "polity_code") |>
     dplyr::rename_with(\(x) paste0("target_", x), dplyr::all_of(class_cols))
 }
 
@@ -293,7 +333,7 @@ build_sjos_n_footprint <- function(
 # consumer's boundary class is classified after aggregation, by the caller.
 .sjos_fp_check_country_year <- function(classes) {
   dup <- classes |>
-    dplyr::count(.data$year, .data$area_code) |>
+    dplyr::count(.data$year, .data$polity_code) |>
     dplyr::filter(.data$n > 1L)
   if (nrow(dup) == 0L) {
     return(invisible())
@@ -301,7 +341,8 @@ build_sjos_n_footprint <- function(
   cli::cli_abort(c(
     "{.arg target_classes} must hold one class per country-year.",
     "x" = "{nrow(dup)} country-year{?s} carr{?ies/y} more than one class, for
-           example area {.val {dup$area_code[[1]]}} in {.val {dup$year[[1]]}}.",
+           example polity {.val {dup$polity_code[[1]]}} in
+           {.val {dup$year[[1]]}}.",
     "i" = "A crop-level table such as {.fn classify_sjos_n} output has a
            boundary side per crop. Classify the consumer country-year after
            aggregation and supply that table, or supply {.field nourish}
@@ -318,7 +359,7 @@ build_sjos_n_footprint <- function(
   dplyr::left_join(
     flows,
     target_classes,
-    by = c("year", "target_area"),
+    by = c("year", "target_polity_code"),
     relationship = "many-to-one"
   )
 }
@@ -330,15 +371,16 @@ build_sjos_n_footprint <- function(
 # missing row would read as a gap in the diagnostic rather than as zero flows.
 .sjos_fp_target_class_diag <- function(out) {
   years <- sort(unique(out$fp_all$year))
+  target_col <- .sjos_fp_target_col(out$fp_all)
   purrr::imap(out[c("fp_all", "fp_food")], \(fp, nm) {
     fp |>
       dplyr::mutate(.unclassified = is.na(.data$target_nourish)) |>
       dplyr::summarise(
         n_flows = dplyr::n(),
         n_flows_unclassified = sum(.data$.unclassified),
-        n_target_areas = dplyr::n_distinct(.data$target_area),
+        n_target_areas = dplyr::n_distinct(.data[[target_col]]),
         n_target_areas_unclassified = dplyr::n_distinct(
-          .data$target_area[.data$.unclassified]
+          .data[[target_col]][.data$.unclassified]
         ),
         # Before impact_u: summarise() rebinds that name to the scalar total.
         impact_u_unclassified = sum(.data$impact_u[.data$.unclassified]),
@@ -350,6 +392,14 @@ build_sjos_n_footprint <- function(
       dplyr::mutate(table = nm, .before = 1L)
   }) |>
     dplyr::bind_rows()
+}
+
+.sjos_fp_target_col <- function(fp) {
+  if (rlang::has_name(fp, "target_polity_code")) {
+    "target_polity_code"
+  } else {
+    "target_area"
+  }
 }
 
 # Structural zeros: the ledger here is the footprint table itself, so a year
@@ -381,7 +431,8 @@ build_sjos_n_footprint <- function(
   # below is therefore pinned with cli::qty() to a scalar count.
   n_missing <- nrow(missing)
   n_flows <- nrow(fp_all)
-  areas <- as.character(sort(unique(missing$target_area)))
+  target_col <- .sjos_fp_target_col(fp_all)
+  areas <- as.character(sort(unique(missing[[target_col]])))
   cli::cli_warn(
     c(
       "!" = "{cli::qty(n_missing)}{n_missing} footprint flow{?s} (of {n_flows})

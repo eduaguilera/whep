@@ -255,7 +255,7 @@ build_constant_territory_series <- function(
       cell_id = cells$cell_id,
       geometry = sf::st_centroid(sf::st_geometry(cells))
     )
-    base <- data.frame(
+    base <- tibble::tibble(
       cell_id = cells$cell_id,
       cell_area = as.numeric(sf::st_area(cells))
     )
@@ -316,7 +316,7 @@ build_constant_territory_series <- function(
       covered <- sum(g$e, na.rm = TRUE)
       gap_w <- sum(g$w[is.na(g$e)], na.rm = TRUE)
       imputed <- gap_w * i_donor
-      data.frame(
+      tibble::tibble(
         target_polity_code = g$tgt[1],
         value = covered + imputed,
         covered = covered,
@@ -324,7 +324,7 @@ build_constant_territory_series <- function(
         imputed_share = if (w_total > 0) gap_w / w_total else NA_real_
       )
     })
-    df <- do.call(rbind, agg)
+    df <- dplyr::bind_rows(agg)
     df$year <- y
     df$n_sources <- length(placeable)
     df$unallocated <- unallocated

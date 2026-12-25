@@ -2276,3 +2276,985 @@ test_that("fill_proxy_growth smooths the proxy within each series", {
     tolerance = 1e-9
   )
 })
+
+testthat::test_that("fill_linear always returns a tibble even on data.table input", {
+  dt <- data.table::as.data.table(tibble::tibble(
+    category = c("a", "a", "a", "b", "b", "b"),
+    year = c(2000L, 2001L, 2002L, 2000L, 2001L, 2002L),
+    value = c(10, NA, 30, NA, 5, NA)
+  ))
+
+  grouped <- whep::fill_linear(dt, value, .by = "category")
+  testthat::expect_true(tibble::is_tibble(grouped))
+  testthat::expect_false(data.table::is.data.table(grouped))
+
+  smoothed <- whep::fill_linear(
+    dt,
+    value,
+    value_smooth_window = 3L,
+    .by = "category"
+  )
+  testthat::expect_true(tibble::is_tibble(smoothed))
+  testthat::expect_false(data.table::is.data.table(smoothed))
+
+  ungrouped <- whep::fill_linear(
+    data.table::as.data.table(tibble::tibble(
+      year = 2000:2002,
+      value = c(1, NA, 3)
+    )),
+    value
+  )
+  testthat::expect_true(tibble::is_tibble(ungrouped))
+  testthat::expect_false(data.table::is.data.table(ungrouped))
+
+  empty_dt <- dt[0]
+  empty_res <- whep::fill_linear(empty_dt, value, .by = "category")
+  testthat::expect_true(tibble::is_tibble(empty_res))
+  testthat::expect_false(data.table::is.data.table(empty_res))
+  testthat::expect_true("source_value" %in% names(empty_res))
+})
+
+testthat::test_that("fill_proxy_growth isolates Inf growth, handles sorted data.table and non-syntactic names", {
+  # 1. +Inf growth in group A must never poison group B via log-cumsum.
+  inf_df <- tibble::tibble(
+    area = c(rep("A", 5L), rep("B", 5L)),
+    year = rep(1950L:1954L, 2L),
+    val = c(100, NA, NA, NA, NA, 200, NA, NA, NA, NA),
+    pop = c(1e-305, 1e10, 1e10, 1e10, 1e10, 10, 11, 12.1, 13.31, 14.641)
+  )
+  out_inf <- whep::fill_proxy_growth(
+    inf_df,
+    val,
+    "pop",
+    year,
+    .by = "area",
+    verbose = FALSE
+  )
+  b_vals <- out_inf$val[out_inf$area == "B"]
+  testthat::expect_equal(
+    b_vals,
+    c(200, 220, 242, 266.2, 292.82),
+    tolerance = 1e-9
+  )
+
+  # 2. Pre-sorted data.table with no extra columns (bypasses narrow wrapper).
+  dt <- data.table::data.table(
+    area = rep("A", 4L),
+    year = 1950L:1953L,
+    val = c(100, NA, NA, 130),
+    pop = c(10, 11, 12, 13)
+  )
+  out_dt <- whep::fill_proxy_growth(
+    dt,
+    val,
+    "pop",
+    year,
+    .by = "area",
+    verbose = FALSE
+  )
+  testthat::expect_equal(out_dt$val, c(100, 110, 120, 130), tolerance = 1e-9)
+
+  # 3. Non-syntactic column names through the narrow wrapper.
+  ns_df <- tibble::tibble(
+    `area name` = rep("A", 4L),
+    year = 1950L:1953L,
+    `1_val` = c(100, NA, NA, NA),
+    `pop total` = c(10, 11, 12.1, 13.31),
+    extra = 1:4
+  )
+  out_ns <- whep::fill_proxy_growth(
+    ns_df,
+    `1_val`,
+    "pop total",
+    year,
+    .by = "area name",
+    verbose = FALSE
+  )
+  testthat::expect_equal(
+    out_ns[["1_val"]],
+    c(100, 110, 121, 133.1),
+    tolerance = 1e-9
+  )
+})
+
+# Calendar-year gap guards in fill_proxy_growth --------------------------------
+
+testthat::test_that("fill_proxy_growth measures max_gap and max_gap_linear in calendar years", {
+  # Decennial census panel: 1 NA row spans 19 missing calendar years
+  # (1851..1869) between the 1850 and 1870 anchors.
+  census <- tibble::tribble(
+    ~year, ~value, ~proxy,
+    1850,     100,     10,
+    1860,      NA,     12,
+    1870,     200,     15
+  )
+
+  # Refused under max_gap = 5 and default max_gap_linear = 3 (row count was 1).
+  blocked_gap <- whep::fill_proxy_growth(
+    census,
+    value,
+    "proxy",
+    max_gap = 5,
+    max_gap_linear = 3,
+    verbose = FALSE
+  )
+  testthat::expect_true(is.na(blocked_gap$value[2]))
+  testthat::expect_equal(blocked_gap$source_value[2], "missing")
+
+  # Even with max_gap = 20, default max_gap_linear = 3 refuses linear
+  # interpolation over a 19-year span (and proxy has no consecutive-year step).
+  blocked_lin <- whep::fill_proxy_growth(
+    census,
+    value,
+    "proxy",
+    max_gap = 20,
+    max_gap_linear = 3,
+    verbose = FALSE
+  )
+  testthat::expect_true(is.na(blocked_lin$value[2]))
+
+  # Exact boundary: 19 missing calendar years refused at 18, filled at 19.
+  blocked_18 <- whep::fill_proxy_growth(
+    census,
+    value,
+    "proxy",
+    max_gap = 18,
+    max_gap_linear = 20,
+    verbose = FALSE
+  )
+  testthat::expect_true(is.na(blocked_18$value[2]))
+
+  allowed_19 <- whep::fill_proxy_growth(
+    census,
+    value,
+    "proxy",
+    max_gap = 19,
+    max_gap_linear = 19,
+    verbose = FALSE
+  )
+  testthat::expect_equal(allowed_19$value[2], 150)
+  testthat::expect_equal(allowed_19$source_value[2], "linear_interp")
+
+  # Multi-row irregular interior gap: 2 NA rows span 9 missing years (1851..1859).
+  irreg_multi <- tibble::tribble(
+    ~year, ~value, ~proxy,
+    1850,     100,     10,
+    1855,      NA,     12,
+    1858,      NA,     14,
+    1860,     200,     15
+  )
+  refused_multi <- whep::fill_proxy_growth(
+    irreg_multi,
+    value,
+    "proxy",
+    max_gap = 5,
+    verbose = FALSE
+  )
+  testthat::expect_true(all(is.na(refused_multi$value[2:3])))
+
+  filled_multi <- whep::fill_proxy_growth(
+    irreg_multi,
+    value,
+    "proxy",
+    max_gap = 9,
+    max_gap_linear = 9,
+    verbose = FALSE
+  )
+  testthat::expect_equal(filled_multi$value, c(100, 150, 180, 200))
+  testthat::expect_equal(
+    filled_multi$source_value,
+    c("original", "linear_interp", "linear_interp", "original")
+  )
+})
+
+testthat::test_that("fill_proxy_growth applies calendar-year max_gap on irregular edge runs", {
+  # Leading run from 1850 to anchor 1870 spans 20 calendar years (3 NA rows).
+  leading <- tibble::tribble(
+    ~year, ~value, ~proxy,
+    1850,      NA,     10,
+    1868,      NA,     18,
+    1869,      NA,     19,
+    1870,     100,     20
+  )
+  lead_blocked <- whep::fill_proxy_growth(
+    leading,
+    value,
+    "proxy",
+    max_gap = 10,
+    verbose = FALSE
+  )
+  testthat::expect_true(all(is.na(lead_blocked$value[1:3])))
+
+  lead_allowed <- whep::fill_proxy_growth(
+    leading,
+    value,
+    "proxy",
+    max_gap = 20,
+    verbose = FALSE
+  )
+  testthat::expect_equal(lead_allowed$value[3], 100 * 19 / 20, tolerance = 1e-9)
+  testthat::expect_equal(lead_allowed$value[2], 100 * 18 / 20, tolerance = 1e-9)
+  testthat::expect_true(is.na(lead_allowed$value[1]))
+
+  # Trailing run from anchor 1850 to 1870 spans 20 calendar years (2 NA rows).
+  trailing <- tibble::tribble(
+    ~year, ~value, ~proxy,
+    1850,     100,     10,
+    1851,      NA,     11,
+    1870,      NA,     20
+  )
+  trail_blocked <- whep::fill_proxy_growth(
+    trailing,
+    value,
+    "proxy",
+    max_gap = 10,
+    verbose = FALSE
+  )
+  testthat::expect_true(all(is.na(trail_blocked$value[2:3])))
+
+  trail_allowed <- whep::fill_proxy_growth(
+    trailing,
+    value,
+    "proxy",
+    max_gap = 20,
+    verbose = FALSE
+  )
+  testthat::expect_equal(trail_allowed$value[2], 110, tolerance = 1e-9)
+  testthat::expect_true(is.na(trail_allowed$value[3]))
+})
+
+testthat::test_that("fill_proxy_growth keeps annual boundary parity and handles 0/Inf limits", {
+  annual <- tibble::tribble(
+    ~year, ~value, ~proxy,
+    2010,     100,     10,
+    2011,      NA,     11,
+    2012,      NA,     12,
+    2013,     130,     13
+  )
+
+  # Annual 2-year interior gap: refused at 0 and 1, filled at 2.
+  res0 <- whep::fill_proxy_growth(
+    annual,
+    value,
+    "proxy",
+    max_gap = 0,
+    verbose = FALSE
+  )
+  testthat::expect_true(all(is.na(res0$value[2:3])))
+
+  res1 <- whep::fill_proxy_growth(
+    annual,
+    value,
+    "proxy",
+    max_gap = 1,
+    verbose = FALSE
+  )
+  testthat::expect_true(all(is.na(res1$value[2:3])))
+
+  res2 <- whep::fill_proxy_growth(
+    annual,
+    value,
+    "proxy",
+    max_gap = 2,
+    verbose = FALSE
+  )
+  testthat::expect_equal(res2$value, c(100, 110, 120, 130))
+  testthat::expect_equal(res2$source_value[2:3], rep("linear_interp", 2))
+
+  # max_gap_linear = 0 forces geometric bridge; max_gap_linear = Inf allows
+  # linear interpolation on a 4-year interior gap without coercion warnings.
+  long_gap <- tibble::tribble(
+    ~year, ~value, ~proxy,
+    2000,     100,     10,
+    2001,      NA,     11,
+    2002,      NA,     12,
+    2003,      NA,     13,
+    2004,      NA,     14,
+    2005,     200,     15
+  )
+  geo_res <- whep::fill_proxy_growth(
+    annual,
+    value,
+    "proxy",
+    max_gap_linear = 0,
+    verbose = FALSE
+  )
+  testthat::expect_true(all(grepl("bridge", geo_res$source_value[2:3])))
+
+  lin_inf <- testthat::expect_no_warning(whep::fill_proxy_growth(
+    long_gap,
+    value,
+    "proxy",
+    max_gap_linear = Inf,
+    verbose = FALSE
+  ))
+  testthat::expect_equal(lin_inf$value, c(100, 120, 140, 160, 180, 200))
+  testthat::expect_equal(lin_inf$source_value[2:5], rep("linear_interp", 4))
+
+  # Multi-group irregular edges do not bleed timestamps across group boundaries.
+  multi_grp <- tibble::tribble(
+    ~country, ~year, ~value, ~proxy,
+    "A",       2009,    100,     10,
+    "A",       2010,     NA,     11,
+    "B",       1850,     NA,     20,
+    "B",       1851,    200,     22
+  )
+  mg_res <- whep::fill_proxy_growth(
+    multi_grp,
+    value,
+    "proxy",
+    .by = "country",
+    max_gap = 1,
+    verbose = FALSE
+  )
+  testthat::expect_equal(
+    mg_res$value[mg_res$country == "A" & mg_res$year == 2010],
+    110,
+    tolerance = 1e-9
+  )
+  testthat::expect_equal(
+    mg_res$value[mg_res$country == "B" & mg_res$year == 1850],
+    200 * 20 / 22,
+    tolerance = 1e-9
+  )
+
+  # Character year column works in calendar-year guard and linear bridge.
+  char_yr <- tibble::tibble(
+    year = c("1850", "1860", "1870"),
+    value = c(100, NA, 200),
+    proxy = c(10, 12, 15)
+  )
+  testthat::expect_true(is.na(
+    whep::fill_proxy_growth(
+      char_yr,
+      value,
+      "proxy",
+      max_gap = 5,
+      verbose = FALSE
+    )$value[2]
+  ))
+  testthat::expect_equal(
+    whep::fill_proxy_growth(
+      char_yr,
+      value,
+      "proxy",
+      max_gap = 19,
+      max_gap_linear = 19,
+      verbose = FALSE
+    )$value[2],
+    150
+  )
+})
+
+# max_jump guard in fill_proxy_growth ------------------------------------------
+
+testthat::test_that("fill_proxy_growth max_jump guards interior bridges and single proxy steps", {
+  # Small interior gap (5x anchor jump): refused at max_jump = 4, filled at 5.
+  jump_up <- tibble::tribble(
+    ~year, ~value, ~proxy,
+    2010,     100,     10,
+    2011,      NA,     11,
+    2012,     500,     12
+  )
+  testthat::expect_true(is.na(
+    whep::fill_proxy_growth(
+      jump_up,
+      value,
+      "proxy",
+      max_jump = 4,
+      verbose = FALSE
+    )$value[2]
+  ))
+  testthat::expect_equal(
+    whep::fill_proxy_growth(
+      jump_up,
+      value,
+      "proxy",
+      max_jump = 5,
+      verbose = FALSE
+    )$value[2],
+    300
+  )
+
+  # Symmetric downward jump (500 -> 100): also ratio 5.
+  jump_down <- tibble::tribble(
+    ~year, ~value, ~proxy,
+    2010,     500,     10,
+    2011,      NA,     11,
+    2012,     100,     12
+  )
+  testthat::expect_true(is.na(
+    whep::fill_proxy_growth(
+      jump_down,
+      value,
+      "proxy",
+      max_jump = 4,
+      verbose = FALSE
+    )$value[2]
+  ))
+  testthat::expect_equal(
+    whep::fill_proxy_growth(
+      jump_down,
+      value,
+      "proxy",
+      max_jump = 5,
+      verbose = FALSE
+    )$value[2],
+    300
+  )
+
+  # Geometric bridge rejected when an internal proxy step exceeds max_jump.
+  geo_spike <- tibble::tribble(
+    ~year, ~value, ~proxy,
+    2000,     100,     10,
+    2001,      NA,     11,
+    2002,      NA,    110,
+    2003,      NA,     12,
+    2004,      NA,     13,
+    2005,     150,     14
+  )
+  geo_refused <- whep::fill_proxy_growth(
+    geo_spike,
+    value,
+    "proxy",
+    max_gap_linear = 3,
+    max_jump = 2,
+    verbose = FALSE
+  )
+  testthat::expect_true(all(is.na(geo_refused$value[2:5])))
+
+  # Forward extrapolation stops at a single-step proxy spike > max_jump.
+  fwd_spike <- tibble::tribble(
+    ~year, ~value, ~proxy,
+    2010,     100,     10,
+    2011,      NA,     11,
+    2012,      NA,    110,
+    2013,      NA,    121
+  )
+  fwd_res <- whep::fill_proxy_growth(
+    fwd_spike,
+    value,
+    "proxy",
+    max_jump = 2,
+    verbose = FALSE
+  )
+  testthat::expect_equal(fwd_res$value[2], 110, tolerance = 1e-9)
+  testthat::expect_true(all(is.na(fwd_res$value[3:4])))
+
+  # Backward extrapolation stops at a single-step proxy spike > max_jump.
+  bwd_spike <- tibble::tribble(
+    ~year, ~value, ~proxy,
+    2010,      NA,     10,
+    2011,      NA,    100,
+    2012,      NA,    110,
+    2013,     121,    121
+  )
+  bwd_res <- whep::fill_proxy_growth(
+    bwd_spike,
+    value,
+    "proxy",
+    max_jump = 2,
+    verbose = FALSE
+  )
+  testthat::expect_true(is.na(bwd_res$value[1]))
+  testthat::expect_equal(bwd_res$value[2:3], c(100, 110), tolerance = 1e-9)
+})
+
+testthat::test_that("fill_proxy_growth returns clean tibbles, preserves inputs, and handles edge cases", {
+  dt_in <- data.table::data.table(
+    area = c("A", "A", "A", "B", "B", "B"),
+    year = c(2000L, 2001L, 2002L, 2000L, 2001L, 2002L),
+    val = c(100, NA, 120, 200, NA, 240),
+    pop = c(10, 11, 12, 20, 22, 24),
+    extra = 1:6
+  )
+  dt_snapshot <- data.table::copy(dt_in)
+
+  # Narrow path on data.table returns a clean tibble without mutating input.
+  out_narrow <- whep::fill_proxy_growth(
+    dt_in,
+    val,
+    "pop",
+    .by = "area",
+    verbose = FALSE
+  )
+  testthat::expect_true(tibble::is_tibble(out_narrow))
+  testthat::expect_false(data.table::is.data.table(out_narrow))
+  testthat::expect_null(attr(out_narrow, ".internal.selfref"))
+  testthat::expect_null(attr(out_narrow, "sorted"))
+  testthat::expect_identical(dt_in, dt_snapshot)
+
+  # Full path (detailed) also returns a clean tibble without .internal.selfref.
+  out_detail <- whep::fill_proxy_growth(
+    dt_in,
+    val,
+    "pop",
+    .by = "area",
+    output_format = "detailed",
+    verbose = FALSE
+  )
+  testthat::expect_true(tibble::is_tibble(out_detail))
+  testthat::expect_null(attr(out_detail, ".internal.selfref"))
+  testthat::expect_identical(dt_in, dt_snapshot)
+
+  # Empty 0-row input returns a 0-row tibble with source column.
+  empty_res <- whep::fill_proxy_growth(
+    dt_in[0],
+    val,
+    "pop",
+    .by = "area",
+    verbose = FALSE
+  )
+  testthat::expect_true(tibble::is_tibble(empty_res))
+  testthat::expect_equal(nrow(empty_res), 0L)
+  testthat::expect_true("source_val" %in% names(empty_res))
+
+  # Multi-group value_smooth_window works without data.table recycling error.
+  smooth_multi <- tibble::tribble(
+    ~area, ~year, ~val, ~pop,
+    "A",   2000,   100,   10,
+    "A",   2001,   120,   11,
+    "A",   2002,    80,   12,
+    "A",   2003,    NA,   13,
+    "A",   2004,   110,   14,
+    "B",   2000,   200,   20,
+    "B",   2001,   240,   22,
+    "B",   2002,   160,   24,
+    "B",   2003,    NA,   26,
+    "B",   2004,   220,   28
+  )
+  sm_res <- whep::fill_proxy_growth(
+    smooth_multi,
+    val,
+    "pop",
+    .by = "area",
+    value_smooth_window = 3,
+    verbose = FALSE
+  )
+  testthat::expect_false(anyNA(sm_res$val))
+  testthat::expect_true(tibble::is_tibble(sm_res))
+
+  # Invalid guard arguments abort cleanly.
+  testthat::expect_error(
+    whep::fill_proxy_growth(
+      dt_in,
+      val,
+      "pop",
+      max_gap = -1,
+      verbose = FALSE
+    ),
+    "max_gap"
+  )
+  testthat::expect_error(
+    whep::fill_proxy_growth(
+      dt_in,
+      val,
+      "pop",
+      max_gap_linear = -1,
+      verbose = FALSE
+    ),
+    "max_gap"
+  )
+  testthat::expect_error(
+    whep::fill_proxy_growth(
+      dt_in,
+      val,
+      "pop",
+      max_jump = 0.5,
+      verbose = FALSE
+    ),
+    "max_jump"
+  )
+  testthat::expect_error(
+    whep::fill_proxy_growth(
+      dt_in,
+      val,
+      "pop",
+      max_jump = NA_real_,
+      verbose = FALSE
+    ),
+    "max_jump"
+  )
+})
+
+# Opt-in guards on fill_linear (max_gap, max_jump, breaks) ---------------------
+
+testthat::test_that("fill_linear max_gap limits interior and edge fills in calendar years", {
+  annual <- tibble::tribble(
+    ~grp, ~year, ~value,
+    "a",  2007,      NA,
+    "a",  2008,      NA,
+    "a",  2009,      NA,
+    "a",  2010,      10,
+    "a",  2011,      NA,
+    "a",  2012,      NA,
+    "a",  2013,      NA,
+    "a",  2014,      20,
+    "a",  2015,      NA,
+    "a",  2016,      NA,
+    "a",  2017,      NA
+  )
+
+  # max_gap = 2: interior 3-year gap refused; edges carried at most 2 years.
+  g2 <- whep::fill_linear(annual, value, .by = "grp", max_gap = 2)
+  u2 <- whep::fill_linear(dplyr::select(annual, -grp), value, max_gap = 2)
+  testthat::expect_equal(g2$value, u2$value)
+  testthat::expect_equal(g2$source_value, u2$source_value)
+  testthat::expect_equal(
+    g2$value,
+    c(NA, 10, 10, 10, NA, NA, NA, 20, 20, 20, NA)
+  )
+  testthat::expect_equal(
+    g2$source_value,
+    c(
+      "Gap not filled",
+      "First value carried backwards",
+      "First value carried backwards",
+      "Original",
+      "Gap not filled",
+      "Gap not filled",
+      "Gap not filled",
+      "Original",
+      "Last value carried forward",
+      "Last value carried forward",
+      "Gap not filled"
+    )
+  )
+
+  # max_gap = 3 fills everything in this fixture.
+  g3 <- whep::fill_linear(annual, value, .by = "grp", max_gap = 3)
+  testthat::expect_false(anyNA(g3$value))
+  testthat::expect_equal(g3$value[5:7], c(12.5, 15, 17.5))
+
+  # max_gap = 0 fills nothing.
+  g0 <- whep::fill_linear(annual, value, .by = "grp", max_gap = 0)
+  u0 <- whep::fill_linear(dplyr::select(annual, -grp), value, max_gap = 0)
+  testthat::expect_equal(g0$value, annual$value)
+  testthat::expect_equal(u0$value, annual$value)
+  testthat::expect_equal(
+    g0$source_value[is.na(annual$value)],
+    rep("Gap not filled", sum(is.na(annual$value)))
+  )
+
+  # Irregular census years: calendar-year span, not row count.
+  census <- tibble::tribble(
+    ~grp, ~year, ~value,
+    "a",  1840,      NA,
+    "a",  1850,     100,
+    "a",  1860,      NA,
+    "a",  1870,     200,
+    "a",  1885,      NA
+  )
+  c10 <- whep::fill_linear(census, value, .by = "grp", max_gap = 10)
+  c10_u <- whep::fill_linear(dplyr::select(census, -grp), value, max_gap = 10)
+  testthat::expect_equal(c10$value, c10_u$value)
+  # 1840 is 10 years before 1850 (allowed); 1860 interior span is 19 (refused);
+  # 1885 is 15 years after 1870 (refused).
+  testthat::expect_equal(c10$value, c(100, 100, NA, 200, NA))
+
+  c19 <- whep::fill_linear(census, value, .by = "grp", max_gap = 19)
+  testthat::expect_equal(c19$value, c(100, 100, 150, 200, 200))
+})
+
+testthat::test_that("fill_linear max_jump blocks extreme anchor ratios symmetrically", {
+  df <- tibble::tribble(
+    ~grp,  ~year, ~value,
+    "up",  2000,     100,
+    "up",  2001,      NA,
+    "up",  2002,     500,
+    "dn",  2000,     500,
+    "dn",  2001,      NA,
+    "dn",  2002,     100,
+    "ok",  2000,     100,
+    "ok",  2001,      NA,
+    "ok",  2002,     200,
+    "z0",  2000,       0,
+    "z0",  2001,      NA,
+    "z0",  2002,       0,
+    "zp",  2000,       0,
+    "zp",  2001,      NA,
+    "zp",  2002,      10,
+    "neg", 2000,     -10,
+    "neg", 2001,      NA,
+    "neg", 2002,     -20,
+    "sgn", 2000,     -10,
+    "sgn", 2001,      NA,
+    "sgn", 2002,      10
+  )
+
+  # max_jump = 4 blocks up/dn (ratio 5), zp (0->10), sgn (-10->10),
+  # and allows ok (ratio 2), z0 (0->0, ratio 1), neg (-10->-20, ratio 2).
+  r4 <- whep::fill_linear(df, value, .by = "grp", max_jump = 4)
+  mid4 <- r4 |>
+    dplyr::filter(year == 2001) |>
+    dplyr::arrange(grp)
+  testthat::expect_equal(
+    stats::setNames(mid4$value, mid4$grp),
+    c(dn = NA, neg = -15, ok = 150, sgn = NA, up = NA, z0 = 0, zp = NA)
+  )
+
+  # Exact boundary max_jump = 5 allows up and dn.
+  r5 <- whep::fill_linear(df, value, .by = "grp", max_jump = 5)
+  testthat::expect_equal(
+    r5$value[r5$grp == "up" & r5$year == 2001],
+    300
+  )
+  testthat::expect_equal(
+    r5$value[r5$grp == "dn" & r5$year == 2001],
+    300
+  )
+
+  # Ungrouped path matches grouped fast path on every single case.
+  for (g in unique(df$grp)) {
+    sub <- df |>
+      dplyr::filter(grp == g) |>
+      dplyr::select(-grp)
+    u4 <- whep::fill_linear(sub, value, max_jump = 4)
+    g4_sub <- r4 |>
+      dplyr::filter(grp == g)
+    testthat::expect_equal(u4$value, g4_sub$value)
+    testthat::expect_equal(u4$source_value, g4_sub$source_value)
+  }
+
+  # Interaction with log_space = TRUE: ratio 1024 refused at 100, filled at 1024.
+  log_df <- tibble::tribble(
+    ~grp, ~year, ~value,
+    "a",     0,       1,
+    "a",     5,      NA,
+    "a",    10,    1024
+  )
+  testthat::expect_true(is.na(
+    whep::fill_linear(
+      log_df,
+      value,
+      log_space = TRUE,
+      .by = "grp",
+      max_jump = 100
+    )$value[2]
+  ))
+  log_ok <- whep::fill_linear(
+    log_df,
+    value,
+    log_space = TRUE,
+    .by = "grp",
+    max_jump = 1024
+  )
+  testthat::expect_equal(log_ok$value[2], 32)
+  testthat::expect_equal(log_ok$source_value[2], "Log-linear interpolation")
+})
+
+testthat::test_that("fill_linear breaks prevents bridging across boundary years and columns", {
+  # Numeric boundary year: 1991 starts a new regime.
+  series <- tibble::tribble(
+    ~grp, ~year, ~value,
+    "a",  1988,     100,
+    "a",  1989,      NA,
+    "a",  1990,     120,
+    "a",  1991,      NA,
+    "a",  1992,      NA,
+    "a",  1993,     200,
+    "a",  1994,      NA,
+    "a",  1995,     240
+  )
+
+  # Without carry, 1991..1992 stay NA while interior gaps within each regime fill.
+  no_carry <- whep::fill_linear(
+    series,
+    value,
+    fill_forward = FALSE,
+    fill_backward = FALSE,
+    .by = "grp",
+    breaks = 1991
+  )
+  no_carry_u <- whep::fill_linear(
+    dplyr::select(series, -grp),
+    value,
+    fill_forward = FALSE,
+    fill_backward = FALSE,
+    breaks = 1991
+  )
+  testthat::expect_equal(no_carry$value, no_carry_u$value)
+  testthat::expect_equal(
+    no_carry$value,
+    c(100, 110, 120, NA, NA, 200, 220, 240)
+  )
+
+  # With default carry, each regime carries independently without crossing 1991.
+  with_carry <- whep::fill_linear(series, value, .by = "grp", breaks = 1991)
+  testthat::expect_equal(
+    with_carry$value,
+    c(100, 110, 120, 200, 200, 200, 220, 240)
+  )
+  testthat::expect_equal(
+    with_carry$source_value[4:5],
+    rep("First value carried backwards", 2)
+  )
+
+  # Carry forward never bleeds into an all-NA post-break regime.
+  dead_after <- tibble::tribble(
+    ~grp, ~year, ~value,
+    "a",  1989,     100,
+    "a",  1990,      NA,
+    "a",  1991,      NA,
+    "a",  1992,      NA
+  )
+  da_res <- whep::fill_linear(dead_after, value, .by = "grp", breaks = 1991)
+  testthat::expect_equal(da_res$value, c(100, 100, NA, NA))
+
+  # Character regime column: preserves time order even when labels are not
+  # alphabetical ("pre" > "post"), and never bridges repeated labels across a
+  # middle regime ("A" -> "B" -> "A").
+  regime_df <- tibble::tribble(
+    ~grp, ~year, ~regime, ~value,
+    "a",  1959,  "pre",      100,
+    "a",  1960,  "pre",       NA,
+    "a",  1961,  "post",      NA,
+    "a",  1962,  "post",     300,
+    "a",  1963,  "pre",       NA,
+    "a",  1964,  "pre",      500
+  )
+  reg_res <- whep::fill_linear(
+    regime_df,
+    value,
+    fill_forward = FALSE,
+    fill_backward = FALSE,
+    .by = "grp",
+    breaks = "regime"
+  )
+  testthat::expect_equal(reg_res$year, 1959:1964)
+  testthat::expect_equal(reg_res$value, c(100, NA, NA, 300, NA, 500))
+
+  # Logical break indicator column matches numeric boundary year identically.
+  flag_df <- series |>
+    dplyr::mutate(is_break = year == 1991)
+  flag_res <- whep::fill_linear(
+    flag_df,
+    value,
+    fill_forward = FALSE,
+    fill_backward = FALSE,
+    .by = "grp",
+    breaks = "is_break"
+  )
+  testthat::expect_equal(flag_res$value, no_carry$value)
+  testthat::expect_equal(flag_res$source_value, no_carry$source_value)
+
+  # Smoothed grouped path respects breaks (no cross-break smoothing bleed).
+  sm_brk <- tibble::tribble(
+    ~grp, ~year, ~value,
+    "a",  1988,     100,
+    "a",  1989,     100,
+    "a",  1990,     100,
+    "a",  1991,      NA,
+    "a",  1992,    1000,
+    "a",  1993,    1000,
+    "a",  1994,    1000
+  )
+  sm_res <- whep::fill_linear(
+    sm_brk,
+    value,
+    value_smooth_window = 3,
+    fill_forward = FALSE,
+    fill_backward = FALSE,
+    .by = "grp",
+    breaks = 1991
+  )
+  testthat::expect_true(is.na(sm_res$value[4]))
+
+  # Order invariance holds with breaks + max_gap + max_jump combined.
+  orders <- hostile_row_orders(flag_df)
+  comb <- purrr::map(orders, \(df) {
+    whep::fill_linear(
+      df,
+      value,
+      .by = "grp",
+      max_gap = 2,
+      max_jump = 2,
+      breaks = c("is_break")
+    )
+  })
+  testthat::expect_identical(comb$reversed, comb$as_given)
+  testthat::expect_identical(comb$scrambled, comb$as_given)
+})
+
+testthat::test_that("fill_linear handles empty inputs and rejects invalid guard arguments", {
+  sample_df <- tibble::tibble(
+    grp = c("a", "a"),
+    year = c(2000L, 2001L),
+    value = c(1, NA)
+  )
+
+  # Empty 0-row input with valid guards returns 0-row tibble cleanly.
+  empty_res <- whep::fill_linear(
+    sample_df[0, ],
+    value,
+    .by = "grp",
+    max_gap = 5,
+    max_jump = 2,
+    breaks = 1991
+  )
+  testthat::expect_true(tibble::is_tibble(empty_res))
+  testthat::expect_equal(nrow(empty_res), 0L)
+  testthat::expect_true("source_value" %in% names(empty_res))
+
+  # Invalid guards abort loudly (including on 0-row inputs).
+  testthat::expect_error(
+    whep::fill_linear(sample_df, value, max_gap = -1),
+    "max_gap"
+  )
+  testthat::expect_error(
+    whep::fill_linear(sample_df, value, max_gap = NA_real_),
+    "max_gap"
+  )
+  testthat::expect_error(
+    whep::fill_linear(sample_df, value, max_jump = 0.5),
+    "max_jump"
+  )
+  testthat::expect_error(
+    whep::fill_linear(sample_df, value, max_jump = NA_real_),
+    "max_jump"
+  )
+  testthat::expect_error(
+    whep::fill_linear(sample_df[0, ], value, breaks = "no_such_col"),
+    "no_such_col"
+  )
+  testthat::expect_error(
+    whep::fill_linear(sample_df, value, breaks = c(1991, NA_real_)),
+    "breaks"
+  )
+  testthat::expect_error(
+    whep::fill_linear(sample_df, value, breaks = TRUE),
+    "breaks"
+  )
+})
+
+testthat::test_that("grouped fills keep the decimals of integer columns", {
+  data <- tibble::tibble(
+    group = "a",
+    year = 2000:2004,
+    value = c(1L, NA, NA, 2L, 5L),
+    change = c(0, 0.4, 0.4, 0, 0)
+  )
+  interpolated <- c(1, 4 / 3, 5 / 3, 2, 5)
+
+  data |>
+    whep::fill_sum(value, change, .by = "group") |>
+    dplyr::pull(value) |>
+    testthat::expect_equal(c(1, 1.4, 1.8, 2, 5))
+
+  data |>
+    whep::fill_linear(value, .by = "group", value_smooth_window = 1) |>
+    dplyr::pull(value) |>
+    testthat::expect_equal(interpolated)
+
+  data |>
+    whep::fill_linear(value, breaks = 2004) |>
+    dplyr::pull(value) |>
+    testthat::expect_equal(interpolated)
+})
+
+testthat::test_that("grouped fill_sum accumulates from an all-NA column", {
+  tibble::tibble(group = "a", year = 2000:2002, value = NA, change = 0.4) |>
+    whep::fill_sum(value, change, .by = "group") |>
+    dplyr::pull(value) |>
+    testthat::expect_equal(c(0.4, 0.8, 1.2))
+})

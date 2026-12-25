@@ -129,10 +129,10 @@
   path
 }
 
-.parsed_globals_call <- function(path) {
+.parsed_globals_calls <- function(path) {
   exprs <- as.list(parse(path))
-  testthat::expect_length(exprs, 1)
-  exprs[[1]]
+  testthat::expect_gt(length(exprs), 0L)
+  exprs
 }
 
 # Tests ------------------------------------------------------------------
@@ -188,25 +188,112 @@ testthat::test_that("the first-use shortcut reports what codetools reports", {
   testthat::expect_identical(shortcut, plain)
 })
 
-testthat::test_that("R/utils.R holds nothing but the globalVariables() call", {
+testthat::test_that("R/utils.R holds nothing but globalVariables() calls", {
   # Precondition for `R/utils.R merge=union`: union merge keeps both sides of
   # every conflicting hunk, which is right for an allowlist of strings and
   # wrong for code. A helper added here would be merged by taking both
   # definitions.
-  globals_call <- .parsed_globals_call(.skip_without_utils_source())
+  calls <- .parsed_globals_calls(.skip_without_utils_source())
 
-  testthat::expect_true(
-    rlang::is_call(globals_call, "globalVariables", ns = "utils")
-  )
+  testthat::expect_true(all(purrr::map_lgl(
+    calls,
+    rlang::is_call,
+    name = "globalVariables",
+    ns = "utils"
+  )))
 })
 
-testthat::test_that("the declaration list ends in the NULL append sentinel", {
+testthat::test_that("every declaration list ends in the NULL append sentinel", {
   # Precondition for `R/utils.R merge=union`: with the sentinel every entry
   # line is comma-terminated, so two branches appending a block each merge into
   # valid R. Without it they merge into `"last of A"` `"first of B"`, which is
   # a syntax error union merge introduces without saying so.
-  globals_call <- .parsed_globals_call(.skip_without_utils_source())
-  entries <- as.list(rlang::call_args(globals_call)[[1]])
+  calls <- .parsed_globals_calls(.skip_without_utils_source())
+  tails <- purrr::map(calls, function(cl) {
+    entries <- as.list(rlang::call_args(cl)[[1L]])
+    entries[[length(entries)]]
+  })
 
-  testthat::expect_null(entries[[length(entries)]])
+  testthat::expect_true(all(purrr::map_lgl(tails, is.null)))
+})
+
+testthat::test_that("globalVariables() has no duplicates, blanks, or spaces", {
+  calls <- .parsed_globals_calls(.skip_without_utils_source())
+  per_call <- purrr::map(calls, function(cl) {
+    entries <- as.list(rlang::call_args(cl)[[1L]])[-1L]
+    unlist(purrr::keep(entries, is.character), use.names = FALSE)
+  })
+  testthat::expect_true(
+    all(lengths(per_call) > 0L),
+    info = "Every utils::globalVariables() call must declare at least one symbol"
+  )
+
+  syms <- unlist(per_call, use.names = FALSE)
+
+  empty <- syms[!nzchar(syms)]
+  testthat::expect_identical(
+    empty,
+    character(0),
+    info = "Empty string entries in globalVariables()"
+  )
+
+  dups <- unique(syms[duplicated(syms)])
+  testthat::expect_identical(
+    dups,
+    character(0),
+    info = paste(
+      "Duplicate globalVariables entries:",
+      paste(dups, collapse = ", ")
+    )
+  )
+
+  bad_ws <- syms[grepl("\\s", syms, perl = TRUE)]
+  testthat::expect_identical(
+    bad_ws,
+    character(0),
+    info = paste(
+      "Whitespace in globalVariables entries:",
+      paste(bad_ws, collapse = ", ")
+    )
+  )
+})
+
+testthat::test_that("no top-level function name is defined twice across R/", {
+  r_dir <- dirname(.skip_without_utils_source())
+  r_files <- sort(list.files(r_dir, pattern = "\\.R$", full.names = TRUE))
+  defs <- purrr::map(r_files, function(path) {
+    exprs <- parse(path, keep.source = FALSE)
+    names_in_file <- purrr::map_chr(as.list(exprs), function(e) {
+      if (
+        is.call(e) &&
+          is.symbol(e[[1L]]) &&
+          as.character(e[[1L]]) %in% c("<-", "=") &&
+          is.symbol(e[[2L]]) &&
+          is.call(e[[3L]]) &&
+          is.symbol(e[[3L]][[1L]]) &&
+          identical(as.character(e[[3L]][[1L]]), "function")
+      ) {
+        as.character(e[[2L]])
+      } else {
+        NA_character_
+      }
+    })
+    names_in_file <- stats::na.omit(names_in_file)
+    tibble::tibble(file = basename(path), name = as.character(names_in_file))
+  }) |>
+    dplyr::bind_rows()
+
+  dups <- defs |>
+    dplyr::summarise(
+      files = paste(file, collapse = ", "),
+      n = dplyr::n(),
+      .by = "name"
+    ) |>
+    dplyr::filter(.data$n > 1L)
+
+  testthat::expect_identical(
+    nrow(dups),
+    0L,
+    info = paste(sprintf("%s (%s)", dups$name, dups$files), collapse = "; ")
+  )
 })

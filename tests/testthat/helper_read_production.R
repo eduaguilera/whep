@@ -43,7 +43,8 @@
       fao_combined[0, ]
     },
     .combine_primary_raw = function(fao_combined, fao_liv_all) fao_combined,
-    .compute_yields = function(primary_raw, cbs_prod_raw) {
+    .compute_yields = function(primary_raw, cbs_prod_raw, target_years = NULL) {
+      seen$yield_target <- target_years
       primary_raw |>
         dplyr::select("year", "area_code") |>
         dplyr::left_join(.stub_yield_anchors(), by = "year") |>

@@ -137,10 +137,11 @@
 #'   table matching no `(container, item)` of the allocation warns
 #'   rather than degrading to that same empty report in silence.
 #' @param intensity Named list for the cropping-intensity diagnostic, with
-#'   `unit_cropland` (`year`, `area_code`, `level_polity_code`,
+#'   `unit_cropland` (`year`, `polity_code`, `level_polity_code`,
 #'   `cropland_ha`, as [unit_cropland_extent()] returns) and `mc_national`
-#'   (either a single number or a tibble of `year`, `area_code`,
-#'   `mc_factor`). Any other name is refused rather than ignored.
+#'   (either a single number or a tibble of `year`, `polity_code`,
+#'   `mc_factor`). Legacy `area_code` inputs are resolved at entry via
+#'   `.ensure_polity_key()`. Any other name is refused rather than ignored.
 #' @param tolerance_relative Relative discrepancy above which a
 #'   complete-coverage group is refused; `0.10` by decision T31(d).
 #' @param tolerance_absolute Absolute discrepancy, in hectares or head,
@@ -149,7 +150,7 @@
 #'
 #' @return A list of three tibbles:
 #'
-#' - `groups`: one row per `(year, area_code, item_prod_code)` with the
+#' - `groups`: one row per `(year, polity_code, item_prod_code)` with the
 #'   binding `indicator`, `national_total`, `admin_sum`,
 #'   `n_units_reporting`, `n_units_valid`, `coverage`,
 #'   `coverage_complete`, the allocator's `basis`, `residual_target`,
@@ -162,14 +163,14 @@
 #'   extension gives every granted unit a row even where the crop has no
 #'   gridded pattern inside it, so a unit is not quietly dropped from the
 #'   denominator for lacking one.
-#' - `units`: one row per `(year, area_code, level_polity_code,
+#' - `units`: one row per `(year, polity_code, level_polity_code,
 #'   item_prod_code)` with `area_share`, `production_share`,
 #'   `area_share_renorm`, `share_divergence`, `implied_yield_ratio`,
 #'   `production_basis`, the irrigation-floor binding and its per-unit-year
 #'   count, `sown_ha`, `cropland_ha`, `cropping_intensity`,
 #'   `mc_factor_national`, `intensity_exceeds_mc`, and the capacity breach
 #'   at both multi-cropping factors.
-#' - `bridges`: one row per `(area_code, item_prod_code)` that carried any
+#' - `bridges`: one row per `(polity_code, item_prod_code)` that carried any
 #'   year, with `n_years_observed`, `n_years_carried`, `longest_run`,
 #'   `longest_interior_run` and the longest interior run's span and
 #'   treatments.
@@ -181,24 +182,24 @@
 #' @examples
 #' allocation <- list(
 #'   coverage = tibble::tibble(
-#'     year = 2000L, area_code = 1L, item_prod_code = 15L,
+#'     year = 2000L, polity_code = "ARM-1991-2025", item_prod_code = 15L,
 #'     n_units = 2L, n_units_reporting = 2L, coverage = 1,
 #'     basis = "admin_sum", national_total_ha = 250, admin_sum = 225
 #'   ),
 #'   targets = tibble::tibble(
-#'     year = 2000L, area_code = 1L,
+#'     year = 2000L, polity_code = "ARM-1991-2025",
 #'     level_polity_code = c("A1", "A2"), item_prod_code = 15L,
 #'     share = c(0.6, 0.4), target_ha = c(150, 100),
 #'     irrigation_clipped_ha = 0, method_crop_alloc = "admin_area_shares"
 #'   ),
 #'   breach = tibble::tibble(
-#'     year = integer(), area_code = integer(),
+#'     year = integer(), polity_code = character(),
 #'     level_polity_code = character(), item_prod_code = integer(),
 #'     mc_basis = character(), in_force = logical(), over_ha = numeric()
 #'   )
 #' )
 #' shares <- tibble::tibble(
-#'   year = 2000L, area_code = 1L,
+#'   year = 2000L, polity_code = "ARM-1991-2025",
 #'   level_polity_code = c("A1", "A2"), item_prod_code = 15L,
 #'   indicator_used = "area_harvested", value = c(135, 90),
 #'   treatment = "observed"
@@ -211,18 +212,18 @@ reconcile_admin_allocation <- function(
   tolerance_relative = 0.1,
   tolerance_absolute = 1000
 ) {
-  .recon_check_allocation(allocation)
+  alloc <- .recon_prepare_allocation(allocation)
   extras <- .recon_split_intensity(intensity)
   shares <- .recon_prepare_shares(admin_shares)
-  .recon_check_shares_match(shares, allocation$coverage)
+  .recon_check_shares_match(shares, alloc$coverage)
   unit_tables <- .recon_unit_tables(
-    allocation$targets,
-    allocation$breach,
+    alloc$targets,
+    alloc$breach,
     .recon_production_shares(shares),
     extras
   )
   groups <- .recon_groups(
-    allocation$coverage,
+    alloc$coverage,
     shares,
     unit_tables$production,
     tolerance_relative,
@@ -254,14 +255,14 @@ reconcile_admin_allocation <- function(
 #' returns the unit that existed in each cropland year.
 #'
 #' @param allocation_layer The country grid the allocation ran on, from
-#'   [build_allocation_layer()]: `lon`, `lat`, `area_code`,
-#'   `cell_area_frac` and, where a depth is granted,
+#'   [build_allocation_layer()]: `lon`, `lat`, `polity_code` (or legacy
+#'   `area_code`), `cell_area_frac` and, where a depth is granted,
 #'   `level_polity_code`.
 #' @param gridded_cropland Per-cell cropland extent, as
 #'   [build_gridded_landuse()] takes it: `lon`, `lat`, `year`,
 #'   `cropland_ha`.
 #'
-#' @return A tibble of `year`, `area_code`, `level_polity_code`,
+#' @return A tibble of `year`, `polity_code`, `level_polity_code`,
 #'   `cropland_ha` and `n_cells`.
 #'
 #' @seealso [reconcile_admin_allocation()].
@@ -269,7 +270,7 @@ reconcile_admin_allocation <- function(
 #'
 #' @examples
 #' layer <- tibble::tibble(
-#'   lon = c(0.25, 0.75, 0.75), lat = 50.25, area_code = 1L,
+#'   lon = c(0.25, 0.75, 0.75), lat = 50.25, polity_code = "ARM-1991-2025",
 #'   level_polity_code = c("A1", "A1", "A2"), level = 1L,
 #'   cell_area_frac = c(1, 0.25, 0.75)
 #' )
@@ -299,20 +300,20 @@ unit_cropland_extent <- function(allocation_layer, gridded_cropland) {
 .recon_extent_one_year <- function(yr, layer, cropland) {
   cells <- cropland |>
     dplyr::filter(year == yr) |>
-    dplyr::select("lon", "lat", "cropland_ha")
+    dplyr::select("lon", "lat", "year", "cropland_ha")
   .filter_country_grid_year(layer, yr) |>
     dplyr::inner_join(cells, by = c("lon", "lat")) |>
+    .admin_to_polity(year_col = "year") |>
     dplyr::summarise(
       cropland_ha = sum(cropland_ha * cell_area_frac, na.rm = TRUE),
       n_cells = dplyr::n(),
-      .by = c("area_code", "level_polity_code")
-    ) |>
-    dplyr::mutate(year = yr, .before = 1L)
+      .by = c("year", "polity_code", "level_polity_code")
+    )
 }
 
 # --- Input contract ----------------------------------------------------------
 
-.recon_check_allocation <- function(allocation) {
+.recon_prepare_allocation <- function(allocation) {
   needed <- c("targets", "coverage", "breach")
   missing <- needed[!rlang::has_name(allocation, needed)]
   if (!is.list(allocation) || length(missing) > 0L) {
@@ -330,7 +331,8 @@ unit_cropland_extent <- function(allocation_layer, gridded_cropland) {
   .check_columns(
     allocation$coverage,
     c(
-      .recon_group_cols(),
+      "year",
+      "item_prod_code",
       "n_units",
       "n_units_reporting",
       "coverage",
@@ -340,10 +342,13 @@ unit_cropland_extent <- function(allocation_layer, gridded_cropland) {
     ),
     "allocation$coverage"
   )
+  coverage <- .admin_to_polity(allocation$coverage)
   .check_columns(
     allocation$targets,
     c(
-      .recon_unit_cols(),
+      "year",
+      "level_polity_code",
+      "item_prod_code",
       "share",
       "target_ha",
       "irrigation_clipped_ha",
@@ -351,25 +356,36 @@ unit_cropland_extent <- function(allocation_layer, gridded_cropland) {
     ),
     "allocation$targets"
   )
-  if (nrow(allocation$breach) > 0L) {
+  targets <- .admin_to_polity(allocation$targets)
+  breach <- allocation$breach
+  if (nrow(breach) > 0L) {
     .check_columns(
-      allocation$breach,
-      c(.recon_unit_cols(), "mc_basis", "in_force", "over_ha"),
+      breach,
+      c(
+        "year",
+        "level_polity_code",
+        "item_prod_code",
+        "mc_basis",
+        "in_force",
+        "over_ha"
+      ),
       "allocation$breach"
     )
+    breach <- .admin_to_polity(breach)
   }
+  list(coverage = coverage, targets = targets, breach = breach)
 }
 
 .recon_group_cols <- function() {
-  c("year", "area_code", "item_prod_code")
+  c("year", "polity_code", "item_prod_code")
 }
 
 .recon_unit_cols <- function() {
-  c("year", "area_code", "level_polity_code", "item_prod_code")
+  c("year", "polity_code", "level_polity_code", "item_prod_code")
 }
 
 .recon_unit_year_cols <- function() {
-  c("year", "area_code", "level_polity_code")
+  c("year", "polity_code", "level_polity_code")
 }
 
 .recon_split_intensity <- function(intensity) {
@@ -395,36 +411,38 @@ unit_cropland_extent <- function(allocation_layer, gridded_cropland) {
   if (!is.null(out$unit_cropland)) {
     .check_columns(
       out$unit_cropland,
-      c(.recon_unit_year_cols(), "cropland_ha"),
+      c("year", "level_polity_code", "cropland_ha"),
       "intensity$unit_cropland"
     )
+    out$unit_cropland <- .admin_to_polity(out$unit_cropland)
   }
-  .recon_check_mc(out$mc_national)
+  out$mc_national <- .recon_prepare_mc(out$mc_national)
   out
 }
 
 # A single number is the whole-run factor; a table gives one per container
 # and year. Anything else would have to be guessed at, and the factor is a
 # ceiling a unit is judged against, so it is never invented.
-.recon_check_mc <- function(mc) {
-  if (is.null(mc) || is.data.frame(mc)) {
-    if (is.data.frame(mc)) {
-      .check_columns(
-        mc,
-        c("year", "area_code", "mc_factor"),
-        "intensity$mc_national"
-      )
-    }
-    return(invisible(NULL))
+.recon_prepare_mc <- function(mc) {
+  if (is.null(mc)) {
+    return(NULL)
+  }
+  if (is.data.frame(mc)) {
+    .check_columns(
+      mc,
+      c("year", "mc_factor"),
+      "intensity$mc_national"
+    )
+    return(.admin_to_polity(mc))
   }
   if (!is.numeric(mc) || length(mc) != 1L || is.na(mc)) {
     cli::cli_abort(
       "{.arg intensity$mc_national} must be one number or a table of
-       {.field year}, {.field area_code} and {.field mc_factor}.",
+       {.field year}, {.field polity_code} and {.field mc_factor}.",
       class = "whep_recon_bad_mc"
     )
   }
-  invisible(NULL)
+  mc
 }
 
 # --- Admin shares ------------------------------------------------------------
@@ -438,7 +456,7 @@ unit_cropland_extent <- function(allocation_layer, gridded_cropland) {
 .recon_prepare_shares <- function(admin_shares) {
   proto <- tibble::tibble(
     year = integer(),
-    area_code = integer(),
+    polity_code = character(),
     level_polity_code = character(),
     item_prod_code = integer(),
     indicator_used = character(),
@@ -451,14 +469,14 @@ unit_cropland_extent <- function(allocation_layer, gridded_cropland) {
   }
   .check_columns(
     admin_shares,
-    c(.recon_unit_cols(), "indicator_used"),
+    c("year", "level_polity_code", "item_prod_code", "indicator_used"),
     "admin_shares"
   )
-  rows <- tibble::as_tibble(admin_shares)
+  rows <- .admin_to_polity(admin_shares)
   rows |>
     dplyr::mutate(
       year = as.integer(year),
-      area_code = as.integer(area_code),
+      polity_code = as.character(polity_code),
       item_prod_code = as.integer(item_prod_code),
       level_polity_code = as.character(level_polity_code),
       indicator_used = as.character(indicator_used),
@@ -510,7 +528,7 @@ unit_cropland_extent <- function(allocation_layer, gridded_cropland) {
 }
 
 # A shares table keyed off a space the allocation does not use -- another
-# `area_code`, another item vocabulary -- joins to nothing, and the report
+# `polity_code`, another item vocabulary -- joins to nothing, and the report
 # it then produces is an all-NA one. That is exactly what a run carrying
 # no admin evidence looks like, and a real run legitimately has NA rows
 # wherever the basis is `"pattern"`, so the mismatch is invisible unless
@@ -518,14 +536,17 @@ unit_cropland_extent <- function(allocation_layer, gridded_cropland) {
 # shares table legitimately carries the pre-t0 back-cast years the
 # allocation never ran, and the bridge report is about exactly those.
 .recon_check_shares_match <- function(shares, coverage) {
-  cols <- c("area_code", "item_prod_code")
+  cols <- c("polity_code", "item_prod_code")
   if (nrow(shares) == 0L || nrow(coverage) == 0L) {
     return(invisible(NULL))
   }
   keys <- coverage |>
     tibble::as_tibble() |>
     dplyr::select(dplyr::all_of(cols)) |>
-    dplyr::mutate(dplyr::across(dplyr::everything(), as.integer)) |>
+    dplyr::mutate(
+      polity_code = as.character(polity_code),
+      item_prod_code = as.integer(item_prod_code)
+    ) |>
     dplyr::distinct()
   matched <- nrow(dplyr::semi_join(shares, keys, by = cols))
   if (matched == nrow(shares)) {
@@ -547,7 +568,7 @@ unit_cropland_extent <- function(allocation_layer, gridded_cropland) {
     )
     return(invisible(NULL))
   }
-  codes <- utils::head(sort(unique(keys$area_code)), 5L)
+  codes <- utils::head(sort(unique(keys$polity_code)), 5L)
   cli::cli_warn(
     c(
       "None of the {supplied} {.arg admin_shares} row{?s} match a
@@ -555,7 +576,7 @@ unit_cropland_extent <- function(allocation_layer, gridded_cropland) {
       x = "The indicator, production and bridge columns are all
            {.val {NA}}, which is what a run carrying no admin evidence
            looks like.",
-      i = "The allocation's containers include area_code
+      i = "The allocation's containers include polity_code
            {.val {codes}}."
     ),
     class = "whep_recon_shares_unmatched"
@@ -575,7 +596,7 @@ unit_cropland_extent <- function(allocation_layer, gridded_cropland) {
     ) |>
     dplyr::left_join(production, by = .recon_group_cols()) |>
     dplyr::relocate("indicator", "n_indicators", .after = "item_prod_code") |>
-    dplyr::arrange(year, area_code, item_prod_code)
+    dplyr::arrange(year, polity_code, item_prod_code)
 }
 
 # `basis` decides what `admin_sum` means. Under `"pattern"` no unit
@@ -678,7 +699,7 @@ unit_cropland_extent <- function(allocation_layer, gridded_cropland) {
     c(
       "{nrow(bad)} (container, item, year) group{?s} report a complete set
        of units whose values do not add up to the national total.",
-      x = "Worst: area_code {.val {worst$area_code}}, item
+      x = "Worst: polity_code {.val {worst$polity_code}}, item
            {.val {worst$item_prod_code}}, {.val {worst$year}} --
            {round(worst$admin_sum)} reported against
            {round(worst$national_total)} national
@@ -717,7 +738,7 @@ unit_cropland_extent <- function(allocation_layer, gridded_cropland) {
       by = .recon_unit_cols()
     ) |>
     .recon_breach_defaults(targets, breach) |>
-    dplyr::arrange(year, area_code, item_prod_code, level_polity_code)
+    dplyr::arrange(year, polity_code, item_prod_code, level_polity_code)
   list(
     units = .recon_units_out(units),
     production = .recon_divergence_sum(units)
@@ -838,8 +859,8 @@ unit_cropland_extent <- function(allocation_layer, gridded_cropland) {
     units,
     mc |>
       tibble::as_tibble() |>
-      dplyr::select("year", "area_code", mc_factor_national = "mc_factor"),
-    by = c("year", "area_code"),
+      dplyr::select("year", "polity_code", mc_factor_national = "mc_factor"),
+    by = c("year", "polity_code"),
     relationship = "many-to-one"
   )
 }
@@ -856,7 +877,7 @@ unit_cropland_extent <- function(allocation_layer, gridded_cropland) {
   bases <- .recon_breach_bases()
   proto <- tibble::tibble(
     year = integer(),
-    area_code = integer(),
+    polity_code = character(),
     level_polity_code = character(),
     item_prod_code = integer(),
     breach_national_ha = numeric(),
@@ -973,7 +994,7 @@ unit_cropland_extent <- function(allocation_layer, gridded_cropland) {
 .recon_production_shares <- function(shares) {
   proto <- tibble::tibble(
     year = integer(),
-    area_code = integer(),
+    polity_code = character(),
     level_polity_code = character(),
     item_prod_code = integer(),
     production_raw = numeric(),
@@ -1009,7 +1030,7 @@ unit_cropland_extent <- function(allocation_layer, gridded_cropland) {
 
 .recon_bridges <- function(shares) {
   proto <- tibble::tibble(
-    area_code = integer(),
+    polity_code = character(),
     item_prod_code = integer(),
     n_years_observed = integer(),
     n_years_carried = integer(),
@@ -1038,9 +1059,9 @@ unit_cropland_extent <- function(allocation_layer, gridded_cropland) {
   area |>
     dplyr::summarise(
       observed = any(!is.na(treatment) & treatment == "observed"),
-      .by = c("area_code", "item_prod_code", "year")
+      .by = c("polity_code", "item_prod_code", "year")
     ) |>
-    dplyr::arrange(area_code, item_prod_code, year)
+    dplyr::arrange(polity_code, item_prod_code, year)
 }
 
 .recon_carried_runs <- function(years, area) {
@@ -1048,7 +1069,7 @@ unit_cropland_extent <- function(allocation_layer, gridded_cropland) {
     dplyr::filter(!observed) |>
     dplyr::mutate(
       run_id = cumsum(c(TRUE, diff(year) != 1L)),
-      .by = c("area_code", "item_prod_code")
+      .by = c("polity_code", "item_prod_code")
     )
   if (nrow(carried) == 0L) {
     return(tibble::tibble())
@@ -1057,12 +1078,12 @@ unit_cropland_extent <- function(allocation_layer, gridded_cropland) {
     dplyr::inner_join(
       dplyr::select(
         area,
-        "area_code",
+        "polity_code",
         "item_prod_code",
         "year",
         "treatment"
       ),
-      by = c("area_code", "item_prod_code", "year"),
+      by = c("polity_code", "item_prod_code", "year"),
       relationship = "one-to-many"
     ) |>
     dplyr::summarise(
@@ -1073,7 +1094,7 @@ unit_cropland_extent <- function(allocation_layer, gridded_cropland) {
       run_start = dplyr::first(year),
       run_end = dplyr::last(year),
       treatments = .recon_join_labels(treatment),
-      .by = c("area_code", "item_prod_code", "run_id")
+      .by = c("polity_code", "item_prod_code", "run_id")
     )
 }
 
@@ -1094,10 +1115,10 @@ unit_cropland_extent <- function(allocation_layer, gridded_cropland) {
       first_observed = dplyr::first(year),
       last_observed = dplyr::last(year),
       n_years_observed = dplyr::n(),
-      .by = c("area_code", "item_prod_code")
+      .by = c("polity_code", "item_prod_code")
     )
   marked <- runs |>
-    dplyr::left_join(observed, by = c("area_code", "item_prod_code")) |>
+    dplyr::left_join(observed, by = c("polity_code", "item_prod_code")) |>
     dplyr::mutate(
       n_years_observed = dplyr::coalesce(n_years_observed, 0L),
       interior = dplyr::coalesce(
@@ -1108,12 +1129,12 @@ unit_cropland_extent <- function(allocation_layer, gridded_cropland) {
   dplyr::left_join(
     .recon_run_totals(marked),
     .recon_longest_interior(marked),
-    by = c("area_code", "item_prod_code")
+    by = c("polity_code", "item_prod_code")
   ) |>
     dplyr::mutate(
       longest_interior_run = dplyr::coalesce(longest_interior_run, 0L)
     ) |>
-    dplyr::arrange(area_code, item_prod_code)
+    dplyr::arrange(polity_code, item_prod_code)
 }
 
 .recon_run_totals <- function(marked) {
@@ -1122,17 +1143,17 @@ unit_cropland_extent <- function(allocation_layer, gridded_cropland) {
     n_years_observed = dplyr::first(n_years_observed),
     n_years_carried = sum(run_length),
     longest_run = max(c(0L, run_length)),
-    .by = c("area_code", "item_prod_code")
+    .by = c("polity_code", "item_prod_code")
   )
 }
 
 .recon_longest_interior <- function(marked) {
   marked |>
     dplyr::filter(interior) |>
-    dplyr::arrange(area_code, item_prod_code, dplyr::desc(run_length)) |>
-    dplyr::slice_head(n = 1L, by = c("area_code", "item_prod_code")) |>
+    dplyr::arrange(polity_code, item_prod_code, dplyr::desc(run_length)) |>
+    dplyr::slice_head(n = 1L, by = c("polity_code", "item_prod_code")) |>
     dplyr::select(
-      "area_code",
+      "polity_code",
       "item_prod_code",
       longest_interior_run = "run_length",
       interior_run_start = "run_start",

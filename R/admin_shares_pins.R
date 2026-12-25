@@ -130,7 +130,7 @@ read_admin_family <- function(families = NULL, example = FALSE) {
 # retires the whole class: an odd spelling simply is not a declared
 # source.
 #
-# Each row declares three things about one source, and this table is the
+# Each row declares four things about one source, and this table is the
 # only place any of them is stated:
 #
 # - `is_family`: whether it is one of the in-house families
@@ -148,6 +148,13 @@ read_admin_family <- function(families = NULL, example = FALSE) {
 #   be recorded in `inst/extdata/admin_stats_pins_manifest.csv` (the T23
 #   families), `"public_licence"` where it is a public product shipping
 #   under its own licence and carrying no row there.
+# - `treatment_value`: baseline value provenance (`"observed"`,
+#   `"reconstructed"`, or `NA_character_` when genuinely unknown). The
+#   four observational-lane tier-2 families and official tier-1 statistical
+#   agencies are `"observed"` (overridden per row by Eurostat `"e"`/`"f"`
+#   flags or JRC `calculated_*` flags); `admin-stats-latam` is
+#   `"reconstructed"` because all surviving rows come from the
+#   `legacy_balanced` reconstruction (`whep#1341`).
 #
 # It is CODE, not a data file, on purpose. The manifest is a build product
 # rewritten by both preparers, so a permission recorded there can be
@@ -166,20 +173,20 @@ read_admin_family <- function(families = NULL, example = FALSE) {
 # today; they are declared because they are recognised producers.
 .admin_source_registry <- function() {
   tibble::tribble(
-    ~source,                        ~is_family, ~measure, ~consent,
-    "admin-stats-japan",            TRUE,       "value",  "manifest",
-    "admin-stats-spain-provinces",  TRUE,       "value",  "manifest",
-    "admin-stats-australia",        TRUE,       "value",  "manifest",
-    "admin-stats-france-livestock", TRUE,       "value",  "manifest",
-    "admin-stats-latam",            TRUE,       "share",  "manifest",
-    "USDA_NASS",                    FALSE,      "value",  "public_licence",
-    "IBGE_PAM",                     FALSE,      "value",  "public_licence",
-    "IBGE_PPM",                     FALSE,      "value",  "public_licence",
-    "Eurostat_apro_cpshr",          FALSE,      "value",  "public_licence",
-    "Eurostat_apro_cpnhr_h",        FALSE,      "value",  "public_licence",
-    "Eurostat_apro_mt_ls_r",        FALSE,      "value",  "public_licence",
-    "Eurostat_ef_lsk_poultry",      FALSE,      "value",  "public_licence",
-    "JRC_subnational_crops",        FALSE,      "value",  "public_licence"
+    ~source,                        ~is_family, ~measure, ~consent,         ~treatment_value,
+    "admin-stats-japan",            TRUE,       "value",  "manifest",       "observed",
+    "admin-stats-spain-provinces",  TRUE,       "value",  "manifest",       "observed",
+    "admin-stats-australia",        TRUE,       "value",  "manifest",       "observed",
+    "admin-stats-france-livestock", TRUE,       "value",  "manifest",       "observed",
+    "admin-stats-latam",            TRUE,       "share",  "manifest",       "reconstructed",
+    "USDA_NASS",                    FALSE,      "value",  "public_licence", "observed",
+    "IBGE_PAM",                     FALSE,      "value",  "public_licence", "observed",
+    "IBGE_PPM",                     FALSE,      "value",  "public_licence", "observed",
+    "Eurostat_apro_cpshr",          FALSE,      "value",  "public_licence", "observed",
+    "Eurostat_apro_cpnhr_h",        FALSE,      "value",  "public_licence", "observed",
+    "Eurostat_apro_mt_ls_r",        FALSE,      "value",  "public_licence", "observed",
+    "Eurostat_ef_lsk_poultry",      FALSE,      "value",  "public_licence", "observed",
+    "JRC_subnational_crops",        FALSE,      "value",  "public_licence", "observed"
   )
 }
 
@@ -238,6 +245,12 @@ read_admin_family <- function(families = NULL, example = FALSE) {
 # label is not declared.
 .admin_measure_of <- function(labels) {
   .admin_source_registry()$measure[.admin_registry_match(labels)]
+}
+
+# The baseline value provenance (`"observed"`, `"reconstructed"`, or `NA`)
+# a declared source ships, `NA` where the label is not declared.
+.admin_treatment_value_of <- function(labels) {
+  .admin_source_registry()$treatment_value[.admin_registry_match(labels)]
 }
 
 # The families T23 decided on, in tier and then source order, read off the
@@ -670,7 +683,9 @@ read_admin_family <- function(families = NULL, example = FALSE) {
 #' read_admin_shares(example = TRUE)
 read_admin_shares <- function(example = FALSE) {
   if (example) {
-    return(.example_admin_shares())
+    ex <- .example_admin_shares()
+    ex$shares$treatment_value <- .admin_treatment_value_of(ex$shares$source)
+    return(ex)
   }
   rows <- .admin_shares_read_pin()
   list(

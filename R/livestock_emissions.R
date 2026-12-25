@@ -17,6 +17,30 @@
 #' Tier 2 run covers the same animals as a Tier 1 run.
 #' `options$tier2_uncovered` selects `"leave_na"` or `"abort"` instead.
 #'
+#' @details
+#' **IPCC Ch. 10 / Ch. 11 boundary for grazing N2O.** Under IPCC 2006 and
+#' IPCC 2019 Refinement Vol. 4, managed manure systems belong to Chapter 10
+#' Manure Management (`3A2` direct, `3C6` indirect; UNFCCC CRF `3.B.2`),
+#' whereas urine and dung deposited by grazing animals (`Pasture/Range/Paddock`,
+#' `F_PRP`) belong to Chapter 11 Managed Soils (`3C4` direct via `EF3PRP`,
+#' `3C5` indirect via `FracGASM` and `FracLEACH-(H)`; UNFCCC CRF `3.D`). By
+#' default (`options = list(pasture_n2o = "include")`), this pipeline includes
+#' the grazing N2O share inside `manure_n2o_direct`, `manure_n2o_indirect` and
+#' `manure_n2o_total` while also reporting it separately in
+#' `manure_n2o_direct_pasture` and `manure_n2o_indirect_pasture`. That keeps
+#' WHEP's GHG footprint complete because [build_livestock_ghg_extension()]
+#' carries grazing N2O and [build_crop_soil_n2o_extension()] omits `F_PRP`.
+#'
+#' [build_nitrogen_balance()] and [calculate_soil_n2o()] also price grazing
+#' excreta N on grassland (`item_cbs_code == 3000`, `fert_type == "excreta"`).
+#' Never sum livestock manure N2O with soil-balance excreta N2O without passing
+#' `options = list(pasture_n2o = "exclude")` (or subtracting
+#' `manure_n2o_direct_pasture` and `manure_n2o_indirect_pasture`). Setting
+#' `options = list(pasture_n2o = "exclude")` zeros the grazing share in manure
+#' N2O and stamps `pasture_n2o_excluded` in `method_manure_n2o` without
+#' changing manure CH4 (which IPCC Ch. 10 includes for `Pasture/Range/Paddock`
+#' under `3A2`, CRF `3.B.1`).
+#'
 #' @param data Dataframe with at minimum `species` and `heads`.
 #'   For Tier 2, also needs `cohort`, `weight` (or `iso3`),
 #'   `diet_quality`, and production columns.
@@ -101,8 +125,22 @@ calculate_enteric_ch4 <- function(data, tier = NULL, options = list()) {
 #' Calculate manure emissions (CH4 + N2O).
 #'
 #' @description
-#' Wrapper that selects Tier 1 or 2 for manure CH4 and
-#' computes N2O (Tier 2 only; skipped for Tier 1).
+#' Wrapper that selects Tier 1 or 2 for manure CH4 and computes manure N2O
+#' (both tiers).
+#'
+#' @details
+#' **IPCC Ch. 10 / Ch. 11 boundary for grazing N2O.** By default
+#' (`options = list(pasture_n2o = "include")`), `manure_n2o_direct`,
+#' `manure_n2o_indirect` and `manure_n2o_total` include `Pasture/Range/Paddock`
+#' N2O (IPCC Vol. 4 Ch. 11 `3C4`/`3C5`, CRF `3.D`) alongside managed manure
+#' systems (IPCC Vol. 4 Ch. 10 `3A2`/`3C6`, CRF `3.B.2`), and expose the
+#' grazing part separately in `manure_n2o_direct_pasture` and
+#' `manure_n2o_indirect_pasture`. Pass `options = list(pasture_n2o = "exclude")`
+#' to exclude grazing N2O cleanly (leaving managed manure systems only and
+#' stamping `pasture_n2o_excluded` in `method_manure_n2o`) when summing with
+#' [build_nitrogen_balance()] / [calculate_soil_n2o()] or comparing against a
+#' Ch. 10 manure-management-only inventory. Manure CH4 is unaffected because
+#' IPCC Ch. 10 includes `Pasture/Range/Paddock` CH4 under `3A2` (CRF `3.B.1`).
 #'
 #' @param data Dataframe with `species`, `heads`.
 #'   For Tier 2, also needs `cohort`, `weight`, and
@@ -134,9 +172,11 @@ calculate_enteric_ch4 <- function(data, tier = NULL, options = list()) {
 #'     management, and [build_nitrogen_balance()] prices the same N as a field
 #'     loss on its excreta rows. WHEP's GHG footprint takes it from this chain
 #'     only ([build_livestock_ghg_extension()]; [build_crop_soil_n2o_extension()]
-#'     leaves F_PRP out), so subtract these columns from `manure_n2o_total` before
-#'     adding any managed-soils figure that includes grazing N, or for a
-#'     manure-management-only total comparable to an inventory's.
+#'     leaves F_PRP out), so either pass
+#'     `options = list(pasture_n2o = "exclude")` or subtract these columns from
+#'     `manure_n2o_total` before adding any managed-soils figure that includes
+#'     grazing N, or for a manure-management-only total comparable to an
+#'     inventory's.
 #' @export
 #'
 #' @examples
@@ -173,7 +213,9 @@ calculate_manure_emissions <- function(data, tier = NULL, options = list()) {
 
   has_tier2 <- rlang::has_name(data, "cohort") &&
     (rlang::has_name(data, "weight") ||
-      rlang::has_name(data, "iso3"))
+      rlang::has_name(data, "iso3") ||
+      rlang::has_name(data, "polity_code") ||
+      rlang::has_name(data, "reporting_polity_code"))
 
   if (has_tier2) 2L else 1L
 }

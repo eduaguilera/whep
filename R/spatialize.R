@@ -1,15 +1,3 @@
-# FOR THE INTEGRATION PASS (whep#1000 T13) -- NSE symbols this file gained and
-# that the `utils::globalVariables()` block at the end of `R/utils.R` does not
-# yet declare (verified with `lintr::object_usage_linter()`):
-#
-#   i.unit_mc_ir, i.unit_mc_rf, ir_share, rf_share, unit_ir, unit_ir_land,
-#   unit_mc_ir, unit_mc_rf, unit_rf, unit_rf_land
-#
-# `i.unit_mc_rf` and `i.unit_mc_ir` are data.table join-side names and follow
-# the file's existing `i.cropland_ha` / `i.rf_capacity` usages, which are not
-# declared either. No export and no example changes here: the new behaviour is
-# reached through `config` keys and through `allocate_level_crops()`.
-
 #' Build gridded landuse dataset
 #'
 #' @description
@@ -236,12 +224,9 @@
 #' `area_key` selects which of the two the output carries. It is not a
 #' fallback: `"grid"` is the default, reproduces today's codes
 #' bit-for-bit, and warns naming the codes that cannot join;
-#' `"polity_area"` resolves each code to its bucket through
-#' [polity_area_crosswalk] before the polity columns are attached, so
-#' `area_code` and `polity_area_code` agree in every row. It respects
-#' `options(whep.unfold_rest_of_world)` (see [folded_reporting_areas()]),
-#' so the output and the national tables agree about where a Rest-of-World
-#' member's rows belong.
+#' `"polity_area"` resolves each code through [polity_area_crosswalk] before
+#' the polity columns are attached, so `area_code` and `polity_area_code` agree
+#' in every row.
 #'
 #' Under `"polity_area"` the raw reporting code is **carried, not
 #' replaced**: the output gains `grid_area_code`, joined with `+` where two
@@ -276,8 +261,8 @@
 #' @examples
 #' # Minimal example with toy data
 #' country_areas <- tibble::tribble(
-#'   ~year, ~area_code, ~item_prod_code, ~harvested_area_ha,
-#'   2000L, 1L, 15L, 1000
+#'   ~year, ~polity_code, ~item_prod_code, ~harvested_area_ha,
+#'   2000L, "ARM-1991-2025", 15L, 1000
 #' )
 #' crop_patterns <- tibble::tribble(
 #'   ~lon, ~lat, ~item_prod_code, ~harvest_fraction,
@@ -290,9 +275,9 @@
 #'   0.75, 50.25, 2000L, 500
 #' )
 #' country_grid <- tibble::tribble(
-#'   ~lon, ~lat, ~area_code, ~cell_area_frac,
-#'   0.25, 50.25, 1L, 1,
-#'   0.75, 50.25, 1L, 1
+#'   ~lon, ~lat, ~polity_code, ~cell_area_frac,
+#'   0.25, 50.25, "ARM-1991-2025", 1,
+#'   0.75, 50.25, "ARM-1991-2025", 1
 #' )
 #' build_gridded_landuse(
 #'   country_areas, crop_patterns, gridded_cropland, country_grid,
@@ -328,8 +313,11 @@ build_gridded_landuse <- function(
   country_grid,
   config = list()
 ) {
+  country_areas <- .promote_reporting_polity(country_areas)
+  country_grid <- .promote_reporting_polity(country_grid)
   .check_crop_polity_keys(country_areas, country_grid)
-  native <- rlang::has_name(country_areas, "polity_code")
+  native <- rlang::has_name(country_areas, "polity_code") &&
+    rlang::has_name(country_grid, "polity_code")
   if (native) {
     country_areas <- dplyr::select(country_areas, -dplyr::any_of("area_code"))
     country_grid <- dplyr::select(country_grid, -dplyr::any_of("area_code"))
@@ -338,7 +326,8 @@ build_gridded_landuse <- function(
     country_areas,
     crop_patterns,
     gridded_cropland,
-    country_grid
+    country_grid,
+    geo_col = if (native) "polity_code" else "area_code"
   )
   country_grid <- .normalize_country_grid(country_grid)
   config <- .resolve_landuse_config(config)
@@ -367,15 +356,6 @@ build_gridded_landuse <- function(
   if (rlang::has_name(country_areas, "level_polity_code")) {
     .check_irrigation_within_area(country_areas)
   }
-  if (native && any(country_areas$irrigated_area_ha > 0, na.rm = TRUE)) {
-    .check_polity_prepared_water(list(
-      country_areas = country_areas,
-      gridded_cropland = gridded_cropland,
-      country_grid = country_grid
-    ))
-  }
-  gridded_cropland <- .ensure_gridded_irrigation(gridded_cropland)
-
   if (!is.null(years)) {
     years <- sort(unique(as.integer(years)))
     filtered <- .filter_landuse_years(
@@ -388,6 +368,17 @@ build_gridded_landuse <- function(
     gridded_cropland <- filtered$gridded_cropland
     type_cropland <- filtered$type_cropland
   }
+  if (native && any(country_areas$irrigated_area_ha > 0, na.rm = TRUE)) {
+    .check_polity_prepared_water(
+      list(
+        country_areas = country_areas,
+        gridded_cropland = gridded_cropland,
+        country_grid = country_grid
+      ),
+      years = years
+    )
+  }
+  gridded_cropland <- .ensure_gridded_irrigation(gridded_cropland)
 
   # Reconcile the national table's polity vintage with the grid's before the
   # match is judged. Where the grid is year-aware the two disagree by
@@ -407,15 +398,15 @@ build_gridded_landuse <- function(
       country_grid,
       config$polity_support
     )
-    country_areas <- .sum_rekeyed_national(reconciled$national)
-    country_grid <- reconciled$grid
-
     .warn_grid_missing_reporters(
-      country_areas,
-      country_grid,
+      reconciled$national,
+      reconciled$grid,
       "harvested_area_ha",
       "ha of harvested area"
     )
+    country_areas <- .spatial_encode_legacy(reconciled$national) |>
+      .sum_rekeyed_national()
+    country_grid <- .spatial_encode_legacy(reconciled$grid)
   }
 
   # Build type lookup: item_prod_code -> luh2_type
@@ -451,7 +442,8 @@ build_gridded_landuse <- function(
   opts <- list(
     max_iterations = max_iterations,
     mc_factor = config$mc_factor,
-    pattern_extension = config$pattern_extension
+    pattern_extension = config$pattern_extension,
+    native = native
   )
 
   .spatialize_one <- function(yr) {
@@ -499,18 +491,72 @@ build_gridded_landuse <- function(
   }
 
   if (native) {
+    if (data.table::is.data.table(result)) {
+      data.table::setDF(result)
+    }
+    if (data.table::is.data.table(breach)) {
+      data.table::setDF(breach)
+    }
     return(list(
       allocation = tibble::as_tibble(result),
       breach = tibble::as_tibble(breach)
     ))
   }
-  out <- tibble::as_tibble(result) |>
+  out <- .spatial_decode_legacy(result) |>
     .spatialize_apply_area_key(
       config$area_key,
       c("rainfed_ha", "irrigated_ha")
     ) |>
     .add_reporting_polity_columns()
-  list(allocation = out, breach = tibble::as_tibble(breach))
+  list(allocation = out, breach = .spatial_decode_legacy(breach))
+}
+
+.spatial_encode_legacy <- function(df) {
+  out <- tibble::as_tibble(df) |>
+    dplyr::select(-dplyr::any_of("polity_code"))
+  pos <- match("area_code", names(out))
+  out <- dplyr::mutate(out, polity_code = as.character(.data$area_code)) |>
+    dplyr::select(-"area_code")
+  if (!is.na(pos)) {
+    out <- .nb_relocate_pos(out, "polity_code", pos)
+  }
+  out
+}
+
+.spatial_decode_legacy <- function(df) {
+  if (data.table::is.data.table(df)) {
+    data.table::setDF(df)
+    attr(df, ".internal.selfref") <- NULL
+  }
+  out <- tibble::as_tibble(df)
+  if (!rlang::has_name(out, "polity_code")) {
+    return(out)
+  }
+  pos <- match("polity_code", names(out))
+  out <- dplyr::mutate(out, area_code = as.integer(.data$polity_code)) |>
+    dplyr::select(-"polity_code")
+  if (!is.na(pos)) {
+    out <- .nb_relocate_pos(out, "area_code", pos)
+  }
+  out
+}
+
+.spatial_legacy_rename_in <- function(x) {
+  if (data.table::is.data.table(x)) {
+    out <- data.table::copy(x)
+    data.table::setnames(out, "area_code", "polity_code")
+    return(out)
+  }
+  dplyr::rename(x, polity_code = "area_code")
+}
+
+.spatial_legacy_rename_out <- function(x) {
+  if (data.table::is.data.table(x)) {
+    out <- data.table::copy(x)
+    data.table::setnames(out, "polity_code", "area_code")
+    return(out)
+  }
+  dplyr::rename(x, area_code = "polity_code")
 }
 
 # --- Private helpers ----------------------------------------------------------
@@ -567,26 +613,34 @@ build_gridded_landuse <- function(
   # against `.alloc_target_cols()`, so they cannot drift away from it.
   unit_keyed <- "level_polity_code" %in% alloc_cols
 
-  # Join country_areas (cartesian: each country-crop gets its cells)
-  dat <- if (.spatial_geo_key(ca) == "polity_code") {
-    grid_cp[ca, on = .(polity_code, item_prod_code), nomatch = NA]
-  } else if (unit_keyed) {
+  # Join country_areas (cartesian: each polity-crop gets its cells)
+  dat <- if (unit_keyed) {
     grid_cp[
       ca,
-      on = .(area_code, level_polity_code, item_prod_code),
+      on = .(polity_code, level_polity_code, item_prod_code),
       nomatch = NA
     ]
   } else {
-    grid_cp[ca, on = .(area_code, item_prod_code), nomatch = NA]
+    grid_cp[ca, on = .(polity_code, item_prod_code), nomatch = NA]
   }
   dat <- dat[!is.na(harvested_area_ha)]
 
-  # Compute allocation for ALL (country, crop) pairs in one pass
+  # Compute allocation for ALL (polity, crop) pairs in one pass
   dat[, `:=`(
     rf_potential = harvest_fraction * rainfed_ha,
     ir_potential = harvest_fraction * irrigated_ha
   )]
-  if (.spatial_geo_key(ca) == "polity_code") {
+  if (unit_keyed) {
+    dat[,
+      `:=`(
+        rf_pot_sum = sum(rf_potential, na.rm = TRUE),
+        ir_pot_sum = sum(ir_potential, na.rm = TRUE),
+        rainfed_sum = sum(rainfed_ha, na.rm = TRUE),
+        irrigated_sum = sum(irrigated_ha, na.rm = TRUE)
+      ),
+      by = .(polity_code, level_polity_code, item_prod_code)
+    ]
+  } else {
     dat[,
       `:=`(
         rf_pot_sum = sum(rf_potential, na.rm = TRUE),
@@ -595,26 +649,6 @@ build_gridded_landuse <- function(
         irrigated_sum = sum(irrigated_ha, na.rm = TRUE)
       ),
       by = .(polity_code, item_prod_code)
-    ]
-  } else if (unit_keyed) {
-    dat[,
-      `:=`(
-        rf_pot_sum = sum(rf_potential, na.rm = TRUE),
-        ir_pot_sum = sum(ir_potential, na.rm = TRUE),
-        rainfed_sum = sum(rainfed_ha, na.rm = TRUE),
-        irrigated_sum = sum(irrigated_ha, na.rm = TRUE)
-      ),
-      by = .(area_code, level_polity_code, item_prod_code)
-    ]
-  } else {
-    dat[,
-      `:=`(
-        rf_pot_sum = sum(rf_potential, na.rm = TRUE),
-        ir_pot_sum = sum(ir_potential, na.rm = TRUE),
-        rainfed_sum = sum(rainfed_ha, na.rm = TRUE),
-        irrigated_sum = sum(irrigated_ha, na.rm = TRUE)
-      ),
-      by = .(area_code, item_prod_code)
     ]
   }
   dat[, `:=`(
@@ -646,10 +680,10 @@ build_gridded_landuse <- function(
   # Surface (country, crop) pairs whose national area cannot be allocated
   # (no matching grid cell / only zero-cropland cells) before the filter
   # below silently drops them.
-  .warn_unallocated_crops(dat, yr, alloc_cols)
+  .warn_unallocated_crops(dat, yr, alloc_cols, native = isTRUE(opts$native))
 
   method_cols <- character()
-  if (.spatial_geo_key(ca) == "polity_code") {
+  if (isTRUE(opts$native)) {
     dat <- .stamp_native_weights(dat)
     method_cols <- .spatial_method_cols(dat)
   }
@@ -711,7 +745,7 @@ build_gridded_landuse <- function(
 #' give every unit the container's whole total.
 #' @noRd
 .alloc_target_cols <- function(country_areas, grid) {
-  base <- c(.spatial_geo_key(country_areas), "item_prod_code")
+  base <- c("polity_code", "item_prod_code")
   if (!rlang::has_name(country_areas, "level_polity_code")) {
     return(base)
   }
@@ -725,7 +759,7 @@ build_gridded_landuse <- function(
            or drop the unit key from the national table."
     ))
   }
-  c("area_code", "level_polity_code", "item_prod_code")
+  c("polity_code", "level_polity_code", "item_prod_code")
 }
 
 #' Attach cropland to the static base grid and apply the LUH2 type split.
@@ -808,23 +842,23 @@ build_gridded_landuse <- function(
     )
   ]
 
+  legacy_key <- rlang::has_name(grid_cp_tc, "area_code") &&
+    !rlang::has_name(grid_cp_tc, "polity_code")
+  if (legacy_key) {
+    grid_cp_tc <- .spatial_legacy_rename_in(grid_cp_tc)
+  }
   # Check which allocation group has type potential; fallback where zero.
   # Both grains written out, for the reason `.spatialize_year()` gives where
   # it forms the same key.
-  if (.spatial_geo_key(grid_cp_tc) == "polity_code") {
+  if ("level_polity_code" %in% group_cols) {
     grid_cp_tc[,
       type_pot := sum(harvest_fraction * cropland_ha, na.rm = TRUE),
-      by = .(polity_code, item_prod_code)
-    ]
-  } else if ("level_polity_code" %in% group_cols) {
-    grid_cp_tc[,
-      type_pot := sum(harvest_fraction * cropland_ha, na.rm = TRUE),
-      by = .(area_code, level_polity_code, item_prod_code)
+      by = .(polity_code, level_polity_code, item_prod_code)
     ]
   } else {
     grid_cp_tc[,
       type_pot := sum(harvest_fraction * cropland_ha, na.rm = TRUE),
-      by = .(area_code, item_prod_code)
+      by = .(polity_code, item_prod_code)
     ]
   }
   grid_cp_tc[
@@ -842,6 +876,9 @@ build_gridded_landuse <- function(
     .orig_irrigated_ha = NULL,
     .orig_rainfed_ha = NULL
   )]
+  if (legacy_key) {
+    grid_cp_tc <- .spatial_legacy_rename_out(grid_cp_tc)
+  }
   grid_cp_tc
 }
 
@@ -867,10 +904,19 @@ build_gridded_landuse <- function(
   if (!rlang::has_name(country_grid, "level_polity_code")) {
     return(base_grid_cp)
   }
+  legacy_key <- rlang::has_name(ca, "area_code") &&
+    !rlang::has_name(ca, "polity_code")
+  if (legacy_key) {
+    base_grid_cp <- .spatial_legacy_rename_in(base_grid_cp)
+    country_grid <- .spatial_legacy_rename_in(country_grid)
+    ca <- .spatial_legacy_rename_in(ca)
+  }
   grid <- data.table::as.data.table(country_grid)
   units <- grid[!is.na(level_polity_code)]
   if (nrow(units) == 0L) {
-    return(base_grid_cp)
+    return(
+      if (legacy_key) .spatial_legacy_rename_out(base_grid_cp) else base_grid_cp
+    )
   }
   # Taken from the GRID, never from `base_grid_cp`: the base is
   # `crop_patterns`-keyed, so a unit whose cells carry no pattern row for any
@@ -884,10 +930,10 @@ build_gridded_landuse <- function(
   cells <- unique(units[, keep, with = FALSE])
   cells[, harvest_fraction := 0]
   wanted <- unique(data.table::as.data.table(ca)[,
-    c("area_code", "item_prod_code"),
+    c("polity_code", "item_prod_code"),
     with = FALSE
   ])
-  filled <- cells[wanted, on = "area_code", allow.cartesian = TRUE]
+  filled <- cells[wanted, on = "polity_code", allow.cartesian = TRUE]
   filled <- filled[!is.na(lon)]
   have <- unique(base_grid_cp[,
     c(cell_cols, "item_prod_code"),
@@ -895,7 +941,9 @@ build_gridded_landuse <- function(
   ])
   filled <- filled[!have, on = c(cell_cols, "item_prod_code")]
   if (nrow(filled) == 0L) {
-    return(base_grid_cp)
+    return(
+      if (legacy_key) .spatial_legacy_rename_out(base_grid_cp) else base_grid_cp
+    )
   }
   if (rlang::has_name(base_grid_cp, "luh2_type")) {
     types <- unique(base_grid_cp[
@@ -915,7 +963,7 @@ build_gridded_landuse <- function(
     fill = TRUE
   )
   data.table::setkey(out, lon, lat)
-  out
+  if (legacy_key) .spatial_legacy_rename_out(out) else out
 }
 
 #' Refuse a national table whose irrigated area exceeds its harvested area.
@@ -941,12 +989,17 @@ build_gridded_landuse <- function(
     country_areas$irrigated_area_ha[over] -
       country_areas$harvested_area_ha[over]
   )]]
+  geo_key <- if (rlang::has_name(country_areas, "polity_code")) {
+    "polity_code"
+  } else {
+    "area_code"
+  }
   cli::cli_abort(
     c(
       "{length(over)} {.arg country_areas} row{?s} have more irrigated than
        harvested area.",
-      x = "Worst: area_code {.val {country_areas$area_code[worst]}}, item
-           {.val {country_areas$item_prod_code[worst]}},
+      x = "Worst: {.field {geo_key}} {.val {country_areas[[geo_key]][worst]}},
+           item {.val {country_areas$item_prod_code[worst]}},
            {.val {country_areas$irrigated_area_ha[worst]}} irrigated of
            {.val {country_areas$harvested_area_ha[worst]}} harvested.",
       i = "Irrigated harvested area is part of harvested area. Cap it before
@@ -1046,13 +1099,14 @@ build_gridded_landuse <- function(
   country_areas,
   crop_patterns,
   gridded_cropland,
-  country_grid
+  country_grid,
+  geo_col = "polity_code"
 ) {
   .check_columns(
     country_areas,
     c(
       "year",
-      .spatial_geo_key(country_areas),
+      geo_col,
       "item_prod_code",
       "harvested_area_ha"
     ),
@@ -1070,7 +1124,7 @@ build_gridded_landuse <- function(
   )
   .check_columns(
     country_grid,
-    c("lon", "lat", .spatial_geo_key(country_grid)),
+    c("lon", "lat", geo_col),
     "country_grid"
   )
 }
@@ -1115,7 +1169,7 @@ build_gridded_landuse <- function(
   unit_keyed <- rlang::has_name(country_areas, "level_polity_code")
   keys <- c(
     "year",
-    "area_code",
+    "polity_code",
     if (unit_keyed) "level_polity_code",
     "item_prod_code"
   )
@@ -1123,17 +1177,10 @@ build_gridded_landuse <- function(
     return(country_areas)
   }
   values <- c("harvested_area_ha", "irrigated_area_ha")
-  if (unit_keyed) {
-    return(dplyr::summarise(
-      country_areas,
-      dplyr::across(dplyr::all_of(values), sum),
-      .by = c(year, area_code, level_polity_code, item_prod_code)
-    ))
-  }
   dplyr::summarise(
     country_areas,
     dplyr::across(dplyr::all_of(values), sum),
-    .by = c(year, area_code, item_prod_code)
+    .by = dplyr::all_of(keys)
   )
 }
 
@@ -1208,9 +1255,8 @@ build_gridded_landuse <- function(
     ))
   }
 
-  # Find which countries need redistribution
-  geo_key <- .spatial_geo_key(overloaded)
-  countries_to_fix <- unique(overloaded[[geo_key]])
+  # Find which polities need redistribution
+  countries_to_fix <- unique(overloaded$polity_code)
 
   fixed <- .redistribute_countries_dt(
     allocated_dt,
@@ -1229,7 +1275,7 @@ build_gridded_landuse <- function(
     .spatial_method_cols(allocated_dt)
   ))
   stable <- allocated_dt[
-    !(get(geo_key) %in% countries_to_fix),
+    !(polity_code %in% countries_to_fix),
     ..out_cols
   ]
 
@@ -1240,7 +1286,8 @@ build_gridded_landuse <- function(
   )
   breach <- .capacity_breach_all(out, capacity, capacity_join_cols)
   .warn_capacity_breach(
-    .capacity_cell_breach(out, capacity$in_force, capacity_join_cols)
+    .capacity_cell_breach(out, capacity$in_force, capacity_join_cols),
+    native = isTRUE(opts$native)
   )
   list(allocated = tibble::as_tibble(out), breach = breach)
 }
@@ -1278,6 +1325,7 @@ build_gridded_landuse <- function(
     # default further down (#223).
     mc_dt <- data.table::as.data.table(multicropping)
     base <- mc_dt[base, on = .(lon, lat)]
+    .check_multicropping_joined(base)
     base[is.na(mc_rainfed), mc_rainfed := 1]
     base[is.na(mc_irrigated), mc_irrigated := 1]
   }
@@ -1310,6 +1358,34 @@ build_gridded_landuse <- function(
   ]
 }
 
+# A supplied `multicropping` layer that joins no cropland cell (shifted grid,
+# or a year-keyed table lacking the current year) silently defaults every cell
+# to mc = 1 while national harvested area totals still conserve to the exact
+# hectare (whep#1034). Partial coverage still defaults uncovered cells to 1;
+# matching nothing at all is a key or year mismatch.
+.check_multicropping_joined <- function(base) {
+  if (nrow(base) == 0L) {
+    return(invisible(base))
+  }
+  joined <- tibble::tibble(
+    mc_joined = as.numeric(
+      !is.na(base$mc_rainfed) | !is.na(base$mc_irrigated)
+    )
+  )
+  check_inputs_supplied(
+    joined,
+    c(multicropping = "mc_joined"),
+    details = c(
+      i = "No {.arg multicropping} cell shares a {.field lon} and
+           {.field lat} with the cropland grid (or covers this year).",
+      i = "Key {.arg multicropping} on the 0.5-degree cell centres of
+           {.arg country_grid}, or pass {.code multicropping = NULL} to cap
+           every cell at 1."
+    )
+  )
+  invisible(base)
+}
+
 #' The unit's own implied multi-cropping factor (decision T31(g)).
 #'
 #' A unit's whole allocated harvested area over the same physical cropland
@@ -1328,7 +1404,7 @@ build_gridded_landuse <- function(
   ) {
     return(NULL)
   }
-  unit_cols <- c("area_code", "level_polity_code")
+  unit_cols <- c("polity_code", "level_polity_code")
   land <- base[,
     list(
       unit_rf_land = sum((cropland_ha - irrigated_ha) * cell_area_frac),
@@ -1468,15 +1544,19 @@ build_gridded_landuse <- function(
 #' the level-0 two-country fixture) without anything having decided that it
 #' should.
 #' @noRd
-.warn_capacity_breach <- function(breach) {
+.warn_capacity_breach <- function(breach, native = TRUE) {
   if (nrow(breach) == 0L) {
     return(invisible(NULL))
   }
   excess <- sum(breach$rf_over, na.rm = TRUE) +
     sum(breach$ir_over, na.rm = TRUE)
   worst <- max(c(breach$rf_over, breach$ir_over), na.rm = TRUE)
-  geo_key <- .spatial_geo_key(breach)
-  codes <- sort(unique(breach[[geo_key]]))
+  geo_label <- if (isTRUE(native)) "polity_code" else "area_code"
+  codes <- if (isTRUE(native)) {
+    sort(unique(breach$polity_code))
+  } else {
+    sort(unique(as.integer(breach$polity_code)))
+  }
   grain <- if (
     rlang::has_name(breach, "level_polity_code") &&
       any(!is.na(breach$level_polity_code))
@@ -1488,7 +1568,7 @@ build_gridded_landuse <- function(
   cli::cli_warn(c(
     "{nrow(breach)} polycell{?s} hold more harvested area than their capacity;
      {round(excess)} ha over, worst {round(worst)} ha.",
-    "x" = "{length(codes)} {.field {geo_key}}{cli::qty(length(codes))}{?s}: {.val {codes}}.",
+    "x" = "{length(codes)} {.field {geo_label}}{cli::qty(length(codes))}{?s}: {.val {codes}}.",
     i = "The {grain} total was preserved and the per-cell ceiling gave way."
   ))
 }
@@ -1521,25 +1601,17 @@ build_gridded_landuse <- function(
     .spatial_method_cols(allocated)
   ))
 
-  geo_key <- .spatial_geo_key(allocated)
-  data.table::setindexv(allocated, geo_key)
-  data.table::setindexv(capacity, geo_key)
+  data.table::setindexv(allocated, "polity_code")
+  data.table::setindexv(capacity, "polity_code")
   data.table::setindexv(capacity, join_cols)
 
   fixed <- vector("list", length(countries))
   for (idx in seq_along(countries)) {
     country <- countries[[idx]]
-    work <- if (geo_key == "polity_code") {
+    work <- data.table::copy(
       allocated[.(country), on = "polity_code", nomatch = 0L]
-    } else {
-      allocated[.(country), on = "area_code", nomatch = 0L]
-    }
-    work <- data.table::copy(work)
-    capacity_country <- if (geo_key == "polity_code") {
-      capacity[.(country), on = "polity_code", nomatch = 0L]
-    } else {
-      capacity[.(country), on = "area_code", nomatch = 0L]
-    }
+    )
+    capacity_country <- capacity[.(country), on = "polity_code", nomatch = 0L]
     work[
       capacity_country,
       `:=`(
@@ -1570,7 +1642,7 @@ build_gridded_landuse <- function(
   tolerance <- 1e-4
   max_iterations <- opts$max_iterations
   cell_cols <- .compartment_cell_cols(work)
-  target_cols <- setdiff(opts$alloc_cols, .spatial_geo_key(work))
+  target_cols <- setdiff(opts$alloc_cols, c("polity_code", "area_code"))
 
   work[, .cell_group := .GRP, by = cell_cols]
   work[, .crop_group := .GRP, by = target_cols]
@@ -1590,122 +1662,258 @@ build_gridded_landuse <- function(
     keyby = .crop_group
   ]
 
-  cell_group <- work$.cell_group
-  crop_group <- work$.crop_group
-  rf_capacity <- cell_capacity$rf_capacity
-  ir_capacity <- cell_capacity$ir_capacity
-  rf_capacity[is.na(rf_capacity)] <- Inf
-  ir_capacity[is.na(ir_capacity)] <- Inf
-  target_rf <- per_crop_target$target_rf
-  target_ir <- per_crop_target$target_ir
-  rainfed_vec <- work$rainfed_ha
-  irrigated_vec <- work$irrigated_ha
-  n_cells <- length(rf_capacity)
-  n_crops <- length(target_rf)
+  ctx <- .redistribute_setup(work, cell_capacity, per_crop_target)
+  rainfed_vec <- as.numeric(work$rainfed_ha)
+  irrigated_vec <- as.numeric(work$irrigated_ha)
+  rf_dirty <- TRUE
+  ir_dirty <- TRUE
+  total_rf <- numeric(ctx$n_cells)
+  total_ir <- numeric(ctx$n_cells)
+  rf_diff <- numeric(ctx$n_cells)
+  ir_diff <- numeric(ctx$n_cells)
 
   for (iter in seq_len(max_iterations)) {
     # Judge convergence on the target-preserving allocation that is returned.
     # Testing the temporarily clipped totals can stop at a feasible-looking
     # deficit, then reintroduce a large breach in the final target restoration.
-    rainfed_vec <- .restore_crop_targets(rainfed_vec, crop_group, target_rf)
-    irrigated_vec <- .restore_crop_targets(irrigated_vec, crop_group, target_ir)
-    total_rf <- .sum_by_group(cell_group, rainfed_vec, n_cells)
-    total_ir <- .sum_by_group(cell_group, irrigated_vec, n_cells)
-    rf_excess <- pmax(total_rf - rf_capacity, 0)
-    ir_excess <- pmax(total_ir - ir_capacity, 0)
-
-    max_excess <- max(
-      max(rf_excess, na.rm = TRUE),
-      max(ir_excess, na.rm = TRUE),
-      na.rm = TRUE
-    )
-    if (!is.finite(max_excess)) {
-      max_excess <- 0
+    if (rf_dirty) {
+      rainfed_vec <- .restore_targets_mat(
+        rainfed_vec,
+        ctx$target_rf,
+        ctx,
+        ctx$has_na_rf
+      )
+      total_rf <- .sum_by_matrix(
+        ctx$cell_mat,
+        rainfed_vec,
+        ctx$cp_fn,
+        ctx$has_na_rf
+      )
+      rf_diff <- total_rf - ctx$rf_capacity
+      rf_dirty <- FALSE
+    }
+    if (ir_dirty) {
+      irrigated_vec <- .restore_targets_mat(
+        irrigated_vec,
+        ctx$target_ir,
+        ctx,
+        ctx$has_na_ir
+      )
+      total_ir <- .sum_by_matrix(
+        ctx$cell_mat,
+        irrigated_vec,
+        ctx$cp_fn,
+        ctx$has_na_ir
+      )
+      ir_diff <- total_ir - ctx$ir_capacity
+      ir_dirty <- FALSE
     }
 
+    max_excess <- .max_positive_diff(rf_diff, ir_diff)
     if (max_excess <= tolerance) {
       break
     }
 
-    pass_target_ir <- .sum_by_group(crop_group, irrigated_vec, n_crops)
-    over_ir <- ir_excess > 0 & total_ir > 0
+    over_ir <- ir_diff > 0 & total_ir > 0
     if (any(over_ir, na.rm = TRUE)) {
-      ir_scale <- rep(1, n_cells)
-      ir_scale[over_ir] <- ir_capacity[over_ir] / total_ir[over_ir]
-      irrigated_vec <- irrigated_vec * ir_scale[cell_group]
-    }
-
-    current_ir <- .sum_by_group(
-      crop_group,
-      irrigated_vec,
-      n_crops
-    )
-    increment_ir <- numeric(n_crops)
-    grow_ir <- current_ir > 0 & pass_target_ir > 0
-    increment_ir[grow_ir] <- (pass_target_ir[grow_ir] - current_ir[grow_ir]) /
-      current_ir[grow_ir]
-    ir_idx <- which(
-      !over_ir[cell_group] &
-        increment_ir[crop_group] != 0 &
-        ir_capacity[cell_group] > 0 &
-        is.finite(ir_capacity[cell_group])
-    )
-    if (length(ir_idx) > 0L) {
-      # logit(1) = Inf and logistic(Inf) = 1: a full cell is valid.
-      # Clipping below 1 imposes a deficit that target restoration amplifies.
-      frac <- pmax(
-        pmin(irrigated_vec[ir_idx] / ir_capacity[cell_group[ir_idx]], 1),
-        1e-6
+      irrigated_vec <- .redistribute_regime(
+        irrigated_vec,
+        list(
+          capacity = ctx$ir_capacity,
+          total = total_ir,
+          over = over_ir,
+          cand = ctx$ir_cand,
+          has_na = ctx$has_na_ir
+        ),
+        ctx
       )
-      irrigated_vec[ir_idx] <- .logistic(
-        .logit(frac) + increment_ir[crop_group[ir_idx]]
-      ) *
-        ir_capacity[cell_group[ir_idx]]
+      ir_dirty <- TRUE
     }
 
-    pass_target_rf <- .sum_by_group(crop_group, rainfed_vec, n_crops)
-    over_rf <- rf_excess > 0 & total_rf > 0
+    over_rf <- rf_diff > 0 & total_rf > 0
     if (any(over_rf, na.rm = TRUE)) {
-      rf_scale <- rep(1, n_cells)
-      rf_scale[over_rf] <- rf_capacity[over_rf] / total_rf[over_rf]
-      rainfed_vec <- rainfed_vec * rf_scale[cell_group]
-    }
-
-    current_rf <- .sum_by_group(
-      crop_group,
-      rainfed_vec,
-      n_crops
-    )
-    increment_rf <- numeric(n_crops)
-    grow_rf <- current_rf > 0 & pass_target_rf > 0
-    increment_rf[grow_rf] <- (pass_target_rf[grow_rf] - current_rf[grow_rf]) /
-      current_rf[grow_rf]
-    rf_idx <- which(
-      !over_rf[cell_group] &
-        increment_rf[crop_group] != 0 &
-        rf_capacity[cell_group] > 0 &
-        is.finite(rf_capacity[cell_group])
-    )
-    if (length(rf_idx) > 0L) {
-      frac <- pmax(
-        pmin(rainfed_vec[rf_idx] / rf_capacity[cell_group[rf_idx]], 1),
-        1e-6
+      rainfed_vec <- .redistribute_regime(
+        rainfed_vec,
+        list(
+          capacity = ctx$rf_capacity,
+          total = total_rf,
+          over = over_rf,
+          cand = ctx$rf_cand,
+          has_na = ctx$has_na_rf
+        ),
+        ctx
       )
-      rainfed_vec[rf_idx] <- .logistic(
-        .logit(frac) + increment_rf[crop_group[rf_idx]]
-      ) *
-        rf_capacity[cell_group[rf_idx]]
+      rf_dirty <- TRUE
     }
   }
 
+  if (rf_dirty) {
+    rainfed_vec <- .restore_targets_mat(
+      rainfed_vec,
+      ctx$target_rf,
+      ctx,
+      ctx$has_na_rf
+    )
+  }
+  if (ir_dirty) {
+    irrigated_vec <- .restore_targets_mat(
+      irrigated_vec,
+      ctx$target_ir,
+      ctx,
+      ctx$has_na_ir
+    )
+  }
+
   work[, `:=`(
-    rainfed_ha = .restore_crop_targets(rainfed_vec, crop_group, target_rf),
-    irrigated_ha = .restore_crop_targets(irrigated_vec, crop_group, target_ir),
+    rainfed_ha = rainfed_vec,
+    irrigated_ha = irrigated_vec,
     .cell_group = NULL,
     .crop_group = NULL
   )]
 
   work
+}
+
+.redistribute_setup <- function(work, cell_capacity, per_crop_target) {
+  cell_group <- as.integer(work$.cell_group)
+  crop_group <- as.integer(work$.crop_group)
+  rf_capacity <- as.numeric(cell_capacity$rf_capacity)
+  ir_capacity <- as.numeric(cell_capacity$ir_capacity)
+  rf_capacity[is.na(rf_capacity)] <- Inf
+  ir_capacity[is.na(ir_capacity)] <- Inf
+  target_rf <- as.numeric(per_crop_target$target_rf)
+  target_ir <- as.numeric(per_crop_target$target_ir)
+  n_cells <- length(rf_capacity)
+  n_crops <- length(target_rf)
+  n_rows <- length(cell_group)
+
+  list(
+    cell_group = cell_group,
+    crop_group = crop_group,
+    rf_capacity = rf_capacity,
+    ir_capacity = ir_capacity,
+    target_rf = target_rf,
+    target_ir = target_ir,
+    n_cells = n_cells,
+    n_crops = n_crops,
+    n_rows = n_rows,
+    cell_mat = .build_group_sum_matrix(cell_group, n_cells),
+    crop_mat = .build_group_sum_matrix(crop_group, n_crops),
+    cp_fn = methods::selectMethod(
+      Matrix::crossprod,
+      c("dgCMatrix", "numeric")
+    ),
+    rf_cand = .redistribute_cand(rf_capacity, cell_group, crop_group),
+    ir_cand = .redistribute_cand(ir_capacity, cell_group, crop_group),
+    has_na_rf = anyNA(work$rainfed_ha),
+    has_na_ir = anyNA(work$irrigated_ha)
+  )
+}
+
+.redistribute_cand <- function(capacity, cell_group, crop_group) {
+  valid_cell <- capacity > 0 & is.finite(capacity)
+  idx <- which(valid_cell[cell_group])
+  all_rows <- length(idx) == length(cell_group)
+  cand_cell <- if (all_rows) cell_group else cell_group[idx]
+  cand_crop <- if (all_rows) crop_group else crop_group[idx]
+  list(
+    idx = idx,
+    all_rows = all_rows,
+    cell = cand_cell,
+    crop = cand_crop,
+    cap = capacity[cand_cell]
+  )
+}
+
+.redistribute_regime <- function(values, regime, ctx) {
+  pass_target <- .sum_by_matrix(ctx$crop_mat, values, ctx$cp_fn, regime$has_na)
+  scale <- rep.int(1, ctx$n_cells)
+  over <- regime$over
+  scale[over] <- regime$capacity[over] / regime$total[over]
+  values <- values * scale[ctx$cell_group]
+
+  cand <- regime$cand
+  if (length(cand$idx) == 0L) {
+    return(values)
+  }
+
+  current <- .sum_by_matrix(ctx$crop_mat, values, ctx$cp_fn, regime$has_na)
+  increment <- numeric(ctx$n_crops)
+  grow <- current > 0 & pass_target > 0
+  increment[grow] <- (pass_target[grow] - current[grow]) / current[grow]
+  nz_inc <- increment != 0
+  if (!any(nz_inc)) {
+    return(values)
+  }
+
+  not_over <- !over
+  mask <- if (all(nz_inc)) {
+    not_over[cand$cell]
+  } else {
+    not_over[cand$cell] & nz_inc[cand$crop]
+  }
+  sel <- which(mask)
+  if (length(sel) == 0L) {
+    return(values)
+  }
+
+  row_idx <- if (cand$all_rows) sel else cand$idx[sel]
+  cap_sel <- cand$cap[sel]
+  frac <- values[row_idx] / cap_sel
+  if (regime$has_na) {
+    frac <- pmax.int(pmin.int(frac, 1), 1e-6)
+  } else {
+    frac[frac > 1] <- 1
+    frac[frac < 1e-6] <- 1e-6
+  }
+  values[row_idx] <- .logistic(.logit(frac) + increment[cand$crop[sel]]) *
+    cap_sel
+  values
+}
+
+.max_positive_diff <- function(rf_diff, ir_diff) {
+  max_rf <- if (length(rf_diff) > 0L) max(rf_diff, na.rm = TRUE) else 0
+  max_ir <- if (length(ir_diff) > 0L) max(ir_diff, na.rm = TRUE) else 0
+  if (!is.finite(max_rf) || max_rf < 0) {
+    max_rf <- 0
+  }
+  if (!is.finite(max_ir) || max_ir < 0) {
+    max_ir <- 0
+  }
+  max(max_rf, max_ir)
+}
+
+.build_group_sum_matrix <- function(group, n_groups) {
+  Matrix::sparseMatrix(
+    i = seq_along(group),
+    j = as.integer(group),
+    x = rep.int(1, length(group)),
+    dims = c(length(group), as.integer(n_groups))
+  )
+}
+
+.sum_by_matrix <- function(mat, weights, cp_fn, may_have_na = TRUE) {
+  if (may_have_na && anyNA(weights)) {
+    weights[is.na(weights)] <- 0
+  }
+  if (length(weights) == 0L) {
+    return(numeric(ncol(mat)))
+  }
+  cp_fn(mat, weights)@x
+}
+
+.restore_targets_mat <- function(values, target, ctx, may_have_na = TRUE) {
+  current <- .sum_by_matrix(ctx$crop_mat, values, ctx$cp_fn, may_have_na)
+  positive <- current > 0 & target > 0
+  if (!any(positive)) {
+    return(values)
+  }
+  scale <- rep.int(1, ctx$n_crops)
+  scale[positive] <- target[positive] / current[positive]
+  if (all(scale == 1)) {
+    return(values)
+  }
+  values * scale[ctx$crop_group]
 }
 
 .restore_crop_targets <- function(values, group, target) {
@@ -1722,10 +1930,11 @@ build_gridded_landuse <- function(
   if (anyNA(weights)) {
     weights[is.na(weights)] <- 0
   }
-  summed <- rowsum(weights, group, reorder = FALSE)
-  out <- numeric(n_groups)
-  out[as.integer(rownames(summed))] <- as.numeric(summed[, 1L])
-  out
+  if (length(weights) == 0L) {
+    return(numeric(n_groups))
+  }
+  mat <- .build_group_sum_matrix(group, n_groups)
+  Matrix::crossprod(mat, as.numeric(weights))@x
 }
 
 #' Logit transformation.
@@ -1780,24 +1989,16 @@ build_gridded_landuse <- function(
 #' otherwise be dropped silently, leaking its national total. Detect these
 #' and warn with the count, leaked area, and identities.
 #' @noRd
-.warn_unallocated_crops <- function(dat, yr, alloc_cols) {
+.warn_unallocated_crops <- function(dat, yr, alloc_cols, native = TRUE) {
   # Both grains written out, for the reason `.spatialize_year()` gives where
   # it forms the same key.
-  leaked <- if (.spatial_geo_key(dat) == "polity_code") {
+  leaked <- if ("level_polity_code" %in% alloc_cols) {
     dat[,
       list(
         national_area = harvested_area_ha[1L],
         allocated = sum(allocated_rf + allocated_ir, na.rm = TRUE)
       ),
-      by = .(polity_code, item_prod_code)
-    ]
-  } else if ("level_polity_code" %in% alloc_cols) {
-    dat[,
-      list(
-        national_area = harvested_area_ha[1L],
-        allocated = sum(allocated_rf + allocated_ir, na.rm = TRUE)
-      ),
-      by = .(area_code, level_polity_code, item_prod_code)
+      by = .(polity_code, level_polity_code, item_prod_code)
     ]
   } else {
     dat[,
@@ -1805,17 +2006,19 @@ build_gridded_landuse <- function(
         national_area = harvested_area_ha[1L],
         allocated = sum(allocated_rf + allocated_ir, na.rm = TRUE)
       ),
-      by = .(area_code, item_prod_code)
+      by = .(polity_code, item_prod_code)
     ]
   }
   leaked <- leaked[national_area > 0 & allocated <= 0]
   if (nrow(leaked) == 0L) {
     return(invisible(NULL))
   }
-  # `codes` is integer, so the plural marker must follow an explicit scalar
-  # count: cli's make_quantity() errors on a numeric vector of length > 1.
-  geo_key <- .spatial_geo_key(leaked)
-  codes <- sort(unique(leaked[[geo_key]]))
+  geo_label <- if (isTRUE(native)) "polity_code" else "area_code"
+  codes <- if (isTRUE(native)) {
+    sort(unique(leaked$polity_code))
+  } else {
+    sort(unique(as.integer(leaked$polity_code)))
+  }
   grain <- if ("level_polity_code" %in% alloc_cols) {
     "(country, unit, crop)"
   } else {
@@ -1830,7 +2033,7 @@ build_gridded_landuse <- function(
     "{nrow(leaked)} {grain} {cli::qty(nrow(leaked))}pair{?s} in year {yr} \\
      have national harvested area but no allocatable grid cell; \\
      {round(sum(leaked$national_area))} ha dropped:",
-    "x" = "{length(codes)} {.field {geo_key}}{cli::qty(length(codes))}{?s}: {.val {codes}}."
+    "x" = "{length(codes)} {.field {geo_label}}{cli::qty(length(codes))}{?s}: {.val {codes}}."
   ))
 }
 
@@ -2001,7 +2204,7 @@ build_gridded_landuse <- function(
 # is a sum of non-negative terms, exactly zero only if every term is zero, so
 # `> 0` is a sound test on that shape -- it is a sum, not a difference.
 .country_mean_yield <- function(cell_yields) {
-  needed <- c("area_code", "item_prod_code", "yield_t_ha", "harvest_fraction")
+  needed <- c("polity_code", "item_prod_code", "yield_t_ha", "harvest_fraction")
   absent_cols <- needed[!rlang::has_name(cell_yields, needed)]
   if (length(absent_cols) > 0L) {
     cli::cli_abort(
@@ -2016,7 +2219,7 @@ build_gridded_landuse <- function(
       weight_total = sum(.data$weight, na.rm = TRUE),
       weighted_yield = sum(.data$yield_t_ha * .data$weight, na.rm = TRUE),
       unweighted_yield = mean(.data$yield_t_ha, na.rm = TRUE),
-      .by = c("area_code", "item_prod_code")
+      .by = c("polity_code", "item_prod_code")
     ) |>
     dplyr::mutate(
       country_mean = dplyr::if_else(
@@ -2025,7 +2228,7 @@ build_gridded_landuse <- function(
         .data$unweighted_yield
       )
     ) |>
-    dplyr::select("area_code", "item_prod_code", "country_mean") |>
+    dplyr::select("polity_code", "item_prod_code", "country_mean") |>
     dplyr::filter(.data$country_mean > 0)
 }
 

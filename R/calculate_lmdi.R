@@ -635,35 +635,55 @@ calculate_lmdi <- function(
       },
       .groups = "drop"
     )
-  for (row_idx in seq_len(nrow(closure_summary))) {
-    add_diff <- closure_summary$target_add[row_idx] -
-      closure_summary$sum_factors_add[row_idx]
-    if (!is.na(add_diff) && abs(add_diff) > tolerance_add) {
-      context <- paste(
-        closure_summary[row_idx, closure_group_cols, drop = TRUE],
-        collapse = ", "
-      )
-      cli::cli_warn(
-        "[{context}] Additive contributions differ from target change by {round(add_diff, 4)}"
-      )
-    }
-    target_mult_val <- closure_summary$target_mult[row_idx]
-    prod_mult_val <- closure_summary$prod_factors_mult[row_idx]
-    if (
-      !is.na(target_mult_val) && !is.na(prod_mult_val) && prod_mult_val != 0
-    ) {
-      mult_diff <- abs(target_mult_val / prod_mult_val - 1)
-      if (mult_diff > tolerance_mult) {
-        context <- paste(
-          closure_summary[row_idx, closure_group_cols, drop = TRUE],
-          collapse = ", "
-        )
-        cli::cli_warn(
-          "[{context}] Multiplicative contributions differ from target ratio by {round(mult_diff, 4)}"
-        )
-      }
-    }
+  .lmdi_warn_closure_gaps(
+    closure_summary,
+    closure_group_cols,
+    tolerance_add,
+    tolerance_mult
+  )
+}
+
+.lmdi_warn_closure_gaps <- function(
+  closure_summary,
+  closure_group_cols,
+  tolerance_add,
+  tolerance_mult
+) {
+  n_rows <- nrow(closure_summary)
+  if (n_rows == 0L) {
+    return(invisible(NULL))
   }
+  add_diff <- closure_summary$target_add - closure_summary$sum_factors_add
+  bad_add <- !is.na(add_diff) & abs(add_diff) > tolerance_add
+
+  tm <- closure_summary$target_mult
+  pm <- closure_summary$prod_factors_mult
+  valid_mult <- !is.na(tm) & !is.na(pm) & pm != 0
+  mult_diff <- rep(NA_real_, n_rows)
+  mult_diff[valid_mult] <- abs(tm[valid_mult] / pm[valid_mult] - 1)
+  bad_mult <- valid_mult & mult_diff > tolerance_mult
+
+  bad_rows <- which(bad_add | bad_mult)
+  if (length(bad_rows) == 0L) {
+    return(invisible(NULL))
+  }
+  purrr::walk(bad_rows, function(row_idx) {
+    context <- paste(
+      closure_summary[row_idx, closure_group_cols, drop = TRUE],
+      collapse = ", "
+    )
+    if (bad_add[row_idx]) {
+      cli::cli_warn(
+        "[{context}] Additive contributions differ from target change by {round(add_diff[row_idx], 4)}"
+      )
+    }
+    if (bad_mult[row_idx]) {
+      cli::cli_warn(
+        "[{context}] Multiplicative contributions differ from target ratio by {round(mult_diff[row_idx], 4)}"
+      )
+    }
+  })
+  invisible(NULL)
 }
 
 
@@ -1130,6 +1150,53 @@ calculate_lmdi <- function(
       period_totals
     ))
   }
+  group_vars <- group_info$group_vars
+  if (
+    !is.null(group_vars) &&
+      (anyNA(period_data$d0[group_vars]) ||
+        anyNA(period_data$d_final[group_vars]))
+  ) {
+    return(.lmdi_contribs_small_na(
+      period_data,
+      group_info,
+      identity_info,
+      period_totals
+    ))
+  }
+
+  panel_dt <- .lmdi_period_to_panel(period_data, group_vars, identity_info)
+  ap_tbl <- tibble::new_tibble(
+    list(.aid = 1L, .t0 = 1L, .tf = 2L),
+    nrow = 1L
+  )
+  specs <- lapply(identity_info$factors, .lmdi_factor_spec)
+  aggs <- .lmdi_aggregate_all_levels(
+    panel_dt,
+    group_vars,
+    identity_info$target_var,
+    specs,
+    is_limit = FALSE
+  )
+  work <- .lmdi_build_work_table(panel_dt, ap_tbl, group_vars)
+  evaluated <- .lmdi_eval_small_vec(
+    work,
+    aggs,
+    group_vars,
+    identity_info$target_var,
+    specs,
+    n_ap = 1L,
+    y0_total = period_totals$y0_total,
+    y_final_total = period_totals$y_final_total
+  )
+  .lmdi_contribs_list(evaluated$add[1L, ], evaluated$mult[1L, ])
+}
+
+.lmdi_contribs_small_na <- function(
+  period_data,
+  group_info,
+  identity_info,
+  period_totals
+) {
   d0 <- period_data$d0
   d_final <- period_data$d_final
   groups <- group_info$groups
@@ -1137,12 +1204,10 @@ calculate_lmdi <- function(
   group_vars <- group_info$group_vars
   target_var <- identity_info$target_var
   factors <- identity_info$factors
-
-  period_contribs_add <- rep(0, length(factors))
-  period_contribs_mult_log <- rep(0, length(factors))
+  n_factors <- length(factors)
   l_total <- .log_mean(period_totals$y_final_total, period_totals$y0_total)
 
-  for (g in seq_len(nrow(groups))) {
+  per_group <- purrr::map(seq_len(nrow(groups)), function(g) {
     group_vals <- if (!is.null(group_vars)) {
       as.list(groups[g, , drop = FALSE])
     } else {
@@ -1153,9 +1218,8 @@ calculate_lmdi <- function(
     y0 <- sum(d0g[[target_var]], na.rm = TRUE)
     y_final <- sum(d_final_g[[target_var]], na.rm = TRUE)
     if (y0 == 0 || y_final == 0) {
-      next
+      return(NULL)
     }
-
     f0 <- purrr::map_dbl(
       factors,
       ~ as.numeric(.eval_factor(d0, .x, group_vals))
@@ -1164,26 +1228,35 @@ calculate_lmdi <- function(
       factors,
       ~ as.numeric(.eval_factor(d_final, .x, group_vals))
     )
-    if (any(is.na(f0)) || any(is.na(f_final))) {
-      next
+    if (anyNA(f0) || anyNA(f_final)) {
+      return(NULL)
     }
-
     l_val <- .log_mean(y_final, y0)
     valid <- f0 > 0 & f_final > 0
     log_ratios <- ifelse(valid, log(f_final / f0), 0)
-    period_contribs_add <- period_contribs_add + l_val * log_ratios
-    if (l_total != 0) {
-      weight <- l_val / l_total
-      period_contribs_mult_log <- period_contribs_mult_log + weight * log_ratios
-    }
-  }
+    list(
+      add = l_val * log_ratios,
+      mult_log = if (l_total != 0) {
+        (l_val / l_total) * log_ratios
+      } else {
+        rep(0, n_factors)
+      }
+    )
+  }) |>
+    purrr::compact()
 
-  period_contribs_mult <- if (l_total == 0) {
-    rep(1, length(factors))
-  } else {
-    exp(period_contribs_mult_log)
-  }
-  .lmdi_contribs_list(period_contribs_add, period_contribs_mult)
+  add <- purrr::reduce(
+    purrr::map(per_group, "add"),
+    `+`,
+    .init = rep(0, n_factors)
+  )
+  mult_log <- purrr::reduce(
+    purrr::map(per_group, "mult_log"),
+    `+`,
+    .init = rep(0, n_factors)
+  )
+  mult <- if (l_total == 0) rep(1, n_factors) else exp(mult_log)
+  .lmdi_contribs_list(add, mult)
 }
 
 .lmdi_contribs_list <- function(add, mult) {
@@ -1206,37 +1279,74 @@ calculate_lmdi <- function(
   identity_info,
   period_totals
 ) {
-  groups <- group_info$groups
-  factors <- identity_info$factors
-  per_group <- purrr::map(seq_len(nrow(groups)), \(g) {
-    group_vals <- if (!is.null(group_info$group_vars)) {
-      as.list(groups[g, , drop = FALSE])
+  group_vars <- group_info$group_vars
+  if (
+    !is.null(group_vars) &&
+      (anyNA(period_data$d0[group_vars]) ||
+        anyNA(period_data$d_final[group_vars]))
+  ) {
+    groups <- group_info$groups
+    factors <- identity_info$factors
+    per_group <- purrr::map(seq_len(nrow(groups)), \(g) {
+      group_vals <- as.list(groups[g, , drop = FALSE])
+      .lmdi_group_limit(period_data, group_info, identity_info, group_vals)
+    }) |>
+      purrr::compact()
+    add <- purrr::reduce(per_group, `+`, .init = rep(0, length(factors)))
+    .lmdi_warn_nonfinite_limit(add, period_data$t0, period_data$t_final)
+    y0 <- period_totals$y0_total
+    y_final <- period_totals$y_final_total
+    mult <- if (y0 > 0 && y_final > 0) {
+      exp(add / .log_mean(y_final, y0))
     } else {
-      list()
+      rep(NA_real_, length(factors))
     }
-    .lmdi_group_limit(period_data, group_info, identity_info, group_vals)
-  }) |>
-    purrr::compact()
-  add <- purrr::reduce(per_group, `+`, .init = rep(0, length(factors)))
-  if (anyNA(add)) {
-    cli::cli_warn(c(
-      "LMDI period {period_data$t0}-{period_data$t_final}: the zero-value
-       limit has no finite value for at least one sub-category.",
-      "i" = "Either a factor goes to zero while another goes to infinity
-             (a positive numerator over a zero denominator, e.g. emissions
-             with no activity), or the target reaches or leaves zero while
-             no factor does, so the data break the identity.",
-      "i" = "Affected contributions are {.val {NA}}."
-    ))
+    return(.lmdi_contribs_list(add, mult))
   }
-  y0 <- period_totals$y0_total
-  y_final <- period_totals$y_final_total
-  mult <- if (y0 > 0 && y_final > 0) {
-    exp(add / .log_mean(y_final, y0))
-  } else {
-    rep(NA_real_, length(factors))
+
+  panel_dt <- .lmdi_period_to_panel(period_data, group_vars, identity_info)
+  ap_tbl <- tibble::new_tibble(
+    list(.aid = 1L, .t0 = 1L, .tf = 2L),
+    nrow = 1L
+  )
+  specs <- lapply(identity_info$factors, .lmdi_factor_spec)
+  aggs <- .lmdi_aggregate_all_levels(
+    panel_dt,
+    group_vars,
+    identity_info$target_var,
+    specs,
+    is_limit = TRUE
+  )
+  work <- .lmdi_build_work_table(panel_dt, ap_tbl, group_vars)
+  evaluated <- .lmdi_eval_limit_vec(
+    work,
+    aggs,
+    group_vars,
+    identity_info$target_var,
+    specs,
+    n_ap = 1L,
+    y0_total = period_totals$y0_total,
+    y_final_total = period_totals$y_final_total,
+    t0_vals = period_data$t0,
+    tf_vals = period_data$t_final
+  )
+  .lmdi_contribs_list(evaluated$add[1L, ], evaluated$mult[1L, ])
+}
+
+.lmdi_warn_nonfinite_limit <- function(add_vec, t0, t_final) {
+  if (!anyNA(add_vec)) {
+    return(invisible(NULL))
   }
-  .lmdi_contribs_list(add, mult)
+  cli::cli_warn(c(
+    "LMDI period {t0}-{t_final}: the zero-value
+     limit has no finite value for at least one sub-category.",
+    "i" = "Either a factor goes to zero while another goes to infinity
+           (a positive numerator over a zero denominator, e.g. emissions
+           with no activity), or the target reaches or leaves zero while
+           no factor does, so the data break the identity.",
+    "i" = "Affected contributions are {.val {NA}}."
+  ))
+  invisible(NULL)
 }
 
 .lmdi_group_limit <- function(
@@ -1426,10 +1536,15 @@ calculate_lmdi <- function(
   )
 
   if (length(analysis_cols) > 0) {
-    purrr::walk(analysis_cols, function(nm) {
-      factor_rows[[nm]] <<- analysis_values[[nm]]
-      target_row[[nm]] <<- analysis_values[[nm]]
-    })
+    extra_cols <- stats::setNames(
+      lapply(analysis_cols, \(nm) analysis_values[[nm]]),
+      analysis_cols
+    )
+    factor_rows <- dplyr::bind_cols(
+      factor_rows,
+      tibble::as_tibble(lapply(extra_cols, rep, times = nrow(factor_rows)))
+    )
+    target_row <- dplyr::bind_cols(target_row, tibble::as_tibble(extra_cols))
   }
 
   dplyr::bind_rows(factor_rows, target_row)
@@ -1457,17 +1572,132 @@ calculate_lmdi <- function(
   identity_info,
   analysis_cols
 ) {
+  if (nrow(data) == 0L || nrow(periods) == 0L) {
+    return(list(results = list()))
+  }
+  if (!is.null(group_vars) && anyNA(data[group_vars])) {
+    return(.lmdi_process_groups_na(
+      data,
+      periods,
+      {{ time_var }},
+      group_vars,
+      identity_info,
+      analysis_cols
+    ))
+  }
+
+  time_var_str <- rlang::as_name(rlang::enquo(time_var))
+  specs <- lapply(identity_info$factors, .lmdi_factor_spec)
+  prep <- .lmdi_prepare_panel_ids(
+    data,
+    periods,
+    time_var_str,
+    group_vars,
+    identity_info,
+    specs,
+    analysis_cols
+  )
+  if (is.null(prep) || nrow(prep$ap_tbl) == 0L) {
+    return(list(results = list()))
+  }
+
+  is_limit <- identical(identity_info$zero_method, "limit")
+  aggs <- .lmdi_aggregate_all_levels(
+    prep$panel_dt,
+    group_vars,
+    identity_info$target_var,
+    specs,
+    is_limit = is_limit
+  )
+  tot_agg <- aggs[[".__all__"]]
+  t0_tot_idx <- vctrs::vec_match(
+    tibble::new_tibble(
+      list(.aid = prep$ap_tbl$.aid, .tid = prep$ap_tbl$.t0),
+      nrow = nrow(prep$ap_tbl)
+    ),
+    tot_agg$u_keys
+  )
+  tf_tot_idx <- vctrs::vec_match(
+    tibble::new_tibble(
+      list(.aid = prep$ap_tbl$.aid, .tid = prep$ap_tbl$.tf),
+      nrow = nrow(prep$ap_tbl)
+    ),
+    tot_agg$u_keys
+  )
+  t_col <- match(identity_info$target_var, tot_agg$vars)
+  y0_total <- tot_agg$raw_sum[t0_tot_idx, t_col]
+  y_final_total <- tot_agg$raw_sum[tf_tot_idx, t_col]
+
+  work <- .lmdi_build_work_table(prep$panel_dt, prep$ap_tbl, group_vars)
+  n_ap <- nrow(prep$ap_tbl)
+  t0_vals <- periods$t0[prep$ap_tbl$.pid]
+  tf_vals <- periods$t_t[prep$ap_tbl$.pid]
+
+  evaluated <- if (is_limit) {
+    .lmdi_eval_limit_vec(
+      work,
+      aggs,
+      group_vars,
+      identity_info$target_var,
+      specs,
+      n_ap = n_ap,
+      y0_total = y0_total,
+      y_final_total = y_final_total,
+      t0_vals = t0_vals,
+      tf_vals = tf_vals
+    )
+  } else {
+    .lmdi_eval_small_vec(
+      work,
+      aggs,
+      group_vars,
+      identity_info$target_var,
+      specs,
+      n_ap = n_ap,
+      y0_total = y0_total,
+      y_final_total = y_final_total
+    )
+  }
+
+  out <- .lmdi_build_all_results(
+    prep = prep,
+    periods = periods,
+    identity_info = identity_info,
+    analysis_cols = analysis_cols,
+    y0_total = y0_total,
+    y_final_total = y_final_total,
+    add_mat = evaluated$add,
+    mult_mat = evaluated$mult
+  )
+  .lmdi_check_closure_vec(
+    prep = prep,
+    periods = periods,
+    analysis_cols = analysis_cols,
+    y0_total = y0_total,
+    y_final_total = y_final_total,
+    add_mat = evaluated$add,
+    mult_mat = evaluated$mult,
+    tolerance_add = 1e-6,
+    tolerance_mult = 1e-6
+  )
+  list(results = list(out))
+}
+
+.lmdi_process_groups_na <- function(
+  data,
+  periods,
+  time_var,
+  group_vars,
+  identity_info,
+  analysis_cols
+) {
   analysis_groups <- if (length(analysis_cols) == 0) {
     tibble::tibble(.analysis_id = 1)
   } else {
     data |> dplyr::distinct(dplyr::across(dplyr::all_of(analysis_cols)))
   }
 
-  tolerance_add <- 1e-6
-  tolerance_mult <- 1e-6
-  results_all <- list()
-
-  for (idx in seq_len(nrow(analysis_groups))) {
+  results_all <- purrr::map(seq_len(nrow(analysis_groups)), function(idx) {
     subset_info <- .lmdi_get_analysis_subset(
       data,
       analysis_groups,
@@ -1475,39 +1705,772 @@ calculate_lmdi <- function(
       analysis_cols
     )
     if (is.null(subset_info)) {
-      next
+      return(NULL)
     }
-
     analysis_info <- list(cols = analysis_cols, values = subset_info$values)
     period_results <- purrr::map(
       seq_len(nrow(periods)),
-      ~ .lmdi_calc_period(
-        subset_info$data,
-        periods,
-        .x,
-        {{ time_var }},
-        group_vars,
-        identity_info,
-        analysis_info
-      )
+      \(p) {
+        .lmdi_calc_period(
+          subset_info$data,
+          periods,
+          p,
+          {{ time_var }},
+          group_vars,
+          identity_info,
+          analysis_info
+        )
+      }
     ) |>
       purrr::compact()
-
     if (length(period_results) == 0) {
-      next
+      return(NULL)
     }
-
     analysis_result <- dplyr::bind_rows(period_results)
-    .lmdi_closure_check(
-      analysis_result,
-      analysis_cols,
-      tolerance_add,
-      tolerance_mult
-    )
-    results_all[[length(results_all) + 1]] <- analysis_result
-  }
+    .lmdi_closure_check(analysis_result, analysis_cols, 1e-6, 1e-6)
+    analysis_result
+  }) |>
+    purrr::compact()
 
   list(results = results_all)
+}
+
+.lmdi_split_group <- function(index_str) {
+  if (is.null(index_str) || is.na(index_str) || !nzchar(index_str)) {
+    return(character(0))
+  }
+  sort(unique(stringr::str_split_1(index_str, "\\+")))
+}
+
+.lmdi_level_key <- function(cols) {
+  if (length(cols) == 0L) ".__all__" else paste(cols, collapse = "\r")
+}
+
+.lmdi_needed_vars <- function(target_var, specs) {
+  unique(c(
+    target_var,
+    vapply(specs, `[[`, character(1), "num_var"),
+    stats::na.omit(vapply(specs, `[[`, character(1), "den_var"))
+  ))
+}
+
+.lmdi_period_to_panel <- function(period_data, group_vars, identity_info) {
+  specs <- lapply(identity_info$factors, .lmdi_factor_spec)
+  vars <- .lmdi_needed_vars(identity_info$target_var, specs)
+  keep_cols <- unique(c(group_vars, vars))
+  n0 <- nrow(period_data$d0)
+  nf <- nrow(period_data$d_final)
+  cols <- c(
+    list(
+      .aid = rep.int(1L, n0 + nf),
+      .tid = c(rep.int(1L, n0), rep.int(2L, nf))
+    ),
+    stats::setNames(
+      lapply(keep_cols, function(nm) {
+        c(period_data$d0[[nm]], period_data$d_final[[nm]])
+      }),
+      keep_cols
+    )
+  )
+  tibble::new_tibble(cols, nrow = n0 + nf)
+}
+
+.lmdi_prepare_panel_ids <- function(
+  data,
+  periods,
+  time_var_str,
+  group_vars,
+  identity_info,
+  specs,
+  analysis_cols
+) {
+  keep_row <- purrr::reduce(
+    analysis_cols,
+    \(acc, nm) acc & !is.na(data[[nm]]),
+    .init = rep(TRUE, nrow(data))
+  )
+  needed_times <- unique(c(periods$t0, periods$t_t))
+  time_vec <- data[[time_var_str]]
+  use_chr <- is.factor(time_vec) ||
+    is.character(time_vec) ||
+    is.factor(needed_times) ||
+    is.character(needed_times)
+  if (use_chr) {
+    time_key <- as.character(time_vec)
+    need_key <- as.character(needed_times)
+    p_t0 <- match(as.character(periods$t0), need_key)
+    p_tf <- match(as.character(periods$t_t), need_key)
+  } else {
+    time_key <- time_vec
+    need_key <- needed_times
+    p_t0 <- match(periods$t0, need_key)
+    p_tf <- match(periods$t_t, need_key)
+  }
+
+  # Match distinct analysis groups in first-appearance order across full data
+  # (matching original `distinct(analysis_cols)` before period filtering).
+  if (length(analysis_cols) == 0L) {
+    aid_all <- rep.int(1L, nrow(data))
+    ag_tbl <- tibble::new_tibble(list(.aid = 1L), nrow = 1L)
+    n_ag <- 1L
+  } else {
+    non_na_idx <- which(keep_row)
+    if (length(non_na_idx) == 0L) {
+      return(NULL)
+    }
+    ag_raw <- data[non_na_idx, analysis_cols, drop = FALSE]
+    gid <- vctrs::vec_group_id(ag_raw)
+    n_ag <- attr(gid, "n")
+    ag_tbl <- ag_raw[!duplicated(gid), , drop = FALSE]
+    aid_all <- integer(nrow(data))
+    aid_all[non_na_idx] <- gid
+  }
+
+  tid_all <- match(time_key, need_key)
+  keep_row <- keep_row & !is.na(tid_all)
+  if (!any(keep_row)) {
+    return(NULL)
+  }
+
+  idx <- which(keep_row)
+  vars <- .lmdi_needed_vars(identity_info$target_var, specs)
+  keep_cols <- unique(c(group_vars, vars))
+  panel_cols <- c(
+    list(.aid = aid_all[idx], .tid = tid_all[idx]),
+    stats::setNames(lapply(keep_cols, \(nm) data[[nm]][idx]), keep_cols)
+  )
+  panel_dt <- tibble::new_tibble(panel_cols, nrow = length(idx))
+
+  n_per <- nrow(periods)
+  ap_aid <- rep(seq_len(n_ag), each = n_per)
+  ap_pid <- rep.int(seq_len(n_per), n_ag)
+  ap_t0 <- p_t0[ap_pid]
+  ap_tf <- p_tf[ap_pid]
+
+  n_ag_d <- as.numeric(n_ag)
+  present <- unique(panel_dt$.aid + n_ag_d * (panel_dt$.tid - 1L))
+  ok <- !is.na(ap_t0) &
+    !is.na(ap_tf) &
+    ((ap_aid + n_ag_d * (ap_t0 - 1L)) %in% present) &
+    ((ap_aid + n_ag_d * (ap_tf - 1L)) %in% present)
+
+  ap_tbl <- tibble::new_tibble(
+    list(
+      .aid = ap_aid[ok],
+      .pid = ap_pid[ok],
+      .t0 = ap_t0[ok],
+      .tf = ap_tf[ok]
+    ),
+    nrow = sum(ok)
+  )
+  list(panel_dt = panel_dt, ag_tbl = ag_tbl, ap_tbl = ap_tbl)
+}
+
+.lmdi_aggregate_all_levels <- function(
+  panel_dt,
+  group_vars,
+  target_var,
+  specs,
+  is_limit
+) {
+  target_cols <- if (is.null(group_vars)) {
+    character(0)
+  } else {
+    sort(unique(group_vars))
+  }
+  reqs <- c(
+    list(
+      list(cols = character(0), var = target_var),
+      list(cols = target_cols, var = target_var)
+    ),
+    unlist(
+      lapply(specs, .lmdi_spec_level_reqs),
+      recursive = FALSE
+    )
+  )
+  keys <- vapply(reqs, \(r) .lmdi_level_key(r$cols), character(1))
+  u_keys <- unique(keys)
+  stats::setNames(
+    lapply(u_keys, function(key) {
+      idx <- which(keys == key)
+      cols <- reqs[[idx[[1L]]]]$cols
+      vars <- unique(vapply(reqs[idx], `[[`, character(1), "var"))
+      .lmdi_agg_level(panel_dt, cols, vars, is_limit)
+    }),
+    u_keys
+  )
+}
+
+.lmdi_spec_level_reqs <- function(spec) {
+  out <- list(list(
+    cols = .lmdi_split_group(spec$num_group),
+    var = spec$num_var
+  ))
+  if (!is.na(spec$den_var)) {
+    out[[2L]] <- list(
+      cols = .lmdi_split_group(spec$den_group),
+      var = spec$den_var
+    )
+  }
+  out
+}
+
+.lmdi_agg_level <- function(panel_dt, cols, vars, is_limit) {
+  keys <- panel_dt[c(".aid", ".tid", cols)]
+  g <- vctrs::vec_group_id(keys)
+  n_g <- attr(g, "n")
+  u_keys <- keys[!duplicated(g), , drop = FALSE]
+
+  n_vars <- length(vars)
+  val_cols <- lapply(vars, function(nm) {
+    v <- as.numeric(panel_dt[[nm]])
+    if (is_limit) {
+      v[is.na(v)] <- 0
+    }
+    v
+  })
+  val_mat <- matrix(unlist(val_cols, use.names = FALSE), ncol = n_vars)
+
+  if (!is_limit) {
+    s_mat <- rowsum(val_mat, g, reorder = TRUE, na.rm = TRUE)
+    return(list(
+      u_keys = u_keys,
+      cols = cols,
+      vars = vars,
+      raw_sum = s_mat
+    ))
+  }
+
+  s_mat <- rowsum(val_mat, g, reorder = TRUE)
+  nz_mat <- rowsum(+(val_mat != 0), g, reorder = TRUE)
+  n_vec <- as.numeric(tabulate(g, nbins = n_g))
+  coef_mat <- matrix(NA_real_, nrow = n_g, ncol = n_vars)
+  pow_mat <- matrix(NA_real_, nrow = n_g, ncol = n_vars)
+  is_nz <- s_mat != 0
+  all_z <- !is_nz & (nz_mat == 0)
+  coef_mat[is_nz] <- s_mat[is_nz]
+  pow_mat[is_nz] <- 0
+  n_mat <- rep.int(n_vec, n_vars)
+  coef_mat[all_z] <- n_mat[all_z]
+  pow_mat[all_z] <- 1
+
+  list(
+    u_keys = u_keys,
+    cols = cols,
+    vars = vars,
+    raw_sum = s_mat,
+    coef = coef_mat,
+    power = pow_mat
+  )
+}
+
+.lmdi_build_work_table <- function(panel_dt, ap_tbl, group_vars) {
+  n_ap <- nrow(ap_tbl)
+  if (is.null(group_vars)) {
+    return(tibble::new_tibble(
+      list(
+        .ap_id = seq_len(n_ap),
+        .aid = ap_tbl$.aid,
+        .t0 = ap_tbl$.t0,
+        .tf = ap_tbl$.tf
+      ),
+      nrow = n_ap
+    ))
+  }
+
+  d0_keys <- panel_dt[c(".aid", ".tid", group_vars)]
+  d0_u <- d0_keys[!duplicated(vctrs::vec_group_id(d0_keys)), , drop = FALSE]
+  loc <- vctrs::vec_group_loc(d0_u[c(".aid", ".tid")])
+  ap_t0_keys <- tibble::new_tibble(
+    list(.aid = ap_tbl$.aid, .tid = ap_tbl$.t0),
+    nrow = n_ap
+  )
+  m <- vctrs::vec_match(ap_t0_keys, loc$key)
+  row_lists <- loc$loc[m]
+  counts <- lengths(row_lists)
+  d0_idx <- unlist(row_lists, use.names = FALSE)
+  work_ap <- rep.int(seq_len(n_ap), counts)
+  n_work <- length(work_ap)
+
+  work_cols <- c(
+    list(
+      .ap_id = work_ap,
+      .aid = ap_tbl$.aid[work_ap],
+      .t0 = ap_tbl$.t0[work_ap],
+      .tf = ap_tbl$.tf[work_ap]
+    ),
+    stats::setNames(
+      lapply(group_vars, \(nm) d0_u[[nm]][d0_idx]),
+      group_vars
+    )
+  )
+  tibble::new_tibble(work_cols, nrow = n_work)
+}
+
+.lmdi_match_levels <- function(work, aggs) {
+  stats::setNames(
+    lapply(aggs, function(agg) {
+      cols <- agg$cols
+      w0 <- work[c(".aid", ".t0", cols)]
+      names(w0)[2L] <- ".tid"
+      wf <- work[c(".aid", ".tf", cols)]
+      names(wf)[2L] <- ".tid"
+      list(
+        i0 = vctrs::vec_match(w0, agg$u_keys),
+        if_ = vctrs::vec_match(wf, agg$u_keys)
+      )
+    }),
+    names(aggs)
+  )
+}
+
+.lmdi_eval_small_factor <- function(sp, aggs, matches) {
+  nk <- .lmdi_level_key(.lmdi_split_group(sp$num_group))
+  n_agg <- aggs[[nk]]
+  n_col <- match(sp$num_var, n_agg$vars)
+  num0 <- n_agg$raw_sum[matches[[nk]]$i0, n_col]
+  numf <- n_agg$raw_sum[matches[[nk]]$if_, n_col]
+  num0[is.na(num0)] <- 0
+  numf[is.na(numf)] <- 0
+  if (is.na(sp$den_var)) {
+    return(list(f0 = num0, ff = numf))
+  }
+  dk <- .lmdi_level_key(.lmdi_split_group(sp$den_group))
+  d_agg <- aggs[[dk]]
+  d_col <- match(sp$den_var, d_agg$vars)
+  den0 <- d_agg$raw_sum[matches[[dk]]$i0, d_col]
+  denf <- d_agg$raw_sum[matches[[dk]]$if_, d_col]
+  den0[is.na(den0)] <- 0
+  denf[is.na(denf)] <- 0
+  list(
+    f0 = ifelse(den0 == 0, NA_real_, num0 / den0),
+    ff = ifelse(denf == 0, NA_real_, numf / denf)
+  )
+}
+
+.lmdi_eval_limit_factor <- function(sp, aggs, matches) {
+  nk <- .lmdi_level_key(.lmdi_split_group(sp$num_group))
+  n_agg <- aggs[[nk]]
+  n_col <- match(sp$num_var, n_agg$vars)
+  nc0 <- n_agg$coef[matches[[nk]]$i0, n_col]
+  np0 <- n_agg$power[matches[[nk]]$i0, n_col]
+  ncf <- n_agg$coef[matches[[nk]]$if_, n_col]
+  npf <- n_agg$power[matches[[nk]]$if_, n_col]
+  if (is.na(sp$den_var)) {
+    return(list(c0 = nc0, p0 = np0, cf = ncf, pf = npf))
+  }
+  dk <- .lmdi_level_key(.lmdi_split_group(sp$den_group))
+  d_agg <- aggs[[dk]]
+  d_col <- match(sp$den_var, d_agg$vars)
+  dc0 <- d_agg$coef[matches[[dk]]$i0, d_col]
+  dp0 <- d_agg$power[matches[[dk]]$i0, d_col]
+  dcf <- d_agg$coef[matches[[dk]]$if_, d_col]
+  dpf <- d_agg$power[matches[[dk]]$if_, d_col]
+  list(c0 = nc0 / dc0, p0 = np0 - dp0, cf = ncf / dcf, pf = npf - dpf)
+}
+
+.lmdi_eval_small_vec <- function(
+  work,
+  aggs,
+  group_vars,
+  target_var,
+  specs,
+  n_ap,
+  y0_total,
+  y_final_total
+) {
+  n_factors <- length(specs)
+  n_work <- nrow(work)
+  add_mat <- matrix(0, nrow = n_ap, ncol = n_factors)
+  mult_log_mat <- matrix(0, nrow = n_ap, ncol = n_factors)
+  l_total <- .log_mean(y_final_total, y0_total)
+
+  if (n_work > 0L && n_factors > 0L) {
+    matches <- .lmdi_match_levels(work, aggs)
+    t_key <- .lmdi_level_key(
+      if (is.null(group_vars)) character(0) else sort(unique(group_vars))
+    )
+    t_agg <- aggs[[t_key]]
+    t_col <- match(target_var, t_agg$vars)
+    y0 <- t_agg$raw_sum[matches[[t_key]]$i0, t_col]
+    yf <- t_agg$raw_sum[matches[[t_key]]$if_, t_col]
+    y0[is.na(y0)] <- 0
+    yf[is.na(yf)] <- 0
+
+    f_parts <- lapply(
+      specs,
+      .lmdi_eval_small_factor,
+      aggs = aggs,
+      matches = matches
+    )
+    f0_mat <- matrix(
+      unlist(lapply(f_parts, `[[`, "f0"), use.names = FALSE),
+      nrow = n_work,
+      ncol = n_factors
+    )
+    ff_mat <- matrix(
+      unlist(lapply(f_parts, `[[`, "ff"), use.names = FALSE),
+      nrow = n_work,
+      ncol = n_factors
+    )
+
+    has_na <- rowSums(is.na(f0_mat) | is.na(ff_mat)) > 0L
+    keep <- (y0 != 0) & (yf != 0) & !has_na
+    if (any(keep)) {
+      ap_k <- work$.ap_id[keep]
+      l_val <- .log_mean(yf[keep], y0[keep])
+      f0_k <- f0_mat[keep, , drop = FALSE]
+      ff_k <- ff_mat[keep, , drop = FALSE]
+      valid <- f0_k > 0 & ff_k > 0
+      log_ratios <- matrix(0, nrow = nrow(f0_k), ncol = n_factors)
+      log_ratios[valid] <- log(ff_k[valid] / f0_k[valid])
+      terms <- l_val * log_ratios
+      rs <- rowsum(terms, ap_k, reorder = FALSE)
+      add_mat[as.integer(rownames(rs)), ] <- rs
+
+      lt_k <- l_total[ap_k]
+      nz_lt <- lt_k != 0
+      if (any(nz_lt)) {
+        w_terms <- (l_val[nz_lt] / lt_k[nz_lt]) *
+          log_ratios[nz_lt, , drop = FALSE]
+        rs_m <- rowsum(w_terms, ap_k[nz_lt], reorder = FALSE)
+        mult_log_mat[as.integer(rownames(rs_m)), ] <- rs_m
+      }
+    }
+  }
+
+  mult_mat <- exp(mult_log_mat)
+  zero_lt <- l_total == 0
+  if (any(zero_lt)) {
+    mult_mat[zero_lt, ] <- 1
+  }
+  list(add = add_mat, mult = mult_mat)
+}
+
+.lmdi_eval_limit_vec <- function(
+  work,
+  aggs,
+  group_vars,
+  target_var,
+  specs,
+  n_ap,
+  y0_total,
+  y_final_total,
+  t0_vals,
+  tf_vals
+) {
+  n_factors <- length(specs)
+  n_work <- nrow(work)
+  add_mat <- matrix(0, nrow = n_ap, ncol = n_factors)
+
+  if (n_work > 0L && n_factors > 0L) {
+    matches <- .lmdi_match_levels(work, aggs)
+    t_key <- .lmdi_level_key(
+      if (is.null(group_vars)) character(0) else sort(unique(group_vars))
+    )
+    t_agg <- aggs[[t_key]]
+    t_col <- match(target_var, t_agg$vars)
+    y0_c <- t_agg$coef[matches[[t_key]]$i0, t_col]
+    y0_p <- t_agg$power[matches[[t_key]]$i0, t_col]
+    yf_c <- t_agg$coef[matches[[t_key]]$if_, t_col]
+    yf_p <- t_agg$power[matches[[t_key]]$if_, t_col]
+
+    f_parts <- lapply(
+      specs,
+      .lmdi_eval_limit_factor,
+      aggs = aggs,
+      matches = matches
+    )
+    f0_c <- matrix(
+      unlist(lapply(f_parts, `[[`, "c0"), use.names = FALSE),
+      nrow = n_work,
+      ncol = n_factors
+    )
+    f0_p <- matrix(
+      unlist(lapply(f_parts, `[[`, "p0"), use.names = FALSE),
+      nrow = n_work,
+      ncol = n_factors
+    )
+    ff_c <- matrix(
+      unlist(lapply(f_parts, `[[`, "cf"), use.names = FALSE),
+      nrow = n_work,
+      ncol = n_factors
+    )
+    ff_p <- matrix(
+      unlist(lapply(f_parts, `[[`, "pf"), use.names = FALSE),
+      nrow = n_work,
+      ncol = n_factors
+    )
+
+    has_na <- is.na(y0_c) |
+      is.na(y0_p) |
+      is.na(yf_c) |
+      is.na(yf_p) |
+      rowSums(is.na(f0_c) | is.na(f0_p) | is.na(ff_c) | is.na(ff_p)) > 0L
+    keep <- !has_na
+    if (any(keep)) {
+      terms <- .lmdi_limit_terms_mat(
+        y0_c[keep],
+        y0_p[keep],
+        yf_c[keep],
+        yf_p[keep],
+        f0_c[keep, , drop = FALSE],
+        f0_p[keep, , drop = FALSE],
+        ff_c[keep, , drop = FALSE],
+        ff_p[keep, , drop = FALSE]
+      )
+      rs <- rowsum(terms, work$.ap_id[keep], reorder = FALSE, na.rm = FALSE)
+      add_mat[as.integer(rownames(rs)), ] <- rs
+    }
+  }
+
+  na_ap <- which(rowSums(is.na(add_mat)) > 0L)
+  if (length(na_ap) > 0L) {
+    purrr::walk(na_ap, function(ap) {
+      .lmdi_warn_nonfinite_limit(add_mat[ap, ], t0_vals[ap], tf_vals[ap])
+    })
+  }
+
+  mult_mat <- matrix(NA_real_, nrow = n_ap, ncol = n_factors)
+  pos_tot <- y0_total > 0 & y_final_total > 0
+  if (any(pos_tot)) {
+    lm_tot <- .log_mean(y_final_total[pos_tot], y0_total[pos_tot])
+    mult_mat[pos_tot, ] <- exp(add_mat[pos_tot, , drop = FALSE] / lm_tot)
+  }
+  list(add = add_mat, mult = mult_mat)
+}
+
+.lmdi_limit_terms_mat <- function(
+  y0_c,
+  y0_p,
+  yf_c,
+  yf_p,
+  f0_c,
+  f0_p,
+  ff_c,
+  ff_p
+) {
+  n_rows <- length(y0_c)
+  n_factors <- ncol(f0_c)
+  terms <- matrix(0, nrow = n_rows, ncol = n_factors)
+  power_change <- ff_p - f0_p
+
+  both_pos <- y0_p == 0 & yf_p == 0
+  if (any(both_pos)) {
+    bp_idx <- which(both_pos)
+    pc_bp <- power_change[bp_idx, , drop = FALSE]
+    bad_bp <- rowSums(pc_bp != 0) > 0L
+    if (any(bad_bp)) {
+      terms[bp_idx[bad_bp], ] <- NA_real_
+    }
+    good_bp <- bp_idx[!bad_bp]
+    if (length(good_bp) > 0L) {
+      f0_g <- f0_c[good_bp, , drop = FALSE]
+      ff_g <- ff_c[good_bp, , drop = FALSE]
+      valid <- f0_g > 0 & ff_g > 0
+      log_ratios <- matrix(0, nrow = length(good_bp), ncol = n_factors)
+      log_ratios[valid] <- log(ff_g[valid] / f0_g[valid])
+      terms[good_bp, ] <- .log_mean(yf_c[good_bp], y0_c[good_bp]) * log_ratios
+    }
+  }
+
+  one_zero <- !both_pos & (pmin(y0_p, yf_p) <= 0)
+  if (any(one_zero)) {
+    oz_idx <- which(one_zero)
+    pc_oz <- power_change[oz_idx, , drop = FALSE]
+    tot_pc <- rowSums(pc_oz)
+    bad_oz <- tot_pc == 0
+    if (any(bad_oz)) {
+      terms[oz_idx[bad_oz], ] <- NA_real_
+    }
+    good_oz <- oz_idx[!bad_oz]
+    if (length(good_oz) > 0L) {
+      change <- (yf_p[good_oz] == 0) *
+        yf_c[good_oz] -
+        (y0_p[good_oz] == 0) * y0_c[good_oz]
+      terms[good_oz, ] <- (change / tot_pc[!bad_oz]) *
+        power_change[good_oz, , drop = FALSE]
+    }
+  }
+
+  terms
+}
+
+.lmdi_build_all_results <- function(
+  prep,
+  periods,
+  identity_info,
+  analysis_cols,
+  y0_total,
+  y_final_total,
+  add_mat,
+  mult_mat
+) {
+  ap_tbl <- prep$ap_tbl
+  n_ap <- nrow(ap_tbl)
+  factors <- identity_info$factors
+  n_factors <- length(factors)
+  stride <- n_factors + 1L
+  n_rows <- n_ap * stride
+
+  t0_vals <- periods$t0[ap_tbl$.pid]
+  tf_vals <- periods$t_t[ap_tbl$.pid]
+  period_id <- paste(t0_vals, tf_vals, sep = "-")
+  p_years_all <- suppressWarnings(
+    as.numeric(as.character(periods$t_t)) - as.numeric(as.character(periods$t0))
+  )
+  p_years_all[is.na(p_years_all)] <- 0
+  period_years <- p_years_all[ap_tbl$.pid]
+
+  total_change <- y_final_total - y0_total
+  target_ratio <- ifelse(y0_total > 0, y_final_total / y0_total, NA_real_)
+  add_sum <- if (n_factors > 0L) rowSums(add_mat) else rep(0, n_ap)
+  additive_gap <- total_change - add_sum
+  mult_prod <- purrr::reduce(
+    seq_len(n_factors),
+    \(acc, k) acc * mult_mat[, k],
+    .init = rep(1, n_ap)
+  )
+  mult_gap <- ifelse(
+    is.na(target_ratio) | is.na(mult_prod) | mult_prod == 0,
+    NA_real_,
+    target_ratio / mult_prod
+  )
+  pct_change <- ifelse(
+    y0_total != 0,
+    (total_change / y0_total) * 100,
+    NA_real_
+  )
+
+  additive <- as.vector(t(cbind(add_mat, total_change)))
+  multiplicative <- as.vector(t(cbind(mult_mat, target_ratio)))
+  mult_log <- ifelse(
+    !is.na(multiplicative) & multiplicative > 0,
+    log(multiplicative),
+    NA_real_
+  )
+
+  target_idx <- seq.int(stride, n_rows, by = stride)
+  cols <- list(
+    period = rep(period_id, each = stride),
+    period_years = rep(period_years, each = stride),
+    factor_label = rep.int(
+      c(identity_info$factor_labels, identity_info$target_label_final),
+      n_ap
+    ),
+    factor_formula = rep.int(c(factors, identity_info$target_var), n_ap),
+    component_type = rep.int(c(rep.int("factor", n_factors), "target"), n_ap),
+    identity = rep.int(identity_info$identity, n_rows),
+    identity_var = rep.int(identity_info$target_var, n_rows),
+    target_initial = .lmdi_fill_target_col(y0_total, target_idx, n_rows),
+    target_final = .lmdi_fill_target_col(y_final_total, target_idx, n_rows),
+    total_change = .lmdi_fill_target_col(total_change, target_idx, n_rows),
+    percentage_change = .lmdi_fill_target_col(pct_change, target_idx, n_rows),
+    additive = additive,
+    multiplicative = multiplicative,
+    multiplicative_log = mult_log,
+    closure_gap_additive = .lmdi_fill_target_col(
+      additive_gap,
+      target_idx,
+      n_rows
+    ),
+    closure_gap_ratio = .lmdi_fill_target_col(mult_gap, target_idx, n_rows),
+    method_zero_handling = rep.int(identity_info$zero_method, n_rows)
+  )
+
+  if (length(analysis_cols) > 0L) {
+    ag_idx <- rep(ap_tbl$.aid, each = stride)
+    extra <- stats::setNames(
+      lapply(analysis_cols, \(nm) prep$ag_tbl[[nm]][ag_idx]),
+      analysis_cols
+    )
+    cols <- c(cols, extra)
+  }
+
+  tibble::new_tibble(cols, nrow = n_rows)
+}
+
+.lmdi_fill_target_col <- function(vals, target_idx, n_rows) {
+  out <- rep(NA_real_, n_rows)
+  out[target_idx] <- vals
+  out
+}
+
+.lmdi_check_closure_vec <- function(
+  prep,
+  periods,
+  analysis_cols,
+  y0_total,
+  y_final_total,
+  add_mat,
+  mult_mat,
+  tolerance_add,
+  tolerance_mult
+) {
+  ap_tbl <- prep$ap_tbl
+  n_ap <- nrow(ap_tbl)
+  n_factors <- ncol(add_mat)
+  total_change <- y_final_total - y0_total
+  add_sum <- if (n_factors > 0L) rowSums(add_mat) else rep(0, n_ap)
+  add_diff <- total_change - add_sum
+  bad_add <- !is.na(add_diff) & abs(add_diff) > tolerance_add
+
+  target_ratio <- ifelse(y0_total > 0, y_final_total / y0_total, NA_real_)
+  mult_prod <- purrr::reduce(
+    seq_len(n_factors),
+    \(acc, k) acc * mult_mat[, k],
+    .init = rep(1, n_ap)
+  )
+  valid_mult <- !is.na(target_ratio) & !is.na(mult_prod) & mult_prod != 0
+  mult_diff <- rep(NA_real_, n_ap)
+  mult_diff[valid_mult] <- abs(
+    target_ratio[valid_mult] / mult_prod[valid_mult] - 1
+  )
+  bad_mult <- valid_mult & mult_diff > tolerance_mult
+
+  bad_rows <- which(bad_add | bad_mult)
+  if (length(bad_rows) == 0L) {
+    return(invisible(NULL))
+  }
+
+  period_id <- paste(
+    periods$t0[ap_tbl$.pid[bad_rows]],
+    periods$t_t[ap_tbl$.pid[bad_rows]],
+    sep = "-"
+  )
+  aid_bad <- ap_tbl$.aid[bad_rows]
+  ord <- order(aid_bad, period_id)
+  bad_rows <- bad_rows[ord]
+  period_id <- period_id[ord]
+  aid_bad <- aid_bad[ord]
+
+  purrr::walk(seq_along(bad_rows), function(i) {
+    ap <- bad_rows[i]
+    ctx_parts <- if (length(analysis_cols) > 0L) {
+      c(
+        period_id[i],
+        vapply(
+          analysis_cols,
+          \(nm) as.character(prep$ag_tbl[[nm]][aid_bad[i]]),
+          character(1)
+        )
+      )
+    } else {
+      period_id[i]
+    }
+    context <- paste(ctx_parts, collapse = ", ")
+    if (bad_add[ap]) {
+      cli::cli_warn(
+        "[{context}] Additive contributions differ from target change by {round(add_diff[ap], 4)}"
+      )
+    }
+    if (bad_mult[ap]) {
+      cli::cli_warn(
+        "[{context}] Multiplicative contributions differ from target ratio by {round(mult_diff[ap], 4)}"
+      )
+    }
+  })
+  invisible(NULL)
 }
 
 .lmdi_get_analysis_subset <- function(

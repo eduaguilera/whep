@@ -100,7 +100,7 @@ build_crop_water_consumption <- function(
     return(grid)
   }
   .cwc_aggregate_polity(grid, data$cell_polity) |>
-    .add_reporting_polity_columns()
+    .balance_polity_tail()
 }
 
 # ---- Private helpers --------------------------------------------------
@@ -195,22 +195,56 @@ build_crop_water_consumption <- function(
 # Aggregate the per-band depths to per-polity volumes: mm over a cell times
 # its polity-allocated hectares, times 10 (1 mm over 1 ha is 10 m3).
 .cwc_aggregate_polity <- function(grid, crosswalk) {
-  crosswalk <- .wb_require_input(
+  crosswalk <- .wb_normalize_cell_polity(
     crosswalk,
-    "cell_polity",
-    c("lon", "lat", "area_code", "polity_frac", "cell_area_ha")
+    c("polity_frac", "cell_area_ha")
   )
+  .cwc_check_polity_join(grid, crosswalk)
   keys <- intersect(c("band", "band_name", "crop_group"), names(grid))
-  grid |>
-    dplyr::inner_join(crosswalk, by = c("lon", "lat")) |>
+  joined <- dplyr::inner_join(grid, crosswalk, by = c("lon", "lat"))
+  entered <- .nb_enter_polity(joined)
+  entered$data |>
     dplyr::mutate(weight_ha = .data$polity_frac * .data$cell_area_ha) |>
     dplyr::summarise(
       stand_area_ha = sum(.data$stand_frac * .data$weight_ha),
       blue_consump_m3 = .cwc_volume(.data$blue_consump_mm, .data$weight_ha),
       green_consump_m3 = .cwc_volume(.data$green_consump_mm, .data$weight_ha),
       cft_nir_m3 = .cwc_volume(.data$cft_nir_mm, .data$weight_ha),
-      .by = dplyr::all_of(c("year", "area_code", keys))
+      .by = dplyr::all_of(c("year", "polity_code", keys))
+    ) |>
+    .nb_exit_polity(entered)
+}
+
+# A crosswalk on shifted coordinates silently empties the inner join, while an
+# all-zero or all-NA polity_frac / cell_area_ha collapses .cwc_volume() to
+# literal zero m3 via sum(..., na.rm = TRUE) even on positive depths
+# (whep#1034). Checked on distinct grid cells so memory stays O(n_cells).
+.cwc_check_polity_join <- function(grid, crosswalk) {
+  if (nrow(grid) == 0L) {
+    return(invisible(NULL))
+  }
+  cells <- dplyr::distinct(grid, .data$lon, .data$lat) |>
+    dplyr::left_join(
+      dplyr::select(crosswalk, "lon", "lat", "polity_frac", "cell_area_ha"),
+      by = c("lon", "lat")
+    ) |>
+    dplyr::mutate(weight_ha = .data$polity_frac * .data$cell_area_ha)
+  check_inputs_supplied(
+    cells,
+    c(
+      "polity_frac",
+      "cell_area_ha",
+      polity_area_weight = "weight_ha"
+    ),
+    details = c(
+      i = "No {.field cell_polity} row matched the simulated grid with
+           positive {.field polity_frac} and {.field cell_area_ha}, so polity
+           consumptive-water volumes would collapse to zero or an empty table.",
+      i = "Key {.code data$cell_polity} on the same {.field lon} and
+           {.field lat} grid as the per-CFT cubes."
     )
+  )
+  invisible(NULL)
 }
 
 # Sum of depth x area in m3, NA (never 0) when no depth is available, so an

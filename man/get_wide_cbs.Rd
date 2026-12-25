@@ -7,7 +7,8 @@
 get_wide_cbs(
   years = NULL,
   trade_recovery = .cbs_trade_recovery_choices(),
-  example = FALSE
+  example = FALSE,
+  options = NULL
 )
 }
 \arguments{
@@ -29,14 +30,18 @@ so asking for one never serves the other's result.}
 \item{example}{If \code{TRUE}, return a small example output without
 downloading remote data. Default is \code{FALSE}. The example is the same
 fixture under either \code{trade_recovery}.}
+
+\item{options}{Optional policy and methodology options created by
+\code{\link[=cbs_options]{cbs_options()}}. When \code{NULL} (default), uses
+\code{cbs_options(trade_recovery = trade_recovery)} and keeps the default cache
+slot names unchanged. Non-default options get their own cache slots.}
 }
 \value{
 A tibble with the commodity balance sheet data in wide format.
 It contains the following columns:
 \itemize{
 \item \code{year}: The year in which the recorded event occurred.
-\item \code{area_code}: The code of the country where the data is from.
-For code details see e.g. \code{add_area_name()}.
+\item \code{polity_code}: The canonical polity code where the data is from.
 \item \code{item_cbs_code}: FAOSTAT internal code for each item. For
 code details see e.g. \code{add_item_cbs_name()}.
 \item \code{unit}: The denomination of every quantity in the row. \code{"tonnes"} for

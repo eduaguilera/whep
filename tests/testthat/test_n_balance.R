@@ -1,184 +1,7 @@
 # Tests for R/n_balance.R (Module C, Task C7): build_nitrogen_balance().
 
 # Helper fixtures --------------------------------------------------------------
-
-.nb_bnf_input <- function() {
-  tibble::tribble(
-    ~lon,
-    ~lat,
-    ~area_code,
-    ~year,
-    ~item_prod_code,
-    ~crop_npp_n_t,
-    ~product_n_t,
-    ~weed_npp_n_t,
-    ~land_use,
-    ~legumes_seeded,
-    ~seeded_cover_crop_share,
-    ~area_ha,
-    0.25,
-    50.25,
-    10L,
-    2010L,
-    "176",
-    10,
-    5,
-    4,
-    "Cropland",
-    0,
-    0,
-    40
-  )
-}
-
-.nb_npp_input <- function() {
-  tibble::tribble(
-    ~lon,
-    ~lat,
-    ~area_code,
-    ~year,
-    ~item_prod_code,
-    ~item_cbs_code,
-    ~area_ha,
-    ~product_dm_t,
-    ~residue_dm_t,
-    ~root_dm_t,
-    0.25,
-    50.25,
-    10L,
-    2010L,
-    "15",
-    2511L,
-    40,
-    87.9,
-    135.75,
-    30,
-  )
-}
-
-.nb_livestock_intake <- function() {
-  tibble::tribble(
-    ~year,
-    ~territory,
-    ~sub_territory,
-    ~livestock_category,
-    ~item_cbs_code,
-    ~feed_quality,
-    ~intake_dm_t,
-    2010L,
-    "10",
-    "0.25_50.25",
-    "Cattle_milk",
-    2513L,
-    "high_quality",
-    200,
-    2010L,
-    "10",
-    "0.25_50.25",
-    "Cattle_milk",
-    NA,
-    "grass",
-    600
-  )
-}
-
-.nb_gridded <- function() {
-  list(
-    crops = tibble::tribble(
-      ~year,
-      ~territory,
-      ~sub_territory,
-      ~crop,
-      ~manure_n_receptivity,
-      ~crop_n_cap,
-      2010L,
-      "10",
-      "0.25_50.25",
-      "barley",
-      6,
-      200
-    ),
-    grass = tibble::tribble(
-      ~year,
-      ~territory,
-      ~sub_territory,
-      ~grass_n_cap,
-      2010L,
-      "10",
-      "0.25_50.25",
-      50
-    )
-  )
-}
-
-.nb_nhx <- function() {
-  tibble::tribble(
-    ~lon,
-    ~lat,
-    ~year,
-    ~value_g,
-    0.25,
-    50.25,
-    2010L,
-    2000000000
-  )
-}
-
-.nb_noy <- function() {
-  tibble::tribble(
-    ~lon,
-    ~lat,
-    ~year,
-    ~value_g,
-    0.25,
-    50.25,
-    2010L,
-    1000000000
-  )
-}
-
-.nb_urban_population <- function() {
-  tibble::tribble(
-    ~lon,
-    ~lat,
-    ~year,
-    ~urban_pop,
-    0.25,
-    50.25,
-    2010L,
-    30898536
-  )
-}
-
-.nb_cropland_ha <- function() {
-  tibble::tribble(
-    ~lon,
-    ~lat,
-    ~area_code,
-    ~year,
-    ~cropland_ha,
-    0.25,
-    50.25,
-    10L,
-    2010L,
-    1000
-  )
-}
-
-.nb_cell_polity <- function() {
-  tibble::tribble(
-    ~lon,
-    ~lat,
-    ~area_code,
-    ~polity_frac,
-    ~cell_area_ha,
-    0.25,
-    50.25,
-    10L,
-    1,
-    3000
-  )
-}
+# Shared minimal tables live in helper_n_balance.R (`nb_fixture_*()`).
 
 .nb_ag_land_support <- function() {
   tibble::tribble(
@@ -222,21 +45,6 @@
   )
 }
 
-.nb_fertilizer <- function() {
-  tibble::tribble(
-    ~Year,
-    ~`Area Code`,
-    ~Element,
-    ~Item,
-    ~Value,
-    2010L,
-    10L,
-    "Agricultural Use",
-    "Nutrient nitrogen N (total)",
-    100
-  )
-}
-
 .nb_crop_patterns <- function() {
   tibble::tribble(
     ~lon,
@@ -247,21 +55,6 @@
     50.25,
     15L,
     1
-  )
-}
-
-.nb_type_cropland <- function() {
-  tibble::tribble(
-    ~lon,
-    ~lat,
-    ~year,
-    ~luh2_type,
-    ~type_ha,
-    0.25,
-    50.25,
-    2010L,
-    "c3ann",
-    1000
   )
 }
 
@@ -290,13 +83,13 @@
 
 .nb_full_data <- function() {
   list(
-    bnf_input = .nb_bnf_input(),
-    npp_n_input = .nb_npp_input(),
-    livestock_intake = .nb_livestock_intake(),
-    gridded = .nb_gridded(),
-    nhx = .nb_nhx(),
-    noy = .nb_noy(),
-    urban_population = .nb_urban_population(),
+    bnf_input = nb_fixture_bnf_input(),
+    npp_n_input = nb_fixture_npp_input(area_ha = 40),
+    livestock_intake = nb_fixture_livestock_intake(),
+    gridded = nb_fixture_gridded(crop = "barley"),
+    nhx = nb_fixture_nhx(),
+    noy = nb_fixture_noy(),
+    urban_population = nb_fixture_urban_population(),
     # Named, because the default basis is the total population: the pinned
     # balances below were measured on the urban basis.
     human_n_population_basis = "urban",
@@ -305,18 +98,18 @@
     # (#1336) would leave every tonne where it is and warn on every build.
     # These tests pin the balance, not the cap, which test_n_human.R pins.
     human_n_method_local_residual = "uncapped",
-    cropland_ha = .nb_cropland_ha(),
-    cell_polity = .nb_cell_polity(),
+    cropland_ha = nb_fixture_cropland_ha(),
+    cell_polity = nb_fixture_cell_polity(),
     ag_land_support = .nb_ag_land_support(),
     carbon_balance = .nb_carbon_balance(),
     primary_prod = .nb_primary_prod(),
-    fertilizer = .nb_fertilizer(),
+    fertilizer = nb_fixture_fertilizer(),
     crop_allocation = .ca_static_allocation(
-      .nb_cell_polity(),
+      nb_fixture_cell_polity(),
       .nb_crop_patterns(),
-      .nb_type_cropland()
+      nb_fixture_type_cropland()
     ),
-    type_cropland = .nb_type_cropland(),
+    type_cropland = nb_fixture_type_cropland(),
     residue_destiny_input = .nb_residue_destiny_input()
   )
 }
@@ -594,7 +387,7 @@ testthat::test_that("the bedding supply is national, keyed on the territory", {
     supply,
     c("year", "territory", "bedding_dm_t", "bedding_c_t", "bedding_n_t")
   )
-  testthat::expect_identical(supply$territory, "10")
+  testthat::expect_identical(supply$territory, "AUS-1901-2025")
 })
 
 testthat::test_that("recycling and the residue removals read one destiny argument set", {
@@ -604,7 +397,7 @@ testthat::test_that("recycling and the residue removals read one destiny argumen
   # fraction.
   key <- c("lon", "lat", "area_code", "item_cbs_code", "year")
   residue <- dplyr::mutate(
-    .nb_npp_input(),
+    nb_fixture_npp_input(area_ha = 40),
     region_krausmann = "Western Europe",
     region_un_sub = "Western Europe"
   )
@@ -658,7 +451,7 @@ testthat::test_that("the manure bedding reads the balance's one destiny split", 
   # the manure input brings back.
   key <- c("lon", "lat", "area_code", "item_cbs_code", "year")
   residue <- dplyr::mutate(
-    .nb_npp_input(),
+    nb_fixture_npp_input(area_ha = 40),
     region_krausmann = "Western Europe",
     region_un_sub = "Western Europe"
   )
@@ -709,7 +502,7 @@ testthat::test_that("bedded straw N is priced as applied manure, not as excreta"
   # EF1 for other N inputs, never with the EF3PRP of grazing deposition. The
   # excreta rows and their species mix must come out untouched. The drivers
   # are set dry, where EF1 (0.005) differs from both EF3PRP factors.
-  key <- whep:::.nb_key("grid")
+  key <- c("lon", "lat", "area_code", "item_cbs_code", "year")
   run <- function(fraction) {
     data <- .nb_data_with_drivers()
     data$residue_bedding <- "fraction"
@@ -848,6 +641,7 @@ testthat::test_that("an unknown methods name aborts with its own name (#621)", {
 })
 
 testthat::test_that("example fixture is schema-complete", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::build_nitrogen_balance(example = TRUE)
   pointblank::expect_col_exists(
     out,
@@ -856,6 +650,7 @@ testthat::test_that("example fixture is schema-complete", {
 })
 
 testthat::test_that("example fixture carries a positive area_ha keyed to the crop", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::build_nitrogen_balance(example = TRUE)
   pointblank::expect_col_exists(out, "area_ha")
   # area_ha is explicit physical agricultural support, keyed to the crop.
@@ -864,6 +659,7 @@ testthat::test_that("example fixture carries a positive area_ha keyed to the cro
 })
 
 testthat::test_that("build_nitrogen_balance emits per-crop area_ha on the grid key", {
+  testthat::skip_if_not_installed("pointblank")
   # Explicit agricultural support supplies the physical crop area (1000 ha
   # for item_cbs 2511). It must survive on the grid row so boundary pressure
   # is not computed from harvested-area proxies.
@@ -876,6 +672,7 @@ testthat::test_that("build_nitrogen_balance emits per-crop area_ha on the grid k
 })
 
 testthat::test_that("resolution = \"polity\" sums area_ha per key over cells", {
+  testthat::skip_if_not_installed("pointblank")
   grid <- .nb_run(resolution = "grid")
   polity <- .nb_run(resolution = "polity")
   pointblank::expect_col_exists(polity, "area_ha")
@@ -1154,11 +951,11 @@ testthat::test_that("grazed weeds key the grass sentinel (3000L), joining grass 
   # build_n_inputs()'s manure engine keys grass rows to item_cbs_code 3000L;
   # grazed weeds must use the SAME sentinel so they attach to the grass row
   # rather than an NA code that never matches it.
-  key <- c("lon", "lat", "area_code", "item_cbs_code", "year")
+  key <- c("lon", "lat", "polity_code", "item_cbs_code", "year")
   x <- tibble::tibble(
     lon = 0.25,
     lat = 50.25,
-    area_code = 10L,
+    polity_code = "AUS-1901-2025",
     item_cbs_code = 3000L, # grass row from the manure engine; NO NA-item row
     year = 2010L,
     prod_n_t = 0,
@@ -1246,7 +1043,7 @@ testthat::test_that("C3b: the balance names the deposition scope it used", {
 testthat::test_that("C3b: the land scope reaches the balance and moves it", {
   data <- .nb_data_with_drivers()
   data$cell_polity <- dplyr::mutate(
-    .nb_cell_polity(),
+    nb_fixture_cell_polity(),
     polity_area_ha = 2000,
     land_area_ha = 1200,
     inland_water_ha = 500,
@@ -1288,8 +1085,8 @@ testthat::test_that("the balance names the deposition product it used", {
   testthat::expect_setequal(stats::na.omit(out$method_deposition), "supplied")
 
   data <- .nb_data_with_drivers()
-  data$nhx <- dplyr::mutate(.nb_nhx(), method_deposition = "hani_emep")
-  data$noy <- dplyr::mutate(.nb_noy(), method_deposition = "hani_emep")
+  data$nhx <- dplyr::mutate(nb_fixture_nhx(), method_deposition = "hani_emep")
+  data$noy <- dplyr::mutate(nb_fixture_noy(), method_deposition = "hani_emep")
   corrected <- .nb_run(data)
 
   testthat::expect_setequal(
@@ -1306,6 +1103,7 @@ testthat::test_that("the balance names the deposition product it used", {
 # polity_validity threading (whep#727) ----------------------------------------
 
 testthat::test_that("build_nitrogen_balance forwards polity_validity down", {
+  testthat::skip_if_not_installed("pointblank")
   # Prepared before mocking, so the shared fixture is never built under it.
   data <- .nb_data_with_drivers()
   seen <- new.env(parent = emptyenv())
@@ -1340,6 +1138,7 @@ testthat::test_that("the balance keeps every row by default", {
 })
 
 testthat::test_that("the balance example honours polity_validity", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::build_nitrogen_balance(example = TRUE, polity_validity = "flag")
   pointblank::expect_col_exists(out, "reporting_polity_out_of_span")
 })
@@ -1468,11 +1267,13 @@ testthat::test_that("a grid balance refuses an incomplete input key", {
 }
 
 testthat::test_that("a moved feed_quality label cannot pass as no grazing", {
-  key <- c("lon", "lat", "area_code", "item_cbs_code", "year")
+  key <- c("lon", "lat", "polity_code", "item_cbs_code", "year")
+  bare <- dplyr::mutate(.nb_bare_key_row(), polity_code = "AUS-1901-2025") |>
+    dplyr::select(-"area_code")
   expect_supplied_guard(
     identity = .nb_balance_closes(.nb_zero_removal_row()),
     guard = whep:::.nb_add_grazed_weeds(
-      .nb_bare_key_row(),
+      bare,
       list(livestock_intake = .nb_grass_intake(feed_quality = "Grass")),
       key
     ),
@@ -1481,11 +1282,13 @@ testthat::test_that("a moved feed_quality label cannot pass as no grazing", {
 })
 
 testthat::test_that("grass rows that carry no dry matter are refused", {
-  key <- c("lon", "lat", "area_code", "item_cbs_code", "year")
+  key <- c("lon", "lat", "polity_code", "item_cbs_code", "year")
+  bare <- dplyr::mutate(.nb_bare_key_row(), polity_code = "AUS-1901-2025") |>
+    dplyr::select(-"area_code")
   expect_supplied_guard(
     identity = .nb_balance_closes(.nb_zero_removal_row()),
     guard = whep:::.nb_add_grazed_weeds(
-      .nb_bare_key_row(),
+      bare,
       list(livestock_intake = .nb_grass_intake(intake_dm_t = NA_real_)),
       key
     )
@@ -1562,6 +1365,7 @@ testthat::test_that("residue destinies no N coefficient joins are refused", {
 }
 
 testthat::test_that("the regime split conserves the unsplit balance", {
+  testthat::skip_if_not_installed("pointblank")
   unsplit <- .nb_regime_unsplit()
   split <- .nb_regime_yield_split()
   key <- c("lon", "lat", "area_code", "item_cbs_code", "year")
@@ -1635,7 +1439,7 @@ testthat::test_that("the regime split aborts when no shares can be built", {
     whep_read_file = function(file_alias, ...) {
       cli::cli_abort("Pin {.val {file_alias}} read.", class = "t_pin_read")
     },
-    .download_pin_paths = function(file_alias, ...) {
+    .download_input = function(file_alias, ...) {
       cli::cli_abort("Pin {.val {file_alias}} read.", class = "t_pin_read")
     },
     .package = "whep"
@@ -2040,6 +1844,7 @@ testthat::test_that("fallback-labelled excreta is pooled apart from grazing excr
 })
 
 testthat::test_that("the default balance prices its loss rows with the wet IPCC factors", {
+  testthat::skip_if_not_installed("pointblank")
   out <- .nb_run_methods()
   inputs <- .nb_inputs_with_drivers()
   n_of <- function(type) sum(inputs$n_input_t[inputs$fert_type == type])
@@ -2620,6 +2425,331 @@ testthat::test_that("the leaching transport and None class are validated methods
   )
 })
 
+testthat::test_that("rice_ef_regime is validated and wired through build_nitrogen_balance", {
+  defaults <- whep:::.nb_methods(list())
+  testthat::expect_identical(defaults$rice_ef_regime, "all_flooded")
+
+  only_rice <- whep:::.nb_methods(list(rice_ef_regime = "irrigated_flooded"))
+  testthat::expect_identical(only_rice$rice_ef_regime, "irrigated_flooded")
+  testthat::expect_identical(only_rice$n2o, "ipcc2019")
+  testthat::expect_identical(only_rice$regime, "yield_split")
+
+  testthat::expect_error(
+    whep:::.nb_methods(list(rice_ef_regime = "upland_only")),
+    class = "rlang_error"
+  )
+
+  # Minimal split-regime balance carrying rice (2807) and wheat (2511).
+  n_inputs <- tibble::tribble(
+    ~lon, ~lat, ~polity_code, ~item_cbs_code, ~year, ~fert_type, ~n_input_t,
+    0.25, 50.25, "ESP-1975-2025", 2807L, 2010L, "synthetic", 10,
+    0.25, 50.25, "ESP-1975-2025", 2807L, 2010L, "manure_solid", 10,
+    0.25, 50.25, "ESP-1975-2025", 2511L, 2010L, "synthetic", 10
+  )
+  npp <- tibble::tribble(
+    ~lon, ~lat, ~polity_code, ~year, ~item_prod_code, ~item_cbs_code,
+    ~area_ha, ~product_dm_t, ~residue_dm_t, ~root_dm_t, ~residue_soil_dm_t,
+    0.25, 50.25, "ESP-1975-2025", 2010L, "27", 2807L, 10, 40, 20, 10, 10,
+    0.25, 50.25, "ESP-1975-2025", 2010L, "15", 2511L, 10, 40, 20, 10, 10
+  )
+  res_dest <- tibble::tibble(
+    lon = double(),
+    lat = double(),
+    polity_code = character(),
+    item_cbs_code = integer(),
+    year = integer(),
+    item_prod_code = character(),
+    residue_dm_t = double(),
+    region_krausmann = character(),
+    region_un_sub = character()
+  )
+  shares <- tibble::tribble(
+    ~lon, ~lat, ~polity_code, ~item_cbs_code, ~year,
+    ~irrigated_area_share, ~irrigated_yield_share,
+    0.25, 50.25, "ESP-1975-2025", 2807L, 2010L, 0.4, 0.4,
+    0.25, 50.25, "ESP-1975-2025", 2511L, 2010L, 0.4, 0.4
+  )
+  drivers <- tidyr::expand_grid(
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = "ESP-1975-2025",
+    item_cbs_code = c(2807L, 2511L),
+    year = 2010L,
+    water_regime = c("rainfed", "irrigated"),
+    fert_type = c("Synthetic", "Solid")
+  ) |>
+    dplyr::mutate(moisture_regime = "wet")
+  leaching_drivers <- tidyr::expand_grid(
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = "ESP-1975-2025",
+    item_cbs_code = c(2807L, 2511L),
+    year = 2010L,
+    water_regime = c("rainfed", "irrigated")
+  ) |>
+    dplyr::mutate(moisture_regime = "wet")
+  data <- list(
+    n_inputs = n_inputs,
+    npp_n_input = npp,
+    ag_land_support = tibble::tribble(
+      ~lon, ~lat, ~polity_code, ~item_cbs_code, ~year, ~land_use, ~area_ha,
+      0.25, 50.25, "ESP-1975-2025", 2807L, 2010L, "cropland", 10,
+      0.25, 50.25, "ESP-1975-2025", 2511L, 2010L, "cropland", 10
+    ),
+    residue_destiny_input = res_dest,
+    regime_shares = shares,
+    n_balance_drivers = drivers,
+    n_balance_leaching_drivers = leaching_drivers
+  )
+  base_methods <- list(
+    nh3 = "ipcc",
+    n2o = "ipcc2019",
+    n2o_indirect = "ipcc2019",
+    leaching = "ipcc_fracleach",
+    regime = "area_split"
+  )
+  all_flooded <- suppressMessages(whep::build_nitrogen_balance(
+    methods = base_methods,
+    data = data
+  ))
+  irrig_only <- suppressMessages(whep::build_nitrogen_balance(
+    methods = c(base_methods, list(rice_ef_regime = "irrigated_flooded")),
+    data = data
+  ))
+
+  rf_rice_base <- dplyr::filter(
+    all_flooded,
+    .data$item_cbs_code == 2807L,
+    .data$water_regime == "rainfed"
+  )
+  rf_rice_opt <- dplyr::filter(
+    irrig_only,
+    .data$item_cbs_code == 2807L,
+    .data$water_regime == "rainfed"
+  )
+  ir_rice_opt <- dplyr::filter(
+    irrig_only,
+    .data$item_cbs_code == 2807L,
+    .data$water_regime == "irrigated"
+  )
+  # Rainfed share is 0.6 -> 6 t synthetic + 6 t solid.
+  # all_flooded: (6 + 6) * 0.004 = 0.048.
+  # irrigated_flooded: 6 * 0.016 + 6 * 0.006 = 0.132.
+  testthat::expect_equal(
+    rf_rice_base$n2o_direct_n_t,
+    12 * 0.004,
+    tolerance = 1e-12
+  )
+  testthat::expect_identical(rf_rice_base$method_soil_n2o, "ipcc2019_ef1fr")
+  testthat::expect_equal(
+    rf_rice_opt$n2o_direct_n_t,
+    6 * 0.016 + 6 * 0.006,
+    tolerance = 1e-12
+  )
+  testthat::expect_identical(
+    rf_rice_opt$method_soil_n2o,
+    "ipcc2019_ef1_rainfed_rice"
+  )
+  # Irrigated rice (4 t synthetic + 4 t solid) keeps EF1FR = 0.004.
+  testthat::expect_equal(
+    ir_rice_opt$n2o_direct_n_t,
+    8 * 0.004,
+    tolerance = 1e-12
+  )
+  testthat::expect_identical(ir_rice_opt$method_soil_n2o, "ipcc2019_ef1fr")
+  # Non-rice rows are unchanged.
+  testthat::expect_identical(
+    dplyr::filter(irrig_only, .data$item_cbs_code == 2511L),
+    dplyr::filter(all_flooded, .data$item_cbs_code == 2511L)
+  )
+
+  # Unsplit balance without water_regime aborts loudly under irrigated_flooded.
+  unsplit_data <- data
+  unsplit_data$regime_shares <- NULL
+  unsplit_data$n_balance_drivers <- dplyr::distinct(
+    dplyr::select(drivers, -"water_regime")
+  )
+  unsplit_data$n_balance_leaching_drivers <- dplyr::distinct(
+    dplyr::select(leaching_drivers, -"water_regime")
+  )
+  testthat::expect_error(
+    suppressMessages(whep::build_nitrogen_balance(
+      methods = list(
+        nh3 = "ipcc",
+        n2o = "ipcc2019",
+        n2o_indirect = "ipcc2019",
+        leaching = "ipcc_fracleach",
+        regime = "none",
+        rice_ef_regime = "irrigated_flooded"
+      ),
+      data = unsplit_data
+    )),
+    class = "whep_missing_water_regime"
+  )
+})
+
+testthat::test_that("aguilera_excreta is validated and wired through build_nitrogen_balance", {
+  defaults <- whep:::.nb_methods(list())
+  testthat::expect_identical(defaults$aguilera_excreta, "species_blend")
+
+  opt <- whep:::.nb_methods(list(aguilera_excreta = "excreta_other"))
+  testthat::expect_identical(opt$aguilera_excreta, "excreta_other")
+  testthat::expect_identical(opt$n2o, "ipcc2019")
+
+  testthat::expect_error(
+    whep:::.nb_methods(list(aguilera_excreta = "legacy")),
+    class = "rlang_error"
+  )
+
+  # Two cells (wet/ATL and dry/MED) carrying grassland excreta (CPP share 0.8)
+  # plus a synthetic cropland row: tests both ATL (+35.7 kt direction) and
+  # MED (-5.0 kt direction) deltas from whep#1533.
+  n_inputs <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~item_cbs_code, ~year, ~fert_type, ~n_input_t, ~excreta_cpp_share, ~method_excreta_species,
+    0.25, 50.25, "ESP-1975-2025", 3000L,          2010L, "excreta",   10,        0.8,                "engine_livestock_category",
+    0.75, 50.25, "ESP-1975-2025", 3000L,          2010L, "excreta",   10,        0.8,                "engine_livestock_category",
+    0.25, 50.25, "ESP-1975-2025", 2511L,          2010L, "synthetic", 10,        NA,                 NA
+  )
+  npp <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~year, ~item_prod_code, ~item_cbs_code, ~area_ha, ~product_dm_t, ~residue_dm_t, ~root_dm_t, ~residue_soil_dm_t,
+    0.25, 50.25, "ESP-1975-2025", 2010L, "15",            2511L,          10,       40,            20,            10,         10
+  )
+  res_dest <- tibble::tibble(
+    lon = double(),
+    lat = double(),
+    polity_code = character(),
+    item_cbs_code = integer(),
+    year = integer(),
+    item_prod_code = character(),
+    residue_dm_t = double(),
+    region_krausmann = character(),
+    region_un_sub = character()
+  )
+  drivers <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~item_cbs_code, ~year, ~fert_type,  ~climate, ~irrig_type, ~moisture_regime,
+    0.25, 50.25, "ESP-1975-2025", 3000L,          2010L, "Excreta",   "ATL",    "Tier_1",    "wet",
+    0.75, 50.25, "ESP-1975-2025", 3000L,          2010L, "Excreta",   "MED",    "Rainfed",   "dry",
+    0.25, 50.25, "ESP-1975-2025", 2511L,          2010L, "Synthetic", "ATL",    "Tier_1",    "wet"
+  )
+  leaching_drivers <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~item_cbs_code, ~year, ~moisture_regime, ~water_regime,
+    0.25, 50.25, "ESP-1975-2025", 3000L,          2010L, "wet",            "rainfed",
+    0.75, 50.25, "ESP-1975-2025", 3000L,          2010L, "dry",            "rainfed",
+    0.25, 50.25, "ESP-1975-2025", 2511L,          2010L, "wet",            "rainfed"
+  )
+  data <- list(
+    n_inputs = n_inputs,
+    npp_n_input = npp,
+    ag_land_support = tibble::tribble(
+      ~lon, ~lat,  ~polity_code,    ~item_cbs_code, ~year, ~land_use,   ~area_ha,
+      0.25, 50.25, "ESP-1975-2025", 3000L,          2010L, "grassland", 10,
+      0.75, 50.25, "ESP-1975-2025", 3000L,          2010L, "grassland", 10,
+      0.25, 50.25, "ESP-1975-2025", 2511L,          2010L, "cropland",  10
+    ),
+    residue_destiny_input = res_dest,
+    n_balance_drivers = drivers,
+    n_balance_leaching_drivers = leaching_drivers
+  )
+  base_methods <- list(
+    nh3 = "ipcc",
+    n2o = "aguilera",
+    n2o_indirect = "ipcc2019_atl_med",
+    leaching = "ipcc_fracleach",
+    regime = "none"
+  )
+  blended <- suppressMessages(whep::build_nitrogen_balance(
+    methods = base_methods,
+    data = data
+  ))
+  blended_explicit <- suppressMessages(whep::build_nitrogen_balance(
+    methods = c(base_methods, list(aguilera_excreta = "species_blend")),
+    data = data
+  ))
+  legacy <- suppressMessages(whep::build_nitrogen_balance(
+    methods = c(base_methods, list(aguilera_excreta = "excreta_other")),
+    data = data
+  ))
+  testthat::expect_identical(blended, blended_explicit)
+
+  atl_b <- dplyr::filter(
+    blended,
+    .data$lon == 0.25,
+    .data$item_cbs_code == 3000L
+  )
+  atl_l <- dplyr::filter(
+    legacy,
+    .data$lon == 0.25,
+    .data$item_cbs_code == 3000L
+  )
+  med_b <- dplyr::filter(
+    blended,
+    .data$lon == 0.75,
+    .data$item_cbs_code == 3000L
+  )
+  med_l <- dplyr::filter(
+    legacy,
+    .data$lon == 0.75,
+    .data$item_cbs_code == 3000L
+  )
+
+  # ATL Tier_1 (ef = 0.010): blend = 0.8 * 0.60 + 0.2 * 0.30 = 0.54 vs 0.30.
+  testthat::expect_equal(
+    atl_b$n2o_direct_n_t,
+    10 * 0.010 * 0.54,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    atl_l$n2o_direct_n_t,
+    10 * 0.010 * 0.30,
+    tolerance = 1e-12
+  )
+  testthat::expect_identical(atl_b$method_soil_n2o, "aguilera_excreta_blend")
+  testthat::expect_identical(atl_l$method_soil_n2o, "aguilera_excreta_other")
+
+  # MED Rainfed (ef = 0.0027): blend = 0.8 * 0.20 + 0.2 * 0.30 = 0.22 vs 0.30.
+  testthat::expect_equal(
+    med_b$n2o_direct_n_t,
+    10 * 0.0027 * 0.22,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    med_l$n2o_direct_n_t,
+    10 * 0.0027 * 0.30,
+    tolerance = 1e-12
+  )
+  testthat::expect_identical(med_b$method_soil_n2o, "aguilera_excreta_blend")
+  testthat::expect_identical(med_l$method_soil_n2o, "aguilera_excreta_other")
+
+  # Non-excreta cropland row is bit-for-bit identical across modes.
+  testthat::expect_identical(
+    dplyr::filter(blended, .data$item_cbs_code == 2511L),
+    dplyr::filter(legacy, .data$item_cbs_code == 2511L)
+  )
+})
+
+testthat::test_that("n_loss_driver_methods dry_climate = 'NA' forwards through build_nitrogen_balance", {
+  data <- .nb_built_driver_data()
+  data$n_loss_driver_methods <- list(dry_climate = "NA")
+
+  # Default IPCC 2019 wet/dry ignores climate and matches dry_climate = "MED".
+  ipcc_unmapped <- suppressMessages(whep::build_nitrogen_balance(
+    methods = .nb_ipcc_methods(),
+    data = data
+  ))
+  testthat::expect_identical(ipcc_unmapped, .nb_built_balance())
+
+  # Aguilera aborts cleanly on the unmapped dry rows rather than assigning MED.
+  testthat::expect_error(
+    suppressMessages(whep::build_nitrogen_balance(
+      methods = .nb_ipcc_methods(
+        n2o = "aguilera",
+        n2o_indirect = "ipcc2019_atl_med"
+      ),
+      data = data
+    ))
+  )
+})
+
 testthat::test_that("image_gnm leaching runs through the balance and closes", {
   data <- .nb_three_year_data()
   # Total runoff of 750, 0 and 375 mm: eq. 5 leaves (1 - 1 x 0.2) of it,
@@ -2845,15 +2975,15 @@ testthat::test_that("a fert_type in the supplied leaching drivers is refused", {
 })
 
 testthat::test_that("the input C:N divides the item's C by its whole non-SOM N", {
-  key <- c("lon", "lat", "area_code", "item_cbs_code", "year", "water_regime")
+  key <- c("lon", "lat", "polity_code", "item_cbs_code", "year", "water_regime")
   x <- tibble::tribble(
-    ~lon, ~lat,  ~area_code, ~item_cbs_code, ~year, ~water_regime,
+    ~lon, ~lat,  ~polity_code,    ~item_cbs_code, ~year, ~water_regime,
     ~n_input_full_nosom_t, ~c_input_t, ~method_c_input,
-    0.25, 50.25, 10L,        2511L,          2010L, "rainfed",
+    0.25, 50.25, "AUS-1901-2025", 2511L,          2010L, "rainfed",
     6,                     100,        "soil_carbon_inputs_per_crop",
-    0.25, 50.25, 10L,        2511L,          2010L, "irrigated",
+    0.25, 50.25, "AUS-1901-2025", 2511L,          2010L, "irrigated",
     4,                     100,        "soil_carbon_inputs_per_crop",
-    0.25, 50.25, 10L,        2514L,          2010L, "rainfed",
+    0.25, 50.25, "AUS-1901-2025", 2514L,          2010L, "rainfed",
     0,                     50,         "soil_carbon_inputs_per_crop"
   )
   out <- whep:::.nb_derive_cn_input(x, key)
@@ -2876,29 +3006,29 @@ testthat::test_that("the input C:N divides the item's C by its whole non-SOM N",
 # and one without; polity 20 has none with C; polity 30 one with C (C:N 30).
 .nb_cn_fallback_rows <- function() {
   tibble::tribble(
-    ~lon, ~lat,  ~area_code, ~item_cbs_code, ~year, ~water_regime,
+    ~lon, ~lat,  ~polity_code,    ~item_cbs_code, ~year, ~water_regime,
     ~area_ha, ~n_input_full_nosom_t, ~c_input_t, ~c_input_mgc_ha,
     ~method_c_input,
-    0.25, 50.25, 10L,        2511L,          2010L, "rainfed",
+    0.25, 50.25, "AUS-1901-2025", 2511L,          2010L, "rainfed",
     20,       10,                    100,        NA,
     "soil_carbon_inputs_per_crop",
-    0.75, 50.25, 10L,        2511L,          2010L, "rainfed",
+    0.75, 50.25, "AUS-1901-2025", 2511L,          2010L, "rainfed",
     10,       5,                     NA,         NA,
     "no_carbon_input",
-    1.25, 50.25, 20L,        2511L,          2010L, "rainfed",
+    1.25, 50.25, "BWA-1966-2025", 2511L,          2010L, "rainfed",
     10,       4,                     NA,         NA,
     "no_carbon_input",
-    1.75, 50.25, 30L,        2511L,          2010L, "rainfed",
+    1.75, 50.25, "LBR-1847-2025", 2511L,          2010L, "rainfed",
     10,       2,                     60,         NA,
     "soil_carbon_inputs_per_crop",
-    2.25, 50.25, 30L,        3000L,          2010L, "rainfed",
+    2.25, 50.25, "LBR-1847-2025", 3000L,          2010L, "rainfed",
     50,       6,                     NA,         3,
     "carbon_balance_grassland;nearest_cell_same_land_use=55.6km"
   )
 }
 
 testthat::test_that("a key without C takes its item's polity, else global, C:N", {
-  key <- c("lon", "lat", "area_code", "item_cbs_code", "year", "water_regime")
+  key <- c("lon", "lat", "polity_code", "item_cbs_code", "year", "water_regime")
   out <- whep:::.nb_derive_cn_input(.nb_cn_fallback_rows(), key)
   # Polity 10: its covered key's 100 t C over 10 t N.
   testthat::expect_equal(out$cn_input[2], 10)
@@ -2918,7 +3048,7 @@ testthat::test_that("a key without C takes its item's polity, else global, C:N",
 })
 
 testthat::test_that("a nearest-cell grassland C density is put on the key's area", {
-  key <- c("lon", "lat", "area_code", "item_cbs_code", "year", "water_regime")
+  key <- c("lon", "lat", "polity_code", "item_cbs_code", "year", "water_regime")
   out <- whep:::.nb_derive_cn_input(.nb_cn_fallback_rows(), key)
   # 3 Mg C/ha on 50 ha over 6 t non-SOM N.
   testthat::expect_equal(out$c_input_t[5], 150)
@@ -2930,7 +3060,7 @@ testthat::test_that("a nearest-cell grassland C density is put on the key's area
 })
 
 testthat::test_that("an item with N and no C anywhere is refused", {
-  key <- c("lon", "lat", "area_code", "item_cbs_code", "year", "water_regime")
+  key <- c("lon", "lat", "polity_code", "item_cbs_code", "year", "water_regime")
   x <- .nb_cn_fallback_rows() |>
     dplyr::filter(.data$item_cbs_code == 2511L) |>
     dplyr::mutate(
@@ -3055,4 +3185,986 @@ test_that("the balance's residue recovery default is the package's", {
   default <- eval(formals(whep::calculate_residue_destinies)$recovery)[[1]]
   args <- whep:::.nb_residue_destiny_args(list())
   expect_identical(args$recovery, default)
+})
+
+testthat::test_that("build_n_inputs, build_human_n, and build_nitrogen_balance run natively on polity_code", {
+  # Build a pure polity_code-keyed nitrogen fixture (zero area_code column)
+  # alongside an identical area_code-keyed twin and verify exact mass balance
+  # and numerical parity.
+  code_map <- c("203" = "ESP-1978-2025")
+  to_polity <- function(df) {
+    if (!is.data.frame(df) || !"area_code" %in% names(df)) {
+      return(df)
+    }
+    df |>
+      dplyr::mutate(
+        polity_code = unname(code_map[as.character(.data$area_code)])
+      ) |>
+      dplyr::select(-"area_code")
+  }
+
+  cell_polity_area <- tibble::tibble(
+    lon = -3.75,
+    lat = 40.25,
+    area_code = 203L,
+    polity_frac = 1,
+    cell_area_ha = 250000
+  )
+  cropland_area <- tibble::tibble(
+    lon = -3.75,
+    lat = 40.25,
+    area_code = 203L,
+    year = 2010L,
+    cropland_ha = 50000
+  )
+  pop_area <- tibble::tibble(
+    lon = -3.75,
+    lat = 40.25,
+    area_code = 203L,
+    year = 2010L,
+    population = 100000
+  )
+  human_area <- whep::build_human_n(
+    data = list(
+      cell_polity = cell_polity_area,
+      cropland_ha = cropland_area,
+      total_population = pop_area
+    )
+  )
+  human_pol <- whep::build_human_n(
+    data = list(
+      cell_polity = to_polity(cell_polity_area),
+      cropland_ha = to_polity(cropland_area),
+      total_population = to_polity(pop_area)
+    )
+  )
+  testthat::expect_true("polity_code" %in% names(human_pol))
+  testthat::expect_false("area_code" %in% names(human_pol))
+  testthat::expect_equal(human_pol$human_n_t, human_area$human_n_t)
+
+  # Full N inputs + balance on pure polity_code inputs (BNF + SOM + human +
+  # synthetic + agricultural land support + drivers).
+  bnf_area <- tibble::tibble(
+    lon = -3.75,
+    lat = 40.25,
+    area_code = 203L,
+    item_prod_code = 176L,
+    year = 2010L,
+    crop_npp_n_t = 30,
+    product_n_t = 12,
+    weed_npp_n_t = 0,
+    land_use = "cropland",
+    legumes_seeded = FALSE,
+    seeded_cover_crop_share = 0,
+    area_ha = 500
+  )
+  ag_support_area <- tibble::tibble(
+    lon = -3.75,
+    lat = 40.25,
+    area_code = 203L,
+    item_cbs_code = 2549L,
+    year = 2010L,
+    land_use = "cropland",
+    area_ha = 500
+  )
+  cb_area <- tibble::tibble(
+    lon = -3.75,
+    lat = 40.25,
+    area_code = 203L,
+    land_use = "cropland",
+    year = 2010L,
+    area_ha = 500,
+    son_change_kgn_ha = 20
+  )
+  fert_pol <- tibble::tibble(
+    year = 2010L,
+    polity_code = "ESP-1978-2025",
+    synthetic_n_t = 50
+  )
+  prod_pol <- tibble::tibble(
+    year = 2010L,
+    polity_code = "ESP-1978-2025",
+    item_cbs_code = 2549L,
+    area_share = 1
+  )
+  fert_area <- tibble::tibble(
+    Year = 2010L,
+    `Area Code` = 203L,
+    Element = "Agricultural Use",
+    Item = "Nutrient nitrogen N (total)",
+    Value = 50
+  )
+  prod_area <- tibble::tibble(
+    year = 2010L,
+    area_code = 203L,
+    item_prod_code = 176L,
+    item_cbs_code = 2549L,
+    unit = "ha",
+    value = 500
+  )
+
+  # Build inputs at polity resolution (no cell_polity needed for synthetic)
+  inputs_pol <- suppressMessages(whep::build_n_inputs(
+    resolution = "polity",
+    synthetic_method = "area_share",
+    data = list(
+      bnf_input = to_polity(bnf_area),
+      carbon_balance = to_polity(cb_area),
+      ag_land_support = to_polity(ag_support_area),
+      fertilizer = fert_pol,
+      primary_prod = prod_pol
+    )
+  ))
+  inputs_area <- suppressMessages(whep::build_n_inputs(
+    resolution = "polity",
+    synthetic_method = "area_share",
+    data = list(
+      bnf_input = bnf_area,
+      carbon_balance = cb_area,
+      ag_land_support = ag_support_area,
+      fertilizer = fert_area,
+      primary_prod = prod_area
+    )
+  ))
+  testthat::expect_true("polity_code" %in% names(inputs_pol))
+  testthat::expect_false("area_code" %in% names(inputs_pol))
+  testthat::expect_equal(
+    sum(inputs_pol$n_input_t),
+    sum(inputs_area$n_input_t),
+    tolerance = 1e-12
+  )
+
+  # Full build_nitrogen_balance() on pure polity_code inputs (grid & polity)
+  n_inputs_grid_area <- tibble::tribble(
+    ~lon,  ~lat,  ~area_code, ~item_cbs_code, ~year, ~fert_type,         ~n_input_t,
+    -3.75, 40.25, 203L,       2511L,          2010L, "synthetic",        80,
+    -3.75, 40.25, 203L,       2511L,          2010L, "manure_solid",     20,
+    -3.75, 40.25, 203L,       2511L,          2010L, "deposition",       10
+  )
+  drivers_area <- tibble::tribble(
+    ~lon,  ~lat,  ~area_code, ~item_cbs_code, ~year, ~fert_type,  ~climate_zone, ~moisture_regime,
+    -3.75, 40.25, 203L,       2511L,          2010L, "Synthetic", "MED",         "wet",
+    -3.75, 40.25, 203L,       2511L,          2010L, "Solid",     "MED",         "wet",
+    -3.75, 40.25, 203L,       2511L,          2010L, "Deposition","MED",         "wet"
+  )
+  leach_area <- tibble::tibble(
+    lon = -3.75,
+    lat = 40.25,
+    area_code = 203L,
+    item_cbs_code = 2511L,
+    year = 2010L,
+    moisture_regime = "wet"
+  )
+  npp_area <- tibble::tibble(
+    lon = -3.75,
+    lat = 40.25,
+    area_code = 203L,
+    item_prod_code = 15L,
+    item_cbs_code = 2511L,
+    year = 2010L,
+    area_ha = 100,
+    product_dm_t = 200,
+    residue_dm_t = 150,
+    root_dm_t = 50,
+    weed_ag_dm_t = 0,
+    weed_bg_dm_t = 0,
+    region_krausmann = "Western Europe",
+    region_un_sub = "Southern Europe"
+  )
+  methods <- list(
+    nh3 = "ipcc",
+    n2o = "ipcc2019",
+    leaching = "ipcc_fracleach",
+    regime = "none"
+  )
+  bal_area <- suppressMessages(whep::build_nitrogen_balance(
+    methods = methods,
+    resolution = "grid",
+    data = list(
+      n_inputs = n_inputs_grid_area,
+      npp_n_input = npp_area,
+      n_balance_drivers = drivers_area,
+      n_balance_leaching_drivers = leach_area
+    )
+  ))
+  bal_pol <- suppressMessages(whep::build_nitrogen_balance(
+    methods = methods,
+    resolution = "grid",
+    polity_validity = "flag",
+    data = list(
+      n_inputs = to_polity(n_inputs_grid_area),
+      npp_n_input = to_polity(npp_area),
+      n_balance_drivers = to_polity(drivers_area),
+      n_balance_leaching_drivers = to_polity(leach_area)
+    )
+  ))
+
+  testthat::expect_true("polity_code" %in% names(bal_pol))
+  testthat::expect_false("area_code" %in% names(bal_pol))
+  testthat::expect_true("reporting_polity_out_of_span" %in% names(bal_pol))
+  testthat::expect_false(any(bal_pol$reporting_polity_out_of_span))
+
+  # Mass conservation invariants on polity-native nitrogen balance
+  testthat::expect_equal(
+    bal_pol$n_input_full_t,
+    bal_pol$n_output_full_t + bal_pol$n_balance_t,
+    tolerance = 1e-10
+  )
+  testthat::expect_equal(
+    bal_pol$no3_n_t +
+      bal_pol$denitrification_n_t +
+      bal_pol$retained_profile_n_t,
+    bal_pol$surplus_t,
+    tolerance = 1e-10
+  )
+
+  # Exact numerical parity with area_code-keyed balance
+  num_cols <- c(
+    "n_input_full_t",
+    "n_input_std_t",
+    "prod_n_t",
+    "n_output_full_t",
+    "n_balance_t",
+    "nh3_n_t",
+    "n2o_direct_n_t",
+    "n2o_indirect_nh3_n_t",
+    "surplus_t",
+    "no3_n_t",
+    "denitrification_n_t"
+  )
+  testthat::expect_equal(
+    bal_pol[num_cols],
+    bal_area[num_cols],
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("build_nitrogen_balance runs polity_code-only with residues, grazing, and SOM", {
+  # Verify Policy 11 internal paths in R/n_balance.R:
+  # - .nb_with_residue_regions() via add_polity_region() (no region cols given)
+  # - .nb_add_grazed_weeds() / .nb_grazed_coords() on native polity_code
+  # - .nb_add_som_sequestration() on native polity_code
+  # Zero area_code column anywhere in inputs or outputs, exact parity vs legacy.
+  n_inputs_area <- tibble::tribble(
+    ~lon,  ~lat,  ~area_code, ~item_cbs_code, ~year, ~fert_type,  ~n_input_t, ~excreta_cpp_share,
+    -3.75, 40.25, 203L,       2511L,          2010L, "synthetic", 80,         NA_real_,
+    -3.75, 40.25, 203L,       3000L,          2010L, "excreta",   25,         0.7
+  )
+  drivers_area <- tibble::tribble(
+    ~lon,  ~lat,  ~area_code, ~item_cbs_code, ~year, ~fert_type,  ~moisture_regime,
+    -3.75, 40.25, 203L,       2511L,          2010L, "Synthetic", "wet",
+    -3.75, 40.25, 203L,       3000L,          2010L, "Excreta",   "wet"
+  )
+  leach_area <- tibble::tribble(
+    ~lon,  ~lat,  ~area_code, ~item_cbs_code, ~year, ~moisture_regime,
+    -3.75, 40.25, 203L,       2511L,          2010L, "wet",
+    -3.75, 40.25, 203L,       3000L,          2010L, "wet",
+    -3.75, 40.25, 203L,       NA_integer_,    2010L, "wet"
+  )
+  res_area <- tibble::tibble(
+    lon = -3.75,
+    lat = 40.25,
+    area_code = 203L,
+    item_prod_code = 15L,
+    item_cbs_code = 2511L,
+    year = 2010L,
+    residue_dm_t = 120
+  )
+  intake_area <- tibble::tibble(
+    year = 2010L,
+    territory = "203",
+    sub_territory = "-3.75_40.25",
+    livestock_category = "Cattle_milk",
+    item_cbs_code = NA_integer_,
+    feed_quality = "grass",
+    intake_dm_t = 400
+  )
+  cb_area <- tibble::tibble(
+    lon = -3.75,
+    lat = 40.25,
+    area_code = 203L,
+    land_use = "cropland",
+    year = 2010L,
+    area_ha = 100,
+    son_change_kgn_ha = -15
+  )
+  to_pol <- function(df) {
+    df |>
+      dplyr::mutate(polity_code = "ESP-1800-2025") |>
+      dplyr::select(-"area_code")
+  }
+  intake_pol <- intake_area |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-"territory")
+
+  methods <- list(
+    nh3 = "ipcc",
+    n2o = "ipcc2019",
+    leaching = "ipcc_fracleach",
+    regime = "none"
+  )
+  bal_area <- suppressMessages(whep::build_nitrogen_balance(
+    methods = methods,
+    resolution = "grid",
+    data = list(
+      n_inputs = n_inputs_area,
+      residue_destiny_input = res_area,
+      livestock_intake = intake_area,
+      carbon_balance = cb_area,
+      n_balance_drivers = drivers_area,
+      n_balance_leaching_drivers = leach_area
+    )
+  ))
+  bal_pol <- suppressMessages(whep::build_nitrogen_balance(
+    methods = methods,
+    resolution = "grid",
+    data = list(
+      n_inputs = to_pol(n_inputs_area),
+      residue_destiny_input = to_pol(res_area),
+      livestock_intake = intake_pol,
+      carbon_balance = to_pol(cb_area),
+      n_balance_drivers = to_pol(drivers_area),
+      n_balance_leaching_drivers = to_pol(leach_area)
+    )
+  ))
+
+  testthat::expect_true("polity_code" %in% names(bal_pol))
+  testthat::expect_false("area_code" %in% names(bal_pol))
+  testthat::expect_gt(sum(bal_pol$used_residue_n_t), 0)
+  testthat::expect_gt(sum(bal_pol$grazed_weeds_n_t), 0)
+  som_pol <- whep:::.nb_add_som_sequestration(
+    tibble::tibble(
+      lon = -3.75,
+      lat = 40.25,
+      polity_code = "ESP-1800-2025",
+      item_cbs_code = NA_integer_,
+      year = 2010L
+    ),
+    list(carbon_balance = to_pol(cb_area)),
+    whep:::.nb_key("grid")
+  )
+  testthat::expect_equal(som_pol$som_sequestration_n_t, 1.5, tolerance = 1e-12)
+  testthat::expect_equal(
+    bal_pol$n_input_full_t,
+    bal_pol$n_output_full_t + bal_pol$n_balance_t,
+    tolerance = 1e-10
+  )
+
+  cmp_cols <- c(
+    "n_input_full_t",
+    "used_residue_n_t",
+    "bedding_residue_n_t",
+    "burnt_residue_n_t",
+    "grazed_weeds_n_t",
+    "som_sequestration_n_t",
+    "n_output_full_t",
+    "n_balance_t",
+    "surplus_t",
+    "total_gwp_co2e_kg"
+  )
+  testthat::expect_equal(
+    dplyr::arrange(bal_pol, .data$item_cbs_code)[cmp_cols],
+    dplyr::arrange(bal_area, .data$item_cbs_code)[cmp_cols],
+    tolerance = 1e-10
+  )
+  testthat::expect_equal(
+    whep:::.nb_key("grid"),
+    c("lon", "lat", "polity_code", "item_cbs_code", "year")
+  )
+  testthat::expect_error(
+    whep:::.nb_enter_polity(tibble::tibble(year = 2010L, value = 1)),
+    class = "whep_missing_polity_key"
+  )
+})
+
+testthat::test_that(".nb_inputs and .nb_input_methods preserve exact sums and method stamps", {
+  # Covers constant method columns, mixed method stamps within a group,
+  # all-NA / empty-string groups, single-row groups, duplicate fert_types,
+  # missing fert_types, NA keys, and grid + polity resolutions.
+  inputs <- tibble::tribble(
+    ~lon, ~lat, ~polity_code, ~item_cbs_code, ~year, ~fert_type, ~n_input_t,
+    ~method_recycling_n, ~method_synthetic, ~method_deposition,
+    ~method_deposition_scope, ~method_human_population, ~method_manure,
+    ~method_unattributed,
+    0.25, 50.25, "ESP-1846-2025", 2511L, 2010L, "synthetic", 1.5,
+    NA_character_, "zeta", NA_character_, NA_character_, NA_character_,
+    NA_character_, NA_character_,
+    0.25, 50.25, "ESP-1846-2025", 2511L, 2010L, "synthetic", 2.5,
+    NA_character_, "alpha", NA_character_, NA_character_, NA_character_,
+    NA_character_, NA_character_,
+    0.25, 50.25, "ESP-1846-2025", 2511L, 2010L, "deposition", 0.5,
+    NA_character_, "", "hani_raw", "land", NA_character_,
+    NA_character_, "b_rule",
+    0.25, 50.25, "ESP-1846-2025", 2511L, 2010L, "som_mineralization", 2.0,
+    NA_character_, NA_character_, NA_character_, NA_character_, NA_character_,
+    NA_character_, "a_rule",
+    0.75, 50.25, "ESP-1846-2025", 2511L, 2010L, "recycling", 3.0,
+    "residue_soil_returned", NA_character_, NA_character_, NA_character_,
+    NA_character_, NA_character_, NA_character_,
+    1.25, 50.25, "FRA-1945-2025", NA_integer_, 2010L, "deposition", 0.4,
+    NA_character_, NA_character_, "hani_corrected", "land", NA_character_,
+    NA_character_, "c_rule",
+    1.25, 50.25, "FRA-1945-2025", NA_integer_, 2010L, "human", 0.6,
+    NA_character_, NA_character_, NA_character_, NA_character_, NA_character_,
+    NA_character_, "a_rule",
+    2.25, 50.25, "DEU-1990-2025", 3000L, 2010L, "excreta", 5.0,
+    NA_character_, NA_character_, NA_character_, NA_character_, NA_character_,
+    "gleam_manure", NA_character_
+  )
+  snapshot <- inputs
+
+  for (res in c("grid", "polity")) {
+    key <- whep:::.nb_key(res)
+    got <- whep:::.nb_inputs(inputs, key)
+    got_m <- whep:::.nb_input_methods(inputs, key)
+
+    testthat::expect_s3_class(got, "tbl_df")
+    testthat::expect_s3_class(got_m, "tbl_df")
+    testthat::expect_false(inherits(got, "data.table"))
+    testthat::expect_false(inherits(got_m, "data.table"))
+
+    method_cols <- intersect(whep:::.nb_input_method_cols(), names(inputs))
+    ref_m <- dplyr::summarise(
+      inputs,
+      dplyr::across(dplyr::all_of(method_cols), whep:::.nb_method_stamp),
+      .by = dplyr::all_of(key)
+    )
+    ref_wide <- inputs |>
+      dplyr::summarise(
+        n_input_t = sum(.data$n_input_t, na.rm = TRUE),
+        .by = dplyr::all_of(c(key, "fert_type"))
+      ) |>
+      tidyr::pivot_wider(
+        names_from = "fert_type",
+        values_from = "n_input_t",
+        values_fill = 0
+      ) |>
+      whep:::.nb_ensure_fert_cols() |>
+      whep:::.nb_input_totals() |>
+      dplyr::left_join(ref_m, by = key)
+
+    testthat::expect_identical(got_m, ref_m)
+    testthat::expect_equal(got, ref_wide, tolerance = 1e-14)
+    testthat::expect_identical(names(got), names(ref_wide))
+  }
+
+  # Explicit spot checks on grid output: mixed, constant, sparse, all-NA, missing
+  grid_out <- whep:::.nb_inputs(inputs, whep:::.nb_key("grid"))
+  testthat::expect_identical(
+    grid_out$method_synthetic,
+    c("alpha|zeta", NA_character_, NA_character_, NA_character_)
+  )
+  testthat::expect_identical(
+    grid_out$method_deposition_scope,
+    c("land", NA_character_, "land", NA_character_)
+  )
+  testthat::expect_identical(
+    grid_out$method_human_population,
+    rep(NA_character_, 4L)
+  )
+  testthat::expect_identical(
+    grid_out$method_unattributed,
+    c("a_rule|b_rule", NA_character_, "a_rule|c_rule", NA_character_)
+  )
+  testthat::expect_equal(grid_out$synthetic, c(4, 0, 0, 0))
+  testthat::expect_equal(grid_out$bnf, rep(0, 4L))
+  testthat::expect_equal(grid_out$n_input_full_t, c(6.5, 0, 1.0, 5.0))
+  testthat::expect_equal(grid_out$n_input_for_n2o_t, c(6.0, 3.0, 0.6, 5.0))
+  testthat::expect_identical(inputs, snapshot)
+})
+
+testthat::test_that(".nb_inputs handles empty inputs, no method cols, and >30 unique stamps", {
+  key <- whep:::.nb_key("polity")
+  empty <- tibble::tibble(
+    polity_code = character(),
+    item_cbs_code = integer(),
+    year = integer(),
+    fert_type = character(),
+    n_input_t = numeric(),
+    method_synthetic = character()
+  )
+  got_empty <- whep:::.nb_inputs(empty, key)
+  testthat::expect_equal(nrow(got_empty), 0L)
+  testthat::expect_true(all(
+    c(
+      names(whep:::.nb_fert_type_map),
+      "n_input_full_t",
+      "method_synthetic"
+    ) %in%
+      names(got_empty)
+  ))
+  testthat::expect_equal(nrow(whep:::.nb_input_methods(empty, key)), 0L)
+
+  bare <- tibble::tibble(
+    polity_code = "ESP-1846-2025",
+    item_cbs_code = 2511L,
+    year = 2010L,
+    fert_type = "synthetic",
+    n_input_t = 12
+  )
+  testthat::expect_null(whep:::.nb_input_methods(bare, key))
+  got_bare <- whep:::.nb_inputs(bare, key)
+  testthat::expect_equal(got_bare$synthetic, 12)
+  testthat::expect_equal(got_bare$n_input_full_t, 12)
+
+  # >30 distinct values in one group exercises the non-bitmask fallback branch
+  stamps <- paste0("m_", sprintf("%02d", seq_len(35L)))
+  many <- tibble::tibble(
+    polity_code = rep(c("ESP-1846-2025", "FRA-1945-2025"), c(35L, 3L)),
+    item_cbs_code = 2511L,
+    year = 2010L,
+    fert_type = "synthetic",
+    n_input_t = 1,
+    method_synthetic = c(rev(stamps), "m_02", NA_character_, "m_01")
+  )
+  got_many <- whep:::.nb_inputs(many, key)
+  testthat::expect_identical(
+    got_many$method_synthetic,
+    c(paste(sort(stamps), collapse = "|"), "m_01|m_02")
+  )
+  testthat::expect_equal(got_many$synthetic, c(35, 3))
+})
+
+testthat::test_that(".nb_pool_loss_rows matches excreta weighting and fallback separation", {
+  key <- whep:::.nb_key("grid")
+  rows <- tibble::tribble(
+    ~lon, ~lat, ~polity_code, ~item_cbs_code, ~year, ~fert_type, ~n_input_t,
+    ~excreta_cpp_share, ~method_excreta_species,
+    0.25, 50.25, "ESP-1846-2025", 3000L, 2010L, "excreta", 2, 0.2,
+    "engine_livestock_category",
+    0.25, 50.25, "ESP-1846-2025", 3000L, 2010L, "excreta", 3, 0.7,
+    "faostat_species_group",
+    0.25, 50.25, "ESP-1846-2025", 3000L, 2010L, "excreta", 5, NA_real_,
+    "fallback_label_no_species",
+    0.25, 50.25, "FRA-1945-2025", 3000L, 2010L, "excreta", 4, 0.5,
+    "engine_livestock_category",
+    0.25, 50.25, "FRA-1945-2025", 3000L, 2010L, "excreta", 2, NA_real_,
+    "unknown_src",
+    0.25, 50.25, "DEU-1990-2025", 3000L, 2010L, "excreta", 0, NA_real_,
+    "engine_livestock_category",
+    0.25, 50.25, "ESP-1846-2025", 2511L, 2010L, "synthetic", 1, NA_real_,
+    NA_character_,
+    0.25, 50.25, "ESP-1846-2025", 2511L, 2010L, "synthetic", 2, NA_real_,
+    NA_character_
+  )
+  got <- whep:::.nb_pool_loss_rows(rows, key)
+
+  testthat::expect_equal(nrow(got), 5L)
+  testthat::expect_equal(got$n_input_t, c(5, 5, 6, 0, 3))
+  testthat::expect_equal(
+    got$excreta_cpp_share,
+    c((2 * 0.2 + 3 * 0.7) / 5, NA_real_, NA_real_, NA_real_, NA_real_),
+    tolerance = 1e-14
+  )
+  testthat::expect_identical(
+    got$method_excreta_species,
+    c(
+      "engine_livestock_category|faostat_species_group",
+      "fallback_label_no_species",
+      "unknown_src",
+      "no_excreta_n",
+      NA_character_
+    )
+  )
+
+  # Without excreta_cpp_share column
+  bare <- dplyr::select(rows, -"excreta_cpp_share", -"method_excreta_species")
+  got_bare <- whep:::.nb_pool_loss_rows(bare, key)
+  testthat::expect_equal(nrow(got_bare), 4L)
+  testthat::expect_equal(got_bare$n_input_t, c(10, 6, 0, 3))
+})
+
+testthat::test_that("build_nitrogen_balance() year-by-year with initial_retained_pool matches multi-year Meisinger call (#1532)", {
+  # Three-year native polity_code fixture covering:
+  # - wheat (2511): multi-fert_type key where synthetic drops to 0 in 2011 and
+  #   manure_liquid newly appears in 2011, with zero drainage in 2011 followed
+  #   by drainage in 2012;
+  # - barley (2513): newly appearing key in 2011 (absent in 2010), continuing in
+  #   2012;
+  # - maize (2514): present in 2010, absent in 2011, reappearing in 2012.
+  n_inputs <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~item_cbs_code, ~year, ~fert_type,      ~n_input_t,
+    0.25, 50.25, "ESP-1975-2025", 2511L,          2010L, "synthetic",     60,
+    0.25, 50.25, "ESP-1975-2025", 2511L,          2010L, "manure_solid",  40,
+    0.25, 50.25, "ESP-1975-2025", 2514L,          2010L, "synthetic",     50,
+    0.25, 50.25, "ESP-1975-2025", 2511L,          2011L, "manure_solid",  35,
+    0.25, 50.25, "ESP-1975-2025", 2511L,          2011L, "manure_liquid", 25,
+    0.25, 50.25, "ESP-1975-2025", 2513L,          2011L, "synthetic",     70,
+    0.25, 50.25, "ESP-1975-2025", 2511L,          2012L, "synthetic",     45,
+    0.25, 50.25, "ESP-1975-2025", 2511L,          2012L, "manure_solid",  30,
+    0.25, 50.25, "ESP-1975-2025", 2513L,          2012L, "synthetic",     55,
+    0.25, 50.25, "ESP-1975-2025", 2514L,          2012L, "synthetic",     40
+  )
+  npp <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~item_prod_code, ~item_cbs_code, ~year,
+    ~area_ha, ~product_dm_t, ~residue_dm_t, ~root_dm_t, ~residue_soil_dm_t,
+    0.25, 50.25, "ESP-1975-2025", "15",            2511L,          2010L,
+    100,      400,           200,           100,        100,
+    0.25, 50.25, "ESP-1975-2025", "56",            2514L,          2010L,
+    80,       300,           150,            80,         80,
+    0.25, 50.25, "ESP-1975-2025", "15",            2511L,          2011L,
+    100,      350,           180,            90,         90,
+    0.25, 50.25, "ESP-1975-2025", "44",            2513L,          2011L,
+    90,       320,           160,            80,         80,
+    0.25, 50.25, "ESP-1975-2025", "15",            2511L,          2012L,
+    100,      380,           190,            95,         95,
+    0.25, 50.25, "ESP-1975-2025", "44",            2513L,          2012L,
+    90,       310,           155,            75,         75,
+    0.25, 50.25, "ESP-1975-2025", "56",            2514L,          2012L,
+    80,       260,           130,            65,         65
+  )
+  keys <- dplyr::distinct(
+    n_inputs,
+    .data$lon,
+    .data$lat,
+    .data$polity_code,
+    .data$item_cbs_code,
+    .data$year
+  )
+  n_balance_drivers <- dplyr::distinct(
+    n_inputs,
+    .data$lon,
+    .data$lat,
+    .data$polity_code,
+    .data$item_cbs_code,
+    .data$year,
+    .data$fert_type
+  ) |>
+    dplyr::mutate(
+      fert_type = whep:::.nb_loss_fert_type(.data$fert_type),
+      moisture_regime = "wet"
+    )
+  drainage_by_year <- c(`2010` = 600, `2011` = 0, `2012` = 300)
+  n_balance_leaching_drivers <- keys |>
+    dplyr::mutate(
+      moisture_regime = "wet",
+      climate = "ATL",
+      irrig_cat = "Rainfed",
+      land_use = "Cropland",
+      cn_input = 15,
+      tillage = "Tillage",
+      som_share = 0.03,
+      root_depth_cm = 100,
+      soil_porosity = 0.45,
+      drainage_mm = unname(drainage_by_year[as.character(.data$year)])
+    )
+  full_data <- list(
+    n_inputs = n_inputs,
+    npp_n_input = npp,
+    n_balance_drivers = n_balance_drivers,
+    n_balance_leaching_drivers = n_balance_leaching_drivers
+  )
+  slice_year <- function(yr) {
+    purrr::map(full_data, \(tbl) dplyr::filter(tbl, .data$year == yr))
+  }
+  methods <- list(
+    nh3 = "ipcc",
+    n2o = "ipcc2019",
+    leaching = "meisinger_drainage",
+    regime = "none"
+  )
+
+  multi <- whep::build_nitrogen_balance(methods = methods, data = full_data) |>
+    dplyr::arrange(.data$year, .data$item_cbs_code)
+
+  b2010 <- whep::build_nitrogen_balance(
+    methods = methods,
+    data = slice_year(2010L)
+  )
+  p2010 <- attr(b2010, "retained_pool")
+  testthat::expect_s3_class(p2010, "tbl_df")
+  testthat::expect_true("fert_type" %in% names(p2010))
+
+  d2011 <- slice_year(2011L)
+  d2011$initial_retained_pool <- p2010
+  b2011 <- whep::build_nitrogen_balance(methods = methods, data = d2011)
+  p2011 <- attr(b2011, "retained_pool")
+  # Maize (2514) was absent in 2011, so its 2010 pool must carry untouched.
+  testthat::expect_true(2514L %in% p2011$item_cbs_code)
+
+  d2012 <- slice_year(2012L)
+  d2012$initial_retained_pool <- p2011
+  b2012 <- whep::build_nitrogen_balance(methods = methods, data = d2012)
+
+  stepped <- dplyr::bind_rows(b2010, b2011, b2012) |>
+    dplyr::arrange(.data$year, .data$item_cbs_code)
+
+  for (col in c(
+    "no3_n_t",
+    "denitrification_n_t",
+    "retained_profile_n_t",
+    "retained_carried_in_n_t",
+    "n2o_indirect_no3_n_t",
+    "total_gwp_co2e_kg"
+  )) {
+    testthat::expect_equal(
+      stepped[[col]],
+      multi[[col]],
+      tolerance = 1e-12,
+      info = col
+    )
+  }
+  testthat::expect_equal(
+    stepped$surplus_t + stepped$retained_carried_in_n_t,
+    stepped$no3_n_t +
+      stepped$denitrification_n_t +
+      stepped$retained_profile_n_t,
+    tolerance = 1e-12
+  )
+  # Year 2011 and 2012 provenance stamps match the multi-year run verbatim.
+  testthat::expect_identical(
+    stepped$method_leaching[stepped$year >= 2011L],
+    multi$method_leaching[multi$year >= 2011L]
+  )
+
+  # Also works with split water regimes (water_regime in carry_over_by).
+  regime_shares <- keys |>
+    dplyr::mutate(irrigated_area_share = 0.25, irrigated_yield_share = 0.3)
+  split_data <- c(full_data, list(regime_shares = regime_shares))
+  split_methods <- utils::modifyList(methods, list(regime = "area_split"))
+  multi_split <- whep::build_nitrogen_balance(
+    methods = split_methods,
+    data = split_data
+  ) |>
+    dplyr::arrange(.data$year, .data$item_cbs_code, .data$water_regime)
+
+  slice_split <- function(yr) {
+    purrr::map(split_data, \(tbl) dplyr::filter(tbl, .data$year == yr))
+  }
+  s10 <- whep::build_nitrogen_balance(
+    methods = split_methods,
+    data = slice_split(2010L)
+  )
+  d11 <- slice_split(2011L)
+  d11$initial_retained_pool <- attr(s10, "retained_pool")
+  s11 <- whep::build_nitrogen_balance(methods = split_methods, data = d11)
+  d12 <- slice_split(2012L)
+  d12$initial_retained_pool <- attr(s11, "retained_pool")
+  s12 <- whep::build_nitrogen_balance(methods = split_methods, data = d12)
+  stepped_split <- dplyr::bind_rows(s10, s11, s12) |>
+    dplyr::arrange(.data$year, .data$item_cbs_code, .data$water_regime)
+
+  for (col in c(
+    "no3_n_t",
+    "denitrification_n_t",
+    "retained_profile_n_t",
+    "retained_carried_in_n_t"
+  )) {
+    testthat::expect_equal(
+      stepped_split[[col]],
+      multi_split[[col]],
+      tolerance = 1e-12,
+      info = paste("split", col)
+    )
+  }
+
+  # Also works on legacy area_code callers, including an area absent in year 2.
+  to_area <- function(tbl) {
+    tbl |>
+      dplyr::mutate(
+        area_code = dplyr::if_else(.data$item_cbs_code == 2514L, 68L, 203L)
+      ) |>
+      dplyr::select(-"polity_code")
+  }
+  legacy_full <- purrr::map(full_data, to_area)
+  legacy_multi <- whep::build_nitrogen_balance(
+    methods = methods,
+    data = legacy_full
+  ) |>
+    dplyr::arrange(.data$year, .data$area_code, .data$item_cbs_code)
+  slice_legacy <- function(yr) {
+    purrr::map(legacy_full, \(tbl) dplyr::filter(tbl, .data$year == yr))
+  }
+  l10 <- whep::build_nitrogen_balance(
+    methods = methods,
+    data = slice_legacy(2010L)
+  )
+  ld11 <- slice_legacy(2011L)
+  ld11$initial_retained_pool <- attr(l10, "retained_pool")
+  testthat::expect_true("area_code" %in% names(ld11$initial_retained_pool))
+  l11 <- whep::build_nitrogen_balance(methods = methods, data = ld11)
+  ld12 <- slice_legacy(2012L)
+  ld12$initial_retained_pool <- attr(l11, "retained_pool")
+  l12 <- whep::build_nitrogen_balance(methods = methods, data = ld12)
+  legacy_stepped <- dplyr::bind_rows(l10, l11, l12) |>
+    dplyr::arrange(.data$year, .data$area_code, .data$item_cbs_code)
+  for (col in c(
+    "no3_n_t",
+    "denitrification_n_t",
+    "retained_profile_n_t",
+    "retained_carried_in_n_t"
+  )) {
+    testthat::expect_equal(
+      legacy_stepped[[col]],
+      legacy_multi[[col]],
+      tolerance = 1e-12,
+      info = paste("legacy", col)
+    )
+  }
+
+  # Also works at polity resolution (no lon/lat/water_regime in key).
+  polity_full <- purrr::map(
+    full_data,
+    \(tbl) dplyr::select(tbl, -dplyr::any_of(c("lon", "lat")))
+  )
+  polity_multi <- whep::build_nitrogen_balance(
+    methods = methods,
+    resolution = "polity",
+    data = polity_full
+  ) |>
+    dplyr::arrange(.data$year, .data$item_cbs_code)
+  slice_polity <- function(yr) {
+    purrr::map(polity_full, \(tbl) dplyr::filter(tbl, .data$year == yr))
+  }
+  q10 <- whep::build_nitrogen_balance(
+    methods = methods,
+    resolution = "polity",
+    data = slice_polity(2010L)
+  )
+  qd11 <- slice_polity(2011L)
+  qd11$initial_retained_pool <- attr(q10, "retained_pool")
+  q11 <- whep::build_nitrogen_balance(
+    methods = methods,
+    resolution = "polity",
+    data = qd11
+  )
+  qd12 <- slice_polity(2012L)
+  qd12$initial_retained_pool <- attr(q11, "retained_pool")
+  q12 <- whep::build_nitrogen_balance(
+    methods = methods,
+    resolution = "polity",
+    data = qd12
+  )
+  polity_stepped <- dplyr::bind_rows(q10, q11, q12) |>
+    dplyr::arrange(.data$year, .data$item_cbs_code)
+  for (col in c(
+    "no3_n_t",
+    "denitrification_n_t",
+    "retained_profile_n_t",
+    "retained_carried_in_n_t"
+  )) {
+    testthat::expect_equal(
+      polity_stepped[[col]],
+      polity_multi[[col]],
+      tolerance = 1e-12,
+      info = paste("polity", col)
+    )
+  }
+
+  # Under ipcc_fracleach no retained_pool attribute is attached and output is
+  # untouched.
+  fl_methods <- list(
+    nh3 = "ipcc",
+    n2o = "ipcc2019",
+    leaching = "ipcc_fracleach",
+    regime = "none"
+  )
+  fl_out <- whep::build_nitrogen_balance(
+    methods = fl_methods,
+    data = slice_year(2010L)
+  )
+  testthat::expect_null(attr(fl_out, "retained_pool"))
+})
+
+testthat::test_that("build_nitrogen_balance() aborts on invalid data$initial_retained_pool (#1532)", {
+  d <- list(
+    n_inputs = tibble::tibble(
+      lon = 0.25,
+      lat = 50.25,
+      polity_code = "ESP-1975-2025",
+      item_cbs_code = 2511L,
+      year = 2011L,
+      fert_type = "synthetic",
+      n_input_t = 60
+    ),
+    npp_n_input = tibble::tibble(
+      lon = 0.25,
+      lat = 50.25,
+      polity_code = "ESP-1975-2025",
+      item_prod_code = "15",
+      item_cbs_code = 2511L,
+      year = 2011L,
+      area_ha = 100,
+      product_dm_t = 350,
+      residue_dm_t = 180,
+      root_dm_t = 90,
+      residue_soil_dm_t = 90
+    ),
+    n_balance_drivers = tibble::tibble(
+      lon = 0.25,
+      lat = 50.25,
+      polity_code = "ESP-1975-2025",
+      item_cbs_code = 2511L,
+      year = 2011L,
+      fert_type = "Synthetic",
+      moisture_regime = "wet"
+    ),
+    n_balance_leaching_drivers = tibble::tibble(
+      lon = 0.25,
+      lat = 50.25,
+      polity_code = "ESP-1975-2025",
+      item_cbs_code = 2511L,
+      year = 2011L,
+      moisture_regime = "wet",
+      climate = "ATL",
+      irrig_cat = "Rainfed",
+      land_use = "Cropland",
+      cn_input = 15,
+      tillage = "Tillage",
+      som_share = 0.03,
+      root_depth_cm = 100,
+      soil_porosity = 0.45,
+      drainage_mm = 600
+    )
+  )
+  methods <- list(
+    nh3 = "ipcc",
+    n2o = "ipcc2019",
+    leaching = "meisinger_drainage",
+    regime = "none"
+  )
+
+  # Missing fert_type column.
+  d_missing_ft <- d
+  d_missing_ft$initial_retained_pool <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = "ESP-1975-2025",
+    item_cbs_code = 2511L,
+    retained_profile_n_t = 10
+  )
+  testthat::expect_error(
+    whep::build_nitrogen_balance(methods = methods, data = d_missing_ft),
+    class = "whep_leaching_initial_pool"
+  )
+
+  # Unknown fert_type value.
+  d_bad_ft <- d
+  d_bad_ft$initial_retained_pool <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = "ESP-1975-2025",
+    item_cbs_code = 2511L,
+    fert_type = "Bogus",
+    retained_profile_n_t = 10
+  )
+  testthat::expect_error(
+    whep::build_nitrogen_balance(methods = methods, data = d_bad_ft),
+    class = "whep_leaching_initial_pool"
+  )
+
+  # Negative pool value.
+  d_neg <- d
+  d_neg$initial_retained_pool <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = "ESP-1975-2025",
+    item_cbs_code = 2511L,
+    fert_type = "Synthetic",
+    retained_profile_n_t = -5
+  )
+  testthat::expect_error(
+    whep::build_nitrogen_balance(methods = methods, data = d_neg),
+    class = "whep_leaching_initial_pool"
+  )
 })

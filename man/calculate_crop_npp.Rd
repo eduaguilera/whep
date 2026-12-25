@@ -9,7 +9,10 @@ calculate_crop_npp(
   residue_method = "ensemble",
   root_method = "ensemble",
   weights = list(w_ipcc = 0.5, w_ref = 0.5),
-  root_irrigation = "except_paddy"
+  root_irrigation = "except_paddy",
+  residue_anchor = c("ensemble", "cbs_anchored"),
+  unmapped_root_n = c("wheat_reference", "uncorrected"),
+  ipcc_crop_scope = c("core", "extended")
 )
 }
 \arguments{
@@ -25,10 +28,23 @@ any optional adjustment columns used by the residue and root steps.}
 
 \item{root_irrigation}{Irrigated root:shoot scope passed to
 \code{\link[=calculate_crop_roots]{calculate_crop_roots()}} as \code{irrigation}.}
+
+\item{residue_anchor}{Residue anchor option passed to
+\code{\link[=calculate_crop_residues]{calculate_crop_residues()}}: \code{"ensemble"} (default) or \code{"cbs_anchored"}.}
+
+\item{unmapped_root_n}{Unmapped-crop root nitrogen-response option passed
+to \code{\link[=calculate_crop_roots]{calculate_crop_roots()}}: \code{"wheat_reference"} (default) or
+\code{"uncorrected"}.}
+
+\item{ipcc_crop_scope}{IPCC crop-mapping scope passed to
+\code{\link[=calculate_crop_residues]{calculate_crop_residues()}} and \code{\link[=calculate_crop_roots]{calculate_crop_roots()}}: \code{"core"}
+(default) or \code{"extended"} (whep#1498).}
 }
 \value{
 The input tibble with \code{product_dm_t}, \code{yield_dm_t_ha}, \code{residue_dm_t},
-\code{root_dm_t}, \code{crop_npp_dm_t}, \code{method_residue} and \code{method_root}.
+\code{root_dm_t}, \code{crop_npp_dm_t}, \code{method_residue}, \code{method_residue_anchor},
+\code{method_ipcc_crop_scope}, \code{method_residue_group}, \code{method_root} and
+\code{method_root_n_group}.
 }
 \description{
 Assembles total crop net primary production (product plus residue plus root

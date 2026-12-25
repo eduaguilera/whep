@@ -8,6 +8,7 @@ build_ag_land_support(
   years = NULL,
   grassland = c("gridded_pasture", "luh2", "none"),
   polity_validity = c("keep", "flag", "drop"),
+  beyond_horizon = c("error", "hold_last"),
   data = list(),
   example = FALSE
 )
@@ -20,8 +21,8 @@ build_ag_land_support(
 the prepared per-cell \code{pasture_ha} + \code{rangeland_ha} surface, which shares
 the cropland surface's grid and 1851-2023 span. \code{"luh2"} reads the same
 LUH2 classes through \code{\link[=read_luh2_landuse]{read_luh2_landuse()}} and agrees with it where they
-overlap, but stops at 2015. \code{"none"} returns cropland-only support, an
-explicit choice rather than a silent gap.}
+overlap, ending in 2022 under LUH2-GCB2022 (see \code{beyond_horizon}). \code{"none"}
+returns cropland-only support, an explicit choice rather than a silent gap.}
 
 \item{polity_validity}{What to do with a row whose \verb{(area_code, year)}
 resolves to a polity that did not exist in that year (the cell-polity
@@ -34,26 +35,42 @@ codes involved. \code{"flag"} keeps them and adds the per-row logical
 See \code{\link[=polity_coverage_gaps]{polity_coverage_gaps()}}, which reports the same rows for an
 already-built table.}
 
+\item{beyond_horizon}{Policy when \code{grassland = "luh2"} requests calendar
+years past the last year present in LUH2 (\code{2022} for LUH2-GCB2022):
+\code{"error"} (default) aborts with a \code{whep_luh2_horizon} error; \code{"hold_last"}
+reuses the last available LUH2 slice with a \code{whep_luh2_horizon_held}
+warning and records the held years on \code{attr(result, "held_years")} and
+(for NetCDF reads) in \code{\link[=get_provenance]{get_provenance()}}.}
+
 \item{data}{Optional named list of pre-loaded inputs to avoid remote reads:
 \code{cell_polity} (the \code{\link[=build_cell_polity]{build_cell_polity()}} crosswalk), \code{type_cropland}
 (\code{lon}, \code{lat}, \code{year}, \code{luh2_type}, \code{type_ha}), \code{crop_allocation} (the
 shared crop allocation: a list of \code{weights} and \code{fallback}, built from
 the pinned spatialization inputs when absent), \code{harvested_area}
-(\code{area_code}, \code{item_prod_code}, \code{year}, \code{faostat_area_ha}; from
+(\code{polity_code}, \code{item_prod_code}, \code{year}, \code{faostat_area_ha}; from
 \code{\link[=get_primary_production]{get_primary_production()}} when absent), \code{gridded_pasture} (\code{lon},
 \code{lat}, \code{year}, \code{pasture_ha}, \code{rangeland_ha}), \code{states}
 (\code{\link[=read_luh2_landuse]{read_luh2_landuse()}}'s raw LUH2 states) and \code{grassland_ha} (\code{lon},
-\code{lat}, \code{area_code}, \code{year}, \code{area_ha}, bypassing the grassland read
-entirely). Each falls back to its reader when absent.}
+\code{lat}, \code{polity_code}, \code{year}, \code{area_ha}, bypassing the grassland read
+entirely). Legacy \code{area_code} inputs are resolved once at entry. Each
+falls back to its reader when absent.}
 
 \item{example}{If \code{TRUE}, return a small fixture instead of reading remote
 data. Defaults to \code{FALSE}.}
 }
 \value{
-A tibble with \code{lon}, \code{lat}, \code{area_code}, \code{item_cbs_code}, \code{year},
-\code{land_use} (\code{"cropland"} or \code{"grassland"}) and positive \code{area_ha}, plus the
-polity columns below, plus \code{reporting_polity_out_of_span} when
-\code{polity_validity = "flag"}.
+A tibble with \code{lon}, \code{lat}, \code{polity_code} (or \code{area_code} for legacy
+\code{area_code}-only callers), \code{item_cbs_code}, \code{year}, \code{land_use}
+(\code{"cropland"} or \code{"grassland"}), positive \code{area_ha}, and \code{surface_source}
+(a provenance label recording the \verb{pin:<alias>@<version>},
+\verb{override:<path>}, \code{luh2:...}, \code{supplied}, or \code{none} source of
+\code{type_cropland}, \code{crop_allocation}, and \code{grassland}), plus the polity
+columns below, plus \code{reporting_polity_out_of_span} when
+\code{polity_validity = "flag"}. The same per-surface map is attached as a named
+character vector on \code{attr(result, "whep_surface_source")}. Any LUH2
+grassland years held under \code{beyond_horizon = "hold_last"} are recorded on
+\code{attr(result, "held_years")} (\code{integer(0)} when none were held), and
+NetCDF provenance is attached when LUH2 states were read from disk.
 }
 \description{
 Assembles the physical agricultural land support that \code{\link[=build_n_inputs]{build_n_inputs()}}
@@ -69,21 +86,14 @@ from \code{\link[=read_luh2_landuse]{read_luh2_landuse()}}'s gridded grassland c
 CBS 3000, with no intensive/extensive split inferred. Both sides are split
 across border polities by the same \code{cell_polity} crosswalk.
 
-Years with cropland but no grassland coverage (a grassland source that runs
-short of the cropland surface, as \code{"luh2"} does after 2015) keep their
-cropland support and raise a warning naming the affected years; supply
-\code{data$grassland_ha} to cover them.
+Years with cropland but no grassland coverage (for example an injected
+\code{data$grassland_ha} covering fewer years than cropland) keep their cropland
+support and raise a warning naming the affected years. For
+\code{grassland = "luh2"}, years past the LUH2 archive end (\code{2022} for reference
+LUH2-GCB2022) follow the unified \code{beyond_horizon} policy shared with
+\code{\link[=read_luh2_landuse]{read_luh2_landuse()}}: abort by default (\code{"error"}), or reuse the last
+available slice with a warning and provenance (\code{"hold_last"}).
 }
-\section{Territorial compatibility}{
-
-This consumer still uses the numeric geography adapter. Distinct supplied
-reporting polities cannot share an area code within the same year; an
-ambiguous mapping aborts instead of pooling their observations. Native
-identity-keyed crop allocations are not yet consumed by this public path.
-Keep identity columns rather than removing them to bypass these checks;
-the remaining consumer migration is tracked in issues #1483 and #458.
-}
-
 \section{Polity columns}{
 
 Every area-keyed output carries the polity its \code{area_code} resolves to in

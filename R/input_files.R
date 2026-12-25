@@ -168,7 +168,7 @@
 #' balance carries: item 1293's unbacked tonnage, screened by
 #' `method_unbacked_quantity` (#1023), and three CBS names with no
 #' `item_cbs_code`. On the tonnes that do reach a trade matrix the two
-#' versions differ by 0.056%. `.clean_bilateral_trade()` reads either schema.
+#' versions differ by 0.056%.
 #'
 #' @inheritSection whep_data_access_status Restricted access
 #'
@@ -247,6 +247,9 @@ whep_read_file <- function(
   cli::cli_alert_info("Fetching files for {file_alias}...")
 
   paths <- .download_input(file_alias, version, registry, warn_legacy = TRUE)
+  if (is.null(registry)) {
+    .check_pin_polities_sha256(file_alias, paths)
+  }
 
   paths |>
     .read_file(type, years, year_col) |>
@@ -496,6 +499,118 @@ whep_registry <- function(path) {
   "crop_residues"
 }
 
+# Pins whose payloads carry polity codes and must stay aligned with the shipped
+# `polities` vintage (#1671).
+.polity_keyed_pin_aliases <- function() {
+  c(
+    "admin-shares",
+    "polycell_support",
+    "polycell_support_subnational",
+    "historical-land-areas",
+    "spatialize-cell-polity-fraction",
+    "spatialize-country-grid"
+  )
+}
+
+.current_polities_sha256 <- function() {
+  attr(whep::polities, "upstream_identity_sha256")
+}
+
+.create_pin_version <- function(data, board, name, ..., metadata = list()) {
+  # Restricted inputs must never be republished as a public pin (#1386).
+  whep_assert_publishable(data)
+
+  if (
+    name %in% .polity_keyed_pin_aliases() && is.null(metadata$polities_sha256)
+  ) {
+    sha <- .current_polities_sha256()
+    if (rlang::is_string(sha) && nzchar(sha)) {
+      metadata$polities_sha256 <- sha
+    }
+  }
+
+  tmp_dir <- withr::local_tempdir()
+  paths <- file.path(
+    tmp_dir,
+    c(
+      stringr::str_glue("{name}.csv"),
+      stringr::str_glue("{name}.parquet")
+    )
+  )
+
+  readr::write_csv(data, paths[[1L]])
+  nanoparquet::write_parquet(data, paths[[2L]])
+
+  board |>
+    pins::pin_upload(paths, name, metadata = metadata, ...)
+
+  board |>
+    pins::pin_versions(name) |>
+    utils::tail(1L) |>
+    dplyr::pull("version")
+}
+
+.read_pin_polities_sha256 <- function(paths) {
+  if (length(paths) == 0L || !rlang::is_character(paths)) {
+    return(NULL)
+  }
+  meta_path <- fs::path(fs::path_dir(paths[[1L]]), "data.txt")
+  if (!fs::file_exists(meta_path)) {
+    return(NULL)
+  }
+  meta <- tryCatch(
+    yaml::read_yaml(meta_path, eval.expr = FALSE),
+    error = function(e) NULL
+  )
+  sha <- meta$user$polities_sha256
+  if (rlang::is_string(sha) && nzchar(sha)) sha else NULL
+}
+
+# Warn-only vintage guard for polity-keyed pins (#1671): warns when a pin's
+# `data.txt` lacks `user$polities_sha256` or disagrees with the shipped
+# `polities` identity SHA256, without crashing legacy pins before rebuild.
+.check_pin_polities_sha256 <- function(
+  file_alias,
+  paths,
+  expected_sha = .current_polities_sha256()
+) {
+  if (!file_alias %in% .polity_keyed_pin_aliases()) {
+    return(invisible(TRUE))
+  }
+  if (!rlang::is_string(expected_sha) || !nzchar(expected_sha)) {
+    return(invisible(TRUE))
+  }
+  pin_sha <- .read_pin_polities_sha256(paths)
+  if (is.null(pin_sha)) {
+    cli::cli_warn(
+      c(
+        "Polity-keyed pin {.val {file_alias}} has no {.field polities_sha256}
+         metadata.",
+        i = "Shipped {.code polities} identity SHA256 is {.val {expected_sha}}.",
+        i = "Rebuild and re-upload {.val {file_alias}} with
+             {.file inst/scripts/prepare_upload.R} to stamp its vintage."
+      ),
+      class = "whep_warn_pin_polities_sha256_missing"
+    )
+    return(invisible(FALSE))
+  }
+  if (!identical(pin_sha, expected_sha)) {
+    cli::cli_warn(
+      c(
+        "Polity-keyed pin {.val {file_alias}} was built against a different
+         {.code polities} vintage.",
+        x = "Pin {.field polities_sha256}: {.val {pin_sha}}.",
+        i = "Shipped {.code polities} SHA256: {.val {expected_sha}}.",
+        i = "Use {.code polity_code_renames} to inspect renamed codes, or
+             rebuild {.val {file_alias}} against the current vintage."
+      ),
+      class = "whep_warn_pin_polities_sha256_mismatch"
+    )
+    return(invisible(FALSE))
+  }
+  invisible(TRUE)
+}
+
 .read_file <- function(paths, extension, years = NULL, year_col = "year") {
   # `extension` (e.g. "tar.gz") is a literal suffix, not a pattern: its "."
   # would otherwise match any character as a regex, so a path ending in
@@ -579,62 +694,169 @@ whep_registry <- function(path) {
 # year. Reading it whole and filtering afterwards is what made a one-year
 # gridded carbon balance unrunnable: two hours of CPU without ever leaving the
 # input stage. With the pushdown the same read is 1.3 seconds and 34 MB.
-.read_parquet_years <- function(path, years = NULL, year_col = "year") {
-  whole <- function() {
-    tibble::as_tibble(nanoparquet::read_parquet(path))
+.read_parquet_whole <- function(path) {
+  tibble::as_tibble(nanoparquet::read_parquet(path))
+}
+
+.read_parquet_years <- function(
+  path,
+  years = NULL,
+  year_col = "year",
+  col_select = NULL,
+  row_filter = NULL
+) {
+  if (is.null(years) && is.null(col_select) && is.null(row_filter)) {
+    return(.read_parquet_whole(path))
   }
-  if (is.null(years)) {
-    return(whole())
-  }
-  wanted <- as.integer(years)
   dataset <- arrow::open_dataset(path, format = "parquet")
-  # Asking for years from a file with no year column is a wiring mistake, and
-  # the two ways of absorbing it are both worse than stopping: returning the
-  # whole file hands back every year when one was asked for, and silently
-  # dropping the filter reinstates the very read this exists to avoid.
-  if (!year_col %in% names(dataset)) {
-    cli::cli_abort(
-      c(
-        "Cannot filter by {.arg years}: no {.val {year_col}} column.",
-        i = "Column{?s} present: {.val {names(dataset)}}."
-      ),
-      class = "whep_year_filter_error"
+  ds_names <- names(dataset)
+  keep_cols <- if (!is.null(col_select)) {
+    intersect(col_select, ds_names)
+  } else {
+    NULL
+  }
+
+  has_years <- !is.null(years)
+  wanted <- NULL
+  y_min <- NULL
+  y_max <- NULL
+  if (has_years) {
+    wanted <- as.integer(years)
+    # Asking for years from a file with no year column is a wiring mistake, and
+    # the two ways of absorbing it are both worse than stopping: returning the
+    # whole file hands back every year when one was asked for, and silently
+    # dropping the filter reinstates the very read this exists to avoid.
+    if (!year_col %in% ds_names) {
+      cli::cli_abort(
+        c(
+          "Cannot filter by {.arg years}: no {.val {year_col}} column.",
+          i = "Column{?s} present: {.val {ds_names}}."
+        ),
+        class = "whep_year_filter_error"
+      )
+    }
+    # An empty or all-NA request asks for NO rows. Falling through to the
+    # whole-file read below would materialise the entire pin -- about 12 GB for
+    # `lpjml-soc-hydrology` -- only to discard every row of it, which is exactly
+    # the read this function exists to avoid.
+    if (!any(is.finite(wanted))) {
+      empty_q <- if (!is.null(keep_cols)) {
+        dplyr::select(dataset, dplyr::all_of(keep_cols))
+      } else {
+        dataset
+      }
+      return(tibble::as_tibble(dplyr::collect(utils::head(empty_q, 0L))))
+    }
+    # Only push down a NUMERIC year. Arrow does not refuse a text column: asked
+    # for `year >= 2003` against character years it silently coerces and returns
+    # rows, so a column whose text order does not match its numeric order would
+    # quietly drop years that were asked for. `.filter_years_if_present()` below
+    # cannot repair that -- it can only remove surplus rows, never restore
+    # missing ones -- so the whole-file read, which coerces in R, is the correct
+    # path there rather than the fast one.
+    numeric_year <- is.numeric(
+      dplyr::collect(utils::head(dataset, 1L))[[year_col]]
     )
+    if (!numeric_year) {
+      raw_df <- .read_parquet_whole(path) |>
+        .apply_df_row_filter(row_filter) |>
+        .filter_years_if_present(years, year_col)
+      if (!is.null(keep_cols)) {
+        raw_df <- dplyr::select(raw_df, dplyr::all_of(keep_cols))
+      }
+      return(raw_df)
+    }
+    # Both bounds are computed HERE, not inside the filter: arrow translates the
+    # expression rather than evaluating it, so an inline `min()` becomes an
+    # Arrow aggregate and the read aborts with "Expression not supported in
+    # Arrow".
+    y_min <- min(wanted, na.rm = TRUE)
+    y_max <- max(wanted, na.rm = TRUE)
   }
-  # An empty or all-NA request asks for NO rows. Falling through to the
-  # whole-file read below would materialise the entire pin -- about 12 GB for
-  # `lpjml-soc-hydrology` -- only to discard every row of it, which is exactly
-  # the read this function exists to avoid.
-  if (!any(is.finite(wanted))) {
-    return(tibble::as_tibble(dplyr::collect(utils::head(dataset, 0L))))
-  }
-  # Only push down a NUMERIC year. Arrow does not refuse a text column: asked
-  # for `year >= 2003` against character years it silently coerces and returns
-  # rows, so a column whose text order does not match its numeric order would
-  # quietly drop years that were asked for. `.filter_years_if_present()` below
-  # cannot repair that -- it can only remove surplus rows, never restore
-  # missing ones -- so the whole-file read, which coerces in R, is the correct
-  # path there rather than the fast one.
-  numeric_year <- is.numeric(
-    dplyr::collect(utils::head(dataset, 1L))[[year_col]]
-  )
-  if (!numeric_year) {
-    return(.filter_years_if_present(whole(), years, year_col))
-  }
-  # Both bounds are computed HERE, not inside the filter: arrow translates the
-  # expression rather than evaluating it, so an inline `min()` becomes an
-  # Arrow aggregate and the read aborts with "Expression not supported in
-  # Arrow".
-  y_min <- min(wanted, na.rm = TRUE)
-  y_max <- max(wanted, na.rm = TRUE)
-  dataset |>
-    dplyr::filter(
+
+  query <- dataset
+  if (has_years) {
+    query <- dplyr::filter(
+      query,
       .data[[year_col]] >= y_min,
       .data[[year_col]] <= y_max
-    ) |>
-    dplyr::collect() |>
-    tibble::as_tibble() |>
-    .filter_years_if_present(years, year_col)
+    )
+  }
+  query <- .apply_parquet_row_filter(query, ds_names, row_filter)
+  if (!is.null(keep_cols)) {
+    select_cols <- if (has_years && !(year_col %in% keep_cols)) {
+      c(keep_cols, year_col)
+    } else {
+      keep_cols
+    }
+    query <- dplyr::select(query, dplyr::all_of(select_cols))
+  }
+
+  out <- tibble::as_tibble(dplyr::collect(query))
+  if (has_years) {
+    wanted_u <- unique(wanted[!is.na(wanted)])
+    yr_vals <- out[[year_col]]
+    exact_range <- length(wanted_u) == (y_max - y_min + 1L) &&
+      !anyNA(yr_vals) &&
+      (is.integer(yr_vals) || all(yr_vals == trunc(yr_vals)))
+    if (!exact_range) {
+      out <- .filter_years_if_present(out, years, year_col)
+    }
+    if (!is.null(keep_cols) && !(year_col %in% keep_cols)) {
+      out <- dplyr::select(out, dplyr::all_of(keep_cols))
+    }
+  }
+  out
+}
+
+# Apply declarative AND-of-OR column membership filters to an Arrow dataset.
+# Each clause in `row_filter` is a named list `list(col1 = vals1, ...)` whose
+# entries are OR-ed; clauses are AND-ed. Any clause referencing a column absent
+# from the parquet schema is skipped conservatively so schema variants never
+# drop rows silently.
+.apply_parquet_row_filter <- function(query, ds_names, row_filter) {
+  if (is.null(row_filter) || length(row_filter) == 0L) {
+    return(query)
+  }
+  purrr::reduce(
+    row_filter,
+    function(acc, clause) {
+      cols <- names(clause)
+      if (length(cols) == 0L || !all(cols %in% ds_names)) {
+        return(acc)
+      }
+      terms <- lapply(cols, function(col) {
+        rlang::call2("%in%", rlang::sym(col), clause[[col]])
+      })
+      expr <- Reduce(function(a, b) rlang::call2("|", a, b), terms)
+      dplyr::filter(acc, !!expr)
+    },
+    .init = query
+  )
+}
+
+.apply_df_row_filter <- function(df, row_filter) {
+  if (is.null(row_filter) || length(row_filter) == 0L || nrow(df) == 0L) {
+    return(df)
+  }
+  df_names <- names(df)
+  keep <- purrr::reduce(
+    row_filter,
+    function(acc, clause) {
+      cols <- names(clause)
+      if (length(cols) == 0L || !all(cols %in% df_names)) {
+        return(acc)
+      }
+      clause_hit <- purrr::reduce(
+        cols,
+        function(hit, col) hit | (df[[col]] %in% clause[[col]]),
+        .init = rep(FALSE, nrow(df))
+      )
+      acc & clause_hit
+    },
+    .init = rep(TRUE, nrow(df))
+  )
+  df[keep, , drop = FALSE]
 }
 
 .get_remote_board <- function(file_info) {
@@ -792,6 +1014,50 @@ whep_registry <- function(path) {
 
 .has_env_vars <- function(var_names) {
   any(nzchar(Sys.getenv(var_names)))
+}
+
+# Resolve a local path argument, falling back to a `WHEP_*` environment
+# variable. Returns the non-empty path string when supplied via `path` or
+# `env_var`. When neither is set, returns `NULL` if `required = FALSE`, or
+# aborts naming `arg` and `env_var` when `required = TRUE`. When
+# `must_exist = TRUE`, also verifies that the resolved directory exists.
+.resolve_whep_path <- function(
+  path = NULL,
+  env_var,
+  required = TRUE,
+  must_exist = FALSE,
+  label = env_var,
+  arg = "dir",
+  hint = NULL,
+  class = NULL,
+  call = rlang::caller_env()
+) {
+  resolved <- path %||% Sys.getenv(env_var, unset = "")
+  if (!.has_path(resolved)) {
+    if (!required) {
+      return(NULL)
+    }
+    cli::cli_abort(
+      c(
+        "No {label} available.",
+        i = "Pass {.arg {arg}} or set {.envvar {env_var}}.",
+        hint
+      ),
+      class = class,
+      call = call
+    )
+  }
+  if (must_exist && !dir.exists(resolved)) {
+    cli::cli_abort(
+      c(
+        "The {label} does not exist:",
+        x = "{.path {resolved}}."
+      ),
+      class = class,
+      call = call
+    )
+  }
+  resolved
 }
 
 .choose_version <- function(frozen_version, user_version) {

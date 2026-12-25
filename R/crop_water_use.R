@@ -24,7 +24,7 @@
 #' drops real water.
 #'
 #' @param resolution `"grid"` (default, per cell) or `"polity"` (aggregated
-#'   to `area_code`, `airrig_stand_mm` area-weighted by stand area,
+#'   to `polity_code`, `airrig_stand_mm` area-weighted by stand area,
 #'   `airrig_cell_mm` by cell area).
 #' @param years Integer vector of calendar years to keep. Required when the
 #'   monthly per-CFT cube is read from a run: it is ~7.7e7 long-form rows per
@@ -41,10 +41,10 @@
 #'   FALSE)` output) and `country_grid` (the cell-polity support).
 #' @param example If `TRUE`, return a small fixture instead of reading a run.
 #'   Defaults to `FALSE`.
-#' @return A tibble with `lon`, `lat`, `area_code`, `cell_area_frac`, `year`,
-#'   `month`, `band`, `band_name`, `crop_group`, `stand_frac`,
+#' @return A tibble with `lon`, `lat`, `polity_code`, `cell_area_frac`,
+#'   `year`, `month`, `band`, `band_name`, `crop_group`, `stand_frac`,
 #'   `airrig_stand_mm` and `airrig_cell_mm` at `"grid"` resolution
-#'   (aggregated over cells at `"polity"`), plus the polity columns below.
+#'   (aggregated over cells at `"polity"`).
 #'
 #'   `crop_group` is the soil-carbon crop group the band's water belongs to,
 #'   in the vocabulary of [soc_crop_group()] so the water and carbon ledgers
@@ -92,12 +92,13 @@ build_crop_water_use <- function(
       years = .cwu_years(airrig, years),
       monthly = FALSE
     )
-  country_grid <- data$country_grid %||% .carbon_cell_support()
+  country_grid <- data$country_grid %||%
+    .carbon_cell_support(geographic_key = "polity")
   .cwu_assemble(airrig, stand_frac) |>
     .cwu_attach_group() |>
     .cwu_attach_polity(country_grid) |>
     .cwu_finalise(resolution) |>
-    .add_reporting_polity_columns()
+    .balance_polity_tail()
 }
 
 # The years to weight by, taken from the cube being weighted rather than from
@@ -130,26 +131,67 @@ build_crop_water_use <- function(
   read_lpjml_hydrology("cft_airrig_month", run_dir = run_dir, years = years)
 }
 
-# Attach the cell-polity support, KEEPING cell_area_frac: unlike the grass
-# builder's attachment, the polity aggregation here splits a border cell's
-# water between the polities sharing it in proportion to their share of the
-# cell, so the fraction is load-bearing, not decorative.
+# Attach cell-polity support, keeping `cell_area_frac` so border cells split
+# water across sharing polities in proportion to land share. Legacy supports
+# without `polity_code` are resolved once at Boundary 1 via
+# `.ensure_polity_key()`.
 .cwu_attach_polity <- function(cells, country_grid) {
-  cg <- .normalize_carbon_support(country_grid) |>
-    dplyr::select("lon", "lat", "area_code", dplyr::any_of("cell_area_frac")) |>
-    dplyr::mutate(lon = round(.data$lon, 2), lat = round(.data$lat, 2))
-  if (!rlang::has_name(cg, "cell_area_frac")) {
-    cg$cell_area_frac <- 1
+  cg <- .cwu_prepare_support(country_grid)
+  join_by <- .cwu_support_join_by(cells, cg)
+  if (!"year" %in% join_by) {
+    cg <- dplyr::select(cg, -dplyr::any_of("year"))
   }
-  cells |>
+  joined <- cells |>
     dplyr::mutate(lon = round(.data$lon, 2), lat = round(.data$lat, 2)) |>
     # Deliberately many-to-many: many band-month rows per cell on the left,
     # and a border cell appears once per polity sharing it on the right.
     dplyr::inner_join(
       cg,
-      by = c("lon", "lat"),
+      by = join_by,
       relationship = "many-to-many"
     )
+  if (rlang::has_name(joined, "polity_code")) {
+    return(joined)
+  }
+  .nb_enter_polity(joined, legacy = FALSE)$data
+}
+
+.cwu_prepare_support <- function(country_grid) {
+  if (
+    .has_populated_polity_key(country_grid, "polity_code") ||
+      .has_populated_polity_key(country_grid, "reporting_polity_code")
+  ) {
+    country_grid <- .nb_enter_polity(
+      country_grid,
+      year_col = NULL,
+      legacy = FALSE
+    )$data
+  }
+  cg <- .normalize_carbon_support(country_grid) |>
+    dplyr::select(
+      "lon",
+      "lat",
+      dplyr::any_of(c("polity_code", "area_code", "year", "cell_area_frac"))
+    ) |>
+    dplyr::mutate(lon = round(.data$lon, 2), lat = round(.data$lat, 2))
+  if (!rlang::has_name(cg, "cell_area_frac")) {
+    cg$cell_area_frac <- 1
+  }
+  cg
+}
+
+.cwu_support_join_by <- function(cells, cg) {
+  if (!rlang::has_name(cg, "year")) {
+    return(c("lon", "lat"))
+  }
+  key_col <- if (rlang::has_name(cg, "polity_code")) {
+    "polity_code"
+  } else {
+    "area_code"
+  }
+  is_dynamic <- anyDuplicated(cg[c("lon", "lat", key_col)]) > 0L ||
+    all(unique(cells$year) %in% unique(cg$year))
+  if (is_dynamic) c("lon", "lat", "year") else c("lon", "lat")
 }
 
 # Join the monthly irrigation onto the annual stand fractions and derive both
@@ -202,18 +244,20 @@ build_crop_water_use <- function(
   if (identical(resolution, "grid")) {
     return(dplyr::select(
       cells,
-      "lon",
-      "lat",
-      "area_code",
-      "cell_area_frac",
-      "year",
-      "month",
-      "band",
-      "band_name",
-      "crop_group",
-      "stand_frac",
-      "airrig_stand_mm",
-      "airrig_cell_mm"
+      dplyr::all_of(c(
+        "lon",
+        "lat",
+        "polity_code",
+        "cell_area_frac",
+        "year",
+        "month",
+        "band",
+        "band_name",
+        "crop_group",
+        "stand_frac",
+        "airrig_stand_mm",
+        "airrig_cell_mm"
+      ))
     ))
   }
   cells |>
@@ -227,7 +271,7 @@ build_crop_water_use <- function(
         .data$stand_w
       ),
       airrig_cell_mm = stats::weighted.mean(.data$airrig_cell_mm, .data$cell_w),
-      .by = c("area_code", "year", "month", "band", "band_name", "crop_group")
+      .by = c("polity_code", "year", "month", "band", "band_name", "crop_group")
     )
 }
 
@@ -272,7 +316,7 @@ build_crop_water_use <- function(
   tibble::tibble(
     lon = -3.75,
     lat = 40.25,
-    area_code = 203L,
+    polity_code = "ESP-1800-2025",
     year = 2010L,
     month = 1:12,
     band = 19L,

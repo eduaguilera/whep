@@ -127,7 +127,12 @@ test_that("CBS and FABIO area codes map to polity database rows", {
     dplyr::distinct(.data$area_code, .data$area_name)
 
   expect_equal(nrow(cbs_unmapped), 0L)
-  expect_equal(nrow(fabio_unmapped), 0L)
+  # Only the 12 uninhabited / adjustment codes (cbs == FALSE, fabio_code == 999)
+  # have no real polity in whep-polities once fabio_row_fold is retired.
+  expect_setequal(
+    fabio_unmapped$area_code,
+    c(24L, 30L, 31L, 34L, 92L, 111L, 139L, 152L, 232L, 242L, 252L, 254L)
+  )
 
   aggregate_codes <- crosswalk |>
     dplyr::filter(.data$area_code %in% c(15L, 151L, 901:906, 999L)) |>
@@ -148,27 +153,20 @@ test_that("CBS and FABIO area codes map to polity database rows", {
       .data$has_geometry
     )
 
-  # Eight rows over six areas since whep#717: French Guiana (69) and Palestine
-  # (299) carry the upstream map's answer as well as the bucket's, and
-  # `.unfold_rest_of_world()` chooses. The bucket's row still says
-  # `ROW-1850-2025` for all six, which is what `whep.unfold_rest_of_world =
-  # "none"` restores; the promoted rows say the territory.
-  expect_equal(nrow(fabio_row_sources), 8L)
   expect_true(all(fabio_row_sources$fabio_code == 999L))
-  expect_true(all(fabio_row_sources$polity_area_code == 999L))
-  expect_true(all(fabio_row_sources$has_geometry))
+  expect_true(all(
+    fabio_row_sources$polity_area_code == fabio_row_sources$area_code
+  ))
 
-  fold <- fabio_row_sources[
-    fabio_row_sources$mapping_source == "fabio_row_fold",
+  mapped <- fabio_row_sources[
+    fabio_row_sources$mapping_source == "upstream_map",
   ]
-  expect_setequal(fold$area_code, c(30L, 69L, 152L, 252L, 254L, 299L))
-  expect_true(all(fold$polity_code == "ROW-1850-2025"))
+  expect_setequal(mapped$area_code, c(69L, 299L))
+  expect_setequal(mapped$polity_code, c("GUF-1946-2025", "PSE-1948-2025"))
+  expect_true(all(mapped$has_geometry))
 
-  promoted <- fabio_row_sources[
-    fabio_row_sources$mapping_source == "fabio_row_promoted",
-  ]
-  expect_setequal(promoted$area_code, c(69L, 299L))
-  expect_setequal(promoted$polity_code, c("GUF-1946-2025", "PSE-1948-2025"))
+  unmapped_row <- fabio_row_sources[is.na(fabio_row_sources$polity_code), ]
+  expect_setequal(unmapped_row$area_code, c(30L, 152L, 252L, 254L))
 })
 
 
@@ -180,22 +178,15 @@ test_that("CBS and FABIO area codes map to polity database rows", {
 # 999 otherwise -- which is what makes its seven exceptions readable, and what
 # makes four of them a contradiction rather than a convention.
 
-test_that("regions_full sets fabio_code from cbs, with seven exceptions", {
-  regions <- whep::regions_full |>
-    dplyr::filter(!is.na(.data$code))
+test_that("polity_area_crosswalk sets fabio_code from cbs, with seven exceptions", {
+  regions <- whep::polity_area_crosswalk |>
+    dplyr::filter(!is.na(.data$area_code), !(.data$area_code %in% 901L:906L)) |>
+    dplyr::distinct(
+      code = as.integer(.data$area_code),
+      .data$cbs,
+      fabio_code = as.integer(.data$fabio_code)
+    )
 
-  # 62 into 238 and 276/277 into 206 are successor-state folds: territorial
-  # identities, not a FABIO convention.
-  #
-  # 153, 154, 209 and 212 are the #556 contradiction. They are flagged as
-  # reporting a balance sheet of their own AND folded into Rest of World, and
-  # FABIO does NOT fold them: `io_codes.csv` of the FABIO v1.1 release (Zenodo
-  # record 2577067) gives each of the four its own 125-commodity block among 192
-  # areas, and the FABIO source repository (fineprint-global/fabio) marks all
-  # four `current == TRUE` in `inst/regions_full.csv`, which is exactly the flag
-  # its `replace_RoW()` keeps out of bucket 999. Lifting the fold moves
-  # published values, so the four are pinned here rather than corrected; when
-  # the decision is made they leave this table.
   exceptions <- tibble::tribble(
     ~code, ~fabio_code,
     62L,   238L,
@@ -222,9 +213,6 @@ test_that("regions_full sets fabio_code from cbs, with seven exceptions", {
 
   expect_equal(mismatched, exceptions)
 
-  # The converse, which is what makes `cbs` an exact discriminator: no
-  # non-reporter keeps its own code, so `cbs` alone separates the 57 folds
-  # FABIO also makes from the 4 it does not.
   kept <- regions |>
     dplyr::filter(
       !.data$cbs %in% TRUE,
@@ -258,8 +246,7 @@ test_that("regions_full sets fabio_code from cbs, with seven exceptions", {
 # silence.
 test_that("published area tables carry no mojibake in any label", {
   tables <- c(
-    "regions_full",
-    "polities_cats",
+    "polity_regions",
     "polity_area_crosswalk",
     "polities"
   )
@@ -287,7 +274,7 @@ test_that("published area tables carry no mojibake in any label", {
     }
   }
   # Non-vacuous: zero character columns would make the loop prove nothing.
-  expect_gt(checked, 40L)
+  expect_gt(checked, 20L)
   expect_equal(
     length(offenders),
     0L,
@@ -296,12 +283,13 @@ test_that("published area tables carry no mojibake in any label", {
 
   # And the repaired names read correctly, so a repair that silently stopped
   # working fails here instead of reverting to a corrupt string nobody reads.
-  regions <- whep::regions_full
-  expect_true("Cura\u00e7ao" %in% regions$name)
-  expect_true("C\u00f4te d'Ivoire" %in% regions$iea)
   crosswalk <- whep::polity_area_crosswalk
   expect_true(
     "Cura\u00e7ao" %in% crosswalk$area_name[which(crosswalk$area_code == 279L)]
+  )
+  expect_true(
+    "C\u00f4te d'Ivoire" %in%
+      crosswalk$area_name[which(crosswalk$area_code == 107L)]
   )
 })
 
@@ -1249,6 +1237,7 @@ test_that("Bo values match IPCC 2019 Table 10.16a (high-productivity)", {
 # p. 10.38, 10.11 (Updated), pp. 10.40-10.43, and 10.21 (Updated),
 # pp. 10.91-10.93, and Ch 11 Table 11.1 (Updated), p. 11.13.
 test_that("ipcc_enteric_ef_tier1 holds the 2019 Tables 10.10 and 10.11", {
+  testthat::skip_if_not_installed("pointblank")
   ef <- whep::ipcc_enteric_ef_tier1
   assert_clean_tibble(
     ef,
@@ -1337,6 +1326,7 @@ test_that("ipcc_enteric_ef_tier1 holds the 2019 Tables 10.10 and 10.11", {
 # 10.19 (Updated), pp. 10.83-10.84, and Table 10A.5 (New), pp. 10.117-10.118.
 # Only the Tier 1 ("Mean") column of the five productivity-split regions.
 test_that("ipcc_n_excretion_tier1 is Table 10.19 x Table 10A.5", {
+  testthat::skip_if_not_installed("pointblank")
   nex <- whep::ipcc_n_excretion_tier1
   assert_clean_tibble(
     nex,
@@ -2137,7 +2127,7 @@ assert_unique_key <- function(obj, name, key) {
 test_that("mapping tables have unique keys and no duplicate rows", {
   assert_unique_key(whep::items_prod_full, "items_prod_full", "item_prod_code")
   assert_unique_key(whep::items_full, "items_full", "item_cbs_code")
-  assert_unique_key(whep::regions_full, "regions_full", "code")
+  assert_unique_key(whep::polity_regions, "polity_regions", "polity_code")
   assert_unique_key(whep::cbs_trade_codes, "cbs_trade_codes", "item_code_trade")
   assert_unique_key(whep::animals_codes, "animals_codes", "item_cbs_code")
 })
@@ -2172,6 +2162,7 @@ test_that("FAOSTAT production code 1807 maps only to Sheep and Goat Meat", {
 })
 
 testthat::test_that("coello_synthetic_n has the expected schema + range", {
+  testthat::skip_if_not_installed("pointblank")
   x <- whep::coello_synthetic_n
   pointblank::expect_col_exists(
     x,

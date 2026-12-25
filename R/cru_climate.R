@@ -71,14 +71,12 @@ read_cru_climate <- function(
 
 # Resolve the CRU directory from the argument, else the environment variable.
 .resolve_cru_dir <- function(cru_dir) {
-  resolved <- cru_dir %||% Sys.getenv("WHEP_CRU_DIR")
-  if (!.has_path(resolved)) {
-    cli::cli_abort(c(
-      "No CRU climate directory available.",
-      i = "Pass {.arg cru_dir} or set {.envvar WHEP_CRU_DIR}."
-    ))
-  }
-  resolved
+  .resolve_whep_path(
+    cru_dir,
+    "WHEP_CRU_DIR",
+    label = "CRU climate directory",
+    arg = "cru_dir"
+  )
 }
 
 # On-disk path for one CRU variable. Matches any CRU TS version / year span

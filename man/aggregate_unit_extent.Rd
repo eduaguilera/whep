@@ -20,8 +20,9 @@ aggregate_unit_extent(
 the numeric columns named by \code{quantity}.}
 
 \item{country_grid}{A tibble of compartments: \code{lon}, \code{lat},
-\code{area_code}, \code{level_polity_code}, \code{level}, \code{cell_area_frac}. One row
-per \verb{(lon, lat, area_code, level_polity_code)}; an interval-grained
+\code{polity_code} (or legacy \code{area_code}, resolved once at Boundary 1),
+\code{level_polity_code}, \code{level}, \code{cell_area_frac}. One row
+per \verb{(lon, lat, polity_code, level_polity_code)}; an interval-grained
 layer must be filtered to one geometry first.}
 
 \item{quantity}{Either a character vector of \code{gridded} columns summed
@@ -35,9 +36,10 @@ Each must be a column of \code{gridded} (carried through the aggregation)
 or a key column of a \code{quantity} lookup (which selects columns per
 key), never both.}
 
-\item{container_frac}{Optional tibble \code{lon}, \code{lat}, \code{area_code},
-\code{cell_area_frac} giving the container's own share of each cell on the
-same land basis. Required by \code{residual_code}, ignored without it.}
+\item{container_frac}{Optional tibble \code{lon}, \code{lat}, \code{polity_code}
+(or legacy \code{area_code}), \code{cell_area_frac} giving the container's own
+share of each cell on the same land basis. Required by \code{residual_code},
+ignored without it.}
 
 \item{residual_code}{Optional \code{level_polity_code} for a residual
 pseudo-unit, whose extent is
@@ -51,7 +53,8 @@ larger negative residual aborts: it means the unit fractions exceed
 the container's.}
 }
 \value{
-A tibble: \code{area_code}, \code{level_polity_code}, \code{level}, the
+A tibble: \code{polity_code} (or \code{area_code} when entered on legacy
+numeric keys), \code{level_polity_code}, \code{level}, the
 \code{extent_by} columns, \code{year}, \code{extent_ha} and \code{extent_basis} (the
 \code{weight * column} terms behind the row, \code{+}-joined in a stable
 order). One row per unit, key and year for which at least one
@@ -79,7 +82,7 @@ came from; the prep-side provenance stamp on those tables carries that.
 \code{cropland_ha = i.cropland_ha * cell_area_frac}; a type-aware run
 replaces that with \code{type_ha * cell_area_frac} joined on
 \verb{(lon, lat, luh2_type)}, zeroes cells with no row for the crop's type,
-and restores total cropland for a whole \verb{(area_code, item_prod_code)}
+and restores total cropland for a whole \verb{(polity_code, item_prod_code)}
 group whose type potential \code{sum(harvest_fraction * cropland_ha)} is not
 positive. \code{R/spatialize_livestock.R:358-405} builds the livestock
 weight from \code{pasture_ha + rangeland_ha} (\code{pasture}), \code{rangeland_ha}
@@ -113,7 +116,7 @@ geometry differs from the delivered layer.
 grid <- tibble::tibble(
   lon = c(10.25, 10.75, 10.75),
   lat = 40.25,
-  area_code = 900L,
+  polity_code = "ESP-1800-2025",
   level_polity_code = c("A1", "A1", "A2"),
   level = 1L,
   cell_area_frac = c(1, 0.3, 0.5)

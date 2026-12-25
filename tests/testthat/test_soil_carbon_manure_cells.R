@@ -219,3 +219,178 @@ test_that("the crop-area placement reports no cell manure", {
     whep:::.sci_report_cell_manure(list(NULL, NULL))
   )
 })
+
+test_that("turnkey livestock placement avoids trace-cropland density blow-up", {
+  # Herds sit on cell (0.25, 0.25) with 1e-9 ha of wheat; cell (10.25, 0.25)
+  # is far beyond the 100 km transport radius and holds 1000 ha of wheat.
+  intake <- tibble::tribble(
+    ~year , ~territory , ~sub_territory , ~livestock_category ,
+    ~item_cbs_code , ~feed_quality , ~intake_dm_t ,
+    2020L , "1"        , "0.25_0.25"    , "Cattle_milk"       ,
+    2513L          , "high_quality" , 200         ,
+    2020L , "1"        , "0.25_0.25"    , "Cattle_milk"       ,
+    NA_integer_    , "grass"        , 600
+  )
+  data <- list(
+    npp = tibble::tribble(
+      ~area_code , ~item_prod_code , ~year ,
+      ~residue_soil_c_t , ~root_c_t , ~weed_npp_c_t ,
+      1L , "15" , 2020L , 100 , 50 , 0
+    ),
+    manure = NULL,
+    country_grid = tibble::tribble(
+      ~lon  , ~lat , ~area_code , ~cell_area_frac ,
+      0.25  , 0.25 , 1L         , 1               ,
+      10.25 , 0.25 , 1L         , 1
+    ),
+    crop_patterns = tibble::tribble(
+      ~lon  , ~lat , ~item_prod_code , ~harvest_fraction , ~crop_area_ha ,
+      0.25  , 0.25 , "15"            , 1e-12             , 1e-9          ,
+      10.25 , 0.25 , "15"            , 1                 , 1000
+    ),
+    residue_humification = whep::residue_humification
+  )
+  testthat::local_mocked_bindings(
+    .sci_cell_intake_context = function(years) list(),
+    .sci_cell_intake = function(yr, ctx, country_grid) intake,
+    .package = "whep"
+  )
+  out <- suppressWarnings(.smc_build(
+    data = data,
+    method_manure_placement = "livestock"
+  ))
+  # Trace cell stays bounded by the 170 kg N/ha ceiling (well under 50 MgC/ha),
+  # and the spilled manure lands on the far cell instead of blowing up.
+  testthat::expect_lt(max(out$manure_c_mgc_ha_yr), 50)
+  testthat::expect_gt(
+    out$manure_c_mgc_ha_yr[out$lon == 10.25],
+    0
+  )
+})
+
+testthat::test_that("cell manure placement runs natively on polity_code with parity", {
+  weights_area <- tibble::tribble(
+    ~lon, ~lat, ~area_code, ~item_prod_code, ~area_weight, ~crop_area_ha,
+    0.25, 0.25, 203L, "15", 0.75, 30,
+    0.75, 0.25, 203L, "15", 0.25, 10,
+    0.25, 0.25, 203L, "27", 0.25, 5,
+    0.75, 0.25, 203L, "27", 0.75, 15
+  )
+  weights_pol <- weights_area |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-"area_code")
+  ha_area <- tibble::tribble(
+    ~area_code, ~item_prod_code, ~year, ~faostat_area_ha,
+    203L, "15", 2020L, 80,
+    203L, "27", 2020L, 40
+  )
+  ha_pol <- ha_area |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-"area_code")
+
+  ca_area <- whep:::.sci_manure_cell_area(weights_area, 2020L, ha_area)
+  ca_pol <- whep:::.sci_manure_cell_area(weights_pol, 2020L, ha_pol)
+  testthat::expect_true("polity_code" %in% names(ca_pol))
+  testthat::expect_false("area_code" %in% names(ca_pol))
+  testthat::expect_equal(ca_pol$crop_area_ha, ca_area$crop_area_ha)
+
+  applied_area <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~land_use, ~crop, ~source_stream,
+    ~applied_n, ~applied_c, ~over_cap,
+    2020L, "203", "0.25_0.25", "Cropland", "15", "collected", 2, 20, FALSE,
+    2020L, "203", "0.25_0.25", "Cropland", "27", "collected", 0.4, 4, FALSE,
+    2020L, "203", "0.75_0.25", "Cropland", NA, "transported", 0.8, 8, FALSE,
+    2020L, "203", "0.25_0.25", "Cropland", NA, "collected", 0.6, 6, TRUE,
+    2020L, "203", "5.25_0.25", "Cropland", NA, "collected", 1.0, 10, TRUE,
+    2020L, "203", "0.25_0.25", "Grassland", NA, "grazing", 5, 50, FALSE
+  )
+  applied_pol <- dplyr::mutate(applied_area, territory = "ESP-1800-2025")
+
+  placed_area <- whep:::.sci_place_cell_manure(applied_area, ca_area)
+  placed_pol <- whep:::.sci_place_cell_manure(applied_pol, ca_pol)
+
+  testthat::expect_true("polity_code" %in% names(placed_pol$rows))
+  testthat::expect_false("area_code" %in% names(placed_pol$rows))
+
+  # Mass conservation across direct + in-cell + in-polity placement
+  tot_crop_c <- sum(
+    applied_pol$applied_c[applied_pol$land_use == "Cropland"]
+  )
+  tot_crop_n <- sum(
+    applied_pol$applied_n[applied_pol$land_use == "Cropland"]
+  )
+  testthat::expect_equal(sum(placed_pol$rows$c_mass_mg), tot_crop_c)
+  testthat::expect_equal(sum(placed_pol$rows$n_mass_mg), tot_crop_n)
+
+  # Exact numerical parity against area_code path
+  sum_by_cell_crop <- function(df) {
+    df |>
+      dplyr::summarise(
+        c_mass_mg = sum(.data$c_mass_mg),
+        n_mass_mg = sum(.data$n_mass_mg),
+        crop_area_ha = dplyr::first(.data$crop_area_ha),
+        .by = c("lon", "lat", "item_prod_code", "year")
+      ) |>
+      dplyr::arrange(.data$lon, .data$lat, .data$item_prod_code)
+  }
+  testthat::expect_equal(
+    sum_by_cell_crop(placed_pol$rows),
+    sum_by_cell_crop(placed_area$rows),
+    tolerance = 1e-12
+  )
+
+  # Boundary-1 resolution: legacy stringified territory + polity_code-only applied
+  placed_mixed <- whep:::.sci_place_cell_manure(applied_area, ca_pol)
+  testthat::expect_equal(
+    sum_by_cell_crop(placed_mixed$rows),
+    sum_by_cell_crop(placed_pol$rows),
+    tolerance = 1e-12
+  )
+  applied_no_terr <- applied_pol |>
+    dplyr::rename(polity_code = "territory") |>
+    whep:::.sci_check_cell_manure()
+  testthat::expect_identical(applied_no_terr$territory, applied_pol$territory)
+
+  # Unplaced polity warning names polity_code
+  dropped_only <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~land_use, ~crop, ~source_stream,
+    ~applied_n, ~applied_c, ~over_cap,
+    2020L, "AUT-1919-2025", "5.25_0.25", "Cropland", NA, "collected", 1, 10, TRUE
+  )
+  placed_drop <- whep:::.sci_place_cell_manure(dropped_only, ca_pol)
+  testthat::expect_warning(
+    whep:::.sci_warn_manure_no_cropland(placed_drop$dropped),
+    class = "whep_sci_manure_no_cropland"
+  )
+})
+
+testthat::test_that("polity_room turnkey manure spillover runs natively on polity_code", {
+  intake_pol <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~livestock_category,
+    ~item_cbs_code, ~feed_quality, ~intake_dm_t,
+    2020L, "ESP-1800-2025", "0.25_0.25", "Cattle_milk", 2513L, "high_quality", 200,
+    2020L, "ESP-1800-2025", "0.25_0.25", "Cattle_milk", NA_integer_, "grass", 600
+  )
+  cell_area_pol <- tibble::tribble(
+    ~lon, ~lat, ~polity_code, ~item_prod_code, ~year, ~crop_area_ha,
+    0.25, 0.25, "ESP-1800-2025", "15", 2020L, 1e-9,
+    10.25, 0.25, "ESP-1800-2025", "15", 2020L, 1000
+  )
+  testthat::local_mocked_bindings(
+    .sci_cell_intake = function(yr, ctx, country_grid) intake_pol,
+    .package = "whep"
+  )
+  d <- list(cell_manure = list(intake_ctx = list()), country_grid = NULL)
+  applied <- whep:::.sci_cell_applied(2020L, d, cell_area_pol)
+  placed <- whep:::.sci_place_cell_manure(applied, cell_area_pol)
+
+  testthat::expect_true("polity_code" %in% names(placed$rows))
+  testthat::expect_false("area_code" %in% names(placed$rows))
+  dens <- placed$rows |>
+    dplyr::summarise(
+      c_ha = sum(.data$c_mass_mg) / dplyr::first(.data$crop_area_ha),
+      .by = c("lon", "lat")
+    )
+  testthat::expect_lt(max(dens$c_ha), 50)
+  testthat::expect_gt(dens$c_ha[dens$lon == 10.25], 0)
+})

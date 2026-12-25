@@ -547,6 +547,72 @@ testthat::test_that(".filter_years_if_present honours year_col", {
   )
 })
 
+testthat::test_that(".read_parquet_years supports col_select and row_filter pushdown", {
+  path <- withr::local_tempfile(fileext = ".parquet")
+  raw <- tibble::tribble(
+    ~Year, ~Element,         ~Unit,   ~Source,       ~Value, ~Extra,
+    2001L, "Production",     "t",     "FAO TIER 1",  10,     "x",
+    2001L, "Yield",          "kg/ha", "FAO TIER 1",  20,     "x",
+    2002L, "Stocks",         "An",    "FAO TIER 1",  30,     "x",
+    2002L, "Stocks",         "An",    "OTHER",       40,     "x",
+    2003L, "Area harvested", "ha",    "FAO TIER 1",  50,     "x",
+    2004L, "Production",     "t",     "FAO TIER 1",  60,     "x"
+  )
+  nanoparquet::write_parquet(raw, path)
+
+  # AND-clauses + column projection (including year_col absent from col_select).
+  and_out <- whep:::.read_parquet_years(
+    path,
+    years = 2001L:2003L,
+    year_col = "Year",
+    col_select = c("Element", "Value"),
+    row_filter = list(
+      list(Element = "Stocks"),
+      list(Source = "FAO TIER 1")
+    )
+  )
+  testthat::expect_identical(names(and_out), c("Element", "Value"))
+  testthat::expect_equal(and_out$Value, 30)
+
+  # OR-clause inside a clause (Unit in ha/t OR Element == Stocks).
+  or_out <- whep:::.read_parquet_years(
+    path,
+    years = 2001L:2003L,
+    year_col = "Year",
+    col_select = c("Year", "Element", "Unit", "Value"),
+    row_filter = list(list(Unit = c("ha", "t"), Element = "Stocks"))
+  )
+  testthat::expect_equal(sort(or_out$Value), c(10, 30, 40, 50))
+
+  # Clause referencing an absent column is skipped conservatively.
+  skip_out <- whep:::.read_parquet_years(
+    path,
+    years = NULL,
+    col_select = c("Year", "Value"),
+    row_filter = list(
+      list(Element = "Production"),
+      list(MissingCol = "ignored")
+    )
+  )
+  testthat::expect_equal(sort(skip_out$Value), c(10, 60))
+
+  # Text-year fallback honours both row_filter and col_select.
+  path_txt <- withr::local_tempfile(fileext = ".parquet")
+  nanoparquet::write_parquet(
+    dplyr::mutate(raw, Year = as.character(.data$Year)),
+    path_txt
+  )
+  txt_out <- whep:::.read_parquet_years(
+    path_txt,
+    years = 2001L:2003L,
+    year_col = "Year",
+    col_select = c("Element", "Value"),
+    row_filter = list(list(Element = "Production"))
+  )
+  testthat::expect_identical(names(txt_out), c("Element", "Value"))
+  testthat::expect_equal(txt_out$Value, 10)
+})
+
 # Frozen predecessor-pipeline references ------------------------------------
 
 testthat::test_that("reading a predecessor-pipeline pin says so", {
@@ -648,7 +714,10 @@ testthat::test_that("the documented readers read the documented aliases", {
     }
   )
 
-  testthat::expect_error(get_primary_residues(), class = "whep_test_stub")
+  testthat::expect_error(
+    get_primary_residues(source = "pin"),
+    class = "whep_test_stub"
+  )
   testthat::expect_error(
     get_bilateral_trade(cbs = .example_get_wide_cbs()),
     class = "whep_test_stub"
@@ -1089,5 +1158,192 @@ testthat::test_that("blank, latest and pins versions are accepted", {
   testthat::expect_identical(
     .validate_registry(.test_registry(version = NA))$version,
     NA_character_
+  )
+})
+
+# .check_pin_polities_sha256 (#1671) ----------------------------------------
+
+testthat::test_that(".check_pin_polities_sha256 passes silently on match and non-polity pins", {
+  board <- pins::board_temp(versioned = TRUE)
+  sha <- whep:::.current_polities_sha256()
+  testthat::expect_true(rlang::is_string(sha) && nzchar(sha))
+
+  csv_path <- withr::local_tempfile(fileext = ".csv")
+  readr::write_csv(tibble::tibble(x = 1L), csv_path)
+  pins::pin_upload(
+    board,
+    csv_path,
+    "admin-shares",
+    metadata = list(polities_sha256 = sha)
+  )
+  paths <- pins::pin_download(board, "admin-shares")
+
+  testthat::expect_no_warning(
+    ok <- whep:::.check_pin_polities_sha256("admin-shares", paths)
+  )
+  testthat::expect_true(ok)
+
+  # Non-polity pins are never warned on, even without metadata.
+  testthat::expect_no_warning(
+    non_polity <- whep:::.check_pin_polities_sha256("read_example", character())
+  )
+  testthat::expect_true(non_polity)
+})
+
+testthat::test_that(".check_pin_polities_sha256 warns on missing or mismatched SHA", {
+  board <- pins::board_temp(versioned = TRUE)
+  csv_path <- withr::local_tempfile(fileext = ".csv")
+  readr::write_csv(tibble::tibble(x = 1L), csv_path)
+
+  # Missing polities_sha256 metadata (legacy pin)
+  pins::pin_upload(board, csv_path, "polycell_support")
+  legacy_paths <- pins::pin_download(board, "polycell_support")
+  testthat::expect_warning(
+    ok_missing <- whep:::.check_pin_polities_sha256(
+      "polycell_support",
+      legacy_paths
+    ),
+    class = "whep_warn_pin_polities_sha256_missing"
+  )
+  testthat::expect_false(ok_missing)
+
+  # Mismatched polities_sha256 metadata
+  pins::pin_upload(
+    board,
+    csv_path,
+    "admin-shares",
+    metadata = list(polities_sha256 = "0000deadbeef")
+  )
+  stale_paths <- pins::pin_download(board, "admin-shares")
+  testthat::expect_warning(
+    ok_mismatch <- whep:::.check_pin_polities_sha256(
+      "admin-shares",
+      stale_paths
+    ),
+    class = "whep_warn_pin_polities_sha256_mismatch"
+  )
+  testthat::expect_false(ok_mismatch)
+})
+
+testthat::test_that(".create_pin_version stamps polities_sha256 on polity-keyed pins only", {
+  board <- pins::board_temp(versioned = TRUE)
+  sample_df <- tibble::tibble(polity_code = "ESP-1975-2025", value = 1)
+
+  ver <- whep:::.create_pin_version(sample_df, board, "admin-shares")
+  testthat::expect_true(rlang::is_string(ver) && nzchar(ver))
+  meta_polity <- pins::pin_meta(board, "admin-shares")
+  testthat::expect_identical(
+    meta_polity$user$polities_sha256,
+    attr(whep::polities, "upstream_identity_sha256")
+  )
+  polity_paths <- pins::pin_download(board, "admin-shares")
+  testthat::expect_no_warning(
+    ok_stamped <- whep:::.check_pin_polities_sha256(
+      "admin-shares",
+      polity_paths
+    )
+  )
+  testthat::expect_true(ok_stamped)
+
+  # Caller-supplied polities_sha256 metadata is preserved.
+  whep:::.create_pin_version(
+    sample_df,
+    board,
+    "polycell_support",
+    metadata = list(polities_sha256 = "explicit-sha")
+  )
+  meta_custom <- pins::pin_meta(board, "polycell_support")
+  testthat::expect_identical(meta_custom$user$polities_sha256, "explicit-sha")
+
+  whep:::.create_pin_version(sample_df, board, "unrelated-pin")
+  meta_other <- pins::pin_meta(board, "unrelated-pin")
+  testthat::expect_null(meta_other$user$polities_sha256)
+})
+
+testthat::test_that("prepare_upload.R delegates pin metadata stamping", {
+  script <- system.file("scripts", "prepare_upload.R", package = "whep")
+  testthat::skip_if_not(
+    nzchar(script) && file.exists(script),
+    "inst/scripts is not in this build (^inst/scripts$ is .Rbuildignore'd)."
+  )
+  env <- new.env(parent = globalenv())
+  source(script, local = env)
+
+  testthat::expect_identical(
+    env$polity_keyed_pin_names(),
+    whep:::.polity_keyed_pin_aliases()
+  )
+
+  board <- pins::board_temp(versioned = TRUE)
+  sample_df <- tibble::tibble(polity_code = "ESP-1975-2025", value = 1)
+  env$create_version(sample_df, board, "admin-shares")
+  meta_polity <- pins::pin_meta(board, "admin-shares")
+  testthat::expect_identical(
+    meta_polity$user$polities_sha256,
+    attr(whep::polities, "upstream_identity_sha256")
+  )
+})
+
+testthat::test_that(".resolve_whep_path honours explicit path over env var", {
+  withr::local_envvar(WHEP_TEST_PATH_DIR = "/from/env")
+
+  testthat::expect_identical(
+    whep:::.resolve_whep_path("/from/arg", "WHEP_TEST_PATH_DIR"),
+    "/from/arg"
+  )
+  testthat::expect_identical(
+    whep:::.resolve_whep_path(NULL, "WHEP_TEST_PATH_DIR"),
+    "/from/env"
+  )
+})
+
+testthat::test_that(".resolve_whep_path handles unset paths and error metadata", {
+  withr::local_envvar(WHEP_TEST_PATH_DIR = "")
+
+  testthat::expect_null(
+    whep:::.resolve_whep_path(NULL, "WHEP_TEST_PATH_DIR", required = FALSE)
+  )
+  testthat::expect_error(
+    whep:::.resolve_whep_path(
+      NULL,
+      "WHEP_TEST_PATH_DIR",
+      label = "test raster directory",
+      arg = "test_dir",
+      hint = c(i = "See {.file download_test.R}."),
+      class = "whep_test_missing_dir"
+    ),
+    "No test raster directory available.*test_dir.*WHEP_TEST_PATH_DIR.*download_test\\.R",
+    class = "whep_test_missing_dir"
+  )
+
+  # Empty explicit path does not fall back to a populated env var
+  withr::local_envvar(WHEP_TEST_PATH_DIR = "/from/env")
+  testthat::expect_null(
+    whep:::.resolve_whep_path("", "WHEP_TEST_PATH_DIR", required = FALSE)
+  )
+})
+
+testthat::test_that(".resolve_whep_path checks directory existence when requested", {
+  existing <- withr::local_tempdir()
+  missing <- file.path(existing, "does-not-exist")
+
+  testthat::expect_identical(
+    whep:::.resolve_whep_path(
+      existing,
+      "WHEP_TEST_PATH_DIR",
+      must_exist = TRUE
+    ),
+    existing
+  )
+  testthat::expect_error(
+    whep:::.resolve_whep_path(
+      missing,
+      "WHEP_TEST_PATH_DIR",
+      must_exist = TRUE,
+      label = "test raster directory",
+      class = "whep_test_missing_dir"
+    ),
+    "does not exist",
+    class = "whep_test_missing_dir"
   )
 })

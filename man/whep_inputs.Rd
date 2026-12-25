@@ -39,6 +39,86 @@ whep_inputs
 The information needed for accessing external datasets used as inputs
 in our modeling.
 }
+\section{Historical trade pins}{
+
+\code{historical-trade-exports} (\verb{20260325T121518Z-d548c}, 105,688 rows,
+1746--1961) and \code{historical-trade-imports} (\verb{20260325T121523Z-72a63},
+145,517 rows, 1816--1961; 251,205 rows combined) are the sole pre-1961
+trade inputs read by \code{\link[=build_commodity_balances]{build_commodity_balances()}}. They were uploaded on
+2026-03-25 from \code{total_exports.csv} and \code{total_imports.csv} (resorted by
+\code{year} into CSV and Parquet without a pin \code{description}; whep#1329).
+
+A forensic reconciliation against local project archives (whep#1329) traces
+them to a multi-source pre-FAO compilation combined with a 1961 FAOSTAT
+layer:
+\itemize{
+\item \strong{1961 layer (54,417 rows):} 54,209 rows (99.62\%) match the cached
+\code{faostat-trade} pin (\code{Unit == "t"}) to \verb{< 1e-6} with zero discrepancies
+(including \code{BEL}, \code{CZH} and \code{RUS} mapped to FAO areas 15, 51 and 228).
+The remaining 208 rows are all \code{item_code == 631} ("Ice and snow"),
+absent from the current \code{faostat-trade} pin.
+\item \strong{Pre-1961 layer (196,788 rows):} 99.84\% of rows reconcile to six
+upstream families in the sister \code{data-agriculture_historical} archive and
+IIA extraction snapshots:
+\enumerate{
+\item \emph{Europe Historical Trade} (\code{dataset_europe_juan.xlsx}; Infante-Amate,
+Gonzalez de Molina, Aguilera and Vila): 83,105 value matches plus
+1,535 key-only rows (43.01\%), truncated via \code{floor(tonnes / 1000)}.
+Carries the exact 2,741 \code{BEL-LUX} rows, the unresolved placeholder
+reporter rows, and all 108 \code{2790} ("Meal, fish") rows.
+\item \emph{LatAm Historical Trade} (\code{FAOLatinoamerica.xlsx}; Infante-Amate,
+Urrego-Mesa, Badia-Miro and Aguilera; also includes USA and CAN
+1900--1960): 42,048 value matches plus 854 key-only rows (21.80\%),
+mostly \code{floor(tonnes / 1000)}.
+\item \emph{IIA Yearbooks} (\code{iia_1909_21}, \code{iia_1925_26}, \code{iia_1933_34}): 22,018
+value matches, 3,104 key-only rows, and 19,891 additional rows inside
+the 1909--1925 and 1930--1933 IIA windows (22.87\%), including
+fertilizer/pesticide codes \code{3001}--\code{3032} (all stopping in 1933) and
+\verb{1000 Heads} live-animal rows. The \code{iia_1929_30} (1926--1929) and
+\code{iia_1938_39} (1934--1938) yearbooks are absent.
+\item \emph{USA Direct Trade} (\verb{USA_DIRECT_TRADE_\{EXPORTS,IMPORTS\}_1850_1960},
+comprising \code{ASCN1850}--\code{1869}, \code{1878}/\code{1887}/\code{1892}/\code{1902} Statistical
+Abstracts, \code{HSCT_1910}, and a 1900--1960 \code{"FAOdataset"} table): all
+7,793 non-empty 1900--1960 rows match pin keys, plus 12,035 remaining
+USA rows (6.12\%).
+\item \emph{UK \code{GBR} 1840--1938} (8,646 remaining rows, 4.39\%): item start and
+end years follow the 14-year \emph{UK Statistical Abstract} volume
+boundaries (1840, 1854, 1868, 1882, 1896, 1910, 1924, 1938) and
+exclusively carry custom SITC-like codes \verb{>= 6000} plus unmapped fish
+codes \code{2764} and \code{2782}.
+\item \emph{Mitchell IHS} (3,230 waterfall value matches, 1.64\%; 6,236 total key
+hits across all items), covering Caribbean and tropical sugar exports
+under \code{item_code == 164} (\code{GLP}, \code{MTQ}, \code{BRA}, \code{GUY} 1826--1960,
+\code{JAM}, \code{BRB}, \code{TTO}, \code{PER}, \code{CUB}, \code{DOM}, \code{IDN}, \code{MUS}) plus cotton,
+coffee, butter and cacao series.
+}
+}
+
+Three upstream compilation defects are verified in these pins:
+\itemize{
+\item \strong{Spanish decimal-comma stripping (whep#1117):} 4,316 of 6,744
+comma-decimal rows in the USA \code{"FAOdataset"} block (1900--1960) and 748
+Mitchell IHS rows had their decimal separator stripped as a thousands
+separator, inflating one-decimal values by x10 while integer rows and
+1,935 floored \code{FAOLatinoamerica.xlsx} USA rows stayed at 1x.
+\item \strong{USA item 831 ("Tobacco products nes", whep#1085):} stacks an upstream
+unit/quantity error already present in \code{"Tobacco."} (\verb{11513,6} under
+\code{"1000 MT"} for 1951) with decimal-comma stripping (\code{115136}).
+\item \strong{Pre-1900 USA double-counting:} where \code{ASCN}/\code{statab} and \code{HSCT_1910}
+overlap in \code{USA_DIRECT_TRADE_EXPORTS}, both series were summed into one
+row (x2 on verified 1868 cotton/tobacco and 1875 wheat/tobacco rows).
+}
+
+\strong{Unverified external lineage (whep#1329):} no producer script generating
+\code{total_exports.csv} or \code{total_imports.csv} exists in \code{whep}, \code{whep_inputs},
+\code{Global}, or \code{data-agriculture_historical}. Exact raw file bytes for \code{GBR}
+1840--1938, the \code{GUY} 1746--1804 sugar prefix (36 rows), \code{CAN}/\code{USA} forest
+products in \code{"1000 tons"} / \code{"1000 million feet"} (152 rows), the true
+upstream unit of USA \code{"Tobacco."}, 193 residual pre-1961 rows (0.10\%), and
+208 1961 \verb{Ice and snow} rows remain unverified. Rebuilding these pins from
+an audited producer script is tracked in whep#1329.
+}
+
 \section{Frozen predecessor-pipeline references}{
 
 Four aliases in \code{\link{whep_inputs}} are not outputs of this package:
@@ -176,7 +256,7 @@ that tonnage difference in CBS items 5001-5003, which no commodity
 balance carries: item 1293's unbacked tonnage, screened by
 \code{method_unbacked_quantity} (#1023), and three CBS names with no
 \code{item_cbs_code}. On the tonnes that do reach a trade matrix the two
-versions differ by 0.056\%. \code{.clean_bilateral_trade()} reads either schema.
+versions differ by 0.056\%.
 }
 }
 

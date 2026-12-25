@@ -1,3 +1,532 @@
+#' Build gross crop residues from primary production
+#'
+#' @description
+#' Computes gross above-ground crop residue production directly from primary
+#' crop production and harvested area ([get_primary_production()]) with zero
+#' name-keyed joins, replacing the frozen 2025 `crop_residues` pin
+#' (whep#1676).
+#'
+#' Crops are stratified to match the commodity-balance and soil-carbon residue
+#' model:
+#' - Cereals: rice (`item_prod_code == "27"`) is rescaled from milled to paddy
+#'   basis via `.rice_milled_extraction_rate()`, then estimated with
+#'   [calculate_crop_residues()] (default `"ipcc"`, IPCC 2006/2019 Table 11.2
+#'   with modern-variety harvest-index correction) or directly with Wirsenius
+#'   (2000) Table 3.16 regional ratios (`"wirsenius"`).
+#' - Non-cereal crops with their own IPCC Table 11.2 line (soybean, groundnut,
+#'   dry beans, peas, chickpeas, lentils, other pulses, potato, cassava, sweet
+#'   potato, yams and other roots): estimated with [calculate_crop_residues()]
+#'   (default `"ipcc"`).
+#' - Oil palm (`item_prod_code == "254"`): anchored on Malaysia's 2010 field
+#'   fronds and trunks (Agensi Inovasi Malaysia 2013, National Biomass Strategy
+#'   2020), either `"per_product"` (default, 60 Mt DM / 83.09 Mt fruit) or
+#'   `"per_hectare"` (60 Mt DM / 4.85 Mha).
+#' - Sugar cane (`item_prod_code == "156"`): anchored on Hassuani, da Silva &
+#'   Neves (2005), 0.14 t DM per tonne of fresh stalk (`"per_product"`, default)
+#'   or caller-supplied gross field trash (`"supplied"` via `sugar_cane_data`).
+#' - Every other primary crop: estimated with [calculate_crop_residues()] using
+#'   `other_residue` (`"ensemble"` default, matching the soil carbon and
+#'   nitrogen chain, or `"ratio"`).
+#'
+#' Dry matter is converted to fresh residue mass using each crop's
+#' `Residue_kgDM_kgFM` from [biomass_coefs], so `value_dm == value *
+#' residue_kgdm_kgfm` holds on every row.
+#'
+#' @param production Optional primary production tibble in the schema of
+#'   [get_primary_production()] (keyed by `polity_code`, with `year`,
+#'   `item_prod_code`, `unit`, and `value`; legacy `area_code` inputs are
+#'   resolved at Boundary 1). When `NULL` (default), reads
+#'   [get_primary_production()] for `years`.
+#' @param years Optional integer vector of calendar years to include. When
+#'   `NULL` (default), keeps all years in `production`.
+#' @param cereal_residue Method for cereal crops: `"ipcc"` (default),
+#'   `"ensemble"`, `"ratio"`, or `"wirsenius"`.
+#' @param oil_palm_residue Method for oil palm fronds and trunks:
+#'   `"per_product"` (default) or `"per_hectare"`.
+#' @param non_cereal_residue Method for non-cereal crops with an IPCC
+#'   Table 11.2 line: `"ipcc"` (default), `"ensemble"`, or `"ratio"`.
+#' @param sugar_cane_residue Method for sugar cane field trash:
+#'   `"per_product"` (default) or `"supplied"`.
+#' @param other_residue Method for all other primary crops: `"ensemble"`
+#'   (default) or `"ratio"`.
+#' @param sugar_cane_data For `sugar_cane_residue = "supplied"`, a tibble with
+#'   `reporting_polity_code`, `year`, `residue_dm_t`, and `source`.
+#' @param example If `TRUE`, return a small example tibble without reading
+#'   remote data. Default is `FALSE`.
+#'
+#' @return A tibble with `year`, `polity_code`, reporting polity metadata
+#'   columns, `item_cbs_code_crop`, `item_cbs_code_residue` (`2105` Straw,
+#'   `2106` Other crop residues, `2107` Firewood), `value` (fresh matter,
+#'   tonnes), `value_dm` (dry matter, tonnes), `residue_kgdm_kgfm` (effective
+#'   dry-matter fraction), and `method_residue`.
+#'
+#' @inheritSection whep_polity_columns Polity columns
+#'
+#' @export
+#'
+#' @examples
+#' build_crop_residues(example = TRUE)
+build_crop_residues <- function(
+  production = NULL,
+  years = NULL,
+  cereal_residue = c("ipcc", "ensemble", "ratio", "wirsenius"),
+  oil_palm_residue = c("per_product", "per_hectare"),
+  non_cereal_residue = c("ipcc", "ensemble", "ratio"),
+  sugar_cane_residue = c("per_product", "supplied"),
+  other_residue = c("ensemble", "ratio"),
+  sugar_cane_data = NULL,
+  example = FALSE
+) {
+  cereal_residue <- rlang::arg_match(cereal_residue)
+  oil_palm_residue <- rlang::arg_match(oil_palm_residue)
+  non_cereal_residue <- rlang::arg_match(non_cereal_residue)
+  sugar_cane_residue <- rlang::arg_match(sugar_cane_residue)
+  other_residue <- rlang::arg_match(other_residue)
+  .check_cane_data_method(sugar_cane_residue, sugar_cane_data)
+  if (isTRUE(example)) {
+    return(.example_get_primary_residues())
+  }
+  if (is.null(production)) {
+    production <- get_primary_production(years = years)
+  }
+  production <- .live_check_production(production)
+  wide <- .live_crop_prod_wide(
+    production = production,
+    years = years,
+    oil_palm_residue = oil_palm_residue,
+    sugar_cane_residue = sugar_cane_residue
+  )
+  if (nrow(wide) == 0L) {
+    return(.empty_crop_residues())
+  }
+  wide |>
+    .live_attach_regions() |>
+    .live_price_residues(
+      cereal_residue = cereal_residue,
+      oil_palm_residue = oil_palm_residue,
+      non_cereal_residue = non_cereal_residue,
+      sugar_cane_residue = sugar_cane_residue,
+      other_residue = other_residue,
+      sugar_cane_data = sugar_cane_data
+    ) |>
+    .live_finalise_residues()
+}
+
+# Live production-based crop-residue helpers (whep#1676) ----------------------
+
+.live_check_production <- function(production) {
+  if (!inherits(production, "data.frame")) {
+    cli::cli_abort(
+      "{.arg production} must be a data frame or tibble.",
+      class = "whep_residue_missing_columns"
+    )
+  }
+  required <- c("year", "item_prod_code", "unit", "value")
+  missing <- required[!rlang::has_name(production, required)]
+  if (length(missing) > 0L) {
+    cli::cli_abort(
+      "{.fn build_crop_residues}: missing required column{?s} {.field {missing}}.",
+      class = "whep_residue_missing_columns"
+    )
+  }
+  tryCatch(
+    .ensure_residue_dm_polity(production),
+    whep_missing_polity_key = function(e) {
+      cli::cli_abort(
+        "{.fn build_crop_residues}: missing required column {.field polity_code}.",
+        class = "whep_residue_missing_columns"
+      )
+    }
+  )
+}
+
+.live_crop_prod_wide <- function(
+  production,
+  years = NULL,
+  oil_palm_residue = "per_product",
+  sugar_cane_residue = "per_product"
+) {
+  ipf <- whep::items_prod_full
+  primary_codes <- as.character(
+    ipf$item_prod_code[ipf$group %in% "Primary crops"]
+  )
+  grass <- c(3000L, 3002L, 3003L)
+
+  keep_cols <- intersect(
+    c(
+      "year",
+      "polity_code",
+      "item_prod_code",
+      "item_cbs_code",
+      "live_anim_code",
+      "unit",
+      "value"
+    ),
+    names(production)
+  )
+  dt <- data.table::as.data.table(as.list(production)[keep_cols])
+  if (!is.null(years)) {
+    dt <- dt[as.integer(year) %in% as.integer(years)]
+  }
+  dt[, `:=`(
+    year = as.integer(year),
+    polity_code = as.character(polity_code),
+    item_prod_code = as.character(item_prod_code)
+  )]
+  dt <- dt[
+    unit %in%
+      c("tonnes", "ha") &
+      !is.na(item_prod_code) &
+      item_prod_code %in% primary_codes
+  ]
+  if ("live_anim_code" %in% names(dt)) {
+    dt <- dt[is.na(live_anim_code)]
+  }
+  ipf_idx <- match(dt$item_prod_code, as.character(ipf$item_prod_code))
+  cbs_from_ipf <- as.integer(ipf$item_cbs_code[ipf_idx])
+  if ("item_cbs_code" %in% names(dt)) {
+    dt[,
+      item_cbs_code_crop := data.table::fcoalesce(
+        as.integer(item_cbs_code),
+        cbs_from_ipf
+      )
+    ]
+  } else {
+    dt[, item_cbs_code_crop := cbs_from_ipf]
+  }
+  dt <- dt[!is.na(item_cbs_code_crop) & !item_cbs_code_crop %in% grass]
+  if (nrow(dt) == 0L) {
+    return(tibble::tibble())
+  }
+  val <- as.numeric(dt$value)
+  dt[, `:=`(
+    .rb_prod = data.table::fifelse(unit == "tonnes", val, 0),
+    .rb_area = data.table::fifelse(unit == "ha", val, 0)
+  )]
+  by_cols <- c("year", "polity_code", "item_prod_code", "item_cbs_code_crop")
+  wide <- tibble::as_tibble(
+    dt[,
+      .(
+        production_t = sum(.rb_prod, na.rm = TRUE),
+        area_ha = sum(.rb_area, na.rm = TRUE)
+      ),
+      by = by_cols
+    ]
+  )
+
+  # Check oil palm per-hectare rows before dropping zero-area co-products:
+  # oil palm fruit (254) with production but zero area must abort loudly rather
+  # than silently disappearing.
+  if (identical(oil_palm_residue, "per_hectare")) {
+    palm_no_ha <- wide$item_prod_code == "254" &
+      wide$production_t > 0 &
+      (is.na(wide$area_ha) | wide$area_ha <= 0)
+    if (any(palm_no_ha)) {
+      cli::cli_abort(
+        c(
+          "{sum(palm_no_ha)} oil palm row(s) have no harvested area for
+           {.code oil_palm_residue = \"per_hectare\"}.",
+          "i" = "Supply harvested area (`unit == \"ha\"`) or use
+           {.code oil_palm_residue = \"per_product\"}."
+        ),
+        class = c("whep_oil_palm_no_product", "whep_residue_anchor_no_product")
+      )
+    }
+  }
+
+  # Primary crops with area_ha == 0 (palm kernels 256, palm oil 257, cotton
+  # seed 329, cotton lint 767, coir 813, indoor mushrooms 449) are processed
+  # co-products or indoor crops whose field residue is already counted under the
+  # harvested crop. Requiring area_ha > 0 avoids double counting and matches
+  # `.sci_crop_prod_wide()`. Oil palm (254) and sugar cane (156) under
+  # per-product/supplied anchors depend only on fresh product mass, so they
+  # remain eligible when production_t > 0.
+  product_only_ok <- (wide$item_prod_code == "254" &
+    oil_palm_residue == "per_product") |
+    (wide$item_prod_code == "156" &
+      sugar_cane_residue %in% c("per_product", "supplied"))
+  dplyr::filter(
+    wide,
+    .data$production_t > 0,
+    .data$area_ha > 0 | product_only_ok
+  )
+}
+
+# Attach HANPP and UN M49 sub-regions via direct `match()` into
+# `whep::polity_regions` natively on `polity_code` (zero territorial joins).
+.live_attach_regions <- function(df) {
+  pr <- whep::polity_regions
+  idx <- match(as.character(df$polity_code), pr$polity_code)
+  df$region_hanpp <- pr$region_hanpp[idx]
+  df$region_un_sub <- pr$region_un_sub[idx]
+  df
+}
+
+.live_price_residues <- function(
+  wide,
+  cereal_residue,
+  oil_palm_residue,
+  non_cereal_residue,
+  sugar_cane_residue,
+  other_residue,
+  sugar_cane_data
+) {
+  codes <- wide$item_prod_code
+  is_cereal <- codes %in% .residue_cereal_codes()
+  is_lined <- !is_cereal & codes %in% .residue_ipcc_line_codes()
+  is_palm <- codes == "254"
+  is_cane <- codes == "156"
+  is_other <- !is_cereal & !is_lined & !is_palm & !is_cane
+
+  parts <- list()
+  if (any(is_cereal)) {
+    # get_primary_production() stores rice (27) milled; rescale to paddy before
+    # pricing straw, matching `.sci_crop_npp()` (whep#1519).
+    cereals <- wide[is_cereal, , drop = FALSE] |>
+      .sci_paddy_basis(1 / .rice_milled_extraction_rate())
+    parts[[length(parts) + 1L]] <- if (identical(cereal_residue, "wirsenius")) {
+      .live_cereal_wirsenius(cereals)
+    } else {
+      cereals |>
+        calculate_crop_residues(method = cereal_residue) |>
+        dplyr::mutate(method_residue = cereal_residue)
+    }
+  }
+  if (any(is_lined)) {
+    parts[[length(parts) + 1L]] <- wide[is_lined, , drop = FALSE] |>
+      calculate_crop_residues(method = non_cereal_residue) |>
+      dplyr::mutate(method_residue = non_cereal_residue)
+  }
+  if (any(is_palm)) {
+    parts[[length(parts) + 1L]] <- .live_oil_palm_residues(
+      wide[is_palm, , drop = FALSE],
+      oil_palm_residue
+    )
+  }
+  if (any(is_cane)) {
+    parts[[length(parts) + 1L]] <- .live_sugar_cane_residues(
+      wide[is_cane, , drop = FALSE],
+      sugar_cane_residue,
+      sugar_cane_data
+    )
+  }
+  if (any(is_other)) {
+    parts[[length(parts) + 1L]] <- wide[is_other, , drop = FALSE] |>
+      calculate_crop_residues(method = other_residue) |>
+      dplyr::mutate(method_residue = other_residue)
+  }
+  dplyr::bind_rows(parts)
+}
+
+# Wirsenius (2000) Table 3.16 regional ratios applied directly to live cereal
+# production dry matter on Wirsenius's own region membership.
+.live_cereal_wirsenius <- function(cereals) {
+  bc <- whep::whep_coef_table("bio_coefs")
+  ipf <- whep::items_prod_full
+  rr <- whep::whep_coef_table("residue_recovery")
+
+  prod_dm_kgfm <- bc$product_dm_kgfm[match(
+    cereals$item_prod_code,
+    as.character(bc$item_prod_code)
+  )]
+  cat_k <- ipf$Cat_Krausmann[match(
+    cereals$item_prod_code,
+    as.character(ipf$item_prod_code)
+  )]
+  reg_w <- .residue_wirsenius_region(
+    cereals$region_hanpp,
+    cereals$region_un_sub
+  )
+  r_key <- paste(rr$cat_krausmann, rr$region_krausmann, sep = "\r")
+  ratio_w <- rr$residue_dm_product_dm[match(
+    paste(cat_k, reg_w, sep = "\r"),
+    r_key
+  )]
+  if (any(is.na(ratio_w) & cereals$production_t > 0)) {
+    bad <- sort(unique(cereals$item_prod_code[
+      is.na(ratio_w) & cereals$production_t > 0
+    ]))
+    cli::cli_abort(
+      c(
+        "No Wirsenius residue:product ratio for some live cereal rows.",
+        "i" = "Production item codes: {.val {bad}}."
+      ),
+      class = "whep_residue_pin_ratio"
+    )
+  }
+  dplyr::mutate(
+    cereals,
+    residue_dm_t = .data$production_t * prod_dm_kgfm * ratio_w,
+    method_residue = "wirsenius"
+  )
+}
+
+.live_oil_palm_residues <- function(palm, method) {
+  # Malaysia, 2010: fronds 46 + trunks 14 Mt DM (Agensi Inovasi Malaysia 2013,
+  # National Biomass Strategy 2020, Exhibit 1) on 4.85 Mha planted (p. 10), or
+  # over FAOSTAT's 83,090,935 t of fresh fruit bunches (whep#1424).
+  if (identical(method, "per_hectare")) {
+    return(dplyr::mutate(
+      palm,
+      residue_dm_t = .data$area_ha * (60e6 / 4.85e6),
+      method_residue = "malaysia_nbs_per_hectare"
+    ))
+  }
+  dplyr::mutate(
+    palm,
+    residue_dm_t = .data$production_t * (60e6 / 83090935),
+    method_residue = "malaysia_nbs_per_product"
+  )
+}
+
+.live_sugar_cane_residues <- function(cane, method, supplied = NULL) {
+  if (identical(method, "supplied")) {
+    return(.live_sugar_cane_supplied(cane, supplied))
+  }
+  # Hassuani, da Silva & Neves (2005), Proc. ISSCT 25, p. 394: 140 kg DM/t
+  # fresh stalk provisional transfer model (whep#1551).
+  dplyr::mutate(
+    cane,
+    residue_dm_t = .data$production_t * 0.14,
+    method_residue = "hassuani_2005_provisional"
+  )
+}
+
+.live_sugar_cane_supplied <- function(cane, supplied) {
+  .check_cane_supplied_data(supplied)
+  if (anyDuplicated(cane[c("year", "polity_code")]) > 0L) {
+    cli::cli_abort(
+      "Multiple rows identify the same sugar cane polity-year; totals are ambiguous.",
+      class = "whep_residue_anchor_duplicate",
+      duplicate_rows = cane
+    )
+  }
+  missing <- dplyr::anti_join(
+    cane,
+    supplied,
+    by = c("polity_code" = "reporting_polity_code", "year"),
+    na_matches = "never"
+  )
+  if (nrow(missing) > 0L) {
+    cli::cli_abort(
+      "Supplied gross cane trash is missing for {nrow(missing)} polity-year rows.",
+      class = "whep_cane_missing_data",
+      missing_rows = missing
+    )
+  }
+  cane |>
+    dplyr::left_join(
+      dplyr::select(
+        supplied,
+        "reporting_polity_code",
+        "year",
+        "residue_dm_t",
+        "source"
+      ),
+      by = c("polity_code" = "reporting_polity_code", "year"),
+      relationship = "many-to-one",
+      na_matches = "never"
+    ) |>
+    dplyr::mutate(
+      method_residue = paste0("supplied_gross_dm:", .data$source)
+    ) |>
+    dplyr::select(-"source")
+}
+
+.live_finalise_residues <- function(priced) {
+  ipf <- whep::items_prod_full
+  ipf_idx <- match(priced$item_prod_code, as.character(ipf$item_prod_code))
+  cat_1 <- ipf$Cat_1[ipf_idx]
+  herb_woody <- ipf$Herb_Woody[ipf_idx]
+  name_bio <- ipf$Name_biomass[ipf_idx]
+
+  # Convert dry matter to fresh residue using each crop's `Residue_kgDM_kgFM`
+  # from `biomass_coefs` (so Oil palm uses 0.396 from whep#1516 and Sugar cane
+  # uses 0.48 from whep#1551).
+  bm <- whep::biomass_coefs |>
+    tibble::as_tibble() |>
+    dplyr::filter(!is.na(.data$Residue_kgDM_kgFM)) |>
+    dplyr::distinct(
+      name_biomass = .data$Name_biomass,
+      residue_kgdm_kgfm = .data$Residue_kgDM_kgFM
+    )
+  kgdm <- bm$residue_kgdm_kgfm[match(name_bio, bm$name_biomass)]
+
+  res_code <- data.table::fifelse(
+    cat_1 %in% c("Cereals", "Pulses"),
+    2105L,
+    data.table::fifelse(
+      !is.na(herb_woody) & herb_woody == "Woody",
+      2107L,
+      2106L
+    )
+  )
+  val_dm <- as.numeric(priced$residue_dm_t)
+  val <- data.table::fifelse(
+    !is.na(kgdm) & kgdm > 0,
+    val_dm / kgdm,
+    NA_real_
+  )
+  keep <- !is.na(val) & val > 0
+  if (!any(keep)) {
+    return(.empty_crop_residues())
+  }
+  dt <- data.table::data.table(
+    year = priced$year[keep],
+    polity_code = as.character(priced$polity_code[keep]),
+    item_cbs_code_crop = priced$item_cbs_code_crop[keep],
+    item_cbs_code_residue = res_code[keep],
+    method_residue = priced$method_residue[keep],
+    value = val[keep],
+    value_dm = val_dm[keep]
+  )
+  by_cols <- c(
+    "year",
+    "polity_code",
+    "item_cbs_code_crop",
+    "item_cbs_code_residue",
+    "method_residue"
+  )
+  agg <- dt[,
+    .(
+      value = sum(value, na.rm = TRUE),
+      value_dm = sum(value_dm, na.rm = TRUE)
+    ),
+    by = by_cols
+  ]
+  agg <- agg[value > 0]
+  if (nrow(agg) == 0L) {
+    return(.empty_crop_residues())
+  }
+  agg[, residue_kgdm_kgfm := value_dm / value]
+  out_cols <- c(
+    "year",
+    "polity_code",
+    "item_cbs_code_crop",
+    "item_cbs_code_residue",
+    "value",
+    "value_dm",
+    "residue_kgdm_kgfm",
+    "method_residue"
+  )
+  out <- tibble::as_tibble(agg[, out_cols, with = FALSE])
+  .attach_polity_code_metadata(out, role = "reporting")
+}
+
+.empty_crop_residues <- function() {
+  base <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    item_cbs_code_crop = integer(),
+    item_cbs_code_residue = integer(),
+    value = double(),
+    value_dm = double(),
+    residue_kgdm_kgfm = double(),
+    method_residue = character()
+  )
+  .attach_polity_code_metadata(base, role = "reporting")
+}
+
 # The gross crop-residue base behind `get_primary_residues()` (whep#1448).
 #
 # The `crop_residues` pin's residue is the predecessor's harvest-index model:
@@ -47,7 +576,7 @@
   method,
   non_cereal = "pin"
 ) {
-  has_area <- !is.na(residues$area_code)
+  has_area <- !is.na(residues$polity_code)
   cereal <- .residue_is_cereal(residues$item_prod) & has_area
   lined <- !cereal &
     has_area &
@@ -103,15 +632,22 @@
 # Whether each pin crop name maps, through its production item code, to a
 # non-cereal crop with its own IPCC Table 11.2 line.
 .residue_has_ipcc_line <- function(item_prod) {
-  lined <- whep::whep_coef_table("ipcc_crop_mapping") |>
-    dplyr::filter(.data$ipcc_crop %in% .residue_ipcc_lines()$ipcc_crop) |>
-    dplyr::pull("item_prod_code") |>
-    as.character()
   codes <- tibble::tibble(item_prod = as.character(item_prod)) |>
     add_item_prod_code(name_column = "item_prod") |>
     dplyr::pull("item_prod_code") |>
     as.character()
-  !.residue_is_cereal(item_prod) & codes %in% lined
+  codes %in% .residue_ipcc_line_codes()
+}
+
+# The production item codes of those non-cereal crops, the key the soil
+# carbon and nitrogen chain selects the same rows by (`.sci_crop_npp()`,
+# whep#1609). Cereals are excluded: they take the cereal method first.
+.residue_ipcc_line_codes <- function() {
+  whep::whep_coef_table("ipcc_crop_mapping") |>
+    dplyr::filter(.data$ipcc_crop %in% .residue_ipcc_lines()$ipcc_crop) |>
+    dplyr::pull("item_prod_code") |>
+    as.character() |>
+    setdiff(.residue_cereal_codes())
 }
 
 # Whether each pin crop name is a cereal: its CBS item belongs to the
@@ -142,21 +678,15 @@
 # region changes nothing else in the row. Rows with no area reach no region
 # and keep the pin's figure, as in `.residue_gross_from_recovered()`.
 .residue_ratio_membership <- function(dt) {
-  ratios <- .residue_ratio_lookup(dt)
+  ratios <- .residue_polity_ratios(dt)
   dt |>
-    dplyr::left_join(
-      ratios,
-      by = c("item_prod", "area_code"),
-      relationship = "many-to-one"
-    ) |>
     dplyr::mutate(
       prod_ygpit_mg = dplyr::if_else(
-        is.na(.data$area_code),
+        is.na(.data$polity_code),
         .data$prod_ygpit_mg,
-        .data$prod_ygpit_mg * .data$ratio_wirsenius / .data$ratio_hanpp
+        .data$prod_ygpit_mg * ratios$ratio_wirsenius / ratios$ratio_hanpp
       )
-    ) |>
-    dplyr::select(-dplyr::starts_with("ratio_"))
+    )
 }
 
 # Wirsenius (2000) Table 3.16 applied directly: residue dry matter is product
@@ -169,11 +699,12 @@
 # matter, through the same `Residue_kgDM_kgFM` that converts it back.
 .residue_cereal_wirsenius <- function(rows) {
   coefs <- .residue_biomass_ratio(rows$name_biomass)
+  ratios <- .residue_polity_ratios(rows)
   rows |>
-    dplyr::left_join(
-      .residue_ratio_lookup(rows),
-      by = c("item_prod", "area_code"),
-      relationship = "many-to-one"
+    dplyr::mutate(
+      ratio_hanpp = ratios$ratio_hanpp,
+      ratio_wirsenius = ratios$ratio_wirsenius,
+      ratio_west_europe = ratios$ratio_west_europe
     ) |>
     dplyr::left_join(
       coefs,
@@ -183,7 +714,9 @@
     dplyr::mutate(
       prod_ygpit_mg = .data$prod_ygpit_mg *
         .data$ratio_wirsenius /
-        (.data$biomass_ratio_dm * .data$ratio_hanpp / .data$ratio_west_europe),
+        (.data$biomass_ratio_dm *
+          .data$ratio_hanpp /
+          .data$ratio_west_europe),
       method_residue = "wirsenius"
     ) |>
     dplyr::select(-dplyr::starts_with("ratio_"), -"biomass_ratio_dm")
@@ -221,49 +754,6 @@
   coefs
 }
 
-# Per (pin crop, area): Wirsenius Table 3.16 residue:product ratio of the
-# crop's category in the area's HANPP region (the one the pin was written
-# with), in its Wirsenius region, and in West Europe.
-.residue_ratio_lookup <- function(dt) {
-  ratios <- whep::whep_coef_table("residue_recovery") |>
-    dplyr::select(
-      "cat_krausmann",
-      region = "region_krausmann",
-      ratio = "residue_dm_product_dm"
-    )
-  west <- dplyr::filter(ratios, .data$region == "West Europe")
-  out <- dt |>
-    dplyr::filter(!is.na(.data$area_code)) |>
-    dplyr::distinct(.data$item_prod, .data$area_code) |>
-    .residue_item_category() |>
-    dplyr::left_join(.residue_area_regions(), by = "area_code") |>
-    dplyr::left_join(
-      dplyr::rename(ratios, region_hanpp = "region", ratio_hanpp = "ratio"),
-      by = c("cat_krausmann", "region_hanpp")
-    ) |>
-    dplyr::left_join(
-      dplyr::rename(
-        ratios,
-        region_wirsenius = "region",
-        ratio_wirsenius = "ratio"
-      ),
-      by = c("cat_krausmann", "region_wirsenius")
-    ) |>
-    dplyr::left_join(
-      dplyr::select(west, "cat_krausmann", ratio_west_europe = "ratio"),
-      by = "cat_krausmann"
-    )
-  .check_residue_ratios(out)
-  dplyr::select(
-    out,
-    "item_prod",
-    "area_code",
-    "ratio_hanpp",
-    "ratio_wirsenius",
-    "ratio_west_europe"
-  )
-}
-
 # Crop category of each pin crop name, as `.residue_pin_recovery_rates()`
 # resolves it: production item code first, then `Cat_Krausmann`.
 .residue_item_category <- function(dt) {
@@ -279,22 +769,38 @@
     dplyr::select(-"item_prod_code")
 }
 
-# Each area's HANPP region, UN M49 sub-region and Wirsenius region.
-.residue_area_regions <- function() {
-  whep::regions_full |>
-    dplyr::filter(!is.na(.data$code)) |>
-    dplyr::transmute(
-      area_code = as.integer(.data$code),
-      region_hanpp = .data$region_HANPP,
-      region_un_sub = .data$region_UN_sub
-    ) |>
-    dplyr::distinct(.data$area_code, .keep_all = TRUE) |>
-    dplyr::mutate(
-      region_wirsenius = .residue_wirsenius_region(
-        .data$region_hanpp,
-        .data$region_un_sub
-      )
-    )
+# Row-aligned Wirsenius Table 3.16 ratios for a `polity_code`-keyed residue
+# table via direct `match()` into `whep::polity_regions` (zero `area_code`
+# needed and no year-free territorial join).
+.residue_polity_ratios <- function(dt) {
+  ratios <- whep::whep_coef_table("residue_recovery")
+  pr <- whep::polity_regions
+  pidx <- match(as.character(dt$polity_code), pr$polity_code)
+  region_hanpp <- pr$region_hanpp[pidx]
+  region_un_sub <- pr$region_un_sub[pidx]
+  region_wirsenius <- .residue_wirsenius_region(region_hanpp, region_un_sub)
+  cats <- .residue_item_category(tibble::tibble(item_prod = dt$item_prod))
+  cat_k <- cats$cat_krausmann
+
+  r_key <- paste(ratios$cat_krausmann, ratios$region_krausmann, sep = "\r")
+  r_val <- ratios$residue_dm_product_dm
+  west <- ratios[ratios$region_krausmann == "West Europe", , drop = FALSE]
+
+  out <- tibble::tibble(
+    item_prod = dt$item_prod,
+    ratio_hanpp = r_val[match(paste(cat_k, region_hanpp, sep = "\r"), r_key)],
+    ratio_wirsenius = r_val[match(
+      paste(cat_k, region_wirsenius, sep = "\r"),
+      r_key
+    )],
+    ratio_west_europe = west$residue_dm_product_dm[match(
+      cat_k,
+      west$cat_krausmann
+    )]
+  )
+  has_pol <- !is.na(dt$polity_code)
+  .check_residue_ratios(out[has_pol, , drop = FALSE])
+  out
 }
 
 # A pin row with an area whose ratio cannot be found was not written by the
@@ -333,18 +839,51 @@
 # HANPP in West Europe, and which share their pair with Italy, Spain and
 # Portugal.
 .residue_wirsenius_region <- function(region_hanpp, region_un_sub) {
-  overrides <- whep::whep_coef_table("residue_feed_regions") |>
-    dplyr::select("region_hanpp", "region_un_sub", "region_wirsenius")
-  # A NA sub-region is a key here (the USSR row), and dplyr joins NA to NA.
-  tibble::tibble(region_hanpp, region_un_sub) |>
-    dplyr::left_join(overrides, by = c("region_hanpp", "region_un_sub")) |>
-    dplyr::mutate(
-      region_wirsenius = dplyr::coalesce(
-        .data$region_wirsenius,
-        .data$region_hanpp
-      )
-    ) |>
-    dplyr::pull("region_wirsenius")
+  rh <- as.character(region_hanpp)
+  rs <- as.character(region_un_sub)
+  n_h <- length(rh)
+  n_s <- length(rs)
+  if (n_h == 0L || n_s == 0L) {
+    return(character(0L))
+  }
+  if (n_h == 1L && n_s > 1L) {
+    rh <- rep.int(rh, n_s)
+  } else if (n_s == 1L && n_h > 1L) {
+    rs <- rep.int(rs, n_h)
+  }
+  overrides <- whep::whep_coef_table("residue_feed_regions")
+  ov_h <- as.character(overrides$region_hanpp)
+  ov_s <- as.character(overrides$region_un_sub)
+  ov_w <- as.character(overrides$region_wirsenius)
+  if (length(ov_h) == 0L) {
+    return(rh)
+  }
+  # A NA sub-region is a key here (the USSR row), and chmatch matches NA to NA.
+  u_h <- unique(ov_h)
+  u_s <- unique(ov_s)
+  n_uh <- length(u_h)
+  ov_mat <- rep.int(NA_character_, n_uh * length(u_s))
+  ov_idx <- data.table::chmatch(ov_h, u_h) +
+    (data.table::chmatch(ov_s, u_s) - 1L) * n_uh
+  ov_mat[ov_idx] <- ov_w
+
+  h_idx <- data.table::chmatch(rh, u_h)
+  hit <- which(!is.na(h_idx))
+  if (length(hit) == 0L) {
+    return(rh)
+  }
+  s_idx <- data.table::chmatch(rs[hit], u_s)
+  ok <- !is.na(s_idx)
+  if (!any(ok)) {
+    return(rh)
+  }
+  hit_ok <- hit[ok]
+  ov_val <- ov_mat[h_idx[hit_ok] + (s_idx[ok] - 1L) * n_uh]
+  rep_mask <- !is.na(ov_val)
+  if (any(rep_mask)) {
+    rh[hit_ok[rep_mask]] <- ov_val[rep_mask]
+  }
+  rh
 }
 
 # Residue from the pin's own production and harvested area, through
@@ -367,18 +906,21 @@
   items <- .residue_yield_items(rows)
   crops <- .residue_yield_production(products, items$item_prod)
   .check_yield_products(rows, crops)
+  pr <- whep::polity_regions
+  idx <- match(as.character(crops$polity_code), pr$polity_code)
   crops |>
-    dplyr::left_join(.residue_area_regions(), by = "area_code") |>
+    dplyr::mutate(region_hanpp = pr$region_hanpp[idx]) |>
     add_item_prod_code(name_column = "item_prod") |>
-    dplyr::transmute(
-      year = .data$year,
-      area = .data$area,
-      area_code = .data$area_code,
-      item_prod = .data$item_prod,
-      item_prod_code = as.character(.data$item_prod_code),
-      production_t = .data$production_t,
-      area_ha = .data$area_ha,
-      region_hanpp = .data$region_hanpp
+    dplyr::mutate(item_prod_code = as.character(.data$item_prod_code)) |>
+    dplyr::select(
+      "year",
+      dplyr::any_of("area"),
+      "polity_code",
+      "item_prod",
+      "item_prod_code",
+      "production_t",
+      "area_ha",
+      "region_hanpp"
     ) |>
     calculate_crop_residues(method = method) |>
     .check_yield_priced() |>
@@ -390,8 +932,8 @@
     ) |>
     dplyr::select(
       "year",
-      "area",
-      "area_code",
+      dplyr::any_of("area"),
+      "polity_code",
       "item_prod",
       "item_cbs",
       "item_cbs_crop",
@@ -446,15 +988,28 @@
       class = "whep_residue_no_product"
     )
   }
-  products |>
+  filtered <- products |>
     dplyr::filter(
-      !is.na(.data$area_code),
+      !is.na(.data$polity_code),
       .data$item_prod %in% crops
-    ) |>
+    )
+  if (rlang::has_name(filtered, "area")) {
+    return(
+      filtered |>
+        dplyr::summarise(
+          area = dplyr::first(.data$area),
+          production_t = sum(.data$prod_ygpit_mg, na.rm = TRUE),
+          area_ha = sum(.data$area_ygpit_ha, na.rm = TRUE),
+          .by = c("year", "polity_code", "item_prod")
+        ) |>
+        dplyr::filter(.data$production_t > 0)
+    )
+  }
+  filtered |>
     dplyr::summarise(
       production_t = sum(.data$prod_ygpit_mg, na.rm = TRUE),
       area_ha = sum(.data$area_ygpit_ha, na.rm = TRUE),
-      .by = c("year", "area", "area_code", "item_prod")
+      .by = c("year", "polity_code", "item_prod")
     ) |>
     dplyr::filter(.data$production_t > 0)
 }
@@ -464,7 +1019,7 @@
 # needs. Without either, the residue would come out as zero and be dropped: an
 # absent input read as no residue. Neither happens on the real pin.
 .check_yield_products <- function(rows, crops) {
-  keys <- c("year", "area_code", "item_prod")
+  keys <- c("year", "polity_code", "item_prod")
   has_mass <- !is.na(rows$prod_ygpit_mg) & rows$prod_ygpit_mg > 0
   orphan <- dplyr::anti_join(
     dplyr::distinct(rows[has_mass, keys]),
@@ -705,14 +1260,14 @@
 
 # Source labels are read once to make local pin-source codes. Resolved rows
 # match only on canonical reporting polity and year. The bounded legacy
-# adapter retains unresolved source rows (not pseudo-polities), with a warning
-# listing the exact label/year/code. Tanzania 1961-1963 is unresolved in this
-# pin; deciding its reported territory is separate work (whep#458, #684).
+# adapter retains any still-unresolved source rows (not pseudo-polities), with
+# a warning listing the exact label/year/code. Tanzania 1961-1963 now resolves
+# to `F215-1961-1964` at Boundary 1 in `.resolve_pin_polity()` (whep#1613), so
+# zero rows in the frozen 2025 pin trigger this fallback.
 .residue_anchor_keys <- function(residue, products) {
   labels <- unique(c(residue[["area"]], products[["area"]]))
   residue <- .residue_anchor_identity(residue, labels)
   products <- .residue_anchor_identity(products, labels)
-  .check_anchor_source_keys(residue, products)
   unresolved <- dplyr::bind_rows(residue, products) |>
     dplyr::filter(is.na(.data$anchor_polity_code)) |>
     dplyr::distinct(.data$area, .data$year, .data$anchor_source_code)
@@ -736,8 +1291,8 @@
   if (!rlang::has_name(x, "area")) {
     x <- ensure_columns(x, tibble::tibble(area = character()))
   }
-  resolved <- .add_reporting_polity_columns(x)
-  missing <- is.na(resolved$reporting_polity_code) &
+  anchor_pol <- as.character(x$polity_code)
+  missing <- is.na(anchor_pol) &
     (is.na(x$area) | !nzchar(stringr::str_trim(x$area)))
   if (any(missing)) {
     cli::cli_abort(
@@ -748,7 +1303,7 @@
   }
   dplyr::mutate(
     x,
-    anchor_polity_code = resolved$reporting_polity_code,
+    anchor_polity_code = anchor_pol,
     anchor_source_code = dplyr::if_else(
       is.na(.data$anchor_polity_code),
       match(.data$area, labels),
@@ -772,26 +1327,6 @@
     )
   }
   invisible(x)
-}
-
-.check_anchor_source_keys <- function(residue, products) {
-  rows <- dplyr::bind_rows(residue, products) |>
-    dplyr::filter(is.na(.data$anchor_polity_code))
-  if (!rlang::has_name(rows, "area_code")) {
-    return(invisible(NULL))
-  }
-  ambiguous <- rows |>
-    dplyr::distinct(.data$year, .data$area, .data$area_code) |>
-    dplyr::count(.data$year, .data$area, name = "source_count") |>
-    dplyr::filter(.data$source_count > 1L)
-  if (nrow(ambiguous) > 0L) {
-    cli::cli_abort(
-      "An unresolved label/year identifies inconsistent source area codes.",
-      class = "whep_residue_anchor_source_ambiguous",
-      ambiguous_rows = ambiguous
-    )
-  }
-  invisible(NULL)
 }
 
 .check_anchor_unique <- function(residue) {

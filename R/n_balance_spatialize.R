@@ -37,7 +37,7 @@
 #'
 #' @section Which area code the grid is keyed on:
 #' The parquet is rasterized from present-day polygons through
-#' `inst/extdata/regions.csv`, so its `area_code` is a raw reporting-area code
+#' [polity_area_crosswalk], so its `area_code` is a raw reporting-area code
 #' and **not** necessarily a [polity_area_crosswalk] `polity_area_code`: the
 #' bucket every polity-keyed national table in whep is aggregated on. Grid
 #' codes that are not a bucket cannot join to national data at all: the join
@@ -46,13 +46,9 @@
 #' `area_key` selects which of the two the output carries. It is not a
 #' fallback: `"grid"` is the default, reproduces the parquet's own codes
 #' bit-for-bit, and warns naming the codes that cannot resolve;
-#' `"polity_area"` resolves each code to its bucket through
-#' [polity_area_crosswalk] and re-sums `polity_frac` within
-#' `(lon, lat, area_code)`, so a cell straddling two areas of the same bucket
-#' stays one row per bucket and each cell's fractions still sum to 1. It
-#' respects `options(whep.unfold_rest_of_world = TRUE)` (see
-#' [folded_reporting_areas()]), so the grid and the national tables agree
-#' about where a Rest-of-World member's rows belong.
+#' `"polity_area"` resolves each code through [polity_area_crosswalk] and
+#' re-sums `polity_frac` within `(lon, lat, area_code)`, keeping each cell's
+#' fractions summing to 1.
 #'
 #' Under `"polity_area"` the raw reporting code is **carried, not replaced**:
 #' the output gains `grid_area_code` holding the parquet's own code, joined with
@@ -72,7 +68,7 @@
 #' @section Where the table comes from:
 #' WHEP produces this crosswalk itself, in section 1b of
 #' `inst/scripts/prepare_spatialize_all.R`, from Natural Earth polygons and
-#' `inst/extdata/regions.csv`. It is therefore published as the
+#' [polity_area_crosswalk]. It is therefore published as the
 #' `spatialize-cell-polity-fraction` pin alongside the nine other artefacts of
 #' that script, and the pin is what this function reads by default: no user has
 #' to run the producer, or hold the Natural Earth shapefile, to get the table
@@ -81,8 +77,8 @@
 #' [read_polycell_support()] already uses.
 #'
 #' @section Vintage of the area vocabulary:
-#' The table's `area_code` values must all exist in the `regions.csv` the
-#' installed package carries, because that is the table its producer
+#' The table's `area_code` values must all exist among the present-day reporting
+#' areas of [polity_area_crosswalk], because that is the vocabulary its producer
 #' rasterizes through. A copy built through an older vintage keyed Ethiopia
 #' `62` and Sudan (former) `206` where today's lookup uses `238` and `276`, so
 #' adopting it deleted both countries from every consumer (whep#694). Such a
@@ -226,15 +222,19 @@ build_cell_polity <- function(
 #' there is. A pre-built `data$crop_allocation` is used as supplied, on the
 #' support it was built on.
 #'
-#' @param country_totals A tibble with `year`, `area_code`, `n_t`: the
-#'   polity-level nitrogen total for one fertiliser type.
-#' @param crop_shares A tibble with `year`, `area_code`, `item_cbs_code`,
-#'   `area_share`: harvested-area-weighted crop shares within each
-#'   country-year, e.g. from [build_crop_soil_n2o_extension()]'s internal
-#'   crop-area-share helper.
-#' @param cell_polity The cell-to-polity support (`lon`, `lat`, `area_code`,
-#'   `cell_area_ha` and the `split` key column). Only required when
-#'   `resolution` includes `"grid"`. Rows are keyed on `area_code`:
+#' @param country_totals A tibble with `year`, `polity_code` (native) or
+#'   `area_code` (legacy), and `n_t`: the polity-level nitrogen total for one
+#'   fertiliser type.
+#' @param crop_shares A tibble with `year`, `polity_code` (native) or
+#'   `area_code` (legacy), `item_cbs_code`, `area_share`: harvested-area-
+#'   weighted crop shares within each country-year, e.g. from
+#'   [build_crop_soil_n2o_extension()]'s internal crop-area-share helper.
+#' @param cell_polity The cell-to-polity support (`lon`, `lat`, `polity_code`
+#'   or `area_code`, `cell_area_ha` and the `split` key column). Only required
+#'   when `resolution` includes `"grid"`. When `country_totals`, `crop_shares`,
+#'   and `cell_polity` carry `polity_code`, spatialization joins directly on
+#'   `(year, polity_code)` without converting through integer `area_code`.
+#'   On the legacy `area_code` path, rows are keyed on `area_code`:
 #'   [build_polycell_support()] keys on `polity_code` and does not derive the
 #'   reporting vocabulary (DA-23), and `polity_area_crosswalk` folds distinct
 #'   polities into one `area_code` or leaves it `NA`, so a support must be
@@ -274,8 +274,14 @@ build_cell_polity <- function(
 #'   `component_policy = "error"` (default) rejects missing/conflicting
 #'   component mappings, invalid or missing targets, or a
 #'   positive crop component absent from a partly represented CBS group.
-#'   `"legacy_pool"` explicitly retains placed-hectare pooling despite those
-#'   gaps and warns with class `whep_crop_component_coverage`; its
+#'   `"pool_missing"` pools only `missing_component` spatial-support gaps onto
+#'   placed components of the same CBS group with a warning of class
+#'   `whep_crop_component_coverage` and `method_crop_components =
+#'   "pool_missing"`, while still aborting on the four structural faults
+#'   (`missing_mapping`, `conflicting_mapping`, `missing_target`,
+#'   `invalid_target`).
+#'   `"legacy_pool"` explicitly retains placed-hectare pooling despite any of
+#'   those gaps and warns with class `whep_crop_component_coverage`; its
 #'   `missing_components` field identifies the affected source rows.
 #'   Whole-CBS cropland fallback remains separately reported. Neither policy
 #'   invents crop-specific support or fills a missing source area with zero.
@@ -288,9 +294,10 @@ build_cell_polity <- function(
 #' dates before supplying them. Invalid years cannot be truncated or filtered
 #' away to conceal a missing crop component.
 #'
-#' @return A tibble. For `resolution = "polity_crop"`: `year`, `area_code`,
-#'   `item_cbs_code`, `n_t`. For `resolution = "grid"`: `lon`, `lat`,
-#'   `area_code`, `year`, `item_cbs_code`, `n_t`, `method_polity_split` and
+#' @return A tibble. For `resolution = "polity_crop"`: `year`, `polity_code`
+#'   (native) or `area_code` (legacy), `item_cbs_code`, `n_t`. For
+#'   `resolution = "grid"`: `lon`, `lat`, `polity_code` (native) or `area_code`
+#'   (legacy), `year`, `item_cbs_code`, `n_t`, `method_polity_split` and
 #'   `method_crop_components`. Grid output carries a
 #'   `crop_component_coverage` attribute with the supplied targets and their
 #'   coverage status. `"supplied_targets_covered"` checks only the supplied
@@ -314,12 +321,13 @@ build_cell_polity <- function(
 #'   resolution = "polity_crop"
 #' )
 #' @section Territorial compatibility:
-#' This consumer still uses the numeric geography adapter. Distinct supplied
-#' reporting polities cannot share an area code within the same year; an
-#' ambiguous mapping aborts instead of pooling their observations. Native
-#' identity-keyed crop allocations are not yet consumed by this public path.
-#' Keep identity columns rather than removing them to bypass these checks;
-#' the remaining consumer migration is tracked in issues #1483 and #458.
+#' When `country_totals`, `crop_shares`, and (at `resolution = "grid"`)
+#' `cell_polity` supply `polity_code`, matching runs directly in
+#' `(year, polity_code)` space without converting through integer `area_code`.
+#' Legacy `area_code`-keyed callers remain supported across unambiguous adapter
+#' boundaries; distinct supplied reporting polities cannot share an area code
+#' within the same year. The remaining consumer migration is tracked in issues
+#' #1483 and #458.
 spatialize_country_n_to_crops <- function(
   country_totals,
   crop_shares,
@@ -332,28 +340,61 @@ spatialize_country_n_to_crops <- function(
   resolution <- rlang::arg_match(resolution)
   split <- rlang::arg_match(split)
   polity_validity <- rlang::arg_match(polity_validity)
-  .crop_alloc_legacy_check(country_totals)
-  .crop_alloc_legacy_check(crop_shares)
-  .crop_alloc_legacy_check(cell_polity)
-  .n_check_totals_shares(country_totals, crop_shares)
+  is_polity <- .n_check_polity_mode(
+    country_totals,
+    crop_shares,
+    cell_polity,
+    resolution
+  )
+  if (!is_polity) {
+    .crop_alloc_legacy_check(country_totals)
+    .crop_alloc_legacy_check(crop_shares)
+    .crop_alloc_legacy_check(cell_polity)
+    .n_check_totals_shares(country_totals, crop_shares, key_col = "area_code")
+    totals_b <- .n_boundary_enter(country_totals)
+    shares_b <- .n_boundary_enter(crop_shares)
+    country_totals <- totals_b$data
+    crop_shares <- shares_b$data
+    boundary <- totals_b
+  } else {
+    .n_check_totals_shares(country_totals, crop_shares, key_col = "polity_code")
+    boundary <- list(legacy = FALSE, map = NULL)
+  }
   polity_crop <- .n_polity_crop_totals(country_totals, crop_shares)
   if (resolution == "polity_crop") {
-    return(.apply_polity_validity(
-      polity_crop,
-      polity_validity,
-      attach_flag = TRUE
-    ))
+    return(
+      polity_crop |>
+        .n_boundary_exit(boundary) |>
+        .apply_polity_validity(polity_validity, attach_flag = TRUE)
+    )
   }
+  geo_col <- if (is_polity) "polity_code" else "area_code"
   .check_columns(
     cell_polity,
-    c("lon", "lat", "area_code", "cell_area_ha"),
+    c("lon", "lat", geo_col, "cell_area_ha"),
     "cell_polity"
   )
   .crop_alloc_refuse_patterns(data, "spatialize_country_n_to_crops")
   key <- .n_resolve_split(cell_polity, split)
   stamp <- .n_allocation_stamp(data$crop_allocation, key, split)
-  .n_grid_totals(polity_crop, .n_cell_frac(cell_polity, key), data, key) |>
+  cell_support <- .n_cell_frac(cell_polity, key)
+  allocation <- .n_prepare_grid_allocation(
+    unique(polity_crop$year),
+    cell_support,
+    data,
+    key,
+    is_polity
+  )
+  primary_prod <- .n_primary_to_polity(data$primary_prod)
+  .n_grid_totals(
+    polity_crop,
+    allocation,
+    primary_prod,
+    data$component_policy %||% "error",
+    key
+  ) |>
     dplyr::mutate(method_polity_split = .env$stamp) |>
+    .n_boundary_exit(boundary) |>
     .apply_polity_validity(polity_validity, attach_flag = TRUE)
 }
 
@@ -413,7 +454,11 @@ spatialize_country_n_to_crops <- function(
     return(dplyr::mutate(support, cell_frac = .data$polity_frac))
   }
   .n_check_land_values(support)
-  .n_check_area_key(support)
+  if (rlang::has_name(support, "polity_code")) {
+    .n_check_polity_key(support)
+  } else {
+    .n_check_area_key(support)
+  }
   .n_land_share(support)
 }
 
@@ -567,32 +612,36 @@ spatialize_country_n_to_crops <- function(
 
 # Reporting-area codes the producer can emit. `build_cell_polity_fraction()`
 # (inst/scripts/prepare_spatialize_all.R, section 1b) rasterizes NaturalEarth
-# polygons through the `iso3c -> area_code` table in `inst/extdata/regions.csv`
-# and drops every feature that does not match, so a freshly produced crosswalk
-# carries a SUBSET of this domain by construction. Anything outside it is a
-# code the current regions.csv no longer knows.
-.regions_csv_area_codes <- function() {
-  path <- system.file("extdata", "regions.csv", package = "whep")
-  regions <- utils::read.csv(path, stringsAsFactors = FALSE)
-  sort(unique(as.integer(regions$area_code[!is.na(regions$area_code)])))
+# polygons through the present-day `iso3c -> area_code` table from
+# `whep::polity_area_crosswalk` and drops every feature that does not match, so
+# a freshly produced crosswalk carries a SUBSET of this domain by construction.
+# Anything outside it is a dissolved/retired area code (such as Ethiopia PDR 62
+# or Sudan former 206).
+.current_grid_area_codes <- function() {
+  cw <- whep::polity_area_crosswalk
+  open_end_year <- max(cw$polity_end_year, na.rm = TRUE)
+  keep <- !is.na(cw$area_code) &
+    !is.na(cw$polity_code) &
+    !is.na(cw$polity_end_year) &
+    cw$polity_end_year >= open_end_year
+  sort(unique(as.integer(cw$area_code[keep])))
 }
 
-# Codes the crosswalk carries that today's regions.csv retired.
+# Codes the crosswalk carries that are retired (dissolved historical areas).
 .cell_polity_retired_codes <- function(raw) {
   sort(setdiff(
     unique(as.integer(raw$area_code)),
-    .regions_csv_area_codes()
+    .current_grid_area_codes()
   ))
 }
 
-# ABORT, DO NOT WARN, ON A CROSSWALK FROM AN OLDER regions.csv VINTAGE.
+# ABORT, DO NOT WARN, ON A CROSSWALK FROM AN OLDER AREA VOCABULARY VINTAGE.
 #
 # The deployed parquet was rasterized through a lookup that still keyed
-# Ethiopia `62` and Sudan (former) `206`, where today's regions.csv uses `238`
+# Ethiopia `62` and Sudan (former) `206`, where today's crosswalk uses `238`
 # and `276` (whep#694). Those codes join to nothing downstream, so adopting
 # such a copy deletes both countries outright -- measured at 2015, 27.10 Mha of
-# harvested area (2.0 % of global) and 332.0 M head (1.16 %). It also carried
-# `6`, `125`, `192` and `205`, which upstream now folds into `REUR` / `RAFR`.
+# harvested area (2.0 % of global) and 332.0 M head (1.16 %).
 #
 # `.warn_grid_missing_reporters()` (whep#461) already made the loss visible,
 # and a warning was not enough: the deletion sits in the artefact, so every
@@ -610,9 +659,9 @@ spatialize_country_n_to_crops <- function(
   cli::cli_abort(
     c(
       "The cell-polity crosswalk from {source} was rasterized through a
-       retired {.file regions.csv} vintage.",
+       retired area vocabulary vintage.",
       x = "{length(codes)} area code{?s} covering {n_cells} cell{?s},
-        absent from today's {.file regions.csv}: {.val {codes}}.",
+        absent from today's {.code polity_area_crosswalk}: {.val {codes}}.",
       i = "Their whole national total is deleted by any consumer that adopts
         this file.",
       i = "Re-run sections 1 and 1b of
@@ -661,15 +710,19 @@ spatialize_country_n_to_crops <- function(
 }
 
 # Validate the two required inputs' columns.
-.n_check_totals_shares <- function(country_totals, crop_shares) {
+.n_check_totals_shares <- function(
+  country_totals,
+  crop_shares,
+  key_col = "polity_code"
+) {
   .check_columns(
     country_totals,
-    c("year", "area_code", "n_t"),
+    c("year", key_col, "n_t"),
     "country_totals"
   )
   .check_columns(
     crop_shares,
-    c("year", "area_code", "item_cbs_code", "area_share"),
+    c("year", key_col, "item_cbs_code", "area_share"),
     "crop_shares"
   )
 }
@@ -740,13 +793,14 @@ spatialize_country_n_to_crops <- function(
   raw
 }
 
-# Each crop's harvested cropland hectares per country-year (grassland
+# Each crop's harvested cropland hectares per polity-year (grassland
 # excluded), the shared numerator of both the area-share and the Coello
-# rate-weighted share.
+# rate-weighted share. Always grouped natively on (year, polity_code).
 .n_crop_area_ha <- function(primary_prod) {
   .crop_alloc_table_years(primary_prod)
   grass <- c(3000L, 3002L, 3003L)
   primary_prod |>
+    dplyr::mutate(year = as.integer(.data$year)) |>
     dplyr::filter(
       .data$unit == "ha",
       !is.na(.data$item_cbs_code),
@@ -755,42 +809,47 @@ spatialize_country_n_to_crops <- function(
     ) |>
     dplyr::summarise(
       area_ha = sum(.data$value),
-      .by = c(year, area_code, item_cbs_code)
+      .by = c("year", "polity_code", "item_cbs_code")
     )
 }
 
-# Each crop's share of national harvested cropland area per year (grassland
-# excluded). This is the promoted, shared version of
-# crop_soil_n2o_extension.R's private .crop_area_shares(), which now
-# call-throughs to this function.
+# Each crop's share of national harvested cropland area per polity-year
+# (grassland excluded). Computes natively on (year, polity_code) and resolves
+# legacy `area_code` inputs only at Boundary 1.
 .n_crop_area_shares <- function(primary_prod) {
-  .n_crop_area_ha(primary_prod) |>
+  boundary <- .n_boundary_enter(primary_prod)
+  out <- .n_crop_area_ha(boundary$data) |>
     dplyr::mutate(
       area_share = .data$area_ha / sum(.data$area_ha),
-      .by = c(year, area_code)
+      .by = c("year", "polity_code")
     ) |>
-    dplyr::select(year, area_code, item_cbs_code, area_share)
+    dplyr::select("year", "polity_code", "item_cbs_code", "area_share")
+  .n_boundary_exit(out, boundary)
 }
 
 # Rate-weighted crop share of the national synthetic-N total: each crop's
 # Coello application rate (kg N/ha) times its harvested area, normalised
-# within (year, area_code) so shares sum to 1 and the FAOSTAT national total
-# is conserved (decision 3). Country-years with no Coello coverage fall back
-# to plain harvested-area shares; the choice is stamped in method_synthetic,
-# never a silent fallback (multi-method contract).
+# within (year, polity_code) so shares sum to 1 and the FAOSTAT national total
+# is conserved (decision 3). Polity-years with no Coello coverage fall back to
+# plain harvested-area shares; the choice is stamped in method_synthetic, never
+# a silent fallback (multi-method contract).
 .n_crop_rate_shares <- function(primary_prod, coello_rates) {
-  .n_crop_area_ha(primary_prod) |>
+  boundary <- .n_boundary_enter(primary_prod)
+  area_ha <- .n_crop_area_ha(boundary$data)
+  rates <- .n_prepare_coello_rates(coello_rates, unique(area_ha$year))
+  out <- area_ha |>
     dplyr::left_join(
-      coello_rates,
-      by = c("year", "area_code", "item_cbs_code")
+      rates,
+      by = c("year", "polity_code", "item_cbs_code")
     ) |>
     .n_rate_shares_resolve()
+  .n_boundary_exit(out, boundary)
 }
 
-# Resolve the joined area+rate table into normalised shares. Within a
-# country-year that has ANY Coello rate, crops missing a rate are imputed the
-# country-year mean rate so every cropland crop still receives a share;
-# country-years with no coverage use area weights.
+# Resolve the joined area+rate table into normalised shares natively on
+# (year, polity_code). Within a polity-year that has ANY Coello rate, crops
+# missing a rate are imputed the polity-year mean rate so every cropland crop
+# still receives a share; polity-years with no coverage use area weights.
 .n_rate_shares_resolve <- function(joined) {
   joined |>
     dplyr::mutate(
@@ -805,7 +864,7 @@ spatialize_country_n_to_crops <- function(
         .data$kg_n_ha,
         .data$mean_rate
       ),
-      .by = c(year, area_code)
+      .by = c("year", "polity_code")
     ) |>
     dplyr::mutate(
       weight = dplyr::if_else(
@@ -813,25 +872,20 @@ spatialize_country_n_to_crops <- function(
         .data$rate * .data$area_ha,
         .data$area_ha
       ),
-      # sum(weight) is always positive, so this division needs no guard:
-      # .n_crop_area_ha() keeps only rows with value > 0, so every area_ha is
-      # finite and positive, and covered = TRUE requires some crop with a rate
-      # above zero. A country-year with no positive rate takes the area_share
-      # branch, where weight IS area_ha.
       area_share = .data$weight / sum(.data$weight),
       method_synthetic = dplyr::if_else(
         .data$covered,
         "coello",
         "area_share"
       ),
-      .by = c(year, area_code)
+      .by = c("year", "polity_code")
     ) |>
     dplyr::select(
-      year,
-      area_code,
-      item_cbs_code,
-      area_share,
-      method_synthetic
+      "year",
+      "polity_code",
+      "item_cbs_code",
+      "area_share",
+      "method_synthetic"
     )
 }
 
@@ -856,24 +910,26 @@ spatialize_country_n_to_crops <- function(
   .n_crop_rate_shares(primary_prod, coello_rates)
 }
 
-# Polity-total N (one fert_type) x crop-area-share -> polity x crop N.
+# Polity-total N (one fert_type) x crop-area-share -> polity x crop N,
+# computed natively on (year, polity_code).
 .n_polity_crop_totals <- function(country_totals, crop_shares) {
   .crop_alloc_table_years(country_totals)
   .crop_alloc_table_years(crop_shares)
   # A total of zero has nothing to spread, so a polity with no crop-area share
-  # and no nitrogen is not a spatialization failure -- it is a country that used
-  # no fertiliser that year. Guarding on those aborted a real 2010 run on seven
-  # polities carrying 0 t between them. Rows that do carry nitrogen and have no
-  # support are still an error: that would silently lose mass (#446).
-  country_totals <- dplyr::filter(
-    country_totals,
-    !is.na(.data$n_t),
-    .data$n_t > 0
-  )
+  # and no nitrogen is not a spatialization failure -- it is a polity that used
+  # no fertiliser that year. Rows that do carry nitrogen and have no support
+  # are still an error: that would silently lose mass (#446).
+  country_totals <- country_totals |>
+    dplyr::select("year", "polity_code", "n_t") |>
+    dplyr::mutate(year = as.integer(.data$year)) |>
+    dplyr::filter(!is.na(.data$n_t), .data$n_t > 0)
+  crop_shares <- crop_shares |>
+    dplyr::select("year", "polity_code", "item_cbs_code", "area_share") |>
+    dplyr::mutate(year = as.integer(.data$year))
   missing_support <- country_totals |>
     dplyr::anti_join(
-      dplyr::distinct(crop_shares, .data$year, .data$area_code),
-      by = c("year", "area_code")
+      dplyr::distinct(crop_shares, .data$year, .data$polity_code),
+      by = c("year", "polity_code")
     )
   if (nrow(missing_support) > 0L) {
     cli::cli_abort(c(
@@ -882,58 +938,50 @@ spatialize_country_n_to_crops <- function(
         "no crop-area shares are available."
       ),
       i = paste0(
-        "Affected year/area_code pairs: ",
+        "Affected year/polity_code pairs: ",
         "{unique(paste(missing_support$year, ",
-        "missing_support$area_code, sep = '/'))}."
+        "missing_support$polity_code, sep = '/'))}."
       )
     ))
   }
   crop_shares |>
     dplyr::inner_join(
       country_totals,
-      by = c("year", "area_code"),
+      by = c("year", "polity_code"),
       relationship = "many-to-one"
     ) |>
     dplyr::transmute(
-      year,
-      area_code,
-      item_cbs_code,
+      year = .data$year,
+      polity_code = .data$polity_code,
+      item_cbs_code = .data$item_cbs_code,
       n_t = .data$n_t * .data$area_share
     )
 }
 
-# Distribute each polity-crop N total across grid cells by the crop
-# allocation the soil carbon inputs place the same crop by (R/crop_allocation.R,
-# whep#1002): the cell's share of the polity-crop's placed area. A polity-crop
-# the allocation does not place is spread over the polity's cropland cells
-# (the allocation's fallback support), so grid totals still re-aggregate to
-# the polity total rather than silently dropping that crop's nitrogen.
-.n_grid_totals <- function(polity_crop, cell_polity, data, key) {
-  years <- unique(polity_crop$year)
+# Distribute each polity-crop N total across grid cells natively on
+# (year, polity_code) by the crop allocation the soil carbon inputs place the
+# same crop by (R/crop_allocation.R, whep#1002): the cell's share of the
+# polity-crop's placed area, or the polity's cropland fallback when unplaced.
+.n_grid_totals <- function(
+  polity_crop,
+  allocation,
+  primary_prod,
+  component_policy,
+  key
+) {
   item_prod_codes <- .n_item_prod_codes(unique(polity_crop$item_cbs_code))
-  allocation <- .crop_allocation(
-    years,
-    .n_allocation_support(cell_polity),
-    data,
-    share = key
-  )
-  .crop_alloc_legacy_check(polity_crop)
-  .crop_alloc_require_legacy(allocation$weights)
   audit <- .crop_component_audit(
     allocation,
-    data$primary_prod,
+    primary_prod,
     item_prod_codes,
     polity_crop
   )
-  component_stamp <- .crop_component_check(
-    audit,
-    data$component_policy %||% "error"
-  )
-  pattern_weights <- .crop_allocation_cbs(allocation, item_prod_codes)
-  cropland_weights <- dplyr::rename(
-    allocation$fallback,
-    cropland_share = "cropland_weight"
-  )
+  component_stamp <- .crop_component_check(audit, component_policy)
+  pattern_weights <- .crop_allocation_cbs(allocation, item_prod_codes) |>
+    .n_as_polity_code()
+  cropland_weights <- allocation$fallback |>
+    .n_as_polity_code() |>
+    dplyr::rename(cropland_share = "cropland_weight")
   matched <- .n_grid_matched(polity_crop, pattern_weights, key)
   unmatched <- .n_grid_unmatched(
     polity_crop,
@@ -952,23 +1000,23 @@ spatialize_country_n_to_crops <- function(
   polity_crop |>
     dplyr::inner_join(
       pattern_weights,
-      by = c("year", "area_code", "item_cbs_code"),
+      by = c("year", "polity_code", "item_cbs_code"),
       relationship = "many-to-many"
     ) |>
     dplyr::transmute(
-      lon,
-      lat,
-      area_code,
-      year,
-      item_cbs_code,
+      lon = .data$lon,
+      lat = .data$lat,
+      polity_code = .data$polity_code,
+      year = .data$year,
+      item_cbs_code = .data$item_cbs_code,
       n_t = .data$n_t * .data$cell_share,
       method_polity_split = key
     )
 }
 
 # Polity-crops absent from the crop-pattern weights: warn on the reallocated
-# tonnage, then spread uniformly across the polity's cropland cells so no
-# nitrogen is lost from the grid total.
+# tonnage, then spread across the polity's cropland cells so no nitrogen is
+# lost from the grid total.
 .n_grid_unmatched <- function(
   polity_crop,
   pattern_weights,
@@ -980,18 +1028,18 @@ spatialize_country_n_to_crops <- function(
       dplyr::distinct(
         pattern_weights,
         .data$year,
-        .data$area_code,
+        .data$polity_code,
         .data$item_cbs_code
       ),
-      by = c("year", "area_code", "item_cbs_code")
+      by = c("year", "polity_code", "item_cbs_code")
     )
   if (nrow(unmatched) == 0L) {
     return(.n_empty_grid())
   }
   missing_support <- unmatched |>
     dplyr::anti_join(
-      dplyr::distinct(cropland_weights, .data$year, .data$area_code),
-      by = c("year", "area_code")
+      dplyr::distinct(cropland_weights, .data$year, .data$polity_code),
+      by = c("year", "polity_code")
     )
   if (nrow(missing_support) > 0L) {
     cli::cli_abort(c(
@@ -1000,9 +1048,9 @@ spatialize_country_n_to_crops <- function(
         "no positive cropland cells are available."
       ),
       i = paste0(
-        "Affected year/area_code pairs: ",
+        "Affected year/polity_code pairs: ",
         "{unique(paste(missing_support$year, ",
-        "missing_support$area_code, sep = '/'))}."
+        "missing_support$polity_code, sep = '/'))}."
       )
     ))
   }
@@ -1010,15 +1058,15 @@ spatialize_country_n_to_crops <- function(
   unmatched |>
     dplyr::inner_join(
       cropland_weights,
-      by = c("year", "area_code"),
+      by = c("year", "polity_code"),
       relationship = "many-to-many"
     ) |>
     dplyr::transmute(
-      lon,
-      lat,
-      area_code,
-      year,
-      item_cbs_code,
+      lon = .data$lon,
+      lat = .data$lat,
+      polity_code = .data$polity_code,
+      year = .data$year,
+      item_cbs_code = .data$item_cbs_code,
       n_t = .data$n_t * .data$cropland_share,
       method_polity_split = key
     )
@@ -1027,21 +1075,30 @@ spatialize_country_n_to_crops <- function(
 # The cell support the crop allocation is built on: the polity's share of
 # each cell under the resolved split key, as the engine's `cell_area_frac`.
 .n_allocation_support <- function(cell_polity) {
+  if (rlang::has_name(cell_polity, "polity_code")) {
+    return(dplyr::transmute(
+      cell_polity,
+      lon = .data$lon,
+      lat = .data$lat,
+      polity_code = as.character(.data$polity_code),
+      cell_area_frac = .data$cell_frac
+    ))
+  }
   dplyr::transmute(
     cell_polity,
-    .data$lon,
-    .data$lat,
+    lon = .data$lon,
+    lat = .data$lat,
     area_code = as.integer(.data$area_code),
     cell_area_frac = .data$cell_frac
   )
 }
 
-# A zero-row tibble with the grid output schema.
+# A zero-row tibble with the native polity-keyed grid output schema.
 .n_empty_grid <- function() {
   tibble::tibble(
     lon = numeric(),
     lat = numeric(),
-    area_code = integer(),
+    polity_code = character(),
     year = integer(),
     item_cbs_code = integer(),
     n_t = numeric(),
@@ -1108,14 +1165,46 @@ spatialize_country_n_to_crops <- function(
 # (whep#694). Reading the env var alone kept each machine on whatever vintage
 # its local file held, so a pin bump never reached the N balance (whep#1475).
 # `years` is pushed into the pin read; the caller still filters, because the
-# override path reads the whole file.
-.n_read_grid_input <- function(input, years = NULL) {
-  env_var <- .n_grid_input_env_vars()[[input]]
-  if (.has_path(Sys.getenv(env_var))) {
-    return(.n_read_parquet_env(env_var))
-  }
+# override path reads the whole file. Every returned tibble carries its
+# provenance on `attr(x, "whep_surface_source")` (`pin:<alias>@<version>` or
+# `override:<path>`), and local overrides warn and check vocabulary drift
+# against `reference_items` or an offline cached pin copy (whep#1539).
+.n_read_grid_input <- function(
+  input,
+  years = NULL,
+  reference_items = NULL,
+  vocab_col = NULL
+) {
+  env_vars <- .n_grid_input_env_vars()
+  input <- rlang::arg_match(input, names(env_vars))
+  env_var <- env_vars[[input]]
   alias <- .spatial_input_aliases()[[input]]
-  tryCatch(
+  pin_version <- .n_grid_pin_version(alias)
+  path <- Sys.getenv(env_var)
+  if (.has_path(path)) {
+    raw <- .n_read_parquet_env(env_var)
+    .n_warn_override_active(
+      env_var = env_var,
+      path = path,
+      alias = alias,
+      pin_version = pin_version
+    )
+    col <- vocab_col %||% .n_grid_input_vocab_col(input)
+    ref <- reference_items %||% .n_cached_pin_vocab(alias, pin_version, col)
+    .n_check_override_vocab(
+      override = raw,
+      reference_items = ref,
+      vocab_col = col,
+      env_var = env_var,
+      path = path,
+      alias = alias
+    )
+    return(.n_stamp_surface_source(
+      raw,
+      .n_surface_source_label("override", path)
+    ))
+  }
+  out <- tryCatch(
     whep_read_file(alias, years = years),
     error = function(e) {
       cli::cli_abort(
@@ -1128,6 +1217,10 @@ spatialize_country_n_to_crops <- function(
       )
     }
   )
+  .n_stamp_surface_source(
+    out,
+    .n_surface_source_label("pin", alias, pin_version)
+  )
 }
 
 .n_grid_input_env_vars <- function() {
@@ -1135,6 +1228,177 @@ spatialize_country_n_to_crops <- function(
     type_cropland = "WHEP_TYPE_CROPLAND_PATH",
     gridded_pasture = "WHEP_GRIDDED_PASTURE_PATH"
   )
+}
+
+.n_grid_pin_version <- function(alias) {
+  reg <- .whep_registry()
+  idx <- match(alias, reg$alias)
+  if (is.na(idx)) {
+    return(NA_character_)
+  }
+  ver <- as.character(reg$version[[idx]])
+  if (is.na(ver) || !nzchar(ver)) NA_character_ else ver
+}
+
+.n_surface_source_label <- function(kind, name, version = NULL) {
+  if (identical(kind, "override")) {
+    return(paste0("override:", name))
+  }
+  if (identical(kind, "pin")) {
+    if (!is.null(version) && !is.na(version) && nzchar(version)) {
+      return(paste0("pin:", name, "@", version))
+    }
+    return(paste0("pin:", name))
+  }
+  as.character(kind)
+}
+
+.n_stamp_surface_source <- function(x, source) {
+  attr(x, "whep_surface_source") <- source
+  x
+}
+
+.n_grid_input_vocab_col <- function(input) {
+  cols <- c(
+    type_cropland = "luh2_type",
+    crop_patterns = "item_prod_code"
+  )
+  if (input %in% names(cols)) cols[[input]] else NULL
+}
+
+.n_sort_vocab <- function(x) {
+  vals <- unique(as.character(stats::na.omit(x)))
+  if (length(vals) <= 1L) {
+    return(vals)
+  }
+  nums <- suppressWarnings(as.numeric(vals))
+  if (all(!is.na(nums))) {
+    return(vals[order(nums, vals)])
+  }
+  sort(vals)
+}
+
+.n_cached_pin_parquet <- function(alias, version = NULL) {
+  reg <- .whep_registry()
+  idx <- match(alias, reg$alias)
+  if (is.na(idx)) {
+    return(NULL)
+  }
+  file_info <- reg[idx, , drop = FALSE]
+  ver <- version %||% file_info$version[[1L]]
+  if (!is.null(ver) && (is.na(ver) || !nzchar(ver))) {
+    ver <- NULL
+  }
+  cache_dir <- tryCatch(
+    .find_cache_dir(file_info, alias, ver),
+    error = function(e) NULL
+  )
+  if (is.null(cache_dir)) {
+    return(NULL)
+  }
+  files <- list.files(
+    cache_dir,
+    pattern = "\\.parquet$",
+    full.names = TRUE
+  )
+  if (length(files) == 0L) NULL else files[[1L]]
+}
+
+.n_cached_pin_vocab <- function(alias, version = NULL, vocab_col = NULL) {
+  if (is.null(vocab_col)) {
+    return(NULL)
+  }
+  pq <- .n_cached_pin_parquet(alias, version)
+  if (is.null(pq) || !file.exists(pq)) {
+    return(NULL)
+  }
+  tryCatch(
+    {
+      tbl <- nanoparquet::read_parquet(pq, col_select = vocab_col)
+      .n_sort_vocab(tbl[[vocab_col]])
+    },
+    error = function(e) NULL
+  )
+}
+
+.n_warn_override_active <- function(env_var, path, alias, pin_version) {
+  pin_label <- .n_surface_source_label("pin", alias, pin_version)
+  cli::cli_warn(
+    c(
+      "!" = "Using local override {.envvar {env_var}} ({.file {path}}) instead
+             of {.val {pin_label}}.",
+      "i" = "An override bypasses the frozen pin vintage (whep#1539). Unset
+             {.envvar {env_var}} to read the pinned surface."
+    ),
+    class = "whep_override_surface_active",
+    env_var = env_var,
+    path = path,
+    alias = alias,
+    pin_version = pin_version
+  )
+  invisible(NULL)
+}
+
+.n_check_override_vocab <- function(
+  override,
+  reference_items,
+  vocab_col,
+  env_var,
+  path,
+  alias
+) {
+  if (is.null(reference_items) || is.null(vocab_col)) {
+    return(invisible(NULL))
+  }
+  ref <- .n_sort_vocab(reference_items)
+  if (length(ref) == 0L) {
+    return(invisible(NULL))
+  }
+  obs <- if (rlang::has_name(override, vocab_col)) {
+    .n_sort_vocab(override[[vocab_col]])
+  } else {
+    character()
+  }
+  missing <- .n_sort_vocab(setdiff(ref, obs))
+  extra <- .n_sort_vocab(setdiff(obs, ref))
+  if (length(missing) == 0L && length(extra) == 0L) {
+    return(invisible(NULL))
+  }
+  bullets <- c(
+    "!" = "Local override {.envvar {env_var}} ({.file {path}}) differs from
+           the {.val {alias}} pin vocabulary in {.field {vocab_col}}."
+  )
+  if (length(missing) > 0L) {
+    bullets <- c(
+      bullets,
+      x = "{length(missing)} item{?s} present in pin but missing from override:
+           {.val {missing}}."
+    )
+  }
+  if (length(extra) > 0L) {
+    bullets <- c(
+      bullets,
+      i = "{length(extra)} item{?s} present in override but absent from pin:
+           {.val {extra}}."
+    )
+  }
+  bullets <- c(
+    bullets,
+    i = "Items absent from an override receive zero area while cropland totals
+         still reconcile (whep#1539). Unset {.envvar {env_var}} or rebuild the
+         local parquet against the current pin."
+  )
+  cli::cli_warn(
+    bullets,
+    class = "whep_override_vocab_drift",
+    env_var = env_var,
+    path = path,
+    alias = alias,
+    vocab_col = vocab_col,
+    missing = missing,
+    extra = extra
+  )
+  invisible(list(missing = missing, extra = extra))
 }
 
 # Read a parquet path from an env var, aborting with the env var name if
@@ -1152,43 +1416,45 @@ spatialize_country_n_to_crops <- function(
 
 # Each cell's share of its polity's total LUH2 cropland area
 # (crop-independent; read by inst/scripts/measure_synthetic_spatialization.R).
+# Computes shares natively on (year, polity_code) and resolves legacy
+# `area_code` cell supports only at Boundary 1.
 .n_cropland_cell_weights <- function(cropland_ha, cell_polity) {
-  cropland_ha |>
+  legacy <- .n_is_legacy_area_table(cell_polity)
+  joined <- cropland_ha |>
     dplyr::inner_join(
-      dplyr::select(cell_polity, lon, lat, area_code, cell_frac),
+      dplyr::select(
+        cell_polity,
+        "lon",
+        "lat",
+        dplyr::any_of(c("polity_code", "reporting_polity_code", "area_code")),
+        "cell_frac"
+      ),
       by = c("lon", "lat"),
       relationship = "many-to-many"
-    ) |>
+    )
+  boundary <- .n_boundary_enter(joined)
+  out <- boundary$data |>
     dplyr::mutate(weighted_ha = .data$type_ha * .data$cell_frac) |>
     dplyr::mutate(
       group_ha = sum(.data$weighted_ha),
-      .by = c(year, area_code)
+      .by = c("year", "polity_code")
     ) |>
     dplyr::filter(.data$group_ha > 0) |>
     dplyr::mutate(cropland_share = .data$weighted_ha / .data$group_ha) |>
-    dplyr::select(lon, lat, area_code, year, cropland_share)
+    dplyr::select("lon", "lat", "polity_code", "year", "cropland_share")
+  if (legacy) {
+    .n_boundary_exit(out, boundary)
+  } else {
+    out
+  }
 }
 
 # Synthetic fertiliser of polities with no cropland cell (whep#1196).
 #
-# `supported` holds the (year, area_code) polities the grid step can spread
-# nitrogen onto. Every other polity with positive synthetic N would make
-# .n_grid_unmatched() abort, so the gridded nitrogen driver
-# (inst/scripts/run_nitrogen_balance.R) resolves them first, by `action`:
-#
-# - "drop" removes their raw FAOSTAT rows and RETURNS what it removed, per year
-#   and area_code, so the loss travels with the result instead of only being
-#   printed. It is the driver's behaviour from before whep#1196.
-# - "abort" refuses, naming the codes and the worst year's share.
-#
-# On the year-invariant cell-polity map the removal is large before 1992:
-# FAOSTAT reports the fertiliser of the USSR (228), Czechoslovakia (51), the
-# Yugoslav SFR (248), Belgium-Luxembourg (15) and, to 2005, Serbia and
-# Montenegro (186) under their own codes, which that map has no cell for, and
-# the Sudan bucket 206 is missed in every year. The year-aware support
-# (`build_cell_polity(year = )`, whep#1196) gives all of them cells, so what
-# the driver removes on it is only territory with no cropland cell at all. The
-# driver's comment carries the measured masses on both supports.
+# `supported` holds the (year, polity_code) (or legacy area_code) polities the
+# grid step can spread nitrogen onto. Internal uncelled detection runs natively
+# on (year, polity_code); legacy `area_code` callers are adapted at Boundary 1
+# and restored at Boundary 2.
 .n_drop_uncelled_fertilizer <- function(
   fertilizer,
   supported,
@@ -1203,42 +1469,82 @@ spatialize_country_n_to_crops <- function(
     .abort_uncelled_fertilizer(removed)
   }
   removed$method_unsupported_fertilizer <- action
-  drop_raw <- .polity_raw_area_codes(unique(removed$area_code))
   list(
-    fertilizer = dplyr::filter(
-      fertilizer,
-      !as.integer(.data[["Area Code"]]) %in% drop_raw
-    ),
+    fertilizer = .n_drop_fertilizer_rows(fertilizer, removed),
     removed = removed
   )
 }
 
+.n_drop_fertilizer_rows <- function(fertilizer, removed) {
+  if (rlang::has_name(fertilizer, "polity_code")) {
+    yr_col <- if (rlang::has_name(fertilizer, "year")) "year" else "Year"
+    drop_keys <- paste(removed$year, removed$polity_code)
+    keep <- !paste(
+      as.integer(fertilizer[[yr_col]]),
+      as.character(fertilizer$polity_code)
+    ) %in%
+      drop_keys
+    return(fertilizer[keep, , drop = FALSE])
+  }
+  drop_raw <- if (rlang::has_name(removed, "polity_code")) {
+    bridge <- .polity_crosswalk() |>
+      tibble::as_tibble() |>
+      dplyr::filter(.data$polity_code %in% unique(removed$polity_code))
+    unique(as.integer(bridge$area_code))
+  } else {
+    .polity_raw_area_codes(unique(removed$area_code))
+  }
+  dplyr::filter(
+    fertilizer,
+    !as.integer(.data[["Area Code"]]) %in% drop_raw
+  )
+}
+
 # Per year and polity: the synthetic N (t) with no supporting cell, and its
-# share of that year's global synthetic N (the sum over all polities of
-# .synthetic_n_country(), so FAOSTAT's regional aggregates are not in it).
+# share of that year's global synthetic N. Internal comparison runs natively on
+# (year, polity_code).
 .n_uncelled_fertilizer <- function(fertilizer, supported) {
-  .synthetic_n_country(fertilizer) |>
+  legacy <- .n_is_legacy_area_table(supported)
+  if (!legacy) {
+    totals <- .synthetic_n_polity(fertilizer)
+    sup_polity <- .ensure_polity_key(supported) |>
+      dplyr::mutate(year = as.integer(.data$year))
+    return(.n_uncelled_polity(totals, sup_polity))
+  }
+  totals_b <- .n_boundary_enter(.synthetic_n_country(fertilizer))
+  sup_b <- .n_boundary_enter(supported)
+  .n_uncelled_polity(totals_b$data, sup_b$data) |>
+    .n_boundary_exit(totals_b)
+}
+
+.n_uncelled_polity <- function(totals, supported) {
+  totals |>
     dplyr::mutate(
       global_synthetic_n_t = sum(.data$synthetic_n_t),
       .by = "year"
     ) |>
     dplyr::filter(.data$synthetic_n_t > 0) |>
     dplyr::anti_join(
-      dplyr::distinct(supported, .data$year, .data$area_code),
-      by = c("year", "area_code")
+      dplyr::distinct(supported, .data$year, .data$polity_code),
+      by = c("year", "polity_code")
     ) |>
     dplyr::mutate(
       share_of_global = .data$synthetic_n_t / .data$global_synthetic_n_t,
       method_unsupported_fertilizer = NA_character_
     ) |>
-    dplyr::arrange(.data$year, dplyr::desc(.data$synthetic_n_t))
+    dplyr::arrange(.data$year, dplyr::desc(.data$synthetic_n_t)) |>
+    dplyr::select(
+      "year",
+      "polity_code",
+      "synthetic_n_t",
+      "global_synthetic_n_t",
+      "share_of_global",
+      "method_unsupported_fertilizer"
+    )
 }
 
-# The raw FAOSTAT `Area Code`s that re-key onto the given polity codes, through
-# the SAME crosswalk .synthetic_n_country() re-keys with: .polity_crosswalk(),
-# not the static whep::polity_area_crosswalk. The static table lacks the
-# Rest-of-World unfold (whep#628), so at 2010 it left the raw rows of six codes
-# (22, 69, 85, 135, 180, 182) behind and the balance still aborted on them.
+# The raw FAOSTAT `Area Code`s that re-key onto the given numeric codes,
+# retained for legacy FAOSTAT raw-row filtering (e.g. n_balance_manure_faostat).
 .polity_raw_area_codes <- function(polity_codes) {
   bridge <- .polity_crosswalk() |>
     tibble::as_tibble() |>
@@ -1256,16 +1562,310 @@ spatialize_country_n_to_crops <- function(
     .by = "year"
   )
   worst <- by_year[which.max(by_year$share), ]
-  codes <- unique(removed$area_code)
+  key_col <- if (rlang::has_name(removed, "polity_code")) {
+    "polity_code"
+  } else {
+    "area_code"
+  }
+  codes <- unique(removed[[key_col]])
+  label <- if (key_col == "polity_code") "Polity codes" else "Area codes"
   cli::cli_abort(
     c(
       "{cli::qty(length(codes))}{length(codes)} polit{?y/ies} report{?s/}
        synthetic N but ha{?s/ve} no cropland cell to spread it on.",
       i = "Worst year {worst$year}: {signif(100 * worst$share, 3)}% of that
            year's global synthetic N.",
-      i = "Area codes: {codes}.",
+      i = "{label}: {codes}.",
       i = "Choose {.val drop} to remove it and record the removal."
     ),
     class = "whep_uncelled_fertilizer"
   )
+}
+
+# ---- Polity-native N spatialization & Boundary-1 adapters ------------------
+
+.n_is_legacy_area_table <- function(tbl) {
+  rlang::has_name(tbl, "area_code") && !rlang::has_name(tbl, "polity_code")
+}
+
+.n_resolve_polity_key <- function(tbl) {
+  if (.n_is_legacy_area_table(tbl)) {
+    # Legacy callers may carry reporting_polity_code metadata alongside
+    # area_code; resolve all legacy tables through the same (area_code, year)
+    # crosswalk path so cross-table keys never disagree.
+    clean <- dplyr::select(tbl, -dplyr::any_of("reporting_polity_code"))
+    out <- .ensure_polity_key(clean)
+    missing <- is.na(out$polity_code) & !is.na(out$area_code)
+    if (any(missing)) {
+      out$polity_code[missing] <- paste0(
+        "UNMAPPED_AREA_",
+        as.integer(out$area_code[missing])
+      )
+    }
+    return(out)
+  }
+  .ensure_polity_key(tbl)
+}
+
+.n_boundary_enter <- function(tbl) {
+  .crop_alloc_table_years(tbl)
+  legacy <- .n_is_legacy_area_table(tbl)
+  resolved <- .n_resolve_polity_key(tbl) |>
+    dplyr::mutate(year = as.integer(.data$year))
+  area_map <- if (legacy) {
+    dplyr::distinct(resolved, .data$year, .data$polity_code, .data$area_code)
+  } else {
+    NULL
+  }
+  data <- if (legacy) {
+    resolved |>
+      dplyr::relocate("polity_code", .before = "area_code") |>
+      dplyr::select(-"area_code")
+  } else {
+    dplyr::select(resolved, -dplyr::any_of("area_code"))
+  }
+  list(data = data, legacy = legacy, map = area_map)
+}
+
+.n_boundary_exit <- function(out, boundary) {
+  if (!isTRUE(boundary$legacy)) {
+    return(out)
+  }
+  attrs <- attributes(out)
+  keep_attrs <- attrs[setdiff(
+    names(attrs),
+    c("names", "row.names", "class")
+  )]
+  col_order <- names(out)
+  col_order[col_order == "polity_code"] <- "area_code"
+  restored <- out |>
+    dplyr::left_join(
+      boundary$map,
+      by = c("year", "polity_code"),
+      relationship = "many-to-one"
+    ) |>
+    dplyr::select(-"polity_code") |>
+    dplyr::select(dplyr::all_of(col_order))
+  if (length(keep_attrs) > 0L) {
+    attributes(restored) <- c(attributes(restored), keep_attrs)
+  }
+  restored
+}
+
+.n_prepare_coello_rates <- function(coello_rates, years) {
+  rates <- tibble::as_tibble(coello_rates) |>
+    dplyr::mutate(year = as.integer(.data$year)) |>
+    dplyr::filter(.data$year %in% as.integer(years))
+  if (nrow(rates) == 0L) {
+    return(tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      item_cbs_code = integer(),
+      kg_n_ha = numeric()
+    ))
+  }
+  .n_resolve_polity_key(rates) |>
+    dplyr::filter(!is.na(.data$polity_code)) |>
+    dplyr::select("year", "polity_code", "item_cbs_code", "kg_n_ha")
+}
+
+.n_prepare_grid_allocation <- function(
+  years,
+  cell_support,
+  data,
+  key,
+  is_polity
+) {
+  if (is_polity) {
+    return(.n_polity_allocation(years, cell_support, data, key))
+  }
+  allocation <- .crop_allocation(
+    years,
+    .n_allocation_support(cell_support),
+    data,
+    share = key
+  )
+  .crop_alloc_require_legacy(allocation$weights)
+  .n_allocation_to_polity(allocation)
+}
+
+.n_table_to_polity <- function(tbl) {
+  .n_resolve_polity_key(tbl) |>
+    dplyr::mutate(
+      year = as.integer(.data$year),
+      reporting_polity_code = .data$polity_code
+    ) |>
+    dplyr::select(-dplyr::any_of("area_code"))
+}
+
+.n_allocation_to_polity <- function(allocation) {
+  list(
+    weights = .n_table_to_polity(allocation$weights),
+    fallback = .n_table_to_polity(allocation$fallback),
+    share = allocation$share
+  )
+}
+
+.n_primary_to_polity <- function(primary_prod) {
+  if (is.null(primary_prod)) {
+    return(NULL)
+  }
+  required <- c("year", "item_prod_code", "unit", "value")
+  if (!all(rlang::has_name(primary_prod, required))) {
+    return(primary_prod)
+  }
+  .crop_alloc_table_years(primary_prod)
+  if (!.n_is_legacy_area_table(primary_prod)) {
+    return(.ensure_polity_key(primary_prod))
+  }
+  .n_table_to_polity(primary_prod)
+}
+
+.n_check_polity_mode <- function(
+  country_totals,
+  crop_shares,
+  cell_polity,
+  resolution
+) {
+  has_totals <- rlang::has_name(country_totals, "polity_code")
+  has_shares <- rlang::has_name(crop_shares, "polity_code")
+  has_cell <- !is.null(cell_polity) &&
+    rlang::has_name(cell_polity, "polity_code")
+  if (!has_totals) {
+    mixed_shares <- has_shares && !rlang::has_name(crop_shares, "area_code")
+    mixed_cell <- resolution == "grid" &&
+      has_cell &&
+      !rlang::has_name(cell_polity, "area_code")
+    if (mixed_shares || mixed_cell) {
+      cli::cli_abort(
+        "Mixed {.field polity_code} and {.field area_code} nitrogen inputs;
+         key all inputs on {.field polity_code} or on {.field area_code}.",
+        class = "whep_crop_allocation_identity"
+      )
+    }
+    return(FALSE)
+  }
+  if (!has_shares || (resolution == "grid" && !has_cell)) {
+    cli::cli_abort(
+      "Polity-keyed nitrogen spatialization requires {.field polity_code} on
+       {.arg country_totals}, {.arg crop_shares}, and {.arg cell_polity}.",
+      class = "whep_crop_allocation_identity"
+    )
+  }
+  tables <- list(country_totals, crop_shares)
+  if (resolution == "grid") {
+    tables <- c(tables, list(cell_polity))
+  }
+  purrr::walk(tables, function(tbl) {
+    code <- tbl$polity_code
+    if (!is.character(code) || anyNA(code) || any(!nzchar(trimws(code)))) {
+      cli::cli_abort(
+        "{.field polity_code} must contain nonmissing, nonempty strings.",
+        class = "whep_crop_allocation_identity"
+      )
+    }
+  })
+  TRUE
+}
+
+.n_check_polity_key <- function(support) {
+  key_cols <- c("lon", "lat", "polity_code", intersect("year", names(support)))
+  if (
+    anyNA(support$polity_code) ||
+      any(!nzchar(trimws(support$polity_code))) ||
+      anyDuplicated(support[key_cols]) > 0L
+  ) {
+    cli::cli_abort(
+      "{.arg cell_polity} must hold one row per cell and {.field polity_code}.",
+      class = "whep_crop_allocation_identity"
+    )
+  }
+  invisible(NULL)
+}
+
+.n_polity_allocation <- function(years, cell_polity, data, key) {
+  if (!is.null(data$crop_allocation)) {
+    allocation <- .crop_allocation(years, cell_polity, data, share = key)
+    if (!.crop_alloc_has_identity(allocation$weights)) {
+      cli::cli_abort(
+        "{.code data$crop_allocation} must carry {.field polity_code} or
+         {.field reporting_polity_code} for polity-native spatialization.",
+        class = "whep_crop_allocation_identity"
+      )
+    }
+    return(allocation)
+  }
+  if (!is.null(data$gridded_crops)) {
+    return(.n_gridded_crops_polity(data$gridded_crops, years, key))
+  }
+  cli::cli_abort(
+    c(
+      "Polity-native gridded nitrogen spatialization requires a
+       {.field polity_code}-keyed crop allocation.",
+      i = "Supply {.code data$crop_allocation} or {.code data$gridded_crops}
+           keyed on {.field polity_code}."
+    ),
+    class = "whep_crop_allocation_identity"
+  )
+}
+
+.n_gridded_crops_polity <- function(gridded_crops, years, key) {
+  gridded_crops <- .ensure_polity_key(gridded_crops)
+  .check_columns(
+    gridded_crops,
+    c(
+      "lon",
+      "lat",
+      "polity_code",
+      "item_prod_code",
+      "year",
+      "rainfed_ha",
+      "irrigated_ha"
+    ),
+    "data$gridded_crops"
+  )
+  .crop_alloc_table_years(gridded_crops)
+  placed <- gridded_crops |>
+    dplyr::mutate(year = as.integer(.data$year)) |>
+    dplyr::filter(.data$year %in% as.integer(years)) |>
+    dplyr::transmute(
+      lon = round(.data$lon, 2),
+      lat = round(.data$lat, 2),
+      polity_code = .data$polity_code,
+      item_prod_code = .as_integer_quiet(.data$item_prod_code),
+      year = .data$year,
+      crop_area_ha = .data$rainfed_ha + .data$irrigated_ha
+    ) |>
+    dplyr::summarise(
+      crop_area_ha = sum(.data$crop_area_ha),
+      .by = c("lon", "lat", "polity_code", "item_prod_code", "year")
+    ) |>
+    dplyr::filter(is.finite(.data$crop_area_ha), .data$crop_area_ha > 0)
+  weights <- placed |>
+    dplyr::mutate(
+      area_weight = .data$crop_area_ha / sum(.data$crop_area_ha),
+      .by = c("polity_code", "item_prod_code", "year")
+    )
+  fallback <- placed |>
+    dplyr::summarise(
+      total_ha = sum(.data$crop_area_ha),
+      .by = c("lon", "lat", "polity_code", "year")
+    ) |>
+    dplyr::mutate(
+      cropland_weight = .data$total_ha / sum(.data$total_ha),
+      .by = c("polity_code", "year")
+    ) |>
+    dplyr::select("lon", "lat", "polity_code", "year", "cropland_weight")
+  .crop_allocation_check(
+    list(weights = weights, fallback = fallback, share = key),
+    years,
+    supplied = FALSE
+  )
+}
+
+.n_as_polity_code <- function(tbl) {
+  if (!rlang::has_name(tbl, "polity_code")) {
+    tbl$polity_code <- tbl$reporting_polity_code
+  }
+  tbl
 }

@@ -71,21 +71,37 @@
   map <- utils::read.csv(path, stringsAsFactors = FALSE) |>
     tibble::as_tibble() |>
     dplyr::mutate(
-      area_code = as.integer(.data$area_code),
+      target_polity_code = as.character(.data$target_polity_code),
       start_year = as.integer(.data$start_year),
       end_year = as.integer(.data$end_year)
     )
+  if (rlang::has_name(map, "area_code")) {
+    map$area_code <- as.integer(map$area_code)
+  }
   .cpy_check_map(map)
 }
 
 .cpy_check_map <- function(map) {
   .check_columns(
     map,
-    c("polity_code", "area_code", "start_year", "end_year", "rule"),
+    c(
+      "polity_code",
+      "target_polity_code",
+      "start_year",
+      "end_year",
+      "rule"
+    ),
     "polity_cell_support_map"
   )
+  bad_area <- if (rlang::has_name(map, "area_code")) {
+    is.na(map$area_code)
+  } else {
+    rep(FALSE, nrow(map))
+  }
   bad <- !map$rule %in% .cpy_rules() |
-    is.na(map$area_code) |
+    is.na(map$target_polity_code) |
+    !nzchar(trimws(map$target_polity_code)) |
+    bad_area |
     !(map$start_year < map$end_year)
   if (any(bad)) {
     cli::cli_abort(c(
@@ -138,12 +154,19 @@
   code
 }
 
-# Validate the year-aware arguments, then build. `reporting_areas` is required:
-# without it the de-duplication has nothing to test, and a silently weaker
-# support would be the result.
+# Validate the year-aware arguments, then build. Character `reporting_areas`
+# runs natively on `(polity_code, year)` via `.cell_polity_support_polity()`;
+# numeric codes remain supported for legacy callers.
 .cell_polity_at_year <- function(year, reporting_areas, area_key, version) {
+  if (is.character(reporting_areas)) {
+    .cpy_check_polity_args(year, reporting_areas)
+    return(
+      read_polycell_support(version = version, role = "all") |>
+        .cell_polity_support_polity(as.integer(year), reporting_areas)
+    )
+  }
   .cpy_check_args(year, reporting_areas)
-  read_polycell_support(version = version) |>
+  read_polycell_support(version = version, role = "all") |>
     .cell_polity_year_support(as.integer(year), reporting_areas, area_key)
 }
 
@@ -176,15 +199,17 @@
   support,
   year,
   reporting_areas,
-  area_key
+  area_key = "grid"
 ) {
+  if (is.character(reporting_areas)) {
+    return(.cell_polity_support_polity(support, year, reporting_areas))
+  }
   .check_columns(
     support,
     c(
       "lon",
       "lat",
       "polity_code",
-      "area_code",
       "start_year",
       "end_year",
       "cell_area_ha",
@@ -193,15 +218,18 @@
     ),
     "polycell_support"
   )
-  map <- .cpy_active_map(.cell_polity_support_map(), year)
+  yr <- as.integer(year)
+  reporting <- as.integer(reporting_areas)
+  map <- .cpy_active_map(.cell_polity_support_map(), yr)
   rows <- support |>
-    .cpy_rows_at_year(map, year) |>
+    .cpy_rows_at_year(map, yr, reporting = reporting, mode = "area") |>
     .cpy_key(map, area_key) |>
-    .cpy_mark_removed(as.integer(reporting_areas))
+    .cpy_mark_removed(reporting)
   out <- .cpy_shares(rows, area_key)
   attr(out, "deduplicated") <- .cpy_removed(rows)
   attr(out, "overlap_kept") <- .cpy_overlap_kept(rows)
-  .cpy_inform(rows, year)
+  .cpy_inform(rows, yr)
+  .cpy_warn_unplaced(out, reporting, yr, "area_code")
   out
 }
 
@@ -209,22 +237,39 @@
   dplyr::filter(map, .data$start_year <= year, year < .data$end_year)
 }
 
-# The polycells valid at `year`, plus the cells of any polity a
-# constant_territory row places outside its own interval. A polity already
-# valid at `year` is not added twice.
+# The polycells valid at `year`, with active overlap-layer reporting polities
+# resolved against `whep::polity_containment`, plus the cells of any polity a
+# constant_territory row places outside its own interval (only when neither the
+# source polity nor its target already carries cells at `year`).
 #
 # The injected polity is read at its own first year, not in full: the support
 # splits a polycell's rows at every breakpoint a neighbour introduces, so
 # taking every row would count such a polycell once per piece. On the shipped
 # pin one of YEM-1990-2025's 193 polycells is split at 1993.
-.cpy_rows_at_year <- function(support, map, year) {
-  valid <- .carbon_support_at_year(support, year)
-  constant <- map$polity_code[map$rule == "constant_territory"]
-  injected <- support |>
-    dplyr::filter(
-      .data$polity_code %in% constant,
-      !.data$polity_code %in% valid$polity_code
-    )
+.cpy_rows_at_year <- function(
+  support,
+  map,
+  year,
+  reporting = NULL,
+  mode = c("polity", "area")
+) {
+  mode <- rlang::arg_match(mode)
+  valid <- .carbon_support_at_year(support, year) |>
+    .cpy_resolve_overlap_rows(map, year, reporting, mode)
+  const_map <- map[map$rule == "constant_territory", , drop = FALSE]
+  constant <- const_map$polity_code[
+    !(const_map$polity_code %in% valid$polity_code) &
+      !(const_map$target_polity_code %in% valid$polity_code)
+  ]
+  if (length(constant) == 0L) {
+    return(valid)
+  }
+  roles <- support[["support_role"]] %||% rep("partition", nrow(support))
+  injected <- support[
+    !(roles %in% "overlap") & support$polity_code %in% constant,
+    ,
+    drop = FALSE
+  ]
   if (nrow(injected) == 0L) {
     return(valid)
   }
@@ -236,33 +281,310 @@
   dplyr::bind_rows(valid, first)
 }
 
-# Key every row: the polity's reporting area code (the pinned code where the
-# crosswalk resolves none, as `.carbon_rekey_area_code()` does), then the
-# recorded mapping, then, under "polity_area", the bucket the national tables
-# are aggregated on.
+# Resolve `support_role == "overlap"` rows for `year` using
+# `whep::polity_containment` (Policies 12 & 13). Only overlap polities matching
+# `reporting` are admitted; for each admitted polity, every transitive container
+# (ancestor) and contained member (descendant) is dropped from the partition
+# layer so cells are neither lost nor double-claimed. In legacy numeric mode, a
+# partition container carrying a distinct active reporting area (e.g. Malaysia
+# 131 when Singapore 200 also reports in 1963-1964) is preserved.
+.cpy_resolve_overlap_rows <- function(valid, map, year, reporting, mode) {
+  roles <- valid[["support_role"]] %||% rep("partition", nrow(valid))
+  is_ov <- roles %in% "overlap"
+  if (!any(is_ov)) {
+    return(valid)
+  }
+  part <- valid[!is_ov, , drop = FALSE]
+  ov <- valid[is_ov, , drop = FALSE]
+  if (is.null(reporting) || length(reporting) == 0L) {
+    return(part)
+  }
+  if (identical(mode, "polity")) {
+    admitted <- intersect(unique(ov$polity_code), reporting)
+    if (length(admitted) == 0L) {
+      return(part)
+    }
+    drop_part <- union(
+      .cpy_containment_relatives(admitted, year, "ancestors"),
+      .cpy_containment_relatives(admitted, year, "descendants")
+    )
+  } else {
+    ov_pols <- unique(ov$polity_code)
+    ov_area <- .cpy_overlap_area_code(ov_pols)
+    keep_ov <- !is.na(ov_area) & ov_area %in% reporting
+    admitted <- ov_pols[keep_ov]
+    if (length(admitted) == 0L) {
+      return(part)
+    }
+    admitted_area <- stats::setNames(ov_area[keep_ov], admitted)
+    drop_part <- .cpy_overlap_drop_area(
+      admitted,
+      admitted_area,
+      part,
+      map,
+      year,
+      reporting
+    )
+  }
+  dplyr::bind_rows(
+    part[!(part$polity_code %in% drop_part), , drop = FALSE],
+    ov[ov$polity_code %in% admitted, , drop = FALSE]
+  )
+}
+
+# Restrict legacy area-mode overlap admission to upstream-mapped reporting
+# polities so synthetic regional/RoW buckets (901-906, 999) are not injected
+# over real countries unless explicitly requested in polity-native mode.
+.cpy_overlap_area_code <- function(polity_code) {
+  xw <- whep::polity_area_crosswalk
+  upstream <- unique(xw$polity_code[
+    !is.na(xw$polity_code) &
+      !is.na(xw$mapping_source) &
+      xw$mapping_source == "upstream_map"
+  ])
+  out <- rep(NA_integer_, length(polity_code))
+  keep <- polity_code %in% upstream
+  if (any(keep)) {
+    out[keep] <- .polity_reporting_area_code(polity_code[keep])
+  }
+  out
+}
+
+.cpy_overlap_drop_area <- function(
+  admitted,
+  admitted_area,
+  part,
+  map,
+  year,
+  reporting
+) {
+  part_pols <- unique(part$polity_code)
+  idx <- match(part_pols, map$polity_code)
+  part_target <- dplyr::coalesce(map$target_polity_code[idx], part_pols)
+  part_area <- stats::setNames(
+    .polity_reporting_area_code(part_target),
+    part_pols
+  )
+  drops <- lapply(admitted, function(pol) {
+    rels <- union(
+      .cpy_containment_relatives(pol, year, "ancestors"),
+      .cpy_containment_relatives(pol, year, "descendants")
+    )
+    rels <- intersect(rels, part_pols)
+    if (length(rels) == 0L) {
+      return(character())
+    }
+    ra <- unname(part_area[rels])
+    other_active <- !is.na(ra) &
+      ra %in% reporting &
+      ra != admitted_area[[pol]]
+    rels[!other_active]
+  })
+  unique(unlist(drops, use.names = FALSE))
+}
+
+# Transitive ancestors (containers) or descendants (members) of `seeds` in
+# `year` from `whep::polity_containment` (Policy 12).
+.cpy_containment_relatives <- function(
+  seeds,
+  year,
+  direction = c("ancestors", "descendants"),
+  containment = .containment_edges()
+) {
+  direction <- rlang::arg_match(direction)
+  seeds <- unique(seeds[!is.na(seeds)])
+  if (length(seeds) == 0L) {
+    return(character())
+  }
+  edges <- tibble::as_tibble(containment)
+  if (
+    nrow(edges) == 0L ||
+      !all(c("member_code", "container_code") %in% names(edges))
+  ) {
+    return(character())
+  }
+  edges <- edges[
+    !is.na(edges$member_code) & !is.na(edges$container_code),
+    ,
+    drop = FALSE
+  ]
+  if (all(c("start_year", "end_year") %in% names(edges))) {
+    yr <- as.integer(year)
+    edges <- edges[edges$start_year <= yr & yr < edges$end_year, , drop = FALSE]
+  }
+  if (nrow(edges) == 0L) {
+    return(character())
+  }
+  adj <- if (identical(direction, "ancestors")) {
+    split(edges$container_code, edges$member_code)
+  } else {
+    split(edges$member_code, edges$container_code)
+  }
+  adj <- lapply(adj, unique)
+  visited <- character()
+  frontier <- seeds
+  while (length(frontier) > 0L) {
+    nxt <- unique(unlist(adj[frontier], use.names = FALSE))
+    nxt <- setdiff(nxt, c(visited, seeds))
+    if (length(nxt) == 0L) {
+      break
+    }
+    visited <- c(visited, nxt)
+    frontier <- nxt
+  }
+  visited
+}
+
+# Declared micro-islands / micro-territories plus unmapped non-territorial
+# FAOSTAT codes that legitimately carry zero cells on 0.5-degree grids.
+.cpy_micro_island_areas <- function() {
+  xw <- whep::polity_area_crosswalk
+  unmapped <- xw$area_code[!is.na(xw$area_code) & is.na(xw$polity_code)]
+  micro <- c(
+    17L,
+    42L,
+    43L,
+    82L,
+    94L,
+    140L,
+    148L,
+    160L,
+    161L,
+    172L,
+    218L,
+    227L,
+    243L,
+    258L
+  )
+  sort(unique(as.integer(c(unmapped, micro))))
+}
+
+.cpy_micro_island_polities <- function() {
+  xw <- whep::polity_area_crosswalk
+  micro_pols <- xw$polity_code[
+    !is.na(xw$polity_code) & xw$area_code %in% .cpy_micro_island_areas()
+  ]
+  pol <- whep::polities
+  no_geom <- pol$polity_code[
+    is.na(pol$has_geometry) |
+      !pol$has_geometry |
+      (!is.na(pol$polygon_status) & pol$polygon_status == "unassigned")
+  ]
+  unique(c(micro_pols, no_geom))
+}
+
+# Codes known to be outside their reporting/validity window at `year` (e.g.
+# USSR 228 passed in a multi-year vector built at 2020) are excluded from the
+# unplaced warning so callers that pool historical codes do not get false
+# positives; active or unknown codes still warn loudly.
+.cpy_inactive_in_year <- function(codes, year, key_col) {
+  yr <- as.integer(year)
+  if (identical(key_col, "polity_code")) {
+    pol <- whep::polities
+    known <- pol$polity_code[!is.na(pol$polity_code)]
+    active <- pol$polity_code[
+      !is.na(pol$polity_code) & pol$start_year <= yr & yr < pol$end_year
+    ]
+    return(setdiff(intersect(codes, known), active))
+  }
+  xw <- whep::polity_area_crosswalk
+  mapped <- xw[
+    !is.na(xw$area_code) &
+      !is.na(xw$polity_code) &
+      !is.na(xw$map_year_start) &
+      !is.na(xw$map_year_end),
+    ,
+    drop = FALSE
+  ]
+  known <- unique(as.integer(mapped$area_code))
+  max_end <- max(mapped$map_year_end, na.rm = TRUE)
+  in_window <- if (yr >= 1961L) {
+    mapped$map_year_start <= yr &
+      (yr <= mapped$map_year_end |
+        (mapped$map_year_end >= max_end & yr <= mapped$polity_end_year))
+  } else {
+    mapped$polity_start_year <= yr & yr < mapped$polity_end_year
+  }
+  active <- unique(as.integer(mapped$area_code[in_window]))
+  setdiff(intersect(as.integer(codes), known), active)
+}
+
+.cpy_warn_unplaced <- function(out, reporting, year, key_col) {
+  if (is.null(reporting) || length(reporting) == 0L) {
+    return(invisible(NULL))
+  }
+  present <- unique(out[[key_col]])
+  exempt <- if (identical(key_col, "polity_code")) {
+    .cpy_micro_island_polities()
+  } else {
+    .cpy_micro_island_areas()
+  }
+  candidates <- setdiff(reporting[!is.na(reporting)], c(present, exempt))
+  if (length(candidates) == 0L) {
+    return(invisible(NULL))
+  }
+  inactive <- .cpy_inactive_in_year(candidates, year, key_col)
+  missing <- sort(unique(setdiff(candidates, inactive)))
+  if (length(missing) == 0L) {
+    return(invisible(NULL))
+  }
+  shown <- utils::head(missing, 20L)
+  more <- length(missing) - length(shown)
+  suffix <- if (more > 0L) paste0(" (and ", more, " more)") else ""
+  msg <- if (identical(key_col, "polity_code")) {
+    "{length(missing)} reporting polit{?y/ies} received zero cells in {year}."
+  } else {
+    "{length(missing)} reporting area{?s} received zero cells in {year}."
+  }
+  cli::cli_warn(
+    c(
+      msg,
+      x = "Unplaced {.field {key_col}}: {.val {shown}}{suffix}.",
+      i = "Check {.code polycell_support} coverage or {.code polity_area_crosswalk}
+           windows for {year}."
+    ),
+    class = "whep_cell_polity_unplaced",
+    unplaced = missing
+  )
+  invisible(NULL)
+}
+
+# Key every row on `target_polity_code` from the recorded mapping, then resolve
+# the legacy FAOSTAT reporting `area_code` once at this boundary (preserving an
+# optional supplied `area_code` only where the crosswalk resolves none).
 .cpy_key <- function(rows, map, area_key) {
-  resolved <- .polity_reporting_area_code(rows$polity_code)
-  keyed <- rows |>
-    dplyr::mutate(
-      area_code = dplyr::coalesce(resolved, as.integer(.data$area_code))
-    ) |>
+  has_area <- rlang::has_name(rows, "area_code")
+  rows <- dplyr::mutate(
+    rows,
+    ..cpy_fallback = if (has_area) {
+      as.integer(.data$area_code)
+    } else {
+      NA_integer_
+    }
+  )
+  rows |>
     dplyr::left_join(
-      dplyr::select(map, "polity_code", map_code = "area_code", "rule"),
+      dplyr::select(map, "polity_code", "target_polity_code", "rule"),
       by = "polity_code"
     ) |>
     dplyr::mutate(
-      area_code = dplyr::coalesce(.data$map_code, .data$area_code),
+      target_polity = dplyr::coalesce(
+        .data$target_polity_code,
+        .data$polity_code
+      ),
+      area_code = dplyr::coalesce(
+        .polity_reporting_area_code(.data$target_polity),
+        .data$..cpy_fallback
+      ),
       polity_rule = dplyr::coalesce(.data$rule, "reporting"),
       grid_area_code = .data$area_code
     ) |>
-    dplyr::select(-"map_code", -"rule")
-  if (area_key == "grid") {
-    return(keyed)
-  }
-  lookup <- .cell_polity_bucket_lookup()
-  bucket <- lookup$polity_area_code[match(keyed$area_code, lookup$area_code)]
-  keyed$area_code <- dplyr::coalesce(bucket, keyed$area_code)
-  keyed
+    dplyr::select(
+      -"..cpy_fallback",
+      -"target_polity_code",
+      -"target_polity",
+      -"rule"
+    )
 }
 
 # Flag, per cell, the rows an overlapping cell takes out of its denominator,
@@ -278,22 +600,28 @@
 # Serbia. A claim that copies a kept one still leaves whole; see
 # `.carbon_duplicate_frac()`.
 .cpy_mark_removed <- function(rows, reporting_areas) {
+  .cpy_mark_removed_by(rows, "area_code", reporting_areas, "no_area_code")
+}
+
+.cpy_mark_removed_by <- function(rows, key_col, reporting, missing_reason) {
   if (anyNA(rows$land_area_ha) || any(rows$land_area_ha < 0)) {
     cli::cli_abort(
       "{.field polycell_support$land_area_ha} must be non-negative and
        non-missing."
     )
   }
+  has_filter <- !is.null(reporting)
   rows |>
     dplyr::mutate(
-      no_data = is.na(.data$area_code) |
-        !.data$area_code %in% reporting_areas
+      ..cpy_key = .data[[key_col]],
+      no_data = is.na(.data$..cpy_key) |
+        (has_filter & !.data$..cpy_key %in% reporting)
     ) |>
     dplyr::mutate(
       overlap = .cpy_cell_overlaps(.data$polity_area_ha, .data$cell_area_ha),
       container = .data$polity_rule == "contained_fold" &
-        .data$area_code %in%
-          .data$area_code[
+        .data$..cpy_key %in%
+          .data$..cpy_key[
             .data$polity_rule != "contained_fold" & !.data$no_data
           ],
       .by = c("lon", "lat")
@@ -310,11 +638,12 @@
       removed = .data$removed_frac > 0,
       removed_reason = dplyr::case_when(
         !.data$removed ~ NA_character_,
-        is.na(.data$area_code) ~ "no_area_code",
+        is.na(.data$..cpy_key) ~ missing_reason,
         .data$no_data ~ "no_national_data",
         .default = "duplicates_container"
       )
-    )
+    ) |>
+    dplyr::select(-"..cpy_key")
 }
 
 # The land share over the land the cell keeps. The denominator includes the
@@ -407,4 +736,201 @@
          Mha of land) counted twice and removed from overlapping cells' share
          denominators."
   ))
+}
+
+# Polity-native recorded target lookup: resolves `polity_code` directly to its
+# recorded `target_polity_code` over `[from, to)`, with no `area_code` step.
+.cpy_recorded_polity <- function(
+  polity_code,
+  from,
+  to,
+  map = .cell_polity_support_map()
+) {
+  from <- as.integer(from)
+  to <- as.integer(to)
+  vapply(
+    seq_along(polity_code),
+    function(i) {
+      hit <- which(
+        map$polity_code == polity_code[[i]] &
+          from[[i]] >= map$start_year &
+          to[[i]] <= map$end_year
+      )
+      if (length(hit) > 1L) {
+        cli::cli_abort(
+          "Two rows of {.file polity_cell_support_map.csv} cover
+           {.val {polity_code[[i]]}} in the same year."
+        )
+      }
+      if (length(hit) == 0L) NA_character_ else map$target_polity_code[[hit]]
+    },
+    character(1)
+  )
+}
+
+# Polity-native year-aware cell support: applies the three recorded rules
+# (`aggregate_member`, `contained_fold`, `constant_territory`) directly in
+# `polity_code` space via `target_polity_code`, without requiring or rounding
+# through integer `area_code`.
+.cell_polity_support_polity <- function(
+  support,
+  year,
+  reporting_polities = NULL,
+  active_polities = NULL
+) {
+  .cpy_check_polity_args(year, reporting_polities)
+  active <- .check_active_polities(active_polities)
+  .check_columns(
+    support,
+    c(
+      "lon",
+      "lat",
+      "polity_code",
+      "start_year",
+      "end_year",
+      "cell_area_ha",
+      "polity_area_ha",
+      "land_area_ha"
+    ),
+    "polycell_support"
+  )
+  yr <- as.integer(year)
+  if (!is.null(reporting_polities)) {
+    .assert_no_containment_overlap(reporting_polities, year = yr)
+  }
+  if (!is.null(active)) {
+    .assert_no_containment_overlap(active, year = yr)
+  }
+  wanted <- reporting_polities %||% active
+  map <- .cpy_active_map(.cell_polity_support_map(), yr)
+  rows <- support |>
+    .cpy_rows_at_year(map, yr, reporting = wanted, mode = "polity") |>
+    .cpy_key_polity(map, yr)
+  if (!is.null(active)) {
+    rows <- rows[rows$polity_code %in% active, , drop = FALSE]
+  }
+  rows <- .cpy_mark_removed_polity(rows, wanted)
+  out <- .cpy_shares_polity(rows)
+  attr(out, "deduplicated") <- .cpy_removed_polity(rows)
+  attr(out, "overlap_kept") <- .cpy_overlap_kept_polity(rows)
+  .cpy_inform(rows, yr)
+  .cpy_warn_unplaced(out, wanted, yr, "polity_code")
+  out
+}
+
+.cpy_check_polity_args <- function(year, reporting_polities) {
+  if (
+    length(year) != 1L ||
+      !is.numeric(year) ||
+      is.na(year) ||
+      year != round(year)
+  ) {
+    cli::cli_abort(
+      "{.arg year} must be one whole year; the support is read per year.",
+      class = "whep_cell_polity_year"
+    )
+  }
+  if (!is.null(reporting_polities)) {
+    ok <- is.character(reporting_polities) &&
+      length(reporting_polities) > 0L &&
+      !anyNA(reporting_polities) &&
+      all(nzchar(trimws(reporting_polities)))
+    if (!ok) {
+      cli::cli_abort(
+        "{.arg reporting_polities} must be a non-empty character vector of
+         polity codes, or {.val {NULL}}.",
+        class = "whep_cell_polity_reporting_polities"
+      )
+    }
+  }
+}
+
+.cpy_key_polity <- function(rows, map, year) {
+  idx <- match(rows$polity_code, map$polity_code)
+  target <- dplyr::coalesce(map$target_polity_code[idx], rows$polity_code)
+  rule <- dplyr::coalesce(map$rule[idx], "reporting")
+  rows |>
+    dplyr::mutate(
+      source_polity_code = .data$polity_code,
+      polity_code = target,
+      polity_rule = rule,
+      year = as.integer(year)
+    )
+}
+
+.cpy_mark_removed_polity <- function(rows, reporting_polities) {
+  .cpy_mark_removed_by(
+    rows,
+    "polity_code",
+    reporting_polities,
+    "no_polity_code"
+  )
+}
+
+.cpy_shares_polity <- function(rows) {
+  rows |>
+    dplyr::mutate(
+      land_area_ha = .data$land_area_ha * (1 - .data$removed_frac),
+      denominator = sum(.data$land_area_ha),
+      .by = c("lon", "lat")
+    ) |>
+    dplyr::filter(
+      .data$removed_frac < 1,
+      !is.na(.data$polity_code),
+      .data$denominator > 0
+    ) |>
+    dplyr::summarise(
+      land_ha = sum(.data$land_area_ha),
+      denominator = dplyr::first(.data$denominator),
+      polity_rule = paste(sort(unique(.data$polity_rule)), collapse = "+"),
+      .by = c("lon", "lat", "polity_code", "year")
+    ) |>
+    dplyr::mutate(
+      polity_frac = .data$land_ha / .data$denominator,
+      cell_area_frac = .data$polity_frac,
+      cell_area_ha = .cell_area_ha_lat(.data$lat),
+      method_cell_polity = "year_aware"
+    ) |>
+    dplyr::select(dplyr::all_of(c(
+      "lon",
+      "lat",
+      "polity_code",
+      "year",
+      "polity_frac",
+      "cell_area_ha",
+      "cell_area_frac",
+      "polity_rule",
+      "method_cell_polity"
+    )))
+}
+
+.cpy_removed_polity <- function(rows) {
+  rows |>
+    dplyr::filter(.data$removed) |>
+    dplyr::summarise(
+      cells = dplyr::n_distinct(.data$lon, .data$lat),
+      land_area_ha = sum(.data$land_area_ha * .data$removed_frac),
+      .by = c("source_polity_code", "polity_code", "year", "removed_reason")
+    ) |>
+    dplyr::arrange(dplyr::desc(.data$land_area_ha))
+}
+
+.cpy_overlap_kept_polity <- function(rows) {
+  rows |>
+    dplyr::filter(
+      .data$overlap,
+      !.data$no_data,
+      !.data$container
+    ) |>
+    dplyr::mutate(
+      n_kept = dplyr::n_distinct(.data$polity_code),
+      .by = c("lon", "lat")
+    ) |>
+    dplyr::filter(.data$n_kept > 1L) |>
+    dplyr::summarise(
+      cells = dplyr::n_distinct(.data$lon, .data$lat),
+      land_area_ha = sum(.data$land_area_ha),
+      .by = c("source_polity_code", "polity_code", "year")
+    ) |>
+    dplyr::arrange(dplyr::desc(.data$land_area_ha))
 }

@@ -3,6 +3,7 @@
 # estimate_energy_demand -------------------------------------------------------
 
 testthat::test_that("estimate_energy_demand returns expected columns", {
+  testthat::skip_if_not_installed("pointblank")
   result <- dairy_tier2_fixture() |>
     estimate_energy_demand()
 
@@ -48,6 +49,7 @@ testthat::test_that("GE for beef is lower than dairy", {
 })
 
 testthat::test_that("default weight is used when not provided", {
+  testthat::skip_if_not_installed("pointblank")
   input <- tibble::tibble(
     species = "Dairy Cattle",
     cohort = "Adult Female",
@@ -115,6 +117,7 @@ testthat::test_that("NEl increases with milk yield", {
 }
 
 testthat::test_that("ipcc2019 lactation uses the Eq 10.9 default EVmilk", {
+  testthat::skip_if_not_installed("pointblank")
   # IPCC 2019 Refinement Vol 4 Ch 10, Eq 10.9/10.10: EVmilk 4.6 MJ/kg for
   # sheep (7% fat) and 3 MJ/kg for goats (3.8% fat).
   result <- .small_ruminant_milk_fixture() |>
@@ -137,6 +140,7 @@ testthat::test_that("ipcc2019 lactation uses Eq 10.8 for cattle", {
 })
 
 testthat::test_that("the default lactation method is the milk composition", {
+  testthat::skip_if_not_installed("pointblank")
   # Sheep default composition: 7% fat, 5.5% protein, 4.8% lactose.
   # Goats: 4% fat, 3.5% protein, 4.5% lactose.
   result <- .small_ruminant_milk_fixture() |>
@@ -158,6 +162,7 @@ testthat::test_that("the default lactation method is the milk composition", {
 })
 
 testthat::test_that("composition without protein falls back to Eq 10.9", {
+  testthat::skip_if_not_installed("pointblank")
   result <- .small_ruminant_milk_fixture() |>
     dplyr::mutate(protein_percent = 0) |>
     estimate_energy_demand()
@@ -800,4 +805,60 @@ testthat::test_that("method_pregnancy names the rule each row took", {
     )
   )
   testthat::expect_equal(dplyr::last(result$pregnant_fraction), 0.7)
+})
+
+testthat::test_that("estimate_energy_demand runs natively on polity_code with parity", {
+  pol_df <- tibble::tibble(
+    year = 2000L,
+    polity_code = c(
+      "USA-1959-2025",
+      "IND-1949-2025",
+      "KEN-1963-2025",
+      "CHN-1950-2025",
+      "FRA-1919-2025"
+    ),
+    species = "Cattle, non-dairy",
+    cohort = "Adult Female",
+    diet_quality = "Medium",
+    heads = 100
+  )
+  iso_df <- pol_df |>
+    dplyr::mutate(iso3 = c("USA", "IND", "KEN", "CHN", "FRA")) |>
+    dplyr::select(-"polity_code")
+  area_df <- pol_df |>
+    dplyr::mutate(area_code = c(231L, 100L, 114L, 41L, 68L)) |>
+    dplyr::select(-"polity_code")
+  rep_df <- dplyr::rename(pol_df, reporting_polity_code = "polity_code")
+
+  res_pol <- estimate_energy_demand(pol_df)
+  res_iso <- estimate_energy_demand(iso_df)
+  res_area <- estimate_energy_demand(area_df)
+  res_rep <- estimate_energy_demand(rep_df)
+
+  testthat::expect_true("polity_code" %in% names(res_pol))
+  testthat::expect_false("area_code" %in% names(res_pol))
+  testthat::expect_false("iso3" %in% names(res_pol))
+  testthat::expect_false("polity_code" %in% names(res_area))
+  testthat::expect_equal(
+    dplyr::select(res_pol, -"polity_code"),
+    dplyr::select(res_iso, -"iso3"),
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    dplyr::select(res_pol, -"polity_code"),
+    dplyr::select(res_area, -"area_code"),
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    dplyr::select(res_pol, -"polity_code"),
+    dplyr::select(res_rep, -"reporting_polity_code"),
+    tolerance = 1e-12
+  )
+
+  # Invalid non-character polity_code aborts cleanly at Boundary 1.
+  bad_pol <- dplyr::mutate(pol_df, polity_code = seq_len(nrow(pol_df)))
+  testthat::expect_error(
+    estimate_energy_demand(bad_pol),
+    class = "whep_invalid_polity_key"
+  )
 })

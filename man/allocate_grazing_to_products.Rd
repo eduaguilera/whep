@@ -12,18 +12,19 @@ allocate_grazing_to_products(
 )
 }
 \arguments{
-\item{grass_land}{Tibble with \code{year}, \code{area_code} and \code{value}
-(grazing land, e.g. hectares). Multiple rows per country (for
+\item{grass_land}{Tibble with \code{year}, \code{polity_code} and \code{value}
+(grazing land, e.g. hectares). Multiple rows per polity (for
 example one per grass item) are pooled.}
 
-\item{grazer_intake}{Tibble with \code{year}, \code{area_code},
+\item{grazer_intake}{Tibble with \code{year}, \code{polity_code},
 \code{live_anim_code} and \code{value} (the intake by which to split the
-land across animals), as from \code{\link[=get_feed_intake]{get_feed_intake()}}. Using grazer
+land across animals), as from \code{get_feed_intake(format = "cbs")}. Using
+grazer
 forage intake (grass plus roughage residues) rather than the
 \code{"grass"} feed type alone keeps extensive-grazing countries, whose
 forage the feed model classes as residues, from dropping out.}
 
-\item{livestock_production}{Tibble with \code{year}, \code{area_code},
+\item{livestock_production}{Tibble with \code{year}, \code{polity_code},
 \code{live_anim_code}, \code{item_cbs_code} and \code{value} (output production,
 tonnes).}
 
@@ -34,7 +35,7 @@ land lands on meat and dairy consumers per the forward-allocation
 goal.}
 }
 \value{
-A tibble with \code{year}, \code{area_code}, \code{item_cbs_code} (a
+A tibble with \code{year}, \code{polity_code}, \code{item_cbs_code} (a
 livestock output item), \code{value} (grazing land allocated to it) and
 \code{method_allocation} (the chosen \code{products}).
 }
@@ -63,17 +64,17 @@ set aside and reported via a warning rather than silently dropped.
 }
 \examples{
 grass_land <- tibble::tibble(
-  year = 2010L, area_code = 1L, value = 100
+  year = 2010L, polity_code = "ESP-1800-2025", value = 100
 )
 grazer_intake <- tibble::tibble(
   year = 2010L,
-  area_code = 1L,
+  polity_code = "ESP-1800-2025",
   live_anim_code = c(960L, 976L),
   value = c(75, 25)
 )
 livestock_production <- tibble::tibble(
   year = 2010L,
-  area_code = 1L,
+  polity_code = "ESP-1800-2025",
   live_anim_code = c(960L, 960L, 976L),
   item_cbs_code = c(2848L, 2731L, 2732L),
   value = c(90, 10, 5)

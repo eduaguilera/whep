@@ -73,7 +73,7 @@
     polities = polities,
     polity_area_crosswalk = polity_area_crosswalk,
     polity_containment = polity_containment,
-    regions_full = regions_full,
+    polity_regions = polity_regions,
     resolved_crosswalk = .polity_crosswalk()
   )
   namespace <- asNamespace("whep")
@@ -86,9 +86,7 @@
     runtime_code_hash = rlang::hash(lapply(
       functions,
       .fishstat_code_signature
-    )),
-    unfold_rest_of_world = .unfold_rest_of_world_mode(),
-    unfold_predecessor_bucket = .predecessor_unfold_mode()
+    ))
   )
 }
 

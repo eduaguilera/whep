@@ -189,7 +189,6 @@ pcs_output_cols <- function() {
     "lon",
     "lat",
     "polity_code",
-    "area_code",
     "year",
     "cell_area_ha",
     "polity_area_ha",
@@ -1672,10 +1671,10 @@ testthat::test_that("the DA-13 shim is gone and a crosswalk cannot revive it", {
   # removal proved only on the no-crosswalk path would pass while the shim was
   # still live on the path that had it.
   crosswalk <- tibble::tribble(
-    ~lon, ~lat, ~area_code, ~polity_frac,
-    10.25, 45.25, 11L, 0.7,
-    10.25, 45.25, 22L, 0.3,
-    99.75, 45.25, 33L, 1
+    ~lon,  ~lat,  ~polity_code,    ~polity_frac,
+    10.25, 45.25, "AAA-2000-2020", 0.7,
+    10.25, 45.25, "BBB-2000-2020", 0.3,
+    99.75, 45.25, "CCC-2000-2020", 1
   ) |>
     dplyr::mutate(cell_area_ha = whep:::.cell_area_ha_lat(.data$lat))
 
@@ -1723,9 +1722,9 @@ testthat::test_that("both footprints are emitted and reconciled", {
   # different footprint. Silently picking either would make the migration's
   # movement and the restriction's movement inseparable.
   deployed <- tibble::tribble(
-    ~lon, ~lat, ~area_code, ~polity_frac,
-    10.25, 45.25, 11L, 1,
-    99.75, 45.25, 33L, 1
+    ~lon,  ~lat,  ~polity_code,    ~polity_frac,
+    10.25, 45.25, "AAA-2000-2020", 1,
+    99.75, 45.25, "CCC-2000-2020", 1
   )
   producer <- deployed[1L, ]
   geometries <- pcs_polities(
@@ -2922,6 +2921,54 @@ testthat::test_that("polygonal intersections restore the source row after droppi
   )
 })
 
+testthat::test_that("s2 polygonal intersection keeps polygon beside empty cells", {
+  testthat::skip_if_not_installed("sf")
+  testthat::skip_if_not_installed("s2")
+  old_s2 <- sf::sf_use_s2()
+  withr::defer(suppressMessages(sf::sf_use_s2(old_s2)))
+  suppressMessages(sf::sf_use_s2(TRUE))
+
+  # With default s2 dimensions, intersecting `north` against its 4 candidate
+  # cells yields one GEOMETRYCOLLECTION(LINESTRING, POLYGON) and three empty
+  # collections. Under sf >= 1.1-4 (r-spatial/sf#2639), `st_intersection()`
+  # cracks the collection before filtering empty pairs and drops the polygon.
+  north <- pcs_rect(10.0, 10.5, 45.25, 45.5)
+  north_sfc <- sf::st_sfc(north, crs = 4326)
+  cells <- whep:::.pcs_cells_sf(whep:::.pcs_candidate_cells(north_sfc))
+  cells <- cells[lengths(sf::st_intersects(cells, north_sfc)) > 0L, ]
+
+  got <- whep:::.pcs_intersect_polygonal(cells, north_sfc)
+
+  testthat::expect_equal(nrow(got), 1L)
+  testthat::expect_equal(got$lon, 10.25)
+  testthat::expect_equal(got$lat, 45.25)
+  testthat::expect_equal(as.character(sf::st_geometry_type(got)), "POLYGON")
+  testthat::expect_equal(
+    as.numeric(sf::st_area(got)) / 1e4,
+    pcs_area_ha(north),
+    tolerance = 1e-9
+  )
+
+  # Empty and multi-feature `y` inputs also preserve 1:1 `idx` alignment.
+  empty_hit <- whep:::.pcs_intersect_sfc(
+    sf::st_geometry(cells),
+    sf::st_sfc(crs = 4326)
+  )
+  testthat::expect_length(empty_hit, 0L)
+  testthat::expect_equal(nrow(attr(empty_hit, "idx")), 0L)
+
+  south <- pcs_rect(10.0, 10.5, 45.0, 45.25)
+  both <- whep:::.pcs_intersect_sfc(
+    sf::st_geometry(cells),
+    sf::st_sfc(south, north, crs = 4326)
+  )
+  testthat::expect_length(both, 2L)
+  testthat::expect_equal(nrow(attr(both, "idx")), 2L)
+  testthat::expect_true(all(
+    sf::st_geometry_type(both) %in% c("POLYGON", "MULTIPOLYGON")
+  ))
+})
+
 testthat::test_that("the ice union is repaired before it is used", {
   testthat::skip_if_not_installed("sf")
 
@@ -3368,17 +3415,17 @@ testthat::test_that("the footprint resolves a crosswalk year at the open end", {
   geometries <- pcs_da24_geometries()
   base <- whep::build_polycell_support(years = 2015L, geometries = geometries)
   crosswalk <- base |>
-    dplyr::filter(!is.na(.data$area_code)) |>
+    dplyr::filter(!is.na(.data$polity_code)) |>
     dplyr::summarise(
       polity_frac = sum(.data$polity_area_ha) /
         dplyr::first(.data$cell_area_ha),
-      .by = c("lon", "lat", "area_code")
+      .by = c("lon", "lat", "polity_code")
     ) |>
     # two cells the intersection cannot reproduce
     dplyr::bind_rows(tibble::tibble(
       lon = c(-179.75, -179.25),
       lat = c(-89.75, -89.25),
-      area_code = c(9001L, 9002L),
+      polity_code = c("ZZZ-9001", "ZZZ-9002"),
       polity_frac = c(0.5, 1)
     ))
 
@@ -3407,7 +3454,7 @@ testthat::test_that("the footprint resolves a crosswalk year at the open end", {
   # unreproducible crosswalk cells must not be counted into it.
   testthat::expect_equal(
     polycell_row(mid)$rows,
-    nrow(dplyr::distinct(base, .data$lon, .data$lat, .data$area_code))
+    nrow(dplyr::distinct(base, .data$lon, .data$lat, .data$polity_code))
   )
   testthat::expect_gt(polycell_row(at_end)$rows, 0L)
   # And they ARE still reported, as a footprint disagreement rather than as
@@ -3415,8 +3462,8 @@ testthat::test_that("the footprint resolves a crosswalk year at the open end", {
   # rather than moved it.
   diff <- attr(mid, "footprint_diff")
   testthat::expect_setequal(
-    dplyr::filter(diff, !.data$polycell)$area_code,
-    c(9001L, 9002L)
+    dplyr::filter(diff, !.data$polycell)$polity_code,
+    c("ZZZ-9001", "ZZZ-9002")
   )
 })
 
@@ -3433,7 +3480,7 @@ testthat::test_that("an unreproducible crosswalk cell adds no row at all", {
   crosswalk <- tibble::tibble(
     lon = c(-179.75, -179.25),
     lat = c(-89.75, -89.25),
-    area_code = c(9001L, 9002L),
+    polity_code = c("ZZZ-9001", "ZZZ-9002"),
     polity_frac = c(0.5, 1)
   )
   bare <- whep::build_polycell_support(geometries = geometries)
@@ -3675,10 +3722,10 @@ testthat::test_that("a supplied water layer does not warn about absence", {
 
 # -- whep#907: the label is the reporting area_code, not the matrix bucket ----
 
-testthat::test_that("a polity's label is its reporting area, not its bucket", {
-  # `polity_area_crosswalk` carries both codes on the same row. The bucket
-  # merges Sudan with South Sudan onto 206 and folds Syria into 999, and both
-  # are codes a `country_areas`-keyed caller cannot join to.
+testthat::test_that("a polity's label is its own unfolded reporting area", {
+  # With buckets unfolded (#680), polity_area_code equals area_code for every
+  # reporting area, so Sudan, South Sudan, Syria, North Macedonia and Eswatini
+  # all carry their own reporting codes in both columns.
   codes <- whep:::.polity_reporting_area_code(c(
     "SDN-2011-2025",
     "SSD-2011-2025",
@@ -3692,32 +3739,28 @@ testthat::test_that("a polity's label is its reporting area, not its bucket", {
     dplyr::pull(polity_area_code) |>
     unique() |>
     sort()
-  testthat::expect_equal(as.integer(buckets), c(206L, 999L))
+  testthat::expect_equal(as.integer(buckets), c(212L, 276L))
 })
 
-testthat::test_that("a residual aggregate keeps the bucket it is defined by", {
-  # `ROW` answers for 62 reporting areas at once, so no single reporting code
-  # names it; the historical Ethiopian polities carry both 62 and 238. Neither
-  # may be handed one of its members' codes.
+testthat::test_that("ROW keeps 999 and ETH-1952-1993 resolves to Ethiopia PDR (62)", {
+  # ROW-1850-2025 stays on 999, while Ethiopia PDR (62) owns ETH-1952-1993
+  # directly now that bucket folding is retired (#680).
   testthat::expect_equal(
     whep:::.polity_reporting_area_code("ROW-1850-2025"),
     999L
   )
   testthat::expect_equal(
     whep:::.polity_reporting_area_code("ETH-1952-1993"),
-    238L
+    62L
   )
 })
 
-testthat::test_that("a polity with no reporting region keeps its bucket", {
-  # Greenland and Western Sahara have a FAOSTAT code but no `regions.csv` row,
-  # so 999 is the only home the reporting vocabulary gives them. Inventing 85
-  # or 205 here would put a code in the grid that joins to nothing.
-  live <- whep:::.regions_csv_area_codes()
-  testthat::expect_false(85L %in% live)
+testthat::test_that("former ROW polities carry their own FAOSTAT area codes", {
+  # Greenland (85) and Western Sahara (205) have real FAOSTAT area codes and
+  # resolve to them directly now that bucket 999 is unfolded (#680).
   testthat::expect_equal(
     whep:::.polity_reporting_area_code(c("GRL-1800-2025", "ESH-1975-2025")),
-    c(999L, 999L)
+    c(85L, 205L)
   )
 })
 
@@ -3727,16 +3770,10 @@ testthat::test_that("an unknown polity resolves to NA, never to a guess", {
   ))
 })
 
-testthat::test_that("every resolved label is a code some caller can join", {
-  # The invariant, rather than a list of expectations: whatever the crosswalk
-  # grows to, the producer may only emit codes the reporting vocabulary knows.
-  # Exactly two escape it, both as a bucket rather than a reporting code and
-  # neither reaching the shipped support: 206, which `regions.csv` retired but
-  # which pre-2011 FAOSTAT reported Sudan under (whep#860), and 351, the
-  # FAOSTAT China aggregate that double-counts its own components (whep#384).
+testthat::test_that("every resolved label is a code in polity_area_crosswalk", {
   codes <- whep:::.polity_area_code_lookup()$area_code
-  extra <- sort(setdiff(unique(codes), whep:::.regions_csv_area_codes()))
-  testthat::expect_equal(extra, c(206L, 351L))
+  known <- unique(stats::na.omit(whep::polity_area_crosswalk$area_code))
+  testthat::expect_equal(setdiff(unique(codes), known), integer(0))
 })
 
 # whep#1010 — the provenance stamp -------------------------------------------
@@ -3841,4 +3878,298 @@ testthat::test_that("crosswalk_year alone is never read as a crosswalk (#1214)",
   )
   testthat::expect_null(attr(out, "footprints"))
   testthat::expect_null(attr(out, "footprint_diff"))
+})
+
+# Policy 11 (#1674): pure polity_code execution and numerical parity -----------
+
+testthat::test_that("build_polycell_support runs pure polity_code with zero area_code", {
+  testthat::skip_if_not_installed("sf")
+  testthat::local_mocked_bindings(
+    .polity_reporting_area_code = function(...) {
+      cli::cli_abort("area_code lookup must not run for polity_code geometries")
+    },
+    .package = "whep"
+  )
+
+  ex_geom <- whep::polycell_example_geometries()
+  testthat::expect_false("area_code" %in% names(ex_geom))
+
+  native_geom <- pcs_polities(
+    tibble::tibble(
+      polity_code = c("AUS-1901-2025", "BWA-1966-2025"),
+      start_year = 2000L,
+      end_year = 2020L
+    ),
+    list(pcs_inset(10.0, 10.35), pcs_inset(10.35, 10.5))
+  )
+  water <- tibble::tibble(lon = 10.25, lat = 45.25, water_frac = 0.1)
+  ice <- sf::st_sf(
+    geometry = sf::st_sfc(pcs_rect(10.05, 10.15, 45.05, 45.15), crs = 4326)
+  )
+
+  native_intervals <- whep::build_polycell_support(
+    geometries = native_geom,
+    water = water,
+    ice = ice
+  )
+  testthat::expect_false("area_code" %in% names(native_intervals))
+
+  native_yearly <- whep::expand_polycell_years(native_intervals, 2015L)
+  testthat::expect_false("area_code" %in% names(native_yearly))
+  testthat::expect_identical(
+    names(native_yearly)[which(names(native_yearly) == "polity_code") + 1L],
+    "year"
+  )
+
+  # Exact numerical parity against geometries annotated with legacy area_code.
+  annotated_geom <- dplyr::mutate(native_geom, area_code = c(10L, 20L))
+  annotated_yearly <- whep::build_polycell_support(
+    years = 2015L,
+    geometries = annotated_geom,
+    water = water,
+    ice = ice
+  )
+  num_cols <- c(
+    "cell_area_ha",
+    "polity_area_ha",
+    "land_area_ha",
+    "inland_water_ha",
+    "ice_area_ha"
+  )
+  testthat::expect_identical(
+    dplyr::select(
+      native_yearly,
+      "polycell_id",
+      "year",
+      dplyr::all_of(num_cols)
+    ),
+    dplyr::select(
+      annotated_yearly,
+      "polycell_id",
+      "year",
+      dplyr::all_of(num_cols)
+    )
+  )
+
+  # Native polity_code crosswalk reconciliation runs with zero area_code.
+  cw_polity <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~polity_frac,
+    10.25, 45.25, "AUS-1901-2025", 0.7,
+    10.25, 45.25, "BWA-1966-2025", 0.3,
+    99.75, 45.25, "CAN-1949-2025", 1.0
+  )
+  reconciled <- whep::build_polycell_support(
+    years = 2015L,
+    geometries = native_geom,
+    water = water,
+    ice = ice,
+    data = list(crosswalk = cw_polity)
+  )
+  fp <- attr(reconciled, "footprints")
+  diff <- attr(reconciled, "footprint_diff")
+  testthat::expect_false("area_code" %in% names(reconciled))
+  testthat::expect_true("polities" %in% names(fp))
+  testthat::expect_false("area_codes" %in% names(fp))
+  testthat::expect_equal(fp$polities[fp$footprint == "polycell"], 2L)
+  testthat::expect_identical(
+    dplyr::filter(diff, !.data$polycell)$polity_code,
+    "CAN-1949-2025"
+  )
+})
+
+testthat::test_that("footprint crosswalk without polity_code aborts loudly", {
+  testthat::skip_if_not_installed("sf")
+
+  native_geom <- pcs_polities(
+    tibble::tibble(
+      polity_code = "AUS-1901-2025",
+      start_year = 2000L,
+      end_year = 2020L
+    ),
+    list(pcs_inset(10.0, 10.5))
+  )
+  cw_legacy <- tibble::tribble(
+    ~lon,  ~lat,  ~area_code, ~polity_frac,
+    10.25, 45.25, 10L,        1.0
+  )
+  testthat::expect_error(
+    whep::build_polycell_support(
+      years = 2015L,
+      geometries = native_geom,
+      data = list(crosswalk = cw_legacy)
+    ),
+    "polity_code"
+  )
+})
+
+testthat::test_that("default world build excludes subnational polities while explicit geometries keep them", {
+  testthat::skip_if_not_installed("sf")
+
+  both <- pcs_polities(
+    tibble::tribble(
+      ~polity_code,    ~polity_type,  ~start_year, ~end_year,
+      "NAT-2000-2020", "national",    2000L,       2020L,
+      "SUB-2000-2020", "subnational", 2000L,       2020L
+    ),
+    list(
+      pcs_inset(10.05, 10.45, lat = 45.25),
+      pcs_inset(11.05, 11.45, lat = 45.25)
+    )
+  )
+
+  world <- suppressWarnings(testthat::with_mocked_bindings(
+    whep::build_polycell_support(years = 2015L),
+    get_polity_geometries = function() both,
+    .package = "whep"
+  ))
+  testthat::expect_setequal(unique(world$polity_code), "NAT-2000-2020")
+
+  explicit <- suppressWarnings(whep::build_polycell_support(
+    years = 2015L,
+    geometries = both
+  ))
+  testthat::expect_setequal(
+    unique(explicit$polity_code),
+    c("NAT-2000-2020", "SUB-2000-2020")
+  )
+})
+
+testthat::test_that("world overlap_layer admits crosswalk subnationals without ordinary provinces (#1317)", {
+  testthat::skip_if_not_installed("sf")
+
+  world_geoms <- pcs_polities(
+    tibble::tribble(
+      ~polity_code,         ~polity_type,  ~start_year, ~end_year,
+      "MAR-1979-2025",      "national",    1979L,       2025L,
+      "MAR-XESH-1975-2025", "subnational", 1975L,       2025L,
+      "F237-1954-1975",     "aggregate",   1954L,       1975L,
+      "ESP-M-1833-2025",    "subnational", 1833L,       2025L
+    ),
+    list(
+      pcs_inset(10.05, 10.45, lat = 45.25),
+      pcs_inset(10.05, 10.35, lat = 45.25),
+      pcs_inset(11.05, 11.45, lat = 45.25),
+      pcs_inset(12.05, 12.45, lat = 45.25)
+    )
+  )
+
+  part_only <- suppressWarnings(testthat::with_mocked_bindings(
+    whep::build_polycell_support(aggregates = "exclude"),
+    get_polity_geometries = function() world_geoms,
+    .package = "whep"
+  ))
+  testthat::expect_identical(unique(part_only$polity_code), "MAR-1979-2025")
+  testthat::expect_identical(unique(part_only$support_role), "partition")
+
+  with_overlap <- suppressWarnings(suppressMessages(
+    testthat::with_mocked_bindings(
+      whep::build_polycell_support(aggregates = "overlap_layer"),
+      get_polity_geometries = function() world_geoms,
+      .package = "whep"
+    )
+  ))
+  testthat::expect_setequal(
+    unique(with_overlap$polity_code),
+    c("MAR-1979-2025", "MAR-XESH-1975-2025", "F237-1954-1975")
+  )
+  testthat::expect_false("ESP-M-1833-2025" %in% with_overlap$polity_code)
+  testthat::expect_identical(
+    unique(with_overlap$support_role[
+      with_overlap$polity_code == "MAR-1979-2025"
+    ]),
+    "partition"
+  )
+  testthat::expect_identical(
+    unique(with_overlap$support_role[
+      with_overlap$polity_code %in% c("MAR-XESH-1975-2025", "F237-1954-1975")
+    ]),
+    "overlap"
+  )
+  # Admitting overlap polities leaves partition land areas untouched.
+  part_after <- dplyr::filter(
+    with_overlap,
+    .data$support_role == "partition",
+    .data$start_year <= 2015L,
+    .data$end_year > 2015L
+  )
+  part_before <- dplyr::filter(
+    part_only,
+    .data$start_year <= 2015L,
+    .data$end_year > 2015L
+  )
+  testthat::expect_equal(
+    sum(part_after$land_area_ha),
+    sum(part_before$land_area_ha),
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("world overlap_layer covers every crosswalk reporting area without year gaps (#1317)", {
+  testthat::skip_if_not_installed("sf")
+
+  prepared <- whep:::.pcs_prepare_polities(
+    whep::polities,
+    aggregates = "overlap_layer",
+    exclude_subnational = TRUE
+  )
+  usable <- prepared[
+    prepared$coverage_status %in% c("has_geometry", "s2_repaired"),
+  ]
+  usable_df <- sf::st_drop_geometry(usable)
+
+  xw <- tibble::as_tibble(whep::polity_area_crosswalk)
+  xw_mapped <- dplyr::filter(
+    xw,
+    !is.na(.data$area_code),
+    !is.na(.data$polity_code)
+  )
+  # Every crosswalk polity (including aggregates F237/F249 and the 10 reporting-
+  # area subnationals such as MAR-XESH, IDN-XTL, ISR-RA, PAK-WP) is emitted.
+  missing_polities <- setdiff(
+    unique(xw_mapped$polity_code),
+    unique(usable_df$polity_code)
+  )
+  testthat::expect_identical(missing_polities, character())
+
+  # No non-crosswalk subnational polity leaks into the world support.
+  pol_attrs <- sf::st_drop_geometry(whep::polities)
+  sub_emitted <- usable_df$polity_code[
+    usable_df$polity_code %in%
+      pol_attrs$polity_code[pol_attrs$polity_type %in% "subnational"]
+  ]
+  testthat::expect_true(all(sub_emitted %in% xw_mapped$polity_code))
+  testthat::expect_true(all(
+    usable_df$support_role[usable_df$polity_code %in% sub_emitted] == "overlap"
+  ))
+
+  # Invariant from whep#1317: for every reporting area_code in the crosswalk,
+  # the union of its prepared polities' [start_year, end_year) intervals must
+  # have zero gaps between its first and last crosswalk year.
+  spans <- usable_df |>
+    dplyr::summarise(
+      start_year = min(as.integer(.data$start_year)),
+      end_year = max(as.integer(.data$end_year)),
+      .by = "polity_code"
+    )
+  joined <- dplyr::inner_join(xw_mapped, spans, by = "polity_code")
+  gapped_areas <- integer()
+  for (ac in sort(unique(xw_mapped$area_code))) {
+    xw_ac <- xw_mapped[xw_mapped$area_code == ac, , drop = FALSE]
+    lo <- min(as.integer(xw_ac$polity_start_year), na.rm = TRUE)
+    hi <- max(as.integer(xw_ac$polity_end_year), na.rm = TRUE)
+    if (!is.finite(lo) || !is.finite(hi) || lo >= hi) {
+      next
+    }
+    sub <- joined[joined$area_code == ac, , drop = FALSE]
+    yrs <- seq.int(lo, hi - 1L)
+    covered <- vapply(
+      yrs,
+      function(y) any(sub$start_year <= y & sub$end_year > y),
+      logical(1)
+    )
+    if (!all(covered)) {
+      gapped_areas <- c(gapped_areas, ac)
+    }
+  }
+  testthat::expect_identical(gapped_areas, integer())
 })

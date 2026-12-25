@@ -12,7 +12,7 @@ calculate_cohorts_systems(
 }
 \arguments{
 \item{data}{Dataframe with \code{species}, \code{heads}, and
-optionally \code{iso3} or \code{region}.}
+optionally \code{polity_code}, \code{iso3}, or \code{region}.}
 
 \item{system_shares}{Optional dataframe with \code{species_gen},
 \code{system}, \code{system_share} columns. If \code{NULL}, a herd whose commodity names

@@ -8,33 +8,36 @@
 
 # One first-year residue row of the `get_primary_residues()` schema.
 .rb_residue <- function(
-  area = 203L,
+  polity = "ESP-1800-2025",
   crop = 2511L,
   residue = 2105L,
   value = 1000,
   method = "pin",
-  polity_area = area
+  polity_area = NULL
 ) {
-  tibble::tibble(
-    year = 1961,
-    area_code = area,
-    polity_area_code = polity_area,
+  out <- tibble::tibble(
+    year = 1961L,
+    polity_code = polity,
     item_cbs_code_crop = crop,
     item_cbs_code_residue = residue,
     value = value,
     value_dm = 0.9 * value,
     method_residue = method
   )
+  if (!is.null(polity_area)) {
+    out$polity_area_code <- polity_area
+  }
+  out
 }
 
 # Spain's wheat (FAOSTAT item 15): production 50, 80 and 100 t and harvested
 # area 40, 50 and 50 ha over 1959-1961, so the two bases grow differently.
-.rb_primary <- function(area = 203L, years = 1959:1961) {
+.rb_primary <- function(polity = "ESP-1800-2025", years = 1959:1961) {
   n <- length(years)
   dplyr::bind_rows(
     tibble::tibble(
       year = years,
-      area_code = area,
+      polity_code = polity,
       item_prod_code = 15L,
       item_cbs_code = 2511L,
       unit = "tonnes",
@@ -42,7 +45,7 @@
     ),
     tibble::tibble(
       year = years,
-      area_code = area,
+      polity_code = polity,
       item_prod_code = 15L,
       item_cbs_code = 2511L,
       unit = "ha",
@@ -93,17 +96,17 @@ testthat::test_that("own_method grows cereal residue along its estimator", {
     1959:1961,
     method = "own_method"
   )
+  pr <- whep::polity_regions
+  esp_hanpp <- pr$region_hanpp[match("ESP-1800-2025", pr$polity_code)]
   crops <- .rb_primary() |>
     tidyr::pivot_wider(names_from = "unit", values_from = "value") |>
     dplyr::transmute(
       year,
-      area_code,
+      polity_code,
       item_prod_code = "15",
       production_t = tonnes,
       area_ha = ha,
-      region_hanpp = whep::regions_full$region_HANPP[
-        whep::regions_full$code %in% 203L
-      ][[1]]
+      region_hanpp = esp_hanpp
     )
   est <- whep::calculate_crop_residues(crops, method = "ipcc")$residue_dm_t
 
@@ -172,28 +175,33 @@ testthat::test_that("nothing is back-cast when the build starts at the pin", {
   testthat::expect_identical(nrow(out), 0L)
 })
 
-testthat::test_that("a code production lacks is read through its bucket", {
-  # The pin books Sudan on 276 from 1961; production carries the former
-  # Sudan, 206, which 276 resolves to.
+testthat::test_that("a code production lacks is read through its fallback polity", {
+  # Sudan (276 -> SDN-2011-2025) resolves through former Sudan (206 ->
+  # SUD-1956-2011) when production only carries the predecessor polity.
+  sud_206 <- whep:::.ensure_polity_key(tibble::tibble(
+    year = 1961L,
+    area_code = 206L
+  ))$polity_code
   out <- whep:::.backcast_crop_residues(
-    .rb_residue(area = 276L, polity_area = 206L),
-    .rb_primary(area = 206L),
+    .rb_residue(polity = "SDN-2011-2025", polity_area = 206L),
+    .rb_primary(polity = sud_206),
     1959:1961,
     method = "production_ratio"
   )
 
   testthat::expect_equal(.rb_value(out, 1959), 500)
-  testthat::expect_equal(unique(out$area_code), 276L)
+  testthat::expect_equal(unique(out$polity_code), "SDN-2011-2025")
+  testthat::expect_false("area_code" %in% names(out))
 })
 
 testthat::test_that("Rest of World grows along its members' crops", {
-  members <- whep:::.rest_of_world_member_codes()
+  members <- whep:::.row_member_polities()
   primary <- dplyr::bind_rows(
-    .rb_primary(area = members[[1]]),
-    .rb_primary(area = members[[2]]) |>
+    .rb_primary(polity = members[[1]]),
+    .rb_primary(polity = members[[2]]) |>
       dplyr::mutate(value = 3 * .data$value)
   )
-  row <- .rb_residue(area = 999L, polity_area = 999L)
+  row <- .rb_residue(polity = "ROW-1850-2025")
 
   summed <- whep:::.backcast_crop_residues(
     row,
@@ -250,7 +258,7 @@ testthat::test_that("the back-cast reaches the CBS as a closed balance", {
   tibble::tibble(
     year = 1961L,
     area = "Spain",
-    area_code = 203L,
+    polity_code = "ESP-1800-2025",
     item_cbs = "Straw",
     item_cbs_code = 2105L,
     element = c("production", "feed", "other_uses"),
@@ -263,20 +271,19 @@ testthat::test_that("the back-cast reaches the CBS as a closed balance", {
   list(
     primary_cbs_area = tibble::tibble(
       year = integer(),
-      area_code = integer(),
+      polity_code = character(),
       item_cbs = character(),
       item_cbs_code = integer(),
       area_ha = numeric()
     ),
     gdp_pop = tibble::tibble(
       year = 1959:1961,
-      area = "Spain",
-      area_code = "ESP",
+      polity_code = "ESP-1800-2025",
       pop = c(10, 11, 12)
     ),
     land_areas_wide = tibble::tibble(
       year = 1959:1961,
-      area_code = 203L,
+      polity_code = "ESP-1800-2025",
       Cropland = 1,
       Pasture = 0,
       agriland = c(8, 9, 10)
@@ -289,7 +296,7 @@ testthat::test_that("the back-cast reaches the CBS as a closed balance", {
   tibble::tibble(
     year = rep(1959:1960, each = 3),
     area = "Spain",
-    area_code = 203L,
+    polity_code = "ESP-1800-2025",
     item_cbs = "Straw",
     item_cbs_code = 2105L,
     element = rep(c("production", "feed", "other_uses"), 2),
@@ -344,7 +351,10 @@ testthat::test_that("residue without a back-cast keeps the destiny fill", {
 
 testthat::test_that("build_commodity_balances() validates residue_backcast", {
   testthat::expect_error(
-    whep::build_commodity_balances(residue_backcast = "nope", example = TRUE),
+    whep::build_commodity_balances(
+      options = whep::cbs_options(residue_backcast = "nope"),
+      example = TRUE
+    ),
     class = "rlang_error"
   )
 })

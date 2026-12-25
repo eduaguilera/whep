@@ -125,3 +125,70 @@ testthat::test_that("build_n_boundary_percapita aborts on a missing column", {
     "n_percapita_kg"
   )
 })
+
+testthat::test_that("build_n_boundary_percapita runs natively on polity_code with exact parity", {
+  npc_area <- tibble::tribble(
+    ~year, ~area_code, ~n_percapita_kg,
+    2000L, 10L, 5,
+    2000L, 20L, 15,
+    2000L, 203L, 500
+  )
+  nour_area <- tibble::tribble(
+    ~year, ~area_code, ~value_norm, ~population,
+    2000L, 10L, 0.8, 3e9,
+    2000L, 20L, 1.5, 2e9,
+    2000L, 203L, 2.4, 1e9
+  )
+  pop_area <- dplyr::bind_rows(
+    dplyr::select(nour_area, "year", "area_code", "population"),
+    tibble::tibble(year = 2000L, area_code = 99L, population = 4e9)
+  )
+  code_map <- c(
+    "10" = "AUS-1901-2025",
+    "20" = "BWA-1966-2025",
+    "203" = "ESP-1800-2025",
+    "99" = "ISL-1800-2025"
+  )
+  to_pol <- function(df) {
+    df |>
+      dplyr::mutate(
+        polity_code = unname(code_map[as.character(.data$area_code)])
+      ) |>
+      dplyr::select(-"area_code")
+  }
+
+  out_legacy <- whep::build_n_boundary_percapita(
+    npc_area,
+    nour_area,
+    population = pop_area
+  )
+  out_pol <- whep::build_n_boundary_percapita(
+    to_pol(npc_area),
+    to_pol(nour_area),
+    population = to_pol(pop_area)
+  )
+
+  testthat::expect_named(
+    out_pol,
+    c("year", "polity_code", "nourish_norm", "boundary_norm", "population")
+  )
+  testthat::expect_false("area_code" %in% names(out_pol))
+  testthat::expect_equal(
+    out_pol$polity_code,
+    unname(code_map[as.character(out_legacy$area_code)])
+  )
+  testthat::expect_equal(
+    out_pol[c("nourish_norm", "boundary_norm", "population")],
+    out_legacy[c("nourish_norm", "boundary_norm", "population")],
+    tolerance = 1e-12
+  )
+
+  # Missing territorial key aborts cleanly
+  testthat::expect_error(
+    whep::build_n_boundary_percapita(
+      dplyr::select(to_pol(npc_area), -"polity_code"),
+      to_pol(nour_area)
+    ),
+    class = "whep_missing_polity_key"
+  )
+})

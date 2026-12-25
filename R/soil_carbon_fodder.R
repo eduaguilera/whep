@@ -74,11 +74,11 @@
 # overrides the pin by rebuilding the same layer from those rasters; a set but
 # wrong path aborts rather than falling back to the pin, and nothing here falls
 # back to uniform reallocation.
-.sci_read_fodder_patterns <- function(
-  monfreda_dir = Sys.getenv("WHEP_MONFREDA_DIR")
-) {
+.sci_read_fodder_patterns <- function(monfreda_dir = NULL) {
   .sci_combine_crop_patterns(
-    .sci_fodder_fractions(monfreda_dir),
+    .sci_fodder_fractions(
+      .resolve_whep_path(monfreda_dir, "WHEP_MONFREDA_DIR", required = FALSE)
+    ),
     whep_read_file("spatialize-gridded-cropland")
   )
 }
@@ -186,14 +186,7 @@
     )
 }
 
-# Add the fodder layer's cell weights for the polity-crops the crop-pattern
-# weights do not already place. A crop that the crop pattern carries keeps its
-# own cells: the fodder layer only fills the hole, it never overrides a layer.
-#
-# An empty or all-zero layer is refused, not passed through: it would leave
-# every fodder crop on the uniform rule while the rows say "fodder_pattern",
-# and the carbon totals would reconcile either way.
-.sci_add_fodder_weights <- function(weights, country_grid, fodder_patterns) {
+.sci_fodder_grid_weights <- function(country_grid, fodder_patterns) {
   if (is.null(fodder_patterns) || nrow(fodder_patterns) == 0) {
     cli::cli_abort(
       c(
@@ -207,22 +200,94 @@
     )
   }
   check_inputs_supplied(fodder_patterns, "crop_area_ha")
-  fodder <- .sci_grid_weights(country_grid, fodder_patterns) |>
-    dplyr::anti_join(
-      dplyr::distinct(weights, .data$area_code, .data$item_prod_code),
-      by = c("area_code", "item_prod_code")
-    )
-  dplyr::bind_rows(weights, fodder)
+  # Legacy `area_code` branch retained solely for unmigrated crop_allocation.R.
+  if (
+    rlang::has_name(country_grid, "area_code") &&
+      !rlang::has_name(country_grid, "polity_code")
+  ) {
+    return(.sci_grid_weights(country_grid, fodder_patterns))
+  }
+  .sci_fodder_polity_weights(country_grid, fodder_patterns)
 }
 
-# The polity-crops only the fodder layer places: those in the weights with the
-# fodder layer added that the crop weights alone do not carry.
-.sci_fodder_added <- function(weights, fodder_weights) {
-  dplyr::anti_join(
-    dplyr::distinct(fodder_weights, .data$area_code, .data$item_prod_code),
-    dplyr::distinct(weights, .data$area_code, .data$item_prod_code),
-    by = c("area_code", "item_prod_code")
+.sci_fodder_polity_weights <- function(country_grid, fodder_patterns) {
+  grid <- .normalize_carbon_support(country_grid) |>
+    dplyr::mutate(lon = round(.data$lon, 2), lat = round(.data$lat, 2))
+  group_cols <- c("polity_code", "item_prod_code")
+  fodder_patterns |>
+    dplyr::mutate(
+      lon = round(.data$lon, 2),
+      lat = round(.data$lat, 2),
+      item_prod_code = as.character(.data$item_prod_code)
+    ) |>
+    dplyr::inner_join(
+      grid,
+      by = c("lon", "lat"),
+      relationship = "many-to-many"
+    ) |>
+    dplyr::transmute(
+      lon = .data$lon,
+      lat = .data$lat,
+      polity_code = .data$polity_code,
+      item_prod_code = .data$item_prod_code,
+      crop_area_ha = .data$crop_area_ha * .data$cell_area_frac
+    ) |>
+    dplyr::filter(
+      is.finite(.data$crop_area_ha),
+      .data$crop_area_ha > 0
+    ) |>
+    dplyr::mutate(
+      area_weight = .data$crop_area_ha / sum(.data$crop_area_ha),
+      .by = dplyr::all_of(group_cols)
+    )
+}
+
+# Add the fodder layer's cell weights for the polity-crops the crop-pattern
+# weights do not already place. A crop that the crop pattern carries keeps its
+# own cells: the fodder layer only fills the hole, it never overrides a layer.
+#
+# An empty or all-zero layer is refused, not passed through: it would leave
+# every fodder crop on the uniform rule while the rows say "fodder_pattern",
+# and the carbon totals would reconcile either way.
+.sci_fodder_merge <- function(
+  weights,
+  country_grid,
+  fodder_patterns,
+  fodder_grid = NULL
+) {
+  fodder_base <- fodder_grid %||%
+    .sci_fodder_grid_weights(country_grid, fodder_patterns)
+  geo_col <- if (
+    rlang::has_name(weights, "area_code") &&
+      !rlang::has_name(weights, "polity_code") &&
+      rlang::has_name(fodder_base, "area_code")
+  ) {
+    "area_code"
+  } else {
+    "polity_code"
+  }
+  w_keys <- unique(paste0(weights[[geo_col]], "\r", weights$item_prod_code))
+  f_keys <- paste0(fodder_base[[geo_col]], "\r", fodder_base$item_prod_code)
+  keep <- !(f_keys %in% w_keys)
+  if (!any(keep)) {
+    empty_added <- tibble::tibble(item_prod_code = weights$item_prod_code[0L])
+    empty_added[[geo_col]] <- weights[[geo_col]][0L]
+    empty_added <- dplyr::relocate(empty_added, dplyr::all_of(geo_col))
+    return(list(weights = weights, added = empty_added))
+  }
+  f_kept <- fodder_base[keep, , drop = FALSE]
+  added <- f_kept[
+    !duplicated(f_keys[keep]),
+    c(geo_col, "item_prod_code"),
+    drop = FALSE
+  ]
+  out <- data.table::rbindlist(
+    list(weights, f_kept),
+    use.names = TRUE,
+    fill = TRUE
   )
+  data.table::setDF(out)
+  list(weights = tibble::as_tibble(out), added = added)
 }
 
 # One year's components that the fodder layer placed. Taken per year, because
@@ -232,7 +297,7 @@
   if (is.null(added)) {
     return(NULL)
   }
-  dplyr::semi_join(chunk, added, by = c("area_code", "item_prod_code"))
+  dplyr::semi_join(chunk, added, by = c("polity_code", "item_prod_code"))
 }
 
 # Report the carbon the fodder layer placed, so the move from uniform

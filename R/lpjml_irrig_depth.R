@@ -371,12 +371,12 @@
 # depth, so it leaves here, counted.
 .lid_check_areas <- function(areas) {
   .check_columns(areas, .lid_area_cols(), "regime_areas")
-  key <- c("lon", "lat", "area_code", "item_prod_code", "year")
+  key <- c("lon", "lat", "polity_code", "item_prod_code", "year")
   out <- tibble::as_tibble(areas) |>
     dplyr::transmute(
       lon = round(as.numeric(.data$lon), 2),
       lat = round(as.numeric(.data$lat), 2),
-      area_code = as.integer(.data$area_code),
+      polity_code = as.character(.data$polity_code),
       item_prod_code = .as_integer_quiet(.data$item_prod_code),
       year = as.integer(.data$year),
       rainfed_ha = as.numeric(.data$rainfed_ha),
@@ -401,7 +401,7 @@
   c(
     "lon",
     "lat",
-    "area_code",
+    "polity_code",
     "item_prod_code",
     "year",
     "rainfed_ha",
@@ -413,9 +413,11 @@
 # hectare is not an area: the regime areas are both the rows and the weights,
 # so neither is repaired here.
 .lid_check_area_values <- function(areas) {
+  blank_pol <- !is.na(areas$polity_code) & !nzchar(trimws(areas$polity_code))
   bad <- !stats::complete.cases(areas) |
     areas$rainfed_ha < 0 |
-    areas$irrigated_ha < 0
+    areas$irrigated_ha < 0 |
+    blank_pol
   bad <- bad %in% TRUE
   if (any(bad)) {
     cols <- .lid_area_cols()
@@ -502,7 +504,7 @@
 .lid_cbs_depth <- function(items) {
   .lid_check_weights(items)
   key <- intersect(
-    c("lon", "lat", "area_code", "item_cbs_code", "year"),
+    c("lon", "lat", "polity_code", "item_cbs_code", "year"),
     names(items)
   )
   items |>
@@ -553,7 +555,7 @@
 # carrying the depth; a rainfed row where its rainfed hectares are, carrying 0
 # by definition of the regime.
 .lid_regime_rows <- function(cbs, areas, vintage) {
-  key <- c("lon", "lat", "area_code", "item_cbs_code", "year")
+  key <- c("lon", "lat", "polity_code", "item_cbs_code", "year")
   keys <- .lid_regime_keys(areas)
   irrigated <- keys |>
     dplyr::filter(.data$water_regime == "irrigated") |>
@@ -579,7 +581,7 @@
 # The rows of the regime areas at the balance item grain: per cell, polity,
 # balance item and year, one row per regime with positive hectares.
 .lid_regime_keys <- function(areas) {
-  key <- c("lon", "lat", "area_code", "item_cbs_code", "year")
+  key <- c("lon", "lat", "polity_code", "item_cbs_code", "year")
   areas |>
     dplyr::summarise(
       irrigated = sum(.data$irrigated_ha),
@@ -726,7 +728,10 @@
 # A run that is named but too old still aborts: it is never swapped for the
 # pin.
 .lid_run_dir_or_pin <- function(run_dir) {
-  if (is.null(run_dir) && !.has_path(Sys.getenv("WHEP_LPJML_RUN_DIR"))) {
+  if (
+    is.null(run_dir) &&
+      is.null(.resolve_whep_path(NULL, "WHEP_LPJML_RUN_DIR", required = FALSE))
+  ) {
     return(NULL)
   }
   .lid_resolve_run_dir(run_dir)
@@ -736,17 +741,13 @@
 # the other LPJmL readers detect a missing output: by the file. The defective
 # 2026-08-27 cube that does exist is refused on read, by its single band.
 .lid_resolve_run_dir <- function(run_dir) {
-  resolved <- run_dir %||% Sys.getenv("WHEP_LPJML_RUN_DIR")
-  if (!.has_path(resolved)) {
-    cli::cli_abort(
-      c(
-        "No LPJmL run to derive the irrigation depth from.",
-        i = "Pass {.arg run_dir} or set {.envvar WHEP_LPJML_RUN_DIR} to a
-             finished LPJmL run's output directory."
-      ),
-      class = "whep_lpjml_irrig_depth_no_run"
-    )
-  }
+  resolved <- .resolve_whep_path(
+    run_dir,
+    "WHEP_LPJML_RUN_DIR",
+    label = "LPJmL run to derive the irrigation depth from",
+    arg = "run_dir",
+    class = "whep_lpjml_irrig_depth_no_run"
+  )
   if (!file.exists(file.path(resolved, "cft_airrig_month.nc"))) {
     cli::cli_abort(
       c(

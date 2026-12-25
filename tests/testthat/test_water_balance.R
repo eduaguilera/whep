@@ -2,9 +2,9 @@
 # collection, which on these few-cell fixtures costs more than the build itself
 # and changes no value (whep#1349). The guard test below checks that the
 # package still collects once per build.
-.socd_real_collect_garbage <- whep:::.socd_collect_garbage
+.socd_real_collect_garbage <- whep:::.collect_garbage
 testthat::local_mocked_bindings(
-  .socd_collect_garbage = function() invisible(NULL),
+  .collect_garbage = function() invisible(NULL),
   .package = "whep"
 )
 
@@ -41,6 +41,7 @@ testthat::local_mocked_bindings(
 }
 
 testthat::test_that("build_water_balance closes the water budget exactly", {
+  testthat::skip_if_not_installed("pointblank")
   wb <- whep::build_water_balance(example = TRUE)
 
   resid <- wb$water_input_mm -
@@ -52,7 +53,7 @@ testthat::test_that("build_water_balance closes the water budget exactly", {
     c(
       "lon",
       "lat",
-      "area_code",
+      "polity_code",
       "year",
       "drainage_mm",
       "aet_mm",
@@ -85,6 +86,7 @@ testthat::test_that("residual drainage still closes the 4-term budget", {
 })
 
 testthat::test_that("example exposes footprint columns and prec+irrig split", {
+  testthat::skip_if_not_installed("pointblank")
   wb <- whep::build_water_balance(example = TRUE)
 
   pointblank::expect_col_exists(
@@ -103,13 +105,14 @@ testthat::test_that("example exposes footprint columns and prec+irrig split", {
 })
 
 testthat::test_that("get_soc_climate_drivers returns monthly climate drivers", {
+  testthat::skip_if_not_installed("pointblank")
   drv <- whep::get_soc_climate_drivers(example = TRUE)
   pointblank::expect_col_exists(
     drv,
     c(
       "lon",
       "lat",
-      "area_code",
+      "polity_code",
       "year",
       "month",
       "temp_c",
@@ -160,6 +163,7 @@ testthat::test_that("get_soc_climate_drivers returns monthly climate drivers", {
 }
 
 testthat::test_that("get_soc_climate_drivers wires CRU temp + prec+irrig-PET", {
+  testthat::skip_if_not_installed("pointblank")
   drv <- .wb_shared("get_soc_climate_drivers", data = .socd_synthetic())
   pointblank::expect_col_exists(
     drv,
@@ -269,6 +273,7 @@ testthat::test_that("SOC drivers feed a plausible HSOC modifier", {
 })
 
 testthat::test_that("SOC drivers emit the Century and AMG climate columns", {
+  testthat::skip_if_not_installed("pointblank")
   drv <- .wb_shared("get_soc_climate_drivers", data = .socd_synthetic())
   pointblank::expect_col_exists(
     drv,
@@ -310,6 +315,7 @@ testthat::test_that("SOC drivers drive non-neutral Century and AMG modifiers", {
 })
 
 testthat::test_that("SOC drivers emit the ICBM moisture columns", {
+  testthat::skip_if_not_installed("pointblank")
   drv <- .wb_shared("get_soc_climate_drivers", data = .socd_synthetic())
   pointblank::expect_col_exists(
     drv,
@@ -416,15 +422,16 @@ testthat::test_that("get_soc_climate_drivers reads real CRU for a few cells", {
   testthat::expect_true(all(pet_sel$value >= 0 & pet_sel$value < 20))
 })
 
-testthat::test_that("polity resolution aggregates by year and area_code", {
+testthat::test_that("polity resolution aggregates by year and polity_code", {
+  testthat::skip_if_not_installed("pointblank")
   grid <- whep::build_water_balance(resolution = "grid", example = TRUE)
   pol <- whep::build_water_balance(resolution = "polity", example = TRUE)
 
-  pointblank::expect_col_exists(pol, c("year", "area_code"))
+  pointblank::expect_col_exists(pol, c("year", "polity_code"))
   testthat::expect_false(rlang::has_name(pol, "lon"))
   testthat::expect_equal(
     nrow(pol),
-    nrow(dplyr::distinct(grid, year, area_code))
+    nrow(dplyr::distinct(grid, year, polity_code))
   )
 })
 
@@ -468,6 +475,7 @@ testthat::test_that("residual drainage refuses total_minus_seepage runoff", {
 # plus irrigation equals AET plus runoff plus seepage plus the storage change.
 # .wb_synthetic_monthly() lives in helper_water_balance.R.
 testthat::test_that("real-path 4-term budget closes within 1% (runoff included)", {
+  testthat::skip_if_not_installed("pointblank")
   syn <- .wb_synthetic_monthly()
   wb <- suppressWarnings(
     whep::build_water_balance(data = syn$inputs, example = FALSE)
@@ -622,6 +630,7 @@ testthat::test_that("real-path rejects an invalid drainage method", {
 })
 
 testthat::test_that("real-path exposes prec/irrig split and footprint cols", {
+  testthat::skip_if_not_installed("pointblank")
   syn <- .wb_synthetic_monthly()
   wb <- suppressWarnings(
     whep::build_water_balance(data = syn$inputs, example = FALSE)
@@ -747,6 +756,7 @@ testthat::test_that("an unknown or unnameable band aborts", {
 })
 
 testthat::test_that("polity resolution carries the new footprint columns", {
+  testthat::skip_if_not_installed("pointblank")
   pol <- whep::build_water_balance(resolution = "polity", example = TRUE)
   pointblank::expect_col_exists(
     pol,
@@ -1003,17 +1013,13 @@ testthat::test_that(".wb_attach_polity drops unsimulated cells and warns (#381)"
   testthat::expect_true(all(is.finite(out$drainage_mm)))
 })
 
-testthat::test_that("regions.csv carries the iso3c->area_code crosswalk (#381 guard)", {
+testthat::test_that("polity_area_crosswalk carries the iso3c->area_code crosswalk (#381 guard)", {
   # inst/scripts/prepare_spatialize_all.R maps iso3c -> area_code via
-  # inst/extdata/regions.csv for both the country grid and the cell x polity
-  # crosswalk. Guard the columns it needs so a future schema drift (like the
-  # polities restructure that removed area_code, which silently broke both
-  # rasterisation sections) fails loudly here instead.
-  path <- system.file("extdata", "regions.csv", package = "whep")
-  testthat::expect_true(nzchar(path))
-  regions <- utils::read.csv(path, stringsAsFactors = FALSE)
-  testthat::expect_true(all(c("iso3c", "area_code") %in% names(regions)))
-  testthat::expect_true(any(!is.na(regions$area_code)))
+  # whep::polity_area_crosswalk for both the country grid and the cell x polity
+  # crosswalk. Guard the columns it needs so a future schema drift fails loudly.
+  cw <- whep::polity_area_crosswalk
+  testthat::expect_true(all(c("area_iso3c", "area_code") %in% names(cw)))
+  testthat::expect_true(any(!is.na(cw$area_code) & !is.na(cw$area_iso3c)))
 })
 
 # ---- The LPJmL hydrology pin seam ------------------------------------------
@@ -1155,6 +1161,7 @@ testthat::test_that("the validity warning names the count and the codes", {
 })
 
 testthat::test_that("flag marks exactly the out-of-span rows", {
+  testthat::skip_if_not_installed("pointblank")
   testthat::expect_warning(
     wb <- .wb_validity_call(resolution = "polity", polity_validity = "flag"),
     "kept and flagged"
@@ -1756,6 +1763,65 @@ testthat::test_that("a mid-year swc hole is not a gap for the boundary term", {
   )
 })
 
+testthat::test_that("absent January and December in swc abort and drop", {
+  # Dropping BOTH boundary months removes the cell-year-layer from a naive
+  # `month %in% c(1L, 12L)` filter; without checking whether groups vanished,
+  # .wb_swc_column_state() silently takes February and November instead.
+  syn <- .wb_synthetic_monthly()
+  cells <- dplyr::distinct(syn$inputs$swc, lon, lat)
+  no_bounds <- syn$inputs
+  no_bounds$swc <- dplyr::filter(
+    no_bounds$swc,
+    !(lon == cells$lon[[1L]] & month %in% c(1L, 12L))
+  )
+
+  full <- suppressWarnings(whep::build_water_balance(data = syn$inputs))
+  moved <- suppressWarnings(whep::build_water_balance(
+    method = list(partial_year = "warn"),
+    data = no_bounds
+  ))
+  expect_lattice_guard(
+    well_formed = {
+      !anyNA(moved$soil_water_change_mm) &&
+        !isTRUE(all.equal(
+          moved$soil_water_change_mm[moved$lon == cells$lon[[1L]]],
+          full$soil_water_change_mm[full$lon == cells$lon[[1L]]]
+        ))
+    },
+    guard = suppressWarnings(whep::build_water_balance(data = no_bounds))
+  )
+
+  cnd <- .lattice_cnd(
+    suppressWarnings(whep::build_water_balance(data = no_bounds))
+  )
+  testthat::expect_s3_class(cnd, "whep_incomplete_lattice")
+  testthat::expect_setequal(cnd$missing$month, c(1L, 12L))
+  testthat::expect_identical(unique(cnd$missing$lon), cells$lon[[1L]])
+
+  dropped <- suppressWarnings(suppressMessages(whep::build_water_balance(
+    method = list(partial_year = "drop"),
+    data = no_bounds
+  )))
+  testthat::expect_equal(nrow(dropped), 1L)
+  testthat::expect_equal(dropped$lon, cells$lon[[2L]])
+  testthat::expect_equal(
+    dropped$soil_water_change_mm,
+    full$soil_water_change_mm[full$lon == cells$lon[[2L]]]
+  )
+})
+
+testthat::test_that("complete swc stays on the Stage-1 count fast path", {
+  syn <- .wb_synthetic_monthly()
+  testthat::local_mocked_bindings(
+    .lattice_distinct_keys = function(...) {
+      cli::cli_abort("the enumerating path was reached")
+    }
+  )
+  testthat::expect_no_error(
+    whep:::.wb_check_swc_boundary(syn$inputs$swc, "abort")
+  )
+})
+
 testthat::test_that("drop excludes the short cell-years and stamps itself", {
   syn <- .wb_synthetic_monthly()
   cells <- dplyr::distinct(syn$inputs$prec, lon, lat)
@@ -2017,7 +2083,7 @@ testthat::test_that("a SOC driver build still collects garbage once", {
   # still makes it, once per build, after the pin is released.
   calls <- 0L
   testthat::local_mocked_bindings(
-    .socd_collect_garbage = function() {
+    .collect_garbage = function() {
       calls <<- calls + 1L
       invisible(NULL)
     },
@@ -2049,4 +2115,299 @@ testthat::test_that("a shared build replays what a fresh build raises", {
   testthat::expect_identical(shared, fresh)
   testthat::expect_identical(replayed, fresh_warnings)
   testthat::expect_length(fresh_warnings, 1L)
+})
+
+testthat::test_that("build_water_balance runs natively on polity_code and conserves budget", {
+  inputs_area <- .wb_two_cell_diff_depths()
+  inputs_area$irrig <- dplyr::mutate(inputs_area$irrig, value = 10)
+  inputs_area$seepage <- dplyr::mutate(
+    inputs_area$seepage,
+    value = dplyr::if_else(.data$lon > 0, 200 / 12, 600 / 12)
+  )
+  inputs_area$runoff <- dplyr::mutate(
+    inputs_area$runoff,
+    value = dplyr::if_else(.data$lon > 0, 320 / 12, 720 / 12)
+  )
+  inputs_area$cell_polity$area_code <- c(11L, 203L)
+  wb_method <- list(blue_green = "irrig_share")
+  area_grid <- whep::build_water_balance(
+    data = inputs_area,
+    method = wb_method,
+    resolution = "grid"
+  )
+  area_pol <- whep::build_water_balance(
+    data = inputs_area,
+    method = wb_method,
+    resolution = "polity"
+  )
+
+  # Pure polity_code crosswalk (zero area_code column)
+  code_map <- c("11" = "AUT-1919-2025", "203" = "ESP-1978-2025")
+  pol_inputs <- inputs_area
+  pol_inputs$cell_polity <- pol_inputs$cell_polity |>
+    dplyr::mutate(
+      polity_code = unname(code_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::select(-"area_code")
+  testthat::expect_false("area_code" %in% names(pol_inputs$cell_polity))
+
+  pol_grid <- whep::build_water_balance(
+    data = pol_inputs,
+    method = wb_method,
+    resolution = "grid"
+  )
+  pol_agg <- whep::build_water_balance(
+    data = pol_inputs,
+    method = wb_method,
+    resolution = "polity",
+    polity_validity = "flag"
+  )
+
+  testthat::expect_true("polity_code" %in% names(pol_grid))
+  testthat::expect_false("area_code" %in% names(pol_grid))
+  testthat::expect_true("polity_code" %in% names(pol_agg))
+  testthat::expect_false("area_code" %in% names(pol_agg))
+  testthat::expect_true("reporting_polity_out_of_span" %in% names(pol_agg))
+  testthat::expect_false(any(pol_agg$reporting_polity_out_of_span))
+
+  # Water budget conservation: water_input == aet + drainage + runoff + dS
+  for (res in list(pol_grid, pol_agg)) {
+    testthat::expect_equal(
+      res$water_input_mm,
+      res$aet_mm + res$drainage_mm + res$runoff_mm + res$soil_water_change_mm,
+      tolerance = 1e-10
+    )
+    testthat::expect_equal(
+      res$aet_mm,
+      res$aet_blue_mm + res$aet_green_mm,
+      tolerance = 1e-10
+    )
+  }
+
+  # Exact numeric parity with area_code-keyed runs
+  num_cols <- c(
+    "water_input_mm",
+    "prec_mm",
+    "irrig_mm",
+    "aet_mm",
+    "aet_blue_mm",
+    "aet_green_mm",
+    "drainage_mm",
+    "runoff_mm",
+    "soil_water_change_mm"
+  )
+  area_pol_cmp <- area_pol |>
+    dplyr::mutate(
+      polity_code = unname(code_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::arrange(.data$year, .data$polity_code)
+  pol_agg_cmp <- dplyr::arrange(pol_agg, .data$year, .data$polity_code)
+  testthat::expect_equal(
+    pol_agg_cmp[num_cols],
+    area_pol_cmp[num_cols],
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("get_soc_climate_drivers runs natively on polity_code without area_code", {
+  syn <- .socd_synthetic()
+  code_map <- c("11" = "AUT-1919-2025", "203" = "ESP-1978-2025")
+  area_out <- whep::get_soc_climate_drivers(data = syn)
+  pol_data <- syn
+  pol_data$cell_polity <- pol_data$cell_polity |>
+    dplyr::mutate(
+      polity_code = unname(code_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::select(-"area_code")
+  pol_out <- whep::get_soc_climate_drivers(data = pol_data)
+
+  testthat::expect_true("polity_code" %in% names(pol_out))
+  testthat::expect_false("area_code" %in% names(pol_out))
+  testthat::expect_equal(nrow(pol_out), nrow(area_out))
+  testthat::expect_equal(pol_out$temp_c, area_out$temp_c)
+  testthat::expect_equal(pol_out$theta, area_out$theta)
+  testthat::expect_equal(pol_out$water_balance_mm, area_out$water_balance_mm)
+})
+
+testthat::test_that("water balance and SOC drivers promote reporting_polity_code at Boundary 1", {
+  syn <- .socd_synthetic()
+  code_map <- c("11" = "AUT-1919-2025", "203" = "ESP-1800-2025")
+  pol_data <- syn
+  pol_data$cell_polity <- pol_data$cell_polity |>
+    dplyr::mutate(
+      polity_code = unname(code_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::select(-"area_code")
+  rep_data <- pol_data
+  rep_data$cell_polity <- dplyr::rename(
+    pol_data$cell_polity,
+    reporting_polity_code = "polity_code"
+  )
+
+  out_pol <- whep::get_soc_climate_drivers(data = pol_data)
+  out_rep <- whep::get_soc_climate_drivers(data = rep_data)
+  testthat::expect_false("area_code" %in% names(out_rep))
+  testthat::expect_identical(out_rep, out_pol)
+
+  wb_inputs <- .wb_two_cell_diff_depths()
+  wb_inputs$cell_polity$area_code <- c(11L, 203L)
+  wb_pol_in <- wb_inputs
+  wb_pol_in$cell_polity <- wb_inputs$cell_polity |>
+    dplyr::mutate(
+      polity_code = unname(code_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::select(-"area_code")
+  wb_rep_in <- wb_pol_in
+  wb_rep_in$cell_polity <- dplyr::rename(
+    wb_pol_in$cell_polity,
+    reporting_polity_code = "polity_code"
+  )
+  wb_pol <- whep::build_water_balance(
+    data = wb_pol_in,
+    method = list(blue_green = "irrig_share"),
+    resolution = "polity"
+  )
+  wb_rep <- whep::build_water_balance(
+    data = wb_rep_in,
+    method = list(blue_green = "irrig_share"),
+    resolution = "polity"
+  )
+  testthat::expect_false("area_code" %in% names(wb_rep))
+  testthat::expect_identical(wb_rep, wb_pol)
+})
+
+# ---- whep#1034: absent SOC texture and vacuous stand fractions ---------------
+
+testthat::test_that("shifted or vacuous clay and soil_hydraulic abort in SOC drivers", {
+  syn <- .socd_synthetic()
+  shifted_clay <- syn
+  shifted_clay$clay <- dplyr::mutate(syn$clay, lon = .data$lon + 10)
+  unguarded_clay <- testthat::with_mocked_bindings(
+    whep::get_soc_climate_drivers(data = shifted_clay),
+    check_inputs_supplied = function(data, ...) invisible(data)
+  )
+  # Unguarded, every climate row survives and all 12 months close cleanly while
+  # clay_pct is NA everywhere.
+  expect_supplied_guard(
+    identity = nrow(unguarded_clay) == 24L &&
+      all(is.na(unguarded_clay$clay_pct)),
+    guard = whep::get_soc_climate_drivers(data = shifted_clay)
+  )
+
+  zero_clay <- syn
+  zero_clay$clay <- dplyr::mutate(syn$clay, clay_pct = 0)
+  testthat::expect_error(
+    whep::get_soc_climate_drivers(data = zero_clay),
+    class = "whep_absent_input"
+  )
+
+  shifted_hyd <- syn
+  shifted_hyd$soil_hydraulic <- dplyr::mutate(
+    syn$soil_hydraulic,
+    lon = .data$lon + 10
+  )
+  unguarded_hyd <- testthat::with_mocked_bindings(
+    whep::get_soc_climate_drivers(data = shifted_hyd),
+    check_inputs_supplied = function(data, ...) invisible(data)
+  )
+  expect_supplied_guard(
+    identity = nrow(unguarded_hyd) == 24L && all(is.na(unguarded_hyd$theta)),
+    guard = whep::get_soc_climate_drivers(data = shifted_hyd)
+  )
+
+  # Supplied soil_temp that joins no cell-month must abort, whereas a real 0 C
+  # soil temperature stays valid.
+  shifted_st <- syn
+  shifted_st$soil_temp <- dplyr::transmute(
+    syn$temp,
+    lon = .data$lon,
+    lat = .data$lat,
+    year = .data$year + 1L,
+    month = .data$month,
+    temp_soil_c = 8.0
+  )
+  unguarded_st <- testthat::with_mocked_bindings(
+    whep::get_soc_climate_drivers(data = shifted_st),
+    check_inputs_supplied = function(data, ...) invisible(data)
+  )
+  expect_supplied_guard(
+    identity = nrow(unguarded_st) == 24L &&
+      all(is.na(unguarded_st$temp_soil_c)),
+    guard = whep::get_soc_climate_drivers(data = shifted_st)
+  )
+
+  freezing_st <- syn
+  freezing_st$soil_temp <- dplyr::transmute(
+    syn$temp,
+    lon = .data$lon,
+    lat = .data$lat,
+    year = .data$year,
+    month = .data$month,
+    temp_soil_c = 0
+  )
+  out_zero_c <- testthat::expect_no_error(
+    whep::get_soc_climate_drivers(data = freezing_st)
+  )
+  testthat::expect_true(all(out_zero_c$temp_soil_c == 0))
+})
+
+testthat::test_that("vacuous or unmatched stand_frac cannot zero-fill water balance", {
+  syn <- .wb_synthetic_monthly()
+  cells <- dplyr::distinct(syn$inputs$prec, lon, lat, year)
+  syn$inputs$cft_consump_water_b <- dplyr::mutate(
+    cells,
+    band = 3L,
+    band_name = "irrigated maize",
+    value = 220
+  )
+  syn$inputs$cft_consump_water_g <- dplyr::mutate(
+    cells,
+    band = 3L,
+    band_name = "irrigated maize",
+    value = 180
+  )
+
+  zero_frac <- syn$inputs
+  zero_frac$stand_frac <- dplyr::mutate(syn$inputs$stand_frac, value = 0)
+  unguarded <- testthat::with_mocked_bindings(
+    whep::build_water_balance(data = zero_frac),
+    check_inputs_supplied = function(data, ...) invisible(data)
+  )
+  # Unguarded, zero stand_frac emits no warning, stamps bg:cft_native, closes
+  # the 4-term budget and aet_blue + aet_green == aet, while blue water is 0.
+  expect_supplied_guard(
+    identity = all(unguarded$blue_consump_mm == 0) &&
+      all(unguarded$aet_blue_mm == 0) &&
+      isTRUE(all.equal(
+        unguarded$aet_blue_mm + unguarded$aet_green_mm,
+        unguarded$aet_mm
+      )) &&
+      all(grepl("bg:cft_native", unguarded$method_water, fixed = TRUE)),
+    guard = whep::build_water_balance(data = zero_frac)
+  )
+
+  wrong_year_frac <- syn$inputs
+  wrong_year_frac$stand_frac <- dplyr::mutate(
+    syn$inputs$stand_frac,
+    year = .data$year + 1L
+  )
+  testthat::expect_error(
+    whep::build_water_balance(data = wrong_year_frac),
+    class = "whep_absent_input"
+  )
+
+  # A genuinely all-zero rainfed blue cube carries no positive water to drop.
+  rainfed_zero <- dplyr::mutate(
+    cells,
+    band = 1L,
+    band_name = "rainfed maize",
+    value = 0
+  )
+  testthat::expect_no_error(
+    whep:::.wb_weight_by_stand(
+      rainfed_zero,
+      "consump_blue_mm",
+      zero_frac$stand_frac
+    )
+  )
 })

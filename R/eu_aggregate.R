@@ -2,7 +2,8 @@
 # used to be a 28-element ISO3 literal in the script. It is not one list, it is
 # two independent choices, and only one of them is this project's to make.
 #
-# `regions_full$EU27` marks 29 ISO3 codes. Twenty-seven are the member states
+# `whep::polity_regions$eu27` marks the 29 ISO3 codes (and all 295 matching
+# polities) inside EU27 territory. Twenty-seven ISO3 codes are the member states
 # that still exist. The other two are dissolved: `BLX` (Belgium-Luxembourg,
 # polities to 1999) and `CSK` (Czechoslovakia, polities to 1993). That is
 # coherent rather than stale -- the flag means "territory now inside the EU27",
@@ -19,12 +20,12 @@
 # BOTH sides and normally in 2000 and 2013. That is a year-dependent
 # membership, not a method, which is why the territory bases are the defaults.
 #
-# `GBR` is the one code no published table here supplies. `regions_full` carries
-# an EU27 flag and no EU28 flag, so "the member states before the United Kingdom
-# left" is a membership fact stated by hand, on purpose, in one place
-# (`.eu_withdrawn_member_iso3()`), and selected through `basis` rather than
-# assumed. Whether the FABIO comparison should report EU28 or EU27 is an open
-# question for the project, not a defect to be fixed here (whep#421).
+# `GBR` is the one code no published table here supplies. `polity_regions`
+# carries an `eu27` flag and no EU28 flag, so "the member states before the
+# United Kingdom left" is a membership fact stated by hand, on purpose, in one
+# place (`.eu_withdrawn_member_iso3()`), and selected through `basis` rather
+# than assumed. Whether the FABIO comparison should report EU28 or EU27 is an
+# open question for the project, not a defect to be fixed here (whep#421).
 #
 # Extancy is read from `whep::polities` rather than listed: an ISO3 is a current
 # state when the database still has it open at the last year the database
@@ -48,16 +49,73 @@
   sort(codes)
 }
 
-# The ISO3 codes the published EU27 flag marks, predecessors included.
-.eu27_flagged_iso3 <- function() {
-  flagged <- whep::regions_full |>
-    dplyr::filter(.data$EU27 %in% TRUE, !is.na(.data$iso3c)) |>
-    dplyr::pull(.data$iso3c) |>
-    unique()
+# Polity codes belonging to the requested EU aggregate, derived directly from
+# `whep::polity_regions`.
+.eu_aggregate_polities <- function(
+  basis = c("eu28_territory", "eu27_territory", "eu28_states", "eu27_states")
+) {
+  basis <- rlang::arg_match(basis)
+  pr <- whep::polity_regions
+  if (identical(basis, "eu27_territory")) {
+    return(sort(.eu27_flagged_polities()))
+  }
+  iso_keep <- .eu_aggregate_iso3(basis)
+  pols <- pr$polity_code[
+    !is.na(pr$iso3c) &
+      pr$iso3c %in% iso_keep &
+      (pr$eu27 %in% TRUE | pr$iso3c %in% .eu_withdrawn_member_iso3())
+  ]
+  sort(unique(pols))
+}
+
+# Filter a tibble keyed on `polity_code`, `reporting_polity_code`, or `iso3c`
+# to members of the requested EU aggregate.
+.eu_aggregate_filter <- function(
+  data,
+  basis = c("eu28_territory", "eu27_territory", "eu28_states", "eu27_states")
+) {
+  basis <- rlang::arg_match(basis)
+  if (rlang::has_name(data, "polity_code")) {
+    keep <- .eu_aggregate_polities(basis)
+    return(data[data$polity_code %in% keep, , drop = FALSE])
+  }
+  if (rlang::has_name(data, "reporting_polity_code")) {
+    keep <- .eu_aggregate_polities(basis)
+    return(data[data$reporting_polity_code %in% keep, , drop = FALSE])
+  }
+  if (rlang::has_name(data, "iso3c")) {
+    keep <- .eu_aggregate_iso3(basis)
+    return(data[data$iso3c %in% keep, , drop = FALSE])
+  }
+  cli::cli_abort(
+    "{.arg data} must carry {.field polity_code}, {.field reporting_polity_code},
+     or {.field iso3c} to filter to an EU aggregate.",
+    class = "whep_missing_column"
+  )
+}
+
+# The polity codes the published `polity_regions$eu27` flag marks.
+.eu27_flagged_polities <- function() {
+  pr <- whep::polity_regions
+  flagged <- unique(pr$polity_code[pr$eu27 %in% TRUE & !is.na(pr$polity_code)])
   if (length(flagged) == 0L) {
     cli::cli_abort(
-      "{.field regions_full$EU27} marks no ISO3 code; the EU aggregate
-       cannot be derived."
+      "{.field eu27} in {.code whep::polity_regions} marks no polity code;
+       the EU aggregate cannot be derived."
+    )
+  }
+  flagged
+}
+
+# The ISO3 codes the published `polity_regions$eu27` flag marks, predecessors
+# included.
+.eu27_flagged_iso3 <- function() {
+  pr <- whep::polity_regions
+  flagged <- unique(pr$iso3c[pr$eu27 %in% TRUE & !is.na(pr$iso3c)])
+  if (length(flagged) == 0L) {
+    cli::cli_abort(
+      "{.field eu27} in {.code whep::polity_regions} marks no ISO3 code;
+       the EU aggregate cannot be derived."
     )
   }
   flagged
@@ -78,13 +136,19 @@
 }
 
 # `whep::polities` is an sf object, so its geometry column has to be dropped
-# before dplyr will group it.
-.iso3_last_polity_year <- function() {
+# before dplyr will group it. Filter out dead (retired/superseded) polities so
+# a retired row carrying an open end_year cannot mark a dissolved ISO3 extant.
+.iso3_last_polity_year <- function(polities_tbl = whep::polities) {
   tibble::tibble(
-    iso3_code = whep::polities$iso3_code,
-    end_year = whep::polities$end_year
+    iso3_code = polities_tbl$iso3_code,
+    end_year = polities_tbl$end_year,
+    wiki_status = polities_tbl$wiki_status
   ) |>
-    dplyr::filter(!is.na(.data$iso3_code), !is.na(.data$end_year)) |>
+    dplyr::filter(
+      .polity_is_live(.data$wiki_status),
+      !is.na(.data$iso3_code),
+      !is.na(.data$end_year)
+    ) |>
     dplyr::summarise(
       last_year = max(.data$end_year),
       .by = "iso3_code"

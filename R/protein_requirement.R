@@ -57,26 +57,27 @@
 #' not as standard practice.
 #'
 #' @param data Named list of injected inputs. `population_age` is required:
-#'   `year`, `area_code`, `age_start`, `age_span`, `sex` (`"m"` / `"f"`) and
-#'   `population`. `protein_requirement` and `protein_scoring_pattern` override
-#'   the packaged coefficient tables.
+#'   `year`, `polity_code` (or `reporting_polity_code`, or legacy `area_code`),
+#'   `age_start`, `age_span`, `sex` (`"m"` / `"f"`) and `population`.
+#'   `protein_requirement` and `protein_scoring_pattern` override the packaged
+#'   coefficient tables.
 #' @param requirement Which TRS 935 column to weight: `"average"` (default, the
 #'   class average requirement) or `"safe"` (the class safe level).
-#' @return A tibble keyed by `year`, `area_code` with `requirement_g_cap_day`,
-#'   `population`, `method_requirement`, the scoring pattern columns
-#'   `lysine_mg_g`, `saa_mg_g`, `threonine_mg_g` and `tryptophan_mg_g`, plus the
-#'   polity columns below.
+#' @return A tibble keyed by `year`, `polity_code` (or `area_code` for legacy
+#'   inputs) with `requirement_g_cap_day`, `population`, `method_requirement`,
+#'   the scoring pattern columns `lysine_mg_g`, `saa_mg_g`, `threonine_mg_g`
+#'   and `tryptophan_mg_g`, plus the polity columns below.
 #' @inheritSection whep_polity_columns Polity columns
 #' @export
 #' @examples
 #' build_protein_requirement(
 #'   data = list(
 #'     population_age = tibble::tribble(
-#'       ~year, ~area_code, ~age_start, ~age_span, ~sex, ~population,
-#'       2010L, 10L,        0L,         5L,        "m",  1000,
-#'       2010L, 10L,        0L,         5L,        "f",  1000,
-#'       2010L, 10L,        20L,        5L,        "m",  3000,
-#'       2010L, 10L,        20L,        5L,        "f",  3000
+#'       ~year, ~polity_code,    ~age_start, ~age_span, ~sex, ~population,
+#'       2010L, "AUS-1901-2025", 0L,         5L,        "m",  1000,
+#'       2010L, "AUS-1901-2025", 0L,         5L,        "f",  1000,
+#'       2010L, "AUS-1901-2025", 20L,        5L,        "m",  3000,
+#'       2010L, "AUS-1901-2025", 20L,        5L,        "f",  3000
 #'     )
 #'   )
 #' )
@@ -85,24 +86,23 @@ build_protein_requirement <- function(
   requirement = c("average", "safe")
 ) {
   requirement <- rlang::arg_match(requirement)
-  population <- data$population_age
-  .check_columns(
-    population,
-    c("year", "area_code", "age_start", "age_span", "sex", "population"),
+  boundary <- .nourish_boundary_enter(
+    data$population_age,
+    c("year", "age_start", "age_span", "sex", "population"),
     "data$population_age"
   )
   coefs <- data$protein_requirement %||%
     whep::whep_coef_table("protein_requirement")
   pattern <- data$protein_scoring_pattern %||%
     whep::whep_coef_table("protein_scoring_pattern")
-  .pr_validate_sex(population)
+  .pr_validate_sex(boundary$data)
 
   by_year <- .pr_requirement_by_year(coefs, requirement) |>
     .pr_attach_pattern(.pr_pattern_by_year(pattern))
-  population |>
+  boundary$data |>
     .pr_group_requirement(by_year) |>
     .pr_weight(requirement) |>
-    .add_reporting_polity_columns()
+    .nourish_boundary_exit(boundary)
 }
 
 # ---- Private helpers -------------------------------------------------------
@@ -205,7 +205,7 @@ build_protein_requirement <- function(
     .pr_check_ages_covered() |>
     dplyr::summarise(
       year = dplyr::first(.data$year),
-      area_code = dplyr::first(.data$area_code),
+      polity_code = dplyr::first(.data$polity_code),
       population = dplyr::first(.data$population),
       requirement_g_day = mean(.data$requirement_g_day),
       dplyr::across(dplyr::all_of(.pr_pattern_amino_acids()), mean),
@@ -258,7 +258,7 @@ build_protein_requirement <- function(
         \(x) stats::weighted.mean(x, w = .data$protein_weight)
       ),
       population = sum(.data$population),
-      .by = c("year", "area_code")
+      .by = c("year", "polity_code")
     ) |>
     dplyr::mutate(method_requirement = requirement)
 }

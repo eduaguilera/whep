@@ -45,6 +45,7 @@ testthat::test_that("burnt_residue_n_t does not affect the surplus", {
 })
 
 testthat::test_that("per-crop item_cbs_code and the grid key are retained", {
+  testthat::skip_if_not_installed("pointblank")
   balance <- .n_surplus_balance_fixture()
   out <- whep::calculate_n_surplus(balance)
   pointblank::expect_col_exists(
@@ -55,6 +56,7 @@ testthat::test_that("per-crop item_cbs_code and the grid key are retained", {
 })
 
 testthat::test_that("surplus_kgn_ha is emitted from area_ha", {
+  testthat::skip_if_not_installed("pointblank")
   balance <- .n_surplus_balance_fixture()
   out <- whep::calculate_n_surplus(balance)
   pointblank::expect_col_exists(out, "surplus_kgn_ha")
@@ -88,6 +90,7 @@ testthat::test_that("calculate_n_surplus rejects an unknown method", {
 })
 
 testthat::test_that("calculate_n_surplus(example = TRUE) is self-consistent", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::calculate_n_surplus(example = TRUE)
   testthat::expect_s3_class(out, "tbl_df")
   pointblank::expect_col_exists(
@@ -95,4 +98,22 @@ testthat::test_that("calculate_n_surplus(example = TRUE) is self-consistent", {
     c("item_cbs_code", "surplus_n_t", "method_surplus", "surplus_kgn_ha")
   )
   testthat::expect_true(all(out$method_surplus == "harvest_removal"))
+})
+
+testthat::test_that("calculate_n_surplus runs on pure polity_code with parity", {
+  bal_area <- .n_surplus_balance_fixture()
+  bal_pol <- bal_area |>
+    dplyr::mutate(polity_code = "ARM-1991-2025") |>
+    dplyr::select(-"area_code")
+  testthat::expect_false("area_code" %in% names(bal_pol))
+
+  for (meth in c("harvest_removal", "full_balance")) {
+    out_area <- whep::calculate_n_surplus(bal_area, method = meth)
+    out_pol <- whep::calculate_n_surplus(bal_pol, method = meth)
+    testthat::expect_true("polity_code" %in% names(out_pol))
+    testthat::expect_false("area_code" %in% names(out_pol))
+    testthat::expect_equal(out_pol$surplus_n_t, out_area$surplus_n_t)
+    testthat::expect_equal(out_pol$production_n_t, out_area$production_n_t)
+    testthat::expect_equal(out_pol$surplus_kgn_ha, out_area$surplus_kgn_ha)
+  }
 })

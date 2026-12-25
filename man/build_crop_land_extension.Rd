@@ -15,7 +15,7 @@ build_crop_land_extension(
 \arguments{
 \item{gridded_crops}{Tibble of gridded crop harvested area, the crop-level
 output of \code{\link[=build_gridded_landuse]{build_gridded_landuse()}} (built without CFT aggregation). Must
-have columns \code{lon}, \code{lat}, \code{year}, \code{area_code}, \code{item_prod_code},
+have columns \code{lon}, \code{lat}, \code{year}, \code{polity_code}, \code{item_prod_code},
 \code{rainfed_ha}, \code{irrigated_ha}.}
 
 \item{gridded_cropland}{Tibble of physical cropland per cell. Must have
@@ -33,14 +33,14 @@ and \code{item_cbs_code}.}
 \code{mc_rainfed}, \code{mc_irrigated} (and optionally \code{year}).}
 }
 \value{
-A tibble with columns \code{year}, \code{area_code}, \code{item_cbs_code},
+A tibble with columns \code{year}, \code{polity_code}, \code{item_cbs_code},
 \code{impact_u} (physical land area in hectares), and \code{method_land} (the chosen
-method), plus the polity columns below.
+method), plus reporting polity metadata columns.
 }
 \description{
 Convert gridded crop \emph{harvested} area into per-crop \emph{physical} land area and
 aggregate it to commodity-balance items, producing a land extension keyed by
-\verb{(year, area_code, item_cbs_code)} for the FABIO footprint model.
+\verb{(year, polity_code, item_cbs_code)} for the footprint model.
 
 The gridded land-use pipeline (\code{\link[=build_gridded_landuse]{build_gridded_landuse()}}) distributes FAOSTAT
 harvested area across grid cells; per-crop totals therefore conserve to
@@ -112,10 +112,10 @@ column.
 
 \examples{
 gridded_crops <- tibble::tribble(
-  ~lon, ~lat, ~year, ~area_code, ~item_prod_code, ~rainfed_ha, ~irrigated_ha,
-  0.25, 50.25, 2000L, 1L, 15L, 600, 0,
-  0.25, 50.25, 2000L, 1L, 27L, 200, 0,
-  0.75, 50.25, 2000L, 1L, 15L, 400, 0
+  ~lon, ~lat, ~year, ~polity_code, ~item_prod_code, ~rainfed_ha, ~irrigated_ha,
+  0.25, 50.25, 2000L, "ARM-1991-2025", 15L, 600, 0,
+  0.25, 50.25, 2000L, "ARM-1991-2025", 27L, 200, 0,
+  0.75, 50.25, 2000L, "ARM-1991-2025", 15L, 400, 0
 )
 gridded_cropland <- tibble::tribble(
   ~lon, ~lat, ~year, ~cropland_ha,

@@ -5,16 +5,16 @@
     "Agricultural Use", "Nutrient phosphate P2O5 (total)", 2010, 10, 5000
   )
   primary_prod <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~unit, ~value,
-    2010L, 10L, 2511L, "ha", 7000,
-    2010L, 10L, 2513L, "ha", 3000,
-    2010L, 10L, 3000L, "ha", 9999,
-    2010L, 10L, 2511L, "tonnes", 42
+    ~year, ~polity_code, ~item_cbs_code, ~unit, ~value,
+    2010L, "AUS-1901-2025", 2511L, "ha", 7000,
+    2010L, "AUS-1901-2025", 2513L, "ha", 3000,
+    2010L, "AUS-1901-2025", 3000L, "ha", 9999,
+    2010L, "AUS-1901-2025", 2511L, "tonnes", 42
   )
   # empty residues + manure by default, so the synthetic split is isolated
   primary_residues <- tibble::tibble(
     year = integer(),
-    area_code = integer(),
+    polity_code = character(),
     item_cbs_code_crop = integer(),
     item_cbs_code_residue = integer(),
     value = numeric(),
@@ -42,7 +42,7 @@ testthat::test_that("crop/soil N2O example has expected structure", {
     result,
     c(
       "year",
-      "area_code",
+      "polity_code",
       "item_cbs_code",
       "impact_u",
       "method_soil_n2o",
@@ -78,18 +78,18 @@ testthat::test_that("synthetic N is split across crops by harvested area", {
 
 testthat::test_that("soil-N2O synthetic split follows Coello rates", {
   primary_prod <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~unit, ~value,
-    2010L, 10L, 2511L, "ha", 100, # wheat
-    2010L, 10L, 2514L, "ha", 100 # maize
+    ~year, ~polity_code, ~item_cbs_code, ~unit, ~value,
+    2010L, "AUS-1901-2025", 2511L, "ha", 100, # wheat
+    2010L, "AUS-1901-2025", 2514L, "ha", 100 # maize
   )
   fertilizer <- tibble::tribble(
     ~Element, ~Item, ~Year, ~`Area Code`, ~Value,
     "Agricultural Use", "Nutrient nitrogen N (total)", 2010L, 10L, 1000
   )
   coello <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~kg_n_ha,
-    2010L, 10L, 2511L, 150,
-    2010L, 10L, 2514L, 50
+    ~year, ~polity_code, ~item_cbs_code, ~kg_n_ha,
+    2010L, "AUS-1901-2025", 2511L, 150,
+    2010L, "AUS-1901-2025", 2514L, 50
   )
   res <- whep::build_crop_soil_n2o_extension(
     data = list(
@@ -106,7 +106,7 @@ testthat::test_that("soil-N2O synthetic split follows Coello rates", {
       ),
       primary_residues = tibble::tibble(
         year = integer(),
-        area_code = integer(),
+        polity_code = character(),
         item_cbs_code_crop = integer(),
         value = double(),
         value_dm = double()
@@ -124,9 +124,9 @@ testthat::test_that("residue N adds via the leaching-only factor", {
   f$fertilizer$Value <- 0 # isolate the residue contribution
   # 1000 t of fresh straw at wheat's residue dry-matter content of 0.866.
   f$primary_residues <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code_crop, ~item_cbs_code_residue, ~value,
+    ~year, ~polity_code, ~item_cbs_code_crop, ~item_cbs_code_residue, ~value,
     ~value_dm,
-    2010L, 10L, 2511L, 2105L, 1000, 866
+    2010L, "AUS-1901-2025", 2511L, 2105L, 1000, 866
   )
   result <- whep::build_crop_soil_n2o_extension(
     residue_removed_frac = 0.45,
@@ -150,8 +150,8 @@ testthat::test_that("residue N refuses residues with no dry-matter column", {
   # A table without `value_dm` must not fall back to that silently.
   f <- .soil_n2o_fixture()
   f$primary_residues <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code_crop, ~item_cbs_code_residue, ~value,
-    2010L, 10L, 2511L, 2105L, 1000
+    ~year, ~polity_code, ~item_cbs_code_crop, ~item_cbs_code_residue, ~value,
+    2010L, "AUS-1901-2025", 2511L, 2105L, 1000
   )
   testthat::expect_error(
     whep::build_crop_soil_n2o_extension(data = f),
@@ -208,42 +208,33 @@ testthat::test_that("GWP standard rescales soil N2O proportionally", {
 # Polity vocabulary of the two country totals (#464) -------------------------
 
 testthat::test_that("country N totals are re-keyed onto the polity vocabulary", {
-  # Both pins are read under raw FAOSTAT `Area Code`, but the crop shares they
-  # are split by descend from get_primary_production(), which .aggregate_to_
-  # polities() keys on `polity_area_code`. Before the fix the two vocabularies
-  # were joined directly, so every FAOSTAT reporter whose code differs from its
-  # FABIO bucket silently fell out of the inner join. Measured on the real
-  # 1961-2023 pins that was 19 reporters and 103 country-years per total.
-  #
-  # This exercises the helpers against a fixture rather than the shipped data
-  # because whep ships no fertiliser/manure table: both are remote pins.
+  # Both pins are read under raw FAOSTAT `Area Code` at Boundary 1 and resolved
+  # onto native `polity_code` via `add_polity_code()`. Rollups (5000 "World",
+  # 351 "China") carry no polity and are dropped.
   fertilizer <- tibble::tribble(
     ~Element, ~Item, ~Year, ~`Area Code`, ~Value,
-    # Sudan split in 2011; FAOSTAT reports both successors, FABIO buckets both
-    # into 206, so the two must be summed under 206, not dropped.
     "Agricultural Use", "Nutrient nitrogen N (total)", 2015L, 276L, 900,
     "Agricultural Use", "Nutrient nitrogen N (total)", 2015L, 277L, 100,
-    # Aruba and Eswatini are Rest-of-World members, promoted to their own bucket
-    # by whep#628, so each keeps its own code instead of being summed into 999.
     "Agricultural Use", "Nutrient nitrogen N (total)", 2015L, 22L, 3,
     "Agricultural Use", "Nutrient nitrogen N (total)", 2015L, 209L, 7,
-    # Australia's FAOSTAT code already IS its polity area code: unchanged.
     "Agricultural Use", "Nutrient nitrogen N (total)", 2015L, 10L, 50,
-    # Documented exception: rollups carry no polity and are dropped. 5000 is
-    # "World"; 351 is the "China" aggregate that overlaps 41/96/128/214.
     "Agricultural Use", "Nutrient nitrogen N (total)", 2015L, 5000L, 1e6,
     "Agricultural Use", "Nutrient nitrogen N (total)", 2015L, 351L, 1e5
   )
-  synthetic <- whep:::.synthetic_n_country(fertilizer)
+  synthetic <- whep:::.synthetic_n_polity(fertilizer)
 
-  testthat::expect_named(synthetic, c("year", "area_code", "synthetic_n_t"))
-  testthat::expect_setequal(synthetic$area_code, c(206L, 22L, 209L, 10L))
+  expected_pol <- c(
+    "SDN-2011-2025",
+    "SSD-2011-2025",
+    "ABW-1800-2025",
+    "SWZ-1894-2025",
+    "AUS-1901-2025"
+  )
+  testthat::expect_named(synthetic, c("year", "polity_code", "synthetic_n_t"))
+  testthat::expect_setequal(synthetic$polity_code, expected_pol)
   testthat::expect_equal(
-    synthetic$synthetic_n_t[match(
-      c(206L, 22L, 209L, 10L),
-      synthetic$area_code
-    )],
-    c(1000, 3, 7, 50)
+    synthetic$synthetic_n_t[match(expected_pol, synthetic$polity_code)],
+    c(900, 100, 3, 7, 50)
   )
 
   manure <- tibble::tribble(
@@ -252,14 +243,17 @@ testthat::test_that("country N totals are re-keyed onto the polity vocabulary", 
     "All Animals", "Manure applied to soils (N content)", 2015L, 277L, 1000,
     "All Animals", "Manure applied to soils (N content)", 2015L, 5000L, 1e9
   )
-  applied <- whep:::.manure_applied_n_country(manure)
+  applied <- whep:::.manure_applied_n_polity(manure)
 
   testthat::expect_named(
     applied,
-    c("year", "area_code", "manure_applied_n_t")
+    c("year", "polity_code", "manure_applied_n_t")
   )
-  testthat::expect_equal(applied$area_code, 206L)
-  testthat::expect_equal(applied$manure_applied_n_t, 10) # kg N -> tonnes N
+  testthat::expect_setequal(
+    applied$polity_code,
+    c("SDN-2011-2025", "SSD-2011-2025")
+  )
+  testthat::expect_equal(sum(applied$manure_applied_n_t), 10) # kg N -> tonnes N
 })
 
 # whep#1034. Both pins have already moved a label in a shipped revision, and
@@ -272,7 +266,7 @@ testthat::test_that("a renamed emissions Element is refused, not dropped", {
     "All Animals", "Manure applied to soils", 2015L, 276L, 9000
   )
   condition <- tryCatch(
-    whep:::.manure_applied_n_country(manure),
+    whep:::.manure_applied_n_polity(manure),
     whep_absent_label = function(e) e
   )
   testthat::expect_identical(
@@ -288,7 +282,7 @@ testthat::test_that("a recased fertiliser Element is refused, not dropped", {
     "Agricultural use", "Nutrient nitrogen N (total)", 2015L, 276L, 900
   )
   condition <- tryCatch(
-    whep:::.synthetic_n_country(fertilizer),
+    whep:::.synthetic_n_polity(fertilizer),
     whep_absent_label = function(e) e
   )
   testthat::expect_identical(condition$absent, "Agricultural Use")
@@ -300,33 +294,36 @@ testthat::test_that("a deliberately empty stream carries no vocabulary", {
   testthat::expect_no_error(whep::build_crop_soil_n2o_extension(data = f))
 })
 
-testthat::test_that("post-split Sudan fertiliser reaches its polity's crops", {
-  # End-to-end regression for the join the vocabulary mismatch broke. The crop
-  # shares are keyed on 206, the FABIO bucket, while FAOSTAT reports 276 and
-  # 277. Before the fix the inner join in .synthetic_n_inputs() matched nothing
-  # and post-2011 Sudan contributed zero soil N2O; the World row 5000 matched
-  # nothing either, and still must not.
+testthat::test_that("post-split Sudan fertiliser reaches each successor's crops", {
   f <- .soil_n2o_fixture()
   f$primary_prod <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~unit, ~value,
-    2015L, 206L, 2511L, "ha", 6000,
-    2015L, 206L, 2513L, "ha", 4000
+    ~year, ~polity_code,    ~item_cbs_code, ~unit, ~value,
+    2015L, "SDN-2011-2025", 2511L,          "ha",  6000,
+    2015L, "SDN-2011-2025", 2513L,          "ha",  4000,
+    2015L, "SSD-2011-2025", 2511L,          "ha",  1000
   )
   f$fertilizer <- tibble::tribble(
-    ~Element, ~Item, ~Year, ~`Area Code`, ~Value,
-    "Agricultural Use", "Nutrient nitrogen N (total)", 2015L, 276L, 900,
-    "Agricultural Use", "Nutrient nitrogen N (total)", 2015L, 277L, 100,
-    "Agricultural Use", "Nutrient nitrogen N (total)", 2015L, 5000L, 1e6
+    ~Element,           ~Item,                         ~Year, ~`Area Code`, ~Value,
+    "Agricultural Use", "Nutrient nitrogen N (total)", 2015L, 276L,         900,
+    "Agricultural Use", "Nutrient nitrogen N (total)", 2015L, 277L,         100,
+    "Agricultural Use", "Nutrient nitrogen N (total)", 2015L, 5000L,        1e6
   )
   f$synthetic_method <- "area_share"
   result <- whep::build_crop_soil_n2o_extension(data = f)
 
-  testthat::expect_setequal(result$area_code, 206L)
+  testthat::expect_setequal(
+    result$polity_code,
+    c("SDN-2011-2025", "SSD-2011-2025")
+  )
+  testthat::expect_false("area_code" %in% names(result))
   testthat::expect_setequal(result$item_cbs_code, c(2511L, 2513L))
   per_t_n <- (0.010 + 0.11 * 0.010 + 0.24 * 0.011) * (44 / 28) * 1000 * 273
   testthat::expect_equal(sum(result$impact_u), 1000 * per_t_n)
-  wheat <- result$impact_u[result$item_cbs_code == 2511L]
-  testthat::expect_equal(wheat / sum(result$impact_u), 0.6)
+  sudan <- result[result$polity_code == "SDN-2011-2025", ]
+  testthat::expect_equal(
+    sudan$impact_u[sudan$item_cbs_code == 2511L] / sum(sudan$impact_u),
+    0.6
+  )
 })
 
 testthat::test_that("residue_removed_frac is validated", {
@@ -337,40 +334,23 @@ testthat::test_that("residue_removed_frac is validated", {
   )
 })
 
-# whep#716: the bridge must read the crosswalk the pipeline resolves through
-# (`.polity_crosswalk()`), not the shipped `polity_area_crosswalk`, where the
-# Rest-of-World members promoted by whep#628 still carry `polity_area_code` 999.
-testthat::test_that(".n_country_to_polity bridges onto the pipeline's bucket", {
+# whep#716: promoted Rest-of-World members resolve to their own native polities
+# rather than folding into ROW-1850-2025.
+testthat::test_that(".synthetic_n_polity resolves promoted RoW members to native polities", {
   expected <- .promoted_row_members()
-  totals <- tibble::tibble(
-    year = 2010L,
-    area_code = expected$area_code,
-    synthetic_n_t = 1
+  fertilizer <- tibble::tibble(
+    Element = "Agricultural Use",
+    Item = "Nutrient nitrogen N (total)",
+    Year = 2010L,
+    `Area Code` = expected$area_code,
+    Value = 1
   )
 
-  bridged <- whep:::.n_country_to_polity(totals, "synthetic_n_t")
+  bridged <- whep:::.synthetic_n_polity(fertilizer)
 
   testthat::expect_equal(nrow(bridged), nrow(expected))
-  testthat::expect_setequal(bridged$area_code, expected$area_code)
-  testthat::expect_false(999L %in% bridged$area_code)
-  # Syria (212) files its own FAOSTAT returns and is not a residual territory.
-  testthat::expect_true(212L %in% bridged$area_code)
-})
-
-testthat::test_that(".n_country_to_polity still folds when the fold is asked for", {
-  withr::local_options(whep.unfold_rest_of_world = "none")
-  totals <- tibble::tibble(
-    year = 2010L,
-    area_code = c(212L, 85L),
-    synthetic_n_t = c(3, 4)
-  )
-
-  bridged <- suppressWarnings(
-    whep:::.n_country_to_polity(totals, "synthetic_n_t")
-  )
-
-  testthat::expect_setequal(bridged$area_code, 999L)
-  testthat::expect_equal(bridged$synthetic_n_t, 7)
+  testthat::expect_false("ROW-1850-2025" %in% bridged$polity_code)
+  testthat::expect_true("SYR-1967-2025" %in% bridged$polity_code)
 })
 
 # FAOSTAT reporting sources (#1098) --------------------------------------------
@@ -388,7 +368,7 @@ testthat::test_that("only FAO TIER 1 manure N is kept when both sources ship", {
   # The restored pin (#1098) carries a `Source` column the previous one lacked,
   # and FAOSTAT reports the same country-year under both systems wherever a
   # country submits an inventory. Summing them counts the same manure twice.
-  result <- whep:::.manure_applied_n_country(.manure_two_source_fixture())
+  result <- whep:::.manure_applied_n_polity(.manure_two_source_fixture())
 
   testthat::expect_equal(nrow(result), 2L)
   testthat::expect_equal(
@@ -404,7 +384,7 @@ testthat::test_that("a pin with no Source column is read unchanged", {
     dplyr::filter(.data$Source == "FAO TIER 1") |>
     dplyr::select(-"Source")
 
-  result <- whep:::.manure_applied_n_country(no_source)
+  result <- whep:::.manure_applied_n_polity(no_source)
 
   testthat::expect_equal(nrow(result), 2L)
 })
@@ -416,7 +396,7 @@ testthat::test_that("a duplicated area-year aborts rather than summing", {
     dplyr::mutate(Source = "FAO TIER 1")
 
   testthat::expect_error(
-    whep:::.manure_applied_n_country(third_source),
+    whep:::.manure_applied_n_polity(third_source),
     "more than once"
   )
 })
@@ -427,10 +407,10 @@ testthat::test_that("residue N stamps which N content source each row used", {
   f <- .soil_n2o_fixture()
   f$fertilizer$Value <- 0
   f$primary_residues <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code_crop, ~item_cbs_code_residue, ~value,
+    ~year, ~polity_code, ~item_cbs_code_crop, ~item_cbs_code_residue, ~value,
     ~value_dm,
-    2010L, 10L, 2511L, 2105L, 1000, 866,
-    2010L, 10L, 2601L, 2105L, 1000, 500
+    2010L, "AUS-1901-2025", 2511L, 2105L, 1000, 866,
+    2010L, "AUS-1901-2025", 2601L, 2105L, 1000, 500
   )
   result <- whep::build_crop_soil_n2o_extension(data = f)
 
@@ -441,5 +421,128 @@ testthat::test_that("residue N stamps which N content source each row used", {
   testthat::expect_equal(
     result$method_residue_n[result$item_cbs_code == 2601L],
     "generic_default_0.008"
+  )
+})
+
+testthat::test_that("build_crop_soil_n2o_extension supports polity_code without area_code", {
+  # Area 10 = AUS-1901-2025. Polity-native fertilizer/manure inputs must match
+  # Boundary-1 FAOSTAT Area Code inputs exactly with no area_code column.
+  f <- .soil_n2o_fixture()
+  ext_fao <- whep::build_crop_soil_n2o_extension(
+    synthetic_method = "area_share",
+    data = f
+  )
+
+  f_pol <- list(
+    primary_prod = f$primary_prod,
+    fertilizer = f$fertilizer |>
+      dplyr::mutate(polity_code = "AUS-1901-2025") |>
+      dplyr::select(-"Area Code"),
+    manure = f$manure |>
+      dplyr::mutate(polity_code = "AUS-1901-2025") |>
+      dplyr::select(-"Area Code"),
+    primary_residues = f$primary_residues
+  )
+  ext_pol <- whep::build_crop_soil_n2o_extension(
+    synthetic_method = "area_share",
+    data = f_pol
+  )
+
+  testthat::expect_false("area_code" %in% names(ext_fao))
+  testthat::expect_false("area_code" %in% names(ext_pol))
+  testthat::expect_true("polity_code" %in% names(ext_pol))
+  testthat::expect_equal(
+    dplyr::arrange(ext_pol, .data$item_cbs_code)$impact_u,
+    dplyr::arrange(ext_fao, .data$item_cbs_code)$impact_u,
+    tolerance = 1e-6
+  )
+})
+
+testthat::test_that("build_crop_soil_n2o_extension runs polity_code-only across all streams with exact parity", {
+  # Multi-polity (SDN-2011-2025, SSD-2011-2025) exercising Coello synthetic
+  # rates, applied manure (with UNFCCC duplicate filtered), and crop residues
+  # (IPCC Table 11.1a + generic default) with zero area_code column.
+  code_map <- c("276" = "SDN-2011-2025", "277" = "SSD-2011-2025")
+  primary_prod <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit, ~value,
+    2015L, "SDN-2011-2025", 2511L,          "ha",  6000,
+    2015L, "SDN-2011-2025", 2514L,          "ha",  4000,
+    2015L, "SSD-2011-2025", 2511L,          "ha",  2000
+  )
+  coello_area <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code, ~kg_n_ha,
+    2015L, 276L,       2511L,          120,
+    2015L, 276L,       2514L,          40,
+    2015L, 277L,       2511L,          60
+  )
+  fert_fao <- tibble::tribble(
+    ~Element,           ~Item,                         ~Year, ~`Area Code`, ~Value,
+    "Agricultural Use", "Nutrient nitrogen N (total)", 2015L, 276L,         900,
+    "Agricultural Use", "Nutrient nitrogen N (total)", 2015L, 277L,         100
+  )
+  manure_fao <- tibble::tribble(
+    ~Item,         ~Element,                              ~Year, ~`Area Code`, ~Source,      ~Value,
+    "All Animals", "Manure applied to soils (N content)", 2015L, 276L,         "FAO TIER 1", 500000,
+    "All Animals", "Manure applied to soils (N content)", 2015L, 276L,         "UNFCCC",     450000,
+    "All Animals", "Manure applied to soils (N content)", 2015L, 277L,         "FAO TIER 1", 100000
+  )
+  res_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code_crop, ~item_cbs_code_residue, ~value, ~value_dm,
+    2015L, "SDN-2011-2025", 2511L,               2105L,                  1000,   866,
+    2015L, "SSD-2011-2025", 2601L,               2105L,                  500,    400
+  )
+
+  to_pol <- function(df, col = "area_code") {
+    df |>
+      dplyr::mutate(
+        polity_code = unname(code_map[as.character(.data[[col]])])
+      ) |>
+      dplyr::select(-dplyr::all_of(col))
+  }
+
+  ext_fao <- whep::build_crop_soil_n2o_extension(
+    synthetic_method = "coello",
+    data = list(
+      primary_prod = primary_prod,
+      fertilizer = fert_fao,
+      manure = manure_fao,
+      primary_residues = res_pol,
+      coello_rates = coello_area
+    )
+  ) |>
+    dplyr::arrange(.data$polity_code, .data$item_cbs_code)
+
+  ext_pol <- whep::build_crop_soil_n2o_extension(
+    synthetic_method = "coello",
+    data = list(
+      primary_prod = primary_prod,
+      fertilizer = to_pol(fert_fao, "Area Code"),
+      manure = to_pol(manure_fao, "Area Code"),
+      primary_residues = res_pol,
+      coello_rates = to_pol(coello_area)
+    )
+  ) |>
+    dplyr::arrange(.data$polity_code, .data$item_cbs_code)
+
+  testthat::expect_true("polity_code" %in% names(ext_pol))
+  testthat::expect_false("area_code" %in% names(ext_pol))
+  testthat::expect_false("area_code" %in% names(ext_fao))
+  testthat::expect_equal(ext_pol$polity_code, ext_fao$polity_code)
+  testthat::expect_equal(ext_pol$item_cbs_code, ext_fao$item_cbs_code)
+  testthat::expect_equal(ext_pol$impact_u, ext_fao$impact_u, tolerance = 1e-10)
+  testthat::expect_equal(ext_pol$method_synthetic, ext_fao$method_synthetic)
+  testthat::expect_equal(ext_pol$method_residue_n, ext_fao$method_residue_n)
+
+  # Missing territorial key aborts cleanly
+  testthat::expect_error(
+    whep::build_crop_soil_n2o_extension(
+      data = list(
+        primary_prod = dplyr::select(primary_prod, -"polity_code"),
+        fertilizer = fert_fao,
+        manure = manure_fao,
+        primary_residues = res_pol
+      )
+    ),
+    class = "whep_missing_polity_key"
   )
 })

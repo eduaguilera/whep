@@ -245,7 +245,6 @@ testthat::test_that("negative harvested areas are not silently removed", {
   list(
     primary = tibble::tibble(
       year = 2010L,
-      area_code = 10L,
       reporting_polity_code = "A",
       item_prod_code = 536L,
       item_cbs_code = 2625L,
@@ -254,13 +253,13 @@ testthat::test_that("negative harvested areas are not silently removed", {
     ),
     weights = tibble::tibble(
       year = 2010L,
-      area_code = 10L,
+      polity_code = "A",
       item_prod_code = 536L,
       area_weight = 1
     ),
     groups = tibble::tibble(
       year = 2010L,
-      area_code = 10L,
+      polity_code = "A",
       item_cbs_code = 2625L
     ),
     mapping = tibble::tibble(item_prod_code = 536L, item_cbs_code = 2625L)
@@ -282,7 +281,7 @@ testthat::test_that("unrequested missing identities do not block coverage", {
     x$primary,
     dplyr::mutate(
       x$primary,
-      area_code = 20L,
+      year = 2011L,
       reporting_polity_code = NA_character_
     )
   )
@@ -291,11 +290,11 @@ testthat::test_that("unrequested missing identities do not block coverage", {
   testthat::expect_equal(audit$coverage_status, "placed")
 })
 
-testthat::test_that("unrequested legacy support is excluded before resolution", {
+testthat::test_that("unrequested polity support is excluded before validation", {
   x <- .cc_scope_inputs()
   x$weights <- dplyr::bind_rows(
     x$weights,
-    dplyr::mutate(x$weights, area_code = 20L)
+    dplyr::mutate(x$weights, polity_code = "B")
   )
   audit <- .cc_scope_audit(x)
   testthat::expect_equal(audit$reporting_polity_code, "A")
@@ -313,9 +312,8 @@ testthat::test_that("requested missing identities still reject coverage", {
 
 testthat::test_that("native coverage does not match numeric annotations", {
   x <- .cc_scope_inputs()
-  x$groups$reporting_polity_code <- "A"
+  x$primary$area_code <- 10L
   x$groups$area_code <- 30L
-  x$weights$reporting_polity_code <- "A"
   x$weights$area_code <- 20L
   audit <- .cc_scope_audit(x)
   testthat::expect_equal(audit$reporting_polity_code, "A")
@@ -324,7 +322,7 @@ testthat::test_that("native coverage does not match numeric annotations", {
 
 testthat::test_that("an empty scoped inventory does not claim coverage", {
   x <- .cc_scope_inputs()
-  x$primary$area_code <- 20L
+  x$primary$reporting_polity_code <- "B"
   audit <- .cc_scope_audit(x)
   testthat::expect_equal(nrow(audit), 0L)
   testthat::expect_equal(
@@ -333,20 +331,18 @@ testthat::test_that("an empty scoped inventory does not claim coverage", {
   )
 })
 
-testthat::test_that("source-code adapters normalize candidate key types", {
+testthat::test_that("mixed native and legacy coverage inputs are refused", {
   x <- .cc_scope_inputs()
-  x$primary$area_code <- as.character(x$primary$area_code)
-  audit <- .cc_scope_audit(x)
-  testthat::expect_equal(audit$reporting_polity_code, "A")
-  testthat::expect_equal(audit$coverage_status, "placed")
-  testthat::expect_equal(audit$area_code, "10")
-
-  x <- .cc_scope_inputs()
-  x$weights$area_code <- as.character(x$weights$area_code)
-  audit <- .cc_scope_audit(x)
-  testthat::expect_equal(audit$reporting_polity_code, "A")
-  testthat::expect_equal(audit$coverage_status, "placed")
-  testthat::expect_equal(audit$area_code, 10L)
+  x$weights <- tibble::tibble(
+    year = 2010L,
+    area_code = 10L,
+    item_prod_code = 536L,
+    area_weight = 1
+  )
+  testthat::expect_error(
+    .cc_scope_audit(x),
+    class = "whep_crop_allocation_identity"
+  )
 })
 
 
@@ -430,13 +426,7 @@ testthat::test_that("build N validates requested years before resolving data", {
   )
 })
 
-testthat::test_that("mixed geography cannot resolve an invalid year", {
-  x <- .cc_scope_inputs()
-  x$primary$year <- 2010.5
-  testthat::expect_error(
-    whep:::.crop_alloc_resolve(x$weights, x$primary),
-    class = "whep_crop_allocation_year"
-  )
+testthat::test_that("crop allocation validates requested years before running", {
   testthat::expect_error(
     whep:::.crop_allocation(
       2010.5,
@@ -444,5 +434,181 @@ testthat::test_that("mixed geography cannot resolve an invalid year", {
       list(crop_allocation = .cc_allocation())
     ),
     class = "whep_crop_allocation_year"
+  )
+})
+
+# ---- Policy 11: pure polity_code operation and parity (#1674) --------------
+
+testthat::test_that(".crop_component_audit narrows and checks pure polity_code tables", {
+  primary_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~unit, ~value,
+    ~source, ~fao_flag,
+    2010L, "AUS-1901-2025", 536L,            2625L,          "ha",  100,
+    "observed", "A",
+    2010L, "AUS-1901-2025", 550L,            2625L,          "ha",  100,
+    "imputed", "M",
+    # Unrequested polity with NA target must be narrowed out natively.
+    2010L, "BWA-1966-2025", 536L,            2625L,          "ha",  NA_real_,
+    "imputed", "M"
+  )
+  weights_pol <- tibble::tibble(
+    year = 2010L,
+    polity_code = "AUS-1901-2025",
+    item_prod_code = 536L,
+    area_weight = 1
+  )
+  groups_pol <- tibble::tibble(
+    year = 2010L,
+    polity_code = "AUS-1901-2025",
+    item_cbs_code = 2625L
+  )
+  mapping <- tibble::tibble(
+    item_prod_code = c(536L, 550L),
+    item_cbs_code = 2625L
+  )
+
+  audit_pol <- whep:::.crop_component_audit(
+    list(weights = weights_pol),
+    primary_pol,
+    mapping,
+    groups_pol
+  )
+  testthat::expect_false("area_code" %in% names(audit_pol))
+  testthat::expect_equal(nrow(audit_pol), 2L)
+  testthat::expect_true(all(audit_pol$polity_code == "AUS-1901-2025"))
+  testthat::expect_equal(
+    audit_pol$coverage_status[order(audit_pol$item_prod_code)],
+    c("placed", "missing_component")
+  )
+
+  # Exact parity with legacy area_code audit on the same requested rows.
+  audit_leg <- whep:::.crop_component_audit(
+    list(
+      weights = dplyr::mutate(
+        dplyr::select(weights_pol, -"polity_code"),
+        area_code = 10L
+      )
+    ),
+    primary_pol[1:2, ] |>
+      dplyr::select(-"polity_code") |>
+      dplyr::mutate(area_code = 10L),
+    mapping,
+    groups_pol |>
+      dplyr::select(-"polity_code") |>
+      dplyr::mutate(area_code = 10L)
+  )
+  testthat::expect_identical(
+    audit_pol$coverage_status[order(audit_pol$item_prod_code)],
+    audit_leg$coverage_status[order(audit_leg$item_prod_code)]
+  )
+
+  # Cross-column native match (polity_code vs reporting_polity_code).
+  groups_rpc <- dplyr::rename(groups_pol, reporting_polity_code = "polity_code")
+  audit_rpc <- whep:::.crop_component_audit(
+    list(weights = weights_pol),
+    primary_pol,
+    mapping,
+    groups_rpc
+  )
+  testthat::expect_identical(audit_rpc, audit_pol)
+})
+
+testthat::test_that("pool_missing pools missing_component with warning and conserves N (#1833)", {
+  w <- NULL
+  out <- withCallingHandlers(
+    .cc_spread("pool_missing"),
+    warning = function(cnd) {
+      w <<- cnd
+      invokeRestart("muffleWarning")
+    }
+  )
+  testthat::expect_s3_class(w, "whep_crop_component_coverage")
+  testthat::expect_equal(w$missing_components$item_prod_code, 550L)
+  testthat::expect_equal(w$missing_components$fao_flag, "M")
+  testthat::expect_equal(w$missing_components$source, "imputed")
+  testthat::expect_equal(sum(out$n_t), 100)
+  testthat::expect_true(all(out$method_crop_components == "pool_missing"))
+  audit <- attr(out, "crop_component_coverage")
+  testthat::expect_equal(
+    dplyr::filter(audit, .data$coverage_status == "missing_component") |>
+      dplyr::pull("item_prod_code"),
+    550L
+  )
+
+  # No warning when all components are covered.
+  clean <- testthat::expect_no_warning(.cc_spread(
+    "pool_missing",
+    primary = dplyr::filter(.cc_primary(), .data$item_prod_code == 536L)
+  ))
+  testthat::expect_true(all(
+    clean$method_crop_components == "supplied_targets_covered"
+  ))
+})
+
+testthat::test_that("pool_missing still aborts on all four structural faults (#1833)", {
+  # 1. missing_target
+  p_na <- dplyr::mutate(
+    .cc_primary(),
+    value = dplyr::if_else(.data$item_prod_code == 550L, NA_real_, .data$value)
+  )
+  err_na <- tryCatch(
+    .cc_spread("pool_missing", primary = p_na),
+    error = identity
+  )
+  testthat::expect_s3_class(err_na, "whep_crop_component_coverage")
+  testthat::expect_equal(
+    err_na$missing_components$coverage_status,
+    "missing_target"
+  )
+
+  # 2. invalid_target
+  p_neg <- .cc_primary()
+  p_neg$value[2] <- -5
+  err_neg <- tryCatch(
+    .cc_spread("pool_missing", primary = p_neg),
+    error = identity
+  )
+  testthat::expect_s3_class(err_neg, "whep_crop_component_coverage")
+  testthat::expect_equal(
+    err_neg$missing_components$coverage_status,
+    "invalid_target"
+  )
+
+  # 3. missing_mapping
+  p_map <- .cc_primary()
+  p_map$item_prod_code[2] <- NA_integer_
+  err_map <- tryCatch(
+    .cc_spread("pool_missing", primary = p_map),
+    error = identity
+  )
+  testthat::expect_s3_class(err_map, "whep_crop_component_coverage")
+  testthat::expect_equal(
+    err_map$missing_components$coverage_status,
+    "missing_mapping"
+  )
+
+  # 4. conflicting_mapping (plus co-occurring missing_component must still abort)
+  p_conf <- dplyr::bind_rows(
+    .cc_primary(),
+    tibble::tribble(
+      ~year, ~area_code, ~item_prod_code, ~item_cbs_code, ~unit, ~value,
+      ~source, ~fao_flag,
+      2010L, 10L,        15L,             2625L,          "ha",  50,
+      "observed", "A"
+    )
+  )
+  mapping <- tibble::tibble(
+    item_prod_code = c(536L, 550L, 15L),
+    item_cbs_code = c(2625L, 2625L, 2511L)
+  )
+  audit <- whep:::.crop_component_audit(.cc_allocation(), p_conf, mapping)
+  err_conf <- tryCatch(
+    whep:::.crop_component_check(audit, "pool_missing"),
+    error = identity
+  )
+  testthat::expect_s3_class(err_conf, "whep_crop_component_coverage")
+  testthat::expect_equal(
+    err_conf$missing_components$coverage_status,
+    "conflicting_mapping"
   )
 })

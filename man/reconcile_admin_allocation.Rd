@@ -25,10 +25,11 @@ table matching no \verb{(container, item)} of the allocation warns
 rather than degrading to that same empty report in silence.}
 
 \item{intensity}{Named list for the cropping-intensity diagnostic, with
-\code{unit_cropland} (\code{year}, \code{area_code}, \code{level_polity_code},
+\code{unit_cropland} (\code{year}, \code{polity_code}, \code{level_polity_code},
 \code{cropland_ha}, as \code{\link[=unit_cropland_extent]{unit_cropland_extent()}} returns) and \code{mc_national}
-(either a single number or a tibble of \code{year}, \code{area_code},
-\code{mc_factor}). Any other name is refused rather than ignored.}
+(either a single number or a tibble of \code{year}, \code{polity_code},
+\code{mc_factor}). Legacy \code{area_code} inputs are resolved at entry via
+\code{.ensure_polity_key()}. Any other name is refused rather than ignored.}
 
 \item{tolerance_relative}{Relative discrepancy above which a
 complete-coverage group is refused; \code{0.10} by decision T31(d).}
@@ -40,7 +41,7 @@ BOTH must be breached.}
 \value{
 A list of three tibbles:
 \itemize{
-\item \code{groups}: one row per \verb{(year, area_code, item_prod_code)} with the
+\item \code{groups}: one row per \verb{(year, polity_code, item_prod_code)} with the
 binding \code{indicator}, \code{national_total}, \code{admin_sum},
 \code{n_units_reporting}, \code{n_units_valid}, \code{coverage},
 \code{coverage_complete}, the allocator's \code{basis}, \code{residual_target},
@@ -53,13 +54,13 @@ rescaling and a residual -- actually used. Decision T31(b)'s pattern
 extension gives every granted unit a row even where the crop has no
 gridded pattern inside it, so a unit is not quietly dropped from the
 denominator for lacking one.
-\item \code{units}: one row per \verb{(year, area_code, level_polity_code, item_prod_code)} with \code{area_share}, \code{production_share},
+\item \code{units}: one row per \verb{(year, polity_code, level_polity_code, item_prod_code)} with \code{area_share}, \code{production_share},
 \code{area_share_renorm}, \code{share_divergence}, \code{implied_yield_ratio},
 \code{production_basis}, the irrigation-floor binding and its per-unit-year
 count, \code{sown_ha}, \code{cropland_ha}, \code{cropping_intensity},
 \code{mc_factor_national}, \code{intensity_exceeds_mc}, and the capacity breach
 at both multi-cropping factors.
-\item \code{bridges}: one row per \verb{(area_code, item_prod_code)} that carried any
+\item \code{bridges}: one row per \verb{(polity_code, item_prod_code)} that carried any
 year, with \code{n_years_observed}, \code{n_years_carried}, \code{longest_run},
 \code{longest_interior_run} and the longest interior run's span and
 treatments.
@@ -185,24 +186,24 @@ ceiling does.
 \examples{
 allocation <- list(
   coverage = tibble::tibble(
-    year = 2000L, area_code = 1L, item_prod_code = 15L,
+    year = 2000L, polity_code = "ARM-1991-2025", item_prod_code = 15L,
     n_units = 2L, n_units_reporting = 2L, coverage = 1,
     basis = "admin_sum", national_total_ha = 250, admin_sum = 225
   ),
   targets = tibble::tibble(
-    year = 2000L, area_code = 1L,
+    year = 2000L, polity_code = "ARM-1991-2025",
     level_polity_code = c("A1", "A2"), item_prod_code = 15L,
     share = c(0.6, 0.4), target_ha = c(150, 100),
     irrigation_clipped_ha = 0, method_crop_alloc = "admin_area_shares"
   ),
   breach = tibble::tibble(
-    year = integer(), area_code = integer(),
+    year = integer(), polity_code = character(),
     level_polity_code = character(), item_prod_code = integer(),
     mc_basis = character(), in_force = logical(), over_ha = numeric()
   )
 )
 shares <- tibble::tibble(
-  year = 2000L, area_code = 1L,
+  year = 2000L, polity_code = "ARM-1991-2025",
   level_polity_code = c("A1", "A2"), item_prod_code = 15L,
   indicator_used = "area_harvested", value = c(135, 90),
   treatment = "observed"

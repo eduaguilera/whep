@@ -92,6 +92,168 @@ test_that("a lower grazable share lowers availability proportionally", {
   )
 })
 
+test_that("grass_access_shares locks default conversion and scales linearly", {
+  base <- whep::grass_access_shares()
+  expect_identical(
+    base,
+    list(aboveground = 0.46, grazable = 1, w_c_dm = 0.45)
+  )
+  # Exact arithmetic baseline cited in whep#1636: 100 g C m-2 yr-1.
+  expect_equal(
+    whep:::.lpjml_grass_to_dm(100, base),
+    100 * 0.46 * 1 * 0.01 / 0.45,
+    tolerance = 1e-12
+  )
+  # Integer 1L normalizes to double 1 so default equality checks stay stable.
+  expect_identical(
+    whep::grass_access_shares(aboveground = 0.46, grazable = 1L, w_c_dm = 0.45),
+    base
+  )
+  # grazable = 0 is a valid zero-grazing sensitivity bound.
+  zero <- whep::grass_access_shares(grazable = 0)
+  expect_equal(whep:::.lpjml_grass_to_dm(600, zero), 0)
+
+  # Sensitivity grid: availability scales with aboveground * grazable / w_c_dm.
+  grid <- tidyr::expand_grid(
+    aboveground = c(0.33, 0.40, 0.46, 0.50, 0.60),
+    grazable = c(0.50, 0.75, 1.00)
+  )
+  dm_vals <- purrr::map2_dbl(
+    grid$aboveground,
+    grid$grazable,
+    function(ag, gr) {
+      whep:::.lpjml_grass_to_dm(
+        500,
+        whep::grass_access_shares(aboveground = ag, grazable = gr)
+      )
+    }
+  )
+  expect_equal(
+    dm_vals,
+    500 * grid$aboveground * grid$grazable * 0.01 / 0.45,
+    tolerance = 1e-12
+  )
+  # Higher carbon-to-DM fraction lowers DM per unit C inversely.
+  dm_lpjml_c <- whep:::.lpjml_grass_to_dm(
+    500,
+    whep::grass_access_shares(w_c_dm = 0.424)
+  )
+  dm_ipcc_c <- whep:::.lpjml_grass_to_dm(
+    500,
+    whep::grass_access_shares(w_c_dm = 0.47)
+  )
+  expect_gt(dm_lpjml_c, whep:::.lpjml_grass_to_dm(500, base))
+  expect_lt(dm_ipcc_c, whep:::.lpjml_grass_to_dm(500, base))
+})
+
+test_that("grass_access_shares aborts on out-of-bounds or invalid inputs", {
+  bad_aboveground <- list(
+    0,
+    -0.1,
+    1.01,
+    NA_real_,
+    NaN,
+    Inf,
+    "0.46",
+    c(0.4, 0.5)
+  )
+  purrr::walk(bad_aboveground, function(val) {
+    expect_error(
+      whep::grass_access_shares(aboveground = val),
+      class = "whep_invalid_grass_shares"
+    )
+  })
+
+  bad_grazable <- list(-0.01, 1.01, NA_real_, NaN, Inf, "1", c(0.5, 1))
+  purrr::walk(bad_grazable, function(val) {
+    expect_error(
+      whep::grass_access_shares(grazable = val),
+      class = "whep_invalid_grass_shares"
+    )
+  })
+
+  bad_w_c_dm <- list(0, -0.45, 1.01, NA_real_, NaN, Inf, "0.45", c(0.45, 0.47))
+  purrr::walk(bad_w_c_dm, function(val) {
+    expect_error(
+      whep::grass_access_shares(w_c_dm = val),
+      class = "whep_invalid_grass_shares"
+    )
+  })
+})
+
+test_that("build_grass_availability_lpjml applies custom shares to pins", {
+  npp <- c(400, 600)
+  lat <- c(50.25, 10.25)
+  area_ha <- whep:::.cell_area_ha_lat(lat)
+  pin_fixture <- tibble::tibble(
+    lon = c(0.25, 20.25),
+    lat = lat,
+    year = c(2010L, 2010L),
+    grass_npp_gc_m2 = npp,
+    grass_avail_dm_t_ha = npp * 0.46 * 1 * 0.01 / 0.45,
+    grass_avail_dm_t = (npp * 0.46 * 1 * 0.01 / 0.45) * area_ha
+  )
+  testthat::local_mocked_bindings(
+    whep_read_file = function(file_alias, ...) pin_fixture,
+    .package = "whep"
+  )
+
+  base <- whep::build_grass_availability_lpjml(years = 2010L)
+  expect_equal(base$grass_avail_dm_t_ha, pin_fixture$grass_avail_dm_t_ha)
+  expect_equal(base$grass_avail_dm_t, pin_fixture$grass_avail_dm_t)
+
+  custom_sh <- whep::grass_access_shares(aboveground = 0.40, grazable = 0.75)
+  sens <- whep::build_grass_availability_lpjml(
+    years = 2010L,
+    shares = custom_sh
+  )
+  ratio <- (0.40 * 0.75) / (0.46 * 1)
+  expect_equal(
+    sens$grass_avail_dm_t_ha,
+    base$grass_avail_dm_t_ha * ratio,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    sens$grass_avail_dm_t,
+    base$grass_avail_dm_t * ratio,
+    tolerance = 1e-12
+  )
+
+  # Zero-row filtered result with grass_npp_gc_m2 + custom shares stays valid.
+  empty_sens <- whep::build_grass_availability_lpjml(
+    years = 1990L,
+    shares = custom_sh
+  )
+  expect_equal(nrow(empty_sens), 0L)
+  expect_setequal(names(empty_sens), names(pin_fixture))
+})
+
+test_that("build_grass_availability_lpjml aborts when custom shares lack NPP", {
+  no_npp <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    year = 2010L,
+    grass_avail_dm_t_ha = 2,
+    grass_avail_dm_t = 100
+  )
+  expect_error(
+    whep::build_grass_availability_lpjml(
+      availability = no_npp,
+      shares = whep::grass_access_shares(grazable = 0.5)
+    ),
+    class = "whep_grass_shares_no_npp"
+  )
+
+  na_npp <- dplyr::mutate(no_npp, grass_npp_gc_m2 = NA_real_)
+  expect_error(
+    whep::build_grass_availability_lpjml(
+      availability = na_npp,
+      shares = whep::grass_access_shares(aboveground = 0.40)
+    ),
+    class = "whep_grass_shares_no_npp"
+  )
+})
+
 test_that("build_grass_availability_lpjml(example = TRUE) returns the tidy schema", {
   av <- whep::build_grass_availability_lpjml(example = TRUE)
   expect_s3_class(av, "tbl_df")
@@ -190,10 +352,10 @@ test_that("build_grass_availability dispatches lpjml and records the method", {
   expect_equal(unique(av$method_grass), "lpjml")
 })
 
-test_that("build_grass_availability errors on the unimplemented coefficient method", {
+test_that("build_grass_availability rejects unknown methods", {
   expect_error(
     whep::build_grass_availability(method = "coefficient"),
-    "not yet implemented"
+    'must be one of "lpjml"'
   )
 })
 
@@ -202,11 +364,11 @@ test_that("aggregate_grass_to_polity conserves total grass", {
   cp <- tibble::tibble(
     lon = grass$lon,
     lat = grass$lat,
-    area_code = 1L,
+    polity_code = "ARM-1991-2025",
     polity_frac = 1
   )
   agg <- whep::aggregate_grass_to_polity(grass, cp)
-  expect_setequal(names(agg), c("area_code", "year", "grass_avail_dm_t"))
+  expect_setequal(names(agg), c("polity_code", "year", "grass_avail_dm_t"))
   expect_equal(
     sum(agg$grass_avail_dm_t),
     sum(grass$grass_avail_dm_t),
@@ -224,12 +386,12 @@ test_that("aggregate_grass_to_polity splits a border cell by polity_frac", {
   cp <- tibble::tibble(
     lon = c(0.25, 0.25),
     lat = c(0.25, 0.25),
-    area_code = c(1L, 2L),
+    polity_code = c("ARM-1991-2025", "AFG-1919-2025"),
     polity_frac = c(0.7, 0.3)
   )
   agg <- whep::aggregate_grass_to_polity(grass, cp)
-  expect_equal(agg$grass_avail_dm_t[agg$area_code == 1L], 70)
-  expect_equal(agg$grass_avail_dm_t[agg$area_code == 2L], 30)
+  expect_equal(agg$grass_avail_dm_t[agg$polity_code == "ARM-1991-2025"], 70)
+  expect_equal(agg$grass_avail_dm_t[agg$polity_code == "AFG-1919-2025"], 30)
 })
 
 # ---- C0 characterisation baseline (polycell consumer migration) --------
@@ -264,13 +426,13 @@ test_that("aggregate_grass_to_polity splits a border cell by polity_frac", {
 
 .grass_c0_cell_polity <- function() {
   tibble::tribble(
-    ~lon, ~lat, ~area_code, ~polity_frac,
-    -0.25, -0.25, 1L, 0.5,
-    -0.25, -0.25, 2L, 0.3,
-    -0.25, -0.25, 3L, 0.2,
-    0.25, 59.75, 4L, 0.6,
-    0.25, 59.75, 5L, 0.4,
-    0.75, 0.25, 6L, 1.0
+    ~lon, ~lat, ~polity_code, ~polity_frac,
+    -0.25, -0.25, "ARM-1991-2025", 0.5,
+    -0.25, -0.25, "AFG-1919-2025", 0.3,
+    -0.25, -0.25, "ALB-1913-2025", 0.2,
+    0.25, 59.75, "DZA-1962-2025", 0.6,
+    0.25, 59.75, "ASM-1900-2025", 0.4,
+    0.75, 0.25, "AND-1800-2025", 1.0
   )
 }
 
@@ -289,7 +451,10 @@ test_that("C0: grass is conserved across multi-polity cells", {
   )
   expect_equal(sum(agg$grass_avail_dm_t), 1290)
   expect_equal(
-    agg$grass_avail_dm_t[match(c(1L, 2L, 3L), agg$area_code)],
+    agg$grass_avail_dm_t[match(
+      c("ARM-1991-2025", "AFG-1919-2025", "ALB-1913-2025"),
+      agg$polity_code
+    )],
     c(500, 300, 200)
   )
 })
@@ -326,13 +491,16 @@ test_that("C0: a grass cell absent from the crosswalk is dropped silently", {
 
   # 290 of the fixture's 1290 t DM is lost without trace.
   expect_equal(sum(agg$grass_avail_dm_t), 1000)
-  expect_setequal(agg$area_code, c(1L, 2L, 3L))
+  expect_setequal(
+    agg$polity_code,
+    c("ARM-1991-2025", "AFG-1919-2025", "ALB-1913-2025")
+  )
 })
 
 # ---- polity_validity (#675) -------------------------------------------
 
-# Area 277 is South Sudan (SSD-2011-2025); a 2000 grass row on a cell the
-# present-day crosswalk labels 277 names a state that did not exist then.
+# SSD-2011-2025 is South Sudan; a 2000 grass row on a cell the present-day
+# crosswalk labels SSD-2011-2025 names a state that did not exist then.
 .fl_out_of_span_grass <- function() {
   tibble::tibble(
     lon = c(0.25, 0.25),
@@ -343,7 +511,12 @@ test_that("C0: a grass cell absent from the crosswalk is dropped silently", {
 }
 
 .fl_out_of_span_cp <- function() {
-  tibble::tibble(lon = 0.25, lat = 0.25, area_code = 277L, polity_frac = 1)
+  tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    polity_code = "SSD-2011-2025",
+    polity_frac = 1
+  )
 }
 
 test_that("aggregate_grass_to_polity names an anachronistic polity", {
@@ -486,4 +659,53 @@ testthat::test_that(".read_lpjml_pin does not relabel a year wiring error", {
     whep:::.read_lpjml_pin("some-alias", years = 2010L),
     "Could not read the pinned"
   )
+})
+
+# ---- Policy 11: pure polity_code operation (#1674) -------------------------
+
+test_that("aggregate_grass_to_polity emits sole polity_code schema", {
+  grass <- .grass_c0_grass()
+  cp_pol <- .grass_c0_cell_polity()
+
+  agg_pol <- whep::aggregate_grass_to_polity(grass, cp_pol) |>
+    dplyr::arrange(.data$polity_code, .data$year)
+
+  expect_setequal(names(agg_pol), c("polity_code", "year", "grass_avail_dm_t"))
+  expect_false("area_code" %in% names(agg_pol))
+  expect_equal(sum(agg_pol$grass_avail_dm_t), 1290)
+
+  # Boundary-1 reporting_polity_code promotion emits identical polity_code output.
+  cp_rep <- dplyr::rename(cp_pol, reporting_polity_code = "polity_code")
+  agg_rep <- whep::aggregate_grass_to_polity(grass, cp_rep) |>
+    dplyr::arrange(.data$polity_code, .data$year)
+  expect_identical(agg_rep, agg_pol)
+})
+
+test_that("aggregate_grass_to_polity enforces polity_validity on pure polity_code", {
+  grass <- .fl_out_of_span_grass()
+  cp_pol <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    polity_code = "SSD-2011-2025",
+    polity_frac = 1
+  )
+
+  expect_warning(
+    kept <- whep::aggregate_grass_to_polity(grass, cp_pol, "keep"),
+    "did not exist in that row's year"
+  )
+  expect_warning(
+    dropped <- whep::aggregate_grass_to_polity(grass, cp_pol, "drop"),
+    "did not exist in that row's year"
+  )
+  expect_warning(
+    flagged <- whep::aggregate_grass_to_polity(grass, cp_pol, "flag"),
+    "did not exist in that row's year"
+  )
+
+  expect_false("area_code" %in% names(kept))
+  expect_equal(nrow(kept), 2L)
+  expect_equal(dropped$year, 2020L)
+  expect_equal(dropped$grass_avail_dm_t, 200)
+  expect_equal(flagged$reporting_polity_out_of_span, flagged$year == 2000L)
 })

@@ -99,14 +99,20 @@ build_energy_co2_extension <- function(
   } else {
     data$primary_prod
   }
+  primary_prod <- .ensure_polity_key(primary_prod)
 
   hierarchy <- .energy_hierarchy(unclassified)
   intensity <- .energy_intensity_by_country(hierarchy)
-  primary_prod |>
-    .energy_co2e_by_group(intensity, unclassified, hierarchy) |>
+  by_group <- .energy_co2e_by_group(
+    primary_prod,
+    intensity,
+    unclassified,
+    hierarchy
+  )
+  by_group |>
     .energy_allocate_to_sectors(primary_prod) |>
     .energy_finalise_extension(method) |>
-    .add_reporting_polity_columns()
+    .attach_polity_label_meta()
 }
 
 # ---- meat-group definitions ----------------------------------------------
@@ -196,93 +202,74 @@ build_energy_co2_extension <- function(
   )
 }
 
-# Say which reporting areas the GLEAM schemes cannot classify, because the
-# alternative is nothing at all.
-#
-# `gleam_geographic_hierarchy` defines the country universe for the whole energy
-# extension: all three schemes below are derived from it, so an area absent from
-# that table gets no row -- not a wrong group, no group -- and the intensity join
-# in `.energy_co2e_by_group()` then loses its production. How much is lost is
-# reported per build by `.report_unpriced_meat()`; this warning is about the
-# crosswalk gap itself and fires whether or not the area produces anything.
-#
-# Only areas WHEP treats as a polity in their own right are worth naming.
-# Dissolved entities such as SUN and YUG are absent from a present-day table by
-# construction, the regional buckets RAFR to ROW are aggregates a country table
-# should not carry, and territories folded into a FABIO bucket are represented by
-# that bucket rather than by themselves. That used to leave Nauru and Tuvalu
-# alone. Tuvalu is the sharpest case -- `.energy_ldc_iso3()` lists TUV as
-# least-developed, so this file asserted a classification for a country the
-# table it joins against cannot represent.
-#
-# whep#415 lists Bermuda, Guam and Palau alongside those two, and it took two
-# separate crosswalk fixes to reach them. whep#628 promoted a Rest-of-World
-# member's `polity_area_code`, so all three began reporting under their own area
-# codes and `.energy_self_reporting_gaps()` picked them up -- and then the
-# `polity_type` filter below dropped them again, because promotion left their
-# POLITY as the ROW aggregate, on `continent = "World"`, which is not in
-# `.energy_scheme_continents()`. whep#717 promoted the territorial identity too,
-# and the live gap set went from 2 areas to 16.
-#
-# The default treatment is still `"drop"`, so this is a wider WARNING rather
-# than a different number: what moved is which areas `"polity_region"` and
-# `"historical_region"` can reach when a caller asks for them.
-#
-# The source table is not edited: it is parsed from the GLEAM Excel workbook, so
-# adding rows would make this package's copy diverge from the published source
-# with nothing recording it. Instead `unclassified = "polity_region"` derives the
-# grouping consumer-side, from the polity crosswalk, and the default still only
-# warns.
+# Live non-aggregate polities absent from `gleam_geographic_hierarchy`.
+# `gleam_geographic_hierarchy` is parsed verbatim from the GLEAM workbook, so
+# omitted live polities warn under `unclassified = "drop"` and are grouped from
+# `whep::polity_regions` under `unclassified = "polity_region"` (whep#415).
 .areas_gleam_cannot_group <- function() {
-  .energy_self_reporting_gaps() |>
+  gaps <- .energy_self_reporting_gaps() |>
     dplyr::filter(
       .data$polity_type != "aggregate",
-      !is.na(.data$polity_end_year),
-      .data$polity_end_year >= 2020
+      !is.na(.data$end_year),
+      .data$end_year >= 2020L
     ) |>
-    dplyr::distinct(
-      .data$area_code,
-      .data$area_name,
-      .data$area_iso3c,
-      .data$polity_area_code,
-      .data$continent
-    )
+    dplyr::arrange(dplyr::desc(.data$end_year), .data$polity_code)
+  gaps[
+    !duplicated(gaps$iso3),
+    c("polity_code", "polity_name", "iso3", "continent", "gleam_region"),
+    drop = FALSE
+  ]
 }
 
-# The crosswalk AS THE REST OF THE PIPELINE SEES IT.
-#
-# `.polity_crosswalk()` is the one place `.unfold_rest_of_world()` is applied
-# (`R/polities.R`), so reading the shipped `polity_area_crosswalk` object here
-# would give this file a fold state nothing else has used since whep#628 made
-# `whep.unfold_rest_of_world = "all"` the default. That matters precisely
-# because the gate below is `area_code == polity_area_code`, which is the one
-# column the unfold moves: on the shipped table every Rest-of-World member still
-# carries 999 and so never counts as reporting as itself. See whep#646.
-#
-# `as.data.frame()` before `as_tibble()` drops the data.table self-reference
-# `.polity_crosswalk()` returns, which would otherwise ride along on every frame
-# derived from it.
-.energy_crosswalk <- function() {
-  .polity_crosswalk() |>
-    as.data.frame() |>
-    tibble::as_tibble()
-}
-
-# The reporting areas that report as THEMSELVES and have no row in
-# `gleam_geographic_hierarchy`. Both the live gap above and the dissolved
-# entities further down are filters on this set, and each used to spell the gate
-# out separately against a different read of the crosswalk.
-#
-# `area_code == polity_area_code` keeps the areas that report as themselves,
-# dropping those aggregated into a FABIO bucket under another code.
+# Polities in `whep::polities` / `whep::polity_regions` carrying an ISO3 absent
+# from `gleam_geographic_hierarchy`. Both live omissions and dissolved entities
+# are filters on this single polity-native set.
 .energy_self_reporting_gaps <- function() {
-  .energy_crosswalk() |>
-    dplyr::filter(
-      !is.na(.data$area_code),
-      !is.na(.data$area_iso3c),
-      .data$area_code == .data$polity_area_code,
-      !.data$area_iso3c %in% gleam_geographic_hierarchy$iso3
-    )
+  pol <- whep::polities
+  pr <- whep::polity_regions
+  pol_codes <- .subset2(pol, "polity_code")
+  idx <- match(pol_codes, .subset2(pr, "polity_code"))
+  iso3 <- .subset2(pr, "iso3c")[idx]
+  keep <- !is.na(iso3) & !iso3 %in% gleam_geographic_hierarchy$iso3
+  tibble::tibble(
+    polity_code = as.character(pol_codes[keep]),
+    polity_name = as.character(.subset2(pr, "polity_name")[idx[keep]]),
+    polity_type = as.character(.subset2(pol, "polity_type")[keep]),
+    iso3 = as.character(iso3[keep]),
+    continent = as.character(.subset2(pr, "continent")[idx[keep]]),
+    gleam_region = as.character(.subset2(pr, "gleam_region")[idx[keep]]),
+    end_year = as.integer(.subset2(pol, "end_year")[keep])
+  )
+}
+
+# Map `.gleam_region_overrides()` onto `iso3` regardless of whether the shared
+# override table is keyed by `iso3`, `polity_code`, or legacy `polity_area_code`.
+.energy_gleam_overrides <- function() {
+  overrides <- .gleam_region_overrides()
+  if (rlang::has_name(overrides, "iso3")) {
+    return(tibble::tibble(
+      iso3 = as.character(overrides$iso3),
+      gleam_region = as.character(overrides$gleam_region)
+    ))
+  }
+  if (rlang::has_name(overrides, "polity_code")) {
+    pr <- whep::polity_regions
+    iso3 <- pr$iso3c[match(as.character(overrides$polity_code), pr$polity_code)]
+    keep <- !is.na(iso3)
+    return(tibble::tibble(
+      iso3 = as.character(iso3[keep]),
+      gleam_region = as.character(overrides$gleam_region[keep])
+    ))
+  }
+  cw <- whep::polity_area_crosswalk
+  iso3 <- as.character(cw$area_iso3c)[
+    match(overrides$polity_area_code, cw$polity_area_code)
+  ]
+  keep <- !is.na(iso3)
+  tibble::tibble(
+    iso3 = iso3[keep],
+    gleam_region = as.character(overrides$gleam_region[keep])
+  )
 }
 
 .warn_areas_gleam_cannot_group <- function(unclassified = "drop") {
@@ -291,12 +278,12 @@ build_energy_co2_extension <- function(
     return(invisible(NULL))
   }
   n_gaps <- nrow(gaps)
-  areas <- sort(gaps$area_name)
+  areas <- sort(gaps$polity_name)
   if (unclassified %in% .energy_derived_treatments()) {
     cli::cli_inform(c(
       "i" = "{n_gaps} live reporting area{?s} {?has/have} no row in
-         {.field gleam_geographic_hierarchy} and {?is/are} grouped from the
-         polity crosswalk instead: {.val {areas}}.",
+         {.field gleam_geographic_hierarchy} and {?is/are} grouped from
+         {.field polity_regions} instead: {.val {areas}}.",
       "i" = "Those rows are labelled
          {.val GLEAM_3.0_energy_meat_polity_region}; see whep#415."
     ))
@@ -308,7 +295,7 @@ build_energy_co2_extension <- function(
        production.",
     "i" = "Areas: {.val {areas}}.",
     "i" = "Set {.arg unclassified} to {.val polity_region} to group them from
-       the polity crosswalk instead. Which treatment is right is a modelling
+       {.field polity_regions} instead. Which treatment is right is a modelling
        decision; see whep#415."
   ))
   invisible(NULL)
@@ -385,17 +372,18 @@ build_energy_co2_extension <- function(
 # this file already asserted for TUV while joining against a table that had no
 # row for it.
 .energy_polity_hierarchy_rows <- function() {
-  overrides <- .gleam_region_overrides()
+  overrides <- .energy_gleam_overrides()
   .areas_gleam_cannot_group() |>
     dplyr::mutate(continent = .energy_gleam_continent(.data$continent)) |>
     dplyr::filter(.data$continent %in% .energy_scheme_continents()) |>
     dplyr::transmute(
-      iso3 = .data$area_iso3c,
+      iso3 = .data$iso3,
       continent = .data$continent,
       faostat_region = NA_character_,
-      gleam_region = overrides$gleam_region[
-        match(.data$polity_area_code, overrides$polity_area_code)
-      ],
+      gleam_region = dplyr::coalesce(
+        .data$gleam_region,
+        overrides$gleam_region[match(.data$iso3, overrides$iso3)]
+      ),
       eu27 = 0L,
       oecd = 0L,
       ef_scope = "polity_region"
@@ -440,20 +428,28 @@ build_energy_co2_extension <- function(
 # `open_end` is read off the same unfolded crosswalk the gate uses, so the two
 # cannot come from tables in different fold states (whep#646).
 .energy_dissolved_areas <- function() {
-  open_end <- max(.energy_crosswalk()$polity_end_year, na.rm = TRUE)
-  .energy_self_reporting_gaps() |>
-    dplyr::filter(!is.na(.data$polity_end_year)) |>
-    dplyr::summarise(
-      last_year = max(.data$polity_end_year),
-      .by = c(
-        "area_code",
-        "area_name",
-        "area_iso3c",
-        "polity_area_code",
-        "continent"
-      )
-    ) |>
-    dplyr::filter(.data$last_year < open_end)
+  open_end <- max(.subset2(whep::polities, "end_year"), na.rm = TRUE)
+  gaps <- .energy_self_reporting_gaps() |>
+    dplyr::filter(!is.na(.data$end_year)) |>
+    dplyr::arrange(dplyr::desc(.data$end_year), .data$polity_code)
+  if (nrow(gaps) == 0L) {
+    return(tibble::tibble(
+      iso3 = character(),
+      polity_name = character(),
+      continent = character(),
+      gleam_region = character(),
+      last_year = integer()
+    ))
+  }
+  latest <- gaps[!duplicated(gaps$iso3), , drop = FALSE]
+  latest <- latest[latest$end_year < open_end, , drop = FALSE]
+  tibble::tibble(
+    iso3 = latest$iso3,
+    polity_name = latest$polity_name,
+    continent = latest$continent,
+    gleam_region = latest$gleam_region,
+    last_year = latest$end_year
+  )
 }
 
 # The OECD and EU membership each dissolved entity held WHILE IT EXISTED. This
@@ -484,39 +480,46 @@ build_energy_co2_extension <- function(
 # unpriced and keeps being reported, rather than defaulting to zeros.
 .energy_dissolved_membership <- function() {
   tibble::tribble(
-    ~polity_area_code, ~oecd, ~eu27,
-    15L,               1L,    1L, # Belgium-Luxembourg
-    51L,               0L,    0L, # Czechoslovakia
-    151L,              0L,    0L, # Netherlands Antilles
-    186L,              0L,    0L, # Serbia and Montenegro
-    228L,              0L,    0L, # USSR
-    248L,              0L,    0L # Yugoslav SFR
+    ~iso3, ~oecd, ~eu27,
+    "BLX", 1L,    1L, # Belgium-Luxembourg
+    "CSK", 0L,    0L, # Czechoslovakia
+    "ANT", 0L,    0L, # Netherlands Antilles
+    "SCG", 0L,    0L, # Serbia and Montenegro
+    "SUN", 0L,    0L, # USSR
+    "YUG", 0L,    0L # Yugoslav SFR
   )
 }
 
 # Rows shaped like `gleam_geographic_hierarchy` for the dissolved entities, so
 # `.energy_country_grouping()` runs GLEAM's OWN scheme rules on them. As with
 # the live areas, no grouping label is typed in here: only the three inputs
-# those rules read are supplied -- the continent from the crosswalk, the
-# memberships above, and the GLEAM region from the merged whep#465 override
-# table (which only feeds the dressing fraction). An entity the membership
-# table does not cover is dropped by the inner join and stays reported.
+# those rules read are supplied -- the continent from `polity_regions`, the
+# memberships above, and the GLEAM region from `polity_regions` / the merged
+# whep#465 override table (which only feeds the dressing fraction). An entity
+# the membership table does not cover is dropped and stays reported.
 .energy_dissolved_rows <- function() {
-  overrides <- .gleam_region_overrides()
-  .energy_dissolved_areas() |>
-    dplyr::inner_join(
-      .energy_dissolved_membership(),
-      by = "polity_area_code"
+  overrides <- .energy_gleam_overrides()
+  mem <- .energy_dissolved_membership()
+  diss <- .energy_dissolved_areas()
+  idx <- match(diss$iso3, mem$iso3)
+  keep <- !is.na(idx)
+  diss <- diss[keep, , drop = FALSE]
+  idx <- idx[keep]
+  diss |>
+    dplyr::mutate(
+      continent = .energy_gleam_continent(.data$continent),
+      oecd = mem$oecd[idx],
+      eu27 = mem$eu27[idx]
     ) |>
-    dplyr::mutate(continent = .energy_gleam_continent(.data$continent)) |>
     dplyr::filter(.data$continent %in% .energy_scheme_continents()) |>
     dplyr::transmute(
-      iso3 = .data$area_iso3c,
+      iso3 = .data$iso3,
       continent = .data$continent,
       faostat_region = NA_character_,
-      gleam_region = overrides$gleam_region[
-        match(.data$polity_area_code, overrides$polity_area_code)
-      ],
+      gleam_region = dplyr::coalesce(
+        .data$gleam_region,
+        overrides$gleam_region[match(.data$iso3, overrides$iso3)]
+      ),
       eu27 = .data$eu27,
       oecd = .data$oecd,
       ef_scope = "historical_region"
@@ -569,28 +572,67 @@ build_energy_co2_extension <- function(
 
 # Total live-weight energy intensity (kg CO2e / kg LW) for every meat group and
 # country: embedded + direct, each collapsed across system and climate.
-.energy_intensity_by_country <- function(hierarchy = .energy_hierarchy()) {
+.energy_intensity_by_country <- function(
+  hierarchy = .energy_hierarchy(),
+  factors = gleam_energy_use_ef
+) {
   xwalk <- .energy_country_grouping(hierarchy)
-  .energy_meat_groups() |>
-    purrr::pmap(function(grp, emb_species, dir_species, herd, emb_scheme, ...) {
-      emb <- .energy_mean_factor(emb_species, herd, "embedded") |>
-        .energy_join_scheme(xwalk, emb_scheme, "ef_embedded")
-      dir <- .energy_mean_factor(dir_species, herd, "direct") |>
-        .energy_join_scheme(xwalk, "detailed15", "ef_direct")
-      emb |>
-        dplyr::full_join(dir, by = "iso3") |>
-        dplyr::mutate(
-          grp = grp,
-          ef_total = dplyr::coalesce(.data$ef_embedded, 0) +
-            dplyr::coalesce(.data$ef_direct, 0)
-        )
-    }) |>
-    purrr::list_rbind() |>
+  groups <- .energy_meat_groups()
+  stages <- lapply(seq_len(nrow(groups)), function(i) {
+    row <- groups[i, ]
+    emb <- .energy_mean_factor(
+      row$emb_species,
+      row$herd,
+      "embedded",
+      factors
+    ) |>
+      .energy_join_scheme(xwalk, row$emb_scheme, "ef_embedded")
+    dir <- .energy_mean_factor(
+      row$dir_species,
+      row$herd,
+      "direct",
+      factors
+    ) |>
+      .energy_join_scheme(xwalk, "detailed15", "ef_direct")
+    emb |>
+      dplyr::full_join(dir, by = "iso3") |>
+      .energy_check_stage_factors(row$grp) |>
+      dplyr::mutate(
+        grp = row$grp,
+        ef_total = dplyr::coalesce(.data$ef_embedded, 0) +
+          dplyr::coalesce(.data$ef_direct, 0)
+      )
+  })
+  purrr::list_rbind(stages) |>
     dplyr::left_join(
       dplyr::distinct(xwalk, .data$iso3, .data$ef_scope),
       by = "iso3"
     ) |>
     dplyr::select("iso3", "grp", "ef_total", "ef_scope")
+}
+
+# Both embedded and direct GLEAM stages must supply positive factors for each
+# meat group before coalescing partial NAs (e.g. Non-OECD Pacific broilers) to
+# zero. Otherwise a vocabulary drift in `gleam_energy_use_ef` silently drops
+# an entire stage while the surviving stage still emits positive CO2e
+# (whep#1034).
+.energy_check_stage_factors <- function(joined, grp) {
+  check_inputs_supplied(
+    joined,
+    c("ef_embedded", "ef_direct"),
+    details = c(
+      i = paste0(
+        "Both embedded and direct GLEAM energy factors are required for meat ",
+        "group '",
+        grp,
+        "'; a missing stage would coalesce to zero while the other stage ",
+        "still emits positive CO2e."
+      ),
+      i = "Check {.field gleam_energy_use_ef} vocabulary ({.field species},
+           {.field herd}, {.field energy_type}, {.field denominator},
+           {.field grouping})."
+    )
+  )
 }
 
 # World-mean live-weight energy intensity per meat group (kg CO2e / kg LW): the
@@ -691,7 +733,7 @@ build_energy_co2_extension <- function(
 # ---- carcass -> live weight -> CO2e ---------------------------------------
 
 # Carcass production (tonnes) per meat group converted to live weight and to
-# CO2e, keyed by (year, area_code, grp).
+# CO2e, keyed by (year, polity_code, grp).
 .energy_co2e_by_group <- function(
   primary_prod,
   intensity,
@@ -699,7 +741,6 @@ build_energy_co2_extension <- function(
   hierarchy = .energy_hierarchy(unclassified)
 ) {
   groups <- .energy_meat_groups()
-  area2iso <- .energy_area_iso3()
   dressing <- .energy_dressing_by_group()
   .energy_check_carcass_unit(primary_prod)
 
@@ -714,16 +755,17 @@ build_energy_co2_extension <- function(
     ) |>
     dplyr::summarise(
       carcass_t = sum(.data$value, na.rm = TRUE),
-      .by = c("year", "area_code", "grp")
+      .by = c("year", "polity_code", "grp")
     ) |>
-    dplyr::inner_join(area2iso, by = "area_code") |>
+    dplyr::mutate(iso3 = .polity_iso3_vec(.data$polity_code)) |>
+    dplyr::filter(!is.na(.data$iso3)) |>
     .energy_join_dressing(dressing, hierarchy) |>
     dplyr::left_join(intensity, by = c("iso3", "grp")) |>
     .energy_price_unclassified(unclassified) |>
     dplyr::mutate(
       co2e_kg = .data$carcass_t * 1000 / .data$dressing * .data$ef_total
     ) |>
-    dplyr::select("year", "area_code", "grp", "co2e_kg", "ef_scope")
+    dplyr::select("year", "polity_code", "grp", "co2e_kg", "ef_scope")
 }
 
 # Carcass production is selected by `unit == "tonnes"`. A production table in
@@ -788,21 +830,19 @@ build_energy_co2_extension <- function(
   )
 }
 
-# One row per unpriceable reporting area, largest producer first.
+# One row per unpriceable reporting polity, largest producer first.
 .energy_unpriced_summary <- function(unpriced) {
-  unpriced |>
-    dplyr::summarise(
-      carcass_t = sum(.data$carcass_t, na.rm = TRUE),
-      .by = c("area_code", "iso3")
-    ) |>
-    dplyr::arrange(dplyr::desc(.data$carcass_t)) |>
-    add_area_name() |>
-    dplyr::mutate(
-      area_name = dplyr::coalesce(
-        .data$area_name,
-        as.character(.data$area_code)
-      )
-    )
+  pr <- whep::polity_regions
+  pol_names <- stats::setNames(pr$polity_name, pr$polity_code)
+  keys <- as.character(unpriced$polity_code)
+  agg <- tapply(unpriced$carcass_t, keys, sum, na.rm = TRUE)
+  pols <- names(agg)
+  tibble::tibble(
+    polity_code = pols,
+    carcass_t = as.numeric(agg),
+    area_name = dplyr::coalesce(unname(pol_names[pols]), pols)
+  ) |>
+    dplyr::arrange(dplyr::desc(.data$carcass_t))
 }
 
 .warn_unpriced_meat <- function(unpriced, total_t, unclassified) {
@@ -934,23 +974,9 @@ build_energy_co2_extension <- function(
   )
 }
 
-# Reporting area -> iso3 for the GLEAM joins. `area_iso3c` is a property of the
-# reporting area, constant across the polity periods sharing an `area_code`
-# (checked: one distinct value for each of the 265 mapped codes), so this needs
-# no tie-breaking between those periods.
-#
-# Neither column is touched by the Rest-of-World unfold, so this reads the same
-# either way; it goes through `.energy_crosswalk()` anyway so that no helper in
-# this file has its own private idea of what the crosswalk is (whep#646).
-.energy_area_iso3 <- function() {
-  .energy_crosswalk() |>
-    dplyr::filter(!is.na(.data$area_code), !is.na(.data$area_iso3c)) |>
-    dplyr::distinct(area_code = .data$area_code, iso3 = .data$area_iso3c)
-}
-
 # ---- attribution to live-animal sectors -----------------------------------
 
-# Spread each (year, area_code, grp) CO2e across its live-animal sectors in
+# Spread each (year, polity_code, grp) CO2e across its live-animal sectors in
 # proportion to slaughtered head counts. Every group is expanded to its full
 # sector set from the sector map (via a left join to head counts) so a
 # country-year is never silently dropped for lacking `slaughtered_heads` rows;
@@ -959,8 +985,8 @@ build_energy_co2_extension <- function(
   heads <- .energy_slaughter_heads(primary_prod)
   allocated <- co2e |>
     # The fan-out is the point of this join: one meat group feeds several
-    # live-animal sectors. `co2e` is one row per (year, area_code, grp) and the
-    # map is one row per (grp, item_cbs_code), so each group recurs on both
+    # live-animal sectors. `co2e` is one row per (year, polity_code, grp) and
+    # the map is one row per (grp, item_cbs_code), so each group recurs on both
     # sides -- many-to-many by design, not a duplicated key (whep#647).
     dplyr::inner_join(
       .energy_sector_map(),
@@ -969,7 +995,7 @@ build_energy_co2_extension <- function(
     ) |>
     dplyr::left_join(
       heads,
-      by = c("year", "area_code", "grp", "item_cbs_code")
+      by = c("year", "polity_code", "grp", "item_cbs_code")
     ) |>
     .energy_apply_head_shares()
   .energy_warn_missing_shares(allocated)
@@ -977,12 +1003,12 @@ build_energy_co2_extension <- function(
     dplyr::mutate(impact_u = .data$co2e_kg * .data$share) |>
     dplyr::summarise(
       impact_u = sum(.data$impact_u, na.rm = TRUE),
-      .by = c("year", "area_code", "item_cbs_code", "ef_scope")
+      .by = c("year", "polity_code", "item_cbs_code", "ef_scope")
     )
 }
 
-# Slaughtered head counts per (year, area_code, grp, item_cbs_code); may be
-# absent for a group when `primary_prod` has no matching rows.
+# Slaughtered head counts per (year, polity_code, grp, item_cbs_code);
+# may be absent for a group when `primary_prod` has no matching rows.
 .energy_slaughter_heads <- function(primary_prod) {
   sector_map <- .energy_sector_map()
   primary_prod |>
@@ -993,13 +1019,13 @@ build_energy_co2_extension <- function(
     dplyr::inner_join(sector_map, by = "item_cbs_code") |>
     dplyr::summarise(
       heads = sum(.data$value, na.rm = TRUE),
-      .by = c("year", "area_code", "grp", "item_cbs_code")
+      .by = c("year", "polity_code", "grp", "item_cbs_code")
     )
 }
 
-# Within each (year, area_code, grp), turn head counts into allocation shares.
+# Within each (year, polity_code, grp), turn head counts into allocation shares.
 # When the group has no positive head count, fall back to an equal split across
-# its sectors (this also guards the `0 / 0 = NaN` share case).
+# its sectors (this also guards the `0 / 0 = NaN` case).
 .energy_apply_head_shares <- function(allocated) {
   allocated |>
     dplyr::mutate(
@@ -1009,7 +1035,7 @@ build_energy_co2_extension <- function(
         dplyr::coalesce(.data$heads, 0) / .data$total_heads,
         1 / dplyr::n()
       ),
-      .by = c("year", "area_code", "grp")
+      .by = c("year", "polity_code", "grp")
     )
 }
 
@@ -1017,7 +1043,7 @@ build_energy_co2_extension <- function(
 .energy_warn_missing_shares <- function(allocated) {
   missing <- allocated |>
     dplyr::filter(.data$total_heads == 0) |>
-    dplyr::distinct(.data$year, .data$area_code, .data$grp)
+    dplyr::distinct(.data$year, .data$polity_code, .data$grp)
   n <- nrow(missing)
   if (n > 0) {
     cli::cli_warn(c(
@@ -1035,13 +1061,13 @@ build_energy_co2_extension <- function(
     dplyr::filter(.data$impact_u > 0) |>
     dplyr::mutate(
       year = as.integer(.data$year),
-      area_code = as.integer(.data$area_code),
+      polity_code = as.character(.data$polity_code),
       item_cbs_code = as.integer(.data$item_cbs_code),
       method_energy = .energy_method_label(method, .data$ef_scope)
     ) |>
     dplyr::select(
       "year",
-      "area_code",
+      "polity_code",
       "item_cbs_code",
       "impact_u",
       "method_energy"

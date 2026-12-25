@@ -191,6 +191,7 @@ testthat::test_that("calculate_nh3(method = \"manner_default\") dispatches witho
 })
 
 testthat::test_that("calculate_nh3 example fixture is schema-complete", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::calculate_nh3(example = TRUE)
   pointblank::expect_col_exists(
     out,
@@ -255,6 +256,141 @@ testthat::test_that("aguilera refuses blended excreta with no species share", {
   )
 })
 
+testthat::test_that("aguilera_excreta defaults to species_blend and leaves other methods unchanged", {
+  x_ag <- tibble::tribble(
+    ~n_input_t, ~fert_type,             ~climate, ~irrig_type, ~excreta_cpp_share, ~method_excreta_species,
+    10,         "Excreta",              "ATL",    "Tier_1",    0.75,               "engine_livestock_category",
+    10,         "Excreta",              "MED",    "Rainfed",   0.75,               "engine_livestock_category",
+    10,         "Excreta",              "ATL",    "Tier_1",    NA,                 "fallback_label_no_species",
+    10,         "Excreta_cattle_monog", "ATL",    "Tier_1",    NA,                 NA,
+    10,         "Excreta_other",        "MED",    "Drip",      NA,                 NA,
+    10,         "Synthetic",            "MED",    "Drip",      NA,                 NA
+  )
+  testthat::expect_identical(
+    whep::calculate_soil_n2o(x_ag, method = "aguilera"),
+    whep::calculate_soil_n2o(
+      x_ag,
+      method = "aguilera",
+      aguilera_excreta = "species_blend"
+    )
+  )
+
+  # aguilera_excreta does not alter ipcc2019, ipcc2019_atl_med or ipcc2006.
+  x_ipcc <- tibble::tribble(
+    ~n_input_t, ~fert_type, ~item_cbs_code, ~moisture_regime, ~climate, ~irrig_type, ~excreta_cpp_share,
+    10,         "Excreta",  3000L,          "wet",            "ATL",    "Tier_1",    1.0,
+    10,         "Excreta",  3000L,          "dry",            "MED",    "Rainfed",   1.0,
+    10,         "Synthetic", 2511L,         "wet",            "ATL",    "Tier_1",    NA
+  )
+  for (meth in c("ipcc2019", "ipcc2019_atl_med", "ipcc2006")) {
+    testthat::expect_identical(
+      whep::calculate_soil_n2o(x_ipcc, method = meth),
+      whep::calculate_soil_n2o(
+        x_ipcc,
+        method = meth,
+        aguilera_excreta = "excreta_other"
+      )
+    )
+  }
+})
+
+testthat::test_that("aguilera_excreta = 'excreta_other' restores pre-#1526 Excreta_other modifiers", {
+  # whep#1533: pre-#1526 priced all grazing excreta with Excreta_other
+  # (mf = 0.30 in both ATL and MED) regardless of excreta_cpp_share.
+  x <- tibble::tribble(
+    ~n_input_t, ~fert_type,             ~climate, ~irrig_type, ~excreta_cpp_share, ~method_excreta_species,
+    10,         "Excreta",              "ATL",    "Tier_1",    1.0,                "engine_livestock_category",
+    10,         "Excreta",              "MED",    "Rainfed",   1.0,                "engine_livestock_category",
+    10,         "Excreta",              "MED",    "Drip",      0.4,                "engine_livestock_category",
+    10,         "Excreta",              "ATL",    "Tier_1",    NA,                 "engine_livestock_category",
+    10,         "Excreta",              "ATL",    "Tier_1",    NA,                 "fallback_label_no_species",
+    10,         "Excreta",              "MED",    "Rainfed",   NA,                 "fallback_label_no_species",
+    10,         "Excreta_cattle_monog", "ATL",    "Tier_1",    NA,                 NA,
+    10,         "Solid",                "MED",    "Drip",      NA,                 NA
+  )
+  out <- whep::calculate_soil_n2o(
+    x,
+    method = "aguilera",
+    aguilera_excreta = "excreta_other"
+  )
+  # ATL / Tier_1 ef = 0.010; MED / Rainfed ef = 0.0027; MED / Drip ef = 0.0051.
+  # Excreta_other mf = 0.30 (ATL & MED); Solid mf = 0.60 (ATL), 0.38 (MED);
+  # Excreta_cattle_monog mf = 0.60 (ATL).
+  expected <- c(
+    10 * 0.010 * 0.30,
+    10 * 0.0027 * 0.30,
+    10 * 0.0051 * 0.30,
+    10 * 0.010 * 0.30,
+    10 * 0.010 * 0.60,
+    10 * 0.0027 * 0.38,
+    10 * 0.010 * 0.60,
+    10 * 0.0051 * 0.38
+  )
+  expected_stamp <- c(
+    rep("aguilera_excreta_other", 4L),
+    rep("aguilera_fallback_applied_manure", 2L),
+    "aguilera",
+    "aguilera"
+  )
+  testthat::expect_equal(out$n2o_direct_n_t, expected, tolerance = 1e-12)
+  testthat::expect_identical(out$method_soil_n2o, expected_stamp)
+
+  # Exact parity with pre-labelled Excreta_other and without excreta_cpp_share.
+  no_share <- dplyr::select(x[1:3, ], -"excreta_cpp_share")
+  out_no_share <- whep::calculate_soil_n2o(
+    no_share,
+    method = "aguilera",
+    aguilera_excreta = "excreta_other"
+  )
+  pre_labelled <- dplyr::mutate(no_share, fert_type = "Excreta_other") |>
+    whep::calculate_soil_n2o(method = "aguilera")
+  testthat::expect_equal(
+    out_no_share$n2o_direct_n_t,
+    pre_labelled$n2o_direct_n_t,
+    tolerance = 1e-12
+  )
+  testthat::expect_identical(
+    out_no_share$method_soil_n2o,
+    rep("aguilera_excreta_other", 3L)
+  )
+
+  # Contrast with default species_blend at share = 1.0:
+  # ATL doubles (0.030 -> 0.060), MED falls (0.0081 -> 0.0054).
+  blended <- whep::calculate_soil_n2o(x[1:2, ], method = "aguilera")
+  testthat::expect_equal(
+    blended$n2o_direct_n_t,
+    c(10 * 0.010 * 0.60, 10 * 0.0027 * 0.20),
+    tolerance = 1e-12
+  )
+  testthat::expect_gt(blended$n2o_direct_n_t[1], out$n2o_direct_n_t[1])
+  testthat::expect_lt(blended$n2o_direct_n_t[2], out$n2o_direct_n_t[2])
+})
+
+testthat::test_that("aguilera_excreta validates its argument and handles empty input", {
+  x <- tibble::tribble(
+    ~n_input_t, ~fert_type, ~climate, ~irrig_type, ~excreta_cpp_share,
+    10,         "Excreta",  "ATL",    "Tier_1",    1.0
+  )
+  testthat::expect_error(
+    whep::calculate_soil_n2o(
+      x,
+      method = "aguilera",
+      aguilera_excreta = "cpp_only"
+    ),
+    class = "rlang_error"
+  )
+
+  empty <- x[0L, ]
+  out_empty <- whep::calculate_soil_n2o(
+    empty,
+    method = "aguilera",
+    aguilera_excreta = "excreta_other"
+  )
+  testthat::expect_identical(nrow(out_empty), 0L)
+  testthat::expect_type(out_empty$n2o_direct_n_t, "double")
+  testthat::expect_type(out_empty$method_soil_n2o, "character")
+})
+
 testthat::test_that("calculate_soil_n2o defaults to the IPCC 2019 wet/dry method", {
   x <- tibble::tribble(
     ~n_input_t, ~fert_type, ~item_cbs_code, ~moisture_regime,
@@ -298,8 +434,162 @@ testthat::test_that("ipcc2019 prices every rice row with EF1FR in both regimes",
   ) |>
     dplyr::mutate(n_input_t = 10, item_cbs_code = 2807L)
   out <- whep::calculate_soil_n2o(x, method = "ipcc2019")
+  out_explicit <- whep::calculate_soil_n2o(
+    x,
+    method = "ipcc2019",
+    rice_ef_regime = "all_flooded"
+  )
+  testthat::expect_identical(out, out_explicit)
   testthat::expect_equal(out$n2o_direct_n_t, rep(10 * 0.004, nrow(x)))
   testthat::expect_true(all(out$method_soil_n2o == "ipcc2019_ef1fr"))
+})
+
+testthat::test_that("ipcc2019 rice_ef_regime = 'irrigated_flooded' prices rainfed rice at EF1", {
+  # IPCC 2019 Table 11.1 (Updated) p. 11.13 footnote 7: EF1 for upland rice.
+  # Opt-in upper-bound sensitivity (whep#1534): irrigated rice keeps EF1FR
+  # (0.004); rainfed rice takes wet/dry EF1 (0.016 wet synthetic, 0.006 wet
+  # other N, 0.005 dry all N); grazing excreta keeps EF3PRP; non-rice is
+  # untouched.
+  x <- tibble::tribble(
+    ~n_input_t, ~fert_type, ~item_cbs_code, ~moisture_regime, ~water_regime,
+    ~excreta_cpp_share, ~method_excreta_species,
+    10, "Synthetic", 2807L, "wet", "irrigated", NA, NA,
+    10, "Solid",     2807L, "wet", "irrigated", NA, NA,
+    10, "Synthetic", 2807L, "dry", "irrigated", NA, NA,
+    10, "Synthetic", 2807L, "wet", "rainfed",   NA, NA,
+    10, "Solid",     2807L, "wet", "rainfed",   NA, NA,
+    10, "Recycling", 2807L, "wet", "rainfed",   NA, NA,
+    10, "Synthetic", 2807L, "dry", "rainfed",   NA, NA,
+    10, "Solid",     2807L, "dry", "rainfed",   NA, NA,
+    10, "Excreta",   2807L, "wet", "rainfed",   1.0, "engine_livestock_category",
+    10, "Excreta",   2807L, "dry", "irrigated", 0.5, "engine_livestock_category",
+    10, "Excreta",   2807L, "wet", "irrigated", NA, "fallback_label_no_species",
+    10, "Excreta",   2807L, "wet", "rainfed",   NA, "fallback_label_no_species",
+    10, "Excreta",   2807L, "dry", "rainfed",   NA, "fallback_label_no_species",
+    10, "Synthetic", 2511L, "wet", "rainfed",   NA, NA
+  )
+  out <- whep::calculate_soil_n2o(
+    x,
+    method = "ipcc2019",
+    rice_ef_regime = "irrigated_flooded"
+  )
+  expected_ef <- c(
+    0.004,
+    0.004,
+    0.004,
+    0.016,
+    0.006,
+    0.006,
+    0.005,
+    0.005,
+    0.006,
+    0.5 * 0.002 + 0.5 * 0.003,
+    0.004,
+    0.006,
+    0.005,
+    0.016
+  )
+  expected_stamp <- c(
+    "ipcc2019_ef1fr",
+    "ipcc2019_ef1fr",
+    "ipcc2019_ef1fr",
+    "ipcc2019_ef1_rainfed_rice",
+    "ipcc2019_ef1_rainfed_rice",
+    "ipcc2019_ef1_rainfed_rice",
+    "ipcc2019_ef1_rainfed_rice",
+    "ipcc2019_ef1_rainfed_rice",
+    "ipcc2019_ef3prp_blend",
+    "ipcc2019_ef3prp_blend",
+    "ipcc2019_fallback_applied_manure",
+    "ipcc2019_fallback_applied_manure",
+    "ipcc2019_fallback_applied_manure",
+    "ipcc2019_wet_dry"
+  )
+  testthat::expect_equal(
+    out$n2o_direct_n_t,
+    10 * expected_ef,
+    tolerance = 1e-12
+  )
+  testthat::expect_identical(out$method_soil_n2o, expected_stamp)
+
+  # Non-rice rows are bit-for-bit identical across rice_ef_regime choices.
+  base <- whep::calculate_soil_n2o(x, method = "ipcc2019")
+  testthat::expect_identical(out[14L, ], base[14L, ])
+})
+
+testthat::test_that("rice_ef_regime = 'irrigated_flooded' aborts on absent or invalid water_regime", {
+  no_col <- tibble::tribble(
+    ~n_input_t, ~fert_type, ~item_cbs_code, ~moisture_regime,
+    10, "Synthetic", 2807L, "wet"
+  )
+  err <- testthat::expect_error(
+    whep::calculate_soil_n2o(
+      no_col,
+      method = "ipcc2019",
+      rice_ef_regime = "irrigated_flooded"
+    ),
+    class = "whep_missing_water_regime"
+  )
+  testthat::expect_s3_class(err, "whep_absent_input")
+
+  na_regime <- tibble::tribble(
+    ~n_input_t, ~fert_type, ~item_cbs_code, ~moisture_regime, ~water_regime,
+    10, "Synthetic", 2807L, "wet", NA_character_,
+    10, "Solid",     2807L, "dry", "upland",
+    10, "Synthetic", 2807L, "wet", "irrigated"
+  )
+  err_val <- testthat::expect_error(
+    whep::calculate_soil_n2o(
+      na_regime,
+      method = "ipcc2019",
+      rice_ef_regime = "irrigated_flooded"
+    ),
+    class = "whep_water_regime_value"
+  )
+  testthat::expect_match(
+    cli::ansi_strip(conditionMessage(err_val)),
+    "2 rice rows"
+  )
+
+  testthat::expect_error(
+    whep::calculate_soil_n2o(
+      no_col,
+      method = "ipcc2019",
+      rice_ef_regime = "upland_only"
+    ),
+    class = "rlang_error"
+  )
+})
+
+testthat::test_that("rice_ef_regime = 'irrigated_flooded' passes through empty and non-rice inputs", {
+  empty <- tibble::tibble(
+    n_input_t = double(),
+    fert_type = character(),
+    item_cbs_code = integer(),
+    moisture_regime = character()
+  )
+  out_empty <- whep::calculate_soil_n2o(
+    empty,
+    method = "ipcc2019",
+    rice_ef_regime = "irrigated_flooded"
+  )
+  testthat::expect_identical(nrow(out_empty), 0L)
+  testthat::expect_type(out_empty$n2o_direct_n_t, "double")
+  testthat::expect_type(out_empty$method_soil_n2o, "character")
+
+  non_rice <- tibble::tribble(
+    ~n_input_t, ~fert_type, ~item_cbs_code, ~moisture_regime,
+    10, "Synthetic", 2511L, "wet",
+    10, "Solid",     2511L, "dry"
+  )
+  testthat::expect_identical(
+    whep::calculate_soil_n2o(
+      non_rice,
+      method = "ipcc2019",
+      rice_ef_regime = "irrigated_flooded"
+    ),
+    whep::calculate_soil_n2o(non_rice, method = "ipcc2019")
+  )
 })
 
 testthat::test_that("ipcc2019 blends EF3PRP by the CPP share, worked by hand", {
@@ -681,10 +971,83 @@ testthat::test_that("calculate_soil_n2o(method = \"ipcc2006\") distinguishes flo
     10, "MED", "Rainfed"
   )
   out <- whep::calculate_soil_n2o(x, method = "ipcc2006")
+  out_explicit <- whep::calculate_soil_n2o(
+    x,
+    method = "ipcc2006",
+    rice_ef_regime = "all_flooded"
+  )
 
+  testthat::expect_identical(out, out_explicit)
   testthat::expect_equal(out$n2o_direct_n_t[1], 10 * 0.003)
   testthat::expect_equal(out$n2o_direct_n_t[2], 10 * 0.010)
   testthat::expect_true(all(out$method_soil_n2o == "ipcc2006"))
+})
+
+testthat::test_that("ipcc2006 rice_ef_regime = 'irrigated_flooded' prices rainfed flooded rows at 0.010", {
+  x <- tibble::tribble(
+    ~n_input_t, ~climate, ~irrig_type, ~water_regime,
+    10, "ATL", "Flooded", "irrigated",
+    10, "MED", "Flooded", "irrigated",
+    10, "ATL", "Flooded", "rainfed",
+    10, "MED", "Flooded", "rainfed",
+    10, "ATL", "Tier_1",  "rainfed",
+    10, "MED", "Rainfed", "rainfed"
+  )
+  out <- whep::calculate_soil_n2o(
+    x,
+    method = "ipcc2006",
+    rice_ef_regime = "irrigated_flooded"
+  )
+  testthat::expect_equal(
+    out$n2o_direct_n_t,
+    10 * c(0.003, 0.003, 0.010, 0.010, 0.010, 0.010),
+    tolerance = 1e-12
+  )
+  testthat::expect_identical(
+    out$method_soil_n2o,
+    c(
+      "ipcc2006",
+      "ipcc2006",
+      "ipcc2006_ef1_rainfed_rice",
+      "ipcc2006_ef1_rainfed_rice",
+      "ipcc2006",
+      "ipcc2006"
+    )
+  )
+
+  # Missing or NA water_regime on a Flooded row aborts loudly.
+  testthat::expect_error(
+    whep::calculate_soil_n2o(
+      dplyr::select(x[1:2, ], -"water_regime"),
+      method = "ipcc2006",
+      rice_ef_regime = "irrigated_flooded"
+    ),
+    class = "whep_missing_water_regime"
+  )
+  bad <- dplyr::mutate(x[1L, ], water_regime = NA_character_)
+  testthat::expect_error(
+    whep::calculate_soil_n2o(
+      bad,
+      method = "ipcc2006",
+      rice_ef_regime = "irrigated_flooded"
+    ),
+    class = "whep_water_regime_value"
+  )
+
+  # Zero-row and non-flooded pass-through need no water_regime.
+  empty <- tibble::tibble(
+    n_input_t = double(),
+    climate = character(),
+    irrig_type = character()
+  )
+  out_empty <- whep::calculate_soil_n2o(
+    empty,
+    method = "ipcc2006",
+    rice_ef_regime = "irrigated_flooded"
+  )
+  testthat::expect_identical(nrow(out_empty), 0L)
+  testthat::expect_type(out_empty$n2o_direct_n_t, "double")
+  testthat::expect_type(out_empty$method_soil_n2o, "character")
 })
 
 testthat::test_that("calculate_soil_n2o(method = \"ipcc2006\") aborts on an unsupported lookup", {
@@ -696,6 +1059,7 @@ testthat::test_that("calculate_soil_n2o(method = \"ipcc2006\") aborts on an unsu
 })
 
 testthat::test_that("calculate_soil_n2o example fixture is schema-complete", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::calculate_soil_n2o(example = TRUE)
   pointblank::expect_col_exists(
     out,
@@ -1527,6 +1891,7 @@ testthat::test_that("ipcc_fracleach refuses an absent or incomplete moisture reg
 })
 
 testthat::test_that("calculate_n_leaching example fixture is schema-complete", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::calculate_n_leaching(example = TRUE)
   pointblank::expect_col_exists(
     out,
@@ -2534,6 +2899,7 @@ testthat::test_that("calculate_indirect_n2o_nh3 aborts on a missing climate colu
 })
 
 testthat::test_that("calculate_indirect_n2o_nh3 example fixture is schema-complete", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::calculate_indirect_n2o_nh3(example = TRUE)
   pointblank::expect_col_exists(
     out,
@@ -2630,5 +2996,369 @@ testthat::test_that("pooled excreta reads the species' shared subsoil reduction"
   testthat::expect_error(
     whep:::.leaching_subsoil_excreta("Excreta", diverged),
     class = "whep_leaching_excreta_species"
+  )
+})
+
+# Native polity_code execution and parity (Policy 11 / #1674) -----------------
+
+testthat::test_that("loss cascade runs natively on polity_code without area_code and preserves parity", {
+  pol_rows <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~item_cbs_code, ~year, ~fert_type,  ~n_input_t, ~n_surplus_t, ~n_input_for_n2o_t, ~moisture_regime, ~water_regime, ~climate, ~irrig_cat, ~land_use,  ~cn_input, ~tillage,        ~som_share, ~root_depth_cm, ~soil_porosity, ~soil_field_capacity, ~drainage_mm,
+    -3.75, 40.25, "ESP-1800-2025", 2511L,          2010L, "Synthetic", 100,        40,           100,                "dry",            "irrigated",   "MED",    "Rainfed",  "Cropland", 15,        "Tillage",       0.03,       100,            0.45,           0.30,                 250,
+    -3.75, 40.25, "ESP-1800-2025", 2511L,          2011L, "Synthetic", 110,        50,           110,                "dry",            "irrigated",   "MED",    "Rainfed",  "Cropland", 15,        "Tillage",       0.03,       100,            0.45,           0.30,                 300,
+    0.25,  50.25, "FRA-1945-2025", 2511L,          2010L, "Solid",     80,         35,           80,                 "wet",            "rainfed",     "ATL",    "Rainfed",  "Cropland", 25,        "Not_specified", 0.04,       80,             0.42,           0.28,                 600,
+    0.25,  50.25, "FRA-1945-2025", 2511L,          2011L, "Solid",     90,         45,           90,                 "wet",            "rainfed",     "ATL",    "Rainfed",  "Cropland", 25,        "Not_specified", 0.04,       80,             0.42,           0.28,                 0
+  )
+  area_rows <- pol_rows |>
+    dplyr::mutate(
+      area_code = dplyr::if_else(
+        .data$polity_code == "ESP-1800-2025",
+        203L,
+        68L
+      )
+    ) |>
+    dplyr::select(-"polity_code")
+
+  pol_nh3 <- whep::calculate_nh3(pol_rows, method = "ipcc")
+  area_nh3 <- whep::calculate_nh3(area_rows, method = "ipcc")
+  testthat::expect_false("area_code" %in% names(pol_nh3))
+  testthat::expect_identical(pol_nh3$nh3_n_t, area_nh3$nh3_n_t)
+
+  pol_n2o <- whep::calculate_soil_n2o(pol_nh3, method = "ipcc2019")
+  area_n2o <- whep::calculate_soil_n2o(area_nh3, method = "ipcc2019")
+  testthat::expect_false("area_code" %in% names(pol_n2o))
+  testthat::expect_identical(pol_n2o$n2o_direct_n_t, area_n2o$n2o_direct_n_t)
+
+  pol_ind <- whep::calculate_indirect_n2o_nh3(pol_n2o, method = "ipcc2019")
+  area_ind <- whep::calculate_indirect_n2o_nh3(area_n2o, method = "ipcc2019")
+  testthat::expect_false("area_code" %in% names(pol_ind))
+  testthat::expect_identical(
+    pol_ind$n2o_indirect_nh3_n_t,
+    area_ind$n2o_indirect_nh3_n_t
+  )
+
+  # Multi-year Meisinger carry-over keyed directly on (lon, lat, polity_code,
+  # item_cbs_code) with exact mass conservation and parity.
+  pol_leach <- whep::calculate_n_leaching(
+    pol_ind,
+    drainage_mm = "drainage_mm",
+    method = "meisinger_drainage",
+    carry_over_by = c("lon", "lat", "polity_code", "item_cbs_code")
+  )
+  area_leach <- whep::calculate_n_leaching(
+    area_ind,
+    drainage_mm = "drainage_mm",
+    method = "meisinger_drainage",
+    carry_over_by = c("lon", "lat", "area_code", "item_cbs_code")
+  )
+  testthat::expect_false("area_code" %in% names(pol_leach))
+  testthat::expect_true("polity_code" %in% names(pol_leach))
+  testthat::expect_identical(pol_leach$no3_n_t, area_leach$no3_n_t)
+  testthat::expect_identical(
+    pol_leach$denitrification_n_t,
+    area_leach$denitrification_n_t
+  )
+  testthat::expect_identical(
+    pol_leach$retained_profile_n_t,
+    area_leach$retained_profile_n_t
+  )
+  testthat::expect_identical(
+    pol_leach$retained_carried_in_n_t,
+    area_leach$retained_carried_in_n_t
+  )
+  # Row-wise mass conservation invariant: surplus plus carried-in pool equals
+  # leached, denitrified, and retained nitrate.
+  testthat::expect_equal(
+    pol_leach$n_surplus_t + pol_leach$retained_carried_in_n_t,
+    pol_leach$no3_n_t +
+      pol_leach$denitrification_n_t +
+      pol_leach$retained_profile_n_t,
+    tolerance = 1e-12
+  )
+
+  # IPCC FracLEACH on pure polity_code rows.
+  pol_fl <- whep::calculate_n_leaching(pol_ind, method = "ipcc_fracleach")
+  area_fl <- whep::calculate_n_leaching(area_ind, method = "ipcc_fracleach")
+  testthat::expect_false("area_code" %in% names(pol_fl))
+  testthat::expect_identical(pol_fl$no3_n_t, area_fl$no3_n_t)
+  testthat::expect_equal(
+    pol_fl$no3_n_t + pol_fl$denitrification_n_t + pol_fl$retained_profile_n_t,
+    pol_fl$n_surplus_t,
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("calculate_n_leaching(meisinger_drainage) threads initial_retained_pool identically to a multi-year call (#1532)", {
+  # Four keys covering:
+  # - "a": wet (2001) -> zero drainage vadose storage (2002) -> wet flush (2003)
+  # - "b": zero drainage in year 1 (2001) -> wet flush (2002) -> wet (2003)
+  # - "c": newly appearing wet key in 2002 -> carried in 2003
+  # - "d": newly appearing zero-drainage key in 2002 -> wet flush in 2003
+  x <- .leach_rows(
+    10L,
+    cell = c("a", "b", "a", "b", "c", "d", "a", "b", "c", "d"),
+    year = c(
+      2001L,
+      2001L,
+      2002L,
+      2002L,
+      2002L,
+      2002L,
+      2003L,
+      2003L,
+      2003L,
+      2003L
+    ),
+    n_surplus_t = c(100, 75, 60, 50, 90, 40, 80, 70, 55, 65),
+    drainage_mm = c(600, 0, 0, 450, 600, 0, 300, 400, 400, 450)
+  )
+
+  for (transport in c("swat_mixing", "swat_uniform", "burns", "unlimited")) {
+    for (init_mode in c("steady_state", "zero")) {
+      multi <- whep::calculate_n_leaching(
+        x,
+        drainage_mm = "drainage_mm",
+        method = "meisinger_drainage",
+        transport = transport,
+        carry_over_by = "cell",
+        initial_pool = init_mode
+      )
+
+      y1 <- whep::calculate_n_leaching(
+        dplyr::filter(x, .data$year == 2001L),
+        drainage_mm = "drainage_mm",
+        method = "meisinger_drainage",
+        transport = transport,
+        carry_over_by = "cell",
+        initial_pool = init_mode
+      )
+      pool_1 <- dplyr::select(y1, "cell", "retained_profile_n_t")
+
+      y2 <- whep::calculate_n_leaching(
+        dplyr::filter(x, .data$year == 2002L),
+        drainage_mm = "drainage_mm",
+        method = "meisinger_drainage",
+        transport = transport,
+        carry_over_by = "cell",
+        initial_pool = init_mode,
+        initial_retained_pool = pool_1
+      )
+      pool_2 <- dplyr::select(y2, "cell", "retained_profile_n_t")
+
+      y3 <- whep::calculate_n_leaching(
+        dplyr::filter(x, .data$year == 2003L),
+        drainage_mm = "drainage_mm",
+        method = "meisinger_drainage",
+        transport = transport,
+        carry_over_by = "cell",
+        initial_pool = init_mode,
+        initial_retained_pool = pool_2
+      )
+
+      stepped <- dplyr::bind_rows(y1, y2, y3)
+      .expect_leaching_closes(stepped)
+
+      for (col in c(
+        "no3_n_t",
+        "denitrification_n_t",
+        "retained_profile_n_t",
+        "retained_carried_in_n_t",
+        "n2o_indirect_no3_n_t"
+      )) {
+        testthat::expect_equal(
+          stepped[[col]],
+          multi[[col]],
+          tolerance = 1e-12,
+          info = paste(transport, init_mode, col)
+        )
+      }
+      testthat::expect_identical(
+        stepped$method_leaching,
+        multi$method_leaching
+      )
+    }
+  }
+
+  # Also accepts retained_carried_in_n_t as the pool value column, and
+  # initial_retained_pool = NULL is bit-for-bit identical to the default.
+  y1_base <- whep::calculate_n_leaching(
+    dplyr::filter(x, .data$year == 2001L),
+    drainage_mm = "drainage_mm",
+    carry_over_by = "cell"
+  )
+  y1_null <- whep::calculate_n_leaching(
+    dplyr::filter(x, .data$year == 2001L),
+    drainage_mm = "drainage_mm",
+    carry_over_by = "cell",
+    initial_retained_pool = NULL
+  )
+  testthat::expect_identical(y1_base, y1_null)
+
+  y2_from_profile <- whep::calculate_n_leaching(
+    dplyr::filter(x, .data$year == 2002L),
+    drainage_mm = "drainage_mm",
+    carry_over_by = "cell",
+    initial_retained_pool = dplyr::select(
+      y1_base,
+      "cell",
+      "retained_profile_n_t"
+    )
+  )
+  y2_from_carried <- whep::calculate_n_leaching(
+    dplyr::filter(x, .data$year == 2002L),
+    drainage_mm = "drainage_mm",
+    carry_over_by = "cell",
+    initial_retained_pool = dplyr::transmute(
+      y1_base,
+      cell = .data$cell,
+      retained_carried_in_n_t = .data$retained_profile_n_t
+    )
+  )
+  testthat::expect_identical(y2_from_profile, y2_from_carried)
+
+  # Passing the full year-1 output (which has both retained_profile_n_t and
+  # retained_carried_in_n_t) reads end-of-year retained_profile_n_t.
+  y2_from_full <- whep::calculate_n_leaching(
+    dplyr::filter(x, .data$year == 2002L),
+    drainage_mm = "drainage_mm",
+    carry_over_by = "cell",
+    initial_retained_pool = y1_base
+  )
+  testthat::expect_identical(y2_from_profile, y2_from_full)
+
+  # New keys in year 2 take initial provenance while carried keys stamp carried.
+  testthat::expect_match(
+    y2_from_profile$method_leaching[y2_from_profile$cell == "a"],
+    ";carried_pool;vadose_storage$"
+  )
+  testthat::expect_match(
+    y2_from_profile$method_leaching[y2_from_profile$cell == "b"],
+    ";carried_pool$"
+  )
+  testthat::expect_match(
+    y2_from_profile$method_leaching[y2_from_profile$cell == "c"],
+    ";initial_pool_steady_state$"
+  )
+  testthat::expect_match(
+    y2_from_profile$method_leaching[y2_from_profile$cell == "d"],
+    ";initial_vadose_zero;vadose_storage$"
+  )
+
+  # ipcc_fracleach stays bit-for-bit unchanged.
+  fl_x <- tibble::tibble(
+    n_surplus_t = c(100, 50),
+    n_input_for_n2o_t = c(120, 60),
+    moisture_regime = c("wet", "dry"),
+    water_regime = c("rainfed", "rainfed")
+  )
+  testthat::expect_identical(
+    whep::calculate_n_leaching(fl_x, method = "ipcc_fracleach"),
+    whep::calculate_n_leaching(
+      fl_x,
+      method = "ipcc_fracleach",
+      initial_retained_pool = NULL
+    )
+  )
+})
+
+testthat::test_that("calculate_n_leaching(meisinger_drainage) validates initial_retained_pool at boundary (#1532)", {
+  x <- .leach_rows(2L, cell = c("a", "b"), year = c(2002L, 2002L))
+
+  # Non-data-frame.
+  testthat::expect_error(
+    whep::calculate_n_leaching(
+      x,
+      drainage_mm = 600,
+      carry_over_by = "cell",
+      initial_retained_pool = 10
+    ),
+    class = "whep_leaching_initial_pool"
+  )
+
+  # Missing carry_over_by.
+  testthat::expect_error(
+    whep::calculate_n_leaching(
+      x,
+      drainage_mm = 600,
+      initial_retained_pool = tibble::tibble(
+        cell = "a",
+        retained_profile_n_t = 10
+      )
+    ),
+    class = "whep_leaching_initial_pool"
+  )
+
+  # Missing key column.
+  testthat::expect_error(
+    whep::calculate_n_leaching(
+      x,
+      drainage_mm = 600,
+      carry_over_by = "cell",
+      initial_retained_pool = tibble::tibble(
+        plot = "a",
+        retained_profile_n_t = 10
+      )
+    ),
+    class = "whep_leaching_initial_pool"
+  )
+
+  # Missing pool column.
+  testthat::expect_error(
+    whep::calculate_n_leaching(
+      x,
+      drainage_mm = 600,
+      carry_over_by = "cell",
+      initial_retained_pool = tibble::tibble(cell = "a", pool_n_t = 10)
+    ),
+    class = "whep_leaching_initial_pool"
+  )
+
+  # Duplicate key.
+  testthat::expect_error(
+    whep::calculate_n_leaching(
+      x,
+      drainage_mm = 600,
+      carry_over_by = "cell",
+      initial_retained_pool = tibble::tibble(
+        cell = c("a", "a"),
+        retained_profile_n_t = c(10, 20)
+      )
+    ),
+    class = "whep_leaching_initial_pool"
+  )
+
+  # Negative, NA, Inf, and non-numeric values.
+  for (bad_val in list(-1, NA_real_, Inf, "10")) {
+    testthat::expect_error(
+      whep::calculate_n_leaching(
+        x,
+        drainage_mm = 600,
+        carry_over_by = "cell",
+        initial_retained_pool = tibble::tibble(
+          cell = "a",
+          retained_profile_n_t = bad_val
+        )
+      ),
+      class = "whep_leaching_initial_pool"
+    )
+  }
+
+  # Empty valid initial_retained_pool matches NULL.
+  empty_pool <- tibble::tibble(
+    cell = character(),
+    retained_profile_n_t = numeric()
+  )
+  testthat::expect_identical(
+    whep::calculate_n_leaching(
+      x,
+      drainage_mm = 600,
+      carry_over_by = "cell",
+      initial_retained_pool = empty_pool
+    ),
+    whep::calculate_n_leaching(
+      x,
+      drainage_mm = 600,
+      carry_over_by = "cell"
+    )
   )
 })

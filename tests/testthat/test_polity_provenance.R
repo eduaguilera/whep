@@ -1,7 +1,7 @@
-# whep#740: the shipped crosswalk is the upstream FAOSTAT-to-polity map plus
-# rows this package manufactures by ISO3-prefix match. These tests pin what the
-# manufactured rows actually decide, which is much less than what they are: 262
-# prefix_outside_map rows are shipped and 5 of them are ever selected.
+# whep#740 and whep-polities#200: `polity_area_crosswalk` carries ONLY the
+# upstream FAOSTAT-to-polity map (`upstream_map`) plus synthetic regional/ROW
+# buckets (`prefix_fallback`). Zero real countries resolve through a WHEP
+# prefix guess, whether anchored or unfloored.
 #
 # Everything here runs on package data alone -- no pin, no network, no
 # `WHEP_*` path.
@@ -77,22 +77,33 @@ test_that("an unclassified mapping_source aborts rather than being bucketed", {
   )
 })
 
-test_that("no authority beyond the four documented ones is reported", {
+test_that("no authority beyond the three documented ones is reported", {
   provenance <- whep::polity_mapping_provenance()
 
   expect_setequal(
     unique(provenance$authority),
-    c("upstream", "whep_prefix", "whep_bucket", "unresolved")
+    c("upstream", "whep_prefix", "unresolved")
   )
 
-  # `"unresolved"` has to stay confined to the areas that really resolve to no
-  # polity, or a broken provenance join would look like an honest gap: 351
-  # China (the aggregate the crosswalk leaves unmapped) for its whole span, and
-  # 15 Belgium-Luxembourg / 151 Netherlands Antilles past their composite end,
-  # which `.add_polity_columns_dt()` refuses to extend.
   expect_equal(
     sort(unique(provenance$area_code[provenance$authority == "unresolved"])),
-    c(15L, 151L, 351L)
+    c(
+      15L,
+      24L,
+      30L,
+      31L,
+      34L,
+      92L,
+      111L,
+      139L,
+      151L,
+      152L,
+      232L,
+      242L,
+      252L,
+      254L,
+      351L
+    )
   )
 })
 
@@ -108,71 +119,32 @@ test_that("only the recorded areas resolve through a WHEP prefix guess", {
     unique() |>
     sort()
 
-  # 238 Ethiopia (`ETH-1952-1993`), the three Baltic areas on their
-  # Soviet-annexation periods, and the six FAOSTAT regional "Other" buckets,
-  # which the upstream map does not mention at all.
-  #
-  # 62 Ethiopia PDR left this list in whep#741: its only guessed row was
-  # `ETH-1993-2025`, a period the upstream map awards to 238, and #743 stopped
-  # the prefix expansion handing an area a polity outside its own fold. That is
-  # the ratchet moving the right way -- lower it when a guess is retired, never
-  # raise it to admit one.
+  # Only the seven synthetic regional/ROW buckets (`901-906`, `999`) resolve
+  # through `whep_prefix`; zero real reporting countries do.
   expect_equal(
     guessed,
-    c(63L, 119L, 126L, 238L, 901L, 902L, 903L, 904L, 905L, 906L)
+    c(901L, 902L, 903L, 904L, 905L, 906L, 999L)
   )
 
-  # The narrower population whep#740 proposes deleting outright.
-  outside_map <- provenance |>
-    dplyr::filter(mapping_source == "prefix_outside_map") |>
-    dplyr::distinct(area_code, polity_code)
-
-  expect_equal(
-    sort(unique(outside_map$area_code)),
-    c(63L, 119L, 126L, 238L)
-  )
-
-  # 263 `prefix_outside_map` rows are shipped and 4 of them are ever the answer
-  # to an `(area_code, year)`. The other 259 decide nothing -- which is why #740
-  # is NOT the 288-row deletion its title claims: the live population is tiny,
-  # and one of the four (238 -> `ETH-1952-1993`) is load-bearing for 35,558 rows,
-  # so it wants an upstream answer rather than a delete.
-  #
-  # Both numbers fell by one in whep#741/#743; see the note above. The shipped
-  # total then rose from 261 to 263 in the #835 upstream re-sync (two new
-  # pre-1886 polities, Cape Verde and Dutch Guiana), while the LIVE population
-  # stayed at four -- which is the point of the distinction. The whep-polities
-  # d45990a3 re-sync (#1306) took it to 266 the same way: France split at 1860,
-  # and Bosnia and Singapore gained a pre-FAOSTAT period each.
-  expect_equal(nrow(outside_map), 4L)
+  # `prefix_outside_map` is retired outright (whep-polities#200, whep#740).
   expect_equal(
     sum(whep::polity_area_crosswalk$mapping_source == "prefix_outside_map"),
-    266L
+    0L
   )
 })
 
-test_that("the back-cast anchor is what keeps the invented periods inert", {
-  # Not a preference: it is the mechanism behind the test above. The resolver
-  # floors every lookup at the anchor, so the pre-1961 era resolves through
-  # whatever answers 1961 and never asks which polity held the territory in
-  # 1850. Remove the floor and the manufactured periods take over the era.
-  anchored <- whep::polity_mapping_provenance()
+test_that("removing the back-cast floor introduces zero prefix-inferred polities", {
+  # With `prefix_outside_map` retired, switching off `backcast_anchor` never
+  # activates any manufactured pre-1961 polity on FAOSTAT `area_code`: only
+  # the seven synthetic buckets (`901-906`, `999`) use `whep_prefix`.
   by_year <- whep::polity_mapping_provenance(backcast_anchor = -Inf)
 
-  anchored_n <- sum(
-    anchored$mapping_source == "prefix_outside_map",
-    na.rm = TRUE
+  expect_equal(
+    sum(by_year$mapping_source == "prefix_outside_map", na.rm = TRUE),
+    0L
   )
-  by_year_n <- sum(by_year$mapping_source == "prefix_outside_map", na.rm = TRUE)
-
-  # Measured on the shipped snapshot: 599 area-years against 7,881, a 13x rise
-  # over the same grid.
-  expect_gt(by_year_n, 5L * anchored_n)
-  expect_gt(
-    dplyr::n_distinct(by_year$area_code[
-      !is.na(by_year$mapping_source) &
-        by_year$mapping_source == "prefix_outside_map"
-    ]),
-    5L
+  expect_equal(
+    sort(unique(by_year$area_code[by_year$authority == "whep_prefix"])),
+    c(901L, 902L, 903L, 904L, 905L, 906L, 999L)
   )
 })

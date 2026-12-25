@@ -33,21 +33,24 @@ warning, not a silent gap: after a left join they are exactly the
 rows whose provenance was lost.
 }
 \examples{
-rows <- tibble::tibble(area_code = c(724L, 76L), year = 2020L)
+rows <- tibble::tibble(
+  polity_code = c("ESP-1800-2025", "BRA-1909-2025"),
+  year = 2020L
+)
 evidence <- row_evidence(
   rows,
   source_id = "FAOSTAT_prod",
-  key = c("area_code", "year"),
+  key = c("polity_code", "year"),
   fields = list(fao_flag = c("A", "E")),
   recorded_at = as.POSIXct("2026-01-01", tz = "UTC")
 )
 
 # A filter narrows the evidence to the rows that survive.
-evidence_for(dplyr::filter(rows, area_code == 724L), evidence)
+evidence_for(dplyr::filter(rows, polity_code == "ESP-1800-2025"), evidence)
 
 # A row with no evidence is reported rather than passed over.
 extended <- dplyr::bind_rows(rows, tibble::tibble(
-  area_code = 231L,
+  polity_code = "ETH-1993-2025",
   year = 2020L
 ))
 suppressWarnings(evidence_for(extended, evidence))

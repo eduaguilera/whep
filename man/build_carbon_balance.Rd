@@ -14,7 +14,7 @@ transfer ported from an earlier regional historical reconstruction.
 \usage{
 build_carbon_balance(
   model = c("hsoc", "rothc", "icbm", "amg", "century", "lpjml"),
-  init = c("own_equilibrium", "cell_average"),
+  init = c("own_equilibrium", "cell_average", "hwsd", "supplied"),
   resolution = c("grid", "polity"),
   polity_validity = c("keep", "flag", "drop"),
   data = list(),
@@ -26,6 +26,7 @@ build_carbon_balance(
   method_som_cn = c("justes_2009", "nicolardot_2001", "century"),
   method_input_cn = c("known_crops", "require_all"),
   block_years = 10L,
+  output_dir = NULL,
   example = FALSE
 )
 }
@@ -36,9 +37,10 @@ choice sets the equilibrium target, and through the time constant
 \code{soc_eq / c_input} the speed the stock relaxes toward it; the
 transient itself is a single exponential for every model.}
 
-\item{init}{How each land-use class's opening stock is set. Neither option
-is the physical one and the default is \strong{not} settled evidence; the
-measurements behind both sit on \code{.cb_init_density()} in the source.
+\item{init}{How each land-use class's opening stock is set. Neither
+equilibrium option is the physical one and the default is \strong{not} settled
+evidence; the measurements behind both sit on \code{.cb_init_density()} in
+the source.
 \code{"own_equilibrium"} (default) starts every class at the stock its own
 carbon input and climate support: it removes the opening transient the
 balance would otherwise report as soil nitrogen mineralization, at the
@@ -49,7 +51,15 @@ earlier regional historical reconstruction this balance is ported from:
 it opens cropland near its observed stock, as a proxy for the
 legacy carbon of the vegetation it replaced, at the cost of then draining
 that stock toward an equilibrium whep#799 puts several-fold too low.
-Recorded in \code{method_soc_init}.}
+\code{"hwsd"} opens every class in a cell at the observed 0-30 cm topsoil
+SOC stock from \code{\link{read_hwsd_topsoil_soc}} (or
+\code{data$initial_soc} when pre-loaded). \code{"supplied"} opens from an
+explicitly supplied \code{data$initial_soc} table keyed by
+\code{(lon, lat)} (applied to every class in each cell) or
+\code{(lon, lat, land_use)} (per-class initial stock), carrying
+\code{stock_mgc_ha} or \code{soc_obs_mgc_ha}. Both observed/supplied
+options abort when any opening cell or class lacks a finite non-negative
+stock rather than zero-filling. Recorded in \code{method_soc_init}.}
 
 \item{resolution}{\code{"grid"} (default, per cell and land-use class) or
 \code{"polity"} (aggregated to \code{area_code} conserving carbon mass).}
@@ -100,7 +110,13 @@ curve against 0.343 on the calendar); and an
 optional \code{equilibrium_climate} (the pre-industrial climatological
 normal, one representative monthly cycle per cell, used only for the
 equilibrium spin-up modifier while the forward march uses the year-specific
-drivers). Two further entries are forwarded to
+drivers); and an optional \code{initial_soc} table (required under
+\code{init = "supplied"} and optionally pre-loaded under
+\code{init = "hwsd"}, ignored under \code{"own_equilibrium"} and
+\code{"cell_average"}), keyed by \code{(lon, lat)} or
+\code{(lon, lat, land_use)} with \code{stock_mgc_ha} or
+\code{soc_obs_mgc_ha} in Mg C per ha (0-30 cm topsoil). Two further
+entries are forwarded to
 \code{\link{build_carbon_inputs}} for the grassland grazing terms, and
 read only when \code{c_inputs} is not supplied:
 \code{livestock_intake} (the \code{\link{redistribute_feed}} result) and
@@ -212,6 +228,14 @@ largest. A block is cut from \code{years} when the land use is read, and from
 the years of \code{data$land_use} when it is supplied; with neither, the span
 is unknown before reading and the build runs as one block.}
 
+\item{output_dir}{Optional path to a directory where each completed block is
+written as a Parquet file (\code{part_001.parquet}, ...) and immediately
+released from memory. When \code{NULL} (default), blocks are assembled and
+returned as a single in-memory tibble. Use \code{output_dir} for full-span
+\code{"grid"} runs so peak memory stays bounded by one block rather than
+growing with the number of years; read the result back lazily with
+\code{arrow::open_dataset(output_dir)}.}
+
 \item{example}{If \code{TRUE}, return a small fixture instead of reading
 remote data. Defaults to \code{FALSE}.}
 }
@@ -233,7 +257,9 @@ land-use input gave that polity-year) and \code{modelled_land_frac}
 same row are a mean over); see the coverage section below. Plus the
 polity columns below, plus
 \code{reporting_polity_out_of_span} when
-\code{polity_validity = "flag"}.
+\code{polity_validity = "flag"}. When \code{output_dir} is supplied,
+returns the character vector of written Parquet file paths instead of
+collecting all blocks in memory.
 }
 \description{
 Reconstruct per-cell soil-organic-carbon stock trajectories: run the selected
@@ -403,14 +429,8 @@ for want of a climate driver, and the grassland actually marching on a
 zero-filled input is 0.212 ha globally at 2010. Both quantities are
 reported at run time rather than left to be re-derived.
 
-The support is keyed on the \link{polity_area_crosswalk} \code{polity_area_code}
-bucket, because that is what every national table the path joins to carries:
-\code{.aggregate_to_polities()} groups on that column and renames it \code{area_code}.
-Sudan and South Sudan therefore report together under \code{206}, as they do in
-the production and CBS series. The fold is read through the live crosswalk,
-so \code{options(whep.unfold_rest_of_world)} and any future un-fold of \code{206}
-(whep#680) move the grid and the national tables together rather than
-separating them (whep#1168).
+The support is keyed on the unfolded \link{polity_area_crosswalk} \code{area_code},
+matching every national table the path joins to (Policies 2 & 3).
 }
 
 \section{Polity columns}{

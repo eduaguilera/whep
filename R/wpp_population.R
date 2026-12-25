@@ -33,16 +33,17 @@
 #'
 #' @param years Optional integer vector of years to keep. `NULL` (default)
 #'   keeps every year in the file.
-#' @param by Output grain: `"total"` (default, one row per `year` and
-#'   `area_code`) or `"age_sex"` (adds `age_start`, `age_span` and `sex`).
+#' @param by Output grain: `"total"` (default, one row per `year`,
+#'   `polity_code`, and `iso3c`) or `"age_sex"` (adds `age_start`, `age_span`
+#'   and `sex`).
 #' @param data Optional pre-read WPP table, bypassing the file entirely. Used by
 #'   the tests so the whole path stays offline.
 #' @param dir Optional directory holding the WPP CSV,
 #'   `WPP2024_PopulationByAge5GroupSex_Medium.csv.gz`.
-#' @return A tibble with `year`, `area_code`, `population` (persons) and, for
-#'   `by = "age_sex"`, `age_start`, `age_span` and `sex` (`"m"` / `"f"`). ISO3
-#'   codes the crosswalk does not resolve are dropped and named, rather than
-#'   returned on a missing `area_code`.
+#' @return A tibble with `year`, `polity_code`, `iso3c`, `population` (persons)
+#'   and, for `by = "age_sex"`, `age_start`, `age_span` and `sex` (`"m"` /
+#'   `"f"`). ISO3 codes the crosswalk does not resolve to a polity are
+#'   dropped and named.
 #' @export
 #' @examples
 #' read_wpp_population(
@@ -92,11 +93,8 @@ read_wpp_population <- function(
 }
 
 .resolve_wpp_dir <- function(dir = NULL) {
-  resolved <- dir %||% Sys.getenv("WHEP_WPP_DIR")
-  if (.has_path(resolved)) {
-    return(resolved)
-  }
-  .wpp_cache_dir()
+  .resolve_whep_path(dir, "WHEP_WPP_DIR", required = FALSE) %||%
+    .wpp_cache_dir()
 }
 
 # Read the CSV, downloading it on first use. `download` is injected so the
@@ -194,14 +192,12 @@ read_wpp_population <- function(
       names_to = "sex",
       values_to = "population"
     ) |>
-    dplyr::mutate(
-      sex = dplyr::if_else(.data$sex == "male", "m", "f"),
-      area_code = .iso3c_to_area_code(.data$iso3c)
-    ) |>
+    dplyr::mutate(sex = dplyr::if_else(.data$sex == "male", "m", "f")) |>
     dplyr::filter(is.finite(.data$population), .data$population > 0) |>
+    .wpp_resolve_polity() |>
     dplyr::select(
       "year",
-      "area_code",
+      "polity_code",
       "iso3c",
       "age_start",
       "age_span",
@@ -211,30 +207,59 @@ read_wpp_population <- function(
     .wpp_drop_unmapped()
 }
 
-# An ISO3 code the crosswalk does not resolve keeps a row with a missing
-# `area_code`, which is worse than no row: build_protein_requirement() would
-# weight it into a country-year keyed on NA, and that NA country then joins
-# nothing and reports nothing. Drop it, and name what went, the same way
+# Boundary-1 WPP `(iso3c, year)` -> `polity_code` resolution (#1674).
+# Resolves once per unique `(iso3c, year)` pair via the pre-split bridge and
+# `.ensure_polity_key()`.
+.wpp_resolve_polity <- function(parsed) {
+  if (nrow(parsed) == 0L) {
+    return(dplyr::mutate(
+      parsed,
+      polity_code = character()
+    ))
+  }
+  pairs <- dplyr::distinct(parsed, .data$iso3c, .data$year) |>
+    dplyr::mutate(
+      area_code = .iso3c_year_to_area_code(
+        .data$iso3c,
+        .data$year,
+        collapse_pre_split = TRUE
+      )
+    ) |>
+    .ensure_polity_key()
+  idx <- match(
+    paste(parsed$iso3c, parsed$year, sep = "\r"),
+    paste(pairs$iso3c, pairs$year, sep = "\r")
+  )
+  dplyr::mutate(
+    parsed,
+    polity_code = pairs$polity_code[idx]
+  )
+}
+
+# An ISO3 code the crosswalk does not resolve to a polity keeps a row with a
+# missing `polity_code`, which is worse than no row: downstream builders would
+# group it onto NA and join nothing. Drop it, and name what went, the same way
 # read_population() names its own unresolved codes.
 .wpp_drop_unmapped <- function(parsed) {
-  unmapped <- dplyr::filter(parsed, is.na(.data$area_code))
+  unmapped <- dplyr::filter(parsed, is.na(.data$polity_code))
   if (nrow(unmapped) == 0L) {
     return(parsed)
   }
   codes <- sort(unique(unmapped$iso3c))
   share <- sum(unmapped$population) / sum(parsed$population)
   cli::cli_inform(c(
-    i = "Dropped {length(codes)} WPP ISO3 code{?s} with no numeric
-         {.field area_code}: {.val {codes}}.",
+    i = "Dropped {length(codes)} WPP ISO3 code{?s} with no
+         {.field polity_code}: {.val {codes}}.",
     i = "{round(100 * share, 2)}% of the population in range."
   ))
-  dplyr::filter(parsed, !is.na(.data$area_code))
+  dplyr::filter(parsed, !is.na(.data$polity_code))
 }
 
 .wpp_totals <- function(parsed) {
-  parsed |>
-    dplyr::summarise(
-      population = sum(.data$population),
-      .by = c("year", "area_code", "iso3c")
-    )
+  keyed <- .ensure_polity_key(parsed)
+  dplyr::summarise(
+    keyed,
+    population = sum(.data$population),
+    .by = c("year", "polity_code", "iso3c")
+  )
 }

@@ -8,6 +8,7 @@ build_historical_land_areas(
   years = 1850:1961,
   boundary_step = c("level_step", "relink"),
   data = NULL,
+  overlap = c("include", "exclude"),
   example = FALSE
 )
 }
@@ -35,40 +36,56 @@ Ethiopia's 1850 comes back to 3.24 Mha -- within 0.6\% of the present-day
 figure this method exists to replace (whep#761).}
 
 \item{data}{Named list of pre-loaded inputs bypassing the readers, for tests:
-\code{polity_areas} (\code{year}, \code{area_code}, \code{polity_code}), \code{support} (a
+\code{polity_areas} (\code{year}, \code{polity_code}), \code{support} (a
 \code{\link[=read_polycell_support]{read_polycell_support()}} table), \code{cover} (\code{polity_code}, \code{lon}, \code{lat},
-\code{frac}, which is \code{support} already reduced to one weight per cell) and
-\code{cell_areas} (\code{year}, \code{lon}, \code{lat}, \code{land_use}, \code{area_ha}). Each falls back
+\code{frac}, optionally \code{cell_area_ha} and \code{support_role}, which is \code{support}
+already reduced to one weight per cell), \code{cell_areas} (\code{year}, \code{lon},
+\code{lat}, \code{land_use}, \code{area_ha}), and \code{cell_land} (\code{lon}, \code{lat},
+\code{terrestrial_ha}, as \code{\link[=read_luh2_terrestrial]{read_luh2_terrestrial()}} returns it). Each falls back
 to its reader when absent.}
+
+\item{overlap}{Whether to measure \code{support_role == "overlap"} polities
+(aggregates such as \code{BLX-1850-1999} and crosswalk reporting-area
+subnationals) alongside the partition: \code{"include"} (default) reads
+\code{read_polycell_support(role = "all")} and measures each overlap polity
+independently against the partition cell denominator without altering any
+partition polity; \code{"exclude"} reads only \code{role = "partition"}.}
 
 \item{example}{If \code{TRUE}, return a small fixture instead of reading remote
 data. Defaults to \code{FALSE}.}
 }
 \value{
-A tibble with columns \code{year}, \code{area_code}, \code{polity_code},
-\code{Cropland}, \code{Pasture} and \code{agriland}. \code{area_code} is the
-\code{polity_area_code} aggregation bucket, the same key \code{.read_land_areas()}
-emits, so the result is a drop-in for it at the back-cast seam.
-\code{polity_code} names the territory each year was measured on, and is
-semicolon-separated where a bucket holds more than one polity in a year.
+A tibble with columns \code{year}, \code{polity_code}, \code{Cropland}, \code{Pasture}
+and \code{agriland}, measured natively on each polity's polygon in each year.
 }
 \description{
 Emit the land table the pre-1962 production back-cast consumes -- \code{year},
-\code{area_code}, \code{Cropland}, \code{Pasture} and \code{agriland}, all in Mha -- with the
-hectares summed from gridded LUH2 inside the polygon of the polity that
-\code{area_code} resolved to in that year, instead of inside present-day borders.
+\code{polity_code}, \code{Cropland}, \code{Pasture} and \code{agriland}, all in Mha -- with the
+hectares summed from gridded LUH2 inside each polity's own polygon in that
+year, instead of inside present-day borders.
 
 The cell-by-polity intersection is not measured here: it is read from the
 polycell support table (\code{\link[=read_polycell_support]{read_polycell_support()}}), which is that
 intersection measured geodesically on s2 and keyed on each polity's validity
-interval.
+interval. By default (\code{overlap = "include"}), both the partitioning layer
+(\code{support_role == "partition"}) and the non-partitioning overlap layer
+(\code{support_role == "overlap"}, covering aggregate reporting buckets such as
+\code{BLX-1850-1999}, \code{F249-1918-1990}, \code{F237-1954-1975}, \code{ANT-1961-2010},
+regional residuals, and crosswalk reporting-area subnationals such as
+\code{PAK-WP-1949-1971}) are measured. Overlap-layer polities are evaluated
+independently against the partition's own cell denominator so neither
+partition polities nor nested overlap polities dilute one another.
 
-A cell's land is shared among the polities whose territory covers it, in
-proportion to that territory renormalised to one per cell, which is the rule
-\code{build_cell_polity_fraction()} already uses. Renormalising matters: LUH2's
-state fractions are fractions of the whole cell and already discount open
-water, so weighting them by a raw coastal cell's land share would discount it
-twice and lose 12-15\% of the land of an island or heavily coastal country.
+A cell's land is shared among the polities whose territory covers it in
+proportion to their \code{polity_area_ha}, capped at the cell's terrestrial area
+(\code{terrestrial_ha} from \code{\link[=read_luh2_terrestrial]{read_luh2_terrestrial()}}, falling back to
+\code{cell_area_ha} from \code{support}). When polities partition a cell disjointly
+(including coastal cells where total polygon area is below the cap), the
+denominator equals the sum of polity areas so coastal land is never double-
+discounted. When an overlapping historical umbrella and its constituent
+polities coexist in the same cell (\code{sum(frac) > cap}), capping the
+denominator at the cell's terrestrial/cell area prevents umbrellas and their
+constituents from being halved.
 
 \code{fill_proxy_growth()} consumes only this series' year-on-year ratios, so a
 change of territory can only reach the back-cast as a ratio. What that ratio

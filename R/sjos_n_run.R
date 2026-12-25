@@ -240,6 +240,7 @@
 .sjr_resolved_defaults <- function(options) {
   common <- list(
     food_supply_method = "whep_native",
+    food_supply_non_fbs = .sjr_default(build_food_supply, "non_fbs"),
     surplus_method = options$surplus_method
   )
   if (options$nourishment_thresholds == "flat") {
@@ -592,12 +593,13 @@
 .sjr_cbs_food <- function(year, cbs = get_wide_cbs(years = year)) {
   .check_columns(
     cbs,
-    c("year", "area_code", "item_cbs_code", "unit", "food", "import"),
+    c("year", "item_cbs_code", "unit", "food", "import"),
     "cbs"
   )
   cbs <- dplyr::filter(cbs, .data$year == .env$year)
+  entered <- .nb_enter_polity(cbs)
   heads_food <- dplyr::filter(
-    cbs,
+    entered$data,
     .data$unit != "tonnes",
     dplyr::coalesce(.data$food, 0) != 0
   )
@@ -608,44 +610,43 @@
       class = "whep_sjr_food_units"
     )
   }
-  cbs |>
+  entered$data |>
     dplyr::filter(.data$unit == "tonnes") |>
     .sjr_drop_untraded_food() |>
     dplyr::transmute(
       year = .data$year,
-      area_code = .data$area_code,
+      polity_code = .data$polity_code,
       item_cbs_code = .data$item_cbs_code,
       food_t = .data$food
-    )
+    ) |>
+    .nb_exit_polity(entered)
 }
 
-# The tonnes rows of the area-years that import something, with a warning
-# naming the area-years that carry food and import nothing, and the share of
+# The tonnes rows of the polity-years that import something, with a warning
+# naming the polity-years that carry food and import nothing, and the share of
 # food that leaves with them.
-.sjr_drop_untraded_food <- function(tonnes) {
-  by_area <- dplyr::summarise(
+#
+# Use a positive tolerance (1e-6 t = 1 g) instead of exact != 0 (whep#1926):
+# CBS balancing can leave ~1e-13 t floating-point dust (within the 1e-9 t
+# solver tolerance) on untraded items such as 2105 Straw, far below any
+# real national import.
+.sjr_drop_untraded_food <- function(tonnes, import_tol = 1e-6) {
+  by_polity <- dplyr::summarise(
     tonnes,
-    traded = any(dplyr::coalesce(.data$import, 0) != 0),
+    traded = any(abs(dplyr::coalesce(.data$import, 0)) > .env$import_tol),
     food_t = sum(.data$food, na.rm = TRUE),
-    .by = c("year", "area_code")
+    .by = c("year", "polity_code")
   )
-  untraded <- dplyr::filter(by_area, !.data$traded, .data$food_t != 0)
+  untraded <- dplyr::filter(by_polity, !.data$traded, .data$food_t != 0)
   if (nrow(untraded) == 0L) {
     return(tonnes)
   }
-  .sjr_warn_untraded_food(untraded, sum(by_area$food_t))
-  dplyr::anti_join(tonnes, untraded, by = c("year", "area_code"))
+  .sjr_warn_untraded_food(untraded, sum(by_polity$food_t))
+  dplyr::anti_join(tonnes, untraded, by = c("year", "polity_code"))
 }
 
 .sjr_warn_untraded_food <- function(untraded, total_food_t) {
-  dropped <- untraded |>
-    dplyr::summarise(
-      food_t = sum(.data$food_t),
-      area_years = dplyr::n(),
-      .by = "area_code"
-    ) |>
-    dplyr::arrange(dplyr::desc(.data$food_t)) |>
-    .missing_denominator_labels()
+  dropped <- .sjr_untraded_polity_labels(untraded)
   share <- if (total_food_t != 0) sum(dropped$food_t) / total_food_t else NA
   cli::cli_warn(
     c(
@@ -661,6 +662,44 @@
     ),
     class = c("whep_sjr_food_untraded", "whep_absent_input")
   )
+}
+
+# Polity-native analogue of `.missing_denominator_labels()` for untraded food
+# warnings using base aggregation so year-free reporting adds no join_audit row.
+.sjr_untraded_polity_labels <- function(untraded) {
+  groups <- split(untraded$food_t, as.character(untraded$polity_code))
+  codes <- names(groups)
+  food_t <- vapply(groups, function(v) sum(v, na.rm = TRUE), numeric(1L))
+  counts <- lengths(groups)
+  ord <- order(food_t, decreasing = TRUE)
+  codes <- codes[ord]
+  food_t <- food_t[ord]
+  counts <- counts[ord]
+  pr <- whep::polity_regions
+  pnames <- pr$polity_name[match(codes, pr$polity_code)]
+  labels <- paste0(
+    dplyr::coalesce(pnames, codes),
+    " (",
+    codes,
+    ", ",
+    counts,
+    " ",
+    ifelse(counts == 1L, "polity-year", "polity-years"),
+    ")"
+  )
+  tibble::tibble(
+    polity_code = codes,
+    food_t = food_t,
+    area_years = as.integer(counts),
+    label = labels
+  )
+}
+
+# Session-cached FAOSTAT FBS polity-year coverage for one run year (#1563).
+.sjr_fbs_coverage <- function(year, fbs_coverage = NULL) {
+  cov <- fbs_coverage %||%
+    .cache_get("food_fbs_coverage", .food_fbs_coverage())
+  dplyr::filter(cov, .data$year == as.integer(.env$year))
 }
 
 # ---- Diagnostics -----------------------------------------------------------
@@ -735,11 +774,8 @@
     texts[marked],
     regexec(.sjr_uniform_pattern(), texts[marked])
   )
-  field <- \(i) {
-    purrr::map_chr(parsed, \(m) if (length(m) == 4L) m[[i]] else NA)
-  }
-  n_t <- suppressWarnings(as.numeric(field(3L)))
-  crops <- suppressWarnings(as.integer(field(2L)))
+  n_t <- suppressWarnings(as.numeric(.sjr_match_field(parsed, 3L)))
+  crops <- suppressWarnings(as.integer(.sjr_match_field(parsed, 2L)))
   classes <- grid$classes[marked]
   unread <- is.na(n_t) | is.na(crops) | is.na(classes) | classes != "warning"
   if (any(unread)) {
@@ -756,32 +792,37 @@
   tibble::tibble(n_t = n_t, crops = crops)
 }
 
+.sjr_match_field <- function(parsed, index) {
+  purrr::map_chr(parsed, \(m) {
+    if (length(m) == 4L) m[[index]] else NA_character_
+  })
+}
+
 # The conditions the grid balance raised in one year's report, with whether
 # their capture is complete and, when not, why. The report is the record the
 # balance run writes per year: `resolution`, `stages` (one record per stage,
 # each with its `warnings` count and captured `conditions`) and
 # `second_resolution_conditions`.
 .sjr_grid_conditions <- function(report, year) {
-  incomplete <- \(note, conditions = list()) {
-    c(.sjr_condition_text(conditions), list(complete = FALSE, note = note))
-  }
   if (is.null(report)) {
-    return(incomplete("no driver report for the year"))
+    return(.sjr_incomplete_conditions("no driver report for the year"))
   }
   .sjr_check_report_layout(report, year)
   if (!identical(report$resolution, "grid")) {
     conditions <- report$second_resolution_conditions$grid
     if (is.null(conditions)) {
-      return(incomplete("the driver report holds no grid conditions"))
+      return(.sjr_incomplete_conditions(
+        "the driver report holds no grid conditions"
+      ))
     }
-    return(incomplete(
+    return(.sjr_incomplete_conditions(
       "grid built as the second resolution; its warnings are not counted",
       conditions
     ))
   }
   stages <- report$stages
   if (length(stages) == 0L) {
-    return(incomplete("the driver report records no stages"))
+    return(.sjr_incomplete_conditions("the driver report records no stages"))
   }
   conditions <- purrr::list_flatten(purrr::map(stages, \(s) {
     s$conditions %||% list()
@@ -791,7 +832,7 @@
     uncounted <- purrr::map_chr(stages[!counted], \(s) {
       as.character(s$input %||% "?")
     })
-    return(incomplete(
+    return(.sjr_incomplete_conditions(
       paste(
         "warnings counted but not captured in stage",
         paste(uncounted, collapse = ", ")
@@ -803,6 +844,10 @@
     .sjr_condition_text(conditions),
     list(complete = TRUE, note = NA_character_)
   )
+}
+
+.sjr_incomplete_conditions <- function(note, conditions = list()) {
+  c(.sjr_condition_text(conditions), list(complete = FALSE, note = note))
 }
 
 # A stage's capture is complete when its `warnings` count equals the number of
@@ -817,32 +862,35 @@
 # The message and class of each captured condition; a field that is missing
 # or not one string is NA (an empty message).
 .sjr_condition_text <- function(conditions) {
-  text <- \(cnd, field) {
-    value <- if (is.list(cnd)) cnd[[field]] else NULL
-    if (rlang::is_string(value)) value else NA_character_
-  }
   list(
     messages = dplyr::coalesce(
-      purrr::map_chr(conditions, \(cnd) text(cnd, "message")),
+      purrr::map_chr(conditions, \(cnd) .sjr_condition_field(cnd, "message")),
       ""
     ),
-    classes = purrr::map_chr(conditions, \(cnd) text(cnd, "class"))
+    classes = purrr::map_chr(
+      conditions,
+      \(cnd) .sjr_condition_field(cnd, "class")
+    )
   )
+}
+
+.sjr_condition_field <- function(cnd, field) {
+  value <- if (is.list(cnd)) cnd[[field]] else NULL
+  if (rlang::is_string(value)) value else NA_character_
 }
 
 # The layout the balance run writes per year. Anything else -- a bare list of
 # stage records among them -- aborts rather than reading as "no report".
 .sjr_check_report_layout <- function(report, year) {
   keys <- c("resolution", "stages", "second_resolution_conditions")
-  record <- \(x) is.list(x) && length(x) > 0L && !is.null(names(x))
   same_year <- is.null(report$year) ||
     identical(as.integer(report$year), as.integer(year))
-  ok <- record(report) &&
+  ok <- .sjr_is_record(report) &&
     all(keys %in% names(report)) &&
     rlang::is_string(report$resolution) &&
     is.list(report$stages) &&
     is.null(names(report$stages)) &&
-    all(purrr::map_lgl(report$stages, record)) &&
+    all(purrr::map_lgl(report$stages, .sjr_is_record)) &&
     is.list(report$second_resolution_conditions) &&
     same_year
   if (!ok) {
@@ -856,6 +904,10 @@
     )
   }
   invisible(report)
+}
+
+.sjr_is_record <- function(x) {
+  is.list(x) && length(x) > 0L && !is.null(names(x))
 }
 
 # Every identity the year's tables must satisfy before any of them is written.
@@ -939,32 +991,31 @@
       band_rows_without_headcount = NA_integer_
     ))
   }
+  band_pol <- .nb_enter_polity(band, legacy = FALSE)$data
+  country_pol <- .nb_enter_polity(country, legacy = FALSE)$data
   paired <- dplyr::inner_join(
-    dplyr::select(band, "year", "area_code", band = "population"),
-    dplyr::select(country, "year", "area_code", country = "population"),
-    by = c("year", "area_code"),
+    dplyr::select(band_pol, "year", "polity_code", band = "population"),
+    dplyr::select(country_pol, "year", "polity_code", country = "population"),
+    by = c("year", "polity_code"),
     relationship = "one-to-one"
   )
   population_differs <- !(is.na(paired$band) & is.na(paired$country)) &
     !dplyr::coalesce(paired$band == paired$country, FALSE)
   scale <- tolerance * pmax(1, band$population)
-  off <- \(people, prevalence) {
-    !is.na(people) &
-      !dplyr::coalesce(
-        abs(people - prevalence * band$population) <= scale,
-        FALSE
-      )
-  }
   excess <- band$people_under + band$people_over - band$population
   breaches <- c(
     population_differs = sum(population_differs),
-    people_under_off = sum(off(
+    people_under_off = sum(.sjr_headcount_off(
       band$people_under,
-      band$prevalence_protein_deficit
+      band$prevalence_protein_deficit,
+      band$population,
+      scale
     )),
-    people_over_off = sum(off(
+    people_over_off = sum(.sjr_headcount_off(
       band$people_over,
-      band$prevalence_protein_excess
+      band$prevalence_protein_excess,
+      band$population,
+      scale
     )),
     tails_exceed_population = sum(excess > scale, na.rm = TRUE)
   )
@@ -991,6 +1042,14 @@
       is.na(band$people_under) | is.na(band$people_over)
     )
   )
+}
+
+.sjr_headcount_off <- function(people, prevalence, population, scale) {
+  !is.na(people) &
+    !dplyr::coalesce(
+      abs(people - prevalence * population) <= scale,
+      FALSE
+    )
 }
 
 # ---- Writing ---------------------------------------------------------------
@@ -1032,17 +1091,19 @@
   if (is.null(band)) {
     return(NULL)
   }
+  band_pol <- .nb_enter_polity(band, legacy = FALSE)$data
+  nour_in <- .nb_enter_polity(out$nourishment, legacy = FALSE)
   population <- dplyr::distinct(
-    out$nourishment,
+    nour_in$data,
     .data$year,
-    .data$area_code,
+    .data$polity_code,
     .data$population,
     .data$method_population
   )
-  band |>
+  band_pol |>
     dplyr::select(
       "year",
-      "area_code",
+      "polity_code",
       dplyr::any_of(c(
         .reporting_polity_cols(),
         .polity_status_cols("reporting_")
@@ -1052,7 +1113,7 @@
     ) |>
     dplyr::left_join(
       population,
-      by = c("year", "area_code"),
+      by = c("year", "polity_code"),
       relationship = "one-to-one"
     ) |>
     dplyr::relocate("population", .after = "people_over") |>
@@ -1075,19 +1136,22 @@
 # own default composition unless data$population was supplied, named in
 # `method_population`). A country-year without a nourishment row keeps NA.
 .sjr_add_population <- function(country, nourishment) {
+  ctry <- .nb_enter_polity(country)
+  nour <- .nb_enter_polity(nourishment, legacy = FALSE)
   population <- dplyr::distinct(
-    nourishment,
+    nour$data,
     .data$year,
-    .data$area_code,
+    .data$polity_code,
     .data$population,
     .data$method_population
   )
   dplyr::left_join(
-    country,
+    ctry$data,
     population,
-    by = c("year", "area_code"),
+    by = c("year", "polity_code"),
     relationship = "many-to-one"
-  )
+  ) |>
+    .nb_exit_polity(ctry)
 }
 
 .sjr_stamp_band <- function(x, band) {
@@ -1476,6 +1540,7 @@
     },
     binding = \(options) build_critical_n_binding(land_use = options$land_use),
     cbs_food = \(year) .sjr_cbs_food(year),
+    fbs_coverage = \(year) .sjr_fbs_coverage(year),
     extra = \(year) list()
   )
 }
@@ -1563,6 +1628,9 @@
 .sjr_run_year <- function(year, run) {
   expected <- run$march$grid$rows[run$march$grid$year == year]
   input <- .sjr_read_balance(run$march_root, year, expected)
+  fbs_coverage <- if (!is.null(run$readers$fbs_coverage)) {
+    run$readers$fbs_coverage(year)
+  }
   data <- c(
     list(
       balance = input$balance,
@@ -1570,6 +1638,7 @@
       critical_binding = run$binding,
       cbs_food = run$readers$cbs_food(year)
     ),
+    if (!is.null(fbs_coverage)) list(fbs_coverage = fbs_coverage),
     run$readers$extra(year)
   )
   options <- run$options

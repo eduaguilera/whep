@@ -1,6 +1,10 @@
 # WHEP agent reference — area codes and polity columns
 
-Read before writing code that groups, joins or reduces on `reporting_polity_code`, `polity_area_code` or `area_code`.
+Read before writing code that groups, joins or reduces on `polity_code`,
+`reporting_polity_code`, `polity_area_code` or `area_code`. See also
+`agent-reference/methodological-policies.md` for the maintainer's standing
+rules (no artificial post-split buckets, native `polity_code` computation,
+boundary-only FABIO projection, and clean pre-CRAN breaks).
 
 Moved out of `AGENTS.md` on 2026-09-27 to keep that file under Codex's 32 KiB
 default instruction-file read cap (`project_doc_max_bytes`). `AGENTS.md`

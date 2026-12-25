@@ -12,10 +12,10 @@ check_fodder_land_share(
 }
 \arguments{
 \item{extension}{Tibble of the arable/permanent land extension with columns
-\code{year}, \code{area_code}, \code{item_cbs_code} and \code{impact_u}, as returned by
-\code{\link[=build_fao_arable_fallow_extension]{build_fao_arable_fallow_extension()}}.}
+\code{year}, \code{polity_code} (or transitional \code{area_code}), \code{item_cbs_code} and
+\code{impact_u}, as returned by \code{\link[=build_fao_arable_fallow_extension]{build_fao_arable_fallow_extension()}}.}
 
-\item{threshold}{Share of arable land above which a \verb{(year, area_code)} is
+\item{threshold}{Share of arable land above which a \verb{(year, polity_code)} is
 flagged (default \code{0.5}). Fodder is real land use, so a moderate share is
 expected; half a country's arable land is not.}
 
@@ -23,10 +23,10 @@ expected; half a country's arable land is not.}
 perennial via \code{Herb_Woody}. Defaults to \link{items_prod_full}.}
 }
 \value{
-A tibble with one row per \verb{(year, area_code)} that has at least one
-arable row in \code{extension}, ordered by descending \code{fodder_share}:
+A tibble with one row per \verb{(year, polity_code)} that has at least
+one arable row in \code{extension}, ordered by descending \code{fodder_share}:
 \itemize{
-\item \code{year}, \code{area_code}: the country-year.
+\item \code{year}, \code{polity_code}: the polity-year.
 \item \code{fodder_ha}: arable land attributed to fodder items.
 \item \code{arable_ha}: total arable (non-perennial) land attributed.
 \item \code{fodder_share}: \code{fodder_ha / arable_ha} (\code{NA} when \code{arable_ha} is zero).
@@ -34,7 +34,7 @@ arable row in \code{extension}, ordered by descending \code{fodder_share}:
 }
 }
 \description{
-Report, per \verb{(year, area_code)}, the share of the reconciled arable land
+Report, per \verb{(year, polity_code)}, the share of the reconciled arable land
 extension that lands on the FAOSTAT fodder items (commodity-balance items of
 \code{Cat_1 == "Fodder_green"} that are not grass, i.e. \code{2000}-\code{2003}).
 
@@ -57,9 +57,9 @@ be inspected, or agro-climatic \code{fallow_weights} (see
 }
 \examples{
 extension <- tibble::tribble(
-  ~year, ~area_code, ~item_cbs_code, ~impact_u,
-  2000L, 10L, 2003L, 700, # fodder mix
-  2000L, 10L, 2511L, 300 # wheat
+  ~year, ~polity_code,    ~item_cbs_code, ~impact_u,
+  2000L, "AUS-1901-2025", 2003L,          700, # fodder mix
+  2000L, "AUS-1901-2025", 2511L,          300 # wheat
 )
 check_fodder_land_share(extension)
 }

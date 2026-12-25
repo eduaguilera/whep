@@ -25,22 +25,23 @@ category demand. \code{"feed_type"} splits it across feed types and returns the
 
 \item{region_fallback}{How to give a Bouwman feed region to a reporting
 bucket the crosswalk leaves without one. \code{"member_mix"} (default) splits
-Rest of World (\code{area_code} 999) across the Bouwman regions of the 62
-reporting areas folded into it, weighted by the livestock those members
-carry. \code{"none"} leaves the bucket unmapped, which drops its whole feed
-demand from the feed-type mix; that was the behaviour before whep#467 and
-is kept selectable for comparison. Neither value affects any bucket the
-crosswalk already resolves.}
+Rest of World (\code{ROW-1850-2025} / legacy bucket 999) across the Bouwman
+regions of the 62 reporting areas folded into it, weighted by the livestock
+those members carry. \code{"none"} leaves the bucket unmapped, which drops its
+whole feed demand from the feed-type mix; that was the behaviour before
+whep#467 and is kept selectable for comparison. Neither value affects any
+bucket the crosswalk already resolves.}
 
 \item{example}{If \code{TRUE}, return a small example output without downloading
 remote data. Default is \code{FALSE}.}
 }
 \value{
 With \code{by = "category"}, a tibble with one row per
-\verb{(year, area_code, livestock_category)}:
+\verb{(year, polity_code, livestock_category)} (or legacy numeric key):
 \itemize{
 \item \code{year}: The year of the demand.
-\item \code{area_code}: The country code. For code details see e.g. \code{add_area_name()}.
+\item \code{polity_code}: The historical polity identifier (legacy callers keyed by
+FAOSTAT country code receive that key alongside reporting polity columns).
 \item \code{livestock_category}: The feed-demand grouping of livestock (e.g.
 \code{Cattle_milk}, \code{Cattle_meat}, \code{Pigs}, \code{Poultry}).
 \item \code{demand_dm_t}: Dry-matter feed demand in tonnes.
@@ -55,14 +56,14 @@ With \code{by = "feed_type"}, the demand split across feed types as the
 \code{\link[=redistribute_feed]{redistribute_feed()}} \code{feed_demand} contract: \code{year}, \code{territory},
 \code{sub_territory}, \code{livestock_category}, \code{item_cbs_code}, \code{feed_group},
 \code{feed_quality}, \code{demand_dm_t}, \code{fixed_demand}. That grain is keyed by
-\code{territory}, not \code{area_code}, so it carries no polity columns.
+\code{territory} alone, so it carries no separate polity metadata columns.
 }
 \description{
 Estimate the dry-matter feed demand of each livestock category: the first
 stage of \code{\link[=get_feed_intake]{get_feed_intake()}}, exposed on its own. Demand is national, per
-\verb{(year, area_code, livestock_category)}, and is computed before any matching
-against feed supply, so it can be audited or reused (for example in land or
-nitrogen footprints) independently of the allocation.
+\verb{(year, polity_code, livestock_category)}, and is computed before any
+matching against feed supply, so it can be audited or reused (for example in
+land or nitrogen footprints) independently of the allocation.
 }
 \section{Polity columns}{
 

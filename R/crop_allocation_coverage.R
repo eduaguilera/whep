@@ -56,30 +56,43 @@
     )
 }
 
+.crop_component_policies <- function() {
+  c("error", "pool_missing", "legacy_pool")
+}
+
+.crop_component_structural <- function() {
+  c(
+    "missing_target",
+    "invalid_target",
+    "missing_mapping",
+    "conflicting_mapping"
+  )
+}
+
 .crop_component_check <- function(audit, policy) {
-  policy <- rlang::arg_match(policy, c("error", "legacy_pool"))
+  policy <- rlang::arg_match(policy, .crop_component_policies())
   if (nrow(audit) == 0) {
     return("targets_unavailable")
   }
+  structural <- .crop_component_structural()
   missing <- dplyr::filter(
     audit,
-    .data$coverage_status %in%
-      c(
-        "missing_component",
-        "missing_target",
-        "invalid_target",
-        "missing_mapping",
-        "conflicting_mapping"
-      )
+    .data$coverage_status %in% c("missing_component", structural)
   )
   if (nrow(missing) > 0) {
+    if (policy == "pool_missing") {
+      return(.crop_component_pool_missing(audit, missing, structural))
+    }
     text <- c(
       "{nrow(missing)} crop component{?s} lack a consistent mapping, target or
        spatial support in the requested CBS inputs.",
       i = "Inspect {.field missing_components}; source flags and imputed
            targets are preserved. A conserved CBS total is not complete
            crop coverage.",
-      i = "Resolve the crop support or explicitly request
+      i = "Resolve the crop support, use
+           {.code data$component_policy = 'pool_missing'} to pool only
+           {.val missing_component} gaps while still aborting on mapping and
+           target faults, or explicitly request
            {.code data$component_policy = 'legacy_pool'} to retain the
            legacy mixture with this diagnostic."
     )
@@ -103,6 +116,53 @@
     return("checked_with_fallback")
   }
   "supplied_targets_covered"
+}
+
+.crop_component_pool_missing <- function(audit, missing, structural) {
+  faults <- dplyr::filter(missing, .data$coverage_status %in% structural)
+  if (nrow(faults) > 0L) {
+    n_faults <- nrow(faults)
+    cli::cli_abort(
+      c(
+        "{cli::qty(n_faults)}{n_faults} crop component{?s} ha{?s/ve} a
+         structural mapping or target fault that {.val pool_missing} refuses
+         to pool.",
+        i = "Inspect {.field missing_components}; {.val pool_missing} pools
+             only {.val missing_component} spatial-support gaps and still
+             aborts on missing/conflicting mappings and missing/invalid
+             targets."
+      ),
+      class = "whep_crop_component_coverage",
+      missing_components = faults,
+      component_coverage = audit
+    )
+  }
+  n_missing <- nrow(missing)
+  missing_ha <- sum(missing$target_area_ha, na.rm = TRUE)
+  valid_ha <- audit$target_area_ha[
+    is.finite(audit$target_area_ha) & audit$target_area_ha > 0
+  ]
+  total_ha <- sum(valid_ha, na.rm = TRUE)
+  share_pct <- if (is.finite(total_ha) && total_ha > 0) {
+    signif(100 * missing_ha / total_ha, 3)
+  } else {
+    NA_real_
+  }
+  cli::cli_warn(
+    c(
+      "{cli::qty(n_missing)}{n_missing} crop component{?s} lack spatial
+       support in partly represented CBS groups ({signif(missing_ha, 4)} ha,
+       {share_pct}% of audited harvested area); pooling onto placed components
+       of the same CBS group.",
+      i = "Inspect {.field missing_components}; source flags and imputed
+           targets are preserved. Structural mapping and target faults still
+           abort under {.val pool_missing}."
+    ),
+    class = "whep_crop_component_coverage",
+    missing_components = missing,
+    component_coverage = audit
+  )
+  "pool_missing"
 }
 
 
@@ -132,34 +192,50 @@
     dplyr::rename(target_area_ha = "value")
 }
 
-# Narrow source-adapter candidates before strict identity resolution. Native
-# inputs are matched on polity identity, never on their numeric annotations.
+# Narrow candidate rows on polity identity and year before identity validation.
 # Missing identities within this candidate domain remain errors.
 .crop_component_domain <- function(table, reference) {
   .crop_alloc_table_years(table)
   .crop_alloc_table_years(reference)
-  keys <- "year"
-  native <- .crop_alloc_has_identity(table) &&
-    .crop_alloc_has_identity(reference)
-  if (
-    !native &&
-      rlang::has_name(table, "area_code") &&
-      rlang::has_name(reference, "area_code")
-  ) {
-    table <- dplyr::mutate(
+  if (.crop_alloc_has_identity(table) && .crop_alloc_has_identity(reference)) {
+    return(.crop_domain_match(
       table,
-      .k_area = as.character(.data$area_code),
-      .k_year = as.integer(.data$year)
-    )
-    reference <- dplyr::mutate(
       reference,
-      .k_area = as.character(.data$area_code),
-      .k_year = as.integer(.data$year)
-    )
-    return(
-      dplyr::semi_join(table, reference, by = c(".k_area", ".k_year")) |>
-        dplyr::select(-".k_area", -".k_year")
-    )
+      .crop_domain_polity_col(table),
+      .crop_domain_polity_col(reference)
+    ))
   }
-  dplyr::semi_join(table, reference, by = keys)
+  dplyr::semi_join(table, reference, by = "year")
+}
+
+.crop_domain_polity_col <- function(df) {
+  if (rlang::has_name(df, "polity_code")) {
+    return("polity_code")
+  }
+  "reporting_polity_code"
+}
+
+.crop_domain_match <- function(table, reference, table_col, ref_col) {
+  table <- dplyr::mutate(
+    table,
+    .k_geo = as.character(.data[[table_col]]),
+    .k_year = as.integer(.data$year)
+  )
+  reference <- dplyr::mutate(
+    reference,
+    .k_geo = as.character(.data[[ref_col]]),
+    .k_year = as.integer(.data$year)
+  )
+  in_year <- dplyr::semi_join(table, reference, by = ".k_year")
+  is_missing <- is.na(in_year$.k_geo) | trimws(in_year$.k_geo) == ""
+  matched <- dplyr::semi_join(
+    in_year[!is_missing, , drop = FALSE],
+    reference,
+    by = c(".k_geo", ".k_year")
+  )
+  # Retain missing/blank polity identities inside requested years so
+  # `.crop_alloc_identity()` refuses them loudly rather than narrowing to zero.
+  missing_geo <- in_year[is_missing, , drop = FALSE]
+  dplyr::bind_rows(matched, missing_geo) |>
+    dplyr::select(-".k_geo", -".k_year")
 }

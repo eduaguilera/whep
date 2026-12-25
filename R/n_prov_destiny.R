@@ -1,6 +1,5 @@
-# FAOSTAT area code for Spain. The national tables this file reads are keyed
-# on codes, never on names -- see "Join on codes, never on names" in AGENTS.md.
-.spain_area_code <- 203L
+# Canonical polity code for Spain (1800-2025).
+.spain_polity_code <- "ESP-1800-2025"
 
 #' @title GRAFS Nitrogen (N) flows
 #'
@@ -1017,9 +1016,9 @@ build_food_protein_destiny <- function(
 #' `"Cottonseed"`) and `item_cbs_code_processed` (the output, e.g.
 #' `"Cottonseed Cake"`). Both arrive as codes, so the names are attached here.
 #'
-#' Spain is selected on `area_code`, not on a name column: the builder emits
-#' codes only, and joining on names has caused silent drops elsewhere in the
-#' package.
+#' Spain is selected on `polity_code` (resolving legacy inputs via
+#' `.ensure_polity_key()` at Boundary 1), never on a name column: joining on
+#' names has caused silent drops elsewhere in the package.
 #'
 #' @param processing_coefs Output of `get_processing_coefs()`.
 #'
@@ -1027,11 +1026,11 @@ build_food_protein_destiny <- function(
 #' @keywords internal
 #' @noRd
 .spain_processing_coefs <- function(processing_coefs) {
-  processing_coefs |>
+  .ensure_polity_key(processing_coefs) |>
     dplyr::filter(
-      area_code == .spain_area_code,
-      !is.na(final_conversion_factor),
-      final_conversion_factor > 0
+      .data$polity_code == .spain_polity_code,
+      !is.na(.data$final_conversion_factor),
+      .data$final_conversion_factor > 0
     ) |>
     add_item_cbs_name(
       code_column = "item_cbs_code_to_process",

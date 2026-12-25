@@ -38,6 +38,7 @@ testthat::test_that("calculate_manner_nh3 matches a hand-computed synthetic ef",
 })
 
 testthat::test_that("synthetic ef never exceeds max_nh3 at warm temperatures", {
+  testthat::skip_if_not_installed("pointblank")
   # whep#1333: the synthetic temperature factor was an unbounded exponential,
   # so warm application months returned ef above 1 (more NH3-N than N
   # applied). Sweep temp_c over 0-45 deg C against every pH, rate and rain
@@ -183,6 +184,7 @@ testthat::test_that("calculate_manner_nh3 rejects an unknown temp_method", {
 })
 
 testthat::test_that("calculate_manner_nh3 dispatches every fertiliser/manure to the right path", {
+  testthat::skip_if_not_installed("pointblank")
   synthetic_drivers <- list(
     soil_ph = 7.5,
     rate_kg_ha = 100,
@@ -484,6 +486,7 @@ testthat::test_that("calculate_manner_nh3 FYM falls back to Cattle Solid when sp
 })
 
 testthat::test_that("calculate_manner_nh3 example fixture is schema-complete", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::calculate_manner_nh3(example = TRUE)
   pointblank::expect_col_exists(
     out,
@@ -661,6 +664,7 @@ testthat::test_that("calculate_manner_nh3_default aborts on a synthetic fertilis
 })
 
 testthat::test_that("calculate_manner_nh3_default example fixture is schema-complete", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::calculate_manner_nh3_default(example = TRUE)
   pointblank::expect_col_exists(
     out,
@@ -670,6 +674,7 @@ testthat::test_that("calculate_manner_nh3_default example fixture is schema-comp
 })
 
 testthat::test_that("manner_default_technique_mix has the 4 expected rows summing to 1", {
+  testthat::skip_if_not_installed("pointblank")
   mix <- whep::manner_default_technique_mix
   pointblank::expect_col_exists(
     mix,

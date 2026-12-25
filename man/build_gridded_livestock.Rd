@@ -16,7 +16,10 @@ build_gridded_livestock(
   years = NULL,
   proxy_method = c("luh2", "glw3"),
   area_key = c("grid", "polity_area"),
-  polity_support = NULL
+  polity_support = NULL,
+  admin_shares = NULL,
+  level = 0L,
+  province_weight = c("species_proxy", "pasture_only", "pasture_cropland")
 )
 }
 \arguments{
@@ -24,7 +27,10 @@ build_gridded_livestock(
 Required columns:
 \itemize{
 \item \code{year}: Integer year.
-\item \code{area_code}: Country code (WHEP polities).
+\item \code{polity_code} (native) or \code{area_code} (legacy): Territorial unit key.
+When both \code{livestock_data} and \code{country_grid} supply \code{polity_code},
+allocation joins and groups natively on \verb{(polity_code, year)} without
+converting through \code{area_code}.
 \item \code{species_group}: Livestock functional-type name (e.g.
 \code{"cattle"}, \code{"pigs"}, \code{"poultry"}).
 \item \code{heads}: Live animal count (number of head).
@@ -55,7 +61,7 @@ Required columns:
 Required columns:
 \itemize{
 \item \code{lon}, \code{lat}: Cell centre coordinates.
-\item \code{area_code}: Country code.
+\item \code{polity_code} (native) or \code{area_code} (legacy): Territorial unit key.
 \item \code{cell_area_frac} (or \code{polity_frac}, \code{area_frac}, \code{country_frac}):
 This polity compartment's share of the physical cell, a partition
 summing to 1 over the polities that overlap the cell. Required: a
@@ -155,15 +161,49 @@ which is correct for a snapshot grid. It cannot be recovered from
 \code{country_grid}: the level-0 fold summarises \code{polity_code} away, so a grid
 alone cannot say which polity holds a cell. \code{\link[=read_polycell_support]{read_polycell_support()}}
 returns it, and \code{\link[=run_spatialize]{run_spatialize()}} passes it automatically.}
+
+\item{admin_shares}{Optional subnational livestock head-count table in the
+\code{\link[=admin_shares_schema]{admin_shares_schema()}} shape (or the \code{shares} element of
+\code{\link[=resolve_admin_shares]{resolve_admin_shares()}}), carrying \code{indicator_used = "head_count"} and
+\code{species_group}. Used only when \code{level = 1L}; supplying \code{admin_shares}
+under the default \code{level = 0L} aborts with class
+\code{whep_livestock_level_mismatch}. When \code{level = 1L} and \code{admin_shares} is
+\code{NULL}, the \code{admin-shares} pin is read via \code{\link[=read_admin_shares]{read_admin_shares()}}, unit
+identifiers are resolved with \code{\link[=resolve_admin_units]{resolve_admin_units()}}, and competing
+sources are resolved with \code{\link[=resolve_admin_shares]{resolve_admin_shares()}}.}
+
+\item{level}{Containment depth for livestock allocation: \code{0L} (default,
+national-only allocation, bit-for-bit identical to prior releases) or
+\code{1L} (opt-in subnational allocation constrained by \code{admin_shares} over a
+depth-1 \code{country_grid} carrying \code{level_polity_code}, as returned by
+\code{\link[=read_level_country_grid]{read_level_country_grid()}} or \code{\link[=build_allocation_layer]{build_allocation_layer()}}).}
+
+\item{province_weight}{Which cell weights distribute each constrained
+province total within its own cells when \code{level = 1L}, validated with
+\code{\link[rlang:arg_match]{rlang::arg_match()}}:
+\itemize{
+\item \code{"species_proxy"} (default): follow each group's \code{spatial_proxy} from
+\code{species_proxy} / \code{inst/extdata/livestock_mapping.csv} (or GLW3 under
+\code{proxy_method = "glw3"}).
+\item \code{"pasture_only"}: weight every constrained group's province cells by
+\code{pasture_ha + rangeland_ha} (plus optional \code{grass_productivity} and
+\code{manure_pattern}, or GLW3 masked by pasture + rangeland).
+\item \code{"pasture_cropland"}: weight every constrained group's province cells by
+\code{pasture_ha + rangeland_ha + cropland_ha} (plus optional
+\code{manure_pattern}, or GLW3 masked by pasture + rangeland + cropland).
+Recorded per row in \code{method_livestock_spatial} when \code{level = 1L}.
+}}
 }
 \value{
 A tibble with gridded livestock data. Columns:
 \itemize{
 \item \code{lon}, \code{lat}: Cell centre coordinates.
-\item \code{area_code}: WHEP polity code for this cell compartment.
-\item \code{polity_area_code}, \code{reporting_polity_code},
-\code{reporting_polity_name}, \code{reporting_polity_has_geometry}: Polity
-metadata for \code{area_code}.
+\item \code{polity_code} (native mode, with no \code{area_code} or bucket columns) or
+\code{area_code} plus \code{polity_area_code}, \code{reporting_polity_code},
+\code{reporting_polity_name}, \code{reporting_polity_has_geometry} (legacy mode).
+\item \code{level_polity_code}: Subnational unit polity code (\code{NA} for level-0
+containers in a mixed allocation layer), preserved when present in
+\code{country_grid} under \code{level = 1L}.
 \item \code{grid_area_code}: Only under \code{area_key = "polity_area"}; the
 reporting code the engine allocated on.
 \item \code{polycell_id}, \code{cell_id}: Preserved when supplied in
@@ -176,7 +216,15 @@ reporting code the engine allocated on.
 \item \code{method_livestock_proxy}: Which proxy produced the weights for
 this row, one of \code{"luh2_area"}, \code{"luh2_grass"}, \code{"glw3_da"},
 \code{"glw3_aw"} (or plain \code{"glw3"} for a \code{glw_density} table carrying
-no \code{glw_variant}). Constant within a \verb{(year, species_group)} block.
+no \code{glw_variant}). Constant within a \verb{(year, species_group)} block at
+\code{level = 0L}.
+\item \code{allocation_level}: Only when \code{level = 1L}; integer \code{1L} where
+subnational \code{admin_shares} constrained the \verb{(polity, year, species_group)} total and \code{0L} where that group fell back to national
+weighting because no subnational share matched.
+\item \code{method_livestock_spatial}: Only when \code{level = 1L}; \code{"national_proxy"}
+for \code{allocation_level = 0L} rows, or \code{"admin_shares_species_proxy"},
+\code{"admin_shares_pasture_only"}, or \code{"admin_shares_pasture_cropland"} for
+\code{allocation_level = 1L} rows.
 }
 }
 \description{
@@ -230,6 +278,42 @@ LSU/ha reference for use with the \code{glw_density} parameter.
 
 }
 }
+\section{Subnational depth-1 allocation}{
+
+Subnational allocation is opt-in via \code{level = 1L} so that the default
+\code{level = 0L} reproduces existing published grids bit-for-bit. When
+\code{level = 1L}, each \verb{(polity, year, species_group)} total in
+\code{livestock_data} is split across the subnational units of \code{country_grid}
+according to \code{admin_shares} (\code{indicator_used == "head_count"}), and then
+distributed within each unit's own cells using \code{province_weight}:
+\itemize{
+\item \strong{Conservation}: national totals (\code{heads} and every additional numeric
+column) are conserved per \verb{(polity, year, species_group)} by rescaling
+complete subnational reports to the national total, matching the crop
+path's convention in \code{\link[=allocate_level_crops]{allocate_level_crops()}}.
+\item \strong{Partial coverage and shares-only sources}: valued reports with partial
+unit coverage allocate reported values against \code{max(admin_sum, heads)} and
+distribute any positive residual across non-reporting units by proxy
+weight. Consented shares-only sources (such as \code{admin-stats-latam}) apply
+reported unit shares directly and distribute \code{max(0, 1 - raw_share_sum)}
+across non-reporting units when the source itself reports less than 100\%
+of the country.
+\item \strong{Containment roll-up}: finer-depth share units absent from a depth-1
+grid (such as French Bas-Rhin and Haut-Rhin beneath \code{FRA-ALS-1919-2025},
+or Chilean sub-regions beneath \code{CHL-OTR-1976-2025}) are rolled up one
+edge through \link{polity_containment} active in that year before matching.
+\item \strong{Zero-weight provinces}: if a constrained unit with positive target
+share has zero proxy weight across all of its cells, its share is
+distributed over its own cells proportionally to \code{cell_area_frac} with a
+\code{whep_livestock_zero_weight_unit} warning so heads never leak across
+province borders or drop out of the national total.
+\item \strong{Fallback provenance}: any \verb{(polity, year, species_group)} whose
+container is held at level 0 in \code{country_grid} or has no matching
+subnational share row is allocated with national weighting and stamped
+\code{allocation_level = 0L} and \code{method_livestock_spatial = "national_proxy"}.
+}
+}
+
 \section{Which livestock proxy the weights come from}{
 
 \code{proxy_method} selects the within-country weight, and every output row
@@ -297,12 +381,9 @@ result (whep#582).
 \code{area_key} selects which of the two the output carries. It is not a
 fallback: \code{"grid"} is the default, reproduces today's codes
 bit-for-bit, and warns naming the codes that cannot join;
-\code{"polity_area"} resolves each code to its bucket through
-\link{polity_area_crosswalk} before the polity columns are attached, so
-\code{area_code} and \code{polity_area_code} agree in every row. It respects
-\code{options(whep.unfold_rest_of_world)} (see \code{\link[=folded_reporting_areas]{folded_reporting_areas()}}),
-so the output and the national tables agree about where a Rest-of-World
-member's rows belong.
+\code{"polity_area"} resolves each code through \link{polity_area_crosswalk} before
+the polity columns are attached, so \code{area_code} and \code{polity_area_code} agree
+in every row.
 
 Under \code{"polity_area"} the raw reporting code is \strong{carried, not
 replaced}: the output gains \code{grid_area_code}, joined with \code{+} where two
@@ -314,8 +395,8 @@ the shape \code{\link[=build_cell_polity]{build_cell_polity()}} adopted for the 
 \examples{
 # Minimal example with toy data
 livestock_data <- tibble::tribble(
-  ~year, ~area_code, ~species_group, ~heads,
-  2000L,         1L,       "cattle",   5000
+  ~year, ~polity_code, ~species_group, ~heads,
+  2000L, "ARM-1991-2025", "cattle", 5000
 )
 gridded_pasture <- tibble::tribble(
   ~lon,  ~lat,  ~year, ~pasture_ha, ~rangeland_ha,
@@ -328,9 +409,9 @@ gridded_cropland <- tibble::tribble(
    0.75, 50.25, 2000L,          500
 )
 country_grid <- tibble::tribble(
-  ~lon,  ~lat, ~area_code, ~cell_area_frac,
-   0.25, 50.25,         1L,               1,
-   0.75, 50.25,         1L,               1
+  ~lon,  ~lat, ~polity_code, ~cell_area_frac,
+   0.25, 50.25, "ARM-1991-2025", 1,
+   0.75, 50.25, "ARM-1991-2025", 1
 )
 build_gridded_livestock(
   livestock_data, gridded_pasture, gridded_cropland, country_grid

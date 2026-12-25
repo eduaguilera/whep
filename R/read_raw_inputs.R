@@ -43,53 +43,51 @@
     data.table::setDT(df)
   }
   dt <- df
-  bridge <- .iso3_area_code_bridge()
-
-  dt <- merge(
-    dt,
-    bridge,
-    by.x = "area_code",
-    by.y = "iso3c",
-    all.x = TRUE,
-    sort = FALSE
+  has_year <- "year" %in% names(dt)
+  if (has_year && !is.integer(dt$year)) {
+    dt[, year := as.integer(year)]
+  }
+  bridge <- .iso3_area_code_bridge(
+    years = if (has_year) unique(dt$year) else NULL
   )
+
+  dt <- if (has_year) {
+    merge(
+      dt,
+      bridge,
+      by.x = c("area_code", "year"),
+      by.y = c("iso3c", "year"),
+      all.x = TRUE,
+      sort = FALSE
+    )
+  } else {
+    merge(
+      dt,
+      bridge,
+      by.x = "area_code",
+      by.y = "iso3c",
+      all.x = TRUE,
+      sort = FALSE
+    )
+  }
   dt[, area_code := NULL]
   data.table::setnames(dt, "area_code_fao", "area_code")
   dt
 }
 
-# One FAOSTAT `area_code` per ISO3, with the tie broken on the polities
-# database rather than on row order. See `.iso3_to_fao_area_code()`.
-.iso3_area_code_bridge <- function() {
-  bridge <- .current_area_lookup(include_unmapped = FALSE)[
-    !is.na(area_iso3c),
-    .(
-      iso3c = area_iso3c,
-      area_code_fao = area_code,
-      is_canonical = !is.na(polity_area_code) & area_code == polity_area_code
-    )
-  ]
-  bridge <- unique(bridge)
-  # Keep the canonical rows for an ISO3 when it has any, all of them otherwise.
-  bridge[, keep := if (any(is_canonical)) is_canonical else TRUE, by = "iso3c"]
-  bridge <- bridge[keep == TRUE][, c("is_canonical", "keep") := NULL]
-
-  ambiguous <- sort(unique(bridge$iso3c[duplicated(bridge$iso3c)]))
-  if (length(ambiguous) > 0L) {
-    cli::cli_abort(
-      c(
-        "Cannot map {length(ambiguous)} ISO3 code{?s} to one FAOSTAT area.",
-        x = "Still ambiguous after the canonical-area rule: {.val {ambiguous}}.",
-        i = paste(
-          "Give the intended reporting area a matching",
-          "{.field polity_area_code} in the polities database, rather than",
-          "letting row order decide."
-        )
-      ),
-      class = "whep_ambiguous_iso3_area"
-    )
-  }
-  bridge
+# One FAOSTAT `area_code` per ISO3 (or `(iso3c, year)` when `years` is given),
+# delegated to the unified year-aware bridge `.iso3_year_area_bridge()`.
+.iso3_area_code_bridge <- function(years = NULL) {
+  bridge <- .iso3_year_area_bridge(
+    years = years,
+    crosswalk = .current_area_lookup(include_unmapped = FALSE),
+    code_col = "area_code",
+    include_unmapped = FALSE,
+    prefer_canonical = TRUE
+  )
+  out <- data.table::as.data.table(bridge)
+  data.table::setnames(out, "area_code", "area_code_fao")
+  out
 }
 
 # -- Reading helpers -----------------------------------------------------------
@@ -111,7 +109,12 @@
   y_min <- min(years_unique, na.rm = TRUE)
   y_max <- max(years_unique, na.rm = TRUE)
   if (length(years_unique) == (y_max - y_min + 1L)) {
-    return(dt[dt[[year_col]] >= y_min & dt[[year_col]] <= y_max])
+    yr <- dt[[year_col]]
+    keep <- !is.na(yr) & yr >= y_min & yr <= y_max
+    if (all(keep)) {
+      return(dt)
+    }
+    return(dt[keep])
   }
 
   dt[dt[[year_col]] %in% years_unique]
@@ -153,24 +156,28 @@
 })
 
 
-.read_faostat_csv <- function(path) {
-  readr::read_csv(path, show_col_types = FALSE, name_repair = "universal")
+# Scoped parquet pushdown context so callers can push column projection and
+# declarative row filters into `.read_parquet_years()` without changing the
+# 3-argument `.read_input()` signature that offline test mocks bind against.
+.read_pushdown_env <- new.env(parent = emptyenv())
+.read_pushdown_env$spec <- NULL
+
+.with_read_pushdown <- function(expr, col_select = NULL, row_filter = NULL) {
+  prev <- .read_pushdown_env$spec
+  .read_pushdown_env$spec <- list(
+    col_select = col_select,
+    row_filter = row_filter
+  )
+  on.exit(.read_pushdown_env$spec <- prev, add = TRUE)
+  force(expr)
 }
 
-# Get local file paths for a pin alias (download if needed, don't read).
-.download_pin_paths <- function(file_alias) {
-  .download_input(file_alias)
-}
-
-# Read a parquet file, optionally filtering by year range.
-# When years and year_col are provided, uses arrow to leverage row-group
-# statistics for predicate pushdown — only row groups overlapping the
-# requested year range are read from disk, cutting both I/O time and
-# peak memory (e.g. 990 MB → 56 MB for faostat-fbs-old).
-# Falls back to nanoparquet for unfiltered reads (lighter dependency).
+# Read a pin as a data.table, delegating parquet year pushdown to
+# `.read_parquet_years()` so the arrow/nanoparquet guards live in one place.
 .read_input <- function(pin_alias, years = NULL, year_col = NULL) {
+  spec <- .read_pushdown_env$spec
   cli::cli_alert_info("Fetching files for {pin_alias}...")
-  paths <- .download_pin_paths(pin_alias)
+  paths <- .download_input(pin_alias)
   parquet_path <- grep("\\.parquet$", paths, value = TRUE)
 
   if (length(parquet_path) == 0L) {
@@ -179,28 +186,23 @@
     return(dt)
   }
 
-  if (!is.null(years) && !is.null(year_col)) {
-    y_min <- min(years, na.rm = TRUE)
-    y_max <- max(years, na.rm = TRUE)
-    dt <- arrow::open_dataset(parquet_path, format = "parquet") |>
-      dplyr::filter(
-        .data[[year_col]] >= y_min,
-        .data[[year_col]] <= y_max
-      ) |>
-      dplyr::collect() |>
-      data.table::as.data.table()
-  } else {
-    dt <- nanoparquet::read_parquet(parquet_path)
-    data.table::setDT(dt)
-  }
-
+  effective_years <- if (!is.null(years) && !is.null(year_col)) years else NULL
+  effective_col <- year_col %||% "year"
+  dt <- .read_parquet_years(
+    parquet_path,
+    years = effective_years,
+    year_col = effective_col,
+    col_select = spec$col_select,
+    row_filter = spec$row_filter
+  )
+  data.table::setDT(dt)
   .mark_access(dt, attr(paths, "data_access"))
 }
 
 # -- FAOSTAT extraction --------------------------------------------------------
 
-.harmonize_element_names <- function(dt) {
-  lookup <- c(
+.fao_element_lookup <- function() {
+  c(
     "Domestic supply quantity" = "domestic_supply",
     "Stock Variation" = "stock_variation",
     "Other uses (non-food)" = "other_uses",
@@ -219,6 +221,15 @@
     "Residuals" = "residuals",
     "Tourist consumption" = "tourist_consumption"
   )
+}
+
+.raw_fao_elements <- function(elements) {
+  lookup <- .fao_element_lookup()
+  unique(c(names(lookup)[unname(lookup) %in% elements], elements))
+}
+
+.harmonize_element_names <- function(dt) {
+  lookup <- .fao_element_lookup()
   # "Processed" (element 5023, Commodity Balances (non-food) from the
   # 2026-06-15 release) is deliberately left unmapped, so .extract_fao()
   # drops it. It is not a final use: it is the quantity passed to the next
@@ -263,8 +274,17 @@
       class = "whep_unit_label_coerced"
     )
   }
-  blank <- is.na(unit) | !nzchar(stringr::str_squish(as.character(unit)))
-  n_blank <- sum(blank)
+  if (length(unit) == 0L) {
+    return(invisible(unit))
+  }
+  u_chr <- as.character(unit)
+  u_vals <- unique(u_chr)
+  bad_vals <- u_vals[is.na(u_vals) | !nzchar(stringr::str_squish(u_vals))]
+  n_blank <- if (length(bad_vals) == 0L) {
+    0L
+  } else {
+    sum(is.na(u_chr) | u_chr %in% bad_vals[!is.na(bad_vals)])
+  }
   if (n_blank > 0L) {
     cli::cli_abort(
       c(
@@ -355,10 +375,14 @@
 
 .rice_source_is_paddy <- function(source) {
   src <- tidyr::replace_na(as.character(source), "")
+  src <- .strip_int_yield_spike_tag(src)
   src %in%
     .paddy_rice_sources() |
     stringr::str_starts(src, "imputed_yield") |
-    stringr::str_starts(src, "historical_")
+    stringr::str_starts(src, "historical_") |
+    stringr::str_starts(src, "LUH2_SSM_") |
+    stringr::str_starts(src, "LUH2_polity_SSM_") |
+    stringr::str_starts(src, "SSM_")
 }
 
 # `paddy_by_source = TRUE` additionally treats a 2804/2807 row from a paddy
@@ -379,45 +403,57 @@
     names(dt)
   )
   if (length(rice_key_cols) > 0L && "item_cbs" %in% names(dt)) {
-    milled_rice_keys <- unique(
-      dt[
-        item_cbs_code == 2805L &
-          item_cbs == "Rice (Milled Equivalent)",
-        rice_key_cols,
-        with = FALSE
-      ]
+    paddy_idx <- which(
+      dt[["item_cbs_code"]] %in%
+        c(2804L, 2807L) &
+        dt[["item_cbs"]] == "Rice (Paddy Equivalent)"
     )
-    if (nrow(milled_rice_keys) > 0L) {
-      milled_rice_keys[, .has_milled_rice := TRUE]
-      dt[
-        milled_rice_keys,
-        .has_milled_rice := i..has_milled_rice,
-        on = rice_key_cols
-      ]
-      dt <- dt[
-        !(!is.na(.has_milled_rice) &
-          item_cbs_code %in% c(2804L, 2807L) &
-          item_cbs == "Rice (Paddy Equivalent)")
-      ]
-      dt[, .has_milled_rice := NULL]
+    if (length(paddy_idx) > 0L) {
+      milled_rice_keys <- unique(
+        dt[
+          item_cbs_code == 2805L &
+            item_cbs == "Rice (Milled Equivalent)",
+          rice_key_cols,
+          with = FALSE
+        ]
+      )
+      if (nrow(milled_rice_keys) > 0L) {
+        paddy_sub <- dt[paddy_idx, rice_key_cols, with = FALSE]
+        data.table::set(paddy_sub, j = ".row_id", value = paddy_idx)
+        drop_ids <- paddy_sub[
+          milled_rice_keys,
+          on = rice_key_cols,
+          nomatch = NULL
+        ][[".row_id"]]
+        if (length(drop_ids) > 0L) {
+          dt <- dt[-drop_ids]
+        }
+      }
     }
   }
 
   if ("value" %in% names(dt)) {
-    by_name <- if ("item_cbs" %in% names(dt)) {
-      dt[, item_cbs %in% paddy_rice_names]
-    } else {
-      FALSE
-    }
-    by_source <- if (paddy_by_source && "source" %in% names(dt)) {
-      .rice_source_is_paddy(dt$source)
-    } else {
-      FALSE
-    }
-    is_paddy <- dt[, item_cbs_code %in% c(2804L, 2807L)] &
-      (by_name | by_source)
-    if (any(is_paddy)) {
-      dt[which(is_paddy), value := value * .rice_milled_extraction_rate()]
+    rice_idx <- which(dt[["item_cbs_code"]] %in% c(2804L, 2807L))
+    if (length(rice_idx) > 0L) {
+      by_name <- if ("item_cbs" %in% names(dt)) {
+        dt[["item_cbs"]][rice_idx] %in% paddy_rice_names
+      } else {
+        FALSE
+      }
+      by_source <- if (paddy_by_source && "source" %in% names(dt)) {
+        .rice_source_is_paddy(dt[["source"]][rice_idx])
+      } else {
+        FALSE
+      }
+      hit <- rice_idx[by_name | by_source]
+      if (length(hit) > 0L) {
+        data.table::set(
+          dt,
+          i = hit,
+          j = "value",
+          value = dt[["value"]][hit] * .rice_milled_extraction_rate()
+        )
+      }
     }
   }
 
@@ -476,16 +512,11 @@
 # Verify any change here by row counts and distinct-key counts, never by
 # totals: mass is conserved whichever grain is used, it merely spreads over
 # more rows, so a totals diff reads as success. That is how whep#561/#563
-# shipped a bucket that stopped summing without one value moving. The identity
-# emitted here is parked around the reductions that follow and written back by
-# `(area_code, year)` before each build's tail, which keeps it rather than
-# resolving again (whep#707, `R/polity_identity_carry.R`). It is not threaded
-# through their `by =`, for the reason above.
+# shipped a bucket that stopped summing without one value moving.
 .aggregate_to_polities <- function(
   df,
   ...,
-  source_label = NULL,
-  keep_members = FALSE
+  source_label = NULL
 ) {
   dots <- as.character(match.call(expand.dots = FALSE)$...)
 
@@ -500,54 +531,62 @@
     include_unmapped = FALSE
   )
   dt <- dt[!is.na(polity_code)]
-  # A bucket can fold several live territories. Say so out loud here, where the
-  # fold is created, rather than letting the summed value travel with a polity
-  # that covers only part of it (whep#414).
-  .warn_partial_bucket_polities(dt)
-  .warn_folded_areas(dt, source_label)
-  # The opposite shape to a fold: an area-year the source reports and WHEP's
-  # area vocabulary does not, so the rows land on a bucket no other input keys
-  # and are silently unjoinable downstream (whep#884).
+  # Warn when a source reports an area outside its recorded FAOSTAT reporting
+  # window (Boundary 1, whep#884).
   .warn_off_window_area_years(dt, source_label)
-  # `polity_name` is deliberately NOT a grouping key. It is a property of the
-  # member row, so keying on it splits a bucket whose members resolve to
-  # different polities -- the bucket stops summing without a single value
-  # moving (whep#563). The label is attached after the sum instead, from the
-  # bucket's own code, which is what `polity_bucket_coverage()` and the
-  # reporting columns already say a bucket is called.
-  by_cols <- c("year", "polity_area_code", "unit", "element", dots)
-  labels <- .bucket_area_labels(dt)
-  # Which members the sum is about to be taken over, recorded before the sum
-  # erases them, so a caller can tell two sources summing different members
-  # into one bucket (whep#588). See `.warn_partial_source_coverage()`. Opt-in,
-  # and stripped by the caller once read: an attribute riding on a frame makes
-  # it unequal to the same values without it.
-  members <- if (keep_members) .bucket_members(dt)
+  # Because every reporting area is unfolded (`polity_area_code == area_code`),
+  # `(area_code, year)` uniquely determines `(polity_code, polity_name,
+  # has_geometry)`. Carry them through directly without a second lookup.
+  by_cols <- c("year", "area_code", "unit", "element", dots)
 
   has_flag <- "fao_flag" %in% names(dt)
   if (has_flag) {
-    dt <- dt[,
-      .(value = sum(value, na.rm = TRUE), fao_flag = .fold_fao_flag(fao_flag)),
+    enc <- .dt_encode_flag(dt$fao_flag)
+    if (length(enc$vocab) == 0L) {
+      out <- dt[,
+        .(
+          area = polity_name[1L],
+          value = sum(value, na.rm = TRUE),
+          reporting_polity_code = polity_code[1L],
+          reporting_polity_name = polity_name[1L],
+          reporting_polity_has_geometry = has_geometry[1L],
+          polity_area_code = polity_area_code[1L]
+        ),
+        by = by_cols
+      ]
+      out[, fao_flag := NA_character_]
+    } else {
+      dt[, `:=`(.f_lo = enc$lo, .f_hi = enc$hi)]
+      out <- dt[,
+        .(
+          area = polity_name[1L],
+          value = sum(value, na.rm = TRUE),
+          .f_lo = min(.f_lo),
+          .f_hi = max(.f_hi),
+          reporting_polity_code = polity_code[1L],
+          reporting_polity_name = polity_name[1L],
+          reporting_polity_has_geometry = has_geometry[1L],
+          polity_area_code = polity_area_code[1L]
+        ),
+        by = by_cols
+      ]
+      out[, fao_flag := .dt_decode_flag(.f_lo, .f_hi, enc$vocab)]
+      out[, c(".f_lo", ".f_hi") := NULL]
+    }
+  } else {
+    out <- dt[,
+      .(
+        area = polity_name[1L],
+        value = sum(value, na.rm = TRUE),
+        reporting_polity_code = polity_code[1L],
+        reporting_polity_name = polity_name[1L],
+        reporting_polity_has_geometry = has_geometry[1L],
+        polity_area_code = polity_area_code[1L]
+      ),
       by = by_cols
     ]
-  } else {
-    dt <- dt[, .(value = sum(value, na.rm = TRUE)), by = by_cols]
   }
-
-  out <- .apply_bucket_area_labels(dt, labels)
-  if (keep_members) {
-    data.table::setattr(out, "bucket_members", members)
-  }
-  out
-}
-
-# One row per (bucket, year, member) that holds at least one value that is
-# neither missing nor zero: a row count is not a report, and an all-NA member
-# would otherwise be named as covered.
-.bucket_members <- function(dt) {
-  reported <- !is.na(dt$value) & dt$value != 0
-  out <- unique(dt[reported, .(polity_area_code, year, area_code)])
-  data.table::setorderv(out, c("polity_area_code", "year", "area_code"))
+  data.table::setcolorder(out, c("year", "area_code", "area"))
   out
 }
 
@@ -563,6 +602,31 @@
 .fold_fao_flag <- function(fao_flag) {
   distinct_flags <- unique(fao_flag[!is.na(fao_flag)])
   if (length(distinct_flags) == 1L) distinct_flags else NA_character_
+}
+
+# Encode character flags into integer (lo, hi) columns so a single C GForce
+# pass (`min(.f_lo)`, `max(.f_hi)`) reproduces `.fold_fao_flag()` with zero
+# per-group R calls: a group agrees iff `min(.f_lo) == max(.f_hi)`.
+.dt_encode_flag <- function(fao_flag) {
+  vocab <- unique(fao_flag[!is.na(fao_flag)])
+  if (length(vocab) == 0L) {
+    return(list(vocab = character(), lo = integer(), hi = integer()))
+  }
+  id <- match(fao_flag, vocab)
+  na_id <- is.na(id)
+  list(
+    vocab = vocab,
+    lo = data.table::fifelse(na_id, .Machine$integer.max, id),
+    hi = data.table::fifelse(na_id, 0L, id)
+  )
+}
+
+.dt_decode_flag <- function(f_lo, f_hi, vocab) {
+  if (length(vocab) == 0L) {
+    return(rep(NA_character_, length(f_lo)))
+  }
+  idx <- data.table::fifelse(f_lo == f_hi, f_lo, NA_integer_)
+  vocab[idx]
 }
 
 # `.fold_fao_flag()`'s rule applied per group, without calling it once per
@@ -670,7 +734,7 @@
   years = NULL,
   keep_elements = character(),
   elements = NULL,
-  keep_members = FALSE
+  sort = TRUE
 ) {
   cb_elements <- c(
     "production",
@@ -692,8 +756,30 @@
   # `.read_input()`'s arrow pushdown only narrows to [min(years), max(years)]
   # (a row-group-level range filter, cheap to push down); apply the exact
   # requested set afterwards so non-contiguous or partial requests do not
-  # silently carry the in-between years through (whep#157).
-  dt <- .read_input(pin_alias, years = years, year_col = "Year")
+  # silently carry the in-between years through (whep#157). Push down column
+  # projection and the Element filter into Arrow as well so the yield chain's
+  # `elements = "production"` read skips ~90% of rows and 5 unused columns.
+  push_elements <- if (!is.null(elements)) {
+    .raw_fao_elements(intersect(elements, cb_elements))
+  } else {
+    .raw_fao_elements(cb_elements)
+  }
+  read_cols <- c(
+    "Item Code",
+    "Item",
+    "Area",
+    "Area Code",
+    "Unit",
+    "Element",
+    "Year",
+    "Value",
+    "Flag"
+  )
+  dt <- .with_read_pushdown(
+    .read_input(pin_alias, years = years, year_col = "Year"),
+    col_select = read_cols,
+    row_filter = list(list(Element = push_elements))
+  )
   dt <- .filter_years(dt, years = years)
   data.table::setnames(
     dt,
@@ -755,8 +841,7 @@
     dt,
     item_cbs,
     item_cbs_code,
-    source_label = pin_alias,
-    keep_members = keep_members
+    source_label = pin_alias
   )
   # Pin the row order, for the same reason `.extract_cb()` below does and one
   # stage earlier, so the two callers that stop here get it too: the CBS build
@@ -768,13 +853,15 @@
   # pins at 1950-1965, `.read_fao_trade()` came back in a different order in
   # every one of three sessions (339,220 rows, same rows, same values,
   # whep#420). The key is the aggregation key, so the order is total.
-  data.table::setorderv(
-    out,
-    intersect(
-      c("year", "area_code", "item_cbs_code", "item_cbs", "element", "unit"),
-      names(out)
+  if (isTRUE(sort)) {
+    data.table::setorderv(
+      out,
+      intersect(
+        c("year", "area_code", "item_cbs_code", "item_cbs", "element", "unit"),
+        names(out)
+      )
     )
-  )
+  }
   data.table::setattr(out, "source_accounts", source_accounts)
   data.table::setattr(out, "stock_convention", "addition_positive")
   out
@@ -783,14 +870,13 @@
 .extract_cb <- function(
   pin_alias,
   years = NULL,
-  elements = NULL,
-  keep_members = FALSE
+  elements = NULL
 ) {
   dt <- .extract_fao(
     pin_alias,
     years = years,
     elements = elements,
-    keep_members = keep_members
+    sort = FALSE
   )
   items <- .items_cbs_bridge()
   # Keyed on the code alone, and the label replaced by the `items_full` one.
@@ -803,12 +889,8 @@
   # be a decision, not a side effect: see `.cb_codes_not_carried()`.
   .check_cb_codes_carried(dt, items, pin_alias)
   dt[, item_cbs := NULL]
-  members <- attr(dt, "bucket_members")
   out <- merge(dt, items, by = "item_cbs_code", sort = FALSE)
-  # `merge()` drops the member record `.aggregate_to_polities()` wrote, and the
-  # CBS needs it to see a bucket two sources sum differently (whep#588). It
-  # drops the source account ledger and the stock-sign marker too (whep#412).
-  data.table::setattr(out, "bucket_members", members)
+  # `merge()` drops the source account ledger and the stock-sign marker (whep#412).
   data.table::setattr(out, "source_accounts", attr(dt, "source_accounts"))
   data.table::setattr(out, "stock_convention", attr(dt, "stock_convention"))
   data.table::setattr(
@@ -982,21 +1064,21 @@
   cbs_dt <- cbs
   cbs_summary <- cbs_dt[,
     .(value = sum(value, na.rm = TRUE), item_cbs_code = item_cbs_code[1L]),
-    by = c("area", "area_code", "year", "item_cbs", "element")
+    by = c("area_code", "year", "item_cbs", "element")
   ]
 
   if (!data.table::is.data.table(processed_df)) {
     data.table::setDT(processed_df)
   }
   dt <- processed_df[,
-    .(value_proc = sum(value_proc, na.rm = TRUE)),
-    by = c("area", "area_code", "year", "item_cbs", "element")
+    .(area = area[1L], value_proc = sum(value_proc, na.rm = TRUE)),
+    by = c("area_code", "year", "item_cbs", "element")
   ]
   dt <- merge(dt, cb_proc_required, by = "item_cbs", all.x = TRUE, sort = FALSE)
   dt <- merge(
     dt,
     cbs_summary,
-    by = c("area", "area_code", "year", "item_cbs", "element"),
+    by = c("area_code", "year", "item_cbs", "element"),
     all.x = TRUE,
     sort = FALSE
   )
@@ -1016,11 +1098,11 @@
   # calibrated at 2010 off a single 1961 observation carried forward 49 years.
   # No finite margin reaches that, so a scoped CBS is cut from the full-range
   # build instead; see the whep#833 comment in R/build_cache.R.
-  dt <- fill_linear(
+  dt <- .fill_linear_dt(
     dt,
     scaling_raw,
     time_col = year,
-    .by = c("area", "area_code", "item_cbs", "element"),
+    .by = c("area_code", "item_cbs", "element"),
     .copy = FALSE
   )
   if (!data.table::is.data.table(dt)) {
@@ -1112,20 +1194,224 @@
 }
 
 .test_cbs <- function(df) {
-  items_prod <- data.table::as.data.table(whep::items_prod_full)
-  prim_double <- data.table::as.data.table(whep::primary_double)
-
-  if (!data.table::is.data.table(df)) {
-    data.table::setDT(df)
+  dt <- if (data.table::is.data.table(df)) {
+    df
+  } else {
+    data.table::setDT(as.list(df))
   }
-  dt <- df
 
-  # pivot_wider: element -> columns, value -> values, fill with 0
   id_cols <- setdiff(names(dt), c("element", "value", "source"))
+  wide <- .test_cbs_pivot_wide(dt, id_cols)
+  .test_cbs_score(wide, update_multi_type = TRUE)
+}
+
+.test_cbs_dcast <- function(dt, id_cols) {
   form <- stats::as.formula(
     paste(paste(id_cols, collapse = " + "), "~ element")
   )
-  dt <- data.table::dcast(dt, form, value.var = "value", fill = 0)
+  data.table::dcast(dt, form, value.var = "value", fill = 0)
+}
+
+.test_cbs_encode_key <- function(x) {
+  if (is.character(x)) {
+    u <- unique(x)
+    return(list(id = data.table::chmatch(x, u) - 1L, k = length(u)))
+  }
+  if (is.numeric(x)) {
+    rg <- range(x)
+    if (all(is.finite(rg)) && max(abs(rg)) < 2e9) {
+      span <- as.double(rg[2L]) - as.double(rg[1L]) + 1
+      if (span >= 1 && span <= 65536) {
+        xi <- if (is.integer(x)) x else as.integer(x)
+        if (is.integer(x) || all(xi == x)) {
+          n_span <- as.integer(span)
+          off <- xi - as.integer(rg[1L]) + 1L
+          present <- logical(n_span)
+          present[off] <- TRUE
+          k <- sum(present)
+          if (k == n_span) {
+            return(list(id = off - 1L, k = k))
+          }
+          lut <- integer(n_span)
+          lut[present] <- seq_len(k) - 1L
+          return(list(id = lut[off], k = k))
+        }
+      }
+    }
+  }
+  u <- unique(x)
+  list(id = match(x, u) - 1L, k = length(u))
+}
+
+.test_cbs_dense_groups <- function(dt, id_cols) {
+  geo_col <- if ("polity_code" %in% id_cols) {
+    "polity_code"
+  } else if ("area_code" %in% id_cols) {
+    "area_code"
+  } else if ("reporting_polity_code" %in% id_cols) {
+    "reporting_polity_code"
+  } else {
+    return(NULL)
+  }
+  core_cols <- c("year", geo_col, "item_cbs_code")
+  if (!all(core_cols %in% id_cols)) {
+    return(NULL)
+  }
+  if (
+    anyNA(dt[["year"]]) ||
+      anyNA(dt[[geo_col]]) ||
+      anyNA(dt[["item_cbs_code"]])
+  ) {
+    return(NULL)
+  }
+
+  ye <- .test_cbs_encode_key(dt[["year"]])
+  pe <- .test_cbs_encode_key(dt[[geo_col]])
+  ie <- .test_cbs_encode_key(dt[["item_cbs_code"]])
+  dom <- as.double(ye$k) * as.double(pe$k) * as.double(ie$k)
+  if (dom <= 0 || dom > 15000000) {
+    return(NULL)
+  }
+
+  key <- (ye$id * pe$k + pe$id) * ie$k + ie$id + 1L
+  slot <- integer(as.integer(dom))
+  slot[key] <- seq_len(nrow(dt))
+  present <- which(slot > 0L)
+  rep_idx <- slot[present]
+  m <- length(rep_idx)
+  slot[present] <- seq_len(m)
+  gid <- slot[key]
+
+  extra_cols <- setdiff(id_cols, core_cols)
+  for (col in extra_cols) {
+    v <- dt[[col]]
+    if (!is.atomic(v)) {
+      return(NULL)
+    }
+    ref <- v[rep_idx][gid]
+    eq <- v == ref
+    if (anyNA(eq)) {
+      na_eq <- is.na(eq)
+      eq[na_eq] <- is.na(v[na_eq]) & is.na(ref[na_eq])
+    }
+    if (!all(eq)) {
+      return(NULL)
+    }
+  }
+  list(gid = gid, rep_idx = rep_idx, m = m)
+}
+
+.test_cbs_group_ids <- function(dt, id_cols) {
+  dense <- .test_cbs_dense_groups(dt, id_cols)
+  if (!is.null(dense)) {
+    return(dense)
+  }
+  work <- data.table::setDT(as.list(dt)[id_cols])
+  work[, (".whep_gid") := .GRP, by = id_cols]
+  gid <- work[[".whep_gid"]]
+  rep_idx <- if (length(gid) == 1L) {
+    1L
+  } else {
+    which(c(TRUE, gid[-1L] > cummax(gid[-length(gid)])))
+  }
+  list(gid = gid, rep_idx = rep_idx, m = length(rep_idx))
+}
+
+.test_cbs_pivot_wide <- function(dt, id_cols) {
+  if (length(id_cols) == 0L) {
+    return(.test_cbs_dcast(dt, id_cols))
+  }
+  if (nrow(dt) == 0L) {
+    return(dt[, id_cols, with = FALSE])
+  }
+
+  elem_raw <- dt[["element"]]
+  elem <- if (is.factor(elem_raw)) as.character(elem_raw) else elem_raw
+  if (!is.character(elem) || anyNA(elem)) {
+    return(.test_cbs_dcast(dt, id_cols))
+  }
+
+  grp <- .test_cbs_group_ids(dt, id_cols)
+  gid <- grp$gid
+  m <- grp$m
+
+  std_el <- c(
+    "domestic_supply",
+    "export",
+    "feed",
+    "food",
+    "import",
+    "other_uses",
+    "processing",
+    "processing_primary",
+    "production",
+    "seed",
+    "stock_variation"
+  )
+  el_id <- data.table::chmatch(elem, std_el, nomatch = 0L)
+  if (all(el_id > 0L)) {
+    u_el <- std_el
+  } else {
+    u_el <- sort(unique(elem))
+    el_id <- data.table::chmatch(elem, u_el)
+  }
+  f_el <- structure(el_id, levels = u_el, class = "factor")
+  el_pos <- split.default(seq_len(nrow(dt)), f_el)
+  val <- as.double(dt[["value"]])
+
+  wide <- dt[grp$rep_idx, id_cols, with = FALSE]
+  seen <- integer(m)
+  for (k in seq_along(u_el)) {
+    pos <- el_pos[[k]]
+    if (length(pos) == 0L) {
+      data.table::set(wide, j = u_el[k], value = numeric(m))
+      next
+    }
+    g <- gid[pos]
+    seen[g] <- pos
+    if (!all(seen[g] == pos)) {
+      return(.test_cbs_dcast(dt, id_cols))
+    }
+    v <- numeric(m)
+    v[g] <- val[pos]
+    data.table::set(wide, j = u_el[k], value = v)
+  }
+  wide
+}
+
+.test_cbs_multi_type <- function(dt) {
+  items_prod <- data.table::as.data.table(whep::items_prod_full)
+  prim_double <- data.table::as.data.table(whep::primary_double)
+  pd_sub <- prim_double[is.na(Item_area)]
+  pd_sub <- merge(
+    pd_sub,
+    items_prod,
+    by = "item_prod",
+    all.x = TRUE,
+    sort = FALSE
+  )
+  pd_sub <- pd_sub[, .(item_cbs_code, Multi_type)]
+  if (anyDuplicated(pd_sub[["item_cbs_code"]]) == 0L) {
+    mt <- pd_sub[["Multi_type"]][match(
+      dt[["item_cbs_code"]],
+      pd_sub[["item_cbs_code"]]
+    )]
+    mt[is.na(mt)] <- "Single"
+    data.table::set(dt, j = "multi_type", value = mt)
+    return(dt)
+  }
+  dt <- merge(dt, pd_sub, by = "item_cbs_code", all.x = TRUE, sort = FALSE)
+  mt <- data.table::fifelse(
+    is.na(dt[["Multi_type"]]),
+    "Single",
+    dt[["Multi_type"]]
+  )
+  data.table::set(dt, j = "multi_type", value = mt)
+  data.table::set(dt, j = "Multi_type", value = NULL)
+  dt
+}
+
+.test_cbs_score <- function(dt, update_multi_type = TRUE) {
   expected_elements <- c(
     "domestic_supply",
     "production",
@@ -1140,88 +1426,75 @@
     "other_uses"
   )
   missing_elements <- setdiff(expected_elements, names(dt))
-  if (length(missing_elements) > 0L) {
-    dt[, (missing_elements) := 0]
+  for (col in missing_elements) {
+    data.table::set(dt, j = col, value = numeric(nrow(dt)))
   }
 
-  dt[, `:=`(
-    ds_destinies = round(
-      domestic_supply -
-        food -
-        feed -
-        seed -
-        processing -
-        processing_primary -
-        other_uses,
-      4
-    ),
-    balance = round(
-      production +
-        import -
-        export -
-        stock_variation -
-        food -
-        feed -
-        seed -
-        processing -
-        processing_primary -
-        other_uses,
-      4
-    ),
-    balance2 = round(
-      production + import - export - stock_variation - domestic_supply,
-      4
-    )
-  )]
-  dt[,
-    supply_agrees := .supply_sides_agree(
-      production,
-      import,
-      export,
-      stock_variation,
-      domestic_supply
-    )
-  ]
+  prod_v <- dt[["production"]]
+  imp_v <- dt[["import"]]
+  exp_v <- dt[["export"]]
+  sv_v <- dt[["stock_variation"]]
+  ds_v <- dt[["domestic_supply"]]
+  food_v <- dt[["food"]]
+  feed_v <- dt[["feed"]]
+  seed_v <- dt[["seed"]]
+  proc_v <- dt[["processing"]]
+  pp_v <- dt[["processing_primary"]]
+  oth_v <- dt[["other_uses"]]
 
-  # Join with prim_double to get Multi_type
-  pd_sub <- prim_double[is.na(Item_area)]
-  pd_sub <- merge(
-    pd_sub,
-    items_prod,
-    by = "item_prod",
-    all.x = TRUE,
-    sort = FALSE
+  ds_dest <- round(
+    ds_v - food_v - feed_v - seed_v - proc_v - pp_v - oth_v,
+    4
   )
-  pd_sub <- pd_sub[, .(item_cbs_code, Multi_type)]
-  dt <- merge(dt, pd_sub, by = "item_cbs_code", all.x = TRUE, sort = FALSE)
+  bal <- round(
+    prod_v +
+      imp_v -
+      exp_v -
+      sv_v -
+      food_v -
+      feed_v -
+      seed_v -
+      proc_v -
+      pp_v -
+      oth_v,
+    4
+  )
+  bal2 <- round(prod_v + imp_v - exp_v - sv_v - ds_v, 4)
+  agrees <- .supply_sides_agree(prod_v, imp_v, exp_v, sv_v, ds_v)
 
-  dt[,
-    multi_type := data.table::fifelse(
-      is.na(Multi_type),
-      "Single",
-      Multi_type
-    )
-  ]
-  dt[,
-    destiny_replacement := data.table::fifelse(
-      multi_type != "Single",
+  data.table::set(dt, j = "ds_destinies", value = ds_dest)
+  data.table::set(dt, j = "balance", value = bal)
+  data.table::set(dt, j = "balance2", value = bal2)
+
+  if (update_multi_type) {
+    dt <- .test_cbs_multi_type(dt)
+  }
+
+  mt <- dt[["multi_type"]]
+  not_single <- mt != "Single"
+  if (anyNA(not_single)) {
+    dest_rep <- data.table::fifelse(
+      not_single,
       "none",
-      data.table::fifelse(
-        supply_agrees,
-        "default_prone",
-        "none"
-      )
+      data.table::fifelse(agrees, "default_prone", "none")
     )
-  ]
-  dt[,
-    check := data.table::fifelse(
-      multi_type != "Single",
-      supply_agrees,
-      balance == 0
-    )
-  ]
-  dt[, supply_agrees := NULL]
-  dt[, Multi_type := NULL]
+    chk <- data.table::fifelse(not_single, agrees, bal == 0)
+  } else {
+    dest_rep <- rep("default_prone", length(mt))
+    is_none <- not_single | !agrees
+    dest_rep[which(is_none)] <- "none"
+    na_ag <- !not_single & is.na(agrees)
+    if (any(na_ag)) {
+      dest_rep[na_ag] <- NA_character_
+    }
+    chk <- bal == 0
+    if (any(not_single)) {
+      chk[not_single] <- agrees[not_single]
+    }
+  }
+
+  data.table::set(dt, j = "destiny_replacement", value = dest_rep)
+  data.table::set(dt, j = "check", value = chk)
   dt
 }
 

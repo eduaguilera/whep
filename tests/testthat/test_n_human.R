@@ -12,6 +12,7 @@
 }
 
 testthat::test_that("build_human_n converts population to a nitrogen load", {
+  testthat::skip_if_not_installed("pointblank")
   urban_population <- tibble::tribble(
     ~lon, ~lat, ~year, ~urban_pop,
     -0.25, -0.25, 2000L, 30898536
@@ -280,10 +281,11 @@ testthat::test_that("build_human_n requires cell_polity and cropland_ha", {
 })
 
 testthat::test_that("build_human_n example fixture is schema-complete", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::build_human_n(example = TRUE)
   pointblank::expect_col_exists(
     out,
-    c("lon", "lat", "area_code", "year", "human_n_t", "method_human")
+    c("lon", "lat", "polity_code", "year", "human_n_t", "method_human")
   )
   pointblank::expect_col_vals_gte(out, "human_n_t", 0)
 })
@@ -606,6 +608,7 @@ testthat::test_that("build_human_n refuses a non-numeric area_code, naming the f
 })
 
 testthat::test_that("build_human_n refuses a mixed-vocabulary pair instead of stranding its load", {
+  testthat::skip_if_not_installed("pointblank")
   # THE ORDERING BUG, kept as a test with its expectation changed from "both
   # resolve and share a territory" to "aborts". Spain is written numerically
   # in `cell_polity` and as an ISO3 in `cropland_ha` -- one polity, two
@@ -733,9 +736,11 @@ testthat::test_that("the human-N area_code check is the identity on the numeric 
   # check that folded or truncated a NUMERIC code would move published
   # nitrogen silently, so pin it on the whole vocabulary rather than on a
   # handful of countries.
-  codes <- sort(unique(stats::na.omit(as.integer(whep::regions_full$code))))
+  codes <- sort(unique(stats::na.omit(as.integer(
+    whep::polity_area_crosswalk$area_code
+  ))))
   testthat::expect_gt(length(codes), 200)
-  resolved <- whep:::.human_resolve_area_code(
+  resolved <- whep:::.human_validate_polity_input(
     tibble::tibble(area_code = codes),
     "cell_polity"
   )
@@ -744,12 +749,12 @@ testthat::test_that("the human-N area_code check is the identity on the numeric 
   # A zero-row frame (a year filter that keeps nothing) and an NA area_code
   # (a cell the crosswalk resolves to no reporting area, which the package
   # keeps rather than drops) must both survive rather than abort.
-  empty <- whep:::.human_resolve_area_code(
+  empty <- whep:::.human_validate_polity_input(
     tibble::tibble(area_code = integer(0)),
     "cropland_ha"
   )
   testthat::expect_identical(empty$area_code, integer(0))
-  with_na <- whep:::.human_resolve_area_code(
+  with_na <- whep:::.human_validate_polity_input(
     tibble::tibble(area_code = c(203L, NA_integer_)),
     "cell_polity"
   )
@@ -856,6 +861,7 @@ testthat::test_that("the total basis applies the per-total-inhabitant rate", {
 })
 
 testthat::test_that("the basis is stamped on every row, both halves together", {
+  testthat::skip_if_not_installed("pointblank")
   urban_pop <- tibble::tibble(
     lon = -3.75,
     lat = 40.25,
@@ -1093,7 +1099,7 @@ testthat::test_that("build_urban_n() forwards to build_human_n() and warns", {
 
 testthat::test_that("an area_code refusal still carries its former class", {
   cnd <- testthat::expect_error(
-    whep:::.human_resolve_area_code(
+    whep:::.human_validate_polity_input(
       tibble::tibble(area_code = "ESP"),
       "cell_polity"
     ),
@@ -1230,6 +1236,7 @@ testthat::test_that("a main-built n_inputs table gets the stamp columns it never
 }
 
 testthat::test_that("undelivered human N is reported, never returned silently", {
+  testthat::skip_if_not_installed("pointblank")
   cnd <- testthat::expect_warning(
     out <- whep::build_human_n(
       population_basis = "urban",
@@ -1319,6 +1326,7 @@ testthat::test_that("nearest moves undelivered N to the closest ring with cropla
 })
 
 testthat::test_that("polity spreads undelivered N over the polity's cropland", {
+  testthat::skip_if_not_installed("pointblank")
   out <- suppressWarnings(
     whep::build_human_n(
       population_basis = "urban",
@@ -1427,6 +1435,7 @@ testthat::test_that("residual on a cell with cropland is not undelivered", {
 })
 
 testthat::test_that("the example carries the undelivered-N columns", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::build_human_n(example = TRUE, method_residual = "polity")
   pointblank::expect_col_exists(
     out,
@@ -1569,7 +1578,7 @@ testthat::test_that("keep is value-identical to the transport step alone", {
         "urban"
       )
     ),
-    whep:::.human_sink_cells(data$cropland_ha)
+    whep:::.human_sink_cells(whep:::.ensure_polity_key(data$cropland_ha))
   )
   xy <- whep:::.parse_cell_id(flows$sub_territory)
   expected <- flows |>
@@ -1633,6 +1642,7 @@ testthat::test_that("build_n_inputs forwards human_n_method_residual", {
 }
 
 testthat::test_that("a sliver of cropland keeps only its own room", {
+  testthat::skip_if_not_installed("pointblank")
   testthat::expect_message(
     out <- whep::build_human_n(
       population_basis = "urban",
@@ -1680,6 +1690,7 @@ testthat::test_that("no cropland cell ends above its room while the polity has r
 })
 
 testthat::test_that("uncapped keeps the whole residual on the sliver, as before", {
+  testthat::skip_if_not_installed("pointblank")
   data <- .human_sliver_data()
   out <- testthat::expect_no_message(
     whep::build_human_n(
@@ -1803,5 +1814,124 @@ testthat::test_that("build_n_inputs forwards human_n_method_local_residual", {
     sum(capped$n_input_t[capped$lon == 0.25]),
     0.17,
     tolerance = 1e-9
+  )
+})
+
+testthat::test_that("build_human_n runs natively on pure polity_code with exact parity", {
+  pol_map <- c("203" = "ESP-1800-2025", "68" = "FRA-1919-2025")
+  to_polity <- function(df) {
+    df |>
+      dplyr::mutate(
+        polity_code = unname(pol_map[as.character(.data$area_code)])
+      ) |>
+      dplyr::select(-"area_code")
+  }
+
+  # 1. Urban basis with undelivered N relocation + stranding across two polities
+  area_data <- .human_undelivered_data()
+  pol_data <- list(
+    urban_population = area_data$urban_population,
+    cell_polity = to_polity(area_data$cell_polity),
+    cropland_ha = to_polity(area_data$cropland_ha)
+  )
+  out_area <- suppressWarnings(whep::build_human_n(
+    population_basis = "urban",
+    data = area_data
+  )) |>
+    dplyr::arrange(
+      .data$year,
+      .data$lon,
+      .data$lat,
+      .data$reporting_polity_code
+    )
+  out_pol <- suppressWarnings(whep::build_human_n(
+    population_basis = "urban",
+    data = pol_data
+  )) |>
+    dplyr::arrange(.data$year, .data$lon, .data$lat, .data$polity_code)
+
+  testthat::expect_true("polity_code" %in% names(out_pol))
+  testthat::expect_false("area_code" %in% names(out_pol))
+  testthat::expect_identical(
+    out_pol$polity_code,
+    out_area$reporting_polity_code
+  )
+  testthat::expect_equal(
+    out_pol$human_n_t,
+    out_area$human_n_t,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    out_pol$human_n_relocated_t,
+    out_area$human_n_relocated_t,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    out_pol$human_n_stranded_t,
+    out_area$human_n_stranded_t,
+    tolerance = 1e-12
+  )
+
+  # 2. Total basis on a shared border cell with pure polity_code inputs
+  cell_pol_area <- tibble::tribble(
+    ~lon,  ~lat,  ~area_code, ~polity_frac,
+    -0.25, 42.75, 203L,       0.5,
+    -0.25, 42.75, 68L,        0.5
+  )
+  crop_area <- tibble::tribble(
+    ~lon,  ~lat,  ~area_code, ~year, ~cropland_ha,
+    -0.25, 42.75, 203L,       2016L, 1e9,
+    -0.25, 42.75, 68L,        2016L, 1e9
+  )
+  pop_area <- tibble::tribble(
+    ~lon,  ~lat,  ~area_code, ~year, ~population,
+    -0.25, 42.75, 203L,       2016L, 9e5,
+    -0.25, 42.75, 68L,        2016L, 1e5
+  )
+  tot_area <- whep::build_human_n(
+    population_basis = "total",
+    data = list(
+      total_population = pop_area,
+      cell_polity = cell_pol_area,
+      cropland_ha = crop_area
+    )
+  ) |>
+    dplyr::arrange(.data$reporting_polity_code)
+  tot_pol <- whep::build_human_n(
+    population_basis = "total",
+    data = list(
+      total_population = to_polity(pop_area),
+      cell_polity = to_polity(cell_pol_area),
+      cropland_ha = to_polity(crop_area)
+    )
+  ) |>
+    dplyr::arrange(.data$polity_code)
+
+  testthat::expect_true("polity_code" %in% names(tot_pol))
+  testthat::expect_false("area_code" %in% names(tot_pol))
+  testthat::expect_identical(
+    tot_pol$polity_code,
+    tot_area$reporting_polity_code
+  )
+  testthat::expect_identical(tot_pol$human_n_t, tot_area$human_n_t)
+
+  # Orphan polycell keyed on unknown polity_code aborts cleanly
+  orphan_pop <- tibble::tibble(
+    lon = -0.25,
+    lat = 42.75,
+    polity_code = "USA-1959-2025",
+    year = 2016L,
+    population = 1e5
+  )
+  testthat::expect_error(
+    whep::build_human_n(
+      population_basis = "total",
+      data = list(
+        total_population = orphan_pop,
+        cell_polity = to_polity(cell_pol_area),
+        cropland_ha = to_polity(crop_area)
+      )
+    ),
+    class = "whep_human_n_area_code_unresolved"
   )
 })

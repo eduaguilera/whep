@@ -221,7 +221,7 @@ test_that(".cap_grass_to_availability bounds pasture grass at the polity supply"
     item_cbs_code = NA_integer_,
     intake_dm_t = c(60, 40)
   )
-  ga <- tibble::tibble(year = 2000L, area_code = "A", grass_avail_dm_t = 60)
+  ga <- tibble::tibble(year = 2000L, polity_code = "A", grass_avail_dm_t = 60)
   capped <- whep:::.cap_grass_to_availability(result, ga)
   expect_equal(sum(capped$intake_dm_t), 60, tolerance = 1e-9)
   expect_equal(sort(capped$intake_dm_t), c(24, 36), tolerance = 1e-9)
@@ -235,7 +235,7 @@ test_that(".cap_grass_to_availability leaves grass under the ceiling untouched",
     item_cbs_code = NA_integer_,
     intake_dm_t = c(30, 20)
   )
-  ga <- tibble::tibble(year = 2000L, area_code = "A", grass_avail_dm_t = 100)
+  ga <- tibble::tibble(year = 2000L, polity_code = "A", grass_avail_dm_t = 100)
   capped <- whep:::.cap_grass_to_availability(result, ga)
   expect_equal(sum(capped$intake_dm_t), 50, tolerance = 1e-9)
 })
@@ -660,5 +660,265 @@ test_that("feed_exclusions reject a malformed table", {
       options = list(feed_exclusions = tibble::tibble(item_cbs_code = 2105L))
     ),
     regexp = "livestock_category"
+  )
+})
+
+test_that(".apply_cap_ledger treats NA caps as uncapped and guards NA feed_quality", {
+  rows <- tibble::tibble(
+    demand_id = c(1L, 2L),
+    year = c(2020L, 2020L),
+    territory = c("ESP", "ESP"),
+    sub_territory = c("a", "b"),
+    livestock_category = c("Cattle_milk", "Pigs"),
+    item_cbs_code = c(2513L, 2514L),
+    feed_group = c("cereals", "cereals"),
+    feed_quality = c(NA_character_, "high_quality"),
+    intake_dm_t = c(10, 50),
+    hierarchy_level = c("1_item_exact", "1_item_exact"),
+    requested_item = c(2513L, 2514L),
+    source_compartment = c("a", "b"),
+    avail_id = c(1L, 2L)
+  )
+  res <- whep:::.apply_cap_ledger(
+    cap_remaining = c(NA_real_, 20),
+    cap_pos_by_demand = c(1L, 2L),
+    rows = rows
+  )
+  expect_equal(
+    res$rows$intake_dm_t[res$rows$demand_id == 1L],
+    10
+  )
+  expect_equal(
+    res$rows$intake_dm_t[res$rows$demand_id == 2L],
+    20
+  )
+  expect_true(is.na(res$cap_remaining[1L]))
+  expect_equal(res$cap_remaining[2L], 0)
+})
+
+test_that(".rf_encode_col keeps NA distinct from unmatched non-NA demand values", {
+  enc <- whep:::.rf_encode_col(
+    c("A", "B", NA_character_, "C"),
+    c("B", NA_character_, "A")
+  )
+  expect_identical(enc$a, c(1L, NA_integer_, 2L))
+  expect_identical(enc$d, c(2L, 1L, NA_integer_, 0L))
+
+  lgl_enc <- whep:::.rf_encode_col(c(NA, NA), c("x", NA_character_))
+  expect_identical(lgl_enc$d, c(NA_integer_, NA_integer_))
+  expect_identical(lgl_enc$a, c(1L, NA_integer_))
+})
+
+test_that("priority pool and zoot avail preserve exact avail item metadata", {
+  # Priority-pool allocation of NA-item grass must keep item_cbs_code = NA so
+  # grass_availability recognizes it as pasture grass (not demand's 2514L).
+  d_pool <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~livestock_category,
+    ~item_cbs_code, ~feed_group, ~feed_quality, ~demand_dm_t, ~fixed_demand,
+    2010L, "T1", "P1", "cattle", 2514L, "cereals", "high_quality", 60, TRUE
+  )
+  a_pool <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~item_cbs_code,
+    ~feed_group, ~feed_quality, ~avail_dm_t, ~feed_scale,
+    2010L, "T1", NA_character_, NA_integer_, "grass", "grass", 60, "national"
+  )
+  ga <- tibble::tribble(
+    ~year, ~territory, ~grass_avail_dm_t,
+    2010L, "T1", 20
+  )
+  out_pool <- whep::redistribute_feed(
+    d_pool,
+    a_pool,
+    options = list(grass_availability = ga)
+  )
+  expect_true(is.na(out_pool$item_cbs_code))
+  expect_equal(out_pool$intake_dm_t, 20)
+
+  # Non-zoot demand matching a zoot_fixed availability item at Level 1 must
+  # keep item_cbs_code and feed_group from avail.
+  d_z <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~livestock_category,
+    ~item_cbs_code, ~feed_group, ~feed_quality, ~demand_dm_t, ~fixed_demand,
+    2010L, "T1", "P1", "calves", 2848L, "milk", "high_quality", 10, TRUE
+  )
+  a_z <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~item_cbs_code,
+    ~feed_group, ~feed_quality, ~avail_dm_t, ~feed_scale,
+    2010L, "T1", "P1", 2848L, "milk", "zoot_fixed", 10, "provincial"
+  )
+  out_z <- whep::redistribute_feed(d_z, a_z)
+  expect_identical(out_z$item_cbs_code, 2848L)
+  expect_identical(out_z$feed_group, "milk")
+  expect_identical(out_z$feed_quality, "zoot_fixed")
+})
+
+test_that("redistribute_feed grass_availability accepts polity_code and reporting_polity_code", {
+  d_pol <- tibble::tribble(
+    ~year, ~territory,      ~sub_territory, ~livestock_category,
+    ~item_cbs_code, ~feed_group, ~feed_quality, ~demand_dm_t, ~fixed_demand,
+    2010L, "DEU-1990-2025", "c1",           "Cattle_milk",
+    NA_integer_,    NA_character_, "grass",     100,          TRUE,
+    2010L, "ESP-1800-2025", "c1",           "Cattle_milk",
+    NA_integer_,    NA_character_, "grass",     100,          TRUE
+  )
+  a_pol <- tibble::tribble(
+    ~year, ~territory,      ~sub_territory, ~item_cbs_code,
+    ~feed_group, ~feed_quality, ~avail_dm_t, ~feed_scale,
+    2010L, "DEU-1990-2025", NA_character_,  2514L,
+    "cereals",   "high_quality", 0,          "national"
+  )
+
+  # Border cell shared by DEU and ESP capped independently via polity_code.
+  ga_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~sub_territory, ~grass_avail_dm_t,
+    2010L, "DEU-1990-2025", "c1",           40,
+    2010L, "ESP-1800-2025", "c1",           80
+  )
+  ga_terr <- dplyr::rename(ga_pol, territory = "polity_code")
+  ga_rep <- dplyr::rename(ga_pol, reporting_polity_code = "polity_code")
+
+  out_pol <- whep::redistribute_feed(
+    d_pol,
+    a_pol,
+    options = list(grass_availability = ga_pol)
+  )
+  out_terr <- whep::redistribute_feed(
+    d_pol,
+    a_pol,
+    options = list(grass_availability = ga_terr)
+  )
+  out_rep <- whep::redistribute_feed(
+    d_pol,
+    a_pol,
+    options = list(grass_availability = ga_rep)
+  )
+
+  expect_identical(out_pol, out_terr)
+  expect_identical(out_pol, out_rep)
+  expect_null(whep:::.grass_avail_terr_col(tibble::tibble(
+    year = 2010L,
+    area_code = 203L,
+    grass_avail_dm_t = 80
+  )))
+  expect_equal(
+    out_pol$intake_dm_t[out_pol$territory == "DEU-1990-2025"],
+    40,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    out_pol$intake_dm_t[out_pol$territory == "ESP-1800-2025"],
+    80,
+    tolerance = 1e-12
+  )
+
+  # National-grain grass_availability keyed by polity_code alone.
+  d_nat <- dplyr::mutate(d_pol, sub_territory = NA_character_)
+  ga_nat <- dplyr::select(ga_pol, -"sub_territory")
+  out_nat <- whep::redistribute_feed(
+    d_nat,
+    a_pol,
+    options = list(grass_availability = ga_nat)
+  )
+  expect_equal(
+    out_nat$intake_dm_t[out_nat$territory == "DEU-1990-2025"],
+    40,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    out_nat$intake_dm_t[out_nat$territory == "ESP-1800-2025"],
+    80,
+    tolerance = 1e-12
+  )
+})
+
+test_that("vectorized priority pool preserves rank priority across multi-group and single-group regimes", {
+  # Two territories (max_pos > n_g: 4 supply items in 2 groups) with multiple
+  # demand quality ranks and tied supply quantities.
+  d <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~livestock_category,
+    ~item_cbs_code, ~feed_group, ~feed_quality, ~demand_dm_t, ~fixed_demand,
+    2010L, "T1", "T1", "cattle_a", NA_integer_, NA_character_, "low_quality", 60, TRUE,
+    2010L, "T1", "T1", "cattle_b", NA_integer_, NA_character_, "residues",    40, TRUE,
+    2010L, "T1", "T1", "cattle_c", NA_integer_, NA_character_, "grass",      100, TRUE,
+    2010L, "T2", "T2", "cattle_a", NA_integer_, NA_character_, "low_quality", 30, TRUE,
+    2010L, "T2", "T2", "cattle_b", NA_integer_, NA_character_, "grass",       70, TRUE
+  )
+  # Supply has only high_quality items so levels 1-3 leave all demand unmet and
+  # Level 5 priority pool allocates strictly in demand rank order:
+  # low_quality (rank 2) -> residues (rank 3) -> grass (rank 4).
+  a <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~item_cbs_code,
+    ~feed_group, ~feed_quality, ~avail_dm_t, ~feed_scale,
+    2010L, "T1", NA_character_, 2511L, "cereals", "high_quality", 50, "national",
+    2010L, "T1", NA_character_, 2513L, "cereals", "high_quality", 50, "national",
+    2010L, "T1", NA_character_, 2514L, "cereals", "high_quality", 20, "national",
+    2010L, "T1", NA_character_, 2515L, "cereals", "high_quality", 10, "national",
+    2010L, "T2", NA_character_, 2511L, "cereals", "high_quality", 50, "national"
+  )
+  out <- whep::redistribute_feed(
+    d,
+    a,
+    options = list(distribute_surplus = FALSE)
+  )
+  pool <- dplyr::filter(out, .data$hierarchy_level == "5_all_substitute")
+
+  # T1 total supply = 130: fills low_quality (60) + residues (40) completely,
+  # and gives remaining 30 to grass (the other 70 goes to grassland sink).
+  t1_pool <- dplyr::filter(pool, .data$territory == "T1")
+  expect_equal(
+    sum(t1_pool$intake_dm_t[t1_pool$livestock_category == "cattle_a"]),
+    60,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    sum(t1_pool$intake_dm_t[t1_pool$livestock_category == "cattle_b"]),
+    40,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    sum(t1_pool$intake_dm_t[t1_pool$livestock_category == "cattle_c"]),
+    30,
+    tolerance = 1e-12
+  )
+
+  # T2 total supply = 50: fills low_quality (30) completely and gives 20 to grass.
+  t2_pool <- dplyr::filter(pool, .data$territory == "T2")
+  expect_equal(
+    sum(t2_pool$intake_dm_t[t2_pool$livestock_category == "cattle_a"]),
+    30,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    sum(t2_pool$intake_dm_t[t2_pool$livestock_category == "cattle_b"]),
+    20,
+    tolerance = 1e-12
+  )
+
+  # Multi-group regime (n_g > max_pos): 5 territories x 2 items each.
+  d_many <- purrr::map_dfr(paste0("G", 1:5), function(g) {
+    dplyr::mutate(d[1:3, ], territory = g, sub_territory = g)
+  })
+  a_many <- purrr::map_dfr(paste0("G", 1:5), function(g) {
+    dplyr::mutate(a[1:2, ], territory = g)
+  })
+  out_many <- whep::redistribute_feed(
+    d_many,
+    a_many,
+    options = list(distribute_surplus = FALSE)
+  )
+  pool_many <- dplyr::filter(
+    out_many,
+    .data$hierarchy_level == "5_all_substitute"
+  )
+  expect_equal(sum(pool_many$intake_dm_t), 5 * 100, tolerance = 1e-12)
+  expect_equal(
+    sum(pool_many$intake_dm_t[pool_many$livestock_category == "cattle_a"]),
+    5 * 60,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    sum(pool_many$intake_dm_t[pool_many$livestock_category == "cattle_b"]),
+    5 * 40,
+    tolerance = 1e-12
   )
 })

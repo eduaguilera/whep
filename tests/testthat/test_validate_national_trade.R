@@ -276,3 +276,30 @@ test_that(".read_raw_trade_data reads package data, not inst/extdata", {
     ""
   )
 })
+
+
+# plotting Suggests guards ----------------------------------------------------
+
+test_that("national trade plots check ggplot2 up front", {
+  record <- new.env(parent = emptyenv())
+  local_mocked_bindings(
+    check_installed = function(pkg, ...) {
+      record$pkg <- pkg
+      cli::cli_abort("Stub guard.", class = "whep_test_stub_guard")
+    },
+    .package = "rlang"
+  )
+
+  expect_error(
+    whep::plot_national_trade_validation(),
+    class = "whep_test_stub_guard"
+  )
+  expect_equal(record$pkg, "ggplot2")
+
+  record$pkg <- NULL
+  expect_error(
+    whep::plot_national_trade_flows_raw(),
+    class = "whep_test_stub_guard"
+  )
+  expect_equal(record$pkg, "ggplot2")
+})

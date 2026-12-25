@@ -172,10 +172,18 @@ testthat::test_that("build_sjos_nitrogen(example = TRUE) returns every table", {
 testthat::test_that("the footprint carries the consumer's nourishment class", {
   out <- .sjos_example()
   expected <- out$nourishment |>
-    dplyr::select("year", target_area = "area_code", expected = "nourish")
+    dplyr::select(
+      "year",
+      target_polity_code = "polity_code",
+      expected = "nourish"
+    )
   for (tbl in c("fp_all", "fp_food")) {
     fp <- out$footprint[[tbl]]
-    checked <- dplyr::left_join(fp, expected, by = c("year", "target_area"))
+    checked <- dplyr::left_join(
+      fp,
+      expected,
+      by = c("year", "target_polity_code")
+    )
     testthat::expect_equal(nrow(checked), nrow(fp))
     testthat::expect_identical(checked$target_nourish, checked$expected)
     testthat::expect_false(anyNA(fp$target_nourish))
@@ -222,6 +230,7 @@ testthat::test_that("every SJOS-N output table is non-empty", {
 })
 
 testthat::test_that("per-crop item_cbs_code survives through the chain", {
+  testthat::skip_if_not_installed("pointblank")
   out <- .sjos_example()
   pointblank::expect_col_exists(out$surplus, "item_cbs_code")
   pointblank::expect_col_exists(out$boundary_surplus$grid, "item_cbs_code")
@@ -231,6 +240,7 @@ testthat::test_that("per-crop item_cbs_code survives through the chain", {
 })
 
 testthat::test_that("the scatter carries both normalized axes", {
+  testthat::skip_if_not_installed("pointblank")
   out <- .sjos_example()
   pointblank::expect_col_exists(out$scatter, c("nourish_norm", "boundary_norm"))
   testthat::expect_true(all(is.finite(out$scatter$nourish_norm)))
@@ -260,6 +270,7 @@ testthat::test_that("sjos_class values are valid sjos_levels", {
 })
 
 testthat::test_that("an injected coherent data fixture composes cleanly", {
+  testthat::skip_if_not_installed("pointblank")
   out <- .sjos_injected()
   tables <- .sjos_nitrogen_tables(out)
   for (nm in names(tables)) {
@@ -678,24 +689,28 @@ testthat::test_that("country_table adds the country-year table and nothing else"
   testthat::expect_identical(out[names(base)], base)
   testthat::expect_named(out$country_table, c("country", "diagnostics"))
 
-  # Two countries of the fixture: agricultural land from data$ag_land, the
-  # boundary side after aggregation and the class from the driver's own band.
+  # Two countries of the fixture (AFG-1919-2025, ARM-1991-2025): agricultural
+  # land from data$ag_land, the boundary side after aggregation and the class
+  # from the driver's own band.
   country <- out$country_table$country
-  testthat::expect_equal(country$area_code, 1:2)
-  testthat::expect_equal(country$ag_area_ha, c(390, 160))
+  testthat::expect_equal(
+    country$polity_code,
+    c("AFG-1919-2025", "ARM-1991-2025")
+  )
+  testthat::expect_equal(country$ag_area_ha, c(160, 390))
   testthat::expect_equal(
     country$exceedance_n_t,
     dplyr::summarise(
       out$boundary_surplus$country,
       x = sum(.data$exceedance_n_t),
-      .by = "area_code"
+      .by = "polity_code"
     ) |>
-      dplyr::arrange(.data$area_code) |>
+      dplyr::arrange(.data$polity_code) |>
       dplyr::pull("x")
   )
   testthat::expect_equal(
     country$nourish,
-    dplyr::arrange(out$nourishment, .data$area_code)$nourish
+    dplyr::arrange(out$nourishment, .data$polity_code)$nourish
   )
   testthat::expect_equal(
     as.character(country$sjos_class),
@@ -707,7 +722,7 @@ testthat::test_that("country_table adds the country-year table and nothing else"
   low <- quiet(example = TRUE, country_table = TRUE, beyond_share_cut = 0.2)
   testthat::expect_equal(
     low$country_table$country$boundary_side,
-    c("Exceedance", "Within_boundary")
+    c("Within_boundary", "Exceedance")
   )
   testthat::expect_equal(
     low$country_table$country$beyond_share_cut,
@@ -807,10 +822,14 @@ testthat::test_that("the composed band is returned only when asked for", {
     )
   )
   # Rebuilt from the same four terms, it is build_nourishment_band() itself.
-  supply <- whep::build_food_supply(method = "whep_native", data = data)
+  entered <- whep:::.sjos_enter_data(data)
+  supply <- whep::build_food_supply(method = "whep_native", data = entered$data)
   testthat::expect_identical(
     band,
-    whep:::.sjos_band(data, supply, list())
+    whep:::.sjos_exit_tbl(
+      whep:::.sjos_band(entered$data, supply, list()),
+      entered
+    )
   )
   testthat::expect_error(
     whep::build_sjos_nitrogen(
@@ -826,4 +845,149 @@ testthat::test_that("the shared SJOS-N fixtures were never mutated", {
   .sjos_example()
   .sjos_injected()
   expect_n_fixtures_unchanged("sjos_")
+})
+
+testthat::test_that("build_sjos_nitrogen helpers run on pure polity_code with parity", {
+  to_pol <- function(df) {
+    df |>
+      dplyr::mutate(polity_code = "ARM-1991-2025") |>
+      dplyr::select(-"area_code")
+  }
+  d_area <- .sjos_nitrogen_test_data()
+  d_area$ag_land <- tibble::tibble(
+    area_code = 1L,
+    year = 2010L,
+    area_ha = 150
+  )
+  d_pol <- d_area
+  d_pol$balance <- to_pol(d_area$balance)
+  d_pol$cbs_food <- to_pol(d_area$cbs_food)
+  d_pol$ag_land <- to_pol(d_area$ag_land)
+
+  # Protein by item runs natively on polity_code without area_code.
+  prot_pol <- whep:::.sjos_protein_by_item(d_pol)
+  testthat::expect_true("polity_code" %in% names(prot_pol))
+  testthat::expect_false("area_code" %in% names(prot_pol))
+  testthat::expect_gt(sum(prot_pol$protein_t), 0)
+
+  # Surplus, boundary_surplus, boundary_pathway, fp_flows fixture, and country
+  # table all run end-to-end on pure polity_code with exact parity.
+  opts <- list(
+    surplus_method = "harvest_removal",
+    boundary_land_use = "ara",
+    grassland_split = "none",
+    negative_critical = "keep",
+    nh3_source = "soil",
+    footprint_category = "exceedance",
+    beyond_share_cut = 0.5
+  )
+  surp_area <- whep::calculate_n_surplus(d_area$balance)
+  surp_pol <- whep::calculate_n_surplus(d_pol$balance)
+  bnd_area <- whep:::.sjos_boundary_surplus(surp_area, d_area, opts)
+  bnd_pol <- whep:::.sjos_boundary_surplus(surp_pol, d_pol, opts)
+  testthat::expect_false("area_code" %in% names(bnd_pol$country))
+  testthat::expect_equal(
+    bnd_pol$country$exceedance_n_t,
+    bnd_area$country$exceedance_n_t
+  )
+
+  pw_area <- whep:::.sjos_boundary_pathway(d_area, opts)
+  pw_pol <- whep:::.sjos_boundary_pathway(d_pol, opts)
+  testthat::expect_false("area_code" %in% names(pw_pol))
+  testthat::expect_equal(pw_pol$exceedance_air_n_t, pw_area$exceedance_air_n_t)
+
+  fl_pol <- whep:::.sjos_fp_flows_fixture(bnd_pol$country, "exceedance")
+  testthat::expect_true(all(fl_pol$origin_polity_code == "ARM-1991-2025"))
+  testthat::expect_true(all(fl_pol$target_polity_code == "ARM-1991-2025"))
+  testthat::expect_equal(
+    sum(fl_pol$value),
+    sum(bnd_pol$country$exceedance_n_t)
+  )
+
+  nourish_pol <- tibble::tibble(
+    year = 2010L,
+    polity_code = "ARM-1991-2025",
+    nourish = "Adequate"
+  )
+  ct_pol <- whep:::.sjos_country_table(
+    bnd_pol$grid,
+    surp_pol,
+    d_pol,
+    nourish_pol,
+    opts
+  )
+  testthat::expect_true("polity_code" %in% names(ct_pol$country))
+  testthat::expect_false("area_code" %in% names(ct_pol$country))
+  testthat::expect_equal(
+    ct_pol$country$exceedance_n_t,
+    sum(bnd_pol$country$exceedance_n_t)
+  )
+
+  # .sjos_read_population resolves legacy population to polity_code when caller
+  # data carry pure polity_code.
+  testthat::local_mocked_bindings(
+    read_population = function(years) {
+      tibble::tibble(year = 2010L, area_code = 1L, population = 3e6)
+    },
+    .package = "whep"
+  )
+  pop_pol <- whep:::.sjos_read_population(d_pol)
+  testthat::expect_named(pop_pol, c("year", "polity_code", "population"))
+  testthat::expect_identical(pop_pol$polity_code, "ARM-1991-2025")
+})
+
+testthat::test_that("build_sjos_nitrogen stamps FBS provenance and supports opt-in non_fbs exclusion (#1563)", {
+  data <- whep:::.sjos_n_example_data()
+  base <- whep::build_sjos_nitrogen(data = data, include = character())
+  testthat::expect_true(all(
+    c("food_item_count", "food_balance_source") %in% names(base$nourishment)
+  ))
+  testthat::expect_true(all(base$nourishment$food_balance_source == "unknown"))
+
+  cov <- tibble::tibble(year = 2010L, polity_code = "ARM-1991-2025")
+  kept <- whep::build_sjos_nitrogen(
+    data = c(data, list(fbs_coverage = cov)),
+    include = character(),
+    non_fbs = "keep"
+  )
+  testthat::expect_identical(
+    kept$nourishment$protein_g_cap_day,
+    base$nourishment$protein_g_cap_day
+  )
+  src <- stats::setNames(
+    kept$nourishment$food_balance_source,
+    kept$nourishment$reporting_polity_code
+  )
+  testthat::expect_identical(unname(src["ARM-1991-2025"]), "fbs_anchored")
+  testthat::expect_identical(unname(src["AFG-1919-2025"]), "whep_assembled")
+
+  excl <- whep::build_sjos_nitrogen(
+    data = c(data, list(fbs_coverage = cov)),
+    include = character(),
+    non_fbs = "exclude"
+  )
+  testthat::expect_equal(
+    excl$nourishment$reporting_polity_code,
+    "ARM-1991-2025"
+  )
+  testthat::expect_true(all(
+    excl$nourishment$food_balance_source == "fbs_anchored"
+  ))
+
+  testthat::expect_error(
+    whep::build_sjos_nitrogen(
+      data = data,
+      include = character(),
+      non_fbs = "exclude"
+    ),
+    class = "whep_food_missing_fbs_coverage"
+  )
+  testthat::expect_error(
+    whep::build_sjos_nitrogen(
+      data = data,
+      include = character(),
+      non_fbs = "invalid"
+    ),
+    "must be one of|invalid"
+  )
 })

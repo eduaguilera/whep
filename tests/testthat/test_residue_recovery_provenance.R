@@ -133,7 +133,7 @@ test_that("residue_recovery region set is Wirsenius's eight HANPP regions", {
     unique(tbl$region_krausmann),
     wirsenius_regions
   )
-  hanpp <- whep::regions_full$region_HANPP
+  hanpp <- whep::polity_regions$region_hanpp
   testthat::expect_setequal(
     unique(hanpp[!is.na(hanpp) & nzchar(hanpp)]),
     wirsenius_regions

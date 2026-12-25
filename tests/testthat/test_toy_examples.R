@@ -3,6 +3,7 @@
 # example tibbles returned by the .example_* helpers in toy_examples.R.
 
 testthat::test_that("build_supply_use example returns valid tibble", {
+  testthat::skip_if_not_installed("pointblank")
   result <- build_supply_use(example = TRUE)
 
   testthat::expect_s3_class(result, "tbl_df")
@@ -11,7 +12,7 @@ testthat::test_that("build_supply_use example returns valid tibble", {
     result,
     columns = c(
       "year",
-      "area_code",
+      "polity_code",
       "proc_group",
       "proc_cbs_code",
       "item_cbs_code",
@@ -40,21 +41,51 @@ testthat::test_that("build_supply_use example returns valid tibble", {
   )
   testthat::expect_setequal(unique(result$proc_group), groups)
   pointblank::expect_col_vals_not_null(result, "year")
-  # whep#417: the fixture used to carry a row with no `area_code` at all.
-  pointblank::expect_col_vals_not_null(result, "area_code")
+  # whep#417: the fixture used to carry a row with no territorial key at all.
+  pointblank::expect_col_vals_not_null(result, "polity_code")
   pointblank::expect_col_vals_not_null(result, "value")
 })
 
-testthat::test_that("get_feed_intake example returns valid tibble", {
+testthat::test_that("get_feed_intake example returns valid tibbles for both formats", {
+  testthat::skip_if_not_installed("pointblank")
   result <- get_feed_intake(example = TRUE)
 
   testthat::expect_s3_class(result, "tbl_df")
-  testthat::expect_equal(nrow(result), 11)
+  testthat::expect_equal(nrow(result), 10)
   pointblank::expect_col_exists(
     result,
     columns = c(
       "year",
-      "area_code",
+      "polity_code",
+      "territory",
+      "sub_territory",
+      "livestock_category",
+      "item_cbs_code",
+      "feed_group",
+      "feed_quality",
+      "demand_dm_t",
+      "intake_dm_t",
+      "scaling_factor",
+      "hierarchy_level",
+      "requested_item",
+      "source_compartment",
+      "fixed_demand",
+      "method_feed_eligibility"
+    )
+  )
+  testthat::expect_true("grass" %in% result$feed_quality)
+  pointblank::expect_col_vals_not_null(result, "year")
+  pointblank::expect_col_vals_not_null(result, "polity_code")
+  pointblank::expect_col_vals_not_null(result, "intake_dm_t")
+
+  cbs_result <- get_feed_intake(example = TRUE, format = "cbs")
+  testthat::expect_s3_class(cbs_result, "tbl_df")
+  testthat::expect_equal(nrow(cbs_result), 11)
+  pointblank::expect_col_exists(
+    cbs_result,
+    columns = c(
+      "year",
+      "polity_code",
       "live_anim_code",
       "item_cbs_code",
       "feed_type",
@@ -65,14 +96,15 @@ testthat::test_that("get_feed_intake example returns valid tibble", {
       "loss_share"
     )
   )
-  testthat::expect_true("grass" %in% result$feed_type)
-  pointblank::expect_col_vals_not_null(result, "year")
-  # whep#417: the fixture used to carry two rows with no `area_code` at all.
-  pointblank::expect_col_vals_not_null(result, "area_code")
-  pointblank::expect_col_vals_not_null(result, "supply")
+  testthat::expect_true("grass" %in% cbs_result$feed_type)
+  pointblank::expect_col_vals_not_null(cbs_result, "year")
+  # whep#417: the fixture used to carry two rows with no territorial key at all.
+  pointblank::expect_col_vals_not_null(cbs_result, "polity_code")
+  pointblank::expect_col_vals_not_null(cbs_result, "supply")
 })
 
 testthat::test_that("get_primary_production example returns valid tibble", {
+  testthat::skip_if_not_installed("pointblank")
   result <- get_primary_production(example = TRUE)
 
   testthat::expect_s3_class(result, "tbl_df")
@@ -81,7 +113,7 @@ testthat::test_that("get_primary_production example returns valid tibble", {
     result,
     columns = c(
       "year",
-      "area_code",
+      "polity_code",
       "item_prod_code",
       "item_cbs_code",
       "live_anim_code",
@@ -106,6 +138,7 @@ testthat::test_that("get_primary_production example returns valid tibble", {
 })
 
 testthat::test_that("get_primary_residues example returns valid tibble", {
+  testthat::skip_if_not_installed("pointblank")
   result <- get_primary_residues(example = TRUE)
 
   testthat::expect_s3_class(result, "tbl_df")
@@ -114,7 +147,7 @@ testthat::test_that("get_primary_residues example returns valid tibble", {
     result,
     columns = c(
       "year",
-      "area_code",
+      "polity_code",
       "item_cbs_code_crop",
       "item_cbs_code_residue",
       "value",
@@ -125,6 +158,7 @@ testthat::test_that("get_primary_residues example returns valid tibble", {
 })
 
 testthat::test_that("get_processing_coefs example returns valid tibble", {
+  testthat::skip_if_not_installed("pointblank")
   result <- get_processing_coefs(example = TRUE)
 
   testthat::expect_s3_class(result, "tbl_df")
@@ -133,7 +167,7 @@ testthat::test_that("get_processing_coefs example returns valid tibble", {
     result,
     columns = c(
       "year",
-      "area_code",
+      "polity_code",
       "item_cbs_code_to_process",
       "value_to_process",
       "item_cbs_code_processed",
@@ -151,6 +185,7 @@ testthat::test_that("get_processing_coefs example returns valid tibble", {
 })
 
 testthat::test_that("get_wide_cbs example returns valid tibble", {
+  testthat::skip_if_not_installed("pointblank")
   result <- get_wide_cbs(example = TRUE)
 
   testthat::expect_s3_class(result, "tbl_df")
@@ -159,7 +194,7 @@ testthat::test_that("get_wide_cbs example returns valid tibble", {
     result,
     columns = c(
       "year",
-      "area_code",
+      "polity_code",
       "item_cbs_code",
       "domestic_supply",
       "food",
@@ -179,6 +214,7 @@ testthat::test_that("get_wide_cbs example returns valid tibble", {
 })
 
 testthat::test_that("create_n_prov_destiny example returns valid tibble", {
+  testthat::skip_if_not_installed("pointblank")
   result <- create_n_prov_destiny(example = TRUE)
 
   testthat::expect_s3_class(result, "tbl_df")
@@ -206,6 +242,7 @@ testthat::test_that("create_n_prov_destiny example returns valid tibble", {
 })
 
 testthat::test_that("create_n_nat_destiny example returns valid tibble", {
+  testthat::skip_if_not_installed("pointblank")
   result <- create_n_nat_destiny(example = TRUE)
 
   testthat::expect_s3_class(result, "tbl_df")
@@ -227,6 +264,7 @@ testthat::test_that("create_n_nat_destiny example returns valid tibble", {
 })
 
 testthat::test_that("create_n_soil_inputs example returns valid tibble", {
+  testthat::skip_if_not_installed("pointblank")
   result <- create_n_soil_inputs(example = TRUE)
 
   testthat::expect_s3_class(result, "tbl_df")
@@ -254,6 +292,7 @@ testthat::test_that("create_n_soil_inputs example returns valid tibble", {
 })
 
 testthat::test_that("create_n_production example returns valid tibble", {
+  testthat::skip_if_not_installed("pointblank")
   result <- create_n_production(example = TRUE)
 
   testthat::expect_s3_class(result, "tbl_df")
@@ -272,6 +311,7 @@ testthat::test_that("create_n_production example returns valid tibble", {
 })
 
 testthat::test_that("calculate_nue_crops example returns valid tibble", {
+  testthat::skip_if_not_installed("pointblank")
   result <- calculate_nue_crops(example = TRUE)
 
   testthat::expect_s3_class(result, "tbl_df")
@@ -290,6 +330,7 @@ testthat::test_that("calculate_nue_crops example returns valid tibble", {
 })
 
 testthat::test_that("calculate_nue_livestock example returns valid tibble", {
+  testthat::skip_if_not_installed("pointblank")
   result <- calculate_nue_livestock(example = TRUE)
 
   testthat::expect_s3_class(result, "tbl_df")
@@ -312,6 +353,7 @@ testthat::test_that("calculate_nue_livestock example returns valid tibble", {
 })
 
 testthat::test_that("calculate_system_nue example returns valid tibble", {
+  testthat::skip_if_not_installed("pointblank")
   result <- calculate_system_nue(example = TRUE)
 
   testthat::expect_s3_class(result, "tbl_df")
@@ -333,6 +375,7 @@ testthat::test_that("calculate_system_nue example returns valid tibble", {
 })
 
 testthat::test_that("grafs Spain typologies example returns valid tibble", {
+  testthat::skip_if_not_installed("pointblank")
   result <- whep::create_typologies_grafs_spain(example = TRUE)
 
   testthat::expect_s3_class(result, "tbl_df")
@@ -355,6 +398,7 @@ testthat::test_that("grafs Spain typologies example returns valid tibble", {
 })
 
 testthat::test_that("Josette typologies example returns the data elements", {
+  testthat::skip_if_not_installed("pointblank")
   result <- whep::create_typologies_of_josette(example = TRUE)
 
   testthat::expect_type(result, "list")

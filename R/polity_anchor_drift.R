@@ -30,10 +30,10 @@
 #'   entities, e.g. area 181 is labelled `SRH-1953-1964` (Southern Rhodesia)
 #'   while its LUH2 movement is Zimbabwe's. The label can then overlap a
 #'   sibling area's own published rows.
-#' - `"interval"`: the same entity in two vintages, e.g. area 238 is labelled
-#'   `ETH-1952-1993`, which includes Eritrea, while its movement is
-#'   `ETH-1993-2025`, which does not. The entity name matches and the polygon
-#'   does not, which is the harder class to notice.
+#' - `"interval"`: the same entity in two vintages, e.g. area 4 (Algeria) is
+#'   labelled `DZA-1919-1962`, while its movement is `DZA-1962-2025`. The
+#'   entity name matches and the polygon does not, which is the harder class
+#'   to notice.
 #' - `"unmapped_reference"`: the area resolves to no polity at
 #'   `reference_year` at all, so what the movement describes cannot be named.
 #'
@@ -87,17 +87,15 @@
 #'   describes the same territory its growth proxy does.
 #'
 #' @seealso [polity_coverage_gaps()] for rows attributed to a polity not live
-#'   in their year, [polity_mapping_provenance()] for which authority a row's
-#'   identity rests on, and [polity_bucket_coverage()] for buckets that sum
-#'   more than one territory.
+#'   in their year, and [polity_mapping_provenance()] for which authority a
+#'   row's identity rests on.
 #' @export
 #' @examples
-#' # Area 238 Ethiopia is the documented case: the 1850 row is labelled
-#' # `ETH-1952-1993`, which includes Eritrea, while its LUH2 growth proxy is
-#' # keyed on present-day `ETH`, which does not.
+#' # Area 4 Algeria has historical periods before its present-day interval, so
+#' # a pre-anchor 1850 row resolves differently at the anchor than at 2023.
 #' polity_anchor_drift(
 #'   tibble::tibble(
-#'     area_code = c(238L, 238L, 11L),
+#'     area_code = c(4L, 4L, 11L),
 #'     year = c(1850L, 2000L, 1850L),
 #'     value = 1
 #'   )
@@ -111,11 +109,25 @@ polity_anchor_drift <- function(
 ) {
   pairs <- .anchor_drift_pairs(table, code_column, year_column, backcast_anchor)
   if (nrow(pairs) == 0L) {
-    return(.anchor_drift_empty())
+    return(tibble::tibble(
+      area_code = integer(0),
+      year = integer(0),
+      anchor_polity_code = character(0),
+      anchor_polity_name = character(0),
+      data_year_polity_code = character(0),
+      reference_polity_code = character(0),
+      reference_polity_name = character(0),
+      drift_kind = character(0),
+      n_rows = integer(0)
+    ))
   }
   anchored <- .anchor_drift_resolve(pairs, backcast_anchor)
   data_year <- .anchor_drift_resolve(pairs, -Inf)
-  reference <- .anchor_drift_reference(pairs, reference_year)
+  # Re-resolve pairs with year replaced rather than joining on year-free
+  # `area_code`, avoiding a year-blind territorial join.
+  reference <- pairs |>
+    dplyr::mutate(year = as.integer(reference_year)) |>
+    .anchor_drift_resolve(-Inf)
 
   tibble::tibble(
     area_code = pairs$area_code,
@@ -129,15 +141,15 @@ polity_anchor_drift <- function(
   ) |>
     dplyr::filter(
       !is.na(.data$anchor_polity_code),
-      !.anchor_drift_same(
-        .data$anchor_polity_code,
-        .data$reference_polity_code
-      )
+      is.na(.data$reference_polity_code) |
+        .data$anchor_polity_code != .data$reference_polity_code
     ) |>
     dplyr::mutate(
-      drift_kind = .anchor_drift_kind(
-        .data$anchor_polity_code,
-        .data$reference_polity_code
+      drift_kind = dplyr::case_when(
+        is.na(.data$reference_polity_code) ~ "unmapped_reference",
+        .polity_family(.data$anchor_polity_code) ==
+          .polity_family(.data$reference_polity_code) ~ "interval",
+        .default = "entity"
       ),
       .before = "n_rows"
     ) |>
@@ -208,58 +220,4 @@ polity_anchor_drift <- function(
     ) |>
     tibble::as_tibble() |>
     dplyr::select("polity_code", "polity_name")
-}
-
-# The polity each pair's area resolves to at `reference_year`, i.e. the
-# territory the present-day ISO3 keying of the growth proxy describes.
-#
-# The same pairs are re-resolved with their year replaced, rather than resolved
-# once per area and joined back: that join would be keyed on `area_code` with
-# no year, which is precisely the year-blind territorial key
-# `.territorial_joins()` exists to catch, and the resolution is cheap enough
-# that there is nothing to buy by writing one.
-.anchor_drift_reference <- function(pairs, reference_year) {
-  pairs |>
-    dplyr::transmute(
-      area_code = .data$area_code,
-      year = as.integer(reference_year)
-    ) |>
-    .anchor_drift_resolve(-Inf)
-}
-
-# Two polity codes describe the same territory only when they are the same
-# code. `NA` on either side is a disagreement that can be named rather than a
-# match, so it is not folded into equality here.
-.anchor_drift_same <- function(anchor, reference) {
-  !is.na(reference) & anchor == reference
-}
-
-# The polity family a code belongs to: its identity with the `-start-end`
-# interval suffix removed, the same stem `resolve_polity_lineage()` keys its
-# sibling lookup on.
-.anchor_drift_family <- function(code) {
-  stringr::str_remove(code, "-[0-9]+-[0-9]+$")
-}
-
-.anchor_drift_kind <- function(anchor, reference) {
-  dplyr::case_when(
-    is.na(reference) ~ "unmapped_reference",
-    .anchor_drift_family(anchor) == .anchor_drift_family(reference) ~
-      "interval",
-    .default = "entity"
-  )
-}
-
-.anchor_drift_empty <- function() {
-  tibble::tibble(
-    area_code = integer(0),
-    year = integer(0),
-    anchor_polity_code = character(0),
-    anchor_polity_name = character(0),
-    data_year_polity_code = character(0),
-    reference_polity_code = character(0),
-    reference_polity_name = character(0),
-    drift_kind = character(0),
-    n_rows = integer(0)
-  )
 }

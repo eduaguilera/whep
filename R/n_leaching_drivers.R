@@ -2,7 +2,7 @@
 # root zone, built by WHEP on the balance grid key for build_n_loss_drivers().
 #
 # Every driver is a source layer joined on the cell (lon, lat), the polity
-# (area_code), the commodity balance item and the year, never on a name:
+# (polity_code), the commodity balance item and the year, never on a name:
 # - LPJmL deep seepage (`drainage_mm`, Meisinger) and total runoff
 #   (`runoff_mm`, IMAGE-GNM) are whole-cell quantities, so both water regime
 #   rows of a cell share them. A balance cell off the LPJmL grid takes its
@@ -28,10 +28,16 @@
 
 # ---- Methods ----------------------------------------------------------------
 
-# The leaching method the drivers are built for and its options, validated.
+# The leaching method and driver options, validated.
 .nld_methods <- function(methods) {
   methods <- as.list(methods)
-  valid <- c("leaching", "som_source", "som_factor", "root_depth")
+  valid <- c(
+    "leaching",
+    "som_source",
+    "som_factor",
+    "root_depth",
+    "dry_climate"
+  )
   unknown <- setdiff(names(methods), valid)
   if (length(unknown) > 0L) {
     cli::cli_abort(
@@ -44,6 +50,7 @@
   som_source <- methods[["som_source"]] %||% "carbon_balance"
   som_factor <- methods[["som_factor"]] %||% "pribyl_2010"
   root_depth <- methods[["root_depth"]] %||% "by_regime"
+  dry_climate <- methods[["dry_climate"]] %||% "MED"
   list(
     leaching = rlang::arg_match(
       leaching,
@@ -59,7 +66,8 @@
     root_depth = rlang::arg_match(
       root_depth,
       c("by_regime", "midpoint", "upper", "lower", "topsoil_30cm", "top_1m")
-    )
+    ),
+    dry_climate = rlang::arg_match(dry_climate, c("MED", "NA"))
   )
 }
 
@@ -494,7 +502,7 @@
   stock <- dplyr::summarise(
     cb,
     .soc_mgc_ha = .nld_area_mean(.data$stock_mgc_ha, .data$area_ha),
-    .by = c(".lon", ".lat", ".area", ".year", "land_use")
+    .by = c(".lon", ".lat", ".polity", ".year", "land_use")
   )
   cell <- dplyr::summarise(
     stock,
@@ -504,7 +512,7 @@
   rows |>
     dplyr::left_join(
       stock,
-      by = c(".lon", ".lat", ".area", ".year", "land_use"),
+      by = c(".lon", ".lat", ".polity", ".year", "land_use"),
       relationship = "many-to-one"
     ) |>
     dplyr::left_join(
@@ -622,7 +630,6 @@
   cols <- c(
     "lon",
     "lat",
-    "area_code",
     "land_use",
     "year",
     "stock_mgc_ha",
@@ -630,13 +637,14 @@
     "area_ha"
   )
   .check_columns(cb, cols, "carbon_balance")
+  geo_val <- .nld_polity_values(cb, "carbon_balance")
   check_inputs_supplied(cb, c("soil organic carbon stock" = "stock_mgc_ha"))
   lower <- stringr::str_to_lower(cb$land_use)
   tibble::as_tibble(cb) |>
     dplyr::transmute(
       .lon = round(as.numeric(.data$lon), 2),
       .lat = round(as.numeric(.data$lat), 2),
-      .area = as.integer(.data$area_code),
+      .polity = .env$geo_val,
       .year = as.integer(.data$year),
       land_use = dplyr::case_when(
         .soc_is_cropland(.env$lower) ~ "Cropland",
@@ -706,18 +714,18 @@
   grass <- dplyr::summarise(
     cb_grass,
     .grass_c_t = sum(.data$c_input_mgc_ha * .data$area_ha),
-    .by = c(".lon", ".lat", ".area", ".year")
+    .by = c(".lon", ".lat", ".polity", ".year")
   )
   grass_item <- .nld_grass_item()
   rows |>
     dplyr::left_join(
       crop,
-      by = c(".lon", ".lat", ".area", ".item", ".year"),
+      by = c(".lon", ".lat", ".polity", ".item", ".year"),
       relationship = "many-to-one"
     ) |>
     dplyr::left_join(
       grass,
-      by = c(".lon", ".lat", ".area", ".year"),
+      by = c(".lon", ".lat", ".polity", ".year"),
       relationship = "many-to-one"
     ) |>
     dplyr::mutate(
@@ -823,13 +831,13 @@
   cols <- c(
     "lon",
     "lat",
-    "area_code",
     "item_prod_code",
     "year",
     "total_c_input_mgc_ha_yr",
     "crop_area_ha"
   )
   .check_columns(inputs, cols, "carbon_inputs")
+  geo_val <- .nld_polity_values(inputs, "carbon_inputs")
   check_inputs_supplied(
     inputs,
     c("soil carbon input" = "total_c_input_mgc_ha_yr")
@@ -838,7 +846,7 @@
     dplyr::transmute(
       .lon = round(as.numeric(.data$lon), 2),
       .lat = round(as.numeric(.data$lat), 2),
-      .area = as.integer(.data$area_code),
+      .polity = .env$geo_val,
       item_prod_code = .as_integer_quiet(.data$item_prod_code),
       .year = as.integer(.data$year),
       c_t = .data$total_c_input_mgc_ha_yr * .data$crop_area_ha
@@ -852,7 +860,7 @@
     dplyr::rename(.item = "item_cbs_code") |>
     dplyr::summarise(
       .crop_c_t = sum(.data$c_t),
-      .by = c(".lon", ".lat", ".area", ".year", ".item")
+      .by = c(".lon", ".lat", ".polity", ".year", ".item")
     )
 }
 
@@ -889,7 +897,7 @@
   rows |>
     dplyr::left_join(
       .nld_pooled_root_depth(prod, data, years),
-      by = c(".lon", ".lat", ".area", ".item", ".year", "water_regime"),
+      by = c(".lon", ".lat", ".polity", ".item", ".year", "water_regime"),
       relationship = "many-to-one"
     ) |>
     dplyr::left_join(
@@ -969,9 +977,13 @@
   areas <- data$regime_areas %||%
     .sci_engine_crops(
       years,
-      data$country_grid %||% .sci_read_country_grid()
+      data$country_grid %||% .sci_read_country_grid(geographic_key = "polity")
     )
-  .lid_check_areas(areas) |>
+  if (!rlang::has_name(areas, "polity_code")) {
+    areas <- .nb_enter_polity(areas)$data
+  }
+  checked <- .lid_check_areas(areas)
+  checked |>
     dplyr::filter(.data$year %in% years) |>
     tidyr::pivot_longer(
       c("rainfed_ha", "irrigated_ha"),
@@ -994,16 +1006,17 @@
       .by = c(
         "lon",
         "lat",
-        "area_code",
+        "polity_code",
         "item_cbs_code",
         "year",
         "water_regime"
       )
     ) |>
+    dplyr::mutate(.polity = as.character(.data$polity_code)) |>
+    dplyr::select(-"polity_code") |>
     dplyr::rename(
       .lon = "lon",
       .lat = "lat",
-      .area = "area_code",
       .item = "item_cbs_code",
       .year = "year"
     )

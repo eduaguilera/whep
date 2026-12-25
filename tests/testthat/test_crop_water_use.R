@@ -21,9 +21,9 @@
 
 .cwu_grid_fixture <- function() {
   tibble::tribble(
-    ~lon, ~lat, ~area_code, ~cell_area_frac,
-    0.25, 0.25, 1L, 1,
-    0.75, 0.25, 1L, 1
+    ~lon, ~lat, ~polity_code,    ~cell_area_frac,
+    0.25, 0.25, "ARM-1991-2025", 1,
+    0.75, 0.25, "ARM-1991-2025", 1
   )
 }
 
@@ -41,7 +41,7 @@ testthat::test_that("both unit conventions are returned and consistent", {
     c(
       "lon",
       "lat",
-      "area_code",
+      "polity_code",
       "cell_area_frac",
       "year",
       "month",
@@ -53,6 +53,7 @@ testthat::test_that("both unit conventions are returned and consistent", {
     ) %in%
       names(out)
   ))
+  testthat::expect_false("area_code" %in% names(out))
   testthat::expect_equal(
     out$airrig_cell_mm,
     out$airrig_stand_mm * out$stand_frac
@@ -112,17 +113,28 @@ testthat::test_that("the example fixture is consistent", {
 testthat::test_that("a border cell fans out per polity, area split, mm kept", {
   d <- .cwu_data()
   d$country_grid <- tibble::tribble(
-    ~lon, ~lat, ~area_code, ~cell_area_frac,
-    0.25, 0.25, 1L, 0.7,
-    0.25, 0.25, 2L, 0.3,
-    0.75, 0.25, 1L, 1
+    ~lon, ~lat, ~polity_code,    ~cell_area_frac,
+    0.25, 0.25, "ARM-1991-2025", 0.7,
+    0.25, 0.25, "AFG-1919-2025", 0.3,
+    0.75, 0.25, "ARM-1991-2025", 1
   )
   out <- whep::build_crop_water_use(data = d)
   maize_a <- out[out$lon == 0.25 & out$band_name == "irrigated maize", ]
   # One row per polity sharing the cell; the density is NOT scaled.
   testthat::expect_identical(nrow(maize_a), 2L)
+  testthat::expect_false("area_code" %in% names(out))
+  testthat::expect_setequal(
+    maize_a$polity_code,
+    c("ARM-1991-2025", "AFG-1919-2025")
+  )
   testthat::expect_equal(maize_a$airrig_cell_mm, c(40, 40))
   testthat::expect_setequal(maize_a$cell_area_frac, c(0.7, 0.3))
+  # Cell-area-weighted sum across border polities conserves the cell depth.
+  testthat::expect_equal(
+    sum(maize_a$airrig_cell_mm * maize_a$cell_area_frac),
+    40,
+    tolerance = 1e-12
+  )
 })
 
 testthat::test_that("each band carries its soil-carbon crop group, or NA", {
@@ -212,5 +224,78 @@ testthat::test_that("a year with no stand fractions aborts, not vanishes", {
   testthat::expect_equal(
     sort(unique(whep::build_crop_water_use(data = data)$year)),
     c(2010L, 2011L)
+  )
+})
+
+testthat::test_that("build_crop_water_use runs natively on polity_code and resolves legacy area_code at Boundary 1", {
+  data_pol <- .cwu_data()
+  testthat::expect_false("area_code" %in% names(data_pol$country_grid))
+
+  pol_grid <- whep::build_crop_water_use(data = data_pol, resolution = "grid")
+  pol_agg <- whep::build_crop_water_use(data = data_pol, resolution = "polity")
+
+  # Legacy area_code support resolves at Boundary 1 via .ensure_polity_key()
+  # and emits sole polity_code with bit-for-bit numeric parity.
+  data_legacy <- data_pol
+  data_legacy$country_grid <- tibble::tribble(
+    ~lon, ~lat, ~area_code, ~cell_area_frac,
+    0.25, 0.25, 1L,         1,
+    0.75, 0.25, 1L,         1
+  )
+  leg_grid <- whep::build_crop_water_use(
+    data = data_legacy,
+    resolution = "grid"
+  )
+  leg_agg <- whep::build_crop_water_use(
+    data = data_legacy,
+    resolution = "polity"
+  )
+
+  testthat::expect_true("polity_code" %in% names(pol_grid))
+  testthat::expect_false("area_code" %in% names(pol_grid))
+  testthat::expect_true("polity_code" %in% names(pol_agg))
+  testthat::expect_false("area_code" %in% names(pol_agg))
+  testthat::expect_true("polity_code" %in% names(leg_grid))
+  testthat::expect_false("area_code" %in% names(leg_grid))
+  testthat::expect_true("polity_code" %in% names(leg_agg))
+  testthat::expect_false("area_code" %in% names(leg_agg))
+
+  # Conservation: cell depth equals stand depth times stand fraction.
+  testthat::expect_equal(
+    pol_grid$airrig_cell_mm,
+    pol_grid$airrig_stand_mm * pol_grid$stand_frac,
+    tolerance = 1e-12
+  )
+  # Exact parity between pure polity_code and Boundary-1 legacy area_code runs.
+  testthat::expect_identical(leg_grid, pol_grid)
+  testthat::expect_identical(leg_agg, pol_agg)
+})
+
+testthat::test_that("build_crop_water_use handles year-aware dynamic polity support", {
+  d <- .cwu_data()
+  d$airrig_month <- dplyr::bind_rows(
+    d$airrig_month,
+    dplyr::mutate(d$airrig_month, year = 2012L)
+  )
+  d$stand_frac <- dplyr::bind_rows(
+    d$stand_frac,
+    dplyr::mutate(d$stand_frac, year = 2012L)
+  )
+  d$country_grid <- tibble::tribble(
+    ~lon, ~lat, ~year, ~polity_code,    ~cell_area_frac,
+    0.25, 0.25, 2010L, "SUD-1956-2011", 1,
+    0.75, 0.25, 2010L, "SUD-1956-2011", 1,
+    0.25, 0.25, 2012L, "SDN-2011-2025", 1,
+    0.75, 0.25, 2012L, "SSD-2011-2025", 1
+  )
+  out <- whep::build_crop_water_use(resolution = "polity", data = d)
+  testthat::expect_false("area_code" %in% names(out))
+  testthat::expect_setequal(
+    unique(out$polity_code[out$year == 2010L]),
+    "SUD-1956-2011"
+  )
+  testthat::expect_setequal(
+    unique(out$polity_code[out$year == 2012L]),
+    c("SDN-2011-2025", "SSD-2011-2025")
   )
 })

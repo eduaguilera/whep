@@ -77,11 +77,13 @@
 #'   - `double_claim`: which clashes the depth read's double-claim gate
 #'     refuses, `"co_presence"` (default) or `"measured"`, forwarded to
 #'     [read_level_country_grid()]. The default is the fail-closed rule.
-#'   - `geographic_key` (default `"reporting_area"`): use `"polity"` for
-#'     inputs written by [prepare_polity_crop_inputs()]. Native mode requires
-#'     landuse alone, level/output level zero, `area_key = "grid"`,
+#'   - `geographic_key` (default `"polity"`): `"polity"` consumes native
+#'     polity-keyed inputs written by [prepare_polity_crop_inputs()]. Native
+#'     mode requires landuse alone, level/output level zero, `area_key = "grid"`,
 #'     year-aware polycell geography and a prepared input directory. Its
-#'     manifest and file checksums are verified before reading inputs.
+#'     manifest and file checksums are verified before reading inputs. Pass
+#'     `"reporting_area"` for the legacy area-code interface (livestock runs,
+#'     granted-depth runs, or legacy area-code parquets/pins).
 #'   - `output_level` (integer, default `0L`): grain of the crop output.
 #'     `0L` sums granted-depth rows back onto the container, so
 #'     `(lon, lat, area_code, item_prod_code, year)` stays unique and the
@@ -509,7 +511,7 @@ run_spatialize <- function(
       aggregate_to_cft = TRUE,
       max_iterations = 1000L,
       area_key = "grid",
-      geographic_key = "reporting_area",
+      geographic_key = "polity",
       country_grid = "polycell",
       grid_vintage = "year_aware",
       level = 0L,
@@ -526,7 +528,7 @@ run_spatialize <- function(
       aggregate_to_cft = TRUE,
       max_iterations = 1000L,
       area_key = "grid",
-      geographic_key = "reporting_area",
+      geographic_key = "polity",
       country_grid = "polycell",
       grid_vintage = "year_aware",
       level = 0L,
@@ -686,8 +688,8 @@ run_spatialize <- function(
     "overrides$output_level"
   )
   config$geographic_key <- rlang::arg_match0(
-    config$geographic_key %||% "reporting_area",
-    c("reporting_area", "polity"),
+    config$geographic_key %||% "polity",
+    c("polity", "reporting_area"),
     arg_nm = "overrides$geographic_key"
   )
   .check_polity_run_mode(config, components)
@@ -963,15 +965,23 @@ run_spatialize <- function(
     "gridded_cropland.parquet",
     .spatial_input_aliases()[["gridded_cropland"]]
   )
-  country_grid <- .load_country_grid(
-    input_dir,
-    config$country_grid,
-    config$level,
-    config$grid_vintage,
-    config$granted_containers,
-    config$double_claim
-  )
-  polity_support <- .load_polity_support(config)
+  country_grid <- if (isTRUE(config$skip_country_grid)) {
+    NULL
+  } else {
+    .load_country_grid(
+      input_dir,
+      config$country_grid,
+      config$level,
+      config$grid_vintage,
+      config$granted_containers,
+      config$double_claim
+    )
+  }
+  polity_support <- if (isTRUE(config$skip_polity_support)) {
+    NULL
+  } else {
+    .load_polity_support(config)
+  }
 
   species_proxy <- .read_livestock_mapping()
 
@@ -1081,7 +1091,8 @@ run_spatialize <- function(
     }
     return(read_level_country_grid(
       level = level,
-      grid_vintage = grid_vintage
+      grid_vintage = grid_vintage,
+      geographic_key = "reporting_area"
     ))
   }
   .inform_static_crosswalk(source, grid_vintage)
@@ -1149,8 +1160,8 @@ run_spatialize <- function(
 # the spatialization parquets, so there is no per-directory copy of it to mix
 # in -- and `read_polycell_support()` already names the environment variable to
 # point at a local build.
-.read_polycell_country_grid <- function() {
-  grid <- .carbon_cell_support()
+.read_polycell_country_grid <- function(geographic_key = "polity") {
+  grid <- .carbon_cell_support(geographic_key = geographic_key)
   cli::cli_alert_info(
     "country_grid: polycell support, {nrow(grid)} compartment{?s} over \\
      {dplyr::n_distinct(paste(grid$lon, grid$lat))} cell{?s}"
@@ -1418,12 +1429,14 @@ run_spatialize <- function(
   )
   grid0 <- read_level_country_grid(
     level = 0L,
-    grid_vintage = "year_aware"
+    grid_vintage = "year_aware",
+    geographic_key = "reporting_area"
   )
   grid_deep <- read_level_country_grid(
     level = level,
     containers = granted$area_code,
-    double_claim = double_claim
+    double_claim = double_claim,
+    geographic_key = "reporting_area"
   )
   layer <- build_allocation_layer(grid0, grid_deep, granted)
   .inform_layer_diagnostics(layer)
@@ -1780,16 +1793,18 @@ run_spatialize <- function(
 }
 
 .admin_gate_shares <- function(shares) {
-  dplyr::mutate(
-    shares,
-    share_basis = .admin_share_basis(share, value),
-    share = dplyr::if_else(
-      .data$share_basis == "value_normalised",
-      value / sum(value, na.rm = TRUE),
-      share
-    ),
-    .by = c("area_code", "level", "item_prod_code", "year")
-  )
+  entered <- .nb_enter_polity(shares)
+  entered$data |>
+    dplyr::mutate(
+      share_basis = .admin_share_basis(share, value),
+      share = dplyr::if_else(
+        .data$share_basis == "value_normalised",
+        value / sum(value, na.rm = TRUE),
+        share
+      ),
+      .by = c("polity_code", "level", "item_prod_code", "year")
+    ) |>
+    .nb_exit_polity(entered)
 }
 
 # One basis per group, never per row: mixing a reported share with a
@@ -1811,7 +1826,14 @@ run_spatialize <- function(
 }
 
 .admin_check_gate_key <- function(shares) {
-  key <- c("area_code", "level", "item_prod_code", "level_polity_code", "year")
+  shares <- .nb_enter_polity(shares, legacy = FALSE)$data
+  key <- c(
+    "polity_code",
+    "level",
+    "item_prod_code",
+    "level_polity_code",
+    "year"
+  )
   dup <- sum(duplicated(shares[key]))
   if (dup == 0L) {
     return(invisible(NULL))

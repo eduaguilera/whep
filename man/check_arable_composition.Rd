@@ -8,23 +8,23 @@ check_arable_composition(extension, items_prod_full = whep::items_prod_full)
 }
 \arguments{
 \item{extension}{Tibble of the arable/permanent land extension as returned
-by \code{\link[=build_fao_arable_fallow_extension]{build_fao_arable_fallow_extension()}}: \code{year}, \code{area_code},
-\code{item_cbs_code}, \code{impact_u}, and optionally \code{temp_grassland_source} or
-\code{temp_grassland_netted_ha}. The \code{temp_grassland_netting} term is reported
-only when one of them is present. With \code{temp_grassland_source} a
-country-year counts as covered whenever a source supplied the term, zero
-included; with \code{temp_grassland_netted_ha} alone, only when it is
-positive.}
+by \code{\link[=build_fao_arable_fallow_extension]{build_fao_arable_fallow_extension()}}: \code{year}, \code{polity_code} (or
+transitional \code{area_code}), \code{item_cbs_code}, \code{impact_u}, and optionally
+\code{temp_grassland_source} or \code{temp_grassland_netted_ha}. The
+\code{temp_grassland_netting} term is reported only when one of them is present.
+With \code{temp_grassland_source} a polity-year counts as covered whenever a
+source supplied the term, zero included; with \code{temp_grassland_netted_ha}
+alone, only when it is positive.}
 
 \item{items_prod_full}{Crosswalk used to classify \code{item_cbs_code} as
 perennial via \code{Herb_Woody}. Defaults to \link{items_prod_full}.}
 }
 \value{
-A tibble with one row per \verb{(term, area_code)}:
+A tibble with one row per \verb{(term, polity_code)}:
 \itemize{
 \item \code{term}: \code{"fodder"} or \code{"temp_grassland_netting"}.
-\item \code{area_code}: the country.
-\item \code{panel_first_year}, \code{panel_last_year}: the years that country has arable
+\item \code{polity_code}: the polity.
+\item \code{panel_first_year}, \code{panel_last_year}: the years that polity has arable
 rows for.
 \item \code{term_first_year}, \code{term_last_year}: the years the term is present,
 as defined under \code{extension} (\code{NA} when it never is).
@@ -37,8 +37,8 @@ in a later one.
 }
 }
 \description{
-Report, per term and \code{area_code}, whether a term of the fallow-inclusive
-arable land extension is present for part of a country's panel and absent
+Report, per term and \code{polity_code}, whether a term of the fallow-inclusive
+arable land extension is present for part of a polity's panel and absent
 for the rest. Two terms switch off inside the published panel and neither
 switch is a land-use change:
 \itemize{
@@ -66,16 +66,16 @@ behaviour.
 not fall to a small value at the boundary, it stops having rows, and its
 \code{min_value} guard skips any pair involving a zero. With \code{dropouts = TRUE} it
 completes each series with zero and flags the stop, so
-\code{check_series_jumps(extension, impact_u, .by = c("area_code", "item_cbs_code"), dropouts = TRUE)} reports each fodder series at its break
-year. This function answers the coverage question per term and area
+\code{check_series_jumps(extension, impact_u, .by = c("polity_code", "item_cbs_code"), dropouts = TRUE)} reports each fodder series at its break
+year. This function answers the coverage question per term and polity
 instead, and also covers the netting term, which is not an item series.
 }
 \examples{
 extension <- tibble::tribble(
-  ~year, ~area_code, ~item_cbs_code, ~impact_u, ~temp_grassland_netted_ha,
-  2019L, 10L, 2003L, 100, 50, # fodder mix, netting fires
-  2019L, 10L, 2511L, 900, 50,
-  2020L, 10L, 2511L, 1000, 0 # fodder gone, netting off
+  ~year, ~polity_code,    ~item_cbs_code, ~impact_u, ~temp_grassland_netted_ha,
+  2019L, "AUS-1901-2025", 2003L,          100,       50, # fodder mix, netting
+  2019L, "AUS-1901-2025", 2511L,          900,       50,
+  2020L, "AUS-1901-2025", 2511L,          1000,      0 # fodder gone, off
 )
 check_arable_composition(extension)
 }

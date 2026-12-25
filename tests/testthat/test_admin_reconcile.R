@@ -1321,7 +1321,7 @@ testthat::test_that("the three tables report a locked column order", {
     names(out$groups),
     c(
       "year",
-      "area_code",
+      "polity_code",
       "item_prod_code",
       "indicator",
       "n_indicators",
@@ -1344,7 +1344,7 @@ testthat::test_that("the three tables report a locked column order", {
     names(out$units),
     c(
       "year",
-      "area_code",
+      "polity_code",
       "level_polity_code",
       "item_prod_code",
       "method_crop_alloc",
@@ -1375,7 +1375,7 @@ testthat::test_that("the three tables report a locked column order", {
   testthat::expect_equal(
     names(bridges),
     c(
-      "area_code",
+      "polity_code",
       "item_prod_code",
       "n_years_observed",
       "n_years_carried",
@@ -1479,4 +1479,137 @@ testthat::test_that("the allocator's own breach table reads back per unit", {
   testthat::expect_equal(units$breach_in_force_basis, c("national", "national"))
   # The reported share bound: the breach was measured, not rescaled away.
   testthat::expect_equal(units$target_ha, c(150, 100), tolerance = 1e-9)
+})
+
+# --- Native polity_code execution and parity (Policy 11, #1674) --------------
+
+testthat::test_that("reconcile_admin_allocation runs natively on polity_code with parity", {
+  legacy_breach <- tibble::tibble(
+    year = 2000L,
+    area_code = 203L,
+    level_polity_code = c("ES-1", "ES-1"),
+    item_prod_code = 15L,
+    mc_basis = c("national", "unit"),
+    in_force = c(FALSE, TRUE),
+    over_ha = c(25, 10)
+  )
+  legacy_alloc <- list(
+    coverage = .t14_coverage(national = 250, admin_sum = 225) |>
+      dplyr::mutate(area_code = 203L),
+    targets = .t14_targets(
+      share = c(0.6, 0.4),
+      units = c("ES-1", "ES-2"),
+      clipped = c(5, 0)
+    ) |>
+      dplyr::mutate(area_code = 203L),
+    breach = legacy_breach
+  )
+  legacy_shares <- dplyr::bind_rows(
+    .t14_shares(value = c(135, 90), units = c("ES-1", "ES-2")) |>
+      dplyr::mutate(area_code = 203L),
+    .t14_shares(
+      indicator = "production",
+      value = c(300, 100),
+      units = c("ES-1", "ES-2")
+    ) |>
+      dplyr::mutate(area_code = 203L),
+    .t14_bridge_shares(observed = c(1995L, 1999L), carried = 1996:1998) |>
+      dplyr::mutate(area_code = 203L, level_polity_code = "ES-1")
+  )
+  legacy_intensity <- list(
+    unit_cropland = tibble::tibble(
+      year = 2000L,
+      area_code = 203L,
+      level_polity_code = c("ES-1", "ES-2"),
+      cropland_ha = c(100, 200)
+    ),
+    mc_national = tibble::tibble(
+      year = 2000L,
+      area_code = 203L,
+      mc_factor = 1.4
+    )
+  )
+
+  to_polity <- function(tbl) {
+    tbl |>
+      dplyr::mutate(polity_code = "ESP-1800-2025") |>
+      dplyr::select(-"area_code")
+  }
+  polity_alloc <- purrr::map(legacy_alloc, to_polity)
+  polity_shares <- to_polity(legacy_shares)
+  polity_intensity <- purrr::map(legacy_intensity, to_polity)
+
+  out_polity <- reconcile_admin_allocation(
+    polity_alloc,
+    polity_shares,
+    intensity = polity_intensity
+  )
+  out_legacy <- reconcile_admin_allocation(
+    legacy_alloc,
+    legacy_shares,
+    intensity = legacy_intensity
+  )
+
+  testthat::expect_false("area_code" %in% names(out_polity$groups))
+  testthat::expect_false("area_code" %in% names(out_polity$units))
+  testthat::expect_false("area_code" %in% names(out_polity$bridges))
+  testthat::expect_identical(out_polity$groups$polity_code, "ESP-1800-2025")
+  testthat::expect_identical(out_polity, out_legacy)
+
+  # Share conservation per (year, polity_code, item_prod_code).
+  share_sums <- out_polity$units |>
+    dplyr::summarise(
+      area_sum = sum(area_share),
+      renorm_sum = sum(area_share_renorm, na.rm = TRUE),
+      prod_sum = sum(production_share, na.rm = TRUE),
+      .by = c("year", "polity_code", "item_prod_code")
+    )
+  testthat::expect_equal(share_sums$area_sum, 1, tolerance = 1e-12)
+  testthat::expect_equal(share_sums$renorm_sum, 1, tolerance = 1e-12)
+  testthat::expect_equal(share_sums$prod_sum, 1, tolerance = 1e-12)
+})
+
+testthat::test_that("unit_cropland_extent runs natively on polity_code with parity", {
+  layer_polity <- tibble::tribble(
+    ~lon, ~lat, ~polity_code, ~level_polity_code, ~level, ~cell_area_frac,
+    0.25, 50.25, "ESP-1800-2025", "ES-1", 1L, 1.0,
+    0.75, 50.25, "ESP-1800-2025", "ES-1", 1L, 0.25,
+    0.75, 50.25, "ESP-1800-2025", "ES-2", 1L, 0.75
+  )
+  layer_legacy <- layer_polity |>
+    dplyr::mutate(area_code = 203L) |>
+    dplyr::select(-"polity_code")
+  cropland <- tibble::tibble(
+    lon = c(0.25, 0.75),
+    lat = 50.25,
+    year = 2000L,
+    cropland_ha = c(100, 400)
+  )
+
+  out_polity <- dplyr::arrange(
+    unit_cropland_extent(layer_polity, cropland),
+    level_polity_code
+  )
+  out_legacy <- dplyr::arrange(
+    unit_cropland_extent(layer_legacy, cropland),
+    level_polity_code
+  )
+
+  testthat::expect_false("area_code" %in% names(out_polity))
+  testthat::expect_identical(
+    unique(out_polity$polity_code),
+    "ESP-1800-2025"
+  )
+  testthat::expect_identical(out_polity, out_legacy)
+  testthat::expect_equal(sum(out_polity$cropland_ha), 500)
+})
+
+testthat::test_that("reconcile_admin_allocation aborts when territorial key is absent", {
+  bad_alloc <- .t14_allocation(
+    coverage = dplyr::select(.t14_coverage(), -"area_code")
+  )
+  testthat::expect_error(
+    reconcile_admin_allocation(bad_alloc),
+    class = "whep_missing_polity_key"
+  )
 })

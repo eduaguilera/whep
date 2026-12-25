@@ -566,3 +566,98 @@ testthat::test_that("reading a pin behind the vocabulary names the missing polit
     .package = "whep"
   )
 })
+
+testthat::test_that(".warn_polycell_vintage ignores subnational polities", {
+  testthat::skip_if_not_installed("sf")
+
+  pol <- sf::st_drop_geometry(whep::polities)
+  no_poly <- whep:::.polities_without_polygon()
+  is_live <- whep:::.polity_is_live(pol$wiki_status)
+  world_codes <- unique(pol$polity_code[
+    is_live &
+      !(pol$polity_type %in% c("aggregate", "subnational")) &
+      !(pol$polity_code %in% no_poly)
+  ])
+  sub_codes <- unique(pol$polity_code[
+    is_live &
+      pol$polity_type %in% "subnational" &
+      !(pol$polity_code %in% no_poly)
+  ])
+  testthat::expect_gt(length(sub_codes), 0L)
+
+  support <- tibble::tibble(polity_code = world_codes)
+  testthat::expect_silent(whep:::.warn_polycell_vintage(support))
+
+  missing_one <- world_codes[[1L]]
+  trimmed <- support[support$polity_code != missing_one, , drop = FALSE]
+  testthat::expect_warning(
+    whep:::.warn_polycell_vintage(trimmed),
+    paste0("1 polity.*", missing_one)
+  )
+})
+
+testthat::test_that(".half_degree_centre snaps positive, negative, and jittered coords", {
+  # Canonical half-degree centres with terra::xyFromCell() float drift
+  testthat::expect_identical(
+    whep:::.half_degree_centre(c(
+      -179.75,
+      -130.24999999999994,
+      -0.25,
+      0.25,
+      179.75
+    )),
+    c(-179.75, -130.25, -0.25, 0.25, 179.75)
+  )
+
+  # Quarter-degree LUH2 centres collapse onto their enclosing 0.5-degree cell
+  testthat::expect_identical(
+    whep:::.half_degree_centre(c(-0.375, -0.125, 0.125, 0.375)),
+    c(-0.25, -0.25, 0.25, 0.25)
+  )
+
+  # Near-zero negative coordinates stay in the [-0.5, 0) cell
+  testthat::expect_identical(
+    whep:::.half_degree_centre(c(-1e-15, 0, 1e-15)),
+    c(-0.25, 0.25, 0.25)
+  )
+})
+
+testthat::test_that(".warn_polycell_vintage checks overlap-layer polities when present (#1317)", {
+  testthat::skip_if_not_installed("sf")
+
+  pol <- sf::st_drop_geometry(whep::polities)
+  no_poly <- whep:::.polities_without_polygon()
+  is_live <- whep:::.polity_is_live(pol$wiki_status)
+  xw_codes <- unique(whep::polity_area_crosswalk$polity_code[
+    !is.na(whep::polity_area_crosswalk$polity_code)
+  ])
+  part_codes <- unique(pol$polity_code[
+    is_live &
+      !(pol$polity_type %in% c("aggregate", "subnational")) &
+      !(pol$polity_code %in% no_poly)
+  ])
+  ov_codes <- unique(pol$polity_code[
+    is_live &
+      (pol$polity_type %in%
+        "aggregate" |
+        (pol$polity_type %in% "subnational" & pol$polity_code %in% xw_codes)) &
+      !(pol$polity_code %in% no_poly)
+  ])
+  full_support <- dplyr::bind_rows(
+    tibble::tibble(polity_code = part_codes, support_role = "partition"),
+    tibble::tibble(polity_code = ov_codes, support_role = "overlap")
+  )
+  testthat::expect_silent(whep:::.warn_polycell_vintage(full_support))
+
+  # Dropping Viet Nam's aggregate or Morocco's crosswalk subnational fires a
+  # vintage warning naming both polities.
+  dropped <- full_support[
+    !(full_support$polity_code %in% c("F237-1954-1975", "MAR-XESH-1975-2025")),
+    ,
+    drop = FALSE
+  ]
+  testthat::expect_warning(
+    whep:::.warn_polycell_vintage(dropped),
+    "F237-1954-1975.*MAR-XESH-1975-2025"
+  )
+})

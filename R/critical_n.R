@@ -230,14 +230,20 @@ read_critical_n <- function(
 #'   `critical` is `NULL`.
 #' @param example If `TRUE`, return a small fixture instead of reading data.
 #'   Defaults to `FALSE`.
+#' @param method Where the layers come from when `critical` is `NULL`:
+#'   `"archive"` (default) reads the deposited rasters via [read_critical_n()];
+#'   `"reproduced"` computes all four thresholds and their exceedances in a
+#'   single [calculate_critical_n()] pass. Ignored when `critical` is supplied
+#'   (the method stamp is taken from the supplied layers instead).
 #' @return A tibble with one row per cell: `cell_id`, `lon`, `lat`,
 #'   `critical_land_use`, the three threshold-specific critical surpluses
 #'   `critical_de_kgn_ha`, `critical_gw_kgn_ha`, `critical_sw_kgn_ha` (kg N per
 #'   hectare per year), their exceedances `exceedance_de_kgn_ha`,
 #'   `exceedance_gw_kgn_ha`, `exceedance_sw_kgn_ha`, the minimum critical
 #'   surplus `binding_critical_kgn_ha`, the `binding_threshold` label, the
-#'   deposited `critical_mi_kgn_ha` and the logical `binding_matches_mi` (both
-#'   `NA` when `mi` is not supplied).
+#'   deposited `critical_mi_kgn_ha`, the logical `binding_matches_mi` (both
+#'   `NA` when `mi` is not supplied) and `method_critical_n` (`"archive"` or
+#'   `"reproduced"`).
 #' @export
 #' @examples
 #' build_critical_n_binding(example = TRUE)
@@ -246,19 +252,28 @@ build_critical_n_binding <- function(
   exceedance = NULL,
   land_use = c("all", "ara", "igl"),
   dir = NULL,
-  example = FALSE
+  example = FALSE,
+  method = c("archive", "reproduced")
 ) {
+  method <- rlang::arg_match(method)
   if (isTRUE(example)) {
     return(.example_critical_n_binding())
   }
   land_use <- rlang::arg_match(land_use)
   if (is.null(critical)) {
-    critical <- .critn_read_thresholds(land_use, dir)
-    exceedance <- exceedance %||%
-      .critn_read_thresholds(land_use, dir, "exceedance")
+    if (method == "reproduced") {
+      layers <- .critn_binding_reproduced(land_use, dir)
+      critical <- layers$critical
+      exceedance <- exceedance %||% layers$exceedance
+    } else {
+      critical <- .critn_read_thresholds(land_use, dir)
+      exceedance <- exceedance %||%
+        .critn_read_thresholds(land_use, dir, "exceedance")
+    }
   }
   .critn_validate_thresholds(critical, land_use)
   .critn_validate_exceedance(exceedance, land_use)
+  method_stamp <- .critn_check_binding_method(critical, exceedance)
   dplyr::full_join(
     .critn_threshold_wide(critical, "critical"),
     .critn_threshold_wide(exceedance, "exceedance"),
@@ -267,7 +282,11 @@ build_critical_n_binding <- function(
   ) |>
     dplyr::arrange(.data$cell_id) |>
     .critn_label_binding() |>
-    dplyr::mutate(critical_land_use = .env$land_use, .after = "lat")
+    dplyr::mutate(
+      critical_land_use = .env$land_use,
+      .after = "lat"
+    ) |>
+    dplyr::mutate(method_critical_n = .env$method_stamp)
 }
 
 # ---- Private helpers --------------------------------------------------
@@ -356,6 +375,81 @@ build_critical_n_binding <- function(
       )
     }
   )
+}
+
+# Build all four critical-surplus and three exceedance layers from one
+# calculate_critical_n() pass so build_critical_n_binding(method = "reproduced")
+# does not recompute the full global grid seven times.
+.critn_binding_reproduced <- function(land_use, dir) {
+  reproduced <- calculate_critical_n(dir = dir) |>
+    dplyr::filter(.data$critical_land_use == .env$land_use)
+  thresholds <- c("de", "gw", "sw", "mi")
+  list(
+    critical = purrr::map(
+      rlang::set_names(thresholds),
+      \(th) {
+        .critn_binding_layer_from(
+          reproduced,
+          th,
+          land_use,
+          "critical_n_surplus"
+        )
+      }
+    ),
+    exceedance = purrr::map(
+      rlang::set_names(thresholds[1:3]),
+      \(th) .critn_binding_layer_from(reproduced, th, land_use, "exceedance")
+    )
+  )
+}
+
+.critn_binding_layer_from <- function(reproduced, threshold, land_use, var) {
+  sub <- dplyr::filter(reproduced, .data$critical_threshold == .env$threshold)
+  value <- if (var == "critical_n_surplus") {
+    sub$critical_n_surplus_kgn_ha
+  } else {
+    sub$current_n_surplus_kgn_ha - sub$critical_n_surplus_kgn_ha
+  }
+  tibble::tibble(
+    lon = sub$lon,
+    lat = sub$lat,
+    value = value
+  ) |>
+    .critical_n_finalize(var, threshold, land_use, method = "reproduced")
+}
+
+# Every threshold and exceedance layer entering build_critical_n_binding()
+# must share one critical method; layers predating the stamp default to
+# "archive".
+.critn_check_binding_method <- function(critical, exceedance) {
+  layers <- c(
+    rlang::set_names(
+      critical[intersect(c("de", "gw", "sw", "mi"), names(critical))],
+      paste0("critical$", intersect(c("de", "gw", "sw", "mi"), names(critical)))
+    ),
+    rlang::set_names(
+      exceedance[c("de", "gw", "sw")],
+      paste0("exceedance$", c("de", "gw", "sw"))
+    )
+  )
+  methods <- purrr::map_chr(layers, \(layer) {
+    if (!rlang::has_name(layer, "method_critical_n")) {
+      return("archive")
+    }
+    paste(unique(layer$method_critical_n), collapse = "+")
+  })
+  if (length(unique(methods)) > 1L) {
+    cli::cli_abort(
+      c(
+        "The binding layers come from different critical-nitrogen methods.",
+        x = "{.field {names(methods)}}: {.val {methods}}.",
+        i = "Read every layer with the same {.arg method} in
+             {.fn read_critical_n}."
+      ),
+      class = "whep_critn_mixed_method"
+    )
+  }
+  methods[[1L]]
 }
 
 # The exceedance layers only classify three-way ties, but without them a tie
@@ -528,11 +622,8 @@ build_critical_n_binding <- function(
 # uses in R/natural_earth.R). The archive is 18.4 MB and CC-BY-4.0, so it is
 # small enough and freely enough licensed to fetch rather than require by hand.
 .resolve_critical_n_dir <- function(dir = NULL) {
-  resolved <- dir %||% Sys.getenv("WHEP_CRITICAL_N_DIR")
-  if (.has_path(resolved)) {
-    return(resolved)
-  }
-  .critn_cached_dir()
+  .resolve_whep_path(dir, "WHEP_CRITICAL_N_DIR", required = FALSE) %||%
+    .critn_cached_dir()
 }
 
 .critn_cache_dir <- function() {
@@ -549,12 +640,6 @@ build_critical_n_binding <- function(
 }
 
 .critn_archive_md5 <- function() "d6b4bf88e9b140bd25a147396e371733"
-
-.critn_archive_sha256 <- function() {
-  "74dc623f86b97c11be3269f762f6577e637559c0969000ae5b89ed6d53cacf91"
-}
-
-.critn_archive_bytes <- function() 18376996
 
 .critn_source_doi <- function() "10.5281/zenodo.6395016"
 
@@ -758,6 +843,10 @@ build_critical_n_binding <- function(
 # of having to arrange for `archive` to be the extractor .critn_extract()
 # happens to pick.
 .critn_extract_archive <- function(archive, exdir) {
+  rlang::check_installed(
+    "archive",
+    "to extract the critical-nitrogen .7z archive."
+  )
   archive::archive_extract(archive, dir = exdir)
   invisible(exdir)
 }
@@ -819,17 +908,18 @@ build_critical_n_binding <- function(
     dplyr::select("cell_id", "image_region")
 }
 
+.critn_read_source_area <- function(root, file) {
+  .read_esri_asc(file.path(root, "Input_files", file)) |>
+    .nbx_add_cell_key("deposited source-area raster") |>
+    dplyr::transmute(cell_id = .data$cell_id, source_area_ha = .data$value)
+}
+
 .critical_n_source_area <- function(root, land_use) {
-  read_area <- function(file) {
-    .read_esri_asc(file.path(root, "Input_files", file)) |>
-      .nbx_add_cell_key("deposited source-area raster") |>
-      dplyr::transmute(cell_id = .data$cell_id, source_area_ha = .data$value)
-  }
-  crop <- read_area("a_crop.asc")
+  crop <- .critn_read_source_area(root, "a_crop.asc")
   if (land_use == "ara") {
     return(crop)
   }
-  grass <- read_area("a_gr_int.asc")
+  grass <- .critn_read_source_area(root, "a_gr_int.asc")
   if (land_use == "igl") {
     return(grass)
   }

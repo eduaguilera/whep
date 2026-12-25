@@ -1,39 +1,35 @@
-# National population on WHEP area codes, the denominator every per-capita
+# National population on WHEP polity codes, the denominator every per-capita
 # quantity in the package needs (the SJOS-N nourishment axis via
 # build_food_supply(), and build_n_percapita()).
 #
 # The `gdp-population` pin is keyed by ISO3 in a column named `area_code`,
-# which is NOT the numeric area_code the rest of the package uses, and its
-# `pop` column is in THOUSANDS. Both conversions were the reason the nourishment
-# axis had never been run on real data (#450): every consumer wants
-# (year, area_code, population) with a numeric code and persons.
+# and its `pop` column is in THOUSANDS. Both conversions happen at Boundary 1
+# right on ingest so all internal composition, overlap resolution, and
+# reporting run natively on `(polity_code, year)` (Policy 11, whep#1674).
 #
 # The pin also carries five regional residual aggregates (RAFR "Africa Other",
-# RASI, REUR, RLAM, ROCE). They are not countries and have no numeric code, so
+# RASI, REUR, RLAM, ROCE). They are not countries and resolve to no polity, so
 # they are dropped -- with a message naming them and their population, because a
 # silent drop here is the difference between a world total and a countries-only
 # total.
 #
-# The second regrouping is deliberate: `polity_area_code` is a bucket, not an
-# identity, so several ISO3 codes can share one code and are summed into one
-# row. Since WHEP models the reporting members of bucket 999 in their own right
-# (#628), the only fold the real pin still exercises by default is Sudan plus
-# South Sudan on 206 "Sudan (former)" from 2012 on; restoring the Rest-of-World
-# fold with `options(whep.unfold_rest_of_world = "none")` puts Syria, North
-# Macedonia, Palestine, Eswatini, Equatorial Guinea and French Guiana back on
-# 999. A row is therefore not always one country, which is why
-# `.pop_report_folded()` names it (#482).
+# A pre-split collapse groups sibling ISO3 codes onto their historical
+# predecessor polity when both appear in the input (e.g. `SDN` + `SSD` ->
+# `SUD-1956-2011` through 2011; `ETH` + `ERI` -> `ETH-1952-1993` through 1992).
+# `.pop_report_folded()` names any polity-year that sums more than one ISO3
+# code (#482). On the current `gdp-population` pin (`20260325T085548Z-ec5a9`),
+# `SSD` starts in 2012 and `ERI` in 1993, so zero rows fold (#930).
 #
 # COVERAGE, which is the other half of the same story (#543). The pin does not
-# reach every area WHEP models: measured on the real pin, 190 of the 256 area
-# codes the crosswalk resolves get a population row and 66 get none. The two
+# reach every territory WHEP models: measured on the real pin, 190 of the 256
+# crosswalk territories get a population row and 66 get none. The two
 # per-capita consumers -- `build_food_supply()` and `build_n_percapita()` --
-# inner-join this table, so an area with no row does not come out understated,
-# it does not come out at all. `.warn_missing_population()` lives here and is
-# called from both, because the omission is a property of the denominator and
-# neither `.pop_report_unmapped()` (which measures its drops against WORLD
-# population, 0.07%) nor `.pop_report_folded()` can see which uncovered area
-# actually reports food.
+# inner-join this table, so an uncovered territory does not come out
+# understated, it does not come out at all. `.warn_missing_population()` lives
+# here and is called from both, because the omission is a property of the
+# denominator and neither `.pop_report_unmapped()` (which measures its drops
+# against WORLD population, 0.07%) nor `.pop_report_folded()` can see which
+# uncovered territory actually reports food.
 #
 # A THIRD SOURCE. Both the pin and UN WPP are keyed on a present-day
 # ISO3, so neither can reach a territory that no longer exists -- see
@@ -47,29 +43,30 @@
 # (190 -> 235), and 18 more countries in the nourishment table in 2000 and in
 # 2010. The open value question of #863 -- which population a dissolved
 # federation gets -- is answered by the `territory_overlap = "federation"`
-# default: area 186 keeps its FAOSTAT row (10,801,000 in 2000, Kosovo
-# included) and the WPP `272`/`273` rows that would sum to 8.3 M are dropped.
-# That is the same territory, and the same publisher, as the FAOSTAT food the
-# per-capita divide puts over it. `"pin"` stays selectable to reproduce an
-# earlier number.
+# default: `SCG-XK-1999-2006` keeps its FAOSTAT row (10,801,000 in 2000, Kosovo
+# included) and the WPP Serbia/Montenegro rows that would sum to 8.3 M are
+# dropped. That is the same territory, and the same publisher, as the FAOSTAT
+# food the per-capita divide puts over it. `"pin"` stays selectable to
+# reproduce an earlier number.
 #
-# TERRITORIAL OVERLAP, which no anti-join on `(year, area_code)` can see
+# TERRITORIAL OVERLAP, which no anti-join on `(year, polity_code)` can see
 # (#939). Both fills refuse to overwrite a key that is already present, and
 # that is verifiable: across the 28,814 keys the pin produces, both fills return
 # a bitwise-identical slice. It does not follow that the composed table is free
-# of duplicates, because two DIFFERENT codes can name the same ground in the
+# of duplicates, because two DIFFERENT polities can name the same ground in the
 # same year. Three shapes were measured on the real inputs:
 #
 # * The pin itself carries `CSK` (1850-1992) and `CZE` (1850-2021), so the
 #   DEFAULT source already reports Czechia inside Czechoslovakia for 143 years
 #   -- 9,570,406 persons in 1961, 0.31% of its own world sum.
 # * The WPP fill adds Russia, Ukraine, Kazakhstan, ... for 1950-1991 beside the
-#   pin's `228 USSR`; Belgium and Luxembourg for 1950-1999 beside `15
-#   Belgium-Luxembourg`; the Yugoslav successors beside `248`; Slovakia beside
-#   `51`. 1961 came out 8.2% high on that alone.
-# * The FBS fill adds `186 Serbia and Montenegro` for 1992-2005 while the WPP
-#   fill has already added `272 Serbia` and `273 Montenegro` for the same
-#   years, and `151 Netherlands Antilles` beside WPP's `279 Curacao`.
+#   pin's `F228-1945-1991` USSR; Belgium and Luxembourg for 1950-1999 beside
+#   Belgium-Luxembourg; the Yugoslav successors beside `F248-1947-1991`;
+#   Slovakia beside `F51-1947-1993`. 1961 came out 8.2% high on that alone.
+# * The FBS fill adds `SCG-1992-2006` (1992-1998) and `SCG-XK-1999-2006`
+#   (1999-2005) Serbia and Montenegro while the WPP fill has already added
+#   `SRB-XK-2006-2008` Serbia and `MNE-2006-2025` Montenegro for the same
+#   years, and `ANT-1961-2010` Netherlands Antilles beside WPP's Curacao.
 #
 # `.pop_overlap_pairs()` finds these from the polities database's own
 # `successor` relation rather than from a hardcoded list, and
@@ -83,31 +80,22 @@
 # 1961 falls 7.6%; on the default `"pin"` 143 rows go and the affected years
 # 1850-1992 were 0.19%-0.58% too high.
 
-#' Read national population on WHEP area codes.
+#' Read national population on WHEP polity codes.
 #'
 #' @description
-#' Reads the `gdp-population` pin and returns population per country and year on
-#' the numeric `area_code` the rest of the package uses. The pin is keyed by
-#' ISO3 (in a column confusingly also called `area_code`) and reports population
-#' in thousands; both are converted here, so consumers such as
-#' [build_food_supply()] and [build_n_percapita()] get the
-#' `year`/`area_code`/`population` contract they document.
+#' Reads the `gdp-population` pin and returns population per polity and year on
+#' the year-aware `polity_code` key the package uses internally (Policy 11,
+#' whep#1674). The raw pin is keyed by ISO3 (in a column named `area_code`) and
+#' reports population in thousands; both are converted at Boundary 1 on ingest,
+#' and native `polity_code`-only tables are also accepted directly without an
+#' `area_code` column.
 #'
 #' Regional residual aggregates in the pin (`RAFR`, `RASI`, `REUR`, `RLAM`,
-#' `ROCE`) are not countries and carry no numeric code. They are dropped and
+#' `ROCE`) are not countries and resolve to no polity. They are dropped and
 #' reported rather than silently discarded, since their omission is what makes
 #' the result a countries-only total rather than a world total.
 #'
-#' `area_code` here is `polity_area_code`, which is a **bucket, not an
-#' identity**: several ISO3 codes can share one code, and this function sums
-#' them, so some rows are aggregates of more than one territory. WHEP models the
-#' reporting members of bucket 999 in their own right, so with the real pin and
-#' the default options the only such row is code 206 "Sudan (former)", carrying
-#' Sudan plus South Sudan from 2012 on; it resolves to `SUD-1956-2011`, the
-#' pre-secession territory its two members together cover. Under
-#' `options(whep.unfold_rest_of_world = "none")` code 999 folds Syria, North
-#' Macedonia, Palestine, Eswatini, Equatorial Guinea and French Guiana as well.
-#' Every folded row is named in a message.
+#' Every reporting polity keeps its own `polity_code` (Policy 2).
 #'
 #' The pin does not cover every area WHEP models, and that is a bigger gap than
 #' the fold. On the real pin 190 of the 256 area codes the crosswalk resolves
@@ -136,23 +124,23 @@
 #' reaches from [read_fbs_population()], the FAOSTAT Food Balance Sheet
 #' population. That source is keyed on the FAOSTAT area code rather than a
 #' present-day ISO3, so it is the only one that reaches a dissolved reporting
-#' area: it closes area 186 Serbia and Montenegro over 1992-2005 (#862) and area
-#' 151 Netherlands Antilles over 1961-2010 (#787), the two largest holes in the
-#' denominator. It is anti-joined like the WPP fill, so it too cannot move a
-#' denominator that was already published.
+#' area: it closes Serbia and Montenegro over 1992-2005 (#862) and Netherlands
+#' Antilles over 1961-2010 (#787), the two largest holes in the denominator. It
+#' is anti-joined like the WPP fill, so it too cannot move a denominator that
+#' was already published.
 #'
 #' It is the default (#1133). The sources disagree on the value, not just on
-#' the coverage. For area 186 in 2000 FAOSTAT gives 10,801,000; a UN
-#' WPP 2024 territorial sum for the same ground (`SRB + MNE + XKX`) gives
+#' the coverage. For Serbia and Montenegro in 2000 FAOSTAT gives 10,801,000; a
+#' UN WPP 2024 territorial sum for the same ground (`SRB + MNE + XKX`) gives
 #' 10,104,000, 6.5% lower; and the `SRB + MNE` sum a successor walk can actually
 #' reach today gives 8,311,000, 23% lower, because WPP publishes Kosovo
 #' separately and it carries no WHEP area code (#863). Under the default
-#' `territory_overlap = "federation"` area 186 keeps the FAOSTAT figure and the
-#' Serbia and Montenegro rows from UN WPP are dropped in those years, so the
-#' federation's denominator covers the same territory, from the same
-#' publisher, as the FAOSTAT food divided by it. Measured on the real inputs,
-#' the default adds 45 areas to the pin's 190 and changes no value the pin
-#' already carries; `"pin"` reproduces the earlier, pin-only table.
+#' `territory_overlap = "federation"` Serbia and Montenegro keeps the FAOSTAT
+#' figure and the Serbia and Montenegro successor rows from UN WPP are dropped
+#' in those years, so the federation's denominator covers the same territory,
+#' from the same publisher, as the FAOSTAT food divided by it. Measured on the
+#' real inputs, the default adds 45 areas to the pin's 190 and changes no value
+#' the pin already carries; `"pin"` reproduces the earlier, pin-only table.
 #'
 #' `population_source = "pin_fbs_fallback"` is FAOSTAT's own population
 #' behind the pin, skipping UN WPP. It reaches the two dissolved areas but
@@ -166,12 +154,12 @@
 #' message, rather than returned as population.
 #'
 #' Neither fill can overwrite a key the previous source already has, but an
-#' anti-join on `(year, area_code)` cannot see two **different** codes naming
-#' the same ground in the same year, and all three sources produce such pairs:
-#' the pin reports `167` Czechia inside `51` Czechoslovakia for 1850–1992, the
-#' UN WPP fill adds the Soviet, Yugoslav and Belgium-Luxembourg successor states
-#' in the federation's own years, and the FBS fill adds `186` Serbia and
-#' Montenegro beside the `272`/`273` rows the WPP fill has already added.
+#' anti-join on `(year, polity_code)` cannot see two **different** polities
+#' naming the same ground in the same year, and all three sources produce such
+#' pairs: the pin reports Czechia inside Czechoslovakia for 1850–1992, the UN
+#' WPP fill adds the Soviet, Yugoslav and Belgium-Luxembourg successor states
+#' in the federation's own years, and the FBS fill adds Serbia and Montenegro
+#' beside the Serbia/Montenegro rows the WPP fill has already added.
 #' `territory_overlap` decides which row survives; the overlaps are found from
 #' the polities database's `successor` relation, so the answer follows upstream
 #' rather than a list kept here (#939).
@@ -181,74 +169,74 @@
 #' reports which areas that leaves out and whether the polities database's
 #' `successor` relation could stand in for them. Against UN WPP 2024's
 #' vocabulary, exactly one reporting area outside the Rest-of-World bucket is
-#' unreachable by either route: area 151 Netherlands Antilles, `ANT-1961-2010`,
-#' which carries commodity-balance food in every year from 1961 to 2010 and for
-#' which upstream publishes no successor at all (#787). Reachable is not the
-#' same as safe to sum — see that function and the note at the top of
+#' unreachable by either route: Netherlands Antilles, `ANT-1961-2010`, which
+#' carries commodity-balance food in every year from 1961 to 2010 and for which
+#' upstream publishes no successor at all (#787). Reachable is not the same as
+#' safe to sum — see that function and the note at the top of
 #' `R/population_reach.R`.
 #'
 #' @param years Optional integer vector of calendar years to keep. `NULL`
 #'   (default) keeps every year the pin covers.
 #' @param data Optional named list of pre-loaded inputs to avoid the pin read:
-#'   `gdp_population` (the raw pin, with `Year`, `area_code` as ISO3, `pop` in
-#'   thousands), `wpp_population` (a [read_wpp_population()] output) and
-#'   `fbs_population` (a [read_fbs_population()] output). Falls back to
-#'   [whep_read_file()] when absent.
+#'   `gdp_population` (either the raw pin with `Year`, `area_code` as ISO3,
+#'   `pop` in thousands, or a native `polity_code`-keyed table with `year`/
+#'   `Year`, `polity_code`, and `population` in persons or `pop` in thousands),
+#'   `wpp_population` (a [read_wpp_population()] output or native `polity_code`
+#'   table) and `fbs_population` (a [read_fbs_population()] output or native
+#'   `polity_code` table). Falls back to [whep_read_file()] when absent.
 #' @param population_source `"pin_wpp_fbs_fallback"` (default), which fills
-#'   the country-years the `gdp-population` pin does not cover from UN WPP and
+#'   the polity-years the `gdp-population` pin does not cover from UN WPP and
 #'   then what neither reaches from [read_fbs_population()]; `"pin"`, the pin
 #'   alone; `"pin_wpp_fallback"`, the pin then UN WPP; or `"pin_fbs_fallback"`,
 #'   which fills from [read_fbs_population()] alone and never reads UN WPP.
-#' @param territory_overlap Which row survives when two area codes describe
+#' @param territory_overlap Which row survives when two polities describe
 #'   overlapping territory in the same year, as a dissolved federation and its
 #'   successor states do. Overlaps are found from the polities database's
 #'   `successor` relation, transitively.
 #'
 #'   * `"federation"` (default) keeps the federation's row and drops the
 #'     successor states' rows in the years the federation reports. WHEP's own
-#'     numerator sits on the federation code in exactly those years — the
-#'     commodity balances carry area 228 for 1961–1991 and Russia only from
-#'     1992, area 51 to 1992 and Czechia only from 1993, area 15 to 1999 and
-#'     Belgium only from 2000 — so this is the row a per-capita divide can
-#'     actually use, and the sum over areas is the territory counted once.
+#'     numerator sits on the federation polity in exactly those years, so this
+#'     is the row a per-capita divide can actually use, and the sum over
+#'     polities is the territory counted once.
 #'   * `"successors"` keeps the successor states and drops the federation. It
 #'     is the finer grain, and it does not reproduce the federation's own
-#'     figure: on `"pin_wpp_fbs_fallback"` the successor sum falls 1.6% short of
-#'     the USSR at 1961 and runs 2.0% over it at 1991, and falls 14.8% (1961) to
-#'     17.5% (1991) short of the Yugoslav SFR — the Kosovo gap of #863. Before
+#'     figure: on `"pin_wpp_fbs_fallback"` the successor sum runs 1.3% (1961)
+#'     to 2.0% (1991) above the USSR pin and falls 14.8% (1961) to 17.5% (1991)
+#'     below the Yugoslav SFR pin. Both gaps trace to the external
+#'     `gdp-population` builder assigning Republic of Moldova (`MDA`) to `YUG`
+#'     instead of `SUN` while omitting Kosovo (`XKX`) from `YUG` (#930), in
+#'     addition to WPP's own Kosovo omission on the successor walk (#863). Before
 #'     1950 no source has the successors at all, so the federation's population
-#'     is lost rather than redistributed. It also removes three areas from the
-#'     table outright, because they exist only in the overlapping years:
-#'     51 Czechoslovakia, and — undoing exactly what the FBS fill is for —
-#'     186 Serbia and Montenegro (#862) and 151 Netherlands Antilles (#787).
+#'     is lost rather than redistributed. It also removes three polities from
+#'     the table outright, because they exist only in the overlapping years:
+#'     Czechoslovakia, Serbia and Montenegro (#862), and Netherlands Antilles
+#'     (#787).
 #'   * `"none"` composes the sources exactly as before and **warns**. Any sum
-#'     over areas then double counts; use it only to reproduce a number
+#'     over polities then double counts; use it only to reproduce a number
 #'     published before this argument existed.
 #'
 #'   The default answers "whose is the USSR's 1961?" the same way
 #'   [resolve_polity_lineage()] does on the spatial side (#1004, #1114): its
-#'   default `basis = "historical_polity"` places a 1961 row keyed on area 185
-#'   Russia onto `F228-1945-1991`, the polity the grid support carries that
-#'   year, and its alternative `"constant_territory"` keeps the modern
-#'   reporter, exactly as `"successors"` does here. The two are complementary,
-#'   not competing: that function says which polity's **cells** a row belongs
-#'   on and moves no value, while this one says which of two **rows** for one
-#'   territory survives. The package therefore has one convention, stated in
-#'   both places and selectable in both.
+#'   default `basis = "historical_polity"` places a 1961 Russia row onto
+#'   `F228-1945-1991`, the polity the grid support carries that year, and its
+#'   alternative `"constant_territory"` keeps the modern reporter, exactly as
+#'   `"successors"` does here. The two are complementary, not competing: that
+#'   function says which polity's **cells** a row belongs on and moves no value,
+#'   while this one says which of two **rows** for one territory survives. The
+#'   package therefore has one convention, stated in both places and selectable
+#'   in both.
 #' @param example If `TRUE`, return a small fixture instead of reading remote
 #'   data. Defaults to `FALSE`.
 #'
-#' @return A tibble with `year`, `area_code`, `population` (persons),
-#'   `source_pop` and `method_territory_overlap`, one row per area code and
-#'   year, sorted by year then area code, plus the polity columns below.
-#'   `source_pop` carries the pin's own
-#'   vocabulary (`"Original"`, `"Linear interpolation"`, `"First value carried
-#'   backwards"`), joined with `" + "` when a bucket sums ISO3 codes of
-#'   differing provenance, or `"UN WPP 2024"` for a fallback-filled row. A row
-#'   is one country in the common case, but `area_code` is
-#'   an aggregation bucket: rows from 2012 on 206 ("Sudan (former)") are sums
-#'   over several territories rather than a single country, as are rows on 999
-#'   ("Rest of World") when the Rest-of-World fold is restored.
+#' @return A tibble with `year`, `polity_code`, `population` (persons),
+#'   `source_pop` and `method_territory_overlap`, one row per polity and year,
+#'   sorted by year then `polity_code`, plus the reporting polity metadata
+#'   columns below. `source_pop` carries the pin's own vocabulary
+#'   (`"Original"`, `"Linear interpolation"`, `"First value carried
+#'   backwards"`), joined with `" + "` when pre-split ISO3 codes collapse into
+#'   one predecessor polity, or `"UN WPP 2024"` / `"FAOSTAT FBS"` for fallback-
+#'   filled rows.
 #' @inheritSection whep_polity_columns Polity columns
 #' @export
 #' @examples
@@ -271,34 +259,42 @@ read_population <- function(
   population_source <- rlang::arg_match(population_source)
   territory_overlap <- rlang::arg_match(territory_overlap)
   raw <- data$gdp_population %||% whep_read_file("gdp-population")
-  .check_columns(raw, c("Year", "area_code", "pop"), "gdp_population")
   parsed <- .pop_parse(raw, years)
   .pop_report_unmapped(parsed)
   .pop_report_folded(parsed)
   parsed |>
-    dplyr::filter(!is.na(.data$area_code)) |>
+    dplyr::filter(!is.na(.data$polity_code)) |>
     dplyr::summarise(
       population = sum(.data$population),
       source_pop = .pop_collapse_source(.data$source_pop),
-      .by = c("year", "area_code")
+      .by = c("year", "polity_code")
     ) |>
     .pop_fill_from_wpp(population_source, data$wpp_population, years) |>
     .pop_fill_from_fbs(population_source, data$fbs_population, years) |>
-    dplyr::arrange(.data$year, .data$area_code) |>
-    .add_reporting_polity_columns() |>
-    .pop_resolve_overlaps(territory_overlap)
+    dplyr::arrange(.data$year, .data$polity_code) |>
+    .pop_resolve_overlaps(territory_overlap) |>
+    .attach_polity_code_metadata(role = "reporting")
 }
 
 # ---- Private helpers -------------------------------------------------------
 
-# Parse the pin onto the package contract: ISO3 -> numeric area_code, thousands
-# -> persons. Non-positive and missing populations are dropped; they are not a
-# meaningful denominator and would produce Inf per-capita supply.
+.pop_is_native_input <- function(raw) {
+  is.data.frame(raw) &&
+    rlang::has_name(raw, "polity_code") &&
+    !rlang::has_name(raw, "area_code")
+}
+
+# Boundary-1 ingest: parse either a native `polity_code`-keyed table or the raw
+# `gdp-population` pin (ISO3 in `area_code`, thousands in `pop`) directly onto
+# `(year, polity_code, population)`. Non-positive and missing populations are
+# dropped; they are not a meaningful denominator and would produce Inf
+# per-capita supply.
 .pop_parse <- function(raw, years) {
-  # The pin's own provenance vocabulary ("Original", "Linear interpolation",
-  # "First value carried backwards"). Older or injected inputs may not carry
-  # it, in which case every row is simply "pin".
   raw <- tibble::as_tibble(raw)
+  if (.pop_is_native_input(raw)) {
+    return(.pop_parse_native(raw, years))
+  }
+  .check_columns(raw, c("Year", "area_code", "pop"), "gdp_population")
   source_pop <- if (rlang::has_name(raw, "Source_pop")) {
     as.character(raw$Source_pop)
   } else {
@@ -319,17 +315,94 @@ read_population <- function(
   if (!is.null(years)) {
     out <- dplyr::filter(out, .data$year %in% years)
   }
-  dplyr::mutate(out, area_code = .iso3c_to_area_code(.data$iso3c))
+  dplyr::mutate(
+    out,
+    polity_code = .pop_iso3c_year_to_polity(.data$iso3c, .data$year)
+  )
 }
 
-# A bucket row can sum several ISO3 codes whose provenance differs, so the
-# summary keeps every distinct value rather than the first. Reporting one would
-# hide that half a row is interpolated.
+# Native `polity_code`-only ingest path (zero `area_code` column). Accepts
+# `year`/`Year`, `polity_code`, and either `population` (persons) or `pop`
+# (thousands), plus optional `source_pop`/`Source_pop`.
+.pop_parse_native <- function(raw, years) {
+  year_col <- if (rlang::has_name(raw, "year")) {
+    "year"
+  } else if (rlang::has_name(raw, "Year")) {
+    "Year"
+  } else {
+    cli::cli_abort(
+      "{.arg gdp_population} must contain a {.field year} or {.field Year}
+       column."
+    )
+  }
+  pop_vals <- if (rlang::has_name(raw, "population")) {
+    as.numeric(raw$population)
+  } else if (rlang::has_name(raw, "pop")) {
+    as.numeric(raw$pop) * .persons_per_thousand()
+  } else {
+    cli::cli_abort(
+      "{.arg gdp_population} must contain a {.field population} or
+       {.field pop} column."
+    )
+  }
+  source_pop <- if (rlang::has_name(raw, "source_pop")) {
+    as.character(raw$source_pop)
+  } else if (rlang::has_name(raw, "Source_pop")) {
+    as.character(raw$Source_pop)
+  } else {
+    rep("pin", nrow(raw))
+  }
+  checked <- .ensure_polity_key(raw, year_col = year_col)
+  out <- tibble::tibble(
+    year = as.integer(checked[[year_col]]),
+    iso3c = rep(NA_character_, nrow(checked)),
+    population = pop_vals,
+    source_pop = source_pop,
+    polity_code = as.character(checked$polity_code)
+  ) |>
+    dplyr::filter(
+      !is.na(.data$year),
+      is.finite(.data$population),
+      .data$population > 0
+    )
+  if (!is.null(years)) {
+    out <- dplyr::filter(out, .data$year %in% years)
+  }
+  out
+}
+
+# Boundary-1 ISO3 + year -> `polity_code` resolution with pre-split sibling
+# collapse (e.g. SDN+SSD <= 2011 -> SUD-1956-2011; ETH+ERI <= 1992 ->
+# ETH-1952-1993).
+.pop_iso3c_year_to_polity <- function(iso3c, year) {
+  if (length(iso3c) == 0L) {
+    return(character(0L))
+  }
+  raw_code <- .iso3c_year_to_area_code(
+    iso3c,
+    year,
+    collapse_pre_split = TRUE
+  )
+  if (all(is.na(raw_code))) {
+    return(rep(NA_character_, length(iso3c)))
+  }
+  resolved <- add_polity_code(
+    tibble::tibble(..whep_area = raw_code, ..whep_year = as.integer(year)),
+    code_column = "..whep_area",
+    year_column = "..whep_year",
+    polity_code_column = "polity_code"
+  )
+  as.character(resolved$polity_code)
+}
+
+# A predecessor polity row can sum several ISO3 codes whose provenance differs,
+# so the summary keeps every distinct value rather than the first. Reporting one
+# would hide that half a row is interpolated.
 .pop_collapse_source <- function(source_pop) {
   paste(sort(unique(source_pop)), collapse = " + ")
 }
 
-# `pin_wpp_fallback`: fill ONLY the country-years the pin does not reach, from
+# `pin_wpp_fallback`: fill ONLY the polity-years the pin does not reach, from
 # the UN WPP reader, stamped in the pin's own vocabulary so a filled row can
 # never be mistaken for a pinned one. The pin always wins where both have a
 # value, so turning this on cannot move a denominator that was already
@@ -347,20 +420,21 @@ read_population <- function(
     return(pinned)
   }
   wpp <- wpp %||% read_wpp_population(years = years)
-  .check_columns(
-    wpp,
-    c("year", "area_code", "population"),
-    "data$wpp_population"
-  )
+  .check_columns(wpp, c("year", "population"), "data$wpp_population")
+  wpp <- .ensure_polity_key(wpp)
   fill <- wpp |>
-    dplyr::filter(!is.na(.data$area_code)) |>
+    dplyr::filter(!is.na(.data$polity_code)) |>
+    dplyr::summarise(
+      population = sum(as.numeric(.data$population)),
+      .by = c("year", "polity_code")
+    ) |>
     dplyr::transmute(
       year = as.integer(.data$year),
-      area_code = as.integer(.data$area_code),
-      population = as.numeric(.data$population),
+      polity_code = as.character(.data$polity_code),
+      population = .data$population,
       source_pop = "UN WPP 2024"
     ) |>
-    dplyr::anti_join(pinned, by = c("year", "area_code"))
+    dplyr::anti_join(pinned, by = c("year", "polity_code"))
   if (!is.null(years)) {
     fill <- dplyr::filter(fill, .data$year %in% years)
   }
@@ -397,46 +471,43 @@ read_population <- function(
 # `pin_wpp_fbs_fallback`: after the WPP fill, fill what is STILL missing from
 # the FAOSTAT Food Balance Sheets. This is the only source that is not keyed on
 # a present-day ISO3, so it is the only one that can reach a dissolved
-# reporting area: area 186 Serbia and Montenegro (1992-2005, 110 Mt of food,
-# #862) and area 151 Netherlands Antilles (1961-2010, #787) are exactly the two
-# holes `population_source_reach()` reports and exactly what this closes. Like
-# the WPP fill it is anti-joined, so it can only add a denominator that was
+# reporting area: Serbia and Montenegro (1992-2005, 110 Mt of food, #862) and
+# Netherlands Antilles (1961-2010, #787) are exactly the two holes
+# `population_source_reach()` reports and exactly what this closes. Like the
+# WPP fill it is anti-joined, so it can only add a denominator that was
 # missing, never move one that was published.
 #
 # It is NOT interchangeable with the other two, and the disagreement is a
-# vintage one rather than noise: FAOSTAT gives area 186 10,801,000 in 2000,
-# while a UN WPP 2024 territorial sum for the same ground (`SRB + MNE + XKX`)
-# gives 10,104,000 -- 6.5% apart -- and the `SRB + MNE` sum the successor walk
-# can actually reach today gives 8,311,000, 23% apart (#863). Which of those a
-# dissolved federation should get is settled by `territory_overlap`: the
-# default `"federation"` keeps this FAOSTAT row for 186, on the same territory
-# as the FAOSTAT food it divides (#1133).
+# vintage one rather than noise: FAOSTAT gives Serbia and Montenegro 10,801,000
+# in 2000, while a UN WPP 2024 territorial sum for the same ground
+# (`SRB + MNE + XKX`) gives 10,104,000 -- 6.5% apart -- and the `SRB + MNE` sum
+# the successor walk can actually reach today gives 8,311,000, 23% apart (#863).
+# Which of those a dissolved federation should get is settled by
+# `territory_overlap`: the default `"federation"` keeps this FAOSTAT row on the
+# same territory as the FAOSTAT food it divides (#1133).
 .pop_fill_from_fbs <- function(filled, population_source, fbs, years) {
   if (!population_source %in% c("pin_wpp_fbs_fallback", "pin_fbs_fallback")) {
     return(filled)
   }
   fbs <- fbs %||% read_fbs_population(years = years)
-  .check_columns(
-    fbs,
-    c("year", "area_code", "population"),
-    "data$fbs_population"
-  )
+  .check_columns(fbs, c("year", "population"), "data$fbs_population")
+  fbs <- .ensure_polity_key(fbs)
   fill <- fbs |>
-    dplyr::filter(!is.na(.data$area_code)) |>
+    dplyr::filter(!is.na(.data$polity_code)) |>
     dplyr::transmute(
       year = as.integer(.data$year),
-      area_code = as.integer(.data$area_code),
+      polity_code = as.character(.data$polity_code),
       population = as.numeric(.data$population),
       source_pop = "FAOSTAT FBS"
     ) |>
-    dplyr::anti_join(filled, by = c("year", "area_code"))
+    dplyr::anti_join(filled, by = c("year", "polity_code"))
   if (!is.null(years)) {
     fill <- dplyr::filter(fill, .data$year %in% years)
   }
   dplyr::bind_rows(filled, fill)
 }
 
-# ---- Two codes, one territory ----------------------------------------------
+# ---- Two polities, one territory -------------------------------------------
 
 # Resolve the territorial overlaps of the composed table and stamp the choice.
 #
@@ -453,39 +524,37 @@ read_population <- function(
     federation = dplyr::distinct(
       overlaps,
       .data$year,
-      area_code = .data$successor_area_code
+      polity_code = .data$successor_polity_code
     ),
     successors = dplyr::distinct(
       overlaps,
       .data$year,
-      area_code = .data$federation_area_code
+      polity_code = .data$federation_polity_code
     ),
     none = NULL
   )
   out <- if (is.null(dropped) || nrow(dropped) == 0L) {
     filled
   } else {
-    dplyr::anti_join(filled, dropped, by = c("year", "area_code"))
+    dplyr::anti_join(filled, dropped, by = c("year", "polity_code"))
   }
   dplyr::mutate(out, method_territory_overlap = .env$territory_overlap)
 }
 
-# The (year, federation area, successor area) triples the table carries, from
-# the polities database's `successor` relation.
+# The (year, federation polity, successor polity) triples the table carries,
+# from the polities database's `successor` relation.
 #
-# Keyed on `reporting_polity_code`, which is the column that says which
-# territory a row belongs to and is year-aware, so the same area code can be a
-# federation in one year and a successor in another. `area_code` inequality is
-# what excludes a polity's own later periods: `SRB-2006-2008` succeeds itself
-# as `SRB-2008-2025` and both are area 272, which is a continuation and not an
-# overlap.
+# Keyed on `polity_code` (routed parts mapped to their container polity via
+# `.routed_part_container()`). Distinctness on `polity_code` guarantees a
+# polity never overlaps itself while flagging any two distinct polities
+# reporting the same ground in the same year.
 .pop_overlap_pairs <- function(filled) {
   live <- filled |>
-    dplyr::filter(!is.na(.data$reporting_polity_code)) |>
-    dplyr::distinct(.data$year, .data$area_code, .data$reporting_polity_code) |>
+    dplyr::filter(!is.na(.data$polity_code)) |>
+    dplyr::distinct(.data$year, .data$polity_code) |>
     dplyr::mutate(
       reporting_polity_code = .routed_part_container(
-        .data$reporting_polity_code,
+        .data$polity_code,
         .data$year
       )
     )
@@ -504,23 +573,23 @@ read_population <- function(
       dplyr::select(
         live,
         "year",
-        successor_area_code = "area_code",
+        successor_polity_code = "polity_code",
         successor_polity = "reporting_polity_code"
       ),
       by = c("year", "successor_polity"),
       relationship = "many-to-many"
     ) |>
-    dplyr::filter(.data$area_code != .data$successor_area_code) |>
+    dplyr::filter(.data$polity_code != .data$successor_polity_code) |>
     dplyr::distinct(
       .data$year,
-      federation_area_code = .data$area_code,
-      .data$successor_area_code
+      federation_polity_code = .data$polity_code,
+      .data$successor_polity_code
     )
 }
 
 # Say which overlaps were found, which side survived, and how much population
 # moved. Under `"none"` it warns instead of informing: nothing is repaired
-# there, so every sum over areas double counts and that is the one outcome a
+# there, so every sum over polities double counts and that is the one outcome a
 # caller must not learn from a footnote.
 .pop_report_overlaps <- function(filled, overlaps, territory_overlap) {
   if (nrow(overlaps) == 0L) {
@@ -528,8 +597,9 @@ read_population <- function(
   }
   groups <- .pop_overlap_groups(overlaps)
   share <- .pop_overlap_share(filled, overlaps, territory_overlap)
-  headline <- "{nrow(groups)} area{?s} in the population table {?carries/carry}
-               territory another area also reports in the same year."
+  headline <- "{nrow(groups)} polit{?y/ies} in the population table
+               {?carries/carry} territory another polity also reports in the
+               same year."
   detail <- switch(
     territory_overlap,
     federation = "Kept the federation and dropped the successor rows in its own
@@ -538,8 +608,8 @@ read_population <- function(
     successors = "Kept the successor states and dropped the federation rows:
                   {.val {share}}% of the population in the years affected.",
     none = "{.code territory_overlap = \"none\"}, so both sides are kept and
-            any sum over areas double counts {.val {share}}% of the population
-            in the years affected."
+            any sum over polities double counts {.val {share}}% of the
+            population in the years affected."
   )
   emit <- if (territory_overlap == "none") cli::cli_warn else cli::cli_inform
   emit(c(
@@ -550,35 +620,37 @@ read_population <- function(
   invisible(NULL)
 }
 
-# One "Name (code, y0-y1) over code, code" bullet per federation area. The name
-# is attached here, at the reporting stage, and only for the message.
+# One "Name (polity_code, y0-y1) over code, code" bullet per federation polity.
+# The display name is attached here from `whep::polity_regions`, at the
+# reporting stage only.
 .pop_overlap_groups <- function(overlaps) {
-  overlaps |>
-    dplyr::summarise(
-      first_year = min(.data$year),
-      last_year = max(.data$year),
-      successors = paste(
-        sort(unique(.data$successor_area_code)),
-        collapse = ", "
-      ),
-      .by = "federation_area_code"
-    ) |>
-    dplyr::arrange(.data$federation_area_code) |>
-    dplyr::rename(area_code = "federation_area_code") |>
-    add_area_name() |>
-    dplyr::mutate(
-      label = paste0(
-        dplyr::coalesce(.data$area_name, "unnamed area"),
+  groups <- split(overlaps, overlaps$federation_polity_code)
+  feds <- sort(names(groups))
+  pr <- whep::polity_regions
+  pnames <- pr$polity_name[match(feds, pr$polity_code)]
+  labels <- vapply(
+    seq_along(feds),
+    function(i) {
+      g <- groups[[feds[[i]]]]
+      succs <- paste(sort(unique(g$successor_polity_code)), collapse = ", ")
+      paste0(
+        dplyr::coalesce(pnames[[i]], "unnamed polity"),
         " (",
-        .data$area_code,
+        feds[[i]],
         ", ",
-        .data$first_year,
+        min(g$year),
         "-",
-        .data$last_year,
+        max(g$year),
         ") over ",
-        .data$successors
+        succs
       )
-    )
+    },
+    character(1L)
+  )
+  tibble::tibble(
+    federation_polity_code = feds,
+    label = labels
+  )
 }
 
 # The share of the population in the affected years that the losing side
@@ -589,45 +661,53 @@ read_population <- function(
     dplyr::distinct(
       overlaps,
       .data$year,
-      area_code = .data$federation_area_code
+      polity_code = .data$federation_polity_code
     )
   } else {
-    dplyr::distinct(overlaps, .data$year, area_code = .data$successor_area_code)
+    dplyr::distinct(
+      overlaps,
+      .data$year,
+      polity_code = .data$successor_polity_code
+    )
   }
   in_range <- dplyr::filter(filled, .data$year %in% unique(overlaps$year))
   total <- sum(in_range$population)
   duplicated <- sum(
-    dplyr::semi_join(in_range, losing, by = c("year", "area_code"))$population
+    dplyr::semi_join(
+      in_range,
+      losing,
+      by = c("year", "polity_code")
+    )$population
   )
   if (total > 0) signif(100 * duplicated / total, 3) else NA_real_
 }
 
-# Name the ISO3 codes that carry population but no numeric area_code. These are
-# the pin's regional residuals; anything else appearing here is a genuine
-# crosswalk gap worth knowing about.
+# Name the ISO3 codes that carry population but resolve to no `polity_code`.
+# These are the pin's regional residuals; anything else appearing here is a
+# genuine crosswalk gap worth knowing about.
 .pop_report_unmapped <- function(parsed) {
-  unmapped <- dplyr::filter(parsed, is.na(.data$area_code))
+  unmapped <- dplyr::filter(
+    parsed,
+    is.na(.data$polity_code),
+    !is.na(.data$iso3c)
+  )
   if (nrow(unmapped) == 0L) {
     return(invisible(NULL))
   }
   codes <- sort(unique(unmapped$iso3c))
   share <- sum(unmapped$population) / sum(parsed$population)
   cli::cli_inform(c(
-    i = "Dropped {length(codes)} population code{?s} with no numeric
-         {.field area_code}: {.val {codes}}.",
+    i = "Dropped {length(codes)} population code{?s} with no
+         {.field polity_code}: {.val {codes}}.",
     i = "{round(100 * share, 2)}% of the population in range; the result is a
          countries-only total, not a world total."
   ))
   invisible(NULL)
 }
 
-# Name the `area_code` buckets that receive more than one ISO3 code, so that a
-# reader is told which output rows are aggregates. This is a deliberate
-# aggregation, not a crosswalk gap: `polity_area_code` is the key the commodity
-# balances are keyed on, where 999 and (post-2011) 206 are single rows too, so a
-# finer key would leave their food supply with no denominator. What would be
-# wrong is leaving it unsaid, since `@return` otherwise reads as one country per
-# row.
+# Name the `polity_code` rows that receive more than one ISO3 code (e.g.
+# pre-split sibling collapse onto a predecessor polity), so that a reader is
+# told which output rows sum several ISO3 series.
 .pop_report_folded <- function(parsed) {
   cells <- .pop_folded_cells(parsed)
   if (nrow(cells) == 0L) {
@@ -637,60 +717,68 @@ read_population <- function(
   share <- sum(cells$population) / sum(parsed$population)
   cli::cli_inform(c(
     i = "Folded {sum(buckets$n_iso3)} ISO3 code{?s} into {nrow(buckets)}
-         aggregate {.field area_code} row{?s}: {buckets$label}.",
+         predecessor {.field polity_code} row{?s}: {buckets$label}.",
     i = "{round(100 * share, 2)}% of the population in range sits on a row that
-         sums several territories rather than one country."
+         sums several ISO3 series into one historical polity."
   ))
   invisible(NULL)
 }
 
-# The rows the fold actually merges, counted per year: a bucket with a single
-# member in a given year is that country's own row, so 206 only counts from
-# 2012, when South Sudan joins Sudan in it.
+# The rows the pre-split collapse actually merges, counted per year: a polity
+# with a single ISO3 member in a given year is that territory's own row.
 .pop_folded_cells <- function(parsed) {
   parsed |>
-    dplyr::filter(!is.na(.data$area_code)) |>
+    dplyr::filter(!is.na(.data$polity_code), !is.na(.data$iso3c)) |>
     dplyr::mutate(
       n_iso3 = dplyr::n_distinct(.data$iso3c),
-      .by = c("year", "area_code")
+      .by = c("year", "polity_code")
     ) |>
     dplyr::filter(.data$n_iso3 > 1L)
 }
 
-# One row per area code that the fold merges, naming its members over the whole
-# range in hand, for the message.
+# One row per polity code that sums multiple ISO3 series, naming its members
+# over the whole range in hand, for the message.
 .pop_folded_buckets <- function(cells) {
-  cells |>
-    dplyr::summarise(
-      n_iso3 = dplyr::n_distinct(.data$iso3c),
-      codes = paste(sort(unique(.data$iso3c)), collapse = " + "),
-      .by = "area_code"
-    ) |>
-    dplyr::arrange(.data$area_code) |>
-    dplyr::mutate(label = paste0(.data$area_code, " (", .data$codes, ")"))
+  groups <- split(cells$iso3c, cells$polity_code)
+  pols <- sort(names(groups))
+  n_iso3 <- unname(vapply(
+    pols,
+    function(p) length(unique(groups[[p]])),
+    integer(1L)
+  ))
+  codes <- unname(vapply(
+    pols,
+    function(p) paste(sort(unique(groups[[p]])), collapse = " + "),
+    character(1L)
+  ))
+  tibble::tibble(
+    polity_code = pols,
+    n_iso3 = n_iso3,
+    codes = codes,
+    label = paste0(pols, " (", codes, ")")
+  )
 }
 
 # ---- The denominator a per-capita divide could not find --------------------
 
-# Warn about the country-years a per-capita divide drops for lack of a
-# population row, naming the areas and the share of the quantity that goes with
-# them.
+# Warn about the polity-years (or transitional area-years) a per-capita divide
+# drops for lack of a population row, naming them and the share of the quantity
+# that goes with them.
 #
 # `build_food_supply()` and `build_n_percapita()` both inner-join the population
-# table, so an uncovered area is not understated -- it is absent, and the output
-# looks complete. Until this warned, the only diagnostics were the two messages
-# above, and neither can see the omission: `.pop_report_unmapped()` measures the
-# five continental residuals it drops against WORLD population (0.07%), which is
-# true and says nothing about whether an area that reports food has a
-# denominator (#543).
-#
-# Warn rather than inform, for the same reason `.warn_folded_areas()` does: the
-# whole defect is that the loss was reportable and unreported.
-.warn_missing_population <- function(agg, population, mass_col, quantity) {
+# table, so an uncovered territory is not understated -- it is absent, and the
+# output looks complete. Until this warned, the only diagnostics were the two
+# messages above, and neither can see the omission (#543).
+.warn_missing_population <- function(
+  agg,
+  population,
+  mass_col,
+  quantity
+) {
   if (!isTRUE(getOption("whep.warn_missing_population", TRUE))) {
     return(invisible(NULL))
   }
-  dropped <- .missing_denominator_areas(agg, population, mass_col)
+  dropped <- .missing_denominator_rows(agg, population, mass_col)
   if (nrow(dropped) == 0L) {
     return(invisible(dropped))
   }
@@ -713,70 +801,229 @@ read_population <- function(
   invisible(dropped)
 }
 
-# The areas of `agg` with no (year, area_code) match in `population`, heaviest
-# first, one row per area with the quantity and the area-year count it takes
-# with it. Keyed on `area_code`, never on a name: the same bucket can carry
-# different labels across years (#589).
-.missing_denominator_areas <- function(agg, population, mass_col) {
-  agg |>
-    dplyr::anti_join(
-      dplyr::distinct(population, .data$year, .data$area_code),
-      by = c("year", "area_code")
-    ) |>
-    dplyr::summarise(
-      mass = sum(.data[[mass_col]], na.rm = TRUE),
-      area_years = dplyr::n(),
-      .by = "area_code"
-    ) |>
-    dplyr::arrange(dplyr::desc(.data$mass)) |>
-    .missing_denominator_labels()
-}
-
-# One "Name (code, n area-years)" bullet per dropped area. The name is attached
-# here, at the reporting stage, and only for the message.
-.missing_denominator_labels <- function(dropped) {
-  if (nrow(dropped) == 0L) {
-    return(dplyr::mutate(dropped, label = character(0)))
+# Polities in `agg` with no `(year, polity_code)` match in `population`,
+# heaviest first. Uses base aggregation so year-free reporting does not add a
+# territorial grouping to `join_audit`.
+.missing_denominator_rows <- function(agg, population, mass_col) {
+  pop_keys <- paste(population$year, population$polity_code, sep = "\r")
+  agg_keys <- paste(agg$year, agg$polity_code, sep = "\r")
+  miss <- agg[!agg_keys %in% pop_keys, , drop = FALSE]
+  if (nrow(miss) == 0L) {
+    return(tibble::tibble(
+      polity_code = character(),
+      mass = numeric(),
+      area_years = integer(),
+      label = character()
+    ))
   }
-  dropped |>
-    add_area_name() |>
-    dplyr::mutate(
-      label = paste0(
-        dplyr::coalesce(.data$area_name, "unnamed area"),
-        " (",
-        .data$area_code,
-        ", ",
-        .data$area_years,
-        " area-year",
-        dplyr::if_else(.data$area_years == 1L, "", "s"),
-        ")"
-      )
-    )
+  groups <- split(miss[[mass_col]], as.character(miss$polity_code))
+  codes <- names(groups)
+  mass <- vapply(groups, function(v) sum(v, na.rm = TRUE), numeric(1L))
+  counts <- lengths(groups)
+  ord <- order(mass, decreasing = TRUE)
+  codes <- unname(codes[ord])
+  mass <- unname(mass[ord])
+  counts <- unname(counts[ord])
+  pr <- whep::polity_regions
+  pnames <- pr$polity_name[match(codes, pr$polity_code)]
+  labels <- paste0(
+    dplyr::coalesce(pnames, codes),
+    " (",
+    codes,
+    ", ",
+    counts,
+    " ",
+    ifelse(counts == 1L, "polity-year", "polity-years"),
+    ")"
+  )
+  tibble::tibble(
+    polity_code = codes,
+    mass = mass,
+    area_years = as.integer(counts),
+    label = labels
+  )
 }
 
-# A real read_population() slice: the five largest countries in 2010, with the
+# A real read_population() slice: the five largest polities in 2010, with the
 # pin's thousands already converted to persons.
 .example_population <- function() {
   tibble::tribble(
-    ~year,
-    ~area_code,
-    ~population,
-    2010L,
-    41L,
-    1348191400,
-    2010L,
-    100L,
-    1240613600,
-    2010L,
-    231L,
-    311182800,
-    2010L,
-    101L,
-    244016200,
-    2010L,
-    21L,
-    196353500
+    ~year, ~polity_code,    ~population,
+    2010L, "CHN-1950-2025", 1348191400,
+    2010L, "IND-1949-2025", 1240613600,
+    2010L, "USA-1959-2025", 311182800,
+    2010L, "IDN-2002-2025", 244016200,
+    2010L, "BRA-1909-2025", 196353500
   ) |>
-    .add_reporting_polity_columns() |>
-    dplyr::mutate(method_territory_overlap = "federation")
+    dplyr::mutate(method_territory_overlap = "federation") |>
+    .attach_polity_code_metadata(role = "reporting")
+}
+
+# ---- Pin integrity diagnostic (#930) ---------------------------------------
+
+# Audit a raw `gdp-population` pin table for the four builder defects traced in
+# #930: cross-source divergence against a reference population table (such as
+# `read_fbs_population()`), Maddison ~2x federation double-counting
+# (`pop_Madison / pop`), summed per-capita `GDPpc` diverging from `GD_pc`, and
+# embedded federation/successor overlaps (`CZE` inside `CSK`).
+.check_gdp_population_pin <- function(
+  raw,
+  reference = NULL,
+  years = NULL,
+  pop_tol = 0.05,
+  madison_ratio_max = 1.5,
+  gdppc_tol = 0.05
+) {
+  parsed <- .pop_parse(raw, years)
+  pin_pol <- parsed |>
+    dplyr::filter(!is.na(.data$polity_code)) |>
+    dplyr::summarise(
+      population = sum(.data$population),
+      .by = c("year", "polity_code")
+    )
+  ref_outliers <- .pop_pin_check_reference(pin_pol, reference, pop_tol)
+  mad_dups <- .pop_pin_ratio_summary(
+    raw,
+    num_col = "pop_Madison",
+    den_col = "pop",
+    years = years,
+    flag_fn = function(r) r > madison_ratio_max
+  )
+  gdppc_bad <- .pop_pin_ratio_summary(
+    raw,
+    num_col = "GDPpc",
+    den_col = "GD_pc",
+    years = years,
+    flag_fn = function(r) abs(r - 1) > gdppc_tol
+  )
+  overlaps <- .pop_overlap_pairs(pin_pol)
+  list(
+    ok = nrow(ref_outliers) == 0L &&
+      nrow(mad_dups) == 0L &&
+      nrow(gdppc_bad) == 0L &&
+      nrow(overlaps) == 0L,
+    reference_outliers = ref_outliers,
+    madison_double_count = mad_dups,
+    gdppc_sum_corruption = gdppc_bad,
+    territory_overlaps = overlaps
+  )
+}
+
+# Compare parsed pin totals against a reference population table on
+# `(year, polity_code)` and return polities whose median ratio departs from 1
+# by more than `pop_tol`. Uses base `split()` so year-free reporting does not
+# add a territorial grouping to `join_audit`.
+.pop_pin_check_reference <- function(pin_pol, reference, pop_tol) {
+  empty <- tibble::tibble(
+    polity_code = character(),
+    n_years = integer(),
+    min_year = integer(),
+    max_year = integer(),
+    median_ratio = numeric(),
+    max_rel_diff = numeric()
+  )
+  if (is.null(reference)) {
+    return(empty)
+  }
+  .check_columns(reference, c("year", "population"), "reference")
+  ref_pol <- .ensure_polity_key(reference) |>
+    dplyr::filter(!is.na(.data$polity_code)) |>
+    dplyr::summarise(
+      ref_population = sum(as.numeric(.data$population)),
+      .by = c("year", "polity_code")
+    )
+  joined <- dplyr::inner_join(
+    pin_pol,
+    ref_pol,
+    by = c("year", "polity_code")
+  ) |>
+    dplyr::filter(
+      is.finite(.data$ref_population),
+      .data$ref_population > 0
+    ) |>
+    dplyr::mutate(ratio = .data$population / .data$ref_population)
+  if (nrow(joined) == 0L) {
+    return(empty)
+  }
+  groups <- split(joined, joined$polity_code)
+  pols <- names(groups)
+  med <- unname(vapply(
+    groups,
+    function(g) stats::median(g$ratio),
+    numeric(1L)
+  ))
+  keep <- abs(med - 1) > pop_tol
+  if (!any(keep)) {
+    return(empty)
+  }
+  groups <- groups[keep]
+  pols <- pols[keep]
+  med <- med[keep]
+  out <- tibble::tibble(
+    polity_code = pols,
+    n_years = unname(vapply(groups, nrow, integer(1L))),
+    min_year = unname(vapply(groups, function(g) min(g$year), integer(1L))),
+    max_year = unname(vapply(groups, function(g) max(g$year), integer(1L))),
+    median_ratio = med,
+    max_rel_diff = unname(vapply(
+      groups,
+      function(g) max(abs(g$ratio - 1)),
+      numeric(1L)
+    ))
+  )
+  out[order(abs(out$median_ratio - 1), decreasing = TRUE), , drop = FALSE]
+}
+
+# Flag `area_code` series where `num_col / den_col` fails `flag_fn` (e.g.
+# Maddison 2x double-counting or summed per-capita `GDPpc` vs `GD_pc`).
+.pop_pin_ratio_summary <- function(raw, num_col, den_col, years, flag_fn) {
+  empty <- tibble::tibble(
+    area_code = character(),
+    n_years = integer(),
+    min_year = integer(),
+    max_year = integer(),
+    min_ratio = numeric(),
+    max_ratio = numeric()
+  )
+  needed <- c("Year", "area_code", num_col, den_col)
+  if (!all(needed %in% names(raw))) {
+    return(empty)
+  }
+  yr <- as.integer(raw[["Year"]])
+  code <- as.character(raw[["area_code"]])
+  num <- as.numeric(raw[[num_col]])
+  den <- as.numeric(raw[[den_col]])
+  ok <- !is.na(yr) &
+    !is.na(code) &
+    nzchar(code) &
+    is.finite(num) &
+    is.finite(den) &
+    num > 0 &
+    den > 0
+  if (!is.null(years)) {
+    ok <- ok & (yr %in% years)
+  }
+  if (!any(ok)) {
+    return(empty)
+  }
+  ratio <- num[ok] / den[ok]
+  bad <- flag_fn(ratio)
+  if (!any(bad)) {
+    return(empty)
+  }
+  flagged <- tibble::tibble(
+    area_code = code[ok][bad],
+    year = yr[ok][bad],
+    ratio = ratio[bad]
+  )
+  groups <- split(flagged, flagged$area_code)
+  out <- tibble::tibble(
+    area_code = names(groups),
+    n_years = unname(vapply(groups, nrow, integer(1L))),
+    min_year = unname(vapply(groups, function(g) min(g$year), integer(1L))),
+    max_year = unname(vapply(groups, function(g) max(g$year), integer(1L))),
+    min_ratio = unname(vapply(groups, function(g) min(g$ratio), numeric(1L))),
+    max_ratio = unname(vapply(groups, function(g) max(g$ratio), numeric(1L)))
+  )
+  out[order(out$max_ratio, decreasing = TRUE), , drop = FALSE]
 }

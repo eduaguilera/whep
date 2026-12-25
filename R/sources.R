@@ -69,16 +69,13 @@ expand_trade_sources <- function(trade_sources) {
 # with an example that has no such column, so a missing reporter yields NA rather
 # than an error.
 .add_reporter_polity <- function(x) {
-  no_polity <- function(x) {
-    dplyr::mutate(x, reporting_polity_code = NA_character_)
-  }
   if (!all(c("Reporter", "Year") %in% names(x))) {
-    return(no_polity(x))
+    return(.no_reporter_polity(x))
   }
   years <- unique(stats::na.omit(as.integer(x$Year)))
   # Nothing to resolve the reporter IN, so nothing to resolve it to.
   if (length(years) == 0L) {
-    return(no_polity(x))
+    return(.no_reporter_polity(x))
   }
   x$.yr <- as.integer(x$Year)
   x$.lbl <- as.character(x$Reporter)
@@ -88,7 +85,7 @@ expand_trade_sources <- function(trade_sources) {
   # polity indices first, and one call per year spent ~14 s on the shipped
   # trade_sources.csv's 206 years doing exactly that (whep#1349). A row with no
   # year joins no key, as before.
-  key <- unique(data.frame(.yr = x$.yr, .lbl = x$.lbl))
+  key <- dplyr::distinct(tibble::tibble(.yr = x$.yr, .lbl = x$.lbl))
   key <- key[!is.na(key$.yr), , drop = FALSE]
   key$reporting_polity_code <- resolve_polity_label(
     key$.lbl,
@@ -97,6 +94,10 @@ expand_trade_sources <- function(trade_sources) {
   )
   out <- dplyr::left_join(x, key, by = c(".yr", ".lbl"))
   dplyr::select(out, -".yr", -".lbl")
+}
+
+.no_reporter_polity <- function(x) {
+  dplyr::mutate(x, reporting_polity_code = NA_character_)
 }
 
 .expand_trade_years <- function(trade_sources) {

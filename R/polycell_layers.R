@@ -144,20 +144,6 @@ glwd_water_fraction <- function(glwd_dir, cells = NULL) {
   ))
 }
 
-# Snap a raster-derived coordinate onto WHEP's canonical half-degree centre,
-# `k * 0.5 + 0.25`, which is how `.pcs_cells_sf()` forms it.
-#
-# `terra::xyFromCell()` accumulates float error walking out from the raster
-# origin, so a centre it reports as -130.25 is -130.24999999999994. That prints
-# identically and compares FALSE, and the water layer joins to the polycells on
-# `c("lon", "lat")` -- so without this the join matched 36 of 720 longitudes,
-# `inland_water_ha` came out 0.00 Mha worldwide, and every hectare of inland
-# water was silently booked as land. Nothing errored: a missing water row is
-# legitimately "this cell is dry".
-.glwd_snap <- function(x) {
-  floor(x / 0.5) * 0.5 + 0.25
-}
-
 .glwd_water_classes <- function(version) {
   if (version == "v2") {
     return(c(lake = 1L, lake = 2L, lake = 3L, river = 7L))
@@ -216,8 +202,8 @@ glwd_water_fraction <- function(glwd_dir, cells = NULL) {
     xy <- terra::xyFromCell(frac, seq_len(terra::ncell(frac)))
     values <- terra::values(frac)[, 1L]
     return(tibble::tibble(
-      lon = .glwd_snap(xy[, 1L]),
-      lat = .glwd_snap(xy[, 2L]),
+      lon = .half_degree_centre(xy[, 1L]),
+      lat = .half_degree_centre(xy[, 2L]),
       water_frac = pmin(1, pmax(0, dplyr::coalesce(values, 0)))
     ))
   }
@@ -393,8 +379,12 @@ read_polycell_support <- function(
   role = c("partition", "overlap", "all")
 ) {
   role <- rlang::arg_match(role)
-  path <- path %||% Sys.getenv("WHEP_POLYCELL_SUPPORT_PATH", "")
-  if (nzchar(path)) {
+  path <- .resolve_whep_path(
+    path,
+    "WHEP_POLYCELL_SUPPORT_PATH",
+    required = FALSE
+  )
+  if (!is.null(path)) {
     if (!file.exists(path)) {
       cli::cli_abort("Polycell support table not found at {.file {path}}.")
     }
@@ -429,10 +419,13 @@ read_polycell_support <- function(
 # neighbouring countries present so a border cell's water is shared the same
 # way the world pin shares it, and it is held to the same supplied-layers
 # gate. `WHEP_POLYCELL_SUBNATIONAL_PATH` points at a local build instead.
-.read_subnational_support <- function(
-  path = Sys.getenv("WHEP_POLYCELL_SUBNATIONAL_PATH", "")
-) {
-  if (nzchar(path)) {
+.read_subnational_support <- function(path = NULL) {
+  path <- .resolve_whep_path(
+    path,
+    "WHEP_POLYCELL_SUBNATIONAL_PATH",
+    required = FALSE
+  )
+  if (!is.null(path)) {
     if (!file.exists(path)) {
       cli::cli_abort("Subnational support table not found at {.file {path}}.")
     }
@@ -570,8 +563,15 @@ read_polycell_support <- function(
 # newly minted polity is usually a small territory -- and because aborting would
 # make every downstream reader fail on a data refresh nobody has run yet.
 .warn_polycell_vintage <- function(support) {
+  has_overlap <- rlang::has_name(support, "support_role") &&
+    any(support$support_role %in% "overlap", na.rm = TRUE)
+  aggregates <- if (has_overlap) "overlap_layer" else "exclude"
   prepared <- tryCatch(
-    .pcs_prepare_polities(whep::polities),
+    .pcs_prepare_polities(
+      whep::polities,
+      aggregates = aggregates,
+      exclude_subnational = TRUE
+    ),
     error = function(e) NULL
   )
   if (is.null(prepared) || !rlang::has_name(support, "polity_code")) {
@@ -641,8 +641,8 @@ read_polycell_support <- function(
 # -- Path resolution ----------------------------------------------------------
 
 .whep_layer_dir <- function(dir, env_var, what) {
-  dir <- dir %||% Sys.getenv(env_var, "")
-  if (!nzchar(dir)) {
+  dir <- .resolve_whep_path(dir, env_var, required = FALSE)
+  if (is.null(dir)) {
     cli::cli_abort(c(
       "Set {.envvar {env_var}} to the directory holding {what}.",
       i = "Pass {.arg dir} to override it for one call."
@@ -759,8 +759,14 @@ read_polycell_support <- function(
     dplyr::arrange(.data$lon, .data$lat)
 }
 
+# Snap a coordinate onto WHEP's canonical half-degree centre, `k * 0.5 + 0.25`,
+# which is how `.pcs_cells_sf()` forms it. Used both to aggregate LUH2's
+# 0.25-degree centres and to remove float drift from `terra::xyFromCell()`
+# (e.g. -130.24999999999994 vs -130.25, which broke exact `c("lon", "lat")`
+# joins against polycells). Dividing directly by 0.5 avoids the mantissa loss
+# near zero that an `(x + 180)` shift introduces.
 .half_degree_centre <- function(x) {
-  floor((x + 180) / 0.5) * 0.5 - 180 + 0.25
+  floor(x / 0.5) * 0.5 + 0.25
 }
 
 

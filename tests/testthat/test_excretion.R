@@ -239,16 +239,29 @@ test_that("the single-method carbon guard names what it accepts", {
   )
 })
 
-# whep#181: get_feed_intake is the documented feed-intake accessor, but its
-# columns are not the ones estimate_n_excretion reads. The mismatch used to
-# surface as a bare list of missing columns; it now names the right source.
-test_that("get_feed_intake() output is refused with a pointer to the source", {
+# whep#1676: default get_feed_intake output uses the canonical redistribute_feed
+# schema and pipes directly into estimate_n_excretion; the reshaped CBS view
+# (format = "cbs") is still refused with a pointer to the right source.
+test_that("get_feed_intake() default schema pipes directly into estimate_n_excretion()", {
   feed <- whep::get_feed_intake(example = TRUE)
+  out <- whep::estimate_n_excretion(feed)
+
+  expect_s3_class(out, "tbl_df")
+  expect_gt(nrow(out), 0L)
+  expect_true(all(out$n_intake > 0))
+  expect_true(all(out$n_excretion > 0))
+  expect_true(all(out$c_excretion > 0))
+  expect_true(all(out$vs_excretion > 0))
+})
+
+test_that("get_feed_intake(format = 'cbs') is refused with a pointer to the source", {
+  feed <- whep::get_feed_intake(example = TRUE, format = "cbs")
   cnd <- expect_error(
     whep::estimate_n_excretion(feed),
     class = "whep_error_schema_violation"
   )
   expect_match(conditionMessage(cnd), "redistribute_feed")
+  expect_match(conditionMessage(cnd), "get_feed_intake")
 })
 
 test_that("an intake with a missing column aborts with the schema class", {
@@ -378,4 +391,149 @@ test_that("the digestibility table covers every species x feed quality once", {
     dplyr::inner_join(over, by = c("livestock_category", "feed_quality"))
   expect_equal(nrow(landed), nrow(over))
   expect_equal(landed$digestibility.x, landed$digestibility.y)
+})
+
+# Policy 11 (#1674): native (polity_code, year) execution & parity ----------
+
+test_that("estimate_n_excretion executes natively on (polity_code, year) with zero area_code", {
+  pol_intake <- tibble::tribble(
+    ~year, ~polity_code,     ~sub_territory, ~livestock_category,
+    ~item_cbs_code, ~feed_quality,  ~intake_dm_t,
+    2020L, "ESP-1800-2025",  NA_character_,  "Cattle_milk",
+    2513L,          "high_quality", 100,
+    2020L, "ESP-1800-2025",  NA_character_,  "Cattle_milk",
+    NA_integer_,    "grass",        500,
+    1980L, "F228-1945-1991", NA_character_,  "Pigs",
+    2514L,          "high_quality", 50
+  )
+  terr_intake <- dplyr::rename(pol_intake, territory = "polity_code")
+  rep_intake <- dplyr::rename(pol_intake, reporting_polity_code = "polity_code")
+
+  res_pol <- whep::estimate_n_excretion(pol_intake)
+  res_terr <- whep::estimate_n_excretion(terr_intake)
+  res_rep <- whep::estimate_n_excretion(rep_intake)
+
+  expect_false("area_code" %in% names(res_pol))
+  expect_equal(res_pol, res_terr)
+  expect_equal(res_pol, res_rep)
+  expect_setequal(res_pol$territory, c("ESP-1800-2025", "F228-1945-1991"))
+  expect_true(all(
+    res_pol$n_excretion > 0 & res_pol$n_excretion < res_pol$n_intake
+  ))
+  expect_equal(res_pol$c_excretion, res_pol$vs_excretion * 0.47)
+
+  # Pipes directly into split_manure_management() conserving N, C, and VS.
+  split <- whep::split_manure_management(res_pol)
+  expect_equal(sum(split$n_stream), sum(res_pol$n_excretion))
+  expect_equal(sum(split$c_stream), sum(res_pol$c_excretion))
+  expect_equal(sum(split$vs_stream), sum(res_pol$vs_excretion))
+})
+
+test_that("intake_minus_product_n joins natively on (polity_code, year)", {
+  pol_intake <- tibble::tribble(
+    ~year, ~polity_code,    ~sub_territory, ~livestock_category,
+    ~item_cbs_code, ~feed_quality,  ~intake_dm_t,
+    2020L, "ESP-1800-2025", NA_character_,  "Cattle_milk",
+    2513L,          "high_quality", 100,
+    2020L, "ESP-1800-2025", NA_character_,  "Cattle_milk",
+    NA_integer_,    "grass",        500
+  )
+  pol_prod <- tibble::tribble(
+    ~year, ~polity_code,    ~sub_territory, ~livestock_category, ~product_n,
+    2020L, "ESP-1800-2025", NA_character_,  "Cattle_milk",       5
+  )
+  terr_prod <- dplyr::rename(pol_prod, territory = "polity_code")
+
+  res_pol <- whep::estimate_n_excretion(
+    pol_intake,
+    options = list(method = "intake_minus_product_n", product_n = pol_prod)
+  )
+  res_terr <- whep::estimate_n_excretion(
+    pol_intake,
+    options = list(method = "intake_minus_product_n", product_n = terr_prod)
+  )
+
+  expect_false("area_code" %in% names(res_pol))
+  expect_equal(res_pol, res_terr)
+  expect_equal(res_pol$n_excretion, res_pol$n_intake - 5)
+})
+
+test_that("estimate_n_excretion handles empty and invalid polity_code inputs cleanly", {
+  empty_pol <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    sub_territory = character(),
+    livestock_category = character(),
+    item_cbs_code = integer(),
+    feed_quality = character(),
+    intake_dm_t = numeric()
+  )
+  res_empty <- whep::estimate_n_excretion(empty_pol)
+  expect_equal(nrow(res_empty), 0L)
+  expect_false("area_code" %in% names(res_empty))
+  expect_true("territory" %in% names(res_empty))
+
+  bad_pol <- tibble::tibble(
+    year = 2020L,
+    polity_code = "",
+    sub_territory = NA_character_,
+    livestock_category = "Cattle_milk",
+    item_cbs_code = 2513L,
+    feed_quality = "high_quality",
+    intake_dm_t = 100
+  )
+  expect_error(
+    whep::estimate_n_excretion(bad_pol),
+    class = "whep_invalid_polity_key"
+  )
+})
+
+# whep#1034: absent-input guards ----------------------------------------------
+
+test_that("intake_minus_product_n refuses product_n that joins nothing", {
+  # Key mismatch: product_n uses a numeric territory code while intake uses a
+  # polity code. Unguarded, coalesce(product_n, 0) turns all retained N into 0
+  # while every row still carries method_n_excretion == "intake_minus_product_n"
+  # and 0 <= n_excretion <= n_intake holds identically.
+  intake <- tibble::tribble(
+    ~year, ~polity_code,    ~sub_territory, ~livestock_category, ~item_cbs_code, ~feed_quality,  ~intake_dm_t,
+    2020L, "ESP-1800-2025", NA_character_,  "Cattle_milk",       2513L,          "high_quality", 100,
+    2020L, "ESP-1800-2025", NA_character_,  "Pigs",              2514L,          "high_quality", 50
+  )
+  mismatched_prod <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~livestock_category, ~product_n,
+    2020L, "203",      NA_character_,  "Cattle_milk",       5
+  )
+  opts <- list(method = "intake_minus_product_n", product_n = mismatched_prod)
+  unguarded <- testthat::with_mocked_bindings(
+    whep::estimate_n_excretion(intake, options = opts),
+    check_inputs_supplied = function(data, ...) invisible(data)
+  )
+  expect_supplied_guard(
+    identity = all(unguarded$n_excretion == unguarded$n_intake) &&
+      all(
+        unguarded$n_excretion >= 0 & unguarded$n_excretion <= unguarded$n_intake
+      ) &&
+      all(unguarded$method_n_excretion == "intake_minus_product_n"),
+    guard = whep::estimate_n_excretion(intake, options = opts)
+  )
+
+  # All-zero product_n is likewise vacuous under intake_minus_product_n.
+  zero_prod <- tibble::tribble(
+    ~year, ~polity_code,    ~sub_territory, ~livestock_category, ~product_n,
+    2020L, "ESP-1800-2025", NA_character_,  "Cattle_milk",       0
+  )
+  cnd <- expect_error(
+    whep::estimate_n_excretion(
+      intake,
+      options = list(method = "intake_minus_product_n", product_n = zero_prod)
+    ),
+    class = "whep_absent_input"
+  )
+  expect_identical(cnd$absent, "product_n")
+
+  # Empty intake still returns 0 rows cleanly without false-positive aborts.
+  empty_intake <- intake[0L, ]
+  res_empty <- whep::estimate_n_excretion(empty_intake, options = opts)
+  expect_equal(nrow(res_empty), 0L)
 })

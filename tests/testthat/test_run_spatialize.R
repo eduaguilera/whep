@@ -366,7 +366,10 @@ testthat::test_that("run_spatialize(components = 'livestock') writes only livest
     # polycell support pin. What this test asserts is which OUTPUTS a
     # components selection writes, so it pins the crosswalk rather than
     # depending on one being published.
-    overrides = list(country_grid = "centroid"),
+    overrides = list(
+      geographic_key = "reporting_area",
+      country_grid = "centroid"
+    ),
     paths = list(
       input_dir = tmp_in,
       out_dir = tmp_out,
@@ -594,7 +597,10 @@ testthat::test_that("country_grid is a recognised override and is recorded", {
     preset = "whep",
     years = 2000L,
     components = "livestock",
-    overrides = list(country_grid = "fraction"),
+    overrides = list(
+      geographic_key = "reporting_area",
+      country_grid = "fraction"
+    ),
     paths = list(input_dir = tmp_in, out_dir = tmp_out)
   )
 
@@ -753,7 +759,11 @@ testthat::test_that("grid_vintage is recorded in metadata and in the rows", {
     preset = "whep",
     years = 2000L,
     components = "livestock",
-    overrides = list(country_grid = "fraction", grid_vintage = "year_aware"),
+    overrides = list(
+      geographic_key = "reporting_area",
+      country_grid = "fraction",
+      grid_vintage = "year_aware"
+    ),
     paths = list(input_dir = tmp_in, out_dir = tmp_out)
   )
 
@@ -781,7 +791,11 @@ testthat::test_that("run_spatialize refuses an unknown grid_vintage", {
       preset = "whep",
       years = 2000L,
       components = "livestock",
-      overrides = list(country_grid = "centroid", grid_vintage = "2015"),
+      overrides = list(
+        geographic_key = "reporting_area",
+        country_grid = "centroid",
+        grid_vintage = "2015"
+      ),
       paths = list(input_dir = tmp_in, out_dir = withr::local_tempdir())
     ),
     class = "rlang_error"
@@ -800,7 +814,10 @@ testthat::test_that("both crop outputs carry method_grid_vintage", {
     preset = "lpjml",
     years = 2000L,
     components = "landuse",
-    overrides = list(country_grid = "centroid"),
+    overrides = list(
+      geographic_key = "reporting_area",
+      country_grid = "centroid"
+    ),
     paths = list(input_dir = tmp_in, out_dir = tmp_out)
   )
 
@@ -1010,6 +1027,7 @@ testthat::test_that("a depth run allocates on admin shares, not the pattern", {
     years = 2000L,
     components = "landuse",
     overrides = list(
+      geographic_key = "reporting_area",
       level = 1L,
       output_level = 1L,
       granted_containers = 110L
@@ -1054,7 +1072,11 @@ testthat::test_that("a depth run records what actually constrained it", {
     preset = "lpjml",
     years = 2000L,
     components = "landuse",
-    overrides = list(level = 1L, granted_containers = 110L),
+    overrides = list(
+      geographic_key = "reporting_area",
+      level = 1L,
+      granted_containers = 110L
+    ),
     paths = list(input_dir = tmp_in, out_dir = tmp_out)
   )))
 
@@ -1105,7 +1127,10 @@ testthat::test_that("a level-0 run says it had no admin constraint", {
     preset = "lpjml",
     years = 2000L,
     components = "landuse",
-    overrides = list(country_grid = "centroid"),
+    overrides = list(
+      geographic_key = "reporting_area",
+      country_grid = "centroid"
+    ),
     paths = list(input_dir = tmp_in, out_dir = tmp_out)
   )))
   meta <- yaml::read_yaml(file.path(tmp_out, "run_metadata.yaml"))
@@ -1118,13 +1143,19 @@ testthat::test_that("a level-0 run says it had no admin constraint", {
 
 testthat::test_that("a depth needs containers, and level 0 refuses them", {
   testthat::expect_error(
-    whep::run_spatialize(preset = "lpjml", overrides = list(level = 1L)),
+    whep::run_spatialize(
+      preset = "lpjml",
+      overrides = list(geographic_key = "reporting_area", level = 1L)
+    ),
     "grants a depth to no container"
   )
   testthat::expect_error(
     whep::run_spatialize(
       preset = "lpjml",
-      overrides = list(granted_containers = 110L)
+      overrides = list(
+        geographic_key = "reporting_area",
+        granted_containers = 110L
+      )
     ),
     "level = 0"
   )
@@ -1152,7 +1183,11 @@ testthat::test_that("an unregistered admin-shares pin aborts a depth run", {
       preset = "lpjml",
       years = 2000L,
       components = "landuse",
-      overrides = list(level = 1L, granted_containers = 110L),
+      overrides = list(
+        geographic_key = "reporting_area",
+        level = 1L,
+        granted_containers = 110L
+      ),
       paths = list(input_dir = tmp_in, out_dir = tmp_out)
     ))),
     class = "whep_run_no_admin_shares"
@@ -1283,4 +1318,43 @@ testthat::test_that("a vacuous tier-A identity is said out loud", {
   reported <- .rs_depth_shares() |>
     dplyr::mutate(share = c(0.25, 0.75), treatment = "observed")
   testthat::expect_silent(fn(gate(reported)))
+})
+
+testthat::test_that("admin gate share helpers work natively on pure polity_code", {
+  gate <- getFromNamespace(".admin_gate_shares", "whep")
+  check_key <- getFromNamespace(".admin_check_gate_key", "whep")
+  legacy <- dplyr::mutate(.rs_depth_shares(), treatment = "observed")
+  native <- legacy |>
+    dplyr::mutate(
+      polity_code = "JPN-1952-2025",
+      level_polity_code = c("JPN-23-1871-2025", "JPN-21-1871-2025")
+    ) |>
+    dplyr::select(-"area_code")
+
+  out_legacy <- gate(legacy)
+  out_native <- gate(native)
+  testthat::expect_false("area_code" %in% names(out_native))
+  testthat::expect_equal(out_native$share, out_legacy$share)
+  testthat::expect_identical(out_native$share_basis, out_legacy$share_basis)
+  testthat::expect_silent(check_key(out_native))
+  testthat::expect_error(
+    check_key(dplyr::bind_rows(out_native, out_native[1, ])),
+    "repeat"
+  )
+})
+
+testthat::test_that(".read_polycell_country_grid succeeds on polity-only polycell_support (whep#1811)", {
+  poly_support <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~start_year, ~end_year, ~cell_area_ha, ~land_area_ha,
+    0.25, 40.25, "ESP-1800-2025", 1800L,       2025L,     3000,          2400
+  )
+  testthat::local_mocked_bindings(
+    read_polycell_support = function(...) poly_support,
+    .package = "whep"
+  )
+  grid <- suppressMessages(whep:::.read_polycell_country_grid())
+  testthat::expect_true("polity_code" %in% names(grid))
+  testthat::expect_false("area_code" %in% names(grid))
+  testthat::expect_identical(grid$polity_code, "ESP-1800-2025")
+  testthat::expect_equal(grid$cell_area_frac, 1, tolerance = 1e-12)
 })

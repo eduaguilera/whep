@@ -12,7 +12,9 @@ read_level_country_grid(
   grid_vintage = c("year_aware", "snapshot_2015"),
   containers = NULL,
   double_claim = c("co_presence", "measured"),
-  geographic_key = c("reporting_area", "polity")
+  geographic_key = c("polity", "reporting_area"),
+  active_polities = NULL,
+  border_overlap = c("dilute", "cap_national")
 )
 }
 \arguments{
@@ -49,15 +51,31 @@ depth. \code{NULL} (default) reads every admitted edge. Only read at
 \code{"co_presence"} (default) or \code{"measured"}. See \emph{Which double claims are
 refused}. Only read at \code{level >= 1L}.}
 
-\item{geographic_key}{Geographic identity for the level-0 year-aware read.
-\code{"polity"} retains each supplied \code{polity_code}, including territories
-without a FAOSTAT code. It neither folds source codes nor assigns land
-to modern owners. \code{"reporting_area"} retains the legacy interface for
-consumers not yet migrated. Polity mode requires explicit validity
-intervals and a partition without duplicate or measured excess claims.
-It cannot establish absence of geometric overlap from area totals alone;
-validate the source partition before supplying it. Use its result with
-polity-keyed inputs to \code{\link[=build_gridded_landuse]{build_gridded_landuse()}}.}
+\item{geographic_key}{Geographic identity for the level-0 year-aware read:
+\code{"polity"} (default) or \code{"reporting_area"}. \code{"polity"} retains each
+supplied \code{polity_code}, including territories without a FAOSTAT code. It
+neither folds source codes nor assigns land to modern owners.
+\code{"reporting_area"} retains the legacy area-code interface for consumers
+not yet migrated and for containment-depth (\code{level >= 1L}) or
+\code{"snapshot_2015"} reads. Polity mode requires explicit validity intervals
+and a partition without duplicate or measured excess claims. It cannot
+establish absence of geometric overlap from area totals alone; validate
+the source partition before supplying it. Use its result with polity-keyed
+inputs to \code{\link[=build_gridded_landuse]{build_gridded_landuse()}}.}
+
+\item{active_polities}{Optional character vector of \code{polity_code}s active in
+the calling run or dataset. When supplied, \code{support} is filtered to those
+polities before computing \code{cell_land_ha = sum(land_area_ha)} so unused
+overlapping polities (for example \code{F77}/\code{F78} beside \code{DEU-1949-1990}) do
+not halve active polities' cell shares, and the active set is checked
+against \link{polity_containment} (transitive closure) so simultaneous
+container and descendant rows abort with class
+\code{whep_error_containment_overlap}. \code{NULL} (default) keeps the full support.}
+
+\item{border_overlap}{How a depth read handles border cells where composed
+province and national outlines together claim more territory than
+\code{cell_area_ha}, one of \code{"dilute"} (default) or \code{"cap_national"}. See
+\emph{Border-cell overlap at a granted depth}. Only read at \code{level >= 1L}.}
 }
 \value{
 With \code{geographic_key = "polity"}, a \code{tibble} with \code{polity_code},
@@ -233,6 +251,30 @@ at this depth aborts with class \code{whep_level_container_not_admitted} rather
 than returning a grid that silently lacks it.
 }
 
+\section{Border-cell overlap at a granted depth}{
+
+Composing subnational province outlines with national outlines from the world
+pin introduces small border overlaps where the two boundary sources disagree
+(whep#1343). Measured on \code{polycell_support} (\verb{20261214T143717Z-c5003}) plus
+the 13-country \code{polycell_support_subnational} (\verb{20261223T231734Z-da999}),
+631 of 15,632 province cells exceed \code{cell_area_ha} by more than 0.1\% at 2015
+(1.11 Mha excess, 0.032\% of province land, including 0.68 Mha on
+province-vs-national borders).
+
+\describe{
+\item{\code{"dilute"}}{The default, unchanged from prior releases. Keeps the
+composed support unmodified: border overlap inflates \code{cell_land_ha} and
+slightly dilutes each province's \code{cell_area_frac}, while every cell still
+sums to at most 1.}
+\item{\code{"cap_national"}}{Opt-in reconciliation that caps non-province
+(national) rows in over-full border cells to the remaining cell territory
+\code{max(0, cell_area_ha - province_territory_ha)}, scaling their land,
+water, and ice areas proportionally so provinces keep their un-diluted
+share of the cell and \code{sum(cell_area_frac) <= 1} holds. Unrelated
+interior and non-over-full cells are untouched.}
+}
+}
+
 \examples{
 # Offline: a two-cell support for one Japanese prefecture, with the
 # containment edge that puts it inside Japan. No pin and no network.
@@ -255,29 +297,30 @@ containment <- tibble::tibble(
   end_year = 2025L,
   basis = "prefecture inside JPN-1952-2025 for those years"
 )
+# Default level-0 read: polity-native, year-aware, retaining `polity_code`.
+read_level_country_grid(
+  level = 0L,
+  support = support,
+  grid_vintage = "year_aware"
+)
+
+# Legacy reporting-area interface at containment depth 1.
 read_level_country_grid(
   level = 1L,
   support = support,
-  containment = containment
+  containment = containment,
+  geographic_key = "reporting_area"
 )
 
-# The same read scoped to the containers a run grants a depth. Japan's
-# reporting code is 110, so the edge above is kept and any other
+# The same depth-1 read scoped to the containers a run grants a depth.
+# Japan's reporting code is 110, so the edge above is kept and any other
 # container's is left at level 0.
 read_level_country_grid(
   level = 1L,
   support = support,
   containment = containment,
-  containers = 110L
-)
-
-# The same support read at level 0. The default vintage is year-aware,
-# which takes this support and keeps its validity intervals; the 2015
-# snapshot resolves the support itself and refuses one.
-read_level_country_grid(
-  level = 0L,
-  support = support,
-  grid_vintage = "year_aware"
+  containers = 110L,
+  geographic_key = "reporting_area"
 )
 }
 \seealso{

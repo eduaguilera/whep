@@ -28,7 +28,7 @@
 # and the aggregation is a plain mean, so
 # mean = sum_k(n_k * v_k) / sum_k(n_k) is an identity. Measured agreement with
 # the previous route is 3.952e-14 (worst of the three columns) over a real
-# window, and `test_soil_ph.R` pins it on a fixture that mixes two dominant
+# window, and `test_hwsd_soil.R` pins it on a fixture that mixes two dominant
 # textures inside every cell.
 #
 # DO NOT take the aggregation from `inst/scripts/prepare_spatialize_all.R`.

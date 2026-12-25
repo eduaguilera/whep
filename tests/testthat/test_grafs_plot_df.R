@@ -489,12 +489,12 @@ test_that(".processing_item_shares computes real parent-crop shares from process
   local_mocked_bindings(
     get_processing_coefs = function(years) {
       tibble::tribble(
-        ~area_code, ~item_cbs_code_to_process, ~item_cbs_code_processed, ~value_to_process,
-        203L, 1L, 100L, 75,
-        203L, 2L, 100L, 25,
-        203L, 3L, 200L, 10,
-        # A different country must not leak into Spain's shares.
-        999L, 1L, 100L, 999
+        ~polity_code,    ~item_cbs_code_to_process, ~item_cbs_code_processed, ~value_to_process,
+        "ESP-1800-2025", 1L,                        100L,                     75,
+        "ESP-1800-2025", 2L,                        100L,                     25,
+        "ESP-1800-2025", 3L,                        200L,                     10,
+        # A different polity must not leak into Spain's shares.
+        "FRA-1962-2025", 1L,                        100L,                     999
       )
     },
     add_item_cbs_name = function(table, code_column, name_column) {
@@ -534,12 +534,12 @@ test_that(".processing_item_shares drops excluded output items and unresolved pa
   local_mocked_bindings(
     get_processing_coefs = function(years) {
       tibble::tribble(
-        ~area_code, ~item_cbs_code_to_process, ~item_cbs_code_processed, ~value_to_process,
-        203L, 1L, 100L, 50,
-        203L, 1L, 300L, 50,
+        ~polity_code,    ~item_cbs_code_to_process, ~item_cbs_code_processed, ~value_to_process,
+        "ESP-1800-2025", 1L,                        100L,                     50,
+        "ESP-1800-2025", 1L,                        300L,                     50,
         # code_4 has no Name_biomass in item_lookup below -- must be
         # dropped rather than leaving a Name_biomass = NA row.
-        203L, 4L, 400L, 999
+        "ESP-1800-2025", 4L,                        400L,                     999
       )
     },
     add_item_cbs_name = function(table, code_column, name_column) {
@@ -559,6 +559,49 @@ test_that(".processing_item_shares drops excluded output items and unresolved pa
   expect_false("code_300" %in% out$Item)
   expect_true("code_100" %in% out$Item)
   expect_false("code_400" %in% out$Item)
+})
+
+test_that(".processing_item_shares resolves cached area_code tables via Boundary 1", {
+  item_lookup <- tibble::tribble(
+    ~Item,    ~Name_biomass,
+    "code_1", "CropA",
+    "code_2", "CropB"
+  )
+  stub_name <- function(table, code_column, name_column) {
+    dplyr::mutate(
+      table,
+      "{name_column}" := paste0("code_", .data[[code_column]])
+    )
+  }
+  out_polity <- local({
+    local_mocked_bindings(
+      get_processing_coefs = function(years) {
+        tibble::tribble(
+          ~year, ~polity_code,    ~item_cbs_code_to_process, ~item_cbs_code_processed, ~value_to_process,
+          2000L, "ESP-1800-2025", 1L,                        100L,                     75,
+          2000L, "ESP-1800-2025", 2L,                        100L,                     25,
+          2000L, "FRA-1962-2025", 1L,                        100L,                     999
+        )
+      },
+      add_item_cbs_name = stub_name
+    )
+    .processing_item_shares(item_lookup, exclude_items = character())
+  })
+  out_cached <- local({
+    local_mocked_bindings(
+      get_processing_coefs = function(years) {
+        tibble::tribble(
+          ~year, ~area_code, ~item_cbs_code_to_process, ~item_cbs_code_processed, ~value_to_process,
+          2000L, 203L,       1L,                        100L,                     75,
+          2000L, 203L,       2L,                        100L,                     25,
+          2000L, 68L,        1L,                        100L,                     999
+        )
+      },
+      add_item_cbs_name = stub_name
+    )
+    .processing_item_shares(item_lookup, exclude_items = character())
+  })
+  expect_identical(out_polity, out_cached)
 })
 
 
@@ -1475,11 +1518,12 @@ test_that("GRAFS support joins resolve province aliases to period-valid codes", 
   expect_equal(out$share, 1)
   expect_equal(out$Province_name, "Araba")
   keys <- .grafs_province_keys(tibble::tibble(
-    Province_name = c("Tenerife", "Tenerife"),
-    Year = c(1926, 1927)
+    Province_name = c("Tenerife", "Tenerife", "Tenerife"),
+    Year = c(1859, 1926, 1927)
   ))
   expect_true(is.na(keys$reporting_polity_code[1]))
   expect_identical(keys$reporting_polity_code[2], "ESP-38-1927-2025")
+  expect_identical(keys$reporting_polity_code[3], "ESP-38-1927-2025")
 })
 
 test_that("GRAFS rejects duplicate territorial support and invalid years", {

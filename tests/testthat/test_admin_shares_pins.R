@@ -5,9 +5,6 @@
 # `whep_inputs` whether an alias is registered at all, and only then reads
 # it. Stubbing only the reader would make every family report as absent,
 # since the five aliases are registered by a later, deliberate step.
-#
-# The package's NAMESPACE is not regenerated in this wave, so the exported
-# loader is reached as `whep:::read_admin_family()` rather than `whep::`.
 
 # The reader contract these pins share with `read_admin_stats_nass()`,
 # written out rather than derived from the code under test.
@@ -107,7 +104,7 @@ local_admin_board <- function(
 
 test_that("every shipped family loads and nothing is reported absent", {
   local_admin_board()
-  families <- whep:::read_admin_family()
+  families <- whep::read_admin_family()
 
   expect_named(
     families,
@@ -122,7 +119,7 @@ test_that("an omitted family is named while the others still load", {
   pins[["admin-stats-spain-provinces"]] <- NULL
   local_admin_board(pins)
 
-  families <- whep:::read_admin_family()
+  families <- whep::read_admin_family()
 
   expect_equal(families$not_shipped, "admin-stats-spain-provinces")
   expect_false("admin-stats-spain-provinces" %in% names(families))
@@ -137,7 +134,7 @@ test_that("a registered family whose pin is empty is reported absent", {
   pins[["admin-stats-australia"]] <- pins[["admin-stats-australia"]][0, ]
   local_admin_board(pins)
 
-  families <- whep:::read_admin_family()
+  families <- whep::read_admin_family()
 
   expect_equal(families$not_shipped, "admin-stats-australia")
 })
@@ -154,7 +151,7 @@ test_that("an unregistered alias is reported without reading the board", {
     .package = "whep"
   )
 
-  families <- whep:::read_admin_family()
+  families <- whep::read_admin_family()
 
   expect_equal(families$not_shipped, whep:::.admin_family_aliases())
   expect_named(families, "not_shipped")
@@ -169,28 +166,28 @@ test_that("a board failure propagates instead of reading as an embargo", {
     .package = "whep"
   )
 
-  expect_error(whep:::read_admin_family(), "board is unreachable")
+  expect_error(whep::read_admin_family(), "board is unreachable")
 })
 
 test_that("an unknown alias aborts and names the known families", {
   local_admin_board()
 
   expect_error(
-    whep:::read_admin_family("admin-stats-jrc"),
+    whep::read_admin_family("admin-stats-jrc"),
     "unknown admin-statistics famil"
   )
   expect_error(
-    whep:::read_admin_family(c("admin-stats-japan", "admin-stats-peru")),
+    whep::read_admin_family(c("admin-stats-japan", "admin-stats-peru")),
     "admin-stats-peru"
   )
-  expect_error(whep:::read_admin_family(character(0)), "character vector")
-  expect_error(whep:::read_admin_family(1L), "character vector")
+  expect_error(whep::read_admin_family(character(0)), "character vector")
+  expect_error(whep::read_admin_family(1L), "character vector")
 })
 
 test_that("only the requested families are read", {
   local_admin_board()
 
-  families <- whep:::read_admin_family(
+  families <- whep::read_admin_family(
     c("admin-stats-japan", "admin-stats-japan")
   )
 
@@ -200,7 +197,7 @@ test_that("only the requested families are read", {
 
 test_that("every family keeps the shared reader contract", {
   local_admin_board()
-  families <- whep:::read_admin_family()
+  families <- whep::read_admin_family()
 
   value_families <- setdiff(
     whep:::.admin_family_aliases(),
@@ -221,12 +218,12 @@ test_that("a pin missing a contract column aborts naming it", {
   pins[["admin-stats-japan"]]$grain <- NULL
   local_admin_board(pins)
 
-  expect_error(whep:::read_admin_family("admin-stats-japan"), "grain")
+  expect_error(whep::read_admin_family("admin-stats-japan"), "grain")
 })
 
 test_that("the LatAm family ships shares and no source values", {
   local_admin_board()
-  latam <- whep:::read_admin_family("admin-stats-latam")[[
+  latam <- whep::read_admin_family("admin-stats-latam")[[
     "admin-stats-latam"
   ]]
 
@@ -247,7 +244,7 @@ test_that("a LatAm pin carrying source values aborts", {
   local_admin_board(pins)
 
   expect_error(
-    whep:::read_admin_family("admin-stats-latam"),
+    whep::read_admin_family("admin-stats-latam"),
     "derived shares only"
   )
 })
@@ -257,7 +254,7 @@ test_that("a LatAm pin without its share column aborts", {
   pins[["admin-stats-latam"]]$share <- NULL
   local_admin_board(pins)
 
-  expect_error(whep:::read_admin_family("admin-stats-latam"), "share")
+  expect_error(whep::read_admin_family("admin-stats-latam"), "share")
 })
 
 test_that("the documented composition needs the documented rename", {
@@ -265,24 +262,24 @@ test_that("the documented composition needs the documented rename", {
   # get polities, and the two ends key the identifier column under
   # different names. The rename is now stated at both ends; this pins the
   # asymmetry itself, so renaming either column re-opens the question.
-  shares <- whep:::read_admin_shares(example = TRUE)$shares
+  shares <- whep::read_admin_shares(example = TRUE)$shares
 
   expect_true("source_native_id" %in% names(shares))
   expect_false("source_native_unit_id" %in% names(shares))
   expect_error(
-    whep:::resolve_admin_units(shares, "whep-lab-japan"),
+    whep::resolve_admin_units(shares, "whep-lab-japan"),
     "source_native_unit_id"
   )
 
   renamed <- dplyr::rename(shares, source_native_unit_id = source_native_id)
   expect_s3_class(
-    whep:::resolve_admin_units(renamed, "whep-lab-japan")$rows,
+    whep::resolve_admin_units(renamed, "whep-lab-japan")$rows,
     "tbl_df"
   )
 })
 
 test_that("the example is the documented shape and needs no board", {
-  example <- whep:::read_admin_family(example = TRUE)
+  example <- whep::read_admin_family(example = TRUE)
 
   expect_named(
     example,
@@ -374,10 +371,10 @@ local_admin_shares_board <- function(
 
 test_that("the assembled pin loads with its contract columns", {
   local_admin_shares_board()
-  out <- whep:::read_admin_shares()
+  out <- whep::read_admin_shares()
 
   expect_named(out, c("shares", "excluded", "not_shipped"))
-  expect_named(out$shares, names(whep:::admin_shares_prototype()))
+  expect_named(out$shares, names(whep::admin_shares_prototype()))
   expect_equal(nrow(out$shares), 4L)
   expect_equal(out$not_shipped, character(0))
 })
@@ -391,14 +388,14 @@ test_that("the pin carries no resolved polity code", {
   local_admin_shares_board(rows)
 
   expect_error(
-    whep:::read_admin_shares(),
+    whep::read_admin_shares(),
     class = "whep_error_admin_pin_resolved"
   )
 })
 
 test_that("a shares-only family survives the read", {
   local_admin_shares_board()
-  out <- whep:::read_admin_shares()
+  out <- whep::read_admin_shares()
 
   latam <- dplyr::filter(out$shares, source == "admin-stats-latam")
   expect_equal(nrow(latam), 2L)
@@ -412,7 +409,7 @@ test_that("a pin row with neither measurement is refused", {
   local_admin_shares_board(rows)
 
   expect_error(
-    whep:::read_admin_shares(),
+    whep::read_admin_shares(),
     class = "whep_error_admin_no_measure"
   )
 })
@@ -425,7 +422,7 @@ test_that("a duplicated source-native key is refused", {
   local_admin_shares_board(rows)
 
   err <- expect_error(
-    whep:::read_admin_shares(),
+    whep::read_admin_shares(),
     class = "whep_error_schema_violation"
   )
   expect_match(conditionMessage(err), "duplicate")
@@ -433,7 +430,7 @@ test_that("a duplicated source-native key is refused", {
 
 test_that("families absent from the pin are named, not left to be noticed", {
   local_admin_shares_board()
-  excluded <- whep:::read_admin_shares()$excluded
+  excluded <- whep::read_admin_shares()$excluded
 
   expect_named(excluded, c("source", "reason", "detail"))
   expect_setequal(
@@ -464,7 +461,7 @@ test_that("an unregistered pin is reported, and the board is not read", {
     .package = "whep"
   )
 
-  out <- whep:::read_admin_shares()
+  out <- whep::read_admin_shares()
 
   expect_equal(nrow(out$shares), 0L)
   expect_equal(out$not_shipped, "admin-shares")
@@ -478,9 +475,9 @@ test_that("an unregistered pin is reported, and the board is not read", {
 test_that("a registered alias that reads nothing is also pin_not_read", {
   # The live shape of the same state: the alias is on the board, the read
   # comes back empty. `not_shipped` and `excluded` have to agree.
-  local_admin_shares_board(rows = whep:::admin_shares_prototype())
+  local_admin_shares_board(rows = whep::admin_shares_prototype())
 
-  out <- whep:::read_admin_shares()
+  out <- whep::read_admin_shares()
 
   expect_equal(out$not_shipped, "admin-shares")
   expect_equal(unique(out$excluded$reason), "pin_not_read")
@@ -491,7 +488,7 @@ test_that("a pin that was read reports the families it dropped", {
   # about filtering, and `pin_not_read` must not appear.
   local_admin_shares_board()
 
-  out <- whep:::read_admin_shares()
+  out <- whep::read_admin_shares()
 
   expect_equal(out$not_shipped, character(0))
   expect_false("pin_not_read" %in% out$excluded$reason)
@@ -506,14 +503,14 @@ test_that("a board failure propagates instead of reading as an absence", {
     .package = "whep"
   )
 
-  expect_error(whep:::read_admin_shares(), "board is unreachable")
+  expect_error(whep::read_admin_shares(), "board is unreachable")
 })
 
 test_that("the example is the documented shape and needs no board", {
-  example <- whep:::read_admin_shares(example = TRUE)
+  example <- whep::read_admin_shares(example = TRUE)
 
   expect_named(example, c("shares", "excluded", "not_shipped"))
-  expect_named(example$shares, names(whep:::admin_shares_prototype()))
+  expect_named(example$shares, names(whep::admin_shares_prototype()))
   expect_true(any(is.na(example$shares$value)))
   expect_true(all(is.na(example$shares$level_polity_code)))
   expect_named(example$excluded, c("source", "reason", "detail"))
@@ -541,7 +538,7 @@ test_that("the assembled pin refuses the withheld source values", {
   local_admin_shares_board(admin_shares_pin_with_values())
 
   err <- expect_error(
-    whep:::read_admin_shares(),
+    whep::read_admin_shares(),
     class = "whep_error_admin_pin_consent_value"
   )
   expect_match(conditionMessage(err), "admin-stats-latam")
@@ -552,7 +549,7 @@ test_that("the same pin without those values is accepted", {
   # The other direction of the rule: a shares-only source is a first-class
   # state, not a tolerated one, so the value-free pin must still load.
   local_admin_shares_board()
-  out <- whep:::read_admin_shares()
+  out <- whep::read_admin_shares()
 
   latam <- dplyr::filter(out$shares, source == "admin-stats-latam")
   expect_equal(nrow(latam), 2L)
@@ -569,7 +566,7 @@ test_that("a declared value family shipping no value is refused", {
   local_admin_shares_board(rows)
 
   err <- expect_error(
-    whep:::read_admin_shares(),
+    whep::read_admin_shares(),
     class = "whep_error_admin_pin_measure"
   )
   expect_match(conditionMessage(err), "admin-stats-japan")
@@ -583,7 +580,7 @@ test_that("a NaN value is refused where the pin is read", {
   local_admin_shares_board(rows)
 
   expect_error(
-    whep:::read_admin_shares(),
+    whep::read_admin_shares(),
     class = "whep_error_admin_nonfinite"
   )
 })
@@ -676,7 +673,7 @@ test_that("a family with no consent row is reported as such", {
   )
   local_admin_shares_board()
 
-  excluded <- whep:::read_admin_shares()$excluded
+  excluded <- whep::read_admin_shares()$excluded
   australia <- excluded[excluded$source == "admin-stats-australia", ]
 
   expect_equal(australia$reason, "no_consent_manifest_row")
@@ -687,7 +684,7 @@ test_that("the excluded report says why a family contributes nothing", {
   # `detail` carried the family's attribution string, which explains the
   # permission the family ships under and nothing about its absence.
   local_admin_shares_board()
-  excluded <- whep:::read_admin_shares()$excluded
+  excluded <- whep::read_admin_shares()$excluded
   france <- excluded[excluded$source == "admin-stats-france-livestock", ]
 
   expect_equal(france$reason, "no_rows_in_pin")
@@ -705,7 +702,7 @@ test_that("a pin missing a measurement column aborts without warnings", {
 
   expect_no_warning(
     expect_error(
-      whep:::read_admin_shares(),
+      whep::read_admin_shares(),
       class = "whep_error_schema_violation"
     )
   )
@@ -877,7 +874,7 @@ test_that("the example's excluded report is the real reporter's", {
   # The fixture transcribed `detail` by hand and so advertised the old
   # contract -- the family's attribution string -- while every test on it
   # passed. It is built from the reporter now, and this pins that.
-  example <- whep:::read_admin_shares(example = TRUE)
+  example <- whep::read_admin_shares(example = TRUE)
 
   expect_equal(
     example$excluded,
@@ -1065,7 +1062,7 @@ test_that("the withheld values do not survive read_admin_shares()", {
   )
 
   expect_error(
-    whep:::read_admin_shares(),
+    whep::read_admin_shares(),
     class = "whep_error_admin_pin_consent_value"
   )
 })
@@ -1297,10 +1294,41 @@ admin_shares_perturbations <- function(label = "admin-stats-latam") {
 test_that("the source registry is one well-formed authority", {
   registry <- whep:::.admin_source_registry()
 
-  expect_named(registry, c("source", "is_family", "measure", "consent"))
+  expect_named(
+    registry,
+    c("source", "is_family", "measure", "consent", "treatment_value")
+  )
   expect_equal(anyDuplicated(registry$source), 0L)
   expect_true(all(registry$measure %in% c("value", "share")))
   expect_true(all(registry$consent %in% c("manifest", "public_licence")))
+  expect_true(all(
+    is.na(registry$treatment_value) |
+      registry$treatment_value %in% c("observed", "reconstructed")
+  ))
+  expect_equal(
+    whep:::.admin_treatment_value_of(c(
+      "admin-stats-japan",
+      "admin-stats-spain-provinces",
+      "admin-stats-australia",
+      "admin-stats-france-livestock",
+      "admin-stats-latam",
+      "USDA_NASS",
+      "IBGE_PAM",
+      "Eurostat_apro_cpshr",
+      "JRC_subnational_crops"
+    )),
+    c(
+      "observed",
+      "observed",
+      "observed",
+      "observed",
+      "reconstructed",
+      "observed",
+      "observed",
+      "observed",
+      "observed"
+    )
+  )
   # A family's identity IS its own source label; a public product names
   # no family at all.
   expect_equal(
@@ -1365,7 +1393,7 @@ test_that("no perturbed spelling survives read_admin_shares()", {
     local_admin_shares_board(admin_shares_relabelled(label, tier = 1L))
 
     expect_error(
-      whep:::read_admin_shares(),
+      whep::read_admin_shares(),
       class = "whep_error_admin_unknown_source"
     )
   })
@@ -1437,7 +1465,7 @@ test_that("a family pin cannot smuggle another family's rows", {
     local_admin_board(pins)
 
     err <- expect_error(
-      whep:::read_admin_family(alias),
+      whep::read_admin_family(alias),
       class = "whep_error_admin_family_source"
     )
     expect_match(conditionMessage(err), "admin-stats-latam")
@@ -1450,7 +1478,7 @@ test_that("a family pin naming an undeclared source is refused", {
   local_admin_board(pins)
 
   expect_error(
-    whep:::read_admin_family("admin-stats-japan"),
+    whep::read_admin_family("admin-stats-japan"),
     class = "whep_error_admin_family_source"
   )
 })
@@ -1458,7 +1486,7 @@ test_that("a family pin naming an undeclared source is refused", {
 test_that("a family pin holding its own rows still loads", {
   # The rule must not refuse the ordinary case it exists to protect.
   local_admin_board()
-  families <- whep:::read_admin_family()
+  families <- whep::read_admin_family()
 
   expect_equal(families$not_shipped, character(0))
   expect_equal(nrow(families[["admin-stats-latam"]]), 6L)
@@ -1487,7 +1515,7 @@ test_that("a share column carrying source values is refused", {
   local_admin_board(pins)
 
   err <- expect_error(
-    whep:::read_admin_family("admin-stats-latam"),
+    whep::read_admin_family("admin-stats-latam"),
     class = "whep_error_admin_pin_measure_bounds"
   )
   expect_match(conditionMessage(err), "790001.5", fixed = TRUE)
@@ -1509,7 +1537,7 @@ test_that("an out-of-range or non-finite measurement is refused", {
     local_admin_board(pins)
 
     expect_error(
-      whep:::read_admin_family(alias),
+      whep::read_admin_family(alias),
       class = "whep_error_admin_pin_measure_bounds"
     )
   })
@@ -1523,7 +1551,7 @@ test_that("a non-numeric measure column is refused on the family path", {
   local_admin_board(pins)
 
   expect_error(
-    whep:::read_admin_family("admin-stats-latam"),
+    whep::read_admin_family("admin-stats-latam"),
     class = "whep_error_admin_pin_measure_bounds"
   )
 })
@@ -1536,7 +1564,7 @@ test_that("a missing measurement is not a breach on the family path", {
   local_admin_board(pins)
 
   expect_equal(
-    nrow(whep:::read_admin_family("admin-stats-latam")[["admin-stats-latam"]]),
+    nrow(whep::read_admin_family("admin-stats-latam")[["admin-stats-latam"]]),
     6L
   )
 })
@@ -1729,4 +1757,285 @@ test_that("an injected tier-1 source naming itself still loads", {
   expect_equal(nrow(built$rows), 2L)
   expect_equal(built$rows$value, c(790001.5, 210002.5))
   expect_equal(unique(built$rows$source), "IBGE_PAM")
+  expect_equal(built$rows$treatment_value, c("observed", "observed"))
+})
+
+# --- #1341: truthful treatment_value provenance across assembly paths --------
+
+test_that("read_admin_shares(example = TRUE) carries populated treatment_value", {
+  ex <- whep::read_admin_shares(example = TRUE)$shares
+
+  expect_equal(
+    ex$treatment_value[ex$source == "admin-stats-japan"],
+    c("observed", "observed")
+  )
+  expect_equal(
+    ex$treatment_value[ex$source == "admin-stats-latam"],
+    c("reconstructed", "reconstructed")
+  )
+  expect_equal(
+    ex$treatment_value[ex$source == "admin-stats-france-livestock"],
+    "observed"
+  )
+})
+
+test_that("family assembly stamps observed vs reconstructed without moving values", {
+  env <- admin_pins_script_env("prepare_admin_shares_pin.R")
+  latam <- admin_share_pin()
+  latam$source_native_unit_id <- c(
+    "BOL-A1",
+    "BOL-A2",
+    "BOL-A3",
+    "BOL-A1",
+    "BOL-A2",
+    "BOL-A3"
+  )
+  japan <- admin_placed_family_pin("admin-stats-japan")
+  spain <- admin_value_pin("admin-stats-spain-provinces", grain = "admin2")
+  spain$source_native_unit_id <- c("ESP-U1", "ESP-U2", "ESP-U3")
+  aus <- admin_value_pin("admin-stats-australia")
+  aus$source_native_unit_id <- c("AUS-U1", "AUS-U2", "AUS-U3")
+  fra <- admin_value_pin("admin-stats-france-livestock")
+  fra$source_native_unit_id <- c("FRA-U1", "FRA-U2", "FRA-U3")
+  fra$source_native_item_code <- "960"
+  fra$quantity <- "heads"
+  fra$indicator_used <- NA_character_
+  fra$value_unit <- "heads"
+
+  pins <- list(
+    "admin-stats-japan" = japan,
+    "admin-stats-spain-provinces" = spain,
+    "admin-stats-australia" = aus,
+    "admin-stats-france-livestock" = fra,
+    "admin-stats-latam" = latam
+  )
+  local_admin_board(pins)
+  manifest <- withr::local_tempfile(fileext = ".csv")
+  readr::write_csv(admin_pins_manifest_fixture(), manifest)
+
+  assembled <- env$assemble_admin_shares(manifest_path = manifest)
+  rows <- assembled$rows
+
+  expect_equal(nrow(rows), 18L)
+  expect_no_error(
+    whep:::.admin_shares_check_pin(rows, admin_pins_manifest_fixture())
+  )
+  obs_sources <- c(
+    "admin-stats-japan",
+    "admin-stats-spain-provinces",
+    "admin-stats-australia",
+    "admin-stats-france-livestock"
+  )
+  expect_true(all(
+    rows$treatment_value[rows$source %in% obs_sources] == "observed"
+  ))
+  expect_true(all(
+    rows$treatment_value[rows$source == "admin-stats-latam"] == "reconstructed"
+  ))
+  # Exact numeric invariance on values and shares.
+  expect_equal(
+    rows$value[rows$source == "admin-stats-japan"],
+    c(500, 300, 200)
+  )
+  expect_equal(
+    rows$share[rows$source == "admin-stats-latam"],
+    c(0.5, 0.3, 0.2, 0.25, 0.65, 0.1)
+  )
+  expect_true(all(is.na(rows$value[rows$source == "admin-stats-latam"])))
+  # Report provenance columns reconcile with rows_out.
+  expect_equal(
+    assembled$report$rows_observed +
+      assembled$report$rows_reconstructed +
+      assembled$report$rows_treatment_na,
+    assembled$report$rows_out
+  )
+  expect_equal(
+    assembled$report$rows_reconstructed[
+      assembled$report$alias == "admin-stats-latam"
+    ],
+    6L
+  )
+})
+
+test_that("lane column stamps LatAm per row and still guards observed families", {
+  env <- admin_pins_script_env("prepare_admin_shares_pin.R")
+
+  latam <- admin_share_pin()[1:3, ]
+  latam$source_native_unit_id <- c("BOL-A1", "BOL-A2", "BOL-A3")
+  latam$lane <- c("legacy_balanced", "observational", "unknown_model")
+
+  expect_warning(
+    built_latam <- env$.shares_from_family(latam, "admin-stats-latam", 3L),
+    "unpermitted lane"
+  )
+  expect_equal(nrow(built_latam$rows), 2L)
+  expect_equal(built_latam$counts$dropped_lane, 1L)
+  expect_equal(
+    built_latam$rows$treatment_value,
+    c("reconstructed", "observed")
+  )
+  expect_equal(built_latam$rows$share, c(0.5, 0.3))
+
+  japan <- admin_placed_family_pin("admin-stats-japan")
+  japan$lane <- c("observational", "legacy_balanced", "observational")
+  expect_warning(
+    built_jpn <- env$.shares_from_family(japan, "admin-stats-japan", 2L),
+    "unpermitted lane"
+  )
+  expect_equal(nrow(built_jpn$rows), 2L)
+  expect_equal(built_jpn$counts$dropped_lane, 1L)
+  expect_equal(built_jpn$rows$treatment_value, c("observed", "observed"))
+})
+
+test_that("explicit NA treatment_value is preserved and never defaulted", {
+  env <- admin_pins_script_env("prepare_admin_shares_pin.R")
+  japan <- admin_placed_family_pin("admin-stats-japan")
+  japan$treatment_value <- c("observed", NA_character_, "reconstructed")
+
+  built <- env$.shares_from_family(japan, "admin-stats-japan", 2L)
+
+  expect_equal(
+    built$rows$treatment_value,
+    c("observed", NA_character_, "reconstructed")
+  )
+  expect_equal(built$counts$rows_observed, 1L)
+  expect_equal(built$counts$rows_reconstructed, 1L)
+  expect_equal(built$counts$rows_treatment_na, 1L)
+})
+
+test_that("species summation combines treatment_value conservatively", {
+  env <- admin_pins_script_env("prepare_admin_shares_pin.R")
+  fra <- tibble::tibble(
+    source = "admin-stats-france-livestock",
+    source_native_unit_id = c(
+      "FRA-U1",
+      "FRA-U1",
+      "FRA-U2",
+      "FRA-U2",
+      "FRA-U3",
+      "FRA-U3"
+    ),
+    source_native_unit_name = rep(c("One", "Two", "Three"), each = 2L),
+    source_native_item_code = rep(c("976", "1016"), times = 3L),
+    source_native_item_name = rep(c("Sheep", "Goats"), times = 3L),
+    indicator_used = NA_character_,
+    quantity = "heads",
+    year = 2000L,
+    value = c(100, 50, 200, 25, 300, 10),
+    value_unit = "heads",
+    value_flag = NA_character_,
+    grain = "admin1",
+    nuts_version = NA_character_,
+    source_version = "PI_COMPILATION:MEDITERRANEAN_SUBNATIONAL",
+    recorded_at = "2026-09-03T00:00:00Z",
+    treatment_value = c(
+      "observed",
+      "observed",
+      "observed",
+      "reconstructed",
+      "observed",
+      NA_character_
+    )
+  )
+
+  built <- env$.shares_from_family(fra, "admin-stats-france-livestock", 2L)
+  ordered <- dplyr::arrange(built$rows, .data$source_native_id)
+
+  expect_equal(nrow(ordered), 3L)
+  expect_equal(ordered$species_group, rep("sheep_goats", 3L))
+  expect_equal(ordered$value, c(150, 225, 310))
+  expect_equal(
+    ordered$treatment_value,
+    c("observed", "reconstructed", NA_character_)
+  )
+})
+
+test_that("tier-1 Eurostat and JRC stamp observed vs reconstructed faithfully", {
+  env <- admin_pins_script_env("prepare_admin_shares_pin.R")
+
+  # Eurostat: reader-stamped and flag-derived paths + sum_member combination.
+  euro_in <- tibble::tibble(
+    source = "Eurostat_apro_cpshr",
+    source_native_unit_id = c("FRF2", "EL41", "FRF2", "FRF2"),
+    source_native_unit_name = c(
+      "Champagne-Ardenne",
+      "Voreio Aigaio",
+      "Champagne-Ardenne",
+      "Champagne-Ardenne"
+    ),
+    source_native_item_code = c("C1100", "C1100", "C1220", "C1420"),
+    source_native_item_name = c(
+      "Wheat and spelt",
+      "Wheat and spelt",
+      "Winter cereal mixtures",
+      "Spring cereal mixtures"
+    ),
+    indicator_used = "area_harvested",
+    year = 2020L,
+    value = c(375000, 270, 1000, 500),
+    grain = "admin1",
+    nuts_version = "2024",
+    source_version = "2026-05",
+    recorded_at = "2026-09-03T00:00:00Z",
+    value_flag = c("b", "e", NA_character_, "e")
+  )
+  euro_out <- env$.shares_from_tier1(euro_in, "Eurostat_apro_cpshr")
+  euro_rows <- dplyr::arrange(
+    euro_out$rows,
+    .data$source_native_id,
+    .data$item_prod_code
+  )
+
+  expect_equal(nrow(euro_rows), 3L)
+  expect_equal(
+    euro_rows$treatment_value[euro_rows$source_native_id == "EL41"],
+    "reconstructed"
+  )
+  # FRF2 C1100 (item 15) has flag "b" -> observed; C1220 + C1420 summed
+  # (one observed + one "e") -> reconstructed with exact sum 1500.
+  fr_exact <- euro_rows[
+    euro_rows$source_native_id == "FRF2" & euro_rows$value == 375000,
+  ]
+  fr_sum <- euro_rows[
+    euro_rows$source_native_id == "FRF2" & euro_rows$value == 1500,
+  ]
+  expect_equal(fr_exact$treatment_value, "observed")
+  expect_equal(fr_sum$treatment_value, "reconstructed")
+
+  # JRC calculated flags mark rows as reconstructed.
+  jrc_in <- tibble::tibble(
+    source = "JRC_subnational_crops",
+    source_native_unit_id = c("FRF2", "FRF1", "ES51", "DE11"),
+    source_native_unit_name = NA_character_,
+    source_native_item_code = "Total wheat",
+    source_native_item_name = "Total wheat",
+    indicator_used = "area_harvested",
+    year = 2020L,
+    value = c(400000, 50000, 90000, 80000),
+    grain = "admin1",
+    nuts_version = "2016",
+    source_version = "2025.01",
+    recorded_at = "2026-09-03T00:00:00Z",
+    calculated_value = c(FALSE, TRUE, FALSE, FALSE),
+    calculated_region = c(FALSE, FALSE, TRUE, FALSE),
+    calculated_crop = c(FALSE, FALSE, FALSE, FALSE),
+    value_flag = c(
+      NA_character_,
+      "calculated_value",
+      "calculated_region",
+      "calculated_crop"
+    )
+  )
+  jrc_out <- env$.shares_from_tier1(jrc_in, "JRC_subnational_crops")
+  jrc_rows <- jrc_out$rows
+
+  expect_equal(nrow(jrc_rows), 4L)
+  expect_equal(
+    jrc_rows$treatment_value[match(
+      c("FRF2", "FRF1", "ES51", "DE11"),
+      jrc_rows$source_native_id
+    )],
+    c("observed", "reconstructed", "reconstructed", "reconstructed")
+  )
+  expect_equal(jrc_rows$value, c(400000, 50000, 90000, 80000))
 })

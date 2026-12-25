@@ -54,11 +54,12 @@
     boundary <- .nbx_boundary(critical_kgn_ha)
   }
   boundary$indicator <- indicator
+  metric <- if (identical(indicator, "total_input")) "input" else indicator
   whep::build_n_boundary_exceedance(
-    actual = .nbx_actual(values, indicator),
-    boundary = boundary,
-    indicator = indicator,
-    land_class = "ara",
+    surplus = .nbx_actual(values, indicator),
+    critical = boundary,
+    metric = metric,
+    land_use = "ara",
     impact_scope = "mi",
     allocation_scenario = "yield_gap",
     resolution = resolution,
@@ -282,17 +283,17 @@ testthat::test_that("comparison years must be supplied explicitly", {
 testthat::test_that("unsupported grid modes hard-error before calculation", {
   testthat::expect_error(
     whep::build_n_boundary_exceedance(
-      actual = tibble::tibble(),
-      boundary = tibble::tibble(),
+      surplus = tibble::tibble(),
+      critical = tibble::tibble(),
       allocation_scenario = "no_increase"
     ),
     "no-increase|no_increase|upstream"
   )
   testthat::expect_error(
     whep::build_n_boundary_exceedance(
-      actual = tibble::tibble(),
-      boundary = tibble::tibble(),
-      indicator = "new_fixation"
+      surplus = tibble::tibble(),
+      critical = tibble::tibble(),
+      metric = "new_fixation"
     ),
     "new.fixation|new_fixation|surface"
   )
@@ -322,6 +323,7 @@ testthat::test_that("off-grid coordinates and duplicate boundary keys abort", {
 })
 
 testthat::test_that("build_n_boundary_exceedance example uses the real path", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::build_n_boundary_exceedance(example = TRUE)
   testthat::expect_s3_class(out, "tbl_df")
   pointblank::expect_col_exists(
@@ -347,10 +349,10 @@ testthat::test_that("build_n_boundary_exceedance example uses the real path", {
   boundary$indicator <- "total_input"
   boundary$land_class <- land_class
   whep::build_n_boundary_exceedance(
-    actual = actual,
-    boundary = boundary,
-    indicator = "total_input",
-    land_class = land_class,
+    surplus = actual,
+    critical = boundary,
+    metric = "input",
+    land_use = land_class,
     impact_scope = "mi",
     allocation_scenario = "yield_gap",
     resolution = "grid",
@@ -384,11 +386,12 @@ testthat::test_that("the land class selects which crop rows are compared", {
   actual$item_cbs_code <- c(2501L, NA_integer_)
   boundary <- .nbx_boundary()
   boundary$indicator <- indicator
+  metric <- if (identical(indicator, "total_input")) "input" else indicator
   whep::build_n_boundary_exceedance(
-    actual = actual,
-    boundary = boundary,
-    indicator = indicator,
-    land_class = "ara",
+    surplus = actual,
+    critical = boundary,
+    metric = metric,
+    land_use = "ara",
     impact_scope = "mi",
     allocation_scenario = "yield_gap",
     resolution = "grid",
@@ -1519,12 +1522,12 @@ testthat::test_that("binding labels only the managed rows under the split", {
 
 testthat::test_that("rainfed and irrigated rows are summed before the exceedance", {
   x <- tibble::tribble(
-    ~cell_id, ~source_row, ~source_col, ~lon, ~lat, ~area_code,
+    ~cell_id, ~source_row, ~source_col, ~lon, ~lat, ~polity_code,
     ~item_cbs_code, ~year, ~area_ha, ~actual_n_t, ~water_regime,
-    1L, 1L, 1L, 0.25, 0.25, 1L, 2511L, 2010L, 70, -2, "rainfed",
-    1L, 1L, 1L, 0.25, 0.25, 1L, 2511L, 2010L, 30, 5, "irrigated",
-    2L, 1L, 2L, 0.75, 0.25, 1L, 2511L, 2010L, NA, NA, "rainfed",
-    2L, 1L, 2L, 0.75, 0.25, 1L, 2511L, 2010L, NA, NA, "irrigated"
+    1L, 1L, 1L, 0.25, 0.25, "ARM-1991-2025", 2511L, 2010L, 70, -2, "rainfed",
+    1L, 1L, 1L, 0.25, 0.25, "ARM-1991-2025", 2511L, 2010L, 30, 5, "irrigated",
+    2L, 1L, 2L, 0.75, 0.25, "ARM-1991-2025", 2511L, 2010L, NA, NA, "rainfed",
+    2L, 1L, 2L, 0.75, 0.25, "ARM-1991-2025", 2511L, 2010L, NA, NA, "irrigated"
   )
   out <- whep:::.nbx_collapse_regimes(x)
   testthat::expect_equal(nrow(out), 2L)
@@ -1577,4 +1580,55 @@ testthat::test_that("grassland-split layers must share the critical method", {
     whep:::.nbx_critical_method(tibble::tibble(x = 1), list(), FALSE),
     "archive"
   )
+})
+
+testthat::test_that("build_n_boundary_exceedance drops legacy alias arguments", {
+  fmls <- names(formals(whep::build_n_boundary_exceedance))
+  testthat::expect_false(any(
+    c("actual", "boundary", "indicator", "land_class", "cell_polity") %in% fmls
+  ))
+})
+
+testthat::test_that("build_n_boundary_exceedance runs on pure polity_code with parity", {
+  code_map <- c("1" = "ARM-1991-2025", "2" = "AFG-1919-2025")
+  surplus_area <- .nbx_actual(c(4, 4), year = 2015L)
+  surplus_pol <- surplus_area |>
+    dplyr::mutate(
+      polity_code = unname(code_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::select(-"area_code")
+  testthat::expect_false("area_code" %in% names(surplus_pol))
+
+  for (res in c("cell", "grid", "country")) {
+    out_area <- whep::build_n_boundary_exceedance(
+      surplus = surplus_area,
+      critical = .nbx_boundary(),
+      land_use = "ara",
+      resolution = res,
+      actual_year = 2015L,
+      critical_reference_year = 2010L
+    )
+    out_pol <- whep::build_n_boundary_exceedance(
+      surplus = surplus_pol,
+      critical = .nbx_boundary(),
+      land_use = "ara",
+      resolution = res,
+      actual_year = 2015L,
+      critical_reference_year = 2010L
+    )
+    testthat::expect_false("area_code" %in% names(out_pol))
+    if (res != "cell") {
+      testthat::expect_true("polity_code" %in% names(out_pol))
+      testthat::expect_equal(out_pol$exceedance_n_t, out_area$exceedance_n_t)
+      testthat::expect_equal(
+        out_pol$within_boundary_n_t,
+        out_area$within_boundary_n_t
+      )
+    } else {
+      testthat::expect_equal(
+        out_pol$cell_positive_overshoot_n_t,
+        out_area$cell_positive_overshoot_n_t
+      )
+    }
+  }
 })

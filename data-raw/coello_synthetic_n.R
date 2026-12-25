@@ -35,10 +35,13 @@
 
 pkgload::load_all(".", quiet = TRUE)
 
-coello_dir <- Sys.getenv(
-  "WHEP_COELLO_DIR",
-  file.path(path.expand("~"), "OneDrive", "L_files", "Coello2025")
-)
+coello_dir <- Sys.getenv("WHEP_COELLO_DIR", unset = "")
+if (!nzchar(coello_dir)) {
+  cli::cli_abort(c(
+    "{.envvar WHEP_COELLO_DIR} is not set.",
+    i = "Point {.envvar WHEP_COELLO_DIR} to the folder containing {.file Prediction_corrected.csv}."
+  ))
+}
 csv_file <- file.path(coello_dir, "Prediction_corrected.csv")
 if (!file.exists(csv_file)) {
   cli::cli_abort(c(

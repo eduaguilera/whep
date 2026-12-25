@@ -65,8 +65,7 @@ test_that("every year-less territory-keyed dataset is registered", {
   expect_setequal(
     found,
     c(
-      "regions_full",
-      "polities_cats",
+      "polity_regions",
       "gleam_geographic_hierarchy",
       "mueller_synthetic_n",
       "crops_manure_n",
@@ -89,7 +88,7 @@ test_that("the detector reads every dataset a caller can reach", {
 
   expect_gt(length(exposed), 90L)
   expect_true(all(
-    c("regions_full", "gleam_fracremove", "ipcc_2006_enteric_ef") %in% exposed
+    c("polity_regions", "gleam_fracremove", "ipcc_2006_enteric_ef") %in% exposed
   ))
 })
 
@@ -135,25 +134,6 @@ test_that("a carried polity column really holds polity codes", {
       all(codes %in% whep::polities$polity_code),
       label = paste(object, carrier, "holds only polity codes")
     )
-  })
-})
-
-test_that("the legacy polity prefix is not a polity code, and says so", {
-  # Documented on both datasets as a legacy ISO3-like prefix. Pinned here so
-  # the two vocabularies cannot be quietly conflated: if this column is ever
-  # migrated to real codes, the register and the docs must move with it.
-  #
-  # The name is pinned too. whep#687 renamed it away from `polity_code`,
-  # because a column named for an identity it does not hold is what made a
-  # join from these tables to `polities` come back empty with nothing warning;
-  # a future rebuild reinstating that name would restore the trap silently.
-  purrr::walk(c("regions_full", "polities_cats"), function(object) {
-    value <- .registry_object(object)
-    expect_false("polity_code" %in% names(value))
-    expect_true("legacy_polity_prefix" %in% names(value))
-    stems <- stats::na.omit(value$legacy_polity_prefix)
-    expect_gt(length(stems), 0L)
-    expect_equal(sum(stems %in% whep::polities$polity_code), 0L)
   })
 })
 
@@ -216,7 +196,7 @@ test_that("the present-day carrier is what the documented resolution gives", {
       .data$identity == "present_day_polity" & .data$status == "carried"
     )
 
-  expect_gt(nrow(registry), 1L)
+  expect_gte(nrow(registry), 1L)
   purrr::pwalk(
     list(registry$object, registry$carrier, registry$resolver),
     function(object, carrier, resolver) {

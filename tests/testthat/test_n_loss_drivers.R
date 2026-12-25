@@ -373,10 +373,161 @@ testthat::test_that("an absent precipitation layer aborts though every row class
 
 testthat::test_that("the example returns both tables with the built columns", {
   example <- whep::build_n_loss_drivers(example = TRUE)
-  built <- .nld_build()
+  rows_pol <- .nld_rows() |>
+    dplyr::mutate(polity_code = "DEU-1990-2025") |>
+    dplyr::select(-"area_code")
+  data_pol <- .nld_inputs(2010L)
+  data_pol$regime_areas <- data_pol$regime_areas |>
+    dplyr::mutate(polity_code = "DEU-1990-2025") |>
+    dplyr::select(-"area_code")
+  built <- suppressMessages(whep::build_n_loss_drivers(
+    rows_pol,
+    window = "annual",
+    data = data_pol
+  ))
   testthat::expect_named(example, names(built))
   for (nm in names(built)) {
     testthat::expect_setequal(names(example[[nm]]), names(built[[nm]]))
     testthat::expect_gt(nrow(example[[nm]]), 0L)
   }
+})
+
+testthat::test_that("build_n_loss_drivers runs on pure polity_code with parity", {
+  rows_area <- .nld_rows()
+  rows_pol <- rows_area |>
+    dplyr::mutate(polity_code = "DEU-1990-2025") |>
+    dplyr::select(-"area_code")
+  testthat::expect_false("area_code" %in% names(rows_pol))
+
+  ref <- .nld_build(rows_area)
+  classes_area <- suppressMessages(whep::build_cell_moisture_regime(
+    2010L,
+    window = "annual",
+    data = .nld_inputs(2010L)
+  ))
+  classes_pol <- classes_area |>
+    dplyr::mutate(polity_code = "DEU-1990-2025") |>
+    dplyr::select(-"area_code", -dplyr::any_of("reporting_polity_code"))
+
+  data_pol <- .nld_inputs(2010L)
+  data_pol$moisture_regime <- classes_pol
+  data_pol$regime_areas <- data_pol$regime_areas |>
+    dplyr::mutate(polity_code = "DEU-1990-2025") |>
+    dplyr::select(-"area_code")
+  out_pol <- suppressMessages(whep::build_n_loss_drivers(
+    rows_pol,
+    window = "annual",
+    data = data_pol
+  ))
+
+  for (nm in c("n_balance_drivers", "n_balance_leaching_drivers")) {
+    testthat::expect_true("polity_code" %in% names(out_pol[[nm]]))
+    testthat::expect_false("area_code" %in% names(out_pol[[nm]]))
+    testthat::expect_identical(nrow(out_pol[[nm]]), nrow(ref[[nm]]))
+    testthat::expect_identical(
+      out_pol[[nm]]$moisture_regime,
+      ref[[nm]]$moisture_regime
+    )
+    testthat::expect_identical(
+      out_pol[[nm]]$method_moisture_regime,
+      ref[[nm]]$method_moisture_regime
+    )
+  }
+  testthat::expect_identical(
+    out_pol$n_balance_drivers$climate,
+    ref$n_balance_drivers$climate
+  )
+  testthat::expect_identical(
+    out_pol$n_balance_drivers$irrig_type,
+    ref$n_balance_drivers$irrig_type
+  )
+
+  # Legacy area_code moisture_regime resolves via Boundary-1 .ensure_polity_key.
+  data_mixed <- .nld_inputs(2010L)
+  data_mixed$moisture_regime <- dplyr::select(
+    classes_area,
+    -dplyr::any_of(c("polity_code", "reporting_polity_code"))
+  )
+  out_mixed <- suppressMessages(whep::build_n_loss_drivers(
+    rows_pol,
+    window = "annual",
+    data = data_mixed
+  ))
+  testthat::expect_identical(
+    out_mixed$n_balance_leaching_drivers$moisture_regime,
+    ref$n_balance_leaching_drivers$moisture_regime
+  )
+})
+
+testthat::test_that("dry_climate defaults to MED and opt-in NA leaves dry rows unmapped", {
+  # whep#1533: default maps wet to ATL and dry to MED bit-for-bit; opt-in
+  # dry_climate = "NA" leaves dry rows unmapped so Mediterranean-calibrated
+  # factors are not silently applied to non-Mediterranean dry climates.
+  default <- .nld_build()
+  explicit <- .nld_build(methods = list(dry_climate = "MED"))
+  testthat::expect_identical(default, explicit)
+
+  unmapped <- .nld_build(methods = list(dry_climate = "NA"))
+  testthat::expect_identical(
+    unmapped$n_balance_drivers$moisture_regime,
+    default$n_balance_drivers$moisture_regime
+  )
+  testthat::expect_identical(
+    unmapped$n_balance_drivers$method_moisture_regime,
+    default$n_balance_drivers$method_moisture_regime
+  )
+  testthat::expect_identical(
+    unmapped$n_balance_leaching_drivers,
+    default$n_balance_leaching_drivers
+  )
+
+  drv <- unmapped$n_balance_drivers
+  wet <- drv$moisture_regime == "wet"
+  dry <- drv$moisture_regime == "dry"
+  testthat::expect_true(any(wet) && any(dry))
+
+  # Wet rows stay ATL / from_moisture_regime with identical irrig_type.
+  testthat::expect_identical(drv[wet, ], default$n_balance_drivers[wet, ])
+  # Dry rows leave climate and irrig_type NA and stamp dry_unmapped.
+  testthat::expect_true(all(is.na(drv$climate[dry])))
+  testthat::expect_true(all(is.na(drv$irrig_type[dry])))
+  testthat::expect_true(all(
+    drv$method_climate[dry] == "from_moisture_regime;dry_unmapped"
+  ))
+
+  # Downstream effect: IPCC 2019 wet/dry is unaffected, while ATL/MED methods
+  # abort on the unmapped dry rows rather than extrapolating MED modifiers.
+  sample_rows <- drv |>
+    dplyr::filter(
+      .data$fert_type == "Synthetic",
+      !is.na(.data$item_cbs_code)
+    ) |>
+    dplyr::mutate(n_input_t = 10)
+  ipcc_out <- whep::calculate_soil_n2o(sample_rows, method = "ipcc2019")
+  testthat::expect_false(anyNA(ipcc_out$n2o_direct_n_t))
+  testthat::expect_error(
+    whep::calculate_soil_n2o(sample_rows, method = "aguilera")
+  )
+  testthat::expect_error(
+    whep::calculate_soil_n2o(sample_rows, method = "ipcc2019_atl_med")
+  )
+})
+
+testthat::test_that("dry_climate rejects invalid values", {
+  testthat::expect_identical(
+    whep:::.nld_methods(list())$dry_climate,
+    "MED"
+  )
+  testthat::expect_identical(
+    whep:::.nld_methods(list(dry_climate = "NA"))$dry_climate,
+    "NA"
+  )
+  testthat::expect_error(
+    .nld_build(methods = list(dry_climate = "ATL")),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.nld_methods(list(dry_climate = NA_character_)),
+    class = "rlang_error"
+  )
 })

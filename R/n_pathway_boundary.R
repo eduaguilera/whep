@@ -89,6 +89,11 @@ build_n_pathway_exceedance <- function(
   }
   nh3_source <- rlang::arg_match(nh3_source)
   resolution <- rlang::arg_match(resolution)
+  entered <- .nbc_enter_input(balance)
+  balance <- entered$data
+  if (is.data.frame(data$manure_mgmt_nh3_n_t)) {
+    data$manure_mgmt_nh3_n_t <- .nbc_enter_input(data$manure_mgmt_nh3_n_t)$data
+  }
   .check_columns(balance, .npb_balance_required(), "balance")
   .npb_check_loads(critical_loads)
   balance |>
@@ -98,7 +103,8 @@ build_n_pathway_exceedance <- function(
     .npb_binding() |>
     .npb_stamp(nh3_source) |>
     .npb_resolve(resolution) |>
-    .add_reporting_polity_columns()
+    .nb_exit_polity(entered) |>
+    .balance_polity_tail()
 }
 
 # ---- Private helpers -------------------------------------------------------
@@ -109,7 +115,7 @@ build_n_pathway_exceedance <- function(
   c(
     "lon",
     "lat",
-    "area_code",
+    "polity_code",
     "item_cbs_code",
     "year",
     "area_ha",
@@ -214,7 +220,7 @@ build_n_pathway_exceedance <- function(
              grid, or request {.val soil}."
     ))
   }
-  key <- c("lon", "lat", "area_code", "item_cbs_code", "year")
+  key <- c("lon", "lat", "polity_code", "item_cbs_code", "year")
   .check_columns(
     manure,
     c(key, "manure_mgmt_nh3_n_t"),
@@ -351,7 +357,7 @@ build_n_pathway_exceedance <- function(
   if (resolution == "grid") {
     return(.npb_grid_cols(x))
   }
-  .npb_aggregate(x, c("area_code", "item_cbs_code", "year"))
+  .npb_aggregate(x, c("polity_code", "item_cbs_code", "year"))
 }
 
 # The per-crop grid table Module 4 consumes.
@@ -360,7 +366,7 @@ build_n_pathway_exceedance <- function(
     x,
     "lon",
     "lat",
-    "area_code",
+    "polity_code",
     "item_cbs_code",
     dplyr::any_of("water_regime"),
     "year",

@@ -123,11 +123,8 @@ read_image_gnm_runoff <- function(dir = NULL, verify = TRUE, example = FALSE) {
 }
 
 .resolve_image_gnm_dir <- function(dir = NULL) {
-  resolved <- dir %||% Sys.getenv("WHEP_IMAGE_GNM_DIR")
-  if (.has_path(resolved)) {
-    return(resolved)
-  }
-  .gnm_cached_dir()
+  .resolve_whep_path(dir, "WHEP_IMAGE_GNM_DIR", required = FALSE) %||%
+    .gnm_cached_dir()
 }
 
 .gnm_cache_dir <- function() {

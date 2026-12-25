@@ -14,7 +14,7 @@ read_habitual_cv(years = NULL, data = NULL, dir = NULL)
 \item{dir}{Optional directory holding the bulk zip.}
 }
 \value{
-A tibble with \code{year}, \code{area_code}, \code{cv}.
+A tibble with \code{year}, \code{polity_code}, \code{cv}.
 }
 \description{
 Reads item 21058 from the FAOSTAT Suite of Food Security Indicators bulk

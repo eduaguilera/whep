@@ -1,9 +1,7 @@
-# The reader is exercised through `whep:::` rather than `whep::` because
-# NAMESPACE is not regenerated in this wave, so the new export is not yet
-# registered. Nothing here reaches the network or a WHEP_* path: every
-# read goes through a fixture holding a real SDMX-CSV response, and the
-# two live legs (`.fetch_eurostat()` and `.eurostat_code_exists()`) are
-# stubbed with `local_mocked_bindings()`.
+# Nothing here reaches the network or a WHEP_* path: every read goes
+# through a fixture holding a real SDMX-CSV response, and the two live
+# legs (`.fetch_eurostat()` and `.eurostat_code_exists()`) are stubbed
+# with `local_mocked_bindings()`.
 
 eurostat_fixture <- function(table) {
   test_path("fixtures", paste0("eurostat_", table, ".csv"))
@@ -11,7 +9,7 @@ eurostat_fixture <- function(table) {
 
 read_eurostat_fixture <- function(table, ...) {
   suppressMessages(
-    whep:::read_admin_stats_eurostat(
+    whep::read_admin_stats_eurostat(
       table = table,
       file = eurostat_fixture(table),
       ...
@@ -49,7 +47,8 @@ eurostat_output_columns <- c(
   "nuts_level",
   "nuts_version",
   "source_version",
-  "recorded_at"
+  "recorded_at",
+  "treatment_value"
 )
 
 # ---- Parsing ----------------------------------------------------------
@@ -160,7 +159,7 @@ test_that("a changed unit label aborts instead of rescaling silently", {
 
 test_that("measures with no admin-shares quantity are dropped and counted", {
   msgs <- capture_messages(
-    out <- whep:::read_admin_stats_eurostat(
+    out <- whep::read_admin_stats_eurostat(
       table = "apro_cpshr",
       file = eurostat_fixture("apro_cpshr")
     )
@@ -195,6 +194,45 @@ test_that("a clean observation carries no flag", {
     )
 
   expect_true(is.na(clean$value_flag))
+  expect_equal(clean$treatment_value, "observed")
+})
+
+test_that("treatment_value distinguishes observed, estimated and missing", {
+  out <- read_eurostat_fixture("apro_cpshr")
+
+  estimated <- dplyr::filter(out, value_flag == "e")
+  expect_equal(nrow(estimated), 8L)
+  expect_true(all(estimated$treatment_value == "reconstructed"))
+
+  break_rows <- dplyr::filter(out, value_flag == "b")
+  expect_equal(nrow(break_rows), 2L)
+  expect_true(all(break_rows$treatment_value == "observed"))
+
+  clean <- dplyr::filter(out, is.na(value_flag))
+  expect_gt(nrow(clean), 0L)
+  expect_true(all(clean$treatment_value == "observed"))
+
+  suppressed <- read_eurostat_fixture("apro_mt_ls_r") |>
+    dplyr::filter(is.na(value))
+  expect_gt(nrow(suppressed), 0L)
+  expect_true(all(is.na(suppressed$treatment_value)))
+
+  # Forecast flag ("f") is reconstructed; non-estimated flags stay observed.
+  expect_equal(
+    whep:::.eurostat_treatment_value(
+      c(NA_character_, "b", "p", "e", "f", "be", "C"),
+      c(10, 10, 10, 10, 10, 10, NA_real_)
+    ),
+    c(
+      "observed",
+      "observed",
+      "observed",
+      "reconstructed",
+      "reconstructed",
+      "reconstructed",
+      NA_character_
+    )
+  )
 })
 
 # ---- The 2025 concept break -------------------------------------------
@@ -209,7 +247,7 @@ test_that("pre-2025 crop rows carry no concept break", {
 test_that("2025 crop rows are flagged as a concept break", {
   patched <- patch_eurostat_fixture("apro_cpshr", ",2021,", ",2025,")
   out <- suppressMessages(
-    whep:::read_admin_stats_eurostat(table = "apro_cpshr", file = patched)
+    whep::read_admin_stats_eurostat(table = "apro_cpshr", file = patched)
   )
 
   expect_true(any(out$year == 2025L))
@@ -220,7 +258,7 @@ test_that("2025 crop rows are flagged as a concept break", {
 test_that("the concept break is a crop-table rule only", {
   patched <- patch_eurostat_fixture("apro_mt_ls_r", ",2020,", ",2025,")
   out <- suppressMessages(
-    whep:::read_admin_stats_eurostat(table = "apro_mt_ls_r", file = patched)
+    whep::read_admin_stats_eurostat(table = "apro_mt_ls_r", file = patched)
   )
 
   expect_true(any(out$year == 2025L))
@@ -243,7 +281,7 @@ test_that("the version comes from the label suffix, else the current one", {
 
 test_that("a recoded territory keeps its newest vintage, and says so", {
   msgs <- capture_messages(
-    out <- whep:::read_admin_stats_eurostat(
+    out <- whep::read_admin_stats_eurostat(
       table = "apro_cpnhr_h",
       file = eurostat_fixture("apro_cpnhr_h")
     )
@@ -312,7 +350,7 @@ test_that("a tie at the newest vintage keeps both rows and warns", {
 
   expect_warning(
     out <- suppressMessages(
-      whep:::read_admin_stats_eurostat(
+      whep::read_admin_stats_eurostat(
         table = "apro_cpnhr_h",
         file = patched
       )
@@ -382,7 +420,7 @@ test_that("the national check totals more than the units it contains", {
 
 test_that("aggregates that would double-count members are dropped", {
   msgs <- capture_messages(
-    out <- whep:::read_admin_stats_eurostat(
+    out <- whep::read_admin_stats_eurostat(
       table = "apro_cpshr",
       file = eurostat_fixture("apro_cpshr")
     )
@@ -468,7 +506,7 @@ test_that("a live read checks the code, then fetches with that key", {
   )
 
   out <- suppressMessages(
-    whep:::read_admin_stats_eurostat(
+    whep::read_admin_stats_eurostat(
       table = "apro_cpnhr_h",
       filters = list(items = "C1110", geo = "FRF2", years = 1995:1996)
     )
@@ -484,11 +522,11 @@ test_that("a renamed dataflow aborts naming the tables this reader knows", {
   local_mocked_bindings(.eurostat_code_exists = function(code) FALSE)
 
   expect_error(
-    whep:::read_admin_stats_eurostat(table = "apro_cpshr"),
+    whep::read_admin_stats_eurostat(table = "apro_cpshr"),
     "APRO_CPSHR"
   )
   expect_error(
-    whep:::read_admin_stats_eurostat(table = "apro_cpshr"),
+    whep::read_admin_stats_eurostat(table = "apro_cpshr"),
     "EF_LSK_POULTRY"
   )
 })
@@ -524,7 +562,7 @@ test_that("an unknown table is rejected before anything is fetched", {
   )
 
   expect_error(
-    whep:::read_admin_stats_eurostat(table = "apro_not_a_table"),
+    whep::read_admin_stats_eurostat(table = "apro_not_a_table"),
     "apro_not_a_table"
   )
 })
@@ -561,7 +599,7 @@ test_that("a response without labels aborts rather than guessing versions", {
 
   expect_error(
     suppressMessages(
-      whep:::read_admin_stats_eurostat(
+      whep::read_admin_stats_eurostat(
         table = "apro_cpnhr_h",
         file = path
       )
@@ -580,7 +618,7 @@ test_that("a response with no observations aborts naming the request", {
   readr::write_file(header, path)
 
   expect_error(
-    whep:::read_admin_stats_eurostat(
+    whep::read_admin_stats_eurostat(
       table = "apro_cpnhr_h",
       file = path,
       filters = list(geo = "FR21", years = 2015L)
@@ -599,7 +637,7 @@ test_that("a non-CSV response aborts", {
 # ---- The documented example -------------------------------------------
 
 test_that("read_admin_stats_eurostat(example = TRUE) matches the contract", {
-  out <- whep:::read_admin_stats_eurostat(example = TRUE)
+  out <- whep::read_admin_stats_eurostat(example = TRUE)
 
   expect_s3_class(out, "tbl_df")
   expect_named(out, eurostat_output_columns)

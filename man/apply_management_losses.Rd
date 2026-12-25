@@ -43,7 +43,13 @@ IPCC 2019 management-loss fractions to the collected/housed streams from
 \code{\link[=split_manure_management]{split_manure_management()}}: \code{applied_n = n_stream * (1 - FracLossMS)} where
 \code{FracLossMS = FracGasMS + FracLeachMS + EF3 + FracN2MS}. The grazing
 (pasture/range/paddock) stream is deposited in situ and keeps its full
-nitrogen (its in-situ soil losses belong to the soil stage). Indirect N2O is
+nitrogen (its in-situ soil losses belong to the soil stage under IPCC Vol. 4
+Ch. 11 \verb{3C4}/\verb{3C5}, UNFCCC CRF \verb{3.D}, rather than Ch. 10 \verb{3A2}/\verb{3C6}, CRF
+\verb{3.B.2}). When combining \code{\link[=calculate_livestock_emissions]{calculate_livestock_emissions()}} or
+\code{\link[=calculate_manure_emissions]{calculate_manure_emissions()}} with managed-soil N2O from
+\code{\link[=build_nitrogen_balance]{build_nitrogen_balance()}} / \code{\link[=calculate_soil_n2o]{calculate_soil_n2o()}}, pass
+\code{options = list(pasture_n2o = "exclude")} on the livestock chain so grazing
+N2O is not counted twice (whep#1524). Indirect N2O is
 reported as a labelled sub-flux of the already-removed volatilized and leached
 nitrogen (the same N is not removed twice). Carbon applied to the field is
 \code{c_stream * (1 - c_loss_fraction)}, the stream's carbon less what its
@@ -101,9 +107,9 @@ here.
 
 \examples{
 excretion <- tibble::tribble(
-  ~year, ~territory, ~sub_territory, ~livestock_category,
+  ~year, ~territory,      ~sub_territory, ~livestock_category,
   ~n_excretion, ~c_excretion, ~vs_excretion,
-  2020L, "203", NA, "Cattle_milk", 100, 1900, 60
+  2020L, "ESP-1800-2025", NA, "Cattle_milk", 100, 1900, 60
 )
 apply_management_losses(split_manure_management(excretion))
 }

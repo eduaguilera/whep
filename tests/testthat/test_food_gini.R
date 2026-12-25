@@ -4,13 +4,13 @@
 # Gini of 0; the concentrated year 4/9 (worked below).
 .gini_fixture <- function() {
   tibble::tribble(
-    ~year, ~area_code, ~protein_g_cap_day, ~population,
-    2000L, 10L, 40, 100,
-    2000L, 20L, 40, 100,
-    2000L, 30L, 40, 100,
-    2001L, 10L, 10, 1,
-    2001L, 20L, 20, 1,
-    2001L, 30L, 90, 1
+    ~year, ~polity_code,    ~protein_g_cap_day, ~population,
+    2000L, "AUS-1901-2025", 40,                 100,
+    2000L, "BWA-1966-2025", 40,                 100,
+    2000L, "ESP-1800-2025", 40,                 100,
+    2001L, "AUS-1901-2025", 10,                 1,
+    2001L, "BWA-1966-2025", 20,                 1,
+    2001L, "ESP-1800-2025", 90,                 1
   )
 }
 
@@ -42,10 +42,10 @@ testthat::test_that("value_col and pop_col select the inequality axis", {
   # Weighting an equal-per-capita year by unequal populations still yields a
   # Gini of zero, because the supply is equal per capita regardless of weights.
   x <- tibble::tribble(
-    ~year, ~area_code, ~energy_kcal_cap_day, ~pop_alt,
-    2000L, 10L, 2500, 300,
-    2000L, 20L, 2500, 100,
-    2000L, 30L, 2500, 50
+    ~year, ~polity_code,    ~energy_kcal_cap_day, ~pop_alt,
+    2000L, "AUS-1901-2025", 2500,                 300,
+    2000L, "BWA-1966-2025", 2500,                 100,
+    2000L, "ESP-1800-2025", 2500,                 50
   )
   out <- whep::calculate_food_gini(
     x,
@@ -59,19 +59,19 @@ testthat::test_that("value_col and pop_col select the inequality axis", {
 
 .ussr_shares_fixture <- function() {
   tibble::tribble(
-    ~ussr_area_code, ~successor_area_code, ~pop_share,
-    228L, 1L, 0.5,
-    228L, 2L, 0.3,
-    228L, 3L, 0.2
+    ~ussr_polity_code, ~successor_polity_code, ~pop_share,
+    "F228-1945-1991",  "ARM-1991-2025",        0.5,
+    "F228-1945-1991",  "RUS-1991-2014",        0.3,
+    "F228-1945-1991",  "UKR-1991-2014",        0.2
   )
 }
 
 .ussr_supply_fixture <- function() {
   tibble::tribble(
-    ~year, ~area_code, ~protein_g_cap_day, ~population,
-    1990L, 228L, 50, 100, # aggregate USSR, pre-cutoff -> split
-    1995L, 228L, 55, 120, # same area, post-cutoff -> kept
-    1990L, 999L, 40, 30 # non-USSR, pre-cutoff -> kept
+    ~year, ~polity_code,     ~protein_g_cap_day, ~population,
+    1990L, "F228-1945-1991", 50,                 100, # aggregate USSR, pre-cutoff -> split
+    1995L, "F228-1945-1991", 55,                 120, # same polity, post-cutoff -> kept
+    1990L, "ROW-1850-2025",  40,                 30   # non-USSR, pre-cutoff -> kept
   )
 }
 
@@ -80,9 +80,10 @@ testthat::test_that("the pre-1992 USSR split conserves total population", {
     .ussr_supply_fixture(),
     .ussr_shares_fixture()
   )
-  split <- dplyr::filter(out, year == 1990L, area_code %in% c(1L, 2L, 3L))
+  succ <- c("ARM-1991-2025", "RUS-1991-2014", "UKR-1991-2014")
+  split <- dplyr::filter(out, .data$year == 1990L, .data$polity_code %in% succ)
   testthat::expect_equal(sum(split$population), 100)
-  testthat::expect_setequal(split$area_code, c(1L, 2L, 3L))
+  testthat::expect_setequal(split$polity_code, succ)
 })
 
 testthat::test_that("successors inherit the aggregate per-capita supply", {
@@ -90,9 +91,10 @@ testthat::test_that("successors inherit the aggregate per-capita supply", {
     .ussr_supply_fixture(),
     .ussr_shares_fixture()
   )
-  split <- dplyr::filter(out, year == 1990L, area_code %in% c(1L, 2L, 3L))
+  succ <- c("ARM-1991-2025", "RUS-1991-2014", "UKR-1991-2014")
+  split <- dplyr::filter(out, .data$year == 1990L, .data$polity_code %in% succ)
   testthat::expect_equal(split$protein_g_cap_day, c(50, 50, 50))
-  s1 <- dplyr::filter(split, area_code == 1L)
+  s1 <- dplyr::filter(split, .data$polity_code == "ARM-1991-2025")
   testthat::expect_equal(s1$population, 100 * 0.5)
 })
 
@@ -102,10 +104,18 @@ testthat::test_that("the aggregate USSR row is gone only before the cutoff", {
     .ussr_shares_fixture()
   )
   testthat::expect_equal(
-    nrow(dplyr::filter(out, year == 1990L, area_code == 228L)),
+    nrow(dplyr::filter(
+      out,
+      .data$year == 1990L,
+      .data$polity_code == "F228-1945-1991"
+    )),
     0L
   )
-  post <- dplyr::filter(out, year == 1995L, area_code == 228L)
+  post <- dplyr::filter(
+    out,
+    .data$year == 1995L,
+    .data$polity_code == "F228-1945-1991"
+  )
   testthat::expect_equal(post$population, 120)
   testthat::expect_equal(post$protein_g_cap_day, 55)
 })
@@ -115,7 +125,37 @@ testthat::test_that("non-USSR pre-cutoff rows pass through untouched", {
     .ussr_supply_fixture(),
     .ussr_shares_fixture()
   )
-  other <- dplyr::filter(out, year == 1990L, area_code == 999L)
+  other <- dplyr::filter(
+    out,
+    .data$year == 1990L,
+    .data$polity_code == "ROW-1850-2025"
+  )
   testthat::expect_equal(other$population, 30)
   testthat::expect_equal(other$protein_g_cap_day, 40)
+})
+
+testthat::test_that("disaggregate_ussr emits polity_code and guards missing keys", {
+  out_pol <- whep::disaggregate_ussr(
+    .ussr_supply_fixture(),
+    .ussr_shares_fixture()
+  )
+  testthat::expect_false("area_code" %in% names(out_pol))
+
+  # Missing territorial key aborts at Boundary 1.
+  testthat::expect_error(
+    whep::disaggregate_ussr(
+      dplyr::select(.ussr_supply_fixture(), -"polity_code"),
+      .ussr_shares_fixture()
+    ),
+    class = "whep_missing_polity_key"
+  )
+
+  # Missing polity share columns abort cleanly.
+  testthat::expect_error(
+    whep::disaggregate_ussr(
+      .ussr_supply_fixture(),
+      dplyr::select(.ussr_shares_fixture(), -"ussr_polity_code")
+    ),
+    "ussr_polity_code"
+  )
 })

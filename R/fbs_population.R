@@ -35,9 +35,11 @@
 #   more than one FAOSTAT area, so nothing is double counted: 62 Ethiopia PDR
 #   (to 1992) and 238 Ethiopia (from 1993) both land on 238 but never in the
 #   same year, and 276 Sudan (2012-2013) lands on 206 in years 206 itself does
-#   not report. South Sudan (277) has no population row in either pin at all,
-#   so bucket 206 from 2012 is Sudan-north alone here, unlike the
-#   `gdp-population` pin, which sums `SDN + SSD` onto it.
+#   not report. South Sudan (277) has no population row in either FBS pin at
+#   all, so Sudan from 2012 carries Sudan-north alone here; in the current
+#   `gdp-population` pin (`20260325T085548Z-ec5a9`), `SSD` starts in 2012, so
+#   `SUD-1956-2011` is also Sudan-north alone before 2012 while `SDN-2011-2025`
+#   and `SSD-2011-2025` stay separate from 2012 on (#930).
 # - The two vintages disagree, sometimes by a lot, where they overlap: FAOSTAT
 #   area 272 Serbia in 2010 is 9,647,000 in `faostat-fbs-old` and 7,395,860 in
 #   `faostat-fbs-new`, because the old vintage's Serbia includes Kosovo and the
@@ -54,15 +56,15 @@
 # `territory_overlap = "federation"` keeps this FAOSTAT row, the one on the
 # same territory as the FAOSTAT food it divides. See `read_population()`.
 
-#' Read FAOSTAT Food Balance Sheet population on WHEP area codes.
+#' Read FAOSTAT Food Balance Sheet population on WHEP polity codes.
 #'
 #' @description
 #' Reads item 2501 "Population", element 511 "Total Population - Both sexes",
 #' from the `faostat-fbs-old` and `faostat-fbs-new` pins — the same two pins
 #' [build_commodity_balances()] reads for the food itself — and returns
-#' population per area and year on the numeric `area_code` the rest of the
-#' package uses. FAOSTAT publishes it in thousands; it is converted to persons
-#' here.
+#' population per polity and year on the year-aware `polity_code` key the
+#' package uses internally. FAOSTAT publishes it in thousands; it is converted
+#' to persons here.
 #'
 #' This is the one population source WHEP has that is **not** keyed on a
 #' present-day ISO3 code. It is keyed on the FAOSTAT area code, the same key
@@ -77,7 +79,7 @@
 #' FAOSTAT area 272 Serbia in 2010 is 9,647,000 in `faostat-fbs-old` against
 #' 7,395,860 in `faostat-fbs-new`, because the old vintage's Serbia includes
 #' Kosovo and the new one does not. `faostat-fbs-new` wins an overlapping
-#' `(year, area_code)`, which is the order `build_commodity_balances()` gives
+#' `(year, polity_code)`, which is the order `build_commodity_balances()` gives
 #' the same two pins for the numerator.
 #'
 #' FAOSTAT's regional and grouping aggregates (`World`, `Africa`,
@@ -90,12 +92,10 @@
 #' of its four members — 1.46 billion persons in 2021 (#939). Every area
 #' dropped for having a bucket and no polity is named in a message.
 #'
-#' `area_code` is `polity_area_code`, a **bucket, not an identity**, resolved
-#' year by year exactly as the commodity balances resolve it. On the real pins no
-#' bucket-year receives more than one FAOSTAT area, so no row here sums two
-#' territories — but note South Sudan (277) has no population row in either pin,
-#' so bucket 206 from 2012 is Sudan alone, where the `gdp-population` pin sums
-#' `SDN + SSD` onto it.
+#' `polity_code` is resolved year by year exactly as the commodity balances
+#' resolve it. On the real pins no polity-year receives more than one FAOSTAT
+#' area, so no row here sums two territories — note South Sudan (277) has no
+#' population row in either pin, so Sudan from 2012 carries Sudan alone.
 #'
 #' @param years Optional integer vector of calendar years to keep. `NULL`
 #'   (default) keeps every year the pins cover.
@@ -106,10 +106,10 @@
 #' @param example If `TRUE`, return a small fixture instead of reading remote
 #'   data. Defaults to `FALSE`.
 #'
-#' @return A tibble with `year`, `area_code`, `population` (persons) and
+#' @return A tibble with `year`, `polity_code`, `population` (persons) and
 #'   `source_pop` (`"FAOSTAT FBS old"` or `"FAOSTAT FBS new"`, naming which pin
-#'   the row came from), one row per area code and year, sorted by year then
-#'   area code, plus the polity columns below.
+#'   the row came from), one row per polity and year, sorted by year then
+#'   polity code, plus the reporting polity columns below.
 #' @inheritSection whep_polity_columns Polity columns
 #' @export
 #' @examples
@@ -125,7 +125,7 @@ read_fbs_population <- function(years = NULL, data = list(), example = FALSE) {
     .fbs_pop_parse(new, years, "FAOSTAT FBS new", 1L)
   ) |>
     .fbs_pop_prefer_new() |>
-    dplyr::arrange(.data$year, .data$area_code) |>
+    dplyr::arrange(.data$year, .data$polity_code) |>
     .add_reporting_polity_columns()
 }
 
@@ -161,12 +161,12 @@ read_fbs_population <- function(years = NULL, data = list(), example = FALSE) {
   if (!is.null(years)) {
     out <- dplyr::filter(out, .data$year %in% years)
   }
-  .fbs_pop_bucket(out)
+  .fbs_pop_resolve(out)
 }
 
-# FAOSTAT area code -> `polity_area_code`, year by year. Areas that resolve to
-# no polity are FAOSTAT's own regional and grouping aggregates and are dropped;
-# summing them into a denominator would double count every member.
+# Boundary-1 FAOSTAT area code -> `polity_code`, year by year. Areas that
+# resolve to no polity are FAOSTAT's own regional and grouping aggregates and
+# are dropped; summing them into a denominator would double count every member.
 #
 # RESOLVING TO A POLITY IS THE TEST, not merely landing on a bucket, and the
 # difference is one area (whep#939). FAOSTAT area 351 "China" is the aggregate
@@ -174,15 +174,10 @@ read_fbs_population <- function(years = NULL, data = list(), example = FALSE) {
 # `World` and the continental groupings it carries a code below 5000 and a
 # `polity_area_code` of its own, while the crosswalk marks it `"unmapped"` --
 # "a statistical reporting area without a polygon" -- so a filter on the bucket
-# alone let it through. It then reached `read_population()`'s FBS fill on top of
-# its four members, 1,458,174,600 persons in 2021, and inflated the world sum by
-# 18.4% in that year. Measured on the live pins it is the only area with a
-# bucket and no polity -- 63 (area, year) rows, 67 before the vintage pick,
-# 1961-2023 -- its value is EXACTLY the sum of its four members in 64 of those
-# 67 raw rows, off by ten persons in the other three (2015, 2016 and 2020 in the
-# new pin, which publishes the item in thousands), and all four members are
-# present in every year it appears, so the row can only ever be a duplicate.
-.fbs_pop_bucket <- function(parsed) {
+# alone let it through. Grouping runs natively on `(year, polity_code)` while
+# carrying the 1:1 `area_code` column for unmigrated `read_population()`
+# callers until `R/population.R` converges.
+.fbs_pop_resolve <- function(parsed) {
   resolved <- add_polity_code(
     parsed,
     code_column = "area_code",
@@ -190,16 +185,11 @@ read_fbs_population <- function(years = NULL, data = list(), example = FALSE) {
   )
   .fbs_pop_report_aggregates(resolved)
   resolved |>
-    dplyr::filter(
-      !is.na(.data$polity_area_code),
-      !is.na(.data$polity_code)
-    ) |>
+    dplyr::filter(!is.na(.data$polity_code)) |>
     dplyr::summarise(
       population = sum(.data$population),
-      .by = c("year", "polity_area_code", "source_pop", "source_rank")
-    ) |>
-    dplyr::rename(area_code = "polity_area_code") |>
-    dplyr::mutate(area_code = as.integer(.data$area_code))
+      .by = c("year", "polity_code", "source_pop", "source_rank")
+    )
 }
 
 # Name the areas dropped for holding a bucket code but no polity. The
@@ -230,14 +220,15 @@ read_fbs_population <- function(years = NULL, data = list(), example = FALSE) {
 }
 
 # The two vintages overlap over 2010-2013 and disagree there. Keep the newer
-# pin's row, matching the order `.cbs_source_rank()` gives them on the food
-# side, so a per-capita ratio is not built from two vintages of the same year.
+# pin's row per `(year, polity_code)`, matching the order `.cbs_source_rank()`
+# gives them on the food side, so a per-capita ratio is not built from two
+# vintages of the same year.
 .fbs_pop_prefer_new <- function(stacked) {
-  stacked |>
+  .ensure_polity_key(stacked) |>
     dplyr::slice_min(
       .data$source_rank,
       n = 1L,
-      by = c("year", "area_code"),
+      by = c("year", "polity_code"),
       with_ties = FALSE
     ) |>
     dplyr::select(-"source_rank")
@@ -252,26 +243,11 @@ read_fbs_population <- function(years = NULL, data = list(), example = FALSE) {
 # control.
 .example_fbs_population <- function() {
   tibble::tribble(
-    ~year,
-    ~area_code,
-    ~population,
-    ~source_pop,
-    1992L,
-    186L,
-    10429000,
-    "FAOSTAT FBS old",
-    2000L,
-    186L,
-    10801000,
-    "FAOSTAT FBS old",
-    2005L,
-    186L,
-    10471000,
-    "FAOSTAT FBS old",
-    2010L,
-    203L,
-    46840470,
-    "FAOSTAT FBS new"
+    ~year, ~polity_code,       ~population, ~source_pop,
+    1992L, "SCG-1992-2006",    10429000,    "FAOSTAT FBS old",
+    2000L, "SCG-XK-1999-2006", 10801000,    "FAOSTAT FBS old",
+    2005L, "SCG-XK-1999-2006", 10471000,    "FAOSTAT FBS old",
+    2010L, "ESP-1800-2025",    46840470,    "FAOSTAT FBS new"
   ) |>
-    .add_reporting_polity_columns()
+    .attach_polity_code_metadata(role = "reporting")
 }

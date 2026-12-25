@@ -23,6 +23,7 @@ testthat::test_that("cohort heads sum to original heads", {
 })
 
 testthat::test_that("result has required columns", {
+  testthat::skip_if_not_installed("pointblank")
   input <- tibble::tibble(
     species = "Sheep",
     heads = 500
@@ -187,6 +188,7 @@ testthat::test_that("method_system_share records where each split came from", {
 })
 
 testthat::test_that("species with no GLEAM cohorts keep their whole herd", {
+  testthat::skip_if_not_installed("pointblank")
   # whep#1028: horses, asses, mules and camels have no production-system or
   # cohort rows in the GLEAM tables. The expansion used to leave each of them
   # one row with `cohort_heads = NA`, so every downstream count
@@ -373,5 +375,65 @@ testthat::test_that("an unknown method_cohorts aborts", {
     tibble::tibble(species = "Cattle, dairy", heads = 1) |>
       whep::calculate_cohorts_systems(method_cohorts = "even"),
     class = "rlang_error"
+  )
+})
+
+testthat::test_that("cohort routing and species helpers handle empty inputs", {
+  empty_herds <- tibble::tibble(
+    species = character(),
+    heads = numeric(),
+    milk_yield_kg_day = numeric()
+  )
+  out <- whep::calculate_cohorts_systems(empty_herds)
+  testthat::expect_identical(nrow(out), 0L)
+  testthat::expect_true("method_milk_yield" %in% names(out))
+  testthat::expect_identical(
+    whep:::.get_general_species(character()),
+    character()
+  )
+  testthat::expect_identical(whep:::.get_subcategory(character()), character())
+  testthat::expect_identical(
+    whep:::.commodity_subcategory(character()),
+    character()
+  )
+  testthat::expect_identical(whep:::.is_dairy(character()), logical())
+  testthat::expect_identical(whep:::.is_breeding_swine(character()), logical())
+})
+
+testthat::test_that("calculate_cohorts_systems runs natively on polity_code with parity", {
+  herds_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~species,            ~heads, ~milk_yield_kg_day,
+    2000L, "DEU-1990-2025", "Cattle, dairy",     1000,   18,
+    2000L, "DEU-1990-2025", "Cattle, non-dairy", 2500,   0,
+    2000L, "ESP-1800-2025", "Sheep",             4000,   0.4
+  )
+  herds_area <- herds_pol |>
+    dplyr::mutate(
+      area_code = c(79L, 79L, 203L),
+      iso3 = c("DEU", "DEU", "ESP")
+    ) |>
+    dplyr::select(-"polity_code")
+
+  out_pol <- whep::calculate_cohorts_systems(herds_pol)
+  out_area <- whep::calculate_cohorts_systems(herds_area)
+
+  testthat::expect_true("polity_code" %in% names(out_pol))
+  testthat::expect_false("area_code" %in% names(out_pol))
+  testthat::expect_false("iso3" %in% names(out_pol))
+  testthat::expect_identical(
+    dplyr::select(out_pol, -"polity_code"),
+    dplyr::select(out_area, -"area_code", -"iso3")
+  )
+  # Herd totals and milk totals conserved per polity.
+  pol_totals <- out_pol |>
+    dplyr::summarise(
+      heads = sum(.data$cohort_heads),
+      milk = sum(.data$cohort_heads * .data$milk_yield_kg_day),
+      .by = c("year", "polity_code", "species")
+    )
+  testthat::expect_equal(pol_totals$heads, herds_pol$heads)
+  testthat::expect_equal(
+    pol_totals$milk,
+    herds_pol$heads * herds_pol$milk_yield_kg_day
   )
 })

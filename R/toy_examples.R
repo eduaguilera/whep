@@ -18,16 +18,16 @@
 # teach the reader in the documented example.
 .example_build_supply_use <- function() {
   tibble::tribble(
-    ~year, ~area_code, ~proc_group, ~proc_cbs_code, ~item_cbs_code, ~type, ~value,
-    1967L, 11L, "processing", 2543L, 2543L, "use", 8000,
-    1978L, 130L, "crop_production", 2536L, 2106L, "supply", 393876,
-    1985L, 26L, "husbandry", 1053L, 2763L, "use", 466.613,
-    1985L, 206L, "animal_draught", 1126L, 4000L, "supply", 2949.67,
-    2003L, 102L, "crop_production", 2517L, 2517L, "use", 500,
-    2003L, 156L, "slaughtering", 961L, 2737L, "supply", 227298,
-    2011L, 72L, "husbandry", 1016L, 1016L, "supply", 512000,
-    2011L, 174L, "processing", 2617L, 2543L, "supply", 14.5604,
-    2021L, 96L, "slaughtering", 1049L, 1049L, "use", 1538870
+    ~year, ~polity_code,    ~proc_group,      ~proc_cbs_code, ~item_cbs_code, ~type,    ~value,
+    1967L, "AUT-1919-2025", "processing",     2543L,          2543L,          "use",    8000,
+    1978L, "MWI-1964-2025", "crop_production", 2536L,         2106L,          "supply", 393876,
+    1985L, "BRN-1888-2025", "husbandry",      1053L,          2763L,          "use",    466.613,
+    1985L, "SUD-1956-2011", "animal_draught", 1126L,          4000L,          "supply", 2949.67,
+    2003L, "IRN-1828-2025", "crop_production", 2517L,         2517L,          "use",    500,
+    2003L, "NZL-1840-2025", "slaughtering",   961L,           2737L,          "supply", 227298,
+    2011L, "FRS-1977-2025", "husbandry",      1016L,          1016L,          "supply", 512000,
+    2011L, "PRT-1800-2025", "processing",     2617L,          2543L,          "supply", 14.5604,
+    2021L, "HKG-1898-2025", "slaughtering",   1049L,          1049L,          "use",    1538870
   ) |>
     .add_reporting_polity_columns()
 }
@@ -57,78 +57,100 @@
     )
 }
 
-# Eleven rows sampled from a real get_feed_intake() run (national grain, IPCC
-# demand tier, historical feed mode) over 1967, 1978, 1985, 1996, 2003, 2010,
-# 2011 and 2021, covering all five feed types. `loss` and `loss_share` are zero
-# because the redistribute-feed allocator is demand-pull: every allocated tonne
-# is eaten, so supply == intake and underfeeding is carried by redistribute's
-# scaling factor. They are zero in all 291,916 rows of that run. The fixture
-# this replaced predated that migration and carried a 10% loss plus two rows
-# with no `area_code` at all (whep#417); the roxygen block still describes a
-# loss the allocator cannot produce, which is whep#689.
-.example_get_feed_intake <- function() {
+# Example outputs for get_feed_intake():
+# - format = "redistribute" (default): ten rows in the canonical
+#   redistribute_feed() schema (national grain, IPCC demand tier, historical
+#   feed mode) covering grass, high_quality, residues and scavenging across
+#   Spain (203) and Germany (79) in 2010, passing directly into
+#   estimate_n_excretion().
+# - format = "cbs": eleven rows sampled from a real get_feed_intake() run
+#   (national grain, IPCC demand tier, historical feed mode) over 1967-2021,
+#   covering all five feed types. `loss` and `loss_share` are zero because the
+#   redistribute-feed allocator is demand-pull: every allocated tonne is eaten.
+.example_get_feed_intake <- function(format = c("redistribute", "cbs")) {
+  format <- rlang::arg_match(format)
+  if (format == "redistribute") {
+    return(
+      tibble::tribble(
+        ~year, ~polity_code,    ~territory,      ~sub_territory, ~livestock_category, ~item_cbs_code, ~feed_group,  ~feed_quality, ~demand_dm_t, ~intake_dm_t, ~scaling_factor, ~hierarchy_level,        ~requested_item, ~source_compartment, ~fixed_demand, ~method_feed_eligibility,
+        2010L, "ESP-1800-2025", "ESP-1800-2025", NA_character_,  "Cattle_meat",       2105L,          "Straw",      "residues",    6032744,      2419836,      0.401117,        "3_feed_quality_sub",    NA_integer_,     NA_character_,       FALSE,         "feed_table",
+        2010L, "ESP-1800-2025", "ESP-1800-2025", NA_character_,  "Cattle_meat",       2514L,          "Cereals",    "high_quality", 1978102,     559134,       0.548682,        "3_feed_quality_sub",    NA_integer_,     NA_character_,       FALSE,         "feed_table",
+        2010L, "ESP-1800-2025", "ESP-1800-2025", NA_character_,  "Cattle_meat",       NA_integer_,    "grass",      "grass",       8010847,      8010847,      1.0,             "6_grassland_unlimited", NA_integer_,     NA_character_,       TRUE,          "feed_table",
+        2010L, "ESP-1800-2025", "ESP-1800-2025", NA_character_,  "Cattle_milk",       2513L,          "Cereals",    "high_quality", 453500,      120640,       0.548682,        "3_feed_quality_sub",    NA_integer_,     NA_character_,       FALSE,         "feed_table",
+        2010L, "ESP-1800-2025", "ESP-1800-2025", NA_character_,  "Cattle_milk",       NA_integer_,    "grass",      "grass",       1224377,      1224377,      1.0,             "6_grassland_unlimited", NA_integer_,     NA_character_,       TRUE,          "feed_table",
+        2010L, "ESP-1800-2025", "ESP-1800-2025", NA_character_,  "Pigs",              2514L,          "Cereals",    "high_quality", 12688800,    3586636,      0.548682,        "3_feed_quality_sub",    NA_integer_,     NA_character_,       FALSE,         "feed_table",
+        2010L, "ESP-1800-2025", "ESP-1800-2025", NA_character_,  "Pigs",              3500L,          "scavenging", "scavenging",  50000,        50000,        1.0,             "3_feed_quality_sub",    NA_integer_,     NA_character_,       FALSE,         "feed_table",
+        2010L, "ESP-1800-2025", "ESP-1800-2025", NA_character_,  "Poultry",           2513L,          "Cereals",    "high_quality", 3032250,     806639,       0.548682,        "3_feed_quality_sub",    NA_integer_,     NA_character_,       FALSE,         "feed_table",
+        2010L, "ESP-1800-2025", "ESP-1800-2025", NA_character_,  "Sheep",             NA_integer_,    "grass",      "grass",       5279340,      5279340,      1.0,             "6_grassland_unlimited", NA_integer_,     NA_character_,       TRUE,          "feed_table",
+        2010L, "DEU-1990-2025", "DEU-1990-2025", NA_character_,  "Cattle_milk",       2511L,          "Cereals",    "high_quality", 2240822,     615701,       0.274766,        "3_feed_quality_sub",    NA_integer_,     NA_character_,       FALSE,         "feed_table"
+      ) |>
+        .add_reporting_polity_columns()
+    )
+  }
   tibble::tribble(
-    ~year, ~area_code, ~live_anim_code, ~item_cbs_code, ~feed_type, ~supply, ~intake, ~intake_dry_matter, ~loss, ~loss_share,
-    1967L, 96L, 976L, 3500L, "scavenging", 2.83572, 2.83572, 0.567144, 0, 0,
-    1978L, 33L, 1052L, 2736L, "animals", 72.575, 72.575, 21.7725, 0, 0,
-    1978L, 226L, 1016L, 3500L, "scavenging", 432336, 432336, 86467.3, 0, 0,
-    1978L, 234L, 1096L, 2533L, "crops", 492.388, 492.388, 127.036, 0, 0,
-    1985L, 72L, 961L, 2106L, "residues", 5806.92, 5806.92, 5224.29, 0, 0,
-    1996L, 10L, 961L, 2101L, "crops", 15982.3, 15982.3, 14479.9, 0, 0,
-    1996L, 244L, 960L, 3000L, "grass", 10249.1, 10249.1, 2049.82, 0, 0,
-    2003L, 191L, 1049L, 2514L, "crops", 338.62, 338.62, 291.891, 0, 0,
-    2010L, 170L, 960L, 3000L, "grass", 2844900, 2844900, 568980, 0, 0,
-    2010L, 235L, 961L, 2763L, "animals", 1852.27, 1852.27, 463.068, 0, 0,
-    2021L, 59L, 1016L, 2104L, "residues", 169951, 169951, 151766, 0, 0
+    ~year, ~polity_code,    ~live_anim_code, ~item_cbs_code, ~feed_type,   ~supply,  ~intake,  ~intake_dry_matter, ~loss, ~loss_share,
+    1967L, "HKG-1898-2025", 976L,            3500L,          "scavenging", 2.83572,  2.83572,  0.567144,           0,     0,
+    1978L, "CAN-1949-2025", 1052L,           2736L,          "animals",    72.575,   72.575,   21.7725,            0,     0,
+    1978L, "UGA-1962-2025", 1016L,           3500L,          "scavenging", 432336,   432336,   86467.3,            0,     0,
+    1978L, "URY-1828-2025", 1096L,           2533L,          "crops",      492.388,  492.388,  127.036,            0,     0,
+    1985L, "FRS-1977-2025", 961L,            2106L,          "residues",   5806.92,  5806.92,  5224.29,            0,     0,
+    1996L, "AUS-1901-2025", 961L,            2101L,          "crops",      15982.3,  15982.3,  14479.9,            0,     0,
+    1996L, "WSM-1900-2025", 960L,            3000L,          "grass",      10249.1,  10249.1,  2049.82,            0,     0,
+    2003L, "VCT-1833-2025", 1049L,           2514L,          "crops",      338.62,   338.62,   291.891,            0,     0,
+    2010L, "PER-1942-2025", 960L,            3000L,          "grass",      2844900,  2844900,  568980,             0,     0,
+    2010L, "UZB-1991-2025", 961L,            2763L,          "animals",    1852.27,  1852.27,  463.068,            0,     0,
+    2021L, "EGY-1979-2025", 1016L,           2104L,          "residues",   169951,   169951,   151766,             0,     0
   ) |>
     .add_reporting_polity_columns()
 }
 
 .example_grassland_extension <- function() {
-  tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~impact_u, ~method_grassland,
-    1986L, 10L, 3000L, 2.5e7, "occupation",
-    1986L, 100L, 3000L, 8.0e6, "occupation",
-    1987L, 10L, 3000L, 2.5e7, "occupation",
-    1987L, 100L, 3000L, 8.1e6, "occupation"
+  out <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~impact_u, ~method_grassland, ~luh2_horizon_source,
+    1986L, "AUS-1901-2025", 3000L,          2.5e7,     "occupation",      "observed",
+    1986L, "IND-1949-2025", 3000L,          8.0e6,     "occupation",      "observed",
+    1987L, "AUS-1901-2025", 3000L,          2.5e7,     "occupation",      "observed",
+    1987L, "IND-1949-2025", 3000L,          8.1e6,     "occupation",      "observed"
   ) |>
     .add_reporting_polity_columns()
+  attr(out, "held_years") <- integer(0L)
+  out
 }
 
 .example_ghg_extension <- function() {
   tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~impact_u, ~method_ghg, ~method_mms, ~method_manure_ch4,
-    1986L, 10L, 960L, 6.156e8, "IPCC_2019_Tier1_AR6", "gleam_2_0/region_specific", "IPCC_2019_Tier1",
-    1986L, 10L, 961L, 3.078e9, "IPCC_2019_Tier1_AR6", "gleam_2_0/region_specific", "IPCC_2019_Tier1",
-    1986L, 10L, 976L, 1.10565e9, "IPCC_2019_Tier1_AR6", "gleam_2_0/region_specific", "IPCC_2019_Tier1",
-    1986L, 100L, 961L, 2.2464e9, "IPCC_2019_Tier1_AR6", "gleam_2_0/region_specific", "IPCC_2019_Tier1",
-    1987L, 10L, 961L, 3.10878e9, "IPCC_2019_Tier1_AR6", "gleam_2_0/region_specific", "IPCC_2019_Tier1",
-    1987L, 100L, 960L, 8.424e8, "IPCC_2019_Tier1_AR6", "gleam_2_0/region_specific", "IPCC_2019_Tier1"
+    ~year, ~polity_code,    ~item_cbs_code, ~impact_u,   ~method_ghg,           ~method_mms,                ~method_manure_ch4,
+    1986L, "AUS-1901-2025", 960L,           6.156e8,     "IPCC_2019_Tier1_AR6", "gleam_2_0/region_specific", "IPCC_2019_Tier1",
+    1986L, "AUS-1901-2025", 961L,           3.078e9,     "IPCC_2019_Tier1_AR6", "gleam_2_0/region_specific", "IPCC_2019_Tier1",
+    1986L, "AUS-1901-2025", 976L,           1.10565e9,   "IPCC_2019_Tier1_AR6", "gleam_2_0/region_specific", "IPCC_2019_Tier1",
+    1986L, "IND-1949-2025", 961L,           2.2464e9,    "IPCC_2019_Tier1_AR6", "gleam_2_0/region_specific", "IPCC_2019_Tier1",
+    1987L, "AUS-1901-2025", 961L,           3.10878e9,   "IPCC_2019_Tier1_AR6", "gleam_2_0/region_specific", "IPCC_2019_Tier1",
+    1987L, "IND-1949-2025", 960L,           8.424e8,     "IPCC_2019_Tier1_AR6", "gleam_2_0/region_specific", "IPCC_2019_Tier1"
   ) |>
     .add_reporting_polity_columns()
 }
 
 .example_energy_co2_extension <- function() {
   tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~impact_u, ~method_energy,
-    2010L, 21L, 961L, 1.7669e9, "GLEAM_3.0_energy_meat",
-    2010L, 21L, 1053L, 3.4077e9, "GLEAM_3.0_energy_meat",
-    2010L, 231L, 961L, 8.3289e9, "GLEAM_3.0_energy_meat",
-    2010L, 231L, 976L, 5.7395e7, "GLEAM_3.0_energy_meat",
-    2010L, 231L, 1016L, 1.7517e7, "GLEAM_3.0_energy_meat",
-    2010L, 231L, 1049L, 1.9281e9, "GLEAM_3.0_energy_meat",
-    2010L, 231L, 1051L, 2.1423e8, "GLEAM_3.0_energy_meat",
-    2010L, 231L, 1053L, 1.1171e10, "GLEAM_3.0_energy_meat"
+    ~year, ~polity_code,    ~item_cbs_code, ~impact_u,  ~method_energy,
+    2010L, "BRA-1909-2025", 961L,           1.7669e9,   "GLEAM_3.0_energy_meat",
+    2010L, "BRA-1909-2025", 1053L,          3.4077e9,   "GLEAM_3.0_energy_meat",
+    2010L, "USA-1959-2025", 961L,           8.3289e9,   "GLEAM_3.0_energy_meat",
+    2010L, "USA-1959-2025", 976L,           5.7395e7,   "GLEAM_3.0_energy_meat",
+    2010L, "USA-1959-2025", 1016L,          1.7517e7,   "GLEAM_3.0_energy_meat",
+    2010L, "USA-1959-2025", 1049L,          1.9281e9,   "GLEAM_3.0_energy_meat",
+    2010L, "USA-1959-2025", 1051L,          2.1423e8,   "GLEAM_3.0_energy_meat",
+    2010L, "USA-1959-2025", 1053L,          1.1171e10,  "GLEAM_3.0_energy_meat"
   ) |>
     .add_reporting_polity_columns()
 }
 
 .example_soil_n2o_extension <- function() {
   tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~impact_u, ~method_soil_n2o,
+    ~year, ~polity_code,    ~item_cbs_code, ~impact_u,  ~method_soil_n2o,
     ~method_synthetic, ~method_residue_n,
-    2010L, 10L, 2511L, 4.126122e8, "IPCC_2019_Tier1_AR6", "coello", NA,
-    2010L, 10L, 2513L, 1.768338e8, "IPCC_2019_Tier1_AR6", "coello", NA
+    2010L, "AUS-1901-2025", 2511L,          4.126122e8, "IPCC_2019_Tier1_AR6", "coello", NA,
+    2010L, "AUS-1901-2025", 2513L,          1.768338e8, "IPCC_2019_Tier1_AR6", "coello", NA
   ) |>
     dplyr::mutate(method_residue_n = as.character(method_residue_n)) |>
     .add_reporting_polity_columns()
@@ -136,17 +158,16 @@
 
 .example_soil_carbon_inputs <- function() {
   tibble::tribble(
-    ~lon, ~lat, ~area_code, ~item_prod_code, ~year, ~crop_area_ha,
+    ~lon, ~lat, ~polity_code,    ~item_prod_code, ~year, ~crop_area_ha,
     ~residue_c_mgc_ha_yr, ~root_c_mgc_ha_yr, ~weed_c_mgc_ha_yr,
     ~manure_c_mgc_ha_yr, ~total_c_input_mgc_ha_yr, ~humified_fraction,
-    0.25, 0.25, 1L, "15", 2020L, 30, 1.5, 1.0, 0.25, 0.5, 3.25, 0.156083313609467,
-    0.75, 0.25, 1L, "15", 2020L, 10, 1.5, 1.0, 0.25, 0.5, 3.25, 0.156083313609467,
-    0.25, 0.25, 1L, "27", 2020L, 5, 1.5, 0.5, 0.25, 0.5, 2.75, 0.152053748675567,
-    0.75, 0.25, 1L, "27", 2020L, 15, 1.5, 0.5, 0.25, 0.5, 2.75, 0.152053748675567
+    0.25, 0.25, "ARM-1991-2025", "15", 2020L, 100, 1.5, 1.0, 0.25, 0.5, 3.25, 0.156083313609467,
+    0.75, 0.25, "ARM-1991-2025", "15", 2020L, 50,  1.5, 1.0, 0.25, 0.5, 3.25, 0.156083313609467,
+    0.25, 0.25, "ARM-1991-2025", "27", 2020L, 60,  1.5, 0.5, 0.25, 0.5, 2.75, 0.152053748675567,
+    0.75, 0.25, "ARM-1991-2025", "27", 2020L, 40,  1.5, 0.5, 0.25, 0.5, 2.75, 0.152053748675567
   ) |>
     dplyr::mutate(
       method_c_input = "humified_weighted",
-      crop_area_ha = c(100, 50, 60, 40),
       method_unspatialized = "fodder_pattern",
       method_crop_weights = "spatialized",
       method_manure_placement = "livestock"
@@ -156,68 +177,69 @@
 
 .ex_get_primary_prod <- function() {
   tibble::tribble(
-    ~year, ~area_code, ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit, ~value,
-    1969, 216, 1049, 1049, NA, "heads", 4326071.,
-    2018, 100, 265, 2570, NA, "tonnes", 1567560.,
-    1962, 16, 987, 2746, 976, "t_LU", 0.0138,
-    1974, 101, 1091, 2744, 1068, "tonnes", 37200.,
-    1990, 225, 960, 960, NA, "LU", 23894.,
-    2005, 4, 406, 2605, NA, "ha", 10848.,
-    1988, 137, 1052, 1052, NA, "heads", 460.,
-    1981, 130, 486, 2615, NA, "ha", 17600.,
-    1962, 171, 122, 2533, NA, "t_ha", 5.15,
-    1964, 173, 1037, 2737, 1049, "t_head", 0.0167
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit,    ~value,
+    1969,  "THA-1909-2025", 1049,            1049,           NA,              "heads",  4326071.,
+    2018,  "IND-1949-2025", 265,             2570,           NA,              "tonnes", 1567560.,
+    1962,  "BGD-1947-1971", 987,             2746,           976,             "t_LU",   0.0138,
+    1974,  "IDN-1963-1976", 1091,            2744,           1068,            "tonnes", 37200.,
+    1990,  "ARE-1892-2025", 960,             960,            NA,              "LU",     23894.,
+    2005,  "DZA-1962-2025", 406,             2605,           NA,              "ha",     10848.,
+    1988,  "MUS-1800-2025", 1052,            1052,           NA,              "heads",  460.,
+    1981,  "MWI-1964-2025", 486,             2615,           NA,              "ha",     17600.,
+    1962,  "PHL-1800-2025", 122,             2533,           NA,              "t_ha",   5.15,
+    1964,  "POL-1945-2025", 1037,            2737,           1049,            "t_head", 0.0167
   ) |>
     .add_reporting_polity_columns()
 }
 
 .example_get_primary_residues <- function() {
   tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code_crop, ~item_cbs_code_residue, ~value, ~value_dm, ~method_residue,
-    1986, 138, 2518, 2105, 8227331., 7157778., "ipcc",
-    1979, 170, 2513, 2105, 311579., 269205., "ipcc",
-    1963, 84, 2518, 2105, 68412., 59518., "ipcc",
-    2002, 138, 2514, 2105, 29991428., 26422448., "ipcc",
-    2020, 143, 2807, 2105, 80150., 72937., "ipcc",
-    1991, 183, 2645, 2106, 75664., 68097., "pin",
-    2006, 131, 2612, 2107, 1718., 1074., "pin",
-    2002, 28, 248, 2107, 469675., 178769., "pin",
-    1965, 29, 2570, 2106, 102., 98.6, "pin",
-    1966, 156, 2547, 2105, 56796., 51097., "pin"
+    ~year, ~polity_code,    ~item_cbs_code_crop, ~item_cbs_code_residue, ~value,    ~value_dm, ~method_residue,
+    1986,  "MEX-1848-2025", 2518,                2105,                   8227331.,  7157778.,  "ipcc",
+    1979,  "PER-1942-2025", 2513,                2105,                   311579.,   269205.,   "ipcc",
+    1963,  "GRC-1947-2025", 2518,                2105,                   68412.,    59518.,    "ipcc",
+    2002,  "MEX-1848-2025", 2514,                2105,                   29991428., 26422448., "ipcc",
+    2020,  "MAR-1979-2025", 2807,                2105,                   80150.,    72937.,    "ipcc",
+    1991,  "ROU-1947-2025", 2645,                2106,                   75664.,    68097.,    "pin",
+    2006,  "MYS-1965-2025", 2612,                2107,                   1718.,     1074.,     "pin",
+    2002,  "MMR-1885-2025", 248,                 2107,                   469675.,   178769.,   "pin",
+    1965,  "BDI-1962-2025", 2570,                2106,                   102.,      98.6,      "pin",
+    1966,  "NZL-1840-2025", 2547,                2105,                   56796.,    51097.,    "pin"
   ) |>
+    dplyr::mutate(residue_kgdm_kgfm = .data$value_dm / .data$value) |>
     .add_reporting_polity_columns()
 }
 
 .example_get_processing_coefs <- function() {
   tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code_to_process, ~value_to_process, ~item_cbs_code_processed, ~initial_conversion_factor, ~initial_value_processed, ~conversion_factor_scaling, ~final_conversion_factor, ~final_value_processed,
-    1974, 203, 2617, 1118., 2659, 0.00767, 8.6, 1.0, 0.00767, 8.6,
-    1991, 28, 2536, 1928388., 2542, 0.102, 196696., 1.0, 0.102, 196696.,
-    1983, 68, 2555, 836000., 2590, 0.791, 661276., 1.0, 0.791, 661276.,
-    1999, 68, 2559, 768., 2594, 0.506, 388.6, 1.0, 0.506, 388.6,
-    2020, 202, 2561, 1000., 2597, 0.63, 630., 1.0, 0.63, 630.,
-    2010, 20, 2513, 8183., 2102, 0.28, 2291.2, 1.0, 0.28, 2291.2,
-    1972, 226, 2559, 143074., 2575, 0.161, 23035., 1.0, 0.161, 23035.,
-    1974, 103, 2570, 874., 2586, 0.397, 347., 1.0, 0.397, 347.,
-    1995, 230, 2625, 59452., 2658, 0.0201, 1195., 1.0, 0.0201, 1195.,
-    1970, 223, 2511, 6.80, 2656, 4.74, 32.2, 1.0, 4.74, 32.2
+    ~year, ~polity_code,    ~item_cbs_code_to_process, ~value_to_process, ~item_cbs_code_processed, ~initial_conversion_factor, ~initial_value_processed, ~conversion_factor_scaling, ~final_conversion_factor, ~final_value_processed,
+    1974,  "ESP-1800-2025", 2617,                      1118.,             2659,                     0.00767,                    8.6,                      1.0,                        0.00767,                  8.6,
+    1991,  "MMR-1885-2025", 2536,                      1928388.,          2542,                     0.102,                      196696.,                  1.0,                        0.102,                    196696.,
+    1983,  "FRA-1919-2025", 2555,                      836000.,           2590,                     0.791,                      661276.,                  1.0,                        0.791,                    661276.,
+    1999,  "FRA-1919-2025", 2559,                      768.,              2594,                     0.506,                      388.6,                    1.0,                        0.506,                    388.6,
+    2020,  "ZAF-1910-2025", 2561,                      1000.,             2597,                     0.63,                       630.,                     1.0,                        0.63,                     630.,
+    2010,  "BWA-1966-2025", 2513,                      8183.,             2102,                     0.28,                       2291.2,                   1.0,                        0.28,                     2291.2,
+    1972,  "UGA-1962-2025", 2559,                      143074.,           2575,                     0.161,                      23035.,                   1.0,                        0.161,                    23035.,
+    1974,  "IRQ-1932-2025", 2570,                      874.,              2586,                     0.397,                      347.,                     1.0,                        0.397,                    347.,
+    1995,  "UKR-1991-2014", 2625,                      59452.,            2658,                     0.0201,                     1195.,                    1.0,                        0.0201,                   1195.,
+    1970,  "TUR-1920-2025", 2511,                      6.80,              2656,                     4.74,                       32.2,                     1.0,                        4.74,                     32.2
   ) |>
     .add_reporting_polity_columns()
 }
 
 .example_get_wide_cbs <- function() {
   tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~domestic_supply, ~food, ~production, ~feed, ~seed, ~import, ~export, ~other_uses, ~processing, ~stock_withdrawal, ~stock_addition,
-    1987L, 250L, 2106, 13741247., 0., 13741247., 1.37e7, 0., 0., 0., 0., 0., 0., 0.,
-    2012L, 41L, 2633, 82000., 82000., 0., 0., 0., 1.46e5, 68158., 0., 0., 0., 0.,
-    1984L, 123L, 2595, 1207., 0., 3854., 1.21e3, 0., 0., 4147., 0., 0., 0., 0.,
-    1982L, 165L, 2633, 86.5, 86.5, 0., 0., 0., 8.75e1, 1., 0., 0., 0., 0.,
-    1977L, 159L, 2658, 2218., 2218., 0., 0., 0., 2.22e3, 0., 0., 0., 0., 0.,
-    1995L, 234L, 2671, 4312., 0., 2500., 0., 0., 1.99e3, 178., 4312., 0., 0., 0.,
-    1975L, 10L, 677L, 2270., 2270., 2270., 0., 0., 0., 0., 0., 0., 0., 0.,
-    1961L, 156L, 2658, 6877., 6877., 2000., 0., 0., 4.88e3, 0., 0., 0., 0., 0.,
-    1961L, 236L, 2620, 11177., 11177., 0., 0., 0., 1.12e4, 0., 0., 0., 0., 0.,
-    1995L, 49L, 2734, 71117., 71117., 56724., 0., 0., 1.48e4, 0., 0., 0., 0., 0.
+    ~year, ~polity_code,    ~item_cbs_code, ~domestic_supply, ~food,  ~production, ~feed,  ~seed, ~import, ~export, ~other_uses, ~processing, ~stock_withdrawal, ~stock_addition,
+    1987L, "COD-1960-2025", 2106,           13741247.,        0.,     13741247.,   1.37e7, 0.,    0.,      0.,      0.,          0.,          0.,                0.,
+    2012L, "CHN-1950-2025", 2633,           82000.,           82000., 0.,          0.,     0.,    1.46e5,  68158.,  0.,          0.,          0.,                0.,
+    1984L, "LBR-1847-2025", 2595,           1207.,            0.,     3854.,       1.21e3, 0.,    0.,      4147.,   0.,          0.,          0.,                0.,
+    1982L, "PAK-1971-2025", 2633,           86.5,             86.5,   0.,          0.,     0.,    8.75e1,  1.,      0.,          0.,          0.,                0.,
+    1977L, "NGA-1961-2025", 2658,           2218.,            2218.,  0.,          0.,     0.,    2.22e3,  0.,      0.,          0.,          0.,                0.,
+    1995L, "URY-1828-2025", 2671,           4312.,            0.,     2500.,       0.,     0.,    1.99e3,  178.,    4312.,       0.,          0.,                0.,
+    1975L, "AUS-1901-2025", 677L,           2270.,            2270.,  2270.,       0.,     0.,    0.,      0.,      0.,          0.,          0.,                0.,
+    1961L, "NZL-1840-2025", 2658,           6877.,            6877.,  2000.,       0.,     0.,    4.88e3,  0.,      0.,          0.,          0.,                0.,
+    1961L, "VEN-1830-2025", 2620,           11177.,           11177., 0.,          0.,     0.,    1.12e4,  0.,      0.,          0.,          0.,                0.,
+    1995L, "CUB-1800-2025", 2734,           71117.,           71117., 56724.,      0.,     0.,    1.48e4,  0.,      0.,          0.,          0.,                0.
   ) |>
     dplyr::mutate(unit = "tonnes", .after = "item_cbs_code") |>
     .add_reporting_polity_columns()
@@ -351,69 +373,79 @@
 # source at all (whep#1044).
 .example_build_primary_prod <- function() {
   tibble::tribble(
-    ~year, ~area_code, ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit, ~value, ~source, ~fao_flag,
-    1912, 165, "772",  772,  NA_character_, "tonnes", 325.,      "LUH2_cropland", NA_character_,
-    2012, 112, "982",  2848, "976",         "t_head", 0.0268,    "FAOSTAT_prod",  NA_character_,
-    1943,  41, "515",  2617, NA_character_, "t_ha",   0.600,     "LUH2_cropland", NA_character_,
-    1979,  45, "977",  2732, "976",         "tonnes", 33.,       "FAOSTAT_prod",  "I",
-    1910, 141, "1098", 2736, "1096",        "t_LU",   0.00186,   "LUH2_agriland", NA_character_,
-    1867,  90, "976",  976,  NA_character_, "heads",  111941.,   NA_character_,   NA_character_,
-    1939,  15, "157",  2537, NA_character_, "ha",     45921.,    "LUH2_cropland", NA_character_,
-    1935, 211, "270",  2558, NA_character_, "ha",     4018.,     "LUH2_cropland", NA_character_,
-    1937,   9, "772",  772,  NA_character_, "ha",     785953.,   "LUH2_cropland", NA_character_,
-    2000,   9, "571",  2625, NA_character_, "ha",     236.,      "FAOSTAT_prod",  "I"
+    ~year, ~polity_code,       ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit,    ~value,    ~source,         ~fao_flag,
+    1912,  "PAK-WP-1949-1971", "772",           772,            NA_character_,   "tonnes", 325.,      "LUH2_cropland", NA_character_,
+    2012,  "JOR-1946-2025",    "982",           2848,           "976",           "t_head", 0.0268,    "FAOSTAT_prod",  NA_character_,
+    1943,  "CHN-1950-2025",    "515",           2617,           NA_character_,   "t_ha",   0.600,     "LUH2_cropland", NA_character_,
+    1979,  "COM-1975-2025",    "977",           2732,           "976",           "tonnes", 33.,       "FAOSTAT_prod",  "I",
+    1910,  "MNG-1921-2025",    "1098",          2736,           "1096",          "t_LU",   0.00186,   "LUH2_agriland", NA_character_,
+    1867,  "GIN-1958-2025",    "976",           976,            NA_character_,   "heads",  111941.,   NA_character_,   NA_character_,
+    1939,  "BLX-1850-1999",    "157",           2537,           NA_character_,   "ha",     45921.,    "LUH2_cropland", NA_character_,
+    1935,  "CHE-1800-2025",    "270",           2558,           NA_character_,   "ha",     4018.,     "LUH2_cropland", NA_character_,
+    1937,  "ARG-1902-2025",    "772",           772,            NA_character_,   "ha",     785953.,   "LUH2_cropland", NA_character_,
+    2000,  "ARG-1902-2025",    "571",           2625,           NA_character_,   "ha",     236.,      "FAOSTAT_prod",  "I"
   ) |>
     .add_reporting_polity_columns()
 }
 
 .example_build_commodity_bal <- function() {
   tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~element,             ~value,     ~source,             ~fao_flag,
-    2010, 120, 2731, "import",            1.76e3,     "FAOSTAT_FBS_New", NA_character_,
-    1981, 222, 2734, "domestic_supply",   4.10e4,     "FAOSTAT_FBS_Old", NA_character_,
-    1906, 203, 2655, "processing",        6.35e4,     "historical_fill", NA_character_,
-    1899, 175, 2744, "food",              7.26e1,     "historical_fill", NA_character_,
-    2018,  48, 2562, "domestic_supply",   1.20e5,     "FAOSTAT_FBS_New", NA_character_,
-    1871,  10, 2746, "stock_variation",  -7.28e-12,   NA_character_,     NA_character_,
-    1938, 226, 2848, "production",        1.51e5,     "historical_fill", NA_character_,
-    1924,  11, 2557, "production",        1.61e2,     "historical_fill", NA_character_,
-    1928,  96, 2625, "domestic_supply",   1.85e4,     NA_character_,     NA_character_,
-    1879, 236, 2547, "seed",              3.83e-8,    "historical_fill", NA_character_
+    ~year, ~polity_code,    ~item_cbs_code, ~element,          ~value,    ~source,           ~fao_flag,
+    2010,  "LAO-1954-2025", 2731,           "import",          1.76e3,    "FAOSTAT_FBS_New", NA_character_,
+    1981,  "TUN-1881-2025", 2734,           "domestic_supply", 4.10e4,    "FAOSTAT_FBS_Old", NA_character_,
+    1906,  "ESP-1800-2025", 2655,           "processing",      6.35e4,    "historical_fill", NA_character_,
+    1899,  "GNB-1886-1974", 2744,           "food",            7.26e1,    "historical_fill", NA_character_,
+    2018,  "CRI-1800-2025", 2562,           "domestic_supply", 1.20e5,    "FAOSTAT_FBS_New", NA_character_,
+    1871,  "AUS-1901-2025", 2746,           "stock_variation", -7.28e-12, NA_character_,     NA_character_,
+    1938,  "UGA-1926-1962", 2848,           "production",      1.51e5,    "historical_fill", NA_character_,
+    1924,  "AUT-1919-2025", 2557,           "production",      1.61e2,    "historical_fill", NA_character_,
+    1928,  "HKG-1898-2025", 2625,           "domestic_supply", 1.85e4,    NA_character_,     NA_character_,
+    1879,  "VEN-1830-2025", 2547,           "seed",            3.83e-8,   "historical_fill", NA_character_
   ) |>
     .add_reporting_polity_columns()
 }
 
 .example_build_proc_coefs <- function() {
   tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code_to_process, ~value_to_process, ~item_cbs_code_processed, ~initial_conversion_factor, ~initial_value_processed, ~conversion_factor_scaling, ~final_conversion_factor, ~final_value_processed,
-    2012, 150, 2570,  3000.,       2598, 0.163,   489.,      0.0542,  0.00883,  26.5,
-    1968, 173, 2537,  14230000.,   2544, 0.0320,  455762.,   1.19,    0.0380,   540700.,
-    2015, 150, 2558,  462000.,     2574, 0.412,   190460.,   0.845,   0.348,    161000.,
-    1885, 248, 2807,  0.138,       2657, 0.0824,  0.0114,    0.213,   0.0175,   0.00243,
-    1896, 191, 2544,  116.,        2543, 0.0822,  9.57,      1.16,    0.0954,   11.1,
-    1873,  67, 2514,  354.,        2598, 0.169,   59.7,      3.09,    0.522,    185.,
-    1987,  79, 2537,  25142000.,   2659, 0.00386, 97129.,    0.750,   0.00290,  72852.,
-    2007,  19, 2615,  1044.,       2657, 0.00841, 8.78,      0.415,   0.00349,  3.64,
-    1969,  51, 2537,  5589000.,    2542, 0.119,   667851.,   1.07,    0.128,    716000.,
-    1984, 171, 2513,  104400.,     2659, 0.0240,  2501.,     0.0575,  0.00138,  144.
+    ~year, ~polity_code,    ~item_cbs_code_to_process, ~value_to_process, ~item_cbs_code_processed, ~initial_conversion_factor, ~initial_value_processed, ~conversion_factor_scaling, ~final_conversion_factor, ~final_value_processed,
+    2012,  "NLD-1830-2025", 2570,                      3000.,             2598,                     0.163,                      489.,                     0.0542,                     0.00883,                  26.5,
+    1968,  "POL-1945-2025", 2537,                      14230000.,         2544,                     0.0320,                     455762.,                  1.19,                       0.0380,                   540700.,
+    2015,  "NLD-1830-2025", 2558,                      462000.,           2574,                     0.412,                      190460.,                  0.845,                      0.348,                    161000.,
+    1885,  "F248-1947-1991", 2807,                     0.138,             2657,                     0.0824,                     0.0114,                   0.213,                      0.0175,                   0.00243,
+    1896,  "VCT-1833-2025", 2544,                      116.,              2543,                     0.0822,                     9.57,                     1.16,                       0.0954,                   11.1,
+    1873,  "FIN-1944-2025", 2514,                      354.,              2598,                     0.169,                      59.7,                     3.09,                       0.522,                    185.,
+    1987,  "DEU-1949-1990", 2537,                      25142000.,         2659,                     0.00386,                    97129.,                   0.750,                      0.00290,                  72852.,
+    2007,  "BOL-1938-2025", 2615,                      1044.,             2657,                     0.00841,                    8.78,                     0.415,                      0.00349,                  3.64,
+    1969,  "F51-1947-1993", 2537,                      5589000.,          2542,                     0.119,                      667851.,                  1.07,                       0.128,                    716000.,
+    1984,  "PHL-1800-2025", 2513,                      104400.,           2659,                     0.0240,                     2501.,                    0.0575,                     0.00138,                  144.
   ) |>
     .add_reporting_polity_columns()
 }
 
 .example_build_detailed_trade <- function() {
   tibble::tribble(
-    ~year, ~area_code, ~area_code_partner, ~element,
-    ~item_cbs_code, ~unit, ~value, ~country_share,
-    2010L, 4L, 100L, "import", 2511L, "tonnes", 125000., 0.35,
-    2010L, 4L, 79L, "import", 2511L, "tonnes", 89000., 0.25,
-    2015L, 100L, 4L, "export", 2536L, "tonnes", 45000., 0.18,
-    2015L, 100L, 79L, "export", 2536L, "tonnes", 72000., 0.29,
-    2018L, 79L, 4L, "import", 2807L, "tonnes", 310000., 0.42,
-    2018L, 79L, 100L, "import", 2807L, "tonnes", 150000., 0.20,
-    2005L, 4L, 79L, "export", 2555L, "tonnes", 63000., 0.55,
-    2005L, 4L, 100L, "export", 2555L, "tonnes", 28000., 0.24,
-    2012L, 100L, 4L, "import", 2570L, "tonnes", 98000., 0.31,
-    2012L, 100L, 79L, "import", 2570L, "tonnes", 54000., 0.17
+    ~year, ~polity_code,    ~partner_polity_code, ~element,
+    ~item_cbs_code, ~unit,    ~value,  ~country_share,
+    2010L, "DZA-1962-2025", "IND-1949-2025",      "import",
+    2511L,          "tonnes", 125000., 0.35,
+    2010L, "DZA-1962-2025", "DEU-1990-2025",      "import",
+    2511L,          "tonnes", 89000.,  0.25,
+    2015L, "IND-1949-2025", "DZA-1962-2025",      "export",
+    2536L,          "tonnes", 45000.,  0.18,
+    2015L, "IND-1949-2025", "DEU-1990-2025",      "export",
+    2536L,          "tonnes", 72000.,  0.29,
+    2018L, "DEU-1990-2025", "DZA-1962-2025",      "import",
+    2807L,          "tonnes", 310000., 0.42,
+    2018L, "DEU-1990-2025", "IND-1949-2025",      "import",
+    2807L,          "tonnes", 150000., 0.20,
+    2005L, "DZA-1962-2025", "DEU-1990-2025",      "export",
+    2555L,          "tonnes", 63000.,  0.55,
+    2005L, "DZA-1962-2025", "IND-1949-2025",      "export",
+    2555L,          "tonnes", 28000.,  0.24,
+    2012L, "IND-1949-2025", "DZA-1962-2025",      "import",
+    2570L,          "tonnes", 98000.,  0.31,
+    2012L, "IND-1949-2025", "DEU-1990-2025",      "import",
+    2570L,          "tonnes", 54000.,  0.17
   ) |>
     add_item_cbs_name(name_column = "item_cbs") |>
     dplyr::relocate(item_cbs, .before = item_cbs_code) |>
@@ -497,17 +529,17 @@
 
 .example_crop_land_extension <- function() {
   tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~impact_u, ~method_land,
-    2000L, 33L, 2511L, 17562678, "cropland_apportion",
-    2000L, 33L, 2514L, 2159391, "cropland_apportion",
-    2000L, 33L, 2516L, 3206883, "cropland_apportion",
-    2000L, 33L, 2555L, 7782531, "cropland_apportion",
-    2000L, 100L, 2511L, 27345112, "cropland_apportion",
-    2000L, 100L, 2513L, 9810455, "cropland_apportion",
-    2000L, 100L, 2531L, 1204599, "cropland_apportion",
-    2000L, 100L, 2555L, 7218004, "cropland_apportion",
-    2000L, 110L, 2511L, 1188233, "cropland_apportion",
-    2000L, 110L, 2805L, 1503221, "cropland_apportion"
+    ~year, ~polity_code,    ~item_cbs_code, ~impact_u, ~method_land,
+    2000L, "CAN-1949-2025", 2511L,          17562678,  "cropland_apportion",
+    2000L, "CAN-1949-2025", 2514L,          2159391,   "cropland_apportion",
+    2000L, "CAN-1949-2025", 2516L,          3206883,   "cropland_apportion",
+    2000L, "CAN-1949-2025", 2555L,          7782531,   "cropland_apportion",
+    2000L, "IND-1949-2025", 2511L,          27345112,  "cropland_apportion",
+    2000L, "IND-1949-2025", 2513L,          9810455,   "cropland_apportion",
+    2000L, "IND-1949-2025", 2531L,          1204599,   "cropland_apportion",
+    2000L, "IND-1949-2025", 2555L,          7218004,   "cropland_apportion",
+    2000L, "JPN-1952-2025", 2511L,          1188233,   "cropland_apportion",
+    2000L, "JPN-1952-2025", 2805L,          1503221,   "cropland_apportion"
   ) |>
     .add_reporting_polity_columns()
 }
@@ -516,18 +548,34 @@
 # Codes_coefs.xlsx via openxlsx (segfaults intermittently on R 4.5.x) and is not
 # a CI dependency, so the live parity test is not run. See test_redistribute_feed.R.
 
-# Three 0.5-degree cells around Madrid. `area_code` is the FAOSTAT area code
-# the cell grid assigns to them (203, Spain), not Spain's ISO-3166 numeric code
-# (724): only the former resolves to a polity.
-.example_local_intake <- function() {
+# Three 0.5-degree cells around Madrid (Spain, `ESP-1800-2025`).
+.example_local_intake <- function(format = c("cbs", "redistribute")) {
+  format <- rlang::arg_match(format)
+  if (format == "redistribute") {
+    return(
+      tibble::tribble(
+        ~year, ~polity_code,    ~territory,      ~sub_territory, ~livestock_category, ~item_cbs_code, ~feed_group,  ~feed_quality, ~demand_dm_t, ~intake_dm_t, ~scaling_factor, ~hierarchy_level,        ~requested_item, ~source_compartment, ~fixed_demand, ~method_feed_eligibility, ~method_grass_shortage,
+        2000L, "ESP-1800-2025", "ESP-1800-2025", "-3.75_40.25",  "Cattle_milk",       NA_integer_,    "grass",      "grass",       250,          250,          1.0,             "6_grassland_unlimited", NA_integer_,     "-3.75_40.25",       TRUE,          "feed_table",             "drop",
+        2000L, "ESP-1800-2025", "ESP-1800-2025", "-3.75_40.25",  "Cattle_milk",       2591L,          "Oilcakes",   "high_quality", 10,          10,           1.0,             "3_feed_quality_sub",    NA_integer_,     NA_character_,       FALSE,         "feed_table",             "drop",
+        2000L, "ESP-1800-2025", "ESP-1800-2025", "-3.25_40.25",  "Cattle_meat",       NA_integer_,    "grass",      "grass",       180,          180,          1.0,             "6_grassland_unlimited", NA_integer_,     "-3.25_40.25",       TRUE,          "feed_table",             "drop",
+        2000L, "ESP-1800-2025", "ESP-1800-2025", "-3.25_40.75",  "Pigs",              2591L,          "Oilcakes",   "high_quality", 20,          20,           1.0,             "3_feed_quality_sub",    NA_integer_,     NA_character_,       FALSE,         "feed_table",             "drop"
+      ) |>
+        .add_reporting_polity_columns()
+    )
+  }
   tibble::tribble(
-    ~year, ~area_code, ~sub_territory, ~live_anim_code, ~item_cbs_code,
-    ~feed_type, ~supply, ~intake, ~intake_dry_matter, ~loss, ~loss_share,
-    2000L, 203L, "-3.75_40.25", 960L, 3000L, "grass", 1250, 1250, 250, 0, 0,
-    2000L, 203L, "-3.75_40.25", 960L, 2591L, "crops", 11, 11, 10, 0, 0,
-    2000L, 203L, "-3.25_40.25", 961L, 3000L, "grass", 900, 900, 180, 0, 0,
-    2000L, 203L, "-3.25_40.25", 976L, 3500L, "scavenging", 0, 0, 0, 0, 0,
-    2000L, 203L, "-3.25_40.75", 1049L, 2591L, "crops", 22, 22, 20, 0, 0
+    ~year, ~polity_code,    ~sub_territory, ~live_anim_code, ~item_cbs_code,
+    ~feed_type,   ~supply, ~intake, ~intake_dry_matter, ~loss, ~loss_share, ~method_grass_shortage,
+    2000L, "ESP-1800-2025", "-3.75_40.25",  960L,            3000L,
+    "grass",      1250,    1250,    250,                0,     0,           "drop",
+    2000L, "ESP-1800-2025", "-3.75_40.25",  960L,            2591L,
+    "crops",      11,      11,      10,                 0,     0,           "drop",
+    2000L, "ESP-1800-2025", "-3.25_40.25",  961L,            3000L,
+    "grass",      900,     900,     180,                0,     0,           "drop",
+    2000L, "ESP-1800-2025", "-3.25_40.25",  976L,            3500L,
+    "scavenging", 0,       0,       0,                  0,     0,           "drop",
+    2000L, "ESP-1800-2025", "-3.25_40.75",  1049L,           2591L,
+    "crops",      22,      22,      20,                 0,     0,           "drop"
   ) |>
     .add_reporting_polity_columns()
 }
@@ -535,47 +583,47 @@
 .example_build_feed_demand <- function(by = "category") {
   if (by == "feed_type") {
     return(tibble::tribble(
-      ~year, ~territory, ~sub_territory, ~livestock_category, ~item_cbs_code,
-      ~feed_group, ~feed_quality, ~demand_dm_t, ~fixed_demand,
-      2000L, "79", NA_character_, "Cattle_milk", NA_integer_,
-      NA_character_, "grass", 1800000, TRUE,
-      2000L, "79", NA_character_, "Cattle_milk", NA_integer_,
-      NA_character_, "high_quality", 2800000, FALSE,
-      2000L, "79", NA_character_, "Cattle_milk", NA_integer_,
-      NA_character_, "residues", 1200000, FALSE,
-      2000L, "79", NA_character_, "Pigs", NA_integer_,
-      NA_character_, "high_quality", 7400000, FALSE,
-      2000L, "79", NA_character_, "Pigs", NA_integer_,
-      NA_character_, "scavenging", 1300000, FALSE
+      ~year, ~territory,      ~sub_territory, ~livestock_category, ~item_cbs_code,
+      ~feed_group,   ~feed_quality,  ~demand_dm_t, ~fixed_demand,
+      2000L, "DEU-1990-2025", NA_character_,  "Cattle_milk",       NA_integer_,
+      NA_character_, "grass",        1800000,      TRUE,
+      2000L, "DEU-1990-2025", NA_character_,  "Cattle_milk",       NA_integer_,
+      NA_character_, "high_quality", 2800000,      FALSE,
+      2000L, "DEU-1990-2025", NA_character_,  "Cattle_milk",       NA_integer_,
+      NA_character_, "residues",     1200000,      FALSE,
+      2000L, "DEU-1990-2025", NA_character_,  "Pigs",              NA_integer_,
+      NA_character_, "high_quality", 7400000,      FALSE,
+      2000L, "DEU-1990-2025", NA_character_,  "Pigs",              NA_integer_,
+      NA_character_, "scavenging",   1300000,      FALSE
     ))
   }
   tibble::tribble(
-    ~year, ~area_code, ~livestock_category, ~demand_dm_t, ~method_demand,
-    2000L, 79L, "Cattle_milk", 5.8e6, "ipcc_tier2_energy",
-    2000L, 79L, "Cattle_meat", 9.4e6, "ipcc_tier2_energy",
-    2000L, 79L, "Sheep", 1.1e6, "ipcc_tier2_energy",
-    2000L, 79L, "Goats", 2.0e5, "ipcc_tier2_energy",
-    2000L, 79L, "Pigs", 8.7e6, "bouwman_fcr",
-    2000L, 79L, "Poultry", 3.9e6, "bouwman_fcr",
-    2000L, 79L, "Horses", 1.5e5, "krausmann_per_head",
-    2000L, 79L, "Other", 3.0e4, "krausmann_per_head"
+    ~year, ~polity_code,    ~livestock_category, ~demand_dm_t, ~method_demand,
+    2000L, "DEU-1990-2025", "Cattle_milk",       5.8e6,        "ipcc_tier2_energy",
+    2000L, "DEU-1990-2025", "Cattle_meat",       9.4e6,        "ipcc_tier2_energy",
+    2000L, "DEU-1990-2025", "Sheep",             1.1e6,        "ipcc_tier2_energy",
+    2000L, "DEU-1990-2025", "Goats",             2.0e5,        "ipcc_tier2_energy",
+    2000L, "DEU-1990-2025", "Pigs",              8.7e6,        "bouwman_fcr",
+    2000L, "DEU-1990-2025", "Poultry",           3.9e6,        "bouwman_fcr",
+    2000L, "DEU-1990-2025", "Horses",            1.5e5,        "krausmann_per_head",
+    2000L, "DEU-1990-2025", "Other",             3.0e4,        "krausmann_per_head"
   ) |>
     .add_reporting_polity_columns()
 }
 
 .ex_land_balance_footprint <- function() {
   tibble::tribble(
-    ~area_code, ~item_cbs_code, ~value, ~method,
-    10L, 3000L, 328899491, "land_balance",
-    41L, 3000L, 391524410, "land_balance",
-    101L, 2615L, 109730, "land_balance",
-    114L, 772L, 962, "land_balance",
-    122L, 2520L, 3865, "land_balance",
-    126L, 2617L, 6491, "land_balance",
-    137L, 2613L, 40.6, "land_balance",
-    179L, 2514L, 5009, "land_balance",
-    188L, 2535L, 1.83, "land_balance",
-    236L, 2537L, 1304, "land_balance"
+    ~polity_code,    ~item_cbs_code, ~value,    ~method,
+    "AUS-1901-2025", 3000L,          328899491, "land_balance",
+    "CHN-1950-2025", 3000L,          391524410, "land_balance",
+    "IDN-2002-2025", 2615L,          109730,    "land_balance",
+    "KEN-1963-2025", 772L,           962,       "land_balance",
+    "LSO-1966-2025", 2520L,          3865,      "land_balance",
+    "LTU-1991-2025", 2617L,          6491,      "land_balance",
+    "MUS-1800-2025", 2613L,          40.6,      "land_balance",
+    "QAT-1800-2025", 2514L,          5009,      "land_balance",
+    "KNA-1800-2025", 2535L,          1.83,      "land_balance",
+    "VEN-1830-2025", 2537L,          1304,      "land_balance"
   )
 }
 
@@ -588,33 +636,33 @@
 # consumptive water mirror the blue/green AET (the per-CFT inputs are absent in
 # the fixture); cft_nir_mm is NA (no net-irrigation-requirement input).
 # method_water carries the default cft_native blue/green label. Each cell's
-# area_code is the one the spatialize-country-grid pin assigns to that cell
-# (whep#686): 79 Germany, 21 Brazil, 114 Kenya, 203 Spain.
+# polity_code matches the country grid owner (whep#686): Germany, Brazil,
+# Kenya, Spain.
 .example_water_balance <- function() {
   label <- paste0(
     "aet:components|drain:seepage|runoff:total_minus_seepage|",
     "bg:cft_native"
   )
   tibble::tribble(
-    ~lon, ~lat, ~area_code, ~year, ~water_input_mm, ~prec_mm, ~irrig_mm,
+    ~lon, ~lat, ~polity_code, ~year, ~water_input_mm, ~prec_mm, ~irrig_mm,
     ~pet_mm, ~aet_mm, ~aet_blue_mm, ~aet_green_mm, ~blue_consump_mm,
     ~green_consump_mm, ~cft_nir_mm, ~drainage_mm, ~runoff_mm,
     ~soil_water_change_mm, ~method_water, ~polity_frac, ~cell_area_ha,
-    9.25, 47.75, 79L, 2000L, 1200, 950, 250, NA, 800, 200, 600, 200, 600, NA,
+    9.25, 47.75, "DEU-1990-2025", 2000L, 1200, 950, 250, NA, 800, 200, 600, 200, 600, NA,
     300, 50, 50, label, 1, 30100,
-    9.75, 47.75, 79L, 2000L, 1100, 880, 220, NA, 760, 180, 580, 180, 580, NA,
+    9.75, 47.75, "DEU-1990-2025", 2000L, 1100, 880, 220, NA, 760, 180, 580, 180, 580, NA,
     260, 40, 40, label, 1, 30100,
-    -55.25, -12.25, 21L, 2000L, 1800, 1300, 500, NA, 1300, 400, 900, 400, 900,
+    -55.25, -12.25, "BRA-1909-2025", 2000L, 1800, 1300, 500, NA, 1300, 400, 900, 400, 900,
     NA, 400, 80, 20, label, 1, 33500,
-    -55.75, -12.25, 21L, 2000L, 1750, 1270, 480, NA, 1260, 380, 880, 380, 880,
+    -55.75, -12.25, "BRA-1909-2025", 2000L, 1750, 1270, 480, NA, 1260, 380, 880, 380, 880,
     NA, 400, 70, 20, label, 1, 33500,
-    35.75, -1.25, 114L, 2000L, 900, 720, 180, NA, 650, 150, 500, 150, 500, NA,
+    35.75, -1.25, "KEN-1963-2025", 2000L, 900, 720, 180, NA, 650, 150, 500, 150, 500, NA,
     170, 30, 50, label, 1, 30900,
-    35.25, -1.25, 114L, 2000L, 950, 760, 190, NA, 690, 160, 530, 160, 530, NA,
+    35.25, -1.25, "KEN-1963-2025", 2000L, 950, 760, 190, NA, 690, 160, 530, 160, 530, NA,
     190, 30, 40, label, 1, 30900,
-    -3.75, 40.25, 203L, 2000L, 600, 500, 100, NA, 420, 80, 340, 80, 340, NA,
+    -3.75, 40.25, "ESP-1800-2025", 2000L, 600, 500, 100, NA, 420, 80, 340, 80, 340, NA,
     130, 20, 30, label, 1, 27500,
-    -3.25, 40.25, 203L, 2000L, 650, 540, 110, NA, 460, 90, 370, 90, 370, NA,
+    -3.25, 40.25, "ESP-1800-2025", 2000L, 650, 540, 110, NA, 460, 90, 370, 90, 370, NA,
     140, 20, 30, label, 1, 27500
   )
 }
@@ -627,19 +675,18 @@
 # that surplus (-10 + 5 + 20 = 15), repeated on every month for the AMG modifier.
 # theta/t_field/t_wilt/porosity drive the ICBM moisture response: t_field, t_wilt
 # and porosity are the loam-class references (0.29/0.14/0.43) and theta is the
-# monthly volumetric water content swc_topsoil * porosity. The cell's area_code
-# is the one the spatialize-country-grid pin assigns to it (whep#686): 79
-# Germany.
+# monthly volumetric water content swc_topsoil * porosity. The cell's polity_code
+# matches the country grid owner (whep#686): Germany.
 .example_soc_climate_drivers <- function() {
   tibble::tribble(
-    ~lon, ~lat, ~area_code, ~year, ~month, ~temp_c, ~swc_topsoil, ~precip_mm,
+    ~lon, ~lat, ~polity_code, ~year, ~month, ~temp_c, ~swc_topsoil, ~precip_mm,
     ~pet_mm, ~water_minus_pet_mm, ~water_balance_mm, ~clay_pct, ~theta,
     ~t_field, ~t_wilt, ~porosity, ~method_water_input,
-    9.25, 47.75, 79L, 2000L, 1L, 1.2, 0.62, 45, 55, -10, 15, 18, 0.2666,
+    9.25, 47.75, "DEU-1990-2025", 2000L, 1L, 1.2, 0.62, 45, 55, -10, 15, 18, 0.2666,
     0.29, 0.14, 0.43, "lpjml_prec_irrig",
-    9.25, 47.75, 79L, 2000L, 2L, 3.4, 0.58, 50, 45, 5, 15, 18, 0.2494,
+    9.25, 47.75, "DEU-1990-2025", 2000L, 2L, 3.4, 0.58, 50, 45, 5, 15, 18, 0.2494,
     0.29, 0.14, 0.43, "lpjml_prec_irrig",
-    9.25, 47.75, 79L, 2000L, 3L, 7.8, 0.51, 60, 40, 20, 15, 18, 0.2193,
+    9.25, 47.75, "DEU-1990-2025", 2000L, 3L, 7.8, 0.51, 60, 40, 20, 15, 18, 0.2193,
     0.29, 0.14, 0.43, "lpjml_prec_irrig"
   ) |>
     .add_reporting_polity_columns()
@@ -675,22 +722,22 @@
 # own equilibrium, which is what makes its rate and son_change non-zero.
 .example_carbon_balance <- function() {
   tibble::tribble(
-    ~lon, ~lat, ~area_code, ~land_use, ~year, ~area_ha, ~stock_mgc_ha,
+    ~lon, ~lat, ~polity_code, ~land_use, ~year, ~area_ha, ~stock_mgc_ha,
     ~mineralization_mgc_ha, ~c_input_mgc_ha, ~luc_transfer_mgc_ha,
     ~rate_mgc_ha, ~son_change_kgn_ha, ~method_soc, ~method_soc_init,
-    0.250000, 0.250000, 1L, "Cropland", 2000L, 60.000000, 43.077946,
+    0.250000, 0.250000, "ARM-1991-2025", "Cropland", 2000L, 60.000000, 43.077946,
     2.500000, 2.500000, 0.000000, 0.000000, 0.000000, "hsoc", "own_equilibrium",
-    0.250000, 0.250000, 1L, "NonCropland", 2000L, 40.000000, 25.712848,
+    0.250000, 0.250000, "ARM-1991-2025", "NonCropland", 2000L, 40.000000, 25.712848,
     1.500000, 1.500000, 0.000000, 0.000000, 0.000000, "hsoc", "own_equilibrium",
-    0.250000, 0.250000, 1L, "Cropland", 2001L, 50.000000, 43.077946,
+    0.250000, 0.250000, "ARM-1991-2025", "Cropland", 2001L, 50.000000, 43.077946,
     2.500000, 2.500000, -8.615589, 0.000000, 0.000000, "hsoc",
     "own_equilibrium",
-    0.250000, 0.250000, 1L, "NonCropland", 2001L, 50.000000, 29.185868,
+    0.250000, 0.250000, "ARM-1991-2025", "NonCropland", 2001L, 50.000000, 29.185868,
     1.702604, 1.500000, 8.615589, -0.202604, 18.418557, "hsoc",
     "own_equilibrium",
-    0.250000, 0.250000, 1L, "Cropland", 2002L, 50.000000, 43.077946,
+    0.250000, 0.250000, "ARM-1991-2025", "Cropland", 2002L, 50.000000, 43.077946,
     2.500000, 2.500000, 0.000000, 0.000000, 0.000000, "hsoc", "own_equilibrium",
-    0.250000, 0.250000, 1L, "NonCropland", 2002L, 50.000000, 28.983264,
+    0.250000, 0.250000, "ARM-1991-2025", "NonCropland", 2002L, 50.000000, 28.983264,
     1.690785, 1.500000, 0.000000, -0.190785, 17.344081, "hsoc",
     "own_equilibrium"
   ) |>
@@ -731,30 +778,23 @@
 # cell's LUH2 land spread over its own polycell's measured land.
 .example_luh2_landuse <- function() {
   tibble::tribble(
-    ~lon,
-    ~lat,
-    ~area_code,
-    ~year,
-    ~land_use,
-    ~fraction,
-    ~area_ha,
-    ~method_land_area,
-    -3.25, 40.25, 203L, 2015L, "cropland", 0.4717921, 111305.54, "polycell_land",
-    -3.25, 40.25, 203L, 2015L, "grassland", 0.2671119, 63017.22, "polycell_land",
-    -3.25, 40.25, 203L, 2015L, "natural", 0.2285400, 53917.33, "polycell_land",
-    -3.25, 40.25, 203L, 2015L, "urban", 0.0325560, 7680.63, "polycell_land",
-    9.25, 47.75, 79L, 2015L, "cropland", 0.2331222, 33737.83, "polycell_land",
-    9.25, 47.75, 79L, 2015L, "grassland", 0.2005688, 29026.65, "polycell_land",
-    9.25, 47.75, 79L, 2015L, "natural", 0.3654755, 52892.21, "polycell_land",
-    9.25, 47.75, 79L, 2015L, "urban", 0.0498313, 7211.67, "polycell_land",
-    9.25, 47.75, 211L, 2015L, "cropland", 0.2331222, 14178.27, "polycell_land",
-    9.25, 47.75, 211L, 2015L, "grassland", 0.2005688, 12198.40, "polycell_land",
-    9.25, 47.75, 211L, 2015L, "natural", 0.3654755, 22227.86, "polycell_land",
-    9.25, 47.75, 211L, 2015L, "urban", 0.0498313, 3030.69, "polycell_land",
-    35.25, -1.25, 114L, 2015L, "cropland", 0.1634304, 50505.91, "polycell_land",
-    35.25, -1.25, 114L, 2015L, "grassland", 0.4838348, 149522.47, "polycell_land",
-    35.25, -1.25, 114L, 2015L, "natural", 0.3527347, 109007.80, "polycell_land",
-    35.25, -1.25, 114L, 2015L, "urban", 0.0000000, 0.00, "polycell_land"
+    ~lon,  ~lat,  ~polity_code,    ~year, ~land_use,   ~fraction, ~area_ha,  ~method_land_area,
+    -3.25, 40.25, "ESP-1800-2025", 2015L, "cropland",  0.4717921, 111305.54, "polycell_land",
+    -3.25, 40.25, "ESP-1800-2025", 2015L, "grassland", 0.2671119, 63017.22,  "polycell_land",
+    -3.25, 40.25, "ESP-1800-2025", 2015L, "natural",   0.2285400, 53917.33,  "polycell_land",
+    -3.25, 40.25, "ESP-1800-2025", 2015L, "urban",     0.0325560, 7680.63,   "polycell_land",
+    9.25,  47.75, "DEU-1990-2025", 2015L, "cropland",  0.2331222, 33737.83,  "polycell_land",
+    9.25,  47.75, "DEU-1990-2025", 2015L, "grassland", 0.2005688, 29026.65,  "polycell_land",
+    9.25,  47.75, "DEU-1990-2025", 2015L, "natural",   0.3654755, 52892.21,  "polycell_land",
+    9.25,  47.75, "DEU-1990-2025", 2015L, "urban",     0.0498313, 7211.67,   "polycell_land",
+    9.25,  47.75, "CHE-1800-2025", 2015L, "cropland",  0.2331222, 14178.27,  "polycell_land",
+    9.25,  47.75, "CHE-1800-2025", 2015L, "grassland", 0.2005688, 12198.40,  "polycell_land",
+    9.25,  47.75, "CHE-1800-2025", 2015L, "natural",   0.3654755, 22227.86,  "polycell_land",
+    9.25,  47.75, "CHE-1800-2025", 2015L, "urban",     0.0498313, 3030.69,   "polycell_land",
+    35.25, -1.25, "KEN-1963-2025", 2015L, "cropland",  0.1634304, 50505.91,  "polycell_land",
+    35.25, -1.25, "KEN-1963-2025", 2015L, "grassland", 0.4838348, 149522.47, "polycell_land",
+    35.25, -1.25, "KEN-1963-2025", 2015L, "natural",   0.3527347, 109007.80, "polycell_land",
+    35.25, -1.25, "KEN-1963-2025", 2015L, "urban",     0.0000000, 0.00,      "polycell_land"
   ) |>
     .add_reporting_polity_columns()
 }
@@ -815,40 +855,40 @@
 # spatial and temporal anomalies.
 .example_regime_yield_ratio <- function() {
   tibble::tribble(
-    ~lon, ~lat, ~area_code, ~item_prod_code, ~year, ~ratio_spam, ~ratio_anchor,
+    ~lon, ~lat, ~polity_code, ~item_prod_code, ~year, ~ratio_spam, ~ratio_anchor,
     ~ratio_level, ~ratio_spatial, ~ratio_long_term, ~ratio_temporal,
     ~ratio_anomaly, ~ratio_unbounded, ~spam_crop_used, ~method_ratio_anchor,
     ~method_ratio_trend, ~method_ratio_n_2010, ~method_ratio_cropland,
     ~method_dominance, ~method_ratio_spatial, ~method_ratio_temporal,
     ~method_regime_yield,
-    44.25, 40.75, 1L, 15L, 2010L, 2.04114, 2.04114, 2.04114, 0.790811, 1.82335,
+    44.25, 40.75, "ARM-1991-2025", 15L, 2010L, 2.04114, 2.04114, 2.04114, 0.790811, 1.82335,
     0.866441, 0.685191, 1.71338, "whea", "spam_country", "faostat", "own",
     "own", "not_applicable", "lpjml", "lpjml", "none",
-    133.25, 34.75, 110L, 15L, 2010L, 1.47077, 1.47077, 1.47077, 0.8531, 1.40162,
+    133.25, 34.75, "JPN-1952-2025", 15L, 2010L, 1.47077, 1.47077, 1.47077, 0.8531, 1.40162,
     0.978875, 0.835079, 1.39313, "whea", "spam_country", "faostat", "own",
     "own", "not_applicable", "lpjml", "lpjml", "none",
-    108.75, 30.25, 41L, 27L, 2010L, 1.40231, 1.40231, 1.40231, 1.07851, 1.4339,
+    108.75, 30.25, "CHN-1950-2025", 27L, 2010L, 1.40231, 1.40231, 1.40231, 1.07851, 1.4339,
     1.00398, 1.0828, 1.43562, "rice", "spam_country", "faostat", "own", "own",
     "not_applicable", "lpjml", "lpjml", "none",
-    0.75, 41.75, 203L, 56L, 2010L, 1.51748, 1.51748, 1.51748, 0.89204, 1.46162,
+    0.75, 41.75, "ESP-1800-2025", 56L, 2010L, 1.51748, 1.51748, 1.51748, 0.89204, 1.46162,
     0.577519, 0.51517, 1.26659, "maiz", "spam_global", "faostat", "own", "own",
     "not_applicable", "lpjml", "lpjml", "none",
-    116.25, 32.75, 41L, 254L, 2010L, 0.891805, 1, 1, 0.803664, 1, 0.793528,
+    116.25, 32.75, "CHN-1950-2025", 254L, 2010L, 0.891805, 1, 1, 0.803664, 1, 0.793528,
     0.63773, 1, "oilp", "spam_global", "faostat", "own", "own",
     "not_applicable", "lpjml", "lpjml", "anchor_floor",
-    -100.75, 21.75, 138L, 270L, 2010L, 12.8699, 12.8699, 12.8699, 2.02428, 10,
+    -100.75, 21.75, "MEX-1848-2025", 270L, 2010L, 12.8699, 12.8699, 12.8699, 2.02428, 10,
     0.813501, 1.64675, 8.32151, "rape", "spam_country", "faostat", "own", "own",
     "not_applicable", "lpjml", "lpjml", "level_cap",
-    102.75, 15.25, 216L, 289L, 2010L, 1.0266, 1.0266, 1.0266, 0.854807, 1.02274,
+    102.75, 15.25, "THA-1909-2025", 289L, 2010L, 1.0266, 1.0266, 1.0266, 0.854807, 1.02274,
     1.00089, 0.855569, 1.02276, "sesa", "spam_global", "faostat", "own", "own",
     "not_applicable", "lpjml", "lpjml", "none",
-    42.25, 0.25, 201L, 328L, 2010L, 2.27919, 2.27919, NA, 1, NA, 1, 1, NA,
+    42.25, 0.25, "SOM-1960-2025", 328L, 2010L, 2.27919, 2.27919, NA, 1, NA, 1, 1, NA,
     "cott", "spam_country", "no_n_2010", "none", "none", "not_applicable",
     "no_cell_normal", "no_cell_ratio", "none",
-    103.75, 26.25, 41L, 603L, 2010L, 1.31215, 1.31215, 1.31215, 1, 1.31215, 1,
+    103.75, 26.25, "CHN-1950-2025", 603L, 2010L, 1.31215, 1.31215, 1.31215, 1, 1.31215, 1,
     1, 1.31215, "trof", "spam_global", "faostat", "own", "own",
     "not_applicable", "no_cell_normal", "no_cell_ratio", "none",
-    6.25, 7.25, 159L, 723L, 2010L, 1.98677, 1.98677, 1.98677, 1, 1.98677, 1, 1,
+    6.25, 7.25, "NGA-1961-2025", 723L, 2010L, 1.98677, 1.98677, 1.98677, 1, 1.98677, 1, 1,
     1.98677, "rest", "spam_country", "faostat", "own", "own", "not_applicable",
     "no_cell_normal", "no_cell_ratio", "none"
   ) |>
@@ -908,19 +948,19 @@
 # nolint start: object_length_linter.
 .example_grass_natural_carbon_inputs <- function() {
   tibble::tribble(
-    ~lon, ~lat, ~area_code, ~year, ~land_use,
+    ~lon, ~lat, ~polity_code, ~year, ~land_use,
     ~c_input_mgc_ha_yr, ~humified_fraction, ~method_c_input,
     ~method_excreta_area, ~method_grazed_area,
-    26.25, 35.25, 84L, 2000L, "grassland",
+    26.25, 35.25, "GRC-1947-2025", 2000L, "grassland",
     4.631947, 0.1153467, "lpjml_npp_minus_harvest",
     "luh2_grassland", "luh2_grassland",
-    26.25, 35.25, 84L, 2000L, "natural",
+    26.25, 35.25, "GRC-1947-2025", 2000L, "natural",
     5.089049, 0.2955049, "lpjml_litterfall",
     "luh2_grassland", "luh2_grassland",
-    -64.25, -35.75, 9L, 2000L, "grassland",
+    -64.25, -35.75, "ARG-1902-2025", 2000L, "grassland",
     8.740661, 0.1153467, "lpjml_npp_minus_harvest",
     "luh2_grassland", "luh2_grassland",
-    -64.25, -35.75, 9L, 2000L, "natural",
+    -64.25, -35.75, "ARG-1902-2025", 2000L, "natural",
     8.989904, 0.3168902, "lpjml_litterfall",
     "luh2_grassland", "luh2_grassland"
   ) |>
@@ -930,18 +970,18 @@
 
 # Per-land-use-class carbon inputs mirroring build_carbon_inputs() output at
 # "grid" resolution: the cropland class (aggregated from per-crop inputs) plus
-# the grassland and natural classes, keyed (lon, lat, area_code, year,
+# the grassland and natural classes, keyed (lon, lat, polity_code, year,
 # land_use) with c_input_mgc_ha_yr and the carbon-weighted humified_fraction.
 .example_carbon_inputs <- function() {
   tibble::tribble(
-    ~lon, ~lat, ~area_code, ~year, ~land_use,
+    ~lon, ~lat, ~polity_code, ~year, ~land_use,
     ~c_input_mgc_ha_yr, ~humified_fraction, ~method_c_input,
     ~method_unspatialized,
-    0.25, 0.25, 1L, 2000L, "cropland", 2.75, 0.1818182, "humified_weighted",
+    0.25, 0.25, "ARM-1991-2025", 2000L, "cropland", 2.75, 0.1818182, "humified_weighted",
     "fodder_pattern",
-    0.25, 0.25, 1L, 2000L, "grassland", 4.0, 0.1153467,
+    0.25, 0.25, "ARM-1991-2025", 2000L, "grassland", 4.0, 0.1153467,
     "lpjml_npp_minus_harvest", NA,
-    0.25, 0.25, 1L, 2000L, "natural", 6.0, 0.325,
+    0.25, 0.25, "ARM-1991-2025", 2000L, "natural", 6.0, 0.325,
     "lpjml_litterfall", NA
   ) |>
     .add_reporting_polity_columns()
@@ -949,17 +989,17 @@
 
 .ex_grazing_feed_footprint <- function() {
   tibble::tribble(
-    ~area_code, ~item_cbs_code, ~value, ~method,
-    10L, 2848L, 184625300, "grazing_feed_allocation",
-    10L, 2731L, 71204900, "grazing_feed_allocation",
-    41L, 2731L, 38950100, "grazing_feed_allocation",
-    33L, 2848L, 24310700, "grazing_feed_allocation",
-    33L, 2732L, 9875400, "grazing_feed_allocation",
-    100L, 2731L, 6420300, "grazing_feed_allocation",
-    79L, 2848L, 3155800, "grazing_feed_allocation",
-    179L, 2735L, 812600, "grazing_feed_allocation",
-    122L, 2740L, 49120, "grazing_feed_allocation",
-    137L, 2732L, 18430, "grazing_feed_allocation"
+    ~polity_code,    ~item_cbs_code, ~value,    ~method,
+    "AUS-1901-2025", 2848L,          184625300, "grazing_feed_allocation",
+    "AUS-1901-2025", 2731L,          71204900,  "grazing_feed_allocation",
+    "CHN-1950-2025", 2731L,          38950100,  "grazing_feed_allocation",
+    "CAN-1949-2025", 2848L,          24310700,  "grazing_feed_allocation",
+    "CAN-1949-2025", 2732L,          9875400,   "grazing_feed_allocation",
+    "IND-1949-2025", 2731L,          6420300,   "grazing_feed_allocation",
+    "DEU-1990-2025", 2848L,          3155800,   "grazing_feed_allocation",
+    "QAT-1800-2025", 2735L,          812600,    "grazing_feed_allocation",
+    "LSO-1966-2025", 2740L,          49120,     "grazing_feed_allocation",
+    "MUS-1800-2025", 2732L,          18430,     "grazing_feed_allocation"
   )
 }
 
@@ -1337,26 +1377,15 @@
 # does not enter the surplus.
 .example_n_surplus_balance <- function() {
   tibble::tribble(
-    ~lon,
-    ~lat,
-    ~area_code,
-    ~item_cbs_code,
-    ~year,
-    ~area_ha,
-    ~n_input_std_t,
-    ~prod_n_t,
-    ~used_residue_n_t,
-    ~grazed_weeds_n_t,
-    ~burnt_residue_n_t,
-    ~n_balance_t,
-    0.25, 0.25, 1L, 2511L, 2010L, 100, 50, 20, 5, 0, 3, 22,
-    0.25, 0.25, 1L, 2513L, 2010L, 50, 10, 8, 1, 0, 1, 0,
-    0.25, 0.25, 1L, 2555L, 2010L, 40, 4, 6, 0, 0, 0, -2,
-    0.75, 0.25, 1L, 2511L, 2010L, 200, 120, 40, 10, 8, 5, 55,
-    0.75, 0.25, 1L, 2513L, 2010L, 80, 30, 12, 3, 0, 2, 12,
-    0.25, 0.25, 1L, 2511L, 2011L, 100, 60, 25, 5, 2, 4, 20,
-    0.75, 0.25, 1L, 3000L, 2010L, 300, 15, 5, 0, 10, 0, -3,
-    0.25, 0.25, 1L, 2555L, 2011L, 20, 8, 3, 1, 0, 1, 3
+    ~lon, ~lat, ~polity_code,    ~item_cbs_code, ~year, ~area_ha, ~n_input_std_t, ~prod_n_t, ~used_residue_n_t, ~grazed_weeds_n_t, ~burnt_residue_n_t, ~n_balance_t,
+    0.25, 0.25, "ARM-1991-2025", 2511L,          2010L, 100,      50,             20,        5,                 0,                 3,                  22,
+    0.25, 0.25, "ARM-1991-2025", 2513L,          2010L, 50,       10,             8,         1,                 0,                 1,                  0,
+    0.25, 0.25, "ARM-1991-2025", 2555L,          2010L, 40,       4,              6,         0,                 0,                 0,                  -2,
+    0.75, 0.25, "ARM-1991-2025", 2511L,          2010L, 200,      120,            40,        10,                8,                 5,                  55,
+    0.75, 0.25, "ARM-1991-2025", 2513L,          2010L, 80,       30,             12,        3,                 0,                 2,                  12,
+    0.25, 0.25, "ARM-1991-2025", 2511L,          2011L, 100,      60,             25,        5,                 2,                 4,                  20,
+    0.75, 0.25, "ARM-1991-2025", 3000L,          2010L, 300,      15,             5,         0,                 10,                0,                  -3,
+    0.25, 0.25, "ARM-1991-2025", 2555L,          2011L, 20,       8,              3,         1,                 0,                 1,                  3
   )
 }
 
@@ -1369,19 +1398,12 @@
 # crop above the critical value and one below it.
 .example_n_boundary_exceedance <- function() {
   surplus <- tibble::tribble(
-    ~lon,
-    ~lat,
-    ~area_code,
-    ~item_cbs_code,
-    ~year,
-    ~area_ha,
-    ~n_input_std_t,
-    ~surplus_kgn_ha,
-    0.25, 0.25, 1L, 2511L, 2010L, 100, 12, 80,
-    0.25, 0.25, 1L, 2513L, 2010L, 50, 4, 30,
-    0.75, 0.25, 1L, 2511L, 2010L, 200, 30, 90,
-    0.25, 0.75, 1L, 2511L, 2010L, 40, 6, 60,
-    0.75, 0.75, 1L, 2555L, 2010L, 10, 3, 150
+    ~lon, ~lat, ~polity_code,    ~item_cbs_code, ~year, ~area_ha, ~n_input_std_t, ~surplus_kgn_ha,
+    0.25, 0.25, "ARM-1991-2025", 2511L,          2010L, 100,      12,             80,
+    0.25, 0.25, "ARM-1991-2025", 2513L,          2010L, 50,       4,              30,
+    0.75, 0.25, "ARM-1991-2025", 2511L,          2010L, 200,      30,             90,
+    0.25, 0.75, "ARM-1991-2025", 2511L,          2010L, 40,       6,              60,
+    0.75, 0.75, "ARM-1991-2025", 2555L,          2010L, 10,       3,              150
   )
   critical <- tibble::tribble(
     ~lon, ~lat, ~value, ~source_area_ha, ~image_region,
@@ -1410,18 +1432,17 @@
 
 # A shared-border-cell fixture run through the real
 # build_n_boundary_exceedance() (grid, negative critical surpluses clamped) and
-# then build_n_boundary_country(): cell (0.25, 0.25) is shared by countries 1
-# and 2 and exceeds its allowance, cell (0.75, 0.25) is a deficit cell that
-# country 1 cannot use to offset it, and cell (0.25, 0.75) lies within its
+# then build_n_boundary_country(): cell (0.25, 0.25) is shared by Armenia and
+# Afghanistan and exceeds its allowance, cell (0.75, 0.25) is a deficit cell
+# that Armenia cannot use to offset it, and cell (0.25, 0.75) lies within its
 # allowance.
 .example_n_boundary_country <- function() {
   surplus <- tibble::tribble(
-    ~lon, ~lat, ~area_code, ~item_cbs_code, ~year, ~area_ha, ~n_input_std_t,
-    ~surplus_n_t,
-    0.25, 0.25, 1L, 2511L, 2010L, 60, 20, 12,
-    0.25, 0.25, 2L, 2511L, 2010L, 40, 10, 8,
-    0.75, 0.25, 1L, 2511L, 2010L, 100, 6, -4,
-    0.25, 0.75, 2L, 2513L, 2010L, 500, 40, 30
+    ~lon, ~lat, ~polity_code,    ~item_cbs_code, ~year, ~area_ha, ~n_input_std_t, ~surplus_n_t,
+    0.25, 0.25, "ARM-1991-2025", 2511L,          2010L, 60,       20,             12,
+    0.25, 0.25, "AFG-1919-2025", 2511L,          2010L, 40,       10,             8,
+    0.75, 0.25, "ARM-1991-2025", 2511L,          2010L, 100,      6,              -4,
+    0.25, 0.75, "AFG-1919-2025", 2513L,          2010L, 500,      40,             30
   )
   critical <- tibble::tribble(
     ~lon, ~lat, ~value, ~source_area_ha, ~image_region,
@@ -1447,9 +1468,9 @@
     negative_critical = "clamp"
   )
   ag_land <- tibble::tribble(
-    ~area_code, ~year, ~area_ha,
-    1L, 2010L, 160,
-    2L, 2010L, 540
+    ~polity_code,    ~year, ~area_ha,
+    "ARM-1991-2025", 2010L, 160,
+    "AFG-1919-2025", 2010L, 540
   )
   build_n_boundary_country(grid, surplus, ag_land)
 }
@@ -1492,18 +1513,11 @@
 
 .example_n_pathway_exceedance <- function() {
   balance <- tibble::tribble(
-    ~lon,
-    ~lat,
-    ~area_code,
-    ~item_cbs_code,
-    ~year,
-    ~area_ha,
-    ~nh3_n_t,
-    ~no3_n_t,
-    0.25, 0.25, 1L, 2511L, 2010L, 100, 3.0, 5.0,
-    0.25, 0.25, 1L, 2513L, 2010L, 50, 0.5, 0.8,
-    0.75, 0.25, 1L, 2511L, 2010L, 200, 8.0, 4.0,
-    0.25, 0.75, 1L, 2555L, 2010L, 40, 1.2, 3.0
+    ~lon, ~lat, ~polity_code,    ~item_cbs_code, ~year, ~area_ha, ~nh3_n_t, ~no3_n_t,
+    0.25, 0.25, "ARM-1991-2025", 2511L,          2010L, 100,      3.0,      5.0,
+    0.25, 0.25, "ARM-1991-2025", 2513L,          2010L, 50,       0.5,      0.8,
+    0.75, 0.25, "ARM-1991-2025", 2511L,          2010L, 200,      8.0,      4.0,
+    0.25, 0.75, "ARM-1991-2025", 2555L,          2010L, 40,       1.2,      3.0
   )
   critical_loads <- list(
     crit_nh3_emission = tibble::tribble(
@@ -1565,14 +1579,36 @@
 # energy coalesce from edible to whole product.
 .example_build_food_supply <- function() {
   tibble::tribble(
-    ~year, ~area_code, ~protein_g_cap_day, ~energy_kcal_cap_day, ~population,
-    ~method_food_supply, ~method_protein_basis, ~method_basket,
-    2010L, 10L, 42.4643835616, 1204.850834228, 10000, "whep_native",
-    "edible_portion", "fao_composition",
-    2010L, 32L, 26.0273972603, 681.002645433, 5000, "whep_native",
-    "edible_portion", "fao_composition",
-    2011L, 10L, 34.4134434596, 969.375937598, 10200, "whep_native",
-    "edible_portion", "fao_composition"
+    ~year, ~polity_code,    ~protein_g_cap_day, ~energy_kcal_cap_day,
+    ~population, ~food_item_count, ~food_balance_source,
+    ~fbs_protein_density_share, ~method_food_supply, ~method_protein_basis,
+    ~method_basket,
+    2010L, "AUS-1901-2025", 42.4643835616,      1204.850834228,
+    10000,       2L,               "unknown",
+    NA_real_,                   "whep_native",       "edible_portion",
+    "fao_composition",
+    2010L, "CMR-1961-2025", 26.0273972603,      681.002645433,
+    5000,        1L,               "unknown",
+    NA_real_,                   "whep_native",       "edible_portion",
+    "fao_composition",
+    2011L, "AUS-1901-2025", 34.4134434596,      969.375937598,
+    10200,       2L,               "unknown",
+    NA_real_,                   "whep_native",       "edible_portion",
+    "fao_composition"
+  ) |>
+    .add_reporting_polity_columns()
+}
+
+# Real 2010 faostat-fbs-new implied protein densities (g protein per kg food)
+# sampled directly from build_fbs_protein_density(years = 2010L) (#1593).
+.example_fbs_protein_density <- function() {
+  tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~protein_g_kg_fm, ~fbs_density_source,
+    2010L, "ESP-1800-2025", 2511L,          80.6,             "FAOSTAT FBS new",
+    2010L, "GTM-1821-2025", 2514L,          71.5,             "FAOSTAT FBS new",
+    2010L, "MEX-1848-2025", 2514L,          62.5,             "FAOSTAT FBS new",
+    2010L, "MWI-1964-2025", 2514L,          65.7,             "FAOSTAT FBS new",
+    2010L, "USA-1959-2025", 2514L,          46.4,             "FAOSTAT FBS new"
   ) |>
     .add_reporting_polity_columns()
 }
@@ -1608,14 +1644,14 @@
 # asked for its country table (build_sjos_nitrogen(country_table = TRUE)).
 .sjos_n_ag_land_fixture <- function() {
   tibble::tribble(
-    ~lon, ~lat, ~area_code, ~item_cbs_code, ~year, ~land_use, ~area_ha,
-    0.25, 0.25, 1L, 2511L, 2010L, "cropland", 100,
-    0.25, 0.25, 1L, 2513L, 2010L, "cropland", 50,
-    0.75, 0.25, 1L, 2511L, 2010L, "cropland", 200,
-    0.75, 0.25, 1L, 2555L, 2010L, "cropland", 40,
-    10.25, 5.25, 2L, 2511L, 2010L, "cropland", 80,
-    10.25, 5.25, 2L, 2513L, 2010L, "cropland", 60,
-    10.75, 5.25, 2L, 2555L, 2010L, "cropland", 20
+    ~lon,  ~lat, ~polity_code,    ~item_cbs_code, ~year, ~land_use,  ~area_ha,
+    0.25,  0.25, "ARM-1991-2025", 2511L,          2010L, "cropland", 100,
+    0.25,  0.25, "ARM-1991-2025", 2513L,          2010L, "cropland", 50,
+    0.75,  0.25, "ARM-1991-2025", 2511L,          2010L, "cropland", 200,
+    0.75,  0.25, "ARM-1991-2025", 2555L,          2010L, "cropland", 40,
+    10.25, 5.25, "AFG-1919-2025", 2511L,          2010L, "cropland", 80,
+    10.25, 5.25, "AFG-1919-2025", 2513L,          2010L, "cropland", 60,
+    10.75, 5.25, "AFG-1919-2025", 2555L,          2010L, "cropland", 20
   )
 }
 
@@ -1625,27 +1661,14 @@
 # alike.
 .sjos_n_balance_fixture <- function() {
   tibble::tribble(
-    ~lon,
-    ~lat,
-    ~area_code,
-    ~item_cbs_code,
-    ~year,
-    ~area_ha,
-    ~n_input_std_t,
-    ~prod_n_t,
-    ~used_residue_n_t,
-    ~grazed_weeds_n_t,
-    ~burnt_residue_n_t,
-    ~n_balance_t,
-    ~nh3_n_t,
-    ~no3_n_t,
-    0.25, 0.25, 1L, 2511L, 2010L, 100, 50, 20, 5, 0, 3, 22, 3.0, 5.0,
-    0.25, 0.25, 1L, 2513L, 2010L, 50, 10, 8, 1, 0, 1, 0, 0.5, 0.8,
-    0.75, 0.25, 1L, 2511L, 2010L, 200, 120, 40, 10, 8, 5, 55, 8.0, 4.0,
-    0.75, 0.25, 1L, 2555L, 2010L, 40, 4, 6, 0, 0, 0, -2, 1.2, 3.0,
-    10.25, 5.25, 2L, 2511L, 2010L, 80, 30, 12, 3, 0, 2, 12, 2.5, 6.0,
-    10.25, 5.25, 2L, 2513L, 2010L, 60, 8, 6, 1, 0, 0, 1, 0.4, 0.5,
-    10.75, 5.25, 2L, 2555L, 2010L, 20, 8, 3, 1, 0, 1, 3, 0.6, 2.0
+    ~lon,  ~lat, ~polity_code,    ~item_cbs_code, ~year, ~area_ha, ~n_input_std_t, ~prod_n_t, ~used_residue_n_t, ~grazed_weeds_n_t, ~burnt_residue_n_t, ~n_balance_t, ~nh3_n_t, ~no3_n_t,
+    0.25,  0.25, "ARM-1991-2025", 2511L,          2010L, 100,      50,             20,        5,                 0,                 3,                  22,           3.0,      5.0,
+    0.25,  0.25, "ARM-1991-2025", 2513L,          2010L, 50,       10,             8,         1,                 0,                 1,                  0,            0.5,      0.8,
+    0.75,  0.25, "ARM-1991-2025", 2511L,          2010L, 200,      120,            40,        10,                8,                 5,                  55,           8.0,      4.0,
+    0.75,  0.25, "ARM-1991-2025", 2555L,          2010L, 40,       4,              6,         0,                 0,                 0,                  -2,           1.2,      3.0,
+    10.25, 5.25, "AFG-1919-2025", 2511L,          2010L, 80,       30,             12,        3,                 0,                 2,                  12,           2.5,      6.0,
+    10.25, 5.25, "AFG-1919-2025", 2513L,          2010L, 60,       8,              6,         1,                 0,                 0,                  1,            0.4,      0.5,
+    10.75, 5.25, "AFG-1919-2025", 2555L,          2010L, 20,       8,              3,         1,                 0,                 1,                  3,            0.6,      2.0
   )
 }
 
@@ -1702,13 +1725,13 @@
 # 2 (an Under and an Over nourishment class).
 .sjos_n_cbs_food_fixture <- function() {
   tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~food_t,
-    2010L, 1L, 2511L, 5.0e8,
-    2010L, 1L, 2513L, 1.0e8,
-    2010L, 1L, 2555L, 4.0e7,
-    2010L, 2L, 2511L, 6.0e8,
-    2010L, 2L, 2513L, 8.0e7,
-    2010L, 2L, 2555L, 4.0e7
+    ~year, ~polity_code,    ~item_cbs_code, ~food_t,
+    2010L, "ARM-1991-2025", 2511L,          5.0e8,
+    2010L, "ARM-1991-2025", 2513L,          1.0e8,
+    2010L, "ARM-1991-2025", 2555L,          4.0e7,
+    2010L, "AFG-1919-2025", 2511L,          6.0e8,
+    2010L, "AFG-1919-2025", 2513L,          8.0e7,
+    2010L, "AFG-1919-2025", 2555L,          4.0e7
   )
 }
 
@@ -1716,9 +1739,9 @@
 # boundary bounds are realistic.
 .sjos_n_pop_fixture <- function() {
   tibble::tribble(
-    ~year, ~area_code, ~population,
-    2010L, 1L, 4.0e9,
-    2010L, 2L, 3.0e9
+    ~year, ~polity_code,    ~population,
+    2010L, "ARM-1991-2025", 4.0e9,
+    2010L, "AFG-1919-2025", 3.0e9
   )
 }
 
@@ -1730,15 +1753,15 @@
 # suite must never reach UN DESA (#490).
 .sjos_n_pop_age_fixture <- function() {
   tibble::tribble(
-    ~year, ~area_code, ~age_start, ~age_span, ~sex, ~population,
-    2010L, 1L,         0L,         5L,        "m",  0.6e9,
-    2010L, 1L,         0L,         5L,        "f",  0.6e9,
-    2010L, 1L,         30L,        5L,        "m",  1.4e9,
-    2010L, 1L,         30L,        5L,        "f",  1.4e9,
-    2010L, 2L,         0L,         5L,        "m",  0.3e9,
-    2010L, 2L,         0L,         5L,        "f",  0.3e9,
-    2010L, 2L,         30L,        5L,        "m",  1.2e9,
-    2010L, 2L,         30L,        5L,        "f",  1.2e9
+    ~year, ~polity_code,    ~age_start, ~age_span, ~sex, ~population,
+    2010L, "ARM-1991-2025", 0L,         5L,        "m",  0.6e9,
+    2010L, "ARM-1991-2025", 0L,         5L,        "f",  0.6e9,
+    2010L, "ARM-1991-2025", 30L,        5L,        "m",  1.4e9,
+    2010L, "ARM-1991-2025", 30L,        5L,        "f",  1.4e9,
+    2010L, "AFG-1919-2025", 0L,         5L,        "m",  0.3e9,
+    2010L, "AFG-1919-2025", 0L,         5L,        "f",  0.3e9,
+    2010L, "AFG-1919-2025", 30L,        5L,        "m",  1.2e9,
+    2010L, "AFG-1919-2025", 30L,        5L,        "f",  1.2e9
   )
 }
 
@@ -1748,9 +1771,9 @@
 # the age structure above.
 .sjos_n_habitual_cv_fixture <- function() {
   tibble::tribble(
-    ~year, ~area_code, ~cv,
-    2010L, 1L,         0.20,
-    2010L, 2L,         0.35
+    ~year, ~polity_code,    ~cv,
+    2010L, "ARM-1991-2025", 0.20,
+    2010L, "AFG-1919-2025", 0.35
   )
 }
 
@@ -1759,13 +1782,13 @@
 # manure term is present to confirm it is excluded by the framing.
 .sjos_n_inputs_fixture <- function() {
   tibble::tribble(
-    ~year, ~area_code, ~fert_type, ~n_input_t,
-    2010L, 1L, "synthetic", 4.0e7,
-    2010L, 1L, "bnf", 2.0e7,
-    2010L, 1L, "manure", 1.0e7,
-    2010L, 2L, "synthetic", 3.4e7,
-    2010L, 2L, "bnf", 1.7e7,
-    2010L, 2L, "manure", 1.0e7
+    ~year, ~polity_code,    ~fert_type,  ~n_input_t,
+    2010L, "ARM-1991-2025", "synthetic", 4.0e7,
+    2010L, "ARM-1991-2025", "bnf",       2.0e7,
+    2010L, "ARM-1991-2025", "manure",    1.0e7,
+    2010L, "AFG-1919-2025", "synthetic", 3.4e7,
+    2010L, "AFG-1919-2025", "bnf",       1.7e7,
+    2010L, "AFG-1919-2025", "manure",    1.0e7
   )
 }
 
@@ -1875,17 +1898,17 @@
 # where both the shipped pin and this run read 1.5174.
 .example_historical_land_areas <- function() {
   tibble::tribble(
-    ~year, ~area_code, ~polity_code, ~Cropland, ~Pasture, ~agriland,
-    1961L, 255L, "BEL-1831-2025", 1.0152, 0.7175, 1.7327,
-    1961L, 51L, "F51-1947-1993", 5.3510, 1.8063, 7.1573,
-    1900L, 203L, "ESP-1800-2025", 16.1664, 8.2025, 24.3689,
-    1961L, 228L, "F228-1945-1991", 237.9367, 331.9592, 569.8959,
-    1850L, 238L, "ETH-1800-1889", 1.5174, 1.8841, 3.4015,
-    1900L, 238L, "ETH-1897-1902", 6.0023, 13.5575, 19.5598,
-    1951L, 238L, "ETH-1941-1952", 9.4543, 22.9532, 32.4075,
-    1952L, 238L, "ETH-1952-1993", 10.2061, 30.0426, 40.2487,
-    1961L, 238L, "ETH-1952-1993", 11.9517, 29.5874, 41.5391,
-    1961L, 248L, "F248-1947-1991", 8.3956, 6.4600, 14.8556
+    ~year, ~polity_code,    ~Cropland, ~Pasture, ~agriland,
+    1961L, "BEL-1831-2025", 1.0152,    0.7175,   1.7327,
+    1961L, "F51-1947-1993", 5.3510,    1.8063,   7.1573,
+    1900L, "ESP-1800-2025", 16.1664,   8.2025,   24.3689,
+    1961L, "F228-1945-1991", 237.9367, 331.9592, 569.8959,
+    1850L, "ETH-1800-1889", 1.5174,    1.8841,   3.4015,
+    1900L, "ETH-1897-1902", 6.0023,    13.5575,  19.5598,
+    1951L, "ETH-1941-1952", 9.4543,    22.9532,  32.4075,
+    1952L, "ETH-1952-1993", 10.2061,   30.0426,  40.2487,
+    1961L, "ETH-1952-1993", 11.9517,   29.5874,  41.5391,
+    1961L, "F248-1947-1991", 8.3956,   6.4600,   14.8556
   )
 }
 
@@ -1912,30 +1935,30 @@
 # the tribble shows only what varies per row.
 .example_polycell_land_uses <- function() {
   tibble::tribble(
-    ~polycell_id, ~lon, ~lat, ~polity_code, ~area_code, ~year,
+    ~polycell_id, ~lon, ~lat, ~polity_code, ~year,
     ~land_use, ~area_ha, ~area_source, ~level_source,
     ~allocation_status, ~statistical_pattern_disagreement_ha, ~coverage_status,
-    "A-X", 0.25, 0.25, "X-1900-2025", 10L, 2000L,
+    "A-X", 0.25, 0.25, "X-1900-2025", 2000L,
     "cropland", 36, "anchored", "fao_cropland", "ok", 6, "observed",
-    "A-X", 0.25, 0.25, "X-1900-2025", 10L, 2000L,
+    "A-X", 0.25, 0.25, "X-1900-2025", 2000L,
     "grassland", 6, "anchored", "faostat_pasture", "ok", -6, "observed",
-    "A-X", 0.25, 0.25, "X-1900-2025", 10L, 2000L,
+    "A-X", 0.25, 0.25, "X-1900-2025", 2000L,
     "natural", 15, "residual", NA, "ok", NA, "observed",
-    "A-X", 0.25, 0.25, "X-1900-2025", 10L, 2000L,
+    "A-X", 0.25, 0.25, "X-1900-2025", 2000L,
     "urban", 3, "pattern_only", "luh2", "no_level_source", NA, "observed",
-    "A-Y", 0.25, 0.25, "Y-1900-2025", 20L, 2000L,
+    "A-Y", 0.25, 0.25, "Y-1900-2025", 2000L,
     "cropland", 10, "anchored", "fao_cropland", "ok", -10, "observed",
-    "A-Y", 0.25, 0.25, "Y-1900-2025", 20L, 2000L,
+    "A-Y", 0.25, 0.25, "Y-1900-2025", 2000L,
     "grassland", 4, "anchored", "faostat_pasture", "ok", -4, "observed",
-    "A-Y", 0.25, 0.25, "Y-1900-2025", 20L, 2000L,
+    "A-Y", 0.25, 0.25, "Y-1900-2025", 2000L,
     "natural", 24, "residual", NA, "ok", NA, "observed",
-    "A-Y", 0.25, 0.25, "Y-1900-2025", 20L, 2000L,
+    "A-Y", 0.25, 0.25, "Y-1900-2025", 2000L,
     "urban", 2, "pattern_only", "luh2", "no_level_source", NA, "observed",
-    "B-X", 0.75, 0.25, "X-1900-2025", 10L, 2000L,
+    "B-X", 0.75, 0.25, "X-1900-2025", 2000L,
     "cropland", 24, "anchored", "fao_cropland", "ok", 4, "observed",
-    "B-X", 0.75, 0.25, "X-1900-2025", 10L, 2000L,
+    "B-X", 0.75, 0.25, "X-1900-2025", 2000L,
     "grassland", 20, "anchored", "faostat_pasture", "ok", -20, "observed",
-    "B-X", 0.75, 0.25, "X-1900-2025", 10L, 2000L,
+    "B-X", 0.75, 0.25, "X-1900-2025", 2000L,
     "natural", 56, "residual", NA, "ok", NA, "observed"
   ) |>
     dplyr::mutate(
@@ -1943,7 +1966,6 @@
       unplaceable_statistical_ha = 0,
       method_overfull = "spillover",
       spillover_max_ring = NA_integer_,
-      polity_area_code = .data$area_code,
       reporting_polity_code = .data$polity_code,
       reporting_polity_name = paste(
         "Polity",
@@ -2011,19 +2033,19 @@
 # cohorts.
 .example_gridded_livestock_emissions <- function() {
   tibble::tribble(
-    ~year, ~area_code,  ~lon,  ~lat,             ~species,  ~heads,
+    ~year, ~polity_code,    ~lon,  ~lat,  ~species,            ~heads,
     ~mean_annual_temp_c, ~climate_zone, ~diet_quality,
     ~enteric_ch4_kt, ~manure_ch4_kt, ~manure_n2o_kt,
     ~divergence_enteric_ch4, ~divergence_manure_ch4, ~divergence_manure_n2o,
-    1961L,       114L, 34.25, -0.25,      "Cattle, dairy", 120000,
+    1961L, "KEN-1926-1963", 34.25, -0.25, "Cattle, dairy",     120000,
     22.51667, "Warm", "Medium",
     7.049756616, 1.817992819, 0.08262846017,
     1, 0.86768667, 1,
-    1961L,       114L, 35.25,  0.75,      "Cattle, dairy",  80000,
+    1961L, "KEN-1926-1963", 35.25,  0.75, "Cattle, dairy",      80000,
     16.97500, "Temperate", "Medium",
     4.699837744, 0.8110874039, 0.05508564011,
     1, 0.86768667, 1,
-    1961L,       114L, 34.25, -0.25, "Cattle, non-dairy",   50000,
+    1961L, "KEN-1926-1963", 34.25, -0.25, "Cattle, non-dairy",  50000,
     22.51667, "Warm", "Medium",
     2.445679957, 0.4757207761, 0.03545822608,
     1, 1.00000000, 1
@@ -2065,9 +2087,9 @@
     cft_nir = .example_cft_cube(c(0, 0, 150, 0, 0, 320)),
     stand_frac = .example_cft_cube(c(0.30, 0.40, 0.05, 0.20, 0.25, 0.10)),
     cell_polity = tibble::tribble(
-      ~lon,   ~lat,  ~area_code, ~polity_frac, ~cell_area_ha,
-      9.25,   47.75, 79L,        1,            30100,
-      -3.25,  40.25, 203L,       1,            27500
+      ~lon,  ~lat,  ~polity_code,    ~polity_frac, ~cell_area_ha,
+      9.25,  47.75, "DEU-1990-2025", 1,            30100,
+      -3.25, 40.25, "ESP-1800-2025", 1,            27500
     )
   )
 }
@@ -2478,18 +2500,17 @@
 # rule and window) are set once below.
 .example_cell_moisture_regime <- function() {
   tibble::tribble(
-    ~lon, ~area_code, ~item_cbs_code, ~water_regime, ~year, ~prec_mm,
-    ~moisture_regime,
-    9.25, 79L,  2514L, "irrigated", 2009L, 600,  "dry",
-    9.25, 79L,  2514L, "rainfed",   2009L, 600,  "dry",
-    9.25, 79L,  2605L, "irrigated", 2009L, 600,  "dry",
-    9.25, 79L,  2605L, "rainfed",   2009L, 600,  "dry",
-    9.25, 211L, 2514L, "rainfed",   2009L, 600,  "dry",
-    9.75, 79L,  2514L, "rainfed",   2009L, 1200, "wet",
-    9.25, 79L,  2514L, "irrigated", 2010L, 600,  "dry",
-    9.25, 79L,  2514L, "rainfed",   2010L, 600,  "dry",
-    9.25, 79L,  2605L, "irrigated", 2010L, 600,  "dry",
-    9.25, 211L, 2514L, "rainfed",   2010L, 600,  "dry"
+    ~lon, ~polity_code,    ~item_cbs_code, ~water_regime, ~year, ~prec_mm, ~moisture_regime,
+    9.25, "DEU-1990-2025", 2514L,          "irrigated",   2009L, 600,      "dry",
+    9.25, "DEU-1990-2025", 2514L,          "rainfed",     2009L, 600,      "dry",
+    9.25, "DEU-1990-2025", 2605L,          "irrigated",   2009L, 600,      "dry",
+    9.25, "DEU-1990-2025", 2605L,          "rainfed",     2009L, 600,      "dry",
+    9.25, "CHE-1800-2025", 2514L,          "rainfed",     2009L, 600,      "dry",
+    9.75, "DEU-1990-2025", 2514L,          "rainfed",     2009L, 1200,     "wet",
+    9.25, "DEU-1990-2025", 2514L,          "irrigated",   2010L, 600,      "dry",
+    9.25, "DEU-1990-2025", 2514L,          "rainfed",     2010L, 600,      "dry",
+    9.25, "DEU-1990-2025", 2605L,          "irrigated",   2010L, 600,      "dry",
+    9.25, "CHE-1800-2025", 2514L,          "rainfed",     2010L, 600,      "dry"
   ) |>
     dplyr::mutate(
       lat = 47.75,
@@ -2501,8 +2522,16 @@
       tropical = FALSE,
       method_moisture_regime = "ipcc2019_wet_dry;trailing_30;precip"
     ) |>
-    ensure_columns(.cmr_prototype(), extra = "drop") |>
+    ensure_columns(.cmr_prototype(geo_col = "polity_code"), extra = "drop") |>
     .add_reporting_polity_columns() |>
+    dplyr::arrange(
+      .data$year,
+      .data$lon,
+      .data$lat,
+      .data$polity_code,
+      .data$item_cbs_code,
+      .data$water_regime
+    ) |>
     tibble::as_tibble()
 }
 
@@ -2513,17 +2542,17 @@
 # The loss table carries each key with its synthetic N row.
 .example_n_loss_drivers <- function() {
   leaching <- tibble::tribble(
-    ~lon, ~lat, ~area_code, ~item_cbs_code, ~year, ~water_regime,
+    ~lon, ~lat, ~polity_code, ~item_cbs_code, ~year, ~water_regime,
     ~moisture_regime, ~method_moisture_regime, ~climate_fill_km,
-    9.25, 47.75, 79L, 2514L, 2010L, "irrigated", "dry",
+    9.25, 47.75, "DEU-1990-2025", 2514L, 2010L, "irrigated", "dry",
     "ipcc2019_wet_dry;annual;precip", NA,
-    9.25, 47.75, 79L, NA, 2010L, "rainfed", "dry",
+    9.25, 47.75, "DEU-1990-2025", NA, 2010L, "rainfed", "dry",
     "ipcc2019_wet_dry;annual;precip;cell_rainfed_class=no_crop_item", NA,
-    9.75, 47.75, 79L, 3000L, 2010L, "rainfed", "wet",
+    9.75, 47.75, "DEU-1990-2025", 3000L, 2010L, "rainfed", "wet",
     "ipcc2019_wet_dry;annual;precip;cell_rainfed_class=no_regime_area", NA,
-    9.75, 47.75, 79L, 2807L, 2010L, "irrigated", "wet",
+    9.75, 47.75, "DEU-1990-2025", 2807L, 2010L, "irrigated", "wet",
     "ipcc2019_wet_dry;annual;precip;cell_rainfed_class=no_regime_area", NA,
-    10.25, 47.75, 79L, 2514L, 2010L, "rainfed", "wet",
+    10.25, 47.75, "DEU-1990-2025", 2514L, 2010L, "rainfed", "wet",
     paste0(
       "ipcc2019_wet_dry;annual;precip;",
       "nearest_cru_cell=mat_c+frost_days+prec_mm+pet_mm"
@@ -2540,7 +2569,7 @@
     dplyr::select(
       "lon",
       "lat",
-      "area_code",
+      "polity_code",
       "item_cbs_code",
       "year",
       "water_regime",
@@ -2627,4 +2656,52 @@
       source_fraction_basis = basis
     ) |>
     dplyr::relocate("year", "band_name", .after = "lat")
+}
+
+# Moved from R/n_balance_losses.R and R/lpjml_wind.R ---------------------------
+
+.example_nh3 <- function() {
+  tibble::tribble(
+    ~n_input_t, ~fert_type, ~nh3_n_t, ~method_nh3,
+    10, "Synthetic", 1.1, "ipcc"
+  )
+}
+
+# Wet synthetic N at EF1 0.016, dry other N at 0.005, flooded rice at EF1FR
+# 0.004, and grazing excreta at the EF3PRP blend 0.5 * 0.006 + 0.5 * 0.003.
+.example_soil_n2o <- function() {
+  tibble::tribble(
+    ~n_input_t, ~fert_type, ~item_cbs_code, ~moisture_regime,
+    ~excreta_cpp_share, ~n2o_direct_n_t, ~method_soil_n2o,
+    10, "Synthetic", 2511L, "wet", NA, 0.16, "ipcc2019_wet_dry",
+    10, "Solid", 2511L, "dry", NA, 0.05, "ipcc2019_wet_dry",
+    10, "Synthetic", 2807L, "wet", NA, 0.04, "ipcc2019_ef1fr",
+    10, "Excreta", 3000L, "wet", 0.5, 0.045, "ipcc2019_ef3prp_blend"
+  )
+}
+
+.example_n_leaching <- function() {
+  tibble::tribble(
+    ~n_surplus_t, ~moisture_regime, ~n_input_for_n2o_t, ~no3_n_t,
+    ~denitrification_n_t, ~retained_profile_n_t, ~n2o_indirect_no3_n_t,
+    ~method_leaching,
+    60, "wet", 100, 24, 36, 0, 0.264, "ipcc_fracleach_wet"
+  )
+}
+
+.example_indirect_n2o_nh3 <- function() {
+  tibble::tribble(
+    ~nh3_n_t, ~moisture_regime, ~n2o_indirect_nh3_n_t,
+    ~method_n2o_indirect_nh3,
+    1.1, "wet", 0.0154, "ipcc2019_wet_dry",
+    1.1, "dry", 0.0055, "ipcc2019_wet_dry"
+  )
+}
+
+# Toy fixture for a runnable example (one cell, one month).
+.example_lpjml_wind <- function() {
+  tibble::tribble(
+    ~lon, ~lat, ~year, ~month, ~windspeed_ms,
+    -179.75, 89.75, 1901L, 1L, 3.2
+  )
 }

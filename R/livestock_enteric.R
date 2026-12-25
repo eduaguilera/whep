@@ -288,90 +288,84 @@
 
 #' TRUE when the frame carries any key the GLEAM-region lookup can use.
 #'
-#' Before whep#465 the EF joins gated on `iso3` alone, so a frame keyed only by
-#' its territory (`area_code` / `polity_area_code`) skipped the regional tables
-#' entirely and took the Global default.
+#' Accepts native `polity_code` / `reporting_polity_code`, explicit `iso3`, or
+#' legacy `area_code` (resolved once at Boundary 1 via
+#' `.resolve_livestock_polity()`).
 #' @noRd
 .has_gleam_region_key <- function(data) {
-  any(rlang::has_name(data, c("iso3", "polity_area_code", "area_code")))
+  any(rlang::has_name(
+    data,
+    c(
+      "polity_code",
+      "reporting_polity_code",
+      "iso3",
+      "area_code"
+    )
+  ))
 }
 
-#' GLEAM region per row, resolved from the row's territory.
+#' GLEAM region per row, resolved natively from `polity_code` via
+#' `whep::polity_regions$gleam_region`.
 #'
-#' The ISO3 leg is tried first so present-day polities resolve to exactly the
-#' region they resolved to before whep#465; the polity-keyed overrides only fill
-#' rows the ISO3 leg left empty, which is every territory whose ISO3 is missing
-#' from `gleam_geographic_hierarchy`'s 204 modern sovereign states.
-#'
-#' `.has_gleam_region_key()` accepts `area_code`, so the ISO3 leg reads an
-#' `iso3` column when there is one and otherwise derives the ISO3 from
-#' `area_code` (whep#678). Without that middle leg an `area_code`-only frame
-#' matched nothing but the dissolved-federation overrides -- MEASURED: 8 of the
-#' 266 reporting areas -- and every other row silently took the Global
-#' emission factor, which is the failure mode whep#465 was opened to remove.
+#' Resolves the row's `polity_code` once at Boundary 1
+#' (`.resolve_livestock_polity()`), looks it up in `whep::polity_regions` with
+#' `.gleam_region_overrides()` on `polity_prefix` for dissolved federations and
+#' small territories absent from GLEAM's 204-country table (whep#465), and falls
+#' back to an explicit `iso3` column when supplied without a polity key.
 #' @noRd
 .gleam_region_of <- function(data) {
-  hierarchy <- gleam_geographic_hierarchy
-  region <- hierarchy$gleam_region[match(.gleam_iso3_of(data), hierarchy$iso3)]
-
-  key <- .polity_area_key_of(data)
-  if (is.null(key)) {
-    return(region)
+  pr <- whep::polity_regions
+  pol <- .resolve_livestock_polity(data)
+  by_pol <- .gleam_region_for_polity(pol, pr)
+  if (!rlang::has_name(data, "iso3")) {
+    return(by_pol)
   }
-  overrides <- .gleam_region_overrides()
-  dplyr::coalesce(
-    region,
-    overrides$gleam_region[match(key, overrides$polity_area_code)]
-  )
+  pr_iso <- pr[!is.na(pr$iso3c) & !is.na(pr$gleam_region), , drop = FALSE]
+  by_iso <- pr_iso$gleam_region[match(as.character(data$iso3), pr_iso$iso3c)]
+  dplyr::coalesce(by_pol, by_iso)
 }
 
-#' The ISO3 of each row: an explicit `iso3` column, else derived from
-#' `area_code`.
+#' Boundary-1 polity-key resolver for livestock emission tables.
 #'
-#' The `area_code` -> ISO3 direction needs no tie-break:
-#' `.current_area_lookup()` is unique by `area_code`, so one code names one
-#' ISO3. (The reverse direction is the ambiguous one, and is what
-#' `.iso3_area_code_bridge()` exists for.)
-#' `include_unmapped = TRUE` keeps `.polity_area_key_of()`'s key space, so the
-#' two legs see the same set of areas.
-#'
-#' An explicit `iso3` wins over the derived one so a caller that already carries
-#' a harmonised ISO3 (e.g. `prepare_livestock_emissions()`) resolves exactly as
-#' before. MEASURED: no reporting area whose derived ISO3 resolves against
-#' `gleam_geographic_hierarchy` also has a row in `.gleam_region_overrides()`,
-#' so the middle leg cannot steal a row from the overrides.
+#' Trusts populated `polity_code` / `reporting_polity_code` directly (validated
+#' via `.ensure_polity_key()`), resolves legacy `(area_code, year)` via
+#' `.ensure_polity_key()`, and maps year-less legacy `area_code` frames via
+#' `.current_area_lookup(include_unmapped = TRUE)`. Never attaches or carries
+#' `area_code` downstream.
 #' @noRd
-.gleam_iso3_of <- function(data) {
-  explicit <- if (rlang::has_name(data, "iso3")) {
-    as.character(data$iso3)
-  } else {
-    rep(NA_character_, nrow(data))
+.resolve_livestock_polity <- function(data) {
+  if (nrow(data) == 0L) {
+    return(character(0L))
   }
-  if (!rlang::has_name(data, "area_code")) {
-    return(explicit)
+  has_pol <- .has_populated_polity_key(data, "polity_code") ||
+    .has_populated_polity_key(data, "reporting_polity_code")
+  if (has_pol) {
+    return(as.character(.ensure_polity_key(data)$polity_code))
   }
-  lookup <- .current_area_lookup(include_unmapped = TRUE)
-  dplyr::coalesce(
-    explicit,
-    as.character(lookup$area_iso3c)[
+  if (rlang::has_name(data, "area_code")) {
+    if (rlang::has_name(data, "year")) {
+      return(as.character(.ensure_polity_key(data)$polity_code))
+    }
+    lookup <- .current_area_lookup(include_unmapped = TRUE)
+    return(as.character(lookup$polity_code)[
       match(as.integer(data$area_code), lookup$area_code)
-    ]
-  )
+    ])
+  }
+  rep(NA_character_, nrow(data))
 }
 
-#' The `polity_area_code` of each row, derived from `area_code` when absent.
+#' Direct `polity_code` lookup into `whep::polity_regions$gleam_region`, with
+#' polity-prefix overrides for dissolved federations and omitted micro-states.
 #' @noRd
-.polity_area_key_of <- function(data) {
-  if (rlang::has_name(data, "polity_area_code")) {
-    return(as.integer(data$polity_area_code))
-  }
-  if (!rlang::has_name(data, "area_code")) {
-    return(NULL)
-  }
-  lookup <- .current_area_lookup(include_unmapped = TRUE)
-  as.integer(lookup$polity_area_code)[
-    match(as.integer(data$area_code), lookup$area_code)
-  ]
+.gleam_region_for_polity <- function(
+  polity_code,
+  pr = whep::polity_regions
+) {
+  by_pr <- pr$gleam_region[match(polity_code, pr$polity_code)]
+  overrides <- .gleam_region_overrides()
+  prefix <- stringr::str_extract(polity_code, "^[^-]+")
+  by_ov <- overrides$gleam_region[match(prefix, overrides$polity_prefix)]
+  dplyr::coalesce(by_pr, by_ov)
 }
 
 #' GLEAM regions for polities that `gleam_geographic_hierarchy` does not list.
@@ -384,10 +378,13 @@
 #' Czechoslovakia (4.1e8), Belgium-Luxembourg (3.0e8) and Serbia and Montenegro
 #' (1.1e8).
 #'
-#' Keyed on `polity_area_code` rather than `polity_code` because the periodised
-#' code is not stable for these entities (area 228 alone carries ten USSR
-#' periods, area 51 four Czechoslovak ones) while `polity_area_code` is a
-#' function of the reporting area, so one row per territory suffices.
+#' Keyed on `polity_prefix` (the entity token before the first `"-"`, e.g.
+#' `"F228"` for all USSR / Russian Empire periods, `"F51"` for Czechoslovakia,
+#' `"SCG"` for both `SCG-1992-2006` and `SCG-XK-1999-2006`), so every period of
+#' these dissolved entities resolves natively on `polity_code` without walking
+#' back through numeric area codes. The `polity_area_code` column is retained
+#' solely for `R/energy_co2_extension.R` until that module migrates off numeric
+#' area keys (#1674).
 #'
 #' Each region below is the one GLEAM itself assigns to ALL of the entity's
 #' successor or member territories, so no weighting is involved:
@@ -406,25 +403,20 @@
 #' "Eastern Europe", and `gleam_animal_weights` ships rows for neither, so both
 #' fall back to the same Global weights.
 #'
-#' Aggregates whose members span several GLEAM regions are deliberately absent
-#' and keep the Global default: `polity_area_code` 999 (Rest of World, which
-#' also absorbs some 40 dependent territories) is a worldwide residual for
-#' which the Global average is the right answer, while the continent-scoped
-#' residuals 901-906 (RAFR, RASI, REUR, RLAM, RNAM, ROCE) would each need an
-#' owner decision. MEASURED: none of 901-906 carries a single livestock-head
-#' row in the FAOSTAT production input, so that decision changes nothing here.
+#' Worldwide residual aggregates (`ROW-1850-2025`) are deliberately absent and
+#' keep the Global default.
 #' @noRd
 .gleam_region_overrides <- function() {
   tibble::tribble(
-    ~polity_area_code, ~gleam_region,
-    15L,               "Western Europe", # Belgium-Luxembourg
-    51L,               "Eastern Europe", # Czechoslovakia
-    148L,              "Oceania", # Nauru
-    151L,              "Central & South America", # Netherlands Antilles
-    186L,              "Western Europe", # Serbia and Montenegro
-    227L,              "Oceania", # Tuvalu
-    228L,              "Russian Federation", # USSR
-    248L,              "Western Europe" # Yugoslav SFR
+    ~polity_prefix, ~polity_area_code, ~gleam_region,
+    "BLX",          15L,               "Western Europe",
+    "F51",          51L,               "Eastern Europe",
+    "NRU",          148L,              "Oceania",
+    "ANT",          151L,              "Central & South America",
+    "SCG",          186L,              "Western Europe",
+    "TUV",          227L,              "Oceania",
+    "F228",         228L,              "Russian Federation",
+    "F248",         248L,              "Western Europe"
   )
 }
 

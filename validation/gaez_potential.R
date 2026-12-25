@@ -85,8 +85,8 @@ ceiling <- cells[,
   by = area_code
 ]
 
-iso <- as.data.table(whep::regions_full)[,
-  .(area_code = suppressWarnings(as.integer(code)), area_iso3 = iso3c)
+iso <- as.data.table(whep:::.area_region_attributes("iso3c"))[,
+  .(area_code = as.integer(area_code), area_iso3 = iso3c)
 ]
 iso <- iso[!is.na(area_iso3)][!duplicated(area_code)]
 out <- merge(ceiling, iso, by = "area_code")[n_cells >= 3]

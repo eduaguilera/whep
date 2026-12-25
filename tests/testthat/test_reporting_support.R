@@ -55,7 +55,7 @@ testthat::test_that("reporting subset preserves the complete border domain", {
   s <- whep::read_reporting_support(b)
   testthat::expect_equal(nrow(b$canonical_geometries), 2L)
   testthat::expect_gt(s$domain_land_area_ha, s$land_area_ha)
-  grid <- whep::read_level_country_grid(support = b, geographic_key = "polity")
+  grid <- whep::read_level_country_grid(support = b)
   testthat::expect_equal(
     grid$cell_area_frac,
     s$land_area_ha / s$domain_land_area_ha
@@ -494,6 +494,26 @@ testthat::test_that("canonical whole Germany survives derived domain union", {
   testthat::expect_equal(
     sf::st_as_binary(sf::st_geometry(b$canonical_geometries)),
     sf::st_as_binary(sf::st_geometry(x))
+  )
+  # Derived union containment must stay on s2 without invalid-WKB terra
+  # fallback or sliver inflation (#1823).
+  testthat::expect_identical(nrow(b$geometry_checks$containment), 0L)
+
+  # Direct containment check against pre-unioned physical domain also stays
+  # on s2 without terra fallback, while genuine outside area still aborts.
+  canonical_deu <- whep:::.rs_canonical(x, whep:::.rs_inventory(inventory))
+  direct_check <- whep:::.rs_check_domain(canonical_deu, b$physical_domain)
+  testthat::expect_true(all(direct_check$area_engine == "s2"))
+  testthat::expect_true(all(
+    direct_check$polity_area_ha <= whep:::.pcs_area_floor_ha()
+  ))
+
+  divided_domain <- x[x$polity_code != "DEU-1949-1990", ]
+  divided_domain$domain_source <- "divided Germany only"
+  divided_domain$year <- 1960L
+  testthat::expect_error(
+    whep::build_reporting_support(inventory, divided_domain, x),
+    class = "whep_reporting_outside"
   )
 })
 

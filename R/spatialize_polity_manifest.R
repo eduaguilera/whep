@@ -220,30 +220,51 @@
 }
 
 
-.check_polity_prepared_water <- function(inputs) {
+.check_polity_prepared_water <- function(inputs, years = NULL) {
   cells <- inputs$gridded_cropland
+  areas <- inputs$country_areas
+  if (!is.null(years)) {
+    years <- sort(unique(as.integer(years)))
+    cells <- dplyr::filter(cells, .data$year %in% years)
+    areas <- dplyr::filter(areas, .data$year %in% years)
+  }
   .check_polity_cells(
     cells,
     c("year", "lon", "lat"),
     c("cropland_ha", "irrigated_ha")
   )
   .check_polity_input_years(cells$year)
-  capacity <- purrr::map(sort(unique(cells$year)), function(yr) {
-    live <- .filter_country_grid_year(inputs$country_grid, yr)
-    dplyr::filter(cells, .data$year == yr) |>
-      dplyr::inner_join(
-        dplyr::select(live, "lon", "lat", "polity_code", "cell_area_frac"),
-        by = c("lon", "lat"),
-        relationship = "many-to-many"
-      ) |>
-      dplyr::summarise(
-        .irrig_capacity = sum(.data$irrigated_ha * .data$cell_area_frac),
-        .by = c("year", "polity_code")
-      )
-  }) |>
-    dplyr::bind_rows()
-  positive <- inputs$country_areas |>
-    dplyr::filter(.data$irrigated_area_ha > 0) |>
+  positive_targets <- dplyr::filter(areas, .data$irrigated_area_ha > 0)
+  if (nrow(positive_targets) == 0L) {
+    return(invisible(NULL))
+  }
+  target_years <- intersect(
+    sort(unique(cells$year)),
+    sort(unique(positive_targets$year))
+  )
+  capacity <- if (length(target_years) == 0L) {
+    tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      .irrig_capacity = double()
+    )
+  } else {
+    purrr::map(target_years, function(yr) {
+      live <- .filter_country_grid_year(inputs$country_grid, yr)
+      dplyr::filter(cells, .data$year == yr) |>
+        dplyr::inner_join(
+          dplyr::select(live, "lon", "lat", "polity_code", "cell_area_frac"),
+          by = c("lon", "lat"),
+          relationship = "many-to-many"
+        ) |>
+        dplyr::summarise(
+          .irrig_capacity = sum(.data$irrigated_ha * .data$cell_area_frac),
+          .by = c("year", "polity_code")
+        )
+    }) |>
+      dplyr::bind_rows()
+  }
+  positive <- positive_targets |>
     dplyr::left_join(
       capacity,
       by = c("year", "polity_code"),
@@ -256,6 +277,7 @@
       class = "whep_polity_input_irrigation"
     )
   }
+  invisible(NULL)
 }
 
 

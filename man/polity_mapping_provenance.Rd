@@ -24,9 +24,9 @@ it absent from \code{table}, to use the current/default mapping.}
 
 \item{backcast_anchor}{First year of reported (non-back-cast) FAOSTAT data;
 passed to the same resolution \code{\link[=add_polity_code]{add_polity_code()}} documents. Set to \code{-Inf}
-to resolve strictly by data year, which is what makes the manufactured
-pre-1961 periods live. The territory a pre-anchor row is resolved to
-follows \code{options(whep.backcast_polity = )}, as the builds' labels do.}
+to resolve strictly by data year against the upstream map spans. The
+territory a pre-anchor row is resolved to follows
+\code{options(whep.backcast_polity = )}, as the builds' labels do.}
 }
 \value{
 A tibble with one row per resolved \verb{(area_code, year)}, ordered by
@@ -35,59 +35,29 @@ area code and year, carrying \code{area_code}, \code{year}, \code{polity_code},
 rows of \code{table} that pair carries (always 1 when \code{table} is \code{NULL}).
 }
 \description{
-\link{polity_area_crosswalk} is not the upstream FAOSTAT-to-polity map. It is that
-map plus rows this package manufactures, and its \code{mapping_source} column says
-which. Measured on the shipped snapshot, of 648 crosswalk rows:
+\link{polity_area_crosswalk} combines the upstream FAOSTAT-to-polity map with
+prefix-matched rows for periods or areas the map does not declare, and its
+\code{mapping_source} column records which:
 \itemize{
-\item \code{"upstream_map"} (245 rows): a row of \code{faostat_area_polity_map.csv} in
+\item \code{"upstream_map"}: a row of \code{faostat_area_polity_map.csv} in
 \code{eduaguilera/whep-polities}. Upstream's statement about the territory.
-\item \code{"fabio_row_promoted"} (52): the same file, for the 47 areas the FABIO
-Rest-of-World fold used to shadow. Equally upstream's statement, and kept
-separate only because \code{.unfold_rest_of_world()} chooses between it and the
-fold row (whep#717). The two together consume the map's 297 rows exactly
-once.
-\item \code{"prefix_outside_map"} (263) and \code{"prefix_fallback"} (26): WHEP's own
-ISO3-prefix match, built in \code{data-raw/table_mappings.R}. No upstream
-authority. A prefix match can only ever produce an ISO3-family guess, so it
-cannot express the statements the pre-1961 era actually needs -- Turkey
-before 1913 is the Ottoman Empire, Pakistan before 1947 is British India --
-whose target stem differs from the source's (whep#740).
-\item \code{"fabio_row_fold"} (62): WHEP's own Rest-of-World bucket. Legitimately
-WHEP's to decide, but the territory still has no upstream row of its own.
-In the default mode only the 31 members upstream names nowhere resolve
-through one; see \code{\link[=row_promotion_status]{row_promotion_status()}}.
-\item \code{"whep_bucket_aggregate"} (1): WHEP's own row for an aggregation bucket
-rather than for a reporting area, naming the upstream aggregate polity that
-means the union of the areas the bucket sums. Bucket 206 from 2012 is the
-only one, on \code{F206-2011-2025} "Sudan and South Sudan (combined reporting)"
-(whep#860). The polity is upstream's; the statement that it answers for the
-bucket is WHEP's, because the bucket is WHEP's.
+\item \code{"prefix_fallback"}: WHEP's own ISO3-prefix match for statistical buckets
+and non-reporting territories absent from the upstream map (\code{901-906},
+\code{999}, and \code{area_code = NA} rows). No real reporting country falls here.
 }
 
-Counting crosswalk rows overstates the exposure, because most manufactured
+Counting crosswalk rows overstates exposure, because most manufactured
 rows are never picked. This reports the provenance of the \strong{resolution}: for
 each \verb{(area_code, year)}, the class of the crosswalk row that
 \code{\link[=add_polity_code]{add_polity_code()}} actually selected, which is what a published value rests
-on. Measured over the crosswalk's own 1850-2025 grid, 259 of the 263
-\code{"prefix_outside_map"} rows are the resolution of no \verb{(area_code, year)} at
-all: the back-cast anchor floors every lookup at \code{backcast_anchor}, so the
-pre-1961 era resolves through whatever answers the anchor year rather than
-through the historical periods the prefix rule invented for it.
-
-The same measurement is what whep#717 moved: 10,912 of those \verb{(area_code, year)} resolutions used to rest on \code{"fabio_row_fold"}, and 5,456 of them --
-every year of the 31 members upstream names -- now rest on the upstream map
-instead.
+on.
 }
 \section{Authority}{
 
 \code{authority} collapses \code{mapping_source} to the question "who said so":
 \itemize{
-\item \code{"upstream"}: \code{"upstream_map"} or \code{"fabio_row_promoted"}.
-\item \code{"whep_prefix"}: \code{"prefix_outside_map"} or \code{"prefix_fallback"} -- a WHEP
-guess, and the population whep#740 asks to delete rather than replace.
-\item \code{"whep_bucket"}: \code{"fabio_row_fold"} or \code{"whep_bucket_aggregate"} -- WHEP's
-own documented buckets. Both say the bucket is WHEP's to name; only the
-second names it with a polity upstream publishes.
+\item \code{"upstream"}: \code{"upstream_map"}.
+\item \code{"whep_prefix"}: \code{"prefix_fallback"}.
 \item \code{"unresolved"}: the area resolves to no polity, so nothing was said.
 }
 
@@ -96,22 +66,20 @@ these, so a new class of manufactured row cannot arrive already classified.
 }
 
 \examples{
-# Area 238 Ethiopia is the one reporting area whose published identity rests
-# on a manufactured row: its pre-1993 years resolve to `ETH-1952-1993`, a
-# period no upstream map row declares.
+# Reporting areas resolve through the upstream FAOSTAT map; only synthetic
+# regional/ROW buckets (e.g. 999) use `"whep_prefix"`.
 polity_mapping_provenance(
-  tibble::tibble(area_code = 238L, year = c(1900L, 2000L), value = 1)
+  tibble::tibble(area_code = c(238L, 999L), year = 2000L, value = 1)
 )
 
 # The headline is one summarise away.
 polity_mapping_provenance(
-  tibble::tibble(area_code = c(11L, 238L), year = 1990L)
+  tibble::tibble(area_code = c(11L, 999L), year = 1990L)
 ) |>
   dplyr::summarise(n_rows = sum(n_rows), .by = authority)
 }
 \seealso{
-\code{\link[=add_polity_code]{add_polity_code()}} for the resolution itself,
+\code{\link[=add_polity_code]{add_polity_code()}} for the resolution itself, and
 \code{\link[=polity_coverage_gaps]{polity_coverage_gaps()}} for the rows whose polity is a nearest-period
-stand-in, and \code{\link[=polity_bucket_coverage]{polity_bucket_coverage()}} for the buckets that sum more than
-one territory.
+stand-in.
 }

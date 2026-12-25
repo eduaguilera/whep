@@ -76,7 +76,23 @@
   if (!all(c("area_code", "year") %in% names(table))) {
     return(tibble::tibble(area_code = integer(0), year = integer(0)))
   }
-  dplyr::distinct(table, area_code, year) |>
+  packed <- .pack_area_year(table$area_code, table$year)
+  if (!is.null(packed)) {
+    keep <- !duplicated(packed)
+    pairs <- tibble::tibble(
+      area_code = table$area_code[keep],
+      year = table$year[keep]
+    )
+  } else {
+    p_dt <- unique(data.table::data.table(
+      area_code = table$area_code,
+      year = table$year
+    ))
+    data.table::setDF(p_dt)
+    attr(p_dt, ".internal.selfref") <- NULL
+    pairs <- tibble::as_tibble(p_dt)
+  }
+  pairs |>
     polity_coverage_gaps() |>
     dplyr::filter(.data$gap_kind != "backcast_anchor") |>
     dplyr::select(area_code, year)
@@ -104,9 +120,24 @@
   if (nrow(gaps) == 0L) {
     return(invisible(NULL))
   }
+  t_key <- .pack_area_year(table$area_code, table$year)
+  g_key <- .pack_area_year(gaps$area_code, gaps$year)
+  if (!is.null(t_key) && !is.null(g_key)) {
+    n_rows <- sum(t_key %in% unique(g_key))
+  } else {
+    dt <- data.table::data.table(
+      area_code = table$area_code,
+      year = table$year
+    )
+    g_dt <- unique(data.table::data.table(
+      area_code = gaps$area_code,
+      year = gaps$year
+    ))
+    n_rows <- dt[g_dt, on = c("area_code", "year"), nomatch = NULL, .N]
+  }
   .emit_polity_validity(list(
     gaps = gaps,
-    n_rows = nrow(dplyr::semi_join(table, gaps, by = c("area_code", "year"))),
+    n_rows = n_rows,
     polity_validity = polity_validity
   ))
 }

@@ -1,21 +1,21 @@
-# One country grazes cattle (dairy) and sheep, producing milk, bovine
+# One polity grazes cattle (dairy) and sheep, producing milk, bovine
 # meat and mutton. Cattle eat 75% of the grass, sheep 25%.
 .grazing_inputs <- function() {
   list(
     grass_land = tibble::tibble(
       year = 2010L,
-      area_code = 1L,
+      polity_code = "ARM-1991-2025",
       value = 100
     ),
     grazer_intake = tibble::tibble(
       year = 2010L,
-      area_code = 1L,
+      polity_code = "ARM-1991-2025",
       live_anim_code = c(960L, 976L),
       value = c(75, 25)
     ),
     livestock_production = tibble::tibble(
       year = 2010L,
-      area_code = 1L,
+      polity_code = "ARM-1991-2025",
       live_anim_code = c(960L, 960L, 976L, 976L),
       item_cbs_code = c(2848L, 2731L, 2732L, 2748L),
       value = c(90, 10, 5, 1)
@@ -24,6 +24,7 @@
 }
 
 testthat::test_that("forward allocation conserves all grazing land", {
+  testthat::skip_if_not_installed("pointblank")
   inp <- .grazing_inputs()
   out <- whep::allocate_grazing_to_products(
     inp$grass_land,
@@ -33,8 +34,9 @@ testthat::test_that("forward allocation conserves all grazing land", {
 
   out |>
     pointblank::expect_col_exists(
-      c("year", "area_code", "item_cbs_code", "value", "method_allocation")
+      c("year", "polity_code", "item_cbs_code", "value", "method_allocation")
     )
+  testthat::expect_false("area_code" %in% names(out))
   testthat::expect_equal(sum(out$value), 100)
   testthat::expect_true(all(out$method_allocation == "all"))
 })
@@ -82,7 +84,7 @@ testthat::test_that("animals that did not graze receive no land", {
     inp$livestock_production,
     tibble::tibble(
       year = 2010L,
-      area_code = 1L,
+      polity_code = "ARM-1991-2025",
       live_anim_code = 1053L,
       item_cbs_code = 2734L,
       value = 500
@@ -99,19 +101,23 @@ testthat::test_that("animals that did not graze receive no land", {
 })
 
 testthat::test_that("intake without eligible output is surfaced not dropped", {
-  grass_land <- tibble::tibble(year = 2010L, area_code = 1L, value = 100)
+  grass_land <- tibble::tibble(
+    year = 2010L,
+    polity_code = "ARM-1991-2025",
+    value = 100
+  )
   # Cattle graze 75% of the land and produce milk; sheep graze the other
   # 25% but produce no eligible output at all. The second-stage join must
   # not silently drop the sheep's grazing land.
   grazer_intake <- tibble::tibble(
     year = 2010L,
-    area_code = 1L,
+    polity_code = "ARM-1991-2025",
     live_anim_code = c(960L, 976L),
     value = c(75, 25)
   )
   production <- tibble::tibble(
     year = 2010L,
-    area_code = 1L,
+    polity_code = "ARM-1991-2025",
     live_anim_code = 960L,
     item_cbs_code = 2848L,
     value = 90
@@ -142,24 +148,29 @@ testthat::test_that("full output coverage stays silent", {
 })
 
 testthat::test_that("forward footprint routes grazing land to meat consumers", {
-  grass_land <- tibble::tibble(year = 2010L, area_code = 10L, value = 200)
+  testthat::skip_if_not_installed("pointblank")
+  grass_land <- tibble::tibble(
+    year = 2010L,
+    polity_code = "AUS-1901-2025",
+    value = 200
+  )
   grazer_intake <- tibble::tibble(
     year = 2010L,
-    area_code = 10L,
+    polity_code = "AUS-1901-2025",
     live_anim_code = 961L,
     value = 100
   )
   production <- tibble::tibble(
     year = 2010L,
-    area_code = c(10L, 41L),
+    polity_code = c("AUS-1901-2025", "CHN-1950-2025"),
     live_anim_code = c(961L, 961L),
     item_cbs_code = c(2731L, 2731L),
     value = c(100, 0)
   )
-  # Country 10 exports 40% of its bovine meat to country 41.
+  # AUS exports 40% of its bovine meat to CHN.
   trade <- tibble::tibble(
-    from_code = 10L,
-    to_code = 41L,
+    polity_code = "AUS-1901-2025",
+    partner_polity_code = "CHN-1950-2025",
     item_cbs_code = 2731L,
     value = 40
   )
@@ -176,11 +187,11 @@ testthat::test_that("forward footprint routes grazing land to meat consumers", {
 
   fp |>
     pointblank::expect_col_exists(
-      c("area_code", "item_cbs_code", "value", "method")
+      c("polity_code", "item_cbs_code", "value", "method")
     )
-  by_area <- fp |> dplyr::arrange(area_code)
-  # 60% of 200 ha stays with producer 10, 40% follows the meat to 41.
-  testthat::expect_equal(by_area$value, c(120, 80))
+  by_pol <- fp |> dplyr::arrange(polity_code)
+  # 60% of 200 ha stays with producer AUS, 40% follows the meat to CHN.
+  testthat::expect_equal(by_pol$value, c(120, 80))
   testthat::expect_equal(sum(fp$value), 200)
   testthat::expect_true(all(fp$method == "grazing_feed_allocation"))
 })
@@ -188,16 +199,16 @@ testthat::test_that("forward footprint routes grazing land to meat consumers", {
 testthat::test_that("missing columns are reported", {
   testthat::expect_error(
     whep::allocate_grazing_to_products(
-      tibble::tibble(area_code = 1L, value = 1),
+      tibble::tibble(polity_code = "ARM-1991-2025", value = 1),
       tibble::tibble(
         year = 1L,
-        area_code = 1L,
+        polity_code = "ARM-1991-2025",
         live_anim_code = 1L,
         value = 1
       ),
       tibble::tibble(
         year = 1L,
-        area_code = 1L,
+        polity_code = "ARM-1991-2025",
         live_anim_code = 1L,
         item_cbs_code = 1L,
         value = 1
@@ -210,13 +221,13 @@ testthat::test_that("missing columns are reported", {
 testthat::test_that("grazing land with no grazer intake is surfaced", {
   grass_land <- tibble::tibble(
     year = 2010L,
-    area_code = c(10L, 99L),
+    polity_code = c("AUS-1901-2025", "ISL-1944-2025"),
     value = c(100, 50)
   )
-  # Area 99 has grassland but no grazer intake -> 1/3 unattributable.
+  # ISL has grassland but no grazer intake -> 1/3 unattributable.
   grazer_intake <- tibble::tibble(
     year = 2010L,
-    area_code = 10L,
+    polity_code = "AUS-1901-2025",
     live_anim_code = 961L,
     value = 80
   )
@@ -227,17 +238,18 @@ testthat::test_that("grazing land with no grazer intake is surfaced", {
   # Full coverage must stay silent.
   testthat::expect_no_warning(
     whep:::.warn_unattributed_land(
-      dplyr::filter(grass_land, area_code == 10L),
+      dplyr::filter(grass_land, polity_code == "AUS-1901-2025"),
       grazer_intake
     )
   )
 })
 
 testthat::test_that("example output is a tidy tibble", {
+  testthat::skip_if_not_installed("pointblank")
   ex <- whep::build_grazing_feed_footprint(example = TRUE)
   ex |>
     pointblank::expect_col_exists(
-      c("area_code", "item_cbs_code", "value", "method")
+      c("polity_code", "item_cbs_code", "value", "method")
     )
   testthat::expect_true(all(ex$method == "grazing_feed_allocation"))
   testthat::expect_true(all(ex$value > 0))
@@ -248,7 +260,7 @@ testthat::test_that("example output is a tidy tibble", {
 .grazing_raw_intake <- function(grass = "grass") {
   tibble::tibble(
     year = 2010L,
-    area_code = 10L,
+    polity_code = "AUS-1901-2025",
     live_anim_code = 961L,
     feed_type = c(grass, "residues", "crops"),
     intake_dry_matter = c(60, 40, 25)
@@ -258,7 +270,7 @@ testthat::test_that("example output is a tidy tibble", {
 .grazing_raw_production <- function(unit = "tonnes") {
   tibble::tibble(
     year = 2010L,
-    area_code = 10L,
+    polity_code = "AUS-1901-2025",
     live_anim_code = 961L,
     item_cbs_code = 2731L,
     unit = c(unit, "heads"),
@@ -273,10 +285,14 @@ testthat::test_that("example output is a tidy tibble", {
     whep::build_grazing_feed_footprint(
       year = 2010L,
       data = list(
-        grass_land = tibble::tibble(year = 2010L, area_code = 10L, value = 200),
+        grass_land = tibble::tibble(
+          year = 2010L,
+          polity_code = "AUS-1901-2025",
+          value = 200
+        ),
         trade = tibble::tibble(
-          from_code = 10L,
-          to_code = 41L,
+          polity_code = "AUS-1901-2025",
+          partner_polity_code = "CHN-1950-2025",
           item_cbs_code = 2731L,
           value = 40
         )
@@ -324,4 +340,233 @@ testthat::test_that("a moved output unit cannot ship as an empty footprint", {
     guard = .grazing_footprint_from(.grazing_raw_intake(), production),
     class = "whep_absent_label"
   )
+})
+
+testthat::test_that("polity-native grazing allocation and footprint conserve grazing land", {
+  grass_land <- tibble::tibble(
+    year = 2015L,
+    polity_code = "ESP-1800-2025",
+    value = 200
+  )
+  grazer_intake <- tibble::tibble(
+    year = 2015L,
+    polity_code = "ESP-1800-2025",
+    live_anim_code = c(960L, 976L),
+    value = c(75, 25)
+  )
+  livestock_prod <- tibble::tibble(
+    year = 2015L,
+    polity_code = "ESP-1800-2025",
+    live_anim_code = c(960L, 976L),
+    item_cbs_code = c(2731L, 2732L),
+    value = c(100, 50)
+  )
+  trade <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    partner_polity_code = "SDN-2011-2025",
+    item_cbs_code = 2731L,
+    value = 40
+  )
+
+  alloc <- whep::allocate_grazing_to_products(
+    grass_land,
+    grazer_intake,
+    livestock_prod
+  )
+  testthat::expect_false("area_code" %in% names(alloc))
+  testthat::expect_equal(sum(alloc$value), 200, tolerance = 1e-6)
+
+  fp <- whep::build_grazing_feed_footprint(
+    year = 2015L,
+    data = list(
+      grass_land = grass_land,
+      grazer_intake = grazer_intake,
+      livestock_production = livestock_prod,
+      trade = trade
+    )
+  )
+  testthat::expect_false("area_code" %in% names(fp))
+  testthat::expect_true("polity_code" %in% names(fp))
+  testthat::expect_equal(sum(fp$value), 200, tolerance = 1e-6)
+  testthat::expect_equal(
+    fp$value[fp$polity_code == "SDN-2011-2025"],
+    60,
+    tolerance = 1e-6
+  )
+})
+
+testthat::test_that("grazing raw builders run purely on polity_code with parity", {
+  # Mock all four upstream builders returning pure polity_code (zero area_code).
+  mat <- matrix(
+    c(0, 40, 0, 0),
+    nrow = 2L,
+    byrow = TRUE,
+    dimnames = list(
+      c("AUS-1901-2025", "CHN-1950-2025"),
+      c("AUS-1901-2025", "CHN-1950-2025")
+    )
+  )
+  btd_pol <- tibble::tibble(
+    year = 2015L,
+    item_cbs_code = 2731L,
+    bilateral_trade = list(mat)
+  )
+  ext_pol <- tibble::tibble(
+    year = 2015L,
+    polity_code = "AUS-1901-2025",
+    impact_u = 200
+  )
+  intake_pol <- tibble::tibble(
+    year = 2015L,
+    polity_code = "AUS-1901-2025",
+    live_anim_code = 961L,
+    feed_type = c("grass", "residues", "crops"),
+    intake_dry_matter = c(60, 40, 25)
+  )
+  prod_pol <- tibble::tibble(
+    year = 2015L,
+    polity_code = "AUS-1901-2025",
+    live_anim_code = 961L,
+    item_cbs_code = 2731L,
+    unit = c("tonnes", "heads"),
+    value = c(100, 50)
+  )
+
+  fp_pol <- testthat::with_mocked_bindings(
+    whep::build_grazing_feed_footprint(year = 2015L),
+    build_grassland_land_extension = function(...) ext_pol,
+    get_feed_intake = function(...) intake_pol,
+    get_primary_production = function(...) prod_pol,
+    get_bilateral_trade = function(...) btd_pol
+  ) |>
+    dplyr::arrange(.data$polity_code)
+
+  testthat::expect_false("area_code" %in% names(fp_pol))
+  testthat::expect_equal(
+    fp_pol$polity_code,
+    c("AUS-1901-2025", "CHN-1950-2025")
+  )
+  testthat::expect_equal(fp_pol$value, c(120, 80), tolerance = 1e-12)
+  testthat::expect_equal(sum(fp_pol$value), 200, tolerance = 1e-12)
+
+  # Boundary-1 resolution when year-bearing legacy area_code tables are passed
+  # alongside native polity_code trade.
+  fp_mixed <- whep::build_grazing_feed_footprint(
+    year = 2015L,
+    data = list(
+      grass_land = tibble::tibble(
+        year = 2015L,
+        polity_code = "AUS-1901-2025",
+        value = 200
+      ),
+      grazer_intake = tibble::tibble(
+        year = 2015L,
+        area_code = 10L,
+        live_anim_code = 961L,
+        value = 100
+      ),
+      livestock_production = tibble::tibble(
+        year = 2015L,
+        area_code = c(10L, 41L),
+        live_anim_code = c(961L, 961L),
+        item_cbs_code = c(2731L, 2731L),
+        value = c(100, 0)
+      ),
+      trade = tibble::tibble(
+        polity_code = "AUS-1901-2025",
+        partner_polity_code = "CHN-1950-2025",
+        item_cbs_code = 2731L,
+        value = 40
+      )
+    )
+  ) |>
+    dplyr::arrange(.data$polity_code)
+
+  testthat::expect_false("area_code" %in% names(fp_mixed))
+  testthat::expect_equal(fp_mixed$value, fp_pol$value, tolerance = 1e-12)
+  testthat::expect_equal(fp_mixed$polity_code, fp_pol$polity_code)
+})
+
+# ---- whep#1034: unmatched or vacuous grazer intake and production ------------
+
+testthat::test_that("unmatched or vacuous grazer_intake cannot yield a silent empty allocation", {
+  inp <- .grazing_inputs()
+
+  # Wrong year on grazer_intake (same polity_code, so even .warn_unattributed_land
+  # stayed silent in build_grazing_feed_footprint).
+  wrong_year <- dplyr::mutate(inp$grazer_intake, year = .data$year + 1L)
+  unguarded_yr <- testthat::with_mocked_bindings(
+    whep::allocate_grazing_to_products(
+      inp$grass_land,
+      wrong_year,
+      inp$livestock_production
+    ),
+    check_inputs_supplied = function(data, ...) invisible(data)
+  )
+  expect_supplied_guard(
+    identity = nrow(unguarded_yr) == 0L && sum(unguarded_yr$value) == 0,
+    guard = whep::allocate_grazing_to_products(
+      inp$grass_land,
+      wrong_year,
+      inp$livestock_production
+    )
+  )
+
+  # All-zero intake values.
+  zero_intake <- dplyr::mutate(inp$grazer_intake, value = 0)
+  testthat::expect_error(
+    whep::allocate_grazing_to_products(
+      inp$grass_land,
+      zero_intake,
+      inp$livestock_production
+    ),
+    class = "whep_absent_input"
+  )
+
+  # Empty grazer_intake stays a legitimate empty input (not a key mismatch).
+  testthat::expect_no_error(
+    whep::allocate_grazing_to_products(
+      inp$grass_land,
+      inp$grazer_intake[0, , drop = FALSE],
+      inp$livestock_production
+    )
+  )
+})
+
+testthat::test_that("unmatched eligible livestock_production aborts instead of dropping all grazing land", {
+  inp <- .grazing_inputs()
+  # Eligible production exists, but keyed on mismatched live_anim_code.
+  wrong_anim <- dplyr::mutate(
+    inp$livestock_production,
+    live_anim_code = .data$live_anim_code + 9000L
+  )
+  unguarded <- testthat::with_mocked_bindings(
+    suppressWarnings(
+      whep::allocate_grazing_to_products(
+        inp$grass_land,
+        inp$grazer_intake,
+        wrong_anim
+      )
+    ),
+    check_inputs_supplied = function(data, ...) invisible(data)
+  )
+  expect_supplied_guard(
+    identity = nrow(unguarded) == 0L && sum(unguarded$value) == 0,
+    guard = whep::allocate_grazing_to_products(
+      inp$grass_land,
+      inp$grazer_intake,
+      wrong_anim
+    )
+  )
+
+  # Empty livestock_production (no eligible outputs) stays allowed and warns.
+  testthat::expect_warning(
+    out_empty <- whep::allocate_grazing_to_products(
+      inp$grass_land,
+      inp$grazer_intake,
+      inp$livestock_production[0, , drop = FALSE]
+    ),
+    "100% of grazing land"
+  )
+  testthat::expect_equal(nrow(out_empty), 0L)
 })

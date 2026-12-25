@@ -4,8 +4,7 @@
 .feed_demand_contract <- function() {
   c(
     "year",
-    "area_code",
-    "polity_area_code",
+    "polity_code",
     "reporting_polity_code",
     "reporting_polity_name",
     "reporting_polity_has_geometry",
@@ -35,8 +34,7 @@ test_that("build_feed_intake_local(example = TRUE) returns the contract", {
     names(out),
     c(
       "year",
-      "area_code",
-      "polity_area_code",
+      "polity_code",
       "reporting_polity_code",
       "reporting_polity_name",
       "reporting_polity_has_geometry",
@@ -48,10 +46,12 @@ test_that("build_feed_intake_local(example = TRUE) returns the contract", {
       "intake",
       "intake_dry_matter",
       "loss",
-      "loss_share"
+      "loss_share",
+      "method_grass_shortage"
     )
   )
   expect_true(all(out$supply == out$intake))
+  expect_identical(unique(out$method_grass_shortage), "drop")
 })
 
 test_that(".local_paths defaults to pinned inputs", {
@@ -84,7 +84,7 @@ test_that(".local_paths keeps explicit custom inputs", {
 test_that(".resolve_local_years defaults to all years, else the subset", {
   prod <- tibble::tibble(
     year = c(1999, 2000, 2001),
-    area_code = 1,
+    polity_code = "ARM-1991-2025",
     item_prod_code = "1",
     unit = "heads",
     value = 1
@@ -212,23 +212,15 @@ test_that(".combine_demand_methods records single or mixed provenance", {
 
 test_that(".energy_to_dm applies the GE/18.45 x 365 /1000 conversion", {
   energy <- tibble::tribble(
-    ~year,
-    ~area_code,
-    ~item_cbs_code,
-    ~cohort_heads,
-    ~gross_energy,
-    ~diet_quality,
-    2000L,
-    79L,
-    976L,
-    100,
-    20,
-    "Medium"
+    ~year, ~polity_code,    ~item_cbs_code, ~cohort_heads, ~gross_energy, ~diet_quality,
+    2000L, "DEU-1990-2025", 976L,           100,           20,            "Medium"
   )
   out <- whep:::.energy_to_dm(energy)
   expected <- 100 * (20 / 18.45) * 365 / 1000
   expect_equal(out$demand_dm_t, expected, tolerance = 1e-6)
   expect_equal(out$live_anim_code, 976L)
+  expect_identical(out$polity_code, "DEU-1990-2025")
+  expect_null(attr(out, ".internal.selfref"))
 })
 
 test_that(".build_demand_energy handles double-typed production codes", {
@@ -236,20 +228,8 @@ test_that(".build_demand_energy handles double-typed production codes", {
   # the energy bridge keys live_anim_code as a character, so the path must not
   # break on the type (regression for the double-vs-character join).
   production <- tibble::tribble(
-    ~year,
-    ~area_code,
-    ~item_cbs_code,
-    ~live_anim_code,
-    ~item_prod_code,
-    ~unit,
-    ~value,
-    2000,
-    79,
-    976,
-    976,
-    "976",
-    "heads",
-    1e6
+    ~year, ~polity_code,    ~item_cbs_code, ~live_anim_code, ~item_prod_code, ~unit,   ~value,
+    2000,  "DEU-1990-2025", 976,            976,             "976",           "heads", 1e6
   )
   out <- whep:::.build_demand_energy(production, c(976L))
   expect_true(976L %in% out$live_anim_code)
@@ -265,38 +245,14 @@ test_that(".build_demand_energy adds lactation energy from a milk-yield row", {
   # item_prod_code), so a row tagged with any other product code is not seen as
   # milk. Codes are doubles (real-data shape).
   base <- tibble::tribble(
-    ~year,
-    ~area_code,
-    ~item_cbs_code,
-    ~live_anim_code,
-    ~item_prod_code,
-    ~unit,
-    ~value,
-    2000,
-    79,
-    960,
-    960,
-    "960",
-    "heads",
-    1e6
+    ~year, ~polity_code,    ~item_cbs_code, ~live_anim_code, ~item_prod_code, ~unit,   ~value,
+    2000,  "DEU-1990-2025", 960,            960,             "960",           "heads", 1e6
   )
   with_milk <- dplyr::bind_rows(
     base,
     tibble::tribble(
-      ~year,
-      ~area_code,
-      ~item_cbs_code,
-      ~live_anim_code,
-      ~item_prod_code,
-      ~unit,
-      ~value,
-      2000,
-      79,
-      960,
-      960,
-      "882",
-      "t_head",
-      5
+      ~year, ~polity_code,    ~item_cbs_code, ~live_anim_code, ~item_prod_code, ~unit,    ~value,
+      2000,  "DEU-1990-2025", 960,            960,             "882",           "t_head", 5
     )
   )
   ph_base <- whep:::.build_demand_energy(base, c(960L))
@@ -308,26 +264,10 @@ test_that(".build_demand_energy adds lactation energy from a milk-yield row", {
 
 test_that(".aggregate_demand_to_category sums codes and keeps method", {
   totals <- tibble::tribble(
-    ~year,
-    ~area_code,
-    ~live_anim_code,
-    ~demand_dm_t,
-    ~method_demand,
-    2000L,
-    79L,
-    1049L,
-    100, # Pigs
-    "bouwman_fcr",
-    2000L,
-    79L,
-    1051L,
-    50, # Hogs to Pigs
-    "bouwman_fcr",
-    2000L,
-    79L,
-    1096L,
-    30, # Horses
-    "krausmann_per_head"
+    ~year, ~polity_code,    ~live_anim_code, ~demand_dm_t, ~method_demand,
+    2000L, "DEU-1990-2025", 1049L,           100,          "bouwman_fcr",
+    2000L, "DEU-1990-2025", 1051L,            50,          "bouwman_fcr",
+    2000L, "DEU-1990-2025", 1096L,            30,          "krausmann_per_head"
   )
   out <- whep:::.aggregate_demand_to_category(
     totals,
@@ -342,21 +282,9 @@ test_that(".aggregate_demand_to_category sums codes and keeps method", {
 
 test_that(".aggregate_demand_to_category warns on an uncrosswalked code", {
   totals <- tibble::tribble(
-    ~year,
-    ~area_code,
-    ~live_anim_code,
-    ~demand_dm_t,
-    ~method_demand,
-    2000L,
-    79L,
-    1049L,
-    100, # Pigs (in the crosswalk)
-    "bouwman_fcr",
-    2000L,
-    79L,
-    999999L,
-    40, # not in the crosswalk
-    "bouwman_fcr"
+    ~year, ~polity_code,    ~live_anim_code, ~demand_dm_t, ~method_demand,
+    2000L, "DEU-1990-2025", 1049L,           100,          "bouwman_fcr",
+    2000L, "DEU-1990-2025", 999999L,          40,          "bouwman_fcr"
   )
   expect_warning(
     out <- whep:::.aggregate_demand_to_category(
@@ -371,18 +299,9 @@ test_that(".aggregate_demand_to_category warns on an uncrosswalked code", {
 
 test_that(".tag_legacy_method warns on an uncrosswalked code", {
   totals <- tibble::tribble(
-    ~year,
-    ~area_code,
-    ~live_anim_code,
-    ~demand_dm_t,
-    2000L,
-    79L,
-    1049L,
-    100,
-    2000L,
-    79L,
-    999999L,
-    40
+    ~year, ~polity_code,    ~live_anim_code, ~demand_dm_t,
+    2000L, "DEU-1990-2025", 1049L,           100,
+    2000L, "DEU-1990-2025", 999999L,          40
   )
   expect_warning(
     out <- whep:::.tag_legacy_method(totals, whep:::.livestock_crosswalk()),
@@ -393,18 +312,9 @@ test_that(".tag_legacy_method warns on an uncrosswalked code", {
 
 test_that(".demand_code_shares warns on an uncrosswalked code", {
   codes <- tibble::tribble(
-    ~year,
-    ~area_code,
-    ~live_anim_code,
-    ~demand_dm_t,
-    2000L,
-    79L,
-    1049L,
-    100,
-    2000L,
-    79L,
-    999999L,
-    40
+    ~year, ~polity_code,    ~live_anim_code, ~demand_dm_t,
+    2000L, "DEU-1990-2025", 1049L,           100,
+    2000L, "DEU-1990-2025", 999999L,          40
   )
   expect_warning(
     out <- whep:::.demand_code_shares(codes, whep:::.livestock_crosswalk()),
@@ -415,20 +325,8 @@ test_that(".demand_code_shares warns on an uncrosswalked code", {
 
 test_that(".build_demand_energy yields biologically plausible ruminant DM", {
   production <- tibble::tribble(
-    ~year,
-    ~area_code,
-    ~item_cbs_code,
-    ~live_anim_code,
-    ~item_prod_code,
-    ~unit,
-    ~value,
-    2000L,
-    79L,
-    976L,
-    NA_character_,
-    "976",
-    "heads",
-    1e6
+    ~year, ~polity_code,    ~item_cbs_code, ~live_anim_code, ~item_prod_code, ~unit,   ~value,
+    2000L, "DEU-1990-2025", 976L,           NA_character_,   "976",           "heads", 1e6
   )
   cw <- whep:::.livestock_crosswalk()
   ruminants <- cw$live_anim_code[cw$demand_source == "ipcc"]
@@ -443,7 +341,7 @@ test_that(".build_demand_energy yields biologically plausible ruminant DM", {
 test_that(".build_feed_demand_total returns the empty schema for no input", {
   empty <- tibble::tibble(
     year = integer(),
-    area_code = integer(),
+    polity_code = character(),
     item_prod_code = character(),
     item_cbs_code = integer(),
     unit = character(),
@@ -453,7 +351,13 @@ test_that(".build_feed_demand_total returns the empty schema for no input", {
   expect_equal(nrow(out), 0L)
   expect_setequal(
     names(out),
-    c("year", "area_code", "livestock_category", "demand_dm_t", "method_demand")
+    c(
+      "year",
+      "polity_code",
+      "livestock_category",
+      "demand_dm_t",
+      "method_demand"
+    )
   )
 })
 
@@ -463,31 +367,31 @@ test_that(".overlay_energy_demand keeps uncovered ruminants without crashing", {
   # warn, never error (the malformed-cli crash regression).
   totals <- tibble::tribble(
     ~year,
-    ~area_code,
+    ~polity_code,
     ~live_anim_code,
     ~demand_dm_t,
     ~method_demand,
     2000L,
-    79L,
+    "DEU-1990-2025",
     946L,
     500, # buffalo, legacy FCR (no heads)
     "bouwman_fcr",
     2000L,
-    79L,
+    "DEU-1990-2025",
     976L,
     999, # sheep, legacy (will be overlaid by energy)
     "bouwman_fcr"
   )
   production <- tibble::tribble(
     ~year,
-    ~area_code,
+    ~polity_code,
     ~item_cbs_code,
     ~live_anim_code,
     ~item_prod_code,
     ~unit,
     ~value,
     2000L,
-    79L,
+    "DEU-1990-2025",
     976L,
     NA_character_,
     "976",
@@ -544,12 +448,12 @@ test_that(".feedtype_feed_quality maps the 5 feed types, only grass fixed", {
 })
 
 test_that(".build_feed_mix conserves the total and emits a valid schema", {
-  region <- whep:::.feed_region_lookup(whep::polity_area_crosswalk)
+  region <- whep:::.feed_region_lookup()
   bouwman_regions <- unique(whep::conv_bouwman$region_bouwman)
-  area <- region$area_code[region$region_bouwman %in% bouwman_regions][1]
+  pol <- region$polity_code[region$region_bouwman %in% bouwman_regions][1]
   demand_total <- tibble::tibble(
     year = 1970L,
-    area_code = area,
+    polity_code = pol,
     livestock_category = "Cattle_milk",
     demand_dm_t = 1000,
     method_demand = "ipcc_tier2_energy"
@@ -569,6 +473,7 @@ test_that(".build_feed_mix conserves the total and emits a valid schema", {
       "fixed_demand"
     )
   )
+  expect_null(attr(out, ".internal.selfref"))
   # Bouwman shares sum to 1, so the feed-type split conserves the total.
   expect_equal(sum(out$demand_dm_t), 1000, tolerance = 1e-6)
   expect_true(all(out$fixed_demand[out$feed_quality == "grass"]))
@@ -592,12 +497,12 @@ test_that(".build_feed_mix conserves the total and emits a valid schema", {
 })
 
 test_that(".build_feed_mix borrows grazer shares for draft species", {
-  region <- whep:::.feed_region_lookup(whep::polity_area_crosswalk)
+  region <- whep:::.feed_region_lookup()
   bouwman_regions <- unique(whep::conv_bouwman$region_bouwman)
-  area <- region$area_code[region$region_bouwman %in% bouwman_regions][1]
+  pol <- region$polity_code[region$region_bouwman %in% bouwman_regions][1]
   demand_total <- tibble::tibble(
     year = 1970L,
-    area_code = area,
+    polity_code = pol,
     livestock_category = "Horses", # no Bouwman class -> grazer-average shares
     demand_dm_t = 500,
     method_demand = "krausmann_per_head"
@@ -611,12 +516,12 @@ test_that(".build_feed_mix borrows grazer shares for draft species", {
 test_that(".build_feed_mix conserves the Other category (no graniv fan-out)", {
   # Other maps to several graniv_grazers values (Grazers/Bees/Game); the bridge
   # must not fan its demand into duplicates (a 3x conservation bug).
-  region <- whep:::.feed_region_lookup(whep::polity_area_crosswalk)
+  region <- whep:::.feed_region_lookup()
   bouwman_regions <- unique(whep::conv_bouwman$region_bouwman)
-  area <- region$area_code[region$region_bouwman %in% bouwman_regions][1]
+  pol <- region$polity_code[region$region_bouwman %in% bouwman_regions][1]
   demand_total <- tibble::tibble(
     year = 1970L,
-    area_code = area,
+    polity_code = pol,
     livestock_category = "Other",
     demand_dm_t = 1000,
     method_demand = "krausmann_per_head"
@@ -628,7 +533,7 @@ test_that(".build_feed_mix conserves the Other category (no graniv fan-out)", {
 test_that(".build_feed_mix warns and drops demand for an area with no region", {
   demand_total <- tibble::tibble(
     year = 1970L,
-    area_code = 999999L,
+    polity_code = "ZZZ-1900-2025",
     livestock_category = "Cattle_meat",
     demand_dm_t = 1000,
     method_demand = "ipcc_tier2_energy"
@@ -645,15 +550,15 @@ test_that(".build_feed_mix warns and drops demand for an area with no region", {
 test_that(".build_feed_avail_national tags CBS feed with quality + scale", {
   cbs <- tibble::tribble(
     ~year,
-    ~area_code,
+    ~polity_code,
     ~item_cbs_code,
     ~feed,
     1970L,
-    1L,
+    "ARM-1991-2025",
     2591L,
     1000, # groundnut cake -> high_quality
     1970L,
-    1L,
+    "ARM-1991-2025",
     2105L,
     500 # straw to residues
   )
@@ -684,15 +589,15 @@ test_that(".build_feed_avail_national tags CBS feed with quality + scale", {
 test_that(".build_feed_avail_national warns on unclassified CBS feed mass", {
   cbs <- tibble::tribble(
     ~year,
-    ~area_code,
+    ~polity_code,
     ~item_cbs_code,
     ~feed,
     1970L,
-    1L,
+    "ARM-1991-2025",
     2591L,
     1000, # groundnut cake -> high_quality, classified fine
     1970L,
-    1L,
+    "ARM-1991-2025",
     999999L,
     250 # not in feed_taxonomy / items_full -> silently dropped pre-fix
   )
@@ -712,9 +617,9 @@ test_that(".build_feed_avail_national names an item with no density row", {
   # the two need different repairs. The shipped bridge is exact since
   # whep#970, so the gap is made here by removing 2775's coefficient row.
   cbs <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~feed,
-    1970L, 1L,         2591L,          1000, # groundnut cake -> classified
-    1970L, 1L,         2775L,          302970 # aquatic plants -> row removed
+    ~year, ~polity_code,    ~item_cbs_code, ~feed,
+    1970L, "ARM-1991-2025", 2591L,          1000, # groundnut cake -> classified
+    1970L, "ARM-1991-2025", 2775L,          302970 # aquatic plants -> row removed
   )
   coefs <- dplyr::filter(
     whep::biomass_coefs,
@@ -752,15 +657,15 @@ test_that(".build_feed_avail_national does not blame a non_feed item", {
   # to a data gap when it was never offered as feed.
   cbs <- tibble::tribble(
     ~year,
-    ~area_code,
+    ~polity_code,
     ~item_cbs_code,
     ~feed,
     1970L,
-    1L,
+    "ARM-1991-2025",
     2591L,
     1000, # groundnut cake -> high_quality, classified fine
     1970L,
-    1L,
+    "ARM-1991-2025",
     2899L,
     500 # miscellaneous -> non_feed AND no Name_biomass
   )
@@ -784,10 +689,10 @@ test_that(".feed_loss_shares follows Wirsenius (2000) per feed class", {
 
 test_that(".build_feed_avail_national applies the selected feed loss", {
   cbs <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~feed,
-    2010L, 203L,       2514L,          1000, # maize: an FBS product
-    2010L, 203L,       2105L,          1000, # straw: a crop by-product
-    2010L, 203L,       2000L,          1000  # fodder: harvested forage
+    ~year, ~polity_code,    ~item_cbs_code, ~feed,
+    2010L, "ESP-1800-2025", 2514L,          1000, # maize: an FBS product
+    2010L, "ESP-1800-2025", 2105L,          1000, # straw: a crop by-product
+    2010L, "ESP-1800-2025", 2000L,          1000  # fodder: harvested forage
   )
   avail <- function(method) {
     whep:::.build_feed_avail_national(cbs, feed_loss = method) |>
@@ -807,18 +712,18 @@ test_that(".build_feed_avail_national applies the selected feed loss", {
 })
 
 test_that("the feed-loss method reaches the national allocator", {
-  region <- whep:::.feed_region_lookup(whep::polity_area_crosswalk)
+  region <- whep:::.feed_region_lookup()
   bouwman_regions <- unique(whep::conv_bouwman$region_bouwman)
-  area <- region$area_code[region$region_bouwman %in% bouwman_regions][1]
+  pol <- region$polity_code[region$region_bouwman %in% bouwman_regions][1]
   prod <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~live_anim_code, ~item_prod_code,
+    ~year, ~polity_code, ~item_cbs_code, ~live_anim_code, ~item_prod_code,
     ~unit, ~value,
-    1970L, area, 960L, NA_character_, "960", "heads", 1e6
+    1970L, pol, 960L, NA_character_, "960", "heads", 1e6
   )
   # Too little cake for a million cows, so every tonne offered is eaten.
   cbs <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~feed,
-    1970L, area,       2591L,          1e5
+    ~year, ~polity_code, ~item_cbs_code, ~feed,
+    1970L, pol,          2591L,          1e5
   )
   hq_intake <- function(method) {
     data <- whep:::.feed_demand_data()
@@ -869,16 +774,19 @@ test_that(".build_redistribute_intake hands feed_loss to the engine", {
     .with_residue_kgdm = function(data, residues, ...) data,
     .national_redistribute = function(production, cbs, demand_tier, data, ...) {
       seen$engine <- data$feed_loss
-      list(result = tibble::tibble(), code_shares = tibble::tibble())
+      list(
+        result = tibble::tibble(),
+        code_shares = tibble::tibble(polity_code = character())
+      )
     }
   )
   whep:::.build_redistribute_intake(
     "national",
     "ipcc",
     "historical",
-    production = tibble::tibble(year = integer()),
-    cbs = tibble::tibble(year = integer()),
-    residues = tibble::tibble(year = integer()),
+    production = tibble::tibble(year = integer(), polity_code = character()),
+    cbs = tibble::tibble(year = integer(), polity_code = character()),
+    residues = tibble::tibble(year = integer(), polity_code = character()),
     feed_loss = "none"
   )
   expect_equal(seen$engine, "none")
@@ -888,19 +796,19 @@ test_that(".run_redistribute_national meets grass, caps concentrates", {
   testthat::local_mocked_bindings(
     get_primary_residues = function(...) whep:::.example_get_primary_residues()
   )
-  region <- whep:::.feed_region_lookup(whep::polity_area_crosswalk)
+  region <- whep:::.feed_region_lookup()
   bouwman_regions <- unique(whep::conv_bouwman$region_bouwman)
-  area <- region$area_code[region$region_bouwman %in% bouwman_regions][1]
+  pol <- region$polity_code[region$region_bouwman %in% bouwman_regions][1]
   prod <- tibble::tribble(
     ~year,
-    ~area_code,
+    ~polity_code,
     ~item_cbs_code,
     ~live_anim_code,
     ~item_prod_code,
     ~unit,
     ~value,
     1970L,
-    area,
+    pol,
     960L,
     NA_character_,
     "960",
@@ -909,11 +817,11 @@ test_that(".run_redistribute_national meets grass, caps concentrates", {
   )
   cbs <- tibble::tribble(
     ~year,
-    ~area_code,
+    ~polity_code,
     ~item_cbs_code,
     ~feed,
     1970L,
-    area,
+    pol,
     2591L,
     1e5 # limited high-quality supply -> underfeeding
   )
@@ -1058,17 +966,17 @@ test_that(".item_kgdm_lookup gives the grass density used by the sink", {
 test_that(".demand_code_shares split sums to 1 within each category", {
   codes <- tibble::tribble(
     ~year,
-    ~area_code,
+    ~polity_code,
     ~live_anim_code,
     ~demand_dm_t,
     ~method_demand,
     2000L,
-    79L,
+    "DEU-1990-2025",
     1049L,
     60, # Pigs
     "bouwman_fcr",
     2000L,
-    79L,
+    "DEU-1990-2025",
     1051L,
     40, # Hogs to Pigs
     "bouwman_fcr"
@@ -1117,7 +1025,7 @@ test_that(".reshape_redistribute_intake returns the empty contract schema", {
     ),
     tibble::tibble(
       year = integer(),
-      area_code = integer(),
+      polity_code = character(),
       livestock_category = character(),
       live_anim_code = integer(),
       code_share = numeric()
@@ -1128,7 +1036,7 @@ test_that(".reshape_redistribute_intake returns the empty contract schema", {
     names(out),
     c(
       "year",
-      "area_code",
+      "polity_code",
       "live_anim_code",
       "item_cbs_code",
       "feed_type",
@@ -1156,7 +1064,7 @@ test_that(".reshape_redistribute_intake splits, labels, and converts to fresh", 
     ~feed_quality,
     ~intake_dm_t,
     2000L,
-    "79",
+    "DEU-1990-2025",
     NA_character_,
     "Pigs",
     2591L,
@@ -1164,7 +1072,7 @@ test_that(".reshape_redistribute_intake splits, labels, and converts to fresh", 
     "high_quality",
     100,
     2000L,
-    "79",
+    "DEU-1990-2025",
     NA_character_,
     "Cattle_milk",
     NA_integer_,
@@ -1174,22 +1082,22 @@ test_that(".reshape_redistribute_intake splits, labels, and converts to fresh", 
   )
   code_shares <- tibble::tribble(
     ~year,
-    ~area_code,
+    ~polity_code,
     ~livestock_category,
     ~live_anim_code,
     ~code_share,
     2000L,
-    79L,
+    "DEU-1990-2025",
     "Pigs",
     1049L,
     0.6,
     2000L,
-    79L,
+    "DEU-1990-2025",
     "Pigs",
     1051L,
     0.4,
     2000L,
-    79L,
+    "DEU-1990-2025",
     "Cattle_milk",
     960L,
     1
@@ -1219,19 +1127,19 @@ test_that(".reshape_redistribute_intake splits, labels, and converts to fresh", 
 })
 
 test_that("national redistribute + reshape yields the contract and conserves DM", {
-  region <- whep:::.feed_region_lookup(whep::polity_area_crosswalk)
+  region <- whep:::.feed_region_lookup()
   bouwman_regions <- unique(whep::conv_bouwman$region_bouwman)
-  area <- region$area_code[region$region_bouwman %in% bouwman_regions][1]
+  pol <- region$polity_code[region$region_bouwman %in% bouwman_regions][1]
   prod <- tibble::tribble(
     ~year,
-    ~area_code,
+    ~polity_code,
     ~item_cbs_code,
     ~live_anim_code,
     ~item_prod_code,
     ~unit,
     ~value,
     1970L,
-    area,
+    pol,
     960L,
     NA_character_,
     "960",
@@ -1240,11 +1148,11 @@ test_that("national redistribute + reshape yields the contract and conserves DM"
   )
   cbs <- tibble::tribble(
     ~year,
-    ~area_code,
+    ~polity_code,
     ~item_cbs_code,
     ~feed,
     1970L,
-    area,
+    pol,
     2591L,
     1e5
   )
@@ -1257,7 +1165,7 @@ test_that("national redistribute + reshape yields the contract and conserves DM"
     names(out),
     c(
       "year",
-      "area_code",
+      "polity_code",
       "live_anim_code",
       "item_cbs_code",
       "feed_type",
@@ -1268,7 +1176,7 @@ test_that("national redistribute + reshape yields the contract and conserves DM"
       "loss_share"
     )
   )
-  expect_type(out$area_code, "integer")
+  expect_type(out$polity_code, "character")
   # The dairy cohort's live_anim_code survives the reverse-split.
   expect_true(960L %in% out$live_anim_code)
   expect_true("grass" %in% out$feed_type)
@@ -1282,7 +1190,7 @@ test_that("national redistribute + reshape yields the contract and conserves DM"
 
 test_that("reshape warns when intake has no reverse-split weight", {
   # A category present in the result but absent from code_shares (a desync, or
-  # an area_code that did not parse from territory) would be silently dropped by
+  # a polity_code that did not match territory) would be silently dropped by
   # the inner join; the guard must surface it instead.
   result <- tibble::tribble(
     ~year,
@@ -1294,7 +1202,7 @@ test_that("reshape warns when intake has no reverse-split weight", {
     ~feed_quality,
     ~intake_dm_t,
     2000L,
-    "79",
+    "DEU-1990-2025",
     NA_character_,
     "Ghosts",
     2591L,
@@ -1304,7 +1212,7 @@ test_that("reshape warns when intake has no reverse-split weight", {
   )
   code_shares <- tibble::tibble(
     year = 2000L,
-    area_code = 79L,
+    polity_code = "DEU-1990-2025",
     livestock_category = "Pigs",
     live_anim_code = 1049L,
     code_share = 1
@@ -1442,7 +1350,7 @@ test_that("reshape reports grass-deficit substitute as residues, not grass", {
     ~feed_quality,
     ~intake_dm_t,
     2000L,
-    "79",
+    "DEU-1990-2025",
     NA_character_,
     "Cattle_milk",
     NA_integer_,
@@ -1452,7 +1360,7 @@ test_that("reshape reports grass-deficit substitute as residues, not grass", {
   )
   code_shares <- tibble::tibble(
     year = 2000L,
-    area_code = 79L,
+    polity_code = "DEU-1990-2025",
     livestock_category = "Cattle_milk",
     live_anim_code = 960L,
     code_share = 1
@@ -1465,98 +1373,19 @@ test_that("reshape reports grass-deficit substitute as residues, not grass", {
   expect_equal(out$intake, 90 / 0.9, tolerance = 1e-6)
 })
 
-test_that(".cells_to_polity_area re-keys cells to the demand's polity_area_code", {
-  # Sudan (276) and South Sudan (277) both collapse to polity_area_code 206
-  # (FABIO's combined Sudan), which is what the demand carries, while
-  # country_grid uses 276/277. Re-keying lets those cells match the demand
-  # instead of being dropped. Codes whose polity_area_code equals their
-  # area_code (e.g. USA 231) are unchanged.
-  cells <- tibble::tribble(
-    ~area_code,
-    ~lon,
-    ~lat,
-    ~heads,
-    276L,
-    30,
-    12,
-    100,
-    277L,
-    31,
-    6,
-    50,
-    231L,
-    -100,
-    40,
-    70
-  )
-  out <- whep:::.cells_to_polity_area(cells)
-  expect_equal(out$area_code, c(206L, 206L, 231L))
-  expect_equal(out$heads, c(100, 50, 70))
-})
-
-# whep#716: the demand is keyed on the crosswalk the pipeline resolves through
-# (`.polity_crosswalk()`), so this bridge must be too. On the shipped
-# `polity_area_crosswalk` the members promoted by whep#628 still carry 999, which
-# is a bucket the demand no longer has, so their cells would find no demand.
-test_that(".cells_to_polity_area leaves promoted RoW members on their own code", {
-  expected <- .promoted_row_members()
-  cells <- tibble::tibble(
-    area_code = expected$area_code,
-    lon = 0,
-    lat = 0,
-    heads = 1
-  )
-
-  out <- whep:::.cells_to_polity_area(cells)
-
-  expect_equal(out$area_code, expected$area_code_expected)
-  expect_false(999L %in% out$area_code)
-  expect_equal(nrow(out), nrow(expected))
-})
-
-test_that(".cells_to_polity_area still folds when the fold is asked for", {
-  withr::local_options(whep.unfold_rest_of_world = "none")
-  cells <- tibble::tibble(area_code = c(212L, 85L), lon = 0, lat = 0, heads = 1)
-
-  out <- suppressWarnings(whep:::.cells_to_polity_area(cells))
-
-  expect_equal(out$area_code, c(999L, 999L))
-})
-
 test_that(".grass_to_cells maps grass to per-cell local grass_availability", {
   grass <- tibble::tribble(
-    ~lon,
-    ~lat,
-    ~year,
-    ~grass_avail_dm_t,
-    10.25,
-    50.25,
-    2000L,
-    1000,
-    10.75,
-    50.25,
-    2000L,
-    500
+    ~lon,  ~lat,  ~year, ~grass_avail_dm_t,
+    10.25, 50.25, 2000L, 1000,
+    10.75, 50.25, 2000L, 500
   )
-  # cell (10.25, 50.25) is a border cell split 0.6 polity 1 / 0.4 polity 2; the
-  # other cell is wholly polity 1.
+  # cell (10.25, 50.25) is a border cell split 0.6 ARM / 0.4 AFG; the other
+  # cell is wholly ARM.
   cell_polity <- tibble::tribble(
-    ~lon,
-    ~lat,
-    ~area_code,
-    ~polity_frac,
-    10.25,
-    50.25,
-    1L,
-    0.6,
-    10.25,
-    50.25,
-    2L,
-    0.4,
-    10.75,
-    50.25,
-    1L,
-    1.0
+    ~lon,  ~lat,  ~polity_code,    ~polity_frac,
+    10.25, 50.25, "ARM-1991-2025", 0.6,
+    10.25, 50.25, "AFG-1919-2025", 0.4,
+    10.75, 50.25, "ARM-1991-2025", 1.0
   )
   out <- whep:::.grass_to_cells(grass, cell_polity)
   expect_setequal(
@@ -1565,11 +1394,11 @@ test_that(".grass_to_cells maps grass to per-cell local grass_availability", {
   )
   cell_b <- whep:::.cell_id(10.25, 50.25)
   es_border <- out$grass_avail_dm_t[
-    out$territory == "1" & out$sub_territory == cell_b
+    out$territory == "ARM-1991-2025" & out$sub_territory == cell_b
   ]
   expect_equal(es_border, 600, tolerance = 1e-9)
   expect_equal(
-    out$grass_avail_dm_t[out$territory == "2"],
+    out$grass_avail_dm_t[out$territory == "AFG-1919-2025"],
     400,
     tolerance = 1e-9
   )
@@ -1588,14 +1417,14 @@ test_that(".grass_to_cells splits a border cell on the polycell share", {
     10.75 , 50.25 , 2000L ,               500
   )
   support <- tibble::tribble(
-    ~lon  , ~lat  , ~area_code , ~cell_area_frac ,
-    10.25 , 50.25 ,         1L ,             0.6 ,
-    10.25 , 50.25 ,         2L ,             0.4 ,
-    10.75 , 50.25 ,         1L ,             1.0
+    ~lon  , ~lat  , ~polity_code    , ~cell_area_frac ,
+    10.25 , 50.25 , "ARM-1991-2025" ,             0.6 ,
+    10.25 , 50.25 , "AFG-1919-2025" ,             0.4 ,
+    10.75 , 50.25 , "ARM-1991-2025" ,             1.0
   )
   out <- whep:::.grass_to_cells(grass, support)
   expect_equal(
-    out$grass_avail_dm_t[out$territory == "2"],
+    out$grass_avail_dm_t[out$territory == "AFG-1919-2025"],
     400,
     tolerance = 1e-9
   )
@@ -1605,36 +1434,20 @@ test_that(".grass_to_cells splits a border cell on the polycell share", {
 test_that(".grass_to_cells refuses a support with no polity share", {
   grass <- tibble::tibble(lon = 10.25, lat = 50.25, year = 2000L)
   grass$grass_avail_dm_t <- 1000
-  support <- tibble::tibble(lon = 10.25, lat = 50.25, area_code = 1L)
+  support <- tibble::tibble(
+    lon = 10.25,
+    lat = 50.25,
+    polity_code = "ARM-1991-2025"
+  )
   expect_error(whep:::.grass_to_cells(grass, support), "polity share")
 })
 
 test_that(".heads_to_cell_shares maps species groups and shares per category", {
   gridded_heads <- tibble::tribble(
-    ~year,
-    ~species_group,
-    ~area_code,
-    ~lon,
-    ~lat,
-    ~heads,
-    2000L,
-    "sheep_goats",
-    1L,
-    10.25,
-    50.25,
-    70,
-    2000L,
-    "sheep_goats",
-    1L,
-    10.75,
-    50.25,
-    30,
-    2000L,
-    "cattle_dairy",
-    1L,
-    10.25,
-    50.25,
-    100
+    ~year, ~species_group, ~polity_code,    ~lon,  ~lat,  ~heads,
+    2000L, "sheep_goats",  "ARM-1991-2025", 10.25, 50.25, 70,
+    2000L, "sheep_goats",  "ARM-1991-2025", 10.75, 50.25, 30,
+    2000L, "cattle_dairy", "ARM-1991-2025", 10.25, 50.25, 100
   )
   out <- whep:::.heads_to_cell_shares(gridded_heads)
   expect_setequal(
@@ -1713,19 +1526,19 @@ test_that(".distribute_demand_to_cells warns on demand with no cell share", {
 })
 
 test_that("local run yields a per-cell contract, grass capped per cell", {
-  region <- whep:::.feed_region_lookup(whep::polity_area_crosswalk)
+  region <- whep:::.feed_region_lookup()
   bouwman_regions <- unique(whep::conv_bouwman$region_bouwman)
-  area <- region$area_code[region$region_bouwman %in% bouwman_regions][1]
+  pol <- region$polity_code[region$region_bouwman %in% bouwman_regions][1]
   prod <- tibble::tribble(
     ~year,
-    ~area_code,
+    ~polity_code,
     ~item_cbs_code,
     ~live_anim_code,
     ~item_prod_code,
     ~unit,
     ~value,
     1970L,
-    area,
+    pol,
     960L,
     NA_character_,
     "960",
@@ -1734,11 +1547,11 @@ test_that("local run yields a per-cell contract, grass capped per cell", {
   )
   cbs <- tibble::tribble(
     ~year,
-    ~area_code,
+    ~polity_code,
     ~item_cbs_code,
     ~feed,
     1970L,
-    area,
+    pol,
     2591L,
     1e5
   )
@@ -1749,12 +1562,12 @@ test_that("local run yields a per-cell contract, grass capped per cell", {
     ~sub_territory,
     ~cell_share,
     1970L,
-    as.character(area),
+    pol,
     "Cattle_milk",
     "cellA",
     0.7,
     1970L,
-    as.character(area),
+    pol,
     "Cattle_milk",
     "cellB",
     0.3
@@ -1768,11 +1581,11 @@ test_that("local run yields a per-cell contract, grass capped per cell", {
     ~sub_territory,
     ~grass_avail_dm_t,
     1970L,
-    as.character(area),
+    pol,
     "cellA",
     1e5,
     1970L,
-    as.character(area),
+    pol,
     "cellB",
     1e12
   )
@@ -1912,7 +1725,7 @@ test_that(".apply_grass_border_grazing tops up only the deficit left after subst
     "grass",
     100,
     30,
-    0.3,
+    0.8,
     "6_grassland_unlimited",
     NA_integer_,
     "10.25_50.25",
@@ -1924,9 +1737,9 @@ test_that(".apply_grass_border_grazing tops up only the deficit left after subst
     NA_integer_,
     "substitute",
     "substitute",
-    0,
+    100,
     50,
-    NA_real_,
+    0.8,
     "7_grass_deficit_substitute",
     NA_integer_,
     "10.25_50.25",
@@ -2028,12 +1841,182 @@ test_that("grass border grazing only flows within a country", {
   expect_true(all(flows$received > 0))
 })
 
+test_that(".apply_grass_border_grazing does not feed cells already met by straw and grass", {
+  # whep#1861: two neighbouring cells with plenty of grass. Cell 1 asks for
+  # 100 t residues (60 t straw + 40 t own grass -> 0 unmet); cell 2 asks for
+  # 10 t grass. Border grazing must add nothing and keep total intake at 110 t.
+  demand <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~livestock_category, ~item_cbs_code, ~feed_group, ~feed_quality, ~demand_dm_t, ~fixed_demand,
+    2010L, "A",        "10.25_50.25",  "Cattle_meat",       NA_integer_,    "residues",  "residues",    100,          TRUE,
+    2010L, "A",        "10.75_50.25",  "Cattle_meat",       NA_integer_,    "grass",     "grass",       10,           TRUE
+  )
+  straw <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~item_cbs_code, ~feed_group, ~feed_quality, ~avail_dm_t, ~feed_scale,
+    2010L, "A",        NA_character_,  2105L,          "residues",  "residues",    60,          "national"
+  )
+  grass <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~grass_avail_dm_t,
+    2010L, "A",        "10.25_50.25",  1000,
+    2010L, "A",        "10.75_50.25",  1000
+  )
+  r <- whep::redistribute_feed(
+    demand,
+    straw,
+    options = list(grass_availability = grass, distribute_surplus = FALSE)
+  )
+  expect_equal(sum(r$intake_dm_t), 110, tolerance = 1e-6)
+
+  b <- whep:::.apply_grass_border_grazing(r, grass, allowance = 0.1)
+  expect_equal(sum(b$intake_dm_t), 110, tolerance = 1e-6)
+  expect_false("8_grass_border_grazing" %in% b$hierarchy_level)
+
+  # Invariant: no cell's total intake may exceed its total demand.
+  cell_intake <- b |>
+    dplyr::summarise(intake = sum(intake_dm_t), .by = sub_territory)
+  cell_demand <- demand |>
+    dplyr::summarise(demand = sum(demand_dm_t), .by = sub_territory)
+  cmp <- dplyr::inner_join(cell_intake, cell_demand, by = "sub_territory")
+  expect_true(all(cmp$intake <= cmp$demand + 1e-6))
+})
+
+test_that(".apply_grass_border_grazing tops up only true unmet demand when grass is short after straw", {
+  # whep#1861: cell 1 asks for 100 t residues; straw covers 60 t and own grass
+  # covers 25 t, leaving 15 t unmet. Border grazing must recover 15 t, not 75 t.
+  demand <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~livestock_category, ~item_cbs_code, ~feed_group, ~feed_quality, ~demand_dm_t, ~fixed_demand,
+    2010L, "A",        "10.25_50.25",  "Cattle_meat",       NA_integer_,    "residues",  "residues",    100,          TRUE,
+    2010L, "A",        "10.75_50.25",  "Cattle_meat",       NA_integer_,    "grass",     "grass",       10,           TRUE
+  )
+  straw <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~item_cbs_code, ~feed_group, ~feed_quality, ~avail_dm_t, ~feed_scale,
+    2010L, "A",        NA_character_,  2105L,          "residues",  "residues",    60,          "national"
+  )
+  grass <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~grass_avail_dm_t,
+    2010L, "A",        "10.25_50.25",  25,
+    2010L, "A",        "10.75_50.25",  1000
+  )
+  r <- whep::redistribute_feed(
+    demand,
+    straw,
+    options = list(grass_availability = grass, distribute_surplus = FALSE)
+  )
+  expect_equal(sum(r$intake_dm_t), 95, tolerance = 1e-6)
+
+  b <- whep:::.apply_grass_border_grazing(r, grass, allowance = 0.1)
+  border <- b[b$hierarchy_level == "8_grass_border_grazing", ]
+  expect_equal(sum(border$intake_dm_t), 15, tolerance = 1e-6)
+  expect_equal(sum(b$intake_dm_t), 110, tolerance = 1e-6)
+
+  cell_a <- b[b$sub_territory == "10.25_50.25", ]
+  expect_equal(sum(cell_a$intake_dm_t), 100, tolerance = 1e-6)
+})
+
+test_that(".apply_grass_border_grazing splits border grass by true row deficit across mixed feeds", {
+  # Cell 1 has two categories and mixed feeds:
+  # - Cattle_meat asks 100 t residues (60 t straw + 20 t capped grass -> 20 t unmet)
+  #   and 40 t concentrates (40 t met -> 0 unmet);
+  # - Sheep asks 40 t grass (20 t capped grass -> 20 t unmet).
+  # Cell 2 asks 10 t grass from a 410 t ceiling (400 t surplus).
+  # Both categories have equal true unmet demand (20 t each), so border grass
+  # must split 50/50 and neither cell nor category intake may exceed demand.
+  demand <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~livestock_category, ~item_cbs_code, ~feed_group,    ~feed_quality,  ~demand_dm_t, ~fixed_demand,
+    2010L, "A",        "10.25_50.25",  "Cattle_meat",       NA_integer_,    "residues",     "residues",     100,          TRUE,
+    2010L, "A",        "10.25_50.25",  "Cattle_meat",       NA_integer_,    "concentrates", "high_quality", 40,           TRUE,
+    2010L, "A",        "10.25_50.25",  "Sheep",             NA_integer_,    "grass",        "grass",        40,           TRUE,
+    2010L, "A",        "10.75_50.25",  "Cattle_meat",       NA_integer_,    "grass",        "grass",        10,           TRUE
+  )
+  avail <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~item_cbs_code, ~feed_group,    ~feed_quality,  ~avail_dm_t, ~feed_scale,
+    2010L, "A",        NA_character_,  2105L,          "residues",     "residues",     60,          "national",
+    2010L, "A",        NA_character_,  2511L,          "concentrates", "high_quality", 40,          "national"
+  )
+  grass <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~grass_avail_dm_t,
+    2010L, "A",        "10.25_50.25",  40,
+    2010L, "A",        "10.75_50.25",  410
+  )
+  r <- whep::redistribute_feed(
+    demand,
+    avail,
+    options = list(grass_availability = grass, distribute_surplus = FALSE)
+  )
+
+  # Partial recovery: allowance 0.05 -> 0.05 x 400 = 20 t, split 10 / 10.
+  partial <- whep:::.apply_grass_border_grazing(r, grass, allowance = 0.05)
+  p_border <- partial[partial$hierarchy_level == "8_grass_border_grazing", ]
+  expect_equal(sum(p_border$intake_dm_t), 20, tolerance = 1e-6)
+  expect_equal(
+    p_border$intake_dm_t[p_border$livestock_category == "Cattle_meat"],
+    10,
+    tolerance = 1e-6
+  )
+  expect_equal(
+    p_border$intake_dm_t[p_border$livestock_category == "Sheep"],
+    10,
+    tolerance = 1e-6
+  )
+
+  # Full recovery: allowance 0.5 -> 200 t offered, capped at 40 t unmet.
+  full <- whep:::.apply_grass_border_grazing(r, grass, allowance = 0.5)
+  by_cat <- full |>
+    dplyr::summarise(
+      intake = sum(intake_dm_t),
+      .by = c(sub_territory, livestock_category)
+    )
+  dem_cat <- demand |>
+    dplyr::summarise(
+      demand = sum(demand_dm_t),
+      .by = c(sub_territory, livestock_category)
+    )
+  cmp <- dplyr::inner_join(
+    by_cat,
+    dem_cat,
+    by = c("sub_territory", "livestock_category")
+  )
+  expect_true(all(cmp$intake <= cmp$demand + 1e-6))
+  expect_equal(cmp$intake, cmp$demand, tolerance = 1e-6)
+})
+
+test_that(".apply_grass_border_grazing handles scaling_factor above 1 and NA", {
+  # A sink row with scaling_factor > 1 must clamp to 0 (never negative) and an
+  # NA scaling_factor on a zero-demand row must not poison a sibling deficit.
+  result <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~livestock_category, ~item_cbs_code, ~feed_group, ~feed_quality, ~demand_dm_t, ~intake_dm_t, ~scaling_factor, ~hierarchy_level,        ~requested_item, ~source_compartment, ~fixed_demand,
+    2000L, "1",        "10.25_50.25",  "Cattle_meat",       NA_integer_,    "grass",     "grass",       100,          30,           0.3,             "6_grassland_unlimited", NA_integer_,     "10.25_50.25",       TRUE,
+    2000L, "1",        "10.25_50.25",  "Sheep",             NA_integer_,    "grass",     "grass",       100,          120,          1.2,             "6_grassland_unlimited", NA_integer_,     "10.25_50.25",       TRUE,
+    2000L, "1",        "10.25_50.25",  "Goats",             NA_integer_,    "grass",     "grass",       0,            0,            NA_real_,        "6_grassland_unlimited", NA_integer_,     "10.25_50.25",       TRUE,
+    2000L, "1",        "10.75_50.25",  "Cattle_meat",       NA_integer_,    "grass",     "grass",       20,           20,           1,               "6_grassland_unlimited", NA_integer_,     "10.75_50.25",       TRUE
+  )
+  grass <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~grass_avail_dm_t,
+    2000L, "1",        "10.25_50.25",  150,
+    2000L, "1",        "10.75_50.25",  100
+  )
+  # Neighbour surplus is 80 t; allowance 0.5 offers 40 t, all of which must go
+  # to Cattle_meat (true unmet 70 t), not inflated by Sheep's negative 1 - sf.
+  out <- whep:::.apply_grass_border_grazing(result, grass, allowance = 0.5)
+  border <- out[out$hierarchy_level == "8_grass_border_grazing", ]
+  expect_equal(nrow(border), 1L)
+  expect_equal(border$livestock_category, "Cattle_meat")
+  expect_equal(border$intake_dm_t, 40, tolerance = 1e-6)
+
+  # A cell whose only sink row has scaling_factor > 1 receives no border grass.
+  only_over <- result[
+    result$livestock_category != "Cattle_meat" |
+      result$sub_territory == "10.75_50.25",
+  ]
+  out_over <- whep:::.apply_grass_border_grazing(only_over, grass, 0.5)
+  expect_false("8_grass_border_grazing" %in% out_over$hierarchy_level)
+})
+
 # whep#467 --------------------------------------------------------------------
 
-.demand_999 <- function() {
+.demand_row <- function() {
   tibble::tibble(
     year = 1970L,
-    area_code = 999L,
+    polity_code = "ROW-1850-2025",
     livestock_category = "Cattle_milk",
     demand_dm_t = 1000,
     method_demand = "ipcc_tier2_energy"
@@ -2041,10 +2024,10 @@ test_that("grass border grazing only flows within a country", {
 }
 
 test_that(".build_feed_mix places Rest-of-World demand and conserves it", {
-  out <- whep:::.build_feed_mix(.demand_999())
+  out <- whep:::.build_feed_mix(.demand_row())
 
   expect_gt(nrow(out), 0L)
-  expect_setequal(out$territory, "999")
+  expect_setequal(out$territory, "ROW-1850-2025")
   # The blended shares still sum to 1 per (item, year), so nothing is created
   # or lost by spreading the bucket over its members' regions.
   expect_equal(sum(out$demand_dm_t), 1000, tolerance = 1e-6)
@@ -2054,7 +2037,7 @@ test_that("region_fallback 'none' keeps the old Rest-of-World drop", {
   data <- whep:::.feed_demand_data("none")
 
   expect_warning(
-    out <- whep:::.build_feed_mix(.demand_999(), data),
+    out <- whep:::.build_feed_mix(.demand_row(), data),
     "No Bouwman region for 1 area"
   )
   expect_equal(nrow(out), 0L)
@@ -2064,18 +2047,18 @@ test_that("the Rest-of-World mix is a weighted average of its regions", {
   # Placing the whole bucket in one region must reproduce that region's split,
   # so the blend is an average of the members' regions and not a new region.
   lookup <- whep:::.feed_region_lookup()
-  weights <- dplyr::filter(lookup, .data$area_code == 999L)
+  weights <- dplyr::filter(lookup, .data$polity_code == "ROW-1850-2025")
   data <- whep:::.feed_demand_data()
 
   per_region <- weights$region_bouwman |>
     purrr::map2(weights$region_weight, \(region, weight) {
       one <- data
       one$feed_region <- tibble::tibble(
-        area_code = 999L,
+        polity_code = "ROW-1850-2025",
         region_bouwman = region,
         region_weight = 1
       )
-      whep:::.build_feed_mix(.demand_999(), one) |>
+      whep:::.build_feed_mix(.demand_row(), one) |>
         dplyr::mutate(demand_dm_t = .data$demand_dm_t * weight)
     }) |>
     dplyr::bind_rows() |>
@@ -2085,7 +2068,7 @@ test_that("the Rest-of-World mix is a weighted average of its regions", {
     ) |>
     dplyr::arrange(.data$feed_quality)
 
-  blended <- whep:::.build_feed_mix(.demand_999(), data) |>
+  blended <- whep:::.build_feed_mix(.demand_row(), data) |>
     dplyr::select("feed_quality", "fixed_demand", "demand_dm_t") |>
     dplyr::arrange(.data$feed_quality)
 
@@ -2125,31 +2108,31 @@ test_that(".with_feed_eligibility derives, disables and yields to options", {
 })
 
 test_that("national engine never feeds crop residues to pigs (feed_table)", {
+  region <- whep:::.feed_region_lookup()
+  bouwman_regions <- unique(whep::conv_bouwman$region_bouwman)
+  pol <- region$polity_code[region$region_bouwman %in% bouwman_regions][1]
   testthat::local_mocked_bindings(
     get_primary_residues = function(...) {
       tibble::tribble(
-        ~year, ~area_code, ~item_cbs_code_crop, ~item_cbs_code_residue,
+        ~year, ~polity_code, ~item_cbs_code_crop, ~item_cbs_code_residue,
         ~value, ~value_dm,
-        1970L, area, 2511L, 2105L, 1e6, 876000,
-        1970L, area, 2601L, 2106L, 1e6, 132000
+        1970L, pol, 2511L, 2105L, 1e6, 876000,
+        1970L, pol, 2601L, 2106L, 1e6, 132000
       )
     }
   )
-  region <- whep:::.feed_region_lookup(whep::polity_area_crosswalk)
-  bouwman_regions <- unique(whep::conv_bouwman$region_bouwman)
-  area <- region$area_code[region$region_bouwman %in% bouwman_regions][1]
   codes <- tibble::tribble(
-    ~year, ~area_code, ~live_anim_code, ~demand_dm_t, ~method_demand,
-    1970L, area,       1049L,           1e5,          "bouwman_fcr",
-    1970L, area,       960L,            1e5,          "ipcc_tier2"
+    ~year, ~polity_code, ~live_anim_code, ~demand_dm_t, ~method_demand,
+    1970L, pol,          1049L,           1e5,          "bouwman_fcr",
+    1970L, pol,          960L,            1e5,          "ipcc_tier2"
   )
   testthat::local_mocked_bindings(
     .build_feed_demand_codes = function(...) codes
   )
   cbs <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~feed,
-    1970L, area,       2105L,          1e6,
-    1970L, area,       2106L,          1e6
+    ~year, ~polity_code, ~item_cbs_code, ~feed,
+    1970L, pol,          2105L,          1e6,
+    1970L, pol,          2106L,          1e6
   )
   straw_to <- function(out, category, items = c(2105L, 2106L)) {
     sum(out$intake_dm_t[
@@ -2307,7 +2290,7 @@ test_that("CBS-provided crop mix is authoritative without rereading pins", {
   # Hand-built balances without provenance retain the existing gap warning.
   flat <- tibble::tibble(
     year = 1955L,
-    area_code = 203L,
+    polity_code = "ESP-1800-2025",
     item_cbs_code = 2106L,
     feed = 100
   )
@@ -2351,4 +2334,816 @@ test_that("post-anchor residue content is unchanged", {
   got <- whep:::.with_residue_kgdm(list(), rows, cbs)$residue_kgdm |>
     dplyr::filter(.data$year >= 1961L)
   expect_equal(got, baseline)
+})
+
+test_that("feed demand, mix, and national intake run natively on polity_code", {
+  prod_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~live_anim_code, ~item_prod_code, ~unit,    ~value,
+    2000L, "DEU-1990-2025", 960L,           NA_character_,   "960",           "heads",  1e5,
+    2000L, "DEU-1990-2025", 2733L,          "1049",          "1035",          "tonnes", 5000
+  )
+  cbs_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~feed,
+    2000L, "DEU-1990-2025", 2511L,          1e5,
+    2000L, "DEU-1990-2025", 2514L,          1e5
+  )
+  prod_area <- dplyr::mutate(
+    dplyr::select(prod_pol, -"polity_code"),
+    area_code = 79L
+  )
+  cbs_area <- dplyr::mutate(
+    dplyr::select(cbs_pol, -"polity_code"),
+    area_code = 79L
+  )
+
+  eng_pol <- whep:::.national_redistribute(prod_pol, cbs_pol, "ipcc")
+  eng_area <- whep:::.national_redistribute(prod_area, cbs_area, "ipcc")
+  intake_pol <- whep:::.reshape_redistribute_intake(
+    eng_pol$result,
+    eng_pol$code_shares
+  )
+  intake_area <- whep:::.reshape_redistribute_intake(
+    eng_area$result,
+    eng_area$code_shares
+  )
+
+  expect_false("area_code" %in% names(intake_pol))
+  expect_true("polity_code" %in% names(intake_pol))
+  expect_equal(unique(intake_pol$polity_code), "DEU-1990-2025")
+  expect_equal(
+    dplyr::select(intake_pol, -"polity_code"),
+    dplyr::select(intake_area, -"area_code"),
+    tolerance = 1e-6
+  )
+
+  # Rest-of-World member-mix fallback works on ROW-1850-2025 as on legacy 999.
+  row_legacy <- tibble::tibble(
+    year = 1970L,
+    area_code = 999L,
+    livestock_category = "Cattle_milk",
+    demand_dm_t = 1000,
+    method_demand = "ipcc_tier2_energy"
+  )
+  mix_pol <- whep:::.build_feed_mix(.demand_row())
+  mix_999 <- whep:::.build_feed_mix(row_legacy)
+  expect_setequal(mix_pol$territory, "ROW-1850-2025")
+  expect_equal(
+    dplyr::arrange(mix_pol, .data$feed_quality)$demand_dm_t,
+    dplyr::arrange(mix_999, .data$feed_quality)$demand_dm_t,
+    tolerance = 1e-6
+  )
+})
+
+test_that(".local_spatial_inputs caches livestock inputs and skips unused grid", {
+  calls <- 0L
+  seen_cfg <- NULL
+  testthat::local_mocked_bindings(
+    .load_livestock_inputs = function(input_dir, config = list()) {
+      calls <<- calls + 1L
+      seen_cfg <<- config
+      list(
+        livestock_data = "livestock",
+        gridded_pasture = "pasture",
+        gridded_cropland = "cropland",
+        country_grid = "default_grid",
+        polity_support = NULL,
+        species_proxy = NULL,
+        manure_pattern = NULL
+      )
+    },
+    build_gridded_livestock = function(...) "heads",
+    build_grass_availability = function(...) "grass",
+    .heads_to_cell_shares = function(x) x,
+    .grass_to_cells = function(grass, grid) grid
+  )
+
+  paths <- whep:::.local_paths()
+  static_grid <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    polity_code = "ARM-1991-2025",
+    cell_area_frac = 1
+  )
+  out1 <- whep:::.local_spatial_inputs(2014L, paths, country_grid = static_grid)
+  out2 <- whep:::.local_spatial_inputs(2015L, paths, country_grid = static_grid)
+
+  expect_equal(calls, 1L)
+  expect_true(isTRUE(seen_cfg$skip_country_grid))
+  expect_true(isTRUE(seen_cfg$skip_polity_support))
+  expect_identical(out1$grass_avail, static_grid)
+  expect_identical(out2$grass_avail, static_grid)
+})
+
+test_that(".load_livestock_inputs skips country_grid and polity_support when flagged", {
+  grid_called <- FALSE
+  support_called <- FALSE
+  testthat::local_mocked_bindings(
+    .read_spatial_input = function(...) tibble::tibble(),
+    .read_livestock_mapping = function() tibble::tibble(),
+    .load_country_grid = function(...) {
+      grid_called <<- TRUE
+      tibble::tibble()
+    },
+    .load_polity_support = function(...) {
+      support_called <<- TRUE
+      tibble::tibble()
+    }
+  )
+
+  out <- whep:::.load_livestock_inputs(
+    NULL,
+    config = list(skip_country_grid = TRUE, skip_polity_support = TRUE)
+  )
+  expect_false(grid_called)
+  expect_false(support_called)
+  expect_null(out$country_grid)
+  expect_null(out$polity_support)
+})
+
+test_that(".local_spatial_inputs caches pinned grass across multi-year runs", {
+  grass_calls <- 0L
+  seen_years <- NULL
+  grass_tbl <- tibble::tribble(
+    ~lon, ~lat, ~year, ~grass_npp_gc_m2, ~grass_avail_dm_t_ha, ~grass_avail_dm_t,
+    0.25, 0.25, 2014L, 100,              1.0,                  10.0,
+    0.25, 0.25, 2015L, 120,              1.2,                  12.0
+  )
+  testthat::local_mocked_bindings(
+    .load_livestock_inputs = function(...) {
+      list(
+        livestock_data = "livestock",
+        gridded_pasture = "pasture",
+        gridded_cropland = "cropland",
+        country_grid = "default_grid",
+        polity_support = NULL,
+        species_proxy = NULL,
+        manure_pattern = NULL
+      )
+    },
+    build_gridded_livestock = function(...) "heads",
+    build_grass_availability = function(years = NULL, ...) {
+      grass_calls <<- grass_calls + 1L
+      seen_years <<- years
+      dplyr::filter(grass_tbl, as.integer(.data$year) %in% as.integer(years))
+    },
+    .heads_to_cell_shares = function(x) x,
+    .grass_to_cells = function(grass, grid) grass
+  )
+
+  static_grid <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    polity_code = "ARM-1991-2025",
+    cell_area_frac = 1
+  )
+  paths <- whep:::.local_paths(years = c(1600L, 2014L, 2015L))
+
+  out_2014 <- whep:::.local_spatial_inputs(
+    2014L,
+    paths,
+    country_grid = static_grid
+  )
+  out_2015 <- whep:::.local_spatial_inputs(
+    2015L,
+    paths,
+    country_grid = static_grid
+  )
+  out_empty <- whep:::.local_spatial_inputs(
+    1600L,
+    paths,
+    country_grid = static_grid
+  )
+
+  expect_equal(grass_calls, 1L)
+  expect_identical(seen_years, c(1600L, 2014L, 2015L))
+  expect_identical(out_2014$grass_avail, grass_tbl[1L, ])
+  expect_identical(out_2015$grass_avail, grass_tbl[2L, ])
+  expect_identical(out_empty$grass_avail, grass_tbl[0L, ])
+})
+
+test_that(".local_spatial_inputs bypasses grass cache for custom or 1-yr runs", {
+  grass_calls <- 0L
+  seen_years <- list()
+  grass_tbl <- tibble::tribble(
+    ~lon, ~lat, ~year, ~grass_npp_gc_m2, ~grass_avail_dm_t_ha, ~grass_avail_dm_t,
+    0.25, 0.25, 2014L, 100,              1.0,                  10.0,
+    0.25, 0.25, 2015L, 120,              1.2,                  12.0
+  )
+  testthat::local_mocked_bindings(
+    .load_livestock_inputs = function(...) {
+      list(
+        livestock_data = "livestock",
+        gridded_pasture = "pasture",
+        gridded_cropland = "cropland",
+        country_grid = "default_grid",
+        polity_support = NULL,
+        species_proxy = NULL,
+        manure_pattern = NULL
+      )
+    },
+    build_gridded_livestock = function(...) "heads",
+    build_grass_availability = function(years = NULL, ...) {
+      grass_calls <<- grass_calls + 1L
+      seen_years[[grass_calls]] <<- years
+      dplyr::filter(grass_tbl, as.integer(.data$year) %in% as.integer(years))
+    },
+    .heads_to_cell_shares = function(x) x,
+    .grass_to_cells = function(grass, grid) grass
+  )
+
+  static_grid <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    polity_code = "ARM-1991-2025",
+    cell_area_frac = 1
+  )
+
+  p_single <- whep:::.local_paths(years = 2014L)
+  whep:::.local_spatial_inputs(2014L, p_single, country_grid = static_grid)
+  expect_identical(seen_years[[1L]], 2014L)
+
+  p_custom <- whep:::.local_paths(
+    grass_availability = grass_tbl,
+    years = c(2014L, 2015L)
+  )
+  whep:::.local_spatial_inputs(2014L, p_custom, country_grid = static_grid)
+  whep:::.local_spatial_inputs(2015L, p_custom, country_grid = static_grid)
+  expect_equal(grass_calls, 3L)
+  expect_identical(seen_years[[2L]], 2014L)
+  expect_identical(seen_years[[3L]], 2015L)
+})
+
+test_that(".local_spatial_inputs preserves non-df grass mocks with multi-year paths", {
+  testthat::local_mocked_bindings(
+    .load_livestock_inputs = function(...) {
+      list(
+        livestock_data = "livestock",
+        gridded_pasture = "pasture",
+        gridded_cropland = "cropland",
+        country_grid = "default_grid",
+        polity_support = NULL,
+        species_proxy = NULL,
+        manure_pattern = NULL
+      )
+    },
+    build_gridded_livestock = function(...) "heads",
+    build_grass_availability = function(...) "grass",
+    .heads_to_cell_shares = function(x) x,
+    .grass_to_cells = function(grass, grid) grass
+  )
+
+  paths <- whep:::.local_paths(years = c(2014L, 2015L))
+  out <- whep:::.local_spatial_inputs(2014L, paths, country_grid = "g")
+  expect_identical(out$grass_avail, "grass")
+})
+
+test_that(".write_local_years narrows cached grass years to unwritten files", {
+  tmp <- withr::local_tempdir()
+  file.create(file.path(tmp, "feed_intake_local_2014.parquet"))
+  seen_years <- NULL
+  testthat::local_mocked_bindings(
+    .local_year_intake = function(yr, ctx) {
+      seen_years <<- ctx$paths$years
+      tibble::tibble(year = yr)
+    }
+  )
+  ctx <- list(paths = whep:::.local_paths(years = c(2014L, 2015L)))
+  suppressMessages(
+    whep:::.write_local_years(c(2014L, 2015L), ctx, tmp, overwrite = FALSE)
+  )
+  expect_identical(seen_years, 2015L)
+})
+
+test_that(".aggregate_demand_to_category handles mixed, NA, and empty methods", {
+  cw <- whep:::.livestock_crosswalk()
+  cattle_codes <- as.integer(cw$live_anim_code[
+    cw$livestock_category == "Cattle_meat"
+  ])
+  skip_if(length(cattle_codes) < 2L)
+  totals <- tibble::tibble(
+    year = c(2010L, 2010L, 2011L, 2012L),
+    polity_code = rep("ARM-1991-2025", 4L),
+    live_anim_code = c(
+      cattle_codes[1L],
+      cattle_codes[2L],
+      cattle_codes[1L],
+      cattle_codes[1L]
+    ),
+    demand_dm_t = c(100, 50, 20, 10),
+    method_demand = c(
+      "ipcc_tier2_energy",
+      "bouwman_fcr",
+      NA_character_,
+      "bouwman_fcr"
+    )
+  )
+  out <- whep:::.aggregate_demand_to_category(totals, cw)
+  expect_equal(out$demand_dm_t[out$year == 2010L], 150)
+  expect_identical(
+    out$method_demand[out$year == 2010L],
+    "bouwman_fcr+ipcc_tier2_energy"
+  )
+  expect_identical(out$method_demand[out$year == 2011L], "")
+  expect_identical(out$method_demand[out$year == 2012L], "bouwman_fcr")
+  expect_null(attr(out, ".internal.selfref"))
+
+  empty <- whep:::.aggregate_demand_to_category(totals[0L, ], cw)
+  expect_identical(nrow(empty), 0L)
+  expect_identical(
+    names(empty),
+    c(
+      "year",
+      "polity_code",
+      "livestock_category",
+      "demand_dm_t",
+      "method_demand"
+    )
+  )
+})
+
+test_that(".demand_code_shares falls back to equal split on zero/NA demand", {
+  cw <- whep:::.livestock_crosswalk()
+  cattle_codes <- as.integer(cw$live_anim_code[
+    cw$livestock_category == "Cattle_meat"
+  ])
+  skip_if(length(cattle_codes) < 2L)
+  codes <- tibble::tibble(
+    year = c(2010L, 2010L),
+    polity_code = c("ARM-1991-2025", "ARM-1991-2025"),
+    live_anim_code = cattle_codes[1:2],
+    demand_dm_t = c(0, NA_real_)
+  )
+  out <- whep:::.demand_code_shares(codes, cw)
+  expect_equal(out$code_share, c(0.5, 0.5))
+  expect_null(attr(out, ".internal.selfref"))
+})
+
+test_that(".summarise_feed_intake keeps substitute NA items last and handles empty", {
+  res <- tibble::tibble(
+    year = c(2010L, 2010L, 2010L),
+    polity_code = rep("ARM-1991-2025", 3L),
+    sub_territory = c("c1", "c1", "c1"),
+    live_anim_code = c(10L, 10L, 10L),
+    item_cbs_code = c(NA_integer_, 2511L, 2511L),
+    feed_group = c("substitute", "crop", "crop"),
+    feed_type = c("Grains", "Grains", "Grains"),
+    intake_dm_t = c(5, 10, 20),
+    intake = c(5, 11, 22),
+    intake_dry_matter = c(5, 10, 20)
+  )
+  out <- whep:::.summarise_feed_intake(res, local = TRUE)
+  expect_identical(out$item_cbs_code, c(2511L, NA_integer_))
+  expect_equal(out$intake, c(33, 5))
+  expect_equal(out$supply, c(33, 5))
+  expect_null(attr(out, ".internal.selfref"))
+
+  empty <- whep:::.summarise_feed_intake(res[0L, ], local = FALSE)
+  expect_identical(nrow(empty), 0L)
+  expect_false("sub_territory" %in% names(empty))
+})
+
+test_that(".grass_to_cells and .heads_to_cell_shares run natively on polity_code", {
+  grass <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~grass_avail_dm_t,
+    10.25, 50.25, 2000L, 1000,
+    10.75, 50.25, 2000L, 500
+  )
+  cp_pol <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~cell_area_frac,
+    10.25, 50.25, "DEU-1990-2025", 0.6,
+    10.25, 50.25, "ESP-1800-2025", 0.4,
+    10.75, 50.25, "DEU-1990-2025", 1.0
+  )
+
+  g_pol <- whep:::.grass_to_cells(grass, cp_pol)
+  expect_setequal(unique(g_pol$territory), c("DEU-1990-2025", "ESP-1800-2025"))
+  expect_equal(
+    g_pol$grass_avail_dm_t[g_pol$territory == "ESP-1800-2025"],
+    400,
+    tolerance = 1e-12
+  )
+  expect_equal(sum(g_pol$grass_avail_dm_t), 1500, tolerance = 1e-12)
+
+  # Empty grass input returns typed empty tibble cleanly.
+  g_empty <- whep:::.grass_to_cells(grass[0L, ], cp_pol)
+  expect_identical(nrow(g_empty), 0L)
+  expect_identical(
+    names(g_empty),
+    c("year", "territory", "sub_territory", "grass_avail_dm_t")
+  )
+
+  # Year-aware polity grid respects validity intervals without cross-period fanout.
+  grass_hist <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~grass_avail_dm_t,
+    30.25, 50.25, 1970L, 1000,
+    30.25, 50.25, 2000L, 800
+  )
+  cp_hist <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,     ~cell_area_frac, ~start_year, ~end_year,
+    30.25, 50.25, "F228-1945-1991", 1.0,             1945L,       1991L,
+    30.25, 50.25, "RUS-1991-2014",  1.0,             1991L,       2014L
+  )
+  g_hist <- whep:::.grass_to_cells(grass_hist, cp_hist)
+  expect_identical(nrow(g_hist), 2L)
+  expect_identical(
+    g_hist$territory[order(g_hist$year)],
+    c("F228-1945-1991", "RUS-1991-2014")
+  )
+  expect_equal(sum(g_hist$grass_avail_dm_t), 1800, tolerance = 1e-12)
+
+  # .heads_to_cell_shares runs natively on polity_code with parity against
+  # Boundary-1 legacy area_code input.
+  heads_pol <- tibble::tribble(
+    ~year, ~species_group, ~polity_code,    ~lon,  ~lat,  ~heads,
+    2000L, "cattle_dairy", "DEU-1990-2025", 10.25, 50.25, 70,
+    2000L, "cattle_dairy", "DEU-1990-2025", 10.75, 50.25, 30,
+    2000L, "cattle_dairy", "ESP-1800-2025", 10.25, 50.25, 50
+  )
+  heads_area <- heads_pol |>
+    dplyr::mutate(area_code = c(79L, 79L, 203L)) |>
+    dplyr::select(-"polity_code")
+
+  cs_pol <- whep:::.heads_to_cell_shares(heads_pol)
+  cs_area <- whep:::.heads_to_cell_shares(heads_area)
+  expect_setequal(unique(cs_pol$territory), c("DEU-1990-2025", "ESP-1800-2025"))
+  expect_equal(cs_pol, cs_area, tolerance = 1e-12)
+  expect_null(attr(cs_pol, ".internal.selfref"))
+})
+
+test_that("local feed intake runs end-to-end natively on polity_code with parity", {
+  prod_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~live_anim_code, ~item_prod_code, ~unit,    ~value,
+    2000L, "DEU-1990-2025", 960L,           NA_character_,   "960",           "heads",  1e6
+  )
+  cbs_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~feed,
+    2000L, "DEU-1990-2025", 2591L,          1e5
+  )
+  heads_pol <- tibble::tribble(
+    ~year, ~species_group, ~polity_code,    ~lon,  ~lat,  ~heads,
+    2000L, "cattle_dairy", "DEU-1990-2025", 10.25, 50.25, 700,
+    2000L, "cattle_dairy", "DEU-1990-2025", 10.75, 50.25, 300
+  )
+  grass <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~grass_avail_dm_t,
+    10.25, 50.25, 2000L, 1e5,
+    10.75, 50.25, 2000L, 1e12
+  )
+  cp_pol <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~cell_area_frac,
+    10.25, 50.25, "DEU-1990-2025", 1.0,
+    10.75, 50.25, "DEU-1990-2025", 1.0
+  )
+
+  sp_pol <- list(
+    cell_shares = whep:::.heads_to_cell_shares(heads_pol),
+    grass_avail = whep:::.grass_to_cells(grass, cp_pol),
+    grass_border_allowance = 0.1
+  )
+  prod_area <- dplyr::mutate(
+    dplyr::select(prod_pol, -"polity_code"),
+    area_code = 79L
+  )
+  cbs_area <- dplyr::mutate(
+    dplyr::select(cbs_pol, -"polity_code"),
+    area_code = 79L
+  )
+  sp_area <- list(
+    cell_shares = dplyr::mutate(sp_pol$cell_shares, territory = "79"),
+    grass_avail = dplyr::mutate(sp_pol$grass_avail, territory = "79"),
+    grass_border_allowance = 0.1
+  )
+
+  eng_pol <- whep:::.run_redistribute_local(prod_pol, cbs_pol, "ipcc", sp_pol)
+  eng_area <- whep:::.run_redistribute_local(
+    prod_area,
+    cbs_area,
+    "ipcc",
+    sp_area
+  )
+  out_pol <- whep:::.reshape_redistribute_intake(
+    eng_pol$result,
+    eng_pol$code_shares,
+    local = TRUE
+  )
+  out_area <- whep:::.reshape_redistribute_intake(
+    eng_area$result,
+    eng_area$code_shares,
+    local = TRUE
+  )
+
+  expect_true("polity_code" %in% names(out_pol))
+  expect_false("area_code" %in% names(out_pol))
+  expect_identical(unique(out_pol$polity_code), "DEU-1990-2025")
+  expect_equal(
+    dplyr::select(out_pol, -"polity_code"),
+    dplyr::select(out_area, -"area_code"),
+    tolerance = 1e-6
+  )
+})
+
+test_that("multi-polity t_head yields match area_code without cross-polity fanout", {
+  prod_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~live_anim_code, ~item_prod_code, ~unit,    ~value,
+    2010L, "DEU-1990-2025", 960L,           NA_character_,   "960",           "heads",  1e5,
+    2010L, "DEU-1990-2025", 961L,           NA_character_,   "961",           "heads",  2e5,
+    2010L, "DEU-1990-2025", 2848L,          "960",           "882",           "t_head", 7.5,
+    2010L, "DEU-1990-2025", 2731L,          "961",           "867",           "t_head", 0.34,
+    2010L, "ESP-1800-2025", 960L,           NA_character_,   "960",           "heads",  8e4,
+    2010L, "ESP-1800-2025", 961L,           NA_character_,   "961",           "heads",  1.5e5,
+    2010L, "ESP-1800-2025", 2848L,          "960",           "882",           "t_head", 5.0,
+    2010L, "ESP-1800-2025", 2731L,          "961",           "867",           "t_head", 0.25
+  )
+  prod_area <- prod_pol |>
+    dplyr::mutate(
+      area_code = dplyr::if_else(
+        .data$polity_code == "DEU-1990-2025",
+        79L,
+        203L
+      )
+    ) |>
+    dplyr::select(-"polity_code")
+
+  ruminants <- c(960L, 961L, 946L, 976L, 1016L)
+  e_pol <- whep:::.build_demand_energy(prod_pol, ruminants) |>
+    dplyr::arrange(.data$year, .data$polity_code, .data$live_anim_code)
+  e_area <- whep:::.build_demand_energy(prod_area, ruminants) |>
+    dplyr::arrange(.data$year, .data$polity_code, .data$live_anim_code)
+
+  expect_identical(nrow(e_pol), 4L)
+  expect_false("area_code" %in% names(e_pol))
+  expect_equal(e_pol, e_area, tolerance = 1e-10)
+  expect_null(attr(e_pol, ".internal.selfref"))
+})
+
+test_that("reporting_polity_code promotion and mixed-key residue alignment work", {
+  prod_rep <- tibble::tribble(
+    ~year, ~reporting_polity_code, ~item_cbs_code, ~live_anim_code, ~item_prod_code, ~unit,    ~value,
+    2010L, "ESP-1800-2025",        960L,           NA_character_,   "960",           "heads",  1e5
+  )
+  cbs_area <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code, ~feed,
+    2010L, 203L,       2514L,          5e4,
+    2010L, 203L,       2106L,          1e4
+  )
+  residues_area <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code_crop, ~item_cbs_code_residue, ~value, ~value_dm,
+    2010L, 203L,       2601L,               2106L,                  1000,   200
+  )
+  # Unmapped legacy area_code rows drop cleanly without many-to-one NA collision.
+  kgdm_unmapped <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code, ~residue_kgdm_kgfm,
+    2010L, 203L,       2106L,          0.2,
+    2010L, 999991L,    2106L,          0.5,
+    2010L, 999992L,    2106L,          0.5
+  )
+  kgdm_aligned <- whep:::.ensure_residue_kgdm_polity(kgdm_unmapped)
+  expect_identical(nrow(kgdm_aligned), 1L)
+  expect_identical(kgdm_aligned$polity_code, "ESP-1800-2025")
+  expect_false("area_code" %in% names(kgdm_aligned))
+  prod_area <- dplyr::mutate(
+    dplyr::select(prod_rep, -"reporting_polity_code"),
+    area_code = 203L
+  )
+
+  redist_pol <- whep:::.build_redistribute_intake(
+    grain = "national",
+    demand_tier = "ipcc",
+    feed_mode = "historical",
+    production = prod_rep,
+    cbs = cbs_area,
+    years = 2010L,
+    residues = residues_area,
+    format = "redistribute"
+  )
+  cbs_pol <- whep:::.build_redistribute_intake(
+    grain = "national",
+    demand_tier = "ipcc",
+    feed_mode = "historical",
+    production = prod_rep,
+    cbs = cbs_area,
+    years = 2010L,
+    residues = residues_area,
+    format = "cbs"
+  )
+  cbs_ref <- whep:::.build_redistribute_intake(
+    grain = "national",
+    demand_tier = "ipcc",
+    feed_mode = "historical",
+    production = prod_area,
+    cbs = cbs_area,
+    years = 2010L,
+    residues = residues_area,
+    format = "cbs"
+  )
+
+  expect_true("polity_code" %in% names(redist_pol))
+  expect_false("area_code" %in% names(redist_pol))
+  expect_identical(unique(redist_pol$polity_code), "ESP-1800-2025")
+  expect_true("polity_code" %in% names(cbs_pol))
+  expect_false("area_code" %in% names(cbs_pol))
+  expect_equal(
+    dplyr::select(cbs_pol, -"polity_code"),
+    dplyr::select(cbs_ref, -"area_code"),
+    tolerance = 1e-9
+  )
+})
+
+test_that("GForce feed helpers run natively on polity_code with parity", {
+  cw <- whep:::.livestock_crosswalk()
+  codes_pol <- tibble::tibble(
+    year = c(2010L, 2010L, 2010L),
+    polity_code = c("DEU-1990-2025", "DEU-1990-2025", "ESP-1800-2025"),
+    live_anim_code = c(961L, 946L, 960L),
+    demand_dm_t = c(300, 100, 500),
+    method_demand = c("ipcc_tier2_energy", "bouwman_fcr", "ipcc_tier2_energy")
+  )
+  codes_area <- codes_pol |>
+    dplyr::mutate(area_code = c(79L, 79L, 203L)) |>
+    dplyr::select(-"polity_code")
+
+  agg_pol <- whep:::.aggregate_demand_to_category(codes_pol, cw)
+  agg_area <- whep:::.aggregate_demand_to_category(codes_area, cw)
+  expect_true("polity_code" %in% names(agg_pol))
+  expect_false("area_code" %in% names(agg_pol))
+  expect_null(attr(agg_pol, ".internal.selfref"))
+  expect_identical(agg_pol, agg_area)
+
+  sh_pol <- whep:::.demand_code_shares(codes_pol, cw)
+  sh_area <- whep:::.demand_code_shares(codes_area, cw)
+  expect_true("polity_code" %in% names(sh_pol))
+  expect_false("area_code" %in% names(sh_pol))
+  expect_null(attr(sh_pol, ".internal.selfref"))
+  expect_identical(sh_pol, sh_area)
+
+  res_pol <- tibble::tibble(
+    year = c(2010L, 2010L, 2010L),
+    polity_code = c("DEU-1990-2025", "DEU-1990-2025", "DEU-1990-2025"),
+    sub_territory = c("c1", "c1", "c1"),
+    live_anim_code = c(960L, 960L, 960L),
+    item_cbs_code = c(NA_integer_, 2511L, 2511L),
+    feed_group = c("substitute", "crop", "crop"),
+    feed_type = c("residues", "crops", "crops"),
+    intake_dm_t = c(5, 10, 20),
+    intake = c(5, 11, 22),
+    intake_dry_matter = c(5, 10, 20)
+  )
+  sum_pol <- whep:::.summarise_feed_intake(res_pol, local = TRUE)
+  expect_true("polity_code" %in% names(sum_pol))
+  expect_false("area_code" %in% names(sum_pol))
+  expect_null(attr(sum_pol, ".internal.selfref"))
+  expect_identical(sum_pol$item_cbs_code, c(2511L, NA_integer_))
+  expect_equal(sum_pol$intake, c(33, 5))
+})
+
+test_that("legacy geo_key_col helpers are retired and outputs strip selfref", {
+  ns <- asNamespace("whep")
+  retired <- c(
+    ".cells_to_polity_area",
+    ".feed_region_fallbacks",
+    ".feed_prepare_geo",
+    ".feed_cast_geo",
+    ".prepare_feed_geo",
+    ".align_feed_polity",
+    ".align_residue_kgdm_polity",
+    ".cast_geo_key",
+    ".empty_geo_vec"
+  )
+  expect_false(any(vapply(
+    retired,
+    exists,
+    logical(1),
+    envir = ns,
+    inherits = FALSE
+  )))
+
+  expect_error(
+    whep:::.feed_ensure_polity(tibble::tibble(year = 2000L, polity_code = 79L)),
+    class = "whep_invalid_polity_key"
+  )
+  expect_error(
+    whep:::.feed_ensure_polity(tibble::tibble(
+      year = 2000L,
+      polity_code = "  "
+    )),
+    class = "whep_invalid_polity_key"
+  )
+
+  prod_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~live_anim_code, ~item_prod_code, ~unit,    ~value,
+    2000L, "DEU-1990-2025", 960L,           NA_character_,   "960",           "heads",  1e5,
+    2000L, "DEU-1990-2025", 2733L,          "1049",          "1035",          "tonnes", 5000
+  )
+  cbs_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~feed,
+    2000L, "DEU-1990-2025", 2514L,          1e5
+  )
+  codes <- whep:::.build_feed_demand_codes(prod_pol, "ipcc")
+  cw <- whep:::.livestock_crosswalk()
+  tot <- whep:::.aggregate_demand_to_category(codes, cw)
+  mix <- whep:::.build_feed_mix(tot)
+  avail <- whep:::.build_feed_avail_national(cbs_pol)
+  avail_scav <- whep:::.add_scavenging_avail(avail, mix)
+  eng <- whep:::.national_redistribute(prod_pol, cbs_pol, "ipcc")
+  intake <- whep:::.reshape_redistribute_intake(eng$result, eng$code_shares)
+
+  for (tbl in list(codes, tot, mix, avail, avail_scav, intake)) {
+    expect_null(attr(tbl, ".internal.selfref"))
+  }
+})
+
+test_that(".apply_residue_kgdm_fast preserves many-to-one, NA, and gap guards", {
+  df <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~feed, ~product_kgdm_kgfm,
+    2010L, "ESP-1800-2025", 2105L,          100,   0.9,
+    2010L, "ESP-1800-2025", 2106L,          200,   0.9,
+    2010L, "ESP-1800-2025", 2514L,          300,   0.86,
+    2010L, NA_character_,   2105L,           50,   0.9
+  )
+  kgdm <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~residue_kgdm_kgfm,
+    2010L, "ESP-1800-2025", 2105L,          0.77,
+    2010L, NA_character_,   2105L,          0.11
+  )
+  expect_warning(
+    out <- whep:::.apply_residue_kgdm_fast(df, kgdm, mass_col = "feed"),
+    "2 residue feed rows"
+  )
+  expect_equal(out$product_kgdm_kgfm, c(0.77, 0.9, 0.86, 0.9))
+
+  dup_kgdm <- dplyr::bind_rows(kgdm[1L, ], kgdm[1L, ])
+  expect_error(
+    whep:::.apply_residue_kgdm_fast(df, dup_kgdm),
+    class = "dplyr_error_join_relationship_many_to_one"
+  )
+})
+
+test_that(".grass_to_cells resolves yearless area_code cell_polity by grass year (#1811)", {
+  # Exact column contract of build_cell_polity(area_key = "polity_area", year = ):
+  # area_code + polity_frac + cell_area_frac, with no polity_code and no year.
+  grass <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~grass_avail_dm_t,
+    10.25, 50.25, 2010L, 1000,
+    10.75, 50.25, 2010L, 500
+  )
+  cp_area <- tibble::tribble(
+    ~lon,  ~lat,  ~area_code, ~polity_frac, ~cell_area_ha, ~cell_area_frac,
+    10.25, 50.25, 79L,        0.6,          1000,          0.6,
+    10.25, 50.25, 203L,       0.4,          1000,          0.4,
+    10.75, 50.25, 79L,        1.0,          1000,          1.0
+  )
+  out <- whep:::.grass_to_cells(grass, cp_area)
+  expect_setequal(
+    unique(out$territory),
+    c("DEU-1990-2025", "ESP-1800-2025")
+  )
+  expect_equal(
+    out$grass_avail_dm_t[out$territory == "ESP-1800-2025"],
+    400,
+    tolerance = 1e-12
+  )
+  expect_equal(sum(out$grass_avail_dm_t), 1500, tolerance = 1e-12)
+
+  # Historical union code (USSR = 228) resolves at grass year without a year col.
+  grass_1961 <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~grass_avail_dm_t,
+    30.25, 55.25, 1961L, 800
+  )
+  cp_ussr <- tibble::tribble(
+    ~lon,  ~lat,  ~area_code, ~polity_frac, ~cell_area_ha, ~cell_area_frac,
+    30.25, 55.25, 228L,       1.0,          1000,          1.0
+  )
+  out_1961 <- whep:::.grass_to_cells(grass_1961, cp_ussr)
+  expect_identical(out_1961$territory, "F228-1945-1991")
+  expect_equal(out_1961$grass_avail_dm_t, 800, tolerance = 1e-12)
+
+  # Multi-year grass resolves each year's polity epoch without cross-year fanout.
+  grass_span <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~grass_avail_dm_t,
+    10.75, 50.25, 1970L, 600,
+    10.75, 50.25, 2010L, 400
+  )
+  out_span <- whep:::.grass_to_cells(grass_span, cp_area[3L, ])
+  expect_identical(
+    out_span$territory[order(out_span$year)],
+    c("DEU-1949-1990", "DEU-1990-2025")
+  )
+  expect_equal(sum(out_span$grass_avail_dm_t), 1000, tolerance = 1e-12)
+
+  # Empty grass returns typed empty tibble cleanly.
+  empty <- whep:::.grass_to_cells(grass[0L, ], cp_area)
+  expect_identical(nrow(empty), 0L)
+  expect_identical(
+    names(empty),
+    c("year", "territory", "sub_territory", "grass_avail_dm_t")
+  )
+
+  # Missing polity share on yearless area_code support is still refused.
+  expect_error(
+    whep:::.grass_to_cells(
+      grass,
+      dplyr::select(cp_area, "lon", "lat", "area_code")
+    ),
+    "polity share"
+  )
 })

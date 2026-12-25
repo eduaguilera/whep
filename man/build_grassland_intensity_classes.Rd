@@ -19,15 +19,17 @@ the base of the density ratio; it is returned only when requested.}
 read:
 \itemize{
 \item \code{stock_lu}: \code{\link[=get_primary_production]{get_primary_production()}}-shaped rows with \code{year},
-\code{area_code}, \code{item_prod_code}, \code{unit} and \code{value}. Default: that
-function from the earliest requested year (or 2010) to the last year
-of the grassland surface.
+\code{polity_code} (or legacy \code{area_code}, resolved at Boundary 1),
+\code{item_prod_code}, \code{unit} and \code{value}. Default: that function from the
+earliest requested year (or 2010) to the last year of the grassland
+surface.
 \item \code{gridded_pasture}: \code{lon}, \code{lat}, \code{year}, \code{pasture_ha}, \code{rangeland_ha}.
 Default: the parquet at \code{WHEP_GRIDDED_PASTURE_PATH} when set, else the
 \code{spatialize-gridded-pasture} pin.
-\item \code{cell_polity}: \code{lon}, \code{lat}, \code{area_code}, \code{polity_frac}. Default: the
-support \code{cell_support} selects. An injected table replaces it and is
-stamped \code{"supplied"}.
+\item \code{cell_polity}: \code{lon}, \code{lat}, \code{polity_code} (or legacy \code{area_code},
+resolved at Boundary 1), \code{polity_frac}. Default: the support
+\code{cell_support} selects. An injected table replaces it and is stamped
+\code{"supplied"}.
 \item \code{grassland_layers}: one row per IMAGE cell with \code{cell_id}, \code{lon}, \code{lat},
 \code{a_crop_ha}, \code{a_gr_int_ha}, \code{a_gr_ext_ha}, \code{manure_int_n_kg},
 \code{manure_ext_n_kg}, \code{image_class_2010} and \code{image_region}. Default: the
@@ -89,39 +91,37 @@ doi:10.5281/zenodo.6395016) through time, one row per 0.5-degree cell and
 year. It is the class table the \code{land_use = "all"} comparison of
 \code{\link[=build_n_boundary_exceedance]{build_n_boundary_exceedance()}} consumes (issue #1285).
 
-Each cell belongs to its 2010 country: the crosswalk area code holding the
-largest share of the cell (ties to the smallest code). The national grazing
-density of a polity in a year is the livestock units of grazer species it
-reported that year per hectare of WHEP grassland (pasture plus rangeland)
-inside its territory. A cell's \code{density_ratio} is the density of the polity
-its 2010 country belonged to in the year, over the density of that country
-in 2010. Each 2010 country's intensive share of IMAGE grassland is scaled by
-the area-weighted mean ratio of its cells and clamped to \verb{[0, 1]}; cells are
-then switched by rank of 2010 manure N per hectare until the intensive area
-is nearest the target (demotion from the lowest-manure intensive cell up,
-promotion from the highest-manure extensive cell down). At 2010 the ratio
-is 1 and the classes equal the IMAGE map.
+Each cell belongs to its 2010 polity: the cell-polity support entry holding
+the largest share of the cell (ties to the smallest polity code). The
+national grazing density of a polity in a year is the livestock units of
+grazer species it reported that year per hectare of WHEP grassland (pasture
+plus rangeland) inside its territory. A cell's \code{density_ratio} is the
+density of the polity its 2010 polity belonged to in the year, over the
+density of that polity in 2010. Each 2010 polity's intensive share of IMAGE
+grassland is scaled by the area-weighted mean ratio of its cells and clamped
+to \verb{[0, 1]}; cells are then switched by rank of 2010 manure N per hectare
+until the intensive area is nearest the target (demotion from the
+lowest-manure intensive cell up, promotion from the highest-manure extensive
+cell down). At 2010 the ratio is 1 and the classes equal the IMAGE map.
 
 Livestock units are reported under the polity that existed in the year --
-the USSR, not Russia, in 1961 -- while the crosswalk knows present-day area
-codes only. Each present-day code is resolved to its reporting polity in the
-year with \code{\link[=resolve_polity_lineage]{resolve_polity_lineage()}}, against the polities the livestock
-units are actually reported under that year. A lineage answer that is a
-different interval of a polity another present-day code reports under
-itself is refused (it would book, say, Belgium on the Netherlands). A code
-still unresolved is placed on a reporting polity whose published successors
-reach it (the Baltic states and Belgium-Luxembourg), when exactly one does,
-after WHEP's own \code{polity_area_code} fold has had its chance (Sudan and South
-Sudan are reported folded into area 206 from 2012).
-Grassland of a code that resolves to no reporting polity enters no
+the USSR, not Russia, in 1961 -- while the present-day cell support carries
+present-day polities. Each present-day polity is resolved to its reporting
+polity in the year by walking \code{predecessor} and aggregate edges of
+\link{polities} against the polities the livestock units are actually reported
+under that year. A lineage answer that is a different interval of a polity
+another present-day polity reports under itself is refused (it would book,
+say, Belgium on the Netherlands). A polity still unresolved is placed on a
+reporting polity whose published successors reach it (the Baltic states and
+Belgium-Luxembourg), when exactly one does.
+Grassland of a polity that resolves to no reporting polity enters no
 denominator, and its cells keep their IMAGE class.
 
 A country's density is its own reporting polity's density in the years it
 reports on its own (\code{density_basis = "own"}), and the shared bucket's
-density in the years it is reported folded into one after a split
-(\code{"bucket"}, Sudan and South Sudan in area 206 from 2012). For the years
-before it reported on its own, the country keeps its own level and borrows
-only the trend of the polity its cells reported under
+density if a caller supplies a folded bucket lineage (\code{"bucket"}). For the
+years before it reported on its own, the country keeps its own level and
+borrows only the trend of the polity its cells reported under
 (\code{"chained_predecessor_trend"}): with \code{t0} the first later year the country
 has a positive density and \code{t0_pred} the last year up to \code{t0 - 1} the
 predecessor has one, \code{D_k(t) = D_k(t0) * D_pred(t) / D_pred(t0_pred)}.

@@ -33,19 +33,24 @@ whose file names set the available snapshot years. Defaults to
 \code{Sys.getenv("WHEP_HYDE_DIR")}. Ignored when \code{data$hyde} is supplied.}
 
 \item{data}{Named list of inputs: \code{cell_polity} (required; \code{lon}, \code{lat},
-\code{area_code}, optional \code{polity_frac}, as \code{\link[=build_cell_polity]{build_cell_polity()}} emits it,
-with the numeric WHEP area code), \code{wpp} (optional; \code{year}, \code{area_code},
-\code{population}, bypassing \code{\link[=read_wpp_population]{read_wpp_population()}}) and \code{hyde} (optional;
-\code{lon}, \code{lat}, \code{year}, \code{popc} on the 0.5-degree grid, bypassing the HYDE
-archives; its years are the snapshot years).}
+\code{polity_code} or legacy \code{area_code}, optional \code{polity_frac}), \code{wpp}
+(optional; \code{year}, \code{polity_code} or legacy \code{area_code}, \code{population},
+bypassing \code{\link[=read_wpp_population]{read_wpp_population()}}), \code{hyde} (optional; \code{lon}, \code{lat},
+\code{year}, \code{popc} on the 0.5-degree grid, bypassing the HYDE archives; its
+years are the snapshot years) and \code{modern_cell_polity} (optional; modern
+polycell support -- either flat \code{lon}, \code{lat}, \code{polity_code}/\code{area_code},
+optional \code{polity_frac}, or an interval \code{\link[=read_polycell_support]{read_polycell_support()}} table --
+used to place present-day WPP successors inside their own cells before
+relabelling onto historical unions in \code{cell_polity}).}
 
 \item{example}{If \code{TRUE}, return a small fixture instead of reading data.
 Defaults to \code{FALSE}.}
 }
 \value{
-A tibble with \code{lon}, \code{lat}, \code{area_code}, \code{year} and \code{population}
-(persons), one row per populated polycell-year, plus the polity columns
-below, and the \code{coverage} attribute described in Details.
+A tibble with \code{lon}, \code{lat}, \code{polity_code} (or \code{area_code} for legacy
+callers), \code{year} and \code{population} (persons), one row per populated
+polycell-year, plus the polity columns below, and the \code{coverage} attribute
+described in Details.
 }
 \description{
 Downscales UN World Population Prospects 2024 country totals
@@ -63,9 +68,18 @@ This is the population \code{\link[=build_human_n]{build_human_n()}} reads under
 total population, so the level and the rate share one basis.
 }
 \details{
-WPP is keyed on the \code{polity_area_code} bucket, so shares are taken within
-each bucket (the one \code{build_cell_polity(area_key = "polity_area")} assigns)
-and the output keeps the grid \code{area_code} of \code{data$cell_polity}. A bucket
+Shares and WPP totals are matched natively on \verb{(polity_code, year)}. Legacy
+callers passing \code{area_code}-keyed inputs are resolved once at Boundary 1 via
+\code{.ensure_polity_key()} and retain their \code{area_code} column on exit. When a
+year-aware \code{cell_polity} carries a historical union (such as the USSR,
+Czechoslovakia, Yugoslavia, or Belgium-Luxembourg) while UN WPP reports its
+present-day successor countries separately, each unmatched WPP polity whose
+lineage resolves to an active container in \code{cell_polity} is first downscaled
+over its own present-day territory cells (from \code{data$modern_cell_polity} or
+\code{\link[=read_polycell_support]{read_polycell_support()}}, falling back to union-level HYDE shares when no
+modern support is available) and then relabelled onto the target year's
+\code{cell_polity} code. This conserves every successor's WPP total inside its own
+territory while keeping the output keyed strictly on \code{cell_polity}. A polity
 with a WPP total but no HYDE population, and one with HYDE population but no
 WPP total, are each reported in a warning and in the \code{coverage} attribute
 rather than dropped silently.
@@ -74,7 +88,7 @@ The \code{coverage} attribute is a list recording what the numbers are:
 \code{population_basis} (\code{"total"}), \code{level_source}, \code{pattern_variable}
 (\code{"popc"}), the \code{exact}, \code{interpolated} and \code{held} years with \code{held_at},
 the snapshots used, the per-year \code{plan}, and the \code{unplaced},
-\code{unmatched_hyde} and \code{share_gaps} tables.
+\code{unmatched_hyde}, \code{share_gaps} and \code{lineage_placed} tables.
 }
 \section{Polity columns}{
 

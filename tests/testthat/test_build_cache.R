@@ -124,10 +124,10 @@ test_that(".cached_cbs_built keeps the two trade_recovery builds apart", {
     .cached_primary_prod = function(years) tibble::tibble(year = 2010),
     build_commodity_balances = function(
       primary_all,
-      trade_recovery = "none"
+      options = cbs_options()
     ) {
-      seen <<- c(seen, trade_recovery)
-      tibble::tibble(year = 2010L, trade_recovery = trade_recovery)
+      seen <<- c(seen, options$trade_recovery)
+      tibble::tibble(year = 2010L, trade_recovery = options$trade_recovery)
     },
     .package = "whep"
   )
@@ -169,7 +169,7 @@ local_fake_cbs_chain <- function(envir = parent.frame()) {
       primary_all,
       start_year = 1850,
       end_year = 2023,
-      trade_recovery = "none"
+      options = cbs_options()
     ) {
       seen$windows <- c(seen$windows, list(c(start_year, end_year)))
       .fake_anchored_cbs(start_year, end_year)
@@ -228,4 +228,115 @@ test_that("a scoped CBS reads the full-range primary production", {
   # The CBS reads production across every year it fills over, so a scoped
   # request must hand it the full-range production, not the window's.
   expect_equal(asked, list(NULL))
+})
+
+test_that("a scoped primary_prod request reuses a cached full-range build", {
+  local_isolated_build_cache()
+  calls <- list()
+  testthat::local_mocked_bindings(
+    .build_primary_prod_years = function(years) {
+      calls <<- c(calls, list(years))
+      tibble::tibble(year = c(2010L, 2014L, 2015L), value = c(1, 2, 3))
+    },
+    .package = "whep"
+  )
+
+  full <- suppressMessages(whep:::.cached_primary_prod(NULL))
+  scoped <- suppressMessages(whep::get_primary_production(years = 2014:2015))
+
+  # Full build ran once; the scoped request reused it without rebuilding.
+  expect_equal(calls, list(NULL))
+  expect_equal(nrow(full), 3L)
+  expect_equal(scoped$year, c(2014L, 2015L))
+
+  # An out-of-range request must not silently truncate against the cached span.
+  out_of_range <- suppressMessages(
+    whep::get_primary_production(years = 2024:2025)
+  )
+  expect_equal(length(calls), 2L)
+  expect_equal(calls[[2L]], 2024:2025)
+  expect_equal(nrow(out_of_range), 0L)
+})
+
+test_that(".cbs_cache_method preserves default slots and separates non-default cbs_options", {
+  # Default options keep exact legacy slot names.
+  expect_identical(
+    whep:::.cbs_cache_method("byproduct_residual", whep::cbs_options()),
+    whep:::.cbs_cache_method("byproduct_residual")
+  )
+  expect_null(
+    whep:::.cbs_cache_method(
+      "none",
+      whep::cbs_options(trade_recovery = "none")
+    )
+  )
+
+  # Any non-default methodology option gets its own deterministic cache slot.
+  sb_key <- whep:::.cache_key(
+    "cbs_built",
+    NULL,
+    whep:::.cbs_cache_method(
+      "byproduct_residual",
+      whep::cbs_options(method_balance = "stone_byron_discrepancy")
+    )
+  )
+  def_key <- whep:::.cache_key(
+    "cbs_built",
+    NULL,
+    whep:::.cbs_cache_method("byproduct_residual")
+  )
+  exact_key <- whep:::.cache_key(
+    "cbs_built",
+    NULL,
+    whep:::.cbs_cache_method(
+      "byproduct_residual",
+      whep::cbs_options(method_balance = "stone_byron_exact")
+    )
+  )
+  ssm_key <- whep:::.cache_key(
+    "cbs_built",
+    NULL,
+    whep:::.cbs_cache_method(
+      "byproduct_residual",
+      whep::cbs_options(
+        backcast_method = "ssm_proxy",
+        combine_mode = "precision",
+        reconcile_mirror = TRUE,
+        include_uncertainty = TRUE
+      )
+    )
+  )
+  expect_false(identical(sb_key, def_key))
+  expect_false(identical(sb_key, exact_key))
+  expect_false(identical(sb_key, ssm_key))
+})
+
+test_that(".cached_cbs_built isolates non-default cbs_options into separate cache slots", {
+  local_isolated_build_cache()
+
+  seen <- character()
+  local_mocked_bindings(
+    .cached_primary_prod = function(years) tibble::tibble(year = 2010L),
+    build_commodity_balances = function(primary_all, options = cbs_options()) {
+      seen <<- c(seen, options$method_balance)
+      tibble::tibble(year = 2010L, method_balance = options$method_balance)
+    },
+    .package = "whep"
+  )
+
+  leg <- suppressMessages(whep:::.cached_cbs_built(2010L))
+  sb <- suppressMessages(whep:::.cached_cbs_built(
+    2010L,
+    options = whep::cbs_options(method_balance = "stone_byron_discrepancy")
+  ))
+  leg_again <- suppressMessages(whep:::.cached_cbs_built(
+    2010L,
+    options = whep::cbs_options()
+  ))
+
+  # Default with explicit cbs_options() hits the same slot as NULL options.
+  expect_equal(seen, c("legacy", "stone_byron_discrepancy"))
+  expect_equal(leg$method_balance, "legacy")
+  expect_equal(sb$method_balance, "stone_byron_discrepancy")
+  expect_equal(leg_again$method_balance, "legacy")
 })

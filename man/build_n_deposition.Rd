@@ -10,6 +10,7 @@ build_n_deposition(
   split = c("auto", "polity_area_ha", "polity_frac"),
   categories = c("auto", "land_water_ice", "none"),
   polity_validity = c("keep", "flag", "drop"),
+  beyond_horizon = c("error", "hold_last"),
   example = FALSE
 )
 }
@@ -52,6 +53,12 @@ codes involved. \code{"flag"} keeps them and adds the per-row logical
 See \code{\link[=polity_coverage_gaps]{polity_coverage_gaps()}}, which reports the same rows for an
 already-built table.}
 
+\item{beyond_horizon}{Policy when \code{years} requests calendar years past the
+last year present in the deposition inputs (\code{2020} for HaNi): \code{"error"}
+(default) aborts with a \code{whep_deposition_horizon} error; \code{"hold_last"}
+reuses the last available year's field with a warning and stamps held rows
+with \code{"_held"} (e.g. \code{"hani_ssp585_held"} for post-2020 HaNi).}
+
 \item{example}{If \code{TRUE}, return a small fixture instead of reading data.
 Defaults to \code{FALSE}.}
 }
@@ -60,7 +67,9 @@ A tibble with \code{lon}, \code{lat}, \code{area_code}, \code{year}, \code{area_
 \code{deposition_kgn_ha}, \code{deposition_n_t}, \code{method_deposition},
 \code{method_polity_split} and \code{method_area_split}, plus the polity columns
 below, plus \code{reporting_polity_out_of_span} when
-\code{polity_validity = "flag"}.
+\code{polity_validity = "flag"}. Any years held under
+\code{beyond_horizon = "hold_last"} are also recorded on
+\code{attr(result, "held_years")}.
 
 \code{area_category} is \code{"land"}, \code{"inland_water"} or \code{"ice"} under
 \code{"land_water_ice"}, and \code{"territory"} under \code{"none"}. Summing
@@ -75,12 +84,13 @@ Only \code{deposition_n_t} is a mass.
 
 \code{method_deposition} names the product the cell's deposition came from,
 \strong{per cell}, and it is read off the supplied field rather than
-asserted: \code{\link[=read_n_deposition]{read_n_deposition()}} tags its own rows \code{"hani"}, a field
-injected through \code{data} keeps whatever tag it carries, and an injected
-field carrying no tag is recorded as \code{"supplied"}. A corrected or
-substituted deposition field is therefore visible in the output instead
-of inheriting HaNi's name (#1097): \code{\link[=correct_n_deposition]{correct_n_deposition()}} stamps the
-rows it rescales \code{"hani_emep_trend"}.
+asserted: \code{\link[=read_n_deposition]{read_n_deposition()}} tags historical \code{1850-2014} rows \code{"hani"},
+SSP5-8.5 \code{2015-2020} rows \code{"hani_ssp585"}, and held post-2020 rows
+\code{"hani_ssp585_held"}; a field injected through \code{data} keeps whatever tag
+it carries, and an injected field carrying no tag is recorded as
+\code{"supplied"}. A corrected or substituted deposition field is therefore
+visible in the output instead of inheriting HaNi's name (#1097):
+\code{\link[=correct_n_deposition]{correct_n_deposition()}} stamps the rows it rescales \code{"hani_emep_trend"}.
 
 Rows are keyed on \code{area_code}. \code{build_polycell_support()} keys on
 \code{polity_code} and does not derive the reporting vocabulary (DA-23), and

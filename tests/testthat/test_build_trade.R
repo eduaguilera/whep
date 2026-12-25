@@ -22,16 +22,13 @@ testthat::test_that("build_detailed_trade works with raw_trade input", {
     result,
     c(
       "year",
-      "area_code",
-      "polity_area_code",
+      "polity_code",
       "reporting_polity_code",
       "reporting_polity_name",
       "reporting_polity_has_geometry",
-      "area_code_partner",
       "partner_polity_code",
       "partner_polity_name",
       "partner_polity_has_geometry",
-      "partner_polity_area_code",
       "element",
       "item_cbs",
       "item_cbs_code",
@@ -47,12 +44,16 @@ testthat::test_that("build_detailed_trade works with raw_trade input", {
   # Wheat (trade code 15) maps to CBS code 2511
   testthat::expect_true(all(result$item_cbs_code == 2511))
 
-  # AFG (code 2) and ARG (code 9) both map to themselves as polities
-  testthat::expect_true(all(result$area_code %in% c(2, 9)))
-  testthat::expect_true(all(result$area_code_partner %in% c(2, 9)))
+  # AFG (code 2) and ARG (code 9) both map to their native polities
+  testthat::expect_true(all(
+    result$polity_code %in% c("AFG-1919-2025", "ARG-1902-2025")
+  ))
+  testthat::expect_true(all(
+    result$partner_polity_code %in% c("AFG-1919-2025", "ARG-1902-2025")
+  ))
 
   # No self-trade
-  testthat::expect_true(all(result$area_code != result$area_code_partner))
+  testthat::expect_true(all(result$polity_code != result$partner_polity_code))
 
   # Country shares sum to 1 within each group (only one partner each)
   testthat::expect_true(all(result$country_share == 1))
@@ -86,9 +87,9 @@ testthat::test_that("build_detailed_trade computes correct shares", {
 
   imports <- result |>
     dplyr::filter(element == "import", year == 2020) |>
-    dplyr::arrange(area_code_partner)
+    dplyr::arrange(partner_polity_code)
 
-  # AGO (code 7) -> polity area_code 7, ARG (code 9) -> polity area_code 9
+  # AGO-1975-2025 sorts before ARG-1902-2025
   testthat::expect_equal(imports$value, c(700, 300))
   testthat::expect_equal(imports$country_share, c(0.7, 0.3))
 })
@@ -107,7 +108,7 @@ testthat::test_that("self-trade rows are removed", {
   result <- build_detailed_trade(raw_trade = raw)
 
   testthat::expect_equal(nrow(result), 1)
-  testthat::expect_true(all(result$area_code != result$area_code_partner))
+  testthat::expect_true(all(result$polity_code != result$partner_polity_code))
 })
 
 testthat::test_that("multiple trade items mapping to same CBS item are summed", {
@@ -193,7 +194,7 @@ testthat::test_that("unmapped reporter codes warn and are dropped", {
   )
 
   testthat::expect_equal(nrow(result), 1)
-  testthat::expect_equal(result$area_code, 2)
+  testthat::expect_equal(result$polity_code, "AFG-1919-2025")
 })
 
 testthat::test_that("unmapped partner codes warn and are dropped", {
@@ -213,7 +214,7 @@ testthat::test_that("unmapped partner codes warn and are dropped", {
   )
 
   testthat::expect_equal(nrow(result), 1)
-  testthat::expect_equal(result$area_code_partner, 9)
+  testthat::expect_equal(result$partner_polity_code, "ARG-1902-2025")
 })
 
 testthat::test_that("non-quantity units are excluded", {
@@ -268,9 +269,7 @@ testthat::test_that("short element names Import/Export are standardised", {
   testthat::expect_setequal(result$element, c("import", "export"))
 })
 
-testthat::test_that("polity-level aggregation sums sub-national codes", {
-  # FAO codes 238 (Ethiopia) and 62 (Ethiopia PDR) both map to
-  # polity ETH with area_code 238
+testthat::test_that("unfolded areas keep distinct reporting codes in trade", {
   raw <- data.table::data.table(
     `Reporter Country Code` = c(238L, 62L),
     `Partner Country Code` = c(9L, 9L),
@@ -283,17 +282,18 @@ testthat::test_that("polity-level aggregation sums sub-national codes", {
 
   result <- build_detailed_trade(raw_trade = raw)
 
-  testthat::expect_equal(nrow(result), 1)
-  testthat::expect_equal(result$area_code, 238)
-  testthat::expect_equal(result$value, 150)
+  testthat::expect_equal(nrow(result), 2L)
+  testthat::expect_setequal(
+    result$polity_code,
+    c("ETH-1952-1993", "ETH-1993-2025")
+  )
+  testthat::expect_equal(sum(result$value), 150)
 })
 
 testthat::test_that("polity self-trade is removed after aggregation", {
-  # FAO codes 238 and 62 both map to polity ETH (area_code 238).
-  # A trade flow from 238 -> 62 becomes 238 -> 238 at polity level.
   raw <- data.table::data.table(
     `Reporter Country Code` = c(238L),
-    `Partner Country Code` = c(62L),
+    `Partner Country Code` = c(238L),
     `Item Code` = c(15L),
     Element = c("Import Quantity"),
     Year = c(2020L),
@@ -306,16 +306,7 @@ testthat::test_that("polity self-trade is removed after aggregation", {
   testthat::expect_equal(nrow(result), 0)
 })
 
-testthat::test_that("intra-aggregate distinct-origin trade survives collapse", {
-  # Scoped to the explicit fold. WHEP now models the reporting members of
-  # bucket 999 in their own right (#459), so there is no Rest-of-World fold
-  # by default; what this pins is the fold behaviour itself, which still has
-  # to work for anyone reproducing a published-before number.
-  withr::local_options(whep.unfold_rest_of_world = "none")
-  # American Samoa (5) and Andorra (6) both collapse to the Rest of World
-  # aggregate polity (999). A real flow 5 -> 6 becomes 999 -> 999, which the
-  # naive polity-level self-trade filter would delete. It must survive: these
-  # are two different countries, not genuine self-trade (deepens #152).
+testthat::test_that("former RoW member bilateral trade stays on own codes", {
   raw <- data.table::data.table(
     `Reporter Country Code` = c(5L),
     `Partner Country Code` = c(6L),
@@ -328,9 +319,9 @@ testthat::test_that("intra-aggregate distinct-origin trade survives collapse", {
 
   result <- build_detailed_trade(raw_trade = raw)
 
-  testthat::expect_equal(nrow(result), 1)
-  testthat::expect_equal(result$area_code, 999)
-  testthat::expect_equal(result$area_code_partner, 999)
+  testthat::expect_equal(nrow(result), 1L)
+  testthat::expect_equal(result$polity_code, "ASM-1900-2025")
+  testthat::expect_equal(result$partner_polity_code, "AND-1800-2025")
   testthat::expect_equal(result$value, 100)
 })
 
@@ -447,7 +438,7 @@ testthat::test_that("extend_time fills country shares with CBS years", {
   # Shares should be preserved (0.6 and 0.4) in extended year
   extended <- result |>
     dplyr::filter(year == 2020) |>
-    dplyr::arrange(area_code_partner)
+    dplyr::arrange(partner_polity_code)
 
   testthat::expect_equal(extended$country_share, c(0.4, 0.6))
 })
@@ -478,8 +469,8 @@ testthat::test_that("extend_time min_share drops small partners", {
     extend_time = TRUE
   )
 
-  # Only AGO (area_code 7) should survive, ARG (area_code 9) is too small
-  testthat::expect_true(all(result$area_code_partner == 7))
+  # Only AGO should survive, ARG is too small
+  testthat::expect_true(all(result$partner_polity_code == "AGO-1975-2025"))
 })
 
 testthat::test_that("extend_time interpolates shares between known years", {
@@ -510,7 +501,7 @@ testthat::test_that("extend_time interpolates shares between known years", {
   # 2019 shares should be interpolated: midpoint of (0.4, 0.6) and (0.6, 0.4)
   mid <- result |>
     dplyr::filter(year == 2019) |>
-    dplyr::arrange(area_code_partner)
+    dplyr::arrange(partner_polity_code)
 
   testthat::expect_equal(mid$country_share, c(0.5, 0.5), tolerance = 1e-6)
 })
@@ -572,7 +563,13 @@ testthat::test_that("extend_time produces no duplicate year+group rows", {
 
   # No duplicate rows per year+group
   dupes <- result |>
-    dplyr::count(year, area_code, area_code_partner, element, item_cbs_code) |>
+    dplyr::count(
+      year,
+      polity_code,
+      partner_polity_code,
+      element,
+      item_cbs_code
+    ) |>
     dplyr::filter(n > 1)
   testthat::expect_equal(nrow(dupes), 0)
 
@@ -600,7 +597,7 @@ testthat::test_that("extend_time errors on invalid CBS format", {
 
 # CBS coverage granularity (#232) ----------------------------------------------
 
-testthat::test_that(".extract_cbs_years_for_dtm returns reported years", {
+testthat::test_that(".cbs_flow_cells returns reported years", {
   wide <- tibble::tribble(
     ~year, ~area_code, ~item_cbs_code, ~import, ~export,
     2019L, 2, 2511, 1000, NA,
@@ -610,7 +607,7 @@ testthat::test_that(".extract_cbs_years_for_dtm returns reported years", {
 
   # 2021 reports neither flow, so it is not a CBS trade year.
   testthat::expect_equal(
-    whep:::.extract_cbs_years_for_dtm(wide),
+    sort(unique(whep:::.cbs_flow_cells(wide)$year)),
     c(2019L, 2020L)
   )
 
@@ -622,12 +619,12 @@ testthat::test_that(".extract_cbs_years_for_dtm returns reported years", {
 
   # Only import/export rows count, so 2020 (production only) drops out.
   testthat::expect_equal(
-    whep:::.extract_cbs_years_for_dtm(long),
+    sort(unique(whep:::.cbs_flow_cells(long)$year)),
     2019L
   )
 })
 
-testthat::test_that(".extract_cbs_years_for_dtm tolerates one flow only", {
+testthat::test_that(".cbs_flow_cells tolerates one flow only", {
   import_only <- tibble::tribble(
     ~year, ~area_code, ~item_cbs_code, ~import,
     1961L, 2, 2511, 1,
@@ -635,7 +632,7 @@ testthat::test_that(".extract_cbs_years_for_dtm tolerates one flow only", {
   )
 
   testthat::expect_equal(
-    whep:::.extract_cbs_years_for_dtm(import_only),
+    sort(unique(whep:::.cbs_flow_cells(import_only)$year)),
     1961L
   )
 })
@@ -672,16 +669,16 @@ testthat::test_that("extend_time scopes shares to CBS-reported cells", {
 
   # Reporter 7 has no CBS import in 2020, so no 2020 share is invented.
   testthat::expect_equal(
-    nrow(dplyr::filter(result, year == 2020, area_code == 7)),
+    nrow(dplyr::filter(result, year == 2020, polity_code == "AGO-1975-2025")),
     0L
   )
   # Reporter 2 is reported in 2020 and is still extended into it.
-  covered <- dplyr::filter(result, year == 2020, area_code == 2)
+  covered <- dplyr::filter(result, year == 2020, polity_code == "AFG-1919-2025")
   testthat::expect_equal(covered$country_share, 1)
   # Observed 2019 rows are kept for both reporters.
   testthat::expect_setequal(
-    dplyr::filter(result, year == 2019)$area_code,
-    c(2, 7)
+    dplyr::filter(result, year == 2019)$polity_code,
+    c("AFG-1919-2025", "AGO-1975-2025")
   )
   testthat::expect_equal(unique(result$method_time_coverage), "cbs_cells")
 })
@@ -696,7 +693,11 @@ testthat::test_that("extend_time 'cbs_years' keeps the uniform extension", {
     method_time_coverage = "cbs_years"
   )
 
-  uncovered <- dplyr::filter(result, year == 2020, area_code == 7)
+  uncovered <- dplyr::filter(
+    result,
+    year == 2020,
+    polity_code == "AGO-1975-2025"
+  )
   testthat::expect_equal(nrow(uncovered), 1L)
   testthat::expect_equal(uncovered$country_share, 1)
   testthat::expect_equal(unique(result$method_time_coverage), "cbs_years")
@@ -714,7 +715,7 @@ testthat::test_that("the two coverage methods agree on every kept share", {
     extend_time = TRUE,
     method_time_coverage = "cbs_years"
   )
-  keys <- c("year", "area_code", "area_code_partner", "element")
+  keys <- c("year", "polity_code", "partner_polity_code", "element")
 
   both <- dplyr::inner_join(cells, years, by = keys, suffix = c("_c", "_y"))
   # Scoping only removes rows; it never changes a surviving share.
@@ -790,7 +791,7 @@ testthat::test_that("an observed trade row is kept outside CBS coverage", {
     extend_time = TRUE
   )
 
-  kept <- dplyr::filter(result, area_code == 7)
+  kept <- dplyr::filter(result, polity_code == "AGO-1975-2025")
   testthat::expect_equal(kept$year, 2019L)
 })
 
@@ -810,12 +811,12 @@ testthat::test_that("coverage is read from long-format CBS too", {
   )
 
   testthat::expect_equal(
-    dplyr::filter(result, year == 2020)$area_code,
-    2
+    dplyr::filter(result, year == 2020)$polity_code,
+    "AFG-1919-2025"
   )
 })
 
-testthat::test_that(".extract_cbs_cells_for_dtm returns reported cells", {
+testthat::test_that(".covered_cbs_cells returns reported cells", {
   wide <- tibble::tribble(
     ~year, ~area_code, ~item_cbs_code, ~import, ~export,
     2019L, 2, 2511, 1000, NA,
@@ -823,31 +824,36 @@ testthat::test_that(".extract_cbs_cells_for_dtm returns reported cells", {
     2021L, 2, 2511, NA, NA
   )
 
-  cells <- whep:::.extract_cbs_cells_for_dtm(wide)
+  cells <- whep:::.covered_cbs_cells(whep:::.cbs_flow_cells(wide))
 
   testthat::expect_equal(
     dplyr::arrange(tibble::as_tibble(data.table::setDF(cells)), year),
     tibble::tribble(
-      ~year, ~area_code, ~item_cbs_code, ~element,
-      2019L, 2L, 2511L, "import",
-      2020L, 2L, 2511L, "export"
+      ~year, ~polity_code,    ~item_cbs_code, ~element,
+      2019L, "AFG-1919-2025", 2511L,          "import",
+      2020L, "AFG-1919-2025", 2511L,          "export"
     )
   )
 })
 
-testthat::test_that("CBS coverage is keyed on the polity bucket", {
-  # The trade side is aggregated onto polity_area_code, so a CBS row whose
-  # provenance area_code folds into another bucket (Sudan 276 into 206) must
-  # cover that bucket, not its own provenance code.
-  cbs <- tibble::tribble(
+testthat::test_that("CBS coverage resolves onto native polity_code", {
+  # Legacy CBS carrying polity_area_code resolves that bucket onto polity_code.
+  cbs_pac <- tibble::tribble(
     ~year, ~area_code, ~polity_area_code, ~item_cbs_code, ~import, ~export,
-    2020L, 276L, 206L, 2511, 1000, 0
+    2020L, 276L,       206L,              2511L,          1000,    0
   )
+  cells_pac <- whep:::.covered_cbs_cells(whep:::.cbs_flow_cells(cbs_pac))
+  testthat::expect_equal(cells_pac$polity_code, "SUD-1956-2011")
+  testthat::expect_equal(cells_pac$element, "import")
 
-  cells <- whep:::.extract_cbs_cells_for_dtm(cbs)
-
-  testthat::expect_equal(cells$area_code, 206L)
-  testthat::expect_equal(cells$element, "import")
+  # Native polity_code / reporting_polity_code is used directly without area_code.
+  cbs_pol <- tibble::tribble(
+    ~year, ~reporting_polity_code, ~item_cbs_code, ~import, ~export,
+    2020L, "SDN-2011-2025",        2511L,          1000,    0
+  )
+  cells_pol <- whep:::.covered_cbs_cells(whep:::.cbs_flow_cells(cbs_pol))
+  testthat::expect_equal(cells_pol$polity_code, "SDN-2011-2025")
+  testthat::expect_equal(cells_pol$element, "import")
 })
 
 testthat::test_that("build_detailed_trade rejects an unknown coverage method", {
@@ -872,16 +878,13 @@ testthat::test_that("build_detailed_trade example returns expected structure", {
     result,
     c(
       "year",
-      "area_code",
-      "polity_area_code",
+      "polity_code",
       "reporting_polity_code",
       "reporting_polity_name",
       "reporting_polity_has_geometry",
-      "area_code_partner",
       "partner_polity_code",
       "partner_polity_name",
       "partner_polity_has_geometry",
-      "partner_polity_area_code",
       "element",
       "item_cbs",
       "item_cbs_code",
@@ -908,7 +911,7 @@ testthat::test_that("build_detailed_trade example has valid content", {
     result$country_share > 0 & result$country_share <= 1
   ))
   testthat::expect_true(all(
-    result$area_code != result$area_code_partner
+    result$polity_code != result$partner_polity_code
   ))
 })
 
@@ -1177,4 +1180,1026 @@ testthat::test_that("build_detailed_trade rejects an unknown head method", {
     ),
     class = "rlang_error"
   )
+})
+
+# Edge-case and non-mutation regression tests ----------------------------------
+
+testthat::test_that("build_detailed_trade does not mutate caller raw_trade", {
+  raw <- .fake_bilateral_trade()
+  orig_names <- names(raw)
+  orig_elements <- raw$Element
+
+  build_detailed_trade(raw_trade = raw)
+
+  testthat::expect_identical(names(raw), orig_names)
+  testthat::expect_identical(raw$Element, orig_elements)
+})
+
+testthat::test_that("element standardisation handles custom, NA, empty values", {
+  testthat::expect_identical(
+    whep:::.standardise_trade_element(character(0)),
+    character(0)
+  )
+  testthat::expect_identical(
+    whep:::.standardise_trade_element(
+      c(
+        "Import Quantity",
+        "Import",
+        "Export Quantity",
+        "Export",
+        "Re-Export",
+        "RE-EXPORT",
+        NA_character_
+      )
+    ),
+    c(
+      "import",
+      "import",
+      "export",
+      "export",
+      "re-export",
+      "re-export",
+      NA_character_
+    )
+  )
+})
+
+testthat::test_that("self-trade with unhandled unit and NA codes are dropped", {
+  raw <- data.table::data.table(
+    `Reporter Country Code` = c(2L, 2L, NA_integer_, 2L),
+    `Partner Country Code` = c(2L, 9L, 9L, NA_integer_),
+    `Item Code` = c(1181L, 15L, 15L, 15L),
+    Element = rep("Import Quantity", 4),
+    Year = rep(2020L, 4),
+    Unit = c("No", "tonnes", "tonnes", "tonnes"),
+    Value = c(5, 100, 200, 300)
+  )
+
+  # Self-trade row carries unit "No" but is dropped before unit validation.
+  result <- testthat::expect_no_warning(build_detailed_trade(raw_trade = raw))
+
+  testthat::expect_equal(nrow(result), 1L)
+  testthat::expect_equal(result$polity_code, "AFG-1919-2025")
+  testthat::expect_equal(result$partner_polity_code, "ARG-1902-2025")
+  testthat::expect_equal(result$value, 100)
+})
+
+testthat::test_that("unused FAOSTAT columns alongside Item Code are ignored", {
+  raw <- .fake_bilateral_trade()
+  raw[, `:=`(
+    `Reporter Countries` = "Country A",
+    `Partner Countries` = "Country B",
+    Item = "Wheat",
+    Flag = "A"
+  )]
+
+  res_extra <- build_detailed_trade(raw_trade = raw)
+  res_min <- build_detailed_trade(raw_trade = .fake_bilateral_trade())
+
+  testthat::expect_identical(res_extra, res_min)
+})
+
+testthat::test_that("empty raw_trade returns valid 0-row tibble schema", {
+  raw <- .fake_bilateral_trade()[0]
+  result <- testthat::expect_no_warning(build_detailed_trade(raw_trade = raw))
+
+  testthat::expect_s3_class(result, "tbl_df")
+  testthat::expect_equal(nrow(result), 0L)
+  testthat::expect_type(result$year, "integer")
+  testthat::expect_type(result$item_cbs_code, "double")
+  testthat::expect_type(result$value, "double")
+  testthat::expect_type(result$country_share, "double")
+})
+
+testthat::test_that("integer Value column yields numeric value after units", {
+  raw <- data.table::data.table(
+    `Reporter Country Code` = c(2L, 2L),
+    `Partner Country Code` = c(9L, 9L),
+    `Item Code` = c(15L, 1057L),
+    Element = c("Import Quantity", "Export Quantity"),
+    Year = c(2020L, 2020L),
+    Unit = c("tonnes", "1000 Head"),
+    Value = c(100L, 7L)
+  )
+
+  dt <- whep:::.read_and_clean_dtm(raw)
+  testthat::expect_type(dt$value, "double")
+  testthat::expect_equal(sort(dt$value), c(100, 7000))
+})
+
+# Policy 11: native (polity_code, partner_polity_code, year) parity ------------
+
+testthat::test_that("pure polity_code trade matches FAOSTAT area_code parity", {
+  raw_fao <- data.table::data.table(
+    `Reporter Country Code` = c(2L, 2L, 2L, 9L, 2L),
+    `Partner Country Code` = c(9L, 9L, 7L, 2L, 7L),
+    `Item Code` = c(15L, 16L, 15L, 15L, 15L),
+    Element = c(
+      "Import Quantity",
+      "Import Quantity",
+      "Import Quantity",
+      "Export Quantity",
+      "Import Quantity"
+    ),
+    Year = c(2019L, 2019L, 2019L, 2019L, 2020L),
+    Unit = rep("tonnes", 5L),
+    Value = c(250, 50, 700, 200, 400)
+  )
+  raw_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~partner_polity_code, ~item_code_trade, ~element,          ~unit,    ~value,
+    2019L, "AFG-1919-2025", "ARG-1902-2025",      15L,              "Import Quantity", "tonnes", 250,
+    2019L, "AFG-1919-2025", "ARG-1902-2025",      16L,              "Import Quantity", "tonnes", 50,
+    2019L, "AFG-1919-2025", "AGO-1975-2025",      15L,              "Import Quantity", "tonnes", 700,
+    2019L, "ARG-1902-2025", "AFG-1919-2025",      15L,              "Export Quantity", "tonnes", 200,
+    2020L, "AFG-1919-2025", "AGO-1975-2025",      15L,              "Import Quantity", "tonnes", 400
+  )
+
+  res_fao <- build_detailed_trade(raw_trade = raw_fao)
+  res_pol <- build_detailed_trade(raw_trade = raw_pol)
+
+  testthat::expect_false(any(
+    c(
+      "area_code",
+      "polity_area_code",
+      "area_code_partner",
+      "partner_polity_area_code"
+    ) %in%
+      names(res_pol)
+  ))
+  testthat::expect_true(all(
+    c(
+      "polity_code",
+      "reporting_polity_code",
+      "reporting_polity_name",
+      "reporting_polity_has_geometry",
+      "partner_polity_code",
+      "partner_polity_name",
+      "partner_polity_has_geometry"
+    ) %in%
+      names(res_pol)
+  ))
+
+  shared_cols <- c(
+    "year",
+    "reporting_polity_code",
+    "reporting_polity_name",
+    "reporting_polity_has_geometry",
+    "partner_polity_code",
+    "partner_polity_name",
+    "partner_polity_has_geometry",
+    "element",
+    "item_cbs",
+    "item_cbs_code",
+    "unit",
+    "value",
+    "country_share",
+    "method_unbacked_quantity",
+    "method_head_units",
+    "method_time_coverage"
+  )
+  ord_fao <- dplyr::arrange(
+    res_fao[shared_cols],
+    year,
+    reporting_polity_code,
+    partner_polity_code,
+    element,
+    item_cbs_code
+  )
+  ord_pol <- dplyr::arrange(
+    res_pol[shared_cols],
+    year,
+    reporting_polity_code,
+    partner_polity_code,
+    element,
+    item_cbs_code
+  )
+  testthat::expect_equal(ord_pol, ord_fao)
+})
+
+testthat::test_that("extend_time runs natively on polity_code with full parity", {
+  raw_fao <- data.table::data.table(
+    `Reporter Country Code` = c(2L, 2L, 2L, 2L),
+    `Partner Country Code` = c(9L, 7L, 9L, 7L),
+    `Item Code` = rep(15L, 4L),
+    Element = rep("Import Quantity", 4L),
+    Year = c(2018L, 2018L, 2020L, 2020L),
+    Unit = rep("tonnes", 4L),
+    Value = c(400, 600, 600, 400)
+  )
+  raw_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~partner_polity_code, ~item_code_trade, ~element,          ~unit,    ~value,
+    2018L, "AFG-1919-2025", "ARG-1902-2025",      15L,              "Import Quantity", "tonnes", 400,
+    2018L, "AFG-1919-2025", "AGO-1975-2025",      15L,              "Import Quantity", "tonnes", 600,
+    2020L, "AFG-1919-2025", "ARG-1902-2025",      15L,              "Import Quantity", "tonnes", 600,
+    2020L, "AFG-1919-2025", "AGO-1975-2025",      15L,              "Import Quantity", "tonnes", 400
+  )
+  cbs_area <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code, ~import, ~export,
+    2018L, 2L,         2511L,          1000,    NA_real_,
+    2019L, 2L,         2511L,          1000,    NA_real_,
+    2020L, 2L,         2511L,          1000,    NA_real_,
+    2021L, 2L,         2511L,          1100,    NA_real_
+  )
+  cbs_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~import, ~export,
+    2018L, "AFG-1919-2025", 2511L,          1000,    NA_real_,
+    2019L, "AFG-1919-2025", 2511L,          1000,    NA_real_,
+    2020L, "AFG-1919-2025", 2511L,          1000,    NA_real_,
+    2021L, "AFG-1919-2025", 2511L,          1100,    NA_real_
+  )
+
+  res_fao_area <- build_detailed_trade(
+    raw_trade = raw_fao,
+    cbs = cbs_area,
+    extend_time = TRUE
+  )
+  res_fao_pol <- build_detailed_trade(
+    raw_trade = raw_fao,
+    cbs = cbs_pol,
+    extend_time = TRUE
+  )
+  res_pol_pol <- build_detailed_trade(
+    raw_trade = raw_pol,
+    cbs = cbs_pol,
+    extend_time = TRUE
+  )
+
+  # FAOSTAT trade with polity_code CBS is identical to FAOSTAT trade with
+  # legacy area_code CBS.
+  testthat::expect_identical(res_fao_pol, res_fao_area)
+
+  # Pure polity_code trade + polity_code CBS matches numerically across all years
+  # without carrying area_code columns.
+  testthat::expect_false("area_code" %in% names(res_pol_pol))
+  testthat::expect_false("area_code_partner" %in% names(res_pol_pol))
+  cmp_cols <- c(
+    "year",
+    "reporting_polity_code",
+    "partner_polity_code",
+    "element",
+    "item_cbs_code",
+    "country_share",
+    "source_country_share"
+  )
+  testthat::expect_equal(
+    dplyr::arrange(
+      res_pol_pol[cmp_cols],
+      year,
+      reporting_polity_code,
+      partner_polity_code
+    ),
+    dplyr::arrange(
+      res_fao_area[cmp_cols],
+      year,
+      reporting_polity_code,
+      partner_polity_code
+    )
+  )
+})
+
+testthat::test_that(".aggregate_dtm_to_polities emits pure polity_code keys", {
+  dt <- whep:::.read_and_clean_dtm(.fake_bilateral_trade()) |>
+    whep:::.map_dtm_to_cbs_items()
+  agg <- whep:::.aggregate_dtm_to_polities(dt)
+
+  testthat::expect_false("area_code" %in% names(agg))
+  testthat::expect_false("area_code_p" %in% names(agg))
+  testthat::expect_false("area_code_partner" %in% names(agg))
+  testthat::expect_true(all(
+    c("polity_code", "partner_polity_code") %in% names(agg)
+  ))
+  testthat::expect_setequal(
+    agg$polity_code,
+    c("AFG-1919-2025", "ARG-1902-2025")
+  )
+
+  shares <- whep:::.compute_country_shares(agg)
+  testthat::expect_equal(shares$country_share, rep(1, nrow(shares)))
+})
+
+testthat::test_that("polity-only historical polities work without area_code", {
+  raw_hist <- tibble::tribble(
+    ~year, ~polity_code,    ~partner_polity_code, ~item_code_trade, ~element, ~unit,    ~value,
+    1900L, "FRA-1871-1919", "GBR-1800-1921",      15L,              "Export", "tonnes", 80,
+    1900L, "FRA-1871-1919", "ESP-1800-2025",      15L,              "Export", "tonnes", 20
+  )
+
+  result <- testthat::expect_no_warning(
+    build_detailed_trade(raw_trade = raw_hist)
+  )
+
+  testthat::expect_equal(nrow(result), 2L)
+  testthat::expect_false("area_code" %in% names(result))
+  testthat::expect_equal(result$polity_code, rep("FRA-1871-1919", 2L))
+  testthat::expect_false(anyNA(result$reporting_polity_name))
+  testthat::expect_false(anyNA(result$partner_polity_name))
+  testthat::expect_equal(sum(result$country_share), 1)
+})
+
+testthat::test_that("unpacked area codes and all-unmapped inputs degrade cleanly", {
+  # Area code >= 100000 exercises the unpacked fallback in
+  # .resolve_dtm_polity_codes().
+  raw_large <- data.table::data.table(
+    `Reporter Country Code` = c(444444L, 2L),
+    `Partner Country Code` = c(9L, 9L),
+    `Item Code` = c(15L, 15L),
+    Element = c("Import Quantity", "Import Quantity"),
+    Year = c(2020L, 2020L),
+    Unit = c("tonnes", "tonnes"),
+    Value = c(100, 200)
+  )
+  testthat::expect_warning(
+    res_large <- build_detailed_trade(raw_trade = raw_large),
+    "Reporter.*not mapped to a polity"
+  )
+  testthat::expect_equal(nrow(res_large), 1L)
+  testthat::expect_equal(res_large$reporting_polity_code, "AFG-1919-2025")
+  testthat::expect_equal(res_large$value, 200)
+
+  # All rows unmapped returns a typed 0-row tibble with the native 17-col schema.
+  raw_unmapped <- raw_large[1L]
+  testthat::expect_warning(
+    res_empty <- build_detailed_trade(raw_trade = raw_unmapped),
+    "Reporter.*not mapped to a polity"
+  )
+  testthat::expect_equal(nrow(res_empty), 0L)
+  testthat::expect_equal(ncol(res_empty), 17L)
+  testthat::expect_type(res_empty$polity_code, "character")
+  testthat::expect_type(res_empty$reporting_polity_code, "character")
+  testthat::expect_false("area_code" %in% names(res_empty))
+})
+
+testthat::test_that("empty polity_code input returns clean 0-row polity schema", {
+  raw_pol_empty <- tibble::tibble(
+    year = integer(0),
+    polity_code = character(0),
+    partner_polity_code = character(0),
+    item_code_trade = integer(0),
+    element = character(0),
+    unit = character(0),
+    value = numeric(0)
+  )
+
+  res <- testthat::expect_no_warning(
+    build_detailed_trade(raw_trade = raw_pol_empty)
+  )
+
+  testthat::expect_s3_class(res, "tbl_df")
+  testthat::expect_equal(nrow(res), 0L)
+  testthat::expect_false("area_code" %in% names(res))
+  testthat::expect_true(all(
+    c("polity_code", "partner_polity_code") %in% names(res)
+  ))
+  testthat::expect_type(res$polity_code, "character")
+  testthat::expect_type(res$country_share, "double")
+})
+
+testthat::test_that(".cbs_flow_cells does not mutate a caller data.table", {
+  cbs_dt <- data.table::data.table(
+    Year = 2020L,
+    Polity_Code = "AFG-1919-2025",
+    Item_CBS_Code = 2511L,
+    Import = 1000,
+    Export = 0
+  )
+  orig_names <- names(cbs_dt)
+
+  cells <- whep:::.covered_cbs_cells(whep:::.cbs_flow_cells(cbs_dt))
+
+  testthat::expect_identical(names(cbs_dt), orig_names)
+  testthat::expect_equal(cells$polity_code, "AFG-1919-2025")
+})
+
+testthat::test_that("aggregate polity self-loop survives while national self-loop drops", {
+  dt <- data.table::data.table(
+    year = c(2020L, 2020L, 2020L),
+    polity_code = c("ROW-1850-2025", "AFG-1919-2025", NA_character_),
+    partner_polity_code = c("ROW-1850-2025", "AFG-1919-2025", "ARG-1902-2025"),
+    element = rep("import", 3L),
+    item_cbs = rep("Wheat and products", 3L),
+    item_cbs_code = rep(2511, 3L),
+    unit = rep("tonnes", 3L),
+    value = c(50, 75, 100)
+  )
+
+  agg <- whep:::.aggregate_dtm_to_polities(dt)
+
+  testthat::expect_equal(nrow(agg), 1L)
+  testthat::expect_equal(agg$polity_code, "ROW-1850-2025")
+  testthat::expect_equal(agg$partner_polity_code, "ROW-1850-2025")
+  testthat::expect_equal(agg$value, 50)
+})
+
+# Policy 9: bilateral mirror reconciliation (reconcile_mirror = TRUE) ----------
+
+testthat::test_that("reconcile_mirror and extend_method validate arguments", {
+  raw <- .fake_bilateral_trade()
+
+  testthat::expect_error(
+    build_detailed_trade(raw_trade = raw, reconcile_mirror = "yes"),
+    "reconcile_mirror"
+  )
+  testthat::expect_error(
+    build_detailed_trade(raw_trade = raw, reconcile_mirror = NA),
+    "reconcile_mirror"
+  )
+  testthat::expect_error(
+    build_detailed_trade(raw_trade = raw, reconcile_closure = "soft"),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    build_detailed_trade(raw_trade = raw, extend_method = "unbounded"),
+    class = "rlang_error"
+  )
+})
+
+testthat::test_that("reconcile_mirror = FALSE preserves exact default parity", {
+  raw_no_flag <- .fake_bilateral_trade()
+  raw_with_flag <- data.table::copy(raw_no_flag)
+  raw_with_flag[, Flag := c("A", "I", "E")]
+
+  res_default <- build_detailed_trade(raw_trade = raw_no_flag)
+  res_explicit <- build_detailed_trade(
+    raw_trade = raw_with_flag,
+    reconcile_mirror = FALSE,
+    reconcile_closure = "exact",
+    extend_method = "legacy"
+  )
+
+  testthat::expect_identical(res_explicit, res_default)
+  testthat::expect_false("mirror_status" %in% names(res_default))
+  testthat::expect_false("method_trade_reconcile" %in% names(res_default))
+  testthat::expect_false("status" %in% names(res_default))
+})
+
+testthat::test_that("reconcile_mirror merges mirrors and recovers single-sided flows", {
+  # 2020: ARG -> AFG reported on both sides (export 200, import 100).
+  # 2021: ARG -> AFG reported only as AFG import (150); AGO -> AFG reported
+  #       only as AGO export (50).
+  raw_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~partner_polity_code, ~item_code_trade, ~element,          ~unit,    ~value,
+    2020L, "AFG-1919-2025", "ARG-1902-2025",      15L,              "Import Quantity", "tonnes", 100,
+    2020L, "ARG-1902-2025", "AFG-1919-2025",      15L,              "Export Quantity", "tonnes", 200,
+    2021L, "AFG-1919-2025", "ARG-1902-2025",      15L,              "Import Quantity", "tonnes", 150,
+    2021L, "AGO-1975-2025", "AFG-1919-2025",      15L,              "Export Quantity", "tonnes", 50
+  )
+
+  res <- build_detailed_trade(raw_trade = raw_pol, reconcile_mirror = TRUE)
+
+  testthat::expect_true(all(
+    c(
+      "mirror_status",
+      "mirror_conflict",
+      "reconcile_residual",
+      "method_trade_reconcile"
+    ) %in%
+      names(res)
+  ))
+  testthat::expect_true(all(
+    res$method_trade_reconcile == "ten_cate_stone_byron_soft"
+  ))
+  testthat::expect_false("area_code" %in% names(res))
+
+  # 2020 bilateral mirror merges to geometric mean sqrt(100 * 200) on both sides
+  y20 <- dplyr::filter(res, year == 2020L)
+  testthat::expect_equal(nrow(y20), 2L)
+  testthat::expect_equal(
+    y20$value,
+    rep(sqrt(100 * 200), 2L),
+    tolerance = 1e-10
+  )
+  testthat::expect_true(all(y20$mirror_status == "both"))
+  testthat::expect_true(all(y20$country_share == 1))
+
+  # 2021 single-sided flows are recovered onto both sides; AFG imports sum to
+  # 150 + 50 = 200 with shares 0.75 (ARG) and 0.25 (AGO).
+  y21 <- dplyr::filter(res, year == 2021L)
+  testthat::expect_equal(nrow(y21), 4L)
+  afg_imp <- y21 |>
+    dplyr::filter(
+      reporting_polity_code == "AFG-1919-2025",
+      element == "import"
+    ) |>
+    dplyr::arrange(partner_polity_code)
+  testthat::expect_equal(
+    afg_imp$partner_polity_code,
+    c("AGO-1975-2025", "ARG-1902-2025")
+  )
+  testthat::expect_equal(afg_imp$value, c(50, 150), tolerance = 1e-12)
+  testthat::expect_equal(
+    afg_imp$country_share,
+    c(0.25, 0.75),
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(afg_imp$mirror_status, c("export_only", "import_only"))
+
+  # World balance holds in every year
+  bal <- res |>
+    dplyr::summarise(
+      exp = sum(value[element == "export"]),
+      imp = sum(value[element == "import"]),
+      .by = year
+    )
+  testthat::expect_equal(bal$exp, bal$imp, tolerance = 1e-10)
+})
+
+testthat::test_that("reconcile_mirror propagates Flag reliability and flags conflicts", {
+  # Official export ("A", sd = 0.03) vs imputed import ("I", sd = 0.25)
+  raw_flag <- data.table::data.table(
+    `Reporter Country Code` = c(9L, 2L),
+    `Partner Country Code` = c(2L, 9L),
+    `Item Code` = c(15L, 15L),
+    Element = c("Export Quantity", "Import Quantity"),
+    Year = c(2020L, 2020L),
+    Unit = c("tonnes", "tonnes"),
+    Value = c(100, 300),
+    Flag = c("A", "I")
+  )
+
+  res <- build_detailed_trade(raw_trade = raw_flag, reconcile_mirror = TRUE)
+
+  sx <- 0.03
+  sm <- 0.25
+  wx <- 1 / sx^2
+  wm <- 1 / sm^2
+  expected_val <- exp((wx * log(100) + wm * log(300)) / (wx + wm))
+
+  testthat::expect_equal(nrow(res), 2L)
+  testthat::expect_equal(
+    res$value,
+    rep(expected_val, 2L),
+    tolerance = 1e-10
+  )
+  # Official "A" report dominates: reconciled value stays close to 100
+  testthat::expect_lt(abs(res$value[1L] - 100), 2)
+  # Large 3x disagreement triggers mirror_conflict (|z| > 3)
+  testthat::expect_true(all(res$mirror_conflict))
+
+  # Multi-item CBS aggregation combines flags via value-weighted obs_sd
+  raw_multi <- data.table::data.table(
+    `Reporter Country Code` = c(9L, 9L, 2L),
+    `Partner Country Code` = c(2L, 2L, 9L),
+    `Item Code` = c(15L, 16L, 15L),
+    Element = c("Export Quantity", "Export Quantity", "Import Quantity"),
+    Year = c(2020L, 2020L, 2020L),
+    Unit = rep("tonnes", 3L),
+    Value = c(100, 100, 400),
+    Flag = c("A", "E", "I")
+  )
+  res_multi <- build_detailed_trade(
+    raw_trade = raw_multi,
+    reconcile_mirror = TRUE
+  )
+  sx_w <- (100 * 0.03 + 100 * 0.15) / 200
+  wx_w <- 1 / sx_w^2
+  expected_multi <- exp((wx_w * log(200) + wm * log(400)) / (wx_w + wm))
+  testthat::expect_equal(
+    res_multi$value,
+    rep(expected_multi, 2L),
+    tolerance = 1e-10
+  )
+})
+
+testthat::test_that("reconcile_closure switches between discrepancy and exact closure", {
+  # Unbalanced unspecified-partner flows (80 export vs 50 import) alongside a
+  # bilateral pair.
+  raw_unspec <- tibble::tribble(
+    ~year, ~polity_code,    ~partner_polity_code, ~item_code_trade, ~element,          ~unit,    ~value, ~fao_flag,
+    2020L, "ESP-1978-2025", "FRA-1958-2025",      15L,              "Export Quantity", "tonnes", 100,    "A",
+    2020L, "FRA-1958-2025", "ESP-1978-2025",      15L,              "Import Quantity", "tonnes", 120,    "E",
+    2020L, "ESP-1978-2025", "UNSPECIFIED",        15L,              "Export Quantity", "tonnes", 80,     "A",
+    2020L, "DEU-1990-2025", "UNSPECIFIED",        15L,              "Import Quantity", "tonnes", 50,     "E"
+  )
+
+  res_disc <- build_detailed_trade(
+    raw_trade = raw_unspec,
+    reconcile_mirror = TRUE,
+    reconcile_closure = "discrepancy"
+  )
+  res_exact <- build_detailed_trade(
+    raw_trade = raw_unspec,
+    reconcile_mirror = TRUE,
+    reconcile_closure = "exact"
+  )
+
+  # Soft discrepancy closure emits explicit WORLD_RESIDUAL row with NA share
+  testthat::expect_true(all(
+    res_disc$method_trade_reconcile == "ten_cate_stone_byron_soft"
+  ))
+  res_row <- dplyr::filter(res_disc, element == "reconcile_residual")
+  testthat::expect_equal(nrow(res_row), 1L)
+  testthat::expect_equal(res_row$reporting_polity_code, "WORLD_RESIDUAL")
+  testthat::expect_true(is.na(res_row$partner_polity_code))
+  testthat::expect_true(is.na(res_row$country_share))
+  testthat::expect_equal(res_row$mirror_status, "world_residual")
+  testthat::expect_equal(res_row$item_cbs, "Wheat and products")
+
+  disc_exp <- sum(res_disc$value[res_disc$element == "export"])
+  disc_imp <- sum(res_disc$value[res_disc$element == "import"])
+  testthat::expect_equal(disc_exp - disc_imp, res_row$value, tolerance = 1e-8)
+
+  # Exact closure enforces zero world residual and omits residual row
+  testthat::expect_true(all(
+    res_exact$method_trade_reconcile == "ten_cate_stone_byron_exact"
+  ))
+  testthat::expect_false("reconcile_residual" %in% res_exact$element)
+  exact_exp <- sum(res_exact$value[res_exact$element == "export"])
+  exact_imp <- sum(res_exact$value[res_exact$element == "import"])
+  testthat::expect_equal(exact_exp, exact_imp, tolerance = 1e-8)
+  testthat::expect_equal(
+    res_exact$reconcile_residual,
+    rep(0, nrow(res_exact)),
+    tolerance = 1e-10
+  )
+})
+
+testthat::test_that("reconcile_mirror handles empty trade cleanly", {
+  raw_empty <- .fake_bilateral_trade()[0]
+  res <- testthat::expect_no_warning(
+    build_detailed_trade(raw_trade = raw_empty, reconcile_mirror = TRUE)
+  )
+  testthat::expect_s3_class(res, "tbl_df")
+  testthat::expect_equal(nrow(res), 0L)
+  testthat::expect_true(all(
+    c(
+      "mirror_status",
+      "mirror_conflict",
+      "reconcile_residual",
+      "method_trade_reconcile"
+    ) %in%
+      names(res)
+  ))
+})
+
+testthat::test_that("reconcile_mirror composes cleanly with extend_time", {
+  raw_unspec <- tibble::tribble(
+    ~year, ~polity_code,    ~partner_polity_code, ~item_code_trade, ~element,          ~unit,    ~value, ~fao_flag,
+    2019L, "ESP-1978-2025", "FRA-1958-2025",      15L,              "Export Quantity", "tonnes", 100,    "A",
+    2019L, "FRA-1958-2025", "ESP-1978-2025",      15L,              "Import Quantity", "tonnes", 120,    "E",
+    2019L, "ESP-1978-2025", "UNSPECIFIED",        15L,              "Export Quantity", "tonnes", 80,     "A",
+    2019L, "DEU-1990-2025", "UNSPECIFIED",        15L,              "Import Quantity", "tonnes", 50,     "E"
+  )
+  cbs <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~import,  ~export,
+    2019L, "ESP-1978-2025", 2511L,          NA_real_, 180,
+    2020L, "ESP-1978-2025", 2511L,          NA_real_, 200,
+    2019L, "FRA-1958-2025", 2511L,          120,      NA_real_,
+    2020L, "FRA-1958-2025", 2511L,          130,      NA_real_,
+    2019L, "DEU-1990-2025", 2511L,          50,       NA_real_
+  )
+
+  res_leg <- build_detailed_trade(
+    raw_trade = raw_unspec,
+    cbs = cbs,
+    extend_time = TRUE,
+    extend_method = "legacy",
+    reconcile_mirror = TRUE,
+    reconcile_closure = "discrepancy"
+  )
+  res_cls <- build_detailed_trade(
+    raw_trade = raw_unspec,
+    cbs = cbs,
+    extend_time = TRUE,
+    extend_method = "classified",
+    reconcile_mirror = TRUE,
+    reconcile_closure = "discrepancy"
+  )
+
+  for (res in list(res_leg, res_cls)) {
+    # Residual row from 2019 survives extend_time untouched
+    res_row <- dplyr::filter(res, element == "reconcile_residual")
+    testthat::expect_equal(nrow(res_row), 1L)
+    testthat::expect_equal(res_row$year, 2019L)
+    testthat::expect_true(is.na(res_row$country_share))
+
+    # Observed 2019 bilateral rows keep mirror_status; extended 2020 rows have
+    # NA mirror_status and shares summing to 1 derived from reconciled flows.
+    esp_2019 <- dplyr::filter(
+      res,
+      year == 2019L,
+      reporting_polity_code == "ESP-1978-2025",
+      element == "export"
+    )
+    esp_2020 <- dplyr::filter(
+      res,
+      year == 2020L,
+      reporting_polity_code == "ESP-1978-2025",
+      element == "export"
+    )
+    testthat::expect_false(anyNA(esp_2019$mirror_status))
+    testthat::expect_true(all(is.na(esp_2020$mirror_status)))
+    testthat::expect_equal(sum(esp_2019$country_share), 1, tolerance = 1e-12)
+    testthat::expect_equal(sum(esp_2020$country_share), 1, tolerance = 1e-12)
+    testthat::expect_equal(
+      dplyr::arrange(esp_2020, partner_polity_code)$country_share,
+      dplyr::arrange(esp_2019, partner_polity_code)$country_share,
+      tolerance = 1e-12
+    )
+  }
+})
+
+# Classified time extension (extend_method = "classified") ---------------------
+
+testthat::test_that("classified extend avoids blind zero-fill outside reporting windows", {
+  # Reporter AFG reports ONLY in 2020; reporter BRA reports in 2010 and 2020.
+  # Under legacy, tidyr::complete(..., fill = list(value = 0)) blindly coerces
+  # AFG's unobserved 2010 trade-year value to 0 and extrapolates 10 years back.
+  raw_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~partner_polity_code, ~item_code_trade, ~element,          ~unit,    ~value,
+    2020L, "AFG-1919-2025", "AGO-1975-2025",      15L,              "Import Quantity", "tonnes", 600,
+    2020L, "AFG-1919-2025", "ARG-1902-2025",      15L,              "Import Quantity", "tonnes", 400,
+    2010L, "BRA-1889-2025", "ARG-1902-2025",      15L,              "Import Quantity", "tonnes", 500,
+    2020L, "BRA-1889-2025", "ARG-1902-2025",      15L,              "Import Quantity", "tonnes", 500
+  )
+  cbs <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~import, ~export,
+    2010L, "AFG-1919-2025", 2511L,          900,     NA_real_,
+    2018L, "AFG-1919-2025", 2511L,          950,     NA_real_,
+    2020L, "AFG-1919-2025", 2511L,          1000,    NA_real_,
+    2010L, "BRA-1889-2025", 2511L,          500,     NA_real_,
+    2020L, "BRA-1889-2025", 2511L,          500,     NA_real_
+  )
+
+  res_leg <- build_detailed_trade(
+    raw_trade = raw_pol,
+    cbs = cbs,
+    extend_time = TRUE,
+    extend_method = "legacy"
+  )
+  res_cls <- build_detailed_trade(
+    raw_trade = raw_pol,
+    cbs = cbs,
+    extend_time = TRUE,
+    extend_method = "classified"
+  )
+
+  # Confirm legacy bug: AFG 2010 value was blindly zero-filled and share
+  # extrapolated 10 years back.
+  leg_afg_2010 <- dplyr::filter(
+    res_leg,
+    reporting_polity_code == "AFG-1919-2025",
+    year == 2010L
+  )
+  testthat::expect_true(all(leg_afg_2010$value == 0))
+  testthat::expect_equal(sum(leg_afg_2010$country_share), 1)
+
+  # Classified: AFG 2010 (distance = 10 > 5) stays NA value AND NA share
+  cls_afg_2010 <- dplyr::filter(
+    res_cls,
+    reporting_polity_code == "AFG-1919-2025",
+    year == 2010L
+  )
+  testthat::expect_equal(nrow(cls_afg_2010), 2L)
+  testthat::expect_true(all(cls_afg_2010$status == "missing"))
+  testthat::expect_true(all(is.na(cls_afg_2010$value)))
+  testthat::expect_true(all(is.na(cls_afg_2010$country_share)))
+  testthat::expect_true(all(cls_afg_2010$source_country_share == "Unfilled"))
+  testthat::expect_true(all(cls_afg_2010$gap_position == "backward"))
+  testthat::expect_true(all(cls_afg_2010$distance == 10L))
+
+  # Classified: AFG 2018 (distance = 2 <= 5) keeps NA value (not 0!) and
+  # carries bounded backward shares summing to 1.
+  cls_afg_2018 <- dplyr::filter(
+    res_cls,
+    reporting_polity_code == "AFG-1919-2025",
+    year == 2018L
+  ) |>
+    dplyr::arrange(partner_polity_code)
+  testthat::expect_true(all(cls_afg_2018$status == "missing"))
+  testthat::expect_true(all(is.na(cls_afg_2018$value)))
+  testthat::expect_equal(cls_afg_2018$country_share, c(0.6, 0.4))
+  testthat::expect_true(all(
+    cls_afg_2018$source_country_share == "First value carried backwards"
+  ))
+  testthat::expect_true(all(cls_afg_2018$distance == 2L))
+})
+
+testthat::test_that("classified extend preserves structural zeros and interpolates interior gaps", {
+  # AFG reports 2018 (AGO = 600, ARG = 400) and 2020 (AGO = 1000, ARG absent).
+  # 2019 is an interior non-reporting gap (gap_length = 2 <= 10); 2021 is 1 yr
+  # forward (<= 5).
+  raw_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~partner_polity_code, ~item_code_trade, ~element,          ~unit,    ~value,
+    2018L, "AFG-1919-2025", "AGO-1975-2025",      15L,              "Import Quantity", "tonnes", 600,
+    2018L, "AFG-1919-2025", "ARG-1902-2025",      15L,              "Import Quantity", "tonnes", 400,
+    2020L, "AFG-1919-2025", "AGO-1975-2025",      15L,              "Import Quantity", "tonnes", 1000
+  )
+  cbs <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~import, ~export,
+    2018L, "AFG-1919-2025", 2511L,          1000,    NA_real_,
+    2019L, "AFG-1919-2025", 2511L,          1000,    NA_real_,
+    2020L, "AFG-1919-2025", 2511L,          1000,    NA_real_,
+    2021L, "AFG-1919-2025", 2511L,          1100,    NA_real_
+  )
+
+  res <- build_detailed_trade(
+    raw_trade = raw_pol,
+    cbs = cbs,
+    extend_time = TRUE,
+    extend_method = "classified"
+  )
+
+  # 2020: ARG is an active-year structural zero left explicitly at 0
+  y20 <- dplyr::filter(res, year == 2020L) |>
+    dplyr::arrange(partner_polity_code)
+  testthat::expect_equal(
+    y20$partner_polity_code,
+    c("AGO-1975-2025", "ARG-1902-2025")
+  )
+  testthat::expect_equal(y20$status, c("observed", "structural_zero"))
+  testthat::expect_equal(y20$value, c(1000, 0))
+  testthat::expect_equal(y20$country_share, c(1, 0))
+  testthat::expect_equal(
+    y20$source_country_share,
+    c("Original", "Structural zero")
+  )
+
+  # 2019: interior gap interpolates between 2018 (0.6, 0.4) and 2020 (1.0, 0.0)
+  # -> (0.8, 0.2), while keeping value = NA_real_ (not 0).
+  y19 <- dplyr::filter(res, year == 2019L) |>
+    dplyr::arrange(partner_polity_code)
+  testthat::expect_equal(
+    y19$partner_polity_code,
+    c("AGO-1975-2025", "ARG-1902-2025")
+  )
+  testthat::expect_true(all(y19$status == "missing"))
+  testthat::expect_true(all(is.na(y19$value)))
+  testthat::expect_equal(y19$country_share, c(0.8, 0.2), tolerance = 1e-12)
+  testthat::expect_true(all(y19$gap_position == "interior"))
+  testthat::expect_true(all(y19$source_country_share == "Linear interpolation"))
+
+  # 2021: forward carry from 2020 carries AGO = 1.0, omits 0-share ARG
+  y21 <- dplyr::filter(res, year == 2021L)
+  testthat::expect_equal(nrow(y21), 1L)
+  testthat::expect_equal(y21$partner_polity_code, "AGO-1975-2025")
+  testthat::expect_equal(y21$country_share, 1)
+  testthat::expect_true(is.na(y21$value))
+  testthat::expect_equal(
+    y21$source_country_share,
+    "Last value carried forward"
+  )
+})
+
+testthat::test_that("classified extend enforces interior and extrapolation gap bounds", {
+  # Observed in 2000 and 2015 (interior span 15 > 10).
+  raw_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~partner_polity_code, ~item_code_trade, ~element,          ~unit,    ~value,
+    2000L, "AFG-1919-2025", "AGO-1975-2025",      15L,              "Import Quantity", "tonnes", 600,
+    2000L, "AFG-1919-2025", "ARG-1902-2025",      15L,              "Import Quantity", "tonnes", 400,
+    2015L, "AFG-1919-2025", "AGO-1975-2025",      15L,              "Import Quantity", "tonnes", 400,
+    2015L, "AFG-1919-2025", "ARG-1902-2025",      15L,              "Import Quantity", "tonnes", 600
+  )
+  cbs <- tibble::tibble(
+    year = c(1990L, 1996L, 2000L, 2008L, 2015L, 2019L, 2025L),
+    polity_code = "AFG-1919-2025",
+    item_cbs_code = 2511L,
+    import = 1000,
+    export = NA_real_
+  )
+
+  res <- build_detailed_trade(
+    raw_trade = raw_pol,
+    cbs = cbs,
+    extend_time = TRUE,
+    extend_method = "classified"
+  )
+
+  # Out-of-bound backward (1990, dist 10), wide interior (2008, span 15), and
+  # out-of-bound forward (2025, dist 10) stay explicit NA with "Unfilled".
+  for (yr in c(1990L, 2008L, 2025L)) {
+    sub <- dplyr::filter(res, year == yr)
+    testthat::expect_equal(nrow(sub), 2L)
+    testthat::expect_true(all(sub$status == "missing"))
+    testthat::expect_true(all(is.na(sub$value)))
+    testthat::expect_true(all(is.na(sub$country_share)))
+    testthat::expect_true(all(sub$source_country_share == "Unfilled"))
+  }
+
+  # Within-bound backward (1996, dist 4) and forward (2019, dist 4) fill cleanly
+  y96 <- dplyr::filter(res, year == 1996L) |>
+    dplyr::arrange(partner_polity_code)
+  testthat::expect_equal(y96$country_share, c(0.6, 0.4))
+  testthat::expect_true(all(
+    y96$source_country_share == "First value carried backwards"
+  ))
+
+  y19 <- dplyr::filter(res, year == 2019L) |>
+    dplyr::arrange(partner_polity_code)
+  testthat::expect_equal(y19$country_share, c(0.4, 0.6))
+  testthat::expect_true(all(
+    y19$source_country_share == "Last value carried forward"
+  ))
+})
+
+testthat::test_that("classified extend excludes not_applicable polity lifespans and renormalises", {
+  # SSD-2011-2025 started in 2011; SUD-1956-2011 ended at succession in 2011.
+  # 2010 is 3 years before 2013 (within max_extrap = 5), before SSD existed.
+  # Policy 8: observed 2011 SUD handover row stays intact, unobserved 2012
+  # post-succession SUD row is excluded as not_applicable.
+  raw_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~partner_polity_code, ~item_code_trade, ~element,          ~unit,    ~value,
+    2011L, "AFG-1919-2025", "SUD-1956-2011",      15L,              "Import Quantity", "tonnes", 200,
+    2011L, "AFG-1919-2025", "AGO-1975-2025",      15L,              "Import Quantity", "tonnes", 800,
+    2013L, "AFG-1919-2025", "AGO-1975-2025",      15L,              "Import Quantity", "tonnes", 600,
+    2013L, "AFG-1919-2025", "SSD-2011-2025",      15L,              "Import Quantity", "tonnes", 400
+  )
+  cbs <- tibble::tibble(
+    year = c(2010L, 2011L, 2012L, 2013L),
+    polity_code = "AFG-1919-2025",
+    item_cbs_code = 2511L,
+    import = 1000,
+    export = NA_real_
+  )
+
+  res <- build_detailed_trade(
+    raw_trade = raw_pol,
+    cbs = cbs,
+    extend_time = TRUE,
+    extend_method = "classified"
+  )
+
+  # 2010: SSD-2011-2025 did not exist -> excluded (not 0, not carried back!)
+  y10 <- dplyr::filter(res, year == 2010L)
+  testthat::expect_false("SSD-2011-2025" %in% y10$partner_polity_code)
+  testthat::expect_equal(sum(y10$country_share), 1, tolerance = 1e-12)
+
+  # 2011: observed SUD handover row is preserved untouched (Policy 8)
+  y11_sud <- dplyr::filter(
+    res,
+    year == 2011L,
+    partner_polity_code == "SUD-1956-2011"
+  )
+  testthat::expect_equal(nrow(y11_sud), 1L)
+  testthat::expect_equal(y11_sud$status, "observed")
+  testthat::expect_equal(y11_sud$value, 200)
+
+  # 2012: post-succession SUD-1956-2011 is not_applicable -> excluded;
+  # surviving partners (AGO + SSD) renormalise to sum to 1.
+  y12 <- dplyr::filter(res, year == 2012L)
+  testthat::expect_false("SUD-1956-2011" %in% y12$partner_polity_code)
+  testthat::expect_setequal(
+    y12$partner_polity_code,
+    c("AGO-1975-2025", "SSD-2011-2025")
+  )
+  testthat::expect_equal(sum(y12$country_share), 1, tolerance = 1e-12)
+})
+
+testthat::test_that("classified extend handles cbs_years coverage and all-pruned empty case", {
+  raw_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~partner_polity_code, ~item_code_trade, ~element,          ~unit,    ~value,
+    2019L, "AFG-1919-2025", "AGO-1975-2025",      15L,              "Import Quantity", "tonnes", 1000,
+    2019L, "ARG-1902-2025", "AGO-1975-2025",      15L,              "Import Quantity", "tonnes", 500
+  )
+  cbs <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~import, ~export,
+    2019L, "AFG-1919-2025", 2511L,          1000,    NA_real_,
+    2020L, "AFG-1919-2025", 2511L,          1100,    NA_real_,
+    2019L, "ARG-1902-2025", 2511L,          500,     NA_real_
+  )
+
+  res_cells <- build_detailed_trade(
+    raw_trade = raw_pol,
+    cbs = cbs,
+    extend_time = TRUE,
+    method_time_coverage = "cbs_cells",
+    extend_method = "classified"
+  )
+  res_years <- build_detailed_trade(
+    raw_trade = raw_pol,
+    cbs = cbs,
+    extend_time = TRUE,
+    method_time_coverage = "cbs_years",
+    extend_method = "classified"
+  )
+
+  # Under cbs_cells, ARG has no 2020 row; under cbs_years, ARG is carried to 2020
+  testthat::expect_equal(
+    nrow(dplyr::filter(
+      res_cells,
+      year == 2020L,
+      reporting_polity_code == "ARG-1902-2025"
+    )),
+    0L
+  )
+  testthat::expect_equal(
+    nrow(dplyr::filter(
+      res_years,
+      year == 2020L,
+      reporting_polity_code == "ARG-1902-2025"
+    )),
+    1L
+  )
+
+  # When min_share prunes all rows, returns typed 0-row classified schema
+  res_pruned <- build_detailed_trade(
+    raw_trade = raw_pol,
+    cbs = cbs,
+    min_share = 1.5,
+    extend_time = TRUE,
+    extend_method = "classified"
+  )
+  testthat::expect_equal(nrow(res_pruned), 0L)
+  testthat::expect_true(all(
+    c("status", "gap_position", "distance") %in% names(res_pruned)
+  ))
 })

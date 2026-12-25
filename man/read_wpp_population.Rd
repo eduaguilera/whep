@@ -15,8 +15,9 @@ read_wpp_population(
 \item{years}{Optional integer vector of years to keep. \code{NULL} (default)
 keeps every year in the file.}
 
-\item{by}{Output grain: \code{"total"} (default, one row per \code{year} and
-\code{area_code}) or \code{"age_sex"} (adds \code{age_start}, \code{age_span} and \code{sex}).}
+\item{by}{Output grain: \code{"total"} (default, one row per \code{year},
+\code{polity_code}, and \code{iso3c}) or \code{"age_sex"} (adds \code{age_start}, \code{age_span}
+and \code{sex}).}
 
 \item{data}{Optional pre-read WPP table, bypassing the file entirely. Used by
 the tests so the whole path stays offline.}
@@ -25,10 +26,10 @@ the tests so the whole path stays offline.}
 \code{WPP2024_PopulationByAge5GroupSex_Medium.csv.gz}.}
 }
 \value{
-A tibble with \code{year}, \code{area_code}, \code{population} (persons) and, for
-\code{by = "age_sex"}, \code{age_start}, \code{age_span} and \code{sex} (\code{"m"} / \code{"f"}). ISO3
-codes the crosswalk does not resolve are dropped and named, rather than
-returned on a missing \code{area_code}.
+A tibble with \code{year}, \code{polity_code}, \code{iso3c}, \code{population} (persons)
+and, for \code{by = "age_sex"}, \code{age_start}, \code{age_span} and \code{sex} (\code{"m"} /
+\code{"f"}). ISO3 codes the crosswalk does not resolve to a polity are
+dropped and named.
 }
 \description{
 Reads the UN WPP 2024 medium-variant population by five-year age group and

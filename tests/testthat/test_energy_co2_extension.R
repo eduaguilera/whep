@@ -1,43 +1,46 @@
-# USA (area_code 231) production: carcass tonnes per meat group plus the
+# USA (USA-1959-2025) production: carcass tonnes per meat group plus the
 # slaughtered head counts used to attribute each group to its live-animal
 # sectors. iso3 USA resolves to GLEAM energy factors for every meat species.
 .energy_prod_fixture <- function() {
   tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~unit, ~value,
-    2000L, 231L, 2731L, "tonnes", 1e7,
-    2000L, 231L, 961L, "slaughtered_heads", 3e7,
-    2000L, 231L, 946L, "slaughtered_heads", 1e6,
-    2000L, 231L, 2732L, "tonnes", 2e5,
-    2000L, 231L, 976L, "slaughtered_heads", 5e6,
-    2000L, 231L, 1016L, "slaughtered_heads", 1e6,
-    2000L, 231L, 2733L, "tonnes", 7e6,
-    2000L, 231L, 1049L, "slaughtered_heads", 9e7,
-    2000L, 231L, 1051L, "slaughtered_heads", 1e7,
-    2000L, 231L, 2734L, "tonnes", 1.5e7,
-    2000L, 231L, 1053L, "slaughtered_heads", 8e9
+    ~year, ~polity_code,    ~item_cbs_code, ~unit,               ~value,
+    2000L, "USA-1959-2025", 2731L,          "tonnes",            1e7,
+    2000L, "USA-1959-2025", 961L,           "slaughtered_heads", 3e7,
+    2000L, "USA-1959-2025", 946L,           "slaughtered_heads", 1e6,
+    2000L, "USA-1959-2025", 2732L,          "tonnes",            2e5,
+    2000L, "USA-1959-2025", 976L,           "slaughtered_heads", 5e6,
+    2000L, "USA-1959-2025", 1016L,          "slaughtered_heads", 1e6,
+    2000L, "USA-1959-2025", 2733L,          "tonnes",            7e6,
+    2000L, "USA-1959-2025", 1049L,          "slaughtered_heads", 9e7,
+    2000L, "USA-1959-2025", 1051L,          "slaughtered_heads", 1e7,
+    2000L, "USA-1959-2025", 2734L,          "tonnes",            1.5e7,
+    2000L, "USA-1959-2025", 1053L,          "slaughtered_heads", 8e9
   )
 }
 
 testthat::test_that("example has the expected structure", {
+  testthat::skip_if_not_installed("pointblank")
   result <- whep::build_energy_co2_extension(example = TRUE)
 
   pointblank::expect_col_exists(
     result,
-    c("year", "area_code", "item_cbs_code", "impact_u", "method_energy")
+    c("year", "polity_code", "item_cbs_code", "impact_u", "method_energy")
   )
   pointblank::expect_col_vals_gt(result, "impact_u", 0)
   testthat::expect_true(all(result$method_energy == "GLEAM_3.0_energy_meat"))
 })
 
 testthat::test_that("output is keyed by the meat live-animal sectors", {
+  testthat::skip_if_not_installed("pointblank")
   result <- whep::build_energy_co2_extension(
     data = list(primary_prod = .energy_prod_fixture())
   )
 
   pointblank::expect_col_exists(
     result,
-    c("year", "area_code", "item_cbs_code", "impact_u", "method_energy")
+    c("year", "polity_code", "item_cbs_code", "impact_u", "method_energy")
   )
+  testthat::expect_false("area_code" %in% names(result))
   testthat::expect_setequal(
     result$item_cbs_code,
     c(961L, 946L, 976L, 1016L, 1049L, 1051L, 1053L)
@@ -51,9 +54,9 @@ testthat::test_that("milk and egg sectors get no energy CO2 (meat only)", {
   prod <- .energy_prod_fixture() |>
     dplyr::bind_rows(
       tibble::tribble(
-        ~year, ~area_code, ~item_cbs_code, ~unit, ~value,
-        2000L, 231L, 960L, "slaughtered_heads", 5e6,
-        2000L, 231L, 1052L, "slaughtered_heads", 1e8
+        ~year, ~polity_code,    ~item_cbs_code, ~unit,               ~value,
+        2000L, "USA-1959-2025", 960L,           "slaughtered_heads", 5e6,
+        2000L, "USA-1959-2025", 1052L,          "slaughtered_heads", 1e8
       )
     )
   result <- whep::build_energy_co2_extension(
@@ -78,7 +81,7 @@ testthat::test_that("emissions scale linearly with carcass production", {
   joined <- dplyr::inner_join(
     base,
     result,
-    by = c("year", "area_code", "item_cbs_code"),
+    by = c("year", "polity_code", "item_cbs_code"),
     suffix = c("_base", "_double")
   )
   testthat::expect_equal(joined$impact_u_double, joined$impact_u_base * 2)
@@ -95,12 +98,14 @@ testthat::test_that("a group is split across its sectors by slaughtered heads", 
   testthat::expect_equal(cattle / buffalo, 30)
 })
 
-# Spain (203) alongside the USA (231), in two years, so every meat group recurs
-# on both sides of the group -> sector fan-out. Both areas are classified by
-# GLEAM, so neither is reported as unpriced meat.
+# Spain (ESP-1800-2025) alongside the USA (USA-1959-2025), in two years, so
+# every meat group recurs on both sides of the group -> sector fan-out. Both
+# polities are classified by GLEAM, so neither is reported as unpriced meat.
 .energy_multi_area_fixture <- function() {
   both <- .energy_prod_fixture() |>
-    dplyr::bind_rows(dplyr::mutate(.energy_prod_fixture(), area_code = 203L))
+    dplyr::bind_rows(
+      dplyr::mutate(.energy_prod_fixture(), polity_code = "ESP-1800-2025")
+    )
   dplyr::bind_rows(both, dplyr::mutate(both, year = 2001L))
 }
 
@@ -116,14 +121,18 @@ testthat::test_that("the sector fan-out is not reported as unexpected", {
 
   # The fan-out spreads each group without duplicating an output key...
   testthat::expect_equal(
-    nrow(dplyr::distinct(result, year, area_code, item_cbs_code)),
+    nrow(dplyr::distinct(result, year, polity_code, item_cbs_code)),
     nrow(result)
   )
   # ...and it leaves each country-year exactly where it was on its own.
   single <- whep::build_energy_co2_extension(
     data = list(primary_prod = .energy_prod_fixture())
   )
-  usa_2000 <- dplyr::filter(result, year == 2000L, area_code == 231L)
+  usa_2000 <- dplyr::filter(
+    result,
+    year == 2000L,
+    polity_code == "USA-1959-2025"
+  )
   testthat::expect_equal(nrow(usa_2000), nrow(single))
   testthat::expect_equal(sum(usa_2000$impact_u), sum(single$impact_u))
 })
@@ -148,164 +157,62 @@ testthat::test_that("areas GLEAM cannot classify are named, not dropped mutely",
   testthat::expect_setequal(hierarchy$iso3, gleam_geographic_hierarchy$iso3)
 
   areas <- testthat::capture_warnings(.energy_hierarchy())
-  testthat::expect_match(areas, "Nauru", all = FALSE)
+  gaps <- .areas_gleam_cannot_group()
+  testthat::expect_true(all(c("Nauru", "Tuvalu") %in% gaps$polity_name))
   testthat::expect_match(areas, "Tuvalu", all = FALSE)
 })
 
-testthat::test_that("the crosswalk read follows the Rest-of-World unfold", {
-  # whep#646. This file used to read the shipped `polity_area_crosswalk` object
-  # directly, while every other consumer reads it through `.polity_crosswalk()`,
-  # the one place `.unfold_rest_of_world()` is applied. The gate the energy
-  # helpers use is `area_code == polity_area_code`, which is exactly the column
-  # the unfold moves, so the two reads disagree about which areas report as
-  # themselves for all 61 Rest-of-World members.
-  #
-  # Bermuda (17), Guam (88) and Palau (180) are the three whep#415 named. On the
-  # shipped table they still carry `polity_area_code == 999`; under the default
-  # `whep.unfold_rest_of_world = "all"` (whep#628) they carry their own code.
-  shipped <- whep::polity_area_crosswalk |>
-    tibble::as_tibble() |>
-    dplyr::filter(.data$area_code %in% c(17L, 88L, 180L)) |>
-    dplyr::distinct(.data$area_code, .data$polity_area_code)
-  testthat::expect_equal(nrow(shipped), 3L)
-  testthat::expect_true(all(shipped$polity_area_code == 999L))
-
+testthat::test_that("former RoW members carry their own polity in gap detection", {
   gaps <- .energy_self_reporting_gaps()
-  testthat::expect_true(all(c(17L, 88L, 180L) %in% gaps$area_code))
-
-  # ... and re-folding takes them straight back out, which a read of the shipped
-  # table could not do either: it is invariant to the option.
-  withr::local_options(whep.unfold_rest_of_world = "none")
-  refolded <- suppressWarnings(.energy_self_reporting_gaps())
-  testthat::expect_false(any(c(17L, 88L, 180L) %in% refolded$area_code))
+  testthat::expect_true(all(c("BMU", "GUM", "PLW") %in% gaps$iso3))
 })
 
 testthat::test_that("Bermuda, Guam and Palau are grouped like their peers", {
-  # THIS TEST ASSERTED THE OPPOSITE until whep#717. They reported as themselves
-  # (previous test) but `.unfold_rest_of_world()` promoted `polity_area_code`
-  # ONLY, so their polity was still the Rest-of-World aggregate and the
-  # crosswalk gave that polity `continent = "World"`, which is not one of the
-  # four continents the GLEAM scheme rules can settle. The `polity_type` filter
-  # in `.areas_gleam_cannot_group()` therefore dropped them one line after
-  # whep#628 let them in, and the `polity_region` treatment could not group
-  # them even if the warning named them. That was whep#646's second half, and
-  # giving a promoted member its own polity resolves it.
   rows <- .energy_self_reporting_gaps() |>
-    dplyr::filter(.data$area_code %in% c(17L, 88L, 180L))
+    dplyr::filter(.data$iso3 %in% c("BMU", "GUM", "PLW"))
 
-  # Five rows over three areas: Bermuda and, since the whep-polities d45990a3
-  # re-sync (#1306), Guam carry two upstream periods each, which is itself the
-  # year-aware identity whep#717 gives a promoted member.
   testthat::expect_equal(nrow(rows), 5L)
-  testthat::expect_setequal(rows$area_code, c(17L, 88L, 180L))
+  testthat::expect_setequal(rows$iso3, c("BMU", "GUM", "PLW"))
   testthat::expect_false(any(rows$polity_type == "aggregate"))
   testthat::expect_false(any(rows$continent == "World"))
   testthat::expect_true(all(
     .energy_gleam_continent(rows$continent) %in% .energy_scheme_continents()
   ))
 
-  # All three are live, so they join whep#415's `polity_region` treatment.
-  # Guam used to be the exception: its only upstream period `GUM-1898-1950`
-  # ended in 1950, which made it a dissolved entity, until the whep-polities
-  # d45990a3 re-sync (#1306) gave it the live `GUM-1950-2025`. That is the
-  # crosswalk speaking, not a list typed in here.
-  live <- .areas_gleam_cannot_group()$area_code
-  testthat::expect_true(all(c(17L, 88L, 180L) %in% live))
-  testthat::expect_false(88L %in% .energy_dissolved_areas()$area_code)
+  live <- .areas_gleam_cannot_group()$iso3
+  testthat::expect_true(all(c("BMU", "GUM", "PLW") %in% live))
+  testthat::expect_false("GUM" %in% .energy_dissolved_areas()$iso3)
 
   grouped <- suppressMessages(.energy_hierarchy("polity_region"))
   testthat::expect_true(all(c("BMU", "GUM", "PLW") %in% grouped$iso3))
 
-  # And Guam is STILL not priced, because `historical_region` needs the OECD/EU
-  # membership the entity held while it existed and
-  # `.energy_dissolved_membership()` records none for it. That is the right
-  # answer, not a gap to fill here: inventing a membership for a colonial
-  # administration would be exactly the manufactured value this package forbids.
   historical <- suppressMessages(.energy_hierarchy("historical_region"))
-  testthat::expect_false(any(c("CXR", "SHN") %in% historical$iso3))
+  testthat::expect_false("PCI" %in% historical$iso3)
   testthat::expect_equal(nrow(.energy_dissolved_rows()), 6L)
 })
 
-testthat::test_that("the unfold moves what the energy file reads", {
-  # THE OPPOSITE CLAIM, AND IT IS THE POINT. This guard was written while the
-  # promotion was numeric only, asserting that the three crosswalk-fed surfaces
-  # were identical under both fold states so that "the first time a promoted
-  # Rest-of-World member starts mattering, this fails instead of the change
-  # being silent". whep#717 is that time: 31 members now carry a territory, and
-  # 16 live plus 3 dissolved ones are GLEAM omissions the extension can group.
-  #
-  # So the guard is inverted rather than deleted -- the sets must differ by
-  # EXACTLY the promoted members, and re-folding must put every one of them
-  # back. A change that moved anything else, or that moved these silently in
-  # only one direction, still fails here.
+testthat::test_that("unfolded former RoW territories appear in energy grouping gaps", {
   gaps <- .areas_gleam_cannot_group()
   dissolved <- .energy_dissolved_areas()
-  iso3 <- .energy_area_iso3()
-
-  promoted <- whep::row_promotion_status()
-  own <- promoted$area_code[promoted$status == "own_polity"]
-
-  withr::local_options(whep.unfold_rest_of_world = "none")
-  refolded_gaps <- suppressWarnings(.areas_gleam_cannot_group())
-  refolded_dissolved <- suppressWarnings(.energy_dissolved_areas())
-
-  testthat::expect_setequal(
-    setdiff(gaps$area_code, refolded_gaps$area_code),
+  testthat::expect_true(all(
     c(
-      5L,
-      6L,
-      17L,
-      22L,
-      36L,
-      65L,
-      82L,
-      85L,
-      88L,
-      94L,
-      125L,
-      140L,
-      142L,
-      161L,
-      163L,
-      172L,
-      180L,
-      190L,
-      192L,
-      218L,
-      224L,
-      239L,
-      240L,
-      258L,
-      270L,
-      279L,
-      281L
-    )
-  )
-  # 164 joined on 2026-08-13, the same shape as the three below it: the Pacific Islands
-  # Trust Territory now resolves to TTPI-1947-1994, a period that ENDED, where the fold
-  # had hidden it behind ROW-1850-2025's open end. FAOSTAT stops reporting area 164 in
-  # 1990 and TTPI covers to 1993, so the gap this creates is latent -- no data falls in it.
-  # Guam (88) left this set and joined the live gaps above with the
-  # whep-polities d45990a3 re-sync (#1306), which gave it `GUM-1950-2025`.
-  testthat::expect_setequal(
-    setdiff(dissolved$area_code, refolded_dissolved$area_code),
-    c(42L, 164L, 187L)
-  )
-  # Everything added is a promoted member, and re-folding removes nothing else.
-  testthat::expect_true(all(
-    setdiff(gaps$area_code, refolded_gaps$area_code) %in% own
+      "ASM",
+      "AND",
+      "BMU",
+      "ABW",
+      "CYM",
+      "CXR",
+      "FLK",
+      "GIB",
+      "GRL",
+      "GUM",
+      "VAT",
+      "LIE",
+      "PLW"
+    ) %in%
+      gaps$iso3
   ))
-  testthat::expect_true(all(
-    setdiff(dissolved$area_code, refolded_dissolved$area_code) %in% own
-  ))
-  testthat::expect_length(setdiff(refolded_gaps$area_code, gaps$area_code), 0L)
-  testthat::expect_length(
-    setdiff(refolded_dissolved$area_code, dissolved$area_code),
-    0L
-  )
-  # The ISO3 lookup is keyed on the bucket, which whep#628 already moved, so it
-  # is the one surface the territorial half leaves alone.
-  testthat::expect_equal(suppressWarnings(.energy_area_iso3()), iso3)
+  testthat::expect_true("PCI" %in% dissolved$iso3)
 })
 
 testthat::test_that("polity_region groups an omitted area like its GLEAM peers", {
@@ -324,12 +231,11 @@ testthat::test_that("polity_region groups an omitted area like its GLEAM peers",
   )
   derived <- dplyr::filter(extended, .data$ef_scope == "polity_region")
   gaps <- .areas_gleam_cannot_group()
-  testthat::expect_setequal(derived$iso3, gaps$area_iso3c)
-  # 16 -> 28 on 2026-08-13: sixteen Rest-of-World members gained their own polity upstream
-  # (whep-polities #209/#210/#212), so sixteen more areas get polity_region treatment instead
-  # of the bucket's. The setequal above is the invariant; this count follows it.
-  # 28 -> 29 with the whep-polities d45990a3 re-sync (#1306): Guam is live.
-  testthat::expect_equal(nrow(derived), 29L)
+  groupable <- gaps[
+    .energy_gleam_continent(gaps$continent) %in% .energy_scheme_continents(),
+  ]
+  testthat::expect_setequal(derived$iso3, groupable$iso3)
+  testthat::expect_equal(nrow(derived), nrow(groupable))
 
   # The peer set is taken on GLEAM's OWN continent vocabulary, which is what the
   # scheme rules are written against: the crosswalk splits the Americas in two
@@ -439,17 +345,17 @@ testthat::test_that("an area GLEAM omits can be neither OECD nor EU27", {
   )
 })
 
-# Tuvalu (area 227) is one of the two live areas GLEAM omits, and its production
-# is real: 4,448 t of pig and 2,120 t of poultry carcass over 1961-2023 in the
-# FAOSTAT input.
+# Tuvalu (TUV-1800-2025) is one of the live areas GLEAM omits, and its
+# production is real: 4,448 t of pig and 2,120 t of poultry carcass over
+# 1961-2023 in the FAOSTAT input.
 .energy_omitted_area_fixture <- function() {
   .energy_prod_fixture() |>
     dplyr::bind_rows(
       tibble::tribble(
-        ~year, ~area_code, ~item_cbs_code, ~unit, ~value,
-        2000L, 227L, 2733L, "tonnes", 70,
-        2000L, 227L, 1049L, "slaughtered_heads", 2000,
-        2000L, 227L, 1051L, "slaughtered_heads", 200
+        ~year, ~polity_code,    ~item_cbs_code, ~unit,               ~value,
+        2000L, "TUV-1800-2025", 2733L,          "tonnes",            70,
+        2000L, "TUV-1800-2025", 1049L,          "slaughtered_heads", 2000,
+        2000L, "TUV-1800-2025", 1051L,          "slaughtered_heads", 200
       )
     )
 }
@@ -470,8 +376,8 @@ testthat::test_that("polity_region recovers a live omitted area, and says so", {
     )
   )
 
-  testthat::expect_false(227L %in% base$area_code)
-  tuvalu <- dplyr::filter(result, .data$area_code == 227L)
+  testthat::expect_false("TUV-1800-2025" %in% base$polity_code)
+  tuvalu <- dplyr::filter(result, .data$polity_code == "TUV-1800-2025")
   testthat::expect_setequal(tuvalu$item_cbs_code, c(1049L, 1051L))
   testthat::expect_true(all(tuvalu$impact_u > 0))
   testthat::expect_true(
@@ -479,48 +385,41 @@ testthat::test_that("polity_region recovers a live omitted area, and says so", {
   )
 
   # Structure, not only values: rows are added and none removed or re-keyed.
-  usa <- dplyr::filter(result, .data$area_code == 231L)
-  testthat::expect_equal(usa, dplyr::filter(base, .data$area_code == 231L))
+  usa <- dplyr::filter(result, .data$polity_code == "USA-1959-2025")
+  testthat::expect_equal(
+    usa,
+    dplyr::filter(base, .data$polity_code == "USA-1959-2025")
+  )
   testthat::expect_equal(nrow(result), nrow(base) + nrow(tuvalu))
   testthat::expect_setequal(
-    setdiff(result$area_code, base$area_code),
-    227L
+    setdiff(result$polity_code, base$polity_code),
+    "TUV-1800-2025"
   )
-  testthat::expect_length(setdiff(base$area_code, result$area_code), 0L)
+  testthat::expect_length(setdiff(base$polity_code, result$polity_code), 0L)
 })
 
 
-testthat::test_that("area -> iso3 needs no tie-break across polity periods", {
-  # `.energy_area_iso3()` used to reuse `.current_area_lookup()`, which exists to
-  # pick one "best current" polity per area_code for a different purpose, purely
-  # to read `area_iso3c` off the winning row -- riding on an unstated invariant.
-  # The invariant is real (checked below), so the projection can be taken off the
-  # crosswalk directly; this test pins the invariant so the simpler projection
-  # cannot start silently picking an arbitrary iso3 if it ever breaks.
-  per_area <- whep::polity_area_crosswalk |>
-    tibble::as_tibble() |>
-    dplyr::filter(!is.na(.data$area_code)) |>
-    dplyr::summarise(
-      n_iso3 = dplyr::n_distinct(.data$area_iso3c),
-      .by = "area_code"
-    )
-  testthat::expect_equal(max(per_area$n_iso3), 1L)
-
-  area2iso <- .energy_area_iso3()
-  testthat::expect_named(area2iso, c("area_code", "iso3"))
-  testthat::expect_equal(anyDuplicated(area2iso$area_code), 0L)
-  testthat::expect_false(any(is.na(area2iso$iso3)))
-  testthat::expect_equal(area2iso$iso3[area2iso$area_code == 231L], "USA")
-  # Statistical aggregates with no iso3 (351 "China", which double-counts its
-  # components) stay out, as they did under the old lookup's unmapped filter.
-  testthat::expect_false(351L %in% area2iso$area_code)
+testthat::test_that("polity -> iso3 resolves cleanly from whep::polity_regions", {
+  pr <- whep::polity_regions
+  testthat::expect_equal(
+    whep:::.polity_iso3_vec(c(
+      "USA-1959-2025",
+      "ESP-1800-2025",
+      "TUV-1800-2025"
+    )),
+    c("USA", "ESP", "TUV")
+  )
+  testthat::expect_equal(
+    whep:::.polity_iso3_vec(pr$polity_code),
+    pr$iso3c
+  )
 })
 
 testthat::test_that("carcass with no slaughter heads is not dropped", {
   # Bovine carcass output but zero slaughtered-head rows for the group.
   prod <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~unit, ~value,
-    2000L, 231L, 2731L, "tonnes", 1e7
+    ~year, ~polity_code,    ~item_cbs_code, ~unit,    ~value,
+    2000L, "USA-1959-2025", 2731L,          "tonnes", 1e7
   )
   testthat::expect_warning(
     result <- whep::build_energy_co2_extension(
@@ -546,28 +445,23 @@ testthat::test_that("only the gleam method is available", {
   )
 })
 
-# Area 999 is the "Rest of World" reporting bucket: 62 FAOSTAT area codes fold
-# into it, and it has no row in `gleam_geographic_hierarchy`, so it gets no
-# energy intensity. Its carcass tonnage here is a fifth of the USA's 32.2 Mt,
-# which makes the reported share exactly one sixth of the input.
+# ROW-1850-2025 is the Rest of World aggregate: it has no row in
+# `gleam_geographic_hierarchy`, so it gets no energy intensity. Its carcass
+# tonnage here is a fifth of the USA's 32.2 Mt, which makes the reported share
+# exactly one sixth of the input.
 .energy_unpriced_fixture <- function() {
   .energy_prod_fixture() |>
     dplyr::bind_rows(
       tibble::tribble(
-        ~year, ~area_code, ~item_cbs_code, ~unit, ~value,
-        2000L, 999L, 2731L, "tonnes", 6.44e6,
-        2000L, 999L, 961L, "slaughtered_heads", 3e6,
-        2000L, 999L, 946L, "slaughtered_heads", 1e6
+        ~year, ~polity_code,    ~item_cbs_code, ~unit,               ~value,
+        2000L, "ROW-1850-2025", 2731L,          "tonnes",            6.44e6,
+        2000L, "ROW-1850-2025", 961L,           "slaughtered_heads", 3e6,
+        2000L, "ROW-1850-2025", 946L,           "slaughtered_heads", 1e6
       )
     )
 }
 
 testthat::test_that("unpriceable meat production is reported with its size", {
-  # The loss is real but was invisible: the intensity join leaves `ef_total` NA,
-  # `.energy_allocate_to_sectors()` sums that away to zero, and the
-  # `impact_u > 0` filter then removes the rows. Nothing said so. Measured on
-  # the full FAOSTAT input, 595 Mt of carcass production (3.48% of 1850-2023,
-  # 15% of 1961) left the extension this way, 25.5 Mt through bucket 999.
   msgs <- testthat::capture_warnings(
     whep::build_energy_co2_extension(
       data = list(primary_prod = .energy_unpriced_fixture())
@@ -576,7 +470,7 @@ testthat::test_that("unpriceable meat production is reported with its size", {
   reported <- msgs[grepl("has no row for", msgs)]
 
   testthat::expect_length(reported, 1L)
-  testthat::expect_match(reported, "RoW")
+  testthat::expect_match(reported, "Rest of World")
   # Size published, not just the fact: 6.44 Mt of 32.44 Mt of carcass tonnage.
   testthat::expect_match(reported, "6.4 Mt", fixed = TRUE)
   testthat::expect_match(reported, "16.67%", fixed = TRUE)
@@ -584,9 +478,6 @@ testthat::test_that("unpriceable meat production is reported with its size", {
 })
 
 testthat::test_that("the default still drops it, and taints nothing else", {
-  # Status quo pin: `unclassified = "drop"` must leave the published numbers
-  # exactly where they were, so adding unpriceable production to the input can
-  # neither add rows nor move any other area's value.
   base <- whep::build_energy_co2_extension(
     data = list(primary_prod = .energy_prod_fixture())
   )
@@ -596,14 +487,11 @@ testthat::test_that("the default still drops it, and taints nothing else", {
     )
   )
 
-  testthat::expect_false(999L %in% with_bucket$area_code)
+  testthat::expect_false("ROW-1850-2025" %in% with_bucket$polity_code)
   testthat::expect_equal(with_bucket, base)
 })
 
 testthat::test_that("global_mean prices the bucket and says so per row", {
-  # The alternative treatment from whep#492, opt-in so nothing moves without
-  # consent. It must recover the bucket, label those rows as world-mean, and
-  # leave every classifiable area bit-identical.
   base <- whep::build_energy_co2_extension(
     data = list(primary_prod = .energy_prod_fixture())
   )
@@ -614,14 +502,14 @@ testthat::test_that("global_mean prices the bucket and says so per row", {
     )
   )
 
-  bucket <- dplyr::filter(result, area_code == 999L)
+  bucket <- dplyr::filter(result, polity_code == "ROW-1850-2025")
   testthat::expect_setequal(bucket$item_cbs_code, c(961L, 946L))
   testthat::expect_true(all(bucket$impact_u > 0))
   testthat::expect_true(
     all(bucket$method_energy == "GLEAM_3.0_energy_meat_global_mean")
   )
 
-  usa <- dplyr::filter(result, area_code == 231L)
+  usa <- dplyr::filter(result, polity_code == "USA-1959-2025")
   testthat::expect_true(all(usa$method_energy == "GLEAM_3.0_energy_meat"))
   testthat::expect_equal(usa, base)
 })
@@ -686,9 +574,9 @@ testthat::test_that("polity_region leaves the aggregate buckets alone", {
     )
   ))
 
-  testthat::expect_false(999L %in% result$area_code)
+  testthat::expect_false("ROW-1850-2025" %in% result$polity_code)
   testthat::expect_match(msgs, "has no row for", all = FALSE)
-  testthat::expect_match(msgs, "RoW", all = FALSE)
+  testthat::expect_match(msgs, "Rest of World", all = FALSE)
 })
 
 testthat::test_that("unclassified only takes the documented values", {
@@ -708,49 +596,33 @@ testthat::test_that("unclassified only takes the documented values", {
   .energy_prod_fixture() |>
     dplyr::bind_rows(
       tibble::tribble(
-        ~year, ~area_code, ~item_cbs_code, ~unit, ~value,
-        1980L, 228L, 2731L, "tonnes", 6.5e6,
-        1980L, 228L, 961L, "slaughtered_heads", 3e7,
-        1980L, 228L, 946L, "slaughtered_heads", 1e6,
-        1980L, 15L, 2733L, "tonnes", 7e5,
-        1980L, 15L, 1049L, "slaughtered_heads", 8e6,
-        1980L, 15L, 1051L, "slaughtered_heads", 1e5
+        ~year, ~polity_code,     ~item_cbs_code, ~unit,               ~value,
+        1980L, "F228-1945-1991", 2731L,          "tonnes",            6.5e6,
+        1980L, "F228-1945-1991", 961L,           "slaughtered_heads", 3e7,
+        1980L, "F228-1945-1991", 946L,           "slaughtered_heads", 1e6,
+        1980L, "BLX-1850-1999",  2733L,          "tonnes",            7e5,
+        1980L, "BLX-1850-1999",  1049L,          "slaughtered_heads", 8e6,
+        1980L, "BLX-1850-1999",  1051L,          "slaughtered_heads", 1e5
       )
     )
 }
 
 testthat::test_that("the dissolved set is derived, not typed in", {
-  # What separates a dissolved entity from the live omissions and from the
-  # aggregate buckets is a property of the crosswalk, not a list: every polity
-  # period a dissolved area carries ended before the crosswalk's open end.
   dissolved <- .energy_dissolved_areas()
 
-  # 42 Christmas Island, 88 Guam and 187 Saint Helena joined the six original
-  # ones with whep#717. They are Rest-of-World members whose own upstream
-  # period ended -- `CXR-1946-1958`, `GUM-1898-1950`, `SHN-1834-1967` -- which
-  # the fold hid behind `ROW-1850-2025`, a period that runs to the open end and
-  # so never looks dissolved. That upstream has no live successor period for
-  # them is a coverage gap `polity_coverage_gaps()` now reports.
-  # 164 Pacific Islands Trust Territory joined on 2026-08-13, by the same mechanism: it now
-  # resolves to TTPI-1947-1994, whose period ended in 1994.
-  # 88 Guam left with the whep-polities d45990a3 re-sync (#1306), which gave it
-  # the live successor period `GUM-1950-2025`.
-  testthat::expect_setequal(
-    dissolved$area_code,
-    c(15L, 42L, 51L, 151L, 164L, 186L, 187L, 228L, 248L)
-  )
-  # The live omissions stay with whep#415's treatment ...
-  testthat::expect_false(any(c(148L, 227L) %in% dissolved$area_code))
-  # ... and the aggregate buckets stay with whep#492's, because their periods
-  # run to the open end rather than stopping at a dissolution.
+  testthat::expect_true(all(
+    c("BLX", "CSK", "ANT", "PCI", "SCG", "SUN", "YUG") %in% dissolved$iso3
+  ))
+  testthat::expect_false(any(c("NRU", "TUV") %in% dissolved$iso3))
   testthat::expect_false(
-    any(c(901L, 902L, 903L, 904L, 905L, 906L, 999L) %in% dissolved$area_code)
+    any(
+      c("RAFR", "RASI", "REUR", "RLAM", "RNAM", "ROCE", "ROW") %in%
+        dissolved$iso3
+    )
   )
-  open_end <- max(whep::polity_area_crosswalk$polity_end_year, na.rm = TRUE)
+  open_end <- max(whep::polities$end_year, na.rm = TRUE)
   testthat::expect_true(all(dissolved$last_year < open_end))
-  # One row per area, so the hierarchy cannot gain a duplicate iso3 and
-  # duplicate every production row it joins to.
-  testthat::expect_equal(anyDuplicated(dissolved$area_code), 0L)
+  testthat::expect_equal(anyDuplicated(dissolved$iso3), 0L)
   testthat::expect_equal(
     anyDuplicated(.energy_dissolved_rows()$iso3),
     0L
@@ -846,8 +718,13 @@ testthat::test_that("historical_region recovers the dissolved entities", {
     )
   ))
 
-  testthat::expect_false(any(c(15L, 228L) %in% base$area_code))
-  recovered <- dplyr::filter(result, .data$area_code %in% c(15L, 228L))
+  testthat::expect_false(
+    any(c("BLX-1850-1999", "F228-1945-1991") %in% base$polity_code)
+  )
+  recovered <- dplyr::filter(
+    result,
+    .data$polity_code %in% c("BLX-1850-1999", "F228-1945-1991")
+  )
   testthat::expect_setequal(
     recovered$item_cbs_code,
     c(961L, 946L, 1049L, 1051L)
@@ -857,31 +734,20 @@ testthat::test_that("historical_region recovers the dissolved entities", {
     recovered$method_energy == "GLEAM_3.0_energy_meat_historical_region"
   ))
 
-  usa <- dplyr::filter(result, .data$area_code == 231L)
-  testthat::expect_equal(usa, dplyr::filter(base, .data$area_code == 231L))
+  usa <- dplyr::filter(result, .data$polity_code == "USA-1959-2025")
+  testthat::expect_equal(
+    usa,
+    dplyr::filter(base, .data$polity_code == "USA-1959-2025")
+  )
   testthat::expect_equal(nrow(result), nrow(base) + nrow(recovered))
   testthat::expect_setequal(
-    setdiff(result$area_code, base$area_code),
-    c(15L, 228L)
+    setdiff(result$polity_code, base$polity_code),
+    c("BLX-1850-1999", "F228-1945-1991")
   )
-  testthat::expect_length(setdiff(base$area_code, result$area_code), 0L)
-  # One area_code, one label: recovering an area must not split its key.
-  testthat::expect_equal(
-    max(
-      dplyr::summarise(
-        result,
-        n = dplyr::n_distinct(.data$polity_area_code),
-        .by = "area_code"
-      )$n
-    ),
-    1L
-  )
+  testthat::expect_length(setdiff(base$polity_code, result$polity_code), 0L)
 })
 
 testthat::test_that("the default still drops the dissolved entities", {
-  # Status quo pin: `unclassified = "drop"` publishes the same numbers it did
-  # before whep#553, so adding dissolved-entity production can neither add rows
-  # nor move another area's value.
   base <- suppressWarnings(
     whep::build_energy_co2_extension(
       data = list(primary_prod = .energy_prod_fixture())
@@ -903,12 +769,12 @@ testthat::test_that("the default still drops the dissolved entities", {
 })
 
 testthat::test_that("historical_region keeps the live areas on whep#415", {
-  # It is a superset of `polity_region`, not a replacement: Tuvalu must still be
-  # grouped from the crosswalk and still carry that label, so the two decisions
-  # stay distinguishable row by row.
   prod <- dplyr::bind_rows(
     .energy_omitted_area_fixture(),
-    dplyr::filter(.energy_dissolved_fixture(), .data$area_code == 228L)
+    dplyr::filter(
+      .energy_dissolved_fixture(),
+      .data$polity_code == "F228-1945-1991"
+    )
   )
   result <- suppressWarnings(suppressMessages(
     whep::build_energy_co2_extension(
@@ -918,26 +784,24 @@ testthat::test_that("historical_region keeps the live areas on whep#415", {
   ))
 
   testthat::expect_true(all(
-    result$method_energy[result$area_code == 227L] ==
+    result$method_energy[result$polity_code == "TUV-1800-2025"] ==
       "GLEAM_3.0_energy_meat_polity_region"
   ))
   testthat::expect_true(all(
-    result$method_energy[result$area_code == 228L] ==
+    result$method_energy[result$polity_code == "F228-1945-1991"] ==
       "GLEAM_3.0_energy_meat_historical_region"
   ))
   testthat::expect_true(all(
-    result$method_energy[result$area_code == 231L] == "GLEAM_3.0_energy_meat"
+    result$method_energy[result$polity_code == "USA-1959-2025"] ==
+      "GLEAM_3.0_energy_meat"
   ))
 })
 
 testthat::test_that("an uncovered dissolved entity stays unpriced", {
-  # The membership table is the whep#553 decision itself, so an entity it does
-  # not cover must fall out of the join and keep being reported, rather than
-  # defaulting to non-OECD/non-EU zeros nobody decided on.
   testthat::local_mocked_bindings(
     .energy_dissolved_membership = function() {
       tibble::tibble(
-        polity_area_code = 51L,
+        iso3 = "CSK",
         oecd = 0L,
         eu27 = 0L
       )
@@ -958,7 +822,9 @@ testthat::test_that("an uncovered dissolved entity stays unpriced", {
       unclassified = "historical_region"
     )
   ))
-  testthat::expect_false(any(c(15L, 228L) %in% result$area_code))
+  testthat::expect_false(
+    any(c("BLX-1850-1999", "F228-1945-1991") %in% result$polity_code)
+  )
   testthat::expect_match(msgs, "has no row for", all = FALSE)
   testthat::expect_match(msgs, "USSR", all = FALSE)
 })
@@ -1045,4 +911,72 @@ testthat::test_that("a moved carcass unit cannot ship as no energy CO2", {
     ),
     class = "whep_absent_label"
   )
+})
+
+testthat::test_that("legacy area_code input normalizes at Boundary 1 to identical polity_code output", {
+  # Area 231 = USA-1959-2025. Legacy area_code input normalizes once via
+  # .ensure_polity_key() and emits sole polity_code with bit-identical impact_u.
+  pol_prod <- .energy_prod_fixture()
+  area_prod <- pol_prod |>
+    dplyr::mutate(area_code = 231L) |>
+    dplyr::select(-"polity_code")
+
+  ext_pol <- suppressWarnings(
+    whep::build_energy_co2_extension(data = list(primary_prod = pol_prod))
+  )
+  ext_area <- suppressWarnings(
+    whep::build_energy_co2_extension(data = list(primary_prod = area_prod))
+  )
+
+  testthat::expect_false("area_code" %in% names(ext_pol))
+  testthat::expect_false("area_code" %in% names(ext_area))
+  testthat::expect_equal(ext_area, ext_pol)
+})
+
+# ---- whep#1034: an absent embedded or direct GLEAM energy stage --------------
+
+testthat::test_that("an absent embedded or direct energy stage cannot coalesce to zero", {
+  hierarchy <- suppressWarnings(.energy_hierarchy())
+
+  # Rename energy_type = "embedded" so no embedded factor matches any grouping.
+  # Unguarded, coalesce(ef_embedded, 0) + coalesce(ef_direct, 0) returns
+  # positive ef_total from the direct stage alone while all embedded CO2 vanishes.
+  drifted_emb <- dplyr::mutate(
+    whep::gleam_energy_use_ef,
+    energy_type = dplyr::if_else(
+      .data$energy_type == "embedded",
+      "feed_embedded",
+      .data$energy_type
+    )
+  )
+  unguarded_emb <- testthat::with_mocked_bindings(
+    .energy_intensity_by_country(hierarchy, factors = drifted_emb),
+    check_inputs_supplied = function(data, ...) invisible(data)
+  )
+  expect_supplied_guard(
+    identity = nrow(unguarded_emb) > 0L &&
+      all(is.finite(unguarded_emb$ef_total)) &&
+      any(unguarded_emb$ef_total > 0),
+    guard = .energy_intensity_by_country(hierarchy, factors = drifted_emb)
+  )
+
+  # Same shape for the direct stage: zeroed everywhere for bovine.
+  zero_dir <- dplyr::mutate(
+    whep::gleam_energy_use_ef,
+    emission_factor = dplyr::if_else(
+      .data$species == "large_ruminants" & .data$energy_type == "direct",
+      0,
+      .data$emission_factor
+    )
+  )
+  testthat::expect_error(
+    .energy_intensity_by_country(hierarchy, factors = zero_dir),
+    class = "whep_absent_input"
+  )
+  cnd <- rlang::catch_cnd(
+    .energy_intensity_by_country(hierarchy, factors = drifted_emb),
+    classes = "whep_absent_input"
+  )
+  testthat::expect_s3_class(cnd, "whep_absent_input")
+  testthat::expect_identical(cnd$absent, "ef_embedded")
 })

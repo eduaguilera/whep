@@ -12,6 +12,9 @@ build_detailed_trade(
   method_unbacked_quantity = c("drop", "keep", "abort"),
   method_head_units = c("convert", "drop", "abort"),
   method_time_coverage = c("cbs_cells", "cbs_years"),
+  extend_method = c("legacy", "classified"),
+  reconcile_mirror = FALSE,
+  reconcile_closure = c("discrepancy", "exact"),
   example = FALSE
 )
 }
@@ -74,6 +77,36 @@ cell. The historical behaviour.
 
 Ignored when \code{extend_time = FALSE}.}
 
+\item{extend_method}{How \code{\link[=build_detailed_trade]{build_detailed_trade()}} extends bilateral shares
+when \code{extend_time = TRUE}. See the \emph{Time extension and CBS coverage}
+section. One of:
+\itemize{
+\item \code{"legacy"} (default): historical \code{tidyr::complete(..., fill = list( value = 0))} and unbounded \code{\link[=fill_linear]{fill_linear()}}, preserving exact parity
+with existing builds.
+\item \code{"classified"}: classifies the panel with \code{\link[=classify_panel_cells]{classify_panel_cells()}} so
+unobserved gaps outside active reporting windows stay \code{NA_real_},
+structural zeros stay \code{0}, non-existent polity years are excluded, and
+gap-filling is bounded (5-year extrapolation, 10-year interior span)
+with out-of-bound gaps kept explicit.
+}
+
+Ignored when \code{extend_time = FALSE}.}
+
+\item{reconcile_mirror}{Logical. If \code{TRUE}, reconcile bilateral mirror
+flows and world balances on native \verb{(polity_code, partner_polity_code, year)} via \code{\link[=reconcile_trade_matrix]{reconcile_trade_matrix()}} before computing \code{country_share}.
+Default \code{FALSE}.}
+
+\item{reconcile_closure}{World balance closure policy used when
+\code{reconcile_mirror = TRUE}. One of:
+\itemize{
+\item \code{"discrepancy"} (default): variance-weighted soft Stone-Byron closure
+(\code{closure = "soft"} in \code{\link[=reconcile_trade_matrix]{reconcile_trade_matrix()}}) with an explicit
+\code{"reconcile_residual"} row whenever world discrepancy exceeds tolerance.
+\item \code{"exact"}: exact zero world residual (\code{sum(exports) == sum(imports)}).
+}
+
+Ignored when \code{reconcile_mirror = FALSE}.}
+
 \item{example}{Logical. If \code{TRUE}, return a small example tibble
 without downloading remote data. Default \code{FALSE}.}
 }
@@ -81,15 +114,12 @@ without downloading remote data. Default \code{FALSE}.}
 A tibble with columns:
 \itemize{
 \item \code{year}: Integer year.
-\item \code{area_code}: Numeric polity code of the reporter country, the
-\code{polity_area_code} its FAOSTAT area resolves to in that year.
-\item \code{polity_area_code}, \code{reporting_polity_code}, \code{reporting_polity_name},
-\code{reporting_polity_has_geometry}: the reporter's polity columns, see
+\item \code{polity_code}: Canonical polity code of the reporter country.
+\item \code{reporting_polity_code}, \code{reporting_polity_name},
+\code{reporting_polity_has_geometry}: the reporter's polity metadata, see
 the \emph{Polity columns} section.
-\item \code{area_code_partner}: Numeric polity code of the partner country.
 \item \code{partner_polity_code}, \code{partner_polity_name},
-\code{partner_polity_has_geometry}, \code{partner_polity_area_code}: the same
-polity columns for the partner.
+\code{partner_polity_has_geometry}: the same polity columns for the partner.
 \item \code{element}: Either \code{"import"} or \code{"export"}.
 \item \code{item_cbs}: CBS item name.
 \item \code{item_cbs_code}: Numeric CBS item code.
@@ -103,6 +133,12 @@ consumer can tell which variant it is holding.
 rows, recorded for the same reason.
 \item \code{method_time_coverage}: the coverage rule of the time extension, or
 \code{NA} when \code{extend_time = FALSE}.
+\item When \code{reconcile_mirror = TRUE}, additional mirror-reconciliation
+columns from \code{\link[=reconcile_trade_matrix]{reconcile_trade_matrix()}}: \code{mirror_status},
+\code{mirror_conflict}, \code{reconcile_residual}, and \code{method_trade_reconcile}.
+\item When \code{extend_time = TRUE} and \code{extend_method = "classified"},
+additional panel classification columns from \code{\link[=classify_panel_cells]{classify_panel_cells()}}:
+\code{status}, \code{gap_position}, and \code{distance}.
 }
 }
 \description{
@@ -126,7 +162,7 @@ in which the reporter reported nothing at all for that item and element
 which of those filled shares are kept:
 \itemize{
 \item \code{"cbs_cells"} (default) keeps an extended share only in a
-\verb{(year, area_code, item_cbs_code, element)} cell where \code{cbs} reports a
+\verb{(year, polity_code, item_cbs_code, element)} cell where \code{cbs} reports a
 non-missing, non-zero flow for that element. A share partitions a CBS
 total among partners; where there is no total there is nothing to
 partition, so no share is invented there. Observed trade rows are
@@ -152,12 +188,48 @@ for 2023 (89.0\%), extending from trade years 1986-1987 and 2020-2021;
 and 231,530 of 249,833 for 2000 (92.7\%) and 279,210 of 293,815 for 2010
 (95.0\%), with trade years 1999-2001 and 2009-2011.
 
-Neither method bounds the \strong{year axis}. The pin covers 1986-2021, while
-\code{\link[=build_commodity_balances]{build_commodity_balances()}} defaults to 1850-2023, so 138 of the 174
-extended years (79\%) lie outside the trade record entirely and carry the
-1986 (or 2021) partner mix held constant. CBS is itself extended back to
-1850, so scoping to its cells does not shorten that back-cast; pass a
-year-scoped \code{cbs} to limit it.
+Neither method bounds the \strong{year axis} under \code{extend_method = "legacy"}.
+The pin covers 1986-2021, while \code{\link[=build_commodity_balances]{build_commodity_balances()}} defaults to
+1850-2023, so 138 of the 174 extended years (79\%) lie outside the trade
+record entirely and carry the 1986 (or 2021) partner mix held constant. CBS
+is itself extended back to 1850, so scoping to its cells does not shorten
+that back-cast; pass a year-scoped \code{cbs} to limit it, or select
+\code{extend_method = "classified"}.
+
+With \code{extend_method = "classified"}, the extension grid is completed with
+\code{NA_real_} instead of blind zero-fill and classified with
+\code{\link[=classify_panel_cells]{classify_panel_cells()}}:
+\itemize{
+\item Non-observed partner cells in years where the reporter actively reported
+that \verb{(polity_code, item_cbs_code, element, unit)} flow are marked
+\code{status = "structural_zero"} with \code{value = 0} and \code{country_share = 0}.
+\item Non-observed cells outside the territorial lifespan of either
+\code{polity_code} or \code{partner_polity_code} in \code{whep::polities} are marked
+\code{"not_applicable"} and excluded, without overwriting any observed row.
+\item Remaining non-reporting years stay \code{status = "missing"} with
+\code{value = NA_real_} (never coerced to \code{0}). Bounded gap-filling
+interpolates interior gaps up to 10 years wide and carries boundary shares
+at most 5 years beyond the reporter's active span (operational defaults
+allowing short CBS bridges such as 2021-2023 while refusing multi-decade
+constant-share back-casts), renormalising surviving shares if a partner
+was excluded as \code{"not_applicable"}. Gaps beyond those bounds remain
+explicit (\code{country_share = NA_real_}, \code{source_country_share = "Unfilled"}).
+}
+}
+
+\section{Bilateral mirror reconciliation}{
+
+When \code{reconcile_mirror = TRUE}, aggregated native polity-level flows are
+routed through \code{\link[=reconcile_trade_matrix]{reconcile_trade_matrix()}} before computing \code{country_share}.
+Directed \verb{(polity_code, partner_polity_code, year)} exports and mirror
+imports are merged by inverse-variance precision weighting (propagating
+\code{Flag} / \code{fao_flag} reliability from \code{\link[=default_flag_reliability]{default_flag_reliability()}} when
+present in \code{raw_trade}), recovering single-sided reports onto both sides.
+\code{reconcile_closure} selects the world balance closure policy:
+\code{"discrepancy"} (default) maps to soft Stone-Byron closure (\code{closure = "soft"}) with an explicit \code{"reconcile_residual"} row whenever world
+imbalance exceeds tolerance, and \code{"exact"} enforces zero world residual.
+When \code{reconcile_mirror = FALSE} (default), reconciliation is skipped for
+bitwise parity with historical builds.
 }
 
 \section{Quantities FAOSTAT does not back with a mass}{

@@ -261,12 +261,9 @@ result (whep#582).
 \code{area_key} selects which of the two the output carries. It is not a
 fallback: \code{"grid"} is the default, reproduces today's codes
 bit-for-bit, and warns naming the codes that cannot join;
-\code{"polity_area"} resolves each code to its bucket through
-\link{polity_area_crosswalk} before the polity columns are attached, so
-\code{area_code} and \code{polity_area_code} agree in every row. It respects
-\code{options(whep.unfold_rest_of_world)} (see \code{\link[=folded_reporting_areas]{folded_reporting_areas()}}),
-so the output and the national tables agree about where a Rest-of-World
-member's rows belong.
+\code{"polity_area"} resolves each code through \link{polity_area_crosswalk} before
+the polity columns are attached, so \code{area_code} and \code{polity_area_code} agree
+in every row.
 
 Under \code{"polity_area"} the raw reporting code is \strong{carried, not
 replaced}: the output gains \code{grid_area_code}, joined with \code{+} where two
@@ -304,8 +301,8 @@ LUH2-proportional allocation.
 \examples{
 # Minimal example with toy data
 country_areas <- tibble::tribble(
-  ~year, ~area_code, ~item_prod_code, ~harvested_area_ha,
-  2000L, 1L, 15L, 1000
+  ~year, ~polity_code, ~item_prod_code, ~harvested_area_ha,
+  2000L, "ARM-1991-2025", 15L, 1000
 )
 crop_patterns <- tibble::tribble(
   ~lon, ~lat, ~item_prod_code, ~harvest_fraction,
@@ -318,9 +315,9 @@ gridded_cropland <- tibble::tribble(
   0.75, 50.25, 2000L, 500
 )
 country_grid <- tibble::tribble(
-  ~lon, ~lat, ~area_code, ~cell_area_frac,
-  0.25, 50.25, 1L, 1,
-  0.75, 50.25, 1L, 1
+  ~lon, ~lat, ~polity_code, ~cell_area_frac,
+  0.25, 50.25, "ARM-1991-2025", 1,
+  0.75, 50.25, "ARM-1991-2025", 1
 )
 build_gridded_landuse(
   country_areas, crop_patterns, gridded_cropland, country_grid,

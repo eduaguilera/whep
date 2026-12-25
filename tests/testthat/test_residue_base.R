@@ -70,10 +70,10 @@ testthat::test_that("the pin's ratio follows Wirsenius's region membership", {
 
   # Peas have an IPCC line and are estimated from yield by default
   # (whep#1518); the pin's ratio, which this re-keys, is still selectable.
-  out <- whep::get_primary_residues(non_cereal_residue = "pin")
+  out <- whep::get_primary_residues(source = "pin", non_cereal_residue = "pin")
 
-  russia <- out[out$area_code == 185L, ]
-  spain <- out[out$area_code == 203L, ]
+  russia <- out[out$polity_code == "RUS-1991-2014", ]
+  spain <- out[out$polity_code == "ESP-1800-2025", ]
   # The recovery is undone on the HANPP region the pin was WRITTEN with ...
   gross <- 90 / legacy_rate("Pulses", "South and Central Asia")
   # ... and only then is the ratio re-keyed on Wirsenius's own region.
@@ -99,7 +99,7 @@ testthat::test_that("cereal residue is estimated from production and area", {
   )
   local_mocked_bindings(whep_read_file = function(name, ...) pin)
 
-  out <- whep::get_primary_residues()
+  out <- whep::get_primary_residues(source = "pin")
 
   expected <- whep::calculate_crop_residues(
     tibble::tibble(
@@ -122,7 +122,10 @@ testthat::test_that("cereal residue is estimated from production and area", {
   # The pin's own cereal residue figure does not enter.
   pin$Prod_ygpit_Mg[pin$Product_residue == "Residue"] <- 5
   local_mocked_bindings(whep_read_file = function(name, ...) pin)
-  testthat::expect_equal(whep::get_primary_residues()$value_dm, expected)
+  testthat::expect_equal(
+    whep::get_primary_residues(source = "pin")$value_dm,
+    expected
+  )
 })
 
 testthat::test_that("every cereal method is selectable and recorded", {
@@ -140,7 +143,7 @@ testthat::test_that("every cereal method is selectable and recorded", {
   )
 
   for (method in c("ipcc", "ensemble", "ratio")) {
-    out <- whep::get_primary_residues(cereal_residue = method)
+    out <- whep::get_primary_residues(source = "pin", cereal_residue = method)
     testthat::expect_equal(
       out$value_dm,
       whep::calculate_crop_residues(x, method = method)$residue_dm_t
@@ -176,7 +179,10 @@ testthat::test_that("the wirsenius method applies Table 3.16 directly", {
     )
   })
 
-  out <- whep::get_primary_residues(cereal_residue = "wirsenius")
+  out <- whep::get_primary_residues(
+    source = "pin",
+    cereal_residue = "wirsenius"
+  )
 
   testthat::expect_equal(
     out$value_dm,
@@ -204,7 +210,7 @@ testthat::test_that("a cereal without production or area is refused", {
   local_mocked_bindings(whep_read_file = function(name, ...) no_area)
   expect_supplied_guard(
     identity = isTRUE(all.equal(vacuous, 0)),
-    guard = whep::get_primary_residues(),
+    guard = whep::get_primary_residues(source = "pin"),
     class = "whep_residue_no_product"
   )
 
@@ -212,7 +218,7 @@ testthat::test_that("a cereal without production or area is refused", {
     residue_pin(wheat_rows("Spain", 999))
   })
   testthat::expect_error(
-    whep::get_primary_residues(),
+    whep::get_primary_residues(source = "pin"),
     class = "whep_residue_no_product"
   )
 
@@ -223,7 +229,7 @@ testthat::test_that("a cereal without production or area is refused", {
     )
   })
   testthat::expect_error(
-    whep::get_primary_residues(),
+    whep::get_primary_residues(source = "pin"),
     class = "whep_residue_no_product"
   )
 })
@@ -237,7 +243,7 @@ testthat::test_that("a cereal split over two residue items is refused", {
     residue_pin(split, wheat_product("Spain", 1000, 400))
   })
   testthat::expect_error(
-    whep::get_primary_residues(),
+    whep::get_primary_residues(source = "pin"),
     class = "whep_residue_split_items"
   )
 })
@@ -300,7 +306,7 @@ testthat::test_that("a non-cereal with an IPCC line is estimated from yield", {
   )
   local_mocked_bindings(whep_read_file = function(name, ...) pin)
 
-  out <- whep::get_primary_residues()
+  out <- whep::get_primary_residues(source = "pin")
 
   expected <- ipcc_residue_dm("236", 1000, 400)
   testthat::expect_equal(out$value_dm, expected)
@@ -313,7 +319,10 @@ testthat::test_that("a non-cereal with an IPCC line is estimated from yield", {
 
   pin$Prod_ygpit_Mg[pin$Product_residue == "Residue"] <- 5
   local_mocked_bindings(whep_read_file = function(name, ...) pin)
-  testthat::expect_equal(whep::get_primary_residues()$value_dm, expected)
+  testthat::expect_equal(
+    whep::get_primary_residues(source = "pin")$value_dm,
+    expected
+  )
 })
 
 testthat::test_that("every non-cereal method is selectable and recorded", {
@@ -325,7 +334,10 @@ testthat::test_that("every non-cereal method is selectable and recorded", {
   })
 
   for (method in c("ipcc", "ensemble", "ratio")) {
-    out <- whep::get_primary_residues(non_cereal_residue = method)
+    out <- whep::get_primary_residues(
+      source = "pin",
+      non_cereal_residue = method
+    )
     testthat::expect_equal(
       out$value_dm,
       ipcc_residue_dm("236", 1000, 400, method = method)
@@ -333,14 +345,17 @@ testthat::test_that("every non-cereal method is selectable and recorded", {
     testthat::expect_equal(out$method_residue, method)
   }
   # The pin's ratio stays selectable: the recovery undone, nothing else.
-  out <- whep::get_primary_residues(non_cereal_residue = "pin")
+  out <- whep::get_primary_residues(source = "pin", non_cereal_residue = "pin")
   testthat::expect_equal(
     out$value,
     999 / legacy_rate("Soybeans", "West Europe")
   )
   testthat::expect_equal(out$method_residue, "pin")
   testthat::expect_error(
-    whep::get_primary_residues(non_cereal_residue = "wirsenius"),
+    whep::get_primary_residues(
+      source = "pin",
+      non_cereal_residue = "wirsenius"
+    ),
     class = "rlang_error"
   )
 })
@@ -355,7 +370,7 @@ testthat::test_that("a crop with no Table 11.2 line keeps the pin's ratio", {
     )
   })
 
-  out <- whep::get_primary_residues()
+  out <- whep::get_primary_residues(source = "pin")
 
   testthat::expect_equal(
     out$value,
@@ -377,12 +392,13 @@ testthat::test_that("a zero-recovery crop gets the residue it produced", {
     )
   })
 
-  out <- whep::get_primary_residues()
+  out <- whep::get_primary_residues(source = "pin")
 
   testthat::expect_equal(out$value_dm, ipcc_residue_dm("116", 30000, 1000))
   testthat::expect_gt(out$value_dm, 0)
   testthat::expect_equal(
-    whep::get_primary_residues(non_cereal_residue = "pin") |> nrow(),
+    whep::get_primary_residues(source = "pin", non_cereal_residue = "pin") |>
+      nrow(),
     0L
   )
 })
@@ -396,7 +412,7 @@ testthat::test_that("a non-cereal without production or area is refused", {
   local_mocked_bindings(whep_read_file = function(name, ...) no_area)
   expect_supplied_guard(
     identity = isTRUE(all.equal(vacuous, 0)),
-    guard = whep::get_primary_residues(),
+    guard = whep::get_primary_residues(source = "pin"),
     class = "whep_residue_no_product"
   )
 
@@ -404,12 +420,15 @@ testthat::test_that("a non-cereal without production or area is refused", {
     residue_pin(crop_rows("soybean", "Spain", 999))
   })
   testthat::expect_error(
-    whep::get_primary_residues(),
+    whep::get_primary_residues(source = "pin"),
     class = "whep_residue_no_product"
   )
   # The pin's ratio needs no production row.
   testthat::expect_equal(
-    whep::get_primary_residues(non_cereal_residue = "pin")$method_residue,
+    whep::get_primary_residues(
+      source = "pin",
+      non_cereal_residue = "pin"
+    )$method_residue,
     "pin"
   )
 })
@@ -460,11 +479,12 @@ testthat::test_that("the Wirsenius region keeps every other HANPP label", {
       "West Europe"
     )
   )
-  # Every area of `regions_full` reaches one of the eight table regions.
-  regions <- whep:::.residue_area_regions()
+  # Every polity with a HANPP region reaches one of the eight table regions.
+  pr <- whep::polity_regions |>
+    dplyr::filter(!is.na(.data$region_hanpp))
+  wirs <- whep:::.residue_wirsenius_region(pr$region_hanpp, pr$region_un_sub)
   testthat::expect_true(all(
-    regions$region_wirsenius %in%
-      whep::whep_coef_table("residue_recovery")$region_krausmann
+    wirs %in% whep::whep_coef_table("residue_recovery")$region_krausmann
   ))
 })
 
@@ -506,7 +526,7 @@ testthat::test_that("oil palm residue is Malaysia's fronds and trunks per t", {
   # rate (0.9 here) on top, and not re-keyed on another region's ratio.
   local_mocked_bindings(whep_read_file = function(name, ...) oil_palm_pin())
 
-  out <- whep::get_primary_residues()
+  out <- whep::get_primary_residues(source = "pin")
 
   palm <- out[out$item_cbs_code_crop == 254, ]
   testthat::expect_equal(palm$value_dm, malaysia_2010_dm)
@@ -531,7 +551,10 @@ testthat::test_that("the anchored oil palm residue survives into the CBS", {
   # anchor must arrive whole and be recovered once.
   local_mocked_bindings(whep_read_file = function(name, ...) oil_palm_pin())
 
-  cbs <- suppressMessages(whep:::.read_crop_residues(years = 2010)) |>
+  cbs <- suppressMessages(whep:::.read_crop_residues(
+    years = 2010,
+    residues = whep::get_primary_residues(source = "pin")
+  )) |>
     tibble::as_tibble()
 
   firewood <- cbs[cbs$item_cbs == "Firewood" & cbs$element == "production", ]
@@ -549,7 +572,10 @@ testthat::test_that("the anchored oil palm residue survives into the CBS", {
 testthat::test_that("oil palm residue can be anchored per hectare", {
   local_mocked_bindings(whep_read_file = function(name, ...) oil_palm_pin())
 
-  out <- whep::get_primary_residues(oil_palm_residue = "per_hectare")
+  out <- whep::get_primary_residues(
+    source = "pin",
+    oil_palm_residue = "per_hectare"
+  )
 
   palm <- out[out$item_cbs_code_crop == 254, ]
   testthat::expect_equal(palm$value_dm, 4853766 * 60e6 / 4.85e6)
@@ -559,7 +585,7 @@ testthat::test_that("oil palm residue can be anchored per hectare", {
 testthat::test_that("oil palm residue can be kept as the pin's", {
   local_mocked_bindings(whep_read_file = function(name, ...) oil_palm_pin())
 
-  out <- whep::get_primary_residues(oil_palm_residue = "pin")
+  out <- whep::get_primary_residues(source = "pin", oil_palm_residue = "pin")
 
   palm <- out[out$item_cbs_code_crop == 254, ]
   # The pin's recovery undone, as for every non-cereal crop; Permanent crops
@@ -579,7 +605,7 @@ testthat::test_that("oil palm residue without its fruit row aborts", {
   })
 
   testthat::expect_error(
-    whep::get_primary_residues(),
+    whep::get_primary_residues(source = "pin"),
     class = "whep_oil_palm_no_product"
   )
 })
@@ -590,10 +616,13 @@ testthat::test_that("only the per-hectare anchor needs the hectares", {
   })
 
   testthat::expect_error(
-    whep::get_primary_residues(oil_palm_residue = "per_hectare"),
+    whep::get_primary_residues(
+      source = "pin",
+      oil_palm_residue = "per_hectare"
+    ),
     class = "whep_oil_palm_no_product"
   )
-  out <- whep::get_primary_residues()
+  out <- whep::get_primary_residues(source = "pin")
   testthat::expect_equal(
     out$value_dm[out$item_cbs_code_crop == 254],
     malaysia_2010_dm
@@ -644,7 +673,7 @@ testthat::test_that("sugar cane trash is 0.14 t of dry matter per t of cane", {
   # anchor is not divided by the pin's recovery rate on top.
   local_mocked_bindings(whep_read_file = function(name, ...) sugar_cane_pin())
 
-  out <- whep::get_primary_residues()
+  out <- whep::get_primary_residues(source = "pin")
 
   cane <- out[out$item_cbs_code_crop == 2536, ]
   testthat::expect_equal(cane$value_dm, 0.14 * 717462101)
@@ -662,7 +691,9 @@ testthat::test_that("sugar cane trash is 0.14 t of dry matter per t of cane", {
     sugar_cane_pin(residue = 1)
   })
   testthat::expect_equal(
-    whep::get_primary_residues()$value_dm[out$item_cbs_code_crop == 2536],
+    whep::get_primary_residues(
+      source = "pin"
+    )$value_dm[out$item_cbs_code_crop == 2536],
     0.14 * 717462101
   )
 })
@@ -670,11 +701,42 @@ testthat::test_that("sugar cane trash is 0.14 t of dry matter per t of cane", {
 testthat::test_that("sugar cane trash can be kept as the pin's", {
   local_mocked_bindings(whep_read_file = function(name, ...) sugar_cane_pin())
 
-  out <- whep::get_primary_residues(sugar_cane_residue = "pin")
+  out <- whep::get_primary_residues(source = "pin", sugar_cane_residue = "pin")
 
   cane <- out[out$item_cbs_code_crop == 2536, ]
   testthat::expect_equal(cane$method_residue, "pin")
   testthat::expect_false(isTRUE(all.equal(cane$value_dm, 0.14 * 717462101)))
+})
+
+testthat::test_that("the anchored sugar cane trash survives into the CBS", {
+  # whep#1551. The CBS books the recovered share of gross trash as Other crop
+  # residues (2106) production. Brazil is in Latin America and Caribbean, where
+  # Sugar Cane recovers 0.9: the 0.14 t DM / t cane anchor must arrive gross
+  # and be recovered exactly once.
+  local_mocked_bindings(whep_read_file = function(name, ...) sugar_cane_pin())
+
+  cbs <- suppressMessages(whep:::.read_crop_residues(
+    years = 2010L,
+    residues = whep::get_primary_residues(source = "pin")
+  )) |>
+    tibble::as_tibble()
+
+  bra_res <- cbs[
+    cbs$polity_code == "BRA-1909-2025" &
+      cbs$item_cbs_code == 2106L &
+      cbs$element == "production",
+  ]
+  rates <- whep::whep_coef_table("residue_recovery")
+  lac_rate <- rates$recovery_rates_wirsenius[
+    rates$cat_krausmann == "Sugar Cane" &
+      rates$region_krausmann == "Latin America and Caribbean"
+  ]
+  testthat::expect_equal(
+    bra_res$value,
+    lac_rate *
+      (0.14 * 717462101) /
+      biomass_coef("Sugarcane", "Residue_kgDM_kgFM")
+  )
 })
 
 testthat::test_that("sugar cane trash without its cane row aborts", {
@@ -685,10 +747,10 @@ testthat::test_that("sugar cane trash without its cane row aborts", {
   })
 
   testthat::expect_error(
-    whep::get_primary_residues(),
+    whep::get_primary_residues(source = "pin"),
     class = "whep_residue_anchor_no_product"
   )
-  out <- whep::get_primary_residues(sugar_cane_residue = "pin")
+  out <- whep::get_primary_residues(source = "pin", sugar_cane_residue = "pin")
   testthat::expect_true(any(out$item_cbs_code_crop == 2536))
 })
 
@@ -702,21 +764,19 @@ testthat::test_that("get_primary_residues rejects an unknown cane method", {
 # A source-specific gross-trash estimate must cover the requested polity/year;
 # it must not fall back to a global coefficient when local evidence is absent.
 .cane_supplied_fixture <- function() {
-  whep:::.add_reporting_polity_columns(
-    tibble::tibble(area_code = 21L, year = 2010L)
-  ) |>
-    dplyr::transmute(
-      reporting_polity_code,
-      year,
-      residue_dm_t = 123,
-      source = "offline_field_survey"
-    )
+  tibble::tibble(
+    reporting_polity_code = "BRA-1909-2025",
+    year = 2010L,
+    residue_dm_t = 123,
+    source = "offline_field_survey"
+  )
 }
 
 testthat::test_that("supplied cane gross DM is used once with provenance", {
   local_mocked_bindings(whep_read_file = function(name, ...) sugar_cane_pin())
   supplied <- .cane_supplied_fixture()
   out <- whep::get_primary_residues(
+    source = "pin",
     sugar_cane_residue = "supplied",
     sugar_cane_data = supplied
   )
@@ -737,6 +797,7 @@ testthat::test_that("supplied cane rejects missing and duplicate coverage", {
   supplied <- .cane_supplied_fixture()
   testthat::expect_error(
     whep::get_primary_residues(
+      source = "pin",
       sugar_cane_residue = "supplied",
       sugar_cane_data = supplied[0, ]
     ),
@@ -744,6 +805,7 @@ testthat::test_that("supplied cane rejects missing and duplicate coverage", {
   )
   testthat::expect_error(
     whep::get_primary_residues(
+      source = "pin",
       sugar_cane_residue = "supplied",
       sugar_cane_data = dplyr::bind_rows(supplied, supplied)
     ),
@@ -752,6 +814,7 @@ testthat::test_that("supplied cane rejects missing and duplicate coverage", {
   supplied$residue_dm_t <- NA_real_
   testthat::expect_error(
     whep::get_primary_residues(
+      source = "pin",
       sugar_cane_residue = "supplied",
       sugar_cane_data = supplied
     ),
@@ -770,7 +833,7 @@ testthat::test_that("residue anchors match resolved polities not names", {
   pin <- sugar_cane_pin() |>
     dplyr::rename_with(tolower) |>
     dplyr::filter(name_biomass == "Sugarcane") |>
-    dplyr::mutate(area_code = 21L)
+    dplyr::mutate(polity_code = "BRA-1909-2025")
   product <- dplyr::filter(pin, product_residue == "Product") |>
     dplyr::mutate(area = "another display label")
   residue <- dplyr::filter(pin, product_residue == "Residue")
@@ -786,7 +849,7 @@ testthat::test_that("residue anchors match resolved polities not names", {
     name_biomass = "Sugarcane",
     year = 2010L,
     area = "Brazil",
-    area_code = 21L,
+    polity_code = "BRA-1909-2025",
     prod_ygpit_mg = 100
   )
 }
@@ -818,7 +881,7 @@ testthat::test_that("supplied cane source and year must be meaningful", {
 
 testthat::test_that("anchors retain distinct unresolved source keys visibly", {
   rows <- .cane_anchor_fixture() |>
-    dplyr::mutate(area_code = NA_integer_, area = "unresolved source A")
+    dplyr::mutate(polity_code = NA_character_, area = "unresolved source A")
   rows <- dplyr::bind_rows(
     rows,
     dplyr::mutate(rows, area = "unresolved source B", prod_ygpit_mg = 200)
@@ -828,7 +891,7 @@ testthat::test_that("anchors retain distinct unresolved source keys visibly", {
     class = "whep_residue_anchor_source_identity"
   )
   testthat::expect_equal(nrow(out), 2L)
-  testthat::expect_true(all(is.na(out$area_code)))
+  testthat::expect_true(all(is.na(out$polity_code)))
   testthat::expect_equal(
     out$prod_ygpit_mg * biomass_coef("Sugarcane", "Residue_kgDM_kgFM"),
     c(14, 28)
@@ -859,13 +922,13 @@ testthat::test_that("supplied zero is retained and non-cane rows stay unchanged"
 
 testthat::test_that("an anonymous unresolved source is never an identity", {
   rows <- .cane_anchor_fixture() |>
-    dplyr::mutate(area = NA_character_, area_code = NA_integer_)
+    dplyr::mutate(area = NA_character_, polity_code = NA_character_)
   testthat::expect_error(
     whep:::.residue_sugar_cane_anchored(rows, rows, "per_product"),
     class = "whep_residue_anchor_missing_identity"
   )
   # A canonical identity does not require a display name.
-  rows$area_code <- 21L
+  rows$polity_code <- "BRA-1909-2025"
   out <- whep:::.residue_sugar_cane_anchored(rows, rows, "per_product")
   testthat::expect_equal(
     out$prod_ygpit_mg * biomass_coef("Sugarcane", "Residue_kgDM_kgFM"),
@@ -908,13 +971,21 @@ testthat::test_that("anchor dry matter fractions obey physical bounds", {
 
 testthat::test_that("canonical anchor identities respect annual intervals", {
   rows <- dplyr::bind_rows(
-    dplyr::mutate(.cane_anchor_fixture(), area_code = 206L, year = 2011L),
-    dplyr::mutate(.cane_anchor_fixture(), area_code = 206L, year = 2012L)
+    dplyr::mutate(
+      .cane_anchor_fixture(),
+      polity_code = "DZA-1919-1962",
+      year = 1961L
+    ),
+    dplyr::mutate(
+      .cane_anchor_fixture(),
+      polity_code = "DZA-1962-2025",
+      year = 1963L
+    )
   )
   keyed <- whep:::.residue_anchor_keys(rows, rows)
   testthat::expect_equal(
     keyed$residue$anchor_polity_code,
-    c("SUD-1956-2011", "F206-2011-2025")
+    c("DZA-1919-1962", "DZA-1962-2025")
   )
   testthat::expect_equal(keyed$residue$anchor_source_code, c(0L, 0L))
   testthat::expect_equal(nrow(keyed$residue), 2L)
@@ -928,7 +999,7 @@ testthat::test_that("supplied coverage cannot borrow another year or source key"
     whep:::.residue_cane_supplied(rows, wrong_year),
     class = "whep_cane_missing_data"
   )
-  unresolved <- dplyr::mutate(rows, area_code = NA_integer_)
+  unresolved <- dplyr::mutate(rows, polity_code = NA_character_)
   testthat::expect_error(
     whep:::.residue_cane_supplied(unresolved, supplied),
     class = "whep_cane_missing_data"
@@ -940,19 +1011,6 @@ testthat::test_that("supplied coverage cannot borrow another year or source key"
   )
 })
 
-testthat::test_that("unresolved labels cannot override distinct source codes", {
-  r <- dplyr::mutate(
-    .cane_anchor_fixture(),
-    area = "unresolved",
-    area_code = 999991L
-  )
-  p <- dplyr::mutate(r, area_code = 999992L)
-  testthat::expect_error(
-    whep:::.residue_sugar_cane_anchored(r, p, "per_product"),
-    class = "whep_residue_anchor_source_ambiguous"
-  )
-})
-
 testthat::test_that("display label columns are optional only for resolved keys", {
   rows <- dplyr::select(.cane_anchor_fixture(), -area)
   out <- whep:::.residue_sugar_cane_anchored(rows, rows, "per_product")
@@ -960,9 +1018,425 @@ testthat::test_that("display label columns are optional only for resolved keys",
     out$prod_ygpit_mg * biomass_coef("Sugarcane", "Residue_kgDM_kgFM"),
     14
   )
-  rows$area_code <- NA_integer_
+  rows$polity_code <- NA_character_
   testthat::expect_error(
     whep:::.residue_sugar_cane_anchored(rows, rows, "per_product"),
     class = "whep_residue_anchor_missing_identity"
+  )
+})
+
+testthat::test_that("residue base helpers run natively on polity_code without area_code", {
+  residues_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod, ~item_cbs,            ~item_cbs_crop,         ~name_biomass, ~product_residue, ~prod_ygpit_mg,
+    2010L, "ESP-1800-2025", "Wheat",    "Straw",              "Wheat and products",   "Wheat",       "Residue",        500,
+    2010L, "IND-1949-2025", "Wheat",    "Straw",              "Wheat and products",   "Wheat",       "Residue",        800,
+    2010L, "ESP-1800-2025", "Tomatoes", "Other crop residues", "Tomatoes and products", "Tomatoes",   "Residue",        200
+  )
+  products_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod, ~prod_ygpit_mg, ~area_ygpit_ha,
+    2010L, "ESP-1800-2025", "Wheat",    400,            100,
+    2010L, "IND-1949-2025", "Wheat",    600,            200,
+    2010L, "ESP-1800-2025", "Tomatoes", 300,            10
+  )
+
+  for (m in c("ipcc", "wirsenius")) {
+    out_pol <- whep:::.residue_ratio_corrected(residues_pol, products_pol, m)
+    testthat::expect_false("area_code" %in% names(out_pol))
+    testthat::expect_true("polity_code" %in% names(out_pol))
+    testthat::expect_identical(nrow(out_pol), 3L)
+    testthat::expect_true(all(out_pol$prod_ygpit_mg > 0))
+  }
+
+  cane_pol <- tibble::tibble(
+    name_biomass = "Sugarcane",
+    year = 2010L,
+    polity_code = "BRA-1909-2025",
+    prod_ygpit_mg = 100
+  )
+  cane_out <- whep:::.residue_sugar_cane_anchored(
+    cane_pol,
+    cane_pol,
+    "per_product"
+  )
+  testthat::expect_false("area_code" %in% names(cane_out))
+  testthat::expect_equal(
+    cane_out$prod_ygpit_mg * biomass_coef("Sugarcane", "Residue_kgDM_kgFM"),
+    14
+  )
+})
+
+# Live build_crop_residues() builder (Policy 5, whep#1676) ---------------------
+
+testthat::test_that("build_crop_residues matches .sci_crop_npp paddy rice rescaling", {
+  # get_primary_production() carries rice (item 27) milled at 0.67 extraction;
+  # build_crop_residues() must rescale to paddy (100 t) before pricing straw,
+  # matching .sci_crop_npp() identically.
+  prod <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~unit,    ~value,
+    2010L, "ESP-1800-2025", 15L,             2511L,          "tonnes", 1000,
+    2010L, "ESP-1800-2025", 15L,             2511L,          "ha",     400,
+    2010L, "ESP-1800-2025", 27L,             2807L,          "tonnes", 67,
+    2010L, "ESP-1800-2025", 27L,             2807L,          "ha",     20,
+    2010L, "ESP-1800-2025", 236L,            2555L,          "tonnes", 500,
+    2010L, "ESP-1800-2025", 236L,            2555L,          "ha",     200,
+    2010L, "ESP-1800-2025", 270L,            2558L,          "tonnes", 300,
+    2010L, "ESP-1800-2025", 270L,            2558L,          "ha",     100
+  ) |>
+    dplyr::mutate(live_anim_code = NA_integer_)
+
+  live <- whep::build_crop_residues(production = prod)
+  sci <- prod |>
+    whep:::.sci_crop_prod_wide() |>
+    whep:::.sci_crop_npp()
+
+  for (pair in list(
+    c("15", 2511L),
+    c("27", 2807L),
+    c("236", 2555L),
+    c("270", 2558L)
+  )) {
+    got <- live$value_dm[live$item_cbs_code_crop == as.integer(pair[[2]])]
+    exp <- sci$residue_dm_t[sci$item_prod_code == pair[[1]]]
+    testthat::expect_equal(got, exp)
+  }
+  testthat::expect_equal(live$value_dm, live$value * live$residue_kgdm_kgfm)
+  # Cereals (wheat, rice) book to Straw (2105); soybean and rapeseed to 2106.
+  testthat::expect_equal(
+    live$item_cbs_code_residue[live$item_cbs_code_crop == 2807L],
+    2105L
+  )
+  testthat::expect_equal(
+    live$item_cbs_code_residue[live$item_cbs_code_crop == 2555L],
+    2106L
+  )
+})
+
+testthat::test_that("build_crop_residues matches oil palm and sugar cane anchors", {
+  prod <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~unit,    ~value,
+    2010L, "MYS-1965-2025", 254L,            254L,           "tonnes", 83090935,
+    2010L, "MYS-1965-2025", 254L,            254L,           "ha",     4850000,
+    2010L, "BRA-1909-2025", 156L,            2536L,          "tonnes", 717462101,
+    2010L, "BRA-1909-2025", 156L,            2536L,          "ha",     9076706
+  )
+
+  out <- whep::build_crop_residues(production = prod)
+  palm <- out[out$item_cbs_code_crop == 254L, ]
+  cane <- out[out$item_cbs_code_crop == 2536L, ]
+
+  testthat::expect_equal(palm$value_dm, malaysia_2010_dm)
+  testthat::expect_equal(
+    palm$value,
+    malaysia_2010_dm / biomass_coef("Oil palm", "Residue_kgDM_kgFM")
+  )
+  testthat::expect_equal(palm$item_cbs_code_residue, 2107L)
+  testthat::expect_equal(palm$method_residue, "malaysia_nbs_per_product")
+
+  testthat::expect_equal(cane$value_dm, 0.14 * 717462101)
+  testthat::expect_equal(
+    cane$value,
+    0.14 * 717462101 / biomass_coef("Sugarcane", "Residue_kgDM_kgFM")
+  )
+  testthat::expect_equal(cane$item_cbs_code_residue, 2106L)
+  testthat::expect_equal(cane$method_residue, "hassuani_2005_provisional")
+
+  # Per-hectare oil palm anchor & supplied sugar cane gross DM
+  supplied <- tibble::tibble(
+    reporting_polity_code = "BRA-1909-2025",
+    year = 2010L,
+    residue_dm_t = 123,
+    source = "offline_field_survey"
+  )
+  out_alt <- whep::build_crop_residues(
+    production = prod,
+    oil_palm_residue = "per_hectare",
+    sugar_cane_residue = "supplied",
+    sugar_cane_data = supplied
+  )
+  testthat::expect_equal(
+    out_alt$value_dm[out_alt$item_cbs_code_crop == 254L],
+    60e6
+  )
+  testthat::expect_equal(
+    out_alt$method_residue[out_alt$item_cbs_code_crop == 254L],
+    "malaysia_nbs_per_hectare"
+  )
+  testthat::expect_equal(
+    out_alt$value_dm[out_alt$item_cbs_code_crop == 2536L],
+    123
+  )
+  testthat::expect_equal(
+    out_alt$method_residue[out_alt$item_cbs_code_crop == 2536L],
+    "supplied_gross_dm:offline_field_survey"
+  )
+})
+
+testthat::test_that("build_crop_residues supports wirsenius, other_residue, and years filter", {
+  prod <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~unit,    ~value,
+    2000L, "RUS-1991-2014", 15L,             "tonnes", 1000,
+    2000L, "RUS-1991-2014", 15L,             "ha",     400,
+    2000L, "ESP-1800-2025", 270L,            "tonnes", 500,
+    2000L, "ESP-1800-2025", 270L,            "ha",     200,
+    2010L, "ESP-1800-2025", 270L,            "tonnes", 600,
+    2010L, "ESP-1800-2025", 270L,            "ha",     200
+  )
+
+  wirs <- whep::build_crop_residues(
+    production = prod,
+    years = 2000L,
+    cereal_residue = "wirsenius",
+    other_residue = "ratio"
+  )
+  testthat::expect_identical(unique(wirs$year), 2000L)
+  rus <- wirs[wirs$polity_code == "RUS-1991-2014", ]
+  testthat::expect_equal(
+    rus$value_dm,
+    1000 *
+      biomass_coef("Wheat", "Product_kgDM_kgFM") *
+      wirsenius_ratio("Wheat, other cereals", "East Europe")
+  )
+  testthat::expect_identical(rus$method_residue, "wirsenius")
+  esp <- wirs[wirs$polity_code == "ESP-1800-2025", ]
+  testthat::expect_identical(esp$method_residue, "ratio")
+})
+
+testthat::test_that("build_crop_residues validates required inputs and edge cases", {
+  testthat::expect_error(
+    whep::build_crop_residues(production = tibble::tibble(year = 2010L)),
+    class = "whep_residue_missing_columns"
+  )
+  testthat::expect_error(
+    whep::build_crop_residues(
+      production = tibble::tibble(
+        year = 2010L,
+        item_prod_code = 15L,
+        unit = "tonnes",
+        value = 100
+      )
+    ),
+    class = "whep_residue_missing_columns"
+  )
+  # Oil palm per-hectare without harvested area aborts
+  palm_no_ha <- tibble::tibble(
+    year = 2010L,
+    polity_code = "MYS-1965-2025",
+    item_prod_code = 254L,
+    unit = "tonnes",
+    value = 1000
+  )
+  testthat::expect_error(
+    whep::build_crop_residues(
+      production = palm_no_ha,
+      oil_palm_residue = "per_hectare"
+    ),
+    class = "whep_oil_palm_no_product"
+  )
+  # Supplied cane missing coverage aborts
+  cane_prod <- tibble::tibble(
+    year = 2010L,
+    polity_code = "BRA-1909-2025",
+    item_prod_code = 156L,
+    unit = "tonnes",
+    value = 1000
+  )
+  testthat::expect_error(
+    whep::build_crop_residues(
+      production = cane_prod,
+      sugar_cane_residue = "supplied",
+      sugar_cane_data = tibble::tibble(
+        reporting_polity_code = character(),
+        year = integer(),
+        residue_dm_t = numeric(),
+        source = character()
+      )
+    ),
+    class = "whep_cane_missing_data"
+  )
+  # Empty crop production returns zero-row schema cleanly
+  empty_out <- whep::build_crop_residues(
+    production = tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      item_prod_code = integer(),
+      unit = character(),
+      value = numeric()
+    )
+  )
+  testthat::expect_identical(nrow(empty_out), 0L)
+  testthat::expect_true(all(
+    c("year", "polity_code", "value", "value_dm", "residue_kgdm_kgfm") %in%
+      names(empty_out)
+  ))
+  # example = TRUE works offline
+  ex <- whep::build_crop_residues(example = TRUE)
+  testthat::expect_gt(nrow(ex), 0L)
+  testthat::expect_equal(ex$value_dm, ex$value * ex$residue_kgdm_kgfm)
+})
+
+testthat::test_that(".collapse_residue_destiny handles empty, NA, and mixed rows", {
+  empty <- whep:::.collapse_residue_destiny(tibble::tibble(), 0L)
+  testthat::expect_identical(empty$recovered, double())
+  testthat::expect_identical(empty$method_residue_destiny, character())
+
+  mixed <- tibble::tibble(
+    .residue_row = c(2L, 1L, 2L, 3L),
+    residue_feed_dm_t = c(10, NA_real_, 5, 2),
+    residue_bedding_dm_t = c(1, 0, 2, 0),
+    residue_burn_dm_t = c(3, 0, 4, 1),
+    method_residue_destiny = c("m2a", "m1", "m2b", "m3"),
+    method_residue_recovery = c("r2a", NA_character_, "r2b", "r3")
+  )
+  out <- whep:::.collapse_residue_destiny(mixed, 3L)
+  testthat::expect_equal(out$recovered, c(0, 25, 3))
+  testthat::expect_equal(out$feed_dm_t, c(0, 15, 2))
+  testthat::expect_identical(out$method_residue_destiny, c("m1", "m2a", "m3"))
+  testthat::expect_identical(
+    out$method_residue_recovery,
+    c(NA_character_, "r2a", "r3")
+  )
+})
+
+testthat::test_that(".live_crop_prod_wide sums duplicates without mutating data.table input", {
+  dt_in <- data.table::data.table(
+    year = c(2010, 2010, 2010, 2010),
+    polity_code = rep("ESP-1800-2025", 4L),
+    item_prod_code = c(15L, 15L, 15L, 15L),
+    unit = c("tonnes", "tonnes", "ha", "tonnes"),
+    value = c(100, 50, 40, NA_real_)
+  )
+  orig_year_type <- typeof(dt_in$year)
+  wide <- whep:::.live_crop_prod_wide(dt_in)
+  testthat::expect_identical(typeof(dt_in$year), orig_year_type)
+  testthat::expect_false("area_code" %in% names(wide))
+  testthat::expect_identical(nrow(wide), 1L)
+  testthat::expect_identical(wide$polity_code, "ESP-1800-2025")
+  testthat::expect_equal(wide$production_t, 150)
+  testthat::expect_equal(wide$area_ha, 40)
+})
+
+testthat::test_that("build_crop_residues matches across polity_code, reporting_polity_code, and legacy area_code", {
+  prod_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~unit,    ~value,
+    2010L, "ESP-1800-2025", 15L,             2511L,          "tonnes", 1000,
+    2010L, "ESP-1800-2025", 15L,             2511L,          "ha",     400,
+    2010L, "RUS-1991-2014", 15L,             2511L,          "tonnes", 800,
+    2010L, "RUS-1991-2014", 15L,             2511L,          "ha",     300,
+    2010L, "MYS-1965-2025", 254L,            254L,           "tonnes", 83090935,
+    2010L, "MYS-1965-2025", 254L,            254L,           "ha",     4850000,
+    2010L, "BRA-1909-2025", 156L,            2536L,          "tonnes", 10000,
+    2010L, "BRA-1909-2025", 156L,            2536L,          "ha",     120
+  )
+  prod_rep <- dplyr::rename(prod_pol, reporting_polity_code = "polity_code")
+  pol_map <- c(
+    "ESP-1800-2025" = 203L,
+    "RUS-1991-2014" = 185L,
+    "MYS-1965-2025" = 131L,
+    "BRA-1909-2025" = 21L
+  )
+  prod_area <- prod_pol |>
+    dplyr::mutate(area_code = unname(pol_map[.data$polity_code])) |>
+    dplyr::select(-"polity_code")
+  supplied <- tibble::tibble(
+    reporting_polity_code = "BRA-1909-2025",
+    year = 2010L,
+    residue_dm_t = 999,
+    source = "polity_survey"
+  )
+
+  run_live <- function(df) {
+    whep::build_crop_residues(
+      production = df,
+      cereal_residue = "wirsenius",
+      oil_palm_residue = "per_hectare",
+      sugar_cane_residue = "supplied",
+      sugar_cane_data = supplied
+    ) |>
+      dplyr::arrange(.data$polity_code, .data$item_cbs_code_crop)
+  }
+
+  out_pol <- run_live(prod_pol)
+  out_rep <- run_live(prod_rep)
+  out_area <- run_live(prod_area)
+
+  testthat::expect_false("area_code" %in% names(out_pol))
+  testthat::expect_false("area_code" %in% names(out_rep))
+  testthat::expect_false("area_code" %in% names(out_area))
+  testthat::expect_equal(out_pol, out_rep)
+  testthat::expect_equal(out_pol, out_area)
+  testthat::expect_equal(
+    out_pol$value_dm,
+    out_pol$value * out_pol$residue_kgdm_kgfm
+  )
+})
+
+testthat::test_that(".residue_wirsenius_region handles empty, recycled, and NA sub-region keys", {
+  testthat::expect_identical(
+    whep:::.residue_wirsenius_region(character(), character()),
+    character()
+  )
+  testthat::expect_identical(
+    whep:::.residue_wirsenius_region(
+      "South and Central Asia",
+      c("Eastern Europe", "South-eastern Asia", NA_character_, "Southern Asia")
+    ),
+    c("East Europe", "East Asia", "East Europe", "South and Central Asia")
+  )
+  testthat::expect_identical(
+    whep:::.residue_wirsenius_region(
+      c("South and Central Asia", "West Europe", "East Asia", NA_character_),
+      NA_character_
+    ),
+    c("East Europe", "East Europe", "East Asia", NA_character_)
+  )
+})
+
+testthat::test_that("build_crop_residues retains area-free cane and drops zero production", {
+  # whep#1551. Sugar cane per-product and supplied anchors depend only on fresh
+  # stalk mass, so rows with area_ha == 0 stay eligible while zero-production
+  # rows are dropped and non-cane rows remain untouched.
+  prod <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~unit,    ~value,
+    2010L, "BRA-1909-2025", 156L,            2536L,          "tonnes", 1000,
+    2010L, "IND-1949-2025", 156L,            2536L,          "tonnes", 0,
+    2010L, "ESP-1800-2025", 270L,            2558L,          "tonnes", 500,
+    2010L, "ESP-1800-2025", 270L,            2558L,          "ha",     200
+  )
+  out_def <- whep::build_crop_residues(production = prod)
+  cane <- out_def[out_def$item_cbs_code_crop == 2536L, ]
+  testthat::expect_identical(nrow(cane), 1L)
+  testthat::expect_identical(cane$polity_code, "BRA-1909-2025")
+  testthat::expect_equal(cane$value_dm, 140)
+  testthat::expect_equal(
+    cane$value,
+    140 / biomass_coef("Sugarcane", "Residue_kgDM_kgFM")
+  )
+  testthat::expect_identical(cane$method_residue, "hassuani_2005_provisional")
+
+  supplied <- tibble::tibble(
+    reporting_polity_code = "BRA-1909-2025",
+    year = 2010L,
+    residue_dm_t = 150,
+    source = "mitchell_larsen_2000"
+  )
+  out_sup <- whep::build_crop_residues(
+    production = prod,
+    sugar_cane_residue = "supplied",
+    sugar_cane_data = supplied
+  )
+  testthat::expect_identical(
+    out_def[out_def$item_cbs_code_crop != 2536L, ],
+    out_sup[out_sup$item_cbs_code_crop != 2536L, ]
+  )
+  testthat::expect_equal(
+    out_sup$value_dm[out_sup$item_cbs_code_crop == 2536L],
+    150
+  )
+  testthat::expect_error(
+    whep::build_crop_residues(
+      production = prod,
+      sugar_cane_residue = "hassuani_2005"
+    ),
+    class = "rlang_error"
   )
 })

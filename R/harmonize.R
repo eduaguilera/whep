@@ -450,14 +450,3 @@ harmonize_interpolate <- function(data, ...) {
 .group_by_chars <- function(..., grouping_cols) {
   c(..., .group_names(grouping_cols))
 }
-
-# Group by across helper using quosures
-#
-# Wrapper around `dplyr::group_by()` that applies
-# `dplyr::across()` to the columns named by quosures.
-.group_by_across <- function(..., grouping_cols) {
-  dplyr::group_by(
-    ...,
-    dplyr::across(dplyr::all_of(.group_names(grouping_cols)))
-  )
-}

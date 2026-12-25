@@ -18,7 +18,7 @@
 #' `"Exceedance"` when the crop-country-year's `exceedance_n_t` is positive and
 #' `"Within_boundary"` otherwise (the all-zero and missing cases fall to
 #' `"Within_boundary"`). The country's nourishment class (`nourish`, from
-#' [normalize_nourishment()]) is joined by `year` and `area_code` and broadcast
+#' [normalize_nourishment()]) is joined by `year` and `polity_code` and broadcast
 #' to each of its crops. The classification `paste(boundary_side, nourish)` is
 #' one of `"Within_boundary Under"` ... `"Exceedance Over"`, returned as a factor
 #' with all six `sjos_levels$level` levels. This reproduces Global's 2-way remap
@@ -38,33 +38,34 @@
 #' other cells of the same country outweigh it.
 #'
 #' @param exceedance A [build_n_boundary_exceedance()] output at
-#'   `resolution = "country"`, keyed by `year`, `area_code`, `item_cbs_code`
-#'   with the mass terms `exceedance_n_t`, `within_boundary_n_t`, `actual_n_t`.
+#'   `resolution = "country"`, keyed by `year`, `polity_code` (or legacy
+#'   `area_code`), `item_cbs_code` with the mass terms `exceedance_n_t`,
+#'   `within_boundary_n_t`, `actual_n_t`.
 #' @param nourishment A [normalize_nourishment()] output carrying `year`,
-#'   `area_code` and the `nourish` class (`"Under"` / `"Adequate"` / `"Over"`),
-#'   one row per country-year.
+#'   `polity_code` (or legacy `area_code`) and the `nourish` class (`"Under"` /
+#'   `"Adequate"` / `"Over"`), one row per country-year.
 #' @param level_col The unquoted name for the classification column. Defaults to
 #'   `sjos_class`.
-#' @return A tibble keyed by `year`, `area_code`, `item_cbs_code` with the mass
-#'   terms `exceedance_n_t`, `within_boundary_n_t`, `actual_n_t`, the joined
-#'   `nourish` class, the `boundary_side` and the classification column (a factor
-#'   over `sjos_levels$level`, named by `level_col`).
+#' @return A tibble keyed by `year`, `polity_code`, `item_cbs_code` with the
+#'   mass terms `exceedance_n_t`, `within_boundary_n_t`, `actual_n_t`, the
+#'   joined `nourish` class, the `boundary_side` and the classification column
+#'   (a factor over `sjos_levels$level`, named by `level_col`).
 #' @export
 #' @examples
 #' classify_sjos_n(
 #'   exceedance = tibble::tribble(
 #'     ~year,
-#'     ~area_code,
+#'     ~polity_code,
 #'     ~item_cbs_code,
 #'     ~exceedance_n_t,
 #'     ~within_boundary_n_t,
 #'     ~actual_n_t,
-#'     2010L, 10L, 2511L, 5, 3, 8,
-#'     2010L, 10L, 2513L, 0, 4, 4
+#'     2010L, "AUS-1901-2025", 2511L, 5, 3, 8,
+#'     2010L, "AUS-1901-2025", 2513L, 0, 4, 4
 #'   ),
 #'   nourishment = tibble::tribble(
-#'     ~year, ~area_code, ~nourish,
-#'     2010L, 10L, "Over"
+#'     ~year, ~polity_code, ~nourish,
+#'     2010L, "AUS-1901-2025", "Over"
 #'   )
 #' )
 classify_sjos_n <- function(exceedance, nourishment, level_col = sjos_class) {
@@ -72,7 +73,6 @@ classify_sjos_n <- function(exceedance, nourishment, level_col = sjos_class) {
     exceedance,
     c(
       "year",
-      "area_code",
       "item_cbs_code",
       "exceedance_n_t",
       "within_boundary_n_t",
@@ -80,10 +80,12 @@ classify_sjos_n <- function(exceedance, nourishment, level_col = sjos_class) {
     ),
     "exceedance"
   )
-  .check_columns(nourishment, c("year", "area_code", "nourish"), "nourishment")
-  exceedance |>
+  .check_columns(nourishment, c("year", "nourish"), "nourishment")
+  exc <- .nb_enter_polity(exceedance)
+  nour <- .nb_enter_polity(nourishment, legacy = FALSE)
+  exc$data |>
     .sjos_n_boundary_side() |>
-    .sjos_n_join_nourish(nourishment) |>
+    .sjos_n_join_nourish(nour$data) |>
     dplyr::mutate(
       {{ level_col }} := factor(
         paste(.data$boundary_side, .data$nourish),
@@ -92,7 +94,7 @@ classify_sjos_n <- function(exceedance, nourishment, level_col = sjos_class) {
     ) |>
     dplyr::select(
       "year",
-      "area_code",
+      "polity_code",
       "item_cbs_code",
       "exceedance_n_t",
       "within_boundary_n_t",
@@ -100,7 +102,8 @@ classify_sjos_n <- function(exceedance, nourishment, level_col = sjos_class) {
       "nourish",
       "boundary_side",
       {{ level_col }}
-    )
+    ) |>
+    .nb_exit_polity(exc)
 }
 
 # ---- Private helpers -------------------------------------------------------
@@ -123,13 +126,13 @@ classify_sjos_n <- function(exceedance, nourishment, level_col = sjos_class) {
 }
 
 # Broadcast the country-year nourishment class to each crop, joining the single
-# nourish class per (year, area_code) onto every crop row.
+# nourish class per (year, polity_code) onto every crop row.
 .sjos_n_join_nourish <- function(x, nourishment) {
   nourish <- dplyr::distinct(
     nourishment,
     .data$year,
-    .data$area_code,
+    .data$polity_code,
     .data$nourish
   )
-  dplyr::left_join(x, nourish, by = c("year", "area_code"))
+  dplyr::left_join(x, nourish, by = c("year", "polity_code"))
 }

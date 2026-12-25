@@ -9,28 +9,28 @@
 ) {
   list(
     requirement = tibble::tribble(
-      ~year, ~area_code, ~requirement_g_cap_day, ~population,
-      2010L, 10L,        average,                population
+      ~year, ~polity_code,    ~requirement_g_cap_day, ~population,
+      2010L, "AUS-1901-2025", average,                population
     ),
     requirement_safe = tibble::tribble(
-      ~year, ~area_code, ~requirement_g_cap_day,
-      2010L, 10L,        safe
+      ~year, ~polity_code,    ~requirement_g_cap_day,
+      2010L, "AUS-1901-2025", safe
     ),
     dispersion = tibble::tribble(
-      ~year, ~area_code, ~sigma,
-      2010L, 10L,        sigma
+      ~year, ~polity_code,    ~sigma,
+      2010L, "AUS-1901-2025", sigma
     ),
     loss_wedge = tibble::tribble(
-      ~year, ~area_code, ~omega,
-      2010L, 10L,        omega
+      ~year, ~polity_code,    ~omega,
+      2010L, "AUS-1901-2025", omega
     )
   )
 }
 
 .nb_supply <- function(value) {
   tibble::tribble(
-    ~year, ~area_code, ~protein_g_cap_day,
-    2010L, 10L,        value
+    ~year, ~polity_code,    ~protein_g_cap_day,
+    2010L, "AUS-1901-2025", value
   )
 }
 
@@ -205,8 +205,8 @@ testthat::test_that("quality divides BOTH bounds, not only the floor", {
   # exists to avoid.
   crude <- whep::build_nourishment_band(data = .nb_inputs())
   q <- tibble::tribble(
-    ~year, ~area_code, ~quality, ~method_quality,
-    2010L, 10L,        0.86,     "digestibility_share"
+    ~year, ~polity_code,    ~quality, ~method_quality,
+    2010L, "AUS-1901-2025", 0.86,     "digestibility_share"
   )
   corrected <- whep::build_nourishment_band(
     data = c(.nb_inputs(), list(quality = q))
@@ -226,8 +226,8 @@ testthat::test_that("the round trip survives the quality correction", {
   # The prevalence must multiply the supply by the same q the bounds divide by,
   # or supply at the floor stops returning `shortfall`.
   q <- tibble::tribble(
-    ~year, ~area_code, ~quality,
-    2010L, 10L,        0.86
+    ~year, ~polity_code,    ~quality,
+    2010L, "AUS-1901-2025", 0.86
   )
   out <- whep::build_nourishment_band(
     data = c(.nb_inputs(), list(quality = q))
@@ -299,11 +299,14 @@ testthat::test_that("out-of-range tolerances are rejected", {
 testthat::test_that("a country-year missing any term gets no band", {
   inputs <- .nb_inputs()
   inputs$dispersion <- tibble::tribble(
-    ~year, ~area_code, ~sigma,
-    2010L, 99L,        0.2
+    ~year, ~polity_code,    ~sigma,
+    2010L, "ISL-1800-2025", 0.2
   )
   out <- whep::build_nourishment_band(data = inputs)
-  testthat::expect_setequal(out$area_code, c(10L, 99L))
+  testthat::expect_setequal(
+    out$polity_code,
+    c("AUS-1901-2025", "ISL-1800-2025")
+  )
   testthat::expect_true(all(is.na(out$floor_g_cap_day)))
   testthat::expect_true(all(is.na(out$ceiling_g_cap_day)))
 })
@@ -339,5 +342,69 @@ testthat::test_that("requirement_safe is never read as requirement (#1214)", {
   testthat::expect_error(
     whep::build_nourishment_band(data = inputs),
     "data\\$requirement"
+  )
+})
+
+testthat::test_that("build_nourishment_band runs natively on pure polity_code with exact parity", {
+  q_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~quality, ~method_quality,
+    2010L, "AUS-1901-2025", 0.86,     "digestibility_share"
+  )
+  pol_data <- c(
+    .nb_inputs(population = 5e7),
+    list(quality = q_pol, supply = .nb_supply(60))
+  )
+  to_area <- function(df) {
+    df |>
+      dplyr::mutate(area_code = 10L) |>
+      dplyr::select(-"polity_code")
+  }
+  area_data <- purrr::map(pol_data, to_area)
+
+  out_area <- whep::build_nourishment_band(data = area_data)
+  out_pol <- whep::build_nourishment_band(data = pol_data)
+
+  testthat::expect_true("polity_code" %in% names(out_pol))
+  testthat::expect_false("area_code" %in% names(out_pol))
+  testthat::expect_identical(out_pol$polity_code, "AUS-1901-2025")
+  testthat::expect_identical(out_pol$reporting_polity_code, "AUS-1901-2025")
+
+  numeric_cols <- c(
+    "floor_g_cap_day",
+    "ceiling_g_cap_day",
+    "requirement_g_cap_day",
+    "safe_g_cap_day",
+    "sigma_intake",
+    "sigma_deficit",
+    "omega",
+    "quality",
+    "prevalence_protein_deficit",
+    "prevalence_protein_excess",
+    "people_under",
+    "people_over"
+  )
+  for (col in numeric_cols) {
+    testthat::expect_identical(out_pol[[col]], out_area[[col]])
+  }
+
+  # Missing-term rows preserve NA bounds and duplicate keys abort on polity_code
+  partial <- pol_data[c("requirement", "requirement_safe", "loss_wedge")]
+  partial$dispersion <- tibble::tibble(
+    year = 2010L,
+    polity_code = "ISL-1800-2025",
+    sigma = 0.2
+  )
+  out_partial <- whep::build_nourishment_band(data = partial)
+  testthat::expect_setequal(
+    out_partial$polity_code,
+    c("AUS-1901-2025", "ISL-1800-2025")
+  )
+  testthat::expect_true(all(is.na(out_partial$floor_g_cap_day)))
+
+  dup <- pol_data
+  dup$supply <- dplyr::bind_rows(pol_data$supply, pol_data$supply)
+  testthat::expect_error(
+    whep::build_nourishment_band(data = dup),
+    "one row per.*polity_code"
   )
 })

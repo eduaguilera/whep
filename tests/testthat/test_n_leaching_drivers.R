@@ -440,6 +440,19 @@ testthat::test_that("unknown driver methods are refused", {
   testthat::expect_identical(defaults$leaching, "ipcc_fracleach")
   testthat::expect_identical(defaults$som_factor, "pribyl_2010")
   testthat::expect_identical(defaults$root_depth, "by_regime")
+  testthat::expect_identical(defaults$dry_climate, "MED")
+})
+
+testthat::test_that("meisinger leaching drivers carry dry_climate = 'NA' provenance", {
+  out <- .nlx_build("meisinger_drainage", dry_climate = "NA")
+  wet <- out$moisture_regime == "wet"
+  dry <- out$moisture_regime == "dry"
+  testthat::expect_true(all(out$climate[wet] == "ATL"))
+  testthat::expect_true(all(out$method_climate[wet] == "from_moisture_regime"))
+  testthat::expect_true(all(is.na(out$climate[dry])))
+  testthat::expect_true(all(
+    out$method_climate[dry] == "from_moisture_regime;dry_unmapped"
+  ))
 })
 
 testthat::test_that("a crop row with N and no carbon input is stamped for the balance", {
@@ -498,4 +511,49 @@ testthat::test_that("grass off the carbon balance takes the nearest grassland", 
   )
   own <- .nlx_row(out, 9.75, 3000L, "rainfed")
   testthat::expect_true(is.na(own$c_input_mgc_ha))
+})
+
+testthat::test_that("leaching drivers run on pure polity_code with exact parity", {
+  to_pol <- function(df) {
+    df |>
+      dplyr::mutate(polity_code = "DEU-1990-2025") |>
+      dplyr::select(-dplyr::any_of(c("area_code", "reporting_polity_code")))
+  }
+  rows_area <- .nlx_rows()
+  rows_pol <- to_pol(rows_area)
+  base_inputs <- .nld_inputs(.nlx_years)
+  classes_pol <- suppressMessages(whep::build_cell_moisture_regime(
+    .nlx_years,
+    window = "annual",
+    data = base_inputs
+  )) |>
+    to_pol()
+  layers_pol <- .nlx_layers()
+  layers_pol$carbon_balance <- to_pol(layers_pol$carbon_balance)
+  layers_pol$carbon_inputs <- to_pol(layers_pol$carbon_inputs)
+  data_pol <- c(
+    list(
+      climate = base_inputs$climate,
+      crop_depth = base_inputs$crop_depth,
+      regime_areas = to_pol(base_inputs$regime_areas),
+      moisture_regime = classes_pol
+    ),
+    layers_pol
+  )
+
+  for (meth in c("meisinger_drainage", "image_gnm")) {
+    ref <- .nlx_build(meth)
+    pol <- suppressMessages(whep::build_n_loss_drivers(
+      rows_pol,
+      window = "annual",
+      data = data_pol,
+      methods = list(leaching = meth)
+    ))$n_balance_leaching_drivers
+
+    testthat::expect_true("polity_code" %in% names(pol))
+    testthat::expect_false("area_code" %in% names(pol))
+    testthat::expect_identical(nrow(pol), nrow(ref))
+    val_cols <- setdiff(names(ref), c("area_code", "polity_code"))
+    testthat::expect_equal(pol[val_cols], ref[val_cols], tolerance = 1e-12)
+  }
 })

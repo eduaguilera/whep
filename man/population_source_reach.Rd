@@ -11,16 +11,18 @@ population_source_reach(iso3_codes, crosswalk = NULL)
 population source publishes, e.g. \code{unique(read_wpp_population()$iso3c)}.}
 
 \item{crosswalk}{Optional crosswalk overriding \link{polity_area_crosswalk}, for
-testing.}
+testing. May be a pure \code{polity_code}-keyed table (such as \link{polities})
+without numeric area columns.}
 }
 \value{
-A tibble with one row per \code{area_code} and \code{polity_code} reporting
-period, sorted by area code then first reported year: \code{area_code},
-\code{polity_code}, \code{polity_name}, \code{map_year_start}, \code{map_year_end},
-\code{own_iso3} (the period's own ISO3), \code{reach} (\code{"direct"} / \code{"successor"} /
-\code{"unreachable"}), \code{n_iso3}, \code{iso3_reached} (the ISO3 codes standing in
-for the area, \code{NA} when unreachable) and \code{extent_exceeds_iso3} (\code{TRUE}
-where those codes cover less ground than the period's territory).
+A tibble with one row per \code{polity_code} reporting period (plus
+\code{area_code} when supplied by \code{crosswalk}), sorted by territorial key then
+first reported year: \code{polity_code}, \code{polity_name}, \code{map_year_start},
+\code{map_year_end}, \code{own_iso3} (the period's own ISO3), \code{reach} (\code{"direct"} /
+\code{"successor"} / \code{"unreachable"}), \code{n_iso3}, \code{iso3_reached} (the ISO3 codes
+standing in for the territory, \code{NA} when unreachable) and
+\code{extent_exceeds_iso3} (\code{TRUE} where those codes cover less ground than the
+period's territory).
 }
 \description{
 Every population source WHEP reads is keyed on a present-day ISO3 code: the
@@ -51,9 +53,10 @@ gave it \verb{CUW-2010-2025; SXM-2010-2025; BES-2010-2025}, so it now reads
 
 \code{"successor"} says the ISO3 codes exist, \strong{not} that summing them is a safe
 denominator. In general it is not: a successor sum for the Yugoslav SFR falls
-17.5\% short of the \code{gdp-population} pin's own figure for the same aggregate,
-of which Kosovo is 42\% and a level disagreement between the pin and WPP on
-that series is the rest. Use this to see what a source can cover, and read
+17.5\% short of the current \code{gdp-population} pin (because the external pin
+builder mis-assigned Republic of Moldova to \code{YUG} instead of \code{SUN}, #930),
+and still omits Kosovo (\code{XKX}, 1.97 million in 1990) relative to WPP's full
+seven-territory sum (#863). Use this to see what a source can cover, and read
 the note at the top of \code{R/population_reach.R} before turning any of it into a
 population.
 

@@ -13,7 +13,8 @@ build_n_inputs(
   polity_validity = c("keep", "flag", "drop"),
   data = list(),
   example = FALSE,
-  manure_method = NULL
+  manure_method = NULL,
+  disposal_method = NULL
 )
 }
 \arguments{
@@ -21,19 +22,21 @@ build_n_inputs(
 keeps every year the assembled inputs cover.}
 
 \item{resolution}{\code{"grid"} (default, per cell/crop/year/fert_type) or
-\code{"polity"} (summed to \code{area_code}/\code{item_cbs_code}/\code{year}/\code{fert_type}).}
+\code{"polity"} (summed to \code{polity_code}/\code{item_cbs_code}/\code{year}/\code{fert_type}).}
 
 \item{synthetic_method}{Synthetic-N crop allocation method, \code{"coello"} or
 \code{"area_share"}. When \code{NULL} (default), uses
 \code{data$synthetic_method \%||\% "coello"} for backwards compatibility.}
 
-\item{method_unsupported}{What happens to non-item nitrogen (deposition,
-human, soil-organic-matter mineralization, unattributed manure) whose own
-cell-year carries no allocation support at all. The support is the one
-\code{unattributed_method} selects: cropland under the default
-\code{"cropland_area"}, cropland plus grassland under \code{"agricultural_area"},
-so the second argument decides both which rows are stranded and where
-they are rescued to (whep#1191). \code{"abort"} (the default, and
+\item{method_unsupported}{What happens to non-item nitrogen (\code{"human"},
+\code{"som_mineralization"}, unattributed manure, and any caller-supplied rows
+with \code{item_cbs_code = NA}) whose own cell-year carries no allocation
+support at all. The support is the one \code{unattributed_method} selects:
+cropland under the default \code{"cropland_area"}, cropland plus grassland
+under \code{"agricultural_area"}, so \code{unattributed_method} decides both which
+rows are stranded and where they are rescued to (whep#1191; see Details).
+Under \code{unattributed_method = "exclude"}, no row reaches this step and
+\code{method_unsupported} only stamps its column. \code{"abort"} (the default, and
 the behaviour before this argument existed) refuses to continue and names
 the streams and the mass, so a coverage gap cannot be lost silently.
 \code{"reallocate"} spreads each such row over its own polity-year's support
@@ -50,27 +53,29 @@ Whichever is chosen is stamped on every output row as
 which is how \code{\link[=build_nitrogen_balance]{build_nitrogen_balance()}} forwards it.}
 
 \item{unattributed_method}{Where nitrogen that reached agricultural land but
-no single crop goes -- manure the engine placed on Cropland or landed by
-transport without a crop, plus deposition, human N and SOM mineralization,
-all of which carry \code{item_cbs_code = NA}. \code{"cropland_area"} (default)
-spreads it over the cell-year's cropland support in proportion to each
-crop's hectares; \code{"agricultural_area"} spreads it over cropland \emph{and}
-grassland support (CBS 3000), which is the land the manure engine's own
-transport sizing already counts as available room; \code{"exclude"} drops it,
-the pre-whep#532 behaviour, retained as a measurable sensitivity and not
-as a fallback -- it warns with the excluded tonnage by stream. The
+no single crop goes: manure the engine placed on Cropland or landed by
+transport without a crop, plus human N and SOM mineralization, all of
+which carry \code{item_cbs_code = NA} (atmospheric deposition joins directly
+onto full agricultural support before this step). \code{"cropland_area"}
+(default) spreads it over the cell-year's cropland support in proportion
+to each crop's hectares; \code{"agricultural_area"} spreads it over cropland
+\emph{and} grassland support (CBS 3000), which is the land the manure engine's
+own transport sizing already counts as available room; \code{"exclude"} drops
+it, the pre-whep#532 behaviour, retained as a measurable sensitivity and
+not as a fallback (it warns with the excluded tonnage by stream). The
 allocating methods conserve mass or abort; \code{"exclude"} does not conserve
 it. When \code{NULL} (default), uses
 \code{data$unattributed_method \%||\% "cropland_area"}.
 
 This choice also governs \code{method_unsupported} (whep#1191): both run on
-one allocation support. Under \code{"agricultural_area"} a cell holding only
-grassland is no longer a stranded cell -- its nitrogen lands on its own
-grassland and \code{method_unsupported} never sees it -- and a
-\code{"reallocate"}/\code{"reallocate_drop"} rescue spreads over the polity-year's
-cropland \emph{and} grassland rather than its cropland alone. Under
-\code{"exclude"} nothing reaches the stranded step, so \code{method_unsupported}
-is inert apart from its stamp.}
+one allocation support. Under \code{"agricultural_area"}, a cell holding only
+grassland is no longer stranded (its nitrogen lands on its own grassland
+and \code{method_unsupported} never sees it), and a \code{"reallocate"} or
+\code{"reallocate_drop"} rescue spreads over the polity-year's cropland \emph{and}
+grassland rather than its cropland alone. Under \code{"exclude"}, nothing
+reaches the stranded step, so \code{method_unsupported} is inert apart from its
+stamp. See Details for the full interaction with \code{method_unsupported} and
+\code{data$human_n_method_residual}.}
 
 \item{polity_validity}{What to do with a row whose \verb{(area_code, year)}
 resolves to a polity that did not exist in that year (the cell-polity
@@ -96,12 +101,12 @@ stream keeps only \code{son_change_kgn_ha > 0}, so contributing nothing is an
 observation there as well as a symptom.
 \itemize{
 \item \code{bnf_input}: \code{\link[=calculate_bnf]{calculate_bnf()}}'s required input tibble (\code{lon}, \code{lat},
-\code{area_code}, \code{year}, \code{item_prod_code}, \code{crop_npp_n_t}, \code{product_n_t},
+\code{polity_code}, \code{year}, \code{item_prod_code}, \code{crop_npp_n_t}, \code{product_n_t},
 \code{weed_npp_n_t}, \code{land_use}, \code{legumes_seeded},
 \code{seeded_cover_crop_share}, \code{area_ha}). The \code{"bnf"} term's
 \code{n_input_t} is the \code{bnf_t} column of \code{\link[=calculate_bnf]{calculate_bnf()}}'s output.
 \item \code{npp_n_input}: \code{\link[=calculate_npp_carbon_nitrogen]{calculate_npp_carbon_nitrogen()}}'s required input
-tibble (\code{lon}, \code{lat}, \code{area_code}, \code{year}, \code{item_prod_code},
+tibble (\code{lon}, \code{lat}, \code{polity_code}, \code{year}, \code{item_prod_code},
 \code{item_cbs_code}, \code{product_dm_t}, \code{residue_dm_t}, \code{root_dm_t},
 optionally \code{residue_soil_dm_t}). The \code{"recycling"} term's
 \code{n_input_t} is \code{root_n_t} plus \code{residue_soil_n_t}, the residue N left
@@ -111,7 +116,7 @@ the input does not carry \code{residue_soil_dm_t},
 \code{residue_destiny_method}, \code{residue_destiny_recovery} and
 \code{residue_bedding_fraction} (see \code{\link[=build_nitrogen_balance]{build_nitrogen_balance()}}; the same
 arguments split the residue removal outputs there) and the polity's
-\code{region_krausmann} and \code{region_un_sub} taken from \code{area_code} when the
+\code{region_krausmann} and \code{region_un_sub} taken from \code{polity_code} when the
 input does not carry them. An input that already carries
 \code{residue_soil_dm_t} is recycled on the caller's destinies, while
 \code{\link[=build_nitrogen_balance]{build_nitrogen_balance()}} books its residue removals from
@@ -155,7 +160,7 @@ carrying \code{land_area_ha}, \code{inland_water_ha} and \code{ice_area_ha}; ask
 for it without them aborts rather than silently returning the whole
 territory. Recorded in \code{method_deposition_scope}.
 \item \code{ag_land_support}: agricultural physical land support keyed by \code{lon},
-\code{lat}, \code{area_code}, \code{year}, \code{item_cbs_code}, with \code{land_use}
+\code{lat}, \code{polity_code}, \code{year}, \code{item_cbs_code}, with \code{land_use}
 (\code{"cropland"} or \code{"grassland"}) and positive \code{area_ha}. Optional: when
 absent it is derived natively by \code{\link[=build_ag_land_support]{build_ag_land_support()}} from
 \code{cell_polity}, \code{type_cropland}, the crop allocation and
@@ -180,15 +185,19 @@ support).
 Supplying only the other basis's population aborts. Recorded in
 \code{method_human_population} and \code{method_human_kgn_cap}.
 \item \code{human_n_method_residual}: \code{\link[=build_human_n]{build_human_n()}}'s \code{method_residual}
-(\code{"nearest"} default, \code{"polity"}, \code{"keep"} or \code{"drop"}), for human N
-the transport step leaves on a source cell with no cropland. Only what
-that rule leaves stranded reaches \code{method_unsupported}.
+(\code{"nearest"} default, \code{"polity"}, \code{"keep"}, or \code{"drop"}), for human N
+the transport step leaves on a source cell with no cropland. Runs inside
+\code{\link[=build_human_n]{build_human_n()}} before \code{unattributed_method}, so \code{"nearest"} and
+\code{"polity"} move human N to same-polity cropland before
+\code{unattributed_method = "agricultural_area"} can place it on local
+grassland; only what this rule leaves stranded reaches
+\code{method_unsupported} (see Details).
 \item \code{human_n_method_local_residual}: \code{\link[=build_human_n]{build_human_n()}}'s
 \code{method_local_residual} (\code{"room_cap"} default or \code{"uncapped"}), for the
 residual a source cell WITH cropland gets back: capped at the cell's own
 room, the excess placed by \code{human_n_method_residual}, or kept whole.
 \item \code{carbon_balance}: \code{\link[=build_carbon_balance]{build_carbon_balance()}}'s \code{"grid"}-resolution
-output (\code{lon}, \code{lat}, \code{area_code}, \code{land_use}, \code{year}, \code{area_ha},
+output (\code{lon}, \code{lat}, \code{polity_code}, \code{land_use}, \code{year}, \code{area_ha},
 \code{son_change_kgn_ha}); this driver requires it supplied directly, it
 is never computed here. The \code{"som_mineralization"} term keeps the
 cropland rows with \code{son_change_kgn_ha > 0} and takes
@@ -218,17 +227,21 @@ synthetic and FAOSTAT-manure component-coverage checks. The latter
 warns and retains the former mixture when a CBS group has an absent
 production component; it does not establish that mixture as correct.
 \item \code{coello_rates}: crop-specific synthetic-N rate table shaped like
-\link{coello_synthetic_n} (\code{year}, \code{area_code}, \code{item_cbs_code},
-\code{kg_n_ha}); defaults to \code{whep::coello_synthetic_n}. Used only when
-\code{synthetic_method = "coello"}.
+\link{coello_synthetic_n} (\code{year}, \code{polity_code} or legacy \code{area_code},
+\code{item_cbs_code}, \code{kg_n_ha}); defaults to \code{whep::coello_synthetic_n}.
+Used only when \code{synthetic_method = "coello"}.
 \item \code{method_unsupported}: the \code{method_unsupported} argument, supplied on
 \code{data} instead, so that \code{\link[=build_nitrogen_balance]{build_nitrogen_balance()}} can select it by
 forwarding its own \code{data} list.
-\item \code{gridded}, \code{resolution}, \code{methods}: forwarded to
+\item \code{gridded}, \code{resolution}, \code{methods}, \code{disposal_method}: forwarded to
 \code{\link[=build_livestock_nutrient_flows]{build_livestock_nutrient_flows()}}. \code{resolution} is the manure engine's
 own axis, not this function's: it defaults to \code{"subnational"} at
 \code{resolution = "grid"} (cell-level nitrogen needs cell-level manure) and
 to \code{"national"} otherwise. A value supplied here is always honoured.
+\code{disposal_method} sets \code{methods$allocation$disposal_method} (default
+\code{"polity_room"}, matching soil carbon \verb{#1703}; \code{"over_apply_local"}
+remains selectable) and is also how \code{\link[=build_nitrogen_balance]{build_nitrogen_balance()}} forwards
+that choice.
 \item \code{residue_destiny_input}, \code{residue_destiny_method},
 \code{residue_bedding_fraction}: the residue-destiny split
 \code{\link[=build_nitrogen_balance]{build_nitrogen_balance()}} documents. The straw it beds is passed to
@@ -259,24 +272,41 @@ cross-check on the engine rather than the default. A country-year the
 engine gives no solid:liquid split for is booked wholly as solid,
 with a warning. Recorded in \code{method_manure}. When \code{NULL} (default),
 uses \code{data$manure_method \%||\% "livestock_intake"}.}
+
+\item{disposal_method}{How post-transport residual manure above the
+cropland ceiling is placed when \code{manure_method = "livestock_intake"}
+(whep#1704). \code{"polity_room"} (default) matches
+\code{\link[=build_soil_carbon_inputs]{build_soil_carbon_inputs()}} (#1703) cell-for-cell: residual fills
+remaining cropland room under the ceiling elsewhere in the same polity
+before any polity-wide surplus spreads proportionally by cropland area,
+conserving 100\% of polity N mass while eliminating trace-cropland
+density blow-ups. \code{"over_apply_local"} retains the legacy local
+over-application on the source cell for sensitivity comparison. When
+\code{NULL} (default), uses
+\code{data$disposal_method \%||\% data$methods$allocation$disposal_method \%||\% "polity_room"}. Recorded in \code{method_manure_disposal}.}
 }
 \value{
-A tibble. At \code{resolution = "grid"}: \code{lon}, \code{lat}, \code{area_code},
+A tibble. At \code{resolution = "grid"}: \code{lon}, \code{lat}, \code{polity_code},
 \code{item_cbs_code}, \code{year}, \code{fert_type}, \code{n_input_t},
 \code{method_recycling_n}, \code{method_synthetic}, \code{method_deposition},
 \code{method_deposition_scope}, \code{method_human_population},
 \code{method_human_kgn_cap}, \code{method_unsupported}, \code{method_manure},
-\code{excreta_cpp_share}, \code{method_excreta_species}, \code{method_unattributed}. At
-\code{resolution = "polity"}: \code{area_code}, \code{item_cbs_code}, \code{year},
+\code{method_manure_disposal}, \code{excreta_cpp_share}, \code{method_excreta_species},
+\code{method_unattributed}. At
+\code{resolution = "polity"}: \code{polity_code}, \code{item_cbs_code}, \code{year},
 \code{fert_type}, \code{method_recycling_n}, \code{method_synthetic},
 \code{method_deposition}, \code{method_deposition_scope},
 \code{method_human_population}, \code{method_human_kgn_cap}, \code{method_unsupported},
-\code{method_manure}, \code{method_unattributed}, \code{n_input_t} (summed over cells),
+\code{method_manure}, \code{method_manure_disposal}, \code{method_unattributed},
+\code{n_input_t} (summed over cells),
 \code{excreta_cpp_share} (N-weighted over cells), \code{method_excreta_species}.
 \code{method_manure} records the source of the three manure terms
 (\code{"livestock_intake"}, \code{"faostat"}, or \code{"faostat_all_solid"} on applied
 manure booked as solid for want of an engine split) and is \code{NA} for every
 other \code{fert_type}.
+\code{method_manure_disposal} records the manure allocation disposal rule
+(\code{"polity_room"} or \code{"over_apply_local"}, or an explicit engine override)
+on \code{livestock_intake} manure rows and is \code{NA} for every other row.
 \code{method_crop_components} records the gridded synthetic/FAOSTAT-manure
 component-coverage treatment; other input streams carry \code{NA}.
 \code{excreta_cpp_share} is the share of an \code{"excreta"} row's N deposited by
@@ -337,24 +367,73 @@ vocabulary.
 Terms that are fundamentally per-cell or per-land-use rather than per-crop
 are allocated over the agricultural land support, either supplied as
 \code{data$ag_land_support} or derived by \code{\link[=build_ag_land_support]{build_ag_land_support()}} from the
-gridded inputs already present. Deposition uses both cropland and
-grassland support. \code{"human"}, \code{"som_mineralization"}, and manure already
-assigned upstream to Cropland but lacking a crop use only local cropland
-support, so manure is not reassigned to grassland after the manure engine's
-capacity allocation. Forest and natural land are outside that support and
-therefore outside the agricultural balance. Grassland is represented by CBS
-3000; no intensive/extensive class is inferred.
+gridded inputs already present. Deposition joins directly onto both cropland
+and grassland support. Under the default
+\code{unattributed_method = "cropland_area"}, \code{"human"}, \code{"som_mineralization"},
+and manure already assigned upstream to Cropland but lacking a crop use only
+local cropland support, so manure is not reassigned to grassland after the
+manure engine's capacity allocation. Setting
+\code{unattributed_method = "agricultural_area"} widens that support to cropland
+and grassland (CBS 3000), and \code{"exclude"} drops those rows. Forest and
+natural land are outside that support and therefore outside the agricultural
+balance. Grassland is represented by CBS 3000; no intensive/extensive class
+is inferred.
 }
 \details{
-\code{polity_validity} is forwarded to every builder this function calls that
-offers it -- \code{\link[=build_ag_land_support]{build_ag_land_support()}}, \code{\link[=build_n_deposition]{build_n_deposition()}},
-\code{\link[=build_human_n]{build_human_n()}} and \code{\link[=spatialize_country_n_to_crops]{spatialize_country_n_to_crops()}} -- and then applied
-to the assembled output, so one choice governs the whole assembly instead of
-each builder deciding on its own key space (whep#727). Under \code{"drop"} the
-support table loses those rows too, so a non-item input (deposition, human,
-SOM mineralization) whose own rows were supplied directly and therefore not
-dropped can find no cropland support left to allocate over; that aborts in
+\strong{Polity validity.} \code{polity_validity} is forwarded to every builder this
+function calls that offers it (\code{\link[=build_ag_land_support]{build_ag_land_support()}},
+\code{\link[=build_n_deposition]{build_n_deposition()}}, \code{\link[=build_human_n]{build_human_n()}}, and
+\code{\link[=spatialize_country_n_to_crops]{spatialize_country_n_to_crops()}}) and then applied to the assembled output,
+so one choice governs the whole assembly instead of each builder deciding on
+its own key space (whep#727). Under \code{"drop"} the support table loses those
+rows too, so a non-item input (\code{"human"}, \code{"som_mineralization"}, or
+unattributed manure) whose own rows were supplied directly and therefore not
+dropped can find no allocation support left to allocate over; that aborts in
 the mass check rather than silently losing nitrogen.
+
+\strong{Interaction of \code{unattributed_method}, \code{method_unsupported}, and
+\code{human_n_method_residual}.} Non-item rows (\code{item_cbs_code = NA}, emitted by
+\code{"human"}, \code{"som_mineralization"}, and unattributed manure; deposition joins
+directly onto both cropland and grassland support before this step) are
+placed against a single allocation support constructed from
+\code{ag_land_support} according to \code{unattributed_method}. Because
+\code{method_unsupported} reuses that same support (whep#1191),
+\code{unattributed_method} controls both which rows count as stranded and where
+\code{"reallocate"} or \code{"reallocate_drop"} rescues them:
+\itemize{
+\item \code{unattributed_method = "cropland_area"} (default): support is cropland
+only. A cell with grassland but no cropland is stranded. \code{"abort"} stops
+with class \code{whep_n_unallocated_non_item}, \code{"reallocate"} pools stranded
+rows per polity-year and spreads them over polity cropland (aborting if
+the polity has no cropland anywhere), \code{"reallocate_drop"} rescues what it
+can onto polity cropland and drops irreducible polities with a warning,
+and \code{"drop"} drops all stranded rows with a warning.
+\item \code{unattributed_method = "agricultural_area"}: support is cropland and
+grassland (CBS 3000). A cell with grassland is no longer stranded: its
+nitrogen lands locally on CBS 3000 and \code{method_unsupported} never sees it.
+Only cells with neither cropland nor grassland are stranded.
+\code{"reallocate"} and \code{"reallocate_drop"} spread those remaining stranded
+rows over the polity-year's cropland and grassland, so a cropland-free
+polity that has grassland is rescued onto CBS 3000 instead of aborting or
+being dropped. Only polities with neither cropland nor grassland stay
+irreducible.
+\item \code{unattributed_method = "exclude"}: all \code{item_cbs_code = NA} rows leave the
+assembly with a warning (class \code{whep_n_unattributed_excluded}) before
+stranded-row handling runs. Every \code{method_unsupported} mode succeeds
+without aborting and only stamps \code{method_unsupported}.
+}
+
+\code{\link[=build_human_n]{build_human_n()}} runs before this allocation step. Under its default
+\code{data$human_n_method_residual = "nearest"} (or \code{"polity"}), human N on a
+cropland-free cell is moved to same-polity cropland inside
+\code{\link[=build_human_n]{build_human_n()}} before \code{unattributed_method} sees it. Setting
+\code{unattributed_method = "agricultural_area"} alone therefore does not keep
+human N on a grassland-only cell when the polity has cropland room
+elsewhere; pass \code{data$human_n_method_residual = "keep"} to leave undelivered
+human N on its source cell so \code{unattributed_method} and \code{method_unsupported}
+govern it directly. Even under \code{"nearest"}, human N in polities with no
+cropland anywhere (or no remaining cropland room) stays on its source cell
+and reaches \code{method_unsupported}.
 }
 \section{Polity columns}{
 

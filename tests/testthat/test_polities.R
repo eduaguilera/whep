@@ -55,8 +55,9 @@ test_that("add_polity_code extends out-of-period rows to their nearest period", 
     # period.
     add_polity_code(backcast_anchor = -Inf)
 
-  # Area 2 Afghanistan is a national polity, so it extends to its nearest period.
-  expect_equal(mapped$polity_code[1], "AFG-1800-1893")
+  # Area 2 Afghanistan is a national polity, so it extends to its nearest
+  # upstream reporting-era period (no prefix-inferred pre-1961 period exists).
+  expect_equal(mapped$polity_code[1], "AFG-1919-2025")
 
   # The other three are AGGREGATE reporting buckets -- 15 Belgium-Luxembourg,
   # 151 Netherlands Antilles and 904 Latin America Other are all typed
@@ -331,66 +332,6 @@ test_that("a still-open period covers its terminal year, a succeeded one does no
   expect_true(all(handover$mapping_status == "out_of_span"))
 })
 
-test_that(".iso3_year_to_polity_code gives a boundary year to the successor", {
-  # The fourth re-implementation of the `polity_end_year` convention lived in
-  # `data-raw/balance_coefficients.R` and read the bound INCLUSIVELY (#565).
-  # It is the only one of the four that was silent: where a successor sits under
-  # a DIFFERENT ISO3 there is no second candidate to trip the ambiguity abort,
-  # so the boundary year resolved to the interval that ended on it and a
-  # coefficient was booked to a polity that no longer existed.
-  #
-  # Synthetic spans, because the real defect cannot be witnessed on the one
-  # dataset the builder stamps: `human_n_reference` is one country over
-  # 1860-2022 and `ESP-1800-2025` covers every benchmark year on either
-  # reading.
-  crosswalk <- tibble::tribble(
-    ~area_iso3c, ~polity_code,    ~polity_start_year, ~polity_end_year,
-    "XAA",       "XAA-1900-1950", 1900L,              1950L,
-    "XAA",       "XAA-1950-2025", 1950L,              2025L,
-    "XBB",       "XBB-1900-1950", 1900L,              1950L
-  )
-  open <- "XAA-1950-2025"
-  resolve <- function(iso3, year) {
-    whep:::.iso3_year_to_polity_code(iso3, year, crosswalk, open)
-  }
-
-  # The hand-over year belongs to the successor, and is not ambiguous.
-  expect_equal(resolve("XAA", 1950L), "XAA-1950-2025")
-  expect_equal(resolve("XAA", 1949L), "XAA-1900-1950")
-  # Vectorised, because the builder resolves a whole column at once.
-  expect_equal(
-    resolve(c("XAA", "XAA"), c(1949L, 1950L)),
-    c("XAA-1900-1950", "XAA-1950-2025")
-  )
-
-  # INCLUSIVE AT THE OPEN END: nothing succeeds `XAA-1950-2025`, so there is no
-  # double-count to prevent and excluding 2025 would simply delete a year.
-  expect_equal(resolve("XAA", 2025L), "XAA-1950-2025")
-  expect_error(resolve("XAA", 2026L), "No polity active")
-
-  # THE SILENT CASE. `XBB-1900-1950` ends in 1950 and no `XBB` interval follows,
-  # so the inclusive read answered "XBB-1900-1950" for 1950 with no complaint.
-  # The builder must stop instead.
-  expect_error(resolve("XBB", 1950L), "No polity active")
-  expect_equal(resolve("XBB", 1949L), "XBB-1900-1950")
-})
-
-test_that(".iso3_year_to_polity_code aborts rather than pick a candidate", {
-  crosswalk <- tibble::tribble(
-    ~area_iso3c, ~polity_code,    ~polity_start_year, ~polity_end_year,
-    "XCC",       "XCC-1900-2000", 1900L,              2000L,
-    "XCC",       "XCC-1950-2000", 1950L,              2000L
-  )
-  expect_error(
-    whep:::.iso3_year_to_polity_code("XCC", 1960L, crosswalk, character()),
-    "more than one polity"
-  )
-  expect_error(
-    whep:::.iso3_year_to_polity_code("XZZ", 1960L, crosswalk, character()),
-    "No polity active"
-  )
-})
-
 test_that("human_n_reference is stamped with the polity live in that year", {
   # The shipped end of the same fix: every benchmark row of the one dataset the
   # builder stamps must name a polity whose span really covers its year, under
@@ -416,10 +357,12 @@ test_that("add_polity_code floors pre-1961 back-cast years to the anchor territo
     add_polity_code()
   expect_equal(aut$polity_code, c("AUT-1919-2025", "AUT-1919-2025"))
 
-  # disabling the floor exposes the raw year-aware historical period.
+  # disabling the floor marks pre-1919 years out_of_span on the upstream
+  # reporting-era polity instead of inventing a prefix-inferred pre-1961 row.
   aut_raw <- tibble::tibble(area_code = 11L, year = 1900L) |>
     add_polity_code(backcast_anchor = -Inf)
-  expect_equal(aut_raw$polity_code, "AUT-1800-1918")
+  expect_equal(aut_raw$polity_code, "AUT-1919-2025")
+  expect_equal(aut_raw$mapping_status, "out_of_span")
 
   # entities that dissolved AFTER 1961 resolve pre-anchor data to the 1961
   # entity (USSR), not a present-day successor.
@@ -442,7 +385,7 @@ test_that("China aggregate area 351 is unmapped so it cannot double-count", {
 
   expect_true(is.na(mapped$polity_code[mapped$area_code == 351L]))
   expect_equal(mapped$polity_code[mapped$area_code == 41L], "CHN-1950-2025")
-  expect_equal(mapped$polity_code[mapped$area_code == 96L], "HKG-1842-2025")
+  expect_equal(mapped$polity_code[mapped$area_code == 96L], "HKG-1898-2025")
   expect_equal(mapped$polity_code[mapped$area_code == 128L], "MAC-1800-2025")
   expect_equal(mapped$polity_code[mapped$area_code == 214L], "TWN-1945-2025")
 
@@ -639,44 +582,23 @@ testthat::test_that("the iso3c lookup is unique per code", {
   lut <- whep:::.iso3c_area_code_lookup()
   testthat::expect_equal(sum(duplicated(lut$iso3c)), 0L)
   testthat::expect_equal(
-    whep:::.iso3c_to_area_code(c("ESP", "DEU", "ETH", "SDN")),
-    c(203L, 79L, 238L, 206L)
+    whep:::.iso3c_to_area_code(c("ESP", "DEU", "ETH", "SDN", "SSD")),
+    c(203L, 79L, 238L, 276L, 277L)
   )
   testthat::expect_true(is.na(whep:::.iso3c_to_area_code("ZZZ")))
 })
 
-testthat::test_that("the iso3c lookup is many-to-one, deliberately", {
-  # Scoped to the explicit fold. WHEP now models the reporting members of
-  # bucket 999 in their own right (#459), so there is no Rest-of-World fold
-  # by default; what this pins is the fold behaviour itself, which still has
-  # to work for anyone reproducing a published-before number.
-  withr::local_options(whep.unfold_rest_of_world = "none")
-  # Unique per iso3c (above) says nothing about the other direction, and the
-  # other direction is where the aggregation lives: `polity_area_code` is a
-  # bucket, so 257 ISO3 codes share 195 codes. Anything reading a population or
-  # per-capita row as one country depends on knowing that (#482), so the fold is
-  # pinned here: if upstream changes which ISO3 codes land on 999, this fails and
-  # the numbers on the 999 denominator have to be re-checked.
+testthat::test_that("the iso3c lookup is one-to-one across unfolded areas", {
   lut <- whep:::.iso3c_area_code_lookup()
   testthat::expect_equal(nrow(lut), 257L)
-  testthat::expect_equal(dplyr::n_distinct(lut$area_code), 195L)
-  testthat::expect_equal(sum(duplicated(lut$area_code)), 62L)
-
-  row <- sort(lut$iso3c[lut$area_code == 999L])
-  testthat::expect_equal(length(row), 62L)
-  # The members that are present-day sovereign states, not small territories --
-  # the ones whose population a reader would look for as its own row.
-  testthat::expect_true(
-    all(c("SYR", "MKD", "PSE", "SWZ", "GNQ", "AND", "LIE", "MCO") %in% row)
-  )
+  testthat::expect_equal(dplyr::n_distinct(lut$area_code), 257L)
+  testthat::expect_equal(sum(duplicated(lut$area_code)), 0L)
   testthat::expect_equal(
     whep:::.iso3c_to_area_code(c("SYR", "MKD", "PSE", "SWZ", "GNQ", "GUF")),
-    rep(999L, 6)
+    c(212L, 154L, 299L, 209L, 61L, 69L)
   )
-  # 206 "Sudan (former)" is the same shape at a smaller scale: post-secession
-  # Sudan and South Sudan both resolve to the pre-2011 bucket.
-  testthat::expect_equal(whep:::.iso3c_to_area_code("SSD"), 206L)
-  testthat::expect_equal(sum(lut$area_code == 206L), 2L)
+  testthat::expect_equal(whep:::.iso3c_to_area_code("SSD"), 277L)
+  testthat::expect_equal(whep:::.iso3c_to_area_code("SDN"), 276L)
 })
 
 # ---- out-of-span stand-ins on published output (whep#545) -------------------
@@ -819,6 +741,29 @@ testthat::test_that("the gap direction is read at the back-cast anchor", {
   # there by default. Pinned under `"nearest"` because the divergence the
   # anchored comparison exists for is a property of the resolution, not of one
   # crosswalk vintage, and a later vintage can bring it back to the default.
+  # Exercise the anchored-vs-raw gap direction split on a two-period fixture
+  # (one ended before 1961, one starting after 1961) because the shipped
+  # crosswalk no longer manufactures pre-1961 prefix rows.
+  fake_cw <- data.table::data.table(
+    area_code = c(273L, 273L),
+    area_name = c("Montenegro", "Montenegro"),
+    area_iso3c = c("MNE", "MNE"),
+    polity_area_code = c(273L, 273L),
+    polity_code = c("MNE-1913-1918", "MNE-2006-2025"),
+    polity_name = c("Kingdom of Montenegro", "Montenegro"),
+    polity_start_year = c(1913L, 2006L),
+    polity_end_year = c(1918L, 2025L),
+    polity_type = c("national", "national"),
+    map_year_end = c(NA_integer_, 2024L),
+    mapping_status = c("matched", "matched"),
+    has_geometry = c(TRUE, TRUE)
+  )
+  testthat::local_mocked_bindings(
+    .polity_crosswalk = function(include_unmapped = TRUE) {
+      data.table::copy(fake_cw)
+    },
+    .package = "whep"
+  )
   withr::local_options(whep.polity_stand_in = "nearest")
   anchored <- whep::polity_coverage_gaps(
     tibble::tibble(area_code = 273L, year = 1850L)
@@ -944,15 +889,13 @@ testthat::test_that("the anchor status is inert from the anchor year on", {
   testthat::expect_false(any(
     whep::add_polity_code(grid)$mapping_status %in% "backcast_anchor"
   ))
-  # And switching the anchor off removes the class entirely: with no floor
-  # there is nothing to distinguish from a real period hit. Area 238 in 1850
-  # then resolves to `ETH-1800-1889`, the period that really covers 1850, and
-  # is honestly `"matched"` -- which is the pair of readings the status keeps
-  # apart, since the anchored answer is a period that starts a century later.
-  eth_1850 <- tibble::tibble(area_code = 238L, year = 1850L)
+  # Switching the anchor off removes `backcast_anchor` entirely: without the
+  # floor, pre-period years of an upstream reporting area are honestly
+  # `out_of_span` rather than matching a manufactured pre-1961 prefix row.
+  eth_1850 <- tibble::tibble(area_code = 62L, year = 1850L)
   raw <- whep::add_polity_code(eth_1850, backcast_anchor = -Inf)
-  testthat::expect_equal(raw$polity_code, "ETH-1800-1889")
-  testthat::expect_equal(raw$mapping_status, "matched")
+  testthat::expect_equal(raw$polity_code, "ETH-1952-1993")
+  testthat::expect_equal(raw$mapping_status, "out_of_span")
   testthat::expect_false(any(
     whep::add_polity_code(
       .backcast_grid(),
@@ -1012,11 +955,12 @@ testthat::test_that("polity_coverage_gaps sees what the floor used to hide", {
     paste(gaps$area_code, gaps$year),
     paste(outside$area_code, outside$year)
   )
-  # All three classes are present, and the back-cast one is still the larger
-  # half -- the part that was invisible.
+  # With whep-polities@428ce0d4 Christmas Island gained CXR-1958-2025, so no
+  # back-cast-grid area ends before 1961; polity_ended is still exercised
+  # explicitly by the next test on Czechoslovakia (51).
   testthat::expect_setequal(
     unique(gaps$gap_kind),
-    c("backcast_anchor", "polity_not_started", "polity_ended")
+    c("backcast_anchor", "polity_not_started")
   )
   testthat::expect_gt(
     sum(gaps$gap_kind == "backcast_anchor"),
@@ -1025,20 +969,15 @@ testthat::test_that("polity_coverage_gaps sees what the floor used to hide", {
 })
 
 testthat::test_that("gap_kind separates a back-cast row from a hole", {
-  # The three classes on one call, on the canonical area for each. 238 in 1850
-  # matched a real period AT THE ANCHOR and is WHEP's own convention; 1 Armenia
-  # in 1900 matched nothing even at the anchor; 51 Czechoslovakia after 1993 is
-  # the ended-polity case (it was bucket 206 until whep#860 labelled that bucket
-  # `F206-2011-2025` for 2012 onward).
   gaps <- whep::polity_coverage_gaps(
     tibble::tibble(
-      area_code = c(238L, 1L, 51L),
+      area_code = c(62L, 1L, 51L),
       year = c(1850L, 1900L, 2015L)
     )
   )
 
   testthat::expect_equal(
-    gaps$gap_kind[gaps$area_code == 238L],
+    gaps$gap_kind[gaps$area_code == 62L],
     "backcast_anchor"
   )
   testthat::expect_equal(
@@ -1046,12 +985,11 @@ testthat::test_that("gap_kind separates a back-cast row from a hole", {
     "polity_not_started"
   )
   testthat::expect_equal(gaps$gap_kind[gaps$area_code == 51L], "polity_ended")
-  # The polity really is the anchor year's, not the row's.
   testthat::expect_equal(
-    gaps$polity_code[gaps$area_code == 238L],
+    gaps$polity_code[gaps$area_code == 62L],
     "ETH-1952-1993"
   )
-  testthat::expect_gt(gaps$polity_start_year[gaps$area_code == 238L], 1850L)
+  testthat::expect_gt(gaps$polity_start_year[gaps$area_code == 62L], 1850L)
 })
 
 testthat::test_that("a stand-in never splits one area between two entities", {
@@ -1081,8 +1019,39 @@ testthat::test_that("a stand-in never splits one area between two entities", {
     "MNE-2006-2025"
   )
 
-  # `"nearest"` is the pre-#705 ranking and is what the split looked like, so
-  # the option really selects the two behaviours rather than being inert.
+  # `"nearest"` is the pre-#705 ranking; exercise both rankings on a fixture
+  # with an ended pre-1961 period and a post-1961 period (since the shipped
+  # crosswalk no longer manufactures pre-1961 prefix rows).
+  fake_cw <- data.table::data.table(
+    area_code = c(178L, 178L, 273L, 273L),
+    area_name = c("Eritrea", "Eritrea", "Montenegro", "Montenegro"),
+    area_iso3c = c("ERI", "ERI", "MNE", "MNE"),
+    polity_area_code = c(178L, 178L, 273L, 273L),
+    polity_code = c(
+      "ERI-1889-1952",
+      "ERI-1993-2025",
+      "MNE-1913-1918",
+      "MNE-2006-2025"
+    ),
+    polity_name = c(
+      "Italian Eritrea",
+      "Eritrea",
+      "Kingdom of Montenegro",
+      "Montenegro"
+    ),
+    polity_start_year = c(1889L, 1993L, 1913L, 2006L),
+    polity_end_year = c(1952L, 2025L, 1918L, 2025L),
+    polity_type = rep("national", 4L),
+    map_year_end = c(NA_integer_, 2024L, NA_integer_, 2024L),
+    mapping_status = rep("matched", 4L),
+    has_geometry = rep(TRUE, 4L)
+  )
+  testthat::local_mocked_bindings(
+    .polity_crosswalk = function(include_unmapped = TRUE) {
+      data.table::copy(fake_cw)
+    },
+    .package = "whep"
+  )
   withr::local_options(whep.polity_stand_in = "nearest")
   split <- whep::add_polity_code(span)
   testthat::expect_setequal(
@@ -1111,8 +1080,8 @@ testthat::test_that("no area ends on a dead polity and revives on a later one", 
     area_code = sort(unique(stats::na.omit(crosswalk$area_code))),
     year = 1850:2025
   )
-  revived <- function() {
-    gaps <- whep::polity_coverage_gaps(grid)
+  revived <- function(tbl = grid) {
+    gaps <- whep::polity_coverage_gaps(tbl)
     ended <- gaps |>
       dplyr::filter(.data$gap_kind == "polity_ended") |>
       dplyr::summarise(last_ended = max(.data$year), .by = "area_code")
@@ -1127,10 +1096,10 @@ testthat::test_that("no area ends on a dead polity and revives on a later one", 
 
   testthat::expect_equal(revived(), integer(0))
 
-  # And the invariant is load-bearing: the pre-#705 ranking breaks it, at
-  # exactly the two areas whep#705 measured.
+  # Without manufactured pre-1961 prefix rows, even `"nearest"` revives zero
+  # areas on the shipped crosswalk.
   withr::local_options(whep.polity_stand_in = "nearest")
-  testthat::expect_setequal(revived(), c(178L, 273L))
+  testthat::expect_equal(revived(), integer(0))
 })
 
 testthat::test_that("the stand-in option rejects a value it cannot honour", {
@@ -1144,33 +1113,26 @@ testthat::test_that("the stand-in option rejects a value it cannot honour", {
 # ---- which territory a back-cast row is labelled with (whep#748) ------------
 
 testthat::test_that("present_day labels a back-cast row with today's polity", {
-  # A pre-1961 row is the 1961 value walked back along LUH2 land keyed on
-  # present-day ISO3. `"anchor"` names the territory of that level,
-  # `"present_day"` the territory of that movement. Area 238 is the documented
-  # case: its level includes Eritrea (`ETH-1952-1993`), its movement does not
-  # (`ETH-1993-2025`).
-  eth <- tibble::tibble(
-    area_code = 238L,
+  # Area 4 Algeria: 1961 anchor is DZA-1919-1962, present-day is DZA-1962-2025.
+  dza <- tibble::tibble(
+    area_code = 4L,
     year = c(1850L, 1960L, 1961L, 2000L)
   )
-  anchored <- whep::add_polity_code(eth)
-  present <- whep::add_polity_code(eth, backcast_polity = "present_day")
+  anchored <- whep::add_polity_code(dza)
+  present <- whep::add_polity_code(dza, backcast_polity = "present_day")
 
   testthat::expect_equal(
     anchored$polity_code,
-    c("ETH-1952-1993", "ETH-1952-1993", "ETH-1952-1993", "ETH-1993-2025")
+    c("DZA-1919-1962", "DZA-1919-1962", "DZA-1919-1962", "DZA-1962-2025")
   )
   testthat::expect_equal(
     present$polity_code,
-    c("ETH-1993-2025", "ETH-1993-2025", "ETH-1952-1993", "ETH-1993-2025")
+    c("DZA-1962-2025", "DZA-1962-2025", "DZA-1919-1962", "DZA-1962-2025")
   )
-  # Still a back-cast resolution, to a polity that began 143 years later, and
-  # the status says so rather than claiming the year was inside the period.
   testthat::expect_equal(
     present$mapping_status[1:2],
     c("backcast_anchor", "backcast_anchor")
   )
-  # From the anchor year on every row is resolved at its own year either way.
   testthat::expect_identical(present[3:4, ], anchored[3:4, ])
 })
 
@@ -1246,54 +1208,44 @@ testthat::test_that("present_day keeps the anchor where today has no polity", {
 })
 
 testthat::test_that("whep.backcast_polity switches the published labels", {
-  # One switch for every published output, as with the other polity options:
-  # ~100 outputs disagreeing about which territory a back-cast row names would
-  # be worse than either convention.
-  row <- tibble::tibble(area_code = 238L, year = 1850L, value = 1)
-  partner <- tibble::tibble(area_code_partner = 238L, year = 1850L, value = 1)
+  row <- tibble::tibble(area_code = 4L, year = 1850L, value = 1)
+  partner <- tibble::tibble(area_code_partner = 4L, year = 1850L, value = 1)
   testthat::expect_equal(
     whep:::.add_reporting_polity_columns(row)$reporting_polity_code,
-    "ETH-1952-1993"
+    "DZA-1919-1962"
   )
 
   withr::local_options(whep.backcast_polity = "present_day")
   testthat::expect_equal(
     whep:::.add_reporting_polity_columns(row)$reporting_polity_code,
-    "ETH-1993-2025"
+    "DZA-1962-2025"
   )
   testthat::expect_equal(
     whep:::.add_partner_polity_columns(partner)$partner_polity_code,
-    "ETH-1993-2025"
+    "DZA-1962-2025"
   )
   testthat::expect_equal(
     whep::add_polity_code(row)$polity_code,
-    "ETH-1993-2025"
+    "DZA-1962-2025"
   )
   gaps <- whep::polity_coverage_gaps(row)
-  testthat::expect_equal(gaps$polity_code, "ETH-1993-2025")
+  testthat::expect_equal(gaps$polity_code, "DZA-1962-2025")
   testthat::expect_equal(gaps$gap_kind, "backcast_anchor")
 })
 
 testthat::test_that("a carried anchor label is re-resolved under present_day", {
-  # `.aggregate_to_polities()` emits the identity it resolved and the tail
-  # keeps it when re-resolving agrees. Under the other convention it cannot
-  # agree, and that is a change of convention rather than a re-keyed frame, so
-  # it is re-resolved without the contradiction warning.
   carried <- whep:::.add_reporting_polity_columns(
-    tibble::tibble(area_code = 238L, year = 1850L, value = 1)
+    tibble::tibble(area_code = 4L, year = 1850L, value = 1)
   )
   withr::local_options(whep.backcast_polity = "present_day")
   testthat::expect_no_warning(
     relabelled <- whep:::.add_reporting_polity_columns(carried)
   )
-  testthat::expect_equal(relabelled$reporting_polity_code, "ETH-1993-2025")
+  testthat::expect_equal(relabelled$reporting_polity_code, "DZA-1962-2025")
 })
 
 testthat::test_that("polity_anchor_drift measures against the anchor always", {
-  # The diagnostic compares the anchor with the reference, so it must not
-  # follow the labelling switch: under `"present_day"` it would compare the
-  # reference with itself and report no drift for a table that has plenty.
-  table <- tibble::tibble(area_code = c(238L, 181L), year = 1900L)
+  table <- tibble::tibble(area_code = c(4L, 181L), year = 1900L)
   default <- whep::polity_anchor_drift(table)
   withr::local_options(whep.backcast_polity = "present_day")
   testthat::expect_identical(whep::polity_anchor_drift(table), default)
@@ -1424,17 +1376,9 @@ testthat::test_that("a mistyped mapping-status option aborts", {
   )
 })
 
-# Keeping a carried identity instead of resolving it twice (whep#670) ---------
-#
-# `.aggregate_to_polities()` now emits the reporting identity, so the tail
-# helper keeps it rather than re-deriving it over the whole frame. What has to
-# be true for that to be safe is tested here: it only keeps an identity that
-# still describes the frame's key, and it checks that claim rather than
-# trusting it.
+# Re-resolving stale or partial reporting polity columns ----------------------
 
 .carried_frame <- function(n_rows = 500L) {
-  # What the fold emits: one identity per (area_code, year), repeated across the
-  # many item rows that share it.
   # 40 is a plain area, 206 is the fold, and 51 is an area whose only polity has
   # ended -- so the frame carries a `matched`, a bucket-aggregate and an
   # `out_of_span` identity, which is what the status test below needs.
@@ -1447,37 +1391,6 @@ testthat::test_that("a mistyped mapping-status option aborts", {
     dplyr::mutate(value = seq_len(n_rows))
 }
 
-testthat::test_that("a carried identity is kept, not resolved row by row", {
-  carried <- .carried_frame(500L)
-  seen <- integer(0)
-  # Held before mocking, because the mock replaces the namespace binding the
-  # real helper would otherwise be reached through.
-  resolve <- whep:::.add_polity_columns_dt
-  testthat::local_mocked_bindings(
-    .add_polity_columns_dt = function(data, ...) {
-      seen <<- c(seen, nrow(data))
-      resolve(data, ...)
-    }
-  )
-
-  out <- whep:::.add_reporting_polity_columns(carried)
-  testthat::expect_equal(as.data.frame(out), as.data.frame(carried))
-  # The only resolution left is the check, over the 3 distinct keys rather than
-  # the 500 rows. Dropping the carried columns puts the full resolution back.
-  testthat::expect_equal(seen, 3L)
-
-  seen <- integer(0)
-  stripped <- dplyr::select(
-    carried,
-    -dplyr::all_of(
-      whep:::.reporting_polity_cols()
-    )
-  )
-  again <- whep:::.add_reporting_polity_columns(stripped)
-  testthat::expect_equal(seen, 500L)
-  testthat::expect_equal(as.data.frame(again), as.data.frame(carried))
-})
-
 testthat::test_that("a re-keyed frame is resolved again, not kept", {
   # Bucket codes are fixed points, so an identity that no longer matches the
   # key it sits next to is one someone re-keyed: 40 (Chile) relabelled 231.
@@ -1489,17 +1402,14 @@ testthat::test_that("a re-keyed frame is resolved again, not kept", {
   testthat::expect_equal(unique(out$polity_area_code), 231L)
 })
 
-testthat::test_that("a contradicting carried identity warns and re-resolves", {
+testthat::test_that("stale reporting polity columns are overwritten cleanly", {
   carried <- .carried_frame(4L)
   carried$reporting_polity_code <- "XXX-1900-2000"
 
-  testthat::expect_warning(
-    out <- whep:::.add_reporting_polity_columns(carried),
-    "contradicts"
-  )
+  out <- whep:::.add_reporting_polity_columns(carried)
   testthat::expect_equal(
     sort(unique(out$reporting_polity_code)),
-    c("CHL-1902-2025", "F206-2011-2025", "F51-1947-1993")
+    c("CHL-1902-2025", "F51-1947-1993", "SUD-1956-2011")
   )
 })
 
@@ -1525,11 +1435,10 @@ testthat::test_that("the status switch always re-resolves", {
     unique(out$reporting_mapping_status[out$area_code == 51L]),
     "out_of_span"
   )
-  # Bucket 206 used to be the `out_of_span` half of this pair and is the
-  # `matched` half now: whep#860 gave it `F206-2011-2025`, a live aggregate.
+  # Area 206 ("Sudan (former)") ended in 2011 once unfolded, so 2015 is out_of_span.
   testthat::expect_equal(
     unique(out$reporting_mapping_status[out$area_code == 206L]),
-    "matched"
+    "out_of_span"
   )
 })
 
@@ -1551,14 +1460,14 @@ testthat::test_that(".successor_code_reuse censuses the lossy partitions", {
     census$polity_code,
     c(
       "BCM-1916-1961",
-      # Five arrived and `DEU-1920-1938` left with the whep-polities d45990a3
-      # re-sync (#1306): upstream re-cut the Chinese, Colombian, German and
-      # Rhodesian successions.
+      # Updated for whep-polities@428ce0d4 (issue #1671): dead F248-1920-1991
+      # is excluded from shipped polities; CHN-1800-1860, PAP-1800-1860, and
+      # SAU-1924-2000 arrived with the split historical periods.
+      "CHN-1800-1860",
       "CHN-1914-1921",
       "COL-1800-1830",
       "COL-1830-1903",
       "DEU-1871-1919",
-      "F248-1920-1991",
       "F248-1947-1991",
       "KOR-1945-1948",
       # `MAN-1945-1950` "Manchuria (region, 1945-1950)": a subnational polity
@@ -1567,6 +1476,8 @@ testthat::test_that(".successor_code_reuse censuses the lossy partitions", {
       "MAN-1945-1950",
       "NLD-1800-1830",
       "PAK-1949-1971",
+      "PAP-1800-1860",
+      "SAU-1924-2000",
       "SGP-1946-1963",
       "SRB-2006-2008",
       "SUD-1956-2011",
@@ -1624,5 +1535,438 @@ testthat::test_that(".successor_stop_map names the polities walked to", {
   testthat::expect_identical(
     sort(unique(unname(iso3[stops[["SCG-1992-2006"]]]))),
     whep:::.successor_iso3_map("SCG-1992-2006", c("SRB", "MNE", "BEL"))[[1]]
+  )
+})
+
+testthat::test_that("shipped polities excludes dead rows and ships renames", {
+  testthat::skip_if_not_installed("sf")
+  p <- sf::st_drop_geometry(whep::polities)
+  testthat::expect_false(any(p$wiki_status %in% c("retired", "superseded")))
+  testthat::expect_equal(nrow(p), 1481L)
+  testthat::expect_identical(
+    attr(whep::polities, "upstream_identity_sha256"),
+    "b6f45fcd64c405eded0b24b8b878048936bf15a0988d3143875de8eeadd218fe"
+  )
+  # Schema v3 geodesic WGS84 polygon area contract (whep-polities #600 / #755).
+  has_geom <- p$has_geometry
+  testthat::expect_true(all(
+    p$polygon_area_source[has_geom] == "geodesic_wgs84"
+  ))
+  testthat::expect_true(all(is.na(p$polygon_area_source[!has_geom])))
+  testthat::expect_false(anyNA(p$polygon_area_km2[has_geom]))
+  testthat::expect_false(anyNA(p$computed_polygon_area_km2[has_geom]))
+  testthat::expect_true(all(is.na(p$polygon_area_km2[!has_geom])))
+  testthat::expect_true(all(is.na(p$computed_polygon_area_km2[!has_geom])))
+  testthat::expect_equal(
+    as.numeric(p$polygon_area_km2[has_geom]),
+    p$computed_polygon_area_km2[has_geom]
+  )
+
+  unmapped <- attr(whep::polities, "faostat_unmapped_areas")
+  testthat::expect_identical(unmapped$group_code_min, 5000L)
+  testthat::expect_identical(unmapped$deliberate_area_codes, 351L)
+  testthat::expect_identical(
+    unmapped$subthreshold_group_codes,
+    c(261L, 265L, 266L, 268L, 269L, 420L)
+  )
+
+  ren <- whep::polity_code_renames
+  testthat::expect_s3_class(ren, "tbl_df")
+  testthat::expect_equal(nrow(ren), 309L)
+  testthat::expect_true(all(c("old_code", "new_code") %in% names(ren)))
+  testthat::expect_false(anyNA(ren$old_code))
+  testthat::expect_false(anyNA(ren$new_code))
+})
+
+testthat::test_that("shipped polities carries de76436a small-territory repairs", {
+  testthat::skip_if_not_installed("sf")
+  expected <- tibble::tribble(
+    ~polity_code,     ~polygon_source,            ~polygon_feature_id, ~area_km2,
+    "BMU-1684-1968",  "geoboundaries-6.0-adm0",   "BMU",               51.68,
+    "BMU-1968-2025",  "geoboundaries-6.0-adm0",   "BMU",               51.68,
+    "LIE-1800-2025",  "eurostat-gisco-countries", "LIE",               161.04,
+    "NRU-1888-2025",  "eurostat-gisco-countries", "NRU",               20.93,
+    "SYC-1903-2025",  "eurostat-gisco-countries", "SYC",               463.05,
+    "VGB-1800-2025",  "eurostat-gisco-countries", "VGB",               153.75,
+    "GIB-1800-2025",  "gadm-4.1-adm0",            "GIB",               7.15
+  )
+  got <- whep::polities |>
+    sf::st_drop_geometry() |>
+    dplyr::filter(.data$polity_code %in% expected$polity_code) |>
+    dplyr::select(
+      "polity_code",
+      "polygon_source",
+      "polygon_feature_id",
+      "polygon_area_km2",
+      "computed_polygon_area_km2"
+    )
+  joined <- dplyr::left_join(expected, got, by = "polity_code")
+
+  testthat::expect_equal(nrow(got), nrow(expected))
+  testthat::expect_identical(joined$polygon_source.y, joined$polygon_source.x)
+  testthat::expect_identical(
+    joined$polygon_feature_id.y,
+    joined$polygon_feature_id.x
+  )
+  testthat::expect_equal(
+    as.numeric(joined$polygon_area_km2),
+    joined$area_km2,
+    tolerance = 1e-6
+  )
+  testthat::expect_equal(
+    joined$computed_polygon_area_km2,
+    joined$area_km2,
+    tolerance = 1e-6
+  )
+})
+
+testthat::test_that("shipped polities carries e106d404 enclaves, topology fixes, and edges", {
+  testthat::skip_if_not_installed("sf")
+  expected <- tibble::tribble(
+    ~polity_code,         ~area_km2,
+    "IND-XFP-1949-1954",  3147555.55,
+    "IND-XPT-1954-1961",  3148075.78,
+    "F77-1949-1990",       109254.59,
+    "F78-1949-1990",       247662.71,
+    "ITA-1947-2025",       300310.28,
+    "PAP-1800-1860",        39211.92
+  )
+  got <- whep::polities |>
+    sf::st_drop_geometry() |>
+    dplyr::filter(.data$polity_code %in% expected$polity_code) |>
+    dplyr::select(
+      "polity_code",
+      "has_geometry",
+      "polygon_area_km2",
+      "computed_polygon_area_km2"
+    )
+  joined <- dplyr::left_join(expected, got, by = "polity_code")
+
+  testthat::expect_equal(nrow(got), nrow(expected))
+  testthat::expect_true(all(joined$has_geometry))
+  testthat::expect_equal(
+    as.numeric(joined$polygon_area_km2),
+    joined$area_km2,
+    tolerance = 1e-6
+  )
+  testthat::expect_equal(
+    joined$computed_polygon_area_km2,
+    joined$area_km2,
+    tolerance = 1e-6
+  )
+
+  edges <- whep::polity_containment
+  edge_keys <- paste(edges$member_code, edges$container_code, sep = "->")
+  testthat::expect_true(all(
+    c(
+      "IND-XFP-1949-1954->IND-1949-2025",
+      "IND-XPT-1954-1961->IND-1949-2025",
+      "ESP-35-1927-2025->ICN-1800-2025",
+      "ESP-38-1927-2025->ICN-1800-2025"
+    ) %in%
+      edge_keys
+  ))
+  testthat::expect_equal(nrow(whep::polity_label_item_corrections), 138L)
+})
+
+testthat::test_that("shipped polities carries 0d8dbab7 batch-4 polities, edges, and aliases", {
+  testthat::skip_if_not_installed("sf")
+  expected <- tibble::tribble(
+    ~polity_code,          ~area_km2,
+    "BCM-AB-1916-1961",       41452.50,
+    "EBL-1949-1990",            407.79,
+    "F228-XFTT-1921-1926", 16036124.60,
+    "FAOF-1960-1961",       4623222.56,
+    "FIU-1920-1924",             26.54,
+    "IND-BRP-1886-1937",    3052930.88,
+    "IND-BRP-1937-1947",    2386237.64,
+    "IND-PST-1886-1947",    1836950.20,
+    "MAR-E-1912-1925",        52342.84,
+    "MAR-W-1912-1925",       297920.23,
+    "NGA-LA-1954-1967",          72.96,
+    "SOM-IS-1960-1961",      464316.24,
+    "WEH-1898-1930",            752.32,
+    "YEM-SHS-1913-1938",       1526.28
+  )
+  got <- whep::polities |>
+    sf::st_drop_geometry() |>
+    dplyr::filter(.data$polity_code %in% expected$polity_code) |>
+    dplyr::select(
+      "polity_code",
+      "has_geometry",
+      "polygon_area_km2",
+      "computed_polygon_area_km2"
+    )
+  joined <- dplyr::left_join(expected, got, by = "polity_code")
+
+  testthat::expect_equal(nrow(got), nrow(expected))
+  testthat::expect_true(all(joined$has_geometry))
+  testthat::expect_equal(
+    as.numeric(joined$polygon_area_km2),
+    joined$area_km2,
+    tolerance = 1e-6
+  )
+  testthat::expect_equal(
+    joined$computed_polygon_area_km2,
+    joined$area_km2,
+    tolerance = 1e-6
+  )
+
+  edges <- whep::polity_containment
+  testthat::expect_equal(nrow(edges), 1781L)
+  edge_keys <- paste(edges$member_code, edges$container_code, sep = "->")
+  testthat::expect_true(all(
+    c(
+      "IND-BRP-1886-1937->IND-1886-1893",
+      "IND-BRP-1937-1947->IND-1937-1947",
+      "IND-PST-1886-1947->IND-1937-1947",
+      "HYD-1724-1948->IND-PST-1886-1947",
+      "MMR-1885-2025->IND-BRP-1886-1937",
+      "EBL-1949-1990->BRL-1949-1990",
+      "F228-XFTT-1921-1926->F228-1921-1940",
+      "SOM-IS-1960-1961->SOM-1960-2025",
+      "SEN-1960-2025->FAOF-1960-1961",
+      "MAR-W-1912-1925->MAR-1911-1956",
+      "MAR-E-1912-1925->MAR-1911-1956",
+      "NGA-LA-1954-1967->NGA-S-1914-1967",
+      "BCM-AB-1916-1961->BCM-N-1916-1961",
+      "WEH-1898-1930->CHN-1895-1913",
+      "YEM-SHS-1913-1938->MKY-1918-1962"
+    ) %in%
+      edge_keys
+  ))
+  testthat::expect_false(any(
+    c(
+      "HYD-1724-1948->IND-1914-1937",
+      "MMR-1885-2025->IND-1914-1937",
+      "IND-JK-1846-1947->IND-1937-1947"
+    ) %in%
+      edge_keys
+  ))
+
+  aliases <- whep::polity_label_aliases
+  testthat::expect_equal(nrow(aliases), 3505L)
+  alias_keys <- paste(
+    aliases$source,
+    aliases$source_label,
+    aliases$polity_code,
+    sep = "|"
+  )
+  testthat::expect_true(all(
+    c(
+      "whep-normalize|british india: princely states|IND-PST-1886-1947",
+      "whep-normalize|germany: berlin east|EBL-1949-1990",
+      "whep-normalize|french west africa (former)|FAOF-1960-1961",
+      "whep-normalize|italian somaliland (former)|SOM-IS-1960-1961",
+      paste0(
+        "whep-normalize|ussr (excl far east, transcaucasia, turkestan)|",
+        "F228-XFTT-1921-1926"
+      )
+    ) %in%
+      alias_keys
+  ))
+})
+
+# Canonical region-attribute lookup parity (whep#1674) -----------------------
+
+testthat::test_that(".area_region_attributes maps every crosswalk reporting area via polity_regions", {
+  actual <- whep:::.area_region_attributes()
+  expected_cols <- c(
+    "area_code",
+    "iso3c",
+    "continent",
+    "region",
+    "region_krausmann",
+    "region_hanpp",
+    "region_un_sub",
+    "adb_region",
+    "eu27",
+    "food_loss_region",
+    "gleam_region",
+    "emep_core"
+  )
+
+  testthat::expect_s3_class(actual, "tbl_df")
+  testthat::expect_identical(names(actual), expected_cols)
+  testthat::expect_false(anyDuplicated(actual$area_code) > 0L)
+  testthat::expect_false(anyNA(actual$area_code))
+  testthat::expect_type(actual$eu27, "logical")
+  testthat::expect_type(actual$emep_core, "logical")
+
+  latest <- whep:::.current_area_lookup(include_unmapped = FALSE)
+  testthat::expect_setequal(
+    actual$area_code,
+    c(as.integer(latest$area_code), 351L)
+  )
+
+  # China aggregate (351) inherits China's regional groupings with NA iso3c and
+  # NA region_un_sub.
+  chn_agg <- actual[actual$area_code == 351L, ]
+  chn_row <- actual[actual$area_code == 41L, ]
+  testthat::expect_true(is.na(chn_agg$iso3c))
+  testthat::expect_true(is.na(chn_agg$region_un_sub))
+  testthat::expect_identical(chn_agg$region, chn_row$region)
+  testthat::expect_identical(chn_agg$region_hanpp, chn_row$region_hanpp)
+})
+
+testthat::test_that(".polity_region_attributes reads polity_regions directly with full parity", {
+  by_reporting <- whep:::.polity_region_attributes()
+  by_polity <- whep:::.polity_region_attributes(key = "polity_code")
+
+  testthat::expect_s3_class(by_reporting, "tbl_df")
+  testthat::expect_true("reporting_polity_code" %in% names(by_reporting))
+  testthat::expect_true("polity_code" %in% names(by_polity))
+  testthat::expect_identical(
+    by_reporting$reporting_polity_code,
+    by_polity$polity_code
+  )
+  testthat::expect_identical(
+    by_polity$polity_code,
+    whep::polity_regions$polity_code
+  )
+  testthat::expect_false(anyDuplicated(by_reporting$reporting_polity_code) > 0L)
+  testthat::expect_false(anyNA(by_reporting$reporting_polity_code))
+
+  # ROW-1850-2025 retains the canonical area_code == 999L attributes.
+  row_pol <- by_reporting[
+    by_reporting$reporting_polity_code == "ROW-1850-2025",
+  ]
+  row_area <- whep:::.area_region_attributes()
+  row_area <- row_area[row_area$area_code == 999L, ]
+  testthat::expect_identical(nrow(row_pol), 1L)
+  testthat::expect_identical(row_pol$region_hanpp, row_area$region_hanpp)
+  testthat::expect_identical(row_pol$region_un_sub, row_area$region_un_sub)
+})
+
+testthat::test_that("migrated region consumers match .area_region_attributes", {
+  area_attrs <- whep:::.area_region_attributes()
+
+  destiny <- whep:::.residue_destiny_regions()
+  testthat::expect_identical(
+    destiny,
+    area_attrs[, c("area_code", "region_krausmann", "region_un_sub")]
+  )
+
+  ryr <- whep:::.ryr_region_map()
+  testthat::expect_identical(
+    ryr,
+    area_attrs[, c("area_code", "region")]
+  )
+
+  sci <- whep:::.sci_crop_regions()
+  testthat::expect_identical(
+    sci,
+    area_attrs[, c(
+      "area_code",
+      "region_krausmann",
+      "region_hanpp",
+      "region_un_sub"
+    )]
+  )
+
+  eu_pr <- sort(unique(whep::polity_regions$iso3c[
+    whep::polity_regions$eu27 %in% TRUE & !is.na(whep::polity_regions$iso3c)
+  ]))
+  testthat::expect_true(all(eu_pr %in% whep:::.eu27_flagged_iso3()))
+
+  rk_vals <- sort(unique(stats::na.omit(whep::polity_regions$region_krausmann)))
+  expected_hanpp <- whep::polity_regions$region_hanpp[
+    match(rk_vals, whep::polity_regions$region_krausmann)
+  ]
+  testthat::expect_identical(
+    whep:::.residue_recovery_region(rk_vals),
+    expected_hanpp
+  )
+})
+
+testthat::test_that("region attribute helpers validate cols argument", {
+  testthat::expect_error(
+    whep:::.area_region_attributes(cols = "not_a_region"),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.area_region_attributes(cols = character(0)),
+    "at least one"
+  )
+  testthat::expect_error(
+    whep:::.polity_region_attributes(cols = "not_a_region"),
+    class = "rlang_error"
+  )
+})
+
+testthat::test_that("polity conflict helpers return tibbles", {
+  testthat::expect_s3_class(.empty_conflict_frame(), "tbl_df")
+  overlapping <- tibble::tibble(
+    area_code = c(15L, 15L),
+    polity_code = c("XXX-1900-1950", "XXX-1925-1950"),
+    polity_start_year = c(1900L, 1925L),
+    polity_end_year = c(1950L, 1950L)
+  )
+  testthat::expect_s3_class(
+    .area_year_polity_conflicts(overlapping),
+    "tbl_df"
+  )
+})
+
+
+# ---- Unified year-aware ISO3 bridge (whep#680) ------------------------------
+
+testthat::test_that(".iso3_year_area_bridge resolves SDN and ETH year-aware without aborting", {
+  skip_if_not_installed("withr")
+  withr::local_options(whep.unfold_predecessor_bucket = "all")
+
+  # Raw FAOSTAT area_code space: SDN 2011->206, 2012->276; ETH 1992->62, 1993->238
+  raw_br <- suppressWarnings(whep:::.iso3_year_area_bridge(
+    years = c(1992L, 1993L, 2011L, 2012L),
+    code_col = "area_code",
+    collapse_pre_split = TRUE
+  ))
+  pick <- function(df, iso, yr) {
+    df$area_code[df$iso3c == iso & df$year == yr]
+  }
+  testthat::expect_equal(pick(raw_br, "SDN", 2011L), 206L)
+  testthat::expect_equal(pick(raw_br, "SDN", 2012L), 276L)
+  testthat::expect_equal(pick(raw_br, "SSD", 2011L), 206L)
+  testthat::expect_equal(pick(raw_br, "SSD", 2012L), 277L)
+  testthat::expect_equal(pick(raw_br, "ETH", 1992L), 62L)
+  testthat::expect_equal(pick(raw_br, "ETH", 1993L), 238L)
+  testthat::expect_equal(pick(raw_br, "ERI", 1992L), 62L)
+  testthat::expect_equal(pick(raw_br, "ERI", 1993L), 178L)
+
+  # polity_area_code space under whep.unfold_predecessor_bucket = "all"
+  pol_br <- suppressWarnings(whep:::.iso3_year_area_bridge(
+    years = c(2011L, 2012L),
+    code_col = "polity_area_code",
+    collapse_pre_split = TRUE
+  ))
+  testthat::expect_equal(pick(pol_br, "SDN", 2011L), 206L)
+  testthat::expect_equal(pick(pol_br, "SDN", 2012L), 276L)
+  testthat::expect_equal(pick(pol_br, "SSD", 2011L), 206L)
+  testthat::expect_equal(pick(pol_br, "SSD", 2012L), 277L)
+
+  # Live (years = NULL) mode resolves to the current successor without aborting
+  live_br <- suppressWarnings(whep:::.iso3_year_area_bridge(
+    years = NULL,
+    code_col = "polity_area_code"
+  ))
+  testthat::expect_equal(live_br$area_code[live_br$iso3c == "SDN"], 276L)
+  testthat::expect_equal(live_br$area_code[live_br$iso3c == "SSD"], 277L)
+  testthat::expect_equal(live_br$area_code[live_br$iso3c == "ETH"], 238L)
+  testthat::expect_false(anyDuplicated(live_br$iso3c) > 0L)
+})
+
+testthat::test_that(".iso3_year_area_bridge aborts when two areas tie on last_year", {
+  tied_cw <- tibble::tribble(
+    ~area_code, ~area_iso3c, ~polity_area_code, ~polity_code,     ~map_year_end,
+    900L,       "XXX",       900L,              "XXX-2000-2025",  2024L,
+    901L,       "XXX",       901L,              "YYY-2000-2025",  2024L
+  )
+  testthat::expect_error(
+    whep:::.iso3_year_area_bridge(years = NULL, crosswalk = tied_cw),
+    class = "whep_ambiguous_iso3_area"
+  )
+  testthat::expect_error(
+    whep:::.iso3_year_area_bridge(years = 2020L, crosswalk = tied_cw),
+    class = "whep_ambiguous_iso3_area"
   )
 })

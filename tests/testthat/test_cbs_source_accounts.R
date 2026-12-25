@@ -15,7 +15,7 @@ test_that("FAO source account components retain units and observation flags", {
     .read_input = function(...) data.table::as.data.table(raw),
     .package = "whep"
   )
-  actual <- whep:::.extract_fao("faostat-fbs-new", keep_members = TRUE)
+  actual <- whep:::.extract_fao("faostat-fbs-new")
   expect_setequal(
     actual$element,
     c("stock_variation", "losses", "residuals", "tourist_consumption")
@@ -125,7 +125,7 @@ test_that("old FAO withdrawal-positive stocks normalize without losing raw sign"
     .read_input = function(...) data.table::as.data.table(raw),
     .package = "whep"
   )
-  actual <- whep:::.extract_fao("faostat-fbs-old", keep_members = TRUE)
+  actual <- whep:::.extract_fao("faostat-fbs-old")
   expect_equal(actual$value, 1157000)
   expect_equal(attr(actual, "source_accounts")$source_value, -1157)
 })
@@ -149,7 +149,7 @@ test_that("public account policies do not mutate supplied data or its ledger", {
     .read_input = function(...) data.table::as.data.table(raw),
     .package = "whep"
   )
-  observations <- whep:::.extract_fao("faostat-fbs-new", keep_members = TRUE) |>
+  observations <- whep:::.extract_fao("faostat-fbs-new") |>
     tibble::as_tibble() |>
     dplyr::mutate(source = "FAOSTAT_FBS_New")
   model <- whep:::.cbs_impute_trade(observations)
@@ -159,14 +159,14 @@ test_that("public account policies do not mutate supplied data or its ledger", {
     start_year = 2015,
     end_year = 2020,
     .fixed_data = model,
-    method_cbs_account = "balance_residual"
+    options = whep::cbs_options(method_cbs_account = "balance_residual")
   )
   expect_identical(serialize(model, NULL), frozen)
   repeated <- whep::build_commodity_balances(
     start_year = 2015,
     end_year = 2020,
     .fixed_data = model,
-    method_cbs_account = "balance_residual"
+    options = whep::cbs_options(method_cbs_account = "balance_residual")
   )
   expect_identical(serialize(first, NULL), serialize(repeated, NULL))
   expect_identical(serialize(model, NULL), frozen)
@@ -257,7 +257,7 @@ test_that("the published balance keeps the supplied stock and the residual", {
     .read_input = function(...) data.table::as.data.table(raw),
     .package = "whep"
   )
-  observations <- whep:::.extract_fao("faostat-fbs-new", keep_members = TRUE) |>
+  observations <- whep:::.extract_fao("faostat-fbs-new") |>
     tibble::as_tibble() |>
     dplyr::mutate(source = "FAOSTAT_FBS_New")
   model <- whep:::.cbs_impute_trade(observations)
@@ -267,7 +267,7 @@ test_that("the published balance keeps the supplied stock and the residual", {
       start_year = 2015,
       end_year = 2020,
       .fixed_data = model,
-      method_cbs_account = method
+      options = whep::cbs_options(method_cbs_account = method)
     ) |>
       dplyr::filter(item_cbs_code == 2563, year == 2015) |>
       dplyr::select(element, value, source)
@@ -312,4 +312,104 @@ test_that("raw provenance preserves the publisher's domestic supply", {
   expect_false(anyNA(supply$source_version))
   # This original comparator must not replace calibrated physical use.
   expect_false("domestic_supply" %in% whep:::.cbs_account_elements())
+})
+
+test_that(".cbs_input_account_records coerces logical all-NA fao_flag to character", {
+  raw <- tibble::tibble(
+    year = 2020L,
+    area_code = 203L,
+    item_cbs_code = 2511L,
+    element = "Losses",
+    unit = "1000 t",
+    value = 10,
+    fao_flag = NA
+  )
+  rec <- whep:::.cbs_input_account_records(raw, "faostat-fbs-new")
+  expect_type(rec$fao_flag, "character")
+  expect_true(is.na(rec$fao_flag))
+})
+
+test_that(".cbs_account_observations runs natively on polity_code with legacy parity", {
+  legacy <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code, ~element,          ~value, ~source,           ~fao_flag,
+    2015L, 203L,       2563L,          "losses",          100,    "FAOSTAT_FBS_Old", "I",
+    2015L, 203L,       2563L,          "losses",          402,    "FAOSTAT_FBS_New", "A",
+    2015L, 203L,       2563L,          "stock_variation", 0,      "FAOSTAT_FBS_New", "I",
+    2015L, 203L,       2563L,          "food",            999,    "FAOSTAT_FBS_New", "A"
+  )
+  pol <- legacy |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-"area_code")
+
+  out_legacy <- whep:::.cbs_account_observations(legacy) |>
+    dplyr::arrange(.data$element)
+  out_pol <- whep:::.cbs_account_observations(pol) |>
+    dplyr::arrange(.data$element)
+
+  expect_false("area_code" %in% names(out_pol))
+  expect_false("area_code" %in% names(out_legacy))
+  expect_identical(out_pol, out_legacy)
+  expect_equal(out_pol$value[out_pol$element == "losses"], 402)
+  expect_equal(out_pol$source[out_pol$element == "losses"], "FAOSTAT_FBS_New")
+
+  empty_pol <- whep:::.cbs_account_observations(
+    dplyr::filter(pol, .data$element == "food")
+  )
+  expect_equal(nrow(empty_pol), 0L)
+  expect_false("area_code" %in% names(empty_pol))
+  expect_true("polity_code" %in% names(empty_pol))
+})
+
+test_that(".cbs_restore_accounts runs natively on polity_code-only inputs", {
+  model_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element,          ~value, ~source, ~fao_flag,
+    2015L, "ESP-1800-2025", 2563L,          "production",      100,    "model", NA_character_,
+    2015L, "ESP-1800-2025", 2563L,          "import",          10,     "model", NA_character_,
+    2015L, "ESP-1800-2025", 2563L,          "export",          5,      "model", NA_character_,
+    2015L, "ESP-1800-2025", 2563L,          "stock_variation", 5,      "model", NA_character_,
+    2015L, "ESP-1800-2025", 2563L,          "food",            100,    "model", NA_character_,
+    2015L, "ESP-1800-2025", 2563L,          "domestic_supply", 100,    "model", NA_character_
+  )
+  obs_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element,          ~value, ~source,           ~fao_flag,
+    2015L, "ESP-1800-2025", 2563L,          "stock_variation", 0,      "FAOSTAT_FBS_New", "I",
+    2015L, "ESP-1800-2025", 2563L,          "losses",          4,      "FAOSTAT_FBS_New", "I",
+    2015L, "ESP-1800-2025", 2563L,          "residuals",       -2,     "FAOSTAT_FBS_New", "I"
+  )
+
+  out_pol <- whep:::.cbs_restore_accounts(model_pol, obs_pol) |>
+    dplyr::arrange(.data$element)
+  out_rep <- whep:::.cbs_restore_accounts(
+    dplyr::rename(model_pol, reporting_polity_code = "polity_code"),
+    dplyr::rename(obs_pol, reporting_polity_code = "polity_code")
+  ) |>
+    dplyr::arrange(.data$element)
+
+  expect_false("area_code" %in% names(out_pol))
+  expect_true("polity_code" %in% names(out_pol))
+  expect_equal(out_pol$element, out_rep$element)
+  expect_equal(out_pol$value, out_rep$value)
+  expect_equal(out_pol$value[out_pol$element == "balance_discrepancy"], 3)
+  expect_equal(out_pol$value[out_pol$element == "domestic_supply"], 104)
+
+  # Empty reporting_polity_code ledger aligns cleanly onto polity_code model
+  empty_obs <- whep:::.cbs_account_ledger(NULL)
+  out_empty <- whep:::.cbs_restore_accounts(model_pol, empty_obs)
+  expect_true(is.na(out_empty$value[out_empty$element == "stock_variation"]))
+})
+
+test_that(".cbs_input_account_records accepts pure polity_code input", {
+  raw_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element,          ~unit,    ~value, ~fao_flag,
+    2015L, "ESP-1800-2025", 2563L,          "Stock Variation", "1000 t", 0,      "I",
+    2015L, "ESP-1800-2025", 2563L,          "Residuals",       "1000 t", -3113,  "I"
+  )
+  rec_pol <- whep:::.cbs_input_account_records(raw_pol, "faostat-fbs-new")
+  expect_equal(nrow(rec_pol), 2L)
+  expect_true(all(rec_pol$reporting_polity_code == "ESP-1800-2025"))
+  expect_true(all(is.na(rec_pol$source_area_code)))
+  expect_equal(
+    rec_pol$source_value[rec_pol$source_element == "Residuals"],
+    -3113
+  )
 })

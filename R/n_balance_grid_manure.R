@@ -35,9 +35,14 @@
   production,
   cbs,
   country_grid = NULL,
-  demand_tier = "ipcc"
+  demand_tier = "ipcc",
+  grass_shortage = "drop"
 ) {
   resolution <- rlang::arg_match0(resolution, c("grid", "polity"))
+  grass_shortage <- rlang::arg_match(
+    grass_shortage,
+    .grass_shortage_methods()
+  )
   if (resolution == "polity") {
     return(.run_redistribute_national(
       production = production,
@@ -51,7 +56,8 @@
     demand_tier,
     "historical",
     production = production,
-    cbs = cbs
+    cbs = cbs,
+    grass_shortage = grass_shortage
   )
   years <- sort(unique(as.integer(ctx$production$year)))
   purrr::map(years, \(yr) {
@@ -81,8 +87,12 @@
   allocation = NULL
 ) {
   resolution <- rlang::arg_match0(resolution, c("grid", "polity"))
-  .crop_alloc_legacy_check(production)
-  .crop_alloc_require_legacy(allocation$weights)
+  is_polity <- !rlang::has_name(production, "area_code") ||
+    rlang::has_name(production, "polity_code")
+  if (!is_polity) {
+    .crop_alloc_legacy_check(production)
+    .crop_alloc_require_legacy(allocation$weights)
+  }
   national <- .sci_manure_crop_layer(production)
   if (resolution == "polity") {
     return(national)
@@ -94,23 +104,29 @@
     country_grid,
     list(crop_allocation = allocation)
   )$weights
+  w_key <- .crop_alloc_key(weights)
+  if (is_polity && !identical(w_key, "reporting_polity_code")) {
+    weights <- .ensure_polity_key(weights)
+    w_key <- "polity_code"
+  }
+  weight_tbl <- dplyr::transmute(
+    weights,
+    lon = .data$lon,
+    lat = .data$lat,
+    .geo = as.character(.data[[w_key]]),
+    item_prod_code = .data$item_prod_code,
+    year = .data$year,
+    area_weight = .data$area_weight
+  )
   gridded <- national |>
     dplyr::mutate(
-      area_code = as.integer(.data$territory),
+      .geo = as.character(.data$territory),
       .crop_int = .as_integer_quiet(.data$crop),
       year = as.integer(.data$year)
     ) |>
     dplyr::inner_join(
-      dplyr::select(
-        weights,
-        "lon",
-        "lat",
-        "area_code",
-        "item_prod_code",
-        "year",
-        "area_weight"
-      ),
-      by = c("area_code", .crop_int = "item_prod_code", "year"),
+      weight_tbl,
+      by = c(".geo", .crop_int = "item_prod_code", "year"),
       relationship = "many-to-many"
     ) |>
     dplyr::transmute(
@@ -154,4 +170,48 @@
     class = "whep_manure_crop_area_unplaced"
   )
   invisible(NULL)
+}
+
+# Valid disposal policies for gridded nitrogen manure allocation (whep#1704).
+.n_manure_disposal_methods <- function() {
+  c("polity_room", "over_apply_local")
+}
+
+.n_manure_disposal_method <- function(
+  disposal_method = c("polity_room", "over_apply_local"),
+  error_call = rlang::caller_env()
+) {
+  rlang::arg_match(
+    disposal_method,
+    values = .n_manure_disposal_methods(),
+    error_arg = "disposal_method",
+    error_call = error_call
+  )
+}
+
+# Build the manure-engine `methods` list for build_n_inputs() (whep#1704).
+# Defaults `methods$allocation$disposal_method` to `"polity_room"`, matching
+# soil carbon (#1703) cell-for-cell and eliminating trace-cropland density
+# blow-ups while conserving 100% of polity N mass. Explicit `disposal_method`
+# or `data$disposal_method` overrides; an explicit
+# `data$methods$allocation$disposal_method` is preserved when `disposal_method`
+# is unset.
+.n_manure_methods <- function(
+  data = list(),
+  disposal_method = NULL,
+  error_call = rlang::caller_env()
+) {
+  methods <- data$methods %||% list()
+  alloc <- methods$allocation %||% list()
+  explicit <- disposal_method %||% data$disposal_method
+  if (!is.null(explicit)) {
+    alloc$disposal_method <- .n_manure_disposal_method(
+      explicit,
+      error_call = error_call
+    )
+  } else if (is.null(alloc$disposal_method)) {
+    alloc$disposal_method <- .n_manure_disposal_method("polity_room")
+  }
+  methods$allocation <- alloc
+  methods
 }

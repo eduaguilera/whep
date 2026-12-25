@@ -1,7 +1,3 @@
-# Every call goes through `whep:::` rather than `whep::`: this file runs
-# before the roxygen pass that adds `resolve_admin_units()` to NAMESPACE,
-# and `whep:::` reaches the private helpers the same way.
-#
 # Fixture-first, per the plan's Execution DAG (#1000, T34): the
 # source-scoped alias rows these slugs need are a whep-polities
 # deliverable that is not published yet, so every test but the delegation
@@ -62,7 +58,7 @@ test_that("a NUTS code resolves differently under two version slugs", {
     nuts_version = c("2013", "2016")
   )
 
-  out <- whep:::resolve_admin_units(rows, "eurostat-nuts", aliases = aliases)
+  out <- whep::resolve_admin_units(rows, "eurostat-nuts", aliases = aliases)
 
   expect_identical(
     out$rows$alias_source,
@@ -90,7 +86,7 @@ test_that("FR21 and FRF2 resolve to one polity, overlap counted once", {
     unit_rows(rep("FRF2", 10L), 1990:1999, nuts_version = "2016")
   )
 
-  out <- whep:::resolve_admin_units(deduped, "eurostat-nuts", aliases = aliases)
+  out <- whep::resolve_admin_units(deduped, "eurostat-nuts", aliases = aliases)
   per_year <- dplyr::count(out$rows, year)
 
   expect_identical(
@@ -106,7 +102,7 @@ test_that("FR21 and FRF2 resolve to one polity, overlap counted once", {
     deduped,
     unit_rows(rep("FR21", 10L), 1990:1999, nuts_version = "2013")
   )
-  both <- whep:::resolve_admin_units(
+  both <- whep::resolve_admin_units(
     overlapping,
     "eurostat-nuts",
     aliases = aliases
@@ -131,7 +127,7 @@ test_that("a genuine boundary change resolves to two polities by year", {
   )
   rows <- unit_rows(c("35", "35"), c(1950L, 2000L))
 
-  out <- whep:::resolve_admin_units(rows, "ibge-uf", aliases = aliases)
+  out <- whep::resolve_admin_units(rows, "ibge-uf", aliases = aliases)
 
   expect_identical(
     out$rows$level_polity_code,
@@ -146,12 +142,12 @@ test_that("a scoped alias never applies under another code system", {
   aliases <- alias_rows("35", "ibge-uf", "FIX-SP-1960-2025")
   rows <- unit_rows("35", 2000L, nuts_version = "2016")
 
-  as_nuts <- whep:::resolve_admin_units(
+  as_nuts <- whep::resolve_admin_units(
     rows,
     "eurostat-nuts",
     aliases = aliases
   )
-  as_uf <- whep:::resolve_admin_units(rows, "ibge-uf", aliases = aliases)
+  as_uf <- whep::resolve_admin_units(rows, "ibge-uf", aliases = aliases)
 
   expect_identical(as_nuts$rows$alias_source, "eurostat-nuts2016")
   expect_identical(as_nuts$rows$level_polity_code, NA_character_)
@@ -168,12 +164,12 @@ test_that("an unscoped alias applies under any code system", {
   aliases <- alias_rows("35", NA_character_, "FIX-ANY-1900-2025")
   rows <- unit_rows("35", 2000L, nuts_version = "2016")
 
-  as_nuts <- whep:::resolve_admin_units(
+  as_nuts <- whep::resolve_admin_units(
     rows,
     "eurostat-nuts",
     aliases = aliases
   )
-  as_uf <- whep:::resolve_admin_units(rows, "ibge-uf", aliases = aliases)
+  as_uf <- whep::resolve_admin_units(rows, "ibge-uf", aliases = aliases)
 
   expect_identical(as_nuts$rows$level_polity_code, "FIX-ANY-1900-2025")
   expect_identical(as_uf$rows$level_polity_code, "FIX-ANY-1900-2025")
@@ -195,7 +191,7 @@ test_that("the more specific alias wins where several match", {
   )
   rows <- unit_rows(c("19", "19"), c(1980L, 2000L))
 
-  out <- whep:::resolve_admin_units(rows, "usda-nass-fips", aliases = aliases)
+  out <- whep::resolve_admin_units(rows, "usda-nass-fips", aliases = aliases)
 
   expect_identical(
     out$rows$level_polity_code,
@@ -214,7 +210,7 @@ test_that("resolution never reads the verbatim unit name", {
   )
   rows <- unit_rows("FR21", 1995L, nuts_version = "2013")
 
-  out <- whep:::resolve_admin_units(rows, "eurostat-nuts", aliases = aliases)
+  out <- whep::resolve_admin_units(rows, "eurostat-nuts", aliases = aliases)
 
   expect_identical(out$rows$level_polity_code, NA_character_)
 })
@@ -233,7 +229,7 @@ test_that("the whep-lab family slug resolves a Spain province id", {
     source = "ES_provinces"
   )
 
-  out <- whep:::resolve_admin_units(
+  out <- whep::resolve_admin_units(
     rows,
     "whep-lab-spain-provinces",
     aliases = aliases
@@ -251,7 +247,7 @@ test_that("unresolved rows keep NA and are counted in the diagnostics", {
   aliases <- alias_rows("19", "usda-nass-fips", "FIX-IOWA-1846-2025")
   rows <- unit_rows(c("19", "27", "31"), c(2020L, 2020L, 2020L))
 
-  out <- whep:::resolve_admin_units(rows, "usda-nass-fips", aliases = aliases)
+  out <- whep::resolve_admin_units(rows, "usda-nass-fips", aliases = aliases)
 
   expect_identical(nrow(out$rows), 3L)
   expect_identical(sum(is.na(out$rows$level_polity_code)), 2L)
@@ -268,7 +264,7 @@ test_that("a fully resolved group reports no example ids", {
   aliases <- alias_rows("19", "usda-nass-fips", "FIX-IOWA-1846-2025")
   rows <- unit_rows("19", 2020L)
 
-  out <- whep:::resolve_admin_units(rows, "usda-nass-fips", aliases = aliases)
+  out <- whep::resolve_admin_units(rows, "usda-nass-fips", aliases = aliases)
 
   expect_identical(out$diagnostics$n_unresolved, 0L)
   expect_identical(out$diagnostics$example_ids, NA_character_)
@@ -280,7 +276,7 @@ test_that("a versioned system with no version resolves nothing", {
   aliases <- alias_rows("FR21", "eurostat-nuts2013", "FIX-CHAMPARD-1790-2016")
   rows <- unit_rows("FR21", 1995L, nuts_version = NA_character_)
 
-  out <- whep:::resolve_admin_units(rows, "eurostat-nuts", aliases = aliases)
+  out <- whep::resolve_admin_units(rows, "eurostat-nuts", aliases = aliases)
 
   expect_identical(out$rows$alias_source, NA_character_)
   expect_identical(out$rows$level_polity_code, NA_character_)
@@ -294,7 +290,7 @@ test_that("code_system may vary per row", {
   )
   rows <- unit_rows(c("19", "35"), c(2020L, 2020L))
 
-  out <- whep:::resolve_admin_units(
+  out <- whep::resolve_admin_units(
     rows,
     c("usda-nass-fips", "ibge-uf"),
     aliases = aliases
@@ -317,7 +313,7 @@ test_that("a non-default year column is honoured", {
   rows <- unit_rows(c("35", "35"), c(1950L, 2000L)) |>
     dplyr::rename(reference_year = "year")
 
-  out <- whep:::resolve_admin_units(
+  out <- whep::resolve_admin_units(
     rows,
     "ibge-uf",
     year_col = "reference_year",
@@ -333,7 +329,7 @@ test_that("a non-default year column is honoured", {
 test_that("an empty input returns empty rows and diagnostics", {
   rows <- unit_rows(character(), integer())
 
-  out <- whep:::resolve_admin_units(
+  out <- whep::resolve_admin_units(
     rows,
     "ibge-uf",
     aliases = alias_rows(
@@ -352,7 +348,7 @@ test_that("an unknown code system aborts naming the vocabulary", {
   rows <- unit_rows("19", 2020L)
 
   expect_error(
-    whep:::resolve_admin_units(rows, "nass"),
+    whep::resolve_admin_units(rows, "nass"),
     "code_system"
   )
 })
@@ -362,7 +358,7 @@ test_that("a missing identifier column aborts naming it", {
     dplyr::select(-"source_native_unit_id")
 
   expect_error(
-    whep:::resolve_admin_units(rows, "usda-nass-fips"),
+    whep::resolve_admin_units(rows, "usda-nass-fips"),
     "source_native_unit_id"
   )
 })
@@ -371,7 +367,7 @@ test_that("a versioned system without nuts_version aborts", {
   rows <- unit_rows("FR21", 1995L) |> dplyr::select(-"nuts_version")
 
   expect_error(
-    whep:::resolve_admin_units(rows, "eurostat-nuts"),
+    whep::resolve_admin_units(rows, "eurostat-nuts"),
     "nuts_version"
   )
 })
@@ -382,7 +378,7 @@ test_that("an alias table missing schema columns aborts", {
     dplyr::select(-"year_end")
 
   expect_error(
-    whep:::resolve_admin_units(rows, "usda-nass-fips", aliases = aliases),
+    whep::resolve_admin_units(rows, "usda-nass-fips", aliases = aliases),
     "year_end"
   )
 })
@@ -391,7 +387,7 @@ test_that("a code_system of the wrong length aborts", {
   rows <- unit_rows(c("19", "27"), c(2020L, 2020L))
 
   expect_error(
-    whep:::resolve_admin_units(
+    whep::resolve_admin_units(
       rows,
       c("usda-nass-fips", "ibge-uf", "ibge-uf")
     ),
@@ -404,7 +400,7 @@ test_that("a non-numeric year column aborts", {
     dplyr::mutate(year = as.character(year))
 
   expect_error(
-    whep:::resolve_admin_units(rows, "usda-nass-fips"),
+    whep::resolve_admin_units(rows, "usda-nass-fips"),
     "numeric"
   )
 })
@@ -439,7 +435,7 @@ test_that("aliases = NULL reads the published alias map, ALIAS ROUTE ONLY", {
   # "that slug has no rows".
   rows <- unit_rows(c("ESP", "19", "ZZ999"), c(2000L, 2020L, 2020L))
 
-  out <- whep:::resolve_admin_units(
+  out <- whep::resolve_admin_units(
     rows,
     c("whep-lab-spain-provinces", "usda-nass-fips", "usda-nass-fips")
   )
@@ -469,7 +465,7 @@ test_that("aliases = NULL still resolves a genuine published alias", {
   )
   rows <- unit_rows("19", 2020L)
 
-  out <- whep:::resolve_admin_units(rows, "usda-nass-fips")
+  out <- whep::resolve_admin_units(rows, "usda-nass-fips")
 
   expect_identical(out$rows$level_polity_code, "FIX-IOWA-1846-2025")
   expect_identical(out$diagnostics$n_unresolved, 0L)
@@ -491,7 +487,7 @@ test_that("aliases = NULL never falls through to the name or ISO3 route", {
   )
   rows <- unit_rows("ESP", 2000L)
 
-  out <- whep:::resolve_admin_units(rows, "whep-lab-spain-provinces")
+  out <- whep::resolve_admin_units(rows, "whep-lab-spain-provinces")
 
   expect_true(is.na(out$rows$level_polity_code))
   expect_identical(out$diagnostics$n_unresolved, 1L)

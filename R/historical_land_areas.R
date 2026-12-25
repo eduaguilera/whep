@@ -31,21 +31,32 @@
 #'
 #' @description
 #' Emit the land table the pre-1962 production back-cast consumes -- `year`,
-#' `area_code`, `Cropland`, `Pasture` and `agriland`, all in Mha -- with the
-#' hectares summed from gridded LUH2 inside the polygon of the polity that
-#' `area_code` resolved to in that year, instead of inside present-day borders.
+#' `polity_code`, `Cropland`, `Pasture` and `agriland`, all in Mha -- with the
+#' hectares summed from gridded LUH2 inside each polity's own polygon in that
+#' year, instead of inside present-day borders.
 #'
 #' The cell-by-polity intersection is not measured here: it is read from the
 #' polycell support table ([read_polycell_support()]), which is that
 #' intersection measured geodesically on s2 and keyed on each polity's validity
-#' interval.
+#' interval. By default (`overlap = "include"`), both the partitioning layer
+#' (`support_role == "partition"`) and the non-partitioning overlap layer
+#' (`support_role == "overlap"`, covering aggregate reporting buckets such as
+#' `BLX-1850-1999`, `F249-1918-1990`, `F237-1954-1975`, `ANT-1961-2010`,
+#' regional residuals, and crosswalk reporting-area subnationals such as
+#' `PAK-WP-1949-1971`) are measured. Overlap-layer polities are evaluated
+#' independently against the partition's own cell denominator so neither
+#' partition polities nor nested overlap polities dilute one another.
 #'
-#' A cell's land is shared among the polities whose territory covers it, in
-#' proportion to that territory renormalised to one per cell, which is the rule
-#' `build_cell_polity_fraction()` already uses. Renormalising matters: LUH2's
-#' state fractions are fractions of the whole cell and already discount open
-#' water, so weighting them by a raw coastal cell's land share would discount it
-#' twice and lose 12-15% of the land of an island or heavily coastal country.
+#' A cell's land is shared among the polities whose territory covers it in
+#' proportion to their `polity_area_ha`, capped at the cell's terrestrial area
+#' (`terrestrial_ha` from [read_luh2_terrestrial()], falling back to
+#' `cell_area_ha` from `support`). When polities partition a cell disjointly
+#' (including coastal cells where total polygon area is below the cap), the
+#' denominator equals the sum of polity areas so coastal land is never double-
+#' discounted. When an overlapping historical umbrella and its constituent
+#' polities coexist in the same cell (`sum(frac) > cap`), capping the
+#' denominator at the cell's terrestrial/cell area prevents umbrellas and their
+#' constituents from being halved.
 #'
 #' `fill_proxy_growth()` consumes only this series' year-on-year ratios, so a
 #' change of territory can only reach the back-cast as a ratio. What that ratio
@@ -90,20 +101,24 @@
 #'   Ethiopia's 1850 comes back to 3.24 Mha -- within 0.6% of the present-day
 #'   figure this method exists to replace (whep#761).
 #' @param data Named list of pre-loaded inputs bypassing the readers, for tests:
-#'   `polity_areas` (`year`, `area_code`, `polity_code`), `support` (a
+#'   `polity_areas` (`year`, `polity_code`), `support` (a
 #'   [read_polycell_support()] table), `cover` (`polity_code`, `lon`, `lat`,
-#'   `frac`, which is `support` already reduced to one weight per cell) and
-#'   `cell_areas` (`year`, `lon`, `lat`, `land_use`, `area_ha`). Each falls back
+#'   `frac`, optionally `cell_area_ha` and `support_role`, which is `support`
+#'   already reduced to one weight per cell), `cell_areas` (`year`, `lon`,
+#'   `lat`, `land_use`, `area_ha`), and `cell_land` (`lon`, `lat`,
+#'   `terrestrial_ha`, as [read_luh2_terrestrial()] returns it). Each falls back
 #'   to its reader when absent.
+#' @param overlap Whether to measure `support_role == "overlap"` polities
+#'   (aggregates such as `BLX-1850-1999` and crosswalk reporting-area
+#'   subnationals) alongside the partition: `"include"` (default) reads
+#'   `read_polycell_support(role = "all")` and measures each overlap polity
+#'   independently against the partition cell denominator without altering any
+#'   partition polity; `"exclude"` reads only `role = "partition"`.
 #' @param example If `TRUE`, return a small fixture instead of reading remote
 #'   data. Defaults to `FALSE`.
 #'
-#' @returns A tibble with columns `year`, `area_code`, `polity_code`,
-#'   `Cropland`, `Pasture` and `agriland`. `area_code` is the
-#'   `polity_area_code` aggregation bucket, the same key `.read_land_areas()`
-#'   emits, so the result is a drop-in for it at the back-cast seam.
-#'   `polity_code` names the territory each year was measured on, and is
-#'   semicolon-separated where a bucket holds more than one polity in a year.
+#' @returns A tibble with columns `year`, `polity_code`, `Cropland`, `Pasture`
+#'   and `agriland`, measured natively on each polity's polygon in each year.
 #'
 #' @export
 #'
@@ -113,27 +128,45 @@ build_historical_land_areas <- function(
   years = 1850:1961,
   boundary_step = c("level_step", "relink"),
   data = NULL,
+  overlap = c("include", "exclude"),
   example = FALSE
 ) {
   if (isTRUE(example)) {
     return(.example_historical_land_areas())
   }
   boundary_step <- rlang::arg_match(boundary_step)
+  overlap <- rlang::arg_match(overlap)
+  include_overlap <- identical(overlap, "include")
   years <- sort(unique(as.integer(years)))
   data <- data %||% list()
-  polity_areas <- data$polity_areas %||% .polity_area_by_year(years)
+  polity_areas <- data$polity_areas %||%
+    .polities_by_year(years, include_overlap = include_overlap)
+  .check_columns(polity_areas, c("year", "polity_code"), "data$polity_areas")
   cover <- data$cover %||%
-    .polity_cell_cover(unique(polity_areas$polity_code), data$support)
+    .polity_cell_cover(
+      unique(polity_areas$polity_code),
+      data$support,
+      include_overlap = include_overlap
+    )
+  cell_land <- data$cell_land %||% .hist_land_cell_terrestrial(data$cell_areas)
+  if (!is.null(cell_land)) {
+    .check_columns(
+      cell_land,
+      c("lon", "lat", "terrestrial_ha"),
+      "data$cell_land"
+    )
+  }
   .warn_land_without_polycell(polity_areas, cover)
 
   purrr::map(
     years,
-    \(yr) .measure_land_year(yr, polity_areas, cover, data$cell_areas)
+    \(yr) {
+      .measure_land_year(yr, polity_areas, cover, data$cell_areas, cell_land)
+    }
   ) |>
     data.table::rbindlist(use.names = TRUE) |>
     .check_land_classes() |>
-    .chain_link_land(boundary_step) |>
-    .label_land_polities(polity_areas)
+    .chain_link_land(boundary_step)
 }
 
 # Both classes must reach `.land_series_to_wide()`, because a class with no
@@ -156,105 +189,68 @@ build_historical_land_areas <- function(
   )
 }
 
-# Name the territory each row was measured on. Keyed on (year, area_code), so
-# the label is the one that year and not a present-day stand-in.
-.label_land_polities <- function(wide, polity_areas) {
-  labels <- polity_areas |>
-    tibble::as_tibble() |>
-    dplyr::summarise(
-      polity_code = paste(sort(unique(.data$polity_code)), collapse = "; "),
-      .by = c("year", "area_code")
-    )
-  wide |>
-    dplyr::left_join(labels, by = c("year", "area_code")) |>
-    dplyr::relocate("polity_code", .after = "area_code")
+# Native `(year, polity_code)` schedule read directly from `whep::polities`
+# real `[start_year, join_end_year)` validity spans (Policy 1 & Policy 11:
+# zero `area_code`, zero fabricated pre-1961 polities). When `include_overlap`
+# is TRUE, also admits live aggregates and FAOSTAT crosswalk reporting-area
+# subnationals that live in `polycell_support(role = "overlap")` (#874) while
+# keeping non-crosswalk subnational provinces excluded.
+.polities_by_year <- function(years, include_overlap = TRUE) {
+  years <- sort(unique(as.integer(years)))
+  if (length(years) == 0L) {
+    return(data.table::data.table(year = integer(), polity_code = character()))
+  }
+  p <- whep::polities
+  alive <- .polity_is_live(.subset2(p, "wiki_status"))
+  ptype <- as.character(.subset2(p, "polity_type"))
+  codes <- as.character(.subset2(p, "polity_code"))
+  pstart <- as.integer(.subset2(p, "start_year"))
+  pend <- as.integer(.subset2(p, "end_year"))
+  jend <- .polity_join_end_year(
+    pend,
+    NA_integer_,
+    codes %in% .open_polity_codes()
+  )
+  in_partition <- !(ptype %in% c("aggregate", "subnational"))
+  in_overlap <- isTRUE(include_overlap) &
+    (ptype %in%
+      "aggregate" |
+      (ptype %in% "subnational" & codes %in% .crosswalk_polity_codes()))
+  keep <- alive &
+    !is.na(codes) &
+    !is.na(pstart) &
+    !is.na(jend) &
+    !is.na(ptype) &
+    (in_partition | in_overlap)
+  codes <- codes[keep]
+  pstart <- pstart[keep]
+  jend <- jend[keep]
+  rows <- lapply(years, function(yr) {
+    hit <- pstart <= yr & jend > yr
+    if (!any(hit)) {
+      return(NULL)
+    }
+    data.table::data.table(year = yr, polity_code = codes[hit])
+  })
+  out <- data.table::rbindlist(rows, use.names = TRUE)
+  if (nrow(out) == 0L) {
+    return(data.table::data.table(year = integer(), polity_code = character()))
+  }
+  out <- unique(out, by = c("year", "polity_code"))
+  data.table::setorder(out, year, polity_code)
+  out
 }
 
-# The polity every reporting bucket resolves to in every requested year, with
-# the back-cast floor switched OFF. Floored (the pipeline default), 1900 Ethiopia
-# resolves to the 1961 entity and is measured on its borders; unfloored it
-# resolves to ETH-1897-1902 and is measured on that empire's borders, which is
-# the whole point of this file.
-#
-# A bucket can hold more than one polity in one year -- bucket 206 is Sudan
-# (former) and holds both Sudan and South Sudan once they split -- so the result
-# is deliberately long, and the caller sums land over the bucket's polities.
-.polity_area_by_year <- function(years) {
-  areas <- unique(.current_area_lookup(include_unmapped = FALSE)$area_code)
-  request <- data.table::CJ(
-    area_code = areas[!is.na(areas)],
-    year = as.integer(years)
-  )
-  resolved <- .add_polity_columns_dt(
-    request,
-    code_col = "area_code",
-    year_col = "year",
-    include_unmapped = FALSE,
-    backcast_anchor = -Inf
-  )
-  out <- unique(resolved[
-    !is.na(polity_code) & !is.na(polity_area_code),
-    .(
-      year,
-      area_code = as.integer(polity_area_code),
-      polity_code,
-      mapping_status
-    )
-  ])
-  data.table::setorder(out, year, area_code, polity_code)
-  .keep_measurable_polities(out)
+.crosswalk_polity_codes <- function() {
+  unique(stats::na.omit(as.character(whep::polity_area_crosswalk$polity_code)))
 }
 
-# A polygon can only be measured for a bucket when it really is that bucket's
-# territory in that year. Two things break that, and both are silent:
-#
-# 1. `.add_polity_columns_dt()` falls back to the NEAREST period when no period
-#    covers the year, stamping `mapping_status = "out_of_span"`. In 1961 that
-#    hands bucket 167 (Czechia) and bucket 185 (the Russian Federation)
-#    polygons for states that did not exist, sitting inside Czechoslovakia's and
-#    the USSR's. Two live polygons then claim the same cells and split them.
-# 2. Most reporting areas have no polity of their own before FAOSTAT begins and
-#    resolve to the residual `ROW-1850-2025` -- 62 buckets do in 1961 alone. Each
-#    then took 1/62 of every ROW cell, which is what shrank Belgium-Luxembourg
-#    to 0.026 Mha of cropland.
-#
-# Neither is a territory, so neither is measured: the bucket gets no land that
-# year and its production is simply not back-cast, exactly as an area with no
-# LUH2 match is treated today. A residual standing in for 62 areas cannot be
-# any one of their borders, and saying so is the point of the whole exercise.
-#
-# `out_of_span` is the only status excluded, because it is the only one that
-# means "no period covers this year". `manual` is a real, hand-checked mapping
-# and carries three of the four dissolved federations -- Czechoslovakia, the
-# USSR and Yugoslavia -- which this method reaches WITHOUT
-# `federation_land = "successor_union"`, because each has a polygon of its own.
+# Keep only rows whose polity period is valid and mapped for that year.
 .keep_measurable_polities <- function(resolved) {
-  claims <- resolved[,
-    .(n_buckets = data.table::uniqueN(area_code)),
-    by = .(year, polity_code)
-  ]
-  out <- merge(resolved, claims, by = c("year", "polity_code"), sort = FALSE)
-  keep <- out[
-    !(mapping_status %in% c("out_of_span", "unmapped")) & n_buckets == 1L
-  ]
-  .inform_unmeasurable_buckets(out, keep)
-  data.table::setorder(keep, year, area_code, polity_code)
-  keep[, .(year, area_code, polity_code)]
-}
-
-.inform_unmeasurable_buckets <- function(resolved, keep) {
-  lost <- setdiff(unique(resolved$area_code), unique(keep$area_code))
-  partial <- keep[, .(n = data.table::uniqueN(year)), by = area_code]
-  full <- data.table::uniqueN(keep$year)
-  cli::cli_inform(c(
-    "i" = "{length(unique(keep$area_code))} bucket{?s} can be measured on
-      {?its/their} own borders; {length(lost)} cannot in any year and
-      {sum(partial$n < full)} only in some.",
-    "i" = "A bucket is skipped where the resolver falls back out of span, or
-      where its polity is a residual standing in for several areas. Its
-      pre-1962 production is then not back-cast."
-  ))
-  invisible(NULL)
+  dt <- data.table::as.data.table(resolved)
+  keep <- dt[!(mapping_status %in% c("out_of_span", "unmapped"))]
+  data.table::setorder(keep, year, polity_code)
+  unique(keep[, .(year, polity_code)])
 }
 
 # How much of each 0.5-degree LUH2 cell each polity holds, read off the polycell
@@ -295,8 +291,19 @@ build_historical_land_areas <- function(
 # `land_area_ha` is not time-invariant -- it moves with the water apportionment
 # as a cell's set of claimants changes -- so a single cover built on it would
 # mix bases across intervals.
-.polity_cell_cover <- function(polity_codes, support = NULL) {
-  support <- data.table::as.data.table(support %||% read_polycell_support())
+.polity_cell_cover <- function(
+  polity_codes,
+  support = NULL,
+  include_overlap = TRUE
+) {
+  role <- if (isTRUE(include_overlap)) "all" else "partition"
+  support <- data.table::as.data.table(
+    support %||% read_polycell_support(role = role)
+  )
+  has_role <- rlang::has_name(support, "support_role")
+  if (has_role && !isTRUE(include_overlap)) {
+    support <- support[!(support[["support_role"]] %in% "overlap")]
+  }
   held <- support[polity_code %in% polity_codes & polity_area_ha > 0]
   if (nrow(held) == 0L) {
     cli::cli_abort(c(
@@ -310,7 +317,70 @@ build_historical_land_areas <- function(
   # `max()`, not `unique()`: successive intervals of one polycell repeat the
   # same geometry, and reducing them cannot be allowed to emit the polity twice
   # in one cell, which would double its weight there.
-  held[, .(frac = max(polity_area_ha)), by = .(polity_code, lon, lat)]
+  has_cell_area <- rlang::has_name(held, "cell_area_ha")
+  if (!has_cell_area) {
+    held[, cell_area_ha := NA_real_]
+  }
+  if (has_role) {
+    # Partition explicitly wins over overlap if both ever appear for the same
+    # (polity_code, lon, lat), independent of input row order (#874).
+    is_ov <- held[["support_role"]] %in% "overlap"
+    held_key <- paste(
+      held[["polity_code"]],
+      held[["lon"]],
+      held[["lat"]],
+      sep = "\r"
+    )
+    if (any(!is_ov) && any(is_ov)) {
+      drop_ov <- which(is_ov)[held_key[is_ov] %in% held_key[!is_ov]]
+      if (length(drop_ov) > 0L) {
+        held <- held[-drop_ov]
+        is_ov <- is_ov[-drop_ov]
+        held_key <- held_key[-drop_ov]
+      }
+    }
+    role_vals <- ifelse(is_ov, "overlap", "partition")
+    keep_first <- !duplicated(held_key)
+    role_lut <- stats::setNames(role_vals[keep_first], held_key[keep_first])
+  }
+  out <- held[,
+    .(frac = max(polity_area_ha), cell_area_ha = max(cell_area_ha)),
+    by = .(polity_code, lon, lat)
+  ]
+  if (has_role) {
+    out_key <- paste(
+      out[["polity_code"]],
+      out[["lon"]],
+      out[["lat"]],
+      sep = "\r"
+    )
+    data.table::set(out, j = "support_role", value = unname(role_lut[out_key]))
+  }
+  if (!has_cell_area) {
+    out[, cell_area_ha := NULL]
+  }
+  out
+}
+
+# Read LUH2 static terrestrial area when running on real LUH2 (`cell_areas` is
+# NULL) and a local `staticData_quarterdeg.nc` exists. Never aborts when unset,
+# falling back cleanly to `cell_area_ha` from `support`.
+.hist_land_cell_terrestrial <- function(cell_areas) {
+  if (!is.null(cell_areas) || !rlang::is_installed("ncdf4")) {
+    return(NULL)
+  }
+  .hist_land_try_terrestrial("GCB2022") %||%
+    .hist_land_try_terrestrial("v2h")
+}
+
+.hist_land_try_terrestrial <- function(vintage) {
+  dir <- .resolve_whep_path(NULL, .luh2_vintage_var(vintage), required = FALSE)
+  if (
+    is.null(dir) || !file.exists(file.path(dir, "staticData_quarterdeg.nc"))
+  ) {
+    return(NULL)
+  }
+  read_luh2_terrestrial(vintage = vintage, dir = dir)
 }
 
 # Land measured for one year, twice: `land_now` inside the polygons live THAT
@@ -323,42 +393,136 @@ build_historical_land_areas <- function(
 # shadowed by the column, so `polity_areas[year == year]` silently keeps every
 # row. That defect made the polity set never change, which made every boundary
 # step disappear -- `test_historical_land_areas.R` is what caught it.
-.measure_land_year <- function(yr, polity_areas, cover, cell_areas = NULL) {
+.measure_land_year <- function(
+  yr,
+  polity_areas,
+  cover,
+  cell_areas = NULL,
+  cell_land = NULL
+) {
   areas <- .luh2_year_cell_areas(yr, cell_areas)
-  live <- data.table::as.data.table(polity_areas)[year == yr]
-  now <- .land_in_polygons(areas, live, cover)
+  pa_dt <- data.table::as.data.table(polity_areas)
+  live <- pa_dt[year == yr]
+  now <- .land_in_polygons(areas, live, cover, cell_land)
   data.table::setnames(now, "land_mha", "land_now")
   now[, year := yr]
-  ahead <- data.table::as.data.table(polity_areas)[year == yr + 1L]
+  ahead <- pa_dt[year == yr + 1L]
   if (nrow(ahead) == 0L) {
     return(now[, land_next := land_now][])
   }
-  nxt <- .land_in_polygons(areas, ahead, cover)
+  nxt <- .land_in_polygons(areas, ahead, cover, cell_land)
   data.table::setnames(nxt, "land_mha", "land_next")
   nxt[, year := yr]
-  merge(now, nxt, by = c("year", "area_code", "land_use"), all = TRUE)
+  # Left-join `nxt` onto `now` so a polity that only comes into existence in
+  # `yr + 1` is never fabricated in `yr` (Policy 1).
+  merge(now, nxt, by = c("year", "polity_code", "land_use"), all.x = TRUE)
 }
 
-# Sum gridded land into each bucket, sharing every cell among the polygons that
-# cover it in proportion to the covered fraction, renormalised to one per cell.
-.land_in_polygons <- function(cell_areas, live, cover) {
+# Sum gridded land into each polity, sharing every cell among partition polygons
+# in proportion to `frac`, capped by the cell's terrestrial area (or
+# `cell_area_ha`) so overlapping historical umbrellas and their constituents are
+# never halved while disjoint coastal cells still sum to 1. Overlap-layer
+# polities (`support_role == "overlap"`) are evaluated independently against the
+# partition's cell denominator so neither partition polities nor nested overlap
+# polities (e.g. ROW > REUR > BLX) dilute one another (#874).
+.land_in_polygons <- function(cell_areas, live, cover, cell_land = NULL) {
+  live_dt <- data.table::as.data.table(live)
   shares <- merge(
-    data.table::as.data.table(live)[, .(area_code, polity_code)],
+    unique(live_dt[, .(polity_code)]),
     cover,
     by = "polity_code",
     allow.cartesian = TRUE
   )
-  shares <- unique(shares, by = c("area_code", "lon", "lat"))
-  shares[, share := frac / sum(frac), by = .(lon, lat)]
-  merge(
+  if (rlang::has_name(shares, "support_role")) {
+    shares <- .dedup_cell_roles(shares)
+    is_ov <- shares[["support_role"]] %in% "overlap"
+    part_sh <- .share_cell_weights(shares[!is_ov], cell_land)
+    part_den <- unique(part_sh[, .(lon, lat, denom)], by = c("lon", "lat"))
+    ov_sh <- .share_overlap_weights(shares[is_ov], part_den)
+    shares <- data.table::rbindlist(
+      list(
+        part_sh[, .(polity_code, lon, lat, share)],
+        ov_sh[, .(polity_code, lon, lat, share)]
+      ),
+      use.names = TRUE
+    )
+  } else {
+    shares <- unique(shares, by = c("polity_code", "lon", "lat"))
+    shares <- .share_cell_weights(shares, cell_land)
+  }
+  joined <- merge(
     cell_areas,
-    shares[, .(area_code, lon, lat, share)],
+    shares[, .(polity_code, lon, lat, share)],
     by = c("lon", "lat"),
     allow.cartesian = TRUE
-  )[,
+  )
+  joined[,
     .(land_mha = sum(area_ha * share) / 1e6),
-    by = .(area_code, land_use)
+    by = .(polity_code, land_use)
   ]
+}
+
+.dedup_cell_roles <- function(shares) {
+  if (nrow(shares) == 0L) {
+    return(shares)
+  }
+  ord <- order(shares[["support_role"]] %in% "overlap")
+  unique(shares[ord], by = c("polity_code", "lon", "lat"))
+}
+
+.share_overlap_weights <- function(ov_shares, part_den) {
+  if (nrow(ov_shares) == 0L) {
+    ov_shares[, share := numeric()]
+    return(ov_shares)
+  }
+  merged <- merge(ov_shares, part_den, by = c("lon", "lat"), all.x = TRUE)
+  merged[,
+    share := data.table::fifelse(
+      is.na(denom) | denom <= 0,
+      1,
+      pmin(1, frac / denom)
+    )
+  ]
+  merged
+}
+
+.share_cell_weights <- function(shares, cell_land = NULL) {
+  if (nrow(shares) == 0L) {
+    shares[, `:=`(denom = numeric(), share = numeric())]
+    return(shares)
+  }
+  if (!is.null(cell_land)) {
+    cl <- unique(
+      data.table::as.data.table(cell_land)[, .(lon, lat, terrestrial_ha)],
+      by = c("lon", "lat")
+    )
+    shares <- merge(shares, cl, by = c("lon", "lat"), all.x = TRUE)
+  }
+  has_terr <- rlang::has_name(shares, "terrestrial_ha")
+  has_cell <- rlang::has_name(shares, "cell_area_ha")
+  shares[, `:=`(sum_p = sum(frac), max_p = max(frac)), by = .(lon, lat)]
+  if (!has_terr && !has_cell) {
+    shares[, denom := sum_p]
+    shares[, share := frac / denom]
+    return(shares)
+  }
+  cap <- if (has_terr && has_cell) {
+    data.table::fcoalesce(
+      as.numeric(shares$terrestrial_ha),
+      as.numeric(shares$cell_area_ha)
+    )
+  } else if (has_terr) {
+    as.numeric(shares$terrestrial_ha)
+  } else {
+    as.numeric(shares$cell_area_ha)
+  }
+  shares[, cap_ha := cap]
+  shares[,
+    cap_eff := data.table::fifelse(is.na(cap_ha), sum_p, pmax(cap_ha, max_p))
+  ]
+  shares[, denom := pmin(sum_p, cap_eff)]
+  shares[, share := pmin(1, frac / denom)]
+  shares
 }
 
 # Per-cell LUH2 class areas for one year, UNCLIPPED by the present-day country
@@ -373,7 +537,7 @@ build_historical_land_areas <- function(
   out <- data.table::as.data.table(.luh2_map_classes(states))
   out[
     land_use %in% c("cropland", "grassland"),
-    .(lon, lat, land_use, area_ha = fraction * .luh2_cell_area_ha(lat))
+    .(lon, lat, land_use, area_ha = fraction * .cell_area_ha_lat(lat))
   ]
 }
 
@@ -388,20 +552,21 @@ build_historical_land_areas <- function(
 # CONSTANT overlap between two polygons, because both sides of it are measured
 # with the same year's polity set and a constant factor cancels.
 .chain_link_land <- function(measured, boundary_step) {
-  data.table::setorder(measured, area_code, land_use, year)
+  dt <- data.table::as.data.table(measured)
+  data.table::setorder(dt, polity_code, land_use, year)
   if (boundary_step == "level_step") {
-    measured[, land_mha := land_now]
+    dt[, land_mha := land_now]
   } else {
-    measured[,
+    dt[,
       log_ratio := .safe_log_ratio(land_next, land_now),
-      by = .(area_code, land_use)
+      by = .(polity_code, land_use)
     ]
-    measured[,
+    dt[,
       land_mha := utils::tail(land_now, 1) * exp(.suffix_sum(log_ratio)),
-      by = .(area_code, land_use)
+      by = .(polity_code, land_use)
     ]
   }
-  .land_series_to_wide(measured)
+  .land_series_to_wide(dt)
 }
 
 # log( land_next(y-1) / land_now(y) ), NA where either side is missing or zero.
@@ -424,6 +589,12 @@ build_historical_land_areas <- function(
 }
 
 .land_series_to_wide <- function(measured) {
+  proto <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    Cropland = double(),
+    Pasture = double()
+  )
   measured |>
     tibble::as_tibble() |>
     dplyr::mutate(
@@ -433,19 +604,11 @@ build_historical_land_areas <- function(
         "Pasture"
       )
     ) |>
-    dplyr::select("year", "area_code", "land_use", "land_mha") |>
+    dplyr::select("year", "polity_code", "land_use", "land_mha") |>
     tidyr::pivot_wider(names_from = "land_use", values_from = "land_mha") |>
-    ensure_columns(
-      tibble::tibble(
-        year = integer(),
-        area_code = integer(),
-        Cropland = double(),
-        Pasture = double()
-      ),
-      defaults = list(Cropland = 0, Pasture = 0)
-    ) |>
+    ensure_columns(proto, defaults = list(Cropland = 0, Pasture = 0)) |>
     dplyr::mutate(agriland = .data$Cropland + .data$Pasture) |>
-    dplyr::arrange(.data$year, .data$area_code)
+    dplyr::arrange(.data$year, .data$polity_code)
 }
 
 # A polity with data and no polycell cannot be measured, and because the series
@@ -468,18 +631,14 @@ build_historical_land_areas <- function(
   if (length(missing) == 0L) {
     return(invisible(NULL))
   }
-  affected <- unique(
-    polity_areas$area_code[polity_areas$polity_code %in% missing]
-  )
   cli::cli_warn(c(
-    "!" = "{length(missing)} polit{?y/ies} reachable from a reporting area have
-      no polycell, so {length(affected)} bucket{?s} cannot be measured in every
-      year: {.val {utils::head(missing, 5)}}.",
+    "!" = "{length(missing)} polit{?y/ies} have no polycell and cannot be
+      measured in every year: {.val {utils::head(missing, 5)}}.",
     "i" = "A polity has none when it carries no polygon
-      (whep-polities#155) or when {.fn build_polycell_support} excludes it,
-      which it does for every {.val aggregate}.",
+      (whep-polities#155) or when {.code overlap = \"exclude\"} drops the
+      aggregate overlap layer.",
     "i" = "The series is chain-linked, so a hole also cuts off every earlier
-      year of that bucket."
+      year of that polity."
   ))
   invisible(NULL)
 }
@@ -533,34 +692,27 @@ build_historical_land_areas <- function(
   }
   labelled <- land |>
     dplyr::filter(!is.na(.data$polity_code)) |>
-    dplyr::select("year", "area_code", "polity_code")
-  .inform_hist_land_drift(
-    .hist_land_retired_codes(labelled$polity_code),
-    .hist_land_moved_labels(labelled, years)
-  )
+    dplyr::select("year", "polity_code")
+  retired <- .hist_land_retired_codes(labelled$polity_code)
+  moved <- .hist_land_moved_polities(labelled, years, retired)
+  .inform_hist_land_drift(retired, moved)
 }
 
 # Polity codes the pin names that the current snapshot has dropped. Split on
-# "; " because `.label_land_polities()` collapses a bucket holding more than
-# one polity in a year into one semicolon-separated label.
+# "; " for compatibility with older semicolon-separated pin labels.
 .hist_land_retired_codes <- function(labels) {
   named <- unique(unlist(stringr::str_split(labels, "; ")))
   sort(setdiff(named, whep::polities$polity_code))
 }
 
-# Bucket-years whose label is not what the resolver returns today. The
-# resolver's own census is suppressed: it reports on the request made here, not
-# on the pin, so repeating it would read as a diagnostic of the drift.
-.hist_land_moved_labels <- function(labelled, years) {
-  today <- suppressMessages(.polity_area_by_year(years)) |>
-    tibble::as_tibble() |>
-    dplyr::summarise(
-      expected = paste(sort(unique(.data$polity_code)), collapse = "; "),
-      .by = c("year", "area_code")
-    )
+# Pure `polity_code`-keyed rows whose polity exists in `whep::polities` but is
+# no longer live in that `year` under the current snapshot.
+.hist_land_moved_polities <- function(labelled, years, retired = character()) {
+  live <- .polities_by_year(years) |> tibble::as_tibble()
   labelled |>
-    dplyr::inner_join(today, by = c("year", "area_code")) |>
-    dplyr::filter(.data$polity_code != .data$expected)
+    dplyr::filter(!(.data$polity_code %in% retired)) |>
+    dplyr::anti_join(live, by = c("year", "polity_code")) |>
+    dplyr::mutate(expected = "out_of_span")
 }
 
 .inform_hist_land_drift <- function(retired, moved) {
@@ -569,7 +721,7 @@ build_historical_land_areas <- function(
   }
   examples <- utils::head(
     paste0(
-      moved$area_code,
+      moved$polity_code,
       "@",
       moved$year,
       ": ",
@@ -582,11 +734,11 @@ build_historical_land_areas <- function(
   cli::cli_warn(c(
     "!" = "The {.val historical-land-areas} pin was measured on a different
       {.code whep::polities} snapshot: it names {length(retired)} polity
-      code{?s} the snapshot no longer has, and {nrow(moved)} bucket-year{?s}
+      code{?s} the snapshot no longer has, and {nrow(moved)} polity-year{?s}
       resolve to a different polity today.",
     "*" = "Retired: {.val {utils::head(retired, 5)}}.",
     "*" = "Moved: {.val {examples}}.",
-    "i" = "Those bucket-years are measured inside a period's polygon that has
+    "i" = "Those polity-years are measured inside a period's polygon that has
       since been redrawn, so their land is attributed to the wrong territory.
       Regenerate the pin with {.file data-raw/historical_land_areas.R} against
       the current snapshot and re-upload."

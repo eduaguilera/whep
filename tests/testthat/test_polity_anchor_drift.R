@@ -1,24 +1,26 @@
 test_that("a pre-anchor row whose label and present-day polity differ drifts", {
   out <- whep::polity_anchor_drift(
-    tibble::tibble(area_code = 238L, year = 1850L, value = 1)
+    tibble::tibble(area_code = 4L, year = 1850L, value = 1)
   )
 
   expect_equal(nrow(out), 1L)
-  expect_equal(out$anchor_polity_code, "ETH-1952-1993")
-  expect_equal(out$reference_polity_code, "ETH-1993-2025")
+  expect_equal(out$anchor_polity_code, "DZA-1919-1962")
+  expect_equal(out$reference_polity_code, "DZA-1962-2025")
   expect_equal(out$drift_kind, "interval")
   expect_equal(out$n_rows, 1L)
 })
 
 test_that("the data-year polity is reported unfloored beside the anchor", {
+  # Within the upstream map era, a year before a custom anchor resolves to its
+  # own upstream period rather than the anchor's polity.
   out <- whep::polity_anchor_drift(
-    tibble::tibble(area_code = 238L, year = 1850L)
+    tibble::tibble(area_code = 4L, year = 1961L),
+    backcast_anchor = 2000L,
+    reference_year = 1961L
   )
 
-  # `land_method = "historical_polity"` measures the hectares inside this
-  # polity, which is a third territorial reference and neither of the two the
-  # drift is between.
-  expect_equal(out$data_year_polity_code, "ETH-1800-1889")
+  expect_equal(out$anchor_polity_code, "DZA-1962-2025")
+  expect_equal(out$data_year_polity_code, "DZA-1919-1962")
   expect_false(out$data_year_polity_code == out$anchor_polity_code)
 })
 
@@ -55,14 +57,14 @@ test_that("rows at or after the anchor are not reported", {
 
 test_that("a different entity is told apart from a different vintage", {
   out <- whep::polity_anchor_drift(
-    tibble::tibble(area_code = c(181L, 238L), year = 1850L)
+    tibble::tibble(area_code = c(4L, 181L), year = 1850L)
   )
 
   kinds <- out |>
     dplyr::select("area_code", "drift_kind") |>
     dplyr::arrange(.data$area_code)
-  expect_equal(kinds$area_code, c(181L, 238L))
-  expect_equal(kinds$drift_kind, c("entity", "interval"))
+  expect_equal(kinds$area_code, c(4L, 181L))
+  expect_equal(kinds$drift_kind, c("interval", "entity"))
 })
 
 test_that("an area with no present-day polity is named, not dropped", {
@@ -78,7 +80,7 @@ test_that("an area with no present-day polity is named, not dropped", {
 test_that("rows are counted per (area_code, year) pair", {
   out <- whep::polity_anchor_drift(
     tibble::tibble(
-      area_code = c(238L, 238L, 238L),
+      area_code = c(4L, 4L, 4L),
       year = c(1850L, 1850L, 1851L)
     )
   )
@@ -100,64 +102,57 @@ test_that("a missing year column aborts rather than reporting no drift", {
 
 test_that("the column names are honoured", {
   out <- whep::polity_anchor_drift(
-    tibble::tibble(polity_area_code = 238L, reference_period = 1850L),
+    tibble::tibble(polity_area_code = 4L, reference_period = 1850L),
     code_column = "polity_area_code",
     year_column = "reference_period"
   )
 
-  expect_equal(out$area_code, 238L)
+  expect_equal(out$area_code, 4L)
   expect_equal(out$year, 1850L)
 })
 
 test_that("the anchor and the reference year are both selectable", {
-  # With the anchor moved past the 1993 succession, area 238's label is the
-  # modern republic and agrees with the reference.
   expect_equal(
     nrow(whep::polity_anchor_drift(
-      tibble::tibble(area_code = 238L, year = 1850L),
+      tibble::tibble(area_code = 4L, year = 1850L),
       backcast_anchor = 2000L
     )),
     0L
   )
-  # And with the reference moved back before it, the label agrees again.
   expect_equal(
     nrow(whep::polity_anchor_drift(
-      tibble::tibble(area_code = 238L, year = 1850L),
-      reference_year = 1970L
+      tibble::tibble(area_code = 4L, year = 1850L),
+      reference_year = 1961L
     )),
     0L
   )
 })
 
-test_that("the crosswalk's own back-cast grid drifts for 51 areas", {
-  # The population whep#748 is about, measured on package data alone: an area
-  # drifts when the polity it is labelled with at the anchor is not the polity
-  # its present-day ISO3 resolves to, which is what the `luh2-areas` growth
-  # proxy is keyed on.
+test_that("the crosswalk's own back-cast grid drifts for 47 areas", {
   grid <- tidyr::expand_grid(
     area_code = sort(unique(as.integer(whep::polity_area_crosswalk$area_code))),
     year = 1850:1960
   )
   out <- whep::polity_anchor_drift(grid)
 
-  # 49 -> 51 with the whep-polities d45990a3 re-sync (#1306): upstream routes
-  # Cyprus (50), Israel (105), Pakistan (165), Serbia and Montenegro (186),
-  # Tanzania (215) and Serbia (272) to a part of their country for some years,
-  # so all six now drift by entity; 105, 165, 215 and 272 drifted by interval
-  # before.
-  expect_equal(dplyr::n_distinct(out$area_code), 51L)
+  # 52 -> 50 once buckets 206 and 238 are permanently unfolded (Policy 2);
+  # 50 -> 47 once `prefix_outside_map` is retired (Estonia 63, Latvia 119 and
+  # Lithuania 126 no longer fabricate Soviet-annexation periods at 1961).
+  expect_equal(dplyr::n_distinct(out$area_code), 47L)
   expect_setequal(
     unique(out$drift_kind),
     c("entity", "interval", "unmapped_reference")
   )
-  # Same entity, different vintage is the larger and quieter class.
   by_kind <- out |>
     dplyr::summarise(
       areas = dplyr::n_distinct(.data$area_code),
       .by = "drift_kind"
     )
+  # Morocco (area 143) moved from interval drift (MAR-1958-1975 -> MAR-1979-2025)
+  # to entity drift (MAR-1958-1975 -> MAR-XESH-1975-2025) in
+  # whep-polities@3c8f9007.
   expect_equal(by_kind$areas[by_kind$drift_kind == "entity"], 13L)
-  expect_equal(by_kind$areas[by_kind$drift_kind == "interval"], 36L)
+  expect_equal(by_kind$areas[by_kind$drift_kind == "interval"], 32L)
   expect_equal(by_kind$areas[by_kind$drift_kind == "unmapped_reference"], 2L)
 })
 

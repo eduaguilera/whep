@@ -238,46 +238,8 @@ create_typologies_spain <- function(
     )
 
   if (make_map) {
-    layer_name <- tools::file_path_sans_ext(basename(shapefile_path))
-    sf_provinces <- sf::st_read(
-      shapefile_path,
-      query = paste0(
-        "SELECT * FROM ",
-        layer_name,
-        " WHERE iso_a2 = 'ES'"
-      ),
-      quiet = TRUE
-    )
-
-    province_col <- intersect(
-      c("NAME_1", "name", "NAME", "province"),
-      colnames(sf_provinces)
-    )[1]
-
-    sf_provinces <- sf_provinces |>
-      dplyr::mutate(
-        name_clean = stringi::stri_trans_general(
-          .data[[province_col]],
-          "Latin-ASCII"
-        ),
-        name_clean = gsub(" ", "_", name_clean)
-      )
-
-    sf_provinces$name_clean[sf_provinces$name_clean == "La_Rioja"] <- "Rioja"
-    sf_provinces$name_clean[sf_provinces$name_clean == "Alava"] <- "Araba"
-    sf_provinces$name_clean[sf_provinces$name_clean == "Lerida"] <- "Lleida"
-    sf_provinces$name_clean[
-      sf_provinces$name_clean == "Castellon"
-    ] <- "Castello"
-    sf_provinces$name_clean[
-      sf_provinces$name_clean == "La_Coruna"
-    ] <- "A_Coruna"
-    sf_provinces$name_clean[sf_provinces$name_clean == "Orense"] <- "Ourense"
-    sf_provinces$name_clean[sf_provinces$name_clean == "Gerona"] <- "Girona"
-
-    sf_provinces <- sf_provinces[
-      !sf_provinces$name_clean %in% c("Las_Palmas", "Tenerife"),
-    ]
+    sf_provinces <- .read_spain_provinces(shapefile_path) |>
+      .clean_spain_provinces()
 
     filtered_indicators <- indicators |>
       dplyr::filter(year == map_year) |>
@@ -293,18 +255,7 @@ create_typologies_spain <- function(
         by = c("name_clean" = "province_name")
       )
 
-    typology_colors <- c(
-      "Specialized cropping systems (intensive)" = "#F7DD5A",
-      "Specialized cropping systems (extensive)" = "#FFF7C2",
-      "Specialized livestock systems (intensive)" = "#b3001b",
-      "Specialized livestock systems (extensive)" = "#C94F6B",
-      "Disconnected crop-livestock systems (intensive)" = "#E67E00",
-      "Disconnected crop-livestock systems (extensive)" = "#F6A640",
-      "Connected crop-livestock systems (intensive)" = "#7A4F20",
-      "Connected crop-livestock systems (extensive)" = "#AF814B",
-      "Semi-natural agroecosystems" = "#66a61e",
-      "Urban systems" = "#6A5ACD"
-    )
+    typology_colors <- .spain_typology_colors()
 
     typologies_map$Typology_base <- factor(
       typologies_map$Typology_base,
@@ -321,7 +272,7 @@ create_typologies_spain <- function(
       )
     )
 
-    ggplot2::ggplot(typologies_map) +
+    p <- ggplot2::ggplot(typologies_map) +
       ggpattern::geom_sf_pattern(
         ggplot2::aes(
           fill = Typology_base,
@@ -356,6 +307,7 @@ create_typologies_spain <- function(
       ) +
       ggplot2::labs(title = paste("Typologies in Spain for", map_year)) +
       ggplot2::theme_minimal()
+    print(p)
   }
   indicators
 }
@@ -485,4 +437,19 @@ create_typologies_spain <- function(
         TRUE ~ "Disconnected crop-livestock systems (extensive)"
       )
     )
+}
+
+.spain_typology_colors <- function() {
+  c(
+    "Specialized cropping systems (intensive)" = "#F7DD5A",
+    "Specialized cropping systems (extensive)" = "#FFF7C2",
+    "Specialized livestock systems (intensive)" = "#b3001b",
+    "Specialized livestock systems (extensive)" = "#C94F6B",
+    "Disconnected crop-livestock systems (intensive)" = "#E67E00",
+    "Disconnected crop-livestock systems (extensive)" = "#F6A640",
+    "Connected crop-livestock systems (intensive)" = "#7A4F20",
+    "Connected crop-livestock systems (extensive)" = "#AF814B",
+    "Semi-natural agroecosystems" = "#66a61e",
+    "Urban systems" = "#6A5ACD"
+  )
 }

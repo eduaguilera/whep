@@ -286,3 +286,15 @@ test_that("unsupported non-cereal residue lines stay labelled as assumptions", {
     stringr::fixed("assumed, unverified:")
   )))
 })
+
+test_that("whep_coef_table caches immutable reads while allowing .read_coef mocks", {
+  first <- whep::whep_coef_table("irrigation_adj")
+  second <- whep::whep_coef_table("irrigation_adj")
+  testthat::expect_identical(first, second)
+  sentinel <- tibble::tibble(water_regime = "Mock", residue_ratio_factor = 99)
+  testthat::local_mocked_bindings(
+    .read_coef = function(name) sentinel,
+    .package = "whep"
+  )
+  testthat::expect_identical(whep::whep_coef_table("irrigation_adj"), sentinel)
+})

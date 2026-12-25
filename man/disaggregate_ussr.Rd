@@ -7,14 +7,14 @@
 disaggregate_ussr(x, ussr_shares, cutoff_year = 1992L)
 }
 \arguments{
-\item{x}{A tibble with \code{year}, \code{area_code} and \code{population} columns (plus any
-per-capita supply columns to inherit), for example a \code{\link[=build_food_supply]{build_food_supply()}}
-output.}
+\item{x}{A tibble with \code{year}, \code{polity_code}, and \code{population} columns (plus
+any per-capita supply columns to inherit), for example a
+\code{\link[=build_food_supply]{build_food_supply()}} output.}
 
-\item{ussr_shares}{A lookup tibble with \code{ussr_area_code} (the aggregate USSR
-area code), \code{successor_area_code} (a successor state's area code) and
-\code{pop_share} (the successor's 1992 population share, summing to one per
-aggregate). Injected as a package-data / integration input.}
+\item{ussr_shares}{A lookup tibble with \code{ussr_polity_code} (the aggregate
+USSR polity code), \code{successor_polity_code} (a successor state's polity
+code), and \code{pop_share} (the successor's 1992 population share, summing to
+one per aggregate).}
 
 \item{cutoff_year}{The first year for which successor states report
 separately; the split applies to years strictly before it. Defaults to
@@ -26,26 +26,24 @@ successor-state rows.
 }
 \description{
 For years before \code{cutoff_year}, replaces the single aggregate USSR row
-(the \code{area_code} listed as \code{ussr_area_code} in \code{ussr_shares}) with one row
-per successor state, inheriting the aggregate's per-capita supply values and
-scaling its population by the successor's 1992 population share, so the split
-conserves the aggregate population and each successor carries the aggregate
-per-capita supply. Rows at or after \code{cutoff_year}, and all non-USSR rows,
-pass through unchanged. This mirrors the Global SJOS-N pre-1992 USSR
-disaggregation, which distributes the Russian Federation Food Balance Sheet
-supply across the ex-USSR states by their 1992 population weights.
+(the \code{polity_code} listed as \code{ussr_polity_code} in \code{ussr_shares}) with one
+row per successor state, inheriting the aggregate's per-capita supply values
+and scaling its population by the successor's 1992 population share, so the
+split conserves the aggregate population and each successor carries the
+aggregate per-capita supply. Rows at or after \code{cutoff_year}, and all non-USSR
+rows, pass through unchanged.
 }
 \examples{
 disaggregate_ussr(
   tibble::tribble(
-    ~year, ~area_code, ~protein_g_cap_day, ~population,
-    1990L, 228L, 50, 100,
-    1995L, 228L, 55, 120
+    ~year, ~polity_code,     ~protein_g_cap_day, ~population,
+    1990L, "F228-1945-1991", 50,                 100,
+    1995L, "F228-1945-1991", 55,                 120
   ),
   tibble::tribble(
-    ~ussr_area_code, ~successor_area_code, ~pop_share,
-    228L, 1L, 0.6,
-    228L, 2L, 0.4
+    ~ussr_polity_code, ~successor_polity_code, ~pop_share,
+    "F228-1945-1991",  "ARM-1991-2025",        0.6,
+    "F228-1945-1991",  "RUS-1991-2025",        0.4
   )
 )
 }

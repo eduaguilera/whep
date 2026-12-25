@@ -205,7 +205,10 @@ test_that("FAOSTAT trade of the converted years moves onto the basis", {
 
 test_that("build_commodity_balances validates silk_basis", {
   expect_error(
-    build_commodity_balances(example = TRUE, silk_basis = "fresh"),
+    build_commodity_balances(
+      example = TRUE,
+      options = cbs_options(silk_basis = "fresh")
+    ),
     class = "rlang_error"
   )
   expect_warning(
@@ -220,7 +223,7 @@ test_that("build_commodity_balances validates silk_basis", {
         value = c(1, 2),
         source = "FAOSTAT_trade"
       ),
-      silk_basis = "mixed"
+      options = cbs_options(silk_basis = "mixed")
     ),
     "silk_basis"
   )
@@ -386,7 +389,10 @@ test_that("an unknown duplicate-use rule is refused", {
     class = "rlang_error"
   )
   expect_error(
-    build_commodity_balances(example = TRUE, silk_duplicate_use = "both"),
+    build_commodity_balances(
+      example = TRUE,
+      options = cbs_options(silk_duplicate_use = "both")
+    ),
     class = "rlang_error"
   )
 })

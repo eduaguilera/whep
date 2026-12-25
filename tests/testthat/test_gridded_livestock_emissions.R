@@ -5,11 +5,11 @@
 # agree by construction.
 .grid_fixture <- function() {
   tibble::tribble(
-    ~lon,   ~lat, ~year, ~area_code,     ~species_group, ~heads,
+    ~lon,   ~lat, ~year, ~polity_code,    ~species_group, ~heads,
     ~milk_yield_kg_day,
-    34.25, -0.25, 1961L,       197L,     "cattle_dairy", 120000, 5,
-    34.75,  0.25, 1961L,       197L,     "cattle_dairy",  80000, 5,
-    34.25, -0.25, 1961L,       197L, "cattle_non_dairy",  50000, NA
+    34.25, -0.25, 1961L, "SLE-1961-2025",     "cattle_dairy", 120000, 5,
+    34.75,  0.25, 1961L, "SLE-1961-2025",     "cattle_dairy",  80000, 5,
+    34.25, -0.25, 1961L, "SLE-1961-2025", "cattle_non_dairy",  50000, NA
   )
 }
 
@@ -17,10 +17,10 @@
 # tonnes per cow and year is 5 kg per day.
 .milk_heads_fixture <- function() {
   tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~unit,   ~value, ~live_anim_code,
+    ~year, ~polity_code,    ~item_cbs_code, ~unit,   ~value, ~live_anim_code,
     ~item_prod_code,
-    1961L, 197L, 960L, "heads", 1000, NA_character_, "960",
-    1961L, 197L, 960L, "t_head", 1.825, "960", "882"
+    1961L, "SLE-1961-2025", 960L, "heads", 1000, NA_character_, "960",
+    1961L, "SLE-1961-2025", 960L, "t_head", 1.825, "960", "882"
   )
 }
 
@@ -37,13 +37,13 @@
 # cell's eats grass, and the non-dairy herd eats straw.
 .intake_fixture <- function() {
   tibble::tribble(
-    ~year, ~area_code, ~sub_territory, ~live_anim_code, ~item_cbs_code,
+    ~year, ~polity_code,    ~sub_territory, ~live_anim_code, ~item_cbs_code,
     ~intake_dry_matter,
-    1961L,       197L,  "34.25_-0.25",            960L,          2555L,
+    1961L, "SLE-1961-2025", "34.25_-0.25",  960L,            2555L,
     9000,
-    1961L,       197L,   "34.75_0.25",            960L,          3000L,
+    1961L, "SLE-1961-2025", "34.75_0.25",   960L,            3000L,
     9000,
-    1961L,       197L,  "34.25_-0.25",            961L,          2106L,
+    1961L, "SLE-1961-2025", "34.25_-0.25",  961L,            2106L,
     4000
   )
 }
@@ -87,13 +87,14 @@ testthat::test_that("a missing kilogram column aborts instead of zeroing", {
 # build_gridded_livestock_emissions -------------------------------------------
 
 testthat::test_that("the example fixture matches the documented contract", {
+  testthat::skip_if_not_installed("pointblank")
   result <- whep::build_gridded_livestock_emissions(example = TRUE)
 
   result |>
     pointblank::expect_col_exists(
       c(
         "year",
-        "area_code",
+        "polity_code",
         "lon",
         "lat",
         "species",
@@ -128,10 +129,10 @@ testthat::test_that("the example fixture is what the function actually emits", {
   # Inputs are the example's OWN, not `.grid_fixture()`, which uses a different
   # country, different cells and different temperatures.
   herd <- tibble::tribble(
-    ~lon, ~lat, ~year, ~area_code, ~species_group, ~heads, ~milk_yield_kg_day,
-    34.25, -0.25, 1961L, 114L, "cattle_dairy", 120000, 5,
-    35.25, 0.75, 1961L, 114L, "cattle_dairy", 80000, 5,
-    34.25, -0.25, 1961L, 114L, "cattle_non_dairy", 50000, NA
+    ~lon, ~lat, ~year, ~polity_code,    ~species_group,     ~heads, ~milk_yield_kg_day,
+    34.25, -0.25, 1961L, "KEN-1926-1963", "cattle_dairy",     120000, 5,
+    35.25,  0.75, 1961L, "KEN-1926-1963", "cattle_dairy",      80000, 5,
+    34.25, -0.25, 1961L, "KEN-1926-1963", "cattle_non_dairy",  50000, NA
   )
   climate <- tibble::tribble(
     ~lon, ~lat, ~year, ~mean_annual_temp_c, ~climate_zone,
@@ -421,10 +422,10 @@ testthat::test_that("an unknown climate-gap method aborts", {
 # count, which must not enter the mix.
 .species_heads_fixture <- function() {
   tibble::tribble(
-    ~year, ~area_code, ~polity_area_code, ~item_cbs_code,   ~unit, ~value,
-    1961L,       197L,              197L,           976L, "heads",    300,
-    1961L,       197L,              197L,          1016L, "heads",    100,
-    1961L,       197L,              197L,          1016L, "tonnes",  9999
+    ~year, ~polity_code,    ~item_cbs_code,   ~unit, ~value,
+    1961L, "SLE-1961-2025",           976L, "heads",    300,
+    1961L, "SLE-1961-2025",          1016L, "heads",    100,
+    1961L, "SLE-1961-2025",          1016L, "tonnes",  9999
   )
 }
 
@@ -472,9 +473,9 @@ testthat::test_that("the split conserves every cell's head count", {
   result <- .run_split(grid)
 
   per_cell <- result |>
-    dplyr::summarise(heads = sum(heads), .by = c(lon, lat, year, area_code))
+    dplyr::summarise(heads = sum(heads), .by = c(lon, lat, year, polity_code))
   expected <- grid |>
-    dplyr::summarise(heads = sum(heads), .by = c(lon, lat, year, area_code))
+    dplyr::summarise(heads = sum(heads), .by = c(lon, lat, year, polity_code))
   testthat::expect_equal(
     dplyr::arrange(per_cell, lon, lat)$heads,
     dplyr::arrange(expected, lon, lat)$heads
@@ -514,24 +515,28 @@ testthat::test_that("a split herd equals the same herd supplied by species", {
   )))
 })
 
-testthat::test_that("an area missing from the head table uses its polity", {
-  # Sudan's two successor areas are gridded under their own codes but reported
-  # nationally as the former-Sudan bucket 206.
+testthat::test_that("distinct polities are never folded into a predecessor bucket", {
+  # Policy 2 & Policy 3: aggregate splits match natively on (polity_code, year)
+  # without falling back to retired polity_area_code buckets (such as 206).
   grid <- .sheep_goat_grid() |>
-    dplyr::mutate(area_code = 276L, polity_area_code = 206L)
+    dplyr::mutate(polity_code = "SDN-2011-2025")
   heads <- .species_heads_fixture() |>
-    dplyr::mutate(area_code = 206L, polity_area_code = 206L)
+    dplyr::mutate(polity_code = "SUD-1956-2011")
   climate <- .climate_fixture()
 
-  result <- whep::build_gridded_livestock_emissions(
-    grid,
-    method_diet = "uniform_medium",
-    data = list(cell_climate = climate, species_heads = heads)
+  testthat::expect_warning(
+    result <- whep::build_gridded_livestock_emissions(
+      grid,
+      method_diet = "uniform_medium",
+      data = list(cell_climate = climate, species_heads = heads)
+    ),
+    "SDN-2011-2025"
   )
 
   testthat::expect_true(all(
-    result$method_species == "polity_bucket_head_share"
+    result$method_species == "unsplit_no_national_mix"
   ))
+  testthat::expect_true(all(is.na(result$enteric_ch4_kt)))
   testthat::expect_equal(sum(result$heads), sum(grid$heads))
 })
 
@@ -602,15 +607,15 @@ testthat::test_that("every spatializer group is either mapped or split", {
 testthat::test_that("the default diet rung is per_cell_feed on a split herd", {
   # whep#1126: the default rung must key a split species onto its own feed.
   intake <- tibble::tribble(
-    ~year, ~area_code, ~sub_territory, ~live_anim_code, ~item_cbs_code,
+    ~year, ~polity_code,    ~sub_territory, ~live_anim_code, ~item_cbs_code,
     ~intake_dry_matter,
-    1961L,       197L,  "34.25_-0.25",            976L,          2555L,
+    1961L, "SLE-1961-2025", "34.25_-0.25",  976L,            2555L,
     9000,
-    1961L,       197L,  "34.25_-0.25",           1016L,          2106L,
+    1961L, "SLE-1961-2025", "34.25_-0.25",  1016L,           2106L,
     9000,
-    1961L,       197L,   "34.75_0.25",            976L,          3000L,
+    1961L, "SLE-1961-2025", "34.75_0.25",   976L,            3000L,
     9000,
-    1961L,       197L,   "34.75_0.25",           1016L,          3000L,
+    1961L, "SLE-1961-2025", "34.75_0.25",   1016L,           3000L,
     9000
   )
   result <- whep::build_gridded_livestock_emissions(
@@ -641,7 +646,7 @@ testthat::test_that("zero-head cells are dropped before weighting", {
       lon = 34.75,
       lat = 0.25,
       year = 1961L,
-      area_code = 197L,
+      polity_code = "SLE-1961-2025",
       species_group = "cattle_non_dairy",
       heads = 0
     )
@@ -863,7 +868,7 @@ testthat::test_that("a mixed herd keeps the species Tier 2 does resolve", {
       lon = 34.25,
       lat = -0.25,
       year = 1961L,
-      area_code = 197L,
+      polity_code = "SLE-1961-2025",
       species_group = "pigs",
       heads = 10000
     )
@@ -907,7 +912,7 @@ testthat::test_that("a dairy row with no milk yield aborts, never zero", {
 
 testthat::test_that("a dairy row the t_head table misses aborts", {
   grid <- dplyr::select(.grid_fixture(), -milk_yield_kg_day)
-  heads <- dplyr::mutate(.milk_heads_fixture(), area_code = 999L)
+  heads <- dplyr::mutate(.milk_heads_fixture(), polity_code = "ROW-1850-2025")
   testthat::expect_error(
     .dairy_enteric(grid, species_heads = heads),
     "no milk yield"
@@ -943,4 +948,81 @@ testthat::test_that("the national grain carries the milk yield too", {
   testthat::expect_true(
     all(result$enteric_ch4_national_kt > zero$enteric_ch4_national_kt)
   )
+})
+
+testthat::test_that("build_gridded_livestock_emissions runs natively on pure polity_code", {
+  # 1. Per-cell feed diet ladder + national grain + milk yield from species_heads
+  grid_pol <- dplyr::select(.grid_fixture(), -"milk_yield_kg_day")
+  out_pol <- whep::build_gridded_livestock_emissions(
+    grid_pol,
+    method_diet = "per_cell_feed",
+    data = list(
+      cell_climate = .climate_fixture(),
+      feed_intake = .intake_fixture(),
+      species_heads = .milk_heads_fixture()
+    )
+  ) |>
+    dplyr::arrange(.data$lon, .data$lat, .data$species)
+
+  testthat::expect_true("polity_code" %in% names(out_pol))
+  testthat::expect_false("area_code" %in% names(out_pol))
+  testthat::expect_true(all(out_pol$polity_code == "SLE-1961-2025"))
+  testthat::expect_identical(
+    out_pol$polity_code,
+    out_pol$reporting_polity_code
+  )
+  testthat::expect_true(all(out_pol$enteric_ch4_kt > 0))
+  testthat::expect_true(all(out_pol$manure_ch4_kt > 0))
+  testthat::expect_true(all(out_pol$manure_n2o_kt > 0))
+
+  # 2. Aggregate species group split on pure polity_code inputs
+  split_pol <- whep::build_gridded_livestock_emissions(
+    .sheep_goat_grid(),
+    method_diet = "uniform_medium",
+    data = list(
+      cell_climate = .climate_fixture(),
+      species_heads = .species_heads_fixture()
+    )
+  ) |>
+    dplyr::arrange(.data$lon, .data$lat, .data$species)
+
+  testthat::expect_true("polity_code" %in% names(split_pol))
+  testthat::expect_false("area_code" %in% names(split_pol))
+  testthat::expect_setequal(split_pol$species, c("Sheep", "Goats"))
+  testthat::expect_equal(sum(split_pol$heads), sum(.sheep_goat_grid()$heads))
+})
+
+# whep#1034: moved unit vocabulary on species_heads --------------------------
+
+testthat::test_that("aggregate species split refuses a moved heads unit label", {
+  # species_heads arrives with unit == "head" instead of "heads". Unguarded,
+  # the unit filter empties the head table, every aggregate group becomes
+  # unsplit_no_national_mix with NA emissions, and head counts still conserve
+  # exactly while the warning blames missing species instead of the unit.
+  bad_heads <- dplyr::mutate(
+    .species_heads_fixture(),
+    unit = dplyr::if_else(.data$unit == "heads", "head", .data$unit)
+  )
+  unguarded <- suppressWarnings(
+    testthat::with_mocked_bindings(
+      .run_split(.sheep_goat_grid(), heads = bad_heads),
+      check_labels_supplied = function(data, ...) invisible(data)
+    )
+  )
+  expect_supplied_guard(
+    identity = isTRUE(all.equal(
+      sum(unguarded$heads),
+      sum(.sheep_goat_grid()$heads)
+    )) &&
+      all(unguarded$method_species == "unsplit_no_national_mix") &&
+      all(is.na(unguarded$enteric_ch4_kt)),
+    guard = .run_split(.sheep_goat_grid(), heads = bad_heads),
+    class = "whep_absent_label"
+  )
+  cnd <- testthat::expect_error(
+    .run_split(.sheep_goat_grid(), heads = bad_heads),
+    class = "whep_absent_label"
+  )
+  testthat::expect_identical(cnd$absent, "heads")
+  testthat::expect_true("head" %in% cnd$observed)
 })

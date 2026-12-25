@@ -25,9 +25,9 @@
     .cpy_row(30.25, 55.25, "F228-1945-1991", 1945, 1991, 100),
     # B: the USSR and the Estonian SSR label the same land twice.
     .cpy_row(24.25, 57.25, "F228-1945-1991", 1945, 1991, 60),
-    .cpy_row(24.25, 57.25, "EST-1940-1991", 1940, 1991, 60),
+    .cpy_row(24.25, 57.25, "EST-1945-1991", 1945, 1991, 60),
     # C: the Estonian SSR alone, then Estonia.
-    .cpy_row(24.75, 57.25, "EST-1940-1991", 1940, 1991, 50),
+    .cpy_row(24.75, 57.25, "EST-1945-1991", 1945, 1991, 50),
     .cpy_row(24.75, 57.25, "EST-1991-2025", 1991, 2025, 50),
     # D: Belgium and Luxembourg share a cell without overlapping.
     .cpy_row(4.25, 50.75, "BEL-1831-2025", 1831, 2025, 70),
@@ -51,16 +51,16 @@
     .cpy_row(106.75, 10.75, "RVN-1954-1975", 1954, 1975, 100),
     .cpy_row(105.75, 21.25, "VNM-1975-2025", 1975, 2025, 100),
     .cpy_row(106.75, 10.75, "VNM-1975-2025", 1975, 2025, 100),
-    # Yemen: the Kingdom and Aden, then modern Yemen on both cells.
+    # Yemen: the Kingdom and Aden, then unified Yemen (1990-2000) on both cells.
     .cpy_row(44.25, 15.25, "MKY-1918-1962", 1918, 1962, 100),
     .cpy_row(45.25, 13.25, "ADE-1839-1967", 1839, 1967, 100),
-    .cpy_row(44.25, 15.25, "YEM-1990-2025", 1990, 2025, 100),
-    .cpy_row(45.25, 13.25, "YEM-1990-2025", 1990, 2025, 100),
-    # A border cell of modern Yemen whose polycell the support splits at 1993,
+    .cpy_row(44.25, 15.25, "YEM-1990-2000", 1990, 2000, 100),
+    .cpy_row(45.25, 13.25, "YEM-1990-2000", 1990, 2000, 100),
+    # A border cell of unified Yemen whose polycell the support splits at 1993,
     # shared with Saudi Arabia.
-    .cpy_row(46.25, 16.25, "YEM-1990-2025", 1990, 1993, 60),
-    .cpy_row(46.25, 16.25, "YEM-1990-2025", 1993, 2025, 60),
-    .cpy_row(46.25, 16.25, "SAU-1924-2025", 1924, 2025, 40)
+    .cpy_row(46.25, 16.25, "YEM-1990-2000", 1990, 1993, 60),
+    .cpy_row(46.25, 16.25, "YEM-1990-2000", 1993, 2000, 60),
+    .cpy_row(46.25, 16.25, "SAU-1924-2000", 1924, 2000, 40)
   )
 }
 
@@ -69,8 +69,11 @@
 }
 
 .cpy_build <- function(year, reporting = .cpy_reporting(), key = "grid") {
-  suppressMessages(
-    whep:::.cell_polity_year_support(.cpy_support(), year, reporting, key)
+  suppressWarnings(
+    suppressMessages(
+      whep:::.cell_polity_year_support(.cpy_support(), year, reporting, key)
+    ),
+    classes = "whep_cell_polity_unplaced"
   )
 }
 
@@ -81,9 +84,30 @@
 testthat::test_that("every mapping row names a real polity and a live code", {
   map <- whep:::.cell_polity_support_map()
   testthat::expect_true(all(map$polity_code %in% whep::polities$polity_code))
+  testthat::expect_true(all(
+    map$target_polity_code %in% whep::polities$polity_code
+  ))
   testthat::expect_true(all(map$rule %in% whep:::.cpy_rules()))
   testthat::expect_true(all(map$start_year < map$end_year))
   testthat::expect_false(anyDuplicated(map$polity_code) > 0)
+
+  xw <- tibble::as_tibble(whep::polity_area_crosswalk)
+  matched <- vapply(
+    seq_len(nrow(map)),
+    function(i) {
+      rows <- dplyr::filter(
+        xw,
+        .data$polity_code == map$target_polity_code[[i]]
+      )
+      any(
+        rows$area_code == map$area_code[[i]] |
+          rows$polity_area_code == map$area_code[[i]],
+        na.rm = TRUE
+      )
+    },
+    logical(1)
+  )
+  testthat::expect_true(all(matched))
 })
 
 testthat::test_that("Viet Nam and Yemen are placed without a gap", {
@@ -106,7 +130,7 @@ testthat::test_that("Viet Nam and Yemen are placed without a gap", {
   }
   for (case in list(
     list(area = 237L, from = "F237-1954-1975", to = "VNM-1975-2025"),
-    list(area = 249L, from = "F249-1918-1990", to = "YEM-1990-2025")
+    list(area = 249L, from = "F249-1918-1990", to = "YEM-1990-2000")
   )) {
     w <- windows(case$area)
     testthat::expect_identical(w$start_year[[1]], span(case$from))
@@ -129,7 +153,7 @@ testthat::test_that("a union's cells carry the union in its years", {
   testthat::expect_equal(cell_b$polity_frac, 1)
   removed <- attr(out, "deduplicated")
   testthat::expect_equal(
-    removed$removed_reason[removed$polity_code == "EST-1940-1991"],
+    removed$removed_reason[removed$polity_code == "EST-1945-1991"],
     "duplicates_container"
   )
 })
@@ -303,6 +327,7 @@ testthat::test_that("the Canary Islands fold into Spain, which reports them", {
 })
 
 testthat::test_that("shares never exceed the cell and equal cell_area_frac", {
+  testthat::skip_if_not_installed("pointblank")
   for (yr in c(1961L, 1970L, 1990L, 1991L, 2005L)) {
     out <- .cpy_build(yr)
     per_cell <- dplyr::summarise(
@@ -378,6 +403,7 @@ testthat::test_that("the union's fertiliser lands on its cells, conserved", {
 })
 
 testthat::test_that("build_cell_polity reads the polycell support with year", {
+  testthat::skip_if_not_installed("pointblank")
   testthat::local_mocked_bindings(
     read_polycell_support = function(...) .cpy_support(),
     whep_read_file = function(...) {
@@ -437,10 +463,650 @@ testthat::test_that("without year the crosswalk path is unchanged", {
 testthat::test_that("a malformed mapping row is refused", {
   bad <- tibble::tibble(
     polity_code = "X",
+    target_polity_code = "Y",
     area_code = 1L,
     start_year = 1990L,
     end_year = 1990L,
     rule = "guess"
   )
   testthat::expect_error(whep:::.cpy_check_map(bad), "invalid row")
+  bad_target <- tibble::tibble(
+    polity_code = "X",
+    target_polity_code = "",
+    area_code = 1L,
+    start_year = 1990L,
+    end_year = 1995L,
+    rule = "contained_fold"
+  )
+  testthat::expect_error(whep:::.cpy_check_map(bad_target), "invalid row")
+})
+
+testthat::test_that("polity-native support resolves all three rules without area_code", {
+  testthat::local_mocked_bindings(
+    .polity_reporting_area_code = function(...) {
+      cli::cli_abort("area_code lookup must not run in polity-native mode")
+    },
+    .package = "whep"
+  )
+  support <- dplyr::select(.cpy_support(), -"area_code")
+  reporting_1970 <- c(
+    "F228-1945-1991",
+    "BLX-1850-1999",
+    "DEU-1949-1990",
+    "F237-1954-1975",
+    "F249-1918-1990",
+    "IND-1949-2025",
+    "CHN-1950-2025",
+    "ESP-1800-2025",
+    "USA-1959-2025",
+    "SAU-1924-2000"
+  )
+  out_1970 <- suppressMessages(
+    whep:::.cell_polity_support_polity(support, 1970L, reporting_1970)
+  )
+  testthat::expect_false("area_code" %in% names(out_1970))
+  testthat::expect_identical(unique(out_1970$year), 1970L)
+  # aggregate_member: Belgium + Luxembourg -> BLX-1850-1999, DRV + RVN -> F237
+  cell_d <- .cpy_cell(out_1970, 4.25, 50.75)
+  testthat::expect_identical(cell_d$polity_code, "BLX-1850-1999")
+  testthat::expect_equal(cell_d$polity_frac, 1)
+  testthat::expect_identical(cell_d$polity_rule, "aggregate_member")
+  vnm <- dplyr::filter(out_1970, .data$polity_code == "F237-1954-1975")
+  testthat::expect_equal(nrow(vnm), 2L)
+  # contained_fold: EST-1945-1991 -> F228-1945-1991, ICN -> ESP-1800-2025
+  cell_c <- .cpy_cell(out_1970, 24.75, 57.25)
+  testthat::expect_identical(cell_c$polity_code, "F228-1945-1991")
+  testthat::expect_identical(cell_c$polity_rule, "contained_fold")
+  cell_b <- .cpy_cell(out_1970, 24.25, 57.25)
+  testthat::expect_identical(cell_b$polity_code, "F228-1945-1991")
+  testthat::expect_equal(cell_b$polity_frac, 1)
+  cell_h <- .cpy_cell(out_1970, -15.25, 28.25)
+  testthat::expect_identical(cell_h$polity_code, "ESP-1800-2025")
+  testthat::expect_equal(cell_h$polity_frac, 1)
+  # constant_territory: Yemen in 1970 uses YEM-1990-2000 -> F249-1918-1990
+  yem <- dplyr::filter(out_1970, .data$polity_code == "F249-1918-1990") |>
+    dplyr::arrange(.data$lon)
+  testthat::expect_equal(nrow(yem), 3L)
+  testthat::expect_equal(yem$polity_frac, c(1, 1, 0.6))
+  testthat::expect_identical(unique(yem$polity_rule), "constant_territory")
+  # Overlap without national data drops F78-1949-1990, keeps DEU-1949-1990
+  cell_e <- .cpy_cell(out_1970, 10.25, 51.25)
+  testthat::expect_identical(cell_e$polity_code, "DEU-1949-1990")
+  testthat::expect_equal(cell_e$polity_frac, 1)
+  # Invariant: cell shares never exceed 1 and match cell_area_frac
+  per_cell <- dplyr::summarise(
+    out_1970,
+    total = sum(.data$polity_frac),
+    .by = c("lon", "lat")
+  )
+  testthat::expect_true(all(per_cell$total <= 1 + 1e-12))
+  testthat::expect_equal(out_1970$polity_frac, out_1970$cell_area_frac)
+
+  # Direct recorded polity lookup
+  testthat::expect_identical(
+    whep:::.cpy_recorded_polity(
+      c("BEL-1831-2025", "ICN-1800-2025", "YEM-1990-2000", "USA-1959-2025"),
+      c(1970L, 2015L, 1970L, 1970L),
+      c(1971L, 2016L, 1971L, 1971L)
+    ),
+    c("BLX-1850-1999", "ESP-1800-2025", "F249-1918-1990", NA_character_)
+  )
+
+  # Failure branches
+  testthat::expect_error(
+    whep:::.cell_polity_support_polity(support, c(1970L, 1971L)),
+    class = "whep_cell_polity_year"
+  )
+  testthat::expect_error(
+    whep:::.cell_polity_support_polity(support, 1970L, character()),
+    class = "whep_cell_polity_reporting_polities"
+  )
+})
+
+testthat::test_that("build_cell_polity accepts character polity codes without area_code", {
+  support <- dplyr::select(.cpy_support(), -"area_code")
+  reporting_1970 <- c(
+    "F228-1945-1991",
+    "BLX-1850-1999",
+    "DEU-1949-1990",
+    "F237-1954-1975",
+    "F249-1918-1990",
+    "IND-1949-2025",
+    "CHN-1950-2025",
+    "ESP-1800-2025",
+    "USA-1959-2025",
+    "SAU-1924-2000"
+  )
+  testthat::local_mocked_bindings(
+    read_polycell_support = function(...) support,
+    .polity_reporting_area_code = function(...) {
+      cli::cli_abort("area_code lookup must not run in polity-native mode")
+    },
+    .package = "whep"
+  )
+  out <- suppressMessages(whep::build_cell_polity(
+    year = 1970L,
+    reporting_areas = reporting_1970
+  ))
+  testthat::expect_false("area_code" %in% names(out))
+  testthat::expect_identical(unique(out$year), 1970L)
+  testthat::expect_equal(
+    out,
+    suppressMessages(whep:::.cell_polity_year_support(
+      support,
+      1970L,
+      reporting_1970
+    ))
+  )
+})
+
+testthat::test_that("polity-native support matches legacy area_code shares identically", {
+  support_no_area <- dplyr::select(.cpy_support(), -"area_code")
+  reporting_polities_1970 <- c(
+    "F228-1945-1991",
+    "BLX-1850-1999",
+    "DEU-1949-1990",
+    "F237-1954-1975",
+    "F249-1918-1990",
+    "IND-1949-2025",
+    "CHN-1950-2025",
+    "ESP-1800-2025",
+    "USA-1959-2025",
+    "SAU-1924-2000"
+  )
+  native <- suppressMessages(whep:::.cell_polity_support_polity(
+    support_no_area,
+    1970L,
+    reporting_polities_1970
+  ))
+  # Legacy path also works on polycell_support with no area_code column.
+  legacy <- suppressMessages(whep:::.cell_polity_year_support(
+    support_no_area,
+    1970L,
+    c(.cpy_reporting(), 231L),
+    "grid"
+  ))
+  native_keyed <- native |>
+    dplyr::mutate(
+      area_code = whep:::.polity_reporting_area_code(.data$polity_code)
+    ) |>
+    dplyr::filter(!is.na(.data$area_code)) |>
+    dplyr::arrange(.data$lon, .data$lat, .data$area_code)
+  legacy_sorted <- dplyr::arrange(legacy, .data$lon, .data$lat, .data$area_code)
+  testthat::expect_equal(
+    native_keyed[, c("lon", "lat", "area_code", "polity_rule")],
+    legacy_sorted[, c("lon", "lat", "area_code", "polity_rule")],
+    ignore_attr = TRUE
+  )
+  testthat::expect_equal(
+    native_keyed$polity_frac,
+    legacy_sorted$polity_frac,
+    tolerance = 0
+  )
+  testthat::expect_equal(
+    native_keyed$cell_area_ha,
+    legacy_sorted$cell_area_ha,
+    tolerance = 0
+  )
+
+  # Pure polity-only support map (no area_code column) passes validation.
+  polity_map <- dplyr::select(whep:::.cell_polity_support_map(), -"area_code")
+  testthat::expect_false("area_code" %in% names(polity_map))
+  testthat::expect_identical(whep:::.cpy_check_map(polity_map), polity_map)
+})
+
+testthat::test_that(".cell_polity_support_polity enforces active-set and containment guard", {
+  # Coastal cell where DEU + F78 sum to 60 <= 100 (below cell_area_ha) plus
+  # interior cell where DEU + F78 sum to 180 > 100.
+  sup <- dplyr::bind_rows(
+    .cpy_row(10.25, 51.25, "DEU-1949-1990", 1949, 1990, 90, terr = 100),
+    .cpy_row(10.25, 51.25, "F78-1949-1990", 1949, 1990, 90, terr = 100),
+    .cpy_row(8.25, 54.25, "DEU-1949-1990", 1949, 1990, 30, terr = 30),
+    .cpy_row(8.25, 54.25, "F78-1949-1990", 1949, 1990, 30, terr = 30)
+  ) |>
+    dplyr::select(-"area_code")
+
+  out <- suppressMessages(whep:::.cell_polity_support_polity(
+    sup,
+    1970L,
+    active_polities = "DEU-1949-1990"
+  ))
+  testthat::expect_identical(unique(out$polity_code), "DEU-1949-1990")
+  testthat::expect_equal(nrow(out), 2L)
+  testthat::expect_equal(out$cell_area_frac, c(1, 1))
+
+  # Containment conflicts abort loudly on both reporting_polities and
+  # active_polities (1-hop and 2-hop transitive).
+  testthat::expect_error(
+    whep:::.cell_polity_support_polity(
+      sup,
+      1970L,
+      reporting_polities = c("FRA-1919-2025", "FRA-67-1919-2025")
+    ),
+    class = "whep_error_containment_overlap"
+  )
+  testthat::expect_error(
+    whep:::.cell_polity_support_polity(
+      sup,
+      2000L,
+      active_polities = c("CHL-1902-2025", "CHL-BI-1976-2025")
+    ),
+    class = "whep_error_containment_overlap"
+  )
+})
+
+# --- Overlap-layer resolution and unplaced-area warning (whep#1816) ----------
+
+.cpy_role_row <- function(
+  lon,
+  lat,
+  polity,
+  start,
+  end,
+  land,
+  role = "partition",
+  terr = land
+) {
+  .cpy_row(lon, lat, polity, start, end, land, terr = terr) |>
+    dplyr::mutate(support_role = role)
+}
+
+.cpy_overlap_fixture <- function() {
+  dplyr::bind_rows(
+    # Morocco (overlap MAR-XESH + partition container MAR-1979/MAR-1975) + ESH
+    # Interior Morocco cell
+    .cpy_role_row(-5.25, 33.75, "MAR-1979-2025", 1979, 2025, 100),
+    .cpy_role_row(
+      -5.25,
+      33.75,
+      "MAR-XESH-1975-2025",
+      1975,
+      2025,
+      100,
+      "overlap"
+    ),
+    .cpy_role_row(-5.25, 33.75, "MAR-1975-1979", 1975, 1979, 100),
+    # Border cell shared by Morocco proper (60) and Western Sahara (40)
+    .cpy_role_row(-11.25, 27.75, "MAR-1979-2025", 1979, 2025, 100),
+    .cpy_role_row(-11.25, 27.75, "MAR-1975-1979", 1975, 1979, 100),
+    .cpy_role_row(
+      -11.25,
+      27.75,
+      "MAR-XESH-1975-2025",
+      1975,
+      2025,
+      60,
+      "overlap"
+    ),
+    .cpy_role_row(-11.25, 27.75, "ESH-1975-2025", 1975, 2025, 40),
+    # Interior Western Sahara cell (only ESH + container MAR-1979)
+    .cpy_role_row(-13.25, 24.25, "MAR-1979-2025", 1979, 2025, 80),
+    .cpy_role_row(-13.25, 24.25, "ESH-1975-2025", 1975, 2025, 80),
+    # Indonesia (overlap IDN-XTL) + Timor-Leste (TLS) under IDN-1976-2002
+    .cpy_role_row(110.25, -7.25, "IDN-1976-2002", 1976, 2002, 100),
+    .cpy_role_row(
+      110.25,
+      -7.25,
+      "IDN-XTL-1976-2002",
+      1976,
+      2002,
+      100,
+      "overlap"
+    ),
+    .cpy_role_row(125.25, -8.75, "IDN-1976-2002", 1976, 2002, 100),
+    .cpy_role_row(
+      125.25,
+      -8.75,
+      "IDN-XTL-1976-2002",
+      1976,
+      2002,
+      40,
+      "overlap"
+    ),
+    .cpy_role_row(125.25, -8.75, "TLS-1800-2025", 1800, 2025, 60),
+    # Israel (overlap ISR-RA) + Palestine (PSE) under ISR-1967-1979 / ISR-1979-2025
+    .cpy_role_row(34.75, 31.75, "ISR-1967-1979", 1967, 1979, 100),
+    .cpy_role_row(34.75, 31.75, "ISR-1979-2025", 1979, 2025, 100),
+    .cpy_role_row(34.75, 31.75, "ISR-RA-1967-2025", 1967, 2025, 70, "overlap"),
+    .cpy_role_row(34.75, 31.75, "PSE-1948-2025", 1948, 2025, 30),
+    # West Pakistan (overlap PAK-WP) + Bangladesh (BGD) under PAK-1949-1971
+    .cpy_role_row(70.25, 30.25, "PAK-1949-1971", 1949, 1971, 100),
+    .cpy_role_row(70.25, 30.25, "PAK-WP-1949-1971", 1949, 1971, 100, "overlap"),
+    .cpy_role_row(90.25, 23.75, "PAK-1949-1971", 1949, 1971, 100),
+    .cpy_role_row(90.25, 23.75, "BGD-1947-1971", 1947, 1971, 100),
+    # Cyprus: CYP-RA (overlap, from 1975) inside CYP-1879-2025 (partition)
+    .cpy_role_row(33.25, 34.75, "CYP-1879-2025", 1879, 2025, 80),
+    .cpy_role_row(33.25, 34.75, "CYP-RA-1975-2025", 1975, 2025, 60, "overlap"),
+    .cpy_role_row(33.75, 35.25, "CYP-1879-2025", 1879, 2025, 50),
+    # Rwanda + Burundi (overlap) under Ruanda-Urundi (RWB-1922-1962, partition)
+    .cpy_role_row(29.75, -2.25, "RWB-1922-1962", 1922, 1962, 100),
+    .cpy_role_row(29.75, -2.25, "RWA-1922-1962", 1922, 1962, 55, "overlap"),
+    .cpy_role_row(29.75, -2.25, "BDI-1922-1962", 1922, 1962, 45, "overlap"),
+    # Tanzania aggregate (overlap F215) containing TZA-1961-1964 + ZNZ-1890-1963
+    .cpy_role_row(35.25, -6.25, "TZA-1961-1964", 1961, 1964, 100),
+    .cpy_role_row(35.25, -6.25, "F215-1961-1964", 1961, 1964, 100, "overlap"),
+    .cpy_role_row(39.25, -6.25, "ZNZ-1890-1963", 1890, 1963, 40),
+    .cpy_role_row(39.25, -6.25, "F215-1961-1964", 1961, 1964, 40, "overlap"),
+    # Malaysia (131, partition) + Singapore (200, overlap) in 1963
+    .cpy_role_row(102.25, 3.25, "MYS-1963-1965", 1963, 1965, 100),
+    .cpy_role_row(103.75, 1.25, "MYS-1963-1965", 1963, 1965, 60),
+    .cpy_role_row(103.75, 1.25, "SGP-1963-1965", 1963, 1965, 30, "overlap"),
+    # Unrequested overlap polity that must never leak into output
+    .cpy_role_row(135.25, -25.25, "AUS-1901-2025", 1901, 2025, 100),
+    .cpy_role_row(
+      135.25,
+      -25.25,
+      "AUS-XVIC-1901-2025",
+      1901,
+      2025,
+      90,
+      "overlap"
+    )
+  )
+}
+
+testthat::test_that("build_cell_polity resolves MAR-XESH + ESH without double-claiming (#1816)", {
+  sup <- .cpy_overlap_fixture()
+  seen_role <- NULL
+  testthat::local_mocked_bindings(
+    read_polycell_support = function(..., role = "partition") {
+      seen_role <<- role
+      if (identical(role, "all")) {
+        sup
+      } else {
+        dplyr::filter(sup, .data$support_role != "overlap")
+      }
+    },
+    .package = "whep"
+  )
+
+  # Numeric polity_area mode (2020): Morocco (143) + Western Sahara (205)
+  out_num <- suppressMessages(whep::build_cell_polity(
+    area_key = "polity_area",
+    year = 2020L,
+    reporting_areas = c(143L, 205L)
+  ))
+  testthat::expect_identical(seen_role, "all")
+  testthat::expect_true(all(c(143L, 205L) %in% out_num$area_code))
+  # Interior Morocco cell -> 143 only, frac = 1
+  mar_in <- .cpy_cell(out_num, -5.25, 33.75)
+  testthat::expect_identical(mar_in$area_code, 143L)
+  testthat::expect_equal(mar_in$cell_area_frac, 1)
+  # Border cell -> MAR-XESH (0.6) and ESH (0.4), zero MAR-1979 dilution
+  border <- .cpy_cell(out_num, -11.25, 27.75) |> dplyr::arrange(.data$area_code)
+  testthat::expect_identical(border$area_code, c(143L, 205L))
+  testthat::expect_equal(border$cell_area_frac, c(0.6, 0.4))
+  testthat::expect_equal(sum(border$cell_area_frac), 1)
+  # Interior Western Sahara cell -> ESH (205) only, zero Morocco double-claim
+  esh_in <- .cpy_cell(out_num, -13.25, 24.25)
+  testthat::expect_identical(esh_in$area_code, 205L)
+  testthat::expect_equal(esh_in$cell_area_frac, 1)
+
+  # Polity-native mode (2020): all active 2020 reporting polities in fixture
+  # pass .assert_no_containment_overlap() across the entire output table.
+  reporting_2020 <- c(
+    "MAR-XESH-1975-2025",
+    "ESH-1975-2025",
+    "ISR-RA-1967-2025",
+    "PSE-1948-2025",
+    "CYP-RA-1975-2025",
+    "AUS-1901-2025"
+  )
+  out_pol <- suppressMessages(whep::build_cell_polity(
+    year = 2020L,
+    reporting_areas = reporting_2020
+  ))
+  testthat::expect_true(all(reporting_2020 %in% out_pol$polity_code))
+  testthat::expect_false(any(
+    c(
+      "MAR-1979-2025",
+      "ISR-1979-2025",
+      "CYP-1879-2025",
+      "AUS-XVIC-1901-2025"
+    ) %in%
+      out_pol$polity_code
+  ))
+  testthat::expect_no_error(
+    whep:::.assert_no_containment_overlap(
+      unique(out_pol$polity_code),
+      year = 2020L
+    )
+  )
+  per_cell <- dplyr::summarise(
+    out_pol,
+    total = sum(.data$cell_area_frac),
+    .by = c("lon", "lat")
+  )
+  testthat::expect_true(all(per_cell$total <= 1 + 1e-12))
+  border_pol <- .cpy_cell(out_pol, -11.25, 27.75) |>
+    dplyr::arrange(.data$polity_code)
+  testthat::expect_identical(
+    border_pol$polity_code,
+    c("ESH-1975-2025", "MAR-XESH-1975-2025")
+  )
+  testthat::expect_equal(border_pol$cell_area_frac, c(0.4, 0.6))
+  testthat::expect_equal(sum(border_pol$cell_area_frac), 1)
+})
+
+testthat::test_that("overlap-layer polities resolve across IDN, ISR, PAK, CYP, RWA/BDI, F215 (#1816)", {
+  sup <- .cpy_overlap_fixture()
+  testthat::local_mocked_bindings(
+    read_polycell_support = function(..., role = "partition") {
+      if (identical(role, "all")) {
+        sup
+      } else {
+        dplyr::filter(sup, .data$support_role != "overlap")
+      }
+    },
+    .package = "whep"
+  )
+
+  # Indonesia (101) + Timor-Leste (176) in 1990
+  out_1990 <- suppressMessages(whep::build_cell_polity(
+    area_key = "polity_area",
+    year = 1990L,
+    reporting_areas = c(101L, 176L)
+  ))
+  testthat::expect_equal(.cpy_cell(out_1990, 110.25, -7.25)$area_code, 101L)
+  testthat::expect_equal(.cpy_cell(out_1990, 110.25, -7.25)$cell_area_frac, 1)
+  tl_cell <- .cpy_cell(out_1990, 125.25, -8.75) |>
+    dplyr::arrange(.data$area_code)
+  testthat::expect_identical(tl_cell$area_code, c(101L, 176L))
+  testthat::expect_equal(tl_cell$cell_area_frac, c(0.4, 0.6))
+
+  # Israel (105) + Palestine (299) in 1977 and 2020
+  for (yr in c(1977L, 2020L)) {
+    out_isr <- suppressMessages(whep::build_cell_polity(
+      area_key = "polity_area",
+      year = yr,
+      reporting_areas = c(105L, 299L)
+    ))
+    isr_cell <- .cpy_cell(out_isr, 34.75, 31.75) |>
+      dplyr::arrange(.data$area_code)
+    testthat::expect_identical(isr_cell$area_code, c(105L, 299L))
+    testthat::expect_equal(isr_cell$cell_area_frac, c(0.7, 0.3))
+  }
+
+  # West Pakistan (165) + Bangladesh (16) in 1965
+  out_pak <- suppressMessages(whep::build_cell_polity(
+    area_key = "polity_area",
+    year = 1965L,
+    reporting_areas = c(165L, 16L)
+  ))
+  testthat::expect_identical(.cpy_cell(out_pak, 70.25, 30.25)$area_code, 165L)
+  testthat::expect_equal(.cpy_cell(out_pak, 70.25, 30.25)$cell_area_frac, 1)
+  testthat::expect_identical(.cpy_cell(out_pak, 90.25, 23.75)$area_code, 16L)
+  testthat::expect_equal(.cpy_cell(out_pak, 90.25, 23.75)$cell_area_frac, 1)
+
+  # Cyprus (50): CYP-RA replaces CYP-1879 in 2020, while 1970 keeps CYP-1879
+  out_cyp_2020 <- suppressMessages(whep::build_cell_polity(
+    area_key = "polity_area",
+    year = 2020L,
+    reporting_areas = 50L
+  ))
+  cyp_2020 <- dplyr::filter(out_cyp_2020, .data$area_code == 50L)
+  testthat::expect_equal(nrow(cyp_2020), 1L)
+  testthat::expect_equal(cyp_2020$lon, 33.25)
+  testthat::expect_equal(cyp_2020$cell_area_frac, 1)
+  out_cyp_1970 <- suppressMessages(whep::build_cell_polity(
+    area_key = "polity_area",
+    year = 1970L,
+    reporting_areas = 50L
+  ))
+  cyp_1970 <- dplyr::filter(out_cyp_1970, .data$area_code == 50L)
+  testthat::expect_equal(nrow(cyp_1970), 2L)
+
+  # Rwanda (184) + Burundi (29) replace RWB-1922-1962 in 1961, and
+  # Tanzania (215, F215-1961-1964) drops partition members TZA-1961-1964 & ZNZ
+  out_1961 <- suppressMessages(whep::build_cell_polity(
+    area_key = "polity_area",
+    year = 1961L,
+    reporting_areas = c(29L, 184L, 215L)
+  ))
+  rwb_cell <- .cpy_cell(out_1961, 29.75, -2.25) |>
+    dplyr::arrange(.data$area_code)
+  testthat::expect_identical(rwb_cell$area_code, c(29L, 184L))
+  testthat::expect_equal(rwb_cell$cell_area_frac, c(0.45, 0.55))
+  tza_cells <- dplyr::filter(out_1961, .data$area_code == 215L) |>
+    dplyr::arrange(.data$lon)
+  testthat::expect_equal(nrow(tza_cells), 2L)
+  testthat::expect_equal(tza_cells$cell_area_frac, c(1, 1))
+
+  # Polity-native mode: F215 drops TZA/ZNZ, RWA+BDI drop RWB, CYP-RA drops CYP
+  out_pol_1961 <- suppressMessages(whep::build_cell_polity(
+    year = 1961L,
+    reporting_areas = c("RWA-1922-1962", "BDI-1922-1962", "F215-1961-1964")
+  ))
+  testthat::expect_false(any(
+    c("RWB-1922-1962", "TZA-1961-1964", "ZNZ-1890-1963") %in%
+      out_pol_1961$polity_code
+  ))
+  testthat::expect_equal(
+    dplyr::filter(
+      out_pol_1961,
+      .data$polity_code == "F215-1961-1964"
+    )$cell_area_frac,
+    c(1, 1)
+  )
+  out_pol_2020 <- suppressMessages(whep::build_cell_polity(
+    year = 2020L,
+    reporting_areas = c("ISR-RA-1967-2025", "PSE-1948-2025", "CYP-RA-1975-2025")
+  ))
+  testthat::expect_false(any(
+    c("ISR-1979-2025", "CYP-1879-2025") %in% out_pol_2020$polity_code
+  ))
+  testthat::expect_true(all(
+    c("ISR-RA-1967-2025", "PSE-1948-2025", "CYP-RA-1975-2025") %in%
+      out_pol_2020$polity_code
+  ))
+
+  # Malaysia (131) + Singapore (200) in 1963: SGP overlap must not drop MYS (131)
+  out_1963 <- suppressMessages(whep::build_cell_polity(
+    area_key = "polity_area",
+    year = 1963L,
+    reporting_areas = c(131L, 200L)
+  ))
+  testthat::expect_true(all(c(131L, 200L) %in% out_1963$area_code))
+  testthat::expect_identical(.cpy_cell(out_1963, 102.25, 3.25)$area_code, 131L)
+  sgp_cell <- .cpy_cell(out_1963, 103.75, 1.25) |>
+    dplyr::arrange(.data$area_code)
+  testthat::expect_identical(sgp_cell$area_code, c(131L, 200L))
+  testthat::expect_equal(sum(sgp_cell$cell_area_frac), 1)
+})
+
+testthat::test_that("build_cell_polity warns on unplaced non-island reporting areas (#1816)", {
+  sup <- dplyr::filter(
+    .cpy_overlap_fixture(),
+    .data$support_role == "partition"
+  )
+  testthat::local_mocked_bindings(
+    read_polycell_support = function(...) sup,
+    .package = "whep"
+  )
+
+  # Non-island area (Morocco 143) missing -> emits whep_cell_polity_unplaced
+  testthat::expect_warning(
+    suppressMessages(whep::build_cell_polity(
+      area_key = "polity_area",
+      year = 2020L,
+      reporting_areas = c(143L, 205L)
+    )),
+    class = "whep_cell_polity_unplaced"
+  )
+
+  # Micro-island (Tokelau 218) missing -> exempt, no warning
+  testthat::expect_no_warning(
+    suppressMessages(whep::build_cell_polity(
+      area_key = "polity_area",
+      year = 2020L,
+      reporting_areas = c(205L, 218L)
+    ))
+  )
+
+  # Polity-native mode: non-island polity missing -> emits warning; micro-island exempt
+  testthat::expect_warning(
+    suppressMessages(whep::build_cell_polity(
+      year = 2020L,
+      reporting_areas = c("MAR-XESH-1975-2025", "ESH-1975-2025")
+    )),
+    class = "whep_cell_polity_unplaced"
+  )
+  testthat::expect_no_warning(
+    suppressMessages(whep::build_cell_polity(
+      year = 2020L,
+      reporting_areas = c("ESH-1975-2025", "TKL-1800-2025")
+    ))
+  )
+})
+
+testthat::test_that("overlap resolution avoids constant_territory duplication and enforces containment (#1816)", {
+  # F249-1918-1990 (overlap) alongside YEM-1990-2000 (partition) must not
+  # double-inject YEM-1990-2000 in 1970.
+  yem_sup <- dplyr::bind_rows(
+    .cpy_role_row(44.25, 15.25, "F249-1918-1990", 1918, 1990, 60, "overlap"),
+    .cpy_role_row(44.25, 15.25, "YEM-1990-2000", 1990, 2000, 60, "partition"),
+    .cpy_role_row(44.25, 15.25, "SAU-1924-2000", 1924, 2000, 40, "partition")
+  )
+  out_yem <- suppressMessages(
+    whep:::.cell_polity_year_support(yem_sup, 1970L, c(249L, 194L), "grid")
+  ) |>
+    dplyr::arrange(.data$area_code)
+  testthat::expect_identical(out_yem$area_code, c(194L, 249L))
+  testthat::expect_equal(out_yem$cell_area_frac, c(0.4, 0.6))
+
+  # Passing both an overlap container and its partition member aborts loudly
+  tza_sup <- dplyr::filter(
+    .cpy_overlap_fixture(),
+    .data$polity_code %in% c("F215-1961-1964", "TZA-1961-1964", "ZNZ-1890-1963")
+  )
+  testthat::expect_error(
+    whep:::.cell_polity_support_polity(
+      tza_sup,
+      1961L,
+      reporting_polities = c("F215-1961-1964", "TZA-1961-1964")
+    ),
+    class = "whep_error_containment_overlap"
+  )
+  # Requesting partition members only excludes the overlap container cleanly
+  out_members <- suppressMessages(whep:::.cell_polity_support_polity(
+    tza_sup,
+    1961L,
+    reporting_polities = c("TZA-1961-1964", "ZNZ-1890-1963")
+  ))
+  testthat::expect_setequal(
+    out_members$polity_code,
+    c("TZA-1961-1964", "ZNZ-1890-1963")
+  )
+  testthat::expect_equal(out_members$cell_area_frac, c(1, 1))
+
+  # Default reporting_polities = NULL never leaks unrequested overlap rows
+  out_default <- suppressMessages(whep:::.cell_polity_support_polity(
+    tza_sup,
+    1961L
+  ))
+  testthat::expect_false("F215-1961-1964" %in% out_default$polity_code)
+  testthat::expect_setequal(
+    out_default$polity_code,
+    c("TZA-1961-1964", "ZNZ-1890-1963")
+  )
 })

@@ -52,7 +52,7 @@ expects as a required input.
 \section{Which area code the grid is keyed on}{
 
 The parquet is rasterized from present-day polygons through
-\code{inst/extdata/regions.csv}, so its \code{area_code} is a raw reporting-area code
+\link{polity_area_crosswalk}, so its \code{area_code} is a raw reporting-area code
 and \strong{not} necessarily a \link{polity_area_crosswalk} \code{polity_area_code}: the
 bucket every polity-keyed national table in whep is aggregated on. Grid
 codes that are not a bucket cannot join to national data at all: the join
@@ -61,13 +61,9 @@ is silently empty on both sides.
 \code{area_key} selects which of the two the output carries. It is not a
 fallback: \code{"grid"} is the default, reproduces the parquet's own codes
 bit-for-bit, and warns naming the codes that cannot resolve;
-\code{"polity_area"} resolves each code to its bucket through
-\link{polity_area_crosswalk} and re-sums \code{polity_frac} within
-\verb{(lon, lat, area_code)}, so a cell straddling two areas of the same bucket
-stays one row per bucket and each cell's fractions still sum to 1. It
-respects \code{options(whep.unfold_rest_of_world = TRUE)} (see
-\code{\link[=folded_reporting_areas]{folded_reporting_areas()}}), so the grid and the national tables agree
-about where a Rest-of-World member's rows belong.
+\code{"polity_area"} resolves each code through \link{polity_area_crosswalk} and
+re-sums \code{polity_frac} within \verb{(lon, lat, area_code)}, keeping each cell's
+fractions summing to 1.
 
 Under \code{"polity_area"} the raw reporting code is \strong{carried, not replaced}:
 the output gains \code{grid_area_code} holding the parquet's own code, joined with
@@ -89,7 +85,7 @@ whep#458, not a column added here.
 
 WHEP produces this crosswalk itself, in section 1b of
 \code{inst/scripts/prepare_spatialize_all.R}, from Natural Earth polygons and
-\code{inst/extdata/regions.csv}. It is therefore published as the
+\link{polity_area_crosswalk}. It is therefore published as the
 \code{spatialize-cell-polity-fraction} pin alongside the nine other artefacts of
 that script, and the pin is what this function reads by default: no user has
 to run the producer, or hold the Natural Earth shapefile, to get the table
@@ -100,8 +96,8 @@ are \strong{overrides} for a local development build, in the shape
 
 \section{Vintage of the area vocabulary}{
 
-The table's \code{area_code} values must all exist in the \code{regions.csv} the
-installed package carries, because that is the table its producer
+The table's \code{area_code} values must all exist among the present-day reporting
+areas of \link{polity_area_crosswalk}, because that is the vocabulary its producer
 rasterizes through. A copy built through an older vintage keyed Ethiopia
 \code{62} and Sudan (former) \code{206} where today's lookup uses \code{238} and \code{276}, so
 adopting it deleted both countries from every consumer (whep#694). Such a

@@ -95,23 +95,15 @@
 #' @param land_use Source land class: `"ara"`, `"igl"`, or `"all"`.
 #' @param resolution Output grain: source `"cell"`, crop-cell `"grid"`, crop
 #'   `"polity"`/`"country"`, or crop `"image_region"`.
-#' @param metric Selected actual pressure: signed `"surplus"` or total
-#'   agricultural `"input"`.
-#' @param cell_polity Retained for API compatibility. IMAGE membership now
-#'   comes from the deposited cell-key crosswalk in `critical`; country
-#'   attribution comes from the crop rows themselves.
+#' @param metric Selected actual pressure: signed `"surplus"`, total
+#'   agricultural `"input"`, or the unsupported `"new_fixation"` mode (which
+#'   hard-errors).
 #' @param allocation_scenario Only source-exact `"yield_gap"` is supported.
 #'   `"no_increase"` and `"new_fixation"` hard-error.
 #' @param actual_year The actual-pressure year to compare. Must select exactly
 #'   one year from `surplus` and is always retained in results.
 #' @param critical_reference_year Must be `2010`, matching the deposited fixed
 #'   reference surface, and is always retained in results.
-#' @param actual Alias of `surplus` for the selector-oriented interface.
-#' @param boundary Alias of `critical` for the selector-oriented interface.
-#' @param indicator Selector-oriented pressure name: `"surplus"`,
-#'   `"total_input"`, or the unsupported `"new_fixation"` mode (which
-#'   hard-errors). When supplied, it overrides `metric`.
-#' @param land_class Alias of `land_use`.
 #' @param impact_scope Deposited impact surface: `"mi"`, `"sw"`, `"gw"`, or
 #'   `"de"`. When supplied, it is validated against the critical layer.
 #' @param grassland_split Grassland treatment under `land_use = "all"`:
@@ -258,14 +250,9 @@ build_n_boundary_exceedance <- function(
   land_use = c("ara", "all", "igl"),
   resolution = c("grid", "cell", "polity", "country", "image_region"),
   metric = c("surplus", "input", "new_fixation"),
-  cell_polity = NULL,
   allocation_scenario = c("yield_gap", "no_increase", "new_fixation"),
   actual_year = NULL,
   critical_reference_year = NULL,
-  actual = NULL,
-  boundary = NULL,
-  indicator = NULL,
-  land_class = NULL,
   impact_scope = NULL,
   grassland_split = c("image_density", "none"),
   grassland = list(
@@ -281,20 +268,6 @@ build_n_boundary_exceedance <- function(
 ) {
   if (isTRUE(example)) {
     return(.example_n_boundary_exceedance())
-  }
-  surplus <- actual %||% surplus
-  critical <- boundary %||% critical
-  if (!is.null(indicator)) {
-    metric <- switch(
-      indicator,
-      total_input = "input",
-      surplus = "surplus",
-      new_fixation = "new_fixation",
-      indicator
-    )
-  }
-  if (!is.null(land_class)) {
-    land_use <- land_class
   }
   land_use <- rlang::arg_match(land_use)
   resolution <- rlang::arg_match(resolution)
@@ -318,7 +291,21 @@ build_n_boundary_exceedance <- function(
   critical <- .nbx_normalize_critical(critical, metric, land_use, impact_scope)
   .nbx_validate_years(surplus, critical, actual_year, critical_reference_year)
   actual_year <- as.integer(actual_year %||% unique(surplus$year))
-  .check_columns(surplus, .nbx_surplus_required(metric), "surplus")
+  entered <- if (
+    rlang::has_name(surplus, "area_code") &&
+      !rlang::has_name(surplus, "polity_code") &&
+      rlang::has_name(surplus, "year")
+  ) {
+    .nb_enter_polity(surplus)
+  } else {
+    list(data = surplus, legacy = FALSE, map = NULL)
+  }
+  surplus <- entered$data
+  .check_columns(
+    surplus,
+    .nbx_surplus_required(metric),
+    "surplus"
+  )
   .check_columns(
     critical,
     c(
@@ -387,8 +374,11 @@ build_n_boundary_exceedance <- function(
   }
 
   crop <- .nbx_attribute_crops(actual, cells, metric, parts)
-  .nbx_resolve(crop, resolution) |>
-    .add_polity_columns_if_keyed()
+  out <- .nbx_resolve(crop, resolution)
+  if (resolution != "image_region") {
+    out <- .nb_exit_polity(out, entered)
+  }
+  .add_polity_columns_if_keyed(out)
 }
 
 .nbx_match_metric <- function(metric) {
@@ -576,7 +566,7 @@ build_n_boundary_exceedance <- function(
 }
 
 .nbx_surplus_required <- function(metric) {
-  base <- c("lon", "lat", "area_code", "item_cbs_code", "year", "area_ha")
+  base <- c("lon", "lat", "polity_code", "item_cbs_code", "year", "area_ha")
   if (metric == "input") {
     return(c(base, "n_input_std_t"))
   }
@@ -672,7 +662,7 @@ build_n_boundary_exceedance <- function(
     "source_col",
     "lon",
     "lat",
-    "area_code",
+    "polity_code",
     "item_cbs_code",
     "year",
     "area_ha",
@@ -705,7 +695,7 @@ build_n_boundary_exceedance <- function(
     "source_col",
     "lon",
     "lat",
-    "area_code",
+    "polity_code",
     "item_cbs_code",
     "year"
   )
@@ -2052,7 +2042,7 @@ build_n_boundary_exceedance <- function(
     dplyr::arrange(
       .data$cell_id,
       .data$year,
-      .data$area_code,
+      .data$polity_code,
       .data$item_cbs_code
     ) |>
     dplyr::slice_head(
@@ -2060,7 +2050,7 @@ build_n_boundary_exceedance <- function(
       by = c("cell_id", "year", "boundary_component", "water_regime")
     ) |>
     dplyr::mutate(
-      area_code = NA_integer_,
+      polity_code = NA_character_,
       item_cbs_code = NA_integer_,
       area_ha = NA_real_,
       actual_n_t = 0,
@@ -2120,7 +2110,7 @@ build_n_boundary_exceedance <- function(
       by = c("cell_id", "year", "boundary_component")
     ) |>
     dplyr::mutate(
-      area_code = NA_integer_,
+      polity_code = NA_character_,
       item_cbs_code = NA_integer_,
       area_ha = NA_real_,
       actual_n_t = 0,
@@ -2423,7 +2413,7 @@ build_n_boundary_exceedance <- function(
   key <- if (resolution == "image_region") {
     c("image_region", "item_cbs_code", "year")
   } else {
-    c("area_code", "item_cbs_code", "year")
+    c("polity_code", "item_cbs_code", "year")
   }
   .nbx_aggregate(crop, key)
 }
@@ -2442,7 +2432,7 @@ build_n_boundary_exceedance <- function(
     "source_col",
     "lon",
     "lat",
-    "area_code",
+    "polity_code",
     "item_cbs_code",
     "water_regime",
     "year",

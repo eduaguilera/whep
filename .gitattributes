@@ -8,14 +8,14 @@
 # declaration or an export -- the same argument AGENTS.md already makes for not
 # writing a NEWS.md entry per PR.
 
-# R/utils.R is one append-only `utils::globalVariables()` call and nothing else.
+# R/utils.R contains only append-only `utils::globalVariables()` calls.
 # Union merge keeps both sides of a conflicting hunk, which is the right answer
 # for an allowlist of strings: order carries no meaning, `globalVariables()`
 # drops duplicates, and each side keeps its own comment header. The two
-# preconditions -- that the file holds nothing but that call, and that the list
-# ends in a `NULL` sentinel so every entry line is comma-terminated -- are
-# asserted by tests/testthat/test_utils.R, because union merge on a file
-# without them produces a syntax error silently.
+# preconditions -- that the file holds nothing but `globalVariables()` calls,
+# and that every list ends in a `NULL` sentinel so every entry line is
+# comma-terminated -- are asserted by tests/testthat/test_utils.R, because
+# union merge on a file without them produces a syntax error silently.
 R/utils.R merge=union
 
 # NAMESPACE is roxygen output: a flat, sorted block of independent directives.

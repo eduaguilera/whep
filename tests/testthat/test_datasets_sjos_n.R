@@ -1,4 +1,5 @@
 testthat::test_that("n_boundary_params carries the locked boundary constants", {
+  testthat::skip_if_not_installed("pointblank")
   p <- whep::n_boundary_params
   pointblank::expect_col_exists(
     p,
@@ -14,6 +15,7 @@ testthat::test_that("n_boundary_params carries the locked boundary constants", {
 })
 
 testthat::test_that("nourishment_thresholds applies the 1.35 waste factor", {
+  testthat::skip_if_not_installed("pointblank")
   n <- whep::nourishment_thresholds
   pointblank::expect_col_exists(
     n,
@@ -44,6 +46,7 @@ testthat::test_that("the upper bound is named ceiling, not target", {
 })
 
 testthat::test_that("every shipped threshold declares its provenance", {
+  testthat::skip_if_not_installed("pointblank")
   # The point of the column: a number with no source must not be able to look
   # like one that has a source. Only the protein floor is cited.
   n <- whep::nourishment_thresholds
@@ -66,6 +69,7 @@ testthat::test_that("every shipped threshold declares its provenance", {
 })
 
 testthat::test_that("sjos/nourish level tables are ordered and coloured", {
+  testthat::skip_if_not_installed("pointblank")
   s <- whep::sjos_levels
   nl <- whep::nourish_levels
   pointblank::expect_col_exists(s, c("level", "order", "colour"))

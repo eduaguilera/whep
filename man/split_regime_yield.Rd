@@ -7,19 +7,20 @@
 split_regime_yield(cells, bound = c("global", "region"), production = NULL)
 }
 \arguments{
-\item{cells}{A tibble with \code{area_code}, \code{item_prod_code}, \code{production_t}
-(production in the units of \code{\link[=get_primary_production]{get_primary_production()}}'s \code{"tonnes"}
-rows), \code{rainfed_ha}, \code{irrigated_ha} and \code{ratio_unbounded} (as
-\code{\link[=build_regime_yield_ratio]{build_regime_yield_ratio()}} returns it). Other columns are kept.}
+\item{cells}{A tibble with \code{polity_code} (or legacy \code{area_code}),
+\code{item_prod_code}, \code{production_t} (production in the units of
+\code{\link[=get_primary_production]{get_primary_production()}}'s \code{"tonnes"} rows), \code{rainfed_ha},
+\code{irrigated_ha} and \code{ratio_unbounded} (as \code{\link[=build_regime_yield_ratio]{build_regime_yield_ratio()}}
+returns it). Other columns are kept.}
 
 \item{bound}{Which pool of national yields sets \code{Y_max} and \code{Y_min}:
 \code{"global"} (default, all countries) or \code{"region"} (the countries of the
-cell's WHEP region, the \code{region} column of \link{regions_full}; where the
+cell's WHEP region, the \code{region} column of \link{polity_regions}; where the
 region has no yields for the item, the world's pool, stamped \verb{_global}).}
 
 \item{production}{Optional \code{\link[=get_primary_production]{get_primary_production()}} output (\code{year},
-\code{area_code}, \code{item_prod_code}, \code{unit}, \code{value}) used instead of building
-it.}
+\code{polity_code} or legacy \code{area_code}, \code{item_prod_code}, \code{unit}, \code{value})
+used instead of building it.}
 }
 \value{
 \code{cells} with:
@@ -80,14 +81,14 @@ no area at all, or with both regimes and no \code{ratio_unbounded}, gets \code{N
 }
 \examples{
 cells <- tibble::tribble(
-  ~area_code, ~item_prod_code, ~production_t, ~rainfed_ha, ~irrigated_ha,
+  ~polity_code, ~item_prod_code, ~production_t, ~rainfed_ha, ~irrigated_ha,
   ~ratio_unbounded,
-  203L, 15L, 500, 100, 50, 1.8
+  "ESP-1800-2025", 15L, 500, 100, 50, 1.8
 )
 production <- tibble::tribble(
-  ~year, ~area_code, ~item_prod_code, ~unit, ~value,
-  2010L, 203L, 15L, "tonnes", 3000,
-  2010L, 203L, 15L, "ha", 1000
+  ~year, ~polity_code, ~item_prod_code, ~unit, ~value,
+  2010L, "ESP-1800-2025", 15L, "tonnes", 3000,
+  2010L, "ESP-1800-2025", 15L, "ha", 1000
 )
 split_regime_yield(cells, production = production)
 }

@@ -861,11 +861,16 @@ testthat::test_that("the country table refuses inputs it cannot read faithfully"
 testthat::test_that("the country table example runs and is coherent", {
   out <- whep::build_n_boundary_country(example = TRUE)
   testthat::expect_named(out, c("country", "diagnostics"))
+  # Ordered by polity_code: AFG-1919-2025 then ARM-1991-2025.
+  testthat::expect_equal(
+    out$country$polity_code,
+    c("AFG-1919-2025", "ARM-1991-2025")
+  )
   testthat::expect_equal(
     out$country$boundary_side,
-    c("Exceedance", "Within_boundary")
+    c("Within_boundary", "Exceedance")
   )
-  testthat::expect_equal(out$country$exceedance_n_t, c(6, 4))
+  testthat::expect_equal(out$country$exceedance_n_t, c(4, 6))
   testthat::expect_equal(out$diagnostics$exceedance_gap_n_t, 0)
 })
 
@@ -938,5 +943,174 @@ testthat::test_that("a duplicate within one water regime is still refused", {
       .nbc_ag_land(1L)
     ),
     class = "whep_nbc_duplicate_surplus"
+  )
+})
+
+testthat::test_that("n_boundary_exceedance and n_boundary_country run natively on polity_code", {
+  rows <- tibble::tribble(
+    ~cell, ~area_code, ~item_cbs_code, ~surplus_n_t, ~n_input_std_t,
+    "A",   1L,         2511L,          10,           15,
+    "B",   1L,         2513L,          6,            10,
+    "B",   2L,         2511L,          4,            8
+  )
+  rates <- tibble::tribble(~cell, ~rate, "A", 40, "B", 50)
+  surplus_area <- .nbc_surplus(rows)
+  critical <- .nbc_critical(rates)
+  ag_area <- .nbc_ag_land(1:2)
+  nourish_area <- tibble::tribble(
+    ~year, ~area_code, ~nourish,
+    2015L, 1L,         "Adequate",
+    2015L, 2L,         "Over"
+  )
+  grid_area <- .nbc_grid(surplus_area, critical)
+  pol_exc_area <- .nbc_grid(surplus_area, critical, resolution = "polity")
+  ctry_area <- whep::build_n_boundary_country(
+    grid_area,
+    surplus_area,
+    ag_area,
+    nourishment = nourish_area
+  )
+
+  # Convert every territorial input to pure polity_code (zero area_code column)
+  code_map <- c("1" = "ARM-1991-2025", "2" = "AFG-1919-2025")
+  to_polity <- function(df) {
+    df |>
+      dplyr::mutate(
+        polity_code = unname(code_map[as.character(.data$area_code)])
+      ) |>
+      dplyr::select(-"area_code")
+  }
+  surplus_pol <- to_polity(surplus_area)
+  ag_pol <- to_polity(ag_area)
+  nourish_pol <- to_polity(nourish_area)
+  testthat::expect_false("area_code" %in% names(surplus_pol))
+
+  grid_pol <- .nbc_grid(surplus_pol, critical)
+  pol_exc_pol <- .nbc_grid(surplus_pol, critical, resolution = "polity")
+  ctry_pol <- whep::build_n_boundary_country(
+    grid_pol,
+    surplus_pol,
+    ag_pol,
+    nourishment = nourish_pol
+  )
+
+  testthat::expect_true("polity_code" %in% names(grid_pol))
+  testthat::expect_false("area_code" %in% names(grid_pol))
+  testthat::expect_true("polity_code" %in% names(pol_exc_pol))
+  testthat::expect_false("area_code" %in% names(pol_exc_pol))
+  testthat::expect_true("polity_code" %in% names(ctry_pol$country))
+  testthat::expect_false("area_code" %in% names(ctry_pol$country))
+
+  # Conservation invariant: zero reconciliation gap to cell exceedance
+  testthat::expect_equal(
+    ctry_pol$diagnostics$exceedance_gap_n_t,
+    0,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    sum(ctry_pol$country$exceedance_n_t),
+    sum(pol_exc_pol$exceedance_n_t),
+    tolerance = 1e-12
+  )
+
+  # Exact numeric parity with area_code-keyed runs
+  num_cols <- c(
+    "exceedance_n_t",
+    "input_std_n_t",
+    "excess_share_of_inputs",
+    "positive_surplus_n_t",
+    "exceeding_surplus_n_t",
+    "beyond_share",
+    "ag_area_ha"
+  )
+  area_cmp <- ctry_area$country |>
+    dplyr::mutate(
+      polity_code = unname(code_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::arrange(.data$year, .data$polity_code)
+  pol_cmp <- dplyr::arrange(ctry_pol$country, .data$year, .data$polity_code)
+  testthat::expect_equal(
+    pol_cmp[num_cols],
+    area_cmp[num_cols],
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    as.character(pol_cmp$sjos_class),
+    as.character(area_cmp$sjos_class)
+  )
+})
+
+testthat::test_that("build_n_boundary_country handles separate regime on polity_code", {
+  surplus_area <- tibble::tribble(
+    ~lon, ~lat, ~area_code, ~item_cbs_code, ~year, ~water_regime,
+    ~area_ha, ~surplus_n_t, ~n_input_std_t,
+    0.25, 0.25, 1L,         2511L,          2015L, "rainfed",
+    50,       0.25,         1.25,
+    0.25, 0.25, 1L,         2511L,          2015L, "irrigated",
+    30,       6.5,          7.5,
+    0.25, 0.25, 2L,         2513L,          2015L, "rainfed",
+    20,       0.25,         1.25
+  )
+  critical <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    value = 50,
+    source_area_ha = 100,
+    image_region = 11L,
+    critical_var = "critical_n_surplus",
+    critical_land_use = "ara",
+    critical_threshold = "mi",
+    critical_year = 2010L
+  )
+  ag_area <- tibble::tibble(
+    area_code = c(1L, 2L),
+    year = 2015L,
+    area_ha = c(80, 20)
+  )
+  code_map <- c("1" = "ARM-1991-2025", "2" = "AFG-1919-2025")
+  surplus_pol <- surplus_area |>
+    dplyr::mutate(
+      polity_code = unname(code_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::select(-"area_code")
+  ag_pol <- ag_area |>
+    dplyr::mutate(
+      polity_code = unname(code_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::select(-"area_code")
+
+  grid_area <- whep::build_n_boundary_exceedance(
+    surplus = surplus_area,
+    critical = critical,
+    land_use = "ara",
+    resolution = "grid",
+    actual_year = 2015L,
+    critical_reference_year = 2010L,
+    regime_comparison = "separate"
+  )
+  grid_pol <- whep::build_n_boundary_exceedance(
+    surplus = surplus_pol,
+    critical = critical,
+    land_use = "ara",
+    resolution = "grid",
+    actual_year = 2015L,
+    critical_reference_year = 2010L,
+    regime_comparison = "separate"
+  )
+  out_area <- whep::build_n_boundary_country(grid_area, surplus_area, ag_area)
+  out_pol <- whep::build_n_boundary_country(grid_pol, surplus_pol, ag_pol)
+
+  testthat::expect_true("polity_code" %in% names(out_pol$country))
+  testthat::expect_false("area_code" %in% names(out_pol$country))
+  testthat::expect_equal(out_pol$diagnostics$exceedance_gap_n_t, 0)
+  cmp_area <- out_area$country |>
+    dplyr::mutate(
+      polity_code = unname(code_map[as.character(.data$area_code)])
+    ) |>
+    dplyr::arrange(.data$year, .data$polity_code)
+  cmp_pol <- dplyr::arrange(out_pol$country, .data$year, .data$polity_code)
+  testthat::expect_equal(
+    cmp_pol[c("exceedance_n_t", "input_std_n_t", "positive_surplus_n_t")],
+    cmp_area[c("exceedance_n_t", "input_std_n_t", "positive_surplus_n_t")]
   )
 })

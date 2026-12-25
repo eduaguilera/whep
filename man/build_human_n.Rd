@@ -39,33 +39,26 @@ See \code{\link[=polity_coverage_gaps]{polity_coverage_gaps()}}, which reports t
 already-built table.}
 
 \item{data}{Optional named list of pre-loaded inputs: \code{total_population}
-(\code{lon}, \code{lat}, \code{area_code}, \code{year}, \code{population}, one row per polycell as
-\code{\link[=build_total_population_grid]{build_total_population_grid()}} returns it; read under
-\code{population_basis = "total"}, falling back to that builder when absent;
-taken per polycell, not re-split by \code{polity_frac}, and every polycell
-must exist in \code{cell_polity}), \code{urban_population} (\code{lon}, \code{lat}, \code{year},
-\code{urban_pop}; read under \code{population_basis = "urban"}, falling back to
-\code{read_hyde_population(variable = "urban")} when absent), \code{cell_polity}
-(\code{lon}, \code{lat}, \code{area_code}, plus optional \code{polity_frac}; a missing
-\code{polity_frac} is treated as 1 for backwards compatibility) and
-\code{cropland_ha} (\code{lon}, \code{lat}, \code{area_code}, \code{year}, \code{cropland_ha},
+(\code{lon}, \code{lat}, \code{polity_code} or legacy \code{area_code}, \code{year}, \code{population},
+one row per polycell as \code{\link[=build_total_population_grid]{build_total_population_grid()}} returns it; read
+under \code{population_basis = "total"}, falling back to that builder when
+absent; taken per polycell, not re-split by \code{polity_frac}, and every
+polycell must exist in \code{cell_polity}), \code{urban_population} (\code{lon}, \code{lat},
+\code{year}, \code{urban_pop}; read under \code{population_basis = "urban"}, falling back
+to \code{read_hyde_population(variable = "urban")} when absent), \code{cell_polity}
+(\code{lon}, \code{lat}, \code{polity_code} or legacy \code{area_code}, plus optional
+\code{polity_frac}; a missing \code{polity_frac} is treated as 1) and \code{cropland_ha}
+(\code{lon}, \code{lat}, \code{polity_code} or legacy \code{area_code}, \code{year}, \code{cropland_ha},
 required: the gridded cropland area used as the simple room proxy,
 \code{cropland_ha * 0.170} t N/ha, the same EU-Nitrates fixed ceiling used by
 \code{\link[=allocate_manure_to_land]{allocate_manure_to_land()}}'s \code{fixed_ceiling_kg_ha} default). Supplying
 only the other basis's population aborts with class
 \code{whep_human_n_population_basis_mismatch} rather than silently reading a
-default. Both frames' \code{area_code} must be the numeric WHEP area code,
-whole-numbered, as \code{\link[=build_cell_polity]{build_cell_polity()}} emits it. Anything else -- an
-ISO3 literal, an area name, a fractional value -- aborts with class
-\code{whep_human_n_area_code_unresolved} (also
-\code{whep_urban_area_code_unresolved}, its former name), naming the frame
-that carries it. It is not bridged: the two frames key the same transport
-partition, so one written in a different vocabulary from the other would
-silently strand a cell's load on a cell with no room instead of placing
-it, and an ISO3 resolves to a \code{polity_area_code} aggregation bucket that
-is not every territory's own code (\code{"SSD"} would become 206, Sudan
-(former)). Map to the code first, via \code{\link[=add_area_code]{add_area_code()}} or
-\link{regions_full}.}
+default. Legacy \code{area_code} inputs are validated as whole numeric WHEP
+area codes at Boundary 1 (non-numeric or fractional values abort with class
+\code{whep_human_n_area_code_unresolved}, also
+\code{whep_urban_area_code_unresolved}) and resolved once via
+\code{.ensure_polity_key()}.}
 
 \item{example}{If \code{TRUE}, return a small fixture instead of reading data.
 Defaults to \code{FALSE}.}
@@ -148,7 +141,8 @@ function's historical behaviour, unlike \code{build_human_n()}'s own
 \code{"total"} default.}
 }
 \value{
-A tibble with \code{lon}, \code{lat}, \code{area_code}, \code{year}, \code{human_n_t},
+A tibble with \code{lon}, \code{lat}, \code{polity_code} (or \code{area_code} for legacy
+callers), \code{year}, \code{human_n_t},
 \code{human_n_relocated_t} (the part of \code{human_n_t} placed on the cell by
 \code{method_residual}), \code{human_n_stranded_t} (the undelivered part no rule
 could place: on a cell with no cropland, which no downstream cropland

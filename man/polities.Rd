@@ -31,16 +31,29 @@ because three are succeeded there (\code{BLZ-1800-2025}, \code{CAN-1948-2025} an
 would count the terminal year twice.
 \item \code{iso3_code}, \code{iso3c}: ISO3 code where one exists. \code{iso3c} is retained as
 a compatibility alias.
-\item \code{wiki_status}: Upstream review state. \code{"retired"} and \code{"superseded"} mark a
-DEAD row, kept so a code already held in older output stays resolvable, but
-never a resolution target: \link{polity_area_crosswalk} excludes them, so resolve
-through it rather than through this table.
+\item \code{wiki_status}: Upstream review state. Rows marked \code{"retired"} or
+\code{"superseded"} upstream are excluded from this shipped table at build time
+so live consumers never accidentally match dead codes; see
+\link{polity_code_renames} for mapping renamed historical codes to current
+codes.
 \item \code{polygon_status}: Polygon status in \code{whep-polities} (\code{"assigned"},
-\code{"proxy"}, \code{"missing"}, or \code{"excluded"}).
+\code{"proxy"}, \code{"estimate"}, \code{"polygon_vintage_drift"}, or \code{"unassigned"}).
 \item \code{polygon_feature_year}, \code{polygon_feature_date}: The vintage of the source
 feature the polygon was taken from. \code{polygon_feature_date} arrived with the
-#835 upstream re-sync and is populated on 3 rows, where upstream recorded a
+#835 upstream re-sync and is populated on rows where upstream recorded a
 day rather than only a year.
+\item \code{polygon_area_km2}, \code{computed_polygon_area_km2}: Deterministic WGS84
+ellipsoidal geodesic area of the shipped geometry in square kilometres
+rounded to 0.01 (\code{whep-polities} schema v3); \code{polygon_area_km2} is
+character as exported from the upstream CSV and \code{computed_polygon_area_km2}
+is its numeric (\code{double}) mirror from the GeoPackage. Both are \code{NA} when
+\code{has_geometry} is \code{FALSE}.
+\item \code{polygon_area_source}: \code{"geodesic_wgs84"} on every row with polygonal
+geometry (\code{has_geometry} is \code{TRUE}), and \code{NA} on rows without geometry
+(\code{whep-polities} schema v3).
+\item \code{stated_area_km2}: Independent published or source-stated territory area in
+square kilometres (character), kept separate from \code{polygon_area_km2}, or
+\code{NA} when none is recorded.
 \item \code{has_geometry}: Logical flag indicating whether the geometry is non-empty.
 \item \code{geom}: Multipolygon geometry.
 }

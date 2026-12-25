@@ -1,20 +1,21 @@
 .ghg_prod_fixture <- function() {
   tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~unit, ~value,
-    2000L, 10L, 961L, "heads", 1000000,
-    2000L, 10L, 976L, "heads", 5000000,
-    2000L, 100L, 960L, "heads", 300000
+    ~year, ~polity_code, ~item_cbs_code, ~unit, ~value,
+    2000L, "AUS-1901-2025", 961L, "heads", 1000000,
+    2000L, "AUS-1901-2025", 976L, "heads", 5000000,
+    2000L, "IND-1949-2025", 960L, "heads", 300000
   )
 }
 
 testthat::test_that("build_livestock_ghg_extension example has expected structure", {
+  testthat::skip_if_not_installed("pointblank")
   result <- whep::build_livestock_ghg_extension(example = TRUE)
 
   pointblank::expect_col_exists(
     result,
     c(
       "year",
-      "area_code",
+      "polity_code",
       "item_cbs_code",
       "impact_u",
       "method_ghg",
@@ -27,6 +28,7 @@ testthat::test_that("build_livestock_ghg_extension example has expected structur
 })
 
 testthat::test_that("Tier 1 keys output by live-animal sector and labels the method", {
+  testthat::skip_if_not_installed("pointblank")
   result <- whep::build_livestock_ghg_extension(
     tier = 1,
     gwp = "ar6",
@@ -35,8 +37,9 @@ testthat::test_that("Tier 1 keys output by live-animal sector and labels the met
 
   pointblank::expect_col_exists(
     result,
-    c("year", "area_code", "item_cbs_code", "impact_u", "method_ghg")
+    c("year", "polity_code", "item_cbs_code", "impact_u", "method_ghg")
   )
+  testthat::expect_false("area_code" %in% names(result))
   testthat::expect_setequal(result$item_cbs_code, c(960L, 961L, 976L))
   testthat::expect_true(all(result$impact_u > 0))
   testthat::expect_true(all(result$method_ghg == "IPCC_2019_Tier1_AR6"))
@@ -55,7 +58,7 @@ testthat::test_that("Tier 1 emissions scale linearly with head counts", {
   joined <- dplyr::inner_join(
     base,
     result,
-    by = c("year", "area_code", "item_cbs_code"),
+    by = c("year", "polity_code", "item_cbs_code"),
     suffix = c("_base", "_double")
   )
   testthat::expect_equal(joined$impact_u_double, joined$impact_u_base * 2)
@@ -74,7 +77,7 @@ testthat::test_that("GWP standard rescales the footprint", {
   joined <- dplyr::inner_join(
     ar6,
     ar5,
-    by = c("year", "area_code", "item_cbs_code"),
+    by = c("year", "polity_code", "item_cbs_code"),
     suffix = c("_ar6", "_ar5")
   )
   ratio <- joined$impact_u_ar5 / joined$impact_u_ar6
@@ -89,9 +92,9 @@ testthat::test_that("GWP standard rescales the footprint", {
 
 testthat::test_that("rows sharing a sector are summed", {
   prod <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~unit, ~value,
-    2000L, 10L, 961L, "heads", 400000,
-    2000L, 10L, 961L, "heads", 600000
+    ~year, ~polity_code, ~item_cbs_code, ~unit, ~value,
+    2000L, "AUS-1901-2025", 961L, "heads", 400000,
+    2000L, "AUS-1901-2025", 961L, "heads", 600000
   )
   combined <- whep::build_livestock_ghg_extension(
     data = list(primary_prod = prod)
@@ -100,7 +103,7 @@ testthat::test_that("rows sharing a sector are summed", {
     data = list(
       primary_prod = dplyr::tibble(
         year = 2000L,
-        area_code = 10L,
+        polity_code = "AUS-1901-2025",
         item_cbs_code = 961L,
         unit = "heads",
         value = 1000000
@@ -113,6 +116,7 @@ testthat::test_that("rows sharing a sector are summed", {
 })
 
 testthat::test_that("Tier 2 drops rows it cannot resolve instead of emitting NA", {
+  testthat::skip_if_not_installed("pointblank")
   result <- suppressWarnings(
     whep::build_livestock_ghg_extension(
       tier = 2,
@@ -123,7 +127,7 @@ testthat::test_that("Tier 2 drops rows it cannot resolve instead of emitting NA"
 
   pointblank::expect_col_exists(
     result,
-    c("year", "area_code", "item_cbs_code", "impact_u", "method_ghg")
+    c("year", "polity_code", "item_cbs_code", "impact_u", "method_ghg")
   )
   testthat::expect_false(any(is.na(result$impact_u)))
 })
@@ -147,11 +151,11 @@ testthat::test_that(".warn_dropped_ghg distinguishes a systematic species gap fr
   # say explicitly this is a systematic coefficient gap, separate from the
   # existing generic message for genuine per-row missing-data cases.
   emissions <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~species_gen, ~enteric_ch4_tier2, ~manure_ch4_tier2, ~manure_n2o_total,
-    2000, 1, 1, "Cattle", 10, 5, 2,
-    2000, 1, 2, "Cattle", NA_real_, NA_real_, NA_real_,
-    2000, 1, 3, "Swine", NA_real_, NA_real_, NA_real_,
-    2000, 1, 4, "Poultry", NA_real_, NA_real_, NA_real_
+    ~year, ~polity_code, ~item_cbs_code, ~species_gen, ~enteric_ch4_tier2, ~manure_ch4_tier2, ~manure_n2o_total,
+    2000, "ARM-1991-2025", 1, "Cattle", 10, 5, 2,
+    2000, "ARM-1991-2025", 2, "Cattle", NA_real_, NA_real_, NA_real_,
+    2000, "ARM-1991-2025", 3, "Swine", NA_real_, NA_real_, NA_real_,
+    2000, "ARM-1991-2025", 4, "Poultry", NA_real_, NA_real_, NA_real_
   )
 
   warnings_caught <- character()
@@ -184,7 +188,7 @@ testthat::test_that(".warn_dropped_ghg distinguishes a systematic species gap fr
 .uncovered_prod_fixture <- function() {
   tibble::tibble(
     year = 2000L,
-    area_code = 10L,
+    polity_code = "AUS-1901-2025",
     item_cbs_code = c(1049L, 1051L, 1052L, 1053L, 1096L, 1107L, 1110L, 1126L),
     unit = "heads",
     value = 100000
@@ -228,7 +232,7 @@ testthat::test_that("species with no Tier 2 method take Tier 1, and say so", {
   joined <- dplyr::inner_join(
     tier1,
     tier2,
-    by = c("year", "area_code", "item_cbs_code"),
+    by = c("year", "polity_code", "item_cbs_code"),
     suffix = c("_t1", "_t2")
   )
   testthat::expect_equal(nrow(joined), nrow(tier1))
@@ -240,8 +244,8 @@ testthat::test_that("leave_na drops the uncovered species, warning twice", {
   # The pre-whep#1028 behaviour, kept selectable: the calculator warns that
   # it has no method, and the extension warns that it dropped the rows.
   prod <- tibble::tribble(
-    ~year, ~area_code, ~item_cbs_code, ~unit, ~value,
-    2000L, 10L, 1049L, "heads", 100000
+    ~year, ~polity_code, ~item_cbs_code, ~unit, ~value,
+    2000L, "AUS-1901-2025", 1049L, "heads", 100000
   )
 
   testthat::expect_warning(
@@ -386,10 +390,10 @@ testthat::test_that("the #1029 numbers survive under mcf_source as_shipped", {
   # `indirect_n2o_fractions`, onto the Table 10.22 per-MMS fractions, so it is
   # pinned back to `"single"`. The shipped defaults are locked beside them.
   expected_tier1 <- tibble::tribble(
-    ~area_code, ~item_cbs_code, ~impact_u,
-    10L, 961L, 1845198000,
-    10L, 976L, 1472445000,
-    100L, 960L, 916724250
+    ~polity_code, ~item_cbs_code, ~impact_u,
+    "AUS-1901-2025", 961L, 1845198000,
+    "AUS-1901-2025", 976L, 1472445000,
+    "IND-1949-2025", 960L, 916724250
   )
   # Sheep (976) is 2.53% above the figure #1029 locked, and only sheep. The
   # pre-passthrough code reached `.join_ym()` with a `diet_quality` column that
@@ -412,10 +416,10 @@ testthat::test_that("the #1029 numbers survive under mcf_source as_shipped", {
   # Animals count) rather than one sixth each of six dairy cohorts, so dairy
   # cattle 960 rises 16.148 percent; 961 and 976 do not move.
   expected_tier2 <- tibble::tribble(
-    ~area_code, ~item_cbs_code, ~impact_u,
-    10L, 961L, 1948581965.0761726,
-    10L, 976L, 1179516553.1179745,
-    100L, 960L, 538856333.32265997
+    ~polity_code, ~item_cbs_code, ~impact_u,
+    "AUS-1901-2025", 961L, 1948581965.0761726,
+    "AUS-1901-2025", 976L, 1179516553.1179745,
+    "IND-1949-2025", 960L, 538856333.32265997
   )
   # The shipped Tier 1 default, re-measured on this same fixture. Tier 1 reads
   # no MCF table, so `mms_shares`, `indirect_n2o_source`,
@@ -440,16 +444,16 @@ testthat::test_that("the #1029 numbers survive under mcf_source as_shipped", {
   # moves the three sector totals by +3.97, -6.60 and +2.83 percent from
   # 1875040608, 1439877600 and 960042780.
   gleam_tier1 <- tibble::tribble(
-    ~area_code, ~item_cbs_code, ~impact_u,
-    10L, 961L, 1949575859.7967,
-    10L, 976L, 1344879239.4,
-    100L, 960L, 987222109.9635
+    ~polity_code, ~item_cbs_code, ~impact_u,
+    "AUS-1901-2025", 961L, 1949575859.7967,
+    "AUS-1901-2025", 976L, 1344879239.4,
+    "IND-1949-2025", 960L, 987222109.9635
   )
   shipped_tier1 <- tibble::tribble(
-    ~area_code, ~item_cbs_code, ~impact_u,
-    10L, 961L, 1895198808,
-    10L, 976L, 1485057600,
-    100L, 960L, 906833655
+    ~polity_code, ~item_cbs_code, ~impact_u,
+    "AUS-1901-2025", 961L, 1895198808,
+    "AUS-1901-2025", 976L, 1485057600,
+    "IND-1949-2025", 960L, 906833655
   )
   as_shipped <- list(
     enteric_ef_source = "as_shipped",
@@ -490,35 +494,35 @@ testthat::test_that("the #1029 numbers survive under mcf_source as_shipped", {
 
   testthat::expect_equal(
     dplyr::arrange(
-      dplyr::select(tier1, area_code, item_cbs_code, impact_u),
-      area_code,
+      dplyr::select(tier1, polity_code, item_cbs_code, impact_u),
+      polity_code,
       item_cbs_code
     ),
-    dplyr::arrange(expected_tier1, area_code, item_cbs_code)
+    dplyr::arrange(expected_tier1, polity_code, item_cbs_code)
   )
   testthat::expect_equal(
     dplyr::arrange(
-      dplyr::select(tier2, area_code, item_cbs_code, impact_u),
-      area_code,
+      dplyr::select(tier2, polity_code, item_cbs_code, impact_u),
+      polity_code,
       item_cbs_code
     ),
-    dplyr::arrange(expected_tier2, area_code, item_cbs_code)
+    dplyr::arrange(expected_tier2, polity_code, item_cbs_code)
   )
   testthat::expect_equal(
     dplyr::arrange(
-      dplyr::select(tier1_default, area_code, item_cbs_code, impact_u),
-      area_code,
+      dplyr::select(tier1_default, polity_code, item_cbs_code, impact_u),
+      polity_code,
       item_cbs_code
     ),
-    dplyr::arrange(gleam_tier1, area_code, item_cbs_code)
+    dplyr::arrange(gleam_tier1, polity_code, item_cbs_code)
   )
   testthat::expect_equal(
     dplyr::arrange(
-      dplyr::select(tier1_shipped, area_code, item_cbs_code, impact_u),
-      area_code,
+      dplyr::select(tier1_shipped, polity_code, item_cbs_code, impact_u),
+      polity_code,
       item_cbs_code
     ),
-    dplyr::arrange(shipped_tier1, area_code, item_cbs_code)
+    dplyr::arrange(shipped_tier1, polity_code, item_cbs_code)
   )
   # The defaults the manure engine actually took, recorded per sector.
   testthat::expect_true(all(
@@ -577,10 +581,10 @@ testthat::test_that("the shipped Tier 2 default is 2019 MCFs on GLEAM 2.0", {
   # Since whep#1127 the dairy herd is its milking cows, so cattle 960 rises
   # 16.148 percent against `method_cohorts = "uniform"`.
   expected <- tibble::tribble(
-    ~area_code, ~item_cbs_code, ~impact_u,
-    10L, 961L, 1918532601.2425814,
-    10L, 976L, 1117107224.3320262,
-    100L, 960L, 525366879.67101061
+    ~polity_code, ~item_cbs_code, ~impact_u,
+    "AUS-1901-2025", 961L, 1918532601.2425814,
+    "AUS-1901-2025", 976L, 1117107224.3320262,
+    "IND-1949-2025", 960L, 525366879.67101061
   )
   tier2 <- suppressWarnings(
     whep::build_livestock_ghg_extension(
@@ -592,11 +596,11 @@ testthat::test_that("the shipped Tier 2 default is 2019 MCFs on GLEAM 2.0", {
 
   testthat::expect_equal(
     dplyr::arrange(
-      dplyr::select(tier2, area_code, item_cbs_code, impact_u),
-      area_code,
+      dplyr::select(tier2, polity_code, item_cbs_code, impact_u),
+      polity_code,
       item_cbs_code
     ),
-    dplyr::arrange(expected, area_code, item_cbs_code)
+    dplyr::arrange(expected, polity_code, item_cbs_code)
   )
   testthat::expect_true(all(
     tier2$method_manure_ch4 ==
@@ -633,7 +637,7 @@ testthat::test_that("assumed_climate_zone reaches the manure kernel", {
         data = list(primary_prod = .ghg_prod_fixture())
       )
     ) |>
-      dplyr::arrange(area_code, item_cbs_code)
+      dplyr::arrange(polity_code, item_cbs_code)
   }
   cool <- run_zone("Cool")
   temperate <- run_zone("Temperate")
@@ -659,7 +663,7 @@ testthat::test_that("assumed_climate_zone reaches the manure kernel", {
         data = list(primary_prod = .ghg_prod_fixture())
       )
     ) |>
-      dplyr::arrange(area_code, item_cbs_code)
+      dplyr::arrange(polity_code, item_cbs_code)
   }
   placeholder_zone <- function(zone) {
     zone_run(zone, mms_shares = "placeholder")
@@ -699,7 +703,7 @@ testthat::test_that("assumed_climate_zone reaches the manure kernel", {
       data = list(primary_prod = .ghg_prod_fixture())
     )
   ) |>
-    dplyr::arrange(area_code, item_cbs_code)
+    dplyr::arrange(polity_code, item_cbs_code)
   testthat::expect_equal(temperate, default)
 })
 
@@ -770,4 +774,90 @@ testthat::test_that("a data.table primary_prod builds the same extension", {
   testthat::expect_true(tibble::is_tibble(tier2_dt))
   testthat::expect_equal(tier2_dt, tier2_tbl)
   testthat::expect_gt(nrow(tier2_dt), 0L)
+})
+
+testthat::test_that("build_livestock_ghg_extension normalises Boundary-1 area_code input to polity_code", {
+  # Area 10 = AUS-1901-2025, Area 100 = IND-1949-2025. Boundary-1 area_code
+  # input resolves to native polity_code with identical emissions and no
+  # area_code column on output.
+  area_map <- c("AUS-1901-2025" = 10L, "IND-1949-2025" = 100L)
+  pol_prod <- .ghg_prod_fixture()
+  area_prod <- pol_prod |>
+    dplyr::mutate(area_code = unname(area_map[.data$polity_code])) |>
+    dplyr::select(-"polity_code")
+
+  ext_area <- whep::build_livestock_ghg_extension(
+    tier = 1,
+    data = list(primary_prod = area_prod)
+  ) |>
+    dplyr::arrange(.data$polity_code, .data$item_cbs_code)
+
+  ext_pol <- whep::build_livestock_ghg_extension(
+    tier = 1,
+    data = list(primary_prod = pol_prod)
+  ) |>
+    dplyr::arrange(.data$polity_code, .data$item_cbs_code)
+
+  testthat::expect_false("area_code" %in% names(ext_pol))
+  testthat::expect_false("area_code" %in% names(ext_area))
+  testthat::expect_true("polity_code" %in% names(ext_pol))
+  testthat::expect_equal(ext_pol$polity_code, ext_area$polity_code)
+  testthat::expect_equal(ext_pol$item_cbs_code, ext_area$item_cbs_code)
+  testthat::expect_equal(ext_pol$impact_u, ext_area$impact_u, tolerance = 1e-6)
+})
+
+testthat::test_that("build_livestock_ghg_extension Tier 2 pure polity_code matches Boundary-1 inputs with yields", {
+  # Multi-polity heads + milk & meat t_head yields, zero area_code column.
+  pol_prod <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit,    ~value,  ~live_anim_code, ~item_prod_code,
+    2000L, "AUS-1901-2025", 961L,           "heads",  1000000, NA_character_,   "961",
+    2000L, "AUS-1901-2025", 961L,           "t_head", 0.25,    "961",           "867",
+    2000L, "IND-1949-2025", 960L,           "heads",  300000,  NA_character_,   "960",
+    2000L, "IND-1949-2025", 960L,           "t_head", 1.8,     "960",           "882",
+    2000L, "IND-1949-2025", 961L,           "heads",  500000,  NA_character_,   "961",
+    2000L, "IND-1949-2025", 961L,           "t_head", 0.14,    "961",           "867"
+  )
+  area_map <- c("AUS-1901-2025" = 10L, "IND-1949-2025" = 100L)
+  area_prod <- pol_prod |>
+    dplyr::mutate(area_code = unname(area_map[.data$polity_code])) |>
+    dplyr::select(-"polity_code")
+
+  t2_area <- suppressWarnings(
+    whep::build_livestock_ghg_extension(
+      tier = 2,
+      method_diet = "uniform_medium",
+      data = list(primary_prod = area_prod)
+    )
+  ) |>
+    dplyr::arrange(.data$polity_code, .data$item_cbs_code)
+
+  t2_pol <- suppressWarnings(
+    whep::build_livestock_ghg_extension(
+      tier = 2,
+      method_diet = "uniform_medium",
+      data = list(primary_prod = pol_prod)
+    )
+  ) |>
+    dplyr::arrange(.data$polity_code, .data$item_cbs_code)
+
+  testthat::expect_false("area_code" %in% names(t2_pol))
+  testthat::expect_false("area_code" %in% names(t2_area))
+  testthat::expect_equal(t2_pol$polity_code, t2_area$polity_code)
+  testthat::expect_equal(t2_pol$item_cbs_code, t2_area$item_cbs_code)
+  testthat::expect_equal(t2_pol$impact_u, t2_area$impact_u, tolerance = 1e-6)
+
+  # Boundary-1 reporting_polity_code-only input resolves cleanly.
+  rep_prod <- dplyr::rename(pol_prod, reporting_polity_code = "polity_code")
+  t1_rep <- whep::build_livestock_ghg_extension(
+    tier = 1,
+    data = list(primary_prod = rep_prod)
+  ) |>
+    dplyr::arrange(.data$polity_code, .data$item_cbs_code)
+  t1_pol <- whep::build_livestock_ghg_extension(
+    tier = 1,
+    data = list(primary_prod = pol_prod)
+  ) |>
+    dplyr::arrange(.data$polity_code, .data$item_cbs_code)
+  testthat::expect_false("area_code" %in% names(t1_rep))
+  testthat::expect_equal(t1_rep$impact_u, t1_pol$impact_u, tolerance = 1e-12)
 })

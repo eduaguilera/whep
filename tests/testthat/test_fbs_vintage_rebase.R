@@ -5,17 +5,29 @@
 # the same flow at 3x (FAOSTAT's import-side standardisation of kernels), and
 # the excess goes on into the importer's food, so the new vintage's world
 # imports are 3x its world exports while each row still balances.
+.nut_exporter <- "ARM-1991-2025"
+.nut_importer <- "ESP-1800-2025"
+
 .nut_fbs_rows <- function() {
   flow <- function(year) 100 + (year - 2005) * 10
-  old <- tidyr::expand_grid(year = 2005:2013, area_code = c(1L, 2L)) |>
+  pols <- c(.nut_exporter, .nut_importer)
+  old <- tidyr::expand_grid(year = 2005:2013, polity_code = pols) |>
     dplyr::mutate(source = "FAOSTAT_FBS_Old", inflate = 1)
-  new <- tidyr::expand_grid(year = 2010:2016, area_code = c(1L, 2L)) |>
+  new <- tidyr::expand_grid(year = 2010:2016, polity_code = pols) |>
     dplyr::mutate(source = "FAOSTAT_FBS_New", inflate = 3)
   dplyr::bind_rows(old, new) |>
     dplyr::mutate(
-      production = dplyr::if_else(area_code == 1L, flow(year) + 50, 0),
-      export = dplyr::if_else(area_code == 1L, flow(year), 0),
-      import = dplyr::if_else(area_code == 2L, flow(year) * inflate, 0),
+      production = dplyr::if_else(
+        polity_code == .nut_exporter,
+        flow(year) + 50,
+        0
+      ),
+      export = dplyr::if_else(polity_code == .nut_exporter, flow(year), 0),
+      import = dplyr::if_else(
+        polity_code == .nut_importer,
+        flow(year) * inflate,
+        0
+      ),
       food = production + import - export,
       domestic_supply = food
     ) |>
@@ -25,7 +37,11 @@
       names_to = "element"
     ) |>
     dplyr::mutate(
-      area = dplyr::if_else(area_code == 1L, "Exporter", "Importer"),
+      area = dplyr::if_else(
+        polity_code == .nut_exporter,
+        "Exporter",
+        "Importer"
+      ),
       item_cbs = "Nuts and products",
       item_cbs_code = 2551,
       unit = "tonnes"
@@ -55,9 +71,9 @@
 .nut_wide <- function(selected, yr) {
   selected |>
     dplyr::filter(year == yr) |>
-    dplyr::select(area_code, element, value) |>
+    dplyr::select(polity_code, element, value) |>
     tidyr::pivot_wider(names_from = element, values_from = value) |>
-    dplyr::arrange(area_code)
+    dplyr::arrange(polity_code)
 }
 
 test_that("rebased nut trade closes the world the new vintage does not", {
@@ -75,7 +91,7 @@ test_that("rebased nut trade closes the world the new vintage does not", {
 test_that("rebasing keeps every row's supply-use identity", {
   after <- .nut_select() |>
     dplyr::filter(year >= 2010L) |>
-    dplyr::select(year, area_code, element, value) |>
+    dplyr::select(year, polity_code, element, value) |>
     tidyr::pivot_wider(names_from = element, values_from = value) |>
     dplyr::mutate(gap = production + import - export - domestic_supply)
   expect_equal(after$gap, rep(0, nrow(after)))
@@ -92,18 +108,18 @@ test_that("rebased rows are labelled and keep FBS_New's flag", {
     dplyr::filter(source == "FAOSTAT_FBS_New_rebased")
 
   expect_setequal(unique(moved$element), c("import", "food", "domestic_supply"))
-  expect_true(all(moved$area_code == 2L))
+  expect_true(all(moved$polity_code == .nut_importer))
   expect_true(all(moved$fao_flag == "I"))
   # The importer's scaled old-vintage years are rebased too, and keep
   # FBS_Old's flag.
   old_moved <- selected |>
     dplyr::filter(source == "FAOSTAT_FBS_Old_rebased")
   expect_setequal(unique(old_moved$year), 2005:2009)
-  expect_true(all(old_moved$area_code == 2L))
+  expect_true(all(old_moved$polity_code == .nut_importer))
   expect_true(all(old_moved$fao_flag == "S"))
   # The exporter's trade did not move, so it keeps the plain label.
   exporter <- selected |>
-    dplyr::filter(area_code == 1L, year >= 2010L)
+    dplyr::filter(polity_code == .nut_exporter, year >= 2010L)
   expect_true(all(exporter$source == "FAOSTAT_FBS_New"))
 })
 
@@ -111,7 +127,11 @@ test_that("the old vintage follows the rebased level, not the published one", {
   rows <- .nut_fbs_rows()
   importer_2005 <- function(selected) {
     selected |>
-      dplyr::filter(area_code == 2L, year == 2005L, element == "import") |>
+      dplyr::filter(
+        polity_code == .nut_importer,
+        year == 2005L,
+        element == "import"
+      ) |>
       dplyr::pull(value)
   }
   # Before: FBS_Old was scaled up to the inflated new vintage.
@@ -144,9 +164,11 @@ test_that("as_published leaves the new vintage as FAOSTAT published it", {
 
 test_that(".fbs_rebase_factors takes old over new, clamped to [lower, 1]", {
   factors <- .nut_factors()
-  importer <- factors[factors$area_code == 2L & factors$element == "import", ]
+  importer <- factors[
+    factors$polity_code == .nut_importer & factors$element == "import",
+  ]
   expect_equal(importer$rebase_old_new, 1 / 3)
-  expect_equal(factors$rebase_old_new[factors$area_code == 1L], 1)
+  expect_equal(factors$rebase_old_new[factors$polity_code == .nut_exporter], 1)
 
   # The defect only inflates: an old vintage above the new one is not
   # carried into a correction that adds mass.
@@ -163,7 +185,7 @@ test_that(".fbs_rebase_factors takes old over new, clamped to [lower, 1]", {
     )
   bounds <- whep:::.fbs_scale_ratio_bounds()
   wild_import <- .nut_factors(wild) |>
-    dplyr::filter(area_code == 2L, element == "import")
+    dplyr::filter(polity_code == .nut_importer, element == "import")
   expect_equal(wild_import$rebase_old_new, bounds$lower)
 })
 
@@ -174,7 +196,9 @@ test_that("a correction larger than the row's food leaves it as published", {
   rows <- .nut_fbs_rows() |>
     dplyr::mutate(
       value = dplyr::case_when(
-        source != "FAOSTAT_FBS_New" | area_code != 2L | year != 2016L ~ value,
+        source != "FAOSTAT_FBS_New" |
+          polity_code != .nut_importer |
+          year != 2016L ~ value,
         element %in% c("food", "domestic_supply") ~ 10,
         element == "export" ~ 620,
         .default = value
@@ -258,7 +282,7 @@ test_that("an absent old vintage is reported, not passed off as rebased", {
   # must.
   recent <- rows |> dplyr::filter(year >= 2010L)
   selected <- .nut_select(recent, factors) |>
-    dplyr::select(year, area_code, element, value) |>
+    dplyr::select(year, polity_code, element, value) |>
     tidyr::pivot_wider(names_from = element, values_from = value)
   expect_supplied_guard(
     identity = all(
@@ -279,7 +303,10 @@ test_that("an absent old vintage is reported, not passed off as rebased", {
 
 test_that("build_commodity_balances validates fbs_trade_basis", {
   expect_error(
-    whep::build_commodity_balances(fbs_trade_basis = "bogus", example = TRUE),
+    whep::build_commodity_balances(
+      options = whep::cbs_options(fbs_trade_basis = "bogus"),
+      example = TRUE
+    ),
     class = "rlang_error"
   )
 })
@@ -295,7 +322,11 @@ test_that("build_commodity_balances validates fbs_trade_basis", {
   .nut_fbs_rows() |>
     tidyr::pivot_wider(names_from = element, values_from = value) |>
     dplyr::mutate(
-      feed = dplyr::if_else(area_code == 2L, 0.4 * domestic_supply, 0),
+      feed = dplyr::if_else(
+        polity_code == .nut_importer,
+        0.4 * domestic_supply,
+        0
+      ),
       food = domestic_supply - feed
     ) |>
     tidyr::pivot_longer(
@@ -343,7 +374,9 @@ test_that("a milk cut beyond food but within food and feed is applied", {
   rows <- .milk_fbs_rows() |>
     dplyr::mutate(
       value = dplyr::case_when(
-        source != "FAOSTAT_FBS_New" | area_code != 2L | year != 2016L ~ value,
+        source != "FAOSTAT_FBS_New" |
+          polity_code != .nut_importer |
+          year != 2016L ~ value,
         element == "food" ~ 63,
         element == "feed" ~ 567,
         .default = value
@@ -362,7 +395,9 @@ test_that("a milk cut beyond food and feed leaves the row as published", {
   rows <- .milk_fbs_rows() |>
     dplyr::mutate(
       value = dplyr::case_when(
-        source != "FAOSTAT_FBS_New" | area_code != 2L | year != 2016L ~ value,
+        source != "FAOSTAT_FBS_New" |
+          polity_code != .nut_importer |
+          year != 2016L ~ value,
         element %in% c("food", "feed") ~ 5,
         element == "domestic_supply" ~ 10,
         element == "export" ~ 620,
@@ -383,7 +418,7 @@ test_that("milk feed on the old vintage's level is not cut", {
   rows <- .milk_fbs_rows() |>
     tidyr::pivot_wider(names_from = element, values_from = value) |>
     dplyr::mutate(
-      feed = dplyr::if_else(area_code == 2L, 60, 0),
+      feed = dplyr::if_else(polity_code == .nut_importer, 60, 0),
       food = domestic_supply - feed
     ) |>
     tidyr::pivot_longer(
@@ -475,9 +510,9 @@ test_that("every rebased item names at least one absorbing destiny", {
 .supply_gap <- function(selected, years) {
   selected |>
     dplyr::filter(year %in% years) |>
-    dplyr::select(year, area_code, element, value) |>
+    dplyr::select(year, polity_code, element, value) |>
     tidyr::pivot_wider(names_from = element, values_from = value) |>
-    dplyr::arrange(year, area_code) |>
+    dplyr::arrange(year, polity_code) |>
     dplyr::mutate(gap = production + import - export - domestic_supply) |>
     dplyr::pull(gap)
 }
@@ -495,13 +530,15 @@ test_that("the rebase leaves every pre-2010 row's supply gap as published", {
     tidyr::pivot_wider(names_from = element, values_from = value) |>
     dplyr::mutate(
       export = dplyr::case_when(
-        area_code == 1L ~ export,
+        polity_code == .nut_exporter ~ export,
         source == "FAOSTAT_FBS_New" ~ 0.6 * import,
         .default = 0.3 * import
       ),
       food = production + import - export,
       food = dplyr::if_else(
-        source == "FAOSTAT_FBS_New" & area_code == 2L & year %in% 2010:2011,
+        source == "FAOSTAT_FBS_New" &
+          polity_code == .nut_importer &
+          year %in% 2010:2011,
         0.05 * food,
         food
       ),
@@ -530,13 +567,15 @@ test_that("a correction equal to the row's food leaves it as published", {
   # refills from net trade, moving the row's stock change (Hungary's olives,
   # 2009: 1.5 kt). A rebase never empties food.
   ratio <- .nut_factors() |>
-    dplyr::filter(area_code == 2L, element == "import") |>
+    dplyr::filter(polity_code == .nut_importer, element == "import") |>
     dplyr::pull(rebase_old_new)
   cut <- 630 * (1 - ratio)
   rows <- .nut_fbs_rows() |>
     dplyr::mutate(
       value = dplyr::case_when(
-        source != "FAOSTAT_FBS_New" | area_code != 2L | year != 2016L ~ value,
+        source != "FAOSTAT_FBS_New" |
+          polity_code != .nut_importer |
+          year != 2016L ~ value,
         element %in% c("food", "domestic_supply") ~ cut,
         element == "export" ~ 630 - cut,
         .default = value
@@ -547,4 +586,85 @@ test_that("a correction equal to the row's food leaves it as published", {
   expect_equal(after$import, published$import)
   expect_equal(after$food, published$food)
   expect_gt(after$food[2], 0)
+})
+
+test_that("FBS vintage rebase runs purely on polity_code and resolves Boundary-1 inputs", {
+  area_map <- c("ARM-1991-2025" = 1L, "ESP-1800-2025" = 203L)
+  to_area_only <- function(df) {
+    df |>
+      dplyr::mutate(
+        area_code = unname(area_map[.data$polity_code])
+      ) |>
+      dplyr::select(-"polity_code")
+  }
+
+  for (cfg in list(
+    list(rows = .nut_fbs_rows(), basis = "rebased"),
+    list(rows = .milk_fbs_rows(), basis = "rebased_with_milk")
+  )) {
+    rows_pol <- cfg$rows
+    rows_area <- to_area_only(rows_pol)
+
+    f_pol <- .factors_for(rows_pol, cfg$basis)
+    f_from_area <- whep:::.fbs_rebase_factors(
+      .nut_vintage(rows_area, "FAOSTAT_FBS_New"),
+      .nut_vintage(rows_area, "FAOSTAT_FBS_Old"),
+      cfg$basis
+    )
+
+    expect_false("area_code" %in% names(f_pol))
+    expect_true("polity_code" %in% names(f_pol))
+    expect_equal(
+      dplyr::arrange(
+        tibble::as_tibble(f_from_area),
+        .data$polity_code,
+        .data$item_cbs_code,
+        .data$element
+      ),
+      dplyr::arrange(
+        tibble::as_tibble(f_pol),
+        .data$polity_code,
+        .data$item_cbs_code,
+        .data$element
+      )
+    )
+
+    # Pure polity_code wide frame (zero area_code) rebased directly without mutating input.
+    wide_pol <- data.table::as.data.table(whep:::.select_best_source(rows_pol))
+    wide_orig <- data.table::copy(wide_pol)
+    rebased_pol <- whep:::.rebase_selected_fbs(wide_pol, f_pol)
+    expect_identical(wide_pol, wide_orig)
+    expect_false("area_code" %in% names(rebased_pol))
+
+    # Boundary-1 compatibility: legacy area_code wide + native polity_code factors.
+    selected_area <- whep:::.select_best_source(rows_area)
+    rebased_mixed <- whep:::.rebase_selected_fbs(
+      data.table::as.data.table(selected_area),
+      f_pol
+    )
+    expect_false("polity_code" %in% names(rebased_mixed))
+    cmp_mixed <- tibble::as_tibble(rebased_mixed) |>
+      dplyr::mutate(
+        polity_code = dplyr::if_else(
+          .data$area_code == 1L,
+          .nut_exporter,
+          .nut_importer
+        )
+      ) |>
+      dplyr::arrange(.data$year, .data$polity_code, .data$element)
+    cmp_pol <- tibble::as_tibble(rebased_pol) |>
+      dplyr::arrange(.data$year, .data$polity_code, .data$element)
+    expect_equal(cmp_mixed$value, cmp_pol$value)
+    expect_equal(cmp_mixed$source, cmp_pol$source)
+  }
+
+  # Empty polity_code factors stay area_code-free.
+  empty_pol <- whep:::.fbs_rebase_factors(
+    .nut_vintage(.nut_fbs_rows(), "FAOSTAT_FBS_New"),
+    .nut_vintage(.nut_fbs_rows(), "FAOSTAT_FBS_Old"),
+    "as_published"
+  )
+  expect_false("area_code" %in% names(empty_pol))
+  expect_true("polity_code" %in% names(empty_pol))
+  expect_equal(nrow(empty_pol), 0L)
 })

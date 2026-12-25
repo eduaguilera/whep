@@ -106,12 +106,9 @@ test_that(".aggregate_to_polities works without fao_flag", {
   )
 }
 
-test_that(".aggregate_to_polities folds a bucket flag: agreeing members", {
-  # Two areas fold into one bucket (999) and agree on the flag: whep#581 --
-  # the bucket honestly keeps it, not merely "one member's" flag by luck of
-  # row order.
+test_that(".aggregate_to_polities combines agreeing flags within an area", {
   dt <- data.table::data.table(
-    area_code = c(991L, 992L),
+    area_code = c(991L, 991L),
     year = c(2000L, 2000L),
     element = c("production", "production"),
     unit = c("tonnes", "tonnes"),
@@ -131,14 +128,9 @@ test_that(".aggregate_to_polities folds a bucket flag: agreeing members", {
   expect_equal(result$fao_flag, "A")
 })
 
-test_that(".aggregate_to_polities folds a bucket flag: disagreeing members", {
-  # Same fold, but the members disagree on provenance ("A" official vs
-  # "E" estimated). Before whep#581 this silently kept whichever member's
-  # flag sorted first into the group -- an accident of row order, not a
-  # property of the sum. The bucket must not claim either parent's
-  # provenance, so the flag comes out as NA.
+test_that(".aggregate_to_polities clears disagreeing flags within an area", {
   dt <- data.table::data.table(
-    area_code = c(991L, 992L),
+    area_code = c(991L, 991L),
     year = c(2000L, 2000L),
     element = c("production", "production"),
     unit = c("tonnes", "tonnes"),
@@ -165,23 +157,7 @@ test_that(".fold_fao_flag: agree, disagree, all-NA and mixed-NA cases", {
   expect_equal(whep:::.fold_fao_flag(c("A", NA_character_)), "A")
 })
 
-test_that("a bucket comes out of the aggregator under exactly one area label", {
-  # THE INVARIANT THAT VALUE-NEUTRALITY CHECKS CANNOT SEE (whep#563).
-  #
-  # `.aggregate_to_polities()` renames `polity_area_code`/`polity_name` onto
-  # `area_code`/`area`. A change that gives two members of one bucket different
-  # polities splits the bucket's rows WITHOUT moving a value: mass conserves,
-  # membership is unchanged, `polity_area_code` is untouched, and every check
-  # anyone thought to run passes. What breaks is downstream -- `area` is a join
-  # key, four inner joins use `c("area", "area_code")`, and duplicate
-  # `(area_code, year, item)` keys are what fed the `dcast()` fallback in #425.
-  #
-  # KEYED ON BUCKET 206, not 999. The first version of this guard used areas 212
-  # and 999, and both reviewers of #563 pointed out that it could not fail:
-  # bucket 999's members all resolved to `Rest of World`, so the one bucket that
-  # WAS splitting -- 206, folding Sudan and South Sudan -- went unnoticed while
-  # it corrupted the published production series. 999 is now un-folded outright
-  # (#459), so 206 is both the honest case and the only remaining one.
+test_that("each unfolded area comes out of the aggregator under one area label", {
   raw <- tibble::tribble(
     ~year, ~area_code, ~item_cbs_code, ~element,     ~unit,    ~value,
     2015L, 276L,       2511,           "production", "tonnes", 100,
@@ -189,39 +165,22 @@ test_that("a bucket comes out of the aggregator under exactly one area label", {
     2015L, 40L,        2511,           "production", "tonnes", 7
   )
 
-  out <- suppressWarnings(
-    whep:::.aggregate_to_polities(
-      data.table::as.data.table(raw),
-      item_cbs_code
-    )
+  out <- whep:::.aggregate_to_polities(
+    data.table::as.data.table(raw),
+    item_cbs_code
   )
 
-  # One label per bucket. This is the assertion the reverted #480 failed.
   labels_per_code <- tapply(out$area, out$area_code, function(x) {
     length(unique(x))
   })
   expect_true(all(labels_per_code == 1L))
-
-  # And the fold therefore SUMS rather than merely conserving.
-  expect_equal(nrow(out[out$area_code == 206L, ]), 1L)
-  expect_equal(sum(out$value[out$area_code == 206L]), 125)
-
-  # Mass conservation is asserted too, but note it holds either way -- which is
-  # precisely why it is not sufficient on its own.
+  expect_setequal(out$area_code, c(40L, 276L, 277L))
+  expect_equal(out$value[out$area_code == 276L], 100)
+  expect_equal(out$value[out$area_code == 277L], 25)
   expect_equal(sum(out$value), sum(raw$value))
 })
 
-test_that("the live Sudan bucket sums instead of splitting in two", {
-  # The same defect, already live on the shipped crosswalk rather than
-  # hypothetical: bucket 206 folds FAOSTAT areas 206 "Sudan (former)", 276
-  # Sudan and 277 South Sudan, and the three resolve to three different
-  # polities. Measured on `main` before this change, over the real pins, four
-  # sources came out split on bucket 206 -- faostat-fbs-new (4 area-years,
-  # 2,056 duplicate keys), faostat-production (13, 2,000),
-  # faostat-trade-totals (13, 3,739) and faostat-emissions-livestock (12, 144).
-  # Every one of those duplicate keys is a `(area_code, year, item, element)`
-  # the cast in `.select_best_source()` has to disambiguate, which is the
-  # class of defect whep#425 came from.
+test_that("Sudan (276) and South Sudan (277) stay unfolded after 2011", {
   raw <- tibble::tribble(
     ~year, ~area_code, ~item_cbs_code, ~element,     ~unit,    ~value,
     2015L, 276L,       2511,           "production", "tonnes", 100,
@@ -229,110 +188,58 @@ test_that("the live Sudan bucket sums instead of splitting in two", {
     2005L, 206L,       2511,           "production", "tonnes", 90
   )
 
-  out <- suppressWarnings(
-    whep:::.aggregate_to_polities(
-      data.table::as.data.table(raw),
-      item_cbs_code
-    )
+  out <- whep:::.aggregate_to_polities(
+    data.table::as.data.table(raw),
+    item_cbs_code
   )
 
   post <- out[out$year == 2015L, ]
-  expect_equal(nrow(post), 1L)
-  expect_equal(post$value, 125)
-  # ONE LABEL PER BUCKET-YEAR, which is the property whep#563 needs: the label
-  # is attached after the sum, keyed on `(bucket, year)`, so it cannot re-split
-  # a group. Asserted per year rather than across the series, because a bucket's
-  # label legitimately changes when the polity its code resolves to changes --
-  # 43 buckets do, `ETH-1952-1993` -> `ETH-1993-2025` among them, and bucket 206
-  # joined them when whep#860 gave it `F206-2011-2025` from 2012. Requiring one
-  # label across the whole series would forbid that, and it is not what makes
-  # the sum safe.
-  labels_per_bucket_year <- tapply(
-    out$area,
-    paste(out$area_code, out$year),
-    function(x) length(unique(x))
-  )
-  expect_true(all(labels_per_bucket_year == 1L))
+  expect_equal(nrow(post), 2L)
+  expect_setequal(post$area_code, c(276L, 277L))
+  expect_equal(sum(post$value), 125)
   expect_equal(sum(out$value), sum(raw$value))
-
-  # And the change of label is at the secession, not anywhere else.
   expect_equal(out$area[out$year == 2005L], "Sudan (1956-2011)")
   expect_equal(
-    out$area[out$year == 2015L],
-    "Sudan and South Sudan (combined reporting)"
+    out$reporting_polity_code[out$area_code == 276L],
+    "SDN-2011-2025"
+  )
+  expect_equal(
+    out$reporting_polity_code[out$area_code == 277L],
+    "SSD-2011-2025"
   )
 })
 
-test_that("the aggregator labels a bucket from the bucket's own code", {
-  # Which label a fold carries is decided in exactly one place, and this is it:
-  # the polity the BUCKET code resolves to for the year. `polity_bucket_coverage()`
-  # already documents that as the label a fold carries and
-  # `add_reporting_polity_columns()` already resolves the reporting columns from
-  # the same code, so a member-derived label made the aggregator disagree with
-  # both.
+test_that("the aggregator labels South Sudan (277) with its own polity", {
   raw <- tibble::tribble(
     ~year, ~area_code, ~item_cbs_code, ~element,     ~unit,    ~value,
     2015L, 277L,       2511,           "production", "tonnes", 25
   )
 
-  out <- suppressWarnings(
-    whep:::.aggregate_to_polities(
-      data.table::as.data.table(raw),
-      item_cbs_code
-    )
+  out <- whep:::.aggregate_to_polities(
+    data.table::as.data.table(raw),
+    item_cbs_code
   )
 
-  # 277's own polity is South Sudan; the bucket it is summed into is not.
-  expect_equal(out$area_code, 206L)
-  expect_false(out$area == "South Sudan")
-  expect_equal(
-    out$area,
-    whep::polity_area_crosswalk$polity_name[
-      whep::polity_area_crosswalk$polity_code == "F206-2011-2025"
-    ][[1]]
-  )
+  expect_equal(out$area_code, 277L)
+  expect_equal(out$area, "South Sudan")
+  expect_equal(out$reporting_polity_code, "SSD-2011-2025")
 })
 
 # -- .iso3_to_fao_area_code tie-break (#586) -----------------------------------
 
-test_that("an ISO3 naming two areas resolves to the canonical one", {
-  # FAOSTAT keeps a pre-split entity beside its successor, so two ISO3 codes
-  # name two reporting areas each: ETH is 62 ("Ethiopia PDR", dissolved 1993)
-  # and 238 ("Ethiopia"); SDN is 206 ("Sudan (former)") and 276 ("Sudan").
-  # The tie used to be broken by `unique(bridge, by = "iso3c")` -- row order --
-  # and `.current_area_lookup()` orders by `area_code`, so it kept the LOWEST,
-  # which for ETH is the dissolved 62, for every year.
+test_that("an ISO3 naming two areas resolves to the latest live reporting area", {
   bridge <- whep:::.iso3_area_code_bridge()
 
   expect_equal(bridge$area_code_fao[bridge$iso3c == "ETH"], 238L)
-  # 276 folds into bucket 206, so 206 is the canonical area for SDN and this
-  # one was already right; it is pinned so the fix cannot move it.
-  expect_equal(bridge$area_code_fao[bridge$iso3c == "SDN"], 206L)
+  expect_equal(bridge$area_code_fao[bridge$iso3c == "SDN"], 276L)
   expect_equal(bridge$area_code_fao[bridge$iso3c == "SSD"], 277L)
 })
 
 test_that("the ISO3 bridge is one row per ISO3 and never the dissolved area", {
-  # An invariant rather than two hand-picked codes: whenever an ISO3 names any
-  # area that IS its polity's `polity_area_code`, that is the one chosen. This
-  # is what row order got wrong, and it holds for every ISO3, not just ETH.
   bridge <- whep:::.iso3_area_code_bridge()
   expect_false(any(duplicated(bridge$iso3c)))
-
-  lookup <- whep:::.current_area_lookup(include_unmapped = FALSE)
-  lookup <- lookup[!is.na(lookup$area_iso3c), ]
-  canonical <- lookup[
-    !is.na(lookup$polity_area_code) &
-      lookup$area_code == lookup$polity_area_code,
-    c("area_iso3c", "area_code")
-  ]
-  data.table::setnames(
-    canonical,
-    c("area_iso3c", "area_code"),
-    c("iso3c", "canonical_code")
-  )
-  checked <- merge(bridge, canonical, by = "iso3c")
-  expect_gt(nrow(checked), 0L)
-  expect_equal(checked$area_code_fao, checked$canonical_code)
+  expect_false(62L %in% bridge$area_code_fao)
+  expect_false(206L %in% bridge$area_code_fao)
 })
 
 test_that(".iso3_to_fao_area_code stamps the canonical code on real rows", {
@@ -552,6 +459,7 @@ test_that(".extract_cb drops Brans, Whey and Fish Meal on purpose", {
 })
 
 test_that("every code .extract_cb drops on purpose names where its mass is", {
+  testthat::skip_if_not_installed("pointblank")
   registry <- whep:::.cb_codes_not_carried()
   items <- whep::items_full
 
@@ -994,4 +902,90 @@ test_that(".extract_fao elements = keeps exactly the full extraction's rows", {
   expect_equal(prod, full[element == "production"])
   # The paddy row is dropped in favour of the milled one either way.
   expect_equal(prod[item_cbs_code == 2807L, value], 70)
+})
+
+
+test_that(".iso3_area_code_bridge and .iso3_to_fao_area_code work under un-fold (#680)", {
+  skip_if_not_installed("withr")
+  withr::local_options(whep.unfold_predecessor_bucket = "all")
+
+  # Live bridge must not abort with whep_ambiguous_iso3_area when 206 and 276
+  # are both canonical.
+  live <- suppressWarnings(whep:::.iso3_area_code_bridge())
+  expect_false(anyDuplicated(live$iso3c) > 0L)
+  expect_equal(live$area_code_fao[live$iso3c == "SDN"], 276L)
+  expect_equal(live$area_code_fao[live$iso3c == "SSD"], 277L)
+  expect_equal(live$area_code_fao[live$iso3c == "ETH"], 238L)
+
+  # Year-aware stamping resolves SDN 2011 -> 206 and SDN 2012 -> 276.
+  dt <- data.table::data.table(
+    area_code = c("SDN", "SDN", "SSD", "ESP"),
+    year = c(2011L, 2012L, 2012L, 2012L),
+    value = c(1, 2, 3, 4)
+  )
+  out <- suppressWarnings(whep:::.iso3_to_fao_area_code(dt))
+  out <- out[order(out$value), ]
+  expect_equal(out$area_code, c(206L, 276L, 277L, 203L))
+})
+
+test_that(".raw_fao_elements maps harmonized elements back to raw FAO names", {
+  expect_setequal(
+    whep:::.raw_fao_elements("production"),
+    c("Production", "production")
+  )
+  expect_true(all(
+    c(
+      "Stock Variation",
+      "Losses",
+      "Residuals",
+      "Tourist consumption",
+      "Domestic supply quantity"
+    ) %in%
+      whep:::.raw_fao_elements(c(
+        "stock_variation",
+        "losses",
+        "residuals",
+        "tourist_consumption",
+        "domestic_supply"
+      ))
+  ))
+})
+
+test_that(".with_read_pushdown scopes pushdown spec and restores on error", {
+  seen <- NULL
+  testthat::local_mocked_bindings(
+    .download_input = function(pin_alias) "dummy.parquet",
+    .read_parquet_years = function(
+      path,
+      years = NULL,
+      year_col = "year",
+      col_select = NULL,
+      row_filter = NULL
+    ) {
+      seen <<- list(col_select = col_select, row_filter = row_filter)
+      tibble::tibble(Year = 2010L, Value = 1)
+    }
+  )
+
+  whep:::.with_read_pushdown(
+    suppressMessages(whep:::.read_input(
+      "toy",
+      years = 2010L,
+      year_col = "Year"
+    )),
+    col_select = c("Year", "Value"),
+    row_filter = list(list(Element = "Production"))
+  )
+  expect_equal(seen$col_select, c("Year", "Value"))
+  expect_equal(seen$row_filter, list(list(Element = "Production")))
+  expect_null(whep:::.read_pushdown_env$spec)
+
+  expect_error(
+    whep:::.with_read_pushdown(
+      cli::cli_abort("boom"),
+      col_select = "Year"
+    ),
+    "boom"
+  )
+  expect_null(whep:::.read_pushdown_env$spec)
 })

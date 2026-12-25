@@ -55,9 +55,12 @@ animal category and system, from Table 10.22 (Updated), pp.
 10.96-10.97, weighted over the row's own manure-management split, the
 same split the direct EF3 is weighted over. Pasture/range/paddock N,
 which Table 10.22 does not cover, is priced at the Ch 11 Table 11.3
-FracGASM and FracLEACH-(H) (Eq. 11.9 and 11.10), as the IPCC prices
-grazing deposition; no other WHEP chain prices it, and the direct path
-prices the same N at EF3, so it is counted once. The managed-system
+FracGASM and FracLEACH-(H) (Eq. 11.9 and 11.10) when
+\code{pasture_n2o = "include"}. \code{\link[=build_nitrogen_balance]{build_nitrogen_balance()}} and
+\code{\link[=calculate_soil_n2o]{calculate_soil_n2o()}} also price this grazing N on grassland excreta
+rows (\code{item_cbs_code == 3000}), whereas \code{\link[=build_crop_soil_n2o_extension]{build_crop_soil_n2o_extension()}}
+omits \code{F_PRP} on purpose so WHEP's GHG footprint counts it once
+(whep#1524). The managed-system
 fractions are the 2019 table's under either edition, as in
 \code{\link[=apply_management_losses]{apply_management_losses()}}: the 2006 Table 10.22 leaves most pairs
 blank.
@@ -68,6 +71,30 @@ earlier figures stay reproducible.
 
 \code{method_manure_n2o} records both choices, e.g.
 \code{indirect_ipcc_2019_per_mms} or \code{indirect_ipcc_2006_single}.
+
+\code{pasture_n2o} selects whether direct and indirect N2O from grazing
+deposition (\code{Pasture/Range/Paddock}) are included in \code{manure_n2o_direct},
+\code{manure_n2o_indirect} and \code{manure_n2o_total} (whep#1524):
+\itemize{
+\item \code{"include"} (default): include the grazing share (priced at IPCC 2019
+Vol 4 Ch 11 Table 11.1 \code{EF3PRP} for direct N2O and Table 11.3
+\code{FracGASM} and \code{FracLEACH-(H)} for indirect N2O) inside the manure N2O
+totals, and also report it apart in \code{manure_n2o_direct_pasture} and
+\code{manure_n2o_indirect_pasture}. Keeps \code{\link[=build_livestock_ghg_extension]{build_livestock_ghg_extension()}}
+complete because \code{\link[=build_crop_soil_n2o_extension]{build_crop_soil_n2o_extension()}} omits \code{F_PRP}.
+\item \code{"exclude"}: zero the \code{Pasture/Range/Paddock} share in direct and
+indirect manure N2O (\code{manure_n2o_direct_pasture = 0},
+\code{manure_n2o_indirect_pasture = 0}) and stamp \code{pasture_n2o_excluded} in
+\code{method_manure_n2o}. The resulting totals cover managed manure systems
+only (IPCC Vol 4 Ch 10 categories \verb{3A2} direct and \verb{3C6} indirect;
+UNFCCC CRF \verb{3.B.2}). Use this when combining livestock manure N2O with a
+managed-soils chain that prices grazing excreta under IPCC Ch 11
+(\verb{3C4}/\verb{3C5}; UNFCCC CRF \verb{3.D}), such as \code{\link[=build_nitrogen_balance]{build_nitrogen_balance()}} or
+\code{\link[=calculate_soil_n2o]{calculate_soil_n2o()}}, or when comparing against a
+manure-management-only inventory. Manure CH4 is unchanged because IPCC
+Ch 10 includes \code{Pasture/Range/Paddock} CH4 under Manure Management
+(\verb{3A2}, CRF \verb{3.B.1}).
+}
 
 \code{enteric_ef_source} selects the Tier 1 enteric CH4 emission factors.
 Although it sits among the manure-engine options, it governs the enteric
@@ -113,24 +140,34 @@ manure N2O terms scale with:
 Refinement's Equation 10.30 (Updated) over the Table 10.19 (Updated)
 rate and the Table 10A.5 (New) typical animal mass, by IPCC region. A
 missing coefficient aborts by default; see \code{nex_missing} below.
+\item \code{"ipcc_2006"}: \code{whep_coef_table("ipcc_2006_n_excretion_tier1")}, the
+2006 Guidelines' Equation 10.30 (Vol. 4, Ch. 10, p. 10.57) over Table
+10.19 rates (p. 10.59; 8 regions, with Indian Subcontinent taking the
+Asia column) and Annex 10A.2 typical animal masses (Tables 10A-4 to
+10A-9, pp. 10.77-10.82), kept selectable for FAOSTAT comparability
+(whep#1589). Cells printed as \verb{(not applicable)} (Buffalo in North
+America, Oceania and Africa) or \code{NR} (Developing Poultry in Table 10A-9)
+and omitted categories (aggregate Chickens, Geese) remain \code{NA} and
+follow \code{nex_missing}.
 \item \code{"as_shipped"}: \link{ipcc_2019_n_excretion}, per-head values no IPCC table
 publishes, read before whep#601. Kept so earlier figures stay
 reproducible.
 }
 
-\code{nex_missing} selects what happens when the 2019 table has no
-coefficient for a species and region:
+\code{nex_missing} selects what happens when the selected IPCC table
+(\code{"ipcc_2019"} or \code{"ipcc_2006"}) has no coefficient for a species and
+region:
 \itemize{
 \item \code{"error"} (default): abort with class \code{whep_missing_nex}; the condition's
 \code{missing_coefficients} tibble identifies input rows, species, region,
 category and available population context. No partial result is returned.
 \item \code{"as_shipped"}: explicitly request the legacy coefficient for missing
-2019 rows, stamped \code{nex_as_shipped_fallback}. This is a hybrid estimate,
-not a fully 2019-derived result. Rows absent from both tables still abort.
+rows, stamped \code{nex_as_shipped_fallback}. This is a hybrid estimate,
+not a pure IPCC-edition result. Rows absent from both tables still abort.
 }
 
-\code{method_manure_n2o} records which (\code{nex_ipcc_2019} or
-\code{nex_as_shipped}). On FAOSTAT 2020 heads the hybrid lowers Tier 1 N
+\code{method_manure_n2o} records which (\code{nex_ipcc_2019}, \code{nex_ipcc_2006} or
+\code{nex_as_shipped}). On FAOSTAT 2020 heads the 2019 hybrid lowers Tier 1 N
 excretion from 144.9 to 126.3 Tg N and Tier 1 manure N2O from 2.151 to
 1.962 Tg when \code{nex_missing = "as_shipped"} explicitly permits the
 missing geese and regional buffalo coefficients in that population.
@@ -150,8 +187,9 @@ already carries a \code{region} column, and the \code{region == "Global"} split
 otherwise. Tier 1 resolves a region for the (sourced) per-head
 N-excretion table and so takes the region-specific split; Tier 2 carries
 no region and so takes the Global one.
-\item \code{"resolve"}: the IPCC region is resolved from \code{iso3}, \code{area_code} or
-\code{polity_area_code} where it is missing, which makes the table's
+\item \code{"resolve"}: the IPCC region is resolved from \code{polity_code},
+\code{reporting_polity_code}, or \code{iso3} (with legacy \code{area_code} resolved at
+Boundary 1) where it is missing, which makes the table's
 region-specific rows live on the Tier 2 path too. Opt-in because it
 changes which rows of the table apply, not because the rows are
 doubtful: since whep#958 they are the GLEAM 2.0 ingest.
@@ -259,6 +297,30 @@ for poultry. At Tier 2 those species take Tier 1 by default, with a
 message and \code{"IPCC_2019_Tier1"} in each row's \verb{method_*} columns, so a
 Tier 2 run covers the same animals as a Tier 1 run.
 \code{options$tier2_uncovered} selects \code{"leave_na"} or \code{"abort"} instead.
+}
+\details{
+\strong{IPCC Ch. 10 / Ch. 11 boundary for grazing N2O.} Under IPCC 2006 and
+IPCC 2019 Refinement Vol. 4, managed manure systems belong to Chapter 10
+Manure Management (\verb{3A2} direct, \verb{3C6} indirect; UNFCCC CRF \verb{3.B.2}),
+whereas urine and dung deposited by grazing animals (\code{Pasture/Range/Paddock},
+\code{F_PRP}) belong to Chapter 11 Managed Soils (\verb{3C4} direct via \code{EF3PRP},
+\verb{3C5} indirect via \code{FracGASM} and \code{FracLEACH-(H)}; UNFCCC CRF \verb{3.D}). By
+default (\code{options = list(pasture_n2o = "include")}), this pipeline includes
+the grazing N2O share inside \code{manure_n2o_direct}, \code{manure_n2o_indirect} and
+\code{manure_n2o_total} while also reporting it separately in
+\code{manure_n2o_direct_pasture} and \code{manure_n2o_indirect_pasture}. That keeps
+WHEP's GHG footprint complete because \code{\link[=build_livestock_ghg_extension]{build_livestock_ghg_extension()}}
+carries grazing N2O and \code{\link[=build_crop_soil_n2o_extension]{build_crop_soil_n2o_extension()}} omits \code{F_PRP}.
+
+\code{\link[=build_nitrogen_balance]{build_nitrogen_balance()}} and \code{\link[=calculate_soil_n2o]{calculate_soil_n2o()}} also price grazing
+excreta N on grassland (\code{item_cbs_code == 3000}, \code{fert_type == "excreta"}).
+Never sum livestock manure N2O with soil-balance excreta N2O without passing
+\code{options = list(pasture_n2o = "exclude")} (or subtracting
+\code{manure_n2o_direct_pasture} and \code{manure_n2o_indirect_pasture}). Setting
+\code{options = list(pasture_n2o = "exclude")} zeros the grazing share in manure
+N2O and stamps \code{pasture_n2o_excluded} in \code{method_manure_n2o} without
+changing manure CH4 (which IPCC Ch. 10 includes for \code{Pasture/Range/Paddock}
+under \verb{3A2}, CRF \verb{3.B.1}).
 }
 \examples{
 tibble::tibble(

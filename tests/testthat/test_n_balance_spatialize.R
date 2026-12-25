@@ -198,6 +198,7 @@ testthat::test_that("an unreachable pin names both routes", {
 })
 
 testthat::test_that("the example fixture runs offline and is well formed", {
+  testthat::skip_if_not_installed("pointblank")
   withr::local_envvar(WHEP_POLITY_FRACTION_PATH = "")
   testthat::local_mocked_bindings(
     whep_read_file = function(...) {
@@ -218,6 +219,7 @@ testthat::test_that("the example fixture runs offline and is well formed", {
 })
 
 testthat::test_that("build_cell_polity adds cell_area_ha from latitude", {
+  testthat::skip_if_not_installed("pointblank")
   path <- withr::local_tempfile(fileext = ".parquet")
   raw <- tibble::tribble(
     ~lon, ~lat, ~area_code, ~polity_frac,
@@ -261,14 +263,12 @@ testthat::test_that("build_cell_polity adds cell_area_ha from latitude", {
   path
 }
 
-testthat::test_that("build_cell_polity warns on off-bucket grid codes", {
+testthat::test_that("build_cell_polity keeps unfolded grid codes silent", {
   path <- .nbs_write_grid(.nbs_off_bucket_grid())
 
-  testthat::expect_warning(
-    result <- whep::build_cell_polity(polity_fraction_path = path),
-    "cannot join"
+  result <- testthat::expect_no_warning(
+    whep::build_cell_polity(polity_fraction_path = path)
   )
-  # The default reproduces the parquet's own codes bit-for-bit.
   testthat::expect_equal(result$area_code, c(212L, 299L, 68L, 276L, 277L))
 })
 
@@ -282,12 +282,8 @@ testthat::test_that("build_cell_polity keeps on-bucket grids silent", {
   )
 })
 
-testthat::test_that("area_key = polity_area re-keys the grid on buckets", {
-  # Scoped to the explicit fold. WHEP now models the reporting members of
-  # bucket 999 in their own right (#459), so there is no Rest-of-World fold
-  # by default; what this pins is the fold behaviour itself, which still has
-  # to work for anyone reproducing a published-before number.
-  withr::local_options(whep.unfold_rest_of_world = "none")
+testthat::test_that("area_key = polity_area preserves unfolded areas", {
+  testthat::skip_if_not_installed("pointblank")
   path <- .nbs_write_grid(.nbs_off_bucket_grid())
 
   result <- whep::build_cell_polity(
@@ -295,20 +291,19 @@ testthat::test_that("area_key = polity_area re-keys the grid on buckets", {
     area_key = "polity_area"
   )
 
-  # 212 and 299 resolve to Rest of World, 276 and 277 both to Sudan (former).
   pointblank::expect_col_vals_in_set(
     result,
     columns = "area_code",
-    set = c(68L, 206L, 999L)
+    set = c(68L, 212L, 276L, 277L, 299L)
   )
-  # The Sudan cell held two areas of one bucket: they collapse to one row.
   sudan <- dplyr::filter(result, lon == 1.25)
-  testthat::expect_equal(nrow(sudan), 1L)
-  testthat::expect_equal(sudan$area_code, 206L)
-  testthat::expect_equal(sudan$polity_frac, 1)
+  testthat::expect_equal(nrow(sudan), 2L)
+  testthat::expect_setequal(sudan$area_code, c(276L, 277L))
+  testthat::expect_equal(sum(sudan$polity_frac), 1)
 })
 
 testthat::test_that("area_key = polity_area conserves each cell's fractions", {
+  testthat::skip_if_not_installed("pointblank")
   path <- .nbs_write_grid(.nbs_off_bucket_grid())
 
   result <- whep::build_cell_polity(
@@ -389,7 +384,7 @@ testthat::test_that("the refusal names every retired code, and only those", {
 
   testthat::expect_equal(
     whep:::.cell_polity_retired_codes(raw),
-    c(6L, 62L, 206L)
+    c(62L, 206L)
   )
 })
 
@@ -414,28 +409,28 @@ testthat::test_that("a current-vocabulary grid passes the vintage check", {
     30.25, 12.25,      114L,          0.3
   ))
 
-  # 276 is a reporting code and not a bucket, so the pre-existing off-bucket
-  # warning still fires; what this pins is that the vintage check does not.
-  testthat::expect_warning(
-    result <- whep::build_cell_polity(polity_fraction_path = path),
-    "cannot join"
+  # Every code in the current-vocabulary grid is unfolded and on-bucket.
+  result <- testthat::expect_no_warning(
+    whep::build_cell_polity(polity_fraction_path = path)
   )
 
   testthat::expect_equal(sort(unique(result$area_code)), c(114L, 238L, 276L))
 })
 
-testthat::test_that("the vintage domain is regions.csv's own area codes", {
-  regions <- utils::read.csv(
-    system.file("extdata", "regions.csv", package = "whep"),
-    stringsAsFactors = FALSE
-  )
+testthat::test_that("the vintage domain is present-day polity_area_crosswalk codes", {
+  cw <- whep::polity_area_crosswalk
+  open_end_year <- max(cw$polity_end_year, na.rm = TRUE)
+  expected <- sort(unique(as.integer(cw$area_code[
+    !is.na(cw$area_code) &
+      !is.na(cw$polity_code) &
+      !is.na(cw$polity_end_year) &
+      cw$polity_end_year >= open_end_year
+  ])))
 
-  testthat::expect_equal(
-    whep:::.regions_csv_area_codes(),
-    sort(unique(as.integer(regions$area_code)))
-  )
-  testthat::expect_false(any(c(6L, 62L, 206L) %in% regions$area_code))
-  testthat::expect_true(all(c(238L, 276L) %in% regions$area_code))
+  codes <- whep:::.current_grid_area_codes()
+  testthat::expect_equal(codes, expected)
+  testthat::expect_false(any(c(62L, 206L) %in% codes))
+  testthat::expect_true(all(c(6L, 238L, 276L) %in% codes))
 })
 
 testthat::test_that("build_cell_polity rejects an unknown area_key", {
@@ -450,6 +445,7 @@ testthat::test_that("build_cell_polity rejects an unknown area_key", {
 # spatialize_country_n_to_crops --------------------------------------------
 
 testthat::test_that("polity_crop resolution splits totals by area share", {
+  testthat::skip_if_not_installed("pointblank")
   result <- whep::spatialize_country_n_to_crops(
     country_totals = .nbs_country_totals(),
     crop_shares = .nbs_crop_shares(),
@@ -506,6 +502,7 @@ testthat::test_that("polity_crop aborts rather than dropping a total with no cro
 })
 
 testthat::test_that("grid resolution conserves mass to the country total", {
+  testthat::skip_if_not_installed("pointblank")
   result <- whep::spatialize_country_n_to_crops(
     country_totals = .nbs_country_totals(),
     crop_shares = .nbs_crop_shares(),
@@ -1298,11 +1295,11 @@ testthat::test_that("dropped fertiliser is returned, per year and code", {
   )
   removed <- out$removed
 
-  testthat::expect_equal(removed$year, c(1990L, 2015L))
-  testthat::expect_equal(removed$area_code, c(228L, 206L))
-  testthat::expect_equal(removed$synthetic_n_t, c(800, 100))
-  testthat::expect_equal(removed$global_synthetic_n_t, c(1000, 1000))
-  testthat::expect_equal(removed$share_of_global, c(0.8, 0.1))
+  testthat::expect_equal(removed$year, c(1990L, 2015L, 2015L))
+  testthat::expect_equal(removed$area_code, c(228L, 276L, 277L))
+  testthat::expect_equal(removed$synthetic_n_t, c(800, 90, 10))
+  testthat::expect_equal(removed$global_synthetic_n_t, c(1000, 1000, 1000))
+  testthat::expect_equal(removed$share_of_global, c(0.8, 0.09, 0.01))
   testthat::expect_true(all(removed$method_unsupported_fertilizer == "drop"))
 
   # Every raw row of a dropped polity goes, including the phosphate row and
@@ -1388,6 +1385,7 @@ testthat::test_that("an unknown action is rejected", {
   withr::local_envvar(
     WHEP_TYPE_CROPLAND_PATH = "",
     WHEP_GRIDDED_PASTURE_PATH = "",
+    PINS_CACHE_DIR = withr::local_tempdir(.local_envir = env),
     .local_envir = env
   )
 }
@@ -1434,10 +1432,224 @@ testthat::test_that("a grid input env var override wins over the pin", {
     .package = "whep"
   )
 
-  result <- whep:::.n_read_grid_input("type_cropland", 2010L)
+  testthat::expect_warning(
+    result <- whep:::.n_read_grid_input("type_cropland", 2010L),
+    class = "whep_override_surface_active"
+  )
 
   testthat::expect_length(asked, 0L)
   testthat::expect_equal(sum(result$type_ha), sum(.nbs_type_cropland()$type_ha))
+  testthat::expect_identical(
+    attr(result, "whep_surface_source"),
+    paste0("override:", path)
+  )
+})
+
+testthat::test_that("grid inputs stamp pin and override provenance (#1539)", {
+  .nbs_unset_grid_env()
+  pasture <- tibble::tribble(
+    ~lon, ~lat,  ~year, ~pasture_ha, ~rangeland_ha,
+    0.25, 50.25, 2010L, 400,         100
+  )
+  testthat::local_mocked_bindings(
+    whep_read_file = function(file_alias, ...) {
+      if (file_alias == "spatialize-type-cropland") {
+        .nbs_type_cropland()
+      } else {
+        pasture
+      }
+    },
+    .package = "whep"
+  )
+
+  tc_ver <- whep::whep_inputs$version[
+    whep::whep_inputs$alias == "spatialize-type-cropland"
+  ]
+  gp_ver <- whep::whep_inputs$version[
+    whep::whep_inputs$alias == "spatialize-gridded-pasture"
+  ]
+
+  tc_pin <- testthat::expect_no_warning(
+    whep:::.n_read_grid_input("type_cropland", 2010L)
+  )
+  gp_pin <- testthat::expect_no_warning(
+    whep:::.n_read_grid_input("gridded_pasture", 2010L)
+  )
+  testthat::expect_identical(
+    attr(tc_pin, "whep_surface_source"),
+    paste0("pin:spatialize-type-cropland@", tc_ver)
+  )
+  testthat::expect_identical(
+    attr(gp_pin, "whep_surface_source"),
+    paste0("pin:spatialize-gridded-pasture@", gp_ver)
+  )
+
+  gp_path <- withr::local_tempfile(fileext = ".parquet")
+  nanoparquet::write_parquet(pasture, gp_path)
+  withr::local_envvar(WHEP_GRIDDED_PASTURE_PATH = gp_path)
+  w <- testthat::expect_warning(
+    gp_override <- whep:::.n_read_grid_input("gridded_pasture", 2010L),
+    class = "whep_override_surface_active"
+  )
+  testthat::expect_match(conditionMessage(w), "WHEP_GRIDDED_PASTURE_PATH")
+  testthat::expect_identical(w$env_var, "WHEP_GRIDDED_PASTURE_PATH")
+  testthat::expect_identical(w$path, gp_path)
+  testthat::expect_identical(
+    attr(gp_override, "whep_surface_source"),
+    paste0("override:", gp_path)
+  )
+  testthat::expect_equal(gp_override$pasture_ha, pasture$pasture_ha)
+
+  # Versionless registry fallback stamps pin:<alias> without "@".
+  testthat::with_mocked_bindings(
+    {
+      tc_nover <- whep:::.n_read_grid_input("type_cropland", 2010L)
+      testthat::expect_identical(
+        attr(tc_nover, "whep_surface_source"),
+        "pin:spatialize-type-cropland"
+      )
+    },
+    .whep_registry = function() {
+      tibble::tibble(
+        alias = "spatialize-type-cropland",
+        version = NA_character_
+      )
+    },
+    .package = "whep"
+  )
+
+  # Unknown grid input aborts cleanly.
+  testthat::expect_error(
+    whep:::.n_read_grid_input("unknown_surface", 2010L),
+    class = "rlang_error"
+  )
+})
+
+testthat::test_that("grid override warns on vocabulary drift offline (#1539)", {
+  .nbs_unset_grid_env()
+  override_tc <- tibble::tribble(
+    ~lon, ~lat,  ~year, ~luh2_type,    ~type_ha,
+    0.25, 50.25, 2010L, "c3ann",       600,
+    0.25, 50.25, 2010L, "legacy_crop", 400
+  )
+  path <- withr::local_tempfile(fileext = ".parquet")
+  nanoparquet::write_parquet(override_tc, path)
+  withr::local_envvar(WHEP_TYPE_CROPLAND_PATH = path)
+
+  # 1. Explicit reference vocabulary triggers both active and drift warnings.
+  warns <- list()
+  out <- withCallingHandlers(
+    whep:::.n_read_grid_input(
+      "type_cropland",
+      2010L,
+      reference_items = c("c3ann", "c4ann", "c3per", "c4per", "c3nfx")
+    ),
+    warning = function(w) {
+      warns <<- c(warns, list(w))
+      invokeRestart("muffleWarning")
+    }
+  )
+  classes <- unlist(lapply(warns, class))
+  testthat::expect_true("whep_override_surface_active" %in% classes)
+  testthat::expect_true("whep_override_vocab_drift" %in% classes)
+  drift <- Filter(\(w) inherits(w, "whep_override_vocab_drift"), warns)[[1L]]
+  testthat::expect_setequal(
+    drift$missing,
+    c("c4ann", "c3per", "c4per", "c3nfx")
+  )
+  testthat::expect_identical(drift$extra, "legacy_crop")
+  testthat::expect_match(conditionMessage(drift), "c3nfx")
+  testthat::expect_match(conditionMessage(drift), "legacy_crop")
+  testthat::expect_identical(
+    attr(out, "whep_surface_source"),
+    paste0("override:", path)
+  )
+
+  # 2. Offline cached pin parquet triggers drift without reference_items.
+  cached_tc <- tibble::tribble(
+    ~lon, ~lat,  ~year, ~luh2_type, ~type_ha,
+    0.25, 50.25, 2010L, "c3ann",    500,
+    0.25, 50.25, 2010L, "c4ann",    300,
+    0.25, 50.25, 2010L, "c3nfx",    200
+  )
+  cached_path <- withr::local_tempfile(fileext = ".parquet")
+  nanoparquet::write_parquet(cached_tc, cached_path)
+  testthat::local_mocked_bindings(
+    .n_cached_pin_parquet = function(...) cached_path,
+    .package = "whep"
+  )
+  warns_cache <- list()
+  withCallingHandlers(
+    whep:::.n_read_grid_input("type_cropland", 2010L),
+    warning = function(w) {
+      warns_cache <<- c(warns_cache, list(w))
+      invokeRestart("muffleWarning")
+    }
+  )
+  drift_cache <- Filter(
+    \(w) inherits(w, "whep_override_vocab_drift"),
+    warns_cache
+  )[[1L]]
+  testthat::expect_setequal(drift_cache$missing, c("c4ann", "c3nfx"))
+  testthat::expect_identical(drift_cache$extra, "legacy_crop")
+
+  # 3. Exact matching vocabulary emits active warning only, no drift warning.
+  warns_match <- list()
+  withCallingHandlers(
+    whep:::.n_read_grid_input(
+      "type_cropland",
+      2010L,
+      reference_items = c("c3ann", "legacy_crop")
+    ),
+    warning = function(w) {
+      warns_match <<- c(warns_match, list(w))
+      invokeRestart("muffleWarning")
+    }
+  )
+  testthat::expect_length(
+    Filter(\(w) inherits(w, "whep_override_vocab_drift"), warns_match),
+    0L
+  )
+  testthat::expect_length(
+    Filter(\(w) inherits(w, "whep_override_surface_active"), warns_match),
+    1L
+  )
+})
+
+testthat::test_that("override vocab drift names #1539 barley/coconut/fodder/flax mismatch", {
+  # Reproduces whep#1539: stale crop_patterns lacked barley (44), coconut (248),
+  # fodder (636, 639), flax (772) and 310/446/776, while carrying extra 249,
+  # 333, 773, 777 and 778 absent from the pin.
+  pin_items <- c(15L, 44L, 248L, 310L, 446L, 636L, 639L, 772L, 776L)
+  stale_override <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    item_prod_code = c(15L, 249L, 333L, 773L, 777L, 778L),
+    harvest_fraction = 0.1
+  )
+  w <- testthat::expect_warning(
+    whep:::.n_check_override_vocab(
+      override = stale_override,
+      reference_items = pin_items,
+      vocab_col = "item_prod_code",
+      env_var = "WHEP_CROP_PATTERNS_PATH",
+      path = "/tmp/stale_crop_patterns.parquet",
+      alias = "spatialize-crop-patterns"
+    ),
+    class = "whep_override_vocab_drift"
+  )
+  testthat::expect_identical(
+    w$missing,
+    c("44", "248", "310", "446", "636", "639", "772", "776")
+  )
+  testthat::expect_identical(
+    w$extra,
+    c("249", "333", "773", "777", "778")
+  )
+  msg <- conditionMessage(w)
+  for (code in c("44", "248", "636", "639", "772", "249")) {
+    testthat::expect_match(msg, code)
+  }
 })
 
 testthat::test_that("an unreachable grid pin names the pin and the override", {
@@ -1450,5 +1662,561 @@ testthat::test_that("an unreachable grid pin names the pin and the override", {
   testthat::expect_error(
     whep:::.n_read_grid_input("type_cropland", 2010L),
     "WHEP_TYPE_CROPLAND_PATH"
+  )
+})
+
+# -- Polity-native (polity_code, year) N spatialization ----------------------
+
+testthat::test_that("spatialize_country_n_to_crops conserves N natively on polity_code", {
+  totals <- tibble::tribble(
+    ~year, ~polity_code,    ~n_t,
+    2010L, "AAA-1900-2025",  100,
+    2010L, "BBB-1900-2025",  200
+  )
+  shares <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~area_share,
+    2010L, "AAA-1900-2025",          2511L,         0.6,
+    2010L, "AAA-1900-2025",          2513L,         0.4,
+    2010L, "BBB-1900-2025",          2511L,         1.0
+  )
+  cell_polity <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~cell_area_ha, ~land_area_ha,
+    0.25, 50.25, "AAA-1900-2025",          3000,          1200,
+    0.25, 50.25, "BBB-1900-2025",          3000,          1800,
+    0.75, 50.25, "AAA-1900-2025",          3000,          3000
+  )
+  # 1. polity_crop resolution: no area_code, exact conservation
+  pc <- whep::spatialize_country_n_to_crops(
+    totals,
+    shares,
+    cell_polity = NULL,
+    resolution = "polity_crop"
+  )
+  testthat::expect_false("area_code" %in% names(pc))
+  testthat::expect_setequal(pc$polity_code, c("AAA-1900-2025", "BBB-1900-2025"))
+  pc_sums <- dplyr::summarise(
+    pc,
+    n_t = sum(.data$n_t),
+    .by = c("year", "polity_code")
+  ) |>
+    dplyr::arrange(.data$polity_code)
+  testthat::expect_equal(pc_sums$n_t, c(100, 200))
+
+  # 2. grid resolution with polity-keyed crop_allocation (matched + fallback)
+  allocation <- list(
+    weights = tibble::tribble(
+      ~lon,  ~lat,  ~polity_code,    ~item_prod_code, ~year, ~crop_area_ha, ~area_weight,
+      0.25, 50.25, "AAA-1900-2025",              15L, 2010L,           300,          0.3,
+      0.75, 50.25, "AAA-1900-2025",              15L, 2010L,           700,          0.7,
+      0.25, 50.25, "BBB-1900-2025",              15L, 2010L,           500,          1.0
+    ),
+    fallback = tibble::tribble(
+      ~lon,  ~lat,  ~polity_code,    ~year, ~cropland_weight,
+      0.25, 50.25, "AAA-1900-2025", 2010L,              0.25,
+      0.75, 50.25, "AAA-1900-2025", 2010L,              0.75,
+      0.25, 50.25, "BBB-1900-2025", 2010L,              1.00
+    ),
+    share = "land_area_ha"
+  )
+  # Item 2513 (Barley) is absent from weights -> falls back to cropland_weight
+  testthat::expect_warning(
+    grid_out <- whep::spatialize_country_n_to_crops(
+      totals,
+      shares,
+      cell_polity,
+      resolution = "grid",
+      data = list(crop_allocation = allocation)
+    ),
+    "2513"
+  )
+  testthat::expect_false("area_code" %in% names(grid_out))
+  testthat::expect_identical(
+    unique(grid_out$method_polity_split),
+    "land_area_ha"
+  )
+  by_polity <- dplyr::summarise(
+    grid_out,
+    n_t = sum(.data$n_t),
+    .by = c("year", "polity_code")
+  ) |>
+    dplyr::arrange(.data$polity_code)
+  testthat::expect_equal(by_polity$n_t, c(100, 200))
+  testthat::expect_equal(sum(grid_out$n_t), sum(totals$n_t))
+
+  # 3. grid resolution from polity-keyed gridded_crops directly
+  gridded_crops <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~item_prod_code, ~year, ~rainfed_ha, ~irrigated_ha,
+    0.25, 50.25, "AAA-1900-2025",              15L, 2010L,         300,             0,
+    0.75, 50.25, "AAA-1900-2025",              15L, 2010L,         700,             0,
+    0.25, 50.25, "AAA-1900-2025",              44L, 2010L,         200,             0,
+    0.75, 50.25, "AAA-1900-2025",              44L, 2010L,         200,             0,
+    0.25, 50.25, "BBB-1900-2025",              15L, 2010L,         500,             0
+  )
+  from_crops <- whep::spatialize_country_n_to_crops(
+    totals,
+    shares,
+    cell_polity,
+    resolution = "grid",
+    data = list(gridded_crops = gridded_crops)
+  )
+  testthat::expect_false("area_code" %in% names(from_crops))
+  testthat::expect_equal(sum(from_crops$n_t), sum(totals$n_t))
+
+  # 4. Failure branches: mixed inputs, legacy crop_allocation, missing data
+  testthat::expect_error(
+    whep::spatialize_country_n_to_crops(
+      totals,
+      dplyr::rename(shares, area_code = "polity_code"),
+      cell_polity,
+      resolution = "polity_crop"
+    ),
+    class = "whep_crop_allocation_identity"
+  )
+  testthat::expect_error(
+    whep::spatialize_country_n_to_crops(
+      totals,
+      shares,
+      cell_polity,
+      resolution = "grid",
+      data = list()
+    ),
+    class = "whep_crop_allocation_identity"
+  )
+  legacy_alloc <- list(
+    weights = dplyr::transmute(
+      allocation$weights,
+      lon,
+      lat,
+      area_code = 10L,
+      item_prod_code,
+      year,
+      crop_area_ha,
+      area_weight = c(0.2, 0.5, 0.3)
+    ),
+    fallback = dplyr::transmute(
+      allocation$fallback,
+      lon,
+      lat,
+      area_code = 10L,
+      year,
+      cropland_weight = c(0.2, 0.5, 0.3)
+    )
+  )
+  testthat::expect_error(
+    whep::spatialize_country_n_to_crops(
+      totals,
+      shares,
+      cell_polity,
+      resolution = "grid",
+      data = list(crop_allocation = legacy_alloc)
+    ),
+    class = "whep_crop_allocation_identity"
+  )
+})
+
+testthat::test_that("crop-share helpers run purely on polity_code with exact parity", {
+  prod_legacy <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code, ~unit, ~value,
+    2010L, 10L,        2511L,          "ha",  100,
+    2010L, 10L,        2514L,          "ha",  100,
+    2010L, 10L,        3000L,          "ha",  500,
+    2010L, 20L,        2511L,          "ha",   60,
+    2010L, 20L,        2514L,          "ha",   40
+  )
+  code_to_polity <- c("10" = "AUS-1901-2025", "20" = "BWA-1966-2025")
+  prod_polity <- prod_legacy |>
+    dplyr::mutate(
+      polity_code = unname(code_to_polity[as.character(.data$area_code)])
+    ) |>
+    dplyr::select(-"area_code")
+  rates_legacy <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code, ~kg_n_ha,
+    2010L, 10L,        2511L,          150,
+    2010L, 10L,        2514L,           50,
+    2010L, 20L,        2511L,            0
+  )
+  rates_polity <- rates_legacy |>
+    dplyr::mutate(
+      polity_code = unname(code_to_polity[as.character(.data$area_code)])
+    ) |>
+    dplyr::select(-"area_code")
+
+  # 1. Harvested-area shares: pure polity_code, conservation, exact parity
+  area_pol <- whep:::.n_crop_area_shares(prod_polity)
+  area_leg <- whep:::.n_crop_area_shares(prod_legacy)
+  testthat::expect_false("area_code" %in% names(area_pol))
+  testthat::expect_false("polity_code" %in% names(area_leg))
+  area_sums <- dplyr::summarise(
+    area_pol,
+    total = sum(.data$area_share),
+    .by = c("year", "polity_code")
+  )
+  testthat::expect_equal(area_sums$total, c(1, 1))
+  testthat::expect_equal(
+    dplyr::arrange(area_pol, .data$polity_code, .data$item_cbs_code)$area_share,
+    dplyr::arrange(area_leg, .data$area_code, .data$item_cbs_code)$area_share
+  )
+
+  # 2. Coello rate shares: pure polity_code rates AND legacy coello_rates parity
+  rate_pol <- whep:::.n_synthetic_crop_shares(
+    prod_polity,
+    "coello",
+    rates_polity
+  )
+  rate_mixed <- whep:::.n_synthetic_crop_shares(
+    prod_polity,
+    "coello",
+    rates_legacy
+  )
+  rate_leg <- whep:::.n_synthetic_crop_shares(
+    prod_legacy,
+    "coello",
+    rates_legacy
+  )
+  testthat::expect_false("area_code" %in% names(rate_pol))
+  testthat::expect_false("area_code" %in% names(rate_mixed))
+  testthat::expect_identical(rate_pol, rate_mixed)
+  rate_sums <- dplyr::summarise(
+    rate_pol,
+    total = sum(.data$area_share),
+    .by = c("year", "polity_code")
+  )
+  testthat::expect_equal(rate_sums$total, c(1, 1))
+  testthat::expect_equal(
+    dplyr::arrange(rate_pol, .data$polity_code, .data$item_cbs_code)$area_share,
+    dplyr::arrange(rate_leg, .data$area_code, .data$item_cbs_code)$area_share
+  )
+  testthat::expect_identical(
+    dplyr::arrange(
+      rate_pol,
+      .data$polity_code,
+      .data$item_cbs_code
+    )$method_synthetic,
+    dplyr::arrange(
+      rate_leg,
+      .data$area_code,
+      .data$item_cbs_code
+    )$method_synthetic
+  )
+
+  # 3. method = "area_share" dispatcher on pure polity_code
+  disp_pol <- whep:::.n_synthetic_crop_shares(prod_polity, "area_share")
+  testthat::expect_false("area_code" %in% names(disp_pol))
+  testthat::expect_true(all(disp_pol$method_synthetic == "area_share"))
+  testthat::expect_equal(disp_pol$area_share, area_pol$area_share)
+})
+
+testthat::test_that("spatialize_country_n_to_crops matches legacy area_code exactly", {
+  code_to_polity <- c("10" = "AUS-1901-2025", "20" = "BWA-1966-2025")
+  to_polity <- function(df) {
+    df |>
+      dplyr::mutate(
+        polity_code = unname(code_to_polity[as.character(.data$area_code)])
+      ) |>
+      dplyr::select(-"area_code")
+  }
+  totals_leg <- tibble::tribble(
+    ~year, ~area_code, ~n_t,
+    2010L, 10L,        100,
+    2010L, 20L,         40
+  )
+  shares_leg <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code, ~area_share,
+    2010L, 10L,        2511L,          0.7,
+    2010L, 10L,        2513L,          0.3,
+    2010L, 20L,        2511L,          1.0
+  )
+  cell_leg <- .nbs_support()
+  alloc_leg <- list(
+    weights = tibble::tribble(
+      ~lon,  ~lat,  ~area_code, ~item_prod_code, ~year, ~crop_area_ha, ~area_weight,
+      0.25, 50.25,        10L,             15L, 2010L,           300,          0.3,
+      0.75, 50.25,        10L,             15L, 2010L,           700,          0.7,
+      0.25, 50.25,        20L,             15L, 2010L,           200,          1.0
+    ),
+    fallback = tibble::tribble(
+      ~lon,  ~lat,  ~area_code, ~year, ~cropland_weight,
+      0.25, 50.25,        10L, 2010L,              0.4,
+      0.75, 50.25,        10L, 2010L,              0.6,
+      0.25, 50.25,        20L, 2010L,              1.0
+    ),
+    share = "land_area_ha"
+  )
+  alloc_pol <- list(
+    weights = to_polity(alloc_leg$weights),
+    fallback = to_polity(alloc_leg$fallback),
+    share = "land_area_ha"
+  )
+
+  # polity_crop parity
+  pc_leg <- whep::spatialize_country_n_to_crops(
+    totals_leg,
+    shares_leg,
+    cell_polity = NULL,
+    resolution = "polity_crop"
+  )
+  pc_pol <- whep::spatialize_country_n_to_crops(
+    to_polity(totals_leg),
+    to_polity(shares_leg),
+    cell_polity = NULL,
+    resolution = "polity_crop"
+  )
+  testthat::expect_false("area_code" %in% names(pc_pol))
+  testthat::expect_equal(
+    dplyr::arrange(pc_pol, .data$polity_code, .data$item_cbs_code)$n_t,
+    dplyr::arrange(pc_leg, .data$area_code, .data$item_cbs_code)$n_t
+  )
+
+  # grid parity (matched + unmatched cropland fallback)
+  grid_leg <- suppressWarnings(whep::spatialize_country_n_to_crops(
+    totals_leg,
+    shares_leg,
+    cell_leg,
+    resolution = "grid",
+    data = list(crop_allocation = alloc_leg)
+  ))
+  grid_pol <- suppressWarnings(whep::spatialize_country_n_to_crops(
+    to_polity(totals_leg),
+    to_polity(shares_leg),
+    to_polity(cell_leg),
+    resolution = "grid",
+    data = list(crop_allocation = alloc_pol)
+  ))
+  testthat::expect_false("area_code" %in% names(grid_pol))
+  testthat::expect_equal(sum(grid_pol$n_t), sum(totals_leg$n_t))
+  ord_pol <- dplyr::arrange(
+    grid_pol,
+    .data$polity_code,
+    .data$item_cbs_code,
+    .data$lon,
+    .data$lat
+  )
+  ord_leg <- dplyr::arrange(
+    grid_leg,
+    .data$area_code,
+    .data$item_cbs_code,
+    .data$lon,
+    .data$lat
+  )
+  testthat::expect_equal(ord_pol$n_t, ord_leg$n_t)
+  testthat::expect_identical(ord_pol$lon, ord_leg$lon)
+  testthat::expect_identical(
+    ord_pol$method_polity_split,
+    ord_leg$method_polity_split
+  )
+
+  # Component coverage audit on pure polity_code primary_prod
+  primary_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~unit, ~value,
+    2010L, "AUS-1901-2025",             15L,          2511L,  "ha",    500,
+    2010L, "AUS-1901-2025",             44L,          2513L,  "ha",    200,
+    2010L, "BWA-1966-2025",             15L,          2511L,  "ha",    200
+  )
+  audited <- suppressWarnings(whep::spatialize_country_n_to_crops(
+    to_polity(totals_leg),
+    to_polity(shares_leg),
+    to_polity(cell_leg),
+    resolution = "grid",
+    data = list(crop_allocation = alloc_pol, primary_prod = primary_pol)
+  ))
+  testthat::expect_true(all(
+    audited$method_crop_components == "checked_with_fallback"
+  ))
+  testthat::expect_equal(sum(audited$n_t), sum(totals_leg$n_t))
+})
+
+testthat::test_that(".n_cropland_cell_weights runs purely on polity_code with parity", {
+  code_to_polity <- c("10" = "AUS-1901-2025", "20" = "BWA-1966-2025")
+  cropland_ha <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~type_ha,
+    0.25, 50.25, 2010L,     1200,
+    0.75, 50.25, 2010L,     1000
+  )
+  cell_leg <- whep:::.n_cell_frac(.nbs_support(), "land_area_ha")
+  cell_pol <- cell_leg |>
+    dplyr::mutate(
+      polity_code = unname(code_to_polity[as.character(.data$area_code)])
+    ) |>
+    dplyr::select(-"area_code")
+
+  w_pol <- whep:::.n_cropland_cell_weights(cropland_ha, cell_pol)
+  w_leg <- whep:::.n_cropland_cell_weights(cropland_ha, cell_leg)
+  testthat::expect_false("area_code" %in% names(w_pol))
+  sums <- dplyr::summarise(
+    w_pol,
+    total = sum(.data$cropland_share),
+    .by = c("year", "polity_code")
+  )
+  testthat::expect_equal(sums$total, c(1, 1))
+  testthat::expect_equal(
+    dplyr::arrange(w_pol, .data$polity_code, .data$lon)$cropland_share,
+    dplyr::arrange(w_leg, .data$area_code, .data$lon)$cropland_share
+  )
+})
+
+testthat::test_that(".n_drop_uncelled_fertilizer runs purely on polity_code with parity", {
+  fert_pol <- tibble::tribble(
+    ~Element,           ~Item,                          ~Year, ~polity_code,    ~Value,
+    "Agricultural Use", "Nutrient nitrogen N (total)",  1990L, "F228-1945-1991",  800,
+    "Agricultural Use", "Nutrient phosphate P2O5 (total)", 1990L, "F228-1945-1991", 50,
+    "Agricultural Use", "Nutrient nitrogen N (total)",  1990L, "AUS-1901-2025",   200,
+    "Agricultural Use", "Nutrient nitrogen N (total)",  2015L, "SDN-2011-2025",    90,
+    "Agricultural Use", "Nutrient nitrogen N (total)",  2015L, "SSD-2011-2025",    10,
+    "Agricultural Use", "Nutrient nitrogen N (total)",  2015L, "AUS-1901-2025",   900,
+    "Agricultural Use", "Nutrient nitrogen N (total)",  2015L, "ABW-1986-2025",     0
+  )
+  sup_pol <- tibble::tribble(
+    ~year, ~polity_code,
+    1990L, "AUS-1901-2025",
+    2015L, "AUS-1901-2025"
+  )
+
+  out_pol <- whep:::.n_drop_uncelled_fertilizer(fert_pol, sup_pol)
+  out_leg <- whep:::.n_drop_uncelled_fertilizer(
+    .uncelled_fixture(),
+    .uncelled_supported()
+  )
+  testthat::expect_false("area_code" %in% names(out_pol$removed))
+  testthat::expect_false("area_code" %in% names(out_pol$fertilizer))
+  testthat::expect_equal(out_pol$removed$year, out_leg$removed$year)
+  testthat::expect_equal(
+    out_pol$removed$synthetic_n_t,
+    out_leg$removed$synthetic_n_t
+  )
+  testthat::expect_equal(
+    out_pol$removed$share_of_global,
+    out_leg$removed$share_of_global
+  )
+  testthat::expect_setequal(
+    unique(out_pol$fertilizer$polity_code),
+    c("AUS-1901-2025", "ABW-1986-2025")
+  )
+  kept <- whep:::.synthetic_n_polity(out_pol$fertilizer)
+  testthat::expect_equal(
+    sum(kept$synthetic_n_t) + sum(out_pol$removed$synthetic_n_t),
+    sum(whep:::.synthetic_n_polity(fert_pol)$synthetic_n_t)
+  )
+
+  # Raw FAOSTAT fertilizer paired with polity_code-keyed supported
+  out_mixed <- whep:::.n_drop_uncelled_fertilizer(.uncelled_fixture(), sup_pol)
+  testthat::expect_false("area_code" %in% names(out_mixed$removed))
+  testthat::expect_equal(
+    out_mixed$removed$synthetic_n_t,
+    out_leg$removed$synthetic_n_t
+  )
+  testthat::expect_setequal(
+    unique(out_mixed$fertilizer[["Area Code"]]),
+    c(10L, 22L)
+  )
+
+  # Abort branch names Polity codes
+  testthat::expect_error(
+    whep:::.n_drop_uncelled_fertilizer(fert_pol, sup_pol, action = "abort"),
+    class = "whep_uncelled_fertilizer"
+  )
+  testthat::expect_error(
+    whep:::.n_drop_uncelled_fertilizer(fert_pol, sup_pol, action = "abort"),
+    "Polity codes"
+  )
+})
+
+testthat::test_that(".n_cell_frac and .n_allocation_support run purely on polity_code", {
+  sup_pol <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~land_area_ha, ~cell_area_ha,
+    0.25, 50.25, "AUS-1901-2025",          1800,          3000,
+    0.25, 50.25, "BWA-1966-2025",           600,          3000,
+    0.75, 50.25, "AUS-1901-2025",          2000,          3000
+  )
+  frac <- whep:::.n_cell_frac(sup_pol, "land_area_ha")
+  alloc_sup <- whep:::.n_allocation_support(frac)
+  testthat::expect_false("area_code" %in% names(alloc_sup))
+  testthat::expect_equal(alloc_sup$cell_area_frac, c(0.75, 0.25, 1))
+
+  dup <- dplyr::mutate(sup_pol, polity_code = "AUS-1901-2025")
+  testthat::expect_error(
+    whep:::.n_cell_frac(dup, "land_area_ha"),
+    class = "whep_crop_allocation_identity"
+  )
+})
+
+testthat::test_that("spatialize_country_n_to_crops supports polity_code pool_missing (#1833)", {
+  totals <- tibble::tibble(
+    year = 2010L,
+    polity_code = "AUS-1901-2025",
+    n_t = 100
+  )
+  shares <- tibble::tibble(
+    year = 2010L,
+    polity_code = "AUS-1901-2025",
+    item_cbs_code = 2625L,
+    area_share = 1
+  )
+  cells <- tibble::tibble(
+    lon = c(0.25, 0.75),
+    lat = 50.25,
+    polity_code = "AUS-1901-2025",
+    polity_frac = 1,
+    cell_area_ha = 1000
+  )
+  alloc <- list(
+    weights = tibble::tibble(
+      lon = c(0.25, 0.75),
+      lat = 50.25,
+      polity_code = "AUS-1901-2025",
+      item_prod_code = 536L,
+      year = 2010L,
+      crop_area_ha = c(75, 25),
+      area_weight = c(0.75, 0.25)
+    ),
+    fallback = tibble::tibble(
+      lon = c(0.25, 0.75),
+      lat = 50.25,
+      polity_code = "AUS-1901-2025",
+      year = 2010L,
+      cropland_weight = c(0.5, 0.5)
+    ),
+    share = "polity_frac"
+  )
+  primary <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~unit, ~value,
+    2010L, "AUS-1901-2025", 536L,            2625L,          "ha",  100,
+    2010L, "AUS-1901-2025", 550L,            2625L,          "ha",  20
+  )
+  testthat::expect_warning(
+    out <- whep::spatialize_country_n_to_crops(
+      totals,
+      shares,
+      cells,
+      resolution = "grid",
+      data = list(
+        crop_allocation = alloc,
+        primary_prod = primary,
+        component_policy = "pool_missing"
+      )
+    ),
+    class = "whep_crop_component_coverage"
+  )
+  testthat::expect_equal(sum(out$n_t), 100)
+  testthat::expect_true(all(out$method_crop_components == "pool_missing"))
+  testthat::expect_false("area_code" %in% names(out))
+
+  # Structural fault still aborts on pure polity_code path.
+  bad_primary <- dplyr::mutate(
+    primary,
+    value = dplyr::if_else(.data$item_prod_code == 550L, NA_real_, .data$value)
+  )
+  testthat::expect_error(
+    whep::spatialize_country_n_to_crops(
+      totals,
+      shares,
+      cells,
+      resolution = "grid",
+      data = list(
+        crop_allocation = alloc,
+        primary_prod = bad_primary,
+        component_policy = "pool_missing"
+      )
+    ),
+    class = "whep_crop_component_coverage"
   )
 })

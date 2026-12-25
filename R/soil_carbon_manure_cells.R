@@ -18,11 +18,6 @@
 # its crops by harvested area and each polity-crop is fanned out to cells by
 # crop area, like residue and roots. Livestock location never enters it.
 
-# The placements build_soil_carbon_inputs() offers, default first.
-.sci_manure_placements <- function() {
-  c("livestock", "crop_area")
-}
-
 # The cell-grain inputs of the livestock placement, resolved once per build.
 # A supplied `data$manure` must already be keyed on cells: a national stream
 # carries no location to follow, and gridding it by crop area under this name
@@ -35,6 +30,15 @@
 }
 
 .sci_check_cell_manure <- function(manure) {
+  if (
+    is.data.frame(manure) &&
+      !rlang::has_name(manure, "territory") &&
+      (.has_populated_polity_key(manure, "polity_code") ||
+        .has_populated_polity_key(manure, "reporting_polity_code"))
+  ) {
+    resolved <- .ensure_polity_key(manure)
+    manure$territory <- as.character(resolved$polity_code)
+  }
   .check_columns(manure, c("year", "territory", "sub_territory"), "manure")
   if (anyNA(manure$sub_territory)) {
     cli::cli_abort(
@@ -93,141 +97,228 @@
 # as it carries no other carbon (the NPP chain needs harvested area too) and
 # the nitrogen layer leaves it out as well (.n_manure_crop_layer()).
 .sci_manure_cell_area <- function(weights, yr, harvested_area) {
-  cells <- dplyr::mutate(weights, year = yr)
-  faostat <- .sci_faostat_area(harvested_area)
+  w_dt <- data.table::setDT(as.list(weights))
+  w_dt[, year := as.integer(yr)]
+  w_dt <- data.table::setDT(as.list(.cb_to_polity_only(w_dt)))
+  faostat <- .sci_manure_faostat_area(harvested_area)
   if (!is.null(faostat)) {
-    cells <- dplyr::semi_join(
-      cells,
-      faostat,
-      by = c("area_code", "item_prod_code", "year")
-    )
+    join_keys <- c("polity_code", "item_prod_code", "year")
+    f_dt <- unique(data.table::setDT(as.list(faostat[join_keys])))
+    w_dt <- w_dt[f_dt, on = join_keys, nomatch = NULL]
+    w_dt <- .sci_manure_rescale_dt(w_dt, faostat, join_keys)
   }
-  cells |>
-    .sci_rescale_cell_area(harvested_area) |>
-    dplyr::select(
-      "lon",
-      "lat",
-      "area_code",
-      "item_prod_code",
-      "year",
-      "crop_area_ha"
-    )
+  cells <- .ma_dt_to_tibble(w_dt)
+  cells[c(
+    "lon",
+    "lat",
+    "polity_code",
+    "item_prod_code",
+    "year",
+    "crop_area_ha"
+  )]
 }
 
-# The manure engine on one year's cell intake, with the allocation the
-# nitrogen balance's driver uses (inst/scripts/run_nitrogen_balance.R): the
-# fixed 170 kg N/ha ceiling, at "subnational", over the cell crop layer.
+.sci_manure_faostat_area <- function(harvested_area) {
+  .crop_alloc_table_years(harvested_area)
+  if (is.null(harvested_area) || nrow(harvested_area) == 0L) {
+    return(NULL)
+  }
+  harvested_area <- .ensure_polity_key(harvested_area)
+  area <- as.numeric(harvested_area$faostat_area_ha)
+  keep <- is.finite(area) & area > 0
+  tibble::tibble(
+    polity_code = as.character(harvested_area$polity_code[keep]),
+    item_prod_code = as.character(harvested_area$item_prod_code[keep]),
+    year = as.integer(harvested_area$year[keep]),
+    faostat_area_ha = area[keep]
+  )
+}
+
+.sci_manure_rescale_dt <- function(w_dt, faostat, join_keys) {
+  f_dt <- data.table::as.data.table(faostat)
+  out <- f_dt[w_dt, on = join_keys]
+  out[,
+    crop_area_ha := data.table::fifelse(
+      is.finite(faostat_area_ha) & faostat_area_ha > 0,
+      as.numeric(area_weight) * as.numeric(faostat_area_ha),
+      as.numeric(crop_area_ha)
+    )
+  ]
+  out[, faostat_area_ha := NULL]
+  out
+}
+
+# The manure engine on one year's cell intake, with the fixed 170 kg N/ha
+# ceiling (EU Nitrates Directive 91/676/EEC) at "subnational". Un-transportable
+# surplus fills remaining cropland room within the same polity before spilling
+# proportionally by cropland area (`disposal_method = "polity_room"`), preventing
+# trace-cropland cells from receiving unphysical manure densities while
+# conserving 100% of polity manure mass.
 .sci_cell_applied <- function(yr, d, cell_area) {
   intake <- .sci_cell_intake(yr, d$cell_manure$intake_ctx, d$country_grid)
-  crops <- dplyr::transmute(
-    cell_area,
-    year = .data$year,
-    territory = as.character(.data$area_code),
-    sub_territory = .cell_id(.data$lon, .data$lat),
-    crop = .data$item_prod_code,
-    manure_n_receptivity = .data$crop_area_ha,
-    crop_area_ha = .data$crop_area_ha
+  if (rlang::has_name(intake, "territory")) {
+    intake$territory <- .nb_territory_to_polity(
+      intake$territory,
+      intake$year
+    )
+  }
+  crops <- tibble::tibble(
+    year = cell_area$year,
+    territory = as.character(cell_area$polity_code),
+    sub_territory = .cell_id(cell_area$lon, cell_area$lat),
+    crop = cell_area$item_prod_code,
+    manure_n_receptivity = cell_area$crop_area_ha,
+    crop_area_ha = cell_area$crop_area_ha
   )
   build_livestock_nutrient_flows(
     intake,
     resolution = "subnational",
-    methods = list(allocation = list(cap_method = "fixed_ceiling")),
+    methods = list(
+      allocation = list(
+        cap_method = "fixed_ceiling",
+        disposal_method = "polity_room"
+      )
+    ),
     gridded = list(crops = crops)
   )$applied
 }
 
-# Put a cell-keyed `applied` stream's cropland manure on cell-crop rows.
-#
-# A row naming a crop the cell grows lands on that cell-crop. A row with no
-# crop -- manure trucked in within the sink's room, or over-applied above the
-# cap -- or naming a crop the cell does not grow is spread over the cell's
-# crops by area, the rule the nitrogen balance applies to the same rows
-# (`unattributed_method = "cropland_area"`, build_n_inputs()). So the
-# over-cap manure the national grain drops (.sci_warn_dropped_manure_c(),
-# whep#805) is kept here, on the cell the nitrogen balance keeps it on.
-# Manure on a cell with no crop on the support is spread over its polity's
-# cropland by area, the nitrogen driver's `method_unsupported =
-# "reallocate_drop"` and this file's own rule for an unspatialized crop
-# (.sci_reallocate()); only a polity with no cropland cell at all loses it,
-# and that is reported.
 .sci_place_cell_manure <- function(applied, cell_area) {
+  cell_area <- .cb_to_polity_only(cell_area, allow_static = TRUE)
   rows <- .sci_cell_manure_rows(applied)
-  keys <- c("lon", "lat", "area_code", "item_prod_code", "year")
-  direct <- dplyr::inner_join(rows$kept, cell_area, by = keys)
-  in_cell <- dplyr::anti_join(rows$kept, cell_area, by = keys) |>
-    .sci_spread_manure(cell_area, c("lon", "lat", "area_code", "year"))
-  in_polity <- in_cell$unplaced |>
-    .sci_spread_manure(cell_area, c("area_code", "year"))
+  keys <- c("lon", "lat", "polity_code", "item_prod_code", "year")
+  k_dt <- data.table::setDT(as.list(rows$kept))
+  ca_dt <- data.table::setDT(as.list(cell_area))
+
+  direct_dt <- ca_dt[k_dt, on = keys, nomatch = NULL]
+  miss_dt <- k_dt[!ca_dt, on = keys]
+  in_cell <- .sci_spread_manure(
+    miss_dt,
+    ca_dt,
+    c("lon", "lat", "polity_code", "year")
+  )
+  in_polity <- .sci_spread_manure(
+    in_cell$unplaced,
+    ca_dt,
+    c("polity_code", "year")
+  )
+  out_cols <- c(keys, "c_mass_mg", "n_mass_mg", "crop_area_ha")
+  all_dt <- data.table::rbindlist(
+    list(
+      direct_dt[, out_cols, with = FALSE],
+      in_cell$rows[, out_cols, with = FALSE],
+      in_polity$rows[, out_cols, with = FALSE]
+    ),
+    use.names = TRUE
+  )
+  all_dt[, input_type := "manure"]
+  data.table::setcolorder(
+    all_dt,
+    c(keys, "input_type", "c_mass_mg", "n_mass_mg", "crop_area_ha")
+  )
   list(
-    rows = dplyr::bind_rows(direct, in_cell$rows, in_polity$rows) |>
-      dplyr::mutate(input_type = "manure") |>
-      dplyr::select(
-        dplyr::all_of(keys),
-        "input_type",
-        "c_mass_mg",
-        "n_mass_mg",
-        "crop_area_ha"
-      ),
+    rows = .ma_dt_to_tibble(all_dt),
     over_cap = rows$over_cap,
-    reallocated = in_cell$unplaced,
-    dropped = in_polity$unplaced
+    reallocated = .ma_dt_to_tibble(in_cell$unplaced),
+    dropped = .ma_dt_to_tibble(in_polity$unplaced)
   )
 }
 
-# Cropland rows on cell keys, summed to cell-crop, plus the over-cap rows
-# (kept, but sized for the report).
 .sci_cell_manure_rows <- function(applied) {
-  cropland <- applied |>
-    ensure_columns(tibble::tibble(
-      applied_n = numeric(),
-      over_cap = logical()
-    )) |>
-    dplyr::filter(.data$land_use == "Cropland")
-  cell <- .parse_cell_id(cropland$sub_territory)
-  cropland <- cropland |>
-    dplyr::mutate(
-      lon = round(cell$lon, 2),
-      lat = round(cell$lat, 2),
-      area_code = .manure_territory_to_area_code(.data$territory),
-      item_prod_code = .sci_manure_crop_prod_code(.data$crop),
-      year = as.integer(.data$year)
-    )
-  kept <- dplyr::summarise(
-    cropland,
-    c_mass_mg = sum(.data$applied_c, na.rm = TRUE),
-    # NOT na.rm, as in .sci_manure_components(): unknown nitrogen stays NA.
-    n_mass_mg = sum(.data$applied_n),
-    .by = c("lon", "lat", "area_code", "item_prod_code", "year")
-  )
+  dt <- data.table::setDT(as.list(applied))
+  if (!rlang::has_name(dt, "applied_n")) {
+    dt[, applied_n := NA_real_]
+  }
+  if (!rlang::has_name(dt, "over_cap")) {
+    dt[, over_cap := NA]
+  }
+  crop_dt <- dt[land_use == "Cropland"]
+  if (nrow(crop_dt) == 0L) {
+    return(list(
+      kept = tibble::tibble(
+        lon = numeric(),
+        lat = numeric(),
+        polity_code = character(),
+        item_prod_code = character(),
+        year = integer(),
+        c_mass_mg = numeric(),
+        n_mass_mg = numeric()
+      ),
+      over_cap = .ma_dt_to_tibble(crop_dt)
+    ))
+  }
+  cell <- .parse_cell_id(crop_dt$sub_territory)
+  terr_src <- if (rlang::has_name(crop_dt, "territory")) {
+    crop_dt$territory
+  } else {
+    .ensure_polity_key(crop_dt)$polity_code
+  }
+  pol_val <- .nb_territory_to_polity(terr_src, crop_dt$year)
+  u_crop <- unique(crop_dt$crop)
+  crop_map <- .sci_manure_crop_prod_code(u_crop)
+  crop_dt[, `:=`(
+    lon = round(cell$lon, 2),
+    lat = round(cell$lat, 2),
+    polity_code = pol_val,
+    item_prod_code = crop_map[match(crop, u_crop)],
+    year = as.integer(year)
+  )]
+  kept <- crop_dt[,
+    .(
+      c_mass_mg = sum(applied_c, na.rm = TRUE),
+      n_mass_mg = sum(applied_n)
+    ),
+    by = c("lon", "lat", "polity_code", "item_prod_code", "year")
+  ]
+  over_cap <- crop_dt[over_cap %in% TRUE]
   list(
-    kept = kept,
-    over_cap = dplyr::filter(cropland, .data$over_cap %in% TRUE)
+    kept = .ma_dt_to_tibble(kept),
+    over_cap = .ma_dt_to_tibble(over_cap)
   )
 }
 
-# Spread manure over the cell-crops of each `by` group in proportion to their
-# area; what finds no cell-crop in its group is returned as `unplaced`.
 .sci_spread_manure <- function(rows, cell_area, by) {
-  per_group <- dplyr::summarise(
-    rows,
-    c_mass_mg = sum(.data$c_mass_mg),
-    n_mass_mg = sum(.data$n_mass_mg),
-    .by = dplyr::all_of(by)
-  )
-  shares <- dplyr::mutate(
-    cell_area,
-    share = .data$crop_area_ha / sum(.data$crop_area_ha),
-    .by = dplyr::all_of(by)
-  )
-  list(
-    rows = per_group |>
-      dplyr::inner_join(shares, by = by, relationship = "one-to-many") |>
-      dplyr::mutate(
-        c_mass_mg = .data$c_mass_mg * .data$share,
-        n_mass_mg = .data$n_mass_mg * .data$share
-      ),
-    unplaced = dplyr::anti_join(per_group, shares, by = by)
-  )
+  r_dt <- if (data.table::is.data.table(rows)) {
+    rows
+  } else {
+    data.table::setDT(as.list(rows))
+  }
+  ca_dt <- if (data.table::is.data.table(cell_area)) {
+    cell_area
+  } else {
+    data.table::setDT(as.list(cell_area))
+  }
+  if (nrow(r_dt) == 0L) {
+    empty_r <- ca_dt[0L]
+    empty_r[, `:=`(c_mass_mg = numeric(), n_mass_mg = numeric())]
+    empty_u <- r_dt[0L, c(by, "c_mass_mg", "n_mass_mg"), with = FALSE]
+    return(list(rows = empty_r, unplaced = empty_u))
+  }
+  per_group <- r_dt[,
+    .(c_mass_mg = sum(c_mass_mg), n_mass_mg = sum(n_mass_mg)),
+    by = by
+  ]
+  tot_a <- ca_dt[, .(tot_crop_ha = sum(crop_area_ha)), by = by]
+  matched_ca <- ca_dt[
+    per_group,
+    on = by,
+    nomatch = NULL,
+    allow.cartesian = TRUE
+  ]
+  if (nrow(matched_ca) > 0L) {
+    matched_ca[tot_a, tot_crop_ha := i.tot_crop_ha, on = by]
+    matched_ca[, .sh := crop_area_ha / tot_crop_ha]
+    matched_ca[, `:=`(
+      c_mass_mg = c_mass_mg * .sh,
+      n_mass_mg = n_mass_mg * .sh
+    )]
+    matched_ca[, c("tot_crop_ha", ".sh") := NULL]
+  } else {
+    matched_ca <- ca_dt[0L]
+    matched_ca[, `:=`(c_mass_mg = numeric(), n_mass_mg = numeric())]
+  }
+  unplaced <- per_group[!tot_a, on = by]
+  list(rows = matched_ca, unplaced = unplaced)
 }
 
 # Report, once over every year, the over-cap manure kept, the manure moved
@@ -269,13 +360,13 @@
   if (lost <= 0) {
     return(invisible(NULL))
   }
-  codes <- sort(unique(dropped$area_code))
+  codes <- sort(unique(dropped$polity_code))
   cli::cli_warn(
     c(
       "{.val {round(lost, 3)}} t C of cropland manure is in
        {cli::qty(length(codes))}polit{?y/ies} with no cropland cell on the
        support and is dropped from the carbon input.",
-      i = "Affected {.field area_code}: {.val {codes}}."
+      i = "Affected {.field polity_code}: {.val {codes}}."
     ),
     class = "whep_sci_manure_no_cropland"
   )

@@ -6,10 +6,14 @@
 \usage{
 get_primary_residues(
   example = FALSE,
+  source = c("production", "pin"),
+  production = NULL,
+  years = NULL,
   cereal_residue = c("ipcc", "ensemble", "ratio", "wirsenius"),
   oil_palm_residue = c("per_product", "per_hectare", "pin"),
   non_cereal_residue = c("ipcc", "ensemble", "ratio", "pin"),
   sugar_cane_residue = c("per_product", "pin", "supplied"),
+  other_residue = c("ensemble", "ratio"),
   sugar_cane_data = NULL
 )
 }
@@ -17,19 +21,37 @@ get_primary_residues(
 \item{example}{If \code{TRUE}, return a small example output without downloading
 remote data. Default is \code{FALSE}.}
 
+\item{source}{Where crop residues come from:
+\itemize{
+\item \code{"production"} (default): computed live from primary crop production and
+harvested area via \code{\link[=build_crop_residues]{build_crop_residues()}} with zero name-keyed joins
+(Policy 5, whep#1676).
+\item \code{"pin"}: read from the legacy frozen 2025 \code{crop_residues} pin for
+sensitivity comparison.
+}}
+
+\item{production}{Optional primary production tibble passed through to
+\code{\link[=build_crop_residues]{build_crop_residues()}} when \code{source = "production"}. When \code{NULL}
+(default), \code{\link[=get_primary_production]{get_primary_production()}} is called. Passing \code{production} with
+\code{source = "pin"} aborts.}
+
+\item{years}{Optional integer vector of calendar years to keep. \code{NULL}
+(default) returns all available years.}
+
 \item{cereal_residue}{How cereal residue is estimated. One of:
 \itemize{
 \item \code{"ipcc"} (default): the IPCC yield-dependent line, above-ground residue
 dry matter = slope x grain dry-matter yield + intercept, through
 \code{\link[=calculate_crop_residues]{calculate_crop_residues()}} with its modern-variety correction.
 \item \code{"ensemble"}: the same estimator's mean of that line and the static
-\link{biomass_coefs} ratio, as the soil carbon and nitrogen chain uses it.
+\link{biomass_coefs} ratio, its default for crops without a line.
 \item \code{"ratio"}: the static \link{biomass_coefs} ratio alone.
 \item \code{"wirsenius"}: the predecessor's model, Wirsenius (2000) Table 3.16
 regional ratios, applied directly on Wirsenius's own region membership.
 }
 
-See the "Cereal residue" section. Other crops are not affected.}
+See the "Cereal residue" section. Other crops are not affected. The soil
+carbon and nitrogen chain prices cereals with this argument's default.}
 
 \item{oil_palm_residue}{How oil palm residue (fronds and trunks) is
 obtained. One of:
@@ -61,7 +83,8 @@ beans, peas, chickpeas, lentils and the other pulses, potato, and,
 through IPCC's "Tubers" line, cassava, sweet potato, yams and the other
 roots. One of \code{"ipcc"} (default), \code{"ensemble"} and \code{"ratio"}, the same
 estimators as for \code{cereal_residue}, or \code{"pin"}, the pin's ratio as for
-every other crop. See the "Non-cereal residue" section.}
+every other crop. See the "Non-cereal residue" section. The soil carbon
+and nitrogen chain prices these crops with this argument's default.}
 
 \item{sugar_cane_residue}{How sugar cane trash (tops and leaves) is
 obtained. One of:
@@ -75,6 +98,11 @@ undone and the ratio re-keyed like every other non-cereal crop.
 }
 
 See the "Sugar cane residue" section.}
+
+\item{other_residue}{How all other primary crops (without an IPCC Table 11.2
+line and not oil palm or sugar cane) are estimated when
+\code{source = "production"}: \code{"ensemble"} (default, matching the soil carbon
+and nitrogen chain) or \code{"ratio"}. Ignored when \code{source = "pin"}.}
 
 \item{sugar_cane_data}{For \code{sugar_cane_residue = "supplied"}, a tibble
 with \code{reporting_polity_code}, \code{year}, \code{residue_dm_t} and \code{source}.
@@ -115,13 +143,16 @@ fresh residue times its own residue dry-matter content,
 \code{Residue_kgDM_kgFM} in \link{biomass_coefs}, summed per row. \code{NA} where a
 crop with residue mass carries no such coefficient, so the gap stays
 visible rather than reading as zero.
+\item \code{residue_kgdm_kgfm}: The effective dry-matter content of the row
+(\code{value_dm / value}), so \code{value_dm == value * residue_kgdm_kgfm}.
 \item \code{method_residue}: how the row's residue was estimated: the
 \code{cereal_residue} method for a cereal, the \code{non_cereal_residue} method
 for a non-cereal crop with its own IPCC line,
 \code{"malaysia_nbs_per_product"} or \code{"malaysia_nbs_per_hectare"} for oil
 palm unless \code{oil_palm_residue} is \code{"pin"}; sugar cane uses
 \code{"hassuani_2005_provisional"}, \code{"supplied_gross_dm:<source>"}, or
-\code{"pin"} for its selected method; \code{"pin"} is used for
+\code{"pin"} for its selected method; \code{other_residue} (under
+\code{source = "production"}) or \code{"pin"} (under \code{source = "pin"}) is used for
 every other crop.
 }
 
@@ -271,6 +302,18 @@ Soybean, groundnut and potato then sit at 1.05-1.11 of their IPCC line in
 correction and the product dry-matter content of \code{bio_coefs}. No published
 global non-cereal series exists to check them against independently
 (whep#1399).
+
+The soil carbon and nitrogen chain prices these crops with this argument's
+default as well, so the residue it returns to the soil and the residue the
+commodity balance books come from one model (whep#1609). Soybean, the crop
+whose residue moves most, has one independent check: the field trials
+compiled by Ludemann et al. (2025), \doi{10.5061/dryad.djh9w0w4m}, with
+348 paired grain and residue dry-matter yields from 21 articles. Evaluated
+at each trial's yield and averaged per article, without the modern-variety
+correction, the Table 11.2 line books 8.6\% less residue than measured, the
+\code{"ensemble"} 8.0\% more and the \code{"ratio"} 24.6\% more; their mean absolute
+errors are 1.20, 1.28 and 1.77 t DM/ha. Trials are not a random sample of
+farms, and no such check exists for the other crops.
 }
 
 \section{Oil palm residue}{
@@ -337,13 +380,34 @@ when cultivar and harvest-age inputs are absent from this pin.
 
 SUCRE (2020), \emph{SUCRE Project Final Report}, p. 95, gives 0.12 for
 Center-South Brazil, citing Menandro et al. (2017), doi:10.1002/bbb.1760;
-those are one evidence lineage. Leite et al. (2016), doi:10.3389/fpls.2016.00466,
-Table 2, gives mean dry leaves 9 and tops 11 Mg/ha, and fresh stalk yield
-125 Mg/ha in 102 first-ratoon plots at three Southeast Brazil sites.
-(9 + 11)/125 = 0.16 is a ratio of rounded experimental means, not a
-reported mean field ratio or representative national estimate. These are
-sensitivity comparisons, not alternate universal constants or an uncertainty
-interval. The underlying Menandro full text was not read in this review.
+those are one evidence lineage. Leite et al. (2016),
+\doi{10.3389/fpls.2016.00466}, Table 2, gives mean dry leaves 9 and tops
+11 Mg/ha, and fresh stalk yield 125 Mg/ha in 102 first-ratoon plots at
+three Southeast Brazil sites ((9 + 11)/125 = 0.16 ratio of rounded means).
+Franco et al. (2013), \emph{Scientia Agricola} 70(5):305-312,
+\doi{10.1590/s0103-90162013000500004}, reports 10.7 t DM/ha gross trash
+(tops and dry leaves) on 133 t/ha fresh stalks across eight Brazilian
+varieties (0.0805 ratio of means in high-yield plant cane).
+
+Outside Brazil and South Africa, two primary field datasets confirm both
+the ~0.14-0.16 magnitude at commercial yields and strong yield/cultivar
+dispersion (whep#1551). In Queensland, Australia, Mitchell & Larsen (2000),
+\emph{A simple method for estimating the return of nutrients in sugarcane trash},
+Proc. Aust. Soc. Sugar Cane Technol. 22:212-216, Fig. 1 (seven field
+experiments; adopted by Queensland ABBA Technical Methods, March 2018),
+fit total gross unburnt trash (tops plus attached leaves) as
+\code{y = 0.18 * y_c - 2.5} t DM/ha (\code{R^2 = 0.88}, valid over 50-125 t/ha FW),
+implying 0.130 t DM/t at 50 t/ha, 0.145 t DM/t at the 2020 global mean
+yield (70.5 t/ha), 0.150 t DM/t at 82.6 t/ha (2020 Australia mean), and
+0.160 t DM/t at 125 t/ha. In Tucuman, Argentina, Romero et al. (2007),
+\emph{Sugarcane potential trash estimation: variety and cane yield effect},
+Proc. ISSCT 26:421-425, Table 1 (79 replicated cases across four cultivars
+covering 95\% of area), measure pre-harvest gross dry trash (tops, green
+and dry leaves) spanning 0.121-0.234 t DM/t fresh stalk (6.9-16.0 t DM/ha
+over 32-104 t/ha) with an overall mean near 0.16 t DM/t and declining
+trash-to-stalk ratios at higher yields. These are cross-regional
+sensitivity references, not alternate universal constants. The underlying
+Menandro (2017) full text was not read in this review.
 
 Select \code{"supplied"} for a site/region-specific model aggregated to canonical
 polity-years, with its gross-trash boundary and sources established. It
@@ -355,10 +419,13 @@ uncertainty remains explicit in \code{method_residue}.
 
 Gross DM is converted to fresh residue with the existing sugar cane
 \code{Residue_kgDM_kgFM} (0.48); recovery is not applied again to this anchor.
-The separate soil chain still uses its existing ensemble including an
-assumed sugarcane line. This estimate does not validate that line or claim the
-two chains now agree. On the same frozen pin, 2010 cane trash changes
-344.822 to 234.670 Tg DM; 2020 changes 383.588 to 261.053 Tg DM.
+The separate soil chain still defaults to its \code{"ensemble"} estimator
+(which includes an assumed sugarcane line), with opt-in CBS parity
+available via \code{residue_anchor = "cbs_anchored"} in
+\code{\link[=calculate_crop_residues]{calculate_crop_residues()}} and \code{\link[=build_soil_carbon_inputs]{build_soil_carbon_inputs()}} (whep#1653).
+On the same frozen pin, 2010 cane trash changes 344.822 to 234.670 Tg DM
+(-110.151 Tg DM, -48.343 Tg C, -0.881 Tg N); 2020 changes 383.588 to
+261.053 Tg DM (-122.535 Tg DM, -53.778 Tg C, -0.980 Tg N).
 
 Resolved anchor rows match on canonical reporting polity and year. Existing
 unresolved source labels use a flagged local pin-source-code adapter and
@@ -470,7 +537,7 @@ that tonnage difference in CBS items 5001-5003, which no commodity
 balance carries: item 1293's unbacked tonnage, screened by
 \code{method_unbacked_quantity} (#1023), and three CBS names with no
 \code{item_cbs_code}. On the tonnes that do reach a trade matrix the two
-versions differ by 0.056\%. \code{.clean_bilateral_trade()} reads either schema.
+versions differ by 0.056\%.
 }
 }
 
