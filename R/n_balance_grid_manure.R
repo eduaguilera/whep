@@ -35,9 +35,14 @@
   production,
   cbs,
   country_grid = NULL,
-  demand_tier = "ipcc"
+  demand_tier = "ipcc",
+  grass_shortage = "drop"
 ) {
   resolution <- rlang::arg_match0(resolution, c("grid", "polity"))
+  grass_shortage <- rlang::arg_match(
+    grass_shortage,
+    .grass_shortage_methods()
+  )
   if (resolution == "polity") {
     return(.run_redistribute_national(
       production = production,
@@ -51,7 +56,8 @@
     demand_tier,
     "historical",
     production = production,
-    cbs = cbs
+    cbs = cbs,
+    grass_shortage = grass_shortage
   )
   years <- sort(unique(as.integer(ctx$production$year)))
   purrr::map(years, \(yr) {

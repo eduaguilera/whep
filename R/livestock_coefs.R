@@ -778,8 +778,9 @@
 #' typical animal mass of Table 10A.5 (New), to which the text under the
 #' equation points. Both inputs are stored beside the product. Tier 1 manure
 #' N2O reads this table by default; the `nex_source` manure-engine option
-#' selects it (`"ipcc_2019"`) or the older [ipcc_2019_n_excretion]
-#' (`"as_shipped"`), see [manure_engine_options].
+#' selects it (`"ipcc_2019"`), the 2006 Guidelines edition (`"ipcc_2006"`,
+#' `whep_coef_table("ipcc_2006_n_excretion_tier1")`), or the older
+#' [ipcc_2019_n_excretion] (`"as_shipped"`), see [manure_engine_options].
 #'
 #' Only the Tier 1 ("Mean") column is carried for the five regions that also
 #' print high- and low-productivity values: footnote 1 of both tables says

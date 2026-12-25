@@ -55,6 +55,10 @@
 #'   - `proxy_beta_col`: Optional numeric column name giving per-series proxy
 #'     elasticity under `"ssm_proxy"` (overrides `proxy_beta` where finite).
 #'     Default: `NULL`.
+#'   - `proxy_sd_col`: Optional numeric column name giving per-step log-scale
+#'     driver standard deviations under `"ssm_proxy"` (added in quadrature to
+#'     the state transition variance where finite and non-negative).
+#'     Default: `NULL`.
 #'   - `polity_col`: Optional character column name supplying polity codes for
 #'     `method = "donor_share"`. Defaults to `"polity_code"` when `NULL`.
 #'   - `donor_method`: Donor pooling rule forwarded to [fill_donor_share()]
@@ -199,6 +203,7 @@ impute_whep_panel <- function(
     proxy_col = NULL,
     proxy_beta = 1.0,
     proxy_beta_col = NULL,
+    proxy_sd_col = NULL,
     polity_col = NULL,
     donor_method = "ratio_of_sums",
     donor_options = list(),
@@ -240,6 +245,13 @@ impute_whep_panel <- function(
     "proxy_beta_col",
     numeric_only = TRUE
   )
+  .panel_check_opt_col(
+    opt$proxy_sd_col,
+    data,
+    "proxy_sd_col",
+    numeric_only = TRUE
+  )
+  .pm_check_nonneg_col(opt$proxy_sd_col, data, "proxy_sd_col")
   .panel_check_opt_col(opt$segment_col, data, "segment_col")
   .panel_check_opt_col(opt$weak_obs_col, data, "weak_obs_col")
 
@@ -550,6 +562,13 @@ impute_whep_panel <- function(
   } else {
     rep(NA_real_, nrow(sorted))
   }
+  proxy_sd_row <- if (
+    identical(method, "ssm_proxy") && !is.null(opt$proxy_sd_col)
+  ) {
+    as.numeric(sorted[[opt$proxy_sd_col]])
+  } else {
+    rep(NA_real_, nrow(sorted))
+  }
   weak_obs_row <- if (!is.null(opt$weak_obs_col)) {
     !is.na(sorted[[opt$weak_obs_col]]) & as.logical(sorted[[opt$weak_obs_col]])
   } else {
@@ -566,6 +585,7 @@ impute_whep_panel <- function(
     ..obs_sd = .pm_resolve_obs_sd(sorted, opt),
     ..proxy = proxy_val,
     ..proxy_beta = proxy_beta_row,
+    ..proxy_sd = proxy_sd_row,
     ..weak_obs = weak_obs_row
   )
 
@@ -864,7 +884,8 @@ impute_whep_panel <- function(
   r_grid,
   drift,
   drift_sd_factor,
-  active_drift = NULL
+  active_drift = NULL,
+  extra_q = NULL
 ) {
   tt <- length(y_grid)
   q_base <- .pm_estimate_q(
@@ -874,6 +895,9 @@ impute_whep_panel <- function(
     active_drift = active_drift
   )
   q_vec <- q_base + (drift_sd_factor * abs(drift))^2
+  if (!is.null(extra_q)) {
+    q_vec <- q_vec + extra_q
+  }
 
   obs_idx <- which(is.finite(y_grid))
   t1 <- obs_idx[[1L]]
@@ -1587,12 +1611,18 @@ impute_whep_panel <- function(
     }
   }
 
+  extra_q <- NULL
+  if (identical(method, "ssm_proxy") && !is.null(opt$proxy_sd_col)) {
+    extra_q <- .pm_proxy_sd_to_q(grid_years, yrs, seg_df$..proxy_sd)
+  }
+
   rts <- .pm_rts_local_level(
     y_grid = y_grid,
     r_grid = r_grid,
     drift = drift,
     drift_sd_factor = opt$drift_sd_factor,
-    active_drift = active_drift
+    active_drift = active_drift,
+    extra_q = extra_q
   )
   r_med <- stats::median(r_grid[is.finite(r_grid)])
 
@@ -1662,4 +1692,46 @@ impute_whep_panel <- function(
   out$distance <- integer(0)
   out$gap_position <- character(0)
   out
+}
+
+.pm_check_nonneg_col <- function(col_nm, data, opt_nm) {
+  if (is.null(col_nm) || nrow(data) == 0L) {
+    return(invisible(TRUE))
+  }
+  v <- as.numeric(data[[col_nm]])
+  bad <- !is.na(v) & (!is.finite(v) | v < 0)
+  if (any(bad)) {
+    cli::cli_abort(
+      paste0(
+        "Column {.val {col_nm}} from {.code options${opt_nm}} ",
+        "must be finite and non-negative."
+      )
+    )
+  }
+  invisible(TRUE)
+}
+
+.pm_proxy_sd_to_q <- function(grid_years, yrs, seg_proxy_sd) {
+  tt <- length(grid_years)
+  if (tt < 2L) {
+    return(numeric(tt))
+  }
+  ok <- is.finite(seg_proxy_sd) & seg_proxy_sd >= 0
+  if (!any(ok)) {
+    return(numeric(tt))
+  }
+  if (length(yrs) == tt && all(ok) && all(yrs == grid_years)) {
+    sd_grid <- seg_proxy_sd
+  } else if (sum(ok) == 1L) {
+    sd_grid <- rep(seg_proxy_sd[ok][[1L]], tt)
+  } else {
+    sd_grid <- stats::approx(
+      x = yrs[ok],
+      y = seg_proxy_sd[ok],
+      xout = grid_years,
+      rule = 2
+    )$y
+  }
+  step_sd <- c(0, 0.5 * (sd_grid[-tt] + sd_grid[-1L]))
+  step_sd^2
 }
