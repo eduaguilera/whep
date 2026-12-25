@@ -130,3 +130,47 @@ testthat::test_that(".sjr_drop_untraded_food ignores floating-point import dust 
     "Martinique \\(MTQ-1816-2025, 1 polity-year\\)"
   )
 })
+
+testthat::test_that(".sjr_reconcile handles NA states and .sjr_cbs_food preserves restricted provenance", {
+  grid <- tibble::tribble(
+    ~cell_id, ~coverage_state, ~attribution_record_type, ~cell_positive_overshoot_n_t, ~exceedance_n_t, ~unallocated_positive_overshoot_n_t,
+    1L,       "valid",         "crop_allocation",        10,                           6,               0,
+    1L,       "valid",         "crop_allocation",        10,                           2,               0,
+    1L,       "valid",         "unallocated_residual",   10,                           0,               2,
+    2L,       NA_character_,   "crop_allocation",        99,                           99,              0,
+    3L,       "valid",         NA_character_,            5,                            99,              5
+  )
+  out <- list(
+    boundary_surplus = list(
+      grid = grid,
+      country = tibble::tibble(exceedance_n_t = 8)
+    ),
+    country_table = list(
+      country = tibble::tibble(exceedance_n_t = 8),
+      diagnostics = tibble::tibble(
+        year = 2015L,
+        cell_exceedance_n_t = 15,
+        unallocated_exceedance_n_t = 7,
+        exceedance_gap_n_t = 0
+      )
+    ),
+    sjos_class = tibble::tibble(exceedance_n_t = 8)
+  )
+  rec <- whep:::.sjr_reconcile(out, 2015L)
+  testthat::expect_identical(rec$reconciliation_status, "pass")
+  testthat::expect_equal(rec$reconciliation_cell_exceedance_n_t, 15)
+  testthat::expect_equal(rec$reconciliation_crop_exceedance_n_t, 8)
+  testthat::expect_equal(rec$reconciliation_unallocated_n_t, 7)
+
+  cbs_r <- whep::whep_carry_access(
+    tibble::tribble(
+      ~year, ~polity_code,    ~item_cbs_code, ~unit,    ~food, ~import, ~data_access,
+      2015L, "FRA-1919-2025", 2511L,          "tonnes", 100,   10,      "restricted",
+      2015L, "GLP-1816-2025", 2511L,          "tonnes", 20,    0,       "restricted"
+    )
+  )
+  food_r <- suppressWarnings(whep:::.sjr_cbs_food(2015L, cbs_r))
+  testthat::expect_identical(whep::whep_data_access(food_r), "restricted")
+  testthat::expect_identical(food_r$polity_code, "FRA-1919-2025")
+  testthat::expect_equal(food_r$food_t, 100)
+})

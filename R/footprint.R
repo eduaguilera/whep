@@ -178,6 +178,9 @@ compute_footprint <- function(
 
   intensity <- .extension_intensity(extensions, x_vec, output_tol)
   active_ext <- which(!is.na(intensity) & intensity != 0)
+  conserve_ctx <- if (isTRUE(conserve_extensions)) {
+    .fp_conserve_context(labels, extensions, x_vec, output_tol)
+  }
 
   if (!is.null(z_mat)) {
     cli::cli_inform(
@@ -203,22 +206,24 @@ compute_footprint <- function(
       active_ext,
       y_mat,
       labels,
-      fd_labels
+      fd_labels,
+      conserve_ctx = conserve_ctx
     )
   } else {
     cli::cli_inform("  Computing multiplier matrix...")
-    mp_mat <- Matrix::Diagonal(n = n, x = intensity) %*% l_inv
     cli::cli_inform("  Computing footprints...")
     result <- .fp_dense_path(
-      mp_mat,
+      l_inv,
+      intensity,
       active_ext,
       y_mat,
       labels,
-      fd_labels
+      fd_labels,
+      conserve_ctx = conserve_ctx
     )
   }
 
-  if (isTRUE(conserve_extensions)) {
+  if (isTRUE(conserve_extensions) && is.null(conserve_ctx)) {
     result <- .conserve_footprint_extensions(
       result,
       labels,
@@ -242,7 +247,8 @@ compute_footprint <- function(
   )
   method_val <- if (is.null(z_mat)) "precomputed_l_inv" else a_denominator
   result[["method_a_denominator"]] <- rep.int(method_val, nrow(result))
-  .fp_attach_legacy_role_areas(result, norm$area_map, c("origin", "target"))
+  .fp_attach_legacy_role_areas(result, norm$area_map, c("origin", "target")) |>
+    whep_carry_access(labels, fd_labels)
 }
 
 # Emit a one-line conservation gap report for the computed footprint.
@@ -331,7 +337,8 @@ compute_footprint <- function(
     added,
     if (pos < n_cols) cols[seq.int(pos + 1L, n_cols)] else list()
   )
-  tibble::new_tibble(new_cols, nrow = nrow(out))
+  tibble::new_tibble(new_cols, nrow = nrow(out)) |>
+    whep_carry_access(table, labels)
 }
 
 .fp_as_csc <- function(mat) {
@@ -360,13 +367,116 @@ compute_footprint <- function(
     .add_role_polity_meta(target_labels, "target")
 }
 
+.fp_label_meta_vecs <- function(labels) {
+  raw_codes <- labels[["polity_code"]]
+  codes <- if (is.character(raw_codes)) raw_codes else as.character(raw_codes)
+  has_lab_meta <- is.data.frame(labels) &&
+    rlang::has_name(labels, "polity_code") &&
+    rlang::has_name(labels, "reporting_polity_name") &&
+    rlang::has_name(labels, "reporting_polity_has_geometry")
+  if (has_lab_meta) {
+    keep <- !is.na(codes) & !duplicated(codes)
+    idx <- data.table::chmatch(codes, codes[keep])
+    return(list(
+      code = codes,
+      name = labels[["reporting_polity_name"]][keep][idx],
+      has_geom = labels[["reporting_polity_has_geometry"]][keep][idx]
+    ))
+  }
+  pol <- whep::polities
+  pol_codes <- .subset2(pol, "polity_code")
+  keep <- !is.na(pol_codes) & !duplicated(pol_codes)
+  idx <- data.table::chmatch(codes, pol_codes[keep])
+  list(
+    code = codes,
+    name = .subset2(pol, "polity_name")[keep][idx],
+    has_geom = .subset2(pol, "has_geometry")[keep][idx]
+  )
+}
+
+.fp_conserve_context <- function(labels, extensions, x_vec, output_tol) {
+  src_terr <- as.character(labels[["polity_code"]])
+  src_item <- as.integer(labels[["item_cbs_code"]])
+  u_terr <- unique(src_terr)
+  u_item <- unique(src_item)
+  n_item <- length(u_item)
+  n_pairs_dbl <- as.double(length(u_terr)) * as.double(n_item)
+  if (n_pairs_dbl == 0 || n_pairs_dbl > .Machine$integer.max) {
+    return(NULL)
+  }
+  n_pairs <- as.integer(n_pairs_dbl)
+  src_gid <- (data.table::chmatch(src_terr, u_terr) - 1L) *
+    n_item +
+    match(src_item, u_item)
+  source_value <- ifelse(x_vec <= output_tol, 0, pmax(extensions, 0))
+  source_value[is.na(source_value)] <- 0
+  source_totals <- numeric(n_pairs)
+  if (anyDuplicated(src_gid) == 0L) {
+    source_totals[src_gid] <- source_value
+  } else {
+    s_agg <- rowsum(source_value, src_gid, reorder = FALSE)
+    source_totals[as.integer(rownames(s_agg))] <- s_agg[, 1L]
+  }
+  list(
+    src_gid = src_gid,
+    source_totals = source_totals,
+    n_pairs = n_pairs
+  )
+}
+
+.fp_apply_conserve_flat <- function(flat, fold_sum, conserve_ctx) {
+  if (is.null(conserve_ctx) || is.null(flat) || length(flat$val) == 0L) {
+    return(flat)
+  }
+  gids <- conserve_ctx$src_gid[flat$orig]
+  flow_mass <- if (is.null(fold_sum)) {
+    flat$val
+  } else {
+    flat$val * fold_sum[flat$col]
+  }
+  valid_g <- !is.na(gids)
+  g_tot <- numeric(conserve_ctx$n_pairs)
+  if (any(valid_g)) {
+    g_agg <- rowsum(flow_mass[valid_g], gids[valid_g], reorder = FALSE)
+    g_tot[as.integer(rownames(g_agg))] <- g_agg[, 1L]
+  }
+  s_tot <- conserve_ctx$source_totals
+  scales <- numeric(conserve_ctx$n_pairs)
+  pos <- g_tot > 0 & s_tot > 0
+  if (any(pos)) {
+    scales[pos] <- ifelse(g_tot[pos] > s_tot[pos], s_tot[pos] / g_tot[pos], 1)
+  }
+  row_scale <- scales[gids]
+  if (anyNA(gids)) {
+    row_scale[is.na(gids)] <- 0
+  }
+  if (all(row_scale == 1)) {
+    return(flat)
+  }
+  new_val <- flat$val * row_scale
+  keep <- !is.na(new_val) & new_val > 0
+  if (!any(keep)) {
+    return(NULL)
+  }
+  if (all(keep)) {
+    flat$val <- new_val
+    return(flat)
+  }
+  list(
+    orig = flat$orig[keep],
+    col = flat$col[keep],
+    val = new_val[keep]
+  )
+}
+
 .fp_solve_path <- function(
   a_mat,
   intensity,
   active_ext,
   y_mat,
   labels,
-  fd_labels
+  fd_labels,
+  conserve_ctx = NULL
 ) {
   if (length(active_ext) == 0L) {
     return(.fp_empty_result(fd_labels))
@@ -380,11 +490,14 @@ compute_footprint <- function(
     }
     fold <- .fp_fold_rhs(rhs, fd_labels[["polity_code"]])
     chunks <- .fp_solve_core(a_mat, intensity, fold$v_u)
-    res <- .fp_chunks_to_fd_tbl(chunks, fold, labels, items, fd_labels)
-    if (nrow(res) == 0L) {
-      return(.empty_footprint_by_item())
-    }
-    return(.fp_attach_polities(res, labels, fd_labels))
+    return(.fp_chunks_to_fd_tbl(
+      chunks,
+      fold,
+      labels,
+      items,
+      fd_labels,
+      conserve_ctx = conserve_ctx
+    ))
   }
 
   y_c <- Matrix::drop0(.fp_as_csc(y_mat))
@@ -393,24 +506,27 @@ compute_footprint <- function(
   }
   chunks <- .fp_solve_core(a_mat, intensity, y_c)
   target_labs <- .infer_target_labels(y_c, labels)
-  res <- .fp_chunks_to_dir_tbl(chunks, labels, target_labs)
-  if (nrow(res) == 0L) {
-    return(.empty_footprint())
-  }
-  .fp_attach_polities(res, labels, target_labs)
+  .fp_chunks_to_dir_tbl(
+    chunks,
+    labels,
+    target_labs,
+    conserve_ctx = conserve_ctx
+  )
 }
 
 .fp_dense_path <- function(
-  mp_mat,
+  l_inv,
+  intensity,
   active_ext,
   y_mat,
   labels,
-  fd_labels
+  fd_labels,
+  conserve_ctx = NULL
 ) {
   if (length(active_ext) == 0L) {
     return(.fp_empty_result(fd_labels))
   }
-  mp_act <- as.matrix(mp_mat[active_ext, , drop = FALSE])
+  mp_act <- .fp_scale_active_rows(l_inv, intensity, active_ext)
   if (!is.null(fd_labels)) {
     items <- sort(unique(labels[["item_cbs_code"]]))
     label_item_idx <- match(labels[["item_cbs_code"]], items)
@@ -420,11 +536,14 @@ compute_footprint <- function(
     }
     fold <- .fp_fold_rhs(rhs, fd_labels[["polity_code"]])
     chunks <- .fp_mul_dense_chunks(mp_act, active_ext, fold$v_u)
-    res <- .fp_chunks_to_fd_tbl(chunks, fold, labels, items, fd_labels)
-    if (nrow(res) == 0L) {
-      return(.empty_footprint_by_item())
-    }
-    return(.fp_attach_polities(res, labels, fd_labels))
+    return(.fp_chunks_to_fd_tbl(
+      chunks,
+      fold,
+      labels,
+      items,
+      fd_labels,
+      conserve_ctx = conserve_ctx
+    ))
   }
 
   y_c <- Matrix::drop0(.fp_as_csc(y_mat))
@@ -433,11 +552,36 @@ compute_footprint <- function(
   }
   chunks <- .fp_mul_dense_chunks(mp_act, active_ext, y_c)
   target_labs <- .infer_target_labels(y_c, labels)
-  res <- .fp_chunks_to_dir_tbl(chunks, labels, target_labs)
-  if (nrow(res) == 0L) {
-    return(.empty_footprint())
+  .fp_chunks_to_dir_tbl(
+    chunks,
+    labels,
+    target_labs,
+    conserve_ctx = conserve_ctx
+  )
+}
+
+.fp_scale_active_rows <- function(l_inv, intensity, active_ext) {
+  int_act <- intensity[active_ext]
+  all_rows <- length(active_ext) == nrow(l_inv)
+  if (is.matrix(l_inv)) {
+    if (all_rows) {
+      return(l_inv * int_act)
+    }
+    return(l_inv[active_ext, , drop = FALSE] * int_act)
   }
-  .fp_attach_polities(res, labels, target_labs)
+  if (inherits(l_inv, "dgeMatrix")) {
+    m_raw <- matrix(l_inv@x, nrow = l_inv@Dim[1L], ncol = l_inv@Dim[2L])
+    if (all_rows) {
+      return(m_raw * int_act)
+    }
+    return(m_raw[active_ext, , drop = FALSE] * int_act)
+  }
+  sub <- if (all_rows) l_inv else l_inv[active_ext, , drop = FALSE]
+  mp_sub <- Matrix::Diagonal(n = length(active_ext), x = int_act) %*% sub
+  if (methods::is(mp_sub, "sparseMatrix")) {
+    return(mp_sub)
+  }
+  as.matrix(mp_sub)
 }
 
 .fp_mul_dense_chunks <- function(mp_act, active_ext, v_mat) {
@@ -449,11 +593,12 @@ compute_footprint <- function(
   for (k in seq_along(starts)) {
     s <- starts[k]
     e <- min(s + b_sz - 1L, n_act)
-    out[[k]] <- .fp_extract_mat_pos(
-      mp_act[s:e, , drop = FALSE] %*% v_mat,
-      active_ext[s:e],
-      0L
-    )
+    block <- if (s == 1L && e == n_act) {
+      mp_act
+    } else {
+      mp_act[s:e, , drop = FALSE]
+    }
+    out[[k]] <- .fp_extract_mat_pos(block %*% v_mat, active_ext[s:e], 0L)
   }
   out
 }
@@ -522,7 +667,7 @@ compute_footprint <- function(
   # (area, item, nnz) group as representative, then test all other columns
   # in one C-level sequence() pass over vi and vx.
   col_sum <- Matrix::colSums(v_mat)
-  ord <- order(area_id, rhs$item_idx, col_len, -col_sum)
+  ord <- order(area_id, rhs$item_idx, col_len, -col_sum, method = "radix")
   s_area <- area_id[ord]
   s_item <- rhs$item_idx[ord]
   s_len <- col_len[ord]
@@ -682,17 +827,82 @@ compute_footprint <- function(
     return(chunks)
   }
 
-  # Dense LAPACK LU/dgetrs beats single-threaded CSparse triangular solves
-  # whenever the peeled core is small enough (<= 10k -> <= 800 MB) and not
-  # near-diagonal. Larger or tree-like cores stay on sparse LU.
-  use_dense_lu <- nc <= 10000L &&
-    (nc <= 512L || Matrix::nnzero(core$a_cc) >= 2 * nc)
-  core_chunks <- if (n_dual <= ncol(v_u)) {
-    .fp_solve_dual(core, intensity, v_u, c_ext, p_ext, eps, use_dense_lu)
+  # Factor core with fill-in-aware dense vs sparse LU dispatch. Small or
+  # already-dense cores use LAPACK dense LU directly; larger sparse cores
+  # factor sparsely first and promote to dense LAPACK only when sparse LU
+  # fill-in is high enough (>= 12% dense) and n_rhs is large enough to
+  # amortize O(nc^3) dense factorization and nc^2 memory.
+  use_dual <- n_dual <= ncol(v_u)
+  n_rhs <- if (use_dual) n_dual else ncol(v_u)
+  core_lu <- .fp_prepare_core_lu(
+    core$a_cc,
+    eps = eps,
+    n_rhs = n_rhs,
+    transpose = use_dual
+  )
+  core_chunks <- if (use_dual) {
+    .fp_solve_dual(core, intensity, v_u, c_ext, p_ext, eps, core_lu)
   } else {
-    .fp_solve_primal(core, intensity, v_u, c_ext, p_ext, eps, use_dense_lu)
+    .fp_solve_primal(core, intensity, v_u, c_ext, p_ext, eps, core_lu)
   }
   c(chunks, core_chunks)
+}
+
+.fp_prepare_core_lu <- function(a_cc, eps, n_rhs, transpose = FALSE) {
+  nc <- nrow(a_cc)
+  nc_dbl <- as.double(nc)
+  nnz_cc <- as.double(Matrix::nnzero(a_cc))
+  go_dense <- nc <= 512L ||
+    (nc <= 6000L && nnz_cc >= 0.05 * nc_dbl * nc_dbl)
+
+  if (!go_dense) {
+    ia_cc <- .fp_as_csc(Matrix::Diagonal(nc) - a_cc)
+    Matrix::diag(ia_cc) <- Matrix::diag(ia_cc) + eps
+    lu_s <- Matrix::lu(ia_cc)
+    rm(ia_cc)
+    nnz_lu <- as.double(Matrix::nnzero(lu_s@L)) +
+      as.double(Matrix::nnzero(lu_s@U))
+    fill_dens <- nnz_lu / (nc_dbl * nc_dbl)
+    if (nc <= 6000L && fill_dens >= 0.12 && n_rhs >= max(256L, nc %/% 4L)) {
+      rm(lu_s)
+      go_dense <- TRUE
+    } else {
+      return(list(dense = FALSE, lu_s = lu_s))
+    }
+  }
+
+  if (isTRUE(transpose)) {
+    a_t <- Matrix::t(a_cc)
+    a_t@x <- -a_t@x
+    m_t <- methods::as(a_t, "unpackedMatrix")
+    rm(a_t)
+    Matrix::diag(m_t) <- Matrix::diag(m_t) + 1 + eps
+    lu_d <- Matrix::lu(m_t)
+    rm(m_t)
+    return(list(dense = TRUE, lu_d = lu_d))
+  }
+
+  m_cc <- -as.matrix(a_cc)
+  diag(m_cc) <- diag(m_cc) + 1 + eps
+  lu_d <- Matrix::lu(m_cc)
+  rm(m_cc)
+  list(dense = TRUE, lu_d = lu_d)
+}
+
+.fp_add_row_subset <- function(base_mat, add_mat, p_rows, dense) {
+  if (!dense && methods::is(base_mat, "sparseMatrix")) {
+    emb <- Matrix::sparseMatrix(
+      i = p_rows,
+      j = seq_along(p_rows),
+      x = rep.int(1, length(p_rows)),
+      dims = c(nrow(base_mat), length(p_rows)),
+      repr = "C"
+    )
+    return(base_mat + emb %*% add_mat)
+  }
+  out <- as.matrix(base_mat)
+  out[p_rows, ] <- out[p_rows, , drop = FALSE] + as.matrix(add_mat)
+  out
 }
 
 # Dual (transposed) core solve: solves M_CC^T W = R in row batches of active
@@ -705,9 +915,9 @@ compute_footprint <- function(
   c_ext,
   p_ext,
   eps,
-  use_dense_lu
+  core_lu
 ) {
-  nc <- length(core$c_idx)
+  use_dense_lu <- isTRUE(core_lu$dense)
   n_c_ext <- length(c_ext)
   n_p_ext <- length(p_ext)
   n_cp <- n_c_ext + n_p_ext
@@ -722,21 +932,12 @@ compute_footprint <- function(
   v_p <- if (n_p_ext > 0L) v_u[core$p_idx[p_ext], , drop = FALSE] else NULL
 
   if (use_dense_lu) {
-    a_t <- Matrix::t(core$a_cc)
-    a_t@x <- -a_t@x
-    m_t <- methods::as(a_t, "unpackedMatrix")
-    rm(a_t)
-    Matrix::diag(m_t) <- Matrix::diag(m_t) + 1 + eps
-    lu_d <- Matrix::lu(m_t)
-    rm(m_t)
+    lu_d <- core_lu$lu_d
     a_cs_use <- core$a_cs
     v_c_use <- v_c
     rhs_use <- rhs_cp
   } else {
-    ia_cc <- .fp_as_csc(Matrix::Diagonal(nc) - core$a_cc)
-    Matrix::diag(ia_cc) <- Matrix::diag(ia_cc) + eps
-    lu_s <- Matrix::lu(ia_cc)
-    rm(ia_cc)
+    lu_s <- core_lu$lu_s
     pc <- lu_s@p + 1L
     qc <- lu_s@q + 1L
     ut_c <- Matrix::t(lu_s@U)
@@ -780,8 +981,7 @@ compute_footprint <- function(
           x = intensity[core$p_idx[p_sub]] * inv_1pe2
         ) %*%
           core$a_ps[p_sub, , drop = FALSE]
-        ut_s <- as.matrix(ut_s)
-        ut_s[p_rows, ] <- ut_s[p_rows, , drop = FALSE] + as.matrix(aps_add)
+        ut_s <- .fp_add_row_subset(ut_s, aps_add, p_rows, use_dense_lu)
       }
       fp_b <- fp_b + ut_s %*% v_s
     }
@@ -795,8 +995,7 @@ compute_footprint <- function(
         x = intensity[core$p_idx[p_ext[p_loc]]] * inv_1pe
       ) %*%
         v_p[p_loc, , drop = FALSE]
-      fp_b <- as.matrix(fp_b)
-      fp_b[p_rows, ] <- fp_b[p_rows, , drop = FALSE] + as.matrix(vp_add)
+      fp_b <- .fp_add_row_subset(fp_b, vp_add, p_rows, use_dense_lu)
     }
 
     out[[k]] <- .fp_extract_mat_pos(fp_b, orig_cp[s:e], 0L)
@@ -835,24 +1034,18 @@ compute_footprint <- function(
   c_ext,
   p_ext,
   eps,
-  use_dense_lu
+  core_lu
 ) {
-  nc <- length(core$c_idx)
+  use_dense_lu <- isTRUE(core_lu$dense)
   m_u <- ncol(v_u)
   inv_1pe <- 1 / (1 + eps)
   inv_1pe2 <- inv_1pe * inv_1pe
   has_s <- length(core$s_idx) > 0L
 
   if (use_dense_lu) {
-    m_cc <- -as.matrix(core$a_cc)
-    diag(m_cc) <- diag(m_cc) + 1 + eps
-    lu_d <- Matrix::lu(m_cc)
-    rm(m_cc)
+    lu_d <- core_lu$lu_d
   } else {
-    ia_cc <- .fp_as_csc(Matrix::Diagonal(nc) - core$a_cc)
-    Matrix::diag(ia_cc) <- Matrix::diag(ia_cc) + eps
-    lu_s <- Matrix::lu(ia_cc)
-    rm(ia_cc)
+    lu_s <- core_lu$lu_s
   }
 
   b_sz <- max(32L, min(512L, as.integer(floor(8e6 / max(nrow(v_u), 1L)))))
@@ -909,10 +1102,10 @@ compute_footprint <- function(
 }
 
 .fp_extract_mat_pos <- function(mat, orig_map, col_offset) {
-  if (methods::is(mat, "CsparseMatrix")) {
-    return(.fp_extract_csc_pos(mat, orig_map, col_offset))
+  if (is.matrix(mat)) {
+    return(.fp_extract_dense_pos(mat, orig_map, col_offset))
   }
-  if (methods::is(mat, "dgeMatrix")) {
+  if (inherits(mat, "dgeMatrix")) {
     xv <- mat@x
     pos <- which(xv > 0)
     if (length(pos) == 0L) {
@@ -926,6 +1119,9 @@ compute_footprint <- function(
       col = c_loc + col_offset,
       val = xv[pos]
     ))
+  }
+  if (inherits(mat, "dgCMatrix") || methods::is(mat, "CsparseMatrix")) {
+    return(.fp_extract_csc_pos(mat, orig_map, col_offset))
   }
   .fp_extract_dense_pos(as.matrix(mat), orig_map, col_offset)
 }
@@ -976,10 +1172,29 @@ compute_footprint <- function(
   )
 }
 
-.fp_chunks_to_fd_tbl <- function(chunks, fold, labels, items, fd_labels) {
+.fp_chunks_to_fd_tbl <- function(
+  chunks,
+  fold,
+  labels,
+  items,
+  fd_labels,
+  conserve_ctx = NULL
+) {
   flat <- .fp_bind_chunks(chunks)
   if (is.null(flat) || length(flat$val) == 0L) {
     return(.empty_footprint_by_item())
+  }
+  if (!is.null(conserve_ctx)) {
+    fold_sum <- if (all(fold$grp_len == 1L)) {
+      NULL
+    } else {
+      grp_id <- rep.int(seq_along(fold$grp_len), fold$grp_len)
+      as.numeric(rowsum(fold$mem_scale, grp_id, reorder = FALSE))
+    }
+    flat <- .fp_apply_conserve_flat(flat, fold_sum, conserve_ctx)
+    if (is.null(flat) || length(flat$val) == 0L) {
+      return(.empty_footprint_by_item())
+    }
   }
   orig <- flat$orig
   col <- flat$col
@@ -1012,17 +1227,21 @@ compute_footprint <- function(
   item_idx <- fold$mem_item_idx[pos]
   rm(pos)
 
+  orig_meta <- .fp_label_meta_vecs(labels)
+  targ_meta <- .fp_label_meta_vecs(fd_labels)
   orig_items <- as.integer(labels[["item_cbs_code"]])
   items_int <- as.integer(items)
   fd_names <- fd_labels[["fd_col"]]
-  orig_pol <- as.character(labels[["polity_code"]])
-  targ_pol <- as.character(fd_labels[["polity_code"]])
 
   tibble::new_tibble(
     list(
-      origin_polity_code = orig_pol[exp_orig],
+      origin_polity_code = orig_meta$code[exp_orig],
+      origin_polity_name = orig_meta$name[exp_orig],
+      origin_polity_has_geometry = orig_meta$has_geom[exp_orig],
       origin_item = orig_items[exp_orig],
-      target_polity_code = targ_pol[fd_col_idx],
+      target_polity_code = targ_meta$code[fd_col_idx],
+      target_polity_name = targ_meta$name[fd_col_idx],
+      target_polity_has_geometry = targ_meta$has_geom[fd_col_idx],
       target_item = items_int[item_idx],
       target_fd = fd_names[fd_col_idx],
       value = exp_val
@@ -1031,26 +1250,41 @@ compute_footprint <- function(
   )
 }
 
-.fp_chunks_to_dir_tbl <- function(chunks, labels, target_labs) {
+.fp_chunks_to_dir_tbl <- function(
+  chunks,
+  labels,
+  target_labs,
+  conserve_ctx = NULL
+) {
   flat <- .fp_bind_chunks(chunks)
   if (is.null(flat) || length(flat$val) == 0L) {
     return(.empty_footprint())
+  }
+  if (!is.null(conserve_ctx)) {
+    flat <- .fp_apply_conserve_flat(flat, NULL, conserve_ctx)
+    if (is.null(flat) || length(flat$val) == 0L) {
+      return(.empty_footprint())
+    }
   }
   orig <- flat$orig
   col <- flat$col
   val <- flat$val
   rm(flat)
 
+  orig_meta <- .fp_label_meta_vecs(labels)
+  targ_meta <- .fp_label_meta_vecs(target_labs)
   orig_items <- as.integer(labels[["item_cbs_code"]])
   targ_items <- as.integer(target_labs[["item_cbs_code"]])
-  orig_pol <- as.character(labels[["polity_code"]])
-  targ_pol <- as.character(target_labs[["polity_code"]])
 
   tibble::new_tibble(
     list(
-      origin_polity_code = orig_pol[orig],
+      origin_polity_code = orig_meta$code[orig],
+      origin_polity_name = orig_meta$name[orig],
+      origin_polity_has_geometry = orig_meta$has_geom[orig],
       origin_item = orig_items[orig],
-      target_polity_code = targ_pol[col],
+      target_polity_code = targ_meta$code[col],
+      target_polity_name = targ_meta$name[col],
+      target_polity_has_geometry = targ_meta$has_geom[col],
       target_item = targ_items[col],
       value = val
     ),
@@ -1180,7 +1414,7 @@ compute_footprint <- function(
   } else {
     sdt <- data.table::setDT(list(gid = src_gid, value = source_value))[,
       lapply(.SD, sum),
-      keyby = "gid",
+      by = "gid",
       .SDcols = "value"
     ]
     source_totals[sdt[["gid"]]] <- sdt[["value"]]
@@ -1188,7 +1422,7 @@ compute_footprint <- function(
 
   rdt <- data.table::setDT(list(gid = res_gid, value = res_val))[,
     lapply(.SD, sum),
-    keyby = "gid",
+    by = "gid",
     .SDcols = "value"
   ]
   g_ids <- rdt[["gid"]]

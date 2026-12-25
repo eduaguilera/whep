@@ -529,8 +529,8 @@ testthat::test_that("'ara' output is unchanged by grassland_split (T09)", {
 testthat::test_that("'all' forwards grassland_split and grassland (T09)", {
   # Exercises .sjos_boundary_surplus() directly (the private composer),
   # mocking build_n_boundary_exceedance() to capture exactly what it
-  # receives -- the full driver's downstream tables (classification,
-  # footprint) are not exercised here, only the forwarding contract.
+  # receives. The composer invokes build_n_boundary_exceedance() once for
+  # "grid" and derives "country" from that grid via .nbx_resolve().
   data <- .sjos_nitrogen_test_data()
   data$critical$critical_land_use <- "all"
   grassland_stub <- list(
@@ -541,7 +541,8 @@ testthat::test_that("'all' forwards grassland_split and grassland (T09)", {
   )
   data$grassland <- grassland_stub
   surplus <- whep::calculate_n_surplus(data$balance)
-  seen <- list()
+  seen <- new.env(parent = emptyenv())
+  seen$calls <- list()
   testthat::local_mocked_bindings(
     build_n_boundary_exceedance = function(
       ...,
@@ -550,7 +551,7 @@ testthat::test_that("'all' forwards grassland_split and grassland (T09)", {
       grassland_split,
       grassland
     ) {
-      seen[[resolution]] <<- list(
+      seen$calls[[resolution]] <- list(
         land_use = land_use,
         grassland_split = grassland_split,
         grassland = grassland
@@ -560,12 +561,10 @@ testthat::test_that("'all' forwards grassland_split and grassland (T09)", {
   )
   opts <- list(boundary_land_use = "all", grassland_split = "image_density")
   whep:::.sjos_boundary_surplus(surplus, data, opts)
-  testthat::expect_named(seen, c("grid", "country"))
-  for (res in c("grid", "country")) {
-    testthat::expect_equal(seen[[res]]$land_use, "all")
-    testthat::expect_equal(seen[[res]]$grassland_split, "image_density")
-    testthat::expect_identical(seen[[res]]$grassland, grassland_stub)
-  }
+  testthat::expect_named(seen$calls, "grid")
+  testthat::expect_equal(seen$calls$grid$land_use, "all")
+  testthat::expect_equal(seen$calls$grid$grassland_split, "image_density")
+  testthat::expect_identical(seen$calls$grid$grassland, grassland_stub)
 })
 
 testthat::test_that("'all' + 'image_density' with no inputs aborts (T09)", {
@@ -990,4 +989,59 @@ testthat::test_that("build_sjos_nitrogen stamps FBS provenance and supports opt-
     ),
     "must be one of|invalid"
   )
+})
+
+testthat::test_that(".sjos_boundary_surplus and .sjos_protein_by_item preserve parity and restricted provenance", {
+  data <- .sjos_nitrogen_test_data()
+  surplus <- whep::calculate_n_surplus(data$balance)
+  for (neg in c("keep", "clamp")) {
+    opts <- list(
+      boundary_land_use = "ara",
+      grassland_split = "none",
+      negative_critical = neg
+    )
+    bnd <- whep:::.sjos_boundary_surplus(surplus, data, opts)
+    ref_country <- whep::build_n_boundary_exceedance(
+      surplus = surplus,
+      critical = data$critical,
+      land_use = "ara",
+      resolution = "country",
+      metric = "surplus",
+      actual_year = 2010L,
+      critical_reference_year = 2010L,
+      grassland_split = "none",
+      negative_critical = neg
+    )
+    testthat::expect_equal(bnd$country, ref_country)
+  }
+
+  # Restricted provenance survives country aggregation and GForce protein sum
+  surp_r <- whep::whep_carry_access(
+    dplyr::mutate(surplus, data_access = "restricted")
+  )
+  bnd_r <- whep:::.sjos_boundary_surplus(
+    surp_r,
+    data,
+    list(
+      boundary_land_use = "ara",
+      grassland_split = "none",
+      negative_critical = "clamp"
+    )
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(bnd_r$country),
+    "restricted"
+  )
+
+  cbs_food_r <- whep::whep_carry_access(
+    tibble::tribble(
+      ~year, ~polity_code,    ~item_cbs_code, ~food_t, ~data_access,
+      2010L, "ARM-1991-2025", 2511L,          1000,    "restricted",
+      2010L, "ARM-1991-2025", 2511L,          500,     "restricted"
+    )
+  )
+  prot_r <- whep:::.sjos_protein_by_item(list(cbs_food = cbs_food_r))
+  testthat::expect_identical(whep::whep_data_access(prot_r), "restricted")
+  testthat::expect_identical(nrow(prot_r), 1L)
+  testthat::expect_gt(prot_r$protein_t, 0)
 })

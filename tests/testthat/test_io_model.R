@@ -1541,3 +1541,74 @@ testthat::test_that("gap_reconciliation validates mode, required columns, and em
     testthat::expect_identical(names(res), names(empty_cbs))
   }
 })
+
+testthat::test_that(".build_shares_matrix_direct matches .build_trade_shares + .build_shares_matrix", {
+  pols <- c("AFG-1919-2025", "ARM-1991-2025", "ESP-1800-2025")
+  m1 <- matrix(
+    c(0, 10, 0, 5, 0, 3, 2, 0, 0),
+    nrow = 3,
+    dimnames = list(rev(pols), rev(pols))
+  )
+  m2 <- matrix(
+    c(0, NA_real_, 4, 0),
+    nrow = 2,
+    dimnames = list(pols[1:2], pols[1:2])
+  )
+  btd <- tibble::tibble(
+    year = c(2015L, 2015L),
+    item_cbs_code = c(10L, 20L),
+    bilateral_trade = list(m1, m2)
+  )
+  cbs_yr <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~production, ~export, ~stock_withdrawal,
+    2015L, "AFG-1919-2025", 10L,            100,         10,      5,
+    2015L, "ARM-1991-2025", 10L,            50,          5,       0,
+    2015L, "ESP-1800-2025", 10L,            80,          20,      NA_real_,
+    2015L, "AFG-1919-2025", 20L,            40,          0,       0,
+    2015L, "ARM-1991-2025", 20L,            30,          0,       0
+  )
+  dims <- list(
+    areas = pols,
+    items = c(10L, 20L, 30L),
+    n_areas = 3L,
+    n_items = 3L
+  )
+  ref_ts <- whep:::.build_trade_shares(btd, cbs_yr, dims)
+  ref_sm <- whep:::.build_shares_matrix(
+    ref_ts,
+    dims$items,
+    dims$n_areas,
+    dims$n_items
+  )
+  dir_sm <- whep:::.build_shares_matrix_direct(btd, cbs_yr, dims)
+  testthat::expect_equal(
+    as.matrix(dir_sm),
+    as.matrix(ref_sm),
+    tolerance = 1e-15
+  )
+})
+
+testthat::test_that(".btd_long_to_matrices aggregates duplicates and build_io_model carries restricted provenance", {
+  btd_long <- whep::whep_carry_access(
+    tibble::tribble(
+      ~year, ~polity_code,    ~partner_polity_code, ~item_cbs_code, ~value,   ~data_access,
+      2000L, "AFG-1919-2025", "ARM-1991-2025",      10L,            4,        "restricted",
+      2000L, "AFG-1919-2025", "ARM-1991-2025",      10L,            6,        "restricted",
+      2000L, "AFG-1919-2025", "AFG-1919-2025",      10L,            99,       "restricted",
+      2000L, "ARM-1991-2025", "AFG-1919-2025",      10L,            NA_real_, "restricted"
+    )
+  )
+  mats <- whep:::.btd_long_to_matrices(btd_long)
+  testthat::expect_identical(whep::whep_data_access(mats), "restricted")
+  m <- mats$bilateral_trade[[1L]]
+  testthat::expect_equal(m["AFG-1919-2025", "ARM-1991-2025"], 10)
+  testthat::expect_equal(m["AFG-1919-2025", "AFG-1919-2025"], 0)
+  testthat::expect_equal(m["ARM-1991-2025", "AFG-1919-2025"], 0)
+
+  f <- io_two_country_fixture()
+  cbs_r <- whep::whep_carry_access(
+    dplyr::mutate(f$cbs, data_access = "restricted")
+  )
+  io_r <- suppressMessages(whep::build_io_model(f$su, f$btd, cbs_r))
+  testthat::expect_identical(whep::whep_data_access(io_r), "restricted")
+})

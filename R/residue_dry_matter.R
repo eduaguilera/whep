@@ -115,7 +115,13 @@ build_origin_residue_kgdm <- function(
   bilat_norm <- .normalise_origin_bilateral(bilateral_trade, feed_items)
 
   if (nrow(cbs_norm) == 0L) {
-    return(.empty_origin_residue_kgdm())
+    return(whep_carry_access(
+      .empty_origin_residue_kgdm(),
+      cbs,
+      domestic_kgdm,
+      bilateral_trade,
+      item_kgdm
+    ))
   }
 
   traced_imp <- .trace_import_residue_kgdm(bilat_norm, dom_norm)
@@ -127,7 +133,7 @@ build_origin_residue_kgdm <- function(
     unresolved_policy = unresolved_policy
   )
   .assert_origin_residue_bounds(resolved)
-  resolved
+  whep_carry_access(resolved, cbs, domestic_kgdm, bilateral_trade, item_kgdm)
 }
 
 # Dry-matter content of the residue the commodity balance feeds (whep#1215).
@@ -166,62 +172,57 @@ build_origin_residue_kgdm <- function(
       class = "whep_residue_no_dry_matter"
     )
   }
-  residues <- .ensure_residue_dm_polity(residues)
-  feed <- residues |>
-    dplyr::select(
-      "year",
-      "polity_code",
-      "item_cbs_code_crop",
-      "item_cbs_code_residue",
-      "value",
-      "value_dm"
-    ) |>
-    dplyr::filter(
-      as.integer(.data$item_cbs_code_residue) %in% feed_items,
-      !is.na(.data$polity_code)
-    )
-  if (nrow(feed) == 0L) {
-    return(.empty_residue_kgdm())
+  keyed <- .ensure_residue_dm_polity(residues)
+  item_res <- as.integer(keyed$item_cbs_code_residue)
+  keep_in <- !is.na(keyed$polity_code) &
+    !is.na(item_res) &
+    item_res %in% feed_items
+  if (!any(keep_in)) {
+    return(whep_carry_access(.empty_residue_kgdm(), residues))
   }
-  split_feed <- feed |>
-    .residue_recovered_split(warn = FALSE) |>
-    dplyr::mutate(
-      year = as.integer(.data$year),
-      polity_code = as.character(.data$polity_code),
-      item_cbs_code = as.integer(.data$item_cbs_code_residue),
-      # `feed_dm_t` is named for dry matter but carries the pin's fresh mass:
-      # the destiny rates are unitless, so the split keeps the input's unit.
-      feed_fm_t = .data$feed_dm_t,
-      feed_true_dm_t = .data$feed_dm_t * .data$value_dm / .data$value
-    ) |>
-    dplyr::select(
-      "year",
-      "polity_code",
-      "item_cbs_code",
-      "feed_fm_t",
-      "feed_true_dm_t"
-    ) |>
-    dplyr::filter(.data$feed_fm_t > 0)
-  if (nrow(split_feed) == 0L) {
-    return(.empty_residue_kgdm())
-  }
-  dt <- data.table::as.data.table(split_feed)
-  agg <- dt[,
-    .(
-      feed_fm_t = sum(feed_fm_t),
-      feed_true_dm_t = sum(feed_true_dm_t)
+  feed <- tibble::new_tibble(
+    list(
+      year = keyed$year[keep_in],
+      polity_code = keyed$polity_code[keep_in],
+      item_cbs_code_crop = keyed$item_cbs_code_crop[keep_in],
+      item_cbs_code_residue = keyed$item_cbs_code_residue[keep_in],
+      value = keyed$value[keep_in],
+      value_dm = keyed$value_dm[keep_in]
     ),
-    by = c("year", "polity_code", "item_cbs_code")
+    nrow = sum(keep_in)
+  )
+  split_res <- .residue_recovered_split(feed, warn = FALSE)
+  # `feed_dm_t` is named for dry matter but carries the pin's fresh mass:
+  # the destiny rates are unitless, so the split keeps the input's unit.
+  fm <- split_res$feed_dm_t
+  pos <- !is.na(fm) & fm > 0
+  if (!any(pos)) {
+    return(whep_carry_access(.empty_residue_kgdm(), residues))
+  }
+  dt <- data.table::setDT(list(
+    year = as.integer(split_res$year[pos]),
+    polity_code = as.character(split_res$polity_code[pos]),
+    item_cbs_code = as.integer(split_res$item_cbs_code_residue[pos]),
+    feed_fm_t = fm[pos],
+    feed_true_dm_t = fm[pos] * split_res$value_dm[pos] / split_res$value[pos]
+  ))
+  agg <- dt[,
+    lapply(.SD, sum),
+    by = c("year", "polity_code", "item_cbs_code"),
+    .SDcols = c("feed_fm_t", "feed_true_dm_t")
   ]
-  agg |>
-    tibble::as_tibble() |>
-    dplyr::transmute(
-      year = as.integer(.data$year),
-      polity_code = as.character(.data$polity_code),
-      item_cbs_code = as.integer(.data$item_cbs_code),
-      residue_kgdm_kgfm = .data$feed_true_dm_t / .data$feed_fm_t
-    ) |>
-    dplyr::filter(!is.na(.data$residue_kgdm_kgfm))
+  kgdm <- agg[["feed_true_dm_t"]] / agg[["feed_fm_t"]]
+  ok <- !is.na(kgdm)
+  tibble::new_tibble(
+    list(
+      year = agg[["year"]][ok],
+      polity_code = agg[["polity_code"]][ok],
+      item_cbs_code = agg[["item_cbs_code"]][ok],
+      residue_kgdm_kgfm = kgdm[ok]
+    ),
+    nrow = sum(ok)
+  ) |>
+    whep_carry_access(residues)
 }
 
 # Boundary-1 territorial key normaliser for residue dry-matter tables: trusts
@@ -322,29 +323,32 @@ build_origin_residue_kgdm <- function(
   }
   keyed <- .ensure_residue_dm_polity(cbs)
   has_feed <- rlang::has_name(keyed, "feed")
-  df <- tibble::tibble(
-    year = as.integer(keyed$year),
-    polity_code = as.character(keyed$polity_code),
-    item_cbs_code = as.integer(keyed$item_cbs_code),
-    production = dplyr::coalesce(as.numeric(keyed$production), 0),
-    import = dplyr::coalesce(as.numeric(keyed$import), 0),
-    feed_fm_t = if (has_feed) {
-      as.numeric(keyed$feed)
-    } else {
-      rep(NA_real_, nrow(keyed))
-    }
-  ) |>
-    dplyr::filter(
-      .data$item_cbs_code %in% feed_items,
-      !is.na(.data$year),
-      !is.na(.data$polity_code)
-    )
-  if (nrow(df) == 0L) {
-    return(df)
+  yr <- as.integer(keyed$year)
+  pol <- as.character(keyed$polity_code)
+  item <- as.integer(keyed$item_cbs_code)
+  in_scope <- !is.na(item) & item %in% feed_items & !is.na(yr) & !is.na(pol)
+  if (!any(in_scope)) {
+    return(tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      item_cbs_code = integer(),
+      production = numeric(),
+      import = numeric(),
+      feed_fm_t = numeric()
+    ))
   }
-  bad_neg <- df$production < 0 |
-    df$import < 0 |
-    (has_feed & !is.na(df$feed_fm_t) & df$feed_fm_t < 0)
+  prod_v <- as.numeric(keyed$production[in_scope])
+  prod_v[is.na(prod_v)] <- 0
+  imp_v <- as.numeric(keyed$import[in_scope])
+  imp_v[is.na(imp_v)] <- 0
+  feed_v <- if (has_feed) {
+    as.numeric(keyed$feed[in_scope])
+  } else {
+    rep.int(NA_real_, sum(in_scope))
+  }
+  bad_neg <- prod_v < 0 |
+    imp_v < 0 |
+    (has_feed & !is.na(feed_v) & feed_v < 0)
   if (any(bad_neg, na.rm = TRUE)) {
     cli::cli_abort(
       "{.arg cbs} contains negative residue production, import or feed mass.",
@@ -352,19 +356,39 @@ build_origin_residue_kgdm <- function(
     )
   }
   keep <- if (has_feed) {
-    !is.na(df$feed_fm_t) & df$feed_fm_t > 0
+    !is.na(feed_v) & feed_v > 0
   } else {
-    df$production > 0 | df$import > 0
+    prod_v > 0 | imp_v > 0
   }
-  df <- df[keep, , drop = FALSE]
-  if (anyDuplicated(df[c("year", "polity_code", "item_cbs_code")]) > 0L) {
+  yr_k <- yr[in_scope][keep]
+  pol_k <- pol[in_scope][keep]
+  item_k <- item[in_scope][keep]
+  if (
+    length(yr_k) > 1L &&
+      anyDuplicated(data.table::setDT(list(
+        year = yr_k,
+        polity_code = pol_k,
+        item_cbs_code = item_k
+      ))) >
+        0L
+  ) {
     cli::cli_abort(
       "{.arg cbs} has duplicate {.field (year, polity_code, item_cbs_code)} \\
        residue keys.",
       class = "whep_duplicate_residue_cbs"
     )
   }
-  df
+  tibble::new_tibble(
+    list(
+      year = yr_k,
+      polity_code = pol_k,
+      item_cbs_code = item_k,
+      production = prod_v[keep],
+      import = imp_v[keep],
+      feed_fm_t = feed_v[keep]
+    ),
+    nrow = length(yr_k)
+  )
 }
 
 # Boundary-1 validation of domestic crop-mix dry-matter table.
@@ -385,24 +409,28 @@ build_origin_residue_kgdm <- function(
     )
   }
   keyed <- .ensure_residue_dm_polity(domestic_kgdm)
-  out <- tibble::tibble(
-    year = as.integer(keyed$year),
-    polity_code = as.character(keyed$polity_code),
-    item_cbs_code = as.integer(keyed$item_cbs_code),
-    domestic_kgdm_kgfm = as.numeric(keyed$residue_kgdm_kgfm)
-  ) |>
-    dplyr::filter(
-      .data$item_cbs_code %in% feed_items,
-      !is.na(.data$year),
-      !is.na(.data$polity_code),
-      !is.na(.data$domestic_kgdm_kgfm)
-    )
-  if (nrow(out) == 0L) {
-    return(out)
+  yr <- as.integer(keyed$year)
+  pol <- as.character(keyed$polity_code)
+  item <- as.integer(keyed$item_cbs_code)
+  val <- as.numeric(keyed$residue_kgdm_kgfm)
+  keep <- !is.na(item) &
+    item %in% feed_items &
+    !is.na(yr) &
+    !is.na(pol) &
+    !is.na(val)
+  if (!any(keep)) {
+    return(tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      item_cbs_code = integer(),
+      domestic_kgdm_kgfm = numeric()
+    ))
   }
-  bad_val <- !is.finite(out$domestic_kgdm_kgfm) |
-    out$domestic_kgdm_kgfm <= 0 |
-    out$domestic_kgdm_kgfm > 1
+  yr_k <- yr[keep]
+  pol_k <- pol[keep]
+  item_k <- item[keep]
+  val_k <- val[keep]
+  bad_val <- !is.finite(val_k) | val_k <= 0 | val_k > 1
   if (any(bad_val)) {
     cli::cli_abort(
       "{.arg domestic_kgdm} contains {.field residue_kgdm_kgfm} outside \\
@@ -410,14 +438,30 @@ build_origin_residue_kgdm <- function(
       class = "whep_invalid_residue_kgdm"
     )
   }
-  if (anyDuplicated(out[c("year", "polity_code", "item_cbs_code")]) > 0L) {
+  if (
+    length(yr_k) > 1L &&
+      anyDuplicated(data.table::setDT(list(
+        year = yr_k,
+        polity_code = pol_k,
+        item_cbs_code = item_k
+      ))) >
+        0L
+  ) {
     cli::cli_abort(
       "{.arg domestic_kgdm} has duplicate \\
        {.field (year, polity_code, item_cbs_code)} keys.",
       class = "whep_duplicate_residue_kgdm"
     )
   }
-  out
+  tibble::new_tibble(
+    list(
+      year = yr_k,
+      polity_code = pol_k,
+      item_cbs_code = item_k,
+      domestic_kgdm_kgfm = val_k
+    ),
+    nrow = length(yr_k)
+  )
 }
 
 # Boundary-1 validation of item-level fallback dry-matter coefficients.
@@ -515,8 +559,12 @@ build_origin_residue_kgdm <- function(
   }
   bt <- tibble::as_tibble(bilateral_trade)
   if (rlang::has_name(bt, "unit")) {
-    u_low <- tolower(as.character(bt$unit))
-    bt <- bt[is.na(u_low) | u_low %in% c("tonnes", "t"), , drop = FALSE]
+    u_chr <- as.character(bt$unit)
+    u_uniq <- unique(u_chr)
+    u_ok <- is.na(u_uniq) | tolower(u_uniq) %in% c("tonnes", "t")
+    if (!all(u_ok)) {
+      bt <- bt[u_ok[data.table::chmatch(u_chr, u_uniq)], , drop = FALSE]
+    }
   }
   bt$year <- as.integer(bt$year)
   bt$item_cbs_code <- as.integer(bt$item_cbs_code)
@@ -595,60 +643,93 @@ build_origin_residue_kgdm <- function(
   if (!any(keep)) {
     return(.empty_origin_bilateral())
   }
-  tibble::tibble(
+  dt <- data.table::setDT(list(
     year = year[keep],
     item_cbs_code = item_cbs_code[keep],
     exporter_polity_code = exporter[keep],
     importer_polity_code = importer[keep],
     value = value[keep]
-  ) |>
-    dplyr::summarise(
-      value = sum(.data$value),
-      .by = c(
-        "year",
-        "item_cbs_code",
-        "exporter_polity_code",
-        "importer_polity_code"
-      )
-    )
+  ))
+  agg <- dt[,
+    lapply(.SD, sum),
+    by = c(
+      "year",
+      "item_cbs_code",
+      "exporter_polity_code",
+      "importer_polity_code"
+    ),
+    .SDcols = "value"
+  ]
+  tibble::new_tibble(
+    list(
+      year = agg[["year"]],
+      item_cbs_code = agg[["item_cbs_code"]],
+      exporter_polity_code = agg[["exporter_polity_code"]],
+      importer_polity_code = agg[["importer_polity_code"]],
+      value = agg[["value"]]
+    ),
+    nrow = nrow(agg)
+  )
 }
 
 .normalise_pin_bilateral <- function(bt) {
-  el <- tolower(trimws(as.character(bt$element)))
-  bt <- bt[el %in% c("export", "import"), , drop = FALSE]
-  el <- el[el %in% c("export", "import")]
-  if (nrow(bt) == 0L) {
+  el_chr <- as.character(bt$element)
+  el_uniq <- unique(el_chr)
+  el_norm <- tolower(trimws(el_uniq))
+  el_id <- data.table::chmatch(el_chr, el_uniq)
+  el <- el_norm[el_id]
+  valid_el <- el %in% c("export", "import")
+  if (!any(valid_el)) {
     return(.empty_origin_bilateral())
   }
-  rep_pol <- as.character(bt$reporting_polity_code)
-  par_pol <- as.character(bt$partner_polity_code)
-  is_exp <- el == "export"
+  yr <- bt$year[valid_el]
+  item <- bt$item_cbs_code[valid_el]
+  val <- bt$value[valid_el]
+  rep_pol <- as.character(bt$reporting_polity_code[valid_el])
+  par_pol <- as.character(bt$partner_polity_code[valid_el])
+  is_exp <- el[valid_el] == "export"
   exp_edges <- .collapse_directed_bilateral(
-    year = bt$year[is_exp],
-    item_cbs_code = bt$item_cbs_code[is_exp],
+    year = yr[is_exp],
+    item_cbs_code = item[is_exp],
     exporter = rep_pol[is_exp],
     importer = par_pol[is_exp],
-    value = bt$value[is_exp]
+    value = val[is_exp]
   )
   imp_edges <- .collapse_directed_bilateral(
-    year = bt$year[!is_exp],
-    item_cbs_code = bt$item_cbs_code[!is_exp],
+    year = yr[!is_exp],
+    item_cbs_code = item[!is_exp],
     exporter = par_pol[!is_exp],
     importer = rep_pol[!is_exp],
-    value = bt$value[!is_exp]
+    value = val[!is_exp]
   )
-  dplyr::bind_rows(
-    exp_edges,
-    dplyr::anti_join(
-      imp_edges,
-      exp_edges,
-      by = c(
-        "year",
-        "item_cbs_code",
-        "exporter_polity_code",
-        "importer_polity_code"
-      )
-    )
+  if (nrow(exp_edges) == 0L) {
+    return(imp_edges)
+  }
+  if (nrow(imp_edges) == 0L) {
+    return(exp_edges)
+  }
+  key_cols <- c(
+    "year",
+    "item_cbs_code",
+    "exporter_polity_code",
+    "importer_polity_code"
+  )
+  exp_dt <- data.table::as.data.table(exp_edges)
+  imp_dt <- data.table::as.data.table(imp_edges)
+  imp_only <- imp_dt[!exp_dt, on = key_cols]
+  if (nrow(imp_only) == 0L) {
+    return(exp_edges)
+  }
+  comb <- data.table::rbindlist(list(exp_dt, imp_only))
+  tibble::new_tibble(
+    list(
+      year = comb[["year"]],
+      item_cbs_code = comb[["item_cbs_code"]],
+      exporter_polity_code = comb[["exporter_polity_code"]],
+      importer_polity_code = comb[["importer_polity_code"]],
+      value = comb[["value"]]
+    ),
+    nrow = nrow(comb)
   )
 }
 
@@ -671,86 +752,100 @@ build_origin_residue_kgdm <- function(
   if (nrow(bilat_norm) == 0L) {
     return(empty)
   }
-  edges <- bilat_norm |>
-    dplyr::left_join(
-      dom_norm |>
-        dplyr::transmute(
-          year = .data$year,
-          item_cbs_code = .data$item_cbs_code,
-          exporter_polity_code = .data$polity_code,
-          direct_donor_kgdm = .data$domestic_kgdm_kgfm
-        ),
-      by = c("year", "item_cbs_code", "exporter_polity_code"),
-      relationship = "many-to-one",
-      na_matches = "never"
-    )
+  n_e <- nrow(bilat_norm)
+  edges_dt <- data.table::setDT(list(
+    year = bilat_norm$year,
+    item_cbs_code = bilat_norm$item_cbs_code,
+    exporter_polity_code = bilat_norm$exporter_polity_code,
+    importer_polity_code = bilat_norm$importer_polity_code
+  ))
+  val <- bilat_norm$value
 
-  # One-hop re-export composition for exporters without a domestic crop mix:
-  # weighted strictly across their incoming edges from direct domestic donors.
-  reexp <- edges |>
-    dplyr::filter(!is.na(.data$direct_donor_kgdm)) |>
-    dplyr::summarise(
-      reexp_donor_kgdm = sum(.data$value * .data$direct_donor_kgdm) /
-        sum(.data$value),
-      .by = c("year", "item_cbs_code", "importer_polity_code")
-    ) |>
-    dplyr::rename(exporter_polity_code = "importer_polity_code")
+  direct_kgdm <- if (nrow(dom_norm) > 0L) {
+    dom_dt <- data.table::setDT(list(
+      year = dom_norm$year,
+      item_cbs_code = dom_norm$item_cbs_code,
+      exporter_polity_code = dom_norm$polity_code
+    ))
+    d_hit <- dom_dt[
+      edges_dt,
+      on = c("year", "item_cbs_code", "exporter_polity_code"),
+      which = TRUE
+    ]
+    dom_norm$domestic_kgdm_kgfm[d_hit]
+  } else {
+    rep.int(NA_real_, n_e)
+  }
 
-  edges |>
-    dplyr::left_join(
-      reexp,
+  has_dir <- !is.na(direct_kgdm)
+  reexp_kgdm <- if (any(has_dir)) {
+    r_in <- data.table::setDT(list(
+      year = edges_dt[["year"]][has_dir],
+      item_cbs_code = edges_dt[["item_cbs_code"]][has_dir],
+      exporter_polity_code = edges_dt[["importer_polity_code"]][has_dir],
+      val_w = val[has_dir] * direct_kgdm[has_dir],
+      val = val[has_dir]
+    ))
+    reexp_agg <- r_in[,
+      lapply(.SD, sum),
       by = c("year", "item_cbs_code", "exporter_polity_code"),
-      relationship = "many-to-one",
-      na_matches = "never"
-    ) |>
-    dplyr::mutate(
-      eff_donor_kgdm = dplyr::coalesce(
-        .data$direct_donor_kgdm,
-        .data$reexp_donor_kgdm
-      ),
-      direct_t = dplyr::if_else(
-        !is.na(.data$direct_donor_kgdm),
-        .data$value,
-        0
-      ),
-      reexp_t = dplyr::if_else(
-        is.na(.data$direct_donor_kgdm) & !is.na(.data$reexp_donor_kgdm),
-        .data$value,
-        0
-      ),
-      resolved_t = .data$direct_t + .data$reexp_t,
-      resolved_dm_t = dplyr::if_else(
-        !is.na(.data$eff_donor_kgdm),
-        .data$value * .data$eff_donor_kgdm,
-        0
-      )
-    ) |>
-    dplyr::summarise(
-      bilateral_import_t = sum(.data$value),
-      bilateral_direct_t = sum(.data$direct_t),
-      bilateral_reexport_t = sum(.data$reexp_t),
-      resolved_t = sum(.data$resolved_t),
-      resolved_dm_t = sum(.data$resolved_dm_t),
-      .by = c("year", "item_cbs_code", "importer_polity_code")
-    ) |>
-    dplyr::transmute(
-      year = .data$year,
-      polity_code = .data$importer_polity_code,
-      item_cbs_code = .data$item_cbs_code,
-      import_kgdm_kgfm = dplyr::if_else(
-        .data$resolved_t > 0,
-        .data$resolved_dm_t / .data$resolved_t,
-        NA_real_
-      ),
-      bilateral_import_t = .data$bilateral_import_t,
-      bilateral_direct_t = .data$bilateral_direct_t,
-      bilateral_reexport_t = .data$bilateral_reexport_t,
-      bilateral_resolved_share = dplyr::if_else(
-        .data$bilateral_import_t > 0,
-        .data$resolved_t / .data$bilateral_import_t,
-        NA_real_
-      )
+      .SDcols = c("val_w", "val")
+    ]
+    reexp_vec <- reexp_agg[["val_w"]] / reexp_agg[["val"]]
+    r_hit <- reexp_agg[
+      edges_dt,
+      on = c("year", "item_cbs_code", "exporter_polity_code"),
+      which = TRUE
+    ]
+    reexp_vec[r_hit]
+  } else {
+    rep.int(NA_real_, n_e)
+  }
+
+  has_re <- !has_dir & !is.na(reexp_kgdm)
+  eff_kgdm <- ifelse(has_dir, direct_kgdm, reexp_kgdm)
+  direct_t <- ifelse(has_dir, val, 0)
+  reexp_t <- ifelse(has_re, val, 0)
+  resolved_t <- direct_t + reexp_t
+  resolved_dm_t <- ifelse(!is.na(eff_kgdm), val * eff_kgdm, 0)
+
+  agg_dt <- data.table::setDT(list(
+    year = edges_dt[["year"]],
+    item_cbs_code = edges_dt[["item_cbs_code"]],
+    importer_polity_code = edges_dt[["importer_polity_code"]],
+    bilateral_import_t = val,
+    bilateral_direct_t = direct_t,
+    bilateral_reexport_t = reexp_t,
+    resolved_t = resolved_t,
+    resolved_dm_t = resolved_dm_t
+  ))[,
+    lapply(.SD, sum),
+    by = c("year", "item_cbs_code", "importer_polity_code"),
+    .SDcols = c(
+      "bilateral_import_t",
+      "bilateral_direct_t",
+      "bilateral_reexport_t",
+      "resolved_t",
+      "resolved_dm_t"
     )
+  ]
+
+  imp_t <- agg_dt[["bilateral_import_t"]]
+  res_t <- agg_dt[["resolved_t"]]
+  res_dm <- agg_dt[["resolved_dm_t"]]
+  tibble::new_tibble(
+    list(
+      year = agg_dt[["year"]],
+      polity_code = agg_dt[["importer_polity_code"]],
+      item_cbs_code = agg_dt[["item_cbs_code"]],
+      import_kgdm_kgfm = ifelse(res_t > 0, res_dm / res_t, NA_real_),
+      bilateral_import_t = imp_t,
+      bilateral_direct_t = agg_dt[["bilateral_direct_t"]],
+      bilateral_reexport_t = agg_dt[["bilateral_reexport_t"]],
+      bilateral_resolved_share = ifelse(imp_t > 0, res_t / imp_t, NA_real_)
+    ),
+    nrow = nrow(agg_dt)
+  )
 }
 
 # Blend domestic and origin-weighted import dry-matter content per supply pool,
@@ -767,142 +862,161 @@ build_origin_residue_kgdm <- function(
   # for real trade). Clamp sub-1e-12 relative shares to zero so balancing
   # dust never turns a pure domestic producer unresolved.
   share_tol <- 1e-12
-  joined <- cbs_norm |>
-    dplyr::left_join(
-      dom_norm,
-      by = c("year", "polity_code", "item_cbs_code"),
-      relationship = "one-to-one",
-      na_matches = "never"
-    ) |>
-    dplyr::left_join(
-      traced_imp,
-      by = c("year", "polity_code", "item_cbs_code"),
-      relationship = "one-to-one",
-      na_matches = "never"
-    ) |>
-    dplyr::left_join(
-      item_norm,
-      by = "item_cbs_code",
-      relationship = "many-to-one",
-      na_matches = "never"
-    ) |>
-    dplyr::mutate(
-      bilateral_import_t = dplyr::coalesce(.data$bilateral_import_t, 0),
-      bilateral_direct_t = dplyr::coalesce(.data$bilateral_direct_t, 0),
-      bilateral_reexport_t = dplyr::coalesce(.data$bilateral_reexport_t, 0),
-      total_supply = .data$production + .data$import,
-      raw_dom_share = dplyr::case_when(
-        .data$total_supply > 0 ~ .data$production / .data$total_supply,
-        !is.na(.data$domestic_kgdm_kgfm) ~ 1,
-        TRUE ~ 0
-      ),
-      raw_imp_share = dplyr::if_else(
-        .data$total_supply > 0,
-        .data$import / .data$total_supply,
-        0
-      ),
-      domestic_share = dplyr::case_when(
-        .data$raw_imp_share <= share_tol & .data$raw_dom_share > share_tol ~ 1,
-        .data$raw_dom_share <= share_tol & .data$raw_imp_share > share_tol ~ 0,
-        TRUE ~ .data$raw_dom_share
-      ),
-      import_share = dplyr::case_when(
-        .data$raw_imp_share <= share_tol & .data$raw_dom_share > share_tol ~ 0,
-        .data$raw_dom_share <= share_tol & .data$raw_imp_share > share_tol ~ 1,
-        TRUE ~ .data$raw_imp_share
-      ),
-      has_dom = !is.na(.data$domestic_kgdm_kgfm),
-      has_imp = !is.na(.data$import_kgdm_kgfm),
-      dom_needed = .data$domestic_share > 0,
-      imp_needed = .data$import_share > 0,
-      dom_unresolved = .data$dom_needed & !.data$has_dom,
-      imp_unresolved = .data$imp_needed & !.data$has_imp,
-      zero_supply_unresolved = .data$total_supply == 0 & !.data$has_dom,
-      is_unresolved = .data$dom_unresolved |
-        .data$imp_unresolved |
-        .data$zero_supply_unresolved
-    )
+  n_c <- nrow(cbs_norm)
+  cbs_dt <- data.table::setDT(list(
+    year = cbs_norm$year,
+    polity_code = cbs_norm$polity_code,
+    item_cbs_code = cbs_norm$item_cbs_code
+  ))
+  key_cols <- c("year", "polity_code", "item_cbs_code")
 
-  .handle_unresolved_residue_dm(joined, unresolved_policy)
-}
+  dom_kgdm <- if (nrow(dom_norm) > 0L) {
+    dom_dt <- data.table::setDT(list(
+      year = dom_norm$year,
+      polity_code = dom_norm$polity_code,
+      item_cbs_code = dom_norm$item_cbs_code
+    ))
+    dom_norm$domestic_kgdm_kgfm[dom_dt[cbs_dt, on = key_cols, which = TRUE]]
+  } else {
+    rep.int(NA_real_, n_c)
+  }
 
-.handle_unresolved_residue_dm <- function(joined, unresolved_policy) {
-  unres_idx <- which(joined$is_unresolved)
+  if (nrow(traced_imp) > 0L) {
+    imp_dt <- data.table::setDT(list(
+      year = traced_imp$year,
+      polity_code = traced_imp$polity_code,
+      item_cbs_code = traced_imp$item_cbs_code
+    ))
+    ihit <- imp_dt[cbs_dt, on = key_cols, which = TRUE]
+    imp_kgdm <- traced_imp$import_kgdm_kgfm[ihit]
+    b_imp_t <- traced_imp$bilateral_import_t[ihit]
+    b_imp_t[is.na(b_imp_t)] <- 0
+    b_dir_t <- traced_imp$bilateral_direct_t[ihit]
+    b_dir_t[is.na(b_dir_t)] <- 0
+    b_re_t <- traced_imp$bilateral_reexport_t[ihit]
+    b_re_t[is.na(b_re_t)] <- 0
+    b_res_sh <- traced_imp$bilateral_resolved_share[ihit]
+  } else {
+    imp_kgdm <- rep.int(NA_real_, n_c)
+    b_imp_t <- numeric(n_c)
+    b_dir_t <- numeric(n_c)
+    b_re_t <- numeric(n_c)
+    b_res_sh <- rep.int(NA_real_, n_c)
+  }
+
+  item_kgdm <- item_norm$item_kgdm_kgfm[
+    match(cbs_norm$item_cbs_code, item_norm$item_cbs_code)
+  ]
+  prod_v <- cbs_norm$production
+  imp_v <- cbs_norm$import
+  total_supply <- prod_v + imp_v
+  has_dom <- !is.na(dom_kgdm)
+  has_imp <- !is.na(imp_kgdm)
+  raw_dom_share <- ifelse(
+    total_supply > 0,
+    prod_v / total_supply,
+    ifelse(has_dom, 1, 0)
+  )
+  raw_imp_share <- ifelse(total_supply > 0, imp_v / total_supply, 0)
+  pure_dom <- raw_imp_share <= share_tol & raw_dom_share > share_tol
+  pure_imp <- raw_dom_share <= share_tol & raw_imp_share > share_tol
+  domestic_share <- ifelse(pure_dom, 1, ifelse(pure_imp, 0, raw_dom_share))
+  import_share <- ifelse(pure_dom, 0, ifelse(pure_imp, 1, raw_imp_share))
+
+  dom_needed <- domestic_share > 0
+  imp_needed <- import_share > 0
+  is_unresolved <- (dom_needed & !has_dom) |
+    (imp_needed & !has_imp) |
+    (total_supply == 0 & !has_dom)
+
+  unres_idx <- which(is_unresolved)
   if (length(unres_idx) > 0L) {
+    unres_df <- tibble::new_tibble(
+      list(
+        year = cbs_norm$year[unres_idx],
+        polity_code = cbs_norm$polity_code[unres_idx],
+        item_cbs_code = cbs_norm$item_cbs_code[unres_idx],
+        import = imp_v[unres_idx],
+        feed_fm_t = cbs_norm$feed_fm_t[unres_idx]
+      ),
+      nrow = length(unres_idx)
+    )
     if (unresolved_policy == "abort") {
-      .abort_unresolved_residue_dm(joined[unres_idx, , drop = FALSE])
+      .abort_unresolved_residue_dm(unres_df)
     }
     if (unresolved_policy == "item_fallback") {
-      missing_item <- is.na(joined$item_kgdm_kgfm[unres_idx])
+      missing_item <- is.na(item_kgdm[unres_idx])
       if (any(missing_item)) {
         .abort_unresolved_residue_dm(
-          joined[unres_idx[missing_item], , drop = FALSE],
+          unres_df[missing_item, , drop = FALSE],
           reason = paste0(
             "No item-level fallback coefficient exists in {.arg item_kgdm}."
           )
         )
       }
-      .warn_unresolved_origin_dm(joined[unres_idx, , drop = FALSE])
+      .warn_unresolved_origin_dm(unres_df)
     }
   }
 
-  out <- joined |>
-    dplyr::mutate(
-      eff_dom = dplyr::coalesce(.data$domestic_kgdm_kgfm, .data$item_kgdm_kgfm),
-      eff_imp = dplyr::coalesce(.data$import_kgdm_kgfm, .data$item_kgdm_kgfm),
-      blended_resolved = dplyr::case_when(
-        !.data$imp_needed & .data$has_dom ~ .data$domestic_kgdm_kgfm,
-        !.data$dom_needed & .data$imp_needed & .data$has_imp ~
-          .data$import_kgdm_kgfm,
-        .data$dom_needed & .data$imp_needed & .data$has_dom & .data$has_imp ~
-          .data$domestic_share *
-          .data$domestic_kgdm_kgfm +
-          .data$import_share * .data$import_kgdm_kgfm,
-        TRUE ~ NA_real_
-      ),
-      fallback_kgdm = dplyr::if_else(
-        .data$total_supply > 0,
-        .data$domestic_share *
-          .data$eff_dom +
-          .data$import_share * .data$eff_imp,
-        .data$item_kgdm_kgfm
-      ),
-      residue_kgdm_kgfm = dplyr::case_when(
-        !.data$is_unresolved ~ .data$blended_resolved,
-        unresolved_policy == "item_fallback" ~ .data$fallback_kgdm,
-        TRUE ~ NA_real_
-      ),
-      method_residue_dm = dplyr::case_when(
-        !.data$is_unresolved & !.data$imp_needed ~ "domestic_mix",
-        !.data$is_unresolved & !.data$dom_needed ~ "import_origin_mix",
-        !.data$is_unresolved ~ "mixed_origin_mix",
-        unresolved_policy == "item_fallback" ~ "item_fallback",
-        TRUE ~ "unresolved_na"
-      ),
-      feed_dm_t = dplyr::if_else(
-        !is.na(.data$feed_fm_t),
-        .data$feed_fm_t * .data$residue_kgdm_kgfm,
-        NA_real_
-      )
-    ) |>
-    dplyr::select(
-      "year",
-      "polity_code",
-      "item_cbs_code",
-      "residue_kgdm_kgfm",
-      "method_residue_dm",
-      "domestic_share",
-      "import_share",
-      "domestic_kgdm_kgfm",
-      "import_kgdm_kgfm",
-      "bilateral_import_t",
-      "bilateral_direct_t",
-      "bilateral_reexport_t",
-      "bilateral_resolved_share",
-      "feed_fm_t",
-      "feed_dm_t"
+  eff_dom <- ifelse(has_dom, dom_kgdm, item_kgdm)
+  eff_imp <- ifelse(has_imp, imp_kgdm, item_kgdm)
+  blended <- rep.int(NA_real_, n_c)
+  m_dom <- !imp_needed & has_dom
+  m_imp <- !dom_needed & imp_needed & has_imp
+  m_mix <- dom_needed & imp_needed & has_dom & has_imp
+  blended[m_dom] <- dom_kgdm[m_dom]
+  blended[m_imp] <- imp_kgdm[m_imp]
+  blended[m_mix] <- domestic_share[m_mix] *
+    dom_kgdm[m_mix] +
+    import_share[m_mix] * imp_kgdm[m_mix]
+
+  fallback_kgdm <- ifelse(
+    total_supply > 0,
+    domestic_share * eff_dom + import_share * eff_imp,
+    item_kgdm
+  )
+  res_kgdm <- if (unresolved_policy == "item_fallback") {
+    ifelse(is_unresolved, fallback_kgdm, blended)
+  } else {
+    ifelse(is_unresolved, NA_real_, blended)
+  }
+  unres_label <- if (unresolved_policy == "item_fallback") {
+    "item_fallback"
+  } else {
+    "unresolved_na"
+  }
+  method_dm <- ifelse(
+    is_unresolved,
+    unres_label,
+    ifelse(
+      !imp_needed,
+      "domestic_mix",
+      ifelse(!dom_needed, "import_origin_mix", "mixed_origin_mix")
     )
-  out
+  )
+  feed_fm <- cbs_norm$feed_fm_t
+  feed_dm <- ifelse(!is.na(feed_fm), feed_fm * res_kgdm, NA_real_)
+
+  tibble::new_tibble(
+    list(
+      year = cbs_norm$year,
+      polity_code = cbs_norm$polity_code,
+      item_cbs_code = cbs_norm$item_cbs_code,
+      residue_kgdm_kgfm = res_kgdm,
+      method_residue_dm = method_dm,
+      domestic_share = domestic_share,
+      import_share = import_share,
+      domestic_kgdm_kgfm = dom_kgdm,
+      import_kgdm_kgfm = imp_kgdm,
+      bilateral_import_t = b_imp_t,
+      bilateral_direct_t = b_dir_t,
+      bilateral_reexport_t = b_re_t,
+      bilateral_resolved_share = b_res_sh,
+      feed_fm_t = feed_fm,
+      feed_dm_t = feed_dm
+    ),
+    nrow = n_c
+  )
 }
 
 .assert_origin_residue_bounds <- function(tbl) {
@@ -1003,75 +1117,108 @@ build_origin_residue_kgdm <- function(
   if (is.null(residue_kgdm)) {
     return(x)
   }
-  x_pol <- .ensure_residue_dm_polity(x)$polity_code
+  feed_items_int <- as.integer(feed_items)
+  item_int <- as.integer(x$item_cbs_code)
+  res_idx <- which(!is.na(item_int) & item_int %in% feed_items_int)
+  if (length(res_idx) == 0L) {
+    .ensure_residue_dm_polity(x)
+    out <- x
+    if (isTRUE(add_provenance)) {
+      out$method_residue_dm <- rep.int(NA_character_, nrow(out))
+    }
+    return(whep_carry_access(out, x, residue_kgdm))
+  }
+
+  x_sub <- x[res_idx, , drop = FALSE]
+  sub_pol <- as.character(.ensure_residue_dm_polity(x_sub)$polity_code)
+  sub_yr <- as.integer(x_sub$year)
+  sub_item <- item_int[res_idx]
+
   kgdm_keyed <- .ensure_residue_dm_polity(residue_kgdm)
+  k_yr <- as.integer(kgdm_keyed$year)
+  k_pol <- as.character(kgdm_keyed$polity_code)
+  k_item <- as.integer(kgdm_keyed$item_cbs_code)
+  k_val <- as.numeric(kgdm_keyed$residue_kgdm_kgfm)
+  k_ok <- !is.na(k_yr) & !is.na(k_pol) & !is.na(k_item)
+
   has_method <- rlang::has_name(kgdm_keyed, "method_residue_dm")
-  kgdm_join <- tibble::tibble(
-    .year = as.integer(kgdm_keyed$year),
-    .polity_key = as.character(kgdm_keyed$polity_code),
-    .item_cbs_code = as.integer(kgdm_keyed$item_cbs_code),
-    residue_kgdm_kgfm = as.numeric(kgdm_keyed$residue_kgdm_kgfm),
-    .matched_method = if (has_method) {
-      as.character(kgdm_keyed$method_residue_dm)
-    } else {
-      dplyr::if_else(
-        !is.na(kgdm_keyed$residue_kgdm_kgfm),
-        "domestic_mix",
-        NA_character_
+  k_meth <- if (has_method) {
+    as.character(kgdm_keyed$method_residue_dm)
+  } else {
+    ifelse(!is.na(k_val), "domestic_mix", NA_character_)
+  }
+
+  matched_val <- rep.int(NA_real_, length(res_idx))
+  matched_meth <- rep.int(NA_character_, length(res_idx))
+  sub_ok <- !is.na(sub_yr) & !is.na(sub_pol)
+  if (any(k_ok) && any(sub_ok)) {
+    k_dt <- data.table::setDT(list(
+      year = k_yr[k_ok],
+      polity_code = k_pol[k_ok],
+      item_cbs_code = k_item[k_ok]
+    ))
+    if (nrow(k_dt) > 1L && anyDuplicated(k_dt) > 0L) {
+      cli::cli_abort(
+        "{.arg residue_kgdm} has duplicate {.field (year, polity_code, item_cbs_code)} keys.",
+        class = c(
+          "whep_duplicate_residue_kgdm",
+          "dplyr_error_join_relationship_many_to_one"
+        )
       )
     }
-  )
-  out <- x |>
-    dplyr::mutate(
-      .year = as.integer(.data$year),
-      .polity_key = as.character(x_pol),
-      .item_cbs_code = as.integer(.data$item_cbs_code)
-    ) |>
-    dplyr::left_join(
-      kgdm_join,
-      by = c(".year", ".polity_key", ".item_cbs_code"),
-      relationship = "many-to-one",
-      na_matches = "never"
-    )
-  is_res <- out$.item_cbs_code %in% as.integer(feed_items)
-  gap <- is_res & is.na(out$residue_kgdm_kgfm)
+    s_dt <- data.table::setDT(list(
+      year = sub_yr[sub_ok],
+      polity_code = sub_pol[sub_ok],
+      item_cbs_code = sub_item[sub_ok]
+    ))
+    hit <- k_dt[
+      s_dt,
+      on = c("year", "polity_code", "item_cbs_code"),
+      which = TRUE
+    ]
+    matched_val[sub_ok] <- k_val[k_ok][hit]
+    matched_meth[sub_ok] <- k_meth[k_ok][hit]
+  }
+
+  gap <- is.na(matched_val)
   if (any(gap)) {
     if (unresolved_policy == "abort") {
-      gap_keys <- tibble::tibble(
-        polity_code = out$.polity_key[gap],
-        year = out$.year[gap],
-        item_cbs_code = out$.item_cbs_code[gap]
+      gap_keys <- tibble::new_tibble(
+        list(
+          polity_code = sub_pol[gap],
+          year = sub_yr[gap],
+          item_cbs_code = sub_item[gap]
+        ),
+        nrow = sum(gap)
       )
       .abort_unresolved_residue_dm(gap_keys)
     }
     if (unresolved_policy == "item_fallback" && !is.null(mass_col)) {
-      .warn_residue_kgdm_gap(out, mass_col, feed_items = feed_items)
+      mass_t <- round(sum(x[[mass_col]][res_idx[gap]], na.rm = TRUE))
+      .emit_residue_kgdm_gap_warn(sum(gap), mass_t)
     }
   }
+
+  out <- x
   if (unresolved_policy == "na") {
-    out$product_kgdm_kgfm[is_res] <- out$residue_kgdm_kgfm[is_res]
+    out$product_kgdm_kgfm[res_idx] <- matched_val
   } else {
-    out$product_kgdm_kgfm <- dplyr::coalesce(
-      out$residue_kgdm_kgfm,
-      out$product_kgdm_kgfm
-    )
+    hit_ok <- !gap
+    if (any(hit_ok)) {
+      out$product_kgdm_kgfm[res_idx[hit_ok]] <- matched_val[hit_ok]
+    }
   }
   if (isTRUE(add_provenance)) {
-    out$method_residue_dm <- dplyr::case_when(
-      !is_res ~ NA_character_,
-      !is.na(out$residue_kgdm_kgfm) ~ out$.matched_method,
-      unresolved_policy == "item_fallback" ~ "item_fallback",
-      TRUE ~ "unresolved_na"
-    )
+    prov <- rep.int(NA_character_, nrow(out))
+    unres_lbl <- if (unresolved_policy == "item_fallback") {
+      "item_fallback"
+    } else {
+      "unresolved_na"
+    }
+    prov[res_idx] <- ifelse(gap, unres_lbl, matched_meth)
+    out$method_residue_dm <- prov
   }
-  out |>
-    dplyr::select(
-      -".year",
-      -".polity_key",
-      -".item_cbs_code",
-      -"residue_kgdm_kgfm",
-      -".matched_method"
-    )
+  whep_carry_access(out, x, residue_kgdm)
 }
 
 # Residue feed the crop-mix table did not cover keeps the item coefficient;
@@ -1086,7 +1233,10 @@ build_origin_residue_kgdm <- function(
     return(invisible(NULL))
   }
   mass_t <- round(sum(out[[mass_col]][gap], na.rm = TRUE))
-  n_rows <- sum(gap)
+  .emit_residue_kgdm_gap_warn(sum(gap), mass_t)
+}
+
+.emit_residue_kgdm_gap_warn <- function(n_rows, mass_t) {
   cli::cli_warn(
     c(
       "!" = "{n_rows} residue feed rows ({mass_t} t fresh) have no crop-mix
