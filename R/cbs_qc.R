@@ -138,7 +138,13 @@
     " = ",
     .cbs_tonnes(worst$value)
   )
-  years <- range(negative$year)
+  fin_yrs <- negative$year[is.finite(negative$year)]
+  year_txt <- if (length(fin_yrs) > 0L) {
+    years <- range(fin_yrs)
+    paste0("in ", years[1L], "-", years[2L])
+  } else {
+    "in unknown years"
+  }
   setting_txt <- if (is.null(negative_supply)) {
     "{.arg .fixed_data} was supplied, so no treatment was applied."
   } else {
@@ -151,7 +157,7 @@
     c(
       "!" = paste0(
         "{nrow(negative)} published row{?s} carr{?ies/y} a negative mass, ",
-        "in {years[1]}-{years[2]}: {element_txt}."
+        "{year_txt}: {element_txt}."
       ),
       "*" = "Largest: {.val {worst_txt}}.",
       "i" = paste0(
@@ -191,6 +197,26 @@
       "i" = "A frame summed on {.field value} must carry the unit of the \\
              quantity it sums."
     ))
+  }
+  if (!is.null(key_cols)) {
+    if (
+      !is.character(key_cols) ||
+        length(key_cols) == 0L ||
+        any(is.na(key_cols)) ||
+        any(!nzchar(key_cols))
+    ) {
+      cli::cli_abort(
+        "{.arg key_cols} must be a non-empty character vector or {.code NULL}."
+      )
+    }
+    missing_cols <- key_cols[!rlang::has_name(df, key_cols)]
+    if (length(missing_cols) > 0L) {
+      cli::cli_abort(c(
+        "The {.val {source_label}} record is missing {.arg key_cols} \\
+         column{?s}: {.field {missing_cols}}.",
+        "i" = "Every column named in {.arg key_cols} must exist in {.arg df}."
+      ))
+    }
   }
   units <- .distinct_units(df)
   if (length(units) <= 1L) {

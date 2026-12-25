@@ -259,7 +259,7 @@
       val <- get(value_col)
       time <- get(time_col)
       is_cf <- !is.na(qc_carry_forward) & qc_carry_forward
-      anchor <- !is_cf & !is.na(val)
+      anchor <- !is_cf & is.finite(val) & is.finite(time)
       n_anchor <- cumsum(anchor)
       n_max <- if (any(anchor)) max(n_anchor[anchor]) else 0L
       anchor_start <- max(0L, n_max - anchor_years + 1L)
@@ -274,14 +274,17 @@
     c(".slope", ".intercept", ".smoothed") := {
       ax <- .time[.use_anchor]
       ay <- .val[.use_anchor]
-      if (length(ax) >= 2) {
+      ok <- is.finite(ax) & is.finite(ay)
+      ax <- ax[ok]
+      ay <- ay[ok]
+      if (length(unique(ax)) >= 2L) {
         fit <- stats::coef(stats::lm(ay ~ ax))
         slope <- fit[2]
         intercept <- fit[1]
         smoothed <- pmax(intercept + slope * .time, 0)
-      } else if (length(ax) == 1) {
+      } else if (length(ax) >= 1L) {
         slope <- 0
-        intercept <- ay
+        intercept <- mean(ay)
         smoothed <- pmax(intercept + slope * .time, 0)
       } else {
         # No anchor points (e.g. a fully-constant series where every row
@@ -321,7 +324,7 @@
   }
   n_total <- nrow(df)
   n_flagged <- sum(!is.na(df$qc_flag))
-  pct <- round(100 * n_flagged / n_total, 2)
+  pct <- if (n_total == 0L) 0 else round(100 * n_flagged / n_total, 2)
 
   cli::cli_h2("QC summary: {label}")
   cli::cli_text("Total rows: {n_total}")

@@ -88,8 +88,9 @@ diagnose_fbs_trade_mechanisms <- function(
   old_df <- if (is.null(fbs_old)) {
     NULL
   } else {
+    .cbs_diag_validate_frame(fbs_old, "fbs_old")
     .cbs_diag_check_unit_match(fbs_new, fbs_old)
-    .cbs_mech_prep_fbs(fbs_old, "fbs_old", opts$items)
+    .cbs_mech_prep_fbs(fbs_old, "fbs_old", opts$items, validate = FALSE)
   }
   trade_df <- if (is.null(trade_totals)) {
     NULL
@@ -110,7 +111,11 @@ diagnose_fbs_trade_mechanisms <- function(
     overlap_years = opts$overlap_years
   )
   if (nrow(base$items) == 0L) {
-    empty_res <- .cbs_mech_empty_result(!is.null(old_df), !is.null(trade_df))
+    empty_res <- .cbs_mech_empty_result(
+      !is.null(old_df),
+      !is.null(trade_df),
+      with_label = rlang::has_name(new_df, "item_cbs")
+    )
     return(list(
       summary = whep_carry_access(
         empty_res$summary,
@@ -143,13 +148,15 @@ diagnose_fbs_trade_mechanisms <- function(
     ))
   }
 
+  traded_items <- unique(base$items$item_cbs_code)
+  new_traded <- new_df[new_df[["item_cbs_code"]] %in% traded_items]
   trade_mapped <- if (is.null(trade_df)) {
     NULL
   } else {
-    .cbs_mech_join_trade(trade_df, map_df, unique(base$items$item_cbs_code))
+    .cbs_mech_join_trade(trade_df, map_df, traded_items)
   }
 
-  polities_dt <- .cbs_mech_polities(new_df, old_df, trade_mapped)
+  polities_dt <- .cbs_mech_polities(new_traded, old_df, trade_mapped)
   pol_stats <- .cbs_mech_polity_stats(
     polities_dt,
     has_old = !is.null(old_df),
@@ -164,7 +171,7 @@ diagnose_fbs_trade_mechanisms <- function(
   classes <- if (is.null(trade_mapped)) {
     .cbs_mech_empty_classes()
   } else {
-    .cbs_mech_trade_classes(new_df, trade_mapped)
+    .cbs_mech_trade_classes(new_traded, trade_mapped)
   }
 
   summary_tbl <- .cbs_mech_build_summary(
@@ -218,6 +225,7 @@ diagnose_fbs_trade_mechanisms <- function(
 ) {
   .cbs_diag_validate_frame(fbs_new, "fbs_new")
   .cbs_diag_validate_bounds(ratio_bounds, excess_threshold)
+  overlap_years <- .cbs_diag_validate_overlap(overlap_years)
   if (!is.null(fbs_old)) {
     .cbs_diag_validate_frame(fbs_old, "fbs_old")
     .cbs_diag_check_unit_match(fbs_new, fbs_old)
@@ -225,14 +233,15 @@ diagnose_fbs_trade_mechanisms <- function(
 
   annual <- .cbs_diag_trade_annual(fbs_new, ratio_bounds, excess_threshold)
   if (nrow(annual) == 0L) {
+    has_lbl <- rlang::has_name(fbs_new, "item_cbs")
     return(list(
       annual = whep_carry_access(
-        .cbs_diag_empty_annual(!is.null(fbs_old)),
+        .cbs_diag_empty_annual(!is.null(fbs_old), with_label = has_lbl),
         fbs_new,
         fbs_old
       ),
       items = whep_carry_access(
-        .cbs_diag_empty_items(!is.null(fbs_old)),
+        .cbs_diag_empty_items(!is.null(fbs_old), with_label = has_lbl),
         fbs_new,
         fbs_old
       )
@@ -289,6 +298,7 @@ diagnose_fbs_trade_mechanisms <- function(
     )
   }
   code <- as.integer(item_cbs_code)
+  overlap_years <- .cbs_diag_validate_overlap(overlap_years)
   if (!is.null(fbs_old)) {
     .cbs_diag_validate_frame(fbs_old, "fbs_old")
     .cbs_diag_check_unit_match(fbs_new, fbs_old)
@@ -362,6 +372,23 @@ diagnose_fbs_trade_mechanisms <- function(
   invisible(NULL)
 }
 
+.cbs_diag_validate_overlap <- function(
+  overlap_years,
+  label = "overlap_years"
+) {
+  bad_ov <- !is.numeric(overlap_years) ||
+    length(overlap_years) == 0L ||
+    any(!is.finite(overlap_years)) ||
+    any(overlap_years != trunc(overlap_years))
+  if (bad_ov) {
+    cli::cli_abort(
+      "{.field {label}} must be a non-empty finite integer vector.",
+      class = "whep_cbs_trade_diag_invalid_arg"
+    )
+  }
+  as.integer(overlap_years)
+}
+
 .cbs_diag_check_unit_match <- function(fbs_new, fbs_old) {
   if (!rlang::has_name(fbs_new, "unit") || !rlang::has_name(fbs_old, "unit")) {
     return(invisible(NULL))
@@ -383,8 +410,9 @@ diagnose_fbs_trade_mechanisms <- function(
 .cbs_diag_trade_annual <- function(df, ratio_bounds, excess_threshold) {
   el <- as.character(df[["element"]])
   val <- as.double(df[["value"]])
-  is_imp <- !is.na(el) & el == "import" & !is.na(val)
-  is_exp <- !is.na(el) & el == "export" & !is.na(val)
+  fin <- is.finite(val)
+  is_imp <- !is.na(el) & el == "import" & fin
+  is_exp <- !is.na(el) & el == "export" & fin
   keep <- is_imp | is_exp
   if (!any(keep)) {
     return(data.table::as.data.table(.cbs_diag_empty_annual(with_old = FALSE)))
@@ -408,7 +436,7 @@ diagnose_fbs_trade_mechanisms <- function(
   abs_exc <- abs(exc)
   rat <- .cbs_diag_safe_ratio(imp, exp_v)
   f_rat <- !is.na(rat) & (rat < ratio_bounds[[1L]] | rat > ratio_bounds[[2L]])
-  f_exc <- abs_exc > excess_threshold
+  f_exc <- !is.na(abs_exc) & abs_exc > excess_threshold
 
   data.table::set(agg, j = "excess", value = exc)
   data.table::set(agg, j = "abs_excess", value = abs_exc)
@@ -481,7 +509,7 @@ diagnose_fbs_trade_mechanisms <- function(
 
   f_rat <- !is.na(pooled_r) &
     (pooled_r < ratio_bounds[[1L]] | pooled_r > ratio_bounds[[2L]])
-  f_exc <- abs(mean_exc) > excess_threshold
+  f_exc <- !is.na(mean_exc) & abs(mean_exc) > excess_threshold
   n_rf <- as.integer(agg[["n_years_ratio_flag"]])
   n_ef <- as.integer(agg[["n_years_excess_flag"]])
 
@@ -663,7 +691,7 @@ diagnose_fbs_trade_mechanisms <- function(
   tibble::as_tibble(df) |>
     dplyr::filter(
       as.integer(.data$item_cbs_code) == .env$code,
-      !is.na(.data$value)
+      is.finite(.data$value)
     ) |>
     dplyr::mutate(year = as.integer(.data$year)) |>
     dplyr::summarise(
@@ -790,12 +818,12 @@ diagnose_fbs_trade_mechanisms <- function(
   out
 }
 
-.cbs_diag_empty_annual <- function(with_old) {
+.cbs_diag_empty_annual <- function(with_old, with_label = FALSE) {
   base <- tibble::tibble(
-    item_cbs_code = integer(),
-    year = integer(),
     import = double(),
     export = double(),
+    item_cbs_code = integer(),
+    year = integer(),
     excess = double(),
     abs_excess = double(),
     import_export_ratio = double(),
@@ -803,6 +831,13 @@ diagnose_fbs_trade_mechanisms <- function(
     flag_excess = logical(),
     flagged = logical()
   )
+  if (with_label) {
+    base <- tibble::add_column(
+      base,
+      item_cbs = character(),
+      .after = "item_cbs_code"
+    )
+  }
   if (!with_old) {
     return(base)
   }
@@ -818,7 +853,7 @@ diagnose_fbs_trade_mechanisms <- function(
   )
 }
 
-.cbs_diag_empty_items <- function(with_old) {
+.cbs_diag_empty_items <- function(with_old, with_label = FALSE) {
   base <- tibble::tibble(
     item_cbs_code = integer(),
     n_years = integer(),
@@ -836,6 +871,13 @@ diagnose_fbs_trade_mechanisms <- function(
     flagged = logical(),
     flagged_any_year = logical()
   )
+  if (with_label) {
+    base <- tibble::add_column(
+      base,
+      item_cbs = character(),
+      .after = "item_cbs_code"
+    )
+  }
   if (!with_old) {
     return(base)
   }
@@ -888,6 +930,10 @@ diagnose_fbs_trade_mechanisms <- function(
     }
   }
   .cbs_diag_validate_bounds(defaults$ratio_bounds, defaults$excess_threshold)
+  defaults$overlap_years <- .cbs_diag_validate_overlap(
+    defaults$overlap_years,
+    "options$overlap_years"
+  )
   if (!is.null(defaults$items)) {
     if (
       !is.numeric(defaults$items) ||
@@ -947,8 +993,10 @@ diagnose_fbs_trade_mechanisms <- function(
   )
 }
 
-.cbs_mech_prep_fbs <- function(df, arg_name, items) {
-  .cbs_diag_validate_frame(df, arg_name)
+.cbs_mech_prep_fbs <- function(df, arg_name, items, validate = TRUE) {
+  if (validate) {
+    .cbs_diag_validate_frame(df, arg_name)
+  }
   pol <- .cbs_mech_polity_vec(df, arg_name)
   ic <- as.integer(df[["item_cbs_code"]])
   yr <- as.integer(df[["year"]])
@@ -1016,7 +1064,7 @@ diagnose_fbs_trade_mechanisms <- function(
   pol <- .cbs_mech_polity_vec(trade_totals, "trade_totals")
   el <- as.character(trade_totals[["element"]])
   val <- as.double(trade_totals[["value"]])
-  keep <- !is.na(el) & (el == "import" | el == "export") & !is.na(val)
+  keep <- !is.na(el) & (el == "import" | el == "export") & is.finite(val)
   data.table::data.table(
     year = as.integer(trade_totals[["year"]][keep]),
     polity_code = pol[keep],
@@ -1158,7 +1206,7 @@ diagnose_fbs_trade_mechanisms <- function(
   el <- df[["element"]]
   val <- df[["value"]]
   hit <- data.table::chmatch(el, keep_el, nomatch = 0L)
-  keep <- hit > 0L & !is.na(val)
+  keep <- hit > 0L & is.finite(val)
   if (!any(keep)) {
     out <- data.table::data.table(
       item_cbs_code = integer(),
@@ -1339,34 +1387,34 @@ diagnose_fbs_trade_mechanisms <- function(
   vv <- work[[val_col]]
   pol <- work[["polity_code"]]
   n <- length(ic)
-  is_first <- if (n == 1L) {
-    TRUE
+  gid <- data.table::rleid(ic, yr)
+  first_pos <- if (n == 1L) {
+    1L
   } else {
-    c(TRUE, ic[-1L] != ic[-n] | yr[-1L] != yr[-n])
+    c(1L, which(gid[-1L] != gid[-n]) + 1L)
   }
-  first_pos <- which(is_first)
-  gid <- cumsum(is_first)
 
-  tot_v <- as.numeric(rowsum(
-    data.table::fcoalesce(vv, 0),
-    gid,
-    reorder = FALSE
-  ))
-  max_v <- pmax(0, data.table::fcoalesce(vv[first_pos], 0))
+  vv_fin <- data.table::fifelse(is.finite(vv), vv, 0)
+  tot_v <- as.numeric(rowsum(vv_fin, gid, reorder = FALSE))
+  max_v <- pmax(0, vv_fin[first_pos])
   top_pol <- data.table::fifelse(
-    !is.na(vv[first_pos]) & vv[first_pos] > 0 & !is.na(pol[first_pos]),
+    is.finite(vv[first_pos]) & vv[first_pos] > 0 & !is.na(pol[first_pos]),
     pol[first_pos],
     NA_character_
   )
   # Only scan fallback rows if top row had NA polity with positive value.
   need_fb <- which(is.na(top_pol) & max_v > 0)
   if (length(need_fb) > 0L) {
-    fb_mask <- gid %in% need_fb & !is.na(pol) & !is.na(vv) & vv > 0
+    max_v[need_fb] <- 0
+    fb_mask <- gid %in% need_fb & !is.na(pol) & is.finite(vv) & vv > 0
     if (any(fb_mask)) {
-      fb_g <- gid[fb_mask]
-      fb_p <- pol[fb_mask]
+      fb_pos <- which(fb_mask)
+      fb_g <- gid[fb_pos]
       first_fb <- !duplicated(fb_g)
-      top_pol[fb_g[first_fb]] <- fb_p[first_fb]
+      hit_g <- fb_g[first_fb]
+      hit_pos <- fb_pos[first_fb]
+      top_pol[hit_g] <- pol[hit_pos]
+      max_v[hit_g] <- vv[hit_pos]
     }
   }
 
@@ -1571,8 +1619,30 @@ diagnose_fbs_trade_mechanisms <- function(
     by = "item_cbs_code",
     .SDcols = c(".m_imp", ".m_exp")
   ]
+  # Sum cumulative missing imports per year-aware polity_code via vctrs/rowsum
+  # rather than a year-free `by = c("item_cbs_code", "polity_code")` grouping.
+  key_tbl <- tibble::new_tibble(
+    list(
+      item_cbs_code = sub[["item_cbs_code"]],
+      polity_code = sub[["polity_code"]]
+    ),
+    nrow = nrow(sub)
+  )
+  gid <- vctrs::vec_group_id(key_tbl)
+  u_loc <- vctrs::vec_unique_loc(key_tbl)
+  imp_sum <- as.numeric(rowsum(
+    sub[[".m_imp"]],
+    gid,
+    reorder = FALSE,
+    na.rm = TRUE
+  ))
+  pol_sum <- data.table::data.table(
+    item_cbs_code = sub[["item_cbs_code"]][u_loc],
+    polity_code = sub[["polity_code"]][u_loc],
+    .m_imp = imp_sum
+  )
   gap_top <- .cbs_mech_top_per_key(
-    sub,
+    pol_sum,
     "item_cbs_code",
     "polity_code",
     ".m_imp"
@@ -1776,10 +1846,11 @@ diagnose_fbs_trade_mechanisms <- function(
     )
   }
 
-  ok_o <- old_df[["year"]] %in%
+  ok_o_all <- old_df[["year"]] %in%
     ov_yrs &
-    old_df[["element"]] %in% dest_els &
-    !is.na(old_df[["value"]])
+    old_df[["element"]] %in% c("import", "export", dest_els) &
+    is.finite(old_df[["value"]])
+  ok_o <- ok_o_all & old_df[["element"]] %in% dest_els
   if (any(ok_o)) {
     old_sub <- old_df[ok_o]
     old_sum <- old_sub[,
@@ -1788,16 +1859,13 @@ diagnose_fbs_trade_mechanisms <- function(
       .SDcols = "value"
     ]
     data.table::setnames(old_sum, "value", "old_val")
-    oy_u <- unique(old_sub[,
-      c("item_cbs_code", "element", "year"),
+    oy_u <- unique(old_df[
+      ok_o_all,
+      c("item_cbs_code", "year"),
       with = FALSE
     ])
-    oy_cnt <- oy_u[, list(n_oy = .N), by = c("item_cbs_code", "element")]
-    hit_oy <- oy_cnt[
-      old_sum[, c("item_cbs_code", "element"), with = FALSE],
-      on = c("item_cbs_code", "element"),
-      which = TRUE
-    ]
+    oy_cnt <- oy_u[, list(n_oy = .N), by = "item_cbs_code"]
+    hit_oy <- match(old_sum[["item_cbs_code"]], oy_cnt[["item_cbs_code"]])
     data.table::set(
       old_sum,
       j = "n_oy",
@@ -1930,8 +1998,8 @@ diagnose_fbs_trade_mechanisms <- function(
     factor = double(),
     fd_factor = double()
   )
-  ok_y <- new_df[["element"]] == el & !is.na(new_df[["value"]])
-  ok_x <- tr_sub[["element"]] == el
+  ok_y <- new_df[["element"]] == el & is.finite(new_df[["value"]])
+  ok_x <- tr_sub[["element"]] == el & is.finite(tr_sub[["value"]])
   if (!any(ok_y) || !any(ok_x)) {
     return(empty_dt)
   }
@@ -2057,6 +2125,15 @@ diagnose_fbs_trade_mechanisms <- function(
   for (j in seq_len(k)) {
     x_mat[, j] <- dt[[cols_cd[[j]]]][rows]
   }
+  y_vec <- dt[["fbs"]][rows]
+  ok_row <- is.finite(y_vec) & rowSums(!is.finite(x_mat)) == 0L
+  if (!any(ok_row)) {
+    return(out)
+  }
+  if (!all(ok_row)) {
+    x_mat <- x_mat[ok_row, , drop = FALSE]
+    y_vec <- y_vec[ok_row]
+  }
   active <- colSums(abs(x_mat)) > 0
   if (!any(active)) {
     return(out)
@@ -2065,7 +2142,7 @@ diagnose_fbs_trade_mechanisms <- function(
   if (nrow(x_act) < ncol(x_act)) {
     return(out)
   }
-  fit <- stats::lm.fit(x_act, dt[["fbs"]][rows])
+  fit <- stats::lm.fit(x_act, y_vec)
   vals <- as.numeric(fit$coefficients)
   vals[!is.finite(vals)] <- NA_real_
   out[active] <- vals
@@ -2291,17 +2368,17 @@ diagnose_fbs_trade_mechanisms <- function(
   )
 }
 
-.cbs_mech_empty_result <- function(with_old, with_trade) {
+.cbs_mech_empty_result <- function(with_old, with_trade, with_label = FALSE) {
   list(
-    summary = .cbs_mech_empty_summary(with_old),
+    summary = .cbs_mech_empty_summary(with_old, with_label = with_label),
     polities = .cbs_mech_empty_polities(with_old, with_trade),
     trade_classes = .cbs_mech_empty_classes(),
     destinies = .cbs_mech_empty_destinies(with_old)
   )
 }
 
-.cbs_mech_empty_summary <- function(with_old) {
-  .cbs_diag_empty_items(with_old) |>
+.cbs_mech_empty_summary <- function(with_old, with_label = FALSE) {
+  .cbs_diag_empty_items(with_old, with_label = with_label) |>
     dplyr::mutate(
       top_import_share = double(),
       top_import_polity = character(),
@@ -2324,10 +2401,10 @@ diagnose_fbs_trade_mechanisms <- function(
       fresh_import_factor = double(),
       fresh_export_factor = double(),
       fresh_factor_ratio = double(),
+      fd_fresh_factor_ratio = double(),
       processed_import_factor = double(),
       processed_export_factor = double(),
       processed_factor_ratio = double(),
-      fd_fresh_factor_ratio = double(),
       fd_proc_factor_ratio = double(),
       mechanism = character()
     )
@@ -2335,24 +2412,39 @@ diagnose_fbs_trade_mechanisms <- function(
 
 .cbs_mech_empty_polities <- function(with_old, with_trade) {
   out <- tibble::tibble(
-    item_cbs_code = integer(),
-    year = integer(),
-    polity_code = character(),
     import = double(),
     export = double(),
     food = double(),
     feed = double(),
     processing = double(),
     other_uses = double(),
-    in_fbs_new = logical(),
+    item_cbs_code = integer(),
+    year = integer(),
+    polity_code = character(),
+    in_fbs_new = logical()
+  )
+  if (with_old) {
+    out <- dplyr::mutate(
+      out,
+      old_import = double(),
+      old_export = double()
+    )
+  }
+  if (with_trade) {
+    out <- dplyr::mutate(
+      out,
+      raw_import = double(),
+      raw_export = double()
+    )
+  }
+  out <- dplyr::mutate(
+    out,
     excess = double(),
     non_food_share = double()
   )
   if (with_old) {
     out <- dplyr::mutate(
       out,
-      old_import = double(),
-      old_export = double(),
       import_jump = double(),
       export_jump = double()
     )
@@ -2360,8 +2452,6 @@ diagnose_fbs_trade_mechanisms <- function(
   if (with_trade) {
     out <- dplyr::mutate(
       out,
-      raw_import = double(),
-      raw_export = double(),
       import_over_raw = double(),
       export_over_raw = double()
     )
@@ -2371,10 +2461,10 @@ diagnose_fbs_trade_mechanisms <- function(
 
 .cbs_mech_empty_classes <- function() {
   tibble::tibble(
-    item_cbs_code = integer(),
-    trade_class = character(),
     raw_import = double(),
     raw_export = double(),
+    item_cbs_code = integer(),
+    trade_class = character(),
     raw_ratio = double(),
     raw_share = double(),
     import_factor = double(),

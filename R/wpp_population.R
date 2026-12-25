@@ -198,7 +198,24 @@ read_wpp_population <- function(
   if (length(idx) == 0L) {
     return(NULL)
   }
-  yr <- as.integer(raw[["Time"]][idx])
+  raw_t <- raw[["Time"]][idx]
+  ok_t <- if (is.numeric(raw_t)) is.finite(raw_t) else !is.na(raw_t)
+  if (!any(ok_t)) {
+    return(NULL)
+  }
+  if (!all(ok_t)) {
+    idx <- idx[ok_t]
+    raw_t <- raw_t[ok_t]
+  }
+  yr <- as.integer(raw_t)
+  ok_yr <- !is.na(yr)
+  if (!any(ok_yr)) {
+    return(NULL)
+  }
+  if (!all(ok_yr)) {
+    idx <- idx[ok_yr]
+    yr <- yr[ok_yr]
+  }
   if (!is.null(years)) {
     keep_y <- yr %in% years
     if (!any(keep_y)) {

@@ -538,3 +538,38 @@ testthat::test_that("WPP file resolver, manifest checks, and offline reader path
   testthat::expect_identical(tot_area$polity_code, "ESP-1800-2025")
   testthat::expect_equal(tot_area$population, 2500)
 })
+
+testthat::test_that("Time = NA rows are dropped before polity resolution without misreporting valid ISO3", {
+  # W1: Valid ISO3 ("ESP") with a Time = NA row must not be reported as unmapped.
+  raw_na_time <- tibble::tribble(
+    ~ISO3_code, ~LocTypeName,   ~Time,       ~AgeGrpStart, ~AgeGrpSpan, ~PopMale, ~PopFemale,
+    "ESP",      "Country/Area", 2010L,       0L,           5L,          100,      100,
+    "ESP",      "Country/Area", NA_integer_, 5L,           5L,          50,       50
+  )
+  testthat::expect_no_message(
+    out_tot <- whep::read_wpp_population(data = raw_na_time, by = "total")
+  )
+  testthat::expect_identical(nrow(out_tot), 1L)
+  testthat::expect_identical(out_tot$year, 2010L)
+  testthat::expect_identical(out_tot$polity_code, "ESP-1800-2025")
+  testthat::expect_equal(out_tot$population, 200000)
+
+  # All Time = NA rows return typed 0-row tibble silently.
+  all_na_time <- raw_na_time[2L, ]
+  testthat::expect_no_message(
+    out_empty <- whep::read_wpp_population(data = all_na_time, by = "age_sex")
+  )
+  testthat::expect_identical(nrow(out_empty), 0L)
+  testthat::expect_identical(
+    names(out_empty),
+    c(
+      "year",
+      "polity_code",
+      "iso3c",
+      "age_start",
+      "age_span",
+      "sex",
+      "population"
+    )
+  )
+})
