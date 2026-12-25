@@ -355,3 +355,310 @@ testthat::test_that("internal live-animal schema validator catches drift", {
     class = "whep_error_live_animal_schema"
   )
 })
+
+testthat::test_that("body-nutrient mass fractions obey non-negativity, ordering, and idempotency", {
+  all_tbl <- whep::get_live_animal_nutrients()
+  repeat_tbl <- whep::get_live_animal_nutrients()
+
+  testthat::expect_identical(all_tbl, repeat_tbl)
+  testthat::expect_false(dplyr::is_grouped_df(all_tbl))
+  testthat::expect_null(attr(all_tbl, ".internal.selfref"))
+
+  sourced <- whep::get_live_animal_nutrients(include_unsourced = FALSE)
+  testthat::expect_identical(
+    sourced,
+    dplyr::filter(all_tbl, .data$coverage_status == "sourced")
+  )
+
+  # Strict non-negativity, vertebrate N > P > K ordering, and mass-fraction < 1.
+  testthat::expect_true(all(sourced$n_kg_per_kg > sourced$p_kg_per_kg))
+  testthat::expect_true(all(sourced$p_kg_per_kg > sourced$k_kg_per_kg))
+  testthat::expect_true(all(sourced$k_kg_per_kg > 0))
+  mineral_sum <- sourced$n_kg_per_kg + sourced$p_kg_per_kg + sourced$k_kg_per_kg
+  testthat::expect_true(all(mineral_sum > 0 & mineral_sum < 0.1))
+
+  has_prox <- !is.na(sourced$protein_kg_per_kg) & !is.na(sourced$fat_kg_per_kg)
+  testthat::expect_gte(sum(has_prox), 1L)
+  prox_sum <- sourced$protein_kg_per_kg[has_prox] +
+    sourced$fat_kg_per_kg[has_prox] +
+    sourced$p_kg_per_kg[has_prox] +
+    sourced$k_kg_per_kg[has_prox]
+  testthat::expect_true(all(sourced$protein_kg_per_kg[has_prox] > 0))
+  testthat::expect_true(all(sourced$fat_kg_per_kg[has_prox] > 0))
+  testthat::expect_true(all(prox_sum > 0 & prox_sum < 1))
+
+  # Duplicate item_cbs filter does not duplicate output rows.
+  pig_one <- whep::get_live_animal_nutrients(item_cbs = "Pigs")
+  pig_dup <- whep::get_live_animal_nutrients(item_cbs = c("Pigs", "Pigs"))
+  testthat::expect_identical(pig_dup, pig_one)
+  testthat::expect_equal(nrow(pig_one), 1L)
+
+  # Single unsourced item retains 1 row when include_unsourced = TRUE.
+  buf_one <- whep::get_live_animal_nutrients(item_cbs = "Buffaloes")
+  testthat::expect_equal(nrow(buf_one), 1L)
+  testthat::expect_identical(buf_one$coverage_status, "unsourced")
+
+  # Additional argument-validation edge cases.
+  testthat::expect_error(
+    whep::get_live_animal_nutrients(include_unsourced = c(TRUE, FALSE)),
+    class = "whep_error_invalid_argument"
+  )
+  testthat::expect_error(
+    whep::get_live_animal_nutrients(include_unsourced = 1),
+    class = "whep_error_invalid_argument"
+  )
+  testthat::expect_error(
+    whep::get_live_animal_nutrients(item_cbs = ""),
+    class = "whep_error_invalid_live_animal"
+  )
+  testthat::expect_error(
+    whep::get_live_animal_nutrients(item_cbs = NA_character_),
+    class = "whep_error_invalid_live_animal"
+  )
+})
+
+testthat::test_that("check_live_animal_n_retention obeys linearity, scale invariance, and monotonicity", {
+  species <- c(
+    "Cattle, dairy",
+    "Cattle, non-dairy",
+    "Sheep",
+    "Goats",
+    "Pigs",
+    "Chickens, broilers",
+    "Rabbits and hares"
+  )
+  gains <- c(120, 200, 35, 30, 100, 2.5, 3.5)
+  intakes <- c(40, 65, 9, 8, 8.5, 0.24, 0.30)
+
+  base_res <- whep::check_live_animal_n_retention(gains, intakes, species)
+  scale_k <- 3.5
+
+  # Scaling weight_gain_kg alone scales retained N, implied fraction, and ratio.
+  gain_scaled <- whep::check_live_animal_n_retention(
+    gains * scale_k,
+    intakes,
+    species
+  )
+  testthat::expect_equal(
+    gain_scaled$retained_n_kg,
+    base_res$retained_n_kg * scale_k,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    gain_scaled$implied_n_retention_frac,
+    base_res$implied_n_retention_frac * scale_k,
+    tolerance = 1e-12
+  )
+  has_ipcc <- !is.na(base_res$ipcc_n_retention_frac)
+  testthat::expect_equal(
+    gain_scaled$retention_ratio[has_ipcc],
+    base_res$retention_ratio[has_ipcc] * scale_k,
+    tolerance = 1e-12
+  )
+
+  # Joint scaling of gain and intake preserves fractions, diffs, ratios, flags.
+  both_scaled <- whep::check_live_animal_n_retention(
+    gains * scale_k,
+    intakes * scale_k,
+    species
+  )
+  testthat::expect_equal(
+    both_scaled$retained_n_kg,
+    base_res$retained_n_kg * scale_k,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    both_scaled$implied_n_retention_frac,
+    base_res$implied_n_retention_frac,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    both_scaled$retention_diff,
+    base_res$retention_diff,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    both_scaled$retention_ratio,
+    base_res$retention_ratio,
+    tolerance = 1e-12
+  )
+  testthat::expect_identical(
+    both_scaled$exceeds_intake,
+    base_res$exceeds_intake
+  )
+
+  # Additivity across cohorts for retained nitrogen.
+  w1 <- c(40, 80, 15, 10, 45, 1.0, 1.5)
+  w2 <- gains - w1
+  r1 <- whep::check_live_animal_n_retention(w1, intakes, species)
+  r2 <- whep::check_live_animal_n_retention(w2, intakes, species)
+  testthat::expect_equal(
+    r1$retained_n_kg + r2$retained_n_kg,
+    base_res$retained_n_kg,
+    tolerance = 1e-12
+  )
+
+  # Monotonicity in gain (increasing) and intake (decreasing).
+  g_grid <- c(10, 50, 100, 200)
+  mono_g <- whep::check_live_animal_n_retention(g_grid, 10, "Pigs")
+  testthat::expect_true(all(diff(mono_g$retained_n_kg) > 0))
+  testthat::expect_true(all(diff(mono_g$implied_n_retention_frac) > 0))
+  testthat::expect_true(all(diff(mono_g$retention_diff) > 0))
+  testthat::expect_true(all(diff(mono_g$retention_ratio) > 0))
+
+  i_grid <- c(2, 5, 10, 25)
+  mono_i <- whep::check_live_animal_n_retention(50, i_grid, "Pigs")
+  testthat::expect_true(all(diff(mono_i$implied_n_retention_frac) < 0))
+  testthat::expect_true(all(diff(mono_i$retention_diff) < 0))
+  testthat::expect_true(all(diff(mono_i$retention_ratio) < 0))
+
+  # Exact boundary retained_n_kg == n_intake_kg does NOT flag exceeds_intake.
+  exact_eq <- whep::check_live_animal_n_retention(100, 2.5, "Pigs")
+  testthat::expect_equal(exact_eq$retained_n_kg, 2.5, tolerance = 1e-12)
+  testthat::expect_equal(
+    exact_eq$implied_n_retention_frac,
+    1,
+    tolerance = 1e-12
+  )
+  testthat::expect_false(exact_eq$exceeds_intake)
+})
+
+testthat::test_that("check_live_animal_n_retention covers all 22 items, NA propagation, and overrides", {
+  all_items <- whep::get_live_animal_nutrients()$item_cbs
+  res_all <- whep::check_live_animal_n_retention(
+    weight_gain_kg = rep(10, length(all_items)),
+    n_intake_kg = rep(1, length(all_items)),
+    item_cbs = all_items
+  )
+  testthat::expect_equal(nrow(res_all), 22L)
+  sourced_mask <- res_all$coverage_status == "sourced"
+  testthat::expect_equal(sum(sourced_mask), 12L)
+  testthat::expect_true(all(res_all$retained_n_kg[sourced_mask] > 0))
+  testthat::expect_true(all(is.na(res_all$retained_n_kg[!sourced_mask])))
+  testthat::expect_equal(
+    res_all$retained_n_kg[sourced_mask],
+    res_all$n_intake_kg[sourced_mask] *
+      res_all$implied_n_retention_frac[sourced_mask],
+    tolerance = 1e-12
+  )
+  testthat::expect_identical(
+    res_all$exceeds_intake[sourced_mask],
+    res_all$implied_n_retention_frac[sourced_mask] > 1
+  )
+
+  # Every entry in .live_animal_ipcc_map resolves in both nutrient & IPCC tables.
+  ipcc_map <- whep:::.live_animal_ipcc_map()
+  testthat::expect_true(all(ipcc_map$item_cbs %in% all_items))
+  testthat::expect_true(
+    all(ipcc_map$ipcc_category %in% whep::ipcc_tier2_n_retention$category)
+  )
+  mapped_rows <- dplyr::filter(res_all, .data$item_cbs %in% ipcc_map$item_cbs)
+  testthat::expect_true(
+    all(
+      !is.na(mapped_rows$ipcc_n_retention_frac) &
+        mapped_rows$ipcc_n_retention_frac > 0 &
+        mapped_rows$ipcc_n_retention_frac < 1
+    )
+  )
+
+  # NA propagation in each vector argument and scalar-with-empty recycling.
+  na_res <- whep::check_live_animal_n_retention(
+    weight_gain_kg = c(NA_real_, 100, 100),
+    n_intake_kg = c(10, NA_real_, 10),
+    item_cbs = c("Pigs", "Pigs", NA_character_)
+  )
+  testthat::expect_true(is.na(na_res$retained_n_kg[1L]))
+  testthat::expect_true(is.na(na_res$exceeds_intake[1L]))
+  testthat::expect_equal(na_res$retained_n_kg[2L], 2.5)
+  testthat::expect_true(is.na(na_res$implied_n_retention_frac[2L]))
+  testthat::expect_true(is.na(na_res$exceeds_intake[2L]))
+  testthat::expect_true(is.na(na_res$retained_n_kg[3L]))
+  testthat::expect_true(is.na(na_res$ipcc_category[3L]))
+
+  zero_recycled <- whep::check_live_animal_n_retention(
+    weight_gain_kg = numeric(),
+    n_intake_kg = 10,
+    item_cbs = "Pigs"
+  )
+  testthat::expect_equal(nrow(zero_recycled), 0L)
+  testthat::expect_identical(names(zero_recycled), names(na_res))
+
+  # Additional -Inf / Inf abort branches.
+  testthat::expect_error(
+    whep::check_live_animal_n_retention(-Inf, 5, "Pigs"),
+    class = "whep_error_invalid_argument"
+  )
+  testthat::expect_error(
+    whep::check_live_animal_n_retention(10, Inf, "Pigs"),
+    class = "whep_error_invalid_argument"
+  )
+  testthat::expect_error(
+    whep::check_live_animal_n_retention(10, -Inf, "Pigs"),
+    class = "whep_error_invalid_argument"
+  )
+
+  # Override with extra columns drops extras; zero N gives 0 retained; empty
+  # override aborts on non-empty input.
+  extra_ov <- tibble::tibble(
+    item_cbs = "Pigs",
+    n_kg_per_kg = 0,
+    extra_col = "drop_me"
+  )
+  zero_n <- whep::check_live_animal_n_retention(
+    50,
+    5,
+    "Pigs",
+    nutrients = extra_ov
+  )
+  testthat::expect_false("extra_col" %in% names(zero_n))
+  testthat::expect_equal(zero_n$retained_n_kg, 0)
+  testthat::expect_equal(zero_n$implied_n_retention_frac, 0)
+  testthat::expect_false(zero_n$exceeds_intake)
+
+  empty_ov <- tibble::tibble(item_cbs = character(), n_kg_per_kg = double())
+  testthat::expect_equal(
+    nrow(whep::check_live_animal_n_retention(
+      numeric(),
+      numeric(),
+      character(),
+      nutrients = empty_ov
+    )),
+    0L
+  )
+  testthat::expect_error(
+    whep::check_live_animal_n_retention(10, 5, "Pigs", nutrients = empty_ov),
+    class = "whep_error_invalid_live_animal"
+  )
+})
+
+testthat::test_that("get_live_animal_nutrients aborts when mocked CSV reader returns drifted table", {
+  valid_tbl <- whep::get_live_animal_nutrients()
+
+  testthat::local_mocked_bindings(
+    .read_live_animal_coefs = function() valid_tbl[-1L, ]
+  )
+  testthat::expect_error(
+    whep::get_live_animal_nutrients(),
+    class = "whep_error_live_animal_schema"
+  )
+
+  bad_code_tbl <- valid_tbl
+  bad_code_tbl$item_cbs_code[2L] <- -1L
+  testthat::local_mocked_bindings(
+    .read_live_animal_coefs = function() bad_code_tbl
+  )
+  testthat::expect_error(
+    whep::get_live_animal_nutrients(),
+    class = "whep_error_live_animal_schema"
+  )
+
+  bad_stat_tbl <- valid_tbl
+  bad_stat_tbl$coverage_status[2L] <- "proxy"
+  testthat::local_mocked_bindings(
+    .read_live_animal_coefs = function() bad_stat_tbl
+  )
+  testthat::expect_error(
+    whep::get_live_animal_nutrients(),
+    class = "whep_error_live_animal_schema"
+  )
+})

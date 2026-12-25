@@ -908,3 +908,682 @@ testthat::test_that("mass index builders preserve restricted provenance without 
   sc_const <- scale_animal_mass_by_year(panel_r, method = "constant")
   testthat::expect_identical(whep::whep_data_access(sc_const), "restricted")
 })
+
+testthat::test_that("build_animal_mass_index obeys idempotency, row-order invariance, and monotonicity", {
+  slaughter <- .make_rising_carcass_fixture()
+
+  for (sw in c(1L, 3L)) {
+    idx1 <- whep::build_animal_mass_index(
+      slaughter,
+      ref_years = 2015:2019,
+      smooth_window = sw
+    )
+    # Re-building from its own output is strictly idempotent.
+    idx2 <- whep::build_animal_mass_index(
+      idx1,
+      ref_years = 2015:2019,
+      smooth_window = sw
+    )
+    testthat::expect_identical(idx2, idx1)
+
+    # Row-order permutation yields identical sorted output.
+    perm_idx <- rev(seq_len(nrow(slaughter)))
+    idx_rev <- whep::build_animal_mass_index(
+      slaughter[perm_idx, ],
+      ref_years = 2015:2019,
+      smooth_window = sw
+    )
+    testthat::expect_identical(idx_rev, idx1)
+
+    # Strictly rising carcass weights yield non-decreasing mass_index in bounds.
+    testthat::expect_true(all(idx1$mass_index >= 0.3 & idx1$mass_index <= 2.0))
+    testthat::expect_true(all(idx1$ref_carcass_weight_kg > 0))
+    esp_cat <- idx1[
+      idx1$polity_code == "ESP-1800-2025" & idx1$species == "Cattle",
+    ]
+    if (sw == 1L) {
+      testthat::expect_true(all(diff(esp_cat$mass_index) > 0))
+    } else {
+      testthat::expect_true(all(diff(esp_cat$mass_index) >= 0))
+    }
+  }
+
+  # smooth_window = NULL matches smooth_window = 1L identically.
+  idx_null <- whep::build_animal_mass_index(
+    slaughter,
+    ref_years = 2015:2019,
+    smooth_window = NULL
+  )
+  idx_one <- whep::build_animal_mass_index(
+    slaughter,
+    ref_years = 2015:2019,
+    smooth_window = 1L
+  )
+  testthat::expect_identical(idx_null, idx_one)
+})
+
+testthat::test_that("build_animal_mass_index handles smooth_window = 9, bounds edges, and single-row inputs", {
+  # 12-year run exercises .median_windows() for boundary lengths 5, 6, 7, 8.
+  yrs <- 2008L:2019L
+  cw_vals <- c(180, 210, 195, 240, 500, 230, 225, 260, 255, 270, 265, 280)
+  sl_long <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    species = "Cattle",
+    year = yrs,
+    carcass_weight_kg = cw_vals
+  )
+  got9 <- whep::build_animal_mass_index(
+    sl_long,
+    ref_years = 2015:2019,
+    smooth_window = 9L
+  )
+  hw <- 4L
+  n_v <- length(cw_vals)
+  ref_sm <- vapply(
+    seq_len(n_v),
+    function(k) stats::median(cw_vals[max(1L, k - hw):min(n_v, k + hw)]),
+    double(1L)
+  )
+  ref_cw <- mean(ref_sm[yrs %in% 2015L:2019L])
+  testthat::expect_equal(got9$mass_index, ref_sm / ref_cw, tolerance = 1e-12)
+
+  # bounds = c(0.3, Inf) clamps low end only; bounds = c(1, 1) clamps all != 1.
+  sl_ext <- tibble::tribble(
+    ~polity_code,    ~species, ~year, ~carcass_weight_kg,
+    "ESP-1800-2025", "Cattle", 1961L,  20,
+    "ESP-1800-2025", "Cattle", 1990L, 900,
+    "ESP-1800-2025", "Cattle", 2015L, 200,
+    "ESP-1800-2025", "Cattle", 2016L, 200,
+    "ESP-1800-2025", "Cattle", 2017L, 200
+  )
+  res_inf <- whep::build_animal_mass_index(
+    sl_ext,
+    ref_years = 2015:2017,
+    bounds = c(0.3, Inf),
+    smooth_window = 1L
+  )
+  testthat::expect_equal(res_inf$mass_index[res_inf$year == 1961L], 0.3)
+  testthat::expect_true(res_inf$mass_index_clamped[res_inf$year == 1961L])
+  testthat::expect_equal(res_inf$mass_index[res_inf$year == 1990L], 4.5)
+  testthat::expect_false(res_inf$mass_index_clamped[res_inf$year == 1990L])
+
+  res_unit <- whep::build_animal_mass_index(
+    sl_ext,
+    ref_years = 2015:2017,
+    bounds = c(1, 1),
+    smooth_window = 1L
+  )
+  testthat::expect_equal(res_unit$mass_index, rep(1, nrow(sl_ext)))
+  testthat::expect_identical(
+    res_unit$mass_index_clamped,
+    c(TRUE, TRUE, FALSE, FALSE, FALSE)
+  )
+
+  # Single-row / single-species input with min_obs = 1 vs min_obs = 2.
+  one_row <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    species = "Cattle",
+    year = 2015L,
+    carcass_weight_kg = 260
+  )
+  one_ok <- whep::build_animal_mass_index(
+    one_row,
+    ref_years = 2015L,
+    min_obs = 1L
+  )
+  testthat::expect_equal(one_ok$mass_index, 1)
+  testthat::expect_identical(one_ok$anchor_scope, "polity")
+  testthat::expect_false(one_ok$mass_index_clamped)
+
+  one_miss <- whep::build_animal_mass_index(
+    one_row,
+    ref_years = 2015:2016,
+    min_obs = 2L
+  )
+  testthat::expect_true(is.na(one_miss$mass_index))
+  testthat::expect_identical(one_miss$anchor_scope, "missing_ref")
+  testthat::expect_identical(one_miss$method_animal_mass, "constant_tam")
+})
+
+testthat::test_that("build_animal_mass_index resolves all meat codes, reporting_polity_code, custom regions, and NA keys", {
+  meat_map <- whep:::.faostat_meat_prod_species()
+  sl_meat <- tibble::tibble(
+    reporting_polity_code = "ESP-1800-2025",
+    item_prod_code = rep(meat_map$item_prod_code, each = 3L),
+    year = rep(2015L:2017L, times = nrow(meat_map)),
+    carcass_weight_kg = 100
+  )
+  res_meat <- whep::build_animal_mass_index(sl_meat, ref_years = 2015:2017)
+  testthat::expect_setequal(unique(res_meat$species), meat_map$species)
+  testthat::expect_true(all(res_meat$polity_code == "ESP-1800-2025"))
+
+  # Direct carcass_weight_kg takes precedence when ratio columns also exist.
+  sl_both <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    species = "Cattle",
+    year = 2015L:2017L,
+    carcass_weight_kg = c(200, 200, 200),
+    meat_production_t = c(9999, 9999, 9999),
+    slaughtered_heads = c(1, 1, 1)
+  )
+  res_both <- whep::build_animal_mass_index(sl_both, ref_years = 2015:2017)
+  testthat::expect_equal(res_both$carcass_weight_kg, c(200, 200, 200))
+
+  # All-NA polity_code without area_code aborts via .ensure_polity_key().
+  sl_na_pol <- tibble::tibble(
+    polity_code = c(NA_character_, NA_character_),
+    species = c("Cattle", "Cattle"),
+    year = c(2015L, 2016L),
+    carcass_weight_kg = c(200, 250)
+  )
+  testthat::expect_error(
+    whep::build_animal_mass_index(
+      sl_na_pol,
+      ref_years = 2015:2016,
+      min_obs = 1L
+    ),
+    class = "whep_missing_polity_key"
+  )
+
+  # All-NA species (and unmapped area_code) stay missing_ref without crashing.
+  sl_na_sp <- tibble::tibble(
+    polity_code = c("ESP-1800-2025", "ESP-1800-2025"),
+    species = c(NA_character_, NA_character_),
+    year = c(2015L, 2016L),
+    carcass_weight_kg = c(200, 250)
+  )
+  res_na_sp <- whep::build_animal_mass_index(
+    sl_na_sp,
+    ref_years = 2015:2016,
+    min_obs = 1L
+  )
+  testthat::expect_true(all(is.na(res_na_sp$mass_index)))
+  testthat::expect_true(all(res_na_sp$anchor_scope == "missing_ref"))
+
+  sl_unmap <- tibble::tibble(
+    area_code = 99999L,
+    species = "Cattle",
+    year = 2015L:2017L,
+    carcass_weight_kg = c(200, 210, 220)
+  )
+  res_unmap <- whep::build_animal_mass_index(sl_unmap, ref_years = 2015:2017)
+  testthat::expect_true(all(is.na(res_unmap$polity_code)))
+  testthat::expect_true(all(res_unmap$anchor_scope == "missing_ref"))
+
+  # Custom region column overrides regional lookup in anchor_fallback.
+  sl_cust <- tibble::tribble(
+    ~polity_code,    ~species, ~year, ~carcass_weight_kg, ~region,
+    "XXX-1900-2025", "Cattle", 2015L, 200,                "CustomReg",
+    "XXX-1900-2025", "Cattle", 2016L, 200,                "CustomReg",
+    "XXX-1900-2025", "Cattle", 2017L, 200,                "CustomReg",
+    "YYY-1900-2025", "Cattle", 2015L, 300,                "CustomReg",
+    "YYY-1900-2025", "Cattle", 2016L, 300,                "CustomReg",
+    "YYY-1900-2025", "Cattle", 2017L, 300,                "CustomReg",
+    "ZZZ-1900-2025", "Cattle", 1990L, 125,                "CustomReg"
+  )
+  res_cust <- whep::build_animal_mass_index(
+    sl_cust,
+    ref_years = 2015:2017,
+    anchor_fallback = "region_median"
+  )
+  zzz <- res_cust[res_cust$polity_code == "ZZZ-1900-2025", ]
+  testthat::expect_identical(zzz$anchor_scope, "region_median")
+  testthat::expect_equal(zzz$ref_carcass_weight_kg, 250)
+  testthat::expect_equal(zzz$mass_index, 0.5, tolerance = 1e-12)
+
+  # Mocked region lookup exercises .polity_anchor_region_vec without region col.
+  sl_mock <- dplyr::select(sl_cust, -"region")
+  testthat::local_mocked_bindings(
+    .gleam_region_of = function(data) rep("MockGLEAM", nrow(data)),
+    .lve_gleam_to_ipcc_region = function(gleam) rep("MockIPCC", length(gleam))
+  )
+  res_mock <- whep::build_animal_mass_index(
+    sl_mock,
+    ref_years = 2015:2017,
+    anchor_fallback = "region_median"
+  )
+  zzz_m <- res_mock[res_mock$polity_code == "ZZZ-1900-2025", ]
+  testthat::expect_identical(zzz_m$anchor_scope, "region_median")
+  testthat::expect_equal(zzz_m$ref_carcass_weight_kg, 250)
+  testthat::expect_equal(zzz_m$mass_index, 0.5, tolerance = 1e-12)
+})
+
+testthat::test_that("scale_animal_mass_by_year obeys linearity, leading-NA rules, and alternative keys", {
+  idx <- tibble::tribble(
+    ~polity_code,    ~species, ~year, ~mass_index,
+    "ESP-1800-2025", "Cattle", 1961L, NA_real_,
+    "ESP-1800-2025", "Cattle", 1965L, 0.75,
+    "ESP-1800-2025", "Cattle", 2016L, 1.00
+  )
+  panel <- tibble::tribble(
+    ~polity_code,    ~species, ~year, ~tam_kg, ~nex_kg_n_head_yr,
+    "ESP-1800-2025", "Cattle", 1950L, 400,     60,
+    "ESP-1800-2025", "Cattle", 1961L, 400,     60,
+    "ESP-1800-2025", "Cattle", 1965L, 400,     60,
+    "ESP-1800-2025", "Cattle", 2016L, 400,     60
+  )
+
+  # Leading NA year (1961) precedes earliest valid index (1965).
+  sc_carry <- whep::scale_animal_mass_by_year(
+    panel,
+    idx,
+    method = "carcass_index",
+    pre_index_policy = "carry_first"
+  )
+  testthat::expect_equal(sc_carry$tam_kg, c(300, 300, 300, 400))
+  testthat::expect_equal(sc_carry$nex_kg_n_head_yr, c(45, 45, 45, 60))
+  testthat::expect_identical(
+    sc_carry$method_animal_mass,
+    c(
+      "carried_earliest_index",
+      "carried_earliest_index",
+      "carcass_index",
+      "carcass_index"
+    )
+  )
+
+  # Linearity in base mass & nex_kg_n_head_yr.
+  panel_2x <- dplyr::mutate(
+    panel,
+    tam_kg = .data$tam_kg * 2.5,
+    nex_kg_n_head_yr = .data$nex_kg_n_head_yr * 2.5
+  )
+  sc_2x <- whep::scale_animal_mass_by_year(
+    panel_2x,
+    idx,
+    method = "carcass_index",
+    pre_index_policy = "carry_first"
+  )
+  testthat::expect_equal(sc_2x$tam_kg, sc_carry$tam_kg * 2.5, tolerance = 1e-12)
+  testthat::expect_equal(
+    sc_2x$nex_kg_n_head_yr,
+    sc_carry$nex_kg_n_head_yr * 2.5,
+    tolerance = 1e-12
+  )
+
+  # All-NA mass_index falls back cleanly under each pre_index_policy.
+  idx_all_na <- dplyr::mutate(idx, mass_index = NA_real_)
+  sc_na_cf <- whep::scale_animal_mass_by_year(
+    panel,
+    idx_all_na,
+    method = "carcass_index",
+    pre_index_policy = "constant_flagged"
+  )
+  testthat::expect_identical(sc_na_cf$tam_kg, panel$tam_kg)
+  testthat::expect_true(all(sc_na_cf$method_animal_mass == "constant_no_index"))
+
+  sc_na_carry <- whep::scale_animal_mass_by_year(
+    panel,
+    idx_all_na,
+    method = "carcass_index",
+    pre_index_policy = "carry_first"
+  )
+  testthat::expect_true(all(is.na(sc_na_carry$tam_kg)))
+  testthat::expect_true(all(sc_na_carry$method_animal_mass == "missing_index"))
+
+  # Alternative keys: reporting_polity_code, area_code + year, and 0-row forms.
+  bm_rp <- tibble::tibble(
+    reporting_polity_code = "ESP-1800-2025",
+    species = "Cattle",
+    year = 1965L,
+    tam_kg = 400
+  )
+  out_rp <- whep::scale_animal_mass_by_year(
+    bm_rp,
+    idx,
+    method = "carcass_index"
+  )
+  testthat::expect_equal(out_rp$tam_kg, 300)
+  testthat::expect_identical(out_rp$polity_code, "ESP-1800-2025")
+
+  bm_ac <- tibble::tibble(
+    area_code = 203L,
+    species = "Cattle",
+    year = 1965L,
+    tam_kg = 400
+  )
+  out_ac <- whep::scale_animal_mass_by_year(
+    bm_ac,
+    idx,
+    method = "carcass_index"
+  )
+  testthat::expect_equal(out_ac$tam_kg, 300)
+  testthat::expect_identical(out_ac$polity_code, "ESP-1800-2025")
+
+  # Region base_mass against 0-row mass_index returns typed 0-row tibble.
+  bm_reg <- tibble::tibble(
+    region = "Western Europe",
+    species = "Cattle",
+    tam_kg = 400
+  )
+  out_reg_0 <- whep::scale_animal_mass_by_year(
+    bm_reg,
+    idx[0L, ],
+    method = "carcass_index"
+  )
+  testthat::expect_equal(nrow(out_reg_0), 0L)
+  testthat::expect_true(all(
+    c("polity_code", "year", "mass_index", "method_animal_mass") %in%
+      names(out_reg_0)
+  ))
+
+  # method = "constant" is idempotent and ignores restricted mass_index.
+  idx_r <- whep::whep_carry_access(
+    dplyr::mutate(idx, data_access = "restricted")
+  ) |>
+    dplyr::select(-"data_access")
+  c1 <- whep::scale_animal_mass_by_year(panel, idx_r, method = "constant")
+  c2 <- whep::scale_animal_mass_by_year(c1, idx_r, method = "constant")
+  testthat::expect_identical(c1, c2)
+  testthat::expect_identical(whep::whep_data_access(c1), "unknown")
+
+  # Restricted mass_index taints output even when base_mass has 0 rows.
+  sc_0r <- whep::scale_animal_mass_by_year(
+    panel[0L, ],
+    idx_r,
+    method = "carcass_index"
+  )
+  testthat::expect_equal(nrow(sc_0r), 0L)
+  testthat::expect_identical(whep::whep_data_access(sc_0r), "restricted")
+  testthat::expect_error(
+    whep::whep_assert_publishable(sc_0r),
+    class = "whep_restricted_publish"
+  )
+})
+
+testthat::test_that("mass index helpers preserve data.table immutability, ungroup tibbles, and propagate restricted dt", {
+  sl_dt <- data.table::data.table(
+    polity_code = "ESP-1800-2025",
+    species = "Cattle",
+    year = 2015L:2017L,
+    carcass_weight_kg = c(250, 260, 270),
+    data_access = "restricted"
+  ) |>
+    whep::whep_carry_access()
+  sl_snap <- serialize(sl_dt, NULL)
+
+  idx_dt <- whep::build_animal_mass_index(sl_dt, ref_years = 2015:2017)
+  testthat::expect_identical(serialize(sl_dt, NULL), sl_snap)
+  testthat::expect_s3_class(idx_dt, "tbl_df")
+  testthat::expect_null(attr(idx_dt, ".internal.selfref"))
+  testthat::expect_identical(whep::whep_data_access(idx_dt), "restricted")
+  testthat::expect_error(
+    whep::whep_assert_publishable(idx_dt),
+    class = "whep_restricted_publish"
+  )
+
+  bm_dt <- data.table::data.table(
+    polity_code = "ESP-1800-2025",
+    species = "Cattle",
+    year = 2016L,
+    tam_kg = 400
+  )
+  idx_as_dt <- data.table::as.data.table(idx_dt)
+  bm_snap <- serialize(bm_dt, NULL)
+  idx_snap <- serialize(idx_as_dt, NULL)
+
+  sc_dt <- whep::scale_animal_mass_by_year(
+    bm_dt,
+    idx_as_dt,
+    method = "carcass_index"
+  )
+  testthat::expect_identical(serialize(bm_dt, NULL), bm_snap)
+  testthat::expect_identical(serialize(idx_as_dt, NULL), idx_snap)
+  testthat::expect_s3_class(sc_dt, "tbl_df")
+  testthat::expect_null(attr(sc_dt, ".internal.selfref"))
+  testthat::expect_identical(whep::whep_data_access(sc_dt), "restricted")
+
+  # Grouped tibble inputs always return ungrouped tibbles.
+  sl_grp <- dplyr::group_by(
+    tibble::tibble(
+      polity_code = "ESP-1800-2025",
+      species = "Cattle",
+      year = 2015L:2017L,
+      carcass_weight_kg = c(250, 260, 270)
+    ),
+    .data$polity_code
+  )
+  idx_grp <- whep::build_animal_mass_index(sl_grp, ref_years = 2015:2017)
+  testthat::expect_false(dplyr::is_grouped_df(idx_grp))
+
+  bm_grp <- dplyr::group_by(tibble::as_tibble(bm_dt), .data$polity_code)
+  testthat::expect_false(dplyr::is_grouped_df(
+    whep::scale_animal_mass_by_year(bm_grp, method = "constant")
+  ))
+  testthat::expect_false(dplyr::is_grouped_df(
+    whep::scale_animal_mass_by_year(bm_grp, idx_grp, method = "carcass_index")
+  ))
+})
+
+testthat::test_that("mass index validators abort cleanly across remaining invalid-input branches", {
+  sl_ok <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    species = "Cattle",
+    year = 2015L:2017L,
+    carcass_weight_kg = c(250, 260, 270)
+  )
+
+  # build_animal_mass_index argument and input checks
+  testthat::expect_error(
+    whep::build_animal_mass_index(list(year = 2015L)),
+    class = "whep_error_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::build_animal_mass_index(sl_ok, ref_years = integer()),
+    class = "whep_error_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::build_animal_mass_index(sl_ok, ref_years = c(2015, 2015.5)),
+    class = "whep_error_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::build_animal_mass_index(sl_ok, ref_years = 2015:2017, min_obs = 0L),
+    class = "whep_error_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::build_animal_mass_index(sl_ok, ref_years = 2015:2017, min_obs = 1.5),
+    class = "whep_error_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::build_animal_mass_index(
+      sl_ok,
+      ref_years = 2015:2017,
+      bounds = c(0, 2)
+    ),
+    class = "whep_error_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::build_animal_mass_index(
+      sl_ok,
+      ref_years = 2015:2017,
+      bounds = c(0.5, 0.9)
+    ),
+    class = "whep_error_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::build_animal_mass_index(
+      sl_ok,
+      ref_years = 2015:2017,
+      smooth_window = -1L
+    ),
+    class = "whep_error_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::build_animal_mass_index(
+      dplyr::mutate(sl_ok, year = c(2015, 2016.5, 2017)),
+      ref_years = 2015:2017
+    ),
+    class = "whep_error_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::build_animal_mass_index(
+      dplyr::mutate(sl_ok, species = c("Cattle", "  ", "Cattle")),
+      ref_years = 2015:2017
+    ),
+    class = "whep_error_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::build_animal_mass_index(
+      dplyr::mutate(sl_ok, species = 1:3),
+      ref_years = 2015:2017
+    ),
+    class = "whep_error_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::build_animal_mass_index(
+      dplyr::mutate(sl_ok, carcass_weight_kg = c("250", "260", "270")),
+      ref_years = 2015:2017
+    ),
+    class = "whep_error_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::build_animal_mass_index(
+      tibble::tibble(
+        polity_code = "ESP-1800-2025",
+        species = "Cattle",
+        year = 2015L,
+        meat_production_t = "bad",
+        slaughtered_heads = 100
+      ),
+      ref_years = 2015L,
+      min_obs = 1L
+    ),
+    class = "whep_error_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::build_animal_mass_index(
+      tibble::tibble(
+        polity_code = "ESP-1800-2025",
+        item_cbs_code = 99999L,
+        year = 2015L,
+        carcass_weight_kg = 250
+      ),
+      ref_years = 2015L,
+      min_obs = 1L
+    ),
+    class = "whep_error_unmapped_species"
+  )
+  testthat::expect_error(
+    whep::build_animal_mass_index(
+      tibble::tibble(
+        area_code = c(203L, 203L),
+        species = "Cattle",
+        year = c(2015L, 2015L),
+        carcass_weight_kg = c(250, 260)
+      ),
+      ref_years = 2015L,
+      min_obs = 1L
+    ),
+    class = "whep_error_duplicate_keys"
+  )
+
+  # scale_animal_mass_by_year validation checks
+  idx_ok <- whep::build_animal_mass_index(sl_ok, ref_years = 2015:2017)
+  bm_ok <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    species = "Cattle",
+    year = 2016L,
+    tam_kg = 400
+  )
+
+  testthat::expect_error(
+    whep::scale_animal_mass_by_year("not_a_df"),
+    class = "whep_error_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::scale_animal_mass_by_year(dplyr::mutate(bm_ok, weight_kg = 400)),
+    class = "whep_error_schema_violation"
+  )
+  testthat::expect_error(
+    whep::scale_animal_mass_by_year(dplyr::mutate(bm_ok, tam_kg = "400")),
+    class = "whep_error_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::scale_animal_mass_by_year(dplyr::select(bm_ok, -"species")),
+    class = "whep_error_schema_violation"
+  )
+  testthat::expect_error(
+    whep::scale_animal_mass_by_year(dplyr::mutate(bm_ok, species = 1L)),
+    class = "whep_error_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::scale_animal_mass_by_year(
+      tibble::tibble(area_code = 203L, species = "Cattle", tam_kg = 400),
+      idx_ok,
+      method = "carcass_index"
+    ),
+    class = "whep_error_schema_violation"
+  )
+  testthat::expect_error(
+    whep::scale_animal_mass_by_year(
+      tibble::tibble(species = "Cattle", year = 2016L, tam_kg = 400),
+      idx_ok,
+      method = "carcass_index"
+    ),
+    class = "whep_error_schema_violation"
+  )
+  testthat::expect_error(
+    whep::scale_animal_mass_by_year(
+      dplyr::mutate(bm_ok, year = 2016.5),
+      idx_ok,
+      method = "carcass_index"
+    ),
+    class = "whep_error_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::scale_animal_mass_by_year(
+      bm_ok,
+      mass_index = list(),
+      method = "carcass_index"
+    ),
+    class = "whep_error_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::scale_animal_mass_by_year(
+      bm_ok,
+      mass_index = dplyr::select(idx_ok, -"mass_index"),
+      method = "carcass_index"
+    ),
+    class = "whep_error_schema_violation"
+  )
+  testthat::expect_error(
+    whep::scale_animal_mass_by_year(
+      bm_ok,
+      mass_index = dplyr::mutate(idx_ok, mass_index = "1.0"),
+      method = "carcass_index"
+    ),
+    class = "whep_error_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::scale_animal_mass_by_year(
+      bm_ok,
+      mass_index = dplyr::mutate(idx_ok, mass_index = c(0, 1, 1)),
+      method = "carcass_index"
+    ),
+    class = "whep_error_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::scale_animal_mass_by_year(
+      bm_ok,
+      mass_index = dplyr::mutate(idx_ok, mass_index = c(Inf, 1, 1)),
+      method = "carcass_index"
+    ),
+    class = "whep_error_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::scale_animal_mass_by_year(
+      bm_ok,
+      mass_index = dplyr::mutate(idx_ok, year = c(2015, 2016.5, 2017)),
+      method = "carcass_index"
+    ),
+    class = "whep_error_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::scale_animal_mass_by_year(
+      bm_ok,
+      mass_index = dplyr::bind_rows(idx_ok, idx_ok[1L, ]),
+      method = "carcass_index"
+    ),
+    class = "whep_error_duplicate_keys"
+  )
+})
