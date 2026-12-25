@@ -298,3 +298,74 @@ test_that("whep_coef_table caches immutable reads while allowing .read_coef mock
   )
   testthat::expect_identical(whep::whep_coef_table("irrigation_adj"), sentinel)
 })
+
+test_that("whep_coef_table() returns pure tibbles with zero .internal.selfref leaks", {
+  nms <- whep:::.coef_table_names()
+  testthat::expect_gt(length(nms), 0L)
+  for (nm in nms) {
+    tb <- whep::whep_coef_table(nm)
+    testthat::expect_true(tibble::is_tibble(tb), info = nm)
+    testthat::expect_false(data.table::is.data.table(tb), info = nm)
+    testthat::expect_null(attr(tb, ".internal.selfref"), info = nm)
+  }
+})
+
+test_that("whep_coef_table() cache is immune to in-place data.table::setDT() mutation", {
+  orig <- whep::whep_coef_table("irrigation_adj")
+  orig_names <- names(orig)
+  orig_nrow <- nrow(orig)
+
+  mutated <- whep::whep_coef_table("irrigation_adj")
+  data.table::setDT(mutated)
+  data.table::setnames(mutated, orig_names[1L], "mutated_col")
+  mutated[, injected := 999]
+
+  fresh <- whep::whep_coef_table("irrigation_adj")
+  testthat::expect_true(tibble::is_tibble(fresh))
+  testthat::expect_false(data.table::is.data.table(fresh))
+  testthat::expect_null(attr(fresh, ".internal.selfref"))
+  testthat::expect_identical(names(fresh), orig_names)
+  testthat::expect_identical(nrow(fresh), orig_nrow)
+  testthat::expect_identical(fresh, orig)
+})
+
+test_that("whep_coef_table() rejects non-scalar, empty, NA, and non-character names cleanly", {
+  bad_names <- list(
+    NULL,
+    character(0),
+    c("bnf", "bio_coefs"),
+    NA_character_,
+    123,
+    ""
+  )
+  for (bad in bad_names) {
+    testthat::expect_error(
+      whep::whep_coef_table(bad),
+      class = "rlang_error"
+    )
+  }
+})
+
+test_that(".read_coef() rejects invalid, missing, and path-traversal names without poisoning cache", {
+  bad_names <- list(
+    NULL,
+    character(0),
+    c("bnf", "bio_coefs"),
+    NA_character_,
+    "",
+    "does_not_exist_w751",
+    "../harmonization/biomass_coefs",
+    "a/b",
+    "a\\b"
+  )
+  for (bad in bad_names) {
+    testthat::expect_error(
+      whep:::.read_coef(bad),
+      class = "rlang_error"
+    )
+  }
+  testthat::expect_null(whep:::.coef_data_cache[["does_not_exist_w751"]])
+  testthat::expect_null(
+    whep:::.coef_data_cache[["../harmonization/biomass_coefs"]]
+  )
+})

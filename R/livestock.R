@@ -115,16 +115,20 @@ get_feed_intake <- function(
   feed_loss = c("wirsenius", "flat", "none"),
   format = c("redistribute", "cbs")
 ) {
+  if (!rlang::is_bool(example)) {
+    cli::cli_abort("{.arg example} must be {.code TRUE} or {.code FALSE}.")
+  }
   grain <- rlang::arg_match(grain)
   demand_tier <- rlang::arg_match(demand_tier)
   feed_mode <- rlang::arg_match(feed_mode)
+  .validate_feed_intake_years(years)
   feed_eligibility <- rlang::arg_match(feed_eligibility)
   feed_loss <- rlang::arg_match(feed_loss)
   format <- rlang::arg_match(format)
   if (example) {
     return(.example_get_feed_intake(format = format))
   }
-  .build_redistribute_intake(
+  out <- .build_redistribute_intake(
     grain = grain,
     demand_tier = demand_tier,
     feed_mode = feed_mode,
@@ -132,6 +136,26 @@ get_feed_intake <- function(
     feed_eligibility = feed_eligibility,
     feed_loss = feed_loss,
     format = format
-  ) |>
-    .add_reporting_polity_columns()
+  )
+  out |>
+    .add_reporting_polity_columns() |>
+    whep_carry_access(out)
+}
+
+.validate_feed_intake_years <- function(years) {
+  if (is.null(years)) {
+    return(invisible(NULL))
+  }
+  if (
+    !is.numeric(years) ||
+      length(years) == 0L ||
+      any(!is.finite(years)) ||
+      any(years != floor(years))
+  ) {
+    cli::cli_abort(
+      "{.arg years} must be {.code NULL} or a non-empty vector of finite
+       whole years."
+    )
+  }
+  invisible(years)
 }

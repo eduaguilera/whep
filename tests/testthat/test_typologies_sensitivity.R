@@ -265,3 +265,191 @@ test_that(".compute_agreement counts the share of unchanged province-years", {
 
   expect_equal(out$agreement_pct, 75)
 })
+
+test_that("run_typology_sensitivity() and .oat_threshold_grid() validate variation", {
+  base <- .classify_typology_base(
+    .test_typology_indicators(),
+    .typology_thresholds()
+  )
+  bad_vars <- list(
+    NA,
+    NaN,
+    Inf,
+    -Inf,
+    -0.2,
+    c(0.1, 0.2),
+    numeric(0),
+    "0.2",
+    NULL
+  )
+  for (v in bad_vars) {
+    expect_error(
+      whep::run_typology_sensitivity(baseline = base, variation = v),
+      class = "rlang_error"
+    )
+    expect_error(
+      whep:::.oat_threshold_grid(.typology_thresholds(), variation = v),
+      class = "rlang_error"
+    )
+  }
+
+  # Zero variation must yield 100% agreement on every threshold and direction.
+  zero_out <- whep::run_typology_sensitivity(baseline = base, variation = 0)
+  expect_true(all(zero_out$agreement_pct == 100))
+})
+
+test_that("run_typology_sensitivity() validates baseline type and required columns", {
+  base <- .classify_typology_base(
+    .test_typology_indicators(),
+    .typology_thresholds()
+  )
+  for (bad in list("not_a_df", list(year = 2000), 123)) {
+    expect_error(
+      whep::run_typology_sensitivity(baseline = bad),
+      class = "rlang_error"
+    )
+  }
+  expect_error(
+    whep::run_typology_sensitivity(
+      baseline = dplyr::select(base, -dplyr::all_of("Manure_share"))
+    ),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep::run_typology_sensitivity(
+      baseline = dplyr::select(base[0L, ], -dplyr::all_of("Manure_share"))
+    ),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep::run_typology_sensitivity(
+      baseline = dplyr::select(base, -dplyr::all_of("Typology_base"))
+    ),
+    class = "rlang_error"
+  )
+})
+
+test_that("run_typology_sensitivity() handles grouped_df, data.table, and restricted provenance cleanly", {
+  base <- .classify_typology_base(
+    .test_typology_indicators(),
+    .typology_thresholds()
+  )
+  ref <- whep::run_typology_sensitivity(baseline = base)
+
+  # Extra grouping column must not emit grouping messages or alter output.
+  base_grp <- base |>
+    dplyr::mutate(extra_grp = seq_len(nrow(base))) |>
+    dplyr::group_by(.data$extra_grp)
+  out_grp <- expect_no_message(
+    whep::run_typology_sensitivity(baseline = base_grp)
+  )
+  expect_identical(out_grp, ref)
+
+  # data.table baseline must return a clean tbl_df without .internal.selfref.
+  base_dt <- data.table::as.data.table(base)
+  out_dt <- whep::run_typology_sensitivity(baseline = base_dt)
+  expect_true(tibble::is_tibble(out_dt))
+  expect_false(data.table::is.data.table(out_dt))
+  expect_null(attr(out_dt, ".internal.selfref"))
+  expect_identical(out_dt, ref)
+
+  # Restricted provenance carries from data.table baseline, RHS result, and n_prov_destiny.
+  dt_rest <- whep::whep_carry_access(
+    data.table::as.data.table(dplyr::mutate(base, data_access = "restricted"))
+  )
+  out_dt_rest <- whep::run_typology_sensitivity(baseline = dt_rest)
+  expect_true(tibble::is_tibble(out_dt_rest))
+  expect_identical(whep::whep_data_access(out_dt_rest), "restricted")
+
+  res_rest <- whep::whep_carry_access(
+    dplyr::mutate(base, data_access = "restricted")
+  )
+  agr_rhs <- whep:::.compute_agreement(base, res_rest, "thr", "low")
+  expect_true(tibble::is_tibble(agr_rhs))
+  expect_identical(whep::whep_data_access(agr_rhs), "restricted")
+
+  n_rest <- whep::whep_carry_access(
+    tibble::tibble(year = 2000L, data_access = "restricted")
+  )
+  out_n_rest <- whep::run_typology_sensitivity(
+    n_prov_destiny = n_rest,
+    baseline = base
+  )
+  expect_identical(whep::whep_data_access(out_n_rest), "restricted")
+})
+
+test_that(".compute_agreement() and run_typology_sensitivity() guard duplicate keys and 0-row NaN", {
+  base <- .classify_typology_base(
+    .test_typology_indicators(),
+    .typology_thresholds()
+  )
+  base_dup <- dplyr::bind_rows(
+    base,
+    dplyr::mutate(base[1L, ], Typology_base = "Other")
+  )
+  expect_error(
+    whep:::.compute_agreement(base_dup, base_dup, "thr", "low"),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.compute_agreement(base, base_dup, "thr", "low"),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep::run_typology_sensitivity(baseline = base_dup),
+    class = "rlang_error"
+  )
+
+  # 0-row baseline yields NA_real_, never NaN.
+  out0 <- whep::run_typology_sensitivity(baseline = base[0L, ])
+  expect_true(tibble::is_tibble(out0))
+  expect_identical(nrow(out0), 2L * length(.typology_thresholds()))
+  expect_true(all(is.na(out0$agreement_pct)))
+  expect_false(any(is.nan(out0$agreement_pct)))
+
+  # All-NA comparison yields NA_real_, never NaN.
+  all_na <- dplyr::mutate(base, Typology_base = NA_character_)
+  agr_na <- whep:::.compute_agreement(all_na, base, "thr", "low")
+  expect_identical(agr_na$agreement_pct, NA_real_)
+  expect_false(is.nan(agr_na$agreement_pct))
+})
+
+test_that(".oat_threshold_grid() and .compute_agreement() validate list and scalar args", {
+  empty_grid <- whep:::.oat_threshold_grid(list(), variation = 0.2)
+  expect_true(tibble::is_tibble(empty_grid))
+  expect_identical(nrow(empty_grid), 0L)
+  expect_named(empty_grid, c("threshold", "direction", "th"))
+
+  bad_lists <- list(
+    "not_a_list",
+    list(1, 2),
+    list(a = 1, a = 2),
+    list(a = NA_real_),
+    list(a = Inf),
+    list(a = c(1, 2)),
+    list(a = "1")
+  )
+  for (bl in bad_lists) {
+    expect_error(
+      whep:::.oat_threshold_grid(bl, variation = 0.2),
+      class = "rlang_error"
+    )
+  }
+
+  base <- tibble::tribble(
+    ~year, ~province_name, ~Typology_base,
+    2000,  "A",            "X"
+  )
+  expect_error(
+    whep:::.compute_agreement(base, base, c("a", "b"), "low"),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.compute_agreement(base, base, "thr", NA_character_),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.compute_agreement(list(), base, "thr", "low"),
+    class = "rlang_error"
+  )
+})
