@@ -326,3 +326,306 @@ testthat::test_that("live default feed eligibility still bars 2106 from Pigs and
   barred_2106 <- excl$livestock_category[excl$item_cbs_code == 2106L]
   testthat::expect_setequal(barred_2106, c("Pigs", "Poultry"))
 })
+
+testthat::test_that("multi-year partitions, scaling, linearity, order, and idempotency hold", {
+  base_fix <- .residue_2106_fixture()
+  multi_yr <- dplyr::bind_rows(
+    dplyr::mutate(
+      base_fix,
+      year = 2019L,
+      value = .data$value * 0.8,
+      value_dm = .data$value_dm * 0.8
+    ),
+    base_fix
+  )
+
+  sh <- whep:::.residue_2106_feed_shares(multi_yr, unclassified = "abort")
+  dg <- whep:::.diagnose_residue_2106(multi_yr, unclassified = "abort")
+
+  # Per-year reconciliation between crop breakdown and polity shares
+  sh_yr <- sh |>
+    dplyr::summarise(
+      gross_dm_t = sum(.data$gross_dm_t),
+      recovered_dm_t = sum(.data$recovered_dm_t),
+      soil_dm_t = sum(.data$soil_dm_t),
+      feed_dm_t = sum(.data$feed_dm_t),
+      avail_feed_dm_t = sum(.data$avail_feed_dm_t),
+      other_uses_dm_t = sum(.data$other_uses_dm_t),
+      .by = "year"
+    ) |>
+    dplyr::arrange(.data$year)
+  dg_yr <- dg |>
+    dplyr::summarise(
+      gross_dm_t = sum(.data$gross_dm_t),
+      recovered_dm_t = sum(.data$recovered_dm_t),
+      soil_dm_t = sum(.data$soil_dm_t),
+      feed_dm_t = sum(.data$feed_dm_t),
+      avail_feed_dm_t = sum(.data$avail_feed_dm_t),
+      other_uses_dm_t = sum(.data$other_uses_dm_t),
+      gross_share_sum = sum(.data$gross_share),
+      feed_share_sum = sum(.data$feed_share),
+      .by = "year"
+    ) |>
+    dplyr::arrange(.data$year)
+
+  testthat::expect_equal(dg_yr$gross_dm_t, sh_yr$gross_dm_t)
+  testthat::expect_equal(dg_yr$recovered_dm_t, sh_yr$recovered_dm_t)
+  testthat::expect_equal(dg_yr$soil_dm_t, sh_yr$soil_dm_t)
+  testthat::expect_equal(dg_yr$feed_dm_t, sh_yr$feed_dm_t)
+  testthat::expect_equal(dg_yr$avail_feed_dm_t, sh_yr$avail_feed_dm_t)
+  testthat::expect_equal(dg_yr$other_uses_dm_t, sh_yr$other_uses_dm_t)
+  testthat::expect_equal(dg_yr$gross_share_sum, c(1, 1))
+  testthat::expect_equal(dg_yr$feed_share_sum, c(1, 1))
+  testthat::expect_true(all(
+    sh$non_fibrous_gross_share >= 0 & sh$non_fibrous_gross_share <= 1
+  ))
+  testthat::expect_true(all(
+    sh$non_fibrous_feed_share >= 0 & sh$non_fibrous_feed_share <= 1
+  ))
+
+  # Positive homogeneity (scaling invariance of shares, exact scaling of mass)
+  scale_k <- 3.5
+  scaled_in <- dplyr::mutate(
+    base_fix,
+    value = .data$value * scale_k,
+    value_dm = .data$value_dm * scale_k
+  )
+  sh_base <- whep:::.residue_2106_feed_shares(base_fix, unclassified = "abort")
+  sh_sc <- whep:::.residue_2106_feed_shares(scaled_in, unclassified = "abort")
+  dg_base <- whep:::.diagnose_residue_2106(base_fix, unclassified = "abort")
+  dg_sc <- whep:::.diagnose_residue_2106(scaled_in, unclassified = "abort")
+
+  testthat::expect_equal(sh_sc$gross_dm_t, sh_base$gross_dm_t * scale_k)
+  testthat::expect_equal(sh_sc$feed_dm_t, sh_base$feed_dm_t * scale_k)
+  testthat::expect_equal(
+    sh_sc$avail_feed_dm_t,
+    sh_base$avail_feed_dm_t * scale_k
+  )
+  testthat::expect_equal(
+    sh_sc$non_fibrous_gross_share,
+    sh_base$non_fibrous_gross_share
+  )
+  testthat::expect_equal(
+    sh_sc$non_fibrous_feed_share,
+    sh_base$non_fibrous_feed_share
+  )
+  testthat::expect_equal(dg_sc$gross_share, dg_base$gross_share)
+  testthat::expect_equal(dg_sc$feed_share, dg_base$feed_share)
+
+  # Duplicate-key additivity: splitting a row preserves exact totals
+  split_in <- dplyr::bind_rows(
+    dplyr::mutate(
+      base_fix[1L, ],
+      value = .data$value * 0.4,
+      value_dm = .data$value_dm * 0.4
+    ),
+    dplyr::mutate(
+      base_fix[1L, ],
+      value = .data$value * 0.6,
+      value_dm = .data$value_dm * 0.6
+    ),
+    base_fix[-1L, ]
+  )
+  testthat::expect_equal(
+    whep:::.residue_2106_feed_shares(split_in, unclassified = "abort"),
+    sh_base
+  )
+  testthat::expect_equal(
+    whep:::.diagnose_residue_2106(split_in, unclassified = "abort"),
+    dg_base
+  )
+
+  # Row-order invariance and idempotency
+  rev_in <- base_fix[rev(seq_len(nrow(base_fix))), ]
+  testthat::expect_equal(
+    whep:::.residue_2106_feed_shares(rev_in, unclassified = "abort"),
+    sh_base
+  )
+  testthat::expect_equal(
+    whep:::.diagnose_residue_2106(rev_in, unclassified = "abort"),
+    dg_base
+  )
+  testthat::expect_identical(
+    whep:::.residue_2106_feed_shares(base_fix, unclassified = "abort"),
+    sh_base
+  )
+})
+
+testthat::test_that("feed_loss methods, validation errors, and unclassified report diag work", {
+  base_fix <- .residue_2106_fixture()
+  sh_wirs <- whep:::.residue_2106_feed_shares(
+    base_fix,
+    unclassified = "abort",
+    feed_loss = "wirsenius"
+  )
+  sh_flat <- whep:::.residue_2106_feed_shares(
+    base_fix,
+    unclassified = "abort",
+    feed_loss = "flat"
+  )
+  sh_none <- whep:::.residue_2106_feed_shares(
+    base_fix,
+    unclassified = "abort",
+    feed_loss = "none"
+  )
+  testthat::expect_equal(sh_wirs$avail_feed_dm_t, sh_flat$avail_feed_dm_t)
+  testthat::expect_equal(sh_wirs$avail_feed_dm_t, sh_none$avail_feed_dm_t * 0.9)
+  testthat::expect_true(all(sh_none$avail_feed_dm_t >= sh_wirs$avail_feed_dm_t))
+
+  dg_none <- whep:::.diagnose_residue_2106(
+    base_fix,
+    unclassified = "abort",
+    feed_loss = "none"
+  )
+  testthat::expect_equal(dg_none$avail_feed_dm_t, dg_none$feed_dm_t)
+
+  # Invalid feed_loss and unclassified abort via arg_match
+  testthat::expect_error(
+    whep:::.residue_2106_feed_shares(base_fix, feed_loss = "bogus"),
+    "arg_match|must be one of|bogus"
+  )
+  testthat::expect_error(
+    whep:::.diagnose_residue_2106(base_fix, feed_loss = "bogus"),
+    "arg_match|must be one of|bogus"
+  )
+  testthat::expect_error(
+    whep:::.residue_2106_feed_shares(base_fix, unclassified = "drop"),
+    "arg_match|must be one of|drop"
+  )
+  testthat::expect_error(
+    whep:::.diagnose_residue_2106(base_fix, unclassified = "drop"),
+    "arg_match|must be one of|drop"
+  )
+
+  # .diagnose_residue_2106 unclassified = "report" warns and keeps share sum 1
+  partial_cls <- dplyr::filter(
+    whep:::.residue_2106_crop_classes(),
+    .data$item_cbs_code_crop != 2555L
+  )
+  testthat::expect_warning(
+    dg_rep <- whep:::.diagnose_residue_2106(
+      base_fix,
+      classes = partial_cls,
+      unclassified = "report"
+    ),
+    class = "whep_residue_2106_unclassified"
+  )
+  uncl_row <- dplyr::filter(dg_rep, .data$item_cbs_code_crop == 2555L)
+  testthat::expect_identical(uncl_row$residue_class, "unclassified")
+  testthat::expect_identical(uncl_row$residue_subgroup, "unclassified")
+  testthat::expect_equal(sum(dg_rep$gross_share), 1)
+  testthat::expect_equal(sum(dg_rep$feed_share), 1)
+
+  # Additional .check_residue_2106_classes() invalid table guards
+  cls <- whep:::.residue_2106_crop_classes()
+  testthat::expect_error(
+    whep:::.check_residue_2106_classes(NULL),
+    class = "whep_residue_2106_invalid_class"
+  )
+  testthat::expect_error(
+    whep:::.check_residue_2106_classes(dplyr::mutate(
+      cls,
+      item_cbs_code_crop = replace(.data$item_cbs_code_crop, 1L, NA_integer_)
+    )),
+    class = "whep_residue_2106_invalid_class"
+  )
+  testthat::expect_error(
+    whep:::.check_residue_2106_classes(dplyr::mutate(
+      cls,
+      residue_class = replace(.data$residue_class, 1L, NA_character_)
+    )),
+    class = "whep_residue_2106_invalid_class"
+  )
+  testthat::expect_error(
+    whep:::.check_residue_2106_classes(dplyr::mutate(
+      cls,
+      residue_subgroup = replace(.data$residue_subgroup, 1L, NA_character_)
+    )),
+    class = "whep_residue_2106_invalid_class"
+  )
+  testthat::expect_error(
+    whep:::.check_residue_2106_classes(dplyr::mutate(
+      cls,
+      enters_cbs_feed = as.integer(.data$enters_cbs_feed)
+    )),
+    class = "whep_residue_2106_invalid_class"
+  )
+  empty_ip <- whep::items_prod_full[0L, ]
+  testthat::expect_identical(
+    whep:::.residue_2106_source_crops(empty_ip),
+    integer(0L)
+  )
+})
+
+testthat::test_that("edge cases: 0-row, zeros/negatives/NAs, zero-feed, dt, and restricted access", {
+  base_fix <- .residue_2106_fixture()
+
+  # True 0-row input returns typed empty tibbles
+  empty_in <- base_fix[0L, ]
+  testthat::expect_identical(
+    nrow(whep:::.residue_2106_feed_shares(empty_in)),
+    0L
+  )
+  testthat::expect_identical(nrow(whep:::.diagnose_residue_2106(empty_in)), 0L)
+
+  # Zero, negative, NA value, and NA polity rows are filtered out cleanly
+  edge_in <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code_crop, ~item_cbs_code_residue, ~value,    ~value_dm,
+    2020L, "ESP-1800-2025", 2000L,               2106L,                  500,       108,
+    2020L, "ESP-1800-2025", 2537L,               2106L,                  0,         0,
+    2020L, "ESP-1800-2025", 2537L,               2106L,                  -100,      -16,
+    2020L, "ESP-1800-2025", 2537L,               2106L,                  NA_real_,  10,
+    2020L, NA_character_,   2537L,               2106L,                  1000,      162
+  )
+  sh_fod <- whep:::.residue_2106_feed_shares(edge_in, unclassified = "abort")
+  dg_fod <- whep:::.diagnose_residue_2106(edge_in, unclassified = "abort")
+  testthat::expect_identical(nrow(sh_fod), 1L)
+  testthat::expect_equal(sh_fod$gross_dm_t, 108)
+  testthat::expect_equal(sh_fod$feed_dm_t, 0)
+  testthat::expect_equal(sh_fod$non_fibrous_gross_share, 0)
+  testthat::expect_true(is.na(sh_fod$non_fibrous_feed_share))
+  testthat::expect_equal(dg_fod$gross_share, 1)
+  testthat::expect_true(is.na(dg_fod$feed_share))
+
+  # value > 0 with value_dm = 0 or NA yields NA shares (no NaN/Inf)
+  zero_dm <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code_crop, ~item_cbs_code_residue, ~value, ~value_dm,
+    2020L, "CHN-1950-2025", 2555L,               2106L,                  1000,   NA_real_,
+    2020L, "ESP-1800-2025", 2537L,               2106L,                  1000,   0
+  )
+  sh_zdm <- whep:::.residue_2106_feed_shares(zero_dm, unclassified = "abort")
+  testthat::expect_true(all(is.na(sh_zdm$non_fibrous_gross_share)))
+  testthat::expect_true(all(is.na(sh_zdm$non_fibrous_feed_share)))
+
+  # reporting_polity_code parity and missing territorial key error
+  rep_in <- dplyr::rename(base_fix, reporting_polity_code = "polity_code")
+  testthat::expect_identical(
+    whep:::.residue_2106_feed_shares(rep_in, unclassified = "abort"),
+    whep:::.residue_2106_feed_shares(base_fix, unclassified = "abort")
+  )
+  testthat::expect_error(
+    whep:::.residue_2106_feed_shares(dplyr::select(base_fix, -"polity_code")),
+    class = "whep_missing_polity_key"
+  )
+
+  # data.table immutability and clean tibble output (no selfref)
+  dt_in <- data.table::as.data.table(base_fix)
+  snap_dt <- serialize(dt_in, NULL)
+  sh_dt <- whep:::.residue_2106_feed_shares(dt_in, unclassified = "abort")
+  dg_dt <- whep:::.diagnose_residue_2106(dt_in, unclassified = "abort")
+  testthat::expect_identical(serialize(dt_in, NULL), snap_dt)
+  testthat::expect_s3_class(sh_dt, "tbl_df")
+  testthat::expect_s3_class(dg_dt, "tbl_df")
+  testthat::expect_null(attr(sh_dt, ".internal.selfref"))
+  testthat::expect_null(attr(dg_dt, ".internal.selfref"))
+
+  # Restricted provenance on non-empty residues propagates to shares and diag
+  r_in <- whep::whep_carry_access(
+    base_fix,
+    tibble::tibble(data_access = "restricted")
+  )
+  sh_r <- whep:::.residue_2106_feed_shares(r_in, unclassified = "abort")
+  dg_r <- whep:::.diagnose_residue_2106(r_in, unclassified = "abort")
+  testthat::expect_identical(whep::whep_data_access(sh_r), "restricted")
+  testthat::expect_identical(whep::whep_data_access(dg_r), "restricted")
+})

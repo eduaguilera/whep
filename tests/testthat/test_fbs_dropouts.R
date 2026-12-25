@@ -437,4 +437,426 @@ test_that("invalid inputs abort with structured condition classes", {
     ),
     class = "whep_fbs_dropouts_schema"
   )
+  expect_error(
+    whep:::.diagnose_fbs_vintage_dropouts(valid, list()),
+    class = "whep_fbs_dropouts_schema"
+  )
+  expect_error(
+    whep:::.diagnose_fbs_vintage_dropouts(
+      valid,
+      valid,
+      overlap_years = 2013L,
+      target_years = 2014L,
+      candidate_new = list()
+    ),
+    class = "whep_fbs_dropouts_schema"
+  )
+  expect_error(
+    whep:::.diagnose_fbs_vintage_dropouts(
+      valid,
+      valid,
+      overlap_years = c(2012L, NA_integer_)
+    ),
+    class = "whep_fbs_dropouts_invalid_years"
+  )
+  expect_error(
+    whep:::.diagnose_fbs_vintage_dropouts(
+      valid,
+      valid,
+      overlap_years = 2012.5,
+      target_years = 2014L
+    ),
+    class = "whep_fbs_dropouts_invalid_years"
+  )
+  expect_error(
+    whep:::.diagnose_fbs_vintage_dropouts(
+      valid,
+      valid,
+      overlap_years = Inf,
+      target_years = 2014L
+    ),
+    class = "whep_fbs_dropouts_invalid_years"
+  )
+  expect_error(
+    whep:::.diagnose_fbs_vintage_dropouts(
+      valid,
+      valid,
+      overlap_years = 2013L,
+      target_years = integer()
+    ),
+    class = "whep_fbs_dropouts_invalid_years"
+  )
+  expect_error(
+    whep:::.diagnose_fbs_vintage_dropouts(
+      valid,
+      valid,
+      overlap_years = 2013L,
+      target_years = c(2014.5)
+    ),
+    class = "whep_fbs_dropouts_invalid_years"
+  )
+})
+
+test_that("summary partition, disjointness, ok flag, order invariance, and idempotency hold", {
+  cw_full <- dplyr::bind_rows(
+    .fbs_drop_fixture_crosswalk(),
+    tibble::tribble(
+      ~area_code, ~area_name, ~polity_code,     ~map_year_start, ~map_year_end, ~polity_end_year,
+      68L,        "France",   "FRA-1958-2025",  1961L,           2024L,         2025L,
+      79L,        "Germany",  "DEU-1990-2025",  1990L,           2024L,         2025L,
+      106L,       "Italy",    "ITA-1946-2025",  1961L,           2024L,         2025L
+    )
+  )
+
+  fbs_old <- dplyr::bind_rows(
+    # 203 Spain: continuous
+    .fbs_drop_fixture_row(203L, "Spain", 2762L, 5511L, 2012:2013, c(900, 920)),
+    .fbs_drop_fixture_row(
+      203L,
+      "Spain",
+      2511L,
+      5142L,
+      2012:2013,
+      c(3000, 3100)
+    ),
+    # 151 Neth Antilles: dissolved polity (end 2010)
+    .fbs_drop_fixture_row(151L, "Neth Antilles", 2763L, 5511L, 2010L, 19),
+    # 110 Japan: complete dropout
+    .fbs_drop_fixture_row(
+      110L,
+      "Japan",
+      2763L,
+      5511L,
+      2012:2013,
+      c(4800, 5000)
+    ),
+    # 116 DPR Korea: tail dropout
+    .fbs_drop_fixture_row(
+      116L,
+      "DPR Korea",
+      2762L,
+      5511L,
+      2012:2013,
+      c(700, 720)
+    ),
+    # 68 France: fish-only dropout
+    .fbs_drop_fixture_row(68L, "France", 2762L, 5511L, 2013L, 400),
+    .fbs_drop_fixture_row(68L, "France", 2511L, 5142L, 2013L, 2000),
+    # 196 Seychelles: nonfish-only dropout
+    .fbs_drop_fixture_row(196L, "Seychelles", 2763L, 5511L, 2013L, 120),
+    .fbs_drop_fixture_row(196L, "Seychelles", 2511L, 5142L, 2013L, 10)
+  )
+  fbs_new <- dplyr::bind_rows(
+    .fbs_drop_fixture_row(
+      203L,
+      "Spain",
+      2762L,
+      5511L,
+      2014:2016,
+      c(910, 915, 920)
+    ),
+    .fbs_drop_fixture_row(
+      203L,
+      "Spain",
+      2511L,
+      5142L,
+      2014:2016,
+      c(3050, 3060, 3070)
+    ),
+    .fbs_drop_fixture_row(
+      116L,
+      "DPR Korea",
+      2762L,
+      5511L,
+      2014:2015,
+      c(800, 810)
+    ),
+    .fbs_drop_fixture_row(
+      68L,
+      "France",
+      2511L,
+      5142L,
+      2014:2016,
+      c(2010, 2020, 2030)
+    ),
+    .fbs_drop_fixture_row(
+      196L,
+      "Seychelles",
+      2763L,
+      5511L,
+      2014:2016,
+      c(125, 130, 135)
+    ),
+    .fbs_drop_fixture_row(196L, "Seychelles", 2511L, 5142L, 2014L, 11),
+    # 13 Bahrain: late start (enters 2016)
+    .fbs_drop_fixture_row(13L, "Bahrain", 2762L, 5142L, 2016L, 28),
+    # 79 Germany: on-time new entrant (all target years -> NOT late start)
+    .fbs_drop_fixture_row(
+      79L,
+      "Germany",
+      2762L,
+      5142L,
+      2014:2016,
+      c(500, 510, 520)
+    )
+  )
+  cand_new <- dplyr::bind_rows(
+    dplyr::filter(fbs_new, .data$`Area Code` != 196L),
+    .fbs_drop_fixture_row(
+      106L,
+      "Italy",
+      2762L,
+      5511L,
+      2014:2016,
+      c(300, 310, 320)
+    )
+  )
+
+  res <- whep:::.diagnose_fbs_vintage_dropouts(
+    fbs_old = fbs_old,
+    fbs_new = fbs_new,
+    overlap_years = 2010L:2013L,
+    target_years = 2014L:2016L,
+    candidate_new = cand_new,
+    crosswalk = cw_full
+  )
+
+  sm <- res$summary
+  dr <- res$dropouts
+  ls <- res$late_starts
+  vd <- res$vintage_diff
+
+  # Exact accounting & partition identities
+  expect_equal(
+    nrow(dr),
+    sm$n_complete_dropouts +
+      sm$n_dissolved_polities +
+      sm$n_tail_dropouts +
+      sm$n_fish_only_dropouts +
+      sm$n_nonfish_only_dropouts
+  )
+  expect_equal(nrow(ls), sm$n_late_starts)
+  expect_equal(nrow(vd), sm$n_candidate_added + sm$n_candidate_removed)
+  expect_equal(dr$missing_target_years, 3L - dr$new_target_years)
+  expect_equal(ls$missing_target_years, 3L - ls$new_target_years)
+  expect_true(all(ls$new_target_years >= 1L & ls$new_target_years < 3L))
+  expect_length(intersect(dr$area_code, ls$area_code), 0L)
+  expect_false(79L %in% ls$area_code)
+  expect_equal(ls$area_code, 13L)
+  expect_false(res$ok)
+
+  # Only late starts + dissolved + candidate_added -> ok remains TRUE
+  ok_old <- dplyr::bind_rows(
+    .fbs_drop_fixture_row(203L, "Spain", 2762L, 5511L, 2013L, 900),
+    .fbs_drop_fixture_row(151L, "Neth Antilles", 2763L, 5511L, 2010L, 19)
+  )
+  ok_new <- dplyr::bind_rows(
+    .fbs_drop_fixture_row(
+      203L,
+      "Spain",
+      2762L,
+      5511L,
+      2014:2016,
+      c(910, 915, 920)
+    ),
+    .fbs_drop_fixture_row(13L, "Bahrain", 2762L, 5142L, 2016L, 28)
+  )
+  ok_cand <- dplyr::bind_rows(
+    ok_new,
+    .fbs_drop_fixture_row(
+      106L,
+      "Italy",
+      2762L,
+      5511L,
+      2014:2016,
+      c(300, 310, 320)
+    )
+  )
+  res_ok <- whep:::.diagnose_fbs_vintage_dropouts(
+    ok_old,
+    ok_new,
+    overlap_years = 2010L:2013L,
+    target_years = 2014L:2016L,
+    candidate_new = ok_cand,
+    crosswalk = cw_full
+  )
+  expect_true(res_ok$ok)
+  expect_equal(res_ok$summary$n_late_starts, 1L)
+  expect_equal(res_ok$summary$n_candidate_added, 1L)
+  expect_equal(res_ok$summary$n_candidate_removed, 0L)
+
+  # Identical candidate produces 0-row vintage_diff
+  res_same <- whep:::.diagnose_fbs_vintage_dropouts(
+    ok_old,
+    ok_new,
+    overlap_years = 2010L:2013L,
+    target_years = 2014L:2016L,
+    candidate_new = ok_new,
+    crosswalk = cw_full
+  )
+  expect_equal(nrow(res_same$vintage_diff), 0L)
+  expect_true(res_same$ok)
+
+  # Row-order invariance and idempotency
+  res_rev <- whep:::.diagnose_fbs_vintage_dropouts(
+    fbs_old = fbs_old[rev(seq_len(nrow(fbs_old))), ],
+    fbs_new = fbs_new[rev(seq_len(nrow(fbs_new))), ],
+    overlap_years = c(2013L, 2011L, 2012L, 2010L, 2013L),
+    target_years = c(2016L, 2014L, 2015L, 2016L),
+    candidate_new = cand_new[rev(seq_len(nrow(cand_new))), ],
+    crosswalk = cw_full[rev(seq_len(nrow(cw_full))), ]
+  )
+  expect_identical(res_rev, res)
+  expect_identical(
+    whep:::.diagnose_fbs_vintage_dropouts(
+      fbs_old = fbs_old,
+      fbs_new = fbs_new,
+      overlap_years = 2010L:2013L,
+      target_years = 2014L:2016L,
+      candidate_new = cand_new,
+      crosswalk = cw_full
+    ),
+    res
+  )
+})
+
+test_that("contiguous vs non-contiguous series, boundaries, duplicates, and dt work cleanly", {
+  # Contiguous inferred target_years flags gap at 2015; explicit c(2014,2016) passes
+  old_sp <- .fbs_drop_fixture_row(203L, "Spain", 2762L, 5511L, 2013L, 900)
+  new_gap <- .fbs_drop_fixture_row(
+    203L,
+    "Spain",
+    2762L,
+    5511L,
+    c(2014L, 2016L),
+    c(910, 920)
+  )
+  res_contig <- whep:::.diagnose_fbs_vintage_dropouts(
+    old_sp,
+    new_gap,
+    overlap_years = 2013L,
+    crosswalk = .fbs_drop_fixture_crosswalk()
+  )
+  res_noncontig <- whep:::.diagnose_fbs_vintage_dropouts(
+    old_sp,
+    new_gap,
+    overlap_years = 2013L,
+    target_years = c(2014L, 2016L),
+    crosswalk = .fbs_drop_fixture_crosswalk()
+  )
+  expect_false(res_contig$ok)
+  expect_equal(res_contig$dropouts$dropout_kind, "tail_dropout")
+  expect_equal(res_contig$dropouts$missing_target_years, 1L)
+  expect_true(res_noncontig$ok)
+  expect_equal(nrow(res_noncontig$dropouts), 0L)
+
+  # polity_end_year boundary: == min(target) is active, == min(target) - 1 is dissolved
+  cw_edge <- tibble::tribble(
+    ~area_code, ~area_name,  ~polity_code,    ~map_year_start, ~map_year_end, ~polity_end_year,
+    10L,        "EdgeEnd",   "EDG-1900-2014", 1961L,           2014L,         2014L,
+    11L,        "EdgePrev",  "PRV-1900-2013", 1961L,           2013L,         2013L,
+    12L,        "OpenEnded", "OPN-1900-2025", 1961L,           2000L,         NA_integer_,
+    12L,        "OpenEnded", "OPN-2001-2025", 2001L,           2024L,         NA_integer_
+  )
+  old_edge <- dplyr::bind_rows(
+    .fbs_drop_fixture_row(10L, "", 2762L, 5511L, 2013L, 100),
+    .fbs_drop_fixture_row(11L, NA_character_, 2762L, 5511L, 2013L, 100),
+    .fbs_drop_fixture_row(12L, "", 2762L, 5511L, 2013L, 100)
+  )
+  new_edge <- .fbs_drop_fixture_row(203L, "Spain", 2762L, 5511L, 2014L, 900)
+  res_edge <- whep:::.diagnose_fbs_vintage_dropouts(
+    old_edge,
+    new_edge,
+    overlap_years = 2013L,
+    target_years = 2014L,
+    crosswalk = cw_edge
+  )
+  kind_of <- stats::setNames(
+    res_edge$dropouts$dropout_kind,
+    res_edge$dropouts$area_code
+  )
+  pol_of <- stats::setNames(
+    res_edge$dropouts$polity_code,
+    res_edge$dropouts$area_code
+  )
+  nm_of <- stats::setNames(
+    res_edge$dropouts$area_name,
+    res_edge$dropouts$area_code
+  )
+  expect_identical(unname(kind_of["10"]), "complete_dropout")
+  expect_identical(unname(kind_of["11"]), "dissolved_polity")
+  expect_identical(unname(kind_of["12"]), "complete_dropout")
+  expect_identical(unname(pol_of["12"]), "OPN-2001-2025")
+  # Empty string / NA area_name falls back to crosswalk area_name
+  expect_identical(unname(nm_of["10"]), "EdgeEnd")
+  expect_identical(unname(nm_of["11"]), "EdgePrev")
+
+  # All 12 fish item codes are recognised; 2501 & >=2900 excluded from non-fish
+  fish_all <- whep:::.fbs_fish_item_codes()
+  expect_length(fish_all, 12L)
+  expect_false(whep:::.fbs_drop_is_nonfish(2501L, fish_all))
+  expect_false(whep:::.fbs_drop_is_nonfish(2901L, fish_all))
+  expect_true(all(!whep:::.fbs_drop_is_nonfish(fish_all, fish_all)))
+  expect_true(whep:::.fbs_drop_is_nonfish(2511L, fish_all))
+
+  # Duplicate rows per year do not inflate year counts; NA keys & >=5000 dropped
+  old_dup <- dplyr::bind_rows(
+    .fbs_drop_fixture_row(110L, "Japan", 2763L, 5511L, 2013L, 1000),
+    .fbs_drop_fixture_row(110L, "Japan", 2763L, 5511L, 2013L, 2000),
+    .fbs_drop_fixture_row(4999L, "MaxValid", 2511L, 5142L, 2013L, 50),
+    .fbs_drop_fixture_row(NA_integer_, "Missing", 2763L, 5511L, 2013L, 99),
+    .fbs_drop_fixture_row(110L, "Japan", NA_integer_, 5511L, 2013L, 99),
+    .fbs_drop_fixture_row(110L, "Japan", 2763L, 5511L, NA_integer_, 99)
+  )
+  res_dup <- whep:::.diagnose_fbs_vintage_dropouts(
+    old_dup,
+    new_edge,
+    overlap_years = 2013L,
+    target_years = 2014L,
+    crosswalk = .fbs_drop_fixture_crosswalk()
+  )
+  jp_dup <- dplyr::filter(res_dup$dropouts, .data$area_code == 110L)
+  expect_equal(jp_dup$old_years, 1L)
+  expect_equal(jp_dup$old_fish_years, 1L)
+  expect_equal(jp_dup$old_fish_prod_kt_yr, 3000)
+  expect_equal(jp_dup$old_nonfish_food_kt_yr, 0)
+  expect_true(4999L %in% res_dup$dropouts$area_code)
+
+  # Empty fbs_old still returns ok = TRUE and detects late_starts / vintage_diff
+  empty_fbs <- old_sp[0L, ]
+  res_no_old <- whep:::.diagnose_fbs_vintage_dropouts(
+    empty_fbs,
+    new_gap,
+    overlap_years = 2013L,
+    target_years = 2014L:2016L,
+    candidate_new = empty_fbs,
+    crosswalk = .fbs_drop_fixture_crosswalk()
+  )
+  expect_false(res_no_old$ok)
+  expect_equal(nrow(res_no_old$dropouts), 0L)
+  expect_equal(nrow(res_no_old$late_starts), 1L)
+  expect_equal(res_no_old$vintage_diff$change_kind, "removed_in_candidate")
+
+  # data.table inputs remain immutable and emit clean tibbles without selfref
+  dt_old <- data.table::as.data.table(old_sp)
+  dt_new <- data.table::as.data.table(new_gap)
+  dt_cw <- data.table::as.data.table(.fbs_drop_fixture_crosswalk())
+  snap_old <- serialize(dt_old, NULL)
+  snap_new <- serialize(dt_new, NULL)
+  snap_cw <- serialize(dt_cw, NULL)
+  res_dt <- whep:::.diagnose_fbs_vintage_dropouts(
+    dt_old,
+    dt_new,
+    overlap_years = 2013L,
+    target_years = 2014L:2016L,
+    candidate_new = dt_new,
+    crosswalk = dt_cw
+  )
+  expect_identical(serialize(dt_old, NULL), snap_old)
+  expect_identical(serialize(dt_new, NULL), snap_new)
+  expect_identical(serialize(dt_cw, NULL), snap_cw)
+  expect_null(attr(res_dt$dropouts, ".internal.selfref"))
+  expect_null(attr(res_dt$late_starts, ".internal.selfref"))
+  expect_null(attr(res_dt$vintage_diff, ".internal.selfref"))
+  expect_null(attr(res_dt$summary, ".internal.selfref"))
 })
