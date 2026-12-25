@@ -393,7 +393,8 @@ plot_typology_periods_panel <- function(
   wrapped <- dplyr::case_when(
     values == "Semi-natural agroecosystems" ~ "Semi-natural\nagro-\necosystems",
     values == "Specialized cropping systems" ~ "Specialized\ncropping\nsystems",
-    values == "Specialized livestock systems" ~ "Specialized\nlivestock\nsystems",
+    values ==
+      "Specialized livestock systems" ~ "Specialized\nlivestock\nsystems",
     values == "Spain (national)" ~ "Spain\n(national)",
     TRUE ~ stringr::str_wrap(values, width = 18)
   )
@@ -724,7 +725,7 @@ plot_typology_periods_panel <- function(
   )
   .panel_ts_plot(
     summary_df,
-    "N surplus (kg N / ha)",
+    "N surpluses and losses (kg N / ha)",
     colors,
     periods,
     ylim = c(0, 60)
@@ -748,7 +749,7 @@ plot_typology_periods_panel <- function(
     .pollution_values(flows, area_df),
     typo_df,
     colors,
-    "N surplus (kg N / ha)",
+    "N surpluses and losses (kg N / ha)",
     list(
       top_row = opts$top_row,
       spain_values = spain_values,

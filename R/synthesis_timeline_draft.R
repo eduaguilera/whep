@@ -168,12 +168,13 @@
   '',
   '      <!-- Row 2: Indicators -->',
   '      <text x="40" y="201" class="row-label">Indicators: What are the underlying characteristics of these structural changes?</text>',
-  '      <text x="710" y="243" text-anchor="middle" class="track-caption">Changes in circularity (Finn Cycling Index), N dependency, external N inputs (synthetic fertilizer + feed imports), and N surplus</text>',
+  '      <text x="14" y="227" class="track-caption">Changes in circularity (Finn Cycling Index), N dependency, external N inputs</text>',
+  '      <text x="14" y="255" class="track-caption">(synthetic fertilizer + feed imports), and N surpluses and losses</text>',
   '      <line x1="20" y1="271" x2="1380" y2="271" stroke="var(--line)" stroke-width="1.5"/>',
   '',
   '      <!-- Row 3: Decomposition — header is "LMDI decomposition:" plus',
   '           the purpose phrase, left-aligned like the other two headers -->',
-  '      <text x="40" y="305" class="row-label">LMDI decomposition: What are the drivers of increasing N surplus and losses?</text>',
+  '      <text x="40" y="305" class="row-label">LMDI decomposition: What are the drivers of increasing N surpluses and losses?</text>',
   '      <text x="14" y="347" class="track-caption">Decomposition by compartment (cropland, livestock, semi-natural, urban) and mechanism (scale, intensification, inefficiency)</text>',
   '      <line x1="20" y1="375" x2="1380" y2="375" stroke="var(--line)" stroke-width="1.5"/>',
   '',
@@ -212,9 +213,10 @@
   '      <text x="718.15" y="647" text-anchor="middle" class="char-line" style="font-size:24px">Synthetic fertilizer adoption</text>',
   '      <text x="718.15" y="681" text-anchor="middle" class="char-line" style="font-size:24px">Crop–livestock decoupling</text>',
   '      <line x1="594.3" y1="705" x2="842.0" y2="705" stroke="#ffffff" stroke-width="1.5"/>',
-  '      <text x="718.15" y="735" text-anchor="middle" class="question-text">What drove crop–livestock</text>',
-  '      <text x="718.15" y="759" text-anchor="middle" class="question-text">disconnection and rising</text>',
-  '      <text x="718.15" y="783" text-anchor="middle" class="question-text">N surplus?</text>',
+  '      <text x="718.15" y="733" text-anchor="middle" class="question-text">What drove crop–livestock</text>',
+  '      <text x="718.15" y="755" text-anchor="middle" class="question-text">disconnection and rising</text>',
+  '      <text x="718.15" y="777" text-anchor="middle" class="question-text">N surpluses and</text>',
+  '      <text x="718.15" y="799" text-anchor="middle" class="question-text">losses?</text>',
   '',
   '      <!-- Phase 3: Intensification and specialization — spans the',
   '           full 1960-2023 range, including the 2013-2023 reference',
@@ -224,13 +226,14 @@
   '      <text x="1121" y="515" text-anchor="middle" class="phase-name">specialization</text>',
   '      <text x="1121" y="549" text-anchor="middle" class="char-line">EU accession</text>',
   '      <text x="1121" y="583" text-anchor="middle" class="char-line">System specialization</text>',
-  '      <text x="1121" y="617" text-anchor="middle" class="char-line">Increased feed imports</text>',
-  '      <text x="1121" y="651" text-anchor="middle" class="char-line">and N surplus</text>',
+  '      <text x="1121" y="617" text-anchor="middle" class="char-line">Increased feed imports and</text>',
+  '      <text x="1121" y="651" text-anchor="middle" class="char-line">N surpluses and losses</text>',
   '      <line x1="882" y1="675" x2="1360" y2="675" stroke="#ffffff" stroke-width="1.5"/>',
-  '      <text x="1121" y="705" text-anchor="middle" class="question-text">How have intensification and</text>',
-  '      <text x="1121" y="729" text-anchor="middle" class="question-text">specialization shaped current N</text>',
-  '      <text x="1121" y="753" text-anchor="middle" class="question-text">dependency and N surplus, and</text>',
-  '      <text x="1121" y="777" text-anchor="middle" class="question-text">what drives these changes?</text>',
+  '      <text x="1121" y="702" text-anchor="middle" class="question-text">How have intensification and</text>',
+  '      <text x="1121" y="724" text-anchor="middle" class="question-text">specialization shaped current</text>',
+  '      <text x="1121" y="746" text-anchor="middle" class="question-text">N dependency and N surpluses</text>',
+  '      <text x="1121" y="768" text-anchor="middle" class="question-text">and losses, and what drives</text>',
+  '      <text x="1121" y="790" text-anchor="middle" class="question-text">these changes?</text>',
   '',
   '      <!-- connector ticks phase blocks -> axis, now below the boxes -->',
   '      <line x1="307.15" y1="805" x2="307.15" y2="821" stroke="var(--line)" stroke-width="2"/>',
@@ -292,7 +295,7 @@
   '  <div class="chips-section">',
   '    <h2>Key indicators tracked (all periods &amp; phases)</h2>',
   '    <div class="chips">',
-  '      <div class="chip">N surplus</div>',
+  '      <div class="chip">N surpluses and losses</div>',
   '      <div class="chip">N dependency</div>',
   '      <div class="chip">Finn Cycling Index (FCI)</div>',
   '      <div class="chip">External N inputs (synthetic fertilizer + imported feed)</div>',
@@ -310,7 +313,9 @@
   '</div>'
 )
 
-.write_synthesis_timeline_draft <- function(path = "synthesis_timeline_draft.html") {
+.write_synthesis_timeline_draft <- function(
+  path = "synthesis_timeline_draft.html"
+) {
   writeLines(.synthesis_timeline_draft_html_lines, path)
   invisible(path)
 }

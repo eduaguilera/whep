@@ -81,6 +81,20 @@ typology_stacked_bars <- function(
     "Semi-natural agroecosystems"
   )
 
+  # Legend follows the historical trajectory (green to red), independent of
+  # the stacking order of the bars.
+  legend_order <- c(
+    "Semi-natural agroecosystems",
+    "Connected crop-livestock systems (extensive)",
+    "Connected crop-livestock systems (intensive)",
+    "Disconnected crop-livestock systems (extensive)",
+    "Disconnected crop-livestock systems (intensive)",
+    "Specialized cropping systems (extensive)",
+    "Specialized cropping systems (intensive)",
+    "Specialized livestock systems (extensive)",
+    "Specialized livestock systems (intensive)"
+  )
+
   df_total$Typology <- factor(
     df_total$Typology,
     levels = typology_order
@@ -104,7 +118,10 @@ typology_stacked_bars <- function(
     ggplot2::scale_y_continuous(
       expand = ggplot2::expansion(mult = c(0, 0.05))
     ) +
-    ggplot2::scale_fill_manual(values = typology_colors) +
+    ggplot2::scale_fill_manual(
+      values = typology_colors,
+      breaks = legend_order
+    ) +
     ggplot2::labs(
       title = "Total N inputs by typology",
       x = NULL,
@@ -160,7 +177,10 @@ typology_stacked_bars <- function(
     ggplot2::scale_y_continuous(
       expand = ggplot2::expansion(mult = c(0, 0.05))
     ) +
-    ggplot2::scale_fill_manual(values = typology_colors) +
+    ggplot2::scale_fill_manual(
+      values = typology_colors,
+      breaks = legend_order
+    ) +
     ggplot2::labs(
       title = "Nitrogen inputs by typology (%)",
       x = "Year",
