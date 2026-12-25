@@ -4035,3 +4035,250 @@ testthat::test_that(".cb_restore_year_polity collapses only duplicated groups wi
     tolerance = 1e-14
   )
 })
+
+# -- Opt-in observed / supplied opening SOC (whep#1525) -----------------------
+
+test_that("init = 'supplied' opens at cell or class stocks and conserves LUC", {
+  d <- .cb_test_data()
+  default_no_init <- whep::build_carbon_balance(data = d)
+
+  # Cell-level table using stock_mgc_ha and soc_obs_mgc_ha must match
+  cell_stock <- tibble::tibble(lon = 0.25, lat = 0.25, stock_mgc_ha = 80)
+  cell_obs <- tibble::tibble(lon = 0.25, lat = 0.25, soc_obs_mgc_ha = 80)
+
+  # Supplying data$initial_soc under the default init must not change a single
+  # value relative to omitting it.
+  d_with_init <- c(d, list(initial_soc = cell_stock))
+  testthat::expect_identical(
+    whep::build_carbon_balance(data = d_with_init),
+    default_no_init
+  )
+
+  out_stock <- whep::build_carbon_balance(data = d_with_init, init = "supplied")
+  out_obs <- whep::build_carbon_balance(
+    data = c(d, list(initial_soc = cell_obs)),
+    init = "supplied"
+  )
+  testthat::expect_identical(out_stock, out_obs)
+  testthat::expect_setequal(out_stock$method_soc_init, "supplied")
+
+  y1 <- dplyr::filter(out_stock, .data$year == 2000L)
+  testthat::expect_equal(y1$stock_mgc_ha, c(80, 80), tolerance = 1e-12)
+
+  # LUC carbon mass must close to zero in every cell-year
+  luc_sums <- dplyr::summarise(
+    out_stock,
+    net_luc = sum(.data$luc_transfer_mgc),
+    .by = c("lon", "lat", "polity_code", "year")
+  )
+  testthat::expect_equal(
+    luc_sums$net_luc,
+    rep(0, nrow(luc_sums)),
+    tolerance = 1e-10
+  )
+
+  # Polity roll-up preserves method_soc_init and mass-weighted opening stock
+  pol <- whep::build_carbon_balance(
+    data = d_with_init,
+    init = "supplied",
+    resolution = "polity"
+  )
+  testthat::expect_setequal(pol$method_soc_init, "supplied")
+  testthat::expect_equal(
+    dplyr::filter(pol, .data$year == 2000L)$stock_mgc_ha,
+    80,
+    tolerance = 1e-12
+  )
+
+  # Class-level table (lon, lat, land_use) sets distinct opening densities
+  class_soc <- tibble::tribble(
+    ~lon, ~lat, ~land_use, ~stock_mgc_ha,
+    0.25, 0.25, "Cropland", 75,
+    0.25, 0.25, "NonCropland", 110
+  )
+  out_class <- whep::build_carbon_balance(
+    data = c(d, list(initial_soc = class_soc)),
+    init = "supplied"
+  )
+  y1_class <- dplyr::filter(out_class, .data$year == 2000L) |>
+    dplyr::arrange(.data$land_use)
+  testthat::expect_equal(y1_class$stock_mgc_ha, c(75, 110), tolerance = 1e-12)
+  luc_class <- dplyr::summarise(
+    out_class,
+    net_luc = sum(.data$luc_transfer_mgc),
+    .by = c("lon", "lat", "polity_code", "year")
+  )
+  testthat::expect_equal(
+    luc_class$net_luc,
+    rep(0, nrow(luc_class)),
+    tolerance = 1e-10
+  )
+})
+
+test_that("init = 'hwsd' reads via .cb_read_hwsd_soc or preloaded initial_soc", {
+  d <- .cb_test_data()
+  mock_hwsd <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    soc_obs_mgc_ha = 82.5,
+    method_soc_obs = "measured"
+  )
+  testthat::local_mocked_bindings(
+    .cb_read_hwsd_soc = function() mock_hwsd,
+    .package = "whep"
+  )
+
+  out_reader <- whep::build_carbon_balance(data = d, init = "hwsd")
+  out_preloaded <- whep::build_carbon_balance(
+    data = c(d, list(initial_soc = mock_hwsd)),
+    init = "hwsd"
+  )
+  testthat::expect_identical(out_reader, out_preloaded)
+  testthat::expect_setequal(out_reader$method_soc_init, "hwsd")
+  y1 <- dplyr::filter(out_reader, .data$year == 2000L)
+  testthat::expect_equal(y1$stock_mgc_ha, c(82.5, 82.5), tolerance = 1e-12)
+
+  # Same opening stocks as init = "supplied" with the same table, differing
+  # only in the provenance stamp.
+  out_sup <- whep::build_carbon_balance(
+    data = c(d, list(initial_soc = mock_hwsd)),
+    init = "supplied"
+  )
+  testthat::expect_identical(
+    dplyr::select(out_reader, -"method_soc_init"),
+    dplyr::select(out_sup, -"method_soc_init")
+  )
+})
+
+test_that("init = 'supplied' and 'hwsd' abort cleanly on invalid/missing data", {
+  d <- .cb_test_data()
+
+  # Unknown init choice
+  testthat::expect_error(
+    whep::build_carbon_balance(data = d, init = "not_a_method")
+  )
+
+  # Missing data$initial_soc under init = "supplied"
+  testthat::expect_error(
+    whep::build_carbon_balance(data = d, init = "supplied"),
+    class = "whep_carbon_init_missing"
+  )
+
+  # Invalid shapes and values
+  bad_tables <- list(
+    empty = tibble::tibble(
+      lon = numeric(),
+      lat = numeric(),
+      stock_mgc_ha = numeric()
+    ),
+    not_df = list(lon = 0.25, lat = 0.25, stock_mgc_ha = 50),
+    no_coords = tibble::tibble(lon = 0.25, stock_mgc_ha = 50),
+    no_stock = tibble::tibble(lon = 0.25, lat = 0.25),
+    both_cols = tibble::tibble(
+      lon = 0.25,
+      lat = 0.25,
+      stock_mgc_ha = 50,
+      soc_obs_mgc_ha = 50
+    ),
+    na_coord = tibble::tibble(lon = NA_real_, lat = 0.25, stock_mgc_ha = 50),
+    dup_cell = tibble::tibble(
+      lon = c(0.25, 0.25),
+      lat = c(0.25, 0.25),
+      stock_mgc_ha = c(50, 60)
+    ),
+    neg_stock = tibble::tibble(lon = 0.25, lat = 0.25, stock_mgc_ha = -5),
+    na_stock = tibble::tibble(lon = 0.25, lat = 0.25, stock_mgc_ha = NA_real_),
+    inf_stock = tibble::tibble(lon = 0.25, lat = 0.25, stock_mgc_ha = Inf),
+    bad_lu = tibble::tibble(
+      lon = 0.25,
+      lat = 0.25,
+      land_use = "",
+      stock_mgc_ha = 50
+    )
+  )
+  for (nm in names(bad_tables)) {
+    testthat::expect_error(
+      whep::build_carbon_balance(
+        data = c(d, list(initial_soc = bad_tables[[nm]])),
+        init = "supplied"
+      ),
+      class = "whep_carbon_init_invalid",
+      info = nm
+    )
+  }
+
+  # Uncovered opening cell
+  wrong_cell <- tibble::tibble(lon = 99.75, lat = 99.75, stock_mgc_ha = 50)
+  testthat::expect_error(
+    whep::build_carbon_balance(
+      data = c(d, list(initial_soc = wrong_cell)),
+      init = "supplied"
+    ),
+    class = "whep_carbon_init_coverage"
+  )
+
+  # Uncovered opening class when land_use is keyed
+  missing_class <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    land_use = "Cropland",
+    stock_mgc_ha = 50
+  )
+  testthat::expect_error(
+    whep::build_carbon_balance(
+      data = c(d, list(initial_soc = missing_class)),
+      init = "supplied"
+    ),
+    class = "whep_carbon_init_coverage"
+  )
+})
+
+test_that("observed init shifts cropland Meisinger SOM bin and tracks drain", {
+  # Executable Meisinger SOM-bin diagnostic for whep#1525: a low-input cropland
+  # cell whose HSOC equilibrium (~24 Mg C/ha) sits below the 2% SOM threshold
+  # (36 Mg C/ha at 3600 Mg/ha soil mass, SOM:SOC = 2) vs an observed 75 Mg C/ha
+  # opening (4.17% SOM -> Medium bin, 2-5%).
+  d <- .cb_test_data()
+  d$land_use <- dplyr::mutate(
+    d$land_use,
+    area_ha = dplyr::if_else(.data$land_use == "Cropland", 60, 40)
+  )
+  d$c_inputs <- dplyr::mutate(
+    d$c_inputs,
+    c_input_mgc_ha_yr = dplyr::if_else(.data$land_use == "Cropland", 1.5, 4.0)
+  )
+  obs <- tibble::tibble(lon = 0.25, lat = 0.25, soc_obs_mgc_ha = 75)
+
+  own <- whep::build_carbon_balance(data = d, init = "own_equilibrium")
+  sup <- whep::build_carbon_balance(
+    data = c(d, list(initial_soc = obs)),
+    init = "supplied"
+  )
+
+  soil_mass_mg_ha <- 3600
+  som_factor <- 2.0
+  crop_own_y1 <- dplyr::filter(
+    own,
+    .data$land_use == "Cropland",
+    .data$year == 2000L
+  )
+  crop_sup_y1 <- dplyr::filter(
+    sup,
+    .data$land_use == "Cropland",
+    .data$year == 2000L
+  )
+
+  som_own <- (crop_own_y1$stock_mgc_ha / soil_mass_mg_ha) * som_factor
+  som_sup <- (crop_sup_y1$stock_mgc_ha / soil_mass_mg_ha) * som_factor
+
+  low_max <- whep::som_ranges$som_max[whep::som_ranges$som_content == "Low"]
+  med_max <- whep::som_ranges$som_max[whep::som_ranges$som_content == "Medium"]
+  testthat::expect_lt(som_own, low_max)
+  testthat::expect_gte(som_sup, low_max)
+  testthat::expect_lt(som_sup, med_max)
+
+  # Observed opening sits above cropland equilibrium, so the march drains SOC
+  # and reports positive SOM-N mineralization, whereas own_equilibrium is flat.
+  testthat::expect_equal(crop_own_y1$son_change_kgn_ha, 0, tolerance = 1e-9)
+  testthat::expect_gt(crop_sup_y1$son_change_kgn_ha, 0)
+})

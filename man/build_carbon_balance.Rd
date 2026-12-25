@@ -14,7 +14,7 @@ transfer ported from an earlier regional historical reconstruction.
 \usage{
 build_carbon_balance(
   model = c("hsoc", "rothc", "icbm", "amg", "century", "lpjml"),
-  init = c("own_equilibrium", "cell_average"),
+  init = c("own_equilibrium", "cell_average", "hwsd", "supplied"),
   resolution = c("grid", "polity"),
   polity_validity = c("keep", "flag", "drop"),
   data = list(),
@@ -37,9 +37,10 @@ choice sets the equilibrium target, and through the time constant
 \code{soc_eq / c_input} the speed the stock relaxes toward it; the
 transient itself is a single exponential for every model.}
 
-\item{init}{How each land-use class's opening stock is set. Neither option
-is the physical one and the default is \strong{not} settled evidence; the
-measurements behind both sit on \code{.cb_init_density()} in the source.
+\item{init}{How each land-use class's opening stock is set. Neither
+equilibrium option is the physical one and the default is \strong{not} settled
+evidence; the measurements behind both sit on \code{.cb_init_density()} in
+the source.
 \code{"own_equilibrium"} (default) starts every class at the stock its own
 carbon input and climate support: it removes the opening transient the
 balance would otherwise report as soil nitrogen mineralization, at the
@@ -50,7 +51,15 @@ earlier regional historical reconstruction this balance is ported from:
 it opens cropland near its observed stock, as a proxy for the
 legacy carbon of the vegetation it replaced, at the cost of then draining
 that stock toward an equilibrium whep#799 puts several-fold too low.
-Recorded in \code{method_soc_init}.}
+\code{"hwsd"} opens every class in a cell at the observed 0-30 cm topsoil
+SOC stock from \code{\link{read_hwsd_topsoil_soc}} (or
+\code{data$initial_soc} when pre-loaded). \code{"supplied"} opens from an
+explicitly supplied \code{data$initial_soc} table keyed by
+\code{(lon, lat)} (applied to every class in each cell) or
+\code{(lon, lat, land_use)} (per-class initial stock), carrying
+\code{stock_mgc_ha} or \code{soc_obs_mgc_ha}. Both observed/supplied
+options abort when any opening cell or class lacks a finite non-negative
+stock rather than zero-filling. Recorded in \code{method_soc_init}.}
 
 \item{resolution}{\code{"grid"} (default, per cell and land-use class) or
 \code{"polity"} (aggregated to \code{area_code} conserving carbon mass).}
@@ -101,7 +110,13 @@ curve against 0.343 on the calendar); and an
 optional \code{equilibrium_climate} (the pre-industrial climatological
 normal, one representative monthly cycle per cell, used only for the
 equilibrium spin-up modifier while the forward march uses the year-specific
-drivers). Two further entries are forwarded to
+drivers); and an optional \code{initial_soc} table (required under
+\code{init = "supplied"} and optionally pre-loaded under
+\code{init = "hwsd"}, ignored under \code{"own_equilibrium"} and
+\code{"cell_average"}), keyed by \code{(lon, lat)} or
+\code{(lon, lat, land_use)} with \code{stock_mgc_ha} or
+\code{soc_obs_mgc_ha} in Mg C per ha (0-30 cm topsoil). Two further
+entries are forwarded to
 \code{\link{build_carbon_inputs}} for the grassland grazing terms, and
 read only when \code{c_inputs} is not supplied:
 \code{livestock_intake} (the \code{\link{redistribute_feed}} result) and
