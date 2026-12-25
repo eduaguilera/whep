@@ -828,3 +828,55 @@ testthat::test_that("faostat manure runs natively on polity_code at polity and g
     class = "whep_uncelled_manure"
   )
 })
+
+
+testthat::test_that("FAOSTAT manure helpers preserve restricted provenance and zero .internal.selfref", {
+  pin_r <- whep::whep_carry_access(
+    dplyr::mutate(.nmf_manure_pin(), data_access = "restricted")
+  ) |>
+    dplyr::select(-"data_access")
+
+  sp <- whep:::.ni_pasture_by_species(pin_r)
+  testthat::expect_s3_class(sp, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(sp), "restricted")
+  testthat::expect_null(attr(sp, ".internal.selfref"))
+
+  mapping <- whep:::.ni_livestock_mapping(list())
+  grp <- suppressWarnings(whep:::.ni_pasture_species_groups(sp, mapping))
+  testthat::expect_s3_class(grp, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(grp), "restricted")
+  testthat::expect_null(attr(grp, ".internal.selfref"))
+
+  pol_out <- whep:::.ni_pasture_polity(grp)
+  testthat::expect_s3_class(pol_out, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(pol_out), "restricted")
+  testthat::expect_null(attr(pol_out, ".internal.selfref"))
+
+  supported <- tibble::tibble(year = 2010L, polity_code = "ESP-1800-2025")
+  dropped <- whep:::.n_drop_uncelled_manure(pin_r, supported, action = "drop")
+  testthat::expect_s3_class(dropped$removed, "whep_restricted_tbl")
+  testthat::expect_identical(
+    whep::whep_data_access(dropped$removed),
+    "restricted"
+  )
+  testthat::expect_null(attr(dropped$removed, ".internal.selfref"))
+})
+
+
+testthat::test_that(".ni_spread_country_to_crops accepts legacy area_code shares directly", {
+  totals <- tibble::tibble(year = 2010L, area_code = 10L, n_t = 100)
+  shares <- tibble::tibble(
+    year = 2010L,
+    area_code = 10L,
+    item_cbs_code = c(2511L, 2514L),
+    area_share = c(0.6, 0.4)
+  )
+  out <- whep:::.ni_spread_country_to_crops(
+    totals,
+    shares,
+    data = list(cell_polity = NULL)
+  )
+  testthat::expect_true("area_code" %in% names(out))
+  testthat::expect_false("polity_code" %in% names(out))
+  testthat::expect_equal(out$n_input_t[order(out$item_cbs_code)], c(60, 40))
+})

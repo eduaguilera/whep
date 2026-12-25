@@ -116,16 +116,21 @@ diagnose_stock_vintage_footprint <- function(
   # nolint end
   method <- rlang::arg_match(method)
   initial_intensity <- rlang::arg_match(initial_intensity)
-  .fsv_validate_panel(stock_panel)
+  prep <- .fsv_validate_panel(stock_panel)
 
   if (nrow(stock_panel) == 0L) {
-    return(.fsv_empty_result(method, initial_intensity))
+    res <- .fsv_empty_result(method, initial_intensity)
+    return(lapply(res, whep_carry_access, stock_panel))
   }
 
-  series <- .fsv_build_series_tbl(stock_panel, method, initial_intensity)
-  by_item <- .fsv_build_by_item(series)
-  summary <- .fsv_build_summary(series, method, initial_intensity)
-  negative_fd <- .fsv_build_negative_fd(series)
+  built <- .fsv_build_series_tbl(stock_panel, prep, method, initial_intensity)
+  series <- whep_carry_access(built$series, stock_panel)
+  by_item <- whep_carry_access(.fsv_build_by_item(built), stock_panel)
+  summary <- whep_carry_access(
+    .fsv_build_summary(built, method, initial_intensity),
+    stock_panel
+  )
+  negative_fd <- whep_carry_access(.fsv_build_negative_fd(built), stock_panel)
 
   list(
     series = series,
@@ -168,15 +173,22 @@ diagnose_stock_vintage_footprint <- function(
   }
 
   pol <- stock_panel[["polity_code"]]
-  if (!is.character(pol) || anyNA(pol) || any(!nzchar(trimws(pol)))) {
+  if (!is.character(pol) || anyNA(pol)) {
+    cli::cli_abort(
+      "Column {.field polity_code} must be non-empty character with no NA.",
+      class = "whep_fsv_invalid_value"
+    )
+  }
+  u_pol <- unique(pol)
+  if (length(u_pol) > 0L && any(!nzchar(trimws(u_pol)))) {
     cli::cli_abort(
       "Column {.field polity_code} must be non-empty character with no NA.",
       class = "whep_fsv_invalid_value"
     )
   }
 
-  .fsv_validate_int_col(stock_panel, "item_cbs_code")
-  .fsv_validate_int_col(stock_panel, "year")
+  itm_raw <- .fsv_validate_int_col(stock_panel, "item_cbs_code")
+  yr_raw <- .fsv_validate_int_col(stock_panel, "year")
   .fsv_validate_num_col(stock_panel, "stock_addition", non_neg = TRUE)
   .fsv_validate_num_col(stock_panel, "stock_withdrawal", non_neg = TRUE)
   .fsv_validate_num_col(stock_panel, "unit_intensity", non_neg = TRUE)
@@ -192,15 +204,24 @@ diagnose_stock_vintage_footprint <- function(
     )
   }
 
-  if (nrow(stock_panel) > 1L) {
-    key <- paste(
-      pol,
-      as.integer(stock_panel[["item_cbs_code"]]),
-      as.integer(stock_panel[["year"]]),
-      sep = "\r"
-    )
-    if (anyDuplicated(key) > 0L) {
-      n_dup <- sum(duplicated(key))
+  n <- nrow(stock_panel)
+  if (n == 0L) {
+    return(NULL)
+  }
+
+  u_pol_sorted <- sort(u_pol)
+  pol_rank <- match(pol, u_pol_sorted)
+  ord <- order(pol_rank, itm_raw, yr_raw, method = "radix")
+  pol_r <- pol_rank[ord]
+  itm_s <- itm_raw[ord]
+  yr_s <- yr_raw[ord]
+
+  if (n > 1L) {
+    is_dup <- pol_r[-1L] == pol_r[-n] &
+      itm_s[-1L] == itm_s[-n] &
+      yr_s[-1L] == yr_s[-n]
+    if (any(is_dup)) {
+      n_dup <- sum(is_dup)
       cli::cli_abort(
         c(
           "Duplicate keys in {.arg stock_panel}.",
@@ -213,11 +234,28 @@ diagnose_stock_vintage_footprint <- function(
       )
     }
   }
-  invisible(NULL)
+
+  list(
+    ord = ord,
+    is_sorted = FALSE,
+    u_pol = u_pol_sorted,
+    pol_r = pol_r,
+    itm = itm_s,
+    yr = yr_s
+  )
 }
 
 .fsv_validate_int_col <- function(df, col) {
   vals <- df[[col]]
+  if (is.integer(vals)) {
+    if (anyNA(vals)) {
+      cli::cli_abort(
+        "Column {.field {col}} in {.arg stock_panel} must be finite integers.",
+        class = "whep_fsv_invalid_value"
+      )
+    }
+    return(vals)
+  }
   bad <- !is.numeric(vals) ||
     anyNA(vals) ||
     any(!is.finite(vals)) ||
@@ -228,7 +266,7 @@ diagnose_stock_vintage_footprint <- function(
       class = "whep_fsv_invalid_value"
     )
   }
-  invisible(NULL)
+  as.integer(vals)
 }
 
 .fsv_validate_num_col <- function(df, col, non_neg = TRUE) {
@@ -250,30 +288,45 @@ diagnose_stock_vintage_footprint <- function(
 
 # -- Core vintage accounting ---------------------------------------------------
 
-.fsv_build_series_tbl <- function(stock_panel, method, initial_intensity) {
-  pol_raw <- as.character(stock_panel[["polity_code"]])
-  itm_raw <- as.integer(stock_panel[["item_cbs_code"]])
-  yr_raw <- as.integer(stock_panel[["year"]])
+.fsv_build_series_tbl <- function(
+  stock_panel,
+  prep,
+  method,
+  initial_intensity
+) {
+  is_sorted <- prep$is_sorted
+  ord <- prep$ord
+  pol_r <- prep$pol_r
+  pol <- prep$u_pol[pol_r]
+  itm <- prep$itm
+  yr <- prep$yr
 
-  ord <- order(pol_raw, itm_raw, yr_raw)
-  pol <- pol_raw[ord]
-  itm <- itm_raw[ord]
-  yr <- yr_raw[ord]
-  sa <- as.double(stock_panel[["stock_addition"]])[ord]
-  sw <- as.double(stock_panel[["stock_withdrawal"]])[ord]
-  u <- as.double(stock_panel[["unit_intensity"]])[ord]
+  sa <- as.double(stock_panel[["stock_addition"]])
+  sw <- as.double(stock_panel[["stock_withdrawal"]])
+  u <- as.double(stock_panel[["unit_intensity"]])
+  if (!is_sorted) {
+    sa <- sa[ord]
+    sw <- sw[ord]
+    u <- u[ord]
+  }
 
   has_other <- rlang::has_name(stock_panel, "other_fd")
   has_tfp <- rlang::has_name(stock_panel, "total_footprint_current")
-  other_fd <- if (has_other) as.double(stock_panel[["other_fd"]])[ord] else NULL
+  other_fd <- if (has_other) {
+    v <- as.double(stock_panel[["other_fd"]])
+    if (is_sorted) v else v[ord]
+  } else {
+    NULL
+  }
   tfp_in <- if (has_tfp) {
-    as.double(stock_panel[["total_footprint_current"]])[ord]
+    v <- as.double(stock_panel[["total_footprint_current"]])
+    if (is_sorted) v else v[ord]
   } else {
     NULL
   }
 
   n <- length(yr)
-  bounds <- .fsv_series_bounds(pol, itm)
+  bounds <- .fsv_series_bounds(pol_r, itm)
   runs <- .fsv_run_all_series(
     sa,
     sw,
@@ -288,7 +341,11 @@ diagnose_stock_vintage_footprint <- function(
   cur_net_fp <- net_qty * u
   vin_net_fp <- runs$add_fp - runs$wd_fp
   non_cons <- cur_net_fp - vin_net_fp
-  vin_wd_u <- ifelse(sw > 0, runs$wd_fp / sw, NA_real_)
+  vin_wd_u <- rep(NA_real_, n)
+  pos_sw <- sw > 0
+  if (any(pos_sw)) {
+    vin_wd_u[pos_sw] <- runs$wd_fp[pos_sw] / sw[pos_sw]
+  }
 
   net_fd_qty <- if (has_other) other_fd + net_qty else rep(NA_real_, n)
   tot_cur <- if (has_tfp) {
@@ -309,32 +366,50 @@ diagnose_stock_vintage_footprint <- function(
     rep(NA_real_, n)
   }
 
-  tibble::tibble(
-    polity_code = pol,
-    item_cbs_code = itm,
-    year = yr,
-    stock_addition = sa,
-    stock_withdrawal = sw,
-    net_stock_qty = net_qty,
-    unit_intensity = u,
-    vintage_withdrawal_intensity = vin_wd_u,
-    current_net_stock_fp = cur_net_fp,
-    vintaged_addition_fp = runs$add_fp,
-    vintaged_withdrawal_fp = runs$wd_fp,
-    vintaged_net_stock_fp = vin_net_fp,
-    stock_non_conservation = non_cons,
-    tracked_withdrawal_qty = runs$tracked_qty,
-    opening_deficit_qty = runs$open_qty,
-    opening_deficit_fp = runs$open_fp,
-    closing_stock_qty = runs$close_qty,
-    closing_stock_fp = runs$close_fp,
-    net_fd_qty = net_fd_qty,
-    total_fp_current = tot_cur,
-    total_fp_vintaged = tot_vin,
-    total_fp_diff = tot_diff,
-    is_negative_stock_fd = sw > sa,
-    is_negative_total_fd = !is.na(net_fd_qty) & net_fd_qty < 0,
-    is_negative_total_fp = !is.na(tot_cur) & tot_cur < 0
+  series <- tibble::new_tibble(
+    list(
+      polity_code = pol,
+      item_cbs_code = itm,
+      year = yr,
+      stock_addition = sa,
+      stock_withdrawal = sw,
+      net_stock_qty = net_qty,
+      unit_intensity = u,
+      vintage_withdrawal_intensity = vin_wd_u,
+      current_net_stock_fp = cur_net_fp,
+      vintaged_addition_fp = runs$add_fp,
+      vintaged_withdrawal_fp = runs$wd_fp,
+      vintaged_net_stock_fp = vin_net_fp,
+      stock_non_conservation = non_cons,
+      tracked_withdrawal_qty = runs$tracked_qty,
+      opening_deficit_qty = runs$open_qty,
+      opening_deficit_fp = runs$open_fp,
+      closing_stock_qty = runs$close_qty,
+      closing_stock_fp = runs$close_fp,
+      net_fd_qty = net_fd_qty,
+      total_fp_current = tot_cur,
+      total_fp_vintaged = tot_vin,
+      total_fp_diff = tot_diff,
+      is_negative_stock_fd = sw > sa,
+      is_negative_total_fd = !is.na(net_fd_qty) & net_fd_qty < 0,
+      is_negative_total_fp = !is.na(tot_cur) & tot_cur < 0
+    ),
+    nrow = n
+  )
+
+  items <- sort(unique(itm))
+  yrs <- sort(unique(yr))
+  list(
+    series = series,
+    bounds = bounds,
+    pol_r = pol_r,
+    n_polities = length(prep$u_pol),
+    items = items,
+    it_idx = match(itm, items),
+    yrs = yrs,
+    yr_idx = match(yr, yrs),
+    has_other = has_other,
+    has_tot = has_tfp || has_other
   )
 }
 
@@ -358,52 +433,29 @@ diagnose_stock_vintage_footprint <- function(
   method,
   initial_intensity
 ) {
-  n <- length(sa)
-  add_fp <- numeric(n)
-  wd_fp <- numeric(n)
-  tracked_qty <- numeric(n)
-  open_qty <- numeric(n)
-  open_fp <- numeric(n)
-  close_qty <- numeric(n)
-  close_fp <- numeric(n)
-
-  runner <- if (method == "fifo") .fsv_run_fifo else .fsv_run_weighted_avg
-  for (g in seq_along(starts)) {
-    idx <- seq.int(starts[g], ends[g])
-    res <- runner(sa[idx], sw[idx], u[idx], initial_intensity)
-    add_fp[idx] <- res$add_fp
-    wd_fp[idx] <- res$wd_fp
-    tracked_qty[idx] <- res$tracked_qty
-    open_qty[idx] <- res$open_qty
-    open_fp[idx] <- res$open_fp
-    close_qty[idx] <- res$close_qty
-    close_fp[idx] <- res$close_fp
+  if (identical(method, "fifo")) {
+    return(.fsv_run_fifo_vec(sa, sw, u, starts, ends, initial_intensity))
   }
-
-  list(
-    add_fp = add_fp,
-    wd_fp = wd_fp,
-    tracked_qty = tracked_qty,
-    open_qty = open_qty,
-    open_fp = open_fp,
-    close_qty = close_qty,
-    close_fp = close_fp
-  )
+  .fsv_run_wavg_vec(sa, sw, u, starts, ends, initial_intensity)
 }
 
-.fsv_run_fifo <- function(sa, sw, u, initial_intensity) {
+.fsv_run_fifo_vec <- function(sa, sw, u, starts, ends, initial_intensity) {
   n <- length(sa)
-  u_first <- u[1L]
-  use_first <- initial_intensity == "first_year"
+  g_n <- length(starts)
+  lens <- ends - starts + 1L
+  max_len <- max(lens)
+  use_first <- identical(initial_intensity, "first_year")
+  u_first <- u[starts]
 
+  # Flat FIFO queue: series g owns slice starts[g]..ends[g] in lot_qty / lot_u.
   lot_qty <- numeric(n)
   lot_u <- numeric(n)
-  head_idx <- 1L
-  tail_idx <- 0L
-  pool_qty <- 0
-  pool_fp <- 0
+  head_off <- integer(g_n)
+  tail_off <- rep(-1L, g_n)
+  pool_qty <- numeric(g_n)
+  pool_fp <- numeric(g_n)
 
-  add_fp <- numeric(n)
+  add_fp <- sa * u
   wd_fp <- numeric(n)
   tracked_qty <- numeric(n)
   open_qty <- numeric(n)
@@ -411,55 +463,94 @@ diagnose_stock_vintage_footprint <- function(
   close_qty <- numeric(n)
   close_fp <- numeric(n)
 
-  for (k in seq_len(n)) {
-    ak <- sa[k]
-    wk <- sw[k]
-    uk <- u[k]
-    add_fp[k] <- ak * uk
+  same_len <- all(lens == max_len)
+  act <- seq_len(g_n)
 
-    if (ak > 0) {
-      tail_idx <- tail_idx + 1L
-      lot_qty[tail_idx] <- ak
-      lot_u[tail_idx] <- uk
-      pool_qty <- pool_qty + ak
-      pool_fp <- pool_fp + ak * uk
+  for (k in seq_len(max_len)) {
+    if (!same_len && k > 1L) {
+      act <- which(lens >= k)
+    }
+    pos <- starts[act] + (k - 1L)
+    ak <- sa[pos]
+    wk <- sw[pos]
+    uk <- u[pos]
+
+    has_a <- ak > 0
+    if (any(has_a)) {
+      ai <- act[has_a]
+      apos <- pos[has_a]
+      tail_off[ai] <- tail_off[ai] + 1L
+      slot <- starts[ai] + tail_off[ai]
+      lot_qty[slot] <- ak[has_a]
+      lot_u[slot] <- uk[has_a]
+      pool_qty[ai] <- pool_qty[ai] + ak[has_a]
+      pool_fp[ai] <- pool_fp[ai] + add_fp[apos]
     }
 
-    if (wk > 0) {
-      rem <- wk
-      qty_pool <- 0
-      fp_pool <- 0
-      while (rem > 0 && head_idx <= tail_idx) {
-        avail <- lot_qty[head_idx]
-        if (avail <= rem) {
-          qty_pool <- qty_pool + avail
-          fp_pool <- fp_pool + avail * lot_u[head_idx]
-          rem <- rem - avail
-          lot_qty[head_idx] <- 0
-          head_idx <- head_idx + 1L
+    has_w <- wk > 0
+    if (any(has_w)) {
+      wi <- act[has_w]
+      wpos <- pos[has_w]
+      m_w <- length(wi)
+      rem <- wk[has_w]
+      qty_pool <- numeric(m_w)
+      fp_pool <- numeric(m_w)
+
+      need <- which(head_off[wi] <= tail_off[wi])
+      while (length(need) > 0L) {
+        gi <- wi[need]
+        ptr <- starts[gi] + head_off[gi]
+        avail <- lot_qty[ptr]
+        lu <- lot_u[ptr]
+        r_n <- rem[need]
+        take_all <- avail <= r_n
+        if (any(take_all)) {
+          ta_loc <- need[take_all]
+          ta_g <- gi[take_all]
+          av <- avail[take_all]
+          qty_pool[ta_loc] <- qty_pool[ta_loc] + av
+          fp_pool[ta_loc] <- fp_pool[ta_loc] + av * lu[take_all]
+          rem[ta_loc] <- r_n[take_all] - av
+          head_off[ta_g] <- head_off[ta_g] + 1L
+        }
+        if (any(!take_all)) {
+          tp_loc <- need[!take_all]
+          r_part <- r_n[!take_all]
+          qty_pool[tp_loc] <- qty_pool[tp_loc] + r_part
+          fp_pool[tp_loc] <- fp_pool[tp_loc] + r_part * lu[!take_all]
+          lot_qty[ptr[!take_all]] <- avail[!take_all] - r_part
+          rem[tp_loc] <- 0
+        }
+        need <- if (any(take_all)) {
+          ta_loc[rem[ta_loc] > 0 & head_off[ta_g] <= tail_off[ta_g]]
         } else {
-          qty_pool <- qty_pool + rem
-          fp_pool <- fp_pool + rem * lot_u[head_idx]
-          lot_qty[head_idx] <- avail - rem
-          rem <- 0
+          integer(0L)
         }
       }
-      if (head_idx > tail_idx) {
-        pool_qty <- 0
-        pool_fp <- 0
-      } else {
-        pool_qty <- max(pool_qty - qty_pool, 0)
-        pool_fp <- max(pool_fp - fp_pool, 0)
+
+      empty_q <- head_off[wi] > tail_off[wi]
+      if (any(empty_q)) {
+        eq_g <- wi[empty_q]
+        pool_qty[eq_g] <- 0
+        pool_fp[eq_g] <- 0
       }
-      u_open <- if (use_first) u_first else uk
-      tracked_qty[k] <- qty_pool
-      open_qty[k] <- rem
-      open_fp[k] <- rem * u_open
-      wd_fp[k] <- fp_pool + open_fp[k]
+      if (any(!empty_q)) {
+        neq_loc <- which(!empty_q)
+        neq_g <- wi[neq_loc]
+        pool_qty[neq_g] <- pmax.int(pool_qty[neq_g] - qty_pool[neq_loc], 0)
+        pool_fp[neq_g] <- pmax.int(pool_fp[neq_g] - fp_pool[neq_loc], 0)
+      }
+
+      u_open <- if (use_first) u_first[wi] else uk[has_w]
+      ofp <- rem * u_open
+      tracked_qty[wpos] <- qty_pool
+      open_qty[wpos] <- rem
+      open_fp[wpos] <- ofp
+      wd_fp[wpos] <- fp_pool + ofp
     }
 
-    close_qty[k] <- pool_qty
-    close_fp[k] <- pool_fp
+    close_qty[pos] <- pool_qty[act]
+    close_fp[pos] <- pool_fp[act]
   }
 
   list(
@@ -473,15 +564,18 @@ diagnose_stock_vintage_footprint <- function(
   )
 }
 
-.fsv_run_weighted_avg <- function(sa, sw, u, initial_intensity) {
+.fsv_run_wavg_vec <- function(sa, sw, u, starts, ends, initial_intensity) {
   n <- length(sa)
-  u_first <- u[1L]
-  use_first <- initial_intensity == "first_year"
+  g_n <- length(starts)
+  lens <- ends - starts + 1L
+  max_len <- max(lens)
+  use_first <- identical(initial_intensity, "first_year")
+  u_first <- u[starts]
 
-  pool_qty <- 0
-  pool_fp <- 0
+  pool_qty <- numeric(g_n)
+  pool_fp <- numeric(g_n)
 
-  add_fp <- numeric(n)
+  add_fp <- sa * u
   wd_fp <- numeric(n)
   tracked_qty <- numeric(n)
   open_qty <- numeric(n)
@@ -489,47 +583,72 @@ diagnose_stock_vintage_footprint <- function(
   close_qty <- numeric(n)
   close_fp <- numeric(n)
 
-  for (k in seq_len(n)) {
-    ak <- sa[k]
-    wk <- sw[k]
-    uk <- u[k]
-    add_fp[k] <- ak * uk
+  same_len <- all(lens == max_len)
+  act <- seq_len(g_n)
 
-    if (ak > 0) {
-      pool_qty <- pool_qty + ak
-      pool_fp <- pool_fp + ak * uk
+  for (k in seq_len(max_len)) {
+    if (!same_len && k > 1L) {
+      act <- which(lens >= k)
+    }
+    pos <- starts[act] + (k - 1L)
+    ak <- sa[pos]
+    wk <- sw[pos]
+    uk <- u[pos]
+
+    has_a <- ak > 0
+    if (any(has_a)) {
+      ai <- act[has_a]
+      pool_qty[ai] <- pool_qty[ai] + ak[has_a]
+      pool_fp[ai] <- pool_fp[ai] + add_fp[pos[has_a]]
     }
 
-    if (wk > 0) {
-      if (pool_qty > 0) {
-        if (wk >= pool_qty) {
-          qty_pool <- pool_qty
-          fp_pool <- pool_fp
-          rem <- wk - pool_qty
-          pool_qty <- 0
-          pool_fp <- 0
-        } else {
-          avg_u <- pool_fp / pool_qty
-          qty_pool <- wk
-          fp_pool <- wk * avg_u
-          rem <- 0
-          pool_qty <- pool_qty - wk
-          pool_fp <- max(pool_fp - fp_pool, 0)
+    has_w <- wk > 0
+    if (any(has_w)) {
+      wi <- act[has_w]
+      wpos <- pos[has_w]
+      w_val <- wk[has_w]
+      pq <- pool_qty[wi]
+      pf <- pool_fp[wi]
+
+      m_w <- length(wi)
+      qty_pool <- numeric(m_w)
+      fp_pool <- numeric(m_w)
+      rem <- w_val
+
+      has_p <- pq > 0
+      if (any(has_p)) {
+        full <- has_p & (w_val >= pq)
+        if (any(full)) {
+          qty_pool[full] <- pq[full]
+          fp_pool[full] <- pf[full]
+          rem[full] <- w_val[full] - pq[full]
+          pq[full] <- 0
+          pf[full] <- 0
         }
-      } else {
-        qty_pool <- 0
-        fp_pool <- 0
-        rem <- wk
+        part <- has_p & !full
+        if (any(part)) {
+          avg_u <- pf[part] / pq[part]
+          qty_pool[part] <- w_val[part]
+          fp_p <- w_val[part] * avg_u
+          fp_pool[part] <- fp_p
+          rem[part] <- 0
+          pq[part] <- pq[part] - w_val[part]
+          pf[part] <- pmax.int(pf[part] - fp_p, 0)
+        }
+        pool_qty[wi] <- pq
+        pool_fp[wi] <- pf
       }
-      u_open <- if (use_first) u_first else uk
-      tracked_qty[k] <- qty_pool
-      open_qty[k] <- rem
-      open_fp[k] <- rem * u_open
-      wd_fp[k] <- fp_pool + open_fp[k]
+
+      u_open <- if (use_first) u_first[wi] else uk[has_w]
+      ofp <- rem * u_open
+      tracked_qty[wpos] <- qty_pool
+      open_qty[wpos] <- rem
+      open_fp[wpos] <- ofp
+      wd_fp[wpos] <- fp_pool + ofp
     }
 
-    close_qty[k] <- pool_qty
-    close_fp[k] <- pool_fp
+    close_qty[pos] <- pool_qty[act]
+    close_fp[pos] <- pool_fp[act]
   }
 
   list(
@@ -545,44 +664,119 @@ diagnose_stock_vintage_footprint <- function(
 
 # -- Summaries and censuses ----------------------------------------------------
 
-.fsv_build_by_item <- function(series) {
-  bounds <- .fsv_series_bounds(series$polity_code, series$item_cbs_code)
-  is_end <- logical(nrow(series))
-  is_end[bounds$ends] <- TRUE
-  has_tot <- !all(is.na(series$total_fp_current))
+.fsv_rowsum_mat <- function(mat, idx, n_g) {
+  out <- matrix(0, nrow = n_g, ncol = ncol(mat))
+  if (length(idx) == 0L) {
+    return(out)
+  }
+  agg <- rowsum(mat, idx, reorder = FALSE)
+  out[as.integer(rownames(agg)), ] <- agg
+  out
+}
 
-  items <- sort(unique(series$item_cbs_code))
-  idx_by_item <- split(seq_len(nrow(series)), series$item_cbs_code)
+.fsv_count_unique_pairs <- function(g_idx, v_idx, n_g, n_v) {
+  if (length(g_idx) == 0L) {
+    return(integer(n_g))
+  }
+  if (as.double(n_g) * as.double(n_v) <= 2^52) {
+    pair <- (as.double(g_idx) - 1) * as.double(n_v) + as.double(v_idx)
+    return(tabulate(g_idx[!duplicated(pair)], nbins = n_g))
+  }
+  dt <- unique(data.table::data.table(g = g_idx, v = v_idx))
+  tabulate(dt[["g"]], nbins = n_g)
+}
 
-  rows <- lapply(items, function(it) {
-    idx <- idx_by_item[[as.character(it)]]
-    end_idx <- idx[is_end[idx]]
-    n_r <- length(idx)
-    cum_cur <- sum(series$current_net_stock_fp[idx])
-    cum_vin <- sum(series$vintaged_net_stock_fp[idx])
-    cum_nc <- sum(series$stock_non_conservation[idx])
-    gross_nc <- sum(abs(series$stock_non_conservation[idx]))
-    close_q <- sum(series$closing_stock_qty[end_idx])
-    close_f <- sum(series$closing_stock_fp[end_idx])
-    open_f <- sum(series$opening_deficit_fp[idx])
-    tot_cur <- if (has_tot) sum(series$total_fp_current[idx]) else NA_real_
-    tot_vin <- if (has_tot) sum(series$total_fp_vintaged[idx]) else NA_real_
-    n_neg_s <- sum(series$is_negative_stock_fd[idx])
-    n_neg_t <- if (has_tot) {
-      sum(series$is_negative_total_fp[idx])
-    } else {
-      NA_integer_
+.fsv_build_by_item <- function(built) {
+  series <- built$series
+  ends <- built$bounds$ends
+  items <- built$items
+  it_idx <- built$it_idx
+  n_it <- length(items)
+  has_tot <- built$has_tot
+
+  n_r <- tabulate(it_idx, nbins = n_it)
+  n_pol <- tabulate(it_idx[ends], nbins = n_it)
+  n_yrs <- .fsv_count_unique_pairs(
+    it_idx,
+    built$yr_idx,
+    n_it,
+    length(built$yrs)
+  )
+
+  sum_mat <- cbind(
+    series$stock_addition,
+    series$stock_withdrawal,
+    series$tracked_withdrawal_qty,
+    series$opening_deficit_qty,
+    series$current_net_stock_fp,
+    series$stock_non_conservation,
+    abs(series$stock_non_conservation)
+  )
+  sums <- .fsv_rowsum_mat(sum_mat, it_idx, n_it)
+
+  # Sum conservation-identity terms with base::sum() (80-bit extended precision
+  # on x86_64) in stable row order so tiny ~1e-11 cancellation residuals stay
+  # bit-identical to per-item sum().
+  ord_it <- order(it_idx, method = "radix")
+  it_ends <- cumsum(n_r)
+  it_starts <- c(1L, it_ends[-n_it] + 1L)
+  vin_ord <- series$vintaged_net_stock_fp[ord_it]
+  open_ord <- series$opening_deficit_fp[ord_it]
+  cum_vin <- numeric(n_it)
+  open_f <- numeric(n_it)
+  for (j in seq_len(n_it)) {
+    sl <- it_starts[j]:it_ends[j]
+    cum_vin[j] <- sum(vin_ord[sl])
+    open_f[j] <- sum(open_ord[sl])
+  }
+
+  end_it <- it_idx[ends]
+  ord_end <- order(end_it, method = "radix")
+  end_n <- tabulate(end_it, nbins = n_it)
+  end_ends <- cumsum(end_n)
+  end_starts <- c(1L, end_ends[-n_it] + 1L)
+  cq_ord <- series$closing_stock_qty[ends][ord_end]
+  cf_ord <- series$closing_stock_fp[ends][ord_end]
+  close_q <- numeric(n_it)
+  close_f <- numeric(n_it)
+  for (j in seq_len(n_it)) {
+    if (end_n[j] > 0L) {
+      sl <- end_starts[j]:end_ends[j]
+      close_q[j] <- sum(cq_ord[sl])
+      close_f[j] <- sum(cf_ord[sl])
     }
+  }
 
-    tibble::tibble(
-      item_cbs_code = as.integer(it),
+  cum_cur <- sums[, 5L]
+  cum_nc <- sums[, 6L]
+  gross_nc <- sums[, 7L]
+
+  if (has_tot) {
+    tot_sums <- .fsv_rowsum_mat(
+      cbind(series$total_fp_current, series$total_fp_vintaged),
+      it_idx,
+      n_it
+    )
+    tot_cur <- tot_sums[, 1L]
+    tot_vin <- tot_sums[, 2L]
+    n_neg_t <- tabulate(it_idx[series$is_negative_total_fp], nbins = n_it)
+  } else {
+    tot_cur <- rep(NA_real_, n_it)
+    tot_vin <- rep(NA_real_, n_it)
+    n_neg_t <- rep(NA_integer_, n_it)
+  }
+  n_neg_s <- tabulate(it_idx[series$is_negative_stock_fd], nbins = n_it)
+
+  tibble::new_tibble(
+    list(
+      item_cbs_code = as.integer(items),
       n_rows = as.integer(n_r),
-      n_polities = as.integer(length(unique(series$polity_code[idx]))),
-      n_years = as.integer(length(unique(series$year[idx]))),
-      total_stock_addition = sum(series$stock_addition[idx]),
-      total_stock_withdrawal = sum(series$stock_withdrawal[idx]),
-      tracked_withdrawal_qty = sum(series$tracked_withdrawal_qty[idx]),
-      opening_deficit_qty = sum(series$opening_deficit_qty[idx]),
+      n_polities = as.integer(n_pol),
+      n_years = as.integer(n_yrs),
+      total_stock_addition = sums[, 1L],
+      total_stock_withdrawal = sums[, 2L],
+      tracked_withdrawal_qty = sums[, 3L],
+      opening_deficit_qty = sums[, 4L],
       closing_stock_qty = close_q,
       closing_stock_fp = close_f,
       opening_deficit_fp = open_f,
@@ -593,22 +787,23 @@ diagnose_stock_vintage_footprint <- function(
       conservation_residual = cum_vin - (close_f - open_f),
       cum_total_fp_current = tot_cur,
       cum_total_fp_vintaged = tot_vin,
-      rel_non_conservation_fp = .fsv_safe_ratio(cum_nc, tot_cur),
-      rel_gross_non_conservation = .fsv_safe_ratio(gross_nc, tot_cur),
+      rel_non_conservation_fp = .fsv_safe_ratio_vec(cum_nc, tot_cur),
+      rel_gross_non_conservation = .fsv_safe_ratio_vec(gross_nc, tot_cur),
       n_negative_stock_fd = as.integer(n_neg_s),
       share_negative_stock_fd = n_neg_s / n_r,
       n_negative_total_fp = as.integer(n_neg_t)
-    )
-  })
-
-  dplyr::bind_rows(rows)
+    ),
+    nrow = n_it
+  )
 }
 
-.fsv_build_summary <- function(series, method, initial_intensity) {
-  bounds <- .fsv_series_bounds(series$polity_code, series$item_cbs_code)
-  end_idx <- bounds$ends
-  has_tot <- !all(is.na(series$total_fp_current))
+.fsv_build_summary <- function(built, method, initial_intensity) {
+  series <- built$series
+  end_idx <- built$bounds$ends
+  has_tot <- built$has_tot
   n_r <- nrow(series)
+  yr_idx <- built$yr_idx
+  n_yrs <- length(built$yrs)
 
   close_q <- sum(series$closing_stock_qty[end_idx])
   close_f <- sum(series$closing_stock_fp[end_idx])
@@ -621,24 +816,20 @@ diagnose_stock_vintage_footprint <- function(
   tot_cur <- if (has_tot) sum(series$total_fp_current) else NA_real_
   tot_vin <- if (has_tot) sum(series$total_fp_vintaged) else NA_real_
 
-  yr_nc <- as.numeric(rowsum(
-    series$stock_non_conservation,
-    group = series$year,
-    reorder = TRUE
-  ))
-  max_ann_nc <- max(abs(yr_nc))
-
   if (has_tot) {
-    yr_tot <- as.numeric(rowsum(
-      series$total_fp_current,
-      group = series$year,
-      reorder = TRUE
-    ))
-    yr_diff <- as.numeric(rowsum(
-      series$total_fp_diff,
-      group = series$year,
-      reorder = TRUE
-    ))
+    yr_sums <- .fsv_rowsum_mat(
+      cbind(
+        series$stock_non_conservation,
+        series$total_fp_current,
+        series$total_fp_diff
+      ),
+      yr_idx,
+      n_yrs
+    )
+    yr_nc <- yr_sums[, 1L]
+    yr_tot <- yr_sums[, 2L]
+    yr_diff <- yr_sums[, 3L]
+    max_ann_nc <- max(abs(yr_nc))
     pos_yr <- yr_tot > 0
     max_ann_rel_nc <- if (any(pos_yr)) {
       max(abs(yr_nc[pos_yr]) / yr_tot[pos_yr])
@@ -652,6 +843,12 @@ diagnose_stock_vintage_footprint <- function(
       NA_real_
     }
   } else {
+    yr_nc <- as.numeric(rowsum(
+      series$stock_non_conservation,
+      group = yr_idx,
+      reorder = FALSE
+    ))
+    max_ann_nc <- max(abs(yr_nc))
     max_ann_rel_nc <- NA_real_
     max_ann_diff <- NA_real_
     max_ann_rel_diff <- NA_real_
@@ -660,98 +857,129 @@ diagnose_stock_vintage_footprint <- function(
   n_neg_s <- sum(series$is_negative_stock_fd)
   n_neg_t <- if (has_tot) sum(series$is_negative_total_fp) else NA_integer_
 
-  tibble::tibble(
-    method = method,
-    initial_intensity = initial_intensity,
-    n_rows = as.integer(n_r),
-    n_series = as.integer(length(end_idx)),
-    n_polities = as.integer(length(unique(series$polity_code))),
-    n_items = as.integer(length(unique(series$item_cbs_code))),
-    year_min = min(series$year),
-    year_max = max(series$year),
-    total_stock_addition = sum(series$stock_addition),
-    total_stock_withdrawal = sum(series$stock_withdrawal),
-    tracked_withdrawal_qty = sum(series$tracked_withdrawal_qty),
-    opening_deficit_qty = open_q,
-    closing_stock_qty = close_q,
-    closing_stock_fp = close_f,
-    opening_deficit_fp = open_f,
-    cum_current_net_stock_fp = cum_cur,
-    cum_vintaged_net_stock_fp = cum_vin,
-    cum_stock_non_conservation = cum_nc,
-    gross_abs_non_conservation = gross_nc,
-    max_abs_annual_non_cons = max_ann_nc,
-    max_abs_annual_rel_non_cons = max_ann_rel_nc,
-    max_abs_annual_total_diff = max_ann_diff,
-    max_abs_annual_rel_diff = max_ann_rel_diff,
-    conservation_residual = cum_vin - (close_f - open_f),
-    is_closed_cycle = close_q <= 1e-12 && open_q <= 1e-12,
-    cum_total_fp_current = tot_cur,
-    cum_total_fp_vintaged = tot_vin,
-    rel_non_conservation_fp = .fsv_safe_ratio(cum_nc, tot_cur),
-    n_negative_stock_fd = as.integer(n_neg_s),
-    share_negative_stock_fd = n_neg_s / n_r,
-    n_negative_total_fp = as.integer(n_neg_t)
+  tibble::new_tibble(
+    list(
+      method = method,
+      initial_intensity = initial_intensity,
+      n_rows = as.integer(n_r),
+      n_series = as.integer(length(end_idx)),
+      n_polities = as.integer(built$n_polities),
+      n_items = as.integer(length(built$items)),
+      year_min = built$yrs[1L],
+      year_max = built$yrs[n_yrs],
+      total_stock_addition = sum(series$stock_addition),
+      total_stock_withdrawal = sum(series$stock_withdrawal),
+      tracked_withdrawal_qty = sum(series$tracked_withdrawal_qty),
+      opening_deficit_qty = open_q,
+      closing_stock_qty = close_q,
+      closing_stock_fp = close_f,
+      opening_deficit_fp = open_f,
+      cum_current_net_stock_fp = cum_cur,
+      cum_vintaged_net_stock_fp = cum_vin,
+      cum_stock_non_conservation = cum_nc,
+      gross_abs_non_conservation = gross_nc,
+      max_abs_annual_non_cons = max_ann_nc,
+      max_abs_annual_rel_non_cons = max_ann_rel_nc,
+      max_abs_annual_total_diff = max_ann_diff,
+      max_abs_annual_rel_diff = max_ann_rel_diff,
+      conservation_residual = cum_vin - (close_f - open_f),
+      is_closed_cycle = close_q <= 1e-12 && open_q <= 1e-12,
+      cum_total_fp_current = tot_cur,
+      cum_total_fp_vintaged = tot_vin,
+      rel_non_conservation_fp = .fsv_safe_ratio(cum_nc, tot_cur),
+      n_negative_stock_fd = as.integer(n_neg_s),
+      share_negative_stock_fd = n_neg_s / n_r,
+      n_negative_total_fp = as.integer(n_neg_t)
+    ),
+    nrow = 1L
   )
 }
 
-.fsv_build_negative_fd <- function(series) {
-  has_other <- !all(is.na(series$net_fd_qty))
-  has_tot <- !all(is.na(series$total_fp_current))
-  yrs <- sort(unique(series$year))
-  idx_by_yr <- split(seq_len(nrow(series)), series$year)
+.fsv_build_negative_fd <- function(built) {
+  series <- built$series
+  yrs <- built$yrs
+  yr_idx <- built$yr_idx
+  n_yrs <- length(yrs)
+  n_pol <- built$n_polities
+  n_it <- length(built$items)
+  has_other <- built$has_other
+  has_tot <- built$has_tot
 
-  rows <- lapply(yrs, function(y) {
-    idx <- idx_by_yr[[as.character(y)]]
-    n_r <- length(idx)
-    neg_s <- idx[series$is_negative_stock_fd[idx]]
-    neg_t <- if (has_tot) idx[series$is_negative_total_fp[idx]] else integer(0L)
-    n_neg_fd <- if (has_other) {
-      sum(series$is_negative_total_fd[idx])
-    } else {
-      NA_integer_
-    }
+  n_r <- tabulate(yr_idx, nbins = n_yrs)
+  neg_s <- which(series$is_negative_stock_fd)
+  n_neg_s <- tabulate(yr_idx[neg_s], nbins = n_yrs)
+  n_pol_ns <- .fsv_count_unique_pairs(
+    yr_idx[neg_s],
+    built$pol_r[neg_s],
+    n_yrs,
+    n_pol
+  )
+  n_it_ns <- .fsv_count_unique_pairs(
+    yr_idx[neg_s],
+    built$it_idx[neg_s],
+    n_yrs,
+    n_it
+  )
+  ns_sums <- .fsv_rowsum_mat(
+    cbind(
+      series$stock_withdrawal[neg_s] - series$stock_addition[neg_s],
+      series$current_net_stock_fp[neg_s]
+    ),
+    yr_idx[neg_s],
+    n_yrs
+  )
 
-    tibble::tibble(
-      year = as.integer(y),
+  n_neg_fd <- if (has_other) {
+    as.integer(tabulate(yr_idx[series$is_negative_total_fd], nbins = n_yrs))
+  } else {
+    rep(NA_integer_, n_yrs)
+  }
+
+  if (has_tot) {
+    neg_t <- which(series$is_negative_total_fp)
+    n_neg_t <- as.integer(tabulate(yr_idx[neg_t], nbins = n_yrs))
+    n_pol_nt <- as.integer(.fsv_count_unique_pairs(
+      yr_idx[neg_t],
+      built$pol_r[neg_t],
+      n_yrs,
+      n_pol
+    ))
+    n_it_nt <- as.integer(.fsv_count_unique_pairs(
+      yr_idx[neg_t],
+      built$it_idx[neg_t],
+      n_yrs,
+      n_it
+    ))
+    tot_neg_tfp <- .fsv_rowsum_mat(
+      matrix(series$total_fp_current[neg_t], ncol = 1L),
+      yr_idx[neg_t],
+      n_yrs
+    )[, 1L]
+  } else {
+    n_neg_t <- rep(NA_integer_, n_yrs)
+    n_pol_nt <- rep(NA_integer_, n_yrs)
+    n_it_nt <- rep(NA_integer_, n_yrs)
+    tot_neg_tfp <- rep(NA_real_, n_yrs)
+  }
+
+  tibble::new_tibble(
+    list(
+      year = as.integer(yrs),
       n_rows = as.integer(n_r),
-      n_negative_stock_fd = as.integer(length(neg_s)),
-      share_negative_stock_fd = length(neg_s) / n_r,
-      n_polities_neg_stock_fd = as.integer(length(unique(
-        series$polity_code[neg_s]
-      ))),
-      n_items_neg_stock_fd = as.integer(length(unique(
-        series$item_cbs_code[neg_s]
-      ))),
-      total_neg_stock_qty = sum(
-        series$stock_withdrawal[neg_s] - series$stock_addition[neg_s]
-      ),
-      total_neg_stock_fp = sum(series$current_net_stock_fp[neg_s]),
-      n_negative_total_fd = as.integer(n_neg_fd),
-      n_negative_total_fp = if (has_tot) {
-        as.integer(length(neg_t))
-      } else {
-        NA_integer_
-      },
-      n_polities_neg_total_fp = if (has_tot) {
-        as.integer(length(unique(series$polity_code[neg_t])))
-      } else {
-        NA_integer_
-      },
-      n_items_neg_total_fp = if (has_tot) {
-        as.integer(length(unique(series$item_cbs_code[neg_t])))
-      } else {
-        NA_integer_
-      },
-      total_neg_total_fp = if (has_tot) {
-        sum(series$total_fp_current[neg_t])
-      } else {
-        NA_real_
-      }
-    )
-  })
-
-  dplyr::bind_rows(rows)
+      n_negative_stock_fd = as.integer(n_neg_s),
+      share_negative_stock_fd = n_neg_s / n_r,
+      n_polities_neg_stock_fd = as.integer(n_pol_ns),
+      n_items_neg_stock_fd = as.integer(n_it_ns),
+      total_neg_stock_qty = ns_sums[, 1L],
+      total_neg_stock_fp = ns_sums[, 2L],
+      n_negative_total_fd = n_neg_fd,
+      n_negative_total_fp = n_neg_t,
+      n_polities_neg_total_fp = n_pol_nt,
+      n_items_neg_total_fp = n_it_nt,
+      total_neg_total_fp = tot_neg_tfp
+    ),
+    nrow = n_yrs
+  )
 }
 
 .fsv_safe_ratio <- function(num, den) {
@@ -759,6 +987,15 @@ diagnose_stock_vintage_footprint <- function(
     return(NA_real_)
   }
   num / den
+}
+
+.fsv_safe_ratio_vec <- function(num, den) {
+  out <- rep(NA_real_, length(num))
+  ok <- !is.na(num) & !is.na(den) & den > 0
+  if (any(ok)) {
+    out[ok] <- num[ok] / den[ok]
+  }
+  out
 }
 
 # -- Empty typed prototypes ----------------------------------------------------

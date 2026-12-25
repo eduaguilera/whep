@@ -119,24 +119,30 @@ diagnose_french_dom_crop_gap <- function(
 
   dt <- .fdom_build_diag_dt(pol_df, norm)
   if (nrow(dt) == 0L) {
-    return(.fdom_diag_empty_result())
+    res <- .fdom_diag_empty_result()
+    return(lapply(res, whep_carry_access, production))
   }
 
-  all_years <- sort(unique(as.integer(pol_df[["year"]][
-    !is.na(pol_df[["year"]])
-  ])))
+  u_yrs <- unique(pol_df[["year"]])
+  all_years <- sort(as.integer(u_yrs[!is.na(u_yrs)]))
   base_present <- intersect(base_yrs, all_years)
   base_denom <- max(length(base_present), 1L)
   post_years <- all_years[all_years >= cutover]
 
-  by_item <- .fdom_build_diag_items(
-    dt = dt,
-    cutover = cutover,
-    base_yrs = base_yrs,
-    base_denom = base_denom,
-    post_years = post_years
+  by_item <- whep_carry_access(
+    .fdom_build_diag_items(
+      dt = dt,
+      cutover = cutover,
+      base_yrs = base_yrs,
+      base_denom = base_denom,
+      post_years = post_years
+    ),
+    production
   )
-  summary_tbl <- .fdom_build_diag_summary(by_item)
+  summary_tbl <- whep_carry_access(
+    .fdom_build_diag_summary(by_item),
+    production
+  )
   list(by_item = by_item, summary = summary_tbl)
 }
 
@@ -233,12 +239,13 @@ supplement_french_dom_crops <- function(
     dom_supplement = dom_supplement,
     prod_norm = prod_norm
   )
-  .fdom_apply_supplement(
+  out <- .fdom_apply_supplement(
     production = production,
     prod_norm = prod_norm,
     supp_prep = supp_prep,
     overlap_policy = overlap_policy
   )
+  whep_carry_access(out, production, dom_supplement)
 }
 
 # -- Validation and measure normalisation -------------------------------------
@@ -283,14 +290,14 @@ supplement_french_dom_crops <- function(
   if (nrow(df) == 0L) {
     return(invisible(TRUE))
   }
-  if (!is.numeric(df[["value"]])) {
+  vals <- df[["value"]]
+  if (!is.numeric(vals)) {
     cli::cli_abort(
       "{.arg {arg}} column {.field value} must be numeric.",
       class = "whep_error_french_dom_input"
     )
   }
-  vals <- as.double(df[["value"]])
-  if (any(!is.na(vals) & !is.finite(vals))) {
+  if (!is.integer(vals) && any(is.infinite(vals))) {
     cli::cli_abort(
       "{.arg {arg}} column {.field value} contains non-finite values.",
       class = "whep_error_french_dom_input"
@@ -303,7 +310,7 @@ supplement_french_dom_crops <- function(
       class = "whep_error_french_dom_input"
     )
   }
-  if (any(!is.na(yr_raw) & !is.finite(yr_raw))) {
+  if (!is.integer(yr_raw) && any(is.infinite(yr_raw))) {
     cli::cli_abort(
       "{.arg {arg}} column {.field year} contains non-finite values.",
       class = "whep_error_french_dom_input"
@@ -351,27 +358,92 @@ supplement_french_dom_crops <- function(
   yrs
 }
 
+.fdom_catalog_cache <- new.env(parent = emptyenv())
+
+.fdom_ensure_catalog_cache <- function() {
+  ipf <- whep::items_prod_full
+  ac <- whep::animals_codes
+  if (
+    identical(.fdom_catalog_cache$ipf_src, ipf) &&
+      identical(.fdom_catalog_cache$ac_src, ac)
+  ) {
+    return(.fdom_catalog_cache)
+  }
+  codes <- suppressWarnings(as.integer(ipf[["item_prod_code"]]))
+  non_prim <- codes[
+    !is.na(codes) & (is.na(ipf[["group"]]) | ipf[["group"]] != "Primary crops")
+  ]
+  anim_codes <- suppressWarnings(as.integer(ac[["Item_Code"]]))
+  anim_codes <- anim_codes[!is.na(anim_codes)]
+  # FAOSTAT QCL aggregate totals absent from `items_prod_full`
+  fao_agg_extra <- c(2029L, 17530L)
+  keep <- !is.na(codes) & !duplicated(codes)
+  code_keys <- as.character(codes[keep])
+
+  .fdom_catalog_cache$ipf_src <- ipf
+  .fdom_catalog_cache$ac_src <- ac
+  .fdom_catalog_cache$non_crop <- unique(c(non_prim, anim_codes, fao_agg_extra))
+  .fdom_catalog_cache$name_lut <- stats::setNames(
+    as.character(ipf[["item_prod"]][keep]),
+    code_keys
+  )
+  .fdom_catalog_cache$cbs_lut <- stats::setNames(
+    as.integer(ipf[["item_cbs_code"]][keep]),
+    code_keys
+  )
+  .fdom_catalog_cache
+}
+
+.fdom_map_elem_levels <- function(el_low) {
+  out <- rep(NA_character_, length(el_low))
+  out[!is.na(el_low) & el_low == "production"] <- "production"
+  out[
+    !is.na(el_low) &
+      el_low %in% c("area harvested", "area_harvested", "area")
+  ] <- "area_harvested"
+  out
+}
+
+.fdom_map_unit_levels <- function(u_low) {
+  out <- rep(NA_character_, length(u_low))
+  out[!is.na(u_low) & u_low %in% .fdom_mass_units()] <- "production"
+  out[!is.na(u_low) & u_low %in% .fdom_area_units()] <- "area_harvested"
+  out
+}
+
 .fdom_normalise_measure <- function(df, arg, allow_non_crop = TRUE) {
   has_el <- rlang::has_name(df, "element")
   has_u <- rlang::has_name(df, "unit")
-  raw_u <- if (has_u) {
-    as.character(df[["unit"]])
-  } else {
-    rep(NA_character_, nrow(df))
+  n <- nrow(df)
+
+  if (n == 0L) {
+    return(list(
+      element = character(0L),
+      raw_unit = character(0L),
+      has_element = has_el,
+      has_unit = has_u,
+      unit_map = c(production = NA_character_, area_harvested = NA_character_),
+      elem_style = c(
+        production = "production",
+        area_harvested = "area_harvested"
+      )
+    ))
   }
-  u_low <- stringr::str_trim(tolower(raw_u))
+
+  raw_u <- if (has_u) as.character(df[["unit"]]) else rep(NA_character_, n)
+  u_uniq <- if (has_u) unique(raw_u) else NA_character_
+  u_idx <- if (has_u) match(raw_u, u_uniq) else rep(1L, n)
+  u_trim_u <- stringr::str_trim(u_uniq)
+  u_low_u <- tolower(u_trim_u)
 
   if (has_el) {
     raw_el <- as.character(df[["element"]])
-    el_low <- stringr::str_trim(tolower(raw_el))
-    elem <- dplyr::case_when(
-      el_low == "production" ~ "production",
-      el_low %in%
-        c("area harvested", "area_harvested", "area") ~ "area_harvested",
-      .default = NA_character_
-    )
-    if (!allow_non_crop && any(!is.na(raw_el) & is.na(elem))) {
-      bad <- sort(unique(raw_el[!is.na(raw_el) & is.na(elem)]))
+    el_uniq <- unique(raw_el)
+    el_idx <- match(raw_el, el_uniq)
+    el_low_u <- stringr::str_trim(tolower(el_uniq))
+    el_norm_u <- .fdom_map_elem_levels(el_low_u)
+    if (!allow_non_crop && any(!is.na(el_uniq) & is.na(el_norm_u))) {
+      bad <- sort(unique(el_uniq[!is.na(el_uniq) & is.na(el_norm_u)]))
       cli::cli_abort(
         paste0(
           "{.arg {arg}} contains unsupported {cli::qty(bad)}crop element{?s}: ",
@@ -380,17 +452,32 @@ supplement_french_dom_crops <- function(
         class = "whep_error_french_dom_input"
       )
     }
+
     if (has_u) {
-      .fdom_check_elem_unit_dim(elem, u_low, raw_u, arg)
+      n_u <- length(u_uniq)
+      if (as.double(length(el_uniq)) * as.double(n_u) <= .Machine$integer.max) {
+        pcode <- (el_idx - 1L) * n_u + u_idx
+        up <- unique(pcode)
+        pe <- ((up - 1L) %/% n_u) + 1L
+        pu <- ((up - 1L) %% n_u) + 1L
+      } else {
+        pdt <- unique(data.table::data.table(e = el_idx, u = u_idx))
+        pe <- pdt[["e"]]
+        pu <- pdt[["u"]]
+      }
+      p_elem <- el_norm_u[pe]
+      .fdom_check_elem_unit_dim(p_elem, u_low_u[pu], u_uniq[pu], arg)
+      unit_map <- .fdom_check_units_per_elem(p_elem, u_trim_u[pu], arg)
+    } else {
+      unit_map <- c(production = NA_character_, area_harvested = NA_character_)
     }
+
+    elem <- el_norm_u[el_idx]
+    el_style <- .fdom_capture_elem_style(el_norm_u, el_uniq)
   } else {
-    elem <- dplyr::case_when(
-      u_low %in% .fdom_mass_units() ~ "production",
-      u_low %in% .fdom_area_units() ~ "area_harvested",
-      .default = NA_character_
-    )
-    if (!allow_non_crop && any(!is.na(raw_u) & is.na(elem))) {
-      bad <- sort(unique(raw_u[!is.na(raw_u) & is.na(elem)]))
+    el_norm_u <- .fdom_map_unit_levels(u_low_u)
+    if (!allow_non_crop && any(!is.na(u_uniq) & is.na(el_norm_u))) {
+      bad <- sort(unique(u_uniq[!is.na(u_uniq) & is.na(el_norm_u)]))
       cli::cli_abort(
         paste0(
           "{.arg {arg}} contains unsupported {cli::qty(bad)}crop unit{?s}: ",
@@ -399,17 +486,16 @@ supplement_french_dom_crops <- function(
         class = "whep_error_french_dom_input"
       )
     }
+    unit_map <- .fdom_check_units_per_elem(el_norm_u, u_trim_u, arg)
+    elem <- el_norm_u[u_idx]
+    el_style <- c(production = "production", area_harvested = "area_harvested")
   }
 
-  unit_map <- .fdom_check_units_per_elem(elem, raw_u, arg)
-  el_style <- if (has_el) {
-    .fdom_capture_elem_style(elem, as.character(df[["element"]]))
-  } else {
-    c(production = "production", area_harvested = "area_harvested")
-  }
   list(
     element = elem,
     raw_unit = raw_u,
+    u_trim_u = u_trim_u,
+    u_idx = u_idx,
     has_element = has_el,
     has_unit = has_u,
     unit_map = unit_map,
@@ -449,14 +535,14 @@ supplement_french_dom_crops <- function(
   invisible(TRUE)
 }
 
-.fdom_check_units_per_elem <- function(elem, raw_u, arg) {
+.fdom_check_units_per_elem <- function(elem, trimmed_u, arg) {
   out <- c(production = NA_character_, area_harvested = NA_character_)
   for (el in names(out)) {
-    idx <- !is.na(elem) & elem == el & !is.na(raw_u)
+    idx <- !is.na(elem) & elem == el & !is.na(trimmed_u)
     if (!any(idx)) {
       next
     }
-    u_vals <- sort(unique(stringr::str_trim(raw_u[idx])))
+    u_vals <- sort(unique(trimmed_u[idx]))
     if (length(u_vals) > 1L) {
       cli::cli_abort(
         paste0(
@@ -483,36 +569,15 @@ supplement_french_dom_crops <- function(
 }
 
 .fdom_non_crop_codes <- function() {
-  ipf <- whep::items_prod_full
-  codes <- suppressWarnings(as.integer(ipf[["item_prod_code"]]))
-  non_prim <- codes[
-    !is.na(codes) & (is.na(ipf[["group"]]) | ipf[["group"]] != "Primary crops")
-  ]
-  anim_codes <- suppressWarnings(as.integer(whep::animals_codes[["Item_Code"]]))
-  anim_codes <- anim_codes[!is.na(anim_codes)]
-  # FAOSTAT QCL aggregate totals absent from `items_prod_full`
-  fao_agg_extra <- c(2029L, 17530L)
-  unique(c(non_prim, anim_codes, fao_agg_extra))
+  .fdom_ensure_catalog_cache()$non_crop
 }
 
 .fdom_item_name_lookup <- function() {
-  ipf <- whep::items_prod_full
-  codes <- suppressWarnings(as.integer(ipf[["item_prod_code"]]))
-  keep <- !is.na(codes) & !duplicated(codes)
-  stats::setNames(
-    as.character(ipf[["item_prod"]][keep]),
-    as.character(codes[keep])
-  )
+  .fdom_ensure_catalog_cache()$name_lut
 }
 
 .fdom_item_cbs_lookup <- function() {
-  ipf <- whep::items_prod_full
-  codes <- suppressWarnings(as.integer(ipf[["item_prod_code"]]))
-  keep <- !is.na(codes) & !duplicated(codes)
-  stats::setNames(
-    as.integer(ipf[["item_cbs_code"]][keep]),
-    as.character(codes[keep])
-  )
+  .fdom_ensure_catalog_cache()$cbs_lut
 }
 
 # -- Diagnostic helpers -------------------------------------------------------
@@ -521,34 +586,43 @@ supplement_french_dom_crops <- function(
   if (nrow(pol_df) == 0L) {
     return(data.table::data.table())
   }
-  item_int <- suppressWarnings(as.integer(pol_df[["item_prod_code"]]))
-  keep_crop <- !is.na(norm$element) &
-    !is.na(item_int) &
-    !(item_int %in% .fdom_non_crop_codes())
-  if (rlang::has_name(pol_df, "live_anim_code")) {
-    keep_crop <- keep_crop & is.na(pol_df[["live_anim_code"]])
-  }
   pol_chr <- as.character(pol_df[["polity_code"]])
-  keep <- keep_crop &
-    !is.na(pol_df[["year"]]) &
+  # Pre-filter to France + 4 DOM polities (~1-3% of global primary production)
+  # before parsing item codes or resolving units.
+  cand <- which(
     !is.na(pol_chr) &
-    pol_chr %in% c(.fdom_france_polity, .fdom_polities)
-
-  if (!any(keep)) {
+      pol_chr %in% c(.fdom_france_polity, .fdom_polities) &
+      !is.na(norm$element) &
+      !is.na(pol_df[["year"]])
+  )
+  if (length(cand) == 0L) {
     return(data.table::data.table())
   }
-  unit_default <- ifelse(norm$element == "production", "tonnes", "ha")
-  unit_vec <- ifelse(
-    is.na(norm$raw_unit),
-    unit_default,
-    stringr::str_trim(norm$raw_unit)
-  )
+  item_int <- suppressWarnings(as.integer(pol_df[["item_prod_code"]][cand]))
+  keep_sub <- !is.na(item_int) & !(item_int %in% .fdom_non_crop_codes())
+  if (rlang::has_name(pol_df, "live_anim_code")) {
+    keep_sub <- keep_sub & is.na(pol_df[["live_anim_code"]][cand])
+  }
+  if (!any(keep_sub)) {
+    return(data.table::data.table())
+  }
+  keep <- cand[keep_sub]
+  el_k <- norm$element[keep]
+  u_k <- if (norm$has_unit) {
+    norm$u_trim_u[norm$u_idx[keep]]
+  } else {
+    rep(NA_character_, length(keep))
+  }
+  na_u <- is.na(u_k)
+  if (any(na_u)) {
+    u_k[na_u] <- ifelse(el_k[na_u] == "production", "tonnes", "ha")
+  }
   data.table::data.table(
     year = as.integer(pol_df[["year"]][keep]),
     polity_code = pol_chr[keep],
-    item_prod_code = item_int[keep],
-    element = norm$element[keep],
-    unit = unit_vec[keep],
+    item_prod_code = item_int[keep_sub],
+    element = el_k,
+    unit = u_k,
     value = as.double(pol_df[["value"]][keep])
   )
 }
@@ -584,8 +658,15 @@ supplement_french_dom_crops <- function(
   fra_pre <- .fdom_agg_fra_pre(fra_pos[year %in% base_yrs], base_denom)
   fra_post <- .fdom_agg_fra_post(fra_pos[year >= cutover], post_years)
 
-  out <- active_keys |>
-    tibble::as_tibble() |>
+  # Convert via new_tibble() so data.table's .internal.selfref never leaks.
+  out <- tibble::new_tibble(
+    list(
+      item_prod_code = active_keys[["item_prod_code"]],
+      element = active_keys[["element"]],
+      unit = active_keys[["unit"]]
+    ),
+    nrow = nrow(active_keys)
+  ) |>
     dplyr::left_join(dom_base, by = c("item_prod_code", "element")) |>
     dplyr::left_join(dom_pre, by = c("item_prod_code", "element")) |>
     dplyr::left_join(dom_post, by = c("item_prod_code", "element")) |>
@@ -1017,7 +1098,9 @@ supplement_french_dom_crops <- function(
   to_add <- ov[!ov$is_overlap, , drop = FALSE]
   skipped <- ov[ov$is_overlap, , drop = FALSE]
 
-  base_clean <- .fdom_drop_zero_placeholders(base_out, prod_norm, to_add)
+  dropped <- .fdom_drop_zero_placeholders(base_out, prod_norm, to_add)
+  base_clean <- dropped$df
+  after_elem <- c(dropped$elem, to_add[["element"]])
   new_rows <- .fdom_build_new_rows(
     template = base_clean,
     to_add = to_add,
@@ -1030,6 +1113,7 @@ supplement_french_dom_crops <- function(
     before_df = production,
     before_norm = prod_norm,
     after_df = out,
+    after_elem = after_elem,
     to_add = to_add,
     skipped = skipped,
     supp_norm = supp_prep$supp_norm
@@ -1067,15 +1151,23 @@ supplement_french_dom_crops <- function(
     agg[["is_overlap"]] <- rep(FALSE, nrow(agg))
     return(agg)
   }
-  yr <- as.integer(base_out[["year"]])
-  item <- suppressWarnings(as.integer(base_out[["item_prod_code"]]))
-  el <- prod_norm$element
-  val <- as.double(base_out[["value"]])
   pol <- as.character(base_out[["polity_code"]])
+  rel <- which(!is.na(pol) & pol %in% c(.fdom_france_polity, .fdom_polities))
+  if (length(rel) == 0L) {
+    agg[["is_france_overlap"]] <- rep(FALSE, nrow(agg))
+    agg[["is_dom_overlap"]] <- rep(FALSE, nrow(agg))
+    agg[["is_overlap"]] <- rep(FALSE, nrow(agg))
+    return(agg)
+  }
+  yr <- as.integer(base_out[["year"]][rel])
+  item <- suppressWarnings(as.integer(base_out[["item_prod_code"]][rel]))
+  el <- prod_norm$element[rel]
+  val <- as.double(base_out[["value"]][rel])
+  pol_r <- pol[rel]
   pos <- !is.na(val) & val > 0 & !is.na(yr) & !is.na(item) & !is.na(el)
 
-  fra_idx <- pos & !is.na(pol) & pol == .fdom_france_polity
-  dom_idx <- pos & !is.na(pol) & pol %in% .fdom_polities
+  fra_idx <- pos & pol_r == .fdom_france_polity
+  dom_idx <- pos & pol_r != .fdom_france_polity
 
   fra_keys <- paste(yr[fra_idx], item[fra_idx], el[fra_idx], sep = "|")
   dom_keys <- paste(yr[dom_idx], item[dom_idx], el[dom_idx], sep = "|")
@@ -1117,13 +1209,19 @@ supplement_french_dom_crops <- function(
 
 .fdom_drop_zero_placeholders <- function(base_out, prod_norm, to_add) {
   if (nrow(base_out) == 0L || nrow(to_add) == 0L) {
-    return(base_out)
+    return(list(df = base_out, elem = prod_norm$element))
   }
-  yr <- as.integer(base_out[["year"]])
-  item <- suppressWarnings(as.integer(base_out[["item_prod_code"]]))
-  el <- prod_norm$element
-  val <- as.double(base_out[["value"]])
   pol <- as.character(base_out[["polity_code"]])
+  val <- as.double(base_out[["value"]])
+  cand <- which(
+    !is.na(pol) & pol == .fdom_france_polity & (is.na(val) | val == 0)
+  )
+  if (length(cand) == 0L) {
+    return(list(df = base_out, elem = prod_norm$element))
+  }
+  yr_c <- as.integer(base_out[["year"]][cand])
+  item_c <- suppressWarnings(as.integer(base_out[["item_prod_code"]][cand]))
+  el_c <- prod_norm$element[cand]
 
   add_keys <- paste(
     to_add[["year"]],
@@ -1131,12 +1229,14 @@ supplement_french_dom_crops <- function(
     to_add[["element"]],
     sep = "|"
   )
-  row_keys <- paste(yr, item, el, sep = "|")
-  is_placeholder <- !is.na(pol) &
-    pol == .fdom_france_polity &
-    (is.na(val) | val == 0) &
-    row_keys %in% add_keys
-  base_out[!is_placeholder, , drop = FALSE]
+  cand_keys <- paste(yr_c, item_c, el_c, sep = "|")
+  drop_sub <- cand_keys %in% add_keys
+  if (!any(drop_sub)) {
+    return(list(df = base_out, elem = prod_norm$element))
+  }
+  keep <- rep(TRUE, nrow(base_out))
+  keep[cand[drop_sub]] <- FALSE
+  list(df = base_out[keep, , drop = FALSE], elem = prod_norm$element[keep])
 }
 
 .fdom_build_new_rows <- function(template, to_add, prod_norm, supp_norm) {
@@ -1242,15 +1342,11 @@ supplement_french_dom_crops <- function(
   before_df,
   before_norm,
   after_df,
+  after_elem,
   to_add,
   skipped,
   supp_norm
 ) {
-  after_norm <- .fdom_normalise_measure(
-    after_df,
-    arg = "production",
-    allow_non_crop = TRUE
-  )
   elems <- sort(unique(c(to_add[["element"]], skipped[["element"]])))
   if (length(elems) == 0L) {
     return(.fdom_empty_by_element())
@@ -1264,7 +1360,7 @@ supplement_french_dom_crops <- function(
       na.rm = TRUE
     )
     a_tot <- sum(
-      after_vals[!is.na(after_norm$element) & after_norm$element == el],
+      after_vals[!is.na(after_elem) & after_elem == el],
       na.rm = TRUE
     )
     add_tot <- sum(to_add[["supp_value"]][to_add[["element"]] == el])

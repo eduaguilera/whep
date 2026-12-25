@@ -645,3 +645,57 @@ test_that("diagnostic outputs satisfy pointblank column expectations", {
     columns = c("item_prod_code", "element", "status")
   )
 })
+
+
+testthat::test_that("French DOM helpers preserve restricted access and handle placeholder/zero-row edge cases", {
+  prod <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~element,     ~unit,    ~value,
+    2006L, "REU-1946-2025", 156L,            "production", "tonnes", 1800000,
+    2007L, "FRA-1919-2025", 156L,            "production", "tonnes",       0,
+    2007L, "FRA-1919-2025", 15L,             "production", "tonnes", 32000000
+  )
+  supp <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~element,     ~unit,    ~value,
+    2007L, "REU-1946-2025", 156L,            "production", "tonnes", 1750000
+  )
+
+  r_prod <- whep::whep_carry_access(
+    dplyr::mutate(prod, data_access = "restricted")
+  ) |>
+    dplyr::select(-"data_access")
+  r_supp <- whep::whep_carry_access(
+    dplyr::mutate(supp, data_access = "restricted")
+  ) |>
+    dplyr::select(-"data_access")
+
+  diag_r <- whep::diagnose_french_dom_crop_gap(r_prod)
+  testthat::expect_s3_class(diag_r$by_item, "whep_restricted_tbl")
+  testthat::expect_s3_class(diag_r$summary, "whep_restricted_tbl")
+  testthat::expect_identical(
+    whep::whep_data_access(diag_r$by_item),
+    "restricted"
+  )
+  testthat::expect_null(attr(diag_r$by_item, ".internal.selfref"))
+
+  diag_empty_r <- whep::diagnose_french_dom_crop_gap(r_prod[0L, , drop = FALSE])
+  testthat::expect_identical(
+    whep::whep_data_access(diag_empty_r$by_item),
+    "restricted"
+  )
+
+  folded_r <- whep::supplement_french_dom_crops(
+    prod,
+    r_supp,
+    method = "fold_into_france"
+  )
+  testthat::expect_s3_class(folded_r, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(folded_r), "restricted")
+  testthat::expect_true(is.list(attr(folded_r, "french_dom_summary")))
+  testthat::expect_equal(
+    folded_r$value[
+      folded_r$polity_code == "FRA-1919-2025" & folded_r$item_prod_code == 156L
+    ],
+    1750000
+  )
+  testthat::expect_null(attr(folded_r, ".internal.selfref"))
+})

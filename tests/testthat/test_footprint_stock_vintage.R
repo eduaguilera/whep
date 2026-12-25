@@ -516,3 +516,63 @@ testthat::test_that("invalid arguments and malformed panels abort with typed cla
     class = "whep_fsv_duplicate_key"
   )
 })
+
+
+testthat::test_that("vectorized stock vintage handles variable lengths and carries restricted access", {
+  panel <- tibble::tribble(
+    ~polity_code,    ~item_cbs_code, ~year, ~stock_addition, ~stock_withdrawal, ~unit_intensity, ~other_fd,
+    "FRA-1919-2025", 2514L,          2015L, 30,              0,                 0.40,            100,
+    "ESP-1800-2025", 2511L,          2017L, 0,               25,                0.30,            120,
+    "ESP-1800-2025", 2511L,          2015L, 10,              0,                 0.50,            80,
+    "ESP-1800-2025", 2511L,          2016L, 10,              4,                 0.60,            90,
+    "DEU-1990-2025", 2511L,          2015L, 0,               15,                0.20,            10
+  )
+
+  for (m in c("fifo", "weighted_avg")) {
+    for (ini in c("first_year", "withdrawal_year")) {
+      res <- whep::diagnose_stock_vintage_footprint(
+        panel,
+        method = m,
+        initial_intensity = ini
+      )
+      testthat::expect_equal(
+        res$summary$conservation_residual,
+        0,
+        tolerance = 1e-12
+      )
+      testthat::expect_true(all(
+        abs(res$by_item$conservation_residual) <= 1e-12
+      ))
+      for (nm in names(res)) {
+        testthat::expect_null(attr(res[[nm]], ".internal.selfref"))
+        testthat::expect_identical(whep::whep_data_access(res[[nm]]), "unknown")
+      }
+    }
+  }
+
+  r_panel <- whep::whep_carry_access(
+    dplyr::mutate(panel, data_access = "restricted")
+  ) |>
+    dplyr::select(-"data_access")
+  r_res <- whep::diagnose_stock_vintage_footprint(r_panel, method = "fifo")
+  for (nm in names(r_res)) {
+    testthat::expect_s3_class(r_res[[nm]], "whep_restricted_tbl")
+    testthat::expect_identical(
+      whep::whep_data_access(r_res[[nm]]),
+      "restricted"
+    )
+    testthat::expect_null(attr(r_res[[nm]], ".internal.selfref"))
+  }
+
+  r_empty <- whep::diagnose_stock_vintage_footprint(
+    r_panel[0L, , drop = FALSE],
+    method = "weighted_avg"
+  )
+  for (nm in names(r_empty)) {
+    testthat::expect_s3_class(r_empty[[nm]], "whep_restricted_tbl")
+    testthat::expect_identical(
+      whep::whep_data_access(r_empty[[nm]]),
+      "restricted"
+    )
+  }
+})
