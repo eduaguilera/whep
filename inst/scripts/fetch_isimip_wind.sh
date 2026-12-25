@@ -107,7 +107,9 @@
 # Segment 1 alone streams ~31 GB of daily global fields. Each chunk is reduced
 # to monthly means and the daily file deleted immediately, so peak disk stays
 # ~3 GB instead of ~34 GB.
-set -uo pipefail
+set -euo pipefail
+shopt -s nullglob
+export LC_COLLATE=C
 
 # Usage: fetch_isimip_wind.sh [dest_dir]
 #
@@ -127,43 +129,64 @@ LOG="$DEST/fetch.log"
 mkdir -p "$WORK"
 
 # ISIMIP2a ships wind in ten-year chunks; the last one is short (2011-2016).
-CHUNKS_2A="1901_1910 1911_1920 1921_1930 1931_1940 1941_1950 1951_1960 1961_1970 1971_1980 1981_1990 1991_2000 2001_2010 2011_2016"
+CHUNKS_2A=(
+  1901_1910 1911_1920 1921_1930 1931_1940 1941_1950 1951_1960
+  1961_1970 1971_1980 1981_1990 1991_2000 2001_2010 2011_2016
+)
 
 # The ISIMIP3a chunk holding 2017-2019. It also covers 2011-2016, which
 # overlaps segment 1; only 2017-2019 is kept, so the ISIMIP2a release stays
 # authoritative wherever it reaches.
 CHUNK_3A="2011_2019"
 TAIL_YEARS="2017/2019"
+EXPECTED_PIECES=$((${#CHUNKS_2A[@]} + 1))
+EXPECTED_STEPS=1428
+
+TMP_FILES=()
+cleanup() {
+  if [ "${#TMP_FILES[@]}" -gt 0 ]; then
+    rm -f "${TMP_FILES[@]}"
+  fi
+}
+trap cleanup EXIT
 
 say() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*" >>"$LOG"; }
 : >"$LOG"
 say "start; dest=$DEST"
 
+failures=0
+
 # ---- Segment 1: ISIMIP2a daily `wind` -> monthly means ----------------
-for chunk in $CHUNKS_2A; do
+for chunk in "${CHUNKS_2A[@]}"; do
   monthly="$WORK/wind_monthly_${chunk}.nc"
   if [ -s "$monthly" ]; then
     say "2a $chunk: monthly already present, skip"
     continue
   fi
-  daily="$WORK/wind_daily_${chunk}.nc4"
+  daily_tmp="$WORK/wind_daily_${chunk}.nc4.tmp.$$"
+  monthly_tmp="${monthly}.tmp.$$"
+  TMP_FILES+=("$daily_tmp" "$monthly_tmp")
   url="$BASE_2A/wind_gswp3-w5e5_${chunk}.nc4"
   say "2a $chunk: downloading"
-  if ! curl -sfL --max-time 7200 -o "$daily" "$url"; then
+  if ! curl -sfL --max-time 7200 -o "$daily_tmp" "$url"; then
     say "2a $chunk: DOWNLOAD FAILED, skipping"
-    rm -f "$daily"
+    rm -f "$daily_tmp"
+    failures=$((failures + 1))
     continue
   fi
-  sz=$(stat -c%s "$daily")
+  sz=$(wc -c <"$daily_tmp" | tr -d ' ')
   say "2a $chunk: got $((sz / 1000000)) MB, reducing to monthly"
-  if cdo -s monmean "$daily" "$monthly" 2>>"$LOG"; then
-    say "2a $chunk: monthly ok ($(cdo -s ntime "$monthly" 2>/dev/null) steps)"
+  if cdo -s monmean "$daily_tmp" "$monthly_tmp" 2>>"$LOG" && [ -s "$monthly_tmp" ]; then
+    mv -f "$monthly_tmp" "$monthly"
+    steps=$(cdo -s ntime "$monthly" 2>/dev/null || echo "?")
+    say "2a $chunk: monthly ok ($steps steps)"
   else
     say "2a $chunk: CDO monmean FAILED"
-    rm -f "$monthly"
+    rm -f "$monthly_tmp"
+    failures=$((failures + 1))
   fi
   # Free the ~2.7 GB immediately; the monthly product is what LPJmL reads.
-  rm -f "$daily"
+  rm -f "$daily_tmp"
 done
 
 # ---- Segment 2: ISIMIP3a daily `sfcwind` -> monthly means, 2017-2019 --
@@ -171,48 +194,68 @@ tail_monthly="$WORK/wind_monthly_2017_2019.nc"
 if [ -s "$tail_monthly" ]; then
   say "3a tail: monthly already present, skip"
 else
-  daily="$WORK/sfcwind_daily_${CHUNK_3A}.nc"
+  daily_tmp="$WORK/sfcwind_daily_${CHUNK_3A}.nc.tmp.$$"
+  tail_tmp="${tail_monthly}.tmp.$$"
+  TMP_FILES+=("$daily_tmp" "$tail_tmp")
   url="$BASE_3A/gswp3-w5e5_obsclim_sfcwind_global_daily_${CHUNK_3A}.nc"
   say "3a $CHUNK_3A: downloading"
-  if ! curl -sfL --max-time 7200 -o "$daily" "$url"; then
+  if ! curl -sfL --max-time 7200 -o "$daily_tmp" "$url"; then
     say "3a $CHUNK_3A: DOWNLOAD FAILED"
-    rm -f "$daily"
+    rm -f "$daily_tmp"
+    failures=$((failures + 1))
   else
-    sz=$(stat -c%s "$daily")
+    sz=$(wc -c <"$daily_tmp" | tr -d ' ')
     say "3a $CHUNK_3A: got $((sz / 1000000)) MB, reducing to monthly"
     # -chname last: LPJmL is configured with input.wind.var = "wind", so the
     # ISIMIP3a name must match segment 1 before the two can be merged.
     if cdo -s -chname,sfcwind,wind -selyear,"$TAIL_YEARS" -monmean \
-      "$daily" "$tail_monthly" 2>>"$LOG"; then
-      say "3a tail: monthly ok ($(cdo -s ntime "$tail_monthly") steps)"
+      "$daily_tmp" "$tail_tmp" 2>>"$LOG" && [ -s "$tail_tmp" ]; then
+      mv -f "$tail_tmp" "$tail_monthly"
+      steps=$(cdo -s ntime "$tail_monthly" 2>/dev/null || echo "?")
+      say "3a tail: monthly ok ($steps steps)"
     else
       say "3a tail: CDO reduction FAILED"
-      rm -f "$tail_monthly"
+      rm -f "$tail_tmp"
+      failures=$((failures + 1))
     fi
-    rm -f "$daily"
+    rm -f "$daily_tmp"
   fi
 fi
 
 # ---- Merge into one 1901-2019 monthly series -------------------------
 target="$DEST/wind_gswp3-w5e5_1901_2019_monthly.nc"
-pieces=$(ls "$WORK"/wind_monthly_*.nc 2>/dev/null | sort)
-n=$(printf '%s\n' "$pieces" | grep -c . || true)
-if [ "$n" -eq 0 ]; then
-  say "no monthly pieces, nothing to merge"
+pieces=("$WORK"/wind_monthly_*.nc)
+n="${#pieces[@]}"
+if [ "$n" -ne "$EXPECTED_PIECES" ]; then
+  say "expected $EXPECTED_PIECES monthly pieces, found $n; refusing partial merge"
+  failures=$((failures + 1))
 else
+  target_tmp="${target}.tmp.$$"
+  TMP_FILES+=("$target_tmp")
   say "merging $n pieces"
-  if cdo -s -O mergetime $pieces "$target" 2>>"$LOG"; then
-    steps=$(cdo -s ntime "$target")
-    say "merged -> $(basename "$target") ($steps steps)"
+  if cdo -s -O mergetime "${pieces[@]}" "$target_tmp" 2>>"$LOG" && [ -s "$target_tmp" ]; then
+    steps=$(cdo -s ntime "$target_tmp" 2>>"$LOG" || echo 0)
     # 1901-2019 inclusive is 119 years x 12 months. Anything else means a
     # chunk failed to download and the series has a hole -- which LPJmL will
     # not report as a hole, it will simply force the wrong years.
-    if [ "$steps" != "1428" ]; then
-      say "WARNING: expected 1428 monthly steps for 1901-2019, got $steps"
+    if [ "$steps" != "$EXPECTED_STEPS" ]; then
+      say "ERROR: expected $EXPECTED_STEPS monthly steps for 1901-2019, got $steps"
+      rm -f "$target_tmp"
+      failures=$((failures + 1))
+    else
+      mv -f "$target_tmp" "$target"
+      say "merged -> $(basename "$target") ($steps steps)"
     fi
   else
     say "MERGE FAILED"
+    rm -f "$target_tmp"
+    failures=$((failures + 1))
   fi
+fi
+
+if [ "$failures" -gt 0 ]; then
+  say "FAILED ($failures error(s))"
+  exit 1
 fi
 
 say "done"

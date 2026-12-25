@@ -35,10 +35,16 @@
 #   Data: SPAM2010 v2.0, doi:10.7910/DVN/PRFF8V (CC-BY 4.0)
 
 download_spam <- function(dest_dir) {
-  target_dir <- file.path(dest_dir, "SPAM", "2010")
-  if (!dir.exists(target_dir)) {
-    dir.create(target_dir, recursive = TRUE)
+  if (
+    !is.character(dest_dir) ||
+      length(dest_dir) != 1L ||
+      is.na(dest_dir) ||
+      !nzchar(dest_dir)
+  ) {
+    cli::cli_abort("{.arg dest_dir} must be a single non-empty path.")
   }
+  target_dir <- file.path(dest_dir, "SPAM", "2010")
+  dir.create(target_dir, recursive = TRUE, showWarnings = FALSE)
 
   manifest <- .spam_download_manifest_2010()
   purrr::pwalk(manifest, \(var, zip_name, bytes, md5, dataverse_file_id, ...) {
@@ -105,16 +111,38 @@ download_spam <- function(dest_dir) {
   cli::cli_alert("Downloading SPAM {zip_name} ({round(bytes / 1e6)} MB)...")
   old_timeout <- getOption("timeout")
   on.exit(options(timeout = old_timeout), add = TRUE)
-  options(timeout = max(600, old_timeout))
-  utils::download.file(url, zip_path, mode = "wb")
-  if (!identical(unname(tools::md5sum(zip_path)), md5)) {
-    unlink(zip_path)
+  if (
+    !is.numeric(old_timeout) ||
+      length(old_timeout) != 1L ||
+      is.na(old_timeout) ||
+      (old_timeout > 0 && old_timeout < 600)
+  ) {
+    options(timeout = 600)
+  }
+  tmp_zip <- paste0(zip_path, ".tmp")
+  on.exit(unlink(tmp_zip), add = TRUE)
+  status <- utils::download.file(url, tmp_zip, mode = "wb")
+  if (
+    !identical(as.integer(status), 0L) ||
+      !file.exists(tmp_zip) ||
+      file.size(tmp_zip) <= 0
+  ) {
+    cli::cli_abort(
+      "SPAM {.file {zip_name}} download failed (status {.val {status}})."
+    )
+  }
+  if (!identical(unname(tools::md5sum(tmp_zip)), md5)) {
     cli::cli_abort(c(
       "{.file {zip_name}} does not match the MD5 published on Harvard
        Dataverse (doi:10.7910/DVN/PRFF8V).",
       x = "The partial or corrupt file was removed.",
       i = "Re-run to download it again."
     ))
+  }
+  if (!isTRUE(file.rename(tmp_zip, zip_path))) {
+    cli::cli_abort(
+      "Could not move SPAM {.file {zip_name}} into {.path {zip_path}}."
+    )
   }
   cli::cli_alert_success("{zip_name}: MD5 verified")
   invisible(zip_path)
@@ -131,7 +159,7 @@ download_spam <- function(dest_dir) {
     "extracted",
     sprintf("spam_2010_%s_%s.csv", var, tolower(tech))
   )
-  if (file.exists(normalized)) {
+  if (file.exists(normalized) && file.size(normalized) > 0) {
     cli::cli_alert_info("SPAM {var} ({tech}): already extracted")
     return(invisible(normalized))
   }
@@ -149,9 +177,22 @@ download_spam <- function(dest_dir) {
   }
   extract_dir <- dirname(normalized)
   dir.create(extract_dir, recursive = TRUE, showWarnings = FALSE)
+  staging <- tempfile("spam_extract_", tmpdir = extract_dir)
+  dir.create(staging, recursive = TRUE, showWarnings = FALSE)
+  on.exit(unlink(staging, recursive = TRUE), add = TRUE)
   cli::cli_alert("Extracting {member}...")
-  utils::unzip(zip_path, files = member, exdir = extract_dir, junkpaths = TRUE)
-  file.rename(file.path(extract_dir, basename(member)), normalized)
+  utils::unzip(zip_path, files = member, exdir = staging, junkpaths = TRUE)
+  staged_file <- file.path(staging, basename(member))
+  if (!file.exists(staged_file) || file.size(staged_file) <= 0) {
+    cli::cli_abort(
+      "Failed to extract {.file {member}} from {.file {zip_name}}."
+    )
+  }
+  if (!isTRUE(file.rename(staged_file, normalized))) {
+    cli::cli_abort(
+      "Could not move extracted SPAM member into {.path {normalized}}."
+    )
+  }
   cli::cli_alert_success("SPAM {var} ({tech}): extracted")
   invisible(normalized)
 }

@@ -20,10 +20,27 @@
 # Verified against the live listing on 2026-09-02.
 
 download_nass <- function(dest_dir) {
-  target_dir <- file.path(dest_dir, "NASS")
-  if (!dir.exists(target_dir)) {
-    dir.create(target_dir, recursive = TRUE)
+  if (
+    !is.character(dest_dir) ||
+      length(dest_dir) != 1L ||
+      is.na(dest_dir) ||
+      !nzchar(dest_dir)
+  ) {
+    cli::cli_abort("{.arg dest_dir} must be a single non-empty path.")
   }
+  old_timeout <- getOption("timeout")
+  on.exit(options(timeout = old_timeout), add = TRUE)
+  if (
+    !is.numeric(old_timeout) ||
+      length(old_timeout) != 1L ||
+      is.na(old_timeout) ||
+      (old_timeout > 0 && old_timeout < 3600)
+  ) {
+    options(timeout = 3600)
+  }
+
+  target_dir <- file.path(dest_dir, "NASS")
+  dir.create(target_dir, recursive = TRUE, showWarnings = FALSE)
 
   listing <- .nass_listing_names()
   for (domain in c("crops", "animals_products")) {
@@ -80,18 +97,34 @@ download_nass <- function(dest_dir) {
   newest <- sort(candidates)[[length(candidates)]]
   out_path <- file.path(target_dir, newest)
 
-  if (file.exists(out_path)) {
+  if (file.exists(out_path) && file.size(out_path) > 0) {
     cli::cli_alert_info("NASS {newest}: already downloaded")
     return(invisible())
   }
   .nass_warn_superseded(domain, newest, target_dir)
 
   cli::cli_alert("Downloading {newest}...")
-  utils::download.file(
+  tmp_path <- paste0(out_path, ".tmp")
+  on.exit(unlink(tmp_path), add = TRUE)
+  status <- utils::download.file(
     paste0(.nass_datasets_url(), newest),
-    out_path,
+    tmp_path,
     mode = "wb"
   )
+  if (
+    !identical(as.integer(status), 0L) ||
+      !file.exists(tmp_path) ||
+      file.size(tmp_path) <= 0
+  ) {
+    cli::cli_abort(
+      "NASS {.file {newest}} download failed (status {.val {status}})."
+    )
+  }
+  if (!isTRUE(file.rename(tmp_path, out_path))) {
+    cli::cli_abort(
+      "Could not move NASS {.file {newest}} into {.path {out_path}}."
+    )
+  }
   cli::cli_alert_success("NASS {newest}: saved")
   invisible()
 }

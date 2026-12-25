@@ -34,7 +34,9 @@ from __future__ import annotations
 import argparse
 import calendar
 import datetime as dt
+import os
 import sys
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 import fsspec
@@ -85,45 +87,59 @@ def monthly_mean_speed(u_arr, v_arr, year: int, month: int, workers: int):
 
 def write_netcdf(out_path, months, data, lat, lon):
     """Write the monthly stack with a CF time axis LPJmL/CDO can read."""
-    with Dataset(out_path, "w", format="NETCDF4_CLASSIC") as nc:
-        nc.createDimension("time", len(months))
-        nc.createDimension("latitude", lat.size)
-        nc.createDimension("longitude", lon.size)
+    parent = os.path.dirname(os.path.abspath(out_path))
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(
+        dir=parent,
+        prefix=f".{os.path.basename(out_path)}.",
+        suffix=".tmp",
+    )
+    os.close(fd)
+    try:
+        with Dataset(tmp_path, "w", format="NETCDF4_CLASSIC") as nc:
+            nc.createDimension("time", len(months))
+            nc.createDimension("latitude", lat.size)
+            nc.createDimension("longitude", lon.size)
 
-        v_lat = nc.createVariable("latitude", "f8", ("latitude",))
-        v_lat.units = "degrees_north"
-        v_lat.long_name = "latitude"
-        v_lat[:] = lat
+            v_lat = nc.createVariable("latitude", "f8", ("latitude",))
+            v_lat.units = "degrees_north"
+            v_lat.long_name = "latitude"
+            v_lat[:] = lat
 
-        v_lon = nc.createVariable("longitude", "f8", ("longitude",))
-        v_lon.units = "degrees_east"
-        v_lon.long_name = "longitude"
-        v_lon[:] = lon
+            v_lon = nc.createVariable("longitude", "f8", ("longitude",))
+            v_lon.units = "degrees_east"
+            v_lon.long_name = "longitude"
+            v_lon[:] = lon
 
-        v_time = nc.createVariable("time", "f8", ("time",))
-        v_time.units = "days since 1900-01-01"
-        v_time.calendar = "standard"
-        v_time.long_name = "time"
-        # Mid-month stamps, so `cdo selyear`/`monmean` bucket them correctly.
-        v_time[:] = [
-            (dt.datetime(y, m, 15) - EPOCH).days for y, m in months
-        ]
+            v_time = nc.createVariable("time", "f8", ("time",))
+            v_time.units = "days since 1900-01-01"
+            v_time.calendar = "standard"
+            v_time.long_name = "time"
+            # Mid-month stamps, so `cdo selyear`/`monmean` bucket them correctly.
+            v_time[:] = [
+                (dt.datetime(y, m, 15) - EPOCH).days for y, m in months
+            ]
 
-        v_wind = nc.createVariable(
-            "wind", "f4", ("time", "latitude", "longitude"), zlib=True,
-            complevel=1,
-        )
-        v_wind.units = "m/s"
-        v_wind.long_name = "Near-Surface Wind Speed"
-        v_wind[:] = data
+            v_wind = nc.createVariable(
+                "wind", "f4", ("time", "latitude", "longitude"), zlib=True,
+                complevel=1,
+            )
+            v_wind.units = "m/s"
+            v_wind.long_name = "Near-Surface Wind Speed"
+            v_wind[:] = data
 
-        nc.Conventions = "CF-1.4"
-        nc.source = ARCO_ERA5
-        nc.method = (
-            "sqrt(u10^2+v10^2) per timestep, sampled at "
-            + ",".join(f"{h:02d}Z" for h in SAMPLE_HOURS)
-            + ", averaged per calendar month"
-        )
+            nc.Conventions = "CF-1.4"
+            nc.source = ARCO_ERA5
+            nc.method = (
+                "sqrt(u10^2+v10^2) per timestep, sampled at "
+                + ",".join(f"{h:02d}Z" for h in SAMPLE_HOURS)
+                + ", averaged per calendar month"
+            )
+        os.replace(tmp_path, out_path)
+    except BaseException:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
 
 
 def main() -> int:
@@ -133,6 +149,11 @@ def main() -> int:
     parser.add_argument("--workers", type=int, default=16)
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
+
+    if args.start_year > args.end_year:
+        parser.error("--start-year must be <= --end-year")
+    if args.workers < 1:
+        parser.error("--workers must be >= 1")
 
     store = fsspec.get_mapper(ARCO_ERA5)
     root = zarr.open(store, mode="r")
