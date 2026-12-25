@@ -1849,3 +1849,82 @@ testthat::test_that("build_n_deposition forwards beyond_horizon and stamps prove
   )
   testthat::expect_equal(attr(held_pre, "held_years"), 2022L)
 })
+
+testthat::test_that("read_n_deposition rowsum aggregation handles all-NA blocks and non-contiguous axes cleanly", {
+  testthat::skip_if_not_installed("ncdf4")
+  dir <- withr::local_tempdir()
+  # Non-contiguous lon axis: two slices mapping to -0.25 separated by 0.25,
+  # plus a second lat block whose values are all NA (must sum to 0).
+  fine_lon <- c(-0.4, 0.1, -0.1)
+  fine_lat <- c(-0.4, -0.1, 0.1)
+  dim_lon <- ncdf4::ncdim_def("lon", "degrees_east", fine_lon)
+  dim_lat <- ncdf4::ncdim_def("lat", "degrees_north", fine_lat)
+  dim_time <- ncdf4::ncdim_def(
+    "time",
+    "years since 1850-01-01 00:00:00",
+    0L,
+    calendar = "noleap"
+  )
+  var <- ncdf4::ncvar_def(
+    "ndep_nhx",
+    "g N",
+    list(dim_lon, dim_lat, dim_time),
+    missval = -9999
+  )
+  nc <- ncdf4::nc_create(file.path(dir, "ndep_nhx.nc"), list(var))
+  vals <- array(
+    c(
+      1,
+      10,
+      2,
+      3,
+      20,
+      4,
+      NA_real_,
+      NA_real_,
+      NA_real_
+    ),
+    dim = c(3L, 3L, 1L)
+  )
+  ncdf4::ncvar_put(nc, var, vals)
+  ncdf4::nc_close(nc)
+
+  out <- whep::read_n_deposition("nhx", hani_dir = dir, years = 1850L)
+  testthat::expect_true(tibble::is_tibble(out))
+  testthat::expect_null(attr(out, ".internal.selfref"))
+  testthat::expect_identical(nrow(out), 4L)
+  testthat::expect_equal(out$lon, c(-0.25, 0.25, -0.25, 0.25))
+  testthat::expect_equal(out$lat, c(-0.25, -0.25, 0.25, 0.25))
+  testthat::expect_equal(out$value_g, c(10, 30, 0, 0))
+})
+
+testthat::test_that("build_n_deposition preserves restricted-input provenance and avoids .internal.selfref leaks", {
+  nhx <- whep::whep_carry_access(
+    tibble::tribble(
+      ~lon,  ~lat,  ~year, ~value_g, ~data_access,
+      -0.25, -0.25, 2020L, 2e9,      "restricted"
+    )
+  )
+  noy <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~value_g,
+    -0.25, -0.25, 2020L, 1e9
+  )
+  cp <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~cell_area_ha, ~polity_area_ha,
+    ~land_area_ha, ~inland_water_ha, ~ice_area_ha,
+    -0.25, -0.25, "ESP-1800-2025", 300000,        180000,
+    162000,        14400,            3600,
+    -0.25, -0.25, "FRA-1962-2025", 300000,        120000,
+    108000,        9600,             2400
+  )
+
+  out <- whep::build_n_deposition(
+    years = 2020L,
+    data = list(nhx = nhx, noy = noy, cell_polity = cp)
+  )
+  testthat::expect_true(inherits(out, "whep_restricted_tbl"))
+  testthat::expect_identical(whep::whep_data_access(out), "restricted")
+  testthat::expect_null(attr(out, ".internal.selfref"))
+  testthat::expect_identical(nrow(out), 6L)
+  testthat::expect_equal(sum(out$deposition_n_t), 3000, tolerance = 1e-12)
+})

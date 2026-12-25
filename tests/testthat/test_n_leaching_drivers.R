@@ -557,3 +557,62 @@ testthat::test_that("leaching drivers run on pure polity_code with exact parity"
     testthat::expect_equal(pol[val_cols], ref[val_cols], tolerance = 1e-12)
   }
 })
+
+testthat::test_that(".nld_nearest_cells matches .cmr_nearest_cells exactly including equidistant ties", {
+  donors <- tibble::tribble(
+    ~lon,   ~lat,
+    10.25,  47.75,
+    9.25,   47.75,
+    9.75,   48.25,
+    -179.75, 0.25,
+    179.75, 0.25
+  )
+  missing <- tibble::tribble(
+    ~lon,  ~lat,
+    9.75,  47.75,
+    180.0, 0.25
+  )
+  fast <- whep:::.nld_nearest_cells(missing, donors)
+  ref <- whep:::.cmr_nearest_cells(missing, donors)
+  testthat::expect_identical(fast, ref)
+  testthat::expect_null(attr(fast, ".internal.selfref"))
+
+  empty_out <- whep:::.nld_nearest_cells(missing[0, ], donors)
+  testthat::expect_identical(nrow(empty_out), 0L)
+})
+
+testthat::test_that("leaching drivers preserve restricted-input provenance and match multi-year shared/varying donor grids", {
+  layers <- .nlx_layers()
+  layers$carbon_balance <- whep::whep_carry_access(
+    dplyr::mutate(layers$carbon_balance, data_access = "restricted")
+  )
+  for (meth in c("meisinger_drainage", "image_gnm")) {
+    out <- suppressMessages(whep::build_n_loss_drivers(
+      .nlx_rows(),
+      window = "annual",
+      data = c(.nld_inputs(.nlx_years), layers),
+      methods = list(leaching = meth)
+    ))
+    testthat::expect_true(inherits(
+      out$n_balance_leaching_drivers,
+      "whep_restricted_tbl"
+    ))
+    testthat::expect_identical(
+      whep::whep_data_access(out$n_balance_leaching_drivers),
+      "restricted"
+    )
+    testthat::expect_null(attr(
+      out$n_balance_leaching_drivers,
+      ".internal.selfref"
+    ))
+  }
+
+  # Zero-area fallback in .nld_carbon_stock() must match .nld_area_mean().
+  cb_zero <- .nlx_layers()$carbon_balance
+  cb_zero$area_ha <- 0
+  layers_z <- .nlx_layers()
+  layers_z$carbon_balance <- cb_zero
+  out_z <- .nlx_build("meisinger_drainage", layers = layers_z)
+  a <- .nlx_row(out_z, 9.25, 2514L, "rainfed")
+  testthat::expect_equal(a$som_share, 42 / 4000 * 2, tolerance = 1e-12)
+})
