@@ -774,3 +774,44 @@ testthat::test_that("validate_imputation_registries detects every reliability an
     class = "whep_registry_validation_error"
   )
 })
+
+testthat::test_that("validate_imputation_registries handles NA data_tier cleanly without crashing", {
+  m_ok <- whep::read_imputation_methods()
+
+  # NA data_tier on an observed row must record a validation failure, not crash
+  m_na_obs <- m_ok
+  obs_i <- which(m_na_obs$is_observed)[[1L]]
+  m_na_obs$data_tier[[obs_i]] <- NA_character_
+  rep_obs <- whep::validate_imputation_registries(
+    methods = m_na_obs,
+    strict = FALSE
+  )
+  testthat::expect_equal(
+    rep_obs$status[rep_obs$check == "methods_vocab_consistency"],
+    "fail"
+  )
+  det_obs <- rep_obs$detail[rep_obs$check == "methods_vocab_consistency"]
+  testthat::expect_match(det_obs, "invalid data_tier")
+  testthat::expect_match(det_obs, "is_observed disagrees")
+
+  testthat::expect_error(
+    whep::validate_imputation_registries(methods = m_na_obs, strict = TRUE),
+    class = "whep_registry_validation_error"
+  )
+
+  # NA data_tier on an imputed row (is_observed == FALSE) must also fail cleanly
+  m_na_imp <- m_ok
+  imp_i <- which(!m_na_imp$is_observed)[[1L]]
+  m_na_imp$data_tier[[imp_i]] <- NA_character_
+  rep_imp <- whep::validate_imputation_registries(
+    methods = m_na_imp,
+    strict = FALSE
+  )
+  testthat::expect_equal(
+    rep_imp$status[rep_imp$check == "methods_vocab_consistency"],
+    "fail"
+  )
+  det_imp <- rep_imp$detail[rep_imp$check == "methods_vocab_consistency"]
+  testthat::expect_match(det_imp, "invalid data_tier")
+  testthat::expect_match(det_imp, "is_observed disagrees")
+})
