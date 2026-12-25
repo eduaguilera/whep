@@ -498,6 +498,9 @@ plot_typology_periods_panel <- function(
   ylab,
   opts
 ) {
+  has_facet_data <- nrow(province_means) > 0L ||
+    (!is.null(spain_means) && nrow(spain_means) > 0L)
+
   p <- ggplot2::ggplot(
     province_means,
     ggplot2::aes(x = period_label, y = value, color = Typology_base)
@@ -511,9 +514,10 @@ plot_typology_periods_panel <- function(
     ggplot2::facet_wrap(
       ~Typology_base,
       nrow = 1,
+      drop = has_facet_data,
       labeller = ggplot2::label_wrap_gen(width = 18)
     ) +
-    ggplot2::scale_color_manual(values = colors) +
+    ggplot2::scale_color_manual(values = colors, limits = names(colors)) +
     ggplot2::labs(x = NULL, y = ylab) +
     ggplot2::theme_minimal() +
     ggplot2::theme(
