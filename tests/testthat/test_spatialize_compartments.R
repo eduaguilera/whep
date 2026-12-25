@@ -1240,3 +1240,133 @@ testthat::test_that("native polity crop key, grid time, and support validators e
     class = "whep_polity_support"
   )
 })
+
+testthat::test_that(".normalize_country_grid rejects Inf, NaN, and overflow level values", {
+  base_grid <- tibble::tibble(
+    lon = c(0.25, 0.75),
+    lat = c(50.25, 50.25),
+    polity_code = c("ESP-1800-2025", "FRA-1919-2025"),
+    cell_area_frac = c(0.4, 0.6)
+  )
+
+  for (bad_lvl in list(
+    c(Inf, 0),
+    c(Inf, Inf),
+    c(NaN, 0),
+    c(NaN, NaN),
+    c(.Machine$integer.max + 1, 0),
+    c(1e20, 0)
+  )) {
+    testthat::expect_error(
+      whep:::.normalize_country_grid(
+        dplyr::mutate(base_grid, level = bad_lvl)
+      ),
+      "containment depth"
+    )
+  }
+
+  testthat::expect_error(
+    whep:::.normalize_country_grid(
+      dplyr::mutate(base_grid, level_polity_code = c(NaN, NaN))
+    ),
+    "level_polity_code"
+  )
+
+  # Valid finite whole-number levels and true NAs remain accepted unchanged.
+  ok_part_na <- whep:::.normalize_country_grid(
+    dplyr::mutate(base_grid, level = c(0L, NA_integer_))
+  )
+  testthat::expect_identical(ok_part_na$level, c(0L, NA_integer_))
+})
+
+testthat::test_that(".warn_grid_missing_reporters warns on NA polity_code and area_code rows", {
+  fn <- whep:::.warn_grid_missing_reporters
+  grid_static <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = "AAA-1900-2025",
+    cell_area_frac = 1
+  )
+
+  # Static pure polity_code with sole NA polity_code row must warn, not swallow.
+  nat_only_na <- tibble::tribble(
+    ~polity_code,    ~harvested_area_ha,
+    "AAA-1900-2025", 100,
+    NA_character_,   500
+  )
+  w_na <- testthat::capture_warnings(
+    fn(nat_only_na, grid_static, "harvested_area_ha", "ha")
+  )
+  testthat::expect_length(w_na, 1L)
+  testthat::expect_match(w_na, "1 polity in the national table", all = FALSE)
+  testthat::expect_match(w_na, "500 ha", all = FALSE)
+  testthat::expect_match(w_na, "NA", all = FALSE)
+
+  # Mixed named missing polity and NA polity reports both and sums total stake.
+  nat_mix_na <- tibble::tribble(
+    ~polity_code,    ~harvested_area_ha,
+    "AAA-1900-2025", 100,
+    "BBB-1900-2025", 250,
+    NA_character_,   500
+  )
+  w_mix <- testthat::capture_warnings(
+    fn(nat_mix_na, grid_static, "harvested_area_ha", "ha")
+  )
+  testthat::expect_match(w_mix, "2 polities in the national table", all = FALSE)
+  testthat::expect_match(w_mix, "750 ha", all = FALSE)
+  testthat::expect_match(w_mix, "BBB-1900-2025", all = FALSE)
+  testthat::expect_match(w_mix, "NA", all = FALSE)
+
+  # Even if country_grid contains an NA polity_code row, NA in national warns.
+  grid_with_na <- dplyr::bind_rows(
+    grid_static,
+    tibble::tibble(
+      lon = 0.75,
+      lat = 50.25,
+      polity_code = NA_character_,
+      cell_area_frac = 1
+    )
+  )
+  w_grid_na <- testthat::capture_warnings(
+    fn(nat_only_na, grid_with_na, "harvested_area_ha", "ha")
+  )
+  testthat::expect_length(w_grid_na, 1L)
+  testthat::expect_match(w_grid_na, "500 ha", all = FALSE)
+
+  # Legacy numeric static grid also warns on NA area_code rows.
+  nat_leg_na <- tibble::tribble(
+    ~area_code,  ~harvested_area_ha,
+    1L,          100,
+    NA_integer_, 300
+  )
+  grid_leg <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    area_code = 1L,
+    cell_area_frac = 1
+  )
+  w_leg_na <- testthat::capture_warnings(
+    fn(nat_leg_na, grid_leg, "harvested_area_ha", "ha")
+  )
+  testthat::expect_length(w_leg_na, 1L)
+  testthat::expect_match(w_leg_na, "1 reporting area", all = FALSE)
+  testthat::expect_match(w_leg_na, "300 ha", all = FALSE)
+  testthat::expect_match(w_leg_na, "NA", all = FALSE)
+
+  # Year-aware grid warns on NA polity_code even if grid carries an NA row.
+  grid_dyn_na <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~start_year, ~end_year,
+    10.25, 50.25, "SUN-1945-1991", 1945L,       1991L,
+    10.75, 50.25, NA_character_,   1945L,       1991L
+  )
+  nat_dyn_na <- tibble::tribble(
+    ~polity_code,    ~year, ~heads,
+    "SUN-1945-1991", 1990L, 1000,
+    NA_character_,   1990L, 400
+  )
+  w_dyn_na <- testthat::capture_warnings(
+    fn(nat_dyn_na, grid_dyn_na, "heads", "head")
+  )
+  testthat::expect_length(w_dyn_na, 1L)
+  testthat::expect_match(w_dyn_na, "NA in 1990 \\(400\\)", all = FALSE)
+})

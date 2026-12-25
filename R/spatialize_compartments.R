@@ -98,7 +98,12 @@
 #' @noRd
 .check_level_columns <- function(country_grid, arg) {
   code <- country_grid[["level_polity_code"]]
-  if (!is.null(code) && !all(is.na(code)) && !is.character(code)) {
+  code_has_nan <- (is.double(code) || is.complex(code)) && any(is.nan(code))
+  if (
+    !is.null(code) &&
+      (code_has_nan || !all(is.na(code))) &&
+      !is.character(code)
+  ) {
     cli::cli_abort(c(
       "{.arg {arg}} has a {.field level_polity_code} of type
        {.cls {class(code)}}.",
@@ -106,13 +111,26 @@
     ))
   }
   lvl <- country_grid[["level"]]
-  ok <- is.null(lvl) ||
-    all(is.na(lvl)) ||
-    (is.numeric(lvl) && all(lvl >= 0 & lvl == round(lvl), na.rm = TRUE))
+  if (is.null(lvl)) {
+    return(invisible(NULL))
+  }
+  lvl_has_nan <- (is.double(lvl) || is.complex(lvl)) && any(is.nan(lvl))
+  if (!lvl_has_nan && all(is.na(lvl))) {
+    return(invisible(NULL))
+  }
+  non_na <- if (is.numeric(lvl)) lvl[!is.na(lvl)] else NULL
+  ok <- is.numeric(lvl) &&
+    !lvl_has_nan &&
+    all(
+      is.finite(non_na) &
+        non_na >= 0 &
+        non_na <= .Machine$integer.max &
+        non_na == round(non_na)
+    )
   if (!ok) {
     cli::cli_abort(c(
       "{.arg {arg}} has a {.field level} that is not a containment depth.",
-      i = "Depths are non-negative whole numbers; 0 is today's grid."
+      i = "Depths are finite non-negative whole numbers; 0 is today's grid."
     ))
   }
   invisible(NULL)
@@ -221,11 +239,17 @@
       legacy = legacy
     ))
   }
+  avail_codes <- unique(as.character(country_grid$polity_code))
+  avail_codes <- avail_codes[!is.na(avail_codes)]
   raw_codes <- setdiff(
     unique(as.character(national$polity_code)),
-    unique(as.character(country_grid$polity_code))
+    avail_codes
   )
-  codes <- if (legacy) sort(as.integer(raw_codes)) else sort(raw_codes)
+  codes <- if (legacy) {
+    sort(as.integer(raw_codes), na.last = TRUE)
+  } else {
+    sort(raw_codes, na.last = TRUE)
+  }
   if (length(codes) == 0L) {
     return(invisible(NULL))
   }
@@ -309,7 +333,11 @@
     stake$polity_code,
     " in ",
     stake$year,
-    ifelse(is.na(stake$stake), "", paste0(" (", round(stake$stake), ")"))
+    dplyr::if_else(
+      is.na(stake$stake),
+      "",
+      paste0(" (", round(stake$stake), ")")
+    )
   )
   cli::cli_warn(c(
     paste0(
@@ -338,6 +366,7 @@
     avail_codes <- as.character(
       .filter_country_grid_year(country_grid, yr)$polity_code
     )
+    avail_codes <- avail_codes[!is.na(avail_codes)]
     bad <- wanted_codes[!(wanted_codes %in% avail_codes)]
     if (length(bad) == 0L) {
       return(NULL)

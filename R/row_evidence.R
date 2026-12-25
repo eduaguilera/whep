@@ -541,6 +541,9 @@ evidence_for <- function(data, evidence) {
 }
 
 .format_evidence_values <- function(values, name) {
+  if (inherits(values, "POSIXt")) {
+    return(.format_evidence_stamp(values))
+  }
   if (is.list(values)) {
     .evidence_abort(
       c(
@@ -550,16 +553,18 @@ evidence_for <- function(data, evidence) {
       "whep_error_evidence_field"
     )
   }
-  if (inherits(values, "POSIXt")) {
-    return(.format_evidence_stamp(values))
-  }
   as.character(values)
 }
 
 .format_evidence_time <- function(recorded_at) {
-  if (!inherits(recorded_at, "POSIXt") || anyNA(recorded_at)) {
+  if (
+    !inherits(recorded_at, "POSIXt") ||
+      length(recorded_at) != 1L ||
+      anyNA(recorded_at) ||
+      !is.finite(as.POSIXct(recorded_at))
+  ) {
     .evidence_abort(
-      "{.arg recorded_at} must be a non-missing {.cls POSIXct}.",
+      "{.arg recorded_at} must be a length-one non-missing {.cls POSIXct}.",
       "whep_error_evidence_input"
     )
   }
@@ -569,8 +574,9 @@ evidence_for <- function(data, evidence) {
 # ISO 8601 UTC, the same stamp shape `write_table_checked()` writes into
 # its provenance sidecar.
 .format_evidence_stamp <- function(times) {
-  formatted <- format(as.POSIXlt(times, tz = "UTC"), "%Y-%m-%dT%H:%M:%SZ")
-  dplyr::if_else(is.na(times), NA_character_, formatted)
+  utc <- as.POSIXct(times)
+  formatted <- format(utc, "%Y-%m-%dT%H:%M:%SZ", tz = "UTC", usetz = FALSE)
+  dplyr::if_else(is.na(utc), NA_character_, formatted)
 }
 
 # --- Input validation ---
