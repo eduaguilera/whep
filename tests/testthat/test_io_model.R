@@ -1136,3 +1136,404 @@ testthat::test_that("polity-native build_io_model preserves footprint conservati
     whep::assert_footprint_invariants(fp, ext, labels, x_vec)
   )
 })
+
+# CBS physical gap reconciliation (whep#1625) ---------------------------
+
+io_gap_reconciliation_fixture <- function() {
+  # Two polities (ESP, FRA), three items:
+  # - 2563 (olives): ESP has supply 5984, processing 8219, food 476, losses 402
+  #   (total uses 9097, deficit 3113 -- mirroring Spain olives 2015 in #1625).
+  # - 2580 (olive oil): processed from 2563, exported partially to FRA.
+  # - 2511 (wheat): ESP has supply 100, stock_addition 10, other_uses 15,
+  #   processing 20, food 60, seed 10, feed 15 (total uses 130, deficit 30).
+  pols <- c("ESP-1800-2025", "FRA-1800-2025")
+  su <- tibble::tribble(
+    ~year, ~polity_code,    ~proc_group,       ~proc_cbs_code, ~item_cbs_code, ~type,    ~value,
+    2015L, "ESP-1800-2025", "crop_production", 2563L,          2563L,          "supply", 5984,
+    2015L, "ESP-1800-2025", "processing",      2563L,          2563L,          "use",    8219,
+    2015L, "ESP-1800-2025", "processing",      2563L,          2580L,          "supply", 1200,
+    2015L, "ESP-1800-2025", "crop_production", 2511L,          2511L,          "supply", 100,
+    2015L, "ESP-1800-2025", "crop_production", 2511L,          2511L,          "use",    10,
+    2015L, "ESP-1800-2025", "husbandry",       961L,           2511L,          "use",    15,
+    2015L, "ESP-1800-2025", "husbandry",       961L,           961L,           "supply", 50,
+    2015L, "ESP-1800-2025", "processing",      2511L,          2511L,          "use",    20,
+    2015L, "ESP-1800-2025", "processing",      2511L,          2513L,          "supply", 16,
+    2015L, "FRA-1800-2025", "crop_production", 2511L,          2511L,          "supply", 80,
+    2015L, "FRA-1800-2025", "crop_production", 2511L,          2511L,          "use",    5
+  )
+
+  btd_long <- tibble::tribble(
+    ~year, ~polity_code,    ~partner_polity_code, ~item_cbs_code, ~value,
+    2015L, "ESP-1800-2025", "FRA-1800-2025",      2580L,          400
+  )
+
+  cbs <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~production, ~import, ~export, ~stock_withdrawal, ~stock_addition, ~food, ~feed, ~seed, ~processing, ~other_uses, ~losses, ~tourist_consumption, ~residuals, ~balance_discrepancy,
+    2015L, "ESP-1800-2025", 2563L,          5984,        0,       0,       0,                 0,               476,   0,     0,     8219,        0,           402,     0,                    -3113,      0,
+    2015L, "ESP-1800-2025", 2580L,          1200,        0,       400,     0,                 0,               750,   0,     0,     0,           50,          0,       0,                    0,          0,
+    2015L, "ESP-1800-2025", 2511L,          100,         0,       0,       0,                 10,              60,    15,    10,    20,          15,          0,       0,                    -20,        -10,
+    2015L, "ESP-1800-2025", 2513L,          16,          0,       0,       0,                 0,               16,    0,     0,     0,           0,           0,       0,                    0,          0,
+    2015L, "ESP-1800-2025", 961L,           50,          0,       0,       0,                 0,               50,    0,     0,     0,           0,           0,       0,                    0,          0,
+    2015L, "FRA-1800-2025", 2580L,          0,           400,     0,       0,                 0,               380,   0,     0,     0,           20,          0,       0,                    0,          0,
+    2015L, "FRA-1800-2025", 2511L,          80,          0,       0,       0,                 0,               70,    0,     5,     0,           5,           0,       0,                    0,          0
+  )
+
+  list(su = su, btd_long = btd_long, cbs = cbs, pols = pols)
+}
+
+testthat::test_that("gap_reconciliation defaults to 'none' with exact parity and provenance", {
+  f <- io_gap_reconciliation_fixture()
+  io_default <- whep::build_io_model(f$su, f$btd_long, f$cbs)
+  io_none <- whep::build_io_model(
+    f$su,
+    f$btd_long,
+    f$cbs,
+    gap_reconciliation = "none"
+  )
+
+  testthat::expect_identical(io_default$method_gap_reconciliation, "none")
+  testthat::expect_identical(io_default, io_none)
+})
+
+testthat::test_that(".reconcile_io_cbs_gaps applies FABIO sequential order with conservation", {
+  cbs <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~production, ~import, ~export, ~stock_withdrawal, ~stock_addition, ~other_uses, ~processing, ~food, ~feed, ~seed, ~losses, ~tourist_consumption,
+    # 1: absorbed solely by stock_addition (deficit = 10)
+    2015L, "ESP-1800-2025", 1L,             100,         0,       0,       0,                 30,              20,          20,          40,    0,     0,     0,       0,
+    # 2: exhausts stock_addition (10) + trims other_uses by 15 (deficit = 25)
+    2015L, "ESP-1800-2025", 2L,             100,         0,       0,       0,                 10,              25,          20,          70,    0,     0,     0,       0,
+    # 3: exhausts stock_addition (5) + other_uses (10) + trims processing by 10 (deficit = 25)
+    2015L, "ESP-1800-2025", 3L,             100,         0,       0,       0,                 5,               10,          40,          70,    0,     0,     0,       0,
+    # 4: exhausts sa (5) + other (5) + proc (10) + 50% proportional cut on remaining 100 (deficit = 70)
+    2015L, "ESP-1800-2025", 4L,             50,          0,       0,       0,                 5,               5,           10,          40,    30,    10,    15,      5,
+    # 5: deficit (40) exceeds all reducible uses (30) -> all uses drop to 0, none negative
+    2015L, "ESP-1800-2025", 5L,             0,           0,       10,      0,                 5,               5,           0,           20,    0,     0,     0,       0,
+    # 6: surplus row (supply 120 > uses 90) -> completely untouched
+    2015L, "ESP-1800-2025", 6L,             100,         20,      0,       0,                 10,              10,          20,          50,    0,     0,     0,       0,
+    # 7: unobserved stock (NA) -> stays NA, deficit (20) absorbed from other_uses
+    2015L, "ESP-1800-2025", 7L,             100,         0,       0,       NA_real_,          NA_real_,        40,          0,           80,    0,     0,     0,       0
+  )
+
+  # "none" is bit-for-bit identical
+  testthat::expect_identical(
+    whep:::.reconcile_io_cbs_gaps(cbs, "none"),
+    cbs
+  )
+
+  got <- whep:::.reconcile_io_cbs_gaps(cbs, "fabio")
+
+  # Row 1: only stock_addition trimmed (30 -> 20)
+  testthat::expect_equal(got$stock_addition[1], 20)
+  testthat::expect_equal(got$other_uses[1], 20)
+  testthat::expect_equal(got$processing[1], 20)
+  testthat::expect_equal(got$food[1], 40)
+
+  # Row 2: stock_addition -> 0, other_uses -> 10, processing/food untouched
+  testthat::expect_equal(got$stock_addition[2], 0)
+  testthat::expect_equal(got$other_uses[2], 10)
+  testthat::expect_equal(got$processing[2], 20)
+  testthat::expect_equal(got$food[2], 70)
+
+  # Row 3: stock_addition -> 0, other_uses -> 0, processing -> 30, food untouched
+  testthat::expect_equal(got$stock_addition[3], 0)
+  testthat::expect_equal(got$other_uses[3], 0)
+  testthat::expect_equal(got$processing[3], 30)
+  testthat::expect_equal(got$food[3], 70)
+
+  # Row 4: stages 1-3 -> 0; remaining uses halved proportionally
+  testthat::expect_equal(got$stock_addition[4], 0)
+  testthat::expect_equal(got$other_uses[4], 0)
+  testthat::expect_equal(got$processing[4], 0)
+  testthat::expect_equal(got$food[4], 20)
+  testthat::expect_equal(got$feed[4], 15)
+  testthat::expect_equal(got$seed[4], 5)
+  testthat::expect_equal(got$losses[4], 7.5)
+  testthat::expect_equal(got$tourist_consumption[4], 2.5)
+
+  # Row 5: floored at 0 (no negative use created)
+  use_cols <- c(
+    "stock_addition",
+    "other_uses",
+    "processing",
+    "food",
+    "feed",
+    "seed",
+    "losses",
+    "tourist_consumption"
+  )
+  for (col in use_cols) {
+    testthat::expect_equal(got[[col]][5], 0)
+    vals <- got[[col]]
+    testthat::expect_true(all(vals[!is.na(vals)] >= 0))
+  }
+
+  # Row 6: surplus untouched
+  testthat::expect_identical(got[6, ], cbs[6, ])
+
+  # Row 7: unobserved stock stays NA, other_uses absorbed the 20 deficit
+  testthat::expect_true(is.na(got$stock_addition[7]))
+  testthat::expect_true(is.na(got$stock_withdrawal[7]))
+  testthat::expect_equal(got$other_uses[7], 20)
+  testthat::expect_equal(got$food[7], 80)
+
+  # Conservation invariant: mass absorbed == min(deficit, total_reducible_uses)
+  avail <- cbs$production +
+    cbs$import +
+    dplyr::coalesce(cbs$stock_withdrawal, 0) -
+    cbs$export
+  before_u <- rowSums(
+    dplyr::mutate(
+      dplyr::select(cbs, dplyr::all_of(use_cols)),
+      dplyr::across(dplyr::everything(), ~ dplyr::coalesce(.x, 0))
+    )
+  )
+  after_u <- rowSums(
+    dplyr::mutate(
+      dplyr::select(got, dplyr::all_of(use_cols)),
+      dplyr::across(dplyr::everything(), ~ dplyr::coalesce(.x, 0))
+    )
+  )
+  deficit <- pmax(before_u - avail, 0)
+  testthat::expect_equal(before_u - after_u, pmin(deficit, before_u))
+
+  # Physical supply-use balance closes on every row with non-negative supply
+  # and observed stock (rows 1..4)
+  bal <- whep::check_supply_use_balance(got[1:4, ])
+  testthat::expect_true(all(bal$balanced))
+})
+
+testthat::test_that(".reconcile_io_cbs_gaps processing_cap trims only processing overrun", {
+  cbs <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~production, ~import, ~export, ~stock_withdrawal, ~stock_addition, ~other_uses, ~processing, ~food, ~losses,
+    # Pure Spain olives processing overrun: supply 5984, processing 8219 -> 5984
+    2015L, "ESP-1800-2025", 2563L,          5984,        0,       0,       0,                 0,               0,           8219,        0,     0,
+    # Spain olives with food + losses: deficit = 3113 -> processing 8219 -> 5106, others untouched
+    2015L, "ESP-1800-2025", 2564L,          5984,        0,       0,       0,                 0,               0,           8219,        476,   402,
+    # Deficit (45) > processing (30) with positive stock_addition & other_uses:
+    # only processing drops 30 -> 0; stock_addition, other_uses, food untouched
+    2015L, "ESP-1800-2025", 2511L,          80,          0,       0,       0,                 15,              20,          30,          60,    0,
+    # Non-deficit row -> untouched
+    2015L, "ESP-1800-2025", 2580L,          100,         0,       0,       0,                 0,               10,          40,          40,    0
+  )
+
+  got <- whep:::.reconcile_io_cbs_gaps(cbs, "processing_cap")
+
+  testthat::expect_equal(got$processing, c(5984, 5106, 0, 40))
+  testthat::expect_identical(got$stock_addition, cbs$stock_addition)
+  testthat::expect_identical(got$other_uses, cbs$other_uses)
+  testthat::expect_identical(got$food, cbs$food)
+  testthat::expect_identical(got$losses, cbs$losses)
+})
+
+testthat::test_that("build_io_model propagates gap reconciliation into Z, Y and footprints", {
+  f <- io_gap_reconciliation_fixture()
+  io_none <- whep::build_io_model(
+    f$su,
+    f$btd_long,
+    f$cbs,
+    gap_reconciliation = "none"
+  )
+  io_proc <- whep::build_io_model(
+    f$su,
+    f$btd_long,
+    f$cbs,
+    gap_reconciliation = "processing_cap"
+  )
+  io_fabio <- whep::build_io_model(
+    f$su,
+    f$btd_long,
+    f$cbs,
+    gap_reconciliation = "fabio"
+  )
+
+  testthat::expect_equal(io_none$method_gap_reconciliation, "none")
+  testthat::expect_equal(io_proc$method_gap_reconciliation, "processing_cap")
+  testthat::expect_equal(io_fabio$method_gap_reconciliation, "fabio")
+
+  labs <- io_none$labels[[1L]]
+  idx_olives <- which(
+    labs$polity_code == "ESP-1800-2025" & labs$item_cbs_code == 2563L
+  )
+  idx_oil <- which(
+    labs$polity_code == "ESP-1800-2025" & labs$item_cbs_code == 2580L
+  )
+  idx_wheat <- which(
+    labs$polity_code == "ESP-1800-2025" & labs$item_cbs_code == 2511L
+  )
+  idx_flour <- which(
+    labs$polity_code == "ESP-1800-2025" & labs$item_cbs_code == 2513L
+  )
+
+  # Olives -> olive oil Z flow drops from 8219 to 5106 under both modes
+  testthat::expect_equal(io_none$Z[[1L]][idx_olives, idx_oil], 8219)
+  testthat::expect_equal(io_proc$Z[[1L]][idx_olives, idx_oil], 5106)
+  testthat::expect_equal(io_fabio$Z[[1L]][idx_olives, idx_oil], 5106)
+
+  # Wheat (deficit 30, sa 10, other 15, proc 20):
+  # - processing_cap wipes wheat processing (20 -> 0), leaves Y unchanged!
+  # - fabio absorbs sa (10) + other (15) + proc (5 -> 15), reducing wheat Y by 25!
+  testthat::expect_equal(io_none$Z[[1L]][idx_wheat, idx_flour], 20)
+  testthat::expect_equal(io_proc$Z[[1L]][idx_wheat, idx_flour], 0)
+  testthat::expect_equal(io_fabio$Z[[1L]][idx_wheat, idx_flour], 15)
+  testthat::expect_equal(
+    as.matrix(io_proc$Y[[1L]]),
+    as.matrix(io_none$Y[[1L]])
+  )
+  testthat::expect_equal(
+    sum(io_none$Y[[1L]][idx_wheat, ]) - sum(io_fabio$Y[[1L]][idx_wheat, ]),
+    25
+  )
+
+  # Footprint conservation & invariants hold under all three modes
+  ext <- numeric(nrow(labs))
+  ext[idx_olives] <- 2500
+  ext[idx_wheat] <- 100
+  ext[which(
+    labs$polity_code == "FRA-1800-2025" & labs$item_cbs_code == 2511L
+  )] <- 80
+
+  fp_by_mode <- purrr::map(
+    list(none = io_none, processing_cap = io_proc, fabio = io_fabio),
+    function(io) {
+      l_inv <- whep::compute_leontief_inverse(
+        io$Z[[1L]],
+        io$X[[1L]],
+        max_column_sum = 100
+      )
+      fp <- whep::compute_footprint(
+        l_inv = l_inv,
+        x_vec = io$X[[1L]],
+        y_mat = io$Y[[1L]],
+        extensions = ext,
+        labels = io$labels[[1L]],
+        fd_labels = io$fd_labels[[1L]]
+      )
+      cons <- whep::check_footprint_conservation(
+        fp,
+        ext,
+        io$labels[[1L]],
+        io$X[[1L]]
+      )
+      testthat::expect_true(all(cons$status == "ok"))
+      testthat::expect_no_error(
+        whep::assert_footprint_invariants(
+          fp,
+          ext,
+          io$labels[[1L]],
+          io$X[[1L]]
+        )
+      )
+      fp
+    }
+  )
+
+  # Trimming Spain olive processing overrun shifts land footprint from olive
+  # oil (2580) toward direct table olives (2563)
+  oil_fp <- purrr::map_dbl(fp_by_mode, function(fp) {
+    sum(fp$value[fp$origin_item == 2563L & fp$target_item == 2580L])
+  })
+  testthat::expect_lt(oil_fp[["processing_cap"]], oil_fp[["none"]])
+  testthat::expect_equal(oil_fp[["fabio"]], oil_fp[["processing_cap"]])
+})
+
+testthat::test_that("fabio stage-4 proportional cuts propagate into seed and feed Z flows", {
+  # Wheat supply 50 against food 40, seed 20, feed 40 (no stock/other/proc):
+  # deficit = 50 -> 50% proportional cut across food (20), seed (10), feed (20).
+  su <- tibble::tribble(
+    ~year, ~polity_code,    ~proc_group,       ~proc_cbs_code, ~item_cbs_code, ~type,    ~value,
+    2015L, "ESP-1800-2025", "crop_production", 2511L,          2511L,          "supply", 50,
+    2015L, "ESP-1800-2025", "crop_production", 2511L,          2511L,          "use",    20,
+    2015L, "ESP-1800-2025", "husbandry",       961L,           2511L,          "use",    40,
+    2015L, "ESP-1800-2025", "husbandry",       961L,           961L,           "supply", 30
+  )
+  m0 <- matrix(
+    0,
+    nrow = 1L,
+    ncol = 1L,
+    dimnames = list("ESP-1800-2025", "ESP-1800-2025")
+  )
+  btd <- tibble::tibble(
+    year = c(2015L, 2015L),
+    item_cbs_code = c(2511L, 961L),
+    bilateral_trade = list(m0, m0)
+  )
+  cbs <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~production, ~import, ~export, ~stock_withdrawal, ~stock_addition, ~food, ~feed, ~seed, ~processing, ~other_uses,
+    2015L, "ESP-1800-2025", 2511L,          50,          0,       0,       0,                 0,               40,    40,    20,    0,           0,
+    2015L, "ESP-1800-2025", 961L,           30,          0,       0,       0,                 0,               30,    0,     0,     0,           0
+  )
+
+  io_none <- whep::build_io_model(su, btd, cbs, gap_reconciliation = "none")
+  io_proc <- whep::build_io_model(
+    su,
+    btd,
+    cbs,
+    gap_reconciliation = "processing_cap"
+  )
+  io_fabio <- whep::build_io_model(su, btd, cbs, gap_reconciliation = "fabio")
+
+  labs <- io_none$labels[[1L]]
+  idx_w <- which(labs$item_cbs_code == 2511L)
+  idx_c <- which(labs$item_cbs_code == 961L)
+
+  # processing_cap leaves non-processing rows identical to none
+  testthat::expect_equal(as.matrix(io_proc$Z[[1L]]), as.matrix(io_none$Z[[1L]]))
+  testthat::expect_equal(as.matrix(io_proc$Y[[1L]]), as.matrix(io_none$Y[[1L]]))
+
+  # fabio halves seed (20 -> 10), feed (40 -> 20), and food (40 -> 20)
+  testthat::expect_equal(io_fabio$Z[[1L]][idx_w, idx_w], 10)
+  testthat::expect_equal(io_fabio$Z[[1L]][idx_w, idx_c], 20)
+  testthat::expect_equal(sum(io_fabio$Y[[1L]][idx_w, ]), 20)
+  testthat::expect_equal(
+    sum(io_fabio$Z[[1L]][idx_w, ]) + sum(io_fabio$Y[[1L]][idx_w, ]),
+    50
+  )
+})
+
+testthat::test_that("gap_reconciliation forwards through sparse multi-year helper", {
+  f <- io_gap_reconciliation_fixture()
+  su2 <- dplyr::bind_rows(f$su, dplyr::mutate(f$su, year = 2017L))
+  btd2 <- dplyr::bind_rows(f$btd_long, dplyr::mutate(f$btd_long, year = 2017L))
+  cbs2 <- dplyr::bind_rows(f$cbs, dplyr::mutate(f$cbs, year = 2017L))
+
+  out <- whep:::.build_io_sparse_years(
+    supply_use = su2,
+    bilateral_trade = btd2,
+    cbs = cbs2,
+    years = c(2015L, 2017L),
+    endogenize_losses = FALSE,
+    gap_reconciliation = "processing_cap"
+  )
+  testthat::expect_equal(out$year, c(2015L, 2017L))
+  testthat::expect_equal(
+    out$method_gap_reconciliation,
+    c("processing_cap", "processing_cap")
+  )
+})
+
+testthat::test_that("gap_reconciliation validates mode, required columns, and empty inputs", {
+  f <- io_two_country_fixture()
+
+  testthat::expect_error(
+    whep::build_io_model(f$su, f$btd, f$cbs, gap_reconciliation = "invalid")
+  )
+  testthat::expect_error(
+    whep:::.reconcile_io_cbs_gaps(f$cbs, "invalid")
+  )
+  testthat::expect_error(
+    whep::build_io_model(
+      f$su,
+      f$btd,
+      dplyr::select(f$cbs, -"import"),
+      gap_reconciliation = "fabio"
+    ),
+    class = "whep_error_schema_violation"
+  )
+
+  empty_cbs <- f$cbs[0L, ]
+  for (mode in c("none", "fabio", "processing_cap")) {
+    res <- whep:::.reconcile_io_cbs_gaps(empty_cbs, mode)
+    testthat::expect_equal(nrow(res), 0L)
+    testthat::expect_identical(names(res), names(empty_cbs))
+  }
+})
