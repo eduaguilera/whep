@@ -789,3 +789,722 @@ test_that(".apply_glw_crosswalk carries restricted access and emits no selfref",
   expect_identical(whep::whep_data_access(out_empty), "restricted")
   expect_null(attr(out_empty, ".internal.selfref"))
 })
+
+# --- regression tests & deep invariants -------------------------------
+
+test_that("read_glw_density handles empty species and 0-row crosswalk", {
+  skip_if_not_installed("terra")
+  withr::local_envvar(WHEP_GLW3_DIR = "")
+  dir <- withr::local_tempdir()
+  parent_res <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  cw_res <- whep::whep_carry_access(glw_test_crosswalk(), parent_res)
+
+  out_empty_sp <- whep::read_glw_density(
+    species = character(0),
+    glw_dir = dir,
+    crosswalk = cw_res
+  )
+  expect_s3_class(out_empty_sp, "tbl_df")
+  expect_identical(nrow(out_empty_sp), 0L)
+  expect_named(
+    out_empty_sp,
+    c("lon", "lat", "species_group", "density", "glw_variant")
+  )
+  expect_type(out_empty_sp$lon, "double")
+  expect_type(out_empty_sp$lat, "double")
+  expect_type(out_empty_sp$species_group, "character")
+  expect_type(out_empty_sp$density, "double")
+  expect_type(out_empty_sp$glw_variant, "character")
+  expect_identical(whep::whep_data_access(out_empty_sp), "restricted")
+  expect_null(attr(out_empty_sp, ".internal.selfref"))
+
+  cw_zero <- dplyr::slice(cw_res, 0L) |>
+    whep::whep_carry_access(cw_res)
+  out_zero_cw <- whep::read_glw_density(
+    glw_dir = dir,
+    crosswalk = cw_zero
+  )
+  expect_identical(nrow(out_zero_cw), 0L)
+  expect_named(
+    out_zero_cw,
+    c("lon", "lat", "species_group", "density", "glw_variant")
+  )
+  expect_identical(whep::whep_data_access(out_zero_cw), "restricted")
+  expect_null(attr(out_zero_cw, ".internal.selfref"))
+})
+
+test_that(".check_glw_crosswalk catches conflicts on grouped_df and n col", {
+  bad_codes_grp <- glw_test_crosswalk() |>
+    dplyr::mutate(glw_code = c("Ct", "XX", "Sh", "Gt")) |>
+    dplyr::group_by(species_group)
+  expect_error(
+    whep:::.check_glw_crosswalk(bad_codes_grp),
+    "glw_code",
+    class = "rlang_error"
+  )
+
+  dup_note_grp <- dplyr::bind_rows(
+    dplyr::mutate(glw_test_crosswalk(), note = "a"),
+    dplyr::mutate(dplyr::slice(glw_test_crosswalk(), 1L), note = "b")
+  ) |>
+    dplyr::group_by(note)
+  expect_error(
+    whep:::.check_glw_crosswalk(dup_note_grp),
+    "duplicated",
+    class = "rlang_error"
+  )
+
+  dup_n_grp <- dplyr::bind_rows(
+    glw_test_crosswalk(),
+    dplyr::slice(glw_test_crosswalk(), 1L)
+  ) |>
+    dplyr::mutate(n = 0L) |>
+    dplyr::group_by(n)
+  expect_error(
+    whep:::.check_glw_crosswalk(dup_n_grp),
+    "duplicated",
+    class = "rlang_error"
+  )
+
+  valid_grp <- dplyr::group_by(glw_test_crosswalk(), species_group)
+  checked <- whep:::.check_glw_crosswalk(valid_grp)
+  expect_false(dplyr::is_grouped_df(checked))
+})
+
+test_that(".check_glw_crosswalk strips selfref and preserves dt access", {
+  parent_res <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  cw_dt <- data.table::as.data.table(glw_test_crosswalk())
+  cw_dt_before <- data.table::copy(cw_dt)
+  out_plain <- whep:::.check_glw_crosswalk(cw_dt)
+
+  expect_s3_class(out_plain, "tbl_df")
+  expect_false(data.table::is.data.table(out_plain))
+  expect_null(attr(out_plain, ".internal.selfref"))
+  expect_identical(cw_dt, cw_dt_before)
+
+  cw_dt_res <- whep::whep_carry_access(cw_dt, parent_res)
+  out_res <- whep:::.check_glw_crosswalk(cw_dt_res)
+  expect_s3_class(out_res, "tbl_df")
+  expect_identical(whep::whep_data_access(out_res), "restricted")
+  expect_null(attr(out_res, ".internal.selfref"))
+})
+
+test_that(".check_glw_crosswalk rejects non-df, NA, blank, and bad types", {
+  expect_error(
+    whep:::.check_glw_crosswalk(as.list(glw_test_crosswalk())),
+    "data frame",
+    class = "rlang_error"
+  )
+
+  for (col in c("glw_species", "glw_code", "species_group")) {
+    cw_na <- glw_test_crosswalk()
+    cw_na[[col]][[1L]] <- NA_character_
+    expect_error(
+      whep:::.check_glw_crosswalk(cw_na),
+      col,
+      class = "rlang_error"
+    )
+
+    cw_blank <- glw_test_crosswalk()
+    cw_blank[[col]][[1L]] <- ""
+    expect_error(
+      whep:::.check_glw_crosswalk(cw_blank),
+      col,
+      class = "rlang_error"
+    )
+
+    cw_ws <- glw_test_crosswalk()
+    cw_ws[[col]][[1L]] <- "   "
+    expect_error(
+      whep:::.check_glw_crosswalk(cw_ws),
+      col,
+      class = "rlang_error"
+    )
+  }
+
+  cw_num_code <- dplyr::mutate(glw_test_crosswalk(), glw_code = seq_len(4L))
+  expect_error(
+    whep:::.check_glw_crosswalk(cw_num_code),
+    "glw_code",
+    class = "rlang_error"
+  )
+})
+
+test_that(".select_glw_species normalises factors and rejects lists", {
+  cw_fac <- dplyr::mutate(
+    glw_test_crosswalk(),
+    glw_species = factor(glw_species)
+  )
+  sel <- whep:::.select_glw_species(NULL, cw_fac)
+  expect_type(sel, "character")
+  expect_false(is.factor(sel))
+  expect_identical(sel, c("cattle", "goats", "sheep"))
+
+  expect_error(
+    whep:::.select_glw_species(list("cattle"), glw_test_crosswalk()),
+    "species",
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.select_glw_species(list(), glw_test_crosswalk()),
+    "species",
+    class = "rlang_error"
+  )
+})
+
+test_that(".resolve_glw_dir aborts cleanly on non-scalar or bad types", {
+  withr::local_envvar(WHEP_GLW3_DIR = "")
+  dir <- withr::local_tempdir()
+
+  expect_error(
+    whep:::.resolve_glw_dir(c(dir, dir)),
+    "glw_dir",
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.resolve_glw_dir(character(0)),
+    "glw_dir",
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.resolve_glw_dir(123),
+    "glw_dir",
+    class = "rlang_error"
+  )
+})
+
+test_that(".glw_agg_factor rejects zero, overflow, non-finite, and bad res", {
+  expect_error(
+    whep:::.glw_agg_factor(c(0, 0)),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.glw_agg_factor(c(1e-12, 1e-12)),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.glw_agg_factor(c(NA_real_, NA_real_)),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.glw_agg_factor(c(NaN, NaN)),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.glw_agg_factor(c(Inf, Inf)),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.glw_agg_factor(c(-0.5, -0.5)),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.glw_agg_factor(c("0.5", "0.5")),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.glw_agg_factor(c(0.5, 0.5), target = 0),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.glw_agg_factor(c(0.5, 0.5), target = NA_real_),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.glw_agg_factor(c(0.5, 0.5), target = Inf),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.glw_agg_factor(c(0.5, 0.5), target = c(0.5, 0.5)),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.glw_agg_factor(c(0.5 / 1000000.4, 0.5 / 1000000.4)),
+    "tile",
+    class = "rlang_error"
+  )
+})
+
+test_that(".check_glw_alignment rejects bad target, non-raster, projected CRS", {
+  skip_if_not_installed("terra")
+  aligned <- terra::rast(
+    nrows = 12,
+    ncols = 12,
+    xmin = 10,
+    xmax = 11,
+    ymin = 40,
+    ymax = 41,
+    crs = "EPSG:4326"
+  )
+
+  expect_error(
+    whep:::.check_glw_alignment(aligned, target = 0),
+    "target",
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.check_glw_alignment(aligned, target = NA_real_),
+    "target",
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.check_glw_alignment(aligned, target = Inf),
+    "target",
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.check_glw_alignment(aligned, target = c(0.5, 0.5)),
+    "target",
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.check_glw_alignment(list()),
+    "SpatRaster",
+    class = "rlang_error"
+  )
+
+  projected <- terra::rast(
+    nrows = 12,
+    ncols = 12,
+    xmin = 10,
+    xmax = 11,
+    ymin = 40,
+    ymax = 41,
+    crs = "EPSG:3857"
+  )
+  expect_error(
+    whep:::.check_glw_alignment(projected),
+    "longitude/latitude",
+    class = "rlang_error"
+  )
+})
+
+test_that(".glw_file_name and .glw_raster_path validate inputs and skip dirs", {
+  expect_error(
+    whep:::.glw_file_name("Ct", "bad"),
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.glw_file_name(NA_character_, "DA"),
+    "code",
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.glw_file_name("", "DA"),
+    "code",
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.glw_file_name(c("Ct", "Sh"), "DA"),
+    "code",
+    class = "rlang_error"
+  )
+
+  dir <- withr::local_tempdir()
+  dir.create(file.path(dir, "5_Ct_2010_Da.tif"))
+  expect_error(
+    whep:::.glw_raster_path(dir, "Ct", "DA"),
+    "not found",
+    class = "rlang_error"
+  )
+})
+
+test_that("0.5-degree raster (fact = 1) reads cleanly without terra warning", {
+  skip_if_not_installed("terra")
+  withr::local_envvar(WHEP_GLW3_DIR = "")
+  dir <- withr::local_tempdir()
+  r <- terra::rast(
+    nrows = 2,
+    ncols = 2,
+    xmin = 10,
+    xmax = 11,
+    ymin = 40,
+    ymax = 41,
+    crs = "EPSG:4326"
+  )
+  terra::values(r) <- c(10, NA, 0, 40)
+  terra::writeRaster(r, file.path(dir, "5_Ct_2010_Da.tif"), overwrite = TRUE)
+
+  out <- expect_no_warning(
+    whep::read_glw_density(
+      species = "cattle",
+      glw_dir = dir,
+      crosswalk = glw_test_crosswalk()
+    )
+  )
+  dairy <- dplyr::filter(out, species_group == "cattle_dairy")
+  expect_identical(nrow(dairy), 2L)
+  expect_equal(dairy$density, c(10, 40))
+  expect_equal(dairy$lon, c(10.25, 10.75))
+  expect_equal(dairy$lat, c(40.75, 40.25))
+})
+
+test_that("multi-layer and Inf-pixel rasters abort cleanly", {
+  skip_if_not_installed("terra")
+  withr::local_envvar(WHEP_GLW3_DIR = "")
+
+  dir_multi <- withr::local_tempdir()
+  r_multi <- terra::rast(
+    nrows = 12,
+    ncols = 12,
+    nlyrs = 2,
+    xmin = 10,
+    xmax = 11,
+    ymin = 40,
+    ymax = 41,
+    crs = "EPSG:4326"
+  )
+  terra::values(r_multi) <- seq_len(288)
+  terra::writeRaster(
+    r_multi,
+    file.path(dir_multi, "5_Ct_2010_Da.tif"),
+    overwrite = TRUE
+  )
+  expect_error(
+    whep::read_glw_density(
+      species = "cattle",
+      glw_dir = dir_multi,
+      crosswalk = glw_test_crosswalk()
+    ),
+    "layer",
+    class = "rlang_error"
+  )
+
+  dir_inf <- withr::local_tempdir()
+  vals_inf <- as.double(seq_len(144))
+  vals_inf[[1L]] <- Inf
+  glw_write_test_raster(dir_inf, values = vals_inf)
+  expect_error(
+    whep::read_glw_density(
+      species = "cattle",
+      glw_dir = dir_inf,
+      crosswalk = glw_test_crosswalk()
+    ),
+    "non-finite",
+    class = "rlang_error"
+  )
+})
+
+test_that("sub-tolerance floating-point extent drift snaps to exact grid", {
+  skip_if_not_installed("terra")
+  withr::local_envvar(WHEP_GLW3_DIR = "")
+  dir <- withr::local_tempdir()
+  # 7-digit approximation of 1/12 degree (offset 4e-7 <= 1e-6): passes
+  # alignment check and must land on exact 0.5-degree centres for joins.
+  glw_write_test_raster(
+    dir,
+    extent = c(10, 10 + 12 * 0.0833333, 40, 40 + 12 * 0.0833333)
+  )
+
+  out <- whep::read_glw_density(
+    species = "cattle",
+    glw_dir = dir,
+    crosswalk = glw_test_crosswalk()
+  )
+  dairy <- dplyr::filter(out, species_group == "cattle_dairy")
+  expect_identical(sort(unique(dairy$lon)), c(10.25, 10.75))
+  expect_identical(sort(unique(dairy$lat)), c(40.25, 40.75))
+  expect_equal(sum(dairy$density), sum(seq_len(144)))
+
+  # Downstream equijoin in .build_glw_proxy_grid() must match all 4 cells.
+  cells_grid <- tibble::tribble(
+    ~lon,   ~lat, ~polity_code,     ~cell_area_frac,
+    10.25, 40.25, "AAA-1900-2025",  1.0,
+    10.75, 40.25, "AAA-1900-2025",  1.0,
+    10.25, 40.75, "AAA-1900-2025",  1.0,
+    10.75, 40.75, "AAA-1900-2025",  1.0
+  )
+  pasture <- dplyr::mutate(cells_grid, pasture_ha = 100, rangeland_ha = 0) |>
+    dplyr::select(lon, lat, pasture_ha, rangeland_ha)
+  proxy <- whep:::.build_glw_proxy_grid(
+    group = "cattle_dairy",
+    glw_density = out,
+    pasture_yr = pasture,
+    cropland_yr = NULL,
+    country_grid = cells_grid,
+    proxy_type = "pasture"
+  )
+  expect_identical(nrow(proxy), 4L)
+  expect_equal(sum(proxy$weight), sum(seq_len(144)))
+})
+
+test_that(".read_glw_species validates species code lookup directly", {
+  skip_if_not_installed("terra")
+  dir <- withr::local_tempdir()
+  glw_write_test_raster(dir)
+
+  expect_error(
+    whep:::.read_glw_species(NA_character_, glw_test_crosswalk(), dir, "DA"),
+    "sp",
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.read_glw_species("", glw_test_crosswalk(), dir, "DA"),
+    "sp",
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.read_glw_species(
+      c("cattle", "sheep"),
+      glw_test_crosswalk(),
+      dir,
+      "DA"
+    ),
+    "sp",
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.read_glw_species("unicorn", glw_test_crosswalk(), dir, "DA"),
+    "unicorn",
+    class = "rlang_error"
+  )
+  cw_two <- dplyr::mutate(
+    glw_test_crosswalk(),
+    glw_code = c("Ct", "XX", "Sh", "Gt")
+  )
+  expect_error(
+    whep:::.read_glw_species("cattle", cw_two, dir, "DA"),
+    "glw_code",
+    class = "rlang_error"
+  )
+})
+
+test_that("read_glw_density carries restricted access from mocked species", {
+  withr::local_envvar(WHEP_GLW3_DIR = "")
+  dir <- withr::local_tempdir()
+  parent_res <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  testthat::local_mocked_bindings(
+    .require_terra_for_glw = function() invisible(NULL),
+    .read_glw_species = function(sp, crosswalk, dir, variant) {
+      tibble::tibble(
+        lon = 10.25,
+        lat = 40.25,
+        heads = 50,
+        glw_species = sp
+      ) |>
+        whep::whep_carry_access(parent_res)
+    }
+  )
+
+  out <- whep::read_glw_density(
+    species = "cattle",
+    glw_dir = dir,
+    crosswalk = glw_test_crosswalk()
+  )
+  expect_identical(whep::whep_data_access(out), "restricted")
+  expect_null(attr(out, ".internal.selfref"))
+})
+
+test_that(".apply_glw_crosswalk validates crosswalk, counts, and finite vals", {
+  expect_error(
+    whep:::.apply_glw_crosswalk(glw_test_counts(), tibble::tibble(a = 1)),
+    "glw_species",
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.apply_glw_crosswalk(
+      glw_test_counts(),
+      dplyr::bind_rows(
+        glw_test_crosswalk(),
+        dplyr::slice(glw_test_crosswalk(), 1L)
+      )
+    ),
+    "duplicated",
+    class = "rlang_error"
+  )
+  cw_na_grp <- dplyr::mutate(
+    glw_test_crosswalk(),
+    species_group = c(
+      NA_character_,
+      "cattle_non_dairy",
+      "sheep_goats",
+      "sheep_goats"
+    )
+  )
+  expect_error(
+    whep:::.apply_glw_crosswalk(glw_test_counts(), cw_na_grp),
+    "species_group",
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.apply_glw_crosswalk(
+      as.list(glw_test_counts()),
+      glw_test_crosswalk()
+    ),
+    "data frame",
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.apply_glw_crosswalk(
+      glw_test_counts(),
+      as.list(glw_test_crosswalk())
+    ),
+    "data frame",
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.apply_glw_crosswalk(
+      tibble::tibble(
+        lon = 10.25,
+        lat = 40.25,
+        heads = 10,
+        glw_species = 1L
+      ),
+      glw_test_crosswalk()
+    ),
+    "glw_species",
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.apply_glw_crosswalk(
+      tibble::tibble(
+        lon = 10.25,
+        lat = 40.25,
+        heads = Inf,
+        glw_species = "cattle"
+      ),
+      glw_test_crosswalk()
+    ),
+    "non-finite",
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.apply_glw_crosswalk(
+      tibble::tibble(
+        lon = c(10.25, 10.25),
+        lat = c(40.25, 40.25),
+        heads = c(1e308, 1e308),
+        glw_species = c("sheep", "goats")
+      ),
+      glw_test_crosswalk()
+    ),
+    "non-finite",
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.apply_glw_crosswalk(
+      tibble::tibble(
+        lon = 10.25,
+        lat = 40.25,
+        heads = "abc",
+        glw_species = "cattle"
+      ),
+      glw_test_crosswalk()
+    ),
+    "heads",
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.apply_glw_crosswalk(
+      tibble::tibble(
+        lon = NA_real_,
+        lat = 40.25,
+        heads = 100,
+        glw_species = "cattle"
+      ),
+      glw_test_crosswalk()
+    ),
+    "lon",
+    class = "rlang_error"
+  )
+  expect_error(
+    whep:::.apply_glw_crosswalk(
+      tibble::tibble(
+        lon = 10.25,
+        lat = Inf,
+        heads = 100,
+        glw_species = "cattle"
+      ),
+      glw_test_crosswalk()
+    ),
+    "lat",
+    class = "rlang_error"
+  )
+})
+
+test_that(".apply_glw_crosswalk returns double coords and preserves mass", {
+  int_counts <- tibble::tibble(
+    lon = c(10L, 10L),
+    lat = c(40L, 40L),
+    heads = c(2000000000L, 2000000000L),
+    glw_species = c("sheep", "goats")
+  )
+  out_int <- whep:::.apply_glw_crosswalk(int_counts, glw_test_crosswalk())
+  expect_type(out_int$lon, "double")
+  expect_type(out_int$lat, "double")
+  expect_type(out_int$density, "double")
+  expect_equal(out_int$density, 4e9)
+  expect_null(attr(out_int, ".internal.selfref"))
+
+  # Mass conservation invariant across all 8 species on packaged crosswalk:
+  # for every species_group g, sum(density[g]) == sum(heads[sp -> g]).
+  cw_pkg <- whep:::.read_glw_crosswalk()
+  counts_all <- tibble::tribble(
+    ~lon,    ~lat,   ~heads, ~glw_species,
+    -3.75,   40.25,   120.5, "cattle",
+    -3.25,   40.25,    79.5, "cattle",
+    -3.75,   40.25,    45.0, "sheep",
+    -3.75,   40.25,    55.0, "goats",
+    -3.25,   40.75,   300.0, "chickens",
+    -3.25,   40.75,    25.0, "ducks",
+    -3.75,   40.75,    80.0, "pigs",
+    -3.75,   40.75,    15.0, "buffaloes",
+    -3.25,   40.25,    12.0, "horses"
+  )
+  res <- whep:::.apply_glw_crosswalk(counts_all, cw_pkg)
+  expected_by_grp <- counts_all |>
+    dplyr::inner_join(
+      dplyr::select(cw_pkg, glw_species, species_group),
+      by = "glw_species",
+      relationship = "many-to-many"
+    ) |>
+    dplyr::summarise(expected = sum(heads), .by = species_group)
+  actual_by_grp <- res |>
+    dplyr::summarise(actual = sum(density), .by = species_group)
+  cmp <- dplyr::full_join(expected_by_grp, actual_by_grp, by = "species_group")
+  expect_equal(cmp$actual, cmp$expected, tolerance = 1e-12)
+  # Unique (lon, lat, species_group) key invariant and strict positivity.
+  expect_identical(
+    nrow(res),
+    nrow(dplyr::distinct(res, lon, lat, species_group))
+  )
+  expect_true(all(is.finite(res$density) & res$density > 0))
+
+  # NA/NaN heads are skipped cleanly without coercion warnings.
+  na_counts <- tibble::tibble(
+    lon = c(10.25, 10.75),
+    lat = c(40.25, 40.25),
+    heads = c(NA, NA),
+    glw_species = c("cattle", "sheep")
+  )
+  out_na <- expect_no_warning(
+    whep:::.apply_glw_crosswalk(na_counts, glw_test_crosswalk())
+  )
+  expect_identical(nrow(out_na), 0L)
+
+  nan_counts <- tibble::tibble(
+    lon = c(10.25, 10.25),
+    lat = c(40.25, 40.25),
+    heads = c(NaN, 12),
+    glw_species = c("sheep", "goats")
+  )
+  out_nan <- whep:::.apply_glw_crosswalk(nan_counts, glw_test_crosswalk())
+  expect_equal(out_nan$density, 12)
+
+  # data.table inputs are never mutated in place and leak no selfref.
+  cnt_dt <- data.table::as.data.table(counts_all)
+  cw_dt <- data.table::as.data.table(cw_pkg)
+  cnt_snap <- data.table::copy(cnt_dt)
+  cw_snap <- data.table::copy(cw_dt)
+  res_dt <- whep:::.apply_glw_crosswalk(cnt_dt, cw_dt)
+  expect_identical(cnt_dt, cnt_snap)
+  expect_identical(cw_dt, cw_snap)
+  expect_identical(res_dt, res)
+  expect_null(attr(res_dt, ".internal.selfref"))
+})
