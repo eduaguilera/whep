@@ -72,6 +72,7 @@ reference:
   - reconcile_balance_block
   - reconcile_balance_multi
   - reconcile_cbs_balances
+  - diagnose_balance_truncation
   - reconcile_processing_chain
   - diagnose_processing_reconcile
   - reconcile_trade_matrix

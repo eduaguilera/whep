@@ -31,17 +31,33 @@ for the statistical discrepancy under \code{closure = "discrepancy"}
 \item \code{sd_floor}: Non-negative numeric minimum prior standard deviation
 for elements without an explicit \verb{<element>_sd} column
 (default \code{1e-3}).
-\item \code{mc_draws}: Non-negative integer Monte Carlo draws per row
-(default \code{0L}). When positive, appends \verb{<element>_sd_mc} columns.
+\item \code{mc_draws}: Non-negative integer Monte Carlo draws per row under
+\code{mc_policy = "manual"} (default \code{0L}). When positive, appends
+\verb{<element>_sd_mc} columns.
+\item \code{mc_policy}: Truncation uncertainty policy: \code{"manual"} (default,
+reproducing existing behavior byte-for-byte) or \code{"auto_bound_active"}
+(opt-in; automatically triggers deterministic seeded Monte Carlo draws
+of size \code{auto_mc_draws} only on rows where \code{balance_bound_active} is
+\code{TRUE}, keeping fast closed-form GLS on unconstrained rows without
+altering reconciled element values).
+\item \code{auto_mc_draws}: Integer \verb{>= 2L} number of Monte Carlo draws run on
+bound-active rows when \code{mc_policy = "auto_bound_active"}
+(default \code{200L}).
 \item \code{seed}: Optional scalar RNG seed scoped across the call with
-\code{\link[withr:with_seed]{withr::with_preserve_seed()}} (default \code{NULL}).
+\code{\link[withr:with_seed]{withr::with_preserve_seed()}} (default \code{NULL}; under
+\code{mc_policy = "auto_bound_active"}, defaults to \code{2026L} when neither
+\code{seed} nor \code{mc_seed} is provided).
+\item \code{mc_seed}: Optional alias for \code{seed} (default \code{NULL}).
 }}
 }
 \value{
 A tibble matching \code{cbs} with reconciled element columns plus
 \code{balance_discrepancy}, \code{balance_residual}, \code{balance_bound_active},
-\code{balance_feasible}, and \code{method_balance} (and \verb{<element>_sd_mc}
-columns when \code{options$mc_draws > 0L}).
+\code{balance_feasible}, and \code{method_balance} (plus \verb{<element>_sd_mc} columns
+when \code{options$mc_draws > 0L}; or \code{balance_mc_triggered},
+\code{uncertainty_method}, \verb{<element>_sd_post}, \verb{<element>_sd_mc},
+\verb{<element>_q05}, and \verb{<element>_q95} when
+\code{options$mc_policy = "auto_bound_active"}).
 }
 \description{
 Reconciles supply-use identities row by row on a wide WHEP commodity
