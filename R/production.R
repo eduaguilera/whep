@@ -67,12 +67,17 @@
 #' @examples
 #' get_primary_production(example = TRUE)
 get_primary_production <- function(years = NULL, example = FALSE) {
+  .check_prod_bool(example, arg = "example")
+  years <- .check_prod_years(years)
   if (example) {
     return(.ex_get_primary_prod())
   }
   build_years <- .build_years(years)
   out <- .cached_primary_prod(build_years) |>
-    .filter_years(build_years)
+    .prod_filter_years(years)
+  if (data.table::is.data.table(out)) {
+    out <- .prod_as_tibble(out)
+  }
   if (!is.null(attr(out, ".cb_extracts"))) {
     attr(out, ".cb_extracts") <- NULL
   }
@@ -486,6 +491,8 @@ get_primary_residues <- function(
   other_residue = c("ensemble", "ratio"),
   sugar_cane_data = NULL
 ) {
+  .check_prod_bool(example, arg = "example")
+  years <- .check_prod_years(years)
   source <- rlang::arg_match(source)
   cereal_residue <- rlang::arg_match(cereal_residue)
   sugar_cane_residue <- rlang::arg_match(sugar_cane_residue)
@@ -584,7 +591,7 @@ get_primary_residues <- function(
   pin <- "crop_residues" |>
     whep_read_file() |>
     dplyr::rename_with(tolower) |>
-    dplyr::filter(product_residue %in% c("Residue", "Product")) |>
+    dplyr::filter(.data$product_residue %in% c("Residue", "Product")) |>
     .resolve_pin_polity()
   is_prod <- pin[["product_residue"]] == "Product"
   products <- whep_carry_access(pin[is_prod, , drop = FALSE], pin)
@@ -618,7 +625,7 @@ get_primary_residues <- function(
   # Precompute dry-matter terms and group via C radix integer id so C++ hybrid
   # `sum()` replaces per-group R dry-matter sums at ~10x speed while
   # preserving bit-exact extended-precision sums (whep#167): NA `prod_ygpit_mg`
-  # siblings are ignored, while any positive fresh mass with NA
+  # siblings are ignored, while any non-zero fresh mass with NA
   # `residue_kgdm_kgfm` turns `value_dm` to NA.
   grp_cols <- c(
     "year",
@@ -628,8 +635,15 @@ get_primary_residues <- function(
     "method_residue"
   )
   fresh_v <- as.double(res_in[["prod_ygpit_mg"]])
+  if (any(is.infinite(fresh_v))) {
+    cli::cli_abort(
+      "Crop-residue mass {.field prod_ygpit_mg} must not contain non-finite
+       ({.val Inf} / {.val -Inf}) values.",
+      class = "whep_residue_pin_nonfinite"
+    )
+  }
   dm_c <- as.double(res_in[["residue_kgdm_kgfm"]])
-  has_mass <- !is.na(fresh_v) & fresh_v > 0
+  has_mass <- !is.na(fresh_v) & fresh_v != 0
   dm_na <- is.na(dm_c)
   if (nrow(res_in) == 0L) {
     agg <- tibble::tibble(
@@ -678,10 +692,101 @@ get_primary_residues <- function(
       method_residue = res_in[["method_residue"]][fi_k]
     )
   }
-  out <- whep_carry_access(agg, res_in, pin) |>
+  out <- whep_carry_access(agg, res_in, pin, sugar_cane_data) |>
     .attach_polity_code_metadata(role = "reporting") |>
     .pin_attach_legacy_code()
-  .filter_years(out, years)
+  .prod_filter_years(out, years)
+}
+
+.check_prod_bool <- function(x, arg = "example") {
+  if (!rlang::is_bool(x)) {
+    cli::cli_abort(
+      "{.arg {arg}} must be {.val TRUE} or {.val FALSE}.",
+      class = "whep_production_invalid_arg"
+    )
+  }
+  invisible(x)
+}
+
+.check_prod_years <- function(years) {
+  if (is.null(years)) {
+    return(NULL)
+  }
+  if (
+    !is.numeric(years) ||
+      length(years) == 0L ||
+      any(!is.finite(years)) ||
+      any(years != floor(years)) ||
+      any(abs(years) > .Machine$integer.max)
+  ) {
+    cli::cli_abort(
+      "{.arg years} must be {.val NULL} or a non-empty vector of finite
+       whole-number years.",
+      class = "whep_production_invalid_years"
+    )
+  }
+  as.integer(years)
+}
+
+.prod_filter_years <- function(df, years) {
+  if (is.null(years)) {
+    return(df)
+  }
+  yr_col <- if ("year" %in% names(df)) {
+    "year"
+  } else if ("Year" %in% names(df)) {
+    "Year"
+  } else {
+    cli::cli_abort(
+      "Could not find a {.field year} column to filter.",
+      class = "whep_missing_column"
+    )
+  }
+  yr <- df[[yr_col]]
+  years_u <- unique(years)
+  y_min <- min(years_u)
+  y_max <- max(years_u)
+  span <- as.double(y_max) - as.double(y_min) + 1
+  keep <- if (span == length(years_u)) {
+    !is.na(yr) & yr >= y_min & yr <= y_max
+  } else {
+    !is.na(yr) & (yr %in% years_u)
+  }
+  if (all(keep)) {
+    return(df)
+  }
+  out <- if (data.table::is.data.table(df)) {
+    df[keep]
+  } else {
+    df[keep, , drop = FALSE]
+  }
+  whep_carry_access(out, df)
+}
+
+.prod_as_tibble <- function(x, ...) {
+  if (data.table::is.data.table(x)) {
+    tb <- tibble::new_tibble(
+      .subset(x, seq_along(x)),
+      nrow = nrow(x)
+    )
+    return(whep_carry_access(tb, x, ...))
+  }
+  whep_carry_access(x, ...)
+}
+
+.prod_safe_int_year <- function(x) {
+  if (is.integer(x)) {
+    return(x)
+  }
+  if (is.numeric(x)) {
+    out <- rep.int(NA_integer_, length(x))
+    ok <- is.finite(x) & abs(x) <= .Machine$integer.max
+    if (any(ok)) {
+      out[ok] <- as.integer(x[ok])
+    }
+    return(out)
+  }
+  suppressWarnings(as.integer(x))
 }
 
 # Boundary-1 ingest for the frozen 2025 `crop_residues` pin: resolves legacy
@@ -700,7 +805,10 @@ get_primary_residues <- function(
       area = dt[["area"]],
       year = dt[["year"]]
     ))
-    pairs_tb <- tibble::as_tibble(pairs) |>
+    pairs_tb <- tibble::new_tibble(
+      .subset(pairs, seq_along(pairs)),
+      nrow = nrow(pairs)
+    ) |>
       add_area_code(name_column = "area") |>
       .ensure_polity_key(year_col = "year")
     pairs_dt <- data.table::setDT(as.list(pairs_tb)[c(
@@ -710,31 +818,53 @@ get_primary_residues <- function(
     )])
     q_dt <- data.table::data.table(area = dt[["area"]], year = dt[["year"]])
     hit <- pairs_dt[q_dt, on = c("area", "year"), which = TRUE, mult = "first"]
-    out <- if (data.table::is.data.table(dt)) data.table::copy(dt) else dt
-    pol_v <- pairs_dt[["polity_code"]][hit]
-    if (data.table::is.data.table(out)) {
-      data.table::set(out, j = "polity_code", value = pol_v)
-    } else {
-      out[["polity_code"]] <- pol_v
-    }
+    out <- .prod_as_tibble(dt)
+    out[["polity_code"]] <- pairs_dt[["polity_code"]][hit]
     return(.residue_polity_from_label(whep_carry_access(out, dt)))
   }
-  dt |>
+  work <- .prod_as_tibble(dt)
+  if ("area_code" %in% names(work)) {
+    if ("area" %in% names(work) && anyNA(work[["area_code"]])) {
+      miss_i <- which(is.na(work[["area_code"]]) & !is.na(work[["area"]]))
+      if (length(miss_i) > 0L) {
+        u_area <- unique(as.character(work[["area"]][miss_i]))
+        lut <- add_area_code(
+          tibble::tibble(area = u_area),
+          name_column = "area"
+        )
+        pos <- data.table::chmatch(
+          as.character(work[["area"]][miss_i]),
+          as.character(lut[["area"]])
+        )
+        ac <- work[["area_code"]]
+        ac[miss_i] <- lut[["area_code"]][pos]
+        work[["area_code"]] <- ac
+      }
+    }
+    out <- work |>
+      .ensure_polity_key(year_col = "year") |>
+      dplyr::select(-"area_code") |>
+      .residue_polity_from_label()
+    return(.prod_as_tibble(out, dt))
+  }
+  out <- work |>
     add_area_code(name_column = "area") |>
     .ensure_polity_key(year_col = "year") |>
     dplyr::select(-"area_code") |>
     .residue_polity_from_label()
+  .prod_as_tibble(out, dt)
 }
 
 # Dictionary-encoded `add_item_cbs_code()` for large pin tables (~100 unique
 # crop names across 450k rows), preserving identical canonical mapping.
 .pin_add_cbs_code_fast <- function(dt, name_column, code_column) {
   if (nrow(dt) == 0L || !(name_column %in% names(dt))) {
-    return(add_item_cbs_code(
-      dt,
+    out <- add_item_cbs_code(
+      .prod_as_tibble(dt),
       name_column = name_column,
       code_column = code_column
-    ))
+    )
+    return(.prod_as_tibble(out, dt))
   }
   vals <- dt[[name_column]]
   u_vals <- unique(vals)
@@ -745,34 +875,43 @@ get_primary_residues <- function(
     name_column = name_column,
     code_column = code_column
   )
-  idx <- if (is.character(vals) && is.character(u_vals)) {
-    data.table::chmatch(vals, u_vals)
-  } else {
-    match(vals, u_vals)
+  lut_keys <- lut[[name_column]]
+  if (nrow(lut) != length(u_vals) || anyDuplicated(lut_keys) > 0L) {
+    out <- add_item_cbs_code(
+      .prod_as_tibble(dt),
+      name_column = name_column,
+      code_column = code_column
+    )
+    return(.prod_as_tibble(out, dt))
+  }
+  vals_chr <- as.character(vals)
+  keys_chr <- as.character(lut_keys)
+  idx <- rep.int(NA_integer_, length(vals_chr))
+  ok_v <- !is.na(vals_chr)
+  ok_k <- !is.na(keys_chr)
+  if (any(ok_v) && any(ok_k)) {
+    pos <- data.table::chmatch(vals_chr[ok_v], keys_chr[ok_k])
+    idx[ok_v] <- which(ok_k)[pos]
   }
   codes <- lut[[code_column]][idx]
-  if (data.table::is.data.table(dt)) {
-    out <- data.table::copy(dt)
-    data.table::set(out, j = code_column, value = codes)
-    return(whep_carry_access(out, dt))
-  }
-  out <- dt
+  out <- .prod_as_tibble(dt)
   out[[code_column]] <- codes
   whep_carry_access(out, dt)
 }
 
 # Boundary-2 legacy code attachment for `source = "pin"` callers on main.
 .pin_attach_legacy_code <- function(df) {
+  if (!rlang::has_name(df, "polity_code")) {
+    cli::cli_abort(
+      "Column {.field polity_code} not found in {.arg df}.",
+      class = "whep_missing_column"
+    )
+  }
   leg_map <- .prod_polity_legacy_map()
   vals <- unname(as.integer(leg_map[as.character(df[["polity_code"]])]))
-  if (data.table::is.data.table(df)) {
-    out <- data.table::copy(df)
-    data.table::set(out, j = "area_code", value = vals)
-    return(out)
-  }
-  out <- df
+  out <- .prod_as_tibble(df)
   out[["area_code"]] <- vals
-  out
+  whep_carry_access(out, df)
 }
 
 # Resolve a residue area label the canonical name lookup could not match,
@@ -794,14 +933,14 @@ get_primary_residues <- function(
   if (!all(c("area", "polity_code", "year") %in% names(dt))) {
     return(dt)
   }
-  unresolved <- is.na(dt$polity_code) & !is.na(dt$area)
+  unresolved <- is.na(dt[["polity_code"]]) & !is.na(dt[["area"]])
   if (!any(unresolved)) {
     return(dt)
   }
   u_idx <- which(unresolved)
   unres_dt <- data.table::data.table(
     area = as.character(dt[["area"]][u_idx]),
-    year = as.integer(dt[["year"]][u_idx])
+    year = .prod_safe_int_year(dt[["year"]][u_idx])
   )
   keys <- unique(unres_dt)
   pol_resolved <- resolve_polity_label(
@@ -810,14 +949,11 @@ get_primary_residues <- function(
     year = keys[["year"]]
   )
   idx <- keys[unres_dt, on = c("area", "year"), which = TRUE]
-  out <- if (data.table::is.data.table(dt)) data.table::copy(dt) else dt
-  pol_vec <- out[["polity_code"]]
+  out <- .prod_as_tibble(dt)
+  pol_vec <- as.character(out[["polity_code"]])
   pol_vec[u_idx] <- pol_resolved[idx]
-  if (data.table::is.data.table(out)) {
-    data.table::set(out, j = "polity_code", value = pol_vec)
-  } else {
-    out[["polity_code"]] <- pol_vec
-  }
+  out[["polity_code"]] <- pol_vec
+  out <- whep_carry_access(out, dt)
   .check_pin_alias_collision(out, unresolved)
   .inform_residue_area_route(
     dt[["area"]][u_idx],
@@ -847,29 +983,33 @@ get_primary_residues <- function(
     return(invisible(NULL))
   }
   g_i <- which(gained)
+  yr_int <- .prod_safe_int_year(out[["year"]])
   new_keys_dt <- unique(data.table::data.table(
     polity_code = as.character(out[["polity_code"]][g_i]),
-    year = as.integer(out[["year"]][g_i])
+    year = yr_int[g_i]
   ))
   r_i <- which(!is.na(out[["polity_code"]]) & !is.na(out[["area"]]))
   res_dt <- unique(data.table::data.table(
     area = as.character(out[["area"]][r_i]),
-    year = as.integer(out[["year"]][r_i]),
+    year = yr_int[r_i],
     polity_code = as.character(out[["polity_code"]][r_i])
   ))
-  res_dt[, n := .N, by = c("polity_code", "year")]
-  dups_dt <- res_dt[res_dt[["n"]] > 1L]
-  if (nrow(dups_dt) == 0L) {
+  dup_mask <- duplicated(res_dt, by = c("polity_code", "year")) |
+    duplicated(res_dt, by = c("polity_code", "year"), fromLast = TRUE)
+  if (!any(dup_mask)) {
     return(invisible(NULL))
   }
+  dups_dt <- res_dt[dup_mask]
   hit <- new_keys_dt[dups_dt, on = c("polity_code", "year"), which = TRUE]
   dups_dt <- dups_dt[!is.na(hit)]
   if (nrow(dups_dt) == 0L) {
     return(invisible(NULL))
   }
-  data.table::setDF(dups_dt)
-  attr(dups_dt, ".internal.selfref") <- NULL
-  dups <- tibble::as_tibble(dups_dt)
+  dups <- tibble::new_tibble(
+    .subset(dups_dt, seq_along(dups_dt)),
+    nrow = nrow(dups_dt)
+  ) |>
+    dplyr::add_count(.data$polity_code, .data$year)
   desc <- sort(unique(paste0(dups$polity_code, " (", dups$year, ")")))
   labels <- sort(unique(dups$area))
   cli::cli_abort(
@@ -912,7 +1052,7 @@ get_primary_residues <- function(
   if (!all(c("area", "polity_code", "year") %in% names(dt))) {
     return(dt)
   }
-  missing <- is.na(dt$polity_code)
+  missing <- is.na(dt[["polity_code"]])
   if (!any(missing)) {
     return(dt)
   }
@@ -920,16 +1060,20 @@ get_primary_residues <- function(
   # interpolates a count and a vector of labels, so cli cannot decide which and
   # aborts with "length(object) == 1 is not TRUE". Plain wording cannot fail.
   n_missing <- sum(missing)
-  labels <- sort(unique(as.character(dt$area[missing])))
+  labels <- sort(unique(as.character(dt[["area"]][missing])), na.last = TRUE)
   n_labels <- length(labels)
-  first_year <- min(dt$year[missing], na.rm = TRUE)
-  last_year <- max(dt$year[missing], na.rm = TRUE)
+  yrs <- dt[["year"]][missing]
+  yrs <- yrs[is.finite(yrs)]
+  span_txt <- if (length(yrs) > 0L) {
+    paste0("over ", min(yrs), "-", max(yrs))
+  } else {
+    "with no finite year"
+  }
   cli::cli_warn(c(
     "!" = "{n_missing} crop-residue rows resolved to no area, so their polity
        columns stay NA and any join on {.field reporting_polity_code} drops
        them.",
-    "i" = "{n_labels} unresolved labels over {first_year}-{last_year}:
-       {.val {labels}}"
+    "i" = "{n_labels} unresolved labels {span_txt}: {.val {labels}}"
   ))
   dt
 }
@@ -965,32 +1109,42 @@ get_primary_residues <- function(
 # is 0, means the pin was not written by the rule this inverts. Passing it on
 # would book recovered residue as gross, so it aborts.
 .residue_gross_from_recovered <- function(dt) {
-  if (!rlang::has_name(dt, "item_prod")) {
+  req_cols <- c("item_prod", "polity_code", "prod_ygpit_mg")
+  miss_cols <- setdiff(req_cols, names(dt))
+  if (length(miss_cols) > 0L) {
     cli::cli_abort(
-      "The crop-residue table has no {.field item_prod} column, so the
-       recovery rate its residue already carries cannot be undone.",
+      "The crop-residue table is missing required column(s) {.field {miss_cols}},
+       so the recovery rate its residue already carries cannot be undone.",
       class = "whep_residue_pin_recovery"
+    )
+  }
+  raw_vals <- dt[["prod_ygpit_mg"]]
+  if (!is.numeric(raw_vals)) {
+    cli::cli_abort(
+      "Column {.field prod_ygpit_mg} must be numeric.",
+      class = "whep_residue_pin_recovery"
+    )
+  }
+  if (any(is.infinite(raw_vals))) {
+    cli::cli_abort(
+      "Crop-residue mass {.field prod_ygpit_mg} must not contain non-finite
+       ({.val Inf} / {.val -Inf}) values.",
+      class = "whep_residue_pin_nonfinite"
     )
   }
   rate <- .residue_pin_recovery_polity(dt)
   .check_pin_recovery_vecs(
     polity_code = dt[["polity_code"]],
     item_prod = dt[["item_prod"]],
-    prod_ygpit_mg = dt[["prod_ygpit_mg"]],
+    prod_ygpit_mg = raw_vals,
     pin_recovery_rate = rate
   )
-  vals <- dt[["prod_ygpit_mg"]]
+  vals <- as.double(raw_vals)
   scale_i <- which(!is.na(dt[["polity_code"]]) & !is.na(rate) & rate > 0)
   if (length(scale_i) > 0L) {
-    vals <- as.double(vals)
     vals[scale_i] <- vals[scale_i] / rate[scale_i]
   }
-  if (data.table::is.data.table(dt)) {
-    out <- data.table::copy(dt)
-    data.table::set(out, j = "prod_ygpit_mg", value = vals)
-    return(whep_carry_access(out, dt))
-  }
-  out <- dt
+  out <- .prod_as_tibble(dt)
   out[["prod_ygpit_mg"]] <- vals
   whep_carry_access(out, dt)
 }
@@ -1003,32 +1157,47 @@ get_primary_residues <- function(
     return(numeric(0L))
   }
   ip_chr <- as.character(dt[["item_prod"]])
-  u_ip <- unique(ip_chr)
-  u_codes <- tibble::tibble(item_prod = u_ip) |>
-    add_item_prod_code(name_column = "item_prod") |>
-    dplyr::pull("item_prod_code") |>
-    as.character()
-  ipf <- whep::items_prod_full
-  u_cat <- as.character(
-    ipf[["Cat_Krausmann"]][data.table::chmatch(
-      u_codes,
-      as.character(ipf[["item_prod_code"]])
-    )]
-  )
-  cat_k <- u_cat[data.table::chmatch(ip_chr, u_ip)]
+  u_ip <- unique(ip_chr[!is.na(ip_chr)])
+  cat_k <- rep.int(NA_character_, n)
+  if (length(u_ip) > 0L) {
+    u_codes <- tibble::tibble(item_prod = u_ip) |>
+      add_item_prod_code(name_column = "item_prod") |>
+      dplyr::pull("item_prod_code") |>
+      as.character()
+    ipf <- whep::items_prod_full
+    ipf_codes <- as.character(ipf[["item_prod_code"]])
+    ok_ipf <- !is.na(ipf_codes)
+    u_cat <- rep.int(NA_character_, length(u_codes))
+    ok_uc <- !is.na(u_codes)
+    if (any(ok_uc) && any(ok_ipf)) {
+      pos <- data.table::chmatch(u_codes[ok_uc], ipf_codes[ok_ipf])
+      u_cat[ok_uc] <- as.character(ipf[["Cat_Krausmann"]][which(ok_ipf)[pos]])
+    }
+    ok_ip <- !is.na(ip_chr)
+    cat_k[ok_ip] <- u_cat[data.table::chmatch(ip_chr[ok_ip], u_ip)]
+  }
 
   pr <- whep::polity_regions
+  pr_codes <- as.character(pr[["polity_code"]])
+  ok_pr <- !is.na(pr_codes)
   pol_chr <- as.character(dt[["polity_code"]])
-  reg_h <- as.character(
-    pr[["region_hanpp"]][data.table::chmatch(
-      pol_chr,
-      as.character(pr[["polity_code"]])
-    )]
-  )
+  reg_h <- rep.int(NA_character_, n)
+  ok_pol <- !is.na(pol_chr)
+  if (any(ok_pol) && any(ok_pr)) {
+    pos <- data.table::chmatch(pol_chr[ok_pol], pr_codes[ok_pr])
+    reg_h[ok_pol] <- as.character(pr[["region_hanpp"]][which(ok_pr)[pos]])
+  }
 
   rr <- .residue_recovery_rates("legacy")
   rr_cat <- as.character(rr[["cat_krausmann"]])
   rr_reg <- as.character(rr[["region_krausmann"]])
+  ok_rr <- !is.na(rr_cat) & !is.na(rr_reg)
+  rr_cat <- rr_cat[ok_rr]
+  rr_reg <- rr_reg[ok_rr]
+  rr_val <- as.numeric(rr[["recovery_rates"]][ok_rr])
+  if (length(rr_cat) == 0L) {
+    return(rep.int(NA_real_, n))
+  }
   u_rcat <- unique(rr_cat)
   u_rreg <- unique(rr_reg)
   n_rc <- length(u_rcat)
@@ -1037,10 +1206,18 @@ get_primary_residues <- function(
     n_rc * (data.table::chmatch(rr_reg, u_rreg) - 1L)
   # Preserve `match()` first-match semantics if rr ever carries duplicates.
   keep_rr <- !duplicated(rr_pos)
-  lut[rr_pos[keep_rr]] <- as.numeric(rr[["recovery_rates"]][keep_rr])
+  lut[rr_pos[keep_rr]] <- rr_val[keep_rr]
 
-  ci <- data.table::chmatch(cat_k, u_rcat)
-  ri <- data.table::chmatch(reg_h, u_rreg)
+  ci <- rep.int(NA_integer_, n)
+  ri <- rep.int(NA_integer_, n)
+  ok_c <- !is.na(cat_k)
+  ok_r <- !is.na(reg_h)
+  if (any(ok_c)) {
+    ci[ok_c] <- data.table::chmatch(cat_k[ok_c], u_rcat)
+  }
+  if (any(ok_r)) {
+    ri[ok_r] <- data.table::chmatch(reg_h[ok_r], u_rreg)
+  }
   ok <- !is.na(ci) & !is.na(ri)
   out <- rep(NA_real_, n)
   if (any(ok)) {
@@ -1058,17 +1235,20 @@ get_primary_residues <- function(
   pin_recovery_rate
 ) {
   has_polity <- !is.na(polity_code)
-  no_rate <- has_polity & is.na(pin_recovery_rate)
+  no_rate <- has_polity &
+    (is.na(pin_recovery_rate) |
+      !is.finite(pin_recovery_rate) |
+      pin_recovery_rate < 0)
   zero_rate_mass <- has_polity &
     !no_rate &
     pin_recovery_rate == 0 &
     !is.na(prod_ygpit_mg) &
-    prod_ygpit_mg > 0
+    prod_ygpit_mg != 0
   if (!any(no_rate) && !any(zero_rate_mass)) {
     return(invisible(NULL))
   }
   bad <- no_rate | zero_rate_mass
-  crops <- sort(unique(as.character(item_prod[bad])))
+  crops <- sort(unique(as.character(item_prod[bad])), na.last = TRUE)
   n_bad <- sum(bad)
   cli::cli_abort(
     c(
@@ -1099,13 +1279,30 @@ get_primary_residues <- function(
        residue cannot be converted to dry matter."
     )
   }
+  req_bc <- c("Name_biomass", "Residue_kgDM_kgFM")
+  if (!is.data.frame(biomass_coefs) || !all(req_bc %in% names(biomass_coefs))) {
+    miss_bc <- if (is.data.frame(biomass_coefs)) {
+      setdiff(req_bc, names(biomass_coefs))
+    } else {
+      req_bc
+    }
+    cli::cli_abort(
+      "{.arg biomass_coefs} must be a data frame with column(s)
+       {.field {miss_bc}}.",
+      class = "whep_missing_column"
+    )
+  }
   nb_vec <- as.character(dt[["name_biomass"]])
-  u_nb <- unique(nb_vec)
+  u_nb <- unique(nb_vec[!is.na(nb_vec)])
   bc_nb <- as.character(biomass_coefs[["Name_biomass"]])
-  hit_bc <- which(bc_nb %in% u_nb)
+  hit_bc <- if (length(u_nb) > 0L) {
+    which(!is.na(bc_nb) & bc_nb %in% u_nb)
+  } else {
+    integer(0L)
+  }
   coefs_dt <- unique(data.table::data.table(
     name_biomass = bc_nb[hit_bc],
-    residue_kgdm_kgfm = biomass_coefs[["Residue_kgDM_kgFM"]][hit_bc]
+    residue_kgdm_kgfm = as.double(biomass_coefs[["Residue_kgDM_kgFM"]][hit_bc])
   ))
   if (anyDuplicated(coefs_dt[["name_biomass"]]) > 0L) {
     dup_nb <- unique(coefs_dt[["name_biomass"]][duplicated(coefs_dt[[
@@ -1123,25 +1320,14 @@ get_primary_residues <- function(
       )
     )
   }
-  idx <- data.table::chmatch(nb_vec, coefs_dt[["name_biomass"]])
-  dm_vals <- coefs_dt[["residue_kgdm_kgfm"]][idx]
-  if ("residue_kgdm_kgfm" %in% names(dt)) {
-    coefs_tb <- tibble::as_tibble(coefs_dt)
-    out <- dplyr::left_join(
-      dt,
-      coefs_tb,
-      by = "name_biomass",
-      relationship = "many-to-one"
-    )
-    return(.warn_residue_no_dm(out))
+  dm_vals <- rep.int(NA_real_, length(nb_vec))
+  ok_nb <- !is.na(nb_vec)
+  if (any(ok_nb) && nrow(coefs_dt) > 0L) {
+    idx <- data.table::chmatch(nb_vec[ok_nb], coefs_dt[["name_biomass"]])
+    dm_vals[ok_nb] <- coefs_dt[["residue_kgdm_kgfm"]][idx]
   }
-  if (data.table::is.data.table(dt)) {
-    out <- data.table::copy(dt)
-    data.table::set(out, j = "residue_kgdm_kgfm", value = dm_vals)
-  } else {
-    out <- dt
-    out[["residue_kgdm_kgfm"]] <- dm_vals
-  }
+  out <- .prod_as_tibble(dt)
+  out[["residue_kgdm_kgfm"]] <- dm_vals
   .warn_residue_no_dm(whep_carry_access(out, dt))
 }
 
@@ -1149,14 +1335,20 @@ get_primary_residues <- function(
 # vanish from `value_dm`. No cli pluralisation markers, for the reason
 # `.warn_residues_no_area()` gives.
 .warn_residue_no_dm <- function(dt) {
-  gap <- is.na(dt$residue_kgdm_kgfm) &
-    !is.na(dt$prod_ygpit_mg) &
-    dt$prod_ygpit_mg > 0
+  if (!all(c("residue_kgdm_kgfm", "prod_ygpit_mg") %in% names(dt))) {
+    return(dt)
+  }
+  gap <- is.na(dt[["residue_kgdm_kgfm"]]) &
+    !is.na(dt[["prod_ygpit_mg"]]) &
+    dt[["prod_ygpit_mg"]] > 0
   if (!any(gap)) {
     return(dt)
   }
-  mass_mt <- round(sum(dt$prod_ygpit_mg[gap]) / 1e6, 3)
-  names_gap <- sort(unique(as.character(dt$name_biomass[gap])))
+  mass_mt <- round(sum(dt[["prod_ygpit_mg"]][gap]) / 1e6, 3)
+  names_gap <- sort(
+    unique(as.character(dt[["name_biomass"]][gap])),
+    na.last = TRUE
+  )
   cli::cli_warn(c(
     "!" = "{mass_mt} Mt of crop residue has no residue dry-matter content in
        {.field biomass_coefs}, so {.field value_dm} is NA for it.",
