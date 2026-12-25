@@ -628,6 +628,7 @@ reference:
   contents:
   - check_inputs_supplied
   - check_labels_supplied
+  - check_crop_area_coverage
   - stamp_inputs_supplied
 
 - title: Gap filling functions
