@@ -27,6 +27,7 @@ footprint_2sector_fixture <- function() {
 # compute_footprint -----------------------------------------------------
 
 testthat::test_that("compute_footprint returns tidy tibble", {
+  testthat::skip_if_not_installed("pointblank")
   f <- footprint_2sector_fixture()
   result <- compute_footprint(
     f$l_inv,
@@ -406,6 +407,7 @@ testthat::test_that("sparse path caps closed sectors with value_added_floor", {
 })
 
 testthat::test_that("fd_labels populates target_polity_code and target_item", {
+  testthat::skip_if_not_installed("pointblank")
   z <- matrix(
     c(5, 2, 1, 0, 3, 1, 0, 2, 0, 1, 4, 0, 1, 0, 1, 3),
     nrow = 4,
@@ -468,6 +470,7 @@ testthat::test_that("fd_labels populates target_polity_code and target_item", {
 })
 
 testthat::test_that("fd_labels yields target_fd and target_item columns", {
+  testthat::skip_if_not_installed("pointblank")
   pols <- c("AFG-1919-2025", "ARM-1991-2025")
   su <- tibble::tribble(
     ~year, ~polity_code, ~proc_group, ~proc_cbs_code, ~item_cbs_code, ~type, ~value,
@@ -725,6 +728,7 @@ testthat::test_that("a precomputed l_inv is recorded as such", {
 # Polity-native end-to-end MRIO -> footprint -> conservation -> FABIO (whep#1674)
 
 testthat::test_that("polity-native MRIO footprint conserves mass and projects cleanly to FABIO regions", {
+  testthat::skip_if_not_installed("pointblank")
   # Miniature 3-polity economy keyed EXCLUSIVELY on polity_code /
   # partner_polity_code (zero area_code column!). SDN-2011-2025 and
   # SSD-2011-2025 both fold to FABIO region 206; ESP-1800-2025 stays 203.

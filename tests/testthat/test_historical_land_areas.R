@@ -378,6 +378,7 @@ test_that("a pin with no polity_code column says so instead of passing", {
 })
 
 test_that(".polities_by_year reads real validity spans including live overlap polities without fabricating pre-1961 polities", {
+  testthat::skip_if_not_installed("sf")
   p1900 <- whep:::.polities_by_year(1900L)
   expect_equal(names(p1900), c("year", "polity_code"))
   expect_false("area_code" %in% names(p1900))

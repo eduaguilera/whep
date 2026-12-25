@@ -87,6 +87,7 @@ fill_sum_fixture <- function() {
 # fill_linear ------------------------------------------------------------------
 
 testthat::test_that("fill_linear fills gaps and preserves originals", {
+  testthat::skip_if_not_installed("pointblank")
   result <- fill_linear_fixture() |>
     fill_linear(value, .by = "category")
 
@@ -197,6 +198,7 @@ testthat::test_that("fill_linear carries values forward from last anchor, and ad
 })
 
 testthat::test_that("fill_linear interpolates grouped series", {
+  testthat::skip_if_not_installed("pointblank")
   fill_linear_fixture() |>
     fill_linear(value, .by = "category") |>
     pointblank::expect_col_vals_equal(
@@ -212,6 +214,7 @@ testthat::test_that("fill_linear interpolates grouped series", {
 })
 
 testthat::test_that("fill_linear propagates a single anchor value", {
+  testthat::skip_if_not_installed("pointblank")
   single_anchor_series() |>
     fill_linear(
       value,
@@ -326,6 +329,7 @@ testthat::test_that("fill_linear value_smooth_window works with carry forward/ba
 })
 
 testthat::test_that("fill_linear handles single non-NA value without error", {
+  testthat::skip_if_not_installed("pointblank")
   # Only 1 non-NA value: zoo::na.approx needs >= 2, should not error
   tibble::tribble(
     ~year, ~value,
@@ -362,6 +366,7 @@ testthat::test_that("fill_linear warns on duplicate years within a group", {
 })
 
 testthat::test_that("fill_linear handles all-NA group without error", {
+  testthat::skip_if_not_installed("pointblank")
   tibble::tribble(
     ~year, ~value,
     2015, NA,
@@ -377,6 +382,7 @@ testthat::test_that("fill_linear handles all-NA group without error", {
 })
 
 testthat::test_that("fill_linear handles mixed groups with single non-NA", {
+  testthat::skip_if_not_installed("pointblank")
   # One group has 1 non-NA, another has 2+
   tibble::tribble(
     ~category, ~year, ~value,
@@ -402,6 +408,7 @@ testthat::test_that("fill_linear handles mixed groups with single non-NA", {
 })
 
 testthat::test_that("fill_linear handles no NAs without error", {
+  testthat::skip_if_not_installed("pointblank")
   tibble::tribble(
     ~year, ~value,
     2015, 1,
@@ -733,6 +740,7 @@ testthat::test_that("fill_linear re-sorts rows that moved since last call", {
 # fill_sum --------------------------------------------------------------------
 
 testthat::test_that("fill_sum accumulates changes while keeping originals", {
+  testthat::skip_if_not_installed("pointblank")
   fill_sum_fixture() |>
     fill_sum(
       value,
@@ -759,6 +767,7 @@ testthat::test_that("fill_sum accumulates changes while keeping originals", {
 })
 
 testthat::test_that("fill_sum handles accumulation without explicit groups", {
+  testthat::skip_if_not_installed("pointblank")
   tibble::tribble(
     ~year, ~value, ~change_variable,
     2015, 10, 0,
@@ -775,6 +784,7 @@ testthat::test_that("fill_sum handles accumulation without explicit groups", {
 })
 
 testthat::test_that("fill_sum start_with_zero toggles behaviour", {
+  testthat::skip_if_not_installed("pointblank")
   contiguous_gaps <- tibble::tribble(
     ~year, ~value, ~change_variable,
     2015, NA, 1,
@@ -798,6 +808,7 @@ testthat::test_that("fill_sum start_with_zero toggles behaviour", {
 })
 
 testthat::test_that("fill_sum respects grouping keys", {
+  testthat::skip_if_not_installed("pointblank")
   fill_sum_fixture() |>
     fill_sum(
       value,
@@ -817,6 +828,7 @@ testthat::test_that("fill_sum respects grouping keys", {
 })
 
 testthat::test_that("fill_sum creates source column with dynamic name based on value_col", {
+  testthat::skip_if_not_installed("pointblank")
   data <- tibble::tribble(
     ~year, ~my_variable, ~change_variable,
     2015, 10, 0,

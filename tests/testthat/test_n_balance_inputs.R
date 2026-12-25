@@ -171,6 +171,7 @@ testthat::test_that("all seven implemented fert_type values are present", {
 })
 
 testthat::test_that("schema is complete at grid resolution", {
+  testthat::skip_if_not_installed("pointblank")
   out <- .nbi_inputs()
   pointblank::expect_col_exists(
     out,
@@ -401,6 +402,7 @@ testthat::test_that("years filters the assembled output", {
 })
 
 testthat::test_that("example fixture is schema-complete", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::build_n_inputs(example = TRUE)
   pointblank::expect_col_exists(
     out,
@@ -2407,6 +2409,7 @@ testthat::test_that("the polity_crop synthetic path forwards it too", {
 })
 
 testthat::test_that("polity_validity = flag adds the per-row flag column", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::build_n_inputs(data = .nbi_full_data(), polity_validity = "flag")
   pointblank::expect_col_exists(out, "reporting_polity_out_of_span")
   testthat::expect_type(out$reporting_polity_out_of_span, "logical")
@@ -2418,6 +2421,7 @@ testthat::test_that("polity_validity = flag adds the per-row flag column", {
 })
 
 testthat::test_that("the example fixture honours polity_validity", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::build_n_inputs(example = TRUE, polity_validity = "flag")
   pointblank::expect_col_exists(out, "reporting_polity_out_of_span")
 })

@@ -71,6 +71,7 @@ testthat::test_that("the accepted unit spellings all still read", {
 })
 
 testthat::test_that("an intact table is read unchanged", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::get_arable_permanent_land(
     years = 2010L,
     data = .rl_raw_fixture()
@@ -164,6 +165,7 @@ testthat::test_that("a logical Note in the landuse pin does not move the result"
 }
 
 testthat::test_that("fodder_coverage marks the years after fodder stops", {
+  testthat::skip_if_not_installed("pointblank")
   res <- .fodder_break_extension()
 
   pointblank::expect_col_vals_in_set(
@@ -406,6 +408,7 @@ testthat::test_that(".luh2_bridge_iso3c_polity is year-aware and conserves pre-s
 # ---- Native polity_code-only path & parity (Policy 11, whep#1674) -----------
 
 testthat::test_that("get_arable_permanent_land runs natively on polity_code with zero area_code and exact parity", {
+  testthat::skip_if_not_installed("pointblank")
   fao_pol <- tibble::tribble(
     ~polity_code,    ~item_code, ~element, ~unit,     ~year, ~value,
     "TUN-1881-2025", 6620L,      "Area",   "1000 ha", 1961L, 4000,

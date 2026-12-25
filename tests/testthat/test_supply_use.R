@@ -547,6 +547,7 @@ testthat::test_that(".build_slaughtering consumes live animals and supplies slau
 })
 
 testthat::test_that(".build_crop_production combines supply and use", {
+  testthat::skip_if_not_installed("pointblank")
   crop_prod_items <- tibble::tibble(
     item_prod_code = c(1)
   )
@@ -590,6 +591,7 @@ testthat::test_that(".build_crop_production combines supply and use", {
 })
 
 testthat::test_that(".build_husbandry combines feed use and livestock supply", {
+  testthat::skip_if_not_installed("pointblank")
   husbandry_items <- tibble::tibble(
     live_anim_code = c(1)
   )
