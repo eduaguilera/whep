@@ -13,7 +13,8 @@ build_io_model(
   method = c("mass", "value"),
   prices = NULL,
   trade_recovery = .cbs_trade_recovery_choices(),
-  stock_coverage = c("known_flows", "abort")
+  stock_coverage = c("known_flows", "abort"),
+  gap_reconciliation = c("none", "fabio", "processing_cap")
 )
 }
 \arguments{
@@ -33,8 +34,9 @@ function calls \code{\link[=get_wide_cbs]{get_wide_cbs()}} internally. Must have
 columns: \code{year}, \code{polity_code}, \code{item_cbs_code}, \code{production},
 \code{export}, \code{stock_withdrawal}, \code{stock_addition},
 plus final demand columns (\code{food}, \code{other_uses}). \code{import} is read
-only when \code{bilateral_trade} is \code{NULL}, by \code{\link[=get_bilateral_trade]{get_bilateral_trade()}},
-which balances the trade matrices against it. \code{year}, \code{polity_code}
+when \code{bilateral_trade} is \code{NULL} (by \code{\link[=get_bilateral_trade]{get_bilateral_trade()}},
+which balances the trade matrices against it) or when
+\code{gap_reconciliation} is not \code{"none"}. \code{year}, \code{polity_code}
 and \code{item_cbs_code} must hold no \code{NA}, here and in \code{supply_use}: a row
 with a missing code cannot be placed in the model.}
 
@@ -78,6 +80,29 @@ key FAOSTAT does not report one for. \code{"known_flows"} (default) books no
 inventory for them and warns, as FABIO does; \code{"abort"} refuses. The
 choice is returned in the \code{method_stock_coverage} column and the rows in
 the \code{unknown_stock_accounts} attribute.}
+
+\item{gap_reconciliation}{How to handle negative physical supply-use gaps
+in \code{cbs} (keys where total domestic physical uses exceed available
+physical supply \code{production + import + stock_withdrawal - export},
+leaving uses with no physical origin; see \code{whep#1625}). One of:
+\itemize{
+\item \code{"none"} (default): keep source uses unmodified, preserving bit-for-bit
+parity with the unreconciled IO model.
+\item \code{"fabio"}: absorb negative physical gaps sequentially following FABIO
+(\verb{fineprint-global/fabio@66a9298}, \verb{R/03_1b_balance_cbs.R:384-468})
+without turning any use negative: (1) \code{stock_addition},
+(2) \code{other_uses}, (3) \code{processing}, then (4) remaining positive domestic
+uses (\code{food}, \code{feed}, \code{seed}, \code{losses}, \code{tourist_consumption},
+\code{processing_primary}) proportionally. Reductions in \code{processing}, \code{seed}
+and \code{feed} are propagated proportionally into the matching \code{supply_use}
+\code{use} rows.
+\item \code{"processing_cap"}: trim only \code{processing} overrun by
+\code{min(deficit, processing)} (and scale matching \code{supply_use} processing
+\code{use} rows), leaving all other uses untouched.
+}
+
+Non-deficit keys are untouched, and unobserved (\code{NA}) stock accounts
+remain \code{NA}. Recorded in the \code{method_gap_reconciliation} column.}
 }
 \value{
 A tibble with one row per year and list-columns:
@@ -86,6 +111,7 @@ A tibble with one row per year and list-columns:
 \item \code{Y}: Final demand matrix.
 \item \code{X}: Total output vector.
 \item \code{method_stock_coverage}: the \code{stock_coverage} choice.
+\item \code{method_gap_reconciliation}: the \code{gap_reconciliation} choice.
 \item \code{labels}: Tibble mapping row/column indices to
 \code{polity_code}, \code{item_cbs_code}, and reporting polity metadata.
 \item \code{fd_labels}: Tibble mapping each Y column to its
