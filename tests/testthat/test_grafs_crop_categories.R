@@ -46,9 +46,15 @@ testthat::test_that("built pin preserves all 136 legacy entries and exact schema
     drop = FALSE
   ]
   testthat::expect_equal(nrow(legacy_rows), 136L)
+  legacy_txt <- paste(
+    paste(legacy_rows$Name_biomass, legacy_rows$crop_type, sep = "\t"),
+    collapse = "\n"
+  )
+  tmp_md5 <- withr::local_tempfile()
+  writeBin(charToRaw(enc2utf8(legacy_txt)), tmp_md5)
   testthat::expect_identical(
-    rlang::hash(lapply(legacy_rows, identity)),
-    "9ca03f4f5b31ad8b7827a5d8aaf7c4f6"
+    unname(tools::md5sum(tmp_md5)),
+    "3a4a0ce0b71e815145d32d008e54dadf"
   )
 
   # Retained consumer adapter in R/grafs_plot_df.R is a no-op once the curated
