@@ -2298,6 +2298,24 @@ utils::globalVariables(
     "cap_eff",
     "denom",
     "terrestrial_ha",
+    # cbs_bran.R (#1547) — cereal milling bran diagnostic and opt-in carving
+    # data.table temporaries and coefficient columns
+    "cbs_mass_basis",
+    "bran_fraction",
+    ".cf",
+    ".rcf",
+    ".ucf",
+    ".cp",
+    ".rmf",
+    ".ebp",
+    ".ebf",
+    ".inrb",
+    ".irb",
+    ".ic_int",
+    ".delta",
+    "i..delta",
+    ".exists",
+    "method_cereal_bran",
     NULL
   )
 )
