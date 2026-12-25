@@ -98,10 +98,10 @@ cbs_ex <- tibble::tribble(
 )
 carved <- carve_cereal_bran(cbs_ex, method = "milling_rates")
 carved[carved$item_cbs_code == 2111L, ]
-#> # A tibble: 3 × 7
-#>    year polity_code   item_cbs_code element     value .ic_int method_cereal_bran
-#>   <int> <chr>                 <int> <chr>       <dbl>   <int> <chr>             
-#> 1  2010 ESP-1800-2025          2111 production    260      NA milling_rates     
-#> 2  2010 ESP-1800-2025          2111 domestic_s…   260      NA milling_rates     
-#> 3  2010 ESP-1800-2025          2111 feed          260      NA milling_rates     
+#> # A tibble: 3 × 6
+#>    year polity_code   item_cbs_code element         value method_cereal_bran
+#>   <int> <chr>                 <int> <chr>           <dbl> <chr>             
+#> 1  2010 ESP-1800-2025          2111 production        260 milling_rates     
+#> 2  2010 ESP-1800-2025          2111 domestic_supply   260 milling_rates     
+#> 3  2010 ESP-1800-2025          2111 feed              260 milling_rates     
 ```

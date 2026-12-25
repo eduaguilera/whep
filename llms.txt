@@ -1722,6 +1722,9 @@ methods for enteric methane, manure methane, and manure nitrous oxide.
 - [`calculate_enteric_ch4()`](https://eduaguilera.github.io/whep/reference/calculate_enteric_ch4.md)
   : Calculate enteric methane emissions.
 
+- [`diagnose_enteric_ch4_tier_gap()`](https://eduaguilera.github.io/whep/reference/diagnose_enteric_ch4_tier_gap.md)
+  : Diagnose Tier 2 versus Tier 1 enteric CH4 emission gaps
+
 - [`calculate_manure_emissions()`](https://eduaguilera.github.io/whep/reference/calculate_manure_emissions.md)
   : Calculate manure emissions (CH4 + N2O).
 
