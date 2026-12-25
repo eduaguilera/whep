@@ -1311,7 +1311,8 @@ test_that("decompose_cropland_surplus handles by_period, zero/near-zero, sign ch
     tol = 1e-6
   )
 
-  # Exact zero start (0 -> 60) still closes additively under limit handling.
+  # Exact zero start (0 -> 60) still closes additively under limit handling
+  # and does not emit a false sign-change warning.
   dest_zero <- tibble::tribble(
     ~year, ~province_name, ~item,   ~origin,     ~destiny,          ~mg_n,
     2000,  "A",            "Wheat", "Synthetic", "Cropland",        100,
@@ -1319,8 +1320,8 @@ test_that("decompose_cropland_surplus handles by_period, zero/near-zero, sign ch
     2001,  "A",            "Wheat", "Synthetic", "Cropland",        120,
     2001,  "A",            "Wheat", "Cropland",  "population_food", 60
   )
-  res_zero <- suppressWarnings(
-    whep::decompose_cropland_surplus(dest_zero, npp_2, cc)
+  expect_no_warning(
+    res_zero <- whep::decompose_cropland_surplus(dest_zero, npp_2, cc)
   )
   .expect_lmdi_invariants(res_zero, expected_deltas = c("2000-2001" = 60))
 
@@ -2292,4 +2293,218 @@ test_that("patchwork period/rolling panels render cleanly and share pair y-limit
     expect_s3_class(panel, "patchwork")
     expect_no_error(print(panel))
   }
+})
+
+# --- Regression tests: empty periods, zero-touch signs, idempotent labels ----
+
+test_that("decompose_terr_losses_periods returns typed 0-row outputs when no period pairs match", {
+  # Only 1865 (window 1860) and 1965 (window 1960): no pair in
+  # .reference_period_pairs() matches, so every compartment yields 0 rows.
+  syn_gap <- .synth_terr_inputs(c(1865, 1965))
+
+  testthat::local_mocked_bindings(
+    whep_read_file = function(alias) {
+      cli::cli_abort("Unexpected pin read: {alias}")
+    }
+  )
+
+  out <- whep::decompose_terr_losses_periods(
+    syn_gap$n_prov_destiny,
+    raw = syn_gap$raw
+  )
+
+  expect_named(out, c("detail", "by_compartment", "by_mechanism"))
+  expect_equal(nrow(out$detail), 0L)
+  expect_equal(nrow(out$by_compartment), 0L)
+  expect_equal(nrow(out$by_mechanism), 0L)
+
+  expect_true(all(
+    c(
+      "period",
+      "period_years",
+      "factor_label",
+      "component_type",
+      "additive",
+      "compartment",
+      "mechanism"
+    ) %in%
+      names(out$detail)
+  ))
+  expect_named(
+    out$by_compartment,
+    c(
+      "period",
+      "compartment",
+      "contribution_mgn",
+      "period_years",
+      "contribution_per_yr_mgn"
+    )
+  )
+  expect_named(
+    out$by_mechanism,
+    c(
+      "period",
+      "mechanism",
+      "contribution_mgn",
+      "period_years",
+      "contribution_per_yr_mgn"
+    )
+  )
+  expected_levels <- c(
+    "1865-1930",
+    "1930-1965",
+    "1965-2018",
+    "Total (1865-2018)"
+  )
+  expect_identical(levels(out$by_compartment$period), expected_levels)
+  expect_identical(levels(out$by_mechanism$period), expected_levels)
+
+  # Direct .tag_mechanism() on a 0-row untyped tibble also returns typed schema.
+  tagged0 <- whep:::.tag_mechanism(tibble::tibble(compartment = character()))
+  expect_equal(nrow(tagged0), 0L)
+  expect_true(all(
+    c("factor_label", "component_type", "compartment", "mechanism") %in%
+      names(tagged0)
+  ))
+
+  # Out-of-window years (0 rows after .period_average_panel()) also succeed.
+  syn_out <- .synth_terr_inputs(c(1900, 1910))
+  out_empty <- whep::decompose_terr_losses_periods(
+    syn_out$n_prov_destiny,
+    raw = syn_out$raw
+  )
+  expect_equal(nrow(out_empty$detail), 0L)
+  expect_equal(nrow(out_empty$by_compartment), 0L)
+  expect_equal(nrow(out_empty$by_mechanism), 0L)
+})
+
+test_that(".warn_if_sign_change ignores zero-touch transitions and catches zero-crossing flips", {
+  # Non-negative or non-positive series touching 0 must not warn.
+  no_warn_cases <- list(
+    tibble::tribble(~year, ~v, 2000, 0, 2001, 60),
+    tibble::tribble(~year, ~v, 2000, 60, 2001, 0),
+    tibble::tribble(~year, ~v, 2000, 10, 2001, 0, 2002, 20),
+    tibble::tribble(~year, ~v, 2000, 0, 2001, -60),
+    tibble::tribble(~year, ~v, 2000, -60, 2001, 0),
+    tibble::tribble(~year, ~v, 2000, -10, 2001, 0, 2002, -20),
+    tibble::tribble(~year, ~v, 2000, 0, 2001, 0)
+  )
+  for (df in no_warn_cases) {
+    expect_no_warning(
+      whep:::.warn_if_sign_change(df, v, character(0), "Zero touch")
+    )
+  }
+
+  # True sign changes across intermediate zeros must still warn (count = 1).
+  cross_neg_pos <- tibble::tribble(~year, ~v, 2000, -5, 2001, 0, 2002, 5)
+  expect_warning(
+    whep:::.warn_if_sign_change(cross_neg_pos, v, character(0), "Cross"),
+    "1 year cell"
+  )
+
+  cross_multi_zero <- tibble::tribble(
+    ~year, ~v,
+    2000,  5,
+    2001,  0,
+    2002,  0,
+    2003,  -5
+  )
+  expect_warning(
+    whep:::.warn_if_sign_change(cross_multi_zero, v, character(0), "Cross"),
+    "1 year cell"
+  )
+
+  # Grouped panel: zero-touch group stays quiet while zero-crossing group warns.
+  grouped <- tibble::tribble(
+    ~year, ~grp, ~v,
+    2000,  "A",  0,
+    2001,  "A",  60,
+    2000,  "B",  -5,
+    2001,  "B",  0,
+    2002,  "B",  5
+  )
+  expect_warning(
+    whep:::.warn_if_sign_change(grouped, v, "grp", "Grouped"),
+    "1 year cell"
+  )
+})
+
+test_that(".relabel_period_transitions is idempotent and plot_compart_factor_periods preserves relabeled periods", {
+  skip_if_not_installed("ggplot2")
+  skip_if_not_installed("patchwork")
+
+  expected_levels <- c(
+    "1865-1930",
+    "1930-1965",
+    "1965-2018",
+    "Total (1865-2018)"
+  )
+
+  # Applying .relabel_period_transitions() twice is strictly idempotent.
+  raw_df <- tibble::tribble(
+    ~period,     ~value,
+    "1860-1925", 1,
+    "1925-1960", 2,
+    "1960-2013", 3,
+    "1860-2013", 4
+  )
+  once <- whep:::.relabel_period_transitions(raw_df)
+  twice <- whep:::.relabel_period_transitions(once)
+  expect_identical(twice, once)
+
+  # Already-relabeled character labels (as in plot_compart_factor_periods()
+  # @examples) stay non-NA with canonical levels.
+  already_df <- tibble::tribble(
+    ~period,     ~value,
+    "1865-1930", 1,
+    "1930-1965", 2
+  )
+  rel_already <- whep:::.relabel_period_transitions(already_df)
+  expect_false(any(is.na(rel_already$period)))
+  expect_identical(
+    as.character(rel_already$period),
+    c("1865-1930", "1930-1965")
+  )
+  expect_identical(levels(rel_already$period), expected_levels)
+
+  # Non-canonical factor level order is resolved by label, not integer code.
+  fac_df <- tibble::tibble(
+    period = factor("1965-2018", levels = c("1965-2018", "1865-1930"))
+  )
+  rel_fac <- whep:::.relabel_period_transitions(fac_df)
+  expect_identical(as.character(rel_fac$period), "1965-2018")
+  expect_identical(levels(rel_fac$period), expected_levels)
+
+  # Unknown period strings stay intact; true NA stays NA.
+  custom_df <- tibble::tribble(
+    ~period,     ~value,
+    "1860-1925", 1,
+    "1900-1950", 2,
+    NA_character_, 3
+  )
+  rel_custom <- whep:::.relabel_period_transitions(custom_df)
+  expect_identical(
+    as.character(rel_custom$period),
+    c("1865-1930", "1900-1950", NA_character_)
+  )
+  expect_identical(
+    levels(rel_custom$period),
+    c(expected_levels, "1900-1950")
+  )
+
+  # plot_compart_factor_periods() with already-relabeled periods (matching
+  # @examples) produces non-NA x-axis periods on every compartment panel.
+  lmdi_ex <- .periods_lmdi_fixture()
+  panel <- whep::plot_compart_factor_periods(lmdi_ex, lmdi_ex, lmdi_ex, lmdi_ex)
+  expect_s3_class(panel, "patchwork")
+  for (i in seq_len(4L)) {
+    sub_periods <- panel[[i]]$data$period
+    expect_false(any(is.na(sub_periods)))
+    expect_setequal(
+      as.character(unique(sub_periods)),
+      c("1865-1930", "1930-1965")
+    )
+  }
+  withr::local_pdf(NULL)
+  expect_no_error(print(panel))
 })

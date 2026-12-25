@@ -85,14 +85,7 @@ decompose_cropland_surplus <- function(
   }
 
   identity <- .simple_area_identity("Cropland N surplus")
-  calculate_lmdi(
-    panel,
-    identity = identity$formula,
-    identity_labels = identity$labels,
-    time_var = year,
-    periods = if (by_period) .reference_period_pairs() else NULL,
-    verbose = FALSE
-  )
+  .run_compartment_lmdi(panel, identity, by_period)
 }
 
 
@@ -181,14 +174,7 @@ decompose_semi_natural_surplus <- function(
   }
 
   identity <- .simple_area_identity("Semi-natural N surplus")
-  calculate_lmdi(
-    panel,
-    identity = identity$formula,
-    identity_labels = identity$labels,
-    time_var = year,
-    periods = if (by_period) .reference_period_pairs() else NULL,
-    verbose = FALSE
-  )
+  .run_compartment_lmdi(panel, identity, by_period)
 }
 
 
@@ -287,14 +273,7 @@ decompose_manure_losses <- function(
   }
 
   identity <- .manure_identity()
-  calculate_lmdi(
-    panel,
-    identity = identity$formula,
-    identity_labels = identity$labels,
-    time_var = year,
-    periods = if (by_period) .reference_period_pairs() else NULL,
-    verbose = FALSE
-  )
+  .run_compartment_lmdi(panel, identity, by_period)
 }
 
 
@@ -377,14 +356,7 @@ decompose_urban_losses <- function(
   }
 
   identity <- .urban_identity()
-  calculate_lmdi(
-    panel,
-    identity = identity$formula,
-    identity_labels = identity$labels,
-    time_var = year,
-    periods = if (by_period) .reference_period_pairs() else NULL,
-    verbose = FALSE
-  )
+  .run_compartment_lmdi(panel, identity, by_period)
 }
 
 
@@ -3295,20 +3267,52 @@ plot_compart_factor_periods <- function(
   raw[keys]
 }
 
+.empty_lmdi_decomp <- function() {
+  tibble::tibble(
+    period = character(),
+    period_years = double(),
+    factor_label = character(),
+    component_type = character(),
+    identity = character(),
+    identity_var = character(),
+    additive = double(),
+    multiplicative = double(),
+    multiplicative_log = double(),
+    method_zero_handling = character()
+  )
+}
+
+.run_compartment_lmdi <- function(panel, identity, by_period) {
+  out <- calculate_lmdi(
+    panel,
+    identity = identity$formula,
+    identity_labels = identity$labels,
+    time_var = year,
+    periods = if (by_period) .reference_period_pairs() else NULL,
+    verbose = FALSE
+  )
+  if (nrow(out) == 0L && ncol(out) == 0L) {
+    return(whep_carry_access(.empty_lmdi_decomp(), out, panel))
+  }
+  out
+}
+
 .warn_if_sign_change <- function(panel, value_col, group_cols, label) {
-  ordered <- panel |> dplyr::arrange(year)
+  nonzero <- panel |>
+    dplyr::filter(!is.na({{ value_col }}), {{ value_col }} != 0) |>
+    dplyr::arrange(year)
   flagged <- if (length(group_cols) > 0) {
-    ordered |>
+    nonzero |>
       dplyr::mutate(
         prev_sign = dplyr::lag(sign({{ value_col }})),
         .by = dplyr::all_of(group_cols)
       )
   } else {
-    ordered |> dplyr::mutate(prev_sign = dplyr::lag(sign({{ value_col }})))
+    nonzero |> dplyr::mutate(prev_sign = dplyr::lag(sign({{ value_col }})))
   }
 
   n_changes <- flagged |>
-    dplyr::filter(!is.na(prev_sign), sign({{ value_col }}) != prev_sign) |>
+    dplyr::filter(!is.na(prev_sign), sign({{ value_col }}) * prev_sign < 0) |>
     nrow()
 
   if (n_changes > 0) {
@@ -3336,6 +3340,18 @@ plot_compart_factor_periods <- function(
 }
 
 .tag_mechanism <- function(decomp_df) {
+  if (
+    nrow(decomp_df) == 0L &&
+      !all(c("factor_label", "component_type") %in% names(decomp_df))
+  ) {
+    return(
+      whep_carry_access(
+        ensure_columns(decomp_df, .empty_lmdi_decomp()) |>
+          dplyr::mutate(mechanism = character()),
+        decomp_df
+      )
+    )
+  }
   decomp_df |>
     dplyr::left_join(.decomp_mechanism_lookup(), by = "factor_label") |>
     dplyr::mutate(
@@ -3417,14 +3433,14 @@ plot_compart_factor_periods <- function(
     `1960-2013` = "1965-2018",
     `1860-2013` = "Total (1865-2018)"
   )
-  period_levels <- c(
-    "1865-1930",
-    "1930-1965",
-    "1965-2018",
-    "Total (1865-2018)"
+  period_levels <- unname(window_labels)
+  raw_period <- as.character(df$period)
+  relabeled <- dplyr::coalesce(unname(window_labels[raw_period]), raw_period)
+  extra_levels <- setdiff(unique(relabeled[!is.na(relabeled)]), period_levels)
+  dplyr::mutate(
+    df,
+    period = factor(relabeled, levels = c(period_levels, extra_levels))
   )
-  relabeled <- unname(window_labels[df$period])
-  dplyr::mutate(df, period = factor(relabeled, levels = period_levels))
 }
 
 # Explains the shorthand mean-year period labels (e.g. "1865-1930") used

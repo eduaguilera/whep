@@ -901,3 +901,91 @@ test_that("exported panel functions render single-typology, empty, and NULL-arg 
   expect_no_error(print(p_ind_auto))
   expect_no_error(print(p_per_auto))
 })
+
+test_that(".panel_periods_plot and plot_typology_periods_panel build cleanly with 0 rows in reference periods", {
+  skip_if_not_installed("ggplot2")
+  skip_if_not_installed("patchwork")
+
+  # All observations fall outside the four reference windows (year 1900 only).
+  df_out <- tibble::tribble(
+    ~year, ~province_name, ~value,
+    1900,  "A",            0.25
+  )
+  typo_out <- tibble::tribble(
+    ~year, ~province_name, ~Typology_base,
+    1900,  "A",            "Specialized cropping systems"
+  )
+  spain_out <- tibble::tribble(~year, ~value, 1900, 0.30)
+  colors <- whep:::.finn_typology_colors()
+
+  # Empty province_means with NULL spain_values must build cleanly.
+  p_empty_null <- whep:::.panel_periods_plot(
+    df_out,
+    typo_out,
+    colors,
+    "Ext dep",
+    list(pct_axis = TRUE, top_row = TRUE, spain_values = NULL)
+  )
+  expect_no_warning(
+    b_empty_null <- ggplot2::ggplot_build(p_empty_null)
+  )
+  expect_equal(nrow(b_empty_null$layout$layout), 5L)
+
+  # Empty province_means with empty spain_means also builds without error.
+  p_empty_spain <- whep:::.panel_periods_plot(
+    df_out,
+    typo_out,
+    colors,
+    "Ext dep",
+    list(pct_axis = TRUE, top_row = FALSE, spain_values = spain_out)
+  )
+  expect_no_warning(
+    b_empty_spain <- ggplot2::ggplot_build(p_empty_spain)
+  )
+  expect_equal(nrow(b_empty_spain$layout$layout), 6L)
+
+  # Non-empty plot behavior is unchanged: single-typology data keeps 1 facet.
+  df_one <- tibble::tribble(~year, ~province_name, ~value, 1865, "A", 0.25)
+  typo_one <- tibble::tribble(
+    ~year, ~province_name, ~Typology_base,
+    1865,  "A",            "Specialized cropping systems"
+  )
+  p_one <- whep:::.panel_periods_plot(
+    df_one,
+    typo_one,
+    colors,
+    "Ext dep",
+    list(spain_values = NULL)
+  )
+  b_one <- ggplot2::ggplot_build(p_one)
+  expect_equal(nrow(b_one$layout$layout), 1L)
+
+  # End-to-end exported plot_typology_periods_panel() with out-of-window data.
+  flows_out <- tibble::tribble(
+    ~year, ~province_name, ~box,       ~origin,     ~destiny,          ~mg_n,
+    1900,  "A",            "Cropland", "Synthetic", "Cropland",        150,
+    1900,  "A",            "Cropland", "Cropland",  "population_food", 60
+  )
+  nat_out <- tibble::tribble(
+    ~year, ~province_name, ~box,        ~origin,     ~destiny,          ~mg_n,
+    1900,  "Spain",        "Cropland",  "Synthetic", "Cropland",        200,
+    1900,  "Spain",        "Cropland",  "Cropland",  "livestock_rum",   80,
+    1900,  "Spain",        "Livestock", "Livestock", "Cropland",        40,
+    1900,  "Spain",        "Cropland",  "Cropland",  "population_food", 60
+  )
+  area_out <- tibble::tribble(~year, ~province_name, ~area_ha, 1900, "A", 10000)
+  finn_out <- tibble::tribble(
+    ~year, ~province_name, ~finn_index,
+    1900,  "A",            0.12
+  )
+
+  p_panel_out <- whep::plot_typology_periods_panel(
+    finn_data = finn_out,
+    n_prov_destiny = flows_out,
+    n_nat_destiny = nat_out,
+    panel_data = list(area_df = area_out, typo_df = typo_out)
+  )
+  expect_s3_class(p_panel_out, "patchwork")
+  withr::local_pdf(NULL)
+  expect_no_error(print(p_panel_out))
+})
