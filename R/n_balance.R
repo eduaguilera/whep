@@ -93,7 +93,14 @@
 #'   (or `ratio_unbounded` is `NA`): `"area_split"` (default, falls back to
 #'   the area share and stamps `method_regime_split = "no_ratio"`) or
 #'   `"abort"` (aborts with `whep_regime_ratio_uncovered` naming the
-#'   uncovered keys; ignored when `regime != "yield_split"`). The IPCC 2019
+#'   uncovered keys; ignored when `regime != "yield_split"`), and
+#'   `residue_anchor`, how the regime split's per-part residue and root
+#'   re-evaluation prices sugar cane (`156`) and oil palm fruit (`254`):
+#'   `"ensemble"` (default, unchanged) or `"cbs_anchored"` (matches the
+#'   commodity-balance anchors in [calculate_crop_residues()]; whep#1653;
+#'   match this to the anchor used to build `data$npp_n_input` and
+#'   `data$residue_destiny_input`, stamped in `method_residue_anchor` when
+#'   the regime split runs). The IPCC 2019
 #'   wet/dry methods read `moisture_regime` from the driver tables in `data`.
 #' @param resolution `"grid"` (default) or `"polity"`, as in
 #'   [build_n_inputs()]; `"polity"` sums every term (and re-derives every
@@ -275,7 +282,8 @@
 #'   per-hectare values on the part's area: no part yield, or
 #'   `"area_split"`) or `"yield_share"` (the production share, for shares
 #'   supplied without production items), `NA` on a row with no residue
-#'   term, plus the polity columns below. When the
+#'   term, and `method_residue_anchor` (`"ensemble"` or `"cbs_anchored"`,
+#'   when the regime split ran), plus the polity columns below. When the
 #'   supplied `n_inputs` carry them, the
 #'   `method_recycling_n`, `method_synthetic`, `method_deposition`,
 #'   `method_deposition_scope`, `method_human_population`,
@@ -454,7 +462,8 @@ build_nitrogen_balance <- function(
     key,
     resolution,
     m$regime,
-    uncovered_ratio = m$uncovered_ratio
+    uncovered_ratio = m$uncovered_ratio,
+    residue_anchor = m$residue_anchor
   )
   n_inputs <- (data$n_inputs %||%
     build_n_inputs(
@@ -475,7 +484,8 @@ build_nitrogen_balance <- function(
     key,
     resolution,
     m$regime,
-    uncovered_ratio = m$uncovered_ratio
+    uncovered_ratio = m$uncovered_ratio,
+    residue_anchor = m$residue_anchor
   )
   drivers <- .nb_resolve_drivers(data, split, m)
   data[names(drivers$tables)] <- drivers$tables
@@ -743,7 +753,8 @@ build_nitrogen_balance <- function(
     "leaching_none_class",
     "leaching_initial_pool",
     "regime",
-    "uncovered_ratio"
+    "uncovered_ratio",
+    "residue_anchor"
   )
   unknown <- setdiff(names(methods), valid_names)
   if (length(unknown) > 0L) {
@@ -769,6 +780,7 @@ build_nitrogen_balance <- function(
   initial_pool <- methods[["leaching_initial_pool"]] %||% "steady_state"
   regime <- methods[["regime"]] %||% "yield_split"
   uncovered_ratio <- methods[["uncovered_ratio"]] %||% "area_split"
+  residue_anchor <- methods[["residue_anchor"]] %||% "ensemble"
   list(
     nh3 = rlang::arg_match(nh3, c("manner", "ipcc", "manner_default")),
     n2o = rlang::arg_match(
@@ -815,6 +827,10 @@ build_nitrogen_balance <- function(
     uncovered_ratio = rlang::arg_match(
       uncovered_ratio,
       c("area_split", "abort")
+    ),
+    residue_anchor = rlang::arg_match(
+      residue_anchor,
+      c("ensemble", "cbs_anchored")
     )
   )
 }
@@ -2322,7 +2338,12 @@ build_nitrogen_balance <- function(
     "method_drivers",
     intersect(.nb_driver_cols(), names(x)),
     intersect(
-      c("method_regime", "method_regime_split", "method_residue_regime"),
+      c(
+        "method_regime",
+        "method_regime_split",
+        "method_residue_regime",
+        "method_residue_anchor"
+      ),
       names(x)
     ),
     intersect(.nb_input_method_cols(), names(x))

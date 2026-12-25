@@ -260,15 +260,16 @@ testthat::test_that("crop_groups reaches the carbon-input reader on the real pat
     ),
     class = "cbg_stop"
   )
-  # The validated configuration, so the default `regime` and `uncovered_ratio`
-  # are filled in.
+  # The validated configuration, so the default `regime`, `uncovered_ratio`,
+  # and `residue_anchor` are filled in.
   testthat::expect_identical(
     captured,
     list(
       method = "rotation_groups",
       irrigation = "none",
       regime = "yield_split",
-      uncovered_ratio = "area_split"
+      uncovered_ratio = "area_split",
+      residue_anchor = "ensemble"
     )
   )
 })
@@ -301,15 +302,16 @@ testthat::test_that("the deprecated method reaches the reader renamed", {
     ),
     class = "whep_crop_groups_method_deprecated"
   )
-  # The validated configuration, so the default `regime` and `uncovered_ratio`
-  # are filled in.
+  # The validated configuration, so the default `regime`, `uncovered_ratio`,
+  # and `residue_anchor` are filled in.
   testthat::expect_identical(
     captured,
     list(
       method = "rotation_groups",
       irrigation = "none",
       regime = "yield_split",
-      uncovered_ratio = "area_split"
+      uncovered_ratio = "area_split",
+      residue_anchor = "ensemble"
     )
   )
 })
