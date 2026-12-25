@@ -883,3 +883,562 @@ testthat::test_that(".rbt_mc_vec_bounded handles finite upper/non-zero lower bou
     testthat::expect_null(attr(diag_r[[nm]], ".internal.selfref"))
   }
 })
+
+testthat::test_that("auto_bound_active enforces bounds, conservation, and fixed/zero-g elements", {
+  # Active finite upper bound + decoupled (g = 0) element
+  lo_hi <- c(0, 0, 0, 0)
+  hi_hi <- c(Inf, 20, Inf, Inf)
+  fit_hi_cl <- whep::reconcile_balance_block(
+    x0 = c(100, 15, 70, 50),
+    sd = c(2, 10, 3, 4),
+    g = c(1, -1, -1, 0),
+    options = list(lower = lo_hi, upper = hi_hi)
+  )
+  fit_hi <- whep::reconcile_balance_block(
+    x0 = c(100, 15, 70, 50),
+    sd = c(2, 10, 3, 4),
+    g = c(1, -1, -1, 0),
+    options = list(
+      lower = lo_hi,
+      upper = hi_hi,
+      mc_policy = "auto_bound_active",
+      auto_mc_draws = 150L,
+      mc_seed = 17L
+    )
+  )
+  testthat::expect_true(fit_hi$mc_triggered)
+  testthat::expect_identical(fit_hi$elements$value, fit_hi_cl$elements$value)
+  testthat::expect_true(fit_hi$elements$bound_active[[2L]])
+  testthat::expect_equal(fit_hi$elements$value[[2L]], 20, tolerance = 1e-12)
+  testthat::expect_equal(fit_hi$elements$value[[4L]], 50)
+  testthat::expect_equal(fit_hi$elements$adjustment[[4L]], 0)
+  testthat::expect_true(all(fit_hi$elements$q05 >= lo_hi - 1e-12))
+  testthat::expect_true(all(fit_hi$elements$q95 <= hi_hi + 1e-12))
+  testthat::expect_true(all(fit_hi$elements$q05 <= fit_hi$elements$q95))
+  testthat::expect_equal(fit_hi$residual, 0, tolerance = 1e-10)
+
+  # Active negative lower bound
+  lo_neg <- c(-50, -5, -50)
+  fit_neg <- whep::reconcile_balance_block(
+    x0 = c(10, 0, 35),
+    sd = c(2, 10, 2),
+    g = c(1, -1, -1),
+    options = list(
+      lower = lo_neg,
+      mc_policy = "auto_bound_active",
+      auto_mc_draws = 120L,
+      mc_seed = 23L
+    )
+  )
+  testthat::expect_true(fit_neg$mc_triggered)
+  testthat::expect_true(fit_neg$elements$bound_active[[2L]])
+  testthat::expect_equal(fit_neg$elements$value[[2L]], -5, tolerance = 1e-12)
+  testthat::expect_true(all(fit_neg$elements$q05 >= lo_neg - 1e-12))
+  testthat::expect_true(all(fit_neg$elements$q05 <= fit_neg$elements$q95))
+
+  # Fixed element (sd = 0) inside a bound-active block has zero MC variance
+  fit_fix <- whep::reconcile_balance_block(
+    x0 = c(85, 10, 100),
+    sd = c(0, 6, 3),
+    g = c(1, -1, -1),
+    options = list(
+      mc_policy = "auto_bound_active",
+      auto_mc_draws = 120L,
+      mc_seed = 29L
+    )
+  )
+  testthat::expect_true(fit_fix$mc_triggered)
+  testthat::expect_equal(fit_fix$elements$value[[1L]], 85)
+  testthat::expect_equal(fit_fix$elements$sd_post[[1L]], 0)
+  testthat::expect_equal(fit_fix$elements$sd_mc[[1L]], 0)
+  testthat::expect_equal(fit_fix$elements$q05[[1L]], 85)
+  testthat::expect_equal(fit_fix$elements$q95[[1L]], 85)
+
+  # Discrepancy closure on bound-active block preserves point estimate and identity
+  fit_d_cl <- whep::reconcile_balance_block(
+    x0 = c(85, 5, 100),
+    sd = c(2, 12, 3),
+    g = c(1, -1, -1),
+    options = list(discrepancy_sd = 4)
+  )
+  fit_d_auto <- whep::reconcile_balance_block(
+    x0 = c(85, 5, 100),
+    sd = c(2, 12, 3),
+    g = c(1, -1, -1),
+    options = list(
+      discrepancy_sd = 4,
+      mc_policy = "auto_bound_active",
+      auto_mc_draws = 120L,
+      mc_seed = 31L
+    )
+  )
+  testthat::expect_true(fit_d_auto$mc_triggered)
+  testthat::expect_identical(fit_d_auto$elements$value, fit_d_cl$elements$value)
+  testthat::expect_identical(fit_d_auto$discrepancy, fit_d_cl$discrepancy)
+  testthat::expect_equal(
+    sum(c(1, -1, -1) * fit_d_auto$elements$value) - fit_d_auto$discrepancy,
+    0,
+    tolerance = 1e-10
+  )
+
+  # Equal seed & mc_seed matches single seed, and default seed matches 2026L
+  fit_both <- whep::reconcile_balance_block(
+    x0 = c(85, 10, 100),
+    sd = c(2, 6, 3),
+    g = c(1, -1, -1),
+    options = list(
+      mc_policy = "auto_bound_active",
+      auto_mc_draws = 80L,
+      seed = 42L,
+      mc_seed = 42L
+    )
+  )
+  fit_one <- whep::reconcile_balance_block(
+    x0 = c(85, 10, 100),
+    sd = c(2, 6, 3),
+    g = c(1, -1, -1),
+    options = list(
+      mc_policy = "auto_bound_active",
+      auto_mc_draws = 80L,
+      seed = 42L
+    )
+  )
+  testthat::expect_identical(fit_both, fit_one)
+
+  fit_def_s <- whep::reconcile_balance_block(
+    x0 = c(85, 10, 100),
+    sd = c(2, 6, 3),
+    g = c(1, -1, -1),
+    options = list(mc_policy = "auto_bound_active", auto_mc_draws = 60L)
+  )
+  fit_2026 <- whep::reconcile_balance_block(
+    x0 = c(85, 10, 100),
+    sd = c(2, 6, 3),
+    g = c(1, -1, -1),
+    options = list(
+      mc_policy = "auto_bound_active",
+      auto_mc_draws = 60L,
+      mc_seed = whep:::.rbt_default_mc_seed()
+    )
+  )
+  testthat::expect_identical(fit_def_s, fit_2026)
+})
+
+testthat::test_that(".rbt_gls_intervals and .rbt_mc_vec_bounded cover boundary regimes", {
+  # .rbt_gls_intervals symmetry, clamping, zero SD, and unbounded intervals
+  iv_int <- whep:::.rbt_gls_intervals(
+    val = c(50, 2, 98, 10, -5),
+    sd = c(4, 5, 5, 0, 3),
+    lo = c(0, 0, 0, 0, -Inf),
+    hi = c(100, 100, 100, 100, Inf)
+  )
+  z90 <- stats::qnorm(0.95)
+  testthat::expect_equal(iv_int$q05[[1L]], 50 - z90 * 4, tolerance = 1e-12)
+  testthat::expect_equal(iv_int$q95[[1L]], 50 + z90 * 4, tolerance = 1e-12)
+  testthat::expect_equal(iv_int$q05[[2L]], 0)
+  testthat::expect_equal(iv_int$q95[[3L]], 100)
+  testthat::expect_equal(iv_int$q05[[4L]], 10)
+  testthat::expect_equal(iv_int$q95[[4L]], 10)
+  testthat::expect_equal(iv_int$q05[[5L]], -5 - z90 * 3, tolerance = 1e-12)
+  testthat::expect_true(all(iv_int$q05 <= iv_int$q95))
+
+  # 0-column input
+  res_0 <- whep:::.rbt_mc_vec_bounded(
+    x_fc = matrix(numeric(0L), nrow = 2L, ncol = 0L),
+    g_fc = c(1, -1),
+    v_fc = c(4, 4),
+    vg_fc = c(4, -4),
+    lo_fc = c(0, 0),
+    hi_fc = c(Inf, Inf),
+    rhs = 0,
+    h_fix = 0,
+    lam_init = numeric(0L)
+  )
+  testthat::expect_identical(dim(res_0$x), c(2L, 0L))
+  testthat::expect_identical(res_0$done, logical(0L))
+
+  # 1-row input with finite box bounds
+  res_1 <- whep:::.rbt_mc_vec_bounded(
+    x_fc = matrix(c(-5, 20), nrow = 1L, ncol = 2L),
+    g_fc = 1,
+    v_fc = 4,
+    vg_fc = 4,
+    lo_fc = 0,
+    hi_fc = 15,
+    rhs = 10,
+    h_fix = 0,
+    lam_init = c(0, 0)
+  )
+  testthat::expect_true(all(res_1$done))
+  testthat::expect_equal(as.numeric(res_1$x), c(10, 10), tolerance = 1e-12)
+
+  # Unbounded & upper-bound-only regimes match exact constrained optimality
+  g_u <- c(1, -1, -1)
+  v_u <- c(4, 9, 16)
+  vg_u <- v_u * g_u
+  x_u <- matrix(c(100, 40, 20, 50, 80, 10), nrow = 3L, ncol = 2L)
+  res_unb <- whep:::.rbt_mc_vec_bounded(
+    x_u,
+    g_u,
+    v_u,
+    vg_u,
+    lo_fc = rep(-Inf, 3L),
+    hi_fc = rep(Inf, 3L),
+    rhs = 0,
+    h_fix = 0,
+    lam_init = c(0, 0)
+  )
+  testthat::expect_true(all(res_unb$done))
+  testthat::expect_equal(
+    as.numeric(crossprod(g_u, res_unb$x)),
+    c(0, 0),
+    tolerance = 1e-10
+  )
+
+  hi_only <- c(80, 50, 30)
+  res_hi <- whep:::.rbt_mc_vec_bounded(
+    x_u,
+    g_u,
+    v_u,
+    vg_u,
+    lo_fc = rep(-Inf, 3L),
+    hi_fc = hi_only,
+    rhs = 0,
+    h_fix = 0,
+    lam_init = c(50, -50)
+  )
+  testthat::expect_true(all(res_hi$done))
+  for (j in seq_len(ncol(x_u))) {
+    testthat::expect_true(all(res_hi$x[, j] <= hi_only + 1e-12))
+    testthat::expect_equal(sum(g_u * res_hi$x[, j]), 0, tolerance = 1e-10)
+  }
+
+  # Extreme bad lam_init forces bracketed bisection and unbracketed doubling
+  lo_ex <- c(0, 0, 0)
+  hi_ex <- c(120, 40, 120)
+  res_ex <- whep:::.rbt_mc_vec_bounded(
+    x_u,
+    g_u,
+    v_u,
+    vg_u,
+    lo_fc = lo_ex,
+    hi_fc = hi_ex,
+    rhs = 0,
+    h_fix = 0,
+    lam_init = c(-1e4, 1e4)
+  )
+  testthat::expect_true(all(res_ex$done))
+  for (j in seq_len(ncol(x_u))) {
+    testthat::expect_true(all(
+      res_ex$x[, j] >= lo_ex - 1e-12 & res_ex$x[, j] <= hi_ex + 1e-12
+    ))
+    testthat::expect_equal(sum(g_u * res_ex$x[, j]), 0, tolerance = 1e-10)
+  }
+
+  # Infeasible problem cleanly reports done = FALSE without NaN
+  res_inf <- whep:::.rbt_mc_vec_bounded(
+    x_fc = matrix(c(10, 10), nrow = 2L, ncol = 1L),
+    g_fc = c(1, 1),
+    v_fc = c(4, 4),
+    vg_fc = c(4, 4),
+    lo_fc = c(0, 0),
+    hi_fc = c(Inf, Inf),
+    rhs = -5,
+    h_fix = 0,
+    lam_init = 0
+  )
+  testthat::expect_false(res_inf$done[[1L]])
+})
+
+testthat::test_that("CBS auto_bound_active handles partial NA, stock_variation, discrepancy GLS, and mixed diag", {
+  # Mix: bound-active row with partial NA, unconstrained row, infeasible row
+  cbs_mix <- tibble::tribble(
+    ~production, ~food, ~feed, ~seed,    ~production_sd, ~food_sd, ~feed_sd,
+    85,          100,   10,    NA_real_, 2,              3,        10,
+    500,         350,   140,   10,       NA_real_,       NA_real_, NA_real_,
+    100,         200,   NA_real_, NA_real_, 0,           0,        NA_real_
+  )
+  diag_m <- whep::diagnose_balance_truncation(
+    cbs_mix,
+    closure = "exact",
+    options = list(auto_mc_draws = 80L, mc_seed = 42L)
+  )
+
+  # Conservation of stratum and element cell counts
+  st <- diag_m$by_stratum
+  n_ba_blk <- st$n_cells[st$stratum == "bound_active_block"]
+  n_ba_cel <- st$n_cells[st$stratum == "bound_active_cell"]
+  n_ba_sib <- st$n_cells[st$stratum == "bound_active_sibling"]
+  n_non_ba <- st$n_cells[st$stratum == "non_bound_active"]
+
+  testthat::expect_identical(diag_m$summary$n_blocks, 3L)
+  testthat::expect_identical(diag_m$summary$n_feasible, 2L)
+  testthat::expect_identical(diag_m$summary$n_bound_active_blocks, 1L)
+  testthat::expect_identical(diag_m$summary$n_mc_triggered_blocks, 1L)
+  testthat::expect_equal(diag_m$summary$frac_bound_active_blocks, 0.5)
+  testthat::expect_true(diag_m$summary$point_invariant)
+  testthat::expect_identical(n_ba_blk, n_ba_cel + n_ba_sib)
+  testthat::expect_identical(n_ba_blk + n_non_ba, nrow(diag_m$cells))
+  testthat::expect_identical(nrow(diag_m$cells), 7L)
+  testthat::expect_true(all(diag_m$cells$row_id %in% c(1L, 2L)))
+  testthat::expect_identical(sum(diag_m$by_element$n_cells), nrow(diag_m$cells))
+  testthat::expect_identical(
+    sum(diag_m$by_element$n_bound_active_cells),
+    n_ba_cel
+  )
+
+  # Partial-NA bound-active row keeps NA on missing col & matches block solver
+  rec_mc <- diag_m$reconciled_mc
+  testthat::expect_true(is.na(rec_mc$seed_sd_post[[1L]]))
+  testthat::expect_true(is.na(rec_mc$seed_sd_mc[[1L]]))
+  testthat::expect_true(is.na(rec_mc$seed_q05[[1L]]))
+  testthat::expect_true(is.na(rec_mc$seed_q95[[1L]]))
+  blk_r1 <- whep::reconcile_balance_block(
+    x0 = c(85, 100, 10),
+    sd = c(2, 3, 10),
+    g = c(1, -1, -1),
+    options = list(
+      mc_policy = "auto_bound_active",
+      auto_mc_draws = 80L,
+      mc_seed = 42L
+    )
+  )
+  testthat::expect_equal(
+    c(
+      rec_mc$production_sd_post[[1L]],
+      rec_mc$food_sd_post[[1L]],
+      rec_mc$feed_sd_post[[1L]]
+    ),
+    blk_r1$elements$sd_post,
+    tolerance = 1e-12
+  )
+
+  # Signed stock_variation (lower = -Inf) allows negative q05 while others >= 0
+  cbs_sv <- tibble::tribble(
+    ~production, ~food, ~feed, ~stock_variation, ~residuals,
+    85,          100,   5,     -5,               2,
+    500,         420,   100,   -20,              NA_real_
+  )
+  sd_custom <- c(
+    production = 0.02,
+    food = 0.02,
+    feed = 0.80,
+    stock_variation = 0.01
+  )
+  diag_sv <- whep::diagnose_balance_truncation(
+    cbs_sv,
+    closure = "exact",
+    sd_rel = sd_custom,
+    options = list(auto_mc_draws = 100L, mc_seed = 12L)
+  )
+  testthat::expect_true(diag_sv$summary$point_invariant)
+  testthat::expect_identical(diag_sv$summary$n_bound_active_blocks, 1L)
+  testthat::expect_lt(diag_sv$reconciled_mc$stock_variation_q05[[1L]], 0)
+  testthat::expect_gte(diag_sv$reconciled_mc$feed_q05[[1L]], 0)
+  testthat::expect_true(all(
+    diag_sv$reconciled_mc$stock_variation_q05 <=
+      diag_sv$reconciled_mc$stock_variation_q95
+  ))
+
+  # Discrepancy closure unconstrained GLS matches single-block solver to 1e-12
+  cbs_u <- tibble::tribble(
+    ~production, ~import, ~food, ~feed,
+    500,         100,     420,   160
+  )
+  rec_du <- whep::reconcile_cbs_balances(
+    cbs_u,
+    closure = "discrepancy",
+    options = list(mc_policy = "auto_bound_active", discrepancy_rel_sd = 0.05)
+  )
+  blk_du <- whep::reconcile_balance_block(
+    x0 = c(500, 100, 420, 160),
+    sd = c(500 * 0.03, 100 * 0.05, 420 * 0.08, 160 * 0.20),
+    g = c(1, 1, -1, -1),
+    options = list(
+      mc_policy = "auto_bound_active",
+      discrepancy_sd = max(600 * 0.05, 1e-3)
+    )
+  )
+  testthat::expect_equal(
+    c(
+      rec_du$production_sd_post,
+      rec_du$import_sd_post,
+      rec_du$food_sd_post,
+      rec_du$feed_sd_post
+    ),
+    blk_du$elements$sd_post,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    c(
+      rec_du$production_q05,
+      rec_du$import_q05,
+      rec_du$food_q05,
+      rec_du$feed_q05
+    ),
+    blk_du$elements$q05,
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("all-infeasible, sd_floor=0, dt immutability, restricted provenance, and helper edges work", {
+  # All-infeasible CBS
+  cbs_inf <- tibble::tibble(
+    production = c(100, 50),
+    food = c(200, 90),
+    production_sd = c(0, 0),
+    food_sd = c(0, 0)
+  )
+  d_inf <- whep::diagnose_balance_truncation(
+    cbs_inf,
+    closure = "exact",
+    options = list(auto_mc_draws = 20L, mc_seed = 5L)
+  )
+  testthat::expect_identical(d_inf$summary$n_blocks, 2L)
+  testthat::expect_identical(d_inf$summary$n_feasible, 0L)
+  testthat::expect_true(is.na(d_inf$summary$frac_bound_active_blocks))
+  testthat::expect_true(d_inf$summary$point_invariant)
+  testthat::expect_identical(nrow(d_inf$cells), 0L)
+  testthat::expect_identical(nrow(d_inf$by_stratum), 4L)
+  testthat::expect_true(all(d_inf$by_stratum$n_cells == 0L))
+  testthat::expect_identical(nrow(d_inf$by_element), 2L)
+  testthat::expect_true(all(d_inf$by_element$n_cells == 0L))
+
+  # sd_floor = 0 with all-zero row produces finite zero shifts (no NaN/Inf)
+  cbs_z <- tibble::tibble(
+    production = c(0, 85),
+    food = c(0, 100),
+    feed = c(0, 10)
+  )
+  d_z <- whep::diagnose_balance_truncation(
+    cbs_z,
+    options = list(sd_floor = 0, auto_mc_draws = 40L, mc_seed = 7L)
+  )
+  testthat::expect_true(d_z$summary$point_invariant)
+  row1_cells <- d_z$cells[d_z$cells$row_id == 1L, ]
+  testthat::expect_true(all(row1_cells$rel_shift_sd == 0))
+  testthat::expect_true(all(row1_cells$rel_shift_sd_prior == 0))
+  testthat::expect_false(any(is.nan(d_z$cells$rel_shift_sd)))
+
+  # .rbt_max_point_diff returns Inf on NA pattern mismatch
+  t1 <- tibble::tibble(
+    production = c(10, NA_real_),
+    balance_discrepancy = c(0, 0),
+    balance_residual = c(0, 0)
+  )
+  t2 <- tibble::tibble(
+    production = c(10, 5),
+    balance_discrepancy = c(0, 0),
+    balance_residual = c(0, 0)
+  )
+  testthat::expect_identical(
+    whep:::.rbt_max_point_diff(t1, t2, "production"),
+    Inf
+  )
+
+  # .rbt_safe_quantiles handles empty, all-nonfinite, singleton, and mixed
+  q_emp <- whep:::.rbt_safe_quantiles(numeric(0L))
+  testthat::expect_true(all(is.na(q_emp)))
+  q_bad <- whep:::.rbt_safe_quantiles(c(NA_real_, Inf, NaN))
+  testthat::expect_true(all(is.na(q_bad)))
+  q_one <- whep:::.rbt_safe_quantiles(c(NA_real_, 3.5, Inf))
+  testthat::expect_equal(unname(q_one), c(3.5, 3.5, 3.5))
+
+  # data.table input immutability + restricted provenance across ALL 6 slots
+  cbs_dt <- data.table::as.data.table(.rbt_test_mixed_cbs())
+  cbs_dt <- whep::whep_carry_access(
+    cbs_dt,
+    tibble::tibble(data_access = "restricted")
+  )
+  snap_dt <- serialize(cbs_dt, NULL)
+  diag_dt <- whep::diagnose_balance_truncation(
+    cbs_dt,
+    closure = "exact",
+    options = list(auto_mc_draws = 30L, mc_seed = 7L)
+  )
+  testthat::expect_identical(serialize(cbs_dt, NULL), snap_dt)
+  for (nm in c(
+    "summary",
+    "by_stratum",
+    "by_element",
+    "cells",
+    "reconciled_closed",
+    "reconciled_mc"
+  )) {
+    testthat::expect_s3_class(diag_dt[[nm]], "whep_restricted_tbl")
+    testthat::expect_identical(
+      whep::whep_data_access(diag_dt[[nm]]),
+      "restricted"
+    )
+    testthat::expect_null(attr(diag_dt[[nm]], ".internal.selfref"))
+  }
+
+  # 0-row restricted CBS preserves provenance on all 6 outputs
+  diag_e <- whep::diagnose_balance_truncation(cbs_dt[0L, ])
+  for (nm in names(diag_e)) {
+    testthat::expect_s3_class(diag_e[[nm]], "whep_restricted_tbl")
+    testthat::expect_identical(
+      whep::whep_data_access(diag_e[[nm]]),
+      "restricted"
+    )
+  }
+
+  # Additional validation abort paths
+  cbs <- .rbt_test_mixed_cbs()
+  testthat::expect_error(
+    whep::diagnose_balance_truncation(tibble::tibble(production = 100)),
+    "supply column and one use column"
+  )
+  testthat::expect_error(
+    whep::diagnose_balance_truncation(
+      tibble::tibble(production = Inf, food = 100)
+    ),
+    "finite numeric"
+  )
+  testthat::expect_error(
+    whep::diagnose_balance_truncation(
+      tibble::tibble(production = 100, food = 100, food_sd = -1)
+    ),
+    "non-negative finite numeric"
+  )
+  testthat::expect_error(
+    whep::diagnose_balance_truncation(
+      tibble::tibble(production = 100, food = 90, residuals = Inf)
+    ),
+    "finite numeric"
+  )
+  for (bad_s in list("42", NA, NaN, c(1L, 2L))) {
+    testthat::expect_error(
+      whep::diagnose_balance_truncation(cbs, options = list(seed = bad_s)),
+      "finite number"
+    )
+    testthat::expect_error(
+      whep::diagnose_balance_truncation(cbs, options = list(mc_seed = bad_s)),
+      "finite number"
+    )
+  }
+  for (bad_d in list(0L, -5L, NA_integer_, Inf, c(10L, 20L))) {
+    testthat::expect_error(
+      whep::diagnose_balance_truncation(
+        cbs,
+        options = list(auto_mc_draws = bad_d)
+      ),
+      "integer >= 2"
+    )
+  }
+  for (bad_dr in list(0, Inf, NA_real_, "0.05")) {
+    testthat::expect_error(
+      whep::diagnose_balance_truncation(
+        cbs,
+        options = list(discrepancy_rel_sd = bad_dr)
+      ),
+      "positive finite"
+    )
+  }
+  for (bad_sf in list(Inf, NA_real_, "0")) {
+    testthat::expect_error(
+      whep::diagnose_balance_truncation(cbs, options = list(sd_floor = bad_sf)),
+      "non-negative finite"
+    )
+  }
+})
