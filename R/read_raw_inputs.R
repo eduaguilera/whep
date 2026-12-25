@@ -589,17 +589,22 @@
 ) {
   dots <- as.character(match.call(expand.dots = FALSE)$...)
 
-  if (!data.table::is.data.table(df)) {
-    data.table::setDT(df)
-  }
-  dt <- df
+  dt <- data.table::setDT(as.list(df))
   dt <- .add_polity_columns_dt(
     dt,
     code_col = "area_code",
     year_col = "year",
-    include_unmapped = FALSE
+    include_unmapped = FALSE,
+    keep_cols = c(
+      "polity_area_code",
+      "polity_code",
+      "polity_name",
+      "has_geometry"
+    ),
+    copy_input = FALSE
   )
-  if (anyNA(dt[["polity_code"]])) {
+  did_subset <- anyNA(dt[["polity_code"]])
+  if (did_subset) {
     dt <- dt[!is.na(polity_code)]
   }
   # Warn when a source reports an area outside its recorded FAOSTAT reporting
@@ -613,6 +618,20 @@
   grp_cols <- if (use_keyby) sort_by else by_cols
 
   has_flag <- "fao_flag" %in% names(dt)
+  if (
+    nrow(dt) > 0L &&
+      is.numeric(dt[["value"]]) &&
+      anyDuplicated(dt, by = by_cols) == 0L
+  ) {
+    return(.agg_polities_singleton(
+      dt = dt,
+      by_cols = by_cols,
+      grp_cols = grp_cols,
+      use_keyby = use_keyby,
+      has_flag = has_flag,
+      did_subset = did_subset
+    ))
+  }
   if (has_flag) {
     enc <- .dt_encode_flag(dt$fao_flag)
     if (length(enc$vocab) == 0L) {
@@ -716,6 +735,59 @@
     )
   } else {
     data.table::setcolorder(out, c("year", "area_code", "area"))
+  }
+  out
+}
+
+.agg_polities_singleton <- function(
+  dt,
+  by_cols,
+  grp_cols,
+  use_keyby,
+  has_flag,
+  did_subset
+) {
+  val_v <- dt[["value"]]
+  if (anyNA(val_v)) {
+    val_v <- data.table::copy(val_v)
+    val_v[is.na(val_v)] <- if (is.integer(val_v)) 0L else 0
+  } else if (!did_subset) {
+    val_v <- data.table::copy(val_v)
+  }
+  cols_out <- list(
+    year = if (did_subset) dt[["year"]] else data.table::copy(dt[["year"]]),
+    area_code = if (did_subset) {
+      dt[["area_code"]]
+    } else {
+      data.table::copy(dt[["area_code"]])
+    },
+    area = dt[["polity_name"]]
+  )
+  for (col in setdiff(by_cols, c("year", "area_code"))) {
+    cols_out[[col]] <- if (did_subset) {
+      dt[[col]]
+    } else {
+      data.table::copy(dt[[col]])
+    }
+  }
+  cols_out[["value"]] <- val_v
+  cols_out[["reporting_polity_code"]] <- dt[["polity_code"]]
+  cols_out[["reporting_polity_name"]] <- data.table::copy(dt[["polity_name"]])
+  cols_out[["reporting_polity_has_geometry"]] <- dt[["has_geometry"]]
+  cols_out[["polity_area_code"]] <- dt[["polity_area_code"]]
+  if (has_flag) {
+    fl_v <- dt[["fao_flag"]]
+    cols_out[["fao_flag"]] <- if (all(is.na(fl_v))) {
+      rep(NA_character_, nrow(dt))
+    } else if (did_subset) {
+      fl_v
+    } else {
+      data.table::copy(fl_v)
+    }
+  }
+  out <- data.table::setDT(cols_out)
+  if (use_keyby) {
+    data.table::setorderv(out, grp_cols)
   }
   out
 }

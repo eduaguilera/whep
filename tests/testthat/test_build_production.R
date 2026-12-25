@@ -5716,3 +5716,270 @@ test_that(".label_completed_rows, .zero_proxy_land_areas, and .finalise_primary 
   expect_identical(attr(fin_d, "whep_access"), "restricted")
   expect_equal(nrow(fin_d), nrow(fin_u))
 })
+
+# -- Yield-chain scoping ceiling and mechanical guards (whep#1130) -------------
+
+test_that("raw yield-chain inputs cannot be truncated: n > 40 stock count and full-span u_nest", {
+  # Counterexample 1: `.combine_livestock()` branches on `fifelse(n > 40, NA, 0)`
+  # over the full reporting span. A series reported for 41 years (1961-2001)
+  # carries its stock into a missing 2010 row, whereas truncating raw inputs to
+  # a 20-year window (2000-2020, n = 2 <= 40) collapses 2010 to 0.
+  animals <- tibble::tribble(
+    ~Item_Code, ~item_cbs_code, ~item_cbs, ~Livestock_name,
+    1068,       1068,           "Ducks",   "Ducks"
+  )
+  yrs_obs <- 1961L:2001L
+  fao_full <- dplyr::bind_rows(
+    tibble::tibble(
+      year = yrs_obs,
+      polity_code = "ESP-1975-2025",
+      item_prod_code = "1068",
+      element = "Stocks",
+      unit = "An",
+      value = 500
+    ),
+    tibble::tibble(
+      year = 2010L,
+      polity_code = "FRA-1945-2025",
+      item_prod_code = "1068",
+      element = "Stocks",
+      unit = "An",
+      value = 800
+    )
+  )
+  stocks_empty <- tibble::tibble(
+    year = integer(0L),
+    polity_code = character(0L),
+    item_cbs_code = numeric(0L),
+    item_cbs = character(0L),
+    value = numeric(0L)
+  )
+  full_liv <- whep:::.combine_livestock(fao_full, stocks_empty, animals)
+  trunc_liv <- whep:::.combine_livestock(
+    dplyr::filter(fao_full, .data$year >= 2000L),
+    stocks_empty,
+    animals
+  )
+  esp_2010_full <- dplyr::filter(
+    full_liv,
+    .data$polity_code == "ESP-1975-2025",
+    .data$year == 2010L
+  )$value
+  esp_2010_trunc <- dplyr::filter(
+    trunc_liv,
+    .data$polity_code == "ESP-1975-2025",
+    .data$year == 2010L
+  )$value
+  expect_equal(esp_2010_full, 500)
+  expect_equal(esp_2010_trunc, 0)
+
+  # Counterexample 2: Truncating raw inputs to 2000-2020 drops a 1975 duck-meat
+  # report in FRA, removing FRA from `u_nest` at 2010 and changing `yield_glo`
+  # for ESP in 2010. Full-span inputs + `.compute_yields(target_years = ...)`
+  # stay bit-exact against full-range `.compute_yields()`.
+  pr <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod,                       ~item_prod_code, ~unit,   ~value, ~source,        ~fao_flag,
+    1975L, "FRA-1945-2025", "Ducks",                          "1068",          "LU",    10,     "FAOSTAT_prod", NA_character_,
+    1975L, "FRA-1945-2025", "Meat of ducks, fresh or chilled","1069",          "t",     20,     "FAOSTAT_prod", "A",
+    2010L, "FRA-1945-2025", "Ducks",                          "1068",          "LU",    10,     "FAOSTAT_prod", NA_character_,
+    2010L, "DEU-1990-2025", "Ducks",                          "1068",          "LU",    10,     "FAOSTAT_prod", NA_character_,
+    2010L, "DEU-1990-2025", "Meat of ducks, fresh or chilled","1069",          "t",     40,     "FAOSTAT_prod", "A",
+    2010L, "ESP-1975-2025", "Ducks",                          "1068",          "LU",    5,      "FAOSTAT_prod", NA_character_,
+    2015L, "ESP-1975-2025", "Ducks",                          "1068",          "LU",    5,      "FAOSTAT_prod", NA_character_,
+    2015L, "ESP-1975-2025", "Meat of ducks, fresh or chilled","1069",          "t",     NA_real_,"FAOSTAT_prod", NA_character_
+  )
+  empty_cbs <- tibble::tibble(
+    year = integer(0L),
+    polity_code = character(0L),
+    item_cbs_code = numeric(0L),
+    item_cbs = character(0L),
+    t_cbs = numeric(0L)
+  )
+  y_full <- suppressMessages(whep:::.compute_yields(pr, empty_cbs)) |>
+    dplyr::filter(.data$year %in% 2007L:2013L)
+  y_scoped <- suppressMessages(
+    whep:::.compute_yields(pr, empty_cbs, target_years = 2007L:2013L)
+  )
+  y_trunc <- suppressMessages(
+    whep:::.compute_yields(
+      dplyr::filter(pr, .data$year >= 2000L),
+      empty_cbs,
+      target_years = 2007L:2013L
+    )
+  )
+  expect_identical(y_scoped, y_full)
+  # Full-span global yield at 2010 includes FRA (10 LU) + DEU (10 LU) +
+  # ESP (5 LU) = 25 LU (40 / 25 = 1.6), whereas truncated inputs drop FRA
+  # from `u_nest`, leaving DEU + ESP = 15 LU (40 / 15 = 8 / 3).
+  deu_full_yg <- dplyr::filter(
+    y_full,
+    .data$year == 2010L,
+    .data$polity_code == "DEU-1990-2025",
+    .data$unit == "t_LU"
+  )$yield_glo
+  deu_trunc_yg <- dplyr::filter(
+    y_trunc,
+    .data$year == 2010L,
+    .data$polity_code == "DEU-1990-2025",
+    .data$unit == "t_LU"
+  )$yield_glo
+  expect_equal(deu_full_yg, 40 / 25)
+  expect_equal(deu_trunc_yg, 40 / 15)
+})
+
+test_that(".compute_yields under ssm_local couples globally and matches unscoped", {
+  pr <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod, ~item_prod_code, ~unit, ~value, ~source,        ~fao_flag,
+    1980L, "ESP-1975-2025", "Wheat",    "15",            "ha",  100,    "FAOSTAT_prod", "A",
+    1980L, "ESP-1975-2025", "Wheat",    "15",            "t",   200,    "FAOSTAT_prod", "A",
+    1995L, "ESP-1975-2025", "Wheat",    "15",            "ha",  100,    "FAOSTAT_prod", "A",
+    1995L, "ESP-1975-2025", "Wheat",    "15",            "t",   350,    "FAOSTAT_prod", "A",
+    2010L, "ESP-1975-2025", "Wheat",    "15",            "ha",  100,    "FAOSTAT_prod", "A",
+    2020L, "ESP-1975-2025", "Wheat",    "15",            "ha",  100,    "FAOSTAT_prod", "A",
+    2020L, "ESP-1975-2025", "Wheat",    "15",            "t",   500,    "FAOSTAT_prod", "A"
+  )
+  empty_cbs <- tibble::tibble(
+    year = integer(0L),
+    polity_code = character(0L),
+    item_cbs_code = numeric(0L),
+    item_cbs = character(0L),
+    t_cbs = numeric(0L)
+  )
+  unscoped <- suppressMessages(
+    whep:::.compute_yields(pr, empty_cbs, gapfill_method = "ssm_local")
+  )
+  with_target <- suppressMessages(
+    whep:::.compute_yields(
+      pr,
+      empty_cbs,
+      gapfill_method = "ssm_local",
+      target_years = 2007L:2013L
+    )
+  )
+  expect_identical(with_target, unscoped)
+})
+
+test_that(".read_production disables extract retention on Stage 1b full-span CBS read", {
+  seen <- new.env(parent = emptyenv())
+  seen$extracts_flag <- list()
+  testthat::local_mocked_bindings(
+    .read_cbs_production = function(years = NULL, elements = NULL) {
+      tag <- if (is.null(elements)) "stage1a" else "stage1b"
+      seen$extracts_flag[[tag]] <- isTRUE(whep:::.prod_build_opts$extracts)
+      out <- data.table::as.data.table(.stub_fao_rows(years))
+      if (isTRUE(whep:::.prod_build_opts$extracts)) {
+        attr(out, ".cb_extracts") <- list(tag = tag)
+      }
+      out
+    },
+    .read_fao_crop_liv = function(years = NULL) .stub_fao_rows(years),
+    .build_fodder = function(fao_crop_liv, years = NULL, fodder_split = NULL) {
+      fao_crop_liv[0, ]
+    },
+    .build_livestock_stocks = function(fao_combined, years = NULL) {
+      fao_combined[0, ]
+    },
+    .build_livestock_slaughter = function(fao_combined) fao_combined[0, ],
+    .combine_primary_raw = function(fao_combined, fao_liv_all) fao_combined,
+    .compute_yields = function(primary_raw, cbs_prod_raw, target_years = NULL) {
+      seen$cbs_has_extracts_attr <- !is.null(attr(cbs_prod_raw, ".cb_extracts"))
+      primary_raw |>
+        dplyr::select("year", "area_code") |>
+        dplyr::left_join(.stub_yield_anchors(), by = "year") |>
+        whep::fill_linear(yield_c, .by = "area_code")
+    },
+    .assemble_production_raw = function(yield_all, stocks = NULL, ...) {
+      tibble::as_tibble(yield_all)
+    },
+    .prepare_historical_production = function(historical_data, years) {
+      tibble::tibble()
+    },
+    .read_land_areas = function(years = NULL, ...) NULL,
+    .read_int_yields = function(years = NULL) NULL,
+    .historical_land_wide = function(land_method, years) NULL,
+    .extend_historical = function(df, ...) df,
+    .build_grassland = function(land_areas) tibble::tibble(),
+    .production_flag_lookup = function(df) NULL,
+    .add_historical_yields = function(df, int_yields) df,
+    .finalise_primary = function(df) df,
+    .attach_production_flags = function(df, flags) df,
+    .package = "whep"
+  )
+
+  res <- suppressMessages(whep:::.read_production(2010L, 2010L))
+  expect_true(seen$extracts_flag$stage1a)
+  expect_false(seen$extracts_flag$stage1b)
+  expect_false(seen$cbs_has_extracts_attr)
+  expect_identical(attr(res, ".cb_extracts"), list(tag = "stage1a"))
+})
+
+test_that(".read_fodder_old pushes Fodder_green ItemCode filter and keeps exact rows", {
+  seen <- new.env(parent = emptyenv())
+  raw_fixture <- data.table::data.table(
+    AreaCode = c(203L, 203L),
+    ItemCode = c(636L, 15L),
+    ItemName = c("Maize for forage+silage", "Wheat"),
+    Year = c(2010L, 2010L),
+    Value = c(1000, 5000)
+  )
+  testthat::local_mocked_bindings(
+    .read_input = function(pin_alias, years = NULL, year_col = NULL) {
+      seen$pin <- pin_alias
+      seen$spec <- whep:::.read_pushdown_env$spec
+      data.table::copy(raw_fixture)
+    },
+    .package = "whep"
+  )
+
+  out <- whep:::.read_fodder_old(years = NULL)
+  expect_identical(seen$pin, "faostat-production-old")
+  expect_true(is.list(seen$spec$row_filter))
+  pushed_codes <- seen$spec$row_filter[[1L]][["ItemCode"]]
+  expect_true(636L %in% pushed_codes)
+  expect_false(15L %in% pushed_codes)
+  # Post-filter still drops non-fodder items even when a mock ignores pushdown.
+  expect_equal(nrow(out), 1L)
+  expect_identical(out$item_prod_code, "636")
+  expect_identical(out$Cat_1, "Fodder_green")
+})
+
+test_that(".read_int_yields fast-paths post-1961 windows without reading pin", {
+  seen <- new.env(parent = emptyenv())
+  seen$called <- 0L
+  testthat::local_mocked_bindings(
+    .read_input = function(pin_alias, years = NULL, year_col = NULL) {
+      seen$called <- seen$called + 1L
+      data.table::data.table(
+        year = 1950,
+        area_code = 203L,
+        item_code = 15L,
+        yield = 1.5
+      )
+    },
+    .package = "whep"
+  )
+
+  post <- whep:::.read_int_yields(years = 2007L:2013L)
+  expect_equal(seen$called, 0L)
+  expect_equal(nrow(post), 0L)
+  expect_identical(
+    names(post),
+    c(
+      "year",
+      "polity_code",
+      "item_prod_code",
+      "yield",
+      "yield_spike_replaced",
+      "area_code"
+    )
+  )
+  expect_true(data.table::is.data.table(post))
+
+  empty_yrs <- whep:::.read_int_yields(years = integer(0L))
+  expect_equal(seen$called, 0L)
+  expect_equal(nrow(empty_yrs), 0L)
+
+  pre <- suppressMessages(whep:::.read_int_yields(years = 1950L:2010L))
+  expect_equal(seen$called, 1L)
+  expect_equal(nrow(pre), 1L)
+})
