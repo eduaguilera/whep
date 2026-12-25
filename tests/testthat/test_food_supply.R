@@ -252,10 +252,24 @@ testthat::test_that("faostat_fbs passes the injected supply through", {
 })
 
 testthat::test_that("the chosen protein basis is recorded in the output", {
-  bases <- c("edible_portion", "whole_commodity", "product_nitrogen")
+  bases <- c(
+    "edible_portion",
+    "whole_commodity",
+    "product_nitrogen",
+    "fbs_polity"
+  )
+  fbs_dens <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~protein_g_kg_fm,
+    2010L, "AUS-1901-2025", 2511L,          93.0
+  )
   recorded <- purrr::map_chr(bases, function(basis) {
+    dat <- if (basis == "fbs_polity") {
+      c(.food_data(), list(fbs_protein_density = fbs_dens))
+    } else {
+      .food_data()
+    }
     out <- whep::build_food_supply(
-      data = .food_data(),
+      data = dat,
       protein_basis = basis
     )
     unique(out$method_protein_basis)
@@ -472,6 +486,7 @@ testthat::test_that("build_food_supply(example = TRUE) has the contract shape", 
       "population",
       "food_item_count",
       "food_balance_source",
+      "fbs_protein_density_share",
       "method_food_supply",
       "method_protein_basis",
       "method_basket"
@@ -479,6 +494,8 @@ testthat::test_that("build_food_supply(example = TRUE) has the contract shape", 
   )
   testthat::expect_type(out$food_item_count, "integer")
   testthat::expect_true(all(out$food_balance_source == "unknown"))
+  testthat::expect_type(out$fbs_protein_density_share, "double")
+  testthat::expect_true(all(is.na(out$fbs_protein_density_share)))
 })
 
 testthat::test_that("wheat food protein is on the flour basis (#796)", {
@@ -1183,4 +1200,538 @@ testthat::test_that("build_food_supply preserves full schema on zero-row inputs 
   testthat::expect_identical(names(excl_pre), names(out_empty))
   testthat::expect_type(excl_pre$food_item_count, "integer")
   testthat::expect_type(excl_pre$food_balance_source, "character")
+  testthat::expect_type(excl_pre$fbs_protein_density_share, "double")
+})
+
+# ---- Per-polity FBS protein density (#1593) ---------------------------------
+
+.fbs1593_old <- function() {
+  tibble::tribble(
+    ~`Area Code`, ~`Item Code`, ~`Element Code`, ~Year, ~Value,
+    # Guatemala 2010 maize (old vintage: 89.3 g/kg; overridden by new vintage)
+    89L,          2514L,        645L,            2010L, 100.0,
+    89L,          2514L,        674L,            2010L, 89.3 * 100.0 / 365,
+    # Guatemala 2005 maize (old vintage only)
+    89L,          2514L,        645L,            2005L, 100.0,
+    89L,          2514L,        674L,            2005L, 88.0 * 100.0 / 365,
+    # Spain 2005 milled rice (2805 -> 2807 on milled basis, unchanged density)
+    203L,         2805L,        645L,            2005L, 10.0,
+    203L,         2805L,        674L,            2005L, 70.0 * 10.0 / 365,
+    # Aggregates that must be dropped: 351 China (#939), 5000 World, item 2901
+    351L,         2514L,        645L,            2010L, 10.0,
+    351L,         2514L,        674L,            2010L, 62.9 * 10.0 / 365,
+    5000L,        2514L,        645L,            2010L, 18.0,
+    5000L,        2514L,        674L,            2010L, 71.9 * 18.0 / 365,
+    89L,          2901L,        645L,            2010L, 400.0,
+    89L,          2901L,        674L,            2010L, 70.0,
+    89L,          2501L,        511L,            2010L, 14630.0
+  )
+}
+
+.fbs1593_new <- function() {
+  tibble::tribble(
+    ~`Area Code`, ~`Item Code`, ~`Element Code`, ~Year, ~Value,
+    # Guatemala 2010 maize (new vintage: 71.5 g/kg; wins over old vintage)
+    89L,          2514L,        645L,            2010L, 100.0,
+    89L,          2514L,        674L,            2010L, 71.5 * 100.0 / 365,
+    # USA 2010 maize (new vintage: 46.4 g/kg)
+    231L,         2514L,        645L,            2010L, 12.0,
+    231L,         2514L,        674L,            2010L, 46.4 * 12.0 / 365,
+    # Spain 2010 paddy rice (2807: 46.9 g/kg paddy -> 46.9 / 0.67 milled)
+    203L,         2807L,        645L,            2010L, 15.0,
+    203L,         2807L,        674L,            2010L, 46.9 * 15.0 / 365,
+    # India 2010 oats: 674 rounded to 0, positive protein in 671/5142 (75.74 g/kg)
+    100L,         2516L,        645L,            2010L, 0.02,
+    100L,         2516L,        674L,            2010L, 0.0,
+    100L,         2516L,        5142L,           2010L, 19.0,
+    100L,         2516L,        671L,            2010L, 1439.0,
+    # Genuine zero-protein item (sugar 2542)
+    203L,         2542L,        645L,            2010L, 25.0,
+    203L,         2542L,        674L,            2010L, 0.0,
+    # Implausible > 1000 g/kg artifact (Saudi Arabia soybeans 1582 g/kg -> dropped)
+    194L,         2555L,        645L,            2010L, 0.03,
+    194L,         2555L,        674L,            2010L, 0.13,
+    # Division by zero (food == 0 -> dropped)
+    203L,         2511L,        645L,            2010L, 0.0,
+    203L,         2511L,        674L,            2010L, 10.0,
+    # Unfolded Sudan + South Sudan in 2015
+    276L,         2514L,        645L,            2015L, 20.0,
+    276L,         2514L,        674L,            2015L, 65.0 * 20.0 / 365,
+    277L,         2514L,        645L,            2015L, 30.0,
+    277L,         2514L,        674L,            2015L, 75.0 * 30.0 / 365
+  )
+}
+
+testthat::test_that("build_fbs_protein_density resolves polities, rice basis, and bounds (#1593)", {
+  dens <- suppressMessages(whep::build_fbs_protein_density(
+    data = list(fbs_old = .fbs1593_old(), fbs_new = .fbs1593_new())
+  ))
+
+  testthat::expect_s3_class(dens, "tbl_df")
+  testthat::expect_false("area_code" %in% names(dens))
+  testthat::expect_true(all(
+    c(
+      "year",
+      "polity_code",
+      "item_cbs_code",
+      "protein_g_kg_fm",
+      "fbs_density_source",
+      "reporting_polity_code"
+    ) %in%
+      names(dens)
+  ))
+  testthat::expect_equal(
+    anyDuplicated(dens[c("year", "polity_code", "item_cbs_code")]),
+    0L
+  )
+  # Physical bounds: finite and within [0, 1000] g protein / kg food.
+  testthat::expect_true(all(
+    is.finite(dens$protein_g_kg_fm) &
+      dens$protein_g_kg_fm >= 0 &
+      dens$protein_g_kg_fm <= 1000
+  ))
+
+  # New vintage wins over old on overlapping (2010, GTM, 2514); 2005 stays old.
+  gtm_2010 <- dplyr::filter(
+    dens,
+    .data$year == 2010L,
+    .data$polity_code == "GTM-1821-2025",
+    .data$item_cbs_code == 2514L
+  )
+  testthat::expect_equal(nrow(gtm_2010), 1L)
+  testthat::expect_equal(gtm_2010$protein_g_kg_fm, 71.5)
+  testthat::expect_equal(gtm_2010$fbs_density_source, "FAOSTAT FBS new")
+
+  gtm_2005 <- dplyr::filter(
+    dens,
+    .data$year == 2005L,
+    .data$polity_code == "GTM-1821-2025",
+    .data$item_cbs_code == 2514L
+  )
+  testthat::expect_equal(gtm_2005$protein_g_kg_fm, 88.0)
+  testthat::expect_equal(gtm_2005$fbs_density_source, "FAOSTAT FBS old")
+
+  # USA 2010 maize matches 46.4 g/kg.
+  usa_2010 <- dplyr::filter(
+    dens,
+    .data$year == 2010L,
+    .data$polity_code == "USA-1959-2025",
+    .data$item_cbs_code == 2514L
+  )
+  testthat::expect_equal(usa_2010$protein_g_kg_fm, 46.4)
+
+  # Default milled rice basis: old 2805 -> 2807 unchanged, new 2807 / 0.67.
+  esp_rice_2005 <- dplyr::filter(
+    dens,
+    .data$year == 2005L,
+    .data$polity_code == "ESP-1800-2025",
+    .data$item_cbs_code == 2807L
+  )
+  testthat::expect_equal(esp_rice_2005$protein_g_kg_fm, 70.0)
+
+  esp_rice_2010 <- dplyr::filter(
+    dens,
+    .data$year == 2010L,
+    .data$polity_code == "ESP-1800-2025",
+    .data$item_cbs_code == 2807L
+  )
+  testthat::expect_equal(esp_rice_2010$protein_g_kg_fm, 46.9 / 0.67)
+
+  # Raw rice basis leaves item codes and paddy density untouched.
+  dens_raw <- suppressMessages(whep::build_fbs_protein_density(
+    data = list(fbs_old = .fbs1593_old(), fbs_new = .fbs1593_new()),
+    rice_basis = "raw"
+  ))
+  testthat::expect_equal(
+    dplyr::filter(
+      dens_raw,
+      .data$year == 2010L,
+      .data$polity_code == "ESP-1800-2025",
+      .data$item_cbs_code == 2807L
+    )$protein_g_kg_fm,
+    46.9
+  )
+  testthat::expect_true(2805L %in% dens_raw$item_cbs_code)
+
+  # Tonnage recovery when 674 rounded to 0 (India oats).
+  ind_oats <- dplyr::filter(
+    dens,
+    .data$year == 2010L,
+    .data$polity_code == "IND-1949-2025",
+    .data$item_cbs_code == 2516L
+  )
+  testthat::expect_equal(ind_oats$protein_g_kg_fm, 1439.0 / 19.0)
+
+  # Genuine zero-protein item kept at 0; >1000 g/kg and food==0 dropped.
+  esp_sugar <- dplyr::filter(
+    dens,
+    .data$year == 2010L,
+    .data$polity_code == "ESP-1800-2025",
+    .data$item_cbs_code == 2542L
+  )
+  testthat::expect_equal(esp_sugar$protein_g_kg_fm, 0)
+  testthat::expect_false("SAU-2000-2025" %in% dens$polity_code)
+  testthat::expect_equal(
+    nrow(dplyr::filter(
+      dens,
+      .data$polity_code == "ESP-1800-2025",
+      .data$item_cbs_code == 2511L
+    )),
+    0L
+  )
+
+  # Aggregates dropped: 2901 Grand Total, 2501 Population, World, 351 China.
+  testthat::expect_false(any(dens$item_cbs_code %in% c(2501L, 2901L)))
+  testthat::expect_setequal(
+    dplyr::filter(dens, .data$year == 2015L)$polity_code,
+    c("SDN-2011-2025", "SSD-2011-2025")
+  )
+})
+
+testthat::test_that("build_fbs_protein_density filters years, validates layouts, and ships example", {
+  # Year outside fbs_old span returns clean rows from fbs_new without erroring.
+  d2015 <- suppressMessages(whep::build_fbs_protein_density(
+    years = 2015L,
+    data = list(fbs_old = .fbs1593_old(), fbs_new = .fbs1593_new())
+  ))
+  testthat::expect_true(all(d2015$year == 2015L))
+  testthat::expect_equal(nrow(d2015), 2L)
+
+  # Non-empty pin carrying no food/protein elements aborts loudly (#1034).
+  broken <- tibble::tribble(
+    ~`Area Code`, ~`Item Code`, ~`Element Code`, ~Year, ~Value,
+    203L,         2511L,        5511L,           2010L, 6000
+  )
+  testthat::expect_error(
+    whep::build_fbs_protein_density(
+      data = list(fbs_old = broken, fbs_new = .fbs1593_new())
+    ),
+    class = "whep_absent_input"
+  )
+
+  # Example path carries the contract columns and resolves every polity.
+  ex <- whep::build_fbs_protein_density(example = TRUE)
+  testthat::expect_s3_class(ex, "tbl_df")
+  testthat::expect_gt(nrow(ex), 0L)
+  testthat::expect_true(all(
+    c(
+      "year",
+      "polity_code",
+      "item_cbs_code",
+      "protein_g_kg_fm",
+      "fbs_density_source",
+      "reporting_polity_code"
+    ) %in%
+      names(ex)
+  ))
+  testthat::expect_false(anyNA(ex$reporting_polity_code))
+})
+
+testthat::test_that("protein_basis = 'fbs_polity' applies polity densities, world fallback, and provenance (#1593)", {
+  # Three polities:
+  # - GTM: maize (2514, FBS matched 71.5 g/kg) + wheat (2511, unmatched -> world fallback)
+  # - USA: maize (2514, FBS matched 46.4 g/kg) only -> 100% FBS share
+  # - ESP: wheat (2511, unmatched -> world fallback) only -> 0% FBS share
+  cbs <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~food_t,
+    2010L, "GTM-1821-2025", 2514L,          1000,
+    2010L, "GTM-1821-2025", 2511L,          500,
+    2010L, "USA-1959-2025", 2514L,          1000,
+    2010L, "ESP-1800-2025", 2511L,          500
+  )
+  pop <- tibble::tribble(
+    ~year, ~polity_code,    ~population,
+    2010L, "GTM-1821-2025", 10000,
+    2010L, "USA-1959-2025", 10000,
+    2010L, "ESP-1800-2025", 10000
+  )
+  fbs_dens <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~protein_g_kg_fm,
+    2010L, "GTM-1821-2025", 2514L,          71.5,
+    2010L, "USA-1959-2025", 2514L,          46.4
+  )
+  data <- list(
+    cbs_food = cbs,
+    population = pop,
+    fbs_protein_density = fbs_dens
+  )
+
+  base <- whep::build_food_supply(
+    data = list(cbs_food = cbs, population = pop)
+  )
+  pol <- whep::build_food_supply(
+    data = data,
+    protein_basis = "fbs_polity"
+  )
+
+  # Default basis is unchanged and stamps NA share.
+  testthat::expect_true(all(base$method_protein_basis == "edible_portion"))
+  testthat::expect_true(all(is.na(base$fbs_protein_density_share)))
+  testthat::expect_true(all(pol$method_protein_basis == "fbs_polity"))
+
+  # Energy is unaffected by protein_basis.
+  testthat::expect_identical(
+    dplyr::arrange(pol, .data$polity_code)$energy_kcal_cap_day,
+    dplyr::arrange(base, .data$polity_code)$energy_kcal_cap_day
+  )
+
+  # USA (100% FBS maize 46.4 g/kg): exact protein and share = 1.
+  usa <- dplyr::filter(pol, .data$polity_code == "USA-1959-2025")
+  testthat::expect_equal(
+    usa$protein_g_cap_day,
+    1000 * 0.0464 * 1e6 / 10000 / 365
+  )
+  testthat::expect_equal(usa$fbs_protein_density_share, 1.0)
+
+  # GTM (maize 71.5 g/kg FBS + wheat 93 g/kg world fallback): exact sum & share.
+  gtm <- dplyr::filter(pol, .data$polity_code == "GTM-1821-2025")
+  gtm_fbs_t <- 1000 * 0.0715
+  gtm_fb_t <- 500 * 0.093
+  testthat::expect_equal(
+    gtm$protein_g_cap_day,
+    (gtm_fbs_t + gtm_fb_t) * 1e6 / 10000 / 365
+  )
+  testthat::expect_equal(
+    gtm$fbs_protein_density_share,
+    gtm_fbs_t / (gtm_fbs_t + gtm_fb_t)
+  )
+
+  # On identical maize tonnage, GTM / USA maize protein == 71.5 / 46.4.
+  gtm_maize_only <- whep::build_food_supply(
+    data = list(
+      cbs_food = dplyr::filter(cbs, .data$item_cbs_code == 2514L),
+      population = pop,
+      fbs_protein_density = fbs_dens
+    ),
+    protein_basis = "fbs_polity"
+  )
+  testthat::expect_equal(
+    dplyr::filter(
+      gtm_maize_only,
+      .data$polity_code == "GTM-1821-2025"
+    )$protein_g_cap_day /
+      dplyr::filter(
+        gtm_maize_only,
+        .data$polity_code == "USA-1959-2025"
+      )$protein_g_cap_day,
+    71.5 / 46.4
+  )
+
+  # ESP (0% matched -> world fallback): matches default bit-for-bit, share = 0.
+  esp_pol <- dplyr::filter(pol, .data$polity_code == "ESP-1800-2025")
+  esp_base <- dplyr::filter(base, .data$polity_code == "ESP-1800-2025")
+  testthat::expect_equal(esp_pol$protein_g_cap_day, esp_base$protein_g_cap_day)
+  testthat::expect_equal(esp_pol$fbs_protein_density_share, 0.0)
+
+  # Invariants: positivity and share within [0, 1].
+  testthat::expect_true(all(pol$protein_g_cap_day >= 0))
+  testthat::expect_true(all(
+    pol$fbs_protein_density_share >= 0 & pol$fbs_protein_density_share <= 1
+  ))
+
+  # Zero-protein polity produces NA share rather than NaN.
+  zero_cbs <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~food_t,
+    2010L, "ESP-1800-2025", 2542L,          500
+  )
+  zero_dens <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~protein_g_kg_fm,
+    2010L, "ESP-1800-2025", 2542L,          0
+  )
+  zero_out <- whep::build_food_supply(
+    data = list(
+      cbs_food = zero_cbs,
+      population = pop,
+      fbs_protein_density = zero_dens
+    ),
+    protein_basis = "fbs_polity"
+  )
+  testthat::expect_equal(zero_out$protein_g_cap_day, 0)
+  testthat::expect_true(is.na(zero_out$fbs_protein_density_share))
+})
+
+testthat::test_that("fbs_polity works from injected raw FBS pins and resolves legacy area_code", {
+  cbs <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~food_t,
+    2010L, "GTM-1821-2025", 2514L,          1000,
+    2010L, "USA-1959-2025", 2514L,          1000
+  )
+  pop <- tibble::tribble(
+    ~year, ~polity_code,    ~population,
+    2010L, "GTM-1821-2025", 10000,
+    2010L, "USA-1959-2025", 10000
+  )
+  out_pins <- suppressMessages(whep::build_food_supply(
+    data = list(
+      cbs_food = cbs,
+      population = pop,
+      fbs_old = .fbs1593_old(),
+      fbs_new = .fbs1593_new()
+    ),
+    protein_basis = "fbs_polity"
+  ))
+  testthat::expect_equal(
+    dplyr::filter(
+      out_pins,
+      .data$polity_code == "GTM-1821-2025"
+    )$protein_g_cap_day,
+    1000 * 0.0715 * 1e6 / 10000 / 365
+  )
+  testthat::expect_equal(
+    dplyr::filter(
+      out_pins,
+      .data$polity_code == "USA-1959-2025"
+    )$protein_g_cap_day,
+    1000 * 0.0464 * 1e6 / 10000 / 365
+  )
+
+  # Legacy area_code in data$fbs_protein_density resolves year-aware at
+  # Boundary 1 and never calls whep_read_file() when densities are supplied.
+  dens_legacy <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code, ~protein_g_kg_fm,
+    2010L, 89L,        2514L,          71.5,
+    2010L, 231L,       2514L,          46.4
+  )
+  testthat::local_mocked_bindings(
+    whep_read_file = function(...) {
+      testthat::fail(
+        "whep_read_file() must not run when fbs_protein_density is supplied"
+      )
+    },
+    .package = "whep"
+  )
+  out_legacy <- whep::build_food_supply(
+    data = list(
+      cbs_food = cbs,
+      population = pop,
+      fbs_protein_density = dens_legacy
+    ),
+    protein_basis = "fbs_polity"
+  )
+  testthat::expect_equal(
+    out_legacy$protein_g_cap_day,
+    out_pins$protein_g_cap_day
+  )
+})
+
+testthat::test_that("fbs_polity aborts with whep_absent_input on unmatched density and guards schema (#1034, #1593)", {
+  cbs <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~food_t,
+    2010L, "GTM-1821-2025", 2514L,          1000
+  )
+  pop <- tibble::tribble(
+    ~year, ~polity_code,    ~population,
+    2010L, "GTM-1821-2025", 10000
+  )
+  wrong_year <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~protein_g_kg_fm,
+    2005L, "GTM-1821-2025", 2514L,          71.5
+  )
+  # Even though world fallback would produce a positive, consistent protein
+  # figure, supplying a density table that matches zero rows must abort (#1034).
+  fallback <- whep::build_food_supply(
+    data = list(cbs_food = cbs, population = pop)
+  )
+  expect_supplied_guard(
+    identity = all(
+      is.finite(fallback$protein_g_cap_day) & fallback$protein_g_cap_day > 0
+    ),
+    guard = whep::build_food_supply(
+      data = list(
+        cbs_food = cbs,
+        population = pop,
+        fbs_protein_density = wrong_year
+      ),
+      protein_basis = "fbs_polity"
+    ),
+    class = "whep_absent_input"
+  )
+
+  # Out-of-range densities (> 1000 g/kg) warn and are dropped; when none
+  # survive, the absent-input guard fires.
+  bad_range <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~protein_g_kg_fm,
+    2010L, "GTM-1821-2025", 2514L,          1582.0
+  )
+  testthat::expect_warning(
+    testthat::expect_error(
+      whep::build_food_supply(
+        data = list(
+          cbs_food = cbs,
+          population = pop,
+          fbs_protein_density = bad_range
+        ),
+        protein_basis = "fbs_polity"
+      ),
+      class = "whep_absent_input"
+    ),
+    "outside \\[0, 1000\\]"
+  )
+
+  # Empty fbs_protein_density with non-empty cbs_food also aborts loudly.
+  empty_dens <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    item_cbs_code = integer(),
+    protein_g_kg_fm = numeric()
+  )
+  testthat::expect_error(
+    whep::build_food_supply(
+      data = list(
+        cbs_food = cbs,
+        population = pop,
+        fbs_protein_density = empty_dens
+      ),
+      protein_basis = "fbs_polity"
+    ),
+    class = "whep_absent_input"
+  )
+
+  # Invalid density schema or duplicate keys abort cleanly at Boundary 1.
+  testthat::expect_error(
+    whep::build_food_supply(
+      data = list(
+        cbs_food = cbs,
+        population = pop,
+        fbs_protein_density = "not_a_df"
+      ),
+      protein_basis = "fbs_polity"
+    ),
+    class = "whep_food_invalid_fbs_density"
+  )
+  dup_dens <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~protein_g_kg_fm,
+    2010L, "GTM-1821-2025", 2514L,          71.5,
+    2010L, "GTM-1821-2025", 2514L,          72.0
+  )
+  testthat::expect_error(
+    whep::build_food_supply(
+      data = list(
+        cbs_food = cbs,
+        population = pop,
+        fbs_protein_density = dup_dens
+      ),
+      protein_basis = "fbs_polity"
+    ),
+    class = "whep_food_invalid_fbs_density"
+  )
+
+  # Zero-row cbs_food preserves full schema under fbs_polity.
+  empty_cbs <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    item_cbs_code = integer(),
+    food_t = numeric()
+  )
+  out_empty_pol <- whep::build_food_supply(
+    data = list(
+      cbs_food = empty_cbs,
+      population = pop,
+      fbs_protein_density = empty_dens
+    ),
+    protein_basis = "fbs_polity"
+  )
+  testthat::expect_equal(nrow(out_empty_pol), 0L)
+  testthat::expect_type(out_empty_pol$fbs_protein_density_share, "double")
+  testthat::expect_type(out_empty_pol$method_protein_basis, "character")
 })
