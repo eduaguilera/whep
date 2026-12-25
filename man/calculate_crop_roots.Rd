@@ -9,7 +9,8 @@ calculate_crop_roots(
   method = c("ensemble", "root_shoot", "reference"),
   weights = list(w_ref = 0.5),
   irrigation = c("except_paddy", "all_crops", "none"),
-  unmapped_root_n = c("wheat_reference", "uncorrected")
+  unmapped_root_n = c("wheat_reference", "uncorrected"),
+  ipcc_crop_scope = c("core", "extended")
 )
 }
 \arguments{
@@ -45,13 +46,25 @@ maintainer decision on whep#1663) or \code{"uncorrected"} (fills missing
 \code{rs_n_sensitivity} with 0, applying no nitrogen root:shoot adjustment,
 matching \code{\link[=calculate_crop_residues]{calculate_crop_residues()}}). Recorded per row in
 \code{method_root_n_group}.}
+
+\item{ipcc_crop_scope}{Which \code{ipcc_crop_mapping} items enter
+\code{ipcc_root_coefs}: \code{"core"} (default, keeps the 62 \code{crop_group = "Other"}
+rows added in whep#1437 at \code{ipcc_crop = NA} so published values stay
+unchanged) or \code{"extended"} (fills missing \code{ipcc_crop} from
+\code{ipcc_crop_extended}: \code{Cotton}, \code{Other_fiber}, \code{Permanent_crops},
+\code{Fodder_crops}, \code{Vegetables}; whep#1498). Note that \code{Cotton},
+\code{Other_fiber}, \code{Permanent_crops} and \code{Vegetables} carry \verb{assumed, unverified} \code{rs_default} rows, \code{Fodder_crops} applies perennial-grass
+\code{rs_default = 0.80} (vs 0.54 non-N-fixing forages and 0.22 grain maize),
+and all five carry unverified \code{bg_ref_dm_t_ha}. Recorded in
+\code{method_ipcc_crop_scope}.}
 }
 \value{
-The input tibble with \code{root_dm_t}, \code{method_root} and
-\code{method_root_n_group}, plus \code{method_root_irrigation} when \code{x} has
-\code{water_regime}. \code{method_root_n_group} is \code{"not_applied"} when \code{x} has no
-\code{n_input_kg_ha}, \code{"ipcc_group"} when \code{n_input_kg_ha} is present and the
-item maps to \code{crop_rs_n_response}, and \code{"unmapped_wheat_reference"} or
+The input tibble with \code{root_dm_t}, \code{method_root},
+\code{method_ipcc_crop_scope} and \code{method_root_n_group}, plus
+\code{method_root_irrigation} when \code{x} has \code{water_regime}.
+\code{method_root_n_group} is \code{"not_applied"} when \code{x} has no \code{n_input_kg_ha},
+\code{"ipcc_group"} when \code{n_input_kg_ha} is present and the item maps to
+\code{crop_rs_n_response}, and \code{"unmapped_wheat_reference"} or
 \code{"unmapped_uncorrected"} for an unmapped item according to
 \code{unmapped_root_n}.
 }

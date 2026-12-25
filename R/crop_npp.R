@@ -62,13 +62,22 @@ calculate_potential_npp <- function(
 #'   Proc. ISSCT 25, p. 394; and 60 Mt DM / 83.09 Mt fresh oil palm fruit
 #'   bunches, Agensi Inovasi Malaysia 2013, National Biomass Strategy 2020,
 #'   Exhibit 1; whep#1653). Recorded in `method_residue_anchor`.
+#' @param ipcc_crop_scope Which `ipcc_crop_mapping` items enter the IPCC linear
+#'   residue model: `"core"` (default, keeps the 62 `crop_group = "Other"` rows
+#'   added in whep#1437 at `ipcc_crop = NA` so published values stay unchanged)
+#'   or `"extended"` (fills missing `ipcc_crop` from `ipcc_crop_extended`:
+#'   `Cotton`, `Other_fiber`, `Permanent_crops`, `Fodder_crops`, `Vegetables`;
+#'   whep#1498). Note that `Cotton`, `Other_fiber`, `Permanent_crops` and
+#'   `Vegetables` carry `assumed, unverified` lines in `ipcc_residue_coefs`,
+#'   and only `Fodder_crops` cites IPCC (2006/2019) Table 11.2. Recorded in
+#'   `method_ipcc_crop_scope`.
 #' @return The input tibble with `product_dm_t`, `yield_dm_t_ha`, `residue_dm_t`,
-#'   `method_residue`, `method_residue_anchor` and `method_residue_group`. The
-#'   latter is `"ipcc_group"`
-#'   for an item with an IPCC crop group, and `"unmapped_uncorrected"` for one
-#'   without: that item gets no irrigation or modern-variety residue correction
-#'   (both are keyed on the crop group), which is not the same as a correction
-#'   that was computed and found to be 1.
+#'   `method_residue`, `method_residue_anchor`, `method_ipcc_crop_scope` and
+#'   `method_residue_group`. The latter is `"ipcc_group"` for an item with an
+#'   IPCC crop group, and `"unmapped_uncorrected"` for one without: that item
+#'   gets no irrigation or modern-variety residue correction (both are keyed on
+#'   the crop group), which is not the same as a correction that was computed
+#'   and found to be 1.
 #' @export
 #' @examples
 #' calculate_crop_residues(
@@ -78,10 +87,12 @@ calculate_crop_residues <- function(
   x,
   method = c("ensemble", "ipcc", "ratio"),
   weights = list(w_ipcc = 0.5),
-  residue_anchor = c("ensemble", "cbs_anchored")
+  residue_anchor = c("ensemble", "cbs_anchored"),
+  ipcc_crop_scope = c("core", "extended")
 ) {
   method <- rlang::arg_match(method)
   residue_anchor <- rlang::arg_match(residue_anchor)
+  ipcc_crop_scope <- rlang::arg_match(ipcc_crop_scope)
   .crop_npp_validate(
     x,
     c("item_prod_code", "production_t", "area_ha"),
@@ -90,7 +101,7 @@ calculate_crop_residues <- function(
   w_ipcc <- .residue_weight(weights)
   x |>
     .residue_dm_conversions() |>
-    .residue_ipcc() |>
+    .residue_ipcc(ipcc_crop_scope) |>
     .residue_ratio() |>
     .stamp_residue_group() |>
     .residue_irrigation_factor() |>
@@ -98,7 +109,8 @@ calculate_crop_residues <- function(
     .residue_combine(method, w_ipcc) |>
     dplyr::mutate(
       method_residue = method,
-      method_residue_anchor = residue_anchor
+      method_residue_anchor = residue_anchor,
+      method_ipcc_crop_scope = ipcc_crop_scope
     ) |>
     .residue_apply_cbs_anchors(residue_anchor) |>
     .residue_cleanup()
@@ -145,11 +157,23 @@ calculate_crop_residues <- function(
 #'   `rs_n_sensitivity` with 0, applying no nitrogen root:shoot adjustment,
 #'   matching [calculate_crop_residues()]). Recorded per row in
 #'   `method_root_n_group`.
-#' @return The input tibble with `root_dm_t`, `method_root` and
-#'   `method_root_n_group`, plus `method_root_irrigation` when `x` has
-#'   `water_regime`. `method_root_n_group` is `"not_applied"` when `x` has no
-#'   `n_input_kg_ha`, `"ipcc_group"` when `n_input_kg_ha` is present and the
-#'   item maps to `crop_rs_n_response`, and `"unmapped_wheat_reference"` or
+#' @param ipcc_crop_scope Which `ipcc_crop_mapping` items enter
+#'   `ipcc_root_coefs`: `"core"` (default, keeps the 62 `crop_group = "Other"`
+#'   rows added in whep#1437 at `ipcc_crop = NA` so published values stay
+#'   unchanged) or `"extended"` (fills missing `ipcc_crop` from
+#'   `ipcc_crop_extended`: `Cotton`, `Other_fiber`, `Permanent_crops`,
+#'   `Fodder_crops`, `Vegetables`; whep#1498). Note that `Cotton`,
+#'   `Other_fiber`, `Permanent_crops` and `Vegetables` carry `assumed,
+#'   unverified` `rs_default` rows, `Fodder_crops` applies perennial-grass
+#'   `rs_default = 0.80` (vs 0.54 non-N-fixing forages and 0.22 grain maize),
+#'   and all five carry unverified `bg_ref_dm_t_ha`. Recorded in
+#'   `method_ipcc_crop_scope`.
+#' @return The input tibble with `root_dm_t`, `method_root`,
+#'   `method_ipcc_crop_scope` and `method_root_n_group`, plus
+#'   `method_root_irrigation` when `x` has `water_regime`.
+#'   `method_root_n_group` is `"not_applied"` when `x` has no `n_input_kg_ha`,
+#'   `"ipcc_group"` when `n_input_kg_ha` is present and the item maps to
+#'   `crop_rs_n_response`, and `"unmapped_wheat_reference"` or
 #'   `"unmapped_uncorrected"` for an unmapped item according to
 #'   `unmapped_root_n`.
 #' @export
@@ -167,11 +191,13 @@ calculate_crop_roots <- function(
   method = c("ensemble", "root_shoot", "reference"),
   weights = list(w_ref = 0.5),
   irrigation = c("except_paddy", "all_crops", "none"),
-  unmapped_root_n = c("wheat_reference", "uncorrected")
+  unmapped_root_n = c("wheat_reference", "uncorrected"),
+  ipcc_crop_scope = c("core", "extended")
 ) {
   method <- rlang::arg_match(method)
   irrigation <- rlang::arg_match(irrigation)
   unmapped_root_n <- rlang::arg_match(unmapped_root_n)
+  ipcc_crop_scope <- rlang::arg_match(ipcc_crop_scope)
   .crop_npp_validate(
     x,
     c("item_prod_code", "product_dm_t", "residue_dm_t", "area_ha"),
@@ -179,12 +205,15 @@ calculate_crop_roots <- function(
   )
   w_ref <- .root_weight(weights)
   x |>
-    .root_coefs_join() |>
+    .root_coefs_join(ipcc_crop_scope) |>
     .root_n_factor(unmapped_root_n) |>
     .root_irrigation_factor(irrigation) |>
     .root_estimates() |>
     .root_combine(method, w_ref) |>
-    dplyr::mutate(method_root = method) |>
+    dplyr::mutate(
+      method_root = method,
+      method_ipcc_crop_scope = ipcc_crop_scope
+    ) |>
     .root_cleanup()
 }
 
@@ -207,9 +236,13 @@ calculate_crop_roots <- function(
 #' @param unmapped_root_n Unmapped-crop root nitrogen-response option passed
 #'   to [calculate_crop_roots()]: `"wheat_reference"` (default) or
 #'   `"uncorrected"`.
+#' @param ipcc_crop_scope IPCC crop-mapping scope passed to
+#'   [calculate_crop_residues()] and [calculate_crop_roots()]: `"core"`
+#'   (default) or `"extended"` (whep#1498).
 #' @return The input tibble with `product_dm_t`, `yield_dm_t_ha`, `residue_dm_t`,
 #'   `root_dm_t`, `crop_npp_dm_t`, `method_residue`, `method_residue_anchor`,
-#'   `method_residue_group`, `method_root` and `method_root_n_group`.
+#'   `method_ipcc_crop_scope`, `method_residue_group`, `method_root` and
+#'   `method_root_n_group`.
 #' @export
 #' @examples
 #' calculate_crop_npp(
@@ -222,21 +255,25 @@ calculate_crop_npp <- function(
   weights = list(w_ipcc = 0.5, w_ref = 0.5),
   root_irrigation = "except_paddy",
   residue_anchor = c("ensemble", "cbs_anchored"),
-  unmapped_root_n = c("wheat_reference", "uncorrected")
+  unmapped_root_n = c("wheat_reference", "uncorrected"),
+  ipcc_crop_scope = c("core", "extended")
 ) {
   residue_anchor <- rlang::arg_match(residue_anchor)
   unmapped_root_n <- rlang::arg_match(unmapped_root_n)
+  ipcc_crop_scope <- rlang::arg_match(ipcc_crop_scope)
   x |>
     calculate_crop_residues(
       method = residue_method,
       weights = weights,
-      residue_anchor = residue_anchor
+      residue_anchor = residue_anchor,
+      ipcc_crop_scope = ipcc_crop_scope
     ) |>
     calculate_crop_roots(
       method = root_method,
       weights = weights,
       irrigation = root_irrigation,
-      unmapped_root_n = unmapped_root_n
+      unmapped_root_n = unmapped_root_n,
+      ipcc_crop_scope = ipcc_crop_scope
     ) |>
     dplyr::mutate(crop_npp_dm_t = product_dm_t + residue_dm_t + root_dm_t)
 }
@@ -456,11 +493,31 @@ calculate_npp_carbon_nitrogen <- function(x) {
   x
 }
 
-.residue_ipcc <- function(x) {
+# Resolve `ipcc_crop` under `ipcc_crop_scope` (whep#1498):
+# - `"core"` (default): leaves the 62 `crop_group` "Other" rows added in
+#   whep#1437 without an `ipcc_crop`, preserving published residue and root
+#   values.
+# - `"extended"`: coalesces `ipcc_crop` with `ipcc_crop_extended` (the
+#   afsetools classes Cotton, Other_fiber, Permanent_crops, Fodder_crops,
+#   Vegetables). Four of the five classes (`Cotton`, `Other_fiber`,
+#   `Permanent_crops`, `Vegetables`) carry `assumed, unverified` rows in
+#   `ipcc_residue_coefs` and `ipcc_root_coefs`; `Fodder_crops` takes IPCC
+#   2006/2019 Tab.11.2 non-N-fixing-forage residue slope 0.30/0 but perennial-
+#   grass `rs_default` 0.80 (vs 0.54 non-N-fixing forages and 0.22 grain
+#   maize) plus an unverified `bg_ref_dm_t_ha` of 4.0.
+.ipcc_crop_for_scope <- function(mapping, ipcc_crop_scope = "core") {
+  if (identical(ipcc_crop_scope, "extended")) {
+    dplyr::coalesce(mapping$ipcc_crop, mapping$ipcc_crop_extended)
+  } else {
+    mapping$ipcc_crop
+  }
+}
+
+.residue_ipcc <- function(x, ipcc_crop_scope = "core") {
   mapping <- whep::whep_coef_table("ipcc_crop_mapping")
   coefs <- whep::whep_coef_table("ipcc_residue_coefs")
   m_idx <- match(x$item_prod_code, mapping$item_prod_code)
-  ipcc_crop <- mapping$ipcc_crop[m_idx]
+  ipcc_crop <- .ipcc_crop_for_scope(mapping, ipcc_crop_scope)[m_idx]
   c_idx <- match(ipcc_crop, coefs$ipcc_crop)
   slope <- coefs$slope_ag[c_idx]
   intercept <- coefs$intercept_ag_dm_t_ha[c_idx]
@@ -818,14 +875,14 @@ calculate_npp_carbon_nitrogen <- function(x) {
   w
 }
 
-.root_coefs_join <- function(x) {
+.root_coefs_join <- function(x, ipcc_crop_scope = "core") {
   bio <- whep::whep_coef_table("bio_coefs")
   mapping <- whep::whep_coef_table("ipcc_crop_mapping")
   root <- whep::whep_coef_table("ipcc_root_coefs")
   code <- as.character(x$item_prod_code)
   b_idx <- match(code, bio$item_prod_code)
   m_idx <- match(code, mapping$item_prod_code)
-  ipcc_crop <- mapping$ipcc_crop[m_idx]
+  ipcc_crop <- .ipcc_crop_for_scope(mapping, ipcc_crop_scope)[m_idx]
   r_idx <- match(ipcc_crop, root$ipcc_crop)
   x$item_prod_code <- code
   x$root_shoot_ratio <- bio$root_shoot_ratio[b_idx]

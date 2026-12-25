@@ -908,3 +908,295 @@ test_that("calculate_crop_roots and calculate_crop_npp handle zero-row inputs an
     class = "rlang_error"
   )
 })
+
+# whep#1498: opt-in ipcc_crop_scope ("core" vs "extended") for the 62
+# crop_group "Other" rows whose ipcc_crop stays NA under "core". Default "core"
+# keeps all published residue and root values unchanged; "extended" coalesces
+# ipcc_crop with ipcc_crop_extended (Cotton, Other_fiber, Permanent_crops,
+# Fodder_crops, Vegetables).
+
+test_that("ipcc_crop_mapping carries a valid disjoint ipcc_crop_extended contract (#1498)", {
+  mp <- whep::whep_coef_table("ipcc_crop_mapping")
+  res <- whep::whep_coef_table("ipcc_residue_coefs")
+  root <- whep::whep_coef_table("ipcc_root_coefs")
+
+  testthat::expect_true("ipcc_crop_extended" %in% names(mp))
+  core <- !is.na(mp$ipcc_crop)
+  ext <- !is.na(mp$ipcc_crop_extended)
+
+  # Strictly disjoint partition covering all 173 rows (111 core + 62 extended).
+  testthat::expect_identical(sum(core), 111L)
+  testthat::expect_identical(sum(ext), 62L)
+  testthat::expect_identical(sum(core & ext), 0L)
+  testthat::expect_identical(sum(!core & !ext), 0L)
+  testthat::expect_true(all(mp$crop_group[ext] == "Other"))
+
+  expected_counts <- c(
+    Cotton = 1L,
+    Fodder_crops = 10L,
+    Other_fiber = 13L,
+    Permanent_crops = 34L,
+    Vegetables = 4L
+  )
+  got_counts <- table(mp$ipcc_crop_extended[ext])
+  testthat::expect_identical(
+    as.integer(got_counts[names(expected_counts)]),
+    unname(expected_counts)
+  )
+  testthat::expect_setequal(names(got_counts), names(expected_counts))
+
+  # Every extended class resolves to an existing row in both coef tables.
+  testthat::expect_true(all(names(expected_counts) %in% res$ipcc_crop))
+  testthat::expect_true(all(names(expected_counts) %in% root$ipcc_crop))
+
+  # Four of the five extended classes are declared assumed/unverified in both
+  # coefficient tables; only Fodder_crops cites IPCC Table 11.2 / 11.1a.
+  unverified <- c("Cotton", "Other_fiber", "Permanent_crops", "Vegetables")
+  testthat::expect_true(all(stringr::str_starts(
+    res$source_slope_intercept[match(unverified, res$ipcc_crop)],
+    stringr::fixed("assumed, unverified:")
+  )))
+  testthat::expect_true(all(stringr::str_starts(
+    root$source_rs_default[match(unverified, root$ipcc_crop)],
+    stringr::fixed("assumed, unverified:")
+  )))
+  testthat::expect_true(stringr::str_detect(
+    res$source_slope_intercept[res$ipcc_crop == "Fodder_crops"],
+    "IPCC 2006 Tab\\.11\\.2"
+  ))
+  testthat::expect_true(stringr::str_detect(
+    root$source_rs_default[root$ipcc_crop == "Fodder_crops"],
+    "perennial grasses.*0\\.54"
+  ))
+})
+
+test_that("ipcc_crop_scope default 'core' keeps extended items on bio_coefs and stamps provenance (#1498)", {
+  x <- tibble::tribble(
+    ~item_prod_code, ~production_t, ~area_ha,
+    "15",            100,           40,
+    "328",           120,           60,
+    "780",            80,           40,
+    "486",           500,           20,
+    "636",          1200,           30,
+    "358",           600,           20,
+    "711",            50,           25
+  )
+
+  res_def <- whep::calculate_crop_residues(x)
+  res_core <- whep::calculate_crop_residues(x, ipcc_crop_scope = "core")
+  testthat::expect_identical(res_def, res_core)
+  testthat::expect_equal(
+    res_def$method_ipcc_crop_scope,
+    rep("core", nrow(x))
+  )
+
+  # Under "core", the five extended items have no IPCC linear residue model.
+  ext_idx <- 2:6
+  res_ipcc_core <- whep::calculate_crop_residues(
+    x,
+    method = "ipcc",
+    ipcc_crop_scope = "core"
+  )
+  res_ratio_core <- whep::calculate_crop_residues(
+    x,
+    method = "ratio",
+    ipcc_crop_scope = "core"
+  )
+  testthat::expect_equal(res_ipcc_core$residue_dm_t[ext_idx], rep(0, 5))
+  testthat::expect_equal(
+    res_def$residue_dm_t[ext_idx],
+    res_ratio_core$residue_dm_t[ext_idx]
+  )
+
+  npp_def <- whep::calculate_crop_npp(x)
+  npp_core <- whep::calculate_crop_npp(x, ipcc_crop_scope = "core")
+  testthat::expect_identical(npp_def, npp_core)
+  testthat::expect_equal(
+    npp_def$method_ipcc_crop_scope,
+    rep("core", nrow(x))
+  )
+
+  roots_def <- whep::calculate_crop_roots(res_def)
+  roots_core <- whep::calculate_crop_roots(res_def, ipcc_crop_scope = "core")
+  testthat::expect_identical(roots_def, roots_core)
+  testthat::expect_equal(
+    roots_def$method_ipcc_crop_scope,
+    rep("core", nrow(x))
+  )
+})
+
+test_that("ipcc_crop_scope = 'extended' enables IPCC residue and root models for the 5 extended classes only (#1498)", {
+  x <- tibble::tribble(
+    ~item_prod_code, ~production_t, ~area_ha,
+    "15",            100,           40,
+    "328",           120,           60,
+    "780",            80,           40,
+    "486",           500,           20,
+    "636",          1200,           30,
+    "358",           600,           20,
+    "711",            50,           25
+  )
+
+  mp <- whep::whep_coef_table("ipcc_crop_mapping")
+  rc <- whep::whep_coef_table("ipcc_residue_coefs")
+  rk <- whep::whep_coef_table("ipcc_root_coefs")
+
+  res_core <- whep::calculate_crop_residues(x, ipcc_crop_scope = "core")
+  res_ext <- whep::calculate_crop_residues(x, ipcc_crop_scope = "extended")
+  res_ext_ipcc <- whep::calculate_crop_residues(
+    x,
+    method = "ipcc",
+    ipcc_crop_scope = "extended"
+  )
+  res_ext_ratio <- whep::calculate_crop_residues(
+    x,
+    method = "ratio",
+    ipcc_crop_scope = "extended"
+  )
+
+  testthat::expect_equal(
+    res_ext$method_ipcc_crop_scope,
+    rep("extended", nrow(x))
+  )
+  # Core (15) and unmapped (711) rows are bit-for-bit unchanged.
+  testthat::expect_identical(
+    res_ext$residue_dm_t[c(1, 7)],
+    res_core$residue_dm_t[c(1, 7)]
+  )
+  # Extended rows (2:6) match the exact IPCC linear equation and 50/50 ensemble.
+  ext_idx <- 2:6
+  ext_cls <- mp$ipcc_crop_extended[
+    match(x$item_prod_code[ext_idx], mp$item_prod_code)
+  ]
+  sl <- rc$slope_ag[match(ext_cls, rc$ipcc_crop)]
+  it <- rc$intercept_ag_dm_t_ha[match(ext_cls, rc$ipcc_crop)]
+  expected_ipcc <- pmax(
+    sl * res_ext$yield_dm_t_ha[ext_idx] + it,
+    0
+  ) *
+    x$area_ha[ext_idx]
+  testthat::expect_equal(res_ext_ipcc$residue_dm_t[ext_idx], expected_ipcc)
+  testthat::expect_equal(
+    res_ext$residue_dm_t[ext_idx],
+    0.5 * expected_ipcc + 0.5 * res_ext_ratio$residue_dm_t[ext_idx]
+  )
+  testthat::expect_true(all(
+    res_ext$residue_dm_t[ext_idx] != res_core$residue_dm_t[ext_idx]
+  ))
+
+  # Root models under "extended": exact rs_default and bg_ref_dm_t_ha parity.
+  roots_in <- tibble::tibble(
+    item_prod_code = x$item_prod_code,
+    product_dm_t = res_core$product_dm_t,
+    residue_dm_t = res_core$residue_dm_t,
+    area_ha = x$area_ha
+  )
+  rt_core <- whep::calculate_crop_roots(roots_in, ipcc_crop_scope = "core")
+  rt_ext <- whep::calculate_crop_roots(roots_in, ipcc_crop_scope = "extended")
+  rt_ext_rs <- whep::calculate_crop_roots(
+    roots_in,
+    method = "root_shoot",
+    ipcc_crop_scope = "extended"
+  )
+  rt_ext_ref <- whep::calculate_crop_roots(
+    roots_in,
+    method = "reference",
+    ipcc_crop_scope = "extended"
+  )
+
+  testthat::expect_equal(
+    rt_ext$method_ipcc_crop_scope,
+    rep("extended", nrow(x))
+  )
+  testthat::expect_identical(
+    rt_ext$root_dm_t[c(1, 7)],
+    rt_core$root_dm_t[c(1, 7)]
+  )
+
+  aerial_ext <- roots_in$product_dm_t[ext_idx] + roots_in$residue_dm_t[ext_idx]
+  rs_ext <- rk$rs_default[match(ext_cls, rk$ipcc_crop)]
+  bg_ext <- rk$bg_ref_dm_t_ha[match(ext_cls, rk$ipcc_crop)]
+  expected_rs <- aerial_ext * rs_ext
+  expected_ref <- pmin(bg_ext * roots_in$area_ha[ext_idx], expected_rs * 3)
+  testthat::expect_equal(rt_ext_rs$root_dm_t[ext_idx], expected_rs)
+  testthat::expect_equal(rt_ext_ref$root_dm_t[ext_idx], expected_ref)
+  testthat::expect_equal(
+    rt_ext$root_dm_t[ext_idx],
+    pmin(
+      0.5 * expected_rs + 0.5 * bg_ext * roots_in$area_ha[ext_idx],
+      expected_rs * 3
+    )
+  )
+
+  # calculate_crop_npp forwards ipcc_crop_scope to both steps and preserves
+  # additivity.
+  npp_core <- whep::calculate_crop_npp(x, ipcc_crop_scope = "core")
+  npp_ext <- whep::calculate_crop_npp(x, ipcc_crop_scope = "extended")
+  testthat::expect_equal(
+    npp_ext$method_ipcc_crop_scope,
+    rep("extended", nrow(x))
+  )
+  testthat::expect_identical(
+    npp_ext$crop_npp_dm_t[c(1, 7)],
+    npp_core$crop_npp_dm_t[c(1, 7)]
+  )
+  testthat::expect_equal(
+    npp_ext$crop_npp_dm_t,
+    npp_ext$product_dm_t + npp_ext$residue_dm_t + npp_ext$root_dm_t
+  )
+  # Directional checks matching #1498 physics: forage maize (636) roots jump
+  # under Fodder_crops (rs 0.80, bg_ref 4.0 vs bio_coefs 0.54, 1.28), cotton
+  # (328) residue rises, bananas (486) residue drops.
+  testthat::expect_gt(npp_ext$root_dm_t[5], npp_core$root_dm_t[5])
+  testthat::expect_gt(npp_ext$residue_dm_t[2], npp_core$residue_dm_t[2])
+  testthat::expect_lt(npp_ext$residue_dm_t[4], npp_core$residue_dm_t[4])
+})
+
+test_that("calculate_crop_* handle zero-row inputs and reject invalid ipcc_crop_scope (#1498)", {
+  z_res <- tibble::tibble(
+    item_prod_code = character(),
+    production_t = numeric(),
+    area_ha = numeric()
+  )
+  z_rt <- tibble::tibble(
+    item_prod_code = character(),
+    product_dm_t = numeric(),
+    residue_dm_t = numeric(),
+    area_ha = numeric()
+  )
+  for (sc in c("core", "extended")) {
+    out_res <- whep::calculate_crop_residues(z_res, ipcc_crop_scope = sc)
+    out_rt <- whep::calculate_crop_roots(z_rt, ipcc_crop_scope = sc)
+    out_npp <- whep::calculate_crop_npp(z_res, ipcc_crop_scope = sc)
+    testthat::expect_equal(nrow(out_res), 0L)
+    testthat::expect_equal(nrow(out_rt), 0L)
+    testthat::expect_equal(nrow(out_npp), 0L)
+    testthat::expect_identical(out_res$method_ipcc_crop_scope, character())
+    testthat::expect_identical(out_rt$method_ipcc_crop_scope, character())
+    testthat::expect_identical(out_npp$method_ipcc_crop_scope, character())
+  }
+
+  x_res <- tibble::tibble(
+    item_prod_code = "328",
+    production_t = 100,
+    area_ha = 40
+  )
+  x_rt <- tibble::tibble(
+    item_prod_code = "328",
+    product_dm_t = 50,
+    residue_dm_t = 60,
+    area_ha = 40
+  )
+  testthat::expect_error(
+    whep::calculate_crop_residues(x_res, ipcc_crop_scope = "all"),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::calculate_crop_roots(x_rt, ipcc_crop_scope = "all"),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::calculate_crop_npp(x_res, ipcc_crop_scope = "all"),
+    class = "rlang_error"
+  )
+})
