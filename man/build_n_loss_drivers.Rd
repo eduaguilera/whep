@@ -48,14 +48,17 @@ and \code{lpjml_runoff} (annual \code{\link[=read_lpjml_hydrology]{read_lpjml_hy
 \code{image_gnm_runoff} (their readers' results), \code{carbon_inputs} (a gridded
 \code{\link[=build_soil_carbon_inputs]{build_soil_carbon_inputs()}} result) and \code{regime_areas}.}
 
-\item{methods}{Named list choosing which leaching drivers are built and
+\item{methods}{Named list choosing which drivers are built and
 how: \code{leaching}, the \code{\link[=calculate_n_leaching]{calculate_n_leaching()}} method (\code{"ipcc_fracleach"},
 the default, \code{"fracleach_surplus"}, \code{"meisinger_drainage"} or
 \code{"image_gnm"}); \code{som_source},
 \code{"carbon_balance"} (default) or \code{"hwsd"} (HWSD's observed topsoil
 carbon); \code{som_factor}, \code{"pribyl_2010"} (default, 2) or \code{"conventional"}
 (1.724); \code{root_depth}, \code{"by_regime"} (default), \code{"midpoint"}, \code{"upper"},
-\code{"lower"}, \code{"topsoil_30cm"} or \code{"top_1m"}.}
+\code{"lower"}, \code{"topsoil_30cm"} or \code{"top_1m"}; and \code{dry_climate}, how
+IPCC-dry rows map onto \code{climate}: \code{"MED"} (default, global wet/dry
+extrapolation) or \code{"NA"} (leave dry rows unmapped, stamped
+\code{"from_moisture_regime;dry_unmapped"}, with \code{irrig_type = NA}).}
 
 \item{example}{If \code{TRUE}, return a small fixture instead of reading data.
 Defaults to \code{FALSE}.}
@@ -65,9 +68,10 @@ A named list of two tibbles:
 \itemize{
 \item \code{n_balance_drivers}: one row per balance key (\code{lon}, \code{lat},
 \code{area_code}, \code{item_cbs_code}, \code{year}, \code{water_regime}) and \code{fert_type},
-with \code{moisture_regime} (\code{"wet"} or \code{"dry"}), \code{climate} (\code{"ATL"} or
-\code{"MED"}), \code{irrig_type}, \code{method_moisture_regime}, \code{method_climate}
-(\code{"from_moisture_regime"}) and \code{climate_fill_km}.
+with \code{moisture_regime} (\code{"wet"} or \code{"dry"}), \code{climate} (\code{"ATL"},
+\code{"MED"}, or \code{NA} on dry rows under \code{dry_climate = "NA"}), \code{irrig_type},
+\code{method_moisture_regime}, \code{method_climate} (\code{"from_moisture_regime"} or
+\code{"from_moisture_regime;dry_unmapped"}) and \code{climate_fill_km}.
 \item \code{n_balance_leaching_drivers}: one row per balance key, with
 \code{moisture_regime}, \code{method_moisture_regime} and \code{climate_fill_km}, plus
 the drivers of \code{methods$leaching} and their stamps (see Leaching
@@ -95,13 +99,26 @@ holds no land of in that water regime, as grass. A cell lacking CRU
 climate variables takes them from its nearest CRU land cell (see
 \code{\link[=build_cell_moisture_regime]{build_cell_moisture_regime()}}). Every row ends with a class.
 
-\code{climate} is \code{"ATL"} on wet rows and \code{"MED"} on dry rows. \code{irrig_type},
-the \link{n2o_efs_disaggregated} key of the Atlantic/Mediterranean options, is
+Under the default \code{methods$dry_climate = "MED"}, \code{climate} is \code{"ATL"} on
+wet rows and \code{"MED"} on every dry row worldwide, and \code{irrig_type}, the
+\link{n2o_efs_disaggregated} key of the Atlantic/Mediterranean options, is
 \code{"Flooded"} on every rice row (the commodity balance item of the
 production items classed \code{Crop_irrig == "Rice"} in \link{items_prod_full}) in
 both climates and both water regimes, \code{"Med_average"} on other irrigated
 MED rows, \code{"Rainfed"} on other rainfed MED rows and \code{"Tier_1"} on every
 other ATL row (the ATL table defines only \code{"Tier_1"} and \code{"Flooded"}).
+Because \code{build_n_loss_drivers()} reads only annual CRU climate variables
+(not monthly temperature/precipitation series), it cannot separate
+Mediterranean dry-summer climates from other IPCC-dry regions (such as cold
+steppe, the Sahel or arid Australia): under \code{dry_climate = "MED"}, every
+IPCC-dry cell globally receives the Mediterranean-calibrated factors of
+Cayuela et al. (2017) when \code{n2o = "aguilera"} or \code{"ipcc2019_atl_med"} is
+selected (whep#1533). Opting into \code{methods = list(dry_climate = "NA")}
+leaves dry rows unmapped (\code{climate = NA}, \code{irrig_type = NA},
+\code{method_climate = "from_moisture_regime;dry_unmapped"}), leaving the
+default IPCC 2019 wet/dry methods (\code{moisture_regime}) unchanged while
+causing ATL/MED methods to abort on unmapped dry rows rather than
+extrapolating Mediterranean modifiers globally.
 }
 \details{
 Which driver columns each loss method reads, and which this function

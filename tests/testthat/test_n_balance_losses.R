@@ -256,6 +256,141 @@ testthat::test_that("aguilera refuses blended excreta with no species share", {
   )
 })
 
+testthat::test_that("aguilera_excreta defaults to species_blend and leaves other methods unchanged", {
+  x_ag <- tibble::tribble(
+    ~n_input_t, ~fert_type,             ~climate, ~irrig_type, ~excreta_cpp_share, ~method_excreta_species,
+    10,         "Excreta",              "ATL",    "Tier_1",    0.75,               "engine_livestock_category",
+    10,         "Excreta",              "MED",    "Rainfed",   0.75,               "engine_livestock_category",
+    10,         "Excreta",              "ATL",    "Tier_1",    NA,                 "fallback_label_no_species",
+    10,         "Excreta_cattle_monog", "ATL",    "Tier_1",    NA,                 NA,
+    10,         "Excreta_other",        "MED",    "Drip",      NA,                 NA,
+    10,         "Synthetic",            "MED",    "Drip",      NA,                 NA
+  )
+  testthat::expect_identical(
+    whep::calculate_soil_n2o(x_ag, method = "aguilera"),
+    whep::calculate_soil_n2o(
+      x_ag,
+      method = "aguilera",
+      aguilera_excreta = "species_blend"
+    )
+  )
+
+  # aguilera_excreta does not alter ipcc2019, ipcc2019_atl_med or ipcc2006.
+  x_ipcc <- tibble::tribble(
+    ~n_input_t, ~fert_type, ~item_cbs_code, ~moisture_regime, ~climate, ~irrig_type, ~excreta_cpp_share,
+    10,         "Excreta",  3000L,          "wet",            "ATL",    "Tier_1",    1.0,
+    10,         "Excreta",  3000L,          "dry",            "MED",    "Rainfed",   1.0,
+    10,         "Synthetic", 2511L,         "wet",            "ATL",    "Tier_1",    NA
+  )
+  for (meth in c("ipcc2019", "ipcc2019_atl_med", "ipcc2006")) {
+    testthat::expect_identical(
+      whep::calculate_soil_n2o(x_ipcc, method = meth),
+      whep::calculate_soil_n2o(
+        x_ipcc,
+        method = meth,
+        aguilera_excreta = "excreta_other"
+      )
+    )
+  }
+})
+
+testthat::test_that("aguilera_excreta = 'excreta_other' restores pre-#1526 Excreta_other modifiers", {
+  # whep#1533: pre-#1526 priced all grazing excreta with Excreta_other
+  # (mf = 0.30 in both ATL and MED) regardless of excreta_cpp_share.
+  x <- tibble::tribble(
+    ~n_input_t, ~fert_type,             ~climate, ~irrig_type, ~excreta_cpp_share, ~method_excreta_species,
+    10,         "Excreta",              "ATL",    "Tier_1",    1.0,                "engine_livestock_category",
+    10,         "Excreta",              "MED",    "Rainfed",   1.0,                "engine_livestock_category",
+    10,         "Excreta",              "MED",    "Drip",      0.4,                "engine_livestock_category",
+    10,         "Excreta",              "ATL",    "Tier_1",    NA,                 "engine_livestock_category",
+    10,         "Excreta",              "ATL",    "Tier_1",    NA,                 "fallback_label_no_species",
+    10,         "Excreta",              "MED",    "Rainfed",   NA,                 "fallback_label_no_species",
+    10,         "Excreta_cattle_monog", "ATL",    "Tier_1",    NA,                 NA,
+    10,         "Solid",                "MED",    "Drip",      NA,                 NA
+  )
+  out <- whep::calculate_soil_n2o(
+    x,
+    method = "aguilera",
+    aguilera_excreta = "excreta_other"
+  )
+  # ATL / Tier_1 ef = 0.010; MED / Rainfed ef = 0.0027; MED / Drip ef = 0.0051.
+  # Excreta_other mf = 0.30 (ATL & MED); Solid mf = 0.60 (ATL), 0.38 (MED);
+  # Excreta_cattle_monog mf = 0.60 (ATL).
+  expected <- c(
+    10 * 0.010 * 0.30,
+    10 * 0.0027 * 0.30,
+    10 * 0.0051 * 0.30,
+    10 * 0.010 * 0.30,
+    10 * 0.010 * 0.60,
+    10 * 0.0027 * 0.38,
+    10 * 0.010 * 0.60,
+    10 * 0.0051 * 0.38
+  )
+  expected_stamp <- c(
+    rep("aguilera_excreta_other", 4L),
+    rep("aguilera_fallback_applied_manure", 2L),
+    "aguilera",
+    "aguilera"
+  )
+  testthat::expect_equal(out$n2o_direct_n_t, expected, tolerance = 1e-12)
+  testthat::expect_identical(out$method_soil_n2o, expected_stamp)
+
+  # Exact parity with pre-labelled Excreta_other and without excreta_cpp_share.
+  no_share <- dplyr::select(x[1:3, ], -"excreta_cpp_share")
+  out_no_share <- whep::calculate_soil_n2o(
+    no_share,
+    method = "aguilera",
+    aguilera_excreta = "excreta_other"
+  )
+  pre_labelled <- dplyr::mutate(no_share, fert_type = "Excreta_other") |>
+    whep::calculate_soil_n2o(method = "aguilera")
+  testthat::expect_equal(
+    out_no_share$n2o_direct_n_t,
+    pre_labelled$n2o_direct_n_t,
+    tolerance = 1e-12
+  )
+  testthat::expect_identical(
+    out_no_share$method_soil_n2o,
+    rep("aguilera_excreta_other", 3L)
+  )
+
+  # Contrast with default species_blend at share = 1.0:
+  # ATL doubles (0.030 -> 0.060), MED falls (0.0081 -> 0.0054).
+  blended <- whep::calculate_soil_n2o(x[1:2, ], method = "aguilera")
+  testthat::expect_equal(
+    blended$n2o_direct_n_t,
+    c(10 * 0.010 * 0.60, 10 * 0.0027 * 0.20),
+    tolerance = 1e-12
+  )
+  testthat::expect_gt(blended$n2o_direct_n_t[1], out$n2o_direct_n_t[1])
+  testthat::expect_lt(blended$n2o_direct_n_t[2], out$n2o_direct_n_t[2])
+})
+
+testthat::test_that("aguilera_excreta validates its argument and handles empty input", {
+  x <- tibble::tribble(
+    ~n_input_t, ~fert_type, ~climate, ~irrig_type, ~excreta_cpp_share,
+    10,         "Excreta",  "ATL",    "Tier_1",    1.0
+  )
+  testthat::expect_error(
+    whep::calculate_soil_n2o(
+      x,
+      method = "aguilera",
+      aguilera_excreta = "cpp_only"
+    ),
+    class = "rlang_error"
+  )
+
+  empty <- x[0L, ]
+  out_empty <- whep::calculate_soil_n2o(
+    empty,
+    method = "aguilera",
+    aguilera_excreta = "excreta_other"
+  )
+  testthat::expect_identical(nrow(out_empty), 0L)
+  testthat::expect_type(out_empty$n2o_direct_n_t, "double")
+  testthat::expect_type(out_empty$method_soil_n2o, "character")
+})
+
 testthat::test_that("calculate_soil_n2o defaults to the IPCC 2019 wet/dry method", {
   x <- tibble::tribble(
     ~n_input_t, ~fert_type, ~item_cbs_code, ~moisture_regime,

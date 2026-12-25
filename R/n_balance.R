@@ -67,7 +67,11 @@
 #'   `"aguilera"` and `"ipcc2006"` are selectable), `rice_ef_regime`
 #'   (forwarded to [calculate_soil_n2o()], default `"all_flooded"`;
 #'   `"irrigated_flooded"` keeps `EF1FR` on irrigated rice and prices rainfed
-#'   rice with `EF1`, requiring `water_regime` on rice rows), `n2o_indirect`
+#'   rice with `EF1`, requiring `water_regime` on rice rows),
+#'   `aguilera_excreta` (forwarded to [calculate_soil_n2o()], default
+#'   `"species_blend"`; `"excreta_other"` restores the pre-whep#1526
+#'   `Excreta_other` modifier mapping for pooled grazing excreta under
+#'   `n2o = "aguilera"`), `n2o_indirect`
 #'   (forwarded to [calculate_indirect_n2o_nh3()], default `"ipcc2019"`, the
 #'   wet/dry EF4 of Table 11.3 (Updated) p. 11.26, or `"ipcc2019_atl_med"`),
 #'   `leaching` (forwarded to [calculate_n_leaching()], default
@@ -163,8 +167,8 @@
 #'     `lpjml_years`, `lpjml_grid`, `regime_areas`, `moisture_regime`, and
 #'     the leaching layers it lists); the balance's own `country_grid` and
 #'     `carbon_balance` are shared with it. `n_loss_driver_methods`: optional
-#'     list of its `methods` (`som_source`, `som_factor`, `root_depth`); its
-#'     `leaching` is always `methods$leaching`.
+#'     list of its `methods` (`som_source`, `som_factor`, `root_depth`,
+#'     `dry_climate`); its `leaching` is always `methods$leaching`.
 #'   * `n_balance_drivers`: additional per-`(key, fert_type)` driver
 #'     columns [calculate_nh3()]/[calculate_soil_n2o()]/
 #'     [calculate_indirect_n2o_nh3()] need beyond `n_input_t`/`fert_type`
@@ -642,6 +646,7 @@ build_nitrogen_balance <- function(
     "nh3",
     "n2o",
     "rice_ef_regime",
+    "aguilera_excreta",
     "n2o_indirect",
     "leaching",
     "leaching_transport",
@@ -665,6 +670,7 @@ build_nitrogen_balance <- function(
   nh3 <- methods[["nh3"]] %||% "manner"
   n2o <- methods[["n2o"]] %||% "ipcc2019"
   rice_ef_regime <- methods[["rice_ef_regime"]] %||% "all_flooded"
+  aguilera_excreta <- methods[["aguilera_excreta"]] %||% "species_blend"
   n2o_indirect <- methods[["n2o_indirect"]] %||% "ipcc2019"
   leaching <- methods[["leaching"]] %||% "meisinger_drainage"
   transport <- methods[["leaching_transport"]] %||% "swat_mixing"
@@ -680,6 +686,10 @@ build_nitrogen_balance <- function(
     rice_ef_regime = rlang::arg_match(
       rice_ef_regime,
       c("all_flooded", "irrigated_flooded")
+    ),
+    aguilera_excreta = rlang::arg_match(
+      aguilera_excreta,
+      c("species_blend", "excreta_other")
     ),
     n2o_indirect = rlang::arg_match(
       n2o_indirect,
@@ -1359,7 +1369,8 @@ build_nitrogen_balance <- function(
   losses <- with_nh3 |>
     calculate_soil_n2o(
       method = m$n2o,
-      rice_ef_regime = m$rice_ef_regime
+      rice_ef_regime = m$rice_ef_regime,
+      aguilera_excreta = m$aguilera_excreta
     ) |>
     calculate_indirect_n2o_nh3(method = m$n2o_indirect) |>
     .nb_summarise_losses(key, m$nh3)

@@ -14,6 +14,7 @@ calculate_soil_n2o(
   x,
   method = c("ipcc2019", "ipcc2019_atl_med", "aguilera", "ipcc2006"),
   rice_ef_regime = c("all_flooded", "irrigated_flooded"),
+  aguilera_excreta = c("species_blend", "excreta_other"),
   example = FALSE
 )
 }
@@ -41,6 +42,12 @@ non-excreta rice row) or \code{"irrigated_flooded"} (irrigated rice keeps
 \code{EF1FR} while rainfed rice takes \code{EF1}, an upper-bound sensitivity for
 IPCC 2019 Table 11.1 footnote 7; requires \code{water_regime} on rice rows).}
 
+\item{aguilera_excreta}{How pooled grazing \code{"Excreta"} rows are priced
+under \code{method = "aguilera"}: \code{"species_blend"} (default, blends
+\code{Excreta_cattle_monog} and \code{Excreta_other} modifiers by
+\code{excreta_cpp_share}) or \code{"excreta_other"} (pre-whep#1526 behaviour,
+applying \code{Excreta_other} modifiers regardless of \code{excreta_cpp_share}).}
+
 \item{example}{If \code{TRUE}, return a small fixture instead of computing
 from \code{x}. Defaults to \code{FALSE}.}
 }
@@ -51,7 +58,8 @@ for \code{"ipcc2019"} one of \code{"ipcc2019_wet_dry"}, \code{"ipcc2019_ef1fr"},
 \code{"ipcc2019_ef1_rainfed_rice"}, \code{"ipcc2019_ef3prp_blend"},
 \code{"ipcc2019_fallback_applied_manure"}, for \code{"ipcc2006"} \code{"ipcc2006"} or
 \code{"ipcc2006_ef1_rainfed_rice"}, and for \code{"aguilera"}
-\code{"aguilera_excreta_blend"} on blended excreta rows and
+\code{"aguilera_excreta_blend"} on species-blended excreta rows,
+\code{"aguilera_excreta_other"} on \code{"excreta_other"} pooled excreta rows and
 \code{"aguilera_fallback_applied_manure"} on fallback-labelled ones.
 }
 \description{
@@ -107,13 +115,20 @@ input. \code{"aguilera"} is a finer Mediterranean-calibrated disaggregation
 (Cayuela et al. 2017), selectable where its \code{irrig_type}/\code{fert_type}
 granularity is available and its regional emission factors apply:
 \code{ef * mf}, \code{ef} from \link{n2o_efs_disaggregated} on \verb{(irrig_type, climate)},
-\code{mf} from \link{fertiliser_n2o_modifiers} on \verb{(fert_type, climate)}. An
-\code{"Excreta"} row, whose species are carried as a share rather than in its
-label, takes \code{excreta_cpp_share * mf(Excreta_cattle_monog) + (1 - excreta_cpp_share) * mf(Excreta_other)}, stamped
-\code{"aguilera_excreta_blend"}; a fallback-labelled \code{"Excreta"} row, which is
+\code{mf} from \link{fertiliser_n2o_modifiers} on \verb{(fert_type, climate)}. Under the
+default \code{aguilera_excreta = "species_blend"}, an \code{"Excreta"} row, whose
+species are carried as a share rather than in its label, takes
+\code{excreta_cpp_share * mf(Excreta_cattle_monog) + (1 - excreta_cpp_share) * mf(Excreta_other)} (ATL: 0.60 / 0.30; MED: 0.20 / 0.30), stamped
+\code{"aguilera_excreta_blend"}. Opting into
+\code{aguilera_excreta = "excreta_other"} restores the pre-whep#1526 mapping
+where every pooled grazing \code{"Excreta"} row takes \code{mf(Excreta_other)} (0.30
+on both ATL and MED) regardless of \code{excreta_cpp_share}, stamped
+\code{"aguilera_excreta_other"}. A fallback-labelled \code{"Excreta"} row, which is
 collected manure applied to the land and not grazing deposition, takes
 \code{mf(Solid)} (0.38 on MED, 0.60 on ATL), stamped
-\code{"aguilera_fallback_applied_manure"}.
+\code{"aguilera_fallback_applied_manure"}, under either \code{aguilera_excreta}
+mode; rows already labelled by species (\code{"Excreta_cattle_monog"},
+\code{"Excreta_other"}) keep their own modifier.
 \code{"ipcc2006"} uses the \link{n2o_efs_ipcc2006}
 table (IPCC 2006 Tier 1 defaults, flat 0.010 except flooded rice 0.003),
 keyed like \code{"aguilera"} on \verb{(irrig_type, climate)} with no \code{mf}. Under
@@ -133,6 +148,15 @@ decided where the drivers are built, not here. Under
 (\code{whep_missing_water_regime}, also \code{whep_absent_input}), as does a missing
 or unknown value on any such row (\code{whep_water_regime_value}).
 \code{rice_ef_regime} does not apply to \code{"ipcc2019_atl_med"} or \code{"aguilera"}.
+\code{aguilera_excreta} applies only to \code{"aguilera"} (not \code{"ipcc2019"},
+\code{"ipcc2019_atl_med"} or \code{"ipcc2006"}). Moving pooled grazing excreta from
+\code{"excreta_other"} (pre-whep#1526) to \code{"species_blend"} changed 2010 global
+direct N2O-N under \code{"aguilera"} (manure and excreta on, SOM mineralisation
+off) by +30.7 kt N2O-N (+2.3\%, from 1,343.6 kt to 1,374.3 kt): +35.7 kt on
+wet (ATL) rows (modifier 0.30 toward 0.60) and -5.0 kt on dry (MED) rows
+(modifier 0.30 toward 0.20), all on grassland excreta (whep#1533). Under
+\code{aguilera_excreta = "excreta_other"}, \code{excreta_cpp_share} is not required
+on \code{"Excreta"} rows.
 An excreta row carrying N
 without an \code{excreta_cpp_share} aborts (\code{whep_excreta_share_missing}), as
 does a share outside 0 to 1 (\code{whep_excreta_share_invalid}) and a share on
