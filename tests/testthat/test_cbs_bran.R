@@ -1213,3 +1213,126 @@ testthat::test_that("bran_rates and faostat_brans edge validation, data.table ne
     testthat::expect_identical(whep::whep_data_access(tbl), "restricted")
   }
 })
+
+testthat::test_that("carve_cereal_bran rejects non-finite cereal/Brans values without producing NaN", {
+  cbs_inf_food <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value,
+    2010L, "ESP-1800-2025", 2511L,          "food",   Inf,
+    2010L, "ESP-1800-2025", 2514L,          "food",   200
+  )
+  testthat::expect_error(
+    whep::carve_cereal_bran(cbs_inf_food, method = "milling_rates"),
+    class = "whep_error_cereal_bran_input"
+  )
+
+  cbs_ninf_proc <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element,     ~value,
+    2010L, "ESP-1800-2025", 2511L,          "food",       1000,
+    2010L, "ESP-1800-2025", 2511L,          "processing", -Inf
+  )
+  testthat::expect_error(
+    whep::carve_cereal_bran(cbs_ninf_proc, method = "milling_rates"),
+    class = "whep_error_cereal_bran_input"
+  )
+
+  # Direct .bran_carve_deltas() also skips non-finite food rows cleanly.
+  aff_dt <- data.table::data.table(
+    year = c(2010L, 2010L),
+    polity_code = c("ESP-1800-2025", "ESP-1800-2025"),
+    .ic_int = c(2511L, 2514L),
+    element = c("food", "food"),
+    value = c(Inf, 200),
+    .row_idx = c(1L, 2L)
+  )
+  rates <- whep::whep_coef_table("cereal_bran_rates")
+  deltas <- whep:::.bran_carve_deltas(aff_dt, "polity_code", rates, TRUE)
+  testthat::expect_identical(deltas$grain_sub[[".ic_int"]], 2514L)
+  testthat::expect_equal(deltas$grain_sub[[".delta"]], 22, tolerance = 1e-12)
+  testthat::expect_equal(deltas$bran_add[[".delta"]], 22, tolerance = 1e-12)
+})
+
+testthat::test_that("carve_cereal_bran handles list extra columns with NULL and vector elements", {
+  cbs_lst <- tibble::tibble(
+    year = c(2010L, 2010L),
+    polity_code = c("ESP-1800-2025", "ESP-1800-2025"),
+    item_cbs_code = c(2511L, 2531L),
+    element = c("food", "food"),
+    value = c(1000, 400),
+    meta_null = list(NULL, "keep"),
+    meta_vec = list(1:3, list(a = 1))
+  )
+  testthat::expect_no_warning(
+    carved <- whep::carve_cereal_bran(cbs_lst, method = "milling_rates")
+  )
+  testthat::expect_equal(nrow(carved), 6L)
+  testthat::expect_true(is.list(carved$meta_null))
+  testthat::expect_true(is.list(carved$meta_vec))
+  testthat::expect_identical(carved$meta_null[1:2], list(NULL, "keep"))
+  testthat::expect_identical(carved$meta_null[3:6], vector("list", 4L))
+  testthat::expect_identical(carved$meta_vec[1:2], list(1:3, list(a = 1)))
+  testthat::expect_identical(carved$meta_vec[3:6], vector("list", 4L))
+  testthat::expect_equal(
+    carved$value[carved$item_cbs_code == 2111L & carved$element == "feed"],
+    180,
+    tolerance = 1e-12
+  )
+
+  # Single-row NULL list column as data.table input stays unmutated.
+  dt_lst <- data.table::data.table(
+    year = 2010L,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 2511L,
+    element = "food",
+    value = 1000,
+    meta = list(NULL)
+  )
+  snap <- serialize(dt_lst, NULL)
+  testthat::expect_no_warning(
+    carved_dt <- whep::carve_cereal_bran(dt_lst, method = "milling_rates")
+  )
+  testthat::expect_identical(serialize(dt_lst, NULL), snap)
+  testthat::expect_equal(nrow(carved_dt), 5L)
+  testthat::expect_identical(carved_dt$meta, vector("list", 5L))
+})
+
+testthat::test_that("carve_cereal_bran excludes NA-year cereal rows without fabricating NA-year rows", {
+  cbs_na_yr <- tibble::tribble(
+    ~year,       ~polity_code,    ~item_cbs_code, ~element, ~value,
+    2010L,       "ESP-1800-2025", 2511L,          "food",   1000,
+    NA_integer_, "ESP-1800-2025", 2511L,          "food",   9999
+  )
+  carved <- whep::carve_cereal_bran(cbs_na_yr, method = "milling_rates")
+
+  na_rows <- carved[is.na(carved$year), ]
+  testthat::expect_equal(nrow(na_rows), 1L)
+  testthat::expect_identical(na_rows$element, "food")
+  testthat::expect_equal(na_rows$value, 9999)
+
+  yr_rows <- carved[!is.na(carved$year), ]
+  testthat::expect_equal(
+    yr_rows$value[yr_rows$item_cbs_code == 2511L & yr_rows$element == "food"],
+    820,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    yr_rows$value[
+      yr_rows$item_cbs_code == 2511L & yr_rows$element == "processing"
+    ],
+    180,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    yr_rows$value[
+      yr_rows$item_cbs_code == 2111L & yr_rows$element == "production"
+    ],
+    whep::diagnose_cereal_bran(cbs_na_yr)$implied_total_bran,
+    tolerance = 1e-12
+  )
+
+  # Only NA-year rows: returns unchanged without creating Brans/processing rows.
+  only_na <- cbs_na_yr[2L, ]
+  carved_only_na <- whep::carve_cereal_bran(only_na, method = "milling_rates")
+  testthat::expect_equal(nrow(carved_only_na), 1L)
+  testthat::expect_equal(carved_only_na$value, 9999)
+  testthat::expect_identical(carved_only_na$method_cereal_bran, "milling_rates")
+})

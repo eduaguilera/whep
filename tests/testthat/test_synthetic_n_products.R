@@ -1050,3 +1050,96 @@ testthat::test_that("total_n restricted provenance propagates and data.table inp
   testthat::expect_s3_class(out_res_emp, "whep_restricted_tbl")
   testthat::expect_identical(whep::whep_data_access(out_res_emp), "restricted")
 })
+
+testthat::test_that("NA product_code is counted and named in unknown-product warning and audit_log", {
+  tot_ok <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    year = 2020L,
+    total_n_t = 460
+  )
+  prod_na <- tibble::tribble(
+    ~polity_code,    ~year, ~product_code, ~element,           ~value,
+    "ESP-1800-2025", 2020L, NA_integer_,   "Agricultural Use", 500,
+    "ESP-1800-2025", 2020L, 4001L,         "Agricultural Use", 1000
+  )
+  testthat::expect_warning(
+    out_na <- whep::build_synthetic_n_products(prod_na, tot_ok),
+    class = "whep_warn_unknown_fertiliser_product",
+    regexp = "Dropping 1 unknown.*NA"
+  )
+  testthat::expect_equal(sum(out_na$n_t), 460, tolerance = 1e-12)
+  unk_log <- dplyr::filter(
+    attr(out_na, "audit_log"),
+    .data$action == "dropped_unknown_product"
+  )
+  testthat::expect_equal(nrow(unk_log), 1L)
+  testthat::expect_true(is.na(unk_log$product_code))
+
+  prod_both <- tibble::tribble(
+    ~polity_code,    ~year, ~product_code, ~element,           ~value,
+    "ESP-1800-2025", 2020L, NA_integer_,   "Agricultural Use", 500,
+    "ESP-1800-2025", 2020L, 9999L,         "Agricultural Use", 300,
+    "ESP-1800-2025", 2020L, 4001L,         "Agricultural Use", 1000
+  )
+  testthat::expect_warning(
+    whep::build_synthetic_n_products(prod_both, tot_ok),
+    class = "whep_warn_unknown_fertiliser_product",
+    regexp = "Dropping 2 unknown.*9999.*NA"
+  )
+})
+
+testthat::test_that("restricted crosswalk provenance propagates to output and audit_log while preserving audit_log", {
+  tag <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  prod_pub <- tibble::tribble(
+    ~polity_code,    ~year, ~product_code, ~element,           ~value,
+    "ESP-1800-2025", 2020L, 4001L,         "Agricultural Use", 1000,
+    "ROW-1850-2025", 2020L, 4001L,         "Agricultural Use", 5000
+  )
+  tot_pub <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    year = 2020L,
+    total_n_t = 920
+  )
+  cw_res <- whep::whep_carry_access(
+    whep::whep_coef_table("fertiliser_product_n_content"),
+    tag
+  )
+
+  out_pop <- whep::build_synthetic_n_products(
+    prod_pub,
+    tot_pub,
+    crosswalk = cw_res
+  )
+  audit_pop <- attr(out_pop, "audit_log")
+  testthat::expect_s3_class(out_pop, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(out_pop), "restricted")
+  testthat::expect_true(is.data.frame(audit_pop))
+  testthat::expect_gt(nrow(audit_pop), 0L)
+  testthat::expect_s3_class(audit_pop, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(audit_pop), "restricted")
+  testthat::expect_null(attr(audit_pop, ".internal.selfref", exact = TRUE))
+  testthat::expect_error(
+    whep::whep_assert_publishable(out_pop),
+    class = "whep_restricted_publish"
+  )
+  testthat::expect_error(
+    whep::whep_assert_publishable(audit_pop),
+    class = "whep_restricted_publish"
+  )
+
+  out_emp <- whep::build_synthetic_n_products(
+    prod_pub,
+    tot_pub[0L, ],
+    crosswalk = cw_res
+  )
+  audit_emp <- attr(out_emp, "audit_log")
+  testthat::expect_equal(nrow(out_emp), 0L)
+  testthat::expect_s3_class(out_emp, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(out_emp), "restricted")
+  testthat::expect_true(is.data.frame(audit_emp))
+  testthat::expect_gt(nrow(audit_emp), 0L)
+  testthat::expect_s3_class(audit_emp, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(audit_emp), "restricted")
+})

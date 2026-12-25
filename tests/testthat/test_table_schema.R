@@ -991,3 +991,160 @@ test_that("data.table immutability, .seam_schema() types, and empty_table_from_s
   )
   expect_silent(whep::assert_table_schema(filled, full_schema))
 })
+
+test_that("NA, NaN, and non-finite Date min/max bounds abort with whep_error_schema_spec", {
+  bad_bounds <- list(
+    dbl_min_na = list(
+      columns = list(list(name = "x", type = "double", min = NA))
+    ),
+    dbl_max_na = list(
+      columns = list(list(name = "x", type = "double", max = NA_real_))
+    ),
+    dbl_min_nan = list(
+      columns = list(list(name = "x", type = "double", min = NaN))
+    ),
+    dbl_max_nan = list(
+      columns = list(list(name = "x", type = "double", max = NaN))
+    ),
+    int_min_na = list(
+      columns = list(list(name = "x", type = "integer", min = NA_integer_))
+    ),
+    int_max_na = list(
+      columns = list(list(name = "x", type = "integer", max = NA))
+    ),
+    date_min_na = list(
+      columns = list(list(name = "x", type = "Date", min = as.Date(NA)))
+    ),
+    date_max_na = list(
+      columns = list(list(name = "x", type = "Date", max = NA))
+    ),
+    date_min_inf = list(
+      columns = list(list(
+        name = "x",
+        type = "Date",
+        min = as.Date(Inf, origin = "1970-01-01")
+      ))
+    )
+  )
+  tbl <- tibble::tibble(x = 1)
+  purrr::iwalk(bad_bounds, function(sch, lbl) {
+    expect_error(
+      whep::check_table_schema(tbl, sch),
+      class = "whep_error_schema_spec",
+      label = lbl
+    )
+    expect_error(
+      whep::empty_table_from_schema(sch),
+      class = "whep_error_schema_spec",
+      label = paste0(lbl, "_empty")
+    )
+  })
+})
+
+test_that("Date bounds and allowed values round-trip through YAML and JSON and reject bad Date specs", {
+  date_schema <- list(
+    columns = list(
+      list(
+        name = "d",
+        type = "Date",
+        min = as.Date("2020-01-01"),
+        max = as.Date("2020-12-31"),
+        allowed = as.Date(c("2020-01-01", "2020-06-01"))
+      ),
+      list(
+        name = "hist",
+        type = "Date",
+        min = as.Date("1960-01-01")
+      )
+    )
+  )
+  date_data <- tibble::tibble(
+    d = as.Date(c("2019-12-31", "2020-01-01", "2020-03-15", "2021-01-01", NA)),
+    hist = as.Date(c(
+      "1959-12-31",
+      "1960-01-01",
+      "2000-01-01",
+      NA,
+      "1970-01-01"
+    ))
+  )
+  expected_diags <- whep::check_table_schema(date_data, date_schema)
+
+  yaml_rt <- yaml::yaml.load(yaml::as.yaml(date_schema))
+  expect_identical(
+    whep::check_table_schema(date_data, yaml_rt),
+    expected_diags
+  )
+  expect_identical(
+    whep::empty_table_from_schema(yaml_rt),
+    whep::empty_table_from_schema(date_schema)
+  )
+
+  json_rt <- jsonlite::fromJSON(
+    jsonlite::toJSON(date_schema, auto_unbox = TRUE),
+    simplifyDataFrame = FALSE
+  )
+  expect_identical(
+    whep::check_table_schema(date_data, json_rt),
+    expected_diags
+  )
+
+  # Hand-written YAML with ISO date strings works identically.
+  hand_yaml <- yaml::yaml.load(paste(
+    "columns:",
+    "- name: d",
+    "  type: Date",
+    "  min: 2020-01-01",
+    "  max: 2020-12-31",
+    "  allowed:",
+    "  - 2020-01-01",
+    "  - 2020-06-01",
+    "- name: hist",
+    "  type: Date",
+    "  min: 1960-01-01",
+    sep = "\n"
+  ))
+  expect_identical(
+    whep::check_table_schema(date_data, hand_yaml),
+    expected_diags
+  )
+
+  # Malformed serialized Date values still abort with whep_error_schema_spec.
+  bad_dates <- list(
+    bad_str = list(
+      columns = list(list(name = "d", type = "Date", min = "not-a-date"))
+    ),
+    bad_cal = list(
+      columns = list(list(name = "d", type = "Date", min = "2020-02-30"))
+    ),
+    trailing_str = list(
+      columns = list(list(name = "d", type = "Date", min = "2020-01-01 extra"))
+    ),
+    frac_day = list(
+      columns = list(list(name = "d", type = "Date", min = 18262.5))
+    ),
+    inf_day = list(
+      columns = list(list(name = "d", type = "Date", min = Inf))
+    ),
+    nan_day = list(
+      columns = list(list(name = "d", type = "Date", min = NaN))
+    ),
+    lgl_day = list(
+      columns = list(list(name = "d", type = "Date", min = TRUE))
+    ),
+    bad_allowed = list(
+      columns = list(list(
+        name = "d",
+        type = "Date",
+        allowed = c("2020-01-01", "2020-99-99")
+      ))
+    )
+  )
+  purrr::iwalk(bad_dates, function(sch, lbl) {
+    expect_error(
+      whep::check_table_schema(date_data, sch),
+      class = "whep_error_schema_spec",
+      label = lbl
+    )
+  })
+})
