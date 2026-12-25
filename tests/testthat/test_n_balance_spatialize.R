@@ -2220,3 +2220,136 @@ testthat::test_that("spatialize_country_n_to_crops supports polity_code pool_mis
     class = "whep_crop_component_coverage"
   )
 })
+
+testthat::test_that(".nbsp_allocation_cbs matches .crop_allocation_cbs across edge cases", {
+  alloc <- list(
+    weights = tibble::tribble(
+      ~lon, ~lat,  ~polity_code,    ~reporting_polity_code, ~item_prod_code,
+      ~year, ~crop_area_ha, ~area_weight,
+      0.25, 50.25, "AUS-1901-2025", "AUS-1901-2025",        15L,
+      2010L, 60,            0.6,
+      0.75, 50.25, "AUS-1901-2025", "AUS-1901-2025",        15L,
+      2010L, 40,            0.4,
+      0.25, 50.25, "AUS-1901-2025", "AUS-1901-2025",        536L,
+      2010L, 30,            0.3,
+      0.75, 50.25, "AUS-1901-2025", "AUS-1901-2025",        550L,
+      2010L, 70,            0.7,
+      0.25, 50.25, "AUS-1901-2025", "AUS-1901-2025",        27L,
+      2010L, 0,             0
+    )
+  )
+  # 1-to-1 item_prod_code -> item_cbs_code (with multi-prod CBS pooling: 536+550)
+  items_1to1 <- tibble::tribble(
+    ~item_prod_code, ~item_cbs_code,
+    15L,             2511L,
+    536L,            2625L,
+    550L,            2625L,
+    27L,             2807L
+  )
+  ref_1to1 <- whep:::.crop_allocation_cbs(alloc, items_1to1)
+  opt_1to1 <- whep:::.nbsp_allocation_cbs(alloc, items_1to1)
+  testthat::expect_identical(names(opt_1to1), names(ref_1to1))
+  testthat::expect_equal(opt_1to1, ref_1to1, tolerance = 1e-12)
+
+  # Many-to-many fallback when item_prod_codes repeats a prod code
+  items_m2m <- tibble::tribble(
+    ~item_prod_code, ~item_cbs_code,
+    15L,             2511L,
+    15L,             2512L
+  )
+  ref_m2m <- whep:::.crop_allocation_cbs(alloc, items_m2m)
+  opt_m2m <- whep:::.nbsp_allocation_cbs(alloc, items_m2m)
+  testthat::expect_equal(opt_m2m, ref_m2m, tolerance = 1e-12)
+
+  # Empty weights / unmatched items return typed zero-row tibble
+  empty_opt <- whep:::.nbsp_allocation_cbs(
+    alloc,
+    tibble::tibble(item_prod_code = 9999L, item_cbs_code = 9999L)
+  )
+  empty_ref <- whep:::.crop_allocation_cbs(
+    alloc,
+    tibble::tibble(item_prod_code = 9999L, item_cbs_code = 9999L)
+  )
+  testthat::expect_identical(empty_opt, empty_ref)
+})
+
+testthat::test_that(".nbsp_rate_shares_dt handles zero rows, zero rates, and imputation", {
+  empty <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    item_cbs_code = integer(),
+    area_ha = double(),
+    kg_n_ha = double()
+  )
+  out_empty <- whep:::.nbsp_rate_shares_dt(empty)
+  testthat::expect_identical(nrow(out_empty), 0L)
+  testthat::expect_identical(
+    names(out_empty),
+    c("year", "polity_code", "item_cbs_code", "area_share", "method_synthetic")
+  )
+
+  joined <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~area_ha, ~kg_n_ha,
+    2010L, "AUS-1901-2025", 2511L,          100,      80,
+    2010L, "AUS-1901-2025", 2807L,          50,       NA_real_,
+    2010L, "ARM-1991-2025", 2511L,          60,       0,
+    2010L, "ARM-1991-2025", 2807L,          40,       0,
+    2010L, "ALB-1913-2025", 2511L,          30,       NA_real_,
+    2010L, "ALB-1913-2025", 2807L,          70,       NA_real_
+  )
+  out <- whep:::.nbsp_rate_shares_dt(joined)
+  sums <- dplyr::summarise(
+    out,
+    tot = sum(.data$area_share),
+    .by = c("year", "polity_code")
+  )
+  testthat::expect_equal(sums$tot, c(1, 1, 1), tolerance = 1e-12)
+  # AUS imputed 80 to 2807 -> weights 8000 and 4000 -> 2/3, 1/3, method coello
+  aus <- out[out$polity_code == "AUS-1901-2025", ]
+  testthat::expect_equal(aus$area_share, c(2 / 3, 1 / 3), tolerance = 1e-12)
+  testthat::expect_true(all(aus$method_synthetic == "coello"))
+  # ARM all-zero rates and ALB all-NA rates fall back to area_share
+  arm <- out[out$polity_code == "ARM-1991-2025", ]
+  testthat::expect_equal(arm$area_share, c(0.6, 0.4), tolerance = 1e-12)
+  testthat::expect_true(all(arm$method_synthetic == "area_share"))
+  alb <- out[out$polity_code == "ALB-1913-2025", ]
+  testthat::expect_equal(alb$area_share, c(0.3, 0.7), tolerance = 1e-12)
+  testthat::expect_true(all(alb$method_synthetic == "area_share"))
+})
+
+testthat::test_that(".n_gridded_crops_polity and .n_land_share handle empty and edge inputs", {
+  gc_in <- tibble::tribble(
+    ~lon,  ~lat,   ~polity_code,    ~item_prod_code, ~year, ~rainfed_ha,
+    ~irrigated_ha,
+    0.251, 50.254, "AUS-1901-2025", 15L,             2010L, 40,          20,
+    0.249, 50.246, "AUS-1901-2025", 15L,             2010L, 20,          20,
+    0.75,  50.25,  "AUS-1901-2025", 15L,             2010L, 100,         0,
+    0.75,  50.25,  "AUS-1901-2025", 27L,             2011L, 50,          0
+  )
+  alloc <- whep:::.n_gridded_crops_polity(gc_in, 2010L, "land_area_ha")
+  testthat::expect_identical(unique(alloc$weights$year), 2010L)
+  testthat::expect_equal(sum(alloc$weights$area_weight), 1, tolerance = 1e-12)
+  testthat::expect_equal(
+    sum(alloc$fallback$cropland_weight),
+    1,
+    tolerance = 1e-12
+  )
+  # 2010 row sums: 100 at 0.25 and 100 at 0.75 -> 0.5 each
+  testthat::expect_equal(alloc$weights$area_weight, c(0.5, 0.5))
+
+  # Empty matching year returns empty checked allocation
+  alloc_empty <- whep:::.n_gridded_crops_polity(gc_in, 1999L, "land_area_ha")
+  testthat::expect_identical(nrow(alloc_empty$weights), 0L)
+  testthat::expect_identical(nrow(alloc_empty$fallback), 0L)
+
+  # Zero-row support in .n_land_share
+  empty_sup <- tibble::tibble(
+    lon = double(),
+    lat = double(),
+    polity_code = character(),
+    land_area_ha = double()
+  )
+  out_sup <- whep:::.n_land_share(empty_sup)
+  testthat::expect_identical(nrow(out_sup), 0L)
+  testthat::expect_true("cell_frac" %in% names(out_sup))
+})

@@ -520,11 +520,15 @@ build_n_inputs <- function(
   entered <- .ni_enter_data(data, years)
   data <- entered$data
   data$ag_land_support <- .ni_resolve_land_support(data, years)
+  if (!is.null(data$cell_polity) && !is.null(data$ag_land_support)) {
+    .ni_deposition_scope(data)
+    data$.ag_land_support_clean <- .ni_land_support(data)
+  }
   manure_in <- .n_inputs_manure(data)
   if (isTRUE(attr(manure_in, "whep_manure_non_ag_only"))) {
     data$.manure_non_ag_only <- TRUE
   }
-  assembled <- dplyr::bind_rows(
+  parts_in <- list(
     .ni_empty(),
     .n_inputs_bnf(data),
     .n_inputs_recycling(data),
@@ -533,6 +537,19 @@ build_n_inputs <- function(
     .n_inputs_human(data),
     .n_inputs_som(data),
     .n_inputs_synthetic(data)
+  )
+  non_empty <- vapply(
+    parts_in,
+    \(d) is.data.frame(d) && nrow(d) > 0L,
+    logical(1L)
+  )
+  non_empty[[1L]] <- TRUE
+  assembled <- .ni_dt_to_tibble(
+    data.table::rbindlist(
+      parts_in[non_empty],
+      use.names = TRUE,
+      fill = TRUE
+    )
   )
   # Scope to `years` BEFORE allocating, not after. The land support is built
   # for `years` only, while an upstream term can legitimately arrive with more:
@@ -964,12 +981,7 @@ build_n_inputs <- function(
 .ni_validate_resolution <- function(x, resolution) {
   if (
     resolution == "grid" &&
-      any(
-        is.na(x$lon) |
-          is.na(x$lat) |
-          is.na(x$polity_code) |
-          is.na(x$year)
-      )
+      (anyNA(x$lon) || anyNA(x$lat) || anyNA(x$polity_code) || anyNA(x$year))
   ) {
     cli::cli_abort(
       "Grid-resolution nitrogen inputs contain missing spatial keys."
@@ -1144,46 +1156,37 @@ build_n_inputs <- function(
   # The species stamp and the N-weighted share read the cell rows' own N, so
   # both come before n_input_t is replaced by its sum. Fallback-labelled
   # excreta keeps a row of its own (.excreta_is_fallback()).
-  x |>
-    dplyr::mutate(
-      .fallback = .excreta_is_fallback(.data$method_excreta_species)
-    ) |>
-    dplyr::summarise(
-      method_excreta_species = .excreta_method_stamp(
-        .data$method_excreta_species,
-        .data$excreta_cpp_share,
-        .data$n_input_t
-      ),
-      excreta_cpp_share = .excreta_weighted_share(
-        .data$excreta_cpp_share,
-        .data$n_input_t
-      ),
-      n_input_t = sum(.data$n_input_t, na.rm = TRUE),
-      .by = c(
-        "polity_code",
-        "item_cbs_code",
-        "year",
-        "fert_type",
-        "method_recycling_n",
-        "method_synthetic",
-        "method_crop_components",
-        "method_deposition",
-        "method_deposition_scope",
-        "method_human_population",
-        "method_human_kgn_cap",
-        "method_unsupported",
-        "method_manure",
-        "method_manure_disposal",
-        "method_unattributed",
-        ".fallback"
-      )
-    ) |>
-    dplyr::select(-".fallback") |>
-    dplyr::relocate(
-      "excreta_cpp_share",
-      "method_excreta_species",
-      .after = "n_input_t"
-    )
+  key_cols <- c(
+    "polity_code",
+    "item_cbs_code",
+    "year",
+    "fert_type",
+    "method_recycling_n",
+    "method_synthetic",
+    "method_crop_components",
+    "method_deposition",
+    "method_deposition_scope",
+    "method_human_population",
+    "method_human_kgn_cap",
+    "method_unsupported",
+    "method_manure",
+    "method_manure_disposal",
+    "method_unattributed"
+  )
+  by_cols <- c(key_cols, ".fallback")
+  key_list <- c(
+    as.list(x[key_cols]),
+    list(.fallback = .excreta_is_fallback(x$method_excreta_species))
+  )
+  out <- .nbsp_summarise_excreta_dt(
+    key_list = key_list,
+    by_cols = by_cols,
+    n_vec = x$n_input_t,
+    share_vec = x$excreta_cpp_share,
+    method_vec = x$method_excreta_species
+  )
+  out$.fallback <- NULL
+  out
 }
 
 # ---- 1. BNF --------------------------------------------------------------
@@ -1303,15 +1306,10 @@ build_n_inputs <- function(
 # item_cbs_code from item_prod_code via the same crosswalk used elsewhere
 # (whep::items_prod_full).
 .ni_item_cbs_from_prod <- function(item_prod_code) {
-  lookup <- whep::items_prod_full |>
-    dplyr::transmute(
-      item_prod_code = as.character(.data$item_prod_code),
-      item_cbs_code = .as_integer_quiet(.data$item_cbs_code)
-    ) |>
-    dplyr::distinct()
-  tibble::tibble(item_prod_code = as.character(item_prod_code)) |>
-    dplyr::left_join(lookup, by = "item_prod_code") |>
-    dplyr::pull("item_cbs_code")
+  ip <- as.character(whep::items_prod_full$item_prod_code)
+  ic <- .as_integer_quiet(whep::items_prod_full$item_cbs_code)
+  keep <- !duplicated(ip)
+  ic[keep][match(as.character(item_prod_code), ip[keep], incomparables = NA)]
 }
 
 # ---- 3. Manure (solid / liquid / excreta) ---------------------------------
@@ -1467,46 +1465,53 @@ build_n_inputs <- function(
   } else {
     rep(NA_character_, nrow(applied))
   }
-  applied |>
-    .ni_excreta_species_cols() |>
-    dplyr::mutate(
-      lon = coords$lon,
-      lat = coords$lat,
-      polity_code = pol_val,
-      item_cbs_code = .ni_manure_item_cbs(.data$crop, .data$land_use),
-      fert_type = .ni_manure_fert_type(.data$manure_type),
-      method_manure_disposal = disposal_val,
-      .fallback = .excreta_is_fallback(.data$method_excreta_species)
-    ) |>
-    dplyr::filter(
-      .data$land_use %in% c("Cropland", "Grassland", "transported")
-    ) |>
-    dplyr::summarise(
-      n_input_t = sum(.data$applied_n, na.rm = TRUE),
-      method_excreta_species = .excreta_method_stamp(
-        .data$method_excreta_species,
-        .data$excreta_cpp_share,
-        .data$applied_n
-      ),
-      excreta_cpp_share = .excreta_weighted_share(
-        .data$excreta_cpp_share,
-        .data$applied_n
-      ),
-      .by = c(
-        "lon",
-        "lat",
-        "polity_code",
-        "item_cbs_code",
-        "year",
-        "fert_type",
-        "method_manure_disposal",
-        ".fallback"
-      )
-    ) |>
-    dplyr::select(-".fallback") |>
-    dplyr::relocate("excreta_cpp_share", .before = "method_excreta_species") |>
-    dplyr::mutate(method_manure = "livestock_intake") |>
-    dplyr::relocate("method_manure_disposal", .after = "method_manure")
+  applied <- .ni_excreta_species_cols(applied)
+  item_cbs <- .ni_manure_item_cbs(applied$crop, applied$land_use)
+  fert_t <- .ni_manure_fert_type(applied$manure_type)
+  keep <- applied$land_use %in% c("Cropland", "Grassland", "transported")
+  by_cols <- c(
+    "lon",
+    "lat",
+    "polity_code",
+    "item_cbs_code",
+    "year",
+    "fert_type",
+    "method_manure_disposal",
+    ".fallback"
+  )
+  key_list <- list(
+    lon = coords$lon[keep],
+    lat = coords$lat[keep],
+    polity_code = pol_val[keep],
+    item_cbs_code = item_cbs[keep],
+    year = applied$year[keep],
+    fert_type = fert_t[keep],
+    method_manure_disposal = disposal_val[keep],
+    .fallback = .excreta_is_fallback(applied$method_excreta_species[keep])
+  )
+  out <- .nbsp_summarise_excreta_dt(
+    key_list = key_list,
+    by_cols = by_cols,
+    n_vec = applied$applied_n[keep],
+    share_vec = applied$excreta_cpp_share[keep],
+    method_vec = applied$method_excreta_species[keep]
+  )
+  out$.fallback <- NULL
+  out$method_manure <- rep("livestock_intake", nrow(out))
+  dplyr::select(
+    out,
+    "lon",
+    "lat",
+    "polity_code",
+    "item_cbs_code",
+    "year",
+    "fert_type",
+    "n_input_t",
+    "excreta_cpp_share",
+    "method_excreta_species",
+    "method_manure",
+    "method_manure_disposal"
+  )
 }
 
 # Report non-agricultural manure fates (Forest_Natural, Disposal, Unallocated)
@@ -1549,10 +1554,11 @@ build_n_inputs <- function(
     return(as.character(applied$polity_code))
   }
   terr <- as.character(applied$territory)
-  is_native <- is.na(terr) |
-    grepl("^[A-Za-z0-9]+(-[A-Za-z0-9]+)*-[0-9]{4}-[0-9]{4}$", terr) |
-    terr %in% whep::polities$polity_code
-  need_bridge <- !is_native
+  u_terr <- unique(terr)
+  u_native <- is.na(u_terr) |
+    grepl("^[A-Za-z0-9]+(-[A-Za-z0-9]+)*-[0-9]{4}-[0-9]{4}$", u_terr) |
+    u_terr %in% whep::polities$polity_code
+  need_bridge <- !u_native[match(terr, u_terr)]
   if (any(need_bridge)) {
     area_int <- .manure_territory_to_area_code(terr[need_bridge])
     resolved <- .ensure_polity_key(
@@ -1608,6 +1614,12 @@ build_n_inputs <- function(
       lon = rep(NA_real_, length(sub_territory)),
       lat = rep(NA_real_, length(sub_territory))
     ))
+  }
+  u <- unique(sub_territory)
+  if (length(u) < length(sub_territory)) {
+    parsed <- .parse_cell_id(u)
+    idx <- match(sub_territory, u)
+    return(list(lon = parsed$lon[idx], lat = parsed$lat[idx]))
   }
   .parse_cell_id(sub_territory)
 }
@@ -1694,45 +1706,38 @@ build_n_inputs <- function(
 # item_cbs_code is NA are dropped from the lookup so they fall through to the
 # name bridge and then the abort, rather than resolving to a silent NA.
 .ni_crop_code_lookup <- function(crop) {
-  lookup <- whep::items_prod_full |>
-    dplyr::transmute(
-      crop = as.character(.data$item_prod_code),
-      item_cbs_code = .as_integer_quiet(.data$item_cbs_code)
-    ) |>
-    dplyr::filter(!is.na(.data$crop), !is.na(.data$item_cbs_code)) |>
-    dplyr::distinct(.data$crop, .keep_all = TRUE)
-  tibble::tibble(crop = as.character(crop)) |>
-    dplyr::left_join(lookup, by = "crop", na_matches = "never") |>
-    dplyr::pull("item_cbs_code")
+  ip <- as.character(whep::items_prod_full$item_prod_code)
+  ic <- .as_integer_quiet(whep::items_prod_full$item_cbs_code)
+  ok <- !is.na(ip) & !is.na(ic)
+  ip <- ip[ok]
+  ic <- ic[ok]
+  first <- !duplicated(ip)
+  ic[first][match(as.character(crop), ip[first], incomparables = NA)]
 }
 
 # Case-folded item_prod name -> item_cbs_code, the deprecated bridge.
 .ni_crop_name_lookup <- function(crop) {
-  lookup <- whep::items_prod_full |>
-    dplyr::transmute(
-      crop_lower = stringr::str_to_lower(.data$item_prod),
-      item_cbs_code = .as_integer_quiet(.data$item_cbs_code)
-    ) |>
-    dplyr::filter(!is.na(.data$crop_lower), !is.na(.data$item_cbs_code)) |>
-    dplyr::distinct(.data$crop_lower, .keep_all = TRUE)
-  tibble::tibble(crop_lower = stringr::str_to_lower(crop)) |>
-    dplyr::left_join(lookup, by = "crop_lower", na_matches = "never") |>
-    dplyr::pull("item_cbs_code")
+  nm <- stringr::str_to_lower(whep::items_prod_full$item_prod)
+  ic <- .as_integer_quiet(whep::items_prod_full$item_cbs_code)
+  ok <- !is.na(nm) & !is.na(ic)
+  nm <- nm[ok]
+  ic <- ic[ok]
+  first <- !duplicated(nm)
+  ic[first][match(stringr::str_to_lower(crop), nm[first], incomparables = NA)]
 }
 
 .ni_manure_fert_type <- function(manure_type) {
-  unexpected <- setdiff(unique(manure_type), c("Excreta", "Solid", "Liquid"))
-  if (length(unexpected) > 0) {
+  valid <- c("Excreta", "Solid", "Liquid")
+  mapped <- c("excreta", "manure_solid", "manure_liquid")
+  idx <- match(manure_type, valid)
+  if (anyNA(idx)) {
+    unexpected <- setdiff(unique(manure_type), valid)
     cli::cli_abort(c(
       "Unexpected {.field manure_type} value{?s}: {.val {unexpected}}.",
       i = "Expected one of {.val Excreta}, {.val Solid} or {.val Liquid}."
     ))
   }
-  dplyr::case_when(
-    manure_type == "Excreta" ~ "excreta",
-    manure_type == "Solid" ~ "manure_solid",
-    manure_type == "Liquid" ~ "manure_liquid"
-  )
+  mapped[idx]
 }
 
 # ---- 4. Atmospheric deposition (agricultural land support only) -----------
@@ -1990,6 +1995,9 @@ build_n_inputs <- function(
 # assembly, so reaching this abort means no support could be built AND none was
 # supplied (no cell_polity to place the cells against).
 .ni_land_support <- function(data) {
+  if (!is.null(data$.ag_land_support_clean)) {
+    return(data$.ag_land_support_clean)
+  }
   support <- data$ag_land_support
   if (is.null(support)) {
     cli::cli_abort(c(
@@ -2142,10 +2150,21 @@ build_n_inputs <- function(
   if (!.ni_unsupported_allows_loss(method_unsupported)) {
     .ni_check_unallocated(sourced, placement, support, method)
   }
-  dplyr::bind_rows(
-    dplyr::filter(inputs, !is.na(.data$item_cbs_code)),
-    dplyr::select(placement$rows, dplyr::any_of(.ni_schema()))
-  ) |>
+  keep_attr <- inputs[!is.na(inputs$item_cbs_code), , drop = FALSE]
+  placed_cols <- intersect(.ni_schema(), names(placement$rows))
+  placed_keep <- placement$rows[placed_cols]
+  out <- if (nrow(keep_attr) == 0L && nrow(placed_keep) == 0L) {
+    dplyr::bind_rows(keep_attr, placed_keep)
+  } else {
+    .ni_dt_to_tibble(
+      data.table::rbindlist(
+        list(keep_attr, placed_keep),
+        use.names = TRUE,
+        fill = TRUE
+      )
+    )
+  }
+  out |>
     .ni_stamp_unsupported(method_unsupported) |>
     .ni_stamp_unattributed(method)
 }
@@ -2155,23 +2174,61 @@ build_n_inputs <- function(
 # own cell-year for the normal path, the row's polity-year when a stranded row
 # is reallocated.
 .ni_spread_over_support <- function(sourced, cropland, by) {
-  joined <- dplyr::inner_join(
-    sourced,
-    cropland,
-    by = by,
-    relationship = "many-to-many"
+  overlap <- intersect(
+    setdiff(names(sourced), by),
+    setdiff(names(cropland), by)
   )
-  if (nrow(joined) == 0L) {
+  if (nrow(sourced) == 0L || nrow(cropland) == 0L || length(overlap) > 0L) {
+    joined <- dplyr::inner_join(
+      sourced,
+      cropland,
+      by = by,
+      relationship = "many-to-many"
+    )
+    if (nrow(joined) == 0L) {
+      return(joined)
+    }
+    dt <- data.table::setDT(list(
+      .rf_id = joined$.source_row,
+      area_ha = joined$area_ha
+    ))
+    tot <- dt[, lapply(.SD, sum), by = ".rf_id", .SDcols = "area_ha"]
+    denom <- tot$area_ha[match(joined$.source_row, tot$.rf_id)]
+    joined$n_input_t <- joined$n_input_t * joined$area_ha / denom
     return(joined)
   }
-  dt <- data.table::setDT(list(
-    .rf_id = joined$.source_row,
-    area_ha = joined$area_ha
+  crop_dt <- data.table::setDT(c(
+    as.list(cropland[by]),
+    list(..nbsp_a = as.numeric(cropland$area_ha))
   ))
-  tot <- dt[, .(area_ha = sum(area_ha)), by = ".rf_id"]
-  denom <- tot$area_ha[match(joined$.source_row, tot$.rf_id)]
-  joined$n_input_t <- joined$n_input_t * joined$area_ha / denom
-  joined
+  tot <- crop_dt[, lapply(.SD, sum), by = by, .SDcols = "..nbsp_a"]
+  d_idx <- tot[crop_dt, on = by, which = TRUE]
+  crop_aug <- data.table::setDT(c(
+    as.list(cropland),
+    list(..nbsp_denom = tot$..nbsp_a[d_idx])
+  ))
+  src_dt <- data.table::setDT(as.list(sourced))
+  joined <- crop_aug[
+    src_dt,
+    on = by,
+    nomatch = NULL,
+    allow.cartesian = TRUE
+  ]
+  if (nrow(joined) == 0L) {
+    data.table::set(joined, j = "..nbsp_denom", value = NULL)
+    col_ord <- c(names(sourced), setdiff(names(cropland), by))
+    data.table::setcolorder(joined, col_ord)
+    return(.ni_dt_to_tibble(joined))
+  }
+  data.table::set(
+    joined,
+    j = "n_input_t",
+    value = joined$n_input_t * joined$area_ha / joined$..nbsp_denom
+  )
+  data.table::set(joined, j = "..nbsp_denom", value = NULL)
+  col_ord <- c(names(sourced), setdiff(names(cropland), by))
+  data.table::setcolorder(joined, col_ord)
+  .ni_dt_to_tibble(joined)
 }
 
 # Which land the non-item nitrogen is spread over. "cropland_area" is the
@@ -2190,7 +2247,8 @@ build_n_inputs <- function(
 # are no reallocated rows left to carry it, so a subset stamp would make the
 # very choice that removed the nitrogen unreadable from the table.
 .ni_stamp_unattributed <- function(x, method) {
-  dplyr::mutate(x, method_unattributed = method)
+  x$method_unattributed <- rep(method, nrow(x))
+  x
 }
 
 # whep#532: nitrogen carrying no crop identity must be attributable, whether it
@@ -2263,19 +2321,37 @@ build_n_inputs <- function(
     .ni_warn_stranded_dropped(stranded, land)
     return(list(rows = allocated, placed = allocated$.source_row))
   }
-  supported <- dplyr::semi_join(
-    stranded,
-    dplyr::distinct(spread_over, .data$polity_code, .data$year),
-    by = c("polity_code", "year")
-  )
+  str_dt <- data.table::setDT(list(
+    polity_code = stranded$polity_code,
+    year = stranded$year
+  ))
+  sup_u <- unique(data.table::setDT(list(
+    polity_code = spread_over$polity_code,
+    year = spread_over$year
+  )))
+  sup_hit <- sup_u[str_dt, on = c("polity_code", "year"), which = TRUE]
+  supported <- stranded[!is.na(sup_hit), , drop = FALSE]
   rescued <- .ni_spread_over_support(
     .ni_pool_stranded(supported),
     spread_over,
     c("polity_code", "year")
   )
   .ni_report_reallocated(supported, stranded, method, land)
+  rows_out <- if (nrow(rescued) == 0L) {
+    allocated
+  } else if (nrow(allocated) == 0L) {
+    rescued
+  } else {
+    .ni_dt_to_tibble(
+      data.table::rbindlist(
+        list(allocated, rescued),
+        use.names = TRUE,
+        fill = TRUE
+      )
+    )
+  }
   list(
-    rows = dplyr::bind_rows(allocated, rescued),
+    rows = rows_out,
     placed = c(allocated$.source_row, supported$.source_row)
   )
 }
@@ -2312,17 +2388,21 @@ build_n_inputs <- function(
     "method_excreta_species"
   )
   offset <- max(c(0L, stranded$.source_row), na.rm = TRUE)
-  stranded |>
-    ensure_columns(tibble::tibble(excreta_cpp_share = double())) |>
-    dplyr::summarise(
-      excreta_cpp_share = .excreta_weighted_share(
-        .data$excreta_cpp_share,
-        .data$n_input_t
-      ),
-      n_input_t = sum(.data$n_input_t, na.rm = TRUE),
-      .by = dplyr::any_of(keys)
-    ) |>
-    dplyr::mutate(.source_row = offset + dplyr::row_number())
+  stranded <- ensure_columns(
+    stranded,
+    tibble::tibble(excreta_cpp_share = double())
+  )
+  present_keys <- intersect(keys, names(stranded))
+  out <- .nbsp_summarise_excreta_dt(
+    key_list = as.list(stranded[present_keys]),
+    by_cols = present_keys,
+    n_vec = stranded$n_input_t,
+    share_vec = stranded$excreta_cpp_share,
+    method_vec = NULL
+  )
+  res <- out[c(present_keys, "excreta_cpp_share", "n_input_t")]
+  res$.source_row <- offset + seq_len(nrow(res))
+  res
 }
 
 # Say what the placement moved, and -- for "reallocate_drop" -- what no polity
@@ -2363,7 +2443,8 @@ build_n_inputs <- function(
 
 # Every row carries the rule, so a balance built from these inputs names it.
 .ni_stamp_unsupported <- function(x, method) {
-  dplyr::mutate(x, method_unsupported = method)
+  x$method_unsupported <- rep(method, nrow(x))
+  x
 }
 
 .ni_allocation_land_label <- function(method) {
@@ -2608,82 +2689,321 @@ build_n_inputs <- function(
 .ni_crop_area_polity <- function(primary_prod) {
   grass <- c(3000L, 3002L, 3003L)
   ha <- primary_prod
+  keep <- rep(TRUE, nrow(ha))
   if (rlang::has_name(ha, "unit")) {
-    ha <- dplyr::filter(ha, .data$unit == "ha")
+    keep <- !is.na(ha$unit) & ha$unit == "ha"
   }
-  if (!rlang::has_name(ha, "item_cbs_code")) {
-    ha <- dplyr::mutate(
-      ha,
-      item_cbs_code = .ni_item_cbs_from_prod(.data$item_prod_code)
-    )
+  ic <- if (rlang::has_name(ha, "item_cbs_code")) {
+    as.integer(ha$item_cbs_code)
+  } else {
+    .ni_item_cbs_from_prod(ha$item_prod_code)
   }
   area_col <- if (rlang::has_name(ha, "value")) "value" else "area_ha"
-  ha |>
-    dplyr::mutate(
-      year = as.integer(.data$year),
-      polity_code = as.character(.data$polity_code),
-      item_cbs_code = as.integer(.data$item_cbs_code)
-    ) |>
-    dplyr::filter(
-      !is.na(.data$polity_code),
-      !is.na(.data$item_cbs_code),
-      !.data$item_cbs_code %in% grass,
-      !is.na(.data[[area_col]]),
-      .data[[area_col]] > 0
-    ) |>
-    dplyr::summarise(
-      area_ha = sum(.data[[area_col]], na.rm = TRUE),
-      .by = c("year", "polity_code", "item_cbs_code")
-    )
+  val <- as.numeric(ha[[area_col]])
+  pol <- as.character(ha$polity_code)
+  keep <- keep &
+    !is.na(pol) &
+    !is.na(ic) &
+    !(ic %in% grass) &
+    !is.na(val) &
+    val > 0
+  if (!any(keep)) {
+    return(tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      item_cbs_code = integer(),
+      area_ha = double()
+    ))
+  }
+  dt <- data.table::setDT(list(
+    year = as.integer(ha$year[keep]),
+    polity_code = pol[keep],
+    item_cbs_code = ic[keep],
+    area_ha = val[keep]
+  ))
+  agg <- dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c("year", "polity_code", "item_cbs_code"),
+    .SDcols = "area_ha"
+  ]
+  .ni_dt_to_tibble(agg)
 }
 
 .ni_coello_rates_polity <- function(rates, years) {
-  rates |>
-    dplyr::mutate(year = as.integer(.data$year)) |>
-    dplyr::filter(.data$year %in% years) |>
-    .ni_ensure_polity() |>
-    dplyr::transmute(
-      year = as.integer(.data$year),
-      polity_code = as.character(.data$polity_code),
-      item_cbs_code = as.integer(.data$item_cbs_code),
-      kg_n_ha = as.numeric(.data$kg_n_ha)
-    ) |>
-    dplyr::filter(!is.na(.data$polity_code))
+  yrs <- as.integer(years)
+  yr_vec <- if (is.integer(rates$year)) {
+    rates$year
+  } else {
+    as.integer(rates$year)
+  }
+  keep <- yr_vec %in% yrs
+  if (!any(keep)) {
+    return(tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      item_cbs_code = integer(),
+      kg_n_ha = double()
+    ))
+  }
+  sub <- rates[keep, , drop = FALSE]
+  sub$year <- yr_vec[keep]
+  sub <- .ni_ensure_polity(sub)
+  pol <- as.character(sub$polity_code)
+  ok <- !is.na(pol)
+  tibble::tibble(
+    year = as.integer(sub$year[ok]),
+    polity_code = pol[ok],
+    item_cbs_code = as.integer(sub$item_cbs_code[ok]),
+    kg_n_ha = as.numeric(sub$kg_n_ha[ok])
+  )
 }
 
 .ni_rate_shares_polity <- function(joined) {
-  joined |>
-    dplyr::mutate(
-      rate_observed = is.finite(.data$kg_n_ha) & .data$kg_n_ha >= 0,
-      covered = any(.data$rate_observed & .data$kg_n_ha > 0),
-      mean_rate = mean(
-        dplyr::if_else(.data$rate_observed, .data$kg_n_ha, NA_real_),
-        na.rm = TRUE
-      ),
-      rate = dplyr::if_else(
-        .data$rate_observed,
-        .data$kg_n_ha,
-        .data$mean_rate
-      ),
-      .by = c("year", "polity_code")
-    ) |>
-    dplyr::mutate(
-      weight = dplyr::if_else(
-        .data$covered,
-        .data$rate * .data$area_ha,
-        .data$area_ha
-      ),
-      area_share = .data$weight / sum(.data$weight),
-      method_synthetic = dplyr::if_else(.data$covered, "coello", "area_share"),
-      .by = c("year", "polity_code")
-    ) |>
-    dplyr::select(
-      "year",
-      "polity_code",
-      "item_cbs_code",
-      "area_share",
-      "method_synthetic"
+  .nbsp_rate_shares_dt(joined)
+}
+
+.nbsp_is_constant_col <- function(v) {
+  n <- length(v)
+  if (n <= 1L) {
+    return(TRUE)
+  }
+  v1 <- v[[1L]]
+  if (is.na(v1)) {
+    all(is.na(v))
+  } else {
+    !anyNA(v) && all(v == v1)
+  }
+}
+
+.nbsp_summarise_excreta_dt <- function(
+  key_list,
+  by_cols,
+  n_vec,
+  share_vec,
+  method_vec
+) {
+  emit_method <- !is.null(method_vec)
+  n_rows <- length(n_vec)
+  if (n_rows == 0L) {
+    out <- tibble::as_tibble(key_list)
+    out$n_input_t <- double()
+    out$excreta_cpp_share <- double()
+    if (emit_method) {
+      out$method_excreta_species <- character()
+    }
+    return(out)
+  }
+  const_mask <- vapply(
+    by_cols,
+    \(nm) .nbsp_is_constant_col(key_list[[nm]]),
+    logical(1L)
+  )
+  active_by <- by_cols[!const_mask]
+  if (length(active_by) == 0L) {
+    active_by <- by_cols[[1L]]
+    const_mask[[1L]] <- FALSE
+  }
+  active_keys <- key_list[active_by]
+  const_cols <- by_cols[const_mask]
+  n_num <- if (is.double(n_vec)) n_vec else as.numeric(n_vec)
+  n_clean <- if (anyNA(n_num)) {
+    data.table::fifelse(is.na(n_num), 0, n_num)
+  } else {
+    n_num
+  }
+  share_num <- if (is.double(share_vec)) share_vec else as.numeric(share_vec)
+  method_chr <- if (!emit_method) {
+    NULL
+  } else if (is.character(method_vec)) {
+    method_vec
+  } else {
+    as.character(method_vec)
+  }
+  any_method <- emit_method && !all(is.na(method_chr))
+  any_share <- !all(is.na(share_num))
+  if (!any_method && !any_share) {
+    dt <- data.table::setDT(c(active_keys, list(..nbsp_n = n_clean)))
+    agg <- dt[, lapply(.SD, sum), by = active_by, .SDcols = "..nbsp_n"]
+    n_g <- nrow(agg)
+    out_cols <- vector("list", length(by_cols))
+    names(out_cols) <- by_cols
+    for (nm in active_by) {
+      out_cols[[nm]] <- agg[[nm]]
+    }
+    for (nm in const_cols) {
+      out_cols[[nm]] <- rep(key_list[[nm]][[1L]], n_g)
+    }
+    out_cols$n_input_t <- agg$..nbsp_n
+    out_cols$excreta_cpp_share <- rep(NA_real_, n_g)
+    if (emit_method) {
+      out_cols$method_excreta_species <- rep(NA_character_, n_g)
+    }
+    return(tibble::new_tibble(out_cols, nrow = n_g))
+  }
+  pos <- !is.na(n_num) & n_num > 0
+  has_share <- !is.na(share_num)
+  sd_list <- list(
+    ..nbsp_n = n_clean,
+    ..nbsp_pn = data.table::fifelse(pos, n_num, 0),
+    ..nbsp_psn = data.table::fifelse(pos & has_share, share_num * n_num, 0),
+    ..nbsp_pna = as.integer(pos & !has_share)
+  )
+  sum_cols <- names(sd_list)
+  present <- NULL
+  m_levels <- character()
+  if (any_method) {
+    present <- !is.na(method_chr)
+    pos_pres <- present & pos
+    pos_unk <- pos_pres & !has_share
+    m_levels <- sort(unique(method_chr[present]))
+    sd_list$..nbsp_np <- as.integer(present)
+    sd_list$..nbsp_npp <- as.integer(pos_pres)
+    sd_list$..nbsp_npu <- as.integer(pos_unk)
+    sum_cols <- c(sum_cols, "..nbsp_np", "..nbsp_npp", "..nbsp_npu")
+  }
+  dt <- data.table::setDT(c(active_keys, sd_list))
+  sums <- dt[, lapply(.SD, sum), by = active_by, .SDcols = sum_cols]
+  n_g <- nrow(sums)
+  share_out <- data.table::fifelse(
+    sums$..nbsp_pn > 0 & sums$..nbsp_pna == 0L,
+    sums$..nbsp_psn / sums$..nbsp_pn,
+    NA_real_
+  )
+  out_cols <- vector("list", length(by_cols))
+  names(out_cols) <- by_cols
+  for (nm in active_by) {
+    out_cols[[nm]] <- sums[[nm]]
+  }
+  for (nm in const_cols) {
+    out_cols[[nm]] <- rep(key_list[[nm]][[1L]], n_g)
+  }
+  out_cols$n_input_t <- sums$..nbsp_n
+  out_cols$excreta_cpp_share <- share_out
+  if (emit_method) {
+    method_out <- rep(NA_character_, n_g)
+    if (any_method) {
+      no_n_label <- .excreta_species_methods()[["no_n"]]
+      has_pres <- sums$..nbsp_np > 0L
+      no_pos <- has_pres & sums$..nbsp_npp == 0L
+      method_out[no_pos] <- no_n_label
+      need_lbl <- has_pres & !no_pos
+      if (any(need_lbl)) {
+        if (length(m_levels) == 1L) {
+          method_out[need_lbl] <- m_levels[[1L]]
+        } else {
+          method_out[need_lbl] <- .nbsp_resolve_excreta_methods(
+            active_keys = active_keys,
+            active_by = active_by,
+            sums = sums,
+            need_idx = which(need_lbl),
+            present = present,
+            method_chr = method_chr,
+            share_num = share_num,
+            n_num = n_num,
+            m_levels = m_levels
+          )
+        }
+      }
+    }
+    out_cols$method_excreta_species <- method_out
+  }
+  tibble::new_tibble(out_cols, nrow = n_g)
+}
+
+.nbsp_resolve_excreta_methods <- function(
+  active_keys,
+  active_by,
+  sums,
+  need_idx,
+  present,
+  method_chr,
+  share_num,
+  n_num,
+  m_levels
+) {
+  p_idx <- which(present)
+  m_sub <- method_chr[p_idx]
+  s_sub <- share_num[p_idx]
+  n_sub <- n_num[p_idx]
+  pos_sub <- !is.na(n_sub) & n_sub > 0
+  unk_sub <- pos_sub & is.na(s_sub)
+  hi <- length(m_levels) + 1L
+  m_code <- match(m_sub, m_levels)
+  p_keys <- lapply(active_keys, \(v) v[p_idx])
+  p_dt <- data.table::setDT(c(
+    p_keys,
+    list(
+      ..nbsp_ulo = data.table::fifelse(unk_sub, m_code, hi),
+      ..nbsp_uhi = data.table::fifelse(unk_sub, m_code, 0L),
+      ..nbsp_plo = data.table::fifelse(pos_sub, m_code, hi),
+      ..nbsp_phi = data.table::fifelse(pos_sub, m_code, 0L)
     )
+  ))
+  mins <- p_dt[,
+    lapply(.SD, min),
+    by = active_by,
+    .SDcols = c("..nbsp_ulo", "..nbsp_plo")
+  ]
+  maxs <- p_dt[,
+    lapply(.SD, max),
+    by = active_by,
+    .SDcols = c("..nbsp_uhi", "..nbsp_phi")
+  ]
+  sub_sums <- data.table::setDT(as.list(sums)[active_by])[need_idx]
+  ord <- mins[sub_sums, on = active_by, which = TRUE]
+  ulo <- mins$..nbsp_ulo[ord]
+  uhi <- maxs$..nbsp_uhi[ord]
+  plo <- mins$..nbsp_plo[ord]
+  phi <- maxs$..nbsp_phi[ord]
+  use_unk <- sums$..nbsp_npu[need_idx] > 0L
+  out <- character(length(need_idx))
+  one_unk <- use_unk & (ulo == uhi)
+  if (any(one_unk)) {
+    out[one_unk] <- m_levels[ulo[one_unk]]
+  }
+  one_pos <- !use_unk & (plo == phi)
+  if (any(one_pos)) {
+    out[one_pos] <- m_levels[plo[one_pos]]
+  }
+  multi <- (use_unk & !one_unk) | (!use_unk & !one_pos)
+  if (any(multi)) {
+    out[multi] <- .nbsp_multi_excreta_stamp(
+      key_list = p_keys,
+      by_cols = active_by,
+      sums = sub_sums,
+      multi_idx = which(multi),
+      method_chr = m_sub,
+      share_num = s_sub,
+      n_num = n_sub
+    )
+  }
+  out
+}
+
+.nbsp_multi_excreta_stamp <- function(
+  key_list,
+  by_cols,
+  sums,
+  multi_idx,
+  method_chr,
+  share_num,
+  n_num
+) {
+  sub_keys <- data.table::setDT(as.list(sums)[by_cols])[multi_idx]
+  row_keys <- data.table::setDT(key_list)
+  hit <- sub_keys[row_keys, on = by_cols, which = TRUE]
+  keep <- !is.na(hit)
+  by_g <- split(which(keep), hit[keep])
+  out <- character(length(multi_idx))
+  for (k in names(by_g)) {
+    idx <- by_g[[k]]
+    out[[as.integer(k)]] <- .excreta_method_stamp(
+      method_chr[idx],
+      share_num[idx],
+      n_num[idx]
+    )
+  }
+  out
 }
 
 # method_synthetic is uniform within a (year, polity_code) group (the coello vs
