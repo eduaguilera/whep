@@ -639,3 +639,316 @@ test_that("calculate_residue_destinies handles empty frames and multi-row mixed 
     c(TRUE, TRUE, TRUE, FALSE)
   )
 })
+
+# ---- Additional offline invariants and edge cases ----
+
+test_that("all mapped Krausmann categories x Wirsenius regions conserve mass and stay non-negative", {
+  rec <- whep::whep_coef_table("residue_recovery")
+  ipf <- whep::items_prod_full
+  cats <- unique(rec$cat_krausmann)
+  regs <- unique(rec$region_krausmann)
+  cat_items <- vapply(
+    cats,
+    function(ct) {
+      m <- ipf$item_prod_code[
+        !is.na(ipf$Cat_Krausmann) & ipf$Cat_Krausmann == ct
+      ]
+      if (length(m) == 0L) NA_character_ else as.character(m[[1L]])
+    },
+    character(1L)
+  )
+  mapped <- !is.na(cat_items)
+  testthat::expect_gte(sum(mapped), 18L)
+
+  grid <- tidyr::expand_grid(
+    cat = cats[mapped],
+    region_krausmann = regs
+  ) |>
+    dplyr::mutate(
+      item_prod_code = unname(cat_items[.data$cat]),
+      region_un_sub = "Western Europe",
+      residue_dm_t = 100
+    )
+
+  for (rv in c("wirsenius", "legacy")) {
+    for (fs in c("wirsenius", "legacy")) {
+      for (bd in c("wirsenius", "fraction")) {
+        bf <- if (bd == "fraction") 0.3 else 0
+        out <- suppressWarnings(whep::calculate_residue_destinies(
+          grid,
+          recovery = rv,
+          feed_share = fs,
+          bedding = bd,
+          bedding_fraction = bf
+        ))
+        total <- out$residue_feed_dm_t +
+          out$residue_bedding_dm_t +
+          out$residue_burn_dm_t +
+          out$residue_soil_dm_t
+        testthat::expect_equal(total, grid$residue_dm_t, tolerance = 1e-12)
+        testthat::expect_true(all(out$residue_feed_dm_t >= 0))
+        testthat::expect_true(all(out$residue_bedding_dm_t >= 0))
+        testthat::expect_true(all(out$residue_burn_dm_t >= 0))
+        testthat::expect_true(all(out$residue_soil_dm_t >= 0))
+        testthat::expect_true(all(out$residue_recovery_matched))
+      }
+    }
+  }
+
+  # Scaling linearity and zero-residue identity (no spurious bedding warning).
+  out_1x <- whep::calculate_residue_destinies(grid)
+  out_2x <- whep::calculate_residue_destinies(
+    dplyr::mutate(grid, residue_dm_t = .data$residue_dm_t * 2)
+  )
+  for (col in c(
+    "residue_feed_dm_t",
+    "residue_bedding_dm_t",
+    "residue_burn_dm_t",
+    "residue_soil_dm_t"
+  )) {
+    testthat::expect_equal(out_2x[[col]], 2 * out_1x[[col]], tolerance = 1e-12)
+  }
+
+  testthat::expect_no_warning(
+    out_0 <- whep::calculate_residue_destinies(
+      dplyr::mutate(grid, residue_dm_t = 0)
+    )
+  )
+  testthat::expect_true(all(out_0$residue_feed_dm_t == 0))
+  testthat::expect_true(all(out_0$residue_bedding_dm_t == 0))
+  testthat::expect_true(all(out_0$residue_burn_dm_t == 0))
+  testthat::expect_true(all(out_0$residue_soil_dm_t == 0))
+})
+
+test_that("bedding_fraction sweep is monotone and transfers only burn to bedding", {
+  fracs <- c(0, 0.1, 0.25, 0.5, 0.75, 1)
+  runs <- lapply(fracs, function(f) {
+    whep::calculate_residue_destinies(
+      .rd_bedding_input(),
+      bedding = "fraction",
+      bedding_fraction = f
+    )
+  })
+  beds <- vapply(runs, function(r) r$residue_bedding_dm_t, numeric(1L))
+  burns <- vapply(runs, function(r) r$residue_burn_dm_t, numeric(1L))
+  feeds <- vapply(runs, function(r) r$residue_feed_dm_t, numeric(1L))
+  soils <- vapply(runs, function(r) r$residue_soil_dm_t, numeric(1L))
+
+  testthat::expect_true(all(diff(beds) > 0))
+  testthat::expect_true(all(diff(burns) < 0))
+  testthat::expect_equal(diff(beds), -diff(burns), tolerance = 1e-12)
+  testthat::expect_equal(feeds, rep(feeds[[1L]], length(fracs)))
+  testthat::expect_equal(soils, rep(soils[[1L]], length(fracs)))
+  testthat::expect_equal(burns[[length(fracs)]], 0, tolerance = 1e-12)
+
+  # Integer 0L is accepted with wirsenius; non-finite and empty are refused.
+  testthat::expect_no_error(
+    whep::calculate_residue_destinies(
+      .rd_bedding_input(),
+      bedding = "wirsenius",
+      bedding_fraction = 0L
+    )
+  )
+  for (bad in list(Inf, -Inf, NaN, numeric(0L), TRUE)) {
+    testthat::expect_error(
+      whep::calculate_residue_destinies(
+        .rd_bedding_input(),
+        bedding = "fraction",
+        bedding_fraction = bad
+      ),
+      "bedding_fraction"
+    )
+  }
+})
+
+test_that("shares method conserves mass across full table, rescaling, unmatched, and 0 rows", {
+  sh <- whep::whep_coef_table("residue_shares")
+  full_in <- tibble::tibble(
+    item_prod_code = sh$item_prod_code,
+    year = sh$year,
+    residue_dm_t = 100
+  )
+  for (bd in c("wirsenius", "fraction")) {
+    out <- suppressWarnings(whep::calculate_residue_destinies(
+      full_in,
+      method = "shares",
+      bedding = bd,
+      bedding_fraction = if (bd == "fraction") 0.2 else 0
+    ))
+    tot <- out$residue_feed_dm_t +
+      out$residue_bedding_dm_t +
+      out$residue_burn_dm_t +
+      out$residue_soil_dm_t
+    testthat::expect_equal(tot, full_in$residue_dm_t, tolerance = 1e-12)
+    testthat::expect_true(all(out$residue_feed_dm_t >= 0))
+    testthat::expect_true(all(out$residue_bedding_dm_t >= 0))
+    testthat::expect_true(all(out$residue_burn_dm_t >= 0))
+    testthat::expect_true(all(out$residue_soil_dm_t >= 0))
+  }
+
+  # Out-of-range use_share + burn_share > 1 rescales proportionally to sum to 1.
+  scaled <- testthat::with_mocked_bindings(
+    suppressWarnings(whep::calculate_residue_destinies(
+      tibble::tibble(item_prod_code = 15L, residue_dm_t = 100, year = 1950L),
+      method = "shares",
+      bedding = "fraction",
+      bedding_fraction = 0
+    )),
+    whep_coef_table = function(name) {
+      tibble::tibble(
+        item_prod_code = "15",
+        year = 1950L,
+        use_share = 0.75,
+        burn_share = 0.75
+      )
+    },
+    .package = "whep"
+  )
+  testthat::expect_identical(scaled$item_prod_code, "15")
+  testthat::expect_equal(scaled$residue_feed_dm_t, 50, tolerance = 1e-12)
+  testthat::expect_equal(scaled$residue_burn_dm_t, 50, tolerance = 1e-12)
+  testthat::expect_equal(scaled$residue_soil_dm_t, 0, tolerance = 1e-12)
+
+  # Unmatched (item_prod_code, year) books 100% to soil.
+  unm <- suppressWarnings(whep::calculate_residue_destinies(
+    tibble::tibble(item_prod_code = "999999", residue_dm_t = 80, year = 1850L),
+    method = "shares"
+  ))
+  testthat::expect_equal(unm$residue_feed_dm_t, 0)
+  testthat::expect_equal(unm$residue_bedding_dm_t, 0)
+  testthat::expect_equal(unm$residue_burn_dm_t, 0)
+  testthat::expect_equal(unm$residue_soil_dm_t, 80)
+
+  # 0-row shares input returns a typed 0-row tibble.
+  x0 <- tibble::tibble(
+    item_prod_code = character(),
+    residue_dm_t = numeric(),
+    year = integer()
+  )
+  out0 <- suppressWarnings(whep::calculate_residue_destinies(
+    x0,
+    method = "shares"
+  ))
+  testthat::expect_equal(nrow(out0), 0L)
+  testthat::expect_identical(typeof(out0$residue_feed_dm_t), "double")
+  testthat::expect_identical(
+    typeof(out0$residue_destiny_to_be_revised),
+    "logical"
+  )
+  testthat::expect_identical(typeof(out0$method_residue_destiny), "character")
+})
+
+test_that("validation guards, partial regions, NA/NaN, duplicates, and restricted provenance hold", {
+  # Missing required columns and invalid arguments abort cleanly.
+  testthat::expect_error(
+    whep::calculate_residue_destinies(tibble::tibble(residue_dm_t = 100)),
+    "item_prod_code"
+  )
+  testthat::expect_error(
+    whep::calculate_residue_destinies(tibble::tibble(item_prod_code = "15")),
+    "residue_dm_t"
+  )
+  testthat::expect_error(
+    whep::calculate_residue_destinies(
+      tibble::tibble(item_prod_code = "15", residue_dm_t = 100),
+      method = "shares"
+    ),
+    "year"
+  )
+  testthat::expect_error(
+    whep::calculate_residue_destinies(
+      tibble::tibble(item_prod_code = "15", residue_dm_t = 100)
+    ),
+    "region_krausmann"
+  )
+  testthat::expect_error(
+    whep::calculate_residue_destinies(.rd_bedding_input(), method = "other"),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::calculate_residue_destinies(
+      .rd_bedding_input(),
+      unmatched_recovery = "ignore"
+    ),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::calculate_residue_destinies(.rd_bedding_input(), bedding = "other"),
+    class = "rlang_error"
+  )
+
+  # Unknown item_prod_code with a valid region triggers unmatched_recovery.
+  unk_item <- tibble::tibble(
+    item_prod_code = "999999",
+    residue_dm_t = 100,
+    region_krausmann = "Western Europe",
+    region_un_sub = "Western Europe"
+  )
+  testthat::expect_warning(
+    out_unk <- whep::calculate_residue_destinies(unk_item),
+    class = "whep_unmatched_recovery"
+  )
+  testthat::expect_false(out_unk$residue_recovery_matched)
+  testthat::expect_equal(out_unk$residue_soil_dm_t, 100)
+  testthat::expect_error(
+    whep::calculate_residue_destinies(unk_item, unmatched_recovery = "abort"),
+    class = "whep_unmatched_recovery"
+  )
+
+  # Partial region column + polity_code fills only the missing region column.
+  partial <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    item_prod_code = "15",
+    residue_dm_t = 100,
+    region_krausmann = "Western Europe"
+  )
+  out_part <- whep::calculate_residue_destinies(partial)
+  testthat::expect_true(out_part$residue_recovery_matched)
+  testthat::expect_identical(out_part$region_un_sub, "Southern Europe")
+
+  # Duplicate rows preserve row count and exact values; NA/NaN propagate.
+  dup_in <- dplyr::bind_rows(.rd_bedding_input(), .rd_bedding_input())
+  out_dup <- whep::calculate_residue_destinies(dup_in)
+  testthat::expect_equal(nrow(out_dup), 2L)
+  testthat::expect_equal(out_dup[1L, ], out_dup[2L, ])
+
+  na_in <- tibble::tibble(
+    item_prod_code = c("15", "15"),
+    residue_dm_t = c(NA_real_, NaN),
+    region_krausmann = c("Western Europe", "Western Europe"),
+    region_un_sub = c("Western Europe", "Western Europe")
+  )
+  out_na <- whep::calculate_residue_destinies(na_in)
+  testthat::expect_true(all(is.na(out_na$residue_feed_dm_t)))
+  testthat::expect_true(all(is.na(out_na$residue_bedding_dm_t)))
+  testthat::expect_true(all(is.na(out_na$residue_burn_dm_t)))
+  testthat::expect_true(all(is.na(out_na$residue_soil_dm_t)))
+
+  # Empty region helper returns length-0 character.
+  testthat::expect_identical(
+    whep:::.residue_recovery_region(character(0L)),
+    character(0L)
+  )
+
+  # Restricted provenance propagates through recovery_regional and shares.
+  rec_r <- .rd_bedding_input()
+  attr(rec_r, "whep_access") <- "restricted"
+  rec_r <- whep::whep_carry_access(rec_r)
+  out_rec_r <- whep::calculate_residue_destinies(rec_r)
+  testthat::expect_identical(whep::whep_data_access(out_rec_r), "restricted")
+  testthat::expect_s3_class(out_rec_r, "whep_restricted_tbl")
+
+  sh_r <- tibble::tibble(
+    item_prod_code = "15",
+    residue_dm_t = 100,
+    year = 1950L
+  )
+  attr(sh_r, "whep_access") <- "restricted"
+  sh_r <- whep::whep_carry_access(sh_r)
+  out_sh_r <- suppressWarnings(whep::calculate_residue_destinies(
+    sh_r,
+    method = "shares"
+  ))
+  testthat::expect_identical(whep::whep_data_access(out_sh_r), "restricted")
+  testthat::expect_s3_class(out_sh_r, "whep_restricted_tbl")
+})
