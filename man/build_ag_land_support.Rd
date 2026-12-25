@@ -61,10 +61,14 @@ data. Defaults to \code{FALSE}.}
 \value{
 A tibble with \code{lon}, \code{lat}, \code{polity_code} (or \code{area_code} for legacy
 \code{area_code}-only callers), \code{item_cbs_code}, \code{year}, \code{land_use}
-(\code{"cropland"} or \code{"grassland"}) and positive \code{area_ha}, plus the polity
+(\code{"cropland"} or \code{"grassland"}), positive \code{area_ha}, and \code{surface_source}
+(a provenance label recording the \verb{pin:<alias>@<version>},
+\verb{override:<path>}, \code{luh2:...}, \code{supplied}, or \code{none} source of
+\code{type_cropland}, \code{crop_allocation}, and \code{grassland}), plus the polity
 columns below, plus \code{reporting_polity_out_of_span} when
-\code{polity_validity = "flag"}. Any LUH2 grassland years held under
-\code{beyond_horizon = "hold_last"} are recorded on
+\code{polity_validity = "flag"}. The same per-surface map is attached as a named
+character vector on \code{attr(result, "whep_surface_source")}. Any LUH2
+grassland years held under \code{beyond_horizon = "hold_last"} are recorded on
 \code{attr(result, "held_years")} (\code{integer(0)} when none were held), and
 NetCDF provenance is attached when LUH2 states were read from disk.
 }
