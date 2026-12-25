@@ -653,3 +653,428 @@ testthat::test_that("build_gridded_crop_yield carries restricted access without 
   }
   testthat::expect_equal(sum(out_a$production_t), 6000, tolerance = 1e-12)
 })
+
+testthat::test_that("gridded crop yield satisfies idempotency, per-group scale invariance, and row-order invariance", {
+  areas <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~year, ~item_prod_code, ~cell_area_ha,
+    -3.75, 40.25, "ESP-1800-2025", 2000L, 15L,             800,
+    -1.25, 41.75, "ESP-1800-2025", 2000L, 15L,             400,
+    -3.75, 40.25, "ESP-1800-2025", 2010L, 15L,             700,
+    -1.25, 41.75, "ESP-1800-2025", 2010L, 15L,             300,
+     2.25, 48.75, "FRA-1919-2025", 2010L, 56L,             1500,
+     0.75, 47.25, "FRA-1919-2025", 2010L, 56L,             500
+  )
+  prod <- tibble::tribble(
+    ~polity_code,    ~year, ~item_prod_code, ~production_t,
+    "ESP-1800-2025", 2000L, 15L,             3600,
+    "ESP-1800-2025", 2010L, 15L,             4200,
+    "FRA-1919-2025", 2010L, 56L,             14000
+  )
+  idx <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~item_prod_code, ~yield_index,
+    -3.75, 40.25, 2000L, 15L,             0.8,
+    -1.25, 41.75, 2000L, 15L,             1.6,
+    -3.75, 40.25, 2010L, 15L,             1.2,
+    -1.25, 41.75, 2010L, 15L,             0.6,
+     2.25, 48.75, 2010L, 56L,             1.5,
+     0.75, 47.25, 2010L, 56L,             0.75
+  )
+
+  out1 <- whep::build_gridded_crop_yield(areas, prod, idx)
+
+  # Exact cell-level identity: production_t == cell_area_ha * yield_t_ha
+  testthat::expect_equal(
+    out1$production_t,
+    out1$cell_area_ha * out1$yield_t_ha,
+    tolerance = 1e-12
+  )
+  # Exact renorm_factor identity per group
+  rf_check <- out1 |>
+    dplyr::summarise(
+      expected_rf = sum(.data$cell_area_ha) /
+        sum(.data$cell_area_ha * .data$yield_index_used),
+      actual_rf = dplyr::first(.data$renorm_factor),
+      .by = c("polity_code", "year", "item_prod_code")
+    )
+  testthat::expect_equal(
+    rf_check$actual_rf,
+    rf_check$expected_rf,
+    tolerance = 1e-12
+  )
+
+  # Idempotency: feeding out1$yield_t_ha back as yield_index (unbounded) reproduces out1
+  idx_from_out <- dplyr::select(
+    out1,
+    "lon",
+    "lat",
+    "polity_code",
+    "year",
+    "item_prod_code",
+    yield_index = "yield_t_ha"
+  )
+  out2 <- whep::build_gridded_crop_yield(
+    areas,
+    prod,
+    idx_from_out,
+    index_bounds = NULL
+  )
+  testthat::expect_equal(out2$yield_t_ha, out1$yield_t_ha, tolerance = 1e-12)
+  testthat::expect_equal(
+    out2$production_t,
+    out1$production_t,
+    tolerance = 1e-12
+  )
+
+  # Per-group scale invariance under index_bounds = NULL
+  idx_scaled <- dplyr::mutate(
+    idx,
+    yield_index = dplyr::case_when(
+      .data$year == 2000L ~ .data$yield_index * 0.001,
+      .data$item_prod_code == 15L ~ .data$yield_index * 37.5,
+      TRUE ~ .data$yield_index * 5000
+    )
+  )
+  out_unb <- whep::build_gridded_crop_yield(
+    areas,
+    prod,
+    idx,
+    index_bounds = NULL
+  )
+  out_sc <- whep::build_gridded_crop_yield(
+    areas,
+    prod,
+    idx_scaled,
+    index_bounds = NULL
+  )
+  testthat::expect_equal(
+    out_sc$yield_t_ha,
+    out_unb$yield_t_ha,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    out_sc$production_t,
+    out_unb$production_t,
+    tolerance = 1e-12
+  )
+
+  # Row-order invariance across reversed inputs
+  out_rev <- whep::build_gridded_crop_yield(
+    areas[rev(seq_len(nrow(areas))), ],
+    prod[rev(seq_len(nrow(prod))), ],
+    idx[rev(seq_len(nrow(idx))), ]
+  )
+  ord_cols <- c("polity_code", "year", "item_prod_code", "lon", "lat")
+  testthat::expect_equal(
+    dplyr::arrange(out_rev, dplyr::across(dplyr::all_of(ord_cols))),
+    dplyr::arrange(out1, dplyr::across(dplyr::all_of(ord_cols))),
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("non-finite indices, semi-infinite/equal bounds, zero-area valid cells, and regime mixes work", {
+  # Inf, -Inf, NaN, 0, negative, NA all trigger fallback (never clipped_high/low)
+  areas <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~year, ~item_prod_code, ~cell_area_ha,
+    -3.75, 40.25, "ESP-1800-2025", 2010L, 15L,             100,
+    -2.75, 40.25, "ESP-1800-2025", 2010L, 15L,             100,
+    -1.75, 40.25, "ESP-1800-2025", 2010L, 15L,             100,
+    -0.75, 40.25, "ESP-1800-2025", 2010L, 15L,             100,
+     0.25, 40.25, "ESP-1800-2025", 2010L, 15L,             100
+  )
+  prod <- tibble::tribble(
+    ~polity_code,    ~year, ~item_prod_code, ~production_t,
+    "ESP-1800-2025", 2010L, 15L,             1500
+  )
+  idx_nf <- tibble::tribble(
+    ~lon,  ~lat,  ~item_prod_code, ~yield_index,
+    -3.75, 40.25, 15L,             1.0,
+    -2.75, 40.25, 15L,             3.0,
+    -1.75, 40.25, 15L,             Inf,
+    -0.75, 40.25, 15L,             -Inf,
+     0.25, 40.25, 15L,             NaN
+  )
+  out_nf <- whep::build_gridded_crop_yield(areas, prod, idx_nf)
+  testthat::expect_identical(
+    out_nf$index_status,
+    c(
+      "observed",
+      "observed",
+      "missing_fallback_mean",
+      "missing_fallback_mean",
+      "missing_fallback_mean"
+    )
+  )
+  # Mean yield = 1500 / 500 = 3.0; valid cells (1, 3) -> yields (1.5, 4.5); fallback -> 3.0
+  testthat::expect_equal(
+    out_nf$yield_t_ha,
+    c(1.5, 4.5, 3.0, 3.0, 3.0),
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(sum(out_nf$production_t), 1500, tolerance = 1e-12)
+
+  # Semi-infinite bounds c(0.1, Inf) and degenerate equal bounds c(1, 1)
+  areas2 <- areas[seq_len(2L), ]
+  idx2 <- tibble::tribble(
+    ~lon,  ~lat,  ~item_prod_code, ~yield_index,
+    -3.75, 40.25, 15L,             0.01,
+    -2.75, 40.25, 15L,             100.0
+  )
+  out_hi <- whep::build_gridded_crop_yield(
+    areas2,
+    prod,
+    idx2,
+    index_bounds = c(0.1, Inf)
+  )
+  testthat::expect_identical(out_hi$index_status, c("clipped_low", "observed"))
+  testthat::expect_equal(out_hi$yield_index_used, c(0.1, 100.0))
+  testthat::expect_equal(sum(out_hi$production_t), 1500, tolerance = 1e-12)
+
+  out_eq <- whep::build_gridded_crop_yield(
+    areas2,
+    prod,
+    idx2,
+    index_bounds = c(1, 1)
+  )
+  testthat::expect_identical(
+    out_eq$index_status,
+    c("clipped_low", "clipped_high")
+  )
+  testthat::expect_equal(out_eq$yield_t_ha, c(7.5, 7.5), tolerance = 1e-12)
+
+  # Zero-area cell with valid index + positive-area cell with NA -> all_missing_uniform
+  areas_zv <- dplyr::mutate(areas2, cell_area_ha = c(0, 500))
+  idx_zv <- dplyr::mutate(idx2, yield_index = c(2.0, NA_real_))
+  out_zv <- whep::build_gridded_crop_yield(areas_zv, prod, idx_zv)
+  testthat::expect_identical(
+    out_zv$index_status,
+    c("observed", "all_missing_uniform")
+  )
+  testthat::expect_equal(out_zv$yield_t_ha, c(0, 3.0), tolerance = 1e-12)
+  testthat::expect_equal(out_zv$production_t, c(0, 1500), tolerance = 1e-12)
+
+  # 0-row spatial_yield_index matches uniform_national identically
+  out_0idx <- whep::build_gridded_crop_yield(areas2, prod, idx2[0L, ])
+  out_unif <- whep::build_gridded_crop_yield(
+    areas2,
+    prod,
+    method = "uniform_national"
+  )
+  testthat::expect_true(all(out_0idx$index_status == "all_missing_uniform"))
+  testthat::expect_equal(
+    out_0idx$yield_t_ha,
+    out_unif$yield_t_ha,
+    tolerance = 1e-15
+  )
+
+  # 0-row wide gridded_areas + regime index returns regime schema without wide cols
+  empty_wide <- tibble::tibble(
+    lon = numeric(),
+    lat = numeric(),
+    polity_code = character(),
+    year = integer(),
+    item_prod_code = integer(),
+    rainfed_ha = numeric(),
+    irrigated_ha = numeric()
+  )
+  reg_idx <- dplyr::mutate(idx2, regime = "rainfed")
+  out_0reg <- whep::build_gridded_crop_yield(empty_wide, prod[0L, ], reg_idx)
+  testthat::expect_equal(nrow(out_0reg), 0L)
+  testthat::expect_true("regime" %in% names(out_0reg))
+  testthat::expect_false("rainfed_ha" %in% names(out_0reg))
+
+  # Long regime areas + cell-level (non-regime) index conserves across regimes
+  long_reg <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~year, ~item_prod_code, ~regime,     ~area_ha,
+    -3.75, 40.25, "ESP-1800-2025", 2010L, " 15 ",          "rainfed",   300,
+    -3.75, 40.25, "ESP-1800-2025", 2010L, " 15 ",          "irrigated", 200,
+    -2.75, 40.25, "ESP-1800-2025", 2010L, " 15 ",          "rainfed",   500
+  )
+  out_lreg <- whep::build_gridded_crop_yield(
+    long_reg,
+    prod,
+    dplyr::mutate(idx2, yield_index = c(0.8, 1.2))
+  )
+  testthat::expect_identical(out_lreg$item_prod_code, c(15L, 15L, 15L))
+  testthat::expect_equal(sum(out_lreg$production_t), 1500, tolerance = 1e-12)
+  testthat::expect_equal(
+    out_lreg$yield_t_ha[1L],
+    out_lreg$yield_t_ha[2L],
+    tolerance = 1e-12
+  )
+
+  # Single-cell, single-polity, single-year minimal build
+  one_a <- areas[1L, ]
+  one_i <- idx2[1L, ] |> dplyr::mutate(yield_index = 2.5)
+  out_one <- whep::build_gridded_crop_yield(one_a, prod, one_i)
+  testthat::expect_equal(nrow(out_one), 1L)
+  testthat::expect_equal(out_one$yield_t_ha, 15.0, tolerance = 1e-12)
+  testthat::expect_equal(out_one$production_t, 1500, tolerance = 1e-12)
+})
+
+testthat::test_that("data.table parity, restricted regime provenance, and full validation guards hold", {
+  wide_areas <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~year, ~item_prod_code, ~rainfed_ha, ~irrigated_ha,
+    -3.75, 40.25, "ESP-1800-2025", 2010L, 15L,             0,           400,
+    -1.25, 41.75, "ESP-1800-2025", 2010L, 15L,             600,         0
+  )
+  prod <- tibble::tribble(
+    ~polity_code,    ~year, ~item_prod_code, ~production_t,
+    "ESP-1800-2025", 2010L, 15L,             5000
+  )
+  reg_idx <- tibble::tribble(
+    ~lon,  ~lat,  ~item_prod_code, ~regime,     ~yield_index,
+    -3.75, 40.25, 15L,             "rainfed",   0.7,
+    -3.75, 40.25, 15L,             "irrigated", 1.5,
+    -1.25, 41.75, 15L,             "rainfed",   0.9,
+    -1.25, 41.75, 15L,             "irrigated", 1.8
+  )
+
+  a_dt <- data.table::as.data.table(wide_areas)
+  p_dt <- data.table::as.data.table(prod)
+  i_dt <- data.table::as.data.table(reg_idx)
+  a_snap <- data.table::copy(a_dt)
+  p_snap <- data.table::copy(p_dt)
+  i_snap <- data.table::copy(i_dt)
+
+  out_tbl <- whep::build_gridded_crop_yield(wide_areas, prod, reg_idx)
+  out_dt <- whep::build_gridded_crop_yield(a_dt, p_dt, i_dt)
+  testthat::expect_identical(out_dt, out_tbl)
+  testthat::expect_null(attr(out_dt, ".internal.selfref"))
+  testthat::expect_identical(a_dt, a_snap)
+  testthat::expect_identical(p_dt, p_snap)
+  testthat::expect_identical(i_dt, i_snap)
+  # Zero-area rainfed/irrigated rows have yield_t_ha == 0; positive rows conserve 5000
+  testthat::expect_true(all(out_dt$yield_t_ha[out_dt$cell_area_ha == 0] == 0))
+  testthat::expect_equal(sum(out_dt$production_t), 5000, tolerance = 1e-12)
+
+  # Restricted regime-pivoted output refuses publish
+  idx_res <- whep::whep_carry_access(
+    dplyr::mutate(reg_idx, data_access = "restricted")
+  ) |>
+    dplyr::select(-"data_access")
+  out_res <- whep::build_gridded_crop_yield(wide_areas, prod, idx_res)
+  testthat::expect_identical(whep::whep_data_access(out_res), "restricted")
+  testthat::expect_error(
+    whep::whep_assert_publishable(out_res),
+    class = "whep_restricted_publish"
+  )
+
+  # Remaining schema, bounds, and measure aborts
+  base_a <- tibble::tibble(
+    lon = -3.75,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    year = 2010L,
+    item_prod_code = 15L,
+    cell_area_ha = 500
+  )
+  base_i <- tibble::tibble(
+    lon = -3.75,
+    lat = 40.25,
+    item_prod_code = 15L,
+    yield_index = 1.0
+  )
+  testthat::expect_error(
+    whep::build_gridded_crop_yield(list(), prod, base_i),
+    class = "whep_gridded_yield_schema"
+  )
+  testthat::expect_error(
+    whep::build_gridded_crop_yield(
+      dplyr::mutate(wide_areas, regime = "rainfed"),
+      prod,
+      reg_idx
+    ),
+    class = "whep_gridded_yield_schema"
+  )
+  testthat::expect_error(
+    whep::build_gridded_crop_yield(
+      dplyr::mutate(base_a, polity_code = "   "),
+      prod,
+      base_i
+    ),
+    class = "whep_gridded_yield_schema"
+  )
+  testthat::expect_error(
+    whep::build_gridded_crop_yield(
+      dplyr::mutate(base_a, polity_code = 203L),
+      prod,
+      base_i
+    ),
+    class = "whep_gridded_yield_schema"
+  )
+  testthat::expect_error(
+    whep::build_gridded_crop_yield(
+      dplyr::mutate(base_a, regime = ""),
+      prod,
+      base_i
+    ),
+    class = "whep_gridded_yield_schema"
+  )
+  testthat::expect_error(
+    whep::build_gridded_crop_yield(
+      dplyr::mutate(base_a, regime = 1L),
+      prod,
+      base_i
+    ),
+    class = "whep_gridded_yield_schema"
+  )
+  testthat::expect_error(
+    whep::build_gridded_crop_yield(
+      dplyr::mutate(base_a, lon = Inf),
+      prod,
+      base_i
+    ),
+    class = "whep_gridded_yield_measure"
+  )
+  testthat::expect_error(
+    whep::build_gridded_crop_yield(
+      dplyr::mutate(base_a, item_prod_code = "15a"),
+      prod,
+      base_i
+    ),
+    class = "whep_gridded_yield_measure"
+  )
+  testthat::expect_error(
+    whep::build_gridded_crop_yield(
+      dplyr::mutate(base_a, item_prod_code = 15.5),
+      prod,
+      base_i
+    ),
+    class = "whep_gridded_yield_measure"
+  )
+  testthat::expect_error(
+    whep::build_gridded_crop_yield(
+      dplyr::mutate(base_a, item_prod_code = NA_integer_),
+      prod,
+      base_i
+    ),
+    class = "whep_gridded_yield_measure"
+  )
+  testthat::expect_error(
+    whep::build_gridded_crop_yield(
+      dplyr::mutate(base_a, item_prod_code = TRUE),
+      prod,
+      base_i
+    ),
+    class = "whep_gridded_yield_measure"
+  )
+  testthat::expect_error(
+    whep::build_gridded_crop_yield(
+      base_a,
+      prod,
+      dplyr::mutate(base_i, yield_index = "1.0")
+    ),
+    class = "whep_gridded_yield_measure"
+  )
+  for (bad_b in list(c(NA_real_, 5), c(0.1, NaN), c(Inf, Inf), c(-1, 5), "a")) {
+    testthat::expect_error(
+      whep::build_gridded_crop_yield(
+        base_a,
+        prod,
+        base_i,
+        index_bounds = bad_b
+      ),
+      class = "whep_gridded_yield_bounds"
+    )
+  }
+})

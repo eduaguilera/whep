@@ -1612,3 +1612,567 @@ testthat::test_that(".btd_long_to_matrices aggregates duplicates and build_io_mo
   io_r <- suppressMessages(whep::build_io_model(f$su, f$btd, cbs_r))
   testthat::expect_identical(whep::whep_data_access(io_r), "restricted")
 })
+
+# Invariants, edge cases, data.table parity, and mocked readers ---------
+
+testthat::test_that("multi-year build matches single-year builds and is deterministic", {
+  f <- io_three_polity_fixture()
+  su_multi <- dplyr::bind_rows(f$su, dplyr::mutate(f$su, year = 2016L))
+  btd_multi <- dplyr::bind_rows(
+    f$btd_long,
+    dplyr::mutate(f$btd_long, year = 2016L)
+  )
+  cbs_multi <- dplyr::bind_rows(f$cbs, dplyr::mutate(f$cbs, year = 2016L))
+  prices_multi <- tibble::tribble(
+    ~year, ~element, ~item_cbs_code, ~price,
+    2015L, "export", 2511L,          1,
+    2015L, "export", 2513L,          4,
+    2016L, "export", 2511L,          2,
+    2016L, "export", 2513L,          5
+  )
+
+  io_a <- suppressMessages(whep::build_io_model(
+    su_multi,
+    btd_multi,
+    cbs_multi,
+    method = "value",
+    prices = prices_multi
+  ))
+  io_b <- suppressMessages(whep::build_io_model(
+    su_multi,
+    btd_multi,
+    cbs_multi,
+    method = "value",
+    prices = prices_multi
+  ))
+  testthat::expect_identical(io_a, io_b)
+  testthat::expect_identical(io_a$year, c(2015L, 2016L))
+  testthat::expect_equal(nrow(attr(io_a, "unknown_stock_accounts")), 0L)
+
+  for (idx in seq_len(nrow(io_a))) {
+    yr <- io_a$year[[idx]]
+    one <- suppressMessages(whep::build_io_model(
+      dplyr::filter(su_multi, .data$year == yr),
+      dplyr::filter(btd_multi, .data$year == yr),
+      dplyr::filter(cbs_multi, .data$year == yr),
+      method = "value",
+      prices = dplyr::filter(prices_multi, .data$year == yr)
+    ))
+    testthat::expect_equal(
+      as.matrix(io_a$Z[[idx]]),
+      as.matrix(one$Z[[1L]]),
+      tolerance = 1e-12
+    )
+    testthat::expect_equal(
+      as.matrix(io_a$Y[[idx]]),
+      as.matrix(one$Y[[1L]]),
+      tolerance = 1e-12
+    )
+    testthat::expect_equal(io_a$X[[idx]], one$X[[1L]], tolerance = 1e-12)
+  }
+})
+
+testthat::test_that("minimal single-polity single-item model satisfies IO invariants", {
+  su_one <- tibble::tribble(
+    ~year, ~polity_code,    ~proc_group,       ~proc_cbs_code, ~item_cbs_code, ~type,    ~value,
+    2015L, "ESP-1800-2025", "crop_production", 2511L,          2511L,          "supply", 100,
+    2015L, "ESP-1800-2025", "crop_production", 2511L,          2511L,          "use",    10
+  )
+  btd_one <- tibble::tibble(
+    year = 2015L,
+    item_cbs_code = 2511L,
+    bilateral_trade = list(matrix(
+      0,
+      1L,
+      1L,
+      dimnames = list("ESP-1800-2025", "ESP-1800-2025")
+    ))
+  )
+  cbs_one <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~production, ~import, ~export, ~food, ~other_uses, ~stock_withdrawal, ~stock_addition,
+    2015L, "ESP-1800-2025", 2511L,          100,         0,       0,       80,    10,          0,                 0
+  )
+
+  io <- suppressMessages(whep::build_io_model(su_one, btd_one, cbs_one))
+  testthat::expect_equal(dim(io$Z[[1L]]), c(1L, 1L))
+  testthat::expect_equal(dim(io$Y[[1L]]), c(1L, 3L))
+  testthat::expect_equal(io$X[[1L]], 100)
+  testthat::expect_equal(
+    as.numeric(Matrix::rowSums(io$Z[[1L]]) + Matrix::rowSums(io$Y[[1L]])),
+    100,
+    tolerance = 1e-12
+  )
+
+  l_inv <- whep::compute_leontief_inverse(
+    io$Z[[1L]],
+    io$X[[1L]],
+    max_column_sum = 100
+  )
+  fp <- whep::compute_footprint(
+    l_inv = l_inv,
+    x_vec = io$X[[1L]],
+    y_mat = io$Y[[1L]],
+    extensions = 50,
+    labels = io$labels[[1L]],
+    fd_labels = io$fd_labels[[1L]]
+  )
+  testthat::expect_no_error(
+    whep::assert_footprint_invariants(fp, 50, io$labels[[1L]], io$X[[1L]])
+  )
+})
+
+testthat::test_that("endogenize_losses and value allocation preserve IO and footprint conservation", {
+  f <- io_multi_output_fixture()
+  # Physically balanced CBS: use + food + losses == production for all 3 items
+  cbs_l <- dplyr::mutate(
+    f$cbs,
+    food = c(18, 85, 9),
+    losses = c(2, 5, 1)
+  )
+
+  io_mass <- suppressMessages(whep::build_io_model(
+    f$su,
+    f$btd,
+    cbs_l,
+    method = "mass",
+    endogenize_losses = FALSE
+  ))
+  io_val <- suppressMessages(whep::build_io_model(
+    f$su,
+    f$btd,
+    cbs_l,
+    method = "value",
+    prices = f$prices,
+    endogenize_losses = FALSE
+  ))
+  io_endo <- suppressMessages(whep::build_io_model(
+    f$su,
+    f$btd,
+    cbs_l,
+    method = "mass",
+    endogenize_losses = TRUE
+  ))
+
+  # Value vs mass preserves row sums of Z, Y, and X
+  testthat::expect_equal(
+    as.numeric(Matrix::rowSums(io_val$Z[[1L]])),
+    as.numeric(Matrix::rowSums(io_mass$Z[[1L]])),
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    as.matrix(io_val$Y[[1L]]),
+    as.matrix(io_mass$Y[[1L]]),
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(io_val$X[[1L]], io_mass$X[[1L]])
+
+  # Endogenizing losses preserves rowSums(Z) + rowSums(Y) and moves all losses into Z
+  tot_before <- as.numeric(
+    Matrix::rowSums(io_mass$Z[[1L]]) + Matrix::rowSums(io_mass$Y[[1L]])
+  )
+  tot_after <- as.numeric(
+    Matrix::rowSums(io_endo$Z[[1L]]) + Matrix::rowSums(io_endo$Y[[1L]])
+  )
+  testthat::expect_equal(tot_after, tot_before, tolerance = 1e-12)
+  testthat::expect_equal(
+    sum(io_endo$Z[[1L]]) - sum(io_mass$Z[[1L]]),
+    sum(cbs_l$losses),
+    tolerance = 1e-12
+  )
+  testthat::expect_false("losses" %in% io_endo$fd_labels[[1L]]$fd_col)
+
+  ext <- c(100, 0, 0)
+  for (io in list(io_mass, io_val, io_endo)) {
+    l_inv <- whep::compute_leontief_inverse(
+      io$Z[[1L]],
+      io$X[[1L]],
+      max_column_sum = 100
+    )
+    fp <- whep::compute_footprint(
+      l_inv = l_inv,
+      x_vec = io$X[[1L]],
+      y_mat = io$Y[[1L]],
+      extensions = ext,
+      labels = io$labels[[1L]],
+      fd_labels = io$fd_labels[[1L]]
+    )
+    cons <- whep::check_footprint_conservation(
+      fp,
+      ext,
+      io$labels[[1L]],
+      io$X[[1L]]
+    )
+    testthat::expect_true(all(cons$status == "ok"))
+    testthat::expect_no_error(
+      whep::assert_footprint_invariants(fp, ext, io$labels[[1L]], io$X[[1L]])
+    )
+  }
+})
+
+testthat::test_that("value allocation falls back to mass on zero, negative, NA, NaN, Inf, or import-only prices", {
+  f <- io_multi_output_fixture()
+  z_mass <- suppressMessages(whep::build_io_model(
+    f$su,
+    f$btd,
+    f$cbs,
+    method = "mass"
+  ))$Z[[1L]]
+
+  bad_vals <- c(0, -5, NA_real_, NaN, Inf)
+  for (bad_p in bad_vals) {
+    pr_bad <- dplyr::mutate(
+      f$prices,
+      price = dplyr::if_else(.data$item_cbs_code == 21, bad_p, .data$price)
+    )
+    io_bad <- suppressMessages(whep::build_io_model(
+      f$su,
+      f$btd,
+      f$cbs,
+      method = "value",
+      prices = pr_bad
+    ))
+    testthat::expect_equal(
+      as.matrix(io_bad$Z[[1L]]),
+      as.matrix(z_mass),
+      tolerance = 1e-12
+    )
+    testthat::expect_true(all(is.finite(as.numeric(io_bad$Z[[1L]]))))
+  }
+
+  pr_import <- dplyr::mutate(f$prices, element = "import")
+  io_imp <- suppressMessages(whep::build_io_model(
+    f$su,
+    f$btd,
+    f$cbs,
+    method = "value",
+    prices = pr_import
+  ))
+  testthat::expect_equal(as.matrix(io_imp$Z[[1L]]), as.matrix(z_mass))
+})
+
+testthat::test_that("gap reconciliation is idempotent and cuts processing_primary proportionally", {
+  f <- io_gap_reconciliation_fixture()
+  cbs_pp <- dplyr::mutate(
+    f$cbs,
+    processing_primary = dplyr::if_else(.data$item_cbs_code == 2511L, 30, 0)
+  )
+
+  for (mode in c("fabio", "processing_cap")) {
+    once <- whep:::.reconcile_io_cbs_gaps(cbs_pp, mode)
+    twice <- whep:::.reconcile_io_cbs_gaps(once, mode)
+    testthat::expect_equal(twice, once, tolerance = 1e-12)
+  }
+
+  rec_f <- whep:::.reconcile_io_cbs_gaps(cbs_pp, "fabio")
+  w_row <- dplyr::filter(
+    rec_f,
+    .data$polity_code == "ESP-1800-2025",
+    .data$item_cbs_code == 2511L
+  )
+  # Supply 100, uses: sa=10, other=15, proc=20, food=60, feed=15, seed=10, pp=30
+  # Deficit = 60 -> sa/other/proc absorb 45; rem=15 over (60+15+10+30=115)
+  frac <- 15 / 115
+  testthat::expect_equal(w_row$processing_primary, 30 * (1 - frac))
+  testthat::expect_equal(w_row$food, 60 * (1 - frac))
+})
+
+testthat::test_that("trade shares normalize columns, clamp re-exports, and handle edge matrices", {
+  pols <- c("AFG-1919-2025", "ARM-1991-2025")
+  # AFG exports 120 > production 100 (re-export): domestic own-use clamps to 0.
+  # ARM imports 120 from AFG and produces 30 -> AFG share = 0.8, ARM = 0.2.
+  cbs_re <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~production, ~export, ~stock_withdrawal,
+    2000L, "AFG-1919-2025", 10L,            100,         120,     0,
+    2000L, "ARM-1991-2025", 10L,            30,          0,       0,
+    2000L, "AFG-1919-2025", 20L,            0,           0,       0,
+    2000L, "ARM-1991-2025", 20L,            0,           0,       0
+  )
+  btd_re <- tibble::tibble(
+    year = c(2000L, 2000L),
+    item_cbs_code = c(10L, 20L),
+    bilateral_trade = list(
+      matrix(c(0, 0, 120, 0), nrow = 2L, dimnames = list(pols, pols)),
+      matrix(0, nrow = 2L, ncol = 2L, dimnames = list(pols, pols))
+    )
+  )
+  dims <- list(
+    areas = pols,
+    items = c(10L, 20L, 30L),
+    n_areas = 2L,
+    n_items = 3L
+  )
+
+  sm <- whep:::.build_shares_matrix_direct(btd_re, cbs_re, dims)
+  testthat::expect_true(all(sm@x >= 0))
+  # Item 10 (rows 1, 4): AFG col has 0 total supply -> sum 0; ARM col sums to 1
+  testthat::expect_equal(as.numeric(sm[c(1L, 4L), 1L]), c(0, 0))
+  testthat::expect_equal(
+    as.numeric(sm[c(1L, 4L), 2L]),
+    c(0.8, 0.2),
+    tolerance = 1e-12
+  )
+  # Item 20 (rows 2, 5): all-zero trade and production -> zero shares
+  testthat::expect_equal(sum(sm[c(2L, 5L), ]), 0)
+  # Item 30 (rows 3, 6): absent from btd -> 100% domestic diagonal
+  testthat::expect_equal(as.numeric(sm[c(3L, 6L), 1L]), c(1, 0))
+  testthat::expect_equal(as.numeric(sm[c(3L, 6L), 2L]), c(0, 1))
+
+  # .col_normalize handles zero columns without NaN
+  m_zero <- matrix(c(0, 0, 4, 6), nrow = 2L)
+  cn <- whep:::.col_normalize(m_zero)
+  testthat::expect_equal(as.numeric(cn[, 1L]), c(0, 0))
+  testthat::expect_equal(as.numeric(cn[, 2L]), c(0.4, 0.6))
+})
+
+testthat::test_that(".btd_long_to_matrices and .adjust_food_for_leftovers cover empty and boundary cases", {
+  # 0-row long btd preserves restricted provenance and typed schema
+  empty_btd <- whep::whep_carry_access(tibble::tibble(
+    year = 2000L,
+    polity_code = "AFG-1919-2025",
+    partner_polity_code = "ARM-1991-2025",
+    item_cbs_code = 10L,
+    value = 1,
+    data_access = "restricted"
+  ))[0L, ] |>
+    dplyr::select(-"data_access")
+  res_0 <- whep:::.btd_long_to_matrices(empty_btd)
+  testthat::expect_equal(nrow(res_0), 0L)
+  testthat::expect_named(res_0, c("year", "item_cbs_code", "bilateral_trade"))
+  testthat::expect_identical(whep::whep_data_access(res_0), "restricted")
+
+  # 1-row long btd builds a 2x2 directed trade matrix
+  one_btd <- tibble::tibble(
+    year = 2000L,
+    polity_code = "AFG-1919-2025",
+    partner_polity_code = "ARM-1991-2025",
+    item_cbs_code = 10L,
+    value = 12
+  )
+  res_1 <- whep:::.btd_long_to_matrices(one_btd)
+  testthat::expect_equal(nrow(res_1), 1L)
+  testthat::expect_equal(
+    res_1$bilateral_trade[[1L]]["AFG-1919-2025", "ARM-1991-2025"],
+    12
+  )
+  testthat::expect_equal(
+    res_1$bilateral_trade[[1L]]["ARM-1991-2025", "AFG-1919-2025"],
+    0
+  )
+
+  # NA keys and missing columns abort with whep_error_schema_violation
+  testthat::expect_error(
+    whep:::.btd_long_to_matrices(dplyr::mutate(
+      one_btd,
+      partner_polity_code = NA_character_
+    )),
+    class = "whep_error_schema_violation"
+  )
+  testthat::expect_error(
+    whep:::.btd_long_to_matrices(dplyr::select(one_btd, -"value")),
+    class = "whep_error_schema_violation"
+  )
+
+  # Leftover adjustment: positive leftover added, negative clamped at 0,
+  # slaughtering counts as processing, and no-use su adds all processing/seed
+  cbs_lo <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~food, ~processing, ~seed,
+    2000L, "ESP-1800-2025", 10L,            20,    30,          10,
+    2000L, "ESP-1800-2025", 20L,            15,    10,          0
+  )
+  su_lo <- tibble::tribble(
+    ~year, ~polity_code,    ~proc_group,       ~proc_cbs_code, ~item_cbs_code, ~type,    ~value,
+    2000L, "ESP-1800-2025", "slaughtering",    10L,            10L,            "use",    22,
+    2000L, "ESP-1800-2025", "crop_production", 10L,            10L,            "use",    4,
+    2000L, "ESP-1800-2025", "processing",      20L,            20L,            "use",    25
+  )
+  adj_lo <- whep:::.adjust_food_for_leftovers(cbs_lo, su_lo)
+  # Item 10: food 20 + (30-22) + (10-4) = 34; Item 20: 10-25 clamped to 0 -> 15
+  testthat::expect_equal(adj_lo$food, c(34, 15))
+
+  su_supply_only <- dplyr::mutate(su_lo[1L, ], type = "supply")
+  adj_nu <- whep:::.adjust_food_for_leftovers(cbs_lo, su_supply_only)
+  testthat::expect_equal(adj_nu$food, c(60, 25))
+  testthat::expect_equal(
+    nrow(whep:::.adjust_food_for_leftovers(cbs_lo[0L, ], su_lo)),
+    0L
+  )
+})
+
+testthat::test_that("build_io_model data.table inputs match tibbles without selfref or mutation", {
+  f <- io_gap_reconciliation_fixture()
+  prices <- tibble::tribble(
+    ~year, ~element, ~item_cbs_code, ~price,
+    2015L, "export", 2563L,          1,
+    2015L, "export", 2580L,          5,
+    2015L, "export", 2511L,          1,
+    2015L, "export", 2513L,          3,
+    2015L, "export", 961L,           8
+  )
+  su_dt <- data.table::as.data.table(f$su)
+  btd_dt <- data.table::as.data.table(f$btd_long)
+  cbs_dt <- data.table::as.data.table(f$cbs)
+  pr_dt <- data.table::as.data.table(prices)
+  su_snap <- data.table::copy(su_dt)
+  cbs_snap <- data.table::copy(cbs_dt)
+
+  io_tbl <- suppressMessages(whep::build_io_model(
+    f$su,
+    f$btd_long,
+    f$cbs,
+    method = "value",
+    prices = prices,
+    gap_reconciliation = "fabio"
+  ))
+  io_dt <- suppressMessages(whep::build_io_model(
+    su_dt,
+    btd_dt,
+    cbs_dt,
+    method = "value",
+    prices = pr_dt,
+    gap_reconciliation = "fabio"
+  ))
+
+  testthat::expect_s3_class(io_dt, "tbl_df")
+  testthat::expect_null(attr(io_dt, ".internal.selfref"))
+  testthat::expect_null(attr(io_dt$labels[[1L]], ".internal.selfref"))
+  testthat::expect_null(attr(io_dt$fd_labels[[1L]], ".internal.selfref"))
+  testthat::expect_equal(as.matrix(io_dt$Z[[1L]]), as.matrix(io_tbl$Z[[1L]]))
+  testthat::expect_equal(as.matrix(io_dt$Y[[1L]]), as.matrix(io_tbl$Y[[1L]]))
+  testthat::expect_equal(io_dt$X[[1L]], io_tbl$X[[1L]])
+  testthat::expect_identical(su_dt, su_snap)
+  testthat::expect_identical(cbs_dt, cbs_snap)
+})
+
+testthat::test_that("build_io_model propagates restricted provenance from every input and refuses publish", {
+  mark_res <- function(df) {
+    whep::whep_carry_access(dplyr::mutate(df, data_access = "restricted")) |>
+      dplyr::select(-"data_access")
+  }
+  f <- io_multi_output_fixture()
+  io_plain <- suppressMessages(whep::build_io_model(
+    f$su,
+    f$btd,
+    f$cbs,
+    method = "value",
+    prices = f$prices
+  ))
+  testthat::expect_identical(whep::whep_data_access(io_plain), "unknown")
+
+  cases <- list(
+    suppressMessages(whep::build_io_model(mark_res(f$su), f$btd, f$cbs)),
+    suppressMessages(whep::build_io_model(f$su, mark_res(f$btd), f$cbs)),
+    suppressMessages(whep::build_io_model(f$su, f$btd, mark_res(f$cbs))),
+    suppressMessages(whep::build_io_model(
+      f$su,
+      f$btd,
+      f$cbs,
+      method = "value",
+      prices = mark_res(f$prices)
+    ))
+  )
+  for (res in cases) {
+    testthat::expect_identical(whep::whep_data_access(res), "restricted")
+    testthat::expect_error(
+      whep::whep_assert_publishable(res),
+      class = "whep_restricted_publish"
+    )
+  }
+
+  # Legacy area_code seam also carries restricted provenance
+  su_leg <- tibble::tribble(
+    ~year, ~area_code, ~proc_group,       ~proc_cbs_code, ~item_cbs_code, ~type,    ~value,
+    2015L, 203L,       "crop_production", 2511L,          2511L,          "supply", 100,
+    2015L, 203L,       "crop_production", 2511L,          2511L,          "use",    5
+  )
+  cbs_leg <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code, ~production, ~import, ~export, ~food, ~other_uses, ~stock_withdrawal, ~stock_addition,
+    2015L, 203L,       2511L,          100,         0,       0,       80,    15,          0,                 0
+  )
+  btd_leg <- tibble::tibble(
+    year = 2015L,
+    item_cbs_code = 2511L,
+    bilateral_trade = list(matrix(0, 1L, 1L, dimnames = list("203", "203")))
+  )
+  io_leg <- suppressMessages(whep::build_io_model(
+    mark_res(su_leg),
+    btd_leg,
+    cbs_leg
+  ))
+  testthat::expect_identical(whep::whep_data_access(io_leg), "restricted")
+})
+
+testthat::test_that("build_io_model validates arguments, schemas, and calls mocked readers when NULL", {
+  f <- io_multi_output_fixture()
+
+  testthat::expect_error(
+    whep::build_io_model(f$su, f$btd, f$cbs, method = "bogus"),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::build_io_model(f$su, f$btd, f$cbs, stock_coverage = "bogus"),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::build_io_model(f$su, f$btd, f$cbs, trade_recovery = "bogus"),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::build_io_model(f$su, dplyr::select(f$btd, -"bilateral_trade"), f$cbs),
+    class = "whep_error_schema_violation"
+  )
+  testthat::expect_error(
+    whep::build_io_model(f$su, f$btd, dplyr::select(f$cbs, -"production")),
+    class = "whep_error_schema_violation"
+  )
+  # Mixed key space (polity_code on su, legacy area_code only on cbs) aborts
+  cbs_ac <- dplyr::mutate(
+    dplyr::select(f$cbs, -"polity_code"),
+    area_code = 1L
+  )
+  testthat::expect_error(
+    whep::build_io_model(f$su, f$btd, cbs_ac),
+    class = "whep_error_schema_violation"
+  )
+
+  # Offline mocked readers when bilateral_trade = NULL and prices = NULL
+  calls <- new.env(parent = emptyenv())
+  calls$btd_n <- 0L
+  calls$pr_n <- 0L
+  testthat::local_mocked_bindings(
+    .cache_get = function(key, expr) force(expr),
+    get_bilateral_trade = function(cbs, ...) {
+      calls$btd_n <- calls$btd_n + 1L
+      f$btd
+    },
+    build_cbs_prices = function(cbs, ...) {
+      calls$pr_n <- calls$pr_n + 1L
+      f$prices
+    },
+    .package = "whep"
+  )
+
+  io_mock <- suppressMessages(whep::build_io_model(
+    supply_use = f$su,
+    bilateral_trade = NULL,
+    cbs = f$cbs,
+    years = 2000L,
+    method = "value",
+    prices = NULL
+  ))
+  io_ref <- suppressMessages(whep::build_io_model(
+    supply_use = f$su,
+    bilateral_trade = f$btd,
+    cbs = f$cbs,
+    years = 2000L,
+    method = "value",
+    prices = f$prices
+  ))
+  testthat::expect_identical(calls$btd_n, 1L)
+  testthat::expect_identical(calls$pr_n, 1L)
+  testthat::expect_equal(
+    as.matrix(io_mock$Z[[1L]]),
+    as.matrix(io_ref$Z[[1L]]),
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(io_mock$X[[1L]], io_ref$X[[1L]])
+})

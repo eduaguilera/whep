@@ -730,3 +730,406 @@ test_that("assemble_admin_livestock preserves restricted provenance and combines
   out_crop <- whep::assemble_admin_livestock(mark_res(crop_only))
   expect_equal(whep::whep_data_access(out_crop$rows), "restricted")
 })
+
+testthat::test_that("all 12 policy combinations conserve row counts, head mass, shares, and non-livestock", {
+  fixture <- livestock_combined_fixture()
+  crops_in <- dplyr::filter(fixture, .data$quantity != "heads")
+
+  gp_vals <- c("sum_group", "keep_item")
+  mp_vals <- c("drop", "keep_item")
+  up_vals <- c("drop_legacy", "map_pigs_1034", "map_pigs_and_cattle_total")
+
+  for (gp in gp_vals) {
+    for (mp in mp_vals) {
+      for (up in up_vals) {
+        res <- whep::assemble_admin_livestock(
+          fixture,
+          group_policy = gp,
+          multi_member_share_policy = mp,
+          unmapped_code_policy = up
+        )
+        assert_conservation(res)
+        testthat::expect_identical(
+          res$policies,
+          list(
+            group_policy = gp,
+            multi_member_share_policy = mp,
+            unmapped_code_policy = up
+          )
+        )
+        testthat::expect_null(attr(res$rows, ".internal.selfref"))
+        testthat::expect_null(attr(res$diagnostics, ".internal.selfref"))
+
+        # Non-livestock rows pass through bit-for-bit untouched
+        crops_out <- dplyr::filter(res$rows, .data$quantity != "heads")
+        testthat::expect_identical(
+          dplyr::select(crops_out, -"species_group"),
+          crops_in
+        )
+
+        # Value-bearing head mass is conserved between sum_group and keep_item
+        ref_keep <- whep::assemble_admin_livestock(
+          fixture,
+          group_policy = "keep_item",
+          multi_member_share_policy = mp,
+          unmapped_code_policy = up
+        )
+        mass_out <- sum(
+          res$rows$value[
+            res$rows$quantity == "heads" & !is.na(res$rows$value)
+          ]
+        )
+        mass_ref <- sum(
+          ref_keep$rows$value[
+            ref_keep$rows$quantity == "heads" & !is.na(ref_keep$rows$value)
+          ]
+        )
+        testthat::expect_equal(mass_out, mass_ref, tolerance = 1e-12)
+
+        # Under multi_member_share_policy = "keep_item", every mapped share item sums to 1
+        if (mp == "keep_item") {
+          share_lv <- dplyr::filter(
+            res$rows,
+            .data$quantity == "heads",
+            is.na(.data$value)
+          )
+          sums <- share_lv |>
+            dplyr::summarise(
+              tot = sum(.data$share),
+              .by = c("source", "iso3", "year", "species_group", "item_code")
+            )
+          testthat::expect_equal(
+            sums$tot,
+            rep(1, nrow(sums)),
+            tolerance = 1e-12
+          )
+        }
+      }
+    }
+  }
+})
+
+testthat::test_that("keep_item is idempotent and sum_group is invariant to input row order", {
+  fixture <- livestock_combined_fixture()
+
+  once <- whep::assemble_admin_livestock(
+    fixture,
+    group_policy = "keep_item",
+    multi_member_share_policy = "keep_item",
+    unmapped_code_policy = "map_pigs_and_cattle_total"
+  )
+  twice <- whep::assemble_admin_livestock(
+    once$rows,
+    group_policy = "keep_item",
+    multi_member_share_policy = "keep_item",
+    unmapped_code_policy = "map_pigs_and_cattle_total"
+  )
+  testthat::expect_identical(twice$rows, once$rows)
+  testthat::expect_identical(twice$counts$dropped_total, 0L)
+  testthat::expect_identical(nrow(twice$diagnostics), 0L)
+
+  # Reversing row order produces identical summed values, flags, treatments, diagnostics
+  rev_idx <- rev(seq_len(nrow(fixture)))
+  fwd <- whep::assemble_admin_livestock(fixture)
+  bwd <- whep::assemble_admin_livestock(fixture[rev_idx, ])
+  key_order <- c(
+    "source",
+    "source_native_id",
+    "quantity",
+    "species_group",
+    "item_code",
+    "year"
+  )
+  fwd_ord <- dplyr::arrange(fwd$rows, dplyr::across(dplyr::all_of(key_order)))
+  bwd_ord <- dplyr::arrange(bwd$rows, dplyr::across(dplyr::all_of(key_order)))
+  testthat::expect_identical(fwd_ord, bwd_ord)
+  testthat::expect_identical(fwd$diagnostics, bwd$diagnostics)
+  testthat::expect_identical(fwd$counts, bwd$counts)
+})
+
+testthat::test_that("mixed value/share groups, whitespace, integer codes, zero/NaN, and flags work", {
+  # Mixed group: same unit-year-species_group has 1 value row + 1 share-only row
+  mixed <- tibble::tribble(
+    ~source, ~polity_code,    ~source_native_id, ~item_code, ~item_name, ~quantity, ~year, ~value,   ~share, ~value_flag, ~treatment_value,
+    "fam",   "FRA-1945-2025", "FRA-01",          " 976 ",    "Sheep",    "heads",   2000L, 100,      NA_real_, "",          "observed",
+    "fam",   "FRA-1945-2025", "FRA-01",          "1016",     "Goats",    "heads",   2000L, NA_real_, 0.4,      NA_character_, "observed",
+    # Whitespace-only blank code -> missing_item_code
+    "fam",   "FRA-1945-2025", "FRA-01",          "   ",      "Unknown",  "heads",   2000L, 20,       NA_real_, NA_character_, "observed",
+    # Zero value is value-bearing (not share-only) and sums cleanly with 50 -> 50
+    "fam",   "FRA-1945-2025", "FRA-02",          "976",      "Sheep",    "heads",   2000L, 0,        NA_real_, "z",         "observed",
+    "fam",   "FRA-1945-2025", "FRA-02",          "1016",     "Goats",    "heads",   2000L, 50,       NA_real_, "z",         "observed",
+    # NaN in value behaves as missing (share-only) in multi-member group
+    "fam",   "FRA-1945-2025", "FRA-03",          "976",      "Sheep",    "heads",   2000L, NaN,      NA_real_, NA_character_, "observed",
+    "fam",   "FRA-1945-2025", "FRA-03",          "1016",     "Goats",    "heads",   2000L, 70,       NA_real_, NA_character_, "imputed"
+  )
+
+  res_drop <- whep::assemble_admin_livestock(
+    mixed,
+    group_policy = "sum_group",
+    multi_member_share_policy = "drop"
+  )
+  assert_conservation(res_drop)
+  testthat::expect_identical(res_drop$counts$dropped_unmapped, 1L)
+  testthat::expect_identical(res_drop$counts$dropped_species_share, 2L)
+  testthat::expect_true(
+    "missing_item_code" %in% res_drop$diagnostics$drop_reason
+  )
+  # FRA-02 summed 0 + 50 = 50 with deduplicated single flag "z" and "observed"
+  fra02 <- dplyr::filter(res_drop$rows, .data$source_native_id == "FRA-02")
+  testthat::expect_equal(fra02$value, 50)
+  testthat::expect_identical(fra02$value_flag, "z")
+  testthat::expect_identical(fra02$treatment_value, "observed")
+
+  res_keep <- whep::assemble_admin_livestock(
+    mixed,
+    group_policy = "sum_group",
+    multi_member_share_policy = "keep_item"
+  )
+  assert_conservation(res_keep)
+  testthat::expect_identical(res_keep$counts$dropped_species_share, 0L)
+  fra01 <- dplyr::filter(res_keep$rows, .data$source_native_id == "FRA-01")
+  testthat::expect_equal(nrow(fra01), 2L)
+  testthat::expect_true(any(is.na(fra01$item_code) & fra01$value == 100))
+  testthat::expect_true(any(fra01$item_code == "1016" & fra01$share == 0.4))
+
+  # Unknown treatment string surfaces when merging multi-member value rows
+  cust_tr <- tibble::tribble(
+    ~source, ~polity_code,    ~source_native_id, ~item_code, ~quantity, ~year, ~value, ~value_flag, ~treatment_value,
+    "fam",   "FRA-1945-2025", "FRA-01",          "976",      "heads",   2000L, 10,     "",          "observed",
+    "fam",   "FRA-1945-2025", "FRA-01",          "1016",     "heads",   2000L, 20,     NA_character_, "imputed"
+  )
+  res_tr <- whep::assemble_admin_livestock(cust_tr)
+  testthat::expect_identical(res_tr$rows$treatment_value, "imputed")
+  testthat::expect_true(is.na(res_tr$rows$value_flag))
+
+  # Integer item_code and integer value preserve integer NA when blanked
+  int_rows <- tibble::tibble(
+    source = "fam",
+    polity_code = "FRA-1945-2025",
+    source_native_id = c("FRA-01", "FRA-01"),
+    item_code = c(976L, 1016L),
+    quantity = "heads",
+    year = 2000L,
+    value = c(100L, 50L)
+  )
+  res_int <- whep::assemble_admin_livestock(int_rows)
+  testthat::expect_type(res_int$rows$item_code, "integer")
+  testthat::expect_true(is.na(res_int$rows$item_code))
+  testthat::expect_equal(res_int$rows$value, 150)
+})
+
+testthat::test_that("minimal columns, indicator_used fallback, and polity resolution paths work", {
+  # Minimal columns: no source, no unit id, no year, no polity, no item_name
+  minimal <- tibble::tibble(
+    item_code = c("976", "1016"),
+    quantity = c("heads", "heads"),
+    value = c(100, 50)
+  )
+  res_min <- whep::assemble_admin_livestock(minimal)
+  assert_conservation(res_min)
+  testthat::expect_equal(res_min$rows$value, 150)
+  testthat::expect_true(all(is.na(res_min$diagnostics$n_units)))
+  testthat::expect_true(all(is.na(res_min$diagnostics$year_min)))
+  testthat::expect_true(all(is.na(res_min$diagnostics$year_max)))
+
+  # indicator_used = "head_count" when quantity column is absent
+  ind_only <- tibble::tibble(
+    source_family = "fam",
+    reporting_polity_code = "ESP-1800-2025",
+    source_native_id = NA_character_,
+    item_code = "1181",
+    indicator_used = "head_count",
+    year = NA_integer_,
+    value = 10
+  )
+  diag_ind <- whep::diagnose_admin_livestock_drops(ind_only)
+  testthat::expect_identical(diag_ind$polity_code, "ESP-1800-2025")
+  testthat::expect_identical(diag_ind$n_units, 0L)
+  testthat::expect_true(is.na(diag_ind$year_min))
+
+  # area_code resolution both with and without year column
+  ac_yr <- tibble::tibble(
+    source = "fam",
+    area_code = 10L,
+    item_code = "866",
+    quantity = "heads",
+    year = 2000L,
+    value = 100
+  )
+  testthat::expect_identical(
+    whep::diagnose_admin_livestock_drops(ac_yr)$polity_code,
+    "AUS-1901-2025"
+  )
+  testthat::expect_identical(
+    whep::diagnose_admin_livestock_drops(dplyr::select(
+      ac_yr,
+      -"year"
+    ))$polity_code,
+    "AUS-1901-2025"
+  )
+
+  # Unresolvable unit IDs keep NA polity_code instead of dropping
+  unres <- tibble::tibble(
+    source = "fam",
+    source_native_id = c("NOHYPHEN", "ZZZ-01"),
+    item_code = c("1181", "1181"),
+    quantity = "heads",
+    year = 2000L,
+    value = c(10, 20)
+  )
+  diag_unres <- whep::diagnose_admin_livestock_drops(unres)
+  testthat::expect_true(all(is.na(diag_unres$polity_code)))
+  testthat::expect_identical(diag_unres$n_rows, 2L)
+  testthat::expect_identical(diag_unres$n_units, 2L)
+})
+
+testthat::test_that("species_map overrides, validation, mocked default map, and data.table parity hold", {
+  fixture <- livestock_combined_fixture()
+
+  # Custom species_map takes precedence over map_pigs_1034 and deduplicates identical rows
+  row_1034 <- tibble::tibble(
+    source = "fam",
+    polity_code = "ESP-1800-2025",
+    source_native_id = "U1",
+    item_code = "1034",
+    quantity = "heads",
+    year = 2000L,
+    value = 50
+  )
+  dup_ok_map <- tibble::tibble(
+    item_code = c(" 1034 ", "1034"),
+    species_group = c("custom_swine", "custom_swine")
+  )
+  res_custom <- whep::assemble_admin_livestock(
+    row_1034,
+    unmapped_code_policy = "map_pigs_1034",
+    species_map = dup_ok_map
+  )
+  testthat::expect_identical(res_custom$rows$species_group, "custom_swine")
+
+  # 0-row species_map drops all livestock rows as unmapped_item_code
+  empty_map <- tibble::tibble(
+    item_code = character(),
+    species_group = character()
+  )
+  res_0map <- whep::assemble_admin_livestock(row_1034, species_map = empty_map)
+  testthat::expect_identical(res_0map$counts$dropped_unmapped, 1L)
+
+  # Validation aborts on bad policies and NA/non-df species_map
+  testthat::expect_error(
+    whep::assemble_admin_livestock(
+      row_1034,
+      multi_member_share_policy = "bogus"
+    ),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::assemble_admin_livestock(row_1034, unmapped_code_policy = "bogus"),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::assemble_admin_livestock(row_1034, species_map = list()),
+    class = "whep_error_admin_livestock_map"
+  )
+  testthat::expect_error(
+    whep::assemble_admin_livestock(
+      row_1034,
+      species_map = tibble::tibble(
+        item_code = NA_character_,
+        species_group = "pigs"
+      )
+    ),
+    class = "whep_error_admin_livestock_map"
+  )
+
+  # Mocked default species map verifies offline delegation when species_map = NULL
+  calls <- new.env(parent = emptyenv())
+  calls$n <- 0L
+  testthat::local_mocked_bindings(
+    .lsk_default_species_map = function() {
+      calls$n <- calls$n + 1L
+      tibble::tibble(item_code = "1034", species_group = "mock_pigs")
+    },
+    .package = "whep"
+  )
+  res_mock <- whep::assemble_admin_livestock(row_1034, species_map = NULL)
+  testthat::expect_identical(calls$n, 1L)
+  testthat::expect_identical(res_mock$rows$species_group, "mock_pigs")
+
+  # data.table input matches tibble bit-for-bit without selfref or in-place mutation
+  dt_in <- data.table::as.data.table(fixture)
+  dt_snap <- data.table::copy(dt_in)
+  res_tbl <- whep::assemble_admin_livestock(
+    fixture,
+    species_map = tibble::tibble(
+      item_code = c(
+        "976",
+        "1016",
+        "1068",
+        "1079",
+        "960",
+        "1096",
+        "1107",
+        "1110"
+      ),
+      species_group = c(
+        "sheep_goats",
+        "sheep_goats",
+        "poultry",
+        "poultry",
+        "cattle_dairy",
+        "equines",
+        "equines",
+        "equines"
+      )
+    )
+  )
+  res_dt <- whep::assemble_admin_livestock(
+    dt_in,
+    species_map = tibble::tibble(
+      item_code = c(
+        "976",
+        "1016",
+        "1068",
+        "1079",
+        "960",
+        "1096",
+        "1107",
+        "1110"
+      ),
+      species_group = c(
+        "sheep_goats",
+        "sheep_goats",
+        "poultry",
+        "poultry",
+        "cattle_dairy",
+        "equines",
+        "equines",
+        "equines"
+      )
+    )
+  )
+  testthat::expect_identical(res_dt$rows, res_tbl$rows)
+  testthat::expect_identical(res_dt$diagnostics, res_tbl$diagnostics)
+  testthat::expect_identical(res_dt$counts, res_tbl$counts)
+  testthat::expect_null(attr(res_dt$rows, ".internal.selfref"))
+  testthat::expect_identical(dt_in, dt_snap)
+
+  # 0-row restricted table still carries restricted provenance and refuses publish
+  empty_res <- whep::whep_carry_access(
+    dplyr::mutate(row_1034, data_access = "restricted")
+  )[0L, ] |>
+    dplyr::select(-"data_access")
+  res_empty_r <- whep::assemble_admin_livestock(
+    empty_res,
+    species_map = empty_map
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(res_empty_r$rows),
+    "restricted"
+  )
+  testthat::expect_error(
+    whep::whep_assert_publishable(res_empty_r),
+    class = "whep_restricted_publish"
+  )
+})
