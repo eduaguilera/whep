@@ -760,3 +760,32 @@ test_that("the fixture obeys the crosswalk rules it illustrates", {
     expect_true(all(cells$n_values == 1L))
   }
 })
+
+test_that(".apply_glw_crosswalk carries restricted access and emits no selfref", {
+  cw <- whep:::.read_glw_crosswalk()
+  counts <- tibble::tribble(
+    ~lon,  ~lat,  ~heads, ~glw_species,
+    -3.75, 40.25, 100,    "sheep",
+    -3.75, 40.25, 50,     "goats",
+    -3.25, 40.75, 200,    "cattle"
+  )
+  counts_res <- whep::whep_carry_access(
+    dplyr::mutate(counts, data_access = "restricted")
+  )
+  out <- whep:::.apply_glw_crosswalk(counts_res, cw)
+  expect_identical(whep::whep_data_access(out), "restricted")
+  expect_null(attr(out, ".internal.selfref"))
+  expect_s3_class(out, "tbl_df")
+  expect_equal(
+    out$density[out$species_group == "sheep_goats"],
+    150,
+    tolerance = 1e-12
+  )
+
+  # Empty match returns empty restricted tibble without error.
+  unmatched <- dplyr::mutate(counts_res, glw_species = "no_such_species")
+  out_empty <- whep:::.apply_glw_crosswalk(unmatched, cw)
+  expect_identical(nrow(out_empty), 0L)
+  expect_identical(whep::whep_data_access(out_empty), "restricted")
+  expect_null(attr(out_empty, ".internal.selfref"))
+})

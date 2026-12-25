@@ -641,3 +641,81 @@ test_that("diagnose_soc_depth_profile aborts with typed errors on bad inputs", {
     class = "whep_cdp_duplicate_year"
   )
 })
+
+test_that("carbon depth profile carries restricted access and matches single-series marches on jagged series", {
+  # Jagged multi-series table: series A has 3 years with non-unit gap (2000, 2002, 2005);
+  # series B has 1 year; series C has 2 years with high climate_modifier (n_sub > 1).
+  soc <- tibble::tribble(
+    ~lon,  ~lat,  ~land_use,   ~year, ~stock_mgc_ha, ~c_input_mgc_ha, ~mineralization_mgc_ha, ~clay_pct, ~climate_modifier,
+    -3.75, 40.25, "cropland",  2005L, 42,            2.2,             1.2,                    20,        1.0,
+    -3.75, 40.25, "cropland",  2000L, 40,            2.0,             1.0,                    20,        0.8,
+    -3.75, 40.25, "cropland",  2002L, 41,            2.1,             1.1,                    20,        2.2,
+    -1.25, 41.75, "grassland", 2000L, 65,            3.5,             1.5,                    35,        1.1,
+     0.25, 42.25, "natural",   2000L, 90,            5.0,             1.8,                    15,        2.8,
+     0.25, 42.25, "natural",   2001L, 91,            5.2,             1.9,                    15,        1.2
+  )
+  soc_res <- whep::whep_carry_access(
+    dplyr::mutate(soc, data_access = "restricted")
+  )
+  ratios <- tibble::tribble(
+    ~land_use,   ~profile_depth, ~topsoil_stock_ratio,
+    "cropland",  "0-100 cm",     0.65,
+    "cropland",  "0-300 cm",     0.47,
+    "grassland", "0-300 cm",     0.45,
+    "natural",   "0-100 cm",     0.60,
+    "natural",   "0-300 cm",     0.44
+  )
+  shares <- c(cropland = 0.45, grassland = 0.42, natural = 0.40)
+
+  for (kin in c("first_order", "rothc")) {
+    for (im in c("fixed_opening", "scaled_equilibrium")) {
+      joint <- whep::diagnose_soc_depth_profile(
+        soc_res,
+        topsoil_input_share = shares,
+        depth_stock_ratios = ratios,
+        kinetics = kin,
+        options = list(init_mode = im)
+      )
+      expect_identical(whep::whep_data_access(joint), "restricted")
+      expect_null(attr(joint, ".internal.selfref"))
+
+      # Verify each individual series matches independent evaluation identically.
+      for (lu in unique(soc$land_use)) {
+        sub_soc <- dplyr::filter(soc, .data$land_use == lu)
+        sub_rat <- dplyr::filter(ratios, .data$land_use == lu)
+        single <- whep::diagnose_soc_depth_profile(
+          sub_soc,
+          topsoil_input_share = shares,
+          depth_stock_ratios = sub_rat,
+          kinetics = kin,
+          options = list(init_mode = im)
+        )
+        got_sub <- dplyr::filter(joint, .data$land_use == lu)
+        expect_equal(
+          got_sub$adjusted_stock_mgc_ha,
+          single$adjusted_stock_mgc_ha,
+          tolerance = 1e-13
+        )
+        expect_equal(
+          got_sub$implied_profile_stock_mgc_ha,
+          single$implied_profile_stock_mgc_ha,
+          tolerance = 1e-13
+        )
+      }
+    }
+  }
+
+  # Restricted provenance through split_soc_inputs_by_depth().
+  depth_list <- list(
+    cropland = c("0-30 cm" = 0.47, "30-300 cm" = 0.53),
+    grassland = c("0-30 cm" = 0.45, "30-100 cm" = 0.35, "100-300 cm" = 0.20),
+    natural = c("0-30 cm" = 0.44, "30-300 cm" = 0.56)
+  )
+  split_out <- whep::split_soc_inputs_by_depth(
+    soc_res,
+    depth_shares = depth_list,
+    input_col = "c_input_mgc_ha"
+  )
+  expect_identical(whep::whep_data_access(split_out), "restricted")
+  expect_null(attr(split_out, ".internal.selfref"))
+})

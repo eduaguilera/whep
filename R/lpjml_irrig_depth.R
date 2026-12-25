@@ -76,11 +76,20 @@
 ) {
   areas <- .lid_check_areas(areas)
   years <- years %||% sort(unique(areas$year))
-  areas <- dplyr::filter(areas, .data$year %in% years)
+  areas <- whep_carry_access(
+    vctrs::vec_slice(areas, areas$year %in% years),
+    areas
+  )
   crop <- .lid_crop_depth(years, run_dir, data)
   vintage <- .lid_vintage_of(crop)
-  areas |>
-    dplyr::filter(.data$irrigated_ha > 0) |>
+  irrig_areas <- whep_carry_access(
+    vctrs::vec_slice(
+      areas,
+      !is.na(areas$irrigated_ha) & areas$irrigated_ha > 0
+    ),
+    areas
+  )
+  irrig_areas |>
     .lid_item_depth(crop = crop) |>
     .lid_cbs_depth() |>
     .lid_regime_rows(areas = areas, vintage = vintage)
@@ -146,43 +155,111 @@
   .check_columns(airrig, c("band_name", "value"), "data$airrig_month")
   .check_columns(stand_frac, c("band_name", "value"), "data$stand_frac")
   .lid_check_bands(airrig$band_name, stand_frac$band_name, bands)
-  stand_frac <- dplyr::filter(stand_frac, .data$band_name %in% bands$band_name)
-  annual <- airrig |>
-    dplyr::filter(.data$band_name %in% bands$band_name) |>
+  band_set <- bands$band_name
+  stand_frac <- vctrs::vec_slice(
+    stand_frac,
+    stand_frac$band_name %in% band_set
+  )
+  airrig_filt <- vctrs::vec_slice(airrig, airrig$band_name %in% band_set)
+  annual <- airrig_filt |>
     .cwu_assemble(stand_frac) |>
     .lid_annual_depth()
   # Checked only over the years the irrigation cube covers: a supplied stand
   # table may carry more, and those years have nothing to be missing from.
   .lid_check_stands_watered(stand_frac, annual, unique(airrig$year))
-  annual |>
-    dplyr::inner_join(bands, by = "band_name") |>
-    .lid_spread_regimes() |>
-    dplyr::mutate(
-      # Two-decimal centres, as the other grid layers key their cells; the
-      # .25/.75 centres are exact in binary, so this never moves a cell.
-      lon = round(as.numeric(.data$lon), 2),
-      lat = round(as.numeric(.data$lat), 2),
-      year = as.integer(.data$year),
-      lpjml_version = vintage$lpjml_version,
-      lpjml_git_hash = vintage$lpjml_git_hash,
-      lpjml_run = vintage$lpjml_run
-    ) |>
-    ensure_columns(.lid_crop_prototype(), extra = "drop")
+  b_pos <- match(annual$band_name, bands$band_name)
+  keep_b <- !is.na(b_pos)
+  if (!all(keep_b)) {
+    annual <- vctrs::vec_slice(annual, keep_b)
+    b_pos <- b_pos[keep_b]
+  }
+  annual$lpjml_crop <- bands$lpjml_crop[b_pos]
+  annual$regime <- bands$regime[b_pos]
+  wide <- .lid_spread_regimes(annual)
+  n_out <- nrow(wide)
+  out <- tibble::new_tibble(
+    list(
+      lon = round(as.numeric(wide$lon), 2),
+      lat = round(as.numeric(wide$lat), 2),
+      year = as.integer(wide$year),
+      lpjml_crop = as.character(wide$lpjml_crop),
+      irrig_mm_irrigated = as.double(wide$irrig_mm_irrigated),
+      irrig_mm_rainfed = as.double(wide$irrig_mm_rainfed),
+      stand_frac_irrigated = as.double(wide$stand_frac_irrigated),
+      stand_frac_rainfed = as.double(wide$stand_frac_rainfed),
+      lpjml_version = rep(as.character(vintage$lpjml_version), n_out),
+      lpjml_git_hash = rep(as.character(vintage$lpjml_git_hash), n_out),
+      lpjml_run = rep(as.character(vintage$lpjml_run), n_out)
+    ),
+    nrow = n_out
+  )
+  whep_carry_access(out, airrig, stand_frac)
 }
 
 # The twelve monthly depths of each stand summed to the year. A stand short of
 # a month would return eleven months' water as the year's, with nothing
 # downstream able to tell, so it aborts here, where the gap is created.
 .lid_annual_depth <- function(monthly) {
-  out <- monthly |>
-    dplyr::summarise(
-      irrig_mm = sum(.data$airrig_stand_mm),
-      stand_frac = dplyr::first(.data$stand_frac),
-      n_months = dplyr::n_distinct(.data$month),
-      n_rows = dplyr::n(),
-      .by = c("lon", "lat", "year", "band_name")
+  n <- nrow(monthly)
+  if (n == 0L) {
+    out <- tibble::tibble(
+      lon = double(),
+      lat = double(),
+      year = integer(),
+      band_name = character(),
+      irrig_mm = double(),
+      stand_frac = double()
     )
-  short <- out$n_months != 12L | out$n_rows != 12L
+    return(whep_carry_access(out, monthly))
+  }
+  key_cols <- c("lon", "lat", "year", "band_name")
+  key_df <- monthly[key_cols]
+  gid <- vctrs::vec_group_id(key_df)
+  first_pos <- vctrs::vec_unique_loc(key_df)
+  n_grp <- length(first_pos)
+  .lid_check_twelve_months(monthly$month, gid, n_grp)
+
+  dt <- data.table::data.table(
+    .gid = gid,
+    irrig_mm = as.numeric(monthly$airrig_stand_mm)
+  )
+  sum_dt <- dt[, lapply(.SD, sum), by = ".gid", .SDcols = "irrig_mm"]
+  irrig_mm <- numeric(n_grp)
+  irrig_mm[sum_dt$.gid] <- sum_dt$irrig_mm
+  out <- tibble::new_tibble(
+    list(
+      lon = monthly$lon[first_pos],
+      lat = monthly$lat[first_pos],
+      year = monthly$year[first_pos],
+      band_name = monthly$band_name[first_pos],
+      irrig_mm = irrig_mm,
+      stand_frac = monthly$stand_frac[first_pos]
+    ),
+    nrow = n_grp
+  )
+  whep_carry_access(out, monthly)
+}
+
+.lid_check_twelve_months <- function(months, gid, n_grp) {
+  n <- length(months)
+  fast_ok <- FALSE
+  if (
+    n == 12L * n_grp &&
+      as.numeric(n_grp) * 12 <= 5e7 &&
+      is.numeric(months) &&
+      !anyNA(months) &&
+      all(months >= 1 & months <= 12 & months == floor(months))
+  ) {
+    k <- (gid - 1L) * 12L + as.integer(months)
+    fast_ok <- all(tabulate(k, nbins = 12L * n_grp) == 1L)
+  }
+  if (fast_ok) {
+    return(invisible(TRUE))
+  }
+  n_rows <- tabulate(gid, nbins = n_grp)
+  uniq_dt <- unique(data.table::data.table(.gid = gid, .m = months))
+  n_months <- tabulate(uniq_dt$.gid, nbins = n_grp)
+  short <- n_months != 12L | n_rows != 12L
   if (any(short)) {
     cli::cli_abort(
       c(
@@ -194,25 +271,32 @@
       class = "whep_lpjml_irrig_depth_months"
     )
   }
-  dplyr::select(out, -"n_months", -"n_rows")
+  invisible(TRUE)
 }
 
 # A stand with area and no applied-irrigation row at all means the two cubes
 # do not describe the same cells; refuse rather than leave the crop dry.
 .lid_check_stands_watered <- function(stand_frac, annual, years) {
-  stands <- stand_frac |>
-    dplyr::filter(
-      .data$year %in% years,
-      is.finite(.data$value),
-      .data$value > 0
-    ) |>
-    dplyr::select("lon", "lat", "year", "band_name") |>
-    dplyr::distinct()
-  dry <- dplyr::anti_join(
-    stands,
-    annual,
-    by = c("lon", "lat", "year", "band_name")
+  keep <- stand_frac$year %in%
+    years &
+    is.finite(stand_frac$value) &
+    stand_frac$value > 0
+  if (!any(keep)) {
+    return(invisible(TRUE))
+  }
+  s_dt <- unique(data.table::data.table(
+    lon = as.numeric(stand_frac$lon[keep]),
+    lat = as.numeric(stand_frac$lat[keep]),
+    year = as.integer(stand_frac$year[keep]),
+    band_name = as.character(stand_frac$band_name[keep])
+  ))
+  a_dt <- data.table::data.table(
+    lon = as.numeric(annual$lon),
+    lat = as.numeric(annual$lat),
+    year = as.integer(annual$year),
+    band_name = as.character(annual$band_name)
   )
+  dry <- s_dt[!a_dt, on = c("lon", "lat", "year", "band_name")]
   if (nrow(dry) == 0L) {
     return(invisible(TRUE))
   }
@@ -250,21 +334,45 @@
 # One row per cell, crop and year with both regimes side by side; a regime
 # with no stand in the cell has no row going in and comes out NA.
 .lid_spread_regimes <- function(annual) {
-  annual |>
-    dplyr::select(
-      "lon",
-      "lat",
-      "year",
-      "lpjml_crop",
-      "regime",
-      "irrig_mm",
-      "stand_frac"
-    ) |>
-    tidyr::pivot_wider(
-      names_from = "regime",
-      values_from = c("irrig_mm", "stand_frac"),
-      names_glue = "{.value}_{regime}"
-    )
+  if (nrow(annual) == 0L) {
+    return(tibble::tibble(
+      lon = double(),
+      lat = double(),
+      year = integer(),
+      lpjml_crop = character(),
+      irrig_mm_irrigated = double(),
+      irrig_mm_rainfed = double(),
+      stand_frac_irrigated = double(),
+      stand_frac_rainfed = double()
+    ))
+  }
+  key_df <- annual[c("lon", "lat", "year", "lpjml_crop")]
+  gid <- vctrs::vec_group_id(key_df)
+  first_pos <- vctrs::vec_unique_loc(key_df)
+  n_g <- length(first_pos)
+  is_ir <- annual$regime == "irrigated"
+  is_rf <- annual$regime == "rainfed"
+  irrig_ir <- rep(NA_real_, n_g)
+  irrig_rf <- rep(NA_real_, n_g)
+  sf_ir <- rep(NA_real_, n_g)
+  sf_rf <- rep(NA_real_, n_g)
+  irrig_ir[gid[is_ir]] <- annual$irrig_mm[is_ir]
+  irrig_rf[gid[is_rf]] <- annual$irrig_mm[is_rf]
+  sf_ir[gid[is_ir]] <- annual$stand_frac[is_ir]
+  sf_rf[gid[is_rf]] <- annual$stand_frac[is_rf]
+  tibble::new_tibble(
+    list(
+      lon = annual$lon[first_pos],
+      lat = annual$lat[first_pos],
+      year = annual$year[first_pos],
+      lpjml_crop = annual$lpjml_crop[first_pos],
+      irrig_mm_irrigated = irrig_ir,
+      irrig_mm_rainfed = irrig_rf,
+      stand_frac_irrigated = sf_ir,
+      stand_frac_rainfed = sf_rf
+    ),
+    nrow = n_g
+  )
 }
 
 .lid_crop_prototype <- function() {
@@ -355,13 +463,17 @@
 
 # Each production item's commodity balance item.
 .lid_prod_cbs <- function() {
-  whep::items_prod_full |>
-    dplyr::transmute(
-      item_prod_code = .as_integer_quiet(.data$item_prod_code),
-      item_cbs_code = .as_integer_quiet(.data$item_cbs_code)
-    ) |>
-    dplyr::filter(!is.na(.data$item_prod_code)) |>
-    dplyr::distinct()
+  raw <- whep::items_prod_full
+  ipc <- .as_integer_quiet(raw$item_prod_code)
+  keep <- !is.na(ipc)
+  tbl <- tibble::new_tibble(
+    list(
+      item_prod_code = ipc[keep],
+      item_cbs_code = .as_integer_quiet(raw$item_cbs_code[keep])
+    ),
+    nrow = sum(keep)
+  )
+  vctrs::vec_unique(tbl)
 }
 
 # WHEP's regime areas normalised the way the other grid layers key their rows
@@ -372,29 +484,38 @@
 .lid_check_areas <- function(areas) {
   .check_columns(areas, .lid_area_cols(), "regime_areas")
   key <- c("lon", "lat", "polity_code", "item_prod_code", "year")
-  out <- tibble::as_tibble(areas) |>
-    dplyr::transmute(
-      lon = round(as.numeric(.data$lon), 2),
-      lat = round(as.numeric(.data$lat), 2),
-      polity_code = as.character(.data$polity_code),
-      item_prod_code = .as_integer_quiet(.data$item_prod_code),
-      year = as.integer(.data$year),
-      rainfed_ha = as.numeric(.data$rainfed_ha),
-      irrigated_ha = as.numeric(.data$irrigated_ha)
-    )
+  n <- nrow(areas)
+  out <- tibble::new_tibble(
+    list(
+      lon = round(as.numeric(areas$lon), 2),
+      lat = round(as.numeric(areas$lat), 2),
+      polity_code = as.character(areas$polity_code),
+      item_prod_code = .as_integer_quiet(areas$item_prod_code),
+      year = as.integer(areas$year),
+      rainfed_ha = as.numeric(areas$rainfed_ha),
+      irrigated_ha = as.numeric(areas$irrigated_ha)
+    ),
+    nrow = n
+  )
   .lid_check_area_values(out)
-  out |>
-    dplyr::summarise(
-      rainfed_ha = sum(.data$rainfed_ha),
-      irrigated_ha = sum(.data$irrigated_ha),
-      .by = dplyr::all_of(key)
-    ) |>
-    dplyr::left_join(
-      .lid_prod_cbs(),
-      by = "item_prod_code",
-      relationship = "many-to-one"
-    ) |>
-    .lid_drop_unbalanced()
+  if (n == 0L) {
+    out$item_cbs_code <- integer()
+    return(whep_carry_access(out, areas))
+  }
+  dt <- data.table::setDT(as.list(out))
+  agg <- dt[,
+    lapply(.SD, sum),
+    by = key,
+    .SDcols = c("rainfed_ha", "irrigated_ha")
+  ]
+  prod_cbs <- .lid_prod_cbs()
+  cbs_pos <- match(agg$item_prod_code, prod_cbs$item_prod_code)
+  res <- tibble::new_tibble(
+    c(as.list(agg), list(item_cbs_code = prod_cbs$item_cbs_code[cbs_pos])),
+    nrow = nrow(agg)
+  )
+  res <- .lid_drop_unbalanced(res)
+  whep_carry_access(res, areas)
 }
 
 .lid_area_cols <- function() {
@@ -413,7 +534,14 @@
 # hectare is not an area: the regime areas are both the rows and the weights,
 # so neither is repaired here.
 .lid_check_area_values <- function(areas) {
-  blank_pol <- !is.na(areas$polity_code) & !nzchar(trimws(areas$polity_code))
+  pol <- areas$polity_code
+  u_pol <- unique(pol)
+  bad_u <- !is.na(u_pol) & !nzchar(trimws(u_pol))
+  blank_pol <- if (any(bad_u)) {
+    pol %in% u_pol[bad_u]
+  } else {
+    rep(FALSE, length(pol))
+  }
   bad <- !stats::complete.cases(areas) |
     areas$rainfed_ha < 0 |
     areas$irrigated_ha < 0 |
@@ -445,8 +573,9 @@
        to carry a depth; {.val {hectares}} ha left out.",
       class = "whep_lpjml_irrig_depth_unbalanced"
     )
+    return(vctrs::vec_slice(areas, !orphan))
   }
-  areas[!orphan, ]
+  areas
 }
 
 # Per production item row of `items` (WHEP's regime areas; other columns ride
@@ -454,39 +583,52 @@
 # An item with no LPJmL crop is "no_band" and one whose crop has no irrigated
 # stand in the cell "no_irrigated_stand"; neither has a depth (NA).
 .lid_item_depth <- function(items, crop) {
-  stands <- dplyr::select(
-    crop,
-    "lon",
-    "lat",
-    "year",
-    "lpjml_crop",
-    "irrig_mm_irrigated",
-    "stand_frac_irrigated"
+  bands <- .lid_item_bands()
+  b_pos <- match(items$item_prod_code, bands$item_prod_code)
+  lpjml_crop <- bands$lpjml_crop[b_pos]
+  method_base <- bands$method_irrig_depth[b_pos]
+
+  crop_key <- tibble::new_tibble(
+    list(
+      lon = as.numeric(crop$lon),
+      lat = as.numeric(crop$lat),
+      year = as.integer(crop$year),
+      lpjml_crop = as.character(crop$lpjml_crop)
+    ),
+    nrow = nrow(crop)
   )
-  items |>
-    dplyr::left_join(
-      .lid_item_bands(),
-      by = "item_prod_code",
-      relationship = "many-to-one"
-    ) |>
-    dplyr::left_join(
-      stands,
-      by = c("lon", "lat", "year", "lpjml_crop"),
-      relationship = "many-to-one"
-    ) |>
-    dplyr::mutate(
-      watered = .lid_has_irrigated_stand(
-        .data$stand_frac_irrigated,
-        .data$irrig_mm_irrigated
-      ),
-      irrig_mm = dplyr::if_else(.data$watered, .data$irrig_mm_irrigated, NA),
-      method_irrig_depth = dplyr::case_when(
-        is.na(.data$lpjml_crop) ~ "no_band",
-        !.data$watered ~ "no_irrigated_stand",
-        .default = .data$method_irrig_depth
-      )
-    ) |>
-    dplyr::select(-"irrig_mm_irrigated", -"watered")
+  if (nrow(crop_key) > 0L && vctrs::vec_duplicate_any(crop_key)) {
+    cli::cli_abort(
+      "Duplicate (lon, lat, year, lpjml_crop) rows in {.arg crop}.",
+      class = "whep_lpjml_irrig_depth_duplicate_crop"
+    )
+  }
+  item_key <- tibble::new_tibble(
+    list(
+      lon = as.numeric(items$lon),
+      lat = as.numeric(items$lat),
+      year = as.integer(items$year),
+      lpjml_crop = lpjml_crop
+    ),
+    nrow = nrow(items)
+  )
+  c_pos <- vctrs::vec_match(item_key, crop_key)
+  irrig_raw <- crop$irrig_mm_irrigated[c_pos]
+  sf_ir <- crop$stand_frac_irrigated[c_pos]
+
+  watered <- .lid_has_irrigated_stand(sf_ir, irrig_raw)
+  irrig_mm <- rep(NA_real_, nrow(items))
+  irrig_mm[watered] <- irrig_raw[watered]
+  method <- method_base
+  method[!watered] <- "no_irrigated_stand"
+  method[is.na(lpjml_crop)] <- "no_band"
+
+  out <- tibble::as_tibble(items)
+  out$lpjml_crop <- lpjml_crop
+  out$method_irrig_depth <- method
+  out$stand_frac_irrigated <- sf_ir
+  out$irrig_mm <- irrig_mm
+  whep_carry_access(out, items, crop)
 }
 
 # A crop has an irrigated depth in a cell only where its irrigated stand has
@@ -507,27 +649,88 @@
     c("lon", "lat", "polity_code", "item_cbs_code", "year"),
     names(items)
   )
-  items |>
-    dplyr::filter(.data$irrigated_ha > 0) |>
-    dplyr::mutate(
-      rank = match(.data$method_irrig_depth, .lid_method_rank())
-    ) |>
-    dplyr::arrange(.data$lpjml_crop) |>
-    dplyr::summarise(
-      irrig_mm = sum(.data$irrig_mm * .data$irrigated_ha) /
-        sum(.data$irrigated_ha),
-      rank = max(.data$rank),
-      lpjml_crop = paste(
-        unique(.data$lpjml_crop[!is.na(.data$lpjml_crop)]),
-        collapse = "+"
-      ),
-      .by = dplyr::all_of(key)
-    ) |>
-    dplyr::mutate(
-      method_irrig_depth = .lid_method_rank()[.data$rank],
-      lpjml_crop = dplyr::na_if(.data$lpjml_crop, "")
-    ) |>
-    dplyr::select(-"rank")
+  keep <- !is.na(items$irrigated_ha) & items$irrigated_ha > 0
+  if (!any(keep)) {
+    empty_cols <- c(
+      as.list(items[0L, key, drop = FALSE]),
+      list(
+        irrig_mm = double(),
+        lpjml_crop = character(),
+        method_irrig_depth = character()
+      )
+    )
+    return(whep_carry_access(tibble::new_tibble(empty_cols, nrow = 0L), items))
+  }
+  sub <- vctrs::vec_slice(items, keep)
+  key_df <- sub[key]
+  gid <- vctrs::vec_group_id(key_df)
+  first_pos <- vctrs::vec_unique_loc(key_df)
+  n_grp <- length(first_pos)
+
+  ranks_tbl <- .lid_method_rank()
+  rank_v <- match(sub$method_irrig_depth, ranks_tbl)
+  crop_v <- sub$lpjml_crop
+  non_na_crop <- !is.na(crop_v)
+  u_crops <- sort(unique(crop_v[non_na_crop]))
+  crop_id <- match(crop_v, u_crops)
+
+  dt_sum <- data.table::data.table(
+    .gid = gid,
+    w = sub$irrig_mm * sub$irrigated_ha,
+    h = sub$irrigated_ha
+  )
+  s_agg <- dt_sum[, lapply(.SD, sum), by = ".gid", .SDcols = c("w", "h")]
+  w_tot <- numeric(n_grp)
+  h_tot <- numeric(n_grp)
+  w_tot[s_agg$.gid] <- s_agg$w
+  h_tot[s_agg$.gid] <- s_agg$h
+
+  dt_max <- data.table::data.table(
+    .gid = gid,
+    r = rank_v,
+    cmax = data.table::fifelse(non_na_crop, crop_id, 0L)
+  )
+  mx_agg <- dt_max[, lapply(.SD, max), by = ".gid", .SDcols = c("r", "cmax")]
+  r_max <- integer(n_grp)
+  c_max <- integer(n_grp)
+  r_max[mx_agg$.gid] <- mx_agg$r
+  c_max[mx_agg$.gid] <- mx_agg$cmax
+
+  dt_min <- data.table::data.table(
+    .gid = gid,
+    cmin = data.table::fifelse(non_na_crop, crop_id, 2147483647L)
+  )
+  mn_agg <- dt_min[, lapply(.SD, min), by = ".gid", .SDcols = "cmin"]
+  c_min <- integer(n_grp)
+  c_min[mn_agg$.gid] <- mn_agg$cmin
+
+  lpjml_crop <- rep(NA_character_, n_grp)
+  single <- c_max > 0L & c_min == c_max
+  if (any(single)) {
+    lpjml_crop[single] <- u_crops[c_max[single]]
+  }
+  multi <- c_max > 0L & c_min < c_max
+  if (any(multi)) {
+    in_m <- multi[gid] & non_na_crop
+    by_g <- split(crop_id[in_m], gid[in_m])
+    m_ids <- as.integer(names(by_g))
+    lpjml_crop[m_ids] <- vapply(
+      by_g,
+      \(ids) paste(u_crops[sort(unique(ids))], collapse = "+"),
+      character(1L)
+    )
+  }
+
+  out_cols <- c(
+    as.list(vctrs::vec_slice(key_df, first_pos)),
+    list(
+      irrig_mm = w_tot / h_tot,
+      lpjml_crop = lpjml_crop,
+      method_irrig_depth = ranks_tbl[r_max]
+    )
+  )
+  out <- tibble::new_tibble(out_cols, nrow = n_grp)
+  whep_carry_access(out, items)
 }
 
 # The weights are WHEP's own irrigated hectares per production item; nothing
@@ -557,44 +760,70 @@
 .lid_regime_rows <- function(cbs, areas, vintage) {
   key <- c("lon", "lat", "polity_code", "item_cbs_code", "year")
   keys <- .lid_regime_keys(areas)
-  irrigated <- keys |>
-    dplyr::filter(.data$water_regime == "irrigated") |>
-    dplyr::left_join(cbs, by = key, relationship = "one-to-one") |>
-    dplyr::mutate(
-      method_irrig_depth = .lid_climate_stamp(
-        .data$method_irrig_depth,
-        .data$year
-      )
+  is_ir <- keys$water_regime == "irrigated"
+  is_rf <- keys$water_regime == "rainfed"
+  ir_k <- vctrs::vec_slice(keys, is_ir)
+  rf_k <- vctrs::vec_slice(keys, is_rf)
+
+  if (nrow(cbs) > 0L && vctrs::vec_duplicate_any(cbs[key])) {
+    cli::cli_abort(
+      "Duplicate key rows in {.arg cbs}.",
+      class = "whep_lpjml_irrig_depth_duplicate_cbs"
     )
-  rainfed <- keys |>
-    dplyr::filter(.data$water_regime == "rainfed") |>
-    dplyr::mutate(irrig_mm = 0, method_irrig_depth = "rainfed_regime")
-  dplyr::bind_rows(irrigated, rainfed) |>
-    dplyr::mutate(
-      lpjml_version = vintage$lpjml_version,
-      lpjml_git_hash = vintage$lpjml_git_hash,
-      lpjml_run = vintage$lpjml_run
-    ) |>
-    dplyr::arrange(.data$year, .data$lon, .data$lat, .data$item_cbs_code)
+  }
+  pos <- vctrs::vec_match(ir_k[key], cbs[key])
+  n_ir <- nrow(ir_k)
+  n_rf <- nrow(rf_k)
+  n_tot <- n_ir + n_rf
+
+  ir_method <- .lid_climate_stamp(cbs$method_irrig_depth[pos], ir_k$year)
+  dt <- data.table::data.table(
+    lon = c(ir_k$lon, rf_k$lon),
+    lat = c(ir_k$lat, rf_k$lat),
+    polity_code = c(ir_k$polity_code, rf_k$polity_code),
+    item_cbs_code = c(ir_k$item_cbs_code, rf_k$item_cbs_code),
+    year = c(ir_k$year, rf_k$year),
+    water_regime = c(ir_k$water_regime, rf_k$water_regime),
+    irrig_mm = c(cbs$irrig_mm[pos], rep(0, n_rf)),
+    lpjml_crop = c(cbs$lpjml_crop[pos], rep(NA_character_, n_rf)),
+    method_irrig_depth = c(ir_method, rep("rainfed_regime", n_rf)),
+    lpjml_version = rep(as.character(vintage$lpjml_version), n_tot),
+    lpjml_git_hash = rep(as.character(vintage$lpjml_git_hash), n_tot),
+    lpjml_run = rep(as.character(vintage$lpjml_run), n_tot)
+  )
+  data.table::setorderv(dt, c("year", "lon", "lat", "item_cbs_code"))
+  out <- tibble::new_tibble(as.list(dt), nrow = n_tot)
+  whep_carry_access(out, cbs, areas)
 }
 
 # The rows of the regime areas at the balance item grain: per cell, polity,
 # balance item and year, one row per regime with positive hectares.
 .lid_regime_keys <- function(areas) {
   key <- c("lon", "lat", "polity_code", "item_cbs_code", "year")
-  areas |>
-    dplyr::summarise(
-      irrigated = sum(.data$irrigated_ha),
-      rainfed = sum(.data$rainfed_ha),
-      .by = dplyr::all_of(key)
-    ) |>
-    tidyr::pivot_longer(
-      c("irrigated", "rainfed"),
-      names_to = "water_regime",
-      values_to = "hectares"
-    ) |>
-    dplyr::filter(.data$hectares > 0) |>
-    dplyr::select(-"hectares")
+  if (nrow(areas) == 0L) {
+    empty_cols <- c(
+      as.list(areas[0L, key, drop = FALSE]),
+      list(water_regime = character())
+    )
+    return(whep_carry_access(tibble::new_tibble(empty_cols, nrow = 0L), areas))
+  }
+  dt <- data.table::setDT(as.list(areas[c(key, "irrigated_ha", "rainfed_ha")]))
+  agg <- dt[,
+    lapply(.SD, sum),
+    by = key,
+    .SDcols = c("irrigated_ha", "rainfed_ha")
+  ]
+  ir_idx <- which(!is.na(agg$irrigated_ha) & agg$irrigated_ha > 0)
+  rf_idx <- which(!is.na(agg$rainfed_ha) & agg$rainfed_ha > 0)
+  n_ir <- length(ir_idx)
+  n_rf <- length(rf_idx)
+  idx <- c(ir_idx, rf_idx)
+  out_cols <- c(
+    lapply(as.list(agg)[key], `[`, idx),
+    list(water_regime = c(rep("irrigated", n_ir), rep("rainfed", n_rf)))
+  )
+  out <- tibble::new_tibble(out_cols, nrow = n_ir + n_rf)
+  whep_carry_access(out, areas)
 }
 
 # A depth LPJmL computed under the recycled 1901-1930 weather says so.

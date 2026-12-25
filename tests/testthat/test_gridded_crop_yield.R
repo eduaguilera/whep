@@ -610,3 +610,46 @@ test_that("output satisfies pointblank column and value invariants", {
     )
   )
 })
+
+testthat::test_that("build_gridded_crop_yield carries restricted access without selfref", {
+  areas <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~year, ~item_prod_code, ~rainfed_ha, ~irrigated_ha,
+    -3.75, 40.25, "ESP-1800-2025", 2010L, 15L,             800,         200,
+    -1.25, 41.75, "ESP-1800-2025", 2010L, 15L,             500,         500
+  )
+  prod <- tibble::tribble(
+    ~polity_code,    ~year, ~item_prod_code, ~production_t,
+    "ESP-1800-2025", 2010L, 15L,             6000
+  )
+  idx <- tibble::tribble(
+    ~lon,  ~lat,  ~item_prod_code, ~yield_index,
+    -3.75, 40.25, 15L,             0.8,
+    -1.25, 41.75, 15L,             NA_real_
+  )
+  areas_res <- whep::whep_carry_access(
+    dplyr::mutate(areas, data_access = "restricted")
+  )
+  prod_res <- whep::whep_carry_access(
+    dplyr::mutate(prod, data_access = "restricted")
+  )
+  idx_res <- whep::whep_carry_access(
+    dplyr::mutate(idx, data_access = "restricted")
+  )
+
+  out_a <- whep::build_gridded_crop_yield(areas_res, prod, idx)
+  out_p <- whep::build_gridded_crop_yield(areas, prod_res, idx)
+  out_i <- whep::build_gridded_crop_yield(areas, prod, idx_res)
+  out_u <- whep::build_gridded_crop_yield(
+    areas_res,
+    prod,
+    method = "uniform_national"
+  )
+  out_empty <- whep::build_gridded_crop_yield(areas_res[0L, ], prod, idx)
+
+  for (res in list(out_a, out_p, out_i, out_u, out_empty)) {
+    testthat::expect_identical(whep::whep_data_access(res), "restricted")
+    testthat::expect_null(attr(res, ".internal.selfref"))
+    testthat::expect_s3_class(res, "tbl_df")
+  }
+  testthat::expect_equal(sum(out_a$production_t), 6000, tolerance = 1e-12)
+})
