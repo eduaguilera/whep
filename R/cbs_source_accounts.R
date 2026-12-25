@@ -139,59 +139,257 @@
   observations <- .cbs_align_account_polity(observations, polity_key)
   keys <- c("year", polity_key, "item_cbs_code")
   .cbs_check_account_identity(model, observations, keys)
-  template <- model |>
-    dplyr::distinct(dplyr::across(dplyr::all_of(keys)), .keep_all = TRUE) |>
-    dplyr::select(-element, -value, -source, -dplyr::any_of("fao_flag"))
-  # Only the built years are in scope; the extracts can span more.
-  observed <- observations |>
-    dplyr::filter(
-      element %in% .cbs_account_elements(),
-      year %in% unique(model$year)
-    ) |>
-    dplyr::select(
-      dplyr::all_of(c(keys, "element", "value", "source")),
-      dplyr::any_of("fao_flag")
-    )
-  unmatched <- dplyr::anti_join(observed, template, by = keys)
-  observed <- dplyr::inner_join(
-    observed,
-    template,
-    by = keys,
-    relationship = "many-to-one"
+
+  m_dt <- data.table::setDT(as.list(model))
+  m_names <- names(m_dt)
+  template_cols <- setdiff(m_names, c("element", "value", "source", "fao_flag"))
+  extra_tmpl_cols <- setdiff(template_cols, keys)
+  obs_keep_cols <- c(
+    keys,
+    "element",
+    "value",
+    "source",
+    intersect("fao_flag", names(observations))
   )
-  stocks <- template |>
-    dplyr::anti_join(
-      dplyr::filter(observed, element == "stock_variation"),
-      by = keys
-    ) |>
-    dplyr::mutate(
-      element = "stock_variation",
-      value = NA_real_,
-      source = "unobserved_stock",
-      fao_flag = NA_character_
+
+  if (nrow(m_dt) == 0L) {
+    out <- tibble::as_tibble(model)
+    if (!"fao_flag" %in% names(out)) {
+      out[["fao_flag"]] <- character(0L)
+    }
+    out[["method_cbs_account"]] <- character(0L)
+    unmatched <- tibble::as_tibble(observations)[
+      0L,
+      obs_keep_cols,
+      drop = FALSE
+    ]
+    attr(out, "unmatched_source_accounts") <- .cbs_report_unmatched(unmatched)
+    return(out)
+  }
+
+  m_keys <- m_dt[, keys, with = FALSE]
+  tmpl_idx <- which(!duplicated(m_keys, by = keys))
+  n_keys <- length(tmpl_idx)
+  tmpl_keys <- m_keys[tmpl_idx]
+  template_dt <- m_dt[tmpl_idx, template_cols, with = FALSE]
+  model_kid <- tmpl_keys[m_keys, on = keys, which = TRUE]
+
+  # Only the built years are in scope; the extracts can span more.
+  obs_el <- observations[["element"]]
+  obs_yr <- observations[["year"]]
+  in_scope <- !is.na(obs_el) &
+    obs_el %in% .cbs_account_elements() &
+    obs_yr %in% unique(m_dt[["year"]])
+  obs_dt <- data.table::setDT(lapply(
+    as.list(observations)[obs_keep_cols],
+    function(x) x[which(in_scope)]
+  ))
+
+  if (nrow(obs_dt) > 0L) {
+    obs_hit <- .cbs_match_key_rows(tmpl_keys, obs_dt, keys)
+    unm_pos <- which(is.na(obs_hit))
+    mat_pos <- which(!is.na(obs_hit))
+  } else {
+    obs_hit <- integer(0L)
+    unm_pos <- integer(0L)
+    mat_pos <- integer(0L)
+  }
+
+  unmatched <- tibble::as_tibble(obs_dt[unm_pos])
+  obs_matched <- obs_dt[mat_pos]
+  obs_kid <- obs_hit[mat_pos]
+  if (length(extra_tmpl_cols) > 0L) {
+    for (col in extra_tmpl_cols) {
+      data.table::set(
+        obs_matched,
+        j = col,
+        value = template_dt[[col]][obs_kid]
+      )
+    }
+  }
+  if (!"fao_flag" %in% names(obs_matched)) {
+    data.table::set(
+      obs_matched,
+      j = "fao_flag",
+      value = rep(NA_character_, nrow(obs_matched))
     )
-  restored <- model |>
-    dplyr::filter(
-      !element %in%
-        c(.cbs_account_elements(), "domestic_supply", "balance_discrepancy")
-    ) |>
-    dplyr::bind_rows(observed, stocks)
-  derived <- .cbs_account_totals(restored, keys) |>
-    tidyr::pivot_longer(
-      c(domestic_supply, balance_discrepancy),
-      names_to = "element",
-      values_to = "value"
-    ) |>
-    dplyr::left_join(template, by = keys, relationship = "many-to-one") |>
-    dplyr::mutate(
-      source = "WHEP_account_reconciliation",
-      fao_flag = NA_character_
+  }
+
+  has_stock <- logical(n_keys)
+  if (length(obs_kid) > 0L) {
+    st_mask <- obs_matched[["element"]] == "stock_variation"
+    if (any(st_mask)) {
+      has_stock[obs_kid[st_mask]] <- TRUE
+    }
+  }
+  miss_stock <- which(!has_stock)
+  stocks_dt <- template_dt[miss_stock]
+  n_miss <- length(miss_stock)
+  data.table::set(
+    stocks_dt,
+    j = "element",
+    value = rep("stock_variation", n_miss)
+  )
+  data.table::set(stocks_dt, j = "value", value = rep(NA_real_, n_miss))
+  data.table::set(
+    stocks_dt,
+    j = "source",
+    value = rep("unobserved_stock", n_miss)
+  )
+  data.table::set(stocks_dt, j = "fao_flag", value = rep(NA_character_, n_miss))
+
+  drop_els <- c(
+    .cbs_account_elements(),
+    "domestic_supply",
+    "balance_discrepancy"
+  )
+  keep_m <- which(!(m_dt[["element"]] %in% drop_els))
+  model_keep <- m_dt[keep_m]
+  keep_kid <- model_kid[keep_m]
+  if (!"fao_flag" %in% names(model_keep)) {
+    data.table::set(
+      model_keep,
+      j = "fao_flag",
+      value = rep(NA_character_, nrow(model_keep))
     )
-  out <- restored |>
-    dplyr::bind_rows(derived) |>
-    dplyr::mutate(method_cbs_account = method)
+  }
+
+  totals <- .cbs_account_totals_vec(
+    model_keep,
+    keep_kid,
+    obs_matched,
+    obs_kid,
+    n_keys
+  )
+  idx2 <- rep(seq_len(n_keys), each = 2L)
+  derived_dt <- template_dt[idx2]
+  n_der <- 2L * n_keys
+  val2 <- double(n_der)
+  val2[seq.int(1L, n_der, by = 2L)] <- totals$domestic_supply
+  val2[seq.int(2L, n_der, by = 2L)] <- totals$balance_discrepancy
+  data.table::set(
+    derived_dt,
+    j = "element",
+    value = rep(c("domestic_supply", "balance_discrepancy"), times = n_keys)
+  )
+  data.table::set(derived_dt, j = "value", value = val2)
+  data.table::set(
+    derived_dt,
+    j = "source",
+    value = rep("WHEP_account_reconciliation", n_der)
+  )
+  data.table::set(derived_dt, j = "fao_flag", value = rep(NA_character_, n_der))
+
+  out_dt <- data.table::rbindlist(
+    list(model_keep, obs_matched, stocks_dt, derived_dt),
+    use.names = TRUE,
+    fill = TRUE
+  )
+  data.table::set(
+    out_dt,
+    j = "method_cbs_account",
+    value = rep(method, nrow(out_dt))
+  )
+  out_cols <- unique(c(
+    m_names,
+    "fao_flag",
+    "method_cbs_account"
+  ))
+  data.table::setcolorder(out_dt, intersect(out_cols, names(out_dt)))
+  data.table::setDF(out_dt)
+  attr(out_dt, ".internal.selfref") <- NULL
+  out <- tibble::as_tibble(out_dt)
   attr(out, "unmatched_source_accounts") <- .cbs_report_unmatched(unmatched)
   out
+}
+
+.cbs_match_key_rows <- function(tmpl_keys, query_dt, keys) {
+  if (nrow(query_dt) == 0L) {
+    return(integer(0L))
+  }
+  if (nrow(tmpl_keys) == 0L) {
+    return(rep(NA_integer_, nrow(query_dt)))
+  }
+  tk <- vector("list", length(keys))
+  qk <- vector("list", length(keys))
+  names(tk) <- keys
+  names(qk) <- keys
+  for (col in keys) {
+    tv <- tmpl_keys[[col]]
+    qv <- query_dt[[col]]
+    if (is.numeric(tv) && is.numeric(qv) && typeof(tv) != typeof(qv)) {
+      tv <- as.double(tv)
+      qv <- as.double(qv)
+    }
+    tk[[col]] <- tv
+    qk[[col]] <- qv
+  }
+  data.table::setDT(tk)[data.table::setDT(qk), on = keys, which = TRUE]
+}
+
+.cbs_account_totals_vec <- function(
+  model_keep,
+  keep_kid,
+  obs_matched,
+  obs_kid,
+  n_keys
+) {
+  quantities <- c(
+    "production",
+    "import",
+    "export",
+    "stock_variation",
+    "food",
+    "feed",
+    "seed",
+    "processing",
+    "processing_primary",
+    "other_uses",
+    "losses",
+    "residuals",
+    "tourist_consumption"
+  )
+  q <- stats::setNames(
+    lapply(quantities, function(.) numeric(n_keys)),
+    quantities
+  )
+  if (nrow(model_keep) > 0L) {
+    m_el <- model_keep[["element"]]
+    m_val <- as.double(model_keep[["value"]])
+    for (el in quantities) {
+      idx <- which(m_el == el)
+      if (length(idx) > 0L) {
+        q[[el]][keep_kid[idx]] <- m_val[idx]
+      }
+    }
+  }
+  if (nrow(obs_matched) > 0L) {
+    o_el <- obs_matched[["element"]]
+    o_val <- as.double(obs_matched[["value"]])
+    for (el in .cbs_account_elements()) {
+      idx <- which(o_el == el)
+      if (length(idx) > 0L) {
+        q[[el]][obs_kid[idx]] <- o_val[idx]
+      }
+    }
+  }
+  ds <- q[["food"]] +
+    q[["feed"]] +
+    q[["seed"]] +
+    q[["processing"]] +
+    q[["processing_primary"]] +
+    q[["other_uses"]] +
+    q[["losses"]] +
+    q[["tourist_consumption"]]
+  sv <- q[["stock_variation"]]
+  sv[is.na(sv)] <- 0
+  disc <- q[["production"]] +
+    q[["import"]] -
+    q[["export"]] -
+    sv -
+    ds -
+    q[["residuals"]]
+  list(domestic_supply = ds, balance_discrepancy = disc)
 }
 
 .cbs_align_account_polity <- function(observations, polity_key) {
@@ -277,12 +475,25 @@
       class = "whep_cbs_account_identity"
     )
   }
-  observed <- dplyr::filter(observations, element %in% .cbs_account_elements())
-  duplicate <- observed |>
-    dplyr::count(dplyr::across(dplyr::all_of(c(keys, "element")))) |>
-    dplyr::filter(n > 1L)
+  el <- observations[["element"]]
+  keep <- !is.na(el) & el %in% .cbs_account_elements()
+  if (!any(keep)) {
+    return(invisible(NULL))
+  }
   polity_key <- keys[[2L]]
-  if (nrow(duplicate) > 0L || anyNA(observed[[polity_key]])) {
+  keep_idx <- which(keep)
+  if (anyNA(observations[[polity_key]][keep_idx])) {
+    cli::cli_abort(
+      "Source account identities must be resolved and unique per element.",
+      class = "whep_cbs_account_identity"
+    )
+  }
+  dup_cols <- c(keys, "element")
+  obs_k <- data.table::setDT(lapply(
+    as.list(observations)[dup_cols],
+    function(x) x[keep_idx]
+  ))
+  if (anyDuplicated(obs_k, by = dup_cols) > 0L) {
     cli::cli_abort(
       "Source account identities must be resolved and unique per element.",
       class = "whep_cbs_account_identity"

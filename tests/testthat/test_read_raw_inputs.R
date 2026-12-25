@@ -989,3 +989,64 @@ test_that(".with_read_pushdown scopes pushdown spec and restores on error", {
   )
   expect_null(whep:::.read_pushdown_env$spec)
 })
+
+test_that(".processed_raw and .correct_processed do not mutate inputs", {
+  df <- tibble::tribble(
+    ~year, ~area,   ~area_code, ~item_cbs,     ~item_cbs_code, ~element,     ~value,
+    2010L, "Spain", 203L,       "Soyabeans",   2555L,          "processing", 100,
+    2010L, "Spain", 203L,       "Soyabeans",   2555L,          "food",       20,
+    2010L, "Spain", 203L,       "Soyabean Oil", 2571L,         "production", 18,
+    2010L, "Spain", 203L,       "Soyabean Oil", 2571L,         "food",       12
+  )
+  eq <- tibble::tibble(
+    year = 2010L,
+    ProcessedItem = "Soyabeans",
+    item_cbs = "Soyabean Oil",
+    Product_fraction = 0.2,
+    Value_fraction = 0.5
+  )
+  df_frozen <- serialize(df, NULL)
+  eq_frozen <- serialize(eq, NULL)
+
+  raw_proc <- whep:::.processed_raw(df, eq)
+  expect_identical(serialize(df, NULL), df_frozen)
+  expect_identical(serialize(eq, NULL), eq_frozen)
+  expect_equal(nrow(raw_proc), 1L)
+  expect_equal(raw_proc$value_proc, 20)
+
+  corr <- whep:::.correct_processed(raw_proc, df)
+  expect_identical(serialize(df, NULL), df_frozen)
+  expect_equal(corr$value_final, 18)
+})
+
+test_that(".aggregate_to_polities sort_by matches setorderv and clears key", {
+  dt <- data.table::data.table(
+    year = c(2015L, 2014L, 2014L),
+    area_code = c(203L, 203L, 203L),
+    item_cbs = c(
+      "Wheat and products",
+      "Wheat and products",
+      "Wheat and products"
+    ),
+    item_cbs_code = c(2511L, 2511L, 2511L),
+    element = c("food", "food", "food"),
+    unit = c("tonnes", "tonnes", "tonnes"),
+    value = c(10, 20, 30),
+    fao_flag = c("A", "A", "A")
+  )
+  ord <- c("year", "area_code", "item_cbs_code", "item_cbs", "element", "unit")
+  out_keyby <- whep:::.aggregate_to_polities(
+    data.table::copy(dt),
+    item_cbs,
+    item_cbs_code,
+    sort_by = ord
+  )
+  out_by <- whep:::.aggregate_to_polities(
+    data.table::copy(dt),
+    item_cbs,
+    item_cbs_code
+  )
+  data.table::setorderv(out_by, ord)
+  expect_null(data.table::key(out_keyby))
+  expect_identical(out_keyby, out_by)
+})

@@ -17,20 +17,57 @@
   )
 }
 
+.cbs_palm_item_codes <- function() {
+  c(2562L, 2576L)
+}
+
+.cbs_palm_item_names <- function() {
+  c("Palm kernels", "Palmkernel Oil")
+}
+
 .cbs_palm_source <- function(data, pin_alias, years) {
   query <- attr(data, "cbs_extract_query")
+  full_old_span <- identical(pin_alias, "faostat-fbs-old") &&
+    is.null(years) &&
+    !is.null(query$years) &&
+    all(1961L:2013L %in% query$years)
   covered <- !is.null(query) &&
     identical(query$pin_alias, pin_alias) &&
     is.null(query$elements) &&
     (isTRUE(query$all_years) ||
+      full_old_span ||
       (!is.null(years) && all(years %in% query$years)))
   if (!covered) {
-    data <- .extract_cb(pin_alias, years = years)
+    data <- .extract_cb(
+      pin_alias,
+      years = years,
+      item_codes = .cbs_palm_item_codes()
+    )
   }
-  # Retain a private copy: filtering or filling must not mutate the caller's
-  # cached production object. Query provenance records even an empty read.
-  .filter_years(data.table::copy(data), years) |>
-    tibble::as_tibble()
+  # Subset palm items without mutating or deep-copying the caller's full
+  # extract. Query provenance records even an empty read.
+  q_attr <- attr(data, "cbs_extract_query")
+  dt <- if (data.table::is.data.table(data)) {
+    data
+  } else {
+    data.table::as.data.table(data)
+  }
+  n_rows <- nrow(dt)
+  keep <- rep.int(TRUE, n_rows)
+  if (n_rows > 0L) {
+    if ("item_cbs_code" %in% names(dt)) {
+      keep <- keep &
+        (as.integer(dt[["item_cbs_code"]]) %in% .cbs_palm_item_codes())
+    } else if ("item_cbs" %in% names(dt)) {
+      keep <- keep & (dt[["item_cbs"]] %in% .cbs_palm_item_names())
+    }
+    if (!is.null(years) && "year" %in% names(dt)) {
+      keep <- keep & (dt[["year"]] %in% years)
+    }
+  }
+  out <- tibble::as_tibble(dt[keep])
+  attr(out, "cbs_extract_query") <- q_attr
+  out
 }
 
 .cbs_palm_coverage <- function(inputs) {

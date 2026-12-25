@@ -389,9 +389,29 @@ get_livestock_cbs <- function(
   livestock_items,
   method_head_units = "convert"
 ) {
+  btd_cols <- c(
+    "year",
+    "polity_code",
+    "reporting_polity_code",
+    "partner_polity_code",
+    "area_code",
+    "area_code_partner",
+    "element",
+    "item_cbs_code",
+    "unit",
+    "value"
+  )
+  btd_filter <- if (length(livestock_items) > 0L) {
+    list(list(item_cbs_code = as.numeric(livestock_items)))
+  } else {
+    NULL
+  }
   btd <- tryCatch(
-    "bilateral_trade" |>
-      whep_read_file() |>
+    .with_read_pushdown(
+      whep_read_file("bilateral_trade"),
+      col_select = btd_cols,
+      row_filter = btd_filter
+    ) |>
       .clean_bilateral_trade() |>
       .normalise_trade_units(method_head_units) |>
       dplyr::filter(

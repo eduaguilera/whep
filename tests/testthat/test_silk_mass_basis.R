@@ -452,3 +452,19 @@ test_that("a record with no duplicate passes through silently", {
   )
   expect_equal(nrow(out), nrow(extracted))
 })
+
+test_that(".trade_silk_mass_basis does not mutate caller input", {
+  tr <- data.table::data.table(
+    year = c(2015L, 2015L),
+    item_code_trade = c(1186L, 15L),
+    element = c("import", "import"),
+    unit = c("tonnes", "tonnes"),
+    value = c(16, 100),
+    fao_flag = c("A", "A")
+  )
+  frozen <- data.table::copy(tr)
+  out <- whep:::.trade_silk_mass_basis(tr, "cocoon", rate = 0.16)
+  expect_identical(tr, frozen)
+  expect_equal(out$value, c(100, 100))
+  expect_equal(out$fao_flag, c(NA_character_, "A"))
+})

@@ -445,3 +445,49 @@ test_that(".resolve_area_year_polity respects Policy 1 and PR #1724", {
     c("ESP-1800-2025", "USA-1959-2025", "DZA-1919-1962", "F51-1947-1993")
   )
 })
+
+test_that(".fill_proxies_legacy_dt matches fallback bit-for-bit across gap shapes", {
+  by_cols <- c("polity_code", "item_cbs", "item_cbs_code")
+  dt <- data.table::data.table(
+    polity_code = rep(c("ESP-1800-2025", "FRA-1919-2025"), each = 6L),
+    item_cbs = rep(c("Wheat and products", "Barley and products"), each = 6L),
+    item_cbs_code = rep(c(2511L, 2513L), each = 6L),
+    year = rep(1956L:1961L, 2L),
+    food = c(NA, NA, 100, NA, NA, 140, 10, 20, 30, 40, 50, 60),
+    other_uses = c(NA, NA, NA, NA, NA, NA, 5, NA, NA, NA, NA, 15),
+    feed = c(50, NA, NA, NA, NA, NA, NA, NA, NA, NA, NA, 80),
+    processing = c(NA, 10, NA, 20, NA, NA, NA, NA, NA, NA, NA, NA),
+    pop = c(100, 105, 110, 115, 120, 125, 200, 210, 220, 230, 240, 250),
+    agriland = c(50, 51, 52, 53, 54, 55, 80, 82, 84, 86, 88, 90)
+  )
+  fast <- whep:::.fill_proxies_legacy_dt(data.table::copy(dt), by_cols)
+  ref <- whep:::.fill_proxies_legacy_fallback(data.table::copy(dt), by_cols)
+  expect_identical(names(fast), names(ref))
+  for (col in c(
+    "food",
+    "other_uses",
+    "feed",
+    "processing",
+    "source_food",
+    "source_other_uses",
+    "source_feed",
+    "source_processing"
+  )) {
+    expect_identical(fast[[col]], ref[[col]])
+  }
+
+  # Missing agriland column still matches fallback (linear bridge intact).
+  dt_no_land <- data.table::copy(dt)
+  dt_no_land[, agriland := NULL]
+  fast_nl <- suppressWarnings(
+    whep:::.fill_proxies_legacy_dt(
+      data.table::copy(dt_no_land),
+      by_cols
+    )
+  )
+  ref_nl <- suppressWarnings(
+    whep:::.fill_proxies_legacy_fallback(data.table::copy(dt_no_land), by_cols)
+  )
+  expect_identical(fast_nl$feed, ref_nl$feed)
+  expect_identical(fast_nl$source_feed, ref_nl$source_feed)
+})

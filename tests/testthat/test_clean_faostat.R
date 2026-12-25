@@ -62,3 +62,47 @@ test_that(".smooth_carry_forward smooths a flat tail via anchor trend", {
     10 * (smoothed$year[tail] - 2000) + 10
   )
 })
+
+test_that(".collapse_qc_flags bitmask matches all flag combinations and NA", {
+  df <- tibble::tibble(
+    qc_carry_forward = c(
+      FALSE,
+      TRUE,
+      FALSE,
+      TRUE,
+      FALSE,
+      TRUE,
+      FALSE,
+      TRUE,
+      NA
+    ),
+    qc_spike = c(FALSE, FALSE, TRUE, TRUE, FALSE, FALSE, TRUE, TRUE, TRUE),
+    qc_fodder_break = c(FALSE, FALSE, FALSE, FALSE, TRUE, TRUE, TRUE, TRUE, NA)
+  )
+  out <- suppressMessages(whep:::.collapse_qc_flags(data.table::copy(df)))
+  expect_equal(
+    out$qc_flag,
+    c(
+      NA_character_,
+      "carry_forward",
+      "spike",
+      "carry_forward;spike",
+      "fodder_break",
+      "carry_forward;fodder_break",
+      "spike;fodder_break",
+      "carry_forward;spike;fodder_break",
+      "spike"
+    )
+  )
+  expect_false(any(
+    c("qc_carry_forward", "qc_spike", "qc_fodder_break") %in% names(out)
+  ))
+
+  one_col <- tibble::tibble(qc_spike = c(FALSE, TRUE, NA))
+  out_one <- suppressMessages(whep:::.collapse_qc_flags(one_col))
+  expect_equal(out_one$qc_flag, c(NA_character_, "spike", NA_character_))
+
+  no_col <- tibble::tibble(value = c(1, 2))
+  out_none <- suppressMessages(whep:::.collapse_qc_flags(no_col))
+  expect_equal(out_none$qc_flag, c(NA_character_, NA_character_))
+})
