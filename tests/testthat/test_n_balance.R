@@ -5745,3 +5745,847 @@ testthat::test_that("Boundary-1 polity helpers, stamp helpers, and fert_type voc
   testthat::expect_false(out_flag$reporting_polity_out_of_span)
   testthat::expect_equal(nrow(out_drop), 1L)
 })
+
+# Regression guards for #2181 mechanical bugs ---------------------------------
+
+testthat::test_that("data.table inputs do not crash and never leak .internal.selfref", {
+  base_d <- .nb_inv_base_data(scale = 1, years = 2010L)
+  pool_tbl <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 2511L,
+    fert_type = "Synthetic",
+    retained_profile_n_t = 4
+  )
+  base_d$initial_retained_pool <- pool_tbl
+  dt_d <- lapply(base_d, data.table::as.data.table)
+  snaps <- lapply(dt_d, data.table::copy)
+
+  m <- list(
+    nh3 = "ipcc",
+    n2o = "ipcc2019",
+    n2o_indirect = "ipcc2019",
+    leaching = "meisinger_drainage",
+    regime = "none"
+  )
+  ref <- whep::build_nitrogen_balance(
+    methods = m,
+    data = base_d,
+    som_seq_allocation = "mirror_unattributed"
+  )
+  got <- whep::build_nitrogen_balance(
+    methods = m,
+    data = dt_d,
+    som_seq_allocation = "mirror_unattributed"
+  )
+  testthat::expect_s3_class(got, "tbl_df")
+  testthat::expect_false(inherits(got, "data.table"))
+  testthat::expect_null(attr(got, ".internal.selfref", exact = TRUE))
+  testthat::expect_null(
+    attr(attr(got, "retained_pool"), ".internal.selfref", exact = TRUE)
+  )
+  testthat::expect_equal(got, ref, tolerance = 1e-12)
+  for (nm in names(dt_d)) {
+    testthat::expect_identical(dt_d[[nm]], snaps[[nm]], info = nm)
+  }
+})
+
+testthat::test_that("internal n_balance helpers handle data.table inputs without .internal.selfref", {
+  base_d <- .nb_inv_base_data(scale = 1, years = 2010L)
+  key <- whep:::.nb_key("grid")
+  cell_key <- setdiff(key, "item_cbs_code")
+  ni_dt <- data.table::as.data.table(base_d$n_inputs)
+  testthat::expect_no_error(whep:::.nb_validate_input_grain(ni_dt, "grid"))
+  grp0 <- whep:::.nb_group_index(ni_dt[0L], key)
+  testthat::expect_null(attr(grp0$keys, ".internal.selfref", exact = TRUE))
+
+  x_dt <- data.table::as.data.table(whep:::.nb_inputs(base_d$n_inputs, key))
+  x_dt$area_ha <- 25
+  w_dt <- whep:::.nbs_allocation_weights(x_dt, list(), key, "cropland_area")
+  testthat::expect_null(attr(w_dt, ".internal.selfref", exact = TRUE))
+
+  seq_dt <- data.table::data.table(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    year = 2010L,
+    som_sequestration_n_t = 5
+  )
+  sp <- whep:::.nblp_nbs_spread(
+    seq_dt,
+    data.table::as.data.table(w_dt),
+    key,
+    cell_key
+  )
+  testthat::expect_null(attr(sp$allocated, ".internal.selfref", exact = TRUE))
+
+  t_dt <- data.table::data.table(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 2511L,
+    year = 2010L,
+    extra_v = 3
+  )
+  merged <- whep:::.nblp_nb_merge_term(x_dt, t_dt, key)
+  testthat::expect_null(attr(merged, ".internal.selfref", exact = TRUE))
+  joined <- whep:::.nblp_left_join_m2o(x_dt, t_dt, key)
+  testthat::expect_null(attr(joined, ".internal.selfref", exact = TRUE))
+
+  loss_dt <- data.table::data.table(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 2511L,
+    year = 2010L,
+    nh3_n_t = 1,
+    n2o_direct_n_t = 0.1,
+    n2o_indirect_nh3_n_t = 0.01,
+    method_nh3 = "ipcc",
+    method_soil_n2o = "ipcc2019",
+    method_n2o_indirect_nh3 = "ipcc2019"
+  )
+  att <- whep:::.nblp_nb_attach_losses(
+    x_dt,
+    loss_dt,
+    key,
+    "ipcc",
+    list(soil = "ipcc2019_no_loss_row", indirect = "ipcc2019_no_loss_row"),
+    FALSE
+  )
+  testthat::expect_null(attr(att, ".internal.selfref", exact = TRUE))
+
+  cn_dt <- data.table::data.table(
+    lon = c(0.25, 0.75),
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 2511L,
+    year = 2010L,
+    n_input_full_nosom_t = c(10, 5),
+    c_input_t = c(100, NA_real_),
+    method_c_input = c("soil_carbon_inputs", "no_carbon_input")
+  )
+  cn_out <- whep:::.nb_derive_cn_input(cn_dt, key)
+  testthat::expect_null(attr(cn_out, ".internal.selfref", exact = TRUE))
+  testthat::expect_equal(cn_out$cn_input, c(10, 10))
+
+  pol_dt <- data.table::data.table(
+    polity_code = "ESP-1800-2025",
+    year = 2010L,
+    v = 1
+  )
+  tail_out <- whep:::.balance_polity_tail(pol_dt, NULL)
+  testthat::expect_null(attr(tail_out, ".internal.selfref", exact = TRUE))
+  ent_dt <- whep:::.nb_enter_polity(pol_dt)
+  testthat::expect_null(attr(ent_dt$data, ".internal.selfref", exact = TRUE))
+  tot_out <- whep:::.nb_input_totals(x_dt)
+  testthat::expect_null(attr(tot_out, ".internal.selfref", exact = TRUE))
+  gw_out <- whep:::.nb_add_grazed_weeds(x_dt, list(), key)
+  testthat::expect_null(attr(gw_out, ".internal.selfref", exact = TRUE))
+  som_out <- whep:::.nb_add_som_sequestration(x_dt, list(), key)
+  testthat::expect_null(attr(som_out, ".internal.selfref", exact = TRUE))
+  som_m <- whep:::.nbs_allocate_som_seq(x_dt, list(), key)
+  testthat::expect_null(attr(som_m, ".internal.selfref", exact = TRUE))
+
+  leg_pool_dt <- data.table::data.table(
+    lon = 0.25,
+    lat = 40.25,
+    area_code = 203L,
+    item_cbs_code = 2511L,
+    fert_type = "Synthetic",
+    retained_profile_n_t = 3
+  )
+  ent_pool <- whep:::.nb_enter_initial_pool(leg_pool_dt, 2010L, NULL)
+  testthat::expect_null(attr(ent_pool$pool, ".internal.selfref", exact = TRUE))
+  ex_pool <- whep:::.nb_exit_retained_pool(
+    data.table::as.data.table(ent_pool$pool),
+    list(legacy = TRUE, map = ent_pool$map)
+  )
+  testthat::expect_null(attr(ex_pool, ".internal.selfref", exact = TRUE))
+})
+
+testthat::test_that("retained_pool and internal helpers propagate whep_restricted_tbl provenance", {
+  rtag <- structure(tibble::tibble(a = 1), whep_access = "restricted")
+  key <- whep:::.nb_key("grid")
+  cell_key <- setdiff(key, "item_cbs_code")
+  base_d <- .nb_inv_base_data(scale = 1, years = 2010L)
+
+  # Bug 3: attr(out, "retained_pool") carries restricted provenance
+  d_res <- base_d
+  d_res$n_inputs <- whep::whep_carry_access(base_d$n_inputs, rtag)
+  out_res <- whep::build_nitrogen_balance(
+    methods = list(
+      nh3 = "ipcc",
+      n2o = "ipcc2019",
+      n2o_indirect = "ipcc2019",
+      leaching = "meisinger_drainage",
+      regime = "none"
+    ),
+    data = d_res,
+    som_seq_allocation = "mirror_unattributed"
+  )
+  pool_res <- attr(out_res, "retained_pool")
+  testthat::expect_identical(whep::whep_data_access(pool_res), "restricted")
+  testthat::expect_error(
+    whep::whep_assert_publishable(pool_res),
+    class = "whep_restricted_publish"
+  )
+
+  # Bug 4: internal helpers preserve restricted provenance
+  r_ni <- d_res$n_inputs
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.nb_inputs(r_ni, key)),
+    "restricted"
+  )
+  grp <- whep:::.nb_group_index(r_ni, key)
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.nb_pivot_inputs(r_ni, grp)),
+    "restricted"
+  )
+  pub_x <- whep:::.nb_inputs(base_d$n_inputs, key)
+  r_sup <- whep::whep_carry_access(base_d$ag_land_support, rtag)
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.nb_add_prod_n(
+      pub_x,
+      list(npp_n_input = base_d$npp_n_input, ag_land_support = r_sup),
+      key
+    )),
+    "restricted"
+  )
+  r_dest0 <- whep::whep_carry_access(
+    base_d$residue_destiny_input[0L, , drop = FALSE],
+    rtag
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.nb_residue_destiny_n(
+      list(residue_destiny_input = r_dest0),
+      key
+    )),
+    "restricted"
+  )
+  r_cb <- whep::whep_carry_access(base_d$carbon_balance, rtag)
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.nbs_allocate_som_seq(
+      whep::whep_carry_access(pub_x, rtag),
+      list(),
+      key
+    )),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.nbs_allocate_som_seq(
+      pub_x,
+      list(carbon_balance = r_cb, ag_land_support = base_d$ag_land_support),
+      key
+    )),
+    "restricted"
+  )
+  r_seq <- whep::whep_carry_access(
+    tibble::tibble(
+      lon = 0.25,
+      lat = 40.25,
+      polity_code = "ESP-1800-2025",
+      year = 2010L,
+      som_sequestration_n_t = 5
+    ),
+    rtag
+  )
+  pub_w <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 2511L,
+    year = 2010L,
+    area_ha = 25
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(
+      whep:::.nblp_nbs_spread(r_seq, pub_w, key, cell_key)$allocated
+    ),
+    "restricted"
+  )
+  r_loss <- whep::whep_carry_access(
+    tibble::tibble(
+      lon = 0.25,
+      lat = 40.25,
+      polity_code = "ESP-1800-2025",
+      item_cbs_code = 2511L,
+      year = 2010L,
+      nh3_n_t = 1,
+      n2o_direct_n_t = 0.1,
+      n2o_indirect_nh3_n_t = 0.01,
+      method_soil_n2o = "ipcc2019",
+      method_n2o_indirect_nh3 = "ipcc2019"
+    ),
+    rtag
+  )
+  sum_loss <- whep:::.nb_summarise_losses(r_loss, key, "ipcc")
+  testthat::expect_identical(whep::whep_data_access(sum_loss), "restricted")
+  att_loss <- whep:::.nblp_nb_attach_losses(
+    pub_x,
+    sum_loss,
+    key,
+    "ipcc",
+    list(soil = "ipcc2019_no_loss_row", indirect = "ipcc2019_no_loss_row"),
+    FALSE
+  )
+  testthat::expect_identical(whep::whep_data_access(att_loss), "restricted")
+
+  r_exc <- whep::whep_carry_access(
+    tibble::tibble(
+      lon = 0.25,
+      lat = 40.25,
+      polity_code = "ESP-1800-2025",
+      item_cbs_code = 3000L,
+      year = 2010L,
+      fert_type = "excreta",
+      n_input_t = 10,
+      excreta_cpp_share = 0.7,
+      method_excreta_species = "engine_livestock_category"
+    ),
+    rtag
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.nb_pool_loss_rows(r_exc, key)),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.nb_pool_loss_rows(r_exc[0L, ], key)),
+    "restricted"
+  )
+})
+
+testthat::test_that("legacy polity transitions, 0-row initial pools, and Boundary-1 edge cases hold", {
+  # Bug 5: legacy area_code = 79L across 1970 -> 1995 emits unique retained_pool
+  mk <- function(yrs) {
+    b <- tibble::tibble(
+      lon = 10.25,
+      lat = 50.25,
+      area_code = 79L,
+      item_cbs_code = 2511L,
+      year = yrs
+    )
+    list(
+      n_inputs = dplyr::mutate(b, fert_type = "synthetic", n_input_t = 50),
+      n_balance_drivers = dplyr::mutate(
+        b,
+        fert_type = "Synthetic",
+        moisture_regime = "wet"
+      ),
+      n_balance_leaching_drivers = dplyr::mutate(
+        b,
+        moisture_regime = "wet",
+        climate = "ATL",
+        irrig_cat = "Rainfed",
+        land_use = "Cropland",
+        cn_input = 15,
+        tillage = "Tillage",
+        som_share = 0.03,
+        root_depth_cm = 100,
+        soil_porosity = 0.45,
+        drainage_mm = 400
+      )
+    )
+  }
+  m <- list(
+    nh3 = "ipcc",
+    n2o = "ipcc2019",
+    n2o_indirect = "ipcc2019",
+    leaching = "meisinger_drainage",
+    regime = "none"
+  )
+  multi <- whep::build_nitrogen_balance(methods = m, data = mk(c(1970L, 1995L)))
+  pool_m <- attr(multi, "retained_pool")
+  testthat::expect_equal(nrow(pool_m), 1L)
+  testthat::expect_identical(pool_m$area_code, 79L)
+  d96 <- mk(1996L)
+  d96$initial_retained_pool <- pool_m
+  out96 <- whep::build_nitrogen_balance(methods = m, data = d96)
+  testthat::expect_equal(
+    out96$no3_n_t + out96$denitrification_n_t + out96$retained_profile_n_t,
+    out96$surplus_t + out96$retained_carried_in_n_t,
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that(".nb_enter_initial_pool and Boundary-1 helpers handle transitions, 0-row inputs, and NULL maps", {
+  # Bug 6a: non-ascending years bind initial_retained_pool to earliest year
+  ni_rev <- tibble::tibble(
+    lon = 10.25,
+    lat = 50.25,
+    area_code = 79L,
+    item_cbs_code = 2511L,
+    year = c(1995L, 1970L),
+    fert_type = "synthetic",
+    n_input_t = c(50, 50)
+  )
+  init_p <- tibble::tibble(
+    lon = 10.25,
+    lat = 50.25,
+    area_code = 79L,
+    item_cbs_code = 2511L,
+    fert_type = "Synthetic",
+    retained_profile_n_t = 10
+  )
+  ent_rev <- whep:::.nb_enter_balance_data(
+    ni_rev,
+    list(initial_retained_pool = init_p)
+  )
+  testthat::expect_identical(
+    ent_rev$data$initial_retained_pool$polity_code,
+    "DEU-1949-1990"
+  )
+
+  # Bug 6b: 0-row legacy n_inputs preserves untouched initial_retained_pool
+  m <- list(
+    nh3 = "ipcc",
+    n2o = "ipcc2019",
+    n2o_indirect = "ipcc2019",
+    leaching = "meisinger_drainage",
+    regime = "none"
+  )
+  b0 <- tibble::tibble(
+    lon = double(),
+    lat = double(),
+    area_code = integer(),
+    item_cbs_code = integer(),
+    year = integer()
+  )
+  d0 <- list(
+    n_inputs = dplyr::mutate(b0, fert_type = character(), n_input_t = double()),
+    n_balance_drivers = dplyr::mutate(
+      b0,
+      fert_type = character(),
+      moisture_regime = character()
+    ),
+    n_balance_leaching_drivers = dplyr::mutate(
+      b0,
+      moisture_regime = character(),
+      climate = character(),
+      irrig_cat = character(),
+      land_use = character(),
+      cn_input = double(),
+      tillage = character(),
+      som_share = double(),
+      root_depth_cm = double(),
+      soil_porosity = double(),
+      drainage_mm = double()
+    ),
+    initial_retained_pool = tibble::tibble(
+      lon = 0.25,
+      lat = 40.25,
+      area_code = 203L,
+      item_cbs_code = 2511L,
+      fert_type = "Synthetic",
+      retained_profile_n_t = 8
+    )
+  )
+  out0 <- whep::build_nitrogen_balance(methods = m, data = d0)
+  testthat::expect_identical(attr(out0, "retained_pool")$area_code, 203L)
+
+  # Bug 6c: all-NA year does not emit min(NA) / Inf warnings
+  ni_na_yr <- dplyr::mutate(ni_rev[1L, ], year = NA_integer_)
+  testthat::expect_no_warning(whep:::.nb_enter_balance_data(
+    ni_na_yr,
+    list(initial_retained_pool = init_p)
+  ))
+
+  # Bug 7: .nb_enter_polity() does not leak sentinel when polity_code exists
+  both_cols <- tibble::tibble(
+    year = 2010L,
+    polity_code = NA_character_,
+    area_code = 99999L,
+    val = 1
+  )
+  ent_both <- whep:::.nb_enter_polity(both_cols)
+  testthat::expect_false(ent_both$legacy)
+  testthat::expect_true(is.na(ent_both$data$polity_code))
+  testthat::expect_true(is.na(
+    whep:::.nb_exit_polity(ent_both$data, ent_both)$polity_code
+  ))
+
+  # Bug 8: .nb_exit_polity() handles legacy = TRUE with map = NULL
+  ex_null <- whep:::.nb_exit_polity(
+    tibble::tibble(polity_code = "ESP-1800-2025", year = 2010L, val = 1),
+    list(legacy = TRUE, map = NULL)
+  )
+  testthat::expect_identical(ex_null$area_code, NA_integer_)
+  testthat::expect_identical(names(ex_null), c("area_code", "year", "val"))
+  ex_null0 <- whep:::.nb_exit_polity(
+    tibble::tibble(polity_code = character(), year = integer(), val = double()),
+    list(legacy = TRUE, map = NULL)
+  )
+  testthat::expect_identical(ex_null0$area_code, integer())
+})
+
+testthat::test_that("C:N derivation, legacy zeroed diagnostic, joins, and excreta pooling handle NA and type edge cases", {
+  key <- whep:::.nb_key("grid")
+
+  # Bug 9a: missing method_c_input column
+  no_mc_na <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 2511L,
+    year = 2010L,
+    n_input_full_nosom_t = 0,
+    c_input_t = NA_real_
+  )
+  out_9a1 <- whep:::.nb_derive_cn_input(no_mc_na, key)
+  testthat::expect_true(is.na(out_9a1$cn_input))
+  testthat::expect_true(is.na(out_9a1$method_c_input))
+
+  no_mc_val <- dplyr::mutate(
+    no_mc_na,
+    n_input_full_nosom_t = 10,
+    c_input_t = 50
+  )
+  out_9a2 <- testthat::expect_no_warning(
+    whep:::.nb_derive_cn_input(no_mc_val, key)
+  )
+  testthat::expect_equal(out_9a2$cn_input, 5)
+  testthat::expect_identical(out_9a2$method_c_input, "item_level_cn")
+
+  no_mc_dens <- dplyr::mutate(
+    no_mc_na,
+    area_ha = 10,
+    n_input_full_nosom_t = 5,
+    c_input_mgc_ha = 3
+  )
+  out_9a3 <- whep:::.nb_derive_cn_input(no_mc_dens, key)
+  testthat::expect_equal(out_9a3$cn_input, 6)
+  testthat::expect_identical(out_9a3$method_c_input, "item_level_cn")
+
+  # Bug 9b & 9c: NA area_ha on density row and NA method_c_input on fallback
+  dens_na_ha <- tibble::tibble(
+    lon = c(0.25, 0.75, 1.25),
+    lat = 50.25,
+    polity_code = c("ESP-1800-2025", "ESP-1800-2025", "FRA-1945-2025"),
+    item_cbs_code = 3000L,
+    year = 2010L,
+    area_ha = c(10, NA_real_, 10),
+    n_input_full_nosom_t = c(10, 5, 4),
+    c_input_t = c(100, NA_real_, NA_real_),
+    c_input_mgc_ha = c(NA_real_, 3, NA_real_),
+    method_c_input = c("soil_carbon_inputs", "nearest_grassland", NA_character_)
+  )
+  out_9bc <- whep:::.nb_derive_cn_input(dens_na_ha, key)
+  testthat::expect_equal(out_9bc$cn_input, c(10, 10, 10))
+  testthat::expect_identical(
+    out_9bc$method_c_input[[2L]],
+    "nearest_grassland;no_area;polity_item_cn"
+  )
+  testthat::expect_identical(out_9bc$method_c_input[[3L]], "global_item_cn")
+  testthat::expect_false(any(grepl("^NA;", out_9bc$method_c_input)))
+
+  # Bug 9d: NA n_input_full_nosom_t does not crash
+  na_n <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 2511L,
+    year = 2010L,
+    n_input_full_nosom_t = NA_real_,
+    c_input_t = NA_real_,
+    method_c_input = "soil_carbon_inputs"
+  )
+  out_9d <- whep:::.nb_derive_cn_input(na_n, key)
+  testthat::expect_true(is.na(out_9d$cn_input))
+})
+
+testthat::test_that(".nbs_inform_legacy_zeroed, .nblp joins, and excreta pooling handle NA and type edge cases", {
+  # Bug 10: .nbs_inform_legacy_zeroed() handles NA and NaN
+  b_na <- tibble::tibble(
+    item_cbs_code = c(NA_integer_, NA_integer_),
+    n_input_full_t = c(NA_real_, NaN),
+    som_sequestration_n_t = c(5, NA_real_)
+  )
+  a_na <- tibble::tibble(
+    item_cbs_code = c(NA_integer_, NA_integer_),
+    n_input_full_t = c(NA_real_, NaN),
+    som_sequestration_n_t = c(0, 0)
+  )
+  testthat::expect_no_error(
+    whep:::.nbs_inform_legacy_zeroed(b_na, a_na, "legacy_na")
+  )
+
+  # Bug 11: .nblp_left_join_m2o() enforces many-to-one with key-only y
+  jx <- tibble::tibble(k = c(1L, 2L), v = c(10, 20))
+  jy <- tibble::tibble(k = c(1L, 1L, 2L))
+  testthat::expect_error(
+    whep:::.nblp_left_join_m2o(jx, jy, "k"),
+    class = "dplyr_error_join_relationship_many_to_one"
+  )
+
+  # Bug 12: .nblp_nb_merge_term() compares S3 ptypes, not typeof()
+  fx <- tibble::tibble(k = factor(c("a", "b")), v1 = c(1, 2))
+  fy_lvl <- tibble::tibble(k = factor(c("b", "c")), v2 = c(20, 30))
+  m_fac <- whep:::.nblp_nb_merge_term(fx, fy_lvl, "k")
+  testthat::expect_equal(nrow(m_fac), 3L)
+  testthat::expect_setequal(as.character(m_fac$k), c("a", "b", "c"))
+  testthat::expect_error(
+    whep:::.nblp_nb_merge_term(
+      fx,
+      tibble::tibble(k = c(1L, 3L), v2 = c(10, 30)),
+      "k"
+    ),
+    class = "dplyr_error_join_incompatible_type"
+  )
+  testthat::expect_error(
+    whep:::.nblp_nb_merge_term(
+      tibble::tibble(k = as.Date("2010-01-01"), v1 = 1),
+      tibble::tibble(k = 14610, v2 = 2),
+      "k"
+    ),
+    class = "dplyr_error_join_incompatible_type"
+  )
+
+  # Bug 13: .nb_excreta_method_by_group() agrees with share on NA method rows
+  pkey <- whep:::.nb_key("polity")
+  trig_a <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 3000L,
+    year = 2010L,
+    fert_type = "excreta",
+    n_input_t = c(10, 5),
+    excreta_cpp_share = c(0.8, NA_real_),
+    method_excreta_species = c("engine_livestock_category", NA_character_)
+  )
+  res_a <- whep:::.nb_pool_loss_rows(trig_a, pkey)
+  testthat::expect_true(is.na(res_a$excreta_cpp_share))
+  testthat::expect_true(is.na(res_a$method_excreta_species))
+
+  trig_b <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 3000L,
+    year = 2010L,
+    fert_type = "excreta",
+    n_input_t = c(0, 10),
+    excreta_cpp_share = c(NA_real_, 0.8),
+    method_excreta_species = c("engine_livestock_category", NA_character_)
+  )
+  res_b <- whep:::.nb_pool_loss_rows(trig_b, pkey)
+  testthat::expect_equal(res_b$n_input_t, 10)
+  testthat::expect_equal(res_b$excreta_cpp_share, 0.8)
+  testthat::expect_true(is.na(res_b$method_excreta_species))
+})
+
+testthat::test_that("input validation, territory, grazed weeds, spread, driver rows, negative fluxes, area_ha, and example invariants hold", {
+  key <- whep:::.nb_key("grid")
+  pkey <- whep:::.nb_key("polity")
+  cell_key <- setdiff(key, "item_cbs_code")
+
+  # Bug 14: unknown / NA / empty / key-colliding fert_type abort loudly
+  for (bad_ft in list("Synthetic", "typo", NA_character_, "", "year")) {
+    bad_ni <- tibble::tibble(
+      polity_code = "ESP-1800-2025",
+      item_cbs_code = 2511L,
+      year = 2010L,
+      fert_type = bad_ft,
+      n_input_t = 100
+    )
+    testthat::expect_error(
+      whep:::.nb_inputs(bad_ni, pkey),
+      class = "whep_n_balance_fert_type"
+    )
+  }
+})
+
+testthat::test_that(".nb_methods, territory, grazed weeds, spread, and driver rows enforce edge invariants", {
+  key <- whep:::.nb_key("grid")
+  pkey <- whep:::.nb_key("polity")
+  cell_key <- setdiff(key, "item_cbs_code")
+
+  # Bug 15: .nb_methods() rejects unnamed, duplicate-named, and atomic inputs
+  testthat::expect_error(
+    whep:::.nb_methods(list("ipcc")),
+    class = "whep_n_balance_methods"
+  )
+  testthat::expect_error(
+    whep:::.nb_methods(list(nh3 = "ipcc", "aguilera")),
+    class = "whep_n_balance_methods"
+  )
+  testthat::expect_error(
+    whep:::.nb_methods("ipcc"),
+    class = "whep_n_balance_methods"
+  )
+  testthat::expect_error(
+    whep:::.nb_methods(list(nh3 = "ipcc", nh3 = "manner")),
+    class = "whep_n_balance_methods"
+  )
+  testthat::expect_identical(whep:::.nb_methods(NULL)$nh3, "manner")
+
+  # Bug 16: .nb_territory_to_polity() handles padded iso3c and unmapped area
+  testthat::expect_warning(
+    padded <- whep:::.nb_territory_to_polity(" ESP ", 2010L),
+    "deprecated"
+  )
+  testthat::expect_identical(padded, "ESP-1800-2025")
+  testthat::expect_identical(
+    whep:::.nb_territory_to_polity("99999", 2010L),
+    ".whep_unmapped_area_99999"
+  )
+
+  # Bug 17: .nb_add_grazed_weeds() works without sub_territory at polity res
+  xp <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 3000L,
+    year = 2010L,
+    n_input_full_t = 10
+  )
+  int_no_sub <- tibble::tibble(
+    year = 2010L,
+    territory = "ESP-1800-2025",
+    feed_quality = "grass",
+    intake_dm_t = 100
+  )
+  gw_pol <- whep:::.nb_add_grazed_weeds(
+    xp,
+    list(livestock_intake = int_no_sub),
+    pkey
+  )
+  testthat::expect_gt(gw_pol$grazed_weeds_n_t, 0)
+  xg <- dplyr::mutate(xp, lon = 0.25, lat = 40.25)
+  testthat::expect_error(
+    whep:::.nb_add_grazed_weeds(xg, list(livestock_intake = int_no_sub), key),
+    "sub_territory"
+  )
+
+  # Bug 18: .nblp_nbs_spread() treats zero-area cells as unmatched (no NaN)
+  seq_n <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = "ESP-1800-2025",
+    year = 2010L,
+    som_sequestration_n_t = 5
+  )
+  w_zero <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 2511L,
+    year = 2010L,
+    area_ha = 0
+  )
+  sp_z <- whep:::.nblp_nbs_spread(seq_n, w_zero, key, cell_key)
+  testthat::expect_equal(nrow(sp_z$allocated), 0L)
+  testthat::expect_identical(sp_z$unmatched_idx, 1L)
+
+  # Bug 19: .nb_driver_rows() matches .nb_inputs() on duplicate with NA
+  ni_dup_na <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 2511L,
+    year = 2010L,
+    fert_type = c("synthetic", "synthetic"),
+    n_input_t = c(10, NA_real_)
+  )
+  dr <- whep:::.nb_driver_rows(list(
+    key = key,
+    n_inputs = ni_dup_na,
+    x = whep:::.nb_inputs(ni_dup_na, key)
+  ))
+  testthat::expect_equal(dr$n_input_t, c(10, 10))
+})
+
+testthat::test_that("negative fluxes, area_ha consistency, and example conservation invariants hold", {
+  key <- whep:::.nb_key("grid")
+
+  # Bug 20: negative n_input_t aborts; NA active part in later year -> 0 surp
+  ni_neg <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 2511L,
+    year = 2010L,
+    fert_type = c("synthetic", "manure_solid"),
+    n_input_t = c(100, -20)
+  )
+  testthat::expect_error(
+    whep:::.nb_inputs(ni_neg, key),
+    class = "whep_n_balance_negative_input"
+  )
+  types <- whep:::.nb_fert_type_map[
+    names(whep:::.nb_fert_type_map) != "recycling"
+  ]
+  stay <- setdiff(key, "year")
+  j_na <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 2511L,
+    year = c(2010L, 2011L),
+    bnf = c(0, 0),
+    manure_solid = c(0, 0),
+    manure_liquid = c(0, 0),
+    excreta = c(0, 0),
+    deposition = c(0, 0),
+    human = c(0, 0),
+    som_mineralization = c(0, 0),
+    synthetic = c(50, NA_real_),
+    n_input_full_t = c(50, 10),
+    n_surplus_t = c(20, 5)
+  )
+  parts_na <- whep:::.nblp_meisinger_parts_tbl(j_na, key, stay, types, NULL)
+  testthat::expect_equal(parts_na$n_surplus_t, c(20, 0))
+  j_neg <- dplyr::mutate(j_na, manure_solid = c(-5, 0))
+  testthat::expect_error(
+    whep:::.nblp_meisinger_parts_tbl(j_neg, key, stay, types, NULL),
+    class = "whep_n_balance_negative_input"
+  )
+
+  # Bug 21: negative carbon_balance area_ha aborts under both modes
+  cb_neg <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = "ESP-1800-2025",
+    land_use = "Cropland",
+    year = 2010L,
+    area_ha = -10,
+    son_change_kgn_ha = -5
+  )
+  x_one <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 2511L,
+    year = 2010L,
+    n_input_full_t = 50
+  )
+  testthat::expect_error(
+    whep:::.nb_add_som_sequestration(
+      x_one,
+      list(carbon_balance = cb_neg),
+      key,
+      "legacy_na"
+    ),
+    class = "whep_n_balance_negative_area"
+  )
+  testthat::expect_error(
+    whep:::.nb_add_som_sequestration(
+      x_one,
+      list(carbon_balance = cb_neg),
+      key,
+      "mirror_unattributed"
+    ),
+    class = "whep_n_balance_negative_area"
+  )
+
+  # Bug 22: .nb_outputs() keeps area_ha consistent with/without downstream term
+  cb_pos <- dplyr::mutate(cb_neg, area_ha = 25, son_change_kgn_ha = 0)
+  out_no_cb <- whep:::.nb_outputs(x_one, list(), key)
+  out_with_cb <- whep:::.nb_outputs(x_one, list(carbon_balance = cb_pos), key)
+  testthat::expect_identical(out_no_cb$area_ha, 0)
+  testthat::expect_identical(out_with_cb$area_ha, c(0, 0))
+
+  # Bug 23: example fixture satisfies Meisinger leaching mass conservation
+  ex <- whep::build_nitrogen_balance(example = TRUE)
+  testthat::expect_equal(
+    ex$no3_n_t + ex$denitrification_n_t + ex$retained_profile_n_t,
+    ex$surplus_t + ex$retained_carried_in_n_t,
+    tolerance = 1e-12
+  )
+  .nb_inv_assert_identities(ex, "meisinger_drainage")
+})
