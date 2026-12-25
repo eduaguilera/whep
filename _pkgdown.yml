@@ -63,7 +63,9 @@ reference:
   - impute_series
   - select_headline
   - splice_panel_sources
+  - build_backcast_drivers
   - benchmark_panel_model
+  - benchmark_driver_candidates
   - calibrate_panel_sd
   - reconcile_balance_block
   - reconcile_balance_multi
