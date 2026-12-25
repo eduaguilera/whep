@@ -757,11 +757,7 @@
     hwsd_dir,
     required = .hwsd_clay_columns()
   ) |>
-    dplyr::filter(!is.na(.data$t_clay)) |>
-    dplyr::summarise(
-      clay_pct = stats::weighted.mean(.data$t_clay, .data$share),
-      .by = "mu_global"
-    )
+    .derive_map_unit_clay()
   .aggregate_hwsd(
     hwsd_dir,
     mu_clay,
