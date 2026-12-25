@@ -2452,3 +2452,76 @@ testthat::test_that(".redistribute_country_dt handles edge capacities, NAs, and 
     tolerance = 1e-9
   )
 })
+
+# whep#1034: supplied multicropping layer that joins no cell -----------------
+
+testthat::test_that("build_gridded_landuse refuses a multicropping layer that joins nothing", {
+  fix <- two_country_fixture()
+  # Shifted grid: multicropping is supplied with mc = 2, but on coordinates
+  # sharing no cell with the cropland grid. Unguarded, every cell silently
+  # defaults to mc = 1 and redistributes (600/400 instead of 857/143) while
+  # national harvested area totals still conserve to the exact hectare.
+  shifted_mc <- fix$gridded_cropland |>
+    dplyr::transmute(
+      lon = .data$lon + 10,
+      lat = .data$lat,
+      year = .data$year,
+      mc_rainfed = 2,
+      mc_irrigated = 2
+    )
+  unguarded <- testthat::with_mocked_bindings(
+    whep::build_gridded_landuse(
+      fix$country_areas,
+      fix$crop_patterns,
+      fix$gridded_cropland,
+      fix$country_grid,
+      config = list(multicropping = shifted_mc)
+    ),
+    check_inputs_supplied = function(data, ...) invisible(data)
+  )
+  c1 <- unguarded |>
+    dplyr::filter(.data$area_code == 1L) |>
+    dplyr::summarise(total = sum(.data$rainfed_ha)) |>
+    dplyr::pull("total")
+  expect_supplied_guard(
+    identity = isTRUE(all.equal(c1, 1000, tolerance = 1e-4)) &&
+      isTRUE(all.equal(
+        unguarded$rainfed_ha[unguarded$lon == 0.25],
+        600,
+        tolerance = 1e-4
+      )),
+    guard = whep::build_gridded_landuse(
+      fix$country_areas,
+      fix$crop_patterns,
+      fix$gridded_cropland,
+      fix$country_grid,
+      config = list(multicropping = shifted_mc)
+    )
+  )
+
+  # A year-keyed multicropping table missing the spatialized year likewise
+  # filters to 0 rows and joins nothing; it must abort rather than silently
+  # capping every cell at 1.
+  wrong_year_mc <- fix$gridded_cropland |>
+    dplyr::transmute(
+      lon = .data$lon,
+      lat = .data$lat,
+      year = 1999L,
+      mc_rainfed = 2,
+      mc_irrigated = 2
+    )
+  cnd <- testthat::expect_error(
+    whep::build_gridded_landuse(
+      fix$country_areas,
+      fix$crop_patterns,
+      fix$gridded_cropland,
+      fix$country_grid,
+      config = list(multicropping = wrong_year_mc)
+    ),
+    class = "whep_absent_input"
+  )
+  testthat::expect_identical(
+    cnd$absent %||% cnd$parent$absent,
+    "multicropping"
+  )
+})

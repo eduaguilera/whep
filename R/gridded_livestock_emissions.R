@@ -517,6 +517,7 @@ livestock_emissions_to_kt <- function(data, tier = 2) {
 .check_species_heads <- function(species_heads) {
   heads <- tibble::as_tibble(species_heads)
   if (rlang::has_name(heads, "unit")) {
+    .check_species_heads_unit(heads)
     heads <- dplyr::filter(heads, unit == "heads")
   }
   missing <- setdiff(c("year", "item_cbs_code"), names(heads))
@@ -529,6 +530,22 @@ livestock_emissions_to_kt <- function(data, tier = 2) {
     ))
   }
   .ensure_polity_key(heads)
+}
+
+# Aggregate species shares are read from `unit == "heads"`. A production table
+# whose unit vocabulary moved matches no row, leaving every aggregate group
+# unsplit with NA emissions while head counts still conserve identically and
+# the unsplit warning blames missing species rather than the unit (whep#1034).
+.check_species_heads_unit <- function(heads) {
+  check_labels_supplied(
+    heads,
+    "unit",
+    "heads",
+    details = c(
+      i = "Aggregate species shares are read from the {.val heads} rows of
+           {.code data$species_heads} (or {.fn get_primary_production})."
+    )
+  )
 }
 
 .species_heads_value_col <- function(heads) {

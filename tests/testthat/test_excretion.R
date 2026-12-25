@@ -487,3 +487,53 @@ test_that("estimate_n_excretion handles empty and invalid polity_code inputs cle
     class = "whep_invalid_polity_key"
   )
 })
+
+# whep#1034: absent-input guards ----------------------------------------------
+
+test_that("intake_minus_product_n refuses product_n that joins nothing", {
+  # Key mismatch: product_n uses a numeric territory code while intake uses a
+  # polity code. Unguarded, coalesce(product_n, 0) turns all retained N into 0
+  # while every row still carries method_n_excretion == "intake_minus_product_n"
+  # and 0 <= n_excretion <= n_intake holds identically.
+  intake <- tibble::tribble(
+    ~year, ~polity_code,    ~sub_territory, ~livestock_category, ~item_cbs_code, ~feed_quality,  ~intake_dm_t,
+    2020L, "ESP-1800-2025", NA_character_,  "Cattle_milk",       2513L,          "high_quality", 100,
+    2020L, "ESP-1800-2025", NA_character_,  "Pigs",              2514L,          "high_quality", 50
+  )
+  mismatched_prod <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~livestock_category, ~product_n,
+    2020L, "203",      NA_character_,  "Cattle_milk",       5
+  )
+  opts <- list(method = "intake_minus_product_n", product_n = mismatched_prod)
+  unguarded <- testthat::with_mocked_bindings(
+    whep::estimate_n_excretion(intake, options = opts),
+    check_inputs_supplied = function(data, ...) invisible(data)
+  )
+  expect_supplied_guard(
+    identity = all(unguarded$n_excretion == unguarded$n_intake) &&
+      all(
+        unguarded$n_excretion >= 0 & unguarded$n_excretion <= unguarded$n_intake
+      ) &&
+      all(unguarded$method_n_excretion == "intake_minus_product_n"),
+    guard = whep::estimate_n_excretion(intake, options = opts)
+  )
+
+  # All-zero product_n is likewise vacuous under intake_minus_product_n.
+  zero_prod <- tibble::tribble(
+    ~year, ~polity_code,    ~sub_territory, ~livestock_category, ~product_n,
+    2020L, "ESP-1800-2025", NA_character_,  "Cattle_milk",       0
+  )
+  cnd <- expect_error(
+    whep::estimate_n_excretion(
+      intake,
+      options = list(method = "intake_minus_product_n", product_n = zero_prod)
+    ),
+    class = "whep_absent_input"
+  )
+  expect_identical(cnd$absent, "product_n")
+
+  # Empty intake still returns 0 rows cleanly without false-positive aborts.
+  empty_intake <- intake[0L, ]
+  res_empty <- whep::estimate_n_excretion(empty_intake, options = opts)
+  expect_equal(nrow(res_empty), 0L)
+})
