@@ -3324,6 +3324,804 @@ testthat::test_that(".ni_spread_over_support and .ni_manure_coords handle edge c
   testthat::expect_identical(names(empty_out), names(out))
 })
 
+# Offline invariants, scaling, disposal, bedding, and edge cases ---------------
+
+testthat::test_that("build_n_inputs example and empty data work offline without reads", {
+  testthat::local_mocked_bindings(
+    whep_read_file = function(...) {
+      cli::cli_abort("Unexpected remote read during offline test.")
+    },
+    .package = "whep"
+  )
+
+  ex <- whep::build_n_inputs(example = TRUE)
+  testthat::expect_s3_class(ex, "tbl_df")
+  testthat::expect_gt(nrow(ex), 0L)
+  testthat::expect_true(all(ex$n_input_t >= 0))
+  testthat::expect_null(attr(ex, ".internal.selfref", exact = TRUE))
+
+  for (res in c("grid", "polity")) {
+    for (pv in c("keep", "flag", "drop")) {
+      out <- whep::build_n_inputs(
+        resolution = res,
+        polity_validity = pv,
+        data = list()
+      )
+      testthat::expect_s3_class(out, "tbl_df")
+      testthat::expect_identical(nrow(out), 0L)
+      testthat::expect_null(attr(out, ".internal.selfref", exact = TRUE))
+      testthat::expect_identical("lon" %in% names(out), res == "grid")
+      testthat::expect_identical("lat" %in% names(out), res == "grid")
+      testthat::expect_identical(
+        "reporting_polity_out_of_span" %in% names(out),
+        pv == "flag"
+      )
+      testthat::expect_identical(
+        out,
+        whep::build_n_inputs(
+          resolution = res,
+          polity_validity = pv,
+          data = list()
+        )
+      )
+    }
+  }
+})
+
+testthat::test_that("build_n_inputs is deterministic, additive, and conserves mass across cells and years", {
+  pol <- .nbi_pol
+  years <- c(2010L, 2011L)
+
+  bnf_in <- dplyr::bind_rows(
+    .nbi_to_polity(nb_fixture_bnf_input()),
+    .nbi_to_polity(nb_fixture_bnf_input()) |>
+      dplyr::mutate(lon = 0.75, crop_npp_n_t = 20, product_n_t = 8),
+    .nbi_to_polity(nb_fixture_bnf_input()) |>
+      dplyr::mutate(year = 2011L, crop_npp_n_t = 15, product_n_t = 6)
+  )
+  npp_in <- dplyr::bind_rows(
+    .nbi_to_polity(nb_fixture_npp_input()),
+    .nbi_to_polity(nb_fixture_npp_input()) |>
+      dplyr::mutate(
+        lon = 0.75,
+        year = 2011L,
+        product_dm_t = 120,
+        residue_dm_t = 180,
+        root_dm_t = 40
+      )
+  )
+  cp_in <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code, ~polity_frac, ~cell_area_ha,
+    0.25, 50.25, pol,          1,            3000,
+    0.75, 50.25, pol,          1,            3000
+  )
+  nhx_in <- tibble::tribble(
+    ~lon, ~lat,  ~year, ~value_g,
+    0.25, 50.25, 2010L, 2e9,
+    0.75, 50.25, 2010L, 1e9,
+    0.25, 50.25, 2011L, 1.5e9,
+    0.75, 50.25, 2011L, 0.5e9
+  )
+  noy_in <- tibble::tribble(
+    ~lon, ~lat,  ~year, ~value_g,
+    0.25, 50.25, 2010L, 1e9,
+    0.75, 50.25, 2010L, 0.5e9,
+    0.25, 50.25, 2011L, 0.5e9,
+    0.75, 50.25, 2011L, 0.5e9
+  )
+  cb_in <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code, ~land_use,   ~year, ~area_ha, ~son_change_kgn_ha,
+    0.25, 50.25, pol,          "Cropland",  2010L, 50,       12,
+    0.75, 50.25, pol,          "Cropland",  2010L, 80,       5,
+    0.25, 50.25, pol,          "Cropland",  2011L, 40,       10,
+    0.75, 50.25, pol,          "Grassland", 2011L, 60,       -8
+  )
+  prod_in <- tibble::tribble(
+    ~year, ~polity_code, ~item_cbs_code, ~unit, ~value,
+    2010L, pol,          2511L,          "ha",  700,
+    2010L, pol,          2807L,          "ha",  300,
+    2011L, pol,          2511L,          "ha",  600,
+    2011L, pol,          2807L,          "ha",  400
+  )
+  fert_in <- tibble::tribble(
+    ~year, ~polity_code, ~synthetic_n_t,
+    2010L, pol,          100,
+    2011L, pol,          150
+  )
+  supp_in <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code, ~item_cbs_code, ~year, ~land_use,   ~area_ha,
+    0.25, 50.25, pol,          2511L,          2010L, "cropland",  400,
+    0.25, 50.25, pol,          2807L,          2010L, "cropland",  100,
+    0.25, 50.25, pol,          3000L,          2010L, "grassland", 200,
+    0.75, 50.25, pol,          2511L,          2010L, "cropland",  300,
+    0.75, 50.25, pol,          2807L,          2010L, "cropland",  200,
+    0.25, 50.25, pol,          2511L,          2011L, "cropland",  350,
+    0.25, 50.25, pol,          2807L,          2011L, "cropland",  150,
+    0.75, 50.25, pol,          2511L,          2011L, "cropland",  250,
+    0.75, 50.25, pol,          2807L,          2011L, "cropland",  250
+  )
+  ca_type <- tibble::tribble(
+    ~lon, ~lat,  ~year, ~luh2_type, ~type_ha,
+    0.25, 50.25, 2010L, "c3ann",    500,
+    0.75, 50.25, 2010L, "c3ann",    500,
+    0.25, 50.25, 2011L, "c3ann",    500,
+    0.75, 50.25, 2011L, "c3ann",    500
+  )
+  ca_pat <- tibble::tribble(
+    ~lon, ~lat,  ~item_prod_code, ~harvest_fraction,
+    0.25, 50.25, 15L,             0.6,
+    0.75, 50.25, 15L,             0.4,
+    0.25, 50.25, 27L,             0.3,
+    0.75, 50.25, 27L,             0.7
+  )
+  ca_raw <- .ca_static_allocation(
+    dplyr::mutate(cp_in, area_code = 10L, .after = "polity_code") |>
+      dplyr::select(-"polity_code"),
+    ca_pat,
+    ca_type
+  )
+  ca_in <- list(
+    weights = .nbi_to_polity(ca_raw$weights),
+    fallback = .nbi_to_polity(ca_raw$fallback),
+    share = ca_raw$share
+  )
+
+  d_all <- list(
+    bnf_input = bnf_in,
+    npp_n_input = npp_in,
+    nhx = nhx_in,
+    noy = noy_in,
+    cell_polity = cp_in,
+    carbon_balance = cb_in,
+    primary_prod = prod_in,
+    fertilizer = fert_in,
+    crop_allocation = ca_in,
+    ag_land_support = supp_in
+  )
+
+  grid_1 <- suppressMessages(
+    whep::build_n_inputs(
+      years = years,
+      resolution = "grid",
+      synthetic_method = "area_share",
+      data = d_all
+    )
+  )
+  grid_2 <- suppressMessages(
+    whep::build_n_inputs(
+      years = years,
+      resolution = "grid",
+      synthetic_method = "area_share",
+      data = d_all
+    )
+  )
+  testthat::expect_identical(grid_1, grid_2)
+  testthat::expect_true(all(grid_1$n_input_t >= 0))
+  testthat::expect_true(all(is.finite(grid_1$n_input_t)))
+
+  # Multi-cell, multi-year grid-to-polity exact mass conservation.
+  pol_out <- suppressMessages(
+    whep::build_n_inputs(
+      years = years,
+      resolution = "polity",
+      synthetic_method = "area_share",
+      data = d_all
+    )
+  )
+  grid_sum <- grid_1 |>
+    dplyr::summarise(
+      n_grid = sum(.data$n_input_t),
+      .by = c("polity_code", "item_cbs_code", "year", "fert_type")
+    )
+  pol_sum <- pol_out |>
+    dplyr::summarise(
+      n_pol = sum(.data$n_input_t),
+      .by = c("polity_code", "item_cbs_code", "year", "fert_type")
+    )
+  cmp <- dplyr::full_join(
+    grid_sum,
+    pol_sum,
+    by = c("polity_code", "item_cbs_code", "year", "fert_type")
+  )
+  testthat::expect_false(anyNA(cmp$n_grid))
+  testthat::expect_false(anyNA(cmp$n_pol))
+  testthat::expect_equal(cmp$n_grid, cmp$n_pol, tolerance = 1e-10)
+
+  # Stream additivity: combined mass equals sum of single-stream builds.
+  solo_bnf <- suppressMessages(
+    whep::build_n_inputs(years = years, data = list(bnf_input = bnf_in))
+  )
+  solo_rec <- suppressMessages(
+    whep::build_n_inputs(years = years, data = list(npp_n_input = npp_in))
+  )
+  solo_dep <- suppressMessages(
+    whep::build_n_inputs(
+      years = years,
+      data = list(
+        nhx = nhx_in,
+        noy = noy_in,
+        cell_polity = cp_in,
+        ag_land_support = supp_in
+      )
+    )
+  )
+  solo_som <- suppressMessages(
+    whep::build_n_inputs(
+      years = years,
+      data = list(carbon_balance = cb_in, ag_land_support = supp_in)
+    )
+  )
+  solo_syn <- suppressMessages(
+    whep::build_n_inputs(
+      years = years,
+      resolution = "polity",
+      synthetic_method = "area_share",
+      data = list(
+        primary_prod = prod_in,
+        fertilizer = fert_in
+      )
+    )
+  )
+  solo_total <- sum(
+    solo_bnf$n_input_t,
+    solo_rec$n_input_t,
+    solo_dep$n_input_t,
+    solo_som$n_input_t,
+    solo_syn$n_input_t
+  )
+  testthat::expect_equal(sum(grid_1$n_input_t), solo_total, tolerance = 1e-10)
+
+  # Input row-order invariance at polity totals.
+  d_rev <- d_all
+  d_rev$bnf_input <- bnf_in[rev(seq_len(nrow(bnf_in))), ]
+  d_rev$carbon_balance <- cb_in[rev(seq_len(nrow(cb_in))), ]
+  d_rev$ag_land_support <- supp_in[rev(seq_len(nrow(supp_in))), ]
+  d_rev$primary_prod <- prod_in[rev(seq_len(nrow(prod_in))), ]
+  d_rev$fertilizer <- fert_in[rev(seq_len(nrow(fert_in))), ]
+  pol_rev <- suppressMessages(
+    whep::build_n_inputs(
+      years = years,
+      resolution = "polity",
+      synthetic_method = "area_share",
+      data = d_rev
+    )
+  )
+  ord_cols <- c("polity_code", "item_cbs_code", "year", "fert_type")
+  testthat::expect_equal(
+    dplyr::arrange(pol_rev, dplyr::across(dplyr::all_of(ord_cols)))$n_input_t,
+    dplyr::arrange(pol_out, dplyr::across(dplyr::all_of(ord_cols)))$n_input_t,
+    tolerance = 1e-10
+  )
+})
+
+testthat::test_that("grid-to-polity collapse computes N-weighted excreta_cpp_share", {
+  pol <- .nbi_pol
+  intake <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~livestock_category, ~item_cbs_code,
+    ~feed_quality, ~intake_dm_t,
+    2010L, pol,        "0.25_50.25",   "Cattle_milk",       NA,
+    "grass",       400,
+    2010L, pol,        "0.75_50.25",   "Sheep",             NA,
+    "grass",       300
+  )
+  gridded <- list(
+    crops = tibble::tribble(
+      ~year, ~territory, ~sub_territory, ~crop, ~manure_n_receptivity,
+      ~crop_n_cap,
+      2010L, pol,        "0.25_50.25",   "44",  6,                     200,
+      2010L, pol,        "0.75_50.25",   "44",  6,                     200
+    ),
+    grass = tibble::tribble(
+      ~year, ~territory, ~sub_territory, ~grass_n_cap,
+      2010L, pol,        "0.25_50.25",   200,
+      2010L, pol,        "0.75_50.25",   200
+    )
+  )
+  d <- list(
+    livestock_intake = intake,
+    gridded = gridded,
+    resolution = "subnational"
+  )
+  grid_out <- suppressMessages(
+    whep::build_n_inputs(resolution = "grid", data = d)
+  )
+  pol_out <- suppressMessages(
+    whep::build_n_inputs(resolution = "polity", data = d)
+  )
+  g_ex <- dplyr::filter(grid_out, .data$fert_type == "excreta")
+  p_ex <- dplyr::filter(pol_out, .data$fert_type == "excreta")
+
+  testthat::expect_identical(nrow(g_ex), 2L)
+  testthat::expect_identical(nrow(p_ex), 1L)
+  testthat::expect_equal(sum(g_ex$n_input_t), p_ex$n_input_t, tolerance = 1e-12)
+  expected_share <- sum(g_ex$n_input_t * g_ex$excreta_cpp_share) /
+    sum(g_ex$n_input_t)
+  testthat::expect_gt(expected_share, 0)
+  testthat::expect_lt(expected_share, 1)
+  testthat::expect_equal(
+    p_ex$excreta_cpp_share,
+    expected_share,
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("N-input streams scale linearly with input magnitudes", {
+  base <- .nbi_polity_full_data()
+  k <- 3.5
+
+  # Synthetic (both coello and area_share, grid and polity resolutions)
+  for (sm in c("coello", "area_share")) {
+    d1 <- list(
+      primary_prod = base$primary_prod,
+      fertilizer = base$fertilizer,
+      nhx = base$nhx,
+      noy = base$noy,
+      cell_polity = base$cell_polity,
+      crop_allocation = base$crop_allocation,
+      ag_land_support = base$ag_land_support
+    )
+    d2 <- d1
+    d2$fertilizer <- dplyr::mutate(
+      d1$fertilizer,
+      synthetic_n_t = .data$synthetic_n_t * k
+    )
+    o1 <- suppressMessages(
+      whep::build_n_inputs(synthetic_method = sm, data = d1)
+    ) |>
+      dplyr::filter(.data$fert_type == "synthetic")
+    o2 <- suppressMessages(
+      whep::build_n_inputs(synthetic_method = sm, data = d2)
+    ) |>
+      dplyr::filter(.data$fert_type == "synthetic")
+    testthat::expect_equal(o2$n_input_t, o1$n_input_t * k, tolerance = 1e-10)
+  }
+
+  # Deposition (both territory and land scopes)
+  cp_decomp <- dplyr::mutate(
+    base$cell_polity,
+    polity_area_ha = 2000,
+    land_area_ha = 1200,
+    inland_water_ha = 500,
+    ice_area_ha = 300
+  )
+  for (sc in c("territory", "land")) {
+    d1 <- list(
+      nhx = base$nhx,
+      noy = base$noy,
+      cell_polity = cp_decomp,
+      ag_land_support = base$ag_land_support,
+      deposition_scope = sc
+    )
+    d2 <- d1
+    d2$nhx <- dplyr::mutate(d1$nhx, value_g = .data$value_g * k)
+    d2$noy <- dplyr::mutate(d1$noy, value_g = .data$value_g * k)
+    o1 <- suppressMessages(whep::build_n_inputs(data = d1))
+    o2 <- suppressMessages(whep::build_n_inputs(data = d2))
+    testthat::expect_equal(o2$n_input_t, o1$n_input_t * k, tolerance = 1e-10)
+  }
+
+  # SOM mineralization
+  d_som1 <- list(
+    carbon_balance = base$carbon_balance,
+    ag_land_support = base$ag_land_support
+  )
+  d_som2 <- d_som1
+  d_som2$carbon_balance <- dplyr::mutate(
+    d_som1$carbon_balance,
+    son_change_kgn_ha = .data$son_change_kgn_ha * k
+  )
+  som1 <- suppressMessages(whep::build_n_inputs(data = d_som1))
+  som2 <- suppressMessages(whep::build_n_inputs(data = d_som2))
+  testthat::expect_equal(som2$n_input_t, som1$n_input_t * k, tolerance = 1e-10)
+
+  # BNF
+  d_bnf1 <- list(bnf_input = base$bnf_input)
+  d_bnf2 <- list(
+    bnf_input = dplyr::mutate(
+      base$bnf_input,
+      crop_npp_n_t = .data$crop_npp_n_t * k,
+      product_n_t = .data$product_n_t * k,
+      weed_npp_n_t = .data$weed_npp_n_t * k,
+      area_ha = .data$area_ha * k
+    )
+  )
+  bnf1 <- whep::build_n_inputs(data = d_bnf1)
+  bnf2 <- whep::build_n_inputs(data = d_bnf2)
+  testthat::expect_equal(bnf2$n_input_t, bnf1$n_input_t * k, tolerance = 1e-10)
+
+  # Recycling (both soil-returned and total residue bases)
+  for (rb in c("residue_soil_returned", "total_residue")) {
+    d_rec1 <- list(npp_n_input = base$npp_n_input, recycling_residue_basis = rb)
+    d_rec2 <- list(
+      npp_n_input = dplyr::mutate(
+        base$npp_n_input,
+        product_dm_t = .data$product_dm_t * k,
+        residue_dm_t = .data$residue_dm_t * k,
+        root_dm_t = .data$root_dm_t * k
+      ),
+      recycling_residue_basis = rb
+    )
+    rec1 <- whep::build_n_inputs(data = d_rec1)
+    rec2 <- whep::build_n_inputs(data = d_rec2)
+    testthat::expect_equal(
+      rec2$n_input_t,
+      rec1$n_input_t * k,
+      tolerance = 1e-10
+    )
+  }
+})
+
+testthat::test_that("disposal_method and residual_fate_shares govern residual manure and validate inputs", {
+  pol <- .nbi_pol
+  intake_big <- dplyr::mutate(
+    nb_fixture_livestock_intake(),
+    territory = pol,
+    intake_dm_t = .data$intake_dm_t * 20
+  )
+  gridded_2cell <- list(
+    crops = tibble::tribble(
+      ~year, ~territory, ~sub_territory, ~crop, ~manure_n_receptivity,
+      ~crop_n_cap,
+      2010L, pol,        "0.25_50.25",   "44",  6,                     5,
+      2010L, pol,        "10.25_50.25",  "44",  6,                     500
+    ),
+    grass = tibble::tribble(
+      ~year, ~territory, ~sub_territory, ~grass_n_cap,
+      2010L, pol,        "0.25_50.25",   2,
+      2010L, pol,        "10.25_50.25",  50
+    )
+  )
+  support_2cell <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code, ~item_cbs_code, ~year, ~land_use,   ~area_ha,
+    0.25,  50.25, pol,          2513L,          2010L, "cropland",  100,
+    0.25,  50.25, pol,          3000L,          2010L, "grassland", 100,
+    10.25, 50.25, pol,          2513L,          2010L, "cropland",  500,
+    10.25, 50.25, pol,          3000L,          2010L, "grassland", 100
+  )
+  d_base <- list(
+    livestock_intake = intake_big,
+    gridded = gridded_2cell,
+    ag_land_support = support_2cell
+  )
+
+  out_room <- suppressMessages(
+    whep::build_n_inputs(disposal_method = "polity_room", data = d_base)
+  )
+  out_over <- suppressMessages(
+    whep::build_n_inputs(disposal_method = "over_apply_local", data = d_base)
+  )
+  # Both conserving methods preserve 100% of total manure N mass.
+  testthat::expect_equal(
+    sum(out_room$n_input_t),
+    sum(out_over$n_input_t),
+    tolerance = 1e-10
+  )
+  testthat::expect_true(all(out_room$method_manure_disposal == "polity_room"))
+  testthat::expect_true(
+    all(out_over$method_manure_disposal == "over_apply_local")
+  )
+  # polity_room shifts post-transport residual onto the distant spare-room cell.
+  testthat::expect_gt(
+    sum(out_room$n_input_t[out_room$lon == 10.25]),
+    sum(out_over$n_input_t[out_over$lon == 10.25])
+  )
+
+  # split_fates excludes non-ag fates (forest_natural + disposal) and informs.
+  shares <- c(
+    cropland = 0.3,
+    grassland = 0.2,
+    forest_natural = 0.3,
+    disposal = 0.2
+  )
+  gridded_tight <- list(
+    crops = gridded_2cell$crops[1L, ],
+    grass = gridded_2cell$grass[1L, ]
+  )
+  d_tight <- list(
+    livestock_intake = intake_big,
+    gridded = gridded_tight,
+    ag_land_support = support_2cell[1:2, ]
+  )
+  out_tight_room <- suppressMessages(
+    whep::build_n_inputs(disposal_method = "polity_room", data = d_tight)
+  )
+  testthat::expect_message(
+    out_split <- whep::build_n_inputs(
+      disposal_method = "split_fates",
+      residual_fate_shares = shares,
+      data = d_tight
+    ),
+    class = "whep_manure_non_ag_excluded"
+  )
+  testthat::expect_lt(sum(out_split$n_input_t), sum(out_tight_room$n_input_t))
+  testthat::expect_true(all(out_split$method_manure_disposal == "split_fates"))
+
+  # Validation error paths for disposal_method and residual_fate_shares.
+  testthat::expect_error(
+    whep::build_n_inputs(disposal_method = "burn_it", data = list())
+  )
+  testthat::expect_error(
+    whep::build_n_inputs(disposal_method = "split_fates", data = list())
+  )
+  testthat::expect_error(
+    whep::build_n_inputs(
+      disposal_method = "split_fates",
+      residual_fate_shares = c(
+        cropland = 0.5,
+        grassland = 0.5,
+        forest_natural = 0.5,
+        disposal = 0
+      ),
+      data = list()
+    )
+  )
+  testthat::expect_error(
+    whep::build_n_inputs(
+      disposal_method = "polity_room",
+      residual_fate_shares = shares,
+      data = list()
+    )
+  )
+})
+
+testthat::test_that("residue_destiny_input returns exact bedding N into manure inputs", {
+  pol <- .nbi_pol
+  intake_pol <- dplyr::mutate(nb_fixture_livestock_intake(), territory = pol)
+  gridded_pol <- nb_fixture_gridded()
+  gridded_pol$crops$territory <- pol
+  gridded_pol$grass$territory <- pol
+  npp_pol <- .nbi_to_polity(nb_fixture_npp_input())
+
+  no_bed <- suppressMessages(
+    whep::build_n_inputs(
+      data = list(livestock_intake = intake_pol, gridded = gridded_pol)
+    )
+  )
+  with_bed <- suppressMessages(
+    whep::build_n_inputs(
+      data = list(
+        livestock_intake = intake_pol,
+        gridded = gridded_pol,
+        residue_destiny_input = npp_pol
+      )
+    )
+  )
+  bed_supply <- whep:::.ni_manure_bedding(list(residue_destiny_input = npp_pol))
+  testthat::expect_gt(sum(bed_supply$bedding_n_t), 0)
+  testthat::expect_equal(
+    sum(with_bed$n_input_t) - sum(no_bed$n_input_t),
+    sum(bed_supply$bedding_n_t),
+    tolerance = 1e-10
+  )
+
+  # Zero bedding fraction adds zero N (exact parity with omitting destiny).
+  zero_bed <- suppressMessages(
+    whep::build_n_inputs(
+      data = list(
+        livestock_intake = intake_pol,
+        gridded = gridded_pol,
+        residue_destiny_input = npp_pol,
+        residue_bedding = "fraction",
+        residue_bedding_fraction = 0
+      )
+    )
+  )
+  testthat::expect_equal(zero_bed, no_bed, tolerance = 1e-12)
+})
+
+testthat::test_that("build_n_inputs validates arguments, spatial keys, and support contracts", {
+  pol <- .nbi_pol
+
+  testthat::expect_error(
+    whep::build_n_inputs(synthetic_method = "invalid", data = list())
+  )
+  testthat::expect_error(
+    whep::build_n_inputs(manure_method = "invalid", data = list())
+  )
+  testthat::expect_error(
+    whep::build_n_inputs(years = "2010", data = list())
+  )
+  testthat::expect_error(
+    whep::build_n_inputs(
+      data = list(
+        cell_polity = .nbi_to_polity(nb_fixture_cell_polity()),
+        ag_land_support = .nbi_ag_land_support(),
+        deposition_scope = "ocean"
+      )
+    ),
+    "deposition_scope"
+  )
+  testthat::expect_error(
+    whep::build_n_inputs(
+      data = list(crop_patterns = .nbi_crop_patterns())
+    ),
+    "build_n_inputs"
+  )
+
+  # Grid resolution refuses missing lon/lat (e.g. synthetic without cell_polity).
+  testthat::expect_error(
+    whep::build_n_inputs(
+      resolution = "grid",
+      synthetic_method = "area_share",
+      data = list(
+        primary_prod = .nbi_primary_prod(),
+        fertilizer = tibble::tibble(
+          year = 2010L,
+          polity_code = pol,
+          synthetic_n_t = 100
+        )
+      )
+    ),
+    "missing spatial keys"
+  )
+
+  # Fertilizer without synthetic_n_t / n_t / Value aborts clearly.
+  testthat::expect_error(
+    whep:::.ni_synthetic_totals_polity(
+      tibble::tibble(year = 2010L, polity_code = pol, amount = 100)
+    ),
+    "synthetic_n_t"
+  )
+
+  # Support validation: missing column, invalid land_use, wrong grassland code.
+  testthat::expect_error(
+    whep:::.ni_land_support(list(
+      ag_land_support = dplyr::select(.nbi_ag_land_support(), -"area_ha")
+    ))
+  )
+  testthat::expect_error(
+    whep:::.ni_land_support(list(
+      ag_land_support = dplyr::mutate(
+        .nbi_ag_land_support(),
+        land_use = "forest"
+      )
+    )),
+    "agricultural support only"
+  )
+  testthat::expect_error(
+    whep:::.ni_land_support(list(
+      ag_land_support = tibble::tribble(
+        ~lon, ~lat,  ~polity_code, ~item_cbs_code, ~year, ~land_use,   ~area_ha,
+        0.25, 50.25, pol,          2511L,          2010L, "grassland", 500
+      )
+    )),
+    "3000"
+  )
+
+  # Non-positive, NA, and Inf area_ha rows are filtered from support cleanly.
+  noisy_supp <- dplyr::bind_rows(
+    .nbi_ag_land_support(),
+    tibble::tribble(
+      ~lon, ~lat,  ~polity_code, ~item_cbs_code, ~year, ~land_use,  ~area_ha,
+      0.25, 50.25, pol,          2511L,          2010L, "cropland", 0,
+      0.25, 50.25, pol,          2511L,          2010L, "cropland", -10,
+      0.25, 50.25, pol,          2511L,          2010L, "cropland", NA_real_,
+      0.25, 50.25, pol,          2511L,          2010L, "cropland", Inf,
+      0.25, 50.25, pol,          NA_integer_,    2010L, "cropland", 100
+    )
+  )
+  clean_supp <- whep:::.ni_land_support(list(ag_land_support = noisy_supp))
+  testthat::expect_equal(
+    dplyr::arrange(clean_supp, .data$item_cbs_code),
+    dplyr::arrange(.nbi_ag_land_support(), .data$item_cbs_code),
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("duplicate keys collapse cleanly and full data.table inputs stay immutable", {
+  pol <- .nbi_pol
+  # Duplicate fertilizer and primary_prod rows sum without multiplying totals.
+  fert_dup <- tibble::tribble(
+    ~year, ~polity_code, ~synthetic_n_t,
+    2010L, pol,          40,
+    2010L, pol,          60
+  )
+  prod_dup <- tibble::tribble(
+    ~year, ~polity_code, ~item_cbs_code, ~unit, ~value,
+    2010L, pol,          2511L,          "ha",  400,
+    2010L, pol,          2511L,          "ha",  300,
+    2010L, pol,          2807L,          "ha",  300
+  )
+  out_dup <- whep::build_n_inputs(
+    resolution = "polity",
+    synthetic_method = "area_share",
+    data = list(primary_prod = prod_dup, fertilizer = fert_dup)
+  )
+  testthat::expect_equal(sum(out_dup$n_input_t), 100, tolerance = 1e-12)
+  testthat::expect_equal(
+    out_dup$n_input_t[out_dup$item_cbs_code == 2511L],
+    70,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    out_dup$n_input_t[out_dup$item_cbs_code == 2807L],
+    30,
+    tolerance = 1e-12
+  )
+
+  # Full 7-stream data.table parity and caller immutability.
+  full_tbl <- .nbi_polity_full_data()
+  full_dt <- full_tbl
+  hashes <- list()
+  for (nm in names(full_dt)) {
+    if (is.data.frame(full_dt[[nm]])) {
+      full_dt[[nm]] <- data.table::as.data.table(full_dt[[nm]])
+      hashes[[nm]] <- rlang::hash(full_dt[[nm]])
+    }
+  }
+  full_dt$gridded$crops <- data.table::as.data.table(full_tbl$gridded$crops)
+  full_dt$gridded$grass <- data.table::as.data.table(full_tbl$gridded$grass)
+  h_crops <- rlang::hash(full_dt$gridded$crops)
+  h_grass <- rlang::hash(full_dt$gridded$grass)
+
+  ref <- suppressMessages(whep::build_n_inputs(data = full_tbl))
+  got <- suppressMessages(whep::build_n_inputs(data = full_dt))
+
+  testthat::expect_s3_class(got, "tbl_df")
+  testthat::expect_null(attr(got, ".internal.selfref", exact = TRUE))
+  testthat::expect_equal(got, ref, tolerance = 1e-12)
+  for (nm in names(hashes)) {
+    testthat::expect_identical(rlang::hash(full_dt[[nm]]), hashes[[nm]])
+  }
+  testthat::expect_identical(rlang::hash(full_dt$gridded$crops), h_crops)
+  testthat::expect_identical(rlang::hash(full_dt$gridded$grass), h_grass)
+})
+
+testthat::test_that("mocked deposition reader forwards polity_validity and .ni_as_tibble keeps access", {
+  pol <- .nbi_pol
+  seen <- new.env(parent = emptyenv())
+  seen$pv <- NULL
+
+  testthat::local_mocked_bindings(
+    build_n_deposition = function(
+      polity_validity = "keep",
+      data = list(),
+      ...
+    ) {
+      seen$pv <- polity_validity
+      tibble::tibble(
+        lon = 0.25,
+        lat = 50.25,
+        polity_code = pol,
+        year = 2010L,
+        area_category = "territory",
+        method_area_split = "none",
+        method_deposition = "mock_corrected",
+        deposition_kgn_ha = 20,
+        deposition_n_t = 60
+      )
+    },
+    .package = "whep"
+  )
+
+  out <- whep::build_n_inputs(
+    polity_validity = "flag",
+    data = list(
+      cell_polity = .nbi_to_polity(nb_fixture_cell_polity()),
+      ag_land_support = .nbi_ag_land_support()
+    )
+  )
+  testthat::expect_identical(seen$pv, "flag")
+  testthat::expect_true(all(out$method_deposition == "mock_corrected"))
+  # 20 kg N/ha across 700 + 300 + 500 = 1500 ha -> 30 t N total.
+  testthat::expect_equal(sum(out$n_input_t), 30, tolerance = 1e-12)
+
+  # .ni_as_tibble preserves restricted-access mark on both tibble and data.table.
+  tag <- structure(tibble::tibble(a = 1), whep_access = "restricted")
+  r_tbl <- whep::whep_carry_access(.nbi_primary_prod(), tag)
+  r_dt <- whep::whep_carry_access(
+    data.table::as.data.table(.nbi_primary_prod()),
+    tag
+  )
+  attr(r_tbl, ".cb_extracts") <- list(x = 1L)
+  out_rtbl <- whep:::.ni_as_tibble(r_tbl)
+  out_rdt <- whep:::.ni_as_tibble(r_dt)
+  testthat::expect_identical(whep::whep_data_access(out_rtbl), "restricted")
+  testthat::expect_identical(whep::whep_data_access(out_rdt), "restricted")
+  testthat::expect_null(attr(out_rtbl, ".cb_extracts", exact = TRUE))
+  testthat::expect_null(attr(out_rdt, ".internal.selfref", exact = TRUE))
+})
+
 # Runs last: every fixture the tests above shared must still be exactly what
 # a fresh build produces, so no test's edits leaked into another's input.
 testthat::test_that("the shared input fixtures were never mutated", {
