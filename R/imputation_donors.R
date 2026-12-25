@@ -553,7 +553,8 @@ splice_panel_sources <- function(
 # Donor imputation data preparation --------------------------------------------
 
 .dnr_prepare_work <- function(data, val_nm, pol_nm, time_nm, opt, method) {
-  sort_cols <- unique(c(pol_nm, opt$item_col, opt$.by, time_nm))
+  ser_cols <- unique(c(pol_nm, opt$item_col, opt$.by))
+  sort_cols <- unique(c(ser_cols, time_nm))
   data_tbl <- .panel_as_tibble(data)
   ord <- .irp_radix_order(data_tbl, sort_cols)
   sorted <- data_tbl[ord, , drop = FALSE]
@@ -567,11 +568,7 @@ splice_panel_sources <- function(
     as.character(sorted[[opt$item_col]])
   }
   grp_vec <- .dnr_resolve_item_groups(sorted, item_vec, opt)
-  by_vec <- if (is.null(opt$.by) || length(opt$.by) == 0L) {
-    rep("..all..", n)
-  } else {
-    .panel_make_key(sorted, opt$.by)
-  }
+  by_vec <- .dnr_make_by_key(sorted, opt$.by)
 
   val_vec <- as.numeric(sorted[[val_nm]])
   w_vec <- if (is.null(opt$weight_col)) {
@@ -603,6 +600,7 @@ splice_panel_sources <- function(
 
   list(
     sorted = sorted,
+    ser_cols = ser_cols,
     n = n,
     pol = pol_vec,
     time = as.integer(sorted[[time_nm]]),
@@ -622,6 +620,21 @@ splice_panel_sources <- function(
     can_donate = flags$can_donate,
     status_in = flags$status_in
   )
+}
+
+.dnr_make_by_key <- function(sorted, cols) {
+  n <- nrow(sorted)
+  if (is.null(cols) || length(cols) == 0L) {
+    return(rep("..all..", n))
+  }
+  if (length(cols) == 1L) {
+    return(as.character(sorted[[cols]]))
+  }
+  parts <- lapply(cols, .panel_col_as_char, df = sorted)
+  has_na <- Reduce(`|`, lapply(parts, is.na))
+  key <- do.call(paste, c(parts, list(sep = "\x1f")))
+  key[has_na] <- NA_character_
+  key
 }
 
 .dnr_attach_regions <- function(sorted, pol_vec, custom_pr) {
@@ -798,11 +811,15 @@ splice_panel_sources <- function(
   escalate
 ) {
   if (identical(lvl, "L1_item_group")) {
-    r_ok <- !is.na(work$item_grp[rem])
+    r_ok <- !is.na(work$by_key[rem]) &
+      !is.na(work$pol[rem]) &
+      !is.na(work$item_grp[rem])
     if (!any(r_ok)) {
       return(list(filled_idx = integer(0), rem_idx = rem))
     }
-    e_ok <- !is.na(work$item_grp[elig_idx])
+    e_ok <- !is.na(work$by_key[elig_idx]) &
+      !is.na(work$pol[elig_idx]) &
+      !is.na(work$item_grp[elig_idx])
     if (!any(e_ok)) {
       return(list(filled_idx = integer(0), rem_idx = rem))
     }
@@ -823,9 +840,16 @@ splice_panel_sources <- function(
       sep = "\r"
     )
   } else if (identical(lvl, "L5_global")) {
-    r_ok <- rep(TRUE, length(rem))
-    r_sub <- rem
-    e_sub <- elig_idx
+    r_ok <- !is.na(work$by_key[rem]) & !is.na(work$item[rem])
+    if (!any(r_ok)) {
+      return(list(filled_idx = integer(0), rem_idx = rem))
+    }
+    e_ok <- !is.na(work$by_key[elig_idx]) & !is.na(work$item[elig_idx])
+    if (!any(e_ok)) {
+      return(list(filled_idx = integer(0), rem_idx = rem))
+    }
+    r_sub <- rem[r_ok]
+    e_sub <- elig_idx[e_ok]
     req_k <- paste(
       work$by_key[r_sub],
       work$time[r_sub],
@@ -845,11 +869,15 @@ splice_panel_sources <- function(
       L3_region = work$reg,
       L4_continent = work$cont
     )
-    r_ok <- !is.na(reg_vec[rem])
+    r_ok <- !is.na(work$by_key[rem]) &
+      !is.na(work$item[rem]) &
+      !is.na(reg_vec[rem])
     if (!any(r_ok)) {
       return(list(filled_idx = integer(0), rem_idx = rem))
     }
-    e_ok <- !is.na(reg_vec[elig_idx])
+    e_ok <- !is.na(work$by_key[elig_idx]) &
+      !is.na(work$item[elig_idx]) &
+      !is.na(reg_vec[elig_idx])
     if (!any(e_ok)) {
       return(list(filled_idx = integer(0), rem_idx = rem))
     }
@@ -1029,13 +1057,8 @@ splice_panel_sources <- function(
     ))
   }
 
-  new_ser <- c(
-    TRUE,
-    work$pol[-1L] != work$pol[-n] |
-      work$item[-1L] != work$item[-n] |
-      work$by_key[-1L] != work$by_key[-n]
-  )
-  s_starts <- which(new_ser)
+  ser_id <- data.table::rleidv(work$sorted, cols = work$ser_cols)
+  s_starts <- which(c(TRUE, ser_id[-1L] != ser_id[-n]))
   s_ends <- c(s_starts[-1L] - 1L, n)
 
   donor_pos <- work$can_donate & work$val > 0
@@ -1047,7 +1070,10 @@ splice_panel_sources <- function(
   use_l1 <- "L1_item_group" %in% opt$levels && !is.null(opt$item_col)
   by_l1_env <- new.env(hash = TRUE, parent = emptyenv())
   if (use_l1 && length(dp_idx) > 0L) {
-    ok_g <- !is.na(work$item_grp[dp_idx])
+    ok_g <- !is.na(work$by_key[dp_idx]) &
+      !is.na(work$pol[dp_idx]) &
+      !is.na(work$item_grp[dp_idx]) &
+      !is.na(work$item[dp_idx])
     dp_l1 <- dp_idx[ok_g]
     if (length(dp_l1) > 0L) {
       k_l1 <- paste(
@@ -1068,17 +1094,23 @@ splice_panel_sources <- function(
   use_other <- any(opt$levels != "L1_item_group")
   by_it_env <- new.env(hash = TRUE, parent = emptyenv())
   if (use_other && length(dp_idx) > 0L) {
-    k_it <- paste(
-      work$by_key[dp_idx],
-      work$item[dp_idx],
-      work$time[dp_idx],
-      sep = "\r"
-    )
-    by_it_env <- list2env(
-      split(dp_idx, k_it),
-      hash = TRUE,
-      parent = emptyenv()
-    )
+    ok_it <- !is.na(work$by_key[dp_idx]) &
+      !is.na(work$item[dp_idx]) &
+      !is.na(work$pol[dp_idx])
+    dp_it <- dp_idx[ok_it]
+    if (length(dp_it) > 0L) {
+      k_it <- paste(
+        work$by_key[dp_it],
+        work$item[dp_it],
+        work$time[dp_it],
+        sep = "\r"
+      )
+      by_it_env <- list2env(
+        split(dp_it, k_it),
+        hash = TRUE,
+        parent = emptyenv()
+      )
+    }
   }
 
   g_ctx <- list(
@@ -1183,6 +1215,9 @@ splice_panel_sources <- function(
 }
 
 .irp_dnr_get_pair <- function(by_k, it_k, t0, t1, work, g_ctx) {
+  if (is.na(by_k) || is.na(it_k)) {
+    return(NULL)
+  }
   pk <- paste(by_k, it_k, t0, t1, sep = "\r")
   if (exists(pk, envir = g_ctx$pair_cache, inherits = FALSE)) {
     return(get(pk, envir = g_ctx$pair_cache, inherits = FALSE))
@@ -1226,6 +1261,9 @@ splice_panel_sources <- function(
 
 .irp_dnr_step_growth <- function(i_from, i_to, work, g_ctx, method, opt) {
   by_k <- work$by_key[[i_from]]
+  if (is.na(by_k)) {
+    return(NULL)
+  }
   it_k <- work$item[[i_from]]
   t0 <- work$time[[i_from]]
   t1 <- work$time[[i_to]]
@@ -1239,7 +1277,7 @@ splice_panel_sources <- function(
     if (identical(lvl, "L1_item_group")) {
       g0 <- work$item_grp[[i_from]]
       g1 <- work$item_grp[[i_to]]
-      if (is.null(opt$item_col) || is.na(g0) || is.na(g1)) {
+      if (is.null(opt$item_col) || is.na(pol_t) || is.na(g0) || is.na(g1)) {
         next
       }
       d0 <- get0(
@@ -1256,8 +1294,8 @@ splice_panel_sources <- function(
         next
       }
       if (self_pair) {
-        d0 <- d0[work$item[d0] != it_k]
-        d1 <- d1[work$item[d1] != it_k]
+        d0 <- d0[d0 != i_from]
+        d1 <- d1[d1 != i_to]
       }
       if (length(d0) < min_d || length(d1) < min_d) {
         next
@@ -1279,6 +1317,9 @@ splice_panel_sources <- function(
       return(res)
     }
 
+    if (is.na(it_k)) {
+      next
+    }
     if (!pair_loaded) {
       pair <- .irp_dnr_get_pair(by_k, it_k, t0, t1, work, g_ctx)
       pair_loaded <- TRUE
@@ -1319,7 +1360,11 @@ splice_panel_sources <- function(
     }
 
     if (identical(lvl, "L5_global")) {
-      keep <- if (self_pair) pair$pol != pol_t else rep(TRUE, length(pair$d0))
+      keep <- if (self_pair && !is.na(pol_t)) {
+        pair$pol != pol_t
+      } else {
+        rep(TRUE, length(pair$d0))
+      }
     } else {
       p_r0 <- switch(
         lvl,
@@ -1334,7 +1379,7 @@ splice_panel_sources <- function(
         L4_continent = pair$cont1
       )
       keep <- !is.na(p_r0) & p_r0 == r0 & !is.na(p_r1) & p_r1 == r1
-      if (self_pair) {
+      if (self_pair && !is.na(pol_t)) {
         keep <- keep & pair$pol != pol_t
       }
     }

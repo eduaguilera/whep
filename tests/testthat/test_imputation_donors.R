@@ -2234,3 +2234,237 @@ testthat::test_that("fill_donor_share and splice_panel_sources reject remaining 
     "data frame"
   )
 })
+
+testthat::test_that("fill_donor_share keeps NA keys isolated from series and literal 'NA'", {
+  # 1. Growth mode: NA item_col must not fuse onto preceding non-NA item series
+  df_item <- tibble::tribble(
+    ~polity_code,    ~item,         ~year, ~val,
+    "ESP-1800-2025", "wheat",       2020L, 100,
+    "ESP-1800-2025", "wheat",       2021L, NA_real_,
+    "ESP-1800-2025", NA_character_, 2021L, NA_real_,
+    "PRT-1800-2025", "wheat",       2020L, 10,
+    "PRT-1800-2025", "wheat",       2021L, 15,
+    "ITA-1947-2025", "wheat",       2020L, 20,
+    "ITA-1947-2025", "wheat",       2021L, 30,
+    "GRC-1947-2025", "wheat",       2020L, 30,
+    "GRC-1947-2025", "wheat",       2021L, 45
+  )
+  res_item <- whep::fill_donor_share(
+    df_item,
+    val,
+    include_uncertainty = TRUE,
+    options = list(mode = "growth", item_col = "item", min_donors = 3L)
+  )
+  esp_na_item <- res_item |>
+    dplyr::filter(.data$polity_code == "ESP-1800-2025", is.na(.data$item))
+  esp_wheat <- res_item |>
+    dplyr::filter(
+      .data$polity_code == "ESP-1800-2025",
+      .data$item == "wheat",
+      .data$year == 2021L
+    )
+  testthat::expect_true(is.na(esp_na_item$val))
+  testthat::expect_true(is.na(esp_na_item$donor_level))
+  testthat::expect_equal(esp_na_item$n_donors, 0L)
+  testthat::expect_equal(esp_na_item$imputation_status, "unfilled")
+  testthat::expect_equal(esp_wheat$val, 150, tolerance = 1e-12)
+  testthat::expect_equal(esp_wheat$donor_level, "L2_region_un_sub")
+
+  # 2. Growth mode: NA polity_code must not fuse onto preceding polity series
+  df_pol <- tibble::tribble(
+    ~polity_code,    ~year, ~val,
+    "ZZZ-1800-2025", 2020L, 100,
+    NA_character_,   2021L, NA_real_,
+    "PRT-1800-2025", 2020L, 10,
+    "PRT-1800-2025", 2021L, 15,
+    "ITA-1947-2025", 2020L, 20,
+    "ITA-1947-2025", 2021L, 30,
+    "GRC-1947-2025", 2020L, 30,
+    "GRC-1947-2025", 2021L, 45
+  )
+  res_pol <- whep::fill_donor_share(
+    df_pol,
+    val,
+    include_uncertainty = TRUE,
+    options = list(mode = "growth", min_donors = 3L)
+  )
+  na_pol_row <- res_pol |> dplyr::filter(is.na(.data$polity_code))
+  testthat::expect_true(is.na(na_pol_row$val))
+  testthat::expect_equal(na_pol_row$n_donors, 0L)
+  testthat::expect_equal(na_pol_row$imputation_status, "unfilled")
+
+  # 3. Growth mode: single and multi-column .by with NA must not fuse series
+  df_by1 <- tibble::tribble(
+    ~polity_code,    ~stratum,      ~year, ~val,
+    "ESP-1800-2025", "a",           2020L, 100,
+    "ESP-1800-2025", NA_character_, 2021L, NA_real_,
+    "PRT-1800-2025", "a",           2020L, 10,
+    "PRT-1800-2025", "a",           2021L, 15,
+    "ITA-1947-2025", "a",           2020L, 20,
+    "ITA-1947-2025", "a",           2021L, 30,
+    "GRC-1947-2025", "a",           2020L, 30,
+    "GRC-1947-2025", "a",           2021L, 45
+  )
+  res_by1 <- whep::fill_donor_share(
+    df_by1,
+    val,
+    include_uncertainty = TRUE,
+    options = list(mode = "growth", .by = "stratum", min_donors = 3L)
+  )
+  na_by1 <- res_by1 |> dplyr::filter(is.na(.data$stratum))
+  testthat::expect_true(is.na(na_by1$val))
+  testthat::expect_equal(na_by1$n_donors, 0L)
+  testthat::expect_equal(na_by1$imputation_status, "unfilled")
+
+  df_by2 <- tibble::tribble(
+    ~polity_code,    ~s1,           ~s2, ~year, ~val,
+    "ESP-1800-2025", "NA",          "x", 2020L, 100,
+    "ESP-1800-2025", NA_character_, "x", 2021L, NA_real_,
+    "PRT-1800-2025", "NA",          "x", 2020L, 10,
+    "PRT-1800-2025", "NA",          "x", 2021L, 15,
+    "ITA-1947-2025", "NA",          "x", 2020L, 20,
+    "ITA-1947-2025", "NA",          "x", 2021L, 30,
+    "GRC-1947-2025", "NA",          "x", 2020L, 30,
+    "GRC-1947-2025", "NA",          "x", 2021L, 45
+  )
+  res_by2 <- whep::fill_donor_share(
+    df_by2,
+    val,
+    include_uncertainty = TRUE,
+    options = list(mode = "growth", .by = c("s1", "s2"), min_donors = 3L)
+  )
+  na_by2 <- res_by2 |> dplyr::filter(is.na(.data$s1))
+  testthat::expect_true(is.na(na_by2$val))
+  testthat::expect_equal(na_by2$n_donors, 0L)
+  testthat::expect_equal(na_by2$imputation_status, "unfilled")
+
+  # 4. No paste() NA -> "NA" donor collision in share or growth mode
+  df_lit_sh <- tibble::tribble(
+    ~polity_code,    ~item,         ~year, ~val,
+    "ESP-1800-2025", NA_character_, 2020L, NA_real_,
+    "ESP-1800-2025", "NA",          2020L, NA_real_,
+    "PRT-1800-2025", "NA",          2020L, 10,
+    "ITA-1947-2025", "NA",          2020L, 20,
+    "GRC-1947-2025", "NA",          2020L, 30
+  )
+  res_lit_sh <- whep::fill_donor_share(
+    df_lit_sh,
+    val,
+    include_uncertainty = TRUE,
+    options = list(mode = "share", item_col = "item", min_donors = 3L)
+  )
+  sh_na <- res_lit_sh |> dplyr::filter(is.na(.data$item))
+  sh_lit <- res_lit_sh |>
+    dplyr::filter(.data$polity_code == "ESP-1800-2025", .data$item == "NA")
+  testthat::expect_true(is.na(sh_na$val))
+  testthat::expect_equal(sh_na$n_donors, 0L)
+  testthat::expect_equal(sh_na$imputation_status, "unfilled")
+  testthat::expect_equal(sh_lit$val, 20, tolerance = 1e-12)
+
+  df_lit_gr <- tibble::tribble(
+    ~polity_code,    ~item,         ~year, ~val,
+    "ESP-1800-2025", NA_character_, 2020L, 100,
+    "ESP-1800-2025", NA_character_, 2021L, NA_real_,
+    "ESP-1800-2025", "NA",          2020L, 100,
+    "ESP-1800-2025", "NA",          2021L, NA_real_,
+    "PRT-1800-2025", "NA",          2020L, 10,
+    "PRT-1800-2025", "NA",          2021L, 15,
+    "ITA-1947-2025", "NA",          2020L, 20,
+    "ITA-1947-2025", "NA",          2021L, 30,
+    "GRC-1947-2025", "NA",          2020L, 30,
+    "GRC-1947-2025", "NA",          2021L, 45
+  )
+  res_lit_gr <- whep::fill_donor_share(
+    df_lit_gr,
+    val,
+    include_uncertainty = TRUE,
+    options = list(mode = "growth", item_col = "item", min_donors = 3L)
+  )
+  gr_na <- res_lit_gr |>
+    dplyr::filter(is.na(.data$item), .data$year == 2021L)
+  gr_lit <- res_lit_gr |>
+    dplyr::filter(
+      .data$polity_code == "ESP-1800-2025",
+      .data$item == "NA",
+      .data$year == 2021L
+    )
+  testthat::expect_true(is.na(gr_na$val))
+  testthat::expect_equal(gr_na$n_donors, 0L)
+  testthat::expect_equal(gr_na$imputation_status, "unfilled")
+  testthat::expect_equal(gr_lit$val, 150, tolerance = 1e-12)
+
+  # 5. L1 share mode: NA polity_code must not collide with literal "NA" polity
+  df_l1_pol <- tibble::tribble(
+    ~polity_code,  ~item,  ~grp,      ~year, ~val,
+    NA_character_, "a",    "cereals", 2020L, NA_real_,
+    "NA",          "a",    "cereals", 2020L, NA_real_,
+    "NA",          "b",    "cereals", 2020L, 10,
+    "NA",          "c",    "cereals", 2020L, 20,
+    "NA",          "d",    "cereals", 2020L, 30
+  )
+  res_l1_pol <- whep::fill_donor_share(
+    df_l1_pol,
+    val,
+    include_uncertainty = TRUE,
+    options = list(
+      mode = "share",
+      item_col = "item",
+      item_group_col = "grp",
+      levels = "L1_item_group",
+      min_donors = 3L
+    )
+  )
+  l1_na <- res_l1_pol |> dplyr::filter(is.na(.data$polity_code))
+  l1_lit <- res_l1_pol |>
+    dplyr::filter(.data$polity_code == "NA", .data$item == "a")
+  testthat::expect_true(is.na(l1_na$val))
+  testthat::expect_equal(l1_na$n_donors, 0L)
+  testthat::expect_equal(l1_lit$val, 20, tolerance = 1e-12)
+  testthat::expect_equal(l1_lit$donor_level, "L1_item_group")
+
+  # 6. Share mode .by: NA stratum must not collide with literal "NA" stratum
+  df_by_sh <- tibble::tribble(
+    ~polity_code,    ~stratum,      ~year, ~val,
+    "ESP-1800-2025", NA_character_, 2020L, NA_real_,
+    "ESP-1800-2025", "NA",          2020L, NA_real_,
+    "PRT-1800-2025", "NA",          2020L, 10,
+    "ITA-1947-2025", "NA",          2020L, 20,
+    "GRC-1947-2025", "NA",          2020L, 30
+  )
+  res_by_sh <- whep::fill_donor_share(
+    df_by_sh,
+    val,
+    include_uncertainty = TRUE,
+    options = list(mode = "share", .by = "stratum", min_donors = 3L)
+  )
+  by_sh_na <- res_by_sh |> dplyr::filter(is.na(.data$stratum))
+  by_sh_lit <- res_by_sh |>
+    dplyr::filter(.data$polity_code == "ESP-1800-2025", .data$stratum == "NA")
+  testthat::expect_true(is.na(by_sh_na$val))
+  testthat::expect_equal(by_sh_na$n_donors, 0L)
+  testthat::expect_equal(by_sh_lit$val, 20, tolerance = 1e-12)
+
+  # 7. Growth mode: NA polity_code must not pair across years as a donor polity
+  df_na_donor <- tibble::tribble(
+    ~polity_code,    ~year, ~val,
+    "ESP-1800-2025", 2020L, 100,
+    "ESP-1800-2025", 2021L, NA_real_,
+    "PRT-1800-2025", 2020L, 10,
+    "PRT-1800-2025", 2021L, 15,
+    "ITA-1947-2025", 2020L, 20,
+    "ITA-1947-2025", 2021L, 30,
+    NA_character_,   2020L, 10,
+    NA_character_,   2021L, 100
+  )
+  res_na_donor <- whep::fill_donor_share(
+    df_na_donor,
+    val,
+    include_uncertainty = TRUE,
+    options = list(mode = "growth", min_donors = 3L)
+  )
+  esp_nd <- res_na_donor |>
+    dplyr::filter(.data$polity_code == "ESP-1800-2025", .data$year == 2021L)
+  testthat::expect_true(is.na(esp_nd$val))
+  testthat::expect_equal(esp_nd$n_donors, 0L)
+  testthat::expect_equal(esp_nd$imputation_status, "unfilled")
+})
