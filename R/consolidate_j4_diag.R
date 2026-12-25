@@ -207,8 +207,8 @@ diagnose_precision_pooling <- function(
   summary_tbl <- .cj4_diag_build_summary(cells)
 
   list(
-    summary = summary_tbl,
-    cells = cells
+    summary = whep_carry_access(summary_tbl, tbl),
+    cells = whep_carry_access(cells, tbl)
   )
 }
 
@@ -240,7 +240,7 @@ diagnose_precision_pooling <- function(
     )
   }
 
-  .cj4_check_spec_spd(src_a, src_b, rho)
+  spec_mat <- .cj4_check_spec_spd(src_a, src_b, rho)
 
   nz <- rho > 0
   pair_rho <- stats::setNames(rho[nz], pair_key[nz])
@@ -250,7 +250,9 @@ diagnose_precision_pooling <- function(
     pairs = tibble::tibble(source_a = src_a, source_b = src_b, rho = rho),
     pair_rho = pair_rho,
     sources = uniq_src,
-    has_nonzero = any(nz)
+    has_nonzero = any(nz),
+    nodes = if (!is.null(spec_mat)) spec_mat$nodes else character(0),
+    corr_mat = if (!is.null(spec_mat)) spec_mat$corr_mat else NULL
   )
 }
 
@@ -400,7 +402,7 @@ diagnose_precision_pooling <- function(
 .cj4_check_spec_spd <- function(src_a, src_b, rho) {
   nz <- rho > 0
   if (!any(nz)) {
-    return(invisible(TRUE))
+    return(NULL)
   }
   nodes <- sort(unique(c(src_a[nz], src_b[nz])))
   n_nodes <- length(nodes)
@@ -411,7 +413,7 @@ diagnose_precision_pooling <- function(
   corr_mat[cbind(idx_a, idx_b)] <- r_nz
   corr_mat[cbind(idx_b, idx_a)] <- r_nz
   .cj4_check_spd(corr_mat, sources = nodes, context = "source_correlation")
-  invisible(TRUE)
+  list(nodes = nodes, corr_mat = corr_mat)
 }
 
 .cj4_check_spd <- function(corr_mat, sources = NULL, context = "covariance") {
@@ -456,7 +458,37 @@ diagnose_precision_pooling <- function(
     return(NULL)
   }
   k <- length(src)
-  if (k < 2L || sum(src %in% corr_spec$sources) < 2L) {
+  if (k < 2L) {
+    return(NULL)
+  }
+  if (!is.null(corr_spec$corr_mat) && !is.null(corr_spec$nodes)) {
+    pos <- data.table::chmatch(src, corr_spec$nodes)
+    in_spec <- !is.na(pos)
+    n_in <- sum(in_spec)
+    if (n_in < 2L) {
+      return(NULL)
+    }
+    pos_in <- pos[in_spec]
+    sub <- corr_spec$corr_mat[pos_in, pos_in, drop = FALSE]
+    if (anyDuplicated(pos_in) > 0L) {
+      same <- outer(pos_in, pos_in, "==")
+      diag(same) <- FALSE
+      sub[same] <- 0
+    }
+    diag(sub) <- 0
+    if (!any(sub > 0)) {
+      return(NULL)
+    }
+    diag(sub) <- 1
+    if (n_in == k) {
+      return(sub)
+    }
+    corr_mat <- diag(1, k)
+    corr_mat[in_spec, in_spec] <- sub
+    return(corr_mat)
+  }
+
+  if (sum(src %in% corr_spec$sources) < 2L) {
     return(NULL)
   }
   idx <- which(upper.tri(matrix(FALSE, k, k)), arr.ind = TRUE)
@@ -479,13 +511,34 @@ diagnose_precision_pooling <- function(
   corr_mat
 }
 
-.cj4_solve_gls <- function(y, s, corr_mat, sources) {
-  chol_u <- .cj4_check_spd(corr_mat, sources = sources, context = "cell Sigma")
-  sd_ref <- stats::median(s)
+.cj4_fast_median <- function(s) {
+  k <- length(s)
+  if (k == 2L) {
+    return(0.5 * (s[[1L]] + s[[2L]]))
+  }
+  if (k == 3L) {
+    a <- s[[1L]]
+    b <- s[[2L]]
+    c_val <- s[[3L]]
+    return(max(min(a, b), min(max(a, b), c_val)))
+  }
+  if (k == 4L) {
+    return(0.5 * (sum(s) - min(s) - max(s)))
+  }
+  stats::median(s)
+}
+
+.cj4_solve_gls <- function(y, s, corr_mat, sources, trusted_spd = FALSE) {
+  chol_u <- if (isTRUE(trusted_spd)) {
+    chol(corr_mat)
+  } else {
+    .cj4_check_spd(corr_mat, sources = sources, context = "cell Sigma")
+  }
+  sd_ref <- .cj4_fast_median(s)
   d_vec <- sd_ref / s
   v_vec <- backsolve(chol_u, d_vec, transpose = TRUE)
   z_vec <- backsolve(chol_u, v_vec)
-  denom <- sum(v_vec^2)
+  denom <- sum(v_vec * v_vec)
   if (!is.finite(denom) || denom <= 0) {
     cli::cli_abort(
       "Correlated GLS covariance solve produced a non-positive precision sum.",
@@ -504,14 +557,34 @@ diagnose_precision_pooling <- function(
 }
 
 .cj4_max_pairwise_z_corr <- function(y, s, corr_mat) {
-  if (length(y) < 2L) {
+  k <- length(y)
+  if (k < 2L) {
     return(NA_real_)
   }
-  dy <- abs(outer(y, y, "-"))
-  var_diff <- outer(s^2, s^2, "+") - 2 * corr_mat * outer(s, s, "*")
-  denom <- sqrt(pmax(var_diff, .Machine$double.eps))
-  z_mat <- dy / denom
-  max(z_mat[upper.tri(z_mat)])
+  eps <- .Machine$double.eps
+  if (k == 2L) {
+    vd <- s[[1L]] *
+      s[[1L]] +
+      s[[2L]] * s[[2L]] -
+      2 * corr_mat[[1L, 2L]] * s[[1L]] * s[[2L]]
+    return(abs(y[[1L]] - y[[2L]]) / sqrt(max(vd, eps)))
+  }
+  if (k == 3L) {
+    ii <- c(1L, 1L, 2L)
+    jj <- c(2L, 3L, 3L)
+  } else if (k == 4L) {
+    ii <- c(1L, 1L, 2L, 1L, 2L, 3L)
+    jj <- c(2L, 3L, 3L, 4L, 4L, 4L)
+  } else {
+    ut <- which(upper.tri(corr_mat), arr.ind = TRUE)
+    ii <- ut[, 1L]
+    jj <- ut[, 2L]
+  }
+  si <- s[ii]
+  sj <- s[jj]
+  rho_ij <- corr_mat[ii + (jj - 1L) * k]
+  vd <- si * si + sj * sj - 2 * rho_ij * si * sj
+  max(abs(y[ii] - y[jj]) / sqrt(pmax(vd, eps)))
 }
 
 .cj4_combine_log_corr <- function(v, s, src, conflict_z, corr_spec) {
@@ -524,6 +597,15 @@ diagnose_precision_pooling <- function(
     ))
   }
   if (all(v > 0)) {
+    if (
+      is.null(corr_spec) ||
+        !corr_spec$has_nonzero ||
+        length(src) < 2L ||
+        (!is.null(corr_spec$nodes) &&
+          sum(!is.na(data.table::chmatch(src, corr_spec$nodes))) < 2L)
+    ) {
+      return(.pool_combine_log(v, s, conflict_z))
+    }
     ord <- order(src, v, s)
     v_ord <- v[ord]
     s_ord <- s[ord]
@@ -532,8 +614,9 @@ diagnose_precision_pooling <- function(
     if (is.null(corr_mat)) {
       return(.pool_combine_log(v, s, conflict_z))
     }
+    trusted <- !is.null(corr_spec$corr_mat) && anyDuplicated(src_ord) == 0L
     y <- log(v_ord)
-    gls <- .cj4_solve_gls(y, s_ord, corr_mat, src_ord)
+    gls <- .cj4_solve_gls(y, s_ord, corr_mat, src_ord, trusted_spd = trusted)
     max_z <- .cj4_max_pairwise_z_corr(y, s_ord, corr_mat)
     return(list(
       value = exp(gls$mu),
@@ -555,6 +638,15 @@ diagnose_precision_pooling <- function(
 }
 
 .cj4_combine_linear_corr <- function(v, s, src, conflict_z, corr_spec) {
+  if (
+    is.null(corr_spec) ||
+      !corr_spec$has_nonzero ||
+      length(src) < 2L ||
+      (!is.null(corr_spec$nodes) &&
+        sum(!is.na(data.table::chmatch(src, corr_spec$nodes))) < 2L)
+  ) {
+    return(.pool_combine_linear(v, s, conflict_z))
+  }
   ord <- order(src, v, s)
   v_ord <- v[ord]
   s_ord <- s[ord]
@@ -563,7 +655,8 @@ diagnose_precision_pooling <- function(
   if (is.null(corr_mat)) {
     return(.pool_combine_linear(v, s, conflict_z))
   }
-  gls <- .cj4_solve_gls(v_ord, s_ord, corr_mat, src_ord)
+  trusted <- !is.null(corr_spec$corr_mat) && anyDuplicated(src_ord) == 0L
+  gls <- .cj4_solve_gls(v_ord, s_ord, corr_mat, src_ord, trusted_spd = trusted)
   max_z <- .cj4_max_pairwise_z_corr(v_ord, s_ord, corr_mat)
   list(
     value = gls$mu,
@@ -635,6 +728,24 @@ diagnose_precision_pooling <- function(
   )
 }
 
+.cj4_diag_match_keys <- function(key_df, other_df, cell_keys) {
+  n <- nrow(key_df)
+  if (nrow(other_df) == n) {
+    same <- TRUE
+    for (col in cell_keys) {
+      if (!identical(key_df[[col]], other_df[[col]])) {
+        same <- FALSE
+        break
+      }
+    }
+    if (same) {
+      return(seq_len(n))
+    }
+  }
+  k_base <- .panel_make_key(key_df, cell_keys)
+  match(k_base, .panel_make_key(other_df, cell_keys))
+}
+
 .cj4_diag_build_cells <- function(
   res_prio,
   res_indep,
@@ -644,13 +755,13 @@ diagnose_precision_pooling <- function(
   corr_spec
 ) {
   key_df <- res_indep[, cell_keys, drop = FALSE]
-  if (nrow(key_df) == 0L) {
+  n_rows <- nrow(key_df)
+  if (n_rows == 0L) {
     return(.cj4_diag_empty_cells(key_df))
   }
 
-  k_base <- .panel_make_key(key_df, cell_keys)
-  idx_prio <- match(k_base, .panel_make_key(res_prio, cell_keys))
-  idx_corr <- match(k_base, .panel_make_key(res_corr, cell_keys))
+  idx_prio <- .cj4_diag_match_keys(key_df, res_prio, cell_keys)
+  idx_corr <- .cj4_diag_match_keys(key_df, res_corr, cell_keys)
 
   val_prio <- as.numeric(res_prio[[cols$value]][idx_prio])
   val_indep <- as.numeric(res_indep[[cols$value]])
@@ -663,34 +774,45 @@ diagnose_precision_pooling <- function(
   n_src <- as.integer(res_indep[["n_sources"]])
   src_chr <- as.character(res_indep[[cols$source]])
 
-  cells <- key_df
-  cells[["n_sources"]] <- n_src
-  cells[["sources"]] <- src_chr
-  cells[["is_overlap"]] <- n_src >= 2L
-  cells[["has_correlation"]] <- .cj4_diag_cell_has_corr(
+  out_cols <- as.list(key_df)
+  out_cols[["n_sources"]] <- n_src
+  out_cols[["sources"]] <- src_chr
+  out_cols[["is_overlap"]] <- n_src >= 2L
+  out_cols[["has_correlation"]] <- .cj4_diag_cell_has_corr(
     src_chr,
     n_src,
     corr_spec
   )
-  cells[["value_priority"]] <- val_prio
-  cells[["value_indep"]] <- val_indep
-  cells[["value_corr"]] <- val_corr
-  cells[["sd_log_priority"]] <- sd_prio
-  cells[["sd_log_indep"]] <- sd_indep
-  cells[["sd_log_corr"]] <- sd_corr
-  cells[["conflict_priority"]] <- as.logical(
+  out_cols[["value_priority"]] <- val_prio
+  out_cols[["value_indep"]] <- val_indep
+  out_cols[["value_corr"]] <- val_corr
+  out_cols[["sd_log_priority"]] <- sd_prio
+  out_cols[["sd_log_indep"]] <- sd_indep
+  out_cols[["sd_log_corr"]] <- sd_corr
+  out_cols[["conflict_priority"]] <- as.logical(
     res_prio[["conflict_flag"]][idx_prio]
   )
-  cells[["conflict_indep"]] <- as.logical(res_indep[["conflict_flag"]])
-  cells[["conflict_corr"]] <- as.logical(res_corr[["conflict_flag"]][idx_corr])
-  cells[["rel_shift_indep_vs_prio"]] <- .cj4_diag_rel_shift(
+  out_cols[["conflict_indep"]] <- as.logical(res_indep[["conflict_flag"]])
+  out_cols[["conflict_corr"]] <- as.logical(
+    res_corr[["conflict_flag"]][idx_corr]
+  )
+  out_cols[["rel_shift_indep_vs_prio"]] <- .cj4_diag_rel_shift(
     val_indep,
     val_prio
   )
-  cells[["rel_shift_corr_vs_prio"]] <- .cj4_diag_rel_shift(val_corr, val_prio)
-  cells[["rel_shift_corr_vs_indep"]] <- .cj4_diag_rel_shift(val_corr, val_indep)
-  cells[["sd_inflation_corr_vs_indep"]] <- .cj4_diag_sd_ratio(sd_corr, sd_indep)
-  tibble::as_tibble(cells)
+  out_cols[["rel_shift_corr_vs_prio"]] <- .cj4_diag_rel_shift(
+    val_corr,
+    val_prio
+  )
+  out_cols[["rel_shift_corr_vs_indep"]] <- .cj4_diag_rel_shift(
+    val_corr,
+    val_indep
+  )
+  out_cols[["sd_inflation_corr_vs_indep"]] <- .cj4_diag_sd_ratio(
+    sd_corr,
+    sd_indep
+  )
+  tibble::new_tibble(out_cols, nrow = n_rows)
 }
 
 .cj4_diag_empty_cells <- function(key_df) {
@@ -725,13 +847,18 @@ diagnose_precision_pooling <- function(
   if (length(cand) == 0L) {
     return(out)
   }
-  out[cand] <- purrr::map_lgl(
-    sources_vec[cand],
+  cand_str <- sources_vec[cand]
+  u_str <- unique(cand_str)
+  u_has <- vapply(
+    u_str,
     function(src_str) {
       parts <- strsplit(src_str, ",", fixed = TRUE)[[1L]]
       !is.null(.cj4_build_cell_corr(parts, corr_spec))
-    }
+    },
+    logical(1L),
+    USE.NAMES = FALSE
   )
+  out[cand] <- u_has[data.table::chmatch(cand_str, u_str)]
   out
 }
 

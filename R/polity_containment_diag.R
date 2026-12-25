@@ -70,21 +70,17 @@ diagnose_containment_overlap <- function(
   if (length(plan$years) == 0L || nrow(edges) == 0L) {
     out <- .pcd_overlaps_empty()
   } else {
-    parts <- lapply(seq_along(plan$years), function(i) {
-      .pcd_scan_year(plan$polities[[i]], plan$years[[i]], edges)
-    })
-    out <- dplyr::bind_rows(parts)
-    if (nrow(out) > 0L) {
-      ord <- order(out$year, out$parent_polity_code, out$child_polity_code)
-      out <- out[ord, , drop = FALSE]
-    } else {
-      out <- .pcd_overlaps_empty()
-    }
+    out <- .pcd_scan_plan(plan, edges)
   }
   if (!is.null(polities)) {
     out <- .pcd_attach_geometry(out, polities)
   }
-  out
+  whep_carry_access(
+    out,
+    if (is.data.frame(reporting_polities)) reporting_polities,
+    containment,
+    polities
+  )
 }
 
 # ---- Validation and input normalization helpers ----------------------------
@@ -224,7 +220,11 @@ diagnose_containment_overlap <- function(
     }
     yrs <- .pcd_check_years(years, allow_empty = TRUE)
     codes <- .pcd_clean_codes(reporting_polities)
-    return(list(years = yrs, polities = rep(list(codes), length(yrs))))
+    return(list(
+      years = yrs,
+      polities = rep(list(codes), length(yrs)),
+      is_static = TRUE
+    ))
   }
   cli::cli_abort(
     "{.arg reporting_polities} must be a character vector, a data frame with
@@ -278,10 +278,27 @@ diagnose_containment_overlap <- function(
   }
   yr_int <- as.integer(yr_vals)
   codes_raw <- as.character(df[[code_col]])
-  by_yr <- lapply(yrs, function(y) {
-    .pcd_clean_codes(codes_raw[!is.na(yr_int) & yr_int == y])
-  })
-  list(years = yrs, polities = by_yr)
+  by_yr <- rep(list(character()), length(yrs))
+  if (length(yrs) > 0L && nrow(df) > 0L) {
+    pos <- match(yr_int, yrs)
+    keep <- !is.na(pos) & !is.na(codes_raw) & nzchar(codes_raw)
+    if (any(keep)) {
+      dt_yr <- unique(data.table::data.table(
+        .yr_i = pos[keep],
+        .code = codes_raw[keep]
+      ))
+      u_cd <- unique(dt_yr[[".code"]])
+      ok_cd <- u_cd[nzchar(trimws(u_cd))]
+      if (length(ok_cd) < length(u_cd)) {
+        dt_yr <- dt_yr[!is.na(data.table::chmatch(dt_yr[[".code"]], ok_cd))]
+      }
+      if (nrow(dt_yr) > 0L) {
+        sp <- split(dt_yr[[".code"]], dt_yr[[".yr_i"]])
+        by_yr[as.integer(names(sp))] <- unname(sp)
+      }
+    }
+  }
+  list(years = yrs, polities = by_yr, is_static = FALSE)
 }
 
 .pcd_resolve_list <- function(lst, years) {
@@ -323,10 +340,113 @@ diagnose_containment_overlap <- function(
     vals <- unlist(lapply(lst[hits], .pcd_clean_codes), use.names = FALSE)
     unique(vals)
   })
-  list(years = yrs, polities = by_yr)
+  list(years = yrs, polities = by_yr, is_static = FALSE)
 }
 
 # ---- Per-year transitive containment scan ----------------------------------
+
+.pcd_scan_plan <- function(plan, edges) {
+  yrs <- plan$years
+  bps <- sort(unique(c(edges$start_year, edges$end_year)))
+  ep_id <- findInterval(yrs, bps)
+  uniq_ep <- unique(ep_id)
+  is_static <- isTRUE(plan$is_static)
+
+  yr_parts <- vector("list", length(uniq_ep))
+  p_parts <- vector("list", length(uniq_ep))
+  c_parts <- vector("list", length(uniq_ep))
+  s_parts <- vector("list", length(uniq_ep))
+  e_parts <- vector("list", length(uniq_ep))
+
+  for (k in seq_along(uniq_ep)) {
+    yr_idx <- which(ep_id == uniq_ep[[k]])
+    yr0 <- yrs[[yr_idx[[1L]]]]
+    act_edges <- edges[
+      edges$start_year <= yr0 & yr0 < edges$end_year,
+      ,
+      drop = FALSE
+    ]
+    if (nrow(act_edges) == 0L) {
+      next
+    }
+    union_act <- if (is_static) {
+      plan$polities[[1L]]
+    } else {
+      unique(unlist(plan$polities[yr_idx], use.names = FALSE))
+    }
+    if (length(union_act) < 2L) {
+      next
+    }
+    tc <- .pcd_closure_for_edges(act_edges, union_act)
+    n_tc <- length(tc$parent)
+    if (n_tc == 0L) {
+      next
+    }
+    if (is_static) {
+      n_y <- length(yr_idx)
+      yr_parts[[k]] <- rep(yrs[yr_idx], each = n_tc)
+      p_parts[[k]] <- rep.int(tc$parent, n_y)
+      c_parts[[k]] <- rep.int(tc$child, n_y)
+      s_parts[[k]] <- rep.int(tc$start, n_y)
+      e_parts[[k]] <- rep.int(tc$end, n_y)
+    } else {
+      n_y <- length(yr_idx)
+      sub_yr <- vector("list", n_y)
+      sub_p <- vector("list", n_y)
+      sub_c <- vector("list", n_y)
+      sub_s <- vector("list", n_y)
+      sub_e <- vector("list", n_y)
+      for (j in seq_along(yr_idx)) {
+        act_y <- plan$polities[[yr_idx[[j]]]]
+        if (length(act_y) < 2L) {
+          next
+        }
+        hit <- !is.na(data.table::chmatch(tc$parent, act_y)) &
+          !is.na(data.table::chmatch(tc$child, act_y))
+        if (any(hit)) {
+          n_h <- sum(hit)
+          sub_yr[[j]] <- rep.int(yrs[[yr_idx[[j]]]], n_h)
+          sub_p[[j]] <- tc$parent[hit]
+          sub_c[[j]] <- tc$child[hit]
+          sub_s[[j]] <- tc$start[hit]
+          sub_e[[j]] <- tc$end[hit]
+        }
+      }
+      yr_parts[[k]] <- unlist(sub_yr, use.names = FALSE)
+      p_parts[[k]] <- unlist(sub_p, use.names = FALSE)
+      c_parts[[k]] <- unlist(sub_c, use.names = FALSE)
+      s_parts[[k]] <- unlist(sub_s, use.names = FALSE)
+      e_parts[[k]] <- unlist(sub_e, use.names = FALSE)
+    }
+  }
+
+  yr_all <- unlist(yr_parts, use.names = FALSE)
+  if (length(yr_all) == 0L) {
+    return(.pcd_overlaps_empty())
+  }
+  p_all <- unlist(p_parts, use.names = FALSE)
+  c_all <- unlist(c_parts, use.names = FALSE)
+  s_all <- unlist(s_parts, use.names = FALSE)
+  e_all <- unlist(e_parts, use.names = FALSE)
+
+  u_codes <- sort(unique(c(p_all, c_all)))
+  ord <- order(
+    yr_all,
+    data.table::chmatch(p_all, u_codes),
+    data.table::chmatch(c_all, u_codes),
+    method = "radix"
+  )
+  tibble::new_tibble(
+    list(
+      year = as.integer(yr_all[ord]),
+      parent_polity_code = p_all[ord],
+      child_polity_code = c_all[ord],
+      edge_start_year = as.integer(s_all[ord]),
+      edge_end_year = as.integer(e_all[ord])
+    ),
+    nrow = length(ord)
+  )
+}
 
 .pcd_scan_year <- function(active_codes, year, edges) {
   active <- unique(active_codes[!is.na(active_codes)])
@@ -342,75 +462,129 @@ diagnose_containment_overlap <- function(
   if (nrow(act_edges) == 0L) {
     return(.pcd_overlaps_empty())
   }
-  roots <- sort(intersect(active, act_edges$container_code))
-  if (length(roots) == 0L) {
+  tc <- .pcd_closure_for_edges(act_edges, active)
+  n_tc <- length(tc$parent)
+  if (n_tc == 0L) {
     return(.pcd_overlaps_empty())
   }
-  adj <- split(act_edges, act_edges$container_code)
-  rows <- lapply(roots, function(root) {
-    .pcd_reachable_windows(root, active, adj, yr)
-  })
-  out <- dplyr::bind_rows(rows)
-  if (nrow(out) == 0L) {
-    return(.pcd_overlaps_empty())
-  }
-  out
+  tibble::new_tibble(
+    list(
+      year = rep.int(yr, n_tc),
+      parent_polity_code = tc$parent,
+      child_polity_code = tc$child,
+      edge_start_year = as.integer(tc$start),
+      edge_end_year = as.integer(tc$end)
+    ),
+    nrow = n_tc
+  )
 }
 
-.pcd_reachable_windows <- function(root, active, adj, yr) {
-  best_start <- integer()
-  best_end <- integer()
-  is_direct <- logical()
-  frontier <- root
+.pcd_closure_for_edges <- function(act_edges, active) {
+  empty <- list(
+    parent = character(),
+    child = character(),
+    start = integer(),
+    end = integer()
+  )
+  roots <- sort(intersect(active, act_edges$container_code))
+  if (length(roots) == 0L) {
+    return(empty)
+  }
+  nodes <- sort(unique(c(act_edges$container_code, act_edges$member_code)))
+  n_nodes <- length(nodes)
+  e_u <- data.table::chmatch(act_edges$container_code, nodes)
+  e_v <- data.table::chmatch(act_edges$member_code, nodes)
+  e_s <- act_edges$start_year
+  e_e <- act_edges$end_year
+
+  adj_raw <- split(seq_along(e_u), e_u)
+  adj <- vector("list", n_nodes)
+  adj[as.integer(names(adj_raw))] <- adj_raw
+
+  in_active <- !is.na(data.table::chmatch(nodes, active))
+  root_ids <- data.table::chmatch(roots, nodes)
+
+  n_roots <- length(root_ids)
+  p_list <- vector("list", n_roots)
+  c_list <- vector("list", n_roots)
+  s_list <- vector("list", n_roots)
+  e_list <- vector("list", n_roots)
+
+  for (r_idx in seq_along(root_ids)) {
+    root_id <- root_ids[[r_idx]]
+    res <- .pcd_bfs_windows(root_id, n_nodes, adj, e_v, e_s, e_e, in_active)
+    hits <- res$hits
+    if (length(hits) > 0L) {
+      p_list[[r_idx]] <- rep.int(nodes[[root_id]], length(hits))
+      c_list[[r_idx]] <- nodes[hits]
+      s_list[[r_idx]] <- res$best_s[hits]
+      e_list[[r_idx]] <- res$best_e[hits]
+    }
+  }
+
+  parent <- unlist(p_list, use.names = FALSE)
+  if (length(parent) == 0L) {
+    return(empty)
+  }
+  list(
+    parent = parent,
+    child = unlist(c_list, use.names = FALSE),
+    start = unlist(s_list, use.names = FALSE),
+    end = unlist(e_list, use.names = FALSE)
+  )
+}
+
+.pcd_bfs_windows <- function(root_id, n_nodes, adj, e_v, e_s, e_e, in_active) {
+  best_s <- rep.int(NA_integer_, n_nodes)
+  best_e <- rep.int(NA_integer_, n_nodes)
+  is_dir <- logical(n_nodes)
+  seen <- logical(n_nodes)
+
+  frontier <- root_id
   f_start <- -2147483647L
   f_end <- 2147483647L
 
   while (length(frontier) > 0L) {
-    nxt_nodes <- character()
+    nxt_nodes <- integer()
     nxt_start <- integer()
     nxt_end <- integer()
     for (i in seq_along(frontier)) {
       u <- frontier[[i]]
-      e <- adj[[u]]
-      if (is.null(e) || nrow(e) == 0L) {
+      e_idx <- adj[[u]]
+      if (is.null(e_idx)) {
         next
       }
-      direct_step <- identical(u, root)
-      for (j in seq_len(nrow(e))) {
-        v <- e$member_code[[j]]
-        if (identical(v, root)) {
+      direct_step <- u == root_id
+      fs_i <- f_start[[i]]
+      fe_i <- f_end[[i]]
+      for (ej in e_idx) {
+        v <- e_v[[ej]]
+        if (v == root_id) {
           next
         }
-        cand_s <- if (direct_step) {
-          e$start_year[[j]]
-        } else {
-          max(f_start[[i]], e$start_year[[j]])
-        }
-        cand_e <- if (direct_step) {
-          e$end_year[[j]]
-        } else {
-          min(f_end[[i]], e$end_year[[j]])
-        }
-        if (!(v %in% names(best_start))) {
-          best_start[[v]] <- cand_s
-          best_end[[v]] <- cand_e
-          is_direct[[v]] <- direct_step
+        cand_s <- if (direct_step) e_s[[ej]] else max(fs_i, e_s[[ej]])
+        cand_e <- if (direct_step) e_e[[ej]] else min(fe_i, e_e[[ej]])
+        if (!seen[[v]]) {
+          seen[[v]] <- TRUE
+          best_s[[v]] <- cand_s
+          best_e[[v]] <- cand_e
+          is_dir[[v]] <- direct_step
           nxt_nodes <- c(nxt_nodes, v)
           nxt_start <- c(nxt_start, cand_s)
           nxt_end <- c(nxt_end, cand_e)
-        } else if (direct_step && !is_direct[[v]]) {
-          best_start[[v]] <- cand_s
-          best_end[[v]] <- cand_e
-          is_direct[[v]] <- TRUE
+        } else if (direct_step && !is_dir[[v]]) {
+          best_s[[v]] <- cand_s
+          best_e[[v]] <- cand_e
+          is_dir[[v]] <- TRUE
           nxt_nodes <- c(nxt_nodes, v)
           nxt_start <- c(nxt_start, cand_s)
           nxt_end <- c(nxt_end, cand_e)
-        } else if (direct_step == is_direct[[v]]) {
-          new_s <- min(best_start[[v]], cand_s)
-          new_e <- max(best_end[[v]], cand_e)
-          if (new_s < best_start[[v]] || new_e > best_end[[v]]) {
-            best_start[[v]] <- new_s
-            best_end[[v]] <- new_e
+        } else if (direct_step == is_dir[[v]]) {
+          new_s <- min(best_s[[v]], cand_s)
+          new_e <- max(best_e[[v]], cand_e)
+          if (new_s < best_s[[v]] || new_e > best_e[[v]]) {
+            best_s[[v]] <- new_s
+            best_e[[v]] <- new_e
             nxt_nodes <- c(nxt_nodes, v)
             nxt_start <- c(nxt_start, new_s)
             nxt_end <- c(nxt_end, new_e)
@@ -423,16 +597,10 @@ diagnose_containment_overlap <- function(
     f_end <- nxt_end
   }
 
-  hits <- sort(intersect(names(best_start), active))
-  if (length(hits) == 0L) {
-    return(.pcd_overlaps_empty())
-  }
-  tibble::tibble(
-    year = rep(as.integer(yr), length(hits)),
-    parent_polity_code = rep(root, length(hits)),
-    child_polity_code = hits,
-    edge_start_year = unname(as.integer(best_start[hits])),
-    edge_end_year = unname(as.integer(best_end[hits]))
+  list(
+    hits = which(seen & in_active),
+    best_s = best_s,
+    best_e = best_e
   )
 }
 
@@ -589,110 +757,209 @@ diagnose_containment_overlap <- function(
   key_vals <- rows[[key_col]]
   parents <- unique(overlaps$parent_polity_code)
   children <- unique(overlaps$child_polity_code)
-  cell_id <- paste(rows$lon, rows$lat, sep = "\r")
-  has_parent <- unique(cell_id[key_vals %in% parents])
-  has_child <- unique(cell_id[key_vals %in% children])
-  shared_cells <- intersect(has_parent, has_child)
-  if (length(shared_cells) == 0L) {
+  is_p <- !is.na(data.table::chmatch(key_vals, parents))
+  is_c <- !is.na(data.table::chmatch(key_vals, children))
+  if (!any(is_p) || !any(is_c)) {
     return(list(rows = rows, summary = .pcd_carved_empty(), n_cells = 0L))
   }
-  idx_by_cell <- split(
-    which(cell_id %in% shared_cells),
-    cell_id[cell_id %in% shared_cells]
-  )
-  drop_rows <- logical(nrow(rows))
-  logs <- vector("list", length(idx_by_cell))
-  for (k in seq_along(idx_by_cell)) {
-    idx <- idx_by_cell[[k]]
-    res <- .pcd_carve_one_cell(rows[idx, , drop = FALSE], overlaps, key_col)
-    rows$land_area_ha[idx] <- res$land_area_ha
-    rows$polity_area_ha[idx] <- res$polity_area_ha
-    drop_rows[idx] <- res$drop
-    logs[[k]] <- res$log
-  }
-  if (any(drop_rows)) {
-    rows <- rows[!drop_rows, , drop = FALSE]
-  }
-  n_cells <- sum(vapply(
-    logs,
-    function(x) !is.null(x) && nrow(x) > 0L,
-    logical(1)
-  ))
-  summary_tbl <- .pcd_summarise_carved(logs, year)
-  list(rows = rows, summary = summary_tbl, n_cells = as.integer(n_cells))
-}
 
-.pcd_carve_one_cell <- function(cell_rows, overlaps, key_col) {
-  n <- nrow(cell_rows)
-  land <- cell_rows$land_area_ha
-  terr <- cell_rows$polity_area_ha
-  drop <- rep(FALSE, n)
-  codes <- cell_rows[[key_col]]
-  present <- unique(codes[!is.na(codes)])
-  active_pairs <- overlaps[
-    overlaps$parent_polity_code %in%
-      present &
-      overlaps$child_polity_code %in% present,
-    c("parent_polity_code", "child_polity_code"),
-    drop = FALSE
-  ]
-  if (nrow(active_pairs) == 0L) {
-    return(list(
-      land_area_ha = land,
-      polity_area_ha = terr,
-      drop = drop,
-      log = NULL
-    ))
-  }
-  imm <- .pcd_transitive_reduce(active_pairs)
-  orig_land <- stats::setNames(
-    vapply(present, function(p) sum(land[codes == p]), numeric(1)),
-    present
-  )
-  orig_terr <- stats::setNames(
-    vapply(present, function(p) sum(terr[codes == p]), numeric(1)),
-    present
-  )
-  log_p <- character()
-  log_c <- character()
-  log_ha <- numeric()
-  for (p in unique(imm$parent_polity_code)) {
-    kids <- imm$child_polity_code[imm$parent_polity_code == p]
-    p_idx <- which(codes == p)
-    p_land <- orig_land[[p]]
-    p_terr <- orig_terr[[p]]
-    kid_lands <- unname(orig_land[kids])
-    sub_land <- sum(kid_lands)
-    sub_terr <- sum(unname(orig_terr[kids]))
-    new_land <- max(p_land - sub_land, 0)
-    new_terr <- max(p_terr - sub_terr, 0)
-    land_scale <- if (p_land > 0) new_land / p_land else 0
-    terr_scale <- if (p_terr > 0) new_terr / p_terr else 0
-    land[p_idx] <- land[p_idx] * land_scale
-    terr[p_idx] <- terr[p_idx] * terr_scale
-    if (p_land > 0 && new_land <= 0) {
-      drop[p_idx] <- TRUE
-    }
-    carved_total <- p_land - new_land
-    per_kid <- if (sub_land > 0) {
-      carved_total * (kid_lands / sub_land)
-    } else {
-      rep(0, length(kids))
-    }
-    log_p <- c(log_p, rep(p, length(kids)))
-    log_c <- c(log_c, kids)
-    log_ha <- c(log_ha, per_kid)
-  }
-  list(
-    land_area_ha = land,
-    polity_area_ha = terr,
-    drop = drop,
-    log = tibble::tibble(
-      parent_polity_code = log_p,
-      child_polity_code = log_c,
-      carved_land_ha = log_ha
+  rel_idx <- which(is_p | is_c)
+  rel_cid <- vctrs::vec_group_id(
+    tibble::new_tibble(
+      list(lon = rows$lon[rel_idx], lat = rows$lat[rel_idx]),
+      nrow = length(rel_idx)
     )
   )
+  n_rel_cells <- max(rel_cid)
+  has_p_c <- logical(n_rel_cells)
+  has_c_c <- logical(n_rel_cells)
+  has_p_c[rel_cid[is_p[rel_idx]]] <- TRUE
+  has_c_c[rel_cid[is_c[rel_idx]]] <- TRUE
+  shared_cids <- which(has_p_c & has_c_c)
+  if (length(shared_cids) == 0L) {
+    return(list(rows = rows, summary = .pcd_carved_empty(), n_cells = 0L))
+  }
+
+  sh_map <- integer(n_rel_cells)
+  sh_map[shared_cids] <- seq_along(shared_cids)
+  sh_cid_all <- sh_map[rel_cid]
+  keep_sh <- sh_cid_all > 0L
+  sh_rows <- rel_idx[keep_sh]
+  sh_cid <- sh_cid_all[keep_sh]
+  sh_codes <- key_vals[sh_rows]
+  n_sh <- length(shared_cids)
+
+  cp_dt <- data.table::data.table(
+    .cid = sh_cid,
+    .code = sh_codes,
+    .land = rows$land_area_ha[sh_rows],
+    .terr = rows$polity_area_ha[sh_rows]
+  )
+  agg <- cp_dt[,
+    lapply(.SD, sum),
+    by = c(".cid", ".code"),
+    .SDcols = c(".land", ".terr")
+  ]
+  u_pol <- sort(unique(agg[[".code"]]))
+  data.table::set(
+    agg,
+    j = ".rk",
+    value = data.table::chmatch(agg[[".code"]], u_pol)
+  )
+  data.table::setorderv(agg, c(".cid", ".rk"))
+
+  agg_cid <- agg[[".cid"]]
+  agg_rk <- agg[[".rk"]]
+  agg_land <- agg[[".land"]]
+  agg_terr <- agg[[".terr"]]
+  cell_counts <- tabulate(agg_cid, nbins = n_sh)
+  cell_starts <- cumsum(c(1L, cell_counts[-n_sh]))
+  sig_str <- .pcd_cell_signatures(agg_cid, agg_rk, cell_counts, cell_starts)
+  sig_groups <- split(seq_len(n_sh), sig_str)
+
+  n_agg <- nrow(agg)
+  agg_lscale <- rep(1, n_agg)
+  agg_tscale <- rep(1, n_agg)
+  agg_drop <- logical(n_agg)
+  n_carved_cells <- 0L
+  log_p <- list()
+  log_c <- list()
+  log_n <- list()
+  log_ha <- list()
+  log_k <- 0L
+
+  for (s_idx in sig_groups) {
+    c0 <- s_idx[[1L]]
+    m_pol <- cell_counts[[c0]]
+    st0 <- cell_starts[[c0]]
+    present_s <- u_pol[agg_rk[st0:(st0 + m_pol - 1L)]]
+    active_pairs <- overlaps[
+      overlaps$parent_polity_code %in%
+        present_s &
+        overlaps$child_polity_code %in% present_s,
+      c("parent_polity_code", "child_polity_code"),
+      drop = FALSE
+    ]
+    if (nrow(active_pairs) == 0L) {
+      next
+    }
+    imm <- .pcd_transitive_reduce(active_pairs)
+    n_k <- length(s_idx)
+    n_carved_cells <- n_carved_cells + n_k
+    s_starts <- cell_starts[s_idx]
+
+    for (p in unique(imm$parent_polity_code)) {
+      kids <- imm$child_polity_code[imm$parent_polity_code == p]
+      p_slot <- match(p, present_s)
+      p_rows <- s_starts + (p_slot - 1L)
+      p_land <- agg_land[p_rows]
+      p_terr <- agg_terr[p_rows]
+
+      k_slots <- match(kids, present_s)
+      sub_land <- numeric(n_k)
+      sub_terr <- numeric(n_k)
+      kid_lands <- vector("list", length(k_slots))
+      for (j in seq_along(k_slots)) {
+        k_rows <- s_starts + (k_slots[[j]] - 1L)
+        kl <- agg_land[k_rows]
+        kid_lands[[j]] <- kl
+        sub_land <- sub_land + kl
+        sub_terr <- sub_terr + agg_terr[k_rows]
+      }
+
+      new_land <- pmax(p_land - sub_land, 0)
+      new_terr <- pmax(p_terr - sub_terr, 0)
+      agg_lscale[p_rows] <- data.table::fifelse(
+        p_land > 0,
+        new_land / p_land,
+        0
+      )
+      agg_tscale[p_rows] <- data.table::fifelse(
+        p_terr > 0,
+        new_terr / p_terr,
+        0
+      )
+      agg_drop[p_rows] <- p_land > 0 & new_land <= 0
+
+      carved_total <- p_land - new_land
+      pos_sub <- sub_land > 0
+      for (j in seq_along(kids)) {
+        per_kid <- data.table::fifelse(
+          pos_sub,
+          carved_total * (kid_lands[[j]] / sub_land),
+          0
+        )
+        log_k <- log_k + 1L
+        log_p[[log_k]] <- p
+        log_c[[log_k]] <- kids[[j]]
+        log_n[[log_k]] <- n_k
+        log_ha[[log_k]] <- sum(per_kid)
+      }
+    }
+  }
+
+  m_agg <- agg[cp_dt, on = c(".cid", ".code"), which = TRUE]
+  row_ls <- agg_lscale[m_agg]
+  row_ts <- agg_tscale[m_agg]
+  row_dr <- agg_drop[m_agg]
+  changed <- row_ls != 1 | row_ts != 1 | row_dr
+  if (any(changed)) {
+    chg_rows <- sh_rows[changed]
+    rows$land_area_ha[chg_rows] <- rows$land_area_ha[chg_rows] *
+      row_ls[changed]
+    rows$polity_area_ha[chg_rows] <- rows$polity_area_ha[chg_rows] *
+      row_ts[changed]
+  }
+  if (any(row_dr)) {
+    keep_out <- rep(TRUE, nrow(rows))
+    keep_out[sh_rows[row_dr]] <- FALSE
+    rows <- rows[keep_out, , drop = FALSE]
+  }
+
+  summary_tbl <- .pcd_summarise_carved_vecs(
+    log_p,
+    log_c,
+    log_n,
+    log_ha,
+    year
+  )
+  list(
+    rows = rows,
+    summary = summary_tbl,
+    n_cells = as.integer(n_carved_cells)
+  )
+}
+
+.pcd_cell_signatures <- function(agg_cid, agg_rk, cell_counts, cell_starts) {
+  n_sh <- length(cell_counts)
+  sigs <- character(n_sh)
+  c2 <- which(cell_counts == 2L)
+  if (length(c2) > 0L) {
+    st <- cell_starts[c2]
+    sigs[c2] <- paste0(agg_rk[st], ",", agg_rk[st + 1L])
+  }
+  c3 <- which(cell_counts == 3L)
+  if (length(c3) > 0L) {
+    st <- cell_starts[c3]
+    sigs[c3] <- paste0(agg_rk[st], ",", agg_rk[st + 1L], ",", agg_rk[st + 2L])
+  }
+  c1 <- which(cell_counts == 1L)
+  if (length(c1) > 0L) {
+    sigs[c1] <- as.character(agg_rk[cell_starts[c1]])
+  }
+  cm <- which(cell_counts >= 4L)
+  if (length(cm) > 0L) {
+    in_m <- agg_cid %in% cm
+    sp <- split(agg_rk[in_m], agg_cid[in_m])
+    sigs[as.integer(names(sp))] <- vapply(
+      sp,
+      paste,
+      character(1L),
+      collapse = ",",
+      USE.NAMES = FALSE
+    )
+  }
+  sigs
 }
 
 # Remove transitive edges `(p, c)` when an intermediate active polity `m`
@@ -717,42 +984,42 @@ diagnose_containment_overlap <- function(
   pairs[keep, , drop = FALSE]
 }
 
-.pcd_summarise_carved <- function(logs, year) {
-  non_empty <- Filter(function(x) !is.null(x) && nrow(x) > 0L, logs)
-  if (length(non_empty) == 0L) {
+.pcd_summarise_carved_vecs <- function(log_p, log_c, log_n, log_ha, year) {
+  if (length(log_p) == 0L) {
     return(.pcd_carved_empty())
   }
-  all_logs <- dplyr::bind_rows(non_empty)
-  key <- paste(
-    all_logs$parent_polity_code,
-    all_logs$child_polity_code,
-    sep = "\r"
+  p_vec <- unlist(log_p, use.names = FALSE)
+  c_vec <- unlist(log_c, use.names = FALSE)
+  n_vec <- unlist(log_n, use.names = FALSE)
+  ha_vec <- unlist(log_ha, use.names = FALSE)
+  key <- paste(p_vec, c_vec, sep = "\r")
+  groups <- split(seq_along(key), key)
+  first_i <- vapply(groups, `[[`, integer(1L), 1L, USE.NAMES = FALSE)
+  p_out <- p_vec[first_i]
+  c_out <- c_vec[first_i]
+  cells_out <- vapply(
+    groups,
+    function(idx) as.integer(sum(n_vec[idx])),
+    integer(1L),
+    USE.NAMES = FALSE
   )
-  groups <- split(seq_len(nrow(all_logs)), key)
-  out <- tibble::tibble(
-    year = rep(as.integer(year), length(groups)),
-    parent_polity_code = vapply(
-      groups,
-      function(idx) all_logs$parent_polity_code[[idx[[1L]]]],
-      character(1),
-      USE.NAMES = FALSE
-    ),
-    child_polity_code = vapply(
-      groups,
-      function(idx) all_logs$child_polity_code[[idx[[1L]]]],
-      character(1),
-      USE.NAMES = FALSE
-    ),
-    cells = vapply(groups, length, integer(1), USE.NAMES = FALSE),
-    carved_land_ha = vapply(
-      groups,
-      function(idx) sum(all_logs$carved_land_ha[idx]),
-      numeric(1),
-      USE.NAMES = FALSE
-    )
+  ha_out <- vapply(
+    groups,
+    function(idx) sum(ha_vec[idx]),
+    numeric(1L),
+    USE.NAMES = FALSE
   )
-  ord <- order(out$parent_polity_code, out$child_polity_code)
-  out[ord, , drop = FALSE]
+  ord <- order(p_out, c_out)
+  tibble::new_tibble(
+    list(
+      year = rep.int(as.integer(year), length(ord)),
+      parent_polity_code = p_out[ord],
+      child_polity_code = c_out[ord],
+      cells = cells_out[ord],
+      carved_land_ha = ha_out[ord]
+    ),
+    nrow = length(ord)
+  )
 }
 
 .pcd_warn_carved <- function(overlaps, carved_summary, n_cells, year) {

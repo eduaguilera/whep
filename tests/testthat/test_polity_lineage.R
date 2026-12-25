@@ -526,3 +526,37 @@ test_that("excluding-Kosovo polities carry upstream edges and walk cleanly (#157
     c("predecessor", "predecessor", "predecessor", "sibling_interval")
   )
 })
+
+test_that("resolve_polity_lineage handles repeated cell support, preserves restricted provenance, and leaks no selfref", {
+  national <- tibble::tribble(
+    ~area_code, ~year, ~harvested_area_ha,
+    185L,       1961L, 85049155,
+    185L,       2015L, 45000000
+  )
+  support_dup <- tibble::tribble(
+    ~polity_code,     ~start_year, ~end_year,
+    "F228-1945-1991", 1945L,       1991L,
+    "F228-1945-1991", 1945L,       1991L,
+    "RUS-2014-2025",  2014L,       2025L,
+    "RUS-2014-2025",  2014L,       2025L
+  )
+  nat_r <- national
+  nat_r$data_access <- "restricted"
+  nat_r <- whep::whep_carry_access(nat_r)
+  nat_r$data_access <- NULL
+
+  out_hist <- whep::resolve_polity_lineage(nat_r, support_dup)
+  out_const <- whep::resolve_polity_lineage(
+    nat_r,
+    support_dup,
+    basis = "constant_territory"
+  )
+  expect_identical(
+    out_hist$lineage_polity_code,
+    c("F228-1945-1991", "RUS-2014-2025")
+  )
+  expect_identical(whep::whep_data_access(out_hist), "restricted")
+  expect_identical(whep::whep_data_access(out_const), "restricted")
+  expect_null(attr(out_hist, ".internal.selfref"))
+  expect_null(attr(out_const, ".internal.selfref"))
+})
