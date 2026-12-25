@@ -429,6 +429,8 @@ reference:
   - build_carbon_balance
   - split_soc_inputs_by_depth
   - diagnose_soc_depth_profile
+  - adjust_humification_for_cn
+  - diagnose_humification_cn_drift
   - read_luh2_landuse
   - read_lpjml_crop_cover
   - read_lpjml_natural_cover
