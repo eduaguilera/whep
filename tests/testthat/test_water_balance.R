@@ -2664,3 +2664,178 @@ testthat::test_that("get_soc_climate_drivers multi-year leap days and shuffled i
   testthat::expect_equal(feb_2001$pet_mm, 2.0 * 28, tolerance = 1e-12)
   testthat::expect_equal(feb_2000$theta, 0.45 * 0.42, tolerance = 1e-12)
 })
+
+testthat::test_that("build_water_balance and get_soc_climate_drivers carry restricted provenance (#1615)", {
+  mk_rest <- function(df, drop_col = TRUE) {
+    out <- whep::whep_carry_access(
+      dplyr::mutate(df, data_access = "restricted")
+    )
+    if (drop_col) {
+      out <- dplyr::select(out, -"data_access")
+    }
+    out
+  }
+  expect_restricted_guard <- function(out) {
+    testthat::expect_true(inherits(out, "whep_restricted_tbl"))
+    testthat::expect_identical(whep::whep_data_access(out), "restricted")
+    testthat::expect_error(
+      whep::whep_assert_publishable(out),
+      class = "whep_restricted_publish"
+    )
+    agg <- dplyr::summarise(out, n = dplyr::n())
+    testthat::expect_identical(whep::whep_data_access(agg), "restricted")
+    testthat::expect_error(
+      whep::whep_assert_publishable(agg),
+      class = "whep_restricted_publish"
+    )
+  }
+  expect_unmarked_guard <- function(out) {
+    testthat::expect_false(inherits(out, "whep_restricted_tbl"))
+    testthat::expect_identical(whep::whep_data_access(out), "unknown")
+    testthat::expect_no_error(whep::whep_assert_publishable(out))
+  }
+
+  cells <- tibble::tribble(
+    ~lon, ~lat, ~year,
+    -3.25, 40.25, 2000L,
+    9.25, 47.75, 2000L
+  )
+  wb_open <- list(
+    transp = dplyr::mutate(cells, value = c(100, 120)),
+    evap = dplyr::mutate(cells, value = c(50, 60)),
+    interc = dplyr::mutate(cells, value = c(10, 15)),
+    prec = dplyr::mutate(cells, value = c(300, 400)),
+    irrig = dplyr::mutate(cells, value = c(20, 10)),
+    runoff = dplyr::mutate(cells, value = c(120, 150)),
+    seepage = dplyr::mutate(cells, value = c(40, 55)),
+    swc = tidyr::expand_grid(cells, month = c(1L, 12L), layer = 1L) |>
+      dplyr::mutate(value = 0.4),
+    cell_polity = tibble::tribble(
+      ~lon, ~lat, ~polity_code, ~polity_frac, ~cell_area_ha,
+      -3.25, 40.25, "ESP-1978-2025", 1, 20000,
+      9.25, 47.75, "AUT-1919-2025", 1, 30000
+    )
+  )
+
+  # Open inputs stay unmarked
+  expect_unmarked_guard(whep::build_water_balance(
+    method = list(blue_green = "irrig_share"),
+    resolution = "grid",
+    data = wb_open
+  ))
+  expect_unmarked_guard(whep::build_water_balance(
+    method = list(blue_green = "irrig_share"),
+    resolution = "polity",
+    data = wb_open
+  ))
+
+  # Restricted hydrology flux propagates through grid and polity resolutions
+  wb_flux_r <- wb_open
+  wb_flux_r$transp <- mk_rest(wb_open$transp, drop_col = TRUE)
+  expect_restricted_guard(whep::build_water_balance(
+    method = list(blue_green = "irrig_share"),
+    resolution = "grid",
+    data = wb_flux_r
+  ))
+  expect_restricted_guard(whep::build_water_balance(
+    method = list(blue_green = "irrig_share"),
+    resolution = "polity",
+    data = wb_flux_r
+  ))
+
+  # Restricted cell_polity (including legacy area_code) and unsorted inputs
+  wb_cp_r <- wb_open
+  wb_cp_r$cell_polity <- mk_rest(
+    tibble::tribble(
+      ~lon, ~lat, ~area_code, ~polity_frac, ~cell_area_ha,
+      9.25, 47.75, 11L, 1, 30000,
+      -3.25, 40.25, 203L, 1, 20000
+    ),
+    drop_col = FALSE
+  )
+  expect_restricted_guard(whep::build_water_balance(
+    method = list(blue_green = "irrig_share"),
+    resolution = "grid",
+    data = wb_cp_r
+  ))
+  expect_restricted_guard(whep::build_water_balance(
+    method = list(blue_green = "irrig_share"),
+    resolution = "polity",
+    data = wb_cp_r
+  ))
+
+  # Restricted per-CFT cube under blue_green = "cft_native"
+  wb_cft_r <- wb_open
+  wb_cft_r$cft_consump_water_b <- mk_rest(
+    dplyr::mutate(cells, band_name = "irrigated wheat", value = c(30, 15))
+  )
+  wb_cft_r$cft_consump_water_g <- dplyr::mutate(
+    cells,
+    band_name = "irrigated wheat",
+    value = c(100, 120)
+  )
+  wb_cft_r$stand_frac <- dplyr::mutate(
+    cells,
+    band_name = "irrigated wheat",
+    value = c(0.5, 0.5)
+  )
+  expect_restricted_guard(whep::build_water_balance(
+    method = list(blue_green = "cft_native"),
+    resolution = "grid",
+    data = wb_cft_r
+  ))
+
+  # 0-row restricted inputs carry provenance through both resolutions
+  wb_empty_r <- lapply(wb_open, \(df) df[0L, ])
+  wb_empty_r$transp <- mk_rest(wb_open$transp)[0L, ]
+  testthat::expect_identical(
+    whep::whep_data_access(wb_empty_r$transp),
+    "restricted"
+  )
+  expect_restricted_guard(whep::build_water_balance(
+    method = list(blue_green = "irrig_share"),
+    resolution = "grid",
+    data = wb_empty_r
+  ))
+  expect_restricted_guard(whep::build_water_balance(
+    method = list(blue_green = "irrig_share"),
+    resolution = "polity",
+    data = wb_empty_r
+  ))
+
+  # get_soc_climate_drivers: restricted climate/polity inputs vs open inputs
+  sc_cells <- tibble::tibble(lon = -3.25, lat = 40.25)
+  sc_months <- tidyr::expand_grid(sc_cells, year = 2000L:2001L, month = 1L:12L)
+  sc_open <- list(
+    temp = dplyr::mutate(sc_months, value = 10 + .data$month),
+    pet = dplyr::mutate(sc_months, value = 2.0),
+    prec = dplyr::mutate(sc_months, value = 50),
+    irrig = dplyr::mutate(sc_months, value = 5),
+    swc = dplyr::mutate(sc_months, layer = 1L, value = 0.45),
+    clay = dplyr::mutate(sc_cells, clay_pct = 25),
+    cell_polity = tibble::tibble(
+      lon = -3.25,
+      lat = 40.25,
+      polity_code = "ESP-1978-2025"
+    ),
+    soil_hydraulic = dplyr::mutate(
+      sc_cells,
+      t_field = 0.30,
+      t_wilt = 0.12,
+      porosity = 0.42
+    )
+  )
+  expect_unmarked_guard(whep::get_soc_climate_drivers(data = sc_open))
+
+  sc_rest <- sc_open
+  sc_rest$temp <- mk_rest(sc_open$temp)
+  expect_restricted_guard(whep::get_soc_climate_drivers(data = sc_rest))
+
+  sc_rest_legacy <- sc_open
+  sc_rest_legacy$cell_polity <- mk_rest(
+    tibble::tibble(lon = -3.25, lat = 40.25, area_code = 203L)
+  )
+  expect_restricted_guard(
+    whep::get_soc_climate_drivers(data = sc_rest_legacy)
+  )
+})

@@ -3906,3 +3906,198 @@ testthat::test_that("fill_proxy_growth with proxy_smooth_window = 3 produces exa
   )
   testthat::expect_equal(fra$value, 2 * expected_vals, tolerance = 1e-12)
 })
+
+# Restricted-data provenance & 0-length guard ----------------------------------
+
+testthat::test_that("fill_linear, fill_sum, and fill_proxy_growth carry restricted provenance (#1615)", {
+  mk_rest <- function(df, drop_col = TRUE) {
+    out <- whep::whep_carry_access(
+      dplyr::mutate(df, data_access = "restricted")
+    )
+    if (drop_col) {
+      out <- dplyr::select(out, -"data_access")
+    }
+    out
+  }
+  expect_restricted_guard <- function(out) {
+    testthat::expect_true(inherits(out, "whep_restricted_tbl"))
+    testthat::expect_identical(whep::whep_data_access(out), "restricted")
+    testthat::expect_error(
+      whep::whep_assert_publishable(out),
+      class = "whep_restricted_publish"
+    )
+    agg <- dplyr::summarise(out, n = dplyr::n())
+    testthat::expect_identical(whep::whep_data_access(agg), "restricted")
+    testthat::expect_error(
+      whep::whep_assert_publishable(agg),
+      class = "whep_restricted_publish"
+    )
+  }
+  expect_unmarked_guard <- function(out) {
+    testthat::expect_false(inherits(out, "whep_restricted_tbl"))
+    testthat::expect_identical(whep::whep_data_access(out), "unknown")
+    testthat::expect_no_error(whep::whep_assert_publishable(out))
+  }
+
+  # fill_linear: sorted/unsorted x narrow/full x 0-row x data_access col x dt
+  lin_base <- tibble::tibble(
+    category = c("a", "a", "a", "b", "b", "b"),
+    year = c(2015L, 2016L, 2017L, 2015L, 2016L, 2017L),
+    value = c(1, NA, 3, 2, NA, 6),
+    extra = seq_len(6L)
+  )
+  lin_rest <- mk_rest(lin_base, drop_col = TRUE)
+  lin_unsorted <- lin_rest[c(6L, 2L, 4L, 1L, 5L, 3L), ]
+  lin_with_col <- mk_rest(lin_base, drop_col = FALSE)
+
+  expect_restricted_guard(
+    whep::fill_linear(lin_rest, value, .by = "category")
+  )
+  expect_restricted_guard(
+    whep::fill_linear(lin_unsorted, value, .by = "category")
+  )
+  expect_restricted_guard(
+    whep::fill_linear(
+      dplyr::select(lin_rest, -"extra"),
+      value,
+      .by = "category"
+    )
+  )
+  expect_restricted_guard(
+    whep::fill_linear(
+      dplyr::select(lin_unsorted, -"extra"),
+      value,
+      .by = "category"
+    )
+  )
+  expect_restricted_guard(
+    whep::fill_linear(lin_with_col, value, .by = "category")
+  )
+  expect_restricted_guard(
+    whep::fill_linear(lin_rest[0L, ], value, .by = "category")
+  )
+
+  # Restricted & open data.table inputs: provenance preserved, caller untouched
+  dt_rest <- data.table::as.data.table(lin_unsorted)
+  dt_rest_snap <- data.table::copy(dt_rest)
+  expect_restricted_guard(
+    whep::fill_linear(dt_rest, value, .by = "category")
+  )
+  testthat::expect_identical(dt_rest, dt_rest_snap)
+
+  dt_open <- data.table::as.data.table(lin_base[c(6L, 2L, 4L, 1L, 5L, 3L), ])
+  dt_open_snap <- data.table::copy(dt_open)
+  expect_unmarked_guard(whep::fill_linear(dt_open, value, .by = "category"))
+  testthat::expect_identical(dt_open, dt_open_snap)
+  expect_unmarked_guard(whep::fill_linear(lin_base, value, .by = "category"))
+
+  # fill_sum: sorted, unsorted, 0-row, and open
+  sum_base <- tibble::tibble(
+    category = c("a", "a", "a", "b", "b", "b"),
+    year = c(2015L, 2016L, 2017L, 2015L, 2016L, 2017L),
+    value = c(1, NA, 5, 2, NA, 6),
+    chg = c(0, 2, 1, 0, 1, 2)
+  )
+  sum_rest <- mk_rest(sum_base, drop_col = TRUE)
+  sum_unsorted <- sum_rest[c(5L, 1L, 6L, 3L, 2L, 4L), ]
+  expect_restricted_guard(
+    whep::fill_sum(sum_rest, value, chg, .by = "category")
+  )
+  expect_restricted_guard(
+    whep::fill_sum(sum_unsorted, value, chg, .by = "category")
+  )
+  expect_restricted_guard(
+    whep::fill_sum(sum_rest[0L, ], value, chg, .by = "category")
+  )
+  expect_unmarked_guard(whep::fill_sum(sum_base, value, chg, .by = "category"))
+
+  # fill_proxy_growth: narrow sorted/unsorted, detailed, fill_scope, 0-row, open
+  pg_base <- tibble::tibble(
+    country = rep("ESP", 4L),
+    year = 2010L:2013L,
+    gdp = c(1000, NA, NA, 1200),
+    pop = c(46, 46.5, 47, 47.5),
+    extra = seq_len(4L)
+  )
+  pg_rest <- mk_rest(pg_base, drop_col = TRUE)
+  pg_unsorted <- pg_rest[c(4L, 2L, 1L, 3L), ]
+
+  expect_restricted_guard(
+    whep::fill_proxy_growth(
+      pg_rest,
+      gdp,
+      "pop",
+      .by = "country",
+      verbose = FALSE
+    )
+  )
+  expect_restricted_guard(
+    whep::fill_proxy_growth(
+      pg_unsorted,
+      gdp,
+      "pop",
+      .by = "country",
+      verbose = FALSE
+    )
+  )
+  expect_restricted_guard(
+    whep::fill_proxy_growth(
+      pg_rest,
+      gdp,
+      "pop",
+      .by = "country",
+      output_format = "detailed",
+      verbose = FALSE
+    )
+  )
+  expect_restricted_guard(
+    whep::fill_proxy_growth(
+      pg_rest,
+      gdp,
+      "pop",
+      .by = "country",
+      fill_scope = rlang::quo(year >= 2011L),
+      verbose = FALSE
+    )
+  )
+  expect_restricted_guard(
+    whep::fill_proxy_growth(
+      pg_rest[0L, ],
+      gdp,
+      "pop",
+      .by = "country",
+      verbose = FALSE
+    )
+  )
+  expect_restricted_guard(
+    whep::fill_proxy_growth(
+      pg_rest[0L, ],
+      gdp,
+      "pop",
+      .by = "country",
+      output_format = "detailed",
+      verbose = FALSE
+    )
+  )
+  expect_unmarked_guard(
+    whep::fill_proxy_growth(
+      pg_base,
+      gdp,
+      "pop",
+      .by = "country",
+      verbose = FALSE
+    )
+  )
+})
+
+testthat::test_that(".seg_rev_cummin returns numeric(0) on empty input and matches reverse cummin", {
+  testthat::expect_identical(
+    whep:::.seg_rev_cummin(numeric(), integer()),
+    numeric(0)
+  )
+  testthat::expect_equal(whep:::.seg_rev_cummin(1, 1L), 1)
+  testthat::expect_equal(
+    whep:::.seg_rev_cummin(c(1, 0, 1, 1, 0, 1), c(1L, 1L, 1L, 2L, 2L, 2L)),
+    c(0, 0, 1, 0, 0, 1)
+  )
+})

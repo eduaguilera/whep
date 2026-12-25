@@ -193,7 +193,8 @@ build_water_balance <- function(
   entered$data |>
     .wb_finalise(method, resolution) |>
     .nb_exit_polity(entered) |>
-    .balance_polity_tail(polity_validity)
+    .balance_polity_tail(polity_validity) |>
+    whep_carry_access(attached, data)
 }
 
 #' Assemble monthly SOC climate drivers from CRU climate and LPJmL hydrology.
@@ -311,14 +312,18 @@ get_soc_climate_drivers <- function(
   }
   out <- .socd_build(run_dir, years, polity_validity, partial_year, data)
   if (rlang::has_name(out, "polity_code")) {
-    return(.apply_polity_validity(
-      tibble::as_tibble(out),
-      polity_validity,
-      attach_flag = TRUE
-    ))
+    return(
+      .apply_polity_validity(
+        tibble::as_tibble(out),
+        polity_validity,
+        attach_flag = TRUE
+      ) |>
+        whep_carry_access(out, data)
+    )
   }
   status <- if (polity_validity == "flag") "flag" else NULL
-  .add_reporting_polity_columns(out, mapping_status = status)
+  .add_reporting_polity_columns(out, mapping_status = status) |>
+    whep_carry_access(out, data)
 }
 
 # The monthly SOC climate drivers WITHOUT the reporting polity columns.
@@ -413,14 +418,13 @@ get_soc_climate_drivers <- function(
       )
   })
   flux_parts <- .wbp_annual_flux_batch(raw_fluxes, method$partial_year)
-  swc <- .wb_swc_change(
-    data$swc %||% read_lpjml_hydrology("swc", monthly = TRUE),
-    method$partial_year
-  )
+  swc_raw <- data$swc %||% read_lpjml_hydrology("swc", monthly = TRUE)
+  swc <- .wb_swc_change(swc_raw, method$partial_year)
   wide <- .wbp_inner_join_many(
     c(flux_parts, list(swc)),
     c("lon", "lat", "year")
-  )
+  ) |>
+    whep_carry_access(raw_fluxes, swc_raw)
   .wb_attach_cft_consump(wide, data, bands, method)
 }
 
@@ -556,7 +560,14 @@ get_soc_climate_drivers <- function(
     .init = wide,
     stand_frac = stand_frac
   )
-  .wb_attach_cell_consump(out, data, bands, stand_frac)
+  .wb_attach_cell_consump(out, data, bands, stand_frac) |>
+    whep_carry_access(
+      wide,
+      stand_frac,
+      data$cft_consump_water_b,
+      data$cft_consump_water_g,
+      data$cft_nir
+    )
 }
 
 # Attach the all-band (whole-cell) blue/green consumptive totals the AET split
@@ -1231,7 +1242,7 @@ get_soc_climate_drivers <- function(
   cols[["runoff_mm"]] <- runoff
   cols[["pet_mm"]] <- rep(NA_real_, n)
   cols[["drainage_mm"]] <- drainage
-  tibble::new_tibble(cols, nrow = n)
+  whep_carry_access(tibble::new_tibble(cols, nrow = n), wide)
 }
 
 # The runoff that does not pass through the seepage (whep#1530). LPJmL's total
@@ -1298,7 +1309,7 @@ get_soc_climate_drivers <- function(
   cols[["blue_consump_mm"]] <- cols[["consump_blue_mm"]]
   cols[["green_consump_mm"]] <- cols[["consump_green_mm"]]
   cols[[".bg_method"]] <- rep("cft_native", n)
-  tibble::new_tibble(cols, nrow = n)
+  whep_carry_access(tibble::new_tibble(cols, nrow = n), terms)
 }
 
 # Blue/green split from the irrigation share of water input. Labelled
@@ -1323,7 +1334,7 @@ get_soc_climate_drivers <- function(
   cols[["blue_consump_mm"]] <- aet_blue
   cols[["green_consump_mm"]] <- aet_green
   cols[[".bg_method"]] <- rep(bg_method, n)
-  tibble::new_tibble(cols, nrow = n)
+  whep_carry_access(tibble::new_tibble(cols, nrow = n), terms)
 }
 
 # Attach polity key, polity_frac and cell_area_ha from the cell-polity crosswalk.
@@ -1342,7 +1353,8 @@ get_soc_climate_drivers <- function(
   )
   .wb_warn_uncovered_cells(terms, crosswalk)
   .wbp_inner_join_dt(terms, crosswalk, c("lon", "lat")) |>
-    .wb_drop_unsimulated()
+    .wb_drop_unsimulated() |>
+    whep_carry_access(terms, crosswalk)
 }
 
 .wb_normalize_cell_polity <- function(cell_polity, extra_cols = character()) {
@@ -1418,9 +1430,12 @@ get_soc_climate_drivers <- function(
       the non-finite drainage they would otherwise inject."
   ))
   keep <- which(fin)
-  tibble::new_tibble(
-    lapply(as.list(joined), `[`, keep),
-    nrow = length(keep)
+  whep_carry_access(
+    tibble::new_tibble(
+      lapply(as.list(joined), `[`, keep),
+      nrow = length(keep)
+    ),
+    joined
   )
 }
 
@@ -1454,7 +1469,10 @@ get_soc_climate_drivers <- function(
     "cell_area_ha"
   )
   cols[["method_water"]] <- rep(mw_label, n)
-  grid <- tibble::new_tibble(cols[keep_cols], nrow = n)
+  grid <- whep_carry_access(
+    tibble::new_tibble(cols[keep_cols], nrow = n),
+    terms
+  )
   if (resolution == "grid") {
     .wb_drop_polity_cols(grid)
   } else {
@@ -1465,7 +1483,10 @@ get_soc_climate_drivers <- function(
 # Drop the aggregation-only helper columns from the grid output.
 .wb_drop_polity_cols <- function(grid) {
   keep <- setdiff(names(grid), c("polity_frac", "cell_area_ha"))
-  tibble::new_tibble(as.list(grid)[keep], nrow = nrow(grid))
+  whep_carry_access(
+    tibble::new_tibble(as.list(grid)[keep], nrow = nrow(grid)),
+    grid
+  )
 }
 
 # Aggregate the grid to (year, polity_code): depth columns area-weighted mean,
@@ -1496,7 +1517,7 @@ get_soc_climate_drivers <- function(
       out[[col]] <- numeric(0L)
     }
     out[["method_water"]] <- character(0L)
-    return(tibble::new_tibble(out, nrow = 0L))
+    return(whep_carry_access(tibble::new_tibble(out, nrow = 0L), grid))
   }
 
   weight <- grid[["polity_frac"]] * grid[["cell_area_ha"]]
@@ -1581,7 +1602,7 @@ get_soc_climate_drivers <- function(
     ))
     out[["method_water"]] <- mw[!duplicated(key_dt)]
   }
-  tibble::new_tibble(out, nrow = n_grp)
+  whep_carry_access(tibble::new_tibble(out, nrow = n_grp), grid)
 }
 
 # Area-weighted mean that returns NA (never NaN) when no valid positive-weight
@@ -1675,37 +1696,49 @@ get_soc_climate_drivers <- function(
     )
   swc <- .filter_years_if_present(tibble::as_tibble(swc), years)
   if (nrow(swc) == 0L) {
-    return(tibble::tibble(
-      lon = swc[["lon"]][0L],
-      lat = swc[["lat"]][0L],
-      year = swc[["year"]][0L],
-      month = swc[["month"]][0L],
-      swc_topsoil = swc[["value"]][0L]
+    return(whep_carry_access(
+      tibble::tibble(
+        lon = swc[["lon"]][0L],
+        lat = swc[["lat"]][0L],
+        year = swc[["year"]][0L],
+        month = swc[["month"]][0L],
+        swc_topsoil = swc[["value"]][0L]
+      ),
+      swc,
+      pin
     ))
   }
   if (rlang::has_name(swc, "layer")) {
     lay <- swc[["layer"]]
     idx <- which(lay == min(lay))
-    return(tibble::new_tibble(
-      list(
-        lon = swc[["lon"]][idx],
-        lat = swc[["lat"]][idx],
-        year = swc[["year"]][idx],
-        month = swc[["month"]][idx],
-        swc_topsoil = swc[["value"]][idx]
+    return(whep_carry_access(
+      tibble::new_tibble(
+        list(
+          lon = swc[["lon"]][idx],
+          lat = swc[["lat"]][idx],
+          year = swc[["year"]][idx],
+          month = swc[["month"]][idx],
+          swc_topsoil = swc[["value"]][idx]
+        ),
+        nrow = length(idx)
       ),
-      nrow = length(idx)
+      swc,
+      pin
     ))
   }
-  tibble::new_tibble(
-    list(
-      lon = swc[["lon"]],
-      lat = swc[["lat"]],
-      year = swc[["year"]],
-      month = swc[["month"]],
-      swc_topsoil = swc[["value"]]
+  whep_carry_access(
+    tibble::new_tibble(
+      list(
+        lon = swc[["lon"]],
+        lat = swc[["lat"]],
+        year = swc[["year"]],
+        month = swc[["month"]],
+        swc_topsoil = swc[["value"]]
+      ),
+      nrow = nrow(swc)
     ),
-    nrow = nrow(swc)
+    swc,
+    pin
   )
 }
 
@@ -1738,7 +1771,7 @@ get_soc_climate_drivers <- function(
   groups <- purrr::map(sources, \(x) .wbp_split_year_idx(x[["year"]]))
   shared <- Reduce(intersect, purrr::map(groups, names))
   if (length(shared) == 0L) {
-    return(tibble::tibble())
+    return(whep_carry_access(tibble::tibble(), sources, pin))
   }
   sf_list <- purrr::map(shared, \(year) {
     .socd_cell_shortfall(sources, groups, year)
@@ -1759,10 +1792,14 @@ get_soc_climate_drivers <- function(
     }
   )
   if (length(parts) == 1L) {
-    return(parts[[1L]])
+    return(whep_carry_access(parts[[1L]], sources, pin))
   }
   bound <- data.table::rbindlist(parts)
-  tibble::new_tibble(as.list(bound), nrow = nrow(bound))
+  whep_carry_access(
+    tibble::new_tibble(as.list(bound), nrow = nrow(bound)),
+    sources,
+    pin
+  )
 }
 
 # The four monthly driver series, each renamed to the column it contributes.
@@ -2312,7 +2349,8 @@ get_soc_climate_drivers <- function(
     "method_water_input"
   )
   tibble::new_tibble(as.list(out)[keep], nrow = nrow(out)) |>
-    .nb_exit_polity(entered)
+    .nb_exit_polity(entered) |>
+    whep_carry_access(swc, monthly, clay, polity, hydraulic, soil_temp)
 }
 
 # Shifted or vacuous clay, soil_hydraulic or supplied soil_temp left-join to
@@ -2425,7 +2463,7 @@ get_soc_climate_drivers <- function(
     list(temp_soil_c = sum(value)),
     by = c("lon", "lat", "year", "month")
   ]
-  tibble::new_tibble(as.list(agg), nrow = nrow(agg))
+  whep_carry_access(tibble::new_tibble(as.list(agg), nrow = nrow(agg)), layers)
 }
 
 # Read (or accept via data$soil_hydraulic) the per-cell soil hydraulic

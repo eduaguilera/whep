@@ -30,7 +30,8 @@ calculate_crop_bnf <- function(x, symbiotic_params = list()) {
     .bnf_ensure_env_cols() |>
     .bnf_join_params() |>
     .bnf_crop_factors(p) |>
-    .bnf_crop_estimates()
+    .bnf_crop_estimates() |>
+    whep_carry_access(x)
 }
 
 #' Estimate symbiotic biological nitrogen fixation by weeds and cover crops.
@@ -66,7 +67,8 @@ calculate_weed_bnf <- function(x, symbiotic_params = list()) {
   x |>
     .bnf_ensure_env_cols() |>
     .bnf_weed_spont_legumes() |>
-    .bnf_weed_estimates(p)
+    .bnf_weed_estimates(p) |>
+    whep_carry_access(x)
 }
 
 #' Estimate non-symbiotic biological nitrogen fixation.
@@ -99,7 +101,8 @@ calculate_nonsymbiotic_bnf <- function(
   x |>
     .bnf_ensure_env_cols() |>
     .bnf_ensure_base_rate() |>
-    .bnf_nonsymbiotic_estimates(ns, soil)
+    .bnf_nonsymbiotic_estimates(ns, soil) |>
+    whep_carry_access(x)
 }
 
 #' Estimate total biological nitrogen fixation.
@@ -141,18 +144,24 @@ calculate_bnf <- function(
 ) {
   # Without rows there is no climate to split by.
   if (rlang::has_name(x, "climate_type") && nrow(x) > 0) {
-    return(.bnf_by_climate(
+    return(whep_carry_access(
+      .bnf_by_climate(
+        x,
+        symbiotic_params,
+        nonsymbiotic_params,
+        soil_params
+      ),
+      x
+    ))
+  }
+  whep_carry_access(
+    .bnf_combine_components(
       x,
       symbiotic_params,
       nonsymbiotic_params,
       soil_params
-    ))
-  }
-  .bnf_combine_components(
-    x,
-    symbiotic_params,
-    nonsymbiotic_params,
-    soil_params
+    ),
+    x
   )
 }
 
@@ -183,7 +192,8 @@ summarize_bnf <- function(x, group_by = "item_prod_code") {
     "summarize_bnf"
   )
   groups <- intersect(group_by, names(x))
-  .bnfp_summarize_dt(x, groups)
+  .bnfp_summarize_dt(x, groups) |>
+    whep_carry_access(x)
 }
 
 # ---- Private helpers --------------------------------------------------

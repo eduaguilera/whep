@@ -123,21 +123,24 @@ fill_linear <- function(
       ))
     }
   }
-  .dt_to_tibble(.fill_linear_dt(
-    data = data,
-    value_col = {{ value_col }},
-    time_col = {{ time_col }},
-    interpolate = interpolate,
-    log_space = log_space,
-    fill_forward = fill_forward,
-    fill_backward = fill_backward,
-    value_smooth_window = value_smooth_window,
-    .by = .by,
-    .copy = .copy,
-    max_gap = max_gap,
-    max_jump = max_jump,
-    breaks = breaks
-  ))
+  whep_carry_access(
+    .dt_to_tibble(.fill_linear_dt(
+      data = data,
+      value_col = {{ value_col }},
+      time_col = {{ time_col }},
+      interpolate = interpolate,
+      log_space = log_space,
+      fill_forward = fill_forward,
+      fill_backward = fill_backward,
+      value_smooth_window = value_smooth_window,
+      .by = .by,
+      .copy = .copy,
+      max_gap = max_gap,
+      max_jump = max_jump,
+      breaks = breaks
+    )),
+    data
+  )
 }
 
 #' Interpolate anchor points at arbitrary output positions.
@@ -380,7 +383,7 @@ interp_vec <- function(x, y, xout, log_space = FALSE, rule = 1) {
     out <- .dt_to_tibble(data)
     out[[val_name]] <- filled[[val_name]]
     out[[src_name]] <- filled[[src_name]]
-    return(out)
+    return(whep_carry_access(out, data))
   }
 
   work_dt <- data.table::as.data.table(unclass(data)[needed])
@@ -432,7 +435,7 @@ interp_vec <- function(x, y, xout, log_space = FALSE, rule = 1) {
   if (!src_name %in% orig_names) {
     out_list[[src_name]] <- filled[[src_name]]
   }
-  tibble::new_tibble(out_list, nrow = nrow(filled))
+  whep_carry_access(tibble::new_tibble(out_list, nrow = nrow(filled)), data)
 }
 
 .gfp_has_sorted_dup <- function(grp, tm_raw) {
@@ -966,7 +969,7 @@ interp_vec <- function(x, y, xout, log_space = FALSE, rule = 1) {
 # data.table attributes (including `.internal.selfref` and `sorted`) without
 # an intermediate `as.data.frame()` copy.
 .dt_to_tibble <- function(dt) {
-  tibble::new_tibble(as.list(dt), nrow = nrow(dt))
+  whep_carry_access(tibble::new_tibble(as.list(dt), nrow = nrow(dt)), dt)
 }
 
 # Check if a data.frame is already sorted by the given columns.
@@ -1456,7 +1459,7 @@ fill_sum <- function(
     )
     data.table::set(dt, j = value_col_name, value = res$value)
     data.table::set(dt, j = source_col_name, value = res$source)
-    return(.dt_to_tibble(dt))
+    return(whep_carry_access(.dt_to_tibble(dt), data))
   }
 
   res <- .gfp_fill_sum_core(
@@ -1469,7 +1472,7 @@ fill_sum <- function(
   out <- .dt_to_tibble(data)
   out[[value_col_name]] <- res$value
   out[[source_col_name]] <- res$source
-  out
+  whep_carry_access(out, data)
 }
 
 .gfp_fill_sum_core <- function(
@@ -1700,26 +1703,29 @@ fill_proxy_growth <- function(
       out <- .dt_to_tibble(data)
       out[[value_col_name]] <- filled[[value_col_name]]
       out[[src_col]] <- filled[[src_col]]
-      return(out)
+      return(whep_carry_access(out, data))
     }
   }
 
-  .dt_to_tibble(.fg_run_core(
-    data,
-    value_col_name,
-    proxy_col,
-    time_col_name,
-    .by,
-    max_gap,
-    max_gap_linear,
-    fill_scope,
-    value_smooth_window,
-    proxy_smooth_window,
-    output_format,
-    verbose,
-    max_jump = max_jump,
-    .copy = TRUE
-  ))
+  whep_carry_access(
+    .dt_to_tibble(.fg_run_core(
+      data,
+      value_col_name,
+      proxy_col,
+      time_col_name,
+      .by,
+      max_gap,
+      max_gap_linear,
+      fill_scope,
+      value_smooth_window,
+      proxy_smooth_window,
+      output_format,
+      verbose,
+      max_jump = max_jump,
+      .copy = TRUE
+    )),
+    data
+  )
 }
 
 .fg_needed_cols <- function(data, value_col, proxy_col, time_col, .by) {
@@ -2920,7 +2926,10 @@ fill_proxy_growth <- function(
 # Reverse segmented cummin.
 .seg_rev_cummin <- function(x, seg_id) {
   nn <- length(x)
-  rev_idx <- nn:1L
+  if (nn == 0L) {
+    return(numeric())
+  }
+  rev_idx <- seq.int(nn, 1L, by = -1L)
   .seg_cummin(x[rev_idx], seg_id[rev_idx])[rev_idx]
 }
 
