@@ -28,14 +28,30 @@
 #'     for exact closure).
 #'   - `mc_draws`: Non-negative integer number of Monte Carlo prior draws
 #'     propagated through the exact bounded solver to compute empirical
-#'     `sd_mc`, `q05`, and `q95` (default `0L`).
+#'     `sd_mc`, `q05`, and `q95` when `mc_policy = "manual"` (default `0L`).
+#'   - `mc_policy`: Truncation uncertainty policy: `"manual"` (default,
+#'     reproducing closed-form active-set GLS when `mc_draws = 0L` or running
+#'     `mc_draws` draws on every block) or `"auto_bound_active"` (opt-in;
+#'     automatically triggers deterministic seeded Monte Carlo draws of size
+#'     `auto_mc_draws` only when `any(bound_active)` is `TRUE`, keeping fast
+#'     closed-form GLS on unconstrained blocks without altering `value`).
+#'   - `auto_mc_draws`: Integer `>= 2L` number of Monte Carlo draws used when
+#'     `mc_policy = "auto_bound_active"` triggers on a bound-active block
+#'     (default `200L`).
 #'   - `seed`: Optional scalar RNG seed for reproducible Monte Carlo draws,
-#'     scoped with [withr::with_preserve_seed()] (default `NULL`).
+#'     scoped with [withr::with_preserve_seed()] (default `NULL`; under
+#'     `mc_policy = "auto_bound_active"`, defaults to `2026L` when neither
+#'     `seed` nor `mc_seed` is provided).
+#'   - `mc_seed`: Optional alias for `seed` (default `NULL`).
 #'
 #' @return A list of class `"whep_balance_fit"` with components:
 #'   - `elements`: A tibble with columns `index`, `x0`, `value`,
 #'     `adjustment`, `sd_prior`, `sd_post`, and `bound_active`, plus
-#'     `sd_mc`, `q05`, and `q95` when `options$mc_draws > 0L`.
+#'     `sd_mc`, `q05`, and `q95` when `options$mc_draws > 0L`. Under
+#'     `options$mc_policy = "auto_bound_active"`, also includes `sd_post_gls`,
+#'     `sd_mc`, `q05`, `q95`, `mc_triggered`, and `uncertainty_method`, with
+#'     `sd_post` set to `sd_mc` on triggered bound-active blocks and
+#'     closed-form GLS on unconstrained blocks.
 #'   - `discrepancy`: Numeric scalar statistical discrepancy (`0` when
 #'     `discrepancy_sd` is `NULL`).
 #'   - `feasible`: Logical scalar indicating whether the bounded problem
@@ -43,6 +59,8 @@
 #'   - `residual`: Numeric scalar constraint residual
 #'     `sum(g * value) - discrepancy - rhs`.
 #'   - `lambda`: Numeric scalar dual multiplier (`NA_real_` if infeasible).
+#'   - `mc_triggered`, `uncertainty_method`, `mc_draws_used`: Provenance
+#'     fields appended when `options$mc_policy = "auto_bound_active"`.
 #'
 #' @export
 #'
@@ -70,6 +88,10 @@ reconcile_balance_block <- function(
   rhs_num <- as.numeric(rhs)
 
   core <- .rb_solve_block_aug(x0_num, sd_num, g_num, rhs_num, opt)
+
+  if (identical(opt$mc_policy, "auto_bound_active")) {
+    return(.rbt_block_auto_output(x0_num, sd_num, g_num, rhs_num, opt, core))
+  }
 
   if (opt$mc_draws > 0L) {
     mc <- .rb_block_mc_dispatch(
@@ -296,15 +318,31 @@ reconcile_balance_multi <- function(
 #'   - `sd_floor`: Non-negative numeric minimum prior standard deviation
 #'     for elements without an explicit `<element>_sd` column
 #'     (default `1e-3`).
-#'   - `mc_draws`: Non-negative integer Monte Carlo draws per row
-#'     (default `0L`). When positive, appends `<element>_sd_mc` columns.
+#'   - `mc_draws`: Non-negative integer Monte Carlo draws per row under
+#'     `mc_policy = "manual"` (default `0L`). When positive, appends
+#'     `<element>_sd_mc` columns.
+#'   - `mc_policy`: Truncation uncertainty policy: `"manual"` (default,
+#'     reproducing existing behavior byte-for-byte) or `"auto_bound_active"`
+#'     (opt-in; automatically triggers deterministic seeded Monte Carlo draws
+#'     of size `auto_mc_draws` only on rows where `balance_bound_active` is
+#'     `TRUE`, keeping fast closed-form GLS on unconstrained rows without
+#'     altering reconciled element values).
+#'   - `auto_mc_draws`: Integer `>= 2L` number of Monte Carlo draws run on
+#'     bound-active rows when `mc_policy = "auto_bound_active"`
+#'     (default `200L`).
 #'   - `seed`: Optional scalar RNG seed scoped across the call with
-#'     [withr::with_preserve_seed()] (default `NULL`).
+#'     [withr::with_preserve_seed()] (default `NULL`; under
+#'     `mc_policy = "auto_bound_active"`, defaults to `2026L` when neither
+#'     `seed` nor `mc_seed` is provided).
+#'   - `mc_seed`: Optional alias for `seed` (default `NULL`).
 #'
 #' @return A tibble matching `cbs` with reconciled element columns plus
 #'   `balance_discrepancy`, `balance_residual`, `balance_bound_active`,
-#'   `balance_feasible`, and `method_balance` (and `<element>_sd_mc`
-#'   columns when `options$mc_draws > 0L`).
+#'   `balance_feasible`, and `method_balance` (plus `<element>_sd_mc` columns
+#'   when `options$mc_draws > 0L`; or `balance_mc_triggered`,
+#'   `uncertainty_method`, `<element>_sd_post`, `<element>_sd_mc`,
+#'   `<element>_q05`, and `<element>_q95` when
+#'   `options$mc_policy = "auto_bound_active"`).
 #'
 #' @export
 #'
@@ -334,14 +372,24 @@ reconcile_cbs_balances <- function(
   schema <- .rb_cbs_schema(names(tbl))
 
   if (nrow(tbl) == 0L) {
-    return(.rb_empty_cbs_output(tbl, schema$cols, closure, opt$mc_draws))
+    return(.rb_empty_cbs_output(
+      tbl,
+      schema$cols,
+      closure,
+      opt$mc_draws,
+      opt$mc_policy
+    ))
   }
 
   .rb_validate_cbs_cols(tbl, schema$cols)
 
-  if (opt$mc_draws > 0L && !is.null(opt$seed)) {
+  if (
+    identical(opt$mc_policy, "manual") &&
+      opt$mc_draws > 0L &&
+      !is.null(opt$eff_seed)
+  ) {
     out <- withr::with_preserve_seed({
-      set.seed(opt$seed)
+      set.seed(opt$eff_seed)
       .rb_reconcile_cbs_table(tbl, schema, closure, sd_rel_vec, opt)
     })
     return(out)
@@ -419,7 +467,11 @@ reconcile_cbs_balances <- function(
       upper = rep(Inf, p),
       discrepancy_sd = NULL,
       mc_draws = 0L,
-      seed = NULL
+      mc_policy = "manual",
+      auto_mc_draws = 200L,
+      seed = NULL,
+      mc_seed = NULL,
+      eff_seed = NULL
     ))
   }
   defaults <- list(
@@ -427,7 +479,10 @@ reconcile_cbs_balances <- function(
     upper = Inf,
     discrepancy_sd = NULL,
     mc_draws = 0L,
-    seed = NULL
+    mc_policy = "manual",
+    auto_mc_draws = 200L,
+    seed = NULL,
+    mc_seed = NULL
   )
   .rb_check_option_names(options, names(defaults))
   opt <- utils::modifyList(defaults, options, keep.null = TRUE)
@@ -459,14 +514,7 @@ reconcile_cbs_balances <- function(
   }
   opt$mc_draws <- as.integer(mc)
 
-  if (!is.null(opt$seed)) {
-    if (
-      !is.numeric(opt$seed) || length(opt$seed) != 1L || !is.finite(opt$seed)
-    ) {
-      cli::cli_abort("{.arg options$seed} must be a single finite number.")
-    }
-  }
-  opt
+  .rbt_validate_mc_opts(opt)
 }
 
 .rb_validate_multi_args <- function(x0, sd, g_mat, rhs) {
@@ -551,7 +599,10 @@ reconcile_cbs_balances <- function(
     discrepancy_rel_sd = 0.05,
     sd_floor = 1e-3,
     mc_draws = 0L,
-    seed = NULL
+    mc_policy = "manual",
+    auto_mc_draws = 200L,
+    seed = NULL,
+    mc_seed = NULL
   )
   .rb_check_option_names(options, names(defaults))
   opt <- utils::modifyList(defaults, options, keep.null = TRUE)
@@ -580,17 +631,10 @@ reconcile_cbs_balances <- function(
       "{.arg options$mc_draws} must be a single non-negative integer."
     )
   }
-  if (!is.null(opt$seed)) {
-    if (
-      !is.numeric(opt$seed) || length(opt$seed) != 1L || !is.finite(opt$seed)
-    ) {
-      cli::cli_abort("{.arg options$seed} must be a single finite number.")
-    }
-  }
   opt$discrepancy_rel_sd <- as.numeric(dr)
   opt$sd_floor <- as.numeric(sf)
   opt$mc_draws <- as.integer(mc)
-  opt
+  .rbt_validate_mc_opts(opt)
 }
 
 .rb_solve_block_aug <- function(x0, sd, g, rhs, opt) {
@@ -902,11 +946,12 @@ reconcile_cbs_balances <- function(
     na_vec <- rep(NA_real_, p)
     return(list(sd_mc = na_vec, q05 = na_vec, q95 = na_vec))
   }
-  if (is.null(opt$seed)) {
+  seed_val <- if (!is.null(opt$eff_seed)) opt$eff_seed else opt$seed
+  if (is.null(seed_val)) {
     return(.rb_block_mc_run(x0, sd, g, rhs, opt))
   }
   withr::with_preserve_seed({
-    set.seed(opt$seed)
+    set.seed(seed_val)
     .rb_block_mc_run(x0, sd, g, rhs, opt)
   })
 }
@@ -988,38 +1033,63 @@ reconcile_cbs_balances <- function(
     (colSums((x_gls < lo_aug[fc]) | (x_gls > hi_aug[fc])) == 0L)
 
   draws <- matrix(0, nrow = p, ncol = n_draws)
-  if (any(in_box)) {
-    in_idx <- which(in_box)
-    non_fc_p <- which(!free_cap[seq_len(p)])
-    for (j in non_fc_p) {
-      draws[j, in_idx] <- if (sd[j] == 0) {
-        x0[j]
-      } else {
-        pmin(pmax(x_mat[j, in_idx], opt$lower[j]), opt$upper[j])
-      }
-    }
-    fc_p_pos <- which(fc <= p)
-    if (length(fc_p_pos) > 0L) {
-      draws[fc[fc_p_pos], in_idx] <- x_gls[fc_p_pos, in_idx, drop = FALSE]
-    }
+  fc_p_pos <- which(fc <= p)
+  non_fc_p <- which(!free_cap[seq_len(p)])
+  vec_done <- in_box
+
+  if (any(in_box) && length(fc_p_pos) > 0L) {
+    draws[fc[fc_p_pos], in_box] <- x_gls[fc_p_pos, in_box, drop = FALSE]
   }
+
   if (any(!in_box)) {
     out_idx <- which(!in_box)
-    fb <- vapply(
-      out_idx,
-      .rb_block_mc_one,
-      numeric(p),
-      x_mat = x_mat,
-      d0_draws = d0_draws,
-      sd = sd,
-      g = g,
+    vs <- .rbt_mc_vec_bounded(
+      x_fc = x_fc[, out_idx, drop = FALSE],
+      g_fc = g_fc,
+      v_fc = v_aug[fc],
+      vg_fc = vg_fc,
+      lo_fc = lo_aug[fc],
+      hi_fc = hi_aug[fc],
       rhs = rhs,
-      opt = opt
+      h_fix = h_fix,
+      lam_init = lam_vec[out_idx]
     )
-    if (p == 1L) {
-      fb <- matrix(fb, nrow = 1L)
+    if (any(vs$done)) {
+      done_idx <- out_idx[vs$done]
+      vec_done[done_idx] <- TRUE
+      if (length(fc_p_pos) > 0L) {
+        draws[fc[fc_p_pos], done_idx] <- vs$x[fc_p_pos, vs$done, drop = FALSE]
+      }
     }
-    draws[, out_idx] <- fb
+    if (any(!vs$done)) {
+      fb_idx <- out_idx[!vs$done]
+      fb <- vapply(
+        fb_idx,
+        .rb_block_mc_one,
+        numeric(p),
+        x_mat = x_mat,
+        d0_draws = d0_draws,
+        sd = sd,
+        g = g,
+        rhs = rhs,
+        opt = opt
+      )
+      if (p == 1L) {
+        fb <- matrix(fb, nrow = 1L)
+      }
+      draws[, fb_idx] <- fb
+    }
+  }
+
+  if (any(vec_done) && length(non_fc_p) > 0L) {
+    vd_idx <- which(vec_done)
+    for (j in non_fc_p) {
+      draws[j, vd_idx] <- if (sd[j] == 0) {
+        x0[j]
+      } else {
+        pmin(pmax(x_mat[j, vd_idx], opt$lower[j]), opt$upper[j])
+      }
+    }
   }
   draws
 }
@@ -1429,12 +1499,21 @@ reconcile_cbs_balances <- function(
   invisible(NULL)
 }
 
-.rb_empty_cbs_output <- function(tbl, elem_cols, closure, mc_draws) {
+.rb_empty_cbs_output <- function(
+  tbl,
+  elem_cols,
+  closure,
+  mc_draws,
+  mc_policy = "manual"
+) {
   tbl$balance_discrepancy <- double()
   tbl$balance_residual <- double()
   tbl$balance_bound_active <- logical()
   tbl$balance_feasible <- logical()
   tbl$method_balance <- character()
+  if (identical(mc_policy, "auto_bound_active")) {
+    return(.rbt_cbs_empty_auto(tbl, elem_cols))
+  }
   if (mc_draws > 0L) {
     for (col in elem_cols) {
       tbl[[paste0(col, "_sd_mc")]] <- double()
@@ -1484,6 +1563,10 @@ reconcile_cbs_balances <- function(
   tbl$balance_bound_active <- sol$bound_active
   tbl$balance_feasible <- sol$feasible
   tbl$method_balance <- rep(paste0("stone_byron_", closure), n_rows)
+
+  if (identical(opt$mc_policy, "auto_bound_active")) {
+    return(.rbt_cbs_auto_uncertainty(tbl, prep, sol, schema, has_disc, opt))
+  }
 
   if (opt$mc_draws > 0L) {
     mc_mat <- .rb_cbs_mc_mat(prep, sol$feasible, schema, has_disc, opt)
