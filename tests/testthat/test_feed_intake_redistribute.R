@@ -46,10 +46,12 @@ test_that("build_feed_intake_local(example = TRUE) returns the contract", {
       "intake",
       "intake_dry_matter",
       "loss",
-      "loss_share"
+      "loss_share",
+      "method_grass_shortage"
     )
   )
   expect_true(all(out$supply == out$intake))
+  expect_identical(unique(out$method_grass_shortage), "drop")
 })
 
 test_that(".local_paths defaults to pinned inputs", {

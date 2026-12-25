@@ -63,7 +63,9 @@ reference:
   - impute_series
   - select_headline
   - splice_panel_sources
+  - build_backcast_drivers
   - benchmark_panel_model
+  - benchmark_driver_candidates
   - calibrate_panel_sd
   - reconcile_balance_block
   - reconcile_balance_multi
@@ -835,6 +837,7 @@ reference:
     Estimate livestock feed demand and allocate it against feed availability.
   contents:
   - redistribute_feed
+  - diagnose_grass_shortage
   - build_origin_residue_kgdm
 - subtitle: Feed coefficient tables
   desc: >
