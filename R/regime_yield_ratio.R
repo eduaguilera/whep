@@ -1565,42 +1565,32 @@ split_regime_yield <- function(
   dplyr::bind_rows(faostat, .ryr_smil_backcast(faostat))
 }
 
-# The pre-1961 back-cast of prepare_nitrogen_inputs()
-# (inst/scripts/prepare_spatialize_all.R, `.smil_synth_pre_1961()`): the Smil
-# (2001) global series, linearly interpolated between its anchor years, times
-# the country's mean 1961-1965 FAOSTAT N over the Smil global mean of the same
-# years. The mean is taken from the series interpolated over 1913-1965, so
-# the 1960 anchor enters it (15.6 Mt, not the 1965 value of 19.0 Mt); the
-# script uses the same divisor since issue #1303.
+# Delegates to backcast_synthetic_n_smil() (R/synthetic_n_backcast.R) so the
+# pre-1961 Smil (2001) backcast has one package implementation (whep#1827).
+# Returns zero rows when `faostat` holds no 1961-1965 anchor rows (e.g. a
+# post-1960 single-year fixture).
 .ryr_smil_backcast <- function(faostat) {
   window <- .ryr_smil_share_window()
-  global <- tibble::tibble(
-    year = seq.int(.ryr_first_synthetic_year(), max(window))
+  has_anchor <- any(faostat$year %in% window & faostat$synthetic_n_t > 0)
+  if (!has_anchor) {
+    return(tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      synthetic_n_t = numeric(),
+      n_source = character()
+    ))
+  }
+  years <- seq.int(.ryr_first_synthetic_year(), min(window) - 1L)
+  backcast_synthetic_n_smil(
+    faostat_synth = faostat,
+    years = years,
+    anchor_years = window,
+    share_divisor = "smil_window"
   ) |>
-    dplyr::left_join(
-      whep::smil_2001_synthetic_n_global |>
-        dplyr::transmute(
-          year = as.integer(.data$year),
-          global_t = .data$global_kt_n * 1000
-        ),
-      by = "year"
-    ) |>
-    fill_linear(global_t, time_col = year) |>
-    dplyr::select("year", "global_t")
-  global_mean <- mean(global$global_t[global$year %in% window])
-  shares <- faostat |>
-    dplyr::filter(.data$year %in% window, .data$synthetic_n_t > 0) |>
-    dplyr::summarise(
-      share = mean(.data$synthetic_n_t) / global_mean,
-      .by = "polity_code"
-    )
-  global |>
-    dplyr::filter(.data$year < min(window)) |>
-    tidyr::expand_grid(shares) |>
     dplyr::transmute(
       year = .data$year,
       polity_code = .data$polity_code,
-      synthetic_n_t = .data$global_t * .data$share,
+      synthetic_n_t = .data$synthetic_n_t,
       n_source = "smil_backcast"
     )
 }
