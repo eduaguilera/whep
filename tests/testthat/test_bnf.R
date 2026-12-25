@@ -380,3 +380,92 @@ testthat::test_that("summarize_bnf handles NA keys, mixed categories, zero total
   testthat::expect_equal(s_empty_all$total_bnf_t, 0)
   testthat::expect_true(is.na(s_empty_all$mean_ndfa_adj))
 })
+
+testthat::test_that("BNF functions carry restricted provenance across normal and 0-row inputs (#1615)", {
+  mk_rest <- function(df, drop_col = TRUE) {
+    out <- whep::whep_carry_access(
+      dplyr::mutate(df, data_access = "restricted")
+    )
+    if (drop_col) {
+      out <- dplyr::select(out, -"data_access")
+    }
+    out
+  }
+  expect_restricted_guard <- function(out) {
+    testthat::expect_true(inherits(out, "whep_restricted_tbl"))
+    testthat::expect_identical(whep::whep_data_access(out), "restricted")
+    testthat::expect_error(
+      whep::whep_assert_publishable(out),
+      class = "whep_restricted_publish"
+    )
+    agg <- dplyr::summarise(out, n = dplyr::n())
+    testthat::expect_identical(whep::whep_data_access(agg), "restricted")
+    testthat::expect_error(
+      whep::whep_assert_publishable(agg),
+      class = "whep_restricted_publish"
+    )
+  }
+  expect_unmarked_guard <- function(out) {
+    testthat::expect_false(inherits(out, "whep_restricted_tbl"))
+    testthat::expect_identical(whep::whep_data_access(out), "unknown")
+    testthat::expect_no_error(whep::whep_assert_publishable(out))
+  }
+
+  base <- tibble::tibble(
+    item_prod_code = c("176", "15"),
+    crop_npp_n_t = c(10, 5),
+    product_n_t = c(5, 2),
+    weed_npp_n_t = c(4, 2),
+    land_use = c("Cropland", "Cropland"),
+    legumes_seeded = c(0, 0),
+    seeded_cover_crop_share = c(0, 0),
+    area_ha = c(40, 20)
+  )
+  rest <- mk_rest(base, drop_col = TRUE)
+  rest_col <- mk_rest(base, drop_col = FALSE)
+  rest_clim <- dplyr::mutate(rest, climate_type = c("Mediterranean", "Humid"))
+  rest_empty <- rest[0L, ]
+
+  # Component calculators: normal, with data_access col, 0-row, and open
+  expect_restricted_guard(whep::calculate_crop_bnf(rest))
+  expect_restricted_guard(whep::calculate_crop_bnf(rest_col))
+  expect_restricted_guard(suppressWarnings(
+    whep::calculate_crop_bnf(rest_empty)
+  ))
+  expect_unmarked_guard(whep::calculate_crop_bnf(base))
+
+  expect_restricted_guard(whep::calculate_weed_bnf(rest))
+  expect_restricted_guard(suppressWarnings(
+    whep::calculate_weed_bnf(rest_empty)
+  ))
+  expect_unmarked_guard(whep::calculate_weed_bnf(base))
+
+  expect_restricted_guard(whep::calculate_nonsymbiotic_bnf(rest))
+  expect_restricted_guard(
+    whep::calculate_nonsymbiotic_bnf(dplyr::select(rest, "area_ha"))
+  )
+  expect_restricted_guard(suppressWarnings(
+    whep::calculate_nonsymbiotic_bnf(rest_empty)
+  ))
+  expect_unmarked_guard(whep::calculate_nonsymbiotic_bnf(base))
+
+  # Combined calculator: default, climate_type split, 0-row, and open
+  bnf_rest <- whep::calculate_bnf(rest)
+  expect_restricted_guard(bnf_rest)
+  expect_restricted_guard(whep::calculate_bnf(rest_clim))
+  expect_restricted_guard(suppressWarnings(whep::calculate_bnf(rest_empty)))
+  expect_unmarked_guard(whep::calculate_bnf(base))
+
+  # summarize_bnf: grouped, ungrouped, 0-row grouped, 0-row ungrouped, open
+  expect_restricted_guard(
+    whep::summarize_bnf(bnf_rest, group_by = "item_prod_code")
+  )
+  expect_restricted_guard(whep::summarize_bnf(bnf_rest, group_by = NULL))
+  expect_restricted_guard(suppressWarnings(
+    whep::summarize_bnf(bnf_rest[0L, ], group_by = "item_prod_code")
+  ))
+  expect_restricted_guard(suppressWarnings(
+    whep::summarize_bnf(bnf_rest[0L, ], group_by = NULL)
+  ))
+  expect_unmarked_guard(whep::summarize_bnf(whep::calculate_bnf(base)))
+})
