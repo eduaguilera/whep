@@ -1056,3 +1056,130 @@ testthat::test_that("adopted-rows gate blocks unconverted candidates, keeps call
     c("adopted", "polity_not_live")
   )
 })
+
+# ---- Regression tests for mechanical fixes ----------------------------------
+
+testthat::test_that(".fishstat_polity_status follows DA-24 succession end_year exclusivity", {
+  rows <- tibble::tribble(
+    ~reporter_code, ~polity_code,    ~year,       ~value,
+    "230",          "ETH-1952-1993", 1992L,       10,
+    "230",          "ETH-1952-1993", 1993L,       10,
+    "643",          "RUS-1991-2014", 2014L,       10,
+    "276",          "DEU-1949-1990", 1990L,       10,
+    "231",          "ETH-1993-2025", 2025L,       10,
+    "643",          "RUS-2014-2025", 2025L,       10,
+    "231",          "ETH-1993-2025", NA_integer_, 10
+  )
+  res <- whep:::.fishstat_polity_status(rows)
+  testthat::expect_identical(
+    res$coverage_status,
+    c(
+      "adopted",
+      "polity_not_live",
+      "polity_not_live",
+      "polity_not_live",
+      "adopted",
+      "adopted",
+      "polity_not_live"
+    )
+  )
+  testthat::expect_true(all(is.na(res$polity_code[c(2L, 3L, 4L, 7L)])))
+  testthat::expect_identical(
+    res$polity_code[c(1L, 5L, 6L)],
+    c("ETH-1952-1993", "ETH-1993-2025", "RUS-2014-2025")
+  )
+
+  # Direct parity with Boundary-1 add_polity_code() on ETH-1952-1993 in 1993.
+  b1 <- whep::add_polity_code(
+    tibble::tibble(area_code = 62L, year = 1993L),
+    backcast_anchor = -Inf
+  )
+  testthat::expect_identical(b1$mapping_status, "out_of_span")
+  testthat::expect_identical(res$coverage_status[[2L]], "polity_not_live")
+
+  # 0-row input works cleanly.
+  empty_res <- whep:::.fishstat_polity_status(rows[0L, ])
+  testthat::expect_identical(nrow(empty_res), 0L)
+})
+
+testthat::test_that(".fishstat_trade_coverage handles legacy pins without Coverage Status", {
+  leg <- tibble::tribble(
+    ~Year, ~`Area Code`, ~`Item Code`, ~Element,          ~Value, ~Unit,
+    2010L, 196L,         2763L,        "Import quantity", 10,     "tonnes",
+    2011L, 196L,         2763L,        "Export quantity", 5,      "tonnes",
+    2010L, 68L,          2763L,        "Import quantity", 50,     "tonnes"
+  )
+  cov <- whep:::.fishstat_trade_coverage(leg)
+  testthat::expect_s3_class(cov, "tbl_df")
+  testthat::expect_null(attr(cov, ".internal.selfref", exact = TRUE))
+  testthat::expect_identical(cov$`Area Code`, c(68L, 196L))
+  testthat::expect_equal(cov$tonnes, c(50, 15))
+  testthat::expect_identical(cov$rows, c(1L, 2L))
+  testthat::expect_equal(sum(cov$tonnes), sum(leg$Value))
+
+  leg_res <- whep::whep_carry_access(
+    leg,
+    tibble::tibble(data_access = "restricted")
+  )
+  cov_res <- whep:::.fishstat_trade_coverage(leg_res)
+  testthat::expect_identical(whep::whep_data_access(cov_res), "restricted")
+})
+
+testthat::test_that(".fishstat_resolve_reporters preserves restricted provenance on join fallback", {
+  c_res <- whep::whep_carry_access(
+    tibble::tibble(
+      UN_Code = 690L,
+      Identifier = 196L,
+      ISO3_Code = "SYC",
+      Name_En = "Seychelles"
+    ),
+    tibble::tibble(data_access = "restricted")
+  )
+  r_in <- tibble::tibble(
+    reporter_code = "690",
+    year = 2010L,
+    value = 10,
+    flow = "I",
+    item_cbs_code = 2763L,
+    reporter_name = "old"
+  )
+  out <- whep:::.fishstat_resolve_reporters(r_in, c_res)
+  testthat::expect_identical(whep::whep_data_access(out), "restricted")
+  testthat::expect_s3_class(out, "whep_restricted_tbl")
+})
+
+testthat::test_that("NA UN reporter codes stay NA_character_ and never format to literal ' NA'", {
+  tr <- tibble::tibble(
+    COUNTRY_REPORTER.UN_CODE = c(690L, NA_integer_),
+    TRADE_FLOW.ALPHA_CODE = c("I", "I"),
+    PERIOD = c(2010L, 2010L),
+    VALUE = c(10, 5),
+    MEASURE = c("Q_tpw", "Q_tpw"),
+    COMMODITY.FAO_CODE = c("034", "034")
+  )
+  comm <- tibble::tibble(Code = "034", ISSCAAP = 35L)
+  bridge <- tibble::tibble(isscaap_group = 35L, item_cbs_code = 2763L)
+
+  items <- whep:::.fishstat_trade_items(tr, comm, bridge)
+  testthat::expect_identical(items$reporter_code, c("690", NA_character_))
+
+  # 0-row trade returns character(0), not logical(0).
+  items_0 <- whep:::.fishstat_trade_items(tr[0L, ], comm, bridge)
+  testthat::expect_identical(items_0$reporter_code, character())
+
+  # NA UN_Code in countries never formats to " NA" or matches NA in trade.
+  ct_na <- tibble::tribble(
+    ~UN_Code,    ~Identifier, ~ISO3_Code,
+    690L,        196L,        "SYC",
+    NA_integer_, 196L,        "SYC"
+  )
+  ra_lit <- whep:::.fishstat_reporter_areas(ct_na, " NA")
+  testthat::expect_identical(nrow(ra_lit), 0L)
+  ra_na <- whep:::.fishstat_reporter_areas(ct_na, c("690", NA_character_))
+  testthat::expect_identical(ra_na$reporter_code, "690")
+
+  testthat::expect_error(
+    whep:::.prepare_fishstat_trade(tr, comm, ct_na, bridge),
+    "does not carry"
+  )
+})

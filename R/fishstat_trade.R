@@ -77,6 +77,7 @@
     ))
   }
   add_cols <- setdiff(names(reporters), "reporter_code")
+  orig_rows <- rows
   if (
     !anyDuplicated(reporters$reporter_code) &&
       !any(add_cols %in% names(rows))
@@ -86,7 +87,7 @@
     for (col in add_cols) {
       out[[col]] <- reporters[[col]][idx]
     }
-    rows <- whep_carry_access(out, rows, countries)
+    rows <- out
   } else {
     rows <- dplyr::left_join(
       rows,
@@ -95,6 +96,7 @@
       relationship = "many-to-one"
     )
   }
+  rows <- whep_carry_access(rows, orig_rows, countries)
   rows <- .fishstat_resolve_polities(rows)
   .check_fishstat_inclusions(rows)
   .check_fishstat_polity_overlap(rows)
@@ -305,10 +307,12 @@
     ),
     by = grp_cols
   ]
+  ord_cols <- intersect(c("Coverage Status", "tonnes"), names(agg))
+  ord_dirs <- dplyr::if_else(ord_cols == "tonnes", -1L, 1L)
   data.table::setorderv(
     agg,
-    c("Coverage Status", "tonnes"),
-    c(1L, -1L),
+    ord_cols,
+    ord_dirs,
     na.last = TRUE
   )
   out <- tibble::new_tibble(as.list(agg), nrow = nrow(agg))
@@ -330,13 +334,18 @@
 # total. Only the reporters that trade are checked: the country list also
 # carries entries numbered a third way (Zanzibar, 836, holds identifier 276,
 # FAOSTAT's Sudan) that report nothing.
+.fishstat_format_un_code <- function(x) {
+  code <- as.integer(x)
+  dplyr::if_else(is.na(code), NA_character_, sprintf("%03d", code))
+}
+
 .fishstat_reporter_areas <- function(countries, reporter_codes) {
   overrides <- .fishstat_area_overrides()
   countries_tbl <- tibble::as_tibble(countries)
   has_name_en <- rlang::has_name(countries_tbl, "Name_En")
   areas <- countries_tbl |>
     dplyr::transmute(
-      reporter_code = sprintf("%03d", as.integer(.data$UN_Code)),
+      reporter_code = .fishstat_format_un_code(.data$UN_Code),
       reporter_iso3c = dplyr::na_if(
         stringr::str_trim(as.character(.data$ISO3_Code)),
         ""
@@ -356,7 +365,10 @@
     dplyr::mutate(
       area_code = dplyr::coalesce(.data$faostat_area_code, .data$area_code)
     ) |>
-    dplyr::filter(.data$reporter_code %in% reporter_codes) |>
+    dplyr::filter(
+      !is.na(.data$reporter_code),
+      .data$reporter_code %in% reporter_codes
+    ) |>
     dplyr::select(
       "reporter_code",
       "reporter_iso3c",
@@ -450,7 +462,7 @@
 
   raw_un <- as.integer(trade[["COUNTRY_REPORTER.UN_CODE"]][idx])
   u_un <- unique(raw_un)
-  u_fmt <- sprintf("%03d", u_un)
+  u_fmt <- .fishstat_format_un_code(u_un)
   rep_code <- u_fmt[match(raw_un, u_un)]
   fao_code <- trade[["COMMODITY.FAO_CODE"]][idx]
   yr <- as.integer(trade[["PERIOD"]][idx])
@@ -598,18 +610,35 @@
     out <- .ensure_polity_key(out)
   }
   pol <- whep::polities
+  pol_codes <- .subset2(pol, "polity_code")
+  pol_starts <- .subset2(pol, "start_year")
+  pol_ends <- .subset2(pol, "end_year")
   codes <- as.character(out$polity_code)
   idx <- match(
     codes,
-    .subset2(pol, "polity_code"),
+    pol_codes,
     incomparables = NA_character_
   )
-  starts <- dplyr::coalesce(.subset2(pol, "start_year")[idx], -Inf)
-  ends <- dplyr::coalesce(.subset2(pol, "end_year")[idx], Inf)
-  live <- !is.na(idx) &
-    !is.na(out$year) &
-    out$year >= starts &
-    out$year <= ends
+  live <- rep(FALSE, nrow(out))
+  check <- which(!is.na(idx) & !is.na(out$year))
+  if (length(check) > 0L) {
+    pol_open <- .open_ended_intervals(
+      pol_starts,
+      pol_ends,
+      .polity_family(pol_codes)
+    )
+    c_idx <- idx[check]
+    starts <- dplyr::coalesce(as.numeric(pol_starts[c_idx]), -Inf)
+    ends <- dplyr::coalesce(as.numeric(pol_ends[c_idx]), Inf)
+    open_ended <- dplyr::coalesce(pol_open[c_idx], FALSE)
+    live[check] <- .covers_year(
+      starts,
+      ends,
+      group = NULL,
+      yr = out$year[check],
+      open_ended = open_ended
+    )
+  }
   status <- dplyr::case_when(
     is.na(codes) | is.na(idx) ~ "area_unresolved",
     live ~ "adopted",
@@ -619,7 +648,8 @@
     out,
     coverage_status = status,
     polity_code = dplyr::if_else(status == "adopted", codes, NA_character_)
-  )
+  ) |>
+    whep_carry_access(rows)
 }
 
 # Territories FAO's country notes book inside another reporter, with the years
