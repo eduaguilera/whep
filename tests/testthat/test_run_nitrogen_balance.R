@@ -3036,3 +3036,282 @@ testthat::test_that("inst/scripts/run_nitrogen_balance.R wires WHEP_NBD_SHARED_R
   testthat::expect_match(src, ".nbd_build_shared_regime_ratio", fixed = TRUE)
   testthat::expect_match(src, ".nbd_slice_regime_ratio", fixed = TRUE)
 })
+
+# -- Opt-in pre-1961 synthetic N and pre-1950 population (#1827) -------------
+
+testthat::test_that(".nbd_pre1961_synth_policy and .nbd_pre1950_pop_policy default cleanly and validate (#1827)", {
+  testthat::expect_identical(whep:::.nbd_pre1961_synth_policy(""), "none")
+  testthat::expect_identical(whep:::.nbd_pre1961_synth_policy("none"), "none")
+  testthat::expect_identical(
+    whep:::.nbd_pre1961_synth_policy("smil_2001"),
+    "smil_2001"
+  )
+  testthat::expect_error(
+    whep:::.nbd_pre1961_synth_policy("bogus"),
+    "WHEP_NBD_PRE1961_SYNTH"
+  )
+
+  testthat::expect_identical(whep:::.nbd_pre1950_pop_policy(""), "wpp")
+  testthat::expect_identical(whep:::.nbd_pre1950_pop_policy("wpp"), "wpp")
+  testthat::expect_identical(
+    whep:::.nbd_pre1950_pop_policy("historical_panel"),
+    "historical_panel"
+  )
+  testthat::expect_error(
+    whep:::.nbd_pre1950_pop_policy("guess"),
+    "WHEP_NBD_PRE1950_POP"
+  )
+})
+
+testthat::test_that(".nbd_driver_fertilizer keeps default abort pre-1961 and enables Smil backcast when opted in (#1827)", {
+  raw_fert <- tibble::tibble(
+    Year = c(1961L:1965L, 2010L),
+    `Area Code` = 203L,
+    Element = "Agricultural Use",
+    Item = "Nutrient nitrogen N (total)",
+    Value = c(rep(15.6e6, 5L), 1.0e6)
+  )
+
+  # Default "none" returns empty pre-1961 table -> build_n_inputs() aborts.
+  f_none_1955 <- whep:::.nbd_driver_fertilizer(1955L, "none", raw = raw_fert)
+  testthat::expect_identical(nrow(f_none_1955), 0L)
+
+  primary_1955 <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit, ~value,
+    1955L, "ESP-1800-2025", 2511L,          "ha",  500
+  )
+  testthat::expect_error(
+    whep::build_n_inputs(
+      resolution = "polity",
+      data = list(
+        primary_prod = primary_1955,
+        fertilizer = f_none_1955,
+        synthetic_method = "area_share"
+      )
+    ),
+    class = "whep_absent_input"
+  )
+
+  # Opt-in "smil_2001" supplies backcast 1955 N with exact Smil 1955 value
+  # (6,300 kt N = 6.3e6 t N) and runs cleanly through reporting_areas,
+  # drop_uncelled_fert, and build_n_inputs().
+  f_smil_1955 <- whep:::.nbd_driver_fertilizer(
+    1955L,
+    "smil_2001",
+    raw = raw_fert
+  )
+  testthat::expect_identical(
+    f_smil_1955$method_synthetic_n,
+    "smil_2001_backcast"
+  )
+  testthat::expect_equal(f_smil_1955$synthetic_n_t, 6.3e6, tolerance = 1e-9)
+
+  testthat::expect_identical(
+    whep:::.nbd_reporting_areas(primary_1955, f_smil_1955),
+    203L
+  )
+
+  cropland_1955 <- tibble::tibble(
+    lon = -3.75,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    year = 1955L,
+    cropland_ha = 500
+  )
+  kept <- whep:::.nbd_drop_uncelled_fert(
+    f_smil_1955,
+    primary_1955,
+    cropland_ha = cropland_1955,
+    action = "drop",
+    coello_rates = tibble::tibble(
+      year = 1955L,
+      polity_code = "ESP-1800-2025",
+      item_cbs_code = 2511L,
+      kg_n_ha = 50
+    )
+  )
+  testthat::expect_identical(nrow(kept$removed), 0L)
+  testthat::expect_identical(
+    kept$fertilizer$method_synthetic_n,
+    "smil_2001_backcast"
+  )
+
+  ni_1955 <- whep::build_n_inputs(
+    resolution = "polity",
+    data = list(
+      primary_prod = primary_1955,
+      fertilizer = kept$fertilizer,
+      synthetic_method = "area_share"
+    )
+  )
+  testthat::expect_equal(
+    sum(ni_1955$n_input_t[ni_1955$fert_type == "synthetic"]),
+    6.3e6,
+    tolerance = 1e-9
+  )
+
+  # Post-1960 under "smil_2001" is bit-for-bit identical to "none".
+  testthat::expect_identical(
+    whep:::.nbd_driver_fertilizer(2010L, "smil_2001", raw = raw_fert),
+    whep:::.nbd_driver_fertilizer(2010L, "none", raw = raw_fert)
+  )
+
+  # Pre-1913 under "smil_2001" stamps zero_pre_haber_bosch and converts to NULL
+  # for build_n_inputs(), whereas "none" leaves empty table untouched.
+  f_smil_1900 <- whep:::.nbd_driver_fertilizer(
+    1900L,
+    "smil_2001",
+    raw = raw_fert
+  )
+  testthat::expect_identical(
+    f_smil_1900$method_synthetic_n,
+    "zero_pre_haber_bosch"
+  )
+  testthat::expect_identical(f_smil_1900$synthetic_n_t, 0)
+  testthat::expect_message(
+    bal_1900 <- whep:::.nbd_fertilizer_for_balance(
+      f_smil_1900,
+      "smil_2001",
+      1900L
+    ),
+    "zero_pre_haber_bosch"
+  )
+  testthat::expect_null(bal_1900)
+  testthat::expect_identical(
+    whep:::.nbd_fertilizer_for_balance(f_none_1955, "none", 1955L),
+    f_none_1955
+  )
+})
+
+testthat::test_that(".nbd_build_total_population respects pre-1950 pop_source policy (#1827)", {
+  cell_polity <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~polity_frac,
+    -3.75, 40.25, "ESP-1800-2025", 1.0
+  )
+  hyde <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~popc,
+    -3.75, 40.25, 1940L, 1000,
+    -3.75, 40.25, 1950L, 1000
+  )
+  wpp <- tibble::tibble(
+    year = 1950L,
+    polity_code = "ESP-1800-2025",
+    population = 28.0e6
+  )
+  hist_pop <- tibble::tibble(
+    year = 1940L,
+    polity_code = "ESP-1800-2025",
+    population = 25.9e6
+  )
+
+  # Default "wpp" aborts on 1940.
+  testthat::expect_error(
+    whep:::.nbd_build_total_population(
+      1940L,
+      cell_polity,
+      pop_source = "wpp",
+      data = list(wpp = wpp, population = hist_pop, hyde = hyde)
+    ),
+    class = "whep_total_population_uncovered"
+  )
+
+  # Opt-in "historical_panel" builds 1940 cleanly.
+  pop_1940 <- whep:::.nbd_build_total_population(
+    1940L,
+    cell_polity,
+    pop_source = "historical_panel",
+    data = list(wpp = wpp, population = hist_pop, hyde = hyde)
+  )
+  testthat::expect_identical(pop_1940$method_population, "historical_panel")
+  testthat::expect_equal(pop_1940$population, 25.9e6, tolerance = 1e-12)
+})
+
+testthat::test_that("march identity records pre1961_synth and pre1950_pop and refuses mixing (#1827)", {
+  root <- withr::local_tempdir()
+  tree <- list(
+    sha = strrep("b", 40L),
+    clean = TRUE,
+    diff_sha256 = NA_character_
+  )
+  base_cfg <- list(
+    resolution = "grid",
+    loss_methods = list(
+      nh3 = "ipcc",
+      n2o = "ipcc2019",
+      leaching = "ipcc_fracleach",
+      regime = "yield_split"
+    ),
+    unsupported_fertilizer = "drop",
+    human_n_basis = "total",
+    manure_method = "livestock_intake",
+    cell_support = "year_aware",
+    component_policy = "pool_missing",
+    skip_heavy = FALSE
+  )
+
+  id_def <- whep:::.nbd_driver_march_identity(base_cfg, whep_state = tree)
+  testthat::expect_identical(id_def$options$pre1961_synth, "none")
+  testthat::expect_identical(id_def$options$pre1950_pop, "wpp")
+
+  id_pre <- whep:::.nbd_driver_march_identity(
+    utils::modifyList(
+      base_cfg,
+      list(pre1961_synth = "smil_2001", pre1950_pop = "historical_panel")
+    ),
+    whep_state = tree
+  )
+  testthat::expect_identical(id_pre$options$pre1961_synth, "smil_2001")
+  testthat::expect_identical(id_pre$options$pre1950_pop, "historical_panel")
+
+  bal <- tibble::tibble(
+    lon = -3.75,
+    lat = 40.25,
+    polity_code = "ESP-1800-2025",
+    year = 1955L,
+    n_input_std_t = 10
+  )
+  rep <- whep:::.nbd_stage_row("nitrogen_balance", "ok", 0.1, 1L, NA_character_)
+  whep:::.nbd_write_march_year(root, 1955L, bal, rep, id_def)
+  testthat::expect_true(whep:::.nbd_march_has_year(root, 1955L, id_def))
+  testthat::expect_error(
+    whep:::.nbd_march_has_year(root, 1955L, id_pre),
+    class = "whep_nbd_march_incompatible"
+  )
+
+  testthat::expect_error(
+    whep:::.nbd_driver_march_identity(
+      utils::modifyList(base_cfg, list(pre1961_synth = "invalid")),
+      whep_state = tree
+    ),
+    "pre1961_synth"
+  )
+  testthat::expect_error(
+    whep:::.nbd_driver_march_identity(
+      utils::modifyList(base_cfg, list(pre1950_pop = "invalid")),
+      whep_state = tree
+    ),
+    "pre1950_pop"
+  )
+})
+
+testthat::test_that("inst/scripts/run_nitrogen_balance.R wires WHEP_NBD_PRE1961_SYNTH and WHEP_NBD_PRE1950_POP (#1827)", {
+  script <- testthat::test_path(
+    "..",
+    "..",
+    "inst",
+    "scripts",
+    "run_nitrogen_balance.R"
+  )
+  testthat::skip_if_not(file.exists(script), "inst/scripts absent in tarball")
+  exprs <- parse(file = script)
+  testthat::expect_gt(length(exprs), 0L)
+  src <- paste(readLines(script, warn = FALSE), collapse = "\n")
+  testthat::expect_match(src, "WHEP_NBD_PRE1961_SYNTH", fixed = TRUE)
+  testthat::expect_match(src, "WHEP_NBD_PRE1950_POP", fixed = TRUE)
+  testthat::expect_match(src, ".nbd_pre1961_synth_policy", fixed = TRUE)
+  testthat::expect_match(src, ".nbd_pre1950_pop_policy", fixed = TRUE)
+  testthat::expect_match(src, ".nbd_driver_fertilizer", fixed = TRUE)
+  testthat::expect_match(src, ".nbd_fertilizer_for_balance", fixed = TRUE)
+  testthat::expect_match(src, ".nbd_reporting_areas", fixed = TRUE)
+  testthat::expect_match(src, ".nbd_build_total_population", fixed = TRUE)
+})

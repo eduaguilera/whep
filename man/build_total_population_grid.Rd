@@ -9,13 +9,16 @@ build_total_population_grid(
   polity_validity = c("keep", "flag", "drop"),
   hyde_dir = NULL,
   data = list(),
+  pop_source = c("wpp", "historical_panel"),
+  uncovered_polities = c("warn", "abort"),
   example = FALSE
 )
 }
 \arguments{
 \item{years}{Integer vector of calendar years. Required. A year before the
-first HYDE snapshot, or one the WPP table does not carry (WPP 2024 starts
-in 1950), aborts with class \code{whep_total_population_uncovered}.}
+first HYDE snapshot, or one the selected national population table does
+not carry (WPP 2024 starts in 1950; \code{\link[=read_population]{read_population()}} starts in 1850),
+aborts with class \code{whep_total_population_uncovered}.}
 
 \item{polity_validity}{What to do with a row whose \verb{(area_code, year)}
 resolves to a polity that did not exist in that year (the cell-polity
@@ -35,7 +38,10 @@ whose file names set the available snapshot years. Defaults to
 \item{data}{Named list of inputs: \code{cell_polity} (required; \code{lon}, \code{lat},
 \code{polity_code} or legacy \code{area_code}, optional \code{polity_frac}), \code{wpp}
 (optional; \code{year}, \code{polity_code} or legacy \code{area_code}, \code{population},
-bypassing \code{\link[=read_wpp_population]{read_wpp_population()}}), \code{hyde} (optional; \code{lon}, \code{lat},
+bypassing \code{\link[=read_wpp_population]{read_wpp_population()}}), \code{population} (optional; \code{year},
+\code{polity_code} or legacy \code{area_code}, \code{population}, bypassing
+\code{\link[=read_population]{read_population()}} for years before 1950 when
+\code{pop_source = "historical_panel"}), \code{hyde} (optional; \code{lon}, \code{lat},
 \code{year}, \code{popc} on the 0.5-degree grid, bypassing the HYDE archives; its
 years are the snapshot years) and \code{modern_cell_polity} (optional; modern
 polycell support -- either flat \code{lon}, \code{lat}, \code{polity_code}/\code{area_code},
@@ -43,14 +49,29 @@ optional \code{polity_frac}, or an interval \code{\link[=read_polycell_support]{
 used to place present-day WPP successors inside their own cells before
 relabelling onto historical unions in \code{cell_polity}).}
 
+\item{pop_source}{National population level source: \code{"wpp"} (default, UN
+WPP 2024 from 1950 onward; aborts with \code{whep_total_population_uncovered}
+for years before 1950) or \code{"historical_panel"} (opt-in; uses
+\code{\link[=read_population]{read_population()}} or \code{data$population} for years before 1950 and UN WPP
+for 1950 onward, keeping 1950+ values identical to \code{"wpp"} and stamping
+\code{method_population} per row).}
+
+\item{uncovered_polities}{How to handle polities present in the national
+level without HYDE cells (\code{unplaced}) or in HYDE without a national level
+(\code{unmatched_hyde}, including the 1949-1950 polity-coverage step under
+\code{pop_source = "historical_panel"}): \code{"warn"} (default, warn and record in
+\code{coverage}) or \code{"abort"} (abort with class
+\code{whep_total_population_uncovered_polities}).}
+
 \item{example}{If \code{TRUE}, return a small fixture instead of reading data.
 Defaults to \code{FALSE}.}
 }
 \value{
 A tibble with \code{lon}, \code{lat}, \code{polity_code} (or \code{area_code} for legacy
-callers), \code{year} and \code{population} (persons), one row per populated
-polycell-year, plus the polity columns below, and the \code{coverage} attribute
-described in Details.
+callers), \code{year}, \code{population} (persons), and \code{method_population}
+(\code{"wpp"} or \code{"historical_panel"}), one row per populated polycell-year,
+plus the polity columns below, and the \code{coverage} attribute described in
+Details.
 }
 \description{
 Downscales UN World Population Prospects 2024 country totals
@@ -85,10 +106,12 @@ WPP total, are each reported in a warning and in the \code{coverage} attribute
 rather than dropped silently.
 
 The \code{coverage} attribute is a list recording what the numbers are:
-\code{population_basis} (\code{"total"}), \code{level_source}, \code{pattern_variable}
-(\code{"popc"}), the \code{exact}, \code{interpolated} and \code{held} years with \code{held_at},
-the snapshots used, the per-year \code{plan}, and the \code{unplaced},
-\code{unmatched_hyde}, \code{share_gaps} and \code{lineage_placed} tables.
+\code{population_basis} (\code{"total"}), \code{pop_source}, \code{uncovered_polities},
+\code{level_source}, \code{pattern_variable} (\code{"popc"}), the \code{exact}, \code{interpolated}
+and \code{held} years with \code{held_at}, the snapshots used, the per-year \code{plan},
+\code{by_year_coverage}, \code{source_transition} (when a \code{"historical_panel"} run
+crosses the 1949-1950 source seam), and the \code{unplaced}, \code{unmatched_hyde},
+\code{share_gaps} and \code{lineage_placed} tables.
 }
 \section{Polity columns}{
 
