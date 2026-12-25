@@ -361,13 +361,14 @@ split_manure_management <- function(excretion, options = list()) {
 #'   by a factor of 1.467; `applied_n` does not. `ef3_source` selects the
 #'   edition of [ipcc_manure_ef3] the direct N2O of each stored stream is read
 #'   from: `"ipcc_2019"` (default; Vol 4, Ch 10, Table 10.21 (Updated) of the
-#'   2019 Refinement) or `"as_shipped"` (the mixed table read before
-#'   whep#601). It moves `n2o_direct_n` and `n2_n`, and so `applied_n`, of
-#'   the collected streams; the grazing stream carries no management N2O
-#'   either way. `slurry_crust` sets the liquid-slurry crust share under the
-#'   2019 edition: `"half"` (default, EF3 0.0025), `"none"` (0) or `"all"`
-#'   (0.005); see [ipcc_manure_ef3]. `method_direct_n2o` records the choice
-#'   (e.g. `"ipcc_2019; slurry_crust_half"`).
+#'   2019 Refinement), `"ipcc_2019_refinement"` (reading the verified CSV
+#'   `get_ipcc_2019_refinement_coefs("n2o_ef3")`), or `"as_shipped"` (the
+#'   mixed table read before whep#601). It moves `n2o_direct_n` and `n2_n`,
+#'   and so `applied_n`, of the collected streams; the grazing stream carries
+#'   no management N2O either way. `slurry_crust` sets the liquid-slurry crust
+#'   share under the 2019 edition: `"half"` (default, EF3 0.0025), `"none"` (0)
+#'   or `"all"` (0.005); see [ipcc_manure_ef3]. `method_direct_n2o` records the
+#'   choice (e.g. `"ipcc_2019; slurry_crust_half"`).
 #'
 #' @return The input rows with `manure_type`, `applied_n`, `applied_c`,
 #'   `applied_vs`, `n_volatilized`, `n_leached`, `n2o_direct_n`, `n2_n`,
@@ -583,9 +584,22 @@ apply_management_losses <- function(split, options = list()) {
 # every animal (`animal_class == "all"`) are repeated for each class, so the
 # join on `(mms_type, ef3_class)` is one-to-one whichever class a row is.
 .manure_ef3 <- function(ef3_source = "ipcc_2019", slurry_crust = "half") {
-  ef <- whep::ipcc_manure_ef3 |>
-    dplyr::filter(.data$edition == ef3_source) |>
-    .mix_slurry_crust(slurry_crust)
+  ef_raw <- if (identical(ef3_source, "ipcc_2019_refinement")) {
+    get_ipcc_2019_refinement_coefs("n2o_ef3") |>
+      dplyr::filter(
+        !is.na(.data$engine_mms_type),
+        .data$climate_disaggregation %in% c("all", "aggregated")
+      ) |>
+      dplyr::transmute(
+        mms_type = .data$engine_mms_type,
+        animal_class = .data$animal_class,
+        ef3 = .data$ef3_kg_n2o_n_per_kg_n
+      )
+  } else {
+    whep::ipcc_manure_ef3 |>
+      dplyr::filter(.data$edition == ef3_source)
+  }
+  ef <- .mix_slurry_crust(ef_raw, slurry_crust)
   classes <- c("cattle_poultry_pigs", "sheep_other")
   dplyr::bind_rows(
     dplyr::filter(ef, .data$animal_class != "all"),
