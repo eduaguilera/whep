@@ -311,3 +311,466 @@ testthat::test_that("registry readers handle 0-row CSVs, fresh custom paths, and
   testthat::expect_identical(serialize(dt_m, NULL), snap_m)
   testthat::expect_true(all(rep$status == "pass"))
 })
+
+testthat::test_that("custom CSV readers sort, filter, parse flags, and keep zeros", {
+  tf <- tempfile(fileext = ".csv")
+  on.exit(unlink(tf), add = TRUE)
+
+  # .reg_parse_logical() handles empty, case-insensitive, numeric, and NA inputs
+  testthat::expect_identical(
+    whep:::.reg_parse_logical(character(0L)),
+    logical(0L)
+  )
+  testthat::expect_identical(
+    whep:::.reg_parse_logical(
+      c("TRUE", "t", "1", "FALSE", "f", "0", "yes", NA_character_)
+    ),
+    c(TRUE, TRUE, TRUE, FALSE, FALSE, FALSE, NA, NA)
+  )
+
+  # read_imputation_methods() parses custom logical flags and 0-row CSVs
+  writeLines(
+    c(
+      paste(
+        "source,method_id,method_class,estimation_method,",
+        "data_tier,is_observed,reliability_class,notes",
+        sep = ""
+      ),
+      "src_a,m1,observed,observed,Observed,1,official,note a",
+      "src_b,m2,proxy,proxy_backcast,Imputed,0,imputed,note b",
+      "src_c,m3,derived,derived,Imputed,F,estimated,note c"
+    ),
+    tf
+  )
+  m_custom <- read_imputation_methods(path = tf)
+  testthat::expect_identical(m_custom$is_observed, c(TRUE, FALSE, FALSE))
+  testthat::expect_equal(nrow(m_custom), 3L)
+
+  writeLines(
+    paste(
+      "source,method_id,method_class,estimation_method,",
+      "data_tier,is_observed,reliability_class,notes",
+      sep = ""
+    ),
+    tf
+  )
+  m_zero <- read_imputation_methods(path = tf)
+  testthat::expect_equal(nrow(m_zero), 0L)
+  testthat::expect_type(m_zero$is_observed, "logical")
+
+  # read_imputation_catalogue() sorts by priority, then method_id, NA last
+  writeLines(
+    c(
+      paste(
+        "method_id,method_family,whep_function,implementation_status,",
+        "domains,gap_regimes,required_covariates,native_uncertainty,",
+        "preserves_nonnegativity,polity_aware,default_priority,reference",
+        sep = ""
+      ),
+      "z_meth,proxy,fn_z,available,cbs,interior,none,T,1,TRUE,2,ref z",
+      "a_meth,proxy,fn_a,planned,cbs,interior,none,F,0,FALSE,2,ref a",
+      "na_prio,baseline,fn_n,NA,cbs,interior,none,FALSE,TRUE,TRUE,NA,ref n",
+      "first_m,donor,fn_1,available,cbs,interior,none,TRUE,TRUE,TRUE,1,ref 1"
+    ),
+    tf
+  )
+  c_all <- read_imputation_catalogue(path = tf)
+  testthat::expect_identical(
+    c_all$method_id,
+    c("first_m", "a_meth", "z_meth", "na_prio")
+  )
+  testthat::expect_identical(
+    c_all$native_uncertainty,
+    c(TRUE, FALSE, TRUE, FALSE)
+  )
+  c_avail <- read_imputation_catalogue(path = tf, only_available = TRUE)
+  testthat::expect_identical(c_avail$method_id, c("first_m", "z_meth"))
+
+  # read_flag_reliability() handles 0, negative, Inf, NA, non-numeric, blank ""
+  writeLines(
+    c(
+      "flag,obs_sd_log,tier,basis",
+      '"",0.05,official,blank official',
+      "Z,0,official,zero sd",
+      "N,-0.1,estimated,neg sd",
+      "I,Inf,imputed,inf sd",
+      "B,not_a_num,imputed,bad sd",
+      "M,NA,missing,missing flag"
+    ),
+    tf
+  )
+  r_custom <- read_flag_reliability(path = tf)
+  testthat::expect_identical(r_custom$flag[[1L]], "")
+  testthat::expect_equal(
+    r_custom$precision_weight[[1L]],
+    400,
+    tolerance = 1e-12
+  )
+  testthat::expect_true(all(is.na(r_custom$precision_weight[-1L])))
+
+  # read_structural_zeros() preserves leading zeros and combines filters
+  writeLines(
+    c(
+      paste(
+        "rule_id,domain,polity_code,item_code_type,item_code,element,",
+        "start_year,end_year,decision,rule_type,reason,",
+        "evidence_source,verification_status",
+        sep = ""
+      ),
+      paste(
+        "R1,cbs,*,item_cbs_code,0075,seed,1900,2025,not_applicable,",
+        "element_inapplicable,reason1,src1,verified_source",
+        sep = ""
+      ),
+      paste(
+        "R2,production,ISL-1800-2025,item_prod_code,0254,production,",
+        "1900,2025,structural_zero,climate_impossible,reason2,src2,seed_rule",
+        sep = ""
+      )
+    ),
+    tf
+  )
+  sz_all <- read_structural_zeros(path = tf)
+  testthat::expect_identical(sz_all$item_code, c("0075", "0254"))
+  sz_both <- read_structural_zeros(
+    path = tf,
+    domain = c("cbs", "production"),
+    decision = c("structural_zero", "structural_zero")
+  )
+  testthat::expect_identical(sz_both$rule_id, "R2")
+  sz_none <- read_structural_zeros(path = tf, domain = "nonexistent")
+  testthat::expect_equal(nrow(sz_none), 0L)
+  testthat::expect_identical(names(sz_none), names(sz_all))
+})
+
+testthat::test_that("registry helpers reject invalid paths, filters, and types", {
+  testthat::expect_error(whep:::.reg_resolve_path("", "flag_reliability.csv"))
+  testthat::expect_error(
+    whep:::.reg_resolve_path(c("a.csv", "b.csv"), "flag_reliability.csv")
+  )
+  testthat::expect_error(whep:::.reg_resolve_path(123, "flag_reliability.csv"))
+  testthat::expect_error(
+    whep:::.reg_resolve_path(NULL, "does_not_exist_registry_999.csv")
+  )
+
+  testthat::expect_error(read_imputation_catalogue(only_available = NA))
+  testthat::expect_error(
+    read_imputation_catalogue(only_available = c(TRUE, FALSE))
+  )
+  testthat::expect_error(read_structural_zeros(domain = NA_character_))
+  testthat::expect_error(read_structural_zeros(domain = ""))
+  testthat::expect_error(read_structural_zeros(domain = 1L))
+  testthat::expect_error(read_structural_zeros(decision = character(0L)))
+  testthat::expect_error(read_structural_zeros(decision = 1L))
+
+  testthat::expect_error(validate_imputation_registries(strict = NA))
+  testthat::expect_error(validate_imputation_registries(catalogue = 1L))
+  testthat::expect_error(validate_imputation_registries(reliability = list()))
+  testthat::expect_error(
+    validate_imputation_registries(structural_zeros = "bad")
+  )
+})
+
+testthat::test_that("validate_imputation_registries detects every method and catalogue defect", {
+  m_ok <- read_imputation_methods()
+  c_ok <- read_imputation_catalogue()
+  r_ok <- read_flag_reliability()
+
+  # Missing `source` column triggers both coverage and keys failures
+  rep_no_src <- validate_imputation_registries(
+    methods = dplyr::select(m_ok, -"source"),
+    strict = FALSE
+  )
+  testthat::expect_equal(
+    rep_no_src$status[rep_no_src$check == "source_flags_coverage"],
+    "fail"
+  )
+  testthat::expect_equal(
+    rep_no_src$status[rep_no_src$check == "methods_unique_keys"],
+    "fail"
+  )
+
+  # Empty and duplicate source keys fail methods_unique_keys
+  m_dup <- dplyr::bind_rows(m_ok, m_ok[1L, ])
+  m_dup$source[[2L]] <- ""
+  rep_dup <- validate_imputation_registries(methods = m_dup, strict = FALSE)
+  testthat::expect_equal(
+    rep_dup$status[rep_dup$check == "methods_unique_keys"],
+    "fail"
+  )
+
+  # Missing vocab columns and invalid vocab entries fail methods_vocab_consistency
+  rep_no_voc <- validate_imputation_registries(
+    methods = dplyr::select(m_ok, -"method_class"),
+    strict = FALSE
+  )
+  testthat::expect_equal(
+    rep_no_voc$status[rep_no_voc$check == "methods_vocab_consistency"],
+    "fail"
+  )
+
+  m_bad_voc <- m_ok
+  m_bad_voc$method_class[[1L]] <- "bogus_class"
+  m_bad_voc$estimation_method[[1L]] <- "bogus_est"
+  m_bad_voc$data_tier[[1L]] <- "Unknown"
+  m_bad_voc$is_observed[[1L]] <- NA
+  rep_bvoc <- validate_imputation_registries(
+    methods = m_bad_voc,
+    strict = FALSE
+  )
+  testthat::expect_equal(
+    rep_bvoc$status[rep_bvoc$check == "methods_vocab_consistency"],
+    "fail"
+  )
+  testthat::expect_match(
+    rep_bvoc$detail[rep_bvoc$check == "methods_vocab_consistency"],
+    "invalid method_class"
+  )
+  testthat::expect_match(
+    rep_bvoc$detail[rep_bvoc$check == "methods_vocab_consistency"],
+    "invalid estimation_method"
+  )
+  testthat::expect_match(
+    rep_bvoc$detail[rep_bvoc$check == "methods_vocab_consistency"],
+    "invalid data_tier"
+  )
+
+  # Reliability FK rejects "missing" tier and missing columns
+  m_miss_fk <- m_ok
+  m_miss_fk$reliability_class[[1L]] <- "missing"
+  rep_mfk <- validate_imputation_registries(methods = m_miss_fk, strict = FALSE)
+  testthat::expect_equal(
+    rep_mfk$status[rep_mfk$check == "methods_reliability_fk"],
+    "fail"
+  )
+  rep_no_tier <- validate_imputation_registries(
+    reliability = dplyr::select(r_ok, -"tier"),
+    strict = FALSE
+  )
+  testthat::expect_equal(
+    rep_no_tier$status[rep_no_tier$check == "methods_reliability_fk"],
+    "fail"
+  )
+
+  # Catalogue missing columns, non-integer/duplicate priority, invalid vocab
+  rep_c_col <- validate_imputation_registries(
+    catalogue = dplyr::select(c_ok, -"reference"),
+    strict = FALSE
+  )
+  testthat::expect_equal(
+    rep_c_col$status[rep_c_col$check == "catalogue_unique_keys"],
+    "fail"
+  )
+  testthat::expect_equal(
+    rep_c_col$status[rep_c_col$check == "catalogue_vocab_valid"],
+    "fail"
+  )
+
+  c_bad_prio <- c_ok
+  c_bad_prio$default_priority <- as.numeric(c_bad_prio$default_priority)
+  c_bad_prio$default_priority[[1L]] <- 1.5
+  rep_cp <- validate_imputation_registries(
+    catalogue = c_bad_prio,
+    strict = FALSE
+  )
+  testthat::expect_equal(
+    rep_cp$status[rep_cp$check == "catalogue_unique_keys"],
+    "fail"
+  )
+
+  c_bad_voc <- c_ok
+  c_bad_voc$method_family[[1L]] <- "bogus_family"
+  c_bad_voc$implementation_status[[1L]] <- "retired"
+  c_bad_voc$gap_regimes[[1L]] <- "interior;bad_regime"
+  c_bad_voc$native_uncertainty[[1L]] <- NA
+  c_bad_voc$reference[[1L]] <- ""
+  rep_cv <- validate_imputation_registries(
+    catalogue = c_bad_voc,
+    strict = FALSE
+  )
+  testthat::expect_equal(
+    rep_cv$status[rep_cv$check == "catalogue_vocab_valid"],
+    "fail"
+  )
+  det_cv <- rep_cv$detail[rep_cv$check == "catalogue_vocab_valid"]
+  testthat::expect_match(det_cv, "invalid method_family")
+  testthat::expect_match(det_cv, "invalid implementation_status")
+  testthat::expect_match(det_cv, "invalid gap_regimes")
+  testthat::expect_match(det_cv, "missing logical capability flags")
+  testthat::expect_match(det_cv, "missing or empty reference field")
+})
+
+testthat::test_that("validate_imputation_registries detects every reliability and sz defect", {
+  r_ok <- read_flag_reliability()
+  sz_ok <- read_structural_zeros()
+
+  # Reliability missing columns, NA/dup flag, extra flag, tier/basis divergence
+  rep_r_col <- validate_imputation_registries(
+    reliability = dplyr::select(r_ok, -"obs_sd_log"),
+    strict = FALSE
+  )
+  testthat::expect_equal(
+    rep_r_col$status[rep_r_col$check == "reliability_matches_default"],
+    "fail"
+  )
+  testthat::expect_equal(
+    rep_r_col$status[rep_r_col$check == "reliability_sd_monotonic"],
+    "fail"
+  )
+
+  r_dup <- dplyr::bind_rows(r_ok, r_ok[1L, ])
+  rep_r_dup <- validate_imputation_registries(
+    reliability = r_dup,
+    strict = FALSE
+  )
+  testthat::expect_equal(
+    rep_r_dup$status[rep_r_dup$check == "reliability_matches_default"],
+    "fail"
+  )
+
+  r_extra <- dplyr::bind_rows(
+    r_ok,
+    tibble::tibble(
+      flag = "EXTRA_Z",
+      obs_sd_log = 0.03,
+      tier = "official",
+      basis = "extra",
+      precision_weight = 1 / (0.03^2)
+    )
+  )
+  rep_r_ext <- validate_imputation_registries(
+    reliability = r_extra,
+    strict = FALSE
+  )
+  testthat::expect_equal(
+    rep_r_ext$status[rep_r_ext$check == "reliability_matches_default"],
+    "fail"
+  )
+
+  r_basis <- r_ok
+  r_basis$basis[[1L]] <- "changed basis"
+  rep_r_bas <- validate_imputation_registries(
+    reliability = r_basis,
+    strict = FALSE
+  )
+  testthat::expect_equal(
+    rep_r_bas$status[rep_r_bas$check == "reliability_matches_default"],
+    "fail"
+  )
+  testthat::expect_equal(
+    rep_r_bas$status[rep_r_bas$check == "reliability_sd_monotonic"],
+    "pass"
+  )
+
+  # Reliability monotonicity: missing tier with finite SD, wrong weight, no weight
+  r_miss_sd <- r_ok
+  miss_idx <- which(r_miss_sd$tier == "missing")
+  r_miss_sd$obs_sd_log[miss_idx] <- 0.5
+  rep_rm <- validate_imputation_registries(
+    reliability = r_miss_sd,
+    strict = FALSE
+  )
+  testthat::expect_equal(
+    rep_rm$status[rep_rm$check == "reliability_sd_monotonic"],
+    "fail"
+  )
+
+  r_bad_w <- r_ok
+  r_bad_w$precision_weight[[1L]] <- 12345
+  rep_rw <- validate_imputation_registries(
+    reliability = r_bad_w,
+    strict = FALSE
+  )
+  testthat::expect_equal(
+    rep_rw$status[rep_rw$check == "reliability_sd_monotonic"],
+    "fail"
+  )
+
+  rep_no_w <- validate_imputation_registries(
+    reliability = dplyr::select(r_ok, -"precision_weight"),
+    strict = FALSE
+  )
+  testthat::expect_true(all(rep_no_w$status == "pass"))
+
+  # Structural zeros: missing columns, duplicate composite key, bad status/text
+  rep_sz_col <- validate_imputation_registries(
+    structural_zeros = dplyr::select(sz_ok, -"polity_code"),
+    strict = FALSE
+  )
+  testthat::expect_equal(
+    rep_sz_col$status[rep_sz_col$check == "structural_zeros_unique"],
+    "fail"
+  )
+  testthat::expect_equal(
+    rep_sz_col$status[rep_sz_col$check == "structural_zeros_refs"],
+    "fail"
+  )
+
+  sz_dup_key <- dplyr::bind_rows(
+    sz_ok,
+    dplyr::mutate(sz_ok[1L, ], rule_id = "SZ_DUP_999")
+  )
+  sz_dup_key$decision[[2L]] <- "bad_decision"
+  sz_dup_key$verification_status[[3L]] <- "unverified"
+  sz_dup_key$reason[[4L]] <- ""
+  rep_sz_u <- validate_imputation_registries(
+    structural_zeros = sz_dup_key,
+    strict = FALSE
+  )
+  testthat::expect_equal(
+    rep_sz_u$status[rep_sz_u$check == "structural_zeros_unique"],
+    "fail"
+  )
+  det_sz_u <- rep_sz_u$detail[rep_sz_u$check == "structural_zeros_unique"]
+  testthat::expect_match(det_sz_u, "duplicate polity-item-element-year")
+  testthat::expect_match(det_sz_u, "invalid decision")
+  testthat::expect_match(det_sz_u, "invalid verification_status")
+  testthat::expect_match(det_sz_u, "empty reason")
+
+  # Structural zeros refs: invalid item_code_type, bad prod code, bad cbs code
+  sz_bad_ref <- sz_ok
+  prod_i <- which(sz_bad_ref$item_code_type == "item_prod_code")[[1L]]
+  cbs_i <- which(sz_bad_ref$item_code_type == "item_cbs_code")[[1L]]
+  other_i <- setdiff(seq_len(nrow(sz_bad_ref)), c(prod_i, cbs_i))[[1L]]
+  sz_bad_ref$item_code[[prod_i]] <- "999999"
+  sz_bad_ref$item_code[[cbs_i]] <- "888888"
+  sz_bad_ref$item_code_type[[other_i]] <- "item_bogus_code"
+  rep_sz_r <- validate_imputation_registries(
+    structural_zeros = sz_bad_ref,
+    strict = FALSE
+  )
+  testthat::expect_equal(
+    rep_sz_r$status[rep_sz_r$check == "structural_zeros_refs"],
+    "fail"
+  )
+  det_sz_r <- rep_sz_r$detail[rep_sz_r$check == "structural_zeros_refs"]
+  testthat::expect_match(det_sz_r, "invalid item_code_type")
+  testthat::expect_match(det_sz_r, "unknown item_prod_code")
+  testthat::expect_match(det_sz_r, "unknown item_cbs_code")
+
+  # Strict mode aggregates failures across multiple registries and DT inputs stay intact
+  dt_c <- data.table::as.data.table(read_imputation_catalogue())
+  dt_r <- data.table::as.data.table(r_ok)
+  dt_s <- data.table::as.data.table(sz_ok)
+  snap_c <- serialize(dt_c, NULL)
+  snap_r <- serialize(dt_r, NULL)
+  snap_s <- serialize(dt_s, NULL)
+  rep_dt <- validate_imputation_registries(
+    catalogue = dt_c,
+    reliability = dt_r,
+    structural_zeros = dt_s
+  )
+  testthat::expect_true(all(rep_dt$status == "pass"))
+  testthat::expect_identical(serialize(dt_c, NULL), snap_c)
+  testthat::expect_identical(serialize(dt_r, NULL), snap_r)
+  testthat::expect_identical(serialize(dt_s, NULL), snap_s)
+
+  testthat::expect_error(
+    validate_imputation_registries(
+      reliability = r_bad_w,
+      structural_zeros = sz_bad_ref,
+      strict = TRUE
+    ),
+    class = "whep_registry_validation_error"
+  )
+})
