@@ -1075,7 +1075,7 @@ diagnose_fbs_trade_mechanisms <- function(
     dplyr::distinct(.data$item_cbs, .data$item_cbs_code)
   whep::cbs_trade_codes |>
     dplyr::left_join(cbs_lut, by = "item_cbs") |>
-    dplyr::filter(!is.na(.data$item_cbs_code)) |>
+    dplyr::filter(!is.na(.data$item_cbs_code), !is.na(.data$item_code_trade)) |>
     dplyr::transmute(
       item_cbs_code = as.integer(.data$item_cbs_code),
       item_trade_code = as.integer(.data$item_code_trade),
@@ -1093,17 +1093,19 @@ diagnose_fbs_trade_mechanisms <- function(
 
 .cbs_mech_trade_class <- function(label, code) {
   low <- stringr::str_to_lower(dplyr::coalesce(label, ""))
+  raw_codes <- c(156L, 157L, 161L, 254L, 256L, 265L, 339L, 403L, 460L)
   starch_pat <- paste0(
     "starch|flour|tapioca|cassava dried|cassava, dry|bran|",
     "dehydrat|dried|meal|cake|powder|whey|extract|malt|paste|concentrat"
   )
   proc_pat <- paste0(
     "frozen|canned|preserv|prepar|vinegar|juice|homogen|cheese|",
-    "butter|oil|wine|beer|sugar|syrup|jam|pickle|roasted|pulp|",
-    "peeled|shelled|substitute"
+    "butter|\\boils?\\b(?!\\s+(?:palm\\s+fruit|seeds?\\b))|wine|beer|",
+    "\\bsugars?\\b(?!\\s+(?:cane|beets?|crops?)\\b)|syrup|jam|pickle|",
+    "roasted|pulp|peeled|shelled|substitute"
   )
   dplyr::case_when(
-    code %in% c(256L, 403L, 460L) ~ "fresh",
+    code %in% raw_codes ~ "fresh",
     stringr::str_detect(low, starch_pat) ~ "starch_derived",
     stringr::str_detect(low, proc_pat) ~ "processed",
     .default = "fresh"

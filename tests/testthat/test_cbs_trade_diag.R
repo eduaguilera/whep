@@ -727,3 +727,222 @@ test_that("diagnose_fbs_trade_mechanisms preserves restricted provenance without
     expect_null(attr(tbl, ".internal.selfref"))
   }
 })
+
+test_that("default trade classification marks raw oil and sugar crops fresh", {
+  raw_codes <- c(156L, 157L, 161L, 254L, 265L, 339L)
+  raw_rows <- whep::cbs_trade_codes |>
+    dplyr::filter(as.integer(.data$item_code_trade) %in% .env$raw_codes)
+  expect_setequal(as.integer(raw_rows$item_code_trade), raw_codes)
+
+  raw_cls <- whep:::.cbs_mech_trade_class(
+    raw_rows$item_trade,
+    as.integer(raw_rows$item_code_trade)
+  )
+  expect_identical(raw_cls, rep("fresh", length(raw_codes)))
+
+  # Label regex itself must not collide even when no FAOSTAT code is given
+  raw_lbl_cls <- whep:::.cbs_mech_trade_class(
+    raw_rows$item_trade,
+    rep(NA_integer_, nrow(raw_rows))
+  )
+  expect_identical(raw_lbl_cls, rep("fresh", length(raw_codes)))
+
+  # Existing raw carve-outs and other primary crops stay fresh
+  keep_fresh <- c(256L, 260L, 403L, 460L, 661L)
+  fresh_rows <- whep::cbs_trade_codes |>
+    dplyr::filter(as.integer(.data$item_code_trade) %in% .env$keep_fresh)
+  expect_identical(
+    whep:::.cbs_mech_trade_class(
+      fresh_rows$item_trade,
+      as.integer(fresh_rows$item_code_trade)
+    ),
+    rep("fresh", nrow(fresh_rows))
+  )
+
+  # Genuine processed oils and sugars remain processed
+  oil_codes <- c(
+    60L,
+    237L,
+    244L,
+    252L,
+    257L,
+    258L,
+    261L,
+    266L,
+    268L,
+    271L,
+    274L,
+    331L,
+    340L,
+    737L,
+    753L,
+    887L,
+    1168L,
+    1221L,
+    1273L,
+    1274L,
+    1275L
+  )
+  sugar_codes <- c(
+    158L,
+    159L,
+    160L,
+    162L,
+    163L,
+    164L,
+    167L,
+    168L,
+    171L,
+    625L
+  )
+  proc_rows <- whep::cbs_trade_codes |>
+    dplyr::filter(
+      as.integer(.data$item_code_trade) %in% c(.env$oil_codes, .env$sugar_codes)
+    )
+  expect_identical(
+    whep:::.cbs_mech_trade_class(
+      proc_rows$item_trade,
+      as.integer(proc_rows$item_code_trade)
+    ),
+    rep("processed", nrow(proc_rows))
+  )
+
+  # Oilcakes, flours, ricebran oil, and pastes remain starch_derived
+  starch_codes <- c(36L, 238L, 341L, 343L, 391L)
+  starch_rows <- whep::cbs_trade_codes |>
+    dplyr::filter(as.integer(.data$item_code_trade) %in% .env$starch_codes)
+  expect_identical(
+    whep:::.cbs_mech_trade_class(
+      starch_rows$item_trade,
+      as.integer(starch_rows$item_code_trade)
+    ),
+    rep("starch_derived", nrow(starch_rows))
+  )
+
+  # Empty and NA label edge cases
+  expect_identical(
+    whep:::.cbs_mech_trade_class(character(0), integer(0)),
+    character(0)
+  )
+  expect_identical(
+    whep:::.cbs_mech_trade_class(NA_character_, NA_integer_),
+    "fresh"
+  )
+
+  # Default map has no NA keys and classifies mapped raw vs processed items
+  dm <- whep:::.cbs_mech_default_map()
+  expect_false(anyNA(dm$item_cbs_code))
+  expect_false(anyNA(dm$item_trade_code))
+  expect_false(anyNA(dm$trade_class))
+
+  dm_raw_codes <- c(156L, 157L, 161L, 265L, 339L)
+  dm_raw <- dplyr::filter(dm, .data$item_trade_code %in% .env$dm_raw_codes)
+  expect_setequal(dm_raw$item_trade_code, dm_raw_codes)
+  expect_identical(dm_raw$trade_class, rep("fresh", length(dm_raw_codes)))
+
+  dm_oil <- dplyr::filter(
+    dm,
+    .data$item_trade_code %in% c(237L, 257L, 261L, 266L, 340L, 1168L, 1273L)
+  )
+  expect_identical(dm_oil$trade_class, rep("processed", nrow(dm_oil)))
+
+  dm_sugar <- dplyr::filter(
+    dm,
+    .data$item_trade_code %in% c(158L, 159L, 160L, 162L, 163L, 164L, 167L)
+  )
+  expect_identical(dm_sugar$trade_class, rep("processed", nrow(dm_sugar)))
+})
+
+test_that("diagnose_fbs_trade_mechanisms routes raw oilseeds and sugar crops as fresh", {
+  fbs_raw <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value, ~unit,
+    # 2570 Oilcrops, Other: raw oilseeds 265 + 339 with 1.5x fresh asymmetry
+    2010L, "AAA-1900-2025", 2570L,          "import", 0.30e6, "tonnes",
+    2010L, "AAA-1900-2025", 2570L,          "food",   0.30e6, "tonnes",
+    2010L, "BBB-1900-2025", 2570L,          "import", 0.30e6, "tonnes",
+    2010L, "BBB-1900-2025", 2570L,          "food",   0.30e6, "tonnes",
+    2010L, "CCC-1900-2025", 2570L,          "import", 0.30e6, "tonnes",
+    2010L, "CCC-1900-2025", 2570L,          "food",   0.30e6, "tonnes",
+    2010L, "DDD-1900-2025", 2570L,          "export", 0.30e6, "tonnes",
+    2010L, "EEE-1900-2025", 2570L,          "export", 0.30e6, "tonnes",
+    # 2536 Sugar cane (156) with 1.5x fresh asymmetry
+    2010L, "AAA-1900-2025", 2536L,          "import", 0.30e6, "tonnes",
+    2010L, "AAA-1900-2025", 2536L,          "food",   0.30e6, "tonnes",
+    2010L, "BBB-1900-2025", 2536L,          "import", 0.30e6, "tonnes",
+    2010L, "BBB-1900-2025", 2536L,          "food",   0.30e6, "tonnes",
+    2010L, "CCC-1900-2025", 2536L,          "import", 0.30e6, "tonnes",
+    2010L, "CCC-1900-2025", 2536L,          "food",   0.30e6, "tonnes",
+    2010L, "DDD-1900-2025", 2536L,          "export", 0.30e6, "tonnes",
+    2010L, "EEE-1900-2025", 2536L,          "export", 0.30e6, "tonnes",
+    # 2537 Sugar beet (157)
+    2010L, "AAA-1900-2025", 2537L,          "import", 0.20e6, "tonnes",
+    2010L, "AAA-1900-2025", 2537L,          "food",   0.20e6, "tonnes",
+    2010L, "BBB-1900-2025", 2537L,          "export", 0.20e6, "tonnes",
+    # 2543 Sweeteners, Other via raw Sugar crops nes (161)
+    2010L, "AAA-1900-2025", 2543L,          "import", 0.20e6, "tonnes",
+    2010L, "AAA-1900-2025", 2543L,          "food",   0.20e6, "tonnes",
+    2010L, "BBB-1900-2025", 2543L,          "export", 0.20e6, "tonnes",
+    # 2542 Sugar (Raw Equivalent) via processed refined/raw centrifugal sugar
+    2010L, "AAA-1900-2025", 2542L,          "import", 0.40e6, "tonnes",
+    2010L, "AAA-1900-2025", 2542L,          "food",   0.40e6, "tonnes",
+    2010L, "BBB-1900-2025", 2542L,          "export", 0.40e6, "tonnes"
+  )
+
+  tr_raw <- tibble::tribble(
+    ~year, ~polity_code,    ~item_trade_code, ~element, ~value, ~unit,
+    # 2570: Castor oil seed (265) + Oilseeds nes (339)
+    2010L, "AAA-1900-2025", 265L,             "import", 0.30e6, "tonnes",
+    2010L, "BBB-1900-2025", 339L,             "import", 0.30e6, "tonnes",
+    2010L, "CCC-1900-2025", 339L,             "import", 0.30e6, "tonnes",
+    2010L, "DDD-1900-2025", 265L,             "export", 0.30e6, "tonnes",
+    2010L, "EEE-1900-2025", 339L,             "export", 0.30e6, "tonnes",
+    # 2536: Sugar cane (156)
+    2010L, "AAA-1900-2025", 156L,             "import", 0.30e6, "tonnes",
+    2010L, "BBB-1900-2025", 156L,             "import", 0.30e6, "tonnes",
+    2010L, "CCC-1900-2025", 156L,             "import", 0.30e6, "tonnes",
+    2010L, "DDD-1900-2025", 156L,             "export", 0.30e6, "tonnes",
+    2010L, "EEE-1900-2025", 156L,             "export", 0.30e6, "tonnes",
+    # 2537: Sugar beet (157)
+    2010L, "AAA-1900-2025", 157L,             "import", 0.20e6, "tonnes",
+    2010L, "BBB-1900-2025", 157L,             "export", 0.20e6, "tonnes",
+    # 2543: Sugar crops nes (161)
+    2010L, "AAA-1900-2025", 161L,             "import", 0.20e6, "tonnes",
+    2010L, "BBB-1900-2025", 161L,             "export", 0.20e6, "tonnes",
+    # 2542: Sugar, cane, raw, centrifugal (158) + Sugar refined (164)
+    2010L, "AAA-1900-2025", 158L,             "import", 0.20e6, "tonnes",
+    2010L, "AAA-1900-2025", 164L,             "import", 0.20e6, "tonnes",
+    2010L, "BBB-1900-2025", 158L,             "export", 0.20e6, "tonnes",
+    2010L, "BBB-1900-2025", 164L,             "export", 0.20e6, "tonnes"
+  )
+
+  res <- whep::diagnose_fbs_trade_mechanisms(
+    fbs_new = fbs_raw,
+    trade_totals = tr_raw
+  )
+
+  tc <- stats::setNames(
+    res$trade_classes$trade_class,
+    as.character(res$trade_classes$item_cbs_code)
+  )
+  expect_identical(tc[["2570"]], "fresh")
+  expect_identical(tc[["2536"]], "fresh")
+  expect_identical(tc[["2537"]], "fresh")
+  expect_identical(tc[["2543"]], "fresh")
+  expect_identical(tc[["2542"]], "processed")
+
+  sm <- res$summary
+  expect_equal(sm$raw_fresh_share[sm$item_cbs_code == 2570L], 1)
+  expect_equal(sm$raw_fresh_share[sm$item_cbs_code == 2536L], 1)
+  expect_equal(sm$raw_fresh_share[sm$item_cbs_code == 2537L], 1)
+  expect_equal(sm$raw_fresh_share[sm$item_cbs_code == 2543L], 1)
+  expect_equal(sm$raw_fresh_share[sm$item_cbs_code == 2542L], 0)
+
+  expect_identical(
+    sm$mechanism[sm$item_cbs_code == 2570L],
+    "import_excess_fresh_asymmetry"
+  )
+  expect_identical(
+    sm$mechanism[sm$item_cbs_code == 2536L],
+    "import_excess_fresh_asymmetry"
+  )
+})
