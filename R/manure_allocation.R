@@ -86,13 +86,14 @@ allocate_manure_to_land <- function(
   .check_applied_cols(applied)
   .check_streams(applied)
   .check_applied_finite(applied)
-  streams <- .aggregate_applied_streams(applied)
-  type_shares <- .manure_type_shares(applied)
+  streams <- .prepare_streams_and_shares(applied)
   crops <- .prepare_crop_layer(gridded[["crops"]], opt)
   grass_cap <- .prepare_grass_cap(gridded[["grass"]], opt)
-  cropland <- .fill_cropland(streams, crops)
-  .assemble_allocation(streams, cropland, grass_cap, opt) |>
-    .reattach_manure_type(type_shares)
+  cropland <- .fill_cropland_fast(streams, crops)
+  leftover <- .grass_leftover_fast(streams, cropland$placed_cell, grass_cap)
+  .warn_disposal_fast(streams, leftover)
+  out <- .assemble_and_attach_types(streams, cropland, leftover, opt)
+  whep_carry_access(out, applied, gridded[["crops"]], gridded[["grass"]])
 }
 
 #' Summarize manure allocation fates and reconcile total mass.
@@ -164,15 +165,16 @@ summarize_manure_fates <- function(
   .check_fate_summary_args(tbl, group_by, tol)
   summary <- .summarise_manure_fates_tbl(tbl, group_by)
   if (is.null(field_available)) {
-    return(summary)
+    return(whep_carry_access(summary, applied))
   }
-  .reconcile_field_available(
+  out <- .reconcile_field_available(
     summary,
     field_available,
     group_by,
     tol,
     has_over_cap = rlang::has_name(tbl, "over_cap")
   )
+  whep_carry_access(out, applied, field_available)
 }
 
 # Private helpers ----
@@ -372,8 +374,8 @@ summarize_manure_fates <- function(
     "applied_c",
     "applied_vs"
   )
-  miss <- req[!purrr::map_lgl(req, ~ rlang::has_name(applied, .x))]
-  if (length(miss) > 0) {
+  miss <- req[!req %in% names(applied)]
+  if (length(miss) > 0L) {
     cli::cli_abort("{.arg applied} is missing column{?s}: {.val {miss}}.")
   }
   invisible(NULL)
@@ -382,8 +384,10 @@ summarize_manure_fates <- function(
 # The stream label is a branch key: only "collected" and "grazing" are summed,
 # so an unexpected value would be dropped (silent mass loss). Abort instead.
 .check_streams <- function(applied) {
-  bad <- setdiff(unique(applied$stream), c("collected", "grazing"))
-  if (length(bad) > 0) {
+  s <- applied$stream
+  bad_idx <- is.na(s) | (s != "collected" & s != "grazing")
+  if (any(bad_idx)) {
+    bad <- unique(s[bad_idx])
     valid <- c("collected", "grazing")
     cli::cli_abort(
       "Unexpected {.field stream} value(s): {.val {bad}}. Expected {.val {valid}}."
@@ -392,21 +396,21 @@ summarize_manure_fates <- function(
   invisible(NULL)
 }
 
-# .aggregate_applied_streams() and .manure_type_shares() both sum applied_n /
-# applied_c / applied_vs without na.rm (whep#226). On the internal driver
-# path (build_livestock_nutrient_flows()) that sum is never NA: measured on
-# real 1970 and 2010 national runs, zero of the ~462k applied_management_
-# losses() rows carry an NA in any of the three columns, at any of the two
-# aggregation sites downstream. But allocate_manure_to_land() is exported, so
-# an external caller can hand it a tibble with a genuine NA. Adding na.rm
-# there would be the wrong fix either way: a whole-NA group would silently
-# become a fabricated 0 instead of staying missing, exactly the trap #972
-# documents. Aborting here catches the bad input before it can poison an
-# aggregated total (or, worse, silently zero one), the same choice
-# apply_management_losses() already makes for its own loss fractions.
+# .prepare_streams_and_shares() sums applied_n / applied_c / applied_vs without
+# na.rm (whep#226). On the internal driver path
+# (build_livestock_nutrient_flows()) that sum is never NA: measured on real
+# 1970 and 2010 national runs, zero of the ~462k apply_management_losses() rows
+# carry an NA in any of the three columns, at any of the two aggregation sites
+# downstream. But allocate_manure_to_land() is exported, so an external caller
+# can hand it a tibble with a genuine NA. Adding na.rm there would be the wrong
+# fix either way: a whole-NA group would silently become a fabricated 0 instead
+# of staying missing, exactly the trap #972 documents. Aborting here catches
+# the bad input before it can poison an aggregated total (or, worse, silently
+# zero one), the same choice apply_management_losses() already makes for its
+# own loss fractions.
 .check_applied_finite <- function(applied) {
   cols <- c("applied_n", "applied_c", "applied_vs")
-  bad <- purrr::map_lgl(cols, ~ any(!is.finite(applied[[.x]])))
+  bad <- vapply(cols, \(col) any(!is.finite(applied[[col]])), logical(1L))
   if (any(bad)) {
     cli::cli_abort(
       "{.arg applied} has non-finite value{?s} in column{?s}:
@@ -417,39 +421,21 @@ summarize_manure_fates <- function(
   invisible(NULL)
 }
 
-# Collapse the per-system manure to per-polity collected and grazing totals.
-# The capacity-filling math (crop caps, grassland spillover, disposal) stays
-# pooled across manure_type here; the per-manure_type split is reattached
-# downstream from .manure_type_shares(), the same proportional-share pattern
-# .stream_ratios() already uses for applied_c/applied_vs.
-.aggregate_applied_streams <- function(applied) {
-  dt <- data.table::setDT(as.list(.ma_norm_sub(applied)))
-  is_c <- dt$stream == "collected"
-  is_g <- dt$stream == "grazing"
-  dt[, `:=`(
-    .cn = data.table::fifelse(is_c, as.numeric(applied_n), 0),
-    .cc = data.table::fifelse(is_c, as.numeric(applied_c), 0),
-    .cv = data.table::fifelse(is_c, as.numeric(applied_vs), 0),
-    .gn = data.table::fifelse(is_g, as.numeric(applied_n), 0),
-    .gc = data.table::fifelse(is_g, as.numeric(applied_c), 0),
-    .gv = data.table::fifelse(is_g, as.numeric(applied_vs), 0)
-  )]
-  out <- dt[,
-    .(
-      coll_n = sum(.cn),
-      coll_c = sum(.cc),
-      coll_vs = sum(.cv),
-      graze_n = sum(.gn),
-      graze_c = sum(.gc),
-      graze_vs = sum(.gv)
-    ),
-    by = c("year", "territory", "sub_territory")
-  ]
-  .ma_dt_to_tibble(out)
+.ma_as_tibble <- function(x) {
+  if (data.table::is.data.table(x)) {
+    return(tibble::new_tibble(as.list(data.table::copy(x)), nrow = nrow(x)))
+  }
+  if (tibble::is_tibble(x)) {
+    return(x)
+  }
+  tibble::as_tibble(x)
 }
 
 .ma_norm_sub <- function(x) {
   if (rlang::has_name(x, "sub_territory") && !is.character(x$sub_territory)) {
+    if (data.table::is.data.table(x)) {
+      x <- data.table::copy(x)
+    }
     x$sub_territory <- as.character(x$sub_territory)
   }
   x
@@ -458,77 +444,199 @@ summarize_manure_fates <- function(
 .ma_dt_to_tibble <- function(dt) {
   data.table::setDF(dt)
   attr(dt, ".internal.selfref") <- NULL
-  tibble::as_tibble(dt)
+  tibble::new_tibble(as.list(dt), nrow = nrow(dt))
 }
 
-# Per-(year, territory, sub_territory, stream, manure_type) share of that
-# stream's pooled N. A missing manure_type column (e.g. a caller that has not
-# adopted the field yet) is treated as a single implicit "Excreta" bucket, so
-# the reattachment step is a no-op share of 1 and every existing aggregate
-# total is untouched.
-.manure_type_shares <- function(applied) {
-  dt <- data.table::setDT(as.list(.ma_norm_sub(applied)))
-  if (!rlang::has_name(dt, "manure_type")) {
-    dt[, manure_type := "Excreta"]
+# Single-pass collapse of per-system manure into per-cell collected/grazing
+# totals plus CSR-indexed per-(cell, stream) manure_type shares. Pooling keeps
+# the capacity-filling math (crop caps, grassland spillover, disposal) pooled
+# across manure_type while avoiding duplicate grouping and 4-column joins.
+.prepare_streams_and_shares <- function(applied) {
+  n_app <- nrow(applied)
+  yr <- applied$year
+  terr <- applied$territory
+  sub <- applied$sub_territory
+  if (!is.character(sub)) {
+    sub <- as.character(sub)
   }
-  valid <- c("Excreta", "Solid", "Liquid")
-  mt <- dt$manure_type
-  bad <- unique(mt[is.na(mt) | !mt %in% valid])
-  if (length(bad) > 0L) {
-    cli::cli_abort(c(
-      "Unexpected or missing {.field manure_type} value{?s}: {.val {bad}}.",
-      i = "Expected one of {.val Excreta}, {.val Solid} or {.val Liquid}."
+  valid_mt <- c("Excreta", "Solid", "Liquid")
+  if (rlang::has_name(applied, "manure_type")) {
+    mt <- applied$manure_type
+    mt_idx <- if (is.character(mt)) {
+      data.table::chmatch(mt, valid_mt)
+    } else {
+      match(mt, valid_mt)
+    }
+    if (anyNA(mt_idx)) {
+      bad <- unique(mt[is.na(mt_idx)])
+      cli::cli_abort(c(
+        "Unexpected or missing {.field manure_type} value{?s}: {.val {bad}}.",
+        i = "Expected one of {.val Excreta}, {.val Solid} or {.val Liquid}."
+      ))
+    }
+  } else {
+    mt_idx <- rep.int(1L, n_app)
+  }
+  if (n_app == 0L) {
+    return(list(
+      n_cells = 0L,
+      all_sub_na = TRUE,
+      year = yr[0L],
+      territory = terr[0L],
+      sub_territory = character(),
+      coll_n = numeric(),
+      coll_c = numeric(),
+      coll_vs = numeric(),
+      graze_n = numeric(),
+      graze_c = numeric(),
+      graze_vs = numeric(),
+      cs_count = integer(),
+      cs_offset = integer(),
+      ts_type = character(),
+      ts_share = numeric()
     ))
   }
-  out <- dt[,
-    .(type_n = sum(applied_n)),
-    by = c("year", "territory", "sub_territory", "stream", "manure_type")
-  ]
-  out[,
-    stream_n := sum(type_n),
-    by = c("year", "territory", "sub_territory", "stream")
-  ]
-  out[, share := data.table::fifelse(stream_n > 0, type_n / stream_n, 0)]
-  out[, c("type_n", "stream_n") := NULL]
-  .ma_dt_to_tibble(out)
-}
 
-# Split each pooled allocation row's N/C/VS across manure_type in proportion
-# to that manure_type's share of the row's source_stream (collected/grazing)
-# pooled N for the same cell; a cell/stream with zero total N (share table has
-# no matching rows, e.g. a "Disposal"/"Unallocated" cell whose stream never
-# had positive pooled N) keeps a single "Excreta"-labelled row so mass is
-# never silently dropped.
-.reattach_manure_type <- function(allocation, type_shares) {
-  a_dt <- data.table::setDT(as.list(allocation))
-  a_dt[, .ma_row_id := .I]
-  s_dt <- data.table::setDT(as.list(type_shares))
-  data.table::setnames(s_dt, "stream", "source_stream")
-  by_cols <- c("year", "territory", "sub_territory", "source_stream")
-  joined <- s_dt[a_dt, on = by_cols, allow.cartesian = TRUE]
-  unmatched <- is.na(joined$manure_type)
-  if (any(unmatched)) {
-    joined[unmatched, `:=`(manure_type = "Excreta", share = 1)]
+  all_sub_na <- all(is.na(sub))
+  is_graz <- applied$stream == "grazing"
+  sm <- mt_idx
+  if (any(is_graz)) {
+    sm[is_graz] <- sm[is_graz] + 3L
   }
-  joined[, `:=`(
-    applied_n = applied_n * share,
-    applied_c = applied_c * share,
-    applied_vs = applied_vs * share
-  )]
-  data.table::setorderv(joined, ".ma_row_id")
-  joined[, c(".ma_row_id", "share") := NULL]
-  cols <- names(allocation)
-  pos <- match("source_stream", cols)
-  out_cols <- append(cols, "manure_type", after = pos)
-  data.table::setcolorder(joined, out_cols)
-  .ma_dt_to_tibble(joined)
+  an <- as.numeric(applied$applied_n)
+  ac <- as.numeric(applied$applied_c)
+  avs <- as.numeric(applied$applied_vs)
+  if (all_sub_na) {
+    cell_keys <- c("year", "territory")
+    dt <- data.table::setDT(list(
+      year = yr,
+      territory = terr,
+      .sm = sm,
+      .an = an,
+      .ac = ac,
+      .avs = avs
+    ))
+  } else {
+    cell_keys <- c("year", "territory", "sub_territory")
+    dt <- data.table::setDT(list(
+      year = yr,
+      territory = terr,
+      sub_territory = sub,
+      .sm = sm,
+      .an = an,
+      .ac = ac,
+      .avs = avs
+    ))
+  }
+
+  j_agg <- quote(list(.sn = sum(.an), .sc = sum(.ac), .svs = sum(.avs)))
+  agg <- dt[, eval(j_agg), by = c(cell_keys, ".sm")]
+  agg[, ".cid" := .GRP, by = cell_keys]
+
+  cid_agg <- agg$.cid
+  first_r <- which(!duplicated(cid_agg))
+  n_cells <- length(first_r)
+  cell_year <- agg$year[first_r]
+  cell_terr <- agg$territory[first_r]
+  cell_sub <- if (all_sub_na) {
+    rep.int(NA_character_, n_cells)
+  } else {
+    agg$sub_territory[first_r]
+  }
+
+  coll_n <- numeric(n_cells)
+  coll_c <- numeric(n_cells)
+  coll_vs <- numeric(n_cells)
+  graze_n <- numeric(n_cells)
+  graze_c <- numeric(n_cells)
+  graze_vs <- numeric(n_cells)
+
+  sm_agg <- agg$.sm
+  is_c_agg <- sm_agg <= 3L
+  if (any(is_c_agg)) {
+    c_sub <- agg[is_c_agg]
+    if (anyDuplicated(c_sub$.cid) == 0L) {
+      ci <- c_sub$.cid
+      coll_n[ci] <- c_sub$.sn
+      coll_c[ci] <- c_sub$.sc
+      coll_vs[ci] <- c_sub$.svs
+    } else {
+      j_c <- quote(list(.cn = sum(.sn), .cc = sum(.sc), .cv = sum(.svs)))
+      c_tot <- c_sub[, eval(j_c), by = ".cid"]
+      ci <- c_tot$.cid
+      coll_n[ci] <- c_tot$.cn
+      coll_c[ci] <- c_tot$.cc
+      coll_vs[ci] <- c_tot$.cv
+    }
+  }
+  if (any(!is_c_agg)) {
+    g_sub <- agg[!is_c_agg]
+    if (anyDuplicated(g_sub$.cid) == 0L) {
+      gi <- g_sub$.cid
+      graze_n[gi] <- g_sub$.sn
+      graze_c[gi] <- g_sub$.sc
+      graze_vs[gi] <- g_sub$.svs
+    } else {
+      j_g <- quote(list(.gn = sum(.sn), .gc = sum(.sc), .gv = sum(.svs)))
+      g_tot <- g_sub[, eval(j_g), by = ".cid"]
+      gi <- g_tot$.cid
+      graze_n[gi] <- g_tot$.gn
+      graze_c[gi] <- g_tot$.gc
+      graze_vs[gi] <- g_tot$.gv
+    }
+  }
+
+  cs_id <- (cid_agg - 1L) * 2L + data.table::fifelse(is_c_agg, 1L, 2L)
+  ord_cs <- order(cs_id)
+  cs_sorted <- cs_id[ord_cs]
+  mt_labels <- c(valid_mt, valid_mt)
+  ts_type <- c(mt_labels[sm_agg[ord_cs]], "Excreta")
+  sn_sorted <- agg$.sn[ord_cs]
+  stream_tot <- numeric(2L * n_cells)
+  stream_tot[seq.int(1L, 2L * n_cells, by = 2L)] <- coll_n
+  stream_tot[seq.int(2L, 2L * n_cells, by = 2L)] <- graze_n
+  denom <- stream_tot[cs_sorted]
+  share_v <- numeric(length(sn_sorted))
+  pos_d <- denom > 0
+  if (any(pos_d)) {
+    share_v[pos_d] <- sn_sorted[pos_d] / denom[pos_d]
+  }
+  ts_share <- c(share_v, 1)
+
+  cs_count <- tabulate(cs_sorted, nbins = 2L * n_cells)
+  first_cs <- which(!duplicated(cs_sorted))
+  cs_offset <- integer(2L * n_cells)
+  cs_offset[cs_sorted[first_cs]] <- first_cs
+  zero_cs <- which(cs_count == 0L)
+  if (length(zero_cs) > 0L) {
+    cs_count[zero_cs] <- 1L
+    cs_offset[zero_cs] <- length(ts_type)
+  }
+
+  list(
+    n_cells = n_cells,
+    all_sub_na = all_sub_na,
+    year = cell_year,
+    territory = cell_terr,
+    sub_territory = cell_sub,
+    coll_n = coll_n,
+    coll_c = coll_c,
+    coll_vs = coll_vs,
+    graze_n = graze_n,
+    graze_c = graze_c,
+    graze_vs = graze_vs,
+    cs_count = cs_count,
+    cs_offset = cs_offset,
+    ts_type = ts_type,
+    ts_share = ts_share
+  )
 }
 
 .prepare_crop_layer <- function(crops, opt) {
   if (is.null(crops)) {
     cli::cli_abort("{.arg gridded} must include a {.field crops} layer.")
   }
-  crops <- .ma_norm_sub(tibble::as_tibble(crops))
+  crops <- .ma_norm_sub(.ma_as_tibble(crops))
   weight_col <- if (opt$method == "crop_n_demand") {
     "crop_n_demand"
   } else {
@@ -540,9 +648,12 @@ summarize_manure_fates <- function(
     )
   }
   .check_crop_weight(crops, weight_col)
-  crops |>
-    dplyr::mutate(weight = .data[[weight_col]]) |>
-    .resolve_crop_caps(opt)
+  cap_n <- .compute_crop_caps(crops, opt)
+  cols <- as.list(crops)
+  cols$weight <- crops[[weight_col]]
+  cols$cap_n <- cap_n
+  out <- tibble::new_tibble(cols, nrow = nrow(crops))
+  whep_carry_access(out, crops)
 }
 
 # The allocation weight must be finite and non-negative (whep#1043).
@@ -593,17 +704,14 @@ summarize_manure_fates <- function(
 
 # Caps: fixed_ceiling = rate x area (the legal ceiling, no tolerance); the
 # uptake-based caps are the supplied potential/realised N x f_n_tolerance.
-.resolve_crop_caps <- function(crops, opt) {
+.compute_crop_caps <- function(crops, opt) {
   if (opt$cap_method == "fixed_ceiling") {
     if (!rlang::has_name(crops, "crop_area_ha")) {
       cli::cli_abort(
         "{.val fixed_ceiling} needs {.field crop_area_ha} in {.field crops}."
       )
     }
-    return(dplyr::mutate(
-      crops,
-      cap_n = opt$fixed_ceiling_kg_ha / 1000 * .data$crop_area_ha
-    ))
+    return(opt$fixed_ceiling_kg_ha / 1000 * crops$crop_area_ha)
   }
   if (!rlang::has_name(crops, "crop_n_cap")) {
     cli::cli_abort(
@@ -612,27 +720,26 @@ summarize_manure_fates <- function(
   }
   # A capacity can't be negative; the supplied crop_n_cap occasionally is,
   # from the underlying growth model's own edge cases.
-  dplyr::mutate(
-    crops,
-    cap_n = pmax(.data$crop_n_cap * opt$f_n_tolerance, 0)
-  )
+  cap_n <- crops$crop_n_cap * opt$f_n_tolerance
+  neg <- !is.na(cap_n) & cap_n < 0
+  if (any(neg)) {
+    cap_n[neg] <- 0
+  }
+  cap_n
 }
 
 .prepare_grass_cap <- function(grass, opt) {
   if (is.null(grass)) {
     return(NULL)
   }
-  grass <- .ma_norm_sub(tibble::as_tibble(grass))
+  grass <- .ma_norm_sub(.ma_as_tibble(grass))
   if (opt$cap_method == "fixed_ceiling") {
     if (!rlang::has_name(grass, "grass_area_ha")) {
       cli::cli_abort(
         "{.val fixed_ceiling} needs {.field grass_area_ha} in {.field grass}."
       )
     }
-    grass <- dplyr::mutate(
-      grass,
-      grass_n_cap = opt$fixed_ceiling_kg_ha / 1000 * .data$grass_area_ha
-    )
+    grass_n_cap <- opt$fixed_ceiling_kg_ha / 1000 * grass$grass_area_ha
   } else {
     if (!rlang::has_name(grass, "grass_n_cap")) {
       cli::cli_abort(
@@ -641,56 +748,147 @@ summarize_manure_fates <- function(
     }
     # A capacity can't be negative; the supplied grass_n_cap occasionally is,
     # from the underlying growth model's own edge cases.
-    grass <- dplyr::mutate(
-      grass,
-      grass_n_cap = pmax(.data$grass_n_cap * opt$f_n_tolerance, 0)
+    grass_n_cap <- grass$grass_n_cap * opt$f_n_tolerance
+    neg <- !is.na(grass_n_cap) & grass_n_cap < 0
+    if (any(neg)) {
+      grass_n_cap[neg] <- 0
+    }
+  }
+  out <- tibble::new_tibble(
+    list(
+      year = grass$year,
+      territory = grass$territory,
+      sub_territory = grass$sub_territory,
+      grass_n_cap = grass_n_cap
+    ),
+    nrow = nrow(grass)
+  )
+  whep_carry_access(out, grass)
+}
+
+.ma_harmonize_key_pair <- function(x_vec, y_vec) {
+  if (is.integer(x_vec) && is.double(y_vec)) {
+    list(x = as.double(x_vec), y = y_vec)
+  } else if (is.double(x_vec) && is.integer(y_vec)) {
+    list(x = x_vec, y = as.double(y_vec))
+  } else {
+    list(x = x_vec, y = y_vec)
+  }
+}
+
+.ma_build_join_keys <- function(streams, other, other_sub_na) {
+  yr_pair <- .ma_harmonize_key_pair(streams$year, other$year)
+  tr_pair <- .ma_harmonize_key_pair(streams$territory, other$territory)
+  if (streams$all_sub_na && other_sub_na) {
+    list(
+      cols = c("year", "territory"),
+      s_dt = data.table::setDT(list(year = yr_pair$x, territory = tr_pair$x)),
+      o_dt = data.table::setDT(list(year = yr_pair$y, territory = tr_pair$y))
+    )
+  } else {
+    list(
+      cols = c("year", "territory", "sub_territory"),
+      s_dt = data.table::setDT(list(
+        year = yr_pair$x,
+        territory = tr_pair$x,
+        sub_territory = streams$sub_territory
+      )),
+      o_dt = data.table::setDT(list(
+        year = yr_pair$y,
+        territory = tr_pair$y,
+        sub_territory = other$sub_territory
+      ))
     )
   }
-  dplyr::select(grass, "year", "territory", "sub_territory", "grass_n_cap")
 }
 
 # Single room-weighted pass (analogue of the source implementation's organic
 # amendment redistribution): proportional fill clamped to cap, then the clamped
 # excess redistributed to remaining room.
-.fill_cropland <- function(streams, crops) {
-  by_cols <- c("year", "territory", "sub_territory")
-  c_dt <- data.table::setDT(as.list(crops))
-  s_dt <- data.table::setDT(as.list(streams[c(by_cols, "coll_n")]))
-  joined <- s_dt[c_dt, on = by_cols, allow.cartesian = TRUE]
-  .check_crops_joined(joined, streams)
-  joined <- joined[!is.na(coll_n) & coll_n > 0]
-  if (nrow(joined) == 0L) {
-    joined[, `:=`(
-      sum_w = numeric(),
-      share = numeric(),
-      a0 = numeric(),
-      excess0 = numeric(),
-      room = numeric(),
-      sum_room = numeric(),
-      crop_alloc_n = numeric()
-    )]
-    return(.ma_dt_to_tibble(joined))
+.fill_cropland_fast <- function(streams, crops) {
+  n_cells <- streams$n_cells
+  n_crops <- nrow(crops)
+  empty_placed <- numeric(n_cells)
+  if (n_crops == 0L || n_cells == 0L) {
+    return(list(
+      cid = integer(),
+      crop = crops$crop[0L],
+      alloc_n = numeric(),
+      placed_cell = empty_placed
+    ))
   }
-  joined[, sum_w := sum(weight), by = by_cols]
-  joined[, share := data.table::fifelse(sum_w > 0, weight / sum_w, 0)]
-  joined[, a0 := pmin(cap_n, coll_n * share)]
-  joined[, room := cap_n - a0]
-  joined[,
-    `:=`(
-      excess0 = coll_n - sum(a0),
-      sum_room = sum(room)
-    ),
-    by = by_cols
-  ]
-  joined[,
-    crop_alloc_n := a0 +
-      data.table::fifelse(
-        sum_room > 0,
-        pmin(room, excess0 * room / sum_room),
-        0
-      )
-  ]
-  .ma_dt_to_tibble(joined)
+  keys <- .ma_build_join_keys(streams, crops, all(is.na(crops$sub_territory)))
+  pos <- keys$s_dt[keys$o_dt, on = keys$cols, which = TRUE]
+  .check_crops_joined_vec(pos, streams)
+
+  keep <- which(!is.na(pos) & streams$coll_n[pos] > 0)
+  if (length(keep) == 0L) {
+    return(list(
+      cid = integer(),
+      crop = crops$crop[0L],
+      alloc_n = numeric(),
+      placed_cell = empty_placed
+    ))
+  }
+
+  cid <- pos[keep]
+  w <- as.numeric(crops$weight[keep])
+  cap <- as.numeric(crops$cap_n[keep])
+  cn <- streams$coll_n[cid]
+  n_k <- length(cid)
+
+  u_cid <- cid[!duplicated(cid)]
+  sw_cell <- numeric(n_cells)
+  sw_cell[u_cid] <- rowsum(w, cid, reorder = FALSE)[, 1L]
+  sum_w <- sw_cell[cid]
+
+  share <- numeric(n_k)
+  pos_w <- sum_w > 0
+  if (any(pos_w)) {
+    share[pos_w] <- w[pos_w] / sum_w[pos_w]
+  }
+  a0 <- cn * share
+  cap_lt <- !is.na(cap) & cap < a0
+  if (any(cap_lt)) {
+    a0[cap_lt] <- cap[cap_lt]
+  }
+  if (anyNA(cap)) {
+    a0[is.na(cap)] <- NA_real_
+  }
+  room <- cap - a0
+
+  ar_rs <- rowsum(cbind(a0, room), cid, reorder = FALSE)
+  sa0_cell <- numeric(n_cells)
+  sa0_cell[u_cid] <- ar_rs[, 1L]
+  sr_cell <- numeric(n_cells)
+  sr_cell[u_cid] <- ar_rs[, 2L]
+
+  excess0 <- cn - sa0_cell[cid]
+  sum_room <- sr_cell[cid]
+  crop_alloc_n <- a0
+  pos_r <- !is.na(sum_room) & sum_room > 0
+  if (any(pos_r)) {
+    rm_p <- room[pos_r]
+    add_p <- excess0[pos_r] * rm_p / sum_room[pos_r]
+    over_r <- !is.na(rm_p) & !is.na(add_p) & rm_p < add_p
+    if (any(over_r)) {
+      add_p[over_r] <- rm_p[over_r]
+    }
+    if (anyNA(rm_p)) {
+      add_p[is.na(rm_p)] <- NA_real_
+    }
+    crop_alloc_n[pos_r] <- a0[pos_r] + add_p
+  }
+
+  placed_cell <- numeric(n_cells)
+  placed_cell[u_cid] <- rowsum(crop_alloc_n, cid, reorder = FALSE)[, 1L]
+
+  list(
+    cid = cid,
+    crop = crops$crop[keep],
+    alloc_n = crop_alloc_n,
+    placed_cell = placed_cell
+  )
 }
 
 # A crop layer keyed on another territory vocabulary (an ISO3 against the
@@ -701,12 +899,13 @@ summarize_manure_fates <- function(
 # grassland row, so no mass balance downstream can see that cropland got no
 # manure at all (whep#1034). Only judged when some collected manure exists and
 # the layer has rows, so a grazing-only run and an empty layer are left alone.
-.check_crops_joined <- function(joined, streams) {
-  if (nrow(joined) == 0L || !any(streams$coll_n > 0)) {
-    return(joined)
+.check_crops_joined_vec <- function(pos, streams) {
+  n_crops <- length(pos)
+  if (n_crops == 0L || !any(streams$coll_n > 0)) {
+    return(invisible(NULL))
   }
   check_inputs_supplied(
-    joined,
+    tibble::new_tibble(list(coll_n = streams$coll_n[pos]), nrow = n_crops),
     c(collected_manure_on_cropland = "coll_n"),
     details = c(
       i = "No {.field crops} row shares a {.field year}, {.field territory}
@@ -717,120 +916,61 @@ summarize_manure_fates <- function(
   )
 }
 
-.assemble_allocation <- function(streams, cropland, grass_cap, opt) {
-  ratios <- .stream_ratios(streams)
-  crop_rows <- dplyr::transmute(
-    cropland,
-    year = .data$year,
-    territory = .data$territory,
-    sub_territory = .data$sub_territory,
-    land_use = "Cropland",
-    crop = .data$crop,
-    source_stream = "collected",
-    applied_n = .data$crop_alloc_n,
-    over_cap = FALSE
-  )
-  leftover <- .grass_leftover(streams, cropland, grass_cap)
-  .warn_disposal(leftover)
-  grass_spill <- leftover |>
-    dplyr::filter(.data$grass_alloc > 1e-12) |>
-    dplyr::transmute(
-      year = .data$year,
-      territory = .data$territory,
-      sub_territory = .data$sub_territory,
-      land_use = "Grassland",
-      crop = NA_character_,
-      source_stream = "collected",
-      applied_n = .data$grass_alloc,
-      over_cap = FALSE
-    )
-  collected_rows <- dplyr::bind_rows(
-    crop_rows,
-    grass_spill,
-    .disposal_rows(leftover, opt)
-  ) |>
-    dplyr::left_join(ratios, by = c("year", "territory", "sub_territory")) |>
-    dplyr::mutate(
-      applied_c = .data$applied_n * .data$coll_c_per_n,
-      applied_vs = .data$applied_n * .data$coll_vs_per_n
-    ) |>
-    dplyr::select(-"coll_c_per_n", -"coll_vs_per_n")
-  dplyr::bind_rows(collected_rows, .grazing_rows(streams)) |>
-    dplyr::mutate(
-      method_allocation = opt$method,
-      method_cap = opt$cap_method,
-      disposal_method = opt$disposal_method
-    ) |>
-    dplyr::select(
-      "year",
-      "territory",
-      "sub_territory",
-      "land_use",
-      "crop",
-      "source_stream",
-      "applied_n",
-      "applied_c",
-      "applied_vs",
-      "over_cap",
-      "method_allocation",
-      "method_cap",
-      "disposal_method"
-    )
-}
-
-# Per-polity collected C:N and VS:N (the post-storage bundle each allocated tonne
-# of collected N carries along).
-.stream_ratios <- function(streams) {
-  dplyr::transmute(
-    streams,
-    year = .data$year,
-    territory = .data$territory,
-    sub_territory = .data$sub_territory,
-    coll_c_per_n = dplyr::if_else(
-      .data$coll_n > 0,
-      .data$coll_c / .data$coll_n,
-      0
-    ),
-    coll_vs_per_n = dplyr::if_else(
-      .data$coll_n > 0,
-      .data$coll_vs / .data$coll_n,
-      0
-    )
-  )
-}
-
 # Collected N not placed on cropland spills to grassland up to its cap; the rest
 # is residual handed to the disposal path.
-.grass_leftover <- function(streams, cropland, grass_cap) {
-  by_cols <- c("year", "territory", "sub_territory")
-  c_dt <- data.table::setDT(as.list(cropland))
-  placed <- c_dt[, .(placed = sum(crop_alloc_n)), by = by_cols]
-  s_dt <- data.table::setDT(as.list(streams[c(by_cols, "coll_n")]))
-  s_dt[placed, placed := i.placed, on = by_cols]
-  s_dt[, placed := data.table::fcoalesce(placed, 0)]
-  s_dt[, leftover := coll_n - placed]
-  out <- .ma_dt_to_tibble(s_dt) |>
-    .join_grass_cap(grass_cap)
-  out$grass_alloc <- pmin(out$leftover, out$grass_cap_n)
-  out$residual <- out$leftover - out$grass_alloc
-  out
-}
-
-.join_grass_cap <- function(leftover, grass_cap) {
-  if (is.null(grass_cap)) {
-    return(dplyr::mutate(leftover, grass_cap_n = 0))
+.grass_leftover_fast <- function(streams, placed_cell, grass_cap) {
+  n_cells <- streams$n_cells
+  leftover_n <- streams$coll_n - placed_cell
+  if (is.null(grass_cap) || nrow(grass_cap) == 0L || n_cells == 0L) {
+    grass_cap_n <- numeric(n_cells)
+    grass_alloc <- pmin(leftover_n, grass_cap_n)
+    return(list(
+      cid = seq_len(n_cells),
+      grass_alloc = grass_alloc,
+      residual = leftover_n - grass_alloc
+    ))
   }
-  leftover |>
-    dplyr::left_join(
-      dplyr::mutate(
-        dplyr::rename(grass_cap, grass_cap_n = "grass_n_cap"),
-        grass_layer_joined = 1
-      ),
-      by = c("year", "territory", "sub_territory")
-    ) |>
-    .check_grass_joined(grass_cap) |>
-    dplyr::mutate(grass_cap_n = dplyr::coalesce(.data$grass_cap_n, 0)) |>
-    dplyr::select(-"grass_layer_joined")
+
+  keys <- .ma_build_join_keys(
+    streams,
+    grass_cap,
+    all(is.na(grass_cap$sub_territory))
+  )
+  if (anyDuplicated(keys$o_dt) == 0L) {
+    g_pos <- keys$o_dt[keys$s_dt, on = keys$cols, which = TRUE]
+    joined_flag <- rep.int(NA_real_, n_cells)
+    matched <- !is.na(g_pos)
+    if (any(matched)) {
+      joined_flag[matched] <- 1
+    }
+    .check_grass_joined_vec(joined_flag, nrow(grass_cap))
+    grass_cap_n <- numeric(n_cells)
+    if (any(matched)) {
+      gc_vals <- grass_cap$grass_n_cap[g_pos[matched]]
+      gc_vals[is.na(gc_vals)] <- 0
+      grass_cap_n[matched] <- gc_vals
+    }
+    cid <- seq_len(n_cells)
+  } else {
+    g_dt <- keys$o_dt
+    data.table::set(g_dt, j = ".gc", value = grass_cap$grass_n_cap)
+    data.table::set(g_dt, j = ".gf", value = rep.int(1, nrow(grass_cap)))
+    s_dt <- keys$s_dt
+    data.table::set(s_dt, j = ".cid", value = seq_len(n_cells))
+    j_dt <- g_dt[s_dt, on = keys$cols, allow.cartesian = TRUE]
+    .check_grass_joined_vec(j_dt$.gf, nrow(grass_cap))
+    cid <- j_dt$.cid
+    leftover_n <- leftover_n[cid]
+    grass_cap_n <- j_dt$.gc
+    grass_cap_n[is.na(grass_cap_n)] <- 0
+  }
+
+  grass_alloc <- pmin(leftover_n, grass_cap_n)
+  list(
+    cid = cid,
+    grass_alloc = grass_alloc,
+    residual = leftover_n - grass_alloc
+  )
 }
 
 # A supplied grassland layer that joins no stream reads, after the coalesce
@@ -840,12 +980,15 @@ summarize_manure_fates <- function(
 # grassland (`grass = NULL`) stays a legitimate zero-cap choice; a layer that was
 # passed and matched nothing is a key mismatch. The test is on the join, not on
 # the cap's value, because a cap floored to zero is a real answer.
-.check_grass_joined <- function(joined, grass_cap) {
-  if (nrow(grass_cap) == 0L) {
-    return(joined)
+.check_grass_joined_vec <- function(joined_flag, n_grass) {
+  if (n_grass == 0L) {
+    return(invisible(NULL))
   }
   check_inputs_supplied(
-    joined,
+    tibble::new_tibble(
+      list(grass_layer_joined = joined_flag),
+      nrow = length(joined_flag)
+    ),
     c(grassland_cap = "grass_layer_joined"),
     details = c(
       i = "No {.field grass} row shares a {.field year}, {.field territory}
@@ -855,60 +998,167 @@ summarize_manure_fates <- function(
   )
 }
 
-.disposal_rows <- function(leftover, opt) {
-  if (identical(opt$disposal_method, "split_fates")) {
-    return(.split_fate_disposal_rows(leftover, opt$residual_fate_shares))
-  }
-  fate <- switch(
-    opt$disposal_method,
-    over_apply_local = list(land_use = "Cropland", over_cap = TRUE),
-    polity_room = list(land_use = "Cropland", over_cap = TRUE),
-    unmanaged_disposal = list(land_use = "Disposal", over_cap = FALSE),
-    retain_unallocated = list(land_use = "Unallocated", over_cap = FALSE)
-  )
-  leftover |>
-    dplyr::filter(.data$residual > 1e-12) |>
-    dplyr::transmute(
-      year = .data$year,
-      territory = .data$territory,
-      sub_territory = .data$sub_territory,
-      land_use = fate$land_use,
-      crop = NA_character_,
-      source_stream = "collected",
-      applied_n = .data$residual,
-      over_cap = fate$over_cap
-    )
-}
+.assemble_and_attach_types <- function(streams, cropland, leftover, opt) {
+  n1 <- length(cropland$cid)
+  c1_cid <- cropland$cid
+  c1_lu <- rep.int("Cropland", n1)
+  c1_crop <- cropland$crop
+  c1_n <- cropland$alloc_n
+  c1_oc <- rep.int(FALSE, n1)
 
-.split_fate_disposal_rows <- function(leftover, shares) {
-  rem <- dplyr::filter(leftover, .data$residual > 1e-12)
-  if (nrow(rem) == 0L) {
-    return(tibble::tibble(
-      year = rem$year[0L],
-      territory = character(),
-      sub_territory = character(),
-      land_use = character(),
-      crop = character(),
-      source_stream = character(),
-      applied_n = numeric(),
-      over_cap = logical()
+  gs_i <- which(leftover$grass_alloc > 1e-12)
+  n2 <- length(gs_i)
+  c2_cid <- leftover$cid[gs_i]
+  c2_lu <- rep.int("Grassland", n2)
+  c2_crop <- rep.int(NA_character_, n2)
+  c2_n <- leftover$grass_alloc[gs_i]
+  c2_oc <- rep.int(FALSE, n2)
+
+  rem_i <- which(leftover$residual > 1e-12)
+  n_rem <- length(rem_i)
+  if (n_rem == 0L) {
+    c3_cid <- integer()
+    c3_lu <- character()
+    c3_crop <- character()
+    c3_n <- numeric()
+    c3_oc <- logical()
+  } else if (identical(opt$disposal_method, "split_fates")) {
+    shares <- opt$residual_fate_shares
+    lu_map <- .residual_fate_land_uses()
+    n_fates <- length(shares)
+    c3_cid <- rep.int(leftover$cid[rem_i], n_fates)
+    c3_lu <- rep(unname(lu_map[names(shares)]), each = n_rem)
+    c3_crop <- rep.int(NA_character_, n_rem * n_fates)
+    c3_n <- rep.int(leftover$residual[rem_i], n_fates) *
+      rep(unname(shares), each = n_rem)
+    c3_oc <- rep.int(TRUE, n_rem * n_fates)
+  } else {
+    fate <- switch(
+      opt$disposal_method,
+      over_apply_local = list(land_use = "Cropland", over_cap = TRUE),
+      polity_room = list(land_use = "Cropland", over_cap = TRUE),
+      unmanaged_disposal = list(land_use = "Disposal", over_cap = FALSE),
+      retain_unallocated = list(land_use = "Unallocated", over_cap = FALSE)
+    )
+    c3_cid <- leftover$cid[rem_i]
+    c3_lu <- rep.int(fate$land_use, n_rem)
+    c3_crop <- rep.int(NA_character_, n_rem)
+    c3_n <- leftover$residual[rem_i]
+    c3_oc <- rep.int(fate$over_cap, n_rem)
+  }
+
+  coll_cid <- c(c1_cid, c2_cid, c3_cid)
+  coll_n_v <- c(c1_n, c2_n, c3_n)
+  n_coll <- length(coll_cid)
+
+  cn_s <- streams$coll_n
+  c_ratio <- numeric(streams$n_cells)
+  vs_ratio <- numeric(streams$n_cells)
+  pos_cn <- cn_s > 0
+  if (any(pos_cn)) {
+    c_ratio[pos_cn] <- streams$coll_c[pos_cn] / cn_s[pos_cn]
+    vs_ratio[pos_cn] <- streams$coll_vs[pos_cn] / cn_s[pos_cn]
+  }
+  coll_c_v <- coll_n_v * c_ratio[coll_cid]
+  coll_vs_v <- coll_n_v * vs_ratio[coll_cid]
+
+  gz_i <- which(streams$graze_n > 1e-12)
+  n_gz <- length(gz_i)
+  n_pool <- n_coll + n_gz
+
+  if (n_pool == 0L) {
+    return(tibble::new_tibble(
+      list(
+        year = streams$year[0L],
+        territory = streams$territory[0L],
+        sub_territory = character(),
+        land_use = character(),
+        crop = character(),
+        source_stream = character(),
+        manure_type = character(),
+        applied_n = numeric(),
+        applied_c = numeric(),
+        applied_vs = numeric(),
+        over_cap = logical(),
+        method_allocation = character(),
+        method_cap = character(),
+        disposal_method = character()
+      ),
+      nrow = 0L
     ))
   }
-  lu_map <- .residual_fate_land_uses()
-  purrr::imap(shares, function(sh, nm) {
-    dplyr::transmute(
-      rem,
-      year = .data$year,
-      territory = .data$territory,
-      sub_territory = .data$sub_territory,
-      land_use = lu_map[[nm]],
-      crop = NA_character_,
-      source_stream = "collected",
-      applied_n = .data$residual * sh,
-      over_cap = TRUE
+
+  p_cid <- c(coll_cid, gz_i)
+  p_lu <- c(c1_lu, c2_lu, c3_lu, rep.int("Grassland", n_gz))
+  p_crop <- c(c1_crop, c2_crop, c3_crop, rep.int(NA_character_, n_gz))
+  p_st <- c(rep.int("collected", n_coll), rep.int("grazing", n_gz))
+  p_n <- c(coll_n_v, streams$graze_n[gz_i])
+  p_c <- c(coll_c_v, streams$graze_c[gz_i])
+  p_vs <- c(coll_vs_v, streams$graze_vs[gz_i])
+  p_oc <- c(c1_oc, c2_oc, c3_oc, rep.int(FALSE, n_gz))
+  p_cs <- (p_cid - 1L) * 2L + c(rep.int(1L, n_coll), rep.int(2L, n_gz))
+
+  n_rep <- streams$cs_count[p_cs]
+  off_v <- streams$cs_offset[p_cs]
+  if (all(n_rep == 1L)) {
+    out_cid <- p_cid
+    ts_idx <- off_v
+    sh <- streams$ts_share[ts_idx]
+    out_lu <- p_lu
+    out_crop <- p_crop
+    out_st <- p_st
+    out_oc <- p_oc
+    out_n <- p_n * sh
+    out_c <- p_c * sh
+    out_vs <- p_vs * sh
+    out_mt <- streams$ts_type[ts_idx]
+  } else {
+    exp_idx <- rep.int(seq_len(n_pool), n_rep)
+    ts_idx <- rep.int(off_v, n_rep) + sequence(n_rep) - 1L
+    out_cid <- p_cid[exp_idx]
+    sh <- streams$ts_share[ts_idx]
+    out_lu <- p_lu[exp_idx]
+    out_crop <- p_crop[exp_idx]
+    out_st <- p_st[exp_idx]
+    out_oc <- p_oc[exp_idx]
+    out_n <- p_n[exp_idx] * sh
+    out_c <- p_c[exp_idx] * sh
+    out_vs <- p_vs[exp_idx] * sh
+    out_mt <- streams$ts_type[ts_idx]
+  }
+
+  n_out <- length(out_cid)
+  tibble::new_tibble(
+    list(
+      year = streams$year[out_cid],
+      territory = streams$territory[out_cid],
+      sub_territory = streams$sub_territory[out_cid],
+      land_use = out_lu,
+      crop = out_crop,
+      source_stream = out_st,
+      manure_type = out_mt,
+      applied_n = out_n,
+      applied_c = out_c,
+      applied_vs = out_vs,
+      over_cap = out_oc,
+      method_allocation = rep.int(opt$method, n_out),
+      method_cap = rep.int(opt$cap_method, n_out),
+      disposal_method = rep.int(opt$disposal_method, n_out)
+    ),
+    nrow = n_out
+  )
+}
+
+.warn_disposal_fast <- function(streams, leftover) {
+  coll_v <- streams$coll_n[leftover$cid]
+  bad <- which(coll_v > 0 & leftover$residual / coll_v > 0.05)
+  if (length(bad) > 0L) {
+    terr_bad <- unique(streams$territory[leftover$cid[bad]])
+    cli::cli_warn(
+      "Manure disposal exceeds 5% of collected N in {length(bad)} polit{?y/ies}: {.val {terr_bad}}."
     )
-  }) |>
-    dplyr::bind_rows()
+  }
+  invisible(NULL)
 }
 
 .extract_manure_applied <- function(applied) {
@@ -917,19 +1167,19 @@ summarize_manure_fates <- function(
       !is.data.frame(applied) &&
       is.data.frame(applied$applied)
   ) {
-    return(tibble::as_tibble(.ma_norm_sub(applied$applied)))
+    return(.ma_norm_sub(.ma_as_tibble(applied$applied)))
   }
   if (!is.data.frame(applied)) {
     cli::cli_abort(
       "{.arg applied} must be a tibble or a {.fun build_livestock_nutrient_flows} list."
     )
   }
-  tibble::as_tibble(.ma_norm_sub(applied))
+  .ma_norm_sub(.ma_as_tibble(applied))
 }
 
 .check_fate_summary_args <- function(tbl, group_by, tol) {
   req <- c("land_use", "applied_n")
-  miss <- req[!purrr::map_lgl(req, ~ rlang::has_name(tbl, .x))]
+  miss <- req[!req %in% names(tbl)]
   if (length(miss) > 0L) {
     cli::cli_abort("{.arg applied} is missing column{?s}: {.val {miss}}.")
   }
@@ -956,8 +1206,14 @@ summarize_manure_fates <- function(
     cli::cli_abort("{.arg tol} must be a finite non-negative numeric scalar.")
   }
   valid <- .valid_manure_land_uses()
-  bad_lu <- unique(tbl$land_use[is.na(tbl$land_use) | !tbl$land_use %in% valid])
-  if (length(bad_lu) > 0L) {
+  lu <- tbl$land_use
+  bad_idx <- if (is.character(lu)) {
+    is.na(data.table::chmatch(lu, valid))
+  } else {
+    is.na(lu) | !lu %in% valid
+  }
+  if (any(bad_idx)) {
+    bad_lu <- unique(lu[bad_idx])
     cli::cli_abort(
       c(
         "Unexpected {.field land_use} value{?s}: {.val {bad_lu}}.",
@@ -969,47 +1225,164 @@ summarize_manure_fates <- function(
   invisible(NULL)
 }
 
+.ma_masked_num <- function(x, mask) {
+  out <- numeric(length(x))
+  if (any(mask)) {
+    out[mask] <- x[mask]
+  }
+  out
+}
+
 .summarise_manure_fates_tbl <- function(tbl, group_by) {
   has_c <- rlang::has_name(tbl, "applied_c")
   has_vs <- rlang::has_name(tbl, "applied_vs")
   has_oc <- rlang::has_name(tbl, "over_cap")
-  ag_lu <- c("Cropland", "Grassland")
-  non_ag_lu <- c("Forest_Natural", "Disposal", "Unallocated")
-  work <- dplyr::mutate(
-    tbl,
-    .is_ag = .data$land_use %in% ag_lu,
-    .is_non_ag = .data$land_use %in% non_ag_lu,
-    .is_oc = if (has_oc) .data$over_cap %in% TRUE else FALSE,
-    .c_val = if (has_c) as.numeric(.data$applied_c) else NA_real_,
-    .vs_val = if (has_vs) as.numeric(.data$applied_vs) else NA_real_
-  )
-  out <- dplyr::summarise(
-    work,
-    cropland_n = sum(.data$applied_n[.data$land_use == "Cropland"]),
-    grassland_n = sum(.data$applied_n[.data$land_use == "Grassland"]),
-    forest_natural_n = sum(.data$applied_n[.data$land_use == "Forest_Natural"]),
-    disposal_n = sum(.data$applied_n[.data$land_use == "Disposal"]),
-    unallocated_n = sum(.data$applied_n[.data$land_use == "Unallocated"]),
-    ag_n = sum(.data$applied_n[.data$.is_ag]),
-    non_ag_n = sum(.data$applied_n[.data$.is_non_ag]),
-    total_n = sum(.data$applied_n),
-    over_cap_n = if (has_oc) sum(.data$applied_n[.data$.is_oc]) else NA_real_,
-    reconciliation_diff_n = .data$total_n - (.data$ag_n + .data$non_ag_n),
-    ag_c = sum(.data$.c_val[.data$.is_ag]),
-    non_ag_c = sum(.data$.c_val[.data$.is_non_ag]),
-    total_c = sum(.data$.c_val),
-    ag_vs = sum(.data$.vs_val[.data$.is_ag]),
-    non_ag_vs = sum(.data$.vs_val[.data$.is_non_ag]),
-    total_vs = sum(.data$.vs_val),
-    .by = dplyr::all_of(group_by %||% character())
-  )
-  if (!has_c) {
-    out <- dplyr::select(out, -"ag_c", -"non_ag_c", -"total_c")
+  n <- nrow(tbl)
+  lu <- tbl$land_use
+  an <- as.numeric(tbl$applied_n)
+  is_crop <- lu == "Cropland"
+  is_grass <- lu == "Grassland"
+  is_fn <- lu == "Forest_Natural"
+  is_disp <- lu == "Disposal"
+  is_unall <- lu == "Unallocated"
+  is_ag <- is_crop | is_grass
+  is_non_ag <- is_fn | is_disp | is_unall
+  is_oc <- if (has_oc) tbl$over_cap %in% TRUE else logical(n)
+
+  if (is.null(group_by) || length(group_by) == 0L) {
+    ag_n <- sum(an[is_ag])
+    non_ag_n <- sum(an[is_non_ag])
+    total_n <- sum(an)
+    cols <- list(
+      cropland_n = sum(an[is_crop]),
+      grassland_n = sum(an[is_grass]),
+      forest_natural_n = sum(an[is_fn]),
+      disposal_n = sum(an[is_disp]),
+      unallocated_n = sum(an[is_unall]),
+      ag_n = ag_n,
+      non_ag_n = non_ag_n,
+      total_n = total_n,
+      over_cap_n = if (has_oc) sum(an[is_oc]) else NA_real_,
+      reconciliation_diff_n = total_n - (ag_n + non_ag_n)
+    )
+    if (has_c) {
+      ac <- as.numeric(tbl$applied_c)
+      cols$ag_c <- sum(ac[is_ag])
+      cols$non_ag_c <- sum(ac[is_non_ag])
+      cols$total_c <- sum(ac)
+    }
+    if (has_vs) {
+      avs <- as.numeric(tbl$applied_vs)
+      cols$ag_vs <- sum(avs[is_ag])
+      cols$non_ag_vs <- sum(avs[is_non_ag])
+      cols$total_vs <- sum(avs)
+    }
+    return(tibble::new_tibble(cols, nrow = 1L))
   }
-  if (!has_vs) {
-    out <- dplyr::select(out, -"ag_vs", -"non_ag_vs", -"total_vs")
+
+  if (n == 0L) {
+    cols <- c(
+      lapply(as.list(tbl)[group_by], `[`, 0L),
+      list(
+        cropland_n = numeric(),
+        grassland_n = numeric(),
+        forest_natural_n = numeric(),
+        disposal_n = numeric(),
+        unallocated_n = numeric(),
+        ag_n = numeric(),
+        non_ag_n = numeric(),
+        total_n = numeric(),
+        over_cap_n = numeric(),
+        reconciliation_diff_n = numeric()
+      )
+    )
+    if (has_c) {
+      cols$ag_c <- numeric()
+      cols$non_ag_c <- numeric()
+      cols$total_c <- numeric()
+    }
+    if (has_vs) {
+      cols$ag_vs <- numeric()
+      cols$non_ag_vs <- numeric()
+      cols$total_vs <- numeric()
+    }
+    return(tibble::new_tibble(cols, nrow = 0L))
   }
-  out
+
+  dt_cols <- c(
+    as.list(tbl)[group_by],
+    list(
+      cropland_n = .ma_masked_num(an, is_crop),
+      grassland_n = .ma_masked_num(an, is_grass),
+      forest_natural_n = .ma_masked_num(an, is_fn),
+      disposal_n = .ma_masked_num(an, is_disp),
+      unallocated_n = .ma_masked_num(an, is_unall),
+      ag_n = .ma_masked_num(an, is_ag),
+      non_ag_n = .ma_masked_num(an, is_non_ag),
+      total_n = an
+    )
+  )
+  sum_cols <- c(
+    "cropland_n",
+    "grassland_n",
+    "forest_natural_n",
+    "disposal_n",
+    "unallocated_n",
+    "ag_n",
+    "non_ag_n",
+    "total_n"
+  )
+  if (has_oc) {
+    dt_cols$over_cap_n <- .ma_masked_num(an, is_oc)
+    sum_cols <- c(sum_cols, "over_cap_n")
+  }
+  if (has_c) {
+    ac <- as.numeric(tbl$applied_c)
+    dt_cols$ag_c <- .ma_masked_num(ac, is_ag)
+    dt_cols$non_ag_c <- .ma_masked_num(ac, is_non_ag)
+    dt_cols$total_c <- ac
+    sum_cols <- c(sum_cols, "ag_c", "non_ag_c", "total_c")
+  }
+  if (has_vs) {
+    avs <- as.numeric(tbl$applied_vs)
+    dt_cols$ag_vs <- .ma_masked_num(avs, is_ag)
+    dt_cols$non_ag_vs <- .ma_masked_num(avs, is_non_ag)
+    dt_cols$total_vs <- avs
+    sum_cols <- c(sum_cols, "ag_vs", "non_ag_vs", "total_vs")
+  }
+
+  dt <- data.table::setDT(dt_cols)
+  agg <- dt[, lapply(.SD, sum), by = group_by, .SDcols = sum_cols]
+  n_out <- nrow(agg)
+  out_cols <- as.list(agg)[c(
+    group_by,
+    "cropland_n",
+    "grassland_n",
+    "forest_natural_n",
+    "disposal_n",
+    "unallocated_n",
+    "ag_n",
+    "non_ag_n",
+    "total_n"
+  )]
+  out_cols$over_cap_n <- if (has_oc) {
+    agg$over_cap_n
+  } else {
+    rep.int(NA_real_, n_out)
+  }
+  out_cols$reconciliation_diff_n <- out_cols$total_n -
+    (out_cols$ag_n + out_cols$non_ag_n)
+  if (has_c) {
+    out_cols$ag_c <- agg$ag_c
+    out_cols$non_ag_c <- agg$non_ag_c
+    out_cols$total_c <- agg$total_c
+  }
+  if (has_vs) {
+    out_cols$ag_vs <- agg$ag_vs
+    out_cols$non_ag_vs <- agg$non_ag_vs
+    out_cols$total_vs <- agg$total_vs
+  }
+  tibble::new_tibble(out_cols, nrow = n_out)
 }
 
 .reconcile_field_available <- function(
@@ -1022,9 +1395,9 @@ summarize_manure_fates <- function(
   if (!is.data.frame(field_available)) {
     cli::cli_abort("{.arg field_available} must be a data frame or tibble.")
   }
-  fa <- tibble::as_tibble(.ma_norm_sub(field_available))
+  fa <- .ma_norm_sub(.ma_as_tibble(field_available))
   req <- c("applied_n", group_by %||% character())
-  miss <- req[!purrr::map_lgl(req, ~ rlang::has_name(fa, .x))]
+  miss <- req[!req %in% names(fa)]
   if (length(miss) > 0L) {
     cli::cli_abort(
       "{.arg field_available} is missing column{?s}: {.val {miss}}."
@@ -1032,59 +1405,45 @@ summarize_manure_fates <- function(
   }
   if (is.null(group_by) || length(group_by) == 0L) {
     fa_n <- sum(fa$applied_n)
-    return(dplyr::mutate(
-      summary,
-      field_available_n = fa_n,
-      field_available_diff_n = .data$total_n - fa_n,
-      balanced = abs(.data$field_available_diff_n) <= tol &
-        abs(.data$reconciliation_diff_n) <= tol
-    ))
+    diff_n <- summary$total_n - fa_n
+    cols <- as.list(summary)
+    cols$field_available_n <- rep.int(fa_n, nrow(summary))
+    cols$field_available_diff_n <- diff_n
+    cols$balanced <- abs(diff_n) <= tol &
+      abs(summary$reconciliation_diff_n) <= tol
+    return(tibble::new_tibble(cols, nrow = nrow(summary)))
   }
-  fa_agg <- dplyr::summarise(
-    fa,
-    field_available_n = sum(.data$applied_n),
-    .by = dplyr::all_of(group_by)
-  )
+
+  fa_dt <- data.table::setDT(c(
+    as.list(fa)[group_by],
+    list(.an = as.numeric(fa$applied_n))
+  ))
+  fa_agg <- fa_dt[,
+    eval(quote(list(field_available_n = sum(.an)))),
+    by = group_by
+  ]
+
+  s_dt <- data.table::setDT(as.list(summary))
+  for (col in group_by) {
+    pair <- .ma_harmonize_key_pair(s_dt[[col]], fa_agg[[col]])
+    data.table::set(s_dt, j = col, value = pair$x)
+    data.table::set(fa_agg, j = col, value = pair$y)
+  }
+
+  merged <- merge(s_dt, fa_agg, by = group_by, all = TRUE, sort = FALSE)
   num_cols <- setdiff(names(summary), group_by)
   zero_cols <- if (has_over_cap) num_cols else setdiff(num_cols, "over_cap_n")
-  dplyr::full_join(summary, fa_agg, by = group_by) |>
-    dplyr::mutate(
-      dplyr::across(
-        dplyr::all_of(c(zero_cols, "field_available_n")),
-        ~ dplyr::coalesce(.x, 0)
-      ),
-      field_available_diff_n = .data$total_n - .data$field_available_n,
-      balanced = abs(.data$field_available_diff_n) <= tol &
-        abs(.data$reconciliation_diff_n) <= tol
-    )
-}
-
-.grazing_rows <- function(streams) {
-  streams |>
-    dplyr::filter(.data$graze_n > 1e-12) |>
-    dplyr::transmute(
-      year = .data$year,
-      territory = .data$territory,
-      sub_territory = .data$sub_territory,
-      land_use = "Grassland",
-      crop = NA_character_,
-      source_stream = "grazing",
-      applied_n = .data$graze_n,
-      applied_c = .data$graze_c,
-      applied_vs = .data$graze_vs,
-      over_cap = FALSE
-    )
-}
-
-.warn_disposal <- function(leftover) {
-  bad <- dplyr::filter(
-    leftover,
-    .data$coll_n > 0 & .data$residual / .data$coll_n > 0.05
-  )
-  if (nrow(bad) > 0) {
-    cli::cli_warn(
-      "Manure disposal exceeds 5% of collected N in {nrow(bad)} polit{?y/ies}: {.val {unique(bad$territory)}}."
-    )
+  out_cols <- as.list(merged)
+  for (col in c(zero_cols, "field_available_n")) {
+    v <- out_cols[[col]]
+    if (anyNA(v)) {
+      v[is.na(v)] <- 0
+      out_cols[[col]] <- v
+    }
   }
-  invisible(NULL)
+  out_cols$field_available_diff_n <- out_cols$total_n -
+    out_cols$field_available_n
+  out_cols$balanced <- abs(out_cols$field_available_diff_n) <= tol &
+    abs(out_cols$reconciliation_diff_n) <= tol
+  tibble::new_tibble(out_cols, nrow = nrow(merged))
 }

@@ -892,3 +892,94 @@ test_that("summarize_manure_fates detects dropped mass and guards invalid inputs
     "tol"
   )
 })
+
+test_that("manure allocation preserves data.table immutability, provenance, and edges", {
+  app_dt <- data.table::as.data.table(.toy_applied())
+  crop_dt <- data.table::as.data.table(.toy_crops())
+  grass_dt <- data.table::data.table(
+    year = 2020L,
+    territory = "ESP",
+    sub_territory = NA_character_,
+    grass_n_cap = 25
+  )
+
+  alloc <- whep::allocate_manure_to_land(
+    app_dt,
+    list(crops = crop_dt, grass = grass_dt)
+  )
+  alloc_snap <- data.table::copy(alloc)
+  alloc_dt <- data.table::as.data.table(alloc)
+  fates <- whep::summarize_manure_fates(
+    alloc_dt,
+    group_by = c("year", "territory"),
+    field_available = app_dt
+  )
+  fates_snap <- data.table::copy(fates)
+
+  data.table::setorderv(app_dt, "applied_n", order = -1L)
+  data.table::setorderv(crop_dt, "crop_n_cap", order = -1L)
+  data.table::setorderv(alloc_dt, "applied_n", order = -1L)
+
+  expect_identical(alloc, alloc_snap)
+  expect_identical(fates, fates_snap)
+  expect_null(attr(alloc, ".internal.selfref", exact = TRUE))
+  expect_null(attr(fates, ".internal.selfref", exact = TRUE))
+
+  # Restricted provenance propagates from applied, crops, grass, and field_available.
+  app_res <- whep::whep_carry_access(
+    dplyr::mutate(.toy_applied(), data_access = "restricted")
+  )
+  alloc_res <- whep::allocate_manure_to_land(app_res, .toy_gridded())
+  expect_identical(whep::whep_data_access(alloc_res), "restricted")
+  expect_identical(
+    whep:::.strip_restricted_class(alloc_res),
+    whep::allocate_manure_to_land(.toy_applied(), .toy_gridded())
+  )
+
+  fates_res <- whep::summarize_manure_fates(
+    alloc,
+    group_by = c("year", "territory"),
+    field_available = app_res
+  )
+  expect_identical(whep::whep_data_access(fates_res), "restricted")
+
+  # Empty applied with non-empty crops and grass returns clean 0-row schema.
+  empty_app <- .toy_applied()[0L, ]
+  empty_alloc <- whep::allocate_manure_to_land(
+    empty_app,
+    list(crops = .toy_crops(), grass = grass_dt)
+  )
+  expect_identical(nrow(empty_alloc), 0L)
+  expect_null(attr(empty_alloc, ".internal.selfref", exact = TRUE))
+
+  # Unmatched field_available row and absent over_cap/C/VS columns in summary.
+  slim_alloc <- dplyr::select(
+    alloc,
+    "year",
+    "territory",
+    "land_use",
+    "applied_n"
+  )
+  extra_fa <- dplyr::bind_rows(
+    .toy_applied(),
+    tibble::tibble(
+      year = 2021L,
+      territory = "999",
+      sub_territory = NA_character_,
+      stream = "collected",
+      manure_type = "Solid",
+      applied_n = 15,
+      applied_c = 150,
+      applied_vs = 75
+    )
+  )
+  slim_sum <- whep::summarize_manure_fates(
+    slim_alloc,
+    group_by = c("year", "territory"),
+    field_available = extra_fa
+  )
+  expect_identical(nrow(slim_sum), 2L)
+  expect_true(all(is.na(slim_sum$over_cap_n)))
+  expect_equal(slim_sum$field_available_n, c(130, 15))
+  expect_equal(slim_sum$balanced, c(TRUE, FALSE))
+})

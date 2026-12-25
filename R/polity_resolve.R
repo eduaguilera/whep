@@ -129,14 +129,13 @@ add_polity_code <- function(
   backcast_polity = NULL
 ) {
   backcast_polity <- .backcast_polity_mode(backcast_polity)
-  dt <- data.table::as.data.table(table)
-  year_col <- if (!is.null(year_column) && year_column %in% names(dt)) {
+  year_col <- if (!is.null(year_column) && year_column %in% names(table)) {
     year_column
   } else {
     NULL
   }
   out <- .add_polity_columns_dt(
-    dt,
+    table,
     code_col = code_column,
     year_col = year_col,
     include_unmapped = TRUE,
@@ -147,7 +146,184 @@ add_polity_code <- function(
   if (polity_code_column != "polity_code" && "polity_code" %in% names(out)) {
     data.table::setnames(out, "polity_code", polity_code_column)
   }
-  tibble::as_tibble(out)
+  whep_carry_access(
+    tibble::new_tibble(as.list(out), nrow = nrow(out)),
+    table
+  )
+}
+
+.polity_resolve_cache <- new.env(parent = emptyenv())
+
+.polity_copy_cols <- function(table) {
+  if (data.table::is.data.table(table)) {
+    as.list(data.table::copy(table))
+  } else {
+    as.list(table)
+  }
+}
+
+.polity_cw_fingerprint <- function(cw) {
+  check_cols <- c(
+    "area_code",
+    "area_name",
+    "area_iso3c",
+    "polity_area_code",
+    "polity_code",
+    "polity_name",
+    "polity_start_year",
+    "polity_end_year",
+    "mapping_status",
+    "has_geometry",
+    "polity_type",
+    "map_year_start",
+    "map_year_end",
+    "applies_from_year"
+  )
+  present <- intersect(check_cols, names(cw))
+  list(
+    nrow = nrow(cw),
+    cols = present,
+    vals = as.list(cw)[present]
+  )
+}
+
+.polity_periods_fingerprint <- function(periods = polities) {
+  list(
+    polity_code = periods$polity_code,
+    successor = periods$successor,
+    predecessor = periods$predecessor,
+    start_year = periods$start_year,
+    end_year = periods$end_year
+  )
+}
+
+.polity_year_lookup_cache <- function(include_unmapped, base_cols) {
+  cw <- .polity_crosswalk(include_unmapped = include_unmapped)
+  key <- if (include_unmapped) "year_inc" else "year_exc"
+  cw_fp <- .polity_cw_fingerprint(cw)
+  pol_fp <- .polity_periods_fingerprint(polities)
+  open_body <- body(.open_polity_codes)
+  open_env <- environment(.open_polity_codes)
+
+  cached <- .polity_resolve_cache[[key]]
+  if (
+    !is.null(cached) &&
+      identical(cached$cw_fp, cw_fp) &&
+      identical(cached$pol_fp, pol_fp) &&
+      identical(cached$open_body, open_body) &&
+      identical(cached$open_env, open_env)
+  ) {
+    return(cached)
+  }
+
+  lookup <- cw[!is.na(area_code)]
+  # A caller-supplied or mocked crosswalk need not carry the upstream map's
+  # reporting years, nor the bucket-aggregate floor; without them the
+  # territorial span is the only bound.
+  if (!rlang::has_name(lookup, "map_year_end")) {
+    lookup[, "map_year_end" := NA_integer_]
+  }
+  if (!rlang::has_name(lookup, "map_year_start")) {
+    lookup[, "map_year_start" := NA_integer_]
+  }
+  if (!rlang::has_name(lookup, "applies_from_year")) {
+    lookup[, "applies_from_year" := NA_integer_]
+  }
+  open_codes <- .open_polity_codes()
+  lookup <- lookup[,
+    c(
+      "area_code",
+      "join_start_year",
+      "join_end_year",
+      base_cols,
+      "lookup_polity_type"
+    ) := .(
+      area_code,
+      .polity_join_start_year(polity_start_year, get("applies_from_year")),
+      pmin(
+        .polity_join_end_year(
+          polity_end_year,
+          get("map_year_end"),
+          polity_code %in% open_codes
+        ),
+        .polity_map_handover(
+          area_code,
+          get("map_year_start"),
+          get("map_year_end")
+        )
+      ),
+      area_name,
+      area_iso3c,
+      polity_area_code,
+      polity_code,
+      polity_name,
+      polity_start_year,
+      polity_end_year,
+      mapping_status,
+      has_geometry,
+      get("polity_type")
+    )
+  ][,
+    c(
+      "area_code",
+      "join_start_year",
+      "join_end_year",
+      base_cols,
+      "lookup_polity_type"
+    ),
+    with = FALSE
+  ]
+
+  entry <- list(
+    cw_fp = cw_fp,
+    pol_fp = pol_fp,
+    open_body = open_body,
+    open_env = open_env,
+    lookup = lookup,
+    resolved = new.env(parent = emptyenv())
+  )
+  .polity_resolve_cache[[key]] <- entry
+  entry
+}
+
+.polity_current_lookup_cache <- function(include_unmapped, base_cols) {
+  cw <- .polity_crosswalk(include_unmapped = include_unmapped)
+  key <- if (include_unmapped) "curr_inc" else "curr_exc"
+  cw_fp <- .polity_cw_fingerprint(cw)
+  cached <- .polity_resolve_cache[[key]]
+  if (!is.null(cached) && identical(cached$cw_fp, cw_fp)) {
+    return(cached)
+  }
+  out <- cw[!is.na(area_code)]
+  open_end_year <- max(out$polity_end_year, na.rm = TRUE)
+  out[,
+    `:=`(
+      has_polity = !is.na(polity_code),
+      is_current = !is.na(polity_end_year) & polity_end_year >= open_end_year
+    )
+  ]
+  data.table::setorderv(
+    out,
+    c(
+      "area_code",
+      "has_polity",
+      "is_current",
+      "polity_end_year",
+      "polity_start_year"
+    ),
+    order = c(1L, -1L, -1L, -1L, -1L),
+    na.last = TRUE
+  )
+  out <- unique(out, by = "area_code")
+  out <- out[, c("area_code", base_cols), with = FALSE]
+  entry <- list(
+    cw_fp = cw_fp,
+    lookup = out,
+    area_keys = as.integer(out$area_code),
+    vals = as.list(out)[base_cols]
+  )
+  .polity_resolve_cache[[key]] <- entry
+  entry
 }
 
 .polity_option_mode <- function(option, valid, default, mode = NULL) {
@@ -273,25 +449,70 @@ add_polity_code <- function(
 
 .pack_area_year <- function(area_code, year = NULL) {
   n <- length(area_code)
-  if (
-    n == 0L ||
-      !is.numeric(area_code) ||
-      anyNA(area_code) ||
-      any(area_code < 0 | area_code >= 100000 | area_code != trunc(area_code))
-  ) {
+  if (n == 0L || !is.numeric(area_code)) {
     return(NULL)
+  }
+  has_na_a <- anyNA(area_code)
+  if (is.integer(area_code)) {
+    if (!has_na_a || !all(is.na(area_code))) {
+      rng_a <- range(area_code, na.rm = TRUE)
+      if (rng_a[1L] < 0L || rng_a[2L] >= 100000L) {
+        return(NULL)
+      }
+    }
+    a_int <- area_code
+  } else {
+    if (!has_na_a || !all(is.na(area_code))) {
+      ok_a <- if (has_na_a) area_code[!is.na(area_code)] else area_code
+      if (
+        any(!is.finite(ok_a) | ok_a < 0 | ok_a >= 100000 | ok_a != trunc(ok_a))
+      ) {
+        return(NULL)
+      }
+    }
+    a_int <- as.integer(area_code)
   }
   if (is.null(year)) {
-    return(as.integer(area_code))
+    if (has_na_a) {
+      a_int[is.na(area_code)] <- -1L
+    }
+    return(a_int)
   }
-  if (
-    !is.numeric(year) ||
-      anyNA(year) ||
-      any(year < 0 | year >= 10000 | year != trunc(year))
-  ) {
+  if (!is.numeric(year)) {
     return(NULL)
   }
-  as.integer(area_code) * 10000L + as.integer(year)
+  has_na_y <- anyNA(year)
+  if (is.integer(year)) {
+    if (!has_na_y || !all(is.na(year))) {
+      rng_y <- range(year, na.rm = TRUE)
+      if (rng_y[1L] < 0L || rng_y[2L] >= 10000L) {
+        return(NULL)
+      }
+    }
+    y_int <- year
+  } else {
+    if (!has_na_y || !all(is.na(year))) {
+      ok_y <- if (has_na_y) year[!is.na(year)] else year
+      if (
+        any(!is.finite(ok_y) | ok_y < 0 | ok_y >= 10000 | ok_y != trunc(ok_y))
+      ) {
+        return(NULL)
+      }
+    }
+    y_int <- as.integer(year)
+  }
+  res <- a_int * 10000L + y_int
+  if (has_na_y) {
+    na_y <- is.na(year)
+    only_y_na <- if (has_na_a) !is.na(area_code) & na_y else na_y
+    if (any(only_y_na)) {
+      res[only_y_na] <- -(a_int[only_y_na] + 2L)
+    }
+  }
+  if (has_na_a) {
+    res[is.na(area_code)] <- -1L
+  }
+  res
 }
 
 .add_polity_columns_dt <- function(
@@ -301,7 +522,9 @@ add_polity_code <- function(
   prefix = "",
   include_unmapped = FALSE,
   backcast_anchor = 1961L,
-  backcast_polity = "anchor"
+  backcast_polity = "anchor",
+  keep_cols = NULL,
+  copy_input = TRUE
 ) {
   if (!code_col %in% names(data)) {
     cli::cli_abort("Column {.field {code_col}} is required for polity mapping.")
@@ -318,25 +541,112 @@ add_polity_code <- function(
     "mapping_status",
     "has_geometry"
   )
-  mapped_cols <- paste0(prefix, base_cols)
-  out <- data.table::setDT(as.list(data))
+  out_base <- if (is.null(keep_cols)) base_cols else keep_cols
+  mapped_cols <- paste0(prefix, out_base)
+  out <- if (copy_input) {
+    data.table::setDT(.polity_copy_cols(data))
+  } else {
+    data
+  }
   old_cols <- intersect(mapped_cols, names(out))
-  if (length(old_cols) > 0) {
+  if (length(old_cols) > 0L) {
     out[, (old_cols) := NULL]
   }
 
   has_year <- !is.null(year_col) && year_col %in% names(out)
   key_cols <- if (has_year) c(code_col, year_col) else code_col
 
+  if (nrow(out) == 0L) {
+    empty_lkp <- if (has_year) {
+      .polity_year_lookup_cache(include_unmapped, base_cols)$lookup
+    } else {
+      .polity_current_lookup_cache(include_unmapped, base_cols)$lookup
+    }
+    for (k in seq_along(out_base)) {
+      data.table::set(
+        out,
+        j = mapped_cols[[k]],
+        value = empty_lkp[[out_base[[k]]]][0L]
+      )
+    }
+    return(out)
+  }
+
   out_packed <- .pack_area_year(
     out[[code_col]],
     if (has_year) out[[year_col]] else NULL
   )
   fast_packed <- !is.null(out_packed)
-  if (fast_packed) {
+
+  if (fast_packed && !has_year) {
+    curr <- .polity_current_lookup_cache(include_unmapped, base_cols)
+    idx <- match(as.integer(out[[code_col]]), curr$area_keys)
+    for (k in seq_along(out_base)) {
+      data.table::set(
+        out,
+        j = mapped_cols[[k]],
+        value = curr$vals[[out_base[[k]]]][idx]
+      )
+    }
+    return(out)
+  }
+
+  lkp_entry <- NULL
+  can_cache <- FALSE
+  slot_key <- NULL
+  slot <- NULL
+  cache_idx <- NULL
+  miss_rows <- NULL
+  miss_packed <- NULL
+
+  if (fast_packed && has_year) {
+    lkp_entry <- .polity_year_lookup_cache(include_unmapped, base_cols)
+    stand_in <- getOption("whep.polity_stand_in", "forward")
+    can_cache <- rlang::is_string(stand_in) &&
+      stand_in %in% c("forward", "nearest") &&
+      length(backcast_anchor) == 1L &&
+      !is.na(backcast_anchor)
+    if (can_cache) {
+      slot_key <- paste(
+        format(backcast_anchor),
+        backcast_polity,
+        stand_in,
+        sep = "|"
+      )
+      slot <- lkp_entry$resolved[[slot_key]]
+      if (!is.null(slot)) {
+        cache_idx <- match(out_packed, slot$keys)
+        if (!anyNA(cache_idx)) {
+          for (k in seq_along(out_base)) {
+            data.table::set(
+              out,
+              j = mapped_cols[[k]],
+              value = slot$vals[[out_base[[k]]]][cache_idx]
+            )
+          }
+          return(out)
+        }
+        miss_rows <- which(is.na(cache_idx))
+        miss_packed <- out_packed[miss_rows]
+      }
+    }
+  }
+
+  if (!is.null(miss_rows)) {
+    keep_u <- !duplicated(miss_packed)
+    u_packed <- miss_packed[keep_u]
+    sel_rows <- miss_rows[keep_u]
+    dt <- data.table::setDT(stats::setNames(
+      lapply(key_cols, \(col) out[[col]][sel_rows]),
+      key_cols
+    ))
+  } else if (fast_packed) {
     keep_u <- !duplicated(out_packed)
     u_packed <- out_packed[keep_u]
-    dt <- out[keep_u, key_cols, with = FALSE]
+    dt <- data.table::setDT(stats::setNames(
+      lapply(key_cols, \(col) out[[col]][keep_u]),
+      key_cols
+    ))
   } else {
     dt <- unique(out[, key_cols, with = FALSE])
   }
@@ -344,83 +654,31 @@ add_polity_code <- function(
   dt[, (rowid_col) := .I]
 
   if (has_year) {
-    lookup <- .polity_crosswalk(include_unmapped = include_unmapped)
-    lookup <- lookup[!is.na(area_code)]
-    # A caller-supplied or mocked crosswalk need not carry the upstream map's
-    # reporting years, nor the bucket-aggregate floor; without them the
-    # territorial span is the only bound.
-    if (!rlang::has_name(lookup, "map_year_end")) {
-      lookup[, "map_year_end" := NA_integer_]
+    lookup <- if (!is.null(lkp_entry)) {
+      lkp_entry$lookup
+    } else {
+      .polity_year_lookup_cache(include_unmapped, base_cols)$lookup
     }
-    if (!rlang::has_name(lookup, "map_year_start")) {
-      lookup[, "map_year_start" := NA_integer_]
-    }
-    if (!rlang::has_name(lookup, "applies_from_year")) {
-      lookup[, "applies_from_year" := NA_integer_]
-    }
-    lookup <- lookup[,
-      c(
-        "area_code",
-        "join_start_year",
-        "join_end_year",
-        base_cols,
-        "lookup_polity_type"
-      ) := .(
-        area_code,
-        .polity_join_start_year(polity_start_year, get("applies_from_year")),
-        pmin(
-          .polity_join_end_year(
-            polity_end_year,
-            get("map_year_end"),
-            polity_code %in% .open_polity_codes()
-          ),
-          .polity_map_handover(
-            area_code,
-            get("map_year_start"),
-            get("map_year_end")
-          )
-        ),
-        area_name,
-        area_iso3c,
-        polity_area_code,
-        polity_code,
-        polity_name,
-        polity_start_year,
-        polity_end_year,
-        mapping_status,
-        has_geometry,
-        get("polity_type")
-      )
-    ][,
-      c(
-        "area_code",
-        "join_start_year",
-        "join_end_year",
-        base_cols,
-        "lookup_polity_type"
-      ),
-      with = FALSE
-    ]
-
     # WHEP's pre-1962 series are NOT reported under their data-year borders:
     # they are back-cast from the first reported FAOSTAT year (~1961) onto that
-    # year's territory. So a 1900 "Austria" figure represents 1961 Austria, not
-    # the 1900 Habsburg crownland. Floor the polity-lookup year at the anchor so
-    # pre-anchor data maps to the entity active in 1961 (e.g. AUT-1919-2025, the
-    # modern republic; USSR/Yugoslavia/Czechoslovakia for entities that only
-    # dissolved AFTER 1961) instead of a larger historical-extent period.
-    # Genuine historical-source data (reported under real historical borders) is
-    # handled separately, keyed directly to its polity, not via this lookup.
-    # The floor names the territory of the back-cast's LEVEL; its MOVEMENT is
-    # measured on today's borders, and `backcast_polity = "present_day"`
-    # relabels the pre-anchor rows with that territory instead, below (whep#748).
-    join_data <- dt[,
-      .(
-        ..whep_polity_rowid = get(rowid_col),
-        area_code = get(code_col),
-        year = pmax(as.numeric(get(year_col)), as.numeric(backcast_anchor))
-      )
-    ]
+    # year's territory. Floor the polity-lookup year at the anchor so
+    # pre-anchor data maps to the entity active in 1961; `backcast_polity =
+    # "present_day"` relabels pre-anchor rows with that territory below.
+    yr_num <- as.numeric(dt[[year_col]])
+    anc_num <- as.numeric(backcast_anchor)
+    if (is.na(anc_num)) {
+      yr_num[] <- NA_real_
+    } else if (anc_num > -Inf) {
+      below <- !is.na(yr_num) & yr_num < anc_num
+      if (any(below)) {
+        yr_num[below] <- anc_num
+      }
+    }
+    join_data <- data.table::setDT(list(
+      ..whep_polity_rowid = dt[[rowid_col]],
+      area_code = dt[[code_col]],
+      year = yr_num
+    ))
     matches <- lookup[
       join_data,
       on = .(
@@ -430,11 +688,6 @@ add_polity_code <- function(
       ),
       allow.cartesian = TRUE
     ]
-    # Prefer the most recent applicable period. An `exact_start` tiebreak used
-    # to sit here but was dead code: data.table's non-equi join overwrites
-    # `join_start_year` with the query year, so `polity_start_year ==
-    # join_start_year` degraded to `== year` and never changed the pick. The
-    # `polity_start_year DESC` order below is what actually decides ties.
     data.table::setorderv(
       matches,
       c("..whep_polity_rowid", "polity_start_year"),
@@ -453,36 +706,10 @@ add_polity_code <- function(
         on = "area_code",
         allow.cartesian = TRUE
       ]
-      # Do not silently extend dataset-specific aggregate reporting areas.
-      #
-      # An earlier revision of this branch DID extend them, to stop aggregates
-      # whose period was cut short from losing their most-recent years -- area
-      # 904 "Latin America Other" reaching only 2013 because `RLAM-1850-2013`
-      # ends there, while FAOSTAT keeps reporting it. That was the wrong place to
-      # fix it, for two measured reasons.
-      #
-      # It is an upstream data defect, and upstream has fixed it: all seven
-      # reporting buckets now run to 2025 ("Extend the seven reporting buckets to
-      # 2025 so the data they exist for resolves"), so `RLAM-1850-2013` becomes
-      # `RLAM-1850-2025` and the six `-1850-2021` buckets likewise. The
-      # short-period vintage this package still embeds is what makes the symptom
-      # visible; the re-sync in #470 removes the cause. A territorial validity
-      # span is upstream's fact, not something to paper over on read.
-      #
-      # And extending on nearest-distance is not symmetric in a safe way. It
-      # back-fills years BEFORE an aggregate's start as readily as after its end,
-      # which attributes a figure to a bucket that did not exist: an 1830
-      # Guadeloupe row would be booked to `ROW-1850-2023`. That is 64 rows /
-      # 1,722,000 t in the historical trade feed, and dropping them rather than
-      # back-filling is deliberate -- see `test_build_cbs.R`'s
-      # `.resolve_hist_trade_polities drops pre-range aggregate rows`.
       fallback_matches <- fallback_matches[
         !is.na(polity_code) & get("lookup_polity_type") != "aggregate"
       ]
       if (nrow(fallback_matches) > 0L) {
-        # `join_end_year` is the exclusive upper bound, so the last year a
-        # period covers is `join_end_year - 1` and a row at `join_end_year`
-        # itself is already one year past it.
         fallback_matches[,
           "year_distance" := data.table::fcase(
             year < join_start_year   ,
@@ -504,24 +731,16 @@ add_polity_code <- function(
           c("..whep_polity_rowid", base_cols),
           with = FALSE
         ]
-        # Every row reaching here failed the span join, so the period the
-        # fallback lands on does NOT contain the (anchored) year: the polity did
-        # not exist then. FAOSTAT area 206 "Sudan (former)" in 1970 lands on
-        # SDN-2011-2025, post-secession Sudan, which by definition excludes the
-        # territory the 1970 figure covers. Copying the crosswalk's "matched" or
-        # "manual" status made that indistinguishable from a real period hit, so
-        # the misattribution was invisible rather than merely uncertain. Over the
-        # FAOSTAT era, 993 of 16638 resolved area-years across 36 areas are such
-        # nearest-period stand-ins, in both directions: pre-independence years
-        # (Sudan 1961-2010) and post-dissolution years (Czechoslovakia 1994-2023
-        # on F51-1947-1993). Report the substitution instead of hiding it.
         fallback_map[, mapping_status := "out_of_span"]
-        data.table::setkeyv(map, rowid_col)
-        data.table::setkeyv(fallback_map, rowid_col)
+        fb_pos <- match(fallback_map[[rowid_col]], map[[rowid_col]])
         for (col in base_cols) {
-          map[fallback_map, (col) := get(paste0("i.", col))]
+          data.table::set(
+            map,
+            i = fb_pos,
+            j = col,
+            value = fallback_map[[col]]
+          )
         }
-        data.table::setkey(map, NULL)
       }
     }
     if (identical(backcast_polity, "present_day")) {
@@ -540,17 +759,14 @@ add_polity_code <- function(
     }
     map <- .mark_backcast_anchor_status(
       map,
-      dt[,
-        .(
-          ..whep_polity_rowid = get(rowid_col),
-          data_year = as.numeric(get(year_col))
-        )
-      ],
+      data.table::setDT(list(
+        ..whep_polity_rowid = dt[[rowid_col]],
+        data_year = as.numeric(dt[[year_col]])
+      )),
       rowid_col
     )
   } else {
-    lookup <- .current_area_lookup(include_unmapped = include_unmapped)
-    lookup <- lookup[, c("area_code", base_cols), with = FALSE]
+    lookup <- .polity_current_lookup_cache(include_unmapped, base_cols)$lookup
     join_data <- dt[,
       .(
         ..whep_polity_rowid = get(rowid_col),
@@ -561,22 +777,67 @@ add_polity_code <- function(
     map <- map[, c("..whep_polity_rowid", base_cols), with = FALSE]
   }
 
-  data.table::setnames(map, base_cols, mapped_cols)
-  u_out <- merge(dt, map, by = rowid_col, all.x = TRUE, sort = FALSE)
-  if (nrow(out) == 0L) {
-    for (col in mapped_cols) {
-      data.table::set(out, j = col, value = u_out[[col]][0L])
-    }
-    return(out)
-  }
   if (fast_packed) {
-    data.table::setorderv(u_out, rowid_col)
+    m_ord <- match(seq_len(nrow(dt)), map[[rowid_col]])
+    if (can_cache && !is.null(lkp_entry)) {
+      new_vals <- stats::setNames(
+        lapply(base_cols, \(col) map[[col]][m_ord]),
+        base_cols
+      )
+      if (!is.null(slot)) {
+        if (length(slot$keys) + length(u_packed) <= 200000L) {
+          n_old <- length(slot$keys)
+          slot$keys <- c(slot$keys, u_packed)
+          for (col in base_cols) {
+            slot$vals[[col]] <- c(slot$vals[[col]], new_vals[[col]])
+          }
+          lkp_entry$resolved[[slot_key]] <- slot
+          cache_idx[miss_rows] <- n_old + match(miss_packed, u_packed)
+          for (k in seq_along(out_base)) {
+            data.table::set(
+              out,
+              j = mapped_cols[[k]],
+              value = slot$vals[[out_base[[k]]]][cache_idx]
+            )
+          }
+          return(out)
+        }
+        m_hit <- match(miss_packed, u_packed)
+        for (k in seq_along(out_base)) {
+          col <- out_base[[k]]
+          v <- slot$vals[[col]][cache_idx]
+          v[miss_rows] <- new_vals[[col]][m_hit]
+          data.table::set(out, j = mapped_cols[[k]], value = v)
+        }
+        return(out)
+      }
+      if (length(u_packed) <= 200000L) {
+        lkp_entry$resolved[[slot_key]] <- list(keys = u_packed, vals = new_vals)
+      }
+      idx <- match(out_packed, u_packed)
+      for (k in seq_along(out_base)) {
+        data.table::set(
+          out,
+          j = mapped_cols[[k]],
+          value = new_vals[[out_base[[k]]]][idx]
+        )
+      }
+      return(out)
+    }
     idx <- match(out_packed, u_packed)
-    for (col in mapped_cols) {
-      data.table::set(out, j = col, value = u_out[[col]][idx])
+    for (k in seq_along(out_base)) {
+      data.table::set(
+        out,
+        j = mapped_cols[[k]],
+        value = map[[out_base[[k]]]][m_ord][idx]
+      )
     }
     return(out)
   }
+
+  map <- map[, c(rowid_col, out_base), with = FALSE]
+  data.table::setnames(map, out_base, mapped_cols)
+  u_out <- merge(dt, map, by = rowid_col, all.x = TRUE, sort = FALSE)
   u_out[, (rowid_col) := NULL]
   i_cols <- paste0("i.", mapped_cols)
   out[u_out, (mapped_cols) := mget(i_cols), on = key_cols]
@@ -633,8 +894,9 @@ add_polity_code <- function(
     ))
   }
   mode <- .polity_status_mode(mapping_status)
-  dt <- data.table::setDT(as.list(table))
-  .resolve_role_polity_cols(dt, code_column, "reporting", mode)
+  dt <- data.table::setDT(.polity_copy_cols(table))
+  out <- .resolve_role_polity_cols(dt, code_column, "reporting", mode)
+  whep_carry_access(out, table)
 }
 
 # Shared resolver for reporting and partner polity columns.
@@ -654,34 +916,35 @@ add_polity_code <- function(
   }
 
   year_col <- if ("year" %in% names(dt)) "year" else NULL
+  need_cols <- c(
+    "polity_area_code",
+    "polity_code",
+    "polity_name",
+    "has_geometry",
+    if (!identical(mode, "none")) "mapping_status"
+  )
   out <- .add_polity_columns_dt(
     dt,
     code_col = code_column,
     year_col = year_col,
     prefix = prefix,
     include_unmapped = TRUE,
-    backcast_polity = .backcast_polity_mode()
+    backcast_polity = .backcast_polity_mode(),
+    keep_cols = need_cols,
+    copy_input = FALSE
   )
   raw_geom <- paste0(prefix, "has_geometry")
   if (raw_geom %in% names(out)) {
     data.table::setnames(out, raw_geom, paste0(prefix, "polity_has_geometry"))
   }
   if (is_reporting) {
-    out[, polity_area_code := reporting_polity_area_code]
+    data.table::setnames(out, "reporting_polity_area_code", "polity_area_code")
   }
   kept <- .keep_polity_status_col(out, prefix, mode)
-  drop_meta <- paste0(
-    prefix,
-    c(
-      "area_name",
-      "area_iso3c",
-      if (is_reporting) "polity_area_code",
-      "polity_start_year",
-      "polity_end_year",
-      "mapping_status"
-    )
-  )
-  out[, setdiff(drop_meta, kept) := NULL]
+  status_col <- paste0(prefix, "mapping_status")
+  if (status_col %in% names(out) && !status_col %in% kept) {
+    out[, (status_col) := NULL]
+  }
 
   if (is_reporting) {
     return(.order_reporting_polity_cols(out, code_column, kept))
@@ -704,9 +967,7 @@ add_polity_code <- function(
     out,
     c(intersect(leading_cols, names(out)), setdiff(names(out), leading_cols))
   )
-  data.table::setDF(out)
-  attr(out, ".internal.selfref") <- NULL
-  tibble::as_tibble(out)
+  tibble::new_tibble(as.list(out), nrow = nrow(out))
 }
 
 # The published column order and type of a reporting-annotated table. Shared by
@@ -726,9 +987,7 @@ add_polity_code <- function(
     out,
     c(intersect(leading_cols, names(out)), setdiff(names(out), leading_cols))
   )
-  data.table::setDF(out)
-  attr(out, ".internal.selfref") <- NULL
-  tibble::as_tibble(out)
+  tibble::new_tibble(as.list(out), nrow = nrow(out))
 }
 
 # Attach the reporting-polity columns only to a frame that still carries the
@@ -763,8 +1022,9 @@ add_polity_code <- function(
     ))
   }
   mode <- .polity_status_mode(mapping_status)
-  dt <- data.table::as.data.table(table)
-  .resolve_role_polity_cols(dt, code_column, "partner", mode)
+  dt <- data.table::setDT(.polity_copy_cols(table))
+  out <- .resolve_role_polity_cols(dt, code_column, "partner", mode)
+  whep_carry_access(out, table)
 }
 
 # Attach reporting/partner polity metadata onto a native `polity_code`-keyed
@@ -780,39 +1040,51 @@ add_polity_code <- function(
   polity_col <- polity_col %||%
     if (identical(role, "reporting")) "polity_code" else "partner_polity_code"
   prefix <- paste0(role, "_")
-  out <- tibble::as_tibble(table)
+  cols <- .polity_copy_cols(table)
+  n_out <- nrow(table)
   if (!identical(mode, "none")) {
-    drop_status <- intersect(.polity_status_cols(prefix), names(out))
+    drop_status <- intersect(.polity_status_cols(prefix), names(cols))
     if (length(drop_status) > 0L) {
-      out <- dplyr::select(out, -dplyr::all_of(drop_status))
+      cols[drop_status] <- NULL
     }
   }
-  codes <- as.character(out[[polity_col]])
+  raw_codes <- cols[[polity_col]]
+  codes <- if (is.character(raw_codes)) raw_codes else as.character(raw_codes)
 
   pr <- whep::polity_regions
-  pr_idx <- match(codes, pr$polity_code)
+  pr_codes <- if (is.character(pr$polity_code)) {
+    pr$polity_code
+  } else {
+    as.character(pr$polity_code)
+  }
+  pr_idx <- data.table::chmatch(codes, pr_codes)
   pol <- whep::polities
-  pol_idx <- match(codes, as.character(pol$polity_code))
+  pol_codes <- if (is.character(pol$polity_code)) {
+    pol$polity_code
+  } else {
+    as.character(pol$polity_code)
+  }
+  pol_idx <- data.table::chmatch(codes, pol_codes)
 
   code_out <- paste0(prefix, "polity_code")
   name_out <- paste0(prefix, "polity_name")
   geom_out <- paste0(prefix, "polity_has_geometry")
-  if (!rlang::has_name(out, code_out)) {
-    out[[code_out]] <- codes
+  if (!code_out %in% names(cols)) {
+    cols[[code_out]] <- codes
   }
-  if (!rlang::has_name(out, name_out)) {
-    out[[name_out]] <- as.character(pr$polity_name[pr_idx])
+  if (!name_out %in% names(cols)) {
+    cols[[name_out]] <- as.character(pr$polity_name[pr_idx])
   }
-  if (!rlang::has_name(out, geom_out)) {
-    out[[geom_out]] <- as.logical(pol$has_geometry[pol_idx])
+  if (!geom_out %in% names(cols)) {
+    cols[[geom_out]] <- as.logical(pol$has_geometry[pol_idx])
   }
 
   kept_status <- character(0)
   if (!identical(mode, "none")) {
     known <- !is.na(pol_idx)
-    out_of_span <- rep(FALSE, nrow(out))
-    if (rlang::has_name(out, "year") && nrow(out) > 0L) {
-      yrs <- as.numeric(out[["year"]])
+    out_of_span <- rep.int(FALSE, n_out)
+    if ("year" %in% names(cols) && n_out > 0L) {
+      yrs <- as.numeric(cols[["year"]])
       sy <- pol$start_year[pol_idx]
       ey <- pol$end_year[pol_idx]
       out_of_span <- known &
@@ -821,22 +1093,27 @@ add_polity_code <- function(
     }
     if (identical(mode, "flag")) {
       kept_status <- paste0(prefix, "polity_out_of_span")
-      out[[kept_status]] <- out_of_span
+      cols[[kept_status]] <- out_of_span
     } else {
       kept_status <- paste0(prefix, "mapping_status")
-      out[[kept_status]] <- dplyr::case_when(
-        !known ~ "unmapped",
-        out_of_span ~ "out_of_span",
-        .default = "matched"
-      )
+      status_v <- rep.int("matched", n_out)
+      if (any(out_of_span)) {
+        status_v[out_of_span] <- "out_of_span"
+      }
+      if (any(!known)) {
+        status_v[!known] <- "unmapped"
+      }
+      cols[[kept_status]] <- status_v
     }
   }
 
   leading <- intersect(
     c("year", polity_col, code_out, name_out, geom_out, kept_status),
-    names(out)
+    names(cols)
   )
-  dplyr::select(out, dplyr::all_of(leading), dplyr::everything())
+  col_order <- c(leading, setdiff(names(cols), leading))
+  out <- tibble::new_tibble(cols[col_order], nrow = n_out)
+  whep_carry_access(out, table)
 }
 
 .reporting_polity_cols <- function() {
@@ -883,8 +1160,7 @@ add_polity_code <- function(
   role,
   code_column = paste0(role, "_area")
 ) {
-  out <- if (tibble::is_tibble(table)) table else tibble::as_tibble(table)
-  if (!code_column %in% names(out)) {
+  if (!code_column %in% names(table)) {
     cli::cli_abort(
       "Column {.field {code_column}} is required for polity mapping."
     )
@@ -895,7 +1171,7 @@ add_polity_code <- function(
     c("_polity_code", "_polity_name", "_polity_has_geometry")
   )
   lookup <- .label_reporting_polity_lookup(labels)
-  cols <- as.list(out)
+  cols <- .polity_copy_cols(table)
   existing <- intersect(role_cols, names(cols))
   if (length(existing) > 0L) {
     cols[existing] <- NULL
@@ -924,7 +1200,29 @@ add_polity_code <- function(
     added,
     if (pos < n_cols) cols[seq.int(pos + 1L, n_cols)] else list()
   )
-  tibble::new_tibble(new_cols, nrow = nrow(out))
+  whep_carry_access(
+    tibble::new_tibble(new_cols, nrow = nrow(table)),
+    table,
+    labels
+  )
+}
+
+.resolve_polity_code_only <- function(area_vec, year_vec) {
+  key_dt <- data.table::setDT(list(
+    ..whep_area = area_vec,
+    ..whep_year = year_vec
+  ))
+  res <- .add_polity_columns_dt(
+    key_dt,
+    code_col = "..whep_area",
+    year_col = "..whep_year",
+    include_unmapped = TRUE,
+    backcast_anchor = 1961L,
+    backcast_polity = .backcast_polity_mode(),
+    keep_cols = "polity_code",
+    copy_input = FALSE
+  )
+  res[["polity_code"]]
 }
 
 # Boundary-1 territorial key normaliser (whep#1674).
@@ -957,8 +1255,9 @@ add_polity_code <- function(
       df[["reporting_polity_code"]],
       "reporting_polity_code"
     )
-    out <- tibble::as_tibble(df)
-    out[[polity_col]] <- out[["reporting_polity_code"]]
+    cols <- .polity_copy_cols(df)
+    cols[[polity_col]] <- cols[["reporting_polity_code"]]
+    out <- whep_carry_access(tibble::new_tibble(cols, nrow = nrow(df)), df)
     if (!anyNA(out[[polity_col]])) {
       return(out)
     }
@@ -975,23 +1274,16 @@ add_polity_code <- function(
     rlang::has_name(df, area_col) &&
     rlang::has_name(df, year_col)
   if (has_area_year) {
-    out <- tibble::as_tibble(df)
-    if (nrow(out) == 0L) {
-      out[[polity_col]] <- character(0L)
-      return(out)
+    cols <- .polity_copy_cols(df)
+    if (nrow(df) == 0L) {
+      cols[[polity_col]] <- character(0L)
+      return(whep_carry_access(tibble::new_tibble(cols, nrow = 0L), df))
     }
-    key_tbl <- tibble::tibble(
-      ..whep_area = out[[area_col]],
-      ..whep_year = out[[year_col]]
+    cols[[polity_col]] <- .resolve_polity_code_only(
+      cols[[area_col]],
+      cols[[year_col]]
     )
-    resolved <- add_polity_code(
-      key_tbl,
-      code_column = "..whep_area",
-      year_column = "..whep_year",
-      polity_code_column = polity_col
-    )
-    out[[polity_col]] <- resolved[[polity_col]]
-    return(out)
+    return(whep_carry_access(tibble::new_tibble(cols, nrow = nrow(df)), df))
   }
   .abort_missing_polity_key(df, year_col, polity_col, area_col)
 }
@@ -1007,41 +1299,40 @@ add_polity_code <- function(
   if (!any(miss)) {
     return(df)
   }
-  out <- tibble::as_tibble(df)
+  cols <- .polity_copy_cols(df)
+  p_vec <- cols[[polity_col]]
   if (
     try_reporting &&
       polity_col != "reporting_polity_code" &&
-      rlang::has_name(out, "reporting_polity_code")
+      "reporting_polity_code" %in% names(cols)
   ) {
-    rep_vals <- out[["reporting_polity_code"]]
+    rep_vals <- cols[["reporting_polity_code"]]
     if (is.character(rep_vals)) {
       .validate_polity_key_vec(rep_vals, "reporting_polity_code")
-      out[[polity_col]][miss] <- rep_vals[miss]
-      miss <- is.na(out[[polity_col]])
+      p_vec[miss] <- rep_vals[miss]
+      cols[[polity_col]] <- p_vec
+      miss <- is.na(p_vec)
       if (!any(miss)) {
-        return(out)
+        return(whep_carry_access(
+          tibble::new_tibble(cols, nrow = nrow(df)),
+          df
+        ))
       }
     }
   }
   has_area_year <- !is.null(area_col) &&
     !is.null(year_col) &&
-    rlang::has_name(out, area_col) &&
-    rlang::has_name(out, year_col)
+    area_col %in% names(cols) &&
+    year_col %in% names(cols)
   if (!has_area_year) {
-    return(out)
+    return(whep_carry_access(tibble::new_tibble(cols, nrow = nrow(df)), df))
   }
-  key_tbl <- tibble::tibble(
-    ..whep_area = out[[area_col]][miss],
-    ..whep_year = out[[year_col]][miss]
+  p_vec[miss] <- .resolve_polity_code_only(
+    cols[[area_col]][miss],
+    cols[[year_col]][miss]
   )
-  resolved <- add_polity_code(
-    key_tbl,
-    code_column = "..whep_area",
-    year_column = "..whep_year",
-    polity_code_column = polity_col
-  )
-  out[[polity_col]][miss] <- resolved[[polity_col]]
-  out
+  cols[[polity_col]] <- p_vec
+  whep_carry_access(tibble::new_tibble(cols, nrow = nrow(df)), df)
 }
 
 .has_populated_polity_key <- function(df, col) {
