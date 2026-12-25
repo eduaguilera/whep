@@ -1591,6 +1591,8 @@ diagnostics.
   : Diagnose mechanisms behind FBS global trade imbalances
 - [`diagnose_pre1961_fish_production()`](https://eduaguilera.github.io/whep/reference/diagnose_pre1961_fish_production.md)
   : Diagnose pre-1961 FishStat production against 1961 CBS/FBS anchors
+- [`diagnose_pre1961_fish_stock_draw()`](https://eduaguilera.github.io/whep/reference/diagnose_pre1961_fish_stock_draw.md)
+  : Diagnose pre-1961 unbacked fish supply and candidate CBS treatments
 - [`diagnose_meat_nes_backcast()`](https://eduaguilera.github.io/whep/reference/diagnose_meat_nes_backcast.md)
   : Diagnose pre-1961 "Meat nes" (1166) back-cast exposure and collapse
   signals
