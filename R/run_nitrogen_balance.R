@@ -27,7 +27,8 @@
     "whep_crop_component_coverage",
     "whep_crop_allocation_year",
     "whep_nbd_prebuilt_carbon",
-    "whep_nbd_carbon_cache_mismatch"
+    "whep_nbd_carbon_cache_mismatch",
+    "whep_regime_ratio_uncovered"
   )
 }
 
@@ -292,7 +293,8 @@
   n_inputs,
   regime_areas = NULL,
   regime_production = NULL,
-  initial_retained_pool = NULL
+  initial_retained_pool = NULL,
+  regime_ratio = NULL
 ) {
   out <- nbd_data
   out$n_inputs <- n_inputs
@@ -308,7 +310,145 @@
   if (!is.null(initial_retained_pool)) {
     out$initial_retained_pool <- initial_retained_pool
   }
+  if (!is.null(regime_ratio)) {
+    out$regime_ratio <- regime_ratio
+  }
   out
+}
+
+# Resolve WHEP_NBD_SHARED_RATIO for inst/scripts/run_nitrogen_balance.R.
+# Defaults to "separate" so existing runs stay bit-for-bit unchanged (#1537).
+.nbd_regime_ratio_policy <- function(
+  env = Sys.getenv("WHEP_NBD_SHARED_RATIO", "")
+) {
+  raw <- trimws(as.character(env %||% ""))
+  policy <- if (length(raw) == 1L && !is.na(raw) && nzchar(raw)) {
+    raw
+  } else {
+    "separate"
+  }
+  rlang::arg_match0(
+    policy,
+    c("separate", "shared_from_carbon"),
+    arg_nm = "WHEP_NBD_SHARED_RATIO"
+  )
+}
+
+# Resolve WHEP_NBD_UNCOVERED_RATIO for inst/scripts/run_nitrogen_balance.R.
+# Defaults to "area_split" so uncovered cells keep the legacy fallback unless
+# explicitly hardened to "abort" (#1537).
+.nbd_uncovered_ratio_policy <- function(
+  env = Sys.getenv("WHEP_NBD_UNCOVERED_RATIO", "")
+) {
+  raw <- trimws(as.character(env %||% ""))
+  policy <- if (length(raw) == 1L && !is.na(raw) && nzchar(raw)) {
+    raw
+  } else {
+    "area_split"
+  }
+  rlang::arg_match0(
+    policy,
+    c("area_split", "abort"),
+    arg_nm = "WHEP_NBD_UNCOVERED_RATIO"
+  )
+}
+
+# Build one canonical regime_ratio table per year on the carbon chain's
+# crop-cell support using a single shared ratio cache so both
+# build_carbon_balance() and build_nitrogen_balance() read identical ratios
+# under `regime_ratio_policy = "shared_from_carbon"` (#1537).
+.nbd_build_shared_regime_ratio <- function(
+  years,
+  country_grid = NULL,
+  ratio_data = NULL,
+  engine_inputs = NULL
+) {
+  yrs <- .nbd_parse_years(years)
+  grid <- country_grid %||% .sci_read_country_grid(geographic_key = "polity")
+  r_data <- ratio_data %||% list(cache = new.env(parent = emptyenv()))
+  if (is.null(r_data$cache)) {
+    r_data$cache <- new.env(parent = emptyenv())
+  }
+  parts <- purrr::map(yrs, \(yr) {
+    cells_yr <- .nbd_carbon_ratio_cells(
+      yr,
+      grid,
+      engine_inputs = engine_inputs
+    )
+    if (nrow(cells_yr) == 0L) {
+      return(NULL)
+    }
+    build_regime_yield_ratio(cells = cells_yr, data = r_data)
+  }) |>
+    purrr::compact()
+  if (length(parts) == 0L) {
+    return(.nbd_empty_regime_ratio())
+  }
+  dplyr::bind_rows(parts)
+}
+
+.nbd_carbon_ratio_cells <- function(year, country_grid, engine_inputs = NULL) {
+  crops <- if (is.null(engine_inputs)) {
+    .sci_engine_crops(year, country_grid)
+  } else {
+    .sci_engine_crops(year, country_grid, engine_inputs)
+  }
+  if (is.null(crops) || nrow(crops) == 0L) {
+    return(tibble::tibble(
+      lon = numeric(),
+      lat = numeric(),
+      polity_code = character(),
+      item_prod_code = integer(),
+      year = integer(),
+      rainfed_ha = numeric(),
+      irrigated_ha = numeric()
+    ))
+  }
+  crops <- .cb_to_polity_only(crops)
+  crops |>
+    dplyr::mutate(
+      lon = round(as.numeric(.data$lon), 2),
+      lat = round(as.numeric(.data$lat), 2),
+      polity_code = as.character(.data$polity_code),
+      item_prod_code = as.integer(.data$item_prod_code),
+      year = as.integer(.data$year),
+      rainfed_ha = as.numeric(.data$rainfed_ha),
+      irrigated_ha = as.numeric(.data$irrigated_ha)
+    ) |>
+    dplyr::summarise(
+      rainfed_ha = sum(.data$rainfed_ha, na.rm = TRUE),
+      irrigated_ha = sum(.data$irrigated_ha, na.rm = TRUE),
+      .by = c("lon", "lat", "polity_code", "item_prod_code", "year")
+    ) |>
+    dplyr::filter((.data$rainfed_ha + .data$irrigated_ha) > 0)
+}
+
+.nbd_empty_regime_ratio <- function() {
+  tibble::tibble(
+    lon = numeric(),
+    lat = numeric(),
+    polity_code = character(),
+    item_prod_code = integer(),
+    year = integer(),
+    ratio_unbounded = numeric()
+  )
+}
+
+# Slice a shared regime_ratio table to one target year for
+# build_nitrogen_balance(), returning NULL untouched and returning a
+# single-year table without copying so identical() holds (#1537).
+.nbd_slice_regime_ratio <- function(regime_ratio, year) {
+  if (is.null(regime_ratio)) {
+    return(NULL)
+  }
+  yr <- as.integer(year)
+  if (
+    !rlang::has_name(regime_ratio, "year") ||
+      all(as.integer(regime_ratio$year) == yr)
+  ) {
+    return(regime_ratio)
+  }
+  dplyr::filter(regime_ratio, as.integer(.data$year) == !!yr)
 }
 
 # Resolve WHEP_NBD_LEACHING for inst/scripts/run_nitrogen_balance.R. Defaults
@@ -514,6 +654,16 @@
   }
   carbon_spinup_start <- .nbd_parse_spinup_start(config$carbon_spinup_start)
   carbon_prebuilt_sha256 <- .nbd_prebuilt_sha256_option(config, carbon_source)
+  regime_ratio_policy <- rlang::arg_match0(
+    config$regime_ratio_policy %||% "separate",
+    c("separate", "shared_from_carbon"),
+    arg_nm = "regime_ratio_policy"
+  )
+  uncovered_ratio <- rlang::arg_match0(
+    config$uncovered_ratio %||% "area_split",
+    c("area_split", "abort"),
+    arg_nm = "uncovered_ratio"
+  )
   .nbd_march_identity(
     whep_state,
     list(
@@ -529,7 +679,9 @@
       carbon_source = carbon_source,
       carbon_mode = carbon_mode,
       carbon_spinup_start = carbon_spinup_start,
-      carbon_prebuilt_sha256 = carbon_prebuilt_sha256
+      carbon_prebuilt_sha256 = carbon_prebuilt_sha256,
+      regime_ratio_policy = regime_ratio_policy,
+      uncovered_ratio = uncovered_ratio
     )
   )
 }
@@ -917,14 +1069,28 @@
   resolution,
   spinup_start,
   method_grazing,
-  whep_state
+  whep_state,
+  regime_ratio_policy = "separate",
+  uncovered_ratio = "area_split"
 ) {
   .nbd_check_whep_state(whep_state)
+  regime_ratio_policy <- rlang::arg_match0(
+    regime_ratio_policy,
+    c("separate", "shared_from_carbon"),
+    arg_nm = "regime_ratio_policy"
+  )
+  uncovered_ratio <- rlang::arg_match0(
+    uncovered_ratio,
+    c("area_split", "abort"),
+    arg_nm = "uncovered_ratio"
+  )
   list(
     mode = "continuous",
     resolution = resolution,
     spinup_start = as.integer(spinup_start),
     method_grazing = method_grazing,
+    regime_ratio_policy = regime_ratio_policy,
+    uncovered_ratio = uncovered_ratio,
     whep_commit = whep_state$sha,
     whep_tree_clean = whep_state$clean,
     whep_diff_sha256 = whep_state$diff_sha256 %||% NA_character_
@@ -1062,23 +1228,29 @@
   resolution,
   years,
   method_grazing,
-  output_dir = NULL
+  output_dir = NULL,
+  regime_ratio = NULL,
+  uncovered_ratio = "area_split"
 ) {
   fmls <- names(formals(build_carbon_balance))
+  args <- list(
+    resolution = resolution,
+    years = years,
+    method_grazing = method_grazing
+  )
   if (!is.null(output_dir) && ("output_dir" %in% fmls || "..." %in% fmls)) {
-    build_carbon_balance(
-      resolution = resolution,
-      years = years,
-      method_grazing = method_grazing,
-      output_dir = output_dir
-    )
-  } else {
-    build_carbon_balance(
-      resolution = resolution,
-      years = years,
-      method_grazing = method_grazing
-    )
+    args$output_dir <- output_dir
   }
+  if (!is.null(regime_ratio) && ("data" %in% fmls || "..." %in% fmls)) {
+    args$data <- list(regime_ratio = regime_ratio)
+  }
+  if (
+    !identical(uncovered_ratio, "area_split") &&
+      ("crop_groups" %in% fmls || "..." %in% fmls)
+  ) {
+    args$crop_groups <- list(uncovered_ratio = uncovered_ratio)
+  }
+  do.call(build_carbon_balance, args)
 }
 
 .nbd_extract_carbon_year <- function(cb_out, year, resolution = "grid") {
@@ -1201,7 +1373,10 @@
   spinup_years = 30L,
   method_grazing = "lpjml",
   force = FALSE,
-  whep_state = .nbd_whep_state()
+  whep_state = .nbd_whep_state(),
+  regime_ratio = NULL,
+  regime_ratio_policy = "separate",
+  uncovered_ratio = "area_split"
 ) {
   resolution <- rlang::arg_match0(resolution, c("grid", "polity"))
   .nbd_check_carbon_dir_args(carbon_dir, force)
@@ -1218,8 +1393,20 @@
     resolution = resolution,
     spinup_start = plan$spinup_start,
     method_grazing = method_grazing,
-    whep_state = whep_state
+    whep_state = whep_state,
+    regime_ratio_policy = regime_ratio_policy,
+    uncovered_ratio = uncovered_ratio
   )
+  if (
+    identical(expected$regime_ratio_policy, "shared_from_carbon") &&
+      is.null(regime_ratio)
+  ) {
+    cli::cli_abort(
+      "{.code regime_ratio_policy = \"shared_from_carbon\"} requires a non-NULL
+       {.arg regime_ratio} table.",
+      class = "whep_nbd_shared_ratio_missing"
+    )
+  }
   if (!force) {
     stored <- .nbd_check_carbon_meta(carbon_dir, expected)
     if (.nbd_carbon_cache_reusable(stored, carbon_dir, plan$target_years)) {
@@ -1241,7 +1428,9 @@
     resolution = resolution,
     years = plan$march_years,
     method_grazing = method_grazing,
-    output_dir = blocks_dir
+    output_dir = blocks_dir,
+    regime_ratio = regime_ratio,
+    uncovered_ratio = uncovered_ratio
   )
   .nbd_clear_carbon_cache(carbon_dir)
   build_id <- .nbd_carbon_build_id()
@@ -1288,7 +1477,9 @@
   spinup_years = 30L,
   carbon_dir = NULL,
   carbon_path = NULL,
-  method_grazing = "lpjml"
+  method_grazing = "lpjml",
+  regime_ratio = NULL,
+  uncovered_ratio = "area_split"
 ) {
   mode <- rlang::arg_match(mode)
   resolution <- rlang::arg_match0(resolution, c("grid", "polity"))
@@ -1319,7 +1510,9 @@
     resolution = resolution,
     years = plan$runs[[1L]]$march_years,
     method_grazing = method_grazing,
-    output_dir = blocks_dir
+    output_dir = blocks_dir,
+    regime_ratio = regime_ratio,
+    uncovered_ratio = uncovered_ratio
   )
   .nbd_extract_carbon_year(cb_out, yr, resolution = resolution)
 }

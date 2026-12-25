@@ -1385,6 +1385,7 @@ testthat::test_that("an unknown action is rejected", {
   withr::local_envvar(
     WHEP_TYPE_CROPLAND_PATH = "",
     WHEP_GRIDDED_PASTURE_PATH = "",
+    PINS_CACHE_DIR = withr::local_tempdir(.local_envir = env),
     .local_envir = env
   )
 }
@@ -1431,10 +1432,224 @@ testthat::test_that("a grid input env var override wins over the pin", {
     .package = "whep"
   )
 
-  result <- whep:::.n_read_grid_input("type_cropland", 2010L)
+  testthat::expect_warning(
+    result <- whep:::.n_read_grid_input("type_cropland", 2010L),
+    class = "whep_override_surface_active"
+  )
 
   testthat::expect_length(asked, 0L)
   testthat::expect_equal(sum(result$type_ha), sum(.nbs_type_cropland()$type_ha))
+  testthat::expect_identical(
+    attr(result, "whep_surface_source"),
+    paste0("override:", path)
+  )
+})
+
+testthat::test_that("grid inputs stamp pin and override provenance (#1539)", {
+  .nbs_unset_grid_env()
+  pasture <- tibble::tribble(
+    ~lon, ~lat,  ~year, ~pasture_ha, ~rangeland_ha,
+    0.25, 50.25, 2010L, 400,         100
+  )
+  testthat::local_mocked_bindings(
+    whep_read_file = function(file_alias, ...) {
+      if (file_alias == "spatialize-type-cropland") {
+        .nbs_type_cropland()
+      } else {
+        pasture
+      }
+    },
+    .package = "whep"
+  )
+
+  tc_ver <- whep::whep_inputs$version[
+    whep::whep_inputs$alias == "spatialize-type-cropland"
+  ]
+  gp_ver <- whep::whep_inputs$version[
+    whep::whep_inputs$alias == "spatialize-gridded-pasture"
+  ]
+
+  tc_pin <- testthat::expect_no_warning(
+    whep:::.n_read_grid_input("type_cropland", 2010L)
+  )
+  gp_pin <- testthat::expect_no_warning(
+    whep:::.n_read_grid_input("gridded_pasture", 2010L)
+  )
+  testthat::expect_identical(
+    attr(tc_pin, "whep_surface_source"),
+    paste0("pin:spatialize-type-cropland@", tc_ver)
+  )
+  testthat::expect_identical(
+    attr(gp_pin, "whep_surface_source"),
+    paste0("pin:spatialize-gridded-pasture@", gp_ver)
+  )
+
+  gp_path <- withr::local_tempfile(fileext = ".parquet")
+  nanoparquet::write_parquet(pasture, gp_path)
+  withr::local_envvar(WHEP_GRIDDED_PASTURE_PATH = gp_path)
+  w <- testthat::expect_warning(
+    gp_override <- whep:::.n_read_grid_input("gridded_pasture", 2010L),
+    class = "whep_override_surface_active"
+  )
+  testthat::expect_match(conditionMessage(w), "WHEP_GRIDDED_PASTURE_PATH")
+  testthat::expect_identical(w$env_var, "WHEP_GRIDDED_PASTURE_PATH")
+  testthat::expect_identical(w$path, gp_path)
+  testthat::expect_identical(
+    attr(gp_override, "whep_surface_source"),
+    paste0("override:", gp_path)
+  )
+  testthat::expect_equal(gp_override$pasture_ha, pasture$pasture_ha)
+
+  # Versionless registry fallback stamps pin:<alias> without "@".
+  testthat::with_mocked_bindings(
+    {
+      tc_nover <- whep:::.n_read_grid_input("type_cropland", 2010L)
+      testthat::expect_identical(
+        attr(tc_nover, "whep_surface_source"),
+        "pin:spatialize-type-cropland"
+      )
+    },
+    .whep_registry = function() {
+      tibble::tibble(
+        alias = "spatialize-type-cropland",
+        version = NA_character_
+      )
+    },
+    .package = "whep"
+  )
+
+  # Unknown grid input aborts cleanly.
+  testthat::expect_error(
+    whep:::.n_read_grid_input("unknown_surface", 2010L),
+    class = "rlang_error"
+  )
+})
+
+testthat::test_that("grid override warns on vocabulary drift offline (#1539)", {
+  .nbs_unset_grid_env()
+  override_tc <- tibble::tribble(
+    ~lon, ~lat,  ~year, ~luh2_type,    ~type_ha,
+    0.25, 50.25, 2010L, "c3ann",       600,
+    0.25, 50.25, 2010L, "legacy_crop", 400
+  )
+  path <- withr::local_tempfile(fileext = ".parquet")
+  nanoparquet::write_parquet(override_tc, path)
+  withr::local_envvar(WHEP_TYPE_CROPLAND_PATH = path)
+
+  # 1. Explicit reference vocabulary triggers both active and drift warnings.
+  warns <- list()
+  out <- withCallingHandlers(
+    whep:::.n_read_grid_input(
+      "type_cropland",
+      2010L,
+      reference_items = c("c3ann", "c4ann", "c3per", "c4per", "c3nfx")
+    ),
+    warning = function(w) {
+      warns <<- c(warns, list(w))
+      invokeRestart("muffleWarning")
+    }
+  )
+  classes <- unlist(lapply(warns, class))
+  testthat::expect_true("whep_override_surface_active" %in% classes)
+  testthat::expect_true("whep_override_vocab_drift" %in% classes)
+  drift <- Filter(\(w) inherits(w, "whep_override_vocab_drift"), warns)[[1L]]
+  testthat::expect_setequal(
+    drift$missing,
+    c("c4ann", "c3per", "c4per", "c3nfx")
+  )
+  testthat::expect_identical(drift$extra, "legacy_crop")
+  testthat::expect_match(conditionMessage(drift), "c3nfx")
+  testthat::expect_match(conditionMessage(drift), "legacy_crop")
+  testthat::expect_identical(
+    attr(out, "whep_surface_source"),
+    paste0("override:", path)
+  )
+
+  # 2. Offline cached pin parquet triggers drift without reference_items.
+  cached_tc <- tibble::tribble(
+    ~lon, ~lat,  ~year, ~luh2_type, ~type_ha,
+    0.25, 50.25, 2010L, "c3ann",    500,
+    0.25, 50.25, 2010L, "c4ann",    300,
+    0.25, 50.25, 2010L, "c3nfx",    200
+  )
+  cached_path <- withr::local_tempfile(fileext = ".parquet")
+  nanoparquet::write_parquet(cached_tc, cached_path)
+  testthat::local_mocked_bindings(
+    .n_cached_pin_parquet = function(...) cached_path,
+    .package = "whep"
+  )
+  warns_cache <- list()
+  withCallingHandlers(
+    whep:::.n_read_grid_input("type_cropland", 2010L),
+    warning = function(w) {
+      warns_cache <<- c(warns_cache, list(w))
+      invokeRestart("muffleWarning")
+    }
+  )
+  drift_cache <- Filter(
+    \(w) inherits(w, "whep_override_vocab_drift"),
+    warns_cache
+  )[[1L]]
+  testthat::expect_setequal(drift_cache$missing, c("c4ann", "c3nfx"))
+  testthat::expect_identical(drift_cache$extra, "legacy_crop")
+
+  # 3. Exact matching vocabulary emits active warning only, no drift warning.
+  warns_match <- list()
+  withCallingHandlers(
+    whep:::.n_read_grid_input(
+      "type_cropland",
+      2010L,
+      reference_items = c("c3ann", "legacy_crop")
+    ),
+    warning = function(w) {
+      warns_match <<- c(warns_match, list(w))
+      invokeRestart("muffleWarning")
+    }
+  )
+  testthat::expect_length(
+    Filter(\(w) inherits(w, "whep_override_vocab_drift"), warns_match),
+    0L
+  )
+  testthat::expect_length(
+    Filter(\(w) inherits(w, "whep_override_surface_active"), warns_match),
+    1L
+  )
+})
+
+testthat::test_that("override vocab drift names #1539 barley/coconut/fodder/flax mismatch", {
+  # Reproduces whep#1539: stale crop_patterns lacked barley (44), coconut (248),
+  # fodder (636, 639), flax (772) and 310/446/776, while carrying extra 249,
+  # 333, 773, 777 and 778 absent from the pin.
+  pin_items <- c(15L, 44L, 248L, 310L, 446L, 636L, 639L, 772L, 776L)
+  stale_override <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    item_prod_code = c(15L, 249L, 333L, 773L, 777L, 778L),
+    harvest_fraction = 0.1
+  )
+  w <- testthat::expect_warning(
+    whep:::.n_check_override_vocab(
+      override = stale_override,
+      reference_items = pin_items,
+      vocab_col = "item_prod_code",
+      env_var = "WHEP_CROP_PATTERNS_PATH",
+      path = "/tmp/stale_crop_patterns.parquet",
+      alias = "spatialize-crop-patterns"
+    ),
+    class = "whep_override_vocab_drift"
+  )
+  testthat::expect_identical(
+    w$missing,
+    c("44", "248", "310", "446", "636", "639", "772", "776")
+  )
+  testthat::expect_identical(
+    w$extra,
+    c("249", "333", "773", "777", "778")
+  )
+  msg <- conditionMessage(w)
+  for (code in c("44", "248", "636", "639", "772", "249")) {
+    testthat::expect_match(msg, code)
+  }
 })
 
 testthat::test_that("an unreachable grid pin names the pin and the override", {

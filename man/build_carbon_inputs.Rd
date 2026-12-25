@@ -95,7 +95,13 @@ than being kept. A crop wholly in one regime is re-evaluated at its
 mean yield in that regime. Weed and manure carbon keep the crop's
 density on both parts. \code{"area_split"} keeps the crop's densities on
 both parts, the rule before the yield split. Recorded per class in
-\code{method_regime}.
+\code{method_regime}. \code{uncovered_ratio}: what to do under \code{"yield_split"} when
+a dual-regime cell-crop-year has no matching ratio in \code{data$regime_ratio}
+(or \code{ratio_unbounded} is \code{NA}). \code{"area_split"} (default) keeps the crop's
+own densities on both parts and stamps \code{method_regime_split = "no_ratio"}.
+\code{"abort"} aborts loudly (\code{whep_regime_ratio_uncovered}) naming the
+uncovered \verb{(polity_code, item_prod_code, year, lon, lat)} keys. Ignored
+when \code{regime = "area_split"} or \code{method = "none"}.
 
 \strong{Inputs the default needs.} Unless \code{data$regime_ratio} and
 \code{data$regime_production} are supplied, \code{"yield_split"} builds the ratio
