@@ -1647,6 +1647,10 @@ methods for enteric methane, manure methane, and manure nitrous oxide.
   : Calculate cohort and production system distribution.
 - [`calculate_uncertainty_bounds()`](https://eduaguilera.github.io/whep/reference/calculate_uncertainty_bounds.md)
   : Calculate uncertainty bounds for livestock emissions.
+- [`build_animal_mass_index()`](https://eduaguilera.github.io/whep/reference/build_animal_mass_index.md)
+  : Build a time-varying animal-mass index from carcass-weight series
+- [`scale_animal_mass_by_year()`](https://eduaguilera.github.io/whep/reference/scale_animal_mass_by_year.md)
+  : Scale constant animal mass by a time-varying live-weight index
 
 ## Feed intake
 

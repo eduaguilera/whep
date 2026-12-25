@@ -59,6 +59,7 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/biomass_coefs.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/build_ag_land_support.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/build_allocation_layer.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/build_animal_mass_index.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/build_backcast_drivers.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/build_carbon_balance.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/build_carbon_inputs.html</loc></url>
@@ -475,6 +476,7 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/run_spatialize.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/run_typology_area_sensitivity.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/run_typology_sensitivity.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/scale_animal_mass_by_year.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/seam_gate.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/seam_gate_tolerances.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/select_headline.html</loc></url>
