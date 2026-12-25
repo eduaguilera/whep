@@ -893,3 +893,963 @@ testthat::test_that("vectorized select_headline covers all tree and stacking bra
   testthat::expect_identical(hl_st$headline_node[[6L]], "stacking_single")
   testthat::expect_equal(hl_st$value[[6L]], 75, tolerance = 1e-12)
 })
+
+testthat::test_that("impute_series supports custom names, item_col, dedup, and CI levels", {
+  panel <- tibble::tribble(
+    ~entity,         ~item_prod_code, ~elem,   ~yr,   ~val,
+    "ESP-1800-2025", "15",            "yield", 2018L, 3.0,
+    "ESP-1800-2025", "15",            "yield", 2019L, NA_real_,
+    "ESP-1800-2025", "15",            "yield", 2020L, 5.0,
+    "ESP-1800-2025", "44",            "yield", 2019L, 3.0,
+    "ESP-1800-2025", "71",            "yield", 2019L, 4.0,
+    "ESP-1800-2025", "75",            "yield", 2019L, 5.0
+  )
+
+  # Unquoted vs string column names match identically; duplicate methods dedup
+  c_unq <- whep::impute_series(
+    panel,
+    val,
+    polity_col = entity,
+    time_col = yr,
+    methods = c("linear", "linear", "donor_share", "leave_open"),
+    include_uncertainty = TRUE,
+    options = list(
+      item_col = "item_prod_code",
+      .by = "elem",
+      donor_options = list(min_donors = 3L),
+      level = 0.50
+    )
+  )
+  c_str <- whep::impute_series(
+    panel,
+    "val",
+    polity_col = "entity",
+    time_col = "yr",
+    methods = c("linear", "donor_share", "leave_open"),
+    include_uncertainty = TRUE,
+    options = list(
+      item_col = "item_prod_code",
+      .by = "elem",
+      donor_options = list(min_donors = 3L),
+      level = 0.50
+    )
+  )
+  testthat::expect_identical(c_unq, c_str)
+  testthat::expect_setequal(
+    unique(c_unq$candidate),
+    c("donor_share", "leave_open", "linear")
+  )
+  testthat::expect_identical(
+    attr(c_unq, "whep_series_by"),
+    c("item_prod_code", "elem")
+  )
+
+  # donor_share inside impute_series resolves L1 sibling cereals (mean = 4.0)
+  dnr_row <- c_unq[
+    c_unq$candidate == "donor_share" &
+      c_unq$item_prod_code == "15" &
+      c_unq$yr == 2019L,
+  ]
+  testthat::expect_equal(dnr_row$val, 4.0, tolerance = 1e-12)
+  testthat::expect_identical(dnr_row$imputation_status, "imputed")
+
+  # select_headline inherits whep_series_by automatically for custom key columns
+  hl_50 <- whep::select_headline(
+    c_unq,
+    "val",
+    polity_col = "entity",
+    time_col = "yr",
+    strategy = "tree",
+    include_uncertainty = TRUE,
+    options = list(level = 0.50)
+  )
+  hl_95 <- whep::select_headline(
+    c_unq,
+    val,
+    polity_col = entity,
+    time_col = yr,
+    strategy = "tree",
+    include_uncertainty = TRUE,
+    options = list(level = 0.95)
+  )
+  testthat::expect_identical(nrow(hl_50), nrow(panel))
+  testthat::expect_identical(nrow(hl_95), nrow(panel))
+
+  # Verify exact log-normal CI scaling with level = 0.50 vs 0.95
+  c_95 <- whep::impute_series(
+    panel,
+    val,
+    polity_col = entity,
+    time_col = yr,
+    methods = "donor_share",
+    include_uncertainty = TRUE,
+    options = list(
+      item_col = "item_prod_code",
+      .by = "elem",
+      donor_options = list(min_donors = 3L),
+      level = 0.95
+    )
+  )
+  d50 <- dnr_row
+  d95 <- c_95[c_95$item_prod_code == "15" & c_95$yr == 2019L, ]
+  z50 <- stats::qnorm(0.75)
+  z95 <- stats::qnorm(0.975)
+  testthat::expect_equal(
+    d50$value_lower,
+    d50$val * exp(-z50 * d50$value_sd_log),
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    d95$value_upper,
+    d95$val * exp(z95 * d95$value_sd_log),
+    tolerance = 1e-12
+  )
+  testthat::expect_lt(d95$value_lower, d50$value_lower)
+  testthat::expect_gt(d95$value_upper, d50$value_upper)
+})
+
+testthat::test_that("impute_series forwards method options, kalman_llt edges, and all-NA", {
+  # panel_options max_distance + beyond_cap ("flag" vs "leave_open")
+  cap_df <- tibble::tibble(
+    polity_code = rep("ESP-1800-2025", 9L),
+    year = 2012:2020,
+    value = c(
+      100,
+      110,
+      120,
+      130,
+      NA_real_,
+      NA_real_,
+      NA_real_,
+      NA_real_,
+      NA_real_
+    )
+  )
+  c_flag <- whep::impute_series(
+    cap_df,
+    value,
+    methods = "ssm_local",
+    include_uncertainty = TRUE,
+    options = list(
+      panel_options = list(max_distance = 2L, beyond_cap = "flag")
+    )
+  )
+  testthat::expect_identical(
+    c_flag$imputation_status[c_flag$year == 2017L],
+    "imputed"
+  )
+  testthat::expect_true(all(
+    c_flag$imputation_status[c_flag$year >= 2018L] == "beyond_cap"
+  ))
+  testthat::expect_true(all(is.finite(c_flag$value[c_flag$year >= 2018L])))
+
+  c_open <- whep::impute_series(
+    cap_df,
+    value,
+    methods = "ssm_local",
+    include_uncertainty = TRUE,
+    options = list(
+      panel_options = list(max_distance = 2L, beyond_cap = "leave_open")
+    )
+  )
+  testthat::expect_true(all(is.na(c_open$value[c_open$year >= 2018L])))
+  testthat::expect_true(all(
+    c_open$imputation_status[c_open$year >= 2018L] == "beyond_cap"
+  ))
+
+  # linear_options: log_space = TRUE geometric mean & disabled edge fills
+  lin_df <- tibble::tribble(
+    ~polity_code,    ~year, ~value,
+    "ESP-1800-2025", 2017L, NA_real_,
+    "ESP-1800-2025", 2018L, 100,
+    "ESP-1800-2025", 2019L, NA_real_,
+    "ESP-1800-2025", 2020L, 400,
+    "ESP-1800-2025", 2021L, NA_real_
+  )
+  c_lin <- whep::impute_series(
+    lin_df,
+    value,
+    methods = "linear",
+    options = list(
+      linear_options = list(
+        log_space = TRUE,
+        fill_forward = FALSE,
+        fill_backward = FALSE
+      )
+    )
+  )
+  testthat::expect_true(is.na(c_lin$value[c_lin$year == 2017L]))
+  testthat::expect_equal(
+    c_lin$value[c_lin$year == 2019L],
+    200,
+    tolerance = 1e-12
+  )
+  testthat::expect_true(is.na(c_lin$value[c_lin$year == 2021L]))
+
+  # proxy_options: max_gap = 1 leaves a 2-year gap unfilled while filling 1-year
+  prx_df <- tibble::tribble(
+    ~polity_code,    ~year, ~value,   ~proxy,
+    "ESP-1800-2025", 2015L, 100,      10,
+    "ESP-1800-2025", 2016L, NA_real_, 12,
+    "ESP-1800-2025", 2017L, 140,      14,
+    "ESP-1800-2025", 2018L, NA_real_, 16,
+    "ESP-1800-2025", 2019L, NA_real_, 18,
+    "ESP-1800-2025", 2020L, 200,      20
+  )
+  c_prx <- whep::impute_series(
+    prx_df,
+    value,
+    methods = "proxy_growth",
+    options = list(
+      proxy_col = "proxy",
+      proxy_options = list(max_gap = 1, max_gap_linear = 0)
+    )
+  )
+  testthat::expect_equal(
+    c_prx$value[c_prx$year == 2016L],
+    120,
+    tolerance = 1e-12
+  )
+  testthat::expect_true(all(is.na(c_prx$value[
+    c_prx$year %in% c(2018L, 2019L)
+  ])))
+
+  # carry_forward_min toggles weak_obs on a 3-year flat run; donor_method & rel
+  cf_df <- tibble::tribble(
+    ~polity_code,    ~year, ~value,   ~flag, ~sd_obs,
+    "ESP-1800-2025", 2018L, 100,      "A",   0.04,
+    "ESP-1800-2025", 2019L, 100,      "A",   0.04,
+    "ESP-1800-2025", 2020L, 100,      "A",   0.04,
+    "ESP-1800-2025", 2021L, NA_real_, NA,    NA_real_,
+    "PRT-1800-2025", 2021L, 80,       "A",   0.02,
+    "ITA-1947-2025", 2021L, 100,      "B",   0.20,
+    "GRC-1947-2025", 2021L, 140,      "B",   0.20
+  )
+  rel_tbl <- tibble::tribble(
+    ~flag, ~obs_sd_log,
+    "A",   0.02,
+    "B",   0.20
+  )
+  c_cf2 <- whep::impute_series(
+    cf_df,
+    value,
+    methods = "donor_share",
+    options = list(
+      flag_col = "flag",
+      reliability = rel_tbl,
+      carry_forward_min = 2L,
+      donor_method = "median",
+      donor_options = list(min_donors = 3L)
+    )
+  )
+  c_cf5 <- whep::impute_series(
+    cf_df,
+    value,
+    methods = "donor_share",
+    options = list(
+      obs_sd_col = "sd_obs",
+      carry_forward_min = 5L,
+      donor_method = "inverse_variance",
+      donor_options = list(min_donors = 3L)
+    )
+  )
+  esp_cf2 <- c_cf2[c_cf2$polity_code == "ESP-1800-2025", ]
+  esp_cf5 <- c_cf5[c_cf5$polity_code == "ESP-1800-2025", ]
+  testthat::expect_true(any(esp_cf2$weak_obs))
+  testthat::expect_false(any(esp_cf5$weak_obs))
+  testthat::expect_equal(
+    esp_cf2$value[esp_cf2$year == 2021L],
+    100,
+    tolerance = 1e-12
+  )
+  # inverse_variance weights PRT (sd=0.02) heavily -> value pulled near 80
+  testthat::expect_lt(esp_cf5$value[esp_cf5$year == 2021L], 85)
+
+  # kalman_llt: constant anchors (sd=0), < 3 positive anchors, published_zero
+  kl_df <- tibble::tribble(
+    ~polity_code,    ~year, ~value,
+    "ESP-1800-2025", 2016L, 50,
+    "ESP-1800-2025", 2017L, 50,
+    "ESP-1800-2025", 2018L, NA_real_,
+    "ESP-1800-2025", 2019L, 50,
+    "ESP-1800-2025", 2020L, NA_real_,
+    "PRT-1800-2025", 2016L, 0,
+    "PRT-1800-2025", 2017L, 20,
+    "PRT-1800-2025", 2018L, NA_real_,
+    "PRT-1800-2025", 2019L, 30
+  )
+  c_kl <- whep::impute_series(
+    kl_df,
+    value,
+    methods = "kalman_llt",
+    include_uncertainty = TRUE
+  )
+  esp_kl <- c_kl[c_kl$polity_code == "ESP-1800-2025", ]
+  testthat::expect_equal(
+    esp_kl$value[esp_kl$year %in% c(2018L, 2020L)],
+    c(50, 50),
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    esp_kl$value_sd_log[esp_kl$year %in% c(2018L, 2020L)],
+    c(0, 0),
+    tolerance = 1e-12
+  )
+  prt_kl <- c_kl[c_kl$polity_code == "PRT-1800-2025", ]
+  testthat::expect_equal(prt_kl$value[prt_kl$year == 2016L], 0)
+  testthat::expect_true(is.na(prt_kl$value[prt_kl$year == 2018L]))
+  testthat::expect_identical(
+    prt_kl$imputation_status[prt_kl$year == 2018L],
+    "unfilled"
+  )
+
+  # 1-row all-NA panel and all-NA proxy_growth fast exit
+  one_na <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    year = 2020L,
+    value = NA_real_,
+    proxy = 10,
+    grp = "g1"
+  )
+  c_one <- whep::impute_series(
+    one_na,
+    value,
+    methods = c(
+      "ssm_proxy",
+      "ssm_peer",
+      "ssm_local",
+      "kalman_llt",
+      "proxy_growth",
+      "donor_share",
+      "monotone_cubic",
+      "interp_log",
+      "linear",
+      "interp_linear",
+      "carry_last",
+      "leave_open"
+    ),
+    include_uncertainty = TRUE,
+    options = list(proxy_col = "proxy", peer_by = "grp")
+  )
+  testthat::expect_identical(nrow(c_one), 12L)
+  testthat::expect_true(all(is.na(c_one$value)))
+  testthat::expect_identical(
+    c_one$imputation_status[c_one$candidate == "leave_open"],
+    "left_open"
+  )
+  testthat::expect_true(all(
+    c_one$imputation_status[c_one$candidate != "leave_open"] == "unfilled"
+  ))
+})
+
+testthat::test_that("impute_series merges custom structural_zeros registry and not_applicable", {
+  panel <- tibble::tribble(
+    ~polity_code,    ~item_cbs_code, ~year, ~value,
+    "ESP-1800-2025", "100",          2018L, 50,
+    "ESP-1800-2025", "100",          2019L, NA_real_,
+    "ESP-1800-2025", "100",          2020L, NA_real_,
+    "ESP-1800-2025", "100",          2021L, 110,
+    "ESP-1800-2025", "200",          2018L, 0,
+    "ESP-1800-2025", "200",          2019L, NA_real_,
+    "ESP-1800-2025", "200",          2020L, 40
+  )
+
+  # Registry omitting element column, with an unrelated item_code_type and an
+  # unrecognized decision row (both safely ignored)
+  sz_custom <- tibble::tribble(
+    ~polity_code,    ~item_code_type, ~item_code, ~start_year, ~end_year, ~decision,
+    "ESP-1800-2025", "item_cbs_code", "100",      2019L,       2019L,     "structural_zero",
+    "*",             "item_cbs_code", "100",      2020L,       2020L,     "not_applicable",
+    "ESP-1800-2025", "missing_type",  "100",      2018L,       2021L,     "structural_zero",
+    "ESP-1800-2025", "item_cbs_code", "200",      2019L,       2019L,     "ignored_status"
+  )
+  na_extra <- tibble::tribble(
+    ~polity_code,    ~item_cbs_code, ~year,
+    "ESP-1800-2025", "200",          2019L
+  )
+
+  cands <- whep::impute_series(
+    panel,
+    value,
+    methods = c("linear", "monotone_cubic"),
+    options = list(
+      .by = "item_cbs_code",
+      structural_zeros = sz_custom,
+      not_applicable = na_extra
+    )
+  )
+  lin <- cands[cands$candidate == "linear", ]
+  i100 <- lin[lin$item_cbs_code == "100", ]
+  i200 <- lin[lin$item_cbs_code == "200", ]
+
+  testthat::expect_identical(
+    i100$cell_status,
+    c("observed", "structural_zero", "not_applicable", "observed")
+  )
+  testthat::expect_equal(i100$value[c(1L, 2L, 4L)], c(50, 0, 110))
+  testthat::expect_true(is.na(i100$value[[3L]]))
+  testthat::expect_identical(
+    i200$cell_status,
+    c("published_zero", "not_applicable", "observed")
+  )
+  testthat::expect_equal(i200$value[[1L]], 0)
+  testthat::expect_true(is.na(i200$value[[2L]]))
+
+  # 0-row structural_zeros registry is a clean no-op
+  c_empty_reg <- whep::impute_series(
+    panel,
+    value,
+    methods = "linear",
+    options = list(
+      .by = "item_cbs_code",
+      structural_zeros = sz_custom[0L, ]
+    )
+  )
+  i100_e <- c_empty_reg[c_empty_reg$item_cbs_code == "100", ]
+  testthat::expect_equal(i100_e$value, c(50, 70, 90, 110), tolerance = 1e-12)
+})
+
+testthat::test_that("select_headline tree handles zero-missing, fallback, open-fallback, minimal cols", {
+  # Zero missing cells: observed, published_zero, structural_zero, not_applicable
+  no_miss <- tibble::tribble(
+    ~polity_code, ~year, ~candidate, ~value, ~cell_status,      ~gap_position, ~distance, ~gap_length,
+    "A",          2000L, "c1",       42,     "observed",        "observed",    0L,        0L,
+    "A",          2001L, "c1",       99,     "published_zero",  "observed",    0L,        0L,
+    "A",          2002L, "c1",       99,     "structural_zero", "observed",    0L,        0L,
+    "A",          2003L, "c1",       99,     "not_applicable",  "observed",    0L,        0L
+  )
+  hl_nm <- whep::select_headline(no_miss, value, strategy = "tree")
+  testthat::expect_equal(hl_nm$value[1:3], c(42, 0, 0))
+  testthat::expect_true(is.na(hl_nm$value[[4L]]))
+  testthat::expect_true(all(is.na(hl_nm$selected_candidate)))
+  testthat::expect_identical(hl_nm$headline_node, no_miss$cell_status)
+
+  # Missing cells testing unmatched rule fallbacks, open-fallback, empty prio,
+  # min_distance/max_distance bounds, and omitted optional columns
+  cands <- tibble::tribble(
+    ~polity_code, ~year, ~candidate,   ~value,   ~cell_status, ~gap_position, ~distance, ~gap_length,
+    "A",          2001L, "c1",         55,       "missing",    "unmatched",   1L,        1L,
+    "A",          2002L, "leave_open", NA_real_, "missing",    "unmatched",   1L,        1L,
+    "A",          2003L, "c1",         NA_real_, "missing",    "unmatched",   1L,        1L,
+    "A",          2004L, "c1",         NA_real_, "missing",    "interior",    3L,        2L,
+    "A",          2004L, "leave_open", NA_real_, "missing",    "interior",    3L,        2L,
+    "A",          2005L, "c2",         77,       "missing",    "forward",     2L,        NA_integer_,
+    "A",          2006L, "c1",         88,       "missing",    "backward",    1L,        NA_integer_,
+    "A",          2006L, "leave_open", NA_real_, "missing",    "backward",    1L,        NA_integer_
+  )
+  rules <- tibble::tribble(
+    ~node_id,   ~gap_position, ~max_gap_length, ~min_distance, ~max_distance, ~priority_methods,
+    "int_mid",  "interior",    5,               2,             4,             "c1",
+    "fwd_none", "forward",     Inf,             0,             Inf,           ""
+  )
+
+  hl <- whep::select_headline(
+    cands,
+    value,
+    strategy = "tree",
+    include_uncertainty = TRUE,
+    options = list(rules = rules)
+  )
+  testthat::expect_identical(hl$headline_node[[1L]], "fallback_other")
+  testthat::expect_equal(hl$value[[1L]], 55)
+  testthat::expect_identical(hl$headline_node[[2L]], "fallback_open")
+  testthat::expect_identical(hl$imputation_status[[2L]], "left_open")
+  testthat::expect_identical(hl$headline_node[[3L]], "fallback_unfilled")
+  testthat::expect_identical(hl$imputation_status[[3L]], "unfilled")
+  testthat::expect_identical(hl$headline_node[[4L]], "int_mid_open")
+  testthat::expect_identical(hl$selected_candidate[[4L]], "leave_open")
+  testthat::expect_identical(hl$headline_node[[5L]], "fwd_none_other")
+  testthat::expect_equal(hl$value[[5L]], 77)
+
+  # max_horizon = 0 routes distance >= 1 backward/forward to beyond_horizon
+  hl_h0 <- whep::select_headline(
+    cands[cands$year == 2006L, ],
+    value,
+    strategy = "tree",
+    options = list(max_horizon = 0)
+  )
+  testthat::expect_identical(hl_h0$headline_node, "beyond_horizon")
+  testthat::expect_identical(hl_h0$selected_candidate, "leave_open")
+
+  # data.table input is never mutated in place
+  dt_c <- data.table::as.data.table(cands)
+  snap_c <- serialize(dt_c, NULL)
+  hl_dt <- whep::select_headline(dt_c, value, strategy = "tree")
+  testthat::expect_identical(serialize(dt_c, NULL), snap_c)
+  testthat::expect_s3_class(hl_dt, "tbl_df")
+})
+
+testthat::test_that("select_headline stacking enforces weight invariants, score_metric, and edges", {
+  # Multi-cell candidate table covering k = 3, k = 2, k = 1, k = 0 (open and
+  # unfilled), agreement, zero-mean linear, mixed sign, sd = 0, and NA gap_pos
+  cands <- tibble::tribble(
+    ~polity_code, ~year, ~candidate,   ~value,   ~cell_status, ~gap_position, ~distance, ~gap_length, ~value_sd_log,
+    "P",          2001L, "c1",         100,      "missing",    "interior",    1L,        2L,          0.10,
+    "P",          2001L, "c2",         200,      "missing",    "interior",    1L,        2L,          0.20,
+    "P",          2001L, "c3",         400,      "missing",    "interior",    1L,        2L,          0.30,
+    "P",          2002L, "c1",         50,       "missing",    "forward",     2L,        NA_integer_, 0.10,
+    "P",          2002L, "c2",         50,       "missing",    "forward",     2L,        NA_integer_, 0.20,
+    "P",          2003L, "c1",         -10,      "missing",    "backward",    2L,        NA_integer_, 0.10,
+    "P",          2003L, "c2",         10,       "missing",    "backward",    2L,        NA_integer_, 0.10,
+    "P",          2004L, "c1",         100,      "missing",    NA_character_, 1L,        1L,          0,
+    "P",          2004L, "c2",         400,      "missing",    NA_character_, 1L,        1L,          0.20,
+    "P",          2005L, "leave_open", NA_real_, "missing",    "forward",     1L,        NA_integer_, NA_real_,
+    "P",          2006L, "c1",         NA_real_, "missing",    "forward",     1L,        NA_integer_, NA_real_
+  )
+
+  # score_metric = "auto" picks weight > mse > aic; weight scale invariance
+  sc_multi <- tibble::tribble(
+    ~candidate, ~weight, ~mse,  ~aic,
+    "c1",       2,       0.01,  20,
+    "c2",       1,       0.04,  10,
+    "c3",       5,       0.09,  30
+  )
+  hl_w1 <- whep::select_headline(
+    cands,
+    value,
+    strategy = "stacking",
+    include_uncertainty = TRUE,
+    options = list(scores = sc_multi, score_metric = "auto")
+  )
+  sc_scaled <- dplyr::mutate(sc_multi, weight = .data$weight * 17.5)
+  hl_w2 <- whep::select_headline(
+    cands,
+    value,
+    strategy = "stacking",
+    include_uncertainty = TRUE,
+    options = list(scores = sc_scaled, score_metric = "weight")
+  )
+  testthat::expect_equal(hl_w1, hl_w2, tolerance = 1e-14)
+
+  # k = 3 cell: labels ordered by descending weight (c3=5/8, c1=2/8, c2=1/8)
+  r1 <- hl_w1[hl_w1$year == 2001L, ]
+  testthat::expect_identical(r1$headline_node, "stacking_weights")
+  testthat::expect_identical(r1$selected_candidate, "c3+c1+c2")
+  exp_v1 <- exp((5 / 8) * log(400) + (2 / 8) * log(100) + (1 / 8) * log(200))
+  testthat::expect_equal(r1$value, exp_v1, tolerance = 1e-12)
+  testthat::expect_gt(r1$value, 100)
+  testthat::expect_lt(r1$value, 400)
+
+  # Equal-value invariant: identical 50s yield exact 50 and zero between-var
+  r2 <- hl_w1[hl_w1$year == 2002L, ]
+  testthat::expect_equal(r2$value, 50, tolerance = 1e-12)
+  testthat::expect_equal(
+    r2$value_sd_log,
+    sqrt((2 / 3) * 0.10^2 + (1 / 3) * 0.20^2),
+    tolerance = 1e-12
+  )
+
+  # Non-positive cell auto-switches to linear; mean ~ 0 -> value_sd_log = NA
+  r3 <- hl_w1[hl_w1$year == 2003L, ]
+  testthat::expect_equal(
+    r3$value,
+    (2 / 3) * (-10) + (1 / 3) * 10,
+    tolerance = 1e-12
+  )
+  testthat::expect_true(is.finite(r3$value_sd_log))
+
+  # Zero-mean linear cell produces NA_real_ relative SD
+  eq_zero <- cands[cands$year == 2003L, ]
+  hl_z0 <- whep::select_headline(
+    eq_zero,
+    value,
+    strategy = "stacking",
+    include_uncertainty = TRUE,
+    options = list(stacking_scale = "linear")
+  )
+  testthat::expect_equal(hl_z0$value, 0, tolerance = 1e-12)
+  testthat::expect_true(is.na(hl_z0$value_sd_log))
+
+  # n_keep == 0 with leave_open vs without leave_open
+  r5 <- hl_w1[hl_w1$year == 2005L, ]
+  r6 <- hl_w1[hl_w1$year == 2006L, ]
+  testthat::expect_identical(r5$headline_node, "stacking_open")
+  testthat::expect_identical(r5$imputation_status, "left_open")
+  testthat::expect_identical(r6$headline_node, "stacking_unfilled")
+  testthat::expect_identical(r6$imputation_status, "unfilled")
+
+  # Explicit score_metric = "mse" and "aic" override weight column
+  hl_mse <- whep::select_headline(
+    cands[cands$year == 2001L, ],
+    value,
+    strategy = "stacking",
+    options = list(scores = sc_multi, score_metric = "mse")
+  )
+  hl_aic <- whep::select_headline(
+    cands[cands$year == 2001L, ],
+    value,
+    strategy = "stacking",
+    options = list(scores = sc_multi, score_metric = "aic")
+  )
+  testthat::expect_identical(hl_mse$headline_node, "stacking_inv_mse")
+  testthat::expect_identical(hl_mse$selected_candidate, "c1+c2+c3")
+  testthat::expect_identical(hl_aic$headline_node, "stacking_aic")
+  testthat::expect_identical(hl_aic$selected_candidate, "c2+c1+c3")
+
+  # gap_position scores: exact match, "*" wildcard, and fallback for NA gap_pos
+  sc_gp <- tibble::tribble(
+    ~candidate, ~gap_position, ~weight,
+    "c1",       "interior",    9,
+    "c2",       "interior",    1,
+    "c1",       "*",           1,
+    "c2",       "*",           3
+  )
+  hl_gp <- whep::select_headline(
+    cands[cands$year %in% c(2001L, 2002L, 2004L) & cands$candidate != "c3", ],
+    value,
+    strategy = "stacking",
+    options = list(scores = sc_gp)
+  )
+  testthat::expect_identical(hl_gp$selected_candidate[[1L]], "c1+c2")
+  testthat::expect_identical(hl_gp$selected_candidate[[2L]], "c2+c1")
+  # NA gap_position uses mean across rows: c1 mean = 5, c2 mean = 2 -> c1+c2
+  testthat::expect_identical(hl_gp$selected_candidate[[3L]], "c1+c2")
+
+  # Empty whep_panel_benchmark & sd = 0 both fall back cleanly to stacking_equal
+  empty_bench <- structure(
+    list(
+      cell_errors = tibble::tibble(
+        method = character(0),
+        gap_position = character(0),
+        abs_log_err = numeric(0)
+      )
+    ),
+    class = "whep_panel_benchmark"
+  )
+  hl_fb <- whep::select_headline(
+    cands[cands$year == 2004L, ],
+    value,
+    strategy = "stacking",
+    include_uncertainty = TRUE,
+    options = list(scores = empty_bench)
+  )
+  testthat::expect_identical(hl_fb$headline_node, "stacking_equal")
+  testthat::expect_equal(hl_fb$value, 200, tolerance = 1e-12)
+
+  # exclude_candidates removes c3 and reduces 3-candidate cell to c1+c2
+  hl_ex <- whep::select_headline(
+    cands[cands$year == 2001L, ],
+    value,
+    strategy = "stacking",
+    options = list(
+      scores = sc_multi,
+      exclude_candidates = c("leave_open", "c3")
+    )
+  )
+  testthat::expect_identical(hl_ex$selected_candidate, "c1+c2")
+
+  # exclude_candidates = NULL keeps all finite candidates
+  hl_null_ex <- whep::select_headline(
+    cands[cands$year == 2001L, ],
+    value,
+    strategy = "stacking",
+    options = list(scores = sc_multi, exclude_candidates = NULL)
+  )
+  testthat::expect_identical(hl_null_ex$selected_candidate, "c3+c1+c2")
+})
+
+testthat::test_that("impute_series and select_headline carry restricted provenance", {
+  base_tbl <- tibble::tribble(
+    ~polity_code,    ~item,   ~year, ~value,
+    "ESP-1800-2025", "wheat", 2018L, 100,
+    "ESP-1800-2025", "wheat", 2019L, NA_real_,
+    "ESP-1800-2025", "wheat", 2020L, 120
+  )
+  pub_cands <- whep::impute_series(
+    base_tbl,
+    value,
+    methods = c("ssm_local", "interp_log"),
+    options = list(.by = "item")
+  )
+  testthat::expect_false(inherits(pub_cands, "whep_restricted_tbl"))
+  testthat::expect_identical(whep::whep_data_access(pub_cands), "unknown")
+
+  rest_tbl <- whep::whep_carry_access(
+    dplyr::mutate(base_tbl, data_access = "restricted")
+  ) |>
+    dplyr::select(-dplyr::all_of("data_access"))
+
+  r_cands <- whep::impute_series(
+    rest_tbl,
+    value,
+    methods = c("ssm_local", "interp_log"),
+    options = list(.by = "item")
+  )
+  r_cands_empty <- whep::impute_series(
+    rest_tbl[0L, ],
+    value,
+    methods = c("ssm_local", "interp_log"),
+    options = list(.by = "item")
+  )
+  testthat::expect_s3_class(r_cands, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(r_cands), "restricted")
+  testthat::expect_identical(attr(r_cands, "whep_series_by"), "item")
+  testthat::expect_s3_class(r_cands_empty, "whep_restricted_tbl")
+  testthat::expect_identical(
+    whep::whep_data_access(r_cands_empty),
+    "restricted"
+  )
+
+  # Restricted candidates propagate through tree, stacking, and 0-row outputs
+  for (strat in c("tree", "stacking")) {
+    hl_r <- whep::select_headline(r_cands, value, strategy = strat)
+    hl_re <- whep::select_headline(r_cands_empty, value, strategy = strat)
+    testthat::expect_s3_class(hl_r, "whep_restricted_tbl")
+    testthat::expect_identical(whep::whep_data_access(hl_r), "restricted")
+    testthat::expect_s3_class(hl_re, "whep_restricted_tbl")
+    testthat::expect_identical(whep::whep_data_access(hl_re), "restricted")
+  }
+
+  # Public candidates + restricted scores tibble propagates restricted access
+  sc_rest <- whep::whep_carry_access(
+    tibble::tribble(
+      ~candidate,   ~mse, ~data_access,
+      "ssm_local",  0.01, "restricted",
+      "interp_log", 0.04, "restricted"
+    )
+  ) |>
+    dplyr::select(-dplyr::all_of("data_access"))
+  hl_sc <- whep::select_headline(
+    pub_cands,
+    value,
+    strategy = "stacking",
+    options = list(scores = sc_rest)
+  )
+  hl_sc_empty <- whep::select_headline(
+    pub_cands[0L, ],
+    value,
+    strategy = "stacking",
+    options = list(scores = sc_rest)
+  )
+  testthat::expect_s3_class(hl_sc, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(hl_sc), "restricted")
+  testthat::expect_s3_class(hl_sc_empty, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(hl_sc_empty), "restricted")
+
+  # Public candidates + restricted benchmark_panel_model() propagates access
+  yrs_b <- 2001:2012
+  t_b <- seq_along(yrs_b) - 1L
+  b_rest <- whep::whep_carry_access(
+    tibble::tibble(
+      polity_code = rep(
+        c("ESP-1800-2025", "PRT-1800-2025"),
+        each = length(yrs_b)
+      ),
+      year = rep(yrs_b, times = 2L),
+      value = c(100 * exp(0.03 * t_b), 80 * exp(0.02 * t_b)),
+      data_access = "restricted"
+    )
+  ) |>
+    dplyr::select(-dplyr::all_of("data_access"))
+  bench_r <- whep::benchmark_panel_model(
+    b_rest,
+    value,
+    .by = "polity_code",
+    methods = c("ssm_local", "interp_log"),
+    options = list(scenarios = "short_interior", seed = 11L)
+  )
+  hl_br <- whep::select_headline(
+    pub_cands,
+    value,
+    strategy = "stacking",
+    options = list(scores = bench_r)
+  )
+  testthat::expect_identical(whep::whep_data_access(hl_br), "restricted")
+})
+
+testthat::test_that("impute_series and select_headline reject remaining invalid inputs", {
+  panel <- tibble::tribble(
+    ~polity_code,    ~year, ~value,   ~proxy,
+    "ESP-1800-2025", 2019L, 100,      10,
+    "ESP-1800-2025", 2020L, NA_real_, 12
+  )
+
+  # impute_series argument & option guards
+  testthat::expect_error(whep::impute_series("bad", value), "data frame")
+  testthat::expect_error(whep::impute_series(panel, NULL), "column name")
+  testthat::expect_error(
+    whep::impute_series(panel, value, include_uncertainty = NA),
+    "TRUE"
+  )
+  testthat::expect_error(
+    whep::impute_series(panel, value, methods = character(0)),
+    "non-empty"
+  )
+  testthat::expect_error(
+    whep::impute_series(panel, value, options = "bad"),
+    "named list"
+  )
+  testthat::expect_error(
+    whep::impute_series(panel, value, options = list(1L)),
+    "named"
+  )
+  testthat::expect_error(
+    whep::impute_series(panel, value, options = list(level = 1)),
+    "\\(0, 1\\)"
+  )
+  testthat::expect_error(
+    whep::impute_series(panel, value, options = list(carry_forward_min = 1L)),
+    ">= 2"
+  )
+  testthat::expect_error(
+    whep::impute_series(panel, value, options = list(donor_options = "bad")),
+    "named list"
+  )
+  testthat::expect_error(
+    whep::impute_series(panel, value, options = list(panel_options = "bad")),
+    "named list"
+  )
+  testthat::expect_error(
+    whep::impute_series(panel, value, options = list(linear_options = "bad")),
+    "named list"
+  )
+  testthat::expect_error(
+    whep::impute_series(panel, value, options = list(proxy_options = "bad")),
+    "named list"
+  )
+  testthat::expect_error(
+    whep::impute_series(
+      panel,
+      value,
+      methods = "linear",
+      options = list(linear_options = list(bogus = TRUE))
+    ),
+    "Unknown"
+  )
+  testthat::expect_error(
+    whep::impute_series(
+      panel,
+      value,
+      methods = "proxy_growth",
+      options = list(proxy_col = "proxy", proxy_options = list(bogus = 1))
+    ),
+    "Unknown"
+  )
+  testthat::expect_error(
+    whep::impute_series(panel, value, options = list(.by = c(""))),
+    "character"
+  )
+  testthat::expect_error(
+    whep::impute_series(
+      dplyr::mutate(panel, value = c("a", "b")),
+      value,
+      methods = "linear"
+    ),
+    "numeric"
+  )
+  testthat::expect_error(
+    whep::impute_series(
+      dplyr::mutate(panel, value = c(Inf, 1)),
+      value,
+      methods = "linear"
+    ),
+    "Inf or NaN"
+  )
+  testthat::expect_error(
+    whep::impute_series(
+      dplyr::mutate(panel, polity_code = c(1L, 1L)),
+      value,
+      methods = "linear"
+    ),
+    "character"
+  )
+  testthat::expect_error(
+    whep::impute_series(
+      dplyr::mutate(panel, year = c(2019.5, 2020)),
+      value,
+      methods = "linear"
+    ),
+    "integer-valued"
+  )
+
+  # select_headline argument, rules, and scores guards
+  cands <- whep::impute_series(
+    panel,
+    value,
+    methods = c("linear", "leave_open")
+  )
+  testthat::expect_error(whep::select_headline("bad", value), "data frame")
+  testthat::expect_error(
+    whep::select_headline(dplyr::select(cands, -"gap_length"), value),
+    "not found"
+  )
+  testthat::expect_error(
+    whep::select_headline(dplyr::bind_rows(cands, cands[1L, ]), value),
+    "Duplicate"
+  )
+  testthat::expect_error(
+    whep::select_headline(cands, value, include_uncertainty = 1L),
+    "TRUE"
+  )
+  testthat::expect_error(
+    whep::select_headline(cands, value, options = list(short_gap_max = 0L)),
+    "integer >= 1"
+  )
+  testthat::expect_error(
+    whep::select_headline(cands, value, options = list(max_horizon = -1)),
+    "non-negative"
+  )
+  testthat::expect_error(
+    whep::select_headline(cands, value, options = list(exclude_candidates = 1)),
+    "character"
+  )
+  testthat::expect_error(
+    whep::select_headline(
+      cands,
+      value,
+      strategy = "tree",
+      options = list(
+        rules = tibble::tibble(
+          node_id = character(0),
+          gap_position = character(0),
+          max_gap_length = numeric(0),
+          min_distance = numeric(0),
+          max_distance = numeric(0),
+          priority_methods = character(0)
+        )
+      )
+    ),
+    "at least one"
+  )
+  testthat::expect_error(
+    whep::select_headline(
+      cands,
+      value,
+      strategy = "stacking",
+      options = list(scores = "bad")
+    ),
+    "candidate"
+  )
+  testthat::expect_error(
+    whep::select_headline(
+      cands,
+      value,
+      strategy = "stacking",
+      options = list(scores = tibble::tibble(candidate = "linear"))
+    ),
+    "weight"
+  )
+  testthat::expect_error(
+    whep::select_headline(
+      cands,
+      value,
+      strategy = "stacking",
+      options = list(
+        scores = tibble::tibble(candidate = "linear", mse = 0.1),
+        score_metric = "aic"
+      )
+    ),
+    "not found"
+  )
+  testthat::expect_error(
+    whep::select_headline(
+      cands,
+      value,
+      strategy = "stacking",
+      options = list(
+        scores = tibble::tibble(candidate = "linear", weight = 0)
+      )
+    ),
+    "> 0"
+  )
+})

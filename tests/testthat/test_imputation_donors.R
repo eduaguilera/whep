@@ -1199,3 +1199,1038 @@ testthat::test_that("growth donor mode handles trailing NULL steps and multi-gro
   sp_r <- splice_panel_sources(old_mix, r_new, val, .by = "polity_code")
   testthat::expect_identical(whep_data_access(sp_r), "restricted")
 })
+
+testthat::test_that("fill_donor_share resolves item_cbs_code L1, custom polity_regions, and levels", {
+  # Auto-resolve comm_group from whep::items_full for item_cbs_code (Additives)
+  cbs_df <- tibble::tribble(
+    ~polity_code,    ~item_cbs_code, ~year, ~val,
+    "ESP-1800-2025", 4007L,          2020L, NA_real_,
+    "ESP-1800-2025", 4010L,          2020L, 10,
+    "ESP-1800-2025", 4012L,          2020L, 20,
+    "ESP-1800-2025", 4013L,          2020L, 30,
+    "PRT-1800-2025", 4007L,          2020L, 99,
+    "ITA-1947-2025", 4007L,          2020L, 99,
+    "GRC-1947-2025", 4007L,          2020L, 99
+  )
+  r_cbs <- whep::fill_donor_share(
+    cbs_df,
+    val,
+    options = list(item_col = "item_cbs_code", min_donors = 3L)
+  )
+  esp_cbs <- r_cbs[
+    r_cbs$polity_code == "ESP-1800-2025" & r_cbs$item_cbs_code == 4007L,
+  ]
+  testthat::expect_identical(esp_cbs$donor_level, "L1_item_group")
+  testthat::expect_identical(esp_cbs$n_donors, 3L)
+  testthat::expect_equal(esp_cbs$val, 20, tolerance = 1e-12)
+
+  # Custom polity_regions override + custom column names (unquoted & string)
+  custom_pr <- tibble::tribble(
+    ~polity_code, ~region_un_sub, ~region, ~continent,
+    "X1",         "sub_a",        "reg_a", "cont_1",
+    "X2",         "sub_a",        "reg_a", "cont_1",
+    "X3",         "sub_b",        "reg_a", "cont_1",
+    "X4",         "sub_b",        "reg_a", "cont_1",
+    "X5",         "sub_c",        "reg_b", "cont_2"
+  )
+  syn_df <- tibble::tribble(
+    ~ent, ~yr,   ~metric,
+    "X1", 2020L, NA_real_,
+    "X2", 2020L, 10,
+    "X3", 2020L, 20,
+    "X4", 2020L, 30,
+    "X5", 2020L, 999
+  )
+  r_unq <- whep::fill_donor_share(
+    syn_df,
+    metric,
+    polity_col = ent,
+    time_col = yr,
+    options = list(polity_regions = custom_pr, min_donors = 3L)
+  )
+  r_str <- whep::fill_donor_share(
+    syn_df,
+    "metric",
+    polity_col = "ent",
+    time_col = "yr",
+    options = list(polity_regions = custom_pr, min_donors = 3L)
+  )
+  testthat::expect_identical(r_unq, r_str)
+  x1 <- r_unq[r_unq$ent == "X1", ]
+  testthat::expect_identical(x1$donor_level, "L3_region")
+  testthat::expect_equal(x1$metric, 20, tolerance = 1e-12)
+
+  # Pre-existing region_un_sub column overrides lookup where non-NA and
+  # coalesces from polity_regions where NA
+  coal_df <- tibble::tribble(
+    ~polity_code,    ~year, ~yield,   ~region_un_sub,
+    "ESP-1800-2025", 2020L, NA_real_, NA_character_,
+    "PRT-1800-2025", 2020L, 10,       NA_character_,
+    "ITA-1947-2025", 2020L, 20,       NA_character_,
+    "FRA-1919-2025", 2020L, 30,       "Southern Europe",
+    "GRC-1947-2025", 2020L, 999,      "Custom Away"
+  )
+  r_coal <- whep::fill_donor_share(
+    coal_df,
+    yield,
+    options = list(min_donors = 3L)
+  )
+  esp_coal <- r_coal[r_coal$polity_code == "ESP-1800-2025", ]
+  testthat::expect_identical(esp_coal$donor_level, "L2_region_un_sub")
+  testthat::expect_equal(esp_coal$yield, 20, tolerance = 1e-12)
+
+  # Custom levels subset skips L2_region_un_sub directly to L3_region
+  r_lvl <- whep::fill_donor_share(
+    coal_df,
+    yield,
+    options = list(
+      levels = c("L3_region", "L5_global"),
+      min_donors = 3L
+    )
+  )
+  esp_lvl <- r_lvl[r_lvl$polity_code == "ESP-1800-2025", ]
+  testthat::expect_identical(esp_lvl$donor_level, "L3_region")
+  testthat::expect_identical(esp_lvl$n_donors, 4L)
+})
+
+testthat::test_that("fill_donor_share enforces weight invariants, zeros, denominators, and SDs", {
+  # Weight-rescaling invariance + donor_max_share in [1/n, 1] + CI level scaling
+  w_df <- tibble::tribble(
+    ~polity_code,    ~year, ~yield,   ~wt, ~sd_obs,
+    "ESP-1800-2025", 2020L, NA_real_, 50,  NA_real_,
+    "PRT-1800-2025", 2020L, 2.0,      10,  0.05,
+    "ITA-1947-2025", 2020L, 4.0,      30,  0.10,
+    "GRC-1947-2025", 2020L, 6.0,      10,  0.15,
+    "MLT-1964-2025", 2020L, 99.0,     0,   0.05,
+    "CYP-1960-2025", 2020L, 99.0,     NA,  0.05
+  )
+  r_w1 <- whep::fill_donor_share(
+    w_df,
+    yield,
+    method = "ratio_of_sums",
+    include_uncertainty = TRUE,
+    options = list(
+      weight_col = "wt",
+      sd_col = "sd_obs",
+      min_donors = 3L,
+      level = 0.50
+    )
+  )
+  r_w2 <- whep::fill_donor_share(
+    dplyr::mutate(w_df, wt = .data$wt * 25),
+    yield,
+    method = "ratio_of_sums",
+    include_uncertainty = TRUE,
+    options = list(
+      weight_col = "wt",
+      sd_col = "sd_obs",
+      min_donors = 3L,
+      level = 0.50
+    )
+  )
+  r_w95 <- whep::fill_donor_share(
+    w_df,
+    yield,
+    method = "ratio_of_sums",
+    include_uncertainty = TRUE,
+    options = list(
+      weight_col = "wt",
+      sd_col = "sd_obs",
+      min_donors = 3L,
+      level = 0.95
+    )
+  )
+  esp1 <- r_w1[r_w1$polity_code == "ESP-1800-2025", ]
+  esp2 <- r_w2[r_w2$polity_code == "ESP-1800-2025", ]
+  esp95 <- r_w95[r_w95$polity_code == "ESP-1800-2025", ]
+
+  # MLT (wt=0) and CYP (wt=NA) excluded from pool -> exact 3 donors
+  testthat::expect_identical(esp1$n_donors, 3L)
+  testthat::expect_equal(esp1$yield, esp2$yield, tolerance = 1e-12)
+  testthat::expect_equal(
+    esp1$donor_max_share,
+    esp2$donor_max_share,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    esp1$value_sd_log,
+    esp2$value_sd_log,
+    tolerance = 1e-12
+  )
+  testthat::expect_gte(esp1$donor_max_share, 1 / esp1$n_donors)
+  testthat::expect_lte(esp1$donor_max_share, 1)
+  testthat::expect_identical(esp1$donor_dominant, esp1$donor_max_share > 0.5)
+  testthat::expect_equal(
+    esp1$value_lower,
+    esp1$yield * exp(-stats::qnorm(0.75) * esp1$value_sd_log),
+    tolerance = 1e-12
+  )
+  testthat::expect_lt(esp95$value_lower, esp1$value_lower)
+  testthat::expect_gt(esp95$value_upper, esp1$value_upper)
+
+  # Identical donors: zero between-donor variance -> exact obs_var propagation
+  eq_df <- tibble::tribble(
+    ~polity_code,    ~year, ~yield,   ~flag,
+    "ESP-1800-2025", 2020L, NA_real_, NA_character_,
+    "PRT-1800-2025", 2020L, 5.0,      "F1",
+    "ITA-1947-2025", 2020L, 5.0,      "F1",
+    "GRC-1947-2025", 2020L, 5.0,      "UNMAPPED"
+  )
+  rel_tbl <- tibble::tibble(flag = "F1", obs_sd_log = 0.06)
+  r_eq_nosd <- whep::fill_donor_share(
+    eq_df,
+    yield,
+    include_uncertainty = TRUE,
+    options = list(min_donors = 3L)
+  )
+  r_eq_rel <- whep::fill_donor_share(
+    eq_df,
+    yield,
+    include_uncertainty = TRUE,
+    options = list(
+      flag_col = "flag",
+      reliability = rel_tbl,
+      default_sd = 0.12,
+      min_donors = 3L
+    )
+  )
+  testthat::expect_equal(
+    r_eq_nosd$value_sd_log[r_eq_nosd$polity_code == "ESP-1800-2025"],
+    0,
+    tolerance = 1e-12
+  )
+  exp_obs_sd <- sqrt((1 / 9) * (0.06^2 + 0.06^2 + 0.12^2))
+  testthat::expect_equal(
+    r_eq_rel$value_sd_log[r_eq_rel$polity_code == "ESP-1800-2025"],
+    exp_obs_sd,
+    tolerance = 1e-12
+  )
+
+  # Denominator edge cases: target denom = NA (unfilled), target denom = 0
+  # (filled as 0, sd_log = NA), donor denom = 0 or NA (excluded)
+  den_df <- tibble::tribble(
+    ~polity_code,    ~year, ~food,    ~supply,
+    "ESP-1800-2025", 2020L, NA_real_, NA_real_,
+    "ESP-1800-2025", 2021L, NA_real_, 0,
+    "PRT-1800-2025", 2020L, 10,       100,
+    "ITA-1947-2025", 2020L, 20,       100,
+    "GRC-1947-2025", 2020L, 30,       100,
+    "PRT-1800-2025", 2021L, 10,       100,
+    "ITA-1947-2025", 2021L, 20,       100,
+    "GRC-1947-2025", 2021L, 30,       100,
+    "MLT-1964-2025", 2021L, 999,      0,
+    "CYP-1960-2025", 2021L, 999,      NA_real_
+  )
+  r_den <- whep::fill_donor_share(
+    den_df,
+    food,
+    include_uncertainty = TRUE,
+    options = list(denominator_col = "supply", min_donors = 3L)
+  )
+  e20 <- r_den[r_den$polity_code == "ESP-1800-2025" & r_den$year == 2020L, ]
+  e21 <- r_den[r_den$polity_code == "ESP-1800-2025" & r_den$year == 2021L, ]
+  testthat::expect_identical(e20$imputation_status, "unfilled")
+  testthat::expect_identical(e20$n_donors, 0L)
+  testthat::expect_equal(e21$food, 0)
+  testthat::expect_identical(e21$imputation_status, "imputed")
+  testthat::expect_identical(e21$n_donors, 3L)
+  testthat::expect_true(is.na(e21$value_sd_log))
+
+  # All-zero donors (abs_sum == 0) & signed unweighted donors
+  zero_df <- tibble::tribble(
+    ~polity_code,    ~year, ~val,
+    "ESP-1800-2025", 2020L, NA_real_,
+    "PRT-1800-2025", 2020L, 0,
+    "ITA-1947-2025", 2020L, 0,
+    "GRC-1947-2025", 2020L, 0
+  )
+  r_z0 <- whep::fill_donor_share(
+    zero_df,
+    val,
+    include_uncertainty = TRUE,
+    options = list(min_donors = 3L)
+  )
+  ez0 <- r_z0[r_z0$polity_code == "ESP-1800-2025", ]
+  testthat::expect_equal(ez0$val, 0)
+  testthat::expect_equal(ez0$donor_max_share, 1 / 3, tolerance = 1e-12)
+  testthat::expect_true(is.na(ez0$value_sd_log))
+
+  sgn_df <- tibble::tribble(
+    ~polity_code,    ~year, ~val,
+    "ESP-1800-2025", 2020L, NA_real_,
+    "PRT-1800-2025", 2020L, -10,
+    "ITA-1947-2025", 2020L, 20,
+    "GRC-1947-2025", 2020L, 50
+  )
+  r_sgn <- whep::fill_donor_share(sgn_df, val, options = list(min_donors = 3L))
+  esgn <- r_sgn[r_sgn$polity_code == "ESP-1800-2025", ]
+  testthat::expect_equal(esgn$val, 20, tolerance = 1e-12)
+  testthat::expect_equal(esgn$donor_max_share, 50 / 80, tolerance = 1e-12)
+
+  # published_zero is protected AND eligible to donate; weak NA treated FALSE
+  pz_df <- tibble::tribble(
+    ~polity_code,    ~year, ~val,     ~st,              ~wk,
+    "ESP-1800-2025", 2020L, NA_real_, "missing",        FALSE,
+    "PRT-1800-2025", 2020L, 0,        "published_zero", NA,
+    "ITA-1947-2025", 2020L, 6,        "observed",       NA,
+    "GRC-1947-2025", 2020L, 9,        "observed",       FALSE,
+    "MLT-1964-2025", 2020L, 0,        "structural_zero", FALSE
+  )
+  r_pz <- whep::fill_donor_share(
+    pz_df,
+    val,
+    include_uncertainty = TRUE,
+    options = list(status_col = "st", weak_obs_col = "wk", min_donors = 3L)
+  )
+  testthat::expect_equal(
+    r_pz$val[r_pz$polity_code == "ESP-1800-2025"],
+    5,
+    tolerance = 1e-12
+  )
+  testthat::expect_identical(
+    r_pz$imputation_status[r_pz$polity_code == "PRT-1800-2025"],
+    "published_zero"
+  )
+
+  # All-observed early exit, all-NA logical input, and single-row input
+  obs_only <- tibble::tibble(
+    polity_code = c("ESP-1800-2025", "PRT-1800-2025"),
+    year = c(2020L, 2020L),
+    val = c(10, 20)
+  )
+  r_obs <- whep::fill_donor_share(obs_only, val, include_uncertainty = TRUE)
+  testthat::expect_true(all(r_obs$imputation_status == "observed"))
+  testthat::expect_true(all(is.na(r_obs$donor_level)))
+
+  all_na <- tibble::tibble(
+    polity_code = c("ESP-1800-2025", "PRT-1800-2025"),
+    year = c(2020L, 2020L),
+    val = c(NA, NA)
+  )
+  r_na <- whep::fill_donor_share(all_na, val, include_uncertainty = TRUE)
+  testthat::expect_true(all(r_na$imputation_status == "unfilled"))
+  testthat::expect_true(all(r_na$n_donors == 0L))
+
+  one_row <- all_na[1L, ]
+  r_one_s <- whep::fill_donor_share(one_row, val, include_uncertainty = TRUE)
+  r_one_g <- whep::fill_donor_share(
+    one_row,
+    val,
+    include_uncertainty = TRUE,
+    options = list(mode = "growth")
+  )
+  testthat::expect_identical(r_one_s$imputation_status, "unfilled")
+  testthat::expect_identical(r_one_g$imputation_status, "unfilled")
+})
+
+testthat::test_that("fill_donor_share growth mode covers L1, L4, L5, escalation, and bridging", {
+  # L1_item_group in growth mode + escalation when dominated at L1
+  l1_g <- tibble::tribble(
+    ~polity_code,    ~item_code, ~grp, ~year, ~val,
+    "ESP-1800-2025", "wheat",    "G1", 2019L, 100,
+    "ESP-1800-2025", "wheat",    "G1", 2020L, NA_real_,
+    "ESP-1800-2025", "barley",   "G1", 2019L, 800,
+    "ESP-1800-2025", "barley",   "G1", 2020L, 960,
+    "ESP-1800-2025", "oats",     "G1", 2019L, 100,
+    "ESP-1800-2025", "oats",     "G1", 2020L, 120,
+    "ESP-1800-2025", "rye",      "G1", 2019L, 100,
+    "ESP-1800-2025", "rye",      "G1", 2020L, 120,
+    "PRT-1800-2025", "wheat",    "G1", 2019L, 100,
+    "PRT-1800-2025", "wheat",    "G1", 2020L, 150,
+    "ITA-1947-2025", "wheat",    "G1", 2019L, 100,
+    "ITA-1947-2025", "wheat",    "G1", 2020L, 150,
+    "GRC-1947-2025", "wheat",    "G1", 2019L, 100,
+    "GRC-1947-2025", "wheat",    "G1", 2020L, 150
+  )
+  r_l1_flag <- whep::fill_donor_share(
+    l1_g,
+    val,
+    options = list(
+      mode = "growth",
+      item_col = "item_code",
+      item_group_col = "grp",
+      min_donors = 3L,
+      max_donor_share = 0.5,
+      on_dominance = "flag"
+    )
+  )
+  r_l1_esc <- whep::fill_donor_share(
+    l1_g,
+    val,
+    options = list(
+      mode = "growth",
+      item_col = "item_code",
+      item_group_col = "grp",
+      min_donors = 3L,
+      max_donor_share = 0.5,
+      on_dominance = "escalate"
+    )
+  )
+  w_flag <- r_l1_flag[
+    r_l1_flag$polity_code == "ESP-1800-2025" &
+      r_l1_flag$item_code == "wheat" &
+      r_l1_flag$year == 2020L,
+  ]
+  w_esc <- r_l1_esc[
+    r_l1_esc$polity_code == "ESP-1800-2025" &
+      r_l1_esc$item_code == "wheat" &
+      r_l1_esc$year == 2020L,
+  ]
+  testthat::expect_identical(w_flag$donor_level, "L1_item_group")
+  testthat::expect_true(w_flag$donor_dominant)
+  testthat::expect_equal(w_flag$val, 120, tolerance = 1e-12)
+  testthat::expect_identical(w_esc$donor_level, "L2_region_un_sub")
+  testthat::expect_false(w_esc$donor_dominant)
+  testthat::expect_equal(w_esc$val, 150, tolerance = 1e-12)
+
+  # L4_continent and L5_global growth fallback + step_cache reuse across 2 pols
+  l4_l5 <- tibble::tribble(
+    ~polity_code,    ~year, ~val,
+    "ESP-1800-2025", 2019L, 100,
+    "ESP-1800-2025", 2020L, NA_real_,
+    "PRT-1800-2025", 2019L, 50,
+    "PRT-1800-2025", 2020L, NA_real_,
+    "POL-1945-2025", 2019L, 100,
+    "POL-1945-2025", 2020L, 120,
+    "HUN-1947-2025", 2019L, 100,
+    "HUN-1947-2025", 2020L, 120,
+    "CZE-1993-2025", 2019L, 100,
+    "CZE-1993-2025", 2020L, 120,
+    "USA-1959-2025", 2019L, 100,
+    "USA-1959-2025", 2020L, 200
+  )
+  r_l4 <- whep::fill_donor_share(
+    l4_l5,
+    val,
+    options = list(mode = "growth", min_donors = 3L)
+  )
+  e4 <- r_l4[r_l4$polity_code == "ESP-1800-2025" & r_l4$year == 2020L, ]
+  p4 <- r_l4[r_l4$polity_code == "PRT-1800-2025" & r_l4$year == 2020L, ]
+  testthat::expect_identical(e4$donor_level, "L4_continent")
+  testthat::expect_identical(p4$donor_level, "L4_continent")
+  testthat::expect_equal(c(e4$val, p4$val), c(120, 60), tolerance = 1e-12)
+
+  # Require 4 donors -> L4 Europe only has 3, so escalates to L5_global (4)
+  r_l5 <- whep::fill_donor_share(
+    l4_l5,
+    val,
+    options = list(mode = "growth", min_donors = 4L)
+  )
+  e5 <- r_l5[r_l5$polity_code == "ESP-1800-2025" & r_l5$year == 2020L, ]
+  testthat::expect_identical(e5$donor_level, "L5_global")
+  testthat::expect_identical(e5$n_donors, 4L)
+  testthat::expect_equal(e5$val, 140, tolerance = 1e-12)
+
+  # Exact irregular-grid 2-step interior bridging weight alpha = (t - t_l)/(t_r - t_l)
+  irr_df <- tibble::tribble(
+    ~polity_code,    ~year, ~val,     ~sd_obs,
+    "ESP-1800-2025", 2000L, 100,      0.04,
+    "ESP-1800-2025", 2002L, NA_real_, NA_real_,
+    "ESP-1800-2025", 2005L, NA_real_, NA_real_,
+    "ESP-1800-2025", 2010L, 400,      0.04,
+    "PRT-1800-2025", 2000L, 100,      0.05,
+    "PRT-1800-2025", 2002L, 100,      0.05,
+    "PRT-1800-2025", 2005L, 100,      0.05,
+    "PRT-1800-2025", 2010L, 100,      0.05,
+    "ITA-1947-2025", 2000L, 100,      0.05,
+    "ITA-1947-2025", 2002L, 100,      0.05,
+    "ITA-1947-2025", 2005L, 100,      0.05,
+    "ITA-1947-2025", 2010L, 100,      0.05,
+    "GRC-1947-2025", 2000L, 100,      0.05,
+    "GRC-1947-2025", 2002L, 100,      0.05,
+    "GRC-1947-2025", 2005L, 100,      0.05,
+    "GRC-1947-2025", 2010L, 100,      0.05
+  )
+  # Donors have zero growth (log_g = 0), so fwd_log = log(100), bwd_log = log(400)
+  # Year 2002: alpha = 2/10 = 0.2 -> exp(0.8*log(100) + 0.2*log(400))
+  # Year 2005: alpha = 5/10 = 0.5 -> exp(0.5*log(100) + 0.5*log(400)) = 200
+  r_irr <- whep::fill_donor_share(
+    irr_df,
+    val,
+    include_uncertainty = TRUE,
+    options = list(mode = "growth", sd_col = "sd_obs", min_donors = 3L)
+  )
+  esp_i <- r_irr[r_irr$polity_code == "ESP-1800-2025", ]
+  testthat::expect_equal(
+    esp_i$val[[2L]],
+    exp(0.8 * log(100) + 0.2 * log(400)),
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(esp_i$val[[3L]], 200, tolerance = 1e-12)
+
+  # Zero-only anchor leaves missing row unfilled and preserves zero; weak_obs
+  # excluded from growth donor pool
+  z_anc <- tibble::tribble(
+    ~polity_code,    ~year, ~val,     ~weak,
+    "ESP-1800-2025", 2019L, 0,        FALSE,
+    "ESP-1800-2025", 2020L, NA_real_, FALSE,
+    "PRT-1800-2025", 2019L, 10,       FALSE,
+    "PRT-1800-2025", 2020L, 12,       FALSE,
+    "ITA-1947-2025", 2019L, 20,       FALSE,
+    "ITA-1947-2025", 2020L, 24,       FALSE,
+    "GRC-1947-2025", 2019L, 30,       TRUE,
+    "GRC-1947-2025", 2020L, 900,      TRUE
+  )
+  r_za <- whep::fill_donor_share(
+    z_anc,
+    val,
+    include_uncertainty = TRUE,
+    options = list(mode = "growth", weak_obs_col = "weak", min_donors = 2L)
+  )
+  esp_za <- r_za[r_za$polity_code == "ESP-1800-2025", ]
+  testthat::expect_equal(esp_za$val[[1L]], 0)
+  testthat::expect_true(is.na(esp_za$val[[2L]]))
+  testthat::expect_identical(esp_za$imputation_status[[2L]], "unfilled")
+  testthat::expect_equal(
+    r_za$val[r_za$polity_code == "GRC-1947-2025"],
+    c(30, 900)
+  )
+})
+
+testthat::test_that("splice_panel_sources covers estimators, bounds, benchmark_year, and zeros", {
+  # Distinct overlap ratios (1.1, 1.2, 1.5) to separate geometric, median,
+  # ratio_of_sums, and ratio_bounds clamping
+  old_est <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    year = 1999:2002,
+    value = c(100, 100, 200, 100)
+  )
+  new_est <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    year = 2000:2003,
+    value = c(110, 240, 150, 160)
+  )
+
+  r_geo <- whep::splice_panel_sources(
+    old_est,
+    new_est,
+    value,
+    options = list(ratio_estimator = "geometric", max_ratio_cv = 0.5)
+  )
+  r_med <- whep::splice_panel_sources(
+    old_est,
+    new_est,
+    value,
+    options = list(ratio_estimator = "median", max_ratio_cv = 0.5)
+  )
+  r_ros <- whep::splice_panel_sources(
+    old_est,
+    new_est,
+    value,
+    options = list(ratio_estimator = "ratio_of_sums", max_ratio_cv = 0.5)
+  )
+  r_hi <- whep::splice_panel_sources(
+    old_est,
+    new_est,
+    value,
+    options = list(
+      ratio_estimator = "ratio_of_sums",
+      ratio_bounds = c(0.5, 1.2),
+      max_ratio_cv = 0.5
+    )
+  )
+  r_lo <- whep::splice_panel_sources(
+    old_est,
+    new_est,
+    value,
+    options = list(
+      ratio_estimator = "ratio_of_sums",
+      ratio_bounds = c(1.4, 2.0),
+      max_ratio_cv = 0.5
+    )
+  )
+  testthat::expect_equal(
+    unique(r_geo$overlap_ratio),
+    (1.1 * 1.2 * 1.5)^(1 / 3),
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(unique(r_med$overlap_ratio), 1.2, tolerance = 1e-12)
+  testthat::expect_equal(
+    unique(r_ros$overlap_ratio),
+    500 / 400,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(unique(r_hi$overlap_ratio), 1.2, tolerance = 1e-12)
+  testthat::expect_equal(unique(r_lo$overlap_ratio), 1.4, tolerance = 1e-12)
+  testthat::expect_equal(r_lo$value[r_lo$year == 1999L], 140, tolerance = 1e-12)
+
+  # diff_estimator = "median" vs "mean" with an outlier year
+  r_dmean <- whep::splice_panel_sources(
+    old_est,
+    new_est,
+    value,
+    method = "difference",
+    options = list(diff_estimator = "mean", max_diff_rel_sd = 1.0)
+  )
+  r_dmed <- whep::splice_panel_sources(
+    old_est,
+    new_est,
+    value,
+    method = "difference",
+    options = list(diff_estimator = "median", max_diff_rel_sd = 1.0)
+  )
+  # Overlap diffs are (10, 40, 50): mean = 100/3, median = 40
+  testthat::expect_equal(
+    unique(r_dmean$overlap_diff),
+    100 / 3,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(unique(r_dmed$overlap_diff), 40, tolerance = 1e-12)
+
+  # Explicit benchmark_year clamping for both anchor = "new" and anchor = "old"
+  old_b <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    year = 1957:1963,
+    value = c(60, 70, 80, 90, 100, 110, 120)
+  )
+  new_b <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    year = 1961:1966,
+    value = c(125, 137.5, 150, 162.5, 175, 187.5)
+  )
+  r_bn <- whep::splice_panel_sources(
+    old_b,
+    new_b,
+    value,
+    method = "interp",
+    options = list(anchor = "new", benchmark_year = 1958L)
+  )
+  # Years <= 1958 get weight 0 (unadjusted); 1959 gets 1/3; 1960 gets 2/3
+  testthat::expect_equal(
+    r_bn$value[r_bn$year %in% 1957:1960],
+    c(60, 70, 80 * (1.25^(1 / 3)), 90 * (1.25^(2 / 3))),
+    tolerance = 1e-12
+  )
+
+  r_bo <- whep::splice_panel_sources(
+    old_b,
+    new_b,
+    value,
+    method = "interp",
+    options = list(anchor = "old", benchmark_year = 1965L)
+  )
+  # seam_year = 1963, ratio = 0.8: 1964 gets w = 0.5, 1965 & 1966 get w = 0
+  testthat::expect_equal(
+    r_bo$value[r_bo$year %in% 1964:1966],
+    c(162.5 * (0.8^0.5), 175, 187.5),
+    tolerance = 1e-12
+  )
+
+  # anchor = "old" with unlinked seam -> new_unadjusted
+  r_ou <- whep::splice_panel_sources(
+    old_b[old_b$year <= 1961L, ],
+    new_b,
+    value,
+    include_uncertainty = TRUE,
+    options = list(anchor = "old", min_overlap = 3L)
+  )
+  testthat::expect_true(all(r_ou$splice_status == "seam_unlinked"))
+  testthat::expect_true(all(
+    r_ou$source_splice[r_ou$year > 1961L] == "new_unadjusted"
+  ))
+
+  # Non-wedge interior NA in new_data filled by old_data under interp gets w = 1
+  old_gap <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    year = 2000:2004,
+    value = c(100, 110, 120, 130, 140)
+  )
+  new_gap <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    year = 2000:2004,
+    value = c(120, 132, NA_real_, 156, 168)
+  )
+  r_gap <- whep::splice_panel_sources(
+    old_gap,
+    new_gap,
+    value,
+    method = "interp",
+    options = list(min_overlap = 3L)
+  )
+  row_02 <- r_gap[r_gap$year == 2002L, ]
+  testthat::expect_equal(row_02$value, 144, tolerance = 1e-12)
+  testthat::expect_equal(row_02$splice_spread, 0, tolerance = 1e-12)
+
+  # min_overlap = 1L single overlap year + sd_col only in old_data
+  old_1 <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    item = "w",
+    year = c(2019L, 2020L),
+    value = c(80, 100),
+    obs_sd = c(0.05, NA_real_)
+  )
+  new_1 <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    item = "w",
+    year = c(2020L, 2021L),
+    value = c(120, 130)
+  )
+  r_1 <- whep::splice_panel_sources(
+    old_1,
+    new_1,
+    value,
+    .by = c("polity_code", "item"),
+    include_uncertainty = TRUE,
+    options = list(min_overlap = 1L, sd_col = "obs_sd")
+  )
+  testthat::expect_true(all(r_1$splice_status == "linked"))
+  testthat::expect_equal(unique(r_1$overlap_ratio_cv), 0, tolerance = 1e-12)
+  testthat::expect_equal(unique(r_1$overlap_diff_sd), 0, tolerance = 1e-12)
+  testthat::expect_equal(
+    r_1$value_sd_log[r_1$year == 2019L],
+    0.05,
+    tolerance = 1e-12
+  )
+
+  # All-zero overlap: ratio -> seam_unlinked; difference -> linked if d_sd == 0,
+  # seam_unlinked if anchor == 0 and d_sd > 0
+  z_old <- tibble::tibble(year = 2018:2022, value = c(10, 20, 0, 0, 0))
+  z_new <- tibble::tibble(year = 2020:2023, value = c(0, 0, 0, 5))
+  r_zr <- whep::splice_panel_sources(
+    z_old,
+    z_new,
+    value,
+    .by = NULL,
+    method = "ratio"
+  )
+  r_zd <- whep::splice_panel_sources(
+    z_old,
+    z_new,
+    value,
+    .by = NULL,
+    method = "difference",
+    include_uncertainty = TRUE
+  )
+  testthat::expect_true(all(r_zr$splice_status == "seam_unlinked"))
+  testthat::expect_true(all(r_zd$splice_status == "linked"))
+
+  z_old_noisy <- tibble::tibble(year = 2019:2022, value = c(5, 1, 2, 3))
+  r_zbad <- whep::splice_panel_sources(
+    z_old_noisy,
+    z_new,
+    value,
+    .by = NULL,
+    method = "difference"
+  )
+  testthat::expect_true(all(r_zbad$splice_status == "seam_unlinked"))
+
+  # Difference method CI when spliced value is negative -> sd_log = NA_real_
+  old_neg <- tibble::tibble(year = 2018:2021, value = c(-50, 10, 20, 30))
+  new_neg <- tibble::tibble(year = 2019:2022, value = c(15, 25, 35, 45))
+  r_neg <- whep::splice_panel_sources(
+    old_neg,
+    new_neg,
+    value,
+    .by = NULL,
+    method = "difference",
+    include_uncertainty = TRUE
+  )
+  testthat::expect_equal(
+    r_neg$value[r_neg$year == 2018L],
+    -45,
+    tolerance = 1e-12
+  )
+  testthat::expect_true(is.na(r_neg$value_sd_log[r_neg$year == 2018L]))
+
+  # Both NA on same year -> source_splice = "missing"; 0-row old + non-empty new
+  na_old <- tibble::tibble(year = 2018:2021, value = c(80, NA_real_, 100, 110))
+  na_new <- tibble::tibble(year = 2019:2022, value = c(NA_real_, 120, 132, 144))
+  r_both_na <- whep::splice_panel_sources(
+    na_old,
+    na_new,
+    value,
+    .by = NULL,
+    include_uncertainty = TRUE,
+    options = list(min_overlap = 2L)
+  )
+  testthat::expect_identical(
+    r_both_na$source_splice[r_both_na$year == 2019L],
+    "missing"
+  )
+  testthat::expect_identical(
+    r_both_na$imputation_status[r_both_na$year == 2019L],
+    "unfilled"
+  )
+
+  r_o0 <- whep::splice_panel_sources(
+    na_old[0L, ],
+    na_new,
+    value,
+    .by = NULL
+  )
+  testthat::expect_true(all(r_o0$splice_status == "single_source"))
+  testthat::expect_identical(nrow(r_o0), nrow(na_new))
+})
+
+testthat::test_that("fill_donor_share and splice_panel_sources carry restricted provenance", {
+  dnr_pub <- tibble::tribble(
+    ~polity_code,    ~year, ~yield,
+    "ESP-1800-2025", 2019L, 3.0,
+    "ESP-1800-2025", 2020L, NA_real_,
+    "PRT-1800-2025", 2019L, 3.0,
+    "PRT-1800-2025", 2020L, 3.3,
+    "ITA-1947-2025", 2019L, 3.5,
+    "ITA-1947-2025", 2020L, 3.85,
+    "GRC-1947-2025", 2019L, 4.0,
+    "GRC-1947-2025", 2020L, 4.4
+  )
+  dnr_rest <- whep::whep_carry_access(
+    dplyr::mutate(dnr_pub, data_access = "restricted")
+  ) |>
+    dplyr::select(-dplyr::all_of("data_access"))
+
+  testthat::expect_false(
+    inherits(whep::fill_donor_share(dnr_pub, yield), "whep_restricted_tbl")
+  )
+  for (md in c("share", "growth")) {
+    out_r <- whep::fill_donor_share(dnr_rest, yield, options = list(mode = md))
+    testthat::expect_s3_class(out_r, "whep_restricted_tbl")
+    testthat::expect_identical(whep::whep_data_access(out_r), "restricted")
+  }
+  out_re <- whep::fill_donor_share(dnr_rest[0L, ], yield)
+  testthat::expect_s3_class(out_re, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(out_re), "restricted")
+
+  old_pub <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    year = 2000:2002,
+    value = c(100, 110, 120)
+  )
+  new_pub <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    year = 2001:2003,
+    value = c(120, 132, 144)
+  )
+  old_rest <- whep::whep_carry_access(
+    dplyr::mutate(old_pub, data_access = "restricted")
+  ) |>
+    dplyr::select(-dplyr::all_of("data_access"))
+
+  sp_pub <- whep::splice_panel_sources(old_pub, new_pub, value)
+  testthat::expect_false(inherits(sp_pub, "whep_restricted_tbl"))
+
+  sp_old_r <- whep::splice_panel_sources(old_rest, new_pub, value)
+  testthat::expect_s3_class(sp_old_r, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(sp_old_r), "restricted")
+
+  sp_emp_r <- whep::splice_panel_sources(old_rest[0L, ], new_pub[0L, ], value)
+  testthat::expect_s3_class(sp_emp_r, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(sp_emp_r), "restricted")
+})
+
+testthat::test_that("fill_donor_share and splice_panel_sources reject remaining invalid inputs", {
+  ok_df <- tibble::tribble(
+    ~polity_code,    ~year, ~value, ~w,  ~d,  ~sd_v,
+    "ESP-1800-2025", 2020L, 10,     1,   10,  0.1,
+    "PRT-1800-2025", 2020L, 20,     2,   20,  0.2
+  )
+
+  # fill_donor_share remaining option & column guards
+  testthat::expect_error(whep::fill_donor_share(ok_df, NULL), "column name")
+  testthat::expect_error(
+    whep::fill_donor_share(ok_df, value, options = list(levels = character(0))),
+    "unique non-empty"
+  )
+  testthat::expect_error(
+    whep::fill_donor_share(
+      ok_df,
+      value,
+      options = list(levels = c("L5_global", "L5_global"))
+    ),
+    "unique non-empty"
+  )
+  testthat::expect_error(
+    whep::fill_donor_share(
+      ok_df,
+      value,
+      options = list(min_donors = c(2L, 3L))
+    ),
+    "uniquely named"
+  )
+  testthat::expect_error(
+    whep::fill_donor_share(
+      ok_df,
+      value,
+      options = list(min_donors = c(L9_bad = 2L))
+    ),
+    "Unknown level"
+  )
+  testthat::expect_error(
+    whep::fill_donor_share(ok_df, value, options = list(max_donor_share = 0)),
+    "\\(0, 1\\]"
+  )
+  testthat::expect_error(
+    whep::fill_donor_share(ok_df, value, options = list(default_sd = 0)),
+    "range"
+  )
+  testthat::expect_error(
+    whep::fill_donor_share(ok_df, value, options = list(level = 1)),
+    "range"
+  )
+  testthat::expect_error(
+    whep::fill_donor_share(
+      ok_df,
+      value,
+      options = list(polity_regions = tibble::tibble(polity_code = "A"))
+    ),
+    "polity_regions"
+  )
+  testthat::expect_error(
+    whep::fill_donor_share(ok_df, value, options = list(.by = c(""))),
+    "character"
+  )
+  testthat::expect_error(
+    whep::fill_donor_share(ok_df, value, options = list(.by = "missing")),
+    "not found"
+  )
+  testthat::expect_error(
+    whep::fill_donor_share(
+      dplyr::mutate(ok_df, w = c(-1, 2)),
+      value,
+      options = list(weight_col = "w")
+    ),
+    "non-negative"
+  )
+  testthat::expect_error(
+    whep::fill_donor_share(
+      dplyr::mutate(ok_df, d = c(Inf, 2)),
+      value,
+      options = list(denominator_col = "d")
+    ),
+    "non-negative"
+  )
+  testthat::expect_error(
+    whep::fill_donor_share(
+      dplyr::mutate(ok_df, sd_v = c(0, 0.2)),
+      value,
+      options = list(sd_col = "sd_v")
+    ),
+    "positive"
+  )
+  testthat::expect_error(
+    whep::fill_donor_share(
+      dplyr::mutate(ok_df, value = c(Inf, 20)),
+      value
+    ),
+    "Inf or NaN"
+  )
+  testthat::expect_error(
+    whep::fill_donor_share(
+      dplyr::mutate(ok_df, year = c(2020.5, 2020)),
+      value
+    ),
+    "integer-valued"
+  )
+  testthat::expect_error(
+    whep::fill_donor_share(
+      dplyr::mutate(ok_df, polity_code = c(1L, 2L)),
+      value
+    ),
+    "character"
+  )
+
+  # splice_panel_sources remaining option & column guards
+  testthat::expect_error(
+    whep::splice_panel_sources(
+      ok_df,
+      ok_df,
+      value,
+      options = list(overlap_years = integer(0))
+    ),
+    "non-empty"
+  )
+  testthat::expect_error(
+    whep::splice_panel_sources(
+      ok_df,
+      ok_df,
+      value,
+      options = list(overlap_years = c(2020.5))
+    ),
+    "integer"
+  )
+  testthat::expect_error(
+    whep::splice_panel_sources(
+      ok_df,
+      ok_df,
+      value,
+      options = list(benchmark_year = c(2019L, 2020L))
+    ),
+    "single integer"
+  )
+  testthat::expect_error(
+    whep::splice_panel_sources(
+      ok_df,
+      ok_df,
+      value,
+      options = list(max_ratio_cv = 0)
+    ),
+    "range"
+  )
+  testthat::expect_error(
+    whep::splice_panel_sources(
+      ok_df,
+      ok_df,
+      value,
+      options = list(max_diff_rel_sd = -0.1)
+    ),
+    "range"
+  )
+  testthat::expect_error(
+    whep::splice_panel_sources(
+      ok_df,
+      ok_df,
+      value,
+      options = list(ratio_bounds = c(-1, 2))
+    ),
+    "ratio_bounds"
+  )
+  testthat::expect_error(
+    whep::splice_panel_sources(
+      ok_df,
+      ok_df,
+      value,
+      options = list(sd_col = 123)
+    ),
+    "column name"
+  )
+  testthat::expect_error(
+    whep::splice_panel_sources(
+      dplyr::mutate(ok_df, sd_v = c("a", "b")),
+      ok_df,
+      value,
+      options = list(sd_col = "sd_v")
+    ),
+    "numeric"
+  )
+  testthat::expect_error(
+    whep::splice_panel_sources(
+      dplyr::mutate(ok_df, sd_v = c(-0.1, 0.2)),
+      ok_df,
+      value,
+      options = list(sd_col = "sd_v")
+    ),
+    "positive"
+  )
+  testthat::expect_error(
+    whep::splice_panel_sources(
+      ok_df,
+      ok_df,
+      value,
+      options = list(flag_col = "missing_flag")
+    ),
+    "not found"
+  )
+  testthat::expect_error(
+    whep::splice_panel_sources(
+      ok_df,
+      ok_df,
+      value,
+      options = list(flag_col = 123)
+    ),
+    "column name"
+  )
+  testthat::expect_error(
+    whep::splice_panel_sources(ok_df, "bad_new", value),
+    "data frame"
+  )
+})
