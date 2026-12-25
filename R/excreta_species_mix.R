@@ -115,7 +115,7 @@
 # cell's grassland, so the ratio is the N-weighted mix of that row.
 .engine_grazing_mix <- function(losses) {
   grazing <- dplyr::filter(
-    tibble::as_tibble(losses),
+    .ma_norm_sub(tibble::as_tibble(losses)),
     .data$stream == "grazing"
   )
   if (nrow(grazing) > 0L && !rlang::has_name(grazing, "livestock_category")) {
@@ -141,7 +141,7 @@
 # share; every other manure type carries neither column.
 .attach_excreta_species <- function(applied, losses) {
   methods <- .excreta_species_methods()
-  out <- applied |>
+  out <- .ma_norm_sub(applied) |>
     dplyr::left_join(
       .engine_grazing_mix(losses),
       by = c("year", "territory", "sub_territory"),

@@ -154,10 +154,26 @@ build_livestock_nutrient_flows <- function(
     "allocation",
     "transport"
   )
-  bad <- setdiff(names(methods), stages)
-  if (length(bad) > 0) {
+  if (!is.list(methods) || is.data.frame(methods)) {
     cli::cli_abort(
-      "Unknown {.arg methods} stage(s): {.val {bad}}. Use {.val {stages}}."
+      "{.arg methods} must be a named list of per-stage option lists.",
+      class = "whep_invalid_manure_methods"
+    )
+  }
+  nms <- names(methods)
+  if (
+    length(methods) > 0L && (is.null(nms) || any(!nzchar(nms) | is.na(nms)))
+  ) {
+    cli::cli_abort(
+      "Every element of {.arg methods} must be named using {.val {stages}}.",
+      class = "whep_invalid_manure_methods"
+    )
+  }
+  bad <- setdiff(nms, stages)
+  if (length(bad) > 0L) {
+    cli::cli_abort(
+      "Unknown {.arg methods} stage(s): {.val {bad}}. Use {.val {stages}}.",
+      class = "whep_invalid_manure_methods"
     )
   }
   stats::setNames(lapply(stages, function(s) methods[[s]] %||% list()), stages)
@@ -846,7 +862,7 @@ build_livestock_nutrient_flows <- function(
       pol_vs = sum(applied_vs)
     ),
     by = pol_keys
-  ][pol_n > 1e-12]
+  ][pol_n > 1e-12 | pol_c > 1e-12 | pol_vs > 1e-12]
   if (nrow(pol_res) == 0L) {
     return(.transport_landing(res_flows[0L, ], "Cropland", FALSE, by_type))
   }
@@ -865,18 +881,27 @@ build_livestock_nutrient_flows <- function(
       by = pol_keys
     ]
     tr_v <- cells$tot_room
+    pn_v <- cells$pol_n
     a1_n <- numeric(nrow(cells))
+    a1_sh <- numeric(nrow(cells))
     pos_r <- tr_v > 0
-    if (any(pos_r)) {
-      a1_n[pos_r] <- cells$rem_room[pos_r] *
-        pmin.int(1, cells$pol_n[pos_r] / tr_v[pos_r])
+    pos_rn <- pos_r & pn_v > 1e-12
+    pos_rz <- pos_r & !pos_rn
+    if (any(pos_rn)) {
+      a1_n[pos_rn] <- cells$rem_room[pos_rn] *
+        pmin.int(1, pn_v[pos_rn] / tr_v[pos_rn])
+      a1_sh[pos_rn] <- a1_n[pos_rn] / pn_v[pos_rn]
+    }
+    if (any(pos_rz)) {
+      a1_sh[pos_rz] <- cells$rem_room[pos_rz] / tr_v[pos_rz]
+      a1_n[pos_rz] <- pn_v[pos_rz] * a1_sh[pos_rz]
     }
     cells[, `:=`(
       add1_n = a1_n,
-      add1_c = pol_c * (a1_n / pol_n),
-      add1_vs = pol_vs * (a1_n / pol_n)
+      add1_c = pol_c * a1_sh,
+      add1_vs = pol_vs * a1_sh
     )]
-    s1 <- cells[add1_n > 1e-12]
+    s1 <- cells[add1_n > 1e-12 | add1_c > 1e-12 | add1_vs > 1e-12]
     if (nrow(s1) > 0L) {
       parts[[length(parts) + 1L]] <- .polity_split_landing(
         s1[, .(
@@ -911,7 +936,12 @@ build_livestock_nutrient_flows <- function(
       wt_sh_v[fb_r] <- cells$rem_room[fb_r] / tr_v[fb_r]
     }
     cells[, wt_sh := wt_sh_v]
-    s2 <- cells[ov_n > 1e-12 & wt_sh > 0]
+    s2 <- cells[
+      (ov_n > 1e-12 |
+        ov_c > 1e-12 * pmax(1, pol_c) |
+        ov_vs > 1e-12 * pmax(1, pol_vs)) &
+        wt_sh > 0
+    ]
     if (nrow(s2) > 0L) {
       parts[[length(parts) + 1L]] <- .polity_split_landing(
         s2[, .(
@@ -1015,7 +1045,7 @@ build_livestock_nutrient_flows <- function(
     sh[pos] <- agg$type_n[pos] / pt[pos]
   }
   agg[, share := sh]
-  agg[, c(pol_keys, "manure_type", "share"), with = FALSE]
+  agg[pol_t > 0, c(pol_keys, "manure_type", "share"), with = FALSE]
 }
 
 .polity_split_landing <- function(dt, over_cap, pol_type) {
