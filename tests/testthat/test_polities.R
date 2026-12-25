@@ -1542,10 +1542,10 @@ testthat::test_that("shipped polities excludes dead rows and ships renames", {
   testthat::skip_if_not_installed("sf")
   p <- sf::st_drop_geometry(whep::polities)
   testthat::expect_false(any(p$wiki_status %in% c("retired", "superseded")))
-  testthat::expect_equal(nrow(p), 1482L)
+  testthat::expect_equal(nrow(p), 1487L)
   testthat::expect_identical(
     attr(whep::polities, "upstream_identity_sha256"),
-    "5145cb464e2dfedd5539758b33a64728081f5bf8fae12797c39ee246920ffd89"
+    "7be8375b8d5f87e93c89853dc28a271603084222119dff3fd6b6d6bdc155c327"
   )
   # Schema v3 geodesic WGS84 polygon area contract (whep-polities #600 / #755).
   has_geom <- p$has_geometry
@@ -1784,7 +1784,7 @@ testthat::test_that("shipped polities carries 91448e13 Saint Helena scope, edges
   )
 
   edges <- whep::polity_containment
-  testthat::expect_equal(nrow(edges), 1782L)
+  testthat::expect_equal(nrow(edges), 1804L)
   edge_keys <- paste(
     edges$member_code,
     edges$container_code,
@@ -1922,7 +1922,7 @@ testthat::test_that("shipped polities carries b1506fa5 CShapes 2.0 rebinds and d
 
 testthat::test_that("shipped polity_label_aliases carries 8b0e3247 fishstat colonial aliases", {
   aliases <- whep::polity_label_aliases
-  testthat::expect_equal(nrow(aliases), 3522L)
+  testthat::expect_equal(nrow(aliases), 3527L)
   testthat::expect_identical(
     attr(aliases, "label_key", exact = TRUE),
     "qualifiers_kept"
