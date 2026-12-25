@@ -1598,6 +1598,8 @@ diagnostics.
 - [`diagnose_meat_nes_backcast()`](https://eduaguilera.github.io/whep/reference/diagnose_meat_nes_backcast.md)
   : Diagnose pre-1961 "Meat nes" (1166) back-cast exposure and collapse
   signals
+- [`compare_meat_nes_policies()`](https://eduaguilera.github.io/whep/reference/compare_meat_nes_policies.md)
+  : Compare Policy-18 back-cast regimes for "Meat nes" (item 1166)
 - [`diagnose_zero_stock_effect()`](https://eduaguilera.github.io/whep/reference/diagnose_zero_stock_effect.md)
   : Diagnose the effect of forcing zero stock variation in CBS
 - [`diagnose_stock_vintage_footprint()`](https://eduaguilera.github.io/whep/reference/diagnose_stock_vintage_footprint.md)
@@ -1705,6 +1707,13 @@ methods for enteric methane, manure methane, and manure nitrous oxide.
 
 - [`get_carcass_dressing_pct()`](https://eduaguilera.github.io/whep/reference/get_carcass_dressing_pct.md)
   : Retrieve carcass dressing percentages by species and polity.
+
+- [`get_dressing_pct_catalog()`](https://eduaguilera.github.io/whep/reference/get_dressing_pct_catalog.md)
+  : Return sourced carcass dressing-percentage catalog across all meat
+  items
+
+- [`diagnose_dressing_percentages()`](https://eduaguilera.github.io/whep/reference/diagnose_dressing_percentages.md)
+  : Diagnose carcass dressing-percentage coverage and bridge sensitivity
 
 - [`calculate_livestock_emissions()`](https://eduaguilera.github.io/whep/reference/calculate_livestock_emissions.md)
   : Calculate all livestock emissions.

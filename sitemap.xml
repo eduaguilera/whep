@@ -211,6 +211,7 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/combine_cov.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/combine_row_evidence.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/compare_footprint_methods.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/compare_meat_nes_policies.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/compute_aggregate_flags.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/compute_footprint.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/compute_footprint_balance.html</loc></url>
@@ -255,6 +256,7 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_bilateral_unit_dedup.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_cereal_bran.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_containment_overlap.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/diagnose_dressing_percentages.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_enteric_ch4_tier_gap.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_fbs_trade_mechanisms.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_fishstat_weight_basis.html</loc></url>
@@ -313,6 +315,7 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/get_bilateral_trade.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/get_carcass_dressing_pct.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/get_crop_land_extension.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/get_dressing_pct_catalog.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/get_feed_intake.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/get_ipcc_2019_refinement_coefs.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/get_live_animal_nutrients.html</loc></url>
