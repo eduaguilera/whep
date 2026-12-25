@@ -520,7 +520,7 @@ test_that("create_typologies_spain renders map offline when make_map = TRUE", {
   )
 
   withr::local_pdf(NULL)
-  out <- suppressMessages(
+  out <- expect_no_message(
     whep:::create_typologies_spain(
       n_prov_destiny = flows,
       make_map = TRUE,
@@ -529,6 +529,8 @@ test_that("create_typologies_spain renders map offline when make_map = TRUE", {
     )
   )
 
+  expect_s3_class(out, "grouped_df")
+  expect_equal(dplyr::group_vars(out), "year")
   expect_equal(nrow(out), 2L)
   expect_identical(
     out$Typology[out$province_name == "Soria"],
@@ -536,6 +538,92 @@ test_that("create_typologies_spain renders map offline when make_map = TRUE", {
   )
   expect_identical(
     out$Typology[out$province_name == "A_Coruna"],
+    "Specialized cropping systems (intensive)"
+  )
+})
+
+test_that("create_typologies_spain guards zero cropland area against Inf crop_productivity", {
+  flows <- tibble::tribble(
+    ~year, ~province_name, ~origin,     ~destiny,          ~box,       ~mg_n,
+    2000,  "ZeroPos",      "Cropland",  "population_food", "Cropland", 60,
+    2000,  "ZeroPos",      "Synthetic", "Cropland",        "Cropland", 50,
+    2000,  "ZeroZero",     "Cropland",  "population_food", "Cropland", 60,
+    2000,  "ZeroZero",     "Synthetic", "Cropland",        "Cropland", 50,
+    2000,  "NaAreaPos",    "Cropland",  "population_food", "Cropland", 60,
+    2000,  "NaAreaPos",    "Synthetic", "Cropland",        "Cropland", 50,
+    2000,  "PosCtrl",      "Cropland",  "population_food", "Cropland", 60,
+    2000,  "PosCtrl",      "Synthetic", "Cropland",        "Cropland", 50
+  )
+  stock_df <- tibble::tribble(
+    ~Year, ~Province_name, ~Livestock_cat, ~Stock_Number,
+    2000,  "ZeroPos",      "Sheep",        100,
+    2000,  "ZeroZero",     "Sheep",        100,
+    2000,  "NaAreaPos",    "Sheep",        100,
+    2000,  "PosCtrl",      "Sheep",        100
+  )
+  npp_df <- tibble::tribble(
+    ~Year, ~Province_name, ~LandUse,   ~Prod_MgN, ~Area_ygpit_ha,
+    2000,  "ZeroPos",      "Cropland", 10,        0,
+    2000,  "ZeroPos",      "Forest",   5,         100,
+    2000,  "ZeroZero",     "Cropland", 0,         0,
+    2000,  "ZeroZero",     "Forest",   5,         100,
+    2000,  "NaAreaPos",    "Cropland", 12,        NA_real_,
+    2000,  "PosCtrl",      "Cropland", 10,        500,
+    2000,  "PosCtrl",      "Forest",   5,         500
+  )
+
+  testthat::local_mocked_bindings(
+    whep_read_file = function(alias) {
+      if (alias == "stock_prod_ygps") stock_df else npp_df
+    }
+  )
+
+  out <- expect_no_message(
+    whep:::create_typologies_spain(
+      n_prov_destiny = flows,
+      make_map = FALSE
+    )
+  )
+
+  expect_true(all(is.finite(out$crop_productivity)))
+
+  zero_pos <- out[out$province_name == "ZeroPos", ]
+  expect_equal(zero_pos$Area_ha_crops, 0)
+  expect_equal(zero_pos$Prod_MgN_total, 10)
+  expect_equal(zero_pos$crop_productivity, 0)
+  expect_false(
+    identical(
+      zero_pos$Typology_base,
+      "Specialized cropping systems (intensive)"
+    )
+  )
+  expect_identical(
+    zero_pos$Typology_base,
+    "Disconnected crop-livestock systems (intensive)"
+  )
+  expect_identical(zero_pos$Typology, zero_pos$Typology_base)
+
+  zero_zero <- out[out$province_name == "ZeroZero", ]
+  expect_equal(zero_zero$Area_ha_crops, 0)
+  expect_equal(zero_zero$Prod_MgN_total, 0)
+  expect_equal(zero_zero$crop_productivity, 0)
+  expect_identical(
+    zero_zero$Typology_base,
+    "Disconnected crop-livestock systems (intensive)"
+  )
+
+  na_area <- out[out$province_name == "NaAreaPos", ]
+  expect_equal(na_area$Area_ha_crops, 0)
+  expect_equal(na_area$crop_productivity, 0)
+  expect_identical(
+    na_area$Typology_base,
+    "Disconnected crop-livestock systems (intensive)"
+  )
+
+  pos_ctrl <- out[out$province_name == "PosCtrl", ]
+  expect_equal(pos_ctrl$crop_productivity, 10 / 500 * 1000)
+  expect_identical(
+    pos_ctrl$Typology_base,
     "Specialized cropping systems (intensive)"
   )
 })
