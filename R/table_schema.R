@@ -590,7 +590,16 @@ empty_table_from_schema <- function(schema) {
       "whep_error_schema_spec"
     )
   }
-  .cast_schema_value(value, type, where, field)
+  casted <- .cast_schema_value(value, type, where, field)
+  bad <- is.na(casted) ||
+    (type == "Date" && !is.finite(unclass(casted)))
+  if (bad) {
+    .schema_abort(
+      "{.field {where}${field}} must be a non-missing {.val {type}} bound.",
+      "whep_error_schema_spec"
+    )
+  }
+  casted
 }
 
 .cast_schema_allowed <- function(value, type, where) {
@@ -607,6 +616,9 @@ empty_table_from_schema <- function(schema) {
 }
 
 .cast_schema_value <- function(value, type, where, field) {
+  if (type == "Date") {
+    return(.cast_schema_date(value, where, field))
+  }
   tryCatch(
     vctrs::vec_cast(value, .schema_type_prototype(type)),
     error = function(cnd) {
@@ -618,6 +630,48 @@ empty_table_from_schema <- function(schema) {
         "whep_error_schema_spec"
       )
     }
+  )
+}
+
+.cast_schema_date <- function(value, where, field) {
+  if (inherits(value, "Date")) {
+    return(vctrs::vec_cast(value, .schema_type_prototype("Date")))
+  }
+  if (!is.object(value) && is.numeric(value)) {
+    non_na <- value[!is.na(value)]
+    bad_num <- any(is.nan(value)) ||
+      any(!is.finite(non_na)) ||
+      any(non_na != trunc(non_na))
+    if (!bad_num) {
+      return(as.Date(as.numeric(value), origin = "1970-01-01"))
+    }
+  }
+  if (!is.object(value) && is.character(value)) {
+    out <- rep(as.Date(NA), length(value))
+    ok_idx <- !is.na(value)
+    non_na <- value[ok_idx]
+    iso_ok <- stringr::str_detect(non_na, "^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+    if (all(iso_ok)) {
+      parsed <- as.Date(non_na, format = "%Y-%m-%d")
+      cal_ok <- !is.na(parsed) & format(parsed, "%Y-%m-%d") == non_na
+      if (all(cal_ok)) {
+        out[ok_idx] <- parsed
+        return(out)
+      }
+    }
+  }
+  if (!is.object(value) && is.logical(value) && all(is.na(value))) {
+    return(rep(as.Date(NA), length(value)))
+  }
+  .schema_abort(
+    c(
+      "{.field {where}${field}} is not a {.val Date}.",
+      "i" = paste0(
+        "Declare a {.cls Date}, an ISO {.val YYYY-MM-DD} string, ",
+        "or integer epoch days."
+      )
+    ),
+    "whep_error_schema_spec"
   )
 }
 

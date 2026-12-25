@@ -305,8 +305,9 @@ carve_cereal_bran <- function(
   geo_col <- .cbs_active_geo_col(cbs)
   orig_code_int <- is.integer(cbs[["item_cbs_code"]])
   rel_codes <- unique(c(rates$item_cbs_code, .cbs_bran_code))
+  yr_raw <- cbs[["year"]]
   ic_int <- as.integer(cbs[["item_cbs_code"]])
-  aff_idx <- which(ic_int %in% rel_codes)
+  aff_idx <- which(!is.na(yr_raw) & (ic_int %in% rel_codes))
 
   if (length(aff_idx) == 0L) {
     out_list <- if (data.table::is.data.table(cbs)) {
@@ -323,6 +324,7 @@ carve_cereal_bran <- function(
   unit_val <- .bran_check_unit_idx(cbs, aff_idx)
   aff_dt <- .bran_slice_affected(cbs, aff_idx, ic_int, geo_col)
   .guard_unique_bran_keys_dt(aff_dt, geo_col)
+  .guard_finite_bran_values_dt(aff_dt)
 
   deltas <- .bran_carve_deltas(
     aff_dt = aff_dt,
@@ -1084,11 +1086,27 @@ carve_cereal_bran <- function(
   invisible(TRUE)
 }
 
+.guard_finite_bran_values_dt <- function(aff_dt) {
+  val <- aff_dt[["value"]]
+  if (any(is.infinite(val))) {
+    n_bad <- sum(is.infinite(val))
+    cli::cli_abort(
+      paste0(
+        "{.arg cbs} contains {n_bad} non-finite {.field value} ",
+        "entr{?y/ies} among cereal or Brans rows; replace or remove ",
+        "non-finite values before carving cereal bran."
+      ),
+      class = "whep_error_cereal_bran_input"
+    )
+  }
+  invisible(TRUE)
+}
+
 .bran_carve_deltas <- function(aff_dt, geo_col, rates, include_rice_bran) {
   rated <- rates[!is.na(rates$bran_fraction) & rates$bran_fraction > 0, ]
   el <- aff_dt[["element"]]
   val <- aff_dt[["value"]]
-  f_mask <- !is.na(el) & el == "food" & !is.na(val) & val > 0
+  f_mask <- !is.na(el) & el == "food" & is.finite(val) & val > 0
   if (!any(f_mask)) {
     return(list(
       grain_sub = data.table::data.table(),
@@ -1400,7 +1418,12 @@ carve_cereal_bran <- function(
   }
 
   for (col in setdiff(orig_cols, names(out))) {
-    data.table::set(out, j = col, value = rep(cbs[[col]][[1L]][NA], n_new))
+    init <- vctrs::vec_init(cbs[[col]], n_new)
+    data.table::set(
+      out,
+      j = col,
+      value = if (is.list(init)) list(init) else init
+    )
   }
   out[, orig_cols, with = FALSE]
 }

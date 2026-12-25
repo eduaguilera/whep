@@ -128,12 +128,20 @@ build_synthetic_n_products <- function(
   tot_res <- .snp_prep_total_n(total_n)
   prod_res <- .snp_prep_product_data(product_data, cw)
   if (nrow(tot_res$data) == 0L) {
-    out <- whep_carry_access(.snp_empty_output(), product_data, total_n)
-    attr(out, "audit_log") <- dplyr::bind_rows(
+    out <- whep_carry_access(
+      .snp_empty_output(),
+      product_data,
+      total_n,
+      crosswalk,
+      cw
+    )
+    audit_log <- dplyr::bind_rows(
       .snp_empty_audit(),
       tot_res$audit,
       prod_res$audit
-    )
+    ) |>
+      whep_carry_access(product_data, total_n, crosswalk, cw)
+    attr(out, "audit_log") <- audit_log
     return(out)
   }
   wide <- .snp_pivot_elements(prod_res$data)
@@ -148,15 +156,17 @@ build_synthetic_n_products <- function(
     na.last = TRUE
   )
   out <- tibble::new_tibble(as.list(dt_out), nrow = nrow(dt_out)) |>
-    whep_carry_access(product_data, total_n)
-  attr(out, "audit_log") <- dplyr::bind_rows(
+    whep_carry_access(product_data, total_n, crosswalk, cw)
+  audit_log <- dplyr::bind_rows(
     .snp_empty_audit(),
     tot_res$audit,
     prod_res$audit,
     spiked$audit,
     resolved$audit,
     reconciled$audit
-  )
+  ) |>
+    whep_carry_access(product_data, total_n, crosswalk, cw)
+  attr(out, "audit_log") <- audit_log
   out
 }
 
@@ -714,7 +724,7 @@ build_synthetic_n_products <- function(
   audit <- .snp_empty_audit()
   if (any(!known)) {
     dropped <- df[!known, , drop = FALSE]
-    codes <- sort(unique(dropped$product_code))
+    codes <- sort(unique(dropped$product_code), na.last = TRUE)
     cli::cli_warn(
       "Dropping {length(codes)} unknown fertiliser {.field product_code}{?s} absent from crosswalk: {.val {codes}}.",
       class = "whep_warn_unknown_fertiliser_product"

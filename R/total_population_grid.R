@@ -205,7 +205,10 @@ build_total_population_grid <- function(
       data$wpp,
       data$population,
       data$hyde,
-      data$modern_cell_polity
+      data$modern_cell_polity,
+      level_prep$sources,
+      grids,
+      union_res$modern_support
     )
   attr(out, "coverage") <- coverage
   out
@@ -315,7 +318,17 @@ build_total_population_grid <- function(
 .tp_snapshot_years <- function(hyde, hyde_dir) {
   if (!is.null(hyde)) {
     .check_columns(hyde, c("lon", "lat", "year", "popc"), "data$hyde")
-    return(sort(unique(as.integer(hyde$year))))
+    snaps <- sort(unique(as.integer(hyde$year)))
+    if (length(snaps) == 0L) {
+      cli::cli_abort(
+        c(
+          "{.arg data$hyde} contains no HYDE snapshot years.",
+          i = "Supply at least one row with a non-missing {.field year}."
+        ),
+        class = "whep_total_population_uncovered"
+      )
+    }
+    return(snaps)
   }
   dir <- .resolve_hyde_dir(hyde_dir)
   files <- list.files(dir, pattern = "^[0-9]+AD_pop\\.zip$")
@@ -335,12 +348,23 @@ build_total_population_grid <- function(
 # A year before the first snapshot has no bracket and is refused before any
 # archive is opened.
 .tp_share_plan <- function(years, snapshots) {
-  before <- years[years < min(snapshots)]
+  snapshots <- sort(unique(as.integer(snapshots[!is.na(snapshots)])))
+  if (length(snapshots) == 0L) {
+    cli::cli_abort(
+      c(
+        "No HYDE snapshots are available to build a share plan.",
+        i = "Supply at least one HYDE snapshot year."
+      ),
+      class = "whep_total_population_uncovered"
+    )
+  }
+  first <- snapshots[[1L]]
+  before <- years[years < first]
   if (length(before) > 0L) {
     cli::cli_abort(
       c(
         "{cli::qty(length(before))}Year{?s} {.val {before}} lie{?s/} before
-         the first HYDE snapshot ({min(snapshots)}).",
+         the first HYDE snapshot ({first}).",
         i = "There is no bracket to interpolate the population pattern from,
              and extrapolating one backwards is a reconstruction, not an
              interpolation."
@@ -348,7 +372,7 @@ build_total_population_grid <- function(
       class = "whep_total_population_uncovered"
     )
   }
-  last <- max(snapshots)
+  last <- snapshots[[length(snapshots)]]
   lower <- purrr::map_int(years, \(y) max(snapshots[snapshots <= y]))
   upper <- purrr::map_int(
     years,
@@ -379,22 +403,23 @@ build_total_population_grid <- function(
 # record the per-year provenance stamp (`"wpp"` or `"historical_panel"`).
 .tp_level_table <- function(data, years, pop_source) {
   if (identical(pop_source, "wpp")) {
-    wpp <- .tp_wpp_level(
-      data$wpp %||% read_wpp_population(years = years, by = "total"),
-      years
-    )
+    wpp_raw <- data$wpp %||% read_wpp_population(years = years, by = "total")
+    wpp <- .tp_wpp_level(wpp_raw, years)
     return(list(
       level = wpp,
       year_method = tibble::tibble(
         year = as.integer(years),
         method_population = "wpp"
-      )
+      ),
+      sources = list(wpp_raw)
     ))
   }
   wpp_start <- .tp_wpp_first_year()
   pre_years <- years[years < wpp_start]
   wpp_years <- years[years >= wpp_start]
   parts <- list()
+  hist_raw <- NULL
+  wpp_raw <- NULL
   if (length(pre_years) > 0L) {
     hist_raw <- data$population %||% read_population(years = pre_years)
     parts$hist <- .tp_hist_level(hist_raw, pre_years)
@@ -413,7 +438,8 @@ build_total_population_grid <- function(
         "historical_panel",
         "wpp"
       )
-    )
+    ),
+    sources = list(hist_raw, wpp_raw)
   )
 }
 
@@ -501,14 +527,16 @@ build_total_population_grid <- function(
         )
     )
   }
-  .read_hyde_year(snapshot, dir, variable = "popc") |>
+  raw_grid <- .read_hyde_year(snapshot, dir, variable = "popc")
+  raw_grid |>
     tibble::as_tibble() |>
     dplyr::transmute(
       .data$lon,
       .data$lat,
       year = as.integer(.data$year),
       .data$pop
-    )
+    ) |>
+    whep_carry_access(raw_grid)
 }
 
 # Each polycell's share of its polity's HYDE population at one snapshot. A
@@ -553,11 +581,38 @@ build_total_population_grid <- function(
       share = numeric(0L)
     ))
   }
-  data.table::set(
-    joined,
-    j = "pop",
-    value = joined[["pop"]] * joined[["polity_frac"]]
-  )
+  pop_raw <- joined[["pop"]]
+  frac_raw <- joined[["polity_frac"]]
+  ok_raw <- is.finite(pop_raw) &
+    pop_raw > 0 &
+    is.finite(frac_raw) &
+    frac_raw > 0
+  if (!any(ok_raw)) {
+    return(tibble::tibble(
+      lon = numeric(0L),
+      lat = numeric(0L),
+      polity_code = character(0L),
+      share = numeric(0L)
+    ))
+  }
+  if (!all(ok_raw)) {
+    joined <- joined[ok_raw]
+  }
+  pop_wt <- joined[["pop"]] * joined[["polity_frac"]]
+  ok_wt <- is.finite(pop_wt) & pop_wt > 0
+  if (!any(ok_wt)) {
+    return(tibble::tibble(
+      lon = numeric(0L),
+      lat = numeric(0L),
+      polity_code = character(0L),
+      share = numeric(0L)
+    ))
+  }
+  if (!all(ok_wt)) {
+    joined <- joined[ok_wt]
+    pop_wt <- pop_wt[ok_wt]
+  }
+  data.table::set(joined, j = "pop", value = pop_wt)
   cell_cols <- c("lon", "lat", "polity_code", "year")
   if (anyDuplicated(joined, by = cell_cols) > 0L) {
     joined <- joined[,
@@ -567,9 +622,9 @@ build_total_population_grid <- function(
     ]
   }
   joined[, "polity_total" := sum(pop), by = c("polity_code", "year")]
-  keep <- !is.na(joined[["polity_total"]]) &
+  keep <- is.finite(joined[["polity_total"]]) &
     joined[["polity_total"]] > 0 &
-    !is.na(joined[["pop"]]) &
+    is.finite(joined[["pop"]]) &
     joined[["pop"]] > 0
   if (!any(keep)) {
     return(tibble::tibble(
@@ -1027,8 +1082,7 @@ build_total_population_grid <- function(
   )
 }
 
-.tp_modern_cells <- function(union_map, data, years) {
-  raw <- .tp_read_modern_support(data)
+.tp_modern_cells <- function(union_map, raw, years) {
   if (is.null(raw) || nrow(raw) == 0L) {
     return(NULL)
   }
@@ -1223,7 +1277,8 @@ build_total_population_grid <- function(
   if (is.null(union_map) || nrow(union_map) == 0L) {
     return(NULL)
   }
-  modern_cells <- .tp_modern_cells(union_map, data, years)
+  modern_raw <- .tp_read_modern_support(data)
+  modern_cells <- .tp_modern_cells(union_map, modern_raw, years)
   modern_res <- .tp_place_modern_unions(
     union_map,
     modern_cells,
@@ -1244,7 +1299,8 @@ build_total_population_grid <- function(
       fallback_res$lineage_placed
     ) |>
       dplyr::arrange(.data$year, .data$wpp_polity_code),
-    gaps = modern_res$gaps
+    gaps = modern_res$gaps,
+    modern_support = modern_raw
   )
 }
 
@@ -1383,7 +1439,9 @@ build_total_population_grid <- function(
 .tp_year_coverage <- function(level, placed, year_method) {
   yrs <- year_method$year
   lvl_pos <- level[
-    !is.na(level$wpp_population) & level$wpp_population > 0,
+    !is.na(level$polity_code) &
+      is.finite(level$wpp_population) &
+      level$wpp_population > 0,
     ,
     drop = FALSE
   ]
@@ -1422,12 +1480,18 @@ build_total_population_grid <- function(
   }
   pre_yr <- max(pre_yrs)
   post_yr <- min(post_yrs)
-  pre_pols <- unique(level$polity_code[
-    level$year == pre_yr & level$wpp_population > 0
-  ])
-  post_pols <- unique(level$polity_code[
-    level$year == post_yr & level$wpp_population > 0
-  ])
+  pre_ok <- !is.na(level$year) &
+    level$year == pre_yr &
+    !is.na(level$polity_code) &
+    is.finite(level$wpp_population) &
+    level$wpp_population > 0
+  post_ok <- !is.na(level$year) &
+    level$year == post_yr &
+    !is.na(level$polity_code) &
+    is.finite(level$wpp_population) &
+    level$wpp_population > 0
+  pre_pols <- unique(level$polity_code[pre_ok])
+  post_pols <- unique(level$polity_code[post_ok])
   tibble::tibble(
     pre_year = as.integer(pre_yr),
     post_year = as.integer(post_yr),
