@@ -905,3 +905,337 @@ testthat::test_that(".merge_post1961_uncertainty and .production_uncertainty_loo
   obs_row <- final[final$unit == "tonnes", ]
   testthat::expect_identical(obs_row$imputation_status, "observed")
 })
+
+testthat::test_that("meat_nes_backcast default matches agriland and none drops only pre-1962 proxy 1166 under ssm_proxy and legacy", {
+  yrs <- 1958:1963
+  land_areas <- tibble::tibble(
+    year = rep(yrs, 2L),
+    polity_code = rep(c("JPN-1952-2025", "NOR-1800-2025"), each = length(yrs)),
+    area = rep(c("Japan", "Norway"), each = length(yrs)),
+    Land_Use = "pastr",
+    Area_Mha = c(
+      seq(0.8, 1.0, length.out = length(yrs)),
+      seq(0.9, 1.0, length.out = length(yrs))
+    )
+  )
+  pop_wide <- tibble::tibble(
+    year = yrs,
+    polity_code = "JPN-1952-2025",
+    pop = seq(90, 96, length.out = length(yrs)),
+    gdppc = seq(3000, 4000, length.out = length(yrs))
+  )
+  primary_raw2 <- tibble::tribble(
+    ~year, ~area,    ~polity_code,    ~item_prod, ~item_prod_code, ~item_cbs,     ~item_cbs_code, ~live_anim,         ~live_anim_code, ~unit,    ~value, ~source,             ~fao_flag,
+    1959L, "Japan",  "JPN-1952-2025", "Meat nes", 1166L,           "Meat, Other", 2735L,          "Animals live nes", 1171,            "tonnes", 120,    "historical_census", NA_character_,
+    1961L, "Japan",  "JPN-1952-2025", "Meat nes", 1166L,           "Meat, Other", 2735L,          "Animals live nes", 1171,            "tonnes", 179,    "FAOSTAT_prod",      "A",
+    1962L, "Japan",  "JPN-1952-2025", "Meat nes", 1166L,           "Meat, Other", 2735L,          "Animals live nes", 1171,            "tonnes", 226,    "FAOSTAT_prod",      "A",
+    1963L, "Japan",  "JPN-1952-2025", "Meat nes", 1166L,           "Meat, Other", 2735L,          "Animals live nes", 1171,            "tonnes", 193,    "FAOSTAT_prod",      "A",
+    1961L, "Norway", "NOR-1800-2025", "Meat nes", 1166L,           "Meat, Other", 2735L,          "Animals live nes", 1171,            "tonnes", 4.8,    "FAOSTAT_prod",      "A",
+    1962L, "Norway", "NOR-1800-2025", "Meat nes", 1166L,           "Meat, Other", 2735L,          "Animals live nes", 1171,            "tonnes", 26.9,   "FAOSTAT_prod",      "A",
+    1963L, "Norway", "NOR-1800-2025", "Meat nes", 1166L,           "Meat, Other", 2735L,          "Animals live nes", 1171,            "tonnes", 27.7,   "FAOSTAT_prod",      "A",
+    1961L, "Japan",  "JPN-1952-2025", "Snails",   1176L,           "Meat, Other", 2735L,          "Animals live nes", 1171,            "tonnes", 10,     "FAOSTAT_prod",      "A",
+    1962L, "Japan",  "JPN-1952-2025", "Snails",   1176L,           "Meat, Other", 2735L,          "Animals live nes", 1171,            "tonnes", 11,     "FAOSTAT_prod",      "A",
+    1963L, "Japan",  "JPN-1952-2025", "Snails",   1176L,           "Meat, Other", 2735L,          "Animals live nes", 1171,            "tonnes", 12,     "FAOSTAT_prod",      "A"
+  )
+
+  for (bm in c("ssm_proxy", "legacy")) {
+    res_def <- whep:::.extend_historical(
+      primary_raw2,
+      years_df = tibble::tibble(year = yrs),
+      land_areas = land_areas,
+      backcast_method = bm,
+      pop_wide = pop_wide
+    )
+    res_agri <- whep:::.extend_historical(
+      primary_raw2,
+      years_df = tibble::tibble(year = yrs),
+      land_areas = land_areas,
+      meat_nes_backcast = "agriland",
+      backcast_method = bm,
+      pop_wide = pop_wide
+    )
+    res_none <- whep:::.extend_historical(
+      primary_raw2,
+      years_df = tibble::tibble(year = yrs),
+      land_areas = land_areas,
+      meat_nes_backcast = "none",
+      backcast_method = bm,
+      pop_wide = pop_wide
+    )
+
+    testthat::expect_identical(res_def, res_agri)
+
+    # Under default ("agriland"), both Japan (agriland+pop) and Norway
+    # (agriland-only) receive pre-1961 proxy back-cast rows for 1166.
+    jpn_pre_agri <- res_agri[
+      res_agri$polity_code == "JPN-1952-2025" &
+        res_agri$item_prod_code == 1166L &
+        res_agri$year %in% c(1958L, 1960L),
+    ]
+    nor_pre_agri <- res_agri[
+      res_agri$polity_code == "NOR-1800-2025" &
+        res_agri$item_prod_code == 1166L &
+        res_agri$year < 1961L,
+    ]
+    testthat::expect_equal(nrow(jpn_pre_agri), 2L)
+    testthat::expect_equal(nrow(nor_pre_agri), 3L)
+
+    # Under "none", proxy back-cast rows of 1166 are dropped in both polities,
+    # while Japan's observed 1959 historical_census row and all >= 1961 rows
+    # survive unchanged.
+    jpn_none <- res_none[
+      res_none$polity_code == "JPN-1952-2025" &
+        res_none$item_prod_code == 1166L,
+    ]
+    testthat::expect_equal(sort(jpn_none$year), c(1959L, 1961L, 1962L, 1963L))
+    testthat::expect_equal(
+      jpn_none$value[jpn_none$year == 1959L],
+      120
+    )
+    testthat::expect_identical(
+      jpn_none$source[jpn_none$year == 1959L],
+      "historical_census"
+    )
+
+    nor_none <- res_none[
+      res_none$polity_code == "NOR-1800-2025" &
+        res_none$item_prod_code == 1166L,
+    ]
+    testthat::expect_equal(sort(nor_none$year), c(1961L, 1962L, 1963L))
+
+    # All >= 1961 rows of 1166 and all rows of Snails (1176) are identical.
+    testthat::expect_identical(
+      res_none[res_none$item_prod_code == 1166L & res_none$year >= 1961L, ],
+      res_agri[res_agri$item_prod_code == 1166L & res_agri$year >= 1961L, ]
+    )
+    testthat::expect_identical(
+      res_none[res_none$item_prod_code == 1176L, ],
+      res_agri[res_agri$item_prod_code == 1176L, ]
+    )
+  }
+
+  testthat::expect_error(
+    whep:::.drop_meat_nes_backcast(primary_raw2, meat_nes_backcast = "bad"),
+    class = "rlang_error"
+  )
+})
+
+testthat::test_that("diagnose_meat_nes_backcast flags whaling collapse and sums pre-1961 exposure", {
+  prod <- tibble::tribble(
+    ~year, ~polity_code,       ~item_prod_code, ~unit,              ~value, ~source,
+    1958L, "JPN-1952-2025",    1166L,           "tonnes",           160,    "LUH2_SSM_agriland_pop",
+    1959L, "JPN-1952-2025",    1166L,           "tonnes",           165,    "LUH2_SSM_agriland_pop",
+    1960L, "JPN-1952-2025",    1166L,           "tonnes",           175,    "LUH2_SSM_agriland_pop",
+    1961L, "JPN-1952-2025",    1166L,           "tonnes",           179,    "FAOSTAT_prod",
+    1965L, "JPN-1952-2025",    1166L,           "tonnes",           218,    "FAOSTAT_prod",
+    1987L, "JPN-1952-2025",    1166L,           "tonnes",           5,      "FAOSTAT_prod",
+    1990L, "JPN-1952-2025",    1166L,           "tonnes",           4,      "FAOSTAT_prod",
+    2000L, "JPN-1952-2025",    1166L,           "tonnes",           3,      "FAOSTAT_prod",
+    1961L, "JPN-1952-2025",    1166L,           "slaughtered_heads", 9999,  "FAOSTAT_prod",
+    1961L, "JPN-1952-2025",    1176L,           "tonnes",           50,     "FAOSTAT_prod",
+    1960L, "NOR-1800-2025",    1166L,           "tonnes",           4.5,    "LUH2_agriland",
+    1961L, "NOR-1800-2025",    1166L,           "tonnes",           4.8,    "FAOSTAT_prod",
+    1963L, "NOR-1800-2025",    1166L,           "tonnes",           27.7,   "FAOSTAT_prod",
+    1987L, "NOR-1800-2025",    1166L,           "tonnes",           2.8,    "FAOSTAT_prod",
+    1995L, "NOR-1800-2025",    1166L,           "tonnes",           2.0,    "FAOSTAT_prod",
+    1959L, "FRA-1919-2025",    1166L,           "tonnes",           130,    "historical_census",
+    1960L, "FRA-1919-2025",    1166L,           "tonnes",           135,    "LUH2_SSM_agriland_pop",
+    1961L, "FRA-1919-2025",    1166L,           "tonnes",           140,    "FAOSTAT_prod",
+    1965L, "FRA-1919-2025",    1166L,           "tonnes",           185,    "FAOSTAT_prod",
+    1987L, "FRA-1919-2025",    1166L,           "tonnes",           178,    "FAOSTAT_prod",
+    2000L, "FRA-1919-2025",    1166L,           "tonnes",           95,     "FAOSTAT_prod",
+    1960L, "PAK-WP-1949-1971", 1166L,           "tonnes",           9,      "LUH2_agriland",
+    1961L, "PAK-WP-1949-1971", 1166L,           "tonnes",           10,     "FAOSTAT_prod"
+  )
+
+  diag <- whep::diagnose_meat_nes_backcast(prod)
+  testthat::expect_s3_class(diag, "tbl_df")
+  testthat::expect_equal(nrow(diag), 4L)
+  testthat::expect_identical(
+    diag$polity_code,
+    c("JPN-1952-2025", "NOR-1800-2025", "FRA-1919-2025", "PAK-WP-1949-1971")
+  )
+
+  jpn <- diag[diag$polity_code == "JPN-1952-2025", ]
+  testthat::expect_equal(jpn$anchor_1961, 179)
+  testthat::expect_equal(jpn$peak_1961_1965, 218)
+  testthat::expect_equal(jpn$post_1986_median, 4)
+  testthat::expect_identical(jpn$n_post_1986, 3L)
+  testthat::expect_equal(jpn$collapse_ratio, 4 / 179, tolerance = 1e-12)
+  testthat::expect_equal(jpn$peak_collapse_ratio, 4 / 218, tolerance = 1e-12)
+  testthat::expect_equal(jpn$pre_1961_backcast_mass, 500)
+  testthat::expect_identical(jpn$pre_1961_backcast_rows, 3L)
+  testthat::expect_true(jpn$moratorium_collapse_flag)
+
+  # Norway collapses from 1961-1965 peak (27.7 -> 2.4 median, ratio 0.0866).
+  nor <- diag[diag$polity_code == "NOR-1800-2025", ]
+  testthat::expect_equal(nor$collapse_ratio, 2.4 / 4.8, tolerance = 1e-12)
+  testthat::expect_equal(nor$peak_collapse_ratio, 2.4 / 27.7, tolerance = 1e-12)
+  testthat::expect_true(nor$moratorium_collapse_flag)
+
+  # France does not collapse and its observed historical_census row is excluded
+  # from pre_1961_backcast_mass.
+  fra <- diag[diag$polity_code == "FRA-1919-2025", ]
+  testthat::expect_equal(fra$pre_1961_backcast_mass, 135)
+  testthat::expect_identical(fra$pre_1961_backcast_rows, 1L)
+  testthat::expect_false(fra$moratorium_collapse_flag)
+
+  # Polity ending before 1987 has NA post-1986 stats and is NOT flagged.
+  pak <- diag[diag$polity_code == "PAK-WP-1949-1971", ]
+  testthat::expect_true(is.na(pak$post_1986_median))
+  testthat::expect_identical(pak$n_post_1986, 0L)
+  testthat::expect_true(is.na(pak$collapse_ratio))
+  testthat::expect_false(pak$moratorium_collapse_flag)
+
+  summ <- attr(diag, "summary")
+  testthat::expect_identical(summ$n_polities, 4L)
+  testthat::expect_identical(summ$n_flagged, 2L)
+  testthat::expect_equal(summ$total_pre_1961_backcast_mass, 648.5)
+  testthat::expect_equal(summ$flagged_pre_1961_backcast_mass, 504.5)
+  testthat::expect_equal(
+    summ$flagged_share_of_backcast,
+    504.5 / 648.5,
+    tolerance = 1e-12
+  )
+
+  testthat::skip_if_not_installed("pointblank")
+  pointblank::expect_col_exists(diag, "polity_code")
+  pointblank::expect_col_exists(diag, "moratorium_collapse_flag")
+  pointblank::expect_col_vals_not_null(diag, "polity_code")
+  pointblank::expect_col_vals_not_null(diag, "moratorium_collapse_flag")
+})
+
+testthat::test_that("diagnose_meat_nes_backcast supports area_code fallback, source-absent frames, and thresholds", {
+  # area_code fallback without polity_code or source columns, plus character code
+  area_df <- tibble::tribble(
+    ~year, ~area_code, ~item_prod_code, ~value,
+    1959L, 110L,       "1166",          170,
+    1960L, 110L,       "1166",          175,
+    1961L, 110L,       "1166",          179,
+    1987L, 110L,       "1166",          5,
+    1961L, 49L,        "1166",          0.02,
+    1987L, 49L,        "1166",          0
+  )
+
+  diag <- whep::diagnose_meat_nes_backcast(area_df)
+  testthat::expect_true("JPN-1952-2025" %in% diag$polity_code)
+  jpn <- diag[diag$polity_code == "JPN-1952-2025", ]
+  testthat::expect_equal(jpn$pre_1961_backcast_mass, 345)
+  testthat::expect_identical(jpn$pre_1961_backcast_rows, 2L)
+  testthat::expect_true(jpn$moratorium_collapse_flag)
+
+  # min_anchor_value suppresses tiny anchors such as Cuba (0.02 kt).
+  diag_min <- whep::diagnose_meat_nes_backcast(area_df, min_anchor_value = 1)
+  cub <- diag_min[diag_min$polity_code == "CUB-1800-2025", ]
+  testthat::expect_false(cub$moratorium_collapse_flag)
+  testthat::expect_true(
+    diag_min$moratorium_collapse_flag[diag_min$polity_code == "JPN-1952-2025"]
+  )
+
+  # reporting_polity_code promotion when polity_code is absent
+  rep_df <- tibble::tribble(
+    ~year, ~reporting_polity_code, ~item_prod_code, ~value,
+    1961L, "JPN-1952-2025",        1166L,           179,
+    1987L, "JPN-1952-2025",        1166L,           5
+  )
+  diag_rep <- whep::diagnose_meat_nes_backcast(rep_df)
+  testthat::expect_identical(diag_rep$polity_code, "JPN-1952-2025")
+  testthat::expect_true(diag_rep$moratorium_collapse_flag)
+})
+
+testthat::test_that("diagnose_meat_nes_backcast handles empty, missing-item, pre-1961-only, and invalid inputs", {
+  empty_in <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    item_prod_code = integer(),
+    value = numeric(),
+    source = character()
+  )
+  res_empty <- whep::diagnose_meat_nes_backcast(empty_in)
+  testthat::expect_s3_class(res_empty, "tbl_df")
+  testthat::expect_equal(nrow(res_empty), 0L)
+  testthat::expect_identical(
+    names(res_empty),
+    c(
+      "polity_code",
+      "anchor_1961",
+      "peak_1961_1965",
+      "post_1986_median",
+      "n_post_1986",
+      "collapse_ratio",
+      "peak_collapse_ratio",
+      "pre_1961_backcast_mass",
+      "pre_1961_backcast_rows",
+      "moratorium_collapse_flag"
+    )
+  )
+  testthat::expect_true(is.na(
+    attr(res_empty, "summary")$flagged_share_of_backcast
+  ))
+
+  other_item <- tibble::tibble(
+    year = 1961L,
+    polity_code = "JPN-1952-2025",
+    item_prod_code = 1176L,
+    value = 10
+  )
+  testthat::expect_equal(nrow(whep::diagnose_meat_nes_backcast(other_item)), 0L)
+
+  pre_only <- tibble::tibble(
+    year = c(1959L, 1960L),
+    polity_code = "JPN-1952-2025",
+    item_prod_code = 1166L,
+    value = c(100, 110),
+    source = "LUH2_agriland"
+  )
+  res_pre <- whep::diagnose_meat_nes_backcast(pre_only)
+  testthat::expect_equal(nrow(res_pre), 1L)
+  testthat::expect_true(is.na(res_pre$anchor_1961))
+  testthat::expect_equal(res_pre$pre_1961_backcast_mass, 210)
+  testthat::expect_identical(res_pre$pre_1961_backcast_rows, 2L)
+  testthat::expect_false(res_pre$moratorium_collapse_flag)
+
+  testthat::expect_error(
+    whep::diagnose_meat_nes_backcast(list(year = 1961L)),
+    class = "whep_error_meat_nes_diag_input"
+  )
+  testthat::expect_error(
+    whep::diagnose_meat_nes_backcast(tibble::tibble(
+      year = 1961L,
+      polity_code = "JPN-1952-2025"
+    )),
+    class = "whep_error_meat_nes_diag_input"
+  )
+  testthat::expect_error(
+    whep::diagnose_meat_nes_backcast(tibble::tibble(
+      year = 1961L,
+      item_prod_code = 1166L,
+      value = 10
+    )),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::diagnose_meat_nes_backcast(pre_only, item_code = NA_integer_),
+    class = "whep_error_meat_nes_diag_input"
+  )
+  testthat::expect_error(
+    whep::diagnose_meat_nes_backcast(pre_only, collapse_ratio_threshold = 0),
+    class = "whep_error_meat_nes_diag_input"
+  )
+  testthat::expect_error(
+    whep::diagnose_meat_nes_backcast(pre_only, min_anchor_value = -5),
+    class = "whep_error_meat_nes_diag_input"
+  )
+
+  mixed_units <- tibble::tibble(
+    year = c(1961L, 1961L),
+    polity_code = "JPN-1952-2025",
+    item_prod_code = 1166L,
+    unit = c("t", "An"),
+    value = c(179, 500)
+  )
+  testthat::expect_error(
+    whep::diagnose_meat_nes_backcast(mixed_units),
+    class = "rlang_error"
+  )
+})

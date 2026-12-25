@@ -16,6 +16,377 @@
 # down-weighting over the 1961-1965 anchor window (Policy 8), while keeping
 # all observed values untouched (`denoise_observed = FALSE`).
 
+#' Diagnose pre-1961 "Meat nes" (1166) back-cast exposure and collapse signals
+#'
+#' @description
+#' Quantifies per-polity pre-1961 land- and population-proxy back-cast exposure
+#' for FAOSTAT item `1166` ("Meat nes") and screens for post-1986 commercial
+#' whaling moratorium collapse signals (`whep#1538`). Under FAO (1994,
+#' *Definition and Classification of Commodities*, chapter 17, p. 92), item
+#' `1166` includes marine mammals alongside terrestrial minor meats, so in
+#' whaling countries such as Japan its 1961 anchor is mostly whale meat
+#' (Shapiro 1965, *The Fisheries of Japan*, US Fish and Wildlife Service
+#' Circular 233, Table 8, p. 13).
+#'
+#' For each polity present for `item_code`, the helper reports the 1961 anchor,
+#' the 1961-1965 peak, the post-1986 moratorium median (`1987:2000`), the
+#' collapse ratios relative to 1961 and to the 1961-1965 peak, and the total
+#' `1850:1960` proxy back-cast mass and row count. When a `source` column is
+#' present, only proxy back-cast rows (labels matching
+#' `build_primary_production()`'s `"legacy"` and `"ssm_proxy"` back-cast
+#' suffixes) are counted toward pre-1961 back-cast exposure, so observed
+#' historical rows are excluded. When `source` is absent, all finite
+#' `1850:1960` rows are counted.
+#'
+#' The default `collapse_ratio_threshold = 0.25` (a drop of at least 75 percent
+#' from the 1961 anchor or the 1961-1965 peak into `1987:2000`) is an assumed,
+#' unverified screening heuristic, not a sourced marine-share estimator.
+#' Non-mutating diagnostic; alters no published production value.
+#'
+#' @param production Data frame, tibble, or `data.table` of production rows
+#'   with columns `year`, `item_prod_code`, `value`, and a territorial key
+#'   (`polity_code`, `reporting_polity_code`, or `area_code`). When a `unit`
+#'   column is present and contains `"tonnes"`, rows are filtered to `"tonnes"`
+#'   so head counts are never mixed into mass totals; otherwise mixed units
+#'   abort. An optional `source` column separates proxy back-cast rows from
+#'   observed pre-1961 rows.
+#' @param item_code Integer scalar. FAOSTAT production item code to diagnose.
+#'   Default `1166L` ("Meat nes").
+#' @param collapse_ratio_threshold Numeric scalar in `(0, 1]`. Polities with
+#'   positive pre-moratorium output above `min_anchor_value`, at least one
+#'   observation in `1987:2000`, and either `collapse_ratio` or
+#'   `peak_collapse_ratio` at or below this threshold receive
+#'   `moratorium_collapse_flag = TRUE`. Assumed, unverified screening
+#'   threshold; default `0.25`.
+#' @param min_anchor_value Non-negative numeric scalar. Minimum `anchor_1961`
+#'   or `peak_1961_1965` required before a polity can be flagged, in the same
+#'   units as `production$value`. Default `0`.
+#'
+#' @return A tibble ordered by descending `moratorium_collapse_flag`,
+#'   descending `pre_1961_backcast_mass`, descending `anchor_1961`, and
+#'   `polity_code`, with columns:
+#'   - `polity_code`: year-aware reporting polity code.
+#'   - `anchor_1961`: total value in `1961` (`NA` when `1961` is absent).
+#'   - `peak_1961_1965`: maximum annual value across `1961:1965`.
+#'   - `post_1986_median`: median annual value across `1987:2000`.
+#'   - `n_post_1986`: integer count of years observed in `1987:2000`.
+#'   - `collapse_ratio`: `post_1986_median / anchor_1961` when `anchor_1961 >
+#'     0`, else `NA`.
+#'   - `peak_collapse_ratio`: `post_1986_median / peak_1961_1965` when
+#'     `peak_1961_1965 > 0`, else `NA`.
+#'   - `pre_1961_backcast_mass`: summed `1850:1960` proxy back-cast mass.
+#'   - `pre_1961_backcast_rows`: integer count of `1850:1960` proxy back-cast
+#'     rows.
+#'   - `moratorium_collapse_flag`: logical screening flag for a post-1986
+#'     collapse signal.
+#'
+#'   Carries a `summary` attribute (`attr(x, "summary")`) listing global polity
+#'   counts, flagged counts, total and flagged pre-1961 back-cast mass, and the
+#'   flagged share of total pre-1961 back-cast mass.
+#'
+#' @export
+#'
+#' @examples
+#' prod_ex <- tibble::tribble(
+#'   ~year, ~polity_code,    ~item_prod_code, ~unit,    ~value, ~source,
+#'   1959L, "JPN-1952-2025", 1166L,           "tonnes", 165,    "LUH2_agriland",
+#'   1960L, "JPN-1952-2025", 1166L,           "tonnes", 175,    "LUH2_agriland",
+#'   1961L, "JPN-1952-2025", 1166L,           "tonnes", 179,    "FAOSTAT_prod",
+#'   1965L, "JPN-1952-2025", 1166L,           "tonnes", 218,    "FAOSTAT_prod",
+#'   1987L, "JPN-1952-2025", 1166L,           "tonnes", 5,      "FAOSTAT_prod",
+#'   2000L, "JPN-1952-2025", 1166L,           "tonnes", 3,      "FAOSTAT_prod",
+#'   1960L, "FRA-1919-2025", 1166L,           "tonnes", 135,    "LUH2_agriland",
+#'   1961L, "FRA-1919-2025", 1166L,           "tonnes", 140,    "FAOSTAT_prod",
+#'   1987L, "FRA-1919-2025", 1166L,           "tonnes", 178,    "FAOSTAT_prod"
+#' )
+#' diag <- diagnose_meat_nes_backcast(prod_ex)
+#' diag[, c("polity_code", "collapse_ratio", "moratorium_collapse_flag")]
+diagnose_meat_nes_backcast <- function(
+  production,
+  item_code = 1166L,
+  collapse_ratio_threshold = 0.25,
+  min_anchor_value = 0
+) {
+  item_code <- .validate_meat_nes_diag(
+    production,
+    item_code = item_code,
+    collapse_ratio_threshold = collapse_ratio_threshold,
+    min_anchor_value = min_anchor_value
+  )
+  pol_df <- .ensure_polity_key(production)
+  code_int <- suppressWarnings(as.integer(pol_df[["item_prod_code"]]))
+  yr_int <- suppressWarnings(as.integer(pol_df[["year"]]))
+  val_num <- suppressWarnings(as.numeric(pol_df[["value"]]))
+  pol_chr <- as.character(pol_df[["polity_code"]])
+
+  keep <- !is.na(code_int) &
+    code_int == item_code &
+    !is.na(pol_chr) &
+    nzchar(pol_chr) &
+    !is.na(yr_int) &
+    is.finite(val_num)
+  if (!any(keep)) {
+    return(.meat_nes_diag_empty(
+      item_code = item_code,
+      collapse_ratio_threshold = collapse_ratio_threshold,
+      min_anchor_value = min_anchor_value
+    ))
+  }
+
+  keep <- .meat_nes_filter_units(pol_df, keep)
+  if (!any(keep)) {
+    return(.meat_nes_diag_empty(
+      item_code = item_code,
+      collapse_ratio_threshold = collapse_ratio_threshold,
+      min_anchor_value = min_anchor_value
+    ))
+  }
+
+  sub_pol <- pol_chr[keep]
+  sub_yr <- yr_int[keep]
+  sub_val <- val_num[keep]
+  in_pre <- sub_yr >= 1850L & sub_yr <= 1960L
+  is_pre_backcast <- if (rlang::has_name(pol_df, "source")) {
+    in_pre & .is_meat_nes_proxy_source(pol_df[["source"]][keep])
+  } else {
+    in_pre
+  }
+
+  out <- .meat_nes_diag_summarise(
+    pol_chr = sub_pol,
+    yr_int = sub_yr,
+    val_num = sub_val,
+    is_pre_backcast = is_pre_backcast,
+    collapse_ratio_threshold = collapse_ratio_threshold,
+    min_anchor_value = min_anchor_value
+  )
+  attr(out, "summary") <- .meat_nes_diag_summary(
+    out,
+    item_code = item_code,
+    collapse_ratio_threshold = collapse_ratio_threshold,
+    min_anchor_value = min_anchor_value
+  )
+  out
+}
+
+.is_meat_nes_proxy_source <- function(source) {
+  src <- dplyr::coalesce(as.character(source), "")
+  stringr::str_ends(src, "_agriland") |
+    stringr::str_ends(src, "_agriland_pop") |
+    src %in% c("SSM_pop", "historical_SSM_pop")
+}
+
+.validate_meat_nes_diag <- function(
+  production,
+  item_code,
+  collapse_ratio_threshold,
+  min_anchor_value
+) {
+  if (!is.data.frame(production)) {
+    cli::cli_abort(
+      "{.arg production} must be a data frame.",
+      class = "whep_error_meat_nes_diag_input"
+    )
+  }
+  req_cols <- c("year", "item_prod_code", "value")
+  missing_cols <- req_cols[!rlang::has_name(production, req_cols)]
+  if (length(missing_cols) > 0L) {
+    cli::cli_abort(
+      "{.arg production} is missing required column{?s}: \\
+       {.field {missing_cols}}.",
+      class = "whep_error_meat_nes_diag_input"
+    )
+  }
+  if (
+    !is.numeric(item_code) ||
+      length(item_code) != 1L ||
+      !is.finite(item_code) ||
+      item_code != as.integer(item_code)
+  ) {
+    cli::cli_abort(
+      "{.arg item_code} must be a single finite integer.",
+      class = "whep_error_meat_nes_diag_input"
+    )
+  }
+  if (
+    !is.numeric(collapse_ratio_threshold) ||
+      length(collapse_ratio_threshold) != 1L ||
+      !is.finite(collapse_ratio_threshold) ||
+      collapse_ratio_threshold <= 0 ||
+      collapse_ratio_threshold > 1
+  ) {
+    cli::cli_abort(
+      "{.arg collapse_ratio_threshold} must be a finite number in (0, 1].",
+      class = "whep_error_meat_nes_diag_input"
+    )
+  }
+  if (
+    !is.numeric(min_anchor_value) ||
+      length(min_anchor_value) != 1L ||
+      !is.finite(min_anchor_value) ||
+      min_anchor_value < 0
+  ) {
+    cli::cli_abort(
+      "{.arg min_anchor_value} must be a single non-negative finite number.",
+      class = "whep_error_meat_nes_diag_input"
+    )
+  }
+  as.integer(item_code)
+}
+
+.meat_nes_filter_units <- function(pol_df, keep) {
+  if (!rlang::has_name(pol_df, "unit")) {
+    return(keep)
+  }
+  u_chr <- as.character(pol_df[["unit"]])
+  if ("tonnes" %in% u_chr[keep]) {
+    return(keep & (u_chr %in% "tonnes"))
+  }
+  .abort_if_units_mixed(pol_df[keep, , drop = FALSE], "production")
+  keep
+}
+
+.meat_nes_diag_summarise <- function(
+  pol_chr,
+  yr_int,
+  val_num,
+  is_pre_backcast,
+  collapse_ratio_threshold,
+  min_anchor_value
+) {
+  ann_key <- paste(pol_chr, yr_int, sep = "\x1f")
+  ann_sum <- rowsum(val_num, ann_key, reorder = FALSE)[, 1L]
+  ann_first <- match(names(ann_sum), ann_key)
+  ann_pol <- pol_chr[ann_first]
+  ann_yr <- yr_int[ann_first]
+
+  pols <- unique(pol_chr)
+  n_pol <- length(pols)
+
+  idx_1961 <- ann_yr == 1961L
+  anchor_1961 <- rep(NA_real_, n_pol)
+  anchor_1961[match(ann_pol[idx_1961], pols)] <- unname(ann_sum[idx_1961])
+
+  idx_peak <- ann_yr >= 1961L & ann_yr <= 1965L
+  peak_1961_1965 <- rep(NA_real_, n_pol)
+  if (any(idx_peak)) {
+    pk_split <- split(unname(ann_sum[idx_peak]), ann_pol[idx_peak])
+    pk_vals <- vapply(pk_split, max, numeric(1L))
+    peak_1961_1965[match(names(pk_vals), pols)] <- pk_vals
+  }
+
+  idx_post <- ann_yr >= 1987L & ann_yr <= 2000L
+  post_1986_median <- rep(NA_real_, n_pol)
+  n_post_1986 <- integer(n_pol)
+  if (any(idx_post)) {
+    post_split <- split(unname(ann_sum[idx_post]), ann_pol[idx_post])
+    post_med <- vapply(post_split, stats::median, numeric(1L))
+    post_n <- lengths(post_split)
+    m_post <- match(names(post_med), pols)
+    post_1986_median[m_post] <- post_med
+    n_post_1986[m_post] <- as.integer(post_n)
+  }
+
+  pre_mass <- numeric(n_pol)
+  pre_rows <- integer(n_pol)
+  if (any(is_pre_backcast)) {
+    pre_pol <- pol_chr[is_pre_backcast]
+    pre_sum <- rowsum(val_num[is_pre_backcast], pre_pol, reorder = FALSE)[, 1L]
+    pre_mass[match(names(pre_sum), pols)] <- unname(pre_sum)
+    pre_rows <- as.integer(tabulate(match(pre_pol, pols), nbins = n_pol))
+  }
+
+  collapse_ratio <- dplyr::if_else(
+    !is.na(anchor_1961) & anchor_1961 > 0 & !is.na(post_1986_median),
+    post_1986_median / anchor_1961,
+    NA_real_
+  )
+  peak_collapse_ratio <- dplyr::if_else(
+    !is.na(peak_1961_1965) & peak_1961_1965 > 0 & !is.na(post_1986_median),
+    post_1986_median / peak_1961_1965,
+    NA_real_
+  )
+  has_anchor <- (!is.na(anchor_1961) & anchor_1961 > min_anchor_value) |
+    (!is.na(peak_1961_1965) & peak_1961_1965 > min_anchor_value)
+  hit_ratio <- (!is.na(collapse_ratio) &
+    collapse_ratio <= collapse_ratio_threshold) |
+    (!is.na(peak_collapse_ratio) &
+      peak_collapse_ratio <= collapse_ratio_threshold)
+  collapse_flag <- has_anchor & (n_post_1986 > 0L) & hit_ratio
+
+  ord <- order(
+    !collapse_flag,
+    -pre_mass,
+    -dplyr::coalesce(anchor_1961, -Inf),
+    pols
+  )
+  tibble::tibble(
+    polity_code = pols[ord],
+    anchor_1961 = anchor_1961[ord],
+    peak_1961_1965 = peak_1961_1965[ord],
+    post_1986_median = post_1986_median[ord],
+    n_post_1986 = n_post_1986[ord],
+    collapse_ratio = collapse_ratio[ord],
+    peak_collapse_ratio = peak_collapse_ratio[ord],
+    pre_1961_backcast_mass = pre_mass[ord],
+    pre_1961_backcast_rows = pre_rows[ord],
+    moratorium_collapse_flag = collapse_flag[ord]
+  )
+}
+
+.meat_nes_diag_empty <- function(
+  item_code,
+  collapse_ratio_threshold,
+  min_anchor_value
+) {
+  out <- tibble::tibble(
+    polity_code = character(),
+    anchor_1961 = numeric(),
+    peak_1961_1965 = numeric(),
+    post_1986_median = numeric(),
+    n_post_1986 = integer(),
+    collapse_ratio = numeric(),
+    peak_collapse_ratio = numeric(),
+    pre_1961_backcast_mass = numeric(),
+    pre_1961_backcast_rows = integer(),
+    moratorium_collapse_flag = logical()
+  )
+  attr(out, "summary") <- .meat_nes_diag_summary(
+    out,
+    item_code = item_code,
+    collapse_ratio_threshold = collapse_ratio_threshold,
+    min_anchor_value = min_anchor_value
+  )
+  out
+}
+
+.meat_nes_diag_summary <- function(
+  tbl,
+  item_code,
+  collapse_ratio_threshold,
+  min_anchor_value
+) {
+  flagged <- tbl$moratorium_collapse_flag
+  total_pre <- sum(tbl$pre_1961_backcast_mass)
+  flagged_pre <- sum(tbl$pre_1961_backcast_mass[flagged])
+  list(
+    item_code = as.integer(item_code),
+    collapse_ratio_threshold = as.numeric(collapse_ratio_threshold),
+    min_anchor_value = as.numeric(min_anchor_value),
+    n_polities = nrow(tbl),
+    n_flagged = as.integer(sum(flagged)),
+    total_pre_1961_backcast_mass = total_pre,
+    flagged_pre_1961_backcast_mass = flagged_pre,
+    flagged_share_of_backcast = if (total_pre > 0) {
+      flagged_pre / total_pre
+    } else {
+      NA_real_
+    },
+    total_anchor_1961 = sum(tbl$anchor_1961, na.rm = TRUE),
+    flagged_anchor_1961 = sum(tbl$anchor_1961[flagged], na.rm = TRUE)
+  )
+}
+
 .ssm_backcast_sd_scale <- function() {
   tibble::tibble(
     gap_position = c("backward", "interior", "forward"),
