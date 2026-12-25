@@ -1059,3 +1059,162 @@ testthat::test_that(".lid_file_attrs and .lid_run_years read offline NetCDF meta
     class = "whep_lpjml_irrig_depth_vintage"
   )
 })
+
+testthat::test_that(".lid_drop_unbalanced informs cleanly for single and multiple unbalanced items", {
+  base_areas <- .lid_areas()
+  one_orphan <- dplyr::bind_rows(
+    base_areas,
+    tibble::tibble(
+      lon = 0.25,
+      lat = 0.25,
+      polity_code = "ARM-1991-2025",
+      item_prod_code = 885L,
+      rainfed_ha = 10,
+      irrigated_ha = 5,
+      year = 2010L
+    )
+  )
+  two_orphans <- dplyr::bind_rows(
+    one_orphan,
+    tibble::tibble(
+      lon = 0.25,
+      lat = 0.25,
+      polity_code = "ARM-1991-2025",
+      item_prod_code = 888L,
+      rainfed_ha = 3,
+      irrigated_ha = 2,
+      year = 2010L
+    )
+  )
+
+  testthat::expect_message(
+    chk1 <- whep:::.lid_check_areas(one_orphan),
+    regexp = "Production item 885 has no commodity balance item",
+    class = "whep_lpjml_irrig_depth_unbalanced"
+  )
+  testthat::expect_false(885L %in% chk1$item_prod_code)
+  testthat::expect_identical(nrow(chk1), nrow(base_areas))
+
+  testthat::expect_message(
+    chk2 <- whep:::.lid_check_areas(two_orphans),
+    regexp = "Production items 885 and 888 have no commodity balance item",
+    class = "whep_lpjml_irrig_depth_unbalanced"
+  )
+  testthat::expect_false(any(c(885L, 888L) %in% chk2$item_prod_code))
+  testthat::expect_identical(nrow(chk2), nrow(base_areas))
+
+  # End-to-end .lpjml_irrig_depth drops orphan items without crashing and keeps
+  # balanced outputs unchanged.
+  expected <- whep:::.lpjml_irrig_depth(base_areas, data = .lid_data())
+  testthat::expect_message(
+    actual <- whep:::.lpjml_irrig_depth(two_orphans, data = .lid_data()),
+    class = "whep_lpjml_irrig_depth_unbalanced"
+  )
+  testthat::expect_identical(actual, expected)
+})
+
+testthat::test_that(".lid_check_twelve_months rejects out-of-range, NA, fractional, and non-numeric months", {
+  gid_one <- rep(1L, 12L)
+  bad_months <- list(
+    c(seq_len(11L), 13L),
+    c(seq_len(11L), 0L),
+    c(seq_len(11L), NA_integer_),
+    c(seq_len(11L), 1.5),
+    as.character(seq_len(12L))
+  )
+  for (bm in bad_months) {
+    testthat::expect_error(
+      whep:::.lid_check_twelve_months(bm, gid_one, 1L),
+      class = "whep_lpjml_irrig_depth_months"
+    )
+  }
+
+  # Slow path with one valid stand and one invalid stand aborts on the bad stand.
+  mixed_m <- c(seq_len(12L), seq_len(11L), 13L)
+  mixed_g <- c(rep(1L, 12L), rep(2L, 12L))
+  testthat::expect_error(
+    whep:::.lid_check_twelve_months(mixed_m, mixed_g, 2L),
+    regexp = "1 crop stand does not carry",
+    class = "whep_lpjml_irrig_depth_months"
+  )
+
+  # End-to-end .lid_crop_depth rejects an out-of-range month 13 and NA month.
+  d13 <- .lid_data()
+  idx_m12 <- which(
+    d13$airrig_month$band_name == "irrigated maize" &
+      d13$airrig_month$lon == 0.25 &
+      d13$airrig_month$month == 12L
+  )
+  d13$airrig_month$month[idx_m12] <- 13L
+  testthat::expect_error(
+    whep:::.lid_crop_depth(data = d13),
+    class = "whep_lpjml_irrig_depth_months"
+  )
+
+  d_na <- .lid_data()
+  d_na$airrig_month$month[idx_m12] <- NA_integer_
+  testthat::expect_error(
+    whep:::.lid_crop_depth(data = d_na),
+    class = "whep_lpjml_irrig_depth_months"
+  )
+})
+
+testthat::test_that(".lid_check_area_values rejects non-finite coordinates and hectares", {
+  row1 <- .lid_areas()[1L, ]
+  nonfinite_cases <- list(
+    dplyr::mutate(row1, rainfed_ha = Inf),
+    dplyr::mutate(row1, rainfed_ha = -Inf),
+    dplyr::mutate(row1, irrigated_ha = Inf),
+    dplyr::mutate(row1, irrigated_ha = -Inf),
+    dplyr::mutate(row1, lon = Inf),
+    dplyr::mutate(row1, lon = -Inf),
+    dplyr::mutate(row1, lat = Inf),
+    dplyr::mutate(row1, lat = -Inf)
+  )
+  for (bad_row in nonfinite_cases) {
+    testthat::expect_error(
+      whep:::.lid_check_areas(bad_row),
+      class = "whep_lpjml_irrig_depth_areas"
+    )
+  }
+})
+
+testthat::test_that(".lpjml_irrig_depth handles 0-row areas cleanly and carries restricted access", {
+  ref_out <- whep:::.lpjml_irrig_depth(.lid_areas(), data = .lid_data())
+  empty_areas <- .lid_areas()[0L, ]
+
+  # Empty input with data = NULL returns typed 0-row schema without reading pin/run.
+  withr::local_envvar(WHEP_LPJML_RUN_DIR = "")
+  testthat::local_mocked_bindings(
+    .lid_pin_registered = function() FALSE,
+    .package = "whep"
+  )
+  out_empty <- whep:::.lpjml_irrig_depth(empty_areas)
+  testthat::expect_identical(nrow(out_empty), 0L)
+  testthat::expect_identical(names(out_empty), names(ref_out))
+  testthat::expect_identical(
+    vapply(out_empty, typeof, character(1L)),
+    vapply(ref_out, typeof, character(1L))
+  )
+
+  # Restricted provenance carries from both areas and data on 0-row output.
+  res_empty <- whep:::.mark_access(empty_areas, "restricted")
+  out_res <- whep:::.lpjml_irrig_depth(res_empty, data = .lid_data())
+  testthat::expect_identical(nrow(out_res), 0L)
+  testthat::expect_identical(whep::whep_data_access(out_res), "restricted")
+
+  d_res <- .lid_data()
+  d_res$airrig_month <- whep:::.mark_access(d_res$airrig_month, "restricted")
+  out_dres <- whep:::.lpjml_irrig_depth(empty_areas, data = d_res)
+  testthat::expect_identical(nrow(out_dres), 0L)
+  testthat::expect_identical(whep::whep_data_access(out_dres), "restricted")
+
+  # Areas filtered to 0 rows by `years` also return the typed 0-row schema.
+  out_yr0 <- whep:::.lpjml_irrig_depth(
+    .lid_areas(2010L),
+    years = 2015L,
+    data = .lid_data()
+  )
+  testthat::expect_identical(nrow(out_yr0), 0L)
+  testthat::expect_identical(names(out_yr0), names(ref_out))
+})

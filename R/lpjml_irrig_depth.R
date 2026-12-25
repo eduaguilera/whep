@@ -80,6 +80,9 @@
     vctrs::vec_slice(areas, areas$year %in% years),
     areas
   )
+  if (nrow(areas) == 0L) {
+    return(whep_carry_access(.lid_output_prototype(), areas, data))
+  }
   crop <- .lid_crop_depth(years, run_dir, data)
   vintage <- .lid_vintage_of(crop)
   irrig_areas <- whep_carry_access(
@@ -242,13 +245,19 @@
 
 .lid_check_twelve_months <- function(months, gid, n_grp) {
   n <- length(months)
+  valid_m <- if (is.numeric(months)) {
+    is.finite(months) &
+      months >= 1 &
+      months <= 12 &
+      months == floor(months)
+  } else {
+    rep(FALSE, n)
+  }
   fast_ok <- FALSE
   if (
     n == 12L * n_grp &&
       as.numeric(n_grp) * 12 <= 5e7 &&
-      is.numeric(months) &&
-      !anyNA(months) &&
-      all(months >= 1 & months <= 12 & months == floor(months))
+      all(valid_m)
   ) {
     k <- (gid - 1L) * 12L + as.integer(months)
     fast_ok <- all(tabulate(k, nbins = 12L * n_grp) == 1L)
@@ -257,7 +266,10 @@
     return(invisible(TRUE))
   }
   n_rows <- tabulate(gid, nbins = n_grp)
-  uniq_dt <- unique(data.table::data.table(.gid = gid, .m = months))
+  uniq_dt <- unique(data.table::data.table(
+    .gid = gid[valid_m],
+    .m = as.integer(months[valid_m])
+  ))
   n_months <- tabulate(uniq_dt$.gid, nbins = n_grp)
   short <- n_months != 12L | n_rows != 12L
   if (any(short)) {
@@ -385,6 +397,23 @@
     irrig_mm_rainfed = double(),
     stand_frac_irrigated = double(),
     stand_frac_rainfed = double(),
+    lpjml_version = character(),
+    lpjml_git_hash = character(),
+    lpjml_run = character()
+  )
+}
+
+.lid_output_prototype <- function() {
+  tibble::tibble(
+    lon = double(),
+    lat = double(),
+    polity_code = character(),
+    item_cbs_code = integer(),
+    year = integer(),
+    water_regime = character(),
+    irrig_mm = double(),
+    lpjml_crop = character(),
+    method_irrig_depth = character(),
     lpjml_version = character(),
     lpjml_git_hash = character(),
     lpjml_run = character()
@@ -543,6 +572,10 @@
     rep(FALSE, length(pol))
   }
   bad <- !stats::complete.cases(areas) |
+    !is.finite(areas$lon) |
+    !is.finite(areas$lat) |
+    !is.finite(areas$rainfed_ha) |
+    !is.finite(areas$irrigated_ha) |
     areas$rainfed_ha < 0 |
     areas$irrigated_ha < 0 |
     blank_pol
@@ -551,9 +584,9 @@
     cols <- .lid_area_cols()
     cli::cli_abort(
       c(
-        "{sum(bad)} row{?s} of the regime areas carr{?ies/y} a missing key, a
-         missing hectare or a negative hectare.",
-        i = "Each row needs {.field {cols}}, with non-negative hectares."
+        "{sum(bad)} row{?s} of the regime areas carr{?ies/y} a missing or
+         non-finite key or hectare, or a negative hectare.",
+        i = "Each row needs {.field {cols}}, with finite non-negative hectares."
       ),
       class = "whep_lpjml_irrig_depth_areas"
     )
@@ -564,16 +597,18 @@
   orphan <- is.na(areas$item_cbs_code)
   if (any(orphan)) {
     codes <- sort(unique(areas$item_prod_code[orphan]))
+    n_codes <- length(codes)
     hectares <- signif(
       sum(areas$rainfed_ha[orphan] + areas$irrigated_ha[orphan]),
       3
     )
     cli::cli_inform(
-      "Production item{?s} {.val {codes}} ha{?s/ve} no commodity balance item
-       to carry a depth; {.val {hectares}} ha left out.",
+      "{cli::qty(n_codes)}Production item{?s} {.val {codes}}
+       {cli::qty(n_codes)}ha{?s/ve} no commodity balance item to carry a depth;
+       {.val {hectares}} ha left out.",
       class = "whep_lpjml_irrig_depth_unbalanced"
     )
-    return(vctrs::vec_slice(areas, !orphan))
+    return(whep_carry_access(vctrs::vec_slice(areas, !orphan), areas))
   }
   areas
 }

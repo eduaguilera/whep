@@ -550,8 +550,8 @@ diagnose_nh3_wind_driver <- function(
   if (opts$missing_policy == "nearest_cell") {
     exact <- .nh3w_fill_nearest_cell(exact, wind_agg, opts, yr_plan)
   }
-  if (opts$missing_policy == "abort") {
-    .nh3w_check_unmatched(exact, need, opts$aggregation)
+  if (opts$missing_policy != "keep_na") {
+    .nh3w_check_unmatched(exact, need, opts$aggregation, opts$missing_policy)
   }
   exact
 }
@@ -878,7 +878,12 @@ diagnose_nh3_wind_driver <- function(
   )
 }
 
-.nh3w_check_unmatched <- function(res, need, aggregation) {
+.nh3w_check_unmatched <- function(
+  res,
+  need,
+  aggregation,
+  missing_policy = "abort"
+) {
   miss <- is.na(res$windspeed_ms)
   if (!any(miss)) {
     return(invisible(NULL))
@@ -888,15 +893,22 @@ diagnose_nh3_wind_driver <- function(
     res[miss, c(".nh3w_lon", ".nh3w_lat"), drop = FALSE]
   ))
   yrs <- sort(unique(res$.nh3w_year[miss]))
+  hint <- if (identical(missing_policy, "nearest_cell")) {
+    "No valid donor wind cell exists for the matched period; set \\
+     {.code options = list(missing_policy = \"keep_na\")} to inspect \\
+     coverage without aborting."
+  } else {
+    "Set {.code options = list(missing_policy = \"nearest_cell\")} to \\
+     fill from the nearest valid wind cell with distance provenance, or \\
+     {.code \"keep_na\"} to inspect coverage without aborting."
+  }
   cli::cli_abort(
     c(
       "{cli::qty(n_rows)}{n_rows} row{?s} across \\
        {cli::qty(n_cells)}{n_cells} cell{?s} \\
        ({cli::qty(length(yrs))}year{?s} {.val {yrs}}) matched no LPJmL \\
        windspeed value.",
-      i = "Set {.code options = list(missing_policy = \"nearest_cell\")} to \\
-           fill from the nearest valid wind cell with distance provenance, or \\
-           {.code \"keep_na\"} to inspect coverage without aborting."
+      i = hint
     ),
     class = c("whep_error_nh3_wind_unmatched", "whep_absent_input")
   )
@@ -1373,18 +1385,24 @@ diagnose_nh3_wind_driver <- function(
   org_wf <- .nh3w_wind_factor(.nh3w_classify_wind(sub$windspeed_ms[is_org]))
   org_unit <- sum(org_base / org_wf)
 
-  scen_names <- c(
-    "lpjml_wind",
-    "missing_wind_nowind",
+  const_names <- if (length(constant_wind_ms) > 0L) {
     paste0("constant_", constant_wind_ms, "ms")
-  )
-  const_wf <- .nh3w_wind_factor(.nh3w_classify_wind(as.numeric(
-    constant_wind_ms
-  )))
+  } else {
+    character()
+  }
+  scen_names <- c("lpjml_wind", "missing_wind_nowind", const_names)
+  const_totals <- if (length(constant_wind_ms) > 0L) {
+    const_wf <- .nh3w_wind_factor(
+      .nh3w_classify_wind(as.numeric(constant_wind_ms))
+    )
+    synth_total + org_unit * const_wf
+  } else {
+    numeric()
+  }
   totals <- c(
     sum(base_nh3),
     synth_total + org_unit * 1.0,
-    synth_total + org_unit * const_wf
+    const_totals
   )
   base <- totals[[1L]]
   tibble::new_tibble(

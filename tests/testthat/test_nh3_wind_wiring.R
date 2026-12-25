@@ -1422,3 +1422,93 @@ testthat::test_that("diagnose_nh3_wind_driver keeps synthetic NH3 invariant acro
     tolerance = 1e-12
   )
 })
+
+testthat::test_that("diagnose_nh3_wind_driver handles empty constant_wind_ms without crashing", {
+  rows <- .nh3w_test_organic_rows()
+  w <- .nh3w_test_wind()
+
+  diag_empty <- whep::diagnose_nh3_wind_driver(
+    rows,
+    wind = w,
+    constant_wind_ms = numeric(0)
+  )
+  cmp <- diag_empty$comparison
+  testthat::expect_setequal(
+    unique(cmp$method),
+    c("ipcc_tier1", "manner", "manner_default")
+  )
+  for (m_name in c("manner", "manner_default")) {
+    sub <- dplyr::filter(cmp, .data$method == m_name)
+    testthat::expect_identical(
+      sub$wind_scenario,
+      c("lpjml_wind", "missing_wind_nowind")
+    )
+    testthat::expect_true(all(is.finite(sub$nh3_n_t)))
+  }
+  testthat::expect_false(any(grepl("^constant_", cmp$wind_scenario)))
+
+  # integer(0) works identically and restricted provenance still propagates.
+  rows_res <- whep:::.mark_access(rows, "restricted")
+  diag_int0 <- whep::diagnose_nh3_wind_driver(
+    rows_res,
+    wind = w,
+    constant_wind_ms = integer(0)
+  )
+  testthat::expect_identical(nrow(diag_int0$comparison), nrow(cmp))
+  testthat::expect_identical(
+    whep::whep_data_access(diag_int0$comparison),
+    "restricted"
+  )
+})
+
+testthat::test_that("attach_nh3_windspeed aborts under nearest_cell when no monthly donor exists", {
+  w <- .nh3w_test_wind()
+  x_miss_m <- tibble::tibble(
+    lon = -3.75,
+    lat = 40.25,
+    year = 2010L,
+    month = 3L
+  )
+
+  # Direct monthly match: year 2010 exists in `w`, but only months 1 and 7.
+  testthat::expect_error(
+    whep::attach_nh3_windspeed(
+      x_miss_m,
+      wind = w,
+      options = list(
+        aggregation = "monthly",
+        missing_policy = "nearest_cell"
+      )
+    ),
+    class = "whep_error_nh3_wind_unmatched"
+  )
+
+  # Monthly climatology with 0 donors for month 3 also aborts cleanly.
+  x_clim_m <- tibble::tibble(
+    lon = -3.75,
+    lat = 40.25,
+    year = 2023L,
+    month = 3L
+  )
+  testthat::expect_error(
+    whep::attach_nh3_windspeed(
+      x_clim_m,
+      wind = w,
+      options = list(
+        aggregation = "monthly",
+        year_policy = "climatology",
+        missing_policy = "nearest_cell"
+      )
+    ),
+    class = "whep_error_nh3_wind_unmatched"
+  )
+
+  # keep_na still retains NA_real_ stamped "missing_wind" for coverage diagnostics.
+  out_keep <- whep::attach_nh3_windspeed(
+    x_miss_m,
+    wind = w,
+    options = list(aggregation = "monthly", missing_policy = "keep_na")
+  )
+  testthat::expect_true(is.na(out_keep$windspeed_ms))
+  testthat::expect_identical(out_keep$method_windspeed, "missing_wind")
+})

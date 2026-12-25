@@ -1427,3 +1427,29 @@ testthat::test_that("diagnose_int_yield_seam_jumps covers key fallbacks, ha edge
     )
   }
 })
+
+testthat::test_that(".iyd_thresholds rejects unnamed, blank-named, and NA-named overrides", {
+  bad_overrides <- list(
+    list(5),
+    list(step_ratio = 4, 5),
+    stats::setNames(list(4), ""),
+    stats::setNames(list(4), NA_character_)
+  )
+  for (ov in bad_overrides) {
+    testthat::expect_error(
+      whep:::.iyd_thresholds(ov),
+      "must be named"
+    )
+  }
+
+  sample_raw <- tibble::tibble(
+    area_code = 1L,
+    item_code = 15L,
+    year = seq.int(1960L, 1965L),
+    yield = rep(2.0, 6L)
+  )
+  testthat::expect_error(
+    whep:::.check_int_yields_pin(sample_raw, thresholds = list(5)),
+    "must be named"
+  )
+})
