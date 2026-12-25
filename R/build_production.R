@@ -3677,14 +3677,6 @@ build_primary_production <- function(
   dt
 }
 
-.normalise_shares <- function(share) {
-  total <- sum(share, na.rm = TRUE)
-  if (total > 0) {
-    return(data.table::fcoalesce(share, 0) / total)
-  }
-  rep(1 / length(share), length(share))
-}
-
 # Provenance of a fodder row's numbers (#1027). An area `fill_linear()` held
 # flat past a series' last anchor, or before its first, is a carried value and
 # says so: FAOSTAT's fodder tonnage ends in 2012 while EU AgriDB runs to 2019,
@@ -8122,10 +8114,6 @@ build_primary_production <- function(
 
 .sum_if_any <- function(x) {
   if (anyNA(x) && all(is.na(x))) NA_real_ else sum(x, na.rm = TRUE)
-}
-
-.mean_if_any <- function(x) {
-  if (anyNA(x) && all(is.na(x))) NA_real_ else mean(x, na.rm = TRUE)
 }
 
 # Cross join two data.tables (cartesian product of all rows).

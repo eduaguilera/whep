@@ -118,8 +118,8 @@ sum to one. Re-measured under the current defaults
 published row carries a destiny above its supply or a negative use under
 any setting, and every difference between the settings sits at 1960 or
 earlier. Against \code{"report"}, \code{"clamp"} moves 766 rows (\code{other_uses}
-−0.91 Mt, \code{food} −1.00 Mt, \code{domestic_supply} −1.90 Mt) and \code{"drop"}
-moves 557 (\code{other_uses} −3.15 Mt, \code{domestic_supply} −3.18 Mt), against
+-0.91 Mt, \code{food} -1.00 Mt, \code{domestic_supply} -1.90 Mt) and \code{"drop"}
+moves 557 (\code{other_uses} -3.15 Mt, \code{domestic_supply} -3.18 Mt), against
 15,898 Mt of 1950–1960 \code{other_uses} and 15,411 Mt of \code{food}: at most
 0.02\%. The +23 Mt and +825 Mt once recorded here were whep#1065's
 negative supplies, which the \code{"floor"} default now removes. The
@@ -134,11 +134,11 @@ destiny negative -- including \code{other_uses}, which is not a quantity that
 can be negative.
 
 Measured on a real 1950–1965 build, 151 rows reconstruct a negative
-supply totalling −1,015.70 Mt, all in 1950–1960. The cause is upstream:
+supply totalling -1,015.70 Mt, all in 1950–1960. The cause is upstream:
 US tobacco 1951 carries a 117,504,000 t export against 728,949 t of
 production, 115,136,000 t of it \code{historical-trade-exports} item 831
 (whep#1085). With \code{hist_trade_scale = "drop"} the count falls to 83 rows
-worth −6.87 Mt, some of which a stock draw can describe.
+worth -6.87 Mt, some of which a stock draw can describe.
 
 \code{"floor"} clamps the reconstruction at zero, the treatment an observed
 negative supply already receives, and so books the exported mass the
@@ -147,8 +147,8 @@ recomputed downstream as \code{production + import - export - domestic_supply}. 
 balance. \code{"report"} keeps the negative supply and its destinies as
 computed, which is what every build before this default did; against
 \code{"floor"} it moves 3,911 rows, all in 1950–1960, and the published
-balance then carries 1,155 negative masses worth −1,164.2 Mt, 147 of
-them \code{other_uses} worth −883.94 Mt (−3.9\% of the 1950–1965 net
+balance then carries 1,155 negative masses worth -1,164.2 Mt, 147 of
+them \code{other_uses} worth -883.94 Mt (-3.9\% of the 1950–1965 net
 \code{other_uses} total of 22,749 Mt), with \code{stock_variation} 916 Mt
 smaller in magnitude. \code{"abort"} refuses to build any range starting
 before 1961.
@@ -207,7 +207,7 @@ rows (1,002.0 Mt as published, 100.2 Mt used) are divided by 10, 1,126
 (2,662.3 Mt) are dropped as not a mass and 358 (294.5 Mt) as
 unexplained; 99.9\% of the corrected mass is the USA. On a real
 1950–1960 build it leaves the same 83 negative reconstructed supplies
-(−6.87 Mt) as \code{"drop"}, against 151 (−1,015.70 Mt) under \code{"report"},
+(-6.87 Mt) as \code{"drop"}, against 151 (-1,015.70 Mt) under \code{"report"},
 while keeping 103.4 Mt of repaired trade that \code{"drop"} discards. The
 output of every setting that builds carries a \code{hist_trade_scale_log}
 attribute (absent with \code{.fixed_data}): one
@@ -259,7 +259,7 @@ range. \strong{That does not hold after 2013} (whep#1177). On a real
 2011–2023 build, 60 keys above 1 are applied, every one of them in
 2014–2023 (oilseed cakes and molasses, up to 15.7 for Sesameseed Cake
 2016): the round books 2,297 rows with a negative \code{domestic_supply},
-−18.33 Mt in total, and the finished balance under \code{"report"} carries
+-18.33 Mt in total, and the finished balance under \code{"report"} carries
 2.4–4.4 Mt more \code{export} a year than under \code{"drop"}, 33.6 Mt over
 2014–2023, which \code{"drop"} books mostly as \code{feed}. Of the 77, 50 have no
 world production in the denominator at all (the oils and cakes, whose
@@ -302,7 +302,7 @@ World Sesameseed Cake export at 2020 goes from 466 kt to 1.6 kt against
 0.4 kt of world import, Oilseed Cakes, Other from 3.17 Mt to 2.13 Mt
 against 1.85 Mt. The step-4 sheet carries no cake or molasses production
 there at all. At 1961–1965 the change is 13 kt gross. \code{"processed"}
-moves the same cakes (export −39.3 Mt at 2014–2023) and differs from
+moves the same cakes (export -39.3 Mt at 2014–2023) and differs from
 \code{"current"} only on items whose trade step 7 alone supplies: DDGS
 (+2.37 Mt of export under \code{"current"}) and Sugarbeet pulp (+0.60 Mt),
 for which \code{"processed"} books no export at all. Production is identical

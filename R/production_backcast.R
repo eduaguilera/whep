@@ -400,18 +400,6 @@ diagnose_meat_nes_backcast <- function(
   unique(stats::na.omit(as.numeric(c(gran$Item_Code, gran$item_cbs_code))))
 }
 
-.bc_col_as_char <- function(col_nm, df) {
-  as.character(df[[col_nm]])
-}
-
-.bc_composite_key <- function(df, cols) {
-  if (length(cols) == 1L) {
-    return(as.character(df[[cols]]))
-  }
-  parts <- lapply(cols, .bc_col_as_char, df = df)
-  do.call(paste, c(parts, list(sep = "\x1f")))
-}
-
 # Assign dense integer group ids via C radix hashing without pasting millions
 # of composite strings into R's global CHARSXP pool (whep#777).
 .bc_group_id <- function(dt, cols) {
