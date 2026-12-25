@@ -419,6 +419,8 @@ reference:
     the HWSD topsoil organic-carbon reader is its observational benchmark.
   contents:
   - build_carbon_balance
+  - split_soc_inputs_by_depth
+  - diagnose_soc_depth_profile
   - read_luh2_landuse
   - read_lpjml_crop_cover
   - read_lpjml_natural_cover
