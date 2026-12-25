@@ -200,40 +200,29 @@ readr::write_csv(summary_tbl, summary_path)
 cli::cli_alert_success("Summary saved to {summary_path}")
 
 # ---- Irrigated/rainfed ratio tables -----------------------------------
-# Literature-based irrigated/rainfed ratios per CFT for:
-#   - Yield gaps: irrigated yield / rainfed yield
-#   - N rate split: irrigated N rate / rainfed N rate
-#
-# Sources: Siebert & Döll (2010), Mueller et al. (2012),
-#   Lassaletta et al. (2014), AQUASTAT yield tables,
-#   Zhang et al. (2015).
 
-irrig_rf_ratios <- tibble::tribble(
-  ~cft_name,              ~yield_ratio, ~n_rate_ratio,
-  "temperate_cereals",    1.3,          1.3,
-  "rice",                 1.6,          1.4,
-  "maize",                1.5,          1.4,
-  "tropical_cereals",     1.3,          1.3,
-  "pulses",               1.3,          1.2,
-  "oil_crops_soybean",    1.3,          1.2,
-  "oil_crops_groundnut",  1.3,          1.3,
-  "oil_crops_sunflower",  1.3,          1.3,
-  "oil_crops_rapeseed",   1.3,          1.3,
-  "oil_crops_other",      1.3,          1.3,
-  "sugarcane",            1.2,          1.3,
-  "temperate_roots",      1.3,          1.3,
-  "tropical_roots",       1.2,          1.2,
-  "others_annual",        1.3,          1.3,
-  "others_perennial",     1.2,          1.2
+irrig_rf_map <- whep:::.resolve_irrig_rf_map()
+irrig_rf_ratios <- whep::default_irrig_rf_ratios()
+item_ratios <- whep::map_irrig_rf_ratios(
+  cft_mapping,
+  irrig_rf_ratios = irrig_rf_ratios,
+  method = irrig_rf_map
+)
+ratio_cov <- attr(
+  whep::diagnose_irrig_rf_coverage(
+    cft_mapping,
+    irrig_rf_ratios = irrig_rf_ratios,
+    method = irrig_rf_map
+  ),
+  "summary"
 )
 
-# Map ratios from CFT to item_prod_code for cell-level joins
-item_ratios <- cft_mapping |>
-  dplyr::select(item_prod_code, cft_name) |>
-  dplyr::inner_join(irrig_rf_ratios, by = "cft_name")
-
 cli::cli_alert_success(
-  "Irrigated/rainfed ratios: {nrow(irrig_rf_ratios)} CFTs mapped to {nrow(item_ratios)} items"
+  paste0(
+    "Irrigated/rainfed ratios (method = {.val {irrig_rf_map}}): ",
+    "{nrow(irrig_rf_ratios)} CFTs mapped to {ratio_cov$n_matched}/",
+    "{ratio_cov$n_items} items ({ratio_cov$n_dropped} dropped)"
+  )
 )
 
 # ---- Spatialize crop yields (if available) ----------------------------
