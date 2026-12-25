@@ -146,13 +146,38 @@ add_polity_code <- function(
   if (polity_code_column != "polity_code" && "polity_code" %in% names(out)) {
     data.table::setnames(out, "polity_code", polity_code_column)
   }
-  whep_carry_access(
+  .polity_carry_attrs(
     tibble::new_tibble(as.list(out), nrow = nrow(out)),
     table
   )
 }
 
 .polity_resolve_cache <- new.env(parent = emptyenv())
+
+.polity_carry_attrs <- function(out, src, ...) {
+  src_attrs <- attributes(src)
+  if (!is.null(src_attrs)) {
+    nms <- names(src_attrs)
+    if (
+      length(nms) > 3L ||
+        !all(nms %in% c("names", "row.names", "class"))
+    ) {
+      skip <- c(
+        "names",
+        "row.names",
+        "class",
+        ".internal.selfref",
+        "sorted",
+        "index",
+        "groups"
+      )
+      for (nm in nms[!nms %in% skip]) {
+        attr(out, nm) <- src_attrs[[nm]]
+      }
+    }
+  }
+  whep_carry_access(out, src, ...)
+}
 
 .polity_copy_cols <- function(table) {
   if (data.table::is.data.table(table)) {
@@ -896,7 +921,7 @@ add_polity_code <- function(
   mode <- .polity_status_mode(mapping_status)
   dt <- data.table::setDT(.polity_copy_cols(table))
   out <- .resolve_role_polity_cols(dt, code_column, "reporting", mode)
-  whep_carry_access(out, table)
+  .polity_carry_attrs(out, table)
 }
 
 # Shared resolver for reporting and partner polity columns.
@@ -1024,7 +1049,7 @@ add_polity_code <- function(
   mode <- .polity_status_mode(mapping_status)
   dt <- data.table::setDT(.polity_copy_cols(table))
   out <- .resolve_role_polity_cols(dt, code_column, "partner", mode)
-  whep_carry_access(out, table)
+  .polity_carry_attrs(out, table)
 }
 
 # Attach reporting/partner polity metadata onto a native `polity_code`-keyed
@@ -1113,7 +1138,7 @@ add_polity_code <- function(
   )
   col_order <- c(leading, setdiff(names(cols), leading))
   out <- tibble::new_tibble(cols[col_order], nrow = n_out)
-  whep_carry_access(out, table)
+  .polity_carry_attrs(out, table)
 }
 
 .reporting_polity_cols <- function() {
@@ -1200,7 +1225,7 @@ add_polity_code <- function(
     added,
     if (pos < n_cols) cols[seq.int(pos + 1L, n_cols)] else list()
   )
-  whep_carry_access(
+  .polity_carry_attrs(
     tibble::new_tibble(new_cols, nrow = nrow(table)),
     table,
     labels
@@ -1257,7 +1282,7 @@ add_polity_code <- function(
     )
     cols <- .polity_copy_cols(df)
     cols[[polity_col]] <- cols[["reporting_polity_code"]]
-    out <- whep_carry_access(tibble::new_tibble(cols, nrow = nrow(df)), df)
+    out <- .polity_carry_attrs(tibble::new_tibble(cols, nrow = nrow(df)), df)
     if (!anyNA(out[[polity_col]])) {
       return(out)
     }
@@ -1277,13 +1302,13 @@ add_polity_code <- function(
     cols <- .polity_copy_cols(df)
     if (nrow(df) == 0L) {
       cols[[polity_col]] <- character(0L)
-      return(whep_carry_access(tibble::new_tibble(cols, nrow = 0L), df))
+      return(.polity_carry_attrs(tibble::new_tibble(cols, nrow = 0L), df))
     }
     cols[[polity_col]] <- .resolve_polity_code_only(
       cols[[area_col]],
       cols[[year_col]]
     )
-    return(whep_carry_access(tibble::new_tibble(cols, nrow = nrow(df)), df))
+    return(.polity_carry_attrs(tibble::new_tibble(cols, nrow = nrow(df)), df))
   }
   .abort_missing_polity_key(df, year_col, polity_col, area_col)
 }
@@ -1313,7 +1338,7 @@ add_polity_code <- function(
       cols[[polity_col]] <- p_vec
       miss <- is.na(p_vec)
       if (!any(miss)) {
-        return(whep_carry_access(
+        return(.polity_carry_attrs(
           tibble::new_tibble(cols, nrow = nrow(df)),
           df
         ))
@@ -1325,14 +1350,14 @@ add_polity_code <- function(
     area_col %in% names(cols) &&
     year_col %in% names(cols)
   if (!has_area_year) {
-    return(whep_carry_access(tibble::new_tibble(cols, nrow = nrow(df)), df))
+    return(.polity_carry_attrs(tibble::new_tibble(cols, nrow = nrow(df)), df))
   }
   p_vec[miss] <- .resolve_polity_code_only(
     cols[[area_col]][miss],
     cols[[year_col]][miss]
   )
   cols[[polity_col]] <- p_vec
-  whep_carry_access(tibble::new_tibble(cols, nrow = nrow(df)), df)
+  .polity_carry_attrs(tibble::new_tibble(cols, nrow = nrow(df)), df)
 }
 
 .has_populated_polity_key <- function(df, col) {

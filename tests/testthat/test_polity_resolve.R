@@ -437,3 +437,52 @@ testthat::test_that("polity resolvers preserve data.table immutability, provenan
     c(NA_character_, "ESP-1978-2025")
   )
 })
+
+testthat::test_that("polity resolvers preserve custom non-standard input attributes", {
+  mix_tbl <- tibble::tibble(year = 1955L, residue_kgdm_kgfm = 0.85)
+
+  native_df <- tibble::tibble(
+    year = 1955L,
+    polity_code = "ESP-1978-2025",
+    value = 10
+  )
+  attr(native_df, "residue_feed_kgdm") <- mix_tbl
+  attr(native_df, "custom_tag") <- "keep_me"
+
+  out_native_rep <- whep:::.add_reporting_polity_columns(native_df)
+  testthat::expect_identical(attr(out_native_rep, "residue_feed_kgdm"), mix_tbl)
+  testthat::expect_identical(attr(out_native_rep, "custom_tag"), "keep_me")
+
+  partner_df <- tibble::tibble(
+    year = 1955L,
+    partner_polity_code = "ESP-1978-2025",
+    value = 10
+  )
+  attr(partner_df, "residue_feed_kgdm") <- mix_tbl
+  out_partner <- whep:::.add_partner_polity_columns(partner_df)
+  testthat::expect_identical(attr(out_partner, "residue_feed_kgdm"), mix_tbl)
+
+  area_dt <- data.table::data.table(area_code = 203L, year = 2020L, value = 5)
+  data.table::setkeyv(area_dt, "area_code")
+  attr(area_dt, "residue_feed_kgdm") <- mix_tbl
+
+  out_add <- whep::add_polity_code(area_dt)
+  out_rep <- whep:::.add_reporting_polity_columns(area_dt)
+  out_key <- whep:::.ensure_polity_key(area_dt)
+  for (res in list(out_add, out_rep, out_key)) {
+    testthat::expect_identical(attr(res, "residue_feed_kgdm"), mix_tbl)
+    testthat::expect_null(attr(res, ".internal.selfref", exact = TRUE))
+    testthat::expect_null(attr(res, "sorted", exact = TRUE))
+    testthat::expect_null(attr(res, "index", exact = TRUE))
+  }
+
+  # Restricted provenance and custom attributes coexist cleanly.
+  res_df <- whep::whep_carry_access(
+    dplyr::mutate(native_df, data_access = "restricted")
+  )
+  attr(res_df, "residue_feed_kgdm") <- mix_tbl
+  out_both <- whep:::.add_reporting_polity_columns(res_df)
+  testthat::expect_identical(attr(out_both, "residue_feed_kgdm"), mix_tbl)
+  testthat::expect_identical(whep::whep_data_access(out_both), "restricted")
+  testthat::expect_identical(class(out_both)[[1L]], "whep_restricted_tbl")
+})
