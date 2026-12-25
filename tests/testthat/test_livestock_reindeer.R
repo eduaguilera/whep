@@ -446,3 +446,409 @@ testthat::test_that("check_reindeer_item1171_overlap collapses 4+ positive label
   testthat::expect_identical(whep::whep_data_access(res), "restricted")
   testthat::expect_null(attr(res, ".internal.selfref"))
 })
+
+testthat::test_that("get_reindeer_ipcc_coefs enforces invariants, scaling, and mocked-reader validation", {
+  all_c <- whep::get_reindeer_ipcc_coefs()
+  both_c <- whep::get_reindeer_ipcc_coefs(edition = c("ipcc_2019", "ipcc_2006"))
+  testthat::expect_identical(both_c, all_c)
+
+  # Duplicate edition argument is idempotent (no duplicated rows).
+  dup_ed <- whep::get_reindeer_ipcc_coefs(edition = c("ipcc_2019", "ipcc_2019"))
+  one_ed <- whep::get_reindeer_ipcc_coefs(edition = "ipcc_2019")
+  testthat::expect_identical(dup_ed, one_ed)
+
+  # Partition & status-value biconditional invariant across editions.
+  for (ed in c("ipcc_2019", "ipcc_2006")) {
+    full_ed <- whep::get_reindeer_ipcc_coefs(
+      edition = ed,
+      include_missing = TRUE
+    )
+    pres_ed <- whep::get_reindeer_ipcc_coefs(
+      edition = ed,
+      include_missing = FALSE
+    )
+    testthat::expect_equal(
+      nrow(full_ed),
+      nrow(pres_ed) + sum(is.na(full_ed$value))
+    )
+    is_pres_status <- full_ed$status %in% c("verified", "derived_eq_10_30")
+    testthat::expect_identical(!is.na(full_ed$value), is_pres_status)
+  }
+
+  # Herd-scaling conservation invariants for IPCC 2019 N excretion and PRP N2O.
+  v19 <- stats::setNames(one_ed$value, one_ed$parameter)
+  herds_n <- c(1, 500, 210000)
+  n_direct <- herds_n * v19[["nex_kg_n_head_yr"]]
+  n_eq1030 <- herds_n * v19[["n_rate"]] * v19[["tam_kg"]] / 1000 * 365
+  testthat::expect_equal(n_direct, n_eq1030, tolerance = 1e-12)
+  prp_n2o <- n_direct * v19[["awms_prp_fraction"]] * v19[["ef3_prp"]]
+  testthat::expect_equal(
+    prp_n2o / herds_n,
+    rep(v19[["nex_kg_n_head_yr"]] * v19[["ef3_prp"]], length(herds_n)),
+    tolerance = 1e-12
+  )
+
+  # Extra argument validation branches.
+  testthat::expect_error(
+    whep::get_reindeer_ipcc_coefs(edition = 2019),
+    class = "whep_error_invalid_argument"
+  )
+  testthat::expect_error(
+    whep::get_reindeer_ipcc_coefs(include_missing = c(TRUE, FALSE)),
+    class = "whep_error_invalid_argument"
+  )
+
+  # Mocked reader verifies get_reindeer_ipcc_coefs() enforces table validation.
+  bad_tbl <- all_c |>
+    dplyr::mutate(
+      value = dplyr::if_else(
+        .data$edition == "ipcc_2019" & .data$parameter == "nex_kg_n_head_yr",
+        999,
+        .data$value
+      )
+    )
+  testthat::local_mocked_bindings(
+    .read_reindeer_ipcc_coefs = function() bad_tbl,
+    .package = "whep"
+  )
+  testthat::expect_error(
+    whep::get_reindeer_ipcc_coefs(),
+    class = "whep_error_reindeer_coef_closure"
+  )
+})
+
+testthat::test_that(".validate_reindeer_ipcc_tbl catches all remaining schema and value defects", {
+  base_tbl <- whep::get_reindeer_ipcc_coefs()
+
+  # Missing required column.
+  testthat::expect_error(
+    whep:::.validate_reindeer_ipcc_tbl(dplyr::select(base_tbl, -"notes")),
+    class = "whep_error_reindeer_coef_schema"
+  )
+
+  # Invalid status string.
+  bad_stat <- base_tbl
+  bad_stat$status[1L] <- "guessed"
+  testthat::expect_error(
+    whep:::.validate_reindeer_ipcc_tbl(bad_stat),
+    class = "whep_error_reindeer_coef_schema"
+  )
+
+  # Verified row with NA, negative, Inf, or NaN value.
+  for (bad_v in list(NA_real_, -1, Inf, NaN)) {
+    mut <- base_tbl
+    mut$value[1L] <- bad_v
+    testthat::expect_error(
+      whep:::.validate_reindeer_ipcc_tbl(mut),
+      class = "whep_error_reindeer_coef_schema"
+    )
+  }
+
+  # Absent/not_reported row carrying a numeric value.
+  abs_idx <- which(base_tbl$status == "absent_in_source")[1L]
+  bad_abs <- base_tbl
+  bad_abs$value[abs_idx] <- 20
+  testthat::expect_error(
+    whep:::.validate_reindeer_ipcc_tbl(bad_abs),
+    class = "whep_error_reindeer_coef_schema"
+  )
+
+  # Edition missing one of n_rate / tam_kg / nex_kg_n_head_yr.
+  drop_tam <- base_tbl[
+    !(base_tbl$edition == "ipcc_2019" & base_tbl$parameter == "tam_kg"),
+  ]
+  testthat::expect_error(
+    whep:::.validate_reindeer_ipcc_tbl(drop_tam),
+    class = "whep_error_reindeer_coef_schema"
+  )
+
+  # NA notes and 0-row valid schema are accepted cleanly.
+  na_notes <- base_tbl
+  na_notes$notes <- NA_character_
+  testthat::expect_identical(
+    nrow(whep:::.validate_reindeer_ipcc_tbl(na_notes)),
+    nrow(base_tbl)
+  )
+  testthat::expect_equal(
+    nrow(whep:::.validate_reindeer_ipcc_tbl(base_tbl[0L, ])),
+    0L
+  )
+})
+
+testthat::test_that("check_reindeer_item1171_overlap preserves scaling, units, seasons, and label-collapse invariants", {
+  # All 5 head units (with case/whitespace variants) + unit-less NA scale accurately.
+  herds <- tibble::tribble(
+    ~polity_code,    ~year, ~heads, ~count_date,
+    "NOR-1905-2025", 1960L, 100000, "winter",
+    "NOR-1905-2025", 1960L, 200000, "pre_slaughter",
+    "SWE-1905-2025", 1850L,  50000, "winter",
+    "FIN-1944-2025", 2020L,  80000, "winter",
+    "RUS-1991-2025", 2020L,  40000, "winter"
+  )
+  fao <- tibble::tribble(
+    ~polity_code,    ~year, ~item_code, ~element, ~unit,         ~value,
+    # NOR: 5 distinct units -> 2 + 3000 + 4000 + 5 + 6 + 7 = 7020 heads + 50 USD
+    "NOR-1905-2025", 1960L, 1171L,      "E1",     "An",          2,
+    "NOR-1905-2025", 1960L, 1171L,      "E2",     " 1000 HEAD ", 3,
+    "NOR-1905-2025", 1960L, 1171L,      "E3",     "1000 an",     4,
+    "NOR-1905-2025", 1960L, 1171L,      "E4",     " Head ",      5,
+    "NOR-1905-2025", 1960L, 1171L,      "E5",     "NO",          6,
+    "NOR-1905-2025", 1960L, 1171L,      "E5",     NA_character_, 7,
+    "NOR-1905-2025", 1960L, 1171L,      "E6",     "1000 USD",    50,
+    # SWE: 2 distinct positive labels (g2 branch) + duplicate label
+    "SWE-1905-2025", 1850L, 1171L,      "B_el",   "An",          100,
+    "SWE-1905-2025", 1850L, 1171L,      "A_el",   "Head",        200,
+    "SWE-1905-2025", 1850L, 1171L,      "A_el",   "Head",        300,
+    # FIN: 3 distinct positive labels (g3 branch)
+    "FIN-1944-2025", 2020L, 1171L,      "C_el",   "An",          10,
+    "FIN-1944-2025", 2020L, 1171L,      "A_el",   "Head",        20,
+    "FIN-1944-2025", 2020L, 1171L,      "B_el",   "No",          30,
+    # RUS: 1 positive label (g1 branch) + extra unmatched polity ignored
+    "RUS-1991-2025", 2020L, 1171L,      "Only",   "An",          400,
+    "ISL-1944-2025", 2020L, 1171L,      "Extra",  "An",          9999
+  )
+
+  res <- NULL
+  testthat::expect_warning(
+    res <- whep::check_reindeer_item1171_overlap(herds, fao),
+    class = "whep_warning_reindeer_item1171_overlap"
+  )
+
+  # Output preserves exact row count and row order of reindeer_stocks.
+  testthat::expect_equal(nrow(res), nrow(herds))
+  testthat::expect_identical(res$polity_code, herds$polity_code)
+  testthat::expect_identical(res$count_date, herds$count_date)
+  testthat::expect_equal(
+    res$faostat_1171_heads,
+    c(7020, 7020, 600, 60, 400),
+    tolerance = 1e-12
+  )
+  # Mixed heads + USD in NOR is overlap_heads (NOT value_only_1171).
+  testthat::expect_false(res$faostat_1171_value_only[1L])
+  testthat::expect_identical(res$overlap_status[1L], "overlap_heads")
+
+  # Two seasons for same polity-year share faostat_1171_heads; ratio scales inversely.
+  testthat::expect_equal(
+    res$overlap_ratio[1L] / res$overlap_ratio[2L],
+    herds$heads[2L] / herds$heads[1L],
+    tolerance = 1e-12
+  )
+
+  # Collapsed label branches g1 (RUS), g2 (SWE), g3 (FIN), gm (NOR).
+  testthat::expect_identical(res$faostat_1171_elements[5L], "Only")
+  testthat::expect_identical(res$faostat_1171_elements[3L], "A_el; B_el")
+  testthat::expect_identical(res$faostat_1171_elements[4L], "A_el; B_el; C_el")
+  testthat::expect_identical(
+    res$faostat_1171_elements[1L],
+    "E1; E2; E3; E4; E5; E6"
+  )
+
+  # Scale invariance of overlap_ratio when both herds and fao scale by k.
+  k <- 2.5
+  res_k <- suppressWarnings(whep::check_reindeer_item1171_overlap(
+    dplyr::mutate(herds, heads = .data$heads * k),
+    dplyr::mutate(fao, value = .data$value * k)
+  ))
+  testthat::expect_equal(
+    res_k$overlap_ratio,
+    res$overlap_ratio,
+    tolerance = 1e-12
+  )
+
+  # Scaling fao alone scales overlap_ratio linearly by k.
+  res_fao_k <- suppressWarnings(whep::check_reindeer_item1171_overlap(
+    herds,
+    dplyr::mutate(fao, value = .data$value * k)
+  ))
+  testthat::expect_equal(
+    res_fao_k$overlap_ratio,
+    res$overlap_ratio * k,
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("check_reindeer_item1171_overlap handles zero/NA herds with 1171 heads, DT inputs, restricted 0-row, and type guards", {
+  # Zero and NA reindeer heads stay silent even when faostat_1171 has positive heads.
+  herds_z <- tibble::tribble(
+    ~polity_code,    ~year, ~heads,   ~count_date,
+    "NOR-1905-2025", 2020,  0,        "winter",
+    "SWE-1905-2025", 2020,  NA_real_, "winter",
+    "FIN-1944-2025", 2020,  NA_real_, NA_character_
+  )
+  fao_min <- tibble::tribble(
+    ~polity_code,    ~year, ~value,
+    "NOR-1905-2025", 2020L, 5000,
+    "SWE-1905-2025", 2020L, 3000,
+    "FIN-1944-2025", 2020L, 1000
+  )
+  res_z <- testthat::expect_no_warning(
+    whep::check_reindeer_item1171_overlap(herds_z, fao_min)
+  )
+  testthat::expect_identical(res_z$overlap_flag, c(FALSE, FALSE, FALSE))
+  testthat::expect_true(all(is.na(res_z$overlap_ratio)))
+  testthat::expect_equal(res_z$faostat_1171_heads, c(5000, 3000, 1000))
+  testthat::expect_identical(
+    res_z$overlap_status,
+    c("zero_reindeer_count", "missing_reindeer_count", "missing_reindeer_count")
+  )
+  testthat::expect_true(all(is.na(res_z$faostat_1171_elements)))
+  testthat::expect_true(all(is.na(res_z$faostat_1171_units)))
+
+  # Only non-1171 item_code rows in faostat_1171 -> empty agg, silent no_overlap.
+  herds_one <- tibble::tribble(
+    ~polity_code,    ~year, ~heads, ~count_date,
+    "NOR-1905-2025", 2020L, 210000, "winter"
+  )
+  fao_other <- tibble::tribble(
+    ~polity_code,    ~year, ~item_code, ~value,
+    "NOR-1905-2025", 2020L, 866L,       90000
+  )
+  res_other <- testthat::expect_no_warning(
+    whep::check_reindeer_item1171_overlap(herds_one, fao_other)
+  )
+  testthat::expect_equal(res_other$faostat_1171_heads, 0)
+  testthat::expect_identical(res_other$overlap_status, "no_overlap")
+
+  # data.table inputs remain immutable and emit clean tibbles without selfref.
+  h_dt <- data.table::as.data.table(herds_one)
+  f_dt <- data.table::as.data.table(fao_min)
+  h_orig <- data.table::copy(h_dt)
+  f_orig <- data.table::copy(f_dt)
+  res_dt <- suppressWarnings(whep::check_reindeer_item1171_overlap(h_dt, f_dt))
+  testthat::expect_s3_class(res_dt, "tbl_df")
+  testthat::expect_null(attr(res_dt, ".internal.selfref"))
+  testthat::expect_identical(h_dt, h_orig)
+  testthat::expect_identical(f_dt, f_orig)
+
+  # Restricted provenance preserved from reindeer_stocks AND on 0-row outputs.
+  mk_r <- function(df) {
+    d <- df
+    d$data_access <- "restricted"
+    d <- whep::whep_carry_access(d)
+    d$data_access <- NULL
+    d
+  }
+  res_r_h <- testthat::expect_no_warning(
+    whep::check_reindeer_item1171_overlap(mk_r(herds_one), fao_other)
+  )
+  testthat::expect_identical(whep::whep_data_access(res_r_h), "restricted")
+
+  res_r_0a <- testthat::expect_no_warning(
+    whep::check_reindeer_item1171_overlap(mk_r(herds_one)[0L, ], fao_min)
+  )
+  res_r_0b <- testthat::expect_no_warning(
+    whep::check_reindeer_item1171_overlap(herds_one[0L, ], mk_r(fao_min))
+  )
+  testthat::expect_identical(whep::whep_data_access(res_r_0a), "restricted")
+  testthat::expect_identical(whep::whep_data_access(res_r_0b), "restricted")
+
+  # Exhaustive validation error branches.
+  testthat::expect_error(
+    whep::check_reindeer_item1171_overlap(list(), fao_min),
+    class = "whep_error_invalid_argument"
+  )
+  testthat::expect_error(
+    whep::check_reindeer_item1171_overlap(herds_one, list()),
+    class = "whep_error_invalid_argument"
+  )
+  testthat::expect_error(
+    whep::check_reindeer_item1171_overlap(
+      dplyr::mutate(herds_one, polity_code = 1L),
+      fao_min
+    ),
+    class = "whep_error_invalid_argument"
+  )
+  testthat::expect_error(
+    whep::check_reindeer_item1171_overlap(
+      dplyr::mutate(herds_one, year = "2020"),
+      fao_min
+    ),
+    class = "whep_error_invalid_argument"
+  )
+  testthat::expect_error(
+    whep::check_reindeer_item1171_overlap(
+      dplyr::mutate(herds_one, heads = "210000"),
+      fao_min
+    ),
+    class = "whep_error_invalid_argument"
+  )
+  testthat::expect_error(
+    whep::check_reindeer_item1171_overlap(
+      dplyr::mutate(herds_one, count_date = factor("winter")),
+      fao_min
+    ),
+    class = "whep_error_invalid_count_date"
+  )
+  testthat::expect_error(
+    whep::check_reindeer_item1171_overlap(
+      dplyr::mutate(herds_one, polity_code = "   "),
+      fao_min
+    ),
+    class = "whep_error_invalid_argument"
+  )
+  testthat::expect_error(
+    whep::check_reindeer_item1171_overlap(
+      dplyr::mutate(herds_one, year = NA_integer_),
+      fao_min
+    ),
+    class = "whep_error_invalid_argument"
+  )
+  testthat::expect_error(
+    whep::check_reindeer_item1171_overlap(
+      dplyr::mutate(herds_one, heads = Inf),
+      fao_min
+    ),
+    class = "whep_error_invalid_argument"
+  )
+  testthat::expect_error(
+    whep::check_reindeer_item1171_overlap(
+      dplyr::mutate(herds_one, heads = 0, count_date = NA_character_),
+      fao_min
+    ),
+    class = "whep_error_invalid_count_date"
+  )
+  testthat::expect_error(
+    whep::check_reindeer_item1171_overlap(
+      dplyr::mutate(herds_one, heads = NA_real_, count_date = ""),
+      fao_min
+    ),
+    class = "whep_error_invalid_count_date"
+  )
+  dup_na_h <- tibble::tribble(
+    ~polity_code,    ~year, ~heads,   ~count_date,
+    "NOR-1905-2025", 2020L, NA_real_, NA_character_,
+    "NOR-1905-2025", 2020L, NA_real_, NA_character_
+  )
+  testthat::expect_error(
+    whep::check_reindeer_item1171_overlap(dup_na_h, fao_min),
+    class = "whep_error_duplicate_keys"
+  )
+  testthat::expect_error(
+    whep::check_reindeer_item1171_overlap(
+      herds_one,
+      dplyr::mutate(fao_min, polity_code = 1L)
+    ),
+    class = "whep_error_invalid_argument"
+  )
+  testthat::expect_error(
+    whep::check_reindeer_item1171_overlap(
+      herds_one,
+      dplyr::mutate(fao_min, year = "2020")
+    ),
+    class = "whep_error_invalid_argument"
+  )
+  testthat::expect_error(
+    whep::check_reindeer_item1171_overlap(
+      herds_one,
+      dplyr::mutate(fao_min, value = "100")
+    ),
+    class = "whep_error_invalid_argument"
+  )
+  testthat::expect_error(
+    whep::check_reindeer_item1171_overlap(
+      herds_one,
+      dplyr::mutate(fao_min, value = Inf)
+    ),
+    class = "whep_error_invalid_argument"
+  )
+})
