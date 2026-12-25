@@ -36,6 +36,7 @@
 ) {
   .fbs_drop_validate_frame(fbs_old, "fbs_old")
   .fbs_drop_validate_frame(fbs_new, "fbs_new")
+  .fbs_drop_validate_crosswalk(crosswalk)
   overlap_years <- .fbs_drop_validate_years(overlap_years, "overlap_years")
   target_years <- .fbs_drop_resolve_target(
     fbs_new,
@@ -83,11 +84,56 @@
 
   list(
     ok = active_drops == 0L && cand_removed == 0L,
-    dropouts = dropouts,
-    late_starts = late_starts,
-    vintage_diff = vintage_diff,
-    summary = summary_tbl
+    dropouts = whep_carry_access(
+      dropouts,
+      fbs_old,
+      fbs_new,
+      candidate_new,
+      crosswalk
+    ),
+    late_starts = whep_carry_access(
+      late_starts,
+      fbs_old,
+      fbs_new,
+      candidate_new,
+      crosswalk
+    ),
+    vintage_diff = whep_carry_access(
+      vintage_diff,
+      fbs_old,
+      fbs_new,
+      candidate_new,
+      crosswalk
+    ),
+    summary = whep_carry_access(
+      summary_tbl,
+      fbs_old,
+      fbs_new,
+      candidate_new,
+      crosswalk
+    )
   )
+}
+
+.fbs_drop_validate_crosswalk <- function(crosswalk) {
+  if (is.null(crosswalk)) {
+    return(invisible(NULL))
+  }
+  if (!is.data.frame(crosswalk)) {
+    cli::cli_abort(
+      "{.arg crosswalk} must be a data frame or {.val NULL}.",
+      class = "whep_fbs_dropouts_schema"
+    )
+  }
+  needed <- c("area_code", "polity_code")
+  missing <- setdiff(needed, names(crosswalk))
+  if (length(missing) > 0L) {
+    cli::cli_abort(
+      "{.arg crosswalk} is missing required column{?s}: {.val {missing}}.",
+      class = "whep_fbs_dropouts_schema"
+    )
+  }
+  invisible(crosswalk)
 }
 
 .fbs_drop_validate_frame <- function(df, arg) {
@@ -113,10 +159,11 @@
     !is.numeric(years) ||
       length(years) == 0L ||
       any(!is.finite(years)) ||
+      any(abs(years) > .Machine$integer.max) ||
       any(years != floor(years))
   ) {
     cli::cli_abort(
-      "{.arg {arg}} must be a non-empty vector of whole years.",
+      "{.arg {arg}} must be a non-empty vector of whole years in integer range.",
       class = "whep_fbs_dropouts_invalid_years"
     )
   }
@@ -127,14 +174,29 @@
   if (!is.null(target_years)) {
     return(.fbs_drop_validate_years(target_years, "target_years"))
   }
-  new_yrs <- as.integer(fbs_new[["Year"]])
-  new_yrs <- new_yrs[is.finite(new_yrs)]
-  start_yr <- max(overlap_years) + 1L
+  max_ov <- max(overlap_years)
+  if (max_ov >= .Machine$integer.max) {
+    cli::cli_abort(
+      "Cannot infer {.arg target_years} after {.val {max_ov}}.",
+      class = "whep_fbs_dropouts_invalid_years"
+    )
+  }
+  area_code <- suppressWarnings(as.integer(fbs_new[["Area Code"]]))
+  item_code <- suppressWarnings(as.integer(fbs_new[["Item Code"]]))
+  new_yrs <- suppressWarnings(as.integer(fbs_new[["Year"]]))
+  valid_row <- !is.na(area_code) &
+    !is.na(item_code) &
+    !is.na(new_yrs) &
+    area_code < 5000L &
+    area_code != 351L &
+    .fbs_drop_is_commodity(item_code)
+  new_yrs <- new_yrs[valid_row]
+  start_yr <- max_ov + 1L
   post_yrs <- new_yrs[new_yrs >= start_yr]
   if (length(post_yrs) == 0L) {
     cli::cli_abort(
       c(
-        "Cannot infer {.arg target_years} after {.val {max(overlap_years)}}.",
+        "Cannot infer {.arg target_years} after {.val {max_ov}}.",
         "i" = "Supply {.arg target_years} explicitly when {.arg fbs_new} has
                no post-overlap rows."
       ),
@@ -144,7 +206,8 @@
   seq.int(start_yr, max(post_yrs))
 }
 
-# Filter to reporting areas (<5000, excluding China aggregate 351) and years.
+# Filter to reporting areas (<5000, excluding China aggregate 351), commodity
+# items (excluding Population 2501 and >=2900 macro subtotals), and years.
 .fbs_drop_prepare <- function(df, years) {
   area_code <- as.integer(df[["Area Code"]])
   item_code <- as.integer(df[["Item Code"]])
@@ -169,6 +232,7 @@
     !is.na(year) &
     area_code < 5000L &
     area_code != 351L &
+    .fbs_drop_is_commodity(item_code) &
     year %in% years
   tibble::tibble(
     area_code = area_code[keep],
@@ -180,8 +244,12 @@
   )
 }
 
+.fbs_drop_is_commodity <- function(item_code) {
+  item_code < 2900L & item_code != 2501L
+}
+
 .fbs_drop_is_nonfish <- function(item_code, fish_codes) {
-  item_code < 2900L & item_code != 2501L & !(item_code %in% fish_codes)
+  .fbs_drop_is_commodity(item_code) & !(item_code %in% fish_codes)
 }
 
 # Uses base split() so cross-year diagnostic reporting does not add a year-free
@@ -311,6 +379,7 @@
   target_start,
   crosswalk
 ) {
+  .fbs_drop_validate_crosswalk(crosswalk)
   n <- length(area_codes)
   if (n == 0L || is.null(crosswalk) || nrow(crosswalk) == 0L) {
     return(tibble::tibble(

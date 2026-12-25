@@ -629,3 +629,110 @@ testthat::test_that("edge cases: 0-row, zeros/negatives/NAs, zero-feed, dt, and 
   testthat::expect_identical(whep::whep_data_access(sh_r), "restricted")
   testthat::expect_identical(whep::whep_data_access(dg_r), "restricted")
 })
+
+testthat::test_that("residue 2106 fixes empty/RHS provenance, custom residue_class, and Inf values", {
+  base_fix <- .residue_2106_fixture()
+  r_tag <- tibble::tibble(data_access = "restricted")
+
+  # Bug 11: restricted provenance carries on empty returns and RHS classes
+  r_empty <- whep::whep_carry_access(base_fix[0L, ], r_tag)
+  r_non2106 <- whep::whep_carry_access(
+    dplyr::mutate(base_fix[1L, ], item_cbs_code_residue = 2105L),
+    r_tag
+  )
+  r_cls <- whep::whep_carry_access(whep:::.residue_2106_crop_classes(), r_tag)
+
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.residue_2106_feed_shares(r_empty)),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.diagnose_residue_2106(r_empty)),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.residue_2106_feed_shares(r_non2106)),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.diagnose_residue_2106(r_non2106)),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.residue_2106_feed_shares(
+      base_fix,
+      classes = r_cls,
+      unclassified = "abort"
+    )),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.diagnose_residue_2106(
+      base_fix,
+      classes = r_cls,
+      unclassified = "abort"
+    )),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.residue_2106_feed_shares(
+      base_fix[0L, ],
+      classes = r_cls
+    )),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.check_residue_2106_classes(classes = r_cls)),
+    "restricted"
+  )
+
+  # Bug 12: unvalidated custom residue_class aborts rather than breaking partition
+  bad_cls <- dplyr::mutate(
+    whep:::.residue_2106_crop_classes(),
+    residue_class = ifelse(
+      .data$item_cbs_code_crop == 2555L,
+      "woody",
+      .data$residue_class
+    )
+  )
+  testthat::expect_error(
+    whep:::.residue_2106_feed_shares(base_fix, classes = bad_cls),
+    class = "whep_residue_2106_invalid_class"
+  )
+  testthat::expect_error(
+    whep:::.diagnose_residue_2106(base_fix, classes = bad_cls),
+    class = "whep_residue_2106_invalid_class"
+  )
+  na_cls <- dplyr::mutate(
+    whep:::.residue_2106_crop_classes(),
+    residue_class = replace(.data$residue_class, 1L, NA_character_)
+  )
+  testthat::expect_error(
+    whep:::.residue_2106_feed_shares(base_fix, classes = na_cls),
+    class = "whep_residue_2106_invalid_class"
+  )
+
+  # Bug 13: Inf in value or value_dm is filtered so mass conservation always holds
+  inf_res <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code_crop, ~item_cbs_code_residue, ~value, ~value_dm,
+    2020L, "CHN-1950-2025", 2555L,               2106L,                  Inf,    886,
+    2020L, "CHN-1950-2025", 2605L,               2106L,                  1000,   Inf,
+    2020L, "CHN-1950-2025", 2531L,               2106L,                  1000,   200
+  )
+  sh_inf <- whep:::.residue_2106_feed_shares(inf_res, unclassified = "abort")
+  dg_inf <- whep:::.diagnose_residue_2106(inf_res, unclassified = "abort")
+  testthat::expect_equal(sh_inf$gross_dm_t, 200)
+  testthat::expect_equal(
+    sh_inf$gross_dm_t,
+    sh_inf$recovered_dm_t + sh_inf$soil_dm_t
+  )
+  testthat::expect_equal(
+    sh_inf$recovered_dm_t,
+    sh_inf$feed_dm_t + sh_inf$other_uses_dm_t
+  )
+  testthat::expect_equal(dg_inf$gross_dm_t, 200)
+  testthat::expect_equal(
+    dg_inf$gross_dm_t,
+    dg_inf$recovered_dm_t + dg_inf$soil_dm_t
+  )
+})
