@@ -400,13 +400,22 @@ diagnose_dressing_percentages <- function(
   mapped <- rep(NA_character_, length(species))
   has_exact <- !is.na(exact_hit)
   mapped[has_exact] <- valid_keys[exact_hit[has_exact]]
-  # Guard "pigeon" before delegating to .dressing_species_key() so its
-  # unanchored `pig` regex does not silently map pigeons onto Pigs.
-  is_pigeon <- !has_exact & stringr::str_detect(trimmed, "(?i)pigeon")
+  # Reject crop phrases whose compound words contain animal names
+  # ("Pigeon peas, dry", "Broad beans and horse beans, dry") before matching.
+  is_crop_trap <- !has_exact &
+    stringr::str_detect(
+      trimmed,
+      "(?i)\\b(pigeons?[-_ ]?peas?|horses?[-_ ]?beans?)\\b"
+    )
+  # Map pigeon aliases to "Pigeons and other birds" because
+  # `.dressing_species_key()` has no arm for unsourced birds.
+  is_pigeon <- !has_exact &
+    !is_crop_trap &
+    stringr::str_detect(trimmed, "(?i)\\bpigeons?\\b")
   if (any(is_pigeon)) {
     mapped[is_pigeon] <- "Pigeons and other birds"
   }
-  rem <- !has_exact & !is_pigeon
+  rem <- !has_exact & !is_crop_trap & !is_pigeon
   if (any(rem)) {
     mapped[rem] <- .dressing_species_key(trimmed[rem])
   }
@@ -902,9 +911,8 @@ diagnose_dressing_percentages <- function(
   )
 
   # Only query legacy / gleam_fao bridge resolvers for species whose catalog
-  # tier actually belongs to those sources. This prevents unsourced composite
-  # labels such as "Pigeons and other birds" from matching the unanchored
-  # `pig` regex inside `.dressing_species_key()` (which returns Pigs 0.75).
+  # tier actually belongs to those sources, keeping unsourced composite
+  # categories NA without redundant bridge lookups.
   u_in_leg <- u_sp %in% .legacy_dressing_catalog()$species
   u_in_gf <- u_sp %in%
     cat_tbl$species[cat_tbl$source_tier %in% c("gleam_3.0", "fao_tcf_2000")]

@@ -503,3 +503,136 @@ test_that("pointblank column invariants hold on catalog and static audit", {
     columns = c("item_prod_code", "species", "coverage_status", "source_tier")
   )
 })
+
+test_that("get_dressing_pct_catalog() rejects pigeon-pea and horse-bean crop labels", {
+  crop_traps <- c(
+    "Pigeon peas, dry",
+    "Pigeon peas",
+    "Pigeon pea",
+    "pigeonpea",
+    "pigeonpeas",
+    "Pigeon-pea",
+    "Pigeonhole",
+    "Broad beans and horse beans, dry",
+    "Broad beans and horse beans, green",
+    "Broad beans, horse beans, dry",
+    "Horsebean",
+    "Pigment",
+    "Gooseberries"
+  )
+  for (lbl in crop_traps) {
+    expect_error(
+      whep::get_dressing_pct_catalog(species = lbl),
+      class = "whep_error_unknown_species",
+      info = lbl
+    )
+    expect_error(
+      whep::get_dressing_pct_catalog(species = lbl, granularity = "studies"),
+      class = "whep_error_unknown_species",
+      info = paste0(lbl, " (studies)")
+    )
+  }
+
+  # Legitimate pigeon and horse aliases still resolve cleanly.
+  pigeon_aliases <- c(
+    "Pigeon",
+    "Pigeons",
+    "pigeons",
+    "Pigeons and other birds",
+    "Pigeons, other birds",
+    "Meat of pigeons",
+    "Meat of pigeons and other birds n.e.c., fresh, chilled or frozen"
+  )
+  for (lbl in pigeon_aliases) {
+    res <- whep::get_dressing_pct_catalog(species = lbl)
+    expect_identical(res$species, "Pigeons and other birds", info = lbl)
+    expect_true(is.na(res$dressing_pct), info = lbl)
+    expect_identical(res$coverage_status, "unsourced", info = lbl)
+  }
+
+  for (lbl in c(
+    "Horse",
+    "Horses",
+    "Horse meat",
+    "Horse meat, fresh or chilled"
+  )) {
+    res <- whep::get_dressing_pct_catalog(species = lbl)
+    expect_identical(res$species, "Horses", info = lbl)
+  }
+})
+
+test_that("get_dressing_pct_catalog() matches zero crop labels across package vocabulary", {
+  animal_cats <- c(
+    "Live animals",
+    "Meat",
+    "Milk and products",
+    "Eggs",
+    "Animal fats",
+    "Other animal products",
+    "Draught",
+    "Lactation"
+  )
+  non_an_full <- whep::items_full[!(whep::items_full$Cat_1 %in% animal_cats), ]
+  non_an_bc <- whep::biomass_coefs[
+    !(whep::biomass_coefs$Category %in%
+      c("Milk", "Eggs", "Meat", "Solid", "Liquid", "Excreta", "Digestate")),
+  ]
+  crop_labels <- unique(stats::na.omit(c(
+    whep::items_prod$item_prod_name[
+      whep::items_prod$item_type == "crop_product"
+    ],
+    whep::cft_mapping$item_prod_name,
+    whep::cft_mapping$cft_name,
+    whep::crops_manure_n$Crop_name,
+    non_an_full$item_cbs,
+    non_an_full$proc,
+    non_an_full$Name_biomass,
+    non_an_full$FEDNA,
+    non_an_bc$Name_biomass,
+    non_an_bc$Equiv
+  )))
+
+  kw_pat <- paste0(
+    "(?i)pigeon|pig|hog|swine|cattle|buffalo|sheep|goat|chicken|broiler|",
+    "layer|hen|duck|geese|goose|turkey|rabbit|hare|camel|llama|alpaca|",
+    "horse|mule|ass|donkey|rodent|game|snail"
+  )
+  suspect <- crop_labels[grepl(kw_pat, crop_labels, perl = TRUE)]
+  expect_gt(length(suspect), 0L)
+
+  for (lbl in suspect) {
+    expect_error(
+      whep::get_dressing_pct_catalog(species = lbl),
+      class = "whep_error_unknown_species",
+      info = lbl
+    )
+  }
+
+  # All livestock items in animals_codes keep exact canonical mapping.
+  ac_map <- c(
+    "Asses" = "Asses",
+    "Buffalo" = "Buffaloes",
+    "Camelids, other" = "Camelids, other",
+    "Camels" = "Camels",
+    "Cattle, non-dairy" = "Cattle",
+    "Cattle, dairy" = "Cattle",
+    "Chickens, broilers" = "Chicken",
+    "Chickens, layers" = "Chicken",
+    "Ducks" = "Ducks",
+    "Goats" = "Goats",
+    "Horses" = "Horses",
+    "Mules" = "Mules",
+    "Pigs" = "Pigs",
+    "Hogs" = "Pigs",
+    "Rabbits and hares" = "Rabbits",
+    "Rodents, other" = "Rodents, other",
+    "Sheep" = "Sheep",
+    "Turkeys" = "Turkeys",
+    "Geese" = "Geese",
+    "Game" = "Game"
+  )
+  for (nm in names(ac_map)) {
+    res <- whep::get_dressing_pct_catalog(species = nm)
+    expect_identical(res$species, unname(ac_map[[nm]]), info = nm)
+  }
+})

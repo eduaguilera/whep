@@ -1110,3 +1110,104 @@ testthat::test_that(".get_general_species() passes package-wide vocabulary invar
     expected_ac_dist
   )
 })
+
+# .join_weights(): omitted cohort and zero-row guard ---------------------------
+
+testthat::test_that("estimate_energy_demand() handles omitted cohort when weight is missing", {
+  # Without region key: weight omitted and weight = NA_real_.
+  no_reg_no_wt <- tibble::tibble(
+    species = "Dairy Cattle",
+    heads = 100,
+    diet_quality = "High"
+  )
+  no_reg_ref <- dplyr::mutate(no_reg_no_wt, cohort = NA_character_)
+
+  res_no_reg <- testthat::expect_no_warning(
+    whep::estimate_energy_demand(no_reg_no_wt)
+  )
+  ref_no_reg <- testthat::expect_no_warning(
+    whep::estimate_energy_demand(no_reg_ref)
+  )
+
+  testthat::expect_false(rlang::has_name(res_no_reg, "cohort"))
+  testthat::expect_true(is.na(res_no_reg$weight))
+  testthat::expect_true(is.na(res_no_reg$cohort_life_stage))
+  testthat::expect_identical(
+    res_no_reg$method_pregnancy,
+    "species_default_whole_herd"
+  )
+  testthat::expect_identical(
+    res_no_reg,
+    dplyr::select(ref_no_reg, -"cohort")
+  )
+
+  # With polity_code: exercises the regional key_df + .lve_key_index() branch.
+  reg_no_wt <- tibble::tibble(
+    species = c("Dairy Cattle", "Beef Cattle"),
+    polity_code = c("DEU-1990-2025", "IND-1949-2025"),
+    heads = c(100, 50),
+    diet_quality = c("High", "Medium")
+  )
+  reg_ref <- dplyr::mutate(reg_no_wt, cohort = NA_character_)
+
+  res_reg <- testthat::expect_no_warning(
+    whep::estimate_energy_demand(reg_no_wt)
+  )
+  ref_reg <- testthat::expect_no_warning(
+    whep::estimate_energy_demand(reg_ref)
+  )
+
+  testthat::expect_identical(
+    res_reg$gleam_region,
+    c("Western Europe", "South Asia")
+  )
+  testthat::expect_true(all(is.na(res_reg$weight)))
+  testthat::expect_identical(res_reg, dplyr::select(ref_reg, -"cohort"))
+
+  # Partial weight with omitted cohort keeps supplied weight and leaves NA row.
+  partial_wt <- tibble::tibble(
+    species = c("Dairy Cattle", "Dairy Cattle"),
+    polity_code = c("DEU-1990-2025", "DEU-1990-2025"),
+    heads = c(100, 100),
+    weight = c(600, NA_real_),
+    diet_quality = c("High", "High")
+  )
+  supplied_only <- whep::estimate_energy_demand(partial_wt[1L, ])
+  res_partial <- testthat::expect_no_warning(
+    whep::estimate_energy_demand(partial_wt)
+  )
+
+  testthat::expect_equal(
+    res_partial$gross_energy[1L],
+    supplied_only$gross_energy[1L],
+    tolerance = 1e-12
+  )
+  testthat::expect_true(is.na(res_partial$weight[2L]))
+  testthat::expect_true(is.na(res_partial$gross_energy[2L]))
+})
+
+testthat::test_that("estimate_energy_demand() and .join_weights() handle 0-row inputs", {
+  empty_no_cohort <- tibble::tibble(
+    species = character(),
+    polity_code = character(),
+    heads = numeric(),
+    diet_quality = character()
+  )
+  res_empty <- testthat::expect_no_warning(
+    whep::estimate_energy_demand(empty_no_cohort)
+  )
+  testthat::expect_equal(nrow(res_empty), 0L)
+  testthat::expect_type(res_empty$weight, "double")
+  testthat::expect_type(res_empty$gleam_region, "character")
+  testthat::expect_type(res_empty$gross_energy, "double")
+
+  jw_empty <- whep:::.join_weights(
+    tibble::tibble(
+      species = character(),
+      species_gen = character(),
+      heads = numeric()
+    )
+  )
+  testthat::expect_equal(nrow(jw_empty), 0L)
+  testthat::expect_type(jw_empty$weight, "double")
+})

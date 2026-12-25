@@ -465,7 +465,11 @@ estimate_energy_demand <- function(
 
   filled <- rep(NA_real_, length(miss))
   sp_m <- data$species_gen[miss]
-  co_m <- data$cohort[miss]
+  co_m <- if (rlang::has_name(data, "cohort")) {
+    data$cohort[miss]
+  } else {
+    rep(NA_character_, length(miss))
+  }
   if (has_reg) {
     key_df <- tibble::new_tibble(
       list(
