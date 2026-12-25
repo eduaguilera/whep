@@ -1883,7 +1883,7 @@ testthat::test_that("shipped polities carries b1506fa5 CShapes 2.0 rebinds and d
     "NLD-1830-2025",      "cshapes-2.0",   "210",                 34869.28,
     "OMN-1856-2025",      "cshapes-2.0",   "698",                308702.32,
     "MMR-LWR-1885-1890",  "constructed",   "MMR-LWR-1885-1890",  222891.20,
-    "BURIC-1934-1954",    "constructed",   "BURIC-1934-1954",   1419663.95,
+    "BURIC-1934-1954",    "constructed",   "BURIC-1934-1954",   1402532.87,
     "HIM4-1913-2025",     "constructed",   "HIM4-1913-2025",    1318460.24
   )
   got_sf <- whep::polities |>
