@@ -590,3 +590,511 @@ test_that("fast row_evidence handles NA vs literal 'NA' conflicts and preserves 
   expect_true(inherits(carried, "whep_restricted_tbl"))
   expect_null(attr(carried, ".internal.selfref"))
 })
+
+test_that("row_evidence handles single keys, typed keys, POSIXt fields, and source_version coercion", {
+  # Single-column key takes the separator-free fast path.
+  single_tbl <- tibble::tribble(
+    ~polity_code,    ~flag,
+    "ESP-1800-2025", "A",
+    "BRA-1909-2025", "E"
+  )
+  ev_single <- whep::row_evidence(
+    single_tbl,
+    source_id = "S1",
+    key = "polity_code",
+    fields = "flag",
+    source_version = NA,
+    recorded_at = as.POSIXct("2026-01-01 07:00:00", tz = "America/New_York")
+  )
+  expect_silent(
+    whep::assert_table_schema(ev_single, whep::row_evidence_schema())
+  )
+  expect_identical(ev_single$row_key, c("BRA-1909-2025", "ESP-1800-2025"))
+  expect_identical(unique(ev_single$key_columns), "polity_code")
+  expect_identical(unique(ev_single$source_version), NA_character_)
+  expect_identical(unique(ev_single$recorded_at), "2026-01-01T12:00:00Z")
+
+  # POSIXlt recorded_at in UTC formats cleanly to ISO-8601.
+  ev_lt <- whep::row_evidence(
+    single_tbl,
+    source_id = "S1",
+    key = "polity_code",
+    fields = "flag",
+    recorded_at = as.POSIXlt("2026-01-01 12:00:00", tz = "UTC")
+  )
+  expect_identical(unique(ev_lt$recorded_at), "2026-01-01T12:00:00Z")
+
+  # Typed key columns (Date, POSIXct, factor, logical) and POSIXt field w/ NA.
+  t1 <- as.POSIXct("2026-01-01 00:00:00", tz = "UTC")
+  t2 <- as.POSIXct("2026-01-02 00:00:00", tz = "UTC")
+  typed <- tibble::tibble(
+    d = as.Date(c("2020-01-01", "2020-01-02")),
+    ts = c(t1, t2),
+    grp = factor(c("b", "a")),
+    ok = c(TRUE, FALSE),
+    obs_ts = c(t1, as.POSIXct(NA, tz = "UTC"))
+  )
+  ev_typed <- whep::row_evidence(
+    typed,
+    source_id = "S_typed",
+    key = c("d", "ts", "grp", "ok"),
+    fields = "obs_ts",
+    recorded_at = stamp()
+  )
+  expect_silent(
+    whep::assert_table_schema(ev_typed, whep::row_evidence_schema())
+  )
+  expect_identical(ev_typed$value, c("2026-01-01T00:00:00Z", NA_character_))
+  expect_identical(whep::evidence_for(typed, ev_typed), ev_typed)
+
+  # Factor key holding the unit separator aborts; list key aborts.
+  bad_fac <- tibble::tibble(k = factor("a\u001fb"), flag = "x")
+  expect_error(
+    whep::row_evidence(bad_fac, "S", "k", "flag", recorded_at = stamp()),
+    class = "whep_error_evidence_key"
+  )
+  bad_list_key <- tibble::tibble(k = list(1L, 2L), flag = c("x", "y"))
+  expect_error(
+    whep::row_evidence(bad_list_key, "S", "k", "flag", recorded_at = stamp()),
+    class = "whep_error_evidence_field"
+  )
+})
+
+test_that("row_evidence validates all malformed key, field, version, and zero-row branches", {
+  rows <- evidence_rows()
+
+  # source_id, source_version, recorded_at NA checks
+  expect_error(
+    whep::row_evidence(rows, NA_character_, c("area_code", "year"), "fao_flag"),
+    class = "whep_error_evidence_input"
+  )
+  expect_error(
+    whep::row_evidence(rows, c("A", "B"), c("area_code", "year"), "fao_flag"),
+    class = "whep_error_evidence_input"
+  )
+  expect_error(
+    whep::row_evidence(
+      rows,
+      "S",
+      c("area_code", "year"),
+      "fao_flag",
+      source_version = ""
+    ),
+    class = "whep_error_evidence_input"
+  )
+  expect_error(
+    whep::row_evidence(
+      rows,
+      "S",
+      c("area_code", "year"),
+      "fao_flag",
+      source_version = c("v1", "v2")
+    ),
+    class = "whep_error_evidence_input"
+  )
+  expect_error(
+    whep::row_evidence(
+      rows,
+      "S",
+      c("area_code", "year"),
+      "fao_flag",
+      recorded_at = as.POSIXct(NA, tz = "UTC")
+    ),
+    class = "whep_error_evidence_input"
+  )
+
+  # key validation: non-character, empty, NA, duplicates, comma in column name
+  expect_error(
+    whep::row_evidence(rows, "S", 1L, "fao_flag"),
+    class = "whep_error_evidence_input"
+  )
+  expect_error(
+    whep::row_evidence(rows, "S", character(), "fao_flag"),
+    class = "whep_error_evidence_input"
+  )
+  expect_error(
+    whep::row_evidence(rows, "S", c("area_code", NA_character_), "fao_flag"),
+    class = "whep_error_evidence_input"
+  )
+  expect_error(
+    whep::row_evidence(rows, "S", c("area_code", "area_code"), "fao_flag"),
+    class = "whep_error_evidence_input"
+  )
+  comma_df <- tibble::tibble("a,b" = 1L, flag = "x")
+  expect_error(
+    whep::row_evidence(comma_df, "S", "a,b", "flag"),
+    class = "whep_error_evidence_input"
+  )
+
+  # fields validation: empty list, data.frame, NA col, duplicate names, partial
+  # unnamed list, list column in data
+  expect_error(
+    whep::row_evidence(rows, "S", c("area_code", "year"), list()),
+    class = "whep_error_evidence_field"
+  )
+  expect_error(
+    whep::row_evidence(
+      rows,
+      "S",
+      c("area_code", "year"),
+      data.frame(fao_flag = "A")
+    ),
+    class = "whep_error_evidence_field"
+  )
+  expect_error(
+    whep::row_evidence(
+      rows,
+      "S",
+      c("area_code", "year"),
+      c("fao_flag", NA_character_)
+    ),
+    class = "whep_error_evidence_field"
+  )
+  expect_error(
+    whep::row_evidence(
+      rows,
+      "S",
+      c("area_code", "year"),
+      c("fao_flag", "fao_flag")
+    ),
+    class = "whep_error_evidence_field"
+  )
+  expect_error(
+    whep::row_evidence(
+      rows,
+      "S",
+      c("area_code", "year"),
+      list(a = "x", a = "y")
+    ),
+    class = "whep_error_evidence_field"
+  )
+  expect_error(
+    whep::row_evidence(
+      rows,
+      "S",
+      c("area_code", "year"),
+      list(a = "x", "y")
+    ),
+    class = "whep_error_evidence_field"
+  )
+  list_col_df <- tibble::tibble(
+    id = 1:2,
+    nested = list(1L, 2L)
+  )
+  expect_error(
+    whep::row_evidence(list_col_df, "S", "id", "nested"),
+    class = "whep_error_evidence_field"
+  )
+
+  # Zero-row data accepts length-1 or length-0 list fields, rejects length-2.
+  zero_df <- rows[0L, ]
+  ev_z1 <- whep::row_evidence(
+    zero_df,
+    "S",
+    c("area_code", "year"),
+    list(method = "reported", flag = character()),
+    recorded_at = stamp()
+  )
+  expect_identical(nrow(ev_z1), 0L)
+  expect_error(
+    whep::row_evidence(
+      zero_df,
+      "S",
+      c("area_code", "year"),
+      list(flag = c("a", "b")),
+      recorded_at = stamp()
+    ),
+    class = "whep_error_evidence_field"
+  )
+})
+
+test_that("row_evidence preserves exact multi-field bijection in strict C-locale order", {
+  # Unsorted mixed-case keys and fields verify radix C-locale ordering and
+  # exact (row_key, field) -> value alignment across permutations.
+  tbl <- tibble::tribble(
+    ~k,  ~z_field, ~A_field, ~a_field,
+    "b", "zb",     "Ab",     "ab",
+    "A", "zA",     "AA",     "aA",
+    "a", "za",     "Aa",     "aa",
+    "B", "zB",     "AB",     "aB"
+  )
+  ev <- whep::row_evidence(
+    tbl,
+    source_id = "S",
+    key = "k",
+    fields = c("z_field", "A_field", "a_field"),
+    recorded_at = stamp()
+  )
+  expect_identical(
+    ev$row_key,
+    rep(c("A", "B", "a", "b"), each = 3L)
+  )
+  expect_identical(
+    ev$field,
+    rep(c("A_field", "a_field", "z_field"), times = 4L)
+  )
+  expect_identical(
+    ev$value,
+    c(
+      "AA",
+      "aA",
+      "zA",
+      "AB",
+      "aB",
+      "zB",
+      "Aa",
+      "aa",
+      "za",
+      "Ab",
+      "ab",
+      "zb"
+    )
+  )
+  expect_identical(whep::combine_row_evidence(ev), ev)
+  expect_identical(whep::evidence_for(tbl, ev), ev)
+})
+
+test_that("combine_row_evidence satisfies algebraic invariants, empty-table rules, and access propagation", {
+  rows <- tibble::tribble(
+    ~polity_code,    ~year, ~flag,
+    "ESP-1800-2025", 2020L, "A",
+    "BRA-1909-2025", 2020L, NA_character_
+  )
+  key <- c("polity_code", "year")
+  t1 <- stamp()
+  t2 <- t1 + 3600
+
+  ev_a <- whep::row_evidence(rows, "A", key, "flag", recorded_at = t1)
+  ev_b <- whep::row_evidence(
+    dplyr::mutate(rows, flag = c("E", "I")),
+    "B",
+    key,
+    "flag",
+    recorded_at = t1
+  )
+  ev_c <- whep::row_evidence(
+    dplyr::mutate(rows, flag = c("A", "M")),
+    "A",
+    key,
+    "flag",
+    recorded_at = t2
+  )
+
+  # Associativity and commutativity across 3 parts including multi-timestamp
+  # claims from the same producer.
+  lhs <- whep::combine_row_evidence(
+    whep::combine_row_evidence(ev_a, ev_b),
+    ev_c
+  )
+  rhs <- whep::combine_row_evidence(
+    ev_a,
+    whep::combine_row_evidence(ev_b, ev_c)
+  )
+  expect_identical(lhs, rhs)
+  expect_identical(whep::combine_row_evidence(ev_c, ev_a, ev_b), lhs)
+  expect_identical(
+    whep::combine_row_evidence(list(ev_a), ev_b, list(ev_c)),
+    lhs
+  )
+
+  # NA values sort last within (row_key, field, source_id, recorded_at).
+  ev_na <- whep::row_evidence(
+    rows[1L, ],
+    "A",
+    key,
+    list(flag = NA_character_),
+    recorded_at = t1
+  )
+  with_na <- whep::combine_row_evidence(ev_na, ev_a[2L, ])
+  expect_identical(with_na$value, c("A", NA_character_))
+
+  # Zero-row tables impose no key constraint and propagate restricted access.
+  empty_pub <- whep::row_evidence(
+    rows[0L, ],
+    "E",
+    "polity_code",
+    "flag",
+    recorded_at = t1
+  )
+  tag_r <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  empty_r <- whep::whep_carry_access(empty_pub, tag_r)
+
+  comb_empty <- whep::combine_row_evidence(empty_pub, empty_r)
+  expect_identical(nrow(comb_empty), 0L)
+  expect_true(inherits(comb_empty, "whep_restricted_tbl"))
+  expect_identical(whep::whep_data_access(comb_empty), "restricted")
+
+  comb_mix <- whep::combine_row_evidence(empty_r, ev_a)
+  expect_identical(nrow(comb_mix), nrow(ev_a))
+  expect_identical(whep::whep_data_access(comb_mix), "restricted")
+  expect_identical(comb_mix$row_key, ev_a$row_key)
+
+  # Empty list aborts; malformed list element aborts with schema violation.
+  expect_error(
+    whep::combine_row_evidence(list()),
+    class = "whep_error_evidence_input"
+  )
+  expect_error(
+    whep::combine_row_evidence(list(ev_a, tibble::tibble(x = 1L))),
+    class = "whep_error_schema_violation"
+  )
+})
+
+test_that("evidence_conflicts handles 0-row, 1-row, self-conflict, and multi-conflict sorting", {
+  rows <- tibble::tribble(
+    ~polity_code,    ~year, ~flag,
+    "ESP-1800-2025", 2020L, "A",
+    "BRA-1909-2025", 2020L, "E"
+  )
+  key <- c("polity_code", "year")
+  tag_r <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+
+  # 0-row and 1-row fast paths preserve schema and restricted access.
+  ev0 <- whep::row_evidence(rows[0L, ], "A", key, "flag", recorded_at = stamp())
+  ev0_r <- whep::whep_carry_access(ev0, tag_r)
+  c0 <- whep::evidence_conflicts(ev0_r)
+  expect_identical(nrow(c0), 0L)
+  expect_identical(whep::whep_data_access(c0), "restricted")
+  expect_null(attr(c0, ".internal.selfref"))
+
+  ev1 <- whep::row_evidence(rows[1L, ], "A", key, "flag", recorded_at = stamp())
+  ev1_r <- whep::whep_carry_access(ev1, tag_r)
+  c1 <- whep::evidence_conflicts(ev1_r)
+  expect_identical(nrow(c1), 0L)
+  expect_identical(whep::whep_data_access(c1), "restricted")
+
+  # Same producer disagreeing with itself across runs deduplicates source_ids.
+  ev_self <- whep::combine_row_evidence(
+    whep::row_evidence(
+      rows[1L, ],
+      "S1",
+      key,
+      list(flag = "A"),
+      recorded_at = stamp()
+    ),
+    whep::row_evidence(
+      rows[1L, ],
+      "S1",
+      key,
+      list(flag = "E"),
+      recorded_at = stamp() + 60
+    )
+  )
+  c_self <- whep::evidence_conflicts(ev_self)
+  expect_identical(nrow(c_self), 1L)
+  expect_identical(c_self$n_values, 2L)
+  expect_identical(c_self$values, "A | E")
+  expect_identical(c_self$source_ids, "S1")
+
+  # Multiple conflicts across keys and fields, passed in reversed row order.
+  multi <- whep::combine_row_evidence(
+    whep::row_evidence(
+      rows,
+      "S3",
+      key,
+      list(f2 = c("z", "y"), f1 = c("1", "1")),
+      recorded_at = stamp()
+    ),
+    whep::row_evidence(
+      rows,
+      "S1",
+      key,
+      list(f2 = c("a", "y"), f1 = c("2", "3")),
+      recorded_at = stamp()
+    ),
+    whep::row_evidence(
+      rows,
+      "S2",
+      key,
+      list(f2 = c(NA_character_, "y"), f1 = c("1", "4")),
+      recorded_at = stamp()
+    )
+  )
+  conf <- whep::evidence_conflicts(multi[rev(seq_len(nrow(multi))), ])
+  expect_identical(nrow(conf), 3L)
+  expect_identical(
+    conf$field,
+    c("f1", "f1", "f2")
+  )
+  expect_identical(conf$n_values, c(3L, 2L, 3L))
+  expect_identical(conf$values, c("1 | 3 | 4", "1 | 2", "NA | a | z"))
+  expect_identical(
+    conf$source_ids,
+    c("S1, S2, S3", "S1, S2, S3", "S1, S2, S3")
+  )
+})
+
+test_that("evidence_for handles zero-row, disjoint, unsorted, mixed-key, and idempotency cases", {
+  ev <- sample_evidence()
+  tag_r <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  ev_r <- whep::whep_carry_access(ev, tag_r)
+  rows <- evidence_rows()
+
+  # Zero-row data against non-empty evidence: silent, 0 rows, restricted carried.
+  expect_no_warning(
+    out_z <- whep::evidence_for(rows[0L, ], ev_r)
+  )
+  expect_identical(nrow(out_z), 0L)
+  expect_identical(whep::whep_data_access(out_z), "restricted")
+
+  # Disjoint data: warns and returns 0-row prototype carrying restricted access.
+  disjoint <- tibble::tibble(area_code = 999L, year = 2020L)
+  expect_warning(
+    out_d <- whep::evidence_for(disjoint, ev_r),
+    class = "whep_warn_evidence_gap"
+  )
+  expect_identical(nrow(out_d), 0L)
+  expect_identical(whep::whep_data_access(out_d), "restricted")
+
+  # Zero-row evidence carries restricted access from either data or evidence.
+  empty_ev <- whep::row_evidence(
+    rows[0L, ],
+    "S",
+    c("area_code", "year"),
+    "fao_flag",
+    recorded_at = stamp()
+  )
+  expect_identical(
+    whep::whep_data_access(
+      whep::evidence_for(whep::whep_carry_access(rows, tag_r), empty_ev)
+    ),
+    "restricted"
+  )
+  expect_identical(
+    whep::whep_data_access(
+      whep::evidence_for(rows, whep::whep_carry_access(empty_ev, tag_r))
+    ),
+    "restricted"
+  )
+
+  # Unsorted evidence is canonicalised and evidence_for is idempotent.
+  unsorted_ev <- ev[rev(seq_len(nrow(ev))), ]
+  realigned <- whep::evidence_for(rows, unsorted_ev)
+  expect_identical(realigned, ev)
+  expect_identical(whep::evidence_for(rows, realigned), realigned)
+
+  # Evidence mixing two key_columns values aborts cleanly.
+  mixed_ev <- ev
+  mixed_ev$key_columns[1L] <- "year"
+  expect_error(
+    whep::evidence_for(rows, mixed_ev),
+    class = "whep_error_evidence_key"
+  )
+
+  # Missing or separator-bearing key values in data abort; bad evidence aborts.
+  na_key_data <- tibble::tibble(area_code = c(724L, NA_integer_), year = 2020L)
+  expect_error(
+    whep::evidence_for(na_key_data, ev),
+    class = "whep_error_evidence_key"
+  )
+  expect_error(
+    whep::evidence_for(rows, tibble::tibble(x = 1L)),
+    class = "whep_error_schema_violation"
+  )
+})

@@ -722,3 +722,384 @@ testthat::test_that("calculate_critical_n carries restricted-input provenance an
   testthat::expect_identical(whep::whep_data_access(out_r), "restricted")
   testthat::expect_null(attr(out_r, ".internal.selfref"))
 })
+
+testthat::test_that("calculate_critical_n handles 0-row and non-agricultural inputs cleanly", {
+  ex <- whep:::.example_critical_n_inputs()
+
+  empty_out <- whep::calculate_critical_n(inputs = ex[0L, ])
+  testthat::expect_identical(nrow(empty_out), 0L)
+  testthat::expect_identical(
+    names(empty_out),
+    c(
+      "cell_id",
+      "lon",
+      "lat",
+      "image_region",
+      "critical_threshold",
+      "critical_land_use",
+      "area_ha",
+      "critical_n_input_kgn_ha",
+      "critical_n_surplus_kgn_ha",
+      "current_n_input_kgn_ha",
+      "current_n_surplus_kgn_ha",
+      "critical_rule",
+      "method_critical_n"
+    )
+  )
+  testthat::expect_null(attr(empty_out, ".internal.selfref"))
+
+  tag_r <- whep::whep_carry_access(
+    dplyr::mutate(ex[1L, ], data_access = "restricted")
+  )
+  empty_r <- whep::whep_carry_access(ex[0L, ], tag_r)
+  empty_r_out <- whep::calculate_critical_n(inputs = empty_r)
+  testthat::expect_identical(nrow(empty_r_out), 0L)
+  testthat::expect_identical(whep::whep_data_access(empty_r_out), "restricted")
+
+  # Natural-only cell yields 0 rows without failing input guards.
+  nat_only <- ex[1L, ]
+  nat_only$area_arable_ha <- 0
+  nat_only$area_intensive_ha <- 0
+  testthat::expect_identical(
+    nrow(whep::calculate_critical_n(inputs = nat_only)),
+    0L
+  )
+
+  # Missing flows on non-agricultural rows alongside valid agricultural rows
+  # are ignored rather than tripping the agricultural NA check.
+  nat_na <- nat_only
+  nat_na$cell_id <- 999999L
+  nat_na$nh3_storage_kg <- NA_real_
+  nat_na$runoff_l <- NA_real_
+  na_area <- nat_only
+  na_area$cell_id <- 999998L
+  na_area$area_arable_ha <- NA_real_
+  na_area$area_intensive_ha <- NA_real_
+  na_area$deposition_kg <- NA_real_
+  mixed <- dplyr::bind_rows(ex[1L, ], nat_na, na_area)
+  out_mixed <- whep::calculate_critical_n(inputs = mixed)
+  testthat::expect_identical(unique(out_mixed$cell_id), ex$cell_id[1L])
+})
+
+testthat::test_that("calculate_critical_n refuses zero leaching, deposition, and uptake", {
+  ex <- whep:::.example_critical_n_inputs()
+
+  no_leach <- ex
+  no_leach$leaching_ag_kg <- 0
+  testthat::expect_error(
+    whep::calculate_critical_n(inputs = no_leach),
+    class = "whep_absent_input"
+  )
+
+  no_dep <- ex
+  no_dep$deposition_kg <- 0
+  testthat::expect_error(
+    whep::calculate_critical_n(inputs = no_dep),
+    class = "whep_absent_input"
+  )
+
+  no_up <- ex
+  no_up$uptake_arable_kg <- 0
+  no_up$uptake_intensive_kg <- 0
+  testthat::expect_error(
+    whep::calculate_critical_n(inputs = no_up),
+    class = "whep_absent_input"
+  )
+})
+
+testthat::test_that("calculate_critical_n archive orchestration honours verify_source", {
+  ex <- whep:::.example_critical_n_inputs()
+  state <- new.env(parent = emptyenv())
+  state$verified_paths <- NULL
+  state$verify_calls <- 0L
+  state$read_root <- NULL
+
+  testthat::local_mocked_bindings(
+    .resolve_critical_n_dir = function(dir) "/mock/dir",
+    .critn_root_path = function(dir) file.path(dir, "root"),
+    .critn_verify_paths = function(root, paths) {
+      state$verify_calls <- state$verify_calls + 1L
+      state$verified_paths <- paths
+      invisible(NULL)
+    },
+    .critn_read_inputs = function(root) {
+      state$read_root <- root
+      ex
+    },
+    .package = "whep"
+  )
+
+  ref <- whep::calculate_critical_n(inputs = ex)
+  out_ver <- whep::calculate_critical_n(dir = "ignored", verify_source = TRUE)
+  testthat::expect_identical(out_ver, ref)
+  testthat::expect_identical(state$verify_calls, 1L)
+  testthat::expect_identical(state$read_root, "/mock/dir/root")
+  testthat::expect_identical(
+    state$verified_paths,
+    whep:::.critn_input_paths()
+  )
+  testthat::expect_identical(
+    length(whep:::.critn_input_paths()),
+    nrow(whep:::.critn_input_specs())
+  )
+
+  out_nover <- whep::calculate_critical_n(
+    dir = "ignored",
+    verify_source = FALSE
+  )
+  testthat::expect_identical(out_nover, ref)
+  testthat::expect_identical(state$verify_calls, 1L)
+})
+
+testthat::test_that(".critn_read_vector and .critn_read_inputs parse canonical grids and abort on bad rasters", {
+  tmp <- withr::local_tempdir()
+  testthat::expect_error(
+    whep:::.critn_read_vector(file.path(tmp, "missing.asc")),
+    "not found"
+  )
+
+  bad_grid <- file.path(tmp, "bad.asc")
+  writeLines(
+    c(
+      "ncols 2",
+      "nrows 2",
+      "xllcorner -180",
+      "yllcorner -90",
+      "cellsize 0.5",
+      "NODATA_value -9999",
+      "1 2",
+      "3 4"
+    ),
+    bad_grid
+  )
+  testthat::expect_error(
+    whep:::.critn_read_vector(bad_grid),
+    "canonical 0.5-degree grid"
+  )
+
+  # Valid minimal 720x360 ESRI ASCII raster with NODATA -> NA_real_.
+  good_grid <- file.path(tmp, "good.asc")
+  n_cells <- 720L * 360L
+  vals <- rep(-9999, n_cells)
+  vals[c(1L, n_cells)] <- c(12.5, 42)
+  writeLines(
+    c(
+      "ncols 720",
+      "nrows 360",
+      "xllcorner -180",
+      "yllcorner -90",
+      "cellsize 0.5",
+      "NODATA_value -9999",
+      paste(vals, collapse = " ")
+    ),
+    good_grid
+  )
+  parsed <- whep:::.critn_read_vector(good_grid)
+  testthat::expect_identical(length(parsed), n_cells)
+  testthat::expect_identical(parsed[1L], 12.5)
+  testthat::expect_identical(parsed[n_cells], 42)
+  testthat::expect_true(all(is.na(parsed[c(2L, n_cells - 1L)])))
+
+  # .critn_read_inputs() computes canonical lon/lat and integer types.
+  testthat::local_mocked_bindings(
+    .critn_read_vector = function(path) {
+      out <- rep(NA_real_, n_cells)
+      nm <- sub("\\.asc$", "", basename(path))
+      val <- if (nm == "gnlct") {
+        12
+      } else if (nm == "image_region28") {
+        11
+      } else {
+        100
+      }
+      out[c(1L, n_cells)] <- val
+      out
+    },
+    .package = "whep"
+  )
+  tbl <- whep:::.critn_read_inputs(tmp)
+  testthat::expect_identical(tbl$cell_id, c(1L, n_cells))
+  testthat::expect_equal(tbl$lon, c(-179.75, 179.75))
+  testthat::expect_equal(tbl$lat, c(89.75, -89.75))
+  testthat::expect_identical(tbl$biome, c(12L, 12L))
+  testthat::expect_identical(tbl$image_region, c(11L, 11L))
+})
+
+testthat::test_that("forward model, scope aggregation, storage NH3, and row ordering satisfy conservation invariants", {
+  ex <- whep:::.example_critical_n_inputs()
+  prep <- whep:::.critn_prepare(ex)
+
+  # Forward model at current inputs reproduces current deposition and surface
+  # water load exactly on cells whose fertiliser share is strictly interior.
+  fwd <- whep:::.critn_forward(prep, prep$x_ara, prep$x_igl)
+  cur_load <- ex$surface_runoff_ag_kg +
+    ex$surface_runoff_natural_kg +
+    ex$groundwater_ag_kg +
+    ex$groundwater_natural_kg +
+    ex$erosion_ag_kg +
+    ex$erosion_natural_kg +
+    ex$wastewater_kg +
+    ex$allochthonous_kg +
+    ex$aquaculture_kg +
+    ex$deposition_water_kg
+  # Cell 1 (India) and cell 2 (US) have interior arable shares and no igl.
+  testthat::expect_equal(fwd$emission[1:2], prep$deposition_corr[1:2])
+  testthat::expect_equal(fwd$load[1:2], cur_load[1:2])
+
+  # Storage NH3 conservation across arable, intensive and extensive partitions,
+  # including zero net manure cells (no NaN propagation).
+  no_man <- ex[1L, ]
+  no_man$manure_net_arable_kg <- 0
+  no_man$manure_net_intensive_kg <- 0
+  no_man$manure_net_extensive_kg <- 0
+  prep_nm <- whep:::.critn_prepare(no_man)
+  testthat::expect_identical(prep_nm$storage_ara, 0)
+  testthat::expect_identical(prep_nm$storage_igl, 0)
+  testthat::expect_true(is.finite(prep_nm$x_ara))
+
+  # Scope "all" equals the exact area-weighted sum of defined ara + igl across
+  # every threshold, and equals the sole land use on single-use cells.
+  out <- whep::calculate_critical_n(inputs = ex)
+  for (th in c("de", "sw", "gw", "mi")) {
+    sub <- dplyr::filter(out, .data$critical_threshold == .env$th)
+    mix_all <- dplyr::filter(
+      sub,
+      .data$cell_id == 59642L,
+      .data$critical_land_use == "all"
+    )
+    mix_parts <- dplyr::filter(
+      sub,
+      .data$cell_id == 59642L,
+      .data$critical_land_use != "all"
+    )
+    testthat::expect_equal(mix_all$area_ha, sum(mix_parts$area_ha))
+    testthat::expect_equal(
+      mix_all$critical_n_input_kgn_ha * mix_all$area_ha,
+      sum(mix_parts$critical_n_input_kgn_ha * mix_parts$area_ha)
+    )
+    testthat::expect_equal(
+      mix_all$critical_n_surplus_kgn_ha * mix_all$area_ha,
+      sum(mix_parts$critical_n_surplus_kgn_ha * mix_parts$area_ha)
+    )
+    testthat::expect_equal(
+      mix_all$current_n_input_kgn_ha * mix_all$area_ha,
+      sum(mix_parts$current_n_input_kgn_ha * mix_parts$area_ha)
+    )
+    testthat::expect_equal(
+      mix_all$current_n_surplus_kgn_ha * mix_all$area_ha,
+      sum(mix_parts$current_n_surplus_kgn_ha * mix_parts$area_ha)
+    )
+
+    # Intensive-grassland-only cell (61591): "all" matches "igl" identically.
+    igl_row <- dplyr::filter(
+      sub,
+      .data$cell_id == 61591L,
+      .data$critical_land_use == "igl"
+    )
+    igl_all <- dplyr::filter(
+      sub,
+      .data$cell_id == 61591L,
+      .data$critical_land_use == "all"
+    )
+    testthat::expect_equal(igl_all$area_ha, igl_row$area_ha)
+    testthat::expect_equal(
+      igl_all$critical_n_input_kgn_ha,
+      igl_row$critical_n_input_kgn_ha
+    )
+    testthat::expect_equal(
+      igl_all$critical_n_surplus_kgn_ha,
+      igl_row$critical_n_surplus_kgn_ha
+    )
+  }
+
+  # Row-order invariance: shuffled inputs produce identical allowances per key.
+  ord <- c("cell_id", "critical_threshold", "critical_land_use")
+  out_shuf <- whep::calculate_critical_n(inputs = ex[c(4L, 2L, 1L, 3L), ]) |>
+    dplyr::arrange(dplyr::across(dplyr::all_of(ord)))
+  out_ref <- dplyr::arrange(out, dplyr::across(dplyr::all_of(ord)))
+  testthat::expect_equal(out_shuf, out_ref)
+
+  # Mixed cell where arable has zero fertiliser and manure keeps igl defined.
+  zero_ara <- ex[3L, ]
+  zero_ara$fertilizer_net_arable_kg <- 0
+  zero_ara$manure_net_arable_kg <- 0
+  zero_ara$nh3_fertilizer_arable_kg <- 0
+  zero_ara$nh3_spreading_arable_kg <- 0
+  out_za <- whep::calculate_critical_n(inputs = zero_ara)
+  testthat::expect_false("ara" %in% out_za$critical_land_use)
+  testthat::expect_setequal(unique(out_za$critical_land_use), c("igl", "all"))
+  testthat::expect_true(all(is.finite(out_za$critical_n_input_kgn_ha)))
+})
+
+testthat::test_that("tie-breaking order and low-level critn helpers guard edge cases", {
+  # .critn_pick_threshold breaks ties in de -> sw -> gw order; gw wins only
+  # when strictly below both de and sw.
+  mk <- function(fl, pre, cut, fn) {
+    list(floor_ara = fl, pre_ara = pre, cut_ara = cut, final_ara = fn)
+  }
+  resolved <- list(
+    de = mk(
+      c(0, 5, 10, 10),
+      c(1, 1, 1, 1),
+      c(FALSE, FALSE, FALSE, TRUE),
+      c(0, 5, 10, 8)
+    ),
+    sw = mk(
+      c(0, 0, 10, 20),
+      c(2, 2, 2, 2),
+      c(FALSE, FALSE, FALSE, FALSE),
+      c(0, 0, 10, 20)
+    ),
+    gw = mk(
+      c(0, 0, 2, 30),
+      c(3, 3, 3, 3),
+      c(FALSE, FALSE, TRUE, FALSE),
+      c(0, 0, 2, 30)
+    )
+  )
+  picked <- whep:::.critn_pick_threshold(resolved, "ara")
+  testthat::expect_identical(picked$pre, c(1, 2, 3, 1))
+  testthat::expect_identical(picked$cut, c(FALSE, FALSE, TRUE, TRUE))
+  testthat::expect_identical(picked$final, c(0, 0, 2, 8))
+
+  # .critn_div maps non-finite divisions to zero.
+  testthat::expect_identical(
+    whep:::.critn_div(c(0, 1, -1, NA_real_, 6), c(0, 0, 0, 2, 3)),
+    c(0, 0, 0, 0, 2)
+  )
+
+  # .critn_nh3_emit prevents 0 * Inf = NaN and NA * Inf = NaN.
+  testthat::expect_identical(
+    whep:::.critn_nh3_emit(c(0, NA_real_, 0.2), c(Inf, Inf, 10)),
+    c(0, 0, 2)
+  )
+
+  # .critn_rule prioritises yield_potential_cap over non_agricultural_floor.
+  testthat::expect_identical(
+    whep:::.critn_rule(c(0, 0, 5, NA_real_), c(TRUE, FALSE, FALSE, FALSE)),
+    c(
+      "yield_potential_cap",
+      "non_agricultural_floor",
+      "environmental_threshold",
+      "environmental_threshold"
+    )
+  )
+
+  # .critn_ifelse on length-0, mixed scalar/vector, and all-NA conditions.
+  testthat::expect_identical(
+    whep:::.critn_ifelse(logical(), numeric(), numeric()),
+    numeric()
+  )
+  testthat::expect_identical(
+    whep:::.critn_ifelse(c(TRUE, FALSE, NA), 99, c(1, 2, 3)),
+    c(99, 2, NA_real_)
+  )
+  testthat::expect_identical(
+    whep:::.critn_ifelse(c(TRUE, FALSE, NA), c(10, 20, 30), 0),
+    c(10, 0, NA_real_)
+  )
+  testthat::expect_identical(
+    whep:::.critn_ifelse(c(NA, NA), "y", "n"),
+    c(NA_character_, NA_character_)
+  )
+})

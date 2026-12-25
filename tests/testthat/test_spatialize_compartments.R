@@ -658,3 +658,585 @@ testthat::test_that(".spatialize_to_bucket fast path matches reference on folded
   testthat::expect_identical(nrow(empty_r), 0L)
   testthat::expect_identical(whep::whep_data_access(empty_r), "restricted")
 })
+
+testthat::test_that(".normalize_country_grid validates pure polity_code, Inf/NaN shares, and level columns", {
+  # Pure polity_code grid (no area_code), including 0-row schema
+  pol_grid <- tibble::tibble(
+    lon = c(0.25, 0.75),
+    lat = c(50.25, 50.25),
+    polity_code = c("ESP-1800-2025", "FRA-1919-2025"),
+    polity_frac = c(0.4, 0.6)
+  )
+  norm_pol <- whep:::.normalize_country_grid(pol_grid)
+  testthat::expect_equal(norm_pol$cell_area_frac, c(0.4, 0.6))
+  testthat::expect_false("area_code" %in% names(norm_pol))
+  testthat::expect_identical(
+    nrow(whep:::.normalize_country_grid(pol_grid[0L, ])),
+    0L
+  )
+
+  # Missing both polity_code and area_code, or missing lon/lat, aborts
+  testthat::expect_error(
+    whep:::.normalize_country_grid(
+      tibble::tibble(lon = 0.25, lat = 50.25, cell_area_frac = 1)
+    ),
+    "polity_code"
+  )
+  testthat::expect_error(
+    whep:::.normalize_country_grid(
+      tibble::tibble(lon = 0.25, polity_code = "A", cell_area_frac = 1)
+    ),
+    "lat"
+  )
+
+  # Non-finite shares (Inf, -Inf, NaN) abort
+  for (bad_val in c(Inf, -Inf, NaN)) {
+    g_bad <- tibble::tibble(
+      lon = 0.25,
+      lat = 50.25,
+      polity_code = "A",
+      cell_area_frac = bad_val
+    )
+    testthat::expect_error(whep:::.normalize_country_grid(g_bad))
+  }
+
+  # Granted-depth level columns pass unchanged when valid, including all-NA
+  # logical columns from parquet round-trips.
+  lvl_ok <- tibble::tibble(
+    lon = c(0.25, 0.75),
+    lat = c(50.25, 50.25),
+    polity_code = c("ESP-1800-2025", "ESP-1800-2025"),
+    cell_area_frac = c(0.5, 0.5),
+    level_polity_code = c("ESP-MD", "ESP-CT"),
+    level = c(1L, 0L)
+  )
+  res_lvl <- whep:::.normalize_country_grid(lvl_ok)
+  testthat::expect_identical(res_lvl$level_polity_code, c("ESP-MD", "ESP-CT"))
+  testthat::expect_identical(res_lvl$level, c(1L, 0L))
+
+  lvl_all_na <- dplyr::mutate(
+    pol_grid,
+    level_polity_code = NA,
+    level = NA
+  )
+  res_na <- whep:::.normalize_country_grid(lvl_all_na)
+  testthat::expect_true(is.logical(res_na$level_polity_code))
+  testthat::expect_true(is.logical(res_na$level))
+
+  # Invalid level_polity_code (factor, integer) and level (negative, fractional,
+  # character, -Inf) abort cleanly.
+  testthat::expect_error(
+    whep:::.normalize_country_grid(
+      dplyr::mutate(pol_grid, level_polity_code = factor(c("a", "b")))
+    ),
+    "level_polity_code"
+  )
+  testthat::expect_error(
+    whep:::.normalize_country_grid(
+      dplyr::mutate(pol_grid, level_polity_code = c(1L, 2L))
+    ),
+    "level_polity_code"
+  )
+  for (bad_lvl in list(c(-1, 0), c(0.5, 1), c("0", "1"), c(-Inf, 0))) {
+    testthat::expect_error(
+      whep:::.normalize_country_grid(dplyr::mutate(pol_grid, level = bad_lvl)),
+      "containment depth"
+    )
+  }
+})
+
+testthat::test_that("compartment id/join helpers support native polity_code and level_polity_code", {
+  tbl <- tibble::tibble(
+    level_polity_code = "ESP-MD",
+    polity_code = "ESP-1800-2025",
+    cell_id = 1L,
+    polycell_id = "pc1",
+    lon = 0.25,
+    lat = 50.25
+  )
+  # Fixed column order: polycell_id, cell_id, polity_code, level_polity_code
+  testthat::expect_identical(
+    whep:::.compartment_id_cols(tbl),
+    c("polycell_id", "cell_id", "polity_code", "level_polity_code")
+  )
+  testthat::expect_identical(
+    whep:::.compartment_cell_cols(tbl),
+    c(
+      "polycell_id",
+      "cell_id",
+      "polity_code",
+      "level_polity_code",
+      "lon",
+      "lat"
+    )
+  )
+  testthat::expect_error(
+    whep:::.compartment_join_cols(
+      tbl,
+      dplyr::select(tbl, -"level_polity_code"),
+      "x",
+      "y"
+    ),
+    "level_polity_code"
+  )
+  testthat::expect_error(
+    whep:::.compartment_join_cols(
+      tbl,
+      dplyr::select(tbl, -"polity_code"),
+      "x",
+      "y"
+    ),
+    "polity_code"
+  )
+})
+
+testthat::test_that(".resolve_spatialize_area_key, .spatialize_apply_area_key, and .spatialize_to_bucket no-NA path conserve mass", {
+  testthat::expect_identical(
+    whep:::.resolve_spatialize_area_key(NULL),
+    "grid"
+  )
+  testthat::expect_identical(
+    whep:::.resolve_spatialize_area_key("grid"),
+    "grid"
+  )
+  testthat::expect_identical(
+    whep:::.resolve_spatialize_area_key("polity_area"),
+    "polity_area"
+  )
+  testthat::expect_error(
+    whep:::.resolve_spatialize_area_key("bogus"),
+    "area_key"
+  )
+
+  warn_env <- new.env(parent = emptyenv())
+  warn_env$called <- 0L
+  testthat::local_mocked_bindings(
+    .warn_cell_polity_off_bucket = function(x) {
+      warn_env$called <- warn_env$called + 1L
+      invisible(NULL)
+    },
+    .cell_polity_bucket_lookup = function() {
+      tibble::tibble(
+        area_code = c(276L, 277L),
+        polity_area_code = c(206L, 206L)
+      )
+    },
+    .package = "whep"
+  )
+
+  # No-NA input exercises the has_na == FALSE fast path with duplicate raw
+  # codes inside a folded bucket, a single folded row, and an unmapped code.
+  inp <- tibble::tribble(
+    ~lon, ~lat,  ~area_code, ~year, ~item_prod_code, ~rainfed_ha, ~irrigated_ha,
+    0.25, 10.25, 276L,       2000L, 15L,             60,          6,
+    0.25, 10.25, 276L,       2000L, 15L,             40,          4,
+    0.25, 10.25, 277L,       2000L, 15L,             50,          5,
+    0.75, 10.25, 277L,       2000L, 15L,             25,          2,
+    1.25, 10.25, 724L,       2000L, 15L,             80,          8
+  )
+
+  grid_out <- whep:::.spatialize_apply_area_key(
+    inp,
+    "grid",
+    c("rainfed_ha", "irrigated_ha")
+  )
+  testthat::expect_identical(grid_out, inp)
+  testthat::expect_identical(warn_env$called, 1L)
+
+  buck_out <- whep:::.spatialize_apply_area_key(
+    inp,
+    "polity_area",
+    c("rainfed_ha", "irrigated_ha", "absent_col")
+  )
+  testthat::expect_null(attr(buck_out, ".internal.selfref"))
+  testthat::expect_identical(nrow(buck_out), 3L)
+
+  # Exact mass conservation across all numeric value columns
+  testthat::expect_equal(sum(buck_out$rainfed_ha), sum(inp$rainfed_ha))
+  testthat::expect_equal(sum(buck_out$irrigated_ha), sum(inp$irrigated_ha))
+
+  mixed_row <- buck_out[buck_out$lon == 0.25, ]
+  testthat::expect_identical(mixed_row$area_code, 206L)
+  testthat::expect_identical(mixed_row$grid_area_code, "276+277")
+  testthat::expect_equal(mixed_row$rainfed_ha, 150)
+
+  single_row <- buck_out[buck_out$lon == 0.75, ]
+  testthat::expect_identical(single_row$area_code, 206L)
+  testthat::expect_identical(single_row$grid_area_code, "277")
+
+  unmapped <- buck_out[buck_out$lon == 1.25, ]
+  testthat::expect_identical(unmapped$area_code, 724L)
+  testthat::expect_identical(unmapped$grid_area_code, "724")
+
+  # Does not mutate a data.table caller input in place.
+  dt_in <- data.table::as.data.table(inp)
+  dt_copy <- data.table::copy(dt_in)
+  whep:::.spatialize_to_bucket(dt_in, c("rainfed_ha", "irrigated_ha"))
+  testthat::expect_identical(dt_in, dt_copy)
+})
+
+testthat::test_that(".warn_grid_missing_reporters handles legacy area_code, missing value_col, and 0-row inputs", {
+  fn <- whep:::.warn_grid_missing_reporters
+
+  # Legacy numeric static path sorts missing area_codes numerically (2 before 10)
+  nat_leg <- tibble::tribble(
+    ~area_code, ~harvested_area_ha,
+    1L,         100,
+    10L,        300,
+    2L,         50
+  )
+  grid_leg <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    area_code = 1L,
+    cell_area_frac = 1
+  )
+  w_leg <- testthat::capture_warnings(
+    fn(nat_leg, grid_leg, "harvested_area_ha", "ha")
+  )
+  testthat::expect_match(w_leg, "2 reporting areas", all = FALSE)
+  testthat::expect_match(w_leg, "350 ha", all = FALSE)
+  testthat::expect_match(w_leg, "2 and 10", all = FALSE)
+
+  # Absent value_col omits the stake string cleanly (static and year-aware)
+  w_noval <- testthat::capture_warnings(
+    fn(dplyr::select(nat_leg, "area_code"), grid_leg, "harvested_area_ha", "ha")
+  )
+  testthat::expect_match(w_noval, "2 reporting areas", all = FALSE)
+  testthat::expect_no_match(w_noval, "carrying")
+
+  grid_leg_dyn <- tibble::tribble(
+    ~lon, ~lat,  ~area_code, ~start_year, ~end_year,
+    0.25, 50.25, 1L,         1990L,       2000L,
+    0.25, 50.25, 1L,         2000L,       2020L
+  )
+  nat_leg_dyn <- tibble::tribble(
+    ~area_code, ~year, ~heads,
+    1L,         1995L, 100,
+    10L,        1995L, 50,
+    2L,         1995L, 25
+  )
+  w_ldyn <- testthat::capture_warnings(
+    fn(nat_leg_dyn, grid_leg_dyn, "heads", "head")
+  )
+  testthat::expect_match(w_ldyn, "2 \\(area_code, year\\) pairs", all = FALSE)
+  testthat::expect_match(w_ldyn, "2 in 1995 \\(25\\)", all = FALSE)
+  testthat::expect_match(w_ldyn, "10 in 1995 \\(50\\)", all = FALSE)
+
+  w_ldyn_nv <- testthat::capture_warnings(
+    fn(dplyr::select(nat_leg_dyn, -"heads"), grid_leg_dyn, "heads", "head")
+  )
+  testthat::expect_match(w_ldyn_nv, "2 in 1995", all = FALSE)
+
+  # Zero-row national emits no warning on both static and year-aware grids.
+  testthat::expect_no_warning(
+    fn(nat_leg[0L, ], grid_leg, "harvested_area_ha", "ha")
+  )
+  testthat::expect_no_warning(
+    fn(nat_leg_dyn[0L, ], grid_leg_dyn, "heads", "head")
+  )
+})
+
+testthat::test_that(".filter_country_grid_year uses strict half-open intervals on native polity_code grids", {
+  # Native polity_code grid (without area_code) excludes end_year even at the
+  # terminal year of the grid (strict [start_year, end_year)).
+  native_grid <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~start_year, ~end_year,
+    0.25, 0.25, "RUS-1991-2014", 1991L,       2014L,
+    0.25, 0.25, "RUS-2014-2025", 2014L,       2025L
+  )
+  testthat::expect_identical(
+    whep:::.filter_country_grid_year(native_grid, 2013L)$polity_code,
+    "RUS-1991-2014"
+  )
+  testthat::expect_identical(
+    whep:::.filter_country_grid_year(native_grid, 2014L)$polity_code,
+    "RUS-2014-2025"
+  )
+  testthat::expect_identical(
+    whep:::.filter_country_grid_year(native_grid, 2024L)$polity_code,
+    "RUS-2014-2025"
+  )
+  testthat::expect_identical(
+    nrow(whep:::.filter_country_grid_year(native_grid, 2025L)),
+    0L
+  )
+
+  # .compartment_interval_groups fallback when no grouping columns exist.
+  no_cols <- tibble::tibble(polity_code = c("A", "B"))
+  testthat::expect_identical(
+    whep:::.compartment_interval_groups(no_cols),
+    c("", "")
+  )
+})
+
+testthat::test_that(".zero_pattern_underflow, .drop_uncompartmented_cells, and .build_base_grid_cp work cleanly", {
+  testthat::expect_identical(whep:::.crop_pattern_signal_floor(), 1e-12)
+
+  # Invalid floor aborts; floor <= 0 is a silent no-op.
+  dt_base <- data.table::data.table(
+    polity_code = c("ESP-1800-2025", "ESP-1800-2025", "FRA-1919-2025"),
+    item_prod_code = c(15L, 15L, 15L),
+    harvest_fraction = c(1e-20, 0.25, 1e-15)
+  )
+  for (bad_fl in list(NA_real_, "1e-12", c(0, 1))) {
+    testthat::expect_error(
+      whep:::.zero_pattern_underflow(data.table::copy(dt_base), floor = bad_fl),
+      "pattern_signal_floor"
+    )
+  }
+  testthat::expect_no_message(
+    no_op <- whep:::.zero_pattern_underflow(
+      data.table::copy(dt_base),
+      floor = 0
+    )
+  )
+  testthat::expect_equal(no_op$harvest_fraction, dt_base$harvest_fraction)
+
+  # Underflow cells below floor are zeroed while signal >= floor stays intact,
+  # informing with exact cell and emptied-pair counts.
+  dt_uf <- data.table::copy(dt_base)
+  msg <- testthat::capture_messages(
+    res_uf <- whep:::.zero_pattern_underflow(dt_uf, floor = 1e-12)
+  )
+  testthat::expect_match(msg, "Zeroed 2", all = FALSE)
+  testthat::expect_match(msg, "1 \\(country, crop\\) pair", all = FALSE)
+  testthat::expect_equal(res_uf$harvest_fraction, c(0, 0.25, 0))
+
+  # No-underflow table passes silently.
+  dt_clean <- data.table::data.table(
+    polity_code = "ESP-1800-2025",
+    item_prod_code = 15L,
+    harvest_fraction = 0.25
+  )
+  testthat::expect_no_message(
+    whep:::.zero_pattern_underflow(dt_clean, floor = 1e-12)
+  )
+
+  # .drop_uncompartmented_cells aborts if a keyed row has NA cell_area_frac.
+  bad_share_dt <- data.table::data.table(
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = "ESP-1800-2025",
+    cell_area_frac = NA_real_
+  )
+  testthat::expect_error(
+    whep:::.drop_uncompartmented_cells(bad_share_dt),
+    "cell_area_frac"
+  )
+
+  # .build_base_grid_cp joins patterns, drops uncompartmented cells with
+  # warning, zeroes NA/underflow harvest_fraction, attaches type_lookup, and
+  # sets key (lon, lat).
+  cg <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~cell_area_frac,
+    0.25, 50.25, "ESP-1800-2025", 1
+  )
+  cp <- tibble::tribble(
+    ~lon, ~lat,  ~item_prod_code, ~harvest_fraction,
+    0.25, 50.25, 15L,             0.4,
+    0.25, 50.25, 27L,             NA_real_,
+    0.25, 50.25, 56L,             1e-20,
+    9.75, 50.25, 15L,             0.8
+  )
+  tlu <- tibble::tribble(
+    ~item_prod_code, ~luh2_type,
+    15L,             "c3ann",
+    27L,             "c3ann",
+    56L,             "c4ann"
+  )
+  testthat::expect_warning(
+    base_cp <- suppressMessages(
+      whep:::.build_base_grid_cp(cg, cp, type_lookup = tlu)
+    ),
+    "in no polity compartment"
+  )
+  testthat::expect_identical(nrow(base_cp), 3L)
+  testthat::expect_identical(data.table::key(base_cp), c("lon", "lat"))
+  testthat::expect_equal(
+    base_cp$harvest_fraction[order(base_cp$item_prod_code)],
+    c(0.4, 0, 0)
+  )
+  testthat::expect_identical(
+    base_cp$luh2_type[order(base_cp$item_prod_code)],
+    c("c3ann", "c3ann", "c4ann")
+  )
+})
+
+testthat::test_that("native polity crop key, grid time, and support validators enforce strict contracts", {
+  nat_ok <- tibble::tribble(
+    ~polity_code,    ~year, ~item_prod_code, ~harvested_area_ha,
+    "ESP-1800-2025", 2000L, 15L,             100,
+    "ESP-1800-2025", 2001L, 15L,             120
+  )
+  grid_ok <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~cell_area_frac, ~start_year, ~end_year,
+    0.25, 40.25, "ESP-1800-2025", 1,               1990L,       2025L
+  )
+
+  # Valid native inputs pass both key and support checks silently.
+  testthat::expect_silent(whep:::.check_crop_polity_keys(nat_ok, grid_ok))
+  testthat::expect_silent(whep:::.check_crop_polity_support(nat_ok, grid_ok))
+  testthat::expect_silent(
+    whep:::.check_crop_polity_support(nat_ok[0L, ], grid_ok)
+  )
+
+  # Valid static grid, year-only grid, and agreed year + interval grid pass.
+  testthat::expect_silent(
+    whep:::.check_crop_polity_keys(
+      nat_ok,
+      dplyr::select(grid_ok, -"start_year", -"end_year")
+    )
+  )
+  testthat::expect_silent(
+    whep:::.check_crop_polity_keys(
+      nat_ok,
+      dplyr::mutate(grid_ok, year = 2000L)
+    )
+  )
+
+  # Legacy dual-key fallbacks pass silently.
+  nat_leg <- tibble::tibble(
+    area_code = 203L,
+    year = 2000L,
+    item_prod_code = 15L,
+    harvested_area_ha = 100
+  )
+  grid_leg <- tibble::tibble(
+    lon = 0.25,
+    lat = 40.25,
+    area_code = 203L,
+    cell_area_frac = 1
+  )
+  testthat::expect_silent(whep:::.check_crop_polity_keys(nat_leg, grid_leg))
+  testthat::expect_silent(
+    whep:::.check_crop_polity_keys(
+      nat_leg,
+      dplyr::mutate(grid_leg, polity_code = "ESP-1800-2025")
+    )
+  )
+  testthat::expect_silent(
+    whep:::.check_crop_polity_keys(
+      dplyr::mutate(nat_leg, polity_code = "ESP-1800-2025"),
+      grid_leg
+    )
+  )
+
+  # Pure polity_code on only one side aborts with whep_polity_key.
+  testthat::expect_error(
+    whep:::.check_crop_polity_keys(nat_ok, grid_leg),
+    class = "whep_polity_key"
+  )
+  testthat::expect_error(
+    whep:::.check_crop_polity_keys(nat_leg, grid_ok),
+    class = "whep_polity_key"
+  )
+
+  # Malformed polity_code or level_polity_code aborts.
+  for (bad_code in list(
+    c(1L, 2L),
+    c("ESP-1800-2025", NA_character_),
+    c("ESP-1800-2025", "  ")
+  )) {
+    testthat::expect_error(
+      whep:::.check_crop_polity_keys(
+        dplyr::mutate(nat_ok, polity_code = bad_code),
+        grid_ok
+      ),
+      class = "whep_polity_key"
+    )
+  }
+  testthat::expect_error(
+    whep:::.check_crop_polity_keys(
+      dplyr::mutate(nat_ok, level_polity_code = "ESP-MD"),
+      grid_ok
+    ),
+    class = "whep_polity_key"
+  )
+
+  # Invalid harvested_area_ha, year, or duplicate (polity_code, year, item) abort.
+  for (bad_area in list(c(-1, 10), c(NA_real_, 10), c(Inf, 10), c("1", "2"))) {
+    testthat::expect_error(
+      whep:::.check_crop_polity_keys(
+        dplyr::mutate(nat_ok, harvested_area_ha = bad_area),
+        grid_ok
+      ),
+      class = "whep_polity_key"
+    )
+  }
+  for (bad_yr in list(
+    c(2000.5, 2001),
+    c(NA_real_, 2001),
+    c(Inf, 2001),
+    c("2000", "2001")
+  )) {
+    testthat::expect_error(
+      whep:::.check_crop_polity_keys(
+        dplyr::mutate(nat_ok, year = bad_yr),
+        grid_ok
+      ),
+      class = "whep_polity_key"
+    )
+  }
+  testthat::expect_error(
+    whep:::.check_crop_polity_keys(
+      dplyr::bind_rows(nat_ok[1L, ], nat_ok[1L, ]),
+      grid_ok
+    ),
+    class = "whep_polity_key"
+  )
+
+  # Invalid grid time columns / bounds abort with whep_polity_key.
+  testthat::expect_error(
+    whep:::.check_crop_polity_keys(
+      nat_ok,
+      dplyr::mutate(grid_ok, start_year = 1990.5)
+    ),
+    class = "whep_polity_key"
+  )
+  testthat::expect_error(
+    whep:::.check_crop_polity_keys(
+      nat_ok,
+      dplyr::select(grid_ok, -"end_year")
+    ),
+    class = "whep_polity_key"
+  )
+  testthat::expect_error(
+    whep:::.check_crop_polity_keys(
+      nat_ok,
+      dplyr::mutate(grid_ok, valid_from = 1990L, valid_to = 2025L)
+    ),
+    class = "whep_polity_key"
+  )
+  testthat::expect_error(
+    whep:::.check_crop_polity_keys(
+      nat_ok,
+      dplyr::mutate(grid_ok, start_year = 2025L, end_year = 2025L)
+    ),
+    class = "whep_polity_key"
+  )
+  testthat::expect_error(
+    whep:::.check_crop_polity_keys(
+      nat_ok,
+      dplyr::mutate(grid_ok, year = 2025L)
+    ),
+    class = "whep_polity_key"
+  )
+
+  # Duplicate (polity_code, lon, lat) in grid aborts whep_polity_key.
+  testthat::expect_error(
+    whep:::.check_crop_polity_support(
+      nat_ok,
+      dplyr::bind_rows(grid_ok, grid_ok)
+    ),
+    class = "whep_polity_key"
+  )
+
+  # Missing polity support in target year (e.g., year == end_year) aborts
+  # whep_polity_support.
+  nat_miss <- dplyr::mutate(nat_ok[1L, ], year = 2025L)
+  testthat::expect_error(
+    whep:::.check_crop_polity_support(nat_miss, grid_ok),
+    class = "whep_polity_support"
+  )
+})
