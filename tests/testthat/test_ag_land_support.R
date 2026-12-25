@@ -1132,3 +1132,514 @@ testthat::test_that("check_crop_area_coverage fast path handles mixed-case land_
   testthat::expect_equal(fin$area_ha, c(150, 200), tolerance = 1e-12)
   testthat::expect_identical(whep::whep_data_access(fin), "restricted")
 })
+
+# ---- Offline invariants and edge cases -------------------------------------
+
+testthat::test_that("ag_land_support conserves physical cropland/grassland partitions across fallback and multi-prod CBS pooling", {
+  # Multi-year, multi-polity fixture adding:
+  # - an unplaced crop (56 = maize -> CBS 2514) allocated via fallback weights
+  # - two production items (89, 92) pooling into one CBS item (2520)
+  data <- .alsf_data()
+  data$type_cropland <- dplyr::bind_rows(
+    data$type_cropland,
+    dplyr::mutate(
+      data$type_cropland,
+      year = 2011L,
+      type_ha = .data$type_ha * 1.2
+    )
+  )
+  data$gridded_pasture <- dplyr::bind_rows(
+    data$gridded_pasture,
+    dplyr::mutate(
+      data$gridded_pasture,
+      year = 2011L,
+      pasture_ha = .data$pasture_ha * 1.1
+    )
+  )
+  extra_weights <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~item_prod_code, ~crop_area_ha, ~area_weight,
+    0.25, 50.25, "AUS-1901-2025", 89L,             100,           1,
+    0.25, 50.25, "AUS-1901-2025", 92L,             200,           1
+  ) |>
+    tidyr::expand_grid(year = c(2010L, 2011L))
+  data$crop_allocation$weights <- dplyr::bind_rows(
+    data$crop_allocation$weights,
+    extra_weights
+  )
+  extra_harv <- tibble::tribble(
+    ~polity_code,    ~item_prod_code, ~faostat_area_ha,
+    "AUS-1901-2025", 56L,             500,
+    "AUS-1901-2025", 89L,             100,
+    "AUS-1901-2025", 92L,             200
+  ) |>
+    tidyr::expand_grid(year = c(2010L, 2011L))
+  data$harvested_area <- dplyr::bind_rows(data$harvested_area, extra_harv)
+
+  out1 <- whep::build_ag_land_support(data = data)
+  out2 <- whep::build_ag_land_support(data = data)
+  # Strict idempotency including attributes.
+  testthat::expect_identical(out1, out2)
+
+  # Strict positivity and finiteness of every emitted area_ha.
+  testthat::expect_true(all(is.finite(out1$area_ha) & out1$area_ha > 0))
+
+  # Key uniqueness: one row per (lon, lat, polity_code, item_cbs_code, year, land_use).
+  keys <- out1[, c(
+    "lon",
+    "lat",
+    "polity_code",
+    "item_cbs_code",
+    "year",
+    "land_use"
+  )]
+  testthat::expect_equal(nrow(dplyr::distinct(keys)), nrow(out1))
+
+  # Fallback-placed maize (CBS 2514) appears on both AUS cells in both years.
+  maize_rows <- dplyr::filter(
+    out1,
+    .data$polity_code == "AUS-1901-2025",
+    .data$item_cbs_code == 2514L
+  )
+  testthat::expect_equal(nrow(maize_rows), 4L)
+
+  # Multi-prod items (89 + 92) pool into a single CBS 2520 row per cell-year.
+  pooled_2520 <- dplyr::filter(
+    out1,
+    .data$polity_code == "AUS-1901-2025",
+    .data$item_cbs_code == 2520L
+  )
+  testthat::expect_equal(nrow(pooled_2520), 2L)
+
+  # Physical cropland conservation per (lon, lat, year): exact match to
+  # sum(type_ha) * sum(polity_frac).
+  cell_frac <- data$cell_polity |>
+    dplyr::summarise(frac_sum = sum(.data$polity_frac), .by = c("lon", "lat"))
+  exp_crop <- data$type_cropland |>
+    dplyr::summarise(
+      phys_ha = sum(.data$type_ha),
+      .by = c("lon", "lat", "year")
+    ) |>
+    dplyr::inner_join(cell_frac, by = c("lon", "lat")) |>
+    dplyr::mutate(expected_ha = .data$phys_ha * .data$frac_sum)
+  got_crop <- dplyr::filter(out1, .data$land_use == "cropland") |>
+    dplyr::summarise(got_ha = sum(.data$area_ha), .by = c("lon", "lat", "year"))
+  cmp_crop <- dplyr::inner_join(
+    exp_crop,
+    got_crop,
+    by = c("lon", "lat", "year")
+  )
+  testthat::expect_equal(nrow(cmp_crop), 4L)
+  testthat::expect_equal(
+    cmp_crop$got_ha,
+    cmp_crop$expected_ha,
+    tolerance = 1e-12
+  )
+
+  # Physical grassland conservation per (lon, lat, year): exact match to
+  # (pasture_ha + rangeland_ha) * sum(polity_frac).
+  exp_grass <- data$gridded_pasture |>
+    dplyr::mutate(phys_ha = .data$pasture_ha + .data$rangeland_ha) |>
+    dplyr::inner_join(cell_frac, by = c("lon", "lat")) |>
+    dplyr::mutate(expected_ha = .data$phys_ha * .data$frac_sum)
+  got_grass <- dplyr::filter(out1, .data$land_use == "grassland") |>
+    dplyr::summarise(got_ha = sum(.data$area_ha), .by = c("lon", "lat", "year"))
+  cmp_grass <- dplyr::inner_join(
+    exp_grass,
+    got_grass,
+    by = c("lon", "lat", "year")
+  )
+  testthat::expect_equal(nrow(cmp_grass), 4L)
+  testthat::expect_equal(
+    cmp_grass$got_ha,
+    cmp_grass$expected_ha,
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("build_ag_land_support edge cases: empty years, zero/NA/Inf filters, single-row, example validity, and abort guards", {
+  base <- .alsf_data()
+
+  # 1. years = integer(0) returns typed 0-row schema with empty held_years.
+  empty_yrs <- whep::build_ag_land_support(years = integer(0), data = base)
+  testthat::expect_s3_class(empty_yrs, "tbl_df")
+  testthat::expect_equal(nrow(empty_yrs), 0L)
+  testthat::expect_identical(attr(empty_yrs, "held_years"), integer(0L))
+  testthat::expect_true(all(
+    c(
+      "year",
+      "polity_code",
+      "lon",
+      "lat",
+      "item_cbs_code",
+      "land_use",
+      "area_ha",
+      "surface_source"
+    ) %in%
+      names(empty_yrs)
+  ))
+
+  # 2. Zero/negative/NA cells in type_cropland and zero-area gridded_pasture
+  # are dropped cleanly while valid cells stay intact.
+  dirty <- base
+  dirty$type_cropland <- dplyr::bind_rows(
+    dirty$type_cropland,
+    tibble::tribble(
+      ~lon, ~lat,  ~year, ~luh2_type, ~type_ha,
+      5.25, 50.25, 2010L, "c3ann",    0,
+      6.25, 50.25, 2010L, "c3ann",    -50,
+      7.25, 50.25, 2010L, "c3ann",    NA_real_
+    )
+  )
+  dirty$gridded_pasture$pasture_ha[2L] <- 0
+  dirty$gridded_pasture$rangeland_ha[2L] <- 0
+  dirty$harvested_area <- dplyr::bind_rows(
+    dirty$harvested_area,
+    tibble::tribble(
+      ~polity_code,    ~item_prod_code, ~faostat_area_ha, ~year,
+      "AUS-1901-2025", 56L,             0,                2010L,
+      "AUS-1901-2025", 75L,             -10,              2010L,
+      "AUS-1901-2025", 79L,             NA_real_,         2010L,
+      "AUS-1901-2025", 83L,             Inf,              2010L
+    )
+  )
+  out_dirty <- whep::build_ag_land_support(data = dirty)
+  testthat::expect_true(all(
+    is.finite(out_dirty$area_ha) & out_dirty$area_ha > 0
+  ))
+  testthat::expect_equal(
+    sum(out_dirty$area_ha[out_dirty$land_use == "cropland"]),
+    1500
+  )
+  testthat::expect_equal(
+    sum(out_dirty$area_ha[out_dirty$land_use == "grassland"]),
+    1000
+  )
+
+  # 3. Single-cell, single-polity, single-year across all grassland modes.
+  single <- list(
+    cell_polity = .alsf_cell_polity()[1L, ],
+    type_cropland = .alsf_type_cropland()[1L, ],
+    crop_allocation = list(
+      weights = dplyr::filter(
+        .alsf_allocation(2010L)$weights,
+        .data$lon == 0.25,
+        .data$item_prod_code == 15L
+      ) |>
+        dplyr::mutate(area_weight = 1),
+      fallback = dplyr::filter(
+        .alsf_allocation(2010L)$fallback,
+        .data$lon == 0.25
+      ) |>
+        dplyr::mutate(cropland_weight = 1)
+    ),
+    harvested_area = dplyr::filter(
+      .alsf_harvested_area(2010L),
+      .data$polity_code == "AUS-1901-2025",
+      .data$item_prod_code == 15L
+    ),
+    gridded_pasture = .alsf_gridded_pasture()[1L, ],
+    states = .alsf_states()[1L, ]
+  )
+  for (gmode in c("gridded_pasture", "luh2", "none")) {
+    out_s <- whep::build_ag_land_support(grassland = gmode, data = single)
+    testthat::expect_equal(
+      sum(out_s$area_ha[out_s$land_use == "cropland"]),
+      600
+    )
+    if (identical(gmode, "none")) {
+      testthat::expect_equal(nrow(out_s), 1L)
+    } else {
+      testthat::expect_equal(nrow(out_s), 2L)
+    }
+  }
+
+  # 4. example = TRUE preserves whep_surface_source across polity_validity modes.
+  ex_flag <- whep::build_ag_land_support(
+    example = TRUE,
+    polity_validity = "flag"
+  )
+  testthat::expect_true("reporting_polity_out_of_span" %in% names(ex_flag))
+  testthat::expect_true(all(!ex_flag$reporting_polity_out_of_span))
+  testthat::expect_named(
+    attr(ex_flag, "whep_surface_source"),
+    c("type_cropland", "crop_allocation", "grassland")
+  )
+  ex_drop <- whep::build_ag_land_support(
+    example = TRUE,
+    polity_validity = "drop"
+  )
+  testthat::expect_equal(nrow(ex_drop), 7L)
+
+  # 5. Argument and missing-column abort guards.
+  testthat::expect_error(
+    whep::build_ag_land_support(grassland = "invalid", data = base),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::build_ag_land_support(polity_validity = "invalid", data = base),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::build_ag_land_support(beyond_horizon = "invalid", data = base),
+    class = "rlang_error"
+  )
+  bad_pat <- base
+  bad_pat$crop_patterns <- tibble::tibble(lon = 0.25, lat = 50.25)
+  testthat::expect_error(whep::build_ag_land_support(data = bad_pat))
+
+  bad_tc <- base
+  bad_tc$type_cropland <- dplyr::select(bad_tc$type_cropland, -"type_ha")
+  testthat::expect_error(whep::build_ag_land_support(data = bad_tc), "type_ha")
+
+  bad_gp <- base
+  bad_gp$gridded_pasture <- dplyr::select(
+    bad_gp$gridded_pasture,
+    -"rangeland_ha"
+  )
+  testthat::expect_error(
+    whep::build_ag_land_support(data = bad_gp),
+    "rangeland_ha"
+  )
+
+  bad_ha <- base
+  bad_ha$harvested_area <- dplyr::select(
+    bad_ha$harvested_area,
+    -"faostat_area_ha"
+  )
+  testthat::expect_error(
+    whep::build_ag_land_support(data = bad_ha),
+    "faostat_area_ha"
+  )
+
+  bad_gh <- base
+  bad_gh$grassland_ha <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = "AUS-1901-2025",
+    year = 2010L
+  )
+  testthat::expect_error(whep::build_ag_land_support(data = bad_gh), "area_ha")
+})
+
+testthat::test_that("build_ag_land_support handles data.table inputs and propagates attribute-only restricted provenance from every non-empty input", {
+  mark_res <- function(df) {
+    whep::whep_carry_access(dplyr::mutate(df, data_access = "restricted")) |>
+      dplyr::select(-"data_access")
+  }
+  base <- .alsf_data()
+  ref <- whep::build_ag_land_support(data = base)
+
+  # All inputs as data.table match tibble output identically with no leaks.
+  dt_data <- lapply(base, function(x) {
+    if (is.data.frame(x)) {
+      data.table::as.data.table(x)
+    } else {
+      lapply(x, data.table::as.data.table)
+    }
+  })
+  out_dt <- whep::build_ag_land_support(data = dt_data)
+  testthat::expect_s3_class(out_dt, "tbl_df")
+  testthat::expect_false(inherits(out_dt, "data.table"))
+  testthat::expect_null(attr(out_dt, ".internal.selfref", exact = TRUE))
+  testthat::expect_identical(out_dt, ref)
+
+  # Attribute-only restricted provenance propagates from each non-empty input.
+  for (field in c(
+    "cell_polity",
+    "type_cropland",
+    "harvested_area",
+    "gridded_pasture"
+  )) {
+    d <- base
+    d[[field]] <- mark_res(d[[field]])
+    out <- whep::build_ag_land_support(data = d)
+    testthat::expect_identical(whep::whep_data_access(out), "restricted")
+    testthat::expect_null(attr(out, ".internal.selfref", exact = TRUE))
+  }
+  d_w <- base
+  d_w$crop_allocation$weights <- mark_res(d_w$crop_allocation$weights)
+  testthat::expect_identical(
+    whep::whep_data_access(whep::build_ag_land_support(data = d_w)),
+    "restricted"
+  )
+  d_f <- base
+  d_f$crop_allocation$fallback <- mark_res(d_f$crop_allocation$fallback)
+  testthat::expect_identical(
+    whep::whep_data_access(whep::build_ag_land_support(data = d_f)),
+    "restricted"
+  )
+  d_st <- base
+  d_st$states <- mark_res(d_st$states)
+  testthat::expect_identical(
+    whep::whep_data_access(
+      whep::build_ag_land_support(grassland = "luh2", data = d_st)
+    ),
+    "restricted"
+  )
+  d_gh <- base
+  d_gh$grassland_ha <- mark_res(tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = "AUS-1901-2025",
+    year = 2010L,
+    area_ha = 500
+  ))
+  testthat::expect_identical(
+    whep::whep_data_access(whep::build_ag_land_support(data = d_gh)),
+    "restricted"
+  )
+  d_pp <- base
+  d_pp$harvested_area <- NULL
+  d_pp$primary_prod <- mark_res(tibble::tribble(
+    ~polity_code,    ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit, ~year, ~value,
+    "AUS-1901-2025", "15",            2511L,          NA_character_,   "ha",  2010L, 1200,
+    "AUS-1901-2025", "44",            2513L,          NA_character_,   "ha",  2010L, 300,
+    "BWA-1966-2025", "15",            2511L,          NA_character_,   "ha",  2010L, 100
+  ))
+  testthat::expect_identical(
+    whep::whep_data_access(whep::build_ag_land_support(data = d_pp)),
+    "restricted"
+  )
+
+  # Restricted data.table cell_polity preserves restricted access without leak.
+  cp_dt <- data.table::as.data.table(base$cell_polity) |>
+    dplyr::mutate(data_access = "restricted") |>
+    whep::whep_carry_access()
+  cp_dt[, data_access := NULL]
+  d_dt_r <- base
+  d_dt_r$cell_polity <- cp_dt
+  out_dt_r <- whep::build_ag_land_support(data = d_dt_r)
+  testthat::expect_identical(whep::whep_data_access(out_dt_r), "restricted")
+  testthat::expect_false(inherits(out_dt_r, "data.table"))
+  testthat::expect_null(attr(out_dt_r, ".internal.selfref", exact = TRUE))
+})
+
+testthat::test_that("build_ag_land_support falls back to mocked default readers offline", {
+  calls <- new.env(parent = emptyenv())
+  calls$cp <- 0L
+  calls$pp <- 0L
+  mock_pp <- tibble::tribble(
+    ~polity_code,    ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit, ~year, ~value,
+    "AUS-1901-2025", "15",            2511L,          NA_character_,   "ha",  2010L, 1200,
+    "AUS-1901-2025", "44",            2513L,          NA_character_,   "ha",  2010L, 300,
+    "BWA-1966-2025", "15",            2511L,          NA_character_,   "ha",  2010L, 100,
+    "AUS-1901-2025", "3000",          3000L,          NA_character_,   "ha",  2010L, 9999
+  )
+  testthat::local_mocked_bindings(
+    build_cell_polity = function(...) {
+      calls$cp <- calls$cp + 1L
+      .alsf_cell_polity()
+    },
+    get_primary_production = function(years = NULL, ...) {
+      calls$pp <- calls$pp + 1L
+      mock_pp
+    },
+    .package = "whep"
+  )
+  d <- list(
+    type_cropland = .alsf_type_cropland(),
+    crop_allocation = .alsf_allocation(),
+    gridded_pasture = .alsf_gridded_pasture()
+  )
+  out_mock <- whep::build_ag_land_support(years = 2010L, data = d)
+  out_ref <- whep::build_ag_land_support(years = 2010L, data = .alsf_data())
+  testthat::expect_identical(calls$cp, 1L)
+  testthat::expect_identical(calls$pp, 1L)
+  testthat::expect_identical(out_mock, out_ref)
+})
+
+testthat::test_that("check_crop_area_coverage handles data.table, negative area_ha, grass codes, abort metadata, and bad tol/action", {
+  mark_res <- function(df) {
+    whep::whep_carry_access(dplyr::mutate(df, data_access = "restricted")) |>
+      dplyr::select(-"data_access")
+  }
+  n_dt <- data.table::data.table(
+    polity_code = c(
+      "AUS-1901-2025",
+      "AUS-1901-2025",
+      "AUS-1901-2025",
+      "AUS-1901-2025",
+      "AUS-1901-2025"
+    ),
+    item_cbs_code = c(2511L, 2513L, 3002L, 3003L, 2514L),
+    year = 2010L,
+    n_input_t = c(100, 40, 999, 888, -5)
+  )
+  sup_dt <- data.table::data.table(
+    polity_code = c("AUS-1901-2025", "AUS-1901-2025"),
+    item_cbs_code = c(2511L, 2513L),
+    year = 2010L,
+    land_use = c("cropland", "cropland"),
+    area_ha = c(500, -10)
+  )
+
+  # Negative area_ha is caught as uncovered; 3002/3003 grass and negative N are ignored.
+  w <- testthat::expect_warning(
+    out <- whep::check_crop_area_coverage(n_dt, sup_dt),
+    class = "whep_crop_area_zero_with_n"
+  )
+  testthat::expect_s3_class(out, "tbl_df")
+  testthat::expect_false(inherits(out, "data.table"))
+  testthat::expect_null(attr(out, ".internal.selfref", exact = TRUE))
+  testthat::expect_identical(out$item_cbs_code, 2513L)
+  testthat::expect_equal(out$area_ha, -10)
+
+  # action = "abort" attaches structured fields on the error condition.
+  err <- testthat::expect_error(
+    whep::check_crop_area_coverage(n_dt, sup_dt, action = "abort"),
+    class = "whep_crop_area_zero_with_n"
+  )
+  testthat::expect_identical(err$affected_items, 2513L)
+  testthat::expect_identical(err$n_keys, 1L)
+  testthat::expect_equal(err$n_input_t, 40)
+
+  # Restricted provenance propagates from ag_land_support alone on covered runs.
+  n_ok <- tibble::tibble(
+    polity_code = "AUS-1901-2025",
+    item_cbs_code = 2511L,
+    year = 2010L,
+    n_input_t = 100
+  )
+  sup_res <- mark_res(tibble::tibble(
+    polity_code = "AUS-1901-2025",
+    item_cbs_code = 2511L,
+    year = 2010L,
+    land_use = "cropland",
+    area_ha = 500
+  ))
+  clean <- testthat::expect_no_warning(
+    whep::check_crop_area_coverage(n_ok, sup_res)
+  )
+  testthat::expect_equal(nrow(clean), 0L)
+  testthat::expect_identical(whep::whep_data_access(clean), "restricted")
+
+  # Invalid tol, action, and missing columns abort cleanly.
+  for (bad_tol in list(NA_real_, Inf, c(0, 1), "0")) {
+    testthat::expect_error(
+      whep::check_crop_area_coverage(n_ok, sup_res, tol = bad_tol),
+      "tol"
+    )
+  }
+  testthat::expect_error(
+    whep::check_crop_area_coverage(n_ok, sup_res, action = "bad"),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::check_crop_area_coverage(
+      n_ok,
+      dplyr::select(sup_res, -"item_cbs_code")
+    ),
+    class = "whep_missing_column"
+  )
+  testthat::expect_error(
+    whep::check_crop_area_coverage(dplyr::select(n_ok, -"year"), sup_res),
+    "year"
+  )
+  testthat::expect_error(
+    whep::check_crop_area_coverage(
+      n_ok,
+      dplyr::select(sup_res, -"polity_code")
+    ),
+    class = "whep_missing_polity_key"
+  )
+})
