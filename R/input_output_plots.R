@@ -97,7 +97,7 @@ plot_input_output <- function(
     annotate_label = if (system == "Cropland") {
       "Cropland"
     } else {
-      "Semi-natural agroecosystems"
+      "Semi-natural agro-\necosystems"
     },
     y_lab = if (per_ha) "kg N/ha" else "Gg N"
   )
@@ -817,13 +817,20 @@ plot_input_output_four_panel <- function(example = FALSE) {
     ) +
     ggplot2::theme_minimal() +
     ggplot2::theme(
-      legend.text = ggplot2::element_text(size = 15),
+      legend.text = ggplot2::element_text(size = 19),
       legend.key.size = ggplot2::unit(1.2, "cm"),
-      axis.text = ggplot2::element_text(size = 13),
-      axis.title = ggplot2::element_text(size = 16)
+      legend.box.spacing = ggplot2::unit(-0.3, "cm"),
+      axis.text = ggplot2::element_text(size = 17),
+      axis.title = ggplot2::element_text(size = 19)
     )
 
   if (!is.null(annotate_label)) {
+    # A two-line label is ~1.85x the height of a one-line one (at
+    # lineheight = 0.85), so the same vjust would push its top line
+    # further down from the panel top than a one-line label's single
+    # line -- shrink vjust for multi-line labels to keep the top line at
+    # the same height across panels.
+    label_vjust <- if (grepl("\n", annotate_label, fixed = TRUE)) 1.27 else 1.5
     plot <- plot +
       ggplot2::annotate(
         "text",
@@ -831,8 +838,9 @@ plot_input_output_four_panel <- function(example = FALSE) {
         y = Inf,
         label = annotate_label,
         hjust = -0.05,
-        vjust = 1.5,
-        size = 7,
+        vjust = label_vjust,
+        size = 9,
+        lineheight = 0.85,
         fontface = "bold"
       )
   }

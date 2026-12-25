@@ -230,11 +230,15 @@ create_typo_ts_plot <- function(
         values = c("Urban systems" = typology_colors["Urban systems"]),
         na.value = NA
       ) +
-      ggplot2::labs(title = paste("Year", yr)) +
+      ggplot2::labs(title = as.character(yr)) +
       ggplot2::theme_minimal() +
       ggplot2::theme(
         legend.position = "none",
-        plot.title = ggplot2::element_text(size = 30, face = "bold")
+        plot.title = ggplot2::element_text(size = 30, face = "bold"),
+        axis.text = ggplot2::element_blank(),
+        axis.ticks = ggplot2::element_blank(),
+        axis.title = ggplot2::element_blank(),
+        panel.grid = ggplot2::element_blank()
       )
 
     map_list[[as.character(yr)]] <- p
@@ -345,7 +349,7 @@ create_typo_ts_plot <- function(
   print(final_plot)
 
   plot_width <- ncols * 4.5
-  plot_height <- n_rows * 3.5 + 4
+  plot_height <- n_rows * 3.5
 
   if (!is.null(out_dir)) {
     if (!dir.exists(out_dir)) {
@@ -361,4 +365,81 @@ create_typo_ts_plot <- function(
   }
 
   indicators
+}
+
+create_typology_decision_tree <- function() {
+  DiagrammeR::grViz(
+    '
+  digraph decision_tree {
+    graph [rankdir=TB, fontname="Arial", nodesep=0.05, ranksep=0.4]
+    node [shape=rectangle, style=filled, fillcolor=white,
+          fontname="Arial", fontsize=40, margin="0.15,0.12"]
+    edge [fontname="Arial", fontsize=36, penwidth=2.2, arrowsize=1.3]
+
+    q_urban    [label="Human consumption >\nTotal agricultural production"]
+    q_semi     [label="Semi-natural production >\nCrop production"]
+    q_crop     [label="Crop production >\nAnimal ingestion"]
+    q_crop_int [label="Synthetic share > 40% &\nCrop productivity >= 10 kg N/ha"]
+    q_ls_cond  [label="Livestock density > 0.25 LU/ha &\nImported feed share > 60% &\nFeed from semi-natural share < 40%"]
+    q_ls_dens  [label="Livestock density > 0.3 LU/ha", height=1.6]
+    q_conn     [label="Local feed share > 30% &\nManure share > 25%"]
+    q_conn_pr  [label="Crop productivity >= 30 kg N/ha", height=1.6]
+    q_disc     [label="Local feed share < 60% &\nManure share < 60%"]
+
+    r_urban  [label="Urban\nsystem", height=2.25, fillcolor=white, fontcolor="#6A5ACD", color="#6A5ACD", style="dashed,filled", penwidth=2.2]
+    r_semi   [label="Semi-natural\nagroecosystem",                height=2.25, fillcolor="#66a61e",  fontcolor=white]
+    r_cr_int [label="Specialized\ncropping\n(intensive)",         height=2.25, fillcolor="#F7DD5A",  fontcolor=black]
+    r_cr_ext [label="Specialized\ncropping\n(extensive)",         height=2.25, fillcolor="#FFF7C2",  fontcolor=black]
+    r_ls_int [label="Specialized\nlivestock\n(intensive)",        height=2.25, fillcolor="#b3001b",  fontcolor=white]
+    r_ls_ext [label="Specialized\nlivestock\n(extensive)",        height=2.25, fillcolor="#C94F6B",  fontcolor=white]
+    r_co_int [label="Connected\ncrop-livestock\n(intensive)",    height=2.25, fillcolor="#7A4F20",  fontcolor=white]
+    r_co_ext [label="Connected\ncrop-livestock\n(extensive)",    height=2.25, fillcolor="#AF814B",  fontcolor=white]
+    r_di_int [label="Disconnected\ncrop-livestock\n(intensive)", height=2.25, fillcolor="#E67E00",  fontcolor=white]
+    r_di_ext [label="Disconnected\ncrop-livestock\n(extensive)", height=2.25, fillcolor="#F6A640",  fontcolor=black]
+
+    center_anchor [style=invis, shape=point, width=0.01]
+    leaf_sp1 [style=invis, shape=point, width=0.01]
+    leaf_sp2 [style=invis, shape=point, width=0.01]
+    leaf_sp3 [style=invis, shape=point, width=0.01]
+    leaf_sp4 [style=invis, shape=point, width=0.01]
+    leaf_sp6 [style=invis, shape=point, width=0.01]
+    leaf_sp7 [style=invis, shape=point, width=0.01]
+    leaf_sp8 [style=invis, shape=point, width=0.01]
+    leaf_sp9 [style=invis, shape=point, width=0.01]
+
+    {rank=same; r_semi; leaf_sp1; r_cr_int; leaf_sp2; r_cr_ext; leaf_sp3;
+     r_ls_int; leaf_sp4; r_ls_ext; center_anchor; r_co_int; leaf_sp6;
+     r_co_ext; leaf_sp7; r_di_int; leaf_sp8; r_di_ext; leaf_sp9; r_urban}
+    r_semi -> leaf_sp1 -> r_cr_int -> leaf_sp2 -> r_cr_ext -> leaf_sp3 ->
+    r_ls_int -> leaf_sp4 -> r_ls_ext -> center_anchor -> r_co_int ->
+    leaf_sp6 -> r_co_ext -> leaf_sp7 -> r_di_int -> leaf_sp8 -> r_di_ext ->
+    leaf_sp9 -> r_urban [style=invis]
+
+    q_urban    -> center_anchor [style=invis, weight=60]
+    q_urban    -> r_urban    [label="Yes"]
+    q_urban    -> q_semi     [label="No"]
+    q_semi     -> r_semi     [label="Yes"]
+    q_semi     -> q_crop     [label="No"]
+    q_crop     -> q_crop_int [label="Yes"]
+    q_crop     -> q_ls_cond  [label="No"]
+    q_crop_int -> r_cr_int   [label="Yes"]
+    q_crop_int -> r_cr_ext   [label="No"]
+    q_ls_cond  -> q_ls_dens  [label="Yes"]
+    q_ls_dens  -> r_ls_int   [label="Yes"]
+    q_ls_dens  -> r_ls_ext   [label="No"]
+    q_ls_cond  -> q_conn     [label="No"]
+    q_conn     -> q_conn_pr  [label="Yes"]
+    q_conn_pr  -> r_co_int   [label="Yes"]
+    q_conn_pr  -> r_co_ext   [label="No"]
+    q_conn     -> q_disc     [label="No"]
+    q_disc     -> r_di_int   [label="Yes"]
+    q_disc     -> r_di_ext   [label="No"]
+
+    spacer_a [style=invis, shape=point, width=0.01]
+    spacer_b [style=invis, shape=point, width=0.01]
+    {rank=same; q_crop_int; spacer_a; q_ls_dens; q_conn_pr; spacer_b; q_disc}
+    q_crop_int -> spacer_a -> q_ls_dens -> q_conn_pr -> spacer_b -> q_disc [style=invis]
+  }
+  '
+  )
 }

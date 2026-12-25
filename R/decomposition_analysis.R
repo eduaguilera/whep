@@ -818,9 +818,9 @@ decompose_destiny_mix <- function(n_nat_destiny = NULL, example = FALSE) {
 #'   ),
 #'   by_mechanism = tibble::tribble(
 #'     ~t0, ~mechanism, ~contribution_mgn, ~cumulative_mgn,
-#'     1861, "Size", 9000, 9000,
+#'     1861, "Scale", 9000, 9000,
 #'     1861, "Inefficiency", 7000, 7000,
-#'     1862, "Size", 5000, 14000,
+#'     1862, "Scale", 5000, 14000,
 #'     1862, "Inefficiency", 2000, 9000
 #'   )
 #' )
@@ -877,8 +877,8 @@ plot_loss_decomp <- function(decomp = NULL) {
 #'   ),
 #'   by_mechanism = tibble::tribble(
 #'     ~t0, ~mechanism, ~contribution_mgn, ~cumulative_mgn,
-#'     1861, "Size", 9000, 9000,
-#'     1862, "Size", 5000, 14000,
+#'     1861, "Scale", 9000, 9000,
+#'     1862, "Scale", 5000, 14000,
 #'     1861, "Intensification", 3500, 3500,
 #'     1862, "Intensification", 3700, 7200
 #'   )
@@ -939,9 +939,9 @@ plot_loss_decomp_yearly <- function(decomp = NULL) {
 #'   ),
 #'   by_mechanism = tibble::tribble(
 #'     ~t0, ~mechanism, ~contribution_mgn, ~cumulative_mgn,
-#'     1861, "Size", 9000, 9000,
-#'     1862, "Size", 5000, 14000,
-#'     1863, "Size", 6000, 20000
+#'     1861, "Scale", 9000, 9000,
+#'     1862, "Scale", 5000, 14000,
+#'     1863, "Scale", 6000, 20000
 #'   )
 #' )
 #' plots <- plot_loss_decomp_rolling(decomp, window = 3)
@@ -1020,9 +1020,9 @@ plot_loss_decomp_rolling <- function(decomp = NULL, window = 10) {
 #'     ),
 #'     by_mechanism = tibble::tribble(
 #'       ~t0, ~mechanism, ~contribution_mgn, ~cumulative_mgn,
-#'       1861, "Size", 9000, 9000,
-#'       1862, "Size", 5000, 14000,
-#'       1863, "Size", 6000, 20000
+#'       1861, "Scale", 9000, 9000,
+#'       1862, "Scale", 5000, 14000,
+#'       1863, "Scale", 6000, 20000
 #'     )
 #'   )
 #'   panel <- plot_loss_decomp_rolling_panel(decomp, window = 3)
@@ -1061,7 +1061,7 @@ plot_loss_decomp_rolling_panel <- function(
     p_mechanism,
     title = paste0(
       window,
-      "-year rolling mean drivers of Spain's territorial N surplus and losses"
+      "-year rolling mean drivers of Spain's territorial N surpluses and losses"
     )
   )
 }
@@ -1099,9 +1099,9 @@ plot_loss_decomp_rolling_panel <- function(
 #'   ),
 #'   by_mechanism = tibble::tribble(
 #'     ~period, ~mechanism, ~contribution_per_yr_mgn,
-#'     "1865-1930", "Size", 90,
+#'     "1865-1930", "Scale", 90,
 #'     "1865-1930", "Inefficiency", 70,
-#'     "1930-1965", "Size", 150,
+#'     "1930-1965", "Scale", 150,
 #'     "1930-1965", "Inefficiency", 200
 #'   )
 #' )
@@ -1116,14 +1116,14 @@ plot_loss_decomp_periods <- function(decomp = NULL) {
     by_compartment = .plot_period_bars(
       decomp$by_compartment,
       compartment,
-      "Drivers of Spain's territorial N surplus and losses by period and compartment",
+      "Drivers of Spain's territorial N surpluses and losses by period and compartment",
       colors = .compartment_typology_colors(),
       labels = .compartment_display_labels()
     ),
     by_mechanism = .plot_period_bars(
       decomp$by_mechanism,
       mechanism,
-      "Drivers of Spain's territorial N surplus and losses by period and mechanism",
+      "Drivers of Spain's territorial N surpluses and losses by period and mechanism",
       colors = .mechanism_colors()
     )
   )
@@ -1164,8 +1164,8 @@ plot_loss_decomp_periods <- function(decomp = NULL) {
 #'     ),
 #'     by_mechanism = tibble::tribble(
 #'       ~period, ~mechanism, ~contribution_per_yr_mgn,
-#'       "1865-1930", "Size", 90,
-#'       "1930-1965", "Size", 150,
+#'       "1865-1930", "Scale", 90,
+#'       "1930-1965", "Scale", 150,
 #'       "1865-1930", "Intensification", 45,
 #'       "1930-1965", "Intensification", 145
 #'     )
@@ -1201,7 +1201,7 @@ plot_loss_decomp_periods_panel <- function(decomp = NULL) {
   .n_losses_two_panel(
     p_compartment,
     p_mechanism,
-    title = "Drivers of Spain's territorial N surplus and losses by period",
+    title = "Drivers of Spain's territorial N surpluses and losses by period",
     caption = .period_caption()
   )
 }
@@ -1703,7 +1703,7 @@ plot_compart_factor_roll_panel <- function(
     panels$urban,
     title = paste0(
       window,
-      "-year rolling mean drivers of Spain's territorial N surplus and losses"
+      "-year rolling mean drivers of Spain's territorial N surpluses and losses"
     )
   )
 }
@@ -2460,15 +2460,15 @@ plot_compart_factor_periods <- function(
 .decomp_mechanism_lookup <- function() {
   tibble::tribble(
     ~factor_label, ~mechanism,
-    "Size", "Size",
+    "Size", "Scale",
     "Intensity", "Intensification",
     "Inefficiency", "Inefficiency",
-    "Herd size", "Size",
+    "Herd size", "Scale",
     "Feed intensity", "Intensification",
     "Excreted feed fraction", "Inefficiency",
     "Management loss fraction", "Inefficiency",
-    "Population", "Size",
-    "Per-capita excretion", "Size",
+    "Population", "Scale",
+    "Per-capita excretion", "Scale",
     "Non-recycled fraction", "Inefficiency"
   )
 }
@@ -2570,7 +2570,7 @@ plot_compart_factor_periods <- function(
 .period_caption <- function() {
   paste0(
     "Period labels show the mean year of each reference window: ",
-    "1865 = mean of 1860-1870, 1930 = mean of 1925-1935, ",
+    "1865 = mean of 1860-1870, 1930 = mean of 1925-1935,\n",
     "1965 = mean of 1960-1970, 2018 = mean of 2013-2023."
   )
 }
@@ -2692,7 +2692,7 @@ plot_compart_factor_periods <- function(
   title,
   colors = NULL,
   labels = ggplot2::waiver(),
-  y_label = "Contribution to territorial N surplus and losses (Gg N/yr)",
+  y_label = "Contribution to territorial N surpluses and losses (Gg N/yr)",
   caption = NULL
 ) {
   plot <- ggplot2::ggplot(
@@ -2725,7 +2725,7 @@ plot_compart_factor_periods <- function(
   title,
   colors,
   labels = ggplot2::waiver(),
-  y_label = "Contribution to territorial N surplus and losses (Gg N/yr)",
+  y_label = "Contribution to territorial N surpluses and losses (Gg N/yr)",
   caption = .period_caption()
 ) {
   ggplot2::ggplot(
@@ -2747,7 +2747,16 @@ plot_compart_factor_periods <- function(
       caption = caption
     ) +
     ggplot2::theme_minimal() +
-    ggplot2::theme(legend.position = "bottom")
+    ggplot2::theme(
+      legend.position = "bottom",
+      plot.title = ggplot2::element_text(size = 22),
+      axis.title.y = ggplot2::element_text(size = 20),
+      axis.text = ggplot2::element_text(size = 19),
+      legend.text = ggplot2::element_text(size = 21),
+      legend.spacing.x = ggplot2::unit(0.4, "cm"),
+      legend.key.spacing.x = ggplot2::unit(0.4, "cm"),
+      plot.caption = ggplot2::element_text(size = 13)
+    )
 }
 
 # One compartment's own factors (not its total contribution to the AFS-wide
@@ -2936,7 +2945,17 @@ plot_compart_factor_periods <- function(
   caption = NULL
 ) {
   patchwork::wrap_plots(p_compartment, p_mechanism, nrow = 1) +
-    patchwork::plot_annotation(title = title, caption = caption)
+    patchwork::plot_annotation(
+      title = title,
+      caption = caption,
+      theme = ggplot2::theme(
+        plot.title = ggplot2::element_text(
+          size = 22,
+          margin = ggplot2::margin(l = 45, b = 12)
+        ),
+        plot.caption = ggplot2::element_text(size = 21)
+      )
+    )
 }
 
 # One fixed, unique color per factor_label across all four compartments
@@ -3026,7 +3045,7 @@ plot_compart_factor_periods <- function(
 # color for a different meaning.
 .mechanism_colors <- function() {
   c(
-    Size = "#4477AA",
+    Scale = "#4477AA",
     Specialization = "#E67E00",
     Intensification = "#22A6B3",
     Inefficiency = "#795548"

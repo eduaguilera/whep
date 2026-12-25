@@ -613,7 +613,7 @@ test_that("factor rows are tagged with their mechanism and targets as Total", {
 
   out <- .tag_mechanism(decomp_df)
 
-  expect_equal(out$mechanism[out$factor_label == "Size"], "Size")
+  expect_equal(out$mechanism[out$factor_label == "Size"], "Scale")
   expect_equal(
     out$mechanism[out$factor_label == "Feed intensity"],
     "Intensification"
@@ -714,9 +714,9 @@ test_that("compartment rolling bar overlays a black net line over the bars", {
     ),
     by_mechanism = tibble::tribble(
       ~t0, ~mechanism, ~contribution_mgn, ~cumulative_mgn,
-      1861, "Size", 9000, 9000,
-      1862, "Size", 5000, 14000,
-      1863, "Size", 6000, 20000
+      1861, "Scale", 9000, 9000,
+      1862, "Scale", 5000, 14000,
+      1863, "Scale", 6000, 20000
     )
   )
 }
@@ -732,8 +732,8 @@ test_that("compartment rolling bar overlays a black net line over the bars", {
     ),
     by_mechanism = tibble::tribble(
       ~period, ~mechanism, ~contribution_per_yr_mgn,
-      "1865-1930", "Size", 90,
-      "1930-1965", "Size", 150,
+      "1865-1930", "Scale", 90,
+      "1930-1965", "Scale", 150,
       "1865-1930", "Intensification", 45,
       "1930-1965", "Intensification", 145
     )
