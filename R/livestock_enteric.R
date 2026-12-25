@@ -519,7 +519,7 @@
 #' at all.
 #'
 #' A row with no diet does keep its methane, under a declared assumption: see
-#' [.assume_missing_diet()]. Callers that want the diet chosen deliberately have
+#' `.assume_missing_diet()`. Callers that want the diet chosen deliberately have
 #' the `method_diet` ladder on [build_gridded_livestock_emissions()] and
 #' [build_livestock_ghg_extension()], which resolves it before this point.
 #' @noRd
