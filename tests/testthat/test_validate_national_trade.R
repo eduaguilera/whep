@@ -303,3 +303,71 @@ test_that("national trade plots check ggplot2 up front", {
   )
   expect_equal(record$pkg, "ggplot2")
 })
+
+
+# restricted provenance, empty inputs, and NA parity --------------------------
+
+test_that("national trade helpers preserve restricted provenance, domestic zeros, and no selfref", {
+  npd <- tibble::tribble(
+    ~year, ~item,                ~box,       ~origin,    ~destiny,          ~mg_n,
+    2000L, "Wheat and products", "Cropland", "Cropland", "export",          100,
+    2000L, "Wheat and products", "Cropland", "Outside",  "population_food", 30,
+    2000L, "Wheat and products", "Cropland", "Cropland", "export",          NA_real_,
+    2001L, "Wheat and products", "Cropland", "Cropland", "population_food", 200
+  )
+  r_npd <- whep::whep_carry_access(
+    npd,
+    tibble::tibble(data_access = "restricted")
+  )
+
+  prov <- whep:::.sum_provincial_net(r_npd, "Fish", character())
+  expect_identical(whep::whep_data_access(prov), "restricted")
+  expect_null(attr(prov, ".internal.selfref"))
+  expect_equal(prov$year, c(2000L, 2001L))
+  expect_equal(prov$net_prov, c(70, 0))
+
+  nat <- whep:::.sum_national_flows(r_npd, "Fish", character())
+  expect_identical(whep::whep_data_access(nat), "restricted")
+  expect_null(attr(nat, ".internal.selfref"))
+  expect_equal(nat$export, c(100, 0))
+  expect_equal(nat$import, c(30, 0))
+
+  pie_fm <- tibble::tribble(
+    ~Year, ~Item,                ~Element, ~Value_destiny,
+    2000L, "Wheat and products", "Export", 1000,
+    2000L, "Wheat and products", "Import", 400,
+    2000L, "Freshwater Fish",    "Export", 999
+  )
+  r_pie <- whep::whep_carry_access(
+    pie_fm,
+    tibble::tibble(data_access = "restricted")
+  )
+  fao <- whep:::.compute_fao_net_n(
+    r_pie,
+    .test_trade_items(),
+    .test_trade_biomass(),
+    character()
+  )
+  expect_identical(whep::whep_data_access(fao), "restricted")
+  expect_null(attr(fao, ".internal.selfref"))
+  expect_equal(fao$net_fao, 600 * 0.87 * 0.02)
+
+  # Empty / fully-excluded inputs return 0-row typed tibbles without error.
+  empty_prov <- whep:::.sum_provincial_net(r_npd, "Cropland", character())
+  expect_equal(nrow(empty_prov), 0L)
+  expect_identical(whep::whep_data_access(empty_prov), "restricted")
+  expect_null(attr(empty_prov, ".internal.selfref"))
+
+  empty_nat <- whep:::.sum_national_flows(r_npd, "Cropland", character())
+  expect_equal(nrow(empty_nat), 0L)
+  expect_identical(whep::whep_data_access(empty_nat), "restricted")
+
+  empty_fao <- whep:::.compute_fao_net_n(
+    r_pie,
+    .test_trade_items(),
+    .test_trade_biomass(),
+    "Wheat and products"
+  )
+  expect_equal(nrow(empty_fao), 0L)
+  expect_identical(whep::whep_data_access(empty_fao), "restricted")
+})

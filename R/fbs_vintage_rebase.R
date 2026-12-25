@@ -204,18 +204,18 @@
   fbs_trade_basis = "rebased"
 ) {
   items <- .fbs_rebase_items(fbs_trade_basis)
-  if (!any(fbs_new$item_cbs_code %in% items)) {
-    return(.empty_fbs_rebase_factors())
+  if (length(items) == 0L || !any(fbs_new$item_cbs_code %in% items)) {
+    return(whep_carry_access(.empty_fbs_rebase_factors(), fbs_new, fbs_old))
   }
   overlap <- .fbs_overlap_frames(fbs_new, fbs_old)
   keys <- c("polity_code", "item_cbs_code", "element", "year")
-  new <- .fbs_factor_rows(.ensure_polity_key(overlap$new), items)
-  old <- .fbs_factor_rows(.ensure_polity_key(overlap$old), items)
+  new <- .fbs_factor_rows(overlap$new, items)
+  old <- .fbs_factor_rows(overlap$old, items)
   data.table::setnames(new, "value", "new")
   data.table::setnames(old, "value", "old")
   both <- merge(new, old, by = keys)[new != 0]
   if (nrow(both) == 0L) {
-    return(.empty_fbs_rebase_factors())
+    return(whep_carry_access(.empty_fbs_rebase_factors(), fbs_new, fbs_old))
   }
   bounds <- .fbs_scale_ratio_bounds()
   group_cols <- c("polity_code", "item_cbs_code", "element")
@@ -225,7 +225,7 @@
   ][n_overlap >= bounds$min_overlap & is.finite(ratio)]
   factors[, rebase_old_new := pmin(pmax(ratio, bounds$lower), 1)]
   factors[, c("n_overlap", "ratio") := NULL]
-  factors[]
+  whep_carry_access(factors[], fbs_new, fbs_old)
 }
 
 .empty_fbs_rebase_factors <- function() {
@@ -255,20 +255,57 @@
   elements = c("import", "export"),
   years = .fbs_overlap_years()
 ) {
-  dt <- data.table::as.data.table(fbs)
-  dt <- dt[
-    item_cbs_code %in%
-      items &
-      element %in% elements &
-      year %in% years &
-      !is.na(value)
-  ]
-  dt[, `:=`(
-    item_cbs_code = as.integer(item_cbs_code),
-    polity_code = as.character(polity_code)
-  )]
+  if (is.null(fbs) || nrow(fbs) == 0L || length(items) == 0L) {
+    return(data.table::data.table(
+      polity_code = character(),
+      item_cbs_code = integer(),
+      element = character(),
+      year = if (is.null(fbs)) integer() else fbs[["year"]][0L],
+      value = double()
+    ))
+  }
+  ic <- fbs[["item_cbs_code"]]
+  if (is.character(ic)) {
+    ic <- as.integer(ic)
+  }
+  idx <- which(ic %in% items)
+  if (length(idx) > 0L) {
+    el_sub <- fbs[["element"]][idx]
+    keep <- if (is.character(el_sub)) {
+      !is.na(data.table::chmatch(el_sub, elements))
+    } else {
+      el_sub %in% elements
+    }
+    if (!is.null(years)) {
+      keep <- keep & !is.na(match(fbs[["year"]][idx], years))
+    }
+    keep <- keep & !is.na(fbs[["value"]][idx])
+    idx <- idx[keep]
+  }
+  if (length(idx) == 0L) {
+    return(data.table::data.table(
+      polity_code = character(),
+      item_cbs_code = integer(),
+      element = character(),
+      year = fbs[["year"]][0L],
+      value = double()
+    ))
+  }
+  pol <- if (rlang::has_name(fbs, "polity_code")) {
+    as.character(fbs[["polity_code"]][idx])
+  } else {
+    as.character(.ensure_polity_key(fbs[idx, , drop = FALSE])[["polity_code"]])
+  }
+  dt <- data.table::setDT(list(
+    polity_code = pol,
+    item_cbs_code = as.integer(ic[idx]),
+    element = as.character(fbs[["element"]][idx]),
+    year = fbs[["year"]][idx],
+    val_v = as.numeric(fbs[["value"]][idx])
+  ))
+  val_v <- NULL
   dt[,
-    .(value = sum(value)),
+    list(value = sum(val_v)),
     by = c("polity_code", "item_cbs_code", "element", "year")
   ]
 }
@@ -287,7 +324,16 @@
 }
 
 .spans_years <- function(df, years) {
-  !is.null(df) && all(years %in% df$year)
+  if (is.null(df) || nrow(df) == 0L) {
+    return(FALSE)
+  }
+  yr <- df$year
+  for (y in years) {
+    if (is.na(match(y, yr))) {
+      return(FALSE)
+    }
+  }
+  TRUE
 }
 
 # Apply the factors to the rows `.select_best_source()` selected, after the
@@ -311,40 +357,72 @@
   if (is.null(factors) || nrow(factors) == 0L) {
     return(wide)
   }
-  had_polity <- rlang::has_name(wide, "polity_code")
-  work <- if (had_polity) {
-    data.table::copy(data.table::as.data.table(wide))
-  } else {
-    data.table::as.data.table(.ensure_polity_key(wide))
+  factor_items <- unique(as.integer(factors$item_cbs_code))
+  ic <- wide[["item_cbs_code"]]
+  if (is.character(ic)) {
+    ic <- as.integer(ic)
+  }
+  cand_item <- which(ic %in% factor_items)
+  if (length(cand_item) == 0L) {
+    return(wide)
+  }
+  rebase_elems <- c("import", "export", "food", "feed", "domestic_supply")
+  el_cand <- wide[["element"]][cand_item]
+  el_ok <- !is.na(data.table::chmatch(el_cand, rebase_elems))
+  cand_upd <- cand_item[el_ok]
+  if (length(cand_upd) == 0L) {
+    return(wide)
   }
   sources <- c("FAOSTAT_FBS_New", "FAOSTAT_FBS_Old_scaled")
-  moved <- .fbs_rebase_corrections(work[source %in% sources], factors)
+  src_cand <- wide[["source"]][cand_upd]
+  in_src <- !is.na(data.table::chmatch(src_cand, sources))
+  if (!any(in_src)) {
+    return(wide)
+  }
+  had_polity <- rlang::has_name(wide, "polity_code")
+  pol_cand <- if (had_polity) {
+    as.character(wide[["polity_code"]][cand_upd])
+  } else {
+    as.character(
+      .ensure_polity_key(wide[cand_upd, , drop = FALSE])[["polity_code"]]
+    )
+  }
+  cand_dt <- data.table::setDT(list(
+    year = wide[["year"]][cand_upd],
+    polity_code = pol_cand,
+    item_cbs_code = as.integer(ic[cand_upd]),
+    element = el_cand[el_ok],
+    value = wide[["value"]][cand_upd],
+    cand_row = cand_upd
+  ))
+  moved <- .fbs_rebase_corrections(cand_dt[in_src], factors)
   if (nrow(moved) == 0L) {
     return(wide)
   }
-  work[, ("item_int") := as.integer(item_cbs_code)]
-  work[
+  cand_row <- NULL
+  hits <- cand_dt[
     moved,
+    on = c("year", "polity_code", "item_cbs_code", "element"),
+    nomatch = NULL,
+    list(cand_row = cand_row, new_val = i.value)
+  ]
+  if (nrow(hits) == 0L) {
+    return(wide)
+  }
+  work <- data.table::copy(data.table::as.data.table(wide))
+  idx <- hits$cand_row
+  work[
+    idx,
     `:=`(
-      value = i.value,
+      value = hits$new_val,
       source = data.table::fifelse(
         source == "FAOSTAT_FBS_New",
         "FAOSTAT_FBS_New_rebased",
         "FAOSTAT_FBS_Old_rebased"
       )
-    ),
-    on = c(
-      year = "year",
-      polity_code = "polity_code",
-      item_int = "item_cbs_code",
-      element = "element"
     )
   ]
-  work[, ("item_int") := NULL]
-  if (!had_polity) {
-    work[, polity_code := NULL]
-  }
-  work[]
+  whep_carry_access(work[], wide, factors)
 }
 
 # The corrected long rows: one per (year, territory, item, element) that moves.
@@ -354,7 +432,7 @@
     dt,
     unique(factors$item_cbs_code),
     elements = c("import", "export", "food", "feed", "domestic_supply"),
-    years = unique(dt$year)
+    years = NULL
   )
   if (nrow(long) == 0L) {
     return(long)
@@ -395,17 +473,11 @@
 # feed is one of them, then food. A row whose net cut is not positive, or
 # is not smaller than what those destinies can give, is kept as published.
 .fbs_rebase_balance <- function(wide) {
-  wide <- ensure_columns(
-    tibble::as_tibble(wide),
-    tibble::tibble(
-      import = double(),
-      export = double(),
-      food = double(),
-      feed = double(),
-      domestic_supply = double()
-    )
-  ) |>
-    data.table::as.data.table()
+  req_cols <- c("import", "export", "food", "feed", "domestic_supply")
+  miss_cols <- setdiff(req_cols, names(wide))
+  if (length(miss_cols) > 0L) {
+    wide[, (miss_cols) := NA_real_]
+  }
   wide <- .add_rebase_destinies(wide)
   wide[, cut_import := data.table::fcoalesce(import, 0) * (1 - r_import)]
   wide[, cut_export := data.table::fcoalesce(export, 0) * (1 - r_export)]

@@ -653,3 +653,46 @@ testthat::test_that("unresolved diagnostic handles finished Title-Case candidate
     )
   )
 })
+
+testthat::test_that("FishStat helpers preserve restricted provenance, empty tables, and no selfref", {
+  rows <- tibble::tribble(
+    ~COUNTRY_REPORTER.UN_CODE, ~TRADE_FLOW.ALPHA_CODE, ~PERIOD, ~VALUE,
+    690L,                      "I",                    2010L,   100,
+    690L,                      "E",                    2010L,   25
+  )
+  r_trade <- whep::whep_carry_access(
+    .fishstat_trade_raw(rows),
+    tibble::tibble(data_access = "restricted")
+  )
+  pin <- whep:::.prepare_fishstat_trade(
+    r_trade,
+    .fishstat_commodities(),
+    .fishstat_countries(),
+    .fishstat_bridge()
+  )
+  testthat::expect_identical(whep::whep_data_access(pin), "restricted")
+  testthat::expect_null(attr(pin, ".internal.selfref"))
+
+  cov <- whep:::.fishstat_trade_coverage(pin)
+  testthat::expect_identical(whep::whep_data_access(cov), "restricted")
+  testthat::expect_null(attr(cov, ".internal.selfref"))
+
+  adopted <- whep:::.fishstat_adopted_rows(pin)
+  testthat::expect_identical(whep::whep_data_access(adopted), "restricted")
+
+  # Empty inputs return 0-row typed tibbles cleanly.
+  empty_pin <- whep:::.prepare_fishstat_trade(
+    .fishstat_trade_raw(rows)[0L, ],
+    .fishstat_commodities(),
+    .fishstat_countries(),
+    .fishstat_bridge()
+  )
+  testthat::expect_s3_class(empty_pin, "tbl_df")
+  testthat::expect_equal(nrow(empty_pin), 0L)
+  testthat::expect_null(attr(empty_pin, ".internal.selfref"))
+
+  empty_cov <- whep:::.fishstat_trade_coverage(empty_pin)
+  testthat::expect_s3_class(empty_cov, "tbl_df")
+  testthat::expect_equal(nrow(empty_cov), 0L)
+  testthat::expect_null(attr(empty_cov, ".internal.selfref"))
+})

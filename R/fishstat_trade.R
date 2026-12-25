@@ -67,20 +67,34 @@
   countries,
   warn_unresolved = FALSE
 ) {
-  reporters <- .fishstat_reporter_areas(countries, unique(rows$reporter_code))
-  missing <- setdiff(unique(rows$reporter_code), reporters$reporter_code)
+  u_rep <- unique(rows$reporter_code)
+  reporters <- .fishstat_reporter_areas(countries, u_rep)
+  missing <- setdiff(u_rep, reporters$reporter_code)
   if (length(missing) > 0L) {
     cli::cli_abort(c(
       "FishStat trade names reporters the country list does not carry.",
       "x" = "Reporter code{cli::qty(length(missing))}{?s}: {.val {missing}}."
     ))
   }
-  rows <- dplyr::left_join(
-    rows,
-    reporters,
-    by = "reporter_code",
-    relationship = "many-to-one"
-  )
+  add_cols <- setdiff(names(reporters), "reporter_code")
+  if (
+    !anyDuplicated(reporters$reporter_code) &&
+      !any(add_cols %in% names(rows))
+  ) {
+    idx <- data.table::chmatch(rows$reporter_code, reporters$reporter_code)
+    out <- tibble::as_tibble(rows)
+    for (col in add_cols) {
+      out[[col]] <- reporters[[col]][idx]
+    }
+    rows <- whep_carry_access(out, rows, countries)
+  } else {
+    rows <- dplyr::left_join(
+      rows,
+      reporters,
+      by = "reporter_code",
+      relationship = "many-to-one"
+    )
+  }
   rows <- .fishstat_resolve_polities(rows)
   .check_fishstat_inclusions(rows)
   .check_fishstat_polity_overlap(rows)
@@ -104,10 +118,11 @@
     return(dt)
   }
   .validate_fishstat_coverage(dt)
+  orig <- dt
   dt <- data.table::as.data.table(dt)
-  held <- dt[dt[["Coverage Status"]] != "adopted"]
-  if (nrow(held) > 0L) {
-    .warn_fishstat_held_rows(held)
+  is_adopted <- dt[["Coverage Status"]] == "adopted"
+  if (any(!is_adopted)) {
+    .warn_fishstat_held_rows(dt[!is_adopted])
   }
   extra <- intersect(
     c(
@@ -117,9 +132,9 @@
     ),
     names(dt)
   )
-  dt <- dt[dt[["Coverage Status"]] == "adopted"]
-  dt[, (extra) := NULL]
-  dt
+  out <- dt[is_adopted]
+  out[, (extra) := NULL]
+  whep_carry_access(out, orig)
 }
 
 .validate_fishstat_coverage <- function(dt) {
@@ -132,14 +147,14 @@
   }
   status <- dt[["Coverage Status"]]
   known <- c("adopted", "polity_not_live", "area_unresolved")
-  if (any(is.na(status) | !status %in% known)) {
+  if (anyNA(status) || anyNA(data.table::chmatch(status, known))) {
     cli::cli_abort(
       "FishStat coverage status is missing or unrecognised.",
       class = "whep_fishstat_invalid_coverage"
     )
   }
-  polity <- stringr::str_trim(dt[["Polity Code"]])
-  if (any(status == "adopted" & (is.na(polity) | polity == ""))) {
+  u_pol <- unique(dt[["Polity Code"]][status == "adopted"])
+  if (anyNA(u_pol) || any(!nzchar(trimws(u_pol)))) {
     cli::cli_abort(
       "Adopted FishStat rows must record their polity identity.",
       class = "whep_fishstat_invalid_coverage"
@@ -255,20 +270,49 @@
 # report and for tests: one row per (reporter, polity, status) with its year
 # span, row count and tonnes.
 .fishstat_trade_coverage <- function(pin) {
-  pin |>
-    dplyr::summarise(
-      first_year = min(.data$Year),
-      last_year = max(.data$Year),
-      rows = dplyr::n(),
-      tonnes = sum(.data$Value),
-      .by = dplyr::any_of(c(
-        "Reporter Code",
-        "Area Code",
-        "Polity Code",
-        "Coverage Status"
-      ))
-    ) |>
-    dplyr::arrange(.data$`Coverage Status`, dplyr::desc(.data$tonnes))
+  grp_cols <- intersect(
+    c("Reporter Code", "Area Code", "Polity Code", "Coverage Status"),
+    names(pin)
+  )
+  if (nrow(pin) == 0L) {
+    empty_cols <- c(
+      lapply(as.list(pin)[grp_cols], `[`, 0L),
+      list(
+        first_year = pin[["Year"]][0L],
+        last_year = pin[["Year"]][0L],
+        rows = integer(),
+        tonnes = numeric()
+      )
+    )
+    return(whep_carry_access(
+      tibble::new_tibble(empty_cols, nrow = 0L),
+      pin
+    ))
+  }
+  dt_cols <- c(
+    as.list(pin)[grp_cols],
+    list(yr_v = pin[["Year"]], val_v = as.numeric(pin[["Value"]]))
+  )
+  dt <- data.table::setDT(dt_cols)
+  yr_v <- NULL
+  val_v <- NULL
+  agg <- dt[,
+    list(
+      first_year = min(yr_v),
+      last_year = max(yr_v),
+      rows = .N,
+      tonnes = sum(val_v)
+    ),
+    by = grp_cols
+  ]
+  data.table::setorderv(
+    agg,
+    c("Coverage Status", "tonnes"),
+    c(1L, -1L),
+    na.last = TRUE
+  )
+  out <- tibble::new_tibble(as.list(agg), nrow = nrow(agg))
+  whep_carry_access(out, pin)
 }
 
 # Map each FishStat reporter to a FAOSTAT area code.
@@ -381,45 +425,89 @@
 # original script did. Rows whose commodity has no ISSCAAP group or no bridge
 # row are dropped here; that is whep#1616's classification, not geography.
 .fishstat_trade_items <- function(trade, commodities, bridge) {
-  groups <- tibble::as_tibble(commodities) |>
-    dplyr::transmute(
-      fao_code = .data$Code,
-      isscaap_group = as.integer(.data$ISSCAAP)
-    )
-  bridge_tbl <- tibble::as_tibble(bridge) |>
-    dplyr::filter(!is.na(.data$item_cbs_code))
-  if (rlang::has_name(bridge_tbl, "classification_status")) {
-    bridge_tbl <- dplyr::filter(
-      bridge_tbl,
-      .data$classification_status == "classified"
-    )
+  g_fao <- commodities[["Code"]]
+  g_iss <- as.integer(commodities[["ISSCAAP"]])
+
+  b_iss <- bridge[["isscaap_group"]]
+  b_item <- bridge[["item_cbs_code"]]
+  b_keep <- !is.na(b_item)
+  if (rlang::has_name(bridge, "classification_status")) {
+    cs <- bridge[["classification_status"]]
+    b_keep <- b_keep & !is.na(cs) & cs == "classified"
   }
-  bridge_tbl <- dplyr::distinct(
-    bridge_tbl,
-    .data$isscaap_group,
-    .data$item_cbs_code
-  )
-  tibble::as_tibble(trade) |>
-    dplyr::filter(
-      .data$MEASURE == "Q_tpw",
-      .data$TRADE_FLOW.ALPHA_CODE %in% c("I", "E")
-    ) |>
-    dplyr::transmute(
-      reporter_code = sprintf(
-        "%03d",
-        as.integer(.data$COUNTRY_REPORTER.UN_CODE)
-      ),
-      fao_code = .data$COMMODITY.FAO_CODE,
-      year = as.integer(.data$PERIOD),
-      flow = .data$TRADE_FLOW.ALPHA_CODE,
-      value = .data$VALUE
-    ) |>
-    dplyr::inner_join(groups, by = "fao_code", relationship = "many-to-one") |>
-    dplyr::inner_join(
-      bridge_tbl,
-      by = "isscaap_group",
-      relationship = "many-to-one"
+  b_dt <- unique(data.table::setDT(list(
+    isscaap_group = b_iss[b_keep],
+    item_cbs_code = b_item[b_keep]
+  )))
+
+  m_col <- trade[["MEASURE"]]
+  f_col <- trade[["TRADE_FLOW.ALPHA_CODE"]]
+  keep <- !is.na(m_col) &
+    m_col == "Q_tpw" &
+    !is.na(f_col) &
+    !is.na(data.table::chmatch(f_col, c("I", "E")))
+  idx <- which(keep)
+
+  raw_un <- as.integer(trade[["COUNTRY_REPORTER.UN_CODE"]][idx])
+  u_un <- unique(raw_un)
+  u_fmt <- sprintf("%03d", u_un)
+  rep_code <- u_fmt[match(raw_un, u_un)]
+  fao_code <- trade[["COMMODITY.FAO_CODE"]][idx]
+  yr <- as.integer(trade[["PERIOD"]][idx])
+  fl <- f_col[idx]
+  val <- trade[["VALUE"]][idx]
+
+  if (anyDuplicated(g_fao) || anyDuplicated(b_dt$isscaap_group)) {
+    groups <- tibble::new_tibble(
+      list(fao_code = g_fao, isscaap_group = g_iss),
+      nrow = length(g_fao)
     )
+    bridge_tbl <- tibble::new_tibble(as.list(b_dt), nrow = nrow(b_dt))
+    out <- tibble::new_tibble(
+      list(
+        reporter_code = rep_code,
+        fao_code = fao_code,
+        year = yr,
+        flow = fl,
+        value = val
+      ),
+      nrow = length(idx)
+    ) |>
+      dplyr::inner_join(
+        groups,
+        by = "fao_code",
+        relationship = "many-to-one"
+      ) |>
+      dplyr::inner_join(
+        bridge_tbl,
+        by = "isscaap_group",
+        relationship = "many-to-one"
+      )
+    return(whep_carry_access(out, trade, commodities, bridge))
+  }
+
+  g_idx <- if (is.character(fao_code) && is.character(g_fao)) {
+    data.table::chmatch(fao_code, g_fao)
+  } else {
+    match(fao_code, g_fao)
+  }
+  iss <- g_iss[g_idx]
+  b_idx <- match(iss, b_dt$isscaap_group)
+  ok <- which(!is.na(g_idx) & !is.na(b_idx))
+
+  out <- tibble::new_tibble(
+    list(
+      reporter_code = rep_code[ok],
+      fao_code = fao_code[ok],
+      year = yr[ok],
+      flow = fl[ok],
+      value = val[ok],
+      isscaap_group = iss[ok],
+      item_cbs_code = b_dt$item_cbs_code[b_idx[ok]]
+    ),
+    nrow = length(ok)
+  )
+  whep_carry_access(out, trade, commodities, bridge)
 }
 
 # Resolve every (area code, year) to the polity live in that year, strictly:
@@ -432,38 +520,44 @@
   ) {
     return(.fishstat_polity_status(rows))
   }
-  keys <- rows |>
-    dplyr::distinct(.data$area_code, .data$year) |>
-    dplyr::filter(!is.na(.data$area_code))
-  resolved <- add_polity_code(keys, backcast_anchor = -Inf) |>
-    dplyr::transmute(
-      .data$area_code,
-      .data$year,
-      polity_code = .data$polity_code,
-      coverage_status = dplyr::case_when(
-        is.na(.data$polity_code) ~ "area_unresolved",
-        .data$mapping_status %in% c("matched", "manual") ~ "adopted",
-        .default = "polity_not_live"
-      ),
-      polity_code = dplyr::if_else(
-        .data$coverage_status == "adopted",
-        .data$polity_code,
-        NA_character_
-      )
+  ac <- rows$area_code
+  yr <- rows$year
+  ok_ac <- which(!is.na(ac))
+  keys_dt <- unique(data.table::setDT(list(
+    area_code = ac[ok_ac],
+    year = yr[ok_ac]
+  )))
+  keys <- tibble::new_tibble(as.list(keys_dt), nrow = nrow(keys_dt))
+  res_raw <- add_polity_code(keys, backcast_anchor = -Inf)
+  res_pol <- res_raw$polity_code
+  res_ms <- res_raw$mapping_status
+  res_cov <- ifelse(
+    is.na(res_pol),
+    "area_unresolved",
+    ifelse(
+      !is.na(res_ms) &
+        !is.na(data.table::chmatch(res_ms, c("matched", "manual"))),
+      "adopted",
+      "polity_not_live"
     )
-  out <- rows |>
-    dplyr::left_join(
-      resolved,
-      by = c("area_code", "year"),
-      relationship = "many-to-one"
-    ) |>
-    dplyr::mutate(
-      coverage_status = dplyr::coalesce(
-        .data$coverage_status,
-        "area_unresolved"
-      )
-    )
-  .fishstat_label_fallback(out)
+  )
+  res_pol <- ifelse(res_cov == "adopted", res_pol, NA_character_)
+
+  hit <- .match_year_item(yr, ac, res_raw$year, res_raw$area_code)
+  n_rows <- nrow(rows)
+  pol_out <- rep.int(NA_character_, n_rows)
+  cov_out <- rep.int("area_unresolved", n_rows)
+  matched <- !is.na(hit)
+  if (any(matched)) {
+    pol_out[matched] <- res_pol[hit[matched]]
+    cov_out[matched] <- res_cov[hit[matched]]
+  }
+
+  out <- tibble::as_tibble(rows)
+  out$polity_code <- pol_out
+  out$coverage_status <- cov_out
+  out <- .fishstat_label_fallback(out)
+  whep_carry_access(out, rows)
 }
 
 # For rows arriving without a FAOSTAT `area_code` (`is.na(area_code)`), resolve
@@ -563,9 +657,17 @@
 # Abort when a territory reports in a year FAO books it inside another
 # reporter. Only rows holding a value count: an empty row adds nothing.
 .check_fishstat_inclusions <- function(rows) {
-  overlap <- rows |>
-    dplyr::filter(!is.na(.data$value), .data$value != 0) |>
-    dplyr::distinct(.data$reporter_code, .data$year) |>
+  val <- rows$value
+  nz <- which(!is.na(val) & val != 0)
+  if (length(nz) == 0L) {
+    return(invisible(rows))
+  }
+  u_dt <- unique(data.table::setDT(list(
+    reporter_code = rows$reporter_code[nz],
+    year = rows$year[nz]
+  )))
+  u_tbl <- tibble::new_tibble(as.list(u_dt), nrow = nrow(u_dt))
+  overlap <- u_tbl |>
     dplyr::inner_join(
       .fishstat_included_reporters(),
       by = c(reporter_code = "included_code"),
@@ -601,14 +703,19 @@
 # only rows holding a value count: a closing zero row (such as `Ethiopia PDR
 # [former]` in 1992) adds nothing and does not trigger a false double count.
 .check_fishstat_polity_overlap <- function(rows) {
-  shared <- rows |>
-    dplyr::filter(
-      .data$coverage_status == "adopted",
-      !is.na(.data$value),
-      .data$value != 0
-    ) |>
-    dplyr::distinct(.data$polity_code, .data$year, .data$reporter_code) |>
-    dplyr::filter(dplyr::n() > 1L, .by = c("polity_code", "year"))
+  val <- rows$value
+  cs <- rows$coverage_status
+  nz <- which(!is.na(cs) & cs == "adopted" & !is.na(val) & val != 0)
+  if (length(nz) == 0L) {
+    return(invisible(rows))
+  }
+  u_dt <- unique(data.table::setDT(list(
+    polity_code = rows$polity_code[nz],
+    year = rows$year[nz],
+    reporter_code = rows$reporter_code[nz]
+  )))
+  counts <- u_dt[, list(n_rep = .N), by = c("polity_code", "year")]
+  shared <- counts[counts$n_rep > 1L]
   if (nrow(shared) > 0L) {
     labels <- unique(paste0(shared$polity_code, " (", shared$year, ")"))
     cli::cli_abort(
@@ -646,13 +753,18 @@
   rows,
   containment = polity_containment
 ) {
-  live <- rows |>
-    dplyr::filter(
-      .data$coverage_status == "adopted",
-      !is.na(.data$value),
-      .data$value != 0
-    ) |>
-    dplyr::distinct(.data$reporter_code, .data$polity_code, .data$year)
+  val <- rows$value
+  cs <- rows$coverage_status
+  nz <- which(!is.na(cs) & cs == "adopted" & !is.na(val) & val != 0)
+  if (length(nz) == 0L) {
+    return(invisible(rows))
+  }
+  live_dt <- unique(data.table::setDT(list(
+    reporter_code = rows$reporter_code[nz],
+    polity_code = rows$polity_code[nz],
+    year = rows$year[nz]
+  )))
+  live <- tibble::new_tibble(as.list(live_dt), nrow = nrow(live_dt))
   edges <- tibble::as_tibble(containment) |>
     dplyr::select(
       member_polity = "member_code",
@@ -755,39 +867,48 @@
 
 .fishstat_trade_pin_rows <- function(rows) {
   rename_map <- c(
-    Year = "year",
-    `Reporter Code` = "reporter_code",
-    `Area Code` = "area_code",
-    `Polity Code` = "polity_code",
-    `Coverage Status` = "coverage_status",
-    `Item Code` = "item_cbs_code"
+    year = "Year",
+    reporter_code = "Reporter Code",
+    area_code = "Area Code",
+    polity_code = "Polity Code",
+    coverage_status = "Coverage Status",
+    item_cbs_code = "Item Code"
   )
-  rows |>
-    dplyr::mutate(
-      Element = dplyr::if_else(
-        .data$flow == "I",
-        "Import quantity",
-        "Export quantity"
-      )
-    ) |>
-    dplyr::summarise(
-      Value = sum(.data$value, na.rm = TRUE),
-      .by = dplyr::any_of(c(
-        "year",
-        "reporter_code",
-        "area_code",
-        "polity_code",
-        "coverage_status",
-        "item_cbs_code",
-        "Element"
-      ))
-    ) |>
-    dplyr::rename(dplyr::any_of(rename_map)) |>
-    dplyr::mutate(Unit = "tonnes") |>
-    dplyr::arrange(
-      .data$Year,
-      .data$`Reporter Code`,
-      .data$`Item Code`,
-      .data$Element
+  present <- intersect(names(rename_map), names(rows))
+  grp_cols <- c(present, "Element")
+
+  if (nrow(rows) == 0L) {
+    out_cols <- c(
+      lapply(as.list(rows)[present], `[`, 0L),
+      list(Element = character(), Value = numeric(), Unit = character())
     )
+    names(out_cols)[seq_along(present)] <- unname(rename_map[present])
+    return(whep_carry_access(
+      tibble::new_tibble(out_cols, nrow = 0L),
+      rows
+    ))
+  }
+
+  fl <- rows$flow
+  el <- ifelse(
+    is.na(fl),
+    NA_character_,
+    ifelse(fl == "I", "Import quantity", "Export quantity")
+  )
+  dt_cols <- c(
+    as.list(rows)[present],
+    list(Element = el, val_v = as.numeric(rows$value))
+  )
+  dt <- data.table::setDT(dt_cols)
+  val_v <- NULL
+  agg <- dt[, list(Value = sum(val_v, na.rm = TRUE)), by = grp_cols]
+  data.table::setnames(agg, present, unname(rename_map[present]))
+  agg[, ("Unit") := "tonnes"]
+  data.table::setorderv(
+    agg,
+    c("Year", "Reporter Code", "Item Code", "Element"),
+    na.last = TRUE
+  )
+  out <- tibble::new_tibble(as.list(agg), nrow = nrow(agg))
+  whep_carry_access(out, rows)
 }
