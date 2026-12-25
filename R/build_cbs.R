@@ -819,6 +819,7 @@ build_commodity_balances <- function(
   }
   scale_log <- NULL
   unc_lookup <- NULL
+  sb_unc_lookup <- NULL
   mirror_summary <- NULL
   mirror_residuals <- NULL
   bilat_reconciled <- NULL
@@ -854,6 +855,7 @@ build_commodity_balances <- function(
     )
     scale_log <- attr(raw, ".hist_trade_scale_log")
     unc_lookup <- attr(raw, ".cbs_unc_lookup")
+    sb_unc_lookup <- attr(raw, ".cbs_sb_unc_lookup")
     mirror_summary <- attr(raw, "trade_mirror_summary")
     mirror_residuals <- attr(raw, "trade_mirror_residuals")
     bilat_reconciled <- attr(raw, "bilateral_reconciled")
@@ -919,7 +921,7 @@ build_commodity_balances <- function(
     long <- .cbs_reconcile_stone_byron(
       long,
       method_balance = options$method_balance,
-      unc_lookup = unc_lookup
+      unc_lookup = sb_unc_lookup
     )
     bal_reconcile <- attr(long, "balance_reconciliation")
   }
@@ -1080,13 +1082,17 @@ build_commodity_balances <- function(
 
   # 2. Build first raw CBS (combine sources, select best)
   cli::cli_progress_step("Combining CBS sources")
-  track_src_meta <- identical(combine_mode, "precision") ||
-    isTRUE(include_uncertainty)
+  use_sb <- !identical(method_balance, "legacy")
+  need_src_unc <- isTRUE(include_uncertainty) ||
+    (use_sb && identical(combine_mode, "precision"))
+  need_hist_unc <- isTRUE(include_uncertainty) ||
+    (use_sb && identical(backcast_method, "ssm_proxy") && start_year < 1961L)
+  track_src_meta <- identical(combine_mode, "precision") || need_src_unc
   cbs_raw0 <- if (track_src_meta) {
     .cbs_combine_sources(
       inputs,
       combine_mode = combine_mode,
-      include_uncertainty = include_uncertainty
+      include_uncertainty = need_src_unc
     )
   } else {
     .cbs_combine_sources(inputs)
@@ -1120,9 +1126,7 @@ build_commodity_balances <- function(
 
   # 3. Historical extension
   cli::cli_progress_step("Extending CBS historical series")
-  cbs_raw <- if (
-    identical(backcast_method, "legacy") && !isTRUE(include_uncertainty)
-  ) {
+  cbs_raw <- if (identical(backcast_method, "legacy") && !need_hist_unc) {
     .cbs_extend_historical(
       cbs_raw0,
       inputs,
@@ -1142,17 +1146,26 @@ build_commodity_balances <- function(
       seed_backcast = seed_backcast,
       aggregate_proxy = aggregate_proxy,
       backcast_method = backcast_method,
-      include_uncertainty = include_uncertainty
+      include_uncertainty = need_hist_unc
     )
   }
 
   # Trim to requested years and attach context for downstream
   cbs_raw <- .filter_years(cbs_raw, output_years)
   unc_lookup <- NULL
-  if (track_src_meta || isTRUE(include_uncertainty)) {
+  sb_unc_lookup <- NULL
+  if (track_src_meta || need_hist_unc) {
     parked_hist <- .cbs_park_unc_lookup(cbs_raw)
     cbs_raw <- parked_hist$data
     unc_lookup <- .cbs_merge_unc_lookups(parked_hist$lookup, src_meta)
+    if (use_sb) {
+      sb_unc_lookup <- .cbs_build_sb_unc_lookup(
+        hist_lk = parked_hist$lookup,
+        src_lk = src_meta,
+        combine_mode = combine_mode,
+        backcast_method = backcast_method
+      )
+    }
   }
   attr(cbs_raw, "source_accounts") <- source_accounts
   attr(cbs_raw, "input_accounts") <- dplyr::bind_rows(
@@ -1167,6 +1180,10 @@ build_commodity_balances <- function(
   )
   if (!is.null(unc_lookup)) {
     attr(cbs_raw, ".cbs_unc_lookup") <- unc_lookup
+  }
+  if (use_sb) {
+    attr(cbs_raw, ".cbs_sb_unc_lookup") <- sb_unc_lookup %||%
+      data.table::data.table()
   }
 
   # Aggregate FAOSTAT + FishStat trade to CBS item level for imputation
@@ -1261,12 +1278,14 @@ build_commodity_balances <- function(
   years <- attr(df, ".years") %||% 1850:2023
   fao_trade_cbs <- attr(df, ".fao_trade")
   unc_lookup <- attr(df, ".cbs_unc_lookup")
+  sb_unc_lookup <- attr(df, ".cbs_sb_unc_lookup")
   cbs_raw <- df
 
   # Strip attributes to avoid carrying large objects downstream
   attr(cbs_raw, ".years") <- NULL
   attr(cbs_raw, ".fao_trade") <- NULL
   attr(cbs_raw, ".cbs_unc_lookup") <- NULL
+  attr(cbs_raw, ".cbs_sb_unc_lookup") <- NULL
 
   # 4. Processing coefficients (global calibration)
   cli::cli_progress_step("Calibrating processing coefficients")
@@ -1373,7 +1392,7 @@ build_commodity_balances <- function(
     src_lookup = src_lookup,
     method_balance = method_balance,
     defer_balance = defer_balance,
-    unc_lookup = unc_lookup
+    unc_lookup = sb_unc_lookup %||% unc_lookup
   )
   if (!is.null(mirror_summary)) {
     attr(out, "trade_mirror_summary") <- mirror_summary
@@ -1474,6 +1493,67 @@ build_commodity_balances <- function(
     }
   }
   h_dt
+}
+
+.cbs_build_sb_unc_lookup <- function(
+  hist_lk,
+  src_lk,
+  combine_mode,
+  backcast_method
+) {
+  use_src <- identical(combine_mode, "precision") &&
+    !is.null(src_lk) &&
+    nrow(src_lk) > 0L
+  use_hist <- identical(backcast_method, "ssm_proxy") &&
+    !is.null(hist_lk) &&
+    nrow(hist_lk) > 0L
+  if (!use_src && !use_hist) {
+    return(NULL)
+  }
+
+  hist_pre <- NULL
+  if (use_hist) {
+    h_dt <- data.table::as.data.table(hist_lk)
+    keep <- h_dt[["year"]] < 1961L
+    if ("imputation_status" %in% names(h_dt)) {
+      keep <- keep & h_dt[["imputation_status"]] == "imputed"
+    }
+    if (any(keep, na.rm = TRUE)) {
+      hist_pre <- h_dt[which(keep)]
+    }
+  }
+
+  if (!use_src) {
+    return(hist_pre)
+  }
+  if (is.null(hist_pre) || nrow(hist_pre) == 0L) {
+    return(data.table::as.data.table(src_lk))
+  }
+
+  s_dt <- data.table::as.data.table(src_lk)
+  geo_cand <- intersect(
+    c("polity_code", "reporting_polity_code", "area_code"),
+    intersect(names(hist_pre), names(s_dt))
+  )
+  if (length(geo_cand) == 0L) {
+    return(s_dt)
+  }
+  common_cols <- intersect(
+    c("year", geo_cand[[1L]], "item_cbs_code", "element", "value_sd_log"),
+    intersect(names(hist_pre), names(s_dt))
+  )
+  if (!"value_sd_log" %in% common_cols) {
+    return(s_dt)
+  }
+  join_k <- c("year", geo_cand[[1L]], "item_cbs_code", "element")
+  out <- data.table::rbindlist(
+    list(
+      hist_pre[, common_cols, with = FALSE],
+      s_dt[, common_cols, with = FALSE]
+    ),
+    use.names = TRUE
+  )
+  unique(out, by = join_k)
 }
 
 .cbs_read_bilateral_trade <- function(years, silk_basis) {
