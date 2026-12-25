@@ -32,6 +32,7 @@ reference:
   - build_historical_land_areas
   - build_commodity_balances
   - cbs_options
+  - carve_cereal_bran
   - build_processing_coefs
   - build_detailed_trade
   - build_trade_prices
@@ -84,6 +85,9 @@ reference:
   - build_gridded_landuse
   - build_gridded_crop_yield
   - build_gridded_livestock
+  - default_irrig_rf_ratios
+  - map_irrig_rf_ratios
+  - diagnose_irrig_rf_coverage
   - read_glw_density
   - admin_shares_prototype
   - admin_shares_schema
@@ -629,6 +633,7 @@ reference:
   contents:
   - check_inputs_supplied
   - check_labels_supplied
+  - check_crop_area_coverage
   - stamp_inputs_supplied
 
 - title: Gap filling functions
@@ -757,7 +762,9 @@ reference:
   - assert_footprint_invariants
   - check_supply_use_balance
   - diagnose_fbs_trade_mechanisms
+  - diagnose_meat_nes_backcast
   - diagnose_tobacco_manufacturing
+  - diagnose_cereal_bran
   - check_series_jumps
   - check_keys_complete
   - key_lattice_gaps
@@ -834,6 +841,8 @@ reference:
   - estimate_energy_demand
   - calculate_cohorts_systems
   - calculate_uncertainty_bounds
+  - build_animal_mass_index
+  - scale_animal_mass_by_year
 
 - title: Feed intake
   desc: >

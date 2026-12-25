@@ -7154,6 +7154,32 @@ prepare_lpjml6_static_inputs <- function(
 
 # ==== Section 10: Run crop spatialization ==================================
 
+.prepare_item_irrig_rf_ratios <- function(cft_mapping, irrig_rf_map = NULL) {
+  method <- whep:::.resolve_irrig_rf_map(irrig_rf_map)
+  ratios <- whep::default_irrig_rf_ratios()
+  item_ratios <- whep::map_irrig_rf_ratios(
+    cft_mapping,
+    irrig_rf_ratios = ratios,
+    method = method
+  )
+  cov <- attr(
+    whep::diagnose_irrig_rf_coverage(
+      cft_mapping,
+      irrig_rf_ratios = ratios,
+      method = method
+    ),
+    "summary"
+  )
+  cli::cli_alert_info(
+    paste0(
+      "Irrigated/rainfed ratios (method = {.val {method}}): ",
+      "{cov$n_matched}/{cov$n_items} items matched, ",
+      "{cov$n_dropped} dropped"
+    )
+  )
+  item_ratios
+}
+
 # ---- Per-year yield spatialization ----------------------------------------
 .spatialize_yields_chunk <- function(
   crops_with_country,
@@ -7526,13 +7552,15 @@ run_crop_spatialize <- function(
   year_range,
   lpjml_out_dir = file.path(run_dir, "lpjml_inputs"),
   n_workers = NULL,
-  landuse_floor = "float32_resolution"
+  landuse_floor = "float32_resolution",
+  irrig_rf_map = NULL
 ) {
   cli::cli_h2("Section 10: Crop spatialization")
   landuse_floor <- rlang::arg_match(
     landuse_floor,
     c("float32_resolution", "denormal", "hectare", "none")
   )
+  irrig_rf_map <- whep:::.resolve_irrig_rf_map(irrig_rf_map)
 
   country_grid <- .spatialize_grid_with_share(
     nanoparquet::read_parquet(
@@ -7596,28 +7624,10 @@ run_crop_spatialize <- function(
     "Years: {min(year_range)}-{max(year_range)}"
   )
 
-  irrig_rf_ratios <- tibble::tribble(
-    ~cft_name,              ~yield_ratio, ~n_rate_ratio,
-    "temperate_cereals",    1.3,          1.3,
-    "rice",                 1.6,          1.4,
-    "maize",                1.5,          1.4,
-    "tropical_cereals",     1.3,          1.3,
-    "pulses",               1.3,          1.2,
-    "oil_crops_soybean",    1.3,          1.2,
-    "oil_crops_groundnut",  1.3,          1.3,
-    "oil_crops_sunflower",  1.3,          1.3,
-    "oil_crops_rapeseed",   1.3,          1.3,
-    "oil_crops_other",      1.3,          1.3,
-    "sugarcane",            1.2,          1.3,
-    "temperate_roots",      1.3,          1.3,
-    "tropical_roots",       1.2,          1.2,
-    "others_annual",        1.3,          1.3,
-    "others_perennial",     1.2,          1.2
+  item_ratios <- .prepare_item_irrig_rf_ratios(
+    cft_mapping,
+    irrig_rf_map = irrig_rf_map
   )
-
-  item_ratios <- cft_mapping |>
-    dplyr::select(item_prod_code, cft_name) |>
-    dplyr::inner_join(irrig_rf_ratios, by = "cft_name")
 
   yields_file <- file.path(input_dir, "country_yields.parquet")
   yield_idx_file <- file.path(input_dir, "spatial_yield_index.parquet")
@@ -7725,6 +7735,9 @@ run_crop_spatialize <- function(
       1:32,
       years
     )
+  }
+  if (has_yields) {
+    ncatt_put(nc_yld$nc, 0, "whep_method_irrig_rf_map", irrig_rf_map)
   }
 
   chunk_size <- as.integer(Sys.getenv(
@@ -8160,7 +8173,8 @@ prepare_spatialize_all <- function(
   year_range = 1851:2023,
   target_res = 0.5,
   cru_version = NULL,
-  grass_share_route = c("alias_map", "area_name")
+  grass_share_route = c("alias_map", "area_name"),
+  irrig_rf_map = NULL
 ) {
   # For a quick test run use: year_range = 2000:2001
   #
@@ -8309,7 +8323,13 @@ prepare_spatialize_all <- function(
   )
 
   # Section 10: Run crop spatialization
-  run_crop_spatialize(run_dir, output_dir, year_range, lpjml_out_dir)
+  run_crop_spatialize(
+    run_dir,
+    output_dir,
+    year_range,
+    lpjml_out_dir,
+    irrig_rf_map = irrig_rf_map
+  )
 
   # Section 11: Run livestock spatialization
   run_livestock_spatialize(run_dir, output_dir, lpjml_out_dir)
