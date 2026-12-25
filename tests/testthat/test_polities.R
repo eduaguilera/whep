@@ -2183,3 +2183,31 @@ testthat::test_that(".iso3_year_area_bridge aborts when two areas tie on last_ye
     class = "whep_ambiguous_iso3_area"
   )
 })
+
+testthat::test_that("polity_coverage_gaps preserves restricted provenance without selfref leak", {
+  tbl <- tibble::tibble(
+    area_code = c(51L, 51L, 51L, 238L, 238L),
+    year = c(1990L, 2015L, 2015L, 1850L, 1850L),
+    value = seq_len(5L),
+    data_access = "restricted"
+  ) |>
+    whep::whep_carry_access()
+
+  gaps <- whep::polity_coverage_gaps(tbl)
+  testthat::expect_identical(whep::whep_data_access(gaps), "restricted")
+  testthat::expect_null(attr(gaps, ".internal.selfref", exact = TRUE))
+  testthat::expect_equal(gaps$area_code, c(51L, 238L))
+  testthat::expect_equal(gaps$n_rows, c(2L, 2L))
+  testthat::expect_equal(
+    gaps$gap_kind,
+    c("polity_ended", "polity_not_started")
+  )
+
+  # Multi-row handover matches exact next-window start year.
+  ho <- whep:::.polity_map_handover(
+    area_code = c(50L, 50L, 203L, NA_integer_),
+    map_year_start = c(1961L, 1975L, 1961L, 1961L),
+    map_year_end = c(1974L, 2023L, 2023L, 2023L)
+  )
+  testthat::expect_equal(ho, c(1975, Inf, Inf, Inf))
+})

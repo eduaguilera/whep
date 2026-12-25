@@ -557,3 +557,56 @@ testthat::test_that(".drop_contained_candidates() walks multi-hop containment tr
     sort(lby_cand$polity_code)
   )
 })
+
+testthat::test_that("vectorized label normalisation and resolution match scalar calls", {
+  raw_vec <- rep(
+    c("The Netherlands", "Côte d'Ivoire", "Réunion", "ZAR", "Cape Verde", NA),
+    times = 12L
+  )
+  testthat::expect_identical(
+    whep:::.norm_polity_label(raw_vec),
+    vapply(raw_vec, whep:::.norm_polity_label, character(1L), USE.NAMES = FALSE)
+  )
+  testthat::expect_identical(
+    whep:::.norm_polity_name(raw_vec),
+    vapply(raw_vec, whep:::.norm_polity_name, character(1L), USE.NAMES = FALSE)
+  )
+
+  labels <- c(
+    "Cape Verde",
+    "Cape Verde",
+    "ZAR",
+    "Netherlands",
+    "PAN",
+    "PAN",
+    "CHL"
+  )
+  srcs <- c(
+    "lassaletta-grassland-share",
+    "lassaletta-grassland-share",
+    "mueller-synthetic-n",
+    NA_character_,
+    NA_character_,
+    NA_character_,
+    NA_character_
+  )
+  yrs <- c(1970L, 1990L, 2000L, 2000L, 1970L, 2000L, 2000L)
+  rep_idx <- rep(seq_along(labels), times = 10L)
+  vec_out <- whep::resolve_polity_label(
+    labels[rep_idx],
+    source = srcs[rep_idx],
+    year = yrs[rep_idx]
+  )
+  scalar_out <- vapply(
+    seq_along(labels),
+    function(i) {
+      whep::resolve_polity_label(
+        labels[i],
+        source = if (is.na(srcs[i])) NULL else srcs[i],
+        year = yrs[i]
+      )
+    },
+    character(1L)
+  )
+  testthat::expect_identical(vec_out, scalar_out[rep_idx])
+})

@@ -542,3 +542,49 @@ testthat::test_that("validate_polity_keys enforces canonical format, registry, N
     class = "whep_error_invalid_polity_key"
   )
 })
+
+testthat::test_that("harmonize_polity_keys deduplicated path matches scalar and keeps restricted provenance", {
+  base_rows <- tibble::tibble(
+    country = c(
+      "Spain",
+      "Cote d'Ivoire",
+      "ESP-1800-2025",
+      "World",
+      "CustomLand"
+    ),
+    year = c(2000L, 2000L, 2000L, 2000L, 2000L),
+    value = seq_len(5L)
+  )
+  big_rows <- base_rows[rep(seq_len(5L), times = 20L), ] |>
+    dplyr::mutate(data_access = "restricted") |>
+    whep::whep_carry_access()
+
+  al <- tibble::tibble(
+    source_label = c("CustomLand", "CustomLand"),
+    source = c(NA_character_, "src_a"),
+    year_start = c(NA_integer_, 1990L),
+    year_end = c(NA_integer_, 2010L),
+    polity_code = c("FRA-1919-2025", "USA-1959-2025")
+  )
+
+  out_small <- suppressMessages(whep::harmonize_polity_keys(
+    base_rows,
+    label_col = "country",
+    source = "src_a",
+    aliases = al
+  ))
+  out_big <- suppressMessages(whep::harmonize_polity_keys(
+    big_rows,
+    label_col = "country",
+    source = "src_a",
+    aliases = al
+  ))
+
+  testthat::expect_identical(whep::whep_data_access(out_big), "restricted")
+  testthat::expect_null(attr(out_big, ".internal.selfref", exact = TRUE))
+  testthat::expect_identical(
+    out_big$polity_code,
+    rep(out_small$polity_code, times = 20L)
+  )
+  testthat::expect_invisible(whep::validate_polity_keys(out_big$polity_code))
+})
