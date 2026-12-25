@@ -1672,3 +1672,605 @@ test_that("seam_gate Tier C handles NA regime flips, duplicate cell keys, and re
     "repeats 1 unit-year row"
   )
 })
+
+# --- Hardened offline invariants and edge cases -------------------------------
+
+test_that("seam_gate is deterministic and invariant to input row order", {
+  ext <- gate_trend_extent(1, area_code = 203L) |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-"area_code")
+  obs <- gate_noisy_observed(gate_trend_extent(1, area_code = 203L))
+  sh <- gate_trend_backcast(gate_trend_extent(1, area_code = 203L), obs) |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-"area_code")
+  sm <- dplyr::bind_rows(
+    gate_seams(1900L, "start", area_code = 203L),
+    gate_seams(1915L, "source_switch", area_code = 203L)
+  ) |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-"area_code")
+  cel <- gate_cells(years = 1898:1917, area_code = 203L) |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-"area_code")
+
+  ref1 <- suppressMessages(whep::seam_gate(
+    sh,
+    sm,
+    cells = cel,
+    holdout = list(extent = ext)
+  ))
+  ref2 <- suppressMessages(whep::seam_gate(
+    sh,
+    sm,
+    cells = cel,
+    holdout = list(extent = ext)
+  ))
+  expect_identical(ref1, ref2)
+
+  rev_rows <- function(df) df[rev(seq_len(nrow(df))), , drop = FALSE]
+  rev_out <- suppressMessages(whep::seam_gate(
+    rev_rows(sh),
+    rev_rows(sm),
+    cells = rev_rows(cel),
+    holdout = list(extent = rev_rows(ext))
+  ))
+
+  expect_identical(rev_out$verdict, ref1$verdict)
+  expect_equal(
+    dplyr::arrange(
+      rev_out$tier_a,
+      .data$polity_code,
+      .data$level,
+      .data$item_prod_code
+    ),
+    dplyr::arrange(
+      ref1$tier_a,
+      .data$polity_code,
+      .data$level,
+      .data$item_prod_code
+    ),
+    tolerance = 1e-12
+  )
+  expect_equal(
+    dplyr::arrange(
+      rev_out$tier_b,
+      .data$polity_code,
+      .data$level,
+      .data$item_prod_code,
+      .data$level_polity_code,
+      .data$seam_year
+    ),
+    dplyr::arrange(
+      ref1$tier_b,
+      .data$polity_code,
+      .data$level,
+      .data$item_prod_code,
+      .data$level_polity_code,
+      .data$seam_year
+    ),
+    tolerance = 1e-12
+  )
+  expect_equal(
+    dplyr::arrange(
+      rev_out$tier_b_holdout,
+      .data$polity_code,
+      .data$level,
+      .data$item_prod_code,
+      .data$level_polity_code,
+      .data$year
+    ),
+    dplyr::arrange(
+      ref1$tier_b_holdout,
+      .data$polity_code,
+      .data$level,
+      .data$item_prod_code,
+      .data$level_polity_code,
+      .data$year
+    ),
+    tolerance = 1e-12
+  )
+  expect_equal(
+    dplyr::arrange(rev_out$tier_c, .data$polity_code, .data$seam_year),
+    dplyr::arrange(ref1$tier_c, .data$polity_code, .data$seam_year),
+    tolerance = 1e-12
+  )
+})
+
+test_that("tier A handles scaling invariance, identity_floor, missing/Inf shares, and multi-start seams", {
+  base_sh <- gate_backcast_1890() |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-"area_code")
+  base_sm <- gate_seams() |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-"area_code")
+
+  # Uniform positive scaling of `value` leaves Tier A invariant.
+  ref_a <- suppressMessages(whep::seam_gate(base_sh, base_sm))$tier_a
+  scaled_a <- suppressMessages(whep::seam_gate(
+    dplyr::mutate(base_sh, value = .data$value * 1e6),
+    base_sm
+  ))$tier_a
+  expect_equal(scaled_a$max_rel_diff, ref_a$max_rel_diff, tolerance = 1e-12)
+  expect_identical(scaled_a$basis, "value")
+  expect_true(scaled_a$pass)
+
+  # `identity_floor` guards a zero-value unit from division by zero.
+  zero_u <- base_sh |>
+    dplyr::mutate(
+      value = dplyr::if_else(
+        .data$year == 1900L & .data$level_polity_code == "S1",
+        0,
+        .data$value
+      )
+    ) |>
+    dplyr::mutate(
+      share = dplyr::if_else(
+        .data$year == 1900L,
+        .data$value / sum(.data$value),
+        .data$share
+      ),
+      .by = "year"
+    )
+  out_z <- suppressMessages(whep::seam_gate(zero_u, base_sm))
+  expect_identical(out_z$tier_a$basis, "value")
+  expect_true(is.finite(out_z$tier_a$max_rel_diff))
+  expect_true(out_z$tier_a$pass)
+
+  # All-zero or partial-NA `value` at anchor falls back cleanly to share_only.
+  all_zero_v <- suppressMessages(whep::seam_gate(
+    dplyr::mutate(base_sh, value = 0),
+    base_sm
+  ))
+  expect_identical(all_zero_v$tier_a$basis, "share_only")
+  expect_true(is.na(all_zero_v$tier_a$max_rel_diff))
+  expect_true(all_zero_v$tier_a$pass)
+
+  part_na_v <- base_sh |>
+    dplyr::mutate(
+      value = dplyr::if_else(
+        .data$year == 1900L & .data$level_polity_code == "S1",
+        NA_real_,
+        .data$value
+      )
+    )
+  out_pna <- suppressMessages(whep::seam_gate(part_na_v, base_sm))
+  expect_identical(out_pna$tier_a$basis, "share_only")
+  expect_true(is.na(out_pna$tier_a$max_rel_diff))
+  expect_true(out_pna$tier_a$pass)
+
+  # Missing share at t0 fails with anchor_share_missing; Inf fails unit sum.
+  na_sh <- base_sh |>
+    dplyr::mutate(
+      share = dplyr::if_else(
+        .data$year == 1900L & .data$level_polity_code == "S1",
+        NA_real_,
+        .data$share
+      )
+    )
+  out_nash <- suppressMessages(whep::seam_gate(na_sh, base_sm))
+  expect_false(out_nash$tier_a$pass)
+  expect_identical(out_nash$tier_a$reason, "anchor_share_missing")
+
+  inf_sh <- base_sh |>
+    dplyr::mutate(
+      share = dplyr::if_else(
+        .data$year == 1900L & .data$level_polity_code == "S1",
+        Inf,
+        .data$share
+      )
+    )
+  out_infsh <- suppressMessages(whep::seam_gate(inf_sh, base_sm))
+  expect_false(out_infsh$tier_a$pass)
+  expect_identical(out_infsh$tier_a$reason, "anchor_shares_not_unit_sum")
+
+  # Multiple start seams for one series resolve to min(seam_year).
+  two_starts <- dplyr::bind_rows(
+    base_sm,
+    dplyr::mutate(base_sm, seam_year = 1905L)
+  )
+  out_2s <- suppressMessages(whep::seam_gate(base_sh, two_starts))
+  expect_identical(out_2s$tier_a$seam_start_year, 1900L)
+  expect_true(out_2s$tier_a$pass)
+})
+
+test_that("tier B math invariants, container isolation, gaps, negative shares, and 1-row inputs hold", {
+  # Exact log-ratio identity and symmetry.
+  lr <- whep:::.sg_log_ratio(
+    c(0.2, 0.8, 0, -0.1, NA),
+    c(0.8, 0.2, 0.5, 0.5, 0.5)
+  )
+  expect_equal(lr[1L], abs(log(0.2 / 0.8)), tolerance = 1e-12)
+  expect_equal(lr[1L], lr[2L], tolerance = 1e-12)
+  expect_true(all(is.na(lr[3L:5L])))
+
+  # Binomial band monotonicity with n and sigma.
+  tol <- whep::seam_gate_tolerances()
+  b_vals <- whep:::.sg_binomial_band(c(0L, 4L, 12L, 40L), tol)
+  expect_true(is.na(b_vals[1L]))
+  expect_gt(b_vals[2L], b_vals[3L])
+  expect_gt(b_vals[3L], b_vals[4L])
+  tol_wide <- whep::seam_gate_tolerances(binomial_sigma = 3)
+  expect_gt(
+    whep:::.sg_binomial_band(12L, tol_wide),
+    whep:::.sg_binomial_band(12L, tol)
+  )
+
+  # Two containers: injecting a seam step in container 2 leaves container 1 unchanged.
+  c1 <- gate_wide_shares(t0 = 1890L, area_code = 700L) |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-"area_code")
+  c2_clean <- gate_wide_shares(t0 = 1890L, area_code = 700L) |>
+    dplyr::mutate(polity_code = "FRA-1945-2025") |>
+    dplyr::select(-"area_code")
+  c2_bad <- gate_inject_step(
+    gate_wide_shares(t0 = 1890L, area_code = 700L),
+    t0 = 1902L
+  ) |>
+    dplyr::mutate(polity_code = "FRA-1945-2025") |>
+    dplyr::select(-"area_code")
+  sm_two <- tibble::tribble(
+    ~polity_code,    ~level, ~item_prod_code, ~seam_year, ~seam_kind,
+    "ESP-1800-2025", 1L,     15L,             1902L,      "source_switch",
+    "FRA-1945-2025", 1L,     15L,             1902L,      "source_switch"
+  )
+  out_clean <- suppressMessages(whep::seam_gate(
+    dplyr::bind_rows(c1, c2_clean),
+    sm_two
+  ))
+  out_mixed <- suppressMessages(whep::seam_gate(
+    dplyr::bind_rows(c1, c2_bad),
+    sm_two
+  ))
+  expect_identical(
+    dplyr::filter(out_mixed$tier_b, .data$polity_code == "ESP-1800-2025"),
+    dplyr::filter(out_clean$tier_b, .data$polity_code == "ESP-1800-2025")
+  )
+  expect_true(all(
+    out_mixed$tier_b$pass[out_mixed$tier_b$polity_code == "ESP-1800-2025"]
+  ))
+  expect_false(any(
+    out_mixed$tier_b$pass[out_mixed$tier_b$polity_code == "FRA-1945-2025"]
+  ))
+  expect_false(out_mixed$verdict[["tier_b"]])
+
+  # Non-consecutive year gap before seam and negative share are classified, not bridged.
+  sh_edge <- c1 |>
+    dplyr::filter(!(.data$year == 1901L & .data$level_polity_code == "U01")) |>
+    dplyr::mutate(
+      share = dplyr::if_else(
+        .data$year == 1902L & .data$level_polity_code == "U02",
+        -0.05,
+        .data$share
+      )
+    )
+  out_edge <- suppressMessages(whep::seam_gate(sh_edge, sm_two[1L, ]))
+  expect_identical(
+    out_edge$tier_b$status[out_edge$tier_b$level_polity_code == "U01"],
+    "no_previous_row"
+  )
+  expect_identical(
+    out_edge$tier_b$status[out_edge$tier_b$level_polity_code == "U02"],
+    "zero_share"
+  )
+
+  # Single-row shares_backcast succeeds cleanly across all tiers.
+  one_row <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    level = 1L,
+    item_prod_code = 15L,
+    level_polity_code = "U01",
+    year = 1900L,
+    share = 1.0,
+    treatment = "observed"
+  )
+  one_sm <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    level = 1L,
+    item_prod_code = 15L,
+    seam_year = 1900L,
+    seam_kind = "start"
+  )
+  out_1 <- suppressMessages(whep::seam_gate(one_row, one_sm))
+  expect_true(out_1$tier_a$pass)
+  expect_identical(out_1$tier_b$status, "no_previous_row")
+  expect_identical(out_1$tier_b$basis, "vacuous_by_construction")
+  expect_true(out_1$verdict[["overall"]])
+})
+
+test_that("tier B hold-out exercises mocked backcast_admin_shares, too_few_units, zero_share, and mixed series", {
+  # 3-unit series -> below min_gated (4L) -> gate_status == "too_few_units".
+  yrs <- 1900L:1925L
+  sh_3 <- tidyr::expand_grid(unit = c("U1", "U2", "U3"), year = yrs) |>
+    dplyr::mutate(
+      polity_code = "ESP-1800-2025",
+      level = 1L,
+      item_prod_code = 15L,
+      level_polity_code = .data$unit,
+      share = dplyr::case_when(
+        .data$unit == "U1" ~ 0.2 + 0.01 * ((.data$year %% 3L) - 1),
+        .data$unit == "U2" ~ 0.3 - 0.01 * ((.data$year %% 3L) - 1),
+        .default = 0.5
+      ),
+      treatment = "observed",
+      indicator_used = "area_harvested",
+      treatment_year = "observed"
+    ) |>
+    dplyr::select(-"unit")
+  ext_3 <- sh_3 |>
+    dplyr::transmute(
+      polity_code = .data$polity_code,
+      level = .data$level,
+      level_polity_code = .data$level_polity_code,
+      year = .data$year,
+      extent_ha = .data$share * 1000
+    )
+  sm_3 <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    level = 1L,
+    item_prod_code = 15L,
+    seam_year = 1900L,
+    seam_kind = "start"
+  )
+
+  seen <- new.env(parent = emptyenv())
+  testthat::local_mocked_bindings(
+    backcast_admin_shares = function(shares, extent, seam, custom_flag = NULL) {
+      seen$custom_flag <- custom_flag
+      seen$anchor <- unique(seam$t0)
+      withheld <- shares |>
+        dplyr::filter(.data$year < unique(seam$t0)) |>
+        dplyr::mutate(
+          treatment = "backcast_t0_geometry",
+          share = dplyr::if_else(
+            .data$level_polity_code == "U1" & .data$year == 1900L,
+            0,
+            .data$share * 1.01
+          )
+        )
+      list(shares = withheld)
+    },
+    .package = "whep"
+  )
+
+  out_m <- suppressMessages(whep::seam_gate(
+    sh_3,
+    sm_3,
+    holdout = list(extent = ext_3, args = list(custom_flag = "verified")),
+    tolerances = whep::seam_gate_tolerances(holdout_k = 3L, min_reference = 10L)
+  ))
+  expect_identical(seen$custom_flag, "verified")
+  expect_identical(seen$anchor, 1903L)
+  expect_identical(unique(out_m$tier_b_holdout$n_units_gated), 3L)
+  expect_identical(unique(out_m$tier_b_holdout$gate_status), "too_few_units")
+  expect_true(all(is.na(out_m$tier_b_holdout$pass)))
+  expect_true(any(out_m$tier_b_holdout$status == "zero_share"))
+  expect_setequal(unique(out_m$tier_b_holdout$horizon), 1L:3L)
+
+  # Mixed short + long series in one call: short gets not_applicable_short_series.
+  sh_short <- sh_3 |>
+    dplyr::filter(.data$year <= 1902L) |>
+    dplyr::mutate(item_prod_code = 44L)
+  sm_both <- dplyr::bind_rows(
+    sm_3,
+    dplyr::mutate(sm_3, item_prod_code = 44L)
+  )
+  out_mix <- suppressMessages(whep::seam_gate(
+    dplyr::bind_rows(sh_3, sh_short),
+    sm_both,
+    holdout = list(extent = ext_3),
+    tolerances = whep::seam_gate_tolerances(holdout_k = 3L, min_reference = 10L)
+  ))
+  s_short <- dplyr::filter(out_mix$tier_b_holdout, .data$item_prod_code == 44L)
+  expect_identical(s_short$status, "not_applicable_short_series")
+  expect_identical(s_short$gate_status, "not_applicable")
+})
+
+test_that("tier C satisfies national-scale invariance, harvested_ha parity, Inf handling, and compartment keys", {
+  sh <- gate_backcast_1890() |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-"area_code")
+  sm <- gate_seams() |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-"area_code")
+
+  # `harvested_ha` vs `rainfed_ha + irrigated_ha` exact parity.
+  cel_split <- gate_cells() |>
+    dplyr::mutate(
+      polity_code = "ESP-1800-2025",
+      irrigated_ha = .data$rainfed_ha * 0.25,
+      rainfed_ha = .data$rainfed_ha * 0.75
+    ) |>
+    dplyr::select(-"area_code")
+  cel_tot <- cel_split |>
+    dplyr::mutate(harvested_ha = .data$rainfed_ha + .data$irrigated_ha) |>
+    dplyr::select(-"rainfed_ha", -"irrigated_ha")
+
+  out_split <- suppressMessages(whep::seam_gate(sh, sm, cells = cel_split))
+  out_tot <- suppressMessages(whep::seam_gate(sh, sm, cells = cel_tot))
+  expect_equal(out_tot$tier_c, out_split$tier_c, tolerance = 1e-12)
+
+  # National-total scaling invariance: 5x national jump at seam leaves cell_share
+  # unchanged and yields 0 flags.
+  cel_splice <- cel_tot |>
+    dplyr::mutate(
+      harvested_ha = dplyr::if_else(
+        .data$year >= 1900L,
+        .data$harvested_ha * 5,
+        .data$harvested_ha
+      )
+    )
+  out_sp <- suppressMessages(whep::seam_gate(sh, sm, cells = cel_splice))
+  expect_identical(out_sp$tier_c$n_flag_seam, 0L)
+  expect_true(out_sp$tier_c$pass)
+
+  # Inf harvested_ha warns and drops non-finite rows; all-NA yields seam_pair_not_scanned.
+  cel_inf <- cel_tot
+  cel_inf$harvested_ha[cel_inf$year == 1900L & cel_inf$lon == 10.25] <- Inf
+  expect_warning(
+    out_inf <- suppressMessages(whep::seam_gate(sh, sm, cells = cel_inf)),
+    "missing or infinite"
+  )
+  expect_identical(out_inf$tier_c$n_series_seam, 5L)
+
+  cel_allna <- dplyr::mutate(cel_tot, harvested_ha = NA_real_)
+  expect_warning(
+    out_allna <- suppressMessages(whep::seam_gate(sh, sm, cells = cel_allna)),
+    "missing or infinite"
+  )
+  expect_identical(out_allna$tier_c$reason, "seam_pair_not_scanned")
+  expect_true(is.na(out_allna$tier_c$pass))
+
+  # All-zero harvested_ha in seam year does not crash.
+  cel_zero <- cel_tot |>
+    dplyr::mutate(
+      harvested_ha = dplyr::if_else(.data$year == 1900L, 0, .data$harvested_ha)
+    )
+  out_zero <- suppressMessages(whep::seam_gate(sh, sm, cells = cel_zero))
+  expect_identical(out_zero$tier_c$n_flag_seam, 0L)
+
+  # `polycell_id` separates two compartments sharing (lon, lat).
+  cel_pc <- dplyr::bind_rows(
+    dplyr::mutate(cel_tot, polycell_id = "P1"),
+    dplyr::mutate(cel_tot, polycell_id = "P2")
+  )
+  out_pc <- suppressMessages(whep::seam_gate(sh, sm, cells = cel_pc))
+  expect_identical(out_pc$tier_c$n_series_seam, 12L)
+})
+
+test_that("seam_gate validates all bad arguments, handles 0-row/data.table inputs, and propagates restricted access", {
+  # Exhaustive tolerance validation guards.
+  expect_error(whep::seam_gate_tolerances(identity_rel = -1e-8))
+  expect_error(whep::seam_gate_tolerances(identity_rel = Inf))
+  expect_error(whep::seam_gate_tolerances(identity_floor = NA_real_))
+  expect_error(whep::seam_gate_tolerances(binomial_sigma = -1))
+  expect_error(whep::seam_gate_tolerances(min_reference = c(10, 20)))
+  expect_error(whep::seam_gate_tolerances(cell_min_ha = "100"))
+  expect_error(whep::seam_gate_tolerances(cell_excess = NaN))
+  expect_error(whep::seam_gate_tolerances(reference_quantile = 0))
+  expect_error(whep::seam_gate_tolerances(reference_quantile = NA_real_))
+  expect_error(whep::seam_gate_tolerances(cell_ratio_bounds = c(1, 1)))
+  expect_error(whep::seam_gate_tolerances(cell_ratio_bounds = c(-1, 2)))
+  expect_error(whep::seam_gate_tolerances(cell_ratio_bounds = 1))
+  expect_error(whep::seam_gate_tolerances(holdout_k = -1))
+  expect_error(whep::seam_gate_tolerances(holdout_k = NA_real_))
+
+  sh <- gate_backcast_1890() |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-"area_code")
+  sm <- gate_seams() |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-"area_code")
+  ext <- .seam1890_extent() |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-"area_code")
+
+  # Input contract errors.
+  expect_error(
+    whep::seam_gate(sh, sm, tolerances = "not_a_list"),
+    "must be a list"
+  )
+  expect_error(
+    whep::seam_gate(dplyr::mutate(sh, year = as.character(.data$year)), sm),
+    "numeric"
+  )
+  expect_error(
+    whep::seam_gate(
+      sh,
+      dplyr::mutate(sm, seam_year = as.character(.data$seam_year))
+    ),
+    "numeric"
+  )
+  expect_error(
+    whep::seam_gate(
+      sh,
+      sm,
+      holdout = list(extent = ext, args = list(1L))
+    ),
+    "named list"
+  )
+  expect_error(
+    whep::seam_gate(
+      sh,
+      sm,
+      holdout = list(extent = ext, args = list(shares = sh))
+    ),
+    "which the leg sets"
+  )
+  expect_error(
+    whep::seam_gate(
+      dplyr::select(sh, -"treatment_year"),
+      sm,
+      holdout = list(extent = ext)
+    ),
+    "missing column"
+  )
+  expect_error(
+    whep::seam_gate(
+      sh,
+      sm,
+      cells = dplyr::select(gate_cells(), -"crop_name")
+    ),
+    "missing column"
+  )
+
+  # 0-row shares + 0-row seams returns properly typed empty tiers and all-NA verdict.
+  out_empty <- suppressMessages(whep::seam_gate(sh[0L, ], sm[0L, ]))
+  expect_identical(nrow(out_empty$tier_a), 0L)
+  expect_identical(nrow(out_empty$tier_b), 0L)
+  expect_identical(nrow(out_empty$tier_b_holdout), 0L)
+  expect_identical(nrow(out_empty$tier_c), 0L)
+  expect_true(all(is.na(out_empty$verdict)))
+
+  # data.table inputs are not mutated in place and match tibble results.
+  cel <- gate_cells() |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-"area_code")
+  sh_dt <- data.table::as.data.table(sh)
+  sm_dt <- data.table::as.data.table(sm)
+  cel_dt <- data.table::as.data.table(cel)
+  ext_dt <- data.table::as.data.table(ext)
+  sh_snap <- data.table::copy(sh_dt)
+  sm_snap <- data.table::copy(sm_dt)
+  cel_snap <- data.table::copy(cel_dt)
+  ext_snap <- data.table::copy(ext_dt)
+
+  out_dt <- suppressMessages(whep::seam_gate(
+    sh_dt,
+    sm_dt,
+    cells = cel_dt,
+    holdout = list(extent = ext_dt)
+  ))
+  out_tb <- suppressMessages(whep::seam_gate(
+    sh,
+    sm,
+    cells = cel,
+    holdout = list(extent = ext)
+  ))
+  expect_identical(sh_dt, sh_snap)
+  expect_identical(sm_dt, sm_snap)
+  expect_identical(cel_dt, cel_snap)
+  expect_identical(ext_dt, ext_snap)
+  expect_identical(out_dt$verdict, out_tb$verdict)
+  expect_equal(out_dt$tier_a, out_tb$tier_a, tolerance = 1e-12)
+  expect_equal(out_dt$tier_c, out_tb$tier_c, tolerance = 1e-12)
+  expect_identical(whep::whep_data_access(out_tb$tier_a), "unknown")
+
+  # Restricted provenance propagates independently from shares, seams, and holdout$extent
+  # (both native polity_code and legacy area_code inputs, even without data_access column).
+  sh_r <- whep:::.mark_restricted_derived(sh)
+  sm_r <- whep:::.mark_restricted_derived(sm)
+  ext_r <- whep:::.mark_restricted_derived(ext)
+  sh_leg_r <- whep:::.mark_restricted_derived(gate_backcast_1890())
+  sm_leg <- gate_seams()
+
+  for (res_out in list(
+    suppressMessages(whep::seam_gate(sh_r, sm)),
+    suppressMessages(whep::seam_gate(sh, sm_r)),
+    suppressMessages(whep::seam_gate(sh, sm, holdout = list(extent = ext_r))),
+    suppressMessages(whep::seam_gate(sh_leg_r, sm_leg))
+  )) {
+    for (nm in c("tier_a", "tier_b", "tier_b_holdout", "tier_c")) {
+      expect_identical(whep::whep_data_access(res_out[[nm]]), "restricted")
+    }
+  }
+})
