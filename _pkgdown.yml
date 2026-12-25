@@ -800,6 +800,7 @@ reference:
   - diagnose_cereal_bran
   - diagnose_french_dom_crop_gap
   - diagnose_fodder_level_jumps
+  - diagnose_int_yield_seam_jumps
   - check_series_jumps
   - check_keys_complete
   - key_lattice_gaps

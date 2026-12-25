@@ -1,3 +1,182 @@
+# ---- International-yields seam-jump diagnostic (whep#1544) ------------------
+
+#' Diagnose seam jumps in international historical yields
+#'
+#' @description
+#' Scans historical yield time series (such as the `international-yields` pin)
+#' for persistent step discontinuities across historical-to-FAOSTAT splice seams
+#' (`whep#1544`), including basis switches where pre-1960 yields reflect
+#' centrifugal sugar or gur rather than fresh sugar cane (for example India,
+#' Pakistan, and Myanmar sugar cane at 1960) as well as power-of-10 unit breaks
+#' across any crop and polity.
+#'
+#' Unlike a one-sided spike filter or a single-year ratio check, this detector
+#' requires both a sharp seam step (`seam_year - 1` to `seam_year`) and a
+#' same-direction persistent shift between the pre-seam window median and the
+#' post-seam anchor median. Flat series, smooth secular yield trends, and
+#' single-year seam shocks whose level immediately reverts stay unflagged.
+#'
+#' Three Policy-18 candidate treatments (`"legacy"`, `"flag_only"`, and
+#' `"rebase_to_post1960"`) are compared without changing any default build
+#' output. When harvested area (`ha`) is present on `data` or supplied via
+#' `harvested_area`, the diagnostic also quantifies implied pre-seam production
+#' in tonnes and the tonnage delta against `"legacy"`.
+#'
+#' @details
+#' For each `(polity_code, item_prod_code)` (or raw `(area_code, item_code)`)
+#' series with positive finite yields below `yield_cap`, each candidate seam
+#' year `s` in `seam_years` (default `c(1960L, 1961L)`) is evaluated when both
+#' edge years `s - 1` (`pre_edge_yield`) and `s` (`post_edge_yield`) exist, the
+#' pre-seam window from `s - pre_window` to `s - 1` has at least `min_pre_obs`
+#' observations (`pre_median`), and the post-seam anchor window from `s` to
+#' `s + post_window - 1` has at least `min_post_obs` observations
+#' (`post_anchor`).
+#'
+#' An upward seam jump requires `post_edge_yield / pre_edge_yield >= step_ratio`
+#' and `post_anchor / pre_median >= window_ratio`. A downward seam jump requires
+#' `post_edge_yield / pre_edge_yield <= 1 / step_ratio` and
+#' `post_anchor / pre_median <= 1 / window_ratio`. If a series triggers multiple
+#' candidate years in `seam_years`, the seam with the largest minimum fold
+#' (`min_fold`) is retained, breaking ties by earliest `seam_year`.
+#'
+#' Each detected event is also checked for an opposite-direction consecutive
+#' step (`>= step_ratio`) inside the pre-seam history (`has_internal_reversal`,
+#' `internal_break_year`), flagging series such as India sugar cane (which
+#' dropped 0.325x from 1949 to 1950 before jumping 2.767x in 1960) where
+#' full-history rebasing would also rescale an earlier regime.
+#'
+#' Three candidate treatments are quantified in `treatment_comparison`, and the
+#' selected `treatment` populates `rows$yield_adjusted` and
+#' `rows$method_int_yield_seam`:
+#' - `"legacy"` (default): leaves every yield unchanged (Policy 18 baseline).
+#' - `"flag_only"`: leaves every yield unchanged while flagging pre-seam rows
+#'   and stamping `"flag_only"` provenance.
+#' - `"rebase_to_post1960"`: multiplies every pre-seam row (`year < seam_year`)
+#'   of a flagged series by `rebase_factor = post_anchor / pre_edge_yield`,
+#'   preserving exact pre-seam relative growth rates while anchoring
+#'   `seam_year - 1` onto `post_anchor` (the 1960-1962 median by default).
+#'
+#' @param data Data frame or tibble of yield observations carrying `year`,
+#'   `yield` (tonnes per hectare), one item code column (`item_prod_code` or
+#'   legacy `item_code`), and one territorial key column (`polity_code`,
+#'   `reporting_polity_code`, or legacy `area_code`). Optional column `ha`
+#'   (harvested area in hectares) is used when `harvested_area` is `NULL`.
+#' @param harvested_area Optional data frame or tibble supplying harvested area
+#'   with `year`, `ha`, one item code column (`item_prod_code` or `item_code`),
+#'   and one territorial key column (`polity_code`, `reporting_polity_code`, or
+#'   `area_code`). Default `NULL`.
+#' @param treatment Character scalar selecting the treatment applied to
+#'   `rows$yield_adjusted`: one of `"legacy"` (default), `"flag_only"`, or
+#'   `"rebase_to_post1960"`.
+#' @param direction Character scalar selecting which seam-jump directions to
+#'   detect: `"both"` (default), `"up"`, or `"down"`.
+#' @param thresholds Named list overriding detection parameters:
+#'   - `seam_years`: Integer vector of candidate seam transition years.
+#'     Default `c(1960L, 1961L)`.
+#'   - `step_ratio`: Finite number strictly greater than `1` giving the minimum
+#'     single-year seam step fold. Default `2`.
+#'   - `window_ratio`: Finite number `>= 1` giving the minimum fold shift
+#'     between `post_anchor` and `pre_median`. Default `2`.
+#'   - `pre_window`: Positive integer calendar-year width of the pre-seam
+#'     window ending at `seam_year - 1`. Default `5L`.
+#'   - `post_window`: Positive integer calendar-year width of the post-seam
+#'     anchor window starting at `seam_year`. Default `3L`.
+#'   - `min_pre_obs`: Positive integer minimum observations in the pre-seam
+#'     window. Default `2L`.
+#'   - `min_post_obs`: Positive integer minimum observations in the post-seam
+#'     anchor window. Default `2L`.
+#'   - `yield_cap`: Positive numeric upper yield filter (`yield < yield_cap`;
+#'     `Inf` allowed). Default `Inf`; pass `100` to match `.read_int_yields()`.
+#'   - `pow10_dex_tol`: Positive numeric base-10 log tolerance for classifying
+#'     near-power-of-10 unit breaks (`is_near_pow10`). Default `0.18`.
+#'
+#' @return A named list of four tibbles, each preserving restricted-input
+#'   provenance via [whep_carry_access()]:
+#'   - `events`: One row per detected seam jump with `event_id`, `polity_code`,
+#'     `area_code`, `item_prod_code`, `item_prod`, `seam_year`, `direction`,
+#'     `jump_class`, `n_pre_series`, `n_pre_window`, `n_post_window`,
+#'     `pre_edge_yield`, `post_edge_yield`, `pre_median`, `post_anchor`,
+#'     `step_ratio`, `window_ratio`, `min_fold`, `pre_to_post_ratio`,
+#'     `rebase_factor`, `nearest_pow10`, `pow10_dex_err`, `is_near_pow10`,
+#'     `has_internal_reversal`, `internal_break_year`, `max_yield_rebased`,
+#'     `pre_prod_legacy_t`, `pre_prod_rebased_t`, `delta_pre_prod_t`, and
+#'     `implied_prod_ratio`.
+#'   - `rows`: Per-observation table with `polity_code`, `area_code`,
+#'     `item_prod_code`, `item_prod`, `year`, `event_id`, `seam_year`,
+#'     `is_flagged`, `direction`, `rebase_factor`, `yield_legacy`,
+#'     `yield_adjusted`, `adjusted`, `ha`, `prod_legacy_t`, `prod_adjusted_t`,
+#'     and `method_int_yield_seam`.
+#'   - `treatment_comparison`: Three-row table comparing `"legacy"`,
+#'     `"flag_only"`, and `"rebase_to_post1960"` on flagged row counts, yield
+#'     ratios, and implied pre-seam production totals and deltas against
+#'     `"legacy"`.
+#'   - `summary`: One-row rollup of scanned series, seam-jump counts by
+#'     direction and class, internal-reversal count, and active-treatment
+#'     production totals and delta.
+#'
+#' @seealso [check_series_jumps()], [build_primary_production()]
+#' @export
+#'
+#' @examples
+#' cane <- tibble::tribble(
+#'   ~polity_code,       ~item_prod_code, ~year, ~yield, ~ha,
+#'   "IND-1949-2025",    156L,            1957L, 16.47,  2362482,
+#'   "IND-1949-2025",    156L,            1958L, 16.51,  2379219,
+#'   "IND-1949-2025",    156L,            1959L, 16.15,  2395977,
+#'   "IND-1949-2025",    156L,            1960L, 44.69,  2412762,
+#'   "IND-1949-2025",    156L,            1961L, 45.59,  2413000,
+#'   "IND-1949-2025",    156L,            1962L, 42.33,  2456000,
+#'   "PAK-WP-1949-1971", 156L,            1957L, 3.12,   358000,
+#'   "PAK-WP-1949-1971", 156L,            1958L, 4.47,   365000,
+#'   "PAK-WP-1949-1971", 156L,            1959L, 4.70,   372000,
+#'   "PAK-WP-1949-1971", 156L,            1960L, 29.40,  380000,
+#'   "PAK-WP-1949-1971", 156L,            1961L, 29.99,  388100,
+#'   "PAK-WP-1949-1971", 156L,            1962L, 32.31,  444300
+#' )
+#' diag <- diagnose_int_yield_seam_jumps(cane)
+#' diag$events[, c(
+#'   "polity_code",
+#'   "seam_year",
+#'   "step_ratio",
+#'   "pre_to_post_ratio",
+#'   "rebase_factor"
+#' )]
+#' diag$treatment_comparison[, c(
+#'   "treatment",
+#'   "n_rows_adjusted",
+#'   "delta_pre_prod_t",
+#'   "pre_prod_ratio"
+#' )]
+diagnose_int_yield_seam_jumps <- function(
+  data,
+  harvested_area = NULL,
+  treatment = c("legacy", "flag_only", "rebase_to_post1960"),
+  direction = c("both", "up", "down"),
+  thresholds = list()
+) {
+  trt <- rlang::arg_match(treatment)
+  dir_mode <- rlang::arg_match(direction)
+  thr <- .iys_validate_thresholds(thresholds)
+  .iys_validate_inputs(data, harvested_area)
+
+  series_dt <- .iys_prepare_series(
+    data = data,
+    harvested_area = harvested_area,
+    thr = thr
+  )
+  if (nrow(series_dt) == 0L) {
+    return(.iys_carry_all(
+      .iys_empty_result(trt),
+      data,
+      harvested_area
+    ))
+  }
+
+  raw_events <- .iys_detect_seams(series_dt, dir_mode, thr)
+  built <- .iys_assemble_outputs(series_dt, raw_events, trt)
+  .iys_carry_all(built, data, harvested_area)
+}
+
 # ---- International-yields pin scale-break diagnostic (whep#1657) -----------
 
 # Audit a raw `international-yields` pin table for the pre-1962 scale defects
@@ -715,4 +894,835 @@
   out <- data.table::rbindlist(rows) |>
     tibble::as_tibble()
   out[order(!out$is_scale_break, -out$n_rows), , drop = FALSE]
+}
+
+# ---- Seam-jump diagnostic private helpers (.iys_*) --------------------------
+#
+# Uses integer `series_id` indices and `split()` / `match()` rather than
+# year-free territorial joins or groupings so `tests/testthat/test_join_audit.R`
+# stays unchanged.
+
+.iys_valid_treatments <- function() {
+  c("legacy", "flag_only", "rebase_to_post1960")
+}
+
+.iys_validate_inputs <- function(data, harvested_area) {
+  if (!is.data.frame(data)) {
+    cli::cli_abort(
+      "{.arg data} must be a data frame or tibble.",
+      class = "whep_iys_invalid_arg"
+    )
+  }
+  miss <- setdiff(c("year", "yield"), names(data))
+  if (length(miss) > 0L) {
+    cli::cli_abort(
+      "{.arg data} is missing required column{?s}: {.field {miss}}.",
+      class = "whep_iys_missing_cols"
+    )
+  }
+  if (!any(c("item_prod_code", "item_code") %in% names(data))) {
+    cli::cli_abort(
+      "{.arg data} must carry {.field item_prod_code} or {.field item_code}.",
+      class = "whep_iys_missing_cols"
+    )
+  }
+  geo_cols <- c("polity_code", "reporting_polity_code", "area_code")
+  if (!any(geo_cols %in% names(data))) {
+    cli::cli_abort(
+      "{.arg data} must carry {.field polity_code},
+       {.field reporting_polity_code}, or {.field area_code}.",
+      class = "whep_iys_missing_cols"
+    )
+  }
+  if (!is.null(harvested_area)) {
+    if (!is.data.frame(harvested_area)) {
+      cli::cli_abort(
+        "{.arg harvested_area} must be a data frame, tibble, or NULL.",
+        class = "whep_iys_invalid_arg"
+      )
+    }
+    ha_miss <- setdiff(c("year", "ha"), names(harvested_area))
+    if (length(ha_miss) > 0L) {
+      cli::cli_abort(
+        "{.arg harvested_area} is missing required column{?s}:
+         {.field {ha_miss}}.",
+        class = "whep_iys_missing_cols"
+      )
+    }
+    if (!any(c("item_prod_code", "item_code") %in% names(harvested_area))) {
+      cli::cli_abort(
+        "{.arg harvested_area} must carry {.field item_prod_code} or
+         {.field item_code}.",
+        class = "whep_iys_missing_cols"
+      )
+    }
+    if (!any(geo_cols %in% names(harvested_area))) {
+      cli::cli_abort(
+        "{.arg harvested_area} must carry {.field polity_code},
+         {.field reporting_polity_code}, or {.field area_code}.",
+        class = "whep_iys_missing_cols"
+      )
+    }
+  }
+  invisible(NULL)
+}
+
+.iys_validate_thresholds <- function(overrides) {
+  defaults <- list(
+    seam_years = c(1960L, 1961L),
+    step_ratio = 2,
+    window_ratio = 2,
+    pre_window = 5L,
+    post_window = 3L,
+    min_pre_obs = 2L,
+    min_post_obs = 2L,
+    yield_cap = Inf,
+    pow10_dex_tol = 0.18
+  )
+  if (!is.list(overrides)) {
+    cli::cli_abort(
+      "{.arg thresholds} must be a named list.",
+      class = "whep_iys_invalid_arg"
+    )
+  }
+  if (length(overrides) > 0L) {
+    nms <- names(overrides)
+    if (is.null(nms) || any(!nzchar(nms))) {
+      cli::cli_abort(
+        "Every entry in {.arg thresholds} must be named.",
+        class = "whep_iys_invalid_arg"
+      )
+    }
+    bad <- setdiff(nms, names(defaults))
+    if (length(bad) > 0L) {
+      cli::cli_abort(
+        "Unknown threshold{?s}: {.field {bad}}.",
+        class = "whep_iys_invalid_arg"
+      )
+    }
+  }
+  thr <- utils::modifyList(defaults, overrides)
+  .iys_check_seam_years(thr$seam_years)
+  .iys_check_num_gt(thr$step_ratio, 1, "step_ratio")
+  .iys_check_num_ge(thr$window_ratio, 1, "window_ratio")
+  .iys_check_pos_int(thr$pre_window, "pre_window")
+  .iys_check_pos_int(thr$post_window, "post_window")
+  .iys_check_pos_int(thr$min_pre_obs, "min_pre_obs")
+  .iys_check_pos_int(thr$min_post_obs, "min_post_obs")
+  .iys_check_yield_cap(thr$yield_cap)
+  .iys_check_num_gt(thr$pow10_dex_tol, 0, "pow10_dex_tol")
+  thr$seam_years <- sort(unique(as.integer(thr$seam_years)))
+  thr$pre_window <- as.integer(thr$pre_window)
+  thr$post_window <- as.integer(thr$post_window)
+  thr$min_pre_obs <- as.integer(thr$min_pre_obs)
+  thr$min_post_obs <- as.integer(thr$min_post_obs)
+  thr
+}
+
+.iys_check_seam_years <- function(x) {
+  ok <- is.numeric(x) &&
+    length(x) >= 1L &&
+    all(is.finite(x)) &&
+    all(x == floor(x))
+  if (!ok) {
+    cli::cli_abort(
+      "{.field seam_years} must be a non-empty integer vector with no NA.",
+      class = "whep_iys_invalid_arg"
+    )
+  }
+  invisible(NULL)
+}
+
+.iys_check_num_gt <- function(x, bound, label) {
+  if (!is.numeric(x) || length(x) != 1L || !is.finite(x) || x <= bound) {
+    cli::cli_abort(
+      "{.field {label}} must be a finite number strictly greater than {bound}.",
+      class = "whep_iys_invalid_arg"
+    )
+  }
+  invisible(NULL)
+}
+
+.iys_check_num_ge <- function(x, bound, label) {
+  if (!is.numeric(x) || length(x) != 1L || !is.finite(x) || x < bound) {
+    cli::cli_abort(
+      "{.field {label}} must be a finite number >= {bound}.",
+      class = "whep_iys_invalid_arg"
+    )
+  }
+  invisible(NULL)
+}
+
+.iys_check_pos_int <- function(x, label) {
+  ok <- is.numeric(x) &&
+    length(x) == 1L &&
+    is.finite(x) &&
+    x >= 1 &&
+    x == floor(x)
+  if (!ok) {
+    cli::cli_abort(
+      "{.field {label}} must be a positive integer.",
+      class = "whep_iys_invalid_arg"
+    )
+  }
+  invisible(NULL)
+}
+
+.iys_check_yield_cap <- function(x) {
+  ok <- is.numeric(x) && length(x) == 1L && !is.na(x) && x > 0
+  if (!ok) {
+    cli::cli_abort(
+      "{.field yield_cap} must be a positive number or Inf.",
+      class = "whep_iys_invalid_arg"
+    )
+  }
+  invisible(NULL)
+}
+
+.iys_resolve_polity_anchor <- function(area_codes, anchor_year) {
+  xw <- whep::polity_area_crosswalk
+  xw_ac <- suppressWarnings(as.integer(xw[["area_code"]]))
+  xw_pol <- as.character(xw[["polity_code"]])
+  xw_s <- suppressWarnings(as.integer(xw[["map_year_start"]]))
+  xw_e <- suppressWarnings(as.integer(xw[["map_year_end"]]))
+  valid <- !is.na(xw_ac) & !is.na(xw_pol) & nzchar(xw_pol)
+  in_win <- valid &
+    !is.na(xw_s) &
+    !is.na(xw_e) &
+    xw_s <= anchor_year &
+    xw_e >= anchor_year
+
+  u_ac <- unique(area_codes[!is.na(area_codes)])
+  idx_win <- match(u_ac, xw_ac[in_win])
+  pol_u <- xw_pol[in_win][idx_win]
+  miss <- is.na(pol_u)
+  if (any(miss)) {
+    idx_any <- match(u_ac[miss], xw_ac[valid])
+    pol_u[miss] <- xw_pol[valid][idx_any]
+  }
+  still_miss <- is.na(pol_u)
+  if (any(still_miss)) {
+    pol_u[still_miss] <- paste0("AREA-", u_ac[still_miss])
+  }
+  pol_u[match(area_codes, u_ac)]
+}
+
+.iys_extract_keys <- function(df, anchor_year) {
+  n <- nrow(df)
+  has_pol <- rlang::has_name(df, "polity_code")
+  has_rep <- rlang::has_name(df, "reporting_polity_code")
+  has_ac <- rlang::has_name(df, "area_code")
+  ac <- if (has_ac) {
+    suppressWarnings(as.integer(df[["area_code"]]))
+  } else {
+    rep(NA_integer_, n)
+  }
+  pol <- if (has_pol) {
+    as.character(df[["polity_code"]])
+  } else {
+    rep(NA_character_, n)
+  }
+  miss <- is.na(pol) | !nzchar(trimws(pol))
+  if (any(miss) && has_rep) {
+    rp <- as.character(df[["reporting_polity_code"]])
+    fill <- miss & !is.na(rp) & nzchar(trimws(rp))
+    pol[fill] <- rp[fill]
+    miss <- is.na(pol) | !nzchar(trimws(pol))
+  }
+  use_ac_key <- FALSE
+  if (any(miss) && has_ac) {
+    pol[miss] <- .iys_resolve_polity_anchor(ac[miss], anchor_year)
+    if (!has_pol && !has_rep) {
+      use_ac_key <- TRUE
+    }
+  }
+  ic_col <- if (rlang::has_name(df, "item_prod_code")) {
+    "item_prod_code"
+  } else {
+    "item_code"
+  }
+  ic <- suppressWarnings(as.integer(df[[ic_col]]))
+  geo_key <- if (use_ac_key) {
+    paste0("A:", ac)
+  } else {
+    paste0("P:", pol)
+  }
+  list(
+    polity_code = pol,
+    area_code = ac,
+    item_prod_code = ic,
+    geo_key = geo_key,
+    use_ac_key = use_ac_key
+  )
+}
+
+.iys_item_name_vec <- function(item_codes) {
+  ipf <- whep::items_prod_full
+  ipf_ic <- suppressWarnings(as.integer(ipf[["item_prod_code"]]))
+  ipf_nm <- as.character(ipf[["item_prod"]])
+  keep <- !is.na(ipf_ic) & !duplicated(ipf_ic)
+  ipf_nm[keep][match(item_codes, ipf_ic[keep])]
+}
+
+.iys_prepare_series <- function(data, harvested_area, thr) {
+  if (nrow(data) == 0L) {
+    return(.iys_empty_series_dt())
+  }
+  anchor_yr <- max(thr$seam_years)
+  keys <- .iys_extract_keys(data, anchor_yr)
+  yr <- suppressWarnings(as.integer(data[["year"]]))
+  yd <- suppressWarnings(as.numeric(data[["yield"]]))
+  ha_raw <- if (rlang::has_name(data, "ha")) {
+    suppressWarnings(as.numeric(data[["ha"]]))
+  } else {
+    rep(NA_real_, nrow(data))
+  }
+
+  ok <- !is.na(yr) &
+    !is.na(keys$item_prod_code) &
+    !is.na(keys$polity_code) &
+    nzchar(trimws(keys$polity_code)) &
+    is.finite(yd) &
+    yd > 0 &
+    yd < thr$yield_cap
+  if (keys$use_ac_key) {
+    ok <- ok & !is.na(keys$area_code)
+  }
+  if (!any(ok)) {
+    return(.iys_empty_series_dt())
+  }
+
+  dt <- data.table::data.table(
+    geo_key = keys$geo_key[ok],
+    polity_code = keys$polity_code[ok],
+    area_code = keys$area_code[ok],
+    item_prod_code = keys$item_prod_code[ok],
+    year = yr[ok],
+    yield = yd[ok],
+    ha = ifelse(is.finite(ha_raw[ok]) & ha_raw[ok] >= 0, ha_raw[ok], NA_real_)
+  )
+  dt <- dt[,
+    list(
+      polity_code = get("polity_code")[1L],
+      area_code = get("area_code")[1L],
+      yield = mean(get("yield")),
+      ha = if (any(!is.na(get("ha")))) {
+        mean(get("ha"), na.rm = TRUE)
+      } else {
+        NA_real_
+      }
+    ),
+    by = c("geo_key", "item_prod_code", "year")
+  ]
+
+  if (!is.null(harvested_area) && nrow(harvested_area) > 0L) {
+    dt <- .iys_attach_ha(dt, harvested_area, anchor_yr, keys$use_ac_key)
+  }
+
+  data.table::setorderv(dt, c("geo_key", "item_prod_code", "year"))
+  data.table::set(
+    dt,
+    j = "item_prod",
+    value = .iys_item_name_vec(dt[["item_prod_code"]])
+  )
+  data.table::set(
+    dt,
+    j = "series_id",
+    value = data.table::rleid(dt[["geo_key"]], dt[["item_prod_code"]])
+  )
+  dt
+}
+
+.iys_attach_ha <- function(dt, harvested_area, anchor_yr, use_ac_key) {
+  hk <- .iys_extract_keys(harvested_area, anchor_yr)
+  hyr <- suppressWarnings(as.integer(harvested_area[["year"]]))
+  hval <- suppressWarnings(as.numeric(harvested_area[["ha"]]))
+  hok <- !is.na(hyr) &
+    !is.na(hk$item_prod_code) &
+    !is.na(hk$polity_code) &
+    is.finite(hval) &
+    hval >= 0
+  if (!any(hok)) {
+    return(dt)
+  }
+  ha_geo <- if (use_ac_key && !all(is.na(hk$area_code[hok]))) {
+    paste0("A:", hk$area_code[hok])
+  } else {
+    paste0("P:", hk$polity_code[hok])
+  }
+  dt_geo <- if (use_ac_key && !all(is.na(hk$area_code[hok]))) {
+    dt[["geo_key"]]
+  } else {
+    paste0("P:", dt[["polity_code"]])
+  }
+  hdt <- data.table::data.table(
+    ha_key = paste(ha_geo, hk$item_prod_code[hok], hyr[hok], sep = "|"),
+    ha = hval[hok]
+  )
+  hdt <- hdt[, list(ha = sum(get("ha"))), by = "ha_key"]
+  dt_key <- paste(dt_geo, dt[["item_prod_code"]], dt[["year"]], sep = "|")
+  m <- match(dt_key, hdt[["ha_key"]])
+  matched_ha <- hdt[["ha"]][m]
+  data.table::set(dt, j = "ha", value = matched_ha)
+  dt
+}
+
+.iys_detect_seams <- function(dt, dir_mode, thr) {
+  empty <- .iys_empty_raw_events()
+  seam_yrs <- thr$seam_years
+  cand_mask <- dt[["year"]] %in% seam_yrs
+  if (!any(cand_mask)) {
+    return(empty)
+  }
+  cand_sids <- unique(dt[["series_id"]][cand_mask])
+  sub <- dt[dt[["series_id"]] %in% cand_sids]
+  by_sid <- split(sub, sub[["series_id"]])
+
+  rows <- vector("list", length(by_sid))
+  keep_n <- 0L
+  for (ser in by_sid) {
+    ev <- .iys_eval_series_seams(ser, dir_mode, thr)
+    if (!is.null(ev)) {
+      keep_n <- keep_n + 1L
+      rows[[keep_n]] <- ev
+    }
+  }
+  if (keep_n == 0L) {
+    return(empty)
+  }
+  out <- data.table::rbindlist(rows[seq_len(keep_n)]) |>
+    tibble::as_tibble()
+  ord <- order(
+    -out[["min_fold"]],
+    out[["seam_year"]],
+    out[["polity_code"]],
+    out[["item_prod_code"]]
+  )
+  out <- out[ord, , drop = FALSE]
+  out[["event_id"]] <- seq_len(nrow(out))
+  out
+}
+
+.iys_eval_series_seams <- function(ser, dir_mode, thr) {
+  yr <- ser[["year"]]
+  yd <- ser[["yield"]]
+  best <- NULL
+  for (sy in thr$seam_years) {
+    i_post <- match(sy, yr)
+    i_pre <- match(sy - 1L, yr)
+    if (is.na(i_post) || is.na(i_pre)) {
+      next
+    }
+    pre_mask <- yr >= (sy - thr$pre_window) & yr <= (sy - 1L)
+    post_mask <- yr >= sy & yr <= (sy + thr$post_window - 1L)
+    n_pre_w <- sum(pre_mask)
+    n_post_w <- sum(post_mask)
+    if (n_pre_w < thr$min_pre_obs || n_post_w < thr$min_post_obs) {
+      next
+    }
+    pre_edge <- yd[i_pre]
+    post_edge <- yd[i_post]
+    pre_med <- stats::median(yd[pre_mask])
+    post_anc <- stats::median(yd[post_mask])
+    step_r <- post_edge / pre_edge
+    win_r <- post_anc / pre_med
+    is_up <- step_r >= thr$step_ratio && win_r >= thr$window_ratio
+    is_dn <- step_r <= (1 / thr$step_ratio) && win_r <= (1 / thr$window_ratio)
+    if (!is_up && !is_dn) {
+      next
+    }
+    ev_dir <- if (is_up) "up" else "down"
+    if (!identical(dir_mode, "both") && !identical(ev_dir, dir_mode)) {
+      next
+    }
+    step_fold <- max(step_r, 1 / step_r)
+    win_fold <- max(win_r, 1 / win_r)
+    min_fold <- min(step_fold, win_fold)
+    if (is.null(best) || min_fold > best$min_fold) {
+      p10 <- .iyd_pow10_info(step_r, thr$pow10_dex_tol)
+      rev_yr <- .iys_find_internal_reversal(yr, yd, sy, ev_dir, thr$step_ratio)
+      rb_fac <- post_anc / pre_edge
+      pre_all <- yr < sy
+      max_rb <- max(yd[pre_all] * rb_fac)
+      j_cls <- if (p10$is_pow10) {
+        "pow10_scale_break"
+      } else if (identical(ev_dir, "up")) {
+        "persistent_step_up"
+      } else {
+        "persistent_step_down"
+      }
+      best <- list(
+        event_id = 0L,
+        series_id = ser[["series_id"]][1L],
+        polity_code = ser[["polity_code"]][1L],
+        area_code = ser[["area_code"]][1L],
+        item_prod_code = ser[["item_prod_code"]][1L],
+        item_prod = ser[["item_prod"]][1L],
+        seam_year = sy,
+        direction = ev_dir,
+        jump_class = j_cls,
+        n_pre_series = as.integer(sum(pre_all)),
+        n_pre_window = as.integer(n_pre_w),
+        n_post_window = as.integer(n_post_w),
+        pre_edge_yield = pre_edge,
+        post_edge_yield = post_edge,
+        pre_median = pre_med,
+        post_anchor = post_anc,
+        step_ratio = step_r,
+        window_ratio = win_r,
+        min_fold = min_fold,
+        pre_to_post_ratio = pre_med / post_anc,
+        rebase_factor = rb_fac,
+        nearest_pow10 = p10$nearest,
+        pow10_dex_err = p10$dex_err,
+        is_near_pow10 = p10$is_pow10,
+        has_internal_reversal = !is.na(rev_yr),
+        internal_break_year = rev_yr,
+        max_yield_rebased = max_rb
+      )
+    }
+  }
+  best
+}
+
+.iys_find_internal_reversal <- function(yr, yd, seam_year, ev_dir, step_ratio) {
+  pre <- which(yr < seam_year)
+  if (length(pre) < 2L) {
+    return(NA_integer_)
+  }
+  py <- yr[pre]
+  pd <- yd[pre]
+  consec <- diff(py) == 1L
+  if (!any(consec)) {
+    return(NA_integer_)
+  }
+  ratios <- pd[-1L][consec] / pd[-length(pd)][consec]
+  step_yrs <- py[-1L][consec]
+  hit <- if (identical(ev_dir, "up")) {
+    ratios <= (1 / step_ratio)
+  } else {
+    ratios >= step_ratio
+  }
+  if (!any(hit)) {
+    return(NA_integer_)
+  }
+  as.integer(max(step_yrs[hit]))
+}
+
+.iys_apply_treatment <- function(yield_leg, is_flagged, rebase_fac, trt) {
+  if (identical(trt, "rebase_to_post1960")) {
+    adj <- ifelse(is_flagged, yield_leg * rebase_fac, yield_leg)
+    changed <- is_flagged & abs(adj - yield_leg) > 0
+  } else {
+    adj <- yield_leg
+    changed <- rep(FALSE, length(yield_leg))
+  }
+  list(yield_adjusted = adj, adjusted = changed)
+}
+
+.iys_sum_or_na <- function(x) {
+  if (length(x) == 0L || all(is.na(x))) {
+    return(NA_real_)
+  }
+  sum(x, na.rm = TRUE)
+}
+
+.iys_assemble_outputs <- function(series_dt, raw_events, trt) {
+  n <- nrow(series_dt)
+  ev_idx <- match(series_dt[["series_id"]], raw_events[["series_id"]])
+  has_ev <- !is.na(ev_idx)
+  ev_id <- ifelse(has_ev, raw_events[["event_id"]][ev_idx], NA_integer_)
+  ev_sy <- ifelse(has_ev, raw_events[["seam_year"]][ev_idx], NA_integer_)
+  is_flg <- has_ev & series_dt[["year"]] < ev_sy
+  ev_dir <- ifelse(is_flg, raw_events[["direction"]][ev_idx], NA_character_)
+  rb_fac <- ifelse(is_flg, raw_events[["rebase_factor"]][ev_idx], 1)
+
+  y_leg <- series_dt[["yield"]]
+  ha <- series_dt[["ha"]]
+  prod_leg <- ifelse(!is.na(ha), ha * y_leg, NA_real_)
+  applied <- .iys_apply_treatment(y_leg, is_flg, rb_fac, trt)
+  prod_adj <- ifelse(!is.na(ha), ha * applied$yield_adjusted, NA_real_)
+
+  rows_tbl <- tibble::tibble(
+    polity_code = series_dt[["polity_code"]],
+    area_code = series_dt[["area_code"]],
+    item_prod_code = series_dt[["item_prod_code"]],
+    item_prod = series_dt[["item_prod"]],
+    year = series_dt[["year"]],
+    event_id = ev_id,
+    seam_year = ev_sy,
+    is_flagged = is_flg,
+    direction = ev_dir,
+    rebase_factor = rb_fac,
+    yield_legacy = y_leg,
+    yield_adjusted = applied$yield_adjusted,
+    adjusted = applied$adjusted,
+    ha = ha,
+    prod_legacy_t = prod_leg,
+    prod_adjusted_t = prod_adj,
+    method_int_yield_seam = rep(as.character(trt), n)
+  )
+
+  events_tbl <- .iys_finalize_events(raw_events, rows_tbl)
+  cmp_tbl <- .iys_build_comparison(rows_tbl, nrow(events_tbl))
+  sum_tbl <- .iys_build_summary(
+    series_dt = series_dt,
+    events_tbl = events_tbl,
+    rows_tbl = rows_tbl,
+    trt = trt
+  )
+  list(
+    events = events_tbl,
+    rows = rows_tbl,
+    treatment_comparison = cmp_tbl,
+    summary = sum_tbl
+  )
+}
+
+.iys_finalize_events <- function(raw_events, rows_tbl) {
+  if (nrow(raw_events) == 0L) {
+    return(.iys_empty_events())
+  }
+  n_ev <- nrow(raw_events)
+  pre_leg <- rep(NA_real_, n_ev)
+  pre_reb <- rep(NA_real_, n_ev)
+  delta_p <- rep(NA_real_, n_ev)
+  imp_rat <- raw_events[["rebase_factor"]]
+
+  flg_idx <- which(rows_tbl[["is_flagged"]])
+  if (length(flg_idx) > 0L) {
+    flg_eid <- rows_tbl[["event_id"]][flg_idx]
+    by_eid <- split(flg_idx, flg_eid)
+    for (k in seq_len(n_ev)) {
+      idx <- by_eid[[as.character(raw_events[["event_id"]][k])]]
+      if (is.null(idx) || length(idx) == 0L) {
+        next
+      }
+      pl <- .iys_sum_or_na(rows_tbl[["prod_legacy_t"]][idx])
+      if (!is.na(pl)) {
+        pr <- sum(
+          rows_tbl[["ha"]][idx] *
+            rows_tbl[["yield_legacy"]][idx] *
+            raw_events[["rebase_factor"]][k],
+          na.rm = TRUE
+        )
+        pre_leg[k] <- pl
+        pre_reb[k] <- pr
+        delta_p[k] <- pr - pl
+        if (pl > 0) {
+          imp_rat[k] <- pr / pl
+        }
+      }
+    }
+  }
+
+  out <- raw_events[, setdiff(names(raw_events), "series_id"), drop = FALSE]
+  out[["pre_prod_legacy_t"]] <- pre_leg
+  out[["pre_prod_rebased_t"]] <- pre_reb
+  out[["delta_pre_prod_t"]] <- delta_p
+  out[["implied_prod_ratio"]] <- imp_rat
+  tibble::as_tibble(out)
+}
+
+.iys_build_comparison <- function(rows_tbl, n_events) {
+  trts <- .iys_valid_treatments()
+  flg <- rows_tbl[["is_flagged"]]
+  y_leg <- rows_tbl[["yield_legacy"]]
+  rb_fac <- rows_tbl[["rebase_factor"]]
+  ha <- rows_tbl[["ha"]]
+  pl_flg <- .iys_sum_or_na(rows_tbl[["prod_legacy_t"]][flg])
+
+  out_rows <- lapply(trts, function(t_nm) {
+    app <- .iys_apply_treatment(y_leg, flg, rb_fac, t_nm)
+    ratios <- if (any(flg)) {
+      app$yield_adjusted[flg] / y_leg[flg]
+    } else {
+      numeric()
+    }
+    pa_flg <- .iys_sum_or_na(
+      ifelse(!is.na(ha[flg]), ha[flg] * app$yield_adjusted[flg], NA_real_)
+    )
+    list(
+      treatment = t_nm,
+      n_events = as.integer(n_events),
+      n_rows_flagged = as.integer(sum(flg)),
+      n_rows_adjusted = as.integer(sum(app$adjusted)),
+      mean_yield_ratio_flagged = if (length(ratios) > 0L) {
+        mean(ratios)
+      } else {
+        NA_real_
+      },
+      median_yield_ratio_flagged = if (length(ratios) > 0L) {
+        stats::median(ratios)
+      } else {
+        NA_real_
+      },
+      pre_prod_legacy_t = pl_flg,
+      pre_prod_adjusted_t = pa_flg,
+      delta_pre_prod_t = if (!is.na(pl_flg) && !is.na(pa_flg)) {
+        pa_flg - pl_flg
+      } else {
+        NA_real_
+      },
+      pre_prod_ratio = if (!is.na(pl_flg) && pl_flg > 0 && !is.na(pa_flg)) {
+        pa_flg / pl_flg
+      } else {
+        NA_real_
+      }
+    )
+  })
+  data.table::rbindlist(out_rows) |>
+    tibble::as_tibble()
+}
+
+.iys_build_summary <- function(series_dt, events_tbl, rows_tbl, trt) {
+  flg <- rows_tbl[["is_flagged"]]
+  pl <- .iys_sum_or_na(rows_tbl[["prod_legacy_t"]][flg])
+  pa <- .iys_sum_or_na(rows_tbl[["prod_adjusted_t"]][flg])
+  tibble::tibble(
+    treatment = as.character(trt),
+    n_series_scanned = as.integer(max(series_dt[["series_id"]])),
+    n_rows_scanned = as.integer(nrow(rows_tbl)),
+    n_events = as.integer(nrow(events_tbl)),
+    n_events_up = as.integer(sum(events_tbl[["direction"]] == "up")),
+    n_events_down = as.integer(sum(events_tbl[["direction"]] == "down")),
+    n_events_pow10 = as.integer(sum(events_tbl[["is_near_pow10"]])),
+    n_events_non_pow10 = as.integer(sum(!events_tbl[["is_near_pow10"]])),
+    n_events_internal_rev = as.integer(sum(
+      events_tbl[["has_internal_reversal"]]
+    )),
+    n_rows_flagged = as.integer(sum(flg)),
+    n_rows_adjusted = as.integer(sum(rows_tbl[["adjusted"]])),
+    pre_prod_legacy_t = pl,
+    pre_prod_adjusted_t = pa,
+    delta_pre_prod_t = if (!is.na(pl) && !is.na(pa)) pa - pl else NA_real_,
+    pre_prod_ratio = if (!is.na(pl) && pl > 0 && !is.na(pa)) {
+      pa / pl
+    } else {
+      NA_real_
+    }
+  )
+}
+
+.iys_empty_series_dt <- function() {
+  data.table::data.table(
+    geo_key = character(),
+    polity_code = character(),
+    area_code = integer(),
+    item_prod_code = integer(),
+    item_prod = character(),
+    year = integer(),
+    yield = numeric(),
+    ha = numeric(),
+    series_id = integer()
+  )
+}
+
+.iys_empty_raw_events <- function() {
+  tibble::tibble(
+    event_id = integer(),
+    series_id = integer(),
+    polity_code = character(),
+    area_code = integer(),
+    item_prod_code = integer(),
+    item_prod = character(),
+    seam_year = integer(),
+    direction = character(),
+    jump_class = character(),
+    n_pre_series = integer(),
+    n_pre_window = integer(),
+    n_post_window = integer(),
+    pre_edge_yield = numeric(),
+    post_edge_yield = numeric(),
+    pre_median = numeric(),
+    post_anchor = numeric(),
+    step_ratio = numeric(),
+    window_ratio = numeric(),
+    min_fold = numeric(),
+    pre_to_post_ratio = numeric(),
+    rebase_factor = numeric(),
+    nearest_pow10 = numeric(),
+    pow10_dex_err = numeric(),
+    is_near_pow10 = logical(),
+    has_internal_reversal = logical(),
+    internal_break_year = integer(),
+    max_yield_rebased = numeric()
+  )
+}
+
+.iys_empty_events <- function() {
+  out <- .iys_empty_raw_events()
+  out <- out[, setdiff(names(out), "series_id"), drop = FALSE]
+  out[["pre_prod_legacy_t"]] <- numeric()
+  out[["pre_prod_rebased_t"]] <- numeric()
+  out[["delta_pre_prod_t"]] <- numeric()
+  out[["implied_prod_ratio"]] <- numeric()
+  out
+}
+
+.iys_empty_rows <- function() {
+  tibble::tibble(
+    polity_code = character(),
+    area_code = integer(),
+    item_prod_code = integer(),
+    item_prod = character(),
+    year = integer(),
+    event_id = integer(),
+    seam_year = integer(),
+    is_flagged = logical(),
+    direction = character(),
+    rebase_factor = numeric(),
+    yield_legacy = numeric(),
+    yield_adjusted = numeric(),
+    adjusted = logical(),
+    ha = numeric(),
+    prod_legacy_t = numeric(),
+    prod_adjusted_t = numeric(),
+    method_int_yield_seam = character()
+  )
+}
+
+.iys_empty_result <- function(treatment) {
+  trts <- .iys_valid_treatments()
+  n_t <- length(trts)
+  list(
+    events = .iys_empty_events(),
+    rows = .iys_empty_rows(),
+    treatment_comparison = tibble::tibble(
+      treatment = trts,
+      n_events = rep(0L, n_t),
+      n_rows_flagged = rep(0L, n_t),
+      n_rows_adjusted = rep(0L, n_t),
+      mean_yield_ratio_flagged = rep(NA_real_, n_t),
+      median_yield_ratio_flagged = rep(NA_real_, n_t),
+      pre_prod_legacy_t = rep(NA_real_, n_t),
+      pre_prod_adjusted_t = rep(NA_real_, n_t),
+      delta_pre_prod_t = rep(NA_real_, n_t),
+      pre_prod_ratio = rep(NA_real_, n_t)
+    ),
+    summary = tibble::tibble(
+      treatment = as.character(treatment),
+      n_series_scanned = 0L,
+      n_rows_scanned = 0L,
+      n_events = 0L,
+      n_events_up = 0L,
+      n_events_down = 0L,
+      n_events_pow10 = 0L,
+      n_events_non_pow10 = 0L,
+      n_events_internal_rev = 0L,
+      n_rows_flagged = 0L,
+      n_rows_adjusted = 0L,
+      pre_prod_legacy_t = NA_real_,
+      pre_prod_adjusted_t = NA_real_,
+      delta_pre_prod_t = NA_real_,
+      pre_prod_ratio = NA_real_
+    )
+  )
+}
+
+.iys_carry_all <- function(res, data, harvested_area) {
+  lapply(
+    res,
+    function(tbl) whep_carry_access(tbl, data, harvested_area)
+  )
 }
