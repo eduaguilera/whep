@@ -465,3 +465,286 @@ testthat::test_that("scrambled and irregular grids match aligned climatology", {
   testthat::expect_equal(nrow(out_irreg), 4L)
   testthat::expect_null(attr(out_irreg, ".internal.selfref"))
 })
+
+testthat::test_that("build_cell_climate_zone obeys temperature monotonicity, shift equivariance, and idempotency", {
+  mat <- .mat_fixture(1901:1940)
+  req_yrs <- c(1850L, 1901L, 1920L, 1940L, 2025L)
+  base_out <- whep::build_cell_climate_zone(years = req_yrs, data = mat)
+
+  # Positive temperature shift shifts MAT by exact +delta and never cools zones.
+  delta <- 3.5
+  warmed <- dplyr::mutate(
+    mat,
+    mean_annual_temp_c = .data$mean_annual_temp_c + delta
+  )
+  warm_out <- whep::build_cell_climate_zone(years = req_yrs, data = warmed)
+  zone_rank <- c(Cool = 1L, Temperate = 2L, Warm = 3L)
+
+  testthat::expect_equal(
+    warm_out$mean_annual_temp_c,
+    base_out$mean_annual_temp_c + delta,
+    tolerance = 1e-12
+  )
+  testthat::expect_true(all(
+    zone_rank[warm_out$climate_zone] >= zone_rank[base_out$climate_zone]
+  ))
+
+  # Held climatologies lie within each cell's exact 30-year window bounds.
+  win_back <- mat |>
+    dplyr::filter(.data$year %in% 1901:1930) |>
+    dplyr::summarise(
+      lo = min(.data$mean_annual_temp_c),
+      hi = max(.data$mean_annual_temp_c),
+      .by = c("lon", "lat")
+    )
+  got_back <- dplyr::filter(base_out, .data$year == 1850L) |>
+    dplyr::inner_join(win_back, by = c("lon", "lat"))
+  testthat::expect_true(all(
+    got_back$mean_annual_temp_c >= got_back$lo &
+      got_back$mean_annual_temp_c <= got_back$hi
+  ))
+
+  # 30-year window isolation: perturbing 1931:1940 leaves 1850 backcast
+  # unchanged; perturbing 1901:1910 leaves 2025 forward-hold unchanged.
+  mat_tail <- dplyr::mutate(
+    mat,
+    mean_annual_temp_c = dplyr::if_else(
+      .data$year >= 1931L,
+      .data$mean_annual_temp_c + 10,
+      .data$mean_annual_temp_c
+    )
+  )
+  out_tail <- whep::build_cell_climate_zone(years = 1850L, data = mat_tail)
+  testthat::expect_identical(
+    out_tail,
+    dplyr::filter(base_out, .data$year == 1850L)
+  )
+
+  mat_head <- dplyr::mutate(
+    mat,
+    mean_annual_temp_c = dplyr::if_else(
+      .data$year <= 1910L,
+      .data$mean_annual_temp_c - 10,
+      .data$mean_annual_temp_c
+    )
+  )
+  out_head <- whep::build_cell_climate_zone(years = 2025L, data = mat_head)
+  testthat::expect_identical(
+    out_head,
+    dplyr::filter(base_out, .data$year == 2025L)
+  )
+
+  # Idempotency on years = NULL (also confirms extra columns are ignored).
+  all_1 <- whep::build_cell_climate_zone(years = NULL, data = mat)
+  all_2 <- whep::build_cell_climate_zone(years = NULL, data = all_1)
+  testthat::expect_identical(all_2, all_1)
+  testthat::expect_setequal(unique(all_1$year), 1901:1940)
+  testthat::expect_true(all(all_1$method_climate_zone == "cru_ts_annual"))
+})
+
+testthat::test_that("build_cell_climate_zone handles edge inputs, restricted dt, and validation errors", {
+  mat <- .mat_fixture(1901:1905)
+
+  # Duplicate and unsorted years collapse to sorted unique years.
+  dup_yrs <- whep::build_cell_climate_zone(
+    years = c(2020L, 1890L, 1903L, 1903L, 1890L),
+    data = mat
+  )
+  ref_yrs <- whep::build_cell_climate_zone(
+    years = c(1890L, 1903L, 2020L),
+    data = mat
+  )
+  testthat::expect_identical(dup_yrs, ref_yrs)
+
+  # Double year column coerces to integer cleanly.
+  mat_dbl <- dplyr::mutate(mat, year = as.double(.data$year))
+  out_dbl <- whep::build_cell_climate_zone(years = 1902L, data = mat_dbl)
+  testthat::expect_true(is.integer(out_dbl$year))
+
+  # Single-cell, single-year table with extreme negative/warm temperatures.
+  one_cell <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    year = 1950L,
+    mean_annual_temp_c = -45
+  )
+  out_one <- whep::build_cell_climate_zone(
+    years = c(1900L, 1950L, 2000L),
+    data = one_cell
+  )
+  testthat::expect_equal(nrow(out_one), 3L)
+  testthat::expect_true(all(out_one$climate_zone == "Cool"))
+  testthat::expect_identical(
+    out_one$method_climate_zone,
+    c("climatology_1950_1950", "cru_ts_annual", "climatology_1950_1950")
+  )
+
+  extremes <- tibble::tribble(
+    ~lon, ~lat, ~year, ~mean_annual_temp_c,
+    0.25, 0.25, 2000L, -50,
+    0.75, 0.25, 2000L,   0,
+    1.25, 0.25, 2000L,  50
+  )
+  out_ext <- whep::build_cell_climate_zone(years = 2000L, data = extremes)
+  testthat::expect_identical(out_ext$climate_zone, c("Cool", "Cool", "Warm"))
+
+  # Restricted provenance from plain data_access column and whep_restricted_dt.
+  mat_r_col <- dplyr::mutate(mat, data_access = "restricted")
+  out_r_col <- whep::build_cell_climate_zone(
+    years = c(1890L, 1902L),
+    data = mat_r_col
+  )
+  testthat::expect_identical(whep::whep_data_access(out_r_col), "restricted")
+  testthat::expect_false("data_access" %in% names(out_r_col))
+  testthat::expect_error(
+    whep::whep_assert_publishable(out_r_col),
+    class = "whep_restricted_publish"
+  )
+
+  mat_dt_r <- data.table::as.data.table(mat_r_col) |>
+    whep::whep_carry_access()
+  snap_dt <- serialize(mat_dt_r, NULL)
+  out_dt_r <- whep::build_cell_climate_zone(
+    years = c(1890L, 1902L),
+    data = mat_dt_r
+  )
+  testthat::expect_identical(serialize(mat_dt_r, NULL), snap_dt)
+  testthat::expect_identical(whep::whep_data_access(out_dt_r), "restricted")
+  testthat::expect_s3_class(out_dt_r, "whep_restricted_tbl")
+  testthat::expect_null(attr(out_dt_r, ".internal.selfref"))
+
+  # Validation abort branches.
+  testthat::expect_error(
+    whep::build_cell_climate_zone(years = integer(), data = mat),
+    "at least one year"
+  )
+  testthat::expect_error(
+    whep::build_cell_climate_zone(
+      years = 1901L,
+      data = dplyr::select(mat, -"mean_annual_temp_c")
+    ),
+    "missing required column"
+  )
+  mat_nan <- mat
+  mat_nan$mean_annual_temp_c[1L] <- NaN
+  testthat::expect_error(
+    whep::build_cell_climate_zone(years = 1901L, data = mat_nan),
+    "missing"
+  )
+  withr::local_envvar(WHEP_CRU_DIR = "")
+  testthat::expect_error(
+    whep::build_cell_climate_zone(years = 1901L),
+    "WHEP_CRU_DIR"
+  )
+  empty_dir <- withr::local_tempdir()
+  testthat::expect_error(
+    whep::build_cell_climate_zone(years = 1901L, cru_dir = empty_dir),
+    "No CRU file"
+  )
+})
+
+testthat::test_that("mocked CRU readers dispatch exact read_years offline", {
+  mat <- .mat_fixture(1901:1905)
+  calls <- new.env(parent = emptyenv())
+  calls$read_years <- NULL
+  testthat::local_mocked_bindings(
+    .resolve_cru_dir = function(cru_dir) "/mock/cru",
+    .cru_covered_years = function(cru_dir, var = "tmp") 1901L:1905L,
+    .cru_annual = function(cru_dir, years, var = "tmp") {
+      calls$read_years <- years
+      dplyr::filter(mat, .data$year %in% years)
+    }
+  )
+  mock_out <- whep::build_cell_climate_zone(years = c(1880L, 1903L, 1940L))
+  ref_out <- whep::build_cell_climate_zone(
+    years = c(1880L, 1903L, 1940L),
+    data = mat
+  )
+  testthat::expect_identical(calls$read_years, 1901L:1905L)
+  testthat::expect_identical(mock_out, ref_out)
+})
+
+testthat::test_that("partial-year PET fallback, all-ocean years, version selection, and custom plans work offline", {
+  mat <- .mat_fixture(1901:1905)
+
+  # Partial-year PET on a leap year exercises unaligned data.table fallback.
+  holes <- tibble::tibble(cell = 4L, year = 1904L, month = 2L)
+  cube_pet <- .cru_annual_cube(
+    "pet",
+    \(cell, year, month) cell * month,
+    years = 1903:1904,
+    holes = holes
+  )
+  testthat::expect_warning(
+    pet_res <- whep:::.cru_annual(cube_pet$dir, c(1903L, 1904L), "pet"),
+    "Dropping 1 cell with fewer than 12 CRU months in 1904"
+  )
+  cell2_1904 <- pet_res |>
+    dplyr::filter(
+      .data$year == 1904L,
+      .data$lon == -179.25,
+      .data$lat == -89.75
+    ) |>
+    dplyr::pull("annual_pet_mm")
+  testthat::expect_equal(cell2_1904, 2 * sum(seq_len(12L) * .days_leap))
+  testthat::expect_null(attr(pet_res, ".internal.selfref"))
+
+  # All-ocean year (all cells blanked) returns a 0-row typed tibble cleanly.
+  all_holes <- tidyr::expand_grid(cell = 2L:4L, year = 1902L, month = 1L:12L)
+  cube_ocean <- .cru_annual_cube(
+    "tmp",
+    .golden_tmp,
+    years = 1901:1902,
+    holes = all_holes
+  )
+  ocean_yr <- whep:::.cru_annual(cube_ocean$dir, 1902L, "tmp")
+  testthat::expect_equal(nrow(ocean_yr), 0L)
+  testthat::expect_named(
+    ocean_yr,
+    c("lon", "lat", "year", "mean_annual_temp_c")
+  )
+  testthat::expect_null(attr(ocean_yr, ".internal.selfref"))
+
+  # .cru_file() selects the newest release lexicographically.
+  ver_dir <- withr::local_tempdir()
+  old_f <- file.path(ver_dir, "cru_ts4.07.1901.2022.tmp.dat.nc")
+  new_f <- file.path(ver_dir, "cru_ts4.09.1901.2024.tmp.dat.nc")
+  file.create(old_f)
+  file.create(new_f)
+  testthat::expect_identical(
+    basename(whep:::.cru_file("tmp", ver_dir)),
+    "cru_ts4.09.1901.2024.tmp.dat.nc"
+  )
+
+  # .clim_assemble_core() handles custom overlapping plans (need_sort) and
+  # empty plans while preserving restricted provenance and zero selfref leak.
+  mat_r <- whep::whep_carry_access(
+    dplyr::mutate(mat, data_access = "restricted")
+  ) |>
+    dplyr::select(-"data_access")
+  plan_ovl <- list(
+    measured = 1902L,
+    back = 1903L,
+    forward = integer(),
+    back_window = 1901L:1905L,
+    forward_window = 1901L:1905L,
+    read_years = 1901L:1905L
+  )
+  out_ovl <- whep:::.clim_assemble_core(mat_r, plan_ovl, stamp_zone = TRUE)
+  testthat::expect_true(all(diff(out_ovl$year) >= 0L))
+  testthat::expect_identical(whep::whep_data_access(out_ovl), "restricted")
+  testthat::expect_null(attr(out_ovl, ".internal.selfref"))
+
+  plan_empty <- list(
+    measured = integer(),
+    back = integer(),
+    forward = integer(),
+    back_window = 1901L:1905L,
+    forward_window = 1901L:1905L,
+    read_years = integer()
+  )
+  out_empty <- whep:::.clim_assemble_core(mat_r, plan_empty, stamp_zone = TRUE)
+  testthat::expect_equal(nrow(out_empty), 0L)
+  testthat::expect_identical(whep::whep_data_access(out_empty), "restricted")
+  testthat::expect_null(attr(out_empty, ".internal.selfref"))
+})

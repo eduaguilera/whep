@@ -665,3 +665,421 @@ testthat::test_that("check_excretion_faostat_floor preserves dt immutability, ac
   testthat::expect_identical(whep::whep_data_access(empty_res), "restricted")
   testthat::expect_identical(nrow(empty_res), 0L)
 })
+
+testthat::test_that("IPCC 2019 refinement tables obey key uniqueness, bounds, and tier/climate ordering", {
+  # Default table argument resolves to "enteric_ef".
+  ent <- whep::get_ipcc_2019_refinement_coefs()
+  testthat::expect_identical(
+    ent,
+    whep::get_ipcc_2019_refinement_coefs("enteric_ef")
+  )
+  ef3 <- whep::get_ipcc_2019_refinement_coefs("n2o_ef3")
+  nex <- whep::get_ipcc_2019_refinement_coefs("n_excretion")
+
+  # Composite primary keys are unique in every table.
+  testthat::expect_equal(
+    anyDuplicated(ent[, c(
+      "region",
+      "category",
+      "tier_level",
+      "productivity_system"
+    )]),
+    0L
+  )
+  testthat::expect_equal(
+    anyDuplicated(ef3[, c(
+      "system",
+      "animal_class",
+      "climate_disaggregation"
+    )]),
+    0L
+  )
+  testthat::expect_equal(anyDuplicated(nex[, c("region", "category")]), 0L)
+  testthat::expect_equal(
+    dplyr::n_distinct(nex$region) * dplyr::n_distinct(nex$category),
+    nrow(nex)
+  )
+
+  # Strict physical bounds for enteric EF, direct N2O EF3, and N excretion.
+  ent_vals <- ent$ef_kg_ch4_head_yr[!is.na(ent$ef_kg_ch4_head_yr)]
+  testthat::expect_true(all(is.finite(ent_vals) & ent_vals > 0))
+
+  # Table 10.10 non-cattle High productivity EF strictly exceeds Low EF.
+  t10_hi_lo <- ent |>
+    dplyr::filter(
+      .data$ipcc_table == "Table 10.10 (Updated)",
+      .data$productivity_system %in% c("High", "Low")
+    ) |>
+    dplyr::select("category", "productivity_system", "ef_kg_ch4_head_yr") |>
+    tidyr::pivot_wider(
+      names_from = "productivity_system",
+      values_from = "ef_kg_ch4_head_yr"
+    )
+  testthat::expect_equal(nrow(t10_hi_lo), 3L)
+  testthat::expect_true(all(t10_hi_lo$High > t10_hi_lo$Low))
+
+  ef3_vals <- ef3$ef3_kg_n2o_n_per_kg_n[!is.na(ef3$ef3_kg_n2o_n_per_kg_n)]
+  testthat::expect_true(
+    all(is.finite(ef3_vals) & ef3_vals >= 0 & ef3_vals < 0.1)
+  )
+
+  # Ch. 11 Pasture/Range/Paddock cattle_poultry_pigs: dry < aggregated < wet.
+  prp_cpp <- ef3 |>
+    dplyr::filter(
+      .data$system == "Pasture/Range/Paddock",
+      .data$animal_class == "cattle_poultry_pigs"
+    )
+  ef_dry <- prp_cpp$ef3_kg_n2o_n_per_kg_n[
+    prp_cpp$climate_disaggregation == "dry"
+  ]
+  ef_agg <- prp_cpp$ef3_kg_n2o_n_per_kg_n[
+    prp_cpp$climate_disaggregation == "aggregated"
+  ]
+  ef_wet <- prp_cpp$ef3_kg_n2o_n_per_kg_n[
+    prp_cpp$climate_disaggregation == "wet"
+  ]
+  testthat::expect_lt(ef_dry, ef_agg)
+  testthat::expect_lt(ef_agg, ef_wet)
+
+  # N excretion positivity and NA consistency across components.
+  nex_na <- is.na(nex$nex_kg_head_yr)
+  testthat::expect_identical(
+    nex_na,
+    is.na(nex$nrate_kg_1000kg_day) | is.na(nex$tam_kg)
+  )
+  testthat::expect_true(all(nex$nrate_kg_1000kg_day[!nex_na] > 0))
+  testthat::expect_true(all(nex$tam_kg[!nex_na] > 0))
+  testthat::expect_true(all(nex$nex_kg_head_yr[!nex_na] > 0))
+})
+
+testthat::test_that("diagnose_ipcc_2019_divergence satisfies algebraic invariants and mocked reader dispatch", {
+  div1 <- whep::diagnose_ipcc_2019_divergence(only_divergent = FALSE)
+  div2 <- whep::diagnose_ipcc_2019_divergence(only_divergent = FALSE)
+  testthat::expect_identical(div1, div2)
+  testthat::expect_null(attr(div1, ".internal.selfref"))
+  testthat::expect_false(dplyr::is_grouped_df(div1))
+
+  # Global algebraic identities across every row of the audit table.
+  both_ok <- !is.na(div1$stored_value) & !is.na(div1$verified_value)
+  testthat::expect_equal(
+    div1$diff_abs[both_ok],
+    div1$verified_value[both_ok] - div1$stored_value[both_ok],
+    tolerance = 1e-12
+  )
+  nz_ok <- both_ok & abs(div1$stored_value) > 0
+  testthat::expect_equal(
+    div1$pct_change[nz_ok],
+    100 * div1$diff_abs[nz_ok] / div1$stored_value[nz_ok],
+    tolerance = 1e-12
+  )
+  testthat::expect_true(all(is.na(div1$pct_change[!nz_ok])))
+  testthat::expect_identical(div1$differs, div1$status != "exact_match")
+
+  is_exact <- div1$status == "exact_match"
+  is_div <- div1$status == "diverges"
+  is_missing_ref <- div1$status %in%
+    c("no_ipcc_counterpart", "unpublished_in_2019")
+  testthat::expect_true(all(abs(div1$diff_abs[is_exact]) <= 1e-12))
+  testthat::expect_true(all(
+    !is.na(div1$verified_value[is_div]) & abs(div1$diff_abs[is_div]) > 1e-12
+  ))
+  testthat::expect_true(all(is.na(div1$verified_value[is_missing_ref])))
+  testthat::expect_true(all(is.na(div1$diff_abs[is_missing_ref])))
+
+  # only_divergent = TRUE is an exact subset of only_divergent = FALSE.
+  only_div <- whep::diagnose_ipcc_2019_divergence(only_divergent = TRUE)
+  testthat::expect_identical(
+    only_div,
+    div1[div1$differs, , drop = FALSE]
+  )
+
+  # Extra invalid only_divergent branches abort cleanly.
+  for (bad_flag in list(NA, c(TRUE, FALSE), 1, NULL)) {
+    testthat::expect_error(
+      whep::diagnose_ipcc_2019_divergence(only_divergent = bad_flag),
+      class = "whep_error_invalid_arg"
+    )
+  }
+
+  # Mocked whep_coef_table verifies exact stem dispatch and live sensitivity.
+  seen <- new.env(parent = emptyenv())
+  seen$stems <- character()
+  real_coef <- whep::whep_coef_table
+  testthat::local_mocked_bindings(
+    whep_coef_table = function(name, ...) {
+      seen$stems <- c(seen$stems, name)
+      tbl <- real_coef(name, ...)
+      if (identical(name, "ipcc_2019_refinement_enteric_ef")) {
+        hit <- tbl$tier_level == "Tier 1" &
+          tbl$region == "North America" &
+          tbl$category == "Dairy Cattle"
+        tbl$ef_kg_ch4_head_yr[hit] <- 128
+      }
+      tbl
+    }
+  )
+
+  div_mod <- whep::diagnose_ipcc_2019_divergence()
+  testthat::expect_identical(
+    seen$stems,
+    c(
+      "ipcc_2019_refinement_enteric_ef",
+      "ipcc_2019_refinement_n2o_ef3",
+      "ipcc_2019_refinement_n_excretion_tier1"
+    )
+  )
+  na_row <- dplyr::filter(
+    div_mod,
+    .data$legacy_dataset == "ipcc_2019_enteric_ef_cattle",
+    .data$region == "North America",
+    .data$category == "Dairy Cattle"
+  )
+  testthat::expect_identical(na_row$status, "exact_match")
+  testthat::expect_false(na_row$differs)
+  testthat::expect_equal(na_row$diff_abs, 0)
+})
+
+testthat::test_that("check_excretion_faostat_floor obeys scale homogeneity, monotonicity, and boundary identities", {
+  whep_tbl <- tibble::tribble(
+    ~iso3, ~species_group, ~whep_excreted_n,
+    "AAA", "cattle",         50,
+    "BBB", "cattle",        100,
+    "CCC", "cattle",        200,
+    "DDD", "cattle",        140,
+    "EEE", "cattle",         60
+  )
+  fao_tbl <- tibble::tribble(
+    ~iso3, ~species_group, ~faostat_excreted_n, ~faostat_pasture_n, ~faostat_treated_n,
+    "AAA", "cattle",        100,                 50,                 20,
+    "BBB", "cattle",        100,                 50,                 20,
+    "CCC", "cattle",        100,                 50,                 20,
+    "DDD", "cattle",        100,                 70,                 50,
+    "EEE", "cattle",        100,                 50,                 30
+  )
+
+  res_base <- whep::check_excretion_faostat_floor(
+    whep_tbl,
+    fao_tbl,
+    ratio_bounds = c(0.5, 2.0)
+  )
+
+  # Scaling all mass terms by k > 0 preserves ratios/shares/flags and scales
+  # every mass quantity linearly by k.
+  scale_k <- 1000
+  res_kg <- whep::check_excretion_faostat_floor(
+    dplyr::mutate(whep_tbl, whep_excreted_n = .data$whep_excreted_n * scale_k),
+    dplyr::mutate(
+      fao_tbl,
+      faostat_excreted_n = .data$faostat_excreted_n * scale_k,
+      faostat_pasture_n = .data$faostat_pasture_n * scale_k,
+      faostat_treated_n = .data$faostat_treated_n * scale_k
+    ),
+    ratio_bounds = c(0.5, 2.0)
+  )
+  testthat::expect_equal(
+    res_kg$whep_to_faostat_ratio,
+    res_base$whep_to_faostat_ratio,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    res_kg$faostat_pasture_share,
+    res_base$faostat_pasture_share,
+    tolerance = 1e-12
+  )
+  testthat::expect_identical(res_kg$ratio_flag, res_base$ratio_flag)
+  testthat::expect_identical(res_kg$is_extreme_ratio, res_base$is_extreme_ratio)
+  testthat::expect_identical(
+    res_kg$is_below_abs_floor,
+    res_base$is_below_abs_floor
+  )
+  testthat::expect_identical(
+    res_kg$is_below_residual_floor,
+    res_base$is_below_residual_floor
+  )
+  mass_cols <- c(
+    "whep_excreted_n",
+    "faostat_excreted_n",
+    "faostat_pasture_n",
+    "faostat_treated_n",
+    "faostat_residual_n",
+    "abs_floor_n",
+    "abs_floor_infeasibility_n",
+    "residual_infeasibility_n"
+  )
+  for (col in mass_cols) {
+    testthat::expect_equal(
+      res_kg[[col]],
+      res_base[[col]] * scale_k,
+      tolerance = 1e-9
+    )
+  }
+
+  # Exact closed-interval ratio bounds: 0.5 and 2.0 stay within_bounds.
+  aaa <- res_base[res_base$iso3 == "AAA", ]
+  ccc <- res_base[res_base$iso3 == "CCC", ]
+  testthat::expect_identical(aaa$ratio_flag, "within_bounds")
+  testthat::expect_false(aaa$is_extreme_ratio)
+  testthat::expect_identical(ccc$ratio_flag, "within_bounds")
+  testthat::expect_false(ccc$is_extreme_ratio)
+
+  # Exact residual & abs floor conservation identities and non-negativity.
+  testthat::expect_true(all(res_base$faostat_residual_n >= 0))
+  testthat::expect_true(all(res_base$abs_floor_infeasibility_n >= 0))
+  testthat::expect_true(all(res_base$residual_infeasibility_n >= 0))
+
+  # DDD: pasture + treated (120) > excreted (100) clips residual cleanly to 0.
+  ddd <- res_base[res_base$iso3 == "DDD", ]
+  testthat::expect_equal(ddd$faostat_residual_n, 0)
+  testthat::expect_equal(ddd$abs_floor_n, 70)
+  testthat::expect_equal(ddd$residual_infeasibility_n, 0)
+  testthat::expect_false(ddd$is_below_residual_floor)
+
+  # EEE: whep = 60, pasture = 50, treated = 30 => residual = 20,
+  # whep * (1 - 0.5) = 30 >= 20 feasible; abs_floor = 70 => shortfall = 10.
+  eee <- res_base[res_base$iso3 == "EEE", ]
+  testthat::expect_equal(eee$faostat_residual_n, 20)
+  testthat::expect_equal(eee$abs_floor_n, 70)
+  testthat::expect_equal(eee$abs_floor_infeasibility_n, 10)
+  testthat::expect_true(eee$is_below_abs_floor)
+  testthat::expect_equal(eee$residual_infeasibility_n, 0)
+  testthat::expect_false(eee$is_below_residual_floor)
+
+  # Monotonicity as whep_excreted_n increases against fixed FAOSTAT streams.
+  w_mono <- tibble::tibble(
+    iso3 = c("K1", "K2", "K3", "K4", "K5"),
+    species_group = "cattle",
+    whep_excreted_n = c(20, 40, 60, 80, 120)
+  )
+  f_mono <- tibble::tibble(
+    iso3 = c("K1", "K2", "K3", "K4", "K5"),
+    species_group = "cattle",
+    faostat_excreted_n = 100,
+    faostat_pasture_n = 50,
+    faostat_treated_n = 20
+  )
+  res_mono <- whep::check_excretion_faostat_floor(w_mono, f_mono)
+  testthat::expect_true(all(diff(res_mono$whep_to_faostat_ratio) > 0))
+  testthat::expect_true(all(diff(res_mono$abs_floor_infeasibility_n) <= 0))
+  testthat::expect_true(all(diff(res_mono$residual_infeasibility_n) <= 0))
+
+  # Row-order invariance under input permutations.
+  perm_w <- rev(seq_len(nrow(whep_tbl)))
+  perm_f <- c(3L, 5L, 1L, 4L, 2L)
+  res_perm <- whep::check_excretion_faostat_floor(
+    whep_tbl[perm_w, ],
+    fao_tbl[perm_f, ],
+    ratio_bounds = c(0.5, 2.0)
+  )
+  testthat::expect_identical(res_perm, res_base)
+})
+
+testthat::test_that("check_excretion_faostat_floor handles aliases, RHS restricted dt, and validation errors", {
+  # area_code + species + excreted_n + long data.table with char element_code
+  w_dt <- data.table::data.table(
+    area_code = 79L,
+    species = "cattle",
+    excreted_n = 1000
+  )
+  f_dt <- data.table::data.table(
+    area_code = c(79L, 79L, 79L, 79L),
+    species = rep("cattle", 4L),
+    element_code = c("72538", "72380", "72386", NA_character_),
+    value = c(1000, 300, 500, 999)
+  )
+  w_snap <- data.table::copy(w_dt)
+  f_snap <- data.table::copy(f_dt)
+
+  res_long <- whep::check_excretion_faostat_floor(w_dt, f_dt)
+  testthat::expect_identical(w_dt, w_snap)
+  testthat::expect_identical(f_dt, f_snap)
+  testthat::expect_null(attr(res_long, ".internal.selfref"))
+  testthat::expect_equal(res_long$faostat_residual_n, 200)
+  testthat::expect_equal(res_long$whep_to_faostat_ratio, 1)
+
+  # Wide table omitting optional pasture/treated columns keeps NA floors.
+  w_t <- tibble::tibble(iso3 = "DEU", species = "cattle", manure_n_t = 500)
+  f_min <- tibble::tibble(
+    iso3 = "DEU",
+    species = "cattle",
+    faostat_excreted_n = 500
+  )
+  res_min <- whep::check_excretion_faostat_floor(w_t, f_min)
+  testthat::expect_equal(res_min$whep_to_faostat_ratio, 1)
+  testthat::expect_true(is.na(res_min$faostat_pasture_share))
+  testthat::expect_true(is.na(res_min$abs_floor_n))
+  testthat::expect_false(res_min$is_below_abs_floor)
+  testthat::expect_false(res_min$is_below_residual_floor)
+
+  # Non-empty WHEP with 0-row long FAOSTAT returns uncomparable row cleanly.
+  f_long_0 <- tibble::tibble(
+    iso3 = character(),
+    species = character(),
+    element_code = integer(),
+    value = double()
+  )
+  res_w_only <- whep::check_excretion_faostat_floor(w_t, f_long_0)
+  testthat::expect_equal(nrow(res_w_only), 1L)
+  testthat::expect_identical(res_w_only$ratio_flag, "uncomparable")
+
+  # Grouped tibble inputs return ungrouped tibbles.
+  w_grp <- dplyr::group_by(w_t, .data$iso3)
+  testthat::expect_false(dplyr::is_grouped_df(
+    whep::check_excretion_faostat_floor(w_grp, f_min)
+  ))
+
+  # RHS restricted provenance propagates even without data_access column.
+  f_rhs_r <- whep::whep_carry_access(
+    dplyr::mutate(f_min, data_access = "restricted")
+  ) |>
+    dplyr::select(-"data_access")
+  res_rhs_r <- whep::check_excretion_faostat_floor(w_t, f_rhs_r)
+  testthat::expect_identical(whep::whep_data_access(res_rhs_r), "restricted")
+  testthat::expect_error(
+    whep::whep_assert_publishable(res_rhs_r),
+    class = "whep_restricted_publish"
+  )
+
+  # Restricted data.table on RHS also propagates on 0-row output.
+  f_dt_r <- data.table::as.data.table(
+    dplyr::mutate(f_min, data_access = "restricted")
+  ) |>
+    whep::whep_carry_access()
+  res_0_r <- whep::check_excretion_faostat_floor(w_t[0L, ], f_dt_r[0L])
+  testthat::expect_equal(nrow(res_0_r), 0L)
+  testthat::expect_identical(whep::whep_data_access(res_0_r), "restricted")
+  testthat::expect_null(attr(res_0_r, ".internal.selfref"))
+
+  # Additional ratio_bounds and schema abort paths.
+  bad_bounds <- list(
+    c(NA_real_, 2),
+    c(0.5, Inf),
+    c(-0.5, 2),
+    c(1, 1),
+    0.5,
+    c("0.5", "2")
+  )
+  for (rb in bad_bounds) {
+    testthat::expect_error(
+      whep::check_excretion_faostat_floor(w_t, f_min, ratio_bounds = rb),
+      class = "whep_error_excretion_floor_input"
+    )
+  }
+  testthat::expect_error(
+    whep::check_excretion_faostat_floor(w_t, "not_a_df"),
+    class = "whep_error_excretion_floor_input"
+  )
+  testthat::expect_error(
+    whep::check_excretion_faostat_floor(
+      w_t,
+      dplyr::select(f_min, -"species")
+    ),
+    class = "whep_error_excretion_floor_input"
+  )
+  testthat::expect_error(
+    whep::check_excretion_faostat_floor(
+      w_t,
+      dplyr::select(f_min, -"faostat_excreted_n")
+    ),
+    class = "whep_error_excretion_floor_input"
+  )
+})
