@@ -67,14 +67,28 @@ read_emep_deposition <- function(
   species <- rlang::arg_match(species)
   rlang::check_installed("ncdf4")
   files <- .emep_files(.resolve_emep_dir(emep_dir), years)
-  purrr::map2(
+  if (nrow(files) == 0L) {
+    return(.ensure_emep_schema(tibble::tibble()))
+  }
+  vars <- .emep_species_vars(species)
+  parts <- Map(
+    \(path, year) .read_emep_year(path, vars, year),
     files$path,
-    files$year,
-    \(path, year) .read_emep_year(path, .emep_species_vars(species), year)
-  ) |>
-    data.table::rbindlist() |>
-    tibble::as_tibble() |>
-    .ensure_emep_schema()
+    files$year
+  )
+  dt <- data.table::rbindlist(parts, use.names = TRUE)
+  if (nrow(dt) == 0L) {
+    return(.ensure_emep_schema(tibble::tibble()))
+  }
+  tibble::new_tibble(
+    list(
+      lon = as.double(dt[["lon"]]),
+      lat = as.double(dt[["lat"]]),
+      year = as.integer(dt[["year"]]),
+      deposition_kgn_ha = as.double(dt[["deposition_kgn_ha"]])
+    ),
+    nrow = nrow(dt)
+  )
 }
 
 #' Correct HaNi's European deposition trend toward EMEP.
@@ -174,7 +188,15 @@ correct_n_deposition <- function(
 ) {
   method <- rlang::arg_match(method)
   if (method == "none") {
-    return(dplyr::mutate(hani, deposition_correction = 1))
+    h_safe <- if (data.table::is.data.table(hani)) {
+      data.table::copy(hani)
+    } else {
+      hani
+    }
+    cols <- as.list(h_safe)
+    cols[["deposition_correction"]] <- rep(1, nrow(h_safe))
+    out <- tibble::new_tibble(cols, nrow = nrow(h_safe))
+    return(whep_carry_access(out, hani))
   }
   .ndc_check_hani(hani)
   check_inputs_supplied(
@@ -191,7 +213,8 @@ correct_n_deposition <- function(
   cells <- .ndc_cells(polity, polities)
   factors <- .ndc_country_totals(hani, emep, cells) |>
     .ndc_trend_factors(reference_years)
-  .ndc_apply(hani, cells, factors)
+  .ndc_apply(hani, cells, factors) |>
+    whep_carry_access(hani, emep, cell_polity)
 }
 
 # ---- Private helpers --------------------------------------------------
@@ -257,17 +280,48 @@ correct_n_deposition <- function(
   on.exit(ncdf4::nc_close(nc))
   lon <- ncdf4::ncvar_get(nc, "lon")
   lat <- ncdf4::ncvar_get(nc, "lat")
-  total <- Reduce(`+`, lapply(vars, \(v) ncdf4::ncvar_get(nc, v)))
-  dt <- data.table::data.table(
-    lon = rep(.emep_block_centre(lon), times = length(lat)),
-    lat = rep(.emep_block_centre(lat), each = length(lon)),
-    deposition_kgn_ha = as.vector(total) * 0.01
+  total <- ncdf4::ncvar_get(nc, vars[[1L]])
+  if (length(vars) > 1L) {
+    for (k in seq.int(2L, length(vars))) {
+      total <- total + ncdf4::ncvar_get(nc, vars[[k]])
+    }
+  }
+  n_lon <- length(lon)
+  n_lat <- length(lat)
+  lon_blk <- .emep_block_centre(lon)
+  lat_blk <- .emep_block_centre(lat)
+  u_lon <- unique(lon_blk)
+  u_lat <- unique(lat_blk)
+  lon_grp <- match(lon_blk, u_lon)
+  lat_grp <- match(lat_blk, u_lat)
+
+  vals <- total * 0.01
+  dim(vals) <- c(n_lon, n_lat)
+  if (!anyNA(vals)) {
+    s1 <- rowsum(vals, group = lon_grp, reorder = FALSE, na.rm = FALSE)
+    s2 <- rowsum(t(s1), group = lat_grp, reorder = FALSE, na.rm = FALSE)
+    cnt <- outer(tabulate(lon_grp), tabulate(lat_grp))
+    dep_vec <- as.numeric(t(s2)) / as.numeric(cnt)
+    out_lon <- rep(u_lon, times = length(u_lat))
+    out_lat <- rep(u_lat, each = length(u_lon))
+  } else {
+    s1 <- rowsum(vals, group = lon_grp, reorder = FALSE, na.rm = TRUE)
+    s2 <- rowsum(t(s1), group = lat_grp, reorder = FALSE, na.rm = TRUE)
+    valid <- matrix(as.integer(!is.na(vals)), nrow = n_lon, ncol = n_lat)
+    c1 <- rowsum(valid, group = lon_grp, reorder = FALSE, na.rm = FALSE)
+    c2 <- rowsum(t(c1), group = lat_grp, reorder = FALSE, na.rm = FALSE)
+    cnt_vec <- as.numeric(t(c2))
+    keep <- cnt_vec > 0
+    dep_vec <- as.numeric(t(s2))[keep] / cnt_vec[keep]
+    out_lon <- rep(u_lon, times = length(u_lat))[keep]
+    out_lat <- rep(u_lat, each = length(u_lon))[keep]
+  }
+  data.table::data.table(
+    lon = out_lon,
+    lat = out_lat,
+    year = rep(as.integer(year), length(dep_vec)),
+    deposition_kgn_ha = dep_vec
   )
-  dt <- dt[!is.na(deposition_kgn_ha)]
-  dt[,
-    .(year = year, deposition_kgn_ha = mean(deposition_kgn_ha)),
-    by = .(lon, lat)
-  ]
 }
 
 .ensure_emep_schema <- function(x) {
@@ -322,36 +376,248 @@ correct_n_deposition <- function(
 # One country per cell: the polity holding the largest share, so a border cell
 # is counted once in the country totals and gets one factor.
 .ndc_cells <- function(cell_polity, polities) {
-  cell_polity |>
-    dplyr::slice_max(
-      .data$polity_frac,
-      n = 1,
-      by = c("lon", "lat"),
-      with_ties = FALSE
-    ) |>
-    dplyr::filter(.data$polity_code %in% polities) |>
-    dplyr::select("lon", "lat", "polity_code", "cell_area_ha")
+  n <- nrow(cell_polity)
+  if (n == 0L) {
+    empty <- tibble::tibble(
+      lon = double(),
+      lat = double(),
+      polity_code = character(),
+      cell_area_ha = double()
+    )
+    return(whep_carry_access(empty, cell_polity))
+  }
+  dt <- data.table::data.table(
+    lon = cell_polity[["lon"]],
+    lat = cell_polity[["lat"]],
+    polity_code = cell_polity[["polity_code"]],
+    polity_frac = cell_polity[["polity_frac"]],
+    cell_area_ha = cell_polity[["cell_area_ha"]]
+  )
+  first_keys <- dt[!duplicated(dt, by = c("lon", "lat")), c("lon", "lat")]
+  data.table::setorderv(dt, "polity_frac", order = -1L, na.last = TRUE)
+  winners <- dt[!duplicated(dt, by = c("lon", "lat"))]
+  winners <- winners[winners[["polity_code"]] %in% polities]
+  if (nrow(winners) > 1L) {
+    pos <- first_keys[
+      winners[, c("lon", "lat")],
+      on = c("lon", "lat"),
+      which = TRUE
+    ]
+    winners <- winners[order(pos)]
+  }
+  out <- tibble::new_tibble(
+    list(
+      lon = winners[["lon"]],
+      lat = winners[["lat"]],
+      polity_code = winners[["polity_code"]],
+      cell_area_ha = winners[["cell_area_ha"]]
+    ),
+    nrow = nrow(winners)
+  )
+  whep_carry_access(out, cell_polity)
+}
+
+.ndc_empty_totals <- function(hani, emep, cells) {
+  whep_carry_access(
+    tibble::tibble(
+      polity_code = character(),
+      year = integer(),
+      hani_g = double(),
+      emep_g = double()
+    ),
+    hani,
+    emep,
+    cells
+  )
+}
+
+# Map (lon, lat) coordinates to dense integer cell indices using a 2D lattice
+# key when the unique-axis product fits in 32-bit int (avoids multi-threaded
+# data.table floating-point joins on multi-million-row grids).
+.ndc_match_cells <- function(lon, lat, ref_lon, ref_lat) {
+  u_lon <- unique(ref_lon)
+  u_lat <- unique(ref_lat)
+  n_lat <- length(u_lat)
+  if (
+    length(u_lon) == 0L ||
+      n_lat == 0L ||
+      as.double(length(u_lon)) * as.double(n_lat) >= 2e9
+  ) {
+    return(NULL)
+  }
+  ref_key <- (match(ref_lon, u_lon) - 1L) * n_lat + match(ref_lat, u_lat)
+  if (anyDuplicated(ref_key) > 0L) {
+    return(NULL)
+  }
+  q_lon <- match(lon, u_lon)
+  q_lat <- match(lat, u_lat)
+  q_key <- (q_lon - 1L) * n_lat + q_lat
+  match(q_key, ref_key)
 }
 
 # HaNi and EMEP mass per country-year over the cells where both are positive.
 # A zero in either is an out-of-domain cell, not a measurement of no
 # deposition: HaNi is zero outside its land mask and EMEP outside its grid.
 .ndc_country_totals <- function(hani, emep, cells) {
-  hani |>
-    dplyr::inner_join(cells, by = c("lon", "lat")) |>
-    dplyr::inner_join(
-      dplyr::select(emep, "lon", "lat", "year", "deposition_kgn_ha"),
-      by = c("lon", "lat", "year")
-    ) |>
-    dplyr::mutate(
-      emep_g = .data$deposition_kgn_ha * .data$cell_area_ha * 1000
-    ) |>
-    dplyr::filter(.data$value_g > 0, .data$emep_g > 0) |>
-    dplyr::summarise(
-      hani_g = sum(.data$value_g),
-      emep_g = sum(.data$emep_g),
-      .by = c("polity_code", "year")
-    )
+  if (nrow(hani) == 0L || nrow(emep) == 0L || nrow(cells) == 0L) {
+    return(.ndc_empty_totals(hani, emep, cells))
+  }
+
+  dep_vec <- emep[["deposition_kgn_ha"]]
+  keep_e <- !is.na(dep_vec) & dep_vec > 0
+  if (!any(keep_e)) {
+    return(.ndc_empty_totals(hani, emep, cells))
+  }
+
+  # Fast single-threaded 2D integer-grid path when cells and emep have unique
+  # (lon, lat) and (lon, lat, year) keys, preserving exact HaNi summation order.
+  e_lon <- emep[["lon"]][keep_e]
+  e_lat <- emep[["lat"]][keep_e]
+  e_yr <- emep[["year"]][keep_e]
+  e_dep <- dep_vec[keep_e]
+  e_cell <- .ndc_match_cells(e_lon, e_lat, cells[["lon"]], cells[["lat"]])
+
+  if (!is.null(e_cell)) {
+    e_hit <- which(!is.na(e_cell))
+    if (length(e_hit) == 0L) {
+      return(.ndc_empty_totals(hani, emep, cells))
+    }
+    ec_idx <- e_cell[e_hit]
+    ec_yr <- e_yr[e_hit]
+    ec_g <- e_dep[e_hit] * cells[["cell_area_ha"]][ec_idx] * 1000
+    ec_ok <- !is.na(ec_g) & ec_g > 0
+    if (!any(ec_ok)) {
+      return(.ndc_empty_totals(hani, emep, cells))
+    }
+    ec_idx <- ec_idx[ec_ok]
+    ec_yr <- ec_yr[ec_ok]
+    ec_g <- ec_g[ec_ok]
+
+    u_yr <- unique(ec_yr)
+    n_c <- nrow(cells)
+    n_y <- length(u_yr)
+    if (as.double(n_c) * as.double(n_y) < 2e9) {
+      ec_key <- (match(ec_yr, u_yr) - 1L) * n_c + ec_idx
+      if (anyDuplicated(ec_key) == 0L) {
+        emep_arr <- numeric(n_c * n_y)
+        emep_arr[ec_key] <- ec_g
+
+        h_yr <- hani[["year"]]
+        h_val <- hani[["value_g"]]
+        h_yi <- match(h_yr, u_yr)
+        h_cand <- which(!is.na(h_yi) & !is.na(h_val) & h_val > 0)
+        if (length(h_cand) == 0L) {
+          return(.ndc_empty_totals(hani, emep, cells))
+        }
+        h_cell <- .ndc_match_cells(
+          hani[["lon"]][h_cand],
+          hani[["lat"]][h_cand],
+          cells[["lon"]],
+          cells[["lat"]]
+        )
+        h_ok <- which(!is.na(h_cell))
+        if (length(h_ok) == 0L) {
+          return(.ndc_empty_totals(hani, emep, cells))
+        }
+        rows <- h_cand[h_ok]
+        hc_idx <- h_cell[h_ok]
+        hy_idx <- h_yi[rows]
+        eg <- emep_arr[(hy_idx - 1L) * n_c + hc_idx]
+        pos <- which(eg > 0)
+        if (length(pos) == 0L) {
+          return(.ndc_empty_totals(hani, emep, cells))
+        }
+        rows <- rows[pos]
+        hc_idx <- hc_idx[pos]
+        hy_idx <- hy_idx[pos]
+        eg <- eg[pos]
+        hg <- h_val[rows]
+
+        pol_vec <- cells[["polity_code"]][hc_idx]
+        u_pol <- unique(pol_vec)
+        n_p <- length(u_pol)
+        grp_id <- (hy_idx - 1L) * n_p + match(pol_vec, u_pol)
+        u_grp <- unique(grp_id)
+        grp_pos <- match(grp_id, u_grp)
+        sums <- rowsum(cbind(hg, eg), group = grp_pos, reorder = FALSE)
+        p_out <- u_pol[((u_grp - 1L) %% n_p) + 1L]
+        y_out <- u_yr[((u_grp - 1L) %/% n_p) + 1L]
+        out <- tibble::new_tibble(
+          list(
+            polity_code = p_out,
+            year = y_out,
+            hani_g = unname(sums[, 1L]),
+            emep_g = unname(sums[, 2L])
+          ),
+          nrow = length(u_grp)
+        )
+        return(whep_carry_access(out, hani, emep, cells))
+      }
+    }
+  }
+
+  emep_dt <- data.table::data.table(
+    lon = e_lon,
+    lat = e_lat,
+    year = e_yr,
+    deposition_kgn_ha = e_dep
+  )
+  cells_dt <- data.table::data.table(
+    lon = cells[["lon"]],
+    lat = cells[["lat"]],
+    polity_code = cells[["polity_code"]],
+    cell_area_ha = cells[["cell_area_ha"]]
+  )
+  ec <- emep_dt[
+    cells_dt,
+    on = c("lon", "lat"),
+    nomatch = NULL,
+    allow.cartesian = TRUE
+  ]
+  if (nrow(ec) == 0L) {
+    return(.ndc_empty_totals(hani, emep, cells))
+  }
+  emep_g_vec <- ec[["deposition_kgn_ha"]] * ec[["cell_area_ha"]] * 1000
+  keep_ec <- !is.na(emep_g_vec) & emep_g_vec > 0
+  if (!any(keep_ec)) {
+    return(.ndc_empty_totals(hani, emep, cells))
+  }
+  ec <- data.table::data.table(
+    lon = ec[["lon"]][keep_ec],
+    lat = ec[["lat"]][keep_ec],
+    year = ec[["year"]][keep_ec],
+    polity_code = ec[["polity_code"]][keep_ec],
+    emep_g = emep_g_vec[keep_ec]
+  )
+
+  val_vec <- hani[["value_g"]]
+  keep_h <- !is.na(val_vec) & val_vec > 0
+  if (!any(keep_h)) {
+    return(.ndc_empty_totals(hani, emep, cells))
+  }
+  hani_dt <- data.table::data.table(
+    lon = hani[["lon"]][keep_h],
+    lat = hani[["lat"]][keep_h],
+    year = hani[["year"]][keep_h],
+    hani_g = val_vec[keep_h]
+  )
+
+  joined <- ec[
+    hani_dt,
+    on = c("lon", "lat", "year"),
+    nomatch = NULL,
+    allow.cartesian = TRUE
+  ]
+  if (nrow(joined) == 0L) {
+    return(.ndc_empty_totals(hani, emep, cells))
+  }
+  agg <- joined[,
+    lapply(.SD, sum),
+    by = c("polity_code", "year"),
+    .SDcols = c("hani_g", "emep_g")
+  ]
+  out <- tibble::new_tibble(as.list(agg), nrow = nrow(agg))
+  whep_carry_access(out, hani, emep, cells)
 }
 
 .ndc_trend_factors <- function(totals, reference_years) {
@@ -403,26 +669,101 @@ correct_n_deposition <- function(
 }
 
 .ndc_apply <- function(hani, cells, factors) {
-  hani |>
-    dplyr::left_join(
-      dplyr::select(cells, "lon", "lat", "polity_code"),
-      by = c("lon", "lat")
-    ) |>
-    dplyr::left_join(factors, by = c("polity_code", "year")) |>
-    dplyr::mutate(
-      corrected = !is.na(.data$deposition_correction),
-      # An uncorrected row is returned as read and keeps its "hani" stamp:
-      # outside the core countries and outside the overlap years there is no
-      # reference to correct toward, and a factor of one declares that.
-      deposition_correction = dplyr::coalesce(.data$deposition_correction, 1),
-      value_g = .data$value_g * .data$deposition_correction,
-      method_deposition = dplyr::if_else(
-        .data$corrected,
-        "hani_emep_trend",
-        .data$method_deposition
-      )
-    ) |>
-    dplyr::select(-"polity_code", -"corrected")
+  h_safe <- if (data.table::is.data.table(hani)) {
+    data.table::copy(hani)
+  } else {
+    hani
+  }
+  n_h <- nrow(h_safe)
+  if (n_h == 0L) {
+    cols <- as.list(h_safe)
+    cols[["deposition_correction"]] <- double()
+    out <- tibble::new_tibble(cols, nrow = 0L)
+    return(whep_carry_access(out, hani, cells, factors))
+  }
+
+  # Fast 1:1 indexed path using 2D lattice cell matching + dense polity x year
+  # factor lookup (zero multi-threaded joins or full-table copies).
+  cell_idx <- .ndc_match_cells(
+    h_safe[["lon"]],
+    h_safe[["lat"]],
+    cells[["lon"]],
+    cells[["lat"]]
+  )
+  fac_pol <- factors[["polity_code"]]
+  fac_yr <- factors[["year"]]
+  fac_val <- factors[["deposition_correction"]]
+  u_fpol <- unique(fac_pol)
+  u_fyr <- unique(fac_yr)
+  n_fp <- length(u_fpol)
+  n_fy <- length(u_fyr)
+  fac_key <- if (n_fp > 0L && n_fy > 0L && as.double(n_fp) * n_fy < 2e9) {
+    (match(fac_yr, u_fyr) - 1L) * n_fp + match(fac_pol, u_fpol)
+  } else {
+    NULL
+  }
+
+  if (
+    !is.null(cell_idx) &&
+      (nrow(factors) == 0L ||
+        (!is.null(fac_key) && anyDuplicated(fac_key) == 0L))
+  ) {
+    corr <- rep(1, n_h)
+    meth_out <- h_safe[["method_deposition"]]
+    if (nrow(factors) > 0L) {
+      hit <- which(!is.na(cell_idx))
+      if (length(hit) > 0L) {
+        f_arr <- rep(NA_real_, n_fp * n_fy)
+        f_arr[fac_key] <- fac_val
+        p_i <- match(cells[["polity_code"]][cell_idx[hit]], u_fpol)
+        y_i <- match(h_safe[["year"]][hit], u_fyr)
+        ok <- which(!is.na(p_i) & !is.na(y_i))
+        if (length(ok) > 0L) {
+          f_vals <- f_arr[(y_i[ok] - 1L) * n_fp + p_i[ok]]
+          valid <- !is.na(f_vals)
+          if (any(valid)) {
+            rows_corr <- hit[ok[valid]]
+            corr[rows_corr] <- f_vals[valid]
+            meth_out[rows_corr] <- "hani_emep_trend"
+          }
+        }
+      }
+    }
+
+    cols <- as.list(h_safe)
+    cols[["value_g"]] <- h_safe[["value_g"]] * corr
+    cols[["method_deposition"]] <- meth_out
+    cols[["deposition_correction"]] <- corr
+    out <- tibble::new_tibble(cols, nrow = n_h)
+    return(whep_carry_access(out, hani, cells, factors))
+  }
+
+  # General fallback for duplicate keys or huge non-lattice axes.
+  cells_dt <- data.table::data.table(
+    lon = cells[["lon"]],
+    lat = cells[["lat"]],
+    polity_code = cells[["polity_code"]]
+  )
+  fac_dt <- data.table::data.table(
+    polity_code = fac_pol,
+    year = fac_yr,
+    deposition_correction = fac_val
+  )
+  h_dt <- data.table::as.data.table(as.list(h_safe))
+  h_dt <- cells_dt[h_dt, on = c("lon", "lat"), allow.cartesian = TRUE]
+  h_dt <- fac_dt[h_dt, on = c("polity_code", "year"), allow.cartesian = TRUE]
+  f_raw <- h_dt[["deposition_correction"]]
+  corrected <- !is.na(f_raw)
+  corr <- ifelse(corrected, f_raw, 1)
+  meth_out <- h_dt[["method_deposition"]]
+  meth_out[corrected] <- "hani_emep_trend"
+  out_cols <- c(names(h_safe), "deposition_correction")
+  cols <- as.list(h_dt)[names(h_safe)]
+  cols[["value_g"]] <- h_dt[["value_g"]] * corr
+  cols[["method_deposition"]] <- meth_out
+  cols[["deposition_correction"]] <- corr
+  out <- tibble::new_tibble(cols[out_cols], nrow = nrow(h_dt))
+  whep_carry_access(out, hani, cells, factors)
 }
 
 # Toy fixture for a runnable example (one cell, one year, one species).

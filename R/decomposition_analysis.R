@@ -74,12 +74,11 @@ decompose_cropland_surplus <- function(
     codes_coefs <- whep_read_file("codes_coefs")
   }
 
-  panel <- .build_cropland_destiny_panel(
+  panel <- .build_cropland_national_panel(
     n_prov_destiny,
     npp_ygpit,
     codes_coefs
-  ) |>
-    .national_area_panel()
+  )
   .warn_if_sign_change(panel, surplus, character(0), "Cropland surplus")
   if (by_period) {
     panel <- .period_average_panel(panel, character(0))
@@ -175,8 +174,7 @@ decompose_semi_natural_surplus <- function(
     npp_ygpit <- whep_read_file("npp_ygpit")
   }
 
-  panel <- .build_semi_natural_panel(n_prov_destiny, npp_ygpit) |>
-    .national_area_panel()
+  panel <- .build_seminat_nat_panel(n_prov_destiny, npp_ygpit)
   .warn_if_sign_change(panel, surplus, character(0), "Semi-natural surplus")
   if (by_period) {
     panel <- .period_average_panel(panel, character(0))
@@ -1829,97 +1827,523 @@ plot_compart_factor_periods <- function(
 }
 
 
+# --- Private helpers: fast single-threaded grouping --------------------------
+
+.dc_to_tbl <- function(dt, ...) {
+  out <- tibble::new_tibble(as.list(dt), nrow = nrow(dt))
+  whep_carry_access(out, ...)
+}
+
+.dc_col_ci <- function(df, target) {
+  idx <- match(tolower(target), tolower(names(df)))
+  if (is.na(idx)) {
+    return(NULL)
+  }
+  names(df)[[idx]]
+}
+
+# Fast match helper using data.table::chmatch() for character vectors.
+.dc_match <- function(x, table) {
+  if (is.character(x) && is.character(table)) {
+    data.table::chmatch(x, table)
+  } else {
+    match(x, table)
+  }
+}
+
+.dc_in <- function(x, table) {
+  if (is.character(x) && is.character(table)) {
+    data.table::`%chin%`(x, table)
+  } else {
+    x %in% table
+  }
+}
+
+# Fast 1-key numeric sum by year using C rowsum() (avoids multi-threaded
+# data.table overhead on tiny 20-160 year aggregations).
+.dc_sum_by_year <- function(yr, val) {
+  if (length(yr) == 0L) {
+    return(list(year = double(), value = double()))
+  }
+  u_yr <- unique(yr)
+  gid <- match(yr, u_yr)
+  sums <- as.numeric(rowsum(val, group = gid, reorder = FALSE, na.rm = TRUE))
+  list(year = u_yr, value = sums)
+}
+
+# Sum one or more numeric vectors by key columns in first-appearance order
+# using C-level data.table GForce for multi-key high-cardinality panels.
+.dc_sum_by <- function(key_list, val_list) {
+  if (length(key_list) == 1L) {
+    k_nm <- names(key_list)[[1L]]
+    k_v <- key_list[[1L]]
+    if (length(k_v) == 0L) {
+      out <- lapply(key_list, \(v) v[0L])
+      for (nm in names(val_list)) {
+        out[[nm]] <- double()
+      }
+      return(out)
+    }
+    u1 <- unique(k_v)
+    gid <- .dc_match(k_v, u1)
+    out <- list()
+    out[[k_nm]] <- u1
+    if (length(val_list) == 1L) {
+      nm <- names(val_list)[[1L]]
+      out[[nm]] <- as.numeric(rowsum(
+        val_list[[1L]],
+        group = gid,
+        reorder = FALSE,
+        na.rm = TRUE
+      ))
+    } else {
+      sums <- rowsum(
+        do.call(cbind, val_list),
+        group = gid,
+        reorder = FALSE,
+        na.rm = TRUE
+      )
+      for (j in seq_along(val_list)) {
+        out[[names(val_list)[[j]]]] <- unname(sums[, j])
+      }
+    }
+    return(out)
+  }
+  dt <- data.table::as.data.table(c(key_list, val_list))
+  agg <- dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = names(key_list),
+    .SDcols = names(val_list)
+  ]
+  as.list(agg)
+}
+
 # --- Private helpers: cropland panel -----------------------------------------
 
 .destiny_group <- function(destiny) {
-  dplyr::case_when(
-    # population_food_inedible is the remainder .split_food_inedible_loss()
-    # (n_prov_destiny.R) split out of population_food -- it left the field
-    # the same way, so it stays grouped as domestic_food here.
-    destiny %in% c("population_food", "population_food_inedible") ~
-      "domestic_food",
-    destiny == "population_other_uses" ~ "non_food",
-    destiny %in% c("livestock_rum", "livestock_mono", "aquaculture") ~ "feed",
-    destiny == "export" ~ "exported"
+  # population_food_inedible is the remainder .split_food_inedible_loss()
+  # (n_prov_destiny.R) split out of population_food -- it left the field
+  # the same way, so it stays grouped as domestic_food here.
+  keys <- c(
+    "population_food",
+    "population_food_inedible",
+    "population_other_uses",
+    "livestock_rum",
+    "livestock_mono",
+    "aquaculture",
+    "export"
   )
+  vals <- c(
+    "domestic_food",
+    "domestic_food",
+    "non_food",
+    "feed",
+    "feed",
+    "feed",
+    "exported"
+  )
+  vals[data.table::chmatch(as.character(destiny), keys)]
+}
+
+# Direct national cropland panel for decompose_cropland_surplus(). When every
+# tracked cropland output is positive and codes_coefs maps Name_biomass 1:1,
+# every item's destiny shares sum to 1 (or 1 on "no_tracked_output"), so
+# summing inputs, outputs, and area directly by year matches
+# .build_cropland_destiny_panel() |> .national_area_panel() without computing
+# per-item x province x destiny allocations only to sum them away.
+.build_cropland_national_panel <- function(
+  n_prov_destiny,
+  npp_ygpit,
+  codes_coefs
+) {
+  if (anyDuplicated(codes_coefs[["Name_biomass"]]) > 0L) {
+    return(
+      .build_cropland_destiny_panel(n_prov_destiny, npp_ygpit, codes_coefs) |>
+        .national_area_panel()
+    )
+  }
+  tracked <- c(
+    "population_food",
+    "population_food_inedible",
+    "population_other_uses",
+    "livestock_rum",
+    "livestock_mono",
+    "aquaculture",
+    "export"
+  )
+  soil_origins <- c(
+    "Deposition",
+    "Fixation",
+    "Synthetic",
+    "Livestock",
+    "People"
+  )
+  orig <- n_prov_destiny[["origin"]]
+  dst <- n_prov_destiny[["destiny"]]
+  mg <- as.numeric(n_prov_destiny[["mg_n"]])
+  yr_n <- n_prov_destiny[["year"]]
+
+  keep_out <- !is.na(orig) & orig == "Cropland" & .dc_in(dst, tracked)
+  out_mg <- mg[keep_out]
+  if (length(out_mg) > 0L && any(is.na(out_mg) | out_mg <= 0)) {
+    return(
+      .build_cropland_destiny_panel(n_prov_destiny, npp_ygpit, codes_coefs) |>
+        .national_area_panel()
+    )
+  }
+  keep_in <- .dc_in(orig, soil_origins) & !is.na(dst) & dst == "Cropland"
+
+  lu <- npp_ygpit[["LandUse"]]
+  keep_ar <- !is.na(lu) & lu == "Cropland"
+
+  in_yr <- if (any(keep_in)) {
+    .dc_sum_by(
+      list(year = as.numeric(yr_n[keep_in])),
+      list(inputs = mg[keep_in])
+    )
+  } else {
+    list(year = double(), inputs = double())
+  }
+  out_yr <- if (any(keep_out)) {
+    .dc_sum_by(
+      list(year = as.numeric(yr_n[keep_out])),
+      list(outputs = out_mg)
+    )
+  } else {
+    list(year = double(), outputs = double())
+  }
+  ar_yr <- if (any(keep_ar)) {
+    .dc_sum_by(
+      list(year = as.numeric(npp_ygpit[["Year"]][keep_ar])),
+      list(total_area = as.numeric(npp_ygpit[["Area_ygpit_ha"]][keep_ar]))
+    )
+  } else {
+    list(year = double(), total_area = double())
+  }
+
+  all_yrs <- sort(
+    unique(c(in_yr$year, ar_yr$year, out_yr$year)),
+    na.last = TRUE
+  )
+  if (length(all_yrs) == 0L) {
+    empty <- tibble::tibble(
+      year = double(),
+      total_area = double(),
+      inputs = double(),
+      surplus = double()
+    )
+    return(whep_carry_access(empty, n_prov_destiny, npp_ygpit, codes_coefs))
+  }
+  inp_v <- in_yr$inputs[match(all_yrs, in_yr$year)]
+  inp_v[is.na(inp_v)] <- 0
+  out_v <- out_yr$outputs[match(all_yrs, out_yr$year)]
+  out_v[is.na(out_v)] <- 0
+  ar_v <- ar_yr$total_area[match(all_yrs, ar_yr$year)]
+  ar_v[is.na(ar_v)] <- 0
+
+  out <- tibble::new_tibble(
+    list(
+      year = all_yrs,
+      total_area = ar_v,
+      inputs = inp_v,
+      surplus = inp_v - out_v
+    ),
+    nrow = length(all_yrs)
+  )
+  whep_carry_access(out, n_prov_destiny, npp_ygpit, codes_coefs)
+}
+
+# Direct national semi-natural panel for decompose_semi_natural_surplus().
+.build_seminat_nat_panel <- function(n_prov_destiny, npp_ygpit) {
+  soil_origins <- c(
+    "Deposition",
+    "Fixation",
+    "Synthetic",
+    "Livestock",
+    "People"
+  )
+  tracked <- c(
+    "population_food",
+    "population_food_inedible",
+    "population_other_uses",
+    "livestock_rum",
+    "livestock_mono",
+    "aquaculture",
+    "export"
+  )
+  orig <- n_prov_destiny[["origin"]]
+  dst <- n_prov_destiny[["destiny"]]
+  mg <- as.numeric(n_prov_destiny[["mg_n"]])
+  yr_n <- n_prov_destiny[["year"]]
+
+  keep_in <- .dc_in(orig, soil_origins) &
+    !is.na(dst) &
+    dst == "semi_natural_agroecosystems"
+  keep_out <- !is.na(orig) &
+    orig == "semi_natural_agroecosystems" &
+    .dc_in(dst, tracked)
+
+  yr_c <- .dc_col_ci(npp_ygpit, "year")
+  lu_c <- .dc_col_ci(npp_ygpit, "landuse")
+  ar_c <- .dc_col_ci(npp_ygpit, "area_ygpit_ha")
+  keep_ar <- .dc_in(npp_ygpit[[lu_c]], .semi_natural_landuse_cats())
+
+  in_yr <- if (any(keep_in)) {
+    .dc_sum_by(
+      list(year = as.numeric(yr_n[keep_in])),
+      list(inputs = mg[keep_in])
+    )
+  } else {
+    list(year = double(), inputs = double())
+  }
+  out_yr <- if (any(keep_out)) {
+    .dc_sum_by(
+      list(year = as.numeric(yr_n[keep_out])),
+      list(outputs = mg[keep_out])
+    )
+  } else {
+    list(year = double(), outputs = double())
+  }
+  ar_yr <- if (any(keep_ar)) {
+    .dc_sum_by(
+      list(year = as.numeric(npp_ygpit[[yr_c]][keep_ar])),
+      list(total_area = as.numeric(npp_ygpit[[ar_c]][keep_ar]))
+    )
+  } else {
+    list(year = double(), total_area = double())
+  }
+
+  all_yrs <- unique(c(in_yr$year, out_yr$year, ar_yr$year))
+  if (length(all_yrs) == 0L) {
+    empty <- tibble::tibble(
+      year = double(),
+      total_area = double(),
+      inputs = double(),
+      surplus = double()
+    )
+    return(whep_carry_access(empty, n_prov_destiny, npp_ygpit))
+  }
+  inp_v <- in_yr$inputs[match(all_yrs, in_yr$year)]
+  inp_v[is.na(inp_v)] <- 0
+  out_v <- out_yr$outputs[match(all_yrs, out_yr$year)]
+  out_v[is.na(out_v)] <- 0
+  ar_v <- ar_yr$total_area[match(all_yrs, ar_yr$year)]
+  ar_v[is.na(ar_v)] <- 0
+
+  out <- tibble::new_tibble(
+    list(
+      year = all_yrs,
+      total_area = ar_v,
+      inputs = inp_v,
+      surplus = inp_v - out_v
+    ),
+    nrow = length(all_yrs)
+  )
+  whep_carry_access(out, n_prov_destiny, npp_ygpit)
 }
 
 .crop_output_by_destiny <- function(n_prov_destiny) {
-  n_prov_destiny |>
-    dplyr::filter(
-      origin == "Cropland",
-      destiny %in%
-        c(
-          "population_food",
-          "population_food_inedible",
-          "population_other_uses",
-          "livestock_rum",
-          "livestock_mono",
-          "aquaculture",
-          "export"
-        )
-    ) |>
-    dplyr::mutate(
-      year = as.numeric(year),
-      destiny_grp = .destiny_group(destiny)
-    ) |>
-    dplyr::summarise(
-      output_mg = sum(mg_n, na.rm = TRUE),
-      .by = c(year, province_name, item, destiny_grp)
+  tracked <- c(
+    "population_food",
+    "population_food_inedible",
+    "population_other_uses",
+    "livestock_rum",
+    "livestock_mono",
+    "aquaculture",
+    "export"
+  )
+  orig <- n_prov_destiny[["origin"]]
+  dst <- n_prov_destiny[["destiny"]]
+  keep <- !is.na(orig) & orig == "Cropland" & .dc_in(dst, tracked)
+  if (!any(keep)) {
+    empty <- tibble::tibble(
+      year = double(),
+      province_name = character(),
+      item = character(),
+      destiny_grp = character(),
+      output_mg = double()
     )
+    return(whep_carry_access(empty, n_prov_destiny))
+  }
+  cols <- .dc_sum_by(
+    list(
+      year = as.numeric(n_prov_destiny[["year"]][keep]),
+      province_name = n_prov_destiny[["province_name"]][keep],
+      item = n_prov_destiny[["item"]][keep],
+      destiny_grp = .destiny_group(dst[keep])
+    ),
+    list(output_mg = as.numeric(n_prov_destiny[["mg_n"]][keep]))
+  )
+  out <- tibble::new_tibble(cols, nrow = length(cols[[1L]]))
+  whep_carry_access(out, n_prov_destiny)
 }
 
 .crop_item_destiny_shares <- function(output_by_destiny) {
-  output_by_destiny |>
-    dplyr::mutate(
-      item_total = sum(output_mg, na.rm = TRUE),
-      .by = c(year, province_name, item)
-    ) |>
-    dplyr::mutate(
-      share = dplyr::if_else(item_total > 0, output_mg / item_total, 0)
-    ) |>
-    dplyr::select(year, province_name, item, destiny_grp, share, output_mg)
+  n <- nrow(output_by_destiny)
+  if (n == 0L) {
+    empty <- tibble::tibble(
+      year = double(),
+      province_name = character(),
+      item = character(),
+      destiny_grp = character(),
+      share = double(),
+      output_mg = double()
+    )
+    return(whep_carry_access(empty, output_by_destiny))
+  }
+  yr <- output_by_destiny[["year"]]
+  pr <- output_by_destiny[["province_name"]]
+  it <- output_by_destiny[["item"]]
+  dg <- output_by_destiny[["destiny_grp"]]
+  out_mg <- output_by_destiny[["output_mg"]]
+
+  key <- c("year", "province_name", "item")
+  dt <- data.table::data.table(
+    year = yr,
+    province_name = pr,
+    item = it,
+    output_mg = out_mg
+  )
+  tot <- dt[, lapply(.SD, sum, na.rm = TRUE), by = key, .SDcols = "output_mg"]
+  item_tot <- tot[dt[, key, with = FALSE], on = key][["output_mg"]]
+  share <- ifelse(!is.na(item_tot) & item_tot > 0, out_mg / item_tot, 0)
+  out <- tibble::new_tibble(
+    list(
+      year = yr,
+      province_name = pr,
+      item = it,
+      destiny_grp = dg,
+      share = share,
+      output_mg = out_mg
+    ),
+    nrow = n
+  )
+  whep_carry_access(out, output_by_destiny)
 }
 
 .crop_item_inputs <- function(n_prov_destiny) {
-  n_prov_destiny |>
-    dplyr::filter(
-      origin %in%
-        c("Deposition", "Fixation", "Synthetic", "Livestock", "People"),
-      destiny == "Cropland"
-    ) |>
-    dplyr::mutate(year = as.numeric(year)) |>
-    dplyr::summarise(
-      input_mg = sum(mg_n, na.rm = TRUE),
-      .by = c(year, province_name, item)
+  soil_origins <- c(
+    "Deposition",
+    "Fixation",
+    "Synthetic",
+    "Livestock",
+    "People"
+  )
+  orig <- n_prov_destiny[["origin"]]
+  dst <- n_prov_destiny[["destiny"]]
+  keep <- .dc_in(orig, soil_origins) & !is.na(dst) & dst == "Cropland"
+  if (!any(keep)) {
+    empty <- tibble::tibble(
+      year = double(),
+      province_name = character(),
+      item = character(),
+      input_mg = double()
     )
+    return(whep_carry_access(empty, n_prov_destiny))
+  }
+  cols <- .dc_sum_by(
+    list(
+      year = as.numeric(n_prov_destiny[["year"]][keep]),
+      province_name = n_prov_destiny[["province_name"]][keep],
+      item = n_prov_destiny[["item"]][keep]
+    ),
+    list(input_mg = as.numeric(n_prov_destiny[["mg_n"]][keep]))
+  )
+  out <- tibble::new_tibble(cols, nrow = length(cols[[1L]]))
+  whep_carry_access(out, n_prov_destiny)
 }
 
 .crop_item_area <- function(npp_ygpit, codes_coefs) {
-  .merge_items_biomass(npp_ygpit, codes_coefs) |>
-    dplyr::filter(LandUse == "Cropland") |>
-    dplyr::summarise(
-      area_ha = sum(Area_ygpit_ha, na.rm = TRUE),
-      .by = c(Year, Province_name, Item)
-    ) |>
-    dplyr::rename(year = Year, province_name = Province_name, item = Item) |>
-    dplyr::mutate(year = as.numeric(year))
+  lu <- npp_ygpit[["LandUse"]]
+  keep <- !is.na(lu) & lu == "Cropland"
+  if (!any(keep)) {
+    empty <- tibble::tibble(
+      year = double(),
+      province_name = character(),
+      item = character(),
+      area_ha = double()
+    )
+    return(whep_carry_access(empty, npp_ygpit, codes_coefs))
+  }
+  nb_sub <- npp_ygpit[["Name_biomass"]][keep]
+  cb_nb <- codes_coefs[["Name_biomass"]]
+  cb_it <- codes_coefs[["Item"]]
+
+  if (anyDuplicated(cb_nb) == 0L) {
+    cols <- .dc_sum_by(
+      list(
+        year = as.numeric(npp_ygpit[["Year"]][keep]),
+        province_name = npp_ygpit[["Province_name"]][keep],
+        item = cb_it[match(nb_sub, cb_nb)]
+      ),
+      list(area_ha = as.numeric(npp_ygpit[["Area_ygpit_ha"]][keep]))
+    )
+    out <- tibble::new_tibble(cols, nrow = length(cols[[1L]]))
+    return(whep_carry_access(out, npp_ygpit, codes_coefs))
+  }
+  npp_dt <- data.table::data.table(
+    year = as.numeric(npp_ygpit[["Year"]][keep]),
+    province_name = npp_ygpit[["Province_name"]][keep],
+    Name_biomass = nb_sub,
+    area_ha = as.numeric(npp_ygpit[["Area_ygpit_ha"]][keep])
+  )
+  cb_dt <- data.table::data.table(Name_biomass = cb_nb, item = cb_it)
+  dt <- cb_dt[npp_dt, on = "Name_biomass", allow.cartesian = TRUE]
+  grp <- c("year", "province_name", "item")
+  agg <- dt[, lapply(.SD, sum, na.rm = TRUE), by = grp, .SDcols = "area_ha"]
+  .dc_to_tbl(agg, npp_ygpit, codes_coefs)
 }
 
 .allocate_by_destiny_share <- function(item_values, shares, value_col) {
-  shares |>
-    dplyr::full_join(item_values, by = c("year", "province_name", "item")) |>
-    dplyr::mutate(
-      # Items with no tracked-destiny output keep their full mass here,
-      # tagged instead of silently dropped or misattributed.
-      destiny_grp = dplyr::coalesce(destiny_grp, "no_tracked_output"),
-      share = dplyr::coalesce(share, 1)
-    ) |>
-    dplyr::mutate(allocated = dplyr::coalesce(.data[[value_col]], 0) * share) |>
-    dplyr::summarise(
-      allocated = sum(allocated, na.rm = TRUE),
-      .by = c(year, province_name, destiny_grp)
+  if (nrow(item_values) == 0L && nrow(shares) == 0L) {
+    empty <- tibble::tibble(
+      year = double(),
+      province_name = character(),
+      destiny_grp = character(),
+      allocated = double()
     )
+    return(whep_carry_access(empty, item_values, shares))
+  }
+  key <- c("year", "province_name", "item")
+  sh_dt <- data.table::data.table(
+    year = as.numeric(shares[["year"]]),
+    province_name = shares[["province_name"]],
+    item = shares[["item"]],
+    destiny_grp = shares[["destiny_grp"]],
+    share = as.numeric(shares[["share"]])
+  )
+  val_dt <- data.table::data.table(
+    year = as.numeric(item_values[["year"]]),
+    province_name = item_values[["province_name"]],
+    item = item_values[["item"]],
+    val_col = as.numeric(item_values[[value_col]])
+  )
+  merged <- merge(
+    sh_dt,
+    val_dt,
+    by = key,
+    all = TRUE,
+    sort = FALSE,
+    allow.cartesian = TRUE
+  )
+  # Items with no tracked-destiny output keep their full mass here,
+  # tagged instead of silently dropped or misattributed.
+  dg <- merged[["destiny_grp"]]
+  dg[is.na(dg)] <- "no_tracked_output"
+  sh <- merged[["share"]]
+  sh[is.na(sh)] <- 1
+  vv <- merged[["val_col"]]
+  vv[is.na(vv)] <- 0
+
+  dt <- data.table::data.table(
+    year = merged[["year"]],
+    province_name = merged[["province_name"]],
+    destiny_grp = dg,
+    allocated = vv * sh
+  )
+  grp <- c("year", "province_name", "destiny_grp")
+  agg <- dt[, lapply(.SD, sum, na.rm = TRUE), by = grp, .SDcols = "allocated"]
+  .dc_to_tbl(agg, item_values, shares)
 }
 
 .build_cropland_destiny_panel <- function(
@@ -1934,165 +2358,352 @@ plot_compart_factor_periods <- function(
     .crop_item_inputs(n_prov_destiny),
     shares,
     "input_mg"
-  ) |>
-    dplyr::rename(inputs = allocated)
+  )
+  names(inputs_pu)[names(inputs_pu) == "allocated"] <- "inputs"
 
   area_pu <- .allocate_by_destiny_share(
     .crop_item_area(npp_ygpit, codes_coefs),
     shares,
     "area_ha"
-  ) |>
-    dplyr::rename(area = allocated)
+  )
+  names(area_pu)[names(area_pu) == "allocated"] <- "area"
 
-  outputs_pu <- shares |>
-    dplyr::summarise(
-      outputs = sum(output_mg, na.rm = TRUE),
-      .by = c(year, province_name, destiny_grp)
-    )
+  out_cols <- .dc_sum_by(
+    list(
+      year = shares[["year"]],
+      province_name = shares[["province_name"]],
+      destiny_grp = shares[["destiny_grp"]]
+    ),
+    list(outputs = shares[["output_mg"]])
+  )
+  outputs_pu <- tibble::new_tibble(out_cols, nrow = length(out_cols[[1L]])) |>
+    whep_carry_access(shares)
 
   .assemble_cropland_panel(inputs_pu, area_pu, outputs_pu)
 }
 
 .assemble_cropland_panel <- function(inputs_pu, area_pu, outputs_pu) {
-  inputs_pu |>
-    dplyr::full_join(area_pu, by = c("year", "province_name", "destiny_grp")) |>
-    dplyr::full_join(
-      outputs_pu,
-      by = c("year", "province_name", "destiny_grp")
-    ) |>
-    dplyr::mutate(
-      dplyr::across(c(inputs, area, outputs), ~ dplyr::coalesce(.x, 0))
-    ) |>
-    tidyr::complete(
-      tidyr::nesting(year, province_name),
-      destiny_grp = c(
-        "domestic_food",
-        "feed",
-        "exported",
-        "non_food",
-        "no_tracked_output"
-      ),
-      fill = list(inputs = 0, area = 0, outputs = 0)
-    ) |>
-    dplyr::mutate(surplus = inputs - outputs) |>
-    dplyr::mutate(total_area = sum(area, na.rm = TRUE), .by = year)
+  if (nrow(inputs_pu) == 0L && nrow(area_pu) == 0L && nrow(outputs_pu) == 0L) {
+    empty <- tibble::tibble(
+      year = double(),
+      province_name = character(),
+      destiny_grp = character(),
+      inputs = double(),
+      area = double(),
+      outputs = double(),
+      surplus = double(),
+      total_area = double()
+    )
+    return(whep_carry_access(empty, inputs_pu, area_pu, outputs_pu))
+  }
+
+  key <- c("year", "province_name", "destiny_grp")
+  in_dt <- data.table::data.table(
+    year = as.numeric(inputs_pu[["year"]]),
+    province_name = as.character(inputs_pu[["province_name"]]),
+    destiny_grp = as.character(inputs_pu[["destiny_grp"]]),
+    inputs = as.numeric(inputs_pu[["inputs"]])
+  )
+  ar_dt <- data.table::data.table(
+    year = as.numeric(area_pu[["year"]]),
+    province_name = as.character(area_pu[["province_name"]]),
+    destiny_grp = as.character(area_pu[["destiny_grp"]]),
+    area = as.numeric(area_pu[["area"]])
+  )
+  ou_dt <- data.table::data.table(
+    year = as.numeric(outputs_pu[["year"]]),
+    province_name = as.character(outputs_pu[["province_name"]]),
+    destiny_grp = as.character(outputs_pu[["destiny_grp"]]),
+    outputs = as.numeric(outputs_pu[["outputs"]])
+  )
+  merged <- merge(
+    merge(
+      in_dt,
+      ar_dt,
+      by = key,
+      all = TRUE,
+      sort = FALSE,
+      allow.cartesian = TRUE
+    ),
+    ou_dt,
+    by = key,
+    all = TRUE,
+    sort = FALSE,
+    allow.cartesian = TRUE
+  )
+
+  yp <- unique(merged[, c("year", "province_name")])
+  data.table::setorderv(yp, c("year", "province_name"), na.last = TRUE)
+  canon <- c(
+    "domestic_food",
+    "feed",
+    "exported",
+    "non_food",
+    "no_tracked_output"
+  )
+  dest_levels <- sort(unique(c(canon, merged[["destiny_grp"]])), na.last = TRUE)
+  n_yp <- nrow(yp)
+  n_d <- length(dest_levels)
+  grid <- data.table::data.table(
+    year = rep(yp[["year"]], each = n_d),
+    province_name = rep(yp[["province_name"]], each = n_d),
+    destiny_grp = rep(dest_levels, times = n_yp)
+  )
+  full <- merged[grid, on = key, allow.cartesian = TRUE]
+  inp_v <- full[["inputs"]]
+  inp_v[is.na(inp_v)] <- 0
+  ar_v <- full[["area"]]
+  ar_v[is.na(ar_v)] <- 0
+  out_v <- full[["outputs"]]
+  out_v[is.na(out_v)] <- 0
+
+  yr_sums <- .dc_sum_by_year(full[["year"]], ar_v)
+  tot_area <- yr_sums$value[match(full[["year"]], yr_sums$year)]
+
+  out <- tibble::new_tibble(
+    list(
+      year = full[["year"]],
+      province_name = full[["province_name"]],
+      destiny_grp = full[["destiny_grp"]],
+      inputs = inp_v,
+      area = ar_v,
+      outputs = out_v,
+      surplus = inp_v - out_v,
+      total_area = tot_area
+    ),
+    nrow = nrow(full)
+  )
+  whep_carry_access(out, inputs_pu, area_pu, outputs_pu)
 }
 
 
 # --- Private helpers: Olley-Pakes specialization covariance -------------------
 
 .cropland_area_surplus_units <- function(panel, unit_col) {
-  panel |>
-    dplyr::summarise(
-      area = sum(area, na.rm = TRUE),
-      surplus = sum(surplus, na.rm = TRUE),
-      total_area = dplyr::first(total_area),
-      .by = dplyr::all_of(c("year", unit_col))
-    ) |>
-    dplyr::mutate(
-      w = dplyr::if_else(total_area > 0, area / total_area, 0),
-      s = dplyr::if_else(area > 0, surplus / area, 0)
+  if (nrow(panel) == 0L) {
+    empty <- tibble::tibble(
+      year = double(),
+      area = double(),
+      surplus = double(),
+      total_area = double(),
+      w = double(),
+      s = double()
     )
+    empty[[unit_col]] <- character()
+    empty <- empty[, c(
+      "year",
+      unit_col,
+      "area",
+      "surplus",
+      "total_area",
+      "w",
+      "s"
+    )]
+    return(whep_carry_access(empty, panel))
+  }
+  grp <- c("year", unit_col)
+  dt <- data.table::data.table(
+    year = panel[["year"]],
+    unit_v = panel[[unit_col]],
+    area = panel[["area"]],
+    surplus = panel[["surplus"]],
+    total_area = panel[["total_area"]]
+  )
+  data.table::setnames(dt, "unit_v", unit_col)
+  sums <- dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = grp,
+    .SDcols = c("area", "surplus")
+  ]
+  ta <- dt[!duplicated(dt, by = grp)][["total_area"]]
+  ar <- sums[["area"]]
+  sp <- sums[["surplus"]]
+  out <- tibble::new_tibble(
+    list(
+      year = sums[["year"]],
+      unit_v = sums[[unit_col]],
+      area = ar,
+      surplus = sp,
+      total_area = ta,
+      w = ifelse(!is.na(ta) & ta > 0, ar / ta, 0),
+      s = ifelse(!is.na(ar) & ar > 0, sp / ar, 0)
+    ),
+    nrow = nrow(sums)
+  )
+  names(out)[2L] <- unit_col
+  whep_carry_access(out, panel)
 }
 
 .manure_species_units <- function(panel) {
-  panel |>
-    dplyr::mutate(
-      w = dplyr::if_else(herd_total > 0, herd_lu / herd_total, 0),
-      s = dplyr::if_else(herd_lu > 0, loss / herd_lu, 0)
-    )
+  p_safe <- if (data.table::is.data.table(panel)) {
+    data.table::copy(panel)
+  } else {
+    panel
+  }
+  ht <- p_safe[["herd_total"]]
+  hl <- p_safe[["herd_lu"]]
+  ls <- p_safe[["loss"]]
+  cols <- as.list(p_safe)
+  cols[["w"]] <- ifelse(!is.na(ht) & ht > 0, hl / ht, 0)
+  cols[["s"]] <- ifelse(!is.na(hl) & hl > 0, ls / hl, 0)
+  out <- tibble::new_tibble(cols, nrow = nrow(p_safe))
+  whep_carry_access(out, panel)
 }
 
 # Olley-Pakes allocation covariance: sum_i w_i*s_i = mean(s) + covariance,
 # where the covariance is computed unweighted across units i within a year.
 .olley_pakes_covariance <- function(units) {
-  units |>
-    dplyr::mutate(
-      w_mean = mean(w, na.rm = TRUE),
-      s_mean = mean(s, na.rm = TRUE),
-      .by = year
-    ) |>
-    dplyr::summarise(
-      covariance = sum((w - w_mean) * (s - s_mean), na.rm = TRUE),
-      .by = year
-    ) |>
-    dplyr::arrange(year)
+  if (nrow(units) == 0L) {
+    return(whep_carry_access(
+      tibble::tibble(year = double(), covariance = double()),
+      units
+    ))
+  }
+  yr <- units[["year"]]
+  wv <- units[["w"]]
+  sv <- units[["s"]]
+  u_yr <- unique(yr)
+  gid <- match(yr, u_yr)
+  w_sum <- as.numeric(rowsum(wv, group = gid, reorder = FALSE, na.rm = TRUE))
+  w_cnt <- as.numeric(rowsum(
+    as.integer(!is.na(wv)),
+    group = gid,
+    reorder = FALSE
+  ))
+  s_sum <- as.numeric(rowsum(sv, group = gid, reorder = FALSE, na.rm = TRUE))
+  s_cnt <- as.numeric(rowsum(
+    as.integer(!is.na(sv)),
+    group = gid,
+    reorder = FALSE
+  ))
+  w_mean <- (w_sum / w_cnt)[gid]
+  s_mean <- (s_sum / s_cnt)[gid]
+  cov_v <- as.numeric(rowsum(
+    (wv - w_mean) * (sv - s_mean),
+    group = gid,
+    reorder = FALSE,
+    na.rm = TRUE
+  ))
+  ord <- order(u_yr, na.last = TRUE)
+  out <- tibble::new_tibble(
+    list(year = u_yr[ord], covariance = cov_v[ord]),
+    nrow = length(u_yr)
+  )
+  whep_carry_access(out, units)
 }
 
 
 # --- Private helpers: crop-livestock connectivity -----------------------------
 
 .local_feed_self_sufficiency <- function(n_prov_destiny) {
-  feed <- n_prov_destiny |>
-    dplyr::filter(destiny %in% c("livestock_rum", "livestock_mono")) |>
-    dplyr::mutate(year = as.numeric(year))
-
-  local_feed <- feed |>
-    dplyr::filter(origin != "Outside") |>
-    dplyr::summarise(
-      local_feed = sum(mg_n, na.rm = TRUE),
-      .by = c(year, province_name)
+  dst <- n_prov_destiny[["destiny"]]
+  keep <- .dc_in(dst, c("livestock_rum", "livestock_mono"))
+  if (!any(keep)) {
+    empty <- tibble::tibble(
+      year = double(),
+      province_name = character(),
+      total_feed = double(),
+      local_feed = double(),
+      self_sufficiency = double()
     )
-
-  total_feed <- feed |>
-    dplyr::summarise(
-      total_feed = sum(mg_n, na.rm = TRUE),
-      .by = c(year, province_name)
-    )
-
-  dplyr::full_join(total_feed, local_feed, by = c("year", "province_name")) |>
-    dplyr::mutate(
-      local_feed = dplyr::coalesce(local_feed, 0),
-      self_sufficiency = dplyr::if_else(
-        total_feed > 0,
-        local_feed / total_feed,
-        0
-      )
-    )
+    return(whep_carry_access(empty, n_prov_destiny))
+  }
+  orig <- n_prov_destiny[["origin"]][keep]
+  mg <- as.numeric(n_prov_destiny[["mg_n"]][keep])
+  local_mg <- mg
+  local_mg[is.na(orig) | orig == "Outside"] <- 0
+  cols <- .dc_sum_by(
+    list(
+      year = as.numeric(n_prov_destiny[["year"]][keep]),
+      province_name = n_prov_destiny[["province_name"]][keep]
+    ),
+    list(total_feed = mg, local_feed = local_mg)
+  )
+  tf <- cols$total_feed
+  lf <- cols$local_feed
+  out <- tibble::new_tibble(
+    list(
+      year = cols$year,
+      province_name = cols$province_name,
+      total_feed = tf,
+      local_feed = lf,
+      self_sufficiency = ifelse(!is.na(tf) & tf > 0, lf / tf, 0)
+    ),
+    nrow = length(cols$year)
+  )
+  whep_carry_access(out, n_prov_destiny)
 }
 
 .manure_recycling_ratio <- function(n_prov_destiny) {
   land_destinies <- c("Cropland", "semi_natural_agroecosystems")
-
-  manure_n <- n_prov_destiny |>
-    dplyr::filter(origin == "Livestock", destiny %in% land_destinies) |>
-    dplyr::mutate(year = as.numeric(year)) |>
-    dplyr::summarise(
-      manure_n = sum(mg_n, na.rm = TRUE),
-      .by = c(year, province_name)
+  soil_origins <- c(
+    "Deposition",
+    "Fixation",
+    "Synthetic",
+    "Livestock",
+    "People"
+  )
+  orig <- n_prov_destiny[["origin"]]
+  dst <- n_prov_destiny[["destiny"]]
+  keep <- .dc_in(orig, soil_origins) & .dc_in(dst, land_destinies)
+  if (!any(keep)) {
+    empty <- tibble::tibble(
+      year = double(),
+      province_name = character(),
+      total_n = double(),
+      manure_n = double(),
+      recycling_ratio = double()
     )
-
-  total_n <- n_prov_destiny |>
-    dplyr::filter(
-      origin %in%
-        c("Deposition", "Fixation", "Synthetic", "Livestock", "People"),
-      destiny %in% land_destinies
-    ) |>
-    dplyr::mutate(year = as.numeric(year)) |>
-    dplyr::summarise(
-      total_n = sum(mg_n, na.rm = TRUE),
-      .by = c(year, province_name)
-    )
-
-  dplyr::full_join(total_n, manure_n, by = c("year", "province_name")) |>
-    dplyr::mutate(
-      manure_n = dplyr::coalesce(manure_n, 0),
-      recycling_ratio = dplyr::if_else(total_n > 0, manure_n / total_n, 0)
-    )
+    return(whep_carry_access(empty, n_prov_destiny))
+  }
+  orig_k <- orig[keep]
+  mg <- as.numeric(n_prov_destiny[["mg_n"]][keep])
+  man_mg <- mg
+  man_mg[orig_k != "Livestock"] <- 0
+  cols <- .dc_sum_by(
+    list(
+      year = as.numeric(n_prov_destiny[["year"]][keep]),
+      province_name = n_prov_destiny[["province_name"]][keep]
+    ),
+    list(total_n = mg, manure_n = man_mg)
+  )
+  tn <- cols$total_n
+  mn <- cols$manure_n
+  out <- tibble::new_tibble(
+    list(
+      year = cols$year,
+      province_name = cols$province_name,
+      total_n = tn,
+      manure_n = mn,
+      recycling_ratio = ifelse(!is.na(tn) & tn > 0, mn / tn, 0)
+    ),
+    nrow = length(cols$year)
+  )
+  whep_carry_access(out, n_prov_destiny)
 }
 
 .crop_livestock_conn_panel <- function(n_prov_destiny) {
-  self_sufficiency <- .local_feed_self_sufficiency(n_prov_destiny) |>
-    dplyr::select(year, province_name, self_sufficiency)
-
-  recycling_ratio <- .manure_recycling_ratio(n_prov_destiny) |>
-    dplyr::select(year, province_name, recycling_ratio)
-
-  dplyr::full_join(
-    self_sufficiency,
-    recycling_ratio,
-    by = c("year", "province_name")
+  ss <- .local_feed_self_sufficiency(n_prov_destiny)
+  rr <- .manure_recycling_ratio(n_prov_destiny)
+  ss_dt <- data.table::data.table(
+    year = ss[["year"]],
+    province_name = ss[["province_name"]],
+    self_sufficiency = ss[["self_sufficiency"]]
   )
+  rr_dt <- data.table::data.table(
+    year = rr[["year"]],
+    province_name = rr[["province_name"]],
+    recycling_ratio = rr[["recycling_ratio"]]
+  )
+  merged <- merge(
+    ss_dt,
+    rr_dt,
+    by = c("year", "province_name"),
+    all = TRUE,
+    sort = FALSE,
+    allow.cartesian = TRUE
+  )
+  .dc_to_tbl(merged, n_prov_destiny)
 }
 
 
@@ -2103,59 +2714,160 @@ plot_compart_factor_periods <- function(
 }
 
 .build_semi_natural_panel <- function(n_prov_destiny, npp_ygpit) {
-  inputs_p <- n_prov_destiny |>
-    dplyr::filter(
-      origin %in%
-        c("Deposition", "Fixation", "Synthetic", "Livestock", "People"),
-      destiny == "semi_natural_agroecosystems"
-    ) |>
-    dplyr::mutate(year = as.numeric(year)) |>
-    dplyr::summarise(
-      inputs = sum(mg_n, na.rm = TRUE),
-      .by = c(year, province_name)
-    )
+  soil_origins <- c(
+    "Deposition",
+    "Fixation",
+    "Synthetic",
+    "Livestock",
+    "People"
+  )
+  tracked <- c(
+    "population_food",
+    "population_food_inedible",
+    "population_other_uses",
+    "livestock_rum",
+    "livestock_mono",
+    "aquaculture",
+    "export"
+  )
+  orig <- n_prov_destiny[["origin"]]
+  dst <- n_prov_destiny[["destiny"]]
 
-  outputs_p <- n_prov_destiny |>
-    dplyr::filter(
-      origin == "semi_natural_agroecosystems",
-      destiny %in%
-        c(
-          "population_food",
-          "population_food_inedible",
-          "population_other_uses",
-          "livestock_rum",
-          "livestock_mono",
-          "aquaculture",
-          "export"
-        )
-    ) |>
-    dplyr::mutate(year = as.numeric(year)) |>
-    dplyr::summarise(
-      outputs = sum(mg_n, na.rm = TRUE),
-      .by = c(year, province_name)
+  keep_in <- .dc_in(orig, soil_origins) &
+    !is.na(dst) &
+    dst == "semi_natural_agroecosystems"
+  inputs_p <- if (any(keep_in)) {
+    c_in <- .dc_sum_by(
+      list(
+        year = as.numeric(n_prov_destiny[["year"]][keep_in]),
+        province_name = n_prov_destiny[["province_name"]][keep_in]
+      ),
+      list(inputs = as.numeric(n_prov_destiny[["mg_n"]][keep_in]))
     )
-
-  area_p <- npp_ygpit |>
-    dplyr::rename_with(tolower) |>
-    dplyr::filter(landuse %in% .semi_natural_landuse_cats()) |>
-    dplyr::mutate(year = as.numeric(year)) |>
-    dplyr::summarise(
-      area = sum(area_ygpit_ha, na.rm = TRUE),
-      .by = c(year, province_name)
+    tibble::new_tibble(c_in, nrow = length(c_in$year)) |>
+      whep_carry_access(n_prov_destiny)
+  } else {
+    tibble::tibble(
+      year = double(),
+      province_name = character(),
+      inputs = double()
     )
+  }
 
-  .assemble_semi_natural_panel(inputs_p, outputs_p, area_p)
+  keep_out <- !is.na(orig) &
+    orig == "semi_natural_agroecosystems" &
+    .dc_in(dst, tracked)
+  outputs_p <- if (any(keep_out)) {
+    c_out <- .dc_sum_by(
+      list(
+        year = as.numeric(n_prov_destiny[["year"]][keep_out]),
+        province_name = n_prov_destiny[["province_name"]][keep_out]
+      ),
+      list(outputs = as.numeric(n_prov_destiny[["mg_n"]][keep_out]))
+    )
+    tibble::new_tibble(c_out, nrow = length(c_out$year)) |>
+      whep_carry_access(n_prov_destiny)
+  } else {
+    tibble::tibble(
+      year = double(),
+      province_name = character(),
+      outputs = double()
+    )
+  }
+
+  yr_c <- .dc_col_ci(npp_ygpit, "year")
+  pr_c <- .dc_col_ci(npp_ygpit, "province_name")
+  lu_c <- .dc_col_ci(npp_ygpit, "landuse")
+  ar_c <- .dc_col_ci(npp_ygpit, "area_ygpit_ha")
+  lu_v <- npp_ygpit[[lu_c]]
+  keep_ar <- .dc_in(lu_v, .semi_natural_landuse_cats())
+  area_p <- if (any(keep_ar)) {
+    c_ar <- .dc_sum_by(
+      list(
+        year = as.numeric(npp_ygpit[[yr_c]][keep_ar]),
+        province_name = npp_ygpit[[pr_c]][keep_ar]
+      ),
+      list(area = as.numeric(npp_ygpit[[ar_c]][keep_ar]))
+    )
+    tibble::new_tibble(c_ar, nrow = length(c_ar$year)) |>
+      whep_carry_access(npp_ygpit)
+  } else {
+    tibble::tibble(
+      year = double(),
+      province_name = character(),
+      area = double()
+    )
+  }
+
+  .assemble_semi_natural_panel(inputs_p, outputs_p, area_p) |>
+    whep_carry_access(n_prov_destiny, npp_ygpit)
 }
 
 .assemble_semi_natural_panel <- function(inputs_p, outputs_p, area_p) {
-  inputs_p |>
-    dplyr::full_join(outputs_p, by = c("year", "province_name")) |>
-    dplyr::full_join(area_p, by = c("year", "province_name")) |>
-    dplyr::mutate(
-      dplyr::across(c(inputs, outputs, area), ~ dplyr::coalesce(.x, 0))
-    ) |>
-    dplyr::mutate(surplus = inputs - outputs) |>
-    dplyr::mutate(total_area = sum(area, na.rm = TRUE), .by = year)
+  if (nrow(inputs_p) == 0L && nrow(outputs_p) == 0L && nrow(area_p) == 0L) {
+    empty <- tibble::tibble(
+      year = double(),
+      province_name = character(),
+      inputs = double(),
+      outputs = double(),
+      area = double(),
+      surplus = double(),
+      total_area = double()
+    )
+    return(whep_carry_access(empty, inputs_p, outputs_p, area_p))
+  }
+  grp <- c("year", "province_name")
+  in_dt <- data.table::data.table(
+    year = as.numeric(inputs_p[["year"]]),
+    province_name = as.character(inputs_p[["province_name"]]),
+    inputs = as.numeric(inputs_p[["inputs"]])
+  )
+  ou_dt <- data.table::data.table(
+    year = as.numeric(outputs_p[["year"]]),
+    province_name = as.character(outputs_p[["province_name"]]),
+    outputs = as.numeric(outputs_p[["outputs"]])
+  )
+  ar_dt <- data.table::data.table(
+    year = as.numeric(area_p[["year"]]),
+    province_name = as.character(area_p[["province_name"]]),
+    area = as.numeric(area_p[["area"]])
+  )
+  merged <- merge(
+    merge(
+      in_dt,
+      ou_dt,
+      by = grp,
+      all = TRUE,
+      sort = FALSE,
+      allow.cartesian = TRUE
+    ),
+    ar_dt,
+    by = grp,
+    all = TRUE,
+    sort = FALSE,
+    allow.cartesian = TRUE
+  )
+  inp_v <- merged[["inputs"]]
+  inp_v[is.na(inp_v)] <- 0
+  out_v <- merged[["outputs"]]
+  out_v[is.na(out_v)] <- 0
+  ar_v <- merged[["area"]]
+  ar_v[is.na(ar_v)] <- 0
+  yr_s <- .dc_sum_by_year(merged[["year"]], ar_v)
+  tot_area <- yr_s$value[match(merged[["year"]], yr_s$year)]
+  out <- tibble::new_tibble(
+    list(
+      year = merged[["year"]],
+      province_name = merged[["province_name"]],
+      inputs = inp_v,
+      outputs = out_v,
+      area = ar_v,
+      surplus = inp_v - out_v,
+      total_area = tot_area
+    ),
+    nrow = nrow(merged)
+  )
+  whep_carry_access(out, inputs_p, outputs_p, area_p)
 }
 
 
@@ -2184,61 +2896,172 @@ plot_compart_factor_periods <- function(
 # national broadcast columns in .build_manure_panel()'s output, only
 # feed_total needs summing across species.
 .national_manure_panel <- function(panel) {
-  panel |>
-    dplyr::mutate(feed_total = sum(feed_n, na.rm = TRUE), .by = year) |>
-    dplyr::distinct(year, herd_total, feed_total, excr_total, loss_frac) |>
-    dplyr::mutate(loss = excr_total * loss_frac)
+  if (nrow(panel) == 0L) {
+    return(whep_carry_access(
+      tibble::tibble(
+        year = double(),
+        herd_total = double(),
+        feed_total = double(),
+        excr_total = double(),
+        loss_frac = double(),
+        loss = double()
+      ),
+      panel
+    ))
+  }
+  ft <- .dc_sum_by(
+    list(year = panel[["year"]]),
+    list(feed_total = panel[["feed_n"]])
+  )
+  dt <- unique(data.table::data.table(
+    year = panel[["year"]],
+    herd_total = panel[["herd_total"]],
+    feed_total = ft$feed_total[match(panel[["year"]], ft$year)],
+    excr_total = panel[["excr_total"]],
+    loss_frac = panel[["loss_frac"]]
+  ))
+  cols <- as.list(dt)
+  cols[["loss"]] <- dt[["excr_total"]] * dt[["loss_frac"]]
+  out <- tibble::new_tibble(cols, nrow = nrow(dt))
+  whep_carry_access(out, panel)
 }
 
 .national_livestock_lu <- function(stock_prod_ygps, livestock_units) {
-  stock_prod_ygps |>
-    dplyr::rename_with(tolower) |>
-    dplyr::mutate(year = as.numeric(year)) |>
-    dplyr::select(year, province_name, livestock_cat, stock_number) |>
-    dplyr::distinct() |>
-    dplyr::summarise(
-      stock_number = sum(stock_number, na.rm = TRUE),
-      .by = c(year, livestock_cat)
-    ) |>
-    dplyr::left_join(
-      livestock_units |> dplyr::rename_with(tolower),
-      by = "livestock_cat"
-    ) |>
-    dplyr::filter(!is.na(lu_head), livestock_cat != "Pets") |>
-    dplyr::mutate(herd_lu = stock_number * lu_head) |>
-    dplyr::select(year, livestock_cat, herd_lu)
+  yr_c <- .dc_col_ci(stock_prod_ygps, "year")
+  pr_c <- .dc_col_ci(stock_prod_ygps, "province_name")
+  lc_c <- .dc_col_ci(stock_prod_ygps, "livestock_cat")
+  sn_c <- .dc_col_ci(stock_prod_ygps, "stock_number")
+
+  lu_lc_c <- .dc_col_ci(livestock_units, "livestock_cat")
+  lu_hd_c <- .dc_col_ci(livestock_units, "lu_head")
+
+  if (nrow(stock_prod_ygps) == 0L) {
+    return(whep_carry_access(
+      tibble::tibble(
+        year = double(),
+        livestock_cat = character(),
+        herd_lu = double()
+      ),
+      stock_prod_ygps,
+      livestock_units
+    ))
+  }
+  dt <- unique(data.table::data.table(
+    year = as.numeric(stock_prod_ygps[[yr_c]]),
+    province_name = stock_prod_ygps[[pr_c]],
+    livestock_cat = stock_prod_ygps[[lc_c]],
+    stock_number = as.numeric(stock_prod_ygps[[sn_c]])
+  ))
+  agg <- .dc_sum_by(
+    list(year = dt[["year"]], livestock_cat = dt[["livestock_cat"]]),
+    list(stock_number = dt[["stock_number"]])
+  )
+  lu_cats <- livestock_units[[lu_lc_c]]
+  lu_vals <- as.numeric(livestock_units[[lu_hd_c]])
+  if (anyDuplicated(lu_cats) == 0L) {
+    lu_matched <- lu_vals[match(agg$livestock_cat, lu_cats)]
+    keep <- !is.na(lu_matched) &
+      !is.na(agg$livestock_cat) &
+      agg$livestock_cat != "Pets"
+    out <- tibble::new_tibble(
+      list(
+        year = agg$year[keep],
+        livestock_cat = agg$livestock_cat[keep],
+        herd_lu = agg$stock_number[keep] * lu_matched[keep]
+      ),
+      nrow = sum(keep)
+    )
+    return(whep_carry_access(out, stock_prod_ygps, livestock_units))
+  }
+  agg_dt <- data.table::as.data.table(agg)
+  lu_dt <- data.table::data.table(livestock_cat = lu_cats, lu_head = lu_vals)
+  j <- lu_dt[agg_dt, on = "livestock_cat", allow.cartesian = TRUE]
+  keep <- !is.na(j[["lu_head"]]) &
+    !is.na(j[["livestock_cat"]]) &
+    j[["livestock_cat"]] != "Pets"
+  out <- tibble::new_tibble(
+    list(
+      year = j[["year"]][keep],
+      livestock_cat = j[["livestock_cat"]][keep],
+      herd_lu = j[["stock_number"]][keep] * j[["lu_head"]][keep]
+    ),
+    nrow = sum(keep)
+  )
+  whep_carry_access(out, stock_prod_ygps, livestock_units)
 }
 
 .national_feed_n <- function(intake_ygiac) {
-  intake_ygiac |>
-    dplyr::rename_with(tolower) |>
-    dplyr::mutate(year = as.numeric(year)) |>
-    dplyr::filter(livestock_cat != "Pets") |>
-    dplyr::summarise(
-      feed_n = sum(intake_mgn, na.rm = TRUE),
-      .by = c(year, livestock_cat)
-    )
+  yr_c <- .dc_col_ci(intake_ygiac, "year")
+  lc_c <- .dc_col_ci(intake_ygiac, "livestock_cat")
+  in_c <- .dc_col_ci(intake_ygiac, "intake_mgn")
+  lc <- intake_ygiac[[lc_c]]
+  keep <- !is.na(lc) & lc != "Pets"
+  if (!any(keep)) {
+    return(whep_carry_access(
+      tibble::tibble(
+        year = double(),
+        livestock_cat = character(),
+        feed_n = double()
+      ),
+      intake_ygiac
+    ))
+  }
+  cols <- .dc_sum_by(
+    list(
+      year = as.numeric(intake_ygiac[[yr_c]][keep]),
+      livestock_cat = lc[keep]
+    ),
+    list(feed_n = as.numeric(intake_ygiac[[in_c]][keep]))
+  )
+  out <- tibble::new_tibble(cols, nrow = length(cols$year))
+  whep_carry_access(out, intake_ygiac)
 }
 
 .national_excretion_n <- function(n_excretion_ygs) {
-  n_excretion_ygs |>
-    dplyr::rename_with(tolower) |>
-    dplyr::mutate(year = as.numeric(year)) |>
-    dplyr::filter(livestock_cat != "Pets") |>
-    dplyr::summarise(
-      excr_n = sum(n_excr_mgn, na.rm = TRUE),
-      .by = c(year, livestock_cat)
-    )
+  yr_c <- .dc_col_ci(n_excretion_ygs, "year")
+  lc_c <- .dc_col_ci(n_excretion_ygs, "livestock_cat")
+  ex_c <- .dc_col_ci(n_excretion_ygs, "n_excr_mgn")
+  lc <- n_excretion_ygs[[lc_c]]
+  keep <- !is.na(lc) & lc != "Pets"
+  if (!any(keep)) {
+    return(whep_carry_access(
+      tibble::tibble(
+        year = double(),
+        livestock_cat = character(),
+        excr_n = double()
+      ),
+      n_excretion_ygs
+    ))
+  }
+  cols <- .dc_sum_by(
+    list(
+      year = as.numeric(n_excretion_ygs[[yr_c]][keep]),
+      livestock_cat = lc[keep]
+    ),
+    list(excr_n = as.numeric(n_excretion_ygs[[ex_c]][keep]))
+  )
+  out <- tibble::new_tibble(cols, nrow = length(cols$year))
+  whep_carry_access(out, n_excretion_ygs)
 }
 
 .national_manure_applied <- function(n_prov_destiny) {
-  n_prov_destiny |>
-    dplyr::filter(
-      origin == "Livestock",
-      destiny %in% c("Cropland", "semi_natural_agroecosystems")
-    ) |>
-    dplyr::mutate(year = as.numeric(year)) |>
-    dplyr::summarise(applied = sum(mg_n, na.rm = TRUE), .by = year)
+  orig <- n_prov_destiny[["origin"]]
+  dst <- n_prov_destiny[["destiny"]]
+  keep <- !is.na(orig) &
+    orig == "Livestock" &
+    .dc_in(dst, c("Cropland", "semi_natural_agroecosystems"))
+  if (!any(keep)) {
+    return(whep_carry_access(
+      tibble::tibble(year = double(), applied = double()),
+      n_prov_destiny
+    ))
+  }
+  cols <- .dc_sum_by(
+    list(year = as.numeric(n_prov_destiny[["year"]][keep])),
+    list(applied = as.numeric(n_prov_destiny[["mg_n"]][keep]))
+  )
+  out <- tibble::new_tibble(cols, nrow = length(cols$year))
+  whep_carry_access(out, n_prov_destiny)
 }
 
 .build_manure_panel <- function(
@@ -2248,6 +3071,7 @@ plot_compart_factor_periods <- function(
   stock_prod_ygps,
   livestock_units
 ) {
+  excr_by_cat <- .national_excretion_n(n_excretion_ygs)
   # left_join (not full_join): the row set is anchored to species with a
   # valid LU coefficient (.national_livestock_lu()'s output). intake_ygiac /
   # n_excretion_ygs can carry categories absent from livestock_units (e.g.
@@ -2259,7 +3083,7 @@ plot_compart_factor_periods <- function(
       by = c("year", "livestock_cat")
     ) |>
     dplyr::left_join(
-      .national_excretion_n(n_excretion_ygs),
+      excr_by_cat,
       by = c("year", "livestock_cat")
     ) |>
     tidyr::complete(
@@ -2270,14 +3094,25 @@ plot_compart_factor_periods <- function(
 
   # excr_total must cover all species like `applied` does, not just the
   # LU-covered ones in `panel`, or loss_frac compares mismatched scopes.
-  excr_total <- .national_excretion_n(n_excretion_ygs) |>
-    dplyr::summarise(excr_total = sum(excr_n, na.rm = TRUE), .by = year)
+  ex_cols <- .dc_sum_by(
+    list(year = excr_by_cat[["year"]]),
+    list(excr_total = excr_by_cat[["excr_n"]])
+  )
+  excr_total <- tibble::new_tibble(ex_cols, nrow = length(ex_cols$year)) |>
+    whep_carry_access(excr_by_cat)
 
   .finalize_manure_panel(
     panel,
     excr_total,
     .national_manure_applied(n_prov_destiny)
-  )
+  ) |>
+    whep_carry_access(
+      n_prov_destiny,
+      intake_ygiac,
+      n_excretion_ygs,
+      stock_prod_ygps,
+      livestock_units
+    )
 }
 
 .finalize_manure_panel <- function(panel, excr_total, applied) {
@@ -2311,25 +3146,52 @@ plot_compart_factor_periods <- function(
 }
 
 .build_urban_panel <- function(n_prov_destiny, population_yg) {
-  excr_h <- n_prov_destiny |>
-    dplyr::filter(destiny == "population_food") |>
-    dplyr::mutate(year = as.numeric(year)) |>
-    dplyr::summarise(excr_h = sum(mg_n, na.rm = TRUE), .by = year)
+  orig <- n_prov_destiny[["origin"]]
+  dst <- n_prov_destiny[["destiny"]]
+  yr_n <- n_prov_destiny[["year"]]
+  mg_n <- n_prov_destiny[["mg_n"]]
 
-  recycled <- n_prov_destiny |>
-    dplyr::filter(
-      origin == "People",
-      destiny %in% c("Cropland", "semi_natural_agroecosystems")
-    ) |>
-    dplyr::mutate(year = as.numeric(year)) |>
-    dplyr::summarise(recycled = sum(mg_n, na.rm = TRUE), .by = year)
+  keep_ex <- !is.na(dst) & dst == "population_food"
+  excr_h <- if (any(keep_ex)) {
+    c_ex <- .dc_sum_by(
+      list(year = as.numeric(yr_n[keep_ex])),
+      list(excr_h = as.numeric(mg_n[keep_ex]))
+    )
+    tibble::new_tibble(c_ex, nrow = length(c_ex$year)) |>
+      whep_carry_access(n_prov_destiny)
+  } else {
+    tibble::tibble(year = double(), excr_h = double())
+  }
 
-  pop <- population_yg |>
-    dplyr::rename_with(tolower) |>
-    dplyr::mutate(year = as.numeric(year)) |>
-    dplyr::summarise(population = sum(pop_mpeop_yg, na.rm = TRUE), .by = year)
+  keep_rc <- !is.na(orig) &
+    orig == "People" &
+    .dc_in(dst, c("Cropland", "semi_natural_agroecosystems"))
+  recycled <- if (any(keep_rc)) {
+    c_rc <- .dc_sum_by(
+      list(year = as.numeric(yr_n[keep_rc])),
+      list(recycled = as.numeric(mg_n[keep_rc]))
+    )
+    tibble::new_tibble(c_rc, nrow = length(c_rc$year)) |>
+      whep_carry_access(n_prov_destiny)
+  } else {
+    tibble::tibble(year = double(), recycled = double())
+  }
 
-  .assemble_urban_panel(excr_h, recycled, pop)
+  yr_p <- .dc_col_ci(population_yg, "year")
+  pp_c <- .dc_col_ci(population_yg, "pop_mpeop_yg")
+  pop <- if (nrow(population_yg) > 0L) {
+    c_pp <- .dc_sum_by(
+      list(year = as.numeric(population_yg[[yr_p]])),
+      list(population = as.numeric(population_yg[[pp_c]]))
+    )
+    tibble::new_tibble(c_pp, nrow = length(c_pp$year)) |>
+      whep_carry_access(population_yg)
+  } else {
+    tibble::tibble(year = double(), population = double())
+  }
+
+  .assemble_urban_panel(excr_h, recycled, pop) |>
+    whep_carry_access(n_prov_destiny, population_yg)
 }
 
 .assemble_urban_panel <- function(excr_h, recycled, pop) {

@@ -875,3 +875,157 @@ test_that(".stacked_bar_range sums positive and negative stacks per frame", {
     c(-4, 5)
   )
 })
+
+test_that("decomposition panels handle empty inputs, NA keys, and national fast-path parity", {
+  empty_dest <- tibble::tibble(
+    year = double(),
+    province_name = character(),
+    item = character(),
+    irrig_cat = character(),
+    box = character(),
+    origin = character(),
+    destiny = character(),
+    mg_n = double()
+  )
+  empty_npp <- tibble::tibble(
+    Year = integer(),
+    Province_name = character(),
+    Name_biomass = character(),
+    LandUse = character(),
+    Area_ygpit_ha = double()
+  )
+  cc <- tibble::tribble(~Name_biomass, ~Item, "Wheat", "Wheat")
+
+  expect_identical(
+    nrow(whep:::.build_cropland_destiny_panel(empty_dest, empty_npp, cc)),
+    0L
+  )
+  expect_identical(
+    nrow(whep:::.build_cropland_national_panel(empty_dest, empty_npp, cc)),
+    0L
+  )
+  expect_identical(
+    nrow(whep:::.build_semi_natural_panel(empty_dest, empty_npp)),
+    0L
+  )
+  expect_identical(
+    nrow(whep:::.build_seminat_nat_panel(empty_dest, empty_npp)),
+    0L
+  )
+  expect_identical(
+    nrow(whep:::.crop_livestock_conn_panel(empty_dest)),
+    0L
+  )
+  expect_identical(
+    nrow(whep:::.olley_pakes_covariance(tibble::tibble(
+      year = double(),
+      w = double(),
+      s = double()
+    ))),
+    0L
+  )
+
+  # Fast-path vs full-panel parity including zero-output and NA-origin edge rows
+  dest_edge <- tibble::tribble(
+    ~year, ~province_name, ~item, ~origin, ~destiny, ~mg_n,
+    2000, "A", "Wheat", "Cropland", "population_food", 40,
+    2000, "A", "Wheat", "Cropland", "livestock_rum", 10,
+    2000, "A", "Wheat", "Synthetic", "Cropland", 80,
+    2000, "A", "Barley", "Cropland", "population_food", 0,
+    2000, "A", "Barley", "Synthetic", "Cropland", 25,
+    2000, "A", "Wheat", NA_character_, NA_character_, 999
+  )
+  npp_edge <- tibble::tribble(
+    ~Year, ~Province_name, ~Name_biomass, ~LandUse, ~Area_ygpit_ha,
+    2000L, "A", "Wheat", "Cropland", 100,
+    2000L, "A", "Barley", "Cropland", 50
+  )
+  cc_edge <- tibble::tribble(
+    ~Name_biomass, ~Item,
+    "Wheat", "Wheat",
+    "Barley", "Barley"
+  )
+  nat_fast <- whep:::.build_cropland_national_panel(
+    dest_edge,
+    npp_edge,
+    cc_edge
+  )
+  nat_full <- whep:::.build_cropland_destiny_panel(
+    dest_edge,
+    npp_edge,
+    cc_edge
+  ) |>
+    whep:::.national_area_panel()
+  expect_equal(nat_fast, nat_full)
+
+  # Duplicate Name_biomass in codes_coefs triggers exact fallback
+  cc_dup <- tibble::tribble(
+    ~Name_biomass, ~Item,
+    "Wheat", "Wheat",
+    "Wheat", "Wheat_alt"
+  )
+  dest_pos <- dplyr::filter(
+    dest_edge,
+    .data$item == "Wheat",
+    !is.na(.data$origin)
+  )
+  expect_equal(
+    whep:::.build_cropland_national_panel(dest_pos, npp_edge, cc_dup),
+    whep:::.build_cropland_destiny_panel(dest_pos, npp_edge, cc_dup) |>
+      whep:::.national_area_panel()
+  )
+})
+
+test_that("decomposition panel builders preserve caller DT immutability and restricted access", {
+  dest_dt <- data.table::data.table(
+    year = c(2000, 2000, 2000),
+    province_name = c("A", "A", "A"),
+    item = c("Wheat", "Wheat", "Wheat"),
+    origin = c("Cropland", "Synthetic", "Livestock"),
+    destiny = c("population_food", "Cropland", "Cropland"),
+    mg_n = c(30, 60, 20)
+  )
+  npp_dt <- data.table::data.table(
+    Year = 2000L,
+    Province_name = "A",
+    Name_biomass = "Wheat",
+    LandUse = "Cropland",
+    Area_ygpit_ha = 100
+  )
+  cc_dt <- data.table::data.table(Name_biomass = "Wheat", Item = "Wheat")
+  d_snap <- data.table::copy(dest_dt)
+  n_snap <- data.table::copy(npp_dt)
+  c_snap <- data.table::copy(cc_dt)
+
+  panel <- whep:::.build_cropland_destiny_panel(dest_dt, npp_dt, cc_dt)
+  nat <- whep:::.build_cropland_national_panel(dest_dt, npp_dt, cc_dt)
+  conn <- whep:::.crop_livestock_conn_panel(dest_dt)
+
+  expect_identical(dest_dt, d_snap)
+  expect_identical(npp_dt, n_snap)
+  expect_identical(cc_dt, c_snap)
+  expect_null(attr(panel, ".internal.selfref", exact = TRUE))
+  expect_null(attr(nat, ".internal.selfref", exact = TRUE))
+  expect_null(attr(conn, ".internal.selfref", exact = TRUE))
+
+  dest_res <- whep::whep_carry_access(
+    tibble::as_tibble(dest_dt),
+    tibble::tibble(data_access = "restricted")
+  )
+  expect_identical(
+    whep::whep_data_access(
+      whep:::.build_cropland_destiny_panel(dest_res, npp_dt, cc_dt)
+    ),
+    "restricted"
+  )
+  expect_identical(
+    whep::whep_data_access(
+      whep:::.build_cropland_national_panel(dest_res, npp_dt, cc_dt)
+    ),
+    "restricted"
+  )
+  expect_identical(
+    whep::whep_data_access(whep:::.crop_livestock_conn_panel(dest_res)),
+    "restricted"
+  )
+})

@@ -2748,3 +2748,141 @@ testthat::test_that(".spain_processing_coefs runs on pure polity_code with parit
   testthat::expect_identical(out_polity, out_legacy)
   testthat::expect_identical(out_polity$Year, c(1950L, 2000L))
 })
+
+testthat::test_that("n_prov_destiny helpers handle empty inputs and preserve many-to-one error class", {
+  empty_prov <- tibble::tibble(
+    year = integer(),
+    province_name = character(),
+    item = character(),
+    irrig_cat = character(),
+    box = character(),
+    origin = character(),
+    destiny = character(),
+    mg_n = double()
+  )
+  nat_empty <- whep:::.assemble_n_nat_destiny(empty_prov)
+  testthat::expect_identical(nrow(nat_empty), 0L)
+  testthat::expect_null(attr(nat_empty, ".internal.selfref", exact = TRUE))
+
+  empty_feed <- tibble::tibble(
+    Year = integer(),
+    Province_name = character(),
+    item_cbs = character(),
+    Livestock_cat = character(),
+    intake_MgFM = double()
+  )
+  af_empty <- whep:::.add_feed(empty_feed)
+  testthat::expect_identical(nrow(af_empty$feed_intake), 0L)
+  testthat::expect_identical(nrow(af_empty$feed_share_rum_mono), 0L)
+
+  # .processing_crop_support preserves dplyr_error_join_relationship_many_to_one
+  cand <- tibble::tribble(
+    ~Year, ~Province_name, ~Name_biomass, ~Item, ~Irrig_cat, ~processed_fm,
+    2000L, "A",            "Wheat",       "Wheat", "Rainfed", 100
+  )
+  outs <- tibble::tribble(
+    ~Year, ~Province_name, ~Name_biomass, ~Item,   ~from_item, ~Box,
+    ~production_fm, ~prod_type,
+    2000L, "A",            "Wheat",       "Flour", "Wheat",    "Cropland",
+    75,             "Product"
+  )
+  dup_scaling <- tibble::tribble(
+    ~Year, ~Province_name, ~Name_biomass, ~Item,   ~output_scale,
+    2000L, "A",            "Wheat",       "Wheat", 1,
+    2000L, "A",            "Wheat",       "Wheat", 0.5
+  )
+  coefs_min <- list(
+    items = tibble::tribble(
+      ~item, ~Name_biomass, "Flour", "Wheat", "Wheat", "Wheat"
+    ),
+    biomass = tibble::tribble(
+      ~Name_biomass, ~Product_kgDM_kgFM, ~Product_kgN_kgDM, ~N_kgN_kgFM,
+      "Wheat", 0.86, 0.02, NA_real_
+    )
+  )
+  testthat::expect_error(
+    whep:::.processing_crop_support(cand, outs, dup_scaling, coefs_min),
+    class = "dplyr_error_join_relationship_many_to_one"
+  )
+})
+
+testthat::test_that("n_prov_destiny hot paths preserve caller DT immutability and restricted access", {
+  prov_dt <- data.table::data.table(
+    year = c(2000L, 2000L, 2000L),
+    province_name = c("A", "A", "A"),
+    item = c("Wheat", "Wheat", "Wheat"),
+    irrig_cat = c("Rainfed", "Rainfed", "Rainfed"),
+    box = c("Cropland", "Cropland", NA_character_),
+    origin = c("Cropland", "Cropland", "Synthetic"),
+    destiny = c("population_food", "export", "Cropland"),
+    mg_n = c(10, 5, 25)
+  )
+  prov_snap <- data.table::copy(prov_dt)
+  cc_items <- tibble::tribble(~item, ~Name_biomass, "Wheat", "Wheat")
+  bm_coefs <- tibble::tribble(~Name_biomass, ~Edible_portion, "Wheat", 0.8)
+
+  nat_out <- whep:::.assemble_n_nat_destiny(prov_dt)
+  split_out <- whep:::.split_food_inedible_loss(prov_dt, cc_items, bm_coefs)
+  testthat::expect_identical(prov_dt, prov_snap)
+  testthat::expect_null(attr(nat_out, ".internal.selfref", exact = TRUE))
+  testthat::expect_null(attr(split_out, ".internal.selfref", exact = TRUE))
+
+  data.table::set(prov_dt, i = 1L, j = "mg_n", value = 999)
+  testthat::expect_equal(
+    split_out$mg_n[split_out$destiny == "population_food"],
+    8
+  )
+
+  prov_res <- whep::whep_carry_access(
+    tibble::as_tibble(prov_snap),
+    tibble::tibble(data_access = "restricted")
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.assemble_n_nat_destiny(prov_res)),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(
+      whep:::.split_food_inedible_loss(prov_res, cc_items, bm_coefs)
+    ),
+    "restricted"
+  )
+
+  # .combine_destinies DT immutability and restricted propagation
+  prod_dt <- data.table::data.table(
+    Year = 2000L,
+    Province_name = "A",
+    Item = "Wheat",
+    Box = "Cropland",
+    Irrig_cat = "Rainfed",
+    production_n = 50
+  )
+  feed_dt <- data.table::data.table(
+    Year = 2000L,
+    Province_name = "A",
+    Item = "Wheat",
+    feed = 10,
+    food_pets = 2
+  )
+  food_dt <- data.table::data.table(
+    Year = 2000L,
+    Province_name = "A",
+    Item = "Wheat",
+    food = 20,
+    other_uses = 5
+  )
+  p_snap <- data.table::copy(prod_dt)
+  comb_out <- whep:::.combine_destinies(prod_dt, feed_dt, food_dt)
+  testthat::expect_identical(prod_dt, p_snap)
+  testthat::expect_null(attr(comb_out, ".internal.selfref", exact = TRUE))
+  prod_res <- whep::whep_carry_access(
+    tibble::as_tibble(p_snap),
+    tibble::tibble(data_access = "restricted")
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(
+      whep:::.combine_destinies(prod_res, feed_dt, food_dt)
+    ),
+    "restricted"
+  )
+})
