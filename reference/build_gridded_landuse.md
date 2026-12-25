@@ -384,7 +384,7 @@ build_gridded_landuse(
   country_areas, crop_patterns, gridded_cropland, country_grid,
   config = list(years = 2000L)
 )
-#> →   Year 2000: 2 rows (alloc 0.01s, cap 0.03s)
+#> →   Year 2000: 2 rows (alloc 0.02s, cap 0.04s)
 #> # A tibble: 2 × 9
 #>    year polity_code     lon   lat item_prod_code rainfed_ha irrigated_ha
 #>   <int> <chr>         <dbl> <dbl>          <int>      <dbl>        <dbl>
