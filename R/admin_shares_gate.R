@@ -469,6 +469,10 @@ seam_gate <- function(
   coverage <- .sg_series_coverage(shares_backcast, tiers)
   verdict <- .sg_verdict(tiers, coverage)
   .sg_report(tiers, verdict, coverage)
+  ext_in <- if (!is.null(holdout)) holdout$extent else NULL
+  tiers <- lapply(tiers, function(tbl) {
+    whep_carry_access(tbl, shares_backcast, seams, cells, ext_in)
+  })
   c(tiers, list(verdict = verdict))
 }
 
@@ -571,18 +575,17 @@ seam_gate <- function(
     cli::cli_abort("{.arg shares_backcast} needs a numeric {.field year}.")
   }
   shares <- .admin_to_polity(shares, year_col = "year")
-  dup <- shares |>
-    dplyr::summarise(
-      n = dplyr::n(),
-      .by = dplyr::all_of(c(.sg_unit_key(), "year"))
-    ) |>
-    dplyr::filter(n > 1)
-  if (nrow(dup) > 0) {
-    cli::cli_abort(c(
-      "{.arg shares_backcast} repeats {nrow(dup)} unit-year row{?s}.",
-      i = "One resolved indicator binds per year; a union of indicators is
-           not a gateable series."
-    ))
+  if (nrow(shares) > 1L) {
+    key_df <- shares[c(.sg_unit_key(), "year")]
+    if (vctrs::vec_duplicate_any(key_df)) {
+      is_dup <- vctrs::vec_duplicate_detect(key_df)
+      n_dup <- vctrs::vec_unique_count(key_df[is_dup, , drop = FALSE])
+      cli::cli_abort(c(
+        "{.arg shares_backcast} repeats {n_dup} unit-year row{?s}.",
+        i = "One resolved indicator binds per year; a union of indicators is
+             not a gateable series."
+      ))
+    }
   }
   shares
 }
@@ -751,22 +754,31 @@ seam_gate <- function(
 # observed. Reading it off the table rather than off `seams` is what lets
 # the two be compared instead of assumed equal.
 .sg_anchor_years <- function(shares) {
-  observed <- dplyr::filter(shares, treatment == "observed")
-  if (nrow(observed) == 0L) {
-    return(dplyr::mutate(
-      .sg_distinct_keys(observed, .sg_series_key()),
-      t0 = integer()
-    ))
+  obs_idx <- which(!is.na(shares$treatment) & shares$treatment == "observed")
+  keys <- .sg_series_key()
+  if (length(obs_idx) == 0L) {
+    out_cols <- c(
+      as.list(shares[0L, keys, drop = FALSE]),
+      list(t0 = integer(0L))
+    )
+    return(tibble::new_tibble(out_cols, nrow = 0L))
   }
-  dplyr::summarise(
-    observed,
-    t0 = min(year),
-    .by = dplyr::all_of(.sg_series_key())
-  )
+  dt <- data.table::as.data.table(shares[
+    obs_idx,
+    c(keys, "year"),
+    drop = FALSE
+  ])
+  agg <- dt[, lapply(.SD, min), by = keys, .SDcols = "year"]
+  data.table::setnames(agg, "year", "t0")
+  data.table::setDF(agg)
+  tibble::as_tibble(agg)
 }
 
 .sg_distinct_keys <- function(data, keys) {
-  dplyr::distinct(dplyr::select(data, dplyr::all_of(keys)))
+  if (nrow(data) == 0L) {
+    return(tibble::as_tibble(data[0L, keys, drop = FALSE]))
+  }
+  tibble::as_tibble(vctrs::vec_unique(data[, keys, drop = FALSE]))
 }
 
 .sg_start_seams <- function(seams) {
@@ -935,54 +947,125 @@ seam_gate <- function(
 }
 
 .sg_consecutive_pairs <- function(shares) {
-  shares |>
-    dplyr::arrange(dplyr::pick(dplyr::all_of(c(.sg_unit_key(), "year")))) |>
-    dplyr::mutate(
-      prev_year = dplyr::lag(year),
-      prev_share = dplyr::lag(share),
-      prev_treatment = dplyr::lag(treatment),
-      .by = dplyr::all_of(.sg_unit_key())
-    ) |>
-    dplyr::filter(!is.na(prev_year), year - prev_year == 1) |>
-    dplyr::mutate(log_ratio = .sg_log_ratio(share, prev_share)) |>
-    dplyr::select(
-      dplyr::all_of(c(.sg_unit_key(), "year")),
-      prev_year,
-      prev_share,
-      share,
-      treatment,
-      prev_treatment,
-      log_ratio
+  uk <- .sg_unit_key()
+  n <- nrow(shares)
+  if (n <= 1L) {
+    out_cols <- c(
+      as.list(shares[0L, c(uk, "year"), drop = FALSE]),
+      list(
+        prev_year = shares$year[0L],
+        prev_share = shares$share[0L],
+        share = shares$share[0L],
+        treatment = shares$treatment[0L],
+        prev_treatment = shares$treatment[0L],
+        log_ratio = numeric(0L)
+      )
     )
+    return(tibble::new_tibble(out_cols, nrow = 0L))
+  }
+  cols <- c(uk, "year", "share", "treatment")
+  dt <- data.table::as.data.table(shares[, cols, drop = FALSE])
+  data.table::setorderv(dt, c(uk, "year"))
+  same_u <- .slp_sg_same_next(dt, uk)
+  yr <- dt[["year"]]
+  consec <- same_u & !is.na(yr[-n]) & !is.na(yr[-1L]) & (yr[-1L] - yr[-n] == 1)
+  keep <- which(consec)
+  if (length(keep) == 0L) {
+    out_cols <- c(
+      as.list(shares[0L, c(uk, "year"), drop = FALSE]),
+      list(
+        prev_year = shares$year[0L],
+        prev_share = shares$share[0L],
+        share = shares$share[0L],
+        treatment = shares$treatment[0L],
+        prev_treatment = shares$treatment[0L],
+        log_ratio = numeric(0L)
+      )
+    )
+    return(tibble::new_tibble(out_cols, nrow = 0L))
+  }
+  cur <- keep + 1L
+  sh <- dt[["share"]]
+  tr <- dt[["treatment"]]
+  sh_cur <- sh[cur]
+  sh_prev <- sh[keep]
+  out_cols <- c(
+    lapply(stats::setNames(uk, uk), function(cn) dt[[cn]][cur]),
+    list(
+      year = yr[cur],
+      prev_year = yr[keep],
+      prev_share = sh_prev,
+      share = sh_cur,
+      treatment = tr[cur],
+      prev_treatment = tr[keep],
+      log_ratio = .sg_log_ratio(sh_cur, sh_prev)
+    )
+  )
+  tibble::new_tibble(out_cols, nrow = length(cur))
 }
 
 # `NA` wherever the ratio is undefined, computed on a substituted vector
 # so a zero or missing denominator never reaches `log()`.
 .sg_log_ratio <- function(now, prev) {
   ok <- !is.na(now) & !is.na(prev) & now > 0 & prev > 0
-  safe <- dplyr::if_else(ok, now, 1) / dplyr::if_else(ok, prev, 1)
-  dplyr::if_else(ok, abs(log(safe)), NA_real_)
+  out <- rep(NA_real_, length(now))
+  if (any(ok)) {
+    out[ok] <- abs(log(now[ok] / prev[ok]))
+  }
+  out
 }
 
 # The reference distribution: ordinary observed-to-observed pairs of the
 # same series, with the gated pairs held out of their own reference.
 .sg_reference_quantiles <- function(pairs, gates, tol) {
-  pairs |>
-    dplyr::anti_join(gates, by = c(.sg_series_key(), "year")) |>
-    dplyr::filter(
-      treatment == "observed",
-      prev_treatment == "observed",
-      !is.na(log_ratio)
-    ) |>
-    dplyr::summarise(
-      n_reference = dplyr::n(),
-      q_reference = stats::quantile(
-        log_ratio,
-        probs = tol$reference_quantile,
-        names = FALSE
-      ),
-      .by = dplyr::all_of(.sg_series_key())
+  sk <- .sg_series_key()
+  keep <- !is.na(pairs$treatment) &
+    !is.na(pairs$prev_treatment) &
+    pairs$treatment == "observed" &
+    pairs$prev_treatment == "observed" &
+    !is.na(pairs$log_ratio)
+  if (!any(keep)) {
+    out_cols <- c(
+      as.list(pairs[0L, sk, drop = FALSE]),
+      list(n_reference = integer(0L), q_reference = numeric(0L))
     )
+    return(tibble::new_tibble(out_cols, nrow = 0L))
+  }
+  sub <- pairs[keep, c(sk, "year", "log_ratio"), drop = FALSE]
+  if (nrow(gates) > 0L) {
+    join_k <- c(sk, "year")
+    hit_g <- vctrs::vec_in(
+      sub[, join_k, drop = FALSE],
+      gates[, join_k, drop = FALSE]
+    )
+    if (any(hit_g)) {
+      sub <- sub[!hit_g, , drop = FALSE]
+    }
+  }
+  if (nrow(sub) == 0L) {
+    out_cols <- c(
+      as.list(pairs[0L, sk, drop = FALSE]),
+      list(n_reference = integer(0L), q_reference = numeric(0L))
+    )
+    return(tibble::new_tibble(out_cols, nrow = 0L))
+  }
+  gid <- vctrs::vec_group_id(sub[sk])
+  n_g <- attr(gid, "n")
+  f <- structure(gid, levels = as.character(seq_len(n_g)), class = "factor")
+  first_pos <- which(!duplicated(gid))
+  sp <- split.default(sub$log_ratio, f)
+  prob <- tol$reference_quantile
+  q_ref <- vapply(
+    sp,
+    function(v) stats::quantile(v, probs = prob, names = FALSE),
+    numeric(1L),
+    USE.NAMES = FALSE
+  )
+  out_cols <- c(
+    lapply(stats::setNames(sk, sk), function(cn) sub[[cn]][first_pos]),
+    list(n_reference = lengths(sp, use.names = FALSE), q_reference = q_ref)
+  )
+  tibble::new_tibble(out_cols, nrow = n_g)
 }
 
 # A seam log-ratio is evidence only where both its rows are observations.
@@ -1455,9 +1538,10 @@ seam_gate <- function(
   # them, which is what keeps one physical cell's compartments apart.
   keys <- unique(c(.compartment_cell_cols(cells), "crop_name"))
   scored <- .sg_cell_shares(cells)
+  year_idx <- .slp_sg_year_index(scored)
   plan <- .sg_cell_pair_plan(gates)
-  rates <- .sg_scan_cell_pairs(scored, plan, keys, tol)
-  regime <- .sg_regime_mismatch(scored, gates, keys)
+  rates <- .sg_scan_cell_pairs(scored, plan, keys, tol, year_idx = year_idx)
+  regime <- .sg_regime_mismatch(scored, gates, keys, year_idx = year_idx)
   .sg_tier_c_gate(plan, rates, regime, tol)
 }
 
@@ -1467,7 +1551,8 @@ seam_gate <- function(
   } else {
     as.numeric(cells$rainfed_ha) + as.numeric(cells$irrigated_ha)
   }
-  n_dropped <- sum(!is.finite(harvested))
+  fin <- is.finite(harvested)
+  n_dropped <- sum(!fin)
   if (n_dropped > 0L) {
     cli::cli_warn(
       "Tier C dropped {n_dropped} of {nrow(cells)} {.arg cells} row{?s} whose
@@ -1475,13 +1560,23 @@ seam_gate <- function(
        total nor the scan."
     )
   }
-  cells |>
-    dplyr::mutate(harvested_ha = harvested) |>
-    dplyr::filter(is.finite(harvested_ha)) |>
-    dplyr::mutate(
-      cell_share = harvested_ha / sum(harvested_ha),
-      .by = dplyr::all_of(c("polity_code", "crop_name", "year"))
-    )
+  sub <- if (n_dropped > 0L) cells[fin, , drop = FALSE] else cells
+  h_fin <- if (n_dropped > 0L) harvested[fin] else harvested
+  n <- nrow(sub)
+  if (n == 0L) {
+    out_cols <- as.list(sub)
+    out_cols$harvested_ha <- numeric(0L)
+    out_cols$cell_share <- numeric(0L)
+    return(tibble::new_tibble(out_cols, nrow = 0L))
+  }
+  gid <- vctrs::vec_group_id(sub[c("polity_code", "crop_name", "year")])
+  n_g <- attr(gid, "n")
+  f <- structure(gid, levels = as.character(seq_len(n_g)), class = "factor")
+  tot <- .slp_sg_sum_by_f(h_fin, f)
+  out_cols <- as.list(sub)
+  out_cols$harvested_ha <- h_fin
+  out_cols$cell_share <- h_fin / tot[gid]
+  tibble::new_tibble(out_cols, nrow = n)
 }
 
 # The three pairs the plan names, as the offset of each pair's FIRST year
@@ -1497,31 +1592,119 @@ seam_gate <- function(
     dplyr::select(polity_code, seam_year, role, y1, y2)
 }
 
-.sg_scan_cell_pairs <- function(scored, plan, keys, tol) {
+.sg_scan_cell_pairs <- function(scored, plan, keys, tol, year_idx = NULL) {
+  if (is.null(year_idx)) {
+    year_idx <- .slp_sg_year_index(scored)
+  }
   windows <- dplyr::distinct(plan, y1, y2)
   purrr::map2(
     windows$y1,
     windows$y2,
     function(from, to) {
       codes <- unique(plan$polity_code[plan$y1 == from & plan$y2 == to])
-      .sg_scan_one_pair(scored, from, to, codes, keys, tol)
+      .sg_scan_one_pair(
+        scored,
+        from,
+        to,
+        codes,
+        keys,
+        tol,
+        year_idx = year_idx
+      )
     }
   ) |>
     purrr::list_rbind()
 }
 
 # One `check_series_jumps()` call, on this pair's two years only.
-.sg_scan_one_pair <- function(scored, from, to, codes, keys, tol) {
-  pair <- dplyr::filter(scored, year %in% c(from, to), polity_code %in% codes)
-  # Hectare floor `check_series_jumps()` cannot express (its floor sees shares).
-  keep <- pair |>
-    dplyr::summarise(max_ha = max(harvested_ha), .by = dplyr::all_of(keys)) |>
-    dplyr::filter(max_ha >= tol$cell_min_ha)
-  pair <- dplyr::semi_join(pair, keep, by = keys)
-  both <- pair |>
-    dplyr::summarise(n = dplyr::n_distinct(year), .by = dplyr::all_of(keys)) |>
-    dplyr::filter(n == 2L)
-  flags <- .sg_scan_jumps(dplyr::semi_join(pair, both, by = keys), keys, tol)
+.sg_scan_one_pair <- function(
+  scored,
+  from,
+  to,
+  codes,
+  keys,
+  tol,
+  year_idx = NULL
+) {
+  if (is.null(year_idx)) {
+    year_idx <- .slp_sg_year_index(scored)
+  }
+  idx_from <- year_idx[[as.character(as.integer(from))]]
+  idx_to <- year_idx[[as.character(as.integer(to))]]
+  if (!is.null(idx_from) && length(idx_from) > 0L) {
+    idx_from <- idx_from[scored$polity_code[idx_from] %in% codes]
+  }
+  if (!is.null(idx_to) && length(idx_to) > 0L) {
+    idx_to <- idx_to[scored$polity_code[idx_to] %in% codes]
+  }
+
+  both <- tibble::tibble(polity_code = character())
+  flags <- tibble::tibble(polity_code = character())
+
+  if (length(idx_from) > 0L && length(idx_to) > 0L) {
+    df_from <- scored[idx_from, keys, drop = FALSE]
+    df_to <- scored[idx_to, keys, drop = FALSE]
+    fast_ok <- (to - from == 1) &&
+      !vctrs::vec_duplicate_any(df_from) &&
+      !vctrs::vec_duplicate_any(df_to)
+    if (fast_ok) {
+      m_idx <- vctrs::vec_match(df_from, df_to)
+      hit <- which(!is.na(m_idx))
+      if (length(hit) > 0L) {
+        f_rows <- idx_from[hit]
+        t_rows <- idx_to[m_idx[hit]]
+        max_ha <- pmax(scored$harvested_ha[f_rows], scored$harvested_ha[t_rows])
+        ok <- which(max_ha >= tol$cell_min_ha)
+        if (length(ok) > 0L) {
+          f_ok <- f_rows[ok]
+          t_ok <- t_rows[ok]
+          pol_ok <- scored$polity_code[f_ok]
+          both <- tibble::new_tibble(
+            list(polity_code = pol_ok),
+            nrow = length(pol_ok)
+          )
+          v_prev <- as.double(scored$cell_share[f_ok])
+          v_now <- as.double(scored$cell_share[t_ok])
+          ratio <- v_now / v_prev
+          lo <- tol$cell_ratio_bounds[[1L]]
+          hi <- tol$cell_ratio_bounds[[2L]]
+          flagged <- !is.na(v_prev) &
+            !is.na(v_now) &
+            v_prev > 0 &
+            v_now > 0 &
+            (ratio < lo | ratio > hi)
+          if (any(flagged)) {
+            pol_fl <- pol_ok[flagged]
+            flags <- tibble::new_tibble(
+              list(polity_code = pol_fl),
+              nrow = length(pol_fl)
+            )
+          }
+        }
+      }
+    } else {
+      pair <- scored[c(idx_from, idx_to), , drop = FALSE]
+      keep <- pair |>
+        dplyr::summarise(
+          max_ha = max(harvested_ha),
+          .by = dplyr::all_of(keys)
+        ) |>
+        dplyr::filter(max_ha >= tol$cell_min_ha)
+      pair <- dplyr::semi_join(pair, keep, by = keys)
+      both <- pair |>
+        dplyr::summarise(
+          n = dplyr::n_distinct(year),
+          .by = dplyr::all_of(keys)
+        ) |>
+        dplyr::filter(n == 2L)
+      flags <- .sg_scan_jumps(
+        dplyr::semi_join(pair, both, by = keys),
+        keys,
+        tol
+      )
+    }
+  }
+
   tibble::tibble(polity_code = codes, y1 = from, y2 = to) |>
     dplyr::left_join(
       dplyr::count(both, polity_code, name = "n_series"),
@@ -1556,7 +1739,7 @@ seam_gate <- function(
 # The regime-identity assertion: a within-unit weight regime that flips
 # at the seam makes the cell series discontinuous by construction, which
 # no flag-rate comparison can separate from a step in the data.
-.sg_regime_mismatch <- function(scored, gates, keys) {
+.sg_regime_mismatch <- function(scored, gates, keys, year_idx = NULL) {
   if (!rlang::has_name(scored, "regime")) {
     return(dplyr::mutate(
       gates,
@@ -1564,23 +1747,82 @@ seam_gate <- function(
       n_regime_mismatch = NA_integer_
     ))
   }
-  wanted <- gates |>
-    tidyr::expand_grid(offset = c(-1L, 0L)) |>
-    dplyr::mutate(year = as.integer(seam_year) + offset) |>
-    dplyr::select(polity_code, seam_year, year)
-  mismatched <- scored |>
-    dplyr::select(dplyr::all_of(c(keys, "year")), regime) |>
-    dplyr::inner_join(
-      wanted,
-      by = c("polity_code", "year"),
-      relationship = "many-to-many"
-    ) |>
-    dplyr::summarise(
-      n_regime = dplyr::n_distinct(regime),
-      n_years = dplyr::n_distinct(year),
-      .by = dplyr::all_of(c(keys, "seam_year"))
-    ) |>
-    dplyr::filter(n_years == 2L, n_regime > 1L) |>
+  if (is.null(year_idx)) {
+    year_idx <- .slp_sg_year_index(scored)
+  }
+  seam_years <- unique(as.integer(gates$seam_year))
+  mm_pol <- character()
+  mm_sy <- integer()
+
+  for (sy in seam_years) {
+    codes <- unique(gates$polity_code[as.integer(gates$seam_year) == sy])
+    idx_from <- year_idx[[as.character(sy - 1L)]]
+    idx_to <- year_idx[[as.character(sy)]]
+    if (!is.null(idx_from) && length(idx_from) > 0L) {
+      idx_from <- idx_from[scored$polity_code[idx_from] %in% codes]
+    }
+    if (!is.null(idx_to) && length(idx_to) > 0L) {
+      idx_to <- idx_to[scored$polity_code[idx_to] %in% codes]
+    }
+    if (length(idx_from) == 0L || length(idx_to) == 0L) {
+      next
+    }
+    df_from <- scored[idx_from, keys, drop = FALSE]
+    df_to <- scored[idx_to, keys, drop = FALSE]
+    if (
+      !vctrs::vec_duplicate_any(df_from) &&
+        !vctrs::vec_duplicate_any(df_to)
+    ) {
+      m_idx <- vctrs::vec_match(df_from, df_to)
+      hit <- which(!is.na(m_idx))
+      if (length(hit) > 0L) {
+        r1 <- scored$regime[idx_from[hit]]
+        r2 <- scored$regime[idx_to[m_idx[hit]]]
+        diff_r <- (is.na(r1) != is.na(r2)) |
+          (!is.na(r1) & !is.na(r2) & r1 != r2)
+        if (any(diff_r)) {
+          p_hit <- scored$polity_code[idx_from[hit[diff_r]]]
+          mm_pol <- c(mm_pol, p_hit)
+          mm_sy <- c(mm_sy, rep(sy, length(p_hit)))
+        }
+      }
+    } else {
+      sub <- scored[
+        c(idx_from, idx_to),
+        c(keys, "year", "regime"),
+        drop = FALSE
+      ]
+      reg_u <- unique(sub$regime)
+      reg_id <- match(sub$regime, reg_u)
+      dt_all <- data.table::as.data.table(sub[, keys, drop = FALSE])
+      data.table::set(dt_all, j = "yr_lo", value = as.integer(sub$year))
+      data.table::set(dt_all, j = "yr_hi", value = as.integer(sub$year))
+      data.table::set(dt_all, j = "rg_lo", value = reg_id)
+      data.table::set(dt_all, j = "rg_hi", value = reg_id)
+      lo_dt <- dt_all[,
+        lapply(.SD, min),
+        by = keys,
+        .SDcols = c("yr_lo", "rg_lo")
+      ]
+      hi_dt <- dt_all[,
+        lapply(.SD, max),
+        by = keys,
+        .SDcols = c("yr_hi", "rg_hi")
+      ]
+      bad <- lo_dt[["yr_lo"]] < hi_dt[["yr_hi"]] &
+        lo_dt[["rg_lo"]] < hi_dt[["rg_hi"]]
+      if (any(bad)) {
+        p_hit <- lo_dt[["polity_code"]][bad]
+        mm_pol <- c(mm_pol, p_hit)
+        mm_sy <- c(mm_sy, rep(sy, length(p_hit)))
+      }
+    }
+  }
+
+  mismatched <- tibble::new_tibble(
+    list(polity_code = mm_pol, seam_year = mm_sy),
+    nrow = length(mm_pol)
+  ) |>
     dplyr::count(polity_code, seam_year, name = "n_regime_mismatch")
   gates |>
     dplyr::left_join(mismatched, by = c("polity_code", "seam_year")) |>
@@ -1739,4 +1981,38 @@ seam_gate <- function(
            {unchecked} with the regime axis unchecked."
   ))
   invisible(NULL)
+}
+
+# --- Performance helpers (.slp_sg_*) ----------------------------------------
+
+.slp_sg_same_next <- function(df, cols) {
+  n <- nrow(df)
+  if (n <= 1L) {
+    return(logical(0L))
+  }
+  same <- rep(TRUE, n - 1L)
+  for (cn in cols) {
+    v <- df[[cn]]
+    a <- v[-n]
+    b <- v[-1L]
+    na_a <- is.na(a)
+    na_b <- is.na(b)
+    same <- same & ((na_a & na_b) | (!na_a & !na_b & a == b))
+  }
+  same
+}
+
+.slp_sg_year_index <- function(df) {
+  if (is.null(df) || nrow(df) == 0L) {
+    return(list())
+  }
+  yr <- as.integer(df$year)
+  u <- sort(unique(yr))
+  g <- match(yr, u)
+  f <- structure(g, levels = as.character(u), class = "factor")
+  split.default(seq_len(nrow(df)), f)
+}
+
+.slp_sg_sum_by_f <- function(x, f) {
+  vapply(split.default(x, f), sum, numeric(1L), USE.NAMES = FALSE)
 }
