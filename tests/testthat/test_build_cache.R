@@ -444,39 +444,20 @@ test_that("get_primary_production strips private .cb_extracts and scoped builds 
 test_that(".clear_cbs_cache removes CBS slots while preserving primary_prod", {
   local_isolated_build_cache()
 
+  built_key <- whep:::.cache_key("cbs_built", NULL, "byproduct_residual")
+  wide_key <- whep:::.cache_key("cbs_wide", 2010L, "byproduct_residual")
   assign(
     "primary_prod",
     tibble::tibble(year = 2010L),
     envir = whep:::.build_cache
   )
-  assign(
-    "cbs_built__byproduct_residual",
-    tibble::tibble(year = 2010L),
-    envir = whep:::.build_cache
-  )
-  assign(
-    "cbs_wide__byproduct_residual__2010__2010",
-    tibble::tibble(year = 2010L),
-    envir = whep:::.build_cache
-  )
+  assign(built_key, tibble::tibble(year = 2010L), envir = whep:::.build_cache)
+  assign(wide_key, tibble::tibble(year = 2010L), envir = whep:::.build_cache)
 
   removed <- whep:::.clear_cbs_cache()
 
-  expect_setequal(
-    removed,
-    c(
-      "cbs_built__byproduct_residual",
-      "cbs_wide__byproduct_residual__2010__2010"
-    )
-  )
+  expect_setequal(removed, c(built_key, wide_key))
   expect_true(exists("primary_prod", envir = whep:::.build_cache))
-  expect_false(
-    exists("cbs_built__byproduct_residual", envir = whep:::.build_cache)
-  )
-  expect_false(
-    exists(
-      "cbs_wide__byproduct_residual__2010__2010",
-      envir = whep:::.build_cache
-    )
-  )
+  expect_false(exists(built_key, envir = whep:::.build_cache))
+  expect_false(exists(wide_key, envir = whep:::.build_cache))
 })
