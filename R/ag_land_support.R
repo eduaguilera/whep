@@ -151,7 +151,8 @@ build_ag_land_support <- function(
     grassland = attr(grassland_tbl, "whep_surface_source") %||% "supplied"
   )
   out <- .als_finalise(cropland, grassland_tbl) |>
-    .als_resolve_validity_native(polity_validity)
+    .als_resolve_validity_native(polity_validity) |>
+    whep_carry_access(raw_cell_polity, cropland_ha, cropland, grassland_tbl)
   out$surface_source <- rep(
     .als_format_surface_source(surface_sources),
     nrow(out)
@@ -256,6 +257,7 @@ check_crop_area_coverage <- function(
       "area_ha"
     )
   names(uncovered)[names(uncovered) == "item_code"] <- item_col
+  uncovered <- whep_carry_access(uncovered, n_inputs, ag_land_support)
   if (nrow(uncovered) == 0L) {
     return(invisible(uncovered))
   }
@@ -366,7 +368,8 @@ check_crop_area_coverage <- function(
       year = .data$year,
       land_use = "cropland",
       area_ha = .data$type_ha * .data$crop_frac * .data$polity_frac
-    )
+    ) |>
+    whep_carry_access(cropland_ha, cell_polity, composition)
 }
 
 # Per-cell PHYSICAL cropland hectares, summed over the LUH2 cropland classes.
@@ -405,7 +408,7 @@ check_crop_area_coverage <- function(
     by = c("lon", "lat", "year")
   ]
   dt <- dt[is.finite(type_ha) & type_ha > 0]
-  out <- .als_dt_to_tibble(dt)
+  out <- whep_carry_access(.als_dt_to_tibble(dt), raw)
   attr(out, "whep_surface_source") <- src
   out
 }
@@ -477,14 +480,7 @@ check_crop_area_coverage <- function(
   combined <- dplyr::bind_rows(placed, moved) |>
     dplyr::inner_join(.als_crop_item_codes(), by = "item_prod_code")
   if (nrow(combined) == 0L) {
-    return(tibble::tibble(
-      lon = double(),
-      lat = double(),
-      polity_code = character(),
-      year = integer(),
-      item_cbs_code = integer(),
-      crop_frac = double()
-    ))
+    return(.als_empty_composition(weights, fallback, national))
   }
   dt <- data.table::setDT(list(
     lon = combined$lon,
@@ -500,14 +496,7 @@ check_crop_area_coverage <- function(
   ]
   dt <- dt[is.finite(harvested_ha) & harvested_ha > 0]
   if (nrow(dt) == 0L) {
-    return(tibble::tibble(
-      lon = double(),
-      lat = double(),
-      polity_code = character(),
-      year = integer(),
-      item_cbs_code = integer(),
-      crop_frac = double()
-    ))
+    return(.als_empty_composition(weights, fallback, national))
   }
   tot <- dt[,
     .(area_ha = sum(harvested_ha)),
@@ -519,7 +508,23 @@ check_crop_area_coverage <- function(
     c("crop_frac") := harvested_ha / area_ha
   ]
   dt[, harvested_ha := NULL]
-  .als_dt_to_tibble(dt)
+  whep_carry_access(.als_dt_to_tibble(dt), weights, fallback, national)
+}
+
+.als_empty_composition <- function(weights, fallback, national) {
+  whep_carry_access(
+    tibble::tibble(
+      lon = double(),
+      lat = double(),
+      polity_code = character(),
+      year = integer(),
+      item_cbs_code = integer(),
+      crop_frac = double()
+    ),
+    weights,
+    fallback,
+    national
+  )
 }
 
 # The national harvested area per polity, production item and year, the area
@@ -727,7 +732,8 @@ check_crop_area_coverage <- function(
       polity_code = .data$polity_code,
       year = .data$year,
       area_ha = (.data$pasture_ha + .data$rangeland_ha) * .data$polity_frac
-    )
+    ) |>
+    whep_carry_access(raw, cell_polity)
   attr(out, "whep_surface_source") <- src
   out
 }
@@ -819,11 +825,11 @@ check_crop_area_coverage <- function(
 .als_finalise <- function(cropland, grassland) {
   dt <- data.table::rbindlist(list(cropland, grassland), use.names = TRUE)
   if (nrow(dt) == 0L) {
-    return(.als_empty())
+    return(whep_carry_access(.als_empty(), cropland, grassland))
   }
   dt <- dt[!is.na(polity_code) & is.finite(area_ha) & area_ha > 0]
   if (nrow(dt) == 0L) {
-    return(.als_empty())
+    return(whep_carry_access(.als_empty(), cropland, grassland))
   }
   dt <- dt[,
     .(area_ha = sum(area_ha)),
@@ -834,7 +840,7 @@ check_crop_area_coverage <- function(
     c("year", "polity_code", "lon", "lat", "item_cbs_code"),
     na.last = TRUE
   )
-  .als_dt_to_tibble(dt)
+  whep_carry_access(.als_dt_to_tibble(dt), cropland, grassland)
 }
 
 .als_resolve_validity_native <- function(table, polity_validity) {
@@ -1024,94 +1030,125 @@ check_crop_area_coverage <- function(
     dplyr::distinct(.data$item_prod_code, .data$item_cbs_code)
 }
 
+.cca_land_use_mask <- function(land_use, keep_cropland = TRUE) {
+  u <- unique(land_use)
+  if (isTRUE(keep_cropland)) {
+    ok <- u[is.na(u) | tolower(u) == "cropland"]
+  } else {
+    ok <- u[is.na(u) | tolower(u) != "grassland"]
+  }
+  land_use %in% ok
+}
+
 .cca_crop_n_totals <- function(n_inputs, item_key, n_col, tol) {
   grass <- c(3000L, 3002L, 3003L)
-  tbl <- tibble::as_tibble(n_inputs)
-  if (rlang::has_name(tbl, "land_use")) {
-    tbl <- dplyr::filter(
-      tbl,
-      is.na(.data$land_use) | tolower(.data$land_use) != "grassland"
-    )
+  keep <- rep(TRUE, nrow(n_inputs))
+  if (rlang::has_name(n_inputs, "land_use")) {
+    keep <- .cca_land_use_mask(n_inputs$land_use, keep_cropland = FALSE)
   }
-  if (isTRUE(item_key$map_prod_to_cbs)) {
-    tbl <- tbl |>
-      dplyr::mutate(
-        item_prod_code = .as_integer_quiet(.data$item_prod_code)
-      ) |>
-      dplyr::filter(!is.na(.data$item_prod_code)) |>
-      dplyr::left_join(.cca_prod_to_cbs_lookup(), by = "item_prod_code")
-  }
+  pol <- as.character(n_inputs$polity_code[keep])
+  yr <- as.integer(n_inputs$year[keep])
+  n_val <- as.numeric(n_inputs[[n_col]][keep])
   item_col <- item_key$item_col
-  tbl <- tbl |>
-    dplyr::transmute(
-      polity_code = as.character(.data$polity_code),
-      item_code = .as_integer_quiet(.data[[item_col]]),
-      year = as.integer(.data$year),
-      n_val = as.numeric(.data[[n_col]])
-    ) |>
-    dplyr::filter(
-      !is.na(.data$polity_code),
-      !is.na(.data$year),
-      !is.na(.data$item_code),
-      is.finite(.data$n_val)
-    )
-  if (identical(item_col, "item_cbs_code")) {
-    tbl <- dplyr::filter(tbl, !.data$item_code %in% grass)
+
+  if (isTRUE(item_key$map_prod_to_cbs)) {
+    prod_code <- .as_integer_quiet(n_inputs$item_prod_code[keep])
+    ok_p <- which(!is.na(prod_code))
+    if (length(ok_p) == 0L) {
+      return(whep_carry_access(
+        tibble::tibble(
+          polity_code = character(),
+          item_code = integer(),
+          year = integer(),
+          n_input_t = double()
+        ),
+        n_inputs
+      ))
+    }
+    raw_dt <- data.table::setDT(list(
+      polity_code = pol[ok_p],
+      item_prod_code = prod_code[ok_p],
+      year = yr[ok_p],
+      n_val = n_val[ok_p]
+    ))
+    lu_dt <- data.table::as.data.table(.cca_prod_to_cbs_lookup())
+    joined <- lu_dt[raw_dt, on = "item_prod_code", allow.cartesian = TRUE]
+    pol <- joined$polity_code
+    yr <- joined$year
+    n_val <- joined$n_val
+    item_code <- joined$item_cbs_code
+  } else {
+    item_code <- .as_integer_quiet(n_inputs[[item_col]][keep])
   }
-  if (nrow(tbl) == 0L) {
-    return(tibble::tibble(
-      polity_code = character(),
-      item_code = integer(),
-      year = integer(),
-      n_input_t = double()
+
+  ok <- !is.na(pol) & !is.na(yr) & !is.na(item_code) & is.finite(n_val)
+  if (identical(item_col, "item_cbs_code")) {
+    ok <- ok & !(item_code %in% grass)
+  }
+  idx <- which(ok)
+  if (length(idx) == 0L) {
+    return(whep_carry_access(
+      tibble::tibble(
+        polity_code = character(),
+        item_code = integer(),
+        year = integer(),
+        n_input_t = double()
+      ),
+      n_inputs
     ))
   }
-  tbl |>
-    dplyr::summarise(
-      n_input_t = sum(.data$n_val),
-      .by = c("polity_code", "item_code", "year")
-    ) |>
-    dplyr::filter(is.finite(.data$n_input_t), .data$n_input_t > tol)
+  dt <- data.table::setDT(list(
+    polity_code = pol[idx],
+    item_code = item_code[idx],
+    year = yr[idx],
+    n_val = n_val[idx]
+  ))
+  agg <- dt[,
+    list(n_input_t = sum(n_val)),
+    by = c("polity_code", "item_code", "year")
+  ]
+  agg <- agg[is.finite(agg$n_input_t) & agg$n_input_t > tol]
+  whep_carry_access(.als_dt_to_tibble(agg), n_inputs)
 }
 
 .cca_crop_area_totals <- function(ag_land_support, item_col) {
   grass <- c(3000L, 3002L, 3003L)
-  tbl <- tibble::as_tibble(ag_land_support)
-  if (rlang::has_name(tbl, "land_use")) {
-    tbl <- dplyr::filter(
-      tbl,
-      is.na(.data$land_use) | tolower(.data$land_use) == "cropland"
-    )
+  keep <- rep(TRUE, nrow(ag_land_support))
+  if (rlang::has_name(ag_land_support, "land_use")) {
+    keep <- .cca_land_use_mask(ag_land_support$land_use, keep_cropland = TRUE)
   }
-  tbl <- tbl |>
-    dplyr::transmute(
-      polity_code = as.character(.data$polity_code),
-      item_code = .as_integer_quiet(.data[[item_col]]),
-      year = as.integer(.data$year),
-      area_ha = as.numeric(.data$area_ha)
-    ) |>
-    dplyr::filter(
-      !is.na(.data$polity_code),
-      !is.na(.data$year),
-      !is.na(.data$item_code),
-      is.finite(.data$area_ha)
-    )
+  pol <- as.character(ag_land_support$polity_code[keep])
+  item_code <- .as_integer_quiet(ag_land_support[[item_col]][keep])
+  yr <- as.integer(ag_land_support$year[keep])
+  area <- as.numeric(ag_land_support$area_ha[keep])
+
+  ok <- !is.na(pol) & !is.na(yr) & !is.na(item_code) & is.finite(area)
   if (identical(item_col, "item_cbs_code")) {
-    tbl <- dplyr::filter(tbl, !.data$item_code %in% grass)
+    ok <- ok & !(item_code %in% grass)
   }
-  if (nrow(tbl) == 0L) {
-    return(tibble::tibble(
-      polity_code = character(),
-      item_code = integer(),
-      year = integer(),
-      area_ha = double()
+  idx <- which(ok)
+  if (length(idx) == 0L) {
+    return(whep_carry_access(
+      tibble::tibble(
+        polity_code = character(),
+        item_code = integer(),
+        year = integer(),
+        area_ha = double()
+      ),
+      ag_land_support
     ))
   }
-  tbl |>
-    dplyr::summarise(
-      area_ha = sum(.data$area_ha),
-      .by = c("polity_code", "item_code", "year")
-    )
+  dt <- data.table::setDT(list(
+    polity_code = pol[idx],
+    item_code = item_code[idx],
+    year = yr[idx],
+    area_ha = area[idx]
+  ))
+  agg <- dt[,
+    list(area_ha = sum(area_ha)),
+    by = c("polity_code", "item_code", "year")
+  ]
+  whep_carry_access(.als_dt_to_tibble(agg), ag_land_support)
 }
 
 .cca_empty_result <- function(item_col) {

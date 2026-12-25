@@ -583,17 +583,44 @@ read_soil_texture_fao <- function(
   attrs
 }
 
+# Per-map-unit share-weighted mean of a single numeric column via GForce
+# data.table, reproducing `dplyr::summarise(weighted.mean(val, share),
+# .by = "mu_global")` in first-appearance `mu_global` order.
+.hwsd_weighted_mu_mean <- function(mu_global, val, share, col_name) {
+  if (length(mu_global) == 0L) {
+    cols <- list(mu_global[0L], double())
+    names(cols) <- c("mu_global", col_name)
+    return(tibble::new_tibble(cols, nrow = 0L))
+  }
+  w <- as.numeric(share)
+  dt <- data.table::setDT(list(
+    mu_global = mu_global,
+    .hwsd_num = as.numeric(val) * w,
+    .hwsd_den = w
+  ))
+  agg <- dt[,
+    list(.hwsd_num = sum(.hwsd_num), .hwsd_den = sum(.hwsd_den)),
+    by = mu_global
+  ]
+  cols <- list(agg$mu_global, agg$.hwsd_num / agg$.hwsd_den)
+  names(cols) <- c("mu_global", col_name)
+  tibble::new_tibble(cols, nrow = nrow(agg))
+}
+
 # Per-map-unit share-weighted topsoil clay fraction (% weight), used by
 # `.derive_hwsd_clay()` in R/spatial_support.R.
 .derive_map_unit_clay <- function(attrs) {
-  attrs |>
+  attrs <- attrs |>
     .check_hwsd_range("share", min = 0, max = 100, min_inclusive = FALSE) |>
-    .check_hwsd_range("t_clay", min = 0, max = 100) |>
-    dplyr::filter(!is.na(.data$t_clay)) |>
-    dplyr::summarise(
-      clay_pct = stats::weighted.mean(.data$t_clay, .data$share),
-      .by = "mu_global"
-    )
+    .check_hwsd_range("t_clay", min = 0, max = 100)
+  keep <- which(!is.na(attrs$t_clay))
+  out <- .hwsd_weighted_mu_mean(
+    attrs$mu_global[keep],
+    attrs$t_clay[keep],
+    attrs$share[keep],
+    "clay_pct"
+  )
+  whep_carry_access(out, attrs)
 }
 
 # Per-map-unit topsoil carbon stock (MgC/ha), share-weighted over the map
@@ -610,30 +637,25 @@ read_soil_texture_fao <- function(
 # nothing rather than zero, so it is dropped from its map unit's mean
 # instead of dragging it down.
 .derive_map_unit_soc <- function(attrs, bulk_density) {
-  attrs |>
-    .check_hwsd_soc_values(bulk_density) |>
-    dplyr::mutate(
-      bulk = if (bulk_density == "measured") {
-        dplyr::coalesce(.data$t_bulk_density, .data$t_ref_bulk_density)
-      } else {
-        .data$t_ref_bulk_density
-      },
-      gravel = dplyr::coalesce(.data$t_gravel, 0) / 100
-    ) |>
-    dplyr::filter(!is.na(.data$t_oc), !is.na(.data$bulk)) |>
-    dplyr::mutate(
-      soc_obs_mgc_ha = .data$t_oc *
-        .data$bulk *
-        .data$topsoil_depth_cm *
-        (1 - .data$gravel)
-    ) |>
-    dplyr::summarise(
-      soc_obs_mgc_ha = stats::weighted.mean(
-        .data$soc_obs_mgc_ha,
-        .data$share
-      ),
-      .by = "mu_global"
-    )
+  attrs <- .check_hwsd_soc_values(attrs, bulk_density)
+  bulk <- if (bulk_density == "measured") {
+    dplyr::coalesce(attrs$t_bulk_density, attrs$t_ref_bulk_density)
+  } else {
+    attrs$t_ref_bulk_density
+  }
+  keep <- which(!is.na(attrs$t_oc) & !is.na(bulk))
+  gravel <- dplyr::coalesce(attrs$t_gravel[keep], 0) / 100
+  soc_val <- attrs$t_oc[keep] *
+    bulk[keep] *
+    attrs$topsoil_depth_cm[keep] *
+    (1 - gravel)
+  out <- .hwsd_weighted_mu_mean(
+    attrs$mu_global[keep],
+    soc_val,
+    attrs$share[keep],
+    "soc_obs_mgc_ha"
+  )
+  whep_carry_access(out, attrs)
 }
 
 # Per-map-unit topsoil fine-earth mass (Mg/ha) and carbon stock (Mg C/ha),
@@ -646,29 +668,44 @@ read_soil_texture_fao <- function(
 # mass and leaves only the carbon mean.
 .derive_map_unit_soil_mass <- function(attrs, bulk_density) {
   attrs <- .check_hwsd_soc_values(attrs, bulk_density)
-  soils <- attrs |>
-    dplyr::mutate(
-      bulk = if (bulk_density == "measured") {
-        dplyr::coalesce(.data$t_bulk_density, .data$t_ref_bulk_density)
-      } else {
-        .data$t_ref_bulk_density
-      },
-      gravel = dplyr::coalesce(.data$t_gravel, 0) / 100
-    ) |>
-    dplyr::filter(!is.na(.data$bulk)) |>
-    dplyr::mutate(
-      soil_mass_mg_ha = .data$bulk *
-        .data$topsoil_depth_cm *
-        100 *
-        (1 - .data$gravel)
-    )
-  mass <- dplyr::summarise(
-    soils,
-    soil_mass_mg_ha = stats::weighted.mean(.data$soil_mass_mg_ha, .data$share),
-    .by = "mu_global"
+  bulk <- if (bulk_density == "measured") {
+    dplyr::coalesce(attrs$t_bulk_density, attrs$t_ref_bulk_density)
+  } else {
+    attrs$t_ref_bulk_density
+  }
+  keep_m <- which(!is.na(bulk))
+  gravel_m <- dplyr::coalesce(attrs$t_gravel[keep_m], 0) / 100
+  mass_val <- bulk[keep_m] *
+    attrs$topsoil_depth_cm[keep_m] *
+    100 *
+    (1 - gravel_m)
+  mass <- .hwsd_weighted_mu_mean(
+    attrs$mu_global[keep_m],
+    mass_val,
+    attrs$share[keep_m],
+    "soil_mass_mg_ha"
   )
-  carbon <- .derive_map_unit_soc(attrs, bulk_density)
-  dplyr::left_join(mass, carbon, by = "mu_global")
+  keep_c <- which(!is.na(attrs$t_oc[keep_m]))
+  soc_val <- attrs$t_oc[keep_m[keep_c]] *
+    bulk[keep_m[keep_c]] *
+    attrs$topsoil_depth_cm[keep_m[keep_c]] *
+    (1 - gravel_m[keep_c])
+  carbon <- .hwsd_weighted_mu_mean(
+    attrs$mu_global[keep_m[keep_c]],
+    soc_val,
+    attrs$share[keep_m[keep_c]],
+    "soc_obs_mgc_ha"
+  )
+  idx <- match(mass$mu_global, carbon$mu_global)
+  out <- tibble::new_tibble(
+    list(
+      mu_global = mass$mu_global,
+      soil_mass_mg_ha = mass$soil_mass_mg_ha,
+      soc_obs_mgc_ha = carbon$soc_obs_mgc_ha[idx]
+    ),
+    nrow = nrow(mass)
+  )
+  whep_carry_access(out, attrs)
 }
 
 # Resolve the HWSD data directory from the argument, else the env var.
@@ -721,21 +758,47 @@ read_soil_texture_fao <- function(
 # For each map unit, pick the dominant (largest summed share) USDA texture
 # class code. Shared by the pH and soil-hydraulic derivations.
 .derive_dominant_texture <- function(hwsd_attr) {
-  hwsd_attr |>
+  hwsd_attr <- hwsd_attr |>
     .check_hwsd_range("share", min = 0, max = 100, min_inclusive = FALSE) |>
-    .check_hwsd_range("t_usda_tex", min = 0, min_inclusive = FALSE) |>
-    dplyr::filter(!is.na(.data$t_usda_tex)) |>
-    dplyr::summarise(
-      tex_share = sum(.data$share, na.rm = TRUE),
-      .by = c("mu_global", "t_usda_tex")
-    ) |>
-    dplyr::slice_max(
-      .data$tex_share,
-      n = 1,
-      with_ties = FALSE,
-      by = "mu_global"
-    ) |>
-    dplyr::select("mu_global", "t_usda_tex")
+    .check_hwsd_range("t_usda_tex", min = 0, min_inclusive = FALSE)
+  .derive_dominant_tex_checked(hwsd_attr)
+}
+
+.derive_dominant_tex_checked <- function(hwsd_attr) {
+  keep <- which(!is.na(hwsd_attr$t_usda_tex))
+  if (length(keep) == 0L) {
+    return(whep_carry_access(
+      tibble::new_tibble(
+        list(
+          mu_global = hwsd_attr$mu_global[0L],
+          t_usda_tex = hwsd_attr$t_usda_tex[0L]
+        ),
+        nrow = 0L
+      ),
+      hwsd_attr
+    ))
+  }
+  dt <- data.table::setDT(list(
+    mu_global = hwsd_attr$mu_global[keep],
+    t_usda_tex = hwsd_attr$t_usda_tex[keep],
+    share = as.numeric(hwsd_attr$share[keep])
+  ))
+  sums <- dt[,
+    list(tex_share = sum(share, na.rm = TRUE)),
+    by = c("mu_global", "t_usda_tex")
+  ]
+  mu_order <- unique(sums$mu_global)
+  data.table::setorderv(sums, "tex_share", -1L, na.last = TRUE)
+  best <- sums[!duplicated(sums$mu_global)]
+  ord <- match(mu_order, best$mu_global)
+  out <- tibble::new_tibble(
+    list(
+      mu_global = best$mu_global[ord],
+      t_usda_tex = best$t_usda_tex[ord]
+    ),
+    nrow = length(ord)
+  )
+  whep_carry_access(out, hwsd_attr)
 }
 
 # For each map unit, pick the pH of its dominant (largest-share) USDA
@@ -755,21 +818,45 @@ read_soil_texture_fao <- function(
     .check_hwsd_range("share", min = 0, max = 100, min_inclusive = FALSE) |>
     .check_hwsd_range("t_usda_tex", min = 0, min_inclusive = FALSE) |>
     .check_hwsd_range("t_ph_h2o", min = 0, max = 14)
-  soils <- hwsd_attr |> dplyr::filter(!is.na(.data$t_usda_tex))
-  dom_tex <- .derive_dominant_texture(soils)
-  ph_data <- soils |>
-    dplyr::inner_join(dom_tex, by = c("mu_global", "t_usda_tex")) |>
-    dplyr::slice_max(
-      .data$share,
-      n = 1,
-      with_ties = FALSE,
-      by = "mu_global"
-    ) |>
-    dplyr::select("mu_global", "t_ph_h2o")
-  dom_tex |>
-    dplyr::inner_join(ph_data, by = "mu_global") |>
-    dplyr::filter(!is.na(.data$t_ph_h2o)) |>
-    dplyr::select("mu_global", "t_ph_h2o")
+  keep <- which(!is.na(hwsd_attr$t_usda_tex))
+  if (length(keep) == 0L) {
+    return(whep_carry_access(
+      tibble::new_tibble(
+        list(
+          mu_global = hwsd_attr$mu_global[0L],
+          t_ph_h2o = hwsd_attr$t_ph_h2o[0L]
+        ),
+        nrow = 0L
+      ),
+      hwsd_attr
+    ))
+  }
+  soils <- hwsd_attr[keep, , drop = FALSE]
+  dom_tex <- .derive_dominant_tex_checked(soils)
+  soils_dt <- data.table::setDT(list(
+    mu_global = soils$mu_global,
+    t_usda_tex = soils$t_usda_tex,
+    share = as.numeric(soils$share),
+    t_ph_h2o = soils$t_ph_h2o
+  ))
+  dom_dt <- data.table::setDT(list(
+    mu_global = dom_tex$mu_global,
+    t_usda_tex = dom_tex$t_usda_tex
+  ))
+  matched <- soils_dt[dom_dt, on = c("mu_global", "t_usda_tex"), nomatch = 0L]
+  data.table::setorderv(matched, "share", -1L, na.last = TRUE)
+  ph_best <- matched[!duplicated(matched$mu_global)]
+  idx <- match(dom_tex$mu_global, ph_best$mu_global)
+  ph_vals <- ph_best$t_ph_h2o[idx]
+  ok <- which(!is.na(ph_vals))
+  out <- tibble::new_tibble(
+    list(
+      mu_global = dom_tex$mu_global[ok],
+      t_ph_h2o = ph_vals[ok]
+    ),
+    nrow = length(ok)
+  )
+  whep_carry_access(out, hwsd_attr)
 }
 
 # Per map unit, the volumetric field capacity, wilting point and porosity of
@@ -900,14 +987,18 @@ read_soil_texture_fao <- function(
   histosol,
   limits = .hwsd_texture_fao_limits()
 ) {
-  dplyr::case_when(
-    histosol ~ "organic",
-    is.na(t_usda_tex) | is.na(t_clay) | is.na(t_sand) ~ NA_character_,
-    t_clay < limits[["coarse_clay_max_pct"]] &
-      t_sand > limits[["coarse_sand_min_pct"]] ~ "coarse",
-    t_clay > limits[["fine_clay_min_pct"]] ~ "fine",
-    .default = "medium"
+  is_missing <- is.na(t_usda_tex) | is.na(t_clay) | is.na(t_sand)
+  is_coarse <- t_clay < limits[["coarse_clay_max_pct"]] &
+    t_sand > limits[["coarse_sand_min_pct"]]
+  is_fine <- t_clay > limits[["fine_clay_min_pct"]]
+  mineral <- data.table::fifelse(
+    is_coarse,
+    "coarse",
+    data.table::fifelse(is_fine, "fine", "medium", na = "medium"),
+    na = data.table::fifelse(is_fine, "fine", "medium", na = "medium")
   )
+  mineral[is_missing] <- NA_character_
+  data.table::fifelse(histosol, "organic", mineral, na = mineral)
 }
 
 # A clay or sand fraction outside 0-100% means the extract is on another scale
@@ -956,20 +1047,44 @@ read_soil_texture_fao <- function(
 # components. Components without a class are skipped. A tie goes to the class
 # listed first in `classes`, so the answer does not depend on row order.
 .derive_dominant_class <- function(components, class_col, classes) {
-  components |>
-    .check_hwsd_range("share", min = 0, max = 100, min_inclusive = FALSE) |>
-    dplyr::filter(!is.na(.data[[class_col]])) |>
-    dplyr::summarise(
-      class_share = sum(.data$share, na.rm = TRUE),
-      .by = dplyr::all_of(c("mu_global", class_col))
-    ) |>
-    dplyr::arrange(
-      .data$mu_global,
-      dplyr::desc(.data$class_share),
-      match(.data[[class_col]], classes)
-    ) |>
-    dplyr::slice_head(n = 1, by = "mu_global") |>
-    dplyr::select("mu_global", dplyr::all_of(class_col))
+  components <- .check_hwsd_range(
+    components,
+    "share",
+    min = 0,
+    max = 100,
+    min_inclusive = FALSE
+  )
+  cls_vec <- components[[class_col]]
+  keep <- which(!is.na(cls_vec))
+  if (length(keep) == 0L) {
+    cols <- list(components$mu_global[0L], cls_vec[0L])
+    names(cols) <- c("mu_global", class_col)
+    return(whep_carry_access(tibble::new_tibble(cols, nrow = 0L), components))
+  }
+  dt <- data.table::setDT(list(
+    mu_global = components$mu_global[keep],
+    .hwsd_cls = cls_vec[keep],
+    share = as.numeric(components$share[keep])
+  ))
+  sums <- dt[,
+    list(class_share = sum(share, na.rm = TRUE)),
+    by = c("mu_global", ".hwsd_cls")
+  ]
+  data.table::set(
+    sums,
+    j = ".hwsd_rank",
+    value = match(sums$.hwsd_cls, classes)
+  )
+  data.table::setorderv(
+    sums,
+    c("mu_global", "class_share", ".hwsd_rank"),
+    c(1L, -1L, 1L),
+    na.last = TRUE
+  )
+  best <- sums[!duplicated(sums$mu_global)]
+  cols <- list(best$mu_global, best$.hwsd_cls)
+  names(cols) <- c("mu_global", class_col)
+  whep_carry_access(tibble::new_tibble(cols, nrow = nrow(best)), components)
 }
 
 # The drainage class of each map unit. A code the crosswalk does not hold is a
@@ -990,31 +1105,34 @@ read_soil_texture_fao <- function(
       class = "whep_hwsd_drainage_code"
     )
   }
-  attrs |>
-    dplyr::left_join(
-      dplyr::select(crosswalk, "drainage_code", "soil_drainage_class"),
-      by = c("drainage" = "drainage_code")
-    ) |>
-    .derive_dominant_class("soil_drainage_class", crosswalk$soil_drainage_class)
+  idx <- match(attrs$drainage, crosswalk$drainage_code)
+  attrs$soil_drainage_class <- crosswalk$soil_drainage_class[idx]
+  .derive_dominant_class(
+    attrs,
+    "soil_drainage_class",
+    crosswalk$soil_drainage_class
+  )
 }
 
 # The FAO texture class of each map unit.
 .derive_mu_texture_fao <- function(attrs) {
   limits <- .hwsd_texture_fao_limits()
   units <- .hwsd_histosol_units()
-  attrs |>
+  attrs <- attrs |>
     .check_hwsd_fractions() |>
-    .check_hwsd_range("t_usda_tex", min = 0, min_inclusive = FALSE) |>
-    dplyr::mutate(
-      soil_texture_fao = .hwsd_texture_fao_class(
-        .data$t_clay,
-        .data$t_sand,
-        .data$t_usda_tex,
-        .hwsd_is_histosol(.data$su_symbol74, .data$su_symbol90, units),
-        limits
-      )
-    ) |>
-    .derive_dominant_class("soil_texture_fao", .hwsd_texture_fao_classes())
+    .check_hwsd_range("t_usda_tex", min = 0, min_inclusive = FALSE)
+  attrs$soil_texture_fao <- .hwsd_texture_fao_class(
+    attrs$t_clay,
+    attrs$t_sand,
+    attrs$t_usda_tex,
+    .hwsd_is_histosol(attrs$su_symbol74, attrs$su_symbol90, units),
+    limits
+  )
+  .derive_dominant_class(
+    attrs,
+    "soil_texture_fao",
+    .hwsd_texture_fao_classes()
+  )
 }
 
 # Per-cell pixel counts by drainage class from a local HWSD archive.
@@ -1188,10 +1306,10 @@ read_soil_texture_fao <- function(
   # become eight, each mixing t_field, t_wilt and porosity taken from DIFFERENT
   # source cells. That produced t_wilt above t_field -- physically impossible
   # soil -- from a grid that passed every other check.
-  dup <- duplicated(grid[c("lon", "lat")])
-  if (any(dup)) {
+  n_dup <- nrow(grid) - vctrs::vec_unique_count(grid[c("lon", "lat")])
+  if (n_dup > 0L) {
     cli::cli_abort(c(
-      "{.val {source_label}} repeats {sum(dup)} cell{?s}.",
+      "{.val {source_label}} repeats {n_dup} cell{?s}.",
       i = "Each (lon, lat) must appear once; duplicates recombine across
            properties and can yield t_wilt above t_field."
     ))
@@ -1409,12 +1527,13 @@ read_soil_texture_fao <- function(
     porosity = loam$porosity
   )
   cols <- names(fallbacks)
-  missing <- country_grid |>
-    dplyr::select("lon", "lat") |>
-    dplyr::distinct() |>
-    dplyr::anti_join(grid, by = c("lon", "lat"))
+  missing <- .hwsd_missing_cells(country_grid, grid)
   if (nrow(missing) == 0L) {
-    return(dplyr::select(grid, "lon", "lat", dplyr::all_of(cols)))
+    return(whep_carry_access(
+      dplyr::select(grid, "lon", "lat", dplyr::all_of(cols)),
+      grid,
+      country_grid
+    ))
   }
   cli::cli_alert_info("Gap-filling {nrow(missing)} soil hydraulic cells...")
   filled_vals <- .fill_soil_cells_multi(
@@ -1426,17 +1545,27 @@ read_soil_texture_fao <- function(
     max_search = 100L,
     fallbacks = fallbacks
   )
-  filled <- tibble::tibble(
-    lon = missing$lon,
-    lat = missing$lat,
-    t_field = filled_vals$t_field,
-    t_wilt = filled_vals$t_wilt,
-    porosity = filled_vals$porosity
+  filled <- tibble::new_tibble(
+    list(
+      lon = missing$lon,
+      lat = missing$lat,
+      t_field = filled_vals$t_field,
+      t_wilt = filled_vals$t_wilt,
+      porosity = filled_vals$porosity
+    ),
+    nrow = nrow(missing)
   )
-  dplyr::bind_rows(
+  out <- dplyr::bind_rows(
     dplyr::select(grid, "lon", "lat", dplyr::all_of(cols)),
     filled
   )
+  whep_carry_access(out, grid, country_grid)
+}
+
+.hwsd_missing_cells <- function(country_grid, grid) {
+  target_xy <- vctrs::vec_unique(country_grid[c("lon", "lat")])
+  in_grid <- vctrs::vec_in(target_xy, grid[c("lon", "lat")])
+  target_xy[!in_grid, , drop = FALSE]
 }
 
 # Reclassify the HWSD map-unit raster to a per-cell numeric attribute
@@ -1770,11 +1899,19 @@ read_soil_texture_fao <- function(
     .hwsd_release_band(n_cells)
     return(out)
   }
-  # Collected per COLUMN, not once per band: `classified` is a
-  # full-resolution raster of the band, so leaving three of them uncollected
-  # would triple the peak the 32-row band height was chosen against. Banding
-  # exists because an unbanded crop exhausted memory, so tripling the band's
-  # peak is the wrong direction.
+  same_keys <- length(rcls) == 1L ||
+    all(vapply(
+      rcls[-1L],
+      \(m) identical(m[, 1L], rcls[[1L]][, 1L]),
+      logical(1L)
+    ))
+  if (same_keys) {
+    out <- .hwsd_band_means(sub, rcls, out_cols, agg_factor)
+    n_cells <- terra::ncell(sub)
+    rm(sub)
+    .hwsd_release_band(n_cells)
+    return(out)
+  }
   parts <- purrr::imap(
     rcls,
     \(rcl, out_col) .hwsd_band_column(sub, rcl, out_col, agg_factor)
@@ -1810,43 +1947,133 @@ read_soil_texture_fao <- function(
   1e6
 }
 
-# Count, per aggregated cell, how many native HWSD pixels fall in each USDA
-# texture class. The band is classified ONCE to a class index and then summed
-# per class, so the expensive step is paid once rather than twelve times.
-#
-# `na.rm = TRUE` on the sum matches the mean path's treatment: a pixel whose
-# map unit is absent from the crosswalk is classified NA and counted by no
-# class, exactly as it contributed to no mean.
+.hwsd_make_key_lut <- function(keys, values) {
+  use_lut <- length(keys) > 0L &&
+    all(is.finite(keys)) &&
+    all(keys == trunc(keys)) &&
+    min(keys) >= 0 &&
+    max(keys) <= 500000L
+  if (!use_lut) {
+    return(list(use_lut = FALSE, keys = keys, values = values))
+  }
+  lut <- rep.int(NA_integer_, as.integer(max(keys)) + 1L)
+  lut[as.integer(keys) + 1L] <- as.integer(values)
+  list(use_lut = TRUE, lut = lut, max_k = length(lut) - 1L)
+}
+
+.hwsd_lookup_keys <- function(vals, lut_info) {
+  if (!lut_info$use_lut) {
+    return(lut_info$values[match(vals, lut_info$keys)])
+  }
+  ok <- !is.na(vals) &
+    vals >= 0 &
+    vals <= lut_info$max_k &
+    vals == trunc(vals)
+  res <- rep.int(NA_integer_, length(vals))
+  if (any(ok)) {
+    res[ok] <- lut_info$lut[as.integer(vals[ok]) + 1L]
+  }
+  res
+}
+
+# Count, per aggregated cell, how many native HWSD pixels fall in each class
+# in a single strip-by-strip pass over `sub`, avoiding per-class boolean
+# rasters, repeated `terra::aggregate()` passes, and multi-way joins.
 .hwsd_band_counts <- function(sub, rcl, out_cols, agg_factor) {
-  classified <- terra::classify(sub, rcl, others = NA)
-  parts <- purrr::imap(
-    rlang::set_names(seq_along(out_cols), out_cols),
-    \(k, nm) {
-      coarse <- terra::aggregate(
-        classified == k,
-        fact = agg_factor,
-        fun = "sum",
-        na.rm = TRUE
-      )
-      values <- terra::as.data.frame(coarse, xy = TRUE, na.rm = FALSE)
-      names(values) <- c("lon", "lat", nm)
-      rm(coarse)
-      .hwsd_release_band(terra::ncell(classified))
-      dplyr::mutate(
-        values,
-        lon = round(.data$lon, 2),
-        lat = round(.data$lat, 2)
+  nr <- terra::nrow(sub)
+  nc <- terra::ncol(sub)
+  tmpl <- terra::aggregate(terra::rast(sub), fact = agg_factor)
+  coarse_nr <- terra::nrow(tmpl)
+  coarse_nc <- terra::ncol(tmpl)
+  xy <- terra::xyFromCell(tmpl, seq_len(terra::ncell(tmpl)))
+  n_cls <- length(out_cols)
+  lut_info <- .hwsd_make_key_lut(rcl[, 1L], as.integer(rcl[, 2L]))
+  col_blk <- ((seq_len(nc) - 1L) %/% agg_factor) + 1L
+  counts_mat <- matrix(0, nrow = coarse_nr * coarse_nc, ncol = n_cls)
+
+  for (cr in seq_len(coarse_nr)) {
+    r0 <- (cr - 1L) * agg_factor + 1L
+    h <- min(agg_factor, nr - r0 + 1L)
+    v <- terra::values(sub, row = r0, nrows = h, mat = FALSE)
+    cls <- .hwsd_lookup_keys(v, lut_info)
+    valid <- which(!is.na(cls) & cls >= 1L & cls <= n_cls)
+    if (length(valid) > 0L) {
+      cc <- col_blk[((valid - 1L) %% nc) + 1L]
+      bins <- (cls[valid] - 1L) * coarse_nc + cc
+      tab <- tabulate(bins, nbins = n_cls * coarse_nc)
+      row_start <- (cr - 1L) * coarse_nc + 1L
+      row_end <- cr * coarse_nc
+      counts_mat[row_start:row_end, ] <- matrix(
+        as.numeric(tab),
+        nrow = coarse_nc,
+        ncol = n_cls
       )
     }
+  }
+
+  keep <- which(rowSums(counts_mat) > 0)
+  cols <- c(
+    list(lon = round(xy[keep, 1L], 2), lat = round(xy[keep, 2L], 2)),
+    stats::setNames(
+      lapply(seq_len(n_cls), \(j) counts_mat[keep, j]),
+      out_cols
+    )
   )
-  n_cells <- terra::ncell(classified)
-  rm(classified)
-  .hwsd_release_band(n_cells)
-  out <- purrr::reduce(parts, dplyr::full_join, by = c("lon", "lat"))
-  # A cell with no classified pixel at all carries no texture and would divide
-  # by zero downstream, so it is dropped here rather than travelling as zeros.
-  total <- rowSums(as.matrix(out[, out_cols]), na.rm = TRUE)
-  out[total > 0, , drop = FALSE]
+  tibble::new_tibble(cols, nrow = length(keep))
+}
+
+# Mean-aggregate one or more map-unit attributes sharing the same `mu_global`
+# key vector in a single strip-by-strip pass over `sub`, avoiding per-column
+# full-resolution SpatRaster reclassifications and inner joins.
+.hwsd_band_means <- function(sub, rcls, out_cols, agg_factor) {
+  nr <- terra::nrow(sub)
+  nc <- terra::ncol(sub)
+  tmpl <- terra::aggregate(terra::rast(sub), fact = agg_factor)
+  coarse_nr <- terra::nrow(tmpl)
+  coarse_nc <- terra::ncol(tmpl)
+  xy <- terra::xyFromCell(tmpl, seq_len(terra::ncell(tmpl)))
+  n_cols <- length(rcls)
+  keys <- rcls[[1L]][, 1L]
+  lut_info <- .hwsd_make_key_lut(keys, seq_along(keys))
+  val_cols <- lapply(rcls, \(m) as.numeric(m[, 2L]))
+  col_blk <- ((seq_len(nc) - 1L) %/% agg_factor) + 1L
+  res_mat <- matrix(NA_real_, nrow = coarse_nr * coarse_nc, ncol = n_cols)
+
+  for (cr in seq_len(coarse_nr)) {
+    r0 <- (cr - 1L) * agg_factor + 1L
+    h <- min(agg_factor, nr - r0 + 1L)
+    v <- terra::values(sub, row = r0, nrows = h, mat = FALSE)
+    idx <- .hwsd_lookup_keys(v, lut_info)
+    valid_mu <- which(!is.na(idx))
+    if (length(valid_mu) == 0L) {
+      next
+    }
+    cc_all <- col_blk[((valid_mu - 1L) %% nc) + 1L]
+    idx_v <- idx[valid_mu]
+    row_offset <- (cr - 1L) * coarse_nc
+    for (j in seq_len(n_cols)) {
+      vj <- val_cols[[j]][idx_v]
+      okj <- which(!is.na(vj))
+      if (length(okj) == 0L) {
+        next
+      }
+      ccj <- cc_all[okj]
+      cnt <- tabulate(ccj, nbins = coarse_nc)
+      rs <- rowsum.default(vj[okj], ccj, reorder = TRUE)
+      u_cc <- as.integer(rownames(rs))
+      res_mat[row_offset + u_cc, j] <- round(as.vector(rs) / cnt[u_cc], 2)
+    }
+  }
+
+  keep <- which(rowSums(is.na(res_mat)) == 0L)
+  cols <- c(
+    list(lon = round(xy[keep, 1L], 2), lat = round(xy[keep, 2L], 2)),
+    stats::setNames(
+      lapply(seq_len(n_cols), \(j) res_mat[keep, j]),
+      out_cols
+    )
+  )
+  tibble::new_tibble(cols, nrow = length(keep))
 }
 
 # One attribute of one already-cropped band, rounded exactly as the
@@ -1888,12 +2115,9 @@ read_soil_texture_fao <- function(
   fallback = 7.0,
   label = "soil pH"
 ) {
-  missing <- country_grid |>
-    dplyr::select("lon", "lat") |>
-    dplyr::distinct() |>
-    dplyr::anti_join(soil_grid, by = c("lon", "lat"))
-  if (nrow(missing) == 0) {
-    return(soil_grid)
+  missing <- .hwsd_missing_cells(country_grid, soil_grid)
+  if (nrow(missing) == 0L) {
+    return(whep_carry_access(soil_grid, soil_grid, country_grid))
   }
   cli::cli_alert_info("Gap-filling {nrow(missing)} {label} cells...")
   vals <- .fill_soil_cells_multi(
@@ -1905,10 +2129,14 @@ read_soil_texture_fao <- function(
     max_search = max_search,
     fallbacks = c(soil_ph = fallback)
   )$soil_ph
-  dplyr::bind_rows(
+  out <- dplyr::bind_rows(
     soil_grid,
-    tibble::tibble(lon = missing$lon, lat = missing$lat, soil_ph = vals)
+    tibble::new_tibble(
+      list(lon = missing$lon, lat = missing$lat, soil_ph = vals),
+      nrow = nrow(missing)
+    )
   )
+  whep_carry_access(out, soil_grid, country_grid)
 }
 
 .fill_soil_cells_multi <- function(
@@ -1922,13 +2150,12 @@ read_soil_texture_fao <- function(
 ) {
   n_miss <- length(m_lon)
   col_names <- names(val_list)
-  n_cols <- length(col_names)
   out <- lapply(col_names, function(nm) {
     rep(as.numeric(fallbacks[[nm]]), n_miss)
   })
   names(out) <- col_names
   valid <- is.finite(s_lon) & is.finite(s_lat)
-  if (!any(valid) || n_miss == 0L) {
+  if (!any(valid) || n_miss == 0L || max_search < 1L) {
     return(out)
   }
   if (!all(valid)) {
@@ -1936,13 +2163,196 @@ read_soil_texture_fao <- function(
     s_lat <- s_lat[valid]
     val_list <- lapply(val_list, function(v) v[valid])
   }
+  m_idx <- which(is.finite(m_lon) & is.finite(m_lat))
+  if (length(m_idx) == 0L) {
+    return(out)
+  }
+
+  # Vectorized ring lookup on exact 0.5-degree lattices (O(1) per coastal cell
+  # instead of scanning every known cell in an R loop). Falls back to exact
+  # scan for off-grid coordinates, duplicate source coordinates, or ultra-far
+  # cells beyond the ring search cap.
+  lat_res <- .fill_soil_cells_lattice(
+    m_lon,
+    m_lat,
+    m_idx,
+    s_lon,
+    s_lat,
+    val_list,
+    max_search,
+    out
+  )
+  if (!is.null(lat_res)) {
+    out <- lat_res$out
+    if (length(lat_res$remaining) == 0L) {
+      return(out)
+    }
+    m_idx <- lat_res$remaining
+  }
+
+  .fill_soil_cells_scan(
+    m_lon,
+    m_lat,
+    m_idx,
+    s_lon,
+    s_lat,
+    val_list,
+    max_search,
+    out
+  )
+}
+
+.fill_soil_cells_lattice <- function(
+  m_lon,
+  m_lat,
+  m_idx,
+  s_lon,
+  s_lat,
+  val_list,
+  max_search,
+  out
+) {
+  lon0 <- min(min(s_lon), min(m_lon[m_idx]))
+  lat0 <- min(min(s_lat), min(m_lat[m_idx]))
+  sx <- round((s_lon - lon0) * 2)
+  sy <- round((s_lat - lat0) * 2)
+  mx <- round((m_lon[m_idx] - lon0) * 2)
+  my <- round((m_lat[m_idx] - lat0) * 2)
+
+  exact_grid <- all((s_lon - lon0) == sx * 0.5) &&
+    all((s_lat - lat0) == sy * 0.5) &&
+    all((m_lon[m_idx] - lon0) == mx * 0.5) &&
+    all((m_lat[m_idx] - lat0) == my * 0.5)
+  if (!exact_grid) {
+    return(NULL)
+  }
+  nx <- as.integer(max(max(sx), max(mx))) + 1L
+  ny <- as.integer(max(max(sy), max(my))) + 1L
+  if (as.double(nx) * as.double(ny) > 500000) {
+    return(NULL)
+  }
+  s_pos <- as.integer(sy) * nx + as.integer(sx) + 1L
+  if (anyDuplicated(s_pos) > 0L) {
+    return(NULL)
+  }
+  grid_idx <- integer(nx * ny)
+  grid_idx[s_pos] <- seq_along(s_pos)
+
+  n_cols <- length(val_list)
+  max_ring <- min(as.integer(max_search), 12L)
+  rem <- seq_along(m_idx)
+  mx_int <- as.integer(mx)
+  my_int <- as.integer(my)
+
+  for (r in seq_len(max_ring)) {
+    offs <- .hwsd_ring_offsets(r)
+    dx_o <- offs$dx
+    dy_o <- offs$dy
+    w_o <- offs$w
+    n_rem <- length(rem)
+    w_sum <- numeric(n_rem)
+    num_list <- lapply(seq_len(n_cols), \(k) numeric(n_rem))
+    hit_mat <- matrix(0L, nrow = n_rem, ncol = length(dx_o))
+    mx_r <- mx_int[rem]
+    my_r <- my_int[rem]
+
+    for (o in seq_along(dx_o)) {
+      tx <- mx_r + dx_o[[o]]
+      ty <- my_r + dy_o[[o]]
+      in_b <- which(tx >= 0L & tx < nx & ty >= 0L & ty < ny)
+      if (length(in_b) == 0L) {
+        next
+      }
+      src_i <- grid_idx[ty[in_b] * nx + tx[in_b] + 1L]
+      hit <- which(src_i > 0L)
+      if (length(hit) == 0L) {
+        next
+      }
+      loc <- in_b[hit]
+      s_hit <- src_i[hit]
+      wo <- w_o[[o]]
+      hit_mat[loc, o] <- s_hit
+      w_sum[loc] <- w_sum[loc] + wo
+      for (k in seq_len(n_cols)) {
+        num_list[[k]][loc] <- num_list[[k]][loc] + val_list[[k]][s_hit] * wo
+      }
+    }
+
+    solved <- which(w_sum > 0)
+    if (length(solved) > 0L) {
+      dest <- m_idx[rem[solved]]
+      near_tie <- logical(length(solved))
+      for (k in seq_len(n_cols)) {
+        raw_k <- num_list[[k]][solved] / w_sum[solved]
+        out[[k]][dest] <- round(raw_k, 2)
+        near_tie <- near_tie |
+          (is.finite(raw_k) &
+            abs((raw_k * 100 - 0.5) - round(raw_k * 100 - 0.5)) < 1e-10)
+      }
+      # Recompute exact index-order sums for any cell landing near a .xx5
+      # rounding boundary so floating-point summation order stays bit-exact.
+      for (tp in which(near_tie)) {
+        s_row <- hit_mat[solved[[tp]], ]
+        s_idx <- sort.int(s_row[s_row > 0L])
+        di <- dest[[tp]]
+        dx_t <- s_lon[s_idx] - m_lon[[di]]
+        dy_t <- s_lat[s_idx] - m_lat[[di]]
+        d_t <- pmax(sqrt(dx_t^2 + dy_t^2), 0.01)
+        w_t <- 1 / (d_t * d_t)
+        ws_t <- sum(w_t)
+        for (k in seq_len(n_cols)) {
+          out[[k]][[di]] <- round(sum(val_list[[k]][s_idx] * w_t) / ws_t, 2)
+        }
+      }
+      rem <- rem[-solved]
+      if (length(rem) == 0L) {
+        break
+      }
+    }
+  }
+
+  remaining <- if (length(rem) > 0L && max_search > max_ring) {
+    m_idx[rem]
+  } else {
+    integer(0L)
+  }
+  list(out = out, remaining = remaining)
+}
+
+.hwsd_ring_offsets <- function(r) {
+  if (r == 1L) {
+    dx <- rep(-1L:1L, times = 3L)
+    dy <- rep(-1L:1L, each = 3L)
+  } else {
+    span <- (-r):r
+    side <- (-(r - 1L)):(r - 1L)
+    dx <- c(span, span, rep.int(-r, length(side)), rep.int(r, length(side)))
+    dy <- c(
+      rep.int(-r, length(span)),
+      rep.int(r, length(span)),
+      side,
+      side
+    )
+  }
+  d <- pmax(sqrt((dx * 0.5)^2 + (dy * 0.5)^2), 0.01)
+  list(dx = dx, dy = dy, w = 1 / (d * d))
+}
+
+.fill_soil_cells_scan <- function(
+  m_lon,
+  m_lat,
+  m_idx,
+  s_lon,
+  s_lat,
+  val_list,
+  max_search,
+  out
+) {
+  n_cols <- length(val_list)
   max_dist <- as.numeric(max_search) * 0.5
-  for (i in seq_len(n_miss)) {
+  for (i in m_idx) {
     lon_i <- m_lon[[i]]
     lat_i <- m_lat[[i]]
-    if (!is.finite(lon_i) || !is.finite(lat_i)) {
-      next
-    }
     dx <- s_lon - lon_i
     dy <- s_lat - lat_i
     cheb <- pmax(abs(dx), abs(dy))

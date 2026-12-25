@@ -148,17 +148,36 @@
     )
   }
   support <- .filter_active_support(support, active_polities, year = year)
-  cell_land <- support |>
-    dplyr::summarise(
-      cell_land_ha = sum(.data$land_area_ha),
-      .by = c("lon", "lat")
-    )
+  cell_land <- .carbon_cell_land_dt(support, na_rm = FALSE)
   .carbon_attach_land_share(
     support,
     cell_land,
     key_col = "polity_code",
     year = year
   )
+}
+
+.carbon_cell_land_dt <- function(support, na_rm = FALSE) {
+  if (nrow(support) == 0L) {
+    return(tibble::tibble(
+      lon = support$lon[0L],
+      lat = support$lat[0L],
+      cell_land_ha = double()
+    ))
+  }
+  dt <- data.table::setDT(list(
+    lon = support$lon,
+    lat = support$lat,
+    land_area_ha = support$land_area_ha
+  ))
+  agg <- if (isTRUE(na_rm)) {
+    dt[, list(cell_land_ha = sum(land_area_ha, na.rm = TRUE)), by = .(lon, lat)]
+  } else {
+    dt[, list(cell_land_ha = sum(land_area_ha)), by = .(lon, lat)]
+  }
+  data.table::setDF(agg)
+  attr(agg, ".internal.selfref") <- NULL
+  tibble::new_tibble(agg, nrow = nrow(agg))
 }
 
 # Key a polity the reporting vocabulary cannot express on the code the
@@ -242,11 +261,7 @@
   # would still sum to 1. The one exception is land the cell's own area
   # proves is counted twice, which `.carbon_discount_duplicates()` has already
   # taken out (whep#1318).
-  cell_land <- support |>
-    dplyr::summarise(
-      cell_land_ha = sum(.data$land_area_ha, na.rm = TRUE),
-      .by = c("lon", "lat")
-    )
+  cell_land <- .carbon_cell_land_dt(support, na_rm = TRUE)
   support |>
     .carbon_drop_unkeyed() |>
     .carbon_fold_area_code() |>
@@ -588,7 +603,25 @@
 # Sum the land of polycells sharing an `area_code` in one cell (DA-23's fold),
 # reporting it. `cell_area_ha` is a property of the cell, so it is taken once.
 .carbon_fold_area_code <- function(support) {
-  folded <- support |>
+  dup <- vctrs::vec_duplicate_detect(support[c("lon", "lat", "area_code")])
+  if (!any(dup)) {
+    return(whep_carry_access(
+      tibble::new_tibble(
+        list(
+          lon = support$lon,
+          lat = support$lat,
+          area_code = support$area_code,
+          cell_area_ha = support$cell_area_ha,
+          land_area_ha = support$land_area_ha
+        ),
+        nrow = nrow(support)
+      ),
+      support
+    ))
+  }
+  dup_idx <- which(dup)
+  dup_rows <- support[dup_idx, , drop = FALSE]
+  folded <- dup_rows |>
     dplyr::summarise(
       cell_area_ha = dplyr::first(.data$cell_area_ha),
       land_area_ha = sum(.data$land_area_ha),
@@ -596,7 +629,31 @@
       .by = c("lon", "lat", "area_code")
     )
   .carbon_warn_fold(folded, support)
-  dplyr::select(folded, -"n_polities")
+  dup_keys <- dup_rows[c("lon", "lat", "area_code")]
+  first_dup_pos <- dup_idx[
+    vctrs::vec_duplicate_id(dup_keys) == seq_along(dup_idx)
+  ]
+  keep_row <- !dup
+  keep_row[first_dup_pos] <- TRUE
+  out_idx <- which(keep_row)
+  is_folded <- dup[out_idx]
+  cell_area <- support$cell_area_ha[out_idx]
+  land_area <- support$land_area_ha[out_idx]
+  cell_area[is_folded] <- folded$cell_area_ha
+  land_area[is_folded] <- folded$land_area_ha
+  whep_carry_access(
+    tibble::new_tibble(
+      list(
+        lon = support$lon[out_idx],
+        lat = support$lat[out_idx],
+        area_code = support$area_code[out_idx],
+        cell_area_ha = cell_area,
+        land_area_ha = land_area
+      ),
+      nrow = length(out_idx)
+    ),
+    support
+  )
 }
 
 .carbon_warn_fold <- function(folded, support) {
@@ -630,30 +687,40 @@
   key_col = "polity_code",
   year = NULL
 ) {
-  out <- dplyr::left_join(support, cell_land, by = c("lon", "lat"))
-  dry <- dplyr::filter(out, .data$cell_land_ha <= 0)
-  if (nrow(dry) > 0L) {
+  idx <- vctrs::vec_match(
+    support[c("lon", "lat")],
+    cell_land[c("lon", "lat")]
+  )
+  cl_ha <- cell_land$cell_land_ha[idx]
+  dry_idx <- which(cl_ha <= 0)
+  if (length(dry_idx) > 0L) {
+    n_dry <- vctrs::vec_unique_count(support[
+      dry_idx,
+      c("lon", "lat"),
+      drop = FALSE
+    ])
     cli::cli_warn(
-      "{dplyr::n_distinct(dry$lon, dry$lat)} cell{?s} hold no land and carry no
+      "{n_dry} cell{?s} hold no land and carry no
        carbon; dropped from the carbon support."
     )
   }
-  out <- out |>
-    dplyr::filter(.data$cell_land_ha > 0) |>
-    dplyr::mutate(cell_area_frac = .data$land_area_ha / .data$cell_land_ha)
-  if (!is.null(year)) {
-    out <- dplyr::mutate(out, year = as.integer(.env$year))
-  }
-  cols <- c(
-    "lon",
-    "lat",
-    key_col,
-    if (!is.null(year)) "year",
-    "cell_area_ha",
-    "land_area_ha",
-    "cell_area_frac"
+  keep <- which(cl_ha > 0)
+  cols <- list(
+    lon = support$lon[keep],
+    lat = support$lat[keep]
   )
-  dplyr::select(out, dplyr::all_of(cols))
+  cols[[key_col]] <- support[[key_col]][keep]
+  if (!is.null(year)) {
+    cols$year <- rep.int(as.integer(year), length(keep))
+  }
+  cols$cell_area_ha <- support$cell_area_ha[keep]
+  cols$land_area_ha <- support$land_area_ha[keep]
+  cols$cell_area_frac <- support$land_area_ha[keep] / cl_ha[keep]
+  whep_carry_access(
+    tibble::new_tibble(cols, nrow = length(keep)),
+    support,
+    cell_land
+  )
 }
 
 # The single normaliser every carbon consumer runs its support through, whether
@@ -698,7 +765,7 @@
     names(support)
   )
   key_cols <- c("lon", "lat", "polity_code", time_cols)
-  if (anyDuplicated(support[key_cols]) > 0L) {
+  if (vctrs::vec_duplicate_any(support[key_cols])) {
     cli::cli_abort(
       "{.arg {arg}} must hold one row per cell and {.field polity_code}.",
       class = "whep_polity_grid_duplicate"
@@ -708,6 +775,12 @@
 }
 
 .carbon_check_support_key <- function(support, arg = "country_grid") {
+  if (
+    !anyNA(support$area_code) &&
+      !vctrs::vec_duplicate_any(support[c("lon", "lat", "area_code")])
+  ) {
+    return(invisible(NULL))
+  }
   dup <- support |>
     dplyr::count(.data$lon, .data$lat, .data$area_code, name = "n_rows") |>
     dplyr::filter(.data$n_rows > 1L | is.na(.data$area_code))
@@ -1443,9 +1516,10 @@
       ref_fam_land = numeric()
     )
   }
-  t_key <- paste(res_cell$lon, res_cell$lat, sep = "\r")
-  r_key <- paste(rows$lon, rows$lat, sep = "\r")
-  in_touched <- r_key %in% t_key
+  in_touched <- vctrs::vec_in(
+    rows[c("lon", "lat")],
+    res_cell[c("lon", "lat")]
+  )
   untouched <- rows[!in_touched, , drop = FALSE]
   ed <- rows[in_touched, , drop = FALSE]
   if (nrow(ed) > 0L) {
@@ -1534,15 +1608,15 @@
   if (!rlang::has_name(rows, "polity_area_ha") || nrow(rows) == 0L) {
     return(rows)
   }
-  is_fold <- rows$polity_rule == "contained_fold"
-  non_fold_keys <- paste(
-    rows$lon[!is_fold],
-    rows$lat[!is_fold],
-    rows$polity_code[!is_fold],
-    sep = "\r"
-  )
-  row_keys <- paste(rows$lon, rows$lat, rows$polity_code, sep = "\r")
-  dup_container <- is_fold & (row_keys %in% non_fold_keys)
+  is_fold <- !is.na(rows$polity_rule) & rows$polity_rule == "contained_fold"
+  dup_container <- rep(FALSE, nrow(rows))
+  if (any(is_fold)) {
+    key_cols <- c("lon", "lat", "polity_code")
+    dup_container[is_fold] <- vctrs::vec_in(
+      rows[is_fold, key_cols, drop = FALSE],
+      rows[!is_fold, key_cols, drop = FALSE]
+    )
+  }
   inactive <- if (!is.null(active) && length(active) > 0L) {
     !is.na(rows$polity_code) & !(rows$polity_code %in% active)
   } else {
@@ -1604,5 +1678,6 @@
   )
   out <- agg[, cols, with = FALSE]
   data.table::setDF(out)
-  tibble::as_tibble(out)
+  attr(out, ".internal.selfref") <- NULL
+  whep_carry_access(tibble::as_tibble(out), rows)
 }
