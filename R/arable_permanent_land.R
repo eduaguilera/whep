@@ -66,10 +66,12 @@
 #'   `"legacy"` (default; deterministic 1961 LUH2 ratio splice, bitwise
 #'   identical to prior releases), `"ssm_proxy"` (log-space state-space model
 #'   driven by LUH2 cropland with Policy 8 robust 1961-1965 anchor
-#'   down-weighting), `"monotone_cubic"` (Hyman monotone cubic Hermite
-#'   interpolation), `"kalman_llt"` (local linear trend Kalman smoother), or
-#'   `"ssm_peer"` (regional peer-drift state-space model using
-#'   [polity_regions]). Raw FAO observations are never modified (Policy 8).
+#'   down-weighting for pre-1961 backcasting, and `"ssm_local"` for post-1961
+#'   interior FAO gaps where no LUH2 proxy is applied), `"monotone_cubic"`
+#'   (Hyman monotone cubic Hermite interpolation), `"kalman_llt"` (local linear
+#'   trend Kalman smoother), or `"ssm_peer"` (regional peer-drift state-space
+#'   model using [polity_regions]). Raw FAO observations are never modified
+#'   (Policy 8).
 #' @param max_gap Numeric scalar maximum calendar-year distance or interior gap
 #'   size allowed to be filled. Default `Inf` (unbounded, matching legacy).
 #' @param max_jump Numeric scalar (`>= 1` or `Inf`) maximum allowed
@@ -89,7 +91,8 @@
 #' - `arable_ha`, `permanent_ha`, `cropland_ha`: physical land area in hectares.
 #' - `source`: provenance, `"fao"` (>= 1961 observed), `"luh2"` (legacy
 #'   pre-1961 backcast), `"luh2_<method>"` (panel-model pre-1961 backcast), or
-#'   `"fao_<method>"` (panel-model post-1961 interior gap fill).
+#'   `"fao_<method>"` (panel-model post-1961 interior gap fill, recorded as
+#'   `"fao_ssm_local"` when `imputation_method = "ssm_proxy"`).
 #' - When `include_uncertainty = TRUE`: `imputation_status`, `value_sd_log`,
 #'   `value_lower`, and `value_upper` (90% log-scale interval for
 #'   `cropland_ha`).
@@ -802,68 +805,14 @@ get_arable_permanent_land <- function(
 
 .apl_run_panel_impute <- function(data, val_nm, by_cols, method, opts) {
   val_sym <- rlang::sym(val_nm)
-  if (!identical(method, "kalman_llt") || nrow(data) == 0L) {
-    return(impute_whep_panel(
-      data,
-      !!val_sym,
-      time_col = year,
-      .by = by_cols,
-      method = method,
-      options = opts
-    ))
-  }
-  # Guard against base R/panel_model.R:1126 NA variance on 3-anchor constant
-  # series under kalman_llt (stats::var(diff(diffs)) on length-1 vector).
-  vals <- as.numeric(data[[val_nm]])
-  keys <- .panel_make_key(data, by_cols)
-  idx_by_key <- split(seq_len(nrow(data)), keys)
-  const3 <- vapply(
-    idx_by_key,
-    function(ii) {
-      v <- vals[ii]
-      vp <- v[is.finite(v) & v > 0]
-      if (length(vp) != 3L) {
-        return(FALSE)
-      }
-      vv <- stats::var(log(vp))
-      !is.finite(vv) || vv <= 1e-12
-    },
-    logical(1L)
-  )
-  if (!any(const3)) {
-    return(impute_whep_panel(
-      data,
-      !!val_sym,
-      time_col = year,
-      .by = by_cols,
-      method = method,
-      options = opts
-    ))
-  }
-  is_c3 <- keys %in% names(const3)[const3]
-  parts <- list()
-  if (any(!is_c3)) {
-    parts[[length(parts) + 1L]] <- impute_whep_panel(
-      data[!is_c3, , drop = FALSE],
-      !!val_sym,
-      time_col = year,
-      .by = by_cols,
-      method = method,
-      options = opts
-    )
-  }
-  parts[[length(parts) + 1L]] <- impute_whep_panel(
-    data[is_c3, , drop = FALSE],
+  impute_whep_panel(
+    data,
     !!val_sym,
     time_col = year,
     .by = by_cols,
-    method = "ssm_local",
+    method = method,
     options = opts
   )
-  out <- dplyr::bind_rows(parts)
-  ord_cols <- c(by_cols, "year")
-  ord_list <- lapply(ord_cols, function(col) out[[col]])
-  out[do.call(order, ord_list), , drop = FALSE]
 }
 
 .apl_panel_opts <- function(panel, method, max_gap, breaks, proxy_col = NULL) {
@@ -1201,7 +1150,7 @@ get_arable_permanent_land <- function(
     arable_ha = (1 - pf_v) * c_v,
     permanent_ha = pf_v * c_v,
     cropland_ha = c_v,
-    source = rep(paste0("fao_", opts$method), nrow(sub))
+    source = rep(paste0("fao_", fill_method), nrow(sub))
   )
   if (isTRUE(opts$include_uncertainty)) {
     data.table::set(
@@ -2597,8 +2546,12 @@ check_arable_composition <- function(
     return(out)
   }
   n <- nrow(out)
-  st <- ifelse(is.na(out[["item_cbs_code"]]), "unallocated", "observed")
-  sd_v <- ifelse(st == "observed", 0, NA_real_)
+  st <- data.table::fifelse(
+    is.na(out[["item_cbs_code"]]),
+    "unallocated",
+    "observed"
+  )
+  sd_v <- data.table::fifelse(st == "observed", 0, NA_real_)
   if (!is.null(unc) && nrow(unc) > 0L && n > 0L) {
     k_out <- paste0(
       out[["year"]],

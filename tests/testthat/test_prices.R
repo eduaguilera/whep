@@ -1673,4 +1673,108 @@ testthat::test_that("build_cbs_prices supports bounded guards, panel methods, pa
   )
   testthat::expect_equal(res_c3$price, rep(0.5, 5L), tolerance = 1e-6)
   testthat::expect_true(all(is.finite(res_c3$value_sd_log)))
+
+  # Must match direct kalman_llt uncertainty rather than silently falling back
+  # to ssm_local after whep#1786 fixed 3-anchor variance in R/panel_model.R.
+  px_ref <- tibble::tibble(
+    item_cbs_code = 2511L,
+    element = "export",
+    year = 2016L:2020L,
+    price = c(NA_real_, 0.5, 0.5, 0.5, NA_real_)
+  )
+  direct_px <- whep::impute_whep_panel(
+    px_ref,
+    price,
+    time_col = year,
+    .by = c("item_cbs_code", "element"),
+    method = "kalman_llt",
+    options = list(denoise_observed = FALSE, beyond_cap = "leave_open")
+  )
+  imp_idx <- res_c3$year %in% c(2016L, 2020L)
+  testthat::expect_equal(
+    res_c3$value_sd_log[imp_idx],
+    direct_px$sd_log[direct_px$year %in% c(2016L, 2020L)],
+    tolerance = 1e-8
+  )
+})
+
+testthat::test_that("build_primary_prices and build_cbs_prices handle zero-row inputs cleanly with typed Policy 8 columns", {
+  empty_prod <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    item_prod_code = character(),
+    unit = character(),
+    value = numeric()
+  )
+  empty_cbs <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    item_cbs_code = integer()
+  )
+  nonempty_cbs <- tibble::tibble(
+    year = 2020L,
+    polity_code = "ESP-1939-2025",
+    item_cbs_code = 2511L
+  )
+  empty_tp <- data.table::data.table(
+    year = integer(),
+    item_trade = character(),
+    item_code_trade = numeric(),
+    element = character(),
+    kdollars = numeric(),
+    tonnes = numeric(),
+    price = numeric()
+  )
+
+  for (m in c("legacy", "monotone_cubic", "kalman_llt", "ssm_peer")) {
+    p_lean <- whep::build_primary_prices(
+      empty_prod,
+      trade_prices = empty_tp,
+      imputation_method = m,
+      include_uncertainty = FALSE
+    )
+    testthat::expect_identical(nrow(p_lean), 0L)
+    testthat::expect_identical(
+      names(p_lean),
+      c("year", "item_prod_code", "price")
+    )
+
+    p_unc <- whep::build_primary_prices(
+      empty_prod,
+      trade_prices = empty_tp,
+      imputation_method = m,
+      include_uncertainty = TRUE
+    )
+    testthat::expect_identical(nrow(p_unc), 0L)
+    testthat::expect_true(is.character(p_unc$imputation_status))
+    testthat::expect_true(is.double(p_unc$value_sd_log))
+    testthat::expect_true(is.double(p_unc$value_lower))
+    testthat::expect_true(is.double(p_unc$value_upper))
+
+    for (cbs_in in list(empty_cbs, nonempty_cbs)) {
+      c_lean <- whep::build_cbs_prices(
+        cbs = cbs_in,
+        trade_prices = empty_tp,
+        imputation_method = m,
+        include_uncertainty = FALSE
+      )
+      testthat::expect_identical(nrow(c_lean), 0L)
+      testthat::expect_identical(
+        names(c_lean),
+        c("year", "element", "item_cbs_code", "price")
+      )
+
+      c_unc <- whep::build_cbs_prices(
+        cbs = cbs_in,
+        trade_prices = empty_tp,
+        imputation_method = m,
+        include_uncertainty = TRUE
+      )
+      testthat::expect_identical(nrow(c_unc), 0L)
+      testthat::expect_true(is.character(c_unc$imputation_status))
+      testthat::expect_true(is.double(c_unc$value_sd_log))
+      testthat::expect_true(is.double(c_unc$value_lower))
+      testthat::expect_true(is.double(c_unc$value_upper))
+    }
+  }
 })
