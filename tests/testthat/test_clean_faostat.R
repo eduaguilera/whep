@@ -105,4 +105,412 @@ test_that(".collapse_qc_flags bitmask matches all flag combinations and NA", {
   no_col <- tibble::tibble(value = c(1, 2))
   out_none <- suppressMessages(whep:::.collapse_qc_flags(no_col))
   expect_equal(out_none$qc_flag, c(NA_character_, NA_character_))
+
+  two_col <- tibble::tribble(
+    ~id , ~qc_carry_forward , ~qc_fodder_break ,
+    1L  , FALSE             , FALSE            ,
+    2L  , TRUE              , FALSE            ,
+    3L  , FALSE             , TRUE             ,
+    4L  , TRUE              , TRUE
+  )
+  out_two <- suppressMessages(whep:::.collapse_qc_flags(two_col))
+  testthat::expect_equal(out_two$id, 1:4)
+  testthat::expect_equal(
+    out_two$qc_flag,
+    c(
+      NA_character_,
+      "carry_forward",
+      "fodder_break",
+      "carry_forward;fodder_break"
+    )
+  )
+  testthat::expect_false(any(
+    c("qc_carry_forward", "qc_fodder_break") %in% names(out_two)
+  ))
+
+  empty_flags <- tibble::tibble(
+    id = integer(),
+    qc_carry_forward = logical(),
+    qc_spike = logical()
+  )
+  out_ef <- suppressMessages(whep:::.collapse_qc_flags(empty_flags))
+  testthat::expect_identical(nrow(out_ef), 0L)
+  testthat::expect_identical(names(out_ef), c("id", "qc_flag"))
+  testthat::expect_type(out_ef$qc_flag, "character")
+
+  empty_plain <- tibble::tibble(id = integer())
+  out_ep <- suppressMessages(whep:::.collapse_qc_flags(empty_plain))
+  testthat::expect_identical(nrow(out_ep), 0L)
+  testthat::expect_identical(names(out_ep), c("id", "qc_flag"))
+  testthat::expect_type(out_ep$qc_flag, "character")
+})
+
+# -- .fodder_items & .flag_fodder_break ---------------------------------------
+
+testthat::test_that(".fodder_items lists the 7 EU fodder reclassification items", {
+  items <- whep:::.fodder_items
+  testthat::expect_type(items, "character")
+  testthat::expect_length(items, 7L)
+  testthat::expect_false(anyNA(items))
+  testthat::expect_identical(anyDuplicated(items), 0L)
+  testthat::expect_true("Turnips for fodder" %in% items)
+  testthat::expect_true("Forage products" %in% items)
+})
+
+testthat::test_that(".flag_fodder_break flags all fodder items only in 1984-1985", {
+  items <- whep:::.fodder_items
+  df <- tidyr::expand_grid(
+    item_prod = c(items, "Wheat", NA_character_),
+    year = c(1983L, 1984L, 1985L, 1986L, NA_integer_)
+  ) |>
+    dplyr::mutate(value = 100)
+
+  out <- suppressMessages(whep:::.flag_fodder_break(df))
+  expected <- out$item_prod %in% items & out$year %in% c(1984L, 1985L)
+  testthat::expect_identical(out$qc_fodder_break, expected)
+  testthat::expect_identical(sum(out$qc_fodder_break), 14L)
+  testthat::expect_false(anyNA(out$qc_fodder_break))
+
+  # Double year values and custom item_col work on data.table input too.
+  dt_cbs <- data.table::data.table(
+    year = c(1984, 1985, 1986),
+    item_cbs = c("Forage products", "Wheat", "Forage products"),
+    value = c(10, 20, 30)
+  )
+  out_cbs <- suppressMessages(
+    whep:::.flag_fodder_break(dt_cbs, item_col = "item_cbs")
+  )
+  testthat::expect_identical(out_cbs$qc_fodder_break, c(TRUE, FALSE, FALSE))
+})
+
+# -- .flag_cf_and_spikes ------------------------------------------------------
+
+testthat::test_that(".flag_cf_and_spikes detects carry-forward tails and respects rules", {
+  by <- c("area", "item_prod")
+  df <- tibble::tribble(
+    ~area , ~item_prod , ~year , ~value   ,
+    "A"   , "tail3"    , 2000L ,       10 ,
+    "A"   , "tail3"    , 2001L ,       50 ,
+    "A"   , "tail3"    , 2002L ,       50 ,
+    "A"   , "tail3"    , 2003L ,       50 ,
+    "A"   , "midrun"   , 2000L ,       50 ,
+    "A"   , "midrun"   , 2001L ,       50 ,
+    "A"   , "midrun"   , 2002L ,       50 ,
+    "A"   , "midrun"   , 2003L ,       60 ,
+    "A"   , "short2"   , 2000L ,       10 ,
+    "A"   , "short2"   , 2001L ,       50 ,
+    "A"   , "short2"   , 2002L ,       50 ,
+    "A"   , "zeros"    , 2000L ,        0 ,
+    "A"   , "zeros"    , 2001L ,        0 ,
+    "A"   , "zeros"    , 2002L ,        0 ,
+    "A"   , "nas"      , 2000L , NA_real_ ,
+    "A"   , "nas"      , 2001L , NA_real_ ,
+    "A"   , "nas"      , 2002L , NA_real_ ,
+    "A"   , "nabreak"  , 2000L ,       50 ,
+    "A"   , "nabreak"  , 2001L , NA_real_ ,
+    "A"   , "nabreak"  , 2002L ,       50 ,
+    "A"   , "nabreak"  , 2003L ,       50 ,
+    "A"   , "neg"      , 2000L ,      -25 ,
+    "A"   , "neg"      , 2001L ,      -25 ,
+    "A"   , "neg"      , 2002L ,      -25
+  )
+
+  # Shuffle rows to verify sorting by c(by, time_col).
+  shuffled <- df[rev(seq_len(nrow(df))), ]
+  out <- suppressMessages(whep:::.flag_cf_and_spikes(shuffled, by = by)) |>
+    tibble::as_tibble()
+
+  by_item <- function(nm) {
+    dplyr::filter(out, .data$item_prod == nm)$qc_carry_forward
+  }
+  testthat::expect_identical(by_item("tail3"), c(FALSE, TRUE, TRUE, TRUE))
+  testthat::expect_identical(by_item("midrun"), c(FALSE, FALSE, FALSE, FALSE))
+  testthat::expect_identical(by_item("short2"), c(FALSE, FALSE, FALSE))
+  testthat::expect_identical(by_item("zeros"), c(FALSE, FALSE, FALSE))
+  testthat::expect_identical(by_item("nas"), c(FALSE, FALSE, FALSE))
+  testthat::expect_identical(by_item("nabreak"), c(FALSE, FALSE, FALSE, FALSE))
+  testthat::expect_identical(by_item("neg"), c(TRUE, TRUE, TRUE))
+
+  # Custom min_run = 2L flags the 2-year tail and the post-NA 2-year tail.
+  out2 <- suppressMessages(
+    whep:::.flag_cf_and_spikes(df, by = by, min_run = 2L)
+  ) |>
+    tibble::as_tibble()
+  testthat::expect_identical(
+    dplyr::filter(out2, .data$item_prod == "short2")$qc_carry_forward,
+    c(FALSE, TRUE, TRUE)
+  )
+  testthat::expect_identical(
+    dplyr::filter(out2, .data$item_prod == "nabreak")$qc_carry_forward,
+    c(FALSE, FALSE, TRUE, TRUE)
+  )
+})
+
+testthat::test_that(".flag_cf_and_spikes enforces spike thresholds and group isolation", {
+  by <- c("area", "item_prod")
+  df <- tibble::tribble(
+    ~area , ~item_prod , ~year , ~value   ,
+    "A"   , "up"       , 2000L ,     2000 ,
+    "A"   , "up"       , 2001L ,    25000 ,
+    "A"   , "up"       , 2002L ,    25000 ,
+    "A"   , "up"       , 2003L ,    25000 ,
+    "A"   , "down"     , 2000L ,    25000 ,
+    "A"   , "down"     , 2001L ,     2000 ,
+    "A"   , "exact"    , 2000L ,     2000 ,
+    "A"   , "exact"    , 2001L ,    20000 ,
+    "A"   , "exact"    , 2002L ,     2000 ,
+    "A"   , "minbound" , 2000L ,     1000 ,
+    "A"   , "minbound" , 2001L ,    50000 ,
+    "A"   , "minbound" , 2002L ,     1000 ,
+    "A"   , "zero_na"  , 2000L ,        0 ,
+    "A"   , "zero_na"  , 2001L ,    50000 ,
+    "A"   , "zero_na"  , 2002L , NA_real_ ,
+    "A"   , "zero_na"  , 2003L ,    50000 ,
+    "B"   , "isolated" , 2000L ,     2000 ,
+    "B"   , "isolated" , 2001L ,     2100
+  )
+
+  out <- suppressMessages(whep:::.flag_cf_and_spikes(df, by = by)) |>
+    tibble::as_tibble()
+  sp_of <- function(nm) dplyr::filter(out, .data$item_prod == nm)$qc_spike
+
+  # Upward spike at 2001 also starts a 3-year carry-forward tail.
+  testthat::expect_identical(sp_of("up"), c(FALSE, TRUE, FALSE, FALSE))
+  testthat::expect_identical(
+    dplyr::filter(out, .data$item_prod == "up")$qc_carry_forward,
+    c(FALSE, TRUE, TRUE, TRUE)
+  )
+  # Downward spike at 2001.
+  testthat::expect_identical(sp_of("down"), c(FALSE, TRUE))
+  # Exact ratio 10 and 0.1 are NOT flagged (strict inequality).
+  testthat::expect_identical(sp_of("exact"), c(FALSE, FALSE, FALSE))
+  # prev == 1000 or val == 1000 fails strict > spike_min.
+  testthat::expect_identical(sp_of("minbound"), c(FALSE, FALSE, FALSE))
+  # Zero denominator and NA neighbors never flag.
+  testthat::expect_identical(sp_of("zero_na"), c(FALSE, FALSE, FALSE, FALSE))
+  # First row of group B does not compare against last row of group A.
+  testthat::expect_identical(sp_of("isolated"), c(FALSE, FALSE))
+
+  # Custom spike_ratio, spike_min, value_col, time_col on data.table input.
+  dt_custom <- data.table::data.table(
+    grp = c("g1", "g1", "g1"),
+    yr = c(2000L, 2001L, 2002L),
+    qty = c(200, 700, 150)
+  )
+  out_c <- suppressMessages(whep:::.flag_cf_and_spikes(
+    dt_custom,
+    by = "grp",
+    spike_ratio = 3,
+    spike_min = 100,
+    value_col = "qty",
+    time_col = "yr"
+  ))
+  testthat::expect_identical(out_c$qc_spike, c(FALSE, TRUE, TRUE))
+  testthat::expect_identical(out_c$qc_carry_forward, c(FALSE, FALSE, FALSE))
+})
+
+testthat::test_that(".flag_cf_and_spikes handles 1-row and 0-row inputs", {
+  one <- tibble::tibble(
+    area = "A",
+    item_prod = "W",
+    year = 2000L,
+    value = 500
+  )
+  out1_def <- suppressMessages(
+    whep:::.flag_cf_and_spikes(one, by = c("area", "item_prod"))
+  )
+  testthat::expect_identical(out1_def$qc_carry_forward, FALSE)
+  testthat::expect_identical(out1_def$qc_spike, FALSE)
+
+  out1_min1 <- suppressMessages(
+    whep:::.flag_cf_and_spikes(one, by = c("area", "item_prod"), min_run = 1L)
+  )
+  testthat::expect_identical(out1_min1$qc_carry_forward, TRUE)
+  testthat::expect_identical(out1_min1$qc_spike, FALSE)
+
+  empty <- tibble::tibble(
+    area = character(),
+    item_prod = character(),
+    year = integer(),
+    value = double()
+  )
+  out0 <- suppressMessages(
+    whep:::.flag_cf_and_spikes(empty, by = c("area", "item_prod"))
+  )
+  testthat::expect_identical(nrow(out0), 0L)
+  testthat::expect_true(all(c("qc_carry_forward", "qc_spike") %in% names(out0)))
+  testthat::expect_type(out0$qc_carry_forward, "logical")
+  testthat::expect_type(out0$qc_spike, "logical")
+})
+
+# -- .smooth_carry_forward: additional branches --------------------------------
+
+testthat::test_that(".smooth_carry_forward clamps downward trend at zero and windows anchor_years", {
+  # Falling trend: 2000..2002 = 30, 20, 10 -> linear fit gives 0, -10, -20
+  # clamped to 0.
+  falling <- tibble::tibble(
+    area = "Downland",
+    year = 2000:2005,
+    value = c(30, 20, 10, 10, 10, 10),
+    qc_carry_forward = c(FALSE, FALSE, FALSE, TRUE, TRUE, TRUE)
+  )
+  out_fall <- whep:::.smooth_carry_forward(falling, by = "area") |>
+    tibble::as_tibble()
+  testthat::expect_equal(out_fall$value, c(30, 20, 10, 0, 0, 0))
+  testthat::expect_false(any(startsWith(names(out_fall), ".")))
+
+  # Kinked trend: 2000..2002 flat at 10, 2003..2005 rising +10/yr (10, 20, 30).
+  # With anchor_years = 3L, only 2003..2005 fit the line -> 2006..2008 = 40, 50, 60.
+  kinked <- tibble::tibble(
+    area = "Kinkland",
+    year = 2000:2008,
+    value = c(10, 10, 10, 10, 20, 30, 30, 30, 30),
+    qc_carry_forward = c(rep(FALSE, 6L), TRUE, TRUE, TRUE)
+  )
+  out_kink <- whep:::.smooth_carry_forward(
+    kinked,
+    by = "area",
+    anchor_years = 3L
+  ) |>
+    tibble::as_tibble()
+  testthat::expect_equal(
+    out_kink$value[out_kink$year >= 2006L],
+    c(40, 50, 60)
+  )
+})
+
+testthat::test_that(".smooth_carry_forward handles 1-anchor, 0-anchor NA, unsorted groups, and custom cols", {
+  df <- tibble::tribble(
+    ~grp       , ~yr   , ~qty     , ~qc_carry_forward ,
+    "one_pos"  , 2000L ,       42 , FALSE             ,
+    "one_pos"  , 2001L ,       99 , TRUE              ,
+    "one_pos"  , 2002L ,       99 , TRUE              ,
+    "one_neg"  , 2000L ,      -10 , FALSE             ,
+    "one_neg"  , 2001L ,       50 , TRUE              ,
+    "all_na"   , 2000L , NA_real_ , FALSE             ,
+    "all_na"   , 2001L ,       75 , TRUE              ,
+    "all_na"   , 2002L ,       75 , TRUE              ,
+    "na_flags" , 2000L ,       10 , NA                ,
+    "na_flags" , 2001L , NA_real_ , FALSE             ,
+    "na_flags" , 2002L ,       30 , FALSE             ,
+    "na_flags" , 2003L ,       30 , TRUE
+  )
+  # Pass reversed rows to check internal sorting.
+  out <- whep:::.smooth_carry_forward(
+    df[rev(seq_len(nrow(df))), ],
+    by = "grp",
+    value_col = "qty",
+    time_col = "yr"
+  ) |>
+    tibble::as_tibble()
+
+  vals <- function(g) dplyr::filter(out, .data$grp == g)$qty
+  # Single positive anchor holds flat at anchor value.
+  testthat::expect_equal(vals("one_pos"), c(42, 42, 42))
+  # Single negative anchor clamps smoothed value to 0, leaving anchor untouched.
+  testthat::expect_equal(vals("one_neg"), c(-10, 0))
+  # No non-NA anchor leaves carry-forward rows unchanged without NaN.
+  testthat::expect_equal(vals("all_na"), c(NA_real_, 75, 75))
+  # NA flag treated as FALSE; NA value skipped as anchor; line through
+  # (2000, 10) & (2002, 30) gives 40 at 2003.
+  testthat::expect_equal(vals("na_flags"), c(10, NA_real_, 30, 40))
+
+  # 0-row data.table input returns 0-row data.table cleanly.
+  empty_dt <- data.table::data.table(
+    grp = character(),
+    yr = integer(),
+    qty = double(),
+    qc_carry_forward = logical()
+  )
+  out0 <- whep:::.smooth_carry_forward(
+    empty_dt,
+    by = "grp",
+    value_col = "qty",
+    time_col = "yr"
+  )
+  testthat::expect_identical(nrow(out0), 0L)
+  testthat::expect_identical(
+    names(out0),
+    c("grp", "yr", "qty", "qc_carry_forward")
+  )
+})
+
+# -- End-to-end QC pipeline & .qc_summary --------------------------------------
+
+testthat::test_that("QC flagging and collapsing pipeline combines all three tags", {
+  df <- tibble::tribble(
+    ~area   , ~item_prod        , ~year , ~value ,
+    "Spain" , "Forage products" , 1983L ,   2000 ,
+    "Spain" , "Forage products" , 1984L ,  30000 ,
+    "Spain" , "Forage products" , 1985L ,  30000 ,
+    "Spain" , "Forage products" , 1986L ,  30000
+  )
+
+  out <- suppressMessages(
+    df |>
+      whep:::.flag_cf_and_spikes(by = c("area", "item_prod")) |>
+      whep:::.flag_fodder_break() |>
+      whep:::.collapse_qc_flags()
+  ) |>
+    tibble::as_tibble()
+
+  testthat::expect_identical(
+    out$qc_flag,
+    c(
+      NA_character_,
+      "carry_forward;spike;fodder_break",
+      "carry_forward;fodder_break",
+      "carry_forward"
+    )
+  )
+})
+
+testthat::test_that(".qc_summary reports missing column, zero flags, breakdown, and empty input", {
+  # Missing qc_flag column -> info alert, returns invisible(NULL).
+  msg_no_col <- testthat::capture_messages(
+    res_no_col <- whep:::.qc_summary(tibble::tibble(x = 1:3), label = "Prod")
+  )
+  testthat::expect_null(res_no_col)
+  testthat::expect_true(any(grepl("Prod: no qc_flag column found", msg_no_col)))
+
+  # Zero flagged rows -> prints summary with 0 (0%) and no breakdown lines.
+  msg_zero <- testthat::capture_messages(
+    res_zero <- whep:::.qc_summary(
+      tibble::tibble(qc_flag = rep(NA_character_, 4L)),
+      label = "Clean"
+    )
+  )
+  testthat::expect_null(res_zero)
+  testthat::expect_true(any(grepl("QC summary: Clean", msg_zero)))
+  testthat::expect_true(any(grepl("Total rows: 4", msg_zero)))
+  testthat::expect_true(any(grepl("Flagged:\\s+0 \\(0%\\)", msg_zero)))
+
+  # Combined semicolon tags are split and counted per tag.
+  df_flags <- tibble::tibble(
+    qc_flag = c(
+      NA_character_,
+      "carry_forward",
+      "carry_forward;spike",
+      "fodder_break"
+    )
+  )
+  msg_brk <- testthat::capture_messages(
+    res_brk <- whep:::.qc_summary(df_flags, label = "CBS")
+  )
+  testthat::expect_null(res_brk)
+  testthat::expect_true(any(grepl("QC summary: CBS", msg_brk)))
+  testthat::expect_true(any(grepl("Flagged:\\s+3 \\(75%\\)", msg_brk)))
+  testthat::expect_true(any(grepl("carry_forward: 2", msg_brk)))
+  testthat::expect_true(any(grepl("spike: 1", msg_brk)))
+  testthat::expect_true(any(grepl("fodder_break: 1", msg_brk)))
+
+  # Empty tibble with qc_flag does not error.
+  msg_empty <- testthat::capture_messages(
+    res_empty <- whep:::.qc_summary(
+      tibble::tibble(qc_flag = character()),
+      label = "Empty"
+    )
+  )
+  testthat::expect_null(res_empty)
+  testthat::expect_true(any(grepl("Total rows: 0", msg_empty)))
 })
