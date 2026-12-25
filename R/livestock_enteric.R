@@ -8,12 +8,14 @@
 #' `enteric_ef_as_shipped`).
 #' @noRd
 .calc_enteric_ch4_tier1 <- function(data, options = list()) {
-  source <- .manure_options(options)$enteric_ef_source
+  opt <- .manure_options(options)
+  source <- opt$enteric_ef_source
   data <- data |>
     dplyr::mutate(
-      species_gen = .get_general_species(species),
+      species_gen = .get_general_species(species, opt$camelid_mapping),
       method_enteric = "IPCC_2019_Tier1"
-    )
+    ) |>
+    .stamp_camelid_borrow("method_enteric", opt$camelid_mapping)
 
   data <- if (source == "ipcc_2019") {
     .join_enteric_ef_ipcc_2019(data)

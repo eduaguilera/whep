@@ -201,3 +201,22 @@ test_that("ipcc_2006_n_excretion_tier1 satisfies Eq. 10.30, vocabulary and NA tr
     x$tam_source
   )))
 })
+
+test_that("typical_animal_mass covers every animals_codes item with valid provenance", {
+  x <- whep::whep_coef_table("typical_animal_mass")
+  ac <- tibble::as_tibble(whep::animals_codes)
+  regions <- unique(whep::ipcc_n_excretion_tier1$region)
+  testthat::expect_equal(nrow(x), nrow(ac) * length(regions))
+  testthat::expect_equal(
+    nrow(dplyr::distinct(x, item_code, item_cbs, region)),
+    nrow(x)
+  )
+  testthat::expect_setequal(unique(x$item_cbs), unique(ac$item_cbs))
+  testthat::expect_true(all(
+    x$coverage_status %in% c("sourced", "borrowed", "unsourced")
+  ))
+  sourced <- dplyr::filter(x, coverage_status == "sourced")
+  testthat::expect_true(all(is.finite(sourced$tam_kg) & sourced$tam_kg > 0))
+  unsourced <- dplyr::filter(x, coverage_status == "unsourced")
+  testthat::expect_true(all(is.na(unsourced$tam_kg)))
+})
