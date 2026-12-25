@@ -572,28 +572,67 @@ build_energy_co2_extension <- function(
 
 # Total live-weight energy intensity (kg CO2e / kg LW) for every meat group and
 # country: embedded + direct, each collapsed across system and climate.
-.energy_intensity_by_country <- function(hierarchy = .energy_hierarchy()) {
+.energy_intensity_by_country <- function(
+  hierarchy = .energy_hierarchy(),
+  factors = gleam_energy_use_ef
+) {
   xwalk <- .energy_country_grouping(hierarchy)
-  .energy_meat_groups() |>
-    purrr::pmap(function(grp, emb_species, dir_species, herd, emb_scheme, ...) {
-      emb <- .energy_mean_factor(emb_species, herd, "embedded") |>
-        .energy_join_scheme(xwalk, emb_scheme, "ef_embedded")
-      dir <- .energy_mean_factor(dir_species, herd, "direct") |>
-        .energy_join_scheme(xwalk, "detailed15", "ef_direct")
-      emb |>
-        dplyr::full_join(dir, by = "iso3") |>
-        dplyr::mutate(
-          grp = grp,
-          ef_total = dplyr::coalesce(.data$ef_embedded, 0) +
-            dplyr::coalesce(.data$ef_direct, 0)
-        )
-    }) |>
-    purrr::list_rbind() |>
+  groups <- .energy_meat_groups()
+  stages <- lapply(seq_len(nrow(groups)), function(i) {
+    row <- groups[i, ]
+    emb <- .energy_mean_factor(
+      row$emb_species,
+      row$herd,
+      "embedded",
+      factors
+    ) |>
+      .energy_join_scheme(xwalk, row$emb_scheme, "ef_embedded")
+    dir <- .energy_mean_factor(
+      row$dir_species,
+      row$herd,
+      "direct",
+      factors
+    ) |>
+      .energy_join_scheme(xwalk, "detailed15", "ef_direct")
+    emb |>
+      dplyr::full_join(dir, by = "iso3") |>
+      .energy_check_stage_factors(row$grp) |>
+      dplyr::mutate(
+        grp = row$grp,
+        ef_total = dplyr::coalesce(.data$ef_embedded, 0) +
+          dplyr::coalesce(.data$ef_direct, 0)
+      )
+  })
+  purrr::list_rbind(stages) |>
     dplyr::left_join(
       dplyr::distinct(xwalk, .data$iso3, .data$ef_scope),
       by = "iso3"
     ) |>
     dplyr::select("iso3", "grp", "ef_total", "ef_scope")
+}
+
+# Both embedded and direct GLEAM stages must supply positive factors for each
+# meat group before coalescing partial NAs (e.g. Non-OECD Pacific broilers) to
+# zero. Otherwise a vocabulary drift in `gleam_energy_use_ef` silently drops
+# an entire stage while the surviving stage still emits positive CO2e
+# (whep#1034).
+.energy_check_stage_factors <- function(joined, grp) {
+  check_inputs_supplied(
+    joined,
+    c("ef_embedded", "ef_direct"),
+    details = c(
+      i = paste0(
+        "Both embedded and direct GLEAM energy factors are required for meat ",
+        "group '",
+        grp,
+        "'; a missing stage would coalesce to zero while the other stage ",
+        "still emits positive CO2e."
+      ),
+      i = "Check {.field gleam_energy_use_ef} vocabulary ({.field species},
+           {.field herd}, {.field energy_type}, {.field denominator},
+           {.field grouping})."
+    )
+  )
 }
 
 # World-mean live-weight energy intensity per meat group (kg CO2e / kg LW): the
