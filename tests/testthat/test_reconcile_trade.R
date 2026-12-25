@@ -631,3 +631,50 @@ testthat::test_that("custom reliability, explicit flag_col, self-trade, and NA p
   testthat::expect_equal(na_unspec$mirror_status, "missing")
   testthat::expect_true(is.na(na_unspec$value))
 })
+
+
+testthat::test_that("vectorized trade merge handles mixed blocks and bilateral-only/unalloc-only blocks", {
+  df_mix <- tibble::tribble(
+    ~year, ~item_cbs_code, ~polity_code, ~partner_polity_code, ~element, ~value, ~fao_flag,
+    2019L, 2511L, "ESP", "FRA", "export", 100, "A",
+    2019L, 2511L, "FRA", "ESP", "import", 110, "E",
+    2019L, 2511L, "ESP", "DEU", "export",   0, "A",
+    2019L, 2511L, "DEU", "ESP", "import",   0, "A",
+    2019L, 2511L, "FRA", "DEU", "export",   0, "A",
+    2019L, 2511L, "DEU", "FRA", "import",  20, "E",
+    2020L, 2511L, "ESP", "UNSPECIFIED", "export", 80, "A",
+    2020L, 2511L, "FRA", "UNSPECIFIED", "import", 50, "E",
+    2021L, 2511L, "ESP", "FRA", "export", 60, "A",
+    2021L, 2511L, "DEU", "UNSPECIFIED", "export", NA_real_, "E"
+  )
+
+  for (sc in c("log", "linear")) {
+    for (cl in c("soft", "exact")) {
+      res <- reconcile_trade_matrix(
+        df_mix,
+        closure = cl,
+        include_uncertainty = TRUE,
+        options = list(scale = sc)
+      )
+      b1 <- res[res$year == 2019L, ]
+      testthat::expect_true(all(b1$reconcile_residual == 0))
+      b2 <- res[res$year == 2020L, ]
+      if (identical(cl, "exact")) {
+        exp_sum <- sum(b2$value[b2$element == "export"], na.rm = TRUE)
+        imp_sum <- sum(b2$value[b2$element == "import"], na.rm = TRUE)
+        testthat::expect_equal(exp_sum, imp_sum, tolerance = 1e-9)
+      } else {
+        testthat::expect_true("reconcile_residual" %in% b2$element)
+      }
+      b3 <- res[res$year == 2021L, ]
+      testthat::expect_true(all(b3$reconcile_residual == 0))
+    }
+  }
+
+  r_mix <- whep_carry_access(
+    dplyr::mutate(df_mix, data_access = "restricted")
+  ) |>
+    dplyr::select(-dplyr::all_of("data_access"))
+  res_r <- reconcile_trade_matrix(r_mix, closure = "soft")
+  testthat::expect_identical(whep_data_access(res_r), "restricted")
+})
