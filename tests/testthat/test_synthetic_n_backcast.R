@@ -326,3 +326,58 @@ testthat::test_that("backcast_synthetic_n_smil example fixture is schema-complet
   )
   testthat::expect_false(anyNA(out$reporting_polity_code))
 })
+
+testthat::test_that("backcast_synthetic_n_smil handles empty, single-anchor, NA rows, DT immutability, and access", {
+  # Empty observed input with observed-only years
+  empty_obs <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    synthetic_n_t = double()
+  )
+  out_empty <- whep::backcast_synthetic_n_smil(empty_obs, years = 1970L)
+  testthat::expect_identical(nrow(out_empty), 0L)
+  testthat::expect_null(attr(out_empty, ".internal.selfref", exact = TRUE))
+
+  # Single-row smil_global (1 anchor year) and NA/negative rows dropped cleanly
+  smil_one <- tibble::tibble(year = 1961L, global_kt_n = 1000)
+  fao_na <- tibble::tribble(
+    ~year, ~polity_code,    ~synthetic_n_t,
+    1961L, "ESP-1800-2025", 100000,
+    1961L, NA_character_,   50000,
+    1961L, "FRA-1919-2025", NA_real_,
+    1961L, "DEU-1949-1990", -10
+  )
+  out_one <- whep::backcast_synthetic_n_smil(
+    fao_na,
+    years = c(1960L, 1961L),
+    smil_global = smil_one,
+    anchor_years = 1961L
+  )
+  testthat::expect_identical(unique(out_one$polity_code), "ESP-1800-2025")
+  testthat::expect_equal(
+    out_one$synthetic_n_t[out_one$year == 1960L],
+    0
+  )
+
+  # Caller data.table immutability and zero .internal.selfref leakage
+  fao_dt <- data.table::as.data.table(.snb_full_anchor_fixture())
+  fao_snap <- data.table::copy(fao_dt)
+  out_dt <- whep::backcast_synthetic_n_smil(fao_dt, years = c(1950L, 1961L))
+  testthat::expect_identical(fao_dt, fao_snap)
+  testthat::expect_null(attr(out_dt, ".internal.selfref", exact = TRUE))
+  data.table::set(fao_dt, i = 1L, j = "synthetic_n_t", value = 1)
+  testthat::expect_equal(
+    out_dt$synthetic_n_t[
+      out_dt$year == 1961L & out_dt$polity_code == "ESP-1800-2025"
+    ],
+    3.9e6
+  )
+
+  # Restricted provenance propagates through backcast_synthetic_n_smil()
+  fao_res <- whep::whep_carry_access(
+    .snb_full_anchor_fixture(),
+    tibble::tibble(data_access = "restricted")
+  )
+  out_res <- whep::backcast_synthetic_n_smil(fao_res, years = c(1950L, 1961L))
+  testthat::expect_identical(whep::whep_data_access(out_res), "restricted")
+})

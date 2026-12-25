@@ -110,9 +110,14 @@ backcast_synthetic_n_smil <- function(
 
   parts <- list()
   if (length(obs_years) > 0L) {
-    parts$faostat <- faostat |>
-      dplyr::filter(.data$year %in% obs_years) |>
-      dplyr::mutate(method_synthetic_n = "faostat")
+    keep_obs <- faostat[["year"]] %in% obs_years
+    n_obs <- sum(keep_obs)
+    parts$faostat <- data.table::data.table(
+      year = faostat[["year"]][keep_obs],
+      polity_code = faostat[["polity_code"]][keep_obs],
+      synthetic_n_t = faostat[["synthetic_n_t"]][keep_obs],
+      method_synthetic_n = rep("faostat", n_obs)
+    )
   }
   shares <- NULL
   if (length(smil_years) > 0L) {
@@ -133,23 +138,26 @@ backcast_synthetic_n_smil <- function(
   out <- if (length(parts) == 0L) {
     .snb_empty()
   } else {
-    dplyr::bind_rows(parts) |>
-      dplyr::arrange(.data$year, .data$polity_code) |>
-      dplyr::select(
-        "year",
-        "polity_code",
-        "synthetic_n_t",
-        "method_synthetic_n"
-      )
+    dt_out <- data.table::rbindlist(parts, use.names = TRUE)
+    data.table::setorderv(dt_out, c("year", "polity_code"), na.last = TRUE)
+    cols <- c("year", "polity_code", "synthetic_n_t", "method_synthetic_n")
+    tibble::new_tibble(as.list(dt_out)[cols], nrow = nrow(dt_out))
   }
-  out |>
-    .attach_polity_code_metadata(role = "reporting") |>
-    dplyr::relocate(
-      "reporting_polity_code",
-      "reporting_polity_name",
-      "reporting_polity_has_geometry",
-      .after = "polity_code"
-    )
+  out <- out |>
+    .attach_polity_code_metadata(role = "reporting")
+  meta_cols <- c(
+    "reporting_polity_code",
+    "reporting_polity_name",
+    "reporting_polity_has_geometry"
+  )
+  col_order <- c(
+    "year",
+    "polity_code",
+    meta_cols,
+    setdiff(names(out), c("year", "polity_code", meta_cols))
+  )
+  out <- out[, col_order, drop = FALSE]
+  whep_carry_access(out, raw_fert, smil_global)
 }
 
 # ---- Private helpers ----------------------------------------------------
@@ -280,28 +288,47 @@ backcast_synthetic_n_smil <- function(
       class = "whep_synthetic_n_backcast_input"
     )
   }
-  out <- faostat_synth |>
-    dplyr::mutate(year = as.integer(.data[[yr_col]]))
-  if (!rlang::has_name(out, "polity_code")) {
-    out <- .ensure_polity_key(out, year_col = "year")
+  src <- if (data.table::is.data.table(faostat_synth)) {
+    data.table::copy(faostat_synth)
+  } else {
+    faostat_synth
   }
-  out |>
-    dplyr::transmute(
-      year = .data$year,
-      polity_code = as.character(.data$polity_code),
-      synthetic_n_t = as.numeric(.data[[val_col[[1L]]]])
-    ) |>
-    dplyr::filter(
-      !is.na(.data$year),
-      !is.na(.data$polity_code),
-      !is.na(.data$synthetic_n_t),
-      is.finite(.data$synthetic_n_t),
-      .data$synthetic_n_t >= 0
-    ) |>
-    dplyr::summarise(
-      synthetic_n_t = sum(.data$synthetic_n_t),
-      .by = c("year", "polity_code")
+  if (!rlang::has_name(src, "polity_code")) {
+    src <- dplyr::mutate(src, year = as.integer(.data[[yr_col]])) |>
+      .ensure_polity_key(year_col = "year")
+    yr_vec <- src[["year"]]
+  } else {
+    yr_vec <- as.integer(src[[yr_col]])
+  }
+  pol_vec <- as.character(src[["polity_code"]])
+  val_vec <- as.numeric(src[[val_col[[1L]]]])
+  keep <- !is.na(yr_vec) &
+    !is.na(pol_vec) &
+    !is.na(val_vec) &
+    is.finite(val_vec) &
+    val_vec >= 0
+
+  if (!any(keep)) {
+    empty <- tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      synthetic_n_t = double()
     )
+    return(whep_carry_access(empty, faostat_synth))
+  }
+
+  dt <- data.table::data.table(
+    year = yr_vec[keep],
+    polity_code = pol_vec[keep],
+    synthetic_n_t = val_vec[keep]
+  )
+  agg <- dt[,
+    lapply(.SD, sum),
+    by = c("year", "polity_code"),
+    .SDcols = "synthetic_n_t"
+  ]
+  out <- tibble::new_tibble(as.list(agg), nrow = nrow(agg))
+  whep_carry_access(out, faostat_synth)
 }
 
 # Linearly interpolate Smil global anchors across the full Smil year span so
@@ -324,10 +351,21 @@ backcast_synthetic_n_smil <- function(
       class = "whep_synthetic_n_backcast_smil"
     )
   }
-  tibble::tibble(year = seq.int(span_min, span_max)) |>
-    dplyr::left_join(smil, by = "year") |>
-    fill_linear(global_t, time_col = year) |>
-    dplyr::select("year", "global_t")
+  all_years <- seq.int(span_min, span_max)
+  vals <- if (nrow(smil) == 1L) {
+    rep(as.numeric(smil$global_t), length(all_years))
+  } else {
+    stats::approx(
+      x = smil$year,
+      y = smil$global_t,
+      xout = all_years,
+      rule = 2
+    )$y
+  }
+  tibble::new_tibble(
+    list(year = all_years, global_t = vals),
+    nrow = length(all_years)
+  )
 }
 
 .snb_anchor_shares <- function(
@@ -336,13 +374,8 @@ backcast_synthetic_n_smil <- function(
   smil_yearly,
   share_divisor
 ) {
-  pol_means <- faostat |>
-    dplyr::filter(.data$year %in% anchor_years, .data$synthetic_n_t > 0) |>
-    dplyr::summarise(
-      country_mean_t = mean(.data$synthetic_n_t),
-      .by = "polity_code"
-    )
-  if (nrow(pol_means) == 0L) {
+  keep <- faostat[["year"]] %in% anchor_years & faostat[["synthetic_n_t"]] > 0
+  if (!any(keep)) {
     cli::cli_abort(
       c(
         "No positive synthetic N rows in {.arg faostat_synth} during
@@ -353,10 +386,21 @@ backcast_synthetic_n_smil <- function(
       class = "whep_synthetic_n_backcast_anchor"
     )
   }
+  pol_means <- tibble::new_tibble(
+    list(
+      polity_code = faostat[["polity_code"]][keep],
+      synthetic_n_t = faostat[["synthetic_n_t"]][keep]
+    ),
+    nrow = sum(keep)
+  ) |>
+    dplyr::summarise(
+      country_mean_t = mean(.data$synthetic_n_t),
+      .by = "polity_code"
+    )
   divisor <- if (identical(share_divisor, "smil_window")) {
     mean(smil_yearly$global_t[smil_yearly$year %in% anchor_years])
   } else {
-    sum(pol_means$country_mean_t)
+    sum(pol_means[["country_mean_t"]])
   }
   if (!is.finite(divisor) || divisor <= 0) {
     cli::cli_abort(
@@ -364,33 +408,40 @@ backcast_synthetic_n_smil <- function(
       class = "whep_synthetic_n_backcast_smil"
     )
   }
-  dplyr::transmute(
-    pol_means,
-    polity_code = .data$polity_code,
-    share = .data$country_mean_t / divisor
+  tibble::new_tibble(
+    list(
+      polity_code = pol_means[["polity_code"]],
+      share = pol_means[["country_mean_t"]] / divisor
+    ),
+    nrow = nrow(pol_means)
   )
 }
 
 .snb_backcast_years <- function(smil_yearly, smil_years, shares) {
-  smil_yearly |>
-    dplyr::filter(.data$year %in% smil_years) |>
-    tidyr::expand_grid(shares) |>
-    dplyr::transmute(
-      year = as.integer(.data$year),
-      polity_code = .data$polity_code,
-      synthetic_n_t = .data$global_t * .data$share,
-      method_synthetic_n = "smil_2001_backcast"
-    )
+  keep <- smil_yearly[["year"]] %in% smil_years
+  yr_vec <- as.integer(smil_yearly[["year"]][keep])
+  g_vec <- smil_yearly[["global_t"]][keep]
+  n_y <- length(yr_vec)
+  n_p <- nrow(shares)
+  n_tot <- n_y * n_p
+  tibble::new_tibble(
+    list(
+      year = rep(yr_vec, each = n_p),
+      polity_code = rep(shares[["polity_code"]], times = n_y),
+      synthetic_n_t = rep(g_vec, each = n_p) *
+        rep(shares[["share"]], times = n_y),
+      method_synthetic_n = rep("smil_2001_backcast", n_tot)
+    ),
+    nrow = n_tot
+  )
 }
 
 .snb_pre_polities <- function(faostat, anchor_years, shares) {
   if (!is.null(shares) && nrow(shares) > 0L) {
     return(sort(unique(shares$polity_code)))
   }
-  anchored <- faostat |>
-    dplyr::filter(.data$year %in% anchor_years, .data$synthetic_n_t > 0) |>
-    dplyr::pull("polity_code") |>
-    unique()
+  keep <- faostat[["year"]] %in% anchor_years & faostat[["synthetic_n_t"]] > 0
+  anchored <- unique(faostat[["polity_code"]][keep])
   if (length(anchored) > 0L) {
     return(sort(anchored))
   }
@@ -401,14 +452,18 @@ backcast_synthetic_n_smil <- function(
   if (length(polities) == 0L) {
     return(.snb_empty())
   }
-  tidyr::expand_grid(
-    year = as.integer(pre_years),
-    polity_code = as.character(polities)
-  ) |>
-    dplyr::mutate(
-      synthetic_n_t = 0,
-      method_synthetic_n = "zero_pre_haber_bosch"
-    )
+  n_y <- length(pre_years)
+  n_p <- length(polities)
+  n_tot <- n_y * n_p
+  tibble::new_tibble(
+    list(
+      year = rep(as.integer(pre_years), each = n_p),
+      polity_code = rep(as.character(polities), times = n_y),
+      synthetic_n_t = rep(0, n_tot),
+      method_synthetic_n = rep("zero_pre_haber_bosch", n_tot)
+    ),
+    nrow = n_tot
+  )
 }
 
 .example_synthetic_n_backcast <- function() {

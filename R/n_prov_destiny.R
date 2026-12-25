@@ -273,276 +273,610 @@ create_n_nat_destiny <- function(example = FALSE) {
 #' @return See `create_n_nat_destiny()`.
 #' @keywords internal
 #' @noRd
-.assemble_n_nat_destiny <- function(prov_raw) {
-  prov <- prov_raw |>
-    dplyr::rename(
-      Year = year,
-      Province_name = province_name,
-      Item = item,
-      Irrig_cat = irrig_cat,
-      Box = box,
-      Origin = origin,
-      Destiny = destiny,
-      MgN = mg_n
-    )
+.npd_as_dt <- function(x) {
+  if (data.table::is.data.table(x)) {
+    data.table::copy(x)
+  } else {
+    data.table::as.data.table(x)
+  }
+}
 
-  prov_lookup <- prov |>
-    dplyr::group_by(Item, Box, Irrig_cat) |>
-    dplyr::summarise(weight = sum(MgN, na.rm = TRUE), .groups = "drop") |>
-    dplyr::group_by(Item) |>
-    dplyr::slice_max(weight, n = 1, with_ties = FALSE) |>
-    dplyr::ungroup()
+.npd_to_tbl <- function(dt, ...) {
+  out <- tibble::new_tibble(as.list(dt), nrow = nrow(dt))
+  whep_carry_access(out, ...)
+}
+
+.npd_chmatch <- function(x, table) {
+  if (is.character(x) && is.character(table)) {
+    data.table::chmatch(x, table)
+  } else {
+    match(x, table)
+  }
+}
+
+.npd_in <- function(x, table) {
+  if (is.character(x) && is.character(table)) {
+    data.table::`%chin%`(x, table)
+  } else {
+    x %in% table
+  }
+}
+
+.npd_expand_year_fill <- function(df, group_cols, target_year, direction) {
+  dt <- .npd_as_dt(df)
+  if (nrow(dt) == 0L) {
+    return(.npd_to_tbl(dt, df))
+  }
+  ord_dir <- if (direction == "back") 1L else -1L
+  data.table::setorderv(dt, "Year", order = ord_dir, na.last = TRUE)
+  edge <- dt[!duplicated(dt, by = group_cols)]
+  yr <- edge[["Year"]]
+  keep <- if (direction == "back") {
+    !is.na(yr) & yr > target_year
+  } else {
+    !is.na(yr) & yr < target_year
+  }
+  edge <- edge[keep]
+  if (nrow(edge) == 0L) {
+    return(.npd_to_tbl(.npd_as_dt(df), df))
+  }
+  starts <- if (direction == "back") {
+    rep(target_year, nrow(edge))
+  } else {
+    edge[["Year"]] + 1
+  }
+  ends <- if (direction == "back") {
+    edge[["Year"]] - 1
+  } else {
+    rep(target_year, nrow(edge))
+  }
+  counts <- as.integer(ends - starts + 1)
+  row_idx <- rep(seq_len(nrow(edge)), times = counts)
+  filled <- edge[row_idx]
+  yrs_seq <- unlist(Map(seq, starts, ends), use.names = FALSE)
+  filled[["Year"]] <- if (is.integer(dt[["Year"]])) {
+    as.integer(yrs_seq)
+  } else {
+    as.numeric(yrs_seq)
+  }
+  combined <- data.table::rbindlist(
+    list(.npd_as_dt(df), filled),
+    use.names = TRUE
+  )
+  .npd_to_tbl(combined, df)
+}
+
+.npd_stack_destinies <- function(
+  dt,
+  id_cols,
+  dest_cols,
+  drop_nonpositive = FALSE
+) {
+  n <- nrow(dt)
+  if (n == 0L) {
+    out <- lapply(id_cols, \(cl) dt[[cl]][0L])
+    names(out) <- id_cols
+    out[["Destiny"]] <- character()
+    out[["MgN"]] <- double()
+    return(data.table::as.data.table(out))
+  }
+  if (drop_nonpositive) {
+    parts <- vector("list", length(dest_cols))
+    for (k in seq_along(dest_cols)) {
+      dcol <- dest_cols[[k]]
+      v <- dt[[dcol]]
+      pos <- which(!is.na(v) & v > 0)
+      if (length(pos) > 0L) {
+        sub <- lapply(id_cols, \(cl) dt[[cl]][pos])
+        names(sub) <- id_cols
+        sub[["Destiny"]] <- rep(dcol, length(pos))
+        sub[["MgN"]] <- as.numeric(v[pos])
+        parts[[k]] <- data.table::as.data.table(sub)
+      }
+    }
+    non_null <- Filter(Negate(is.null), parts)
+    if (length(non_null) == 0L) {
+      out <- lapply(id_cols, \(cl) dt[[cl]][0L])
+      names(out) <- id_cols
+      out[["Destiny"]] <- character()
+      out[["MgN"]] <- double()
+      return(data.table::as.data.table(out))
+    }
+    return(data.table::rbindlist(non_null, use.names = TRUE))
+  }
+  # Match tidyr::pivot_longer() row-interleaved order exactly.
+  n_d <- length(dest_cols)
+  idx <- rep(seq_len(n), each = n_d)
+  out <- lapply(id_cols, \(cl) dt[[cl]][idx])
+  names(out) <- id_cols
+  out[["Destiny"]] <- rep(dest_cols, times = n)
+  mat <- do.call(rbind, lapply(dest_cols, \(dcol) as.numeric(dt[[dcol]])))
+  out[["MgN"]] <- as.numeric(mat)
+  data.table::as.data.table(out)
+}
+
+.assemble_n_nat_destiny <- function(prov_raw) {
+  n_raw <- nrow(prov_raw)
+  if (n_raw == 0L) {
+    empty <- tibble::tibble(
+      year = prov_raw[["year"]][0L],
+      province_name = character(),
+      item = character(),
+      irrig_cat = character(),
+      box = character(),
+      origin = character(),
+      destiny = character(),
+      mg_n = double()
+    )
+    return(whep_carry_access(empty, prov_raw))
+  }
+
+  yr <- prov_raw[["year"]]
+  it <- prov_raw[["item"]]
+  ir <- prov_raw[["irrig_cat"]]
+  bx <- prov_raw[["box"]]
+  og <- prov_raw[["origin"]]
+  ds <- prov_raw[["destiny"]]
+  mg <- as.numeric(prov_raw[["mg_n"]])
+
+  # prov_lookup: dominant (Box, Irrig_cat) per Item by total MgN
+  lk_dt <- data.table::data.table(
+    Item = it,
+    Box = bx,
+    Irrig_cat = ir,
+    weight = mg
+  )[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c("Item", "Box", "Irrig_cat"),
+    .SDcols = "weight"
+  ]
+  data.table::setorderv(lk_dt, c("Item", "Box", "Irrig_cat"), na.last = TRUE)
+  data.table::setorderv(lk_dt, "weight", order = -1L, na.last = TRUE)
+  prov_lookup <- lk_dt[!duplicated(lk_dt, by = "Item")]
 
   # processing_losses is N the primary item's destinies never see: it must
   # stay out of the production/export residual below, or it re-inflates
   # national export exactly as it used to inflate provincial export.
-  nat_production_detail <- prov |>
-    dplyr::filter(Origin == Box, Destiny != "processing_losses") |>
-    dplyr::group_by(Year, Item, Box, Irrig_cat) |>
-    dplyr::summarise(production = sum(MgN, na.rm = TRUE), .groups = "drop")
-
-  nat_production <- nat_production_detail |>
-    dplyr::group_by(Year, Item) |>
-    dplyr::summarise(
-      production = sum(production, na.rm = TRUE),
-      .groups = "drop"
+  keep_prod <- !is.na(og) &
+    !is.na(bx) &
+    og == bx &
+    !is.na(ds) &
+    ds != "processing_losses"
+  nat_prod_det <- if (any(keep_prod)) {
+    pdt <- data.table::data.table(
+      Year = yr[keep_prod],
+      Item = it[keep_prod],
+      Box = bx[keep_prod],
+      Irrig_cat = ir[keep_prod],
+      production = mg[keep_prod]
+    )[,
+      lapply(.SD, sum, na.rm = TRUE),
+      by = c("Year", "Item", "Box", "Irrig_cat"),
+      .SDcols = "production"
+    ]
+    data.table::setorderv(
+      pdt,
+      c("Year", "Item", "Box", "Irrig_cat"),
+      na.last = TRUE
     )
-
-  nat_consumption <- prov |>
-    dplyr::filter(
-      Destiny %in%
-        c(
-          "population_food",
-          "population_other_uses",
-          "livestock_rum",
-          "livestock_mono",
-          "aquaculture"
-        )
-    ) |>
-    dplyr::group_by(Year, Item, Destiny) |>
-    dplyr::summarise(
-      consumption = sum(MgN, na.rm = TRUE),
-      .groups = "drop"
+    pdt
+  } else {
+    data.table::data.table(
+      Year = yr[0L],
+      Item = character(),
+      Box = character(),
+      Irrig_cat = character(),
+      production = double()
     )
+  }
 
-  nat_cons_wide <- nat_consumption |>
-    tidyr::pivot_wider(
-      names_from = Destiny,
-      values_from = consumption,
-      values_fill = 0
-    ) |>
-    .ensure_destiny_cols()
-
-  nat_total_consumption <- nat_consumption |>
-    dplyr::group_by(Year, Item) |>
-    dplyr::summarise(
-      consumption = sum(consumption, na.rm = TRUE),
-      .groups = "drop"
+  nat_production <- if (nrow(nat_prod_det) > 0L) {
+    np <- nat_prod_det[,
+      lapply(.SD, sum, na.rm = TRUE),
+      by = c("Year", "Item"),
+      .SDcols = "production"
+    ]
+    data.table::setorderv(np, c("Year", "Item"), na.last = TRUE)
+    np
+  } else {
+    data.table::data.table(
+      Year = yr[0L],
+      Item = character(),
+      production = double()
     )
+  }
 
-  nat_balance <- nat_production |>
-    dplyr::full_join(nat_total_consumption, by = c("Year", "Item")) |>
-    dplyr::mutate(
-      production = dplyr::coalesce(production, 0),
-      consumption = dplyr::coalesce(consumption, 0),
-      export = pmax(production - consumption, 0),
-      import = pmax(consumption - production, 0)
+  cons_dests <- c(
+    "population_food",
+    "population_other_uses",
+    "livestock_rum",
+    "livestock_mono",
+    "aquaculture"
+  )
+  keep_cons <- .npd_in(ds, cons_dests)
+  nat_consumption <- if (any(keep_cons)) {
+    cdt <- data.table::data.table(
+      Year = yr[keep_cons],
+      Item = it[keep_cons],
+      Destiny = ds[keep_cons],
+      consumption = mg[keep_cons]
+    )[,
+      lapply(.SD, sum, na.rm = TRUE),
+      by = c("Year", "Item", "Destiny"),
+      .SDcols = "consumption"
+    ]
+    data.table::setorderv(cdt, c("Year", "Item", "Destiny"), na.last = TRUE)
+    cdt
+  } else {
+    data.table::data.table(
+      Year = yr[0L],
+      Item = character(),
+      Destiny = character(),
+      consumption = double()
     )
+  }
 
-  nat_shares <- nat_cons_wide |>
-    dplyr::left_join(nat_production, by = c("Year", "Item")) |>
-    dplyr::mutate(
-      production = dplyr::coalesce(production, 0),
+  # Wide 5-destiny consumption per (Year, Item) without pivot_wider
+  nat_cons_wide <- if (nrow(nat_consumption) > 0L) {
+    c_ds <- nat_consumption[["Destiny"]]
+    c_val <- nat_consumption[["consumption"]]
+    wdt <- data.table::data.table(
+      Year = nat_consumption[["Year"]],
+      Item = nat_consumption[["Item"]],
+      population_food = ifelse(c_ds == "population_food", c_val, 0),
+      population_other_uses = ifelse(c_ds == "population_other_uses", c_val, 0),
+      livestock_rum = ifelse(c_ds == "livestock_rum", c_val, 0),
+      livestock_mono = ifelse(c_ds == "livestock_mono", c_val, 0),
+      aquaculture = ifelse(c_ds == "aquaculture", c_val, 0)
+    )[,
+      lapply(.SD, sum, na.rm = TRUE),
+      by = c("Year", "Item"),
+      .SDcols = cons_dests
+    ]
+    wdt
+  } else {
+    data.table::data.table(
+      Year = yr[0L],
+      Item = character(),
+      population_food = double(),
+      population_other_uses = double(),
+      livestock_rum = double(),
+      livestock_mono = double(),
+      aquaculture = double()
+    )
+  }
 
-      food = dplyr::coalesce(population_food, 0),
-      other = dplyr::coalesce(population_other_uses, 0),
-      feed_rum = dplyr::coalesce(livestock_rum, 0),
-      feed_mono = dplyr::coalesce(livestock_mono, 0),
-      feed_aqua = dplyr::coalesce(aquaculture, 0),
-      feed = feed_rum + feed_mono + feed_aqua,
+  nat_total_cons <- if (nrow(nat_consumption) > 0L) {
+    ntc <- nat_consumption[,
+      lapply(.SD, sum, na.rm = TRUE),
+      by = c("Year", "Item"),
+      .SDcols = "consumption"
+    ]
+    data.table::setorderv(ntc, c("Year", "Item"), na.last = TRUE)
+    ntc
+  } else {
+    data.table::data.table(
+      Year = yr[0L],
+      Item = character(),
+      consumption = double()
+    )
+  }
 
-      demand = food + other + feed,
-      local = pmin(production, demand),
+  nat_balance <- merge(
+    nat_production,
+    nat_total_cons,
+    by = c("Year", "Item"),
+    all = TRUE,
+    sort = FALSE
+  )
+  bal_prod <- nat_balance[["production"]]
+  bal_prod[is.na(bal_prod)] <- 0
+  bal_cons <- nat_balance[["consumption"]]
+  bal_cons[is.na(bal_cons)] <- 0
+  bal_exp <- pmax(bal_prod - bal_cons, 0)
+  bal_imp <- pmax(bal_cons - bal_prod, 0)
+  nat_balance <- data.table::data.table(
+    Year = nat_balance[["Year"]],
+    Item = nat_balance[["Item"]],
+    production = bal_prod,
+    consumption = bal_cons,
+    export = bal_exp,
+    import = bal_imp
+  )
 
-      food_local = dplyr::if_else(demand > 0, local * (food / demand), 0),
-      other_local = dplyr::if_else(demand > 0, local * (other / demand), 0),
-      feed_local = dplyr::if_else(demand > 0, local * (feed / demand), 0),
+  # Imports
+  imp_bal <- nat_balance[nat_balance[["import"]] > 0]
+  imports <- if (nrow(imp_bal) > 0L && nrow(nat_cons_wide) > 0L) {
+    cw_p <- nat_production[nat_cons_wide, on = c("Year", "Item")]
+    p_v <- cw_p[["production"]]
+    p_v[is.na(p_v)] <- 0
+    food <- cw_p[["population_food"]]
+    other <- cw_p[["population_other_uses"]]
+    f_rum <- cw_p[["livestock_rum"]]
+    f_mono <- cw_p[["livestock_mono"]]
+    f_aqua <- cw_p[["aquaculture"]]
+    feed <- f_rum + f_mono + f_aqua
+    demand <- food + other + feed
+    loc <- pmin(p_v, demand)
 
-      food_gap = pmax(food - food_local, 0),
-      other_gap = pmax(other - other_local, 0),
-      feed_gap = pmax(feed - feed_local, 0),
+    food_loc <- ifelse(demand > 0, loc * (food / demand), 0)
+    other_loc <- ifelse(demand > 0, loc * (other / demand), 0)
+    feed_loc <- ifelse(demand > 0, loc * (feed / demand), 0)
 
-      total_gap = food_gap + other_gap + feed_gap,
+    food_gap <- pmax(food - food_loc, 0)
+    other_gap <- pmax(other - other_loc, 0)
+    feed_gap <- pmax(feed - feed_loc, 0)
+    tot_gap <- food_gap + other_gap + feed_gap
 
-      share_food = dplyr::if_else(total_gap > 0, food_gap / total_gap, 0),
-      share_other = dplyr::if_else(total_gap > 0, other_gap / total_gap, 0),
-      share_feed = dplyr::if_else(total_gap > 0, feed_gap / total_gap, 0),
+    s_food <- ifelse(tot_gap > 0, food_gap / tot_gap, 0)
+    s_other <- ifelse(tot_gap > 0, other_gap / tot_gap, 0)
+    s_feed <- ifelse(tot_gap > 0, feed_gap / tot_gap, 0)
 
-      share_rum = dplyr::if_else(feed > 0, feed_rum / feed, 0),
-      share_mono = dplyr::if_else(feed > 0, feed_mono / feed, 0),
-      share_aqua = dplyr::if_else(feed > 0, feed_aqua / feed, 0),
+    s_rum <- ifelse(feed > 0, f_rum / feed, 0)
+    s_mono <- ifelse(feed > 0, f_mono / feed, 0)
+    s_aqua <- ifelse(feed > 0, f_aqua / feed, 0)
 
-      share_feed_rum = share_feed * share_rum,
-      share_feed_mono = share_feed * share_mono,
-      share_feed_aqua = share_feed * share_aqua
-    ) |>
-    dplyr::select(
-      Year,
-      Item,
-      share_food,
-      share_other,
-      share_feed_rum,
-      share_feed_mono,
-      share_feed_aqua
-    ) |>
-    tidyr::pivot_longer(
-      cols = c(
-        share_food,
-        share_other,
-        share_feed_rum,
-        share_feed_mono,
-        share_feed_aqua
+    sh_wide <- data.table::data.table(
+      Year = cw_p[["Year"]],
+      Item = cw_p[["Item"]],
+      population_food = s_food,
+      population_other_uses = s_other,
+      livestock_rum = s_feed * s_rum,
+      livestock_mono = s_feed * s_mono,
+      aquaculture = s_feed * s_aqua
+    )
+    im_j <- sh_wide[imp_bal, on = c("Year", "Item")]
+    im_v <- im_j[["import"]]
+    for (dc in cons_dests) {
+      sv <- im_j[[dc]]
+      sv[is.na(sv)] <- 0
+      im_j[[dc]] <- im_v * sv
+    }
+    lk_idx <- .npd_chmatch(im_j[["Item"]], prov_lookup[["Item"]])
+    im_j[["Irrig_cat"]] <- prov_lookup[["Irrig_cat"]][lk_idx]
+    im_j[["Box"]] <- prov_lookup[["Box"]][lk_idx]
+    im_j[["Province_name"]] <- rep("Spain", nrow(im_j))
+    im_j[["Origin"]] <- rep("Outside", nrow(im_j))
+    .npd_stack_destinies(
+      im_j,
+      c("Year", "Province_name", "Item", "Irrig_cat", "Box", "Origin"),
+      cons_dests,
+      drop_nonpositive = TRUE
+    )
+  } else {
+    NULL
+  }
+
+  # Export shares
+  export_shares <- if (nrow(nat_prod_det) > 0L) {
+    tp <- nat_production[
+      nat_prod_det[, c("Year", "Item")],
+      on = c("Year", "Item")
+    ][["production"]]
+    sh <- ifelse(!is.na(tp) & tp > 0, nat_prod_det[["production"]] / tp, 0)
+    data.table::data.table(
+      Year = nat_prod_det[["Year"]],
+      Item = nat_prod_det[["Item"]],
+      Box = nat_prod_det[["Box"]],
+      Irrig_cat = nat_prod_det[["Irrig_cat"]],
+      share = sh
+    )
+  } else {
+    data.table::data.table(
+      Year = yr[0L],
+      Item = character(),
+      Box = character(),
+      Irrig_cat = character(),
+      share = double()
+    )
+  }
+
+  # Exports
+  exp_bal <- nat_balance[nat_balance[["export"]] > 0]
+  exports <- if (nrow(exp_bal) > 0L && nrow(export_shares) > 0L) {
+    ex_j <- export_shares[
+      exp_bal,
+      on = c("Year", "Item"),
+      allow.cartesian = TRUE
+    ]
+    sh_v <- ex_j[["share"]]
+    sh_v[is.na(sh_v)] <- 0
+    mg_e <- ex_j[["export"]] * sh_v
+    pos <- which(!is.na(mg_e) & mg_e > 0)
+    if (length(pos) > 0L) {
+      data.table::data.table(
+        Year = ex_j[["Year"]][pos],
+        Province_name = rep("Spain", length(pos)),
+        Item = ex_j[["Item"]][pos],
+        Irrig_cat = ex_j[["Irrig_cat"]][pos],
+        Box = ex_j[["Box"]][pos],
+        Origin = ex_j[["Box"]][pos],
+        Destiny = rep("export", length(pos)),
+        MgN = mg_e[pos]
+      )
+    } else {
+      NULL
+    }
+  } else {
+    NULL
+  }
+
+  # Soil inputs
+  soil_origins <- c(
+    "Deposition",
+    "Fixation",
+    "Synthetic",
+    "Livestock",
+    "People"
+  )
+  soil_dests <- c("Cropland", "semi_natural_agroecosystems")
+  keep_soil <- .npd_in(og, soil_origins) & .npd_in(ds, soil_dests)
+  nat_soil_inputs <- if (any(keep_soil)) {
+    sdt <- data.table::data.table(
+      Year = yr[keep_soil],
+      Item = it[keep_soil],
+      Irrig_cat = ir[keep_soil],
+      Box = bx[keep_soil],
+      Origin = og[keep_soil],
+      Destiny = ds[keep_soil],
+      MgN = mg[keep_soil]
+    )[,
+      lapply(.SD, sum, na.rm = TRUE),
+      by = c("Year", "Item", "Irrig_cat", "Box", "Origin", "Destiny"),
+      .SDcols = "MgN"
+    ]
+    sdt[["Province_name"]] <- rep("Spain", nrow(sdt))
+    sdt[,
+      c(
+        "Year",
+        "Province_name",
+        "Item",
+        "Irrig_cat",
+        "Box",
+        "Origin",
+        "Destiny",
+        "MgN"
       ),
-      names_to = "Destiny",
-      values_to = "share"
-    ) |>
-    dplyr::mutate(
-      Destiny = dplyr::recode(
-        Destiny,
-        share_food = "population_food",
-        share_other = "population_other_uses",
-        share_feed_rum = "livestock_rum",
-        share_feed_mono = "livestock_mono",
-        share_feed_aqua = "aquaculture"
+      with = FALSE
+    ]
+  } else {
+    NULL
+  }
+
+  # Local detail
+  nat_local_detail <- if (
+    nrow(nat_balance) > 0L &&
+      nrow(nat_consumption) > 0L &&
+      nrow(export_shares) > 0L
+  ) {
+    loc_v <- pmin(nat_balance[["production"]], nat_balance[["consumption"]])
+    loc_dt <- data.table::data.table(
+      Year = nat_balance[["Year"]],
+      Item = nat_balance[["Item"]],
+      local = loc_v
+    )[loc_v > 0]
+    if (nrow(loc_dt) > 0L) {
+      tc_v <- nat_total_cons[
+        nat_consumption[, c("Year", "Item")],
+        on = c("Year", "Item")
+      ][["consumption"]]
+      ds_dt <- data.table::data.table(
+        Year = nat_consumption[["Year"]],
+        Item = nat_consumption[["Item"]],
+        Destiny = nat_consumption[["Destiny"]],
+        destiny_share = ifelse(
+          !is.na(tc_v) & tc_v > 0,
+          nat_consumption[["consumption"]] / tc_v,
+          0
+        )
       )
-    ) |>
-    dplyr::ungroup()
+      ld1 <- ds_dt[loc_dt, on = c("Year", "Item"), allow.cartesian = TRUE]
+      ld1[["MgN_local"]] <- ld1[["local"]] * ld1[["destiny_share"]]
+      ld2 <- export_shares[ld1, on = c("Year", "Item"), allow.cartesian = TRUE]
+      mg_l <- ld2[["MgN_local"]] * ld2[["share"]]
+      pos <- which(!is.na(ld2[["Box"]]) & !is.na(mg_l) & mg_l > 0)
+      if (length(pos) > 0L) {
+        data.table::data.table(
+          Year = ld2[["Year"]][pos],
+          Province_name = rep("Spain", length(pos)),
+          Item = ld2[["Item"]][pos],
+          Irrig_cat = ld2[["Irrig_cat"]][pos],
+          Box = ld2[["Box"]][pos],
+          Origin = ld2[["Box"]][pos],
+          Destiny = ld2[["Destiny"]][pos],
+          MgN = mg_l[pos]
+        )
+      } else {
+        NULL
+      }
+    } else {
+      NULL
+    }
+  } else {
+    NULL
+  }
 
-  imports <- nat_balance |>
-    dplyr::filter(import > 0) |>
-    dplyr::left_join(nat_shares, by = c("Year", "Item")) |>
-    dplyr::mutate(
-      share = dplyr::coalesce(share, 0),
-      MgN = import * share,
-      Province_name = "Spain",
-      Origin = "Outside"
-    ) |>
-    dplyr::left_join(prov_lookup, by = "Item") |>
-    dplyr::filter(MgN > 0) |>
-    dplyr::select(
-      Year,
-      Province_name,
-      Item,
-      Irrig_cat,
-      Box,
-      Origin,
-      Destiny,
-      MgN
+  # Processing losses
+  keep_pl <- !is.na(ds) & ds == "processing_losses"
+  nat_pl <- if (any(keep_pl)) {
+    pldt <- data.table::data.table(
+      Year = yr[keep_pl],
+      Item = it[keep_pl],
+      Irrig_cat = ir[keep_pl],
+      Box = bx[keep_pl],
+      Origin = og[keep_pl],
+      Destiny = ds[keep_pl],
+      MgN = mg[keep_pl]
+    )[,
+      lapply(.SD, sum, na.rm = TRUE),
+      by = c("Year", "Item", "Irrig_cat", "Box", "Origin", "Destiny"),
+      .SDcols = "MgN"
+    ]
+    pldt[["Province_name"]] <- rep("Spain", nrow(pldt))
+    pldt[,
+      c(
+        "Year",
+        "Province_name",
+        "Item",
+        "Irrig_cat",
+        "Box",
+        "Origin",
+        "Destiny",
+        "MgN"
+      ),
+      with = FALSE
+    ]
+  } else {
+    NULL
+  }
+
+  parts <- Filter(
+    Negate(is.null),
+    list(nat_local_detail, nat_soil_inputs, exports, imports, nat_pl)
+  )
+  if (length(parts) == 0L) {
+    empty <- tibble::tibble(
+      year = yr[0L],
+      province_name = character(),
+      item = character(),
+      irrig_cat = character(),
+      box = character(),
+      origin = character(),
+      destiny = character(),
+      mg_n = double()
     )
-
-  export_shares <- nat_production_detail |>
-    dplyr::group_by(Year, Item) |>
-    dplyr::mutate(
-      total_production = sum(production, na.rm = TRUE),
-      share = dplyr::if_else(
-        total_production > 0,
-        production / total_production,
-        0
-      )
-    ) |>
-    dplyr::ungroup() |>
-    dplyr::select(Year, Item, Box, Irrig_cat, share)
-
-  exports <- nat_balance |>
-    dplyr::filter(export > 0) |>
-    dplyr::left_join(export_shares, by = c("Year", "Item")) |>
-    dplyr::mutate(
-      Province_name = "Spain",
-      Origin = Box,
-      Destiny = "export",
-      MgN = export * dplyr::coalesce(share, 0)
-    ) |>
-    dplyr::filter(MgN > 0) |>
-    dplyr::select(
-      Year,
-      Province_name,
-      Item,
-      Irrig_cat,
-      Box,
-      Origin,
-      Destiny,
-      MgN
+    return(whep_carry_access(empty, prov_raw))
+  }
+  combined <- data.table::rbindlist(parts, use.names = TRUE)
+  data.table::setorderv(
+    combined,
+    c("Year", "Item", "Origin", "Destiny"),
+    na.last = TRUE
+  )
+  data.table::setnames(
+    combined,
+    c(
+      "Year",
+      "Province_name",
+      "Item",
+      "Irrig_cat",
+      "Box",
+      "Origin",
+      "Destiny",
+      "MgN"
+    ),
+    c(
+      "year",
+      "province_name",
+      "item",
+      "irrig_cat",
+      "box",
+      "origin",
+      "destiny",
+      "mg_n"
     )
-
-  nat_soil_inputs <- prov |>
-    dplyr::filter(
-      Origin %in%
-        c("Deposition", "Fixation", "Synthetic", "Livestock", "People"),
-      Destiny %in% c("Cropland", "semi_natural_agroecosystems")
-    ) |>
-    dplyr::group_by(Year, Item, Irrig_cat, Box, Origin, Destiny) |>
-    dplyr::summarise(MgN = sum(MgN, na.rm = TRUE), .groups = "drop") |>
-    dplyr::mutate(Province_name = "Spain")
-
-  nat_local_total <- nat_balance |>
-    dplyr::mutate(local = pmin(production, consumption)) |>
-    dplyr::select(Year, Item, local)
-
-  nat_destiny_shares <- nat_consumption |>
-    dplyr::left_join(
-      nat_total_consumption |> dplyr::rename(total = consumption),
-      by = c("Year", "Item")
-    ) |>
-    dplyr::mutate(
-      destiny_share = dplyr::if_else(total > 0, consumption / total, 0)
-    ) |>
-    dplyr::select(Year, Item, Destiny, destiny_share)
-
-  nat_local_detail <- nat_local_total |>
-    dplyr::left_join(nat_destiny_shares, by = c("Year", "Item")) |>
-    dplyr::mutate(MgN_local = local * destiny_share) |>
-    dplyr::left_join(export_shares, by = c("Year", "Item")) |>
-    dplyr::mutate(
-      MgN = MgN_local * share,
-      Origin = Box,
-      Province_name = "Spain"
-    ) |>
-    dplyr::filter(!is.na(Box), MgN > 0) |>
-    dplyr::select(
-      Year,
-      Province_name,
-      Item,
-      Irrig_cat,
-      Box,
-      Origin,
-      Destiny,
-      MgN
-    )
-
-  nat_processing_losses <- prov |>
-    dplyr::filter(Destiny == "processing_losses") |>
-    dplyr::group_by(Year, Item, Irrig_cat, Box, Origin, Destiny) |>
-    dplyr::summarise(MgN = sum(MgN, na.rm = TRUE), .groups = "drop") |>
-    dplyr::mutate(Province_name = "Spain")
-
-  dplyr::bind_rows(
-    nat_local_detail,
-    nat_soil_inputs,
-    exports,
-    imports,
-    nat_processing_losses
-  ) |>
-    dplyr::arrange(Year, Item, Origin, Destiny) |>
-    dplyr::rename(
-      year = Year,
-      province_name = Province_name,
-      item = Item,
-      irrig_cat = Irrig_cat,
-      box = Box,
-      origin = Origin,
-      destiny = Destiny,
-      mg_n = MgN
-    )
+  )
+  .npd_to_tbl(combined, prov_raw)
 }
 
 
@@ -568,33 +902,58 @@ create_n_nat_destiny <- function(example = FALSE) {
   codes_coefs_items_full = whep_read_file("codes_coefs_items_full"),
   biomass_coefs = whep::biomass_coefs
 ) {
-  item_lookup <- codes_coefs_items_full |>
-    dplyr::select(item, Name_biomass) |>
-    dplyr::distinct(item, .keep_all = TRUE)
+  df_safe <- if (data.table::is.data.table(destiny_df)) {
+    data.table::copy(destiny_df)
+  } else {
+    destiny_df
+  }
+  dst <- df_safe[["destiny"]]
+  is_food <- !is.na(dst) & dst == "population_food"
+  other_idx <- which(!is.na(dst) & dst != "population_food")
+  food_idx <- which(is_food)
 
-  edible_lookup <- biomass_coefs |>
-    dplyr::select(Name_biomass, Edible_portion) |>
-    dplyr::distinct(Name_biomass, .keep_all = TRUE)
+  if (length(food_idx) == 0L) {
+    cols <- lapply(as.list(df_safe), \(v) v[other_idx])
+    out <- tibble::new_tibble(cols, nrow = length(other_idx))
+    return(whep_carry_access(
+      out,
+      destiny_df,
+      codes_coefs_items_full,
+      biomass_coefs
+    ))
+  }
 
-  food_rows <- destiny_df |>
-    dplyr::filter(destiny == "population_food") |>
-    dplyr::left_join(item_lookup, by = "item") |>
-    dplyr::left_join(edible_lookup, by = "Name_biomass") |>
-    dplyr::mutate(edible_fraction = dplyr::coalesce(Edible_portion, 1))
+  it_src <- codes_coefs_items_full[["item"]]
+  nb_src <- codes_coefs_items_full[["Name_biomass"]]
+  bm_src <- biomass_coefs[["Name_biomass"]]
+  ed_src <- biomass_coefs[["Edible_portion"]]
 
-  edible_part <- food_rows |>
-    dplyr::mutate(mg_n = mg_n * edible_fraction) |>
-    dplyr::select(-Name_biomass, -Edible_portion, -edible_fraction)
+  nb_matched <- nb_src[.npd_chmatch(df_safe[["item"]][food_idx], it_src)]
+  ed_frac <- as.numeric(ed_src[.npd_chmatch(nb_matched, bm_src)])
+  ed_frac[is.na(ed_frac)] <- 1
 
-  inedible_part <- food_rows |>
-    dplyr::mutate(mg_n = mg_n * (1 - edible_fraction)) |>
-    dplyr::filter(mg_n > 0) |>
-    dplyr::mutate(destiny = "population_food_inedible") |>
-    dplyr::select(-Name_biomass, -Edible_portion, -edible_fraction)
+  mg_food <- as.numeric(df_safe[["mg_n"]][food_idx])
+  edible_mg <- mg_food * ed_frac
+  ined_mg_all <- mg_food * (1 - ed_frac)
+  keep_ined <- which(!is.na(ined_mg_all) & ined_mg_all > 0)
+  ined_idx <- food_idx[keep_ined]
 
-  destiny_df |>
-    dplyr::filter(destiny != "population_food") |>
-    dplyr::bind_rows(edible_part, inedible_part)
+  n_other <- length(other_idx)
+  n_food <- length(food_idx)
+  n_ined <- length(ined_idx)
+  all_idx <- c(other_idx, food_idx, ined_idx)
+  cols <- lapply(as.list(df_safe), \(v) v[all_idx])
+  if (n_food > 0L) {
+    ed_pos <- seq.int(n_other + 1L, n_other + n_food)
+    cols[["mg_n"]][ed_pos] <- edible_mg
+  }
+  if (n_ined > 0L) {
+    in_pos <- seq.int(n_other + n_food + 1L, n_other + n_food + n_ined)
+    cols[["mg_n"]][in_pos] <- ined_mg_all[keep_ined]
+    cols[["destiny"]][in_pos] <- "population_food_inedible"
+  }
+  out <- tibble::new_tibble(cols, nrow = length(all_idx))
+  whep_carry_access(out, destiny_df, codes_coefs_items_full, biomass_coefs)
 }
 
 #' @title Per-capita food protein from the Spain N destiny flows
@@ -657,19 +1016,46 @@ build_food_protein_destiny <- function(
     c("population_food", "population_food_inedible")
   }
 
-  destiny_df |>
-    dplyr::filter(destiny %in% destinies) |>
-    dplyr::summarise(
-      protein_t = sum(mg_n * 6.25, na.rm = TRUE),
-      .by = c(year, province_name)
-    ) |>
-    dplyr::inner_join(population, by = c("year", "province_name")) |>
-    dplyr::transmute(
-      year,
-      province_name,
-      protein_g_cap_day = protein_t * 1e6 / population / 365,
-      method_protein_basis = protein_basis
+  keep <- .npd_in(destiny_df[["destiny"]], destinies)
+  if (!any(keep) || nrow(population) == 0L) {
+    empty <- tibble::tibble(
+      year = destiny_df[["year"]][0L],
+      province_name = character(),
+      protein_g_cap_day = double(),
+      method_protein_basis = character()
     )
+    return(whep_carry_access(empty, destiny_df, population))
+  }
+  dt <- data.table::data.table(
+    year = destiny_df[["year"]][keep],
+    province_name = destiny_df[["province_name"]][keep],
+    protein_t = as.numeric(destiny_df[["mg_n"]][keep]) * 6.25
+  )[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c("year", "province_name"),
+    .SDcols = "protein_t"
+  ]
+  pop_dt <- data.table::data.table(
+    year = population[["year"]],
+    province_name = population[["province_name"]],
+    population = as.numeric(population[["population"]])
+  )
+  j <- pop_dt[
+    dt,
+    on = c("year", "province_name"),
+    nomatch = NULL,
+    allow.cartesian = TRUE
+  ]
+  out <- tibble::new_tibble(
+    list(
+      year = j[["year"]],
+      province_name = j[["province_name"]],
+      protein_g_cap_day = j[["protein_t"]] * 1e6 / j[["population"]] / 365,
+      method_protein_basis = rep(protein_basis, nrow(j))
+    ),
+    nrow = nrow(j)
+  )
+  whep_carry_access(out, destiny_df, population)
 }
 
 #' @title Production of Cropland, Livestock, and Semi-natural agroecosystems
@@ -687,11 +1073,25 @@ build_food_protein_destiny <- function(
   npp_ygpit_csv,
   names_biomass_cb
 ) {
-  npp_ygpit_csv |>
-    dplyr::left_join(
-      names_biomass_cb |> dplyr::select(Name_biomass, Item),
-      by = "Name_biomass"
-    )
+  cb_nb <- names_biomass_cb[["Name_biomass"]]
+  cb_it <- names_biomass_cb[["Item"]]
+  if (anyDuplicated(cb_nb) == 0L) {
+    src <- if (data.table::is.data.table(npp_ygpit_csv)) {
+      data.table::copy(npp_ygpit_csv)
+    } else {
+      npp_ygpit_csv
+    }
+    cols <- as.list(src)
+    cols[["Item"]] <- cb_it[.npd_chmatch(src[["Name_biomass"]], cb_nb)]
+    out <- tibble::new_tibble(cols, nrow = nrow(src))
+    return(whep_carry_access(out, npp_ygpit_csv, names_biomass_cb))
+  }
+  npp_dt <- .npd_as_dt(npp_ygpit_csv)
+  cb_dt <- data.table::data.table(Name_biomass = cb_nb, Item = cb_it)
+  joined <- cb_dt[npp_dt, on = "Name_biomass", allow.cartesian = TRUE]
+  col_ord <- c(names(npp_ygpit_csv), setdiff("Item", names(npp_ygpit_csv)))
+  out <- tibble::new_tibble(as.list(joined)[col_ord], nrow = nrow(joined))
+  whep_carry_access(out, npp_ygpit_csv, names_biomass_cb)
 }
 
 #' @title Crops Production and Residues ----------------------------------------
@@ -703,26 +1103,61 @@ build_food_protein_destiny <- function(
 #' @keywords internal
 #' @noRd
 .summarise_crops_residues <- function(crop_area_npp_ygpitr_no_fallow) {
-  crop_area_npp_prod_residue <- crop_area_npp_ygpitr_no_fallow |>
-    dplyr::rename(Item = item_cbs) |>
-    dplyr::mutate(LandUse = "Cropland") |>
-    dplyr::rename(prod_type = Product_residue) |>
-    dplyr::group_by(
-      Year,
-      Province_name,
-      Name_biomass,
-      Item,
-      prod_type,
-      LandUse,
-      Irrig_cat
-    ) |>
-    dplyr::summarise(
-      production_fm = sum(as.numeric(Prod_ygpit_Mg), na.rm = TRUE),
-      .groups = "drop"
-    ) |>
-    dplyr::mutate(Box = "Cropland")
-
-  crop_area_npp_prod_residue
+  if (nrow(crop_area_npp_ygpitr_no_fallow) == 0L) {
+    empty <- tibble::tibble(
+      Year = crop_area_npp_ygpitr_no_fallow[["Year"]][0L],
+      Province_name = character(),
+      Name_biomass = character(),
+      Item = character(),
+      prod_type = character(),
+      LandUse = character(),
+      Irrig_cat = character(),
+      production_fm = double(),
+      Box = character()
+    )
+    return(whep_carry_access(empty, crop_area_npp_ygpitr_no_fallow))
+  }
+  grp <- c(
+    "Year",
+    "Province_name",
+    "Name_biomass",
+    "Item",
+    "prod_type",
+    "Irrig_cat"
+  )
+  dt <- data.table::data.table(
+    Year = crop_area_npp_ygpitr_no_fallow[["Year"]],
+    Province_name = crop_area_npp_ygpitr_no_fallow[["Province_name"]],
+    Name_biomass = crop_area_npp_ygpitr_no_fallow[["Name_biomass"]],
+    Item = crop_area_npp_ygpitr_no_fallow[["item_cbs"]],
+    prod_type = crop_area_npp_ygpitr_no_fallow[["Product_residue"]],
+    Irrig_cat = crop_area_npp_ygpitr_no_fallow[["Irrig_cat"]],
+    production_fm = as.numeric(crop_area_npp_ygpitr_no_fallow[[
+      "Prod_ygpit_Mg"
+    ]])
+  )
+  agg <- dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = grp,
+    .SDcols = "production_fm"
+  ]
+  data.table::setorderv(agg, grp, na.last = TRUE)
+  n_out <- nrow(agg)
+  out <- tibble::new_tibble(
+    list(
+      Year = agg[["Year"]],
+      Province_name = agg[["Province_name"]],
+      Name_biomass = agg[["Name_biomass"]],
+      Item = agg[["Item"]],
+      prod_type = agg[["prod_type"]],
+      LandUse = rep("Cropland", n_out),
+      Irrig_cat = agg[["Irrig_cat"]],
+      production_fm = agg[["production_fm"]],
+      Box = rep("Cropland", n_out)
+    ),
+    nrow = n_out
+  )
+  whep_carry_access(out, crop_area_npp_ygpitr_no_fallow)
 }
 
 #' @title Combining all plant production (harvested products and residues,
@@ -737,70 +1172,74 @@ build_food_protein_destiny <- function(
   npp_ygpit_merged,
   crop_area_npp_prod_residue
 ) {
-  fallow_grazed <- npp_ygpit_merged |>
-    dplyr::filter(
-      LandUse == "Cropland",
-      Item == "Fallow",
-      Name_biomass == "Fallow"
-    ) |>
-    dplyr::group_by(
-      Year,
-      Province_name,
-      Name_biomass,
-      Item,
-      LandUse,
-      Irrig_cat
-    ) |>
-    dplyr::summarise(
-      production_fm = sum(GrazedWeeds_MgDM, na.rm = TRUE),
-      .groups = "drop"
-    ) |>
-    dplyr::mutate(
-      prod_type = "Grass",
-      Box = "Cropland"
+  lu <- npp_ygpit_merged[["LandUse"]]
+  it <- npp_ygpit_merged[["Item"]]
+  nb <- npp_ygpit_merged[["Name_biomass"]]
+
+  keep_fl <- !is.na(lu) &
+    lu == "Cropland" &
+    !is.na(it) &
+    it == "Fallow" &
+    !is.na(nb) &
+    nb == "Fallow"
+  fallow_dt <- if (any(keep_fl)) {
+    fgrp <- c(
+      "Year",
+      "Province_name",
+      "Name_biomass",
+      "Item",
+      "LandUse",
+      "Irrig_cat"
     )
+    fdt <- data.table::data.table(
+      Year = npp_ygpit_merged[["Year"]][keep_fl],
+      Province_name = npp_ygpit_merged[["Province_name"]][keep_fl],
+      Name_biomass = nb[keep_fl],
+      Item = it[keep_fl],
+      LandUse = lu[keep_fl],
+      Irrig_cat = npp_ygpit_merged[["Irrig_cat"]][keep_fl],
+      production_fm = as.numeric(npp_ygpit_merged[["GrazedWeeds_MgDM"]][
+        keep_fl
+      ])
+    )[, lapply(.SD, sum, na.rm = TRUE), by = fgrp, .SDcols = "production_fm"]
+    data.table::setorderv(fdt, fgrp, na.last = TRUE)
+    fdt[["prod_type"]] <- rep("Grass", nrow(fdt))
+    fdt[["Box"]] <- rep("Cropland", nrow(fdt))
+    fdt
+  } else {
+    NULL
+  }
 
-  semi_natural <- npp_ygpit_merged |>
-    dplyr::filter(LandUse != "Cropland") |>
-    dplyr::mutate(
-      GrazedWeeds_MgDM = GrazedWeeds_MgDM +
-        GrazedAcorns_MgDM +
-        GrazedFodder_MgDM
-    ) |>
-    dplyr::select(
-      Year,
-      Province_name,
-      Name_biomass,
-      Item,
-      LandUse,
-      Irrig_cat,
-      GrazedWeeds_MgDM,
-      Prod_ygpit_Mg,
-      Used_Residue_MgFM
-    ) |>
-    tidyr::pivot_longer(
-      cols = c(GrazedWeeds_MgDM, Prod_ygpit_Mg, Used_Residue_MgFM),
-      names_to = "prod_source",
-      values_to = "production_fm"
-    ) |>
-    dplyr::mutate(
-      prod_type = dplyr::recode(
-        prod_source,
-        GrazedWeeds_MgDM = "Grass",
-        Prod_ygpit_Mg = "Product",
-        Used_Residue_MgFM = "Residue"
-      )
-    ) |>
-    dplyr::select(-prod_source) |>
-    dplyr::mutate(Box = "semi_natural_agroecosystems")
+  keep_sn <- !is.na(lu) & lu != "Cropland"
+  sn_dt <- if (any(keep_sn)) {
+    n_sn <- sum(keep_sn)
+    grazed <- as.numeric(npp_ygpit_merged[["GrazedWeeds_MgDM"]][keep_sn]) +
+      as.numeric(npp_ygpit_merged[["GrazedAcorns_MgDM"]][keep_sn]) +
+      as.numeric(npp_ygpit_merged[["GrazedFodder_MgDM"]][keep_sn])
+    prod_v <- as.numeric(npp_ygpit_merged[["Prod_ygpit_Mg"]][keep_sn])
+    res_v <- as.numeric(npp_ygpit_merged[["Used_Residue_MgFM"]][keep_sn])
+    idx <- rep(seq_len(n_sn), each = 3L)
+    data.table::data.table(
+      Year = npp_ygpit_merged[["Year"]][keep_sn][idx],
+      Province_name = npp_ygpit_merged[["Province_name"]][keep_sn][idx],
+      Name_biomass = nb[keep_sn][idx],
+      Item = it[keep_sn][idx],
+      LandUse = lu[keep_sn][idx],
+      Irrig_cat = npp_ygpit_merged[["Irrig_cat"]][keep_sn][idx],
+      production_fm = as.numeric(rbind(grazed, prod_v, res_v)),
+      prod_type = rep(c("Grass", "Product", "Residue"), times = n_sn),
+      Box = rep("semi_natural_agroecosystems", n_sn * 3L)
+    )
+  } else {
+    NULL
+  }
 
-  combined_biomasses <- dplyr::bind_rows(
-    crop_area_npp_prod_residue,
-    fallow_grazed,
-    semi_natural
+  parts <- Filter(
+    Negate(is.null),
+    list(.npd_as_dt(crop_area_npp_prod_residue), fallow_dt, sn_dt)
   )
-
-  combined_biomasses
+  combined <- data.table::rbindlist(parts, use.names = TRUE, fill = TRUE)
+  .npd_to_tbl(combined, npp_ygpit_merged, crop_area_npp_prod_residue)
 }
 
 #' @title Livestock Production -------------------------------------------------
@@ -870,71 +1309,117 @@ build_food_protein_destiny <- function(
   pie_full_destinies_fm,
   grafs_prod_combined
 ) {
-  cropland_area <- npp_ygpit_merged |>
-    dplyr::filter(LandUse == "Cropland") |>
-    dplyr::summarise(
-      Area_ha = sum(Area_ygpit_ha, na.rm = TRUE),
-      .by = c("Year", "Province_name", "Item")
+  lu <- npp_ygpit_merged[["LandUse"]]
+  keep_c <- !is.na(lu) & lu == "Cropland"
+  cropland_area <- if (any(keep_c)) {
+    data.table::data.table(
+      Year = npp_ygpit_merged[["Year"]][keep_c],
+      Province_name = npp_ygpit_merged[["Province_name"]][keep_c],
+      Item = npp_ygpit_merged[["Item"]][keep_c],
+      Area_ha = as.numeric(npp_ygpit_merged[["Area_ygpit_ha"]][keep_c])
+    )[,
+      lapply(.SD, sum, na.rm = TRUE),
+      by = c("Year", "Province_name", "Item"),
+      .SDcols = "Area_ha"
+    ]
+  } else {
+    data.table::data.table(
+      Year = npp_ygpit_merged[["Year"]][0L],
+      Province_name = character(),
+      Item = character(),
+      Area_ha = double()
     )
+  }
 
-  seed_reference <- pie_full_destinies_fm |>
-    dplyr::filter(Element == "Domestic_supply", Destiny == "Seed") |>
-    dplyr::summarise(
-      Seed_total = sum(Value_destiny, na.rm = TRUE),
-      .by = c("Year", "Item")
-    ) |>
-    dplyr::left_join(
-      cropland_area |>
-        dplyr::summarise(
-          National_area = sum(Area_ha, na.rm = TRUE),
-          .by = c("Year", "Item")
-        ),
-      by = c("Year", "Item")
-    ) |>
-    dplyr::mutate(
-      Seed_rate_per_ha = dplyr::if_else(
-        National_area > 0,
-        Seed_total / National_area,
-        0
-      )
-    ) |>
-    dplyr::select(Year, Item, Seed_rate_per_ha)
-
-  seed_rates <- cropland_area |>
-    dplyr::left_join(seed_reference, by = c("Year", "Item")) |>
-    dplyr::mutate(
-      Seeds_used_MgFM = Area_ha * dplyr::coalesce(Seed_rate_per_ha, 0)
+  el <- pie_full_destinies_fm[["Element"]]
+  ds <- pie_full_destinies_fm[["Destiny"]]
+  keep_s <- !is.na(el) & el == "Domestic_supply" & !is.na(ds) & ds == "Seed"
+  seed_rates <- if (any(keep_s) && nrow(cropland_area) > 0L) {
+    seed_tot <- data.table::data.table(
+      Year = pie_full_destinies_fm[["Year"]][keep_s],
+      Item = pie_full_destinies_fm[["Item"]][keep_s],
+      Seed_total = as.numeric(pie_full_destinies_fm[["Value_destiny"]][keep_s])
+    )[,
+      lapply(.SD, sum, na.rm = TRUE),
+      by = c("Year", "Item"),
+      .SDcols = "Seed_total"
+    ]
+    nat_area <- cropland_area[,
+      lapply(.SD, sum, na.rm = TRUE),
+      by = c("Year", "Item"),
+      .SDcols = "Area_ha"
+    ]
+    sr <- nat_area[seed_tot, on = c("Year", "Item")]
+    na_v <- sr[["Area_ha"]]
+    sr_v <- ifelse(!is.na(na_v) & na_v > 0, sr[["Seed_total"]] / na_v, 0)
+    seed_ref <- data.table::data.table(
+      Year = sr[["Year"]],
+      Item = sr[["Item"]],
+      Seed_rate_per_ha = sr_v
     )
+    ca_s <- seed_ref[cropland_area, on = c("Year", "Item")]
+    r_v <- ca_s[["Seed_rate_per_ha"]]
+    r_v[is.na(r_v)] <- 0
+    data.table::data.table(
+      Year = ca_s[["Year"]],
+      Province_name = ca_s[["Province_name"]],
+      Item = ca_s[["Item"]],
+      Seeds_used_MgFM = ca_s[["Area_ha"]] * r_v
+    )
+  } else {
+    data.table::data.table(
+      Year = cropland_area[["Year"]][0L],
+      Province_name = character(),
+      Item = character(),
+      Seeds_used_MgFM = double()
+    )
+  }
 
   # Substracting the Seed data from Production in grafs_prod_combined.
   # Seed only comes off the Product row, not Residue/Grass rows for the
   # same item.
-  grafs_prod_combined_no_seeds <- grafs_prod_combined |>
-    dplyr::left_join(
-      seed_rates |>
-        dplyr::select(Year, Province_name, Item, Seeds_used_MgFM),
-      by = c("Year", "Province_name", "Item")
-    ) |>
-    dplyr::mutate(
-      Seeds_used_MgFM = dplyr::if_else(
-        prod_type == "Product",
-        dplyr::coalesce(Seeds_used_MgFM, 0),
-        0
-      ),
-      Seeds_used_capped = dplyr::if_else(
-        prod_type == "Product",
-        dplyr::if_else(
-          Seeds_used_MgFM > 0.5 * production_fm,
-          0.5 * production_fm,
-          Seeds_used_MgFM
-        ),
-        0
-      ),
-      production_fm = production_fm - Seeds_used_capped
-    ) |>
-    dplyr::select(-Seeds_used_MgFM, -Seeds_used_capped)
-
-  grafs_prod_combined_no_seeds
+  prod_safe <- if (data.table::is.data.table(grafs_prod_combined)) {
+    data.table::copy(grafs_prod_combined)
+  } else {
+    grafs_prod_combined
+  }
+  n_p <- nrow(prod_safe)
+  if (n_p == 0L) {
+    return(whep_carry_access(
+      tibble::new_tibble(as.list(prod_safe), nrow = 0L),
+      npp_ygpit_merged,
+      pie_full_destinies_fm,
+      grafs_prod_combined
+    ))
+  }
+  seeds_raw <- if (nrow(seed_rates) > 0L) {
+    key_dt <- data.table::data.table(
+      Year = prod_safe[["Year"]],
+      Province_name = prod_safe[["Province_name"]],
+      Item = prod_safe[["Item"]]
+    )
+    seed_rates[key_dt, on = c("Year", "Province_name", "Item")][[
+      "Seeds_used_MgFM"
+    ]]
+  } else {
+    rep(NA_real_, n_p)
+  }
+  seeds_raw[is.na(seeds_raw)] <- 0
+  pt <- prod_safe[["prod_type"]]
+  pfm <- prod_safe[["production_fm"]]
+  is_prod <- pt == "Product"
+  seeds_use <- ifelse(is_prod, seeds_raw, 0)
+  half_p <- 0.5 * pfm
+  capped <- ifelse(is_prod, ifelse(seeds_use > half_p, half_p, seeds_use), 0)
+  cols <- as.list(prod_safe)
+  cols[["production_fm"]] <- pfm - capped
+  out <- tibble::new_tibble(cols, nrow = n_p)
+  whep_carry_access(
+    out,
+    npp_ygpit_merged,
+    pie_full_destinies_fm,
+    grafs_prod_combined
+  )
 }
 
 #' @title Structuring dataset (GrazedWeeds and Used_Residues in ProductionFM)
@@ -950,63 +1435,98 @@ build_food_protein_destiny <- function(
 #' @keywords internal
 #' @noRd
 .add_grass_wood <- function(grafs_prod_combined_no_seeds, biomass_coefs) {
-  grass_dm_to_fm <- biomass_coefs |>
-    dplyr::filter(Name_biomass == "Grass") |>
-    dplyr::pull(Residue_kgDM_kgFM)
+  grass_dm_to_fm <- biomass_coefs[["Residue_kgDM_kgFM"]][
+    !is.na(biomass_coefs[["Name_biomass"]]) &
+      biomass_coefs[["Name_biomass"]] == "Grass"
+  ]
 
-  grafs_prod_added <- grafs_prod_combined_no_seeds |>
-    dplyr::mutate(
-      Item = dplyr::case_when(
-        prod_type == "Grass" & Name_biomass == "Fallow" ~ "Fallow",
-        prod_type == "Grass" ~ "Grassland",
-        # Forest and shrubland residue outside cropland becomes `Firewood`,
-        # which `codes_coefs_items_full` resolves to `Average wood` -- the
-        # same row the harvested `Wood` item reads. Physically this side is
-        # branches and bark and the other is stemwood, so
-        # `.apply_wood_tissue_n()` prices the two apart (whep#932).
-        prod_type == "Residue" &
-          Box != "Cropland" &
-          Name_biomass %in%
-            c(
-              "Holm oak forest",
-              "Holm oak",
-              "Conifers",
-              "Mediterranean shrubland"
-            ) ~
-          "Firewood",
-        TRUE ~ Item
-      ),
-      Name_biomass = dplyr::case_when(
-        prod_type == "Grass" & Item == "Grassland" ~ "Grass",
-        Item == "Firewood" ~ "Firewood",
-        TRUE ~ Name_biomass
-      )
-    ) |>
-    dplyr::mutate(
-      production_fm = dplyr::if_else(
-        prod_type == "Grass" & Item == "Grassland" & !is.na(production_fm),
-        production_fm / grass_dm_to_fm,
-        production_fm
-      )
-    ) |>
-    dplyr::filter(!is.na(production_fm)) |>
-    dplyr::group_by(
-      Year,
-      Province_name,
-      Name_biomass,
-      Item,
-      Box,
-      LandUse,
-      Irrig_cat,
-      prod_type
-    ) |>
-    dplyr::summarise(
-      production_fm = sum(production_fm, na.rm = TRUE),
-      .groups = "drop"
-    ) |>
-    dplyr::arrange(Year, Province_name, Name_biomass, Item)
+  pfm <- grafs_prod_combined_no_seeds[["production_fm"]]
+  keep <- !is.na(pfm)
+  grp8 <- c(
+    "Year",
+    "Province_name",
+    "Name_biomass",
+    "Item",
+    "Box",
+    "LandUse",
+    "Irrig_cat",
+    "prod_type"
+  )
+  if (!any(keep)) {
+    empty <- tibble::tibble(
+      Year = grafs_prod_combined_no_seeds[["Year"]][0L],
+      Province_name = character(),
+      Name_biomass = character(),
+      Item = character(),
+      Box = character(),
+      LandUse = character(),
+      Irrig_cat = character(),
+      prod_type = character(),
+      production_fm = double()
+    )
+    return(whep_carry_access(
+      empty,
+      grafs_prod_combined_no_seeds,
+      biomass_coefs
+    ))
+  }
 
-  grafs_prod_added
+  pt <- grafs_prod_combined_no_seeds[["prod_type"]][keep]
+  nb <- grafs_prod_combined_no_seeds[["Name_biomass"]][keep]
+  it <- grafs_prod_combined_no_seeds[["Item"]][keep]
+  bx <- grafs_prod_combined_no_seeds[["Box"]][keep]
+  pfm_k <- as.numeric(pfm[keep])
+
+  is_grass <- !is.na(pt) & pt == "Grass"
+  is_flw <- is_grass & !is.na(nb) & nb == "Fallow"
+  is_oth_grass <- is_grass & !is_flw
+  fw_bms <- c(
+    "Holm oak forest",
+    "Holm oak",
+    "Conifers",
+    "Mediterranean shrubland"
+  )
+  is_fw <- !is.na(pt) &
+    pt == "Residue" &
+    !is.na(bx) &
+    bx != "Cropland" &
+    .npd_in(nb, fw_bms)
+
+  # Forest and shrubland residue outside cropland becomes `Firewood`,
+  # which `codes_coefs_items_full` resolves to `Average wood` -- the
+  # same row the harvested `Wood` item reads. Physically this side is
+  # branches and bark and the other is stemwood, so
+  # `.apply_wood_tissue_n()` prices the two apart (whep#932).
+  it[is_flw] <- "Fallow"
+  it[is_oth_grass] <- "Grassland"
+  it[is_fw] <- "Firewood"
+
+  nb[is_grass & !is.na(it) & it == "Grassland"] <- "Grass"
+  nb[!is.na(it) & it == "Firewood"] <- "Firewood"
+
+  conv_grass <- is_grass & !is.na(it) & it == "Grassland"
+  if (any(conv_grass)) {
+    pfm_k[conv_grass] <- pfm_k[conv_grass] / grass_dm_to_fm
+  }
+
+  dt <- data.table::data.table(
+    Year = grafs_prod_combined_no_seeds[["Year"]][keep],
+    Province_name = grafs_prod_combined_no_seeds[["Province_name"]][keep],
+    Name_biomass = nb,
+    Item = it,
+    Box = bx,
+    LandUse = grafs_prod_combined_no_seeds[["LandUse"]][keep],
+    Irrig_cat = grafs_prod_combined_no_seeds[["Irrig_cat"]][keep],
+    prod_type = pt,
+    production_fm = pfm_k
+  )
+  agg <- dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = grp8,
+    .SDcols = "production_fm"
+  ]
+  data.table::setorderv(agg, grp8, na.last = TRUE)
+  .npd_to_tbl(agg, grafs_prod_combined_no_seeds, biomass_coefs)
 }
 
 #' @title Spain processing coefficients -----------------------------------------
@@ -1059,11 +1579,24 @@ build_food_protein_destiny <- function(
 #' @keywords internal
 #' @noRd
 .national_item_production <- function(prod_combined_boxes) {
-  prod_combined_boxes |>
-    dplyr::summarise(
-      national_production_fm = sum(production_fm, na.rm = TRUE),
-      .by = c(Year, Item)
+  if (nrow(prod_combined_boxes) == 0L) {
+    empty <- tibble::tibble(
+      Year = prod_combined_boxes[["Year"]][0L],
+      Item = character(),
+      national_production_fm = double()
     )
+    return(whep_carry_access(empty, prod_combined_boxes))
+  }
+  dt <- data.table::data.table(
+    Year = prod_combined_boxes[["Year"]],
+    Item = prod_combined_boxes[["Item"]],
+    national_production_fm = as.numeric(prod_combined_boxes[["production_fm"]])
+  )[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c("Year", "Item"),
+    .SDcols = "national_production_fm"
+  ]
+  .npd_to_tbl(dt, prod_combined_boxes)
 }
 
 #' @title Processing shares by item -------------------------------------------
@@ -1234,19 +1767,7 @@ build_food_protein_destiny <- function(
 #' @keywords internal
 #' @noRd
 .backfill_processing_shares <- function(processing_shares, first_year) {
-  earliest <- processing_shares |>
-    dplyr::group_by(Item) |>
-    dplyr::slice_min(Year, with_ties = FALSE) |>
-    dplyr::ungroup() |>
-    dplyr::filter(Year > first_year)
-
-  backfilled <- earliest |>
-    dplyr::mutate(backfill_years = purrr::map2(first_year, Year - 1, seq)) |>
-    tidyr::unnest(backfill_years) |>
-    dplyr::mutate(Year = backfill_years) |>
-    dplyr::select(-backfill_years)
-
-  dplyr::bind_rows(processing_shares, backfilled)
+  .npd_expand_year_fill(processing_shares, "Item", first_year, "back")
 }
 
 #' @title Forward-fill late-year processing shares ----------------------------
@@ -1269,19 +1790,7 @@ build_food_protein_destiny <- function(
 #' @keywords internal
 #' @noRd
 .forwardfill_processing_shares <- function(processing_shares, last_year) {
-  latest <- processing_shares |>
-    dplyr::group_by(Item) |>
-    dplyr::slice_max(Year, with_ties = FALSE) |>
-    dplyr::ungroup() |>
-    dplyr::filter(Year < last_year)
-
-  forwardfilled <- latest |>
-    dplyr::mutate(forwardfill_years = purrr::map2(Year + 1, last_year, seq)) |>
-    tidyr::unnest(forwardfill_years) |>
-    dplyr::mutate(Year = forwardfill_years) |>
-    dplyr::select(-forwardfill_years)
-
-  dplyr::bind_rows(processing_shares, forwardfilled)
+  .npd_expand_year_fill(processing_shares, "Item", last_year, "forward")
 }
 
 #' @title Backfill early-year processing cf/output mapping --------------------
@@ -1299,19 +1808,12 @@ build_food_protein_destiny <- function(
 #' @keywords internal
 #' @noRd
 .backfill_processing_cf <- function(spain_coefs, first_year) {
-  earliest <- spain_coefs |>
-    dplyr::group_by(Item, ProcessedItem) |>
-    dplyr::slice_min(Year, with_ties = FALSE) |>
-    dplyr::ungroup() |>
-    dplyr::filter(Year > first_year)
-
-  backfilled <- earliest |>
-    dplyr::mutate(backfill_years = purrr::map2(first_year, Year - 1, seq)) |>
-    tidyr::unnest(backfill_years) |>
-    dplyr::mutate(Year = backfill_years) |>
-    dplyr::select(-backfill_years)
-
-  dplyr::bind_rows(spain_coefs, backfilled)
+  .npd_expand_year_fill(
+    spain_coefs,
+    c("Item", "ProcessedItem"),
+    first_year,
+    "back"
+  )
 }
 
 #' @title Forward-fill late-year processing cf/output mapping -----------------
@@ -1332,19 +1834,12 @@ build_food_protein_destiny <- function(
 #' @keywords internal
 #' @noRd
 .forwardfill_processing_cf <- function(spain_coefs, last_year) {
-  latest <- spain_coefs |>
-    dplyr::group_by(Item, ProcessedItem) |>
-    dplyr::slice_max(Year, with_ties = FALSE) |>
-    dplyr::ungroup() |>
-    dplyr::filter(Year < last_year)
-
-  forwardfilled <- latest |>
-    dplyr::mutate(forwardfill_years = purrr::map2(Year + 1, last_year, seq)) |>
-    tidyr::unnest(forwardfill_years) |>
-    dplyr::mutate(Year = forwardfill_years) |>
-    dplyr::select(-forwardfill_years)
-
-  dplyr::bind_rows(spain_coefs, forwardfilled)
+  .npd_expand_year_fill(
+    spain_coefs,
+    c("Item", "ProcessedItem"),
+    last_year,
+    "forward"
+  )
 }
 
 #' @title Forward-fill late-year province population --------------------------
@@ -1365,19 +1860,7 @@ build_food_protein_destiny <- function(
 #' @keywords internal
 #' @noRd
 .forwardfill_population <- function(population_yg, last_year) {
-  latest <- population_yg |>
-    dplyr::group_by(Province_name) |>
-    dplyr::slice_max(Year, with_ties = FALSE) |>
-    dplyr::ungroup() |>
-    dplyr::filter(Year < last_year)
-
-  forwardfilled <- latest |>
-    dplyr::mutate(forwardfill_years = purrr::map2(Year + 1, last_year, seq)) |>
-    tidyr::unnest(forwardfill_years) |>
-    dplyr::mutate(Year = forwardfill_years) |>
-    dplyr::select(-forwardfill_years)
-
-  dplyr::bind_rows(population_yg, forwardfilled)
+  .npd_expand_year_fill(population_yg, "Province_name", last_year, "forward")
 }
 
 #' @title Processed and non-processed production amounts -----------------------
@@ -1421,16 +1904,27 @@ build_food_protein_destiny <- function(
   coefs,
   include_support = FALSE
 ) {
-  candidate <- prod_combined_boxes |>
-    dplyr::left_join(processing_shares, by = c("Year", "Item")) |>
-    dplyr::mutate(
-      share_processing = dplyr::if_else(
-        Box == "Cropland",
-        dplyr::coalesce(share_processing, 0),
-        0
-      ),
-      processed_fm = production_fm * share_processing
+  pcb_dt <- .npd_as_dt(prod_combined_boxes)
+  ps_dt <- .npd_as_dt(processing_shares)
+  cand_dt <- ps_dt[pcb_dt, on = c("Year", "Item"), allow.cartesian = TRUE]
+  sp_v <- cand_dt[["share_processing"]]
+  sp_v[is.na(sp_v)] <- 0
+  bx_v <- cand_dt[["Box"]]
+  sp_v[is.na(bx_v) | bx_v != "Cropland"] <- 0
+  cand_dt[["share_processing"]] <- sp_v
+  cand_dt[["processed_fm"]] <- cand_dt[["production_fm"]] * sp_v
+  col_ord <- c(
+    names(prod_combined_boxes),
+    setdiff(
+      c("share_processing", "processed_fm"),
+      names(prod_combined_boxes)
     )
+  )
+  candidate <- tibble::new_tibble(
+    as.list(cand_dt)[col_ord],
+    nrow = nrow(cand_dt)
+  ) |>
+    whep_carry_access(prod_combined_boxes, processing_shares)
 
   outputs <- .expand_processed_items(candidate, spain_coefs, coefs$items)
   scaling <- .processing_n_scaling(candidate, outputs, coefs)
@@ -1489,49 +1983,118 @@ build_food_protein_destiny <- function(
   # overridden only when the output item's own classification is
   # unambiguously something else -- Crop products/Primary crops/crop residue
   # already map to Cropland, so they are left out of this lookup on purpose.
-  processed_item_box <- codes_coefs_items_full |>
-    dplyr::mutate(
-      group = dplyr::recode(group, "Additives" = "Agro-industry"),
-      item_box = dplyr::case_when(
-        group %in% c("Livestock products", "Livestock") ~ "Livestock",
-        group %in% c("Agro-industry", "Fish") ~ group,
-        TRUE ~ NA_character_
-      )
-    ) |>
-    dplyr::select("item", "item_box")
+  grp_src <- codes_coefs_items_full[["group"]]
+  grp_src[!is.na(grp_src) & grp_src == "Additives"] <- "Agro-industry"
+  item_box_src <- rep(NA_character_, length(grp_src))
+  item_box_src[.npd_in(grp_src, c("Livestock products", "Livestock"))] <-
+    "Livestock"
+  is_af <- .npd_in(grp_src, c("Agro-industry", "Fish"))
+  item_box_src[is_af] <- grp_src[is_af]
+  box_items <- codes_coefs_items_full[["item"]]
 
-  candidate |>
-    dplyr::summarise(
-      processed_fm = sum(processed_fm, na.rm = TRUE),
-      .by = c(Year, Province_name, Name_biomass, Item)
-    ) |>
-    dplyr::left_join(
-      spain_coefs |> dplyr::select(Year, Item, ProcessedItem, cf),
-      by = c("Year", "Item"),
-      relationship = "many-to-many"
-    ) |>
-    dplyr::filter(!is.na(ProcessedItem)) |>
-    dplyr::left_join(
-      processed_item_box,
-      by = c("ProcessedItem" = "item")
-    ) |>
-    dplyr::mutate(
-      production_fm = processed_fm * cf,
-      from_item = Item,
-      Item = ProcessedItem,
-      Box = dplyr::coalesce(.data$item_box, "Cropland"),
-      prod_type = "Product"
-    ) |>
-    dplyr::select(
-      Year,
-      Province_name,
-      Name_biomass,
-      Item,
-      from_item,
-      Box,
-      production_fm,
-      prod_type
+  if (nrow(candidate) == 0L || nrow(spain_coefs) == 0L) {
+    empty <- tibble::tibble(
+      Year = candidate[["Year"]][0L],
+      Province_name = character(),
+      Name_biomass = character(),
+      Item = character(),
+      from_item = character(),
+      Box = character(),
+      production_fm = double(),
+      prod_type = character()
     )
+    return(whep_carry_access(
+      empty,
+      candidate,
+      spain_coefs,
+      codes_coefs_items_full
+    ))
+  }
+
+  c_dt <- data.table::data.table(
+    Year = candidate[["Year"]],
+    Province_name = candidate[["Province_name"]],
+    Name_biomass = candidate[["Name_biomass"]],
+    Item = candidate[["Item"]],
+    processed_fm = as.numeric(candidate[["processed_fm"]])
+  )[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c("Year", "Province_name", "Name_biomass", "Item"),
+    .SDcols = "processed_fm"
+  ]
+  sc_dt <- data.table::data.table(
+    Year = spain_coefs[["Year"]],
+    Item = spain_coefs[["Item"]],
+    ProcessedItem = spain_coefs[["ProcessedItem"]],
+    cf = as.numeric(spain_coefs[["cf"]])
+  )
+  j <- sc_dt[c_dt, on = c("Year", "Item"), allow.cartesian = TRUE]
+  j <- j[!is.na(j[["ProcessedItem"]])]
+  if (nrow(j) == 0L) {
+    empty <- tibble::tibble(
+      Year = candidate[["Year"]][0L],
+      Province_name = character(),
+      Name_biomass = character(),
+      Item = character(),
+      from_item = character(),
+      Box = character(),
+      production_fm = double(),
+      prod_type = character()
+    )
+    return(whep_carry_access(
+      empty,
+      candidate,
+      spain_coefs,
+      codes_coefs_items_full
+    ))
+  }
+
+  if (anyDuplicated(box_items) == 0L) {
+    ib <- item_box_src[.npd_chmatch(j[["ProcessedItem"]], box_items)]
+    bx <- ifelse(is.na(ib), "Cropland", ib)
+    n_j <- nrow(j)
+    out <- tibble::new_tibble(
+      list(
+        Year = j[["Year"]],
+        Province_name = j[["Province_name"]],
+        Name_biomass = j[["Name_biomass"]],
+        Item = j[["ProcessedItem"]],
+        from_item = j[["Item"]],
+        Box = bx,
+        production_fm = j[["processed_fm"]] * j[["cf"]],
+        prod_type = rep("Product", n_j)
+      ),
+      nrow = n_j
+    )
+    return(whep_carry_access(
+      out,
+      candidate,
+      spain_coefs,
+      codes_coefs_items_full
+    ))
+  }
+  box_dt <- data.table::data.table(
+    ProcessedItem = box_items,
+    item_box = item_box_src
+  )
+  j2 <- box_dt[j, on = "ProcessedItem", allow.cartesian = TRUE]
+  ib <- j2[["item_box"]]
+  bx <- ifelse(is.na(ib), "Cropland", ib)
+  n_j <- nrow(j2)
+  out <- tibble::new_tibble(
+    list(
+      Year = j2[["Year"]],
+      Province_name = j2[["Province_name"]],
+      Name_biomass = j2[["Name_biomass"]],
+      Item = j2[["ProcessedItem"]],
+      from_item = j2[["Item"]],
+      Box = bx,
+      production_fm = j2[["processed_fm"]] * j2[["cf"]],
+      prod_type = rep("Product", n_j)
+    ),
+    nrow = n_j
+  )
+  whep_carry_access(out, candidate, spain_coefs, codes_coefs_items_full)
 }
 
 #' @title N-conserving scaling for the processing substitution -----------------
@@ -1569,48 +2132,115 @@ build_food_protein_destiny <- function(
 .processing_n_scaling <- function(candidate, outputs, coefs) {
   key <- c("Year", "Province_name", "Name_biomass", "Item")
 
-  n_in <- candidate |>
-    dplyr::filter(processed_fm > 0) |>
-    dplyr::summarise(
-      processed_fm = sum(processed_fm, na.rm = TRUE),
-      .by = dplyr::all_of(key)
-    ) |>
-    .add_product_n_per_fm(coefs) |>
-    dplyr::mutate(n_in = processed_fm * n_per_fm) |>
-    dplyr::select(dplyr::all_of(key), n_in)
+  pfm_c <- candidate[["processed_fm"]]
+  keep_in <- !is.na(pfm_c) & pfm_c > 0
+  n_in_dt <- if (any(keep_in)) {
+    in_agg <- data.table::data.table(
+      Year = candidate[["Year"]][keep_in],
+      Province_name = candidate[["Province_name"]][keep_in],
+      Name_biomass = candidate[["Name_biomass"]][keep_in],
+      Item = candidate[["Item"]][keep_in],
+      processed_fm = as.numeric(pfm_c[keep_in])
+    )[,
+      lapply(.SD, sum, na.rm = TRUE),
+      by = key,
+      .SDcols = "processed_fm"
+    ]
+    in_priced <- .add_product_n_per_fm(
+      tibble::new_tibble(as.list(in_agg), nrow = nrow(in_agg)),
+      coefs
+    )
+    data.table::data.table(
+      Year = in_priced[["Year"]],
+      Province_name = in_priced[["Province_name"]],
+      Name_biomass = in_priced[["Name_biomass"]],
+      Item = in_priced[["Item"]],
+      n_in = in_priced[["processed_fm"]] * in_priced[["n_per_fm"]]
+    )
+  } else {
+    data.table::data.table(
+      Year = candidate[["Year"]][0L],
+      Province_name = character(),
+      Name_biomass = character(),
+      Item = character(),
+      n_in = double()
+    )
+  }
 
   # Priced on the output item, then re-keyed to the primary item it came from.
-  n_out <- outputs |>
-    .add_product_n_per_fm(coefs) |>
-    dplyr::select(-Item) |>
-    dplyr::rename(Item = from_item) |>
-    dplyr::summarise(
-      n_out = sum(production_fm * n_per_fm, na.rm = TRUE),
-      n_missing = sum(is.na(n_per_fm) & production_fm > 0),
-      .by = dplyr::all_of(key)
+  n_out_dt <- if (nrow(outputs) > 0L) {
+    op <- .add_product_n_per_fm(outputs, coefs)
+    npf <- op[["n_per_fm"]]
+    pfm_o <- as.numeric(op[["production_fm"]])
+    out_raw <- data.table::data.table(
+      Year = op[["Year"]],
+      Province_name = op[["Province_name"]],
+      Name_biomass = op[["Name_biomass"]],
+      Item = op[["from_item"]],
+      n_out = pfm_o * npf,
+      n_missing = as.integer(is.na(npf) & !is.na(pfm_o) & pfm_o > 0)
     )
+    out_raw[,
+      lapply(.SD, sum, na.rm = TRUE),
+      by = key,
+      .SDcols = c("n_out", "n_missing")
+    ]
+  } else {
+    data.table::data.table(
+      Year = candidate[["Year"]][0L],
+      Province_name = character(),
+      Name_biomass = character(),
+      Item = character(),
+      n_out = double(),
+      n_missing = integer()
+    )
+  }
 
-  n_in |>
-    dplyr::full_join(n_out, by = key) |>
-    dplyr::mutate(
-      n_out = dplyr::coalesce(n_out, 0),
-      # A missing input coefficient makes the input's N unknown, so any output
-      # N would be created from nothing: drop the substitution for that item
-      # rather than guess a coefficient — neither remove its mass nor track a
-      # processing loss for it.
-      priced = !is.na(n_in) & n_in > 0,
-      ratio = dplyr::if_else(priced, n_out / n_in, 0),
-      output_scale = pmin(1, dplyr::if_else(ratio > 0, 1 / ratio, 0)),
-      remove_mass = dplyr::if_else(priced, 1, 0),
-      processing_loss_n = dplyr::if_else(priced, pmax(n_in - n_out, 0), 0)
-    ) |>
-    .warn_unpriced_processing() |>
-    dplyr::select(
-      dplyr::all_of(key),
-      output_scale,
-      remove_mass,
-      processing_loss_n
-    )
+  merged <- merge(
+    n_in_dt,
+    n_out_dt,
+    by = key,
+    all = TRUE,
+    sort = FALSE,
+    allow.cartesian = TRUE
+  )
+  n_in_v <- merged[["n_in"]]
+  n_out_v <- merged[["n_out"]]
+  n_out_v[is.na(n_out_v)] <- 0
+  # A missing input coefficient makes the input's N unknown, so any output
+  # N would be created from nothing: drop the substitution for that item
+  # rather than guess a coefficient — neither remove its mass nor track a
+  # processing loss for it.
+  priced <- !is.na(n_in_v) & n_in_v > 0
+  ratio <- ifelse(priced, n_out_v / n_in_v, 0)
+  out_scale <- pmin(1, ifelse(ratio > 0, 1 / ratio, 0))
+  rem_mass <- ifelse(priced, 1, 0)
+  loss_n <- ifelse(priced, pmax(n_in_v - n_out_v, 0), 0)
+
+  warn_df <- tibble::new_tibble(
+    list(
+      Item = merged[["Item"]],
+      n_in = n_in_v,
+      n_out = n_out_v,
+      n_missing = merged[["n_missing"]]
+    ),
+    nrow = nrow(merged)
+  )
+  .warn_unpriced_processing(warn_df)
+
+  out <- tibble::new_tibble(
+    list(
+      Year = merged[["Year"]],
+      Province_name = merged[["Province_name"]],
+      Name_biomass = merged[["Name_biomass"]],
+      Item = merged[["Item"]],
+      output_scale = out_scale,
+      remove_mass = rem_mass,
+      processing_loss_n = loss_n
+    ),
+    nrow = nrow(merged)
+  )
+  whep_carry_access(out, candidate, outputs)
 }
 
 #' @title N content per tonne of fresh matter, product basis -------------------
@@ -1625,45 +2255,71 @@ build_food_protein_destiny <- function(
 #' @keywords internal
 #' @noRd
 .add_product_n_per_fm <- function(df, coefs) {
-  df |>
-    dplyr::left_join(
-      coefs$items |> dplyr::select(item, item_biomass = Name_biomass),
-      by = c("Item" = "item")
-    ) |>
-    dplyr::mutate(
-      biomass_match = dplyr::if_else(
-        Item %in% .special_biomass_items(),
-        Name_biomass,
-        dplyr::coalesce(item_biomass, Name_biomass)
-      )
-    ) |>
-    dplyr::left_join(
-      coefs$biomass |>
-        dplyr::select(
-          Name_biomass,
-          Product_kgDM_kgFM,
-          Product_kgN_kgDM,
-          N_kgN_kgFM
-        ) |>
-        dplyr::distinct(),
-      by = c("biomass_match" = "Name_biomass")
-    ) |>
-    dplyr::mutate(
-      # Same raw-product basis as .convert_fm_dm_n(): direct N where
-      # appropriate, keeping food-basket cereal factors out of mill inputs.
-      n_per_fm = .grafs_product_n_density(
-        biomass_match,
-        N_kgN_kgFM,
-        Product_kgDM_kgFM * Product_kgN_kgDM
-      )
-    ) |>
-    dplyr::select(
-      -item_biomass,
-      -biomass_match,
-      -Product_kgDM_kgFM,
-      -Product_kgN_kgDM,
-      -N_kgN_kgFM
+  df_safe <- if (data.table::is.data.table(df)) data.table::copy(df) else df
+  n_d <- nrow(df_safe)
+  if (n_d == 0L) {
+    cols <- as.list(df_safe)
+    cols[["n_per_fm"]] <- double()
+    return(whep_carry_access(tibble::new_tibble(cols, nrow = 0L), df))
+  }
+  it_src <- coefs$items[["item"]]
+  nb_src <- coefs$items[["Name_biomass"]]
+  bm_dt <- unique(data.table::data.table(
+    Name_biomass = coefs$biomass[["Name_biomass"]],
+    Product_kgDM_kgFM = coefs$biomass[["Product_kgDM_kgFM"]],
+    Product_kgN_kgDM = coefs$biomass[["Product_kgN_kgDM"]],
+    N_kgN_kgFM = coefs$biomass[["N_kgN_kgFM"]]
+  ))
+
+  if (
+    anyDuplicated(it_src) == 0L &&
+      anyDuplicated(bm_dt[["Name_biomass"]]) == 0L
+  ) {
+    it_v <- df_safe[["Item"]]
+    nb_v <- df_safe[["Name_biomass"]]
+    item_bm <- nb_src[.npd_chmatch(it_v, it_src)]
+    bm_match <- ifelse(
+      .npd_in(it_v, .special_biomass_items()),
+      nb_v,
+      ifelse(is.na(item_bm), nb_v, item_bm)
     )
+    b_idx <- .npd_chmatch(bm_match, bm_dt[["Name_biomass"]])
+    prod_n <- bm_dt[["Product_kgDM_kgFM"]][b_idx] *
+      bm_dt[["Product_kgN_kgDM"]][b_idx]
+    n_per_fm <- .grafs_product_n_density(
+      bm_match,
+      bm_dt[["N_kgN_kgFM"]][b_idx],
+      prod_n
+    )
+    cols <- as.list(df_safe)
+    cols[["n_per_fm"]] <- n_per_fm
+    out <- tibble::new_tibble(cols, nrow = n_d)
+    return(whep_carry_access(out, df))
+  }
+
+  it_dt <- data.table::data.table(Item = it_src, item_biomass = nb_src)
+  w_dt <- it_dt[.npd_as_dt(df_safe), on = "Item", allow.cartesian = TRUE]
+  it_v <- w_dt[["Item"]]
+  nb_v <- w_dt[["Name_biomass"]]
+  item_bm <- w_dt[["item_biomass"]]
+  bm_match <- ifelse(
+    .npd_in(it_v, .special_biomass_items()),
+    nb_v,
+    ifelse(is.na(item_bm), nb_v, item_bm)
+  )
+  w_dt[["biomass_match"]] <- bm_match
+  data.table::setnames(bm_dt, "Name_biomass", "biomass_match")
+  w_dt <- bm_dt[w_dt, on = "biomass_match", allow.cartesian = TRUE]
+  n_per_fm <- .grafs_product_n_density(
+    w_dt[["biomass_match"]],
+    w_dt[["N_kgN_kgFM"]],
+    w_dt[["Product_kgDM_kgFM"]] * w_dt[["Product_kgN_kgDM"]]
+  )
+  out_cols <- c(names(df_safe), "n_per_fm")
+  cols <- as.list(w_dt)[names(df_safe)]
+  cols[["n_per_fm"]] <- n_per_fm
+  out <- tibble::new_tibble(cols[out_cols], nrow = nrow(w_dt))
+  whep_carry_access(out, df)
 }
 
 #' @title Items whose conversion coefficients come from the primary biomass ----
@@ -1738,25 +2394,24 @@ build_food_protein_destiny <- function(
 #' @keywords internal
 #' @noRd
 .subtract_processed_mass <- function(candidate, scaling) {
-  candidate |>
-    dplyr::left_join(
-      scaling |>
-        dplyr::select(
-          Year,
-          Province_name,
-          Name_biomass,
-          Item,
-          remove_mass
-        ),
-      by = c("Year", "Province_name", "Name_biomass", "Item")
-    ) |>
-    dplyr::mutate(
-      # Structural zero: `scaling` holds every key with positive processed
-      # mass, so a missing remove_mass marks a row nothing was processed from.
-      production_fm = production_fm -
-        processed_fm * dplyr::coalesce(remove_mass, 0)
-    ) |>
-    dplyr::select(-share_processing, -processed_fm, -remove_mass)
+  c_dt <- .npd_as_dt(candidate)
+  key <- c("Year", "Province_name", "Name_biomass", "Item")
+  s_dt <- data.table::data.table(
+    Year = scaling[["Year"]],
+    Province_name = scaling[["Province_name"]],
+    Name_biomass = scaling[["Name_biomass"]],
+    Item = scaling[["Item"]],
+    remove_mass = scaling[["remove_mass"]]
+  )
+  j <- s_dt[c_dt, on = key, allow.cartesian = TRUE]
+  rm_v <- j[["remove_mass"]]
+  # Structural zero: `scaling` holds every key with positive processed
+  # mass, so a missing remove_mass marks a row nothing was processed from.
+  rm_v[is.na(rm_v)] <- 0
+  j[["production_fm"]] <- j[["production_fm"]] - j[["processed_fm"]] * rm_v
+  keep_cols <- setdiff(names(candidate), c("share_processing", "processed_fm"))
+  out <- tibble::new_tibble(as.list(j)[keep_cols], nrow = nrow(j))
+  whep_carry_access(out, candidate, scaling)
 }
 
 #' @title Track the N lost to processing as its own destiny --------------------
@@ -1782,36 +2437,81 @@ build_food_protein_destiny <- function(
 #' Destiny and MgN, matching the shape of `.add_exports()`.
 #' @keywords internal
 #' @noRd
+.npd_empty_proc_losses <- function(candidate, scaling) {
+  whep_carry_access(
+    tibble::tibble(
+      Year = candidate[["Year"]][0L],
+      Province_name = character(),
+      Item = character(),
+      Irrig_cat = character(),
+      Box = character(),
+      Origin = character(),
+      Destiny = character(),
+      MgN = double()
+    ),
+    candidate,
+    scaling
+  )
+}
+
 .compute_processing_losses <- function(candidate, scaling) {
   key <- c("Year", "Province_name", "Name_biomass", "Item")
-
-  candidate |>
-    dplyr::filter(processed_fm > 0) |>
-    dplyr::inner_join(
-      scaling |>
-        dplyr::filter(processing_loss_n > 0) |>
-        dplyr::select(dplyr::all_of(key), processing_loss_n),
-      by = key
-    ) |>
-    dplyr::mutate(
-      share = processed_fm / sum(processed_fm, na.rm = TRUE),
-      .by = dplyr::all_of(key)
-    ) |>
-    dplyr::transmute(
-      Year,
-      Province_name,
-      Item,
-      Irrig_cat,
-      Box = "Cropland",
-      Origin = "Cropland",
-      Destiny = "processing_losses",
-      MgN = processing_loss_n * share
-    ) |>
-    dplyr::summarise(
-      MgN = sum(MgN, na.rm = TRUE),
-      .by = c(Year, Province_name, Item, Irrig_cat, Box, Origin, Destiny)
-    ) |>
-    dplyr::filter(MgN > 0)
+  pfm <- candidate[["processed_fm"]]
+  keep_c <- !is.na(pfm) & pfm > 0
+  pln <- scaling[["processing_loss_n"]]
+  keep_s <- !is.na(pln) & pln > 0
+  if (!any(keep_c) || !any(keep_s)) {
+    return(.npd_empty_proc_losses(candidate, scaling))
+  }
+  c_dt <- data.table::data.table(
+    Year = candidate[["Year"]][keep_c],
+    Province_name = candidate[["Province_name"]][keep_c],
+    Name_biomass = candidate[["Name_biomass"]][keep_c],
+    Item = candidate[["Item"]][keep_c],
+    Irrig_cat = candidate[["Irrig_cat"]][keep_c],
+    processed_fm = as.numeric(pfm[keep_c])
+  )
+  s_dt <- data.table::data.table(
+    Year = scaling[["Year"]][keep_s],
+    Province_name = scaling[["Province_name"]][keep_s],
+    Name_biomass = scaling[["Name_biomass"]][keep_s],
+    Item = scaling[["Item"]][keep_s],
+    processing_loss_n = as.numeric(pln[keep_s])
+  )
+  j <- s_dt[c_dt, on = key, nomatch = NULL, allow.cartesian = TRUE]
+  if (nrow(j) == 0L) {
+    return(.npd_empty_proc_losses(candidate, scaling))
+  }
+  tot <- j[, lapply(.SD, sum, na.rm = TRUE), by = key, .SDcols = "processed_fm"]
+  denom <- tot[j[, key, with = FALSE], on = key][["processed_fm"]]
+  mg_v <- j[["processing_loss_n"]] * (j[["processed_fm"]] / denom)
+  agg <- data.table::data.table(
+    Year = j[["Year"]],
+    Province_name = j[["Province_name"]],
+    Item = j[["Item"]],
+    Irrig_cat = j[["Irrig_cat"]],
+    MgN = mg_v
+  )[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c("Year", "Province_name", "Item", "Irrig_cat"),
+    .SDcols = "MgN"
+  ]
+  agg <- agg[!is.na(agg[["MgN"]]) & agg[["MgN"]] > 0]
+  n_a <- nrow(agg)
+  out <- tibble::new_tibble(
+    list(
+      Year = agg[["Year"]],
+      Province_name = agg[["Province_name"]],
+      Item = agg[["Item"]],
+      Irrig_cat = agg[["Irrig_cat"]],
+      Box = rep("Cropland", n_a),
+      Origin = rep("Cropland", n_a),
+      Destiny = rep("processing_losses", n_a),
+      MgN = agg[["MgN"]]
+    ),
+    nrow = n_a
+  )
+  whep_carry_access(out, candidate, scaling)
 }
 
 #' @title Apply the N cap to the processed item quantities ---------------------
@@ -1832,28 +2532,32 @@ build_food_protein_destiny <- function(
 #' @keywords internal
 #' @noRd
 .scale_processed_items <- function(outputs, scaling) {
-  outputs |>
-    .check_processing_scale_rows(scaling) |>
-    dplyr::left_join(
-      scaling |>
-        dplyr::select(
-          Year,
-          Province_name,
-          Name_biomass,
-          Item,
-          output_scale
-        ),
-      by = c(
-        "Year",
-        "Province_name",
-        "Name_biomass",
-        "from_item" = "Item"
-      )
-    ) |>
-    dplyr::mutate(
-      production_fm = production_fm * output_scale
-    ) |>
-    dplyr::select(-from_item, -output_scale)
+  .check_processing_scale_rows(outputs, scaling)
+  o_dt <- .npd_as_dt(outputs)
+  if (nrow(o_dt) == 0L) {
+    keep_cols <- setdiff(names(outputs), "from_item")
+    return(whep_carry_access(
+      tibble::new_tibble(as.list(o_dt)[keep_cols], nrow = 0L),
+      outputs,
+      scaling
+    ))
+  }
+  s_dt <- data.table::data.table(
+    Year = scaling[["Year"]],
+    Province_name = scaling[["Province_name"]],
+    Name_biomass = scaling[["Name_biomass"]],
+    from_item = scaling[["Item"]],
+    output_scale = scaling[["output_scale"]]
+  )
+  j <- s_dt[
+    o_dt,
+    on = c("Year", "Province_name", "Name_biomass", "from_item"),
+    allow.cartesian = TRUE
+  ]
+  j[["production_fm"]] <- j[["production_fm"]] * j[["output_scale"]]
+  keep_cols <- setdiff(names(outputs), "from_item")
+  out <- tibble::new_tibble(as.list(j)[keep_cols], nrow = nrow(j))
+  whep_carry_access(out, outputs, scaling)
 }
 
 #' @title Abort on processed outputs with no scaling row ----------------------
@@ -1867,15 +2571,30 @@ build_food_protein_destiny <- function(
 #' @keywords internal
 #' @noRd
 .check_processing_scale_rows <- function(outputs, scaling) {
-  unscaled <- outputs |>
-    dplyr::anti_join(
-      scaling,
-      by = c("Year", "Province_name", "Name_biomass", "from_item" = "Item")
-    ) |>
-    dplyr::distinct(from_item) |>
-    dplyr::pull(from_item)
+  if (nrow(outputs) == 0L) {
+    return(outputs)
+  }
+  o_keys <- data.table::data.table(
+    Year = outputs[["Year"]],
+    Province_name = outputs[["Province_name"]],
+    Name_biomass = outputs[["Name_biomass"]],
+    from_item = outputs[["from_item"]]
+  )
+  s_keys <- data.table::data.table(
+    Year = scaling[["Year"]],
+    Province_name = scaling[["Province_name"]],
+    Name_biomass = scaling[["Name_biomass"]],
+    from_item = scaling[["Item"]]
+  )
+  hit <- s_keys[
+    o_keys,
+    on = c("Year", "Province_name", "Name_biomass", "from_item"),
+    which = TRUE,
+    mult = "first"
+  ]
+  unscaled <- unique(o_keys[["from_item"]][is.na(hit)])
 
-  if (length(unscaled) > 0) {
+  if (length(unscaled) > 0L) {
     cli::cli_abort(
       c(
         "{length(unscaled)} primary item{?s} ha{?s/ve} processed outputs
@@ -1907,39 +2626,89 @@ build_food_protein_destiny <- function(
   processed_data,
   codes_coefs_items_full
 ) {
-  added_grass_wood_prepared <- grafs_prod_added |>
-    dplyr::select(
-      Year,
-      Province_name,
-      Name_biomass,
-      Item,
-      Box,
-      LandUse,
-      Irrig_cat,
-      prod_type,
-      production_fm
-    ) |>
-    dplyr::bind_rows(processed_data) |>
-    dplyr::arrange(Year, Province_name, Name_biomass, Item)
+  keep_cols <- c(
+    "Year",
+    "Province_name",
+    "Name_biomass",
+    "Item",
+    "Box",
+    "LandUse",
+    "Irrig_cat",
+    "prod_type",
+    "production_fm"
+  )
+  g_dt <- .npd_as_dt(grafs_prod_added)[, keep_cols, with = FALSE]
+  parts <- if (nrow(processed_data) > 0L) {
+    list(g_dt, .npd_as_dt(processed_data))
+  } else {
+    list(g_dt)
+  }
+  prep <- data.table::rbindlist(parts, use.names = TRUE, fill = TRUE)
+  if (nrow(prep) == 0L) {
+    cols <- as.list(prep)
+    out <- tibble::new_tibble(
+      list(
+        Year = cols[["Year"]],
+        Province_name = cols[["Province_name"]],
+        Name_biomass_primary = cols[["Name_biomass"]],
+        Name_biomass = character(),
+        Item = cols[["Item"]],
+        Box = cols[["Box"]],
+        LandUse = cols[["LandUse"]],
+        Irrig_cat = cols[["Irrig_cat"]],
+        prod_type = cols[["prod_type"]],
+        production_fm = cols[["production_fm"]]
+      ),
+      nrow = 0L
+    )
+    return(whep_carry_access(
+      out,
+      grafs_prod_added,
+      processed_data,
+      codes_coefs_items_full
+    ))
+  }
+  data.table::setorderv(
+    prep,
+    c("Year", "Province_name", "Name_biomass", "Item"),
+    na.last = TRUE
+  )
+  data.table::setnames(prep, "Name_biomass", "Name_biomass_primary")
 
-  # Merging Item and Name_biomass and creating Name_biomass_primary
-  added_grass_wood_merged <- added_grass_wood_prepared |>
-    dplyr::rename(Name_biomass_primary = Name_biomass) |>
-    dplyr::left_join(
-      codes_coefs_items_full |>
-        dplyr::select(item, Name_biomass),
-      by = c("Item" = "item")
-    ) |>
-    dplyr::mutate(
-      Name_biomass = dplyr::if_else(
-        !is.na(Name_biomass),
-        Name_biomass,
-        Name_biomass_primary
-      )
-    ) |>
-    dplyr::relocate(Name_biomass, .after = Name_biomass_primary)
-
-  added_grass_wood_merged
+  it_src <- codes_coefs_items_full[["item"]]
+  nb_src <- codes_coefs_items_full[["Name_biomass"]]
+  if (anyDuplicated(it_src) == 0L) {
+    nb_m <- nb_src[.npd_chmatch(prep[["Item"]], it_src)]
+    nb_prim <- prep[["Name_biomass_primary"]]
+    nb_out <- ifelse(!is.na(nb_m), nb_m, nb_prim)
+    all_cols <- names(prep)
+    p_idx <- match("Name_biomass_primary", all_cols)
+    new_ord <- append(all_cols, "Name_biomass", after = p_idx)
+    col_list <- as.list(prep)
+    col_list[["Name_biomass"]] <- nb_out
+    out <- tibble::new_tibble(col_list[new_ord], nrow = nrow(prep))
+    return(whep_carry_access(
+      out,
+      grafs_prod_added,
+      processed_data,
+      codes_coefs_items_full
+    ))
+  }
+  it_dt <- data.table::data.table(Item = it_src, Name_biomass = nb_src)
+  j <- it_dt[prep, on = "Item", allow.cartesian = TRUE]
+  nb_m <- j[["Name_biomass"]]
+  nb_prim <- j[["Name_biomass_primary"]]
+  j[["Name_biomass"]] <- ifelse(!is.na(nb_m), nb_m, nb_prim)
+  all_cols <- names(prep)
+  p_idx <- match("Name_biomass_primary", all_cols)
+  new_ord <- append(all_cols, "Name_biomass", after = p_idx)
+  out <- tibble::new_tibble(as.list(j)[new_ord], nrow = nrow(j))
+  whep_carry_access(
+    out,
+    grafs_prod_added,
+    processed_data,
+    codes_coefs_items_full
+  )
 }
 
 #' @title Convert Fresh Matter (FM) to Dry Matter (DM) and finally to N
@@ -1959,101 +2728,178 @@ build_food_protein_destiny <- function(
   wood_n_method = "tissue",
   return_origin = FALSE
 ) {
-  grazed_no_seeds_primary <- added_grass_wood_merged |>
-    dplyr::mutate(
-      Biomass_match = dplyr::if_else(
-        Item %in% .special_biomass_items(),
-        Name_biomass_primary,
-        Name_biomass
-      )
-    )
-
-  priced_rows <- grazed_no_seeds_primary |>
-    dplyr::left_join(
-      biomass_coefs |>
-        dplyr::select(
-          Name_biomass,
-          Product_kgDM_kgFM,
-          Product_kgN_kgDM,
-          Residue_kgDM_kgFM,
-          Residue_kgN_kgDM,
-          N_kgN_kgFM
-        ),
-      by = c("Biomass_match" = "Name_biomass")
-    ) |>
-    .apply_wood_tissue_n(wood_n_method) |>
-    dplyr::mutate(
-      # Some residues (e.g. Straw) can miss residue-specific coefficients.
-      # In that case, fall back to product coefficients to avoid dropping
-      # production to zero.
-      Residue_kgDM_kgFM = dplyr::coalesce(
-        Residue_kgDM_kgFM,
-        Product_kgDM_kgFM
-      ),
-      Residue_kgN_kgDM = dplyr::coalesce(
-        Residue_kgN_kgDM,
-        Product_kgN_kgDM
-      ),
-      # Direct N is preferred except for food-basket cereal coefficients,
-      # which do not describe raw harvested grain. Keep this basis aligned
-      # with the processing input helper. Residue/Grass retains its basis.
-      production_n = dplyr::case_when(
-        prod_type %in% c("Residue", "Grass") ~
-          production_fm * Residue_kgDM_kgFM * Residue_kgN_kgDM,
-        .default = production_fm *
-          .grafs_product_n_density(
-            Biomass_match,
-            N_kgN_kgFM,
-            Product_kgDM_kgFM * Product_kgN_kgDM
-          )
-      )
-    )
-  if (return_origin) {
-    return(priced_rows)
+  wood_n_method <- rlang::arg_match(wood_n_method, c("tissue", "single"))
+  src <- if (data.table::is.data.table(added_grass_wood_merged)) {
+    data.table::copy(added_grass_wood_merged)
+  } else {
+    added_grass_wood_merged
   }
-  prod_grazed_no_seeds_n <- priced_rows |>
-    dplyr::select(-Name_biomass) |>
-    dplyr::select(
-      Year,
-      Province_name,
-      Item,
-      Box,
-      LandUse,
-      Irrig_cat,
-      prod_type,
-      production_n
-    ) |>
-    dplyr::filter(!(is.na(Item) & production_n == 0)) |>
-    dplyr::group_by(
-      Year,
-      Province_name,
-      Item,
-      Box,
-      LandUse,
-      Irrig_cat,
-      prod_type
-    ) |>
-    dplyr::summarise(
-      production_n = sum(production_n, na.rm = TRUE),
-      .groups = "drop"
+  n_s <- nrow(src)
+  if (n_s == 0L && !return_origin) {
+    empty <- tibble::tibble(
+      Year = src[["Year"]][0L],
+      Province_name = character(),
+      Item = character(),
+      Box = character(),
+      LandUse = character(),
+      Irrig_cat = character(),
+      prod_type = character(),
+      production_n = double()
+    )
+    return(whep_carry_access(empty, added_grass_wood_merged, biomass_coefs))
+  }
+
+  it_v <- src[["Item"]]
+  bm_match <- ifelse(
+    .npd_in(it_v, .special_biomass_items()),
+    src[["Name_biomass_primary"]],
+    src[["Name_biomass"]]
+  )
+
+  bc_nb <- biomass_coefs[["Name_biomass"]]
+  if (anyDuplicated(bc_nb) == 0L) {
+    b_idx <- .npd_chmatch(bm_match, bc_nb)
+    p_dm <- biomass_coefs[["Product_kgDM_kgFM"]][b_idx]
+    p_n <- biomass_coefs[["Product_kgN_kgDM"]][b_idx]
+    r_dm <- biomass_coefs[["Residue_kgDM_kgFM"]][b_idx]
+    r_n <- biomass_coefs[["Residue_kgN_kgDM"]][b_idx]
+    d_n <- biomass_coefs[["N_kgN_kgFM"]][b_idx]
+    if (wood_n_method == "tissue") {
+      wt <- .wood_tissue_n()
+      w_idx <- .npd_chmatch(it_v, wt[["Item"]])
+      w_val <- wt[["wood_tissue_kgN_kgDM"]][w_idx]
+      r_n <- ifelse(!is.na(w_val), w_val, r_n)
+    }
+    r_dm <- ifelse(is.na(r_dm), p_dm, r_dm)
+    r_n <- ifelse(is.na(r_n), p_n, r_n)
+
+    pt <- src[["prod_type"]]
+    pfm <- src[["production_fm"]]
+    is_rg <- .npd_in(pt, c("Residue", "Grass"))
+    prod_n <- ifelse(
+      is_rg,
+      pfm * r_dm * r_n,
+      pfm * .grafs_product_n_density(bm_match, d_n, p_dm * p_n)
     )
 
-  grafs_prod_item <- prod_grazed_no_seeds_n |>
-    dplyr::group_by(
-      Year,
-      Province_name,
-      Item,
-      Box,
-      LandUse,
-      Irrig_cat,
-      prod_type
-    ) |>
-    dplyr::summarise(
-      production_n = sum(production_n, na.rm = TRUE),
-      .groups = "drop"
-    )
+    if (return_origin) {
+      cols <- as.list(src)
+      cols[["Biomass_match"]] <- bm_match
+      cols[["Product_kgDM_kgFM"]] <- p_dm
+      cols[["Product_kgN_kgDM"]] <- p_n
+      cols[["Residue_kgDM_kgFM"]] <- r_dm
+      cols[["Residue_kgN_kgDM"]] <- r_n
+      cols[["N_kgN_kgFM"]] <- d_n
+      cols[["production_n"]] <- prod_n
+      out <- tibble::new_tibble(cols, nrow = n_s)
+      return(whep_carry_access(out, added_grass_wood_merged, biomass_coefs))
+    }
 
-  grafs_prod_item
+    keep <- !(is.na(it_v) & !is.na(prod_n) & prod_n == 0)
+    grp7 <- c(
+      "Year",
+      "Province_name",
+      "Item",
+      "Box",
+      "LandUse",
+      "Irrig_cat",
+      "prod_type"
+    )
+    dt <- data.table::data.table(
+      Year = src[["Year"]][keep],
+      Province_name = src[["Province_name"]][keep],
+      Item = it_v[keep],
+      Box = src[["Box"]][keep],
+      LandUse = src[["LandUse"]][keep],
+      Irrig_cat = src[["Irrig_cat"]][keep],
+      prod_type = pt[keep],
+      production_n = prod_n[keep]
+    )
+    agg <- dt[,
+      lapply(.SD, sum, na.rm = TRUE),
+      by = grp7,
+      .SDcols = "production_n"
+    ]
+    data.table::setorderv(agg, grp7, na.last = TRUE)
+    return(.npd_to_tbl(agg, added_grass_wood_merged, biomass_coefs))
+  }
+
+  # Fallback when biomass_coefs has duplicate Name_biomass rows
+  w_dt <- .npd_as_dt(src)
+  w_dt[["Biomass_match"]] <- bm_match
+  bc_dt <- data.table::data.table(
+    Biomass_match = bc_nb,
+    Product_kgDM_kgFM = biomass_coefs[["Product_kgDM_kgFM"]],
+    Product_kgN_kgDM = biomass_coefs[["Product_kgN_kgDM"]],
+    Residue_kgDM_kgFM = biomass_coefs[["Residue_kgDM_kgFM"]],
+    Residue_kgN_kgDM = biomass_coefs[["Residue_kgN_kgDM"]],
+    N_kgN_kgFM = biomass_coefs[["N_kgN_kgFM"]]
+  )
+  j <- bc_dt[w_dt, on = "Biomass_match", allow.cartesian = TRUE]
+  r_n <- j[["Residue_kgN_kgDM"]]
+  if (wood_n_method == "tissue") {
+    wt <- .wood_tissue_n()
+    w_val <- wt[["wood_tissue_kgN_kgDM"]][.npd_chmatch(
+      j[["Item"]],
+      wt[["Item"]]
+    )]
+    r_n <- ifelse(!is.na(w_val), w_val, r_n)
+  }
+  p_dm <- j[["Product_kgDM_kgFM"]]
+  p_n <- j[["Product_kgN_kgDM"]]
+  r_dm <- ifelse(
+    is.na(j[["Residue_kgDM_kgFM"]]),
+    p_dm,
+    j[["Residue_kgDM_kgFM"]]
+  )
+  r_n <- ifelse(is.na(r_n), p_n, r_n)
+  j[["Residue_kgDM_kgFM"]] <- r_dm
+  j[["Residue_kgN_kgDM"]] <- r_n
+  pt <- j[["prod_type"]]
+  pfm <- j[["production_fm"]]
+  prod_n <- ifelse(
+    .npd_in(pt, c("Residue", "Grass")),
+    pfm * r_dm * r_n,
+    pfm *
+      .grafs_product_n_density(
+        j[["Biomass_match"]],
+        j[["N_kgN_kgFM"]],
+        p_dm * p_n
+      )
+  )
+  j[["production_n"]] <- prod_n
+  if (return_origin) {
+    out_cols <- c(
+      names(src),
+      "Biomass_match",
+      "Product_kgDM_kgFM",
+      "Product_kgN_kgDM",
+      "Residue_kgDM_kgFM",
+      "Residue_kgN_kgDM",
+      "N_kgN_kgFM",
+      "production_n"
+    )
+    out <- tibble::new_tibble(as.list(j)[out_cols], nrow = nrow(j))
+    return(whep_carry_access(out, added_grass_wood_merged, biomass_coefs))
+  }
+  keep <- !(is.na(j[["Item"]]) & !is.na(prod_n) & prod_n == 0)
+  grp7 <- c(
+    "Year",
+    "Province_name",
+    "Item",
+    "Box",
+    "LandUse",
+    "Irrig_cat",
+    "prod_type"
+  )
+  agg <- j[
+    keep,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = grp7,
+    .SDcols = "production_n"
+  ]
+  data.table::setorderv(agg, grp7, na.last = TRUE)
+  .npd_to_tbl(agg, added_grass_wood_merged, biomass_coefs)
 }
 
 #' @title Consumption (Destinies) ---------------------------------------------
@@ -2068,80 +2914,139 @@ build_food_protein_destiny <- function(
 #' @keywords internal
 #' @noRd
 .add_feed <- function(feed_intake) {
-  feed_wide <- feed_intake |>
-    dplyr::mutate(
-      Livestock_type = dplyr::case_when(
-        Livestock_cat %in%
-          c(
-            "Cattle_meat",
-            "Cattle_milk",
-            "Goats",
-            "Sheep",
-            "Donkeys_mules",
-            "Horses"
-          ) ~
-          "ruminant",
-        Livestock_cat %in%
-          c(
-            "Pigs",
-            "Poultry",
-            "Rabbits",
-            "Fur animals",
-            "Other",
-            "Other_birds"
-          ) ~
-          "monogastric",
-        Livestock_cat == "Pets" ~ "pets",
-        Livestock_cat == "Aquaculture" ~ "aquaculture",
-        TRUE ~ NA_character_
-      )
-    ) |>
-    dplyr::summarise(
-      feed_amount = sum(intake_MgFM, na.rm = TRUE),
-      .by = c("Year", "Province_name", "item_cbs", "Livestock_type")
-    ) |>
-    tidyr::pivot_wider(
-      names_from = Livestock_type,
-      values_from = feed_amount,
-      values_fill = 0
-    ) |>
-    .ensure_livestock_cols() |>
-    dplyr::mutate(
-      ruminant = dplyr::coalesce(ruminant, 0),
-      monogastric = dplyr::coalesce(monogastric, 0),
-      pets = dplyr::coalesce(pets, 0),
-      aquaculture = dplyr::coalesce(aquaculture, 0),
-      feed = ruminant + monogastric + aquaculture,
-      food_pets = pets
+  if (nrow(feed_intake) == 0L) {
+    empty_in <- whep_carry_access(
+      tibble::tibble(
+        Year = feed_intake[["Year"]][0L],
+        Province_name = character(),
+        Item = character(),
+        feed = double(),
+        food_pets = double()
+      ),
+      feed_intake
     )
-
-  feed_share_rum_mono <- feed_wide |>
-    dplyr::mutate(
-      feed_total = feed,
-      share_rum = dplyr::if_else(feed_total > 0, ruminant / feed_total, 0),
-      share_mono = dplyr::if_else(feed_total > 0, monogastric / feed_total, 0),
-      share_aqua = dplyr::if_else(
-        feed_total > 0,
-        aquaculture / feed_total,
-        0
-      )
+    empty_sh <- whep_carry_access(
+      tibble::tibble(
+        Year = feed_intake[["Year"]][0L],
+        Province_name = character(),
+        Item = character(),
+        share_rum = double(),
+        share_mono = double(),
+        share_aqua = double()
+      ),
+      feed_intake
     )
-
-  list(
-    feed_intake = feed_wide |>
-      dplyr::rename(Item = item_cbs) |>
-      dplyr::select(Year, Province_name, Item, feed, food_pets),
-    feed_share_rum_mono = feed_share_rum_mono |>
-      dplyr::rename(Item = item_cbs) |>
-      dplyr::select(
-        Year,
-        Province_name,
-        Item,
-        share_rum,
-        share_mono,
-        share_aqua
-      )
+    return(list(feed_intake = empty_in, feed_share_rum_mono = empty_sh))
+  }
+  lv_keys <- c(
+    "Cattle_meat",
+    "Cattle_milk",
+    "Goats",
+    "Sheep",
+    "Donkeys_mules",
+    "Horses",
+    "Pigs",
+    "Poultry",
+    "Rabbits",
+    "Fur animals",
+    "Other",
+    "Other_birds",
+    "Pets",
+    "Aquaculture"
   )
+  lv_code <- c(
+    1L,
+    1L,
+    1L,
+    1L,
+    1L,
+    1L,
+    2L,
+    2L,
+    2L,
+    2L,
+    2L,
+    2L,
+    3L,
+    4L
+  )
+  code_v <- lv_code[data.table::chmatch(
+    as.character(feed_intake[["Livestock_cat"]]),
+    lv_keys
+  )]
+  amt_clean <- as.numeric(feed_intake[["intake_MgFM"]])
+  amt_clean[is.na(amt_clean)] <- 0
+  n_f <- length(amt_clean)
+
+  rum_v <- numeric(n_f)
+  mono_v <- numeric(n_f)
+  pets_v <- numeric(n_f)
+  aqua_v <- numeric(n_f)
+  i1 <- which(code_v == 1L)
+  i2 <- which(code_v == 2L)
+  i3 <- which(code_v == 3L)
+  i4 <- which(code_v == 4L)
+  if (length(i1) > 0L) {
+    rum_v[i1] <- amt_clean[i1]
+  }
+  if (length(i2) > 0L) {
+    mono_v[i2] <- amt_clean[i2]
+  }
+  if (length(i3) > 0L) {
+    pets_v[i3] <- amt_clean[i3]
+  }
+  if (length(i4) > 0L) {
+    aqua_v[i4] <- amt_clean[i4]
+  }
+
+  dt <- data.table::data.table(
+    Year = feed_intake[["Year"]],
+    Province_name = feed_intake[["Province_name"]],
+    Item = feed_intake[["item_cbs"]],
+    ruminant = rum_v,
+    monogastric = mono_v,
+    pets = pets_v,
+    aquaculture = aqua_v
+  )
+  agg <- dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c("Year", "Province_name", "Item"),
+    .SDcols = c("ruminant", "monogastric", "pets", "aquaculture")
+  ]
+  rum <- agg[["ruminant"]]
+  mono <- agg[["monogastric"]]
+  pets <- agg[["pets"]]
+  aqua <- agg[["aquaculture"]]
+  feed_tot <- rum + mono + aqua
+  pos <- feed_tot > 0
+  n_a <- nrow(agg)
+
+  feed_tbl <- tibble::new_tibble(
+    list(
+      Year = agg[["Year"]],
+      Province_name = agg[["Province_name"]],
+      Item = agg[["Item"]],
+      feed = feed_tot,
+      food_pets = pets
+    ),
+    nrow = n_a
+  ) |>
+    whep_carry_access(feed_intake)
+
+  share_tbl <- tibble::new_tibble(
+    list(
+      Year = agg[["Year"]],
+      Province_name = agg[["Province_name"]],
+      Item = agg[["Item"]],
+      share_rum = data.table::fifelse(pos, rum / feed_tot, 0),
+      share_mono = data.table::fifelse(pos, mono / feed_tot, 0),
+      share_aqua = data.table::fifelse(pos, aqua / feed_tot, 0)
+    ),
+    nrow = n_a
+  ) |>
+    whep_carry_access(feed_intake)
+
+  list(feed_intake = feed_tbl, feed_share_rum_mono = share_tbl)
 }
 
 #' @title Population
@@ -2157,22 +3062,33 @@ build_food_protein_destiny <- function(
 .calculate_population_share <- function(
   population_share
 ) {
-  population_share <- population_share |>
-    dplyr::select(Year, Province_name, Pop_Mpeop_yg) |>
-    dplyr::group_by(Year) |>
-    dplyr::mutate(
-      Total_pop_spain = sum(Pop_Mpeop_yg, na.rm = TRUE),
-      Pop_share = Pop_Mpeop_yg / Total_pop_spain
-    ) |>
-    dplyr::ungroup() |>
-    dplyr::select(
-      Year,
-      Province_name,
-      Pop_Mpeop_yg,
-      Pop_share
+  n_p <- nrow(population_share)
+  if (n_p == 0L) {
+    empty <- tibble::tibble(
+      Year = population_share[["Year"]][0L],
+      Province_name = character(),
+      Pop_Mpeop_yg = double(),
+      Pop_share = double()
     )
-
-  population_share
+    return(whep_carry_access(empty, population_share))
+  }
+  yr <- population_share[["Year"]]
+  pop <- as.numeric(population_share[["Pop_Mpeop_yg"]])
+  u_yr <- unique(yr)
+  gid <- match(yr, u_yr)
+  tot <- as.numeric(rowsum(pop, group = gid, reorder = FALSE, na.rm = TRUE))[
+    gid
+  ]
+  out <- tibble::new_tibble(
+    list(
+      Year = yr,
+      Province_name = population_share[["Province_name"]],
+      Pop_Mpeop_yg = population_share[["Pop_Mpeop_yg"]],
+      Pop_share = pop / tot
+    ),
+    nrow = n_p
+  )
+  whep_carry_access(out, population_share)
 }
 
 #' @title Food and Other uses---------------------------------------------------
@@ -2191,38 +3107,69 @@ build_food_protein_destiny <- function(
   population_share,
   pie_full_destinies_fm
 ) {
-  total_food_other_uses <- pie_full_destinies_fm |>
-    dplyr::filter(
-      Destiny %in% c("Food", "Other_uses"),
-      Element == "Domestic_supply"
-    ) |>
-    dplyr::group_by(Year, Item, Destiny) |>
-    dplyr::summarise(
-      Total_value = sum(Value_destiny, na.rm = TRUE),
-      .groups = "drop"
-    ) |>
-    tidyr::pivot_wider(
-      names_from = Destiny,
-      values_from = Total_value
+  el <- pie_full_destinies_fm[["Element"]]
+  ds <- pie_full_destinies_fm[["Destiny"]]
+  keep <- !is.na(el) &
+    el == "Domestic_supply" &
+    .npd_in(ds, c("Food", "Other_uses"))
+  if (!any(keep)) {
+    empty <- tibble::tibble(
+      Year = pie_full_destinies_fm[["Year"]][0L],
+      Province_name = character(),
+      Item = character(),
+      food = double(),
+      other_uses = double()
     )
+    return(whep_carry_access(empty, population_share, pie_full_destinies_fm))
+  }
+  ds_k <- ds[keep]
+  val_k <- as.numeric(pie_full_destinies_fm[["Value_destiny"]][keep])
+  yr_k <- pie_full_destinies_fm[["Year"]][keep]
+  it_k <- pie_full_destinies_fm[["Item"]][keep]
 
-  prov_food_other_uses <- total_food_other_uses |>
-    dplyr::left_join(
-      population_share,
-      by = "Year",
-      relationship = "many-to-many"
-    ) |>
-    dplyr::mutate(
-      Food = Pop_share * Food,
-      Other_uses = Pop_share * Other_uses
-    ) |>
-    dplyr::rename(
-      food = Food,
-      other_uses = Other_uses
-    ) |>
-    dplyr::select(Year, Province_name, Item, food, other_uses)
+  agg_long <- data.table::data.table(
+    Year = yr_k,
+    Item = it_k,
+    Destiny = ds_k,
+    Total_value = val_k
+  )[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c("Year", "Item", "Destiny"),
+    .SDcols = "Total_value"
+  ]
+  data.table::setorderv(agg_long, c("Year", "Item", "Destiny"), na.last = TRUE)
 
-  prov_food_other_uses
+  yi <- unique(agg_long[, c("Year", "Item")])
+  food_dt <- agg_long[
+    agg_long[["Destiny"]] == "Food",
+    c("Year", "Item", "Total_value")
+  ]
+  other_dt <- agg_long[
+    agg_long[["Destiny"]] == "Other_uses",
+    c("Year", "Item", "Total_value")
+  ]
+  data.table::setnames(food_dt, "Total_value", "Food")
+  data.table::setnames(other_dt, "Total_value", "Other_uses")
+  wide <- other_dt[food_dt[yi, on = c("Year", "Item")], on = c("Year", "Item")]
+
+  pop_dt <- data.table::data.table(
+    Year = population_share[["Year"]],
+    Province_name = population_share[["Province_name"]],
+    Pop_share = as.numeric(population_share[["Pop_share"]])
+  )
+  j <- pop_dt[wide, on = "Year", allow.cartesian = TRUE]
+  ps <- j[["Pop_share"]]
+  out <- tibble::new_tibble(
+    list(
+      Year = j[["Year"]],
+      Province_name = j[["Province_name"]],
+      Item = j[["Item"]],
+      food = ps * j[["Food"]],
+      other_uses = ps * j[["Other_uses"]]
+    ),
+    nrow = nrow(j)
+  )
+  whep_carry_access(out, population_share, pie_full_destinies_fm)
 }
 
 #' @title Combine all destinies ------------------------------------------------
@@ -2241,85 +3188,158 @@ build_food_protein_destiny <- function(
   feed_intake,
   prov_food_other_uses
 ) {
-  grafs_prod_item_sum <- grafs_prod_item |>
-    dplyr::group_by(Year, Province_name, Item, Box, Irrig_cat) |>
-    dplyr::summarise(
-      production_n = sum(production_n, na.rm = TRUE),
-      .groups = "drop"
-    )
+  key5 <- c("Year", "Province_name", "Item", "Box", "Irrig_cat")
+  key3 <- c("Year", "Province_name", "Item")
 
-  # Pre-calculate production totals to avoid expensive group_by later
-  production_totals <- grafs_prod_item_sum |>
-    dplyr::group_by(Year, Province_name, Item) |>
-    dplyr::summarise(
-      production_total = sum(production_n, na.rm = TRUE),
-      .groups = "drop"
+  prod_sum <- if (nrow(grafs_prod_item) > 0L) {
+    pdt <- data.table::data.table(
+      Year = grafs_prod_item[["Year"]],
+      Province_name = grafs_prod_item[["Province_name"]],
+      Item = grafs_prod_item[["Item"]],
+      Box = grafs_prod_item[["Box"]],
+      Irrig_cat = grafs_prod_item[["Irrig_cat"]],
+      production_n = as.numeric(grafs_prod_item[["production_n"]])
+    )[, lapply(.SD, sum, na.rm = TRUE), by = key5, .SDcols = "production_n"]
+    data.table::setorderv(pdt, key5, na.last = TRUE)
+    pdt
+  } else {
+    data.table::data.table(
+      Year = grafs_prod_item[["Year"]][0L],
+      Province_name = character(),
+      Item = character(),
+      Box = character(),
+      Irrig_cat = character(),
+      production_n = double()
     )
+  }
 
-  feed_clean <- feed_intake |>
-    dplyr::group_by(Year, Province_name, Item) |>
-    dplyr::summarise(
-      feed = sum(feed, na.rm = TRUE),
-      food_pets = sum(food_pets, na.rm = TRUE),
-      .groups = "drop"
+  feed_clean <- if (nrow(feed_intake) > 0L) {
+    fdt <- data.table::data.table(
+      Year = feed_intake[["Year"]],
+      Province_name = feed_intake[["Province_name"]],
+      Item = feed_intake[["Item"]],
+      feed = as.numeric(feed_intake[["feed"]]),
+      food_pets = as.numeric(feed_intake[["food_pets"]])
+    )[,
+      lapply(.SD, sum, na.rm = TRUE),
+      by = key3,
+      .SDcols = c("feed", "food_pets")
+    ]
+    data.table::setorderv(fdt, key3, na.last = TRUE)
+    fdt
+  } else {
+    data.table::data.table(
+      Year = prod_sum[["Year"]][0L],
+      Province_name = character(),
+      Item = character(),
+      feed = double(),
+      food_pets = double()
     )
+  }
 
-  prov_food_other_uses_clean <- prov_food_other_uses |>
-    dplyr::group_by(Year, Province_name, Item) |>
-    dplyr::summarise(
-      food = sum(food, na.rm = TRUE),
-      other_uses = sum(other_uses, na.rm = TRUE),
-      .groups = "drop"
+  food_clean <- if (nrow(prov_food_other_uses) > 0L) {
+    oudt <- data.table::data.table(
+      Year = prov_food_other_uses[["Year"]],
+      Province_name = prov_food_other_uses[["Province_name"]],
+      Item = prov_food_other_uses[["Item"]],
+      food = as.numeric(prov_food_other_uses[["food"]]),
+      other_uses = as.numeric(prov_food_other_uses[["other_uses"]])
+    )[,
+      lapply(.SD, sum, na.rm = TRUE),
+      by = key3,
+      .SDcols = c("food", "other_uses")
+    ]
+    data.table::setorderv(oudt, key3, na.last = TRUE)
+    oudt
+  } else {
+    data.table::data.table(
+      Year = prod_sum[["Year"]][0L],
+      Province_name = character(),
+      Item = character(),
+      food = double(),
+      other_uses = double()
     )
+  }
 
   # Feed for pets is assigned to food.
-  grafs_prod_item_combined <- grafs_prod_item_sum |>
-    dplyr::full_join(
-      prov_food_other_uses_clean,
-      by = c("Year", "Province_name", "Item")
-    ) |>
-    dplyr::full_join(
-      feed_clean,
-      by = c("Year", "Province_name", "Item")
-    ) |>
-    dplyr::left_join(
-      production_totals,
-      by = c("Year", "Province_name", "Item")
-    ) |>
-    dplyr::mutate(
-      food = dplyr::coalesce(food, 0) + dplyr::coalesce(food_pets, 0),
-      other_uses = dplyr::coalesce(other_uses, 0),
-      feed = dplyr::coalesce(feed, 0),
-      production_n = dplyr::coalesce(production_n, 0),
-      production_total = dplyr::coalesce(production_total, 0)
-    ) |>
+  comb <- merge(
+    merge(
+      prod_sum,
+      food_clean,
+      by = key3,
+      all = TRUE,
+      sort = FALSE,
+      allow.cartesian = TRUE
+    ),
+    feed_clean,
+    by = key3,
+    all = TRUE,
+    sort = FALSE,
+    allow.cartesian = TRUE
+  )
+  n_c <- nrow(comb)
+  if (n_c == 0L) {
+    empty <- tibble::tibble(
+      Year = prod_sum[["Year"]][0L],
+      Province_name = character(),
+      Item = character(),
+      Box = character(),
+      Irrig_cat = character(),
+      production_n = double(),
+      food = double(),
+      other_uses = double(),
+      feed = double()
+    )
+    return(whep_carry_access(
+      empty,
+      grafs_prod_item,
+      feed_intake,
+      prov_food_other_uses
+    ))
+  }
 
-    dplyr::select(-food_pets)
+  fd_v <- comb[["food"]]
+  fd_v[is.na(fd_v)] <- 0
+  fp_v <- comb[["food_pets"]]
+  fp_v[is.na(fp_v)] <- 0
+  food_v <- fd_v + fp_v
 
-  # Split consumption proportionally across all Box/Irrig_cat rows by their
-  # share of total item production. This handles both the irrigated/rainfed
-  # split within Cropland AND items that span multiple boxes (e.g. Cropland +
-  # semi_natural). Without this, the non-Cropland rows would each receive the
-  # full consumption value, causing overcounting that grows with production.
-  # When production_total = 0, split evenly across the group's rows instead
-  # of assigning each of them a full share: with more than one row (e.g. an
-  # item processed away entirely that year, in both irrig_cat rows), giving
-  # every row production_share = 1 would duplicate consumption once per row.
-  grafs_prod_item_combined <- grafs_prod_item_combined |>
-    dplyr::mutate(
-      production_share = dplyr::if_else(
-        production_total > 0,
-        production_n / production_total,
-        1 / dplyr::n()
-      ),
-      food = food * production_share,
-      feed = feed * production_share,
-      other_uses = other_uses * production_share,
-      .by = c(Year, Province_name, Item)
-    ) |>
-    dplyr::select(-production_total, -production_share)
+  oth_v <- comb[["other_uses"]]
+  oth_v[is.na(oth_v)] <- 0
+  feed_v <- comb[["feed"]]
+  feed_v[is.na(feed_v)] <- 0
+  pn_v <- comb[["production_n"]]
+  pn_v[is.na(pn_v)] <- 0
+  comb[["production_n"]] <- pn_v
 
-  grafs_prod_item_combined
+  # Compute production_total and group row count in two C-level passes instead
+  # of per-group R evaluation across >100k groups.
+  prod_tots <- comb[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = key3,
+    .SDcols = "production_n"
+  ]
+  grp_cnts <- comb[, list(grp_n = .N), by = key3]
+  k_dt <- comb[, key3, with = FALSE]
+  pt_v <- prod_tots[k_dt, on = key3][["production_n"]]
+  gn_v <- grp_cnts[k_dt, on = key3][["grp_n"]]
+
+  share_v <- data.table::fifelse(pt_v > 0, pn_v / pt_v, 1 / gn_v)
+  out <- tibble::new_tibble(
+    list(
+      Year = comb[["Year"]],
+      Province_name = comb[["Province_name"]],
+      Item = comb[["Item"]],
+      Box = comb[["Box"]],
+      Irrig_cat = comb[["Irrig_cat"]],
+      production_n = pn_v,
+      food = food_v * share_v,
+      other_uses = oth_v * share_v,
+      feed = feed_v * share_v
+    ),
+    nrow = n_c
+  )
+  whep_carry_access(out, grafs_prod_item, feed_intake, prov_food_other_uses)
 }
 
 #' @title Finalizing data
@@ -2341,95 +3361,163 @@ build_food_protein_destiny <- function(
   biomass_coefs = whep::biomass_coefs,
   wood_n_method = "tissue"
 ) {
-  grafs_prod_item_combined |>
-    dplyr::left_join(
-      codes_coefs_items_full |>
-        dplyr::select(item, Name_biomass),
-      by = c("Item" = "item")
-    ) |>
-    dplyr::mutate(
-      prod_type = dplyr::case_when(
-        Name_biomass %in% c("Grass", "Fallow") ~ "Grass",
-        # Both wood items -- harvested `Wood` and the forest/shrubland residue
-        # that `.add_grass_wood()` relabels `Firewood` -- map to
-        # `Average wood`, so the table prices stemwood and branch-and-bark
-        # residue with the same cell. `.apply_wood_tissue_n()` below
-        # replaces it per item unless `wood_n_method = "single"` (whep#932).
-        Name_biomass == "Average wood" ~ "Residue",
-        TRUE ~ "Product"
-      )
-    ) |>
-    tidyr::pivot_longer(
-      cols = c(food, other_uses, feed),
-      names_to = "destiny",
-      values_to = "value_fm"
-    ) |>
-    dplyr::left_join(
-      biomass_coefs |>
-        dplyr::select(
-          Name_biomass,
-          Product_kgDM_kgFM,
-          Product_kgN_kgDM,
-          Residue_kgDM_kgFM,
-          Residue_kgN_kgDM,
-          N_kgN_kgFM
-        ),
-      by = "Name_biomass"
-    ) |>
-    .apply_wood_tissue_n(wood_n_method) |>
-    dplyr::mutate(
-      # N_kgN_kgFM is a directly tabulated fresh-matter nitrogen density and
-      # is preferred over the Product_kgN_kgDM * Product_kgDM_kgFM route
-      # derived from separate dry-matter coefficients, matching the priority
-      # build_food_supply() documents ("N_kgN_kgFM where available, otherwise
-      # Product_kgN_kgDM * Product_kgDM_kgFM"). The two do not always agree --
-      # for cow milk the Product route reads ~30% high -- and this function
-      # used to always take the Product route regardless.
-      #
-      # Edible_portion is deliberately NOT applied here (unlike
-      # build_food_supply()): this whole-commodity nitrogen still has to feed
-      # .calculate_trade()'s demand total and the crop/livestock surplus
-      # calculations below, which need the full, unsplit total to stay
-      # conservation-correct and consistent with every other consumer of
-      # this pipeline (NUE, the typology indicators, the GRAFS plot). The
-      # split happens once, at the very end of the pipeline --
-      # .split_food_inedible_loss() -- which turns the finished
-      # population_food row into an edible population_food row and a
-      # population_food_inedible remainder. Applying Edible_portion here
-      # instead would make the inedible fraction vanish from the accounting
-      # before any of that downstream math runs.
-      n_value = dplyr::case_when(
-        prod_type %in% c("Residue", "Grass") ~
-          value_fm * Residue_kgDM_kgFM * Residue_kgN_kgDM,
-        prod_type == "Product" ~
-          value_fm *
-          .grafs_product_n_density(
-            Name_biomass,
-            N_kgN_kgFM,
-            Product_kgDM_kgFM * Product_kgN_kgDM,
-            food = destiny == "food"
-          ),
-        TRUE ~ NA_real_
-      )
-    ) |>
-    dplyr::select(-value_fm) |>
-    tidyr::pivot_wider(
-      names_from = destiny,
-      values_from = n_value
-    ) |>
-    dplyr::select(
-      Year,
-      Province_name,
-      Item,
-      Name_biomass,
-      prod_type,
-      Box,
-      Irrig_cat,
-      production_n,
-      food,
-      other_uses,
-      feed
+  wood_n_method <- rlang::arg_match(wood_n_method, c("tissue", "single"))
+  n_in <- nrow(grafs_prod_item_combined)
+  if (n_in == 0L) {
+    empty <- tibble::tibble(
+      Year = grafs_prod_item_combined[["Year"]][0L],
+      Province_name = character(),
+      Item = character(),
+      Name_biomass = character(),
+      prod_type = character(),
+      Box = character(),
+      Irrig_cat = character(),
+      production_n = double(),
+      food = double(),
+      other_uses = double(),
+      feed = double()
     )
+    return(whep_carry_access(
+      empty,
+      grafs_prod_item_combined,
+      codes_coefs_items_full,
+      biomass_coefs
+    ))
+  }
+
+  it_src <- codes_coefs_items_full[["item"]]
+  nb_src <- codes_coefs_items_full[["Name_biomass"]]
+  bc_nb <- biomass_coefs[["Name_biomass"]]
+
+  if (anyDuplicated(it_src) == 0L && anyDuplicated(bc_nb) == 0L) {
+    it_v <- grafs_prod_item_combined[["Item"]]
+    nb_v <- nb_src[.npd_chmatch(it_v, it_src)]
+    pt_v <- rep("Product", n_in)
+    pt_v[.npd_in(nb_v, c("Grass", "Fallow"))] <- "Grass"
+    pt_v[!is.na(nb_v) & nb_v == "Average wood"] <- "Residue"
+
+    b_idx <- .npd_chmatch(nb_v, bc_nb)
+    p_dm <- biomass_coefs[["Product_kgDM_kgFM"]][b_idx]
+    p_n <- biomass_coefs[["Product_kgN_kgDM"]][b_idx]
+    r_dm <- biomass_coefs[["Residue_kgDM_kgFM"]][b_idx]
+    r_n <- biomass_coefs[["Residue_kgN_kgDM"]][b_idx]
+    d_n <- biomass_coefs[["N_kgN_kgFM"]][b_idx]
+    if (wood_n_method == "tissue") {
+      wt <- .wood_tissue_n()
+      w_val <- wt[["wood_tissue_kgN_kgDM"]][.npd_chmatch(it_v, wt[["Item"]])]
+      r_n <- ifelse(!is.na(w_val), w_val, r_n)
+    }
+
+    is_rg <- .npd_in(pt_v, c("Residue", "Grass"))
+    rg_fac <- r_dm * r_n
+    prod_fac <- p_dm * p_n
+    fac_food <- ifelse(
+      is_rg,
+      rg_fac,
+      .grafs_product_n_density(nb_v, d_n, prod_fac, food = TRUE)
+    )
+    fac_raw <- ifelse(
+      is_rg,
+      rg_fac,
+      .grafs_product_n_density(nb_v, d_n, prod_fac, food = FALSE)
+    )
+
+    out <- tibble::new_tibble(
+      list(
+        Year = grafs_prod_item_combined[["Year"]],
+        Province_name = grafs_prod_item_combined[["Province_name"]],
+        Item = it_v,
+        Name_biomass = nb_v,
+        prod_type = pt_v,
+        Box = grafs_prod_item_combined[["Box"]],
+        Irrig_cat = grafs_prod_item_combined[["Irrig_cat"]],
+        production_n = grafs_prod_item_combined[["production_n"]],
+        food = grafs_prod_item_combined[["food"]] * fac_food,
+        other_uses = grafs_prod_item_combined[["other_uses"]] * fac_raw,
+        feed = grafs_prod_item_combined[["feed"]] * fac_raw
+      ),
+      nrow = n_in
+    )
+    return(whep_carry_access(
+      out,
+      grafs_prod_item_combined,
+      codes_coefs_items_full,
+      biomass_coefs
+    ))
+  }
+
+  # Fallback when lookup tables contain duplicate keys
+  g_dt <- .npd_as_dt(grafs_prod_item_combined)
+  it_dt <- data.table::data.table(Item = it_src, Name_biomass = nb_src)
+  j <- it_dt[g_dt, on = "Item", allow.cartesian = TRUE]
+  nb_v <- j[["Name_biomass"]]
+  pt_v <- rep("Product", nrow(j))
+  pt_v[.npd_in(nb_v, c("Grass", "Fallow"))] <- "Grass"
+  pt_v[!is.na(nb_v) & nb_v == "Average wood"] <- "Residue"
+  j[["prod_type"]] <- pt_v
+  bc_dt <- data.table::data.table(
+    Name_biomass = bc_nb,
+    Product_kgDM_kgFM = biomass_coefs[["Product_kgDM_kgFM"]],
+    Product_kgN_kgDM = biomass_coefs[["Product_kgN_kgDM"]],
+    Residue_kgDM_kgFM = biomass_coefs[["Residue_kgDM_kgFM"]],
+    Residue_kgN_kgDM = biomass_coefs[["Residue_kgN_kgDM"]],
+    N_kgN_kgFM = biomass_coefs[["N_kgN_kgFM"]]
+  )
+  j <- bc_dt[j, on = "Name_biomass", allow.cartesian = TRUE]
+  r_n <- j[["Residue_kgN_kgDM"]]
+  if (wood_n_method == "tissue") {
+    wt <- .wood_tissue_n()
+    w_val <- wt[["wood_tissue_kgN_kgDM"]][.npd_chmatch(
+      j[["Item"]],
+      wt[["Item"]]
+    )]
+    r_n <- ifelse(!is.na(w_val), w_val, r_n)
+  }
+  is_rg <- .npd_in(j[["prod_type"]], c("Residue", "Grass"))
+  rg_fac <- j[["Residue_kgDM_kgFM"]] * r_n
+  prod_fac <- j[["Product_kgDM_kgFM"]] * j[["Product_kgN_kgDM"]]
+  fac_food <- ifelse(
+    is_rg,
+    rg_fac,
+    .grafs_product_n_density(
+      j[["Name_biomass"]],
+      j[["N_kgN_kgFM"]],
+      prod_fac,
+      food = TRUE
+    )
+  )
+  fac_raw <- ifelse(
+    is_rg,
+    rg_fac,
+    .grafs_product_n_density(
+      j[["Name_biomass"]],
+      j[["N_kgN_kgFM"]],
+      prod_fac,
+      food = FALSE
+    )
+  )
+  out <- tibble::new_tibble(
+    list(
+      Year = j[["Year"]],
+      Province_name = j[["Province_name"]],
+      Item = j[["Item"]],
+      Name_biomass = j[["Name_biomass"]],
+      prod_type = j[["prod_type"]],
+      Box = j[["Box"]],
+      Irrig_cat = j[["Irrig_cat"]],
+      production_n = j[["production_n"]],
+      food = j[["food"]] * fac_food,
+      other_uses = j[["other_uses"]] * fac_raw,
+      feed = j[["feed"]] * fac_raw
+    ),
+    nrow = nrow(j)
+  )
+  whep_carry_access(
+    out,
+    grafs_prod_item_combined,
+    codes_coefs_items_full,
+    biomass_coefs
+  )
 }
 
 #' @title Consumption and Trade
@@ -2442,30 +3530,31 @@ build_food_protein_destiny <- function(
 #' @keywords internal
 #' @noRd
 .calculate_trade <- function(grafs_prod_item_n) {
-  grafs_prod_item_n |>
-    dplyr::mutate(
-      food = dplyr::coalesce(food, 0),
-      other_uses = dplyr::coalesce(other_uses, 0),
-      feed = dplyr::coalesce(feed, 0),
-
-      demand_total = food + other_uses + feed,
-
-      import = pmax(demand_total - production_n, 0),
-      export = pmax(production_n - demand_total, 0)
-    ) |>
-    dplyr::select(
-      Year,
-      Province_name,
-      Item,
-      Box,
-      Irrig_cat,
-      production_n,
-      food,
-      other_uses,
-      feed,
-      export,
-      import
-    )
+  fd <- grafs_prod_item_n[["food"]]
+  fd[is.na(fd)] <- 0
+  oth <- grafs_prod_item_n[["other_uses"]]
+  oth[is.na(oth)] <- 0
+  fe <- grafs_prod_item_n[["feed"]]
+  fe[is.na(fe)] <- 0
+  pn <- grafs_prod_item_n[["production_n"]]
+  dem <- fd + oth + fe
+  out <- tibble::new_tibble(
+    list(
+      Year = grafs_prod_item_n[["Year"]],
+      Province_name = grafs_prod_item_n[["Province_name"]],
+      Item = grafs_prod_item_n[["Item"]],
+      Box = grafs_prod_item_n[["Box"]],
+      Irrig_cat = grafs_prod_item_n[["Irrig_cat"]],
+      production_n = pn,
+      food = fd,
+      other_uses = oth,
+      feed = fe,
+      export = pmax(pn - dem, 0),
+      import = pmax(dem - pn, 0)
+    ),
+    nrow = nrow(grafs_prod_item_n)
+  )
+  whep_carry_access(out, grafs_prod_item_n)
 }
 
 
@@ -2478,28 +3567,52 @@ build_food_protein_destiny <- function(
 #' @keywords internal
 #' @noRd
 .prep_final_ds <- function(grafs_prod_item_trade, codes_coefs_items_full) {
-  grafs_prod_item_trade |>
-    dplyr::left_join(
-      dplyr::select(codes_coefs_items_full, item, group),
-      by = c("Item" = "item")
-    ) |>
-    dplyr::mutate(
-      group = dplyr::recode(group, "Additives" = "Agro-industry"),
+  it_src <- codes_coefs_items_full[["item"]]
+  grp_src <- codes_coefs_items_full[["group"]]
+  grp_src[!is.na(grp_src) & grp_src == "Additives"] <- "Agro-industry"
 
-      Box = dplyr::case_when(
-        Item == "Acorns" ~ "semi_natural_agroecosystems",
-        is.na(Box) & Item == "Fallow" ~ "Cropland",
-        is.na(Box) &
-          group %in% c("Crop products", "Primary crops", "crop residue") ~
-          "Cropland",
-        is.na(Box) & group %in% c("Livestock products", "Livestock") ~
-          "Livestock",
-        is.na(Box) & group %in% c("Agro-industry", "Fish") ~ group,
-        TRUE ~ Box
-      ),
-      Irrig_cat = dplyr::if_else(Box == "Cropland", Irrig_cat, NA_character_)
-    ) |>
-    dplyr::select(-group)
+  if (anyDuplicated(it_src) == 0L) {
+    src <- if (data.table::is.data.table(grafs_prod_item_trade)) {
+      data.table::copy(grafs_prod_item_trade)
+    } else {
+      grafs_prod_item_trade
+    }
+    it_v <- src[["Item"]]
+    bx_v <- as.character(src[["Box"]])
+    ir_v <- as.character(src[["Irrig_cat"]])
+    g_v <- grp_src[.npd_chmatch(it_v, it_src)]
+  } else {
+    g_dt <- data.table::data.table(Item = it_src, group = grp_src)
+    j <- g_dt[
+      .npd_as_dt(grafs_prod_item_trade),
+      on = "Item",
+      allow.cartesian = TRUE
+    ]
+    src <- j[, names(grafs_prod_item_trade), with = FALSE]
+    it_v <- j[["Item"]]
+    bx_v <- as.character(j[["Box"]])
+    ir_v <- as.character(j[["Irrig_cat"]])
+    g_v <- j[["group"]]
+  }
+
+  na_bx <- is.na(bx_v)
+  bx_v[!is.na(it_v) & it_v == "Acorns"] <- "semi_natural_agroecosystems"
+  bx_v[na_bx & !is.na(it_v) & it_v == "Fallow"] <- "Cropland"
+  crop_grps <- c("Crop products", "Primary crops", "crop residue")
+  lv_grps <- c("Livestock products", "Livestock")
+  af_grps <- c("Agro-industry", "Fish")
+  na_bx <- is.na(bx_v)
+  bx_v[na_bx & .npd_in(g_v, crop_grps)] <- "Cropland"
+  bx_v[na_bx & .npd_in(g_v, lv_grps)] <- "Livestock"
+  is_af <- na_bx & .npd_in(g_v, af_grps)
+  bx_v[is_af] <- g_v[is_af]
+  ir_v[is.na(bx_v) | bx_v != "Cropland"] <- NA_character_
+
+  cols <- as.list(src)
+  cols[["Box"]] <- bx_v
+  cols[["Irrig_cat"]] <- ir_v
+  out <- tibble::new_tibble(cols, nrow = nrow(src))
+  whep_carry_access(out, grafs_prod_item_trade, codes_coefs_items_full)
 }
 
 
@@ -2512,47 +3625,32 @@ build_food_protein_destiny <- function(
 #' @keywords internal
 #' @noRd
 .calculate_consumption_shares <- function(df) {
-  df |>
-    dplyr::mutate(
-      demand_total = food + other_uses + feed,
-
-      local_total = pmin(production_n, demand_total),
-
-      food_local = dplyr::if_else(
-        demand_total > 0,
-        local_total * (food / demand_total),
-        0
-      ),
-      other_local = dplyr::if_else(
-        demand_total > 0,
-        local_total * (other_uses / demand_total),
-        0
-      ),
-      feed_local = dplyr::if_else(
-        demand_total > 0,
-        local_total * (feed / demand_total),
-        0
-      ),
-
-      food_share = dplyr::if_else(local_total > 0, food_local / local_total, 0),
-      other_uses_share = dplyr::if_else(
-        local_total > 0,
-        other_local / local_total,
-        0
-      ),
-      feed_share = dplyr::if_else(local_total > 0, feed_local / local_total, 0)
-    ) |>
-    dplyr::select(
-      Year,
-      Province_name,
-      Item,
-      Box,
-      Irrig_cat,
-      local_total,
-      food_share,
-      other_uses_share,
-      feed_share
-    )
+  fd <- df[["food"]]
+  oth <- df[["other_uses"]]
+  fe <- df[["feed"]]
+  pn <- df[["production_n"]]
+  dem <- fd + oth + fe
+  loc <- pmin(pn, dem)
+  pos_d <- !is.na(dem) & dem > 0
+  f_loc <- ifelse(pos_d, loc * (fd / dem), 0)
+  o_loc <- ifelse(pos_d, loc * (oth / dem), 0)
+  fe_loc <- ifelse(pos_d, loc * (fe / dem), 0)
+  pos_l <- !is.na(loc) & loc > 0
+  out <- tibble::new_tibble(
+    list(
+      Year = df[["Year"]],
+      Province_name = df[["Province_name"]],
+      Item = df[["Item"]],
+      Box = df[["Box"]],
+      Irrig_cat = df[["Irrig_cat"]],
+      local_total = loc,
+      food_share = ifelse(pos_l, f_loc / loc, 0),
+      other_uses_share = ifelse(pos_l, o_loc / loc, 0),
+      feed_share = ifelse(pos_l, fe_loc / loc, 0)
+    ),
+    nrow = nrow(df)
+  )
+  whep_carry_access(out, df)
 }
 
 #' @title Split local consumption
@@ -2566,67 +3664,76 @@ build_food_protein_destiny <- function(
 #' livestock_rum, livestock_mono, aquaculture, and population_other_uses.
 #' @keywords internal
 #' @noRd
-.split_local_consumption <- function(local_vs_import, feed_share_rum_mono) {
-  local_vs_import |>
-    dplyr::left_join(
-      feed_share_rum_mono,
-      by = c("Year", "Province_name", "Item")
-    ) |>
-    dplyr::mutate(
-      share_rum = dplyr::coalesce(share_rum, 0),
-      share_mono = dplyr::coalesce(share_mono, 0),
-      share_aqua = dplyr::coalesce(share_aqua, 0),
-      share_total = share_rum + share_mono + share_aqua,
-      share_rum = dplyr::if_else(is.na(share_rum), 0, share_rum),
-      share_mono = dplyr::if_else(is.na(share_mono), 0, share_mono),
-      share_aqua = dplyr::if_else(is.na(share_aqua), 0, share_aqua),
+.split_local_consumption <- function(
+  local_vs_import,
+  feed_share_rum_mono,
+  drop_nonpositive = FALSE,
+  keep_all_cols = TRUE
+) {
+  dest_cols <- c(
+    "population_food",
+    "population_other_uses",
+    "livestock_rum",
+    "livestock_mono",
+    "aquaculture"
+  )
+  l_dt <- .npd_as_dt(local_vs_import)
+  if (drop_nonpositive) {
+    lc_pre <- l_dt[["local_consumption"]]
+    l_dt <- l_dt[!is.na(lc_pre) & lc_pre > 0]
+  }
+  fs_dt <- .npd_as_dt(feed_share_rum_mono)
+  j <- fs_dt[
+    l_dt,
+    on = c("Year", "Province_name", "Item"),
+    allow.cartesian = TRUE
+  ]
 
-      local_food_raw = local_consumption * food_share,
-      local_other_raw = local_consumption * other_uses_share,
-      local_feed_raw = local_consumption * feed_share,
+  s_rum <- j[["share_rum"]]
+  s_rum[is.na(s_rum)] <- 0
+  s_mono <- j[["share_mono"]]
+  s_mono[is.na(s_mono)] <- 0
+  s_aqua <- j[["share_aqua"]]
+  s_aqua[is.na(s_aqua)] <- 0
 
-      total_local_alloc = local_food_raw + local_other_raw + local_feed_raw,
+  lc <- j[["local_consumption"]]
+  f_raw <- lc * j[["food_share"]]
+  o_raw <- lc * j[["other_uses_share"]]
+  fe_raw <- lc * j[["feed_share"]]
+  tot_alloc <- f_raw + o_raw + fe_raw
+  sc <- data.table::fifelse(
+    !is.na(tot_alloc) & tot_alloc > lc & tot_alloc > 0,
+    lc / tot_alloc,
+    1
+  )
+  fe_loc <- fe_raw * sc
 
-      scale_factor = dplyr::if_else(
-        total_local_alloc > local_consumption & total_local_alloc > 0,
-        local_consumption / total_local_alloc,
-        1
-      ),
+  j[["share_rum"]] <- s_rum
+  j[["share_mono"]] <- s_mono
+  j[["share_aqua"]] <- s_aqua
+  j[["population_food"]] <- f_raw * sc
+  j[["population_other_uses"]] <- o_raw * sc
+  j[["livestock_rum"]] <- fe_loc * s_rum
+  j[["livestock_mono"]] <- fe_loc * s_mono
+  j[["aquaculture"]] <- fe_loc * s_aqua
+  j[["Origin"]] <- j[["Box"]]
 
-      local_food = local_food_raw * scale_factor,
-      local_other_uses = local_other_raw * scale_factor,
-      local_feed = local_feed_raw * scale_factor,
-
-      population_food = local_food,
-      population_other_uses = local_other_uses,
-      livestock_rum = local_feed * share_rum,
-      livestock_mono = local_feed * share_mono,
-      aquaculture = local_feed * share_aqua,
-
-      Origin = Box
-    ) |>
-    dplyr::select(
-      -share_total,
-      -local_food_raw,
-      -local_other_raw,
-      -local_feed_raw,
-      -total_local_alloc,
-      -scale_factor,
-      -local_food,
-      -local_other_uses,
-      -local_feed
-    ) |>
-    tidyr::pivot_longer(
-      cols = c(
-        population_food,
-        population_other_uses,
-        livestock_rum,
-        livestock_mono,
-        aquaculture
-      ),
-      names_to = "Destiny",
-      values_to = "MgN"
-    )
+  id_cols <- if (keep_all_cols) {
+    unique(c(
+      names(local_vs_import),
+      setdiff(names(feed_share_rum_mono), names(local_vs_import)),
+      "Origin"
+    ))
+  } else {
+    c("Year", "Province_name", "Item", "Box", "Irrig_cat", "Origin")
+  }
+  stacked <- .npd_stack_destinies(
+    j,
+    id_cols = id_cols,
+    dest_cols = dest_cols,
+    drop_nonpositive = drop_nonpositive
+  )
+  .npd_to_tbl(stacked, local_vs_import, feed_share_rum_mono)
 }
 
 
@@ -2650,75 +3757,79 @@ build_food_protein_destiny <- function(
 #' @noRd
 .split_import_consumption <- function(
   local_vs_import,
-  feed_share_rum_mono
+  feed_share_rum_mono,
+  drop_nonpositive = FALSE
 ) {
-  local_vs_import |>
-    dplyr::left_join(
-      feed_share_rum_mono,
-      by = c("Year", "Province_name", "Item")
-    ) |>
-    dplyr::mutate(
-      share_rum = dplyr::coalesce(share_rum, 0),
-      share_mono = dplyr::coalesce(share_mono, 0),
-      share_aqua = dplyr::coalesce(share_aqua, 0),
-
-      food_local = local_consumption * food_share,
-      other_local = local_consumption * other_uses_share,
-      feed_local = local_consumption * feed_share,
-
-      food_gap = pmax(food - food_local, 0),
-      other_gap = pmax(other_uses - other_local, 0),
-      feed_gap = pmax(feed - feed_local, 0),
-
-      total_gap = food_gap + other_gap + feed_gap,
-
-      share_food = dplyr::if_else(total_gap > 0, food_gap / total_gap, 0),
-      share_other = dplyr::if_else(total_gap > 0, other_gap / total_gap, 0),
-      share_feed = dplyr::if_else(total_gap > 0, feed_gap / total_gap, 0),
-
-      population_food = import_consumption * share_food,
-      population_other_uses = import_consumption * share_other,
-      import_feed = import_consumption * share_feed,
-
-      livestock_rum = import_feed * share_rum,
-      livestock_mono = import_feed * share_mono,
-      aquaculture = import_feed * share_aqua,
-
-      Origin = "Outside",
-      Irrig_cat = NA_character_
-    ) |>
-    dplyr::select(
-      -food_local,
-      -other_local,
-      -feed_local,
-      -food_gap,
-      -other_gap,
-      -feed_gap,
-      -total_gap,
-      -share_food,
-      -share_other,
-      -share_feed,
-      -import_feed
-    ) |>
-    dplyr::summarise(
-      population_food = sum(population_food, na.rm = TRUE),
-      population_other_uses = sum(population_other_uses, na.rm = TRUE),
-      livestock_rum = sum(livestock_rum, na.rm = TRUE),
-      livestock_mono = sum(livestock_mono, na.rm = TRUE),
-      aquaculture = sum(aquaculture, na.rm = TRUE),
-      .by = c("Year", "Province_name", "Item", "Box", "Origin", "Irrig_cat")
-    ) |>
-    tidyr::pivot_longer(
-      cols = c(
-        population_food,
-        population_other_uses,
-        livestock_rum,
-        livestock_mono,
-        aquaculture
-      ),
-      names_to = "Destiny",
-      values_to = "MgN"
+  dest_cols <- c(
+    "population_food",
+    "population_other_uses",
+    "livestock_rum",
+    "livestock_mono",
+    "aquaculture"
+  )
+  grp6 <- c("Year", "Province_name", "Item", "Box", "Origin", "Irrig_cat")
+  l_dt <- .npd_as_dt(local_vs_import)
+  if (drop_nonpositive) {
+    ic_v <- l_dt[["import_consumption"]]
+    l_dt <- l_dt[!is.na(ic_v) & ic_v > 0]
+  }
+  if (nrow(l_dt) == 0L) {
+    empty <- tibble::tibble(
+      Year = local_vs_import[["Year"]][0L],
+      Province_name = character(),
+      Item = character(),
+      Box = character(),
+      Origin = character(),
+      Irrig_cat = character(),
+      Destiny = character(),
+      MgN = double()
     )
+    return(whep_carry_access(empty, local_vs_import, feed_share_rum_mono))
+  }
+  fs_dt <- .npd_as_dt(feed_share_rum_mono)
+  j <- fs_dt[
+    l_dt,
+    on = c("Year", "Province_name", "Item"),
+    allow.cartesian = TRUE
+  ]
+
+  s_rum <- j[["share_rum"]]
+  s_rum[is.na(s_rum)] <- 0
+  s_mono <- j[["share_mono"]]
+  s_mono[is.na(s_mono)] <- 0
+  s_aqua <- j[["share_aqua"]]
+  s_aqua[is.na(s_aqua)] <- 0
+
+  lc <- j[["local_consumption"]]
+  ic <- j[["import_consumption"]]
+  f_gap <- pmax(j[["food"]] - lc * j[["food_share"]], 0)
+  o_gap <- pmax(j[["other_uses"]] - lc * j[["other_uses_share"]], 0)
+  fe_gap <- pmax(j[["feed"]] - lc * j[["feed_share"]], 0)
+  t_gap <- f_gap + o_gap + fe_gap
+  pos_g <- !is.na(t_gap) & t_gap > 0
+  imp_fe <- ic * data.table::fifelse(pos_g, fe_gap / t_gap, 0)
+
+  dt <- data.table::data.table(
+    Year = j[["Year"]],
+    Province_name = j[["Province_name"]],
+    Item = j[["Item"]],
+    Box = j[["Box"]],
+    Origin = rep("Outside", nrow(j)),
+    Irrig_cat = rep(NA_character_, nrow(j)),
+    population_food = ic * data.table::fifelse(pos_g, f_gap / t_gap, 0),
+    population_other_uses = ic * data.table::fifelse(pos_g, o_gap / t_gap, 0),
+    livestock_rum = imp_fe * s_rum,
+    livestock_mono = imp_fe * s_mono,
+    aquaculture = imp_fe * s_aqua
+  )
+  agg <- dt[, lapply(.SD, sum, na.rm = TRUE), by = grp6, .SDcols = dest_cols]
+  stacked <- .npd_stack_destinies(
+    agg,
+    id_cols = grp6,
+    dest_cols = dest_cols,
+    drop_nonpositive = drop_nonpositive
+  )
+  .npd_to_tbl(stacked, local_vs_import, feed_share_rum_mono)
 }
 
 
@@ -2729,27 +3840,45 @@ build_food_protein_destiny <- function(
 #' @keywords internal
 #' @noRd
 .add_exports <- function(grafs_prod_destiny_final) {
-  grafs_prod_destiny_final |>
-    dplyr::transmute(
-      Year,
-      Province_name,
-      Item,
-      Irrig_cat,
-      Destiny = "export",
-      MgN = export,
-      Origin = Box,
-      Box = Box
-    ) |>
-    dplyr::group_by(
-      Year,
-      Province_name,
-      Item,
-      Irrig_cat,
-      Box,
-      Origin,
-      Destiny
-    ) |>
-    dplyr::summarise(MgN = sum(MgN, na.rm = TRUE), .groups = "drop")
+  if (nrow(grafs_prod_destiny_final) == 0L) {
+    empty <- tibble::tibble(
+      Year = grafs_prod_destiny_final[["Year"]][0L],
+      Province_name = character(),
+      Item = character(),
+      Irrig_cat = character(),
+      Box = character(),
+      Origin = character(),
+      Destiny = character(),
+      MgN = double()
+    )
+    return(whep_carry_access(empty, grafs_prod_destiny_final))
+  }
+  grp4 <- c("Year", "Province_name", "Item", "Irrig_cat", "Box")
+  dt <- data.table::data.table(
+    Year = grafs_prod_destiny_final[["Year"]],
+    Province_name = grafs_prod_destiny_final[["Province_name"]],
+    Item = grafs_prod_destiny_final[["Item"]],
+    Irrig_cat = grafs_prod_destiny_final[["Irrig_cat"]],
+    Box = grafs_prod_destiny_final[["Box"]],
+    MgN = as.numeric(grafs_prod_destiny_final[["export"]])
+  )
+  agg <- dt[, lapply(.SD, sum, na.rm = TRUE), by = grp4, .SDcols = "MgN"]
+  data.table::setorderv(agg, grp4, na.last = TRUE)
+  n_a <- nrow(agg)
+  out <- tibble::new_tibble(
+    list(
+      Year = agg[["Year"]],
+      Province_name = agg[["Province_name"]],
+      Item = agg[["Item"]],
+      Irrig_cat = agg[["Irrig_cat"]],
+      Box = agg[["Box"]],
+      Origin = agg[["Box"]],
+      Destiny = rep("export", n_a),
+      MgN = agg[["MgN"]]
+    ),
+    nrow = n_a
+  )
+  whep_carry_access(out, grafs_prod_destiny_final)
 }
 
 
@@ -2772,39 +3901,159 @@ build_food_protein_destiny <- function(
   n_soil_inputs,
   feed_share_rum_mono
 ) {
-  grafs_prod_destiny_final <- .prep_final_ds(
+  prepped <- .prep_final_ds(grafs_prod_item_trade, codes_coefs_items_full)
+  grp5 <- c("Year", "Province_name", "Item", "Box", "Irrig_cat")
+  sum_cols <- c(
+    "production_n",
+    "food",
+    "other_uses",
+    "feed",
+    "export",
+    "import"
+  )
+
+  if (nrow(prepped) == 0L) {
+    empty <- tibble::tibble(
+      Year = prepped[["Year"]][0L],
+      Province_name = character(),
+      Item = character(),
+      Box = character(),
+      Irrig_cat = character(),
+      production_n = double(),
+      food = double(),
+      other_uses = double(),
+      feed = double(),
+      export = double(),
+      import = double(),
+      local_total = double(),
+      food_share = double(),
+      other_uses_share = double(),
+      feed_share = double(),
+      local_consumption = double(),
+      import_consumption = double(),
+      share_rum = double(),
+      share_mono = double(),
+      share_aqua = double(),
+      Origin = character(),
+      Destiny = character(),
+      MgN = double()
+    )
+    return(whep_carry_access(
+      empty,
+      grafs_prod_item_trade,
+      codes_coefs_items_full,
+      feed_share_rum_mono
+    ))
+  }
+
+  p_dt <- data.table::data.table(
+    Year = prepped[["Year"]],
+    Province_name = prepped[["Province_name"]],
+    Item = prepped[["Item"]],
+    Box = prepped[["Box"]],
+    Irrig_cat = prepped[["Irrig_cat"]],
+    production_n = as.numeric(prepped[["production_n"]]),
+    food = as.numeric(prepped[["food"]]),
+    other_uses = as.numeric(prepped[["other_uses"]]),
+    feed = as.numeric(prepped[["feed"]]),
+    export = as.numeric(prepped[["export"]]),
+    import = as.numeric(prepped[["import"]])
+  )
+  fin_dt <- p_dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = grp5,
+    .SDcols = sum_cols
+  ]
+  data.table::setorderv(fin_dt, grp5, na.last = TRUE)
+
+  # Compute consumption shares directly on the already-unique grp5 table,
+  # avoiding a redundant 5-column self-join.
+  fd <- fin_dt[["food"]]
+  oth <- fin_dt[["other_uses"]]
+  fe <- fin_dt[["feed"]]
+  pn <- fin_dt[["production_n"]]
+  dem <- fd + oth + fe
+  loc <- pmin(pn, dem)
+  pos_d <- !is.na(dem) & dem > 0
+  f_loc <- data.table::fifelse(pos_d, loc * (fd / dem), 0)
+  o_loc <- data.table::fifelse(pos_d, loc * (oth / dem), 0)
+  fe_loc <- data.table::fifelse(pos_d, loc * (fe / dem), 0)
+  pos_l <- !is.na(loc) & loc > 0
+
+  lvi <- tibble::new_tibble(
+    list(
+      Year = fin_dt[["Year"]],
+      Province_name = fin_dt[["Province_name"]],
+      Item = fin_dt[["Item"]],
+      Box = fin_dt[["Box"]],
+      Irrig_cat = fin_dt[["Irrig_cat"]],
+      production_n = pn,
+      food = fd,
+      other_uses = oth,
+      feed = fe,
+      export = fin_dt[["export"]],
+      import = fin_dt[["import"]],
+      local_total = loc,
+      food_share = data.table::fifelse(pos_l, f_loc / loc, 0),
+      other_uses_share = data.table::fifelse(pos_l, o_loc / loc, 0),
+      feed_share = data.table::fifelse(pos_l, fe_loc / loc, 0),
+      local_consumption = loc,
+      import_consumption = pmax(dem - pn, 0)
+    ),
+    nrow = nrow(fin_dt)
+  )
+
+  loc_out <- .split_local_consumption(
+    lvi,
+    feed_share_rum_mono,
+    drop_nonpositive = TRUE,
+    keep_all_cols = FALSE
+  )
+  imp_out <- .split_import_consumption(
+    lvi,
+    feed_share_rum_mono,
+    drop_nonpositive = TRUE
+  )
+  exp_pos <- fin_dt[!is.na(fin_dt[["export"]]) & fin_dt[["export"]] > 0]
+  exp_out <- if (nrow(exp_pos) > 0L) {
+    n_e <- nrow(exp_pos)
+    tibble::new_tibble(
+      list(
+        Year = exp_pos[["Year"]],
+        Province_name = exp_pos[["Province_name"]],
+        Item = exp_pos[["Item"]],
+        Irrig_cat = exp_pos[["Irrig_cat"]],
+        Box = exp_pos[["Box"]],
+        Origin = exp_pos[["Box"]],
+        Destiny = rep("export", n_e),
+        MgN = exp_pos[["export"]]
+      ),
+      nrow = n_e
+    )
+  } else {
+    tibble::tibble(
+      Year = fin_dt[["Year"]][0L],
+      Province_name = character(),
+      Item = character(),
+      Irrig_cat = character(),
+      Box = character(),
+      Origin = character(),
+      Destiny = character(),
+      MgN = double()
+    )
+  }
+
+  combined <- data.table::rbindlist(
+    list(loc_out, imp_out, exp_out),
+    use.names = TRUE,
+    fill = TRUE
+  )
+  .npd_to_tbl(
+    combined,
     grafs_prod_item_trade,
-    codes_coefs_items_full
-  ) |>
-    dplyr::group_by(Year, Province_name, Item, Box, Irrig_cat) |>
-    dplyr::summarise(
-      production_n = sum(production_n, na.rm = TRUE),
-      food = sum(food, na.rm = TRUE),
-      other_uses = sum(other_uses, na.rm = TRUE),
-      feed = sum(feed, na.rm = TRUE),
-      export = sum(export, na.rm = TRUE),
-      import = sum(import, na.rm = TRUE),
-      .groups = "drop"
-    )
-
-  shares_import <- .calculate_consumption_shares(grafs_prod_destiny_final)
-
-  local_vs_import <- grafs_prod_destiny_final |>
-    dplyr::left_join(
-      shares_import,
-      by = c("Year", "Province_name", "Item", "Box", "Irrig_cat")
-    ) |>
-    dplyr::mutate(
-      local_consumption = pmin(production_n, food + other_uses + feed),
-      import_consumption = pmax((food + other_uses + feed) - production_n, 0)
-    )
-
-  dplyr::bind_rows(
-    .split_local_consumption(local_vs_import, feed_share_rum_mono),
-    .split_import_consumption(local_vs_import, feed_share_rum_mono),
-    .add_exports(grafs_prod_destiny_final)
-  ) |>
-    dplyr::filter(MgN > 0)
+    codes_coefs_items_full,
+    feed_share_rum_mono
+  )
 }
 
 #' @title Add soil N inputs
@@ -2820,35 +4069,56 @@ build_food_protein_destiny <- function(
 #' @keywords internal
 #' @noRd
 .add_n_soil_inputs <- function(grafs_prod_destiny_final, soil_inputs) {
-  soil_inputs_long <- soil_inputs |>
-    tidyr::pivot_longer(
-      cols = c(deposition, fixation, synthetic, manure, urban),
-      names_to = "Origin",
-      values_to = "MgN"
-    ) |>
-    dplyr::mutate(
-      Destiny = dplyr::case_when(
-        Origin %in% c("deposition", "fixation", "synthetic") ~ Box,
-        Origin == "manure" ~ Box,
-        Origin == "urban" ~ Box
-      ),
-      Origin = dplyr::case_when(
-        Origin == "deposition" ~ "Deposition",
-        Origin == "fixation" ~ "Fixation",
-        Origin == "synthetic" ~ "Synthetic",
-        Origin == "manure" ~ "Livestock",
-        Origin == "urban" ~ "People"
-      ),
-      Box = Destiny
-    ) |>
-    dplyr::select(Year, Province_name, Item, Irrig_cat, Origin, Destiny, MgN)
+  origin_map <- c(
+    deposition = "Deposition",
+    fixation = "Fixation",
+    synthetic = "Synthetic",
+    manure = "Livestock",
+    urban = "People"
+  )
+  soil_parts <- vector("list", length(origin_map))
+  for (k in seq_along(origin_map)) {
+    col_nm <- names(origin_map)[[k]]
+    v <- soil_inputs[[col_nm]]
+    keep <- which(!is.na(v) & v != 0)
+    if (length(keep) > 0L) {
+      soil_parts[[k]] <- data.table::data.table(
+        Year = soil_inputs[["Year"]][keep],
+        Province_name = soil_inputs[["Province_name"]][keep],
+        Item = soil_inputs[["Item"]][keep],
+        Irrig_cat = soil_inputs[["Irrig_cat"]][keep],
+        Origin = rep(unname(origin_map[[k]]), length(keep)),
+        Destiny = soil_inputs[["Box"]][keep],
+        MgN = as.numeric(v[keep])
+      )
+    }
+  }
+  mg_f <- grafs_prod_destiny_final[["MgN"]]
+  fin_part <- if (is.null(mg_f)) {
+    grafs_prod_destiny_final[0L, , drop = FALSE]
+  } else {
+    keep_f <- !is.na(mg_f) & mg_f != 0
+    if (all(keep_f)) {
+      if (data.table::is.data.table(grafs_prod_destiny_final)) {
+        data.table::copy(grafs_prod_destiny_final)
+      } else {
+        grafs_prod_destiny_final
+      }
+    } else {
+      grafs_prod_destiny_final[keep_f, , drop = FALSE]
+    }
+  }
 
-  dplyr::bind_rows(
-    grafs_prod_destiny_final,
-    soil_inputs_long
-  ) |>
-    dplyr::filter(MgN != 0) |>
-    dplyr::arrange(Year, Province_name, Item, Irrig_cat, Origin, Destiny)
+  parts <- c(list(fin_part), Filter(Negate(is.null), soil_parts))
+  combined <- data.table::rbindlist(parts, use.names = TRUE, fill = TRUE)
+  if (nrow(combined) > 0L) {
+    data.table::setorderv(
+      combined,
+      c("Year", "Province_name", "Item", "Irrig_cat", "Origin", "Destiny"),
+      na.last = TRUE
+    )
+  }
+  .npd_to_tbl(combined, grafs_prod_destiny_final, soil_inputs)
 }
 
 .ensure_livestock_cols <- function(df) {
@@ -2943,41 +4213,97 @@ build_food_protein_destiny <- function(
 # price each output with the same N density and conservation scaling as flows.
 .processing_crop_support <- function(candidate, outputs, scaling, coefs) {
   key <- c("Year", "Province_name", "Name_biomass", "Item")
-  regimes <- candidate |>
-    dplyr::filter(processed_fm > 0) |>
-    dplyr::summarise(
-      processed_fm = sum(processed_fm),
-      .by = dplyr::all_of(c(key, "Irrig_cat"))
-    ) |>
-    dplyr::mutate(
-      regime_share = processed_fm / sum(processed_fm),
-      .by = dplyr::all_of(key)
-    ) |>
-    dplyr::select(-processed_fm) |>
-    dplyr::rename(from_item = Item)
-  outputs |>
-    .add_product_n_per_fm(coefs) |>
-    dplyr::left_join(
-      scaling |>
-        dplyr::select(dplyr::all_of(key), output_scale) |>
-        dplyr::rename(from_item = Item),
-      by = c("Year", "Province_name", "Name_biomass", "from_item"),
-      relationship = "many-to-one"
-    ) |>
-    dplyr::select(-dplyr::any_of("Irrig_cat")) |>
-    dplyr::left_join(
-      regimes,
-      by = c("Year", "Province_name", "Name_biomass", "from_item"),
-      relationship = "many-to-many"
-    ) |>
-    dplyr::mutate(
-      support_n = production_fm * output_scale * n_per_fm * regime_share
-    ) |>
-    dplyr::filter(is.finite(support_n), support_n > 0) |>
-    dplyr::summarise(
-      support_n = sum(support_n),
-      .by = c(Year, Province_name, Item, Name_biomass, Irrig_cat)
+  pfm <- candidate[["processed_fm"]]
+  keep_c <- !is.na(pfm) & pfm > 0
+  if (!any(keep_c) || nrow(outputs) == 0L) {
+    empty <- tibble::tibble(
+      Year = candidate[["Year"]][0L],
+      Province_name = character(),
+      Item = character(),
+      Name_biomass = character(),
+      Irrig_cat = character(),
+      support_n = double()
     )
+    return(whep_carry_access(empty, candidate, outputs, scaling))
+  }
+
+  reg_dt <- data.table::data.table(
+    Year = candidate[["Year"]][keep_c],
+    Province_name = candidate[["Province_name"]][keep_c],
+    Name_biomass = candidate[["Name_biomass"]][keep_c],
+    from_item = candidate[["Item"]][keep_c],
+    Irrig_cat = candidate[["Irrig_cat"]][keep_c],
+    processed_fm = as.numeric(pfm[keep_c])
+  )[,
+    lapply(.SD, sum),
+    by = c("Year", "Province_name", "Name_biomass", "from_item", "Irrig_cat"),
+    .SDcols = "processed_fm"
+  ]
+  fkey <- c("Year", "Province_name", "Name_biomass", "from_item")
+  reg_tot <- reg_dt[, lapply(.SD, sum), by = fkey, .SDcols = "processed_fm"]
+  denom <- reg_tot[reg_dt[, fkey, with = FALSE], on = fkey][["processed_fm"]]
+  reg_dt[["regime_share"]] <- reg_dt[["processed_fm"]] / denom
+  reg_dt <- reg_dt[, c(fkey, "Irrig_cat", "regime_share"), with = FALSE]
+
+  s_dt <- data.table::data.table(
+    Year = scaling[["Year"]],
+    Province_name = scaling[["Province_name"]],
+    Name_biomass = scaling[["Name_biomass"]],
+    from_item = scaling[["Item"]],
+    output_scale = scaling[["output_scale"]]
+  )
+  # Preserve dplyr many-to-one error class if scaling carries duplicate keys.
+  if (anyDuplicated(s_dt, by = fkey) > 0L) {
+    cli::cli_abort(
+      "Each row in {.arg outputs} must match at most one row in {.arg scaling}.",
+      class = c(
+        "whep_duplicate_processing_scaling",
+        "dplyr_error_join_relationship_many_to_one"
+      )
+    )
+  }
+
+  op <- .add_product_n_per_fm(outputs, coefs)
+  op_dt <- data.table::data.table(
+    Year = op[["Year"]],
+    Province_name = op[["Province_name"]],
+    Name_biomass = op[["Name_biomass"]],
+    Item = op[["Item"]],
+    from_item = op[["from_item"]],
+    production_fm = as.numeric(op[["production_fm"]]),
+    n_per_fm = as.numeric(op[["n_per_fm"]])
+  )
+  j1 <- s_dt[op_dt, on = fkey]
+  j2 <- reg_dt[j1, on = fkey, allow.cartesian = TRUE]
+  sup <- j2[["production_fm"]] *
+    j2[["output_scale"]] *
+    j2[["n_per_fm"]] *
+    j2[["regime_share"]]
+  ok <- which(is.finite(sup) & sup > 0)
+  if (length(ok) == 0L) {
+    empty <- tibble::tibble(
+      Year = candidate[["Year"]][0L],
+      Province_name = character(),
+      Item = character(),
+      Name_biomass = character(),
+      Irrig_cat = character(),
+      support_n = double()
+    )
+    return(whep_carry_access(empty, candidate, outputs, scaling))
+  }
+  agg <- data.table::data.table(
+    Year = j2[["Year"]][ok],
+    Province_name = j2[["Province_name"]][ok],
+    Item = j2[["Item"]][ok],
+    Name_biomass = j2[["Name_biomass"]][ok],
+    Irrig_cat = j2[["Irrig_cat"]][ok],
+    support_n = sup[ok]
+  )[,
+    lapply(.SD, sum),
+    by = c("Year", "Province_name", "Item", "Name_biomass", "Irrig_cat"),
+    .SDcols = "support_n"
+  ]
+  .npd_to_tbl(agg, candidate, outputs, scaling)
 }
 
 
@@ -2985,15 +4311,48 @@ build_food_protein_destiny <- function(
 # of Firewood and before production aggregates across source crop parents.
 # The coefficients and quantities are exactly the same as the normal builder.
 .crop_residue_support <- function(non_processed, coefs, wood_n_method) {
-  non_processed |>
-    dplyr::filter(Box == "Cropland", prod_type == "Residue") |>
-    .prepare_prod_data(tibble::tibble(), coefs$items) |>
-    .convert_fm_dm_n(coefs$biomass, wood_n_method, return_origin = TRUE) |>
-    dplyr::filter(is.finite(production_n), production_n > 0) |>
-    dplyr::select(-Name_biomass) |>
-    dplyr::rename(Name_biomass = Name_biomass_primary) |>
-    dplyr::summarise(
-      support_n = sum(production_n),
-      .by = c(Year, Province_name, Item, Name_biomass, Irrig_cat)
+  bx <- non_processed[["Box"]]
+  pt <- non_processed[["prod_type"]]
+  keep <- !is.na(bx) & bx == "Cropland" & !is.na(pt) & pt == "Residue"
+  if (!any(keep)) {
+    empty <- tibble::tibble(
+      Year = non_processed[["Year"]][0L],
+      Province_name = character(),
+      Item = character(),
+      Name_biomass = character(),
+      Irrig_cat = character(),
+      support_n = double()
     )
+    return(whep_carry_access(empty, non_processed))
+  }
+  sub <- non_processed[keep, , drop = FALSE]
+  priced <- sub |>
+    .prepare_prod_data(tibble::tibble(), coefs$items) |>
+    .convert_fm_dm_n(coefs$biomass, wood_n_method, return_origin = TRUE)
+  pn <- priced[["production_n"]]
+  ok <- which(is.finite(pn) & pn > 0)
+  if (length(ok) == 0L) {
+    empty <- tibble::tibble(
+      Year = non_processed[["Year"]][0L],
+      Province_name = character(),
+      Item = character(),
+      Name_biomass = character(),
+      Irrig_cat = character(),
+      support_n = double()
+    )
+    return(whep_carry_access(empty, non_processed))
+  }
+  agg <- data.table::data.table(
+    Year = priced[["Year"]][ok],
+    Province_name = priced[["Province_name"]][ok],
+    Item = priced[["Item"]][ok],
+    Name_biomass = priced[["Name_biomass_primary"]][ok],
+    Irrig_cat = priced[["Irrig_cat"]][ok],
+    support_n = pn[ok]
+  )[,
+    lapply(.SD, sum),
+    by = c("Year", "Province_name", "Item", "Name_biomass", "Irrig_cat"),
+    .SDcols = "support_n"
+  ]
+  .npd_to_tbl(agg, non_processed)
 }

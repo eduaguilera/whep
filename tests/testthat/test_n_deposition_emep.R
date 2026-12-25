@@ -489,3 +489,137 @@ testthat::test_that("correct_n_deposition runs natively on polity_code with pari
     class = "whep_deposition_reference"
   )
 })
+
+testthat::test_that("read_emep_deposition handles partial-NA and all-NA 5x5 blocks", {
+  testthat::skip_if_not_installed("ncdf4")
+  dir <- withr::local_tempdir()
+  lon <- seq(0.05, 0.95, by = 0.1)
+  lat <- seq(0.05, 0.45, by = 0.1)
+  dim_lon <- ncdf4::ncdim_def("lon", "degrees_east", lon)
+  dim_lat <- ncdf4::ncdim_def("lat", "degrees_north", lat)
+  v_dry <- ncdf4::ncvar_def(
+    "DDEP_RDN_m2Grid",
+    "mgN/m2",
+    list(dim_lon, dim_lat),
+    missval = -1e20
+  )
+  v_wet <- ncdf4::ncvar_def(
+    "WDEP_RDN",
+    "mgN/m2",
+    list(dim_lon, dim_lat),
+    missval = -1e20
+  )
+  path <- file.path(dir, "EMEP01_rv5.6_year.2005met_2005emis_rep2025.nc")
+  nc <- ncdf4::nc_create(path, list(v_dry, v_wet))
+  dry_m <- matrix(100, nrow = length(lon), ncol = length(lat))
+  wet_m <- matrix(200, nrow = length(lon), ncol = length(lat))
+  # Entire second 5x5 block missing; 5 cells of first block missing
+  dry_m[6:10, ] <- NA_real_
+  wet_m[6:10, ] <- NA_real_
+  dry_m[1:5, 1] <- NA_real_
+  ncdf4::ncvar_put(nc, v_dry, dry_m)
+  ncdf4::ncvar_put(nc, v_wet, wet_m)
+  ncdf4::nc_close(nc)
+
+  out <- whep::read_emep_deposition("nhx", emep_dir = dir)
+  testthat::expect_identical(nrow(out), 1L)
+  testthat::expect_equal(out$lon, 0.25)
+  testthat::expect_equal(out$deposition_kgn_ha, 3)
+  testthat::expect_null(attr(out, ".internal.selfref", exact = TRUE))
+})
+
+testthat::test_that("correct_n_deposition handles empty helpers, ties/NA fracs, DT immutability, and access", {
+  # Empty inputs for internal helpers and method = "none"
+  empty_hani <- tibble::tibble(
+    lon = double(),
+    lat = double(),
+    year = integer(),
+    value_g = double(),
+    method_deposition = character()
+  )
+  out_none <- whep::correct_n_deposition(
+    hani = empty_hani,
+    emep = .ndc_emep(),
+    cell_polity = .ndc_cells(),
+    method = "none"
+  )
+  testthat::expect_identical(nrow(out_none), 0L)
+  testthat::expect_true("deposition_correction" %in% names(out_none))
+
+  empty_cp <- tibble::tibble(
+    lon = double(),
+    lat = double(),
+    polity_code = character(),
+    polity_frac = double(),
+    cell_area_ha = double()
+  )
+  testthat::expect_identical(
+    nrow(whep:::.ndc_cells(empty_cp, "DEU-1990-2025")),
+    0L
+  )
+
+  # Tie-breaking (first wins) and NA polity_frac (non-NA beats NA)
+  tie_cp <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~polity_frac, ~cell_area_ha,
+    0.25, 0.25, "DEU-1990-2025", 0.5,          100000,
+    0.25, 0.25, "FRA-1919-2025", 0.5,          100000,
+    1.25, 0.25, "FRA-1919-2025", NA_real_,     100000,
+    1.25, 0.25, "DEU-1990-2025", 0.2,          100000
+  )
+  picked <- whep:::.ndc_cells(tie_cp, c("DEU-1990-2025", "FRA-1919-2025"))
+  testthat::expect_identical(
+    picked$polity_code,
+    c("DEU-1990-2025", "DEU-1990-2025")
+  )
+
+  # Caller data.table immutability (both methods) and zero .internal.selfref
+  hani_dt <- data.table::as.data.table(.ndc_hani())
+  emep_dt <- data.table::as.data.table(.ndc_emep())
+  cells_dt <- data.table::as.data.table(.ndc_cells())
+  h_snap <- data.table::copy(hani_dt)
+  e_snap <- data.table::copy(emep_dt)
+  c_snap <- data.table::copy(cells_dt)
+
+  out_emep <- whep::correct_n_deposition(
+    hani = hani_dt,
+    emep = emep_dt,
+    cell_polity = cells_dt,
+    reference_years = 1992L,
+    area_codes = 79L
+  )
+  out_m_none <- whep::correct_n_deposition(
+    hani = hani_dt,
+    emep = emep_dt,
+    cell_polity = cells_dt,
+    method = "none"
+  )
+  testthat::expect_identical(hani_dt, h_snap)
+  testthat::expect_identical(emep_dt, e_snap)
+  testthat::expect_identical(cells_dt, c_snap)
+  testthat::expect_null(attr(out_emep, ".internal.selfref", exact = TRUE))
+  testthat::expect_null(attr(out_m_none, ".internal.selfref", exact = TRUE))
+
+  data.table::set(hani_dt, i = 1L, j = "value_g", value = -999)
+  testthat::expect_equal(out_m_none$value_g[[1L]], 1e7)
+
+  # Restricted provenance propagates on both methods
+  hani_res <- whep::whep_carry_access(
+    .ndc_hani(),
+    tibble::tibble(data_access = "restricted")
+  )
+  res_trend <- whep::correct_n_deposition(
+    hani = hani_res,
+    emep = .ndc_emep(),
+    cell_polity = .ndc_cells(),
+    reference_years = 1992L,
+    area_codes = 79L
+  )
+  res_none <- whep::correct_n_deposition(
+    hani = hani_res,
+    emep = .ndc_emep(),
+    cell_polity = .ndc_cells(),
+    method = "none"
+  )
+  testthat::expect_identical(whep::whep_data_access(res_trend), "restricted")
+  testthat::expect_identical(whep::whep_data_access(res_none), "restricted")
+})
