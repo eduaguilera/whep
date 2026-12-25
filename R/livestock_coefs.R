@@ -101,7 +101,8 @@
 #' @format A tibble with columns:
 #' \describe{
 #'   \item{feed_group}{Feed material group (1-6 or 9-15).}
-#'   \item{feed_type}{Feed type (mixed, grassland, or all).}
+#'   \item{feed_type}{Feed type (\code{"mixed"}, \code{"grassland"}, or
+#'     \code{"all production systems"}).}
 #'   \item{gleam_region}{GLEAM geographic region.}
 #'   \item{feed_use_efficiency}{FUE value (0-1 fraction).}
 #' }
@@ -660,7 +661,7 @@
 #' Tier 1 manure management CH4 emission factors for cattle by region
 #' (kg CH4/head/yr).
 #'
-#' @format A tibble with `region`, `category`,
+#' @format A tibble with `region`, `category`, `climate`,
 #'   `ef_kg_head_yr`.
 #'
 #' @source Not the 2019 Refinement. Its Table 10.14 (Updated) publishes
@@ -685,7 +686,7 @@
 #' Tier 1 manure management CH4 emission factors for non-cattle species
 #' (kg CH4/head/yr).
 #'
-#' @format A tibble with `category`, `ef_kg_head_yr`.
+#' @format A tibble with `category`, `climate`, `ef_kg_head_yr`.
 #'
 #' @source 2006 Guidelines, Vol 4, Ch 10, Tables 10.14 (buffalo, swine) and
 #'   10.15 (sheep, goats, poultry, horses, mules and asses, camels), not the
@@ -1042,7 +1043,7 @@
 #'   body-weight split).
 #'
 #' @format A tibble with `category`, `feed_situation`,
-#'   `ym_percent`.
+#'   `ym_percent`, `ym_uncertainty`.
 #'
 #' @source Mixed across editions.
 #'   - Sheep 6.7% and goats 5.5% are the 2019 Refinement, Vol 4, Ch 10,

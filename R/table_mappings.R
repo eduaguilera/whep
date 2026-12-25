@@ -39,7 +39,7 @@
 #'
 #' @format
 #' An sf data frame where each row corresponds to one territorial polity over
-#' a continuous time interval. Key columns include:
+#' a continuous time interval. Columns:
 #' - `polity_code`: Stable WHEP polity identifier, usually
 #'   `PREFIX-start_year-end_year`.
 #' - `polity_name`: Human-readable polity name.
@@ -61,13 +61,28 @@
 #'   because three are succeeded there (`BLZ-1800-2025`, `CAN-1948-2025` and
 #'   `IRQ-1921-2025`, all `retired` or `superseded`), and opening those too
 #'   would count the terminal year twice.
+#' - `polity_type`: Descriptive polity classification (`"national"`,
+#'   `"colonial"`, `"territory"`, `"subnational"`, `"aggregate"`,
+#'   `"city-territory"`, `"disputed"`). Descriptive metadata only; nesting is
+#'   defined in [polity_containment].
 #' - `iso3_code`, `iso3c`: ISO3 code where one exists. `iso3c` is retained as
 #'   a compatibility alias.
+#' - `cow_code`: Correlates of War numeric state code (character), or `NA`
+#'   where none applies.
+#' - `continent`: Continent label (`"Africa"`, `"Antarctica"`, `"Asia"`,
+#'   `"Europe"`, `"North America"`, `"Oceania"`, `"South America"`, `"World"`),
+#'   or `NA`.
 #' - `wiki_status`: Upstream review state. Rows marked `"retired"` or
 #'   `"superseded"` upstream are excluded from this shipped table at build time
 #'   so live consumers never accidentally match dead codes; see
 #'   [polity_code_renames] for mapping renamed historical codes to current
 #'   codes.
+#' - `last_ingest`: ISO date (`YYYY-MM-DD`) when the upstream record was last
+#'   ingested into `whep-polities`, or `NA`.
+#' - `polygon_source`: Upstream geometry source identifier (e.g.,
+#'   `"gadm-4.1-adm0"`, `"cshapes-2.0"`, `"constructed"`, `"none"`).
+#' - `polygon_feature_id`: Feature identifier inside `polygon_source`, or `NA`
+#'   when no polygon is assigned.
 #' - `polygon_status`: Polygon status in `whep-polities` (`"assigned"`,
 #'   `"proxy"`, `"estimate"`, `"polygon_vintage_drift"`, or `"unassigned"`).
 #' - `polygon_feature_year`, `polygon_feature_date`: The vintage of the source
@@ -80,6 +95,9 @@
 #'   character as exported from the upstream CSV and `computed_polygon_area_km2`
 #'   is its numeric (`double`) mirror from the GeoPackage. Both are `NA` when
 #'   `has_geometry` is `FALSE`.
+#' - `predecessor`, `successor`: Semicolon-separated `polity_code` values of
+#'   preceding and succeeding polities at territorial transitions, or `NA` when
+#'   none is recorded.
 #' - `polygon_area_source`: `"geodesic_wgs84"` on every row with polygonal
 #'   geometry (`has_geometry` is `TRUE`), and `NA` on rows without geometry
 #'   (`whep-polities` schema v3).
@@ -97,7 +115,7 @@
 #' FAOSTAT/FABIO-derived WHEP data to periodized WHEP `polity_code` values.
 #'
 #' @format
-#' A tibble with one row per area-code/polity-period mapping. Key columns:
+#' A tibble with one row per area-code/polity-period mapping. Columns:
 #' - `area_code`: Numeric FAOSTAT/FABIO reporting area code.
 #' - `area_name`: Reporting area name.
 #' - `area_iso3c`: Reporting-area ISO3-like code where available.
@@ -111,6 +129,14 @@
 #'   package's own names for a real periodized polity (see
 #'   [whep_polity_columns]), which is exactly the trap #687 removed from
 #'   `regions_full`.
+#' - `cbs`: Logical flag indicating whether the area is a FAOSTAT Commodity
+#'   Balance Sheet reporter (`NA` for non-reporting rows).
+#' - `fabio_code`: Integer FABIO region code (`area_code` for standalone FABIO
+#'   reporters, `999` for Rest of World, `206` for Sudan former, `238` for
+#'   Ethiopia PDR, or `NA`), retained strictly for Boundary-2 FABIO export
+#'   projection.
+#' - `region`: General world-region label from `regions_full.csv` (e.g.,
+#'   `"OECD Europe"`, `"South Asia"`, `"Former USSR"`), or `NA`.
 #' - `polity_area_code`: Numeric area code, permanently equal to `area_code`
 #'   for every reporting area (Policies 2 & 4, whep#680). `fabio_code` is
 #'   retained strictly for Boundary-2 FABIO export projection.
@@ -124,6 +150,9 @@
 #'   [add_polity_code()] resolves a year on that reading, widened further to the
 #'   inclusive `map_year_end` below where the upstream map declares a reported
 #'   year past the territorial span.
+#' - `polity_type`, `iso3_code`, `cow_code`, `continent`, `wiki_status`,
+#'   `polygon_status`, `has_geometry`: Matched-polity attributes carried from
+#'   [polities] (`NA` when `polity_code` is `NA`).
 #' - `mapping_source`: How the area-to-polity decision was reached.
 #'   `"upstream_map"` for the published `whep-polities` FAOSTAT area map, which
 #'   is the authority for all FAOSTAT reporting areas; and `"prefix_fallback"`

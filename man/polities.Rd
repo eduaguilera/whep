@@ -6,7 +6,7 @@
 \title{Polities}
 \format{
 An sf data frame where each row corresponds to one territorial polity over
-a continuous time interval. Key columns include:
+a continuous time interval. Columns:
 \itemize{
 \item \code{polity_code}: Stable WHEP polity identifier, usually
 \code{PREFIX-start_year-end_year}.
@@ -29,13 +29,28 @@ not decoration: 256 of the 781 rows end in 2025 but only 253 are open,
 because three are succeeded there (\code{BLZ-1800-2025}, \code{CAN-1948-2025} and
 \code{IRQ-1921-2025}, all \code{retired} or \code{superseded}), and opening those too
 would count the terminal year twice.
+\item \code{polity_type}: Descriptive polity classification (\code{"national"},
+\code{"colonial"}, \code{"territory"}, \code{"subnational"}, \code{"aggregate"},
+\code{"city-territory"}, \code{"disputed"}). Descriptive metadata only; nesting is
+defined in \link{polity_containment}.
 \item \code{iso3_code}, \code{iso3c}: ISO3 code where one exists. \code{iso3c} is retained as
 a compatibility alias.
+\item \code{cow_code}: Correlates of War numeric state code (character), or \code{NA}
+where none applies.
+\item \code{continent}: Continent label (\code{"Africa"}, \code{"Antarctica"}, \code{"Asia"},
+\code{"Europe"}, \code{"North America"}, \code{"Oceania"}, \code{"South America"}, \code{"World"}),
+or \code{NA}.
 \item \code{wiki_status}: Upstream review state. Rows marked \code{"retired"} or
 \code{"superseded"} upstream are excluded from this shipped table at build time
 so live consumers never accidentally match dead codes; see
 \link{polity_code_renames} for mapping renamed historical codes to current
 codes.
+\item \code{last_ingest}: ISO date (\code{YYYY-MM-DD}) when the upstream record was last
+ingested into \code{whep-polities}, or \code{NA}.
+\item \code{polygon_source}: Upstream geometry source identifier (e.g.,
+\code{"gadm-4.1-adm0"}, \code{"cshapes-2.0"}, \code{"constructed"}, \code{"none"}).
+\item \code{polygon_feature_id}: Feature identifier inside \code{polygon_source}, or \code{NA}
+when no polygon is assigned.
 \item \code{polygon_status}: Polygon status in \code{whep-polities} (\code{"assigned"},
 \code{"proxy"}, \code{"estimate"}, \code{"polygon_vintage_drift"}, or \code{"unassigned"}).
 \item \code{polygon_feature_year}, \code{polygon_feature_date}: The vintage of the source
@@ -48,6 +63,9 @@ rounded to 0.01 (\code{whep-polities} schema v3); \code{polygon_area_km2} is
 character as exported from the upstream CSV and \code{computed_polygon_area_km2}
 is its numeric (\code{double}) mirror from the GeoPackage. Both are \code{NA} when
 \code{has_geometry} is \code{FALSE}.
+\item \code{predecessor}, \code{successor}: Semicolon-separated \code{polity_code} values of
+preceding and succeeding polities at territorial transitions, or \code{NA} when
+none is recorded.
 \item \code{polygon_area_source}: \code{"geodesic_wgs84"} on every row with polygonal
 geometry (\code{has_geometry} is \code{TRUE}), and \code{NA} on rows without geometry
 (\code{whep-polities} schema v3).

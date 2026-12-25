@@ -8,7 +8,8 @@
 A tibble with columns:
 \describe{
 \item{feed_group}{Feed material group (1-6 or 9-15).}
-\item{feed_type}{Feed type (mixed, grassland, or all).}
+\item{feed_type}{Feed type (\code{"mixed"}, \code{"grassland"}, or
+\code{"all production systems"}).}
 \item{gleam_region}{GLEAM geographic region.}
 \item{feed_use_efficiency}{FUE value (0-1 fraction).}
 }

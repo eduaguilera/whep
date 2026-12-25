@@ -5,7 +5,7 @@
 \alias{ipcc_2019_manure_ch4_ef_other}
 \title{IPCC 2019 manure CH4 EF for non-cattle.}
 \format{
-A tibble with \code{category}, \code{ef_kg_head_yr}.
+A tibble with \code{category}, \code{climate}, \code{ef_kg_head_yr}.
 }
 \source{
 2006 Guidelines, Vol 4, Ch 10, Tables 10.14 (buffalo, swine) and

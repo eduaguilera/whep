@@ -5,7 +5,7 @@
 \alias{polity_area_crosswalk}
 \title{FAOSTAT/FABIO area-to-polity crosswalk}
 \format{
-A tibble with one row per area-code/polity-period mapping. Key columns:
+A tibble with one row per area-code/polity-period mapping. Columns:
 \itemize{
 \item \code{area_code}: Numeric FAOSTAT/FABIO reporting area code.
 \item \code{area_name}: Reporting area name.
@@ -20,6 +20,14 @@ the pair shipped as \code{reporting_polity_code}/\code{reporting_polity_name}, t
 package's own names for a real periodized polity (see
 \link{whep_polity_columns}), which is exactly the trap #687 removed from
 \code{regions_full}.
+\item \code{cbs}: Logical flag indicating whether the area is a FAOSTAT Commodity
+Balance Sheet reporter (\code{NA} for non-reporting rows).
+\item \code{fabio_code}: Integer FABIO region code (\code{area_code} for standalone FABIO
+reporters, \code{999} for Rest of World, \code{206} for Sudan former, \code{238} for
+Ethiopia PDR, or \code{NA}), retained strictly for Boundary-2 FABIO export
+projection.
+\item \code{region}: General world-region label from \code{regions_full.csv} (e.g.,
+\code{"OECD Europe"}, \code{"South Asia"}, \code{"Former USSR"}), or \code{NA}.
 \item \code{polity_area_code}: Numeric area code, permanently equal to \code{area_code}
 for every reporting area (Policies 2 & 4, whep#680). \code{fabio_code} is
 retained strictly for Boundary-2 FABIO export projection.
@@ -33,6 +41,9 @@ so an interval nothing succeeds covers its own terminal year.
 \code{\link[=add_polity_code]{add_polity_code()}} resolves a year on that reading, widened further to the
 inclusive \code{map_year_end} below where the upstream map declares a reported
 year past the territorial span.
+\item \code{polity_type}, \code{iso3_code}, \code{cow_code}, \code{continent}, \code{wiki_status},
+\code{polygon_status}, \code{has_geometry}: Matched-polity attributes carried from
+\link{polities} (\code{NA} when \code{polity_code} is \code{NA}).
 \item \code{mapping_source}: How the area-to-polity decision was reached.
 \code{"upstream_map"} for the published \code{whep-polities} FAOSTAT area map, which
 is the authority for all FAOSTAT reporting areas; and \code{"prefix_fallback"}
