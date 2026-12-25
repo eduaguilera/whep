@@ -1219,3 +1219,73 @@ test_that("backcast_admin_shares matches real FAOSTAT area_code and polity_code"
   expect_equal(out_mixed$shares, out_polity$shares, tolerance = 1e-12)
   expect_false("area_code" %in% names(out_mixed$shares))
 })
+
+test_that("aggregate_unit_extent and backcast_admin_shares preserve restricted provenance without selfref leak", {
+  mark_res <- function(df) {
+    whep::whep_carry_access(dplyr::mutate(df, data_access = "restricted")) |>
+      dplyr::select(-"data_access")
+  }
+  grid_p <- seam_grid_a() |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-"area_code")
+  cfrac_p <- .level1_level0_shares() |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-"area_code")
+  crop <- seam_tilted_cropland()
+
+  out_aue_plain <- whep::aggregate_unit_extent(
+    crop,
+    grid_p,
+    "cropland_ha",
+    container_frac = cfrac_p,
+    residual_code = "A-RESIDUAL"
+  )
+  expect_null(attr(out_aue_plain, ".internal.selfref"))
+  expect_equal(whep::whep_data_access(out_aue_plain), "unknown")
+
+  out_aue_res <- whep::aggregate_unit_extent(
+    mark_res(crop),
+    grid_p,
+    "cropland_ha",
+    container_frac = cfrac_p,
+    residual_code = "A-RESIDUAL"
+  )
+  expect_null(attr(out_aue_res, ".internal.selfref"))
+  expect_equal(whep::whep_data_access(out_aue_res), "restricted")
+
+  # Duplicate cell-year rows in gridded input still aggregate cleanly.
+  dup_crop <- dplyr::bind_rows(
+    dplyr::mutate(crop, cropland_ha = cropland_ha * 0.4),
+    dplyr::mutate(crop, cropland_ha = cropland_ha * 0.6)
+  )
+  out_dup <- whep::aggregate_unit_extent(dup_crop, grid_p, "cropland_ha")
+  out_ref <- whep::aggregate_unit_extent(crop, grid_p, "cropland_ha")
+  expect_equal(out_dup, out_ref, tolerance = 1e-12)
+
+  # backcast_admin_shares propagates restricted provenance and emits no selfref.
+  sh <- seam_shares(c("A1", "A2"), rep(1992L, 2L), c(0.6, 0.4)) |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-"area_code")
+  ex <- seam_extent(
+    rep(c("A1", "A2"), each = 4L),
+    rep(1989L:1992L, times = 2L),
+    c(800, 0, 900, 1000, 500, 550, 600, 650)
+  ) |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-"area_code")
+
+  bc_plain <- whep::backcast_admin_shares(sh, ex)
+  expect_null(attr(bc_plain$shares, ".internal.selfref"))
+  expect_equal(whep::whep_data_access(bc_plain$shares), "unknown")
+  expect_equal(
+    bc_plain$counters$n[bc_plain$counters$diagnostic == "direct_ratio_repair"],
+    1L
+  )
+
+  bc_res <- whep::backcast_admin_shares(mark_res(sh), ex)
+  expect_null(attr(bc_res$shares, ".internal.selfref"))
+  expect_equal(whep::whep_data_access(bc_res$shares), "restricted")
+
+  bc_res_ext <- whep::backcast_admin_shares(sh, mark_res(ex))
+  expect_equal(whep::whep_data_access(bc_res_ext$shares), "restricted")
+})

@@ -668,3 +668,28 @@ test_that("FBS vintage rebase runs purely on polity_code and resolves Boundary-1
   expect_true("polity_code" %in% names(empty_pol))
   expect_equal(nrow(empty_pol), 0L)
 })
+
+test_that("FBS vintage rebase preserves restricted provenance and skips untouched items", {
+  rows <- .nut_fbs_rows()
+  r_new <- whep::whep_carry_access(
+    .nut_vintage(rows, "FAOSTAT_FBS_New"),
+    tibble::tibble(data_access = "restricted")
+  )
+  old_v <- .nut_vintage(rows, "FAOSTAT_FBS_Old")
+
+  r_factors <- whep:::.fbs_rebase_factors(r_new, old_v, "rebased")
+  expect_identical(whep::whep_data_access(r_factors), "restricted")
+
+  # Rebase on restricted factors propagates provenance onto selected wide.
+  wide_pub <- data.table::as.data.table(whep:::.select_best_source(rows))
+  wide_before <- data.table::copy(wide_pub)
+  rebased <- whep:::.rebase_selected_fbs(wide_pub, r_factors)
+  expect_identical(whep::whep_data_access(rebased), "restricted")
+  expect_identical(wide_pub, wide_before)
+
+  # Non-rebased item short-circuits without mutating wide.
+  other_wide <- data.table::copy(wide_pub)
+  other_wide[, item_cbs_code := 2511L]
+  unchanged <- whep:::.rebase_selected_fbs(other_wide, r_factors)
+  expect_identical(unchanged, other_wide)
+})

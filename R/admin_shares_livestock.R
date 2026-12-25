@@ -135,6 +135,7 @@ assemble_admin_livestock <- function(
   multi_member_share_policy <- rlang::arg_match(multi_member_share_policy)
   unmapped_code_policy <- rlang::arg_match(unmapped_code_policy)
 
+  rows_in <- rows
   rows <- tibble::as_tibble(rows)
   cols <- .lsk_detect_columns(rows)
   map <- .lsk_build_species_map(species_map, unmapped_code_policy)
@@ -155,7 +156,7 @@ assemble_admin_livestock <- function(
   heads <- .lsk_is_head_row(rows)
   if (nrow(rows) == 0L || !any(heads)) {
     return(list(
-      rows = rows,
+      rows = whep_carry_access(rows, rows_in),
       diagnostics = .lsk_empty_diagnostics(),
       counts = .lsk_zero_counts(nrow(rows)),
       policies = policies
@@ -191,12 +192,12 @@ assemble_admin_livestock <- function(
     multi_member_share_policy = multi_member_share_policy
   )
 
-  out_rows <- dplyr::bind_rows(
-    non_livestock,
-    grouped$kept,
-    grouped$summed
+  out_dt <- data.table::rbindlist(
+    list(non_livestock, grouped$kept, grouped$summed),
+    use.names = TRUE
   )
-  out_rows <- out_rows[, out_cols, drop = FALSE]
+  out_rows <- tibble::new_tibble(as.list(out_dt)[out_cols], nrow = nrow(out_dt))
+  out_rows <- whep_carry_access(out_rows, rows_in)
 
   unmapped_audit <- .lsk_unmapped_audit(unmapped_mask, raw_code, raw_name)
   audit_events <- dplyr::bind_rows(unmapped_audit, grouped$audit)
@@ -312,11 +313,12 @@ diagnose_admin_livestock_drops <- function(
       class = "whep_error_admin_livestock_map"
     )
   }
-  readr::read_csv(
+  raw <- utils::read.csv(
     path,
-    col_types = readr::cols(.default = readr::col_character()),
-    show_col_types = FALSE
-  ) |>
+    colClasses = "character",
+    stringsAsFactors = FALSE
+  )
+  tibble::as_tibble(raw) |>
     dplyr::distinct(.data$item_code, .data$species_group)
 }
 
@@ -447,9 +449,14 @@ diagnose_admin_livestock_drops <- function(
 }
 
 .lsk_clean_code <- function(x) {
-  out <- trimws(as.character(x))
-  out[!nzchar(out)] <- NA_character_
-  out
+  chr <- as.character(x)
+  if (length(chr) == 0L) {
+    return(character(0L))
+  }
+  distinct <- unique(chr)
+  cleaned <- trimws(distinct)
+  cleaned[!nzchar(cleaned)] <- NA_character_
+  cleaned[match(chr, distinct)]
 }
 
 .lsk_item_cols_in <- function(out_cols) {
@@ -487,10 +494,11 @@ diagnose_admin_livestock_drops <- function(
   }
 
   lv <- rows[mapped_mask, out_cols, drop = FALSE]
+  n_lv <- nrow(lv)
   val_vec <- if (cols$has_value) {
     as.numeric(lv$value)
   } else {
-    rep(NA_real_, nrow(lv))
+    rep(NA_real_, n_lv)
   }
   share_only <- is.na(val_vec)
   item_cols <- .lsk_item_cols_in(out_cols)
@@ -499,64 +507,79 @@ diagnose_admin_livestock_drops <- function(
     c(item_cols, "value", "share", "value_flag", "treatment_value")
   )
 
-  lv_work <- lv
-  lv_work$.lsk_val <- val_vec
-  lv_work$.lsk_share_only <- share_only
-  lv_work$.lsk_orig_row <- which(mapped_mask)
-  lv_work$.lsk_raw_code <- raw_code[mapped_mask]
-  lv_work$.lsk_raw_name <- raw_name[mapped_mask]
-  lv_work <- dplyr::mutate(
-    lv_work,
-    .lsk_n_members = dplyr::n(),
-    .lsk_n_val = sum(!.data$.lsk_share_only),
-    .by = dplyr::all_of(group_keys)
-  )
+  orig_rows <- which(mapped_mask)
+  lv_codes <- raw_code[mapped_mask]
+  lv_names <- raw_name[mapped_mask]
+  lv_species <- as.character(lv$species_group)
 
-  multi <- lv_work$.lsk_n_members > 1L
-  drop_share_mask <- if (multi_member_share_policy == "drop") {
-    multi & lv_work$.lsk_share_only
+  grp_id <- if (length(group_keys) == 0L) {
+    rep(1L, n_lv)
   } else {
-    rep(FALSE, nrow(lv_work))
+    vctrs::vec_group_id(lv[group_keys])
+  }
+  n_g <- max(grp_id)
+  n_members_g <- as.integer(tabulate(grp_id, nbins = n_g))
+  n_val_g <- as.integer(tabulate(grp_id[!share_only], nbins = n_g))
+  n_members <- n_members_g[grp_id]
+  n_val <- n_val_g[grp_id]
+
+  multi <- n_members > 1L
+  drop_share_mask <- if (multi_member_share_policy == "drop") {
+    multi & share_only
+  } else {
+    rep(FALSE, n_lv)
   }
   merge_mask <- if (group_policy == "sum_group") {
-    multi & !lv_work$.lsk_share_only & lv_work$.lsk_n_val > 1L
+    multi & !share_only & n_val > 1L
   } else {
-    rep(FALSE, nrow(lv_work))
+    rep(FALSE, n_lv)
   }
   kept_mask <- !drop_share_mask & !merge_mask
 
-  kept <- lv_work[kept_mask, out_cols, drop = FALSE]
+  kept <- lv[kept_mask, out_cols, drop = FALSE]
   keep_item_mask <- if (group_policy == "keep_item") {
     rep(TRUE, nrow(kept))
   } else if (multi_member_share_policy == "keep_item") {
-    lv_work$.lsk_share_only[kept_mask]
+    share_only[kept_mask]
   } else {
     rep(FALSE, nrow(kept))
   }
   if (any(!keep_item_mask)) {
-    kept <- dplyr::mutate(
-      kept,
-      dplyr::across(
-        dplyr::all_of(item_cols),
-        \(x) dplyr::if_else(keep_item_mask, x, x[NA_integer_])
-      )
-    )
+    blank_i <- !keep_item_mask
+    for (ic in item_cols) {
+      vec <- kept[[ic]]
+      vec[blank_i] <- vec[NA_integer_]
+      kept[[ic]] <- vec
+    }
   }
 
-  summed <- .lsk_summarise_multi(
-    merge_rows = lv_work[merge_mask, , drop = FALSE],
+  merge_idx <- which(merge_mask)
+  summed <- .lsk_summarise_multi_fast(
+    lv = lv,
+    merge_idx = merge_idx,
+    grp_id = grp_id,
+    val_vec = val_vec,
     group_keys = group_keys,
     cols = cols,
     out_cols = out_cols,
     template = empty_rows
   )
 
-  drop_share_audit <- .lsk_event_rows(
-    lv_work[drop_share_mask, , drop = FALSE],
+  drop_share_idx <- which(drop_share_mask)
+  drop_share_audit <- .lsk_event_rows_idx(
+    orig_rows,
+    lv_codes,
+    lv_names,
+    lv_species,
+    drop_share_idx,
     "multi_member_share_dropped"
   )
-  merged_audit <- .lsk_event_rows(
-    lv_work[merge_mask, , drop = FALSE],
+  merged_audit <- .lsk_event_rows_idx(
+    orig_rows,
+    lv_codes,
+    lv_names,
+    lv_species,
+    merge_idx,
     "merged_into_species_group"
   )
 
@@ -564,58 +587,158 @@ diagnose_admin_livestock_drops <- function(
     kept = kept,
     summed = summed,
     audit = dplyr::bind_rows(drop_share_audit, merged_audit),
-    dropped_share = sum(drop_share_mask),
-    merged_in = sum(merge_mask)
+    dropped_share = length(drop_share_idx),
+    merged_in = length(merge_idx)
   )
 }
 
-.lsk_summarise_multi <- function(
-  merge_rows,
+.lsk_summarise_multi_fast <- function(
+  lv,
+  merge_idx,
+  grp_id,
+  val_vec,
   group_keys,
   cols,
   out_cols,
   template
 ) {
-  if (nrow(merge_rows) == 0L) {
+  if (length(merge_idx) == 0L) {
     return(template)
   }
-  merge_rows$.lsk_flag <- if (cols$has_flag) {
-    as.character(merge_rows$value_flag)
-  } else {
-    rep(NA_character_, nrow(merge_rows))
-  }
-  merge_rows$.lsk_treat <- if (cols$has_treatment) {
-    as.character(merge_rows$treatment_value)
-  } else {
-    rep(NA_character_, nrow(merge_rows))
-  }
+  mg_raw <- grp_id[merge_idx]
+  first_m <- !duplicated(mg_raw)
+  first_rows <- merge_idx[first_m]
+  n_mg <- length(first_rows)
+  mg <- match(mg_raw, mg_raw[first_m])
 
-  summed <- merge_rows |>
-    dplyr::summarise(
-      .lsk_sum_val = sum(.data$.lsk_val),
-      .lsk_sum_flag = .lsk_join_flags(.data$.lsk_flag),
-      .lsk_sum_treat = .lsk_join_treatment(.data$.lsk_treat),
-      .by = dplyr::all_of(group_keys)
+  sum_val <- as.numeric(rowsum(val_vec[merge_idx], mg, reorder = FALSE))
+  sum_flag <- if (cols$has_flag) {
+    .lsk_collapse_flags_by_grp(as.character(lv$value_flag[merge_idx]), mg, n_mg)
+  } else {
+    NULL
+  }
+  sum_treat <- if (cols$has_treatment) {
+    .lsk_collapse_treat_by_grp(
+      as.character(lv$treatment_value[merge_idx]),
+      mg,
+      n_mg
     )
+  } else {
+    NULL
+  }
 
+  out <- vector("list", length(out_cols))
+  names(out) <- out_cols
+  for (gk in group_keys) {
+    out[[gk]] <- lv[[gk]][first_rows]
+  }
   if (cols$has_value) {
-    summed$value <- summed$.lsk_sum_val
+    out[["value"]] <- sum_val
   }
   if (cols$has_share) {
-    summed$share <- NA_real_
+    out[["share"]] <- rep(NA_real_, n_mg)
   }
   if (cols$has_flag) {
-    summed$value_flag <- summed$.lsk_sum_flag
+    out[["value_flag"]] <- sum_flag
   }
   if (cols$has_treatment) {
-    summed$treatment_value <- summed$.lsk_sum_treat
+    out[["treatment_value"]] <- sum_treat
   }
-  na_items <- purrr::map(
-    rlang::set_names(.lsk_item_cols_in(out_cols)),
-    \(col) rep(template[[col]][NA_integer_], nrow(summed))
+  for (ic in .lsk_item_cols_in(out_cols)) {
+    out[[ic]] <- rep(template[[ic]][NA_integer_], n_mg)
+  }
+  tibble::new_tibble(out, nrow = n_mg)
+}
+
+.lsk_collapse_flags_by_grp <- function(flags, mg, n_mg) {
+  out <- rep(NA_character_, n_mg)
+  has_fl <- !is.na(flags) & nzchar(flags)
+  if (!any(has_fl)) {
+    return(out)
+  }
+  fl_nn <- flags[has_fl]
+  mg_nn <- mg[has_fl]
+  u_fl <- sort(unique(fl_nn))
+  if (length(u_fl) == 1L) {
+    out[mg_nn] <- u_fl[[1L]]
+    return(out)
+  }
+  fc <- match(fl_nn, u_fl)
+  dt <- data.table::data.table(.g = mg_nn, .c = fc)
+  lo <- dt[, lapply(.SD, min), by = ".g", .SDcols = ".c"]
+  hi <- dt[, lapply(.SD, max), by = ".g", .SDcols = ".c"]
+  same <- lo$.c == hi$.c
+  if (any(same)) {
+    out[lo[[".g"]][same]] <- u_fl[lo$.c[same]]
+  }
+  if (any(!same)) {
+    multi_g <- lo[[".g"]][!same]
+    in_m <- mg_nn %in% multi_g
+    sub_g <- mg_nn[in_m]
+    sub_c <- fc[in_m]
+    ord <- order(sub_g, sub_c, method = "radix")
+    sg <- sub_g[ord]
+    sc <- sub_c[ord]
+    ns <- length(sg)
+    keep <- if (ns == 1L) {
+      TRUE
+    } else {
+      c(TRUE, sg[-1L] != sg[-ns] | sc[-1L] != sc[-ns])
+    }
+    parts <- split(u_fl[sc[keep]], sg[keep])
+    out[as.integer(names(parts))] <- unname(vapply(
+      parts,
+      stringi::stri_flatten,
+      character(1L),
+      collapse = "; "
+    ))
+  }
+  out
+}
+
+.lsk_collapse_treat_by_grp <- function(values, mg, n_mg) {
+  is_inv <- !is.na(values) & values != "observed" & values != "reconstructed"
+  tr_code <- rep(2L, length(values))
+  tr_code[!is.na(values) & values == "observed"] <- 1L
+  tr_code[!is.na(values) & values == "reconstructed"] <- 3L
+  has_inv <- any(is_inv)
+  if (has_inv) {
+    tr_code[is_inv] <- 4L
+  }
+  dt <- data.table::data.table(.g = mg, .t = tr_code)
+  mx <- dt[, lapply(.SD, max), by = ".g", .SDcols = ".t"]
+  max_c <- mx$.t[match(seq_len(n_mg), mx[[".g"]])]
+  out <- c("observed", NA_character_, "reconstructed", NA_character_)[max_c]
+  if (has_inv) {
+    inv_g <- mg[is_inv]
+    inv_v <- values[is_inv]
+    first_inv <- !duplicated(inv_g)
+    out[inv_g[first_inv]] <- inv_v[first_inv]
+  }
+  out
+}
+
+.lsk_event_rows_idx <- function(
+  orig_rows,
+  lv_codes,
+  lv_names,
+  lv_species,
+  idx,
+  reason
+) {
+  if (length(idx) == 0L) {
+    return(.lsk_empty_audit_events())
+  }
+  tibble::new_tibble(
+    list(
+      orig_row = orig_rows[idx],
+      item_code = lv_codes[idx],
+      item_name = lv_names[idx],
+      species_group = lv_species[idx],
+      drop_reason = rep(reason, length(idx))
+    ),
+    nrow = length(idx)
   )
-  summed <- dplyr::bind_cols(summed, tibble::as_tibble(na_items))
-  summed[, out_cols, drop = FALSE]
 }
 
 .lsk_empty_audit_events <- function() {
@@ -646,19 +769,6 @@ diagnose_admin_livestock_drops <- function(
   )
 }
 
-.lsk_event_rows <- function(subset_rows, reason) {
-  if (nrow(subset_rows) == 0L) {
-    return(.lsk_empty_audit_events())
-  }
-  tibble::tibble(
-    orig_row = subset_rows$.lsk_orig_row,
-    item_code = subset_rows$.lsk_raw_code,
-    item_name = subset_rows$.lsk_raw_name,
-    species_group = as.character(subset_rows$species_group),
-    drop_reason = rep(reason, nrow(subset_rows))
-  )
-}
-
 .lsk_empty_diagnostics <- function() {
   tibble::tibble(
     source_family = character(),
@@ -675,75 +785,93 @@ diagnose_admin_livestock_drops <- function(
 }
 
 .lsk_build_diagnostics <- function(rows, audit_events, cols) {
-  if (nrow(audit_events) == 0L) {
+  n_ev <- nrow(audit_events)
+  if (n_ev == 0L) {
     return(.lsk_empty_diagnostics())
   }
   sub <- rows[audit_events$orig_row, , drop = FALSE]
   source_family <- if (!is.null(cols$source_col)) {
     as.character(sub[[cols$source_col]])
   } else {
-    rep(NA_character_, nrow(sub))
+    rep(NA_character_, n_ev)
   }
   polity_code <- .lsk_resolve_polity_code(sub, cols)
-  unit_vec <- if (!is.null(cols$unit_col)) {
+  has_unit <- !is.null(cols$unit_col)
+  unit_vec <- if (has_unit) {
     as.character(sub[[cols$unit_col]])
   } else {
-    rep(NA_character_, nrow(sub))
+    NULL
   }
   has_year <- rlang::has_name(sub, "year")
   year_vec <- if (has_year) {
     as.integer(sub$year)
   } else {
-    rep(NA_integer_, nrow(sub))
+    rep(NA_integer_, n_ev)
   }
 
-  key <- paste(
-    .lsk_key_part(source_family),
-    .lsk_key_part(polity_code),
-    .lsk_key_part(audit_events$item_code),
-    .lsk_key_part(audit_events$item_name),
-    .lsk_key_part(audit_events$species_group),
-    .lsk_key_part(audit_events$drop_reason),
-    sep = "\x1f"
+  key_tbl <- tibble::new_tibble(
+    list(
+      source_family = source_family,
+      polity_code = polity_code,
+      item_code = audit_events$item_code,
+      item_name = audit_events$item_name,
+      species_group = audit_events$species_group,
+      drop_reason = audit_events$drop_reason
+    ),
+    nrow = n_ev
   )
-  groups <- split(seq_len(nrow(audit_events)), key)
-  first_idx <- unname(vapply(groups, `[[`, integer(1L), 1L))
-  n_rows <- unname(as.integer(lengths(groups)))
-  has_unit <- !is.null(cols$unit_col)
-  n_units <- if (has_unit) {
-    unname(vapply(
-      groups,
-      \(idx) {
-        u <- unit_vec[idx]
-        length(unique(u[!is.na(u)]))
-      },
-      integer(1L)
-    ))
-  } else {
-    rep(NA_integer_, length(groups))
-  }
-  year_min <- unname(vapply(
-    groups,
-    \(idx) .lsk_safe_min_int(year_vec[idx]),
-    integer(1L)
-  ))
-  year_max <- unname(vapply(
-    groups,
-    \(idx) .lsk_safe_max_int(year_vec[idx]),
-    integer(1L)
-  ))
+  g_id <- vctrs::vec_group_id(key_tbl)
+  first_idx <- which(!duplicated(g_id))
+  n_g <- length(first_idx)
+  n_rows <- as.integer(tabulate(g_id, nbins = n_g))
 
-  out <- tibble::tibble(
-    source_family = source_family[first_idx],
-    polity_code = polity_code[first_idx],
-    item_code = audit_events$item_code[first_idx],
-    item_name = audit_events$item_name[first_idx],
-    species_group = audit_events$species_group[first_idx],
-    drop_reason = audit_events$drop_reason[first_idx],
-    n_rows = n_rows,
-    n_units = n_units,
-    year_min = year_min,
-    year_max = year_max
+  n_units <- if (has_unit) {
+    ok_u <- !is.na(unit_vec)
+    nu <- integer(n_g)
+    if (any(ok_u)) {
+      gu <- g_id[ok_u]
+      uu <- unit_vec[ok_u]
+      ord_u <- order(gu, uu, method = "radix")
+      gu_s <- gu[ord_u]
+      uu_s <- uu[ord_u]
+      nk <- length(gu_s)
+      keep_u <- if (nk == 1L) {
+        TRUE
+      } else {
+        c(TRUE, gu_s[-1L] != gu_s[-nk] | uu_s[-1L] != uu_s[-nk])
+      }
+      nu <- as.integer(tabulate(gu_s[keep_u], nbins = n_g))
+    }
+    nu
+  } else {
+    rep(NA_integer_, n_g)
+  }
+
+  ok_y <- !is.na(year_vec)
+  year_min <- rep(NA_integer_, n_g)
+  year_max <- rep(NA_integer_, n_g)
+  if (any(ok_y)) {
+    ydt <- data.table::data.table(.g = g_id[ok_y], .y = year_vec[ok_y])
+    ymn <- ydt[, lapply(.SD, min), by = ".g", .SDcols = ".y"]
+    ymx <- ydt[, lapply(.SD, max), by = ".g", .SDcols = ".y"]
+    year_min[ymn[[".g"]]] <- as.integer(ymn$.y)
+    year_max[ymx[[".g"]]] <- as.integer(ymx$.y)
+  }
+
+  out <- tibble::new_tibble(
+    list(
+      source_family = source_family[first_idx],
+      polity_code = polity_code[first_idx],
+      item_code = audit_events$item_code[first_idx],
+      item_name = audit_events$item_name[first_idx],
+      species_group = audit_events$species_group[first_idx],
+      drop_reason = audit_events$drop_reason[first_idx],
+      n_rows = n_rows,
+      n_units = n_units,
+      year_min = year_min,
+      year_max = year_max
+    ),
+    nrow = n_g
   )
   dplyr::arrange(
     out,
@@ -753,10 +881,6 @@ diagnose_admin_livestock_drops <- function(
     .data$item_code,
     .data$item_name
   )
-}
-
-.lsk_key_part <- function(x) {
-  dplyr::if_else(is.na(x), "0", paste0("1", x))
 }
 
 .lsk_resolve_polity_code <- function(sub, cols) {
@@ -804,12 +928,17 @@ diagnose_admin_livestock_drops <- function(
 }
 
 .lsk_extract_iso3 <- function(ids) {
-  prefix <- sub("-.*$", "", ids)
-  dplyr::if_else(
-    !is.na(ids) & nchar(prefix) == 3L & prefix != ids,
+  if (length(ids) == 0L) {
+    return(character(0L))
+  }
+  distinct <- unique(ids)
+  prefix <- sub("-.*$", "", distinct)
+  out_u <- ifelse(
+    !is.na(distinct) & nchar(prefix) == 3L & prefix != distinct,
     prefix,
     NA_character_
   )
+  out_u[match(ids, distinct)]
 }
 
 .lsk_iso3_area_lookup <- function(iso3) {
@@ -845,41 +974,4 @@ diagnose_admin_livestock_drops <- function(
     dropped_total = 0L,
     unmapped_codes = character()
   )
-}
-
-.lsk_safe_min_int <- function(x) {
-  vals <- x[!is.na(x)]
-  if (length(vals) == 0L) NA_integer_ else as.integer(min(vals))
-}
-
-.lsk_safe_max_int <- function(x) {
-  vals <- x[!is.na(x)]
-  if (length(vals) == 0L) NA_integer_ else as.integer(max(vals))
-}
-
-.lsk_join_flags <- function(flags) {
-  kept <- unique(flags[!is.na(flags) & nzchar(flags)])
-  if (length(kept) == 0L) {
-    return(NA_character_)
-  }
-  stringr::str_c(sort(kept), collapse = "; ")
-}
-
-.lsk_join_treatment <- function(values) {
-  if (length(values) == 0L) {
-    return(NA_character_)
-  }
-  invalid <- values[
-    !is.na(values) & !values %in% c("observed", "reconstructed")
-  ]
-  if (length(invalid) > 0L) {
-    return(invalid[[1L]])
-  }
-  if (any(values %in% "reconstructed")) {
-    return("reconstructed")
-  }
-  if (anyNA(values)) {
-    return(NA_character_)
-  }
-  "observed"
 }

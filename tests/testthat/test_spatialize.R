@@ -2525,3 +2525,123 @@ testthat::test_that("build_gridded_landuse refuses a multicropping layer that jo
     "multicropping"
   )
 })
+
+
+testthat::test_that(".aggregate_to_cft fast path matches dplyr on mixed/NA/wide labels and carries restricted access", {
+  wide_labels <- sprintf("src_%02d", seq_len(32L))
+  dat <- tibble::tibble(
+    polity_code = c(
+      rep("ARM-1991-2025", 4L),
+      rep("GEO-1991-2025", 2L),
+      rep("AZE-1991-2025", 32L)
+    ),
+    lon = c(rep(0.25, 4L), rep(0.75, 2L), rep(1.25, 32L)),
+    lat = 40.25,
+    year = 2000L,
+    item_prod_code = c(15L, 44L, 71L, 75L, 15L, 44L, seq_len(32L)),
+    rainfed_ha = seq_len(38L) * 1.5,
+    irrigated_ha = seq_len(38L) * 0.25,
+    method_weight_rainfed = c(
+      "crop_pattern",
+      "cropland_proportional",
+      "crop_pattern",
+      NA_character_,
+      NA_character_,
+      NA_character_,
+      wide_labels
+    ),
+    method_weight_irrigated = c(
+      rep("no_land", 4L),
+      "crop_pattern",
+      "no_land",
+      rep("crop_pattern", 32L)
+    )
+  )
+  cft_map <- tibble::tibble(
+    item_prod_code = unique(c(15L, 44L, 71L, 75L, seq_len(32L))),
+    cft_name = "cereals"
+  )
+
+  res <- whep:::.aggregate_to_cft(dat, cft_map)
+  ref <- dat |>
+    dplyr::inner_join(cft_map, by = "item_prod_code") |>
+    dplyr::summarise(
+      rainfed_ha = sum(rainfed_ha, na.rm = TRUE),
+      irrigated_ha = sum(irrigated_ha, na.rm = TRUE),
+      dplyr::across(
+        dplyr::all_of(c("method_weight_rainfed", "method_weight_irrigated")),
+        \(x) paste(sort(unique(x), method = "radix"), collapse = ";")
+      ),
+      .by = c("polity_code", "lon", "lat", "year", "cft_name")
+    )
+  testthat::expect_equal(res, ref, tolerance = 1e-12)
+
+  # Empty match preserves schema and restricted provenance.
+  restricted <- whep::whep_carry_access(
+    dplyr::mutate(dat, data_access = "restricted")
+  )
+  res_r <- whep:::.aggregate_to_cft(restricted, cft_map)
+  testthat::expect_identical(whep::whep_data_access(res_r), "restricted")
+
+  empty_res <- whep:::.aggregate_to_cft(
+    restricted,
+    tibble::tibble(item_prod_code = 99999L, cft_name = "none")
+  )
+  testthat::expect_identical(nrow(empty_res), 0L)
+  testthat::expect_identical(whep::whep_data_access(empty_res), "restricted")
+})
+
+testthat::test_that("build_gridded_landuse and .share_pattern_groups preserve restricted provenance", {
+  ca <- whep::whep_carry_access(
+    tibble::tribble(
+      ~year, ~polity_code,    ~item_prod_code, ~harvested_area_ha, ~data_access,
+      2000L, "ARM-1991-2025", 15L,             1000,               "restricted"
+    )
+  )
+  cp <- tibble::tribble(
+    ~lon, ~lat,  ~item_prod_code, ~harvest_fraction,
+    0.25, 40.25, 15L,             0.6,
+    0.75, 40.25, 15L,             0.4
+  )
+  cl <- tibble::tribble(
+    ~lon, ~lat,  ~year, ~cropland_ha,
+    0.25, 40.25, 2000L, 800,
+    0.75, 40.25, 2000L, 500
+  )
+  cg <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~cell_area_frac,
+    0.25, 40.25, "ARM-1991-2025", 1,
+    0.75, 40.25, "ARM-1991-2025", 1
+  )
+  cft <- tibble::tibble(item_prod_code = 15L, cft_name = "wheat")
+  out <- suppressMessages(whep::build_gridded_landuse(
+    ca,
+    cp,
+    cl,
+    cg,
+    config = list(years = 2000L, cft_mapping = cft)
+  ))
+  testthat::expect_identical(whep::whep_data_access(out), "restricted")
+
+  # .share_pattern_groups preserves row order and restricted access
+  pat_r <- whep::whep_carry_access(
+    tibble::tribble(
+      ~lon, ~lat,  ~item_prod_code, ~harvest_fraction, ~data_access,
+      0.25, 40.25, 15L,             0.2,               "restricted",
+      0.25, 40.25, 44L,             0.3,               "restricted",
+      0.75, 40.25, 56L,             0.5,               "restricted"
+    )
+  )
+  xw <- tibble::tribble(
+    ~item_prod_code, ~pattern_group,
+    15L,             "grp1",
+    44L,             "grp1"
+  )
+  shared <- whep:::.share_pattern_groups(pat_r, xw)
+  testthat::expect_identical(whep::whep_data_access(shared), "restricted")
+  testthat::expect_equal(
+    shared$harvest_fraction[shared$item_prod_code %in% c(15L, 44L)],
+    c(0.5, 0.5),
+    tolerance = 1e-12
+  )
+})

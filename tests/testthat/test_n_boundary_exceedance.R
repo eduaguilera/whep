@@ -1632,3 +1632,105 @@ testthat::test_that("build_n_boundary_exceedance runs on pure polity_code with p
     }
   }
 })
+
+testthat::test_that("vectorised nbx helpers handle NA, NaN, zero rows, and multi-method collapse", {
+  # 1. .nbx_collapse_regimes: mixed NA + known, all-NA, and zero-row inputs
+  reg_tbl <- tibble::tribble(
+    ~cell_id, ~source_row, ~source_col, ~lon, ~lat, ~polity_code,
+    ~item_cbs_code, ~year, ~water_regime, ~area_ha, ~actual_n_t,
+    ~production_n_t,
+    129961L,  180L,        361L,        0.25, 0.25, "ARM-1991-2025",
+    2511L,          2015L, "rainfed",     60,       10,          NA_real_,
+    129961L,  180L,        361L,        0.25, 0.25, "ARM-1991-2025",
+    2511L,          2015L, "irrigated",   40,       NA_real_,    NA_real_,
+    129962L,  180L,        362L,        0.75, 0.25, "ARM-1991-2025",
+    2511L,          2015L, "rainfed",     30,       5,           2,
+    129962L,  180L,        362L,        0.75, 0.25, "ARM-1991-2025",
+    2511L,          2015L, "irrigated",   20,       3,           4
+  )
+  col_out <- whep:::.nbx_collapse_regimes(reg_tbl)
+  testthat::expect_identical(nrow(col_out), 2L)
+  testthat::expect_equal(col_out$area_ha, c(100, 50))
+  testthat::expect_equal(col_out$actual_n_t, c(10, 8))
+  testthat::expect_true(is.na(col_out$production_n_t[[1L]]))
+  testthat::expect_equal(col_out$production_n_t[[2L]], 6)
+
+  col_empty <- whep:::.nbx_collapse_regimes(reg_tbl[0L, ])
+  testthat::expect_identical(nrow(col_empty), 0L)
+  testthat::expect_false("water_regime" %in% names(col_empty))
+
+  # 2. .nbx_build_cells normalizes NaN to NA_real_ and handles empty actual
+  nan_actual <- .nbx_actual(c(NaN, 2), year = 2015L)
+  nan_out <- whep::build_n_boundary_exceedance(
+    surplus = nan_actual,
+    critical = .nbx_boundary(),
+    land_use = "ara",
+    resolution = "cell",
+    actual_year = 2015L,
+    critical_reference_year = 2010L
+  )
+  testthat::expect_true(is.na(nan_out$cell_actual_n_t))
+  testthat::expect_false(is.nan(nan_out$cell_actual_n_t))
+  testthat::expect_identical(nan_out$coverage_state, "missing_actual")
+
+  # 3. .nbx_assert_reconciled_by zero-row safe and aborts on breach
+  empty_rec <- tibble::tibble(
+    cell_id = integer(),
+    year = integer(),
+    actual_n_t = double(),
+    critical_n_t = double(),
+    signed_margin_n_t = double(),
+    positive_overshoot_n_t = double(),
+    unallocated_critical_n_t = double(),
+    unallocated_signed_margin_n_t = double(),
+    unallocated_positive_overshoot_n_t = double(),
+    cell_actual_n_t = double(),
+    cell_critical_n_t = double(),
+    cell_signed_margin_n_t = double(),
+    cell_positive_overshoot_n_t = double()
+  )
+  testthat::expect_identical(
+    whep:::.nbx_assert_reconciled_by(
+      empty_rec,
+      c("cell_id", "year"),
+      "cell",
+      1e-10
+    ),
+    empty_rec
+  )
+  bad_rec <- tibble::tibble(
+    cell_id = 1L,
+    year = 2015L,
+    actual_n_t = 10,
+    critical_n_t = 5,
+    signed_margin_n_t = 5,
+    positive_overshoot_n_t = 5,
+    unallocated_critical_n_t = 0,
+    unallocated_signed_margin_n_t = 0,
+    unallocated_positive_overshoot_n_t = 0,
+    cell_actual_n_t = 99,
+    cell_critical_n_t = 5,
+    cell_signed_margin_n_t = 5,
+    cell_positive_overshoot_n_t = 5
+  )
+  testthat::expect_error(
+    whep:::.nbx_assert_reconciled_by(
+      bad_rec,
+      c("cell_id", "year"),
+      "cell",
+      1e-10
+    ),
+    class = "whep_nbx_reconciliation"
+  )
+
+  # 4. .nbx_aggregate collapses distinct method_grassland_split in sorted order
+  out_pol <- .gs_run("polity", grassland = .gs_grassland())
+  # Polity 1 spans cells A, B, C, D, E, G: image2010_density_rank, no_grassland, no_image_grassland
+  p1_wheat <- out_pol[
+    out_pol$area_code == 1L & out_pol$item_cbs_code == 2511L,
+  ]
+  testthat::expect_identical(
+    p1_wheat$method_grassland_split,
+    "image2010_density_rank;no_grassland;no_image_grassland"
+  )
+})

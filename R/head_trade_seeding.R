@@ -124,7 +124,13 @@ diagnose_head_trade_seeding <- function(
   margin_units <- if (is.null(cbs_prep)) NULL else .cbs_margin_units(cbs_prep)
 
   if (nrow(clean_btd) == 0L) {
-    return(.hts_empty_result(scale_factor))
+    empty <- .hts_empty_result(scale_factor)
+    return(list(
+      groups = .carry_access_from(empty$groups, btd, cbs),
+      by_item = .carry_access_from(empty$by_item, btd, cbs),
+      matrix_checks = .carry_access_from(empty$matrix_checks, btd, cbs),
+      summary = .carry_access_from(empty$summary, btd, cbs)
+    ))
   }
 
   groups <- .hts_classify_groups(clean_btd, margin_units, live_codes)
@@ -142,10 +148,10 @@ diagnose_head_trade_seeding <- function(
   )
 
   list(
-    groups = groups,
-    by_item = by_item,
-    matrix_checks = matrix_checks,
-    summary = summary_tbl
+    groups = .carry_access_from(groups, btd, cbs),
+    by_item = .carry_access_from(by_item, btd, cbs),
+    matrix_checks = .carry_access_from(matrix_checks, btd, cbs),
+    summary = .carry_access_from(summary_tbl, btd, cbs)
   )
 }
 
@@ -161,41 +167,83 @@ diagnose_head_trade_seeding <- function(
 #   units, `seed_unit = NA_character_` so mixing is refused.
 .hts_single_unit_map <- function(btd) {
   if (nrow(btd) == 0L) {
-    return(tibble::tibble(
-      year = integer(),
-      item_cbs_code = integer(),
-      seed_unit = character(),
-      n_units = integer(),
-      has_tonnes = logical()
+    return(whep_carry_access(
+      tibble::tibble(
+        year = integer(),
+        item_cbs_code = integer(),
+        seed_unit = character(),
+        n_units = integer(),
+        has_tonnes = logical()
+      ),
+      btd
     ))
   }
 
-  btd |>
-    dplyr::summarise(
-      has_tonnes = any(!is.na(.data$unit) & .data$unit == "tonnes"),
-      n_units = length(unique(.data$unit[!is.na(.data$unit)])),
-      only_unit = .hts_sole_unit(.data$unit),
-      .by = c("year", "item_cbs_code")
-    ) |>
-    dplyr::mutate(
-      seed_unit = dplyr::case_when(
-        .data$has_tonnes ~ "tonnes",
-        .data$n_units == 1L ~ .data$only_unit,
-        TRUE ~ NA_character_
-      )
-    ) |>
-    dplyr::select(
-      "year",
-      "item_cbs_code",
-      "seed_unit",
-      "n_units",
-      "has_tonnes"
-    )
-}
+  yr <- btd$year
+  it <- btd$item_cbs_code
+  u_chr <- as.character(btd$unit)
+  u_vals <- unique(u_chr[!is.na(u_chr)])
+  u_id <- data.table::chmatch(u_chr, u_vals)
 
-.hts_sole_unit <- function(u) {
-  vals <- unique(u[!is.na(u)])
-  if (length(vals) == 1L) as.character(vals[[1L]]) else NA_character_
+  dt_keys <- unique(data.table::setDT(list(year = yr, item_cbs_code = it)))
+  n_grp <- nrow(dt_keys)
+  n_units <- integer(n_grp)
+  has_tonnes <- logical(n_grp)
+  only_unit <- rep.int(NA_character_, n_grp)
+
+  non_na <- which(!is.na(u_id))
+  if (length(non_na) > 0L) {
+    ton_id <- match("tonnes", u_vals)
+    u_sub <- u_id[non_na]
+    dt_u <- unique(data.table::setDT(list(
+      year = yr[non_na],
+      item_cbs_code = it[non_na],
+      u_id = u_sub
+    )))
+    is_ton <- if (is.na(ton_id)) {
+      integer(nrow(dt_u))
+    } else {
+      as.integer(dt_u$u_id == ton_id)
+    }
+    dt_u[, ("is_ton") := is_ton]
+    agg <- dt_u[,
+      list(
+        n_units = .N,
+        first_id = u_id[[1L]],
+        n_ton = sum(is_ton)
+      ),
+      by = c("year", "item_cbs_code")
+    ]
+    hit <- .match_year_item(
+      agg$year,
+      agg$item_cbs_code,
+      dt_keys$year,
+      dt_keys$item_cbs_code
+    )
+    n_units[hit] <- agg$n_units
+    has_tonnes[hit] <- agg$n_ton > 0L
+    is_sole <- agg$n_units == 1L
+    if (any(is_sole)) {
+      only_unit[hit[is_sole]] <- u_vals[agg$first_id[is_sole]]
+    }
+  }
+
+  seed_unit <- ifelse(
+    has_tonnes,
+    "tonnes",
+    ifelse(n_units == 1L, only_unit, NA_character_)
+  )
+  out <- .fast_tbl(
+    list(
+      year = dt_keys$year,
+      item_cbs_code = dt_keys$item_cbs_code,
+      seed_unit = seed_unit,
+      n_units = n_units,
+      has_tonnes = has_tonnes
+    ),
+    n_grp
+  )
+  .carry_access_from(out, btd)
 }
 
 # Filter `btd` rows under `method_seed_unit = "match_single_unit"` and drop
@@ -204,30 +252,34 @@ diagnose_head_trade_seeding <- function(
   if (nrow(btd) == 0L) {
     out <- btd
     out$unit <- NULL
-    return(out)
+    return(whep_carry_access(out, btd))
   }
 
-  joined <- btd |>
-    dplyr::left_join(unit_map, by = c("year", "item_cbs_code"))
+  hit <- .match_year_item(
+    btd$year,
+    btd$item_cbs_code,
+    unit_map$year,
+    unit_map$item_cbs_code
+  )
+  has_ton <- unit_map$has_tonnes[hit]
+  n_u <- unit_map$n_units[hit]
+  su <- unit_map$seed_unit[hit]
+  u <- btd$unit
 
-  dual_drop <- joined |>
-    dplyr::filter(
-      .data$has_tonnes,
-      is.na(.data$unit) | .data$unit != "tonnes"
-    )
-  .hts_warn_single_unit_drop(dual_drop)
+  is_dual_drop <- !is.na(has_ton) & has_ton & (is.na(u) | u != "tonnes")
+  if (any(is_dual_drop)) {
+    .hts_warn_single_unit_drop(.slice_btd_rows(btd, is_dual_drop))
+  }
 
-  mixed_drop <- joined |>
-    dplyr::filter(!.data$has_tonnes, .data$n_units > 1L)
-  .hts_warn_mixed_non_mass(mixed_drop)
+  is_mixed_drop <- !is.na(has_ton) & !has_ton & !is.na(n_u) & n_u > 1L
+  if (any(is_mixed_drop)) {
+    .hts_warn_mixed_non_mass(.slice_btd_rows(btd, is_mixed_drop))
+  }
 
-  keep <- !is.na(joined$seed_unit) &
-    !is.na(joined$unit) &
-    joined$unit == joined$seed_unit
-
+  keep <- !is.na(su) & !is.na(u) & u == su
   out <- .slice_btd_rows(btd, keep)
   out$unit <- NULL
-  out
+  .carry_access_from(out, btd)
 }
 
 .hts_warn_single_unit_drop <- function(dropped) {
@@ -404,96 +456,155 @@ diagnose_head_trade_seeding <- function(
 # -- Group classification and item rollup --------------------------------------
 
 .hts_classify_groups <- function(clean_btd, margin_units, live_codes) {
-  grp <- clean_btd |>
-    dplyr::summarise(
-      n_rows_tonnes = sum(!is.na(.data$unit) & .data$unit == "tonnes"),
-      n_rows_heads = sum(!is.na(.data$unit) & .data$unit == "heads"),
-      n_rows_other = sum(
-        !is.na(.data$unit) & !(.data$unit %in% c("tonnes", "heads"))
-      ),
-      n_distinct_units = length(unique(.data$unit[!is.na(.data$unit)])),
-      only_unit = .hts_sole_unit(.data$unit),
-      total_tonnes = sum(
-        .data$value[!is.na(.data$unit) & .data$unit == "tonnes"],
-        na.rm = TRUE
-      ),
-      total_heads = sum(
-        .data$value[!is.na(.data$unit) & .data$unit == "heads"],
-        na.rm = TRUE
-      ),
-      .by = c("year", "item_cbs_code")
-    ) |>
-    dplyr::mutate(
-      in_live_animal_codes = .data$item_cbs_code %in% live_codes,
-      unit_regime = .hts_unit_regime(
-        .data$n_rows_tonnes,
-        .data$n_rows_heads,
-        .data$n_rows_other,
-        .data$n_distinct_units
-      ),
-      status_tonnes = dplyr::if_else(
-        .data$n_rows_tonnes > 0L,
-        "seeded_tonnes",
-        "dropped_seedless"
-      ),
-      seed_unit_tonnes = dplyr::if_else(
-        .data$n_rows_tonnes > 0L,
-        "tonnes",
-        NA_character_
-      ),
-      status_match_single_unit = dplyr::case_when(
-        .data$n_rows_tonnes > 0L ~ "seeded_tonnes",
-        .data$n_distinct_units == 1L ~ "recovered_single_unit",
-        TRUE ~ "dropped_mixed_units"
-      ),
-      seed_unit_match_single_unit = dplyr::case_when(
-        .data$n_rows_tonnes > 0L ~ "tonnes",
-        .data$n_distinct_units == 1L ~ .data$only_unit,
-        TRUE ~ NA_character_
-      ),
-      recovered_by_match_single_unit = .data$status_tonnes ==
-        "dropped_seedless" &
-        .data$status_match_single_unit == "recovered_single_unit"
+  yr <- clean_btd$year
+  it <- clean_btd$item_cbs_code
+  u <- clean_btd$unit
+  val <- as.numeric(clean_btd$value)
+
+  is_non_na <- !is.na(u)
+  is_ton <- is_non_na & u == "tonnes"
+  is_head <- is_non_na & u == "heads"
+  is_other <- is_non_na & !is_ton & !is_head
+  val_clean <- ifelse(is.na(val), 0, val)
+  val_ton <- ifelse(is_ton, val_clean, 0)
+  val_head <- ifelse(is_head, val_clean, 0)
+
+  dt <- data.table::setDT(list(
+    year = yr,
+    item_cbs_code = it,
+    is_ton = as.integer(is_ton),
+    is_head = as.integer(is_head),
+    is_other = as.integer(is_other),
+    val_ton = val_ton,
+    val_head = val_head
+  ))
+  agg <- dt[,
+    list(
+      n_rows_tonnes = sum(is_ton),
+      n_rows_heads = sum(is_head),
+      n_rows_other = sum(is_other),
+      total_tonnes = sum(val_ton),
+      total_heads = sum(val_head)
+    ),
+    by = c("year", "item_cbs_code")
+  ]
+  data.table::setorderv(agg, c("year", "item_cbs_code"), na.last = TRUE)
+
+  n_grp <- nrow(agg)
+  n_distinct_units <- integer(n_grp)
+  only_unit <- rep.int(NA_character_, n_grp)
+
+  present_u <- NULL
+  non_na_idx <- which(is_non_na)
+  if (length(non_na_idx) > 0L) {
+    present_u <- unique(data.table::setDT(list(
+      year = yr[non_na_idx],
+      item_cbs_code = it[non_na_idx],
+      unit = u[non_na_idx]
+    )))
+    u_cnt <- present_u[,
+      list(n_u = .N, first_u = unit[[1L]]),
+      by = c("year", "item_cbs_code")
+    ]
+    hit <- .match_year_item(
+      u_cnt$year,
+      u_cnt$item_cbs_code,
+      agg$year,
+      agg$item_cbs_code
     )
+    n_distinct_units[hit] <- u_cnt$n_u
+    is_sole <- u_cnt$n_u == 1L
+    if (any(is_sole)) {
+      only_unit[hit[is_sole]] <- u_cnt$first_u[is_sole]
+    }
+  }
 
-  grp <- .hts_attach_target_status(grp, clean_btd, margin_units)
+  n_ton <- agg$n_rows_tonnes
+  n_head <- agg$n_rows_heads
+  n_oth <- agg$n_rows_other
+  status_tonnes <- ifelse(n_ton > 0L, "seeded_tonnes", "dropped_seedless")
+  seed_unit_tonnes <- ifelse(n_ton > 0L, "tonnes", NA_character_)
+  status_sgl <- ifelse(
+    n_ton > 0L,
+    "seeded_tonnes",
+    ifelse(
+      n_distinct_units == 1L,
+      "recovered_single_unit",
+      "dropped_mixed_units"
+    )
+  )
+  seed_unit_sgl <- ifelse(
+    n_ton > 0L,
+    "tonnes",
+    ifelse(n_distinct_units == 1L, only_unit, NA_character_)
+  )
+  rec_sgl <- status_tonnes == "dropped_seedless" &
+    status_sgl == "recovered_single_unit"
 
-  grp |>
-    dplyr::mutate(
-      mixed_unit_contamination = .hts_group_mixed_check(
-        .data$n_distinct_units,
-        .data$n_rows_tonnes,
-        .data$seed_unit_tonnes,
-        .data$seed_unit_match_single_unit,
-        .data$seed_unit_target
-      )
-    ) |>
-    dplyr::select(
-      "year",
-      "item_cbs_code",
-      "in_live_animal_codes",
-      "in_cbs",
-      "margin_unit",
-      "unit_regime",
-      "n_distinct_units",
-      "n_rows_tonnes",
-      "n_rows_heads",
-      "n_rows_other",
-      "total_tonnes",
-      "total_heads",
-      "status_tonnes",
-      "seed_unit_tonnes",
-      "status_match_single_unit",
-      "seed_unit_match_single_unit",
-      "status_target",
-      "seed_unit_target",
-      "recovered_by_match_single_unit",
-      "recovered_by_target",
-      "seed_margin_mismatch_tonnes",
-      "seed_margin_mismatch_single",
-      "mixed_unit_contamination"
-    ) |>
-    dplyr::arrange(.data$year, .data$item_cbs_code)
+  grp <- tibble::new_tibble(
+    list(
+      year = agg$year,
+      item_cbs_code = agg$item_cbs_code,
+      in_live_animal_codes = agg$item_cbs_code %in% live_codes,
+      unit_regime = .hts_unit_regime(n_ton, n_head, n_oth, n_distinct_units),
+      n_distinct_units = n_distinct_units,
+      n_rows_tonnes = n_ton,
+      n_rows_heads = n_head,
+      n_rows_other = n_oth,
+      total_tonnes = agg$total_tonnes,
+      total_heads = agg$total_heads,
+      status_tonnes = status_tonnes,
+      seed_unit_tonnes = seed_unit_tonnes,
+      status_match_single_unit = status_sgl,
+      seed_unit_match_single_unit = seed_unit_sgl,
+      recovered_by_match_single_unit = rec_sgl
+    ),
+    nrow = n_grp
+  )
+
+  tgt <- .hts_attach_target_status(
+    grp,
+    clean_btd,
+    margin_units,
+    present_u = present_u
+  )
+  mixed_chk <- .hts_group_mixed_check(
+    tgt$n_distinct_units,
+    tgt$n_rows_tonnes,
+    tgt$seed_unit_tonnes,
+    tgt$seed_unit_match_single_unit,
+    tgt$seed_unit_target
+  )
+
+  out <- .fast_tbl(
+    list(
+      year = tgt$year,
+      item_cbs_code = tgt$item_cbs_code,
+      in_live_animal_codes = tgt$in_live_animal_codes,
+      in_cbs = tgt$in_cbs,
+      margin_unit = tgt$margin_unit,
+      unit_regime = tgt$unit_regime,
+      n_distinct_units = tgt$n_distinct_units,
+      n_rows_tonnes = tgt$n_rows_tonnes,
+      n_rows_heads = tgt$n_rows_heads,
+      n_rows_other = tgt$n_rows_other,
+      total_tonnes = tgt$total_tonnes,
+      total_heads = tgt$total_heads,
+      status_tonnes = tgt$status_tonnes,
+      seed_unit_tonnes = tgt$seed_unit_tonnes,
+      status_match_single_unit = tgt$status_match_single_unit,
+      seed_unit_match_single_unit = tgt$seed_unit_match_single_unit,
+      status_target = tgt$status_target,
+      seed_unit_target = tgt$seed_unit_target,
+      recovered_by_match_single_unit = tgt$recovered_by_match_single_unit,
+      recovered_by_target = tgt$recovered_by_target,
+      seed_margin_mismatch_tonnes = tgt$seed_margin_mismatch_tonnes,
+      seed_margin_mismatch_single = tgt$seed_margin_mismatch_single,
+      mixed_unit_contamination = mixed_chk
+    ),
+    n_grp
+  )
+  .carry_access_from(out, clean_btd, margin_units)
 }
 
 .hts_unit_regime <- function(n_tonnes, n_heads, n_other, n_distinct) {
@@ -522,68 +633,81 @@ diagnose_head_trade_seeding <- function(
   bad_tonnes | bad_single | bad_target
 }
 
-.hts_attach_target_status <- function(grp, clean_btd, margin_units) {
+.hts_attach_target_status <- function(
+  grp,
+  clean_btd,
+  margin_units,
+  present_u = NULL
+) {
+  n_grp <- nrow(grp)
   if (is.null(margin_units)) {
-    return(
-      grp |>
-        dplyr::mutate(
-          in_cbs = NA,
-          margin_unit = NA_character_,
-          status_target = NA_character_,
-          seed_unit_target = NA_character_,
-          recovered_by_target = NA,
-          seed_margin_mismatch_tonnes = NA,
-          seed_margin_mismatch_single = NA
-        )
-    )
+    grp$in_cbs <- rep(NA, n_grp)
+    grp$margin_unit <- rep(NA_character_, n_grp)
+    grp$status_target <- rep(NA_character_, n_grp)
+    grp$seed_unit_target <- rep(NA_character_, n_grp)
+    grp$recovered_by_target <- rep(NA, n_grp)
+    grp$seed_margin_mismatch_tonnes <- rep(NA, n_grp)
+    grp$seed_margin_mismatch_single <- rep(NA, n_grp)
+    return(grp)
   }
 
-  mu <- margin_units |>
-    dplyr::mutate(
-      year = as.integer(.data$year),
-      item_cbs_code = as.integer(.data$item_cbs_code),
-      in_cbs = TRUE
-    )
-  present_units <- clean_btd |>
-    dplyr::filter(!is.na(.data$unit)) |>
-    dplyr::distinct(.data$year, .data$item_cbs_code, .data$unit) |>
-    dplyr::mutate(has_margin_unit_rows = TRUE)
+  mu_hit <- .match_year_item(
+    grp$year,
+    grp$item_cbs_code,
+    as.integer(margin_units$year),
+    as.integer(margin_units$item_cbs_code)
+  )
+  in_cbs <- !is.na(mu_hit)
+  m_unit <- rep(NA_character_, n_grp)
+  m_unit[in_cbs] <- as.character(margin_units$margin_unit[mu_hit[in_cbs]])
+  eff_target <- ifelse(is.na(m_unit), "tonnes", m_unit)
 
-  grp |>
-    dplyr::left_join(mu, by = c("year", "item_cbs_code")) |>
-    dplyr::mutate(
-      in_cbs = dplyr::coalesce(.data$in_cbs, FALSE),
-      eff_target = dplyr::coalesce(.data$margin_unit, "tonnes")
-    ) |>
-    dplyr::left_join(
-      present_units,
-      by = c("year", "item_cbs_code", "eff_target" = "unit")
-    ) |>
-    dplyr::mutate(
-      has_margin_unit_rows = dplyr::coalesce(.data$has_margin_unit_rows, FALSE),
-      status_target = dplyr::if_else(
-        .data$has_margin_unit_rows,
-        "seeded_target",
-        "dropped_seedless"
-      ),
-      seed_unit_target = dplyr::if_else(
-        .data$has_margin_unit_rows,
-        .data$eff_target,
-        NA_character_
-      ),
-      recovered_by_target = .data$status_tonnes == "dropped_seedless" &
-        .data$status_target == "seeded_target",
-      seed_margin_mismatch_tonnes = dplyr::if_else(
-        .data$in_cbs & !is.na(.data$seed_unit_tonnes),
-        .data$seed_unit_tonnes != .data$margin_unit,
-        FALSE
-      ),
-      seed_margin_mismatch_single = dplyr::if_else(
-        .data$in_cbs & !is.na(.data$seed_unit_match_single_unit),
-        .data$seed_unit_match_single_unit != .data$margin_unit,
-        FALSE
-      )
+  if (is.null(present_u)) {
+    non_na <- which(!is.na(clean_btd$unit))
+    present_u <- unique(data.table::setDT(list(
+      year = clean_btd$year[non_na],
+      item_cbs_code = clean_btd$item_cbs_code[non_na],
+      unit = clean_btd$unit[non_na]
+    )))
+  }
+
+  has_m_rows <- logical(n_grp)
+  if (nrow(present_u) > 0L) {
+    u_all <- unique(c(present_u$unit, eff_target))
+    p_key <- paste(
+      present_u$year,
+      present_u$item_cbs_code,
+      data.table::chmatch(present_u$unit, u_all),
+      sep = "\r"
     )
+    g_key <- paste(
+      grp$year,
+      grp$item_cbs_code,
+      data.table::chmatch(eff_target, u_all),
+      sep = "\r"
+    )
+    has_m_rows <- !is.na(data.table::chmatch(g_key, p_key))
+  }
+
+  status_target <- ifelse(has_m_rows, "seeded_target", "dropped_seedless")
+  seed_unit_target <- ifelse(has_m_rows, eff_target, NA_character_)
+  grp$in_cbs <- in_cbs
+  grp$margin_unit <- m_unit
+  grp$status_target <- status_target
+  grp$seed_unit_target <- seed_unit_target
+  grp$recovered_by_target <- grp$status_tonnes == "dropped_seedless" &
+    status_target == "seeded_target"
+  grp$seed_margin_mismatch_tonnes <- ifelse(
+    in_cbs & !is.na(grp$seed_unit_tonnes),
+    grp$seed_unit_tonnes != m_unit,
+    FALSE
+  )
+  grp$seed_margin_mismatch_single <- ifelse(
+    in_cbs & !is.na(grp$seed_unit_match_single_unit),
+    grp$seed_unit_match_single_unit != m_unit,
+    FALSE
+  )
+  grp
 }
 
 .hts_build_by_item <- function(groups) {
@@ -633,191 +757,381 @@ diagnose_head_trade_seeding <- function(
 # -- Balanced matrix, partner-share TVD, and scale-invariance audit ------------
 
 .hts_eval_matrices <- function(clean_btd, cbs_prep, groups, scale_factor) {
-  anchored <- groups |>
-    dplyr::filter(.data$in_cbs)
-  if (nrow(anchored) == 0L) {
+  anchored <- groups[!is.na(groups$in_cbs) & groups$in_cbs, , drop = FALSE]
+  n_anc <- nrow(anchored)
+  if (n_anc == 0L) {
     return(.hts_empty_matrix_checks())
   }
+  ord <- order(anchored$year, anchored$item_cbs_code)
+  anchored <- anchored[ord, , drop = FALSE]
 
-  known_units <- c("tonnes", "heads")
-  btd_std <- clean_btd |>
-    dplyr::filter(!is.na(.data$unit) & .data$unit %in% known_units)
-  mixed_keys <- groups |>
-    dplyr::filter(.data$status_match_single_unit == "dropped_mixed_units") |>
-    dplyr::select("year", "item_cbs_code")
-  btd_single <- if (nrow(mixed_keys) > 0L) {
-    dplyr::anti_join(btd_std, mixed_keys, by = c("year", "item_cbs_code"))
-  } else {
-    btd_std
-  }
+  u_clean <- clean_btd$unit
+  keep_std <- !is.na(u_clean) &
+    !is.na(data.table::chmatch(u_clean, c("tonnes", "heads")))
+  btd_std <- .slice_btd_rows(clean_btd, keep_std)
 
   codes <- .get_all_country_codes(btd_std, cbs_prep)
-  cbs_bal <- cbs_prep |>
-    dplyr::select(
-      "year",
-      "item_cbs_code",
-      "polity_code",
-      "unit",
-      "export",
-      "import"
-    )
-
-  run_policy <- function(df, policy) {
-    nested <- suppressWarnings(
-      .nest_by_year_item_code(df, cbs_bal, codes, "drop", policy)
-    )
-    if (nrow(nested) == 0L) {
-      return(nested)
-    }
-    .process_bilateral_trade(nested, codes)
-  }
-
-  bt_tonnes <- run_policy(btd_std, "tonnes")
-  bt_single <- run_policy(btd_single, "match_single_unit")
-  bt_target <- run_policy(btd_std, "target")
-
   areas <- levels(codes)
-  rows <- purrr::map(
-    seq_len(nrow(anchored)),
-    function(i) {
-      .hts_eval_one_group(
-        yr = anchored$year[[i]],
-        item = anchored$item_cbs_code[[i]],
-        margin_unit = anchored$margin_unit[[i]],
-        btd_std = btd_std,
-        cbs_prep = cbs_prep,
-        bt_tonnes = bt_tonnes,
-        bt_single = bt_single,
-        bt_target = bt_target,
-        areas = areas,
-        scale_factor = scale_factor
-      )
-    }
-  )
+  n_areas <- length(areas)
+  cbs_bal <- cbs_prep[,
+    c("year", "item_cbs_code", "polity_code", "unit", "export", "import"),
+    drop = FALSE
+  ]
 
-  dplyr::bind_rows(rows) |>
-    dplyr::arrange(.data$year, .data$item_cbs_code)
-}
+  # Every anchored group uses at most two distinct seed units ("tonnes" or
+  # "heads") across all three policies; balance each needed (group, seed_unit)
+  # once instead of running IPF three times on identical seeds.
+  bt_tonnes <- .hts_balance_policy(btd_std, cbs_bal, codes, "tonnes")
 
-.hts_eval_one_group <- function(
-  yr,
-  item,
-  margin_unit,
-  btd_std,
-  cbs_prep,
-  bt_tonnes,
-  bt_single,
-  bt_target,
-  areas,
-  scale_factor
-) {
-  r_ton <- .hts_pick_row(bt_tonnes, yr, item)
-  r_sgl <- .hts_pick_row(bt_single, yr, item)
-  r_tgt <- .hts_pick_row(bt_target, yr, item)
-
-  m_ton <- if (nrow(r_ton) == 1L) r_ton$bilateral_trade[[1L]] else NULL
-  m_sgl <- if (nrow(r_sgl) == 1L) r_sgl$bilateral_trade[[1L]] else NULL
-  m_tgt <- if (nrow(r_tgt) == 1L) r_tgt$bilateral_trade[[1L]] else NULL
-
-  obs_heads <- .hts_obs_matrix(btd_std, yr, item, "heads", areas)
-  cbs_yi <- cbs_prep |>
-    dplyr::filter(.data$year == yr, .data$item_cbs_code == item)
-
-  ref_row <- if (nrow(r_tgt) == 1L) {
-    r_tgt
-  } else if (nrow(r_sgl) == 1L) {
-    r_sgl
+  need_head_sgl <- !is.na(anchored$seed_unit_match_single_unit) &
+    anchored$seed_unit_match_single_unit == "heads"
+  need_head_tgt <- !is.na(anchored$seed_unit_target) &
+    anchored$seed_unit_target == "heads"
+  need_head <- need_head_sgl | need_head_tgt
+  bt_heads <- if (any(need_head)) {
+    head_y <- anchored$year[need_head]
+    head_i <- anchored$item_cbs_code[need_head]
+    b_keep <- btd_std$unit == "heads" &
+      !is.na(.match_year_item(
+        btd_std$year,
+        btd_std$item_cbs_code,
+        head_y,
+        head_i
+      ))
+    c_keep <- !is.na(.match_year_item(
+      cbs_bal$year,
+      cbs_bal$item_cbs_code,
+      head_y,
+      head_i
+    ))
+    .hts_balance_policy(
+      .slice_btd_rows(btd_std, b_keep),
+      cbs_bal[c_keep, , drop = FALSE],
+      codes,
+      "match_single_unit"
+    )
   } else {
-    r_ton
+    NULL
   }
 
-  tibble::tibble(
-    year = as.integer(yr),
-    item_cbs_code = as.integer(item),
-    margin_unit = as.character(margin_unit),
-    has_matrix_tonnes = !is.null(m_ton),
-    has_matrix_match_single_unit = !is.null(m_sgl),
-    has_matrix_target = !is.null(m_tgt),
-    seed_unit_tonnes = if (nrow(r_ton) == 1L) {
-      as.character(r_ton$seed_unit[[1L]])
+  idx_ton <- if (nrow(bt_tonnes) > 0L) {
+    .match_year_item(
+      anchored$year,
+      anchored$item_cbs_code,
+      bt_tonnes$year,
+      bt_tonnes$item_cbs_code
+    )
+  } else {
+    rep.int(NA_integer_, n_anc)
+  }
+  idx_head <- if (!is.null(bt_heads) && nrow(bt_heads) > 0L) {
+    .match_year_item(
+      anchored$year,
+      anchored$item_cbs_code,
+      bt_heads$year,
+      bt_heads$item_cbs_code
+    )
+  } else {
+    rep.int(NA_integer_, n_anc)
+  }
+
+  # Pre-index CBS rows, observed heads flows, and present units once in O(N).
+  cbs_dt <- data.table::setDT(list(
+    year = cbs_prep$year,
+    item_cbs_code = cbs_prep$item_cbs_code
+  ))
+  cbs_g <- cbs_dt[, list(.rows = list(.I)), by = c("year", "item_cbs_code")]
+  cbs_hit <- .match_year_item(
+    anchored$year,
+    anchored$item_cbs_code,
+    cbs_g$year,
+    cbs_g$item_cbs_code
+  )
+  cbs_rows_list <- cbs_g[[".rows"]]
+
+  head_rows_idx <- which(btd_std$unit == "heads")
+  obs_head_hit <- rep.int(NA_integer_, n_anc)
+  obs_head_rows <- NULL
+  btd_head_from <- NULL
+  btd_head_to <- NULL
+  btd_head_val <- NULL
+  if (length(head_rows_idx) > 0L) {
+    h_dt <- data.table::setDT(list(
+      year = btd_std$year[head_rows_idx],
+      item_cbs_code = btd_std$item_cbs_code[head_rows_idx]
+    ))
+    h_g <- h_dt[, list(.rows = list(.I)), by = c("year", "item_cbs_code")]
+    obs_head_hit <- .match_year_item(
+      anchored$year,
+      anchored$item_cbs_code,
+      h_g$year,
+      h_g$item_cbs_code
+    )
+    obs_head_rows <- h_g[[".rows"]]
+    btd_head_from <- data.table::chmatch(
+      as.character(btd_std$from_code[head_rows_idx]),
+      areas
+    )
+    btd_head_to <- data.table::chmatch(
+      as.character(btd_std$to_code[head_rows_idx]),
+      areas
+    )
+    btd_head_val <- as.numeric(btd_std$value[head_rows_idx])
+    btd_head_val[is.na(btd_head_val)] <- 0
+  }
+
+  ton_rows_idx <- which(btd_std$unit == "tonnes")
+  has_std_ton <- if (length(ton_rows_idx) > 0L) {
+    u_ton <- unique(data.table::setDT(list(
+      year = btd_std$year[ton_rows_idx],
+      item_cbs_code = btd_std$item_cbs_code[ton_rows_idx]
+    )))
+    !is.na(.match_year_item(
+      anchored$year,
+      anchored$item_cbs_code,
+      u_ton$year,
+      u_ton$item_cbs_code
+    ))
+  } else {
+    logical(n_anc)
+  }
+  has_std_head <- !is.na(obs_head_hit)
+
+  anc_yr <- as.integer(anchored$year)
+  anc_item <- as.integer(anchored$item_cbs_code)
+  anc_mu <- as.character(anchored$margin_unit)
+  sgl_su_want <- anchored$seed_unit_match_single_unit
+  tgt_su_want <- anchored$seed_unit_target
+
+  has_m_ton <- logical(n_anc)
+  has_m_sgl <- logical(n_anc)
+  has_m_tgt <- logical(n_anc)
+  su_ton <- rep.int(NA_character_, n_anc)
+  su_sgl <- rep.int(NA_character_, n_anc)
+  su_tgt <- rep.int(NA_character_, n_anc)
+  io_fallback <- logical(n_anc)
+  io_lost <- numeric(n_anc)
+  tvd_ton_tgt <- rep.int(NA_real_, n_anc)
+  tvd_sgl_tgt <- rep.int(NA_real_, n_anc)
+  tvd_tgt_obs <- rep.int(NA_real_, n_anc)
+  tvd_ton_obs <- rep.int(NA_real_, n_anc)
+  scale_diff <- rep.int(NA_real_, n_anc)
+  mixed_flag <- logical(n_anc)
+
+  shared_dn <- list(areas, areas)
+  ton_mats <- if (nrow(bt_tonnes) > 0L) bt_tonnes$bilateral_trade else NULL
+  head_mats <- if (!is.null(bt_heads) && nrow(bt_heads) > 0L) {
+    bt_heads$bilateral_trade
+  } else {
+    NULL
+  }
+
+  for (i in seq_len(n_anc)) {
+    ti <- idx_ton[[i]]
+    hi <- idx_head[[i]]
+
+    m_ton <- if (!is.na(ti)) ton_mats[[ti]] else NULL
+    cur_su_ton <- if (!is.na(ti)) "tonnes" else NA_character_
+
+    sw <- sgl_su_want[[i]]
+    if (!is.na(sw) && sw == "tonnes" && !is.na(ti)) {
+      m_sgl <- m_ton
+      cur_su_sgl <- "tonnes"
+    } else if (!is.na(sw) && sw == "heads" && !is.na(hi)) {
+      m_sgl <- head_mats[[hi]]
+      cur_su_sgl <- "heads"
     } else {
-      NA_character_
-    },
-    seed_unit_match_single_unit = if (nrow(r_sgl) == 1L) {
-      as.character(r_sgl$seed_unit[[1L]])
+      m_sgl <- NULL
+      cur_su_sgl <- NA_character_
+    }
+
+    tw <- tgt_su_want[[i]]
+    if (!is.na(tw) && tw == "tonnes" && !is.na(ti)) {
+      m_tgt <- m_ton
+      cur_su_tgt <- "tonnes"
+    } else if (!is.na(tw) && tw == "heads" && !is.na(hi)) {
+      m_tgt <- head_mats[[hi]]
+      cur_su_tgt <- "heads"
     } else {
-      NA_character_
-    },
-    seed_unit_target = if (nrow(r_tgt) == 1L) {
-      as.character(r_tgt$seed_unit[[1L]])
+      m_tgt <- NULL
+      cur_su_tgt <- NA_character_
+    }
+
+    oh_i <- obs_head_hit[[i]]
+    obs_heads <- if (!is.na(oh_i)) {
+      r_idx <- obs_head_rows[[oh_i]]
+      rr <- btd_head_from[r_idx]
+      cc <- btd_head_to[r_idx]
+      vv <- btd_head_val[r_idx]
+      ok <- !is.na(rr) & !is.na(cc)
+      mat <- .fill_matrix_indexed(
+        n_areas,
+        n_areas,
+        rr[ok] + (cc[ok] - 1L) * n_areas,
+        vv[ok]
+      )
+      mat[is.na(mat)] <- 0
+      dimnames(mat) <- shared_dn
+      mat
     } else {
-      NA_character_
-    },
-    io_identity_fallback_tonnes = is.null(m_ton),
-    io_import_share_lost = .hts_import_share_lost(cbs_yi, is.null(m_ton)),
-    tvd_tonnes_vs_target = .hts_partner_tvd(m_ton, m_tgt),
-    tvd_single_vs_target = .hts_partner_tvd(m_sgl, m_tgt),
-    tvd_target_vs_obs_heads = .hts_partner_tvd(m_tgt, obs_heads),
-    tvd_tonnes_vs_obs_heads = .hts_partner_tvd(m_ton, obs_heads),
-    scale_invariance_max_diff = .hts_scale_invariance(
-      ref_row,
+      NULL
+    }
+
+    c_i <- cbs_hit[[i]]
+    cbs_yi <- if (!is.na(c_i)) {
+      cbs_prep[cbs_rows_list[[c_i]], , drop = FALSE]
+    } else {
+      cbs_prep[0L, , drop = FALSE]
+    }
+
+    m_ref <- if (!is.null(m_tgt)) {
+      m_tgt
+    } else if (!is.null(m_sgl)) {
+      m_sgl
+    } else {
+      m_ton
+    }
+
+    has_m_ton[[i]] <- !is.null(m_ton)
+    has_m_sgl[[i]] <- !is.null(m_sgl)
+    has_m_tgt[[i]] <- !is.null(m_tgt)
+    su_ton[[i]] <- cur_su_ton
+    su_sgl[[i]] <- cur_su_sgl
+    su_tgt[[i]] <- cur_su_tgt
+    io_fallback[[i]] <- is.null(m_ton)
+    io_lost[[i]] <- .hts_import_share_lost(cbs_yi, is.null(m_ton))
+    tvd_ton_tgt[[i]] <- .hts_partner_tvd(m_ton, m_tgt)
+    tvd_sgl_tgt[[i]] <- .hts_partner_tvd(m_sgl, m_tgt)
+    tvd_tgt_obs[[i]] <- .hts_partner_tvd(m_tgt, obs_heads)
+    tvd_ton_obs[[i]] <- .hts_partner_tvd(m_ton, obs_heads)
+    scale_diff[[i]] <- .hts_scale_invariance_mat(
+      m_ref,
       cbs_yi,
-      item,
       areas,
       scale_factor
+    )
+    mixed_flag[[i]] <- .hts_check_su_present(
+      cur_su_ton,
+      has_std_ton[[i]],
+      has_std_head[[i]]
+    ) ||
+      .hts_check_su_present(
+        cur_su_sgl,
+        has_std_ton[[i]],
+        has_std_head[[i]]
+      ) ||
+      .hts_check_su_present(
+        cur_su_tgt,
+        has_std_ton[[i]],
+        has_std_head[[i]]
+      )
+  }
+
+  .fast_tbl(
+    list(
+      year = anc_yr,
+      item_cbs_code = anc_item,
+      margin_unit = anc_mu,
+      has_matrix_tonnes = has_m_ton,
+      has_matrix_match_single_unit = has_m_sgl,
+      has_matrix_target = has_m_tgt,
+      seed_unit_tonnes = su_ton,
+      seed_unit_match_single_unit = su_sgl,
+      seed_unit_target = su_tgt,
+      io_identity_fallback_tonnes = io_fallback,
+      io_import_share_lost = io_lost,
+      tvd_tonnes_vs_target = tvd_ton_tgt,
+      tvd_single_vs_target = tvd_sgl_tgt,
+      tvd_target_vs_obs_heads = tvd_tgt_obs,
+      tvd_tonnes_vs_obs_heads = tvd_ton_obs,
+      scale_invariance_max_diff = scale_diff,
+      mixed_unit_contamination = mixed_flag
     ),
-    mixed_unit_contamination = .hts_matrix_mixed_check(
-      btd_std,
-      yr,
-      item,
-      r_ton,
-      r_sgl,
-      r_tgt
-    )
+    n_anc
   )
 }
 
-.hts_matrix_mixed_check <- function(btd_std, yr, item, r_ton, r_sgl, r_tgt) {
-  sub <- dplyr::filter(
-    btd_std,
-    .data$year == yr,
-    .data$item_cbs_code == item,
-    !is.na(.data$unit)
+.hts_scale_invariance_mat <- function(mat, cbs_yi, areas, scale_factor) {
+  if (is.null(mat)) {
+    return(NA_real_)
+  }
+  n <- length(areas)
+  each_n <- rep.int(n, n)
+  if (rlang::has_name(cbs_yi, "production")) {
+    trade_mat <- if (
+      is.matrix(mat) &&
+        identical(rownames(mat), areas) &&
+        identical(colnames(mat), areas)
+    ) {
+      mat
+    } else {
+      .extract_trade_matrix(mat, areas)
+    }
+    own_orig <- numeric(n)
+    own_scaled <- numeric(n)
+    if (nrow(cbs_yi) > 0L) {
+      idx <- data.table::chmatch(cbs_yi$polity_code, areas)
+      valid <- !is.na(idx)
+      if (any(valid)) {
+        prod_v <- cbs_yi$production[valid]
+        exp_v <- cbs_yi$export[valid]
+        sw_v <- if (rlang::has_name(cbs_yi, "stock_withdrawal")) {
+          v <- cbs_yi$stock_withdrawal[valid]
+          v[is.na(v)] <- 0
+          v
+        } else {
+          numeric(sum(valid))
+        }
+        own_orig[idx[valid]] <- pmax(prod_v + sw_v - exp_v, 0)
+        own_scaled[idx[valid]] <- pmax(
+          prod_v * scale_factor + sw_v * scale_factor - exp_v * scale_factor,
+          0
+        )
+      }
+    }
+    m_orig <- trade_mat
+    diag(m_orig) <- own_orig
+    m_scaled <- trade_mat * scale_factor
+    diag(m_scaled) <- own_scaled
+  } else {
+    m_orig <- mat
+    m_scaled <- mat * scale_factor
+    n <- nrow(m_orig)
+    each_n <- rep.int(n, ncol(m_orig))
+  }
+  cs_orig <- .colSums(m_orig, n, ncol(m_orig))
+  cs_orig[cs_orig == 0] <- 1
+  s_orig <- m_orig * rep.int(1 / cs_orig, each_n)
+  cs_scaled <- .colSums(m_scaled, n, ncol(m_scaled))
+  cs_scaled[cs_scaled == 0] <- 1
+  s_scaled <- m_scaled * rep.int(1 / cs_scaled, each_n)
+  max(abs(s_orig - s_scaled))
+}
+
+.hts_balance_policy <- function(df, cbs_bal, codes, policy) {
+  nested <- suppressWarnings(
+    .nest_by_year_item_code(df, cbs_bal, codes, "drop", policy)
   )
-  check_one <- function(row) {
-    if (nrow(row) != 1L) {
-      return(FALSE)
-    }
-    su <- row$seed_unit[[1L]]
-    if (is.na(su) || !nzchar(su)) {
-      return(TRUE)
-    }
-    kept_units <- unique(sub$unit[sub$unit == su])
-    length(kept_units) != 1L
+  if (nrow(nested) == 0L) {
+    return(nested)
   }
-  check_one(r_ton) || check_one(r_sgl) || check_one(r_tgt)
+  .process_bilateral_trade(nested, codes)
 }
 
-.hts_pick_row <- function(bt, yr, item) {
-  if (nrow(bt) == 0L) {
-    return(bt)
+.hts_check_su_present <- function(su, has_ton, has_head) {
+  if (is.na(su)) {
+    return(FALSE)
   }
-  dplyr::filter(bt, .data$year == yr, .data$item_cbs_code == item)
-}
-
-.hts_obs_matrix <- function(btd_std, yr, item, target_unit, areas) {
-  sub <- btd_std |>
-    dplyr::filter(
-      .data$year == yr,
-      .data$item_cbs_code == item,
-      .data$unit == target_unit
-    )
-  if (nrow(sub) == 0L) {
-    return(NULL)
+  if (!nzchar(su)) {
+    return(TRUE)
   }
-  mat <- .build_trade_matrix(sub, length(areas), areas)
-  mat[is.na(mat)] <- 0
-  mat
+  if (su == "tonnes") {
+    return(!has_ton)
+  }
+  if (su == "heads") {
+    return(!has_head)
+  }
+  TRUE
 }
 
 # Export-weighted total-variation distance between two N x N trade matrices
@@ -826,26 +1140,30 @@ diagnose_head_trade_seeding <- function(
   if (is.null(mat) || is.null(ref)) {
     return(NA_real_)
   }
-  rs_ref <- rowSums(ref)
+  nr <- nrow(ref)
+  nc <- ncol(ref)
+  rs_ref <- .rowSums(ref, nr, nc)
   w_total <- sum(rs_ref)
   if (w_total <= 0) {
     return(NA_real_)
   }
-  rs_mat <- rowSums(mat)
+  if (identical(mat, ref)) {
+    return(0)
+  }
+  rs_mat <- .rowSums(mat, nr, nc)
   active <- which(rs_ref > 0)
-  tvds <- vapply(
-    active,
-    function(i) {
-      if (rs_mat[[i]] <= 0) {
-        return(1)
-      }
-      p_ref <- ref[i, ] / rs_ref[[i]]
-      p_mat <- mat[i, ] / rs_mat[[i]]
-      0.5 * sum(abs(p_mat - p_ref))
-    },
-    numeric(1L)
-  )
-  sum(rs_ref[active] * tvds) / w_total
+  n_act <- length(active)
+  rs_r <- rs_ref[active]
+  rs_m <- rs_mat[active]
+  pos <- rs_m > 0
+  tvds <- rep.int(1, n_act)
+  if (any(pos)) {
+    act_pos <- active[pos]
+    p_ref <- ref[act_pos, , drop = FALSE] / rs_r[pos]
+    p_mat <- mat[act_pos, , drop = FALSE] / rs_m[pos]
+    tvds[pos] <- 0.5 * .rowSums(abs(p_mat - p_ref), length(act_pos), nc)
+  }
+  sum(rs_r * tvds) / w_total
 }
 
 .hts_import_share_lost <- function(cbs_yi, is_dropped) {
@@ -857,43 +1175,15 @@ diagnose_head_trade_seeding <- function(
   }
   imp <- sum(cbs_yi$import, na.rm = TRUE)
   sw <- if (rlang::has_name(cbs_yi, "stock_withdrawal")) {
-    dplyr::coalesce(cbs_yi$stock_withdrawal, 0)
+    v <- cbs_yi$stock_withdrawal
+    v[is.na(v)] <- 0
+    v
   } else {
-    rep(0, nrow(cbs_yi))
+    numeric(nrow(cbs_yi))
   }
   own <- sum(pmax(cbs_yi$production + sw - cbs_yi$export, 0), na.rm = TRUE)
   denom <- own + imp
   if (denom <= 0) 0 else imp / denom
-}
-
-# Confirm exact column-share scale invariance under `.item_trade_shares()`
-# (when `production` is present) or `.col_normalize()` when multiplying by a
-# constant live weight `scale_factor`.
-.hts_scale_invariance <- function(btd_row, cbs_yi, item, areas, scale_factor) {
-  if (nrow(btd_row) == 0L) {
-    return(NA_real_)
-  }
-  mat <- btd_row$bilateral_trade[[1L]]
-  if (rlang::has_name(cbs_yi, "production")) {
-    if (!rlang::has_name(cbs_yi, "stock_withdrawal")) {
-      cbs_yi$stock_withdrawal <- 0
-    }
-    s_orig <- .item_trade_shares(btd_row, cbs_yi, item, areas)
-    btd_scaled <- btd_row
-    btd_scaled$bilateral_trade <- list(mat * scale_factor)
-    cbs_scaled <- cbs_yi |>
-      dplyr::mutate(
-        production = .data$production * scale_factor,
-        export = .data$export * scale_factor,
-        import = .data$import * scale_factor,
-        stock_withdrawal = .data$stock_withdrawal * scale_factor
-      )
-    s_scaled <- .item_trade_shares(btd_scaled, cbs_scaled, item, areas)
-  } else {
-    s_orig <- .col_normalize(mat)
-    s_scaled <- .col_normalize(mat * scale_factor)
-  }
-  max(abs(as.matrix(s_orig) - as.matrix(s_scaled)))
 }
 
 # -- Summary and empty constructors --------------------------------------------

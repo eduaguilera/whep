@@ -29,11 +29,14 @@
     )
     is_feed <- which(u_clean[match(el_raw, u_el)] == "feed")
     if (length(is_feed) == 0L) {
-      return(tibble::tibble(
-        year = cbs$year[0L],
-        polity_code = character(),
-        item_cbs_code = cbs$item_cbs_code[0L],
-        feed = numeric()
+      return(whep_carry_access(
+        tibble::tibble(
+          year = cbs$year[0L],
+          polity_code = character(),
+          item_cbs_code = cbs$item_cbs_code[0L],
+          feed = numeric()
+        ),
+        cbs
       ))
     }
     dt <- data.table::data.table(
@@ -46,7 +49,10 @@
       .(feed = sum(.fi_x, na.rm = TRUE)),
       by = c("year", "polity_code", "item_cbs_code")
     ]
-    return(tibble::as_tibble(as.list(agg)))
+    return(whep_carry_access(
+      tibble::new_tibble(as.list(agg), nrow = nrow(agg)),
+      cbs
+    ))
   }
 
   .abort_if_feed_not_tonnes(cbs)
@@ -54,16 +60,19 @@
   if (!all(rlang::has_name(cbs, req))) {
     out <- dplyr::select(cbs, dplyr::all_of(req))
     out$polity_code <- as.character(out$polity_code)
-    return(out)
+    return(whep_carry_access(out, cbs))
   }
-  tibble::new_tibble(
-    list(
-      year = cbs$year,
-      polity_code = as.character(cbs$polity_code),
-      item_cbs_code = cbs$item_cbs_code,
-      feed = cbs$feed
+  whep_carry_access(
+    tibble::new_tibble(
+      list(
+        year = cbs$year,
+        polity_code = as.character(cbs$polity_code),
+        item_cbs_code = cbs$item_cbs_code,
+        feed = cbs$feed
+      ),
+      nrow = nrow(cbs)
     ),
-    nrow = nrow(cbs)
+    cbs
   )
 }
 
@@ -157,7 +166,10 @@
   }
   cols$unit <- primary_prod$unit
   cols$value <- primary_prod$value
-  tibble::new_tibble(cols, nrow = nrow(primary_prod))
+  whep_carry_access(
+    tibble::new_tibble(cols, nrow = nrow(primary_prod)),
+    primary_prod
+  )
 }
 
 .feed_ensure_polity <- function(df) {
@@ -182,10 +194,276 @@
 
 .build_bouwman_fcr <- function(conv_bouwman, years) {
   years <- sort(unique(as.integer(years)))
-  if (length(years) == 0) {
-    return(.empty_bouwman_fcr())
+  if (length(years) == 0L) {
+    return(whep_carry_access(.empty_bouwman_fcr(), conv_bouwman))
   }
 
+  ft_col <- if (rlang::has_name(conv_bouwman, "feed_type")) {
+    "feed_type"
+  } else {
+    "feedtype"
+  }
+  rg_col <- if (rlang::has_name(conv_bouwman, "region_bouwman")) {
+    "region_bouwman"
+  } else {
+    "region"
+  }
+  yr <- as.integer(conv_bouwman$year)
+  n <- length(yr)
+  if (n == 0L) {
+    return(whep_carry_access(.empty_bouwman_fcr(), conv_bouwman))
+  }
+  reg <- as.character(conv_bouwman[[rg_col]])
+  item <- as.character(conv_bouwman$item_bouwman)
+  ft <- as.character(conv_bouwman[[ft_col]])
+  conv <- as.numeric(conv_bouwman$conversion)
+
+  # Total conversion and DM share per (year, region_bouwman, item_bouwman).
+  k_yri <- paste0(yr, "\r", reg, "\r", item)
+  u_yri <- unique(k_yri)
+  i_yri <- data.table::chmatch(k_yri, u_yri)
+  conv_nz <- conv
+  conv_nz[is.na(conv_nz)] <- 0
+  tot_g <- as.numeric(rowsum(conv_nz, i_yri, reorder = FALSE))
+  conv_tot <- tot_g[i_yri]
+  dm_share <- conv / conv_tot
+
+  # Mean scavenging share across grazing species per (year, region_bouwman).
+  grazers <- c("Dairy cattle", "Beef cattle", "Sheep and goats")
+  k_yr <- paste0(yr, "\r", reg)
+  gs_idx <- which(item %in% grazers & ft == "scavenging")
+  scav_g <- rep(NA_real_, n)
+  if (length(gs_idx) > 0L) {
+    gs_k <- k_yr[gs_idx]
+    gs_u <- unique(gs_k)
+    gs_i <- data.table::chmatch(gs_k, gs_u)
+    gs_v <- dm_share[gs_idx]
+    gs_ok <- !is.na(gs_v)
+    gs_sum <- as.numeric(rowsum(
+      ifelse(gs_ok, gs_v, 0),
+      gs_i,
+      reorder = FALSE
+    ))
+    gs_cnt <- as.numeric(rowsum(as.numeric(gs_ok), gs_i, reorder = FALSE))
+    gs_mean <- gs_sum / gs_cnt
+    scav_g <- gs_mean[data.table::chmatch(k_yr, gs_u)]
+  }
+
+  # Own scavenging share per (year, region_bouwman, item_bouwman).
+  sc_idx <- which(ft == "scavenging")
+  scav_own <- numeric(n)
+  if (length(sc_idx) > 0L) {
+    sc_k <- k_yri[sc_idx]
+    if (anyDuplicated(sc_k) > 0L) {
+      # Preserve many-to-many join semantics on non-unique custom fixtures.
+      return(.build_bouwman_fcr_fallback(conv_bouwman, years))
+    }
+    m_sc <- data.table::chmatch(k_yri, sc_k)
+    hit_sc <- !is.na(m_sc)
+    if (any(hit_sc)) {
+      v_sc <- dm_share[sc_idx[m_sc[hit_sc]]]
+      v_sc[is.na(v_sc)] <- 0
+      scav_own[hit_sc] <- v_sc
+    }
+  }
+
+  # Append synthetic scavenging rows for monogastrics (from crops rows).
+  mc_idx <- which(item %in% c("Pigs", "Poultry") & ft == "crops")
+  if (length(mc_idx) > 0L) {
+    yr <- c(yr, yr[mc_idx])
+    reg <- c(reg, reg[mc_idx])
+    item <- c(item, item[mc_idx])
+    ft <- c(ft, rep.int("scavenging", length(mc_idx)))
+    conv <- c(conv, conv[mc_idx])
+    conv_tot <- c(conv_tot, conv_tot[mc_idx])
+    scav_g <- c(scav_g, scav_g[mc_idx])
+    scav_own <- c(scav_own, scav_own[mc_idx])
+  }
+
+  # Append 1950 anchor rows cloned from 1970 with >= 0.1 grazer scavenging floor.
+  y70_idx <- which(yr == 1970L)
+  if (length(y70_idx) > 0L) {
+    sg70 <- scav_g[y70_idx]
+    low70 <- !is.na(sg70) & sg70 < 0.1
+    if (any(low70)) {
+      sg70[low70] <- 0.1
+    }
+    yr <- c(yr, rep.int(1950L, length(y70_idx)))
+    reg <- c(reg, reg[y70_idx])
+    item <- c(item, item[y70_idx])
+    ft <- c(ft, ft[y70_idx])
+    conv <- c(conv, conv[y70_idx])
+    conv_tot <- c(conv_tot, conv_tot[y70_idx])
+    scav_g <- c(scav_g, sg70)
+    scav_own <- c(scav_own, scav_own[y70_idx])
+  }
+
+  fcr <- conv * (1 - scav_g)
+  is_scav_ft <- !is.na(ft) & ft == "scavenging"
+  if (any(is_scav_ft)) {
+    fcr[is_scav_ft] <- conv_tot[is_scav_ft] * scav_g[is_scav_ft]
+  }
+  has_own <- !is.na(scav_own) & scav_own != 0
+  if (any(has_own)) {
+    fcr[has_own] <- conv[has_own]
+  }
+
+  out <- .interp_bouwman_series(yr, reg, item, ft, fcr, "fcr", years)
+  whep_carry_access(out, conv_bouwman)
+}
+
+# Direct piecewise-linear interpolation of Bouwman coefficient series across
+# calendar years (linear between anchors, constant carry-backward/forward
+# outside the anchor span — identical to tidyr::complete() + fill_linear()).
+.interp_bouwman_series <- function(
+  yr,
+  reg,
+  item,
+  ft,
+  vals,
+  val_col,
+  years,
+  include_source = FALSE
+) {
+  target_years <- sort(unique(as.integer(years)))
+  n_t <- length(target_years)
+  src_col <- paste0("source_", val_col)
+  if (length(yr) == 0L || n_t == 0L) {
+    cols <- list(
+      year = integer(),
+      region_bouwman = character(),
+      item_bouwman = character(),
+      feed_type = character()
+    )
+    cols[[val_col]] <- numeric()
+    if (include_source) {
+      cols[[src_col]] <- character()
+    }
+    return(tibble::new_tibble(cols, nrow = 0L))
+  }
+
+  s_key <- paste0(ft, "\r", reg, "\r", item)
+  sy_key <- paste0(yr, "\r", s_key)
+  if (anyDuplicated(sy_key) > 0L) {
+    dt <- data.table::setDT(list(
+      year = yr,
+      region_bouwman = reg,
+      item_bouwman = item,
+      feed_type = ft
+    ))
+    dt[[val_col]] <- vals
+    return(.interp_bouwman_fallback(dt, val_col, target_years, include_source))
+  }
+
+  first_s <- which(!duplicated(s_key))
+  ord_s <- order(ft[first_s], reg[first_s], item[first_s], na.last = TRUE)
+  first_s <- first_s[ord_s]
+  u_key <- s_key[first_s]
+  k_reg <- reg[first_s]
+  k_item <- item[first_s]
+  k_ft <- ft[first_s]
+  n_s <- length(first_s)
+
+  u_yrs <- sort(unique(yr))
+  n_a <- length(u_yrs)
+
+  s_idx <- data.table::chmatch(s_key, u_key)
+  a_idx <- match(yr, u_yrs)
+  mat <- matrix(NA_real_, nrow = n_s, ncol = n_a)
+  mat[cbind(s_idx, a_idx)] <- as.numeric(vals)
+
+  out_mat <- matrix(NA_real_, nrow = n_s, ncol = n_t)
+  src_mat <- if (include_source) {
+    matrix("Gap not filled", nrow = n_s, ncol = n_t)
+  }
+  has_na <- anyNA(mat)
+  complete_rows <- if (has_na) {
+    which(rowSums(is.na(mat)) == 0L)
+  } else {
+    seq_len(n_s)
+  }
+
+  if (length(complete_rows) > 0L) {
+    m_ok <- if (has_na) mat[complete_rows, , drop = FALSE] else mat
+    pos <- findInterval(target_years, u_yrs)
+    for (j in seq_len(n_t)) {
+      y <- target_years[[j]]
+      p <- pos[[j]]
+      if (p <= 0L) {
+        out_mat[complete_rows, j] <- m_ok[, 1L]
+        if (include_source) {
+          src_mat[complete_rows, j] <- "First value carried backwards"
+        }
+      } else if (p >= n_a) {
+        out_mat[complete_rows, j] <- m_ok[, n_a]
+        if (include_source) {
+          src_mat[complete_rows, j] <- if (y == u_yrs[[n_a]]) {
+            "Original"
+          } else {
+            "Last value carried forward"
+          }
+        }
+      } else if (y == u_yrs[[p]]) {
+        out_mat[complete_rows, j] <- m_ok[, p]
+        if (include_source) {
+          src_mat[complete_rows, j] <- "Original"
+        }
+      } else {
+        w <- (y - u_yrs[[p]]) / (u_yrs[[p + 1L]] - u_yrs[[p]])
+        out_mat[complete_rows, j] <- m_ok[, p] +
+          w * (m_ok[, p + 1L] - m_ok[, p])
+        if (include_source) {
+          src_mat[complete_rows, j] <- "Linear interpolation"
+        }
+      }
+    }
+  }
+
+  if (has_na) {
+    sparse_rows <- setdiff(seq_len(n_s), complete_rows)
+    for (i in sparse_rows) {
+      row_v <- mat[i, ]
+      ok <- !is.na(row_v)
+      n_ok <- sum(ok)
+      if (n_ok == 0L) {
+        next
+      }
+      x_ok <- u_yrs[ok]
+      y_ok <- row_v[ok]
+      if (n_ok == 1L) {
+        out_mat[i, ] <- rep(y_ok[[1L]], n_t)
+      } else {
+        out_mat[i, ] <- stats::approx(
+          x = x_ok,
+          y = y_ok,
+          xout = target_years,
+          rule = 2
+        )$y
+      }
+      if (include_source) {
+        s_row <- rep.int("Linear interpolation", n_t)
+        s_row[target_years < x_ok[[1L]]] <- "First value carried backwards"
+        s_row[target_years > x_ok[[n_ok]]] <- "Last value carried forward"
+        s_row[target_years %in% x_ok] <- "Original"
+        src_mat[i, ] <- s_row
+      }
+    }
+  }
+
+  cols <- list(
+    year = rep(target_years, each = n_s),
+    region_bouwman = rep(k_reg, times = n_t),
+    item_bouwman = rep(k_item, times = n_t),
+    feed_type = rep(k_ft, times = n_t)
+  )
+  cols[[val_col]] <- as.vector(out_mat)
+  if (include_source) {
+    cols[[src_col]] <- as.vector(src_mat)
+  }
+  tibble::new_tibble(cols, nrow = n_s * n_t)
+}
+
+.build_bouwman_fcr_fallback <- function(conv_bouwman, years) {
   conv <- tibble::as_tibble(conv_bouwman) |>
     dplyr::rename(feed_type = dplyr::any_of("feedtype")) |>
     dplyr::rename(region_bouwman = dplyr::any_of("region")) |>
@@ -194,7 +472,6 @@
     min(c(years, 1950L, conv$year), na.rm = TRUE),
     max(c(years, conv$year), na.rm = TRUE)
   )
-
   conv |>
     dplyr::mutate(
       conversion_tot = sum(.data$conversion, na.rm = TRUE),
@@ -224,12 +501,7 @@
           df |>
             dplyr::filter(.data$feed_type == "scavenging") |>
             dplyr::rename(dm_share_scav = "dm_share") |>
-            dplyr::select(
-              year,
-              region_bouwman,
-              item_bouwman,
-              dm_share_scav
-            ),
+            dplyr::select(year, region_bouwman, item_bouwman, dm_share_scav),
           by = c("year", "region_bouwman", "item_bouwman")
         )
     })() |>
@@ -284,8 +556,45 @@
       time_col = year,
       .by = c("feed_type", "region_bouwman", "item_bouwman")
     ) |>
-    dplyr::filter(.data$year %in% years) |>
-    dplyr::select(year, region_bouwman, item_bouwman, feed_type, fcr)
+    dplyr::filter(.data$year %in% years, !is.na(.data$region_bouwman)) |>
+    dplyr::select(year, region_bouwman, item_bouwman, feed_type, fcr) |>
+    whep_carry_access(conv_bouwman)
+}
+
+.interp_bouwman_fallback <- function(
+  dt,
+  val_col,
+  target_years,
+  include_source = FALSE
+) {
+  all_years <- seq(
+    min(c(target_years, dt$year), na.rm = TRUE),
+    max(c(target_years, dt$year), na.rm = TRUE)
+  )
+  val_sym <- rlang::sym(val_col)
+  out <- tibble::as_tibble(as.list(dt)) |>
+    dplyr::right_join(tibble::tibble(year = all_years), by = "year") |>
+    tidyr::complete(
+      year,
+      tidyr::nesting(feed_type, region_bouwman, item_bouwman)
+    ) |>
+    dplyr::arrange(
+      .data$year,
+      .data$feed_type,
+      .data$region_bouwman,
+      .data$item_bouwman
+    ) |>
+    fill_linear(
+      !!val_sym,
+      time_col = year,
+      .by = c("feed_type", "region_bouwman", "item_bouwman")
+    ) |>
+    dplyr::filter(.data$year %in% target_years)
+  keep_cols <- c("year", "region_bouwman", "item_bouwman", "feed_type", val_col)
+  if (include_source) {
+    keep_cols <- c(keep_cols, paste0("source_", val_col))
+  }
+  dplyr::select(out, dplyr::all_of(keep_cols))
 }
 
 .build_feed_demand <- function(
@@ -313,10 +622,10 @@
 
   out <- dplyr::bind_rows(demand_fcr, demand_head)
   keep <- !is.na(out$polity_code) & !is.na(out$feed_type)
-  if (all(keep)) {
-    return(out)
+  if (!all(keep)) {
+    out <- out[keep, , drop = FALSE]
   }
-  out[keep, , drop = FALSE]
+  whep_carry_access(out, primary_prod, fcr)
 }
 
 .empty_feed_demand_aft <- function() {
@@ -425,7 +734,11 @@
     by = c("year", "polity_code", "live_anim", "live_anim_code", "feed_type")
   ]
   data.table::setnames(agg, ".fi_x", "demand_aft")
-  tibble::as_tibble(as.list(agg))
+  whep_carry_access(
+    tibble::new_tibble(as.list(agg), nrow = nrow(agg)),
+    primary_prod,
+    fcr
+  )
 }
 
 .build_feed_demand_head <- function(
@@ -542,40 +855,61 @@
     by = c("year", "polity_code", "live_anim", "live_anim_code", "feed_type")
   ]
   data.table::setnames(agg, ".fi_x", "demand_aft")
-  tibble::as_tibble(as.list(agg))
+  whep_carry_access(
+    tibble::new_tibble(as.list(agg), nrow = nrow(agg)),
+    primary_prod,
+    fcr
+  )
 }
 
 .feed_items_lookup <- function(items_full) {
-  tibble::as_tibble(items_full) |>
-    dplyr::transmute(
-      item_cbs = .data$item_cbs,
-      item_cbs_code = as.integer(.data$item_cbs_code),
-      feedtype_graniv = .data$feedtype_graniv,
-      feedtype_grazers = .data$feedtype_grazers,
-      Name_biomass = .data$Name_biomass
-    ) |>
-    dplyr::distinct(.data$item_cbs_code, .keep_all = TRUE)
+  ic <- as.integer(items_full$item_cbs_code)
+  keep <- !duplicated(ic)
+  whep_carry_access(
+    tibble::new_tibble(
+      list(
+        item_cbs = items_full$item_cbs[keep],
+        item_cbs_code = ic[keep],
+        feedtype_graniv = items_full$feedtype_graniv[keep],
+        feedtype_grazers = items_full$feedtype_grazers[keep],
+        Name_biomass = items_full$Name_biomass[keep]
+      ),
+      nrow = sum(keep)
+    ),
+    items_full
+  )
 }
 
 .feed_prod_lookup <- function(items_prod_full) {
-  tibble::as_tibble(items_prod_full) |>
-    dplyr::transmute(
-      item_prod_code = as.character(.data$item_prod_code),
-      group = .data$group,
-      live_anim = .data$live_anim,
-      live_anim_code = as.integer(.data$live_anim_code)
-    ) |>
-    dplyr::filter(!is.na(.data$item_prod_code)) |>
-    dplyr::distinct(.data$item_prod_code, .keep_all = TRUE)
+  ipc <- as.character(items_prod_full$item_prod_code)
+  keep <- !is.na(ipc) & !duplicated(ipc)
+  whep_carry_access(
+    tibble::new_tibble(
+      list(
+        item_prod_code = ipc[keep],
+        group = items_prod_full$group[keep],
+        live_anim = items_prod_full$live_anim[keep],
+        live_anim_code = as.integer(items_prod_full$live_anim_code[keep])
+      ),
+      nrow = sum(keep)
+    ),
+    items_prod_full
+  )
 }
 
 .feed_biomass_lookup <- function(biomass_coefs) {
-  tibble::as_tibble(biomass_coefs) |>
-    dplyr::transmute(
-      Name_biomass = .data$Name_biomass,
-      product_kgdm_kgfm = .data$Product_kgDM_kgFM
-    ) |>
-    dplyr::distinct(.data$Name_biomass, .keep_all = TRUE)
+  nb <- biomass_coefs$Name_biomass
+  keep <- !duplicated(nb)
+  whep_carry_access(
+    tibble::new_tibble(
+      list(
+        Name_biomass = nb[keep],
+        product_kgdm_kgfm = biomass_coefs$Product_kgDM_kgFM[keep]
+      ),
+      nrow = sum(keep)
+    ),
+    biomass_coefs
+  )
 }
 
 # Bouwman feed region per polity, as a WEIGHTED lookup: one row per
@@ -782,7 +1116,11 @@
   cols <- lapply(as.list(df), `[`, all_rows)
   cols$region_bouwman <- reg_nm[all_regs]
   cols$region_weight <- data.table::fcoalesce(reg_wt[all_regs], 1)
-  tibble::new_tibble(cols, nrow = length(all_rows))
+  whep_carry_access(
+    tibble::new_tibble(cols, nrow = length(all_rows)),
+    df,
+    regs_codes
+  )
 }
 
 .empty_bouwman_fcr <- function() {

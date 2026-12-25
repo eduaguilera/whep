@@ -378,6 +378,7 @@ test_that("a pin with no polity_code column says so instead of passing", {
 })
 
 test_that(".polities_by_year reads real validity spans including live overlap polities without fabricating pre-1961 polities", {
+  testthat::skip_if_not_installed("sf")
   p1900 <- whep:::.polities_by_year(1900L)
   expect_equal(names(p1900), c("year", "polity_code"))
   expect_false("area_code" %in% names(p1900))
@@ -818,4 +819,50 @@ test_that(".warn_stale_hist_land accepts live overlap polities and flags out-of-
     whep:::.warn_stale_hist_land(out_of_span_ov, 1900L),
     "resolve to a different polity today"
   )
+})
+
+test_that("build_historical_land_areas share cache preserves parity and restricted provenance", {
+  sup <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~start_year, ~end_year, ~cell_area_ha, ~polity_area_ha, ~support_role,
+    -3.75, 40.25, "ESP-1800-2025", 1900L,       1965L,     250000,        250000,          "partition",
+    2.25,  48.75, "FRA-1919-2025", 1900L,       1965L,     250000,        250000,          "partition",
+    2.25,  48.75, "BLX-1850-1999", 1900L,       1965L,     250000,        125000,          "overlap"
+  )
+  pa <- tidyr::expand_grid(
+    year = 1950:1954,
+    polity_code = c("ESP-1800-2025", "FRA-1919-2025", "BLX-1850-1999")
+  )
+  ca <- tidyr::expand_grid(
+    year = 1950:1954,
+    cell = c(1L, 2L),
+    land_use = c("cropland", "grassland")
+  ) |>
+    dplyr::mutate(
+      lon = ifelse(.data$cell == 1L, -3.75, 2.25),
+      lat = ifelse(.data$cell == 1L, 40.25, 48.75),
+      area_ha = 100000 + (.data$year - 1950L) * 5000
+    ) |>
+    dplyr::select("year", "lon", "lat", "land_use", "area_ha") |>
+    dplyr::mutate(data_access = "restricted") |>
+    whep::whep_carry_access()
+
+  out_lvl <- whep::build_historical_land_areas(
+    years = 1950:1954,
+    boundary_step = "level_step",
+    data = list(polity_areas = pa, support = sup, cell_areas = ca)
+  )
+  out_rel <- whep::build_historical_land_areas(
+    years = 1950:1954,
+    boundary_step = "relink",
+    data = list(polity_areas = pa, support = sup, cell_areas = ca)
+  )
+
+  expect_identical(whep::whep_data_access(out_lvl), "restricted")
+  expect_identical(whep::whep_data_access(out_rel), "restricted")
+  expect_null(attr(out_lvl, ".internal.selfref", exact = TRUE))
+  expect_null(attr(out_rel, ".internal.selfref", exact = TRUE))
+  # With unchanged borders, relink equals level_step within floating tolerance.
+  expect_equal(out_rel$Cropland, out_lvl$Cropland, tolerance = 1e-12)
+  expect_equal(out_rel$Pasture, out_lvl$Pasture, tolerance = 1e-12)
+  expect_equal(out_lvl$agriland, out_lvl$Cropland + out_lvl$Pasture)
 })

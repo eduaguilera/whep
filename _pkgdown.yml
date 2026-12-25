@@ -97,6 +97,7 @@ reference:
   - map_irrig_rf_ratios
   - diagnose_irrig_rf_coverage
   - diagnose_grid_polity_shift
+  - diagnose_spatialize_expansion
   - read_glw_density
   - admin_shares_prototype
   - admin_shares_schema
@@ -433,6 +434,7 @@ reference:
   - diagnose_soc_depth_profile
   - adjust_humification_for_cn
   - diagnose_humification_cn_drift
+  - diagnose_humified_weighting
   - read_luh2_landuse
   - read_lpjml_crop_cover
   - read_lpjml_natural_cover
@@ -476,12 +478,15 @@ reference:
   - get_processing_coefs
   - get_wide_cbs
   - get_livestock_cbs
+  - read_fishstat_production
+  - map_fishstat_to_cbs
 - subtitle: Trade
   desc: >
     Bilateral trade datasets.
   contents:
   - get_bilateral_trade
   - diagnose_head_trade_seeding
+  - diagnose_bilateral_unit_dedup
 - subtitle: Nitrogen cycles
   desc: >
     Nitrogen inputs, outputs, production, and destinies for Spain.
@@ -787,12 +792,15 @@ reference:
   - assert_footprint_invariants
   - check_supply_use_balance
   - diagnose_fbs_trade_mechanisms
+  - diagnose_pre1961_fish_production
   - diagnose_meat_nes_backcast
   - diagnose_zero_stock_effect
   - diagnose_stock_vintage_footprint
   - diagnose_tobacco_manufacturing
   - diagnose_cereal_bran
   - diagnose_french_dom_crop_gap
+  - diagnose_fodder_level_jumps
+  - diagnose_int_yield_seam_jumps
   - check_series_jumps
   - check_keys_complete
   - key_lattice_gaps
@@ -855,6 +863,7 @@ reference:
   - build_cell_moisture_regime
   - livestock_emissions_to_kt
   - calculate_enteric_ch4
+  - diagnose_enteric_ch4_tier_gap
   - calculate_manure_emissions
   - manure_engine_options
   - get_typical_animal_mass

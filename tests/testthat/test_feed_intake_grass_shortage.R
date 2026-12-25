@@ -741,3 +741,52 @@ test_that("diagnose_grass_shortage handles CBS inputs, empty frames, uncelled po
     class = "whep_grass_shortage_schema"
   )
 })
+
+test_that("diagnose_grass_shortage collapses mixed methods and preserves whep_restricted_tbl", {
+  mark_res <- function(df) {
+    attr(df, "whep_access") <- "restricted"
+    whep::whep_carry_access(df)
+  }
+  mixed <- tibble::tribble(
+    ~year, ~territory,      ~sub_territory, ~livestock_category, ~item_cbs_code, ~feed_group, ~feed_quality, ~demand_dm_t, ~intake_dm_t, ~scaling_factor, ~hierarchy_level,           ~method_grass_shortage,
+    2010L, "IND-1949-2025", "75.25_25.25",  "Cattle_meat",       NA_integer_,    "grass",     "grass",       100,          40,           0.4,             "6_grassland_unlimited",    "polity_room",
+    2010L, "IND-1949-2025", "75.75_25.25",  "Cattle_meat",       NA_integer_,    "grass",     "grass",       0,            20,           NA_real_,        "9_grass_polity_room",      "drop",
+    2010L, "ETH-1993-2025", "38.25_8.25",   "Cattle_meat",       NA_integer_,    "grass",     "grass",       50,           50,           1.0,             "6_grassland_unlimited",    NA_character_
+  )
+  ga <- tibble::tribble(
+    ~year, ~territory,      ~sub_territory, ~grass_avail_dm_t,
+    2010L, "IND-1949-2025", "75.25_25.25",  40,
+    2010L, "IND-1949-2025", "75.75_25.25",  20,
+    2010L, "ETH-1993-2025", "38.25_8.25",   50
+  )
+
+  d_mix <- whep::diagnose_grass_shortage(
+    mark_res(mixed),
+    grass_availability = ga
+  )
+  expect_s3_class(d_mix, "whep_restricted_tbl")
+  expect_identical(whep::whep_data_access(d_mix), "restricted")
+  expect_null(attr(d_mix, ".internal.selfref"))
+  expect_identical(
+    d_mix$method_grass_shortage[d_mix$polity_code == "IND-1949-2025"],
+    "drop+polity_room"
+  )
+  expect_true(is.na(
+    d_mix$method_grass_shortage[d_mix$polity_code == "ETH-1993-2025"]
+  ))
+
+  # .apply_grass_shortage also preserves whep_restricted_tbl provenance.
+  base_res <- tibble::tribble(
+    ~year, ~territory,      ~sub_territory, ~livestock_category, ~item_cbs_code, ~feed_group, ~feed_quality, ~demand_dm_t, ~intake_dm_t, ~scaling_factor, ~hierarchy_level,        ~requested_item, ~source_compartment, ~fixed_demand, ~method_feed_eligibility,
+    2010L, "IND-1949-2025", "75.25_25.25",  "Cattle_meat",       NA_integer_,    "grass",     "grass",       100,          40,           0.4,             "6_grassland_unlimited", NA_integer_,     "75.25_25.25",       TRUE,          "feed_table"
+  )
+  sh_res <- whep:::.apply_grass_shortage(
+    mark_res(base_res),
+    ga,
+    method = "polity_room_and_beyond"
+  )
+  expect_s3_class(sh_res, "whep_restricted_tbl")
+  expect_identical(whep::whep_data_access(sh_res), "restricted")
+  expect_null(attr(sh_res, ".internal.selfref"))
+  expect_equal(sum(sh_res$intake_dm_t), 100, tolerance = 1e-12)
+})

@@ -1026,3 +1026,82 @@ testthat::test_that("aggregate species split refuses a moved heads unit label", 
   testthat::expect_identical(cnd$absent, "heads")
   testthat::expect_true("head" %in% cnd$observed)
 })
+
+testthat::test_that("gridded emissions handle duplicate keys and fallback", {
+  # Cell 1 has per-cell feed; cell 2 falls back to national_feed.
+  # Duplicate cell-species rows must sum to the same total as a pre-summed row.
+  grid_dup <- tibble::tribble(
+    ~lon,  ~lat, ~year, ~polity_code,    ~species_group,
+    ~heads, ~milk_yield_kg_day,
+    34.25, -0.25, 1961L, "SLE-1961-2025", "cattle_dairy",
+    60000,                  5,
+    34.25, -0.25, 1961L, "SLE-1961-2025", "cattle_dairy",
+    60000,                  5,
+    34.75,  0.25, 1961L, "SLE-1961-2025", "cattle_dairy",
+    80000,                  5,
+    34.25, -0.25, 1961L, "SLE-1961-2025", "cattle_non_dairy",
+    50000,           NA_real_
+  )
+  partial_intake <- tibble::tribble(
+    ~year, ~polity_code,    ~sub_territory, ~live_anim_code, ~item_cbs_code,
+    ~intake_dry_matter,
+    1961L, "SLE-1961-2025", "34.25_-0.25",  960L,            2591L,
+    9000,
+    1961L, "SLE-1961-2025", "34.25_-0.25",  961L,            2105L,
+    4000
+  )
+
+  res_t2 <- whep::build_gridded_livestock_emissions(
+    grid_dup,
+    method_diet = "per_cell_feed",
+    tier = 2,
+    options = list(mms_region = "resolve"),
+    data = list(cell_climate = .climate_fixture(), feed_intake = partial_intake)
+  )
+  testthat::expect_true(tibble::is_tibble(res_t2))
+  testthat::expect_null(attr(res_t2, ".internal.selfref"))
+  testthat::expect_identical(nrow(res_t2), 3L)
+  testthat::expect_setequal(
+    res_t2$method_diet,
+    c("per_cell_feed", "national_feed")
+  )
+
+  ref_t2 <- whep::build_gridded_livestock_emissions(
+    .grid_fixture(),
+    method_diet = "per_cell_feed",
+    tier = 2,
+    options = list(mms_region = "resolve"),
+    data = list(cell_climate = .climate_fixture(), feed_intake = partial_intake)
+  )
+  # Duplicate rows with identical heads (60k + 60k) group on heads = 60k,
+  # summing emissions to match a single 120k row.
+  for (col in c("enteric_ch4_kt", "manure_ch4_kt", "manure_n2o_kt")) {
+    testthat::expect_equal(
+      sum(res_t2[[col]]),
+      sum(ref_t2[[col]]),
+      tolerance = 1e-12
+    )
+  }
+
+  # Tier 1 duplicate cell-species key path also sums identically.
+  res_t1 <- whep::build_gridded_livestock_emissions(
+    grid_dup,
+    method_diet = "uniform_medium",
+    tier = 1,
+    data = list(cell_climate = .climate_fixture())
+  )
+  ref_t1 <- whep::build_gridded_livestock_emissions(
+    .grid_fixture(),
+    method_diet = "uniform_medium",
+    tier = 1,
+    data = list(cell_climate = .climate_fixture())
+  )
+  testthat::expect_identical(nrow(res_t1), 3L)
+  for (col in c("enteric_ch4_kt", "manure_ch4_kt", "manure_n2o_kt")) {
+    testthat::expect_equal(
+      sum(res_t1[[col]]),
+      sum(ref_t1[[col]]),
+      tolerance = 1e-12
+    )
+  }
+})

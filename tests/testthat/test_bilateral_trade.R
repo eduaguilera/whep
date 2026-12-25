@@ -1788,3 +1788,102 @@ testthat::test_that(".prefer_flow_direction and .seed_bilateral_trade handle edg
   testthat::expect_equal(nrow(seeded), 1L)
   testthat::expect_false("unit" %in% names(seeded))
 })
+
+testthat::test_that(".ipf_2d matches .ras_iterate on disconnected infeasible and larger matrices", {
+  # Disconnected infeasible blocks hit max_iter = 1000L and exercise the
+  # scaling-vector absorption guard so neither u nor v can overflow.
+  m_disc <- matrix(0, nrow = 4L, ncol = 4L)
+  m_disc[1:2, 1:2] <- matrix(c(0, 1, 1, 0), nrow = 2L)
+  m_disc[3:4, 3:4] <- matrix(c(0, 1, 1, 0), nrow = 2L)
+  tr_disc <- c(100, 100, 50, 50)
+  tc_disc <- c(50, 50, 100, 100)
+  fast_disc <- whep:::.ipf_2d(m_disc, tr_disc, tc_disc, max_iter = 1000L)
+  ref_disc <- whep:::.ras_iterate(m_disc, tr_disc, tc_disc, max_iter = 1000L)$m
+  testthat::expect_false(anyNA(fast_disc))
+  testthat::expect_true(all(is.finite(fast_disc)))
+  testthat::expect_equal(fast_disc, ref_disc, tolerance = 1e-12)
+
+  # 16x16 dense matrix with zero margins and wide dynamic range.
+  set.seed(101L)
+  n <- 16L
+  seed <- matrix(stats::rexp(n * n, rate = 1 / 50), nrow = n, ncol = n)
+  diag(seed) <- 0
+  tr <- c(stats::rexp(12L, rate = 1 / 5000), rep(0, 4L))
+  tc <- c(rep(0, 3L), stats::rexp(13L, rate = 1 / 5000))
+  tot <- min(sum(tr), sum(tc))
+  tr <- tr * tot / sum(tr)
+  tc <- tc * tot / sum(tc)
+  fast_lg <- whep:::.ipf_2d(seed, tr, tc, max_iter = 500L, tol = 0.1)
+  ref_lg <- whep:::.ras_iterate(seed, tr, tc, max_iter = 500L, tol = 0.1)$m
+  testthat::expect_equal(fast_lg, ref_lg, tolerance = 1e-11)
+})
+
+testthat::test_that("bilateral trade preserves restricted provenance and emits no selfref", {
+  raw_btd <- tibble::tribble(
+    ~year, ~polity_code,    ~partner_polity_code, ~element, ~item_cbs_code, ~unit,    ~value,
+    2010L, "DEU-1990-2025", "ESP-1800-2025",      "Export", 2511L,          "tonnes", 100,
+    2010L, "ESP-1800-2025", "DEU-1990-2025",      "Import", 2511L,          "tonnes", 95,
+    2010L, "DEU-1990-2025", "FRA-1919-2025",      "Export", 2511L,          "tonnes", 50
+  )
+  cbs <- tibble::tribble(
+    ~year, ~item_cbs_code, ~polity_code,    ~unit,    ~export, ~import,
+    2010L, 2511L,          "DEU-1990-2025", "tonnes", 150,     0,
+    2010L, 2511L,          "ESP-1800-2025", "tonnes", 0,       100,
+    2010L, 2511L,          "FRA-1919-2025", "tonnes", 0,       50
+  )
+
+  r_btd <- whep::whep_carry_access(
+    raw_btd,
+    tibble::tibble(data_access = "restricted")
+  )
+  r_cbs <- whep::whep_carry_access(
+    cbs,
+    tibble::tibble(data_access = "restricted")
+  )
+
+  cleaned <- whep:::.clean_bilateral_trade(r_btd, resolve_legacy = TRUE)
+  testthat::expect_identical(whep::whep_data_access(cleaned), "restricted")
+  testthat::expect_null(attr(cleaned, ".internal.selfref"))
+
+  codes <- whep:::.get_all_country_codes(cleaned, cbs)
+  nested_from_btd <- whep:::.nest_by_year_item_code(
+    cleaned,
+    cbs,
+    codes,
+    "drop",
+    "target"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(nested_from_btd),
+    "restricted"
+  )
+  testthat::expect_null(attr(nested_from_btd, ".internal.selfref"))
+  testthat::expect_null(
+    attr(nested_from_btd$bilateral_trade[[1L]], ".internal.selfref")
+  )
+  testthat::expect_null(
+    attr(nested_from_btd$total_trade[[1L]], ".internal.selfref")
+  )
+
+  # Restricted CBS with public bilateral rows also propagates provenance.
+  pub_clean <- whep:::.clean_bilateral_trade(raw_btd, resolve_legacy = TRUE)
+  nested_from_cbs <- whep:::.nest_by_year_item_code(
+    pub_clean,
+    r_cbs,
+    codes,
+    "drop",
+    "target"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(nested_from_cbs),
+    "restricted"
+  )
+
+  # End-to-end get_bilateral_trade() preserves restricted provenance.
+  testthat::local_mocked_bindings(
+    whep_read_file = function(alias, ...) r_btd
+  )
+  res <- whep::get_bilateral_trade(cbs = cbs)
+  testthat::expect_identical(whep::whep_data_access(res), "restricted")
+  testthat::expect_null(attr(res, ".internal.selfref"))
+})

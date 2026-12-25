@@ -1935,3 +1935,66 @@ testthat::test_that("build_human_n runs natively on pure polity_code with exact 
     class = "whep_human_n_area_code_unresolved"
   )
 })
+
+testthat::test_that("multi-ring nearest relocation conserves mass across saturated and stranded polities", {
+  # Polity A has two competing no-cropland sources, an intermediate saturated
+  # ring (ring 2), a farther sink with spare room (ring 4), and partial room
+  # exhaustion. Polity B has zero cropland so its entire load strands.
+  cp <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~polity_frac,
+    0.25, 0.25, "ESP-1975-2025", 1,
+    0.75, 0.25, "ESP-1975-2025", 1,
+    1.25, 0.25, "ESP-1975-2025", 1,
+    2.25, 0.25, "ESP-1975-2025", 1,
+    5.25, 0.25, "FRA-1962-2025", 1
+  )
+  crop <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~year, ~cropland_ha,
+    0.25, 0.25, "ESP-1975-2025", 2010L, 0,
+    0.75, 0.25, "ESP-1975-2025", 2010L, 0,
+    1.25, 0.25, "ESP-1975-2025", 2010L, 100,
+    2.25, 0.25, "ESP-1975-2025", 2010L, 200,
+    5.25, 0.25, "FRA-1962-2025", 2010L, 0
+  )
+  pop <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~year, ~population,
+    0.25, 0.25, "ESP-1975-2025", 2010L, 4e5,
+    0.75, 0.25, "ESP-1975-2025", 2010L, 3e5,
+    5.25, 0.25, "FRA-1962-2025", 2010L, 1e5
+  )
+  rate <- whep:::.human_kgn_cap_series(2010L, "total")$human_kgn_cap[[1L]]
+  expected_total <- sum(pop$population) * rate / 1000
+
+  out <- suppressWarnings(whep::build_human_n(
+    years = 2010L,
+    population_basis = "total",
+    data = list(
+      cell_polity = cp,
+      cropland_ha = crop,
+      total_population = pop
+    ),
+    method_residual = "nearest",
+    method_local_residual = "room_cap"
+  ))
+  diag <- attr(out, "human_n_undelivered")
+
+  testthat::expect_equal(sum(out$human_n_t), expected_total, tolerance = 1e-12)
+  testthat::expect_equal(diag$human_n_t, expected_total, tolerance = 1e-12)
+  testthat::expect_equal(
+    diag$relocated_t + diag$stranded_t,
+    diag$undelivered_t,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    sum(out$human_n_relocated_t),
+    diag$relocated_t,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    sum(out$human_n_stranded_t),
+    diag$stranded_t,
+    tolerance = 1e-12
+  )
+  testthat::expect_null(attr(out, ".internal.selfref"))
+  testthat::expect_null(attr(diag, ".internal.selfref"))
+})

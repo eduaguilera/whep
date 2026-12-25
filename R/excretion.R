@@ -119,37 +119,36 @@
 estimate_n_excretion <- function(intake, options = list()) {
   opt <- .excretion_options(options)
   .check_cbs_shaped_intake(intake)
-  intake <- .ensure_excretion_territory(intake)
-  .check_intake_cols(intake)
+  intake_in <- .ensure_excretion_territory(intake)
+  .check_intake_cols(intake_in)
 
-  .excretion_aggregate(intake, opt) |>
-    .calc_excretion_n(opt) |>
-    .calc_excretion_c(opt) |>
-    dplyr::mutate(
-      method_n_excretion = opt$method,
-      method_vs = opt$method_vs,
-      method_digestibility = opt$method_digestibility,
-      method_c_excretion = opt$method_c,
-      method_forage_n = opt$forage_n
-    ) |>
-    dplyr::select(
-      "year",
-      "territory",
-      "sub_territory",
-      "livestock_category",
-      "n_intake",
-      "n_excretion",
-      "c_excretion",
-      "vs_excretion",
-      "method_n_excretion",
-      "method_vs",
-      "method_digestibility",
-      "method_c_excretion",
-      "method_forage_n"
-    )
+  agg <- .excretion_aggregate(intake_in, opt)
+  agg <- .calc_excretion_n(agg, opt)
+  n_out <- nrow(agg)
+  out <- tibble::new_tibble(
+    list(
+      year = agg$year,
+      territory = agg$territory,
+      sub_territory = agg$sub_territory,
+      livestock_category = agg$livestock_category,
+      n_intake = agg$n_intake,
+      n_excretion = agg$n_excretion,
+      c_excretion = agg$vs_excretion * opt$c_vs_fraction,
+      vs_excretion = agg$vs_excretion,
+      method_n_excretion = rep(opt$method, n_out),
+      method_vs = rep(opt$method_vs, n_out),
+      method_digestibility = rep(opt$method_digestibility, n_out),
+      method_c_excretion = rep(opt$method_c, n_out),
+      method_forage_n = rep(opt$forage_n, n_out)
+    ),
+    nrow = n_out
+  )
+  whep_carry_access(out, intake, opt$product_n)
 }
 
 # Private helpers ----
+
+.excretion_cache <- new.env(parent = emptyenv())
 
 .excretion_options <- function(options) {
   opt <- utils::modifyList(
@@ -270,18 +269,22 @@ estimate_n_excretion <- function(intake, options = list()) {
 .excretion_aggregate <- function(intake, opt) {
   n_rows <- nrow(intake)
   if (n_rows == 0L) {
-    return(tibble::tibble(
-      year = intake$year[0],
-      territory = intake$territory[0],
-      sub_territory = intake$sub_territory[0],
-      livestock_category = intake$livestock_category[0],
-      bo_category = character(),
-      n_intake = numeric(),
-      vs_excretion = numeric()
+    return(tibble::new_tibble(
+      list(
+        year = intake$year[0L],
+        territory = intake$territory[0L],
+        sub_territory = intake$sub_territory[0L],
+        livestock_category = intake$livestock_category[0L],
+        bo_category = character(),
+        n_intake = numeric(),
+        vs_excretion = numeric()
+      ),
+      nrow = 0L
     ))
   }
   bridge <- .species_taxonomy_bridge()
-  lc_idx <- match(intake$livestock_category, bridge$livestock_category)
+  lc_vocab <- bridge$livestock_category
+  lc_idx <- match(intake$livestock_category, lc_vocab)
   if (anyNA(lc_idx)) {
     bad <- unique(intake$livestock_category[is.na(lc_idx)])
     cli::cli_abort(
@@ -291,51 +294,114 @@ estimate_n_excretion <- function(intake, options = list()) {
 
   forage <- .forage_n_kgn_kgdm(opt$forage_n)
   feed_n <- .lookup_feed_n(intake$item_cbs_code, forage)
-  dig <- .lookup_digestibility(
+  ash_by_lc <- .lookup_ash_by_lc(bridge$species_gen)
+  vs_fac <- .lookup_vs_factor(
     lc_idx,
     intake$feed_quality,
-    bridge$livestock_category,
+    lc_vocab,
+    ash_by_lc,
     opt$method_digestibility
   )
-  ash_pct <- .lookup_ash_percent(lc_idx, bridge$species_gen)
 
   dm <- as.numeric(intake$intake_dm_t)
+  sub_t <- intake$sub_territory
+  all_na_sub <- all(is.na(sub_t))
+  if (all_na_sub) {
+    dt <- data.table::setDT(list(
+      year = intake$year,
+      territory = intake$territory,
+      .lc_idx = lc_idx,
+      .n_in = dm * feed_n,
+      .vs_dm = dm * vs_fac
+    ))
+    out <- dt[,
+      .(
+        n_intake = sum(.n_in, na.rm = TRUE),
+        vs_excretion = sum(.vs_dm, na.rm = TRUE)
+      ),
+      by = c("year", "territory", ".lc_idx")
+    ]
+    n_out <- nrow(out)
+    out_lc <- out[[".lc_idx"]]
+    return(tibble::new_tibble(
+      list(
+        year = out$year,
+        territory = out$territory,
+        sub_territory = rep(sub_t[1L], n_out),
+        livestock_category = lc_vocab[out_lc],
+        bo_category = bridge$bo_category[out_lc],
+        n_intake = out$n_intake,
+        vs_excretion = out$vs_excretion
+      ),
+      nrow = n_out
+    ))
+  }
+
   dt <- data.table::setDT(list(
     year = intake$year,
     territory = intake$territory,
-    sub_territory = intake$sub_territory,
-    livestock_category = intake$livestock_category,
-    bo_category = bridge$bo_category[lc_idx],
+    sub_territory = sub_t,
+    .lc_idx = lc_idx,
     .n_in = dm * feed_n,
-    .vs_dm = dm * (1 - dig) * (1 - ash_pct / 100)
+    .vs_dm = dm * vs_fac
   ))
   out <- dt[,
     .(
       n_intake = sum(.n_in, na.rm = TRUE),
       vs_excretion = sum(.vs_dm, na.rm = TRUE)
     ),
-    by = c(
-      "year",
-      "territory",
-      "sub_territory",
-      "livestock_category",
-      "bo_category"
-    )
+    by = c("year", "territory", "sub_territory", ".lc_idx")
   ]
-  data.table::setDF(out)
-  attr(out, ".internal.selfref") <- NULL
-  tibble::as_tibble(out)
+  n_out <- nrow(out)
+  out_lc <- out[[".lc_idx"]]
+  tibble::new_tibble(
+    list(
+      year = out$year,
+      territory = out$territory,
+      sub_territory = out$sub_territory,
+      livestock_category = lc_vocab[out_lc],
+      bo_category = bridge$bo_category[out_lc],
+      n_intake = out$n_intake,
+      vs_excretion = out$vs_excretion
+    ),
+    nrow = n_out
+  )
+}
+
+.excretion_feed_n_tbl <- function() {
+  cached <- .excretion_cache[["feed_n"]]
+  if (!is.null(cached)) {
+    return(cached)
+  }
+  tbl <- .feed_n_content_lookup()
+  .excretion_cache[["feed_n"]] <- tbl
+  tbl
 }
 
 .lookup_feed_n <- function(item_cbs_code, forage) {
-  tbl <- .feed_n_content_lookup()
+  tbl <- .excretion_feed_n_tbl()
   idx <- match(item_cbs_code, tbl$item_cbs_code)
   val <- tbl$feed_n_kgn_kgdm[idx]
   val[is.na(item_cbs_code) | is.na(val)] <- forage
   val
 }
 
-.lookup_digestibility <- function(lc_idx, feed_quality, lc_vocab, method) {
+.lookup_ash_by_lc <- function(species_gen_vocab) {
+  ash <- whep::ipcc_tier2_manure_ash
+  by_lc <- ash$ash_percent[match(species_gen_vocab, ash$category)]
+  if (anyNA(by_lc)) {
+    cli::cli_abort("No ash content for some species.")
+  }
+  by_lc
+}
+
+.lookup_vs_factor <- function(
+  lc_idx,
+  feed_quality,
+  lc_vocab,
+  ash_by_lc,
+  method
+) {
   tbl <- .digestibility_table(method)
   fq_vocab <- unique(tbl$feed_quality)
   fq_idx <- match(feed_quality, fq_vocab)
@@ -344,47 +410,54 @@ estimate_n_excretion <- function(intake, options = list()) {
     cli::cli_abort("No digestibility for feed_quality {.val {bad}}.")
   }
   n_lc <- length(lc_vocab)
-  mat <- rep(NA_real_, n_lc * length(fq_vocab))
+  n_fq <- length(fq_vocab)
+  mat <- rep(NA_real_, n_lc * n_fq)
   t_lc <- match(tbl$livestock_category, lc_vocab)
   t_fq <- match(tbl$feed_quality, fq_vocab)
-  mat[(t_fq - 1L) * n_lc + t_lc] <- tbl$digestibility
-  dig <- mat[(fq_idx - 1L) * n_lc + lc_idx]
-  if (anyNA(dig)) {
-    bad <- unique(feed_quality[is.na(dig)])
+  mat[(t_fq - 1L) * n_lc + t_lc] <- (1 - tbl$digestibility) *
+    (1 - ash_by_lc[t_lc] / 100)
+  fac <- mat[(fq_idx - 1L) * n_lc + lc_idx]
+  if (anyNA(fac)) {
+    bad <- unique(feed_quality[is.na(fac)])
     cli::cli_abort("No digestibility for feed_quality {.val {bad}}.")
   }
-  dig
-}
-
-.lookup_ash_percent <- function(lc_idx, species_gen_vocab) {
-  ash <- whep::ipcc_tier2_manure_ash
-  by_lc <- ash$ash_percent[match(species_gen_vocab, ash$category)]
-  val <- by_lc[lc_idx]
-  if (anyNA(val)) {
-    cli::cli_abort("No ash content for some species.")
-  }
-  val
+  fac
 }
 
 # One digestibility per livestock_category x feed_quality. "feed_quality" gives
 # every category the species-blind scaffold; "species_feed_quality" overwrites
-# the rows .species_digestibility() has a source for. rows_update() aborts when
-# an override names a key the scaffold lacks, so an override cannot silently
-# miss. Keyed on livestock_category, not species_gen, because Rabbits borrow
-# the Swine species_gen as a placeholder proxy and a pig digestibility is not
-# a rabbit's.
+# the rows .species_digestibility() has a source for. Keyed on
+# livestock_category, not species_gen, because Rabbits borrow the Swine
+# species_gen as a placeholder proxy and a pig digestibility is not a rabbit's.
 .digestibility_table <- function(method) {
-  base <- tidyr::crossing(
-    livestock_category = .species_taxonomy_bridge()$livestock_category,
-    .feed_quality_digestibility()
-  )
-  if (method == "feed_quality") {
-    return(base)
+  lc <- sort(unique(.species_taxonomy_bridge()$livestock_category))
+  fq_tbl <- .feed_quality_digestibility()
+  ord_fq <- order(fq_tbl$feed_quality, method = "radix")
+  fq <- fq_tbl$feed_quality[ord_fq]
+  dig_base <- fq_tbl$digestibility[ord_fq]
+  n_lc <- length(lc)
+  n_fq <- length(fq)
+  out_lc <- rep(lc, each = n_fq)
+  out_fq <- rep(fq, times = n_lc)
+  out_dig <- rep(dig_base, times = n_lc)
+  if (method != "feed_quality") {
+    over <- .species_digestibility()
+    o_lc <- match(over$livestock_category, lc)
+    o_fq <- match(over$feed_quality, fq)
+    if (anyNA(o_lc) || anyNA(o_fq)) {
+      cli::cli_abort(
+        "Species digestibility override references an unknown category or feed quality."
+      )
+    }
+    out_dig[(o_lc - 1L) * n_fq + o_fq] <- over$digestibility
   }
-  dplyr::rows_update(
-    base,
-    .species_digestibility(),
-    by = c("livestock_category", "feed_quality")
+  tibble::new_tibble(
+    list(
+      livestock_category = out_lc,
+      feed_quality = out_fq,
+      digestibility = out_dig
+    ),
+    nrow = n_lc * n_fq
   )
 }
 
@@ -446,27 +519,56 @@ estimate_n_excretion <- function(intake, options = list()) {
     out$n_excretion <- out$n_intake * (1 - ret_frac)
     return(out)
   }
-  product_n <- .ensure_excretion_territory(tibble::as_tibble(opt$product_n)) |>
-    dplyr::select(
-      "year",
-      "territory",
-      "sub_territory",
-      "livestock_category",
-      "product_n"
-    )
-  joined <- out |>
-    dplyr::left_join(
-      product_n,
-      by = c("year", "territory", "sub_territory", "livestock_category")
-    )
+  if (nrow(out) == 0L) {
+    out$product_n <- numeric()
+    out$n_excretion <- numeric()
+    return(out)
+  }
+  product_n <- .ensure_excretion_territory(tibble::as_tibble(opt$product_n))
+  key_cols <- c("year", "territory", "sub_territory", "livestock_category")
+  p_sub <- product_n$sub_territory
+  o_sub <- out$sub_territory
+  if (!identical(typeof(o_sub), typeof(p_sub))) {
+    if (is.logical(o_sub) && all(is.na(o_sub))) {
+      o_sub <- as.character(o_sub)
+      out$sub_territory <- o_sub
+    }
+    if (is.logical(p_sub) && all(is.na(p_sub))) {
+      p_sub <- as.character(p_sub)
+    }
+  }
+  p_dt <- data.table::setDT(list(
+    year = product_n$year,
+    territory = product_n$territory,
+    sub_territory = p_sub,
+    livestock_category = product_n$livestock_category,
+    product_n = product_n$product_n
+  ))
+  if (identical(typeof(o_sub), typeof(p_sub))) {
+    data.table::setkeyv(p_dt, key_cols)
+    if (anyDuplicated(p_dt, by = key_cols) == 0L) {
+      o_dt <- data.table::setDT(list(
+        year = out$year,
+        territory = out$territory,
+        sub_territory = o_sub,
+        livestock_category = out$livestock_category
+      ))
+      pn_vec <- p_dt[o_dt, on = key_cols][["product_n"]]
+      out$product_n <- pn_vec
+      .check_product_n_supplied(out)
+      pn_fill <- pn_vec
+      pn_fill[is.na(pn_fill)] <- 0
+      out$n_excretion <- pmax.int(0, out$n_intake - pn_fill)
+      return(out)
+    }
+  }
+  product_n <- product_n[c(key_cols, "product_n")]
+  joined <- dplyr::left_join(out, product_n, by = key_cols)
   .check_product_n_supplied(joined)
-  joined |>
-    dplyr::mutate(
-      n_excretion = pmax(
-        0,
-        .data$n_intake - dplyr::coalesce(.data$product_n, 0)
-      )
-    )
+  pn_fill <- joined$product_n
+  pn_fill[is.na(pn_fill)] <- 0
+  joined$n_excretion <- pmax.int(0, joined$n_intake - pn_fill)
+  joined
 }
 
 # Under `method = "intake_minus_product_n"`, a `product_n` table that joins no

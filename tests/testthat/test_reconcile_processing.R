@@ -970,3 +970,92 @@ testthat::test_that("reconcile_processing_chain aborts cleanly on invalid inputs
     "coef_upper"
   )
 })
+
+testthat::test_that("fast inner block and Schur solvers preserve exact parity, max_outer_iter=1, and restricted access", {
+  # Direct parity between .tlcp_rpj_solve_block() and reconcile_balance_block()
+  # including bound-active, stock_variation (lower = -Inf), and discrepancy cases.
+  cases <- list(
+    list(
+      x0 = c(1000, 100, 200, 300, 750),
+      sd = c(30, 5, 16, 60, 0),
+      g = c(1, 1, -1, -1, -1),
+      rhs = 0,
+      lo = c(0, 0, 0, 0, 0),
+      dsd = 0
+    ),
+    list(
+      x0 = c(100, 10, 5, 5, 250),
+      sd = c(3, 1, 20, 25, 0),
+      g = c(1, 1, -1, -1, -1),
+      rhs = 0,
+      lo = c(0, 0, 0, 0, 0),
+      dsd = 0
+    ),
+    list(
+      x0 = c(500, 50, 20, 400, -15),
+      sd = c(15, 4, 30, 0, 8),
+      g = c(1, -1, -1, -1, -1),
+      rhs = 0,
+      lo = c(0, 0, 0, 0, -Inf),
+      dsd = 25
+    )
+  )
+  for (cs in cases) {
+    fast <- whep:::.tlcp_rpj_solve_block(
+      cs$x0,
+      cs$sd,
+      cs$g,
+      cs$rhs,
+      cs$lo,
+      disc_sd = cs$dsd
+    )
+    ref <- whep::reconcile_balance_block(
+      x0 = cs$x0,
+      sd = cs$sd,
+      g = cs$g,
+      rhs = cs$rhs,
+      options = list(
+        lower = cs$lo,
+        upper = rep(Inf, length(cs$x0)),
+        discrepancy_sd = if (cs$dsd > 0) cs$dsd else NULL
+      )
+    )
+    testthat::expect_equal(fast$value, ref$elements$value, tolerance = 1e-13)
+    testthat::expect_identical(fast$bound_active, ref$elements$bound_active)
+    testthat::expect_equal(fast$discrepancy, ref$discrepancy, tolerance = 1e-13)
+    testthat::expect_identical(fast$feasible, ref$feasible)
+  }
+
+  # Fixed-k chain with max_outer_iter = 1L must not prematurely mark converged
+  # when the first step moves (rel_step > outer_tol).
+  cbs <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~production, ~food, ~processing,
+    2010L, "ESP-1800-2025", 2511L,          1000,        200,   800,
+    2010L, "ESP-1800-2025", 2512L,           500,        500,     0
+  )
+  coef <- tibble::tibble(
+    item_cbs_code_to_process = 2511L,
+    item_cbs_code_processed = 2512L,
+    conversion_factor = 0.78
+  )
+  res1 <- reconcile_processing_chain(
+    cbs,
+    coef,
+    max_outer_iter = 1L,
+    closure = "exact",
+    non_convergence = "discrepancy"
+  )
+  testthat::expect_true(all(!res1$converged))
+  testthat::expect_true(all(res1$processing_iter == 1L))
+
+  # Restricted provenance carries through reconcile_processing_chain() and diag
+  cbs_r <- whep:::.mark_restricted_derived(cbs)
+  res_r <- reconcile_processing_chain(cbs_r, coef, closure = "exact")
+  testthat::expect_identical(whep::whep_data_access(res_r), "restricted")
+  testthat::expect_null(attr(res_r, ".internal.selfref"))
+  diag_r <- diagnose_processing_reconcile(cbs_r, coef, closure = "exact")
+  testthat::expect_identical(
+    whep::whep_data_access(diag_r$summary),
+    "restricted"
+  )
+})

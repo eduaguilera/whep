@@ -1103,3 +1103,99 @@ testthat::test_that("splice_panel_sources and fill_donor_share do not mutate inp
     }
   }
 })
+
+
+testthat::test_that("growth donor mode handles trailing NULL steps and multi-group splice", {
+  panel_g <- tibble::tribble(
+    ~polity_code,    ~year, ~item_cbs_code, ~val,     ~w,
+    "ESP-1800-2025", 2000L, 2511L,          100,      10,
+    "ESP-1800-2025", 2001L, 2511L,          NA_real_, 10,
+    "ESP-1800-2025", 2002L, 2511L,          121,      10,
+    "ESP-1800-2025", 2003L, 2511L,          NA_real_, 10,
+    "PRT-1800-2025", 2000L, 2511L,          50,       5,
+    "PRT-1800-2025", 2001L, 2511L,          55,       5,
+    "PRT-1800-2025", 2002L, 2511L,          60.5,     5,
+    "PRT-1800-2025", 2003L, 2511L,          NA_real_, 5,
+    "ITA-1947-2025", 2000L, 2511L,          80,       8,
+    "ITA-1947-2025", 2001L, 2511L,          88,       8,
+    "ITA-1947-2025", 2002L, 2511L,          96.8,     8,
+    "ITA-1947-2025", 2003L, 2511L,          NA_real_, 8,
+    "GRC-1947-2025", 2000L, 2511L,          40,       4,
+    "GRC-1947-2025", 2001L, 2511L,          44,       4,
+    "GRC-1947-2025", 2002L, 2511L,          48.4,     4,
+    "GRC-1947-2025", 2003L, 2511L,          NA_real_, 4
+  )
+
+  res_g <- fill_donor_share(
+    panel_g,
+    val,
+    method = "ratio_of_sums",
+    include_uncertainty = TRUE,
+    options = list(
+      mode = "growth",
+      item_col = "item_cbs_code",
+      weight_col = "w",
+      min_donors = 3L
+    )
+  )
+
+  esp <- res_g[res_g$polity_code == "ESP-1800-2025", ]
+  testthat::expect_equal(esp$val[[2L]], 110, tolerance = 1e-12)
+  testthat::expect_identical(esp$imputation_status[[2L]], "imputed")
+  testthat::expect_true(is.na(esp$val[[4L]]))
+  testthat::expect_identical(esp$imputation_status[[4L]], "unfilled")
+  testthat::expect_identical(esp$n_donors[[4L]], 0L)
+
+  old_mix <- tibble::tribble(
+    ~polity_code,    ~year, ~val,
+    "ESP-1800-2025", 1998L, 80,
+    "ESP-1800-2025", 1999L, 90,
+    "ESP-1800-2025", 2000L, 100,
+    "ESP-1800-2025", 2001L, 110,
+    "ESP-1800-2025", 2002L, 120,
+    "PRT-1800-2025", 1999L, 50,
+    "PRT-1800-2025", 2000L, 60,
+    "ITA-1947-2025", 1999L, 70,
+    "ITA-1947-2025", 2000L, 75
+  )
+  new_mix <- tibble::tribble(
+    ~polity_code,    ~year, ~val,
+    "ESP-1800-2025", 2000L, 120,
+    "ESP-1800-2025", 2001L, 132,
+    "ESP-1800-2025", 2002L, 144,
+    "ESP-1800-2025", 2003L, 156,
+    "PRT-1800-2025", 2000L, 90,
+    "PRT-1800-2025", 2001L, 95
+  )
+
+  for (meth in c("ratio", "interp", "difference")) {
+    sp <- splice_panel_sources(
+      old_mix,
+      new_mix,
+      val,
+      .by = "polity_code",
+      method = meth,
+      include_uncertainty = TRUE
+    )
+    st_by_pol <- tapply(sp$splice_status, sp$polity_code, unique)
+    testthat::expect_identical(unname(st_by_pol[["ESP-1800-2025"]]), "linked")
+    testthat::expect_identical(
+      unname(st_by_pol[["PRT-1800-2025"]]),
+      "seam_unlinked"
+    )
+    testthat::expect_identical(
+      unname(st_by_pol[["ITA-1947-2025"]]),
+      "single_source"
+    )
+    esp_98 <- sp[sp$polity_code == "ESP-1800-2025" & sp$year == 1998L, ]
+    testthat::expect_identical(esp_98$source_splice, "old_spliced")
+    testthat::expect_true(is.finite(esp_98$val) && esp_98$val > 0)
+  }
+
+  r_new <- whep_carry_access(
+    dplyr::mutate(new_mix, data_access = "restricted")
+  ) |>
+    dplyr::select(-dplyr::all_of("data_access"))
+  sp_r <- splice_panel_sources(old_mix, r_new, val, .by = "polity_code")
+  testthat::expect_identical(whep_data_access(sp_r), "restricted")
+})

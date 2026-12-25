@@ -699,14 +699,8 @@ build_n_boundary_exceedance <- function(
     "item_cbs_code",
     "year"
   )
-  x |>
-    dplyr::summarise(
-      dplyr::across(
-        dplyr::any_of(c("area_ha", "actual_n_t", "production_n_t")),
-        .nbx_sum_known
-      ),
-      .by = dplyr::all_of(key)
-    )
+  val_cols <- intersect(c("area_ha", "actual_n_t", "production_n_t"), names(x))
+  .nbsp_sum_known_dt(x, key, val_cols)
 }
 
 .nbx_prepare_critical <- function(x) {
@@ -866,20 +860,46 @@ build_n_boundary_exceedance <- function(
 }
 
 .nbx_build_cells <- function(actual, support, actual_year, metric, land_use) {
-  actual_cell <- dplyr::summarise(
-    actual,
-    cell_actual_n_t = if (any(is.na(.data$actual_n_t))) {
-      NA_real_
-    } else {
-      sum(.data$actual_n_t)
-    },
-    absolute_pressure_n_t = if (any(is.na(.data$actual_n_t))) {
-      NA_real_
-    } else {
-      sum(abs(.data$actual_n_t))
-    },
-    .by = c("cell_id", "source_row", "source_col", "lon", "lat", "year")
-  )
+  if (nrow(actual) == 0L) {
+    actual_cell <- tibble::tibble(
+      cell_id = actual$cell_id[0L],
+      source_row = actual$source_row[0L],
+      source_col = actual$source_col[0L],
+      lon = actual$lon[0L],
+      lat = actual$lat[0L],
+      year = actual$year[0L],
+      cell_actual_n_t = double(),
+      absolute_pressure_n_t = double()
+    )
+  } else {
+    act <- as.numeric(actual$actual_n_t)
+    has_na <- anyNA(act)
+    dt <- data.table::setDT(list(
+      cell_id = actual$cell_id,
+      source_row = actual$source_row,
+      source_col = actual$source_col,
+      lon = actual$lon,
+      lat = actual$lat,
+      year = actual$year,
+      cell_actual_n_t = act,
+      absolute_pressure_n_t = abs(act)
+    ))
+    agg <- dt[,
+      lapply(.SD, sum),
+      by = c("cell_id", "source_row", "source_col", "lon", "lat", "year"),
+      .SDcols = c("cell_actual_n_t", "absolute_pressure_n_t")
+    ]
+    if (has_na && any(is.nan(agg$cell_actual_n_t))) {
+      nan_i <- is.nan(agg$cell_actual_n_t)
+      v_act <- agg$cell_actual_n_t
+      v_abs <- agg$absolute_pressure_n_t
+      v_act[nan_i] <- NA_real_
+      v_abs[nan_i] <- NA_real_
+      data.table::set(agg, j = "cell_actual_n_t", value = v_act)
+      data.table::set(agg, j = "absolute_pressure_n_t", value = v_abs)
+    }
+    actual_cell <- .nbsp_dt_to_tibble(agg)
+  }
   full <- dplyr::full_join(
     support,
     actual_cell,
@@ -1393,44 +1413,34 @@ build_n_boundary_exceedance <- function(
 # soil mineralisation of 2.5 kt N in 1086 cells) joins the managed component,
 # as it joins the cell in the unsplit comparison.
 .nbx_assign_components <- function(actual, classes) {
-  x <- dplyr::left_join(
-    actual,
-    dplyr::select(classes, "cell_id", "grassland_class", "igl_unrated"),
-    by = "cell_id",
-    relationship = "many-to-one"
-  )
-  grass <- x$item_cbs_code %in% .nbx_grass_codes()
-  carries <- is.na(x$actual_n_t) |
-    x$actual_n_t != 0 |
-    (!is.na(x$area_ha) & x$area_ha > 0)
-  no_area <- !is.na(x$area_ha) & x$area_ha == 0
-  uncovered <- grass & is.na(x$grassland_class) & carries & !no_area
+  idx <- match(actual$cell_id, classes$cell_id)
+  gc <- classes$grassland_class[idx]
+  iu <- classes$igl_unrated[idx]
+  grass <- actual$item_cbs_code %in% .nbx_grass_codes()
+  carries <- is.na(actual$actual_n_t) |
+    actual$actual_n_t != 0 |
+    (!is.na(actual$area_ha) & actual$area_ha > 0)
+  no_area <- !is.na(actual$area_ha) & actual$area_ha == 0
+  uncovered <- grass & is.na(gc) & carries & !no_area
   if (any(uncovered)) {
-    n_cells <- dplyr::n_distinct(x$cell_id[uncovered])
+    n_cells <- dplyr::n_distinct(actual$cell_id[uncovered])
     cli::cli_abort(
       c(
         "{n_cells} cell{?s} carr{?ies/y} grassland pressure but no row in
          {.arg grassland$classes}.",
         i = "First {cli::qty(min(n_cells, 5L))}cell{?s}:
-             {.val {utils::head(unique(x$cell_id[uncovered]), 5)}}."
+             {.val {utils::head(unique(actual$cell_id[uncovered]), 5)}}."
       ),
       class = "whep_nbx_grassland_uncovered"
     )
   }
-  x |>
-    dplyr::mutate(
-      boundary_component = dplyr::case_when(
-        !.data$item_cbs_code %in% .nbx_grass_codes() ~ "managed",
-        .data$grassland_class == "extensive" ~ "extensive",
-        # IMAGE-intensive grassland the published igl surface has no value
-        # for: excluded from the managed comparison, never lent a rate.
-        .data$igl_unrated ~ "igl_unrated",
-        # Intensive grassland; and a grassland row the class table does not
-        # carry that has no area, or no area recorded and no pressure.
-        .default = "managed"
-      )
-    ) |>
-    dplyr::select(-"grassland_class", -"igl_unrated")
+  is_ext <- grass & !is.na(gc) & gc == "extensive"
+  is_unr <- grass & !is_ext & !is.na(iu) & iu
+  bc <- rep("managed", nrow(actual))
+  bc[is_ext] <- "extensive"
+  bc[is_unr] <- "igl_unrated"
+  actual$boundary_component <- bc
+  actual
 }
 
 # IMAGE 2010 intensive grassland still classed intensive, with no `igl` value
@@ -1489,79 +1499,56 @@ build_n_boundary_exceedance <- function(
 # cell); a cell with no rows or any missing row keeps NA.
 .nbx_split_domain <- function(actual, support, classes, rates, actual_year) {
   key_cols <- c("cell_id", "source_row", "source_col", "lon", "lat")
-  pressure <- dplyr::summarise(
-    actual,
-    any_missing = anyNA(.data$actual_n_t),
-    managed_actual_n_t = sum(
-      .data$actual_n_t[.data$boundary_component == "managed"]
-    ),
-    extensive_actual_n_t = sum(
-      .data$actual_n_t[.data$boundary_component == "extensive"]
-    ),
-    managed_absolute_n_t = sum(
-      abs(.data$actual_n_t[.data$boundary_component == "managed"])
-    ),
-    extensive_absolute_n_t = sum(
-      abs(.data$actual_n_t[.data$boundary_component == "extensive"])
-    ),
-    excluded_igl_actual_n_t = sum(
-      .data$actual_n_t[.data$boundary_component == "igl_unrated"]
-    ),
-    .by = dplyr::all_of(key_cols)
-  ) |>
-    dplyr::mutate(
-      dplyr::across(
-        c(
-          "managed_actual_n_t",
-          "extensive_actual_n_t",
-          "managed_absolute_n_t",
-          "extensive_absolute_n_t",
-          "excluded_igl_actual_n_t"
-        ),
-        \(v) dplyr::if_else(.data$any_missing, NA_real_, v)
-      )
-    )
+  pressure <- .nbsp_split_pressure_dt(actual, key_cols)
   thresholds <- unique(support$critical_threshold[
     !is.na(support$critical_threshold)
   ])
   threshold <- if (length(thresholds) == 1L) thresholds else NA_character_
-  dplyr::bind_rows(
-    dplyr::select(support, dplyr::all_of(key_cols)),
-    dplyr::select(classes, dplyr::all_of(key_cols)),
-    dplyr::select(pressure, dplyr::all_of(key_cols))
-  ) |>
-    dplyr::distinct(.data$cell_id, .keep_all = TRUE) |>
-    dplyr::left_join(
-      dplyr::select(support, -dplyr::any_of(key_cols[-1L])),
-      by = "cell_id",
-      relationship = "one-to-one"
-    ) |>
-    dplyr::left_join(
-      classes |>
-        dplyr::select(-dplyr::any_of(key_cols[-1L])) |>
-        dplyr::rename(class_image_region = "image_region"),
-      by = "cell_id",
-      relationship = "one-to-one"
-    ) |>
-    dplyr::left_join(rates, by = "cell_id", relationship = "one-to-one") |>
-    dplyr::left_join(
-      dplyr::select(pressure, -dplyr::any_of(key_cols[-1L])),
-      by = "cell_id",
-      relationship = "one-to-one"
-    ) |>
-    dplyr::mutate(
-      year = as.integer(actual_year),
-      in_classes = dplyr::coalesce(.data$in_classes, FALSE),
-      igl_unrated = dplyr::coalesce(.data$igl_unrated, FALSE),
-      image_region = dplyr::coalesce(
-        .data$image_region,
-        .data$class_image_region
-      ),
-      critical_threshold = dplyr::coalesce(
-        .data$critical_threshold,
-        .env$threshold
-      )
-    )
+  all_keys <- list(
+    cell_id = c(support$cell_id, classes$cell_id, pressure$cell_id),
+    source_row = c(support$source_row, classes$source_row, pressure$source_row),
+    source_col = c(support$source_col, classes$source_col, pressure$source_col),
+    lon = c(support$lon, classes$lon, pressure$lon),
+    lat = c(support$lat, classes$lat, pressure$lat)
+  )
+  keep_dom <- !duplicated(all_keys$cell_id)
+  dom_ids <- all_keys$cell_id[keep_dom]
+  out_cols <- list(
+    cell_id = dom_ids,
+    source_row = all_keys$source_row[keep_dom],
+    source_col = all_keys$source_col[keep_dom],
+    lon = all_keys$lon[keep_dom],
+    lat = all_keys$lat[keep_dom]
+  )
+  sup_idx <- match(dom_ids, support$cell_id)
+  for (nm in setdiff(names(support), key_cols)) {
+    out_cols[[nm]] <- support[[nm]][sup_idx]
+  }
+  cls_idx <- match(dom_ids, classes$cell_id)
+  for (nm in setdiff(names(classes), key_cols)) {
+    out_nm <- if (identical(nm, "image_region")) "class_image_region" else nm
+    out_cols[[out_nm]] <- classes[[nm]][cls_idx]
+  }
+  rat_idx <- match(dom_ids, rates$cell_id)
+  for (nm in setdiff(names(rates), "cell_id")) {
+    out_cols[[nm]] <- rates[[nm]][rat_idx]
+  }
+  prs_idx <- match(dom_ids, pressure$cell_id)
+  for (nm in setdiff(names(pressure), key_cols)) {
+    out_cols[[nm]] <- pressure[[nm]][prs_idx]
+  }
+  out_cols$year <- rep(as.integer(actual_year), length(dom_ids))
+  out_cols$in_classes <- dplyr::coalesce(out_cols$in_classes, FALSE)
+  out_cols$igl_unrated <- dplyr::coalesce(out_cols$igl_unrated, FALSE)
+  out_cols$image_region <- dplyr::coalesce(
+    out_cols$image_region,
+    out_cols$class_image_region
+  )
+  out_cols$critical_threshold <- dplyr::coalesce(
+    out_cols$critical_threshold,
+    threshold
+  )
+  tibble::new_tibble(out_cols, nrow = length(dom_ids))
 }
 
 # The managed allowance, per land class: the cell's own `ara` rate on its
@@ -1970,108 +1957,117 @@ build_n_boundary_exceedance <- function(
 }
 
 .nbx_attribute_crops <- function(actual, cells, metric, parts = NULL) {
-  valid <- dplyr::filter(cells, .data$coverage_state == "valid")
+  valid <- cells[cells$coverage_state %in% "valid", , drop = FALSE]
   if (!rlang::has_name(actual, "boundary_component")) {
-    actual$boundary_component <- NA_character_
+    actual$boundary_component <- rep(NA_character_, nrow(actual))
   }
   if (!rlang::has_name(actual, "water_regime")) {
-    actual$water_regime <- NA_character_
+    actual$water_regime <- rep(NA_character_, nrow(actual))
   }
-  joined <- dplyr::inner_join(
-    actual,
-    dplyr::select(valid, dplyr::all_of(.nbx_attribution_cell_cols())),
-    by = c("cell_id", "source_row", "source_col", "lon", "lat", "year"),
-    relationship = "many-to-one"
-  ) |>
+  joined <- .nbsp_join_valid_cells(actual, valid) |>
     .nbx_attribution_units() |>
-    .nbx_attribution_parts(parts) |>
-    dplyr::mutate(
-      attribution_defined = .data$part_actual_n_t != 0 &
-        .data$part_condition_ratio >= sqrt(.Machine$double.eps),
-      pressure_share = dplyr::if_else(
-        .data$attribution_defined,
-        .data$actual_n_t / .data$part_actual_n_t,
-        NA_real_
-      ),
-      critical_n_t = dplyr::if_else(
-        .data$attribution_defined,
-        .data$pressure_share * .data$part_critical_n_t,
-        0
-      ),
-      crop_critical_n_t = .data$critical_n_t,
-      signed_margin_n_t = dplyr::if_else(
-        .data$attribution_defined,
-        .data$pressure_share * .data$part_signed_margin_n_t,
-        0
-      ),
-      positive_overshoot_n_t = dplyr::if_else(
-        .data$attribution_defined,
-        .data$pressure_share * .data$part_positive_overshoot_n_t,
-        0
-      ),
-      exceedance_n_t = .data$positive_overshoot_n_t,
-      within_boundary_n_t = dplyr::if_else(
-        .data$attribution_defined,
-        .data$actual_n_t - .data$exceedance_n_t,
-        NA_real_
-      ),
-      unallocated_critical_n_t = 0,
-      unallocated_signed_margin_n_t = 0,
-      unallocated_positive_overshoot_n_t = 0,
-      attribution_record_type = "crop_allocation",
-      attribution_method = if (.env$metric == "input") {
-        "crop_input_share"
-      } else {
-        "signed_crop_surplus_share"
-      },
-      attribution_status = dplyr::if_else(
-        .data$attribution_defined,
-        "defined",
-        dplyr::if_else(
-          .data$part_actual_n_t == 0,
-          "undefined_zero_denominator",
-          "undefined_near_zero_denominator"
-        )
-      ),
-      attribution_state = .data$attribution_status,
-      land_scope_status = "provisional",
-      urban_treatment = "included_provisional"
+    .nbx_attribution_parts(parts)
+  n_j <- nrow(joined)
+  pa <- joined$part_actual_n_t
+  def <- !is.na(pa) &
+    pa != 0 &
+    !is.na(joined$part_condition_ratio) &
+    joined$part_condition_ratio >= sqrt(.Machine$double.eps)
+  pshare <- data.table::fifelse(def, joined$actual_n_t / pa, NA_real_)
+  crit <- data.table::fifelse(def, pshare * joined$part_critical_n_t, 0)
+  marg <- data.table::fifelse(def, pshare * joined$part_signed_margin_n_t, 0)
+  over <- data.table::fifelse(
+    def,
+    pshare * joined$part_positive_overshoot_n_t,
+    0
+  )
+  within <- data.table::fifelse(def, joined$actual_n_t - over, NA_real_)
+  status <- data.table::fifelse(
+    def,
+    "defined",
+    data.table::fifelse(
+      pa == 0,
+      "undefined_zero_denominator",
+      "undefined_near_zero_denominator"
     )
-  residual <- joined |>
-    dplyr::filter(!.data$attribution_defined) |>
-    dplyr::arrange(
-      .data$cell_id,
-      .data$year,
-      .data$polity_code,
-      .data$item_cbs_code
-    ) |>
-    dplyr::slice_head(
-      n = 1L,
+  )
+  attr_meth <- if (metric == "input") {
+    "crop_input_share"
+  } else {
+    "signed_crop_surplus_share"
+  }
+  joined$attribution_defined <- def
+  joined$pressure_share <- pshare
+  joined$critical_n_t <- crit
+  joined$crop_critical_n_t <- crit
+  joined$signed_margin_n_t <- marg
+  joined$positive_overshoot_n_t <- over
+  joined$exceedance_n_t <- over
+  joined$within_boundary_n_t <- within
+  joined$unallocated_critical_n_t <- rep(0, n_j)
+  joined$unallocated_signed_margin_n_t <- rep(0, n_j)
+  joined$unallocated_positive_overshoot_n_t <- rep(0, n_j)
+  joined$attribution_record_type <- rep("crop_allocation", n_j)
+  joined$attribution_method <- rep(attr_meth, n_j)
+  joined$attribution_status <- status
+  joined$attribution_state <- status
+  joined$land_scope_status <- rep("provisional", n_j)
+  joined$urban_treatment <- rep("included_provisional", n_j)
+  if (!rlang::has_name(joined, "production_n_t")) {
+    joined$production_n_t <- rep(NA_real_, n_j)
+  }
+  undef <- !def
+  residual <- if (!any(undef)) {
+    NULL
+  } else {
+    res_dt <- data.table::setDT(as.list(joined[undef, , drop = FALSE]))
+    data.table::setorderv(
+      res_dt,
+      c("cell_id", "year", "polity_code", "item_cbs_code"),
+      na.last = TRUE
+    )
+    first_r <- !duplicated(
+      res_dt,
       by = c("cell_id", "year", "boundary_component", "water_regime")
-    ) |>
-    dplyr::mutate(
-      polity_code = NA_character_,
-      item_cbs_code = NA_integer_,
-      area_ha = NA_real_,
-      actual_n_t = 0,
-      production_n_t = NA_real_,
-      pressure_share = NA_real_,
-      critical_n_t = 0,
-      crop_critical_n_t = 0,
-      signed_margin_n_t = 0,
-      positive_overshoot_n_t = 0,
-      exceedance_n_t = 0,
-      within_boundary_n_t = NA_real_,
-      unallocated_critical_n_t = .data$part_critical_n_t,
-      unallocated_signed_margin_n_t = .data$part_signed_margin_n_t,
-      unallocated_positive_overshoot_n_t = .data$part_positive_overshoot_n_t,
-      attribution_record_type = "cell_residual"
     )
+    res_tbl <- .nbsp_dt_to_tibble(res_dt[first_r])
+    n_res <- nrow(res_tbl)
+    res_tbl$polity_code <- rep(NA_character_, n_res)
+    res_tbl$item_cbs_code <- rep(NA_integer_, n_res)
+    res_tbl$area_ha <- rep(NA_real_, n_res)
+    res_tbl$actual_n_t <- rep(0, n_res)
+    res_tbl$production_n_t <- rep(NA_real_, n_res)
+    res_tbl$pressure_share <- rep(NA_real_, n_res)
+    res_tbl$critical_n_t <- rep(0, n_res)
+    res_tbl$crop_critical_n_t <- rep(0, n_res)
+    res_tbl$signed_margin_n_t <- rep(0, n_res)
+    res_tbl$positive_overshoot_n_t <- rep(0, n_res)
+    res_tbl$exceedance_n_t <- rep(0, n_res)
+    res_tbl$within_boundary_n_t <- rep(NA_real_, n_res)
+    res_tbl$unallocated_critical_n_t <- res_tbl$part_critical_n_t
+    res_tbl$unallocated_signed_margin_n_t <- res_tbl$part_signed_margin_n_t
+    res_tbl$unallocated_positive_overshoot_n_t <-
+      res_tbl$part_positive_overshoot_n_t
+    res_tbl$attribution_record_type <- rep("cell_residual", n_res)
+    res_tbl
+  }
   rowless <- .nbx_rowless_components(valid, joined, metric)
-  dplyr::bind_rows(joined, residual, rowless) |>
+  combined <- if (is.null(residual) && is.null(rowless)) {
+    joined
+  } else {
+    parts_list <- purrr::compact(list(joined, residual, rowless))
+    .nbsp_dt_to_tibble(
+      data.table::rbindlist(parts_list, use.names = TRUE, fill = TRUE)
+    )
+  }
+  out <- combined |>
     .nbx_assert_reconciliation() |>
-    .nbx_regime_grid_cols() |>
-    dplyr::select(-dplyr::starts_with("unit_"), -dplyr::starts_with("part_"))
+    .nbx_regime_grid_cols()
+  drop_cols <- grep("^(unit_|part_)", names(out), value = TRUE)
+  if (length(drop_cols) > 0L) {
+    out <- out[setdiff(names(out), drop_cols)]
+  }
+  out
 }
 
 # A compared component can hold allowance area and no pressure row at all: an
@@ -2202,64 +2198,69 @@ build_n_boundary_exceedance <- function(
 # .nbx_report_excluded().
 .nbx_attribution_units <- function(x) {
   if (all(is.na(x$boundary_component))) {
-    return(dplyr::mutate(
-      x,
-      unit_actual_n_t = .data$cell_actual_n_t,
-      unit_critical_n_t = .data$cell_critical_n_t,
-      unit_signed_margin_n_t = .data$cell_signed_margin_n_t,
-      unit_positive_overshoot_n_t = .data$cell_positive_overshoot_n_t,
-      unit_condition_ratio = .data$pressure_condition_ratio
-    ))
+    x$unit_actual_n_t <- x$cell_actual_n_t
+    x$unit_critical_n_t <- x$cell_critical_n_t
+    x$unit_signed_margin_n_t <- x$cell_signed_margin_n_t
+    x$unit_positive_overshoot_n_t <- x$cell_positive_overshoot_n_t
+    x$unit_condition_ratio <- x$pressure_condition_ratio
+    return(x)
   }
-  x |>
-    dplyr::filter(.data$boundary_component %in% c("managed", "extensive")) |>
-    dplyr::mutate(
-      unit_state = .nbx_by_component(
-        .data$boundary_component,
-        .data$managed_coverage_state,
-        .data$extensive_coverage_state
-      )
-    ) |>
-    dplyr::filter(.data$unit_state %in% .nbx_compared_states()) |>
-    dplyr::mutate(
-      unit_actual_n_t = .nbx_by_component(
-        .data$boundary_component,
-        .data$managed_actual_n_t,
-        .data$extensive_actual_n_t
-      ),
-      unit_critical_n_t = .nbx_by_component(
-        .data$boundary_component,
-        .data$managed_critical_n_t,
-        .data$extensive_critical_n_t
-      ),
-      unit_signed_margin_n_t = .data$unit_actual_n_t - .data$unit_critical_n_t,
-      unit_positive_overshoot_n_t = .nbx_by_component(
-        .data$boundary_component,
-        .data$managed_positive_overshoot_n_t,
-        .data$extensive_positive_overshoot_n_t
-      ),
-      unit_absolute_n_t = .nbx_by_component(
-        .data$boundary_component,
-        .data$managed_absolute_n_t,
-        .data$extensive_absolute_n_t
-      ),
-      unit_condition_ratio = .nbx_condition_ratio(
-        .data$unit_actual_n_t,
-        .data$unit_absolute_n_t
-      )
-    ) |>
-    dplyr::select(-"unit_state", -"unit_absolute_n_t")
+  bc <- x$boundary_component
+  in_comp <- bc %in% c("managed", "extensive")
+  if (!all(in_comp)) {
+    x <- x[in_comp, , drop = FALSE]
+    bc <- x$boundary_component
+  }
+  is_m <- bc == "managed"
+  unit_state <- data.table::fifelse(
+    is_m,
+    x$managed_coverage_state,
+    x$extensive_coverage_state
+  )
+  keep <- unit_state %in% .nbx_compared_states()
+  if (!all(keep)) {
+    x <- x[keep, , drop = FALSE]
+    is_m <- is_m[keep]
+  }
+  u_act <- data.table::fifelse(
+    is_m,
+    x$managed_actual_n_t,
+    x$extensive_actual_n_t
+  )
+  u_crit <- data.table::fifelse(
+    is_m,
+    x$managed_critical_n_t,
+    x$extensive_critical_n_t
+  )
+  u_over <- data.table::fifelse(
+    is_m,
+    x$managed_positive_overshoot_n_t,
+    x$extensive_positive_overshoot_n_t
+  )
+  u_abs <- data.table::fifelse(
+    is_m,
+    x$managed_absolute_n_t,
+    x$extensive_absolute_n_t
+  )
+  x$unit_actual_n_t <- u_act
+  x$unit_critical_n_t <- u_crit
+  x$unit_signed_margin_n_t <- u_act - u_crit
+  x$unit_positive_overshoot_n_t <- u_over
+  x$unit_condition_ratio <- .nbx_condition_ratio(u_act, u_abs)
+  x
 }
 
 .nbx_by_component <- function(component, managed, extensive) {
-  dplyr::if_else(component == "managed", managed, extensive)
+  data.table::fifelse(component == "managed", managed, extensive)
 }
 
 .nbx_condition_ratio <- function(actual, absolute) {
-  dplyr::if_else(
-    absolute > 0,
-    abs(actual) / absolute,
-    dplyr::if_else(actual == 0, 0, NA_real_)
+  act <- as.numeric(actual)
+  abs_v <- as.numeric(absolute)
+  data.table::fifelse(
+    abs_v > 0,
+    abs(act) / abs_v,
+    data.table::fifelse(act == 0, 0, NA_real_)
   )
 }
 
@@ -2289,6 +2290,9 @@ build_n_boundary_exceedance <- function(
 }
 
 .nbx_assert_reconciled_by <- function(x, by, prefix, tolerance) {
+  if (nrow(x) == 0L) {
+    return(invisible(x))
+  }
   target <- paste0(
     prefix,
     c(
@@ -2298,50 +2302,61 @@ build_n_boundary_exceedance <- function(
       "_positive_overshoot_n_t"
     )
   )
-  check <- dplyr::summarise(
-    x,
-    allocated_actual = sum(.data$actual_n_t),
-    allocated_critical = sum(.data$critical_n_t),
-    allocated_margin = sum(.data$signed_margin_n_t),
-    allocated_overshoot = sum(.data$positive_overshoot_n_t),
-    residual_critical = sum(.data$unallocated_critical_n_t),
-    residual_margin = sum(.data$unallocated_signed_margin_n_t),
-    residual_overshoot = sum(.data$unallocated_positive_overshoot_n_t),
-    allocated_abs_actual = sum(abs(.data$actual_n_t)),
-    allocated_abs_critical = sum(abs(.data$critical_n_t)),
-    allocated_abs_margin = sum(abs(.data$signed_margin_n_t)),
-    allocated_abs_overshoot = sum(abs(.data$positive_overshoot_n_t)),
-    cell_actual = dplyr::first(.data[[target[[1L]]]]),
-    cell_critical = dplyr::first(.data[[target[[2L]]]]),
-    cell_margin = dplyr::first(.data[[target[[3L]]]]),
-    cell_overshoot = dplyr::first(.data[[target[[4L]]]]),
-    .by = dplyr::all_of(by)
+  dt <- data.table::setDT(c(
+    as.list(x[by]),
+    list(
+      s_act = x$actual_n_t,
+      s_crit = x$critical_n_t,
+      s_marg = x$signed_margin_n_t,
+      s_over = x$positive_overshoot_n_t,
+      r_crit = x$unallocated_critical_n_t,
+      r_marg = x$unallocated_signed_margin_n_t,
+      r_over = x$unallocated_positive_overshoot_n_t,
+      a_act = abs(x$actual_n_t),
+      a_crit = abs(x$critical_n_t),
+      a_marg = abs(x$signed_margin_n_t),
+      a_over = abs(x$positive_overshoot_n_t),
+      t_act = x[[target[[1L]]]],
+      t_crit = x[[target[[2L]]]],
+      t_marg = x[[target[[3L]]]],
+      t_over = x[[target[[4L]]]]
+    )
+  ))
+  sum_cols <- c(
+    "s_act",
+    "s_crit",
+    "s_marg",
+    "s_over",
+    "r_crit",
+    "r_marg",
+    "r_over",
+    "a_act",
+    "a_crit",
+    "a_marg",
+    "a_over"
   )
+  tgt_cols <- c("t_act", "t_crit", "t_marg", "t_over")
+  sums <- dt[, lapply(.SD, sum), by = by, .SDcols = sum_cols]
+  firsts <- dt[, lapply(.SD, data.table::first), by = by, .SDcols = tgt_cols]
   scale <- pmax(
     1,
-    abs(check$cell_actual),
-    abs(check$cell_critical),
-    abs(check$cell_margin),
-    abs(check$cell_overshoot)
+    abs(firsts$t_act),
+    abs(firsts$t_crit),
+    abs(firsts$t_marg),
+    abs(firsts$t_over)
   )
   residual <- pmax(
-    abs(check$allocated_actual - check$cell_actual),
-    abs(
-      check$allocated_critical + check$residual_critical - check$cell_critical
-    ),
-    abs(check$allocated_margin + check$residual_margin - check$cell_margin),
-    abs(
-      check$allocated_overshoot +
-        check$residual_overshoot -
-        check$cell_overshoot
-    )
+    abs(sums$s_act - firsts$t_act),
+    abs(sums$s_crit + sums$r_crit - firsts$t_crit),
+    abs(sums$s_marg + sums$r_marg - firsts$t_marg),
+    abs(sums$s_over + sums$r_over - firsts$t_over)
   )
   allocated_scale <- pmax(
     1,
-    check$allocated_abs_actual,
-    check$allocated_abs_critical,
-    check$allocated_abs_margin,
-    check$allocated_abs_overshoot
+    sums$a_act,
+    sums$a_crit,
+    sums$a_marg,
+    sums$a_over
   )
   numerical_bound <- pmax(
     tolerance * scale,
@@ -2422,11 +2437,13 @@ build_n_boundary_exceedance <- function(
 # the grassland split it describes the managed allowance only. The extensive
 # allowance is IMAGE's 2010 level, not a threshold: its rows carry no label.
 .nbx_grid_cols <- function(x) {
-  extensive <- dplyr::coalesce(x$boundary_component == "extensive", FALSE)
-  x$binding_threshold[extensive] <- NA_character_
-  x$binding_matches_mi[extensive] <- NA
-  dplyr::select(
-    x,
+  extensive <- !is.na(x$boundary_component) &
+    x$boundary_component == "extensive"
+  if (any(extensive)) {
+    x$binding_threshold[extensive] <- NA_character_
+    x$binding_matches_mi[extensive] <- NA
+  }
+  cols <- c(
     "cell_id",
     "source_row",
     "source_col",
@@ -2457,7 +2474,7 @@ build_n_boundary_exceedance <- function(
     "attribution_record_type",
     "exceedance_n_t",
     "within_boundary_n_t",
-    dplyr::any_of("production_n_t"),
+    if (rlang::has_name(x, "production_n_t")) "production_n_t",
     "cell_actual_kgn_ha",
     "cell_actual_n_t",
     "source_critical_kgn_ha",
@@ -2482,15 +2499,15 @@ build_n_boundary_exceedance <- function(
     "urban_treatment",
     "provisional_reason",
     "boundary_component",
-    dplyr::all_of(.nbx_split_output_cols()),
+    .nbx_split_output_cols(),
     "grassland_split",
     "regime_actual_n_t",
     "regime_critical_n_t",
     "regime_positive_overshoot_n_t",
-    dplyr::all_of(.nbx_regime_output_cols()),
+    .nbx_regime_output_cols(),
     "regime_comparison"
-  ) |>
-    tibble::as_tibble()
+  )
+  tibble::as_tibble(x[cols])
 }
 
 .nbx_aggregate <- function(x, key) {
@@ -2534,16 +2551,187 @@ build_n_boundary_exceedance <- function(
     ),
     names(x)
   )
-  dplyr::summarise(
+  if (nrow(x) == 0L) {
+    out <- dplyr::select(x, dplyr::all_of(c(key, mass, stamps)))
+    out$method_grassland_split <- character()
+    return(tibble::as_tibble(out))
+  }
+  agg_mass <- .nbsp_sum_known_dt(x, key, mass)
+  key_dt <- data.table::setDT(as.list(x[key]))
+  first_i <- which(!duplicated(key_dt, by = key))
+  for (col in stamps) {
+    agg_mass[[col]] <- x[[col]][first_i]
+  }
+  agg_mass$method_grassland_split <- .nbsp_collapse_methods_dt(
     x,
-    dplyr::across(dplyr::all_of(mass), .sum_if_any),
-    dplyr::across(dplyr::all_of(stamps), dplyr::first),
-    method_grassland_split = .nbx_collapse_methods(
-      .data$method_grassland_split
-    ),
-    .by = dplyr::all_of(key)
-  ) |>
-    tibble::as_tibble()
+    key,
+    nrow(agg_mass)
+  )
+  agg_mass
+}
+
+.nbsp_dt_to_tibble <- function(dt) {
+  data.table::setDF(dt)
+  attr(dt, ".internal.selfref") <- NULL
+  tibble::as_tibble(dt)
+}
+
+.nbsp_sum_known_dt <- function(x, key, val_cols) {
+  if (nrow(x) == 0L) {
+    return(tibble::as_tibble(x[c(key, val_cols)]))
+  }
+  if (length(val_cols) == 0L) {
+    dt <- data.table::setDT(as.list(x[key]))
+    return(.nbsp_dt_to_tibble(unique(dt, by = key)))
+  }
+  na_cols <- val_cols[vapply(val_cols, \(nm) anyNA(x[[nm]]), logical(1L))]
+  cols_list <- c(as.list(x[key]), as.list(x[val_cols]))
+  cnt_names <- character()
+  for (nm in na_cols) {
+    cnm <- paste0("..nbsp_cnt_", nm)
+    cnt_names <- c(cnt_names, cnm)
+    cols_list[[cnm]] <- as.integer(!is.na(x[[nm]]))
+  }
+  dt <- data.table::setDT(cols_list)
+  sd_cols <- c(val_cols, cnt_names)
+  agg <- dt[, lapply(.SD, sum, na.rm = TRUE), by = key, .SDcols = sd_cols]
+  out <- .nbsp_dt_to_tibble(agg)
+  for (i in seq_along(na_cols)) {
+    nm <- na_cols[[i]]
+    cnm <- cnt_names[[i]]
+    all_na <- out[[cnm]] == 0L
+    if (any(all_na)) {
+      vals <- out[[nm]]
+      vals[all_na] <- NA_real_
+      out[[nm]] <- vals
+    }
+    out[[cnm]] <- NULL
+  }
+  out
+}
+
+.nbsp_split_pressure_dt <- function(actual, key_cols) {
+  if (nrow(actual) == 0L) {
+    return(tibble::tibble(
+      cell_id = actual$cell_id[0L],
+      source_row = actual$source_row[0L],
+      source_col = actual$source_col[0L],
+      lon = actual$lon[0L],
+      lat = actual$lat[0L],
+      any_missing = logical(),
+      managed_actual_n_t = double(),
+      extensive_actual_n_t = double(),
+      managed_absolute_n_t = double(),
+      extensive_absolute_n_t = double(),
+      excluded_igl_actual_n_t = double()
+    ))
+  }
+  bc <- actual$boundary_component
+  act <- as.numeric(actual$actual_n_t)
+  is_na <- is.na(act)
+  act_ok <- data.table::fifelse(is_na, 0, act)
+  abs_ok <- abs(act_ok)
+  is_m <- !is.na(bc) & bc == "managed"
+  is_e <- !is.na(bc) & bc == "extensive"
+  is_u <- !is.na(bc) & bc == "igl_unrated"
+  dt <- data.table::setDT(list(
+    cell_id = actual$cell_id,
+    source_row = actual$source_row,
+    source_col = actual$source_col,
+    lon = actual$lon,
+    lat = actual$lat,
+    n_na = as.integer(is_na),
+    managed_actual_n_t = data.table::fifelse(is_m, act_ok, 0),
+    extensive_actual_n_t = data.table::fifelse(is_e, act_ok, 0),
+    managed_absolute_n_t = data.table::fifelse(is_m, abs_ok, 0),
+    extensive_absolute_n_t = data.table::fifelse(is_e, abs_ok, 0),
+    excluded_igl_actual_n_t = data.table::fifelse(is_u, act_ok, 0)
+  ))
+  sum_cols <- c(
+    "n_na",
+    "managed_actual_n_t",
+    "extensive_actual_n_t",
+    "managed_absolute_n_t",
+    "extensive_absolute_n_t",
+    "excluded_igl_actual_n_t"
+  )
+  agg <- dt[, lapply(.SD, sum), by = key_cols, .SDcols = sum_cols]
+  out <- .nbsp_dt_to_tibble(agg)
+  miss <- out$n_na > 0L
+  out$any_missing <- miss
+  out$n_na <- NULL
+  if (any(miss)) {
+    for (nm in sum_cols[-1L]) {
+      out[[nm]][miss] <- NA_real_
+    }
+  }
+  out
+}
+
+.nbsp_join_valid_cells <- function(actual, valid) {
+  keep_cols <- .nbx_attribution_cell_cols()
+  key_cols <- c("cell_id", "source_row", "source_col", "lon", "lat", "year")
+  add_cols <- setdiff(keep_cols, key_cols)
+  if (
+    nrow(actual) == 0L ||
+      nrow(valid) == 0L ||
+      anyDuplicated(valid$cell_id) > 0L
+  ) {
+    return(dplyr::inner_join(
+      actual,
+      dplyr::select(valid, dplyr::all_of(keep_cols)),
+      by = key_cols,
+      relationship = "many-to-one"
+    ))
+  }
+  idx <- match(actual$cell_id, valid$cell_id)
+  ok <- !is.na(idx) &
+    actual$year == valid$year[idx] &
+    actual$source_row == valid$source_row[idx] &
+    actual$source_col == valid$source_col[idx] &
+    actual$lon == valid$lon[idx] &
+    actual$lat == valid$lat[idx]
+  if (!any(ok)) {
+    out <- c(
+      as.list(actual[0L, , drop = FALSE]),
+      as.list(valid[0L, add_cols, drop = FALSE])
+    )
+    return(tibble::new_tibble(out, nrow = 0L))
+  }
+  v_idx <- idx[ok]
+  out <- as.list(actual[ok, , drop = FALSE])
+  for (nm in add_cols) {
+    out[[nm]] <- valid[[nm]][v_idx]
+  }
+  tibble::new_tibble(out, nrow = length(v_idx))
+}
+
+.nbsp_collapse_methods_dt <- function(x, key, n_groups) {
+  vals <- x$method_grassland_split
+  u_vals <- unique(vals)
+  if (length(u_vals) <= 1L) {
+    return(rep(.nbx_collapse_methods(u_vals), n_groups))
+  }
+  grp_id <- data.table::frankv(
+    as.list(x[key]),
+    ties.method = "dense",
+    na.last = TRUE
+  )
+  # Preserve first-appearance group numbering to match agg_mass order
+  first_map <- unique(grp_id)
+  g_ord <- match(grp_id, first_map)
+  u_pairs <- unique(data.table::setDT(list(
+    ..nbsp_g = g_ord,
+    ..nbsp_m = vals
+  )))
+  by_g <- split(u_pairs$..nbsp_m, u_pairs$..nbsp_g)
+  out <- character(n_groups)
+  out[as.integer(names(by_g))] <- vapply(
+    by_g,
+    .nbx_collapse_methods,
+    character(1L)
+  )
+  out
 }
 
 # An aggregate spans cells that may carry different split methods; the row

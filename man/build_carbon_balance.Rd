@@ -25,6 +25,7 @@ build_carbon_balance(
   method_grazing = c("whep", "lpjml"),
   method_som_cn = c("justes_2009", "nicolardot_2001", "century"),
   method_input_cn = c("known_crops", "require_all"),
+  humified_weighting = c("area", "c_mass"),
   block_years = 10L,
   output_dir = NULL,
   example = FALSE
@@ -215,6 +216,18 @@ leaves it \code{NA}, which sends the class to the land-use default C:N.
 Only read when the carbon inputs are built here rather than supplied
 through \code{data$c_inputs}.}
 
+\item{humified_weighting}{How \code{humified_fraction} is aggregated when
+multiple historical-polity fragments collapse onto a single fixed march
+cell in \code{.cb_align_pool_stage()} (whep#2002). \code{"area"} (default) retains
+the legacy area-weighted pooling (\code{sum(humified_fraction * w) / sum(w)}),
+held unchanged until validation review (Policy 18). \code{"c_mass"} weights
+\code{humified_fraction} by per-row carbon mass (\code{c_input_mgc_ha_yr * w}),
+strictly conserving total humified carbon input
+\code{sum(humified_fraction * c_input_mgc_ha_yr * w)} and falling back to the
+area-weighted mean only when total carbon mass is zero. Recorded in
+\code{method_humified_weighting}. Use \code{\link[=diagnose_humified_weighting]{diagnose_humified_weighting()}} to
+quantify the difference between both weightings on any alignment input.}
+
 \item{block_years}{How many consecutive years are built at a time. The
 climate drivers and the land-use areas are read, the class table and its
 equilibria built, the stocks marched and the output tail run one block of
@@ -248,8 +261,9 @@ with \code{stock_mgc_ha}, \code{mineralization_mgc_ha}, \code{c_input_mgc_ha},
 \code{area_ha}, and one column per method choice that moves a number:
 \code{method_soc}, \code{method_soc_init}, \code{method_class_water},
 \code{method_area_basis}, \code{method_grazing},
-\code{method_som_cn} and
-\code{method_input_cn} and
+\code{method_som_cn},
+\code{method_input_cn},
+\code{method_humified_weighting} and
 \code{method_crop_groups}. All of them survive the \code{"polity"}
 roll-up, which additionally carries \code{input_land_ha} (the land the
 land-use input gave that polity-year) and \code{modelled_land_frac}

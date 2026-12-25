@@ -922,3 +922,95 @@ test_that("vectorized priority pool preserves rank priority across multi-group a
     tolerance = 1e-12
   )
 })
+
+test_that("vectorized surplus distribution conserves provincial and national supply with exclusions", {
+  d <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~livestock_category,
+    ~item_cbs_code, ~feed_group, ~feed_quality, ~demand_dm_t, ~fixed_demand,
+    2010L, "T1", "P1", "Pigs",        2514L, "cereals", "high_quality", 30, FALSE,
+    2010L, "T1", "P2", "Cattle_milk", 2514L, "cereals", "high_quality", 70, FALSE,
+    2010L, "T1", "P1", "Cattle_milk", NA_integer_, NA_character_, "grass", 50, TRUE,
+    2010L, "T2", "Q1", "Pigs",        2514L, "cereals", "high_quality", 20, FALSE,
+    2010L, "T2", "Q1", "Cattle_milk", 2105L, "Straw",   "residues",     40, FALSE
+  )
+  a <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~item_cbs_code,
+    ~feed_group, ~feed_quality, ~avail_dm_t, ~feed_scale,
+    2010L, "T1", "P1",          2514L, "cereals", "high_quality", 130, "provincial",
+    2010L, "T1", NA_character_, 2105L, "Straw",   "residues",     200, "national",
+    2010L, "T2", NA_character_, 2514L, "cereals", "high_quality", 120, "national",
+    2010L, "T2", NA_character_, 2105L, "Straw",   "residues",     140, "national"
+  )
+  excl <- tibble::tibble(livestock_category = "Pigs", item_cbs_code = 2105L)
+
+  out <- whep::redistribute_feed(
+    d,
+    a,
+    options = list(distribute_surplus = TRUE, feed_exclusions = excl)
+  )
+  expect_null(attr(out, ".internal.selfref"))
+
+  # Provincial surplus in T1/P1 goes only to variable demand in T1/P1 (Pigs),
+  # never to T1/P2 or fixed grass demand.
+  surplus <- dplyr::filter(
+    out,
+    .data$hierarchy_level == "5_surplus_distribution"
+  )
+  expect_gt(nrow(surplus), 0L)
+  expect_false(any(surplus$fixed_demand))
+  expect_equal(
+    sum(
+      out$intake_dm_t[
+        out$livestock_category == "Pigs" & out$item_cbs_code == 2105L
+      ],
+      na.rm = TRUE
+    ),
+    0
+  )
+  # Total non-grass allocation equals total availability (conservation).
+  non_grass_in <- sum(
+    out$intake_dm_t[out$hierarchy_level != "6_grassland_unlimited"],
+    na.rm = TRUE
+  )
+  expect_equal(non_grass_in, sum(a$avail_dm_t), tolerance = 1e-9)
+})
+
+test_that("redistribute_feed preserves whep_restricted_tbl provenance across all paths", {
+  mark_res <- function(df) {
+    attr(df, "whep_access") <- "restricted"
+    whep::whep_carry_access(df)
+  }
+  d <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~livestock_category,
+    ~item_cbs_code, ~feed_group, ~feed_quality, ~demand_dm_t, ~fixed_demand,
+    2010L, "ESP-1800-2025", "c1", "Cattle_milk", NA_integer_, NA_character_, "high_quality", 60, FALSE,
+    2010L, "ESP-1800-2025", "c1", "Cattle_milk", NA_integer_, NA_character_, "grass",        80, TRUE
+  )
+  a <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~item_cbs_code,
+    ~feed_group, ~feed_quality, ~avail_dm_t, ~feed_scale,
+    2010L, "ESP-1800-2025", NA_character_, 2514L, "cereals", "high_quality", 100, "national"
+  )
+  ga <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~grass_avail_dm_t,
+    2010L, "ESP-1800-2025", "c1", 40
+  )
+
+  out_d <- whep::redistribute_feed(mark_res(d), a)
+  out_a <- whep::redistribute_feed(d, mark_res(a))
+  out_g <- whep::redistribute_feed(
+    d,
+    a,
+    options = list(grass_availability = mark_res(ga))
+  )
+  out_empty <- whep::redistribute_feed(mark_res(d[0L, ]), a)
+
+  for (res in list(out_d, out_a, out_g, out_empty)) {
+    expect_s3_class(res, "whep_restricted_tbl")
+    expect_identical(whep::whep_data_access(res), "restricted")
+    expect_null(attr(res, ".internal.selfref"))
+  }
+  # Unmarked inputs remain unknown (not escalated to restricted).
+  out_pub <- whep::redistribute_feed(d, a)
+  expect_identical(whep::whep_data_access(out_pub), "unknown")
+})

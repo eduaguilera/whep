@@ -233,8 +233,7 @@ read_lpjml_hydrology <- function(
   if (monthly) {
     return(long)
   }
-  long <- .hydro_resolve_partial_years(long, var, partial_year)
-  .aggregate_hydro_annual(long, var, agg)
+  .hydro_annual_pipeline(long, var, agg, partial_year)
 }
 
 # `pet` and `soiltemp1`/`soiltemp2` are here because the SOC drivers have been
@@ -546,12 +545,17 @@ read_lpjml_hydrology <- function(
   if (!var %in% .hydro_band_vars() || !rlang::has_name(long, "band")) {
     return(invisible(long))
   }
-  live <- long[is.finite(long$value) & long$value > 0, ]
-  bands <- unique(live$band)
+  val <- long$value
+  live_mask <- is.finite(val) & val > 0
+  bands <- unique(long$band[live_mask])
   if (length(bands) != 1L || length(unique(long$band)) < 2L) {
     return(invisible(long))
   }
-  name <- unique(live$band_name %||% NA_character_)[[1]]
+  name <- if (rlang::has_name(long, "band_name")) {
+    unique(long$band_name[live_mask])[[1L]]
+  } else {
+    NA_character_
+  }
   cli::cli_abort(c(
     "{.val {var}} puts every value on a single band, {.val {name}}.",
     x = "A per-crop cube whose water is all on one crop is not per-crop.",
@@ -595,10 +599,9 @@ read_lpjml_hydrology <- function(
       row$steps_per_year
     )
   })
-  data.table::rbindlist(parts) |>
-    data.table::as.data.table() |>
-    (\(dt) dt[, .(value = sum(value)), by = .(lon, lat, year, month)])() |>
-    tibble::as_tibble()
+  dt <- data.table::rbindlist(parts)
+  agg <- dt[, .(value = sum(value)), by = .(lon, lat, year, month)]
+  tibble::new_tibble(as.list(agg), nrow = nrow(agg))
 }
 
 # Read a single LPJmL monthly NetCDF (3-D, or 4-D for soil water content) into
@@ -664,7 +667,8 @@ read_lpjml_hydrology <- function(
     slab_first_year,
     steps_per_year
   )
-  .hydro_attach_band_names(tibble::as_tibble(dt), nc)
+  out <- tibble::new_tibble(as.list(dt), nrow = nrow(dt))
+  .hydro_attach_band_names(out, nc)
 }
 
 # Attach the file's own band names to a per-CFT cube, so callers select a band
@@ -678,7 +682,8 @@ read_lpjml_hydrology <- function(
     return(long)
   }
   names_pft <- as.character(ncdf4::ncvar_get(nc, "NamePFT"))
-  dplyr::mutate(long, band_name = names_pft[.data$layer])
+  long$band_name <- names_pft[long$layer]
+  long
 }
 
 # Abort unless every requested year lies on the file's own time axis.
@@ -767,24 +772,47 @@ read_lpjml_hydrology <- function(
   steps_per_year = 12L
 ) {
   has_layer <- length(dim(slab)) == 4L
-  n_layer <- if (has_layer) dim(slab)[3] else 1L
-  dt <- data.table::data.table(
-    lon = rep(lon, times = length(lat) * n_layer * n_time),
-    lat = rep(rep(lat, each = length(lon)), times = n_layer * n_time),
-    layer = rep(seq_len(n_layer), each = length(lon) * length(lat)),
-    time_index = rep(
-      seq_len(n_time),
-      each = length(lon) * length(lat) * n_layer
-    ),
-    value = as.vector(slab)
-  )
-  dt <- dt[rep(.hydro_land_cells(slab), times = n_layer * n_time)]
-  dt[, year := first_year + (time_index - 1L) %/% steps_per_year]
-  if (steps_per_year == 1L) {
-    return(.hydro_select_long(dt, has_layer, monthly = FALSE))
+  n_layer <- if (has_layer) as.integer(dim(slab)[[3L]]) else 1L
+  n_lon <- length(lon)
+  n_lat <- length(lat)
+  n_cell <- n_lon * n_lat
+  n_slices <- n_layer * as.integer(n_time)
+  land_idx <- which(.hydro_land_cells(slab))
+  n_land <- length(land_idx)
+  n_out <- n_land * n_slices
+
+  land_lon <- lon[((land_idx - 1L) %% n_lon) + 1L]
+  land_lat <- lat[((land_idx - 1L) %/% n_lon) + 1L]
+  if (n_land == 0L || n_slices == 0L) {
+    val <- vector(typeof(slab), 0L)
+  } else if (n_land == n_cell) {
+    val <- as.vector(slab)
+  } else {
+    val <- vector(typeof(slab), n_out)
+    pos <- seq_len(n_land)
+    for (k in seq_len(n_slices)) {
+      src_off <- as.numeric(k - 1L) * n_cell
+      dst_off <- (k - 1L) * n_land
+      val[dst_off + pos] <- slab[src_off + land_idx]
+    }
   }
-  dt[, month := ((time_index - 1L) %% steps_per_year) + 1L]
-  .hydro_select_long(dt, has_layer, monthly = TRUE)
+
+  t_seq <- seq_len(n_time)
+  yr_per_t <- first_year + (t_seq - 1L) %/% steps_per_year
+  cols <- list(
+    lon = rep.int(land_lon, n_slices),
+    lat = rep.int(land_lat, n_slices),
+    year = rep(yr_per_t, each = n_land * n_layer)
+  )
+  if (steps_per_year != 1L) {
+    mo_per_t <- ((t_seq - 1L) %% steps_per_year) + 1L
+    cols$month <- rep(mo_per_t, each = n_land * n_layer)
+  }
+  if (has_layer) {
+    cols$layer <- rep.int(rep(seq_len(n_layer), each = n_land), n_time)
+  }
+  cols$value <- val
+  data.table::setDT(cols)
 }
 
 # Which (lon, lat) cells hold any value. ncdf4 turns the file's
@@ -794,8 +822,29 @@ read_lpjml_hydrology <- function(
 # instead of ~140k fill-valued ocean cells that downstream joins count as
 # missing climate (#1305). Cells with only some NA steps are kept.
 .hydro_land_cells <- function(slab) {
-  n_cell <- dim(slab)[1] * dim(slab)[2]
-  rowSums(!is.na(matrix(slab, nrow = n_cell))) > 0L
+  d <- dim(slab)
+  n_cell <- as.integer(d[[1L]] * d[[2L]])
+  n_slices <- as.integer(length(slab) %/% n_cell)
+  if (n_cell == 0L || n_slices == 0L) {
+    return(logical(n_cell))
+  }
+  land <- !is.na(slab[seq_len(n_cell)])
+  if (n_slices == 1L || all(land)) {
+    return(land)
+  }
+  rem <- which(!land)
+  for (k in seq.int(2L, n_slices)) {
+    offset <- as.numeric(k - 1L) * n_cell
+    found <- !is.na(slab[offset + rem])
+    if (any(found)) {
+      land[rem[found]] <- TRUE
+      rem <- rem[!found]
+      if (length(rem) == 0L) {
+        break
+      }
+    }
+  }
+  land
 }
 
 # Select the long-form output columns, keeping `layer` only for cubes that have
@@ -823,9 +872,36 @@ read_lpjml_hydrology <- function(
       rlang::has_name(long, "layer") &&
       !rlang::has_name(long, "band")
   ) {
-    return(dplyr::rename(long, band = "layer"))
+    nms <- names(long)
+    nms[nms == "layer"] <- "band"
+    names(long) <- nms
+    return(long)
   }
   long
+}
+
+# Fast completeness check against months 1..12 per group. Returns NULL when
+# the tabulation lattice would exceed memory guard, signalling fallback to
+# key_lattice_gaps().
+.hydro_month_completeness <- function(long, by_cols) {
+  n <- nrow(long)
+  if (n == 0L) {
+    return(list(complete = TRUE, gid = integer(), m_per_grp = integer()))
+  }
+  gid <- vctrs::vec_group_id(long[by_cols])
+  n_grp <- max(gid)
+  if (as.numeric(n_grp) * 12 > 5e7) {
+    return(NULL)
+  }
+  m <- long$month
+  valid <- !is.na(m) & is.finite(m) & m >= 1 & m <= 12 & m == floor(m)
+  k <- (gid[valid] - 1L) * 12L + as.integer(m[valid])
+  present <- tabulate(k, nbins = 12L * n_grp) > 0L
+  if (all(present)) {
+    return(list(complete = TRUE, gid = gid, m_per_grp = rep.int(12L, n_grp)))
+  }
+  m_per_grp <- as.integer(colSums(matrix(present, nrow = 12L, ncol = n_grp)))
+  list(complete = FALSE, gid = gid, m_per_grp = m_per_grp)
 }
 
 # Apply the `partial_year` policy before the annual aggregation below sums a
@@ -851,6 +927,10 @@ read_lpjml_hydrology <- function(
   if (identical(partial_year, "drop")) {
     return(.hydro_drop_partial_years(long, by_cols))
   }
+  chk <- .hydro_month_completeness(long, by_cols)
+  if (!is.null(chk) && isTRUE(chk$complete)) {
+    return(long)
+  }
   check_keys_complete(
     long,
     list(month = 1:12),
@@ -872,6 +952,23 @@ read_lpjml_hydrology <- function(
 # Drop the cell-years that cannot be summed, and say how many went. A silent
 # drop would be the same defect wearing the opposite sign.
 .hydro_drop_partial_years <- function(long, by_cols) {
+  chk <- .hydro_month_completeness(long, by_cols)
+  if (!is.null(chk)) {
+    if (isTRUE(chk$complete)) {
+      return(long)
+    }
+    inc_grp <- chk$m_per_grp < 12L
+    n_inc <- sum(inc_grp)
+    n_gaps <- sum(12L - chk$m_per_grp[inc_grp])
+    cli::cli_inform(c(
+      "!" = "Dropped {n_inc} incomplete cell-year{?s}
+             ({n_gaps} absent cell-month{?s}) before annual aggregation.",
+      i = "{.code partial_year = \"drop\"}: the year is absent rather than
+           summed over fewer than twelve months."
+    ))
+    out <- vctrs::vec_slice(long, !inc_grp[chk$gid])
+    return(whep_carry_access(out, long))
+  }
   gaps <- key_lattice_gaps(long, list(month = 1:12), .by = by_cols)
   if (nrow(gaps) == 0L) {
     return(long)
@@ -897,17 +994,97 @@ read_lpjml_hydrology <- function(
   )
 }
 
+.hydro_annual_pipeline <- function(long, var, agg, partial_year) {
+  monthly_var <- .hydro_steps_per_year(var) == 12L
+  if (!monthly_var || !rlang::has_name(long, "month")) {
+    return(.aggregate_hydro_annual(long, var, agg))
+  }
+  by_cols <- .hydro_annual_groups(long)
+  if (nrow(long) == 0L) {
+    out <- tibble::as_tibble(long[0L, c(by_cols, "value"), drop = FALSE])
+    return(whep_carry_access(out, long))
+  }
+  chk <- .hydro_month_completeness(long, by_cols)
+  if (is.null(chk)) {
+    long <- .hydro_resolve_partial_years(long, var, partial_year)
+    return(.aggregate_hydro_annual(long, var, agg))
+  }
+  if (identical(partial_year, "drop")) {
+    if (!isTRUE(chk$complete)) {
+      inc_grp <- chk$m_per_grp < 12L
+      n_inc <- sum(inc_grp)
+      n_gaps <- sum(12L - chk$m_per_grp[inc_grp])
+      cli::cli_inform(c(
+        "!" = "Dropped {n_inc} incomplete cell-year{?s}
+               ({n_gaps} absent cell-month{?s}) before annual aggregation.",
+        i = "{.code partial_year = \"drop\"}: the year is absent rather than
+             summed over fewer than twelve months."
+      ))
+      keep_rows <- !inc_grp[chk$gid]
+      if (!any(keep_rows)) {
+        out <- tibble::as_tibble(long[0L, c(by_cols, "value"), drop = FALSE])
+        return(whep_carry_access(out, long))
+      }
+      return(.hydro_agg_by_gid(
+        long,
+        by_cols,
+        agg,
+        gid = chk$gid[keep_rows],
+        rows = which(keep_rows)
+      ))
+    }
+    return(.hydro_agg_by_gid(long, by_cols, agg, gid = chk$gid, rows = NULL))
+  }
+  if (!isTRUE(chk$complete)) {
+    check_keys_complete(
+      long,
+      list(month = 1:12),
+      .by = by_cols,
+      action = if (identical(partial_year, "abort")) "abort" else "warn",
+      details = c(
+        i = "{.field {var}} is aggregated to annual totals, so a cell-year with
+             fewer than twelve months returns a short sum that nothing
+             downstream can tell from a complete one.",
+        i = "An LPJmL monthly output grows one step at a time: an interrupted or
+             still-running simulation leaves its last year partial.",
+        i = "Pass {.code partial_year = \"drop\"} to aggregate only the complete
+             cell-years, or {.code partial_year = \"warn\"} to accept the short
+             sums."
+      )
+    )
+  }
+  .hydro_agg_by_gid(long, by_cols, agg, gid = chk$gid, rows = NULL)
+}
+
+.hydro_agg_by_gid <- function(long, group_cols, agg, gid, rows) {
+  vals <- if (is.null(rows)) long$value else long$value[rows]
+  dt <- data.table::data.table(.gid = gid, value = vals)
+  agg_dt <- if (agg == "mean") {
+    dt[, lapply(.SD, mean), by = ".gid", .SDcols = "value"]
+  } else {
+    dt[, lapply(.SD, sum), by = ".gid", .SDcols = "value"]
+  }
+  first_local <- match(agg_dt$.gid, gid)
+  first_orig <- if (is.null(rows)) first_local else rows[first_local]
+  out_cols <- c(
+    lapply(as.list(long[group_cols]), `[`, first_orig),
+    list(value = agg_dt$value)
+  )
+  out <- tibble::new_tibble(out_cols, nrow = nrow(agg_dt))
+  whep_carry_access(out, long)
+}
+
 # Aggregate the 12 monthly values of each year per cell and third-dimension
 # member (`layer` for SWC, `band` for cft_nir): flux variables sum, soil water
 # content means.
 .aggregate_hydro_annual <- function(long, var, agg) {
   group_cols <- .hydro_annual_groups(long)
-  reducer <- if (agg == "mean") base::mean else base::sum
-  dplyr::summarise(
-    long,
-    value = reducer(value),
-    .by = dplyr::all_of(group_cols)
-  )
+  if (nrow(long) == 0L) {
+    out <- tibble::as_tibble(long[0L, c(group_cols, "value"), drop = FALSE])
+    return(whep_carry_access(out, long))
+  }
+  gid <- vctrs::vec_group_id(long[group_cols])
+  .hydro_agg_by_gid(long, group_cols, agg, gid, rows = NULL)
 }
 
 # Toy fixture for the runnable example (one cell, two months of drainage).

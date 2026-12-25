@@ -99,12 +99,34 @@ calculate_manner_nh3 <- function(
   if (isTRUE(example)) {
     return(.example_manner_nh3())
   }
-  temp_method <- rlang::arg_match(temp_method)
-  if (fertiliser %in% c("Urea", "AN", "CAN", "AS")) {
+  if (missing(temp_method)) {
+    temp_method <- "misselbrook_2004"
+  } else if (
+    !is.character(temp_method) ||
+      length(temp_method) != 1L ||
+      !(temp_method == "misselbrook_2004" || temp_method == "source_port")
+  ) {
+    temp_method <- rlang::arg_match(temp_method)
+  }
+  if (
+    is.character(fertiliser) &&
+      length(fertiliser) == 1L &&
+      !is.na(fertiliser) &&
+      (fertiliser == "Urea" ||
+        fertiliser == "AN" ||
+        fertiliser == "CAN" ||
+        fertiliser == "AS")
+  ) {
     .manner_synthetic(n_applied_t, fertiliser, drivers, temp_method)
   } else if (
-    fertiliser %in%
-      c("cattle_slurry", "pig_slurry", "FYM", "poultry_manure", "urban")
+    is.character(fertiliser) &&
+      length(fertiliser) == 1L &&
+      !is.na(fertiliser) &&
+      (fertiliser == "cattle_slurry" ||
+        fertiliser == "pig_slurry" ||
+        fertiliser == "FYM" ||
+        fertiliser == "poultry_manure" ||
+        fertiliser == "urban")
   ) {
     .manner_organic(n_applied_t, fertiliser, drivers)
   } else {
@@ -177,34 +199,202 @@ calculate_manner_nh3_default <- function(
     return(.example_manner_nh3_default())
   }
   .manner_default_valid_fert(fertiliser)
-  context <- list(
+  tbl <- .manner_get_tables()
+  manure_key <- if (fertiliser == "urban") "FYM" else fertiliser
+  ag <- .manner_ag(manure_key, drivers)
+  rain_cls <- .manner_rainfall_class(drivers$rainfall_mm, drivers$irrigated)
+  wind_cls <- .manner_windspeed_class(drivers$windspeed_ms)
+  rain_wet <- tbl$rainfall_wet[[rain_cls]]
+  wind_fac <- tbl$windspeed[[wind_cls]]
+  sys_fac <- .manner_system_factor(drivers$system)
+  mix <- tbl$default_mix[[manure_key]]
+  ef_i <- ((((rain_wet * ag) * mix$tech) * wind_fac) * sys_fac) * mix$inc
+  if (manure_key == "FYM") {
+    ef_i <- ef_i * 0.4
+  }
+  inorg <- .manner_inorganic_n_fraction(fertiliser, drivers$species)
+  nh3_i <- ef_i * n_applied_t * inorg
+  ef <- sum(ef_i * mix$shares)
+  nh3_n_t <- sum(nh3_i * mix$shares)
+  if (length(n_applied_t) == 1L && length(ef) == 1L && length(nh3_n_t) == 1L) {
+    return(tibble::new_tibble(
+      list(
+        n_applied_t = n_applied_t,
+        ef = ef,
+        nh3_n_t = nh3_n_t,
+        method_manner = tbl$method_def[[fertiliser]]
+      ),
+      nrow = 1L
+    ))
+  }
+  tibble::tibble(
     n_applied_t = n_applied_t,
-    fertiliser = fertiliser,
-    drivers = drivers
+    ef = ef,
+    nh3_n_t = nh3_n_t,
+    method_manner = tbl$method_def[[fertiliser]]
   )
-  blend <- purrr::pmap(
-    whep::manner_default_technique_mix,
-    \(...) .manner_default_blend(context, list(...))
+}
+
+# ---- Private helpers: cached lookup tables -----------------------------
+
+.manner_cache <- new.env(parent = emptyenv())
+
+.manner_get_tables <- function() {
+  tbl <- .manner_cache$tables
+  if (!is.null(tbl)) {
+    return(tbl)
+  }
+  tbl <- .manner_build_tables()
+  .manner_cache$tables <- tbl
+  tbl
+}
+
+.manner_cat_vec <- function(params, cat_name) {
+  sub <- params[params$category == cat_name, , drop = FALSE]
+  stats::setNames(as.numeric(sub$factor), sub$key)
+}
+
+.manner_build_tables <- function() {
+  params <- whep::manner_params
+  ph_rows <- params[params$category == "ph", , drop = FALSE]
+  ph_list <- lapply(
+    split(ph_rows, ph_rows$key),
+    \(df) stats::setNames(as.numeric(df$factor), df$sub_key)
   )
-  .manner_default_combine(blend, n_applied_t, fertiliser)
+
+  rate_df <- whep::manner_rate_factor
+  rate_list <- lapply(split(rate_df, rate_df$fertiliser), \(df) {
+    lapply(
+      split(df, df$soil_type),
+      \(s) stats::setNames(as.numeric(s$factor), s$rate_bin)
+    )
+  })
+
+  rain_df <- whep::manner_rain_factor
+  rain_list <- lapply(split(rain_df, rain_df$fertiliser), \(df) {
+    lapply(
+      split(df, df$ph_class),
+      \(s) stats::setNames(as.numeric(s$factor), s$rainfall_class)
+    )
+  })
+
+  inc_df <- whep::manner_incorporation_factor
+  inc_list <- lapply(split(inc_df, inc_df$manure_type), \(df) {
+    no_inc <- as.numeric(df$factor[df$delay_bin == "No incorporation"])
+    fin <- df[!is.na(df$delay_hours), , drop = FALSE]
+    ord <- order(fin$delay_hours)
+    list(
+      no_inc = no_inc,
+      hours = as.numeric(fin$delay_hours[ord]),
+      factors = as.numeric(fin$factor[ord])
+    )
+  })
+
+  inorg_df <- whep::manure_inorganic_n
+  inorg_list <- lapply(
+    split(inorg_df, inorg_df$manure_stream),
+    \(df) stats::setNames(as.numeric(df$inorganic_n_fraction), df$species)
+  )
+
+  tech_vec <- .manner_cat_vec(params, "technique")
+  mix_df <- whep::manner_default_technique_mix
+  mix_tech <- unname(tech_vec[mix_df$technique])
+  mix_shares <- as.numeric(mix_df$share)
+  mix_delays <- mix_df$incorporation_delay_h
+  default_mix <- lapply(names(inc_list), \(mk) {
+    entry <- inc_list[[mk]]
+    inc_vals <- vapply(
+      mix_delays,
+      \(d) .manner_inc_from_entry(entry, d),
+      numeric(1L)
+    )
+    list(tech = mix_tech, inc = inc_vals, shares = mix_shares)
+  })
+  names(default_mix) <- names(inc_list)
+
+  synth_keys <- c("Urea", "AN", "CAN", "AS")
+  org_keys <- c("cattle_slurry", "pig_slurry", "FYM", "poultry_manure", "urban")
+  inc_cat <- .manner_cat_vec(params, "incorporation")
+
+  list(
+    ph = ph_list,
+    max_nh3 = .manner_cat_vec(params, "max_nh3"),
+    taller_crop = inc_cat[["TallerCrop"]],
+    rainfall_wet = .manner_cat_vec(params, "rainfall_wet"),
+    technique = tech_vec,
+    windspeed = .manner_cat_vec(params, "windspeed"),
+    rate = rate_list,
+    rain = rain_list,
+    inc = inc_list,
+    inorg = inorg_list,
+    default_mix = default_mix,
+    method_synth = stats::setNames(
+      paste0("manner_synthetic_", synth_keys),
+      synth_keys
+    ),
+    method_org = stats::setNames(
+      paste0("manner_organic_", org_keys),
+      org_keys
+    ),
+    method_def = stats::setNames(
+      paste0("manner_default_", org_keys),
+      org_keys
+    )
+  )
+}
+
+.manner_inc_from_entry <- function(entry, incorporation_delay_h) {
+  if (is.na(incorporation_delay_h) || is.infinite(incorporation_delay_h)) {
+    return(entry$no_inc)
+  }
+  hrs <- entry$hours
+  pos <- which(hrs >= incorporation_delay_h)
+  if (length(pos) == 0L) {
+    return(entry$factors[[length(hrs)]])
+  }
+  entry$factors[[pos[[1L]]]]
+}
+
+.manner_val_or_empty <- function(vec, key) {
+  if (is.null(key) || length(key) != 1L || is.na(key)) {
+    return(numeric(0L))
+  }
+  idx <- match(key, names(vec))
+  if (is.na(idx)) numeric(0L) else vec[[idx]]
 }
 
 # ---- Private helpers: synthetic-fertiliser path -----------------------
 
 # Synthetic path: ef = ph * rate * max_nh3 * land_use * rain * temp.
 .manner_synthetic <- function(n_applied_t, fertiliser, drivers, temp_method) {
+  tbl <- .manner_get_tables()
   ph_class <- .manner_ph_class(drivers$soil_ph)
-  ef <- .manner_lookup(whep::manner_params, "ph", fertiliser, ph_class) *
-    .manner_synth_rate_factor(fertiliser, ph_class, drivers$rate_kg_ha) *
-    .manner_lookup(whep::manner_params, "max_nh3", fertiliser) *
-    .manner_lookup(whep::manner_params, "incorporation", "TallerCrop") *
-    .manner_synth_rain_factor(fertiliser, ph_class, drivers) *
+  soil_type <- if (ph_class == "other pH") "calcareous" else "non-calcareous"
+  rate_bin <- .manner_rate_bin(drivers$rate_kg_ha)
+  rain_cls <- .manner_rainfall_class(drivers$rainfall_mm, drivers$irrigated)
+  ef <- tbl$ph[[fertiliser]][[ph_class]] *
+    tbl$rate[[fertiliser]][[soil_type]][[rate_bin]] *
+    tbl$max_nh3[[fertiliser]] *
+    tbl$taller_crop *
+    tbl$rain[[fertiliser]][[ph_class]][[rain_cls]] *
     .manner_synth_temp_factor(fertiliser, ph_class, drivers, temp_method)
+  if (length(n_applied_t) == 1L && length(ef) == 1L) {
+    return(tibble::new_tibble(
+      list(
+        n_applied_t = n_applied_t,
+        ef = ef,
+        nh3_n_t = ef * n_applied_t,
+        method_manner = tbl$method_synth[[fertiliser]],
+        method_manner_temp = temp_method
+      ),
+      nrow = 1L
+    ))
+  }
   tibble::tibble(
     n_applied_t = n_applied_t,
     ef = ef,
     nh3_n_t = ef * n_applied_t,
-    method_manner = paste0("manner_synthetic_", fertiliser),
+    method_manner = tbl$method_synth[[fertiliser]],
     method_manner_temp = temp_method
   )
 }
@@ -222,18 +412,39 @@ calculate_manner_nh3_default <- function(
 .manner_synth_rate_factor <- function(fertiliser, ph_class, rate_kg_ha) {
   soil_type <- if (ph_class == "other pH") "calcareous" else "non-calcareous"
   rate_bin <- .manner_rate_bin(rate_kg_ha)
-  whep::manner_rate_factor |>
-    dplyr::filter(
-      .data$fertiliser == .env$fertiliser,
-      .data$soil_type == .env$soil_type,
-      .data$rate_bin == .env$rate_bin
-    ) |>
-    dplyr::pull("factor")
+  .manner_get_tables()$rate[[fertiliser]][[soil_type]][[rate_bin]]
 }
 
 # Application-rate bin (kg N/ha), read top-to-bottom against decreasing
 # thresholds.
 .manner_rate_bin <- function(rate_kg_ha) {
+  if (length(rate_kg_ha) == 1L) {
+    if (is.na(rate_kg_ha)) {
+      return("0-30")
+    }
+    if (rate_kg_ha > 200) {
+      return(">200")
+    }
+    if (rate_kg_ha > 180) {
+      return("180-200")
+    }
+    if (rate_kg_ha > 150) {
+      return("150-180")
+    }
+    if (rate_kg_ha > 120) {
+      return("120-150")
+    }
+    if (rate_kg_ha > 90) {
+      return("90-120")
+    }
+    if (rate_kg_ha > 60) {
+      return("60-90")
+    }
+    if (rate_kg_ha > 30) {
+      return("30-60")
+    }
+    return("0-30")
+  }
   data.table::fcase(
     rate_kg_ha > 200 ,
     ">200"           ,
@@ -260,13 +471,7 @@ calculate_manner_nh3_default <- function(
     drivers$rainfall_mm,
     drivers$irrigated
   )
-  whep::manner_rain_factor |>
-    dplyr::filter(
-      .data$fertiliser == .env$fertiliser,
-      .data$ph_class == .env$ph_class,
-      .data$rainfall_class == .env$rainfall_class
-    ) |>
-    dplyr::pull("factor")
+  .manner_get_tables()$rain[[fertiliser]][[ph_class]][[rainfall_class]]
 }
 
 # Temperature factor: an absolute form against a fixed reference
@@ -292,6 +497,9 @@ calculate_manner_nh3_default <- function(
   } else {
     exp(0.2197225 * (drivers$temp_c - drivers$temp_c_annual_mean)) / 3
   }
+  if (length(raw) == 1L && !is.na(raw)) {
+    return(if (raw > 1) 1 else raw)
+  }
   pmin(1, raw)
 }
 
@@ -305,7 +513,7 @@ calculate_manner_nh3_default <- function(
 # the ported implementation: absolute for Urea and AN (whep#1370).
 .manner_temp_absolute <- function(fertiliser, ph_class, temp_method) {
   if (temp_method == "source_port") {
-    return(fertiliser %in% c("Urea", "AN"))
+    return(fertiliser == "Urea" || fertiliser == "AN")
   }
   fertiliser == "Urea" || (fertiliser == "AS" && ph_class == "other pH")
 }
@@ -317,32 +525,36 @@ calculate_manner_nh3_default <- function(
 # urban, which maps to FYM); nh3_n_t also scales by the inorganic
 # (ammoniacal) nitrogen fraction of the applied manure.
 .manner_organic <- function(n_applied_t, fertiliser, drivers) {
-  manure_key <- .manner_manure_key(fertiliser)
+  tbl <- .manner_get_tables()
+  manure_key <- if (fertiliser == "urban") "FYM" else fertiliser
   ag <- .manner_ag(manure_key, drivers)
-  ef_raw <- .manner_lookup(
-    whep::manner_params,
-    "rainfall_wet",
-    .manner_rainfall_class(drivers$rainfall_mm, drivers$irrigated)
-  ) *
+  rain_cls <- .manner_rainfall_class(drivers$rainfall_mm, drivers$irrigated)
+  wind_cls <- .manner_windspeed_class(drivers$windspeed_ms)
+  ef_raw <- tbl$rainfall_wet[[rain_cls]] *
     ag *
-    .manner_lookup(whep::manner_params, "technique", drivers$technique) *
-    .manner_lookup(
-      whep::manner_params,
-      "windspeed",
-      .manner_windspeed_class(drivers$windspeed_ms)
-    ) *
+    .manner_val_or_empty(tbl$technique, drivers$technique) *
+    tbl$windspeed[[wind_cls]] *
     .manner_system_factor(drivers$system) *
-    .manner_incorporation_factor(manure_key, drivers$incorporation_delay_h)
+    .manner_inc_from_entry(tbl$inc[[manure_key]], drivers$incorporation_delay_h)
   ef <- if (manure_key == "FYM") ef_raw * 0.4 else ef_raw
-  inorganic_n_fraction <- .manner_inorganic_n_fraction(
-    fertiliser,
-    drivers$species
-  )
+  inorg <- .manner_inorganic_n_fraction(fertiliser, drivers$species)
+  nh3_n_t <- ef * n_applied_t * inorg
+  if (length(n_applied_t) == 1L && length(ef) == 1L && length(nh3_n_t) == 1L) {
+    return(tibble::new_tibble(
+      list(
+        n_applied_t = n_applied_t,
+        ef = ef,
+        nh3_n_t = nh3_n_t,
+        method_manner = tbl$method_org[[fertiliser]]
+      ),
+      nrow = 1L
+    ))
+  }
   tibble::tibble(
     n_applied_t = n_applied_t,
     ef = ef,
-    nh3_n_t = ef * n_applied_t * inorganic_n_fraction,
-    method_manner = paste0("manner_organic_", fertiliser)
+    nh3_n_t = nh3_n_t,
+    method_manner = tbl$method_org[[fertiliser]]
   )
 }
 
@@ -355,27 +567,56 @@ calculate_manner_nh3_default <- function(
   if (fertiliser == "urban") "FYM" else fertiliser
 }
 
+.manner_manure_coef <- c(
+  cattle_slurry = 0.324,
+  pig_slurry = 0.255,
+  FYM = 0.683,
+  poultry_manure = 0.523
+)
+
+.manner_dm_factor <- c(
+  cattle_slurry = ((8.3 * 6) + 50.2) / 100,
+  pig_slurry = ((8.3 * 5) + 50.2) / 100,
+  FYM = ((8.3 * 6) + 50.2) / 100,
+  poultry_manure = ((8.3 * 6) + 50.2) / 100
+)
+
 # AG = climate-and-manure-adjusted ammoniacal availability: AE (clamped
 # climate factor) * manure_coef * dm_factor.
 .manner_ag <- function(manure_key, drivers) {
   ae <- .manner_climate_factor_ae(drivers$rainfall_mm, drivers$temp_c)
-  manure_coef <- c(
-    cattle_slurry = 0.324,
-    pig_slurry = 0.255,
-    FYM = 0.683,
-    poultry_manure = 0.523
-  )
-  dm_factor <- c(
-    cattle_slurry = ((8.3 * 6) + 50.2) / 100,
-    pig_slurry = ((8.3 * 5) + 50.2) / 100,
-    FYM = ((8.3 * 6) + 50.2) / 100,
-    poultry_manure = ((8.3 * 6) + 50.2) / 100
-  )
-  ae * manure_coef[[manure_key]] * dm_factor[[manure_key]]
+  ae * .manner_manure_coef[[manure_key]] * .manner_dm_factor[[manure_key]]
 }
 
 # Climate factor AE, precipitation-banded, clamped to [0.6, 1.5].
 .manner_climate_factor_ae <- function(precip_mm_period, temp_c) {
+  if (length(precip_mm_period) == 1L && length(temp_c) == 1L) {
+    raw <- if (is.na(precip_mm_period)) {
+      0.0431 * temp_c + 1.5936
+    } else if (precip_mm_period > 120) {
+      0.0030 * temp_c + 0.3248
+    } else if (precip_mm_period > 90) {
+      0.0043 * temp_c + 0.4641
+    } else if (precip_mm_period > 60) {
+      0.0062 * temp_c + 0.6629
+    } else if (precip_mm_period > 30) {
+      0.0236 * temp_c + 0.8745
+    } else if (precip_mm_period > 15) {
+      0.0319 * temp_c + 1.1806
+    } else {
+      0.0431 * temp_c + 1.5936
+    }
+    if (is.na(raw)) {
+      return(raw)
+    }
+    if (raw < 0.6) {
+      return(0.6)
+    }
+    if (raw > 1.5) {
+      return(1.5)
+    }
+    return(raw)
+  }
   raw <- data.table::fcase(
     precip_mm_period > 120   ,
     0.0030 * temp_c + 0.3248 ,
@@ -414,23 +655,25 @@ calculate_manner_nh3_default <- function(
 # source table (not restated in-line in the source implementation), so it should
 # be double-checked.
 .manner_incorporation_factor <- function(manure_key, incorporation_delay_h) {
-  table <- whep::manner_incorporation_factor |>
-    dplyr::filter(.data$manure_type == .env$manure_key)
-  if (is.na(incorporation_delay_h) || is.infinite(incorporation_delay_h)) {
-    return(dplyr::filter(table, .data$delay_bin == "No incorporation")$factor)
-  }
-  finite_bins <- dplyr::filter(table, !is.na(.data$delay_hours))
-  ceiling_bin <- dplyr::filter(
-    finite_bins,
-    .data$delay_hours >= incorporation_delay_h
+  .manner_inc_from_entry(
+    .manner_get_tables()$inc[[manure_key]],
+    incorporation_delay_h
   )
-  # A delay beyond the largest finite bin (">12 days") clamps to that bin's
-  # factor rather than silently returning zero rows.
-  if (nrow(ceiling_bin) == 0) {
-    return(dplyr::slice_max(finite_bins, .data$delay_hours, n = 1)$factor)
-  }
-  dplyr::slice_min(ceiling_bin, .data$delay_hours, n = 1)$factor
 }
+
+.manner_stream_map <- c(
+  cattle_slurry = "Liquid",
+  pig_slurry = "Liquid",
+  FYM = "Solid",
+  poultry_manure = "Solid"
+)
+
+.manner_default_species <- c(
+  cattle_slurry = "Cattle",
+  pig_slurry = "Pigs",
+  FYM = "Cattle",
+  poultry_manure = "Poultry"
+)
 
 # Inorganic (ammoniacal) nitrogen fraction: "urban" is a fixed 0.5 override (as
 # in the source implementation), independent of species; every other manure type
@@ -447,35 +690,50 @@ calculate_manner_nh3_default <- function(
   if (fertiliser == "urban") {
     return(0.5)
   }
-  stream_map <- c(
-    cattle_slurry = "Liquid",
-    pig_slurry = "Liquid",
-    FYM = "Solid",
-    poultry_manure = "Solid"
-  )
-  default_species <- c(
-    cattle_slurry = "Cattle",
-    pig_slurry = "Pigs",
-    FYM = "Cattle",
-    poultry_manure = "Poultry"
-  )
   species <- if (is.null(species) || is.na(species)) {
-    default_species[[fertiliser]]
+    .manner_default_species[[fertiliser]]
   } else {
     species
   }
-  whep::manure_inorganic_n |>
-    dplyr::filter(
-      .data$species == .env$species,
-      .data$manure_stream == stream_map[[fertiliser]]
-    ) |>
-    dplyr::pull("inorganic_n_fraction")
+  .manner_val_or_empty(
+    .manner_get_tables()$inorg[[.manner_stream_map[[fertiliser]]]],
+    species
+  )
 }
 
 # ---- Private helpers: shared classification / lookup -------------------
 
 # days_rain / wetness / rain_level classification shared by both paths.
 .manner_rainfall_class <- function(rainfall_mm, irrigated) {
+  if (length(rainfall_mm) == 1L) {
+    days_rain <- if (isTRUE(irrigated)) {
+      30
+    } else if (is.na(rainfall_mm)) {
+      NA_real_
+    } else {
+      val <- rainfall_mm / 100 * 15
+      if (val > 15) 15 else val
+    }
+    wet_idx <- if (is.na(days_rain)) {
+      1L
+    } else if (days_rain > 11) {
+      3L
+    } else if (days_rain > 5) {
+      2L
+    } else {
+      1L
+    }
+    rain_idx <- if (is.na(rainfall_mm)) {
+      0L
+    } else if (rainfall_mm > 110) {
+      6L
+    } else if (rainfall_mm > 50) {
+      3L
+    } else {
+      0L
+    }
+    return(.manner_rain_classes[[rain_idx + wet_idx]])
+  }
   days_rain <- if (isTRUE(irrigated)) {
     30
   } else {
@@ -498,7 +756,31 @@ calculate_manner_nh3_default <- function(
   paste0(rain_level, wetness)
 }
 
+.manner_rain_classes <- c(
+  "noraindry",
+  "norainmoderate",
+  "norainwet",
+  "lightraindry",
+  "lightrainmoderate",
+  "lightrainwet",
+  "heavyraindry",
+  "heavyrainmoderate",
+  "heavyrainwet"
+)
+
 .manner_windspeed_class <- function(windspeed_ms) {
+  if (length(windspeed_ms) == 1L) {
+    if (is.na(windspeed_ms)) {
+      return("nowind")
+    }
+    if (windspeed_ms > 8) {
+      return("strongwind")
+    }
+    if (windspeed_ms > 4) {
+      return("moderawind")
+    }
+    return("nowind")
+  }
   data.table::fcase(
     windspeed_ms > 8 ,
     "strongwind"     ,
@@ -510,12 +792,11 @@ calculate_manner_nh3_default <- function(
 
 # One-key manner_params lookup (category, key).
 .manner_lookup <- function(table, category, key, sub_key = NULL) {
-  filtered <- table |>
-    dplyr::filter(.data$category == .env$category, .data$key == .env$key)
+  keep <- table$category == category & table$key == key
   if (!is.null(sub_key)) {
-    filtered <- dplyr::filter(filtered, .data$sub_key == .env$sub_key)
+    keep <- keep & !is.na(table$sub_key) & table$sub_key == sub_key
   }
-  dplyr::pull(filtered, "factor")
+  table$factor[which(keep)]
 }
 
 # Toy fixture for a runnable example (one synthetic-fertiliser call).
@@ -532,55 +813,25 @@ calculate_manner_nh3_default <- function(
 # organic-manure path (technique/incorporation_delay_h are meaningless for
 # synthetic fertiliser), so it validates against the organic keys only.
 .manner_default_valid_fert <- function(fertiliser) {
-  organic_keys <- c(
-    "cattle_slurry",
-    "pig_slurry",
-    "FYM",
-    "poultry_manure",
-    "urban"
-  )
-  if (!fertiliser %in% organic_keys) {
-    cli::cli_abort(c(
-      "Unknown {.arg fertiliser} value {.val {fertiliser}}.",
-      i = paste0(
-        "Organic: {.val cattle_slurry}, {.val pig_slurry}, {.val FYM}, ",
-        "{.val poultry_manure}, {.val urban}."
-      )
-    ))
+  if (
+    is.character(fertiliser) &&
+      length(fertiliser) == 1L &&
+      !is.na(fertiliser) &&
+      (fertiliser == "cattle_slurry" ||
+        fertiliser == "pig_slurry" ||
+        fertiliser == "FYM" ||
+        fertiliser == "poultry_manure" ||
+        fertiliser == "urban")
+  ) {
+    return(invisible(NULL))
   }
-}
-
-# One calculate_manner_nh3() call for a single manner_default_technique_mix
-# row, with that row's technique/incorporation_delay_h substituted into
-# context$drivers and its share carried alongside the result.
-.manner_default_blend <- function(context, row) {
-  row_drivers <- utils::modifyList(
-    context$drivers,
-    list(
-      technique = row$technique,
-      incorporation_delay_h = row$incorporation_delay_h
+  cli::cli_abort(c(
+    "Unknown {.arg fertiliser} value {.val {fertiliser}}.",
+    i = paste0(
+      "Organic: {.val cattle_slurry}, {.val pig_slurry}, {.val FYM}, ",
+      "{.val poultry_manure}, {.val urban}."
     )
-  )
-  out <- calculate_manner_nh3(
-    context$n_applied_t,
-    context$fertiliser,
-    row_drivers
-  )
-  list(ef = out$ef, nh3_n_t = out$nh3_n_t, share = row$share)
-}
-
-# Share-weighted average of ef/nh3_n_t across the blend rows; n_applied_t is
-# kept as-is (not re-weighted), only the emission factor is blended.
-.manner_default_combine <- function(blend, n_applied_t, fertiliser) {
-  shares <- purrr::map_dbl(blend, "share")
-  ef <- sum(purrr::map_dbl(blend, "ef") * shares)
-  nh3_n_t <- sum(purrr::map_dbl(blend, "nh3_n_t") * shares)
-  tibble::tibble(
-    n_applied_t = n_applied_t,
-    ef = ef,
-    nh3_n_t = nh3_n_t,
-    method_manner = paste0("manner_default_", fertiliser)
-  )
+  ))
 }
 
 # Toy fixture for a runnable example (one organic-manure default-blend call).

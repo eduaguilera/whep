@@ -1409,6 +1409,7 @@ testthat::test_that("impute_whep_panel contiguous span path matches segment_col 
   )
 
   expected_ord <- order(df$polity_code, df$item_code, df$year)
+  testthat::expect_null(attr(fast, ".internal.selfref"))
   testthat::expect_identical(fast$extra_meta, df$extra_meta[expected_ord])
   testthat::expect_identical(fast$extra_meta, via_seg$extra_meta)
   testthat::expect_identical(fast$polity_code, via_seg$polity_code)
@@ -1418,4 +1419,82 @@ testthat::test_that("impute_whep_panel contiguous span path matches segment_col 
   testthat::expect_identical(fast$status, via_seg$status)
   testthat::expect_identical(fast$distance, via_seg$distance)
   testthat::expect_identical(fast$gap_position, via_seg$gap_position)
+})
+
+testthat::test_that("leave-one-out peer median matches direct median on odd/even/tied peer pools and non-contiguous segments", {
+  yrs <- 2000L:2005L
+  rates_even <- c(0.05, 0.05, 0.10, 0.20)
+  rates_odd <- c(0.02, 0.08, 0.08, 0.12, 0.25)
+
+  make_grp <- function(prefix, region_lbl, rates) {
+    dplyr::bind_rows(lapply(seq_along(rates), function(i) {
+      v <- 100 * exp(rates[[i]] * (yrs - 2000L))
+      if (i == 1L) {
+        v[c(3L, 4L)] <- NA_real_
+      }
+      tibble::tibble(
+        polity_code = paste0(prefix, i),
+        region = region_lbl,
+        year = yrs,
+        value = v
+      )
+    }))
+  }
+
+  panel <- dplyr::bind_rows(
+    make_grp("E", "R_EVEN", rates_even),
+    make_grp("O", "R_ODD", rates_odd)
+  )
+
+  work <- whep:::.pm_prepare_work_table(
+    panel,
+    val_nm = "value",
+    time_nm = "year",
+    .by = "polity_code",
+    method = "ssm_peer",
+    opt = whep:::.pm_parse_impute_options(
+      list(peer_by = "region", peer_min_donors = 2L),
+      panel,
+      "ssm_peer",
+      "polity_code",
+      "year"
+    )
+  )
+  pidx <- whep:::.pm_build_peer_index(work)
+  opt <- whep:::.pm_parse_impute_options(
+    list(peer_by = "region", peer_min_donors = 2L, peer_shrink = 5),
+    panel,
+    "ssm_peer",
+    "polity_code",
+    "year"
+  )
+
+  for (p_idx in seq_along(rates_odd)) {
+    sid <- paste0("O", p_idx)
+    pd <- whep:::.pm_compute_peer_drift(yrs, "R_ODD", sid, pidx, opt)
+    exp_med <- stats::median(rates_odd[-p_idx])
+    testthat::expect_equal(pd$g_raw[[2L]], exp_med, tolerance = 1e-12)
+  }
+  for (p_idx in seq_along(rates_even)) {
+    sid <- paste0("E", p_idx)
+    pd <- whep:::.pm_compute_peer_drift(yrs, "R_EVEN", sid, pidx, opt)
+    exp_med <- stats::median(rates_even[-p_idx])
+    testthat::expect_equal(pd$g_raw[[2L]], exp_med, tolerance = 1e-12)
+  }
+
+  df_nc <- tibble::tibble(
+    polity_code = rep("A", 6L),
+    year = 2000L:2005L,
+    seg = c("s1", "s2", "s1", "s2", "s1", "s2"),
+    value = c(100, 500, NA_real_, NA_real_, 121, 605)
+  )
+  res_nc <- impute_whep_panel(
+    df_nc,
+    value,
+    .by = "polity_code",
+    method = "interp_log",
+    options = list(segment_col = "seg")
+  )
+  testthat::expect_equal(res_nc$value[[3L]], 110, tolerance = 1e-10)
+  testthat::expect_equal(res_nc$value[[4L]], 550, tolerance = 1e-10)
 })

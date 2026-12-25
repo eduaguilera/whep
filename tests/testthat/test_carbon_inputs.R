@@ -2105,3 +2105,114 @@ testthat::test_that("build_carbon_inputs threads crop_groups$residue_anchor end-
     class = "whep_sci_residue_anchor_conflict"
   )
 })
+
+testthat::test_that(".ci_collapse_class_dt handles multi-stamp bitmasks, fallback, and zero-weight groups", {
+  # Cover 3-8 stamps (bitmask fast path), >8 stamps (fallback path), varying
+  # method columns, and a zero-area/zero-carbon-mass group (mean fallback).
+  many_stamps <- paste0("rule_", sprintf("%02d", seq_len(10L)))
+  joined <- tibble::tibble(
+    lon = c(rep(0.25, 10L), 0.75, 0.75),
+    lat = rep(40.25, 12L),
+    polity_code = rep("ESP-1978-2025", 12L),
+    year = rep(2015L, 12L),
+    land_use = c(
+      rep("cropland_rainfed_herbaceous", 10L),
+      rep("cropland_rainfed_olive", 2L)
+    ),
+    total_c_input_mgc_ha_yr = c(rep(2.0, 10L), 4.0, 6.0),
+    humified_fraction = c(rep(0.2, 10L), 0.1, 0.3),
+    input_cn = c(rep(25, 10L), 20, 40),
+    crop_area_ha = c(rep(10, 10L), 0, 0),
+    method_c_input = c("m1", rep("m2", 11L)),
+    method_unspatialized = rep("fodder_pattern", 12L),
+    method_crop_weights = rep("spatialized", 12L),
+    method_regime = rep("yield_split", 12L),
+    method_regime_split = c(
+      "yield_ratio",
+      "no_ratio",
+      "trivial_rainfed_only",
+      "area_split",
+      rep("yield_ratio", 6L),
+      NA_character_,
+      NA_character_
+    ),
+    method_residue_regime = c(many_stamps, NA_character_, NA_character_),
+    method_regime_cn = c(
+      rep("part_input_cn", 10L),
+      "crop_input_cn",
+      "crop_input_cn"
+    ),
+    method_manure_placement = rep("livestock", 12L),
+    method_residue_anchor = c("ensemble", rep("cbs_anchored", 11L))
+  )
+  out <- whep:::.ci_collapse_class_dt(joined, "renormalised", "known_crops")
+  testthat::expect_identical(nrow(out), 2L)
+  herb <- out[out$land_use == "cropland_rainfed_herbaceous", , drop = FALSE]
+  olive <- out[out$land_use == "cropland_rainfed_olive", , drop = FALSE]
+  testthat::expect_identical(
+    herb$method_regime_split,
+    "area_split|no_ratio|trivial_rainfed_only|yield_ratio"
+  )
+  testthat::expect_identical(
+    herb$method_residue_regime,
+    paste(many_stamps, collapse = "|")
+  )
+  testthat::expect_identical(herb$method_c_input, "m1")
+  testthat::expect_identical(herb$method_residue_anchor, "ensemble")
+  testthat::expect_equal(olive$c_input_mgc_ha_yr, 5.0)
+  testthat::expect_equal(olive$humified_fraction, 0.2)
+  testthat::expect_equal(olive$input_cn, 30.0)
+  testthat::expect_true(is.na(olive$method_regime_split))
+})
+
+testthat::test_that(".ci_finalise polity rule union and build_carbon_inputs restricted provenance match contract", {
+  toks <- paste0("tok_", sprintf("%02d", seq_len(14L)))
+  df <- tibble::tibble(
+    lon = c(0.25, 0.75, 1.25),
+    lat = rep(40.25, 3L),
+    polity_code = rep("ESP-1978-2025", 3L),
+    year = rep(2015L, 3L),
+    land_use = rep("cropland_rainfed_herbaceous", 3L),
+    c_input_mgc_ha_yr = c(2.0, 4.0, 6.0),
+    humified_fraction = c(0.1, 0.2, 0.3),
+    class_area_ha = c(10, 30, 10),
+    yield_split_c_share = c(0.5, 1.0, 0.0),
+    method_c_input = rep("humified_weighted_rotation_groups", 3L),
+    method_regime_split = c(
+      "yield_ratio|no_ratio",
+      "area_split",
+      "yield_ratio"
+    ),
+    method_residue_regime = c(
+      paste(toks[1:7], collapse = "|"),
+      paste(toks[8:14], collapse = "|"),
+      toks[1]
+    ),
+    method_regime_cn = c(NA_character_, NA_character_, NA_character_)
+  )
+  pol <- whep:::.ci_finalise(df, resolution = "polity", land_use = NULL)
+  testthat::expect_identical(nrow(pol), 1L)
+  testthat::expect_equal(pol$c_input_mgc_ha_yr, (20 + 120 + 60) / 50)
+  testthat::expect_identical(
+    pol$method_regime_split,
+    "area_split|no_ratio|yield_ratio"
+  )
+  testthat::expect_identical(
+    pol$method_residue_regime,
+    paste(toks, collapse = "|")
+  )
+  testthat::expect_true(is.na(pol$method_regime_cn))
+
+  # Restricted provenance propagates through build_carbon_inputs().
+  d <- .ci_test_data()
+  d$cropland <- whep::whep_carry_access(
+    d$cropland,
+    whep:::.mark_access(tibble::tibble(x = 1), "restricted")
+  )
+  res <- whep::build_carbon_inputs(
+    resolution = "grid",
+    data = d,
+    crop_groups = list(method = "none")
+  )
+  testthat::expect_identical(whep::whep_data_access(res), "restricted")
+})

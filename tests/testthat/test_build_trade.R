@@ -2203,3 +2203,48 @@ testthat::test_that("classified extend handles cbs_years coverage and all-pruned
     c("status", "gap_position", "distance") %in% names(res_pruned)
   ))
 })
+
+testthat::test_that("matrix trade extension handles multi-unit CBS cells and restricted provenance", {
+  raw_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~partner_polity_code, ~item_code_trade, ~element,          ~unit,    ~value,
+    2010L, "AFG-1919-2025", "AGO-1975-2025",      15L,              "Import Quantity", "tonnes", 600,
+    2010L, "AFG-1919-2025", "ARG-1902-2025",      15L,              "Import Quantity", "tonnes", 400,
+    2013L, "AFG-1919-2025", "AGO-1975-2025",      15L,              "Import Quantity", "tonnes", 800,
+    2013L, "AFG-1919-2025", "ARG-1902-2025",      15L,              "Import Quantity", "tonnes", 200,
+    2010L, "AFG-1919-2025", "AGO-1975-2025",      15L,              "Import Quantity", "heads",  100,
+    2013L, "AFG-1919-2025", "AGO-1975-2025",      15L,              "Import Quantity", "heads",  200
+  )
+  cbs <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~import, ~export,
+    2010L, "AFG-1919-2025", 2511L,          1000,    NA_real_,
+    2011L, "AFG-1919-2025", 2511L,          1000,    NA_real_,
+    2012L, "AFG-1919-2025", 2511L,          0,       NA_real_,
+    2013L, "AFG-1919-2025", 2511L,          1000,    NA_real_
+  )
+
+  for (ext_m in c("legacy", "classified")) {
+    res <- build_detailed_trade(
+      raw_trade = raw_pol,
+      cbs = cbs,
+      extend_time = TRUE,
+      method_time_coverage = "cbs_cells",
+      extend_method = ext_m
+    )
+    testthat::expect_null(attr(res, ".internal.selfref"))
+    # 2011 is CBS-covered for both units; 2012 has zero CBS import so omitted
+    y11 <- dplyr::filter(res, year == 2011L)
+    testthat::expect_setequal(unique(y11$unit), c("tonnes", "heads"))
+    testthat::expect_equal(
+      sum(dplyr::filter(y11, unit == "tonnes")$country_share),
+      1,
+      tolerance = 1e-12
+    )
+    testthat::expect_equal(nrow(dplyr::filter(res, year == 2012L)), 0L)
+  }
+
+  # Restricted provenance carries from raw_trade and cbs onto returned tibble
+  raw_r <- whep:::.mark_restricted_derived(raw_pol)
+  res_r <- build_detailed_trade(raw_trade = raw_r, extend_time = FALSE)
+  testthat::expect_identical(whep::whep_data_access(res_r), "restricted")
+  testthat::expect_null(attr(res_r, ".internal.selfref"))
+})

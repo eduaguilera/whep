@@ -27,6 +27,7 @@ footprint_2sector_fixture <- function() {
 # compute_footprint -----------------------------------------------------
 
 testthat::test_that("compute_footprint returns tidy tibble", {
+  testthat::skip_if_not_installed("pointblank")
   f <- footprint_2sector_fixture()
   result <- compute_footprint(
     f$l_inv,
@@ -406,6 +407,7 @@ testthat::test_that("sparse path caps closed sectors with value_added_floor", {
 })
 
 testthat::test_that("fd_labels populates target_polity_code and target_item", {
+  testthat::skip_if_not_installed("pointblank")
   z <- matrix(
     c(5, 2, 1, 0, 3, 1, 0, 2, 0, 1, 4, 0, 1, 0, 1, 3),
     nrow = 4,
@@ -468,6 +470,7 @@ testthat::test_that("fd_labels populates target_polity_code and target_item", {
 })
 
 testthat::test_that("fd_labels yields target_fd and target_item columns", {
+  testthat::skip_if_not_installed("pointblank")
   pols <- c("AFG-1919-2025", "ARM-1991-2025")
   su <- tibble::tribble(
     ~year, ~polity_code, ~proc_group, ~proc_cbs_code, ~item_cbs_code, ~type, ~value,
@@ -725,6 +728,7 @@ testthat::test_that("a precomputed l_inv is recorded as such", {
 # Polity-native end-to-end MRIO -> footprint -> conservation -> FABIO (whep#1674)
 
 testthat::test_that("polity-native MRIO footprint conserves mass and projects cleanly to FABIO regions", {
+  testthat::skip_if_not_installed("pointblank")
   # Miniature 3-polity economy keyed EXCLUSIVELY on polity_code /
   # partner_polity_code (zero area_code column!). SDN-2011-2025 and
   # SSD-2011-2025 both fold to FABIO region 206; ESP-1800-2025 stays 203.
@@ -1331,4 +1335,150 @@ testthat::test_that(".conserve_footprint_extensions handles duplicates, unmatche
     c(60, 40, 25, 15, 0)
   )
   testthat::expect_equal(s_dt, s_int, tolerance = 1e-15)
+})
+
+testthat::test_that("sparse-LU core path with P/C/S blocks matches dense l_inv and preserves restricted provenance", {
+  # Build a 600-sector block-sparse system (nc = 550 > 512) with pure primary
+  # inputs P (25 sectors), cyclic core C (550 sectors in 25 decoupled blocks),
+  # and sinks S (25 sectors) so .fp_prepare_core_lu() takes the sparse LU path
+  # and exercises .fp_add_row_subset() for P rows in .fp_solve_dual().
+  n_p <- 25L
+  n_c <- 550L
+  n_s <- 25L
+  n <- n_p + n_c + n_s
+  c_off <- n_p
+  s_off <- n_p + n_c
+  c_chain <- which(seq_len(n_c) %% 22L != 0L)
+  ii <- c(
+    seq_len(n_p),
+    seq_len(n_p),
+    c_off + seq_len(n_c),
+    c_off + c_chain,
+    c_off + seq_len(n_s)
+  )
+  jj <- c(
+    c_off + seq_len(n_p),
+    s_off + seq_len(n_p),
+    c_off + seq_len(n_c),
+    c_off + c_chain + 1L,
+    s_off + seq_len(n_s)
+  )
+  xx <- c(
+    rep(10, n_p),
+    rep(5, n_p),
+    rep(8, n_c),
+    rep(4, length(c_chain)),
+    rep(12, n_s)
+  )
+  z_mat <- Matrix::sparseMatrix(
+    i = ii,
+    j = jj,
+    x = xx,
+    dims = c(n, n),
+    repr = "C"
+  )
+  y_mat <- Matrix::sparseMatrix(
+    i = c(seq_len(n_p), c_off + seq_len(n_c), s_off + seq_len(n_s)),
+    j = c(rep(1L, n_p), ((seq_len(n_c) - 1L) %% 25L) + 1L, seq_len(n_s)),
+    x = rep(50, n),
+    dims = c(n, 25L),
+    repr = "C"
+  )
+  x_vec <- as.numeric(Matrix::rowSums(z_mat) + Matrix::rowSums(y_mat))
+  ext <- rep(0, n)
+  ext[seq_len(n_p)] <- 20
+  ext[c_off + seq_len(30L)] <- 15
+  pols <- head(whep::polities$polity_code, 25L)
+  labels <- whep::whep_carry_access(
+    tibble::tibble(
+      polity_code = rep(pols, length.out = n),
+      item_cbs_code = rep(seq_len(24L), each = 25L),
+      data_access = "restricted"
+    )
+  )
+  fd_labels <- tibble::tibble(polity_code = pols, fd_col = rep("food", 25L))
+
+  a_mat <- whep:::.technical_coefficients(z_mat, x_vec, min_output = 1e-8)
+  core <- whep:::.fp_peel_core(a_mat)
+  core_lu <- whep:::.fp_prepare_core_lu(
+    core$a_cc,
+    eps = 1e-10,
+    n_rhs = 55L,
+    transpose = TRUE
+  )
+  testthat::expect_false(core_lu$dense)
+
+  l_inv <- suppressMessages(whep::compute_leontief_inverse(z_mat, x_vec))
+  fp_sp <- suppressMessages(whep::compute_footprint(
+    x_vec = x_vec,
+    y_mat = y_mat,
+    extensions = ext,
+    labels = labels,
+    z_mat = z_mat,
+    fd_labels = fd_labels
+  ))
+  fp_dn <- suppressMessages(whep::compute_footprint(
+    l_inv = l_inv,
+    x_vec = x_vec,
+    y_mat = y_mat,
+    extensions = ext,
+    labels = labels,
+    fd_labels = fd_labels
+  ))
+  testthat::expect_identical(whep::whep_data_access(fp_sp), "restricted")
+  testthat::expect_identical(whep::whep_data_access(fp_dn), "restricted")
+  testthat::expect_equal(sum(fp_sp$value), sum(ext), tolerance = 1e-6)
+  testthat::expect_equal(sum(fp_sp$value), sum(fp_dn$value), tolerance = 1e-9)
+
+  ord_keys <- c(
+    "origin_polity_code",
+    "origin_item",
+    "target_polity_code",
+    "target_item",
+    "target_fd"
+  )
+  sp_s <- dplyr::arrange(fp_sp, dplyr::across(dplyr::all_of(ord_keys)))
+  dn_s <- dplyr::arrange(fp_dn, dplyr::across(dplyr::all_of(ord_keys)))
+  # Sparse path uses eps = 1e-10 diagonal regularisation vs eps = 0 in l_inv.
+  testthat::expect_equal(sp_s$value, dn_s$value, tolerance = 1e-7)
+
+  # Direct sparse-LU vs dense-LU parity inside .fp_solve_dual() at same eps
+  intensity <- whep:::.extension_intensity(ext, x_vec, 1e-8)
+  u_items <- sort(unique(labels$item_cbs_code))
+  rhs <- whep:::.fp_build_fd_rhs(
+    y_mat,
+    match(labels$item_cbs_code, u_items),
+    length(u_items)
+  )
+  fold <- whep:::.fp_fold_rhs(rhs, fd_labels$polity_code)
+  c_ext <- which(intensity[core$c_idx] != 0)
+  p_ext <- which(intensity[core$p_idx] != 0)
+  a_t <- Matrix::t(core$a_cc)
+  a_t@x <- -a_t@x
+  m_t <- methods::as(a_t, "unpackedMatrix")
+  Matrix::diag(m_t) <- Matrix::diag(m_t) + 1 + 1e-10
+  lu_dense <- list(dense = TRUE, lu_d = Matrix::lu(m_t))
+  ch_sp <- whep:::.fp_solve_dual(
+    core,
+    intensity,
+    fold$v_u,
+    c_ext,
+    p_ext,
+    1e-10,
+    core_lu
+  )
+  ch_dn <- whep:::.fp_solve_dual(
+    core,
+    intensity,
+    fold$v_u,
+    c_ext,
+    p_ext,
+    1e-10,
+    lu_dense
+  )
+  tbl_sp <- whep:::.fp_chunks_to_fd_tbl(ch_sp, fold, labels, u_items, fd_labels)
+  tbl_dn <- whep:::.fp_chunks_to_fd_tbl(ch_dn, fold, labels, u_items, fd_labels)
+  tbl_sp <- dplyr::arrange(tbl_sp, dplyr::across(dplyr::all_of(ord_keys)))
+  tbl_dn <- dplyr::arrange(tbl_dn, dplyr::across(dplyr::all_of(ord_keys)))
+  testthat::expect_equal(tbl_sp$value, tbl_dn$value, tolerance = 1e-13)
 })

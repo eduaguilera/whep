@@ -113,6 +113,7 @@ test_that(".stack_plot_df negates input types and rescales to Gg", {
 # exported plot builders -------------------------------------------------------
 
 test_that("plot_input_output builders return ggplot objects on example data", {
+  testthat::skip_if_not_installed("ggplot2")
   expect_s3_class(whep::plot_input_output(example = TRUE), "ggplot")
   expect_s3_class(whep::plot_input_output_livestock(example = TRUE), "ggplot")
   expect_s3_class(whep::plot_input_output_system(example = TRUE), "ggplot")
@@ -276,6 +277,7 @@ test_that(".load_nat_destiny renames the snake_case contract to PascalCase", {
 # .stacked_area_plot -----------------------------------------------------------
 
 test_that(".stacked_area_plot returns a labelled stacked-area ggplot", {
+  testthat::skip_if_not_installed("ggplot2")
   plot_df <- tibble::tribble(
     ~Year, ~Type, ~MgN,
     2000, "A", 1,
@@ -298,6 +300,7 @@ test_that(".stacked_area_plot returns a labelled stacked-area ggplot", {
 # plot builders: surplus sign semantics ----------------------------------------
 
 test_that("plot_input_output clamps a negative cropland surplus to zero", {
+  testthat::skip_if_not_installed("ggplot2")
   # inputs (5) < production (100), so the unclamped net is negative; the
   # cropland builder uses positive_only = TRUE and must clamp it to zero.
   testthat::local_mocked_bindings(
@@ -320,6 +323,7 @@ test_that("plot_input_output clamps a negative cropland surplus to zero", {
 })
 
 test_that("plot_input_output_system uses the documented factor levels", {
+  testthat::skip_if_not_installed("ggplot2")
   g <- whep::plot_input_output_system(example = TRUE)
   input_types <- c(
     "Synthetic_fertilizer",
@@ -340,6 +344,7 @@ test_that("plot_input_output_system uses the documented factor levels", {
 })
 
 test_that("plot_input_output_livestock keeps a negative surplus unclamped", {
+  testthat::skip_if_not_installed("ggplot2")
   # feed inputs (10) < livestock production (100), so the signed net is
   # negative; the livestock builder uses positive_only = FALSE and must keep it.
   testthat::local_mocked_bindings(
@@ -456,6 +461,7 @@ test_that(".normalize_mg_n divides totals by area when per_ha is TRUE", {
 })
 
 test_that("plot_input_output honours per_ha on real (mocked) data", {
+  testthat::skip_if_not_installed("ggplot2")
   testthat::local_mocked_bindings(
     create_n_nat_destiny = function(example = FALSE) {
       tibble::tribble(
@@ -483,6 +489,7 @@ test_that("plot_input_output honours per_ha on real (mocked) data", {
 # ported feature: livestock feed-origin + rum/mono production breakdown --------
 
 test_that("plot_input_output_livestock splits feed origin and production", {
+  testthat::skip_if_not_installed("ggplot2")
   testthat::local_mocked_bindings(
     create_n_nat_destiny = function(example = FALSE) {
       tibble::tribble(
@@ -517,6 +524,7 @@ test_that("plot_input_output_livestock splits feed origin and production", {
 })
 
 test_that("plot_input_output_livestock counts manure as output, not surplus", {
+  testthat::skip_if_not_installed("ggplot2")
   testthat::local_mocked_bindings(
     create_n_nat_destiny = function(example = FALSE) {
       tibble::tribble(

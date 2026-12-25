@@ -1029,3 +1029,80 @@ test_that(".read_hydro_one rejects reordered or unrecognized axes (#1643)", {
     class = "whep_lpjml_band_dimensions"
   )
 })
+
+test_that(".hydro_slab_to_long land filtering handles partial-NA and all-ocean slabs", {
+  lon <- c(-1.75, -1.25, -0.75)
+  lat <- c(40.25, 40.75)
+  slab <- array(NA_real_, dim = c(3L, 2L, 2L, 2L))
+  # Cell (1, 1) present at slice 1; cell (3, 2) only present at last slice.
+  slab[1L, 1L, 1L, 1L] <- 10
+  slab[3L, 2L, 2L, 2L] <- 25
+  dt <- whep:::.hydro_slab_to_long(
+    slab,
+    lon,
+    lat,
+    n_time = 2L,
+    first_year = 2000L,
+    steps_per_year = 12L
+  )
+  expect_s3_class(dt, "data.table")
+  expect_identical(nrow(dt), 2L * 2L * 2L)
+  expect_identical(unique(dt$lon), c(-1.75, -0.75))
+  expect_identical(unique(dt$lat), c(40.25, 40.75))
+  expect_identical(sum(dt$value, na.rm = TRUE), 35)
+
+  empty_slab <- array(NA_real_, dim = c(3L, 2L, 2L, 2L))
+  empty_dt <- whep:::.hydro_slab_to_long(
+    empty_slab,
+    lon,
+    lat,
+    n_time = 2L,
+    first_year = 2000L,
+    steps_per_year = 12L
+  )
+  expect_identical(nrow(empty_dt), 0L)
+})
+
+test_that("read_lpjml_hydrology annual aggregation carries restricted access without selfref", {
+  monthly_tbl <- tibble::tibble(
+    lon = rep(c(-3.75, -3.25), each = 12L),
+    lat = rep(c(40.25, 40.75), each = 12L),
+    year = rep(2010L, 24L),
+    month = rep(1L:12L, times = 2L),
+    value = seq_len(24L) * 1.5
+  )
+  restricted <- whep::whep_carry_access(
+    dplyr::mutate(monthly_tbl, data_access = "restricted")
+  )
+  out_sum <- whep::read_lpjml_hydrology(
+    "drainage",
+    data = restricted,
+    monthly = FALSE,
+    agg = "sum"
+  )
+  expect_identical(whep::whep_data_access(out_sum), "restricted")
+  expect_null(attr(out_sum, ".internal.selfref"))
+  expect_equal(out_sum$value, c(sum(1:12 * 1.5), sum(13:24 * 1.5)))
+
+  partial_res <- restricted[-24L, ]
+  out_drop <- suppressMessages(whep::read_lpjml_hydrology(
+    "drainage",
+    data = partial_res,
+    monthly = FALSE,
+    partial_year = "drop"
+  ))
+  expect_identical(whep::whep_data_access(out_drop), "restricted")
+  expect_null(attr(out_drop, ".internal.selfref"))
+  expect_identical(nrow(out_drop), 1L)
+  expect_equal(out_drop$value, sum(1:12 * 1.5))
+
+  empty_res <- restricted[0L, ]
+  out_empty <- whep::read_lpjml_hydrology(
+    "drainage",
+    data = empty_res,
+    monthly = FALSE,
+    partial_year = "drop"
+  )
+  expect_identical(whep::whep_data_access(out_empty), "restricted")
+  expect_identical(nrow(out_empty), 0L)
+})

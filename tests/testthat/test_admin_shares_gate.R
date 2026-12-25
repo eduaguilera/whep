@@ -1618,3 +1618,57 @@ test_that("seam_gate aborts on unmatched polity_code seams or missing key", {
     class = "whep_missing_polity_key"
   )
 })
+
+test_that("seam_gate Tier C handles NA regime flips, duplicate cell keys, and restricted provenance", {
+  shares_polity <- gate_backcast_1890() |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-"area_code")
+  seams_polity <- gate_seams() |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-"area_code")
+  cells <- tibble::tribble(
+    ~lon, ~lat, ~year, ~polity_code, ~crop_name, ~harvested_ha, ~regime,
+    -3.75, 40.25, 1898L, "ESP-1800-2025", "Wheat", 500, "r1",
+    -3.75, 40.25, 1899L, "ESP-1800-2025", "Wheat", 500, NA_character_,
+    -3.75, 40.25, 1900L, "ESP-1800-2025", "Wheat", 500, "r1",
+    -3.75, 40.25, 1901L, "ESP-1800-2025", "Wheat", 500, "r1",
+    -3.25, 40.25, 1898L, "ESP-1800-2025", "Wheat", 500, "r1",
+    -3.25, 40.25, 1899L, "ESP-1800-2025", "Wheat", 500, "r1",
+    -3.25, 40.25, 1900L, "ESP-1800-2025", "Wheat", 500, "r1",
+    -3.25, 40.25, 1901L, "ESP-1800-2025", "Wheat", 500, "r1"
+  )
+  # NA -> "r1" across seam (1899 -> 1900) counts as a regime mismatch
+  cells_restr <- whep:::.mark_restricted_derived(cells)
+  out <- suppressMessages(whep::seam_gate(
+    shares_polity,
+    seams_polity,
+    cells = cells_restr
+  ))
+  expect_identical(out$tier_c$n_regime_mismatch, 1L)
+  expect_identical(out$tier_c$reason, "regime_flip")
+  expect_false(out$tier_c$pass)
+  for (nm in c("tier_a", "tier_b", "tier_b_holdout", "tier_c")) {
+    expect_identical(whep::whep_data_access(out[[nm]]), "restricted")
+  }
+
+  # Duplicate key within a year exercises the fallback scan and mismatch paths
+  cells_dup <- dplyr::bind_rows(cells, cells[cells$year == 1900L, ][1L, ])
+  out_dup <- suppressMessages(whep::seam_gate(
+    shares_polity,
+    seams_polity,
+    cells = cells_dup
+  ))
+  expect_identical(out_dup$tier_c$n_regime_mismatch, 1L)
+  expect_identical(out_dup$tier_c$n_series_seam, 2L)
+
+  # Duplicate shares_backcast counts distinct duplicated unit-year keys
+  dup_shares <- dplyr::bind_rows(
+    shares_polity,
+    shares_polity[1L, ],
+    shares_polity[1L, ]
+  )
+  expect_error(
+    whep::seam_gate(dup_shares, seams_polity),
+    "repeats 1 unit-year row"
+  )
+})

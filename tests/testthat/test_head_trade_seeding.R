@@ -445,3 +445,57 @@ testthat::test_that("get_bilateral_trade and diagnose_head_trade_seeding abort o
     class = "whep_hts_missing_cols"
   )
 })
+
+testthat::test_that("diagnose_head_trade_seeding preserves restricted provenance and has no selfref", {
+  r_btd <- whep::whep_carry_access(
+    .hts_test_btd(),
+    tibble::tibble(data_access = "restricted")
+  )
+  cbs_no_prod <- dplyr::select(.hts_test_cbs(), -"production")
+
+  # Full matrix mode without production exercises the .col_normalize() branch.
+  res_btd <- whep::diagnose_head_trade_seeding(
+    r_btd,
+    cbs_no_prod,
+    compute_matrices = TRUE
+  )
+  for (nm in c("groups", "by_item", "matrix_checks", "summary")) {
+    testthat::expect_identical(
+      whep::whep_data_access(res_btd[[nm]]),
+      "restricted"
+    )
+    testthat::expect_null(attr(res_btd[[nm]], ".internal.selfref"))
+  }
+  testthat::expect_true(all(
+    res_btd$matrix_checks$scale_invariance_max_diff < 1e-12
+  ))
+
+  # Restricted CBS with public btd and empty btd also carry provenance.
+  r_cbs <- whep::whep_carry_access(
+    .hts_test_cbs(),
+    tibble::tibble(data_access = "restricted")
+  )
+  res_cbs <- whep::diagnose_head_trade_seeding(
+    .hts_test_btd(),
+    r_cbs,
+    compute_matrices = FALSE
+  )
+  for (nm in c("groups", "by_item", "matrix_checks", "summary")) {
+    testthat::expect_identical(
+      whep::whep_data_access(res_cbs[[nm]]),
+      "restricted"
+    )
+    testthat::expect_null(attr(res_cbs[[nm]], ".internal.selfref"))
+  }
+
+  res_empty <- whep::diagnose_head_trade_seeding(
+    .hts_test_btd()[0L, ],
+    r_cbs
+  )
+  for (nm in c("groups", "by_item", "matrix_checks", "summary")) {
+    testthat::expect_identical(
+      whep::whep_data_access(res_empty[[nm]]),
+      "restricted"
+    )
+  }
+})

@@ -280,7 +280,7 @@
   cols <- as.list(df)
   cols[[pos]] <- ac
   names(cols)[pos] <- "area_code"
-  tibble::new_tibble(cols, nrow = nrow(df))
+  whep_carry_access(tibble::new_tibble(cols, nrow = nrow(df)), df)
 }
 
 .feed_exit_legacy_redist <- function(result, legacy_map, attach_col = FALSE) {
@@ -943,14 +943,14 @@ build_feed_demand <- function(
       .(demand_dm_t = sum(.fi_x, na.rm = TRUE)),
       by = c("year", "polity_code", "live_anim_code")
     ]
-    tibble::as_tibble(as.list(agg))
+    tibble::new_tibble(as.list(agg), nrow = nrow(agg))
   }
   totals <- .tag_legacy_method(totals, data$crosswalk)
 
   if (demand_tier == "ipcc") {
     totals <- .overlay_energy_demand(totals, prod, data$crosswalk)
   }
-  totals
+  whep_carry_access(totals, production, prod)
 }
 
 # Tag every legacy (`.build_feed_demand`) row with the method that actually
@@ -1248,7 +1248,10 @@ build_feed_demand <- function(
   }
   agg[, c(".fi_lo", ".fi_hi") := NULL]
   agg[, method_demand := out_md]
-  tibble::as_tibble(as.list(agg))
+  whep_carry_access(
+    tibble::new_tibble(as.list(agg), nrow = nrow(agg)),
+    totals
+  )
 }
 
 .join_crosswalk_category <- function(df, cat_map) {
@@ -1322,7 +1325,10 @@ build_feed_demand <- function(
     "live_anim_code",
     "code_share"
   )
-  tibble::as_tibble(as.list(dt[, out_cols, with = FALSE]))
+  whep_carry_access(
+    tibble::new_tibble(as.list(dt[, out_cols, with = FALSE]), nrow = nrow(dt)),
+    codes
+  )
 }
 
 # Share of x within a group. NA and negative entries are treated as 0 (a missing
@@ -1397,7 +1403,8 @@ build_feed_demand <- function(
 
   keyed |>
     .join_feedtype_shares(shares, grazer_shares) |>
-    .emit_feed_demand()
+    .emit_feed_demand() |>
+    whep_carry_access(demand_total)
 }
 
 # Surface demand that the mix cannot place (so it is never silently lost):
@@ -1437,45 +1444,96 @@ build_feed_demand <- function(
 # feed-share step, without the Spain-specific Pigs->grass reallocation.
 .bouwman_feedtype_shares <- function(conv_bouwman, years) {
   years <- sort(unique(as.integer(years)))
-  conv <- tibble::as_tibble(conv_bouwman) |>
-    dplyr::rename(feed_type = dplyr::any_of("feedtype")) |>
-    dplyr::rename(region_bouwman = dplyr::any_of("region")) |>
-    dplyr::mutate(year = as.integer(year)) |>
-    dplyr::mutate(
-      dm_share = conversion / sum(conversion, na.rm = TRUE),
-      .by = c(item_bouwman, region_bouwman, year)
-    )
-  all_years <- seq(
-    min(c(years, conv$year), na.rm = TRUE),
-    max(c(years, conv$year), na.rm = TRUE)
+  if (length(years) == 0L || nrow(conv_bouwman) == 0L) {
+    return(whep_carry_access(
+      tibble::tibble(
+        year = integer(),
+        region_bouwman = character(),
+        item_bouwman = character(),
+        feed_type = character(),
+        dm_share = numeric(),
+        source_dm_share = character()
+      ),
+      conv_bouwman
+    ))
+  }
+  ft_col <- if (rlang::has_name(conv_bouwman, "feed_type")) {
+    "feed_type"
+  } else {
+    "feedtype"
+  }
+  rg_col <- if (rlang::has_name(conv_bouwman, "region_bouwman")) {
+    "region_bouwman"
+  } else {
+    "region"
+  }
+  yr <- as.integer(conv_bouwman$year)
+  reg <- as.character(conv_bouwman[[rg_col]])
+  item <- as.character(conv_bouwman$item_bouwman)
+  ft <- as.character(conv_bouwman[[ft_col]])
+  conv <- as.numeric(conv_bouwman$conversion)
+
+  k_yri <- paste0(yr, "\r", reg, "\r", item)
+  u_yri <- unique(k_yri)
+  i_yri <- data.table::chmatch(k_yri, u_yri)
+  conv_nz <- conv
+  conv_nz[is.na(conv_nz)] <- 0
+  tot_g <- as.numeric(rowsum(conv_nz, i_yri, reorder = FALSE))
+  dm_share <- conv / tot_g[i_yri]
+
+  out <- .interp_bouwman_series(
+    yr,
+    reg,
+    item,
+    ft,
+    dm_share,
+    "dm_share",
+    years,
+    include_source = TRUE
   )
-  conv |>
-    dplyr::select(year, region_bouwman, item_bouwman, feed_type, dm_share) |>
-    tidyr::complete(
-      year = all_years,
-      tidyr::nesting(region_bouwman, item_bouwman, feed_type)
-    ) |>
-    dplyr::arrange(year) |>
-    fill_linear(
-      dm_share,
-      time_col = year,
-      .by = c("region_bouwman", "item_bouwman", "feed_type")
-    ) |>
-    dplyr::filter(year %in% years)
+  whep_carry_access(out, conv_bouwman)
 }
 
 # Grazer-average feed-type shares: the mean Bouwman share across the grazing
 # products (the draft / other species borrow this, as in the source
 # implementation).
 .grazer_feedtype_shares <- function(shares) {
-  shares |>
-    dplyr::filter(
-      item_bouwman %in% c("Beef cattle", "Dairy cattle", "Sheep and goats")
-    ) |>
-    dplyr::summarise(
-      dm_share = mean(dm_share, na.rm = TRUE),
-      .by = c(year, region_bouwman, feed_type)
-    )
+  grazers <- c("Beef cattle", "Dairy cattle", "Sheep and goats")
+  idx <- which(shares$item_bouwman %in% grazers)
+  if (length(idx) == 0L) {
+    return(whep_carry_access(
+      tibble::tibble(
+        year = integer(),
+        region_bouwman = character(),
+        feed_type = character(),
+        dm_share = numeric()
+      ),
+      shares
+    ))
+  }
+  yr <- shares$year[idx]
+  reg <- as.character(shares$region_bouwman[idx])
+  ft <- as.character(shares$feed_type[idx])
+  val <- as.numeric(shares$dm_share[idx])
+
+  k <- paste0(yr, "\r", reg, "\r", ft)
+  first_k <- which(!duplicated(k))
+  gi <- data.table::chmatch(k, k[first_k])
+  ok <- !is.na(val)
+  sums <- as.numeric(rowsum(ifelse(ok, val, 0), gi, reorder = FALSE))
+  cnts <- as.numeric(rowsum(as.numeric(ok), gi, reorder = FALSE))
+  whep_carry_access(
+    tibble::new_tibble(
+      list(
+        year = yr[first_k],
+        region_bouwman = reg[first_k],
+        feed_type = ft[first_k],
+        dm_share = sums / cnts
+      ),
+      nrow = length(first_k)
+    ),
+    shares
+  )
 }
 
 # Attach the per-feed-type share to each demand row: the product-specific share
@@ -1879,19 +1937,23 @@ build_feed_demand <- function(
       joined$feed_quality != "non_feed"
   )
   n_ok <- length(ok)
-  tibble::new_tibble(
-    list(
-      year = joined$year[ok],
-      territory = joined$polity_code[ok],
-      sub_territory = rep(NA_character_, n_ok),
-      item_cbs_code = joined$item_cbs_code[ok],
-      feed_group = joined$feed_group[ok],
-      feed_quality = joined$feed_quality[ok],
-      avail_dm_t = avail_dm[ok],
-      feed_scale = rep("national", n_ok),
-      method_feed_loss = rep(feed_loss, n_ok)
+  whep_carry_access(
+    tibble::new_tibble(
+      list(
+        year = joined$year[ok],
+        territory = joined$polity_code[ok],
+        sub_territory = rep(NA_character_, n_ok),
+        item_cbs_code = joined$item_cbs_code[ok],
+        feed_group = joined$feed_group[ok],
+        feed_quality = joined$feed_quality[ok],
+        avail_dm_t = avail_dm[ok],
+        feed_scale = rep("national", n_ok),
+        method_feed_loss = rep(feed_loss, n_ok)
+      ),
+      nrow = n_ok
     ),
-    nrow = n_ok
+    cbs,
+    residue_kgdm
   )
 }
 
@@ -2195,45 +2257,77 @@ build_feed_demand <- function(
 # total is conserved. The mix shares are polity-level, so distributing the mixed
 # demand is equivalent to mixing per cell.
 .distribute_demand_to_cells <- function(feed_demand, cell_shares) {
-  if (nrow(feed_demand) == 0) {
-    return(feed_demand)
+  if (nrow(feed_demand) == 0L) {
+    return(whep_carry_access(feed_demand, cell_shares))
   }
-  cell_shares <- .normalise_cell_shares(cell_shares)
-  .warn_uncelled_demand(feed_demand, cell_shares)
-  feed_demand |>
-    dplyr::select(-sub_territory) |>
-    dplyr::inner_join(
-      cell_shares,
-      by = c("year", "territory", "livestock_category"),
-      relationship = "many-to-many"
-    ) |>
-    dplyr::transmute(
-      year,
-      territory,
-      sub_territory,
-      livestock_category,
-      item_cbs_code,
-      feed_group,
-      feed_quality,
-      demand_dm_t = demand_dm_t * cell_share,
-      fixed_demand
-    )
+  cs_dt <- .normalise_cell_shares_dt(cell_shares)
+  .warn_uncelled_demand(feed_demand, cs_dt)
+  if (nrow(cs_dt) == 0L) {
+    return(whep_carry_access(.empty_feed_demand(), feed_demand, cell_shares))
+  }
+  fd_dt <- data.table::setDT(list(
+    year = as.integer(feed_demand$year),
+    territory = as.character(feed_demand$territory),
+    livestock_category = as.character(feed_demand$livestock_category),
+    item_cbs_code = feed_demand$item_cbs_code,
+    feed_group = feed_demand$feed_group,
+    feed_quality = feed_demand$feed_quality,
+    demand_dm_t = as.numeric(feed_demand$demand_dm_t),
+    fixed_demand = feed_demand$fixed_demand
+  ))
+  joined <- cs_dt[
+    fd_dt,
+    on = c("year", "territory", "livestock_category"),
+    allow.cartesian = TRUE,
+    nomatch = NULL
+  ]
+  n <- nrow(joined)
+  yr_out <- if (is.double(feed_demand$year)) {
+    as.numeric(joined$year)
+  } else {
+    joined$year
+  }
+  out <- tibble::new_tibble(
+    list(
+      year = yr_out,
+      territory = joined$territory,
+      sub_territory = joined$sub_territory,
+      livestock_category = joined$livestock_category,
+      item_cbs_code = joined$item_cbs_code,
+      feed_group = joined$feed_group,
+      feed_quality = joined$feed_quality,
+      demand_dm_t = joined$demand_dm_t * joined$cell_share,
+      fixed_demand = joined$fixed_demand
+    ),
+    nrow = n
+  )
+  whep_carry_access(out, feed_demand, cell_shares)
 }
 
 # Renormalise cell shares to sum to 1 per (year, territory, livestock_category)
 # so per-cell heads that do not sum exactly to 1 (rounding, partial coverage,
 # border cells split across polities) neither drop nor inflate the distributed
 # demand. Reuses the demand-share semantics (equal split if a group sums to 0).
-.normalise_cell_shares <- function(cell_shares) {
+.normalise_cell_shares_dt <- function(cell_shares) {
   if (nrow(cell_shares) == 0L) {
-    return(cell_shares)
+    return(data.table::data.table(
+      year = integer(),
+      territory = character(),
+      livestock_category = character(),
+      sub_territory = character(),
+      cell_share = numeric()
+    ))
   }
-  dt <- data.table::as.data.table(cell_shares)
-  data.table::set(
-    dt,
-    j = ".fi_x",
-    value = pmax(data.table::fcoalesce(as.numeric(dt$cell_share), 0), 0)
-  )
+  dt <- data.table::setDT(list(
+    year = as.integer(cell_shares$year),
+    territory = as.character(cell_shares$territory),
+    livestock_category = as.character(cell_shares$livestock_category),
+    sub_territory = as.character(cell_shares$sub_territory),
+    .fi_x = pmax(
+      data.table::fcoalesce(as.numeric(cell_shares$cell_share), 0),
+      0
+    )
+  ))
   by_cols <- c("year", "territory", "livestock_category")
   dt[, `:=`(.fi_tot = sum(.fi_x), .fi_n = .N), by = by_cols]
   data.table::set(
@@ -2246,7 +2340,18 @@ build_feed_demand <- function(
     )
   )
   dt[, c(".fi_x", ".fi_tot", ".fi_n") := NULL]
-  tibble::as_tibble(as.list(dt))
+  dt
+}
+
+.normalise_cell_shares <- function(cell_shares) {
+  if (nrow(cell_shares) == 0L) {
+    return(cell_shares)
+  }
+  dt <- .normalise_cell_shares_dt(cell_shares)
+  whep_carry_access(
+    tibble::new_tibble(as.list(dt), nrow = nrow(dt)),
+    cell_shares
+  )
 }
 
 # Stable per-cell id (sub_territory) from the 0.5-degree cell centre, shared by
@@ -2269,13 +2374,7 @@ build_feed_demand <- function(
 # given the whole cell's grass (whep#1300).
 .grass_to_cells <- function(grass, cell_polity) {
   cp <- .normalize_country_grid(cell_polity, "cell_polity")
-  grass_norm <- grass |>
-    dplyr::mutate(
-      year = as.integer(.data$year),
-      lon = round(.data$lon, 2),
-      lat = round(.data$lat, 2)
-    )
-  if (nrow(grass_norm) == 0L) {
+  if (nrow(grass) == 0L) {
     if (
       rlang::has_name(cp, "polity_code") ||
         rlang::has_name(cp, "reporting_polity_code") ||
@@ -2283,14 +2382,29 @@ build_feed_demand <- function(
     ) {
       .feed_ensure_polity(cp)
     }
-    return(tibble::tibble(
-      year = integer(),
-      territory = character(),
-      sub_territory = character(),
-      grass_avail_dm_t = numeric()
+    return(whep_carry_access(
+      tibble::tibble(
+        year = integer(),
+        territory = character(),
+        sub_territory = character(),
+        grass_avail_dm_t = numeric()
+      ),
+      grass,
+      cell_polity
     ))
   }
-  cp <- .grass_cell_polity_key(cp, sort(unique(grass_norm$year)))
+  g_yr <- as.integer(grass$year)
+  g_lon <- round(as.numeric(grass$lon), 2)
+  g_lat <- round(as.numeric(grass$lat), 2)
+  grass_dt <- data.table::setDT(list(
+    year = g_yr,
+    .fi_mid = as.integer(round(g_lon * 100)),
+    .fi_n = as.integer(round(g_lat * 100)),
+    lon = g_lon,
+    lat = g_lat,
+    grass_avail_dm_t = as.numeric(grass$grass_avail_dm_t)
+  ))
+  cp <- .grass_cell_polity_key(cp, sort(unique(g_yr)))
   time_cols <- intersect(
     c(
       "year",
@@ -2303,37 +2417,34 @@ build_feed_demand <- function(
     ),
     names(cp)
   )
-  cp <- cp |>
-    dplyr::mutate(
-      lon = round(.data$lon, 2),
-      lat = round(.data$lat, 2),
-      polity_frac = .data$cell_area_frac
-    ) |>
-    dplyr::select(
-      "lon",
-      "lat",
-      "polity_code",
-      "polity_frac",
-      dplyr::all_of(time_cols)
-    )
   joined <- if (length(time_cols) > 0L) {
-    .join_grass_cells_by_year(grass_norm, cp)
+    .join_grass_cells_by_year(grass_dt, cp, time_cols)
   } else {
-    dplyr::inner_join(
-      grass_norm,
-      cp,
-      by = c("lon", "lat"),
-      relationship = "many-to-many"
-    )
+    cp_dt <- data.table::setDT(list(
+      .fi_mid = as.integer(round(round(as.numeric(cp$lon), 2) * 100)),
+      .fi_n = as.integer(round(round(as.numeric(cp$lat), 2) * 100)),
+      polity_code = as.character(cp$polity_code),
+      polity_frac = as.numeric(cp$cell_area_frac)
+    ))
+    cp_dt[
+      grass_dt,
+      on = c(".fi_mid", ".fi_n"),
+      allow.cartesian = TRUE,
+      nomatch = NULL
+    ]
   }
-  tibble::new_tibble(
-    list(
-      year = as.integer(joined$year),
-      territory = as.character(joined$polity_code),
-      sub_territory = .cell_id(joined$lon, joined$lat),
-      grass_avail_dm_t = joined$grass_avail_dm_t * joined$polity_frac
+  whep_carry_access(
+    tibble::new_tibble(
+      list(
+        year = as.integer(joined$year),
+        territory = as.character(joined$polity_code),
+        sub_territory = .cell_id(joined$lon, joined$lat),
+        grass_avail_dm_t = joined$grass_avail_dm_t * joined$polity_frac
+      ),
+      nrow = nrow(joined)
     ),
-    nrow = nrow(joined)
+    grass,
+    cell_polity
   )
 }
 
@@ -2376,19 +2487,39 @@ build_feed_demand <- function(
     dplyr::bind_rows()
 }
 
-.join_grass_cells_by_year <- function(grass_norm, cp) {
-  yrs <- sort(unique(grass_norm$year))
-  purrr::map(yrs, function(yr) {
-    cp_yr <- .filter_country_grid_year(cp, yr) |>
-      dplyr::select(-dplyr::any_of("year"))
-    grass_norm[grass_norm$year == yr, , drop = FALSE] |>
-      dplyr::inner_join(
-        cp_yr,
-        by = c("lon", "lat"),
-        relationship = "many-to-many"
-      )
-  }) |>
-    dplyr::bind_rows()
+.join_grass_cells_by_year <- function(grass_dt, cp, time_cols) {
+  yrs <- sort(unique(grass_dt$year))
+  parts <- lapply(yrs, function(yr) {
+    cp_yr <- .filter_country_grid_year(cp, yr)
+    if (nrow(cp_yr) == 0L) {
+      return(NULL)
+    }
+    cp_dt <- data.table::setDT(list(
+      .fi_mid = as.integer(round(round(as.numeric(cp_yr$lon), 2) * 100)),
+      .fi_n = as.integer(round(round(as.numeric(cp_yr$lat), 2) * 100)),
+      polity_code = as.character(cp_yr$polity_code),
+      polity_frac = as.numeric(cp_yr$cell_area_frac)
+    ))
+    g_yr <- grass_dt[year == yr]
+    cp_dt[
+      g_yr,
+      on = c(".fi_mid", ".fi_n"),
+      allow.cartesian = TRUE,
+      nomatch = NULL
+    ]
+  })
+  parts <- parts[!vapply(parts, is.null, logical(1L))]
+  if (length(parts) == 0L) {
+    return(data.table::data.table(
+      year = integer(),
+      polity_code = character(),
+      lon = numeric(),
+      lat = numeric(),
+      grass_avail_dm_t = numeric(),
+      polity_frac = numeric()
+    ))
+  }
+  if (length(parts) == 1L) parts[[1L]] else data.table::rbindlist(parts)
 }
 
 # Per-cell livestock head shares for the demand distribution: map each gridded
@@ -2450,19 +2581,22 @@ build_feed_demand <- function(
     `:=`(.fi_tot = sum(.fi_x), .fi_n = .N),
     by = c("year", "polity_code", "livestock_category")
   ]
-  tibble::new_tibble(
-    list(
-      year = agg$year,
-      territory = agg$polity_code,
-      livestock_category = agg$livestock_category,
-      sub_territory = .cell_id(agg$lon, agg$lat),
-      cell_share = data.table::fifelse(
-        agg$.fi_tot > 0,
-        agg$.fi_x / agg$.fi_tot,
-        1 / agg$.fi_n
-      )
+  whep_carry_access(
+    tibble::new_tibble(
+      list(
+        year = agg$year,
+        territory = agg$polity_code,
+        livestock_category = agg$livestock_category,
+        sub_territory = .cell_id(agg$lon, agg$lat),
+        cell_share = data.table::fifelse(
+          agg$.fi_tot > 0,
+          agg$.fi_x / agg$.fi_tot,
+          1 / agg$.fi_n
+        )
+      ),
+      nrow = nrow(agg)
     ),
-    nrow = nrow(agg)
+    gridded_heads
   )
 }
 
@@ -2511,15 +2645,35 @@ build_feed_demand <- function(
 # Surface demand the cell distribution would silently drop: a (year, territory,
 # category) with no per-cell share (no gridded livestock for that category).
 .warn_uncelled_demand <- function(feed_demand, cell_shares) {
-  keys <- dplyr::distinct(cell_shares, year, territory, livestock_category)
-  unmatched <- feed_demand |>
-    dplyr::filter(.data$demand_dm_t > 0) |>
-    dplyr::anti_join(keys, by = c("year", "territory", "livestock_category"))
-  if (nrow(unmatched) == 0) {
+  pos <- which(!is.na(feed_demand$demand_dm_t) & feed_demand$demand_dm_t > 0)
+  if (length(pos) == 0L) {
     return(invisible(NULL))
   }
-  dropped <- round(sum(unmatched$demand_dm_t, na.rm = TRUE))
-  cats <- unique(unmatched$livestock_category)
+  if (nrow(cell_shares) == 0L) {
+    miss <- seq_along(pos)
+  } else {
+    fd_dt <- data.table::setDT(list(
+      year = as.integer(feed_demand$year[pos]),
+      territory = as.character(feed_demand$territory[pos]),
+      livestock_category = as.character(feed_demand$livestock_category[pos])
+    ))
+    cs_keys <- unique(data.table::setDT(list(
+      year = as.integer(cell_shares$year),
+      territory = as.character(cell_shares$territory),
+      livestock_category = as.character(cell_shares$livestock_category)
+    )))
+    miss <- fd_dt[
+      !cs_keys,
+      on = c("year", "territory", "livestock_category"),
+      which = TRUE
+    ]
+  }
+  if (length(miss) == 0L) {
+    return(invisible(NULL))
+  }
+  u_idx <- pos[miss]
+  dropped <- round(sum(feed_demand$demand_dm_t[u_idx], na.rm = TRUE))
+  cats <- unique(feed_demand$livestock_category[u_idx])
   cli::cli_warn(c(
     "No per-cell share for {length(cats)} category-territory
      combination{?s}: {dropped} t DM of demand is dropped from the local
@@ -2546,43 +2700,49 @@ build_feed_demand <- function(
   allowance,
   return_donated = FALSE
 ) {
-  sink <- result[
+  is_sink <- !is.na(result$feed_quality) &
     result$feed_quality == "grass" &
-      is.na(result$item_cbs_code) &
-      result$hierarchy_level == "6_grassland_unlimited",
-    ,
-    drop = FALSE
-  ]
-  if (nrow(sink) == 0) {
+    is.na(result$item_cbs_code) &
+    !is.na(result$hierarchy_level) &
+    result$hierarchy_level == "6_grassland_unlimited"
+  if (!any(is_sink)) {
     return(.border_grazing_return(
-      result,
+      whep_carry_access(result, grass_availability),
       .empty_border_donated(),
       return_donated
     ))
   }
+  s_idx <- which(is_sink)
+  sink <- result[s_idx, , drop = FALSE]
   pair <- .grass_border_cells(sink, grass_availability) |>
     .grass_border_pair_flows(allowance)
   flows <- pair$received
-  if (nrow(flows) == 0) {
+  if (nrow(flows) == 0L) {
     return(.border_grazing_return(
-      result,
+      whep_carry_access(result, grass_availability),
       .empty_border_donated(),
       return_donated
     ))
   }
   rows <- .grass_border_rows(sink, flows)
-  if (nrow(rows) == 0) {
+  if (nrow(rows) == 0L) {
     return(.border_grazing_return(
-      result,
+      whep_carry_access(result, grass_availability),
       .empty_border_donated(),
       return_donated
     ))
   }
-  .border_grazing_return(
-    dplyr::bind_rows(result, rows),
-    pair$donated,
-    return_donated
+  combined <- data.table::rbindlist(
+    list(result, rows),
+    use.names = TRUE,
+    fill = TRUE
   )
+  out <- whep_carry_access(
+    .rf_dt_to_tibble(combined),
+    result,
+    grass_availability
+  )
+  .border_grazing_return(out, pair$donated, return_donated)
 }
 
 .border_grazing_return <- function(result, donated, return_donated) {
@@ -2598,8 +2758,8 @@ build_feed_demand <- function(
 # substitutes), so `demand_dm_t * pmax(0, 1 - scaling_factor)` gives the true
 # remainder without double-counting non-grass intake.
 .grass_row_unmet <- function(demand_dm_t, scaling_factor) {
-  sf <- dplyr::coalesce(as.numeric(scaling_factor), 1)
-  dm <- pmax(0, dplyr::coalesce(as.numeric(demand_dm_t), 0))
+  sf <- data.table::fcoalesce(as.numeric(scaling_factor), 1)
+  dm <- pmax(0, data.table::fcoalesce(as.numeric(demand_dm_t), 0))
   dm * pmax(0, 1 - sf)
 }
 
@@ -2607,31 +2767,52 @@ build_feed_demand <- function(
 # demand across grass-sink rows (so border grazing tops up only the remainder
 # and a cell's total intake never exceeds its demand).
 .grass_border_cells <- function(sink, grass_availability) {
-  per_cell <- sink |>
-    dplyr::summarise(
-      intake = sum(intake_dm_t, na.rm = TRUE),
-      deficit = sum(
-        .grass_row_unmet(demand_dm_t, .data$scaling_factor),
-        na.rm = TRUE
-      ),
-      .by = c(year, territory, sub_territory)
-    )
-  ceil <- tibble::as_tibble(grass_availability) |>
-    dplyr::mutate(territory = as.character(territory)) |>
-    dplyr::summarise(
-      ceil = sum(grass_avail_dm_t, na.rm = TRUE),
-      .by = c(year, territory, sub_territory)
-    )
-  out <- per_cell |>
-    dplyr::left_join(ceil, by = c("year", "territory", "sub_territory")) |>
-    dplyr::mutate(
-      ceil = dplyr::coalesce(ceil, 0),
-      surplus = pmax(0, ceil - intake)
-    )
-  coords <- .parse_cell_id(out$sub_territory)
-  out$lon <- coords$lon
-  out$lat <- coords$lat
-  out
+  keys <- c("year", "territory", "sub_territory")
+  s_dt <- data.table::setDT(list(
+    year = as.integer(sink$year),
+    territory = as.character(sink$territory),
+    sub_territory = as.character(sink$sub_territory),
+    .fi_x = as.numeric(sink$intake_dm_t),
+    .fi_tot = .grass_row_unmet(sink$demand_dm_t, sink$scaling_factor)
+  ))
+  per_cell <- s_dt[,
+    .(
+      intake = sum(.fi_x, na.rm = TRUE),
+      deficit = sum(.fi_tot, na.rm = TRUE)
+    ),
+    by = keys
+  ]
+  if (!is.null(grass_availability) && nrow(grass_availability) > 0L) {
+    ga_dt <- data.table::setDT(list(
+      year = as.integer(grass_availability$year),
+      territory = as.character(grass_availability$territory),
+      sub_territory = as.character(grass_availability$sub_territory),
+      .fi_x = as.numeric(grass_availability$grass_avail_dm_t)
+    ))
+    ceil_dt <- ga_dt[, .(ceil = sum(.fi_x, na.rm = TRUE)), by = keys]
+    out_dt <- ceil_dt[per_cell, on = keys]
+    ceil_v <- data.table::fcoalesce(out_dt$ceil, 0)
+  } else {
+    out_dt <- per_cell
+    ceil_v <- numeric(nrow(out_dt))
+  }
+  surp_v <- pmax(0, ceil_v - out_dt$intake)
+  coords <- .parse_cell_id(out_dt$sub_territory)
+  yr_out <- if (is.double(sink$year)) as.numeric(out_dt$year) else out_dt$year
+  tibble::new_tibble(
+    list(
+      year = yr_out,
+      territory = out_dt$territory,
+      sub_territory = out_dt$sub_territory,
+      intake = out_dt$intake,
+      deficit = out_dt$deficit,
+      ceil = ceil_v,
+      surplus = surp_v,
+      lon = coords$lon,
+      lat = coords$lat
+    ),
+    nrow = nrow(out_dt)
+  )
 }
 
 # Each surplus cell offers `allowance` x surplus to its same-polity king-move
@@ -2646,76 +2827,93 @@ build_feed_demand <- function(
 # polity-year), scaling each edge by `pmin(1, deficit / raw_received)` when a
 # deficit cell's inflows exceed its remaining deficit.
 .grass_border_pair_flows <- function(cells, allowance) {
-  surplus <- cells |>
-    dplyr::filter(.data$surplus > 1e-9) |>
-    dplyr::transmute(
-      year = .data$year,
-      territory = .data$territory,
-      source_cell = .data$sub_territory,
-      slon = .data$lon,
-      slat = .data$lat,
-      surplus = .data$surplus
-    )
-  deficit <- cells |>
-    dplyr::filter(.data$deficit > 1e-9) |>
-    dplyr::select(
-      "year",
-      "territory",
-      "sub_territory",
-      "lon",
-      "lat",
-      "deficit"
-    )
-  if (nrow(surplus) == 0L || nrow(deficit) == 0L) {
+  s_idx <- which(!is.na(cells$surplus) & cells$surplus > 1e-9)
+  d_idx <- which(!is.na(cells$deficit) & cells$deficit > 1e-9)
+  if (length(s_idx) == 0L || length(d_idx) == 0L) {
     return(list(
       received = .empty_border_flows(),
       donated = .empty_border_donated()
     ))
   }
-  edges <- surplus |>
-    tidyr::crossing(.king_move_offsets()) |>
-    dplyr::mutate(
-      lon = round(.data$slon + .data$dlon, 2),
-      lat = round(.data$slat + .data$dlat, 2)
-    ) |>
-    dplyr::inner_join(deficit, by = c("year", "territory", "lon", "lat"))
+  dlon_i <- c(-50L, 0L, 50L, -50L, 50L, -50L, 0L, 50L)
+  dlat_i <- c(-50L, -50L, -50L, 0L, 0L, 50L, 50L, 50L)
+  n_s <- length(s_idx)
+  s_yr <- as.integer(cells$year[s_idx])
+  s_terr <- as.character(cells$territory[s_idx])
+  s_cell <- as.character(cells$sub_territory[s_idx])
+  s_lon_i <- as.integer(round(as.numeric(cells$lon[s_idx]) * 100))
+  s_lat_i <- as.integer(round(as.numeric(cells$lat[s_idx]) * 100))
+  s_surp <- as.numeric(cells$surplus[s_idx])
+
+  cand_dt <- data.table::setDT(list(
+    year = rep.int(s_yr, 8L),
+    territory = rep.int(s_terr, 8L),
+    source_cell = rep.int(s_cell, 8L),
+    surplus = rep.int(s_surp, 8L),
+    .fi_mid = rep.int(s_lon_i, 8L) + rep(dlon_i, each = n_s),
+    .fi_n = rep.int(s_lat_i, 8L) + rep(dlat_i, each = n_s)
+  ))
+  def_dt <- data.table::setDT(list(
+    year = as.integer(cells$year[d_idx]),
+    territory = as.character(cells$territory[d_idx]),
+    sub_territory = as.character(cells$sub_territory[d_idx]),
+    .fi_mid = as.integer(round(as.numeric(cells$lon[d_idx]) * 100)),
+    .fi_n = as.integer(round(as.numeric(cells$lat[d_idx]) * 100)),
+    .gs_dem = as.numeric(cells$deficit[d_idx])
+  ))
+  edges <- def_dt[
+    cand_dt,
+    on = c("year", "territory", ".fi_mid", ".fi_n"),
+    allow.cartesian = TRUE,
+    nomatch = NULL
+  ]
   if (nrow(edges) == 0L) {
     return(list(
       received = .empty_border_flows(),
       donated = .empty_border_donated()
     ))
   }
-  edges <- edges |>
-    dplyr::mutate(
-      d_tot = sum(.data$deficit),
-      .by = c("year", "territory", "source_cell")
-    ) |>
-    dplyr::mutate(
-      flow = allowance * .data$surplus * .data$deficit / .data$d_tot
-    ) |>
-    dplyr::mutate(
-      raw_rec = sum(.data$flow, na.rm = TRUE),
-      .by = c("year", "territory", "sub_territory")
-    ) |>
-    dplyr::mutate(
-      scale = dplyr::if_else(
-        .data$raw_rec > 0,
-        pmin(1, .data$deficit / .data$raw_rec),
-        0
-      ),
-      actual_flow = .data$flow * .data$scale
-    )
-  received <- edges |>
-    dplyr::summarise(
-      received = sum(.data$actual_flow, na.rm = TRUE),
-      .by = c("year", "territory", "sub_territory")
-    )
-  donated <- edges |>
-    dplyr::summarise(
-      donated = sum(.data$actual_flow, na.rm = TRUE),
-      .by = c("year", "territory", "source_cell")
-    ) |>
-    dplyr::rename(sub_territory = "source_cell")
+  edges[,
+    .fi_tot := sum(.gs_dem),
+    by = c("year", "territory", "source_cell")
+  ]
+  edges[, .fi_x := allowance * surplus * .gs_dem / .fi_tot]
+  edges[,
+    .fi_tot := sum(.fi_x, na.rm = TRUE),
+    by = c("year", "territory", "sub_territory")
+  ]
+  edges[,
+    .fi_x := .fi_x *
+      data.table::fifelse(.fi_tot > 0, pmin(1, .gs_dem / .fi_tot), 0)
+  ]
+
+  rec_dt <- edges[,
+    .(received = sum(.fi_x, na.rm = TRUE)),
+    by = c("year", "territory", "sub_territory")
+  ]
+  don_dt <- edges[,
+    .(donated = sum(.fi_x, na.rm = TRUE)),
+    by = c("year", "territory", "source_cell")
+  ]
+  yr_is_dbl <- is.double(cells$year)
+  received <- tibble::new_tibble(
+    list(
+      year = if (yr_is_dbl) as.numeric(rec_dt$year) else rec_dt$year,
+      territory = rec_dt$territory,
+      sub_territory = rec_dt$sub_territory,
+      received = rec_dt$received
+    ),
+    nrow = nrow(rec_dt)
+  )
+  donated <- tibble::new_tibble(
+    list(
+      year = if (yr_is_dbl) as.numeric(don_dt$year) else don_dt$year,
+      territory = don_dt$territory,
+      sub_territory = don_dt$source_cell,
+      donated = don_dt$donated
+    ),
+    nrow = nrow(don_dt)
+  )
   list(received = received, donated = donated)
 }
 
@@ -2731,45 +2929,59 @@ build_feed_demand <- function(
 # Split each deficit cell's recovered grass across its grass-sink rows in
 # proportion to their unmet demand, and emit them as border-grazing intake.
 .grass_border_rows <- function(sink, flows) {
-  rows <- sink |>
-    dplyr::mutate(
-      row_deficit = .grass_row_unmet(demand_dm_t, .data$scaling_factor)
-    ) |>
-    dplyr::inner_join(flows, by = c("year", "territory", "sub_territory")) |>
-    dplyr::mutate(
-      cell_deficit = sum(row_deficit, na.rm = TRUE),
-      .by = c(year, territory, sub_territory)
-    ) |>
-    dplyr::mutate(
-      got = dplyr::if_else(
-        cell_deficit > 0,
-        received * row_deficit / cell_deficit,
-        0
-      )
-    ) |>
-    dplyr::filter(got > 1e-9)
-  if (nrow(rows) == 0) {
-    return(rows[0, names(sink), drop = FALSE])
+  keys <- c("year", "territory", "sub_territory")
+  s_dt <- data.table::setDT(list(
+    year = as.integer(sink$year),
+    territory = as.character(sink$territory),
+    sub_territory = as.character(sink$sub_territory),
+    livestock_category = as.character(sink$livestock_category),
+    .fi_x = .grass_row_unmet(sink$demand_dm_t, sink$scaling_factor)
+  ))
+  f_dt <- data.table::setDT(list(
+    year = as.integer(flows$year),
+    territory = as.character(flows$territory),
+    sub_territory = as.character(flows$sub_territory),
+    received = as.numeric(flows$received)
+  ))
+  rows <- f_dt[s_dt, on = keys, nomatch = NULL]
+  if (nrow(rows) == 0L) {
+    return(sink[0L, , drop = FALSE])
   }
-  rows |>
-    dplyr::transmute(
-      year,
-      territory,
-      sub_territory,
-      livestock_category,
-      item_cbs_code = NA_integer_,
-      feed_group = "grass",
-      feed_quality = "grass",
+  rows[, .fi_tot := sum(.fi_x, na.rm = TRUE), by = keys]
+  rows[,
+    .fi_x := data.table::fifelse(
+      .fi_tot > 0,
+      received * .fi_x / .fi_tot,
+      0
+    )
+  ]
+  rows <- rows[.fi_x > 1e-9]
+  n <- nrow(rows)
+  if (n == 0L) {
+    return(sink[0L, , drop = FALSE])
+  }
+  yr_out <- if (is.double(sink$year)) as.numeric(rows$year) else rows$year
+  tibble::new_tibble(
+    list(
+      year = yr_out,
+      territory = rows$territory,
+      sub_territory = rows$sub_territory,
+      livestock_category = rows$livestock_category,
+      item_cbs_code = rep.int(NA_integer_, n),
+      feed_group = rep.int("grass", n),
+      feed_quality = rep.int("grass", n),
       # 0, not the sink row's demand: the grass demand is already carried on the
       # 6_grassland_unlimited row, so a demand sum across levels never double-counts.
-      demand_dm_t = 0,
-      intake_dm_t = got,
-      scaling_factor = NA_real_,
-      hierarchy_level = "8_grass_border_grazing",
-      requested_item = NA_integer_,
-      source_compartment = sub_territory,
-      fixed_demand = TRUE
-    )
+      demand_dm_t = numeric(n),
+      intake_dm_t = rows$.fi_x,
+      scaling_factor = rep.int(NA_real_, n),
+      hierarchy_level = rep.int("8_grass_border_grazing", n),
+      requested_item = rep.int(NA_integer_, n),
+      source_compartment = rows$sub_territory,
+      fixed_demand = rep.int(TRUE, n)
+    ),
+    nrow = n
+  )
 }
 
 # Parse "lon_lat" cell ids back to numeric coordinates.
@@ -2817,6 +3029,8 @@ build_feed_demand <- function(
   data = .reshape_data(),
   local = FALSE
 ) {
+  raw_result <- result
+  raw_shares <- code_shares
   is_legacy <- .is_legacy_area_frame(code_shares)
   legacy_map <- NULL
   if (is_legacy) {
@@ -2824,51 +3038,320 @@ build_feed_demand <- function(
     code_shares <- entered$production
     data <- entered$data
     legacy_map <- entered$legacy_map
-    if (nrow(result) > 0L && !is.null(legacy_map) && nrow(legacy_map) > 0L) {
-      r_key <- paste0(
-        as.integer(result$year),
-        "\r",
-        as.character(result$territory)
-      )
-      a_key <- paste0(legacy_map$year, "\r", legacy_map$area_code)
-      idx <- data.table::chmatch(r_key, a_key)
-      hit <- !is.na(idx)
-      if (any(hit)) {
-        result <- tibble::as_tibble(result)
-        result$territory <- as.character(result$territory)
-        result$territory[hit] <- legacy_map$polity_code[idx[hit]]
-      }
-    }
   } else {
     code_shares <- .feed_ensure_polity(code_shares)
   }
   if (nrow(result) == 0L) {
     empty <- .empty_feed_intake(local)
-    return(.feed_exit_legacy_cbs(empty, legacy_map))
+    return(whep_carry_access(
+      .feed_exit_legacy_cbs(empty, legacy_map),
+      raw_result,
+      raw_shares
+    ))
   }
   residue_kgdm <- data$residue_kgdm
   if (is.data.frame(residue_kgdm)) {
     residue_kgdm <- .ensure_residue_kgdm_polity(residue_kgdm)
   }
-  result <- .assign_grass_sink_item(result)
-  .warn_unsplit_intake(result, code_shares)
-  keep <- (!is.na(result$item_cbs_code) |
-    result$feed_group %in% "substitute") &
-    !is.na(result$intake_dm_t) &
-    result$intake_dm_t > 0
-  if (!any(keep)) {
+
+  pol_all <- as.character(result$territory)
+  yr_all <- as.integer(result$year)
+  if (is_legacy && !is.null(legacy_map) && nrow(legacy_map) > 0L) {
+    r_key <- paste0(yr_all, "\r", pol_all)
+    a_key <- paste0(legacy_map$year, "\r", legacy_map$area_code)
+    idx <- data.table::chmatch(r_key, a_key)
+    hit <- !is.na(idx)
+    if (any(hit)) {
+      pol_all[hit] <- legacy_map$polity_code[idx[hit]]
+    }
+  }
+
+  dm_all <- as.numeric(result$intake_dm_t)
+  pos <- which(!is.na(dm_all) & dm_all > 0)
+  if (length(pos) == 0L) {
     empty <- .empty_feed_intake(local)
-    return(.feed_exit_legacy_cbs(empty, legacy_map))
+    return(whep_carry_access(
+      .feed_exit_legacy_cbs(empty, legacy_map),
+      raw_result,
+      raw_shares
+    ))
   }
-  if (!all(keep)) {
-    result <- result[keep, , drop = FALSE]
+
+  lc_all <- as.character(result$livestock_category)
+  if (nrow(code_shares) == 0L) {
+    .emit_unsplit_intake_warn(dm_all[pos], lc_all[pos])
+    empty <- .empty_feed_intake(local)
+    return(whep_carry_access(
+      .feed_exit_legacy_cbs(empty, legacy_map),
+      raw_result,
+      raw_shares
+    ))
   }
-  out <- result |>
-    .split_intake_to_animals(code_shares) |>
-    .label_feed_type(data$item_feedtype) |>
-    .intake_to_fresh_matter(data$item_kgdm, residue_kgdm) |>
-    .summarise_feed_intake(local)
-  .feed_exit_legacy_cbs(out, legacy_map)
+
+  cs_dt <- data.table::setDT(list(
+    year = as.integer(code_shares$year),
+    polity_code = as.character(code_shares$polity_code),
+    livestock_category = as.character(code_shares$livestock_category),
+    live_anim_code = as.integer(code_shares$live_anim_code),
+    code_share = as.numeric(code_shares$code_share)
+  ))
+  cs_keys <- unique(cs_dt[, .(year, polity_code, livestock_category)])
+  cs_keys[, .fi_mid := seq_len(.N)]
+
+  # Match positive-intake rows to dense integer `(year, polity_code, category)`
+  # IDs once and reuse those IDs for both the unsplit warning and animal split.
+  pos_dt <- data.table::setDT(list(
+    year = yr_all[pos],
+    polity_code = pol_all[pos],
+    livestock_category = lc_all[pos]
+  ))
+  gid_pos <- cs_keys[
+    pos_dt,
+    on = c("year", "polity_code", "livestock_category"),
+    .fi_mid
+  ]
+  miss <- which(is.na(gid_pos))
+  if (length(miss) > 0L) {
+    unm <- pos[miss]
+    .emit_unsplit_intake_warn(dm_all[unm], lc_all[unm])
+  }
+
+  ic_pos <- as.integer(result$item_cbs_code[pos])
+  fg_pos <- as.character(result$feed_group[pos])
+  is_gs <- is.na(ic_pos) & !is.na(fg_pos) & fg_pos == "grass"
+  if (any(is_gs)) {
+    ic_pos[is_gs] <- 3000L
+  }
+  is_sub_pos <- !is.na(fg_pos) & fg_pos == "substitute"
+  keep_sub <- which((!is.na(ic_pos) | is_sub_pos) & !is.na(gid_pos))
+  if (length(keep_sub) == 0L) {
+    empty <- .empty_feed_intake(local)
+    return(whep_carry_access(
+      .feed_exit_legacy_cbs(empty, legacy_map),
+      raw_result,
+      raw_shares
+    ))
+  }
+
+  k_idx <- pos[keep_sub]
+  k_gid <- gid_pos[keep_sub]
+  ic_k <- ic_pos[keep_sub]
+  is_sub_k <- is_sub_pos[keep_sub]
+  dm_k <- dm_all[k_idx]
+
+  # Label feed_type and fresh-matter density before expanding to live animals.
+  ft_idx <- match(ic_k, as.integer(data$item_feedtype$item_cbs_code))
+  ft_k <- as.character(data$item_feedtype$feed_type[ft_idx])
+  ft_k[is.na(ft_k)] <- "crops"
+  if (any(is_sub_k)) {
+    ft_k[is_sub_k] <- "residues"
+  }
+
+  kg_idx <- match(ic_k, as.integer(data$item_kgdm$item_cbs_code))
+  kgdm_k <- as.numeric(data$item_kgdm$product_kgdm_kgfm[kg_idx])
+  kgdm_k <- .apply_residue_kgdm_vec(
+    yr_all[k_idx],
+    pol_all[k_idx],
+    ic_k,
+    kgdm_k,
+    residue_kgdm
+  )
+  if (any(is_sub_k)) {
+    kgdm_k[is_sub_k] <- 0.9
+  }
+  intake_k <- dm_k / kgdm_k
+
+  has_sub_col <- rlang::has_name(result, "sub_territory")
+  sub_k <- if (has_sub_col) result$sub_territory[k_idx] else NULL
+  has_sub <- local || (has_sub_col && any(!is.na(sub_k)))
+
+  pre_list <- list(
+    .fi_mid = k_gid,
+    item_cbs_code = ic_k,
+    feed_type = ft_k,
+    intake = intake_k,
+    intake_dry_matter = dm_k
+  )
+  if (has_sub) {
+    pre_list$sub_territory <- sub_k
+    by_pre <- c(".fi_mid", "sub_territory", "item_cbs_code", "feed_type")
+  } else {
+    by_pre <- c(".fi_mid", "item_cbs_code", "feed_type")
+  }
+  pre_dt <- data.table::setDT(pre_list)
+  agg_pre <- pre_dt[,
+    .(
+      intake = sum(intake, na.rm = TRUE),
+      intake_dry_matter = sum(intake_dry_matter, na.rm = TRUE)
+    ),
+    by = by_pre
+  ]
+
+  cs_exp <- cs_keys[cs_dt, on = c("year", "polity_code", "livestock_category")]
+  cs_exp <- cs_exp[!is.na(code_share) & code_share > 0]
+  if (nrow(cs_exp) == 0L) {
+    empty <- .empty_feed_intake(local)
+    return(whep_carry_access(
+      .feed_exit_legacy_cbs(empty, legacy_map),
+      raw_result,
+      raw_shares
+    ))
+  }
+
+  exp_dt <- cs_exp[, .(.fi_mid, live_anim_code, code_share)][
+    agg_pre,
+    on = ".fi_mid",
+    allow.cartesian = TRUE,
+    nomatch = NULL
+  ]
+  if (nrow(exp_dt) == 0L) {
+    empty <- .empty_feed_intake(local)
+    return(whep_carry_access(
+      .feed_exit_legacy_cbs(empty, legacy_map),
+      raw_result,
+      raw_shares
+    ))
+  }
+  data.table::set(
+    exp_dt,
+    j = "intake",
+    value = exp_dt$intake * exp_dt$code_share
+  )
+  data.table::set(
+    exp_dt,
+    j = "intake_dry_matter",
+    value = exp_dt$intake_dry_matter * exp_dt$code_share
+  )
+  data.table::set(exp_dt, j = "year", value = cs_keys$year[exp_dt$.fi_mid])
+  data.table::set(
+    exp_dt,
+    j = "polity_code",
+    value = cs_keys$polity_code[exp_dt$.fi_mid]
+  )
+  exp_dt[, c(".fi_mid", "code_share") := NULL]
+
+  if (
+    anyDuplicated(cs_exp, by = c("year", "polity_code", "live_anim_code")) > 0L
+  ) {
+    by_fin <- if (has_sub) {
+      c(
+        "year",
+        "polity_code",
+        "sub_territory",
+        "live_anim_code",
+        "item_cbs_code",
+        "feed_type"
+      )
+    } else {
+      c("year", "polity_code", "live_anim_code", "item_cbs_code", "feed_type")
+    }
+    exp_dt <- exp_dt[,
+      .(
+        intake = sum(intake, na.rm = TRUE),
+        intake_dry_matter = sum(intake_dry_matter, na.rm = TRUE)
+      ),
+      by = by_fin
+    ]
+  }
+  n_out <- nrow(exp_dt)
+  data.table::set(exp_dt, j = "supply", value = exp_dt$intake)
+  data.table::set(exp_dt, j = "loss", value = numeric(n_out))
+  data.table::set(exp_dt, j = "loss_share", value = numeric(n_out))
+  if (local && !has_sub_col) {
+    data.table::set(
+      exp_dt,
+      j = "sub_territory",
+      value = rep.int(NA_character_, n_out)
+    )
+  }
+  out <- .select_feed_intake_cols(exp_dt, local)
+  out <- .feed_exit_legacy_cbs(out, legacy_map)
+  whep_carry_access(out, raw_result, raw_shares)
+}
+
+.emit_unsplit_intake_warn <- function(dm_vals, cats_vals) {
+  dropped <- round(sum(dm_vals, na.rm = TRUE))
+  cats <- unique(cats_vals)
+  cli::cli_warn(c(
+    "Reverse-split has no demand share for {length(cats)} category-area
+     combination{?s}: {dropped} t DM of intake is dropped.",
+    i = "Cause: a {.field polity_code} key that did not parse from territory, or
+      a category absent from the Engine-1 demand. Totals will under-count."
+  ))
+  invisible(NULL)
+}
+
+.apply_residue_kgdm_vec <- function(yr, pol, ic, kgdm, residue_kgdm) {
+  if (is.null(residue_kgdm) || length(ic) == 0L) {
+    return(kgdm)
+  }
+  kgdm_pol <- .ensure_residue_kgdm_polity(residue_kgdm)
+  if (is.null(kgdm_pol) || !rlang::has_name(kgdm_pol, "polity_code")) {
+    tmp <- tibble::new_tibble(
+      list(
+        year = yr,
+        polity_code = pol,
+        item_cbs_code = ic,
+        product_kgdm_kgfm = kgdm
+      ),
+      nrow = length(ic)
+    )
+    return(.apply_residue_kgdm_fast(tmp, residue_kgdm)$product_kgdm_kgfm)
+  }
+  res_codes <- unique(as.integer(kgdm_pol$item_cbs_code))
+  if (length(res_codes) == 0L) {
+    return(kgdm)
+  }
+  idx <- which(ic %in% res_codes)
+  if (length(idx) == 0L) {
+    return(kgdm)
+  }
+  k_dt <- data.table::setDT(list(
+    year = as.integer(kgdm_pol$year),
+    polity_code = as.character(kgdm_pol$polity_code),
+    item_cbs_code = as.integer(kgdm_pol$item_cbs_code),
+    residue_kgdm_kgfm = as.numeric(kgdm_pol$residue_kgdm_kgfm)
+  ))
+  k_valid <- !is.na(k_dt$year) &
+    !is.na(k_dt$polity_code) &
+    !is.na(k_dt$item_cbs_code)
+  if (!all(k_valid)) {
+    k_dt <- k_dt[k_valid]
+  }
+  if (
+    anyDuplicated(k_dt, by = c("year", "polity_code", "item_cbs_code")) > 0L
+  ) {
+    tmp <- tibble::new_tibble(
+      list(
+        year = yr[idx],
+        polity_code = pol[idx],
+        item_cbs_code = ic[idx],
+        product_kgdm_kgfm = kgdm[idx]
+      ),
+      nrow = length(idx)
+    )
+    kgdm[idx] <- .apply_residue_kgdm(tmp, residue_kgdm)$product_kgdm_kgfm
+    return(kgdm)
+  }
+  q_dt <- data.table::setDT(list(
+    year = yr[idx],
+    polity_code = pol[idx],
+    item_cbs_code = ic[idx]
+  ))
+  matched <- k_dt[
+    q_dt,
+    on = c("year", "polity_code", "item_cbs_code"),
+    residue_kgdm_kgfm
+  ]
+  q_na <- is.na(q_dt$year) | is.na(q_dt$polity_code) | is.na(q_dt$item_cbs_code)
+  if (any(q_na)) {
+    matched[q_na] <- NA_real_
+  }
+  hit <- !is.na(matched)
+  if (any(hit)) {
+    kgdm[idx[hit]] <- matched[hit]
+  }
+  kgdm
 }
 
 # Surface intake the reverse-split would silently drop: rows whose territorial
@@ -3099,7 +3582,7 @@ build_feed_demand <- function(
   if (data.table::is.data.table(agg)) {
     out <- agg[, cols, with = FALSE]
     data.table::setorderv(out, key_cols, na.last = TRUE)
-    return(tibble::as_tibble(as.list(out)))
+    return(.rf_dt_to_tibble(out))
   }
   agg |>
     dplyr::select(dplyr::all_of(cols)) |>
@@ -3131,16 +3614,23 @@ build_feed_demand <- function(
 # labeling (granivore_feedtype is NA only for fibrous items granivores never
 # request); additives (compound-feed ingredients) fold into crops.
 .item_feedtype_lookup <- function(feed_taxonomy = whep::feed_taxonomy) {
-  tibble::as_tibble(feed_taxonomy) |>
-    dplyr::transmute(
-      item_cbs_code = as.integer(item_cbs_code),
-      feed_type = dplyr::coalesce(grazer_feedtype, granivore_feedtype)
-    ) |>
-    dplyr::mutate(
-      feed_type = dplyr::if_else(feed_type == "additives", "crops", feed_type)
-    ) |>
-    dplyr::filter(!is.na(item_cbs_code), !is.na(feed_type)) |>
-    dplyr::distinct(item_cbs_code, .keep_all = TRUE)
+  ic <- as.integer(feed_taxonomy$item_cbs_code)
+  ft <- data.table::fcoalesce(
+    as.character(feed_taxonomy$grazer_feedtype),
+    as.character(feed_taxonomy$granivore_feedtype)
+  )
+  ft[!is.na(ft) & ft == "additives"] <- "crops"
+  keep <- !is.na(ic) & !is.na(ft)
+  if (any(keep)) {
+    keep[keep] <- !duplicated(ic[keep])
+  }
+  whep_carry_access(
+    tibble::new_tibble(
+      list(item_cbs_code = ic[keep], feed_type = ft[keep]),
+      nrow = sum(keep)
+    ),
+    feed_taxonomy
+  )
 }
 
 # item_cbs_code -> dry-matter fraction (kg DM / kg fresh) via the biomass coefs.
@@ -3148,19 +3638,21 @@ build_feed_demand <- function(
   items_full = whep::items_full,
   biomass_coefs = whep::biomass_coefs
 ) {
-  .feed_items_lookup(items_full) |>
-    dplyr::left_join(
-      .feed_biomass_lookup(biomass_coefs),
-      by = "Name_biomass"
-    ) |>
-    dplyr::transmute(
-      item_cbs_code = as.integer(item_cbs_code),
-      product_kgdm_kgfm
-    ) |>
-    dplyr::filter(
-      !is.na(item_cbs_code),
-      !is.na(product_kgdm_kgfm),
-      product_kgdm_kgfm > 0
-    ) |>
-    dplyr::distinct(item_cbs_code, .keep_all = TRUE)
+  items <- .feed_items_lookup(items_full)
+  bm <- .feed_biomass_lookup(biomass_coefs)
+  idx <- data.table::chmatch(items$Name_biomass, bm$Name_biomass)
+  ic <- as.integer(items$item_cbs_code)
+  kgdm <- as.numeric(bm$product_kgdm_kgfm[idx])
+  keep <- !is.na(ic) & !is.na(kgdm) & kgdm > 0
+  if (any(keep)) {
+    keep[keep] <- !duplicated(ic[keep])
+  }
+  whep_carry_access(
+    tibble::new_tibble(
+      list(item_cbs_code = ic[keep], product_kgdm_kgfm = kgdm[keep]),
+      nrow = sum(keep)
+    ),
+    items_full,
+    biomass_coefs
+  )
 }

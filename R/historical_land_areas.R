@@ -158,15 +158,59 @@ build_historical_land_areas <- function(
   }
   .warn_land_without_polycell(polity_areas, cover)
 
-  purrr::map(
-    years,
-    \(yr) {
-      .measure_land_year(yr, polity_areas, cover, data$cell_areas, cell_land)
-    }
-  ) |>
-    data.table::rbindlist(use.names = TRUE) |>
+  pa_dt <- data.table::as.data.table(polity_areas)
+  pa_by_yr <- split(
+    as.character(pa_dt[["polity_code"]]),
+    as.integer(pa_dt[["year"]])
+  )
+  cover_dt <- data.table::as.data.table(cover)
+  cell_land_dt <- if (!is.null(cell_land)) {
+    unique(
+      data.table::as.data.table(cell_land)[,
+        c("lon", "lat", "terrestrial_ha"),
+        with = FALSE
+      ],
+      by = c("lon", "lat")
+    )
+  } else {
+    NULL
+  }
+  ca_by_yr <- if (!is.null(data$cell_areas)) {
+    ca_dt <- data.table::as.data.table(data$cell_areas)
+    ca_sub <- ca_dt[ca_dt[["year"]] %in% years]
+    split(
+      ca_sub[, c("lon", "lat", "land_use", "area_ha"), with = FALSE],
+      as.integer(ca_sub[["year"]])
+    )
+  } else {
+    NULL
+  }
+  need_next <- identical(boundary_step, "relink")
+  shares_cache <- new.env(hash = TRUE, parent = emptyenv())
+
+  measured_list <- lapply(years, function(yr) {
+    .measure_land_year_fast(
+      yr = yr,
+      pa_by_yr = pa_by_yr,
+      cover_dt = cover_dt,
+      ca_by_yr = ca_by_yr,
+      has_cell_areas = !is.null(data$cell_areas),
+      cell_land_dt = cell_land_dt,
+      need_next = need_next,
+      shares_cache = shares_cache
+    )
+  })
+  out <- data.table::rbindlist(measured_list, use.names = TRUE) |>
     .check_land_classes() |>
     .chain_link_land(boundary_step)
+  whep_carry_access(
+    out,
+    data$polity_areas,
+    data$support,
+    data$cover,
+    data$cell_areas,
+    data$cell_land
+  )
 }
 
 # Both classes must reach `.land_series_to_wide()`, because a class with no
@@ -383,36 +427,156 @@ build_historical_land_areas <- function(
   read_luh2_terrestrial(vintage = vintage, dir = dir)
 }
 
-# Land measured for one year, twice: `land_now` inside the polygons live THAT
-# year, and `land_next` inside the polygons live the FOLLOWING year. The second
-# is what makes the boundary rule possible -- it is the previous year of the
-# following year's territory, so `.chain_link_land()` can take every ratio
-# between two measurements of the same polygon.
-#
-# `yr`, not `year`: inside a data.table `[` an argument named after a column is
-# shadowed by the column, so `polity_areas[year == year]` silently keeps every
-# row. That defect made the polity set never change, which made every boundary
-# step disappear -- `test_historical_land_areas.R` is what caught it.
-.measure_land_year <- function(
-  yr,
-  polity_areas,
-  cover,
-  cell_areas = NULL,
-  cell_land = NULL
+.hist_land_shares_cached <- function(
+  codes,
+  cover_dt,
+  cell_land_dt,
+  shares_cache
 ) {
-  areas <- .luh2_year_cell_areas(yr, cell_areas)
-  pa_dt <- data.table::as.data.table(polity_areas)
-  live <- pa_dt[year == yr]
-  now <- .land_in_polygons(areas, live, cover, cell_land)
-  data.table::setnames(now, "land_mha", "land_now")
-  now[, year := yr]
-  ahead <- pa_dt[year == yr + 1L]
-  if (nrow(ahead) == 0L) {
-    return(now[, land_next := land_now][])
+  if (length(codes) == 0L) {
+    return(data.table::data.table(
+      polity_code = character(0L),
+      lon = numeric(0L),
+      lat = numeric(0L),
+      share = numeric(0L)
+    ))
   }
-  nxt <- .land_in_polygons(areas, ahead, cover, cell_land)
+  ckey <- paste(codes, collapse = "\r")
+  cached <- get0(ckey, envir = shares_cache)
+  if (!is.null(cached)) {
+    return(cached)
+  }
+  shares <- cover_dt[cover_dt[["polity_code"]] %in% codes]
+  if (nrow(shares) == 0L) {
+    res <- data.table::data.table(
+      polity_code = character(0L),
+      lon = numeric(0L),
+      lat = numeric(0L),
+      share = numeric(0L)
+    )
+    assign(ckey, res, envir = shares_cache)
+    return(res)
+  }
+  if (rlang::has_name(shares, "support_role")) {
+    shares <- .dedup_cell_roles(shares)
+    is_ov <- shares[["support_role"]] %in% "overlap"
+    part_sh <- .share_cell_weights(
+      shares[!is_ov],
+      cell_land_dt,
+      dedup_land = FALSE
+    )
+    part_den <- unique(
+      part_sh[, c("lon", "lat", "denom"), with = FALSE],
+      by = c("lon", "lat")
+    )
+    ov_sh <- .share_overlap_weights(shares[is_ov], part_den)
+    keep_cols <- c("polity_code", "lon", "lat", "share")
+    res <- data.table::rbindlist(
+      list(
+        part_sh[, keep_cols, with = FALSE],
+        ov_sh[, keep_cols, with = FALSE]
+      ),
+      use.names = TRUE
+    )
+  } else {
+    shares <- unique(shares, by = c("polity_code", "lon", "lat"))
+    shares <- .share_cell_weights(shares, cell_land_dt, dedup_land = FALSE)
+    res <- shares[, c("polity_code", "lon", "lat", "share"), with = FALSE]
+  }
+  data.table::setkeyv(res, c("lon", "lat"))
+  assign(ckey, res, envir = shares_cache)
+  res
+}
+
+.hist_land_sum_year <- function(areas, shares, yr) {
+  if (nrow(areas) == 0L || nrow(shares) == 0L) {
+    return(data.table::data.table(
+      year = integer(0L),
+      polity_code = character(0L),
+      land_use = character(0L),
+      land_mha = numeric(0L)
+    ))
+  }
+  joined <- shares[
+    areas,
+    on = c("lon", "lat"),
+    nomatch = NULL,
+    allow.cartesian = TRUE
+  ]
+  if (nrow(joined) == 0L) {
+    return(data.table::data.table(
+      year = integer(0L),
+      polity_code = character(0L),
+      land_use = character(0L),
+      land_mha = numeric(0L)
+    ))
+  }
+  data.table::set(joined, j = "year", value = rep(as.integer(yr), nrow(joined)))
+  data.table::set(
+    joined,
+    j = "weighted_ha",
+    value = joined[["area_ha"]] * joined[["share"]]
+  )
+  out <- joined[,
+    lapply(.SD, sum),
+    by = c("year", "polity_code", "land_use"),
+    .SDcols = "weighted_ha"
+  ]
+  data.table::set(out, j = "land_mha", value = out[["weighted_ha"]] / 1e6)
+  out[, "weighted_ha" := NULL]
+  out
+}
+
+.measure_land_year_fast <- function(
+  yr,
+  pa_by_yr,
+  cover_dt,
+  ca_by_yr,
+  has_cell_areas,
+  cell_land_dt,
+  need_next,
+  shares_cache
+) {
+  yr_chr <- as.character(yr)
+  areas <- if (isTRUE(has_cell_areas)) {
+    ca_by_yr[[yr_chr]] %||%
+      data.table::data.table(
+        lon = numeric(0L),
+        lat = numeric(0L),
+        land_use = character(0L),
+        area_ha = numeric(0L)
+      )
+  } else {
+    .luh2_year_cell_areas(yr, NULL)
+  }
+  live_codes <- sort(unique(pa_by_yr[[yr_chr]] %||% character(0L)))
+  sh_now <- .hist_land_shares_cached(
+    live_codes,
+    cover_dt,
+    cell_land_dt,
+    shares_cache
+  )
+  now <- .hist_land_sum_year(areas, sh_now, yr)
+  data.table::setnames(now, "land_mha", "land_now")
+  if (!isTRUE(need_next)) {
+    data.table::set(now, j = "land_next", value = now[["land_now"]])
+    return(now)
+  }
+  ahead_codes <- sort(unique(
+    pa_by_yr[[as.character(yr + 1L)]] %||% character(0L)
+  ))
+  if (length(ahead_codes) == 0L || identical(live_codes, ahead_codes)) {
+    data.table::set(now, j = "land_next", value = now[["land_now"]])
+    return(now)
+  }
+  sh_next <- .hist_land_shares_cached(
+    ahead_codes,
+    cover_dt,
+    cell_land_dt,
+    shares_cache
+  )
+  nxt <- .hist_land_sum_year(areas, sh_next, yr)
   data.table::setnames(nxt, "land_mha", "land_next")
-  nxt[, year := yr]
   # Left-join `nxt` onto `now` so a polity that only comes into existence in
   # `yr + 1` is never fabricated in `yr` (Policy 1).
   merge(now, nxt, by = c("year", "polity_code", "land_use"), all.x = TRUE)
@@ -486,17 +650,21 @@ build_historical_land_areas <- function(
   merged
 }
 
-.share_cell_weights <- function(shares, cell_land = NULL) {
+.share_cell_weights <- function(shares, cell_land = NULL, dedup_land = TRUE) {
   if (nrow(shares) == 0L) {
     shares[, `:=`(denom = numeric(), share = numeric())]
     return(shares)
   }
   if (!is.null(cell_land)) {
-    cl <- unique(
-      data.table::as.data.table(cell_land)[, .(lon, lat, terrestrial_ha)],
-      by = c("lon", "lat")
-    )
-    shares <- merge(shares, cl, by = c("lon", "lat"), all.x = TRUE)
+    cl <- if (isTRUE(dedup_land)) {
+      unique(
+        data.table::as.data.table(cell_land)[, .(lon, lat, terrestrial_ha)],
+        by = c("lon", "lat")
+      )
+    } else {
+      cell_land
+    }
+    shares <- cl[shares, on = c("lon", "lat")]
   }
   has_terr <- rlang::has_name(shares, "terrestrial_ha")
   has_cell <- rlang::has_name(shares, "cell_area_ha")
@@ -589,26 +757,45 @@ build_historical_land_areas <- function(
 }
 
 .land_series_to_wide <- function(measured) {
-  proto <- tibble::tibble(
-    year = integer(),
-    polity_code = character(),
-    Cropland = double(),
-    Pasture = double()
+  dt <- data.table::data.table(
+    year = as.integer(measured$year),
+    polity_code = as.character(measured$polity_code),
+    land_use = ifelse(measured$land_use == "cropland", "Cropland", "Pasture"),
+    land_mha = as.numeric(measured$land_mha)
   )
-  measured |>
-    tibble::as_tibble() |>
-    dplyr::mutate(
-      land_use = dplyr::if_else(
-        .data$land_use == "cropland",
-        "Cropland",
-        "Pasture"
-      )
-    ) |>
-    dplyr::select("year", "polity_code", "land_use", "land_mha") |>
-    tidyr::pivot_wider(names_from = "land_use", values_from = "land_mha") |>
-    ensure_columns(proto, defaults = list(Cropland = 0, Pasture = 0)) |>
-    dplyr::mutate(agriland = .data$Cropland + .data$Pasture) |>
-    dplyr::arrange(.data$year, .data$polity_code)
+  if (nrow(dt) == 0L) {
+    return(tibble::tibble(
+      year = integer(0L),
+      polity_code = character(0L),
+      Cropland = double(0L),
+      Pasture = double(0L),
+      agriland = double(0L)
+    ))
+  }
+  wide <- data.table::dcast(
+    dt,
+    year + polity_code ~ land_use,
+    value.var = "land_mha"
+  )
+  if (!rlang::has_name(wide, "Cropland")) {
+    data.table::set(wide, j = "Cropland", value = rep(0, nrow(wide)))
+  }
+  if (!rlang::has_name(wide, "Pasture")) {
+    data.table::set(wide, j = "Pasture", value = rep(0, nrow(wide)))
+  }
+  data.table::setorderv(wide, c("year", "polity_code"))
+  cropland <- as.double(wide[["Cropland"]])
+  pasture <- as.double(wide[["Pasture"]])
+  tibble::new_tibble(
+    list(
+      year = wide[["year"]],
+      polity_code = wide[["polity_code"]],
+      Cropland = cropland,
+      Pasture = pasture,
+      agriland = cropland + pasture
+    ),
+    nrow = nrow(wide)
+  )
 }
 
 # A polity with data and no polycell cannot be measured, and because the series

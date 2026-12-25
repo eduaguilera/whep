@@ -115,12 +115,17 @@ impute_series <- function(
   .sel_validate_imp_data(data, val_nm, pol_nm, time_nm, series_by, opt)
 
   if (nrow(data) == 0L) {
-    return(.sel_empty_imp_output(data, include_uncertainty, series_by))
+    return(whep_carry_access(
+      .sel_empty_imp_output(data, include_uncertainty, series_by),
+      data
+    ))
   }
 
   step0 <- .sel_run_step0(data, val_nm, pol_nm, time_nm, series_by, opt)
+  ord_m <- order(methods, method = "radix")
+  methods_sorted <- methods[ord_m]
   runs <- purrr::map(
-    methods,
+    methods_sorted,
     .sel_dispatch_one,
     step0 = step0,
     val_nm = val_nm,
@@ -131,15 +136,9 @@ impute_series <- function(
     opt = opt
   )
 
-  out <- dplyr::bind_rows(runs) |>
-    dplyr::arrange(dplyr::across(dplyr::all_of(c(
-      "candidate",
-      series_by,
-      time_nm
-    )))) |>
-    tibble::as_tibble()
+  out <- tibble::as_tibble(dplyr::bind_rows(runs))
   attr(out, "whep_series_by") <- setdiff(series_by, pol_nm)
-  out
+  whep_carry_access(out, data)
 }
 
 #' Select a per-cell headline series from multi-candidate imputations
@@ -242,16 +241,20 @@ select_headline <- function(
   .sel_validate_hl_input(candidates, val_nm, pol_nm, time_nm, series_by)
 
   if (nrow(candidates) == 0L) {
-    return(.sel_empty_hl_output(candidates, include_uncertainty))
+    return(whep_carry_access(
+      .sel_empty_hl_output(candidates, include_uncertainty),
+      candidates,
+      opt$scores
+    ))
   }
 
-  work <- dplyr::arrange(
-    .sel_as_tibble(candidates),
-    dplyr::across(dplyr::all_of(c(cell_keys, "candidate")))
-  )
+  cand_tbl <- .sel_as_tibble(candidates)
+  ord <- .irp_radix_order(cand_tbl, c(cell_keys, "candidate"))
+  work <- cand_tbl[ord, , drop = FALSE]
+  n_w <- nrow(work)
   grp_id <- data.table::rleidv(work, cols = cell_keys)
-  first_rows <- !duplicated(grp_id)
-  idx_list <- unname(split(seq_len(nrow(work)), grp_id))
+  first_rows <- c(TRUE, grp_id[-1L] != grp_id[-n_w])
+  cell_starts <- which(first_rows)
 
   rules <- if (is.null(opt$rules)) {
     .sel_default_tree_rules(opt$short_gap_max, opt$max_horizon)
@@ -273,12 +276,12 @@ select_headline <- function(
   sd_vec <- if (has_sd) {
     as.numeric(work$value_sd_log)
   } else {
-    rep(NA_real_, nrow(work))
+    rep(NA_real_, n_w)
   }
   ist_vec <- if (has_imp_st) {
     as.character(work$imputation_status)
   } else {
-    rep(NA_character_, nrow(work))
+    rep(NA_character_, n_w)
   }
   meth_vec <- if (has_meth) {
     as.character(work$method_imputed)
@@ -286,39 +289,36 @@ select_headline <- function(
     cand_vec
   }
 
-  picked <- purrr::map(
-    idx_list,
-    function(idx) {
-      if (identical(strategy, "tree")) {
-        .sel_pick_cell_tree(
-          idx = idx,
-          val_vec = val_vec,
-          cand_vec = cand_vec,
-          st_vec = st_vec,
-          gp_vec = gp_vec,
-          dist_vec = dist_vec,
-          glen_vec = glen_vec,
-          sd_vec = sd_vec,
-          ist_vec = ist_vec,
-          meth_vec = meth_vec,
-          rules = rules
-        )
-      } else {
-        .sel_pick_cell_stack(
-          idx = idx,
-          val_vec = val_vec,
-          cand_vec = cand_vec,
-          st_vec = st_vec,
-          gp_vec = gp_vec,
-          dist_vec = dist_vec,
-          sd_vec = sd_vec,
-          ist_vec = ist_vec,
-          scores_tbl = scores_tbl,
-          opt = opt
-        )
-      }
-    }
-  )
+  picked <- if (identical(strategy, "tree")) {
+    .irp_sel_headline_tree(
+      grp_id = grp_id,
+      cell_starts = cell_starts,
+      val_vec = val_vec,
+      cand_vec = cand_vec,
+      st_vec = st_vec,
+      gp_vec = gp_vec,
+      dist_vec = dist_vec,
+      glen_vec = glen_vec,
+      sd_vec = sd_vec,
+      ist_vec = ist_vec,
+      meth_vec = meth_vec,
+      rules = rules
+    )
+  } else {
+    .irp_sel_headline_stack(
+      grp_id = grp_id,
+      cell_starts = cell_starts,
+      val_vec = val_vec,
+      cand_vec = cand_vec,
+      st_vec = st_vec,
+      gp_vec = gp_vec,
+      dist_vec = dist_vec,
+      sd_vec = sd_vec,
+      ist_vec = ist_vec,
+      scores_tbl = scores_tbl,
+      opt = opt
+    )
+  }
 
   drop_cols <- intersect(
     c(
@@ -332,23 +332,25 @@ select_headline <- function(
     names(work)
   )
   keep_cols <- setdiff(names(work), drop_cols)
-  out <- work[first_rows, keep_cols, drop = FALSE]
+  out <- work[cell_starts, keep_cols, drop = FALSE]
 
-  val_out <- purrr::map_dbl(picked, "value")
-  sd_out <- purrr::map_dbl(picked, "sd_log")
-  ist_out <- purrr::map_chr(picked, "imputation_status")
-
-  out[[val_nm]] <- val_out
-  out[["method_imputed"]] <- purrr::map_chr(picked, "method_imputed")
-  out[["selected_candidate"]] <- purrr::map_chr(picked, "selected_candidate")
+  out[[val_nm]] <- picked$value
+  out[["method_imputed"]] <- picked$method_imputed
+  out[["selected_candidate"]] <- picked$selected_candidate
   out[["selection_strategy"]] <- rep(strategy, nrow(out))
-  out[["headline_node"]] <- purrr::map_chr(picked, "headline_node")
+  out[["headline_node"]] <- picked$headline_node
 
   if (include_uncertainty) {
-    out <- .sel_attach_ci(out, val_out, sd_out, ist_out, opt$level)
+    out <- .sel_attach_ci(
+      out,
+      picked$value,
+      picked$sd_log,
+      picked$imputation_status,
+      opt$level
+    )
   }
 
-  tibble::as_tibble(out)
+  whep_carry_access(tibble::as_tibble(out), candidates, opt$scores)
 }
 
 # Shared input helpers ---------------------------------------------------------
@@ -601,7 +603,7 @@ select_headline <- function(
   }
 
   key_cols <- c(series_by, time_nm)
-  if (anyDuplicated(.sel_composite_key(data, key_cols)) > 0L) {
+  if (.irp_has_dup_keys(data, key_cols)) {
     cli::cli_abort("Duplicate {.field {key_cols}} keys found in {.arg data}.")
   }
   invisible(TRUE)
@@ -735,10 +737,9 @@ select_headline <- function(
 
 .sel_run_step0 <- function(data, val_nm, pol_nm, time_nm, series_by, opt) {
   sort_cols <- c(series_by, time_nm)
-  df <- dplyr::arrange(
-    .sel_as_tibble(data),
-    dplyr::across(dplyr::all_of(sort_cols))
-  )
+  data_tbl <- .sel_as_tibble(data)
+  ord <- .irp_radix_order(data_tbl, sort_cols)
+  df <- data_tbl[ord, , drop = FALSE]
   orig_cols <- names(df)
   raw_val <- as.numeric(df[[val_nm]])
 
@@ -1422,7 +1423,7 @@ select_headline <- function(
   }
   if (nrow(candidates) > 0L) {
     dup_cols <- c(series_by, time_nm, "candidate")
-    if (anyDuplicated(.sel_composite_key(candidates, dup_cols)) > 0L) {
+    if (.irp_has_dup_keys(candidates, dup_cols)) {
       cli::cli_abort(
         "Duplicate {.field {dup_cols}} rows found in {.arg candidates}."
       )
@@ -1581,43 +1582,40 @@ select_headline <- function(
   dplyr::bind_rows(beyond_rules, base_rules)
 }
 
-.sel_match_tree_rule <- function(gp, glen, dist, rules) {
-  for (r in seq_len(nrow(rules))) {
-    r_gp <- as.character(rules$gap_position[[r]])
-    if (!identical(r_gp, "*") && !identical(r_gp, gp)) {
-      next
-    }
-    max_gl <- as.numeric(rules$max_gap_length[[r]])
-    if (is.finite(max_gl)) {
-      if (is.na(glen) || glen > max_gl) {
-        next
-      }
-    }
-    min_d <- as.numeric(rules$min_distance[[r]])
-    if (!is.na(min_d) && min_d > 0) {
-      if (is.na(dist) || dist < min_d) {
-        next
-      }
-    }
-    max_d <- as.numeric(rules$max_distance[[r]])
-    if (is.finite(max_d)) {
-      if (is.na(dist) || dist > max_d) {
-        next
-      }
-    }
-    prio <- strsplit(
-      as.character(rules$priority_methods[[r]]),
-      ";",
-      fixed = TRUE
-    )[[1L]]
-    prio <- trimws(prio[nzchar(trimws(prio))])
-    return(list(node_id = as.character(rules$node_id[[r]]), priority = prio))
-  }
-  list(node_id = "fallback", priority = character(0))
+.sel_attach_ci <- function(df, val_out, sd_out, ist_out, level) {
+  z <- stats::qnorm(0.5 + level / 2)
+  ok_ci <- is.finite(val_out) & val_out > 0 & is.finite(sd_out) & sd_out >= 0
+  df[["imputation_status"]] <- ist_out
+  df[["value_sd_log"]] <- sd_out
+  df[["value_lower"]] <- ifelse(ok_ci, val_out * exp(-z * sd_out), NA_real_)
+  df[["value_upper"]] <- ifelse(ok_ci, val_out * exp(z * sd_out), NA_real_)
+  df
 }
 
-.sel_pick_cell_tree <- function(
-  idx,
+.irp_sel_init_cells <- function(cell_starts, val_vec, st_vec) {
+  n_c <- length(cell_starts)
+  st_cell <- st_vec[cell_starts]
+  val_out <- val_vec[cell_starts]
+  is_zero <- !is.na(st_cell) &
+    (st_cell == "published_zero" | st_cell == "structural_zero")
+  is_na <- !is.na(st_cell) & st_cell == "not_applicable"
+  val_out[is_zero] <- 0
+  val_out[is_na] <- NA_real_
+
+  list(
+    st_cell = st_cell,
+    value = val_out,
+    sd_log = rep(NA_real_, n_c),
+    method_imputed = st_cell,
+    selected_candidate = rep(NA_character_, n_c),
+    headline_node = st_cell,
+    imputation_status = st_cell
+  )
+}
+
+.irp_sel_headline_tree <- function(
+  grp_id,
+  cell_starts,
   val_vec,
   cand_vec,
   st_vec,
@@ -1629,103 +1627,223 @@ select_headline <- function(
   meth_vec,
   rules
 ) {
-  st <- st_vec[[idx[[1L]]]]
-  if (!identical(st, "missing")) {
-    v0 <- if (st %in% c("published_zero", "structural_zero")) {
-      0
-    } else if (identical(st, "not_applicable")) {
-      NA_real_
-    } else {
-      val_vec[[idx[[1L]]]]
-    }
-    return(list(
-      value = v0,
-      sd_log = NA_real_,
-      method_imputed = st,
-      selected_candidate = NA_character_,
-      headline_node = st,
-      imputation_status = st
-    ))
+  res <- .irp_sel_init_cells(cell_starts, val_vec, st_vec)
+  is_miss_cell <- !is.na(res$st_cell) & res$st_cell == "missing"
+  m_cells <- which(is_miss_cell)
+  n_m <- length(m_cells)
+  if (n_m == 0L) {
+    return(res)
   }
 
-  gp <- gp_vec[[idx[[1L]]]]
-  dist <- dist_vec[[idx[[1L]]]]
-  glen <- glen_vec[[idx[[1L]]]]
-  matched <- .sel_match_tree_rule(gp, glen, dist, rules)
+  m_starts <- cell_starts[m_cells]
+  gp_m <- gp_vec[m_starts]
+  gl_m <- glen_vec[m_starts]
+  di_m <- dist_vec[m_starts]
 
-  cands <- cand_vec[idx]
-  vals <- val_vec[idx]
-  sds <- sd_vec[idx]
-  ists <- ist_vec[idx]
-  meths <- meth_vec[idx]
+  n_r <- nrow(rules)
+  r_gp <- as.character(rules$gap_position)
+  r_max_gl <- as.numeric(rules$max_gap_length)
+  r_min_d <- as.numeric(rules$min_distance)
+  r_max_d <- as.numeric(rules$max_distance)
+  r_nid <- as.character(rules$node_id)
+  r_prio <- lapply(
+    as.character(rules$priority_methods),
+    function(s) {
+      p <- strsplit(s, ";", fixed = TRUE)[[1L]]
+      trimws(p[nzchar(trimws(p))])
+    }
+  )
 
-  for (m_id in matched$priority) {
-    hit <- match(m_id, cands)
-    if (is.na(hit)) {
+  rule_id <- integer(n_m)
+  for (r in seq_len(n_r)) {
+    unm <- rule_id == 0L
+    if (!any(unm)) {
+      break
+    }
+    ok <- unm
+    if (!identical(r_gp[[r]], "*")) {
+      ok <- ok & !is.na(gp_m) & gp_m == r_gp[[r]]
+    }
+    if (is.finite(r_max_gl[[r]])) {
+      ok <- ok & !is.na(gl_m) & gl_m <= r_max_gl[[r]]
+    }
+    if (!is.na(r_min_d[[r]]) && r_min_d[[r]] > 0) {
+      ok <- ok & !is.na(di_m) & di_m >= r_min_d[[r]]
+    }
+    if (is.finite(r_max_d[[r]])) {
+      ok <- ok & !is.na(di_m) & di_m <= r_max_d[[r]]
+    }
+    if (any(ok)) {
+      rule_id[ok] <- r
+    }
+  }
+
+  nid_m <- rep("fallback", n_m)
+  matched_r <- rule_id > 0L
+  if (any(matched_r)) {
+    nid_m[matched_r] <- r_nid[rule_id[matched_r]]
+  }
+
+  res$value[m_cells] <- NA_real_
+  res$sd_log[m_cells] <- NA_real_
+  res$method_imputed[m_cells] <- NA_character_
+  res$selected_candidate[m_cells] <- NA_character_
+  res$headline_node[m_cells] <- paste0(nid_m, "_unfilled")
+  res$imputation_status[m_cells] <- "unfilled"
+
+  w_m <- which(is_miss_cell[grp_id])
+  cell_to_mc <- integer(length(cell_starts))
+  cell_to_mc[m_cells] <- seq_len(n_m)
+  mc_of_row <- cell_to_mc[grp_id[w_m]]
+  r_of_row <- rule_id[mc_of_row]
+
+  cand_m <- cand_vec[w_m]
+  val_m <- val_vec[w_m]
+  is_open_row <- !is.na(cand_m) & cand_m == "leave_open"
+  is_fin_row <- is.finite(val_m) & !is_open_row
+
+  rank_row <- rep(Inf, length(w_m))
+  rank_row[is_fin_row] <- 1000001
+  rank_row[is_open_row] <- 1000002
+
+  act_rules <- unique(r_of_row[r_of_row > 0L])
+  for (r in act_rules) {
+    prio_r <- r_prio[[r]]
+    if (length(prio_r) == 0L) {
       next
     }
-    if (identical(m_id, "leave_open")) {
-      return(list(
-        value = NA_real_,
-        sd_log = NA_real_,
-        method_imputed = "leave_open",
-        selected_candidate = "leave_open",
-        headline_node = matched$node_id,
-        imputation_status = "left_open"
-      ))
-    }
-    if (is.finite(vals[[hit]])) {
-      ist_pick <- if (!is.na(ists[[hit]])) ists[[hit]] else "imputed"
-      m_pick <- if (!is.na(meths[[hit]])) meths[[hit]] else m_id
-      return(list(
-        value = vals[[hit]],
-        sd_log = sds[[hit]],
-        method_imputed = m_pick,
-        selected_candidate = m_id,
-        headline_node = matched$node_id,
-        imputation_status = ist_pick
-      ))
+    in_r <- which(r_of_row == r)
+    pos_p <- match(cand_m[in_r], prio_r)
+    sel <- !is.na(pos_p) & (is_open_row[in_r] | is_fin_row[in_r])
+    if (any(sel)) {
+      rank_row[in_r[sel]] <- pos_p[sel]
     }
   }
 
-  # Any remaining finite candidate not named in rule priority
-  fin_pos <- which(is.finite(vals) & cands != "leave_open")
-  if (length(fin_pos) > 0L) {
-    k <- fin_pos[[1L]]
-    ist_pick <- if (!is.na(ists[[k]])) ists[[k]] else "imputed"
-    return(list(
-      value = vals[[k]],
-      sd_log = sds[[k]],
-      method_imputed = cands[[k]],
-      selected_candidate = cands[[k]],
-      headline_node = paste0(matched$node_id, "_other"),
-      imputation_status = ist_pick
-    ))
+  elig <- which(is.finite(rank_row))
+  if (length(elig) == 0L) {
+    return(res)
   }
 
-  if ("leave_open" %in% cands) {
-    return(list(
-      value = NA_real_,
-      sd_log = NA_real_,
-      method_imputed = "leave_open",
-      selected_candidate = "leave_open",
-      headline_node = paste0(matched$node_id, "_open"),
-      imputation_status = "left_open"
-    ))
+  ord_e <- order(mc_of_row[elig], rank_row[elig], method = "radix")
+  e_s <- elig[ord_e]
+  mc_s <- mc_of_row[e_s]
+  win_mask <- c(TRUE, mc_s[-1L] != mc_s[-length(mc_s)])
+  win_e <- e_s[win_mask]
+  win_mc <- mc_s[win_mask]
+  win_rank <- rank_row[win_e]
+  win_w <- w_m[win_e]
+  c_win <- m_cells[win_mc]
+
+  is_prio <- win_rank < 1000000
+  is_prio_open <- is_prio & cand_vec[win_w] == "leave_open"
+  is_prio_fin <- is_prio & !is_prio_open
+  is_other <- win_rank == 1000001
+  is_open_fb <- win_rank == 1000002
+
+  if (any(is_prio_open)) {
+    k <- which(is_prio_open)
+    ck <- c_win[k]
+    res$value[ck] <- NA_real_
+    res$sd_log[ck] <- NA_real_
+    res$method_imputed[ck] <- "leave_open"
+    res$selected_candidate[ck] <- "leave_open"
+    res$headline_node[ck] <- nid_m[win_mc[k]]
+    res$imputation_status[ck] <- "left_open"
   }
 
-  list(
-    value = NA_real_,
-    sd_log = NA_real_,
-    method_imputed = NA_character_,
-    selected_candidate = NA_character_,
-    headline_node = paste0(matched$node_id, "_unfilled"),
-    imputation_status = "unfilled"
-  )
+  if (any(is_prio_fin)) {
+    k <- which(is_prio_fin)
+    ck <- c_win[k]
+    wk <- win_w[k]
+    mk <- meth_vec[wk]
+    ck_nm <- cand_vec[wk]
+    ik <- ist_vec[wk]
+    res$value[ck] <- val_vec[wk]
+    res$sd_log[ck] <- sd_vec[wk]
+    res$method_imputed[ck] <- ifelse(!is.na(mk), mk, ck_nm)
+    res$selected_candidate[ck] <- ck_nm
+    res$headline_node[ck] <- nid_m[win_mc[k]]
+    res$imputation_status[ck] <- ifelse(!is.na(ik), ik, "imputed")
+  }
+
+  if (any(is_other)) {
+    k <- which(is_other)
+    ck <- c_win[k]
+    wk <- win_w[k]
+    ck_nm <- cand_vec[wk]
+    ik <- ist_vec[wk]
+    res$value[ck] <- val_vec[wk]
+    res$sd_log[ck] <- sd_vec[wk]
+    res$method_imputed[ck] <- ck_nm
+    res$selected_candidate[ck] <- ck_nm
+    res$headline_node[ck] <- paste0(nid_m[win_mc[k]], "_other")
+    res$imputation_status[ck] <- ifelse(!is.na(ik), ik, "imputed")
+  }
+
+  if (any(is_open_fb)) {
+    k <- which(is_open_fb)
+    ck <- c_win[k]
+    res$value[ck] <- NA_real_
+    res$sd_log[ck] <- NA_real_
+    res$method_imputed[ck] <- "leave_open"
+    res$selected_candidate[ck] <- "leave_open"
+    res$headline_node[ck] <- paste0(nid_m[win_mc[k]], "_open")
+    res$imputation_status[ck] <- "left_open"
+  }
+
+  res
 }
 
-.sel_pick_cell_stack <- function(
-  idx,
+.irp_sel_score_map <- function(scores_tbl, unique_gps) {
+  if (is.null(scores_tbl)) {
+    return(NULL)
+  }
+  tbl <- scores_tbl$tbl
+  metric <- scores_tbl$metric
+  if (!scores_tbl$has_gp) {
+    vec <- stats::setNames(
+      as.numeric(tbl[[metric]]),
+      as.character(tbl$candidate)
+    )
+    return(list(metric = metric, has_gp = FALSE, global = vec))
+  }
+
+  star_sub <- tbl[tbl$gap_position == "*", , drop = FALSE]
+  c_ids <- unique(as.character(tbl$candidate))
+  agg_vals <- vapply(
+    c_ids,
+    function(cid) {
+      vals <- as.numeric(tbl[[metric]][tbl$candidate == cid])
+      vals <- vals[is.finite(vals)]
+      if (length(vals) == 0L) NA_real_ else mean(vals)
+    },
+    double(1L)
+  )
+  fb_vec <- stats::setNames(agg_vals, c_ids)
+
+  by_gp <- new.env(hash = TRUE, parent = emptyenv())
+  for (gp in unique_gps) {
+    if (is.na(gp)) {
+      next
+    }
+    sub <- tbl[tbl$gap_position == gp, , drop = FALSE]
+    if (nrow(sub) == 0L) {
+      sub <- star_sub
+    }
+    vec <- if (nrow(sub) > 0L) {
+      stats::setNames(as.numeric(sub[[metric]]), as.character(sub$candidate))
+    } else {
+      fb_vec
+    }
+    assign(gp, vec, envir = by_gp)
+  }
+  list(metric = metric, has_gp = TRUE, by_gp = by_gp, fallback = fb_vec)
+}
+
+.irp_sel_headline_stack <- function(
+  grp_id,
+  cell_starts,
   val_vec,
   cand_vec,
   st_vec,
@@ -1736,45 +1854,47 @@ select_headline <- function(
   scores_tbl,
   opt
 ) {
-  st <- st_vec[[idx[[1L]]]]
-  if (!identical(st, "missing")) {
-    v0 <- if (st %in% c("published_zero", "structural_zero")) {
-      0
-    } else if (identical(st, "not_applicable")) {
-      NA_real_
-    } else {
-      val_vec[[idx[[1L]]]]
-    }
-    return(list(
-      value = v0,
-      sd_log = NA_real_,
-      method_imputed = st,
-      selected_candidate = NA_character_,
-      headline_node = st,
-      imputation_status = st
-    ))
+  res <- .irp_sel_init_cells(cell_starts, val_vec, st_vec)
+  is_miss_cell <- !is.na(res$st_cell) & res$st_cell == "missing"
+  m_cells <- which(is_miss_cell)
+  n_m <- length(m_cells)
+  if (n_m == 0L) {
+    return(res)
   }
 
-  cands <- cand_vec[idx]
-  vals <- val_vec[idx]
-  sds <- sd_vec[idx]
-  ists <- ist_vec[idx]
-  gp <- gp_vec[[idx[[1L]]]]
-  dist <- dist_vec[[idx[[1L]]]]
+  m_starts <- cell_starts[m_cells]
+  gp_m <- gp_vec[m_starts]
+  di_m <- dist_vec[m_starts]
 
-  beyond <- gp %in%
-    c("backward", "forward") &&
-    is.finite(dist) &&
-    dist > opt$max_horizon
-  if (beyond && "leave_open" %in% cands) {
-    return(list(
-      value = NA_real_,
-      sd_log = NA_real_,
-      method_imputed = "leave_open",
-      selected_candidate = "leave_open",
-      headline_node = "beyond_horizon",
-      imputation_status = "left_open"
-    ))
+  w_m <- which(is_miss_cell[grp_id])
+  cell_to_mc <- integer(length(cell_starts))
+  cell_to_mc[m_cells] <- seq_len(n_m)
+  mc_of_row <- cell_to_mc[grp_id[w_m]]
+
+  cand_m <- cand_vec[w_m]
+  val_m <- val_vec[w_m]
+  sd_m <- sd_vec[w_m]
+  ist_m <- ist_vec[w_m]
+
+  has_open_m <- rep(FALSE, n_m)
+  open_rows <- which(!is.na(cand_m) & cand_m == "leave_open")
+  if (length(open_rows) > 0L) {
+    has_open_m[mc_of_row[open_rows]] <- TRUE
+  }
+
+  beyond_m <- !is.na(gp_m) &
+    (gp_m == "backward" | gp_m == "forward") &
+    is.finite(di_m) &
+    di_m > opt$max_horizon &
+    has_open_m
+  if (any(beyond_m)) {
+    bc <- m_cells[beyond_m]
+    res$value[bc] <- NA_real_
+    res$sd_log[bc] <- NA_real_
+    res$method_imputed[bc] <- "leave_open"
+    res$selected_candidate[bc] <- "leave_open"
+    res$headline_node[bc] <- "beyond_horizon"
+    res$imputation_status[bc] <- "left_open"
   }
 
   excl <- if (is.null(opt$exclude_candidates)) {
@@ -1782,150 +1902,200 @@ select_headline <- function(
   } else {
     opt$exclude_candidates
   }
-  keep <- is.finite(vals) & !(cands %in% excl)
-  if (!any(keep)) {
-    has_open <- "leave_open" %in% cands
-    return(list(
-      value = NA_real_,
-      sd_log = NA_real_,
-      method_imputed = if (has_open) "leave_open" else NA_character_,
-      selected_candidate = if (has_open) "leave_open" else NA_character_,
-      headline_node = if (has_open) "stacking_open" else "stacking_unfilled",
-      imputation_status = if (has_open) "left_open" else "unfilled"
-    ))
+  keep_row <- !beyond_m[mc_of_row] & is.finite(val_m) & !(cand_m %in% excl)
+  n_keep <- tabulate(mc_of_row[keep_row], nbins = n_m)
+
+  zero_m <- !beyond_m & n_keep == 0L
+  if (any(zero_m)) {
+    z_idx <- which(zero_m)
+    zc <- m_cells[z_idx]
+    zo <- has_open_m[z_idx]
+    res$value[zc] <- NA_real_
+    res$sd_log[zc] <- NA_real_
+    res$method_imputed[zc] <- ifelse(zo, "leave_open", NA_character_)
+    res$selected_candidate[zc] <- ifelse(zo, "leave_open", NA_character_)
+    res$headline_node[zc] <- ifelse(zo, "stacking_open", "stacking_unfilled")
+    res$imputation_status[zc] <- ifelse(zo, "left_open", "unfilled")
   }
 
-  c_use <- cands[keep]
-  v_use <- vals[keep]
-  s_use <- sds[keep]
-  i_use <- ists[keep]
-
-  if (length(c_use) == 1L) {
-    return(list(
-      value = v_use[[1L]],
-      sd_log = s_use[[1L]],
-      method_imputed = c_use[[1L]],
-      selected_candidate = c_use[[1L]],
-      headline_node = "stacking_single",
-      imputation_status = if (!is.na(i_use[[1L]])) i_use[[1L]] else "imputed"
-    ))
+  one_rows <- which(keep_row & n_keep[mc_of_row] == 1L)
+  if (length(one_rows) > 0L) {
+    oc <- m_cells[mc_of_row[one_rows]]
+    res$value[oc] <- val_m[one_rows]
+    res$sd_log[oc] <- sd_m[one_rows]
+    res$method_imputed[oc] <- cand_m[one_rows]
+    res$selected_candidate[oc] <- cand_m[one_rows]
+    res$headline_node[oc] <- "stacking_single"
+    ik <- ist_m[one_rows]
+    res$imputation_status[oc] <- ifelse(!is.na(ik), ik, "imputed")
   }
 
-  wt_info <- .sel_stack_weights(c_use, s_use, gp, scores_tbl)
-  .sel_combine_stacked(
-    c_use = c_use,
-    v_use = v_use,
-    s_use = s_use,
-    w = wt_info$weights,
-    basis = wt_info$basis,
-    scale = opt$stacking_scale
-  )
-}
+  multi_mc <- which(!beyond_m & n_keep >= 2L)
+  n_multi <- length(multi_mc)
+  if (n_multi == 0L) {
+    return(res)
+  }
 
-.sel_stack_weights <- function(c_use, s_use, gp, scores_tbl) {
-  k <- length(c_use)
-  if (!is.null(scores_tbl)) {
-    tbl <- scores_tbl$tbl
-    metric <- scores_tbl$metric
-    if (scores_tbl$has_gp) {
-      sub <- tbl[tbl$gap_position == gp, , drop = FALSE]
-      if (nrow(sub) == 0L) {
-        sub <- tbl[tbl$gap_position == "*", , drop = FALSE]
+  mc_to_u <- integer(n_m)
+  mc_to_u[multi_mc] <- seq_len(n_multi)
+  k_rows <- which(keep_row & n_keep[mc_of_row] >= 2L)
+  u_of_k <- mc_to_u[mc_of_row[k_rows]]
+  c_k <- cand_m[k_rows]
+  v_k <- val_m[k_rows]
+  s_k <- sd_m[k_rows]
+  nk_u <- n_keep[multi_mc]
+  gp_u <- gp_m[multi_mc]
+
+  all_sc_ok <- rep(FALSE, n_multi)
+  raw_w <- rep(1, length(k_rows))
+  basis_u <- rep("equal", n_multi)
+
+  smap <- .irp_sel_score_map(scores_tbl, unique(gp_u))
+  if (!is.null(smap)) {
+    metric <- smap$metric
+    sc_k <- rep(NA_real_, length(k_rows))
+    if (!smap$has_gp) {
+      sc_k <- unname(smap$global[match(c_k, names(smap$global))])
+    } else {
+      gp_k <- gp_u[u_of_k]
+      for (g_val in unique(gp_k)) {
+        idx_g <- if (is.na(g_val)) which(is.na(gp_k)) else which(gp_k == g_val)
+        vec <- if (is.na(g_val)) {
+          smap$fallback
+        } else {
+          get0(
+            g_val,
+            envir = smap$by_gp,
+            inherits = FALSE,
+            ifnotfound = smap$fallback
+          )
+        }
+        sc_k[idx_g] <- unname(vec[match(c_k[idx_g], names(vec))])
       }
-      if (nrow(sub) > 0L) {
-        tbl <- sub
+    }
+    sc_ok_row <- if (identical(metric, "aic")) {
+      is.finite(sc_k)
+    } else {
+      is.finite(sc_k) & sc_k > 0
+    }
+    all_sc_ok <- tabulate(u_of_k[sc_ok_row], nbins = n_multi) == nk_u
+    if (any(all_sc_ok)) {
+      sc_r_mask <- all_sc_ok[u_of_k]
+      if (identical(metric, "weight")) {
+        raw_w[sc_r_mask] <- sc_k[sc_r_mask]
+        basis_u[all_sc_ok] <- "weights"
+      } else if (identical(metric, "mse")) {
+        raw_w[sc_r_mask] <- 1 / sc_k[sc_r_mask]
+        basis_u[all_sc_ok] <- "inv_mse"
       } else {
-        c_ids <- unique(as.character(tbl$candidate))
-        agg_vals <- purrr::map_dbl(
-          c_ids,
-          function(cid) {
-            vals <- as.numeric(tbl[[metric]][tbl$candidate == cid])
-            vals <- vals[is.finite(vals)]
-            if (length(vals) == 0L) NA_real_ else mean(vals)
-          }
-        )
-        tbl <- tibble::tibble(candidate = c_ids)
-        tbl[[metric]] <- agg_vals
-      }
-    }
-    hit <- match(c_use, as.character(tbl$candidate))
-    sc <- as.numeric(tbl[[metric]][hit])
-    if (all(is.finite(sc))) {
-      if (identical(metric, "weight") && all(sc > 0)) {
-        return(list(weights = sc / sum(sc), basis = "weights"))
-      }
-      if (identical(metric, "mse") && all(sc > 0)) {
-        raw <- 1 / sc
-        return(list(weights = raw / sum(raw), basis = "inv_mse"))
-      }
-      if (identical(metric, "aic")) {
-        delta <- sc - min(sc)
-        raw <- exp(-0.5 * delta)
-        return(list(weights = raw / sum(raw), basis = "aic"))
+        u_aic <- u_of_k[sc_r_mask]
+        sc_aic <- sc_k[sc_r_mask]
+        o_aic <- order(u_aic, sc_aic, method = "radix")
+        u_ao <- u_aic[o_aic]
+        first_a <- c(TRUE, u_ao[-1L] != u_ao[-length(u_ao)])
+        min_u <- rep(NA_real_, n_multi)
+        min_u[u_ao[first_a]] <- sc_aic[o_aic[first_a]]
+        raw_w[sc_r_mask] <- exp(-0.5 * (sc_aic - min_u[u_aic]))
+        basis_u[all_sc_ok] <- "aic"
       }
     }
   }
 
-  if (all(is.finite(s_use) & s_use > 0)) {
-    raw <- 1 / (s_use^2)
-    return(list(weights = raw / sum(raw), basis = "inv_var"))
+  need_fb <- !all_sc_ok
+  if (any(need_fb)) {
+    sd_pos_row <- is.finite(s_k) & s_k > 0
+    all_sd_pos <- tabulate(u_of_k[sd_pos_row], nbins = n_multi) == nk_u
+    use_iv <- need_fb & all_sd_pos
+    if (any(use_iv)) {
+      iv_mask <- use_iv[u_of_k]
+      raw_w[iv_mask] <- 1 / (s_k[iv_mask]^2)
+      basis_u[use_iv] <- "inv_var"
+    }
   }
 
-  list(weights = rep(1 / k, k), basis = "equal")
-}
+  sum_w_u <- as.numeric(rowsum(raw_w, u_of_k, reorder = FALSE))
+  w_k <- raw_w / sum_w_u[u_of_k]
 
-.sel_combine_stacked <- function(c_use, v_use, s_use, w, basis, scale) {
-  ord <- order(w, decreasing = TRUE)
-  cand_label <- paste(c_use[ord], collapse = "+")
+  ord_lbl <- order(u_of_k, -w_k, method = "radix")
+  u_ord <- u_of_k[ord_lbl]
+  c_ord <- c_k[ord_lbl]
+  cand_lbl_u <- character(n_multi)
+  for (kk in unique(nk_u)) {
+    u_kk <- which(nk_u == kk)
+    rows_kk <- which(nk_u[u_ord] == kk)
+    c_mat <- matrix(c_ord[rows_kk], nrow = kk)
+    parts <- lapply(seq_len(kk), function(r) c_mat[r, ])
+    cand_lbl_u[u_kk] <- do.call(paste, c(parts, list(sep = "+")))
+  }
 
-  if (identical(scale, "log") && all(v_use > 0)) {
-    y <- log(v_use)
-    mu <- sum(w * y)
-    between_var <- sum(w * ((y - mu)^2))
-    within_var <- if (all(is.finite(s_use) & s_use >= 0)) {
-      sum(w * (s_use^2))
-    } else {
-      0
+  use_log <- rep(FALSE, n_multi)
+  if (identical(opt$stacking_scale, "log")) {
+    all_pos <- tabulate(u_of_k[v_k > 0], nbins = n_multi) == nk_u
+    use_log <- all_pos
+  }
+
+  val_u <- rep(NA_real_, n_multi)
+  sd_u <- rep(NA_real_, n_multi)
+
+  if (any(use_log)) {
+    lu_idx <- which(use_log)
+    l_mask <- use_log[u_of_k]
+    u_l <- u_of_k[l_mask]
+    w_l <- w_k[l_mask]
+    y_l <- log(v_k[l_mask])
+    s_l <- s_k[l_mask]
+
+    mu_l <- as.numeric(rowsum(w_l * y_l, u_l, reorder = FALSE))
+    mu_full <- rep(NA_real_, n_multi)
+    mu_full[lu_idx] <- mu_l
+    bvar_l <- as.numeric(
+      rowsum(w_l * ((y_l - mu_full[u_l])^2), u_l, reorder = FALSE)
+    )
+
+    s_ok <- is.finite(s_l) & s_l >= 0
+    n_sok <- tabulate(u_l[s_ok], nbins = n_multi)[lu_idx]
+    all_snn <- n_sok == nk_u[lu_idx]
+    n_sfin <- tabulate(u_l[is.finite(s_l)], nbins = n_multi)[lu_idx]
+    all_sfin <- n_sfin == nk_u[lu_idx]
+
+    wvar_l <- rep(0, length(lu_idx))
+    if (any(all_snn)) {
+      s_term <- ifelse(s_ok, w_l * (s_l^2), 0)
+      wvar_raw <- as.numeric(rowsum(s_term, u_l, reorder = FALSE))
+      wvar_l[all_snn] <- wvar_raw[all_snn]
     }
-    tot_var <- within_var + between_var
-    sd_out <- if (all(is.finite(s_use)) || between_var > 0) {
-      sqrt(tot_var)
-    } else {
+    tot_v <- wvar_l + bvar_l
+    val_u[lu_idx] <- exp(mu_l)
+    sd_u[lu_idx] <- ifelse(all_sfin | bvar_l > 0, sqrt(tot_v), NA_real_)
+  }
+
+  if (any(!use_log)) {
+    nu_idx <- which(!use_log)
+    n_mask <- !use_log[u_of_k]
+    u_n <- u_of_k[n_mask]
+    w_n <- w_k[n_mask]
+    v_n <- v_k[n_mask]
+
+    mu_n <- as.numeric(rowsum(w_n * v_n, u_n, reorder = FALSE))
+    mu_full <- rep(NA_real_, n_multi)
+    mu_full[nu_idx] <- mu_n
+    bvar_n <- as.numeric(
+      rowsum(w_n * ((v_n - mu_full[u_n])^2), u_n, reorder = FALSE)
+    )
+    val_u[nu_idx] <- mu_n
+    sd_u[nu_idx] <- ifelse(
+      is.finite(mu_n) & abs(mu_n) > 1e-12 & bvar_n > 0,
+      sqrt(bvar_n) / abs(mu_n),
       NA_real_
-    }
-    return(list(
-      value = exp(mu),
-      sd_log = sd_out,
-      method_imputed = "stacked",
-      selected_candidate = cand_label,
-      headline_node = paste0("stacking_", basis),
-      imputation_status = "imputed"
-    ))
+    )
   }
 
-  mu_lin <- sum(w * v_use)
-  between_lin <- sum(w * ((v_use - mu_lin)^2))
-  sd_out <- if (is.finite(mu_lin) && abs(mu_lin) > 1e-12 && between_lin > 0) {
-    sqrt(between_lin) / abs(mu_lin)
-  } else {
-    NA_real_
-  }
-  list(
-    value = mu_lin,
-    sd_log = sd_out,
-    method_imputed = "stacked",
-    selected_candidate = cand_label,
-    headline_node = paste0("stacking_", basis),
-    imputation_status = "imputed"
-  )
-}
-
-.sel_attach_ci <- function(df, val_out, sd_out, ist_out, level) {
-  z <- stats::qnorm(0.5 + level / 2)
-  ok_ci <- is.finite(val_out) & val_out > 0 & is.finite(sd_out) & sd_out >= 0
-  df[["imputation_status"]] <- ist_out
-  df[["value_sd_log"]] <- sd_out
-  df[["value_lower"]] <- ifelse(ok_ci, val_out * exp(-z * sd_out), NA_real_)
-  df[["value_upper"]] <- ifelse(ok_ci, val_out * exp(z * sd_out), NA_real_)
-  df
+  mc_cells <- m_cells[multi_mc]
+  res$value[mc_cells] <- val_u
+  res$sd_log[mc_cells] <- sd_u
+  res$method_imputed[mc_cells] <- "stacked"
+  res$selected_candidate[mc_cells] <- cand_lbl_u
+  res$headline_node[mc_cells] <- paste0("stacking_", basis_u)
+  res$imputation_status[mc_cells] <- "imputed"
+  res
 }

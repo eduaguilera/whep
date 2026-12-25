@@ -226,3 +226,28 @@ testthat::test_that("build_n_exceedance_extension prefers polity_code over legac
   testthat::expect_false("area_code" %in% names(out_both))
   testthat::expect_equal(out_both$impact_u, c(5, 0))
 })
+
+testthat::test_that("build_n_exceedance_extension handles NA attribution_status and all-incomplete keys", {
+  mixed_status <- dplyr::mutate(
+    .nex_exceedance_fixture(),
+    attribution_status = c(NA_character_, "undefined_negative_total")
+  )
+  testthat::expect_error(
+    whep::build_n_exceedance_extension(mixed_status),
+    class = "whep_n_attribution_undefined"
+  )
+
+  all_bad <- dplyr::mutate(
+    .nex_exceedance_fixture(),
+    polity_code = NA_character_
+  )
+  testthat::expect_warning(
+    empty_out <- whep::build_n_exceedance_extension(all_bad),
+    class = "whep_nex_incomplete_key"
+  )
+  testthat::expect_equal(nrow(empty_out), 0L)
+  testthat::expect_named(
+    empty_out,
+    c("year", "polity_code", "item_cbs_code", "impact_u", "method_n_exceedance")
+  )
+})

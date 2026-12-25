@@ -2231,3 +2231,57 @@ test_that("attribute_fallow_to_crops refuses fallow_total or alloc_weight that j
   )
   expect_equal(no_fal_res$physical_ha, cropgrids$physical_ha)
 })
+
+test_that("crop land extension helpers handle empty and duplicate-key fallback branches", {
+  empty_crops <- tibble::tibble(
+    lon = numeric(),
+    lat = numeric(),
+    year = integer(),
+    polity_code = character(),
+    item_prod_code = integer(),
+    rainfed_ha = numeric(),
+    irrigated_ha = numeric()
+  )
+  cl <- tibble::tribble(
+    ~lon, ~lat, ~year, ~cropland_ha,
+    0.25, 50.25, 2000L, 1000
+  )
+  items <- tibble::tribble(~item_prod_code, ~item_cbs_code, 15L, 2511L)
+  empty_res <- whep::build_crop_land_extension(
+    empty_crops,
+    cl,
+    items_prod_full = items
+  )
+  expect_equal(nrow(empty_res), 0L)
+
+  # Duplicate cropgrids key uses first matching row (exact match() parity).
+  harv <- tibble::tribble(
+    ~year, ~polity_code, ~item_cbs_code, ~harvested_ha,
+    2000L, "CAN-1949-2025", 2511L, 1000
+  )
+  cg_dup <- tibble::tribble(
+    ~polity_code, ~item_cbs_code, ~physical_ha, ~harvested_ha,
+    "CAN-1949-2025", 2511L, 800, 1000,
+    "CAN-1949-2025", 2511L, 950, 1000
+  )
+  cg_res <- whep::build_cropgrids_land_extension(harv, cg_dup)
+  expect_equal(cg_res$impact_u, 800, tolerance = 1e-12)
+
+  # Empty gridded_crops in gridded_fallow_weights returns 0-row schema.
+  empty_gfw <- whep::gridded_fallow_weights(
+    tibble::tibble(
+      lon = numeric(),
+      lat = numeric(),
+      polity_code = character(),
+      item_cbs_code = integer(),
+      rainfed_ha = numeric()
+    ),
+    grid_aez = tibble::tribble(~lon, ~lat, ~lgp, ~thermal, 0.25, 50.25, 100, 7L),
+    propensity = tibble::tribble(
+      ~item_cbs_code, ~zone, ~fallow_propensity,
+      2511L, "semiarid", 0.8
+    )
+  )
+  expect_equal(nrow(empty_gfw), 0L)
+  expect_named(empty_gfw, c("polity_code", "item_cbs_code", "weight"))
+})

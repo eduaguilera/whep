@@ -58,13 +58,29 @@ validate_national_trade <- function(n_prov_destiny = NULL, example = FALSE) {
     excluded_items
   )
 
-  prov_net |>
+  out <- prov_net |>
     dplyr::full_join(fao_net, by = c("year", "item")) |>
     dplyr::mutate(
       net_prov = dplyr::coalesce(net_prov, 0),
       net_fao = dplyr::coalesce(net_fao, 0),
       diff_net = net_prov - net_fao
     )
+  whep_carry_access(
+    out,
+    n_prov_destiny,
+    pie_full_destinies_fm,
+    codes_coefs_items_full
+  )
+}
+
+.not_in_fast <- function(x, excl) {
+  if (length(excl) == 0L) {
+    return(rep.int(TRUE, length(x)))
+  }
+  if (is.character(x) && is.character(excl)) {
+    return(is.na(data.table::chmatch(x, excl)))
+  }
+  !(x %in% excl)
 }
 
 .sum_provincial_net <- function(
@@ -73,22 +89,46 @@ validate_national_trade <- function(n_prov_destiny = NULL, example = FALSE) {
   excluded_items
 ) {
   # Inter-province flows cancel: A's export to B equals B's import from A.
-  n_prov_destiny |>
-    dplyr::filter(
-      !box %in% excluded_boxes,
-      !item %in% excluded_items
-    ) |>
-    dplyr::summarise(
-      net_prov = sum(
-        dplyr::case_when(
-          destiny == "export" ~ mg_n,
-          origin == "Outside" ~ -mg_n,
-          TRUE ~ 0
+  box_v <- n_prov_destiny$box
+  item_v <- n_prov_destiny$item
+  idx <- which(
+    .not_in_fast(box_v, excluded_boxes) &
+      .not_in_fast(item_v, excluded_items)
+  )
+  if (length(idx) == 0L) {
+    return(whep_carry_access(
+      tibble::new_tibble(
+        list(
+          year = n_prov_destiny$year[0L],
+          item = item_v[0L],
+          net_prov = numeric()
         ),
-        na.rm = TRUE
+        nrow = 0L
       ),
-      .by = c("year", "item")
-    )
+      n_prov_destiny
+    ))
+  }
+
+  dest <- n_prov_destiny$destiny[idx]
+  orig <- n_prov_destiny$origin[idx]
+  mgn <- as.numeric(n_prov_destiny$mg_n[idx])
+  is_exp <- !is.na(dest) & dest == "export"
+  is_imp <- !is_exp & !is.na(orig) & orig == "Outside"
+  delta <- numeric(length(idx))
+  delta[is_exp] <- mgn[is_exp]
+  delta[is_imp] <- -mgn[is_imp]
+
+  dt <- data.table::setDT(list(
+    year = n_prov_destiny$year[idx],
+    item = item_v[idx],
+    delta = delta
+  ))
+  agg <- dt[,
+    list(net_prov = sum(delta, na.rm = TRUE)),
+    by = c("year", "item")
+  ]
+  out <- tibble::new_tibble(as.list(agg), nrow = nrow(agg))
+  whep_carry_access(out, n_prov_destiny)
 }
 
 .compute_fao_net_n <- function(
@@ -97,34 +137,72 @@ validate_national_trade <- function(n_prov_destiny = NULL, example = FALSE) {
   biomass_coefs,
   excluded_items
 ) {
-  excluded_by_box <- codes_coefs_items_full |>
-    dplyr::mutate(
-      group = dplyr::recode(group, "Additives" = "Agro-industry")
-    ) |>
-    dplyr::filter(group %in% c("Fish", "Agro-industry")) |>
-    dplyr::pull(item)
-
+  grp_v <- codes_coefs_items_full$group
+  excluded_by_box <- codes_coefs_items_full$item[
+    !is.na(grp_v) &
+      !is.na(data.table::chmatch(
+        grp_v,
+        c("Fish", "Agro-industry", "Additives")
+      ))
+  ]
   all_excluded <- union(excluded_by_box, excluded_items)
 
-  pie_full_destinies_fm |>
-    dplyr::filter(
-      Element %in% c("Export", "Import"),
-      !Item %in% all_excluded
-    ) |>
-    dplyr::group_by(Year, Item, Element) |>
-    dplyr::summarise(
-      value_fm = sum(Value_destiny, na.rm = TRUE),
-      .groups = "drop"
-    ) |>
-    .convert_trade_fm_to_n(codes_coefs_items_full, biomass_coefs) |>
-    dplyr::summarise(
-      net_fao = sum(
-        dplyr::if_else(Element == "Export", value_n, -value_n),
-        na.rm = TRUE
+  el_v <- pie_full_destinies_fm$Element
+  it_v <- pie_full_destinies_fm$Item
+  keep_el <- !is.na(el_v) &
+    !is.na(data.table::chmatch(el_v, c("Export", "Import")))
+  idx <- which(keep_el & .not_in_fast(it_v, all_excluded))
+  if (length(idx) == 0L) {
+    return(whep_carry_access(
+      tibble::new_tibble(
+        list(
+          year = pie_full_destinies_fm$Year[0L],
+          item = it_v[0L],
+          net_fao = numeric()
+        ),
+        nrow = 0L
       ),
-      .by = c("Year", "Item")
-    ) |>
-    dplyr::rename(year = Year, item = Item)
+      pie_full_destinies_fm,
+      codes_coefs_items_full,
+      biomass_coefs
+    ))
+  }
+
+  val_v <- as.numeric(pie_full_destinies_fm$Value_destiny[idx])
+  dt <- data.table::setDT(list(
+    Year = pie_full_destinies_fm$Year[idx],
+    Item = it_v[idx],
+    Element = el_v[idx],
+    val_v = val_v
+  ))
+  agg_fm <- dt[,
+    list(value_fm = sum(val_v, na.rm = TRUE)),
+    by = c("Year", "Item", "Element")
+  ]
+  data.table::setorderv(agg_fm, c("Year", "Item", "Element"), na.last = TRUE)
+
+  conv <- .convert_trade_fm_to_n(
+    tibble::new_tibble(as.list(agg_fm), nrow = nrow(agg_fm)),
+    codes_coefs_items_full,
+    biomass_coefs
+  )
+  signed_n <- ifelse(conv$Element == "Export", conv$value_n, -conv$value_n)
+  dt_n <- data.table::setDT(list(
+    year = conv$Year,
+    item = conv$Item,
+    signed_n = signed_n
+  ))
+  agg_n <- dt_n[,
+    list(net_fao = sum(signed_n, na.rm = TRUE)),
+    by = c("year", "item")
+  ]
+  out <- tibble::new_tibble(as.list(agg_n), nrow = nrow(agg_n))
+  whep_carry_access(
+    out,
+    pie_full_destinies_fm,
+    codes_coefs_items_full,
+    biomass_coefs
+  )
 }
 
 #' @title Validate national net trade against raw historical FAO series
@@ -175,12 +253,13 @@ validate_national_trade_raw <- function(
     excluded_items
   )
 
-  raw_net |>
+  out <- raw_net |>
     dplyr::left_join(prov_net, by = c("year", "item")) |>
     dplyr::mutate(
       net_prov = dplyr::coalesce(net_prov, 0),
       diff_net = net_prov - net_fao
     )
+  whep_carry_access(out, n_prov_destiny, codes_coefs_items_full)
 }
 
 #' @title Compute national trade flows: model vs. raw historical FAO series
@@ -232,7 +311,12 @@ compute_trade_flows_raw <- function(n_nat_destiny = NULL, example = FALSE) {
     excluded_items
   )
 
-  .combine_trade_flow_sources(national_flows, raw_flows, codes_coefs_items_full)
+  out <- .combine_trade_flow_sources(
+    national_flows,
+    raw_flows,
+    codes_coefs_items_full
+  )
+  whep_carry_access(out, n_nat_destiny, codes_coefs_items_full)
 }
 
 #' @title Plot national net trade validation
@@ -250,14 +334,16 @@ compute_trade_flows_raw <- function(n_nat_destiny = NULL, example = FALSE) {
 #' @export
 #'
 #' @examples
-#' validation <- tibble::tribble(
-#'   ~year, ~item, ~net_prov, ~net_fao, ~diff_net,
-#'   1960, "Barley and products", 12000, 9500, 2500,
-#'   1960, "Bovine Meat", -3000, -2800, -200,
-#'   2000, "Barley and products", 56943, 2175, 54768,
-#'   2000, "Bovine Meat", 1601, 1569, 32
-#' )
-#' p <- plot_national_trade_validation(validation)
+#' if (requireNamespace("ggplot2", quietly = TRUE)) {
+#'   validation <- tibble::tribble(
+#'     ~year, ~item, ~net_prov, ~net_fao, ~diff_net,
+#'     1960, "Barley and products", 12000, 9500, 2500,
+#'     1960, "Bovine Meat", -3000, -2800, -200,
+#'     2000, "Barley and products", 56943, 2175, 54768,
+#'     2000, "Bovine Meat", 1601, 1569, 32
+#'   )
+#'   p <- plot_national_trade_validation(validation)
+#' }
 plot_national_trade_validation <- function(validation = NULL) {
   rlang::check_installed(
     "ggplot2",
@@ -322,14 +408,16 @@ plot_national_trade_validation <- function(validation = NULL) {
 #' @export
 #'
 #' @examples
-#' trade_flows <- tibble::tribble(
-#'   ~year, ~item, ~source, ~category, ~flow, ~value_n,
-#'   1930, "Nuts and products", "FAO (raw)", "Crop", "Export", 825,
-#'   1930, "Nuts and products", "WHEP model", "Crop", "Export", 910,
-#'   1930, "Bovine Meat", "FAO (raw)", "Livestock", "Import", 340,
-#'   1930, "Bovine Meat", "WHEP model", "Livestock", "Import", 295
-#' )
-#' p <- plot_national_trade_flows_raw(trade_flows)
+#' if (requireNamespace("ggplot2", quietly = TRUE)) {
+#'   trade_flows <- tibble::tribble(
+#'     ~year, ~item, ~source, ~category, ~flow, ~value_n,
+#'     1930, "Nuts and products", "FAO (raw)", "Crop", "Export", 825,
+#'     1930, "Nuts and products", "WHEP model", "Crop", "Export", 910,
+#'     1930, "Bovine Meat", "FAO (raw)", "Livestock", "Import", 340,
+#'     1930, "Bovine Meat", "WHEP model", "Livestock", "Import", 295
+#'   )
+#'   p <- plot_national_trade_flows_raw(trade_flows)
+#' }
 plot_national_trade_flows_raw <- function(trade_flows = NULL) {
   rlang::check_installed(
     "ggplot2",
@@ -392,16 +480,52 @@ plot_national_trade_flows_raw <- function(trade_flows = NULL) {
   # Unlike a province-level sum, n_nat_destiny already nets production and
   # consumption to Spain as a whole before splitting export/import, so gross
   # flows here aren't inflated by inter-provincial trade.
-  n_nat_destiny |>
-    dplyr::filter(
-      !box %in% excluded_boxes,
-      !item %in% excluded_items
-    ) |>
-    dplyr::summarise(
-      export = sum(dplyr::if_else(destiny == "export", mg_n, 0), na.rm = TRUE),
-      import = sum(dplyr::if_else(origin == "Outside", mg_n, 0), na.rm = TRUE),
-      .by = c(year, item)
-    )
+  box_v <- n_nat_destiny$box
+  item_v <- n_nat_destiny$item
+  idx <- which(
+    .not_in_fast(box_v, excluded_boxes) &
+      .not_in_fast(item_v, excluded_items)
+  )
+  if (length(idx) == 0L) {
+    return(whep_carry_access(
+      tibble::new_tibble(
+        list(
+          year = n_nat_destiny$year[0L],
+          item = item_v[0L],
+          export = numeric(),
+          import = numeric()
+        ),
+        nrow = 0L
+      ),
+      n_nat_destiny
+    ))
+  }
+
+  dest <- n_nat_destiny$destiny[idx]
+  orig <- n_nat_destiny$origin[idx]
+  mgn <- as.numeric(n_nat_destiny$mg_n[idx])
+  exp_v <- numeric(length(idx))
+  is_exp <- !is.na(dest) & dest == "export"
+  exp_v[is_exp] <- mgn[is_exp]
+  imp_v <- numeric(length(idx))
+  is_imp <- !is.na(orig) & orig == "Outside"
+  imp_v[is_imp] <- mgn[is_imp]
+
+  dt <- data.table::setDT(list(
+    year = n_nat_destiny$year[idx],
+    item = item_v[idx],
+    exp_v = exp_v,
+    imp_v = imp_v
+  ))
+  agg <- dt[,
+    list(
+      export = sum(exp_v, na.rm = TRUE),
+      import = sum(imp_v, na.rm = TRUE)
+    ),
+    by = c("year", "item")
+  ]
+  out <- tibble::new_tibble(as.list(agg), nrow = nrow(agg))
+  whep_carry_access(out, n_nat_destiny)
 }
 
 .classify_item_category <- function(items, codes_coefs_items_full) {

@@ -101,26 +101,32 @@ build_sjos_n_footprint <- function(
   flows <- .sjos_fp_flows(exceedance, io, category, years, data)
   entered <- .sjos_fp_enter_flows(flows)
   target_classes <- .sjos_fp_target_class_table(data[["target_classes"]])
+  fp_all <- .sjos_fp_consumption(
+    entered$data,
+    category,
+    data$origin_classes,
+    target_classes
+  ) |>
+    .sjos_fp_exit_flows(entered) |>
+    whep_carry_access(
+      exceedance,
+      io,
+      flows,
+      data$origin_classes,
+      data$target_classes
+    )
+  is_food <- !is.na(fp_all[["target_fd"]]) & fp_all[["target_fd"]] == "food"
+  fp_food <- vctrs::vec_slice(fp_all, is_food) |>
+    whep_carry_access(fp_all)
   out <- list(
-    fp_all = .sjos_fp_consumption(
-      entered$data,
-      category,
-      data$origin_classes,
-      target_classes
-    ) |>
-      .sjos_fp_exit_flows(entered),
-    fp_food = .sjos_fp_consumption(
-      dplyr::filter(entered$data, .data$target_fd == "food"),
-      category,
-      data$origin_classes,
-      target_classes
-    ) |>
-      .sjos_fp_exit_flows(entered)
+    fp_all = fp_all,
+    fp_food = fp_food
   )
   if (is.null(target_classes)) {
     return(out)
   }
-  out$target_class_diag <- .sjos_fp_target_class_diag(out)
+  out$target_class_diag <- .sjos_fp_target_class_diag(out) |>
+    whep_carry_access(fp_all)
   .sjos_fp_warn_unclassified(out$fp_all)
   out
 }
@@ -155,13 +161,14 @@ build_sjos_n_footprint <- function(
     .sjos_fp_trace_part(extension, io, years, 1),
     .sjos_fp_trace_part(extension, io, years, -1)
   )
+  if (nrow(flows) == 0L) {
+    return(flows)
+  }
   key <- setdiff(names(flows), "value")
-  dplyr::summarise(
-    flows,
-    value = sum(.data$value),
-    .by = dplyr::all_of(key)
-  ) |>
-    dplyr::filter(.data$value != 0)
+  dt <- data.table::as.data.table(flows)
+  agg <- dt[, .(value = sum(value)), by = key]
+  agg <- agg[value != 0]
+  tibble::new_tibble(as.list(agg), nrow = nrow(agg))
 }
 
 .sjos_fp_trace_part <- function(extension, io, years, sign) {
@@ -238,17 +245,28 @@ build_sjos_n_footprint <- function(
   origin_classes = NULL,
   target_classes = NULL
 ) {
-  out <- flows |>
-    dplyr::mutate(
-      origin = dplyr::if_else(
-        .data$origin_polity_code == .data$target_polity_code,
-        "Domestic consumption",
-        "Traded"
-      )
-    ) |>
-    dplyr::summarise(
-      impact_u = .sum_if_any(.data$value),
-      .by = c(
+  orig_pol <- flows[["origin_polity_code"]]
+  targ_pol <- flows[["target_polity_code"]]
+  val_vec <- flows[["value"]]
+  origin_vec <- data.table::fifelse(
+    orig_pol == targ_pol,
+    "Domestic consumption",
+    "Traded"
+  )
+  dt <- data.table::data.table(
+    year = flows[["year"]],
+    origin_polity_code = orig_pol,
+    origin_item = flows[["origin_item"]],
+    target_polity_code = targ_pol,
+    target_item = flows[["target_item"]],
+    target_fd = flows[["target_fd"]],
+    origin = origin_vec,
+    value = val_vec
+  )
+  if (!anyNA(val_vec)) {
+    agg <- dt[,
+      .(impact_u = sum(value)),
+      by = c(
         "year",
         "origin_polity_code",
         "origin_item",
@@ -257,11 +275,38 @@ build_sjos_n_footprint <- function(
         "target_fd",
         "origin"
       )
-    ) |>
-    dplyr::mutate(
-      item_cbs_code = .data$target_item,
-      category = category
+    ]
+  } else {
+    data.table::set(dt, j = "fep_ok", value = as.integer(!is.na(val_vec)))
+    agg <- dt[,
+      lapply(.SD, sum, na.rm = TRUE),
+      by = c(
+        "year",
+        "origin_polity_code",
+        "origin_item",
+        "target_polity_code",
+        "target_item",
+        "target_fd",
+        "origin"
+      ),
+      .SDcols = c("value", "fep_ok")
+    ]
+    all_na <- agg[["fep_ok"]] == 0L
+    if (any(all_na)) {
+      agg[["value"]][all_na] <- NA_real_
+    }
+    data.table::set(agg, j = "fep_ok", value = NULL)
+    data.table::setnames(agg, "value", "impact_u")
+  }
+  n_out <- nrow(agg)
+  out_cols <- c(
+    as.list(agg),
+    list(
+      item_cbs_code = agg[["target_item"]],
+      category = rep.int(category, n_out)
     )
+  )
+  out <- tibble::new_tibble(out_cols, nrow = n_out)
   out |>
     .sjos_fp_join_origin_classes(origin_classes) |>
     .sjos_fp_join_target_classes(target_classes)
@@ -293,12 +338,31 @@ build_sjos_n_footprint <- function(
       origin_item = "item_cbs_code"
     ) |>
     dplyr::distinct()
-  dplyr::left_join(
-    flows,
-    classes,
-    by = c("year", "origin_polity_code", "origin_item"),
-    relationship = "many-to-one"
-  )
+  key_cols <- c("year", "origin_polity_code", "origin_item")
+  if (length(class_cols) == 0L) {
+    return(flows)
+  }
+  if (
+    vctrs::vec_duplicate_any(classes[key_cols]) ||
+      any(class_cols %in% names(flows))
+  ) {
+    return(dplyr::left_join(
+      flows,
+      classes,
+      by = key_cols,
+      relationship = "many-to-one"
+    ))
+  }
+  .fep_attach_lookup_cols(flows, classes, key_cols, class_cols)
+}
+
+.fep_attach_lookup_cols <- function(flows, lookup, key_cols, val_cols) {
+  idx <- vctrs::vec_match(flows[key_cols], lookup[key_cols])
+  out_cols <- as.list(flows)
+  for (cc in val_cols) {
+    out_cols[[cc]] <- vctrs::vec_slice(lookup[[cc]], idx)
+  }
+  tibble::new_tibble(out_cols, nrow = nrow(flows))
 }
 
 # The consumer-side class table, reduced to one row per country-year and renamed
@@ -356,12 +420,9 @@ build_sjos_n_footprint <- function(
   if (is.null(target_classes)) {
     return(flows)
   }
-  dplyr::left_join(
-    flows,
-    target_classes,
-    by = c("year", "target_polity_code"),
-    relationship = "many-to-one"
-  )
+  key_cols <- c("year", "target_polity_code")
+  val_cols <- setdiff(names(target_classes), key_cols)
+  .fep_attach_lookup_cols(flows, target_classes, key_cols, val_cols)
 }
 
 # Coverage of the consumer join per output table and year. A flow is
@@ -372,26 +433,68 @@ build_sjos_n_footprint <- function(
 .sjos_fp_target_class_diag <- function(out) {
   years <- sort(unique(out$fp_all$year))
   target_col <- .sjos_fp_target_col(out$fp_all)
-  purrr::imap(out[c("fp_all", "fp_food")], \(fp, nm) {
-    fp |>
-      dplyr::mutate(.unclassified = is.na(.data$target_nourish)) |>
-      dplyr::summarise(
-        n_flows = dplyr::n(),
-        n_flows_unclassified = sum(.data$.unclassified),
-        n_target_areas = dplyr::n_distinct(.data[[target_col]]),
-        n_target_areas_unclassified = dplyr::n_distinct(
-          .data[[target_col]][.data$.unclassified]
-        ),
-        # Before impact_u: summarise() rebinds that name to the scalar total.
-        impact_u_unclassified = sum(.data$impact_u[.data$.unclassified]),
-        impact_u = sum(.data$impact_u),
-        .by = "year"
-      ) |>
-      dplyr::relocate("impact_u", .before = "impact_u_unclassified") |>
-      .sjos_fp_diag_complete(years) |>
-      dplyr::mutate(table = nm, .before = 1L)
-  }) |>
-    dplyr::bind_rows()
+  tbl_names <- c("fp_all", "fp_food")
+  parts <- lapply(tbl_names, function(nm) {
+    .fep_target_diag_one(out[[nm]], nm, target_col, years)
+  })
+  dplyr::bind_rows(parts)
+}
+
+.fep_target_diag_one <- function(fp, nm, target_col, years) {
+  n_yr <- length(years)
+  if (n_yr == 0L) {
+    return(tibble::tibble(
+      table = character(),
+      year = fp[["year"]],
+      n_flows = integer(),
+      n_flows_unclassified = integer(),
+      n_target_areas = integer(),
+      n_target_areas_unclassified = integer(),
+      impact_u = numeric(),
+      impact_u_unclassified = numeric()
+    ))
+  }
+  n_flows <- integer(n_yr)
+  n_flows_u <- integer(n_yr)
+  n_areas <- integer(n_yr)
+  n_areas_u <- integer(n_yr)
+  imp <- numeric(n_yr)
+  imp_u <- numeric(n_yr)
+  if (nrow(fp) > 0L) {
+    yr_idx <- match(fp[["year"]], years)
+    uncl <- is.na(fp[["target_nourish"]])
+    targs <- fp[[target_col]]
+    vals <- fp[["impact_u"]]
+    by_yr <- split(seq_len(nrow(fp)), yr_idx)
+    for (k_str in names(by_yr)) {
+      k <- as.integer(k_str)
+      rows <- by_yr[[k_str]]
+      u_rows <- rows[uncl[rows]]
+      n_flows[k] <- length(rows)
+      n_flows_u[k] <- length(u_rows)
+      n_areas[k] <- data.table::uniqueN(targs[rows])
+      n_areas_u[k] <- if (length(u_rows) == 0L) {
+        0L
+      } else {
+        data.table::uniqueN(targs[u_rows])
+      }
+      imp[k] <- sum(vals[rows])
+      imp_u[k] <- if (length(u_rows) == 0L) 0 else sum(vals[u_rows])
+    }
+  }
+  tibble::new_tibble(
+    list(
+      table = rep.int(nm, n_yr),
+      year = years,
+      n_flows = n_flows,
+      n_flows_unclassified = n_flows_u,
+      n_target_areas = n_areas,
+      n_target_areas_unclassified = n_areas_u,
+      impact_u = imp,
+      impact_u_unclassified = imp_u
+    ),
+    nrow = n_yr
+  )
 }
 
 .sjos_fp_target_col <- function(fp) {
@@ -402,45 +505,29 @@ build_sjos_n_footprint <- function(
   }
 }
 
-# Structural zeros: the ledger here is the footprint table itself, so a year
-# with no rows in it has zero flows and zero tonnes, not an unknown amount.
-.sjos_fp_diag_complete <- function(diag, years) {
-  tidyr::complete(
-    diag,
-    year = years,
-    fill = list(
-      n_flows = 0L,
-      n_flows_unclassified = 0L,
-      n_target_areas = 0L,
-      n_target_areas_unclassified = 0L,
-      impact_u = 0,
-      impact_u_unclassified = 0
-    )
-  ) |>
-    dplyr::arrange(.data$year)
-}
-
 # fp_food is a subset of fp_all, so warning on fp_all covers both tables.
 .sjos_fp_warn_unclassified <- function(fp_all) {
-  missing <- dplyr::filter(fp_all, is.na(.data$target_nourish))
-  if (nrow(missing) == 0L) {
+  miss <- is.na(fp_all[["target_nourish"]])
+  n_missing <- sum(miss)
+  if (n_missing == 0L) {
     return(invisible())
   }
   # cli takes the quantity for {?} from the last value before it, and a numeric
   # vector longer than one is not a valid quantity (it aborts). Every plural
   # below is therefore pinned with cli::qty() to a scalar count.
-  n_missing <- nrow(missing)
   n_flows <- nrow(fp_all)
   target_col <- .sjos_fp_target_col(fp_all)
-  areas <- as.character(sort(unique(missing[[target_col]])))
+  areas <- as.character(sort(unique(fp_all[[target_col]][miss])))
+  miss_impact <- sum(fp_all[["impact_u"]][miss])
+  tot_impact <- sum(fp_all[["impact_u"]])
   cli::cli_warn(
     c(
       "!" = "{cli::qty(n_missing)}{n_missing} footprint flow{?s} (of {n_flows})
              {cli::qty(n_missing)}{?goes/go} to a consumer country-year with no
              {.field nourish} class; {.field target_nourish} is NA on
              {cli::qty(n_missing)}{?it/them}.",
-      "i" = "They carry {signif(sum(missing$impact_u), 4)} of
-             {signif(sum(fp_all$impact_u), 4)} t N and stay in the output.",
+      "i" = "They carry {signif(miss_impact, 4)} of
+             {signif(tot_impact, 4)} t N and stay in the output.",
       "i" = "{cli::qty(length(areas))}Consumer area{?s}: {.val {areas}}."
     ),
     class = "whep_sjos_fp_unclassified_target"

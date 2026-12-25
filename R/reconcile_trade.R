@@ -102,7 +102,10 @@ reconcile_trade_matrix <- function(
   }
 
   if (nrow(data) == 0L) {
-    return(.rt_empty_output(has_unit, include_uncertainty))
+    return(whep_carry_access(
+      .rt_empty_output(has_unit, include_uncertainty),
+      data
+    ))
   }
 
   prep <- .rt_prepare_input(data, opts, has_unit)
@@ -136,12 +139,13 @@ reconcile_trade_matrix <- function(
     opts = opts
   )
 
-  .rt_format_output(
+  res <- .rt_format_output(
     out = out,
     block_keys = block_keys,
     closure = closure,
     include_uncertainty = include_uncertainty
   )
+  whep_carry_access(res, data)
 }
 
 .rt_validate_scalars <- function(cif_fob_ratio, include_uncertainty) {
@@ -397,8 +401,9 @@ reconcile_trade_matrix <- function(
       "element"
     )
   }
-  dup_n <- sum(duplicated(prep[, key_cols, drop = FALSE]))
-  if (dup_n > 0L) {
+  if (.irp_has_dup_keys(prep, key_cols)) {
+    dt_k <- data.table::setDT(as.list(prep)[key_cols])
+    dup_n <- sum(duplicated(dt_k))
     cli::cli_abort(
       paste0(
         "{.arg data} contains {dup_n} duplicate reporter-partner-element ",
@@ -520,10 +525,7 @@ reconcile_trade_matrix <- function(
     )
   }
 
-  n <- nrow(joined)
-  merged <- lapply(
-    seq_len(n),
-    .rt_merge_one_pair,
+  m_res <- .irp_rt_merge_vec(
     x = joined$export_val,
     m = joined$import_fob,
     sx = joined$export_sd,
@@ -533,199 +535,44 @@ reconcile_trade_matrix <- function(
     opts = opts
   )
 
-  joined$value <- vapply(merged, .rt_field_num, double(1L), name = "value")
-  joined$value_sd_log <- vapply(
-    merged,
-    .rt_field_num,
-    double(1L),
-    name = "sd_log"
-  )
-  joined$value_lower <- vapply(
-    merged,
-    .rt_field_num,
-    double(1L),
-    name = "lower"
-  )
-  joined$value_upper <- vapply(
-    merged,
-    .rt_field_num,
-    double(1L),
-    name = "upper"
-  )
-  joined$mirror_z <- vapply(merged, .rt_field_num, double(1L), name = "z")
-  joined$mirror_conflict <- vapply(
-    merged,
-    .rt_field_lgl,
-    logical(1L),
-    name = "conflict"
-  )
-  joined$mirror_status <- vapply(
-    merged,
-    .rt_field_chr,
-    character(1L),
-    name = "status"
-  )
+  joined$value <- m_res$value
+  joined$value_sd_log <- m_res$sd_log
+  joined$value_lower <- m_res$lower
+  joined$value_upper <- m_res$upper
+  joined$mirror_z <- m_res$z
+  joined$mirror_conflict <- m_res$conflict
+  joined$mirror_status <- m_res$status
   joined$export_reported <- joined$export_val
   joined$import_reported_fob <- joined$import_fob
   joined
 }
 
-.rt_merge_one_pair <- function(i, x, m, sx, sm, lx, lm, opts) {
-  xv <- x[[i]]
-  mv <- m[[i]]
-  has_x <- is.finite(xv)
-  has_m <- is.finite(mv)
-  z_crit <- stats::qnorm(0.5 + opts$level / 2)
-
-  if (!has_x && !has_m) {
-    return(list(
-      value = NA_real_,
-      sd_log = NA_real_,
-      lower = NA_real_,
-      upper = NA_real_,
-      z = NA_real_,
-      conflict = FALSE,
-      status = "missing"
-    ))
+.irp_rt_single_vec <- function(val, sd_val, is_lin, z_crit, opts) {
+  n <- length(val)
+  sd_log <- numeric(n)
+  lower <- numeric(n)
+  upper <- numeric(n)
+  pos <- val != 0
+  if (any(pos)) {
+    vp <- val[pos]
+    sp <- sd_val[pos]
+    if (opts$scale == "log") {
+      sd_log[pos] <- sp
+      lv <- log(vp)
+      lower[pos] <- exp(lv - z_crit * sp)
+      upper[pos] <- exp(lv + z_crit * sp)
+    } else {
+      lp <- !is.na(is_lin[pos]) & is_lin[pos]
+      sd_lin <- ifelse(lp, sp, pmax.int(vp * sp, opts$sd_floor))
+      sd_log[pos] <- sd_lin / vp
+      lower[pos] <- pmax.int(0, vp - z_crit * sd_lin)
+      upper[pos] <- vp + z_crit * sd_lin
+    }
   }
-
-  if (has_x && !has_m) {
-    return(.rt_single_pair_stats(
-      val = xv,
-      sd_val = sx[[i]],
-      is_lin = isTRUE(lx[[i]]),
-      status = "export_only",
-      z_crit = z_crit,
-      opts = opts
-    ))
-  }
-
-  if (!has_x && has_m) {
-    return(.rt_single_pair_stats(
-      val = mv,
-      sd_val = sm[[i]],
-      is_lin = isTRUE(lm[[i]]),
-      status = "import_only",
-      z_crit = z_crit,
-      opts = opts
-    ))
-  }
-
-  if (opts$scale == "log") {
-    .rt_combine_pair_log(xv, mv, sx[[i]], sm[[i]], z_crit, opts)
-  } else {
-    .rt_combine_pair_linear(
-      xv,
-      mv,
-      sx[[i]],
-      sm[[i]],
-      isTRUE(lx[[i]]),
-      isTRUE(lm[[i]]),
-      z_crit,
-      opts
-    )
-  }
+  list(sd_log = sd_log, lower = lower, upper = upper)
 }
 
-.rt_single_pair_stats <- function(val, sd_val, is_lin, status, z_crit, opts) {
-  if (val == 0) {
-    return(list(
-      value = 0,
-      sd_log = 0,
-      lower = 0,
-      upper = 0,
-      z = NA_real_,
-      conflict = FALSE,
-      status = status
-    ))
-  }
-  if (opts$scale == "log") {
-    return(list(
-      value = val,
-      sd_log = sd_val,
-      lower = exp(log(val) - z_crit * sd_val),
-      upper = exp(log(val) + z_crit * sd_val),
-      z = NA_real_,
-      conflict = FALSE,
-      status = status
-    ))
-  }
-  sd_lin <- if (is_lin) sd_val else max(val * sd_val, opts$sd_floor)
-  list(
-    value = val,
-    sd_log = sd_lin / val,
-    lower = max(0, val - z_crit * sd_lin),
-    upper = val + z_crit * sd_lin,
-    z = NA_real_,
-    conflict = FALSE,
-    status = status
-  )
-}
-
-.rt_combine_pair_log <- function(xv, mv, sx, sm, z_crit, opts) {
-  if (xv == 0 && mv == 0) {
-    return(list(
-      value = 0,
-      sd_log = 0,
-      lower = 0,
-      upper = 0,
-      z = 0,
-      conflict = FALSE,
-      status = "both"
-    ))
-  }
-
-  if (xv > 0 && mv > 0) {
-    wx <- 1 / (sx^2)
-    wm <- 1 / (sm^2)
-    w_sum <- wx + wm
-    mu <- (wx * log(xv) + wm * log(mv)) / w_sum
-    sd_post <- 1 / sqrt(w_sum)
-    z_val <- (log(xv) - log(mv)) / sqrt(sx^2 + sm^2)
-    return(list(
-      value = exp(mu),
-      sd_log = sd_post,
-      lower = exp(mu - z_crit * sd_post),
-      upper = exp(mu + z_crit * sd_post),
-      z = z_val,
-      conflict = abs(z_val) > opts$conflict_z,
-      status = "both"
-    ))
-  }
-
-  pos_scale <- max(xv, mv)
-  sx_lin <- max(pos_scale * sx, 1e-6)
-  sm_lin <- max(pos_scale * sm, 1e-6)
-  .rt_combine_linear_core(xv, mv, sx_lin, sm_lin, z_crit, opts)
-}
-
-.rt_combine_pair_linear <- function(xv, mv, sx, sm, lx, lm, z_crit, opts) {
-  if (xv == 0 && mv == 0) {
-    return(list(
-      value = 0,
-      sd_log = 0,
-      lower = 0,
-      upper = 0,
-      z = 0,
-      conflict = FALSE,
-      status = "both"
-    ))
-  }
-  scale_ref <- 0.5 * (xv + mv)
-  sx_lin <- if (lx) {
-    sx
-  } else {
-    max(scale_ref * sx, opts$sd_floor, 1e-6)
-  }
-  sm_lin <- if (lm) {
-    sm
-  } else {
-    max(scale_ref * sm, opts$sd_floor, 1e-6)
-  }
-  .rt_combine_linear_core(xv, mv, sx_lin, sm_lin, z_crit, opts)
-}
-
-.rt_combine_linear_core <- function(xv, mv, sx_lin, sm_lin, z_crit, opts) {
+.irp_rt_lin_core_vec <- function(xv, mv, sx_lin, sm_lin, z_crit, opts) {
   wx <- 1 / (sx_lin^2)
   wm <- 1 / (sm_lin^2)
   w_sum <- wx + wm
@@ -734,21 +581,150 @@ reconcile_trade_matrix <- function(
   z_val <- (xv - mv) / sqrt(sx_lin^2 + sm_lin^2)
   list(
     value = val,
-    sd_log = if (val > 0) sd_post / val else 0,
-    lower = max(0, val - z_crit * sd_post),
+    sd_log = ifelse(val > 0, sd_post / val, 0),
+    lower = pmax.int(0, val - z_crit * sd_post),
     upper = val + z_crit * sd_post,
     z = z_val,
-    conflict = abs(z_val) > opts$conflict_z,
-    status = "both"
+    conflict = abs(z_val) > opts$conflict_z
+  )
+}
+
+.irp_rt_merge_vec <- function(x, m, sx, sm, lx, lm, opts) {
+  n <- length(x)
+  z_crit <- stats::qnorm(0.5 + opts$level / 2)
+  val <- rep(NA_real_, n)
+  sd_log <- rep(NA_real_, n)
+  lower <- rep(NA_real_, n)
+  upper <- rep(NA_real_, n)
+  mz <- rep(NA_real_, n)
+  conflict <- rep(FALSE, n)
+  status <- rep("missing", n)
+
+  has_x <- is.finite(x)
+  has_m <- is.finite(m)
+
+  x_only <- which(has_x & !has_m)
+  if (length(x_only) > 0L) {
+    st <- .irp_rt_single_vec(x[x_only], sx[x_only], lx[x_only], z_crit, opts)
+    val[x_only] <- x[x_only]
+    sd_log[x_only] <- st$sd_log
+    lower[x_only] <- st$lower
+    upper[x_only] <- st$upper
+    status[x_only] <- "export_only"
+  }
+
+  m_only <- which(!has_x & has_m)
+  if (length(m_only) > 0L) {
+    st <- .irp_rt_single_vec(m[m_only], sm[m_only], lm[m_only], z_crit, opts)
+    val[m_only] <- m[m_only]
+    sd_log[m_only] <- st$sd_log
+    lower[m_only] <- st$lower
+    upper[m_only] <- st$upper
+    status[m_only] <- "import_only"
+  }
+
+  both <- which(has_x & has_m)
+  if (length(both) > 0L) {
+    status[both] <- "both"
+    xb <- x[both]
+    mb <- m[both]
+    sxb <- sx[both]
+    smb <- sm[both]
+
+    z0 <- xb == 0 & mb == 0
+    if (any(z0)) {
+      bz <- both[z0]
+      val[bz] <- 0
+      sd_log[bz] <- 0
+      lower[bz] <- 0
+      upper[bz] <- 0
+      mz[bz] <- 0
+    }
+
+    if (opts$scale == "log") {
+      pos2 <- xb > 0 & mb > 0
+      if (any(pos2)) {
+        bp <- both[pos2]
+        xp <- xb[pos2]
+        mp <- mb[pos2]
+        sxp <- sxb[pos2]
+        smp <- smb[pos2]
+        wx <- 1 / (sxp^2)
+        wm <- 1 / (smp^2)
+        w_sum <- wx + wm
+        lxp <- log(xp)
+        lmp <- log(mp)
+        mu <- (wx * lxp + wm * lmp) / w_sum
+        sd_post <- 1 / sqrt(w_sum)
+        zv <- (lxp - lmp) / sqrt(sxp^2 + smp^2)
+        val[bp] <- exp(mu)
+        sd_log[bp] <- sd_post
+        lower[bp] <- exp(mu - z_crit * sd_post)
+        upper[bp] <- exp(mu + z_crit * sd_post)
+        mz[bp] <- zv
+        conflict[bp] <- abs(zv) > opts$conflict_z
+      }
+      one0 <- !z0 & !pos2
+      if (any(one0)) {
+        bo <- both[one0]
+        xo <- xb[one0]
+        mo <- mb[one0]
+        ps <- pmax.int(xo, mo)
+        lin <- .irp_rt_lin_core_vec(
+          xo,
+          mo,
+          pmax.int(ps * sxb[one0], 1e-6),
+          pmax.int(ps * smb[one0], 1e-6),
+          z_crit,
+          opts
+        )
+        val[bo] <- lin$value
+        sd_log[bo] <- lin$sd_log
+        lower[bo] <- lin$lower
+        upper[bo] <- lin$upper
+        mz[bo] <- lin$z
+        conflict[bo] <- lin$conflict
+      }
+    } else {
+      nz <- !z0
+      if (any(nz)) {
+        bn <- both[nz]
+        xn <- xb[nz]
+        mn <- mb[nz]
+        sr <- 0.5 * (xn + mn)
+        lxn <- !is.na(lx[bn]) & lx[bn]
+        lmn <- !is.na(lm[bn]) & lm[bn]
+        sxl <- ifelse(lxn, sxb[nz], pmax.int(sr * sxb[nz], opts$sd_floor, 1e-6))
+        sml <- ifelse(lmn, smb[nz], pmax.int(sr * smb[nz], opts$sd_floor, 1e-6))
+        lin <- .irp_rt_lin_core_vec(xn, mn, sxl, sml, z_crit, opts)
+        val[bn] <- lin$value
+        sd_log[bn] <- lin$sd_log
+        lower[bn] <- lin$lower
+        upper[bn] <- lin$upper
+        mz[bn] <- lin$z
+        conflict[bn] <- lin$conflict
+      }
+    }
+  }
+
+  list(
+    value = val,
+    sd_log = sd_log,
+    lower = lower,
+    upper = upper,
+    z = mz,
+    conflict = conflict,
+    status = status
   )
 }
 
 .rt_expand_bilateral_rows <- function(merged, block_keys) {
-  if (nrow(merged) == 0L) {
+  n <- nrow(merged)
+  if (n == 0L) {
     return(.rt_empty_work_rows(block_keys))
   }
 
-  base_cols <- c(
+  nms <- c(
     block_keys,
     "polity_code",
     "partner_polity_code",
@@ -760,24 +736,41 @@ reconcile_trade_matrix <- function(
     "value_upper",
     "mirror_z",
     "export_reported",
-    "import_reported_fob"
+    "import_reported_fob",
+    "element",
+    "sd_lin",
+    "bound_active",
+    "reconcile_residual"
   )
+  out <- vector("list", length(nms))
+  names(out) <- nms
 
-  exp_rows <- merged[, base_cols, drop = FALSE]
-  exp_rows$element <- "export"
-  exp_rows$sd_lin <- NA_real_
-  exp_rows$bound_active <- FALSE
-  exp_rows$reconcile_residual <- 0
+  for (col in block_keys) {
+    v <- merged[[col]]
+    out[[col]] <- c(v, v)
+  }
+  out$polity_code <- c(merged$polity_code, merged$partner_polity_code)
+  out$partner_polity_code <- c(merged$partner_polity_code, merged$polity_code)
+  for (col in c(
+    "value",
+    "mirror_status",
+    "mirror_conflict",
+    "value_sd_log",
+    "value_lower",
+    "value_upper",
+    "mirror_z",
+    "export_reported",
+    "import_reported_fob"
+  )) {
+    v <- merged[[col]]
+    out[[col]] <- c(v, v)
+  }
+  out$element <- c(rep("export", n), rep("import", n))
+  out$sd_lin <- rep(NA_real_, 2L * n)
+  out$bound_active <- rep(FALSE, 2L * n)
+  out$reconcile_residual <- rep(0, 2L * n)
 
-  imp_rows <- merged[, base_cols, drop = FALSE]
-  imp_rows$polity_code <- merged$partner_polity_code
-  imp_rows$partner_polity_code <- merged$polity_code
-  imp_rows$element <- "import"
-  imp_rows$sd_lin <- NA_real_
-  imp_rows$bound_active <- FALSE
-  imp_rows$reconcile_residual <- 0
-
-  dplyr::bind_rows(exp_rows, imp_rows)
+  tibble::new_tibble(out, nrow = 2L * n)
 }
 
 .rt_prepare_unallocated_rows <- function(
@@ -836,134 +829,160 @@ reconcile_trade_matrix <- function(
   closure,
   opts
 ) {
-  b_key <- .rt_block_key_str(bilat_rows, block_keys)
-  u_key <- .rt_block_key_str(unalloc_rows, block_keys)
-  all_keys <- unique(c(b_key, u_key))
-  if (length(all_keys) == 0L) {
+  n_b <- nrow(bilat_rows)
+  n_u <- nrow(unalloc_rows)
+  if (n_b == 0L && n_u == 0L) {
     return(.rt_empty_work_rows(block_keys))
   }
+  if (n_u == 0L) {
+    bilat_rows$reconcile_residual <- rep(0, n_b)
+    return(bilat_rows)
+  }
 
-  b_split <- if (nrow(bilat_rows) > 0L) {
-    split(bilat_rows, b_key)
+  u_key <- .rt_block_key_str(unalloc_rows, block_keys)
+  u_idx_list <- split(seq_len(n_u), u_key)
+  u_keys <- names(u_idx_list)
+  n_blk <- length(u_keys)
+
+  b_key <- if (n_b > 0L) {
+    .rt_block_key_str(bilat_rows, block_keys)
   } else {
-    list()
+    character(0)
   }
-  u_split <- if (nrow(unalloc_rows) > 0L) {
-    split(unalloc_rows, u_key)
-  } else {
-    list()
-  }
-
-  empty_w <- .rt_empty_work_rows(block_keys)
-  blocks <- lapply(
-    all_keys,
-    .rt_reconcile_one_block,
-    b_split = b_split,
-    u_split = u_split,
-    empty_w = empty_w,
-    block_keys = block_keys,
-    closure = closure,
-    opts = opts
-  )
-  dplyr::bind_rows(blocks)
-}
-
-.rt_reconcile_one_block <- function(
-  key,
-  b_split,
-  u_split,
-  empty_w,
-  block_keys,
-  closure,
-  opts
-) {
-  b_rows <- if (key %in% names(b_split)) b_split[[key]] else empty_w
-  u_rows <- if (key %in% names(u_split)) u_split[[key]] else empty_w
-
-  if (nrow(u_rows) == 0L || !any(is.finite(u_rows$value))) {
-    b_rows$reconcile_residual <- rep(0, nrow(b_rows))
-    u_rows$reconcile_residual <- rep(0, nrow(u_rows))
-    return(dplyr::bind_rows(b_rows, u_rows))
-  }
-
-  fin <- is.finite(u_rows$value)
-  x0 <- u_rows$value[fin]
-  sd_lin <- u_rows$sd_lin[fin]
-  g <- ifelse(u_rows$element[fin] == "export", 1, -1)
-
-  b_exp <- sum(b_rows$value[b_rows$element == "export"], na.rm = TRUE)
-  u_exp <- sum(x0[g > 0])
-  u_imp <- sum(x0[g < 0])
-  world_scale <- max(
-    0.5 * ((b_exp + u_exp) + (b_exp + u_imp)),
-    opts$sd_floor,
-    1e-6
-  )
-
-  disc_sd <- if (closure == "soft") {
-    opts$discrepancy_rel_sd * world_scale
-  } else {
-    NULL
-  }
-
-  fit <- reconcile_balance_block(
-    x0 = x0,
-    sd = sd_lin,
-    g = g,
-    rhs = 0,
-    options = list(
-      lower = 0,
-      upper = Inf,
-      discrepancy_sd = disc_sd
-    )
-  )
-
-  if (!isTRUE(fit$feasible)) {
-    cli::cli_warn(
-      "World trade balance block {.val {key}} was infeasible under exact bounds."
-    )
-  }
-
-  val_post <- fit$elements$value
-  sd_post <- fit$elements$sd_post
-  z_crit <- stats::qnorm(0.5 + opts$level / 2)
-
-  u_rows$value[fin] <- val_post
-  u_rows$bound_active[fin] <- fit$elements$bound_active
-  u_rows$value_sd_log[fin] <- ifelse(val_post > 0, sd_post / val_post, 0)
-  u_rows$value_lower[fin] <- pmax(0, val_post - z_crit * sd_post)
-  u_rows$value_upper[fin] <- val_post + z_crit * sd_post
-
-  disc <- if (isTRUE(fit$feasible)) fit$discrepancy else fit$residual
-  b_rows$reconcile_residual <- rep(disc, nrow(b_rows))
-  u_rows$reconcile_residual <- rep(disc, nrow(u_rows))
-
-  if (closure == "soft" && abs(disc) > opts$residual_tol) {
-    meta_src <- if (nrow(u_rows) > 0L) {
-      u_rows[1L, , drop = FALSE]
-    } else {
-      b_rows[1L, , drop = FALSE]
+  b_exp_u <- numeric(n_blk)
+  if (n_b > 0L) {
+    exp_ok <- bilat_rows$element == "export" & is.finite(bilat_rows$value)
+    if (any(exp_ok)) {
+      b_sums <- vapply(
+        split(bilat_rows$value[exp_ok], b_key[exp_ok]),
+        sum,
+        double(1L)
+      )
+      m_b <- match(u_keys, names(b_sums))
+      hit_b <- !is.na(m_b)
+      if (any(hit_b)) {
+        b_exp_u[hit_b] <- unname(b_sums[m_b[hit_b]])
+      }
     }
-    res_row <- meta_src[, block_keys, drop = FALSE]
-    res_row$polity_code <- "WORLD_RESIDUAL"
-    res_row$partner_polity_code <- NA_character_
-    res_row$element <- "reconcile_residual"
-    res_row$value <- disc
-    res_row$mirror_status <- "world_residual"
-    res_row$mirror_conflict <- FALSE
-    res_row$reconcile_residual <- disc
-    res_row$value_sd_log <- NA_real_
-    res_row$value_lower <- NA_real_
-    res_row$value_upper <- NA_real_
-    res_row$mirror_z <- NA_real_
-    res_row$export_reported <- NA_real_
-    res_row$import_reported_fob <- NA_real_
-    res_row$sd_lin <- NA_real_
-    res_row$bound_active <- FALSE
-    return(dplyr::bind_rows(b_rows, u_rows, res_row))
   }
 
-  dplyr::bind_rows(b_rows, u_rows)
+  u_val <- unalloc_rows$value
+  u_sd <- unalloc_rows$sd_lin
+  u_elem <- unalloc_rows$element
+  u_ba <- unalloc_rows$bound_active
+  u_sdlog <- unalloc_rows$value_sd_log
+  u_lo <- unalloc_rows$value_lower
+  u_hi <- unalloc_rows$value_upper
+  u_disc <- numeric(n_u)
+
+  block_disc <- numeric(n_blk)
+  res_src_idx <- integer(n_blk)
+  res_disc_vals <- numeric(n_blk)
+  n_res <- 0L
+  z_crit <- stats::qnorm(0.5 + opts$level / 2)
+  is_soft <- identical(closure, "soft")
+
+  for (k in seq_len(n_blk)) {
+    u_idx <- u_idx_list[[k]]
+    v_sub <- u_val[u_idx]
+    fin <- is.finite(v_sub)
+    if (!any(fin)) {
+      next
+    }
+    fin_idx <- u_idx[fin]
+    x0 <- v_sub[fin]
+    sd_lin <- u_sd[fin_idx]
+    g <- ifelse(u_elem[fin_idx] == "export", 1, -1)
+
+    b_exp <- b_exp_u[[k]]
+    u_exp <- sum(x0[g > 0])
+    u_imp <- sum(x0[g < 0])
+    world_scale <- max(
+      0.5 * ((b_exp + u_exp) + (b_exp + u_imp)),
+      opts$sd_floor,
+      1e-6
+    )
+    disc_sd <- if (is_soft) opts$discrepancy_rel_sd * world_scale else NULL
+
+    n_fin <- length(x0)
+    fit <- .rb_solve_block_aug(
+      x0 = x0,
+      sd = sd_lin,
+      g = g,
+      rhs = 0,
+      opt = list(
+        lower = rep(0, n_fin),
+        upper = rep(Inf, n_fin),
+        discrepancy_sd = disc_sd
+      )
+    )
+
+    if (!isTRUE(fit$feasible)) {
+      key <- u_keys[[k]]
+      cli::cli_warn(
+        "World trade balance block {.val {key}} was infeasible under exact bounds."
+      )
+    }
+
+    val_post <- fit$value
+    sd_post <- fit$sd_post
+    u_val[fin_idx] <- val_post
+    u_ba[fin_idx] <- fit$bound_active
+    u_sdlog[fin_idx] <- ifelse(val_post > 0, sd_post / val_post, 0)
+    u_lo[fin_idx] <- pmax.int(0, val_post - z_crit * sd_post)
+    u_hi[fin_idx] <- val_post + z_crit * sd_post
+
+    disc <- if (isTRUE(fit$feasible)) fit$discrepancy else fit$residual
+    block_disc[[k]] <- disc
+    u_disc[u_idx] <- disc
+
+    if (is_soft && abs(disc) > opts$residual_tol) {
+      n_res <- n_res + 1L
+      res_src_idx[[n_res]] <- u_idx[[1L]]
+      res_disc_vals[[n_res]] <- disc
+    }
+  }
+
+  unalloc_rows$value <- u_val
+  unalloc_rows$bound_active <- u_ba
+  unalloc_rows$value_sd_log <- u_sdlog
+  unalloc_rows$value_lower <- u_lo
+  unalloc_rows$value_upper <- u_hi
+  unalloc_rows$reconcile_residual <- u_disc
+
+  if (n_b > 0L) {
+    b_disc <- numeric(n_b)
+    mb <- match(b_key, u_keys)
+    hb <- !is.na(mb)
+    if (any(hb)) {
+      b_disc[hb] <- block_disc[mb[hb]]
+    }
+    bilat_rows$reconcile_residual <- b_disc
+  }
+
+  if (n_res > 0L) {
+    src_i <- res_src_idx[seq_len(n_res)]
+    dv <- res_disc_vals[seq_len(n_res)]
+    res_rows <- unalloc_rows[src_i, block_keys, drop = FALSE]
+    res_rows$polity_code <- rep("WORLD_RESIDUAL", n_res)
+    res_rows$partner_polity_code <- rep(NA_character_, n_res)
+    res_rows$element <- rep("reconcile_residual", n_res)
+    res_rows$value <- dv
+    res_rows$mirror_status <- rep("world_residual", n_res)
+    res_rows$mirror_conflict <- rep(FALSE, n_res)
+    res_rows$reconcile_residual <- dv
+    res_rows$value_sd_log <- rep(NA_real_, n_res)
+    res_rows$value_lower <- rep(NA_real_, n_res)
+    res_rows$value_upper <- rep(NA_real_, n_res)
+    res_rows$mirror_z <- rep(NA_real_, n_res)
+    res_rows$export_reported <- rep(NA_real_, n_res)
+    res_rows$import_reported_fob <- rep(NA_real_, n_res)
+    res_rows$sd_lin <- rep(NA_real_, n_res)
+    res_rows$bound_active <- rep(FALSE, n_res)
+    return(dplyr::bind_rows(bilat_rows, unalloc_rows, res_rows))
+  }
+
+  dplyr::bind_rows(bilat_rows, unalloc_rows)
 }
 
 .rt_block_key_str <- function(df, block_keys) {
@@ -1007,9 +1026,9 @@ reconcile_trade_matrix <- function(
     "partner_polity_code"
   )
 
-  out[, keep, drop = FALSE] |>
-    dplyr::arrange(dplyr::across(dplyr::all_of(sort_cols))) |>
-    tibble::as_tibble()
+  sub <- out[, keep, drop = FALSE]
+  ord <- .irp_radix_order(sub, sort_cols)
+  tibble::as_tibble(sub[ord, , drop = FALSE])
 }
 
 .rt_empty_merged_pairs <- function(has_unit) {
@@ -1086,16 +1105,4 @@ reconcile_trade_matrix <- function(
     out$bound_active <- logical(0)
   }
   out
-}
-
-.rt_field_num <- function(x, name) {
-  as.numeric(x[[name]])
-}
-
-.rt_field_lgl <- function(x, name) {
-  isTRUE(x[[name]])
-}
-
-.rt_field_chr <- function(x, name) {
-  as.character(x[[name]])
 }

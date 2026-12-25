@@ -405,3 +405,62 @@ testthat::test_that("separate regime comparison runs on pure polity_code with pa
     sum(gs_grid_area$exceedance_n_t)
   )
 })
+
+testthat::test_that("zero-area unpressured units and empty parts keep exact shares", {
+  # Both regimes have zero area and zero pressure: rainfed gets the full share.
+  both_zero <- .nbr_surplus() |>
+    dplyr::mutate(area_ha = 0, surplus_n_t = 0)
+  out_both <- .nbr_run("separate", surplus = both_zero)
+  testthat::expect_equal(out_both$rainfed_critical_n_t, 5)
+  testthat::expect_equal(out_both$irrigated_critical_n_t, 0)
+  testthat::expect_equal(out_both$cell_positive_overshoot_n_t, 0)
+
+  # Irrigated-only unit with zero area and zero pressure: first row takes share.
+  irr_only <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    area_code = 1L,
+    item_cbs_code = 2511L,
+    year = 2010L,
+    water_regime = "irrigated",
+    area_ha = 0,
+    surplus_n_t = 0,
+    n_input_std_t = 1
+  )
+  out_irr <- .nbr_run("separate", surplus = irr_only)
+  testthat::expect_equal(out_irr$irrigated_critical_n_t, 5)
+  testthat::expect_equal(out_irr$rainfed_critical_n_t, 0)
+
+  # Empty parts table keeps valid-cell zero regime totals and NA non-valid.
+  empty_parts <- whep:::.nbx_regime_parts(
+    tibble::tibble(
+      cell_id = integer(),
+      year = integer(),
+      boundary_component = character(),
+      water_regime = character(),
+      actual_n_t = numeric(),
+      area_ha = numeric()
+    ),
+    tibble::tibble(
+      cell_id = c(1L, 2L),
+      year = 2010L,
+      coverage_state = c("valid", "no_rate"),
+      cell_critical_n_t = c(5, NA_real_),
+      cell_positive_overshoot_n_t = c(1, NA_real_)
+    ),
+    split = FALSE
+  )
+  testthat::expect_equal(nrow(empty_parts), 0L)
+  cells_in <- tibble::tibble(
+    cell_id = c(1L, 2L),
+    year = 2010L,
+    coverage_state = c("valid", "no_rate"),
+    cell_critical_n_t = c(5, NA_real_),
+    cell_positive_overshoot_n_t = c(1, NA_real_)
+  )
+  cells_out <- whep:::.nbx_regime_cells(cells_in, empty_parts, split = FALSE)
+  testthat::expect_equal(cells_out$rainfed_actual_n_t, c(0, NA_real_))
+  testthat::expect_equal(cells_out$irrigated_actual_n_t, c(0, NA_real_))
+  testthat::expect_true(is.na(cells_out$cell_positive_overshoot_n_t[[1L]]))
+  testthat::expect_null(attr(cells_out, ".internal.selfref"))
+})

@@ -29,7 +29,10 @@ sea.
 }
 \examples{
 # Requires WHEP_LUH2_DIR to be set; not run without it.
-if (nzchar(Sys.getenv("WHEP_LUH2_DIR"))) {
+if (
+  requireNamespace("ncdf4", quietly = TRUE) &&
+    nzchar(Sys.getenv("WHEP_LUH2_DIR"))
+) {
   read_luh2_terrestrial(vintage = "GCB2022")
 }
 }

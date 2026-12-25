@@ -691,3 +691,42 @@ test_that("prepare_admin_shares_pin.R parses and delegates cleanly with legacy d
   expect_setequal(built_pigs$rows$species_group, c("pigs", "sheep_goats"))
   expect_equal(built_pigs$counts$dropped_headcount, 2L)
 })
+
+test_that("assemble_admin_livestock preserves restricted provenance and combines multi-flags and treatments", {
+  mark_res <- function(df) {
+    whep::whep_carry_access(dplyr::mutate(df, data_access = "restricted")) |>
+      dplyr::select(-"data_access")
+  }
+  rows <- tibble::tribble(
+    ~source, ~polity_code, ~source_native_id, ~item_code, ~item_name, ~quantity,
+    ~year, ~value, ~share, ~value_flag, ~treatment_value,
+    "admin-stats-france-livestock", "FRA-1945-2025", "FRA-01", "1068", "Ducks",
+    "heads", 2000L, 100, NA_real_, "f", "observed",
+    "admin-stats-france-livestock", "FRA-1945-2025", "FRA-01", "1072", "Geese",
+    "heads", 2000L, 50, NA_real_, "b", "reconstructed",
+    "admin-stats-france-livestock", "FRA-1945-2025", "FRA-01", "1079",
+    "Turkeys", "heads", 2000L, 25, NA_real_, "f", NA_character_,
+    "admin-stats-france-livestock", "FRA-1945-2025", "FRA-02", "976", "Sheep",
+    "heads", 2000L, 200, NA_real_, "e", "observed",
+    "admin-stats-france-livestock", "FRA-1945-2025", "FRA-02", "1016", "Goats",
+    "heads", 2000L, 80, NA_real_, NA_character_, NA_character_
+  )
+  out_plain <- whep::assemble_admin_livestock(rows)
+  expect_null(attr(out_plain$rows, ".internal.selfref"))
+  expect_null(attr(out_plain$diagnostics, ".internal.selfref"))
+  expect_equal(whep::whep_data_access(out_plain$rows), "unknown")
+
+  ordered <- dplyr::arrange(out_plain$rows, .data$source_native_id)
+  expect_equal(ordered$value, c(175, 280))
+  expect_equal(ordered$value_flag, c("b; f", "e"))
+  expect_equal(ordered$treatment_value, c("reconstructed", NA_character_))
+
+  out_res <- whep::assemble_admin_livestock(mark_res(rows))
+  expect_null(attr(out_res$rows, ".internal.selfref"))
+  expect_equal(whep::whep_data_access(out_res$rows), "restricted")
+
+  # No-livestock early return also carries restricted provenance.
+  crop_only <- dplyr::mutate(rows[1L, ], quantity = "area")
+  out_crop <- whep::assemble_admin_livestock(mark_res(crop_only))
+  expect_equal(whep::whep_data_access(out_crop$rows), "restricted")
+})

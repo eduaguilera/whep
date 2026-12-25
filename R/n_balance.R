@@ -552,6 +552,7 @@ build_nitrogen_balance <- function(
     .nb_finalise() |>
     .nb_exit_polity(entered) |>
     .balance_polity_tail(polity_validity)
+  out <- whep_carry_access(out, n_inputs, data)
   if (!is.null(retained_pool)) {
     attr(out, "retained_pool") <- .nb_exit_retained_pool(retained_pool, entered)
   }
@@ -958,39 +959,26 @@ build_nitrogen_balance <- function(
 # those change (after the rainfed/irrigated split, which weights synthetic
 # N differently from the other inputs).
 .nb_input_totals <- function(wide) {
-  wide |>
-    dplyr::mutate(
-      n_input_full_t = .data$bnf +
-        .data$excreta +
-        .data$manure_liquid +
-        .data$manure_solid +
-        .data$synthetic +
-        .data$human +
-        .data$deposition +
-        .data$som_mineralization,
-      n_input_full_nosom_t = .data$bnf +
-        .data$excreta +
-        .data$manure_liquid +
-        .data$manure_solid +
-        .data$synthetic +
-        .data$human +
-        .data$deposition,
-      n_input_std_t = .data$n_input_full_nosom_t,
-      n_input_som_t = .data$bnf +
-        .data$excreta +
-        .data$manure_liquid +
-        .data$manure_solid +
-        .data$synthetic +
-        .data$human +
-        .data$som_mineralization,
-      n_input_for_n2o_t = .data$excreta +
-        .data$manure_liquid +
-        .data$manure_solid +
-        .data$som_mineralization +
-        .data$synthetic +
-        .data$human +
-        .data$recycling
-    )
+  out <- tibble::as_tibble(wide)
+  base_no_dep <- out$bnf +
+    out$excreta +
+    out$manure_liquid +
+    out$manure_solid +
+    out$synthetic +
+    out$human
+  nosom <- base_no_dep + out$deposition
+  out$n_input_full_t <- nosom + out$som_mineralization
+  out$n_input_full_nosom_t <- nosom
+  out$n_input_std_t <- nosom
+  out$n_input_som_t <- base_no_dep + out$som_mineralization
+  out$n_input_for_n2o_t <- out$excreta +
+    out$manure_liquid +
+    out$manure_solid +
+    out$som_mineralization +
+    out$synthetic +
+    out$human +
+    out$recycling
+  out
 }
 
 .nb_validate_input_grain <- function(n_inputs, resolution) {
@@ -1146,7 +1134,8 @@ build_nitrogen_balance <- function(
 .nb_sum_by <- function(df, col, key, na_rm = TRUE) {
   grp <- .nb_group_index(df, key)
   sums <- .nb_sum_cols_gid(df, col, grp$gid, grp$n, na_rm = na_rm)
-  tibble::new_tibble(c(as.list(grp$keys), sums), nrow = grp$n)
+  tibble::new_tibble(c(as.list(grp$keys), sums), nrow = grp$n) |>
+    whep_carry_access(df)
 }
 
 .nb_method_stamp <- function(x) {
@@ -1267,31 +1256,42 @@ build_nitrogen_balance <- function(
 # summed by `by` (the balance key, or the production-item grain the regime
 # split re-evaluates parts at).
 .nb_residue_destiny_n <- function(data, by) {
-  n_kgdm <- whep::whep_coef_table("bio_coefs") |>
-    dplyr::transmute(
-      item_prod_code = as.character(.data$item_prod_code),
-      residue_n_kgdm = .data$residue_n_kgdm
-    )
-  data$residue_destiny_input |>
-    .nb_residue_destinies(data) |>
-    dplyr::mutate(item_prod_code = as.character(.data$item_prod_code)) |>
-    dplyr::left_join(n_kgdm, by = "item_prod_code") |>
-    .nb_check_residue_n_joined() |>
-    dplyr::summarise(
-      used_residue_n_t = sum(
-        .data$residue_feed_dm_t * .data$residue_n_kgdm,
-        na.rm = TRUE
+  bio <- whep::whep_coef_table("bio_coefs")
+  dest <- .nb_residue_destinies(data$residue_destiny_input, data)
+  idx <- match(
+    as.character(dest$item_prod_code),
+    as.character(bio$item_prod_code)
+  )
+  n_kgdm <- as.double(bio$residue_n_kgdm)[idx]
+  dest$residue_n_kgdm <- n_kgdm
+  .nb_check_residue_n_joined(dest)
+  grp <- .nb_group_index(dest, by)
+  if (grp$n == 0L) {
+    return(tibble::new_tibble(
+      c(
+        as.list(grp$keys),
+        list(
+          used_residue_n_t = double(),
+          bedding_residue_n_t = double(),
+          burnt_residue_n_t = double()
+        )
       ),
-      bedding_residue_n_t = sum(
-        .data$residue_bedding_dm_t * .data$residue_n_kgdm,
-        na.rm = TRUE
-      ),
-      burnt_residue_n_t = sum(
-        .data$residue_burn_dm_t * .data$residue_n_kgdm,
-        na.rm = TRUE
-      ),
-      .by = dplyr::all_of(by)
-    )
+      nrow = 0L
+    ))
+  }
+  dt <- data.table::setDT(list(
+    .nb_gid = grp$gid,
+    used_residue_n_t = as.double(dest$residue_feed_dm_t) * n_kgdm,
+    bedding_residue_n_t = as.double(dest$residue_bedding_dm_t) * n_kgdm,
+    burnt_residue_n_t = as.double(dest$residue_burn_dm_t) * n_kgdm
+  ))
+  cols <- c("used_residue_n_t", "bedding_residue_n_t", "burnt_residue_n_t")
+  agg <- dt[, lapply(.SD, sum, na.rm = TRUE), by = ".nb_gid", .SDcols = cols]
+  ord <- match(seq_len(grp$n), agg[[".nb_gid"]])
+  sums <- lapply(cols, \(col) agg[[col]][ord]) |>
+    rlang::set_names(cols)
+  tibble::new_tibble(c(as.list(grp$keys), sums), nrow = grp$n) |>
+    whep_carry_access(dest)
 }
 
 # The one residue-destiny split of a balance, applied by all of its residue
@@ -1377,22 +1377,24 @@ build_nitrogen_balance <- function(
 # helpers build_n_inputs()'s manure term uses (R/n_balance_inputs.R).
 .nb_add_grazed_weeds <- function(x, data, key) {
   if (is.null(data$livestock_intake)) {
-    return(dplyr::mutate(x, grazed_weeds_n_t = 0))
+    out <- tibble::as_tibble(x)
+    out$grazed_weeds_n_t <- rep(0, nrow(out))
+    return(out)
   }
   weed_n_kgdm <- whep::whep_coef_table("weed_coefs")$residue_n_kgdm_weed
   .nb_check_grazed_label(data$livestock_intake)
-  grazed <- data$livestock_intake |>
-    .nb_grazed_territory() |>
-    dplyr::filter(.data$feed_quality == "grass") |>
-    dplyr::summarise(
-      intake_dm_t = sum(.data$intake_dm_t, na.rm = TRUE),
-      .by = c("year", "territory", "sub_territory")
-    ) |>
-    .nb_grazed_coords() |>
-    dplyr::summarise(
-      grazed_weeds_n_t = sum(.data$intake_dm_t * weed_n_kgdm, na.rm = TRUE),
-      .by = dplyr::all_of(key)
-    ) |>
+  intake <- .nb_grazed_territory(data$livestock_intake)
+  keep <- which(!is.na(intake$feed_quality) & intake$feed_quality == "grass")
+  sub <- tibble::as_tibble(intake[keep, , drop = FALSE])
+  by_sub <- .nb_sum_by(
+    sub,
+    "intake_dm_t",
+    c("year", "territory", "sub_territory"),
+    na_rm = TRUE
+  )
+  coorded <- .nb_grazed_coords(by_sub)
+  coorded$grazed_weeds_n_t <- coorded$intake_dm_t * weed_n_kgdm
+  grazed <- .nb_sum_by(coorded, "grazed_weeds_n_t", key, na_rm = TRUE) |>
     check_inputs_supplied(
       c("grazed forage N" = "grazed_weeds_n_t"),
       details = .nb_grazed_remedy()
@@ -1479,21 +1481,18 @@ build_nitrogen_balance <- function(
     return(.nbs_allocate_som_seq(x, data, key))
   }
   if (is.null(data$carbon_balance)) {
-    return(dplyr::mutate(x, som_sequestration_n_t = 0))
+    out <- tibble::as_tibble(x)
+    out$som_sequestration_n_t <- rep(0, nrow(out))
+    return(out)
   }
-  seq_n <- data$carbon_balance |>
-    # Crop GROUPS are cropland too
-    # (crop_groups = list(method = "rotation_groups")), so this keys on the
-    # prefix, not the literal.
-    dplyr::filter(.soc_is_cropland(.data$land_use)) |>
-    dplyr::mutate(item_cbs_code = NA_integer_) |>
-    dplyr::summarise(
-      som_sequestration_n_t = sum(
-        pmax(0, -.data$son_change_kgn_ha) * .data$area_ha / 1000,
-        na.rm = TRUE
-      ),
-      .by = dplyr::all_of(key)
-    )
+  cb <- data$carbon_balance
+  keep <- which(.soc_is_cropland(cb$land_use))
+  sub <- tibble::as_tibble(cb[keep, , drop = FALSE])
+  sub$item_cbs_code <- rep(NA_integer_, nrow(sub))
+  sub$som_sequestration_n_t <- pmax(0, -as.double(sub$son_change_kgn_ha)) *
+    as.double(sub$area_ha) /
+    1000
+  seq_n <- .nb_sum_by(sub, "som_sequestration_n_t", key, na_rm = TRUE)
   .nb_merge_output_term(x, seq_n, key)
 }
 
@@ -1503,54 +1502,49 @@ build_nitrogen_balance <- function(
 # has zero support area, preserving 100% of pre-cap sequestration mass.
 .nbs_allocate_som_seq <- function(x, data, key) {
   if (is.null(data$carbon_balance)) {
-    return(dplyr::mutate(
-      x,
-      som_sequestration_n_t = 0,
-      method_som_seq_allocation = "mirror_unattributed"
-    ))
+    out <- tibble::as_tibble(x)
+    out$som_sequestration_n_t <- rep(0, nrow(out))
+    out$method_som_seq_allocation <- rep("mirror_unattributed", nrow(out))
+    return(out)
   }
   cell_key <- setdiff(key, "item_cbs_code")
-  seq_n <- data$carbon_balance |>
-    dplyr::filter(
-      .soc_is_cropland(.data$land_use),
-      !is.na(.data$son_change_kgn_ha),
-      .data$son_change_kgn_ha < 0
-    ) |>
-    dplyr::summarise(
-      som_sequestration_n_t = sum(
-        -.data$son_change_kgn_ha * .data$area_ha / 1000,
-        na.rm = TRUE
-      ),
-      .by = dplyr::all_of(cell_key)
-    ) |>
-    dplyr::filter(.data$som_sequestration_n_t > 0)
-  if (nrow(seq_n) == 0L) {
-    return(dplyr::mutate(
-      x,
-      som_sequestration_n_t = 0,
-      method_som_seq_allocation = "mirror_unattributed"
-    ))
+  cb <- data$carbon_balance
+  son <- as.double(cb$son_change_kgn_ha)
+  keep <- which(.soc_is_cropland(cb$land_use) & !is.na(son) & son < 0)
+  if (length(keep) == 0L) {
+    out <- tibble::as_tibble(x)
+    out$som_sequestration_n_t <- rep(0, nrow(out))
+    out$method_som_seq_allocation <- rep("mirror_unattributed", nrow(out))
+    return(out)
   }
+  sub <- tibble::as_tibble(cb[keep, cell_key, drop = FALSE])
+  sub$som_sequestration_n_t <- -son[keep] * as.double(cb$area_ha[keep]) / 1000
+  seq_n <- .nb_sum_by(sub, "som_sequestration_n_t", cell_key, na_rm = TRUE)
+  pos_seq <- which(seq_n$som_sequestration_n_t > 0)
+  if (length(pos_seq) == 0L) {
+    out <- tibble::as_tibble(x)
+    out$som_sequestration_n_t <- rep(0, nrow(out))
+    out$method_som_seq_allocation <- rep("mirror_unattributed", nrow(out))
+    return(out)
+  }
+  seq_n <- seq_n[pos_seq, , drop = FALSE]
   unattr_method <- .nbs_unattributed_method(x, data)
   weights <- .nbs_allocation_weights(x, data, key, unattr_method)
-  allocated <- .nbs_spread_weights(seq_n, weights, key, cell_key)
-  unmatched <- dplyr::anti_join(seq_n, weights, by = cell_key)
-  term <- if (nrow(unmatched) == 0L) {
-    allocated
-  } else {
-    fallback <- unmatched |>
-      dplyr::mutate(item_cbs_code = NA_integer_) |>
-      dplyr::select(dplyr::all_of(c(key, "som_sequestration_n_t")))
-    dplyr::bind_rows(allocated, fallback)
+  spread <- .nblp_nbs_spread(seq_n, weights, key, cell_key)
+  term <- spread$allocated
+  if (length(spread$unmatched_idx) > 0L) {
+    fb <- seq_n[spread$unmatched_idx, , drop = FALSE]
+    fb$item_cbs_code <- rep(NA_integer_, nrow(fb))
+    fb <- fb[, c(key, "som_sequestration_n_t"), drop = FALSE]
+    term <- dplyr::bind_rows(term, fb)
   }
-  .nb_merge_output_term(x, term, key) |>
-    dplyr::mutate(
-      method_som_seq_allocation = dplyr::if_else(
-        is.na(.data$item_cbs_code) & .data$som_sequestration_n_t > 0,
-        "mirror_unattributed_cell_fallback",
-        "mirror_unattributed"
-      )
-    )
+  out <- .nb_merge_output_term(x, term, key)
+  out$method_som_seq_allocation <- data.table::fifelse(
+    is.na(out$item_cbs_code) & out$som_sequestration_n_t > 0,
+    "mirror_unattributed_cell_fallback",
+    "mirror_unattributed"
+  )
+  out
 }
 
 # Mirror the unattributed_method governing build_n_inputs(): read data first,
@@ -1664,11 +1658,7 @@ build_nitrogen_balance <- function(
 # aggregates already on x) is coalesced to 0 on those output-only rows, which
 # would otherwise carry NA from the join and poison the balance closure.
 .nb_merge_output_term <- function(x, term, key) {
-  dplyr::full_join(x, term, by = key) |>
-    dplyr::mutate(dplyr::across(
-      !dplyr::all_of(key) & dplyr::where(is.numeric),
-      \(v) tidyr::replace_na(v, 0)
-    ))
+  .nblp_nb_merge_term(x, term, key)
 }
 
 # ---- Step 3a: loss cascade -------------------------------------------------
@@ -1688,41 +1678,53 @@ build_nitrogen_balance <- function(
   wind_source <- m[["nh3_wind_source"]] %||% "none"
   carry_wind <- identical(wind_source, "lpjml") && !identical(m$nh3, "ipcc")
   if (nrow(rows) == 0L) {
-    out <- dplyr::mutate(
-      x,
-      nh3_n_t = 0,
-      n2o_direct_n_t = 0,
-      n2o_indirect_nh3_n_t = 0,
-      method_nh3 = m$nh3,
-      method_soil_n2o = no_loss$soil,
-      method_n2o_indirect_nh3 = no_loss$indirect
-    )
+    out <- tibble::as_tibble(x)
+    n <- nrow(out)
+    out$nh3_n_t <- rep(0, n)
+    out$n2o_direct_n_t <- rep(0, n)
+    out$n2o_indirect_nh3_n_t <- rep(0, n)
+    out$method_nh3 <- rep(m$nh3, n)
+    out$method_soil_n2o <- rep(no_loss$soil, n)
+    out$method_n2o_indirect_nh3 <- rep(no_loss$indirect, n)
     if (carry_wind) {
-      out$method_windspeed <- rep("lpjml_no_loss_row", nrow(out))
+      out$method_windspeed <- rep("lpjml_no_loss_row", n)
     }
     return(out)
   }
-  no_volat <- c("Recycling", "SOM")
-  no_volat_rows <- rows |>
-    dplyr::filter(.data$fert_type %in% no_volat) |>
-    dplyr::mutate(nh3_n_t = 0, method_nh3 = m$nh3)
-  if (carry_wind) {
-    no_volat_rows$method_windspeed <- rep(
-      "not_used_no_volat",
-      nrow(no_volat_rows)
-    )
-  }
-  with_nh3 <- dplyr::bind_rows(
-    rows |>
-      dplyr::filter(!.data$fert_type %in% no_volat) |>
+  with_nh3 <- if (identical(m$nh3, "ipcc")) {
+    calculate_nh3(rows, method = "ipcc")
+  } else {
+    is_nv <- rows$fert_type %in% c("Recycling", "SOM")
+    if (!any(is_nv)) {
       calculate_nh3(
+        rows,
         method = m$nh3,
         wind_source = wind_source,
         wind = data$wind,
         wind_options = data$nh3_wind_options %||% list()
-      ),
-    no_volat_rows
-  )
+      )
+    } else {
+      nv_idx <- which(is_nv)
+      v_idx <- which(!is_nv)
+      no_volat_rows <- tibble::as_tibble(rows[nv_idx, , drop = FALSE])
+      no_volat_rows$nh3_n_t <- rep(0, length(nv_idx))
+      no_volat_rows$method_nh3 <- rep(m$nh3, length(nv_idx))
+      if (carry_wind) {
+        no_volat_rows$method_windspeed <- rep(
+          "not_used_no_volat",
+          length(nv_idx)
+        )
+      }
+      volat_rows <- calculate_nh3(
+        rows[v_idx, , drop = FALSE],
+        method = m$nh3,
+        wind_source = wind_source,
+        wind = data$wind,
+        wind_options = data$nh3_wind_options %||% list()
+      )
+      dplyr::bind_rows(volat_rows, no_volat_rows)
+    }
+  }
   # The soil-N2O and indirect stamps name the factor each loss row took, so
   # a balance row pooling several of them lists every one ("|"-joined).
   losses <- with_nh3 |>
@@ -1736,29 +1738,7 @@ build_nitrogen_balance <- function(
   # A balance row with no loss row (no N2O-relevant input) emits nothing;
   # its zeros are structural, and it is stamped with the method chosen and
   # the reason, apart from the rows that method priced.
-  out <- x |>
-    dplyr::left_join(losses, by = key) |>
-    dplyr::mutate(
-      nh3_n_t = tidyr::replace_na(.data$nh3_n_t, 0),
-      n2o_direct_n_t = tidyr::replace_na(.data$n2o_direct_n_t, 0),
-      n2o_indirect_nh3_n_t = tidyr::replace_na(
-        .data$n2o_indirect_nh3_n_t,
-        0
-      ),
-      method_nh3 = tidyr::replace_na(.data$method_nh3, m$nh3),
-      method_soil_n2o = tidyr::replace_na(.data$method_soil_n2o, no_loss$soil),
-      method_n2o_indirect_nh3 = tidyr::replace_na(
-        .data$method_n2o_indirect_nh3,
-        no_loss$indirect
-      )
-    )
-  if (carry_wind) {
-    out$method_windspeed <- tidyr::replace_na(
-      out$method_windspeed,
-      "lpjml_no_loss_row"
-    )
-  }
-  out
+  .nblp_nb_attach_losses(x, losses, key, m$nh3, no_loss, carry_wind)
 }
 
 # The N2O stamps of a balance row with no loss row. Several methods stamp
@@ -1780,19 +1760,15 @@ build_nitrogen_balance <- function(
 # columns; never invents driver values, missing columns abort inside
 # calculate_*().
 .nb_loss_rows <- function(n_inputs, key, data) {
-  rows <- n_inputs |>
-    dplyr::filter(.data$fert_type %in% .nb_n2o_fert_types()) |>
-    .nb_pool_loss_rows(key) |>
-    dplyr::mutate(fert_type = .nb_loss_fert_type(.data$fert_type))
-  if (is.null(data$n_balance_drivers)) {
+  keep <- which(n_inputs$fert_type %in% .nb_n2o_fert_types())
+  rows <- .nb_pool_loss_rows(n_inputs[keep, , drop = FALSE], key)
+  rows$fert_type <- .nb_loss_fert_type(rows$fert_type)
+  drv <- data$n_balance_drivers
+  if (is.null(drv)) {
     return(rows)
   }
-  dplyr::left_join(
-    rows,
-    data$n_balance_drivers,
-    by = c(.nb_driver_key(key, data$n_balance_drivers), "fert_type"),
-    relationship = "many-to-one"
-  )
+  by <- c(.nb_driver_key(key, drv), "fert_type")
+  .nblp_left_join_m2o(rows, drv, by)
 }
 
 # N_input_for_N2O_MgN's own fert_types, in build_n_inputs()' vocabulary.
@@ -1971,55 +1947,57 @@ build_nitrogen_balance <- function(
 }
 
 .nb_output_aggregates <- function(x) {
-  x |>
-    dplyr::mutate(
-      n_output_residues_t = .data$prod_n_t + .data$used_residue_n_t,
-      n_output_som_t = .data$prod_n_t + .data$som_sequestration_n_t,
-      n_output_useful_t = .data$prod_n_t +
-        .data$used_residue_n_t +
-        .data$grazed_weeds_n_t +
-        .data$som_sequestration_n_t,
-      n_output_std_t = .data$prod_n_t + .data$grazed_weeds_n_t,
-      n_output_full_t = .data$prod_n_t +
-        .data$used_residue_n_t +
-        .data$bedding_residue_n_t +
-        .data$burnt_residue_n_t +
-        .data$grazed_weeds_n_t +
-        .data$nh3_n_t +
-        .data$som_sequestration_n_t
-    )
+  out <- tibble::as_tibble(x)
+  prod <- out$prod_n_t
+  used <- out$used_residue_n_t
+  grazed <- out$grazed_weeds_n_t
+  som <- out$som_sequestration_n_t
+  out$n_output_residues_t <- prod + used
+  out$n_output_som_t <- prod + som
+  out$n_output_useful_t <- prod + used + grazed + som
+  out$n_output_std_t <- prod + grazed
+  out$n_output_full_t <- prod +
+    used +
+    out$bedding_residue_n_t +
+    out$burnt_residue_n_t +
+    grazed +
+    out$nh3_n_t +
+    som
+  out
 }
 
 .nb_balance <- function(x) {
-  x |>
-    dplyr::mutate(
-      n_balance_t = .data$n_input_full_t - .data$n_output_full_t,
-      surplus_t = pmax(0, .data$n_balance_t),
-      surplus_share = .nb_ratio(.data$surplus_t, .data$n_input_full_t)
-    )
+  out <- tibble::as_tibble(x)
+  bal <- out$n_input_full_t - out$n_output_full_t
+  surp <- pmax(0, bal)
+  out$n_balance_t <- bal
+  out$surplus_t <- surp
+  out$surplus_share <- .nb_ratio(surp, out$n_input_full_t)
+  out
 }
 
 # N-limitation cap (as in the source implementation): a soil already in
 # deficit cannot additionally sequester N it doesn't have. Only engages
 # when n_balance_t < 0 AND som_sequestration_n_t > 0.
 .nb_cap_som <- function(x) {
-  dplyr::mutate(
-    x,
-    som_sequestration_n_t = dplyr::if_else(
-      .data$n_balance_t < 0 & .data$som_sequestration_n_t > 0,
-      pmax(0, .data$som_sequestration_n_t + .data$n_balance_t),
-      .data$som_sequestration_n_t
-    )
-  )
+  out <- tibble::as_tibble(x)
+  bal <- out$n_balance_t
+  som <- out$som_sequestration_n_t
+  cap <- !is.na(bal) & bal < 0 & !is.na(som) & som > 0
+  if (any(cap)) {
+    som[cap] <- pmax(0, som[cap] + bal[cap])
+    out$som_sequestration_n_t <- som
+  }
+  out
 }
 
 # Second pass: run leaching with the (capped-SOM) surplus, recompute every
 # output/balance term from the capped som_sequestration_n_t, then the NUE
 # ratios and the GWP/CO2e indicator.
 .nb_indicators_pass2 <- function(x, m, data, key, gwp) {
-  leached <- x |>
-    dplyr::mutate(n_surplus_t = .data$surplus_t) |>
-    .nb_run_leaching(m, data, key)
+  x_in <- tibble::as_tibble(x)
+  x_in$n_surplus_t <- x_in$surplus_t
+  leached <- .nb_run_leaching(x_in, m, data, key)
   retained_pool <- attr(leached, "retained_pool")
   out <- leached |>
     .nb_output_aggregates() |>
@@ -2105,26 +2083,36 @@ build_nitrogen_balance <- function(
     return(joined)
   }
   item_key <- setdiff(key, "water_regime")
-  joined |>
-    .nb_density_c_input(item_key) |>
-    dplyr::mutate(
-      .item_n_t = sum(.data$n_input_full_nosom_t),
-      .by = dplyr::all_of(item_key)
-    ) |>
-    dplyr::mutate(
-      cn_input = dplyr::if_else(
-        .data$.item_n_t > 0,
-        .data$c_input_t / .data$.item_n_t,
-        NA_real_
-      ),
-      method_c_input = dplyr::case_when(
-        is.na(.data$c_input_t) ~ .data$method_c_input,
-        .data$.item_n_t > 0 ~ paste0(.data$method_c_input, ";item_level_cn"),
-        .default = paste0(.data$method_c_input, ";no_non_som_n")
-      )
-    ) |>
-    .nb_fallback_cn_input(item_key) |>
-    dplyr::select(-".item_n_t")
+  out <- tibble::as_tibble(joined)
+  item_grp <- .nb_group_index(out, item_key)
+  out <- .nblp_density_c_input(out, item_grp)
+  n_sums <- .nb_sum_cols_gid(
+    out,
+    "n_input_full_nosom_t",
+    item_grp$gid,
+    item_grp$n,
+    na_rm = FALSE
+  )[["n_input_full_nosom_t"]]
+  item_n <- n_sums[item_grp$gid]
+  c_in <- out$c_input_t
+  out$cn_input <- data.table::fifelse(item_n > 0, c_in / item_n, NA_real_)
+  mc <- as.character(out$method_c_input)
+  has_c <- !is.na(c_in)
+  if (any(has_c)) {
+    pos_n <- has_c & !is.na(item_n) & item_n > 0
+    zero_n <- has_c & !pos_n
+    if (any(pos_n)) {
+      mc[pos_n] <- paste0(mc[pos_n], ";item_level_cn")
+    }
+    if (any(zero_n)) {
+      mc[zero_n] <- paste0(mc[zero_n], ";no_non_som_n")
+    }
+  }
+  out$method_c_input <- mc
+  out$.item_n_t <- item_n
+  out <- .nblp_fallback_cn_input(out, item_grp)
+  out$.item_n_t <- NULL
+  out
 }
 
 # A key whose drivers carry a C input density in place of a C mass (grass
@@ -2135,35 +2123,8 @@ build_nitrogen_balance <- function(
   if (!rlang::has_name(joined, "c_input_mgc_ha")) {
     return(joined)
   }
-  dense <- is.na(joined$c_input_t) & !is.na(joined$c_input_mgc_ha)
-  if (any(dense) && !rlang::has_name(joined, "area_ha")) {
-    cli::cli_abort(
-      "The leaching drivers carry a carbon input density, and the balance
-       rows have no {.field area_ha} to put it on.",
-      class = "whep_n_balance_c_input"
-    )
-  }
-  if (!any(dense)) {
-    return(dplyr::select(joined, -"c_input_mgc_ha"))
-  }
-  joined |>
-    dplyr::mutate(
-      .item_ha = sum(.data$area_ha),
-      .by = dplyr::all_of(item_key)
-    ) |>
-    dplyr::mutate(
-      c_input_t = dplyr::if_else(
-        .env$dense & .data$.item_ha > 0,
-        .data$c_input_mgc_ha * .data$.item_ha,
-        .data$c_input_t
-      ),
-      method_c_input = dplyr::if_else(
-        .env$dense & !.data$.item_ha > 0,
-        paste0(.data$method_c_input, ";no_area"),
-        .data$method_c_input
-      )
-    ) |>
-    dplyr::select(-"c_input_mgc_ha", -".item_ha")
+  item_grp <- .nb_group_index(joined, item_key)
+  .nblp_density_c_input(tibble::as_tibble(joined), item_grp)
 }
 
 # A key carrying non-SOM N without its own C input (no soil carbon input of
@@ -2174,57 +2135,8 @@ build_nitrogen_balance <- function(
 # cells. An item with N and no C:N anywhere is refused: no value exists to
 # carry.
 .nb_fallback_cn_input <- function(rows, item_key) {
-  open <- is.na(rows$c_input_t) &
-    !is.na(rows$item_cbs_code) &
-    rows$.item_n_t > 0
-  if (!any(open)) {
-    return(rows)
-  }
-  own <- rows |>
-    dplyr::filter(!is.na(.data$cn_input)) |>
-    dplyr::distinct(
-      dplyr::pick(dplyr::all_of(item_key)),
-      .data$c_input_t,
-      .data$.item_n_t
-    )
-  polity <- dplyr::summarise(
-    own,
-    .polity_cn = sum(.data$c_input_t) / sum(.data$.item_n_t),
-    .by = c("polity_code", "item_cbs_code", "year")
-  )
-  global <- dplyr::summarise(
-    own,
-    .global_cn = sum(.data$c_input_t) / sum(.data$.item_n_t),
-    .by = c("item_cbs_code", "year")
-  )
-  out <- rows |>
-    dplyr::left_join(
-      polity,
-      by = c("polity_code", "item_cbs_code", "year"),
-      relationship = "many-to-one"
-    ) |>
-    dplyr::left_join(
-      global,
-      by = c("item_cbs_code", "year"),
-      relationship = "many-to-one"
-    ) |>
-    dplyr::mutate(
-      cn_input = dplyr::case_when(
-        !.env$open ~ .data$cn_input,
-        !is.na(.data$.polity_cn) ~ .data$.polity_cn,
-        .default = .data$.global_cn
-      ),
-      method_c_input = dplyr::case_when(
-        !.env$open ~ .data$method_c_input,
-        !is.na(.data$.polity_cn) ~
-          paste0(.data$method_c_input, ";polity_item_cn"),
-        !is.na(.data$.global_cn) ~
-          paste0(.data$method_c_input, ";global_item_cn"),
-        .default = .data$method_c_input
-      )
-    ) |>
-    dplyr::select(-".polity_cn", -".global_cn")
-  .nb_check_cn_input(out, open)
+  item_grp <- .nb_group_index(rows, item_key)
+  .nblp_fallback_cn_input(tibble::as_tibble(rows), item_grp)
 }
 
 .nb_check_cn_input <- function(rows, open) {
@@ -2268,45 +2180,10 @@ build_nitrogen_balance <- function(
 .nb_meisinger_parts <- function(joined, m, key, initial_retained_pool = NULL) {
   .nb_check_no_fert_type(joined)
   types <- .nb_fert_type_map[names(.nb_fert_type_map) != "recycling"]
-  joined$.row <- seq_len(nrow(joined))
   stay <- setdiff(key, "year")
   part_key <- c(stay, "fert_type")
   init_pool <- .leaching_check_initial_pool(initial_retained_pool, part_key)
-  long <- joined |>
-    dplyr::select(dplyr::all_of(c(
-      ".row",
-      key,
-      "n_surplus_t",
-      "n_input_full_t",
-      names(types)
-    ))) |>
-    tidyr::pivot_longer(
-      dplyr::all_of(names(types)),
-      names_to = ".input",
-      values_to = ".part_n_t"
-    )
-  carried <- .nb_meisinger_carried_parts(long, stay, types, init_pool)
-  drivers <- setdiff(
-    names(joined),
-    c(names(types), "n_surplus_t", "n_input_full_t", key, "fert_type")
-  )
-  parts <- long |>
-    dplyr::semi_join(carried, by = c(stay, ".input")) |>
-    dplyr::transmute(
-      .row = .data$.row,
-      dplyr::across(dplyr::all_of(key)),
-      fert_type = unname(types[.data$.input]),
-      n_surplus_t = dplyr::if_else(
-        .data$n_input_full_t > 0,
-        .data$n_surplus_t * .data$.part_n_t / .data$n_input_full_t,
-        0
-      )
-    ) |>
-    dplyr::left_join(
-      joined[c(".row", .nb_meisinger_driver_cols(joined, drivers))],
-      by = ".row",
-      relationship = "many-to-one"
-    )
+  parts <- .nblp_meisinger_parts_tbl(joined, key, stay, types, init_pool)
   calc_init <- .nb_meisinger_calc_init(parts, stay, init_pool)
   leached <- calculate_n_leaching(
     parts,
@@ -2460,19 +2337,25 @@ build_nitrogen_balance <- function(
 # A key with no input part has no surplus (the surplus is at most the input)
 # and no pool: its flows are structural zeros, stamped.
 .nb_join_part_flows <- function(joined, flows) {
-  joined |>
-    dplyr::left_join(flows, by = ".row", relationship = "one-to-one") |>
-    dplyr::mutate(
-      dplyr::across(
-        dplyr::all_of(.nb_leaching_flow_cols()),
-        \(v) tidyr::replace_na(v, 0)
-      ),
-      method_leaching = tidyr::replace_na(
-        .data$method_leaching,
-        "meisinger_drainage_no_input"
-      )
-    ) |>
-    dplyr::select(-".row")
+  out <- tibble::as_tibble(joined)
+  n <- nrow(out)
+  r_idx <- flows$.row
+  for (col in .nb_leaching_flow_cols()) {
+    vec <- numeric(n)
+    if (length(r_idx) > 0L) {
+      vec[r_idx] <- flows[[col]]
+    }
+    out[[col]] <- vec
+  }
+  ml <- rep("meisinger_drainage_no_input", n)
+  if (length(r_idx) > 0L) {
+    ml[r_idx] <- flows$method_leaching
+  }
+  out$method_leaching <- ml
+  if (rlang::has_name(out, ".row")) {
+    out$.row <- NULL
+  }
+  out
 }
 
 # Under the input-part split the balance gives each part its own fert_type;
@@ -2501,12 +2384,7 @@ build_nitrogen_balance <- function(
 # leaching/denitrification partition. dplyr aborts here at the join instead,
 # naming the offending row.
 .nb_leaching_join <- function(x, drivers, key) {
-  dplyr::left_join(
-    x,
-    drivers,
-    by = .nb_driver_key(key, drivers),
-    relationship = "many-to-one"
-  )
+  .nblp_left_join_m2o(x, drivers, .nb_driver_key(key, drivers))
 }
 
 # Five NUE ratios (the source implementation's balance parameters and NUE
@@ -2515,23 +2393,21 @@ build_nitrogen_balance <- function(
 # collapsed into one shared variable -- the source genuinely uses two
 # different conventions and this keeps them independently traceable.
 .nb_nue <- function(x) {
-  dplyr::mutate(
-    x,
-    nue_std = .nb_ratio(.data$prod_n_t, .data$n_input_std_t),
-    nue_residues = .nb_ratio(
-      .data$n_output_residues_t,
-      .data$n_input_std_t
-    ),
-    nue_som = .nb_ratio(.data$n_output_som_t, .data$n_input_full_t),
-    nue_useful = .nb_ratio(.data$n_output_useful_t, .data$n_input_full_t),
-    nue_full = .nb_ratio(.data$n_output_full_t, .data$n_input_som_t)
-  )
+  out <- tibble::as_tibble(x)
+  std <- out$n_input_std_t
+  full <- out$n_input_full_t
+  out$nue_std <- .nb_ratio(out$prod_n_t, std)
+  out$nue_residues <- .nb_ratio(out$n_output_residues_t, std)
+  out$nue_som <- .nb_ratio(out$n_output_som_t, full)
+  out$nue_useful <- .nb_ratio(out$n_output_useful_t, full)
+  out$nue_full <- .nb_ratio(out$n_output_full_t, out$n_input_som_t)
+  out
 }
 
 # A nutrient-use ratio is undefined when its input denominator is zero. Return
 # NA rather than leaking NaN/Inf from output-only balance rows.
 .nb_ratio <- function(numerator, denominator) {
-  dplyr::if_else(denominator > 0, numerator / denominator, NA_real_)
+  data.table::fifelse(denominator > 0, numerator / denominator, NA_real_)
 }
 
 # GWP/CO2e indicator: reuses .ghg_gwp_factors() (livestock_ghg_extension.R)
@@ -2541,15 +2417,14 @@ build_nitrogen_balance <- function(
 .nb_gwp <- function(x, gwp) {
   gwp_n2o <- .ghg_gwp_factors(gwp)[["n2o"]]
   n_to_n2o <- .soil_n2o_factors()$n_to_n2o
-  dplyr::mutate(
-    x,
-    total_gwp_co2e_kg = (.data$n2o_direct_n_t +
-      .data$n2o_indirect_nh3_n_t +
-      .data$n2o_indirect_no3_n_t) *
-      n_to_n2o *
-      gwp_n2o *
-      1000
-  )
+  out <- tibble::as_tibble(x)
+  out$total_gwp_co2e_kg <- (out$n2o_direct_n_t +
+    out$n2o_indirect_nh3_n_t +
+    out$n2o_indirect_no3_n_t) *
+    n_to_n2o *
+    gwp_n2o *
+    1000
+  out
 }
 
 # ---- Final resolution aggregation / column selection -----------------------
@@ -2847,6 +2722,420 @@ build_nitrogen_balance <- function(
     return(out)
   }
   .apply_polity_validity(out, polity_validity, attach_flag = TRUE)
+}
+
+# ---- Vectorized balance helpers (.nblp_*) ----------------------------------
+
+.nblp_nbs_spread <- function(seq_n, weights, key, cell_key) {
+  empty_alloc <- tibble::as_tibble(weights[0L, key, drop = FALSE])
+  empty_alloc$som_sequestration_n_t <- double()
+  if (nrow(weights) == 0L) {
+    return(list(allocated = empty_alloc, unmatched_idx = seq_len(nrow(seq_n))))
+  }
+  w_to_s <- vctrs::vec_match(weights[cell_key], seq_n[cell_key])
+  hit <- which(!is.na(w_to_s))
+  if (length(hit) == 0L) {
+    return(list(allocated = empty_alloc, unmatched_idx = seq_len(nrow(seq_n))))
+  }
+  s_idx <- w_to_s[hit]
+  w_area <- as.double(weights$area_ha[hit])
+  dt <- data.table::setDT(list(.nbs_id = s_idx, area_ha = w_area))
+  tot <- dt[, lapply(.SD, sum), by = ".nbs_id", .SDcols = "area_ha"]
+  denom_vec <- numeric(nrow(seq_n))
+  denom_vec[tot[[".nbs_id"]]] <- tot[["area_ha"]]
+  alloc_n <- as.double(seq_n$som_sequestration_n_t[s_idx]) *
+    w_area /
+    denom_vec[s_idx]
+  # Preserve original inner_join(indexed, weights) row order (ordered by s_idx, then hit)
+  ord <- order(s_idx, hit)
+  out_cols <- lapply(key, \(col) weights[[col]][hit[ord]]) |>
+    rlang::set_names(key)
+  out_cols$som_sequestration_n_t <- alloc_n[ord]
+  allocated <- tibble::new_tibble(out_cols, nrow = length(hit))
+  seen <- logical(nrow(seq_n))
+  seen[tot[[".nbs_id"]]] <- TRUE
+  list(allocated = allocated, unmatched_idx = which(!seen))
+}
+
+.nblp_nb_merge_term <- function(x, term, key) {
+  x_non_key <- setdiff(names(x), key)
+  t_non_key <- setdiff(names(term), key)
+  same_types <- identical(
+    unname(lapply(x[key], typeof)),
+    unname(lapply(term[key], typeof))
+  )
+  dup_x <- nrow(x) > 1L && vctrs::vec_duplicate_any(x[key])
+  dup_t <- nrow(term) > 1L && vctrs::vec_duplicate_any(term[key])
+  if (
+    length(intersect(x_non_key, t_non_key)) > 0L ||
+      !same_types ||
+      dup_x ||
+      dup_t
+  ) {
+    return(
+      dplyr::full_join(x, term, by = key) |>
+        dplyr::mutate(dplyr::across(
+          !dplyr::all_of(key) & dplyr::where(is.numeric),
+          \(v) tidyr::replace_na(v, 0)
+        )) |>
+        whep_carry_access(x, term)
+    )
+  }
+  n_x <- nrow(x)
+  m_tx <- if (nrow(term) > 0L && n_x > 0L) {
+    vctrs::vec_match(term[key], x[key])
+  } else {
+    rep(NA_integer_, nrow(term))
+  }
+  matched <- !is.na(m_tx)
+  new_t <- which(!matched)
+  n_new <- length(new_t)
+  n_tot <- n_x + n_new
+  cols <- vector("list", length(names(x)) + length(t_non_key))
+  names(cols) <- c(names(x), t_non_key)
+  for (col in names(x)) {
+    vx <- x[[col]]
+    is_k <- col %in% key
+    if (n_new == 0L) {
+      if (!is_k && is.numeric(vx) && anyNA(vx)) {
+        vx[is.na(vx)] <- if (is.integer(vx)) 0L else 0
+      }
+      cols[[col]] <- vx
+    } else if (is_k) {
+      cols[[col]] <- c(vx, term[[col]][new_t])
+    } else if (is.numeric(vx)) {
+      z <- if (is.integer(vx)) 0L else 0
+      if (anyNA(vx)) {
+        vx[is.na(vx)] <- z
+      }
+      cols[[col]] <- c(vx, rep(z, n_new))
+    } else {
+      cols[[col]] <- c(vx, vctrs::vec_init(vx, n_new))
+    }
+  }
+  for (col in t_non_key) {
+    vt <- term[[col]]
+    if (is.numeric(vt)) {
+      z <- if (is.integer(vt)) 0L else 0
+      out_v <- rep(z, n_tot)
+      if (any(matched)) {
+        mv <- vt[matched]
+        if (anyNA(mv)) {
+          mv[is.na(mv)] <- z
+        }
+        out_v[m_tx[matched]] <- mv
+      }
+      if (n_new > 0L) {
+        nv <- vt[new_t]
+        if (anyNA(nv)) {
+          nv[is.na(nv)] <- z
+        }
+        out_v[seq.int(n_x + 1L, n_tot)] <- nv
+      }
+      cols[[col]] <- out_v
+    } else {
+      out_v <- vctrs::vec_init(vt, n_tot)
+      if (any(matched)) {
+        out_v[m_tx[matched]] <- vt[matched]
+      }
+      if (n_new > 0L) {
+        out_v[seq.int(n_x + 1L, n_tot)] <- vt[new_t]
+      }
+      cols[[col]] <- out_v
+    }
+  }
+  tibble::new_tibble(cols, nrow = n_tot) |>
+    whep_carry_access(x, term)
+}
+
+.nblp_left_join_m2o <- function(x, y, by) {
+  y_extra <- setdiff(names(y), by)
+  same_types <- identical(
+    unname(lapply(x[by], typeof)),
+    unname(lapply(y[by], typeof))
+  )
+  if (
+    length(intersect(setdiff(names(x), by), y_extra)) > 0L ||
+      !same_types
+  ) {
+    return(
+      dplyr::left_join(x, y, by = by, relationship = "many-to-one") |>
+        whep_carry_access(x, y)
+    )
+  }
+  out <- tibble::as_tibble(x)
+  if (length(y_extra) == 0L) {
+    return(whep_carry_access(out, x, y))
+  }
+  idx <- if (nrow(out) > 0L && nrow(y) > 0L) {
+    loc <- tryCatch(
+      vctrs::vec_locate_matches(
+        out[by],
+        y[by],
+        relationship = "many-to-one"
+      ),
+      error = function(e) NULL
+    )
+    if (is.null(loc)) {
+      return(
+        dplyr::left_join(x, y, by = by, relationship = "many-to-one") |>
+          whep_carry_access(x, y)
+      )
+    }
+    loc$haystack
+  } else {
+    rep(NA_integer_, nrow(out))
+  }
+  for (col in y_extra) {
+    out[[col]] <- y[[col]][idx]
+  }
+  whep_carry_access(out, x, y)
+}
+
+.nblp_nb_attach_losses <- function(
+  x,
+  losses,
+  key,
+  method_nh3,
+  no_loss,
+  carry_wind
+) {
+  out <- tibble::as_tibble(x)
+  n <- nrow(out)
+  idx <- if (n > 0L && nrow(losses) > 0L) {
+    vctrs::vec_match(out[key], losses[key])
+  } else {
+    rep(NA_integer_, n)
+  }
+  hit <- !is.na(idx)
+  nh3 <- numeric(n)
+  n2o_dir <- numeric(n)
+  n2o_ind <- numeric(n)
+  m_nh3 <- rep(method_nh3, n)
+  m_soil <- rep(no_loss$soil, n)
+  m_ind <- rep(no_loss$indirect, n)
+  if (any(hit)) {
+    h_idx <- idx[hit]
+    v_nh3 <- losses$nh3_n_t[h_idx]
+    v_dir <- losses$n2o_direct_n_t[h_idx]
+    v_ind <- losses$n2o_indirect_nh3_n_t[h_idx]
+    nh3[hit] <- data.table::fifelse(is.na(v_nh3), 0, v_nh3)
+    n2o_dir[hit] <- data.table::fifelse(is.na(v_dir), 0, v_dir)
+    n2o_ind[hit] <- data.table::fifelse(is.na(v_ind), 0, v_ind)
+    v_mnh3 <- losses$method_nh3[h_idx]
+    v_msoil <- losses$method_soil_n2o[h_idx]
+    v_mind <- losses$method_n2o_indirect_nh3[h_idx]
+    m_nh3[hit] <- data.table::fifelse(is.na(v_mnh3), method_nh3, v_mnh3)
+    m_soil[hit] <- data.table::fifelse(is.na(v_msoil), no_loss$soil, v_msoil)
+    m_ind[hit] <- data.table::fifelse(is.na(v_mind), no_loss$indirect, v_mind)
+  }
+  out$nh3_n_t <- nh3
+  out$n2o_direct_n_t <- n2o_dir
+  out$n2o_indirect_nh3_n_t <- n2o_ind
+  out$method_nh3 <- m_nh3
+  out$method_soil_n2o <- m_soil
+  out$method_n2o_indirect_nh3 <- m_ind
+  if (carry_wind) {
+    m_wind <- rep("lpjml_no_loss_row", n)
+    if (any(hit) && rlang::has_name(losses, "method_windspeed")) {
+      v_w <- losses$method_windspeed[idx[hit]]
+      m_wind[hit] <- data.table::fifelse(is.na(v_w), "lpjml_no_loss_row", v_w)
+    }
+    out$method_windspeed <- m_wind
+  }
+  out
+}
+
+.nblp_density_c_input <- function(out, item_grp) {
+  if (!rlang::has_name(out, "c_input_mgc_ha")) {
+    return(out)
+  }
+  c_in <- out$c_input_t
+  c_dens <- out$c_input_mgc_ha
+  dense <- is.na(c_in) & !is.na(c_dens)
+  if (any(dense) && !rlang::has_name(out, "area_ha")) {
+    cli::cli_abort(
+      "The leaching drivers carry a carbon input density, and the balance
+       rows have no {.field area_ha} to put it on.",
+      class = "whep_n_balance_c_input"
+    )
+  }
+  if (!any(dense)) {
+    out$c_input_mgc_ha <- NULL
+    return(out)
+  }
+  ha_sums <- .nb_sum_cols_gid(
+    out,
+    "area_ha",
+    item_grp$gid,
+    item_grp$n,
+    na_rm = FALSE
+  )[["area_ha"]]
+  item_ha <- ha_sums[item_grp$gid]
+  out$c_input_t <- data.table::fifelse(
+    dense & item_ha > 0,
+    c_dens * item_ha,
+    c_in
+  )
+  mc <- as.character(out$method_c_input)
+  out$method_c_input <- data.table::fifelse(
+    dense & !(item_ha > 0),
+    paste0(mc, ";no_area"),
+    mc
+  )
+  out$c_input_mgc_ha <- NULL
+  out
+}
+
+.nblp_fallback_cn_input <- function(rows, item_grp) {
+  open <- is.na(rows$c_input_t) &
+    !is.na(rows$item_cbs_code) &
+    rows$.item_n_t > 0
+  if (!any(open)) {
+    return(rows)
+  }
+  own_rows <- which(!is.na(rows$cn_input))
+  if (length(own_rows) > 0L) {
+    own_keep <- own_rows[!duplicated(item_grp$gid[own_rows])]
+    own_df <- tibble::new_tibble(
+      list(
+        polity_code = rows$polity_code[own_keep],
+        item_cbs_code = rows$item_cbs_code[own_keep],
+        year = rows$year[own_keep],
+        c_input_t = as.double(rows$c_input_t[own_keep]),
+        .item_n_t = as.double(rows$.item_n_t[own_keep])
+      ),
+      nrow = length(own_keep)
+    )
+    p_grp <- .nb_group_index(own_df, c("polity_code", "item_cbs_code", "year"))
+    p_sums <- .nb_sum_cols_gid(
+      own_df,
+      c("c_input_t", ".item_n_t"),
+      p_grp$gid,
+      p_grp$n,
+      na_rm = FALSE
+    )
+    p_cn <- p_sums[["c_input_t"]] / p_sums[[".item_n_t"]]
+    g_grp <- .nb_group_index(own_df, c("item_cbs_code", "year"))
+    g_sums <- .nb_sum_cols_gid(
+      own_df,
+      c("c_input_t", ".item_n_t"),
+      g_grp$gid,
+      g_grp$n,
+      na_rm = FALSE
+    )
+    g_cn <- g_sums[["c_input_t"]] / g_sums[[".item_n_t"]]
+    open_idx <- which(open)
+    p_hit <- vctrs::vec_match(
+      rows[open_idx, c("polity_code", "item_cbs_code", "year"), drop = FALSE],
+      p_grp$keys
+    )
+    g_hit <- vctrs::vec_match(
+      rows[open_idx, c("item_cbs_code", "year"), drop = FALSE],
+      g_grp$keys
+    )
+    val_p <- p_cn[p_hit]
+    val_g <- g_cn[g_hit]
+    use_p <- !is.na(val_p)
+    use_g <- !use_p & !is.na(val_g)
+    cn <- rows$cn_input
+    mc <- as.character(rows$method_c_input)
+    if (any(use_p)) {
+      ii <- open_idx[use_p]
+      cn[ii] <- val_p[use_p]
+      mc[ii] <- paste0(mc[ii], ";polity_item_cn")
+    }
+    if (any(use_g)) {
+      ii <- open_idx[use_g]
+      cn[ii] <- val_g[use_g]
+      mc[ii] <- paste0(mc[ii], ";global_item_cn")
+    }
+    rows$cn_input <- cn
+    rows$method_c_input <- mc
+  }
+  .nb_check_cn_input(rows, open)
+}
+
+.nblp_meisinger_parts_tbl <- function(joined, key, stay, types, init_pool) {
+  n_rows <- nrow(joined)
+  type_names <- names(types)
+  type_labels <- unname(types)
+  n_types <- length(types)
+  drivers <- setdiff(
+    names(joined),
+    c(type_names, "n_surplus_t", "n_input_full_t", key, "fert_type")
+  )
+  drv_cols <- .nb_meisinger_driver_cols(joined, drivers)
+  if (!is.null(init_pool) && nrow(init_pool) > 0L) {
+    known <- init_pool$fert_type %in% type_labels
+    if (!all(known)) {
+      bad <- unique(init_pool$fert_type[!known])
+      cli::cli_abort(
+        c(
+          "Unknown {.field fert_type} in {.arg initial_retained_pool}:
+           {.val {bad}}.",
+          i = "Expected one of {.val {type_labels}}."
+        ),
+        class = "whep_leaching_initial_pool"
+      )
+    }
+  }
+  if (n_rows == 0L) {
+    cols <- c(
+      list(.row = integer()),
+      lapply(key, \(col) joined[[col]]) |> rlang::set_names(key),
+      list(fert_type = character(), n_surplus_t = double()),
+      lapply(drv_cols, \(col) joined[[col]]) |> rlang::set_names(drv_cols)
+    )
+    return(tibble::new_tibble(cols, nrow = 0L))
+  }
+  stay_grp <- .nb_group_index(joined, stay)
+  stay_gid <- stay_grp$gid
+  n_stay <- stay_grp$n
+  init_by_type <- vector("list", n_types)
+  if (!is.null(init_pool) && nrow(init_pool) > 0L) {
+    s_hit <- vctrs::vec_match(init_pool[stay], stay_grp$keys)
+    t_hit <- match(init_pool$fert_type, type_labels)
+    ok <- !is.na(s_hit)
+    if (any(ok)) {
+      for (k in seq_len(n_types)) {
+        init_by_type[[k]] <- s_hit[ok & t_hit == k]
+      }
+    }
+  }
+  n_mat <- matrix(0, nrow = n_types, ncol = n_rows)
+  act_mat <- matrix(FALSE, nrow = n_types, ncol = n_rows)
+  for (k in seq_len(n_types)) {
+    v <- as.double(joined[[type_names[[k]]]])
+    n_mat[k, ] <- v
+    active_stay <- logical(n_stay)
+    pos <- !is.na(v) & v > 0
+    if (any(pos)) {
+      active_stay[stay_gid[pos]] <- TRUE
+    }
+    if (length(init_by_type[[k]]) > 0L) {
+      active_stay[init_by_type[[k]]] <- TRUE
+    }
+    if (any(active_stay)) {
+      act_mat[k, ] <- active_stay[stay_gid]
+    }
+  }
+  hits <- which(act_mat)
+  n_parts <- length(hits)
+  row_idx <- ((hits - 1L) %/% n_types) + 1L
+  type_idx <- ((hits - 1L) %% n_types) + 1L
+  part_n <- n_mat[hits]
+  full_n <- as.double(joined$n_input_full_t)[row_idx]
+  surp <- as.double(joined$n_surplus_t)[row_idx]
+  part_surp <- data.table::fifelse(full_n > 0, surp * part_n / full_n, 0)
+  cols <- c(
+    list(.row = row_idx),
+    lapply(key, \(col) joined[[col]][row_idx]) |> rlang::set_names(key),
+    list(fert_type = type_labels[type_idx], n_surplus_t = part_surp),
+    lapply(drv_cols, \(col) joined[[col]][row_idx]) |>
+      rlang::set_names(drv_cols)
+  )
+  tibble::new_tibble(cols, nrow = n_parts)
 }
 
 # ---- Example fixture -------------------------------------------------------

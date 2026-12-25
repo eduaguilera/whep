@@ -299,3 +299,58 @@ testthat::test_that("build_crop_water_use handles year-aware dynamic polity supp
     c("SDN-2011-2025", "SSD-2011-2025")
   )
 })
+
+testthat::test_that("build_crop_water_use handles fractional border weights, non-finite drops, and empty outputs", {
+  d <- .cwu_data()
+  d$country_grid$cell_area_frac <- c(0.7, 0.5)
+  pol <- whep::build_crop_water_use(resolution = "polity", data = d)
+  maize <- pol[pol$band_name == "irrigated maize", ]
+  # Stand weights are 0.7*0.4=0.28 and 0.5*0.5=0.25; cell weights 0.7 and 0.5.
+  testthat::expect_equal(
+    maize$airrig_stand_mm,
+    stats::weighted.mean(c(100, 200), c(0.28, 0.25)),
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    maize$airrig_cell_mm,
+    stats::weighted.mean(c(40, 100), c(0.7, 0.5)),
+    tolerance = 1e-12
+  )
+
+  # Non-finite values in airrig_month drop cleanly; zero surviving rows return
+  # valid zero-row tables for both resolutions.
+  d_empty <- .cwu_data()
+  d_empty$airrig_month$value <- NA_real_
+  g0 <- whep::build_crop_water_use(resolution = "grid", data = d_empty)
+  p0 <- whep::build_crop_water_use(resolution = "polity", data = d_empty)
+  testthat::expect_identical(nrow(g0), 0L)
+  testthat::expect_identical(nrow(p0), 0L)
+  testthat::expect_identical(
+    names(p0),
+    c(
+      "polity_code",
+      "year",
+      "month",
+      "band",
+      "band_name",
+      "crop_group",
+      "airrig_stand_mm",
+      "airrig_cell_mm"
+    )
+  )
+
+  # .cwu_band_group() handles empty vectors and NA values cleanly.
+  testthat::expect_identical(whep:::.cwu_band_group(character()), character())
+  testthat::expect_identical(
+    whep:::.cwu_band_group(c(
+      "irrigated maize",
+      NA_character_,
+      "irrigated maize"
+    )),
+    c(
+      "cropland_irrigated_herbaceous",
+      NA_character_,
+      "cropland_irrigated_herbaceous"
+    )
+  )
+})

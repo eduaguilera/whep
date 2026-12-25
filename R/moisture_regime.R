@@ -315,23 +315,19 @@ build_cell_moisture_regime <- function(
     dplyr::bind_rows() |>
     .cmr_stamp_climate_fill(climate$fills) |>
     ensure_columns(.cmr_prototype("polity_code"), extra = "drop") |>
-    dplyr::arrange(dplyr::pick(dplyr::all_of(c("year", .cmr_row_key())))) |>
+    .nblp_order_by(c("year", .cmr_row_key())) |>
     .nb_exit_polity(entered)
   if (isTRUE(entered$legacy)) {
-    out <- dplyr::arrange(
+    out <- .nblp_order_by(
       out,
-      .data$year,
-      .data$lon,
-      .data$lat,
-      .data$area_code,
-      .data$item_cbs_code,
-      .data$water_regime
+      c("year", "lon", "lat", "area_code", "item_cbs_code", "water_regime")
     )
   }
-  out |>
+  out <- out |>
     .add_reporting_polity_columns() |>
     tibble::as_tibble() |>
     .cmr_report_unclassified()
+  whep_carry_access(out, areas_raw, data)
 }
 
 # Classify rows into the IPCC 2019 wet/dry climate classes.
@@ -545,9 +541,11 @@ build_cell_moisture_regime <- function(
 }
 
 .check_moisture_key <- function(inputs, key) {
-  n_missing <- sum(!stats::complete.cases(inputs[, key, with = FALSE]))
-  n_duplicated <- sum(duplicated(inputs, by = key))
-  if (n_missing + n_duplicated > 0L) {
+  has_missing <- any(vapply(key, \(col) anyNA(inputs[[col]]), logical(1L)))
+  has_dup <- anyDuplicated(inputs, by = key) > 0L
+  if (has_missing || has_dup) {
+    n_missing <- sum(!stats::complete.cases(inputs[, key, with = FALSE]))
+    n_duplicated <- sum(duplicated(inputs, by = key))
     cli::cli_abort(
       c(
         "{.arg data} must hold one row per {.field {key}}.",
@@ -757,6 +755,14 @@ build_cell_moisture_regime <- function(
 # Every group crossed with every year read, so an absent row becomes NA.
 .complete_panel <- function(values, by_cols, years) {
   groups <- unique(values[, by_cols, with = FALSE])
+  ny <- length(years)
+  if (
+    nrow(values) == nrow(groups) * ny &&
+      ny > 0L &&
+      all(values$year %in% years)
+  ) {
+    return(data.table::copy(values))
+  }
   values[.cross_years(groups, years), on = c(by_cols, "year")]
 }
 
@@ -776,9 +782,7 @@ build_cell_moisture_regime <- function(
   switch(
     frame$window,
     annual = extended[year %in% frame$years],
-    trailing_30 = .trailing_window_mean(extended, by_cols, cols)[
-      year %in% frame$years
-    ],
+    trailing_30 = .nblp_trailing_means(extended, by_cols, cols, frame),
     normal = extended[
       year %in% frame$period,
       lapply(.SD, mean),
@@ -812,43 +816,79 @@ build_cell_moisture_regime <- function(
     .moisture_climate_cols(),
     if (water == "precip_irrig") "irrig_mm"
   )
-  tibble::as_tibble(rows) |>
-    dplyr::mutate(
-      water_mm = if (water == "precip_irrig") prec_mm + irrig_mm else prec_mm,
-      moisture_ratio = dplyr::if_else(pet_mm > 0, water_mm / pet_mm, NA_real_),
-      # Figure 3A.5.2 (p. 3.48): MAT above 18 degC and at most 7 frost days.
-      tropical = mat_c > 18 & frost_days <= 7,
-      .unclassified = .unclassified_reason(
-        dplyr::pick(dplyr::all_of(required)),
-        pet_mm
-      ),
-      # Table 11.1 footnote 4 (p. 11.13): tropical rows are wet above 1000 mm
-      # of water, other rows above a water:PET ratio of 1. Both are strict.
-      moisture_regime = dplyr::case_when(
-        !is.na(.unclassified) ~ NA_character_,
-        tropical ~ dplyr::if_else(water_mm > 1000, "wet", "dry"),
-        .default = dplyr::if_else(moisture_ratio > 1, "wet", "dry")
-      )
-    )
+  out <- tibble::as_tibble(rows)
+  prec <- out$prec_mm
+  pet <- out$pet_mm
+  water_mm <- if (water == "precip_irrig") prec + out$irrig_mm else prec
+  moisture_ratio <- data.table::fifelse(pet > 0, water_mm / pet, NA_real_)
+  # Figure 3A.5.2 (p. 3.48): MAT above 18 degC and at most 7 frost days.
+  tropical <- out$mat_c > 18 & out$frost_days <= 7
+  uncl <- .unclassified_reason(out[required], pet)
+  # Table 11.1 footnote 4 (p. 11.13): tropical rows are wet above 1000 mm
+  # of water, other rows above a water:PET ratio of 1. Both are strict.
+  wet_cond <- data.table::fifelse(tropical, water_mm > 1000, moisture_ratio > 1)
+  regime <- data.table::fifelse(
+    is.na(uncl),
+    data.table::fifelse(wet_cond, "wet", "dry"),
+    NA_character_
+  )
+  out$water_mm <- water_mm
+  out$moisture_ratio <- moisture_ratio
+  out$tropical <- tropical
+  out$.unclassified <- uncl
+  out$moisture_regime <- regime
+  whep_carry_access(out, rows)
 }
 
 # Why a row cannot be classified, in the stamp's vocabulary, or NA when it can.
 .unclassified_reason <- function(values, pet_mm) {
-  missing <- purrr::imap(values, \(value, col) {
-    dplyr::if_else(is.na(value), paste0("+", col), "")
-  }) |>
-    purrr::reduce(paste0) |>
-    stringr::str_remove("^\\+")
-  reasons <- tibble::tibble(
-    missing = dplyr::if_else(missing == "", NA, paste0("missing=", missing)),
-    pet = dplyr::if_else(pet_mm <= 0, "pet_not_positive", NA, missing = NA)
-  )
-  dplyr::case_when(
-    !is.na(reasons$missing) & !is.na(reasons$pet) ~
-      paste(reasons$missing, reasons$pet, sep = ";"),
-    !is.na(reasons$missing) ~ reasons$missing,
-    .default = reasons$pet
-  )
+  n <- length(pet_mm)
+  if (n == 0L) {
+    return(character())
+  }
+  na_cols <- vapply(values, anyNA, logical(1L))
+  bad_pet <- !is.na(pet_mm) & pet_mm <= 0
+  if (!any(na_cols) && !any(bad_pet)) {
+    return(rep(NA_character_, n))
+  }
+  out <- rep(NA_character_, n)
+  row_na <- logical(n)
+  for (col in names(values)[na_cols]) {
+    row_na <- row_na | is.na(values[[col]])
+  }
+  any_bad <- row_na | bad_pet
+  idx <- which(any_bad)
+  if (length(idx) == 0L) {
+    return(out)
+  }
+  sub_miss <- rep("", length(idx))
+  for (col in names(values)[na_cols]) {
+    is_m <- is.na(values[[col]][idx])
+    if (any(is_m)) {
+      sub_miss[is_m] <- ifelse(
+        nzchar(sub_miss[is_m]),
+        paste0(sub_miss[is_m], "+", col),
+        col
+      )
+    }
+  }
+  has_m <- nzchar(sub_miss)
+  has_p <- bad_pet[idx]
+  res <- rep(NA_character_, length(idx))
+  both <- has_m & has_p
+  only_m <- has_m & !has_p
+  only_p <- !has_m & has_p
+  if (any(both)) {
+    res[both] <- paste0("missing=", sub_miss[both], ";pet_not_positive")
+  }
+  if (any(only_m)) {
+    res[only_m] <- paste0("missing=", sub_miss[only_m])
+  }
+  if (any(only_p)) {
+    res[only_p] <- "pet_not_positive"
+  }
+  out[idx] <- res
+  out
 }
 
 # Say how many rows were left without a class, and why.
@@ -881,32 +921,36 @@ build_cell_moisture_regime <- function(
     .moisture_climate_cols(),
     if (water == "precip_irrig") "irrig_mm"
   )
-  rows |>
-    ensure_columns(tibble::tibble(.irrig_years = character())) |>
-    dplyr::left_join(.moisture_year_labels(frame, water), by = "year") |>
-    dplyr::mutate(
-      .method = dplyr::if_else(
-        is.na(.irrig_years),
-        .method,
-        paste(.method, .irrig_years, sep = ";")
-      ),
-      method_moisture_regime = dplyr::if_else(
-        is.na(.unclassified),
-        .method,
-        paste(.method, .unclassified, sep = ";")
-      )
-    ) |>
-    dplyr::select(dplyr::all_of(c(
-      key,
-      "year",
-      values,
-      "water_mm",
-      "moisture_ratio",
-      "tropical",
-      "moisture_regime",
-      "method_moisture_regime"
-    ))) |>
-    dplyr::arrange(dplyr::pick(dplyr::all_of(c("year", key))))
+  ylbl <- .moisture_year_labels(frame, water)
+  meth <- ylbl$.method[match(rows$year, ylbl$year)]
+  if (rlang::has_name(rows, ".irrig_years")) {
+    iy <- rows$.irrig_years
+    has_iy <- !is.na(iy)
+    if (any(has_iy)) {
+      meth[has_iy] <- paste(meth[has_iy], iy[has_iy], sep = ";")
+    }
+  }
+  uncl <- rows$.unclassified
+  has_u <- !is.na(uncl)
+  if (any(has_u)) {
+    meth[has_u] <- paste(meth[has_u], uncl[has_u], sep = ";")
+  }
+  keep_cols <- c(
+    key,
+    "year",
+    values,
+    "water_mm",
+    "moisture_ratio",
+    "tropical",
+    "moisture_regime"
+  )
+  out_cols <- c(
+    as.list(rows)[keep_cols],
+    list(method_moisture_regime = meth)
+  )
+  out <- tibble::new_tibble(out_cols, nrow = nrow(rows)) |>
+    .nblp_order_by(c("year", key))
+  whep_carry_access(out, rows)
 }
 
 # The stamp's year-level fields: rule, window, water term and any climatology
@@ -1078,9 +1122,10 @@ build_cell_moisture_regime <- function(
 # classifier reports as missing; it is said here once.
 .cmr_regime_areas <- function(data, needed) {
   areas <- .nb_regime_areas(data, needed)
-  checked <- .lid_check_areas(areas)
-  out <- dplyr::filter(checked, .data$year %in% needed)
-  absent <- setdiff(needed, out$year)
+  checked <- .nblp_cmr_check_areas(areas)
+  keep <- which(checked$year %in% needed)
+  out <- checked[keep, , drop = FALSE]
+  absent <- setdiff(needed, unique(out$year))
   if (length(absent) > 0L) {
     cli::cli_inform(
       c(
@@ -1097,19 +1142,35 @@ build_cell_moisture_regime <- function(
 
 .cmr_regime_keys <- function(areas) {
   key <- c(.cmr_series_key(), "year")
-  areas |>
-    dplyr::summarise(
-      irrigated = sum(.data$irrigated_ha),
-      rainfed = sum(.data$rainfed_ha),
-      .by = dplyr::all_of(key)
-    ) |>
-    tidyr::pivot_longer(
-      c("irrigated", "rainfed"),
-      names_to = "water_regime",
-      values_to = "hectares"
-    ) |>
-    dplyr::filter(.data$hectares > 0) |>
-    dplyr::select(-"hectares")
+  if (nrow(areas) == 0L) {
+    return(tibble::new_tibble(
+      c(
+        as.list(areas)[key],
+        list(water_regime = character())
+      ),
+      nrow = 0L
+    ))
+  }
+  grp <- .nb_group_index(areas, key)
+  sums <- .nb_sum_cols_gid(
+    areas,
+    c("irrigated_ha", "rainfed_ha"),
+    grp$gid,
+    grp$n,
+    na_rm = FALSE
+  )
+  irr_idx <- which(sums[["irrigated_ha"]] > 0)
+  rf_idx <- which(sums[["rainfed_ha"]] > 0)
+  idx <- c(irr_idx, rf_idx)
+  reg <- c(
+    rep("irrigated", length(irr_idx)),
+    rep("rainfed", length(rf_idx))
+  )
+  cols <- c(
+    lapply(key, \(col) grp$keys[[col]][idx]) |> rlang::set_names(key),
+    list(water_regime = reg)
+  )
+  tibble::new_tibble(cols, nrow = length(idx))
 }
 
 # -- Irrigation ---------------------------------------------------------------
@@ -1124,29 +1185,35 @@ build_cell_moisture_regime <- function(
     details = c(i = "The regime areas carry no irrigated hectares at all.")
   )
   key <- .cmr_series_key()
-  series <- rows |>
-    dplyr::filter(.data$water_regime == "irrigated") |>
-    dplyr::distinct(dplyr::pick(dplyr::all_of(key)))
+  irr_rows <- which(rows$water_regime == "irrigated")
+  if (length(irr_rows) == 0L) {
+    return(NULL)
+  }
+  series <- vctrs::vec_unique(rows[irr_rows, key, drop = FALSE])
   if (nrow(series) == 0L) {
     return(NULL)
   }
-  irrigated <- dplyr::filter(areas, .data$irrigated_ha > 0)
+  irrigated <- areas[which(areas$irrigated_ha > 0), , drop = FALSE]
   lpjml <- .cmr_crop_depth(sort(unique(irrigated$year)), data, spec$config)
   # Every irrigated row of the window years gets a depth: the country and
   # world means of a stand-gap fill average over all of them, the series'
   # own rows are the ones classified.
-  every <- .lid_item_depth(irrigated, lpjml$crop)
-  depth <- dplyr::semi_join(every, series, by = key) |>
+  every <- .nblp_cmr_item_depth(irrigated, lpjml$crop)
+  in_series <- !is.na(vctrs::vec_match(every[key], series))
+  depth <- every[which(in_series), , drop = FALSE] |>
     .cmr_fill_stand_gaps(every, lpjml, data, spec$config)
   in_run <- depth$year %in% lpjml$run_years
+  out_rows <- depth[which(!in_run), , drop = FALSE]
+  outside <- .nb_sum_by(
+    out_rows,
+    "irrigated_ha",
+    c(key, "year"),
+    na_rm = FALSE
+  )
   list(
-    cbs = .cmr_cbs_depth(depth[in_run, ]) |>
+    cbs = .cmr_cbs_depth(depth[which(in_run), , drop = FALSE]) |>
       .cmr_absent_area_years(series, areas, spec$needed),
-    outside = dplyr::summarise(
-      depth[!in_run, ],
-      irrigated_ha = sum(.data$irrigated_ha),
-      .by = dplyr::all_of(c(key, "year"))
-    ),
+    outside = outside,
     run_years = lpjml$run_years,
     vintage = .cmr_vintage(lpjml$crop)
   )
@@ -1180,14 +1247,7 @@ build_cell_moisture_regime <- function(
 # The pooled depth with each series-year's irrigated hectares beside it, the
 # weights of a country mean.
 .cmr_cbs_depth <- function(depth) {
-  key <- c(.cmr_series_key(), "year")
-  weights <- dplyr::summarise(
-    depth,
-    irrigated_ha = sum(.data$irrigated_ha),
-    .by = dplyr::all_of(key)
-  )
-  .lid_cbs_depth(depth) |>
-    dplyr::left_join(weights, by = key, relationship = "one-to-one")
+  .nblp_cmr_cbs_depth(depth)
 }
 
 # A window year the regime areas hold no rows for at all says nothing about
@@ -1263,50 +1323,55 @@ build_cell_moisture_regime <- function(
 # of the crop; `fill` is `no_lpjml_cell` off the grid, else
 # `lpjml_landuse_vintage`. `summary` counts rows and hectares by both.
 .cmr_stand_diagnosis <- function(gaps, crop, grid) {
-  cells <- crop |>
-    dplyr::distinct(.data$lon, .data$lat, .data$year) |>
-    dplyr::mutate(cell_has_crops = TRUE)
-  rainfed <- crop |>
-    dplyr::filter(
-      is.finite(.data$stand_frac_rainfed),
-      .data$stand_frac_rainfed > 0
-    ) |>
-    dplyr::distinct(.data$lon, .data$lat, .data$year, .data$lpjml_crop) |>
-    dplyr::mutate(crop_rainfed = TRUE)
-  cases <- gaps |>
-    dplyr::left_join(
-      grid,
-      by = c("lon", "lat"),
-      relationship = "many-to-one"
-    ) |>
-    dplyr::left_join(cells, by = c("lon", "lat", "year")) |>
-    dplyr::left_join(rainfed, by = c("lon", "lat", "year", "lpjml_crop")) |>
-    dplyr::mutate(
-      detail = dplyr::case_when(
-        is.na(.data$in_lpjml) ~ "outside_lpjml_grid",
-        is.na(.data$cell_has_crops) ~ "no_lpjml_crop_stand_in_cell",
-        .data$crop_rainfed %in% TRUE ~ "lpjml_crop_rainfed_only",
-        .default = "lpjml_crop_absent_from_cell"
-      ),
-      fill = dplyr::if_else(
-        is.na(.data$in_lpjml),
-        "no_lpjml_cell",
-        "lpjml_landuse_vintage"
-      )
-    ) |>
-    dplyr::select(
-      "lon",
-      "lat",
-      "polity_code",
-      "item_prod_code",
-      "item_cbs_code",
-      "year",
-      "irrigated_ha",
-      "lpjml_crop",
-      "detail",
-      "fill"
-    ) |>
-    dplyr::arrange(dplyr::desc(.data$irrigated_ha))
+  cells <- vctrs::vec_unique(crop[c("lon", "lat", "year")])
+  rf_keep <- which(
+    is.finite(crop$stand_frac_rainfed) & crop$stand_frac_rainfed > 0
+  )
+  rainfed <- vctrs::vec_unique(
+    crop[rf_keep, c("lon", "lat", "year", "lpjml_crop"), drop = FALSE]
+  )
+  in_lpjml <- !is.na(vctrs::vec_match(
+    gaps[c("lon", "lat")],
+    grid[c("lon", "lat")]
+  ))
+  has_crops <- !is.na(vctrs::vec_match(
+    gaps[c("lon", "lat", "year")],
+    cells
+  ))
+  is_rf <- !is.na(vctrs::vec_match(
+    gaps[c("lon", "lat", "year", "lpjml_crop")],
+    rainfed
+  ))
+  detail <- data.table::fcase(
+    !in_lpjml                     ,
+    "outside_lpjml_grid"          ,
+    !has_crops                    ,
+    "no_lpjml_crop_stand_in_cell" ,
+    is_rf                         ,
+    "lpjml_crop_rainfed_only"     ,
+    default = "lpjml_crop_absent_from_cell"
+  )
+  fill <- data.table::fifelse(
+    !in_lpjml,
+    "no_lpjml_cell",
+    "lpjml_landuse_vintage"
+  )
+  ord <- order(gaps$irrigated_ha, decreasing = TRUE)
+  cases <- tibble::new_tibble(
+    list(
+      lon = gaps$lon[ord],
+      lat = gaps$lat[ord],
+      polity_code = gaps$polity_code[ord],
+      item_prod_code = gaps$item_prod_code[ord],
+      item_cbs_code = gaps$item_cbs_code[ord],
+      year = gaps$year[ord],
+      irrigated_ha = gaps$irrigated_ha[ord],
+      lpjml_crop = gaps$lpjml_crop[ord],
+      detail = detail[ord],
+      fill = fill[ord]
+    ),
+    nrow = nrow(gaps)
+  )
   list(summary = .cmr_stand_summary(cases, c("fill", "detail")), cases = cases)
 }
 
@@ -1349,43 +1414,39 @@ build_cell_moisture_regime <- function(
 .cmr_apply_stand_means <- function(depth, cases, every) {
   row_key <- c("lon", "lat", "polity_code", "item_prod_code", "year")
   means <- .cmr_stand_means(every)
-  out <- depth |>
-    dplyr::left_join(
-      dplyr::select(cases, dplyr::all_of(row_key), "fill"),
-      by = row_key,
-      relationship = "one-to-one"
-    ) |>
-    dplyr::left_join(
-      means$country,
-      by = c("polity_code", "lpjml_crop", "year"),
-      relationship = "many-to-one"
-    ) |>
-    dplyr::left_join(
-      means$world,
-      by = c("lpjml_crop", "year"),
-      relationship = "many-to-one"
-    ) |>
-    dplyr::mutate(
-      irrig_mm = dplyr::case_when(
-        is.na(.data$fill) ~ .data$irrig_mm,
-        !is.na(.data$country_mm) ~ .data$country_mm,
-        .default = .data$world_mm
-      ),
-      method_irrig_depth = dplyr::case_when(
-        is.na(.data$fill) ~ .data$method_irrig_depth,
-        !is.na(.data$country_mm) ~ .data$fill,
-        .default = paste0(.data$fill, "_world_mean")
-      )
+  out <- tibble::as_tibble(depth)
+  c_hit <- vctrs::vec_match(out[row_key], cases[row_key])
+  fill <- cases$fill[c_hit]
+  gap_idx <- which(!is.na(fill))
+  if (length(gap_idx) > 0L) {
+    sub <- out[gap_idx, , drop = FALSE]
+    cm_hit <- vctrs::vec_match(
+      sub[c("polity_code", "lpjml_crop", "year")],
+      means$country[c("polity_code", "lpjml_crop", "year")]
     )
-  .cmr_check_stand_means(out)
-  dplyr::select(out, -"fill", -"country_mm", -"world_mm")
+    wm_hit <- vctrs::vec_match(
+      sub[c("lpjml_crop", "year")],
+      means$world[c("lpjml_crop", "year")]
+    )
+    c_mm <- means$country$country_mm[cm_hit]
+    w_mm <- means$world$world_mm[wm_hit]
+    has_c <- !is.na(c_mm)
+    new_mm <- data.table::fifelse(has_c, c_mm, w_mm)
+    f_gap <- fill[gap_idx]
+    new_m <- data.table::fifelse(has_c, f_gap, paste0(f_gap, "_world_mean"))
+    out$irrig_mm[gap_idx] <- new_mm
+    out$method_irrig_depth[gap_idx] <- new_m
+    if (anyNA(new_mm)) {
+      out$fill <- fill
+      .cmr_check_stand_means(out)
+    }
+  }
+  out
 }
 
 .cmr_stand_means <- function(every) {
-  known <- dplyr::filter(
-    every,
-    .data$method_irrig_depth %in% .lid_lpjml_methods()
-  )
+  keep <- which(every$method_irrig_depth %in% .lid_lpjml_methods())
+  known <- every[keep, , drop = FALSE]
   list(
     country = .cmr_weighted_depth(known, "country_mm", "polity_code"),
     world = .cmr_weighted_depth(known, "world_mm", character())
@@ -1393,12 +1454,24 @@ build_cell_moisture_regime <- function(
 }
 
 .cmr_weighted_depth <- function(known, name, by) {
-  dplyr::summarise(
-    known,
-    "{name}" := sum(.data$irrig_mm * .data$irrigated_ha) /
-      sum(.data$irrigated_ha),
-    .by = dplyr::all_of(c(by, "lpjml_crop", "year"))
-  )
+  keys <- c(by, "lpjml_crop", "year")
+  if (nrow(known) == 0L) {
+    out <- tibble::as_tibble(known[0L, keys, drop = FALSE])
+    out[[name]] <- double()
+    return(out)
+  }
+  grp <- .nb_group_index(known, keys)
+  w <- as.double(known$irrigated_ha)
+  dt <- data.table::setDT(list(
+    .nblp_gid = grp$gid,
+    wx = as.double(known$irrig_mm) * w,
+    w = w
+  ))
+  agg <- dt[, lapply(.SD, sum), by = ".nblp_gid", .SDcols = c("wx", "w")]
+  ord <- match(seq_len(grp$n), agg[[".nblp_gid"]])
+  out <- grp$keys
+  out[[name]] <- agg[["wx"]][ord] / agg[["w"]][ord]
+  out
 }
 
 .cmr_check_stand_means <- function(filled) {
@@ -1605,50 +1678,80 @@ build_cell_moisture_regime <- function(
   }
   key <- .cmr_series_key()
   in_run <- intersect(span, run_years)
-  known <- dplyr::filter(
-    depth,
-    .data$year %in% in_run,
-    !is.na(.data$irrig_mm)
-  )
-  own <- dplyr::summarise(
-    known,
-    series_fill = mean(.data$irrig_mm),
-    .by = dplyr::all_of(key)
-  )
-  country <- known |>
-    dplyr::summarise(
-      irrig_mm = sum(.data$irrig_mm * .data$irrigated_ha) /
-        sum(.data$irrigated_ha),
-      .by = c("polity_code", "item_cbs_code", "year")
-    ) |>
+  k_idx <- which(depth$year %in% in_run & !is.na(depth$irrig_mm))
+  known <- depth[k_idx, , drop = FALSE]
+  if (nrow(known) == 0L) {
+    own <- tibble::as_tibble(known[0L, key, drop = FALSE])
+    own$series_fill <- double()
+    cy <- tibble::tibble(
+      polity_code = character(),
+      item_cbs_code = integer(),
+      year = integer(),
+      irrig_mm = double()
+    )
+  } else {
+    k_grp <- .nb_group_index(known, key)
+    dt_own <- data.table::setDT(list(
+      .nblp_gid = k_grp$gid,
+      irrig_mm = as.double(known$irrig_mm)
+    ))
+    agg_own <- dt_own[,
+      lapply(.SD, mean),
+      by = ".nblp_gid",
+      .SDcols = "irrig_mm"
+    ]
+    own <- k_grp$keys
+    own$series_fill <- agg_own[["irrig_mm"]][match(
+      seq_len(k_grp$n),
+      agg_own[[".nblp_gid"]]
+    )]
+    c_grp <- .nb_group_index(known, c("polity_code", "item_cbs_code", "year"))
+    w <- as.double(known$irrigated_ha)
+    dt_c <- data.table::setDT(list(
+      .nblp_gid = c_grp$gid,
+      wx = as.double(known$irrig_mm) * w,
+      w = w
+    ))
+    agg_c <- dt_c[, lapply(.SD, sum), by = ".nblp_gid", .SDcols = c("wx", "w")]
+    ord_c <- match(seq_len(c_grp$n), agg_c[[".nblp_gid"]])
+    cy <- c_grp$keys
+    cy$irrig_mm <- agg_c[["wx"]][ord_c] / agg_c[["w"]][ord_c]
+  }
+  country <- cy |>
     dplyr::summarise(
       country_fill = mean(.data$irrig_mm),
       .by = c("polity_code", "item_cbs_code")
     )
   filled <- outside |>
     dplyr::left_join(own, by = key) |>
-    dplyr::left_join(country, by = c("polity_code", "item_cbs_code")) |>
-    dplyr::mutate(
-      irrig_mm = dplyr::coalesce(.data$series_fill, .data$country_fill),
-      fill = dplyr::if_else(
-        is.na(.data$series_fill),
-        "country_mean",
-        "series_mean"
-      )
-    )
+    dplyr::left_join(country, by = c("polity_code", "item_cbs_code"))
+  sf <- filled$series_fill
+  cf <- filled$country_fill
+  filled$irrig_mm <- data.table::fifelse(is.na(sf), cf, sf)
+  filled$fill <- data.table::fifelse(is.na(sf), "country_mean", "series_mean")
   .cmr_check_filled(filled)
+  s_grp <- .nb_group_index(filled, key)
+  dt_s <- data.table::setDT(list(
+    .nblp_gid = s_grp$gid,
+    n_filled = rep(1L, nrow(filled)),
+    is_cm = as.integer(filled$fill == "country_mean")
+  ))
+  agg_s <- dt_s[,
+    lapply(.SD, sum),
+    by = ".nblp_gid",
+    .SDcols = c("n_filled", "is_cm")
+  ]
+  ord_s <- match(seq_len(s_grp$n), agg_s[[".nblp_gid"]])
+  stamps <- s_grp$keys
+  stamps$n_filled <- agg_s[["n_filled"]][ord_s]
+  stamps$fill <- data.table::fifelse(
+    agg_s[["is_cm"]][ord_s] > 0L,
+    "country_mean",
+    "series_mean"
+  )
   list(
-    rows = dplyr::select(filled, dplyr::all_of(c(key, "year", "irrig_mm"))),
-    stamps = dplyr::summarise(
-      filled,
-      n_filled = dplyr::n(),
-      fill = dplyr::if_else(
-        any(.data$fill == "country_mean"),
-        "country_mean",
-        "series_mean"
-      ),
-      .by = dplyr::all_of(key)
-    )
+    rows = filled[, c(key, "year", "irrig_mm"), drop = FALSE],
+    stamps = stamps
   )
 }
 
@@ -1680,33 +1783,37 @@ build_cell_moisture_regime <- function(
 .cmr_cell_blocks <- function(rows, frame, max_rows) {
   n_read <- length(frame$plan$read_years)
   n_span <- length(frame$needed)
-  cells <- rows |>
-    dplyr::mutate(irrigated = .data$water_regime == "irrigated") |>
-    dplyr::summarise(
-      n_irrigated = dplyr::n_distinct(
-        .data$polity_code[.data$irrigated],
-        .data$item_cbs_code[.data$irrigated]
-      ),
-      .by = c("lon", "lat")
-    ) |>
-    dplyr::arrange(.data$lon, .data$lat)
-  n_input <- sum((1 + cells$n_irrigated) * n_read + cells$n_irrigated * n_span)
+  cells <- vctrs::vec_unique(rows[c("lon", "lat")]) |>
+    .nblp_order_by(c("lon", "lat"))
+  irr_idx <- which(rows$water_regime == "irrigated")
+  if (length(irr_idx) == 0L) {
+    n_irr <- integer(nrow(cells))
+  } else {
+    irr_series <- vctrs::vec_unique(rows[
+      irr_idx,
+      .cmr_series_key(),
+      drop = FALSE
+    ])
+    c_hit <- vctrs::vec_match(irr_series[c("lon", "lat")], cells)
+    n_irr <- tabulate(c_hit, nbins = nrow(cells))
+  }
+  n_input <- sum((1 + n_irr) * n_read + n_irr * n_span)
   n_blocks <- min(max(1L, ceiling(n_input / max_rows)), nrow(cells))
   block <- (seq_len(nrow(cells)) - 1L) %% n_blocks
-  unname(split(dplyr::select(cells, "lon", "lat"), block))
+  unname(split(cells, block))
 }
 
 .cmr_classify_block <- function(cells, ctx) {
-  rows <- dplyr::semi_join(ctx$rows, cells, by = c("lon", "lat"))
-  climate <- tidyr::expand_grid(cells, year = ctx$read_years) |>
-    dplyr::left_join(ctx$climate, by = c("lon", "lat", "year"))
+  rows <- ctx$rows[
+    which(!is.na(vctrs::vec_match(ctx$rows[c("lon", "lat")], cells))),
+    ,
+    drop = FALSE
+  ]
+  climate <- .nblp_cmr_block_climate(cells, ctx$read_years, ctx$climate)
   if (ctx$spec$water == "precip") {
     return(.cmr_precip_rows(rows, climate, ctx))
   }
-  dplyr::bind_rows(
-    .cmr_rainfed_rows(rows, climate, ctx),
-    .cmr_irrigated_rows(rows, climate, ctx)
-  )
+  .nblp_cmr_precip_irrig_block(rows, climate, ctx)
 }
 
 # The classifier on one block, its per-block report of unclassified rows
@@ -1815,48 +1922,67 @@ build_cell_moisture_regime <- function(
 .cmr_irrigation_stamps <- function(irrigated, depth, ctx) {
   key <- .cmr_series_key()
   spec <- ctx$spec
-  windows <- tibble::tibble(year = ctx$group) |>
-    dplyr::mutate(
-      window_year = purrr::map(.data$year, \(yr) {
-        .moisture_window_years(yr, spec$window, spec$config$normal_period)
-      })
-    ) |>
-    tidyr::unnest("window_year")
-  window_depth <- dplyr::select(
-    depth,
-    dplyr::all_of(key),
-    window_year = "year",
-    "method_irrig_depth",
-    "irrig_mm"
-  )
-  irrigated |>
-    dplyr::distinct(dplyr::pick(dplyr::all_of(c(key, "year")))) |>
-    dplyr::inner_join(windows, by = "year", relationship = "many-to-many") |>
-    dplyr::left_join(window_depth, by = c(key, "window_year")) |>
-    dplyr::summarise(
-      rank = max(
-        dplyr::coalesce(
-          match(.data$method_irrig_depth, .lid_method_rank()),
-          0L
-        )
-      ),
-      recycled = any(
-        .data$window_year < .lrg_climate_first_year() & !is.na(.data$irrig_mm)
-      ),
-      n_window = dplyr::n(),
-      .by = dplyr::all_of(c(key, "year"))
-    ) |>
-    .cmr_stamp_fills(ctx$depth$fills) |>
-    dplyr::left_join(
-      dplyr::select(depth, dplyr::all_of(c(key, "year")), "lpjml_crop"),
-      by = c(key, "year"),
-      relationship = "one-to-one"
-    ) |>
-    dplyr::mutate(
-      lpjml_version = ctx$depth$vintage$lpjml_version,
-      lpjml_git_hash = ctx$depth$vintage$lpjml_git_hash,
-      lpjml_run = ctx$depth$vintage$lpjml_run
+  rank_vec <- .lid_method_rank()
+  first_yr <- .lrg_climate_first_year()
+  d_rank <- match(depth$method_irrig_depth, rank_vec)
+  d_rank[is.na(d_rank)] <- 0L
+  d_rec <- as.integer(depth$year < first_yr & !is.na(depth$irrig_mm))
+  parts <- vector("list", length(ctx$group))
+  for (i in seq_along(ctx$group)) {
+    yr <- ctx$group[[i]]
+    i_rows <- which(irrigated$year == yr)
+    if (length(i_rows) == 0L) {
+      next
+    }
+    u_keys <- vctrs::vec_unique(irrigated[i_rows, key, drop = FALSE])
+    n_u <- nrow(u_keys)
+    win_yrs <- .moisture_window_years(
+      yr,
+      spec$window,
+      spec$config$normal_period
     )
+    n_win <- length(win_yrs)
+    rk_out <- integer(n_u)
+    rec_out <- logical(n_u)
+    d_rows <- which(depth$year %in% win_yrs)
+    if (length(d_rows) > 0L) {
+      gid <- vctrs::vec_match(depth[d_rows, key, drop = FALSE], u_keys)
+      ok <- which(!is.na(gid))
+      if (length(ok) > 0L) {
+        dt <- data.table::setDT(list(
+          .nblp_gid = gid[ok],
+          rk = d_rank[d_rows[ok]],
+          rec = d_rec[d_rows[ok]]
+        ))
+        agg <- dt[,
+          lapply(.SD, max),
+          by = ".nblp_gid",
+          .SDcols = c("rk", "rec")
+        ]
+        rk_out[agg[[".nblp_gid"]]] <- agg[["rk"]]
+        rec_out[agg[[".nblp_gid"]]] <- agg[["rec"]] > 0L
+      }
+    }
+    u_keys$year <- rep(as.integer(yr), n_u)
+    u_keys$rank <- rk_out
+    u_keys$recycled <- rec_out
+    u_keys$n_window <- rep(as.integer(n_win), n_u)
+    parts[[i]] <- u_keys
+  }
+  stamps <- dplyr::bind_rows(parts) |>
+    .cmr_stamp_fills(ctx$depth$fills)
+  key_yr <- c(key, "year")
+  c_hit <- if (nrow(stamps) > 0L && nrow(depth) > 0L) {
+    vctrs::vec_match(stamps[key_yr], depth[key_yr])
+  } else {
+    rep(NA_integer_, nrow(stamps))
+  }
+  stamps$lpjml_crop <- depth$lpjml_crop[c_hit]
+  n_st <- nrow(stamps)
+  stamps$lpjml_version <- rep(ctx$depth$vintage$lpjml_version, n_st)
+  stamps$lpjml_git_hash <- rep(ctx$depth$vintage$lpjml_git_hash, n_st)
+  stamps$lpjml_run <- rep(ctx$depth$vintage$lpjml_run, n_st)
+  stamps
 }
 
 .cmr_stamp_fills <- function(stamps, fills) {
@@ -1997,16 +2123,49 @@ build_cell_moisture_regime <- function(
 # any value of it (`<col>_has`) and a value in every year the table holds
 # (`<col>_full`); and whether it has a row in every one of those years.
 .cmr_climate_coverage <- function(table) {
-  n_years <- dplyr::n_distinct(table$year)
-  table |>
-    dplyr::summarise(
-      dplyr::across(
-        dplyr::all_of(.moisture_climate_cols()),
-        list(has = \(x) any(!is.na(x)), full = \(x) all(!is.na(x)))
-      ),
-      years_full = dplyr::n_distinct(.data$year) == .env$n_years,
-      .by = c("lon", "lat")
-    )
+  cols <- .moisture_climate_cols()
+  n_rows <- nrow(table)
+  if (n_rows == 0L) {
+    return(tibble::tibble(
+      lon = double(),
+      lat = double(),
+      mat_c_has = logical(),
+      mat_c_full = logical(),
+      frost_days_has = logical(),
+      frost_days_full = logical(),
+      prec_mm_has = logical(),
+      prec_mm_full = logical(),
+      pet_mm_has = logical(),
+      pet_mm_full = logical(),
+      years_full = logical()
+    ))
+  }
+  n_years <- length(unique(table$year))
+  grp <- .nb_group_index(table, c("lon", "lat"))
+  gid <- grp$gid
+  n_g <- grp$n
+  dt_list <- list(.nblp_gid = gid, .nblp_n = rep(1L, n_rows))
+  for (col in cols) {
+    dt_list[[paste0(".na_", col)]] <- as.integer(is.na(table[[col]]))
+  }
+  dt <- data.table::setDT(dt_list)
+  scols <- setdiff(names(dt_list), ".nblp_gid")
+  agg <- dt[, lapply(.SD, sum), by = ".nblp_gid", .SDcols = scols]
+  ord <- match(seq_len(n_g), agg[[".nblp_gid"]])
+  cnt <- agg[[".nblp_n"]][ord]
+  dt_yr <- unique(data.table::setDT(list(
+    .nblp_gid = gid,
+    .nblp_yr = table$year
+  )))
+  yr_cnt <- tabulate(dt_yr[[".nblp_gid"]], nbins = n_g)
+  out_cols <- list(lon = grp$keys$lon, lat = grp$keys$lat)
+  for (col in cols) {
+    n_na <- agg[[paste0(".na_", col)]][ord]
+    out_cols[[paste0(col, "_has")]] <- n_na < cnt
+    out_cols[[paste0(col, "_full")]] <- n_na == 0L
+  }
+  out_cols$years_full <- yr_cnt == n_years
+  tibble::new_tibble(out_cols, nrow = n_g)
 }
 
 # The cells that lack at least one CRU variable, with the variables they lack
@@ -2103,18 +2262,44 @@ build_cell_moisture_regime <- function(
 # For each cell that lacks climate variables, the nearest donor and its
 # distance (the first in donor order on a tie).
 .cmr_nearest_cells <- function(missing, donors) {
-  purrr::map2(missing$lon, missing$lat, \(lon, lat) {
-    km <- .great_circle_km(lon, lat, donors$lon, donors$lat)
-    nearest <- which.min(km)
-    tibble::tibble(
-      lon = lon,
-      lat = lat,
-      donor_lon = donors$lon[nearest],
-      donor_lat = donors$lat[nearest],
-      climate_fill_km = km[nearest]
-    )
-  }) |>
-    dplyr::bind_rows()
+  n_m <- nrow(missing)
+  if (n_m == 0L) {
+    return(tibble::tibble(
+      lon = double(),
+      lat = double(),
+      donor_lon = double(),
+      donor_lat = double(),
+      climate_fill_km = double()
+    ))
+  }
+  rad <- pi / 180
+  m_lon <- as.numeric(missing$lon)
+  m_lat <- as.numeric(missing$lat)
+  d_lon <- as.numeric(donors$lon)
+  d_lat <- as.numeric(donors$lat)
+  cos_dlat <- cos(d_lat * rad)
+  near_idx <- integer(n_m)
+  near_km <- numeric(n_m)
+  for (i in seq_len(n_m)) {
+    lat1 <- m_lat[[i]]
+    lon1 <- m_lon[[i]]
+    h <- sin((d_lat - lat1) * rad / 2)^2 +
+      cos(lat1 * rad) * cos_dlat * sin((d_lon - lon1) * rad / 2)^2
+    h_clamped <- pmin(1, h)
+    idx <- which.min(h_clamped)
+    near_idx[[i]] <- idx
+    near_km[[i]] <- 2 * 6371.0088 * asin(sqrt(h_clamped[[idx]]))
+  }
+  tibble::new_tibble(
+    list(
+      lon = m_lon,
+      lat = m_lat,
+      donor_lon = d_lon[near_idx],
+      donor_lat = d_lat[near_idx],
+      climate_fill_km = near_km
+    ),
+    nrow = n_m
+  )
 }
 
 # Great-circle (haversine) distance in km between points given in degrees, on
@@ -2152,26 +2337,27 @@ build_cell_moisture_regime <- function(
 # row carries NA.
 .cmr_stamp_climate_fill <- function(out, fills) {
   fills <- fills %||% .cmr_fill_prototype()
-  out |>
-    dplyr::select(
-      -dplyr::any_of(c("climate_fill_km", "climate_fill_vars"))
-    ) |>
-    dplyr::left_join(
-      fills,
-      by = c("lon", "lat"),
-      relationship = "many-to-one"
-    ) |>
-    dplyr::mutate(
-      method_moisture_regime = dplyr::if_else(
-        is.na(.data$climate_fill_vars),
-        .data$method_moisture_regime,
-        .moisture_add_field(
-          .data$method_moisture_regime,
-          paste0("nearest_cru_cell=", .data$climate_fill_vars)
-        )
-      )
-    ) |>
-    dplyr::select(-"climate_fill_vars")
+  res <- tibble::as_tibble(out)
+  res$climate_fill_km <- NULL
+  res$climate_fill_vars <- NULL
+  n <- nrow(res)
+  if (n == 0L || nrow(fills) == 0L) {
+    res$climate_fill_km <- rep(NA_real_, n)
+    return(whep_carry_access(res, out))
+  }
+  idx <- vctrs::vec_match(res[c("lon", "lat")], fills[c("lon", "lat")])
+  res$climate_fill_km <- fills$climate_fill_km[idx]
+  vars <- fills$climate_fill_vars[idx]
+  hit <- which(!is.na(vars))
+  if (length(hit) > 0L) {
+    mmr <- res$method_moisture_regime
+    mmr[hit] <- .moisture_add_field(
+      mmr[hit],
+      paste0("nearest_cru_cell=", vars[hit])
+    )
+    res$method_moisture_regime <- mmr
+  }
+  whep_carry_access(res, out)
 }
 
 # Add a field to a `method_moisture_regime` stamp, ahead of the reasons an
@@ -2275,8 +2461,12 @@ build_cell_moisture_regime <- function(
 # One report over every block: how many rows were left without a class, by
 # regime and reason. Nothing is zero-filled.
 .cmr_report_unclassified <- function(out) {
+  mmr <- out$method_moisture_regime
+  if (length(mmr) == 0L || !any(grepl("missing=|pet_not_positive", mmr))) {
+    return(out)
+  }
   reason <- stringr::str_extract(
-    out$method_moisture_regime,
+    mmr,
     "(missing=.*|pet_not_positive)$"
   )
   unclassified <- !is.na(reason)
@@ -2336,4 +2526,367 @@ build_cell_moisture_regime <- function(
     integer()
   }
   dplyr::relocate(out, dplyr::all_of(geo_col), .after = "lat")
+}
+
+# ---- Vectorized moisture-regime helpers (.nblp_*) -------------------------
+
+.nblp_cmr_block_climate <- function(cells, read_years, climate) {
+  n_c <- nrow(cells)
+  n_y <- length(read_years)
+  grid <- tibble::new_tibble(
+    list(
+      lon = rep(cells$lon, each = n_y),
+      lat = rep(cells$lat, each = n_y),
+      year = rep(as.integer(read_years), times = n_c)
+    ),
+    nrow = n_c * n_y
+  )
+  idx <- if (nrow(grid) > 0L && nrow(climate) > 0L) {
+    vctrs::vec_match(grid, climate[c("lon", "lat", "year")])
+  } else {
+    rep(NA_integer_, nrow(grid))
+  }
+  for (col in .moisture_climate_cols()) {
+    grid[[col]] <- climate[[col]][idx]
+  }
+  grid
+}
+
+.nblp_cmr_precip_irrig_block <- function(rows, climate, ctx) {
+  clim_dt <- .check_moisture_inputs(climate, "precip")
+  covered <- sort(unique(clim_dt$year))
+  frame <- .moisture_frame(
+    .resolve_climate_years(ctx$group, covered),
+    ctx$spec$window,
+    ctx$spec$config$normal_period,
+    covered
+  )
+  clim_means <- .moisture_window_means(
+    clim_dt,
+    c("lon", "lat"),
+    .moisture_climate_cols(),
+    frame
+  )
+  rf_idx <- which(rows$water_regime == "rainfed")
+  rf_out <- if (length(rf_idx) > 0L) {
+    rf_rows <- rows[rf_idx, , drop = FALSE]
+    rf_cells <- vctrs::vec_unique(rf_rows[c("lon", "lat")])
+    in_rf <- !is.na(vctrs::vec_match(
+      clim_dt[, c("lon", "lat"), with = FALSE],
+      rf_cells
+    ))
+    check_inputs_supplied(
+      clim_dt[in_rf],
+      c("prec_mm", "pet_mm"),
+      details = c(i = "Supply annual totals in mm per year.")
+    )
+    rf_cell_means <- clim_means[
+      !is.na(vctrs::vec_match(
+        clim_means[, c("lon", "lat"), with = FALSE],
+        rf_cells
+      ))
+    ]
+    data.table::set(
+      rf_cell_means,
+      j = "irrig_mm",
+      value = rep(0, nrow(rf_cell_means))
+    )
+    rf_cls <- rf_cell_means |>
+      .apply_wet_dry("precip_irrig") |>
+      .stamp_moisture_regime(frame, "precip_irrig")
+    m_rf <- vctrs::vec_match(
+      rf_rows[c("lon", "lat", "year")],
+      rf_cls[c("lon", "lat", "year")]
+    )
+    out_rf <- tibble::as_tibble(rf_rows)
+    for (col in setdiff(names(rf_cls), c("lon", "lat", "year"))) {
+      out_rf[[col]] <- rf_cls[[col]][m_rf]
+    }
+    out_rf$method_irrig_depth <- rep("rainfed_regime", nrow(out_rf))
+    out_rf$lpjml_crop <- rep(NA_character_, nrow(out_rf))
+    out_rf
+  }
+  ir_idx <- which(rows$water_regime == "irrigated")
+  ir_out <- if (length(ir_idx) > 0L) {
+    irrigated <- rows[ir_idx, , drop = FALSE]
+    key <- .cmr_series_key()
+    series <- vctrs::vec_unique(irrigated[key])
+    in_ir_cells <- !is.na(vctrs::vec_match(
+      clim_dt[, c("lon", "lat"), with = FALSE],
+      vctrs::vec_unique(series[c("lon", "lat")])
+    ))
+    check_inputs_supplied(
+      clim_dt[in_ir_cells],
+      c("prec_mm", "pet_mm"),
+      details = c(i = "Supply annual totals in mm per year.")
+    )
+    d_keep <- which(!is.na(vctrs::vec_match(ctx$depth$rows[key], series)))
+    depth <- ctx$depth$rows[d_keep, , drop = FALSE]
+    irr_tbl <- tibble::new_tibble(
+      c(
+        as.list(depth)[c(key, "year", "irrig_mm")],
+        list(water_regime = rep("irrigated", nrow(depth)))
+      ),
+      nrow = nrow(depth)
+    )
+    ser_proto <- tibble::new_tibble(
+      c(
+        as.list(series)[key],
+        list(water_regime = rep("irrigated", nrow(series)))
+      ),
+      nrow = nrow(series)
+    )
+    irr_dt <- .check_moisture_irrigation(irr_tbl, ser_proto)
+    irr_key <- c(key, "water_regime")
+    irr_means <- .irrigated_years_means(irr_dt, irr_key, frame)
+    ir_sy <- .cross_years(data.table::as.data.table(ser_proto), frame$years)
+    ir_joined <- clim_means[ir_sy, on = c("lon", "lat", "year")]
+    ir_joined <- irr_means[ir_joined, on = c(irr_key, "year")]
+    ir_cls <- ir_joined |>
+      .apply_wet_dry("precip_irrig") |>
+      .stamp_moisture_regime(frame, "precip_irrig")
+    m_cls <- vctrs::vec_match(
+      irrigated[c(.cmr_row_key(), "year")],
+      ir_cls[c(.cmr_row_key(), "year")]
+    )
+    stamps <- .cmr_irrigation_stamps(irrigated, depth, ctx)
+    m_st <- vctrs::vec_match(
+      irrigated[c(key, "year")],
+      stamps[c(key, "year")]
+    )
+    out_ir <- tibble::as_tibble(irrigated)
+    for (col in setdiff(names(ir_cls), c(.cmr_row_key(), "year"))) {
+      out_ir[[col]] <- ir_cls[[col]][m_cls]
+    }
+    for (col in setdiff(names(stamps), c(key, "year"))) {
+      out_ir[[col]] <- stamps[[col]][m_st]
+    }
+    out_ir
+  }
+  dplyr::bind_rows(rf_out, ir_out)
+}
+
+.nblp_trailing_means <- function(extended, by_cols, cols, frame) {
+  req_years <- frame$years
+  needed <- frame$needed
+  n_need <- length(needed)
+  n_rows <- nrow(extended)
+  if (n_rows == 0L || length(req_years) == 0L) {
+    return(extended[0L])
+  }
+  if (length(req_years) == 1L && n_need == .trailing_window_n) {
+    out <- extended[, lapply(.SD, mean), by = by_cols, .SDcols = cols]
+    data.table::set(
+      out,
+      j = "year",
+      value = rep(as.integer(req_years), nrow(out))
+    )
+    return(out)
+  }
+  data.table::setorderv(extended, c(by_cols, "year"))
+  n_groups <- n_rows %/% n_need
+  if (
+    n_rows %% n_need != 0L ||
+      !identical(extended$year[seq_len(n_need)], as.integer(needed))
+  ) {
+    return(.trailing_window_mean(extended, by_cols, cols)[year %in% req_years])
+  }
+  g_first <- seq.int(1L, n_rows, by = n_need)
+  key_dt <- extended[g_first, by_cols, with = FALSE]
+  win_n <- .trailing_window_n
+  n_req <- length(req_years)
+  out_cols <- vector("list", length(cols))
+  names(out_cols) <- cols
+  for (col in cols) {
+    mat <- matrix(as.double(extended[[col]]), nrow = n_need, ncol = n_groups)
+    res_mat <- matrix(NA_real_, nrow = n_groups, ncol = n_req)
+    for (k in seq_len(n_req)) {
+      end_i <- match(req_years[[k]], needed)
+      start_i <- end_i - win_n + 1L
+      res_mat[, k] <- colMeans(mat[start_i:end_i, , drop = FALSE])
+    }
+    out_cols[[col]] <- as.double(res_mat)
+  }
+  out <- .cross_years(key_dt, as.integer(req_years))
+  for (col in cols) {
+    data.table::set(out, j = col, value = out_cols[[col]])
+  }
+  out
+}
+
+.nblp_order_by <- function(df, cols) {
+  if (nrow(df) <= 1L) {
+    return(df)
+  }
+  ord <- do.call(
+    order,
+    c(unname(as.list(df)[cols]), list(method = "radix", na.last = TRUE))
+  )
+  df[ord, , drop = FALSE]
+}
+
+.nblp_cmr_check_areas <- function(areas) {
+  .check_columns(areas, .lid_area_cols(), "regime_areas")
+  key <- c("lon", "lat", "polity_code", "item_prod_code", "year")
+  out <- tibble::new_tibble(
+    list(
+      lon = round(as.numeric(areas$lon), 2),
+      lat = round(as.numeric(areas$lat), 2),
+      polity_code = as.character(areas$polity_code),
+      item_prod_code = .as_integer_quiet(areas$item_prod_code),
+      year = as.integer(areas$year),
+      rainfed_ha = as.numeric(areas$rainfed_ha),
+      irrigated_ha = as.numeric(areas$irrigated_ha)
+    ),
+    nrow = nrow(areas)
+  )
+  .lid_check_area_values(out)
+  if (nrow(out) > 0L) {
+    grp <- .nb_group_index(out, key)
+    sums <- .nb_sum_cols_gid(
+      out,
+      c("rainfed_ha", "irrigated_ha"),
+      grp$gid,
+      grp$n,
+      na_rm = FALSE
+    )
+    out <- tibble::new_tibble(c(as.list(grp$keys), sums), nrow = grp$n)
+  }
+  pc <- .lid_prod_cbs()
+  out$item_cbs_code <- pc$item_cbs_code[match(
+    out$item_prod_code,
+    pc$item_prod_code
+  )]
+  .lid_drop_unbalanced(out) |>
+    whep_carry_access(areas)
+}
+
+.nblp_cmr_item_depth <- function(items, crop) {
+  bands <- .lid_item_bands()
+  b_idx <- match(items$item_prod_code, bands$item_prod_code)
+  lpjml_crop <- bands$lpjml_crop[b_idx]
+  method_band <- bands$method_irrig_depth[b_idx]
+  stands_key <- c("lon", "lat", "year", "lpjml_crop")
+  if (
+    nrow(crop) > 1L &&
+      vctrs::vec_duplicate_any(crop[stands_key])
+  ) {
+    return(.lid_item_depth(items, crop))
+  }
+  out <- tibble::as_tibble(items)
+  out$lpjml_crop <- lpjml_crop
+  s_hit <- if (nrow(out) > 0L && nrow(crop) > 0L) {
+    vctrs::vec_match(out[stands_key], crop[stands_key])
+  } else {
+    rep(NA_integer_, nrow(out))
+  }
+  sf_irr <- crop$stand_frac_irrigated[s_hit]
+  mm_irr <- crop$irrig_mm_irrigated[s_hit]
+  watered <- .lid_has_irrigated_stand(sf_irr, mm_irr)
+  out$stand_frac_irrigated <- sf_irr
+  out$irrig_mm <- data.table::fifelse(watered, mm_irr, NA_real_)
+  out$method_irrig_depth <- data.table::fcase(
+    is.na(lpjml_crop)    ,
+    "no_band"            ,
+    !watered             ,
+    "no_irrigated_stand" ,
+    default = method_band
+  )
+  whep_carry_access(out, items, crop)
+}
+
+.nblp_cmr_cbs_depth <- function(depth) {
+  .lid_check_weights(depth)
+  key <- c(.cmr_series_key(), "year")
+  keep <- which(depth$irrigated_ha > 0)
+  if (length(keep) == 0L) {
+    return(tibble::new_tibble(
+      c(
+        as.list(depth[0L, key, drop = FALSE]),
+        list(
+          irrig_mm = double(),
+          method_irrig_depth = character(),
+          lpjml_crop = character(),
+          irrigated_ha = double()
+        )
+      ),
+      nrow = 0L
+    ))
+  }
+  sub <- depth[keep, , drop = FALSE]
+  grp <- .nb_group_index(sub, key)
+  gid <- grp$gid
+  n_g <- grp$n
+  w <- as.double(sub$irrigated_ha)
+  wx <- as.double(sub$irrig_mm) * w
+  rank_vec <- .lid_method_rank()
+  rk <- match(sub$method_irrig_depth, rank_vec)
+  dt_sum <- data.table::setDT(list(.nblp_gid = gid, wx = wx, w = w))
+  agg_sum <- dt_sum[,
+    lapply(.SD, sum),
+    by = ".nblp_gid",
+    .SDcols = c("wx", "w")
+  ]
+  ord_s <- match(seq_len(n_g), agg_sum[[".nblp_gid"]])
+  w_sum <- agg_sum[["w"]][ord_s]
+  irrig_mm <- agg_sum[["wx"]][ord_s] / w_sum
+  dt_rk <- data.table::setDT(list(.nblp_gid = gid, rk = rk))
+  agg_rk <- dt_rk[, lapply(.SD, max), by = ".nblp_gid", .SDcols = "rk"]
+  rk_max <- agg_rk[["rk"]][match(seq_len(n_g), agg_rk[[".nblp_gid"]])]
+  crop_str <- .nblp_cmr_crop_collapse(sub$lpjml_crop, gid, n_g)
+  tibble::new_tibble(
+    c(
+      as.list(grp$keys),
+      list(
+        irrig_mm = irrig_mm,
+        method_irrig_depth = rank_vec[rk_max],
+        lpjml_crop = crop_str,
+        irrigated_ha = w_sum
+      )
+    ),
+    nrow = n_g
+  ) |>
+    whep_carry_access(depth)
+}
+
+.nblp_cmr_crop_collapse <- function(crops, gid, n_groups) {
+  if (n_groups == 0L) {
+    return(character())
+  }
+  valid <- !is.na(crops)
+  if (!any(valid)) {
+    return(rep(NA_character_, n_groups))
+  }
+  vx <- as.character(crops[valid])
+  vg <- gid[valid]
+  u <- sort(unique(vx))
+  if (length(u) == 1L) {
+    out <- rep(NA_character_, n_groups)
+    out[vg] <- u
+    return(out)
+  }
+  code <- match(vx, u)
+  slot <- integer(n_groups)
+  slot[vg] <- code
+  mixed <- code != slot[vg]
+  out <- rep(NA_character_, n_groups)
+  pos <- slot > 0L
+  out[pos] <- u[slot[pos]]
+  if (!any(mixed)) {
+    return(out)
+  }
+  is_mixed <- logical(n_groups)
+  is_mixed[vg[mixed]] <- TRUE
+  in_mixed <- is_mixed[vg]
+  pairs <- unique(data.table::setDT(list(
+    .nblp_g = vg[in_mixed],
+    .nblp_c = code[in_mixed]
+  )))
+  data.table::setorderv(pairs, c(".nblp_g", ".nblp_c"))
+  g_vec <- pairs[[".nblp_g"]]
+  c_vec <- pairs[[".nblp_c"]]
+  u_g <- unique(g_vec)
+  idx_list <- split(u[c_vec], factor(g_vec, levels = u_g))
+  out[u_g] <- vapply(idx_list, paste, character(1L), collapse = "+")
+  out
 }

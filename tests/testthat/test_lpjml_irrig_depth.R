@@ -487,3 +487,32 @@ testthat::test_that(".lpjml_irrig_depth runs natively on polity_code", {
     class = "whep_lpjml_irrig_depth_areas"
   )
 })
+
+testthat::test_that(".lpjml_irrig_depth carries restricted access with zero selfref leak", {
+  areas_res <- whep::whep_carry_access(
+    dplyr::mutate(.lid_areas(), data_access = "restricted")
+  )
+  out <- whep:::.lpjml_irrig_depth(areas_res, data = .lid_data())
+
+  testthat::expect_identical(whep::whep_data_access(out), "restricted")
+  testthat::expect_null(attr(out, ".internal.selfref"))
+
+  d <- .lid_data()
+  d$airrig_month <- whep::whep_carry_access(
+    dplyr::mutate(d$airrig_month, data_access = "restricted")
+  )
+  crop_res <- whep:::.lid_crop_depth(data = d)
+  testthat::expect_identical(whep::whep_data_access(crop_res), "restricted")
+  testthat::expect_null(attr(crop_res, ".internal.selfref"))
+})
+
+testthat::test_that(".lid_annual_depth rejects duplicate months within a 12-row stand", {
+  d <- .lid_data()
+  # Replace month 12 with a duplicate month 1 so n_rows == 12 but n_months == 11.
+  idx_12 <- which(d$airrig_month$month == 12L)[[1L]]
+  d$airrig_month$month[[idx_12]] <- 1L
+  testthat::expect_error(
+    whep:::.lid_crop_depth(data = d),
+    class = "whep_lpjml_irrig_depth_months"
+  )
+})

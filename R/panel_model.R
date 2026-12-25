@@ -155,11 +155,11 @@ impute_whep_panel <- function(
   val_nm <- .panel_resolve_col(rlang::enquo(value_col), "value_col")
   time_nm <- .panel_resolve_col(rlang::enquo(time_col), "time_col")
 
-  .panel_validate_keys(data, val_nm, time_nm, .by, arg_name = "data")
+  .irp_validate_panel_keys(data, val_nm, time_nm, .by, arg_name = "data")
   opt <- .pm_parse_impute_options(options, data, method, .by, time_nm)
 
   if (nrow(data) == 0L) {
-    return(.pm_empty_impute_output(data, val_nm))
+    return(whep_carry_access(.pm_empty_impute_output(data, val_nm), data))
   }
 
   work <- .pm_prepare_work_table(data, val_nm, time_nm, .by, method, opt)
@@ -175,101 +175,8 @@ impute_whep_panel <- function(
     peer_index <- .pm_build_peer_index(work)
   }
 
-  n <- nrow(work)
-  z <- stats::qnorm(0.5 + opt$level / 2)
-  spans <- .pm_segment_spans(work)
-
-  out_val <- numeric(n)
-  out_est <- rep(NA_real_, n)
-  out_status <- rep("unfilled", n)
-  out_sd <- rep(NA_real_, n)
-  out_lower <- rep(NA_real_, n)
-  out_upper <- rep(NA_real_, n)
-  out_dist <- rep(NA_integer_, n)
-  out_gap <- rep("unanchored", n)
-
-  w_yr <- work[["..year"]]
-  w_raw <- work[["..val_raw"]]
-  w_kind <- work[["..kind"]]
-  w_sd <- work[["..obs_sd"]]
-  w_px <- work[["..proxy"]]
-  w_pb <- work[["..proxy_beta"]]
-  w_ps <- work[["..proxy_sd"]]
-  w_pid <- work[["..peer_id"]]
-  w_sid <- work[["..series_id"]]
-  w_dv <- work[["..dnr_val"]]
-  w_dsd <- work[["..dnr_sd"]]
-  w_dst <- work[["..dnr_status"]]
-
-  has_px <- !is.null(w_px)
-  has_pb <- !is.null(w_pb)
-  has_ps <- !is.null(w_ps)
-  has_pid <- !is.null(w_pid)
-  has_sid <- !is.null(w_sid)
-  has_dnr <- !is.null(w_dv)
-
-  n_seg <- spans$n_seg
-  is_contig <- spans$contiguous
-  for (i in seq_len(n_seg)) {
-    idx <- if (is_contig) {
-      seq.int(spans$starts[[i]], spans$ends[[i]])
-    } else {
-      spans$indices[[i]]
-    }
-    seg_df <- list(
-      ..year = w_yr[idx],
-      ..val_raw = w_raw[idx],
-      ..kind = w_kind[idx],
-      ..obs_sd = w_sd[idx]
-    )
-    if (has_px) {
-      seg_df$..proxy <- w_px[idx]
-    }
-    if (has_pb) {
-      seg_df$..proxy_beta <- w_pb[idx]
-    }
-    if (has_ps) {
-      seg_df$..proxy_sd <- w_ps[idx]
-    }
-    if (has_pid) {
-      seg_df$..peer_id <- w_pid[idx]
-    }
-    if (has_sid) {
-      seg_df$..series_id <- w_sid[idx]
-    }
-    if (has_dnr) {
-      seg_df$..dnr_val <- w_dv[idx]
-      seg_df$..dnr_sd <- w_dsd[idx]
-      seg_df$..dnr_status <- w_dst[idx]
-    }
-    st <- .pm_impute_segment_state(seg_df, method, opt, peer_index, z)
-    out_val[idx] <- st$val_out
-    out_est[idx] <- st$val_est
-    out_status[idx] <- st$status
-    out_sd[idx] <- st$sd_log
-    out_lower[idx] <- st$lower
-    out_upper[idx] <- st$upper
-    out_dist[idx] <- st$dist
-    out_gap[idx] <- st$gap_pos
-  }
-
-  row_ord <- work[["..row_ord"]]
-  rm(work, spans, peer_index)
-  .pm_finalize_impute_vecs(
-    row_ord = row_ord,
-    val_raw = w_raw,
-    val_out = out_val,
-    val_est = out_est,
-    status = out_status,
-    method = method,
-    sd_log = out_sd,
-    lower = out_lower,
-    upper = out_upper,
-    dist = out_dist,
-    gap_pos = out_gap,
-    data = data,
-    val_nm = val_nm
-  )
+  out <- .irp_pm_run_segments(work, val_nm, method, opt, peer_index)
+  whep_carry_access(out, data)
 }
 
 .pm_parse_impute_options <- function(options, data, method, .by, time_nm) {
@@ -575,8 +482,8 @@ impute_whep_panel <- function(
   kind
 }
 
-.pm_assign_segments <- function(work, time_nm, .by, breaks) {
-  n <- nrow(work)
+.pm_assign_segments <- function(sorted, yrs_vec, time_nm, .by, breaks) {
+  n <- length(yrs_vec)
   if (is.null(breaks) || nrow(breaks) == 0L) {
     return(rep(1L, n))
   }
@@ -590,20 +497,20 @@ impute_whep_panel <- function(
 
   if (length(break_by) == 0L) {
     cuts <- sort(unique(brk_yrs[valid_brk]))
-    return(as.integer(findInterval(work$..year, cuts) + 1L))
+    return(as.integer(findInterval(yrs_vec, cuts) + 1L))
   }
 
   brk_sub <- .panel_as_tibble(breaks)[valid_brk, , drop = FALSE]
   brk_keys <- .panel_make_key(brk_sub, break_by)
   brk_map <- split(as.integer(brk_sub[[time_nm]]), brk_keys)
-  row_keys <- .panel_make_key(work, break_by)
+  row_keys <- .panel_make_key(sorted, break_by)
 
   seg_id <- rep(1L, n)
   matched_keys <- intersect(unique(row_keys), names(brk_map))
   for (k in matched_keys) {
     cuts <- sort(unique(brk_map[[k]]))
     rows <- which(row_keys == k)
-    seg_id[rows] <- as.integer(findInterval(work$..year[rows], cuts) + 1L)
+    seg_id[rows] <- as.integer(findInterval(yrs_vec[rows], cuts) + 1L)
   }
   seg_id
 }
@@ -613,144 +520,119 @@ impute_whep_panel <- function(
   ord_list <- lapply(sort_cols, .panel_col_val, df = data)
   ord <- do.call(order, ord_list)
   rm(ord_list)
-  n <- length(ord)
 
-  val_raw <- as.numeric(data[[val_nm]][ord])
+  sorted <- .panel_as_tibble(data)[ord, , drop = FALSE]
+  n <- nrow(sorted)
+  val_raw <- as.numeric(sorted[[val_nm]])
+  yrs_vec <- as.integer(sorted[[time_nm]])
   status_in <- if (is.null(opt$status_col)) {
     rep(NA_character_, n)
   } else {
-    as.character(data[[opt$status_col]][ord])
+    as.character(sorted[[opt$status_col]])
   }
+
   kind <- .pm_classify_input_cells(val_raw, status_in, method)
   rm(status_in)
-
   need_peer <- identical(method, "ssm_peer") ||
     (identical(method, "ssm_proxy") && !is.null(opt$peer_by))
   need_breaks <- !is.null(opt$breaks) && nrow(opt$breaks) > 0L
   need_seg_col <- !is.null(opt$segment_col)
 
-  obs_cols <- unique(c(opt$flag_col, opt$obs_sd_col, opt$weak_obs_col))
-  obs_sd <- if (length(obs_cols) == 0L) {
-    rep(0.03, n)
+  proxy_val <- if (identical(method, "ssm_proxy")) {
+    as.numeric(sorted[[opt$proxy_col]])
   } else {
-    obs_df <- stats::setNames(
-      lapply(obs_cols, function(col) data[[col]][ord]),
-      obs_cols
-    )
-    obs_df <- tibble::new_tibble(obs_df, nrow = n)
-    .pm_resolve_obs_sd(obs_df, opt)
+    NULL
   }
-
-  work_cols <- list(
-    ..row_ord = ord,
-    ..year = as.integer(data[[time_nm]][ord]),
-    ..val_raw = val_raw,
-    ..kind = kind,
-    ..obs_sd = obs_sd
-  )
-
-  if (identical(method, "ssm_proxy")) {
-    work_cols$..proxy <- as.numeric(data[[opt$proxy_col]][ord])
-    if (!is.null(opt$proxy_beta_col)) {
-      work_cols$..proxy_beta <- as.numeric(data[[opt$proxy_beta_col]][ord])
-    }
-    if (!is.null(opt$proxy_sd_col)) {
-      work_cols$..proxy_sd <- as.numeric(data[[opt$proxy_sd_col]][ord])
-    }
+  proxy_beta_row <- if (
+    identical(method, "ssm_proxy") && !is.null(opt$proxy_beta_col)
+  ) {
+    as.numeric(sorted[[opt$proxy_beta_col]])
+  } else {
+    NULL
   }
-  if (!is.null(opt$weak_obs_col)) {
-    wo <- data[[opt$weak_obs_col]][ord]
-    work_cols$..weak_obs <- !is.na(wo) & as.logical(wo)
+  proxy_sd_row <- if (
+    identical(method, "ssm_proxy") && !is.null(opt$proxy_sd_col)
+  ) {
+    as.numeric(sorted[[opt$proxy_sd_col]])
+  } else {
+    NULL
+  }
+  weak_obs_row <- if (!is.null(opt$weak_obs_col)) {
+    !is.na(sorted[[opt$weak_obs_col]]) & as.logical(sorted[[opt$weak_obs_col]])
   } else if (need_peer) {
-    work_cols$..weak_obs <- rep(FALSE, n)
-  }
-
-  work <- data.table::setDT(work_cols)
-
-  if (!need_peer && !need_breaks && !need_seg_col) {
-    if (is.null(.by) || length(.by) == 0L) {
-      data.table::set(work, j = "..seg_grp", value = rep(1L, n))
-    } else {
-      by_dt <- data.table::setDT(stats::setNames(
-        lapply(.by, function(col) data[[col]][ord]),
-        .by
-      ))
-      data.table::set(work, j = "..seg_grp", value = data.table::rleidv(by_dt))
-    }
-    return(work)
-  }
-
-  by_cols_need <- unique(c(
-    .by,
-    if (need_peer) opt$peer_by,
-    if (need_seg_col) opt$segment_col
-  ))
-  sorted_min <- tibble::new_tibble(
-    stats::setNames(
-      lapply(by_cols_need, function(col) data[[col]][ord]),
-      by_cols_need
-    ),
-    nrow = n
-  )
-  series_id <- .panel_make_key(sorted_min, .by)
-  peer_id <- if (need_peer) {
-    .panel_make_key(sorted_min, opt$peer_by)
+    rep(FALSE, n)
   } else {
-    rep("__none__", n)
+    NULL
   }
-  data.table::set(work, j = "..series_id", value = series_id)
-  data.table::set(work, j = "..peer_id", value = peer_id)
 
-  if (!is.null(.by) && need_breaks) {
-    for (col in .by) {
-      data.table::set(work, j = col, value = sorted_min[[col]])
+  # Avoid pasting millions of composite strings into R_StringHash on the
+  # common contiguous-group path when neither peer lookups nor breaks/segments
+  # are requested (whep#777).
+  if (!need_peer && !need_breaks && !need_seg_col) {
+    seg_grp <- if (is.null(.by) || length(.by) == 0L) {
+      rep.int(1L, n)
+    } else {
+      data.table::rleidv(sorted, cols = .by)
     }
+    return(list(
+      sorted = sorted,
+      n = n,
+      ..row_ord = ord,
+      ..series_id = NULL,
+      ..peer_id = NULL,
+      ..year = yrs_vec,
+      ..val_raw = val_raw,
+      ..kind = kind,
+      ..obs_sd = .pm_resolve_obs_sd(sorted, opt),
+      ..proxy = proxy_val,
+      ..proxy_beta = proxy_beta_row,
+      ..proxy_sd = proxy_sd_row,
+      ..weak_obs = weak_obs_row,
+      ..seg_id = NULL,
+      ..seg_key = NULL,
+      ..seg_grp = seg_grp
+    ))
   }
-  seg_id <- .pm_assign_segments(work, time_nm, .by, opt$breaks)
+
+  series_id <- .panel_make_key(sorted, .by)
+  peer_id <- if (need_peer) {
+    .panel_make_key(sorted, opt$peer_by)
+  } else {
+    NULL
+  }
+  seg_id <- .pm_assign_segments(sorted, yrs_vec, time_nm, .by, opt$breaks)
   if (need_seg_col) {
-    ext_seg <- as.character(sorted_min[[opt$segment_col]])
+    ext_seg <- as.character(sorted[[opt$segment_col]])
     ext_seg[is.na(ext_seg)] <- ""
     seg_key <- paste0(series_id, "\x1e", seg_id, "\x1e", ext_seg)
+  } else if (!need_breaks) {
+    seg_key <- series_id
   } else {
     seg_key <- paste0(series_id, "\x1e", seg_id)
   }
-  data.table::set(work, j = "..seg_id", value = seg_id)
-  data.table::set(work, j = "..seg_key", value = seg_key)
-  work
-}
 
-.pm_segment_spans <- function(work) {
-  n <- nrow(work)
-  if (n == 0L) {
-    return(list(
-      contiguous = TRUE,
-      n_seg = 0L,
-      starts = integer(0L),
-      ends = integer(0L)
-    ))
-  }
-  if ("..seg_grp" %in% names(work)) {
-    grp <- work[["..seg_grp"]]
-    starts <- if (n == 1L) 1L else c(1L, which(grp[-1L] != grp[-n]) + 1L)
-    ends <- c(starts[-1L] - 1L, n)
-    return(list(
-      contiguous = TRUE,
-      n_seg = length(starts),
-      starts = starts,
-      ends = ends
-    ))
-  }
-  sk <- work[["..seg_key"]]
-  idx_list <- split(seq_len(n), factor(sk, levels = unique(sk)))
   list(
-    contiguous = FALSE,
-    n_seg = length(idx_list),
-    indices = idx_list
+    sorted = sorted,
+    n = n,
+    ..row_ord = ord,
+    ..series_id = series_id,
+    ..peer_id = peer_id,
+    ..year = yrs_vec,
+    ..val_raw = val_raw,
+    ..kind = kind,
+    ..obs_sd = .pm_resolve_obs_sd(sorted, opt),
+    ..proxy = proxy_val,
+    ..proxy_beta = proxy_beta_row,
+    ..proxy_sd = proxy_sd_row,
+    ..weak_obs = weak_obs_row,
+    ..seg_id = seg_id,
+    ..seg_key = seg_key,
+    ..seg_grp = NULL
   )
 }
 
 .pm_attach_donor_share <- function(work, data, val_nm, time_nm, .by, opt) {
-  sorted <- .panel_as_tibble(data)[work$..row_ord, , drop = FALSE]
+  sorted <- work$sorted
   pol_nm <- if (is.null(opt$polity_col)) "polity_code" else opt$polity_col
   dnr_opts <- .pm_build_donor_options(opt, pol_nm, .by)
 
@@ -773,21 +655,9 @@ impute_whep_panel <- function(
     .panel_make_key(sorted, key_cols),
     .panel_make_key(dnr_res, key_cols)
   )
-  data.table::set(
-    work,
-    j = "..dnr_val",
-    value = as.numeric(dnr_res[[val_nm]][hit])
-  )
-  data.table::set(
-    work,
-    j = "..dnr_sd",
-    value = as.numeric(dnr_res[["value_sd_log"]][hit])
-  )
-  data.table::set(
-    work,
-    j = "..dnr_status",
-    value = as.character(dnr_res[["imputation_status"]][hit])
-  )
+  work$..dnr_val <- as.numeric(dnr_res[[val_nm]][hit])
+  work$..dnr_sd <- as.numeric(dnr_res[["value_sd_log"]][hit])
+  work$..dnr_status <- as.character(dnr_res[["imputation_status"]][hit])
   work
 }
 
@@ -823,40 +693,146 @@ impute_whep_panel <- function(
 }
 
 .pm_build_peer_index <- function(work) {
-  keep_pos <- work[["..kind"]] == "anchor" &
-    work[["..val_raw"]] > 0 &
-    !work[["..weak_obs"]]
-  pos <- work[keep_pos, ]
-  if (nrow(pos) == 0L) {
-    return(list())
+  keep_pos <- which(
+    work$..kind == "anchor" &
+      work$..val_raw > 0 &
+      !work$..weak_obs
+  )
+  n_pos <- length(keep_pos)
+  if (n_pos < 2L) {
+    return(list(empty = TRUE))
   }
-  data.table::setorderv(pos, c("..seg_key", "..year"))
 
-  n <- nrow(pos)
-  if (n < 2L) {
-    return(list())
-  }
-  same_seg <- pos$..seg_key[-1L] == pos$..seg_key[-n]
-  consec <- (pos$..year[-1L] - pos$..year[-n]) == 1L
+  sk <- work$..seg_key[keep_pos]
+  yr <- work$..year[keep_pos]
+  ord <- order(sk, yr, method = "radix")
+  pos_idx <- keep_pos[ord]
+  sk_s <- sk[ord]
+  yr_s <- yr[ord]
+
+  same_seg <- sk_s[-1L] == sk_s[-n_pos]
+  consec <- (yr_s[-1L] - yr_s[-n_pos]) == 1L
   keep <- which(same_seg & consec)
   if (length(keep) == 0L) {
-    return(list())
+    return(list(empty = TRUE))
   }
 
-  g_vals <- log(pos$..val_raw[keep + 1L]) - log(pos$..val_raw[keep])
-  g_dt <- data.table::data.table(
-    peer_id = pos$..peer_id[keep + 1L],
-    year = pos$..year[keep + 1L],
-    series_id = pos$..series_id[keep + 1L],
-    g = g_vals
+  i0 <- pos_idx[keep]
+  i1 <- pos_idx[keep + 1L]
+  g_vals <- log(work$..val_raw[i1]) - log(work$..val_raw[i0])
+  fin <- is.finite(g_vals)
+  if (!any(fin)) {
+    return(list(empty = TRUE))
+  }
+  i1 <- i1[fin]
+  g_vals <- g_vals[fin]
+  p_vec <- work$..peer_id[i1]
+  y_vec <- work$..year[i1]
+  s_vec <- work$..series_id[i1]
+
+  u_peers <- unique(p_vec)
+  n_peers <- length(u_peers)
+  y_min <- min(y_vec)
+  y_max <- max(y_vec)
+  n_yrs <- y_max - y_min + 1L
+
+  if (as.numeric(n_peers) * n_yrs > 2000000) {
+    keys <- paste0(p_vec, "\x1e", y_vec)
+    tbl <- split(
+      data.table::data.table(series_id = s_vec, g = g_vals),
+      keys
+    )
+    return(list(
+      empty = FALSE,
+      dense = FALSE,
+      env = list2env(tbl, hash = TRUE, parent = emptyenv())
+    ))
+  }
+
+  peer_int <- match(p_vec, u_peers)
+  yr_off <- y_vec - y_min + 1L
+  b_id <- peer_int + (yr_off - 1L) * n_peers
+  ord_g <- order(b_id, g_vals, method = "radix")
+  b_id_s <- b_id[ord_g]
+  g_s <- g_vals[ord_g]
+  s_s <- s_vec[ord_g]
+  p_s <- peer_int[ord_g]
+  y_s <- yr_off[ord_g]
+  n_g <- length(b_id_s)
+
+  b_starts <- which(c(TRUE, b_id_s[-1L] != b_id_s[-n_g]))
+  b_ends <- c(b_starts[-1L] - 1L, n_g)
+  b_lens <- b_ends - b_starts + 1L
+  b_vals <- b_id_s[b_starts]
+
+  mid1 <- b_starts + (b_lens - 1L) %/% 2L
+  mid2 <- b_starts + b_lens %/% 2L
+  med_all <- matrix(NA_real_, nrow = n_peers, ncol = n_yrs)
+  n_all <- matrix(0L, nrow = n_peers, ncol = n_yrs)
+  med_all[b_vals] <- 0.5 * (g_s[mid1] + g_s[mid2])
+  n_all[b_vals] <- b_lens
+
+  row_b <- rep.int(seq_along(b_starts), b_lens)
+  rk <- seq_len(n_g) - b_starts[row_b] + 1L
+  n_b <- b_lens[row_b]
+  s0 <- b_starts[row_b] - 1L
+  loo_med <- rep(NA_real_, n_g)
+
+  ge2 <- n_b >= 2L
+  if (any(ge2)) {
+    k_v <- n_b %/% 2L
+    is_ev <- ge2 & ((n_b %% 2L) == 0L)
+    if (any(is_ev)) {
+      ev_i <- which(is_ev)
+      pos_e <- s0[ev_i] +
+        ifelse(rk[ev_i] <= k_v[ev_i], k_v[ev_i] + 1L, k_v[ev_i])
+      loo_med[ev_i] <- g_s[pos_e]
+    }
+    is_od <- ge2 & ((n_b %% 2L) == 1L)
+    if (any(is_od)) {
+      od_i <- which(is_od)
+      ko <- k_v[od_i]
+      rko <- rk[od_i]
+      s0o <- s0[od_i]
+      lo_p <- s0o + ifelse(rko <= ko, ko + 1L, ko)
+      hi_p <- s0o + ifelse(rko <= ko + 1L, ko + 2L, ko + 1L)
+      loo_med[od_i] <- 0.5 * (g_s[lo_p] + g_s[hi_p])
+    }
+  }
+
+  u_ser <- unique(s_s)
+  s_int <- match(s_s, u_ser)
+  ord_s <- order(s_int, method = "radix")
+  s_int_o <- s_int[ord_s]
+  ov_starts <- which(c(TRUE, s_int_o[-1L] != s_int_o[-n_g]))
+  ov_ends <- c(ov_starts[-1L] - 1L, n_g)
+
+  peer_map <- list2env(
+    as.list(stats::setNames(seq_along(u_peers), u_peers)),
+    hash = TRUE,
+    parent = emptyenv()
   )
-  g_dt <- g_dt[is.finite(g_dt$g)]
-  if (nrow(g_dt) == 0L) {
-    return(list())
-  }
+  ser_map <- list2env(
+    as.list(stats::setNames(seq_along(u_ser), u_ser)),
+    hash = TRUE,
+    parent = emptyenv()
+  )
 
-  keys <- paste0(g_dt$peer_id, "\x1e", g_dt$year)
-  split(data.table::data.table(series_id = g_dt$series_id, g = g_dt$g), keys)
+  list(
+    empty = FALSE,
+    dense = TRUE,
+    y_min = y_min,
+    n_yrs = n_yrs,
+    med_all = med_all,
+    n_all = n_all,
+    peer_map = peer_map,
+    ser_map = ser_map,
+    ov_starts = ov_starts,
+    ov_ends = ov_ends,
+    ov_yr = y_s[ord_s],
+    ov_peer = p_s[ord_s],
+    ov_med = loo_med[ord_s]
+  )
 }
 
 .pm_compute_peer_drift <- function(
@@ -870,28 +846,75 @@ impute_whep_panel <- function(
   g_peer <- rep(0, tt)
   g_raw <- rep(0, tt)
   has_peer <- rep(FALSE, tt)
-  if (tt < 2L || length(peer_index) == 0L) {
+  if (tt < 2L || is.null(peer_index) || isTRUE(peer_index$empty)) {
     return(list(g_peer = g_peer, g_raw = g_raw, has_peer = has_peer))
   }
 
-  keys <- paste0(peer_id, "\x1e", grid_years)
   min_d <- as.integer(opt$peer_min_donors)
   shrink <- opt$peer_shrink
 
-  for (t in 2:tt) {
-    entry <- peer_index[[keys[[t]]]]
-    if (is.null(entry)) {
-      next
+  if (!isTRUE(peer_index$dense)) {
+    keys <- paste0(peer_id, "\x1e", grid_years)
+    for (t in 2:tt) {
+      entry <- get0(keys[[t]], envir = peer_index$env, inherits = FALSE)
+      if (is.null(entry)) {
+        next
+      }
+      donors <- entry$g[entry$series_id != series_id]
+      n_d <- length(donors)
+      if (n_d >= min_d) {
+        raw_med <- .irp_fast_median(donors)
+        shrunk <- raw_med * (n_d / (n_d + shrink))
+        g_raw[[t]] <- max(-0.35, min(0.35, raw_med))
+        g_peer[[t]] <- max(-0.35, min(0.35, shrunk))
+        has_peer[[t]] <- TRUE
+      }
     }
-    donors <- entry$g[entry$series_id != series_id]
-    n_d <- length(donors)
-    if (n_d >= min_d) {
-      raw_med <- stats::median(donors)
-      shrunk <- raw_med * (n_d / (n_d + shrink))
-      g_raw[[t]] <- max(-0.35, min(0.35, raw_med))
-      g_peer[[t]] <- max(-0.35, min(0.35, shrunk))
-      has_peer[[t]] <- TRUE
+    return(list(g_peer = g_peer, g_raw = g_raw, has_peer = has_peer))
+  }
+
+  p_i <- get0(peer_id, envir = peer_index$peer_map, inherits = FALSE)
+  if (is.null(p_i)) {
+    return(list(g_peer = g_peer, g_raw = g_raw, has_peer = has_peer))
+  }
+
+  y_min <- peer_index$y_min
+  n_yrs <- peer_index$n_yrs
+  t_min <- grid_years[[1L]]
+  yr_off <- grid_years[-1L] - y_min + 1L
+  in_rng <- yr_off >= 1L & yr_off <= n_yrs
+  if (!any(in_rng)) {
+    return(list(g_peer = g_peer, g_raw = g_raw, has_peer = has_peer))
+  }
+
+  med_v <- rep(NA_real_, tt - 1L)
+  nd_v <- integer(tt - 1L)
+  med_v[in_rng] <- peer_index$med_all[p_i, yr_off[in_rng]]
+  nd_v[in_rng] <- peer_index$n_all[p_i, yr_off[in_rng]]
+
+  s_i <- get0(series_id, envir = peer_index$ser_map, inherits = FALSE)
+  if (!is.null(s_i)) {
+    o_idx <- seq.int(peer_index$ov_starts[[s_i]], peer_index$ov_ends[[s_i]])
+    o_peer <- peer_index$ov_peer[o_idx]
+    o_yr <- peer_index$ov_yr[o_idx]
+    pos <- (o_yr + y_min - 1L) - t_min
+    hit <- (o_peer == p_i) & pos >= 1L & pos <= (tt - 1L)
+    if (any(hit)) {
+      hp <- pos[hit]
+      med_v[hp] <- peer_index$ov_med[o_idx[hit]]
+      nd_v[hp] <- nd_v[hp] - 1L
     }
+  }
+
+  ok <- which(nd_v >= min_d)
+  if (length(ok) > 0L) {
+    raw_med <- med_v[ok]
+    n_d <- nd_v[ok]
+    shrunk <- raw_med * (n_d / (n_d + shrink))
+    t_idx <- ok + 1L
+    g_raw[t_idx] <- pmax.int(-0.35, pmin.int(0.35, raw_med))
+    g_peer[t_idx] <- pmax.int(-0.35, pmin.int(0.35, shrunk))
+    has_peer[t_idx] <- TRUE
   }
   list(g_peer = g_peer, g_raw = g_raw, has_peer = has_peer)
 }
@@ -992,11 +1015,8 @@ impute_whep_panel <- function(
   i1 <- obs_idx[-n_obs]
   i2 <- obs_idx[-1L]
   if (!is.null(active_drift)) {
-    cov_ok <- vapply(
-      seq_along(i1),
-      function(k) all(active_drift[(i1[[k]] + 1L):i2[[k]]]),
-      logical(1L)
-    )
+    bad_cs <- c(0L, cumsum(!active_drift))
+    cov_ok <- (bad_cs[i2 + 1L] - bad_cs[i1 + 1L]) == 0L
     if (sum(cov_ok) < 2L) {
       return(0.05^2)
     }
@@ -1007,17 +1027,34 @@ impute_whep_panel <- function(
   net <- (y_grid[i2] - y_grid[i1]) - (cum_d[i2] - cum_d[i1])
   e_std <- net / sqrt(h)
 
-  sd_mad <- stats::mad(e_std, center = 0)
   abs_e <- abs(e_std)
-  cut95 <- stats::quantile(abs_e, probs = 0.95, names = FALSE)
+  m <- length(abs_e)
+  mid <- (m + 1L) %/% 2L
+  idx95 <- 1 + 0.95 * (m - 1)
+  lo95 <- as.integer(floor(idx95))
+  hi95 <- as.integer(ceiling(idx95))
+  p_idx <- if ((m %% 2L) == 1L) {
+    unique(c(mid, lo95, hi95))
+  } else {
+    unique(c(mid, mid + 1L, lo95, hi95))
+  }
+  s_abs <- sort.int(abs_e, partial = p_idx)
+  med_abs <- if ((m %% 2L) == 1L) {
+    s_abs[[mid]]
+  } else {
+    0.5 * (s_abs[[mid]] + s_abs[[mid + 1L]])
+  }
+  sd_mad <- 1.4826 * med_abs
+  cut95 <- s_abs[[lo95]] + (idx95 - lo95) * (s_abs[[hi95]] - s_abs[[lo95]])
+
   e_trim <- e_std[abs_e <= cut95]
   if (length(e_trim) == 0L) {
     e_trim <- e_std
   }
-  sd_rms <- sqrt(mean(e_trim^2))
+  sd_rms <- sqrt(sum(e_trim * e_trim) / length(e_trim))
   sd_blend <- 0.5 * sd_mad + 0.5 * sd_rms
 
-  r_pair_med <- stats::median((r_grid[i1] + r_grid[i2]) / h)
+  r_pair_med <- .irp_fast_median((r_grid[i1] + r_grid[i2]) / h)
   max(0.02^2, sd_blend^2 - r_pair_med)
 }
 
@@ -1100,7 +1137,7 @@ impute_whep_panel <- function(
 
   list(
     mean = m_smooth,
-    sd_latent = sqrt(pmax(p_smooth, 0)),
+    sd_latent = sqrt(pmax.int(p_smooth, 0)),
     q_base = q_base
   )
 }
@@ -1138,7 +1175,7 @@ impute_whep_panel <- function(
   if (any(is_int)) {
     prev_y <- anchor_yrs[idx_left[is_int]]
     next_y <- anchor_yrs[idx_left[is_int] + 1L]
-    dist[is_int] <- as.integer(pmin(
+    dist[is_int] <- as.integer(pmin.int(
       years[is_int] - prev_y,
       next_y - years[is_int]
     ))
@@ -1621,78 +1658,6 @@ impute_whep_panel <- function(
   .pm_apply_horizon_caps(st, filled_mask, opt)
 }
 
-.pm_impute_segment_state <- function(seg_df, method, opt, peer_index, z) {
-  st <- .pm_init_segment_state(seg_df)
-
-  if (identical(method, "leave_open")) {
-    if (any(st$is_anchor)) {
-      anc <- st$is_anchor
-      st$val_est[anc] <- st$raw[anc]
-      st$val_out[anc] <- st$raw[anc]
-      st$sd_log[anc] <- 0
-      st$lower[anc] <- st$raw[anc]
-      st$upper[anc] <- st$raw[anc]
-    }
-    return(st)
-  }
-
-  if (identical(method, "donor_share")) {
-    return(.pm_fill_donor_segment(st, seg_df, opt, z))
-  }
-
-  if (!any(st$is_anchor)) {
-    return(st)
-  }
-
-  is_prob <- method %in% c("ssm_peer", "ssm_local", "ssm_proxy", "kalman_llt")
-
-  if (!any(st$is_miss) && !opt$denoise_observed) {
-    anc <- st$is_anchor
-    st$val_est[anc] <- st$raw[anc]
-    st$val_out[anc] <- st$raw[anc]
-    if (is_prob) {
-      st$sd_log[anc] <- st$obs_sd[anc]
-      st$lower[anc] <- st$raw[anc] * exp(-z * st$sd_log[anc])
-      st$upper[anc] <- st$raw[anc] * exp(z * st$sd_log[anc])
-    } else {
-      st$sd_log[anc] <- 0
-      st$lower[anc] <- st$raw[anc]
-      st$upper[anc] <- st$raw[anc]
-    }
-    return(st)
-  }
-
-  if (is_prob) {
-    st <- .pm_fill_prob_segment(st, seg_df, method, opt, peer_index, z)
-  } else {
-    st <- .pm_fill_det_segment(st, method, opt, z)
-  }
-
-  .pm_apply_horizon_caps(st, st$is_miss, opt)
-}
-
-.pm_impute_segment <- function(seg_df, method, opt, peer_index) {
-  z <- stats::qnorm(0.5 + opt$level / 2)
-  st <- .pm_impute_segment_state(seg_df, method, opt, peer_index, z)
-  .pm_pack_state(seg_df$..row_ord, st, method)
-}
-
-.pm_pack_state <- function(row_ord, st, method) {
-  .pm_pack_segment_res(
-    row_ord,
-    st$val_out,
-    st$raw,
-    st$val_est,
-    st$status,
-    method,
-    st$sd_log,
-    st$lower,
-    st$upper,
-    st$dist,
-    st$gap_pos
-  )
-}
-
 .pm_fit_ssm_segment <- function(seg_df, is_anchor, method, opt, peer_index) {
   yrs <- seg_df$..year
   t_min <- min(yrs)
@@ -1769,88 +1734,13 @@ impute_whep_panel <- function(
     active_drift = active_drift,
     extra_q = extra_q
   )
-  r_med <- stats::median(r_grid[is.finite(r_grid)])
+  r_med <- .irp_fast_median(r_grid[is.finite(r_grid)])
 
   list(
     mean = rts$mean[row_pos],
     sd_latent = rts$sd_latent[row_pos],
     r_med = r_med
   )
-}
-
-.pm_pack_segment_res <- function(
-  row_ord,
-  val_out,
-  val_raw,
-  val_est,
-  status,
-  method,
-  sd_log,
-  lower,
-  upper,
-  dist,
-  gap_pos
-) {
-  list(
-    ..row_ord = row_ord,
-    ..val_out = val_out,
-    value_raw = val_raw,
-    value_estimate = val_est,
-    status = status,
-    method = rep(method, length(row_ord)),
-    sd_log = sd_log,
-    lower = lower,
-    upper = upper,
-    distance = as.integer(dist),
-    gap_position = gap_pos
-  )
-}
-
-.pm_finalize_impute_vecs <- function(
-  row_ord,
-  val_raw,
-  val_out,
-  val_est,
-  status,
-  method,
-  sd_log,
-  lower,
-  upper,
-  dist,
-  gap_pos,
-  data,
-  val_nm
-) {
-  out <- .panel_as_tibble(data)[row_ord, , drop = FALSE]
-  out[[val_nm]] <- val_out
-  out$value_raw <- val_raw
-  out$value_estimate <- val_est
-  out$status <- status
-  out$method <- rep(method, length(row_ord))
-  out$sd_log <- sd_log
-  out$lower <- lower
-  out$upper <- upper
-  out$distance <- as.integer(dist)
-  out$gap_position <- gap_pos
-  out
-}
-
-.pm_finalize_impute_output <- function(work, res_dt, data, val_nm) {
-  idx <- match(work$..row_ord, res_dt$..row_ord)
-  res_ord <- res_dt[idx, ]
-
-  out <- .panel_as_tibble(data)[work$..row_ord, , drop = FALSE]
-  out[[val_nm]] <- res_ord$..val_out
-  out$value_raw <- res_ord$value_raw
-  out$value_estimate <- res_ord$value_estimate
-  out$status <- res_ord$status
-  out$method <- res_ord$method
-  out$sd_log <- res_ord$sd_log
-  out$lower <- res_ord$lower
-  out$upper <- res_ord$upper
-  out$distance <- res_ord$distance
-  out$gap_position <- res_ord$gap_position
-  out
 }
 
 .pm_empty_impute_output <- function(data, val_nm) {
@@ -1908,4 +1798,190 @@ impute_whep_panel <- function(
   }
   step_sd <- c(0, 0.5 * (sd_grid[-tt] + sd_grid[-1L]))
   step_sd^2
+}
+
+.irp_fast_median <- function(x) {
+  m <- length(x)
+  if (m == 0L) {
+    return(NA_real_)
+  }
+  if (m == 1L) {
+    return(as.numeric(x[[1L]]))
+  }
+  if (m == 2L) {
+    return(0.5 * (x[[1L]] + x[[2L]]))
+  }
+  mid <- (m + 1L) %/% 2L
+  if ((m %% 2L) == 1L) {
+    sort.int(x, partial = mid)[[mid]]
+  } else {
+    s <- sort.int(x, partial = c(mid, mid + 1L))
+    0.5 * (s[[mid]] + s[[mid + 1L]])
+  }
+}
+
+.irp_pm_solve_seg <- function(
+  seg_df,
+  method,
+  opt,
+  peer_index,
+  z,
+  is_prob,
+  is_donor
+) {
+  st <- .pm_init_segment_state(seg_df)
+  if (identical(method, "leave_open")) {
+    if (any(st$is_anchor)) {
+      anc <- st$is_anchor
+      st$val_est[anc] <- st$raw[anc]
+      st$val_out[anc] <- st$raw[anc]
+      st$sd_log[anc] <- 0
+      st$lower[anc] <- st$raw[anc]
+      st$upper[anc] <- st$raw[anc]
+    }
+    return(st)
+  }
+  if (is_donor) {
+    return(.pm_fill_donor_segment(st, seg_df, opt, z))
+  }
+  if (!any(st$is_anchor)) {
+    return(st)
+  }
+  if (!any(st$is_miss) && !opt$denoise_observed) {
+    anc <- st$is_anchor
+    st$val_est[anc] <- st$raw[anc]
+    st$val_out[anc] <- st$raw[anc]
+    if (is_prob) {
+      st$sd_log[anc] <- st$obs_sd[anc]
+      st$lower[anc] <- st$raw[anc] * exp(-z * st$sd_log[anc])
+      st$upper[anc] <- st$raw[anc] * exp(z * st$sd_log[anc])
+    } else {
+      st$sd_log[anc] <- 0
+      st$lower[anc] <- st$raw[anc]
+      st$upper[anc] <- st$raw[anc]
+    }
+    return(st)
+  }
+  if (is_prob) {
+    st <- .pm_fill_prob_segment(st, seg_df, method, opt, peer_index, z)
+  } else {
+    st <- .pm_fill_det_segment(st, method, opt, z)
+  }
+  .pm_apply_horizon_caps(st, st$is_miss, opt)
+}
+
+.irp_pm_run_segments <- function(work, val_nm, method, opt, peer_index) {
+  n <- work$n
+  if (!is.null(work$..seg_grp)) {
+    grp <- work$..seg_grp
+    run_starts <- if (n == 1L) 1L else c(1L, which(grp[-1L] != grp[-n]) + 1L)
+    run_ends <- c(run_starts[-1L] - 1L, n)
+    is_contig <- TRUE
+    n_seg <- length(run_starts)
+    idx_list <- NULL
+  } else {
+    sk <- work$..seg_key
+    run_starts <- if (n == 1L) 1L else which(c(TRUE, sk[-1L] != sk[-n]))
+    run_keys <- sk[run_starts]
+    is_contig <- !anyDuplicated(run_keys)
+
+    if (is_contig) {
+      run_ends <- c(run_starts[-1L] - 1L, n)
+      n_seg <- length(run_starts)
+      idx_list <- NULL
+    } else {
+      idx_list <- unname(split(seq_len(n), sk))
+      n_seg <- length(idx_list)
+    }
+  }
+
+  z <- stats::qnorm(0.5 + opt$level / 2)
+  is_prob <- method %in% c("ssm_peer", "ssm_local", "ssm_proxy", "kalman_llt")
+  is_proxy <- identical(method, "ssm_proxy")
+  is_donor <- identical(method, "donor_share")
+  has_pbeta <- is_proxy && !is.null(work$..proxy_beta)
+  has_psd <- is_proxy && !is.null(work$..proxy_sd)
+
+  yr_all <- work$..year
+  raw_all <- work$..val_raw
+  kind_all <- work$..kind
+  sd_all <- work$..obs_sd
+  peer_all <- work$..peer_id
+  ser_all <- work$..series_id
+  prx_all <- work$..proxy
+  pb_all <- work$..proxy_beta
+  psd_all <- work$..proxy_sd
+  dv_all <- work$..dnr_val
+  ds_all <- work$..dnr_sd
+  dst_all <- work$..dnr_status
+
+  val_out <- raw_all
+  val_est <- rep(NA_real_, n)
+  status_out <- rep("unfilled", n)
+  sd_log_out <- rep(NA_real_, n)
+  lower_out <- rep(NA_real_, n)
+  upper_out <- rep(NA_real_, n)
+  dist_out <- rep(NA_integer_, n)
+  gap_pos_out <- rep("unanchored", n)
+
+  for (i in seq_len(n_seg)) {
+    idx <- if (is_contig) {
+      seq.int(run_starts[[i]], run_ends[[i]])
+    } else {
+      idx_list[[i]]
+    }
+    seg_df <- list(
+      ..row_ord = idx,
+      ..year = yr_all[idx],
+      ..val_raw = raw_all[idx],
+      ..kind = kind_all[idx],
+      ..obs_sd = sd_all[idx],
+      ..peer_id = if (is.null(peer_all)) "__none__" else peer_all[[idx[[1L]]]],
+      ..series_id = if (is.null(ser_all)) "" else ser_all[[idx[[1L]]]]
+    )
+    if (is_proxy) {
+      seg_df$..proxy <- prx_all[idx]
+      if (has_pbeta) {
+        seg_df$..proxy_beta <- pb_all[idx]
+      }
+      if (has_psd) {
+        seg_df$..proxy_sd <- psd_all[idx]
+      }
+    } else if (is_donor) {
+      seg_df$..dnr_val <- dv_all[idx]
+      seg_df$..dnr_sd <- ds_all[idx]
+      seg_df$..dnr_status <- dst_all[idx]
+    }
+
+    st <- .irp_pm_solve_seg(
+      seg_df,
+      method,
+      opt,
+      peer_index,
+      z,
+      is_prob,
+      is_donor
+    )
+    val_out[idx] <- st$val_out
+    val_est[idx] <- st$val_est
+    status_out[idx] <- st$status
+    sd_log_out[idx] <- st$sd_log
+    lower_out[idx] <- st$lower
+    upper_out[idx] <- st$upper
+    dist_out[idx] <- as.integer(st$dist)
+    gap_pos_out[idx] <- st$gap_pos
+  }
+
+  out <- work$sorted
+  out[[val_nm]] <- val_out
+  out$value_raw <- raw_all
+  out$value_estimate <- val_est
+  out$status <- status_out
+  out$method <- rep(method, n)
+  out$sd_log <- sd_log_out
+  out$lower <- lower_out
+  out$upper <- upper_out
+  out$distance <- dist_out
+  out$gap_position <- gap_pos_out
+  out
 }

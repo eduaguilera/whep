@@ -1200,3 +1200,71 @@ test_that("calculate_crop_* handle zero-row inputs and reject invalid ipcc_crop_
     class = "rlang_error"
   )
 })
+
+test_that("calculate_crop_npp matches chained residues and roots across regimes and regions", {
+  x <- tibble::tribble(
+    ~item_prod_code, ~production_t, ~area_ha, ~water_regime, ~year, ~region_hanpp,        ~n_input_kg_ha, ~npp_potential_dm_t_ha,
+    "15",            120,           40,       "Irrigated",   1975L, "West Europe",        150,            8.5,
+    "27",            200,           50,       "Irrigated",   1975L, "East Asia",          120,            9.0,
+    "56",            180,           30,       "Rainfed",     1995L, "Sub-saharan Africa", 20,             6.0,
+    "328",           90,            45,       "Mixed",       2005L, "South and Central Asia", 60,         7.0,
+    "711",           30,            10,       "Rainfed",     2015L, NA_character_,        40,             5.0,
+    "15",            NA_real_,      0,        "Rainfed",     2015L, "West Europe",        10,             8.0
+  )
+
+  direct <- whep::calculate_crop_npp(x)
+  chained <- x |>
+    whep::calculate_crop_residues() |>
+    whep::calculate_crop_roots() |>
+    dplyr::mutate(crop_npp_dm_t = product_dm_t + residue_dm_t + root_dm_t)
+
+  testthat::expect_identical(direct, chained)
+
+  # Group-mean weed scaling fills missing crop-years inside a group while an
+  # all-missing group stays NA_real_ rather than NaN.
+  comp_in <- direct |>
+    dplyr::bind_rows(tibble::tibble(
+      item_prod_code = "NOPE",
+      production_t = 10,
+      area_ha = 5,
+      water_regime = "Rainfed",
+      year = 1800L,
+      region_hanpp = "West Europe",
+      n_input_kg_ha = 10,
+      npp_potential_dm_t_ha = 5,
+      product_dm_t = 0,
+      yield_dm_t_ha = 0,
+      method_residue_group = "unmapped_uncorrected",
+      residue_dm_t = 0,
+      method_residue = "ensemble",
+      method_residue_anchor = "ensemble",
+      method_ipcc_crop_scope = "core",
+      method_root_n_group = "unmapped_wheat_reference",
+      method_root_irrigation = "except_paddy",
+      root_dm_t = 0,
+      method_root = "ensemble",
+      crop_npp_dm_t = 0
+    ))
+  comp <- suppressWarnings(whep::calculate_crop_npp_components(
+    comp_in,
+    .by = c("region_hanpp", "year")
+  ))
+  testthat::expect_true(is.na(comp$weed_scaling[nrow(comp)]))
+  testthat::expect_false(is.nan(comp$weed_scaling[nrow(comp)]))
+  testthat::expect_identical(
+    comp$method_weed_npp[nrow(comp)],
+    "absent_zero"
+  )
+  testthat::expect_equal(
+    comp$total_npp_c_t,
+    comp$crop_npp_c_t + comp$weed_npp_c_t,
+    tolerance = 1e-12
+  )
+
+  empty_comp <- suppressWarnings(whep::calculate_crop_npp_components(
+    comp_in[0L, , drop = FALSE],
+    .by = c("region_hanpp", "year")
+  ))
+  testthat::expect_identical(nrow(empty_comp), 0L)
+  testthat::expect_identical(names(empty_comp), names(comp))
+})

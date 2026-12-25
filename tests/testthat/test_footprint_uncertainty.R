@@ -176,3 +176,160 @@ testthat::test_that("valid custom probs are honoured", {
   testthat::expect_true(res$q_low <= res$q_med)
   testthat::expect_true(res$q_med <= res$q_high)
 })
+
+testthat::test_that("propagate_fp_uncertainty aggregates duplicates and zero-fills absent cells", {
+  # Cell (2, 20) appears only when ext[2] exceeds threshold; cell (1, 10)
+  # receives two flow rows per draw that must sum before draw summarisation.
+  run_fn <- function(ext) {
+    rows <- tibble::tibble(
+      target_area = c(1L, 1L),
+      target_item = c(10L, 10L),
+      value = c(ext[1] * 0.6, ext[1] * 0.4)
+    )
+    if (ext[2] > 42) {
+      rows <- dplyr::bind_rows(
+        rows,
+        tibble::tibble(target_area = 2L, target_item = 20L, value = ext[2])
+      )
+    }
+    rows
+  }
+  probs <- c(0.1, 0.5, 0.9)
+  res <- whep::propagate_fp_uncertainty(
+    run_fn,
+    extensions = c(60, 40),
+    cov = c(0.15, 0.25),
+    options = list(n = 40L, seed = 99L, probs = probs)
+  )
+
+  # Recompute draws explicitly to verify exact mean, sd, cv, and type-7 quantiles.
+  fac <- withr::with_preserve_seed({
+    set.seed(99L)
+    whep:::.lognormal_factors(c(0.15, 0.25), 2L, 40L)
+  })
+  c1 <- 60 * fac[1L, ]
+  raw2 <- 40 * fac[2L, ]
+  c2 <- ifelse(raw2 > 42, raw2, 0)
+  testthat::expect_equal(res$target_area, c(1L, 2L))
+  testthat::expect_equal(res$target_item, c(10L, 20L))
+  testthat::expect_equal(res$mean, c(mean(c1), mean(c2)), tolerance = 1e-12)
+  testthat::expect_equal(
+    res$sd,
+    c(stats::sd(c1), stats::sd(c2)),
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    res$q_low,
+    c(
+      stats::quantile(c1, probs[1L], names = FALSE),
+      stats::quantile(c2, probs[1L], names = FALSE)
+    ),
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    res$q_med,
+    c(
+      stats::quantile(c1, probs[2L], names = FALSE),
+      stats::quantile(c2, probs[2L], names = FALSE)
+    ),
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    res$q_high,
+    c(
+      stats::quantile(c1, probs[3L], names = FALSE),
+      stats::quantile(c2, probs[3L], names = FALSE)
+    ),
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("propagate_fp_uncertainty handles single draw, empty draws, and NA values", {
+  one <- whep::propagate_fp_uncertainty(
+    .linear_run_fn(),
+    extensions = c(60, 40),
+    cov = 0.2,
+    options = list(n = 1L, seed = 5L)
+  )
+  testthat::expect_equal(nrow(one), 1L)
+  testthat::expect_true(is.na(one$sd))
+  testthat::expect_true(is.na(one$cv))
+  testthat::expect_equal(one$q_low, one$mean)
+  testthat::expect_equal(one$q_med, one$mean)
+  testthat::expect_equal(one$q_high, one$mean)
+
+  empty_fn <- function(ext) {
+    tibble::tibble(
+      target_area = integer(),
+      target_item = integer(),
+      value = numeric()
+    )
+  }
+  empty_res <- whep::propagate_fp_uncertainty(
+    empty_fn,
+    extensions = c(60, 40),
+    cov = 0.2,
+    options = list(n = 5L, seed = 1L)
+  )
+  testthat::expect_equal(nrow(empty_res), 0L)
+  testthat::expect_named(
+    empty_res,
+    c(
+      "target_area",
+      "target_item",
+      "mean",
+      "sd",
+      "cv",
+      "q_low",
+      "q_med",
+      "q_high"
+    )
+  )
+
+  na_fn <- function(ext) {
+    tibble::tibble(target_area = 1L, target_item = 10L, value = NA_real_)
+  }
+  testthat::expect_error(
+    whep::propagate_fp_uncertainty(
+      na_fn,
+      extensions = c(60, 40),
+      cov = 0.1,
+      options = list(n = 3L, seed = 1L)
+    ),
+    "missing values"
+  )
+})
+
+testthat::test_that("combine_cov vector fast path matches matrix path and sensitivity handles zero base", {
+  v1 <- c(0.1, 0.2, NA_real_, 0.3)
+  v2 <- c(0.4, 0.0, 0.2, 0.4)
+  v3 <- c(0.2, 0.3, 0.1, 0.0)
+  mat_res <- whep::combine_cov(cbind(v1, v2, v3))
+  vec_res <- whep::combine_cov(v1, v2, v3)
+  testthat::expect_equal(vec_res, mat_res, tolerance = 1e-15)
+
+  zero_fn <- function(ext) tibble::tibble(value = 0)
+  sens <- whep::footprint_sensitivity(zero_fn, extensions = c(10, 20))
+  testthat::expect_equal(sens$sector, c(1L, 2L))
+  testthat::expect_true(all(is.na(sens$elasticity)))
+})
+
+testthat::test_that("propagate_fp_uncertainty preserves restricted provenance from run_fn output", {
+  restricted_fn <- function(ext) {
+    whep::whep_carry_access(
+      tibble::tibble(
+        target_area = 1L,
+        target_item = 10L,
+        value = sum(ext),
+        data_access = "restricted"
+      )
+    )
+  }
+  res <- whep::propagate_fp_uncertainty(
+    restricted_fn,
+    extensions = c(60, 40),
+    cov = 0.1,
+    options = list(n = 5L, seed = 1L)
+  )
+  testthat::expect_identical(whep::whep_data_access(res), "restricted")
+})

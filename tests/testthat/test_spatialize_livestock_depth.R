@@ -805,3 +805,84 @@ test_that("depth-1 livestock supports proxy_method = glw3 and resolves competing
   expect_equal(a1$heads, c(7500 * 0.25, 7500 * 0.75), tolerance = 1e-12)
   expect_setequal(out$method_livestock_proxy, "glw3_da")
 })
+
+test_that("cached proxy builds preserve parity on mismatched grids, epochs, and restricted inputs", {
+  fix <- .d1_native_fixture()
+  # Extend to two epochs and multiple species sharing proxy classes
+  cg_epochs <- dplyr::bind_rows(
+    dplyr::mutate(fix$country_grid, start_year = 2000L, end_year = 2010L),
+    dplyr::mutate(fix$country_grid, start_year = 2010L, end_year = 2020L)
+  )
+  ld_multi <- dplyr::bind_rows(
+    dplyr::mutate(fix$livestock_data, year = 2005L),
+    dplyr::mutate(fix$livestock_data, year = 2010L),
+    dplyr::mutate(
+      dplyr::filter(fix$livestock_data, .data$species_group == "cattle"),
+      year = 2005L,
+      species_group = "buffalo",
+      heads = .data$heads * 0.5,
+      enteric_ch4_kt = .data$enteric_ch4_kt * 0.5
+    ),
+    dplyr::mutate(
+      dplyr::filter(fix$livestock_data, .data$species_group == "cattle"),
+      year = 2010L,
+      species_group = "buffalo",
+      heads = .data$heads * 0.5,
+      enteric_ch4_kt = .data$enteric_ch4_kt * 0.5
+    ),
+    dplyr::mutate(
+      dplyr::filter(fix$livestock_data, .data$species_group == "pigs"),
+      year = 2010L,
+      species_group = "other"
+    )
+  )
+  # Mismatched (lon, lat) between pasture and cropland triggers merge fallback
+  gp_multi <- dplyr::bind_rows(
+    dplyr::mutate(fix$gridded_pasture, year = 2005L),
+    fix$gridded_pasture
+  ) |>
+    dplyr::filter(!(.data$lon == 11.75 & .data$year == 2010L))
+  gc_multi <- dplyr::bind_rows(
+    dplyr::mutate(fix$gridded_cropland, year = 2005L),
+    fix$gridded_cropland
+  )
+  sh_multi <- dplyr::bind_rows(
+    dplyr::mutate(fix$admin_shares, year = 2005L),
+    fix$admin_shares
+  )
+  # Mark admin_shares restricted to verify provenance propagation
+  sh_restr <- whep:::.mark_restricted_derived(sh_multi)
+
+  out <- suppressMessages(whep::build_gridded_livestock(
+    livestock_data = ld_multi,
+    gridded_pasture = gp_multi,
+    gridded_cropland = gc_multi,
+    country_grid = cg_epochs,
+    admin_shares = sh_restr,
+    level = 1L,
+    province_weight = "pasture_cropland"
+  ))
+
+  # Restricted provenance propagates through fast path
+  expect_identical(whep::whep_data_access(out), "restricted")
+
+  # Exact conservation of heads and enteric_ch4_kt per (year, polity, group)
+  agg <- out |>
+    dplyr::summarise(
+      heads = sum(.data$heads),
+      enteric_ch4_kt = sum(.data$enteric_ch4_kt),
+      .by = c("year", "polity_code", "species_group")
+    ) |>
+    dplyr::inner_join(
+      ld_multi,
+      by = c("year", "polity_code", "species_group"),
+      suffix = c("_got", "_want")
+    )
+  expect_identical(nrow(agg), nrow(ld_multi))
+  expect_equal(agg$heads_got, agg$heads_want, tolerance = 1e-12)
+  expect_equal(
+    agg$enteric_ch4_kt_got,
+    agg$enteric_ch4_kt_want,
+    tolerance = 1e-12
+  )
+})

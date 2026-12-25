@@ -2411,3 +2411,256 @@ testthat::test_that("vacuous or unmatched stand_frac cannot zero-fill water bala
     )
   )
 })
+
+testthat::test_that("build_water_balance multi-year storage lag and polity weights are invariant to input order", {
+  cells <- tibble::tribble(
+    ~lon, ~lat,
+    9.25, 47.75,
+    -3.25, 40.25,
+    14.75, 48.25
+  )
+  years <- 2000:2002
+  months <- 1:12
+  grid <- tidyr::expand_grid(cells, year = years, month = months)
+
+  mk <- function(val) {
+    dplyr::mutate(grid, value = val)
+  }
+  transp <- mk(30 + (grid$year - 2000L) * 2 + ifelse(grid$lon > 0, 5, 0))
+  evap <- mk(10 + grid$month * 0.2)
+  interc <- mk(4)
+  irrig <- mk(ifelse(grid$lon < 0, 12, 3))
+  seepage <- mk(9)
+  runoff <- mk(20)
+  prec <- mk(65 + (grid$year - 2000L) * 3)
+
+  # Distinct saturation trends per cell and year so year 1 uses Dec - Jan and
+  # years 2-3 use Dec_t - Dec_{t-1}.
+  swc <- tidyr::expand_grid(cells, year = years, month = months, layer = 1:6) |>
+    dplyr::mutate(
+      value = 0.40 -
+        0.005 * (.data$month - 1L) +
+        0.02 * (.data$year - 2000L) +
+        ifelse(.data$lon > 10, 0.03, 0)
+    )
+
+  # Cell 1 splits across two polities; cell 3 has zero weight in one polity.
+  cell_polity <- tibble::tribble(
+    ~lon, ~lat, ~polity_code, ~polity_frac, ~cell_area_ha,
+    9.25, 47.75, "AUT-1919-2025", 0.6, 30000,
+    9.25, 47.75, "ESP-1978-2025", 0.4, 30000,
+    -3.25, 40.25, "ESP-1978-2025", 1.0, 20000,
+    14.75, 48.25, "AUT-1919-2025", 0.0, 25000
+  )
+
+  # Include per-CFT cubes + stand_frac with two bands.
+  cy <- tidyr::expand_grid(cells, year = years)
+  bands_tbl <- tibble::tribble(
+    ~band, ~band_name,
+    1L, "rainfed maize",
+    2L, "irrigated maize"
+  )
+  cyb <- tidyr::expand_grid(cy, bands_tbl)
+  stand_frac <- dplyr::mutate(
+    cyb,
+    value = ifelse(.data$band == 1L, 0.30, 0.20)
+  )
+  cft_b <- dplyr::mutate(
+    cyb,
+    value = ifelse(.data$band == 1L, 0.0, 150 + (.data$year - 2000L) * 10)
+  )
+  cft_g <- dplyr::mutate(
+    cyb,
+    value = ifelse(.data$band == 1L, 250, 180)
+  )
+  cft_nir <- dplyr::mutate(
+    cyb,
+    value = ifelse(.data$band == 1L, 0.0, 90)
+  )
+
+  ordered_in <- list(
+    transp = transp,
+    evap = evap,
+    interc = interc,
+    prec = prec,
+    irrig = irrig,
+    runoff = runoff,
+    seepage = seepage,
+    swc = swc,
+    cft_consump_water_b = cft_b,
+    cft_consump_water_g = cft_g,
+    cft_nir = cft_nir,
+    stand_frac = stand_frac,
+    cell_polity = cell_polity
+  )
+
+  # Shuffle rows on several inputs so non-aligned join paths are exercised.
+  shuffled_in <- ordered_in
+  shuffled_in$prec <- dplyr::slice(prec, rev(seq_len(nrow(prec))))
+  shuffled_in$swc <- dplyr::slice(swc, rev(seq_len(nrow(swc))))
+  shuffled_in$stand_frac <- dplyr::slice(
+    stand_frac,
+    rev(seq_len(nrow(stand_frac)))
+  )
+
+  wb_grid_ord <- whep::build_water_balance(
+    resolution = "grid",
+    bands = "irrigated maize",
+    data = ordered_in
+  )
+  wb_grid_shuf <- whep::build_water_balance(
+    resolution = "grid",
+    bands = "irrigated maize",
+    data = shuffled_in
+  )
+  wb_pol_ord <- whep::build_water_balance(
+    resolution = "polity",
+    bands = "irrigated maize",
+    data = ordered_in
+  )
+  wb_pol_shuf <- whep::build_water_balance(
+    resolution = "polity",
+    bands = "irrigated maize",
+    data = shuffled_in
+  )
+
+  # Exact parity between aligned and shuffled inputs.
+  testthat::expect_equal(
+    dplyr::arrange(
+      wb_grid_ord,
+      .data$year,
+      .data$lon,
+      .data$lat,
+      .data$polity_code
+    ),
+    dplyr::arrange(
+      wb_grid_shuf,
+      .data$year,
+      .data$lon,
+      .data$lat,
+      .data$polity_code
+    ),
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    dplyr::arrange(wb_pol_ord, .data$year, .data$polity_code),
+    dplyr::arrange(wb_pol_shuf, .data$year, .data$polity_code),
+    tolerance = 1e-12
+  )
+
+  # Verify multi-year storage change for cell 1: layer thickness sum = 13000 mm,
+  # porosity = 0.4, so column factor = 5200 mm.
+  # Year 2000: Dec - Jan = -0.055 * 5200 = -286 mm.
+  # Years 2001 & 2002: Dec_t - Dec_{t-1} = +0.02 * 5200 = +104 mm.
+  c1 <- wb_grid_ord |>
+    dplyr::filter(.data$lon == 9.25, .data$polity_code == "AUT-1919-2025") |>
+    dplyr::arrange(.data$year)
+  testthat::expect_equal(
+    c1$soil_water_change_mm,
+    c(-286, 104, 104),
+    tolerance = 1e-10
+  )
+
+  # Verify ESP weighted mean in 2000 uses weights 0.4*30000 = 12000 (cell 1)
+  # and 1.0*20000 = 20000 (cell 2).
+  esp_2000 <- dplyr::filter(
+    wb_pol_ord,
+    .data$year == 2000L,
+    .data$polity_code == "ESP-1978-2025"
+  )
+  c_esp <- dplyr::filter(
+    wb_grid_ord,
+    .data$year == 2000L,
+    .data$polity_code == "ESP-1978-2025"
+  )
+  w_esp <- ifelse(c_esp$lon == 9.25, 12000, 20000)
+  testthat::expect_equal(
+    esp_2000$aet_mm,
+    stats::weighted.mean(c_esp$aet_mm, w_esp),
+    tolerance = 1e-12
+  )
+  testthat::expect_true(is.na(esp_2000$pet_mm))
+})
+
+testthat::test_that("get_soc_climate_drivers multi-year leap days and shuffled inputs agree", {
+  cells <- tibble::tribble(
+    ~lon, ~lat,
+    9.25, 47.75,
+    -3.25, 40.25
+  )
+  # 2000 is a leap year (Feb = 29 days); 2001 is non-leap (Feb = 28 days).
+  months <- tidyr::expand_grid(cells, year = 2000:2001, month = 1:12)
+  base_data <- list(
+    temp = dplyr::mutate(months, value = 8 + .data$month),
+    pet = dplyr::mutate(months, value = 2.0),
+    prec = dplyr::mutate(months, value = 50 + .data$year - 2000L),
+    irrig = dplyr::mutate(months, value = 5),
+    swc = tidyr::expand_grid(months, layer = 1:2) |>
+      dplyr::mutate(value = ifelse(.data$layer == 1L, 0.45, 0.35)),
+    soil_temp = dplyr::mutate(months, temp_soil_c = 7 + 0.5 * .data$month),
+    clay = dplyr::mutate(cells, clay_pct = c(20, 30)),
+    cell_polity = tibble::tribble(
+      ~lon, ~lat, ~polity_code,
+      9.25, 47.75, "AUT-1919-2025",
+      9.25, 47.75, "ESP-1978-2025",
+      -3.25, 40.25, "ESP-1978-2025"
+    ),
+    soil_hydraulic = dplyr::mutate(
+      cells,
+      t_field = 0.30,
+      t_wilt = 0.12,
+      porosity = c(0.42, 0.46)
+    )
+  )
+
+  shuf_data <- base_data
+  shuf_data$pet <- dplyr::slice(
+    base_data$pet,
+    rev(seq_len(nrow(base_data$pet)))
+  )
+  shuf_data$soil_temp <- dplyr::slice(
+    base_data$soil_temp,
+    rev(seq_len(nrow(base_data$soil_temp)))
+  )
+
+  out_ord <- whep::get_soc_climate_drivers(data = base_data)
+  out_shuf <- whep::get_soc_climate_drivers(data = shuf_data)
+
+  testthat::expect_equal(
+    dplyr::arrange(
+      out_ord,
+      .data$year,
+      .data$month,
+      .data$lon,
+      .data$lat,
+      .data$polity_code
+    ),
+    dplyr::arrange(
+      out_shuf,
+      .data$year,
+      .data$month,
+      .data$lon,
+      .data$lat,
+      .data$polity_code
+    ),
+    tolerance = 1e-12
+  )
+
+  feb_2000 <- dplyr::filter(
+    out_ord,
+    .data$year == 2000L,
+    .data$month == 2L,
+    .data$lon == 9.25,
+    .data$polity_code == "AUT-1919-2025"
+  )
+  feb_2001 <- dplyr::filter(
+    out_ord,
+    .data$year == 2001L,
+    .data$month == 2L,
+    .data$lon == 9.25,
+    .data$polity_code == "AUT-1919-2025"
+  )
+  testthat::expect_equal(feb_2000$pet_mm, 2.0 * 29, tolerance = 1e-12)
+  testthat::expect_equal(feb_2001$pet_mm, 2.0 * 28, tolerance = 1e-12)
+  testthat::expect_equal(feb_2000$theta, 0.45 * 0.42, tolerance = 1e-12)
+})

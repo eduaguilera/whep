@@ -59,6 +59,7 @@ testthat::test_that("an unknown class is refused before any file is touched", {
 })
 
 testthat::test_that("a missing file names the output to add to the run", {
+  testthat::skip_if_not_installed("ncdf4")
   dir <- withr::local_tempdir()
   testthat::expect_error(
     whep::read_lpjml_litterfall("nv", run_dir = dir),

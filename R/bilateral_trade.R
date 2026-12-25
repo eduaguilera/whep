@@ -39,6 +39,24 @@
 #'     homogeneous unit as its seed; refuse mixed non-tonnes groups.
 #'
 #'   `example = TRUE` always returns the `"target"` fixture.
+#' @param dedup_unit_policy Whether export-preference deduplication in
+#'   `.clean_bilateral_trade()` matches mirror reports without `unit` or by
+#'   `unit` (`whep#2000`). One of:
+#'   - `"legacy_unitless"` (default): deduplicate on
+#'     `(from_code, to_code, year, item_cbs_code)` without `unit`, keeping
+#'     legacy outputs bit-for-bit identical (Policy 18). When one partner
+#'     reports a dual-unit live-animal flow in `heads` and the other in
+#'     `tonnes`, the exporter's row drops the importer's cross-unit row
+#'     (measured on pinned `bilateral_trade` `20261001T135651Z-ca7b3`: 2,643
+#'     rows across 15 live-animal items in 2014 to 2021, comprising 201 `heads`
+#'     rows totalling 2,749,329 head and 2,442 `tonnes` rows totalling
+#'     7,662,613 t).
+#'   - `"by_unit"`: include `unit` in `.flow_direction_key()` so an exporter's
+#'     `heads` report never suppresses an importer's `tonnes` report (or vice
+#'     versa), while same-unit export and import mirrors still deduplicate by
+#'     export preference.
+#'
+#'   `example = TRUE` always returns the `"legacy_unitless"` fixture.
 #'
 #' @section Which unit seeds a matrix:
 #' Each matrix is balanced onto the CBS `export`/`import` margins of its
@@ -285,10 +303,12 @@ get_bilateral_trade <- function(
   example = FALSE,
   cbs = NULL,
   method_items_not_in_cbs = c("drop", "keep", "abort"),
-  method_seed_unit = c("target", "tonnes", "match_single_unit")
+  method_seed_unit = c("target", "tonnes", "match_single_unit"),
+  dedup_unit_policy = c("legacy_unitless", "by_unit")
 ) {
   method <- rlang::arg_match(method_items_not_in_cbs)
   seed_method <- rlang::arg_match(method_seed_unit)
+  dedup_policy <- rlang::arg_match(dedup_unit_policy)
 
   if (example) {
     return(.example_get_bilateral_trade())
@@ -317,14 +337,17 @@ get_bilateral_trade <- function(
   # held and dropped (#1054).
   btd <- "bilateral_trade" |>
     whep_read_file() |>
-    .clean_bilateral_trade(resolve_legacy = TRUE)
+    .clean_bilateral_trade(
+      resolve_legacy = TRUE,
+      dedup_unit_policy = dedup_policy
+    )
 
   codes <- .get_all_country_codes(btd, cbs)
 
   cli::cli_progress_step(
     "Balancing trade matrices ({nrow(btd)} year-item groups)"
   )
-  btd |>
+  out <- btd |>
     .nest_by_year_item_code(cbs, codes, method, seed_method) |>
     .process_bilateral_trade(codes) |>
     dplyr::select(-total_trade) |>
@@ -335,6 +358,23 @@ get_bilateral_trade <- function(
       method_seed_unit,
       .after = dplyr::last_col()
     )
+  .carry_access_from(out, btd, cbs)
+}
+
+.carry_access_from <- function(out, ...) {
+  inputs <- list(...)
+  for (x in inputs) {
+    if (.has_restricted_access(x)) {
+      return(whep_carry_access(out, x))
+    }
+  }
+  out
+}
+
+.fast_tbl <- function(cols, nr) {
+  attr(cols, "row.names") <- c(NA_integer_, -as.integer(nr))
+  class(cols) <- c("tbl_df", "tbl", "data.frame")
+  cols
 }
 
 .process_bilateral_trade <- function(btd, codes) {
@@ -472,8 +512,16 @@ get_bilateral_trade <- function(
   m,
   code_vals
 ) {
-  r_all <- data.table::chmatch(as.character(flows$from_code), code_vals)
-  c_all <- data.table::chmatch(as.character(flows$to_code), code_vals)
+  from_v <- flows$from_code
+  to_v <- flows$to_code
+  r_all <- data.table::chmatch(
+    if (is.character(from_v)) from_v else as.character(from_v),
+    code_vals
+  )
+  c_all <- data.table::chmatch(
+    if (is.character(to_v)) to_v else as.character(to_v),
+    code_vals
+  )
 
   vals <- as.numeric(flows$value)
   vals[is.na(vals)] <- 0
@@ -543,8 +591,13 @@ get_bilateral_trade <- function(
   estimate[!na_mask] <- 0
 
   balances <- pmax(targets$balanced_export[active] - obs_row_sum, 0)
-  estimate <- .downscale_estimate_matrix(estimate, balances)
-  sub[na_mask] <- estimate[na_mask] * 0.1
+  nr <- nrow(sub)
+  nc <- ncol(sub)
+  row_sums <- .rowSums(estimate, nr, nc, na.rm = TRUE)
+  scale <- rep.int(0.1, nr)
+  needs_scale <- row_sums > 0 & row_sums > balances
+  scale[needs_scale] <- (balances[needs_scale] / row_sums[needs_scale]) * 0.1
+  sub[na_mask] <- (estimate * scale)[na_mask]
   diag(sub) <- 0
   sub
 }
@@ -612,7 +665,12 @@ get_bilateral_trade <- function(
 # Put `build_detailed_trade()`'s bilateral trade table onto the six columns
 # the rest of this file works in (`year`, `from_code`, `to_code`,
 # `item_cbs_code`, `unit`, `value`), resolving legacy pin codes at Boundary 1.
-.clean_bilateral_trade <- function(btd, resolve_legacy = FALSE) {
+.clean_bilateral_trade <- function(
+  btd,
+  resolve_legacy = FALSE,
+  dedup_unit_policy = c("legacy_unitless", "by_unit")
+) {
+  dedup_policy <- rlang::arg_match(dedup_unit_policy)
   cols <- .resolve_btd_geo_cols(btd, resolve_legacy = resolve_legacy)
   if (isTRUE(cols$resolve_legacy)) {
     btd <- .btd_resolve_legacy_polities(btd)
@@ -641,7 +699,7 @@ get_bilateral_trade <- function(
   item_vec <- as.integer(btd$item_cbs_code)
   .report_missing_btd_codes(item_vec)
 
-  slim <- tibble::new_tibble(
+  slim <- .fast_tbl(
     list(
       year = year_vec,
       from_code = from_code,
@@ -651,15 +709,19 @@ get_bilateral_trade <- function(
       value = btd$value,
       element = elem_vec
     ),
-    nrow = length(year_vec)
+    length(year_vec)
   )
-  slim <- .prefer_flow_direction(slim, "export")
+  slim <- .prefer_flow_direction(
+    slim,
+    "export",
+    dedup_unit_policy = dedup_policy
+  )
   if (isTRUE(cols$resolve_legacy)) {
     keep_pol <- !is.na(slim$from_code) & !is.na(slim$to_code)
     slim <- .slice_btd_rows(slim, keep_pol)
   }
   slim$element <- NULL
-  slim
+  .carry_access_from(slim, btd)
 }
 
 .btd_resolve_legacy_polities <- function(btd) {
@@ -764,20 +826,54 @@ get_bilateral_trade <- function(
 
 # Keep all rows with preferred direction (Import, Export)
 # when both of them exist. Otherwise use the one present.
-.prefer_flow_direction <- function(bilateral_trade, direction) {
+.prefer_flow_direction <- function(
+  bilateral_trade,
+  direction,
+  dedup_unit_policy = c("legacy_unitless", "by_unit")
+) {
+  dedup_policy <- rlang::arg_match(dedup_unit_policy)
+  include_unit <- dedup_policy == "by_unit"
+  if (include_unit) {
+    .check_flow_unit_col(bilateral_trade)
+  }
   is_preferred <- bilateral_trade$element == direction
   need_check <- !is_preferred | is.na(is_preferred)
   if (!any(need_check) || !any(is_preferred, na.rm = TRUE)) {
     return(bilateral_trade)
   }
-  key <- .flow_direction_key(bilateral_trade)
+  key <- .flow_direction_key(bilateral_trade, include_unit = include_unit)
   has_preferred <- key[need_check] %in% key[is_preferred]
   keep <- is_preferred
   keep[need_check] <- is_preferred[need_check] | !has_preferred
   .slice_btd_rows(bilateral_trade, keep)
 }
 
-.flow_direction_key <- function(bilateral_trade) {
+.check_flow_unit_col <- function(bilateral_trade) {
+  if (rlang::has_name(bilateral_trade, "unit")) {
+    return(invisible(bilateral_trade))
+  }
+  cli::cli_abort(
+    c(
+      "{.arg dedup_unit_policy} = {.val by_unit} requires a \\
+       {.field unit} column.",
+      "i" = "Columns present: {.field {names(bilateral_trade)}}."
+    ),
+    class = "whep_btd_missing_unit"
+  )
+}
+
+.match_key_index <- function(vec, u_vec) {
+  if (is.character(vec)) {
+    data.table::chmatch(vec, u_vec) - 1L
+  } else {
+    match(vec, u_vec) - 1L
+  }
+}
+
+.flow_direction_key <- function(bilateral_trade, include_unit = FALSE) {
+  if (isTRUE(include_unit)) {
+    .check_flow_unit_col(bilateral_trade)
+  }
   from_vec <- bilateral_trade$from_code
   to_vec <- bilateral_trade$to_code
   year_vec <- bilateral_trade$year
@@ -794,31 +890,52 @@ get_bilateral_trade <- function(
   n_item <- as.numeric(length(u_item))
   card <- n_from * n_to * n_year * n_item
 
-  if (card < 4.5e15) {
-    i_from <- if (is.character(from_vec)) {
-      data.table::chmatch(from_vec, u_from) - 1L
-    } else {
-      match(from_vec, u_from) - 1L
-    }
-    i_to <- if (is.character(to_vec)) {
-      data.table::chmatch(to_vec, u_to) - 1L
-    } else {
-      match(to_vec, u_to) - 1L
-    }
-    i_year <- match(year_vec, u_year) - 1L
-    i_item <- match(item_vec, u_item) - 1L
-    if (card < 2147483647) {
-      return(
-        i_from +
-          length(u_from) *
-            (i_to +
-              length(u_to) * (i_year + length(u_year) * i_item))
-      )
-    }
-    return(i_from + n_from * (i_to + n_to * (i_year + n_year * i_item)))
+  unit_vec <- if (isTRUE(include_unit)) {
+    as.character(bilateral_trade$unit)
+  } else {
+    NULL
+  }
+  u_unit <- if (isTRUE(include_unit)) unique(unit_vec) else NULL
+  if (isTRUE(include_unit)) {
+    card <- card * as.numeric(length(u_unit))
   }
 
-  paste(from_vec, to_vec, year_vec, item_vec, sep = "\r")
+  if (card >= 4.5e15) {
+    if (isTRUE(include_unit)) {
+      unit_lbl <- ifelse(is.na(unit_vec), "\037", unit_vec)
+      return(paste(
+        from_vec,
+        to_vec,
+        year_vec,
+        item_vec,
+        unit_lbl,
+        sep = "\r"
+      ))
+    }
+    return(paste(from_vec, to_vec, year_vec, item_vec, sep = "\r"))
+  }
+
+  i_from <- .match_key_index(from_vec, u_from)
+  i_to <- .match_key_index(to_vec, u_to)
+  i_year <- match(year_vec, u_year) - 1L
+  i_item <- match(item_vec, u_item) - 1L
+  if (isTRUE(include_unit)) {
+    i_unit <- data.table::chmatch(unit_vec, u_unit) - 1L
+    i_item <- if (card < 2147483647) {
+      i_item + length(u_item) * i_unit
+    } else {
+      i_item + n_item * i_unit
+    }
+  }
+  if (card < 2147483647) {
+    return(
+      i_from +
+        length(u_from) *
+          (i_to +
+            length(u_to) * (i_year + length(u_year) * i_item))
+    )
+  }
+  i_from + n_from * (i_to + n_to * (i_year + n_year * i_item))
 }
 
 .slice_btd_rows <- function(df, keep) {
@@ -830,7 +947,8 @@ get_bilateral_trade <- function(
   }
   idx <- which(keep)
   cols <- lapply(unclass(df), `[`, idx)
-  tibble::new_tibble(cols, nrow = length(idx))
+  out <- .fast_tbl(cols, length(idx))
+  .carry_access_from(out, df)
 }
 
 .fill_missing_trade <- function(trade_matrix, total_trade) {
@@ -952,15 +1070,76 @@ get_bilateral_trade <- function(
     NULL
   }
 
-  in_cbs |>
-    .seed_bilateral_trade(margin_units, seed_method) |>
-    .warn_seedless_trade_groups(in_cbs) |>
-    tidyr::nest(
-      bilateral_trade = c(from_code, to_code, value),
-      .by = c(year, item_cbs_code)
+  out <- in_cbs |>
+    .seed_bilateral_trade(
+      margin_units,
+      seed_method,
+      single_units = single_units
     ) |>
+    .warn_seedless_trade_groups(in_cbs) |>
+    .nest_btd_by_year_item() |>
     .attach_total_trade(cbs, codes, method) |>
     .attach_matrix_unit(margin_units, seed_method, single_units)
+  .carry_access_from(out, btd, cbs)
+}
+
+.group_year_item_rows <- function(yr, it) {
+  n <- length(yr)
+  if (n == 0L) {
+    return(list(year = yr[0L], item_cbs_code = it[0L], rows = list()))
+  }
+  gl <- vctrs::vec_group_loc(.fast_tbl(
+    list(year = yr, item_cbs_code = it),
+    n
+  ))
+  list(
+    year = gl$key$year,
+    item_cbs_code = gl$key$item_cbs_code,
+    rows = gl$loc
+  )
+}
+
+.nest_btd_by_year_item <- function(df) {
+  req <- c("year", "item_cbs_code", "from_code", "to_code", "value")
+  if (!all(names(df) %in% req)) {
+    return(tidyr::nest(
+      df,
+      bilateral_trade = c(from_code, to_code, value),
+      .by = c(year, item_cbs_code)
+    ))
+  }
+  if (nrow(df) == 0L) {
+    return(.fast_tbl(
+      list(
+        year = df$year[0L],
+        item_cbs_code = df$item_cbs_code[0L],
+        bilateral_trade = list()
+      ),
+      0L
+    ))
+  }
+  g <- .group_year_item_rows(df$year, df$item_cbs_code)
+  from_v <- df$from_code
+  to_v <- df$to_code
+  val_v <- df$value
+  bt_list <- lapply(g$rows, function(idx) {
+    .fast_tbl(
+      list(
+        from_code = from_v[idx],
+        to_code = to_v[idx],
+        value = val_v[idx]
+      ),
+      length(idx)
+    )
+  })
+  .fast_tbl(
+    list(
+      year = g$year,
+      item_cbs_code = g$item_cbs_code,
+      bilateral_trade = bt_list
+    ),
+    length(g$year)
+  )
 }
 
 # One unit per (year, item) of the CBS margins, the unit each matrix is
@@ -968,12 +1147,19 @@ get_bilateral_trade <- function(
 # row since whep#1055; a frame without the label, or with two units for one
 # (year, item), cannot say what its matrix would be counting.
 .cbs_margin_units <- function(cbs) {
-  cbs |>
-    .abort_if_units_mixed(
-      "CBS trade margins",
-      key_cols = c("year", "item_cbs_code")
-    ) |>
-    dplyr::distinct(year, item_cbs_code, margin_unit = unit)
+  .abort_if_units_mixed(
+    cbs,
+    "CBS trade margins",
+    key_cols = c("year", "item_cbs_code")
+  )
+  dt <- data.table::setDT(list(
+    year = cbs$year,
+    item_cbs_code = cbs$item_cbs_code,
+    margin_unit = cbs$unit
+  ))
+  u <- unique(dt)
+  out <- .fast_tbl(as.list(u), nrow(u))
+  .carry_access_from(out, cbs)
 }
 
 # Reduce the bilateral rows to the ones that seed a matrix, and drop `unit`.
@@ -984,12 +1170,20 @@ get_bilateral_trade <- function(
 #   it is either dropped by the inner join in `.attach_total_trade()` or,
 #   under `method_items_not_in_cbs = "keep"`, balanced onto its own seed, and
 #   there the documented denomination is tonnes, so tonnes seed it.
-.seed_bilateral_trade <- function(btd, margin_units, seed_method) {
+.seed_bilateral_trade <- function(
+  btd,
+  margin_units,
+  seed_method,
+  single_units = NULL
+) {
   if (seed_method == "tonnes") {
     return(.mass_only_bilateral_trade(btd))
   }
   if (seed_method == "match_single_unit") {
-    return(.hts_seed_single_unit(btd))
+    if (is.null(single_units)) {
+      return(.hts_seed_single_unit(btd))
+    }
+    return(.hts_seed_single_unit(btd, unit_map = single_units))
   }
 
   m_unit <- .lookup_margin_unit(btd, margin_units)
@@ -1085,35 +1279,46 @@ get_bilateral_trade <- function(
   seed_method,
   single_units = NULL
 ) {
-  out <- nested |>
-    dplyr::left_join(margin_units, dplyr::join_by(year, item_cbs_code))
-
-  if (seed_method == "match_single_unit" && !is.null(single_units)) {
-    su_lut <- dplyr::select(single_units, "year", "item_cbs_code", "seed_unit")
-    return(
-      out |>
-        dplyr::left_join(su_lut, dplyr::join_by(year, item_cbs_code)) |>
-        dplyr::mutate(
-          unit = dplyr::if_else(has_cbs_totals, margin_unit, seed_unit),
-          method_seed_unit = seed_method
-        ) |>
-        dplyr::select(-margin_unit) |>
-        dplyr::relocate(
-          "unit",
-          "seed_unit",
-          "method_seed_unit",
-          .after = dplyr::last_col()
-        )
-    )
+  n_rows <- nrow(nested)
+  mu_hit <- .match_year_item(
+    nested$year,
+    nested$item_cbs_code,
+    margin_units$year,
+    margin_units$item_cbs_code
+  )
+  m_unit <- rep.int(NA_character_, n_rows)
+  ok_mu <- !is.na(mu_hit)
+  if (any(ok_mu)) {
+    m_unit[ok_mu] <- as.character(margin_units$margin_unit[mu_hit[ok_mu]])
   }
 
-  out |>
-    dplyr::mutate(
-      unit = dplyr::if_else(has_cbs_totals, margin_unit, "tonnes"),
-      seed_unit = if (seed_method == "tonnes") "tonnes" else unit,
-      method_seed_unit = seed_method
-    ) |>
-    dplyr::select(-margin_unit)
+  cols <- as.list(nested)
+  if (seed_method == "match_single_unit" && !is.null(single_units)) {
+    su_hit <- .match_year_item(
+      nested$year,
+      nested$item_cbs_code,
+      single_units$year,
+      single_units$item_cbs_code
+    )
+    s_unit <- rep.int(NA_character_, n_rows)
+    ok_su <- !is.na(su_hit)
+    if (any(ok_su)) {
+      s_unit[ok_su] <- as.character(single_units$seed_unit[su_hit[ok_su]])
+    }
+    cols$unit <- ifelse(nested$has_cbs_totals, m_unit, s_unit)
+    cols$seed_unit <- s_unit
+    cols$method_seed_unit <- rep.int(seed_method, n_rows)
+  } else {
+    u_out <- ifelse(nested$has_cbs_totals, m_unit, "tonnes")
+    cols$unit <- u_out
+    cols$seed_unit <- if (seed_method == "tonnes") {
+      rep.int("tonnes", n_rows)
+    } else {
+      u_out
+    }
+    cols$method_seed_unit <- rep.int(seed_method, n_rows)
+  }
+  .fast_tbl(cols, n_rows)
 }
 
 # Attach the CBS export/import margins each trade matrix is balanced against.
@@ -1123,24 +1328,89 @@ get_bilateral_trade <- function(
 # `method = "keep"` those (year, item) groups are kept instead, with margins
 # derived from their own reported flows -- see `.own_margin_totals()`.
 .attach_total_trade <- function(nested, cbs, codes, method) {
-  nested_cbs <- .get_nested_cbs(cbs, codes)
-  anchored <- nested |>
-    dplyr::inner_join(nested_cbs, dplyr::join_by(year, item_cbs_code)) |>
-    dplyr::mutate(has_cbs_totals = TRUE)
-
-  if (method != "keep") {
-    return(anchored)
+  if (nrow(nested) == 0L) {
+    out <- .fast_tbl(
+      c(
+        unclass(nested),
+        list(total_trade = list(), has_cbs_totals = logical())
+      ),
+      0L
+    )
+    return(.carry_access_from(out, cbs))
   }
 
-  unanchored <- nested |>
-    dplyr::anti_join(nested_cbs, dplyr::join_by(year, item_cbs_code)) |>
-    dplyr::mutate(
-      total_trade = purrr::map(bilateral_trade, .own_margin_totals, codes),
-      has_cbs_totals = FALSE
-    )
+  cbs_keep <- !is.na(.match_year_item(
+    cbs$year,
+    cbs$item_cbs_code,
+    nested$year,
+    nested$item_cbs_code
+  ))
+  cbs_sub <- if (all(cbs_keep)) cbs else cbs[cbs_keep, , drop = FALSE]
+  nested_cbs <- .get_nested_cbs(cbs_sub, codes)
+  hit <- .match_year_item(
+    nested$year,
+    nested$item_cbs_code,
+    nested_cbs$year,
+    nested_cbs$item_cbs_code
+  )
+  has_cbs <- !is.na(hit)
 
-  dplyr::bind_rows(anchored, unanchored) |>
-    dplyr::arrange(year, item_cbs_code)
+  if (method != "keep") {
+    idx <- which(has_cbs)
+    cols <- lapply(unclass(nested), `[`, idx)
+    cols$total_trade <- nested_cbs$total_trade[hit[idx]]
+    cols$has_cbs_totals <- rep.int(TRUE, length(idx))
+    return(.fast_tbl(cols, length(idx)))
+  }
+
+  tt_list <- vector("list", nrow(nested))
+  if (any(has_cbs)) {
+    tt_list[has_cbs] <- nested_cbs$total_trade[hit[has_cbs]]
+  }
+  if (any(!has_cbs)) {
+    miss_idx <- which(!has_cbs)
+    tt_list[miss_idx] <- lapply(
+      nested$bilateral_trade[miss_idx],
+      .own_margin_totals,
+      codes
+    )
+  }
+  ord <- order(nested$year, nested$item_cbs_code)
+  cols <- lapply(unclass(nested), `[`, ord)
+  cols$total_trade <- tt_list[ord]
+  cols$has_cbs_totals <- has_cbs[ord]
+  .fast_tbl(cols, nrow(nested))
+}
+
+.match_year_item <- function(y1, i1, y2, i2) {
+  n1 <- length(y1)
+  n2 <- length(y2)
+  if (n1 == 0L || n2 == 0L) {
+    return(rep.int(NA_integer_, n1))
+  }
+  u_y <- unique(y2)
+  u_i <- unique(i2)
+  ny <- as.numeric(length(u_y))
+  ni <- as.numeric(length(u_i))
+  if (ny * ni < 4.5e15) {
+    my2 <- match(y2, u_y) - 1L
+    mi2 <- match(i2, u_i) - 1L
+    my1 <- match(y1, u_y) - 1L
+    mi1 <- match(i1, u_i) - 1L
+    if (ny * ni < 2147483647) {
+      ny_i <- length(u_y)
+      k2 <- my2 + ny_i * mi2
+      k1 <- my1 + ny_i * mi1
+    } else {
+      k2 <- my2 + ny * mi2
+      k1 <- my1 + ny * mi1
+    }
+    return(match(k1, k2))
+  }
+  data.table::chmatch(
+    paste(y1, i1, sep = "\r"),
+    paste(y2, i2, sep = "\r")
+  )
 }
 
 # Margins for an item the CBS cannot anchor: use the item's own reported
@@ -1152,20 +1422,52 @@ get_bilateral_trade <- function(
 # statement that the totals are right; `has_cbs_totals` records that they
 # were self-derived.
 .own_margin_totals <- function(flows, codes) {
-  exports <- flows |>
-    dplyr::summarise(export = sum(value, na.rm = TRUE), .by = from_code)
-  imports <- flows |>
-    dplyr::summarise(import = sum(value, na.rm = TRUE), .by = to_code)
-
+  n <- length(codes)
   code_chr <- as.character(codes)
-  exp_idx <- match(code_chr, as.character(exports$from_code))
-  imp_idx <- match(code_chr, as.character(imports$to_code))
-  out <- tibble::tibble(
-    polity_code = codes,
-    export = tidyr::replace_na(exports$export[exp_idx], 0),
-    import = tidyr::replace_na(imports$import[imp_idx], 0)
+  exp_v <- numeric(n)
+  imp_v <- numeric(n)
+  if (nrow(flows) > 0L) {
+    val <- as.numeric(flows$value)
+    val[is.na(val)] <- 0
+    f_chr <- if (is.character(flows$from_code)) {
+      flows$from_code
+    } else {
+      as.character(flows$from_code)
+    }
+    t_chr <- if (is.character(flows$to_code)) {
+      flows$to_code
+    } else {
+      as.character(flows$to_code)
+    }
+    f_idx <- data.table::chmatch(f_chr, code_chr)
+    ok_f <- !is.na(f_idx)
+    if (any(ok_f)) {
+      agg_f <- rowsum(val[ok_f], f_idx[ok_f], reorder = FALSE)
+      exp_v[as.integer(rownames(agg_f))] <- agg_f[, 1L]
+    }
+    t_idx <- data.table::chmatch(t_chr, code_chr)
+    ok_t <- !is.na(t_idx)
+    if (any(ok_t)) {
+      agg_t <- rowsum(val[ok_t], t_idx[ok_t], reorder = FALSE)
+      imp_v[as.integer(rownames(agg_t))] <- agg_t[, 1L]
+    }
+  }
+  tot_e <- sum(exp_v)
+  tot_i <- sum(imp_v)
+  b_exp <- if (tot_e > tot_i) tot_i * exp_v / tot_e else exp_v
+  b_imp <- if (tot_i > tot_e) tot_e * imp_v / tot_i else imp_v
+  .fast_tbl(
+    list(
+      polity_code = codes,
+      export = exp_v,
+      import = imp_v,
+      total_export = rep.int(tot_e, n),
+      total_import = rep.int(tot_i, n),
+      balanced_export = b_exp,
+      balanced_import = b_imp
+    ),
+    n
   )
-  .balance_total_trade(out)
 }
 
 # Reduce bilateral trade to its mass (tonnes) rows and drop `unit`, matching
@@ -1181,23 +1483,28 @@ get_bilateral_trade <- function(
 # which is why this stayed invisible. Dropped rows are warned about, not
 # silently discarded.
 .mass_only_bilateral_trade <- function(btd) {
-  non_mass <- btd |> dplyr::filter(unit != "tonnes")
-  if (nrow(non_mass) > 0) {
-    units <- sort(unique(non_mass$unit))
-    items <- length(unique(non_mass$item_cbs_code))
+  u <- btd$unit
+  not_na <- !is.na(u)
+  is_mass <- not_na & u == "tonnes"
+  is_non_mass <- not_na & !is_mass
+  if (any(is_non_mass)) {
+    nm_idx <- which(is_non_mass)
+    units <- sort(unique(u[nm_idx]))
+    items <- length(unique(btd$item_cbs_code[nm_idx]))
+    tot_nm <- round(sum(btd$value[nm_idx], na.rm = TRUE))
     cli::cli_warn(c(
-      "Dropped {nrow(non_mass)} bilateral trade row{?s} not \\
+      "Dropped {length(nm_idx)} bilateral trade row{?s} not \\
        denominated in mass.",
       "i" = "Unit{cli::qty(length(units))}{?s}: {.val {units}}.",
       "i" = "{items} CBS item{cli::qty(items)}{?s} affected, totalling \\
-             {round(sum(non_mass$value, na.rm = TRUE))}.",
+             {tot_nm}.",
       "i" = "Live-animal trade is in head counts; the bilateral trade \\
              matrix is denominated in tonnes."
     ))
   }
-  btd |>
-    dplyr::filter(unit == "tonnes") |>
-    dplyr::select(-unit)
+  out <- .slice_btd_rows(btd, is_mass)
+  out$unit <- NULL
+  .carry_access_from(out, btd)
 }
 
 # A seed-unit filter does not merely trim a mixed cell: where a whole
@@ -1216,18 +1523,73 @@ get_bilateral_trade <- function(
 # items whose head margins are zero. Either way the loss is warned about, so
 # nobody has to rediscover a gap from a row count.
 .warn_seedless_trade_groups <- function(mass, all_units) {
-  lost <- all_units |>
-    dplyr::distinct(year, item_cbs_code) |>
-    dplyr::anti_join(
-      dplyr::distinct(mass, year, item_cbs_code),
-      by = c("year", "item_cbs_code")
-    )
-
-  if (nrow(lost) > 0) {
-    items <- sort(unique(lost$item_cbs_code))
-    years <- range(lost$year)
+  if (nrow(all_units) == 0L) {
+    return(mass)
+  }
+  ay <- all_units$year
+  ai <- all_units$item_cbs_code
+  u_y <- unique(ay)
+  u_i <- unique(ai)
+  ny <- as.numeric(length(u_y))
+  ni <- as.numeric(length(u_i))
+  if (ny * ni < 2147483647) {
+    ny_i <- length(u_y)
+    ni_i <- length(u_i)
+    ka <- (match(ay, u_y) - 1L) + ny_i * (match(ai, u_i) - 1L)
+    u_ka <- unique(ka)
+    km <- if (nrow(mass) > 0L) {
+      (match(mass$year, u_y) - 1L) +
+        ny_i * (match(mass$item_cbs_code, u_i) - 1L)
+    } else {
+      integer(0)
+    }
+    miss <- if (ny_i * ni_i <= 1000000L) {
+      present <- logical(ny_i * ni_i)
+      ok_km <- km[!is.na(km)]
+      if (length(ok_km) > 0L) {
+        present[ok_km + 1L] <- TRUE
+      }
+      !present[u_ka + 1L]
+    } else {
+      is.na(match(u_ka, unique(km)))
+    }
+    if (any(miss)) {
+      pos <- match(u_ka[miss], ka)
+      lost_y <- ay[pos]
+      lost_i <- ai[pos]
+      items <- sort(unique(lost_i))
+      years <- range(lost_y)
+      cli::cli_warn(c(
+        "{length(lost_i)} year-item trade matri{?x/ces} lost every seed cell \\
+         to the seed-unit filter and {?is/are} absent from the result.",
+        "i" = "{length(items)} CBS item{?s}: {.val {items}}, \\
+               {years[[1]]}-{years[[2]]}.",
+        "i" = "No reported flow is in the unit this seed keeps, so their \\
+               observed partner structure is lost with them. \\
+               {.arg method_seed_unit} = {.val target} seeds a \\
+               head-count matrix from its head rows (whep#1031)."
+      ))
+    }
+    return(mass)
+  }
+  u_all <- unique(data.table::setDT(list(year = ay, item_cbs_code = ai)))
+  u_mass <- unique(data.table::setDT(list(
+    year = mass$year,
+    item_cbs_code = mass$item_cbs_code
+  )))
+  miss <- is.na(.match_year_item(
+    u_all$year,
+    u_all$item_cbs_code,
+    u_mass$year,
+    u_mass$item_cbs_code
+  ))
+  if (any(miss)) {
+    lost_y <- u_all$year[miss]
+    lost_i <- u_all$item_cbs_code[miss]
+    items <- sort(unique(lost_i))
+    years <- range(lost_y)
     cli::cli_warn(c(
-      "{nrow(lost)} year-item trade matri{?x/ces} lost every seed cell to \\
+      "{length(lost_i)} year-item trade matri{?x/ces} lost every seed cell to \\
        the seed-unit filter and {?is/are} absent from the result.",
       "i" = "{length(items)} CBS item{?s}: {.val {items}}, \\
              {years[[1]]}-{years[[2]]}.",
@@ -1242,21 +1604,71 @@ get_bilateral_trade <- function(
 }
 
 .get_nested_cbs <- function(cbs, codes) {
-  cbs |>
-    .complete_total_trade(codes) |>
-    dplyr::group_by(year, item_cbs_code) |>
-    .balance_total_trade() |>
-    dplyr::ungroup() |>
-    tidyr::nest(
-      total_trade = c(
+  if (nrow(cbs) == 0L) {
+    return(.fast_tbl(
+      list(
+        year = cbs$year[0L],
+        item_cbs_code = cbs$item_cbs_code[0L],
+        total_trade = list()
+      ),
+      0L
+    ))
+  }
+  n <- length(codes)
+  code_vals <- levels(codes)
+  pol_v <- cbs$polity_code
+  pol_idx <- if (is.factor(pol_v) && identical(levels(pol_v), code_vals)) {
+    as.integer(pol_v)
+  } else {
+    data.table::chmatch(as.character(pol_v), code_vals)
+  }
+  exp_all <- as.numeric(cbs$export)
+  imp_all <- as.numeric(cbs$import)
+  exp_all[is.na(exp_all)] <- 0
+  imp_all[is.na(imp_all)] <- 0
+
+  g <- .group_year_item_rows(cbs$year, cbs$item_cbs_code)
+  tt_list <- lapply(g$rows, function(idx) {
+    pos <- pol_idx[idx]
+    if (!anyNA(pos) && !anyDuplicated(pos)) {
+      exp_v <- numeric(n)
+      imp_v <- numeric(n)
+      exp_v[pos] <- exp_all[idx]
+      imp_v[pos] <- imp_all[idx]
+      tot_e <- sum(exp_v)
+      tot_i <- sum(imp_v)
+      b_exp <- if (tot_e > tot_i) tot_i * exp_v / tot_e else exp_v
+      b_imp <- if (tot_i > tot_e) tot_e * imp_v / tot_i else imp_v
+      return(.fast_tbl(
+        list(
+          polity_code = codes,
+          export = exp_v,
+          import = imp_v,
+          balanced_export = b_exp,
+          balanced_import = b_imp
+        ),
+        n
+      ))
+    }
+    cbs[idx, , drop = FALSE] |>
+      .complete_total_trade(codes) |>
+      .balance_total_trade() |>
+      dplyr::select(
         "polity_code",
         "export",
         "import",
         "balanced_export",
         "balanced_import"
-      ),
-      .by = c("year", "item_cbs_code")
-    )
+      )
+  })
+  .fast_tbl(
+    list(
+      year = g$year,
+      item_cbs_code = g$item_cbs_code,
+      total_trade = tt_list
+    ),
+    length(g$year)
+  )
 }
 
 .complete_total_trade <- function(total_trade, codes) {
@@ -1299,8 +1711,7 @@ get_bilateral_trade <- function(
     return(btd)
   }
 
-  btd |>
-    dplyr::filter(!item_cbs_code %in% items_not_in_cbs)
+  .slice_btd_rows(btd, !(btd$item_cbs_code %in% items_not_in_cbs))
 }
 
 # Refuse to build a matrix for an item whose `tonnes` are not masses. For the
@@ -1367,15 +1778,19 @@ get_bilateral_trade <- function(
   # would report head counts as tonnage -- the same collapse whep#865 and
   # whep#962 fixed elsewhere. `unit` is absent when a caller has already
   # reduced to mass, in which case every row is mass.
-  mass <- if (rlang::has_name(btd, "unit")) {
-    dplyr::filter(btd, unit == "tonnes")
+  val <- btd$value
+  ic <- btd$item_cbs_code
+  if (rlang::has_name(btd, "unit")) {
+    u <- btd$unit
+    is_mass <- !is.na(u) & u == "tonnes"
+    total <- sum(val[is_mass], na.rm = TRUE)
+    is_aff <- is_mass & !is.na(ic) & (ic %in% items_not_in_cbs)
   } else {
-    btd
+    total <- sum(val, na.rm = TRUE)
+    is_aff <- !is.na(ic) & (ic %in% items_not_in_cbs)
   }
-  affected <- mass |>
-    dplyr::filter(item_cbs_code %in% items_not_in_cbs)
-  total <- sum(mass$value, na.rm = TRUE)
-  dropped <- sum(affected$value, na.rm = TRUE)
+  n_aff <- sum(is_aff)
+  dropped <- sum(val[is_aff], na.rm = TRUE)
   share <- if (total > 0) 100 * dropped / total else 0
   n_items <- length(items_not_in_cbs)
 
@@ -1383,7 +1798,7 @@ get_bilateral_trade <- function(
     "{n_items} bilateral trade item{?s} ha{?s/ve} no commodity balance \\
      sheet row to balance against.",
     "i" = "Item {cli::qty(n_items)}code{?s}: {.val {items_not_in_cbs}}.",
-    "i" = "{nrow(affected)} row{?s}, {signif(dropped, 4)} of \\
+    "i" = "{n_aff} row{?s}, {signif(dropped, 4)} of \\
            {signif(total, 4)} tonnes, {round(share, 1)} percent of the \\
            traded tonnage reaching this step.",
     "i" = "{.arg method_items_not_in_cbs} is {.val {method}}."
@@ -1397,9 +1812,9 @@ get_bilateral_trade <- function(
 
 .get_all_country_codes <- function(btd, cbs) {
   c(
-    dplyr::pull(btd, "from_code"),
-    dplyr::pull(btd, "to_code"),
-    dplyr::pull(cbs, "polity_code")
+    unique(btd$from_code),
+    unique(btd$to_code),
+    unique(cbs$polity_code)
   ) |>
     unique() |>
     sort() |>
@@ -1505,24 +1920,41 @@ get_bilateral_trade <- function(
   sr <- length(exp_pos)
   sc <- length(imp_pos)
   each_sr <- rep.int(sr, sc)
+  u <- rep.int(1, sr)
+  v <- rep.int(1, sc)
   rs <- .rowSums(sub, sr, sc)
 
   for (i in 2L:max_iter) {
     r <- tr / rs
     r[rs == 0] <- 1
-    sub <- sub * r
-    cs <- .colSums(sub, sr, sc)
+    u <- u * r
+    cs_raw <- c(crossprod(sub, u))
+    cs <- v * cs_raw
     s <- tc / cs
     s[cs == 0] <- 1
-    sub <- sub * rep.int(s, each_sr)
-    rs <- .rowSums(sub, sr, sc)
-    if (
-      (i %% 5L == 0L || i == max_iter) &&
+    v <- v * s
+    rs <- u * c(sub %*% v)
+    if (i %% 5L == 0L || i == max_iter) {
+      if (
         max(abs(rs - tr)) < tol &&
-        max(abs(.colSums(sub, sr, sc) - tc)) < tol
-    ) {
-      break
+          max(abs(v * cs_raw - tc)) < tol
+      ) {
+        break
+      }
+      if (
+        i < max_iter &&
+          (max(u) > 1e50 ||
+            min(u) < 1e-50 ||
+            max(v) > 1e50 ||
+            min(v) < 1e-50)
+      ) {
+        sub <- (sub * u) * rep.int(v, each_sr)
+        u <- rep.int(1, sr)
+        v <- rep.int(1, sc)
+        rs <- .rowSums(sub, sr, sc)
+      }
     }
   }
+  sub <- (sub * u) * rep.int(v, each_sr)
   list(exp_pos = exp_pos, imp_pos = imp_pos, sub = sub)
 }

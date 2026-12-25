@@ -986,3 +986,91 @@ testthat::test_that("typed errors abort loudly on all invalid inputs and boundar
     )
   )
 })
+
+
+testthat::test_that("chow_lin geometry cache and fast KKT handle heterogeneous multi-group panels", {
+  yrs_full <- 1901L:1915L
+  df_het <- dplyr::bind_rows(
+    tibble::tibble(
+      polity_code = "G1",
+      year = yrs_full,
+      indicator = 100 * exp(0.02 * seq_along(yrs_full)),
+      census = NA_real_
+    ),
+    tibble::tibble(
+      polity_code = "G2",
+      year = yrs_full,
+      indicator = 200 * exp(0.015 * seq_along(yrs_full)),
+      census = NA_real_
+    ),
+    tibble::tibble(
+      polity_code = "G3",
+      year = c(1901L, 1903L, 1905L, 1906L, 1907L, 1908L, 1910L),
+      indicator = c(50, 55, 60, 62, 65, 68, 72),
+      census = c(52, NA_real_, NA_real_, NA_real_, NA_real_, NA_real_, 78)
+    ),
+    tibble::tibble(
+      polity_code = "G4",
+      year = 1901L:1905L,
+      indicator = c(10, 11, 12, 13, 14),
+      census = NA_real_
+    ),
+    tibble::tibble(
+      polity_code = "G5",
+      year = 1901L,
+      indicator = 40,
+      census = 55
+    )
+  )
+  bm_het <- tibble::tribble(
+    ~polity_code, ~start_year, ~end_year, ~benchmark,
+    "G1",         1901L,       1905L,     120,
+    "G1",         1906L,       1910L,     138,
+    "G1",         1911L,       1915L,     155,
+    "G2",         1901L,       1905L,     215,
+    "G2",         1906L,       1910L,     235,
+    "G2",         1911L,       1915L,     260,
+    "G3",         1905L,       1908L,      66
+  )
+
+  for (meth in c("denton_proportional", "denton_additive", "chow_lin")) {
+    res <- disaggregate_benchmark_series(
+      df_het,
+      indicator_col = indicator,
+      benchmark_col = census,
+      .by = "polity_code",
+      method = meth,
+      benchmarks = bm_het,
+      conversion = "average"
+    )
+    g1 <- res[res$polity_code == "G1", ]
+    testthat::expect_equal(mean(g1$value_disagg[1:5]), 120, tolerance = 1e-9)
+    testthat::expect_equal(mean(g1$value_disagg[6:10]), 138, tolerance = 1e-9)
+    testthat::expect_equal(mean(g1$value_disagg[11:15]), 155, tolerance = 1e-9)
+
+    g3 <- res[res$polity_code == "G3", ]
+    testthat::expect_equal(g3$value_disagg[[1L]], 52, tolerance = 1e-9)
+    testthat::expect_equal(mean(g3$value_disagg[3:6]), 66, tolerance = 1e-9)
+    testthat::expect_equal(g3$value_disagg[[7L]], 78, tolerance = 1e-9)
+
+    g4 <- res[res$polity_code == "G4", ]
+    testthat::expect_true(all(is.na(g4$value_disagg)))
+
+    g5 <- res[res$polity_code == "G5", ]
+    testthat::expect_equal(g5$value_disagg[[1L]], 55, tolerance = 1e-12)
+  }
+
+  r_bm <- whep_carry_access(
+    dplyr::mutate(bm_het, data_access = "restricted")
+  ) |>
+    dplyr::select(-dplyr::all_of("data_access"))
+  res_r <- disaggregate_benchmark_series(
+    df_het,
+    indicator_col = indicator,
+    benchmark_col = census,
+    .by = "polity_code",
+    benchmarks = r_bm,
+    conversion = "average"
+  )
+  testthat::expect_identical(whep_data_access(res_r), "restricted")
+})

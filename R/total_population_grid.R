@@ -199,7 +199,14 @@ build_total_population_grid <- function(
   }
   out <- out |>
     .resolve_polity_validity(polity_validity) |>
-    tibble::as_tibble()
+    tibble::as_tibble() |>
+    whep_carry_access(
+      data$cell_polity,
+      data$wpp,
+      data$population,
+      data$hyde,
+      data$modern_cell_polity
+    )
   attr(out, "coverage") <- coverage
   out
 }
@@ -512,23 +519,76 @@ build_total_population_grid <- function(
 # that snapshot's; the year is dropped on the way out because the interpolation
 # step pairs two snapshots by their plan row, not by year.
 .tp_snapshot_shares <- function(grid, polity) {
-  polity |>
-    dplyr::inner_join(grid, by = c("lon", "lat")) |>
-    dplyr::summarise(
-      pop_cp = sum(.data$pop * .data$polity_frac),
-      .by = c("lon", "lat", "polity_code", "year")
-    ) |>
-    dplyr::mutate(
-      polity_total = sum(.data$pop_cp),
-      .by = c("polity_code", "year")
-    ) |>
-    dplyr::filter(.data$polity_total > 0, .data$pop_cp > 0) |>
-    dplyr::transmute(
-      .data$lon,
-      .data$lat,
-      .data$polity_code,
-      share = .data$pop_cp / .data$polity_total
-    )
+  if (nrow(grid) == 0L || nrow(polity) == 0L) {
+    return(tibble::tibble(
+      lon = numeric(0L),
+      lat = numeric(0L),
+      polity_code = character(0L),
+      share = numeric(0L)
+    ))
+  }
+  pol_dt <- data.table::data.table(
+    lon = polity$lon,
+    lat = polity$lat,
+    polity_code = polity$polity_code,
+    polity_frac = polity$polity_frac
+  )
+  grid_dt <- data.table::data.table(
+    lon = grid$lon,
+    lat = grid$lat,
+    year = grid$year,
+    pop = grid$pop
+  )
+  joined <- grid_dt[
+    pol_dt,
+    on = c("lon", "lat"),
+    nomatch = NULL,
+    allow.cartesian = TRUE
+  ]
+  if (nrow(joined) == 0L) {
+    return(tibble::tibble(
+      lon = numeric(0L),
+      lat = numeric(0L),
+      polity_code = character(0L),
+      share = numeric(0L)
+    ))
+  }
+  data.table::set(
+    joined,
+    j = "pop",
+    value = joined[["pop"]] * joined[["polity_frac"]]
+  )
+  cell_cols <- c("lon", "lat", "polity_code", "year")
+  if (anyDuplicated(joined, by = cell_cols) > 0L) {
+    joined <- joined[,
+      lapply(.SD, sum),
+      by = c("lon", "lat", "polity_code", "year"),
+      .SDcols = "pop"
+    ]
+  }
+  joined[, "polity_total" := sum(pop), by = c("polity_code", "year")]
+  keep <- !is.na(joined[["polity_total"]]) &
+    joined[["polity_total"]] > 0 &
+    !is.na(joined[["pop"]]) &
+    joined[["pop"]] > 0
+  if (!any(keep)) {
+    return(tibble::tibble(
+      lon = numeric(0L),
+      lat = numeric(0L),
+      polity_code = character(0L),
+      share = numeric(0L)
+    ))
+  }
+  sub_dt <- joined[keep]
+  tibble::new_tibble(
+    list(
+      lon = sub_dt[["lon"]],
+      lat = sub_dt[["lat"]],
+      polity_code = sub_dt[["polity_code"]],
+      share = sub_dt[["pop"]] / sub_dt[["polity_total"]]
+    ),
+    nrow = nrow(sub_dt)
+  )
 }
 
 # Every requested year's shares, from the two snapshot tables its plan row
@@ -537,31 +597,135 @@ build_total_population_grid <- function(
 # snapshot sums to its weight rather than to 1; that is renormalised and
 # reported, never silently rescaled.
 .tp_interpolate_shares <- function(plan, shares) {
-  keys <- c("lon", "lat", "polity_code")
-  raw <- purrr::pmap(plan, \(year, lower, upper, weight, status) {
-    dplyr::full_join(
-      dplyr::rename(shares[[as.character(lower)]], share_lo = "share"),
-      dplyr::rename(shares[[as.character(upper)]], share_hi = "share"),
-      by = keys
-    ) |>
-      dplyr::transmute(
-        dplyr::across(dplyr::all_of(keys)),
-        year = !!year,
-        share = (1 - !!weight) *
-          dplyr::coalesce(.data$share_lo, 0) +
-          !!weight * dplyr::coalesce(.data$share_hi, 0)
-      ) |>
-      dplyr::filter(.data$share > 0)
-  }) |>
-    dplyr::bind_rows() |>
-    dplyr::mutate(share_sum = sum(.data$share), .by = c("year", "polity_code"))
-  gaps <- raw |>
-    dplyr::distinct(.data$year, .data$polity_code, .data$share_sum) |>
-    dplyr::filter(abs(.data$share_sum - 1) > 1e-9)
+  n_plan <- nrow(plan)
+  if (n_plan == 0L) {
+    return(list(
+      shares = tibble::tibble(
+        lon = numeric(0L),
+        lat = numeric(0L),
+        polity_code = character(0L),
+        year = integer(0L),
+        share = numeric(0L)
+      ),
+      gaps = tibble::tibble(
+        year = integer(0L),
+        polity_code = character(0L),
+        share_sum = numeric(0L)
+      )
+    ))
+  }
+  # Cache bracket joins per distinct (lower, upper) snapshot pair so decades
+  # sharing one bracket join once rather than once per calendar year.
+  bracket_cache <- new.env(hash = TRUE, parent = emptyenv())
+  parts <- vector("list", n_plan)
+  for (i in seq_len(n_plan)) {
+    yr <- plan$year[[i]]
+    lo <- plan$lower[[i]]
+    hi <- plan$upper[[i]]
+    wt <- plan$weight[[i]]
+    if (lo == hi) {
+      s_lo <- shares[[as.character(lo)]]
+      sh <- s_lo$share
+      ok <- !is.na(sh) & sh > 0
+      parts[[i]] <- data.table::data.table(
+        lon = s_lo$lon[ok],
+        lat = s_lo$lat[ok],
+        polity_code = s_lo$polity_code[ok],
+        year = rep(as.integer(yr), sum(ok)),
+        share = sh[ok]
+      )
+    } else {
+      bkey <- paste0(lo, "_", hi)
+      joined <- get0(bkey, envir = bracket_cache)
+      if (is.null(joined)) {
+        s_lo <- shares[[as.character(lo)]]
+        s_hi <- shares[[as.character(hi)]]
+        dt_lo <- data.table::data.table(
+          lon = s_lo$lon,
+          lat = s_lo$lat,
+          polity_code = s_lo$polity_code,
+          year = rep(as.integer(lo), nrow(s_lo)),
+          share_lo = s_lo$share
+        )
+        dt_hi <- data.table::data.table(
+          lon = s_hi$lon,
+          lat = s_hi$lat,
+          polity_code = s_hi$polity_code,
+          year = rep(as.integer(lo), nrow(s_hi)),
+          share_hi = s_hi$share
+        )
+        joined <- merge(
+          dt_lo,
+          dt_hi,
+          by = c("lon", "lat", "polity_code", "year"),
+          all = TRUE,
+          sort = FALSE
+        )
+        data.table::set(
+          joined,
+          j = "share_lo",
+          value = data.table::fcoalesce(joined[["share_lo"]], 0)
+        )
+        data.table::set(
+          joined,
+          j = "share_hi",
+          value = data.table::fcoalesce(joined[["share_hi"]], 0)
+        )
+        assign(bkey, joined, envir = bracket_cache)
+      }
+      sh <- (1 - wt) * joined[["share_lo"]] + wt * joined[["share_hi"]]
+      ok <- !is.na(sh) & sh > 0
+      parts[[i]] <- data.table::data.table(
+        lon = joined[["lon"]][ok],
+        lat = joined[["lat"]][ok],
+        polity_code = joined[["polity_code"]][ok],
+        year = rep(as.integer(yr), sum(ok)),
+        share = sh[ok]
+      )
+    }
+  }
+  raw <- data.table::rbindlist(parts, use.names = FALSE)
+  if (nrow(raw) == 0L) {
+    return(list(
+      shares = tibble::tibble(
+        lon = numeric(0L),
+        lat = numeric(0L),
+        polity_code = character(0L),
+        year = integer(0L),
+        share = numeric(0L)
+      ),
+      gaps = tibble::tibble(
+        year = integer(0L),
+        polity_code = character(0L),
+        share_sum = numeric(0L)
+      )
+    ))
+  }
+  raw[, "share_sum" := sum(share), by = c("year", "polity_code")]
+  gap_mask <- abs(raw[["share_sum"]] - 1) > 1e-9
+  gaps <- if (any(gap_mask)) {
+    g_dt <- unique(
+      raw[gap_mask, c("year", "polity_code", "share_sum"), with = FALSE]
+    )
+    tibble::new_tibble(as.list(g_dt), nrow = nrow(g_dt))
+  } else {
+    tibble::tibble(
+      year = integer(0L),
+      polity_code = character(0L),
+      share_sum = numeric(0L)
+    )
+  }
   list(
-    shares = raw |>
-      dplyr::mutate(share = .data$share / .data$share_sum) |>
-      dplyr::select(-"share_sum"),
+    shares = tibble::new_tibble(
+      list(
+        lon = raw[["lon"]],
+        lat = raw[["lat"]],
+        polity_code = raw[["polity_code"]],
+        year = raw[["year"]],
+        share = raw[["share"]] / raw[["share_sum"]]
+      ),
+      nrow = nrow(raw)
+    ),
     gaps = gaps
   )
 }
@@ -757,49 +921,65 @@ build_total_population_grid <- function(
 }
 
 .tp_modern_slice_year <- function(raw, lut, slice_year) {
-  grp <- dplyr::filter(lut, .data$year == !!slice_year)
-  ps_yr <- raw |>
-    dplyr::filter(
-      .data$start_year <= !!slice_year,
-      .data$end_year > !!slice_year
-    ) |>
-    dplyr::mutate(year = as.integer(!!slice_year))
-  touched <- ps_yr |>
-    dplyr::filter(
-      .data$polity_code %in% grp$support_code,
-      .data$land_area_ha > 0
-    ) |>
-    dplyr::distinct(.data$lon, .data$lat)
-  if (nrow(touched) == 0L) {
+  grp <- lut[lut$year == slice_year, , drop = FALSE]
+  yr_i <- as.integer(slice_year)
+  in_yr <- raw$start_year <= yr_i & raw$end_year > yr_i
+  if (!any(in_yr)) {
     return(NULL)
   }
-  ps_yr |>
-    dplyr::semi_join(touched, by = c("lon", "lat")) |>
-    dplyr::summarise(
-      land_area_ha = sum(.data$land_area_ha),
-      .by = c("lon", "lat", "polity_code", "year")
-    ) |>
-    dplyr::mutate(
-      denom = sum(.data$land_area_ha),
-      .by = c("lon", "lat", "year")
-    ) |>
-    dplyr::filter(
-      .data$polity_code %in% grp$support_code,
-      .data$land_area_ha > 0,
-      .data$denom > 0
-    ) |>
-    dplyr::mutate(polity_frac = .data$land_area_ha / .data$denom) |>
-    dplyr::inner_join(
-      dplyr::select(grp, "year", "wpp_polity_code", "support_code"),
-      by = c("year", "polity_code" = "support_code"),
-      relationship = "many-to-many"
-    ) |>
-    dplyr::transmute(
-      lon = as.numeric(.data$lon),
-      lat = as.numeric(.data$lat),
-      wpp_polity_code = as.character(.data$wpp_polity_code),
-      polity_frac = as.numeric(.data$polity_frac)
-    )
+  ps_dt <- data.table::data.table(
+    lon = raw$lon[in_yr],
+    lat = raw$lat[in_yr],
+    polity_code = as.character(raw$polity_code[in_yr]),
+    land_area_ha = as.numeric(raw$land_area_ha[in_yr]),
+    year = rep(yr_i, sum(in_yr))
+  )
+  sup_codes <- grp$support_code
+  t_mask <- ps_dt[["polity_code"]] %in% sup_codes & ps_dt[["land_area_ha"]] > 0
+  if (!any(t_mask)) {
+    return(NULL)
+  }
+  touched <- unique(ps_dt[t_mask, c("lon", "lat"), with = FALSE])
+  sub_dt <- ps_dt[touched, on = c("lon", "lat"), nomatch = NULL]
+  agg <- sub_dt[,
+    lapply(.SD, sum),
+    by = c("lon", "lat", "polity_code", "year"),
+    .SDcols = "land_area_ha"
+  ]
+  agg[, "denom" := sum(land_area_ha), by = c("lon", "lat", "year")]
+  keep <- agg[["polity_code"]] %in%
+    sup_codes &
+    agg[["land_area_ha"]] > 0 &
+    agg[["denom"]] > 0
+  agg <- agg[keep]
+  if (nrow(agg) == 0L) {
+    return(NULL)
+  }
+  data.table::set(
+    agg,
+    j = "polity_frac",
+    value = agg[["land_area_ha"]] / agg[["denom"]]
+  )
+  grp_dt <- data.table::data.table(
+    year = as.integer(grp$year),
+    wpp_polity_code = as.character(grp$wpp_polity_code),
+    polity_code = as.character(grp$support_code)
+  )
+  res <- agg[
+    grp_dt,
+    on = c("year", "polity_code"),
+    nomatch = NULL,
+    allow.cartesian = TRUE
+  ]
+  tibble::new_tibble(
+    list(
+      lon = as.numeric(res[["lon"]]),
+      lat = as.numeric(res[["lat"]]),
+      wpp_polity_code = as.character(res[["wpp_polity_code"]]),
+      polity_frac = as.numeric(res[["polity_frac"]])
+    ),
+    nrow = nrow(res)
+  )
 }
 
 .tp_modern_from_flat <- function(raw, wpp_codes, years, pol_tbl) {
@@ -1073,28 +1253,33 @@ build_total_population_grid <- function(
     direct$lineage_placed <- .tp_empty_lineage_placed()
     return(direct)
   }
-  affected <- dplyr::distinct(union_res$rows, .data$year, .data$polity_code)
-  untouched <- dplyr::anti_join(
-    direct$rows,
-    affected,
-    by = c("year", "polity_code")
+  u_dt <- data.table::as.data.table(union_res$rows)
+  d_dt <- data.table::as.data.table(direct$rows)
+  affected <- unique(u_dt[, c("year", "polity_code"), with = FALSE])
+  untouched <- d_dt[!affected, on = c("year", "polity_code")]
+  d_touched <- d_dt[affected, on = c("year", "polity_code"), nomatch = NULL]
+  touched <- data.table::rbindlist(
+    list(d_touched, u_dt),
+    use.names = TRUE
+  )[,
+    lapply(.SD, sum),
+    by = c("lon", "lat", "polity_code", "year"),
+    .SDcols = "population"
+  ]
+  touched <- touched[touched[["population"]] > 0]
+  cols <- c("lon", "lat", "polity_code", "year", "population")
+  rows_dt <- data.table::rbindlist(
+    list(untouched[, cols, with = FALSE], touched[, cols, with = FALSE]),
+    use.names = TRUE
   )
-  touched <- dplyr::bind_rows(
-    dplyr::semi_join(direct$rows, affected, by = c("year", "polity_code")),
-    union_res$rows
-  ) |>
-    dplyr::summarise(
-      population = sum(.data$population),
-      .by = c("lon", "lat", "polity_code", "year")
-    ) |>
-    dplyr::filter(.data$population > 0)
-  rows <- dplyr::bind_rows(untouched, touched) |>
-    dplyr::arrange(.data$year, .data$lon, .data$lat, .data$polity_code)
-  placed_wpp <- dplyr::transmute(
-    union_res$lineage_placed,
-    .data$year,
-    polity_code = .data$wpp_polity_code
+  data.table::setorderv(rows_dt, c("year", "lon", "lat", "polity_code"))
+  rows <- tibble::new_tibble(as.list(rows_dt), nrow = nrow(rows_dt))
+
+  placed_wpp <- tibble::tibble(
+    year = union_res$lineage_placed$year,
+    polity_code = union_res$lineage_placed$wpp_polity_code
   )
+  aff_tbl <- tibble::new_tibble(as.list(affected), nrow = nrow(affected))
   list(
     rows = rows,
     unplaced = dplyr::anti_join(
@@ -1104,7 +1289,7 @@ build_total_population_grid <- function(
     ),
     unmatched_hyde = dplyr::anti_join(
       direct$unmatched_hyde,
-      affected,
+      aff_tbl,
       by = c("year", "polity_code")
     ),
     lineage_placed = union_res$lineage_placed
@@ -1122,27 +1307,47 @@ build_total_population_grid <- function(
 # ---- Private helpers: level x shape -------------------------------------
 
 .tp_apply_level <- function(shares, wpp) {
-  rows <- shares |>
-    dplyr::inner_join(wpp, by = c("year", "polity_code")) |>
-    dplyr::transmute(
-      .data$lon,
-      .data$lat,
-      .data$polity_code,
-      .data$year,
-      population = .data$wpp_population * .data$share
-    ) |>
-    dplyr::filter(.data$population > 0) |>
-    dplyr::arrange(.data$year, .data$lon, .data$lat, .data$polity_code)
-  placed_keys <- dplyr::distinct(shares, .data$year, .data$polity_code)
+  sh_dt <- data.table::data.table(
+    lon = shares$lon,
+    lat = shares$lat,
+    polity_code = shares$polity_code,
+    year = shares$year,
+    share = shares$share
+  )
+  wpp_dt <- data.table::data.table(
+    year = wpp$year,
+    polity_code = wpp$polity_code,
+    wpp_population = wpp$wpp_population
+  )
+  joined <- wpp_dt[
+    sh_dt,
+    on = c("year", "polity_code"),
+    nomatch = NULL
+  ]
+  pop <- joined[["wpp_population"]] * joined[["share"]]
+  data.table::set(joined, j = "population", value = pop)
+  keep <- !is.na(pop) & pop > 0
+  rows_dt <- joined[
+    keep,
+    c("lon", "lat", "polity_code", "year", "population"),
+    with = FALSE
+  ]
+  data.table::setorderv(rows_dt, c("year", "lon", "lat", "polity_code"))
+
+  placed_keys <- unique(sh_dt[, c("year", "polity_code"), with = FALSE])
+  unpl_dt <- wpp_dt[!placed_keys, on = c("year", "polity_code")]
+  unpl_dt <- unpl_dt[
+    !is.na(unpl_dt[["wpp_population"]]) & unpl_dt[["wpp_population"]] > 0
+  ]
+  data.table::setorderv(unpl_dt, c("year", "polity_code"))
+
+  unm_dt <- placed_keys[!wpp_dt, on = c("year", "polity_code")]
+  data.table::setorderv(unm_dt, c("year", "polity_code"))
+
   list(
-    rows = rows,
-    unplaced = wpp |>
-      dplyr::anti_join(placed_keys, by = c("year", "polity_code")) |>
-      dplyr::filter(.data$wpp_population > 0) |>
-      dplyr::arrange(.data$year, .data$polity_code),
-    unmatched_hyde = placed_keys |>
-      dplyr::anti_join(wpp, by = c("year", "polity_code")) |>
-      dplyr::arrange(.data$year, .data$polity_code)
+    rows = tibble::new_tibble(as.list(rows_dt), nrow = nrow(rows_dt)),
+    unplaced = tibble::new_tibble(as.list(unpl_dt), nrow = nrow(unpl_dt)),
+    unmatched_hyde = tibble::new_tibble(as.list(unm_dt), nrow = nrow(unm_dt))
   )
 }
 
@@ -1163,44 +1368,46 @@ build_total_population_grid <- function(
   "read_wpp_population(by = \"total\"), UN WPP 2024 medium"
 }
 
+.tp_count_polities_by_year <- function(df, yrs) {
+  if (nrow(df) == 0L) {
+    return(rep(0L, length(yrs)))
+  }
+  dt <- unique(data.table::data.table(
+    year = df$year,
+    polity_code = df$polity_code
+  ))[, list(n = .N), by = "year"]
+  out <- dt[["n"]][match(yrs, dt[["year"]])]
+  data.table::fcoalesce(as.integer(out), 0L)
+}
+
 .tp_year_coverage <- function(level, placed, year_method) {
-  lvl_cnt <- level |>
-    dplyr::filter(.data$wpp_population > 0) |>
-    dplyr::summarise(
-      n_level_polities = dplyr::n_distinct(.data$polity_code),
-      .by = "year"
+  yrs <- year_method$year
+  lvl_pos <- level[
+    !is.na(level$wpp_population) & level$wpp_population > 0,
+    ,
+    drop = FALSE
+  ]
+  pl_pop <- if (nrow(placed$rows) > 0L) {
+    p_dt <- data.table::data.table(
+      year = placed$rows$year,
+      population = placed$rows$population
+    )[, lapply(.SD, sum), by = "year", .SDcols = "population"]
+    data.table::fcoalesce(p_dt[["population"]][match(yrs, p_dt[["year"]])], 0)
+  } else {
+    rep(0, length(yrs))
+  }
+  tibble::tibble(
+    year = yrs,
+    method_population = year_method$method_population,
+    n_level_polities = .tp_count_polities_by_year(lvl_pos, yrs),
+    n_placed_polities = .tp_count_polities_by_year(placed$rows, yrs),
+    placed_population = pl_pop,
+    n_unplaced_polities = .tp_count_polities_by_year(placed$unplaced, yrs),
+    n_unmatched_hyde_polities = .tp_count_polities_by_year(
+      placed$unmatched_hyde,
+      yrs
     )
-  pl_cnt <- placed$rows |>
-    dplyr::summarise(
-      n_placed_polities = dplyr::n_distinct(.data$polity_code),
-      placed_population = sum(.data$population),
-      .by = "year"
-    )
-  unpl_cnt <- placed$unplaced |>
-    dplyr::summarise(
-      n_unplaced_polities = dplyr::n_distinct(.data$polity_code),
-      .by = "year"
-    )
-  unm_cnt <- placed$unmatched_hyde |>
-    dplyr::summarise(
-      n_unmatched_hyde_polities = dplyr::n_distinct(.data$polity_code),
-      .by = "year"
-    )
-  year_method |>
-    dplyr::left_join(lvl_cnt, by = "year") |>
-    dplyr::left_join(pl_cnt, by = "year") |>
-    dplyr::left_join(unpl_cnt, by = "year") |>
-    dplyr::left_join(unm_cnt, by = "year") |>
-    dplyr::mutate(
-      n_level_polities = dplyr::coalesce(.data$n_level_polities, 0L),
-      n_placed_polities = dplyr::coalesce(.data$n_placed_polities, 0L),
-      n_unplaced_polities = dplyr::coalesce(.data$n_unplaced_polities, 0L),
-      n_unmatched_hyde_polities = dplyr::coalesce(
-        .data$n_unmatched_hyde_polities,
-        0L
-      ),
-      placed_population = dplyr::coalesce(.data$placed_population, 0)
-    )
+  )
 }
 
 # Quantify the polity-coverage step across the 1949-1950 seam when

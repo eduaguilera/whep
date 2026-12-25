@@ -71,6 +71,7 @@ testthat::test_that("the accepted unit spellings all still read", {
 })
 
 testthat::test_that("an intact table is read unchanged", {
+  testthat::skip_if_not_installed("pointblank")
   out <- whep::get_arable_permanent_land(
     years = 2010L,
     data = .rl_raw_fixture()
@@ -164,6 +165,7 @@ testthat::test_that("a logical Note in the landuse pin does not move the result"
 }
 
 testthat::test_that("fodder_coverage marks the years after fodder stops", {
+  testthat::skip_if_not_installed("pointblank")
   res <- .fodder_break_extension()
 
   pointblank::expect_col_vals_in_set(
@@ -406,6 +408,7 @@ testthat::test_that(".luh2_bridge_iso3c_polity is year-aware and conserves pre-s
 # ---- Native polity_code-only path & parity (Policy 11, whep#1674) -----------
 
 testthat::test_that("get_arable_permanent_land runs natively on polity_code with zero area_code and exact parity", {
+  testthat::skip_if_not_installed("pointblank")
   fao_pol <- tibble::tribble(
     ~polity_code,    ~item_code, ~element, ~unit,     ~year, ~value,
     "TUN-1881-2025", 6620L,      "Area",   "1000 ha", 1961L, 4000,
@@ -1101,4 +1104,139 @@ testthat::test_that("build_fao_arable_fallow_extension preserves Policy 8 uncert
     testthat::expect_true(is.double(out$value_lower))
     testthat::expect_true(is.double(out$value_upper))
   }
+})
+
+testthat::test_that("vectorized fallow reconciliation matches attribute_fallow_to_crops and handles fallbacks", {
+  items <- tibble::tribble(
+    ~item_cbs_code, ~Herb_Woody,
+    2511L,          "Herbaceous",
+    2513L,          "Herbaceous",
+    2003L,          "Herbaceous",
+    2560L,          "Woody"
+  )
+  ap <- tibble::tribble(
+    ~polity_code,    ~year, ~arable_ha, ~permanent_ha,
+    "ESP-1939-2025", 2018L, 1000,       200,
+    "ESP-1939-2025", 2019L, 500,        200,
+    "FRA-1800-2025", 2018L, 1000,       150,
+    "FRA-1800-2025", 2019L, 1000,       150
+  )
+  # ESP 2018 has fallow slack (base 700 < 1000); ESP 2019 overshoots (700 > 500).
+  # FRA 2018 has valid weights; FRA 2019 gets negative weight -> cropped fallback.
+  base <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~impact_u,
+    2018L, "ESP-1939-2025", 2511L,          400,
+    2018L, "ESP-1939-2025", 2513L,          200,
+    2018L, "ESP-1939-2025", 2003L,          100,
+    2018L, "ESP-1939-2025", 2560L,          180,
+    2019L, "ESP-1939-2025", 2511L,          400,
+    2019L, "ESP-1939-2025", 2513L,          200,
+    2019L, "ESP-1939-2025", 2003L,          100,
+    2019L, "ESP-1939-2025", 2560L,          180,
+    2018L, "FRA-1800-2025", 2511L,          500,
+    2018L, "FRA-1800-2025", 2513L,          200,
+    2018L, "FRA-1800-2025", 2560L,          100,
+    2019L, "FRA-1800-2025", 2511L,          500,
+    2019L, "FRA-1800-2025", 2513L,          200,
+    2019L, "FRA-1800-2025", 2560L,          100
+  )
+  tg <- tibble::tibble(
+    polity_code = character(),
+    year = integer(),
+    item_cbs_code = integer(),
+    impact_u = numeric()
+  )
+  wt_yr <- tibble::tribble(
+    ~polity_code,    ~year, ~item_cbs_code, ~weight,
+    "ESP-1939-2025", 2018L, 2511L,          3,
+    "ESP-1939-2025", 2018L, 2513L,          1,
+    "ESP-1939-2025", 2018L, 2003L,          0,
+    "ESP-1939-2025", 2019L, 2511L,          1,
+    "FRA-1800-2025", 2018L, 2511L,          1,
+    "FRA-1800-2025", 2018L, 2513L,          3,
+    "FRA-1800-2025", 2019L, 2511L,          -5,
+    "FRA-1800-2025", 2019L, 2513L,          1
+  )
+
+  out <- whep::build_fao_arable_fallow_extension(
+    arable_permanent = ap,
+    base_extension = base,
+    fallow_weights = wt_yr,
+    temporary_grassland = tg,
+    items_prod_full = items
+  )
+  testthat::expect_s3_class(out, "tbl_df")
+  testthat::expect_null(attr(out, ".internal.selfref"))
+
+  # ESP 2018: fallow 300 split 3:1:0 -> 625, 275, 100.
+  esp18 <- out[out$polity_code == "ESP-1939-2025" & out$year == 2018L, ]
+  testthat::expect_equal(
+    esp18$impact_u[match(c(2511L, 2513L, 2003L, 2560L), esp18$item_cbs_code)],
+    c(625, 275, 100, 200),
+    tolerance = 1e-12
+  )
+  # ESP 2019: overshoot 700 -> scaled to 500 proportionally.
+  esp19 <- out[out$polity_code == "ESP-1939-2025" & out$year == 2019L, ]
+  testthat::expect_equal(
+    sum(esp19$impact_u[esp19$item_cbs_code != 2560L]),
+    500,
+    tolerance = 1e-12
+  )
+  # FRA 2018 uses weights 1:3 (fallow 300 -> +75, +225).
+  fra18 <- out[out$polity_code == "FRA-1800-2025" & out$year == 2018L, ]
+  testthat::expect_equal(
+    fra18$impact_u[match(c(2511L, 2513L), fra18$item_cbs_code)],
+    c(575, 425),
+    tolerance = 1e-12
+  )
+  # FRA 2019 negative weight falls back to cropped area 500:200.
+  fra19 <- out[out$polity_code == "FRA-1800-2025" & out$year == 2019L, ]
+  testthat::expect_equal(
+    fra19$impact_u[match(c(2511L, 2513L), fra19$item_cbs_code)],
+    c(500 + 300 * 500 / 700, 200 + 300 * 200 / 700),
+    tolerance = 1e-12
+  )
+
+  # Restricted provenance carries through all exported functions cleanly.
+  r_base <- whep:::.mark_restricted_derived(base)
+  r_out <- whep::build_fao_arable_fallow_extension(
+    arable_permanent = ap,
+    base_extension = r_base,
+    temporary_grassland = tg,
+    items_prod_full = items
+  )
+  testthat::expect_identical(whep::whep_data_access(r_out), "restricted")
+  r_fod <- whep::check_fodder_land_share(r_out, items_prod_full = items)
+  r_cmp <- whep::check_arable_composition(r_out, items_prod_full = items)
+  testthat::expect_identical(whep::whep_data_access(r_fod), "restricted")
+  testthat::expect_identical(whep::whep_data_access(r_cmp), "restricted")
+  testthat::expect_null(attr(r_fod, ".internal.selfref"))
+  testthat::expect_null(attr(r_cmp, ".internal.selfref"))
+
+  rl_in <- tibble::tribble(
+    ~polity_code,    ~item_code, ~element, ~unit,     ~year, ~value,
+    "ESP-1939-2025", 6620L,      "Area",   "1000 ha", 1961L, 1000,
+    "ESP-1939-2025", 6621L,      "Area",   "1000 Ha", 1961L, 700,
+    "ESP-1939-2025", 6650L,      "Area",   "1000 ha", 1961L, 300
+  )
+  r_rl <- whep:::.mark_restricted_derived(rl_in)
+  r_apl <- whep::get_arable_permanent_land(years = 1961L, data = r_rl)
+  testthat::expect_identical(whep::whep_data_access(r_apl), "restricted")
+  testthat::expect_null(attr(r_apl, ".internal.selfref"))
+
+  # Zero-base arable rows with positive target abort loudly on earliest year.
+  zero_base <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~impact_u,
+    2018L, "ESP-1939-2025", 2511L,          0,
+    2018L, "ESP-1939-2025", 2560L,          100
+  )
+  testthat::expect_error(
+    whep::build_fao_arable_fallow_extension(
+      arable_permanent = ap[1L, ],
+      base_extension = zero_base,
+      temporary_grassland = tg,
+      items_prod_full = items
+    ),
+    "Arable totals do not reconcile"
+  )
 })

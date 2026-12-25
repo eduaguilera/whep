@@ -711,3 +711,69 @@ test_that("pH exactly 7 is non-calcareous (paper: calcareous is pH > 7)", {
   expect_equal(whep:::.manner_ph_class(7.01), "other pH")
   expect_equal(whep:::.manner_ph_class(6.5), "pH<7")
 })
+
+testthat::test_that("cached MANNER lookups match direct tables and reject NA fertiliser", {
+  testthat::expect_error(
+    whep::calculate_manner_nh3(
+      n_applied_t = 10,
+      fertiliser = NA_character_,
+      drivers = list()
+    )
+  )
+  testthat::expect_error(
+    whep::calculate_manner_nh3_default(
+      n_applied_t = 10,
+      fertiliser = NA_character_,
+      drivers = list()
+    )
+  )
+
+  # Verify default blend matches explicit 4-row share-weighted sum across all organic keys.
+  org_species <- c(
+    cattle_slurry = "Cattle",
+    pig_slurry = "Pigs",
+    FYM = "Sheep",
+    poultry_manure = "Poultry",
+    urban = "Cattle"
+  )
+  mix <- whep::manner_default_technique_mix
+  for (fk in names(org_species)) {
+    drv <- list(
+      rainfall_mm = 75,
+      irrigated = FALSE,
+      windspeed_ms = 6.5,
+      system = "Grassland",
+      temp_c = 18,
+      species = org_species[[fk]]
+    )
+    got <- whep::calculate_manner_nh3_default(12.5, fk, drv)
+    parts <- purrr::pmap(
+      mix,
+      function(technique, incorporation_delay_h, share, ...) {
+        res <- whep::calculate_manner_nh3(
+          12.5,
+          fk,
+          c(
+            drv,
+            list(
+              technique = technique,
+              incorporation_delay_h = incorporation_delay_h
+            )
+          )
+        )
+        list(ef = res$ef * share, nh3 = res$nh3_n_t * share)
+      }
+    )
+    testthat::expect_equal(
+      got$ef,
+      sum(purrr::map_dbl(parts, "ef")),
+      tolerance = 1e-15
+    )
+    testthat::expect_equal(
+      got$nh3_n_t,
+      sum(purrr::map_dbl(parts, "nh3")),
+      tolerance = 1e-15
+    )
+    testthat::expect_null(attr(got, ".internal.selfref"))
+  }
+})

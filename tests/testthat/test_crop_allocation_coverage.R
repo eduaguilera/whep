@@ -612,3 +612,62 @@ testthat::test_that("pool_missing still aborts on all four structural faults (#1
     "conflicting_mapping"
   )
 })
+
+testthat::test_that(".crop_component_audit classifies mixed statuses and refuses blank polity in requested year", {
+  primary <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~unit, ~value,
+    2010L, "AUS-1901-2025", 15L,             2511L,          "ha",  100,
+    2010L, "AUS-1901-2025", 27L,             2511L,          "ha",  50,
+    2010L, "AUS-1901-2025", 44L,             2513L,          "ha",  80,
+    2010L, "AUS-1901-2025", 56L,             2514L,          "ha",  NA_real_,
+    2010L, "AUS-1901-2025", 71L,             2514L,          "ha",  -2,
+    # Unrequested year with blank polity must be narrowed out before identity check.
+    2009L, "   ",           15L,             2511L,          "ha",  10
+  )
+  mapping <- tibble::tibble(
+    item_prod_code = c(15L, 27L, 44L, 56L, 71L),
+    item_cbs_code = c(2511L, 2511L, 2513L, 2514L, 2514L)
+  )
+  weights <- tibble::tibble(
+    year = 2010L,
+    polity_code = "AUS-1901-2025",
+    item_prod_code = 15L,
+    area_weight = 1
+  )
+  groups <- tibble::tibble(
+    year = 2010L,
+    polity_code = "AUS-1901-2025",
+    item_cbs_code = c(2511L, 2513L, 2514L)
+  )
+  audit <- whep:::.crop_component_audit(
+    list(weights = weights),
+    primary,
+    mapping,
+    groups
+  )
+  got <- stats::setNames(audit$coverage_status, audit$item_prod_code)
+  testthat::expect_identical(
+    got[c("15", "27", "44", "56", "71")],
+    c(
+      "15" = "placed",
+      "27" = "missing_component",
+      "44" = "whole_cbs_fallback",
+      "56" = "missing_target",
+      "71" = "invalid_target"
+    )
+  )
+  testthat::expect_null(attr(audit, ".internal.selfref"))
+
+  # Blank whitespace polity inside the requested year still aborts loudly.
+  bad_primary <- primary
+  bad_primary$year[[6L]] <- 2010L
+  testthat::expect_error(
+    whep:::.crop_component_audit(
+      list(weights = weights),
+      bad_primary,
+      mapping,
+      groups
+    ),
+    class = "whep_crop_allocation_identity"
+  )
+})

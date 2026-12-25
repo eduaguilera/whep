@@ -438,17 +438,36 @@ build_sjos_nitrogen <- function(
 }
 
 # The surplus-mode boundary at both grid (the per-crop map table Module 4 keys
-# on) and country (the aggregate the classification and footprint consume). Both
-# come from the same surplus and critical layer, so the two resolutions cannot
-# diverge. The grassland-split inputs (when applicable) are resolved once here
-# so the grid and country calls share the same reads rather than each
-# rebuilding them.
+# on) and country (the aggregate the classification and footprint consume). The
+# grid boundary is computed once and aggregated directly onto the country key
+# via `.nbx_resolve()` so both resolutions are guaranteed identical without
+# running `build_n_boundary_exceedance()` twice.
 .sjos_boundary_surplus <- function(surplus, data, opts) {
   grassland <- .sjos_resolve_grassland(surplus, data, opts)
+  grid <- .sjos_exceedance(surplus, data, opts, "grid", grassland)
   list(
-    grid = .sjos_exceedance(surplus, data, opts, "grid", grassland),
-    country = .sjos_exceedance(surplus, data, opts, "country", grassland)
+    grid = grid,
+    country = .sjos_country_from_grid(grid, surplus)
   )
+}
+
+.sjos_country_from_grid <- function(grid, surplus) {
+  if (!is.data.frame(grid) || ncol(grid) == 0L) {
+    return(grid)
+  }
+  entered <- if (
+    rlang::has_name(grid, "area_code") &&
+      !rlang::has_name(grid, "polity_code") &&
+      rlang::has_name(grid, "year")
+  ) {
+    .nb_enter_polity(grid)
+  } else {
+    list(data = grid, legacy = FALSE, map = NULL)
+  }
+  out <- .nbx_resolve(entered$data, "country")
+  out <- .nb_exit_polity(out, entered)
+  .add_polity_columns_if_keyed(out) |>
+    whep_carry_access(grid, surplus)
 }
 
 # One surplus-mode exceedance call, parameterised by resolution. The clamp
@@ -718,18 +737,46 @@ build_sjos_nitrogen <- function(
 # the wedge and the quality term are weighted on exactly the supply the band is
 # compared against.
 .sjos_protein_by_item <- function(data) {
-  data$cbs_food |>
+  joined <- data$cbs_food |>
     .food_join_nutrition(
       .food_nutrition_lookup(
         data$items_full %||% whep::items_full,
         data$biomass_coefs %||% whep::biomass_coefs,
         "edible_portion"
       )
-    ) |>
-    dplyr::summarise(
-      protein_t = sum(.data$food_t * .data$protein_frac_kgfm, na.rm = TRUE),
-      .by = c("year", "polity_code", "item_cbs_code")
     )
+  if (nrow(joined) == 0L) {
+    return(
+      tibble::tibble(
+        year = joined$year[0L],
+        polity_code = joined$polity_code[0L],
+        item_cbs_code = joined$item_cbs_code[0L],
+        protein_t = numeric()
+      ) |>
+        whep_carry_access(data$cbs_food, joined)
+    )
+  }
+  dt <- data.table::setDT(list(
+    year = joined$year,
+    polity_code = joined$polity_code,
+    item_cbs_code = joined$item_cbs_code,
+    protein_t = joined$food_t * joined$protein_frac_kgfm
+  ))
+  agg <- dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c("year", "polity_code", "item_cbs_code"),
+    .SDcols = "protein_t"
+  ]
+  tibble::new_tibble(
+    list(
+      year = agg[["year"]],
+      polity_code = agg[["polity_code"]],
+      item_cbs_code = agg[["item_cbs_code"]],
+      protein_t = agg[["protein_t"]]
+    ),
+    nrow = nrow(agg)
+  ) |>
+    whep_carry_access(data$cbs_food, joined)
 }
 
 # The per-capita boundary-versus-nourishment scatter: country anthropogenic

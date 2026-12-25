@@ -78,7 +78,12 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   demand <- .prep_feed_demand(feed_demand)
   avail <- .prep_feed_avail(feed_avail)
   if (nrow(demand) == 0) {
-    return(.empty_redistribute_result())
+    return(whep_carry_access(
+      .empty_redistribute_result(),
+      feed_demand,
+      feed_avail,
+      options$grass_availability
+    ))
   }
   encoded <- .encode_rf_keys(demand, avail)
   demand <- encoded$demand
@@ -96,8 +101,9 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   state <- .apply_zoot_fixed(state, demand, avail, options)
   state <- .run_allocation_levels(state, demand, avail, mode, options, parts)
   caps <- .resolve_max_intake_caps(options$max_intake_share)
-  .assemble_result(state, demand, avail, mode, caps, options) |>
+  out <- .assemble_result(state, demand, avail, mode, caps, options) |>
     .stamp_feed_eligibility(options)
+  whep_carry_access(out, feed_demand, feed_avail, options$grass_availability)
 }
 
 .redistribute_feed_options <- function(options = list()) {
@@ -150,6 +156,9 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
 # caller aborts with `whep_error_schema_violation`, the class the other
 # pipeline seams raise, rather than a classless error (whep#181).
 .check_required_cols <- function(data, required, name) {
+  if (is.data.frame(data) && all(rlang::has_name(data, required))) {
+    return(invisible(NULL))
+  }
   assert_table_schema(data, .seam_schema(data, required), arg = name)
   invisible(NULL)
 }
@@ -161,7 +170,7 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
       "{.field fixed_demand} must be logical (TRUE/FALSE) for every row."
     )
   }
-  if (any(is.na(fixed))) {
+  if (anyNA(fixed)) {
     cli::cli_abort("{.field fixed_demand} cannot contain NA values.")
   }
   invisible(NULL)
@@ -296,9 +305,10 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
 # ---- State object -----------------------------------------------------------
 
 .rf_dt_to_tibble <- function(dt) {
+  n <- nrow(dt)
   data.table::setDF(dt)
   attr(dt, ".internal.selfref") <- NULL
-  tibble::as_tibble(dt)
+  tibble::new_tibble(dt, nrow = n)
 }
 
 # Pure-integer grouped sum (avoids rowsum()'s integer -> character -> integer
@@ -790,31 +800,6 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   ))
 }
 
-# ---- Group splitting --------------------------------------------------------
-
-# Allocation is independent per (year, territory). Splitting a table by that
-# key once (O(n)) and indexing each group is what keeps the per-group loops
-# linear; the previous `df[df$year == y & df$territory == t, ]` rescanned the
-# whole multi-year table on every iteration (O(n^2) over a run of many years).
-.split_by_group <- function(df) {
-  split(df, paste(df$year, df$territory, sep = "\r"))
-}
-
-# ---- Live views (apply remaining from state) --------------------------------
-
-.live_avail <- function(state, avail) {
-  rem <- state$avail_remaining[avail$avail_id]
-  keep <- !is.na(rem) & rem > 1e-9
-  if (!any(keep)) {
-    out <- avail[0L]
-    out$avail_remaining <- numeric()
-    return(out)
-  }
-  out <- avail[keep]
-  out$avail_remaining <- rem[keep]
-  out
-}
-
 .empty_alloc <- function() {
   tibble::tibble(
     demand_id = integer(),
@@ -853,7 +838,7 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
     )
   }
   if (mode %in% c("variable", "mixed") && isTRUE(options$distribute_surplus)) {
-    state <- .by_eligibility(
+    state <- .by_eligibility_fast(
       state,
       demand,
       avail,
@@ -1374,77 +1359,173 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
 
 # ---- Surplus distribution (variable mode): intake may exceed demand ----------
 
-.distribute_surplus <- function(state, demand, avail, only_variable = FALSE) {
-  surplus <- .live_avail(state, avail)
-  surplus <- surplus[surplus$feed_quality != "zoot_fixed", , drop = FALSE]
-  if (nrow(surplus) == 0) {
+.distribute_surplus <- function(
+  state,
+  demand,
+  avail,
+  part,
+  only_variable = FALSE
+) {
+  a_ids <- part$avail_ids
+  if (length(a_ids) == 0L) {
     return(state)
   }
-  surplus_groups <- .split_by_group(surplus)
-  demand_groups <- .split_by_group(demand)
-  for (key in names(surplus_groups)) {
-    state <- .surplus_group(
-      state,
-      demand_groups[[key]],
-      surplus_groups[[key]],
-      only_variable
+  rem <- state$avail_remaining[a_ids]
+  fq <- avail$feed_quality[a_ids]
+  s_keep <- !is.na(rem) & rem > 1e-9 & !is.na(fq) & fq != "zoot_fixed"
+  if (!any(s_keep)) {
+    return(state)
+  }
+  s_idx <- a_ids[s_keep]
+  s_rem <- rem[s_keep]
+
+  d_ok <- !is.na(demand$demand_dm_t) & demand$demand_dm_t > 0 & demand$.rf_nz
+  if (only_variable) {
+    d_ok <- d_ok & !demand$fixed_demand
+  }
+  if (!is.null(part$demand_ok)) {
+    d_ok <- d_ok & part$demand_ok
+  }
+  if (!any(d_ok)) {
+    return(state)
+  }
+
+  is_prov <- avail$.rf_prov[s_idx]
+  prov_sel <- is_prov & !is.na(avail$.rf_ks[s_idx])
+  if (any(prov_sel)) {
+    d_prov <- which(d_ok & !is.na(demand$.rf_ks))
+    alloc <- .surplus_alloc_scale(
+      s_idx[prov_sel],
+      s_rem[prov_sel],
+      d_prov,
+      demand,
+      avail,
+      c(".rf_ky", ".rf_kt", ".rf_ks")
     )
+    if (!is.null(alloc)) {
+      state <- .add_alloc(state, alloc, respect_cap = FALSE)
+    }
+  }
+  nat_sel <- !is_prov
+  if (any(nat_sel)) {
+    d_nat <- which(d_ok)
+    alloc <- .surplus_alloc_scale(
+      s_idx[nat_sel],
+      s_rem[nat_sel],
+      d_nat,
+      demand,
+      avail,
+      c(".rf_ky", ".rf_kt")
+    )
+    if (!is.null(alloc)) {
+      state <- .add_alloc(state, alloc, respect_cap = FALSE)
+    }
   }
   state
 }
 
-# `demand_grp`/`items` are this group's pre-split demand and surplus slices.
-.surplus_group <- function(state, demand_grp, items, only_variable) {
-  if (is.null(demand_grp) || nrow(items) == 0) {
-    return(state)
+# Vectorized surplus allocation over pre-encoded integer keys for one scale
+# (provincial or national), emitting compact allocations in one pass.
+.surplus_alloc_scale <- function(
+  s_idx,
+  s_rem,
+  d_live,
+  demand,
+  avail,
+  key_cols
+) {
+  if (length(s_idx) == 0L || length(d_live) == 0L) {
+    return(NULL)
   }
-  ds <- demand_grp[
-    demand_grp$demand_dm_t > 0 & demand_grp$feed_quality != "zoot_fixed",
-    ,
-    drop = FALSE
-  ]
-  if (only_variable) {
-    ds <- ds[!ds$fixed_demand, , drop = FALSE]
+  a_list <- vector("list", length(key_cols))
+  names(a_list) <- key_cols
+  for (k in key_cols) {
+    a_list[[k]] <- avail[[k]][s_idx]
   }
-  if (nrow(ds) == 0) {
-    return(state)
-  }
-  alloc <- purrr::map(
-    seq_len(nrow(items)),
-    function(i) .surplus_one_item(items[i, , drop = FALSE], ds)
-  ) |>
-    dplyr::bind_rows()
-  .add_alloc(state, .filter_positive_intake(alloc), respect_cap = FALSE)
-}
+  a_dt <- data.table::setDT(a_list)
+  keys_dt <- unique(a_dt)
+  data.table::setkeyv(keys_dt, key_cols)
+  keys_dt[, .rf_gid := seq_len(.N)]
 
-.surplus_one_item <- function(item, ds) {
-  eligible <- if (item$feed_scale == "provincial") {
-    ds[
-      !is.na(ds$sub_territory) & ds$sub_territory == item$sub_territory,
-      ,
-      drop = FALSE
-    ]
+  dq_list <- vector("list", length(key_cols))
+  names(dq_list) <- key_cols
+  for (k in key_cols) {
+    dq_list[[k]] <- demand[[k]][d_live]
+  }
+  d_gid <- keys_dt[data.table::setDT(dq_list), on = key_cols, .rf_gid]
+  hit <- !is.na(d_gid)
+  if (!any(hit)) {
+    return(NULL)
+  }
+  d_id <- d_live[hit]
+  d_g <- d_gid[hit]
+  d_dm <- as.numeric(demand$demand_dm_t[d_id])
+
+  tw_dt <- data.table::setDT(list(.rf_gid = d_g, .rf_v = d_dm))[,
+    .(.rf_ag = sum(.rf_v, na.rm = TRUE)),
+    by = .rf_gid
+  ]
+  tw_vec <- numeric(nrow(keys_dt))
+  tw_vec[tw_dt$.rf_gid] <- tw_dt$.rf_ag
+  d_tw <- tw_vec[d_g]
+  ok_d <- d_tw > 1e-9
+  if (!any(ok_d)) {
+    return(NULL)
+  }
+  if (!all(ok_d)) {
+    d_id <- d_id[ok_d]
+    d_g <- d_g[ok_d]
+    d_dm <- d_dm[ok_d]
+    d_tw <- d_tw[ok_d]
+  }
+
+  a_gid <- keys_dt[a_dt, on = key_cols, .rf_gid]
+  a_ok <- tw_vec[a_gid] > 1e-9
+  if (!any(a_ok)) {
+    return(NULL)
+  }
+  d_small <- data.table::setDT(list(
+    demand_id = d_id,
+    .rf_gid = d_g,
+    .rf_v = d_dm,
+    .rf_ag = d_tw
+  ))
+  a_small <- data.table::setDT(list(
+    avail_id = s_idx[a_ok],
+    .rf_gid = a_gid[a_ok],
+    .rf_ar = s_rem[a_ok]
+  ))
+  res <- d_small[
+    a_small,
+    on = ".rf_gid",
+    allow.cartesian = TRUE,
+    nomatch = NULL
+  ]
+  if (nrow(res) == 0L) {
+    return(NULL)
+  }
+  intake <- res$.rf_ar * res$.rf_v / res$.rf_ag
+  pos <- !is.na(intake) & intake > 1e-9
+  if (!any(pos)) {
+    return(NULL)
+  }
+  if (all(pos)) {
+    d_out <- res$demand_id
+    a_out <- res$avail_id
+    in_out <- intake
   } else {
-    ds
+    d_out <- res$demand_id[pos]
+    a_out <- res$avail_id[pos]
+    in_out <- intake[pos]
   }
-  total_weight <- sum(eligible$demand_dm_t, na.rm = TRUE)
-  if (nrow(eligible) == 0 || total_weight <= 1e-9) {
-    return(.empty_alloc())
-  }
-  tibble::tibble(
-    demand_id = eligible$demand_id,
-    year = eligible$year,
-    territory = eligible$territory,
-    sub_territory = eligible$sub_territory,
-    livestock_category = eligible$livestock_category,
-    item_cbs_code = item$item_cbs_code,
-    feed_group = item$feed_group,
-    feed_quality = item$feed_quality,
-    intake_dm_t = item$avail_remaining * eligible$demand_dm_t / total_weight,
-    hierarchy_level = "5_surplus_distribution",
-    requested_item = eligible$requested_item,
-    source_compartment = item$sub_territory,
-    avail_id = item$avail_id
+  .rf_compact_alloc(
+    d_out,
+    a_out,
+    in_out,
+    "5_surplus_distribution",
+    avail,
+    avail$sub_territory[a_out],
+    expand_mode = 2L
   )
 }
 
@@ -1558,7 +1639,7 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
     use.names = TRUE,
     fill = TRUE
   )
-  result <- .rf_dt_to_tibble(.rf_expand_allocs(raw_dt, demand, avail))
+  result <- .rf_expand_allocs(raw_dt, demand, avail)
   result <- .add_zero_rows(result, demand)
   result <- .reroute_excess_to_grass(result, avail, mode)
   live_avail <- avail
@@ -1572,9 +1653,21 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
     )
   }
   result <- .apply_max_intake_caps(result, live_avail, caps, exclusions)
-  result$demand_dm_t <- demand$demand_dm_t[result$demand_id]
-  result$fixed_demand <- demand$fixed_demand[result$demand_id]
-  result$scaling_factor <- .compute_scaling(result, demand)
+  data.table::set(
+    result,
+    j = "demand_dm_t",
+    value = demand$demand_dm_t[result$demand_id]
+  )
+  data.table::set(
+    result,
+    j = "fixed_demand",
+    value = demand$fixed_demand[result$demand_id]
+  )
+  data.table::set(
+    result,
+    j = "scaling_factor",
+    value = .compute_scaling(result, demand)
+  )
   diagnosis <- NULL
   if (!is.null(grass_availability) && !is.null(maintenance_share)) {
     diagnosis <- .grass_deficit_diagnosis(result, demand, maintenance_share)
@@ -1595,7 +1688,7 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
     "source_compartment",
     "fixed_demand"
   )
-  dt <- data.table::setDT(as.list(result[out_cols]))
+  dt <- result[, out_cols, with = FALSE]
   data.table::setorderv(
     dt,
     c(
@@ -1623,23 +1716,28 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   if (all(seen)) {
     return(result)
   }
-  missing_ids <- which(!seen)
-  zero <- demand[missing_ids, , drop = FALSE] |>
-    dplyr::transmute(
-      demand_id,
-      year,
-      territory,
-      sub_territory,
-      livestock_category,
-      item_cbs_code,
-      feed_group,
-      feed_quality,
-      intake_dm_t = 0,
-      hierarchy_level = "1_item_exact",
-      requested_item,
-      source_compartment
-    )
-  dplyr::bind_rows(result, zero)
+  m <- which(!seen)
+  n_m <- length(m)
+  zero <- data.table::setDT(list(
+    demand_id = demand$demand_id[m],
+    year = demand$year[m],
+    territory = demand$territory[m],
+    sub_territory = demand$sub_territory[m],
+    livestock_category = demand$livestock_category[m],
+    item_cbs_code = demand$item_cbs_code[m],
+    feed_group = demand$feed_group[m],
+    feed_quality = demand$feed_quality[m],
+    intake_dm_t = numeric(n_m),
+    hierarchy_level = rep.int("1_item_exact", n_m),
+    requested_item = demand$requested_item[m],
+    source_compartment = demand$source_compartment[m]
+  ))
+  out <- data.table::rbindlist(
+    list(result, zero),
+    use.names = TRUE,
+    fill = TRUE
+  )
+  if (data.table::is.data.table(result)) out else .rf_dt_to_tibble(out)
 }
 
 # ---- Reroute grass intake exceeding availability to the unlimited sink ------
@@ -1653,93 +1751,148 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
     return(result)
   }
   limits <- .grass_avail_limits(avail)
-  if (nrow(limits) == 0) {
+  if (nrow(limits) == 0L) {
     return(result)
   }
   viol <- .grass_violations(result, limits)
-  if (nrow(viol) == 0) {
+  if (nrow(viol) == 0L) {
     return(result)
   }
   .split_grass_excess(result, viol)
 }
 
 .grass_avail_limits <- function(avail) {
-  grass <- avail[
-    avail$feed_quality == "grass" & !is.na(avail$item_cbs_code),
-    ,
-    drop = FALSE
-  ]
-  if (nrow(grass) == 0) {
-    return(grass[, c("year", "territory", "item_cbs_code"), drop = FALSE])
+  keep <- which(
+    !is.na(avail$feed_quality) &
+      avail$feed_quality == "grass" &
+      !is.na(avail$item_cbs_code)
+  )
+  if (length(keep) == 0L) {
+    return(data.table::data.table(
+      year = avail$year[0L],
+      territory = character(),
+      item_cbs_code = avail$item_cbs_code[0L],
+      avail_limit = numeric()
+    ))
   }
-  grass |>
-    dplyr::summarise(
-      avail_limit = sum(avail_dm_t, na.rm = TRUE),
-      .by = c(year, territory, item_cbs_code)
-    )
+  dt <- data.table::setDT(list(
+    year = avail$year[keep],
+    territory = avail$territory[keep],
+    item_cbs_code = avail$item_cbs_code[keep],
+    .rf_v = as.numeric(avail$avail_dm_t[keep])
+  ))
+  dt[,
+    .(avail_limit = sum(.rf_v, na.rm = TRUE)),
+    by = c("year", "territory", "item_cbs_code")
+  ]
 }
 
 .grass_violations <- function(result, limits) {
-  intake <- result[
-    result$feed_quality == "grass" & !is.na(result$item_cbs_code),
-    ,
-    drop = FALSE
-  ] |>
-    dplyr::summarise(
-      total_intake = sum(intake_dm_t, na.rm = TRUE),
-      .by = c(year, territory, item_cbs_code)
-    )
-  intake |>
-    dplyr::left_join(limits, by = c("year", "territory", "item_cbs_code")) |>
-    dplyr::mutate(
-      avail_limit = dplyr::coalesce(avail_limit, 0),
-      excess = total_intake - avail_limit
-    ) |>
-    dplyr::filter(excess > 1e-6)
+  keep <- which(
+    !is.na(result$feed_quality) &
+      result$feed_quality == "grass" &
+      !is.na(result$item_cbs_code)
+  )
+  if (length(keep) == 0L) {
+    return(data.table::data.table())
+  }
+  dt <- data.table::setDT(list(
+    year = result$year[keep],
+    territory = result$territory[keep],
+    item_cbs_code = result$item_cbs_code[keep],
+    .rf_v = as.numeric(result$intake_dm_t[keep])
+  ))
+  intake <- dt[,
+    .(total_intake = sum(.rf_v, na.rm = TRUE)),
+    by = c("year", "territory", "item_cbs_code")
+  ]
+  lim_dt <- data.table::as.data.table(limits)
+  joined <- lim_dt[intake, on = c("year", "territory", "item_cbs_code")]
+  joined[, avail_limit := data.table::fcoalesce(avail_limit, 0)]
+  joined[, excess := total_intake - avail_limit]
+  joined[excess > 1e-6]
 }
 
 .split_grass_excess <- function(result, viol) {
-  result$row_id <- seq_len(nrow(result))
-  grass_rows <- result[
-    result$feed_quality == "grass" & !is.na(result$item_cbs_code),
-    ,
-    drop = FALSE
-  ] |>
-    dplyr::inner_join(
-      viol[, c("year", "territory", "item_cbs_code", "total_intake", "excess")],
-      by = c("year", "territory", "item_cbs_code")
-    ) |>
-    dplyr::mutate(
-      reduction = pmax(
-        0,
-        pmin(
-          intake_dm_t,
-          intake_dm_t / total_intake * pmin(excess, total_intake)
-        )
-      )
-    )
-  result$intake_dm_t[grass_rows$row_id] <-
-    pmax(0, result$intake_dm_t[grass_rows$row_id] - grass_rows$reduction)
-  additions <- .grass_sink_rows(
-    result[grass_rows$row_id, ],
-    grass_rows$reduction
+  is_dt <- data.table::is.data.table(result)
+  keep <- which(
+    !is.na(result$feed_quality) &
+      result$feed_quality == "grass" &
+      !is.na(result$item_cbs_code)
   )
-  result$row_id <- NULL
-  dplyr::bind_rows(result, additions)
+  if (length(keep) == 0L) {
+    return(result)
+  }
+  g_dt <- data.table::setDT(list(
+    .rf_id = keep,
+    year = result$year[keep],
+    territory = result$territory[keep],
+    item_cbs_code = result$item_cbs_code[keep],
+    intake_dm_t = as.numeric(result$intake_dm_t[keep])
+  ))
+  v_dt <- data.table::as.data.table(viol)[,
+    c("year", "territory", "item_cbs_code", "total_intake", "excess"),
+    with = FALSE
+  ]
+  m_dt <- v_dt[
+    g_dt,
+    on = c("year", "territory", "item_cbs_code"),
+    nomatch = NULL
+  ]
+  if (nrow(m_dt) == 0L) {
+    return(result)
+  }
+  red <- pmax(
+    0,
+    pmin(
+      m_dt$intake_dm_t,
+      m_dt$intake_dm_t /
+        m_dt$total_intake *
+        pmin(m_dt$excess, m_dt$total_intake)
+    )
+  )
+  rids <- m_dt$.rf_id
+  new_in <- result$intake_dm_t
+  new_in[rids] <- pmax(0, new_in[rids] - red)
+  if (is_dt) {
+    data.table::set(result, j = "intake_dm_t", value = new_in)
+  } else {
+    result$intake_dm_t <- new_in
+  }
+  pos <- red > 1e-9
+  if (!any(pos)) {
+    return(result)
+  }
+  additions <- .grass_sink_rows(result[rids[pos], , drop = FALSE], red[pos])
+  out <- data.table::rbindlist(
+    list(result, additions),
+    use.names = TRUE,
+    fill = TRUE
+  )
+  if (is_dt) out else .rf_dt_to_tibble(out)
 }
 
 .grass_sink_rows <- function(rows, reduction) {
-  rows$intake_dm_t <- reduction
-  rows$item_cbs_code <- NA_integer_
-  rows$feed_group <- "grass"
-  rows$feed_quality <- "grass"
-  rows$hierarchy_level <- "6_grassland_unlimited"
-  rows$source_compartment <- rows$sub_territory
-  rows$row_id <- NULL
-  if ("avail_id" %in% names(rows)) {
-    rows$avail_id <- NA_integer_
+  out <- if (data.table::is.data.table(rows)) {
+    data.table::copy(rows)
+  } else {
+    data.table::setDT(as.list(rows))
   }
-  rows[rows$intake_dm_t > 1e-9, , drop = FALSE]
+  n <- nrow(out)
+  data.table::set(out, j = "intake_dm_t", value = reduction)
+  data.table::set(out, j = "item_cbs_code", value = rep.int(NA_integer_, n))
+  data.table::set(out, j = "feed_group", value = rep.int("grass", n))
+  data.table::set(out, j = "feed_quality", value = rep.int("grass", n))
+  data.table::set(
+    out,
+    j = "hierarchy_level",
+    value = rep.int("6_grassland_unlimited", n)
+  )
+  data.table::set(out, j = "source_compartment", value = out$sub_territory)
+  if ("avail_id" %in% names(out)) {
+    data.table::set(out, j = "avail_id", value = rep.int(NA_integer_, n))
+  }
+  out[intake_dm_t > 1e-9]
 }
 
 # ---- Bounded grass deficit cascade -----------------------------------------
@@ -1818,13 +1971,17 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
     nomatch = NULL
   ]
   cut_dt[, reduction := intake_dm_t / total * excess]
-  result$intake_dm_t[cut_dt$.rf_rid] <- pmax(
-    0,
-    result$intake_dm_t[cut_dt$.rf_rid] - cut_dt$reduction
-  )
+  rids <- cut_dt$.rf_rid
+  new_in <- result$intake_dm_t
+  new_in[rids] <- pmax(0, new_in[rids] - cut_dt$reduction)
+  if (data.table::is.data.table(result)) {
+    data.table::set(result, j = "intake_dm_t", value = new_in)
+  } else {
+    result$intake_dm_t <- new_in
+  }
   deficit <- NULL
   if (return_deficit) {
-    deficit <- .rf_dt_to_tibble(cut_dt[,
+    deficit <- cut_dt[,
       .(
         demand_id,
         year,
@@ -1833,7 +1990,7 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
         livestock_category,
         reduction
       )
-    ])
+    ]
   }
   .cap_return(result, deficit, return_deficit)
 }
@@ -1858,107 +2015,142 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   exclusions = NULL
 ) {
   leftover <- .leftover_nongrass(live_avail)
-  if (nrow(leftover) == 0) {
+  if (nrow(leftover) == 0L) {
     return(result)
   }
-  fill <- deficit |>
-    dplyr::left_join(leftover, by = c("year", "territory")) |>
-    .net_barred_leftover(live_avail, exclusions) |>
-    dplyr::mutate(leftover = dplyr::coalesce(leftover, 0)) |>
-    dplyr::mutate(
-      terr_deficit = sum(reduction, na.rm = TRUE),
-      .by = c(year, territory)
-    ) |>
-    dplyr::mutate(
-      substitute = dplyr::if_else(
-        terr_deficit > 0,
-        reduction / terr_deficit * pmin(leftover, terr_deficit),
-        0
-      )
-    ) |>
-    dplyr::filter(substitute > 1e-9)
-  if (nrow(fill) == 0) {
+  is_dt <- data.table::is.data.table(result)
+  def_dt <- if (data.table::is.data.table(deficit)) {
+    data.table::copy(deficit)
+  } else {
+    data.table::as.data.table(deficit)
+  }
+  fill <- leftover[def_dt, on = c("year", "territory")]
+  fill <- .net_barred_leftover(fill, live_avail, exclusions)
+  fill[, leftover := data.table::fcoalesce(leftover, 0)]
+  fill[,
+    terr_deficit := sum(reduction, na.rm = TRUE),
+    by = c("year", "territory")
+  ]
+  fill[,
+    substitute := data.table::fifelse(
+      terr_deficit > 0,
+      reduction / terr_deficit * pmin(leftover, terr_deficit),
+      0
+    )
+  ]
+  fill <- fill[substitute > 1e-9]
+  if (nrow(fill) == 0L) {
     return(result)
   }
-  dplyr::bind_rows(result, .grass_substitute_rows(fill))
+  out <- data.table::rbindlist(
+    list(result, .grass_substitute_rows(fill)),
+    use.names = TRUE,
+    fill = TRUE
+  )
+  if (is_dt) out else .rf_dt_to_tibble(out)
 }
 
 # Leftover (unallocated) non-grass availability per polity (year, territory).
 # The prepared availability already carries `territory`, so it is grouped
 # directly (no sub_territory -> territory remapping needed).
 .leftover_nongrass <- function(live_avail) {
-  empty <- tibble::tibble(
+  empty <- data.table::data.table(
     year = integer(),
     territory = character(),
     leftover = numeric()
   )
-  if (is.null(live_avail) || nrow(live_avail) == 0) {
+  if (is.null(live_avail) || nrow(live_avail) == 0L) {
     return(empty)
   }
-  live_avail |>
-    dplyr::filter(feed_quality != "grass", avail_remaining > 1e-9) |>
-    dplyr::summarise(
-      leftover = sum(avail_remaining, na.rm = TRUE),
-      .by = c(year, territory)
-    )
+  keep <- which(
+    !is.na(live_avail$feed_quality) &
+      live_avail$feed_quality != "grass" &
+      !is.na(live_avail$avail_remaining) &
+      live_avail$avail_remaining > 1e-9
+  )
+  if (length(keep) == 0L) {
+    return(empty)
+  }
+  dt <- data.table::setDT(list(
+    year = live_avail$year[keep],
+    territory = as.character(live_avail$territory[keep]),
+    .rf_v = as.numeric(live_avail$avail_remaining[keep])
+  ))
+  dt[, .(leftover = sum(.rf_v, na.rm = TRUE)), by = c("year", "territory")]
 }
 
 # Build the substitution intake rows that fill part of the grass deficit.
 .grass_substitute_rows <- function(fill) {
-  tibble::tibble(
+  n <- nrow(fill)
+  data.table::setDT(list(
     demand_id = fill$demand_id,
     year = fill$year,
     territory = fill$territory,
     sub_territory = fill$sub_territory,
     livestock_category = fill$livestock_category,
-    item_cbs_code = NA_integer_,
-    feed_group = "substitute",
-    feed_quality = "substitute",
+    item_cbs_code = rep.int(NA_integer_, n),
+    feed_group = rep.int("substitute", n),
+    feed_quality = rep.int("substitute", n),
     intake_dm_t = fill$substitute,
-    hierarchy_level = "7_grass_deficit_substitute",
-    requested_item = NA_integer_,
+    hierarchy_level = rep.int("7_grass_deficit_substitute", n),
+    requested_item = rep.int(NA_integer_, n),
     source_compartment = fill$sub_territory,
-    avail_id = NA_integer_
-  )
+    avail_id = rep.int(NA_integer_, n)
+  ))
 }
 
 # Diagnose polities pushed below maintenance: total intake < demand x
 # maintenance_share. `maintenance_share` is a scalar fraction or a tibble
 # (livestock_category, maintenance_share). Returns the over-stocked demand rows.
 .grass_deficit_diagnosis <- function(result, demand, maintenance_share) {
-  share <- .maintenance_share_lookup(demand, maintenance_share)
-  result |>
-    dplyr::summarise(
-      intake_dm_t = sum(intake_dm_t, na.rm = TRUE),
-      .by = demand_id
-    ) |>
-    dplyr::inner_join(share, by = "demand_id") |>
-    dplyr::mutate(maintenance_dm_t = demand_dm_t * maintenance_share) |>
-    dplyr::filter(intake_dm_t < maintenance_dm_t - 1e-9) |>
-    dplyr::select(
-      demand_id,
-      livestock_category,
-      demand_dm_t,
-      maintenance_dm_t,
-      intake_dm_t
-    )
-}
-
-# Per-demand maintenance share (scalar broadcast or per-category join).
-.maintenance_share_lookup <- function(demand, maintenance_share) {
-  base <- tibble::tibble(
-    demand_id = demand$demand_id,
-    livestock_category = demand$livestock_category,
-    demand_dm_t = demand$demand_dm_t
-  )
-  if (is.numeric(maintenance_share) && length(maintenance_share) == 1L) {
-    base$maintenance_share <- maintenance_share
-    return(base)
+  if (nrow(result) == 0L || nrow(demand) == 0L) {
+    return(tibble::tibble(
+      demand_id = integer(),
+      livestock_category = character(),
+      demand_dm_t = numeric(),
+      maintenance_dm_t = numeric(),
+      intake_dm_t = numeric()
+    ))
   }
-  ms <- tibble::as_tibble(maintenance_share)
-  base |>
-    dplyr::left_join(ms, by = "livestock_category") |>
-    dplyr::mutate(maintenance_share = dplyr::coalesce(maintenance_share, 0))
+  agg <- .rf_sum_by_id(result$intake_dm_t, result$demand_id)
+  idx <- match(agg$.rf_id, demand$demand_id)
+  hit <- !is.na(idx)
+  if (!any(hit)) {
+    return(tibble::tibble(
+      demand_id = integer(),
+      livestock_category = character(),
+      demand_dm_t = numeric(),
+      maintenance_dm_t = numeric(),
+      intake_dm_t = numeric()
+    ))
+  }
+  ids <- agg$.rf_id[hit]
+  intake <- agg$.rf_s[hit]
+  d_idx <- idx[hit]
+  lc <- demand$livestock_category[d_idx]
+  dm <- as.numeric(demand$demand_dm_t[d_idx])
+  ms <- if (is.numeric(maintenance_share) && length(maintenance_share) == 1L) {
+    rep(as.numeric(maintenance_share), length(ids))
+  } else {
+    ms_tbl <- tibble::as_tibble(maintenance_share)
+    m_i <- data.table::chmatch(
+      as.character(lc),
+      as.character(ms_tbl$livestock_category)
+    )
+    data.table::fcoalesce(as.numeric(ms_tbl$maintenance_share[m_i]), 0)
+  }
+  maint <- dm * ms
+  below <- !is.na(intake) & !is.na(maint) & intake < maint - 1e-9
+  tibble::new_tibble(
+    list(
+      demand_id = ids[below],
+      livestock_category = lc[below],
+      demand_dm_t = dm[below],
+      maintenance_dm_t = maint[below],
+      intake_dm_t = intake[below]
+    ),
+    nrow = sum(below)
+  )
 }
 
 .grass_avail_terr_col <- function(ga) {
@@ -2003,19 +2195,19 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
 # Normalise supplied grass availability to (keys, grass_avail_dm_t), where keys
 # is the cap grain from `.grass_cap_keys` (per territory or per sub_territory).
 .grass_avail_keyed <- function(grass_availability, keys) {
-  ga <- tibble::as_tibble(grass_availability) |>
-    .resolve_grass_terr()
-  if ("territory" %in% names(ga)) {
-    ga$territory <- as.character(ga$territory)
+  ga <- .resolve_grass_terr(grass_availability)
+  cols <- vector("list", length(keys) + 1L)
+  names(cols) <- c(keys, ".rf_v")
+  for (k in keys) {
+    cols[[k]] <- if (k %in% c("territory", "sub_territory")) {
+      as.character(ga[[k]])
+    } else {
+      ga[[k]]
+    }
   }
-  if ("sub_territory" %in% names(ga)) {
-    ga$sub_territory <- as.character(ga$sub_territory)
-  }
-  dplyr::summarise(
-    ga,
-    grass_avail_dm_t = sum(grass_avail_dm_t, na.rm = TRUE),
-    .by = dplyr::all_of(keys)
-  )
+  cols[[".rf_v"]] <- as.numeric(ga$grass_avail_dm_t)
+  dt <- data.table::setDT(cols)
+  dt[, .(grass_avail_dm_t = sum(.rf_v, na.rm = TRUE)), by = keys]
 }
 
 # ---- Max-intake caps (per item_cbs_code and per feed_quality) ---------------
@@ -2061,28 +2253,30 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   caps,
   exclusions = NULL
 ) {
-  if (nrow(caps) == 0) {
+  if (nrow(caps) == 0L) {
     return(result)
   }
-  r_dt <- data.table::setDT(as.list(result))
+  is_dt <- data.table::is.data.table(result)
+  r_dt <- if (is_dt) result else data.table::setDT(as.list(result))
   by_lc <- c("year", "territory", "sub_territory", "livestock_category")
   totals_dt <- r_dt[, .(total_dm = sum(intake_dm_t, na.rm = TRUE)), by = by_lc]
   item_viol <- .item_cap_violations(r_dt, caps, totals_dt)
   qual_viol <- .quality_cap_violations(r_dt, caps, totals_dt)
-  if (nrow(item_viol) == 0 && nrow(qual_viol) == 0) {
+  if (nrow(item_viol) == 0L && nrow(qual_viol) == 0L) {
     return(result)
   }
-  result <- .reduce_item_caps(result, item_viol)
-  result <- .reduce_quality_caps(result, qual_viol)
+  r_dt <- .reduce_item_caps(r_dt, item_viol)
+  r_dt <- .reduce_quality_caps(r_dt, qual_viol)
   freed <- .freed_excess(item_viol, qual_viol)
-  result <- .reroute_freed_excess(
-    result,
+  r_dt <- .reroute_freed_excess(
+    r_dt,
     freed,
     live_avail,
     caps,
     exclusions
   )
-  result[result$intake_dm_t > 1e-9, , drop = FALSE]
+  r_dt <- r_dt[intake_dm_t > 1e-9]
+  if (is_dt) r_dt else .rf_dt_to_tibble(r_dt)
 }
 
 # Freed DM goes to the unlimited grassland sink unless grass itself is capped
@@ -2090,37 +2284,51 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
 # availability (priority order) and any leftover is dropped (the strict cap
 # wins over conservation, matching the afsetools Phase-3 behaviour).
 .reroute_freed_excess <- function(
-  result,
+  r_dt,
   freed,
   live_avail,
   caps,
   exclusions = NULL
 ) {
-  if (nrow(freed) == 0) {
-    return(result)
+  if (nrow(freed) == 0L) {
+    return(r_dt)
   }
+  by_lc <- c("year", "territory", "sub_territory", "livestock_category")
+  donors <- r_dt[
+    !duplicated(r_dt, by = by_lc),
+    c(by_lc, "demand_id", "requested_item"),
+    with = FALSE
+  ]
   grass_capped_lc <- caps$livestock_category[
     caps$var == "feed_quality" & caps$var_value == "grass"
   ]
-  to_grass <- freed[
-    !freed$livestock_category %in% grass_capped_lc,
-    ,
-    drop = FALSE
-  ]
-  to_other <- freed[
-    freed$livestock_category %in% grass_capped_lc,
-    ,
-    drop = FALSE
-  ]
-  result <- dplyr::bind_rows(result, .cap_grass_rows(result, to_grass))
-  dplyr::bind_rows(
-    result,
-    .cap_nongrass_rows(result, to_other, live_avail, exclusions)
-  )
+  is_capped <- freed$livestock_category %in% grass_capped_lc
+  parts <- list(r_dt)
+  if (any(!is_capped)) {
+    g_rows <- .cap_grass_rows(donors, freed[!is_capped])
+    if (nrow(g_rows) > 0L) {
+      parts[[length(parts) + 1L]] <- g_rows
+    }
+  }
+  if (any(is_capped)) {
+    ng_rows <- .cap_nongrass_rows(
+      donors,
+      freed[is_capped],
+      live_avail,
+      exclusions
+    )
+    if (nrow(ng_rows) > 0L) {
+      parts[[length(parts) + 1L]] <- ng_rows
+    }
+  }
+  if (length(parts) == 1L) {
+    return(r_dt)
+  }
+  data.table::rbindlist(parts, use.names = TRUE, fill = TRUE)
 }
 
 .strict_limit <- function(other_dm, max_share) {
-  dplyr::if_else(
+  data.table::fifelse(
     max_share >= 1 - 1e-9,
     Inf,
     other_dm * max_share / pmax(1 - max_share, 1e-9)
@@ -2195,7 +2403,7 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
 
 .finalise_violation <- function(grouped_dt, totals_dt) {
   if (nrow(grouped_dt) == 0L) {
-    return(.rf_dt_to_tibble(grouped_dt))
+    return(grouped_dt)
   }
   by_lc <- c("year", "territory", "sub_territory", "livestock_category")
   out <- totals_dt[grouped_dt, on = by_lc]
@@ -2205,11 +2413,11 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
     limit_dm = .strict_limit(total_dm - group_dm, max_intake_share)
   )]
   out[, excess := group_dm - limit_dm]
-  .rf_dt_to_tibble(out[is.finite(excess) & excess > 1e-6])
+  out[is.finite(excess) & excess > 1e-6]
 }
 
 .empty_viol <- function(key) {
-  base <- tibble::tibble(
+  base <- data.table::data.table(
     year = integer(),
     territory = character(),
     sub_territory = character(),
@@ -2225,12 +2433,12 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   base
 }
 
-.reduce_item_caps <- function(result, viol) {
-  if (nrow(viol) == 0) {
-    return(result)
+.reduce_item_caps <- function(r_dt, viol) {
+  if (nrow(viol) == 0L) {
+    return(r_dt)
   }
   .reduce_by_key(
-    result,
+    r_dt,
     viol,
     c(
       "year",
@@ -2242,12 +2450,12 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   )
 }
 
-.reduce_quality_caps <- function(result, viol) {
-  if (nrow(viol) == 0) {
-    return(result)
+.reduce_quality_caps <- function(r_dt, viol) {
+  if (nrow(viol) == 0L) {
+    return(r_dt)
   }
   .reduce_by_key(
-    result,
+    r_dt,
     viol,
     c(
       "year",
@@ -2259,185 +2467,160 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   )
 }
 
-.reduce_by_key <- function(result, viol, keys) {
-  result$row_id <- seq_len(nrow(result))
-  matches <- result |>
-    dplyr::inner_join(
-      viol[, c(keys, "group_dm", "excess")],
-      by = keys
-    ) |>
-    dplyr::mutate(
-      factor = pmax(0, (group_dm - excess) / group_dm),
-      new_intake = intake_dm_t * factor
-    )
-  result$intake_dm_t[matches$row_id] <- matches$new_intake
-  result$row_id <- NULL
-  result
+.reduce_by_key <- function(r_dt, viol, keys) {
+  v_dt <- viol[, c(keys, "group_dm", "excess"), with = FALSE]
+  v_dt[, .rf_sh := pmax(0, (group_dm - excess) / group_dm)]
+  fac <- v_dt[r_dt, on = keys, .rf_sh]
+  hit <- which(!is.na(fac))
+  if (length(hit) > 0L) {
+    new_in <- r_dt$intake_dm_t
+    new_in[hit] <- new_in[hit] * fac[hit]
+    data.table::set(r_dt, j = "intake_dm_t", value = new_in)
+  }
+  r_dt
 }
 
 .cap_excess_rows <- function(v) {
-  if (nrow(v) == 0) {
+  if (nrow(v) == 0L) {
     return(NULL)
   }
-  v |>
-    dplyr::transmute(
-      year,
-      territory,
-      sub_territory,
-      livestock_category,
-      capped_excess = pmin(excess, group_dm)
-    )
+  data.table::setDT(list(
+    year = v$year,
+    territory = v$territory,
+    sub_territory = v$sub_territory,
+    livestock_category = v$livestock_category,
+    .rf_v = pmin(v$excess, v$group_dm)
+  ))
 }
 
 .freed_excess <- function(item_viol, qual_viol) {
-  dplyr::bind_rows(
-    .cap_excess_rows(item_viol),
-    .cap_excess_rows(qual_viol)
-  ) |>
-    dplyr::summarise(
-      total_excess = sum(capped_excess, na.rm = TRUE),
-      .by = c(year, territory, sub_territory, livestock_category)
-    ) |>
-    dplyr::filter(total_excess > 1e-9)
+  parts <- list(.cap_excess_rows(item_viol), .cap_excess_rows(qual_viol))
+  parts <- parts[!vapply(parts, is.null, logical(1L))]
+  if (length(parts) == 0L) {
+    return(data.table::data.table(
+      year = integer(),
+      territory = character(),
+      sub_territory = character(),
+      livestock_category = character(),
+      total_excess = numeric()
+    ))
+  }
+  dt <- if (length(parts) == 1L) parts[[1L]] else data.table::rbindlist(parts)
+  agg <- dt[,
+    .(total_excess = sum(.rf_v, na.rm = TRUE)),
+    by = c("year", "territory", "sub_territory", "livestock_category")
+  ]
+  agg[total_excess > 1e-9]
 }
 
-.cap_grass_rows <- function(result, freed) {
-  if (nrow(freed) == 0) {
+.cap_grass_rows <- function(donors, freed) {
+  if (nrow(freed) == 0L) {
     return(.empty_alloc())
   }
-  donors <- result |>
-    dplyr::slice_head(
-      n = 1L,
-      by = c(
-        year,
-        territory,
-        sub_territory,
-        livestock_category
-      )
-    )
-  donors |>
-    dplyr::inner_join(
-      freed,
-      by = c("year", "territory", "sub_territory", "livestock_category")
-    ) |>
-    dplyr::transmute(
-      demand_id,
-      year,
-      territory,
-      sub_territory,
-      livestock_category,
-      item_cbs_code = NA_integer_,
-      feed_group = "grass",
-      feed_quality = "grass",
-      intake_dm_t = total_excess,
-      hierarchy_level = "6_grassland_unlimited",
-      requested_item,
-      source_compartment = sub_territory,
-      avail_id = NA_integer_
-    )
+  by_lc <- c("year", "territory", "sub_territory", "livestock_category")
+  m <- donors[freed, on = by_lc, nomatch = NULL]
+  n <- nrow(m)
+  if (n == 0L) {
+    return(.empty_alloc())
+  }
+  data.table::setDT(list(
+    demand_id = m$demand_id,
+    year = m$year,
+    territory = m$territory,
+    sub_territory = m$sub_territory,
+    livestock_category = m$livestock_category,
+    item_cbs_code = rep.int(NA_integer_, n),
+    feed_group = rep.int("grass", n),
+    feed_quality = rep.int("grass", n),
+    intake_dm_t = m$total_excess,
+    hierarchy_level = rep.int("6_grassland_unlimited", n),
+    requested_item = m$requested_item,
+    source_compartment = m$sub_territory,
+    avail_id = rep.int(NA_integer_, n)
+  ))
 }
 
 # Route freed DM to remaining non-grass availability within the same
 # compartment, priority order, capped by what is left; leftover is dropped.
 .cap_nongrass_rows <- function(
-  result,
+  donors,
   freed,
   live_avail,
   exclusions = NULL
 ) {
-  if (nrow(freed) == 0) {
+  if (nrow(freed) == 0L) {
     return(.empty_alloc())
   }
-  supply <- live_avail[
-    live_avail$feed_quality != "grass" &
+  keep <- which(
+    !is.na(live_avail$feed_quality) &
+      live_avail$feed_quality != "grass" &
       live_avail$feed_quality != "zoot_fixed" &
       !is.na(live_avail$avail_remaining) &
-      live_avail$avail_remaining > 1e-9,
-    ,
-    drop = FALSE
-  ]
-  if (nrow(supply) == 0) {
+      live_avail$avail_remaining > 1e-9
+  )
+  if (length(keep) == 0L) {
     return(.empty_alloc())
   }
-  donors <- result |>
-    dplyr::slice_head(
-      n = 1L,
-      by = c(
-        year,
-        territory,
-        sub_territory,
-        livestock_category
-      )
-    )
+  supply <- data.table::setDT(list(
+    year = live_avail$year[keep],
+    territory = live_avail$territory[keep],
+    avail_id = live_avail$avail_id[keep],
+    item_cbs_code = live_avail$item_cbs_code[keep],
+    feed_group = live_avail$feed_group[keep],
+    feed_quality = live_avail$feed_quality[keep],
+    avail_remaining = as.numeric(live_avail$avail_remaining[keep]),
+    rank = .feed_quality_rank(live_avail$feed_quality[keep])
+  ))
   matched <- .match_nongrass_supply(freed, supply, exclusions)
   .nongrass_alloc_rows(matched, donors)
 }
 
 .match_nongrass_supply <- function(freed, supply, exclusions = NULL) {
-  supply$rank <- .feed_quality_rank(supply$feed_quality)
-  freed |>
-    dplyr::inner_join(
-      supply[, c(
-        "year",
-        "territory",
-        "avail_id",
-        "item_cbs_code",
-        "feed_group",
-        "feed_quality",
-        "avail_remaining",
-        "rank"
-      )],
-      by = c("year", "territory"),
-      relationship = "many-to-many"
-    ) |>
-    .drop_barred(exclusions) |>
-    dplyr::arrange(
-      year,
-      territory,
-      sub_territory,
-      livestock_category,
-      rank,
-      avail_id
-    ) |>
-    dplyr::mutate(
-      prev = cumsum(avail_remaining) - avail_remaining,
-      alloc = pmax(0, pmin(avail_remaining, total_excess - prev)),
-      .by = c(year, territory, sub_territory, livestock_category)
-    ) |>
-    dplyr::filter(alloc > 1e-9)
+  m <- supply[
+    freed,
+    on = c("year", "territory"),
+    allow.cartesian = TRUE,
+    nomatch = NULL
+  ]
+  if (nrow(m) == 0L) {
+    return(m)
+  }
+  m <- .drop_barred(m, exclusions)
+  if (nrow(m) == 0L) {
+    return(m)
+  }
+  by_lc <- c("year", "territory", "sub_territory", "livestock_category")
+  data.table::setorderv(m, c(by_lc, "rank", "avail_id"), na.last = TRUE)
+  m[, .rf_prev := cumsum(avail_remaining) - avail_remaining, by = by_lc]
+  m[, .rf_v := pmax(0, pmin(avail_remaining, total_excess - .rf_prev))]
+  m[.rf_v > 1e-9]
 }
 
 .nongrass_alloc_rows <- function(matched, donors) {
-  if (nrow(matched) == 0) {
+  if (nrow(matched) == 0L) {
     return(.empty_alloc())
   }
-  matched |>
-    dplyr::inner_join(
-      donors[, c(
-        "year",
-        "territory",
-        "sub_territory",
-        "livestock_category",
-        "demand_id",
-        "requested_item"
-      )],
-      by = c("year", "territory", "sub_territory", "livestock_category")
-    ) |>
-    dplyr::transmute(
-      demand_id,
-      year,
-      territory,
-      sub_territory,
-      livestock_category,
-      item_cbs_code,
-      feed_group,
-      feed_quality,
-      intake_dm_t = alloc,
-      hierarchy_level = "6_grassland_unlimited",
-      requested_item,
-      source_compartment = sub_territory,
-      avail_id = NA_integer_
-    )
+  by_lc <- c("year", "territory", "sub_territory", "livestock_category")
+  m <- donors[matched, on = by_lc, nomatch = NULL]
+  n <- nrow(m)
+  if (n == 0L) {
+    return(.empty_alloc())
+  }
+  data.table::setDT(list(
+    demand_id = m$demand_id,
+    year = m$year,
+    territory = m$territory,
+    sub_territory = m$sub_territory,
+    livestock_category = m$livestock_category,
+    item_cbs_code = m$item_cbs_code,
+    feed_group = m$feed_group,
+    feed_quality = m$feed_quality,
+    intake_dm_t = m$.rf_v,
+    hierarchy_level = rep.int("6_grassland_unlimited", n),
+    requested_item = m$requested_item,
+    source_compartment = m$sub_territory,
+    avail_id = rep.int(NA_integer_, n)
+  ))
 }
 
 .compute_scaling <- function(result, demand) {
@@ -2519,7 +2702,7 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
 }
 
 .eligibility_parts <- function(avail, exclusions, demand = NULL) {
-  if (is.null(exclusions) || nrow(exclusions) == 0) {
+  if (is.null(exclusions) || nrow(exclusions) == 0L) {
     return(list(.make_eligibility_part(
       avail$avail_id,
       character(),
@@ -2527,23 +2710,26 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
       demand
     )))
   }
-  barred <- exclusions |>
-    dplyr::summarise(
-      part_key = paste(sort(unique(livestock_category)), collapse = "\r"),
-      .by = item_cbs_code
-    )
-  keyed <- tibble::tibble(
-    avail_id = avail$avail_id,
-    item_cbs_code = as.integer(avail$item_cbs_code)
-  ) |>
-    dplyr::left_join(barred, by = "item_cbs_code") |>
-    dplyr::mutate(part_key = dplyr::coalesce(part_key, ""))
-  keys <- unique(keyed$part_key)
+  by_item <- split(exclusions$livestock_category, exclusions$item_cbs_code)
+  item_codes <- as.integer(names(by_item))
+  item_keys <- vapply(
+    by_item,
+    function(x) paste(sort(unique(x)), collapse = "\r"),
+    character(1L),
+    USE.NAMES = FALSE
+  )
+  m <- match(as.integer(avail$item_cbs_code), item_codes)
+  part_key <- rep.int("", nrow(avail))
+  hit <- !is.na(m)
+  if (any(hit)) {
+    part_key[hit] <- item_keys[m[hit]]
+  }
+  keys <- unique(part_key)
   keys <- c(sort(setdiff(keys, "")), intersect("", keys))
-  purrr::map(keys, function(k) {
+  lapply(keys, function(k) {
     .make_eligibility_part(
-      keyed$avail_id[keyed$part_key == k],
-      if (k == "") character() else stringr::str_split_1(k, "\r"),
+      avail$avail_id[part_key == k],
+      if (k == "") character() else strsplit(k, "\r", fixed = TRUE)[[1L]],
       avail,
       demand
     )
@@ -2565,43 +2751,24 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   state
 }
 
-# Run one allocation step once per eligibility part: the part's items against
-# the demand of the categories allowed to eat them. `allocate` has the
-# signature (state, demand, avail, ...). Demand and availability are row
-# subsets of the full tables, so the id-indexed state vectors still line up.
-.by_eligibility <- function(state, demand, avail, parts, allocate, ...) {
-  single_part <- length(parts) == 1L
-  purrr::reduce(
-    parts,
-    function(st, part) {
-      if (length(part$avail_ids) == 0L) {
-        return(st)
-      }
-      if (!any(st$avail_remaining[part$avail_ids] > 1e-9, na.rm = TRUE)) {
-        return(st)
-      }
-      d_sub <- if (length(part$barred) == 0L) {
-        demand
-      } else if (!is.null(part$demand_ok)) {
-        demand[part$demand_ok, , drop = FALSE]
-      } else {
-        demand[!demand$livestock_category %in% part$barred, , drop = FALSE]
-      }
-      a_sub <- if (single_part) {
-        avail
-      } else {
-        avail[part$avail_ids, , drop = FALSE]
-      }
-      allocate(st, d_sub, a_sub, ...)
-    },
-    .init = state
-  )
-}
-
 # Drop candidate (category, item) rows that the exclusions bar.
 .drop_barred <- function(rows, exclusions) {
-  if (is.null(exclusions) || nrow(exclusions) == 0) {
+  if (is.null(exclusions) || nrow(exclusions) == 0L || nrow(rows) == 0L) {
     return(rows)
+  }
+  excl_dt <- data.table::setDT(list(
+    livestock_category = as.character(exclusions$livestock_category),
+    item_cbs_code = as.integer(exclusions$item_cbs_code)
+  ))
+  if (data.table::is.data.table(rows)) {
+    if (!is.integer(rows$item_cbs_code)) {
+      data.table::set(
+        rows,
+        j = "item_cbs_code",
+        value = as.integer(rows$item_cbs_code)
+      )
+    }
+    return(rows[!excl_dt, on = c("livestock_category", "item_cbs_code")])
   }
   dplyr::anti_join(
     rows,
@@ -2612,26 +2779,51 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
 
 # Subtract, per deficit row, the leftover of items barred from its category.
 .net_barred_leftover <- function(fill, live_avail, exclusions) {
-  if (is.null(exclusions) || nrow(exclusions) == 0 || nrow(fill) == 0) {
+  if (is.null(exclusions) || nrow(exclusions) == 0L || nrow(fill) == 0L) {
     return(fill)
   }
-  barred <- live_avail |>
-    dplyr::filter(feed_quality != "grass", avail_remaining > 1e-9) |>
-    dplyr::mutate(item_cbs_code = as.integer(item_cbs_code)) |>
-    dplyr::inner_join(exclusions, by = "item_cbs_code") |>
-    dplyr::summarise(
-      barred_leftover = sum(avail_remaining, na.rm = TRUE),
-      .by = c(year, territory, livestock_category)
-    )
-  fill |>
-    dplyr::left_join(
-      barred,
-      by = c("year", "territory", "livestock_category")
-    ) |>
-    dplyr::mutate(
-      leftover = pmax(0, leftover - dplyr::coalesce(barred_leftover, 0))
-    ) |>
-    dplyr::select(-barred_leftover)
+  keep <- which(
+    !is.na(live_avail$feed_quality) &
+      live_avail$feed_quality != "grass" &
+      !is.na(live_avail$avail_remaining) &
+      live_avail$avail_remaining > 1e-9
+  )
+  if (length(keep) == 0L) {
+    return(fill)
+  }
+  la_dt <- data.table::setDT(list(
+    year = live_avail$year[keep],
+    territory = as.character(live_avail$territory[keep]),
+    item_cbs_code = as.integer(live_avail$item_cbs_code[keep]),
+    .rf_v = as.numeric(live_avail$avail_remaining[keep])
+  ))
+  excl_dt <- data.table::setDT(list(
+    livestock_category = as.character(exclusions$livestock_category),
+    item_cbs_code = as.integer(exclusions$item_cbs_code)
+  ))
+  joined <- la_dt[
+    excl_dt,
+    on = "item_cbs_code",
+    allow.cartesian = TRUE,
+    nomatch = NULL
+  ]
+  if (nrow(joined) == 0L) {
+    return(fill)
+  }
+  barred <- joined[,
+    .(barred_leftover = sum(.rf_v, na.rm = TRUE)),
+    by = c("year", "territory", "livestock_category")
+  ]
+  bl <- barred[
+    fill,
+    on = c("year", "territory", "livestock_category"),
+    barred_leftover
+  ]
+  hit <- !is.na(bl) & bl > 0
+  if (any(hit)) {
+    fill[, leftover := pmax(0, leftover - data.table::fcoalesce(bl, 0))]
+  }
+  fill
 }
 
 # Record which eligibility rule the allocation applied.
