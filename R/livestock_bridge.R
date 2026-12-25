@@ -70,20 +70,7 @@ prepare_livestock_emissions <- function(
   animals <- animals_codes
   excluded <- .excluded_livestock_codes()
 
-  # Identify livestock head rows
-  heads_data <- data |>
-    dplyr::filter(unit == "heads") |>
-    dplyr::semi_join(animals, by = "item_cbs_code") |>
-    .exclude_non_ipcc_species(excluded, animals)
-
-  # Map species name from animals_codes
-  species_map <- animals |>
-    dplyr::select(item_cbs_code, species = item_cbs) |>
-    dplyr::distinct(item_cbs_code, .keep_all = TRUE)
-
-  heads_data <- heads_data |>
-    dplyr::left_join(species_map, by = "item_cbs_code") |>
-    dplyr::rename(heads = value)
+  heads_data <- .extract_heads_data(data, animals, excluded)
 
   # Extract production yields (milk, meat)
   yields <- .extract_production_yields(
@@ -93,11 +80,7 @@ prepare_livestock_emissions <- function(
   )
 
   if (!is.null(yields)) {
-    heads_data <- heads_data |>
-      dplyr::left_join(
-        yields,
-        by = .yield_join_keys(heads_data, yields)
-      )
+    heads_data <- .join_heads_yields(heads_data, yields)
   }
 
   if (
@@ -116,11 +99,11 @@ prepare_livestock_emissions <- function(
       .drop_mature_weight_gain()
   }
 
-  if (legacy_area) {
-    heads_data <- dplyr::select(heads_data, -dplyr::any_of("polity_code"))
+  if (legacy_area && rlang::has_name(heads_data, "polity_code")) {
+    heads_data$polity_code <- NULL
   }
 
-  heads_data
+  whep_carry_access(heads_data, data, system_shares)
 }
 
 #' Retrieve carcass dressing percentages by species and polity.
@@ -272,26 +255,76 @@ get_carcass_dressing_pct <- function(
 }
 
 #' @noRd
-.exclude_non_ipcc_species <- function(data, excluded, animals) {
-  excluded_rows <- data |>
-    dplyr::filter(item_cbs_code %in% excluded)
+.extract_heads_data <- function(data, animals, excluded) {
+  u_anim <- !duplicated(animals$item_cbs_code)
+  sp_codes <- animals$item_cbs_code[u_anim]
+  sp_names <- animals$item_cbs[u_anim]
 
-  if (nrow(excluded_rows) > 0) {
-    dropped_names <- animals |> # nolint: object_usage.
-      dplyr::filter(item_cbs_code %in% excluded) |>
-      dplyr::pull(item_cbs) |>
-      unique()
+  head_pos <- which(!is.na(data$unit) & data$unit == "heads")
+  m_anim <- match(data$item_cbs_code[head_pos], sp_codes)
+  in_anim <- !is.na(m_anim)
+  anim_pos <- head_pos[in_anim]
+  anim_m <- m_anim[in_anim]
+
+  is_excl <- data$item_cbs_code[anim_pos] %in% excluded
+  n_excl <- sum(is_excl)
+  if (n_excl > 0L) {
+    dropped_names <- unique(
+      animals$item_cbs[animals$item_cbs_code %in% excluded]
+    )
     cli::cli_inform(c(
       "i" = paste0(
-        "Excluded {nrow(excluded_rows)} row{?s} with no ",
+        "Excluded {n_excl} row{?s} with no ",
         "IPCC emission factors: ",
         "{.val {dropped_names}}."
       )
     ))
   }
 
-  data |>
-    dplyr::filter(!item_cbs_code %in% excluded)
+  keep_pos <- anim_pos[!is_excl]
+  keep_m <- anim_m[!is_excl]
+  out <- data[keep_pos, , drop = FALSE]
+  if (rlang::has_name(out, "species")) {
+    sp_map <- tibble::new_tibble(
+      list(item_cbs_code = sp_codes, species = sp_names),
+      nrow = length(sp_codes)
+    )
+    out <- dplyr::left_join(out, sp_map, by = "item_cbs_code")
+  } else {
+    out$species <- sp_names[keep_m]
+  }
+  val_idx <- match("value", names(out))
+  names(out)[val_idx] <- "heads"
+  out
+}
+
+#' @noRd
+.join_heads_yields <- function(heads_data, yields) {
+  join_keys <- .yield_join_keys(heads_data, yields)
+  y_extra <- setdiff(names(yields), join_keys)
+  if (length(y_extra) == 0L) {
+    return(heads_data)
+  }
+  if (any(y_extra %in% names(heads_data))) {
+    return(dplyr::left_join(heads_data, yields, by = join_keys))
+  }
+  if (nrow(heads_data) == 0L) {
+    for (col in y_extra) {
+      heads_data[[col]] <- yields[[col]][0L]
+    }
+    return(heads_data)
+  }
+  y_dt <- data.table::setDT(as.list(yields))
+  data.table::setkeyv(y_dt, join_keys)
+  if (anyDuplicated(y_dt, by = join_keys) > 0L) {
+    return(dplyr::left_join(heads_data, yields, by = join_keys))
+  }
+  h_dt <- data.table::setDT(as.list(heads_data[join_keys]))
+  matched <- y_dt[h_dt, on = join_keys]
+  for (col in y_extra) {
+    heads_data[[col]] <- matched[[col]]
+  }
+  heads_data
 }
 
 #' @noRd
@@ -300,80 +333,86 @@ get_carcass_dressing_pct <- function(
   animals,
   dressing_source = "legacy"
 ) {
-  if (!rlang::has_name(data, "unit")) {
+  if (
+    !rlang::has_name(data, "unit") ||
+      !rlang::has_name(data, "live_anim_code")
+  ) {
     return(NULL)
   }
 
-  yield_rows <- data |>
-    dplyr::filter(unit == "t_head")
-
-  if (nrow(yield_rows) == 0) {
+  y_pos <- which(!is.na(data$unit) & data$unit == "t_head")
+  if (length(y_pos) == 0L) {
     return(NULL)
   }
 
+  keep_cols <- intersect(
+    c(
+      "year",
+      "polity_code",
+      "reporting_polity_code",
+      "live_anim_code",
+      "item_prod_code",
+      "value"
+    ),
+    names(data)
+  )
+  yield_rows <- data[y_pos, keep_cols, drop = FALSE]
   product_map <- .yield_product_map(animals)
-
-  if (!rlang::has_name(yield_rows, "live_anim_code")) {
-    return(NULL)
-  }
 
   tagged <- .tag_yields_to_animal_product(yield_rows, product_map)
   .check_yields_tagged(tagged)
 
-  if (is.null(tagged) || nrow(tagged) == 0) {
+  if (is.null(tagged) || nrow(tagged) == 0L) {
     return(NULL)
   }
+
+  id_cols <- intersect(c("year", "polity_code"), names(tagged))
+  is_milk <- !is.na(tagged$Liv_prod_cat) & tagged$Liv_prod_cat == "Milk"
+  is_meat <- !is.na(tagged$Liv_prod_cat) & tagged$Liv_prod_cat != "Milk"
 
   # Milk yields. `t_head` is the reported milk over the animal's whole stock
   # (`fu` in `.compute_yields()`), so it is a per-head yield of the herd row it
   # joins to, whatever share of that herd is actually milked.
-  milk_yields <- tagged |>
-    dplyr::filter(Liv_prod_cat == "Milk") |>
-    dplyr::mutate(
-      item_cbs_code = as.integer(live_anim_code),
-      milk_yield_kg_day = value * 1000 / 365,
-      method_milk_yield = "whole_herd"
-    ) |>
-    dplyr::select(
-      dplyr::any_of(c("year", "polity_code")),
-      item_cbs_code,
-      milk_yield_kg_day,
-      "method_milk_yield"
-    )
+  milk_pos <- which(is_milk)
+  n_milk <- length(milk_pos)
+  milk_list <- lapply(id_cols, function(col) tagged[[col]][milk_pos])
+  names(milk_list) <- id_cols
+  milk_list$item_cbs_code <- as.integer(tagged$live_anim_code[milk_pos])
+  milk_list$milk_yield_kg_day <- tagged$value[milk_pos] * 1000 / 365
+  milk_list$method_milk_yield <- rep("whole_herd", n_milk)
+  milk_yields <- tibble::new_tibble(milk_list, nrow = n_milk)
 
   # Meat/egg yields: convert carcass weight per head to daily live-weight gain
   # for the energy model's ne_growth term using either legacy species constants
   # (default per Policy 18) or sourced GLEAM 3.0 + FAO TCF dressing shares.
-  meat_yields_raw <- tagged |>
-    dplyr::filter(Liv_prod_cat != "Milk") |>
-    dplyr::mutate(
-      item_cbs_code = as.integer(live_anim_code),
-      meat_yield_t_head = value
-    ) |>
-    dplyr::select(
-      dplyr::any_of(c("year", "polity_code")),
-      item_cbs_code,
-      meat_yield_t_head
-    )
+  meat_pos <- which(is_meat)
+  n_meat <- length(meat_pos)
+  meat_list <- lapply(id_cols, function(col) tagged[[col]][meat_pos])
+  names(meat_list) <- id_cols
+  meat_list$item_cbs_code <- as.integer(tagged$live_anim_code[meat_pos])
+  meat_list$meat_yield_t_head <- tagged$value[meat_pos]
+  meat_yields_raw <- tibble::new_tibble(meat_list, nrow = n_meat)
   meat_yields <- .meat_to_weight_gain(
     meat_yields_raw,
     animals,
     dressing_source = dressing_source
   )
 
-  if (nrow(milk_yields) > 0 && nrow(meat_yields) > 0) {
-    yields <- milk_yields |>
-      dplyr::full_join(
-        meat_yields,
-        by = intersect(names(milk_yields), names(meat_yields))
-      )
-  } else if (nrow(milk_yields) > 0) {
+  if (n_milk > 0L && nrow(meat_yields) > 0L) {
+    jcols <- intersect(names(milk_yields), names(meat_yields))
+    m_dt <- data.table::setDT(as.list(milk_yields))
+    mt_dt <- data.table::setDT(as.list(meat_yields))
+    merged <- merge(m_dt, mt_dt, by = jcols, all = TRUE, sort = FALSE)
+    data.table::setDF(merged)
+    attr(merged, ".internal.selfref") <- NULL
+    yields <- tibble::new_tibble(merged, nrow = nrow(merged))
+  } else if (n_milk > 0L) {
     yields <- milk_yields
   } else {
     yields <- meat_yields
   }
 
-  if (nrow(yields) == 0) {
+  if (nrow(yields) == 0L) {
     return(NULL)
   }
   yields
@@ -413,14 +452,11 @@ get_carcass_dressing_pct <- function(
   }
   stages <- .cohort_life_stages()
   mature <- stages$cohort[.is_mature_stage(stages$cohort_life_stage)]
-  data |>
-    dplyr::mutate(
-      weight_gain_kg_day = dplyr::if_else(
-        .data$cohort %in% mature,
-        0,
-        .data$weight_gain_kg_day
-      )
-    )
+  is_mat <- data$cohort %in% mature
+  if (any(is_mat)) {
+    data$weight_gain_kg_day[is_mat] <- 0
+  }
+  data
 }
 
 # Convert `meat_yield_t_head` (FAOSTAT carcass weight per head, tonnes) to
@@ -443,60 +479,110 @@ get_carcass_dressing_pct <- function(
   dressing_source = c("legacy", "gleam_fao")
 ) {
   dressing_source <- rlang::arg_match(dressing_source)
-  fattening_params <- tibble::tribble(
-    ~species_gen, ~fattening_days, ~birth_weight_kg,
-    "Cattle",     547.5,           40,
-    "Buffalo",    547.5,           40,
-    "Sheep",      365.0,            4,
-    "Goats",      365.0,            3,
-    "Swine",      183.0,            1.5
+  n <- nrow(meat_yields_raw)
+  keep_id <- intersect(
+    c("year", "polity_code", "reporting_polity_code"),
+    names(meat_yields_raw)
   )
-  species_key <- tibble::as_tibble(animals) |>
-    dplyr::transmute(
-      item_cbs_code = as.integer(.data$item_cbs_code),
-      item_cbs = as.character(.data$item_cbs),
-      species_gen = .get_general_species(.data$item_cbs)
-    ) |>
-    dplyr::distinct(.data$item_cbs_code, .keep_all = TRUE)
-  joined <- meat_yields_raw |>
-    dplyr::left_join(species_key, by = "item_cbs_code") |>
-    dplyr::left_join(fattening_params, by = "species_gen")
-  pol_vec <- if (rlang::has_name(joined, "polity_code")) {
-    joined$polity_code
-  } else if (rlang::has_name(joined, "reporting_polity_code")) {
-    joined$reporting_polity_code
-  } else {
-    rep("GLOBAL", nrow(joined))
+  out_list <- lapply(keep_id, function(col) meat_yields_raw[[col]])
+  names(out_list) <- keep_id
+  out_list$item_cbs_code <- meat_yields_raw$item_cbs_code
+
+  if (n == 0L) {
+    out_list$dressing_pct <- double()
+    out_list$weight_gain_kg_day <- double()
+    out_list$method_dressing_pct <- character()
+    return(tibble::new_tibble(out_list, nrow = 0L))
   }
-  resolved <- .resolve_dressing_pairs(
-    joined$item_cbs,
-    pol_vec,
-    source = dressing_source
+
+  fat_sp <- c("Cattle", "Buffalo", "Sheep", "Goats", "Swine")
+  fat_days <- c(547.5, 547.5, 365.0, 365.0, 183.0)
+  fat_bw <- c(40, 40, 4, 3, 1.5)
+
+  a_code <- as.integer(animals$item_cbs_code)
+  u_anim <- !duplicated(a_code)
+  sk_code <- a_code[u_anim]
+  sk_cbs <- as.character(animals$item_cbs[u_anim])
+  sk_gen <- .get_general_species(sk_cbs)
+  sk_fat_i <- match(sk_gen, fat_sp)
+  sk_days <- fat_days[sk_fat_i]
+  sk_bw <- fat_bw[sk_fat_i]
+
+  m_sk <- match(as.integer(meat_yields_raw$item_cbs_code), sk_code)
+  f_days <- sk_days[m_sk]
+  b_wt <- sk_bw[m_sk]
+
+  pol_vec <- if (rlang::has_name(meat_yields_raw, "polity_code")) {
+    meat_yields_raw$polity_code
+  } else if (rlang::has_name(meat_yields_raw, "reporting_polity_code")) {
+    meat_yields_raw$reporting_polity_code
+  } else {
+    NULL
+  }
+  sk_sp <- .dressing_species_key(sk_cbs)
+  if (identical(dressing_source, "legacy")) {
+    leg <- .legacy_dressing_catalog()
+    sk_m <- match(sk_sp, leg$species)
+    sk_dpct <- leg$dressing_pct[sk_m]
+    sk_mlbl <- rep("unsourced", length(sk_sp))
+    sk_mlbl[!is.na(sk_m)] <- "legacy"
+    d_pct <- rep(NA_real_, n)
+    m_lbl <- rep("unsourced", n)
+    ok_sk <- !is.na(m_sk)
+    if (any(ok_sk)) {
+      d_pct[ok_sk] <- sk_dpct[m_sk[ok_sk]]
+      m_lbl[ok_sk] <- sk_mlbl[m_sk[ok_sk]]
+    }
+  } else {
+    dr <- .resolve_dressing_meat(sk_sp[m_sk], pol_vec)
+    d_pct <- dr$dressing_pct
+    m_lbl <- dr$method_dressing_pct
+  }
+
+  lw <- meat_yields_raw$meat_yield_t_head * 1000 / d_pct
+  ok_wg <- !is.na(d_pct) & !is.na(f_days) & !is.na(lw) & lw > b_wt
+  wg <- rep(NA_real_, n)
+  if (any(ok_wg)) {
+    wg[ok_wg] <- (lw[ok_wg] - b_wt[ok_wg]) / f_days[ok_wg]
+  }
+
+  out_list$dressing_pct <- d_pct
+  out_list$weight_gain_kg_day <- wg
+  out_list$method_dressing_pct <- m_lbl
+  tibble::new_tibble(out_list, nrow = n)
+}
+
+#' @noRd
+.resolve_dressing_meat <- function(sp_key, pol_vec) {
+  n <- length(sp_key)
+  if (is.null(pol_vec)) {
+    pol_u <- "GLOBAL"
+    pol_i <- rep(1L, n)
+  } else {
+    pol_raw <- as.character(pol_vec)
+    pu_raw <- unique(pol_raw)
+    pu_clean <- pu_raw
+    pu_clean[is.na(pu_clean) | pu_clean == ""] <- "GLOBAL"
+    pol_u <- unique(pu_clean)
+    pol_i <- match(pu_clean, pol_u)[match(pol_raw, pu_raw)]
+  }
+  sp_u <- unique(sp_key)
+  sp_i <- match(sp_key, sp_u)
+  n_sp <- length(sp_u)
+  if (as.double(length(pol_u)) * as.double(n_sp) <= 1e7) {
+    pair_key <- (pol_i - 1L) * n_sp + sp_i
+  } else {
+    pair_key <- paste(sp_u[sp_i], pol_u[pol_i], sep = "\r")
+  }
+  u_pair <- unique(pair_key)
+  first_i <- match(u_pair, pair_key)
+  back_i <- match(pair_key, u_pair)
+  u_res <- .resolve_unique_dressing(sp_u[sp_i[first_i]], pol_u[pol_i[first_i]])
+  u_lbl <- .dressing_method_label(u_res, "gleam_fao")
+  list(
+    dressing_pct = u_res$dressing_pct[back_i],
+    method_dressing_pct = u_lbl[back_i]
   )
-  joined |>
-    dplyr::mutate(
-      dressing_pct = resolved$dressing_pct,
-      method_dressing_pct = .dressing_method_label(resolved, dressing_source),
-      live_weight_kg = .data$meat_yield_t_head * 1000 / .data$dressing_pct,
-      weight_gain_kg_day = dplyr::if_else(
-        !is.na(.data$dressing_pct) &
-          !is.na(.data$fattening_days) &
-          .data$live_weight_kg > .data$birth_weight_kg,
-        (.data$live_weight_kg - .data$birth_weight_kg) / .data$fattening_days,
-        NA_real_
-      )
-    ) |>
-    dplyr::select(
-      dplyr::any_of(c(
-        "year",
-        "polity_code",
-        "reporting_polity_code"
-      )),
-      "item_cbs_code",
-      "dressing_pct",
-      "weight_gain_kg_day",
-      "method_dressing_pct"
-    )
 }
 
 # The products whose `t_head` yield feeds the energy balance: each animal's
@@ -511,25 +597,31 @@ get_carcass_dressing_pct <- function(
 # `.slaughter_map()` in build_production.R supplements). Each animal has at
 # most one milk and one meat product here, so the yield join cannot fan out.
 .yield_product_map <- function(animals) {
-  designated <- animals |>
-    dplyr::filter(!is.na(Item_Code_product)) |>
-    dplyr::select(
-      item_cbs_code,
-      Item_Code_product,
-      Liv_prod_cat
-    ) |>
-    dplyr::distinct() |>
-    dplyr::mutate(designated = TRUE)
-  co_products <- tibble::tribble(
-    ~item_cbs_code, ~Item_Code_product, ~Liv_prod_cat,
-    946,            951,                "Milk",
-    976,            982,                "Milk",
-    1016,           1020,               "Milk",
-    1126,           1130,               "Milk",
-    946,            947,                "Buffalo meat"
-  ) |>
-    dplyr::mutate(designated = FALSE)
-  dplyr::bind_rows(designated, co_products)
+  keep <- !is.na(animals$Item_Code_product)
+  d_cbs <- animals$item_cbs_code[keep]
+  d_prod <- animals$Item_Code_product[keep]
+  d_cat <- animals$Liv_prod_cat[keep]
+  u <- !duplicated(paste(d_cbs, d_prod, d_cat, sep = "\r"))
+  cbs_all <- c(as.numeric(d_cbs[u]), 946, 976, 1016, 1126, 946)
+  prod_all <- c(as.numeric(d_prod[u]), 951, 982, 1020, 1130, 947)
+  cat_all <- c(
+    as.character(d_cat[u]),
+    "Milk",
+    "Milk",
+    "Milk",
+    "Milk",
+    "Buffalo meat"
+  )
+  des_all <- c(rep(TRUE, sum(u)), rep(FALSE, 5L))
+  tibble::new_tibble(
+    list(
+      item_cbs_code = cbs_all,
+      Item_Code_product = prod_all,
+      Liv_prod_cat = cat_all,
+      designated = des_all
+    ),
+    nrow = length(cbs_all)
+  )
 }
 
 # Tag each t_head yield row with the producing animal's product category,
@@ -538,44 +630,97 @@ get_carcass_dressing_pct <- function(
 # product it is, so only the designated product is matched: a sheep row would
 # otherwise be tagged both milk and meat.
 .tag_yields_to_animal_product <- function(yield_rows, product_map) {
-  # `live_anim_code` arrives as an integer from real production data but the
-  # lookups key on it as character, so coerce before any join to keep the
-  # key types compatible.
-  yield_rows <- dplyr::mutate(
-    yield_rows,
-    live_anim_code = as.character(.data$live_anim_code)
-  )
+  y_anim <- yield_rows$live_anim_code
   if (!rlang::has_name(yield_rows, "item_prod_code")) {
-    anim_lookup <- product_map |>
-      dplyr::filter(.data$designated) |>
-      dplyr::transmute(
-        live_anim_code = as.character(item_cbs_code),
-        Liv_prod_cat
-      )
+    pm <- product_map[product_map$designated, , drop = FALSE]
+    if (anyDuplicated(pm$item_cbs_code) == 0L) {
+      m <- if (is.numeric(y_anim)) {
+        match(as.double(y_anim), as.double(pm$item_cbs_code))
+      } else {
+        match(as.character(y_anim), as.character(pm$item_cbs_code))
+      }
+      hit <- which(!is.na(m))
+      out <- yield_rows[hit, , drop = FALSE]
+      out$Liv_prod_cat <- pm$Liv_prod_cat[m[hit]]
+      return(out)
+    }
+    yield_rows$live_anim_code <- as.character(y_anim)
+    anim_lookup <- tibble::new_tibble(
+      list(
+        live_anim_code = as.character(pm$item_cbs_code),
+        Liv_prod_cat = pm$Liv_prod_cat
+      ),
+      nrow = nrow(pm)
+    )
     return(dplyr::inner_join(yield_rows, anim_lookup, by = "live_anim_code"))
   }
-  product_lookup <- product_map |>
-    dplyr::transmute(
-      live_anim_code = as.character(item_cbs_code),
-      item_prod_code = as.character(Item_Code_product),
-      Liv_prod_cat
-    )
-  yield_rows |>
-    dplyr::mutate(item_prod_code = as.character(item_prod_code)) |>
-    dplyr::inner_join(
-      product_lookup,
-      by = c("live_anim_code", "item_prod_code")
-    )
+
+  pm_a <- product_map$item_cbs_code
+  pm_p <- product_map$Item_Code_product
+  if (anyDuplicated(paste(pm_a, pm_p, sep = "\r")) == 0L) {
+    u_a <- unique(pm_a)
+    u_p <- unique(pm_p)
+    n_a <- length(u_a)
+    cat_mat <- rep(NA_integer_, n_a * length(u_p))
+    pm_ai <- match(pm_a, u_a)
+    pm_pi <- match(pm_p, u_p)
+    cat_mat[(pm_pi - 1L) * n_a + pm_ai] <- seq_len(nrow(product_map))
+
+    y_prod <- yield_rows$item_prod_code
+    a_i <- if (is.numeric(y_anim)) {
+      match(as.double(y_anim), as.double(u_a))
+    } else {
+      match(as.character(y_anim), as.character(u_a))
+    }
+    p_i <- if (is.numeric(y_prod)) {
+      match(as.double(y_prod), as.double(u_p))
+    } else {
+      match(as.character(y_prod), as.character(u_p))
+    }
+    ok <- !is.na(a_i) & !is.na(p_i)
+    cat_idx <- rep(NA_integer_, nrow(yield_rows))
+    if (any(ok)) {
+      oi <- which(ok)
+      cat_idx[oi] <- cat_mat[(p_i[oi] - 1L) * n_a + a_i[oi]]
+    }
+    hit <- which(!is.na(cat_idx))
+    out <- yield_rows[hit, , drop = FALSE]
+    out$Liv_prod_cat <- product_map$Liv_prod_cat[cat_idx[hit]]
+    return(out)
+  }
+
+  yield_rows$live_anim_code <- as.character(y_anim)
+  yield_rows$item_prod_code <- as.character(yield_rows$item_prod_code)
+  product_lookup <- tibble::new_tibble(
+    list(
+      live_anim_code = as.character(pm_a),
+      item_prod_code = as.character(pm_p),
+      Liv_prod_cat = product_map$Liv_prod_cat
+    ),
+    nrow = nrow(product_map)
+  )
+  dplyr::inner_join(
+    yield_rows,
+    product_lookup,
+    by = c("live_anim_code", "item_prod_code")
+  )
 }
 
 #' @noRd
 .bridge_polity_iso3 <- function(polity_codes) {
+  pc <- as.character(polity_codes)
+  if (length(pc) == 0L) {
+    return(character())
+  }
+  u <- unique(pc)
   pr <- whep::polity_regions
-  idx <- match(as.character(polity_codes), pr$polity_code)
-  dplyr::coalesce(
-    as.character(.polity_iso3_vec(polity_codes)),
-    as.character(pr$iso3c[idx])
-  )
+  idx <- match(u, pr$polity_code)
+  res_u <- as.character(pr$iso3c[idx])
+  miss <- is.na(idx) & !is.na(u)
+  if (any(miss)) {
+    res_u[miss] <- as.character(.polity_iso3_vec(u[miss]))
+  }
+  res_u[match(pc, u)]
 }
 
 #' @noRd
@@ -638,8 +783,9 @@ get_carcass_dressing_pct <- function(
   if (length(species) == 0L) {
     return(character())
   }
-  s <- stringr::str_trim(as.character(species))
-  u <- unique(s)
+  sc <- as.character(species)
+  u_raw <- unique(sc)
+  u <- stringr::str_trim(u_raw)
   mapped <- dplyr::case_when(
     is.na(u) ~ NA_character_,
     stringr::str_detect(u, "(?i)cattle") ~ "Cattle",
@@ -662,7 +808,7 @@ get_carcass_dressing_pct <- function(
     stringr::str_detect(u, "(?i)rodent") ~ "Rodents, other",
     .default = u
   )
-  mapped[match(s, u)]
+  mapped[match(sc, u_raw)]
 }
 
 #' @noRd
@@ -720,17 +866,40 @@ get_carcass_dressing_pct <- function(
   # Country-specific industrial pig values (32 non-NA WE countries; Monaco NA).
   country_raw <- gdp |>
     dplyr::filter(!is.na(.data$country), !is.na(.data$dressing_percent))
-  norm_country <- stringr::str_replace(
-    country_raw$country,
-    "^U\\.K\\.",
-    "United Kingdom"
-  )
-  pol_country <- dplyr::coalesce(
-    suppressWarnings(resolve_polity_label(norm_country, year = 2020L)),
-    suppressWarnings(
-      resolve_polity_label(norm_country, source = "faostat", year = 2020L)
+  norm_country <- sub("^U\\.K\\.", "United Kingdom", country_raw$country)
+  ggh <- whep::gleam_geographic_hierarchy
+  m_ggh <- match(country_raw$country, ggh$country)
+  miss_ggh <- is.na(m_ggh)
+  if (any(miss_ggh)) {
+    m_ggh[miss_ggh] <- match(norm_country[miss_ggh], ggh$country)
+  }
+  pol_country <- as.character(ggh$reporting_polity_code[m_ggh])
+  miss_pol <- is.na(pol_country)
+  if (any(miss_pol)) {
+    pr <- whep::polity_regions
+    pr_cnt <- table(pr$polity_name)
+    uniq_names <- names(pr_cnt)[pr_cnt == 1L]
+    pr_u <- pr[pr$polity_name %in% uniq_names, , drop = FALSE]
+    m_pr <- match(norm_country[miss_pol], pr_u$polity_name)
+    pol_country[miss_pol] <- as.character(pr_u$polity_code[m_pr])
+    miss_pol <- is.na(pol_country)
+  }
+  if (any(miss_pol)) {
+    pol_country[miss_pol] <- suppressWarnings(resolve_polity_label(
+      norm_country[miss_pol],
+      year = 2020L
+    ))
+    miss_pol <- is.na(pol_country)
+  }
+  if (any(miss_pol)) {
+    pol_country[miss_pol] <- suppressWarnings(
+      resolve_polity_label(
+        norm_country[miss_pol],
+        source = "faostat",
+        year = 2020L
+      )
     )
-  )
+  }
   country_rows <- country_raw |>
     dplyr::transmute(
       species = "Pigs",
@@ -864,6 +1033,37 @@ get_carcass_dressing_pct <- function(
 }
 
 #' @noRd
+.gleam_fao_dressing_index <- function() {
+  cached <- .dressing_cache[["gleam_fao_idx"]]
+  if (!is.null(cached)) {
+    return(cached)
+  }
+  cat_tbl <- .gleam_fao_dressing_catalog()
+  c_tbl <- cat_tbl[cat_tbl$dressing_source_scope == "country", , drop = FALSE]
+  c_iso3 <- .bridge_polity_iso3(c_tbl$polity_code)
+  has_iso <- !is.na(c_iso3)
+  c_iso <- c_tbl[has_iso, , drop = FALSE]
+  r_tbl <- cat_tbl[
+    cat_tbl$dressing_source_scope == "gleam_region",
+    ,
+    drop = FALSE
+  ]
+  g_tbl <- cat_tbl[cat_tbl$polity_code == "GLOBAL", , drop = FALSE]
+
+  idx_obj <- list(
+    country_tbl = c_tbl,
+    c_key_pol = paste(c_tbl$species, c_tbl$polity_code, sep = "\r"),
+    c_iso_tbl = c_iso,
+    c_key_iso = paste(c_iso$species, c_iso3[has_iso], sep = "\r"),
+    region_tbl = r_tbl,
+    r_key = paste(r_tbl$species, r_tbl$gleam_region, sep = "\r"),
+    global_tbl = g_tbl
+  )
+  .dressing_cache[["gleam_fao_idx"]] <- idx_obj
+  idx_obj
+}
+
+#' @noRd
 .dressing_empty_result <- function() {
   tibble::tibble(
     species = character(),
@@ -892,105 +1092,158 @@ get_carcass_dressing_pct <- function(
     leg <- .legacy_dressing_catalog()
     idx <- match(sp_key, leg$species)
     hit <- !is.na(idx)
-    return(tibble::tibble(
-      species = sp_key,
-      polity_code = pol_req,
-      gleam_region = NA_character_,
-      dressing_pct = dplyr::if_else(hit, leg$dressing_pct[idx], NA_real_),
-      dressing_source_scope = dplyr::if_else(
-        hit,
-        "legacy_species",
-        "unsourced"
+    d_pct <- rep(NA_real_, n)
+    scope <- rep("unsourced", n)
+    src_v <- rep("none", n)
+    pg_v <- rep("none", n)
+    nc_v <- rep(0L, n)
+    note_v <- rep("No legacy dressing fraction defined for this species.", n)
+    if (any(hit)) {
+      hi <- which(hit)
+      m_hi <- idx[hi]
+      d_pct[hi] <- leg$dressing_pct[m_hi]
+      scope[hi] <- "legacy_species"
+      src_v[hi] <- leg$source[m_hi]
+      pg_v[hi] <- leg$source_page_or_table[m_hi]
+      nc_v[hi] <- NA_integer_
+      note_v[hi] <- leg$notes[m_hi]
+    }
+    return(tibble::new_tibble(
+      list(
+        species = sp_key,
+        polity_code = pol_req,
+        gleam_region = rep(NA_character_, n),
+        dressing_pct = d_pct,
+        dressing_source_scope = scope,
+        source = src_v,
+        source_page_or_table = pg_v,
+        n_countries = nc_v,
+        notes = note_v
       ),
-      source = dplyr::if_else(hit, leg$source[idx], "none"),
-      source_page_or_table = dplyr::if_else(
-        hit,
-        leg$source_page_or_table[idx],
-        "none"
-      ),
-      n_countries = dplyr::if_else(hit, NA_integer_, 0L),
-      notes = dplyr::if_else(
-        hit,
-        leg$notes[idx],
-        "No legacy dressing fraction defined for this species."
-      )
+      nrow = n
     ))
   }
 
-  cat_tbl <- .gleam_fao_dressing_catalog()
-  country_tbl <- cat_tbl |>
-    dplyr::filter(.data$dressing_source_scope == "country") |>
-    dplyr::mutate(iso3 = .bridge_polity_iso3(.data$polity_code))
-  region_tbl <- cat_tbl |>
-    dplyr::filter(.data$dressing_source_scope == "gleam_region")
-  global_tbl <- cat_tbl |>
-    dplyr::filter(.data$polity_code == "GLOBAL")
+  sp_u <- unique(sp_key)
+  pol_u <- unique(pol_req)
+  n_sp <- length(sp_u)
+  if (as.double(length(pol_u)) * as.double(n_sp) <= 1e7) {
+    pair_key <- (match(pol_req, pol_u) - 1L) * n_sp + match(sp_key, sp_u)
+  } else {
+    pair_key <- paste(sp_key, pol_req, sep = "\r")
+  }
+  u_pair <- unique(pair_key)
+  nu <- length(u_pair)
+  if (nu < n) {
+    first_i <- match(u_pair, pair_key)
+    back_i <- match(pair_key, u_pair)
+    u_sp <- sp_key[first_i]
+    u_pol <- pol_req[first_i]
+  } else {
+    back_i <- NULL
+    u_sp <- sp_key
+    u_pol <- pol_req
+  }
 
-  # Preallocate outputs with unsourced defaults.
+  res <- .resolve_unique_dressing(u_sp, u_pol)
+  if (!is.null(back_i)) {
+    return(tibble::new_tibble(
+      list(
+        species = sp_key,
+        polity_code = pol_req,
+        gleam_region = res$gleam_region[back_i],
+        dressing_pct = res$dressing_pct[back_i],
+        dressing_source_scope = res$dressing_source_scope[back_i],
+        source = res$source[back_i],
+        source_page_or_table = res$source_page_or_table[back_i],
+        n_countries = res$n_countries[back_i],
+        notes = res$notes[back_i]
+      ),
+      nrow = n
+    ))
+  }
+  tibble::new_tibble(
+    list(
+      species = sp_key,
+      polity_code = pol_req,
+      gleam_region = res$gleam_region,
+      dressing_pct = res$dressing_pct,
+      dressing_source_scope = res$dressing_source_scope,
+      source = res$source,
+      source_page_or_table = res$source_page_or_table,
+      n_countries = res$n_countries,
+      notes = res$notes
+    ),
+    nrow = n
+  )
+}
+
+#' @noRd
+.resolve_unique_dressing <- function(sp_key, pol_req) {
+  nu <- length(sp_key)
+  idx <- .gleam_fao_dressing_index()
   unsourced_note <- paste0(
     "No verified primary source found in FAO TCF (1992-1996) ",
     "or GLEAM 3.0 Supplement S1."
   )
-  out <- tibble::tibble(
-    species = sp_key,
-    polity_code = pol_req,
-    gleam_region = rep(NA_character_, n),
-    dressing_pct = rep(NA_real_, n),
-    dressing_source_scope = rep("unsourced", n),
-    source = rep("none", n),
-    source_page_or_table = rep("none", n),
-    n_countries = rep(0L, n),
-    notes = rep(unsourced_note, n)
+  out <- list(
+    gleam_region = rep(NA_character_, nu),
+    dressing_pct = rep(NA_real_, nu),
+    dressing_source_scope = rep("unsourced", nu),
+    source = rep("none", nu),
+    source_page_or_table = rep("none", nu),
+    n_countries = rep(0L, nu),
+    notes = rep(unsourced_note, nu)
   )
-  resolved <- rep(FALSE, n)
+  resolved <- logical(nu)
 
   # 1. Exact country polity_code match.
   not_global <- pol_req != "GLOBAL"
-  c_key_pol <- paste(country_tbl$species, country_tbl$polity_code, sep = "\r")
-  m_exact <- match(paste(sp_key, pol_req, sep = "\r"), c_key_pol)
+  m_exact <- match(paste(sp_key, pol_req, sep = "\r"), idx$c_key_pol)
   hit1 <- not_global & !is.na(m_exact)
   if (any(hit1)) {
-    out <- .fill_dressing_rows(out, which(hit1), country_tbl, m_exact[hit1])
-    resolved[hit1] <- TRUE
+    hi <- which(hit1)
+    out <- .fill_dressing_vecs(out, hi, idx$country_tbl, m_exact[hi])
+    resolved[hi] <- TRUE
   }
 
   # 2. Same-ISO3 country match for historical epochs of a reported country.
   rem2 <- !resolved & not_global
   if (any(rem2)) {
-    req_iso3 <- .bridge_polity_iso3(pol_req[rem2])
-    c_iso <- country_tbl |> dplyr::filter(!is.na(.data$iso3))
-    c_key_iso <- paste(c_iso$species, c_iso$iso3, sep = "\r")
-    m_iso <- match(paste(sp_key[rem2], req_iso3, sep = "\r"), c_key_iso)
+    r2 <- which(rem2)
+    req_iso3 <- .bridge_polity_iso3(pol_req[r2])
+    m_iso <- match(paste(sp_key[r2], req_iso3, sep = "\r"), idx$c_key_iso)
     sub_hit <- !is.na(req_iso3) & !is.na(m_iso)
     if (any(sub_hit)) {
-      idx_all <- which(rem2)[sub_hit]
-      out <- .fill_dressing_rows(out, idx_all, c_iso, m_iso[sub_hit])
-      resolved[idx_all] <- TRUE
+      hi <- r2[sub_hit]
+      out <- .fill_dressing_vecs(out, hi, idx$c_iso_tbl, m_iso[sub_hit])
+      resolved[hi] <- TRUE
     }
   }
 
   # 3. GLEAM regional match via polity_regions / overrides.
   rem3 <- !resolved & not_global
   if (any(rem3)) {
-    req_reg <- .gleam_region_for_polity(pol_req[rem3])
-    r_key <- paste(region_tbl$species, region_tbl$gleam_region, sep = "\r")
-    m_reg <- match(paste(sp_key[rem3], req_reg, sep = "\r"), r_key)
+    r3 <- which(rem3)
+    req_reg <- .gleam_region_for_polity(pol_req[r3])
+    m_reg <- match(paste(sp_key[r3], req_reg, sep = "\r"), idx$r_key)
     sub_hit <- !is.na(req_reg) & !is.na(m_reg)
     if (any(sub_hit)) {
-      idx_all <- which(rem3)[sub_hit]
-      out <- .fill_dressing_rows(out, idx_all, region_tbl, m_reg[sub_hit])
-      resolved[idx_all] <- TRUE
+      hi <- r3[sub_hit]
+      out <- .fill_dressing_vecs(out, hi, idx$region_tbl, m_reg[sub_hit])
+      resolved[hi] <- TRUE
     }
   }
 
   # 4. Global median or explicit unsourced catalog row.
   rem4 <- !resolved
   if (any(rem4)) {
-    m_glob <- match(sp_key[rem4], global_tbl$species)
+    r4 <- which(rem4)
+    m_glob <- match(sp_key[r4], idx$global_tbl$species)
     sub_hit <- !is.na(m_glob)
     if (any(sub_hit)) {
-      idx_all <- which(rem4)[sub_hit]
-      out <- .fill_dressing_rows(out, idx_all, global_tbl, m_glob[sub_hit])
+      hi <- r4[sub_hit]
+      out <- .fill_dressing_vecs(out, hi, idx$global_tbl, m_glob[sub_hit])
     }
   }
 
@@ -998,40 +1251,39 @@ get_carcass_dressing_pct <- function(
 }
 
 #' @noRd
-.fill_dressing_rows <- function(out, idx_out, tbl, idx_tbl) {
-  cols <- c(
-    "gleam_region",
-    "dressing_pct",
-    "dressing_source_scope",
-    "source",
-    "source_page_or_table",
-    "n_countries",
-    "notes"
-  )
-  out[idx_out, cols] <- tbl[idx_tbl, cols]
+.fill_dressing_vecs <- function(out, idx_out, tbl, idx_tbl) {
+  out$gleam_region[idx_out] <- tbl$gleam_region[idx_tbl]
+  out$dressing_pct[idx_out] <- tbl$dressing_pct[idx_tbl]
+  out$dressing_source_scope[idx_out] <- tbl$dressing_source_scope[idx_tbl]
+  out$source[idx_out] <- tbl$source[idx_tbl]
+  out$source_page_or_table[idx_out] <- tbl$source_page_or_table[idx_tbl]
+  out$n_countries[idx_out] <- tbl$n_countries[idx_tbl]
+  out$notes[idx_out] <- tbl$notes[idx_tbl]
   out
 }
 
 #' @noRd
 .dressing_method_label <- function(resolved, dressing_source) {
+  scope <- resolved$dressing_source_scope
+  n <- length(scope)
   if (identical(dressing_source, "legacy")) {
-    return(dplyr::if_else(
-      resolved$dressing_source_scope == "legacy_species",
-      "legacy",
-      "unsourced"
-    ))
+    out <- rep("unsourced", n)
+    out[scope == "legacy_species"] <- "legacy"
+    return(out)
   }
-  is_gleam <- stringr::str_detect(resolved$source, "GLEAM")
-  is_tcf <- stringr::str_detect(resolved$source, "Technical Conversion Factors")
-  dplyr::case_when(
-    is_gleam & resolved$dressing_source_scope == "country" ~ "gleam_country",
-    is_gleam & resolved$dressing_source_scope == "gleam_region" ~
-      "gleam_region",
-    is_gleam & resolved$dressing_source_scope == "global_median" ~
-      "gleam_global_median",
-    is_tcf & resolved$dressing_source_scope == "country" ~ "fao_tcf_country",
-    is_tcf & resolved$dressing_source_scope == "global_median" ~
-      "fao_tcf_global_median",
-    .default = "unsourced"
-  )
+  src <- resolved$source
+  u_src <- unique(src)
+  u_gl <- grepl("GLEAM", u_src, fixed = TRUE)
+  u_tcf <- grepl("Technical Conversion Factors", u_src, fixed = TRUE)
+  m_src <- match(src, u_src)
+  is_gleam <- u_gl[m_src]
+  is_tcf <- u_tcf[m_src]
+
+  out <- rep("unsourced", n)
+  out[is_gleam & scope == "country"] <- "gleam_country"
+  out[is_gleam & scope == "gleam_region"] <- "gleam_region"
+  out[is_gleam & scope == "global_median"] <- "gleam_global_median"
+  out[is_tcf & scope == "country"] <- "fao_tcf_country"
+  out[is_tcf & scope == "global_median"] <- "fao_tcf_global_median"
+  out
 }
