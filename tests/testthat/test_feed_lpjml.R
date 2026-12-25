@@ -92,6 +92,168 @@ test_that("a lower grazable share lowers availability proportionally", {
   )
 })
 
+test_that("grass_access_shares locks default conversion and scales linearly", {
+  base <- whep::grass_access_shares()
+  expect_identical(
+    base,
+    list(aboveground = 0.46, grazable = 1, w_c_dm = 0.45)
+  )
+  # Exact arithmetic baseline cited in whep#1636: 100 g C m-2 yr-1.
+  expect_equal(
+    whep:::.lpjml_grass_to_dm(100, base),
+    100 * 0.46 * 1 * 0.01 / 0.45,
+    tolerance = 1e-12
+  )
+  # Integer 1L normalizes to double 1 so default equality checks stay stable.
+  expect_identical(
+    whep::grass_access_shares(aboveground = 0.46, grazable = 1L, w_c_dm = 0.45),
+    base
+  )
+  # grazable = 0 is a valid zero-grazing sensitivity bound.
+  zero <- whep::grass_access_shares(grazable = 0)
+  expect_equal(whep:::.lpjml_grass_to_dm(600, zero), 0)
+
+  # Sensitivity grid: availability scales with aboveground * grazable / w_c_dm.
+  grid <- tidyr::expand_grid(
+    aboveground = c(0.33, 0.40, 0.46, 0.50, 0.60),
+    grazable = c(0.50, 0.75, 1.00)
+  )
+  dm_vals <- purrr::map2_dbl(
+    grid$aboveground,
+    grid$grazable,
+    function(ag, gr) {
+      whep:::.lpjml_grass_to_dm(
+        500,
+        whep::grass_access_shares(aboveground = ag, grazable = gr)
+      )
+    }
+  )
+  expect_equal(
+    dm_vals,
+    500 * grid$aboveground * grid$grazable * 0.01 / 0.45,
+    tolerance = 1e-12
+  )
+  # Higher carbon-to-DM fraction lowers DM per unit C inversely.
+  dm_lpjml_c <- whep:::.lpjml_grass_to_dm(
+    500,
+    whep::grass_access_shares(w_c_dm = 0.424)
+  )
+  dm_ipcc_c <- whep:::.lpjml_grass_to_dm(
+    500,
+    whep::grass_access_shares(w_c_dm = 0.47)
+  )
+  expect_gt(dm_lpjml_c, whep:::.lpjml_grass_to_dm(500, base))
+  expect_lt(dm_ipcc_c, whep:::.lpjml_grass_to_dm(500, base))
+})
+
+test_that("grass_access_shares aborts on out-of-bounds or invalid inputs", {
+  bad_aboveground <- list(
+    0,
+    -0.1,
+    1.01,
+    NA_real_,
+    NaN,
+    Inf,
+    "0.46",
+    c(0.4, 0.5)
+  )
+  purrr::walk(bad_aboveground, function(val) {
+    expect_error(
+      whep::grass_access_shares(aboveground = val),
+      class = "whep_invalid_grass_shares"
+    )
+  })
+
+  bad_grazable <- list(-0.01, 1.01, NA_real_, NaN, Inf, "1", c(0.5, 1))
+  purrr::walk(bad_grazable, function(val) {
+    expect_error(
+      whep::grass_access_shares(grazable = val),
+      class = "whep_invalid_grass_shares"
+    )
+  })
+
+  bad_w_c_dm <- list(0, -0.45, 1.01, NA_real_, NaN, Inf, "0.45", c(0.45, 0.47))
+  purrr::walk(bad_w_c_dm, function(val) {
+    expect_error(
+      whep::grass_access_shares(w_c_dm = val),
+      class = "whep_invalid_grass_shares"
+    )
+  })
+})
+
+test_that("build_grass_availability_lpjml applies custom shares to pins", {
+  npp <- c(400, 600)
+  lat <- c(50.25, 10.25)
+  area_ha <- whep:::.cell_area_ha_lat(lat)
+  pin_fixture <- tibble::tibble(
+    lon = c(0.25, 20.25),
+    lat = lat,
+    year = c(2010L, 2010L),
+    grass_npp_gc_m2 = npp,
+    grass_avail_dm_t_ha = npp * 0.46 * 1 * 0.01 / 0.45,
+    grass_avail_dm_t = (npp * 0.46 * 1 * 0.01 / 0.45) * area_ha
+  )
+  testthat::local_mocked_bindings(
+    whep_read_file = function(file_alias, ...) pin_fixture,
+    .package = "whep"
+  )
+
+  base <- whep::build_grass_availability_lpjml(years = 2010L)
+  expect_equal(base$grass_avail_dm_t_ha, pin_fixture$grass_avail_dm_t_ha)
+  expect_equal(base$grass_avail_dm_t, pin_fixture$grass_avail_dm_t)
+
+  custom_sh <- whep::grass_access_shares(aboveground = 0.40, grazable = 0.75)
+  sens <- whep::build_grass_availability_lpjml(
+    years = 2010L,
+    shares = custom_sh
+  )
+  ratio <- (0.40 * 0.75) / (0.46 * 1)
+  expect_equal(
+    sens$grass_avail_dm_t_ha,
+    base$grass_avail_dm_t_ha * ratio,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    sens$grass_avail_dm_t,
+    base$grass_avail_dm_t * ratio,
+    tolerance = 1e-12
+  )
+
+  # Zero-row filtered result with grass_npp_gc_m2 + custom shares stays valid.
+  empty_sens <- whep::build_grass_availability_lpjml(
+    years = 1990L,
+    shares = custom_sh
+  )
+  expect_equal(nrow(empty_sens), 0L)
+  expect_setequal(names(empty_sens), names(pin_fixture))
+})
+
+test_that("build_grass_availability_lpjml aborts when custom shares lack NPP", {
+  no_npp <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    year = 2010L,
+    grass_avail_dm_t_ha = 2,
+    grass_avail_dm_t = 100
+  )
+  expect_error(
+    whep::build_grass_availability_lpjml(
+      availability = no_npp,
+      shares = whep::grass_access_shares(grazable = 0.5)
+    ),
+    class = "whep_grass_shares_no_npp"
+  )
+
+  na_npp <- dplyr::mutate(no_npp, grass_npp_gc_m2 = NA_real_)
+  expect_error(
+    whep::build_grass_availability_lpjml(
+      availability = na_npp,
+      shares = whep::grass_access_shares(aboveground = 0.40)
+    ),
+    class = "whep_grass_shares_no_npp"
+  )
+})
+
 test_that("build_grass_availability_lpjml(example = TRUE) returns the tidy schema", {
   av <- whep::build_grass_availability_lpjml(example = TRUE)
   expect_s3_class(av, "tbl_df")
