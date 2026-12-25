@@ -42,7 +42,8 @@ reference:
   desc: >
     Imputation provenance and domain registries, empirical observation
     reliability, precision-weighted multi-source pooling, Step 0 missingness
-    classification, 1D hierarchical state-space panel imputation, hierarchical
+    classification, 1D hierarchical state-space panel imputation, temporal
+    disaggregation and historical census benchmarking, hierarchical
     donor-share imputation, multi-candidate dispatch and headline selection,
     multi-source overlap splicing, masking benchmarks, conformal uncertainty
     calibration, and exact bounded Stone-Byron balance reconciliation.
@@ -57,6 +58,7 @@ reference:
   - pool_sources_precision
   - classify_panel_cells
   - impute_whep_panel
+  - disaggregate_benchmark_series
   - fill_donor_share
   - impute_series
   - select_headline
