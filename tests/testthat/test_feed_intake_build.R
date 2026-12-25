@@ -598,3 +598,826 @@ testthat::test_that("feed_intake_build helpers preserve whep_restricted_tbl prov
     testthat::expect_null(attr(res, ".internal.selfref"))
   }
 })
+
+# --- Expanded offline invariants, edge cases, and branch coverage -------------
+
+testthat::test_that(".normalise_feed_cbs handles empty, no-feed, messy labels, units, and legacy keys", {
+  mark_res <- function(df) {
+    attr(df, "whep_access") <- "restricted"
+    whep::whep_carry_access(df)
+  }
+
+  # Long CBS with no Feed rows returns typed 0-row tibble keeping provenance.
+  no_feed <- tibble::tribble(
+    ~Year, ~polity_code,    ~item_code, ~Element, ~Value,
+    2000L, "ESP-1800-2025", 2514L,      "Food",   10,
+    2000L, "ESP-1800-2025", 2514L,      "Export",  4
+  )
+  out_nf <- whep:::.normalise_feed_cbs(mark_res(no_feed))
+  testthat::expect_equal(nrow(out_nf), 0L)
+  testthat::expect_named(
+    out_nf,
+    c("year", "polity_code", "item_cbs_code", "feed")
+  )
+  testthat::expect_identical(whep::whep_data_access(out_nf), "restricted")
+
+  # Messy Element casing/trailing punctuation and NA Value aggregate cleanly.
+  messy <- tibble::tribble(
+    ~YEAR, ~polity_code,    ~Item_Code, ~ELEMENT,  ~VALUE,
+    2000L, "ESP-1800-2025", 2514L,      "FEED",    10,
+    2000L, "ESP-1800-2025", 2514L,      "Feed ",    5,
+    2000L, "ESP-1800-2025", 2514L,      "feed!",   NA_real_,
+    2000L, "ESP-1800-2025", 2514L,      "Feed (t)", 99
+  )
+  out_messy <- whep:::.normalise_feed_cbs(messy)
+  testthat::expect_equal(nrow(out_messy), 1L)
+  testthat::expect_equal(out_messy$feed, 15)
+
+  # 0-row wide CBS preserves schema and restricted provenance.
+  wide0 <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    item_cbs_code = integer(),
+    feed = numeric()
+  )
+  out_w0 <- whep:::.normalise_feed_cbs(mark_res(wide0))
+  testthat::expect_equal(nrow(out_w0), 0L)
+  testthat::expect_identical(whep::whep_data_access(out_w0), "restricted")
+
+  # Non-tonnes unit with NA feed is tolerated; negative feed and multiple bad
+  # units abort with whep_feed_cbs_units naming every bad unit.
+  ok_na <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit,   ~feed,
+    2000L, "ESP-1800-2025", 866L,           "heads", NA_real_
+  )
+  testthat::expect_equal(whep:::.normalise_feed_cbs(ok_na)$feed, NA_real_)
+
+  bad_units <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit,     ~feed,
+    2000L, "ESP-1800-2025", 866L,           "heads",   -2,
+    2000L, "ESP-1800-2025", 1057L,          "1000 No",  4
+  )
+  err <- testthat::expect_error(
+    whep:::.normalise_feed_cbs(bad_units),
+    class = "whep_feed_cbs_units"
+  )
+  testthat::expect_match(conditionMessage(err), "heads")
+  testthat::expect_match(conditionMessage(err), "1000 No")
+
+  # Missing required column aborts cleanly.
+  testthat::expect_error(
+    whep:::.normalise_feed_cbs(tibble::tibble(
+      year = 2000L,
+      polity_code = "ESP-1800-2025",
+      item_cbs_code = 2514L
+    ))
+  )
+
+  # Legacy area_code promotes to polity_code and drops area_code.
+  leg_wide <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code, ~feed,
+    2000L, 203L,       2514L,          25
+  )
+  out_leg <- whep:::.normalise_feed_cbs(leg_wide)
+  testthat::expect_false("area_code" %in% names(out_leg))
+  testthat::expect_equal(out_leg$polity_code, "ESP-1800-2025")
+  testthat::expect_equal(out_leg$feed, 25)
+})
+
+testthat::test_that(".normalise_feed_primary renames aliases, drops area_code, and guards missing cols", {
+  mark_res <- function(df) {
+    attr(df, "whep_access") <- "restricted"
+    whep::whep_carry_access(df)
+  }
+
+  raw <- tibble::tibble(
+    Year = 1995,
+    area_code = 203L,
+    Item_Code = 867L,
+    Item_Code_CBS = 2731L,
+    live_anim_code = 866L,
+    unit = "tonnes",
+    value = 400
+  )
+  out <- whep:::.normalise_feed_primary(raw)
+  testthat::expect_identical(
+    names(out),
+    c(
+      "year",
+      "polity_code",
+      "item_prod_code",
+      "item_cbs_code",
+      "live_anim_code",
+      "unit",
+      "value"
+    )
+  )
+  testthat::expect_true(is.integer(out$year))
+  testthat::expect_equal(out$polity_code, "ESP-1800-2025")
+  testthat::expect_equal(out$item_prod_code, 867L)
+  testthat::expect_equal(out$item_cbs_code, 2731L)
+  testthat::expect_equal(out$live_anim_code, 866L)
+
+  # 0-row primary keeps schema and restricted provenance.
+  p0 <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    item_prod_code = integer(),
+    unit = character(),
+    value = numeric()
+  )
+  out0 <- whep:::.normalise_feed_primary(mark_res(p0))
+  testthat::expect_equal(nrow(out0), 0L)
+  testthat::expect_identical(whep::whep_data_access(out0), "restricted")
+
+  # Missing required column aborts cleanly.
+  testthat::expect_error(
+    whep:::.normalise_feed_primary(tibble::tibble(
+      year = 1995L,
+      polity_code = "ESP-1800-2025",
+      item_prod_code = 867L,
+      unit = "tonnes"
+    ))
+  )
+
+  # Non-data-frame input passes through .feed_ensure_polity unchanged.
+  testthat::expect_identical(whep:::.feed_ensure_polity("not_a_df"), "not_a_df")
+})
+
+testthat::test_that(".build_bouwman_fcr conserves monogastric FCR, applies 1950 floor, and matches fallback", {
+  mark_res <- function(df) {
+    attr(df, "whep_access") <- "restricted"
+    whep::whep_carry_access(df)
+  }
+
+  # Empty years or 0-row conv_bouwman return empty schema with provenance.
+  cb_res <- mark_res(whep::conv_bouwman)
+  empty_yrs <- whep:::.build_bouwman_fcr(cb_res, integer())
+  empty_cb <- whep:::.build_bouwman_fcr(cb_res[0, ], 1995L)
+  for (res in list(empty_yrs, empty_cb)) {
+    testthat::expect_equal(nrow(res), 0L)
+    testthat::expect_identical(
+      names(res),
+      c("year", "region_bouwman", "item_bouwman", "feed_type", "fcr")
+    )
+    testthat::expect_identical(whep::whep_data_access(res), "restricted")
+  }
+
+  # Fast path and fallback path match to machine precision across full span.
+  yrs <- c(1850L, 1950L, 1960L, 1970L, 1982L, 1995L, 2010L, 2030L, 2040L)
+  fast <- whep:::.build_bouwman_fcr(whep::conv_bouwman, yrs) |>
+    dplyr::arrange(year, region_bouwman, item_bouwman, feed_type)
+  slow <- whep:::.build_bouwman_fcr_fallback(whep::conv_bouwman, yrs) |>
+    dplyr::arrange(year, region_bouwman, item_bouwman, feed_type)
+  testthat::expect_equal(fast, slow, tolerance = 1e-12)
+
+  # Synthetic fixture: grazer scavenging share is 0.02 in RegionLow (< 0.1
+  # floor in 1950) and 0.25 in RegionHigh (>= 0.1 floor). Pigs have no own
+  # scavenging row -> synthetic scavenging added and total FCR conserved.
+  synth <- tibble::tribble(
+    ~year, ~region,      ~item_bouwman, ~feedtype,    ~conversion,
+    1970L, "RegionLow",  "Beef cattle", "grass",      9.8,
+    1970L, "RegionLow",  "Beef cattle", "scavenging", 0.2,
+    1970L, "RegionLow",  "Pigs",        "crops",      4.0,
+    1970L, "RegionLow",  "Pigs",        "residues",   1.0,
+    1970L, "RegionHigh", "Beef cattle", "grass",      7.5,
+    1970L, "RegionHigh", "Beef cattle", "scavenging", 2.5,
+    1970L, "RegionHigh", "Pigs",        "crops",      4.0,
+    1970L, "RegionHigh", "Pigs",        "residues",   1.0
+  )
+  out_s <- whep:::.build_bouwman_fcr(synth, c(1880L, 1950L, 1960L, 1970L))
+
+  # Total Pigs FCR sums to 5.0 (= 4.0 + 1.0) in every region and year.
+  pig_tot <- out_s |>
+    dplyr::filter(.data$item_bouwman == "Pigs") |>
+    dplyr::summarise(tot = sum(.data$fcr), .by = c("year", "region_bouwman"))
+  testthat::expect_equal(
+    pig_tot$tot,
+    rep(5.0, nrow(pig_tot)),
+    tolerance = 1e-12
+  )
+
+  # RegionLow 1950 scavenging floored to 0.1 -> Pigs scavenging = 5.0 * 0.1 = 0.5,
+  # 1970 = 5.0 * 0.02 = 0.1, 1960 midpoint = 0.3, 1880 carried back = 0.5.
+  low_scav <- out_s |>
+    dplyr::filter(
+      .data$region_bouwman == "RegionLow",
+      .data$item_bouwman == "Pigs",
+      .data$feed_type == "scavenging"
+    ) |>
+    dplyr::arrange(.data$year)
+  testthat::expect_equal(
+    low_scav$fcr,
+    c(0.5, 0.5, 0.3, 0.1),
+    tolerance = 1e-12
+  )
+
+  # RegionHigh 1970 scavenging is 0.25 (>= 0.1) -> unchanged at 1.25 in 1950.
+  high_scav <- out_s |>
+    dplyr::filter(
+      .data$region_bouwman == "RegionHigh",
+      .data$item_bouwman == "Pigs",
+      .data$feed_type == "scavenging"
+    ) |>
+    dplyr::pull(.data$fcr)
+  testthat::expect_equal(high_scav, rep(1.25, 4L), tolerance = 1e-12)
+})
+
+testthat::test_that(".interp_bouwman_series tracks source tags for empty, complete, single-anchor, and sparse series", {
+  # Empty input with include_source = TRUE includes source_<val_col>.
+  empty_src <- whep:::.interp_bouwman_series(
+    integer(),
+    character(),
+    character(),
+    character(),
+    numeric(),
+    "fcr",
+    1990:1995,
+    include_source = TRUE
+  )
+  testthat::expect_equal(nrow(empty_src), 0L)
+  testthat::expect_identical(
+    names(empty_src),
+    c(
+      "year",
+      "region_bouwman",
+      "item_bouwman",
+      "feed_type",
+      "fcr",
+      "source_fcr"
+    )
+  )
+
+  # Single-anchor complete series (n_a == 1L).
+  one <- whep:::.interp_bouwman_series(
+    1995L,
+    "OECD Europe",
+    "Beef cattle",
+    "grass",
+    12,
+    "fcr",
+    c(1990L, 1995L, 2000L),
+    include_source = TRUE
+  )
+  testthat::expect_equal(one$fcr, c(12, 12, 12))
+  testthat::expect_equal(
+    one$source_fcr,
+    c(
+      "First value carried backwards",
+      "Original",
+      "Last value carried forward"
+    )
+  )
+
+  # Mixed complete + sparse (1 anchor, 2 anchors, and all-NA series).
+  yr <- c(1970L, 1990L, 2010L, 1970L, 2010L, 1990L, 1970L)
+  reg <- c(
+    rep("Complete", 3L),
+    rep("TwoAnchor", 2L),
+    "OneAnchor",
+    "AllNA"
+  )
+  item <- rep("Beef cattle", length(yr))
+  ft <- rep("grass", length(yr))
+  vals <- c(10, 20, 30, 10, 50, 7, NA_real_)
+  out <- whep:::.interp_bouwman_series(
+    yr,
+    reg,
+    item,
+    ft,
+    vals,
+    "fcr",
+    c(1960L, 1970L, 1980L, 1990L, 2010L, 2020L),
+    include_source = TRUE
+  )
+
+  comp <- dplyr::filter(out, .data$region_bouwman == "Complete")
+  testthat::expect_equal(comp$fcr, c(10, 10, 15, 20, 30, 30))
+  testthat::expect_equal(
+    comp$source_fcr,
+    c(
+      "First value carried backwards",
+      "Original",
+      "Linear interpolation",
+      "Original",
+      "Original",
+      "Last value carried forward"
+    )
+  )
+
+  two <- dplyr::filter(out, .data$region_bouwman == "TwoAnchor")
+  testthat::expect_equal(two$fcr, c(10, 10, 20, 30, 50, 50))
+  testthat::expect_equal(
+    two$source_fcr,
+    c(
+      "First value carried backwards",
+      "Original",
+      "Linear interpolation",
+      "Linear interpolation",
+      "Original",
+      "Last value carried forward"
+    )
+  )
+
+  single <- dplyr::filter(out, .data$region_bouwman == "OneAnchor")
+  testthat::expect_equal(single$fcr, rep(7, 6L))
+  testthat::expect_equal(
+    single$source_fcr,
+    c(
+      "First value carried backwards",
+      "First value carried backwards",
+      "First value carried backwards",
+      "Original",
+      "Last value carried forward",
+      "Last value carried forward"
+    )
+  )
+
+  all_na <- dplyr::filter(out, .data$region_bouwman == "AllNA")
+  testthat::expect_true(all(is.na(all_na$fcr)))
+  testthat::expect_equal(all_na$source_fcr, rep("Gap not filled", 6L))
+})
+
+testthat::test_that("feed demand builders conserve head mass under weighted regions and handle edge cases", {
+  fcr95 <- whep:::.build_bouwman_fcr(whep::conv_bouwman, 1995L)
+  regs <- whep:::.feed_region_lookup(whep::polity_regions)
+
+  # Head-demand mass conservation under ROW-1850-2025's 13-member weighted mix
+  # and a custom 0.3 / 0.7 mix: sum(demand_aft) == heads * conversion.
+  per_head_horse <- whep::conv_krausmann |>
+    dplyr::filter(.data$item_cbs_code == 1096L) |>
+    dplyr::pull(.data$conversion)
+  p_row <- tibble::tibble(
+    year = 1995L,
+    polity_code = "ROW-1850-2025",
+    item_prod_code = 1096L,
+    unit = "heads",
+    value = 40
+  )
+  dem_row <- whep:::.build_feed_demand_head(
+    p_row,
+    whep::conv_krausmann,
+    regs,
+    fcr95
+  )
+  testthat::expect_equal(
+    sum(dem_row$demand_aft),
+    40 * per_head_horse,
+    tolerance = 1e-12
+  )
+
+  mix_30_70 <- tibble::tibble(
+    polity_code = "ROW-1850-2025",
+    region_bouwman = c("Middle East", "East Asia"),
+    region_weight = c(0.3, 0.7)
+  )
+  dem_mix <- whep:::.build_feed_demand_head(
+    p_row,
+    whep::conv_krausmann,
+    mix_30_70,
+    fcr95
+  )
+  testthat::expect_equal(
+    sum(dem_mix$demand_aft),
+    40 * per_head_horse,
+    tolerance = 1e-12
+  )
+
+  # Linearity invariant on FCR demand: scaling tonnage by 3 scales demand by 3.
+  p_ton <- tibble::tibble(
+    year = 1995L,
+    polity_code = "ESP-1800-2025",
+    item_prod_code = 867L,
+    unit = "tonnes",
+    value = 100
+  )
+  d1 <- whep:::.build_feed_demand_fcr(
+    p_ton,
+    whep::items_prod_full,
+    whep::animals_codes,
+    regs,
+    fcr95
+  ) |>
+    dplyr::arrange(.data$feed_type)
+  d3 <- whep:::.build_feed_demand_fcr(
+    dplyr::mutate(p_ton, value = value * 3),
+    whep::items_prod_full,
+    whep::animals_codes,
+    regs,
+    fcr95
+  ) |>
+    dplyr::arrange(.data$feed_type)
+  testthat::expect_equal(d3$demand_aft, d1$demand_aft * 3, tolerance = 1e-12)
+
+  # Duplicate conv_krausmann code path sums across matching conversion rows.
+  ck_dup <- tibble::tribble(
+    ~item_cbs_code, ~species, ~conversion,
+    1096L,          "Horses", 1.5,
+    1096L,          "Horses", 2.5
+  )
+  p_chn_hd <- tibble::tibble(
+    year = 1995L,
+    polity_code = "CHN-1950-2025",
+    item_prod_code = 1096L,
+    unit = "heads",
+    value = 10
+  )
+  dem_dup <- whep:::.build_feed_demand_head(p_chn_hd, ck_dup, regs, fcr95)
+  testthat::expect_equal(
+    sum(dem_dup$demand_aft),
+    10 * (1.5 + 2.5),
+    tolerance = 1e-12
+  )
+
+  # Edge cases returning 0 rows cleanly.
+  p0 <- p_ton[0, ]
+  p_na <- dplyr::mutate(p_ton, value = NA_real_)
+  p_crop <- dplyr::mutate(p_ton, item_prod_code = 15L)
+  p_unknown_pol <- dplyr::mutate(p_ton, polity_code = "ZZZ-1900-2025")
+  fcr_na <- dplyr::mutate(fcr95, fcr = NA_real_)
+  fcr_nograzer <- dplyr::filter(fcr95, .data$item_bouwman == "Pigs")
+
+  for (res in list(
+    whep:::.build_feed_demand_fcr(
+      p0,
+      whep::items_prod_full,
+      whep::animals_codes,
+      regs,
+      fcr95
+    ),
+    whep:::.build_feed_demand_fcr(
+      p_ton,
+      whep::items_prod_full,
+      whep::animals_codes,
+      regs,
+      fcr95[0, ]
+    ),
+    whep:::.build_feed_demand_fcr(
+      p_na,
+      whep::items_prod_full,
+      whep::animals_codes,
+      regs,
+      fcr95
+    ),
+    whep:::.build_feed_demand_fcr(
+      p_crop,
+      whep::items_prod_full,
+      whep::animals_codes,
+      regs,
+      fcr95
+    ),
+    whep:::.build_feed_demand_fcr(
+      p_ton,
+      whep::items_prod_full,
+      whep::animals_codes,
+      regs,
+      fcr_na
+    ),
+    whep:::.build_feed_demand_fcr(
+      p_unknown_pol,
+      whep::items_prod_full,
+      whep::animals_codes,
+      regs,
+      fcr95
+    ),
+    whep:::.build_feed_demand_head(p0, whep::conv_krausmann, regs, fcr95),
+    whep:::.build_feed_demand_head(p_ton, whep::conv_krausmann, regs, fcr95),
+    whep:::.build_feed_demand_head(
+      dplyr::mutate(p_chn_hd, value = NA_real_),
+      whep::conv_krausmann,
+      regs,
+      fcr95
+    ),
+    whep:::.build_feed_demand_head(
+      dplyr::mutate(p_chn_hd, item_prod_code = 999999L),
+      whep::conv_krausmann,
+      regs,
+      fcr95
+    ),
+    whep:::.build_feed_demand(
+      p_unknown_pol,
+      whep::items_prod_full,
+      whep::animals_codes,
+      whep::conv_krausmann,
+      regs,
+      fcr95
+    ),
+    whep:::.build_feed_demand(
+      p_chn_hd,
+      whep::items_prod_full,
+      whep::animals_codes,
+      whep::conv_krausmann,
+      regs,
+      fcr_nograzer
+    )
+  )) {
+    testthat::expect_equal(nrow(res), 0L)
+    testthat::expect_identical(
+      names(res),
+      c(
+        "year",
+        "polity_code",
+        "live_anim",
+        "live_anim_code",
+        "feed_type",
+        "demand_aft"
+      )
+    )
+  }
+
+  # .build_feed_demand preserves restricted provenance even on 0-row inputs.
+  mark_res <- function(df) {
+    attr(df, "whep_access") <- "restricted"
+    whep::whep_carry_access(df)
+  }
+  dem0_res <- whep:::.build_feed_demand(
+    mark_res(p0),
+    whep::items_prod_full,
+    whep::animals_codes,
+    whep::conv_krausmann,
+    regs,
+    fcr95
+  )
+  testthat::expect_equal(nrow(dem0_res), 0L)
+  testthat::expect_identical(whep::whep_data_access(dem0_res), "restricted")
+})
+
+testthat::test_that("lookup, region-attachment, and empty-intake helpers cover all branches", {
+  mark_res <- function(df) {
+    attr(df, "whep_access") <- "restricted"
+    whep::whep_carry_access(df)
+  }
+
+  # .feed_items_lookup deduplicates on item_cbs_code and carries provenance.
+  it_raw <- tibble::tribble(
+    ~item_cbs, ~item_cbs_code, ~feedtype_graniv, ~feedtype_grazers, ~Name_biomass,
+    "Maize",   2514L,          "crops",          "crops",           "Maize",
+    "Maize 2", 2514L,          "residues",       "residues",        "Other",
+    "Wheat",   2511L,          "crops",          "crops",           "Wheat"
+  )
+  it_lut <- whep:::.feed_items_lookup(mark_res(it_raw))
+  testthat::expect_equal(it_lut$item_cbs_code, c(2514L, 2511L))
+  testthat::expect_equal(it_lut$item_cbs, c("Maize", "Wheat"))
+  testthat::expect_identical(whep::whep_data_access(it_lut), "restricted")
+
+  # .feed_prod_lookup drops NA item_prod_code and deduplicates.
+  pr_raw <- tibble::tribble(
+    ~item_prod_code, ~group,               ~live_anim, ~live_anim_code,
+    867L,            "Livestock products", "Cattle",   866L,
+    867L,            "Livestock products", "Duplicate", 866L,
+    NA_integer_,     "Livestock products", "Missing",  999L
+  )
+  pr_lut <- whep:::.feed_prod_lookup(mark_res(pr_raw))
+  testthat::expect_equal(nrow(pr_lut), 1L)
+  testthat::expect_equal(pr_lut$live_anim, "Cattle")
+  testthat::expect_identical(whep::whep_data_access(pr_lut), "restricted")
+
+  # .feed_biomass_lookup deduplicates on Name_biomass and carries provenance.
+  bm_raw <- tibble::tribble(
+    ~Name_biomass, ~Product_kgDM_kgFM,
+    "Maize",       0.86,
+    "Maize",       0.50,
+    "Wheat",       0.88
+  )
+  bm_lut <- whep:::.feed_biomass_lookup(mark_res(bm_raw))
+  testthat::expect_equal(bm_lut$product_kgdm_kgfm, c(0.86, 0.88))
+  testthat::expect_identical(whep::whep_data_access(bm_lut), "restricted")
+
+  # .polity_feed_region_lookup keeps custom weights, area_code, and avoids
+  # duplicating an explicit ROW-1850-2025 row.
+  cw_wt <- tibble::tribble(
+    ~polity_code,    ~region_bouwman, ~region_weight, ~area_code,
+    "ESP-1800-2025", "OECD Europe",   1.0,            203L,
+    "ROW-1850-2025", "Middle East",   0.6,            999L,
+    "ROW-1850-2025", "East Asia",     0.4,            999L,
+    NA_character_,   "Oceania",       1.0,            906L
+  )
+  lut_wt <- whep:::.feed_region_lookup(cw_wt, fallback = "member_mix")
+  testthat::expect_equal(nrow(lut_wt), 3L)
+  testthat::expect_true("area_code" %in% names(lut_wt))
+  testthat::expect_equal(
+    dplyr::filter(lut_wt, .data$polity_code == "ROW-1850-2025")$region_weight,
+    c(0.6, 0.4)
+  )
+
+  # Crosswalk with area_code and no RoW gets RoW rows with area_code = 999L.
+  cw_area <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    region = "OECD Europe",
+    area_code = 203L
+  )
+  lut_area <- whep:::.feed_region_lookup(cw_area, fallback = "member_mix")
+  row_area <- dplyr::filter(lut_area, .data$polity_code == "ROW-1850-2025")
+  testthat::expect_true(all(row_area$area_code == 999L))
+  testthat::expect_equal(sum(row_area$region_weight), 1, tolerance = 1e-12)
+
+  testthat::expect_error(whep:::.feed_region_lookup(fallback = "bogus"))
+
+  # .with_region_weight adds default weight = 1 only when absent.
+  plain <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    region_bouwman = "OECD Europe"
+  )
+  testthat::expect_equal(whep:::.with_region_weight(plain)$region_weight, 1)
+  weighted <- dplyr::mutate(plain, region_weight = 0.4)
+  testthat::expect_equal(
+    whep:::.with_region_weight(weighted)$region_weight,
+    0.4
+  )
+
+  # .attach_polity_feed_region: 0-row, NULL regs_codes, and polity-only RoW
+  # expansion via whep::polity_regions.
+  df_base <- tibble::tibble(
+    polity_code = c("ESP-1800-2025", "ROW-1850-2025"),
+    v = c(1, 2)
+  )
+  att0 <- whep:::.attach_polity_feed_region(df_base[0, ], NULL)
+  testthat::expect_equal(nrow(att0), 0L)
+  testthat::expect_true(all(
+    c("region_bouwman", "region_weight") %in% names(att0)
+  ))
+
+  att_null <- whep:::.attach_polity_feed_region(df_base, NULL)
+  testthat::expect_equal(
+    att_null$region_bouwman,
+    c("OECD Europe", NA_character_)
+  )
+  testthat::expect_equal(att_null$region_weight, c(1, 1))
+
+  att_row <- whep:::.attach_polity_feed_region(
+    df_base,
+    tibble::tibble(polity_code = "ROW-1850-2025")
+  )
+  row_exp <- dplyr::filter(att_row, .data$polity_code == "ROW-1850-2025")
+  testthat::expect_gt(nrow(row_exp), 1L)
+  testthat::expect_equal(sum(row_exp$region_weight), 1, tolerance = 1e-12)
+
+  # .match_polity_feed_region mixed single + multi-row polity preserves rows
+  # and propagates restricted provenance from regs_codes.
+  df_mix <- tibble::tibble(
+    polity_code = c("ESP-1800-2025", "ROW-1850-2025", "ZZZ-1900-2025"),
+    v = c(10, 20, 30)
+  )
+  regs_mix <- mark_res(tibble::tribble(
+    ~polity_code,    ~region_bouwman, ~region_weight,
+    "ESP-1800-2025", "OECD Europe",   1.0,
+    "ROW-1850-2025", "Middle East",   0.7,
+    "ROW-1850-2025", "East Asia",     0.3
+  ))
+  matched <- whep:::.match_polity_feed_region(df_mix, regs_mix)
+  testthat::expect_equal(nrow(matched), 4L)
+  testthat::expect_identical(whep::whep_data_access(matched), "restricted")
+  testthat::expect_true(is.na(
+    dplyr::filter(matched, .data$polity_code == "ZZZ-1900-2025")$region_bouwman
+  ))
+  testthat::expect_equal(
+    dplyr::filter(matched, .data$polity_code == "ZZZ-1900-2025")$region_weight,
+    1
+  )
+
+  # .empty_feed_intake(local = TRUE) inserts sub_territory after polity_code.
+  fi_loc <- whep:::.empty_feed_intake(local = TRUE)
+  testthat::expect_equal(nrow(fi_loc), 0L)
+  testthat::expect_identical(
+    names(fi_loc)[1:3],
+    c("year", "polity_code", "sub_territory")
+  )
+  testthat::expect_true(is.character(fi_loc$sub_territory))
+})
+
+testthat::test_that("Bouwman feed-class helpers resolve aliases, buffalo dairy, empty inputs, and long vectors", {
+  mark_res <- function(df) {
+    attr(df, "whep_access") <- "restricted"
+    whep::whep_carry_access(df)
+  }
+
+  # Lowercase columns + buffalo dairy codes (951, 952, 953) vs meat (947),
+  # including float-formatted "951.0" and numeric 952.0.
+  dem_low <- tibble::tribble(
+    ~live_anim, ~live_anim_code, ~item_prod_code,
+    "Buffalo",  "946.0",         "951.0",
+    "Buffalo",  "946",           "952",
+    "Buffalo",  "946",           "953",
+    "Buffalo",  "946",           "947",
+    "Pigs",     "1049",          "1035"
+  )
+  out_low <- whep:::.assign_bouwman_feed_class(mark_res(dem_low))
+  testthat::expect_equal(
+    out_low$item_bouwman,
+    c("Dairy cattle", "Dairy cattle", "Dairy cattle", "Beef cattle", "Pigs")
+  )
+  testthat::expect_identical(whep::whep_data_access(out_low), "restricted")
+
+  # Legacy capitalized column aliases work identically.
+  dem_cap <- tibble::tibble(
+    Live_anim = "Buffalo",
+    Live_anim_code = 946L,
+    item_code_prod = 953L
+  )
+  testthat::expect_equal(
+    whep:::.assign_bouwman_feed_class(dem_cap)$item_bouwman,
+    "Dairy cattle"
+  )
+
+  # Empty demand and empty animals_codes return clean typed outputs.
+  out_empty <- whep:::.assign_bouwman_feed_class(dem_low[0, ])
+  testthat::expect_equal(nrow(out_empty), 0L)
+  testthat::expect_true(is.character(out_empty$item_bouwman))
+
+  out_no_anim <- whep:::.assign_bouwman_feed_class(
+    dem_low,
+    animals_codes = whep::animals_codes[0, ]
+  )
+  testthat::expect_true(all(is.na(out_no_anim$item_bouwman)))
+
+  # Missing required column aborts naming candidate columns.
+  testthat::expect_error(
+    whep:::.assign_bouwman_feed_class(tibble::tibble(live_anim = "Pigs")),
+    "live_anim_code"
+  )
+
+  # .normalise_feed_class_code handles integer, small float strings, and the
+  # >1000-element vectorised unique path identically.
+  testthat::expect_identical(
+    whep:::.normalise_feed_class_code(c(946L, 951L)),
+    c("946", "951")
+  )
+  testthat::expect_identical(
+    whep:::.normalise_feed_class_code(c("951.0", "952.00", "953")),
+    c("951", "952", "953")
+  )
+  big <- rep(c("946.0", "951.00", "1034", NA_character_), times = 300L)
+  testthat::expect_identical(
+    whep:::.normalise_feed_class_code(big),
+    rep(c("946", "951", "1034", NA_character_), times = 300L)
+  )
+})
+
+testthat::test_that("get_feed_intake examples, enum guards, and dry-matter conservation hold offline", {
+  # Offline example outputs work for both formats with positive DM intake.
+  ex_red <- whep::get_feed_intake(example = TRUE)
+  ex_cbs <- whep::get_feed_intake(example = TRUE, format = "cbs")
+  testthat::expect_gt(nrow(ex_red), 0L)
+  testthat::expect_gt(nrow(ex_cbs), 0L)
+  testthat::expect_gt(sum(ex_red$intake_dm_t, na.rm = TRUE), 0)
+  testthat::expect_gt(sum(ex_cbs$intake_dry_matter, na.rm = TRUE), 0)
+
+  # Invalid enum arguments abort via rlang::arg_match.
+  testthat::expect_error(whep::get_feed_intake(grain = "regional"))
+  testthat::expect_error(whep::get_feed_intake(demand_tier = "tier3"))
+  testthat::expect_error(whep::get_feed_intake(feed_mode = "future"))
+  testthat::expect_error(whep::get_feed_intake(feed_eligibility = "all"))
+  testthat::expect_error(whep::get_feed_intake(feed_loss = "custom"))
+  testthat::expect_error(whep::get_feed_intake(format = "wide"))
+
+  # Coherent 1-country, 1-year offline mock: exact DM conservation between
+  # format = "redistribute" and format = "cbs", zero warnings, zero pin reads.
+  cbs <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit,    ~feed,
+    2000L, "ESP-1800-2025", 2514L,          "tonnes", 1000,
+    2000L, "ESP-1800-2025", 2511L,          "tonnes",  500
+  )
+  prod <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit,    ~value,
+    2000L, "ESP-1800-2025", 867L,            2731L,          866L,            "tonnes", 200,
+    2000L, "ESP-1800-2025", 1035L,           2733L,          1034L,           "tonnes", 300,
+    2000L, "ESP-1800-2025", 1096L,           NA_integer_,    1096L,           "heads",  50
+  )
+  res0 <- whep:::.example_get_primary_residues()[0, ]
+
+  testthat::local_mocked_bindings(
+    get_wide_cbs = function(...) cbs,
+    get_primary_production = function(...) prod,
+    get_primary_residues = function(...) res0,
+    whep_read_file = function(name, ...) {
+      stop("unexpected pin read: ", name, call. = FALSE)
+    }
+  )
+
+  red_out <- testthat::expect_no_warning(
+    whep::get_feed_intake(
+      years = 2000L,
+      demand_tier = "fcr",
+      feed_loss = "none",
+      format = "redistribute"
+    )
+  )
+  cbs_out <- testthat::expect_no_warning(
+    whep::get_feed_intake(
+      years = 2000L,
+      demand_tier = "fcr",
+      feed_loss = "none",
+      format = "cbs"
+    )
+  )
+
+  testthat::expect_gt(nrow(red_out), 0L)
+  testthat::expect_gt(nrow(cbs_out), 0L)
+  testthat::expect_equal(
+    sum(red_out$intake_dm_t, na.rm = TRUE),
+    sum(cbs_out$intake_dry_matter, na.rm = TRUE),
+    tolerance = 1e-10
+  )
+  testthat::expect_true(all(red_out$intake_dm_t >= 0, na.rm = TRUE))
+  testthat::expect_true(all(cbs_out$intake_dry_matter >= 0, na.rm = TRUE))
+})

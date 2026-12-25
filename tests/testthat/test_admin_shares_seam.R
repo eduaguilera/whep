@@ -1289,3 +1289,857 @@ test_that("aggregate_unit_extent and backcast_admin_shares preserve restricted p
   bc_res_ext <- whep::backcast_admin_shares(sh, mark_res(ex))
   expect_equal(whep::whep_data_access(bc_res_ext$shares), "restricted")
 })
+
+# --- Expanded offline invariants, edge cases, and branch coverage -------------
+
+test_that("aggregate_unit_extent computes positive residuals and conserves container mass", {
+  grid <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~level_polity_code, ~level, ~cell_area_frac,
+    10.25, 40.25, "ESP-1800-2025", "ESP-A1",           1L,     0.6,
+    10.75, 40.25, "ESP-1800-2025", "ESP-A2",           1L,     0.5,
+    10.25, 40.25, "FRA-1800-2025", "FRA-B1",           1L,     0.2
+  )
+  # Container ESP owns 0.8 of cell 1, 0.9 of cell 2, and 1.0 of cell 3 (no
+  # level-1 unit touches cell 3). Container FRA owns 0.2 of cell 1 (exact).
+  cfrac <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~cell_area_frac,
+    10.25, 40.25, "ESP-1800-2025", 0.8,
+    10.75, 40.25, "ESP-1800-2025", 0.9,
+    11.25, 40.25, "ESP-1800-2025", 1.0,
+    10.25, 40.25, "FRA-1800-2025", 0.2
+  )
+  cells <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~cropland_ha,
+    10.25, 40.25, 1900L, 1000,
+    10.75, 40.25, 1900L, 2000,
+    11.25, 40.25, 1900L,  500,
+    10.25, 40.25, 1901L, 1200,
+    10.75, 40.25, 1901L, 1800,
+    11.25, 40.25, 1901L,  600
+  )
+
+  out <- whep::aggregate_unit_extent(
+    cells,
+    grid,
+    "cropland_ha",
+    container_frac = cfrac,
+    residual_code = "RES-UNIT"
+  )
+
+  esp_res_1900 <- out |>
+    dplyr::filter(
+      polity_code == "ESP-1800-2025",
+      level_polity_code == "RES-UNIT",
+      year == 1900L
+    ) |>
+    dplyr::pull(extent_ha)
+  # Residual sums 0.2 of cell 1 (200), 0.4 of cell 2 (800), and cell 3 (500).
+  expect_equal(esp_res_1900, 1500, tolerance = 1e-12)
+
+  # Container total conservation across all polities and years.
+  by_pol_yr <- out |>
+    dplyr::summarise(total = sum(extent_ha), .by = c(polity_code, year)) |>
+    dplyr::arrange(polity_code, year)
+  expected <- dplyr::inner_join(
+    cells,
+    cfrac,
+    by = c("lon", "lat"),
+    relationship = "many-to-many"
+  ) |>
+    dplyr::summarise(
+      expected = sum(cropland_ha * cell_area_frac),
+      .by = c(polity_code, year)
+    ) |>
+    dplyr::arrange(polity_code, year)
+  expect_equal(by_pol_yr$total, expected$expected, tolerance = 1e-12)
+})
+
+test_that("aggregate_unit_extent clamps tiny negative residuals and aborts larger ones", {
+  grid <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~level_polity_code, ~level, ~cell_area_frac,
+    10.25, 40.25, "ESP-1800-2025", "A1",               1L,     0.5 + 1e-11,
+    10.25, 40.25, "ESP-1800-2025", "A2",               1L,     0.5
+  )
+  cfrac <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~cell_area_frac,
+    10.25, 40.25, "ESP-1800-2025", 1.0
+  )
+  cells <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~cropland_ha,
+    10.25, 40.25, 1900L, 1000
+  )
+
+  # Within default tolerance (1e-8): clamped to 0 without error.
+  clamped <- whep::aggregate_unit_extent(
+    cells,
+    grid,
+    "cropland_ha",
+    container_frac = cfrac,
+    residual_code = "RES"
+  )
+  expect_equal(
+    clamped$extent_ha[clamped$level_polity_code == "RES"],
+    0
+  )
+
+  # Tightening tolerance below the overshoot aborts naming the container.
+  expect_error(
+    whep::aggregate_unit_extent(
+      cells,
+      grid,
+      "cropland_ha",
+      container_frac = cfrac,
+      residual_code = "RES",
+      tolerance = 1e-12
+    ),
+    "negative beyond"
+  )
+
+  # Gross overshoot fails under default tolerance as well.
+  grid_over <- dplyr::mutate(grid, cell_area_frac = c(0.7, 0.5))
+  err <- expect_error(
+    whep::aggregate_unit_extent(
+      cells,
+      grid_over,
+      "cropland_ha",
+      container_frac = cfrac,
+      residual_code = "RES"
+    ),
+    "ESP-1800-2025"
+  )
+  expect_match(conditionMessage(err), "negative beyond")
+})
+
+test_that("aggregate_unit_extent supports mixed extent_by keys, default weights, and interleaved lookups", {
+  grid <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~level_polity_code, ~level, ~cell_area_frac,
+    10.25, 40.25, "ESP-1800-2025", "A1",               1L,     1.0,
+    10.75, 40.25, "ESP-1800-2025", "A2",               1L,     0.5
+  )
+  cells <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~luh2_type, ~cropland_ha, ~pasture_ha,
+    10.25, 40.25, 1900L, "c3ann",    100,          40,
+    10.25, 40.25, 1900L, "c4ann",    200,          60,
+    10.75, 40.25, 1900L, "c3ann",    300,          80,
+    10.75, 40.25, 1900L, "c4ann",    400,         100
+  )
+  # Lookup without weight column defaults to weight = 1; interleaved rows for
+  # "other" must sort and aggregate identically to contiguous rows.
+  lkp_inter <- tibble::tribble(
+    ~species_group, ~quantity,
+    "other",        "cropland_ha",
+    "pigs",         "cropland_ha",
+    "other",        "pasture_ha"
+  )
+  lkp_sort <- dplyr::arrange(lkp_inter, species_group, quantity)
+
+  out_inter <- whep::aggregate_unit_extent(
+    cells,
+    grid,
+    lkp_inter,
+    extent_by = c("luh2_type", "species_group")
+  )
+  out_sort <- whep::aggregate_unit_extent(
+    cells,
+    grid,
+    lkp_sort,
+    extent_by = c("luh2_type", "species_group")
+  )
+  expect_equal(out_inter, out_sort, tolerance = 1e-12)
+  expect_true(all(c("luh2_type", "species_group") %in% names(out_inter)))
+
+  a1_c4_other <- out_inter |>
+    dplyr::filter(
+      level_polity_code == "A1",
+      luh2_type == "c4ann",
+      species_group == "other"
+    )
+  expect_equal(a1_c4_other$extent_ha, 200 + 60)
+  expect_equal(a1_c4_other$extent_basis, "cropland_ha+pasture_ha")
+})
+
+test_that("aggregate_unit_extent handles 0-row, disjoint-cell, and legacy empty-gridded inputs", {
+  grid <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~level_polity_code, ~level, ~cell_area_frac,
+    10.25, 40.25, "ESP-1800-2025", "A1",               1L,     1.0
+  )
+  cells <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~cropland_ha,
+    10.25, 40.25, 1900L, 1000
+  )
+
+  # 0-row gridded, 0-row grid, 0-row lookup, and spatially disjoint cells.
+  out_g0 <- whep::aggregate_unit_extent(cells[0, ], grid, "cropland_ha")
+  expect_equal(nrow(out_g0), 0L)
+  expect_true(is.integer(out_g0$level))
+  expect_named(
+    out_g0,
+    c(
+      "polity_code",
+      "level_polity_code",
+      "level",
+      "year",
+      "extent_ha",
+      "extent_basis"
+    )
+  )
+
+  out_c0 <- whep::aggregate_unit_extent(cells, grid[0, ], "cropland_ha")
+  expect_equal(nrow(out_c0), 0L)
+  expect_named(out_c0, names(out_g0))
+
+  lkp0 <- tibble::tibble(
+    species_group = character(),
+    quantity = character(),
+    weight = numeric()
+  )
+  out_l0 <- whep::aggregate_unit_extent(
+    cells,
+    grid,
+    lkp0,
+    extent_by = "species_group"
+  )
+  expect_equal(nrow(out_l0), 0L)
+  expect_true("species_group" %in% names(out_l0))
+
+  disjoint <- dplyr::mutate(cells, lon = 99.25)
+  expect_equal(
+    nrow(whep::aggregate_unit_extent(disjoint, grid, "cropland_ha")),
+    0L
+  )
+
+  # Legacy area_code round-trip when gridded has 0 rows (ref_year = NA).
+  grid_leg <- grid |>
+    dplyr::mutate(area_code = 203L) |>
+    dplyr::select(-polity_code)
+  out_leg0 <- whep::aggregate_unit_extent(cells[0, ], grid_leg, "cropland_ha")
+  expect_equal(nrow(out_leg0), 0L)
+  expect_true("area_code" %in% names(out_leg0))
+  expect_false("polity_code" %in% names(out_leg0))
+})
+
+test_that("aggregate_unit_extent validates quantity, extent_by, and required columns", {
+  grid <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~level_polity_code, ~level, ~cell_area_frac,
+    10.25, 40.25, "ESP-1800-2025", "A1",               1L,     1.0
+  )
+  cells <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~cropland_ha,
+    10.25, 40.25, 1900L, 1000
+  )
+
+  expect_error(
+    whep::aggregate_unit_extent(cells, grid, character(0)),
+    "at least one column"
+  )
+  expect_error(
+    whep::aggregate_unit_extent(cells, grid, c("cropland_ha", NA_character_)),
+    "at least one column"
+  )
+  expect_error(
+    whep::aggregate_unit_extent(cells, grid, 42),
+    "character vector or a lookup"
+  )
+  expect_error(
+    whep::aggregate_unit_extent(
+      cells,
+      grid,
+      tibble::tibble(col = "cropland_ha")
+    ),
+    "quantity"
+  )
+  expect_error(
+    whep::aggregate_unit_extent(
+      cells,
+      grid,
+      tibble::tibble(quantity = "cropland_ha", weight = "one")
+    ),
+    "numeric"
+  )
+  expect_error(
+    whep::aggregate_unit_extent(
+      cells,
+      grid,
+      tibble::tibble(quantity = "cropland_ha", weight = NA_real_)
+    ),
+    "numeric"
+  )
+  expect_error(
+    whep::aggregate_unit_extent(
+      cells,
+      grid,
+      tibble::tibble(species_group = "pigs", quantity = "cropland_ha")
+    ),
+    "extent_by"
+  )
+  expect_error(
+    whep::aggregate_unit_extent(
+      dplyr::mutate(cells, species_group = "pigs"),
+      grid,
+      tibble::tibble(species_group = "pigs", quantity = "cropland_ha"),
+      extent_by = "species_group"
+    ),
+    "both"
+  )
+  expect_error(
+    whep::aggregate_unit_extent(
+      cells,
+      dplyr::select(grid, -cell_area_frac),
+      "cropland_ha"
+    ),
+    "cell_area_frac"
+  )
+  expect_error(
+    whep::aggregate_unit_extent(
+      cells,
+      grid,
+      "cropland_ha",
+      container_frac = tibble::tibble(lon = 10.25, lat = 40.25),
+      residual_code = "RES"
+    ),
+    "polity_code"
+  )
+})
+
+test_that("aggregate_unit_extent propagates restricted provenance from grid, container, and lookup", {
+  mark_res <- function(df) {
+    attr(df, "whep_access") <- "restricted"
+    whep::whep_carry_access(df)
+  }
+  grid <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~level_polity_code, ~level, ~cell_area_frac,
+    10.25, 40.25, "ESP-1800-2025", "A1",               1L,     0.8
+  )
+  cfrac <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~cell_area_frac,
+    10.25, 40.25, "ESP-1800-2025", 1.0
+  )
+  cells <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~cropland_ha,
+    10.25, 40.25, 1900L, 1000
+  )
+  lkp <- tibble::tribble(
+    ~species_group, ~quantity,     ~weight,
+    "pigs",         "cropland_ha", 1
+  )
+
+  out_grid <- whep::aggregate_unit_extent(cells, mark_res(grid), "cropland_ha")
+  out_cf <- whep::aggregate_unit_extent(
+    cells,
+    grid,
+    "cropland_ha",
+    container_frac = mark_res(cfrac),
+    residual_code = "RES"
+  )
+  out_lkp <- whep::aggregate_unit_extent(
+    cells,
+    grid,
+    mark_res(lkp),
+    extent_by = "species_group"
+  )
+
+  for (res in list(out_grid, out_cf, out_lkp)) {
+    expect_s3_class(res, "whep_restricted_tbl")
+    expect_identical(whep::whep_data_access(res), "restricted")
+    expect_null(attr(res, ".internal.selfref"))
+  }
+})
+
+test_that("check_extent_jumps validates inputs, handles empty/1-row, and isolates series", {
+  expect_error(
+    whep::check_extent_jumps(tibble::tibble(year = 1900L)),
+    "extent_ha"
+  )
+  expect_error(
+    whep::check_extent_jumps(tibble::tibble(extent_ha = 100)),
+    "year"
+  )
+
+  ex <- seam_extent(rep("Z1", 4L), 1900:1903, c(50, 50, 1, 50))
+  expect_equal(nrow(whep::check_extent_jumps(ex[0, ])), 0L)
+  expect_equal(nrow(whep::check_extent_jumps(ex[1, ])), 0L)
+
+  # min_value gates small-scale collapses.
+  expect_equal(nrow(whep::check_extent_jumps(ex, min_value = 0)), 2L)
+  expect_equal(nrow(whep::check_extent_jumps(ex, min_value = 100)), 0L)
+
+  # Two smooth series at very different scales never cross-flag.
+  multi <- dplyr::bind_rows(
+    seam_extent(rep("BIG", 3L), 1900:1902, c(10000, 10200, 10400)),
+    seam_extent(rep("TINY", 3L), 1900:1902, c(10, 11, 12))
+  )
+  expect_equal(nrow(whep::check_extent_jumps(multi)), 0L)
+
+  # Tightening ratio_bounds flags a 15% jump that defaults ignore.
+  step <- seam_extent(rep("Z1", 3L), 1900:1902, c(100, 115, 115))
+  expect_equal(nrow(whep::check_extent_jumps(step)), 0L)
+  expect_equal(
+    whep::check_extent_jumps(step, ratio_bounds = c(0.9, 1.1))$year,
+    1901L
+  )
+})
+
+test_that("held_share_exceeds_one refuses back-cast years when held shares exceed 1", {
+  shares <- seam_shares(c("P", "Q", "R"), rep(1902L, 3L), c(0.7, 0.5, 0.1))
+  extent <- seam_extent(
+    rep(c("P", "Q", "R"), each = 3L),
+    rep(1900:1902, times = 3L),
+    c(10, 10, 0, 10, 10, 0, 100, 100, 100)
+  )
+  out <- whep::backcast_admin_shares(shares, extent)
+
+  expect_equal(seam_count(out, "zero_extent_t0_held"), 2L)
+  expect_equal(seam_count(out, "held_share_exceeds_one"), 2L)
+  back <- dplyr::filter(out$shares, year < 1902L)
+  expect_true(all(is.na(back$share)))
+  expect_true(all(is.na(back$treatment)))
+})
+
+test_that("zero-case interactions: all-held, case (a) over (b), and case (a)+(c)", {
+  # All units held (hold_sum == 1, target == 0): every unit keeps its t0 share.
+  sh_all <- seam_shares(c("P", "Q"), rep(1902L, 2L), c(0.6, 0.4))
+  ex_all <- seam_extent(
+    rep(c("P", "Q"), each = 3L),
+    rep(1900:1902, times = 2L),
+    c(50, 50, 0, 80, 80, 0)
+  )
+  out_all <- whep::backcast_admin_shares(sh_all, ex_all)
+  expect_equal(seam_count(out_all, "zero_extent_t0_held"), 2L)
+  expect_equal(seam_count(out_all, "zero_sum_year_refused"), 0L)
+  expect_equal(seam_share_at(out_all, "P", 1900L), 0.6)
+  expect_equal(seam_share_at(out_all, "Q", 1900L), 0.4)
+
+  # Case (a) takes precedence over (b): held unit with E_u(t) == 0 is NOT
+  # zeroed and NOT counted in zero_extent_year_zeroed.
+  ex_ab <- seam_extent(
+    rep(c("P", "Q"), each = 3L),
+    rep(1900:1902, times = 2L),
+    c(0, 50, 0, 100, 100, 100)
+  )
+  out_ab <- whep::backcast_admin_shares(sh_all, ex_ab)
+  expect_equal(seam_count(out_ab, "zero_extent_t0_held"), 1L)
+  expect_equal(seam_count(out_ab, "zero_extent_year_zeroed"), 0L)
+  expect_equal(seam_share_at(out_ab, "P", 1900L), 0.6)
+  expect_equal(seam_share_at(out_ab, "Q", 1900L), 0.4)
+
+  # Case (a) + (c): one unit held (0.6) while sole sibling has E_u(1900) == 0
+  # -> target = 0.4 > 0, sib_sum = 0 -> whole 1900 year refused.
+  ex_ac <- seam_extent(
+    rep(c("P", "Q"), each = 3L),
+    rep(1900:1902, times = 2L),
+    c(50, 50, 0, 0, 100, 100)
+  )
+  out_ac <- whep::backcast_admin_shares(sh_all, ex_ac)
+  expect_equal(seam_count(out_ac, "zero_sum_year_refused"), 1L)
+  expect_true(all(is.na(dplyr::filter(out_ac$shares, year == 1900L)$share)))
+  expect_equal(seam_share_at(out_ac, "P", 1901L), 0.6)
+  expect_equal(seam_share_at(out_ac, "Q", 1901L), 0.4)
+})
+
+test_that("post-seam extent jumps are ignored and unrepairable jumps refuse cleanly", {
+  shares <- seam_shares(c("P", "Q"), rep(1902L, 2L), c(0.6, 0.4))
+
+  # Collapse in 1904 lies strictly after t0 = 1902: must NOT refuse.
+  ex_post <- seam_extent(
+    rep(c("P", "Q"), each = 6L),
+    rep(1900:1905, times = 2L),
+    c(1000, 1010, 1020, 1030, 5, 1040, rep(100, 6L))
+  )
+  out_post <- whep::backcast_admin_shares(shares, ex_post)
+  expect_equal(seam_count(out_post, "extent_jump_refused"), 0L)
+  expect_equal(seam_count(out_post, "extent_jump_repaired"), 0L)
+  expect_false(anyNA(dplyr::filter(out_post$shares, year < 1902L)$share))
+
+  # Two consecutive collapses cannot be repaired even with repair = TRUE.
+  sh_04 <- seam_shares(c("P", "Q"), rep(1904L, 2L), c(0.6, 0.4))
+  ex_two <- seam_extent(
+    rep(c("P", "Q"), each = 5L),
+    rep(1900:1904, times = 2L),
+    c(1000, 5, 5, 1010, 1020, rep(100, 5L))
+  )
+  out_two <- whep::backcast_admin_shares(
+    sh_04,
+    ex_two,
+    settings = list(repair = TRUE)
+  )
+  expect_equal(seam_count(out_two, "extent_jump_repaired"), 0L)
+  expect_gt(seam_count(out_two, "extent_jump_refused"), 0L)
+  expect_true(all(grepl("repair insufficient", out_two$diagnostics$detail)))
+
+  # Collapse with neighbours below min_neighbour_ha (100) stays un-repaired
+  # under default setting, and repairs cleanly once min_neighbour_ha is lowered.
+  sh_03 <- seam_shares(c("P", "Q"), rep(1903L, 2L), c(0.6, 0.4))
+  ex_small <- seam_extent(
+    rep(c("P", "Q"), each = 4L),
+    rep(1900:1903, times = 2L),
+    c(50, 50, 0.2, 50, rep(100, 4L))
+  )
+  out_no <- whep::backcast_admin_shares(
+    sh_03,
+    ex_small,
+    settings = list(repair = TRUE)
+  )
+  expect_equal(seam_count(out_no, "extent_jump_repaired"), 0L)
+  expect_gt(seam_count(out_no, "extent_jump_refused"), 0L)
+
+  out_yes <- whep::backcast_admin_shares(
+    sh_03,
+    ex_small,
+    settings = list(repair = TRUE, min_neighbour_ha = 10)
+  )
+  expect_equal(seam_count(out_yes, "extent_jump_repaired"), 1L)
+  expect_equal(seam_count(out_yes, "extent_jump_refused"), 0L)
+  expect_equal(seam_share_at(out_yes, "P", 1902L), 0.6, tolerance = 1e-12)
+})
+
+test_that("extent jump in one polity leaves another polity's back-cast intact", {
+  sh <- dplyr::bind_rows(
+    seam_shares(c("P1", "P2"), rep(1903L, 2L), c(0.6, 0.4), area_code = 920L),
+    seam_shares(c("Q1", "Q2"), rep(1903L, 2L), c(0.7, 0.3), area_code = 921L)
+  )
+  ex <- dplyr::bind_rows(
+    seam_extent(
+      rep(c("P1", "P2"), each = 4L),
+      rep(1900:1903, times = 2L),
+      c(1000, 1010, 5, 1020, rep(100, 4L)),
+      area_code = 920L
+    ),
+    seam_extent(
+      rep(c("Q1", "Q2"), each = 4L),
+      rep(1900:1903, times = 2L),
+      c(800, 900, 950, 1000, rep(500, 4L)),
+      area_code = 921L
+    )
+  )
+
+  out <- whep::backcast_admin_shares(sh, ex)
+  a920_back <- dplyr::filter(
+    out$shares,
+    area_code == 920L,
+    treatment == "backcast_t0_geometry"
+  )
+  a921_back <- dplyr::filter(
+    out$shares,
+    area_code == 921L,
+    treatment == "backcast_t0_geometry"
+  )
+  expect_equal(nrow(a920_back), 0L)
+  expect_equal(nrow(a921_back), 6L)
+  sums <- a921_back |>
+    dplyr::summarise(total = sum(share), .by = year)
+  expect_equal(sums$total, rep(1, 3L), tolerance = 1e-12)
+})
+
+test_that("single-unit series, missing calendar year, and t0 before extent behave cleanly", {
+  # Single-unit series: share == 1 wherever E > 0, refused where E == 0.
+  sh_one <- seam_shares("SOLO", 1902L, 1.0)
+  ex_one <- seam_extent(rep("SOLO", 3L), 1900:1902, c(0, 80, 100))
+  out_one <- whep::backcast_admin_shares(sh_one, ex_one)
+  expect_equal(seam_share_at(out_one, "SOLO", 1901L), 1, tolerance = 1e-12)
+  expect_true(is.na(seam_share_at(out_one, "SOLO", 1900L)))
+  expect_equal(seam_count(out_one, "zero_sum_year_refused"), 1L)
+
+  # Missing calendar year 1901 in extent: 1901 refused, 1900 repaired directly.
+  sh_gap <- seam_shares(c("P", "Q"), rep(1902L, 2L), c(0.6, 0.4))
+  ex_gap <- seam_extent(
+    rep(c("P", "Q"), each = 2L),
+    c(1900L, 1902L, 1900L, 1902L),
+    c(150, 200, 100, 100)
+  )
+  out_gap <- whep::backcast_admin_shares(sh_gap, ex_gap)
+  expect_equal(seam_count(out_gap, "missing_extent"), 2L)
+  expect_equal(seam_count(out_gap, "direct_ratio_repair"), 2L)
+  expect_equal(seam_count(out_gap, "incomplete_unit_set"), 1L)
+  expect_true(all(is.na(dplyr::filter(out_gap$shares, year == 1901L)$share)))
+  expect_equal(
+    seam_share_at(out_gap, "P", 1900L),
+    (0.6 * 150 / 200) / (0.6 * 150 / 200 + 0.4),
+    tolerance = 1e-12
+  )
+
+  # t0 strictly before min(extent$year): observed rows survive, later extent
+  # years are flagged as trailing gaps.
+  sh_early <- seam_shares(c("P", "Q"), rep(1900L, 2L), c(0.6, 0.4))
+  ex_late <- seam_extent(
+    rep(c("P", "Q"), each = 3L),
+    rep(1902:1904, times = 2L),
+    rep(100, 6L)
+  )
+  out_early <- whep::backcast_admin_shares(sh_early, ex_late)
+  expect_equal(seam_count(out_early, "trailing_gap_refused"), 6L)
+  expect_equal(
+    dplyr::filter(out_early$shares, year == 1900L)$share,
+    c(0.6, 0.4)
+  )
+  expect_true(all(is.na(dplyr::filter(out_early$shares, year >= 1902L)$share)))
+})
+
+test_that("max_gap boundary, non-observed treatment_year, and custom binding_indicator work", {
+  sh <- seam_shares(c("P", "Q"), rep(1902L, 2L), c(0.6, 0.4))
+  ex <- seam_extent(
+    rep(c("P", "Q"), each = 3L),
+    rep(1900:1902, times = 2L),
+    c(100, 150, 200, 100, 100, 100)
+  )
+
+  # Exact boundary: 2 back-cast years pass with max_gap = 2, fail with 1 or 0.
+  ok2 <- whep::backcast_admin_shares(sh, ex, settings = list(max_gap = 2))
+  expect_equal(seam_count(ok2, "max_gap_exceeded"), 0L)
+  expect_false(anyNA(ok2$shares$share))
+
+  fail0 <- whep::backcast_admin_shares(sh, ex, settings = list(max_gap = 0))
+  expect_equal(seam_count(fail0, "max_gap_exceeded"), 4L)
+  expect_true(all(is.na(dplyr::filter(fail0$shares, year < 1902L)$share)))
+
+  expect_error(
+    whep::backcast_admin_shares(sh, ex, settings = list(max_gap = -1))
+  )
+
+  # Interpolated rows before the first observed row are ignored for t0 and
+  # superseded by the back-cast; interpolated-only series has no anchor.
+  sh_interp <- dplyr::bind_rows(
+    seam_shares(c("P", "Q"), rep(1900L, 2L), c(0.5, 0.5)) |>
+      dplyr::mutate(treatment_year = "interpolated"),
+    sh
+  )
+  out_int <- whep::backcast_admin_shares(sh_interp, ex)
+  expect_equal(seam_count(out_int, "seam_supersedes_observed"), 2L)
+  expect_equal(
+    seam_share_at(out_int, "P", 1900L),
+    (0.6 * 100 / 200) / (0.6 * 100 / 200 + 0.4),
+    tolerance = 1e-12
+  )
+
+  only_int <- dplyr::mutate(sh, treatment_year = "interpolated")
+  expect_equal(
+    seam_count(whep::backcast_admin_shares(only_int, ex), "no_binding_anchor"),
+    1L
+  )
+
+  # Custom binding_indicator anchors on production rows.
+  sh_prod <- dplyr::mutate(sh, indicator_used = "production")
+  out_prod <- whep::backcast_admin_shares(
+    sh_prod,
+    ex,
+    binding_indicator = "production"
+  )
+  expect_equal(out_prod$settings$binding_indicator, "production")
+  expect_equal(seam_count(out_prod, "no_binding_anchor"), 0L)
+  expect_equal(
+    seam_share_at(out_prod, "P", 1900L),
+    (0.6 * 100 / 200) / (0.6 * 100 / 200 + 0.4),
+    tolerance = 1e-12
+  )
+})
+
+test_that("seam partial overrides, level-scoped overrides, per-item extent, and provenance carry work", {
+  # Two levels in one container; seam overrides only level 1.
+  sh_l1 <- seam_shares(
+    c("P", "Q", "P", "Q"),
+    c(1901L, 1901L, 1902L, 1902L),
+    c(0.5, 0.5, 0.6, 0.4)
+  ) |>
+    dplyr::mutate(
+      polity_code = "ESP-1800-2025",
+      source = "src_l1",
+      tier = 1L,
+      value = 100,
+      value_flag = "clean"
+    ) |>
+    dplyr::select(-area_code)
+  sh_l2 <- sh_l1 |>
+    dplyr::mutate(level = 2L, source = "src_l2")
+  sh <- dplyr::bind_rows(sh_l1, sh_l2)
+
+  ex_l1 <- seam_extent(
+    rep(c("P", "Q"), each = 3L),
+    rep(1900:1902, times = 2L),
+    c(100, 150, 200, 100, 100, 100)
+  ) |>
+    dplyr::mutate(polity_code = "ESP-1800-2025") |>
+    dplyr::select(-area_code)
+  ex <- dplyr::bind_rows(ex_l1, dplyr::mutate(ex_l1, level = 2L))
+
+  # Legacy area_code seam promotes via t0 year onto polity_code shares.
+  seam_leg <- tibble::tibble(
+    area_code = 203L,
+    level = 1L,
+    item_prod_code = 15L,
+    t0 = 1902L
+  )
+  out <- whep::backcast_admin_shares(sh, ex, seam = seam_leg)
+
+  # Level 1 back-cast supersedes 1901; level 2 keeps 1901 observed.
+  l1_1901 <- dplyr::filter(out$shares, level == 1L, year == 1901L)
+  l2_1901 <- dplyr::filter(out$shares, level == 2L, year == 1901L)
+  expect_equal(unique(l1_1901$treatment), "backcast_t0_geometry")
+  expect_equal(unique(l2_1901$treatment), "observed")
+  expect_equal(unique(l1_1901$source), "src_l1")
+  expect_equal(unique(l1_1901$tier), 1L)
+  expect_true(all(is.na(l1_1901$value)))
+  expect_true(all(is.na(l1_1901$value_flag)))
+  expect_true(all(is.na(l1_1901$treatment_year)))
+
+  # Restricted provenance propagates from seam input as well.
+  mark_res <- function(df) {
+    attr(df, "whep_access") <- "restricted"
+    whep::whep_carry_access(df)
+  }
+  out_res <- whep::backcast_admin_shares(sh, ex, seam = mark_res(seam_leg))
+  expect_identical(whep::whep_data_access(out_res$shares), "restricted")
+
+  # Per-item extent modulates each item on its own extent trajectory.
+  sh_2i <- dplyr::bind_rows(
+    seam_shares(c("P", "Q"), rep(1902L, 2L), c(0.5, 0.5)),
+    seam_shares(c("P", "Q"), rep(1902L, 2L), c(0.5, 0.5)) |>
+      dplyr::mutate(item_prod_code = 44L)
+  )
+  ex_2i <- dplyr::bind_rows(
+    seam_extent(
+      rep(c("P", "Q"), each = 3L),
+      rep(1900:1902, times = 2L),
+      c(50, 75, 100, 100, 100, 100)
+    ) |>
+      dplyr::mutate(item_prod_code = 15L),
+    seam_extent(
+      rep(c("P", "Q"), each = 3L),
+      rep(1900:1902, times = 2L),
+      c(200, 150, 100, 100, 100, 100)
+    ) |>
+      dplyr::mutate(item_prod_code = 44L)
+  )
+  out_2i <- whep::backcast_admin_shares(sh_2i, ex_2i)
+  p_15 <- dplyr::filter(
+    out_2i$shares,
+    item_prod_code == 15L,
+    level_polity_code == "P",
+    year == 1900L
+  )$share
+  p_44 <- dplyr::filter(
+    out_2i$shares,
+    item_prod_code == 44L,
+    level_polity_code == "P",
+    year == 1900L
+  )$share
+  expect_equal(p_15, 1 / 3, tolerance = 1e-12)
+  expect_equal(p_44, 2 / 3, tolerance = 1e-12)
+})
+
+test_that("backcast_admin_shares aborts on malformed seam, settings, and columns", {
+  sh <- seam_shares(c("P", "Q"), rep(1902L, 2L), c(0.6, 0.4))
+  ex <- seam_extent(
+    rep(c("P", "Q"), each = 3L),
+    rep(1900:1902, times = 2L),
+    rep(100, 6L)
+  )
+
+  expect_error(
+    whep::backcast_admin_shares(sh, ex, binding_indicator = c("a", "b")),
+    "single string"
+  )
+  expect_error(
+    whep::backcast_admin_shares(sh, ex, settings = 42),
+    "named list"
+  )
+  expect_error(
+    whep::backcast_admin_shares(
+      dplyr::mutate(sh, gap_rule = "refuse_interior"),
+      ex
+    ),
+    "gap_rule"
+  )
+  expect_error(
+    whep::backcast_admin_shares(
+      dplyr::mutate(sh, extent_basis = "cropland_ha"),
+      ex
+    ),
+    "extent_basis"
+  )
+  expect_error(
+    whep::backcast_admin_shares(dplyr::select(sh, -share), ex),
+    "share"
+  )
+  expect_error(
+    whep::backcast_admin_shares(sh, dplyr::select(ex, -extent_ha)),
+    "extent_ha"
+  )
+  expect_error(
+    whep::backcast_admin_shares(
+      sh,
+      ex,
+      seam = tibble::tibble(area_code = 920L, item_prod_code = 15L)
+    ),
+    "t0"
+  )
+  expect_error(
+    whep::backcast_admin_shares(
+      sh,
+      ex,
+      seam = tibble::tibble(
+        area_code = c(920L, 920L),
+        item_prod_code = c(15L, 15L),
+        t0 = c(1901L, 1902L)
+      )
+    ),
+    "more than one"
+  )
+})
+
+test_that("backcast_admin_shares satisfies scale, common-factor, and row-order invariances", {
+  sh <- seam_shares(c("U1", "U2", "U3"), rep(1905L, 3L), c(0.5, 0.3, 0.2))
+  ex <- seam_extent(
+    rep(c("U1", "U2", "U3"), each = 6L),
+    rep(1900:1905, times = 3L),
+    c(
+      100,
+      120,
+      140,
+      160,
+      180,
+      200,
+      300,
+      280,
+      260,
+      240,
+      220,
+      200,
+      150,
+      160,
+      155,
+      170,
+      165,
+      180
+    )
+  )
+  base <- whep::backcast_admin_shares(sh, ex)
+
+  # 1. Per-unit multiplicative scaling E_u(t) -> c_u * E_u(t) cancels in
+  # E_u(t) / E_u(t0) and leaves every share invariant.
+  ex_unit_scaled <- ex |>
+    dplyr::mutate(
+      extent_ha = extent_ha *
+        dplyr::case_when(
+          level_polity_code == "U1" ~ 3.7,
+          level_polity_code == "U2" ~ 0.13,
+          .default = 11.2
+        )
+    )
+  out_us <- whep::backcast_admin_shares(sh, ex_unit_scaled)
+  expect_equal(out_us$shares$share, base$shares$share, tolerance = 1e-12)
+
+  # 2. Per-year common-factor scaling E_u(t) -> k_t * E_u(t) cancels in the
+  # per-year renormalisation and leaves every share invariant.
+  ex_yr_scaled <- ex |>
+    dplyr::mutate(
+      extent_ha = extent_ha * (1 + 0.05 * (year - 1900L))
+    )
+  out_ys <- whep::backcast_admin_shares(sh, ex_yr_scaled)
+  expect_equal(out_ys$shares$share, base$shares$share, tolerance = 1e-12)
+
+  # 3. Row-order permutation invariance.
+  sh_rev <- sh[rev(seq_len(nrow(sh))), ]
+  ex_rev <- ex[rev(seq_len(nrow(ex))), ]
+  out_rev <- whep::backcast_admin_shares(sh_rev, ex_rev)
+  expect_equal(out_rev$shares, base$shares, tolerance = 1e-12)
+  expect_equal(out_rev$counters, base$counters)
+})
