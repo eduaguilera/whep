@@ -157,17 +157,33 @@
 # Validate the year-aware arguments, then build. Character `reporting_areas`
 # runs natively on `(polity_code, year)` via `.cell_polity_support_polity()`;
 # numeric codes remain supported for legacy callers.
-.cell_polity_at_year <- function(year, reporting_areas, area_key, version) {
+.cell_polity_at_year <- function(
+  year,
+  reporting_areas,
+  area_key,
+  version,
+  containment_overlap = c("abort", "carve_children")
+) {
+  containment_overlap <- rlang::arg_match(containment_overlap)
   if (is.character(reporting_areas)) {
     .cpy_check_polity_args(year, reporting_areas)
     return(
       read_polycell_support(version = version, role = "all") |>
-        .cell_polity_support_polity(as.integer(year), reporting_areas)
+        .cell_polity_support_polity(
+          as.integer(year),
+          reporting_areas,
+          containment_overlap = containment_overlap
+        )
     )
   }
   .cpy_check_args(year, reporting_areas)
   read_polycell_support(version = version, role = "all") |>
-    .cell_polity_year_support(as.integer(year), reporting_areas, area_key)
+    .cell_polity_year_support(
+      as.integer(year),
+      reporting_areas,
+      area_key,
+      containment_overlap = containment_overlap
+    )
 }
 
 .cpy_check_args <- function(year, reporting_areas) {
@@ -199,10 +215,17 @@
   support,
   year,
   reporting_areas,
-  area_key = "grid"
+  area_key = "grid",
+  containment_overlap = c("abort", "carve_children")
 ) {
+  containment_overlap <- rlang::arg_match(containment_overlap)
   if (is.character(reporting_areas)) {
-    return(.cell_polity_support_polity(support, year, reporting_areas))
+    return(.cell_polity_support_polity(
+      support,
+      year,
+      reporting_areas,
+      containment_overlap = containment_overlap
+    ))
   }
   .check_columns(
     support,
@@ -221,11 +244,41 @@
   yr <- as.integer(year)
   reporting <- as.integer(reporting_areas)
   map <- .cpy_active_map(.cell_polity_support_map(), yr)
+  carve <- identical(containment_overlap, "carve_children")
   rows <- support |>
-    .cpy_rows_at_year(map, yr, reporting = reporting, mode = "area") |>
-    .cpy_key(map, area_key) |>
-    .cpy_mark_removed(reporting)
+    .cpy_rows_at_year(
+      map,
+      yr,
+      reporting = reporting,
+      mode = "area",
+      keep_reporting = carve
+    ) |>
+    .cpy_key(map, area_key)
+  carved_summary <- NULL
+  if (carve) {
+    idx <- match(rows$polity_code, map$polity_code)
+    rows$..cpy_target <- dplyr::coalesce(
+      map$target_polity_code[idx],
+      rows$polity_code
+    )
+    rep_mask <- !is.na(rows$area_code) & rows$area_code %in% reporting
+    overlaps <- .pcd_scan_year(
+      rows$..cpy_target[rep_mask],
+      yr,
+      .pcd_check_containment(.containment_edges())
+    )
+    carved <- .pcd_carve_cell_rows(rows, overlaps, "..cpy_target", yr)
+    rows <- carved$rows
+    rows$..cpy_target <- NULL
+    carved_summary <- carved$summary
+    .pcd_warn_carved(overlaps, carved$summary, carved$n_cells, yr)
+  }
+  rows <- .cpy_mark_removed(rows, reporting)
   out <- .cpy_shares(rows, area_key)
+  if (carve) {
+    out$method_containment_overlap <- "carve_children"
+    attr(out, "containment_carved") <- carved_summary
+  }
   attr(out, "deduplicated") <- .cpy_removed(rows)
   attr(out, "overlap_kept") <- .cpy_overlap_kept(rows)
   .cpy_inform(rows, yr)
@@ -251,11 +304,18 @@
   map,
   year,
   reporting = NULL,
-  mode = c("polity", "area")
+  mode = c("polity", "area"),
+  keep_reporting = FALSE
 ) {
   mode <- rlang::arg_match(mode)
   valid <- .carbon_support_at_year(support, year) |>
-    .cpy_resolve_overlap_rows(map, year, reporting, mode)
+    .cpy_resolve_overlap_rows(
+      map,
+      year,
+      reporting,
+      mode,
+      keep_reporting = keep_reporting
+    )
   const_map <- map[map$rule == "constant_territory", , drop = FALSE]
   constant <- const_map$polity_code[
     !(const_map$polity_code %in% valid$polity_code) &
@@ -288,7 +348,14 @@
 # layer so cells are neither lost nor double-claimed. In legacy numeric mode, a
 # partition container carrying a distinct active reporting area (e.g. Malaysia
 # 131 when Singapore 200 also reports in 1963-1964) is preserved.
-.cpy_resolve_overlap_rows <- function(valid, map, year, reporting, mode) {
+.cpy_resolve_overlap_rows <- function(
+  valid,
+  map,
+  year,
+  reporting,
+  mode,
+  keep_reporting = FALSE
+) {
   roles <- valid[["support_role"]] %||% rep("partition", nrow(valid))
   is_ov <- roles %in% "overlap"
   if (!any(is_ov)) {
@@ -308,6 +375,9 @@
       .cpy_containment_relatives(admitted, year, "ancestors"),
       .cpy_containment_relatives(admitted, year, "descendants")
     )
+    if (isTRUE(keep_reporting)) {
+      drop_part <- setdiff(drop_part, reporting)
+    }
   } else {
     ov_pols <- unique(ov$polity_code)
     ov_area <- .cpy_overlap_area_code(ov_pols)
@@ -776,8 +846,10 @@
   support,
   year,
   reporting_polities = NULL,
-  active_polities = NULL
+  active_polities = NULL,
+  containment_overlap = c("abort", "carve_children")
 ) {
+  containment_overlap <- rlang::arg_match(containment_overlap)
   .cpy_check_polity_args(year, reporting_polities)
   active <- .check_active_polities(active_polities)
   .check_columns(
@@ -795,22 +867,49 @@
     "polycell_support"
   )
   yr <- as.integer(year)
-  if (!is.null(reporting_polities)) {
-    .assert_no_containment_overlap(reporting_polities, year = yr)
-  }
-  if (!is.null(active)) {
-    .assert_no_containment_overlap(active, year = yr)
+  carve <- identical(containment_overlap, "carve_children")
+  if (!carve) {
+    if (!is.null(reporting_polities)) {
+      .assert_no_containment_overlap(reporting_polities, year = yr)
+    }
+    if (!is.null(active)) {
+      .assert_no_containment_overlap(active, year = yr)
+    }
+    overlaps <- .pcd_overlaps_empty()
+  } else {
+    overlaps <- .pcd_scan_year(
+      unique(c(reporting_polities, active)),
+      yr,
+      .pcd_check_containment(.containment_edges())
+    )
   }
   wanted <- reporting_polities %||% active
   map <- .cpy_active_map(.cell_polity_support_map(), yr)
   rows <- support |>
-    .cpy_rows_at_year(map, yr, reporting = wanted, mode = "polity") |>
+    .cpy_rows_at_year(
+      map,
+      yr,
+      reporting = wanted,
+      mode = "polity",
+      keep_reporting = carve
+    ) |>
     .cpy_key_polity(map, yr)
   if (!is.null(active)) {
     rows <- rows[rows$polity_code %in% active, , drop = FALSE]
   }
+  carved_summary <- NULL
+  if (carve) {
+    carved <- .pcd_carve_cell_rows(rows, overlaps, "polity_code", yr)
+    rows <- carved$rows
+    carved_summary <- carved$summary
+    .pcd_warn_carved(overlaps, carved$summary, carved$n_cells, yr)
+  }
   rows <- .cpy_mark_removed_polity(rows, wanted)
   out <- .cpy_shares_polity(rows)
+  if (carve) {
+    out$method_containment_overlap <- "carve_children"
+    attr(out, "containment_carved") <- carved_summary
+  }
   attr(out, "deduplicated") <- .cpy_removed_polity(rows)
   attr(out, "overlap_kept") <- .cpy_overlap_kept_polity(rows)
   .cpy_inform(rows, yr)

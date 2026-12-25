@@ -10,7 +10,8 @@ build_cell_polity(
   version = NULL,
   example = FALSE,
   year = NULL,
-  reporting_areas = NULL
+  reporting_areas = NULL,
+  containment_overlap = c("abort", "carve_children")
 )
 }
 \arguments{
@@ -32,13 +33,35 @@ so the example runs offline.}
 \item{year}{\code{NULL} (default) returns the year-invariant crosswalk. One year
 returns the year-aware support described in \emph{Year-aware support}.}
 
-\item{reporting_areas}{Required with \code{year}: the area codes carrying national
-data in \code{year}, in the code space \code{area_key} selects.}
+\item{reporting_areas}{Required with \code{year}: the area codes (or character
+polity codes) carrying national data in \code{year}, in the code space
+\code{area_key} selects.}
+
+\item{containment_overlap}{How year-aware builds handle active
+\link{polity_containment} overlaps in \code{reporting_areas}:
+\itemize{
+\item \code{"abort"} (default): enforces the Policy 13 containment conflict guard
+bit-for-bit, aborting with class \code{whep_error_containment_overlap} in
+polity-native mode whenever both a container and an active descendant
+appear in \code{year}.
+\item \code{"carve_children"}: opt-in mass-conserving carving. Keeps full child
+territory on shared cells, subtracts active contained children's land
+and territory from overlapping parents (transitively reduced per cell,
+clamped at zero), emits a typed warning of class
+\code{whep_containment_overlap_carved} naming carved pairs whenever overlaps
+are active, stamps \code{method_containment_overlap = "carve_children"} on
+the output, and attaches the per-pair summary in the
+\code{"containment_carved"} attribute. Requires \code{year}. Use
+\code{\link[=diagnose_containment_overlap]{diagnose_containment_overlap()}} to inspect active collisions offline.
+}}
 }
 \value{
-A tibble with \code{lon}, \code{lat}, \code{area_code}, \code{polity_frac} and
-\code{cell_area_ha}. With \code{year} it also carries \code{cell_area_frac},
-\code{polity_rule} and \code{method_cell_polity} (\code{"year_aware"}).
+A tibble with \code{lon}, \code{lat}, \code{area_code} (or \code{polity_code} when
+\code{reporting_areas} is character), \code{polity_frac} and \code{cell_area_ha}. With
+\code{year} it also carries \code{cell_area_frac}, \code{polity_rule} and
+\code{method_cell_polity} (\code{"year_aware"}). Under
+\code{containment_overlap = "carve_children"}, also includes
+\code{method_containment_overlap} (\code{"carve_children"}).
 }
 \description{
 Reads the cell-polity fraction table (\code{lon}, \code{lat}, \code{area_code},
@@ -153,4 +176,8 @@ year-invariant path.
 
 \examples{
 build_cell_polity(example = TRUE)
+}
+\seealso{
+\code{\link[=diagnose_containment_overlap]{diagnose_containment_overlap()}} for auditing active containment
+overlaps offline.
 }
