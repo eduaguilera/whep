@@ -168,6 +168,8 @@ resolve_admin_shares <- function(
   constraint_exclude = NULL,
   not_shipped = character()
 ) {
+  shares_in <- shares
+  overrides_in <- overrides
   input <- .assert_resolvable_shares(shares)
   overrides <- .parse_admin_overrides(overrides, input$area_map)
   split <- .split_excluded_shares(
@@ -187,9 +189,9 @@ resolve_admin_shares <- function(
     dropped = dplyr::bind_rows(by_indicator$dropped, ranked$dropped)
   )
   if (input$legacy_area) {
-    return(.admin_project_result(result, input$area_map))
+    result <- .admin_project_result(result, input$area_map)
   }
-  result
+  lapply(result, \(tbl) whep_carry_access(tbl, shares_in, overrides_in))
 }
 
 # Vocabularies and keys --------------------------------------------------
@@ -435,9 +437,13 @@ resolve_admin_shares <- function(
       dplyr::distinct()
   }
   keys <- c("polity_code", "year")
+  w_dt <- data.table::as.data.table(as.list(withheld)[keys])
+  sh_dt <- data.table::as.data.table(as.list(shares)[keys])
+  m <- w_dt[sh_dt, on = keys, which = TRUE]
+  excl <- !is.na(m)
   list(
-    kept = dplyr::anti_join(shares, withheld, by = keys),
-    excluded = dplyr::semi_join(shares, withheld, by = keys)
+    kept = shares[!excl, , drop = FALSE],
+    excluded = shares[excl, , drop = FALSE]
   )
 }
 
@@ -535,31 +541,39 @@ resolve_admin_shares <- function(
     ))
   }
   accepted <- .admin_indicator_order()
-  never <- shares |>
-    dplyr::filter(!indicator_used %in% accepted) |>
-    dplyr::mutate(drop_reason = "indicator_never_binds")
-  ranked <- shares |>
-    dplyr::filter(indicator_used %in% accepted) |>
-    dplyr::mutate(indicator_rank = match(indicator_used, accepted)) |>
-    dplyr::mutate(
-      keep_indicator = indicator_rank == min(indicator_rank),
-      .by = dplyr::all_of(c(.admin_series_cols(), "year"))
-    )
+  ind_rank <- match(shares$indicator_used, accepted)
+  nev_idx <- which(is.na(ind_rank))
+  acc_idx <- which(!is.na(ind_rank))
+  if (length(acc_idx) == 0L) {
+    dropped <- shares
+    dropped$drop_reason <- rep("indicator_never_binds", nrow(shares))
+    return(list(kept = shares[0L, , drop = FALSE], dropped = dropped))
+  }
 
-  list(
-    kept = .strip_indicator_columns(dplyr::filter(ranked, keep_indicator)),
-    dropped = dplyr::bind_rows(
-      never,
-      ranked |>
-        dplyr::filter(!keep_indicator) |>
-        .strip_indicator_columns() |>
-        dplyr::mutate(drop_reason = "indicator_precedence")
-    )
+  by_cols <- c(.admin_series_cols(), "year")
+  dt <- data.table::as.data.table(as.list(shares[
+    acc_idx,
+    by_cols,
+    drop = FALSE
+  ]))
+  data.table::set(dt, j = "indicator_rank", value = ind_rank[acc_idx])
+  mins <- dt[,
+    lapply(.SD, min),
+    by = by_cols,
+    .SDcols = "indicator_rank"
+  ]
+  m <- mins[dt[, by_cols, with = FALSE], on = by_cols, which = TRUE]
+  keep_acc <- ind_rank[acc_idx] == mins$indicator_rank[m]
+  kept_idx <- acc_idx[keep_acc]
+  drop_prec_idx <- acc_idx[!keep_acc]
+
+  drop_idx <- c(nev_idx, drop_prec_idx)
+  dropped <- shares[drop_idx, , drop = FALSE]
+  dropped$drop_reason <- c(
+    rep("indicator_never_binds", length(nev_idx)),
+    rep("indicator_precedence", length(drop_prec_idx))
   )
-}
-
-.strip_indicator_columns <- function(shares) {
-  dplyr::select(shares, -indicator_rank, -keep_indicator)
+  list(kept = shares[kept_idx, , drop = FALSE], dropped = dropped)
 }
 
 # Candidate ranking ------------------------------------------------------
@@ -586,29 +600,36 @@ resolve_admin_shares <- function(
 # input, not something to resolve; `grain` may legitimately vary, and is
 # summarised to the candidate's coarsest (see the file header).
 .admin_candidate_table <- function(shares) {
-  candidates <- shares |>
-    dplyr::summarise(
-      n_tiers = dplyr::n_distinct(tier),
-      n_grains = dplyr::n_distinct(grain),
-      grain_rank = min(.admin_grain_rank(grain)),
-      # Last, and deliberately so: `summarise()` evaluates its expressions
-      # in order and each one sees the columns the earlier ones created, so
-      # counting distinct tiers after collapsing `tier` to its minimum
-      # would count one tier however many the input carried.
+  grp_cols <- c(.admin_group_cols(), "source")
+  dt <- data.table::as.data.table(as.list(shares)[grp_cols])
+  g_rank <- .admin_grain_rank(shares$grain)
+  t_val <- shares$tier
+  data.table::set(dt, j = "grain_rank", value = g_rank)
+  data.table::set(dt, j = "n_grains", value = g_rank)
+  data.table::set(dt, j = "tier", value = t_val)
+  data.table::set(dt, j = "n_tiers", value = t_val)
+
+  cand <- dt[,
+    list(
+      grain_rank = min(grain_rank),
+      n_grains = max(n_grains),
       tier = min(tier),
-      .by = dplyr::all_of(c(.admin_group_cols(), "source"))
-    )
-  .abort_mixed_candidate_tier(candidates)
-  .warn_mixed_candidate_grain(candidates)
-  dplyr::select(candidates, -n_tiers, -n_grains)
+      n_tiers = max(n_tiers)
+    ),
+    by = grp_cols
+  ]
+  .abort_mixed_candidate_tier_dt(cand)
+  .warn_mixed_candidate_grain_dt(cand)
+  data.table::set(cand, j = c("n_tiers", "n_grains"), value = NULL)
+  tibble::new_tibble(as.list(cand), nrow = nrow(cand))
 }
 
-.abort_mixed_candidate_tier <- function(candidates) {
-  offenders <- dplyr::filter(candidates, n_tiers > 1L)
-  if (nrow(offenders) == 0L) {
+.abort_mixed_candidate_tier_dt <- function(candidates) {
+  bad <- candidates$n_tiers != candidates$tier
+  if (!any(bad)) {
     return(invisible(NULL))
   }
-  sources <- sort(unique(offenders$source), method = "radix")
+  sources <- sort(unique(candidates$source[bad]), method = "radix")
   cli::cli_abort(
     c(
       "Each source must carry one {.field tier} per candidate group.",
@@ -619,14 +640,14 @@ resolve_admin_shares <- function(
   )
 }
 
-.warn_mixed_candidate_grain <- function(candidates) {
-  offenders <- dplyr::filter(candidates, n_grains > 1L)
-  if (nrow(offenders) == 0L) {
+.warn_mixed_candidate_grain_dt <- function(candidates) {
+  bad <- candidates$n_grains != candidates$grain_rank
+  if (!any(bad)) {
     return(invisible(NULL))
   }
-  sources <- sort(unique(offenders$source), method = "radix")
+  sources <- sort(unique(candidates$source[bad]), method = "radix")
   cli::cli_warn(c(
-    "{nrow(offenders)} candidate{?s} report{?s/} at more than one grain.",
+    "{sum(bad)} candidate{?s} report{?s/} at more than one grain.",
     "i" = "{.val {sources}} {?is/are} ranked on the coarsest grain
            reported; the finer units are kept, not dropped."
   ))
@@ -637,126 +658,122 @@ resolve_admin_shares <- function(
 # block of consecutive years. The arrange is load-bearing: `diff()` reads
 # the rows in the order it finds them.
 .add_admin_run_lengths <- function(candidates) {
-  candidates |>
-    # `species_group` sorts beside `item_prod_code` because the groups below
-    # key on both: left out, a crop series and a livestock series of one
-    # container interleave by year and `diff()` reads a false gap.
-    dplyr::arrange(
-      polity_code,
-      level,
-      item_prod_code,
-      species_group,
-      indicator_used,
-      source,
-      year,
-      .locale = "C"
-    ) |>
-    dplyr::mutate(
-      run_id = cumsum(c(1L, as.integer(diff(year) != 1L))),
-      .by = dplyr::all_of(c(.admin_run_cols(), "source"))
-    ) |>
-    dplyr::mutate(
-      run_length = dplyr::n(),
-      .by = dplyr::all_of(c(.admin_run_cols(), "source", "run_id"))
-    ) |>
-    dplyr::select(-run_id)
+  dt <- data.table::as.data.table(candidates)
+  n <- nrow(dt)
+  if (n == 0L) {
+    data.table::set(dt, j = "run_length", value = integer(0L))
+    return(tibble::new_tibble(as.list(dt), nrow = 0L))
+  }
+  run_src_cols <- c(.admin_run_cols(), "source")
+  data.table::setorderv(dt, c(run_src_cols, "year"), na.last = TRUE)
+  grp_id <- data.table::rleidv(dt, cols = run_src_cols)
+  yr <- dt$year
+  if (n == 1L) {
+    run_len <- 1L
+  } else {
+    gap <- (yr[-1L] - yr[-n]) != 1L
+    gap[is.na(gap)] <- TRUE
+    new_run <- c(TRUE, (grp_id[-1L] != grp_id[-n]) | gap)
+    run_id <- cumsum(new_run)
+    run_len <- as.integer(tabulate(run_id)[run_id])
+  }
+  data.table::set(dt, j = "run_length", value = run_len)
+  tibble::new_tibble(as.list(dt), nrow = n)
 }
 
 .rank_candidate_groups <- function(candidates) {
-  candidates |>
-    dplyr::arrange(
-      polity_code,
-      level,
-      item_prod_code,
-      indicator_used,
-      year,
-      dplyr::desc(forced),
-      dplyr::desc(grain_rank),
-      tier,
-      dplyr::desc(run_length),
-      source,
-      .locale = "C"
-    ) |>
-    dplyr::mutate(
-      candidate_rank = dplyr::row_number(),
-      resolution_rule = .admin_winner_rule(
-        forced,
-        grain_rank,
-        tier,
-        run_length
-      ),
-      drop_reason = .admin_drop_reason(forced, grain_rank, tier, run_length),
-      tied_top = grain_rank == grain_rank[1] &
-        tier == tier[1] &
-        run_length == run_length[1],
-      .by = dplyr::all_of(.admin_group_cols())
-    )
-}
-
-# Called once per candidate group, on that group's rows in rank order:
-# position 1 is the winner and position 2 the runner-up it had to beat.
-# An override is reported ahead of "single_candidate" so that every group
-# an override reached is visible, including the ones where the source it
-# names had no rival.
-.admin_winner_rule <- function(forced, grain_rank, tier, run_length) {
-  if (forced[1]) {
-    return("override")
+  dt <- data.table::as.data.table(candidates)
+  n <- nrow(dt)
+  if (n == 0L) {
+    data.table::set(dt, j = "candidate_rank", value = integer(0L))
+    data.table::set(dt, j = "resolution_rule", value = character(0L))
+    data.table::set(dt, j = "drop_reason", value = character(0L))
+    data.table::set(dt, j = "tied_top", value = logical(0L))
+    return(tibble::new_tibble(as.list(dt), nrow = 0L))
   }
-  if (length(forced) == 1L) {
-    return("single_candidate")
-  }
-  if (grain_rank[1] > grain_rank[2]) {
-    return("grain")
-  }
-  if (tier[1] < tier[2]) {
-    return("tier")
-  }
-  if (run_length[1] > run_length[2]) {
-    return("run_length")
-  }
-  "source_name"
-}
-
-# Why each candidate lost to position 1. The winner's own entry is computed
-# too, and then discarded by the rank filter.
-.admin_drop_reason <- function(forced, grain_rank, tier, run_length) {
-  dplyr::case_when(
-    forced[1] ~ "override",
-    grain_rank < grain_rank[1] ~ "grain",
-    tier > tier[1] ~ "tier",
-    run_length < run_length[1] ~ "run_length",
-    .default = "source_name"
+  grp_cols <- .admin_group_cols()
+  sort_cols <- c(
+    grp_cols,
+    "forced",
+    "grain_rank",
+    "tier",
+    "run_length",
+    "source"
   )
+  sort_ord <- c(1L, 1L, 1L, 1L, 1L, 1L, -1L, -1L, 1L, -1L, 1L)
+  data.table::setorderv(dt, sort_cols, order = sort_ord, na.last = TRUE)
+
+  grp_id <- data.table::rleidv(dt, cols = grp_cols)
+  is_first <- if (n == 1L) TRUE else c(TRUE, grp_id[-1L] != grp_id[-n])
+  first_idx <- which(is_first)
+  n_grps <- length(first_idx)
+  grp_size <- diff(c(first_idx, n + 1L))
+  cand_rank <- seq_len(n) - first_idx[grp_id] + 1L
+
+  forced <- dt$forced
+  grain_rank <- dt$grain_rank
+  tier <- dt$tier
+  run_length <- dt$run_length
+
+  w_f <- forced[first_idx]
+  w_g <- grain_rank[first_idx]
+  w_t <- tier[first_idx]
+  w_r <- run_length[first_idx]
+
+  rule_g <- rep("single_candidate", n_grps)
+  multi <- grp_size > 1L
+  if (any(multi)) {
+    sec <- first_idx[multi] + 1L
+    m_rule <- rep("source_name", sum(multi))
+    m_rule[w_r[multi] > run_length[sec]] <- "run_length"
+    m_rule[w_t[multi] < tier[sec]] <- "tier"
+    m_rule[w_g[multi] > grain_rank[sec]] <- "grain"
+    rule_g[multi] <- m_rule
+  }
+  rule_g[w_f] <- "override"
+
+  w_f_row <- w_f[grp_id]
+  w_g_row <- w_g[grp_id]
+  w_t_row <- w_t[grp_id]
+  w_r_row <- w_r[grp_id]
+
+  drop_reason <- rep("source_name", n)
+  drop_reason[run_length < w_r_row] <- "run_length"
+  drop_reason[tier > w_t_row] <- "tier"
+  drop_reason[grain_rank < w_g_row] <- "grain"
+  drop_reason[w_f_row] <- "override"
+
+  tied_top <- grain_rank == w_g_row &
+    tier == w_t_row &
+    run_length == w_r_row
+
+  data.table::set(dt, j = "candidate_rank", value = cand_rank)
+  data.table::set(dt, j = "resolution_rule", value = rule_g[grp_id])
+  data.table::set(dt, j = "drop_reason", value = drop_reason)
+  data.table::set(dt, j = "tied_top", value = tied_top)
+  tibble::new_tibble(as.list(dt), nrow = n)
 }
 
 .split_admin_winners <- function(shares, ranked) {
   keys <- c(.admin_group_cols(), "source")
-  winners <- shares |>
-    dplyr::inner_join(
-      ranked |>
-        dplyr::filter(candidate_rank == 1L) |>
-        dplyr::select(dplyr::all_of(c(keys, "resolution_rule"))),
-      by = keys,
-      relationship = "many-to-one"
-    ) |>
-    dplyr::mutate(
-      resolved_source = source,
-      resolved_tier = tier,
-      resolved_grain = grain
-    ) |>
-    dplyr::relocate(resolution_rule, .after = resolved_grain)
+  r_cols <- c(keys, "candidate_rank", "resolution_rule", "drop_reason")
+  r_dt <- data.table::as.data.table(as.list(ranked)[r_cols])
+  s_keys <- data.table::as.data.table(as.list(shares)[keys])
+  m <- r_dt[s_keys, on = keys, which = TRUE]
+  ranks <- r_dt$candidate_rank[m]
+  win_idx <- which(!is.na(ranks) & ranks == 1L)
+  drop_idx <- which(!is.na(ranks) & ranks > 1L)
 
-  list(
-    winners = winners,
-    dropped = dplyr::inner_join(
-      shares,
-      ranked |>
-        dplyr::filter(candidate_rank > 1L) |>
-        dplyr::select(dplyr::all_of(c(keys, "drop_reason"))),
-      by = keys,
-      relationship = "many-to-one"
-    )
-  )
+  winners <- shares[win_idx, , drop = FALSE]
+  winners$resolved_source <- winners$source
+  winners$resolved_tier <- winners$tier
+  winners$resolved_grain <- winners$grain
+  winners$resolution_rule <- r_dt$resolution_rule[m[win_idx]]
+
+  dropped <- shares[drop_idx, , drop = FALSE]
+  dropped$drop_reason <- r_dt$drop_reason[m[drop_idx]]
+
+  list(winners = winners, dropped = dropped)
 }
 
 # Overrides --------------------------------------------------------------
@@ -943,43 +960,196 @@ resolve_admin_shares <- function(
 
 .admin_coverage_report <- function(winners, not_shipped = character()) {
   not_shipped <- as.character(not_shipped)
-  if (nrow(winners) == 0L) {
+  n <- nrow(winners)
+  if (n == 0L) {
     return(.admin_coverage_prototype("polity_code"))
   }
-  winners |>
-    dplyr::summarise(
-      resolved_source = .admin_join_unique(resolved_source),
-      resolved_tier = min(resolved_tier),
-      resolved_grain = .admin_join_unique(resolved_grain),
-      resolved_indicator = .admin_join_unique(indicator_used),
-      resolved_nuts_version = .admin_join_unique(nuts_version),
-      resolution_rule = .admin_join_unique(resolution_rule),
-      n_units_reporting = dplyr::n_distinct(level_polity_code),
-      reporting_units = .admin_join_units(level_polity_code),
-      .by = dplyr::all_of(c(.admin_series_cols(), "year"))
-    ) |>
-    dplyr::arrange(polity_code, level, item_prod_code, year) |>
-    dplyr::mutate(
-      has_previous = dplyr::row_number() > 1L,
-      not_shipped = resolved_source %in% not_shipped,
-      coverage_change = has_previous &
-        .seam_changed(dplyr::lag(reporting_units), reporting_units),
-      .by = dplyr::all_of(.admin_series_cols())
-    ) |>
-    dplyr::select(-has_previous)
-}
 
-.admin_join_unique <- function(values) {
-  present <- as.character(values[!is.na(values)])
-  if (length(present) == 0L) {
-    return(NA_character_)
+  grp_cols <- c(.admin_series_cols(), "year")
+  grp_id <- vctrs::vec_group_id(winners[grp_cols])
+  first_row <- which(!duplicated(grp_id))
+  n_grps <- length(first_row)
+
+  tier_v <- winners$resolved_tier
+  tier_first <- tier_v[first_row]
+  if (all(tier_v == tier_first[grp_id])) {
+    res_tier <- tier_first
+  } else {
+    tier_dt <- data.table::data.table(.g = grp_id, resolved_tier = tier_v)
+    tier_agg <- tier_dt[,
+      lapply(.SD, min),
+      by = ".g",
+      .SDcols = "resolved_tier"
+    ]
+    res_tier <- tier_agg$resolved_tier[match(seq_len(n_grps), tier_agg[[".g"]])]
   }
-  paste(sort(unique(present), method = "radix"), collapse = "|")
+
+  res_source <- .admin_collapse_unique_vec(
+    winners$resolved_source,
+    grp_id,
+    first_row,
+    n_grps
+  )
+  res_grain <- .admin_collapse_unique_vec(
+    winners$resolved_grain,
+    grp_id,
+    first_row,
+    n_grps
+  )
+  res_ind <- .admin_collapse_unique_vec(
+    winners$indicator_used,
+    grp_id,
+    first_row,
+    n_grps
+  )
+  res_nuts <- .admin_collapse_unique_vec(
+    winners$nuts_version,
+    grp_id,
+    first_row,
+    n_grps
+  )
+  res_rule <- .admin_collapse_unique_vec(
+    winners$resolution_rule,
+    grp_id,
+    first_row,
+    n_grps
+  )
+
+  raw_u <- as.character(winners$level_polity_code)
+  has_lit_na <- any(raw_u == "<NA>", na.rm = TRUE)
+  u_chr <- raw_u
+  u_chr[is.na(u_chr)] <- "<NA>"
+  ord_u <- order(grp_id, u_chr, method = "radix")
+  g_s <- grp_id[ord_u]
+  u_s <- u_chr[ord_u]
+  keep_u <- if (n == 1L) {
+    TRUE
+  } else {
+    c(TRUE, g_s[-1L] != g_s[-n] | u_s[-1L] != u_s[-n])
+  }
+  g_d <- g_s[keep_u]
+  u_d <- u_s[keep_u]
+  n_units <- as.integer(tabulate(g_d, nbins = n_grps))
+  if (has_lit_na) {
+    # Both literal `"<NA>"` and missing `NA` in one group count as two distinct
+    # `level_polity_code` values under `dplyr::n_distinct()`.
+    has_na_g <- logical(n_grps)
+    has_na_g[grp_id[is.na(raw_u)]] <- TRUE
+    has_lit_g <- logical(n_grps)
+    has_lit_g[grp_id[!is.na(raw_u) & raw_u == "<NA>"]] <- TRUE
+    n_units <- n_units + as.integer(has_na_g & has_lit_g)
+  }
+  rep_units <- unname(vapply(
+    split(u_d, g_d),
+    stringi::stri_flatten,
+    character(1L),
+    collapse = "|"
+  ))
+
+  cov_cols <- list(
+    polity_code = winners$polity_code[first_row],
+    level = winners$level[first_row],
+    item_prod_code = winners$item_prod_code[first_row],
+    species_group = winners$species_group[first_row],
+    year = winners$year[first_row],
+    resolved_source = res_source,
+    resolved_tier = res_tier,
+    resolved_grain = res_grain,
+    resolved_indicator = res_ind,
+    resolved_nuts_version = res_nuts,
+    resolution_rule = res_rule,
+    n_units_reporting = n_units,
+    reporting_units = rep_units
+  )
+  ord_cov <- order(
+    cov_cols$polity_code,
+    cov_cols$level,
+    cov_cols$item_prod_code,
+    cov_cols$year,
+    method = "radix"
+  )
+  cov_cols <- lapply(cov_cols, `[`, ord_cov)
+  m <- length(ord_cov)
+
+  series_cols <- .admin_series_cols()
+  s_id <- vctrs::vec_group_id(tibble::new_tibble(
+    cov_cols[series_cols],
+    nrow = m
+  ))
+  ord_s <- order(s_id, method = "radix")
+  s_ord <- s_id[ord_s]
+  has_prev_ord <- if (m == 1L) FALSE else c(FALSE, s_ord[-1L] == s_ord[-m])
+  has_prev <- logical(m)
+  has_prev[ord_s] <- has_prev_ord
+  prev_ru <- rep(NA_character_, m)
+  if (any(has_prev_ord)) {
+    p_pos <- which(has_prev_ord)
+    prev_ru[ord_s[p_pos]] <- cov_cols$reporting_units[ord_s[p_pos - 1L]]
+  }
+
+  cov_cols$not_shipped <- cov_cols$resolved_source %in% not_shipped
+  cov_cols$coverage_change <- has_prev &
+    .seam_changed(prev_ru, cov_cols$reporting_units)
+  tibble::new_tibble(cov_cols, nrow = m)
 }
 
-.admin_join_units <- function(codes) {
-  units <- unique(dplyr::coalesce(as.character(codes), "<NA>"))
-  paste(sort(units, method = "radix"), collapse = "|")
+# Collapse unique non-NA strings per integer group `1..n_grps` in C-locale
+# radix order, resolving single-value groups via integer min/max without
+# per-group R callbacks.
+.admin_collapse_unique_vec <- function(vec, grp_id, first_row, n_grps) {
+  non_na <- !is.na(vec)
+  if (!any(non_na)) {
+    return(rep(NA_character_, n_grps))
+  }
+  first_v <- vec[first_row]
+  exp_v <- first_v[grp_id]
+  if (all((!non_na & is.na(exp_v)) | (non_na & !is.na(exp_v) & vec == exp_v))) {
+    return(as.character(first_v))
+  }
+  chr_nn <- as.character(vec[non_na])
+  u_vals <- sort(unique(chr_nn), method = "radix")
+  if (length(u_vals) == 1L) {
+    if (all(non_na)) {
+      return(rep(u_vals[[1L]], n_grps))
+    }
+    has_val <- logical(n_grps)
+    has_val[grp_id[non_na]] <- TRUE
+    return(ifelse(has_val, u_vals[[1L]], NA_character_))
+  }
+
+  codes <- match(chr_nn, u_vals)
+  g_nn <- grp_id[non_na]
+  dt <- data.table::data.table(.g = g_nn, .c = codes)
+  lo <- dt[, lapply(.SD, min), by = ".g", .SDcols = ".c"]
+  hi <- dt[, lapply(.SD, max), by = ".g", .SDcols = ".c"]
+  out <- rep(NA_character_, n_grps)
+  same <- lo$.c == hi$.c
+  if (any(same)) {
+    out[lo[[".g"]][same]] <- u_vals[lo$.c[same]]
+  }
+  if (any(!same)) {
+    multi_g <- lo[[".g"]][!same]
+    in_multi <- g_nn %in% multi_g
+    sub_g <- g_nn[in_multi]
+    sub_c <- codes[in_multi]
+    ord <- order(sub_g, sub_c, method = "radix")
+    sg <- sub_g[ord]
+    sc <- sub_c[ord]
+    ns <- length(sg)
+    keep <- if (ns == 1L) {
+      TRUE
+    } else {
+      c(TRUE, sg[-1L] != sg[-ns] | sc[-1L] != sc[-ns])
+    }
+    parts <- split(u_vals[sc[keep]], sg[keep])
+    out[as.integer(names(parts))] <- unname(vapply(
+      parts,
+      stringi::stri_flatten,
+      character(1L),
+      collapse = "|"
+    ))
+  }
+  out
 }
 
 .seam_changed <- function(previous, current) {
@@ -988,72 +1158,92 @@ resolve_admin_shares <- function(
 }
 
 .admin_seam_list <- function(coverage) {
-  if (nrow(coverage) == 0L) {
+  m <- nrow(coverage)
+  if (m == 0L) {
     return(.admin_seams_prototype("polity_code"))
   }
-  ordered <- dplyr::arrange(coverage, polity_code, level, item_prod_code, year)
-  switches <- purrr::map2(
-    c(
-      "resolved_source",
-      "resolved_grain",
-      "resolved_nuts_version",
-      "reporting_units",
-      "resolved_indicator"
-    ),
-    c(
-      "source_switch",
-      "grain_switch",
-      "nuts_version_switch",
-      "coverage_change",
-      "indicator_switch"
-    ),
-    .admin_switch_seams,
-    coverage = ordered
+  series_cols <- .admin_series_cols()
+  ord_in <- order(
+    coverage$polity_code,
+    coverage$level,
+    coverage$item_prod_code,
+    coverage$year,
+    method = "radix"
   )
-  dplyr::bind_rows(.admin_start_seams(ordered), dplyr::bind_rows(switches)) |>
-    dplyr::arrange(
-      polity_code,
-      level,
-      item_prod_code,
-      seam_year,
-      seam_kind,
-      .locale = "C"
-    )
-}
+  cov_ord <- as.list(coverage)
+  cov_ord <- lapply(cov_ord, `[`, ord_in)
 
-.admin_start_seams <- function(coverage) {
-  coverage |>
-    dplyr::slice_min(
-      year,
-      n = 1L,
-      by = dplyr::all_of(.admin_series_cols())
-    ) |>
-    dplyr::mutate(
-      seam_year = year,
-      seam_kind = "start",
-      previous_year = NA_integer_,
-      value_from = NA_character_,
-      value_to = as.character(resolved_source)
-    ) |>
-    dplyr::select(dplyr::all_of(.admin_seam_cols()))
-}
+  # Group stably by series so consecutive entries of each series are adjacent
+  # in ascending year order without disturbing species ties.
+  s_id <- vctrs::vec_group_id(tibble::new_tibble(
+    cov_ord[series_cols],
+    nrow = m
+  ))
+  ord_s <- order(s_id, method = "radix")
+  cov_s <- lapply(cov_ord, `[`, ord_s)
+  s_ord <- s_id[ord_s]
+  is_first <- if (m == 1L) TRUE else c(TRUE, s_ord[-1L] != s_ord[-m])
 
-.admin_switch_seams <- function(column, kind, coverage) {
-  coverage |>
-    dplyr::mutate(switch_value = as.character(coverage[[column]])) |>
-    dplyr::mutate(
-      previous_year = dplyr::lag(year),
-      value_from = dplyr::lag(switch_value),
-      has_previous = dplyr::row_number() > 1L,
-      .by = dplyr::all_of(.admin_series_cols())
-    ) |>
-    dplyr::filter(has_previous & .seam_changed(value_from, switch_value)) |>
-    dplyr::mutate(
-      seam_year = year,
-      seam_kind = kind,
-      value_to = switch_value
-    ) |>
-    dplyr::select(dplyr::all_of(.admin_seam_cols()))
+  start_idx <- which(is_first)
+  parts <- vector("list", 6L)
+  parts[[1L]] <- list(
+    polity_code = cov_s$polity_code[start_idx],
+    level = cov_s$level[start_idx],
+    item_prod_code = cov_s$item_prod_code[start_idx],
+    species_group = cov_s$species_group[start_idx],
+    seam_year = cov_s$year[start_idx],
+    seam_kind = rep("start", length(start_idx)),
+    previous_year = rep(NA_integer_, length(start_idx)),
+    value_from = rep(NA_character_, length(start_idx)),
+    value_to = as.character(cov_s$resolved_source[start_idx])
+  )
+
+  sw_cols <- c(
+    "resolved_source",
+    "resolved_grain",
+    "resolved_nuts_version",
+    "reporting_units",
+    "resolved_indicator"
+  )
+  sw_kinds <- c(
+    "source_switch",
+    "grain_switch",
+    "nuts_version_switch",
+    "coverage_change",
+    "indicator_switch"
+  )
+  yr_s <- cov_s$year
+  prev_yr <- c(NA_integer_, yr_s[-m])
+  for (k in seq_along(sw_cols)) {
+    vals <- as.character(cov_s[[sw_cols[[k]]]])
+    prev_v <- c(NA_character_, vals[-m])
+    hit <- which(!is_first & .seam_changed(prev_v, vals))
+    if (length(hit) > 0L) {
+      parts[[k + 1L]] <- list(
+        polity_code = cov_s$polity_code[hit],
+        level = cov_s$level[hit],
+        item_prod_code = cov_s$item_prod_code[hit],
+        species_group = cov_s$species_group[hit],
+        seam_year = yr_s[hit],
+        seam_kind = rep(sw_kinds[[k]], length(hit)),
+        previous_year = prev_yr[hit],
+        value_from = prev_v[hit],
+        value_to = vals[hit]
+      )
+    }
+  }
+
+  out_dt <- data.table::rbindlist(parts[!vapply(parts, is.null, logical(1L))])
+  ord_out <- order(
+    out_dt$polity_code,
+    out_dt$level,
+    out_dt$item_prod_code,
+    out_dt$seam_year,
+    out_dt$seam_kind,
+    method = "radix"
+  )
+  out_cols <- lapply(as.list(out_dt), `[`, ord_out)
+  tibble::new_tibble(out_cols, nrow = length(ord_out))
 }
 
 # Output prototypes ------------------------------------------------------

@@ -230,10 +230,23 @@ reconcile_admin_allocation <- function(
     tolerance_absolute
   )
   .recon_refuse(groups, tolerance_relative, tolerance_absolute)
+  bridges <- .recon_bridges(shares)
   list(
-    groups = groups,
-    units = unit_tables$units,
-    bridges = .recon_bridges(shares)
+    groups = whep_carry_access(
+      groups,
+      allocation$coverage,
+      allocation$targets,
+      admin_shares
+    ),
+    units = whep_carry_access(
+      unit_tables$units,
+      allocation$targets,
+      allocation$breach,
+      admin_shares,
+      intensity$unit_cropland,
+      intensity$mc_national
+    ),
+    bridges = whep_carry_access(bridges, admin_shares)
   )
 }
 
@@ -290,25 +303,198 @@ unit_cropland_extent <- function(allocation_layer, gridded_cropland) {
     c("lon", "lat", "year", "cropland_ha"),
     "gridded_cropland"
   )
-  cropland <- tibble::as_tibble(gridded_cropland) |>
-    dplyr::mutate(year = as.integer(year))
-  years <- sort(unique(cropland$year))
-  purrr::map(years, \(yr) .recon_extent_one_year(yr, layer, cropland)) |>
-    purrr::list_rbind()
+  cropland <- tibble::as_tibble(gridded_cropland)
+  crop_yr <- as.integer(cropland$year)
+  years <- sort(unique(crop_yr[!is.na(crop_yr)]))
+  if (length(years) == 0L) {
+    return(whep_carry_access(
+      tibble::tibble(),
+      allocation_layer,
+      gridded_cropland
+    ))
+  }
+
+  out <- .recon_unit_cropland_dt(layer, cropland, crop_yr, years)
+  whep_carry_access(out, allocation_layer, gridded_cropland)
 }
 
-.recon_extent_one_year <- function(yr, layer, cropland) {
-  cells <- cropland |>
-    dplyr::filter(year == yr) |>
-    dplyr::select("lon", "lat", "year", "cropland_ha")
-  .filter_country_grid_year(layer, yr) |>
-    dplyr::inner_join(cells, by = c("lon", "lat")) |>
-    .admin_to_polity(year_col = "year") |>
-    dplyr::summarise(
-      cropland_ha = sum(cropland_ha * cell_area_frac, na.rm = TRUE),
-      n_cells = dplyr::n(),
-      .by = c("year", "polity_code", "level_polity_code")
+.recon_unit_cropland_dt <- function(layer, cropland, crop_yr, years) {
+  empty_out <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    level_polity_code = character(),
+    cropland_ha = numeric(),
+    n_cells = integer()
+  )
+  if (nrow(layer) == 0L) {
+    return(empty_out)
+  }
+
+  is_native <- rlang::has_name(layer, "polity_code") &&
+    !rlang::has_name(layer, "area_code")
+  if (is_native) {
+    layer <- .admin_to_polity(layer, year_col = NULL)
+  }
+
+  crop_dt <- data.table::data.table(
+    lon = cropland$lon,
+    lat = cropland$lat,
+    year = crop_yr,
+    cropland_ha = as.numeric(cropland$cropland_ha)
+  )
+  has_yr <- "year" %in% names(layer)
+  start_col <- intersect(
+    c("valid_from", "start_year", "from_year"),
+    names(layer)
+  )
+  end_col <- intersect(
+    c("valid_to", "end_year", "to_year"),
+    names(layer)
+  )
+  has_interval <- !has_yr && (length(start_col) > 0L || length(end_col) > 0L)
+
+  # Fast path for static native-polity layers: one join + one GForce sum.
+  if (is_native && !has_yr && !has_interval) {
+    layer_dt <- data.table::data.table(
+      lon = layer$lon,
+      lat = layer$lat,
+      polity_code = as.character(layer$polity_code),
+      level_polity_code = as.character(layer$level_polity_code),
+      cell_area_frac = as.numeric(layer$cell_area_frac)
     )
+    valid_crop <- crop_dt[!is.na(year)]
+    out_dt <- .recon_extent_join_sum(layer_dt, valid_crop)
+    if (is.null(out_dt) || nrow(out_dt) == 0L) {
+      return(empty_out)
+    }
+    data.table::setorderv(out_dt, "year")
+    return(tibble::new_tibble(as.list(out_dt), nrow = nrow(out_dt)))
+  }
+
+  if (is_native && has_interval) {
+    start_vals <- if (length(start_col) > 0L) {
+      layer[[start_col[[1L]]]]
+    } else {
+      -Inf
+    }
+    end_vals <- if (length(end_col) > 0L) {
+      layer[[end_col[[1L]]]]
+    } else {
+      Inf
+    }
+    start_vals[is.na(start_vals)] <- -Inf
+    end_vals[is.na(end_vals)] <- Inf
+    start_vals <- rep_len(start_vals, nrow(layer))
+    end_vals <- rep_len(end_vals, nrow(layer))
+    layer_dt <- data.table::data.table(
+      lon = layer$lon,
+      lat = layer$lat,
+      polity_code = as.character(layer$polity_code),
+      level_polity_code = as.character(layer$level_polity_code),
+      cell_area_frac = as.numeric(layer$cell_area_frac)
+    )
+    # Partition `years` at every interval breakpoint so the active layer slice
+    # is constant inside each regime and joined once across all years in it.
+    min_y <- years[[1L]]
+    max_y <- years[[length(years)]]
+    cuts <- sort(unique(c(
+      start_vals[start_vals > min_y & start_vals <= max_y],
+      end_vals[end_vals > min_y & end_vals <= max_y]
+    )))
+    regimes <- split(years, findInterval(years, cuts))
+    valid_crop <- crop_dt[!is.na(year)]
+    parts <- lapply(regimes, function(yrs_r) {
+      yr_lo <- yrs_r[[1L]]
+      yr_hi <- yrs_r[[length(yrs_r)]]
+      ly_r <- layer_dt[start_vals <= yr_lo & yr_lo < end_vals]
+      if (nrow(ly_r) == 0L) {
+        return(NULL)
+      }
+      cells_r <- valid_crop[year >= yr_lo & year <= yr_hi]
+      if (nrow(cells_r) == 0L) {
+        return(NULL)
+      }
+      .recon_extent_join_sum(ly_r, cells_r)
+    })
+    parts <- parts[!vapply(parts, is.null, logical(1L))]
+    if (length(parts) == 0L) {
+      return(empty_out)
+    }
+    out_dt <- data.table::rbindlist(parts, use.names = TRUE)
+    ord_y <- order(out_dt$year, method = "radix")
+    out_cols <- lapply(as.list(out_dt), `[`, ord_y)
+    return(tibble::new_tibble(out_cols, nrow = length(ord_y)))
+  }
+
+  # Pre-split cropland rows by year once for year-keyed or legacy area_code layers.
+  ok_yr <- which(!is.na(crop_yr))
+  yr_splits <- split(ok_yr, crop_yr[ok_yr])
+  parts <- lapply(years, function(yr) {
+    ly <- .filter_country_grid_year(layer, yr)
+    if (nrow(ly) == 0L) {
+      return(NULL)
+    }
+    cells_yr <- crop_dt[yr_splits[[as.character(yr)]]]
+    if (!is_native) {
+      ly <- .recon_resolve_layer_polity(ly, yr)
+    }
+    ly_dt <- data.table::data.table(
+      lon = ly$lon,
+      lat = ly$lat,
+      polity_code = as.character(ly$polity_code),
+      level_polity_code = as.character(ly$level_polity_code),
+      cell_area_frac = as.numeric(ly$cell_area_frac)
+    )
+    .recon_extent_join_sum(ly_dt, cells_yr)
+  })
+
+  parts <- parts[!vapply(parts, is.null, logical(1L))]
+  if (length(parts) == 0L) {
+    return(empty_out)
+  }
+  out_dt <- data.table::rbindlist(parts, use.names = TRUE)
+  tibble::new_tibble(as.list(out_dt), nrow = nrow(out_dt))
+}
+
+.recon_resolve_layer_polity <- function(ly, yr) {
+  if (
+    !rlang::has_name(ly, "polity_code") &&
+      !rlang::has_name(ly, "reporting_polity_code") &&
+      rlang::has_name(ly, "area_code")
+  ) {
+    u_codes <- unique(ly$area_code)
+    lkp <- .admin_to_polity(
+      tibble::tibble(
+        area_code = u_codes,
+        year = rep(as.integer(yr), length(u_codes))
+      ),
+      year_col = "year",
+      drop_area = FALSE
+    )
+    ly$polity_code <- lkp$polity_code[match(ly$area_code, lkp$area_code)]
+    return(ly)
+  }
+  ly$year <- rep(as.integer(yr), nrow(ly))
+  .admin_to_polity(ly, year_col = "year")
+}
+
+.recon_extent_join_sum <- function(layer_dt, cells_dt) {
+  joined <- cells_dt[
+    layer_dt,
+    on = c("lon", "lat"),
+    allow.cartesian = TRUE,
+    nomatch = NULL
+  ]
+  if (nrow(joined) == 0L) {
+    return(NULL)
+  }
+  w_ha <- joined$cropland_ha * joined$cell_area_frac
+  w_ha[is.na(w_ha)] <- 0
+  data.table::set(joined, j = "cropland_ha", value = w_ha)
+  joined[,
+    list(cropland_ha = sum(cropland_ha), n_cells = .N),
+    by = c("year", "polity_code", "level_polity_code")
+  ]
 }
 
 # --- Input contract ----------------------------------------------------------
@@ -524,7 +710,7 @@ unit_cropland_extent <- function(allocation_layer, gridded_cropland) {
 }
 
 .recon_area_rows <- function(shares) {
-  dplyr::filter(shares, .recon_is_area_indicator(indicator_used))
+  shares[.recon_is_area_indicator(shares$indicator_used), , drop = FALSE]
 }
 
 # A shares table keyed off a space the allocation does not use -- another
@@ -540,19 +726,25 @@ unit_cropland_extent <- function(allocation_layer, gridded_cropland) {
   if (nrow(shares) == 0L || nrow(coverage) == 0L) {
     return(invisible(NULL))
   }
-  keys <- coverage |>
-    tibble::as_tibble() |>
-    dplyr::select(dplyr::all_of(cols)) |>
-    dplyr::mutate(
-      polity_code = as.character(polity_code),
-      item_prod_code = as.integer(item_prod_code)
-    ) |>
-    dplyr::distinct()
-  matched <- nrow(dplyr::semi_join(shares, keys, by = cols))
+  cov_dt <- data.table::data.table(
+    polity_code = as.character(coverage$polity_code),
+    item_prod_code = as.integer(coverage$item_prod_code)
+  )
+  keys_dt <- unique(cov_dt)
+  sh_dt <- data.table::data.table(
+    polity_code = shares$polity_code,
+    item_prod_code = shares$item_prod_code
+  )
+  m <- keys_dt[sh_dt, on = cols, which = TRUE]
+  matched <- sum(!is.na(m))
   if (matched == nrow(shares)) {
     return(invisible(NULL))
   }
-  .recon_warn_unmatched(matched, nrow(shares), keys)
+  .recon_warn_unmatched(
+    matched,
+    nrow(shares),
+    tibble::new_tibble(as.list(keys_dt), nrow = nrow(keys_dt))
+  )
 }
 
 .recon_warn_unmatched <- function(matched, supplied, keys) {
@@ -586,88 +778,163 @@ unit_cropland_extent <- function(allocation_layer, gridded_cropland) {
 # --- The group report --------------------------------------------------------
 
 .recon_groups <- function(coverage, shares, production, relative, absolute) {
-  coverage |>
-    tibble::as_tibble() |>
-    .recon_group_measures() |>
-    .recon_group_tolerance(relative, absolute) |>
-    dplyr::left_join(
-      .recon_group_indicator(shares),
-      by = .recon_group_cols()
-    ) |>
-    dplyr::left_join(production, by = .recon_group_cols()) |>
-    dplyr::relocate("indicator", "n_indicators", .after = "item_prod_code") |>
-    dplyr::arrange(year, polity_code, item_prod_code)
-}
-
-# `basis` decides what `admin_sum` means. Under `"pattern"` no unit
-# reported at all and under `"share_normalised"` none reported an absolute
-# area, so `.alloc_coverage()`'s zero is the sum of nothing, not a measured
-# zero: comparing it with a national total in hectares would manufacture a
-# 100% discrepancy out of an absence of evidence.
-.recon_group_measures <- function(coverage) {
-  coverage |>
-    dplyr::mutate(
-      admin_sum = dplyr::if_else(
-        basis %in% c("pattern", "share_normalised"),
-        NA_real_,
-        as.numeric(admin_sum)
-      ),
-      national_total = as.numeric(national_total_ha),
-      coverage_complete = basis == "admin_sum",
-      residual_target = dplyr::if_else(
-        basis == "residual",
-        pmax(national_total - admin_sum, 0),
-        NA_real_
-      ),
-      discrepancy = national_total - admin_sum,
-      discrepancy_frac = dplyr::if_else(
-        !is.na(national_total) & national_total > 0,
-        discrepancy / national_total,
-        NA_real_
-      )
-    ) |>
-    dplyr::select(
-      dplyr::all_of(.recon_group_cols()),
-      "national_total",
-      "admin_sum",
-      "n_units_reporting",
-      n_units_valid = "n_units",
-      "coverage",
-      "coverage_complete",
-      "basis",
-      "residual_target",
-      "discrepancy",
-      "discrepancy_frac"
-    )
-}
-
-# Both tolerances, or neither: an undefined fraction (a zero national
-# total) cannot be breached, so the group is flagged only on evidence that
-# exists.
-.recon_group_tolerance <- function(groups, relative, absolute) {
-  dplyr::mutate(
-    groups,
-    beyond_tolerance = !is.na(discrepancy_frac) &
-      abs(discrepancy_frac) > relative &
-      abs(discrepancy) > absolute
+  grp_cols <- .recon_group_cols()
+  ind <- .recon_group_indicator(shares)
+  n <- nrow(coverage)
+  basis <- coverage$basis
+  admin_sum_v <- ifelse(
+    basis %in% c("pattern", "share_normalised"),
+    NA_real_,
+    as.numeric(coverage$admin_sum)
   )
+  nat_tot <- as.numeric(coverage$national_total_ha)
+  cov_comp <- basis == "admin_sum"
+  res_tgt <- ifelse(
+    basis == "residual",
+    pmax(nat_tot - admin_sum_v, 0),
+    NA_real_
+  )
+  disc <- nat_tot - admin_sum_v
+  disc_frac <- ifelse(!is.na(nat_tot) & nat_tot > 0, disc / nat_tot, NA_real_)
+  beyond <- !is.na(disc_frac) &
+    abs(disc_frac) > relative &
+    abs(disc) > absolute
+
+  g_keys <- data.table::data.table(
+    year = as.integer(coverage$year),
+    polity_code = as.character(coverage$polity_code),
+    item_prod_code = as.integer(coverage$item_prod_code)
+  )
+  if (nrow(ind) > 0L) {
+    ind_dt <- data.table::data.table(
+      year = as.integer(ind$year),
+      polity_code = as.character(ind$polity_code),
+      item_prod_code = as.integer(ind$item_prod_code),
+      indicator = ind$indicator,
+      n_indicators = ind$n_indicators
+    )
+    m_ind <- ind_dt[g_keys, on = grp_cols, which = TRUE]
+    ind_v <- ind_dt$indicator[m_ind]
+    n_ind_v <- ind_dt$n_indicators[m_ind]
+  } else {
+    ind_v <- rep(NA_character_, n)
+    n_ind_v <- rep(NA_integer_, n)
+  }
+
+  if (nrow(production) > 0L) {
+    prod_dt <- data.table::data.table(
+      year = as.integer(production$year),
+      polity_code = as.character(production$polity_code),
+      item_prod_code = as.integer(production$item_prod_code),
+      n_units_production = production$n_units_production,
+      production_divergence_tvd = production$production_divergence_tvd
+    )
+    m_prod <- prod_dt[g_keys, on = grp_cols, which = TRUE]
+    n_up_v <- prod_dt$n_units_production[m_prod]
+    tvd_v <- prod_dt$production_divergence_tvd[m_prod]
+  } else {
+    n_up_v <- rep(NA_integer_, n)
+    tvd_v <- rep(NA_real_, n)
+  }
+
+  out_cols <- list(
+    year = coverage$year,
+    polity_code = coverage$polity_code,
+    item_prod_code = coverage$item_prod_code,
+    indicator = ind_v,
+    n_indicators = n_ind_v,
+    national_total = nat_tot,
+    admin_sum = admin_sum_v,
+    n_units_reporting = coverage$n_units_reporting,
+    n_units_valid = coverage$n_units,
+    coverage = coverage$coverage,
+    coverage_complete = cov_comp,
+    basis = basis,
+    residual_target = res_tgt,
+    discrepancy = disc,
+    discrepancy_frac = disc_frac,
+    beyond_tolerance = beyond,
+    n_units_production = n_up_v,
+    production_divergence_tvd = tvd_v
+  )
+  if (n > 1L) {
+    ord <- order(
+      out_cols$year,
+      out_cols$polity_code,
+      out_cols$item_prod_code,
+      method = "radix"
+    )
+    out_cols <- lapply(out_cols, `[`, ord)
+  }
+  tibble::new_tibble(out_cols, nrow = n)
 }
 
 .recon_group_indicator <- function(shares) {
-  area <- .recon_area_rows(shares)
-  out <- area |>
-    dplyr::summarise(
-      n_indicators = dplyr::n_distinct(indicator_used),
-      # Not `unique(...)[[1L]]`: `dplyr::summarise()` types the column by
-      # evaluating the expression once on a zero-row slice, where that
-      # subscript is out of bounds.
-      indicator = dplyr::if_else(
-        dplyr::n_distinct(indicator_used) == 1L,
-        .recon_join_labels(indicator_used),
-        "mixed"
-      ),
-      .by = dplyr::all_of(.recon_group_cols())
-    )
+  area_vocab <- c(
+    "area_harvested",
+    "area_planted_or_sown",
+    "area_main",
+    "area_cultivated"
+  )
+  ind_id <- match(shares$indicator_used, area_vocab)
+  keep <- !is.na(ind_id)
+  if (!any(keep)) {
+    return(tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      item_prod_code = integer(),
+      n_indicators = integer(),
+      indicator = character()
+    ))
+  }
+  grp_cols <- .recon_group_cols()
+  idx <- which(keep)
+  ind_sub <- ind_id[idx]
+  dt <- data.table::data.table(
+    year = shares$year[idx],
+    polity_code = shares$polity_code[idx],
+    item_prod_code = shares$item_prod_code[idx],
+    n_indicators = ind_sub
+  )
+  lo <- dt[, lapply(.SD, min), by = grp_cols, .SDcols = "n_indicators"]
+  hi <- dt[, lapply(.SD, max), by = grp_cols, .SDcols = "n_indicators"]
+  same <- lo$n_indicators == hi$n_indicators
+  n_ind <- rep(1L, nrow(lo))
+  ind_chr <- rep("mixed", nrow(lo))
+  ind_chr[same] <- area_vocab[lo$n_indicators[same]]
+
+  if (any(!same)) {
+    mixed_keys <- lo[!same, grp_cols, with = FALSE]
+    m_mix <- mixed_keys[
+      dt[, grp_cols, with = FALSE],
+      on = grp_cols,
+      which = TRUE
+    ]
+    in_mix <- which(!is.na(m_mix))
+    mg <- m_mix[in_mix]
+    mc <- ind_sub[in_mix]
+    ord <- order(mg, mc, method = "radix")
+    mg_s <- mg[ord]
+    mc_s <- mc[ord]
+    nm <- length(mg_s)
+    dedup <- if (nm == 1L) {
+      TRUE
+    } else {
+      c(TRUE, mg_s[-1L] != mg_s[-nm] | mc_s[-1L] != mc_s[-nm])
+    }
+    n_ind[!same] <- as.integer(tabulate(mg_s[dedup], nbins = nrow(mixed_keys)))
+  }
+
+  out <- tibble::new_tibble(
+    list(
+      year = lo$year,
+      polity_code = lo$polity_code,
+      item_prod_code = lo$item_prod_code,
+      n_indicators = n_ind,
+      indicator = ind_chr
+    ),
+    nrow = nrow(lo)
+  )
   .recon_warn_mixed(out)
   out
 }
@@ -716,189 +983,330 @@ unit_cropland_extent <- function(allocation_layer, gridded_cropland) {
 # --- The unit companion ------------------------------------------------------
 
 .recon_unit_tables <- function(targets, breach, production, extras) {
-  units <- targets |>
-    tibble::as_tibble() |>
-    dplyr::select(
-      dplyr::all_of(.recon_unit_cols()),
-      "method_crop_alloc",
-      "target_ha",
-      area_share = "share",
-      "irrigation_clipped_ha"
-    ) |>
-    dplyr::left_join(
-      production,
-      by = .recon_unit_cols(),
-      relationship = "many-to-one"
-    ) |>
-    .recon_divergence() |>
-    .recon_floor_binding() |>
-    .recon_intensity(extras) |>
-    dplyr::left_join(
-      .recon_breach_wide(breach),
-      by = .recon_unit_cols()
-    ) |>
-    .recon_breach_defaults(targets, breach) |>
-    dplyr::arrange(year, polity_code, item_prod_code, level_polity_code)
-  list(
-    units = .recon_units_out(units),
-    production = .recon_divergence_sum(units)
-  )
-}
+  n <- nrow(targets)
+  unit_cols <- .recon_unit_cols()
+  grp_cols <- .recon_group_cols()
+  uy_cols <- .recon_unit_year_cols()
 
-# The comparison runs on the COMMON set -- units carrying both a production
-# observation and an area share -- because a share taken over one unit set
-# is not comparable with a share over another. Fewer than two common units
-# is not a set: one unit's renormalised production share would be 1 by
-# construction and its divergence would measure the missing sibling.
-.recon_divergence <- function(units) {
-  units |>
-    dplyr::mutate(
-      common = !is.na(production_raw) & !is.na(area_share),
-      n_common = sum(common),
-      prod_sum = sum(production_raw[common]),
-      area_sum = sum(area_share[common]),
-      .by = dplyr::all_of(.recon_group_cols())
-    ) |>
-    dplyr::mutate(
-      usable = common & n_common > 1L & prod_sum > 0 & area_sum > 0,
-      production_share = dplyr::if_else(
-        usable,
-        production_raw / prod_sum,
-        NA_real_
-      ),
-      area_share_renorm = dplyr::if_else(
-        usable,
-        area_share / area_sum,
-        NA_real_
-      ),
-      share_divergence = production_share - area_share_renorm,
-      # A unit with production and no allocated area: the ratio is
-      # undefined, and `Inf` would be a value the evidence never carried.
-      # The divergence keeps the whole signal.
-      implied_yield_ratio = dplyr::if_else(
-        !is.na(area_share_renorm) & area_share_renorm > 0,
-        production_share / area_share_renorm,
-        NA_real_
-      ),
-      production_basis = dplyr::if_else(
-        usable,
-        production_basis,
-        NA_character_
-      )
+  in_force <- .recon_in_force(breach)
+  unit_basis <- any(!is.na(targets$level_polity_code))
+
+  if (n == 0L) {
+    empty_units <- tibble::tibble(
+      year = targets$year[0L],
+      polity_code = as.character(targets$polity_code[0L]),
+      level_polity_code = as.character(targets$level_polity_code[0L]),
+      item_prod_code = targets$item_prod_code[0L],
+      method_crop_alloc = as.character(targets$method_crop_alloc[0L]),
+      target_ha = as.numeric(targets$target_ha[0L]),
+      area_share = as.numeric(targets$share[0L]),
+      area_share_renorm = numeric(0L),
+      production_share = numeric(0L),
+      production_basis = character(0L),
+      share_divergence = numeric(0L),
+      implied_yield_ratio = numeric(0L),
+      floor_binding = logical(0L),
+      floor_binding_ha = numeric(0L),
+      n_floor_binding = integer(0L),
+      sown_ha = numeric(0L),
+      cropland_ha = numeric(0L),
+      cropping_intensity = numeric(0L),
+      mc_factor_national = numeric(0L),
+      intensity_exceeds_mc = logical(0L),
+      breach_national_ha = numeric(0L),
+      breach_unit_ha = numeric(0L),
+      breach_in_force_basis = character(0L)
     )
-}
-
-.recon_divergence_sum <- function(units) {
-  units |>
-    dplyr::summarise(
-      n_units_production = dplyr::first(n_common),
-      production_divergence_tvd = dplyr::if_else(
-        any(!is.na(share_divergence)),
-        0.5 * sum(abs(share_divergence), na.rm = TRUE),
-        NA_real_
-      ),
-      .by = dplyr::all_of(.recon_group_cols())
+    empty_prod <- tibble::tibble(
+      year = targets$year[0L],
+      polity_code = as.character(targets$polity_code[0L]),
+      item_prod_code = targets$item_prod_code[0L],
+      n_units_production = integer(0L),
+      production_divergence_tvd = numeric(0L)
     )
-}
-
-# The rainfed target is the unit's area target minus its irrigated one,
-# floored at zero, so the floor binds exactly where the irrigated target
-# was clipped. `1e-9` is `.alloc_warn_clipped()`'s own threshold.
-.recon_floor_binding <- function(units) {
-  units |>
-    dplyr::mutate(
-      floor_binding_ha = dplyr::coalesce(irrigation_clipped_ha, 0),
-      floor_binding = floor_binding_ha > 1e-9
-    ) |>
-    dplyr::mutate(
-      n_floor_binding = sum(floor_binding),
-      .by = dplyr::all_of(.recon_unit_year_cols())
-    )
-}
-
-.recon_intensity <- function(units, extras) {
-  units |>
-    dplyr::mutate(
-      sown_ha = sum(target_ha, na.rm = TRUE),
-      .by = dplyr::all_of(.recon_unit_year_cols())
-    ) |>
-    .recon_attach_cropland(extras$unit_cropland) |>
-    .recon_attach_mc(extras$mc_national) |>
-    dplyr::mutate(
-      cropping_intensity = dplyr::if_else(
-        !is.na(cropland_ha) & cropland_ha > 0,
-        sown_ha / cropland_ha,
-        NA_real_
-      ),
-      intensity_exceeds_mc = cropping_intensity > mc_factor_national
-    )
-}
-
-.recon_attach_cropland <- function(units, unit_cropland) {
-  if (is.null(unit_cropland)) {
-    return(dplyr::mutate(units, cropland_ha = NA_real_))
+    return(list(units = empty_units, production = empty_prod))
   }
-  dplyr::left_join(
-    units,
-    unit_cropland |>
-      tibble::as_tibble() |>
-      dplyr::select(dplyr::all_of(.recon_unit_year_cols()), "cropland_ha"),
-    by = .recon_unit_year_cols(),
-    relationship = "many-to-one"
+
+  yr_key <- as.integer(targets$year)
+  pol_key <- as.character(targets$polity_code)
+  lvl_key <- as.character(targets$level_polity_code)
+  item_key <- as.integer(targets$item_prod_code)
+  area_share <- targets$share
+  target_ha <- targets$target_ha
+  irrig_clip <- targets$irrigation_clipped_ha
+
+  u_keys_dt <- data.table::data.table(
+    year = yr_key,
+    polity_code = pol_key,
+    level_polity_code = lvl_key,
+    item_prod_code = item_key
+  )
+
+  # 1. Attach production shares (many-to-one)
+  if (nrow(production) > 0L) {
+    p_keys_dt <- data.table::data.table(
+      year = as.integer(production$year),
+      polity_code = as.character(production$polity_code),
+      level_polity_code = as.character(production$level_polity_code),
+      item_prod_code = as.integer(production$item_prod_code)
+    )
+    if (vctrs::vec_duplicate_any(p_keys_dt)) {
+      dplyr::left_join(
+        tibble::new_tibble(as.list(u_keys_dt), nrow = n),
+        production,
+        by = unit_cols,
+        relationship = "many-to-one"
+      )
+    }
+    m_prod <- p_keys_dt[u_keys_dt, on = unit_cols, which = TRUE]
+    prod_raw <- production$production_raw[m_prod]
+    prod_basis_in <- production$production_basis[m_prod]
+  } else {
+    prod_raw <- rep(NA_real_, n)
+    prod_basis_in <- rep(NA_character_, n)
+  }
+
+  # 2. Divergence & group-level production divergence TVD on shared group id
+  g_id <- vctrs::vec_group_id(tibble::new_tibble(
+    list(year = yr_key, polity_code = pol_key, item_prod_code = item_key),
+    nrow = n
+  ))
+  common <- !is.na(prod_raw) & !is.na(area_share)
+  div_dt <- data.table::data.table(
+    .g = g_id,
+    n_common = as.integer(common),
+    prod_sum = data.table::fifelse(common, prod_raw, 0),
+    area_sum = data.table::fifelse(common, as.numeric(area_share), 0)
+  )
+  div_agg <- div_dt[,
+    lapply(.SD, sum),
+    by = ".g",
+    .SDcols = c("n_common", "prod_sum", "area_sum")
+  ]
+  m_g <- match(g_id, div_agg[[".g"]])
+  n_common <- div_agg$n_common[m_g]
+  prod_sum <- div_agg$prod_sum[m_g]
+  area_sum <- div_agg$area_sum[m_g]
+
+  usable <- common & n_common > 1L & prod_sum > 0 & area_sum > 0
+  prod_share <- data.table::fifelse(usable, prod_raw / prod_sum, NA_real_)
+  area_renorm <- data.table::fifelse(
+    usable,
+    as.numeric(area_share) / area_sum,
+    NA_real_
+  )
+  share_div <- prod_share - area_renorm
+  yield_ratio <- data.table::fifelse(
+    !is.na(area_renorm) & area_renorm > 0,
+    prod_share / area_renorm,
+    NA_real_
+  )
+  prod_basis <- data.table::fifelse(usable, prod_basis_in, NA_character_)
+
+  has_div <- as.integer(!is.na(share_div))
+  tvd_dt <- data.table::data.table(
+    .g = g_id,
+    .nd = has_div,
+    .sd = data.table::fifelse(has_div == 1L, abs(share_div), 0)
+  )
+  tvd_agg <- tvd_dt[,
+    lapply(.SD, sum),
+    by = ".g",
+    .SDcols = c(".nd", ".sd")
+  ]
+  first_g <- which(!duplicated(g_id))
+  m_tvd <- match(g_id[first_g], tvd_agg[[".g"]])
+  m_div_g <- match(g_id[first_g], div_agg[[".g"]])
+  prod_summary <- tibble::new_tibble(
+    list(
+      year = targets$year[first_g],
+      polity_code = targets$polity_code[first_g],
+      item_prod_code = targets$item_prod_code[first_g],
+      n_units_production = as.integer(div_agg$n_common[m_div_g]),
+      production_divergence_tvd = data.table::fifelse(
+        tvd_agg$.nd[m_tvd] > 0L,
+        0.5 * tvd_agg$.sd[m_tvd],
+        NA_real_
+      )
+    ),
+    nrow = length(first_g)
+  )
+
+  # 3. Combined floor binding & sown area per (year, polity_code, level_polity_code)
+  floor_binding_ha <- data.table::fcoalesce(as.numeric(irrig_clip), 0)
+  floor_binding <- floor_binding_ha > 1e-9
+  uy_id <- vctrs::vec_group_id(tibble::new_tibble(
+    list(year = yr_key, polity_code = pol_key, level_polity_code = lvl_key),
+    nrow = n
+  ))
+  uy_dt <- data.table::data.table(
+    .uy = uy_id,
+    n_floor_binding = as.integer(floor_binding),
+    sown_ha = data.table::fifelse(!is.na(target_ha), as.numeric(target_ha), 0)
+  )
+  uy_agg <- uy_dt[,
+    lapply(.SD, sum),
+    by = ".uy",
+    .SDcols = c("n_floor_binding", "sown_ha")
+  ]
+  m_uy <- match(uy_id, uy_agg[[".uy"]])
+  n_floor_binding <- as.integer(uy_agg$n_floor_binding[m_uy])
+  sown_ha <- uy_agg$sown_ha[m_uy]
+
+  # 4. Attach unit cropland & national multi-cropping factor
+  cropland_ha <- .recon_lookup_cropland(
+    u_keys_dt,
+    extras$unit_cropland,
+    uy_cols
+  )
+  mc_factor_national <- .recon_lookup_mc(yr_key, pol_key, extras$mc_national)
+  cropping_intensity <- data.table::fifelse(
+    !is.na(cropland_ha) & cropland_ha > 0,
+    sown_ha / cropland_ha,
+    NA_real_
+  )
+  intensity_exceeds_mc <- cropping_intensity > mc_factor_national
+
+  # 5. Breach at both factors
+  breach_vals <- .recon_lookup_breach(u_keys_dt, breach, unit_cols, unit_basis)
+
+  out_cols <- list(
+    year = targets$year,
+    polity_code = targets$polity_code,
+    level_polity_code = targets$level_polity_code,
+    item_prod_code = targets$item_prod_code,
+    method_crop_alloc = targets$method_crop_alloc,
+    target_ha = target_ha,
+    area_share = area_share,
+    area_share_renorm = area_renorm,
+    production_share = prod_share,
+    production_basis = prod_basis,
+    share_divergence = share_div,
+    implied_yield_ratio = yield_ratio,
+    floor_binding = floor_binding,
+    floor_binding_ha = floor_binding_ha,
+    n_floor_binding = n_floor_binding,
+    sown_ha = sown_ha,
+    cropland_ha = cropland_ha,
+    cropping_intensity = cropping_intensity,
+    mc_factor_national = mc_factor_national,
+    intensity_exceeds_mc = intensity_exceeds_mc,
+    breach_national_ha = breach_vals$national,
+    breach_unit_ha = breach_vals$unit,
+    breach_in_force_basis = rep(in_force, n)
+  )
+  if (n > 1L) {
+    ord <- order(
+      out_cols$year,
+      out_cols$polity_code,
+      out_cols$item_prod_code,
+      out_cols$level_polity_code,
+      method = "radix"
+    )
+    out_cols <- lapply(out_cols, `[`, ord)
+  }
+  list(
+    units = tibble::new_tibble(out_cols, nrow = n),
+    production = prod_summary
   )
 }
 
-.recon_attach_mc <- function(units, mc) {
+.recon_lookup_cropland <- function(u_keys_dt, unit_cropland, uy_cols) {
+  n <- nrow(u_keys_dt)
+  if (is.null(unit_cropland)) {
+    return(rep(NA_real_, n))
+  }
+  if (nrow(unit_cropland) == 0L) {
+    return(rep(NA_real_, n))
+  }
+  uc_dt <- data.table::data.table(
+    year = as.integer(unit_cropland$year),
+    polity_code = as.character(unit_cropland$polity_code),
+    level_polity_code = as.character(unit_cropland$level_polity_code)
+  )
+  if (vctrs::vec_duplicate_any(uc_dt)) {
+    dplyr::left_join(
+      tibble::new_tibble(as.list(u_keys_dt)[uy_cols], nrow = n),
+      tibble::as_tibble(unit_cropland) |>
+        dplyr::select(dplyr::all_of(uy_cols), "cropland_ha"),
+      by = uy_cols,
+      relationship = "many-to-one"
+    )
+  }
+  m <- uc_dt[u_keys_dt[, uy_cols, with = FALSE], on = uy_cols, which = TRUE]
+  as.numeric(unit_cropland$cropland_ha)[m]
+}
+
+.recon_lookup_mc <- function(yr_key, pol_key, mc) {
+  n <- length(yr_key)
   if (is.null(mc)) {
-    return(dplyr::mutate(units, mc_factor_national = NA_real_))
+    return(rep(NA_real_, n))
   }
   if (!is.data.frame(mc)) {
-    return(dplyr::mutate(units, mc_factor_national = as.numeric(mc)))
+    return(rep(as.numeric(mc), n))
   }
-  dplyr::left_join(
-    units,
-    mc |>
-      tibble::as_tibble() |>
-      dplyr::select("year", "polity_code", mc_factor_national = "mc_factor"),
-    by = c("year", "polity_code"),
-    relationship = "many-to-one"
+  if (nrow(mc) == 0L) {
+    return(rep(NA_real_, n))
+  }
+  mc_keys <- data.table::data.table(
+    year = as.integer(mc$year),
+    polity_code = as.character(mc$polity_code)
   )
+  probe <- data.table::data.table(year = yr_key, polity_code = pol_key)
+  if (vctrs::vec_duplicate_any(mc_keys)) {
+    dplyr::left_join(
+      tibble::new_tibble(as.list(probe), nrow = n),
+      tibble::as_tibble(mc) |>
+        dplyr::select("year", "polity_code", mc_factor_national = "mc_factor"),
+      by = c("year", "polity_code"),
+      relationship = "many-to-one"
+    )
+  }
+  m <- mc_keys[probe, on = c("year", "polity_code"), which = TRUE]
+  as.numeric(mc$mc_factor)[m]
 }
 
-# --- The capacity breach, at both factors ------------------------------------
-
-# The breach table holds only the rows that breached, so a unit-item absent
-# from it exceeded nothing at a basis that WAS scored. Whether the unit
-# basis was scored at all is not in the table: `.capacity_bases()` builds
-# it only where the layer carries a granted depth, which is exactly what
-# the targets say. Zero and NA are different claims and the run decides
-# which one is true.
-.recon_breach_wide <- function(breach) {
-  bases <- .recon_breach_bases()
-  proto <- tibble::tibble(
-    year = integer(),
-    polity_code = character(),
-    level_polity_code = character(),
-    item_prod_code = integer(),
-    breach_national_ha = numeric(),
-    breach_unit_ha = numeric()
-  )
+.recon_lookup_breach <- function(u_keys_dt, breach, unit_cols, unit_basis) {
+  n <- nrow(u_keys_dt)
   if (nrow(breach) == 0L) {
-    return(proto)
+    return(list(
+      national = rep(0, n),
+      unit = rep(if (unit_basis) 0 else NA_real_, n)
+    ))
   }
-  breach |>
-    tibble::as_tibble() |>
-    dplyr::filter(mc_basis %in% bases) |>
-    dplyr::summarise(
-      over_ha = sum(over_ha, na.rm = TRUE),
-      .by = c(.recon_unit_cols(), "mc_basis")
-    ) |>
-    tidyr::pivot_wider(
-      names_from = "mc_basis",
-      values_from = "over_ha",
-      names_glue = "breach_{mc_basis}_ha"
-    ) |>
-    ensure_columns(proto)
+  bases <- .recon_breach_bases()
+  keep <- !is.na(breach$mc_basis) & breach$mc_basis %in% bases
+  if (!any(keep)) {
+    return(list(
+      national = rep(0, n),
+      unit = rep(if (unit_basis) 0 else NA_real_, n)
+    ))
+  }
+  idx <- which(keep)
+  mb <- breach$mc_basis[idx]
+  ov <- as.numeric(breach$over_ha[idx])
+  ov[is.na(ov)] <- 0
+  b_dt <- data.table::data.table(
+    year = as.integer(breach$year[idx]),
+    polity_code = as.character(breach$polity_code[idx]),
+    level_polity_code = as.character(breach$level_polity_code[idx]),
+    item_prod_code = as.integer(breach$item_prod_code[idx]),
+    breach_national_ha = data.table::fifelse(mb == "national", ov, 0),
+    breach_unit_ha = data.table::fifelse(mb == "unit", ov, 0)
+  )
+  b_agg <- b_dt[,
+    lapply(.SD, sum),
+    by = unit_cols,
+    .SDcols = c("breach_national_ha", "breach_unit_ha")
+  ]
+  m <- b_agg[u_keys_dt, on = unit_cols, which = TRUE]
+  nat_v <- data.table::fcoalesce(b_agg$breach_national_ha[m], 0)
+  unit_v <- if (unit_basis) {
+    data.table::fcoalesce(b_agg$breach_unit_ha[m], 0)
+  } else {
+    rep(NA_real_, n)
+  }
+  list(national = nat_v, unit = unit_v)
 }
 
 .recon_breach_bases <- function() {
@@ -939,53 +1347,6 @@ unit_cropland_extent <- function(allocation_layer, gridded_cropland) {
   in_force
 }
 
-.recon_breach_defaults <- function(units, targets, breach) {
-  unit_basis <- any(!is.na(targets$level_polity_code))
-  # Resolved BEFORE the mutate: a condition raised inside one is rewrapped
-  # by dplyr in its own class, and a caller cannot then catch the one this
-  # function actually signalled.
-  in_force <- .recon_in_force(breach)
-  dplyr::mutate(
-    units,
-    breach_national_ha = dplyr::coalesce(breach_national_ha, 0),
-    breach_unit_ha = dplyr::if_else(
-      rep(unit_basis, dplyr::n()),
-      dplyr::coalesce(breach_unit_ha, 0),
-      NA_real_
-    ),
-    # A property of the run, not of the row: every unit is judged against
-    # the same basis, so the column is constant rather than absent
-    # wherever a unit happened not to breach.
-    breach_in_force_basis = in_force
-  )
-}
-
-.recon_units_out <- function(units) {
-  dplyr::select(
-    units,
-    dplyr::all_of(.recon_unit_cols()),
-    "method_crop_alloc",
-    "target_ha",
-    "area_share",
-    "area_share_renorm",
-    "production_share",
-    "production_basis",
-    "share_divergence",
-    "implied_yield_ratio",
-    "floor_binding",
-    "floor_binding_ha",
-    "n_floor_binding",
-    "sown_ha",
-    "cropland_ha",
-    "cropping_intensity",
-    "mc_factor_national",
-    "intensity_exceeds_mc",
-    "breach_national_ha",
-    "breach_unit_ha",
-    "breach_in_force_basis"
-  )
-}
-
 # --- Production-implied shares -----------------------------------------------
 
 # Values where the group reports any, and otherwise the producers' own
@@ -1000,30 +1361,50 @@ unit_cropland_extent <- function(allocation_layer, gridded_cropland) {
     production_raw = numeric(),
     production_basis = character()
   )
-  rows <- dplyr::filter(shares, indicator_used == "production")
-  if (nrow(rows) == 0L) {
+  keep <- !is.na(shares$indicator_used) & shares$indicator_used == "production"
+  if (!any(keep)) {
     return(proto)
   }
-  rows |>
-    dplyr::mutate(
-      n_valued = sum(!is.na(value)),
-      value_sum = sum(value, na.rm = TRUE),
-      n_declared = sum(!is.na(share)),
-      .by = dplyr::all_of(.recon_group_cols())
-    ) |>
-    dplyr::mutate(
-      production_basis = dplyr::case_when(
-        n_valued > 0L & value_sum > 0 ~ "value",
-        n_declared > 0L ~ "declared",
-        .default = NA_character_
-      ),
-      production_raw = dplyr::case_when(
-        production_basis == "value" ~ value / value_sum,
-        production_basis == "declared" ~ share,
-        .default = NA_real_
-      )
-    ) |>
-    dplyr::select(dplyr::all_of(names(proto)))
+  idx <- which(keep)
+  grp_cols <- .recon_group_cols()
+  val <- shares$value[idx]
+  sh <- shares$share[idx]
+  has_val <- as.integer(!is.na(val))
+  has_sh <- as.integer(!is.na(sh))
+  dt <- data.table::data.table(
+    year = shares$year[idx],
+    polity_code = shares$polity_code[idx],
+    item_prod_code = shares$item_prod_code[idx],
+    .nv = has_val,
+    .vs = data.table::fifelse(has_val == 1L, val, 0),
+    .nd = has_sh
+  )
+  agg <- dt[, lapply(.SD, sum), by = grp_cols, .SDcols = c(".nv", ".vs", ".nd")]
+  m <- agg[dt[, grp_cols, with = FALSE], on = grp_cols, which = TRUE]
+  nv <- agg$.nv[m]
+  vs <- agg$.vs[m]
+  nd <- agg$.nd[m]
+
+  use_val <- nv > 0L & vs > 0
+  use_dec <- !use_val & nd > 0L
+  basis <- rep(NA_character_, length(idx))
+  basis[use_dec] <- "declared"
+  basis[use_val] <- "value"
+  raw <- rep(NA_real_, length(idx))
+  raw[use_dec] <- sh[use_dec]
+  raw[use_val] <- val[use_val] / vs[use_val]
+
+  tibble::new_tibble(
+    list(
+      year = shares$year[idx],
+      polity_code = shares$polity_code[idx],
+      level_polity_code = shares$level_polity_code[idx],
+      item_prod_code = shares$item_prod_code[idx],
+      production_raw = raw,
+      production_basis = basis
+    ),
+    nrow = length(idx)
+  )
 }
 
 # --- Interior bridges --------------------------------------------------------
@@ -1056,12 +1437,20 @@ unit_cropland_extent <- function(allocation_layer, gridded_cropland) {
 # across a year its siblings reported is a unit-level gap, not a gap in
 # the (container, item) series the plan asks about.
 .recon_series_years <- function(area) {
-  area |>
-    dplyr::summarise(
-      observed = any(!is.na(treatment) & treatment == "observed"),
-      .by = c("polity_code", "item_prod_code", "year")
-    ) |>
-    dplyr::arrange(polity_code, item_prod_code, year)
+  dt <- data.table::data.table(
+    polity_code = area$polity_code,
+    item_prod_code = area$item_prod_code,
+    year = area$year,
+    observed = as.integer(!is.na(area$treatment) & area$treatment == "observed")
+  )
+  agg <- dt[,
+    lapply(.SD, max),
+    by = c("polity_code", "item_prod_code", "year"),
+    .SDcols = "observed"
+  ]
+  data.table::setorderv(agg, c("polity_code", "item_prod_code", "year"))
+  data.table::set(agg, j = "observed", value = agg$observed > 0L)
+  tibble::new_tibble(as.list(agg), nrow = nrow(agg))
 }
 
 .recon_carried_runs <- function(years, area) {
