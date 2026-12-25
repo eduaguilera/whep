@@ -732,3 +732,385 @@ testthat::test_that("diagnose_humified_weighting collapses 4+ polities, preserve
   testthat::expect_null(attr(res$by_land_use, ".internal.selfref"))
   testthat::expect_null(attr(res$cells, ".internal.selfref"))
 })
+
+testthat::test_that("diagnose_humified_weighting obeys covariance, scale, order, and NA/zero invariants", {
+  # 1-polity duplicate-row pool (n_input_rows = 2, n_input_polities = 1),
+  # 3-polity pool (exercises 3-code collapse branch), and unequal weights.
+  ci <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~year, ~land_use,   ~c_input_mgc_ha_yr, ~humified_fraction, ~group_area_ha,
+    10.25, 51.25, "F78-1949-1990", 1989L, "cropland",  1.0,                0.10,               200,
+    10.25, 51.25, "F78-1949-1990", 1989L, "cropland",  4.0,                0.30,               300,
+    11.25, 51.25, "C-1900-2000",   1989L, "grassland", 1.5,                0.12,               100,
+    11.25, 51.25, "A-1900-2000",   1989L, "grassland", 3.5,                0.24,               200,
+    11.25, 51.25, "B-1900-2000",   1989L, "grassland", 5.5,                0.36,               300
+  )
+  march <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~year, ~land_use,   ~area_ha,
+    10.25, 51.25, "DEU-1990-2025", 1989L, "cropland",  500,
+    11.25, 51.25, "DEU-1990-2025", 1989L, "grassland", 600
+  )
+
+  d_base <- whep::diagnose_humified_weighting(ci, march)
+  testthat::expect_identical(nrow(d_base$cells), 2L)
+
+  r_dup <- dplyr::filter(d_base$cells, .data$lon == 10.25)
+  testthat::expect_identical(r_dup$n_input_rows, 2L)
+  testthat::expect_identical(r_dup$n_input_polities, 1L)
+  testthat::expect_identical(r_dup$input_polities, "F78-1949-1990")
+
+  r_tri <- dplyr::filter(d_base$cells, .data$lon == 11.25)
+  testthat::expect_identical(r_tri$n_input_rows, 3L)
+  testthat::expect_identical(r_tri$n_input_polities, 3L)
+  testthat::expect_identical(
+    r_tri$input_polities,
+    "A-1900-2000;B-1900-2000;C-1900-2000"
+  )
+
+  # Exact weighted covariance identity: discrepancy_area_w == sum(w * (h - h_bar) * (c - c_bar))
+  w_tri <- c(100, 200, 300)
+  c_tri <- c(1.5, 3.5, 5.5)
+  h_tri <- c(0.12, 0.24, 0.36)
+  c_bar <- sum(w_tri * c_tri) / sum(w_tri)
+  h_bar <- sum(w_tri * h_tri) / sum(w_tri)
+  cov_w <- sum(w_tri * (h_tri - h_bar) * (c_tri - c_bar))
+  testthat::expect_equal(r_tri$discrepancy_area_w, cov_w, tolerance = 1e-12)
+  testthat::expect_lte(max(abs(d_base$cells$discrepancy_cmass_w)), 1e-12)
+
+  # Weight scale invariance: scaling group_area_ha by k preserves densities & Tg C shifts
+  ci_scaled <- dplyr::mutate(ci, group_area_ha = .data$group_area_ha * 7.5)
+  d_scaled <- whep::diagnose_humified_weighting(ci_scaled, march)
+  testthat::expect_equal(
+    d_scaled$cells$humified_frac_area,
+    d_base$cells$humified_frac_area,
+    tolerance = 1e-14
+  )
+  testthat::expect_equal(
+    d_scaled$cells$humified_frac_cmass,
+    d_base$cells$humified_frac_cmass,
+    tolerance = 1e-14
+  )
+  testthat::expect_equal(
+    d_scaled$cells$humified_c_diff_tgc_yr,
+    d_base$cells$humified_c_diff_tgc_yr,
+    tolerance = 1e-14
+  )
+  testthat::expect_equal(
+    d_scaled$cells$weight_sum,
+    d_base$cells$weight_sum * 7.5,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    d_scaled$cells$discrepancy_area_w,
+    d_base$cells$discrepancy_area_w * 7.5,
+    tolerance = 1e-12
+  )
+
+  # Row-order invariance across reversed inputs
+  d_rev <- whep::diagnose_humified_weighting(
+    ci[rev(seq_len(nrow(ci))), ],
+    march[rev(seq_len(nrow(march))), ]
+  )
+  testthat::expect_identical(d_rev$cells, d_base$cells)
+  testthat::expect_identical(d_rev$by_land_use, d_base$by_land_use)
+  testthat::expect_identical(d_rev$summary, d_base$summary)
+
+  # All-zero group_area_ha falls back to equal weights (w = 1 per row)
+  ci_zero_w <- dplyr::mutate(ci[seq_len(2L), ], group_area_ha = 0)
+  d_zero_w <- whep::diagnose_humified_weighting(ci_zero_w, march[1L, ])
+  testthat::expect_equal(d_zero_w$cells$weight_sum, 2, tolerance = 1e-14)
+  testthat::expect_equal(
+    d_zero_w$cells$c_input_mgc_ha_yr,
+    2.5,
+    tolerance = 1e-14
+  )
+  testthat::expect_lte(abs(d_zero_w$cells$discrepancy_cmass_w), 1e-12)
+
+  # One-NA and all-NA c_input_mgc_ha_yr, plus zero-C with one-NA humified_fraction
+  ci_na_c <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~year, ~land_use,   ~c_input_mgc_ha_yr, ~humified_fraction, ~group_area_ha,
+    10.25, 51.25, "F78-1949-1990", 1989L, "cropland",  NA_real_,           0.10,               600,
+    10.25, 51.25, "F77-1949-1990", 1989L, "cropland",  5.0,                0.35,               400,
+    11.25, 51.25, "F78-1949-1990", 1989L, "grassland", NA_real_,           0.10,               600,
+    11.25, 51.25, "F77-1949-1990", 1989L, "grassland", NA_real_,           0.35,               400,
+    12.25, 51.25, "F78-1949-1990", 1989L, "natural",   0.0,                NA_real_,           100,
+    12.25, 51.25, "F77-1949-1990", 1989L, "natural",   0.0,                0.30,               300
+  )
+  march_na <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~year, ~land_use,   ~area_ha,
+    10.25, 51.25, "DEU-1990-2025", 1989L, "cropland",  1000,
+    11.25, 51.25, "DEU-1990-2025", 1989L, "grassland", 1000,
+    12.25, 51.25, "DEU-1990-2025", 1989L, "natural",   400
+  )
+  testthat::expect_no_warning(
+    d_na <- whep::diagnose_humified_weighting(ci_na_c, march_na)
+  )
+  testthat::expect_identical(nrow(d_na$cells), 3L)
+  testthat::expect_true(all(is.finite(d_na$cells$humified_frac_cmass)))
+  testthat::expect_lte(max(abs(d_na$cells$discrepancy_cmass_w)), 1e-12)
+
+  # Bit-for-bit parity with .cb_align_c_inputs_to_march() on zero-C + one-NA hf
+  al_a <- whep:::.cb_align_c_inputs_to_march(
+    ci_na_c[5:6, ],
+    march_na[3L, ],
+    humified_weighting = "area"
+  )$c_inputs
+  al_c <- whep:::.cb_align_c_inputs_to_march(
+    ci_na_c[5:6, ],
+    march_na[3L, ],
+    humified_weighting = "c_mass"
+  )$c_inputs
+  nat_row <- dplyr::filter(d_na$cells, .data$land_use == "natural")
+  testthat::expect_equal(
+    nat_row$humified_frac_area,
+    al_a$humified_fraction,
+    tolerance = 1e-14
+  )
+  testthat::expect_equal(
+    nat_row$humified_frac_cmass,
+    al_c$humified_fraction,
+    tolerance = 1e-14
+  )
+})
+
+testthat::test_that("diagnose_humified_weighting supports march grid variants, area_code, and 0-row march", {
+  ci <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~year, ~land_use,  ~c_input_mgc_ha_yr, ~humified_fraction, ~group_area_ha,
+    10.25, 51.25, "F78-1949-1990", 1989L, "cropland", 1.0,                0.10,               600,
+    10.25, 51.25, "F77-1949-1990", 1989L, "cropland", 5.0,                0.35,               400
+  )
+  full_march <- tibble::tibble(
+    lon = 10.25,
+    lat = 51.25,
+    polity_code = "DEU-1990-2025",
+    year = 1989L,
+    land_use = "cropland",
+    area_ha = 1000
+  )
+  d_full <- whep::diagnose_humified_weighting(ci, full_march)
+
+  # Static land-use march (land_use + area_ha, no year)
+  march_lu_only <- dplyr::select(full_march, -"year")
+  d_lu <- whep::diagnose_humified_weighting(ci, march_lu_only)
+  testthat::expect_equal(
+    d_lu$cells$target_area_ha,
+    d_full$cells$target_area_ha,
+    tolerance = 1e-14
+  )
+  testthat::expect_equal(
+    d_lu$cells$humified_c_diff_tgc_yr,
+    d_full$cells$humified_c_diff_tgc_yr,
+    tolerance = 1e-14
+  )
+
+  # Yearly cell march (year + area_ha, no land_use)
+  march_yr_only <- dplyr::select(full_march, -"land_use")
+  d_yr <- whep::diagnose_humified_weighting(ci, march_yr_only)
+  testthat::expect_equal(
+    d_yr$cells$target_area_ha,
+    1000,
+    tolerance = 1e-14
+  )
+  testthat::expect_equal(
+    d_yr$cells$humified_c_diff_tgc_yr,
+    d_full$cells$humified_c_diff_tgc_yr,
+    tolerance = 1e-14
+  )
+
+  # c_inputs without group_area_ha column falls back to equal weights (w = 1)
+  ci_no_ga <- dplyr::select(ci, -"group_area_ha")
+  d_no_ga <- whep::diagnose_humified_weighting(ci_no_ga, full_march)
+  testthat::expect_equal(d_no_ga$cells$weight_sum, 2, tolerance = 1e-14)
+  testthat::expect_equal(d_no_ga$cells$target_area_ha, 1000, tolerance = 1e-14)
+  testthat::expect_lte(abs(d_no_ga$cells$discrepancy_cmass_w), 1e-12)
+
+  # c_inputs keyed on area_code resolves via .cb_to_polity_only()
+  ci_ac <- tibble::tribble(
+    ~lon,  ~lat,  ~area_code, ~year, ~land_use,  ~c_input_mgc_ha_yr, ~humified_fraction, ~group_area_ha,
+    10.25, 51.25, 68L,        1989L, "cropland", 1.0,                0.10,               600,
+    10.25, 51.25, 203L,       1989L, "cropland", 5.0,                0.35,               400
+  )
+  d_ac <- whep::diagnose_humified_weighting(ci_ac, full_march)
+  testthat::expect_identical(d_ac$cells$n_input_polities, 2L)
+  testthat::expect_equal(
+    d_ac$cells$humified_frac_diff,
+    d_full$cells$humified_frac_diff,
+    tolerance = 1e-14
+  )
+
+  # 0-row march returns clean empty cells/by_land_use and retains input cell count
+  d_empty_m <- whep::diagnose_humified_weighting(ci, full_march[0L, ])
+  testthat::expect_identical(nrow(d_empty_m$cells), 0L)
+  testthat::expect_identical(nrow(d_empty_m$by_land_use), 0L)
+  testthat::expect_identical(d_empty_m$summary$n_total_input_cells, 1L)
+  testthat::expect_identical(d_empty_m$summary$n_multi_row_groups, 0L)
+
+  # Single unmatched input row (no multi-row pool) yields 0 multi-row groups
+  d_single <- whep::diagnose_humified_weighting(ci[1L, ], full_march)
+  testthat::expect_identical(nrow(d_single$cells), 0L)
+  testthat::expect_identical(d_single$summary$n_total_input_cells, 1L)
+
+  # Unmatched cell coordinates absent from march yields 0 multi-row groups
+  ci_miss <- dplyr::mutate(ci, lon = 99.25)
+  d_miss <- whep::diagnose_humified_weighting(ci_miss, full_march)
+  testthat::expect_identical(nrow(d_miss$cells), 0L)
+  testthat::expect_identical(d_miss$summary$n_multi_row_groups, 0L)
+})
+
+testthat::test_that("diagnose_humified_weighting handles data.table immutability and restricted march", {
+  ci <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~year, ~land_use,  ~c_input_mgc_ha_yr, ~humified_fraction, ~group_area_ha,
+    10.25, 51.25, "F78-1949-1990", 1989L, "cropland", 1.0,                0.10,               600,
+    10.25, 51.25, "F77-1949-1990", 1989L, "cropland", 5.0,                0.35,               400
+  )
+  march <- tibble::tibble(
+    lon = 10.25,
+    lat = 51.25,
+    polity_code = "DEU-1990-2025",
+    year = 1989L,
+    land_use = "cropland",
+    area_ha = 1000
+  )
+
+  d_tbl <- whep::diagnose_humified_weighting(ci, march)
+  dt_ci <- data.table::as.data.table(ci)
+  dt_m <- data.table::as.data.table(march)
+  snap_ci <- serialize(dt_ci, NULL)
+  snap_m <- serialize(dt_m, NULL)
+
+  d_dt <- whep::diagnose_humified_weighting(dt_ci, dt_m)
+  testthat::expect_identical(serialize(dt_ci, NULL), snap_ci)
+  testthat::expect_identical(serialize(dt_m, NULL), snap_m)
+  testthat::expect_identical(d_dt$summary, d_tbl$summary)
+  testthat::expect_identical(d_dt$by_land_use, d_tbl$by_land_use)
+  testthat::expect_identical(d_dt$cells, d_tbl$cells)
+  testthat::expect_null(attr(d_dt$summary, ".internal.selfref"))
+  testthat::expect_null(attr(d_dt$by_land_use, ".internal.selfref"))
+  testthat::expect_null(attr(d_dt$cells, ".internal.selfref"))
+
+  # Restricted march propagates provenance on both non-empty and 0-row outputs
+  march_r <- dplyr::mutate(march, data_access = "restricted")
+  d_r <- whep::diagnose_humified_weighting(ci, march_r)
+  testthat::expect_identical(whep::whep_data_access(d_r$summary), "restricted")
+  testthat::expect_identical(
+    whep::whep_data_access(d_r$by_land_use),
+    "restricted"
+  )
+  testthat::expect_identical(whep::whep_data_access(d_r$cells), "restricted")
+  testthat::expect_error(
+    whep::whep_assert_publishable(d_r$summary),
+    class = "whep_restricted_publish"
+  )
+
+  d_r_empty <- whep::diagnose_humified_weighting(ci[0L, ], march_r)
+  testthat::expect_identical(
+    whep::whep_data_access(d_r_empty$summary),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(d_r_empty$cells),
+    "restricted"
+  )
+})
+
+testthat::test_that("diagnose_humified_weighting validates climate/clay/march args and mocks build_carbon_balance", {
+  ci <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~year, ~land_use,  ~c_input_mgc_ha_yr, ~humified_fraction, ~group_area_ha,
+    10.25, 51.25, "F78-1949-1990", 1989L, "cropland", 1.0,                0.10,               600,
+    10.25, 51.25, "F77-1949-1990", 1989L, "cropland", 5.0,                0.35,               400
+  )
+  march <- tibble::tibble(
+    lon = 10.25,
+    lat = 51.25,
+    polity_code = "DEU-1990-2025",
+    year = 1989L,
+    land_use = "cropland",
+    area_ha = 1000
+  )
+  clim_no_clay <- tibble::tibble(
+    lon = 10.25,
+    lat = 51.25,
+    polity_code = "DEU-1990-2025",
+    year = 1989L,
+    climate_modifier = 0.85
+  )
+  clay_tbl <- tibble::tibble(lon = 10.25, lat = 51.25, clay_pct = 22.0)
+
+  testthat::expect_error(
+    whep::diagnose_humified_weighting(ci, "not_a_df"),
+    class = "whep_chw_invalid_input"
+  )
+  testthat::expect_error(
+    whep::diagnose_humified_weighting(ci, march, climate = "not_a_df"),
+    class = "whep_chw_invalid_input"
+  )
+  testthat::expect_error(
+    whep::diagnose_humified_weighting(
+      ci,
+      march,
+      climate = clim_no_clay,
+      clay = "not_a_df"
+    ),
+    class = "whep_chw_invalid_input"
+  )
+
+  # Mock build_carbon_balance() to verify default model = "hsoc", clay forwarding,
+  # and exact soc_comparison diff/summary arithmetic offline.
+  calls <- new.env(parent = emptyenv())
+  calls$log <- list()
+  testthat::local_mocked_bindings(
+    build_carbon_balance = function(
+      model,
+      data,
+      humified_weighting,
+      block_years
+    ) {
+      calls$log[[length(calls$log) + 1L]] <- list(
+        model = model,
+        hw = humified_weighting,
+        block_years = block_years,
+        has_clay = !is.null(data$clay)
+      )
+      shift <- if (identical(humified_weighting, "c_mass")) 2.5 else 0
+      tibble::tribble(
+        ~lon,  ~lat,  ~polity_code,    ~land_use,  ~year, ~area_ha, ~stock_mgc_ha, ~rate_mgc_ha, ~son_change_kgn_ha,
+        10.25, 51.25, "DEU-1990-2025", "cropland", 1989L, 1000,     40 + shift,    0.2 + shift / 10, 10 + shift,
+        10.25, 51.25, "DEU-1990-2025", "cropland", 1990L, 1000,     41 + 2 * shift, 0.3 + shift / 5,  12 + 2 * shift
+      )
+    },
+    .package = "whep"
+  )
+
+  res <- whep::diagnose_humified_weighting(
+    ci,
+    march,
+    model = NULL,
+    climate = clim_no_clay,
+    clay = clay_tbl
+  )
+  testthat::expect_identical(length(calls$log), 2L)
+  testthat::expect_identical(calls$log[[1L]]$model, "hsoc")
+  testthat::expect_identical(calls$log[[1L]]$hw, "area")
+  testthat::expect_identical(calls$log[[2L]]$hw, "c_mass")
+  testthat::expect_true(is.infinite(calls$log[[1L]]$block_years))
+  testthat::expect_true(calls$log[[1L]]$has_clay)
+
+  sc <- res$soc_comparison
+  testthat::expect_identical(sc$model, "hsoc")
+  testthat::expect_identical(sc$summary$n_rows, 2L)
+  testthat::expect_identical(sc$summary$n_affected_rows, 2L)
+  testthat::expect_identical(sc$summary$end_year, 1990L)
+  testthat::expect_equal(sc$summary$max_abs_stock_diff_mgc_ha, 5.0)
+  testthat::expect_equal(sc$summary$mean_abs_stock_diff_mgc_ha, 3.75)
+  testthat::expect_equal(sc$summary$max_abs_rate_diff_mgc_ha, 0.5)
+  testthat::expect_equal(sc$summary$max_abs_son_diff_kgn_ha, 5.0)
+  testthat::expect_equal(
+    sc$summary$end_year_net_stock_diff_tgc,
+    5.0 * 1000 / 1e6,
+    tolerance = 1e-14
+  )
+  testthat::expect_equal(
+    sc$summary$end_year_abs_stock_diff_tgc,
+    5.0 * 1000 / 1e6,
+    tolerance = 1e-14
+  )
+})

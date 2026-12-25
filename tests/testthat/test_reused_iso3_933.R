@@ -405,3 +405,302 @@ testthat::test_that("invalid policies and inputs abort cleanly", {
     "iso3c"
   )
 })
+
+testthat::test_that("reused ISO3 disambiguation handles transition years and interval tie-breaking", {
+  # Half-open [start_year, end_year) transition boundaries on real polities
+  res_real <- whep:::.ri3_resolve_iso3_year_polity(
+    c("SDN", "SDN", "SSD", "SSD", "SRB", "SRB", "XKX", "XKX", "XKX"),
+    c(2010L, 2011L, 2010L, 2011L, 2007L, 2008L, 1990L, 2008L, 2035L)
+  )
+  testthat::expect_identical(
+    res_real,
+    c(
+      "SUD-1956-2011",
+      "SDN-2011-2025",
+      "SSD-2011-2025",
+      "SSD-2011-2025",
+      "SRB-2006-2008",
+      "SRB-2008-2025",
+      "KOS-2008-2025",
+      "KOS-2008-2025",
+      "KOS-2008-2025"
+    )
+  )
+
+  # Pakistan partition boundary: 1970 active on PAK-1949-1971, 1971 switches
+  pak_70_71 <- whep:::.ri3_resolve_iso3_year_polity(
+    c("PAK", "PAK"),
+    c(1970L, 1971L)
+  )
+  testthat::expect_identical(pak_70_71[[1L]], "PAK-1949-1971")
+  testthat::expect_false(identical(pak_70_71[[2L]], "PAK-1949-1971"))
+  testthat::expect_true(startsWith(pak_70_71[[2L]], "PAK-"))
+
+  # Empty, NA, and unknown ISO3 inputs resolve cleanly without error
+  testthat::expect_identical(
+    whep:::.ri3_resolve_iso3_year_polity(character(0), integer(0)),
+    character(0)
+  )
+  testthat::expect_identical(
+    whep:::.ri3_resolve_iso3_year_polity(
+      c(NA_character_, "SDN", "ZZZ"),
+      c(2010L, NA_integer_, 2010L)
+    ),
+    c(NA_character_, NA_character_, NA_character_)
+  )
+
+  # Synthetic tie-breaking across active overlap, future fallback, and past fallback
+  pol_ov <- tibble::tribble(
+    ~polity_code,    ~polity_name, ~iso3_code, ~start_year, ~end_year, ~successor,
+    "AAA-1900-2025", "Long",       "AAA",      1900L,       2025L,     NA_character_,
+    "AAA-2000-2025", "Short",      "AAA",      2000L,       2025L,     NA_character_,
+    "AAA-1950-2010", "EarlierEnd", "AAA",      1950L,       2010L,     NA_character_,
+    "BBB-1980-2010", "B1",         "BBB",      1980L,       2010L,     NA_character_,
+    "BBB-1980-2020", "B2",         "BBB",      1980L,       2020L,     NA_character_
+  )
+  # Active in 2005: latest end_year (2025), then shortest span (25 vs 125)
+  testthat::expect_identical(
+    whep:::.ri3_resolve_iso3_year_polity("AAA", 2005L, polities = pol_ov),
+    "AAA-2000-2025"
+  )
+  # Future in 1850: nearest start_year (1900)
+  testthat::expect_identical(
+    whep:::.ri3_resolve_iso3_year_polity("AAA", 1850L, polities = pol_ov),
+    "AAA-1900-2025"
+  )
+  # Future tie on start_year in 1970: latest end_year (2020 vs 2010)
+  testthat::expect_identical(
+    whep:::.ri3_resolve_iso3_year_polity("BBB", 1970L, polities = pol_ov),
+    "BBB-1980-2020"
+  )
+  # Past in 2030: most recently ended (2025), then latest start_year (2000)
+  testthat::expect_identical(
+    whep:::.ri3_resolve_iso3_year_polity("AAA", 2030L, polities = pol_ov),
+    "AAA-2000-2025"
+  )
+})
+
+testthat::test_that("diagnose_reused_iso3_partitions obeys set, WPP mass, alias, and cycle invariants", {
+  diag_tbl <- whep::diagnose_reused_iso3_partitions()
+  split_csv <- function(x) {
+    if (is.na(x) || !nzchar(x)) {
+      character(0)
+    } else {
+      strsplit(x, ", ", fixed = TRUE)[[1L]]
+    }
+  }
+
+  # Set-theoretic invariants across every partition row
+  for (i in seq_len(nrow(diag_tbl))) {
+    s_set <- split_csv(diag_tbl$iso3_stop[[i]])
+    d_set <- split_csv(diag_tbl$iso3_descend[[i]])
+    r_set <- split_csv(diag_tbl$recovered_iso3[[i]])
+    u_set <- split_csv(diag_tbl$unreached_iso3[[i]])
+
+    testthat::expect_identical(length(s_set), diag_tbl$n_iso3_stop[[i]])
+    testthat::expect_identical(length(d_set), diag_tbl$n_iso3_descend[[i]])
+    testthat::expect_true(all(s_set %in% d_set))
+    testthat::expect_identical(r_set, sort(setdiff(d_set, s_set)))
+    testthat::expect_identical(
+      length(r_set),
+      diag_tbl$n_iso3_descend[[i]] - diag_tbl$n_iso3_stop[[i]]
+    )
+    testthat::expect_identical(length(intersect(u_set, d_set)), 0L)
+  }
+
+  # Alias normalization: iso3_codes with "XKX" matches "KOS" identically
+  d_xkx <- whep::diagnose_reused_iso3_partitions(
+    iso3_codes = c("SRB", "XKX"),
+    crosswalk = NULL
+  )
+  d_kos <- whep::diagnose_reused_iso3_partitions(
+    iso3_codes = c("SRB", "KOS"),
+    crosswalk = NULL
+  )
+  testthat::expect_identical(d_xkx, d_kos)
+
+  # Duplicate WPP rows (including mixed XKX + KOS in same year) sum cleanly
+  # and satisfy pop_descend >= pop_stop, pop_diff, pop_pct_diff, and span bounds.
+  wpp_dup <- tibble::tribble(
+    ~year, ~iso3c, ~population,
+    2007L, "SRB",  4000000,
+    2007L, "SRB",  3480000,
+    2007L, "XKX",  1000000,
+    2007L, "KOS",   807000,
+    2010L, "SDN", 35400000,
+    2010L, "SSD",  9740000
+  )
+  d_wpp <- whep::diagnose_reused_iso3_partitions(
+    wpp_population = wpp_dup,
+    crosswalk = NULL
+  )
+  srb_row <- dplyr::filter(d_wpp, .data$polity_code == "SRB-2006-2008")
+  testthat::expect_equal(srb_row$pop_stop, 7480000)
+  testthat::expect_equal(srb_row$pop_descend, 7480000 + 1807000)
+  testthat::expect_equal(srb_row$pop_diff, 1807000)
+  testthat::expect_equal(
+    srb_row$pop_pct_diff,
+    100 * 1807000 / 7480000,
+    tolerance = 1e-12
+  )
+
+  has_pop <- !is.na(d_wpp$pop_year)
+  testthat::expect_true(all(
+    d_wpp$pop_year[has_pop] >= d_wpp$start_year[has_pop] &
+      d_wpp$pop_year[has_pop] < d_wpp$end_year[has_pop]
+  ))
+  has_both <- !is.na(d_wpp$pop_stop) & !is.na(d_wpp$pop_descend)
+  testthat::expect_true(all(
+    d_wpp$pop_descend[has_both] >= d_wpp$pop_stop[has_both]
+  ))
+  testthat::expect_equal(
+    d_wpp$pop_diff[has_both],
+    d_wpp$pop_descend[has_both] - d_wpp$pop_stop[has_both],
+    tolerance = 1e-12
+  )
+
+  # Cyclic successor graph terminates cleanly and still recovers sibling ISO3
+  pol_cyc <- tibble::tribble(
+    ~polity_code,    ~polity_name, ~iso3_code, ~start_year, ~end_year, ~successor,
+    "AAA-1900-2000", "A1",         "AAA",      1900L,       2000L,     "AAA-2000-2025; BBB-2000-2025",
+    "AAA-2000-2025", "A2",         "AAA",      2000L,       2025L,     "AAA-1900-2000",
+    "BBB-2000-2025", "B2",         "BBB",      2000L,       2025L,     NA_character_
+  )
+  d_cyc <- whep::diagnose_reused_iso3_partitions(
+    iso3_codes = c("AAA", "BBB"),
+    polities = pol_cyc,
+    crosswalk = NULL
+  )
+  testthat::expect_identical(nrow(d_cyc), 1L)
+  testthat::expect_identical(d_cyc$iso3_stop, "AAA")
+  testthat::expect_identical(d_cyc$iso3_descend, "AAA, BBB")
+  testthat::expect_identical(d_cyc$recovered_iso3, "BBB")
+  testthat::expect_true(is.na(d_cyc$unreached_iso3))
+})
+
+testthat::test_that("diagnose_reused_iso3_partitions handles sfc, data.table, empty/bad WPP, validation, and mocked reader", {
+  # Geometry-carrying sf-like polities table strips sfc cleanly without sf package
+  pol_sfc <- whep::polities
+  attr(pol_sfc, "sf_column") <- "geom"
+  pol_sfc$geom <- structure(
+    vector("list", nrow(pol_sfc)),
+    class = c("sfc_MULTIPOLYGON", "sfc")
+  )
+  d_plain <- whep::diagnose_reused_iso3_partitions(crosswalk = NULL)
+  d_sfc <- whep::diagnose_reused_iso3_partitions(
+    polities = pol_sfc,
+    crosswalk = NULL
+  )
+  testthat::expect_identical(d_sfc, d_plain)
+
+  # data.table inputs preserve immutability, match tibble output, leak no selfref
+  wpp_small <- tibble::tibble(
+    year = c(2010L, 2010L),
+    iso3c = c("SDN", "SSD"),
+    population = c(35400000, 9740000)
+  )
+  dt_pol <- data.table::as.data.table(whep::polities)
+  dt_wpp <- data.table::as.data.table(wpp_small)
+  dt_cw <- data.table::as.data.table(whep::polity_area_crosswalk)
+  snap_pol <- serialize(dt_pol, NULL)
+  snap_wpp <- serialize(dt_wpp, NULL)
+  snap_cw <- serialize(dt_cw, NULL)
+
+  d_tbl <- whep::diagnose_reused_iso3_partitions(wpp_population = wpp_small)
+  d_dt <- whep::diagnose_reused_iso3_partitions(
+    wpp_population = dt_wpp,
+    polities = dt_pol,
+    crosswalk = dt_cw
+  )
+  testthat::expect_identical(serialize(dt_pol, NULL), snap_pol)
+  testthat::expect_identical(serialize(dt_wpp, NULL), snap_wpp)
+  testthat::expect_identical(serialize(dt_cw, NULL), snap_cw)
+  testthat::expect_identical(d_dt, d_tbl)
+  testthat::expect_null(attr(d_dt, ".internal.selfref"))
+
+  # 0-row crosswalk, 0-row WPP, and non-positive/NA/Inf WPP rows stay clean
+  d_cw0 <- whep::diagnose_reused_iso3_partitions(
+    crosswalk = whep::polity_area_crosswalk[0L, ]
+  )
+  testthat::expect_false(any(d_cw0$in_crosswalk))
+  testthat::expect_true(all(is.na(d_cw0$crosswalk_dependents)))
+
+  d_wpp0 <- whep::diagnose_reused_iso3_partitions(
+    wpp_population = wpp_small[0L, ],
+    crosswalk = NULL
+  )
+  testthat::expect_true(all(is.na(d_wpp0$pop_year)))
+  testthat::expect_true(all(is.na(d_wpp0$pop_diff)))
+
+  wpp_nonpos <- tibble::tibble(
+    year = c(2010L, 2010L, 2010L, 2010L),
+    iso3c = c("SDN", "SSD", "PAK", "BGD"),
+    population = c(0, -10, NA_real_, Inf)
+  )
+  testthat::expect_no_warning(
+    d_np <- whep::diagnose_reused_iso3_partitions(
+      wpp_population = wpp_nonpos,
+      crosswalk = NULL
+    )
+  )
+  testthat::expect_true(all(is.na(d_np$pop_diff)))
+
+  # Partition with NA start_year yields NA pop_* cleanly
+  pol_na_yr <- tibble::tribble(
+    ~polity_code,    ~polity_name,  ~iso3_code, ~start_year, ~end_year, ~successor,
+    "SUD-1956-2011", "Sudan",       "SDN",      NA_integer_, 2011L,     "SDN-2011-2025; SSD-2011-2025",
+    "SDN-2011-2025", "Sudan new",   "SDN",      2011L,       2025L,     NA_character_,
+    "SSD-2011-2025", "South Sudan", "SSD",      2011L,       2025L,     NA_character_
+  )
+  d_nayr <- whep::diagnose_reused_iso3_partitions(
+    wpp_population = wpp_small,
+    polities = pol_na_yr,
+    crosswalk = NULL
+  )
+  testthat::expect_true(is.na(d_nayr$pop_year))
+  testthat::expect_true(is.na(d_nayr$pop_stop))
+  testthat::expect_true(is.na(d_nayr$pop_descend))
+
+  # Additional typed validation aborts
+  for (bad_d in list(-1L, 1.5, NA_real_, Inf, "12", c(1L, 2L))) {
+    testthat::expect_error(
+      whep::diagnose_reused_iso3_partitions(max_depth = bad_d),
+      class = "whep_reused_iso3_depth"
+    )
+  }
+  testthat::expect_error(
+    whep::diagnose_reused_iso3_partitions(iso3_codes = 123L),
+    class = "whep_bad_iso3_vocabulary"
+  )
+  testthat::expect_error(
+    whep::diagnose_reused_iso3_partitions(wpp_population = list(a = 1)),
+    class = "whep_reused_iso3_wpp"
+  )
+  testthat::expect_error(
+    whep::diagnose_reused_iso3_partitions(
+      polities = dplyr::select(whep::polities, -"successor")
+    ),
+    "successor"
+  )
+
+  # Offline mocked .wpp_read_file() exercises read_wpp_population(data = NULL)
+  # -> diagnose_reused_iso3_partitions() end-to-end without disk or network.
+  raw_fix <- .ri3_test_wpp_raw()
+  state <- new.env(parent = emptyenv())
+  state$called <- 0L
+  testthat::local_mocked_bindings(
+    .wpp_read_file = function(dir = NULL, ...) {
+      state$called <- state$called + 1L
+      raw_fix
+    },
+    .package = "whep"
+  )
+  wpp_mocked <- suppressMessages(
+    whep::read_wpp_population(data = NULL, polity_resolution = "polities")
+  )
+  testthat::expect_identical(state$called, 1L)
+  d_mock <- whep::diagnose_reused_iso3_partitions(wpp_population = wpp_mocked)
+  srb_m <- dplyr::filter(d_mock, .data$polity_code == "SRB-2006-2008")
+  testthat::expect_identical(srb_m$recovered_iso3, "KOS")
+  testthat::expect_equal(srb_m$pop_diff, (900 + 907) * 1000)
+})
