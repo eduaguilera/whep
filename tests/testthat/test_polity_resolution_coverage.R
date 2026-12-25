@@ -129,11 +129,11 @@ testthat::test_that("an absent polity is one no reporting area names", {
   testthat::expect_gt(nrow(absent), 100L)
   #
   # 7 -> 21 with whep-polities d45990a3 (#1306), 21 -> 62 with
-  # whep-polities@f480240b (#1671), and 62 -> 87 with whep-polities@e106d404
-  # (PR #770), which added 25 Batch-3 whep-normalize combined reporting
-  # aggregates. None is a FAOSTAT area, so none has a crosswalk row to be
+  # whep-polities@f480240b (#1671), 62 -> 87 with whep-polities@e106d404
+  # (PR #770), and 87 -> 88 with whep-polities@0d8dbab7 (PR #771), which added
+  # FAOF-1960-1961. None is a FAOSTAT area, so none has a crosswalk row to be
   # absent from.
-  testthat::expect_equal(sum(absent$polity_type == "aggregate"), 87L)
+  testthat::expect_equal(sum(absent$polity_type == "aggregate"), 88L)
 
   # The invariant that makes absence structural: no absent AGGREGATE carries a
   # prefix that any reporting area carries, so the row space has no slot to put
@@ -157,8 +157,8 @@ testthat::test_that("absent aggregates are label-reachable but for three", {
 
   # Combined pre-FAOSTAT reporting units resolve by the LABEL route instead of
   # by a FAOSTAT area code: they never had a reporting area code to be absent
-  # from. All 25 newly minted aggregates in whep-polities@e106d404 are
-  # label-reachable (84 of 87).
+  # from. The newly minted aggregate FAOF-1960-1961 in whep-polities@0d8dbab7
+  # is label-reachable (85 of 88).
   testthat::expect_setequal(
     aggregates$polity_code[reachable],
     c(
@@ -186,6 +186,7 @@ testthat::test_that("absent aggregates are label-reachable but for three", {
       "ESP-PEN-1833-2025",
       "ESP-PENC-1833-2025",
       "ESP-XPL-1833-2025",
+      "FAOF-1960-1961",
       "FMSSG-1909-1946",
       "FNA-1912-1956",
       "FWI-1816-2025",

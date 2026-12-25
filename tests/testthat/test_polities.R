@@ -1542,10 +1542,10 @@ testthat::test_that("shipped polities excludes dead rows and ships renames", {
   testthat::skip_if_not_installed("sf")
   p <- sf::st_drop_geometry(whep::polities)
   testthat::expect_false(any(p$wiki_status %in% c("retired", "superseded")))
-  testthat::expect_equal(nrow(p), 1467L)
+  testthat::expect_equal(nrow(p), 1481L)
   testthat::expect_identical(
     attr(whep::polities, "upstream_identity_sha256"),
-    "4d3163cc84799edacec078e88c77f9c240b1550ae1004b532613222dc13c0f10"
+    "b6f45fcd64c405eded0b24b8b878048936bf15a0988d3143875de8eeadd218fe"
   )
   # Schema v3 geodesic WGS84 polygon area contract (whep-polities #600 / #755).
   has_geom <- p$has_geometry
@@ -1656,7 +1656,6 @@ testthat::test_that("shipped polities carries e106d404 enclaves, topology fixes,
   )
 
   edges <- whep::polity_containment
-  testthat::expect_equal(nrow(edges), 1762L)
   edge_keys <- paste(edges$member_code, edges$container_code, sep = "->")
   testthat::expect_true(all(
     c(
@@ -1668,6 +1667,104 @@ testthat::test_that("shipped polities carries e106d404 enclaves, topology fixes,
       edge_keys
   ))
   testthat::expect_equal(nrow(whep::polity_label_item_corrections), 138L)
+})
+
+testthat::test_that("shipped polities carries 0d8dbab7 batch-4 polities, edges, and aliases", {
+  testthat::skip_if_not_installed("sf")
+  expected <- tibble::tribble(
+    ~polity_code,          ~area_km2,
+    "BCM-AB-1916-1961",       41452.50,
+    "EBL-1949-1990",            407.79,
+    "F228-XFTT-1921-1926", 16036124.60,
+    "FAOF-1960-1961",       4623222.56,
+    "FIU-1920-1924",             26.54,
+    "IND-BRP-1886-1937",    3052930.88,
+    "IND-BRP-1937-1947",    2386237.64,
+    "IND-PST-1886-1947",    1836950.20,
+    "MAR-E-1912-1925",        52342.84,
+    "MAR-W-1912-1925",       297920.23,
+    "NGA-LA-1954-1967",          72.96,
+    "SOM-IS-1960-1961",      464316.24,
+    "WEH-1898-1930",            752.32,
+    "YEM-SHS-1913-1938",       1526.28
+  )
+  got <- whep::polities |>
+    sf::st_drop_geometry() |>
+    dplyr::filter(.data$polity_code %in% expected$polity_code) |>
+    dplyr::select(
+      "polity_code",
+      "has_geometry",
+      "polygon_area_km2",
+      "computed_polygon_area_km2"
+    )
+  joined <- dplyr::left_join(expected, got, by = "polity_code")
+
+  testthat::expect_equal(nrow(got), nrow(expected))
+  testthat::expect_true(all(joined$has_geometry))
+  testthat::expect_equal(
+    as.numeric(joined$polygon_area_km2),
+    joined$area_km2,
+    tolerance = 1e-6
+  )
+  testthat::expect_equal(
+    joined$computed_polygon_area_km2,
+    joined$area_km2,
+    tolerance = 1e-6
+  )
+
+  edges <- whep::polity_containment
+  testthat::expect_equal(nrow(edges), 1781L)
+  edge_keys <- paste(edges$member_code, edges$container_code, sep = "->")
+  testthat::expect_true(all(
+    c(
+      "IND-BRP-1886-1937->IND-1886-1893",
+      "IND-BRP-1937-1947->IND-1937-1947",
+      "IND-PST-1886-1947->IND-1937-1947",
+      "HYD-1724-1948->IND-PST-1886-1947",
+      "MMR-1885-2025->IND-BRP-1886-1937",
+      "EBL-1949-1990->BRL-1949-1990",
+      "F228-XFTT-1921-1926->F228-1921-1940",
+      "SOM-IS-1960-1961->SOM-1960-2025",
+      "SEN-1960-2025->FAOF-1960-1961",
+      "MAR-W-1912-1925->MAR-1911-1956",
+      "MAR-E-1912-1925->MAR-1911-1956",
+      "NGA-LA-1954-1967->NGA-S-1914-1967",
+      "BCM-AB-1916-1961->BCM-N-1916-1961",
+      "WEH-1898-1930->CHN-1895-1913",
+      "YEM-SHS-1913-1938->MKY-1918-1962"
+    ) %in%
+      edge_keys
+  ))
+  testthat::expect_false(any(
+    c(
+      "HYD-1724-1948->IND-1914-1937",
+      "MMR-1885-2025->IND-1914-1937",
+      "IND-JK-1846-1947->IND-1937-1947"
+    ) %in%
+      edge_keys
+  ))
+
+  aliases <- whep::polity_label_aliases
+  testthat::expect_equal(nrow(aliases), 3505L)
+  alias_keys <- paste(
+    aliases$source,
+    aliases$source_label,
+    aliases$polity_code,
+    sep = "|"
+  )
+  testthat::expect_true(all(
+    c(
+      "whep-normalize|british india: princely states|IND-PST-1886-1947",
+      "whep-normalize|germany: berlin east|EBL-1949-1990",
+      "whep-normalize|french west africa (former)|FAOF-1960-1961",
+      "whep-normalize|italian somaliland (former)|SOM-IS-1960-1961",
+      paste0(
+        "whep-normalize|ussr (excl far east, transcaucasia, turkestan)|",
+        "F228-XFTT-1921-1926"
+      )
+    ) %in%
+      alias_keys
+  ))
 })
 
 # Canonical region-attribute lookup parity (whep#1674) -----------------------
