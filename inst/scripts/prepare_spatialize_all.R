@@ -7546,6 +7546,60 @@ prepare_lpjml6_static_inputs <- function(
   dplyr::mutate(country_grid, cell_area_frac = 1)
 }
 
+# Resolve the cell-polity crosswalk for crop and livestock spatialization
+# (whep#1334). Default `"centroid"` reproduces every deployed LPJmL forcing
+# bit-for-bit by reading `country_grid.parquet` and attaching
+# `cell_area_frac = 1` explicitly. Opt-in `"polity_fraction"` loads the
+# fractional crosswalk via `whep::build_cell_polity()` (reading
+# `WHEP_POLITY_FRACTION_PATH`, a local `cell_polity_fraction.parquet` in
+# `input_dir`, or the `spatialize-cell-polity-fraction` pin) and preserves its
+# true `polity_frac` as `cell_area_frac` without forcing `cell_area_frac = 1`.
+.load_spatialize_grid <- function(
+  input_dir,
+  grid_source = c("centroid", "polity_fraction")
+) {
+  grid_source <- rlang::arg_match(grid_source)
+  if (identical(grid_source, "centroid")) {
+    return(.spatialize_grid_with_share(
+      nanoparquet::read_parquet(
+        file.path(input_dir, "country_grid.parquet")
+      )
+    ))
+  }
+  env_path <- Sys.getenv("WHEP_POLITY_FRACTION_PATH", unset = "")
+  local_path <- if (!is.null(input_dir) && nzchar(input_dir)) {
+    file.path(input_dir, "cell_polity_fraction.parquet")
+  } else {
+    ""
+  }
+  src_path <- if (nzchar(env_path)) {
+    NULL
+  } else if (nzchar(local_path) && file.exists(local_path)) {
+    local_path
+  } else {
+    NULL
+  }
+  raw <- whep::build_cell_polity(
+    polity_fraction_path = src_path,
+    area_key = "grid"
+  )
+  frac <- as.numeric(raw$polity_frac)
+  grid <- tibble::tibble(
+    lon = as.numeric(raw$lon),
+    lat = as.numeric(raw$lat),
+    area_code = as.integer(raw$area_code),
+    polity_frac = frac,
+    cell_area_frac = frac
+  )
+  cli::cli_alert_info(paste0(
+    "Grid source = {.val polity_fraction}: ",
+    "{nrow(grid)} cell-polity rows across ",
+    "{dplyr::n_distinct(grid$area_code)} area codes ",
+    "(true polity_frac as cell_area_frac)"
+  ))
+  grid
+}
+
 run_crop_spatialize <- function(
   run_dir,
   input_dir,
@@ -7553,7 +7607,8 @@ run_crop_spatialize <- function(
   lpjml_out_dir = file.path(run_dir, "lpjml_inputs"),
   n_workers = NULL,
   landuse_floor = "float32_resolution",
-  irrig_rf_map = NULL
+  irrig_rf_map = NULL,
+  grid_source = c("centroid", "polity_fraction")
 ) {
   cli::cli_h2("Section 10: Crop spatialization")
   landuse_floor <- rlang::arg_match(
@@ -7561,12 +7616,9 @@ run_crop_spatialize <- function(
     c("float32_resolution", "denormal", "hectare", "none")
   )
   irrig_rf_map <- whep:::.resolve_irrig_rf_map(irrig_rf_map)
+  grid_source <- rlang::arg_match(grid_source)
 
-  country_grid <- .spatialize_grid_with_share(
-    nanoparquet::read_parquet(
-      file.path(input_dir, "country_grid.parquet")
-    )
-  )
+  country_grid <- .load_spatialize_grid(input_dir, grid_source = grid_source)
   country_areas <- nanoparquet::read_parquet(
     file.path(input_dir, "country_areas.parquet")
   ) |>
@@ -7697,6 +7749,7 @@ run_crop_spatialize <- function(
   )
   # whep#985: record which float32 floor the landuse fractions went through.
   ncatt_put(nc_lu$nc, 0, "whep_method_landuse_floor", landuse_floor)
+  ncatt_put(nc_lu$nc, 0, "whep_method_grid_source", grid_source)
   nc_syn <- if (has_nitrogen) {
     .pft_nc_create(
       file.path(
@@ -7725,6 +7778,10 @@ run_crop_spatialize <- function(
       years
     )
   }
+  if (has_nitrogen) {
+    ncatt_put(nc_syn$nc, 0, "whep_method_grid_source", grid_source)
+    ncatt_put(nc_man$nc, 0, "whep_method_grid_source", grid_source)
+  }
   nc_yld <- if (has_yields) {
     .pft_nc_create(
       file.path(lu_dir, paste0("yields_cft_30min_", yr_label, ".nc")),
@@ -7738,6 +7795,7 @@ run_crop_spatialize <- function(
   }
   if (has_yields) {
     ncatt_put(nc_yld$nc, 0, "whep_method_irrig_rf_map", irrig_rf_map)
+    ncatt_put(nc_yld$nc, 0, "whep_method_grid_source", grid_source)
   }
 
   chunk_size <- as.integer(Sys.getenv(
@@ -7872,6 +7930,12 @@ run_crop_spatialize <- function(
     crops_with_country <- .step("attach area_code", {
       cwc <- data.table::as.data.table(crops_chunk)
       if (!"area_code" %in% names(cwc)) {
+        if (!identical(grid_source, "centroid")) {
+          cli::cli_abort(paste0(
+            "{.var crops_chunk} must carry {.field area_code} under ",
+            "{.code grid_source = \"polity_fraction\"}."
+          ))
+        }
         cg_keys <- data.table::as.data.table(
           dplyr::select(country_grid, lon, lat, area_code)
         )
@@ -7966,12 +8030,41 @@ run_crop_spatialize <- function(
 
 # ==== Section 11: Run livestock spatialization ==============================
 
+# Sum polycell livestock outputs to physical (year, species_pft, row, col)
+# cells before writing NetCDF arrays. On a centroid grid each cell has at most
+# one polity row so values pass through identically; on a polity-fraction grid,
+# split border cells carry multiple polities that must sum rather than
+# overwrite each other in `.pft_nc_write_chunk()`.
+.aggregate_livestock_cell_var <- function(ls_dt, var_name) {
+  vals <- ls_dt[[var_name]]
+  dt <- data.table::data.table(
+    year = ls_dt$year,
+    pft = ls_dt$species_pft,
+    row = ls_dt$row,
+    col = ls_dt$col,
+    val = vals,
+    has_val = !is.na(vals)
+  )
+  dt[,
+    .(
+      value = data.table::fifelse(
+        any(has_val),
+        sum(val, na.rm = TRUE),
+        NA_real_
+      )
+    ),
+    by = .(year, pft, row, col)
+  ]
+}
+
 run_livestock_spatialize <- function(
   run_dir,
   input_dir,
-  lpjml_out_dir = file.path(run_dir, "lpjml_inputs")
+  lpjml_out_dir = file.path(run_dir, "lpjml_inputs"),
+  grid_source = c("centroid", "polity_fraction")
 ) {
   cli::cli_h2("Section 11: Livestock spatialization")
+  grid_source <- rlang::arg_match(grid_source)
 
   livestock_data <- nanoparquet::read_parquet(
     file.path(input_dir, "livestock_country_data.parquet")
@@ -7982,11 +8075,7 @@ run_livestock_spatialize <- function(
   gridded_cropland <- nanoparquet::read_parquet(
     file.path(input_dir, "gridded_cropland.parquet")
   )
-  country_grid <- .spatialize_grid_with_share(
-    nanoparquet::read_parquet(
-      file.path(input_dir, "country_grid.parquet")
-    )
-  )
+  country_grid <- .load_spatialize_grid(input_dir, grid_source = grid_source)
 
   mapping_path <- .find_extdata_file("livestock_mapping.csv")
   livestock_mapping <- readr::read_csv(mapping_path, show_col_types = FALSE)
@@ -8027,7 +8116,7 @@ run_livestock_spatialize <- function(
   )
   nc_ls <- stats::setNames(
     purrr::map2(ls_vars, ls_units, \(v, u) {
-      .pft_nc_create(
+      info <- .pft_nc_create(
         file.path(ls_dir, paste0("livestock_", v, "_", yr_label, ".nc")),
         v,
         paste("Gridded livestock", v),
@@ -8036,6 +8125,8 @@ run_livestock_spatialize <- function(
         seq_len(n_species),
         years
       )
+      ncatt_put(info$nc, 0, "whep_method_grid_source", grid_source)
+      info
     }),
     ls_vars
   )
@@ -8066,6 +8157,7 @@ run_livestock_spatialize <- function(
     grid,
     years
   )
+  ncatt_put(nc_lsuha$nc, 0, "whep_method_grid_source", grid_source)
 
   chunk_size <- 20L
   year_chunks <- split(years, ceiling(seq_along(years) / chunk_size))
@@ -8095,7 +8187,7 @@ run_livestock_spatialize <- function(
     ls_dt[, species_pft := as.integer(species_idx[species_group])]
 
     for (v in ls_vars) {
-      d <- ls_dt[, .(year, pft = species_pft, row, col, value = get(v))]
+      d <- .aggregate_livestock_cell_var(ls_dt, v)
       .pft_nc_write_chunk(
         nc_ls[[v]],
         d,
@@ -8174,8 +8266,10 @@ prepare_spatialize_all <- function(
   target_res = 0.5,
   cru_version = NULL,
   grass_share_route = c("alias_map", "area_name"),
-  irrig_rf_map = NULL
+  irrig_rf_map = NULL,
+  grid_source = c("centroid", "polity_fraction")
 ) {
+  grid_source <- rlang::arg_match(grid_source)
   # For a quick test run use: year_range = 2000:2001
   #
   # Note on year_range upper bound: FAOSTAT QCL (faostat-production pin)
@@ -8328,11 +8422,17 @@ prepare_spatialize_all <- function(
     output_dir,
     year_range,
     lpjml_out_dir,
-    irrig_rf_map = irrig_rf_map
+    irrig_rf_map = irrig_rf_map,
+    grid_source = grid_source
   )
 
   # Section 11: Run livestock spatialization
-  run_livestock_spatialize(run_dir, output_dir, lpjml_out_dir)
+  run_livestock_spatialize(
+    run_dir,
+    output_dir,
+    lpjml_out_dir,
+    grid_source = grid_source
+  )
 
   cli::cli_alert_success("Pipeline complete")
 }
