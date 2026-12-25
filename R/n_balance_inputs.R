@@ -466,6 +466,7 @@ build_n_inputs <- function(
   if (isTRUE(example)) {
     return(.resolve_polity_validity(.example_n_inputs(), polity_validity))
   }
+  raw_data <- data
   if (!is.null(synthetic_method)) {
     data$synthetic_method <- rlang::arg_match(
       synthetic_method,
@@ -558,7 +559,7 @@ build_n_inputs <- function(
   # allocation with no support row to land on, be dropped by the join, and take
   # the mass check with it -- an abort over nitrogen this function was about to
   # discard anyway. Filtering first leaves the retained rows identical.
-  assembled |>
+  out <- assembled |>
     .ni_filter_years(years) |>
     .ni_check_streams(data) |>
     .ni_allocate_unattributed(data, .ni_unsupported_method(data)) |>
@@ -566,6 +567,7 @@ build_n_inputs <- function(
     .ni_resolve(resolution) |>
     .nb_exit_polity(entered) |>
     .balance_polity_tail(polity_validity)
+  whep_carry_access(out, raw_data, data, parts_in)
 }
 
 # ---- Private helpers: every requested stream must have arrived -------------
@@ -1099,17 +1101,13 @@ build_n_inputs <- function(
 .ni_as_tibble <- function(x) {
   if (
     tibble::is_tibble(x) &&
-      is.null(attr(x, ".internal.selfref")) &&
-      is.null(attr(x, ".cb_extracts"))
+      is.null(attr(x, ".internal.selfref", exact = TRUE)) &&
+      is.null(attr(x, ".cb_extracts", exact = TRUE))
   ) {
     return(x)
   }
-  out <- if (data.table::is.data.table(x)) {
-    tibble::as_tibble(as.data.frame(x))
-  } else {
-    tibble::as_tibble(x)
-  }
-  attr(out, ".internal.selfref") <- NULL
+  out <- tibble::new_tibble(.subset(x, seq_along(x)), nrow = nrow(x)) |>
+    whep_carry_access(x)
   attr(out, ".cb_extracts") <- NULL
   out
 }
@@ -1144,9 +1142,8 @@ build_n_inputs <- function(
 }
 
 .ni_dt_to_tibble <- function(dt) {
-  data.table::setDF(dt)
-  attr(dt, ".internal.selfref") <- NULL
-  tibble::as_tibble(dt)
+  tibble::new_tibble(.subset(dt, seq_along(dt)), nrow = nrow(dt)) |>
+    whep_carry_access(dt)
 }
 
 .ni_resolve <- function(x, resolution) {
@@ -1782,7 +1779,8 @@ build_n_inputs <- function(
       # from `build_n_inputs()` onward (#1105).
       method_deposition = .data$method_deposition,
       method_deposition_scope = scope
-    )
+    ) |>
+    whep_carry_access(support, deposition)
 }
 
 # DA-14, decided 2026-08-06 on the measurement in
@@ -1819,7 +1817,9 @@ build_n_inputs <- function(
 .ni_deposition_in_scope <- function(deposition, scope) {
   deposition <- .ni_ensure_polity(deposition)
   if (nrow(deposition) == 0L) {
-    return(.ni_deposition_scope_cols(deposition))
+    return(
+      .ni_deposition_scope_cols(deposition) |> whep_carry_access(deposition)
+    )
   }
   wanted <- .nd_scope_categories(scope, deposition$method_area_split)
   in_scope <- deposition$area_category %in% wanted
@@ -1831,6 +1831,17 @@ build_n_inputs <- function(
       i = "Present categor{?y/ies}:
            {.val {unique(deposition$area_category)}}."
     ))
+  }
+  if (any(!is.finite(deposition$deposition_kgn_ha))) {
+    n_bad <- sum(!is.finite(deposition$deposition_kgn_ha))
+    cli::cli_abort(
+      c(
+        "{.field deposition_kgn_ha} must be finite on every row.",
+        x = "{n_bad} row{?s} carr{?ies/y} missing or non-finite
+             {.field deposition_kgn_ha}."
+      ),
+      class = "whep_n_deposition_rate_invalid"
+    )
   }
   dt <- data.table::setDT(list(
     lon = deposition$lon,
@@ -1858,7 +1869,8 @@ build_n_inputs <- function(
     agg$scope_n_t / agg$total_n_t,
     0
   )
-  .ni_deposition_scope_cols(agg)
+  .ni_deposition_scope_cols(agg) |>
+    whep_carry_access(deposition)
 }
 
 .ni_deposition_scope_cols <- function(x) {
@@ -1883,6 +1895,20 @@ build_n_inputs <- function(
 # rate x area recovers the cell's whole mass once per polity and the ledger
 # silently multiplies deposition by the number of polities sharing a border.
 .ni_check_one_rate <- function(x) {
+  non_fin <- !is.finite(x$rate_spread)
+  if (rlang::has_name(x, "deposition_kgn_ha")) {
+    non_fin <- non_fin | !is.finite(x$deposition_kgn_ha)
+  }
+  if (any(non_fin)) {
+    cli::cli_abort(
+      c(
+        "{.field deposition_kgn_ha} must be finite on every polycell.",
+        x = "{sum(non_fin)} polycell{?s} carr{?ies/y} missing or non-finite
+             deposition rates."
+      ),
+      class = "whep_n_deposition_rate_invalid"
+    )
+  }
   if (all(x$rate_spread == 0)) {
     return(dplyr::select(x, -"rate_spread"))
   }
@@ -1928,7 +1954,8 @@ build_n_inputs <- function(
     n_input_t = .data$human_n_t,
     method_human_population = .data$method_human_population,
     method_human_kgn_cap = .data$method_human_kgn_cap
-  )
+  ) |>
+    whep_carry_access(human)
 }
 
 # The human term's population basis, read off `data` like `deposition_scope`
@@ -1969,12 +1996,42 @@ build_n_inputs <- function(
     return(.ni_empty())
   }
   idx <- which(keep)
+  if (!rlang::has_name(cb, "area_ha")) {
+    cli::cli_abort(
+      "{.field carbon_balance} is missing required column {.field area_ha}.",
+      class = "whep_n_inputs_som_invalid"
+    )
+  }
+  son_vals <- cb$son_change_kgn_ha[idx]
+  area_vals <- cb$area_ha[idx]
+  if (any(!is.finite(son_vals))) {
+    cli::cli_abort(
+      c(
+        "{.field son_change_kgn_ha} in {.field carbon_balance} must be finite.",
+        x = "{sum(!is.finite(son_vals))} mineralising cropland row{?s}
+             carr{?ies/y} non-finite {.field son_change_kgn_ha}."
+      ),
+      class = "whep_n_inputs_som_invalid"
+    )
+  }
+  bad_area <- !is.finite(area_vals) | area_vals < 0
+  if (any(bad_area)) {
+    cli::cli_abort(
+      c(
+        "{.field area_ha} in {.field carbon_balance} must be finite and
+         non-negative on mineralising cropland rows.",
+        x = "{sum(bad_area)} row{?s} carr{?ies/y} missing, non-finite or
+             negative {.field area_ha}."
+      ),
+      class = "whep_n_inputs_som_invalid"
+    )
+  }
   dt <- data.table::setDT(list(
     lon = cb$lon[idx],
     lat = cb$lat[idx],
     polity_code = cb$polity_code[idx],
     year = cb$year[idx],
-    value = cb$son_change_kgn_ha[idx] * cb$area_ha[idx] / 1000
+    value = son_vals * area_vals / 1000
   ))
   agg <- dt[,
     .(n_input_t = sum(value, na.rm = TRUE)),
@@ -1986,7 +2043,8 @@ build_n_inputs <- function(
       fert_type = "som_mineralization"
     ) |>
     dplyr::relocate("item_cbs_code", .after = "polity_code") |>
-    dplyr::relocate("fert_type", .after = "year")
+    dplyr::relocate("fert_type", .after = "year") |>
+    whep_carry_access(cb)
 }
 
 # ---- Allocate non-item agricultural inputs over explicit support ------------
@@ -2179,22 +2237,28 @@ build_n_inputs <- function(
     setdiff(names(cropland), by)
   )
   if (nrow(sourced) == 0L || nrow(cropland) == 0L || length(overlap) > 0L) {
+    w_names <- make.unique(c(names(sourced), names(cropland), "..ni_sup_area"))
+    w_col <- w_names[[length(w_names)]]
+    crop_in <- cropland
+    crop_in[[w_col]] <- as.numeric(cropland$area_ha)
     joined <- dplyr::inner_join(
       sourced,
-      cropland,
+      crop_in,
       by = by,
       relationship = "many-to-many"
     )
     if (nrow(joined) == 0L) {
+      joined[[w_col]] <- NULL
       return(joined)
     }
     dt <- data.table::setDT(list(
       .rf_id = joined$.source_row,
-      area_ha = joined$area_ha
+      area_ha = joined[[w_col]]
     ))
     tot <- dt[, lapply(.SD, sum), by = ".rf_id", .SDcols = "area_ha"]
     denom <- tot$area_ha[match(joined$.source_row, tot$.rf_id)]
-    joined$n_input_t <- joined$n_input_t * joined$area_ha / denom
+    joined$n_input_t <- joined$n_input_t * joined[[w_col]] / denom
+    joined[[w_col]] <- NULL
     return(joined)
   }
   crop_dt <- data.table::setDT(c(
@@ -2380,6 +2444,7 @@ build_n_inputs <- function(
     "method_recycling_n",
     "method_synthetic",
     "method_crop_components",
+    "method_deposition",
     "method_deposition_scope",
     "method_human_population",
     "method_human_kgn_cap",
@@ -2572,8 +2637,28 @@ build_n_inputs <- function(
        {.field n_t}, or {.field Value}."
     )
   }
-  year_col <- if (rlang::has_name(fertilizer, "year")) "year" else "Year"
+  year_col <- if (rlang::has_name(fertilizer, "year")) {
+    "year"
+  } else if (rlang::has_name(fertilizer, "Year")) {
+    "Year"
+  } else {
+    cli::cli_abort(
+      "Polity-keyed {.field fertilizer} must carry {.field year} or
+       {.field Year}.",
+      class = "whep_n_inputs_missing_year"
+    )
+  }
   out <- .ni_filter_fertilizer_rows(fertilizer)
+  raw_n <- as.numeric(out[[val_col[[1L]]]])
+  if (any(is.infinite(raw_n))) {
+    cli::cli_abort(
+      c(
+        "{.field {val_col[[1L]]}} in {.field fertilizer} must be finite.",
+        x = "{sum(is.infinite(raw_n))} row{?s} carr{?ies/y} infinite values."
+      ),
+      class = "whep_n_inputs_nonfinite"
+    )
+  }
   if (rlang::has_name(out, "Area Code") && !rlang::has_name(out, "area_code")) {
     out <- dplyr::mutate(out, area_code = as.integer(.data[["Area Code"]]))
   }
@@ -2638,6 +2723,16 @@ build_n_inputs <- function(
   attr(primary_prod, ".cb_extracts") <- NULL
   primary_prod <- .ni_ensure_polity(primary_prod)
   if (rlang::has_name(primary_prod, "area_share")) {
+    shares <- as.numeric(primary_prod$area_share)
+    if (any(is.infinite(shares))) {
+      cli::cli_abort(
+        c(
+          "{.field area_share} in {.field primary_prod} must be finite.",
+          x = "{sum(is.infinite(shares))} row{?s} carr{?ies/y} infinite values."
+        ),
+        class = "whep_n_inputs_nonfinite"
+      )
+    }
     return(
       primary_prod |>
         dplyr::transmute(
@@ -2689,6 +2784,12 @@ build_n_inputs <- function(
 .ni_crop_area_polity <- function(primary_prod) {
   grass <- c(3000L, 3002L, 3003L)
   ha <- primary_prod
+  if (!rlang::has_name(ha, "year")) {
+    cli::cli_abort(
+      "{.field primary_prod} is missing required column {.field year}.",
+      class = "whep_n_inputs_missing_year"
+    )
+  }
   keep <- rep(TRUE, nrow(ha))
   if (rlang::has_name(ha, "unit")) {
     keep <- !is.na(ha$unit) & ha$unit == "ha"
@@ -2698,15 +2799,29 @@ build_n_inputs <- function(
   } else {
     .ni_item_cbs_from_prod(ha$item_prod_code)
   }
-  area_col <- if (rlang::has_name(ha, "value")) "value" else "area_ha"
+  area_col <- if (rlang::has_name(ha, "value")) {
+    "value"
+  } else if (rlang::has_name(ha, "area_ha")) {
+    "area_ha"
+  } else {
+    cli::cli_abort(
+      "{.field primary_prod} must carry {.field value} or {.field area_ha}."
+    )
+  }
   val <- as.numeric(ha[[area_col]])
   pol <- as.character(ha$polity_code)
-  keep <- keep &
-    !is.na(pol) &
-    !is.na(ic) &
-    !(ic %in% grass) &
-    !is.na(val) &
-    val > 0
+  base_keep <- keep & !is.na(pol) & !is.na(ic) & !(ic %in% grass)
+  if (any(is.infinite(val[base_keep]))) {
+    cli::cli_abort(
+      c(
+        "{.field {area_col}} in {.field primary_prod} must be finite.",
+        x = "{sum(is.infinite(val[base_keep]))} crop-area row{?s} carr{?ies/y}
+             infinite values."
+      ),
+      class = "whep_n_inputs_nonfinite"
+    )
+  }
+  keep <- base_keep & !is.na(val) & val > 0
   if (!any(keep)) {
     return(tibble::tibble(
       year = integer(),
@@ -3110,6 +3225,11 @@ build_n_inputs <- function(
       method_synthetic = dplyr::if_else(
         .data$fert_type == "synthetic",
         "coello",
+        NA_character_
+      ),
+      method_crop_components = dplyr::if_else(
+        .data$fert_type == "synthetic",
+        "supplied_targets_covered",
         NA_character_
       ),
       method_deposition = dplyr::if_else(

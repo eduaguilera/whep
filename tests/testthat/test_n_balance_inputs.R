@@ -4122,6 +4122,247 @@ testthat::test_that("mocked deposition reader forwards polity_validity and .ni_a
   testthat::expect_null(attr(out_rdt, ".internal.selfref", exact = TRUE))
 })
 
+testthat::test_that("build_n_inputs() preserves restricted-access provenance across streams", {
+  pol <- .nbi_pol
+  tag <- structure(tibble::tibble(a = 1), whep_access = "restricted")
+  bnf <- .nbi_to_polity(nb_fixture_bnf_input(), pol)
+
+  out_attr <- whep::build_n_inputs(
+    data = list(bnf_input = whep::whep_carry_access(bnf, tag))
+  )
+  testthat::expect_identical(whep::whep_data_access(out_attr), "restricted")
+  testthat::expect_error(
+    whep::whep_assert_publishable(out_attr),
+    class = "whep_restricted_publish"
+  )
+
+  cb_col <- dplyr::mutate(.nbi_carbon_balance(), data_access = "restricted")
+  out_col <- suppressMessages(whep::build_n_inputs(
+    resolution = "polity",
+    data = list(
+      carbon_balance = cb_col,
+      ag_land_support = .nbi_ag_land_support()
+    )
+  ))
+  testthat::expect_identical(whep::whep_data_access(out_col), "restricted")
+
+  fert_dt <- whep::whep_carry_access(
+    data.table::data.table(
+      year = 2010L,
+      polity_code = pol,
+      synthetic_n_t = 100
+    ),
+    tag
+  )
+  out_dt <- whep::build_n_inputs(
+    resolution = "polity",
+    synthetic_method = "area_share",
+    data = list(primary_prod = .nbi_primary_prod(), fertilizer = fert_dt)
+  )
+  testthat::expect_identical(whep::whep_data_access(out_dt), "restricted")
+
+  testthat::local_mocked_bindings(
+    build_n_deposition = function(...) {
+      whep::whep_carry_access(
+        tibble::tibble(
+          lon = 0.25,
+          lat = 50.25,
+          polity_code = pol,
+          year = 2010L,
+          area_category = "territory",
+          method_area_split = "none",
+          method_deposition = "hani",
+          deposition_kgn_ha = 20,
+          deposition_n_t = 60
+        ),
+        tag
+      )
+    },
+    .package = "whep"
+  )
+  out_mock <- whep::build_n_inputs(
+    data = list(
+      cell_polity = .nbi_to_polity(nb_fixture_cell_polity(), pol),
+      ag_land_support = .nbi_ag_land_support()
+    )
+  )
+  testthat::expect_identical(whep::whep_data_access(out_mock), "restricted")
+
+  out_pub <- whep::build_n_inputs(data = list(bnf_input = bnf))
+  testthat::expect_identical(whep::whep_data_access(out_pub), "unknown")
+  testthat::expect_no_error(whep::whep_assert_publishable(out_pub))
+})
+
+testthat::test_that(".ni_deposition_in_scope() and .ni_check_one_rate() reject non-finite rates", {
+  mk_dep <- function(rate) {
+    tibble::tibble(
+      lon = 0.25,
+      lat = 50.25,
+      polity_code = .nbi_pol,
+      year = 2010L,
+      area_category = "territory",
+      method_area_split = "none",
+      method_deposition = "hani",
+      deposition_kgn_ha = rate,
+      deposition_n_t = 10
+    )
+  }
+  for (bad_rate in c(NA_real_, NaN, Inf, -Inf)) {
+    testthat::expect_error(
+      whep:::.ni_deposition_in_scope(mk_dep(bad_rate), "territory"),
+      class = "whep_n_deposition_rate_invalid"
+    )
+  }
+  testthat::expect_error(
+    whep:::.ni_check_one_rate(
+      tibble::tibble(deposition_kgn_ha = NA_real_, rate_spread = NA_real_)
+    ),
+    class = "whep_n_deposition_rate_invalid"
+  )
+})
+
+testthat::test_that("build_n_inputs(example = TRUE) matches real grid schema including method_crop_components", {
+  ex <- whep::build_n_inputs(example = TRUE)
+  real <- whep::build_n_inputs(
+    data = list(bnf_input = .nbi_to_polity(nb_fixture_bnf_input()))
+  )
+  testthat::expect_true("method_crop_components" %in% names(ex))
+  testthat::expect_identical(
+    setdiff(whep:::.ni_schema(), names(ex)),
+    character(0)
+  )
+  testthat::expect_identical(setdiff(names(real), names(ex)), character(0))
+  is_syn <- ex$fert_type == "synthetic"
+  testthat::expect_true(all(!is.na(ex$method_crop_components[is_syn])))
+  testthat::expect_true(all(is.na(ex$method_crop_components[!is_syn])))
+})
+
+testthat::test_that(".n_inputs_som() rejects negative, missing, or non-finite area_ha and son_change_kgn_ha", {
+  mk_cb <- function(area_ha, son_kgn_ha) {
+    tibble::tibble(
+      lon = 0.25,
+      lat = 50.25,
+      polity_code = .nbi_pol,
+      land_use = "Cropland",
+      year = 2010L,
+      area_ha = area_ha,
+      son_change_kgn_ha = son_kgn_ha
+    )
+  }
+  testthat::expect_error(
+    whep:::.n_inputs_som(list(carbon_balance = mk_cb(-50, 12))),
+    class = "whep_n_inputs_som_invalid"
+  )
+  testthat::expect_error(
+    whep:::.n_inputs_som(list(carbon_balance = mk_cb(NA_real_, 12))),
+    class = "whep_n_inputs_som_invalid"
+  )
+  testthat::expect_error(
+    whep:::.n_inputs_som(list(carbon_balance = mk_cb(Inf, 12))),
+    class = "whep_n_inputs_som_invalid"
+  )
+  testthat::expect_error(
+    whep:::.n_inputs_som(list(carbon_balance = mk_cb(50, Inf))),
+    class = "whep_n_inputs_som_invalid"
+  )
+  testthat::expect_error(
+    whep:::.n_inputs_som(list(
+      carbon_balance = dplyr::select(mk_cb(50, 12), -"area_ha")
+    )),
+    class = "whep_n_inputs_som_invalid"
+  )
+})
+
+testthat::test_that("synthetic totals and crop-area helpers reject Inf and missing year columns", {
+  pol <- .nbi_pol
+  testthat::expect_error(
+    whep:::.ni_synthetic_totals_polity(
+      tibble::tibble(year = 2010L, polity_code = pol, synthetic_n_t = Inf)
+    ),
+    class = "whep_n_inputs_nonfinite"
+  )
+  testthat::expect_error(
+    whep:::.ni_synthetic_totals_polity(
+      tibble::tibble(polity_code = pol, synthetic_n_t = 100)
+    ),
+    class = "whep_n_inputs_missing_year"
+  )
+  prod_inf <- tibble::tribble(
+    ~year, ~polity_code, ~item_cbs_code, ~unit, ~value,
+    2010L, pol,          2511L,          "ha",  Inf,
+    2010L, pol,          2807L,          "ha",  300
+  )
+  testthat::expect_error(
+    whep:::.ni_synthetic_shares_polity(prod_inf, method = "area_share"),
+    class = "whep_n_inputs_nonfinite"
+  )
+  testthat::expect_error(
+    whep:::.ni_crop_area_polity(
+      tibble::tibble(polity_code = pol, item_cbs_code = 2511L, value = 100)
+    ),
+    class = "whep_n_inputs_missing_year"
+  )
+})
+
+testthat::test_that(".ni_pool_stranded() preserves method_deposition during reallocation", {
+  pol <- .nbi_pol
+  str_dep <- dplyr::bind_rows(
+    whep:::.ni_empty(),
+    tibble::tibble(
+      lon = 9.25,
+      lat = 50.25,
+      polity_code = pol,
+      item_cbs_code = NA_integer_,
+      year = 2010L,
+      fert_type = "deposition",
+      n_input_t = 10,
+      method_deposition = "emep_corrected",
+      method_deposition_scope = "territory"
+    )
+  )
+  sup <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code, ~item_cbs_code, ~year, ~land_use,  ~area_ha,
+    0.25, 50.25, pol,          2511L,          2010L, "cropland", 100,
+    0.25, 50.25, pol,          2807L,          2010L, "cropland", 300
+  )
+  out <- suppressMessages(whep:::.ni_allocate_unattributed(
+    str_dep,
+    list(ag_land_support = sup),
+    "reallocate"
+  ))
+  testthat::expect_identical(
+    out$method_deposition,
+    c("emep_corrected", "emep_corrected")
+  )
+  testthat::expect_equal(out$n_input_t, c(2.5, 7.5), tolerance = 1e-12)
+})
+
+testthat::test_that(".ni_spread_over_support() handles overlapping area_ha on sourced rows", {
+  pol <- .nbi_pol
+  src <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = pol,
+    year = 2010L,
+    fert_type = "human",
+    n_input_t = 10,
+    .source_row = 1L,
+    area_ha = 50
+  )
+  sup <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code, ~item_cbs_code, ~year, ~land_use,  ~area_ha,
+    0.25, 50.25, pol,          2511L,          2010L, "cropland", 100,
+    0.25, 50.25, pol,          2807L,          2010L, "cropland", 300
+  )
+  out <- whep:::.ni_spread_over_support(
+    src,
+    sup,
+    c("lon", "lat", "polity_code", "year")
+  )
+  testthat::expect_equal(out$n_input_t, c(2.5, 7.5), tolerance = 1e-12)
+  testthat::expect_false("..ni_sup_area" %in% names(out))
+})
+
 # Runs last: every fixture the tests above shared must still be exactly what
 # a fresh build produces, so no test's edits leaked into another's input.
 testthat::test_that("the shared input fixtures were never mutated", {
