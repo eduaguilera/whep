@@ -380,7 +380,7 @@ build_polycell_land_uses <- function(
       year = as.integer(df$year[keep]),
       land_use = rep("cropland", n),
       level_ha = lvl_ha[keep],
-      level_source = ifelse(
+      level_source = dplyr::if_else(
         !is.na(src) & src == "fao",
         "fao_cropland",
         "luh2_backcast_cropland"
@@ -416,24 +416,22 @@ build_polycell_land_uses <- function(
   m_idx <- match(c_key, m_key)
   m_ha <- meadows$meadow_ha[m_idx]
   m_ha[is.na(m_ha)] <- 0
-  m_ha <- pmin(m_ha, cropland$level_ha)
+  m_ha <- pmin(pmax(m_ha, 0), cropland$level_ha)
 
   core_ha <- cropland$level_ha - m_ha
-  keep_core <- which(core_ha > 0)
   keep_mead <- which(m_ha > 0)
-  nc <- length(keep_core)
   nm <- length(keep_mead)
-  idx_all <- c(keep_core, keep_mead)
+  idx_all <- c(seq_len(n), keep_mead)
   out <- tibble::new_tibble(
     list(
       polity_code = cropland$polity_code[idx_all],
       year = cropland$year[idx_all],
       land_use = cropland$land_use[idx_all],
-      level_ha = c(core_ha[keep_core], m_ha[keep_mead]),
+      level_ha = c(core_ha, m_ha[keep_mead]),
       level_source = cropland$level_source[idx_all],
-      pattern_class = c(rep("cropland", nc), rep("grassland", nm))
+      pattern_class = c(rep("cropland", n), rep("grassland", nm))
     ),
-    nrow = nc + nm
+    nrow = n + nm
   )
   whep_carry_access(out, cropland, meadows)
 }
@@ -529,7 +527,9 @@ build_polycell_land_uses <- function(
 # 2026-08-11 at a median ratio of 1.0000 over 204 matched areas, with no area
 # differing by more than 1%.
 .plu_grassland_statistical <- function(grassland) {
-  if (nrow(grassland) == 0L) {
+  imp <- as.numeric(grassland$impact_u)
+  keep <- which(!is.na(imp))
+  if (length(keep) == 0L) {
     return(whep_carry_access(
       tibble::tibble(
         polity_code = character(0L),
@@ -542,24 +542,22 @@ build_polycell_land_uses <- function(
     ))
   }
   dt <- data.table::data.table(
-    polity_code = as.character(grassland$polity_code),
-    year = as.integer(grassland$year),
-    impact_u = as.numeric(grassland$impact_u)
+    polity_code = as.character(grassland$polity_code[keep]),
+    year = as.integer(grassland$year[keep]),
+    impact_u = imp[keep]
   )
   agg <- dt[,
-    lapply(.SD, sum, na.rm = TRUE),
+    lapply(.SD, sum),
     by = c("polity_code", "year"),
     .SDcols = "impact_u"
   ]
-  lvl_ha <- agg$impact_u
-  keep <- which(!is.na(lvl_ha))
-  n <- length(keep)
+  n <- nrow(agg)
   out <- tibble::new_tibble(
     list(
-      polity_code = agg$polity_code[keep],
-      year = agg$year[keep],
+      polity_code = agg$polity_code,
+      year = agg$year,
       land_use = rep("grassland", n),
-      level_ha = lvl_ha[keep],
+      level_ha = agg$impact_u,
       level_source = rep("faostat_pasture", n)
     ),
     nrow = n
@@ -785,10 +783,16 @@ build_polycell_land_uses <- function(
   pat_nat <- joined$pattern_national_ha
   lvl_ha <- joined$level_ha
   lvl_src <- joined$level_source
-  anchored <- !is.na(lvl_ha) & pat_nat > 0
+  anchored <- !is.na(lvl_ha) & (pat_nat > 0 | lvl_ha == 0)
   area_ha <- pat_ha
-  if (any(anchored)) {
-    area_ha[anchored] <- lvl_ha[anchored] * pat_ha[anchored] / pat_nat[anchored]
+  scale_mask <- anchored & pat_nat > 0
+  if (any(scale_mask)) {
+    area_ha[scale_mask] <-
+      lvl_ha[scale_mask] * pat_ha[scale_mask] / pat_nat[scale_mask]
+  }
+  zero_anc <- anchored & pat_nat == 0
+  if (any(zero_anc)) {
+    area_ha[zero_anc] <- 0
   }
   # A backcast level is LUH2 carried on the FAO 1961 anchor, so its difference
   # from the LUH2 pattern measures LUH2 against itself and must not enter the

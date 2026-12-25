@@ -1024,31 +1024,29 @@ add_footprint_product_stage <- function(
 
   na_share <- is.na(joined$product_share)
   if (any(na_share)) {
+    na_idx <- which(na_share)
     fallback_nm <- if ("target_polity_name" %in% names(joined)) {
-      joined[["target_polity_name"]][na_share]
+      joined[["target_polity_name"]][na_idx]
     } else {
-      joined[["target_polity_code"]][na_share]
+      joined[["target_polity_code"]][na_idx]
     }
     data.table::set(
       joined,
-      i = which(na_share),
+      i = na_idx,
+      j = "product_polity_code",
+      value = as.character(joined[["target_polity_code"]][na_idx])
+    )
+    data.table::set(
+      joined,
+      i = na_idx,
       j = "product_area_name",
       value = fallback_nm
     )
     data.table::set(
       joined,
-      i = which(na_share),
+      i = na_idx,
       j = "product_share",
       value = 1
-    )
-  }
-  na_prod <- is.na(joined$product_polity_code)
-  if (any(na_prod)) {
-    data.table::set(
-      joined,
-      i = which(na_prod),
-      j = "product_polity_code",
-      value = joined[["target_polity_code"]][na_prod]
     )
   }
   data.table::set(joined, j = "target_item", value = joined[["product_item"]])

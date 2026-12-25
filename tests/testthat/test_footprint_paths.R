@@ -1503,3 +1503,96 @@ testthat::test_that("validation guards abort cleanly on invalid path and stage i
     "min_share"
   )
 })
+
+testthat::test_that("add_footprint_product_stage keeps grouped Other suppliers unattributed to target", {
+  # Domestic target polity is the top supplier (80%); AFG (20%) is grouped into
+  # "Other" and must NOT inherit target_polity_code or target_polity_name.
+  fp_dom <- tibble::tibble(
+    origin_polity_code = "ARM-1991-2025",
+    origin_item = 10L,
+    target_polity_code = "ARM-1991-2025",
+    target_polity_name = "Armenia",
+    target_item = 20L,
+    target_fd = "food",
+    value = 100
+  )
+  y_dom <- Matrix::Matrix(c(80, 20), nrow = 2L, sparse = TRUE)
+  lab_dom <- tibble::tibble(
+    polity_code = c("ARM-1991-2025", "AFG-1919-2025"),
+    item_cbs_code = c(20L, 20L)
+  )
+  fd_dom <- tibble::tibble(polity_code = "ARM-1991-2025", fd_col = "food")
+
+  res_dom <- whep::add_footprint_product_stage(
+    fp_dom,
+    y_dom,
+    lab_dom,
+    fd_dom,
+    max_product_areas = 1L
+  )
+  other_dom <- dplyr::filter(res_dom, .data$product_area_name == "Other")
+  arm_dom <- dplyr::filter(res_dom, .data$product_area_name != "Other")
+
+  testthat::expect_equal(nrow(other_dom), 1L)
+  testthat::expect_true(is.na(other_dom$product_polity_code))
+  testthat::expect_true(is.na(other_dom$product_polity_name))
+  testthat::expect_true(is.na(other_dom$product_polity_has_geometry))
+  testthat::expect_equal(other_dom$value, 20, tolerance = 1e-10)
+  testthat::expect_equal(other_dom$product_share, 0.2, tolerance = 1e-10)
+
+  testthat::expect_equal(arm_dom$product_polity_code, "ARM-1991-2025")
+  testthat::expect_equal(arm_dom$product_polity_name, "Armenia")
+  testthat::expect_equal(arm_dom$value, 80, tolerance = 1e-10)
+  testthat::expect_equal(sum(res_dom$value), 100, tolerance = 1e-10)
+
+  # Mixed batch: one matched row with grouped "Rest of suppliers" alongside one
+  # unmatched row (no FD share for item 99L) that must still fall back to
+  # target_polity_code with product_share = 1.
+  fp_mix <- tibble::tibble(
+    origin_polity_code = c("ARM-1991-2025", "ARM-1991-2025"),
+    origin_item = c(10L, 10L),
+    target_polity_code = c("USA-1959-2025", "USA-1959-2025"),
+    target_polity_name = c("United States", "United States"),
+    target_item = c(20L, 99L),
+    target_fd = c("food", "food"),
+    value = c(100, 40)
+  )
+  y_mix <- Matrix::Matrix(c(50, 25, 15, 10), nrow = 4L, sparse = TRUE)
+  lab_mix <- tibble::tibble(
+    polity_code = c(
+      "ARM-1991-2025",
+      "ESP-1800-2025",
+      "FRA-1919-2025",
+      "AFG-1919-2025"
+    ),
+    item_cbs_code = rep(20L, 4L)
+  )
+  fd_mix <- tibble::tibble(polity_code = "USA-1959-2025", fd_col = "food")
+
+  res_mix <- whep::add_footprint_product_stage(
+    fp_mix,
+    y_mix,
+    lab_mix,
+    fd_mix,
+    max_product_areas = 2L,
+    other_area_name = "Rest of suppliers"
+  )
+  rest_row <- dplyr::filter(
+    res_mix,
+    .data$product_area_name == "Rest of suppliers"
+  )
+  fb_row <- dplyr::filter(res_mix, .data$product_item == 99L)
+
+  testthat::expect_equal(nrow(rest_row), 1L)
+  testthat::expect_true(is.na(rest_row$product_polity_code))
+  testthat::expect_true(is.na(rest_row$product_polity_name))
+  testthat::expect_true(is.na(rest_row$product_polity_has_geometry))
+  testthat::expect_equal(rest_row$value, 25, tolerance = 1e-10)
+
+  testthat::expect_equal(nrow(fb_row), 1L)
+  testthat::expect_equal(fb_row$product_polity_code, "USA-1959-2025")
+  testthat::expect_equal(fb_row$product_area_name, "United States")
+  testthat::expect_equal(fb_row$product_share, 1)
+  testthat::expect_equal(fb_row$value, 40)
+  testthat::expect_equal(sum(res_mix$value), 140, tolerance = 1e-10)
+})
