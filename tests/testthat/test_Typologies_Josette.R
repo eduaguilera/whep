@@ -389,3 +389,491 @@ test_that("Josette helpers preserve caller data.table immutability and provenanc
     "restricted"
   )
 })
+
+# Boundary thresholds, precedence & partition completeness --------------------
+
+testthat::test_that(".assign_typologies enforces strict boundaries & order", {
+  valid_typs <- c(
+    "Urban system",
+    "Specialized stockless cropping system",
+    "Specialized livestock system",
+    "Grass-based crop & livestock system",
+    "Forage-based crop & livestock system",
+    "Disconnected crop & livestock system"
+  )
+
+  # Exact equality at every strict '>' threshold falls through to the next rule
+  # or to "Disconnected crop & livestock system"; epsilon above enters branch
+  bnd <- tibble::tribble(
+    ~Province_name, ~Food_Consumption_MgN, ~Production_MgN, ~Cropland_Production_MgN, ~Animal_Ingestion_MgN, ~Livestock_density, ~Imported_feed_share, ~SemiNatural_feed_share, ~local_feed_share, ~Manure_share,
+    "eq_urban",     100,                   100,             15,                       10,                    1.0,                0.33,                 0.5,                     0.05,              0.05,
+    "gt_urban",     100.001,               100,             150,                      10,                    5.0,                0.90,                 0.9,                     0.90,              0.90,
+    "eq_stock",     10,                    100,             15,                       10,                    1.0,                0.33,                 0.5,                     0.05,              0.05,
+    "gt_stock",     10,                    100,             15.001,                   10,                    5.0,                0.90,                 0.9,                     0.90,              0.90,
+    "eq_ld",        10,                    100,             10,                       10,                    1.0,                0.90,                 0.5,                     0.05,              0.05,
+    "eq_imp",       10,                    100,             10,                       10,                    2.0,                0.33,                 0.5,                     0.05,              0.05,
+    "gt_livest",    10,                    100,             10,                       10,                    1.001,              0.331,                0.9,                     0.90,              0.90,
+    "eq_grass",     10,                    100,             10,                       10,                    0.5,                0.10,                 0.5,                     0.05,              0.05,
+    "gt_grass",     10,                    100,             10,                       10,                    0.5,                0.10,                 0.501,                   0.90,              0.90,
+    "eq_loc",       10,                    100,             10,                       10,                    0.5,                0.10,                 0.2,                     0.05,              0.50,
+    "eq_man",       10,                    100,             10,                       10,                    0.5,                0.10,                 0.2,                     0.50,              0.05,
+    "gt_forage",    10,                    100,             10,                       10,                    0.5,                0.10,                 0.2,                     0.051,             0.051,
+    "all_na",       NA_real_,              NA_real_,        NA_real_,                 NA_real_,              NA_real_,           NA_real_,             NA_real_,                NA_real_,          NA_real_
+  ) |>
+    dplyr::mutate(Year = 2000)
+
+  out <- whep:::.assign_typologies(bnd)
+  got <- stats::setNames(out$Typology, out$Province_name)
+
+  testthat::expect_true(all(out$Typology %in% valid_typs))
+  testthat::expect_false(anyNA(out$Typology))
+  testthat::expect_identical(
+    got[["eq_urban"]],
+    "Disconnected crop & livestock system"
+  )
+  testthat::expect_identical(got[["gt_urban"]], "Urban system")
+  testthat::expect_identical(
+    got[["eq_stock"]],
+    "Disconnected crop & livestock system"
+  )
+  testthat::expect_identical(
+    got[["gt_stock"]],
+    "Specialized stockless cropping system"
+  )
+  testthat::expect_identical(
+    got[["eq_ld"]],
+    "Disconnected crop & livestock system"
+  )
+  testthat::expect_identical(
+    got[["eq_imp"]],
+    "Disconnected crop & livestock system"
+  )
+  testthat::expect_identical(got[["gt_livest"]], "Specialized livestock system")
+  testthat::expect_identical(
+    got[["eq_grass"]],
+    "Disconnected crop & livestock system"
+  )
+  testthat::expect_identical(
+    got[["gt_grass"]],
+    "Grass-based crop & livestock system"
+  )
+  testthat::expect_identical(
+    got[["eq_loc"]],
+    "Disconnected crop & livestock system"
+  )
+  testthat::expect_identical(
+    got[["eq_man"]],
+    "Disconnected crop & livestock system"
+  )
+  testthat::expect_identical(
+    got[["gt_forage"]],
+    "Forage-based crop & livestock system"
+  )
+  testthat::expect_identical(
+    got[["all_na"]],
+    "Disconnected crop & livestock system"
+  )
+
+  # 0-row input preserves exact output schema
+  out0 <- whep:::.assign_typologies(bnd[0L, ])
+  testthat::expect_equal(nrow(out0), 0L)
+  testthat::expect_named(out0, c("Year", "Province_name", "Typology"))
+  testthat::expect_null(attr(out0, ".internal.selfref"))
+})
+
+# Mass conservation, multi-year, order invariance & provenance ----------------
+
+testthat::test_that("Josette flow & share helpers conserve totals and order", {
+  flows <- tibble::tribble(
+    ~Year, ~Province_name, ~Box,                          ~Destiny,     ~MgN,
+    2000,  "Lugo",         "Cropland",                    "Food",       30,
+    2000,  "Lugo",         "Cropland",                    "Feed",       20,
+    2000,  "Lugo",         "Cropland",                    "Import",     5,
+    2000,  "Lugo",         "Semi_natural_agroecosystems", "Feed",       15,
+    2000,  "Lugo",         "Agro-industry",               "Feed",       5,
+    2000,  "Lugo",         NA_character_,                 "Feed",       10,
+    2000,  "Lugo",         "Cropland",                    NA_character_, 99,
+    2000,  "Soria",        "Cropland",                    "Import",     12,
+    2001,  "Lugo",         "Semi_natural_agroecosystems", "Feed",       25
+  ) |>
+    dplyr::mutate(Item = "Mix")
+
+  # Row-order invariance for consumption/production and natural feed share
+  rev_flows <- flows[rev(seq_len(nrow(flows))), ]
+  cp1 <- whep:::.calculate_consumption_prod(flows)
+  cp2 <- whep:::.calculate_consumption_prod(rev_flows)
+  testthat::expect_identical(cp1, cp2)
+
+  # Import-only Soria has negative net production and is absent from food
+  testthat::expect_false("Soria" %in% cp1$food_consumption$Province_name)
+  testthat::expect_equal(
+    cp1$production$Production_MgN[cp1$production$Province_name == "Soria"],
+    -12
+  )
+
+  # .calculate_natural_feed_share includes ALL Feed boxes in Total_feed_MgN
+  nf1 <- whep:::.calculate_natural_feed_share(flows)
+  nf2 <- whep:::.calculate_natural_feed_share(rev_flows)
+  testthat::expect_identical(nf1, nf2)
+  lugo_2000 <- nf1[nf1$Year == 2000 & nf1$Province_name == "Lugo", ]
+  testthat::expect_equal(lugo_2000$SemiNatural_feed_MgN, 15)
+  testthat::expect_equal(lugo_2000$Total_feed_MgN, 50)
+  testthat::expect_equal(lugo_2000$SemiNatural_feed_share, 15 / 50)
+  # 100% semi-natural feed yields share == 1
+  lugo_2001 <- nf1[nf1$Year == 2001 & nf1$Province_name == "Lugo", ]
+  testthat::expect_equal(lugo_2001$SemiNatural_feed_share, 1)
+  testthat::expect_true(all(
+    nf1$SemiNatural_feed_share > 0 & nf1$SemiNatural_feed_share <= 1
+  ))
+
+  # .calculate_crop_prod_feed when zero Cropland rows exist keeps Feed rows
+  semi_only <- flows[flows$Year == 2001, ]
+  cf_semi <- whep:::.calculate_crop_prod_feed(semi_only)
+  testthat::expect_equal(nrow(cf_semi$cropland_prod), 0L)
+  testthat::expect_equal(nrow(cf_semi$animal_ingestion), 1L)
+  testthat::expect_equal(cf_semi$animal_ingestion$Animal_Ingestion_MgN, 25)
+})
+
+testthat::test_that(".calculate_feed_domestic_share conserves mass & access", {
+  feed_df <- tibble::tribble(
+    ~Year, ~Item,    ~Element,     ~Destiny, ~Value_destiny,
+    2000,  "Wheat",  "Production", "Feed",   100,
+    2000,  "Wheat",  "Export",     "Feed",   20,
+    2000,  "Wheat",  "Import",     "Feed",   30,
+    2000,  "Barley", "Production", "Feed",   50,
+    2000,  "Barley", "Production", "Food",   999,
+    2000,  "Ghost",  "Production", "Feed",   500,
+    2001,  "Wheat",  "Production", "Feed",   200,
+    2001,  "Wheat",  "Import",     "Feed",   50
+  )
+  lu_df <- tibble::tribble(
+    ~Year, ~Province_name, ~LU_total,
+    2000,  "Lugo",         60,
+    2000,  "Soria",        40,
+    2001,  "Lugo",         25,
+    2001,  "Soria",        75,
+    2002,  "Lugo",         10
+  )
+  codes_df <- tibble::tribble(
+    ~item,    ~Name_biomass,
+    "Wheat",  "Cereal",
+    "Barley", "Cereal"
+  )
+  bio_df <- tibble::tribble(
+    ~Name_biomass, ~Product_kgDM_kgFM, ~Product_kgN_kgDM,
+    "Cereal",      0.5,                0.2
+  )
+
+  out <- whep:::.calculate_feed_domestic_share(
+    feed_df,
+    lu_df,
+    codes_df,
+    bio_df
+  )
+  testthat::expect_equal(nrow(out), nrow(lu_df))
+  testthat::expect_null(attr(out, ".internal.selfref"))
+
+  # Per-year mass conservation: LU_share sums to 1; provincial totals sum to
+  # national N totals (scale factor 0.5 * 0.2 = 0.1)
+  y2000 <- out[out$Year == 2000, ]
+  testthat::expect_equal(sum(y2000$LU_share), 1, tolerance = 1e-14)
+  testthat::expect_equal(sum(y2000$Production_prov), 15, tolerance = 1e-12)
+  testthat::expect_equal(sum(y2000$Export_prov), 2, tolerance = 1e-12)
+  testthat::expect_equal(sum(y2000$Import_prov), 3, tolerance = 1e-12)
+  testthat::expect_equal(sum(y2000$Net_feed_import), 1, tolerance = 1e-12)
+
+  y2001 <- out[out$Year == 2001, ]
+  testthat::expect_equal(sum(y2001$LU_share), 1, tolerance = 1e-14)
+  testthat::expect_equal(sum(y2001$Production_prov), 20, tolerance = 1e-12)
+  testthat::expect_equal(sum(y2001$Import_prov), 5, tolerance = 1e-12)
+  testthat::expect_equal(sum(y2001$Export_prov), 0, tolerance = 1e-12)
+
+  # Year 2002 absent from feed_df retains LU row with NA feed shares
+  y2002 <- out[out$Year == 2002, ]
+  testthat::expect_equal(nrow(y2002), 1L)
+  testthat::expect_equal(y2002$LU_share, 1)
+  testthat::expect_true(is.na(y2002$local_feed_share))
+
+  # Empty feed_df with non-empty lu_df and empty lu_df both succeed cleanly
+  out_f0 <- whep:::.calculate_feed_domestic_share(
+    feed_df[0L, ],
+    lu_df,
+    codes_df,
+    bio_df
+  )
+  testthat::expect_equal(nrow(out_f0), nrow(lu_df))
+  testthat::expect_true(all(is.na(out_f0$local_feed_share)))
+
+  out_l0 <- whep:::.calculate_feed_domestic_share(
+    feed_df,
+    lu_df[0L, ],
+    codes_df,
+    bio_df
+  )
+  testthat::expect_equal(nrow(out_l0), 0L)
+
+  # Caller data.table immutability across all 4 arguments
+  dt_f <- data.table::as.data.table(feed_df)
+  dt_l <- data.table::as.data.table(lu_df)
+  dt_c <- data.table::as.data.table(codes_df)
+  dt_b <- data.table::as.data.table(bio_df)
+  snaps <- lapply(list(dt_f, dt_l, dt_c, dt_b), serialize, connection = NULL)
+  out_dt <- whep:::.calculate_feed_domestic_share(dt_f, dt_l, dt_c, dt_b)
+  testthat::expect_identical(out_dt, out)
+  testthat::expect_identical(
+    lapply(list(dt_f, dt_l, dt_c, dt_b), serialize, connection = NULL),
+    snaps
+  )
+
+  # Restricted provenance propagates from ANY of the 4 inputs
+  mk_r <- function(x) {
+    whep::whep_carry_access(dplyr::mutate(x, data_access = "restricted")) |>
+      dplyr::select(-"data_access")
+  }
+  testthat::expect_identical(
+    whep::whep_data_access(
+      whep:::.calculate_feed_domestic_share(
+        mk_r(feed_df),
+        lu_df,
+        codes_df,
+        bio_df
+      )
+    ),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(
+      whep:::.calculate_feed_domestic_share(
+        feed_df,
+        mk_r(lu_df),
+        codes_df,
+        bio_df
+      )
+    ),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(
+      whep:::.calculate_feed_domestic_share(
+        feed_df,
+        lu_df,
+        mk_r(codes_df),
+        bio_df
+      )
+    ),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(
+      whep:::.calculate_feed_domestic_share(
+        feed_df,
+        lu_df,
+        codes_df,
+        mk_r(bio_df)
+      )
+    ),
+    "restricted"
+  )
+})
+
+testthat::test_that(".calculate_manure_share invariants, empty & provenance", {
+  n_in <- tibble::tribble(
+    ~Year, ~Province_name, ~Box,         ~MgN_dep, ~MgN_fix, ~MgN_syn, ~MgN_manure, ~MgN_urban,
+    2001,  "Soria",        "Cropland",   2,        NA_real_, 3,        5,           0,
+    2000,  "Lugo",         "Cropland",   1,        2,        3,        4,           10,
+    2000,  "Lugo",         NA_character_, 99,      99,       99,       99,          99,
+    2000,  "Soria",        "Pasture",    50,       50,       50,       50,          50
+  )
+  out <- whep:::.calculate_manure_share(n_in)
+  testthat::expect_equal(out$Year, c(2000, 2001))
+  testthat::expect_equal(
+    out$MgN_total,
+    out$MgN_dep + out$MgN_fix + out$MgN_syn + out$MgN_manure + out$MgN_urban
+  )
+  testthat::expect_true(all(out$Manure_share >= 0 & out$Manure_share <= 1))
+  testthat::expect_equal(out$Manure_share, c(4 / 20, 5 / 10), tolerance = 1e-14)
+  testthat::expect_null(attr(out, ".internal.selfref"))
+
+  # 0-row and non-Cropland-only inputs return 0-row grouped_df
+  out0 <- whep:::.calculate_manure_share(n_in[0L, ])
+  testthat::expect_equal(nrow(out0), 0L)
+  testthat::expect_s3_class(out0, "grouped_df")
+  out_nc <- whep:::.calculate_manure_share(n_in[n_in$Box == "Pasture", ])
+  testthat::expect_equal(nrow(out_nc), 0L)
+
+  # Restricted provenance survives even when data_access column is stripped
+  n_r <- whep::whep_carry_access(
+    dplyr::mutate(n_in, data_access = "restricted")
+  ) |>
+    dplyr::select(-"data_access")
+  out_r <- whep:::.calculate_manure_share(n_r)
+  testthat::expect_identical(whep::whep_data_access(out_r), "restricted")
+  testthat::expect_s3_class(out_r, "whep_restricted_tbl")
+})
+
+# Exported create_typologies_of_josette() offline & mocked tests --------------
+
+testthat::test_that("create_typologies_of_josette(example = TRUE) contract", {
+  ex <- whep::create_typologies_of_josette(example = TRUE)
+  testthat::expect_named(
+    ex,
+    c("typologies_df", "n_input_df", "imported_feed_share_df")
+  )
+  testthat::expect_s3_class(ex$typologies_df, "tbl_df")
+  testthat::expect_gt(nrow(ex$typologies_df), 0L)
+  testthat::expect_named(
+    ex$typologies_df,
+    c("Year", "Province_name", "Typology")
+  )
+  valid_typs <- c(
+    "Urban system",
+    "Specialized stockless cropping system",
+    "Specialized livestock system",
+    "Grass-based crop & livestock system",
+    "Forage-based crop & livestock system",
+    "Disconnected crop & livestock system"
+  )
+  testthat::expect_true(all(ex$typologies_df$Typology %in% valid_typs))
+  if (requireNamespace("pointblank", quietly = TRUE)) {
+    pointblank::expect_col_vals_in_set(
+      ex$typologies_df,
+      "Typology",
+      valid_typs
+    )
+  }
+})
+
+testthat::test_that("create_typologies_of_josette runs offline with mocks", {
+  testthat::skip_if_not_installed("ggplot2")
+
+  mock_ls <- tibble::tribble(
+    ~Year, ~Province_name, ~Livestock_cat, ~Stock_Number, ~Product,
+    1980,  "Alava",        "Dairy_cattle", 600,           "Milk",
+    1980,  "Lugo",         "Dairy_cattle", 200,           "Milk"
+  )
+  mock_lu <- tibble::tribble(
+    ~Livestock_cat, ~Animal_class, ~LU_head,
+    "Dairy_cattle", "Cattle",      1.0
+  )
+  mock_npp <- tibble::tribble(
+    ~Year, ~Province_name, ~LandUse,   ~Prod_MgN, ~Area_ygpit_ha,
+    1980,  "Alava",        "Cropland", 20,        200,
+    1980,  "Lugo",         "Cropland", 80,        1000
+  )
+  mock_dest <- tibble::tribble(
+    ~province_name, ~year, ~item,       ~irrig_cat, ~box,                          ~origin,    ~destiny,          ~mg_n,
+    "Alava",        1980,  "Wheat",     "Rainfed",  "Cropland",                    "Cropland", "population_food", 10,
+    "Alava",        1980,  "Barley",    "Rainfed",  "Cropland",                    "Cropland", "livestock_rum",   20,
+    "Alava",        1980,  "Grassland", "Rainfed",  "semi_natural_agroecosystems", "semi_nat", "livestock_rum",   5,
+    "Lugo",         1980,  "Wheat",     "Rainfed",  "Cropland",                    "Cropland", "population_food", 5,
+    "Lugo",         1980,  "Barley",    "Rainfed",  "Cropland",                    "Cropland", "livestock_rum",   10,
+    "Lugo",         1980,  "Grassland", "Rainfed",  "semi_natural_agroecosystems", "semi_nat", "livestock_rum",   30
+  )
+  mock_pie <- tibble::tribble(
+    ~Year, ~Item,   ~Element,     ~Destiny, ~Value_destiny,
+    1980,  "Wheat", "Production", "Feed",   100,
+    1980,  "Wheat", "Import",     "Feed",   200,
+    1980,  "Wheat", "Export",     "Feed",   10
+  )
+  mock_codes <- tibble::tribble(
+    ~item,   ~Name_biomass,
+    "Wheat", "Wheat and products"
+  )
+  mock_nsoil <- tibble::tribble(
+    ~year, ~province_name, ~box,       ~deposition, ~fixation, ~synthetic, ~manure, ~urban,
+    1980,  "Alava",        "Cropland", 5,           5,         10,         10,      0,
+    1980,  "Lugo",         "Cropland", 5,           5,         10,         20,      0
+  )
+
+  # Suppress plot output to a null PDF device during test execution
+  grDevices::pdf(NULL)
+  on.exit(grDevices::dev.off(), add = TRUE)
+
+  testthat::local_mocked_bindings(
+    whep_read_file = function(alias, ...) {
+      switch(
+        alias,
+        livestock_prod_ygps = mock_ls,
+        livestock_units = mock_lu,
+        codes_coefs_items_full = mock_codes,
+        npp_ygpit = mock_npp,
+        pie_full_destinies_fm = mock_pie,
+        stop("unexpected alias: ", alias)
+      )
+    },
+    create_n_prov_destiny = function(...) mock_dest,
+    create_n_soil_inputs = function(...) mock_nsoil,
+    .package = "whep"
+  )
+
+  res <- whep::create_typologies_of_josette(make_map = FALSE, map_year = 1980)
+  testthat::expect_named(
+    res,
+    c(
+      "typologies_df",
+      "n_input_df",
+      "imported_feed_share_df",
+      "df_inputs_plots"
+    )
+  )
+  testthat::expect_equal(nrow(res$typologies_df), 2L)
+  tmap <- stats::setNames(
+    res$typologies_df$Typology,
+    res$typologies_df$Province_name
+  )
+  testthat::expect_identical(tmap[["Alava"]], "Specialized livestock system")
+  testthat::expect_identical(
+    tmap[["Lugo"]],
+    "Grass-based crop & livestock system"
+  )
+  testthat::expect_s3_class(res$df_inputs_plots, "ggplot")
+  testthat::expect_null(attr(res$typologies_df, ".internal.selfref"))
+
+  # Restricted provenance from an upstream input propagates to typologies_df
+  npp_r <- whep::whep_carry_access(
+    dplyr::mutate(mock_npp, data_access = "restricted")
+  ) |>
+    dplyr::select(-"data_access")
+  testthat::local_mocked_bindings(
+    whep_read_file = function(alias, ...) {
+      switch(
+        alias,
+        livestock_prod_ygps = mock_ls,
+        livestock_units = mock_lu,
+        codes_coefs_items_full = mock_codes,
+        npp_ygpit = npp_r,
+        pie_full_destinies_fm = mock_pie,
+        stop("unexpected alias: ", alias)
+      )
+    },
+    .package = "whep"
+  )
+  res_r <- whep::create_typologies_of_josette(make_map = FALSE, map_year = 1980)
+  testthat::expect_identical(
+    whep::whep_data_access(res_r$typologies_df),
+    "restricted"
+  )
+  testthat::expect_identical(whep::whep_data_access(res_r), "restricted")
+
+  # make_map = TRUE works offline with mocked sf polygons
+  testthat::skip_if_not_installed("sf")
+  sf_mock <- sf::st_sf(
+    NAME_1 = c("Álava", "Lugo", "Las Palmas", "Illes Balears"),
+    geometry = sf::st_sfc(
+      sf::st_point(c(0, 0)),
+      sf::st_point(c(1, 1)),
+      sf::st_point(c(2, 2)),
+      sf::st_point(c(3, 3))
+    )
+  )
+  testthat::local_mocked_bindings(
+    .provinces_shapefile = function(path = NULL) "mock.shp",
+    .read_spain_provinces = function(path) sf_mock,
+    .package = "whep"
+  )
+  res_map <- whep::create_typologies_of_josette(
+    make_map = TRUE,
+    map_year = 1980
+  )
+  testthat::expect_equal(nrow(res_map$typologies_df), 2L)
+})

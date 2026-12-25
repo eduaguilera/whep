@@ -370,3 +370,379 @@ testthat::test_that("classify_panel_cells handles NA keys, dup times and access"
   out_empty <- whep::classify_panel_cells(res_in[0L, ], value)
   testthat::expect_identical(whep::whep_data_access(out_empty), "restricted")
 })
+
+testthat::test_that("classify_panel_cells satisfies closed-enum & geometry invariants", {
+  panel <- tibble::tribble(
+    ~polity, ~item, ~yr,  ~val,     ~flag,
+    "ESP",   "wht", 1990, NA_real_, "E",
+    "ESP",   "wht", 1995, 100,      "A",
+    "ESP",   "wht", 1998, 0,        "I",
+    "ESP",   "wht", 2000, -50,      "A",
+    "ESP",   "wht", 2002, Inf,      "F",
+    "ESP",   "wht", 2004, -Inf,     "Im",
+    "ESP",   "wht", 2006, NaN,      "Fc",
+    "ESP",   "wht", 2010, 200,      "P",
+    "ESP",   "wht", 2015, NA_real_, "A",
+    "FRA",   "wht", 1990, 50,       "A",
+    "FRA",   "wht", 1995, NA_real_, "A",
+    "FRA",   "wht", 2000, 75,       "A",
+    "FRA",   "wht", 2005, NA_real_, "A",
+    "ISL",   "wht", 1990, 0,        "E",
+    "ISL",   "wht", 2000, NA_real_, "I"
+  )
+  na_tbl <- tibble::tibble(polity = "FRA", yr = 2005)
+  sz_tbl <- tibble::tibble(polity = "ESP", item = "wht", yr = 1998)
+  brk_tbl <- tibble::tibble(polity = "FRA", yr = 2000)
+
+  # Grouped input must still return an ungrouped tibble
+  res <- whep::classify_panel_cells(
+    dplyr::group_by(panel, .data$polity),
+    value_col = "val",
+    time_col = "yr",
+    .by = c("polity", "item"),
+    options = list(
+      flag_col = "flag",
+      not_applicable = na_tbl,
+      structural_zeros = sz_tbl,
+      breaks = brk_tbl
+    )
+  )
+
+  testthat::expect_false(dplyr::is_grouped_df(res))
+  testthat::expect_equal(nrow(res), nrow(panel))
+  testthat::expect_null(attr(res, ".internal.selfref"))
+
+  valid_st <- c(
+    "observed",
+    "published_zero",
+    "structural_zero",
+    "not_applicable",
+    "missing"
+  )
+  valid_gp <- c("observed", "backward", "interior", "forward", "unanchored")
+  testthat::expect_true(all(res$status %in% valid_st))
+  testthat::expect_false(anyNA(res$status))
+  testthat::expect_true(all(res$gap_position %in% valid_gp))
+  testthat::expect_false(anyNA(res$gap_position))
+  testthat::expect_false(anyNA(res$weak_obs))
+
+  # Bijection invariants on unique-timestamp segments
+  is_obs <- res$status == "observed"
+  testthat::expect_identical(res$gap_position == "observed", is_obs)
+  testthat::expect_identical(!is.na(res$distance) & res$distance == 0L, is_obs)
+  testthat::expect_identical(
+    res$gap_position == "unanchored",
+    is.na(res$distance)
+  )
+  is_int <- res$gap_position == "interior"
+  testthat::expect_identical(is_int, !is.na(res$gap_length))
+  # Triangle / midpoint bound: 1 <= distance <= floor(gap_length / 2)
+  testthat::expect_true(all(res$distance[is_int] >= 1L))
+  testthat::expect_true(all(
+    res$distance[is_int] <= floor(res$gap_length[is_int] / 2)
+  ))
+
+  # weak_obs is TRUE only on observed rows (never on zero/missing/NA)
+  testthat::expect_true(all(!res$weak_obs[!is_obs]))
+
+  # Inf, -Inf, NaN all classify as "missing"
+  esp_bad <- res[res$polity == "ESP" & res$yr %in% c(2002, 2004, 2006), ]
+  testthat::expect_equal(esp_bad$status, rep("missing", 3L))
+
+  # segment_id starts at 1L in every group and increments by 0 or 1
+  for (pol in unique(res$polity)) {
+    segs <- res$segment_id[res$polity == pol]
+    testthat::expect_equal(segs[[1L]], 1L)
+    if (length(segs) > 1L) {
+      testthat::expect_true(all(diff(segs) %in% c(0L, 1L)))
+    }
+  }
+
+  # 0-row grouped_df also returns ungrouped tibble
+  res_g0 <- whep::classify_panel_cells(
+    dplyr::group_by(panel[0L, ], .data$polity),
+    val,
+    time_col = yr,
+    .by = "polity"
+  )
+  testthat::expect_false(dplyr::is_grouped_df(res_g0))
+  testthat::expect_equal(nrow(res_g0), 0L)
+
+  if (requireNamespace("pointblank", quietly = TRUE)) {
+    pointblank::expect_col_vals_in_set(res, "status", valid_st)
+    pointblank::expect_col_vals_in_set(res, "gap_position", valid_gp)
+    pointblank::expect_col_vals_not_null(res, "segment_id")
+    pointblank::expect_col_vals_not_null(res, "weak_obs")
+  }
+})
+
+testthat::test_that("classify_panel_cells weak flags, negative/zero runs & keys", {
+  # Every documented weak flag sets weak_obs on observed rows only
+  all_flags <- c(
+    "E",
+    "I",
+    "F",
+    "Im",
+    "Fc",
+    "P",
+    "A",
+    "Official",
+    "",
+    "X",
+    "*",
+    "M",
+    NA_character_
+  )
+  flg_tbl <- tibble::tibble(
+    year = 2000L + seq_along(all_flags),
+    value = seq_along(all_flags) * 10,
+    flag = factor(all_flags, exclude = NULL)
+  )
+  res_flg <- whep::classify_panel_cells(
+    flg_tbl,
+    value,
+    options = list(flag_col = "flag")
+  )
+  testthat::expect_equal(
+    res_flg$weak_obs,
+    c(rep(TRUE, 6L), rep(FALSE, 7L))
+  )
+
+  # Negative flat runs and zero flat runs are NOT flagged as carry-forward;
+  # positive flat runs do NOT bridge across .by group boundaries
+  runs_tbl <- tibble::tribble(
+    ~grp, ~year, ~value,
+    "N",  2000L, -10,
+    "N",  2001L, -10,
+    "N",  2002L, -10,
+    "N",  2003L, -10,
+    "Z",  2000L, 0,
+    "Z",  2001L, 0,
+    "Z",  2002L, 0,
+    "G1", 2000L, 50,
+    "G1", 2001L, 50,
+    "G2", 2002L, 50,
+    "G2", 2003L, 50
+  )
+  res_runs <- whep::classify_panel_cells(
+    runs_tbl,
+    value,
+    .by = "grp",
+    options = list(carry_forward_min = 3L)
+  )
+  testthat::expect_true(all(!res_runs$weak_obs))
+  testthat::expect_equal(
+    res_runs$status[res_runs$grp == "N"],
+    rep("observed", 4L)
+  )
+  testthat::expect_equal(
+    res_runs$status[res_runs$grp == "Z"],
+    rep("published_zero", 3L)
+  )
+
+  # Exact carry_forward_min = 2L boundary flags G1 and G2 runs
+  res_cf2 <- whep::classify_panel_cells(
+    runs_tbl,
+    value,
+    .by = "grp",
+    options = list(carry_forward_min = 2L)
+  )
+  testthat::expect_true(all(res_cf2$weak_obs[res_cf2$grp %in% c("G1", "G2")]))
+  testthat::expect_true(all(!res_cf2$weak_obs[res_cf2$grp %in% c("N", "Z")]))
+
+  # Key matching: int vs double mismatch, factor fallback, Date, duplicate keys,
+  # 0-row key_tbl, all-NA key_tbl, POSIXct .by non-radix sort, break on last row
+  key_panel <- tibble::tibble(
+    grp = as.POSIXct(
+      rep(c("2020-01-01", "2020-01-02"), each = 3L),
+      tz = "UTC"
+    ),
+    polity = rep(c("ESP", "FRA"), each = 3L),
+    obs_date = as.Date(c(
+      "2000-01-01",
+      "2001-01-01",
+      "2002-01-01",
+      "2000-01-01",
+      "2001-01-01",
+      "2002-01-01"
+    )),
+    year = rep(c(2000L, 2001L, 2002L), times = 2L),
+    value = c(10, 20, 30, 40, 50, NA_real_)
+  )
+  res_keys <- whep::classify_panel_cells(
+    key_panel[rev(seq_len(nrow(key_panel))), ],
+    value,
+    .by = "grp",
+    options = list(
+      # Factor vs character triggers dplyr::left_join fallback
+      structural_zeros = tibble::tibble(
+        polity = factor(c("ESP", "ESP")),
+        year = c(2000, 2000)
+      ),
+      # Date key match
+      not_applicable = tibble::tibble(
+        obs_date = as.Date(c("2001-01-01", NA)),
+        polity = c("FRA", "ESP")
+      ),
+      # Double year matching integer year; break on last row of each group
+      breaks = tibble::tibble(year = c(2002, 2002))
+    )
+  )
+  esp_rows <- res_keys[res_keys$polity == "ESP", ]
+  fra_rows <- res_keys[res_keys$polity == "FRA", ]
+  testthat::expect_equal(
+    esp_rows$status,
+    c("structural_zero", "observed", "observed")
+  )
+  testthat::expect_equal(esp_rows$segment_id, c(1L, 1L, 2L))
+  testthat::expect_equal(
+    fra_rows$status,
+    c("observed", "not_applicable", "missing")
+  )
+  testthat::expect_equal(fra_rows$segment_id, c(1L, 1L, 2L))
+  testthat::expect_identical(fra_rows$gap_position[[3L]], "unanchored")
+
+  # 0-row and all-NA key tables match nothing
+  res_nokey <- whep::classify_panel_cells(
+    tibble::tibble(polity = "ESP", year = 2000L, value = 10),
+    value,
+    .by = "polity",
+    options = list(
+      not_applicable = tibble::tibble(polity = character(0), year = integer(0)),
+      structural_zeros = tibble::tibble(
+        polity = NA_character_,
+        year = NA_integer_
+      ),
+      breaks = tibble::tibble(year = NA_real_)
+    )
+  )
+  testthat::expect_identical(res_nokey$status, "observed")
+  testthat::expect_identical(res_nokey$segment_id, 1L)
+
+  # Duplicate timestamp without break with both left and right observed anchors
+  dup_mid <- tibble::tribble(
+    ~polity, ~year, ~value,
+    "ESP",   1995L, 50,
+    "ESP",   2000L, NA_real_,
+    "ESP",   2000L, 100,
+    "ESP",   2005L, 200
+  )
+  res_dm <- whep::classify_panel_cells(dup_mid, value, .by = "polity")
+  testthat::expect_equal(
+    res_dm$gap_position,
+    c("observed", "interior", "observed", "observed")
+  )
+  testthat::expect_equal(res_dm$distance, c(0L, 0L, 0L, 0L))
+  testthat::expect_equal(
+    res_dm$gap_length,
+    c(NA_integer_, 5L, NA_integer_, NA_integer_)
+  )
+})
+
+testthat::test_that("classify_panel_cells restricted dt & all abort branches", {
+  # Restricted data.table (non-empty and 0-row) propagates access cleanly
+  dt_in <- data.table::data.table(
+    polity = c("FRA", "ESP"),
+    year = c(2001L, 2000L),
+    value = c(20, 10),
+    data_access = c("restricted", "restricted")
+  )
+  dt_r <- whep::whep_carry_access(dt_in)[, data_access := NULL]
+  snap <- serialize(dt_r, NULL)
+
+  res_dt <- whep::classify_panel_cells(dt_r, value, .by = "polity")
+  testthat::expect_identical(serialize(dt_r, NULL), snap)
+  testthat::expect_identical(whep::whep_data_access(res_dt), "restricted")
+  testthat::expect_s3_class(res_dt, "whep_restricted_tbl")
+  testthat::expect_null(attr(res_dt, ".internal.selfref"))
+
+  res_dt0 <- whep::classify_panel_cells(dt_r[0L, ], value, .by = "polity")
+  testthat::expect_identical(whep::whep_data_access(res_dt0), "restricted")
+  testthat::expect_s3_class(res_dt0, "whep_restricted_tbl")
+  testthat::expect_null(attr(res_dt0, ".internal.selfref"))
+
+  # Exhaustive validation abort paths
+  df <- tibble::tibble(polity = c("A", "A"), year = c(2000, 2001), value = 1:2)
+  testthat::expect_error(whep::classify_panel_cells("not_df", value))
+  testthat::expect_error(whep::classify_panel_cells(df, NULL))
+  testthat::expect_error(whep::classify_panel_cells(df, value, time_col = NULL))
+  testthat::expect_error(whep::classify_panel_cells(df, value, .by = 123))
+  testthat::expect_error(
+    whep::classify_panel_cells(df, value, .by = NA_character_)
+  )
+  testthat::expect_error(whep::classify_panel_cells(df, value, .by = ""))
+  testthat::expect_error(whep::classify_panel_cells(df, value, .by = "nope"))
+  testthat::expect_error(
+    whep::classify_panel_cells(
+      tibble::tibble(year = c(2000, Inf), value = c(1, 2)),
+      value
+    )
+  )
+  testthat::expect_error(
+    whep::classify_panel_cells(
+      tibble::tibble(year = c(2000, NaN), value = c(1, 2)),
+      value
+    )
+  )
+  testthat::expect_error(
+    whep::classify_panel_cells(df, value, options = "bad")
+  )
+  testthat::expect_error(
+    whep::classify_panel_cells(df, value, options = list(3L))
+  )
+  testthat::expect_error(
+    whep::classify_panel_cells(
+      df,
+      value,
+      options = list(carry_forward_min = 2.5)
+    )
+  )
+  testthat::expect_error(
+    whep::classify_panel_cells(
+      df,
+      value,
+      options = list(carry_forward_min = Inf)
+    )
+  )
+  testthat::expect_error(
+    whep::classify_panel_cells(
+      df,
+      value,
+      options = list(carry_forward_min = NA_integer_)
+    )
+  )
+  testthat::expect_error(
+    whep::classify_panel_cells(
+      df,
+      value,
+      options = list(carry_forward_min = c(2L, 3L))
+    )
+  )
+  testthat::expect_error(
+    whep::classify_panel_cells(df, value, options = list(flag_col = "missing"))
+  )
+  testthat::expect_error(
+    whep::classify_panel_cells(df, value, options = list(flag_col = 1L))
+  )
+  testthat::expect_error(
+    whep::classify_panel_cells(
+      df,
+      value,
+      options = list(not_applicable = "bad")
+    )
+  )
+  testthat::expect_error(
+    whep::classify_panel_cells(
+      df,
+      value,
+      options = list(structural_zeros = tibble::tibble())
+    )
+  )
+  testthat::expect_error(
+    whep::classify_panel_cells(
+      df,
+      value,
+      options = list(not_applicable = tibble::tibble(nope = 1))
+    )
+  )
+})
