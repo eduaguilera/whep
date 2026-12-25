@@ -326,6 +326,7 @@ read_level_country_grid <- function(
     containers,
     geographic_key = geographic_key
   )
+  reference_year <- .check_reference_year(reference_year)
   if (
     geographic_key == "polity" &&
       (level == 0L || (is.null(containment) && is.null(containers)))
@@ -410,8 +411,10 @@ read_level_country_grid <- function(
   active_polities = NULL,
   border_overlap = "dilute"
 ) {
+  reference_year <- .check_reference_year(reference_year)
   .inform_deep_vintage(level, vintage_given)
-  containment <- tibble::as_tibble(containment %||% whep::polity_containment)
+  containment_in <- containment
+  containment <- .lv_as_clean_tibble(containment %||% whep::polity_containment)
   edges <- .level_admit_edges(
     containment,
     level,
@@ -429,7 +432,8 @@ read_level_country_grid <- function(
       edges,
       border_overlap = if (reconcile_at_compose) border_overlap else "dilute"
     )
-  support <- .level_support_intervals(tibble::as_tibble(support))
+  support_loaded <- support
+  support <- .level_support_intervals(.lv_as_clean_tibble(support))
   is_nested <- length(intersect(
     .level_container_frac_cols(),
     names(support)
@@ -485,7 +489,7 @@ read_level_country_grid <- function(
      {dplyr::n_distinct(paste(grid$lon, grid$lat))} cell{?s} in \\
      {dplyr::n_distinct(grid[[key_col]])} container{?s}."
   )
-  grid
+  whep_carry_access(grid, support_loaded, containment_in)
 }
 
 #' Choose an allocation depth per country and assert no cell is claimed twice
@@ -653,17 +657,22 @@ build_allocation_layer <- function(grid0, grid_deep, granted) {
     cli::cli_inform(
       "No container is granted a depth; the allocation layer is {.arg grid0}."
     )
+    gd_acc <- if (missing(grid_deep)) NULL else grid_deep
     out_layer <- if (legacy) .level_decode_legacy(grid0_in) else grid0_in
     out_ragged <- if (legacy) {
       .level_decode_legacy(.level_ragged_prototype())
     } else {
       .level_ragged_prototype()
     }
-    return(.level_attach_diagnostics(
-      out_layer,
-      out_ragged,
-      .level_unclaimed_prototype()
-    ))
+    out_layer <- whep_carry_access(out_layer, grid0, gd_acc, granted)
+    out_ragged <- whep_carry_access(out_ragged, grid0, gd_acc, granted)
+    out_unclaimed <- whep_carry_access(
+      .level_unclaimed_prototype(),
+      grid0,
+      gd_acc,
+      granted
+    )
+    return(.level_attach_diagnostics(out_layer, out_ragged, out_unclaimed))
   }
   .check_columns(grid_deep, c("lon", "lat", in_key), "grid_deep")
   grid_deep_in <- if (legacy) .level_encode_legacy(grid_deep) else grid_deep
@@ -740,8 +749,10 @@ admin_coverage_prototype <- function() {
   ok <- is.numeric(level) &&
     length(level) == 1L &&
     !is.na(level) &&
+    is.finite(level) &&
     level >= 0 &&
-    level == round(level)
+    level <= .Machine$integer.max &&
+    level == trunc(level)
   if (!ok) {
     cli::cli_abort(c(
       "{.arg {arg}} must be a single non-negative whole number.",
@@ -749,6 +760,41 @@ admin_coverage_prototype <- function() {
     ))
   }
   as.integer(level)
+}
+
+.check_reference_year <- function(reference_year, arg = "reference_year") {
+  if (is.null(reference_year)) {
+    return(NULL)
+  }
+  ok <- is.numeric(reference_year) &&
+    length(reference_year) == 1L &&
+    !is.na(reference_year) &&
+    is.finite(reference_year) &&
+    abs(reference_year) <= .Machine$integer.max &&
+    reference_year == trunc(reference_year)
+  if (!ok) {
+    cli::cli_abort(c(
+      "{.arg {arg}} must be a single finite whole-number year or
+       {.val {NULL}}.",
+      x = "Got {.val {reference_year}}."
+    ))
+  }
+  as.integer(reference_year)
+}
+
+.lv_as_clean_tibble <- function(x) {
+  out <- if (data.table::is.data.table(x)) {
+    tibble::new_tibble(
+      as.list(data.table::copy(x)),
+      nrow = nrow(x)
+    )
+  } else {
+    tibble::as_tibble(x)
+  }
+  if (!is.null(attr(out, ".internal.selfref", exact = TRUE))) {
+    attr(out, ".internal.selfref") <- NULL
+  }
+  whep_carry_access(out, x)
 }
 
 # The two level-0 support vintages. One place decides the vocabulary so the
@@ -846,16 +892,19 @@ admin_coverage_prototype <- function() {
      {length(present)} member polit{?y/ies} from the subnational pin."
   )
   covered <- .level_member_years(provinces, edges)
-  world <- tibble::as_tibble(world)
-  kept <- dplyr::filter(world, !(.data$polity_code %in% swapped))
-  clipped <- world |>
+  world_tbl <- .lv_as_clean_tibble(world)
+  provinces_tbl <- .lv_as_clean_tibble(provinces)
+  kept <- dplyr::filter(world_tbl, !(.data$polity_code %in% swapped))
+  clipped <- world_tbl |>
     dplyr::filter(.data$polity_code %in% swapped) |>
     .level_clip_to_gaps(covered)
-  composed <- dplyr::bind_rows(kept, clipped, tibble::as_tibble(provinces))
-  if (identical(border_overlap, "dilute")) {
-    return(composed)
+  composed <- dplyr::bind_rows(kept, clipped, provinces_tbl)
+  out <- if (identical(border_overlap, "dilute")) {
+    composed
+  } else {
+    .level_reconcile_border(composed, present, border_overlap = border_overlap)
   }
-  .level_reconcile_border(composed, present, border_overlap = border_overlap)
+  whep_carry_access(out, world, provinces, edges)
 }
 
 # The merged year intervals each container's members cover, from the provinces'
@@ -996,12 +1045,34 @@ admin_coverage_prototype <- function() {
   if (identical(border_overlap, "dilute")) {
     return(support)
   }
-  support <- tibble::as_tibble(support)
+  support <- .lv_as_clean_tibble(support)
   .check_columns(
     support,
     c("lon", "lat", "polity_code", "cell_area_ha", "land_area_ha"),
     "support"
   )
+  area_cols <- intersect(
+    c("polity_area_ha", "land_area_ha", "inland_water_ha", "ice_area_ha"),
+    names(support)
+  )
+  check_cols <- unique(c("cell_area_ha", area_cols))
+  bad_cols <- check_cols[vapply(
+    check_cols,
+    function(cn) {
+      v <- support[[cn]]
+      is.numeric(v) && any(is.nan(v) | is.infinite(v))
+    },
+    logical(1L)
+  )]
+  if (length(bad_cols) > 0L) {
+    cli::cli_abort(
+      c(
+        "{.arg support} carries non-finite values in {.field {bad_cols}}.",
+        i = "Area columns must be finite numbers or {.val {NA}}."
+      ),
+      class = "whep_level_nonfinite_area"
+    )
+  }
   if (nrow(support) == 0L || length(province_codes) == 0L) {
     return(support)
   }
@@ -1027,10 +1098,6 @@ admin_coverage_prototype <- function() {
   } else {
     "land_area_ha"
   }
-  area_cols <- intersect(
-    c("polity_area_ha", "land_area_ha", "inland_water_ha", "ice_area_ha"),
-    names(support)
-  )
   has_intervals <- all(c("start_year", "end_year") %in% names(support))
   sup_xy <- data.table::data.table(lon = support$lon, lat = support$lat)
   touched <- !is.na(border_xy[sup_xy, on = c("lon", "lat"), which = TRUE])
@@ -1141,7 +1208,7 @@ admin_coverage_prototype <- function() {
   year = NULL,
   tol = 1e-3
 ) {
-  support <- tibble::as_tibble(support)
+  support <- .lv_as_clean_tibble(support)
   .check_columns(
     support,
     c("lon", "lat", "polity_code", "cell_area_ha", "land_area_ha"),
@@ -1167,6 +1234,8 @@ admin_coverage_prototype <- function() {
     ok_yr <- is.numeric(year) &&
       length(year) > 0L &&
       !anyNA(year) &&
+      all(is.finite(year)) &&
+      all(abs(year) <= .Machine$integer.max) &&
       all(year == trunc(year))
     if (!ok_yr) {
       cli::cli_abort(
@@ -1444,6 +1513,7 @@ admin_coverage_prototype <- function() {
     return(.read_polycell_country_grid())
   }
   .refuse_level0_containment(containment)
+  reference_year <- .check_reference_year(reference_year)
   grid <- .polycell_grid_year_aware(
     support,
     active_polities = active_polities,
@@ -1520,6 +1590,8 @@ admin_coverage_prototype <- function() {
   ok <- is.numeric(containers) &&
     length(containers) > 0L &&
     !anyNA(containers) &&
+    all(is.finite(containers)) &&
+    all(abs(containers) <= .Machine$integer.max) &&
     all(containers == trunc(containers))
   if (!ok) {
     cli::cli_abort(c(
@@ -1536,7 +1608,7 @@ admin_coverage_prototype <- function() {
 }
 
 .level_encode_legacy <- function(df) {
-  out <- tibble::as_tibble(df)
+  out <- .lv_as_clean_tibble(df)
   if (rlang::has_name(out, "area_code")) {
     out$area_code <- as.integer(out$area_code)
   }
@@ -1560,7 +1632,7 @@ admin_coverage_prototype <- function() {
 # Runs input and Policy-13 containment checks before cutting so malformed
 # supports and container+descendant overlaps still abort with their exact class.
 .level0_align_overlap_epochs <- function(support, active) {
-  support <- tibble::as_tibble(support)
+  support <- .lv_as_clean_tibble(support)
   req <- c(
     "lon",
     "lat",
@@ -1753,8 +1825,9 @@ admin_coverage_prototype <- function() {
   active_polities = NULL,
   reference_year = NULL
 ) {
-  support <- (support %||% read_polycell_support()) |>
-    tibble::as_tibble() |>
+  support_loaded <- support %||% read_polycell_support()
+  support <- support_loaded |>
+    .lv_as_clean_tibble() |>
     .level_support_intervals()
   .check_columns(
     support,
@@ -1790,7 +1863,8 @@ admin_coverage_prototype <- function() {
     .carbon_drop_unkeyed() |>
     .level0_fold_epochs() |>
     dplyr::left_join(cell_land, by = c("lon", "lat", "start_year")) |>
-    .level0_attach_share()
+    .level0_attach_share() |>
+    whep_carry_access(support_loaded)
 }
 
 # Key a polity the reporting vocabulary cannot express on the code the
@@ -1935,8 +2009,16 @@ admin_coverage_prototype <- function() {
   }
   from <- as.integer(rows$start_year)
   to <- as.integer(rows$end_year)
-  lo <- findInterval(from, breaks) + 1L
-  hi <- findInterval(to - 1L, breaks)
+  lo <- dplyr::if_else(
+    is.na(from),
+    1L,
+    findInterval(from, breaks) + 1L
+  )
+  hi <- dplyr::if_else(
+    is.na(to),
+    length(breaks),
+    findInterval(as.numeric(to) - 1, breaks)
+  )
   n_in <- pmax(0L, hi - lo + 1L)
   if (all(n_in == 0L)) {
     return(rows)
@@ -2053,7 +2135,7 @@ admin_coverage_prototype <- function() {
     seq_len(nrow(dup_rows))
   folded_dup <- dup_rows |>
     dplyr::summarise(
-      land_area_ha = sum(land_area_ha),
+      land_area_ha = sum(land_area_ha, na.rm = TRUE),
       n_polities = dplyr::n(),
       .by = c("lon", "lat", "area_code", "start_year", "end_year")
     )
@@ -2517,6 +2599,7 @@ admin_coverage_prototype <- function() {
       class = "whep_level_container_missing"
     )
   }
+  out <- .level_drop_dry_cells(out)
   cli::cli_inform(
     "Support carries {.field {frac_col}}: composing the unit's share of its
      container with the container's share of the cell."
@@ -2524,7 +2607,7 @@ admin_coverage_prototype <- function() {
   out |>
     dplyr::mutate(
       cell_area_frac = .data[[frac_col]] *
-        (container_land_ha / cell_land_ha)
+        (.data$container_land_ha / .data$cell_land_ha)
     ) |>
     .level_finish_grid(geographic_key = geographic_key)
 }
@@ -2987,6 +3070,36 @@ admin_coverage_prototype <- function() {
 #
 # `NULL` where the support carries no `cell_area_ha` to measure against, which
 # is a state `"measured"` refuses to guess at.
+# Peak instantaneous sum of `vals` over elementary sub-epochs of half-open
+# `[starts, ends)` intervals. Returns `NA_real_` when no finite-bounded non-NA
+# observation exists.
+.level_peak_interval_sum <- function(starts, ends, vals) {
+  ok <- !is.na(vals) & !is.na(starts) & !is.na(ends) & starts < ends
+  if (!any(ok)) {
+    return(NA_real_)
+  }
+  s <- starts[ok]
+  e <- ends[ok]
+  v <- vals[ok]
+  if (length(v) == 1L || (all(s == s[[1L]]) && all(e == e[[1L]]))) {
+    return(sum(v))
+  }
+  pts <- sort(unique(c(s, e)))
+  n_seg <- length(pts) - 1L
+  if (n_seg <= 0L) {
+    return(NA_real_)
+  }
+  seg_sums <- vapply(
+    seq_len(n_seg),
+    function(j) {
+      active <- s <= pts[[j]] & e >= pts[[j + 1L]]
+      if (!any(active)) NA_real_ else sum(v[active])
+    },
+    numeric(1L)
+  )
+  if (all(is.na(seg_sums))) NA_real_ else max(seg_sums, na.rm = TRUE)
+}
+
 .level_double_claim_excess <- function(clash, support) {
   if (!rlang::has_name(support, "cell_area_ha")) {
     return(NULL)
@@ -3022,11 +3135,19 @@ admin_coverage_prototype <- function() {
       .data$sup_start < .data$end_year
     ) |>
     dplyr::summarise(
-      excess_ha = max(
-        0,
-        sum(.data$claimed_ha, na.rm = TRUE) -
-          dplyr::first(.data$cell_area_ha)
-      ),
+      excess_ha = {
+        ca <- dplyr::first(.data$cell_area_ha)
+        if (is.na(ca) || !is.finite(ca)) {
+          NA_real_
+        } else {
+          peak_ha <- .level_peak_interval_sum(
+            pmax(.data$start_year, .data$sup_start),
+            pmin(.data$end_year, .data$sup_end),
+            .data$claimed_ha
+          )
+          max(0, dplyr::coalesce(peak_ha, 0) - ca)
+        }
+      },
       .by = c("lon", "lat", "container_code", "start_year", "end_year")
     )
 }
@@ -3037,12 +3158,16 @@ admin_coverage_prototype <- function() {
 # judging cell by cell would pass exactly the cells a nested container is
 # hardest to see in, while its interior cells prove the nesting outright.
 .level_double_claim_refuted <- function(clash, over) {
-  if (is.null(over)) {
+  if (
+    is.null(over) ||
+      anyNA(over$excess_ha) ||
+      any(!is.finite(over$excess_ha))
+  ) {
     cli::cli_abort(c(
-      "{.code double_claim = \"measured\"} needs the support's
-       {.field cell_area_ha} to measure the over-claim against.",
-      i = "Supply it, or judge on co-presence with
-           {.code double_claim = \"co_presence\"}."
+      "{.code double_claim = \"measured\"} needs finite {.field cell_area_ha}
+       on every clashing cell to measure the over-claim against.",
+      i = "Supply non-missing {.field cell_area_ha}, or judge on co-presence
+           with {.code double_claim = \"co_presence\"}."
     ))
   }
   refuted <- over |>
@@ -3083,11 +3208,11 @@ admin_coverage_prototype <- function() {
   }
   paste0(
     "Measured over-claim: ",
-    sum(over$excess_ha > 0),
+    sum(over$excess_ha > 0, na.rm = TRUE),
     " of ",
     nrow(over),
     " clashing cell-epochs hold more territory than the cell has (",
-    round(sum(over$excess_ha) / 1e6, 2),
+    round(sum(over$excess_ha, na.rm = TRUE) / 1e6, 2),
     " Mha). A zero is co-presence the cell's own area cannot refute, not
      proof the ground is disjoint."
   )
@@ -3181,7 +3306,7 @@ admin_coverage_prototype <- function() {
 # --- The allocation layer ----------------------------------------------------
 
 .level_ensure_level_cols <- function(grid, default_level, arg) {
-  grid <- tibble::as_tibble(grid)
+  grid <- .lv_as_clean_tibble(grid)
   if (!rlang::has_name(grid, "level_polity_code")) {
     grid$level_polity_code <- NA_character_
   }
@@ -3213,7 +3338,22 @@ admin_coverage_prototype <- function() {
     return(tibble::tibble(polity_code = character(), level = integer()))
   }
   .check_columns(granted, c("polity_code", "level"), "granted")
-  granted <- tibble::as_tibble(granted) |>
+  granted <- .lv_as_clean_tibble(granted)
+  lv_raw <- granted$level
+  ok_lv <- nrow(granted) == 0L ||
+    (is.numeric(lv_raw) &&
+      !anyNA(lv_raw) &&
+      all(is.finite(lv_raw)) &&
+      all(lv_raw >= 1) &&
+      all(lv_raw <= .Machine$integer.max) &&
+      all(lv_raw == trunc(lv_raw)))
+  if (!ok_lv) {
+    cli::cli_abort(c(
+      "{.arg granted} must give every container a depth of at least 1.",
+      i = "A container at level 0 is simply absent from {.arg granted}."
+    ))
+  }
+  granted <- granted |>
     dplyr::mutate(
       polity_code = as.character(.data$polity_code),
       level = as.integer(.data$level)
@@ -3769,6 +3909,8 @@ admin_coverage_prototype <- function() {
     lat = unclaimed$lat,
     u_start = unclaimed$start_year,
     u_end = unclaimed$end_year,
+    gap_start = unclaimed$start_year,
+    gap_end = unclaimed$end_year,
     row_id = seq_len(n_u)
   )
   b_dt <- data.table::data.table(
@@ -3776,6 +3918,8 @@ admin_coverage_prototype <- function() {
     lat = base$lat,
     b_start = base$start_year,
     b_end = base$end_year,
+    orig_start = base$start_year,
+    orig_end = base$end_year,
     land_area_ha = base$land_area_ha
   )
   joined <- b_dt[
@@ -3788,12 +3932,18 @@ admin_coverage_prototype <- function() {
   if (nrow(joined) == 0L) {
     return(out)
   }
-  gap <- joined[,
-    lapply(.SD, sum, na.rm = TRUE),
-    by = "row_id",
-    .SDcols = "land_area_ha"
-  ]
-  out[gap[["row_id"]]] <- gap[["land_area_ha"]]
+  rids <- joined[["row_id"]]
+  u_rids <- unique(rids)
+  grp <- split.default(seq_len(nrow(joined)), match(rids, u_rids))
+  cs <- pmax(joined[["gap_start"]], joined[["orig_start"]])
+  ce <- pmin(joined[["gap_end"]], joined[["orig_end"]])
+  lh <- joined[["land_area_ha"]]
+  vals <- vapply(
+    grp,
+    function(ix) .level_peak_interval_sum(cs[ix], ce[ix], lh[ix]),
+    numeric(1L)
+  )
+  out[u_rids] <- vals
   out
 }
 
@@ -4240,7 +4390,7 @@ admin_coverage_prototype <- function() {
      {nrow(folded)} container-keyed row{?s}."
   )
   .level_check_output_key(folded, group_cols)
-  folded
+  whep_carry_access(folded, result)
 }
 
 .level_check_output_key <- function(folded, group_cols) {
@@ -4370,6 +4520,9 @@ admin_coverage_prototype <- function() {
 .spatialize_max_diff <- function(new, reference, key_cols, value_cols) {
   if (nrow(new) != nrow(reference)) {
     return(NA_real_)
+  }
+  if (nrow(new) == 0L || length(value_cols) == 0L) {
+    return(0)
   }
   joined <- dplyr::inner_join(
     new,
@@ -4574,7 +4727,9 @@ allocate_level_crops <- function(
     c("year", in_key, "item_prod_code", "harvested_area_ha"),
     "country_areas"
   )
-  layer_raw <- .normalize_country_grid(allocation_layer, "allocation_layer")
+  layer_raw <- .lv_as_clean_tibble(
+    .normalize_country_grid(allocation_layer, "allocation_layer")
+  )
   .check_columns(layer_raw, c("lon", "lat", in_key), "allocation_layer")
   .alloc_check_layer(layer_raw)
   split <- .alloc_split_config(config)
@@ -4584,15 +4739,15 @@ allocate_level_crops <- function(
       class = "whep_polity_key"
     )
   }
-  national <- .ensure_irrigation_cols(tibble::as_tibble(country_areas))
+  national <- .ensure_irrigation_cols(.lv_as_clean_tibble(country_areas))
   layer <- if (legacy) .level_encode_legacy(layer_raw) else layer_raw
   if (legacy) {
     national <- .level_encode_legacy(national)
   }
   admin_shares_in <- .alloc_encode_shares_input(admin_shares, legacy)
-  # The sign check runs FIRST, because the irrigation check reads a negative
-  # harvested area as a row with more irrigated than harvested area and
-  # refuses it in those words -- describing an input the caller never gave.
+  # Finite check first, then sign check before the irrigation cap check so
+  # non-finite or negative areas abort with the exact cause.
+  .alloc_check_finite_national(national, legacy = legacy)
   .alloc_check_negative_national(national, legacy = legacy)
   .check_irrigation_within_area(national)
   national <- .alloc_filter_years(national, split$engine$years)
@@ -4852,8 +5007,13 @@ build_level_crop_targets <- function(
     ),
     "unit_weights"
   )
-  national <- .ensure_irrigation_cols(tibble::as_tibble(country_areas))
-  weights_in <- tibble::as_tibble(unit_weights)
+  .check_columns(
+    country_areas,
+    c("year", in_key, "item_prod_code", "harvested_area_ha"),
+    "country_areas"
+  )
+  national <- .ensure_irrigation_cols(.lv_as_clean_tibble(country_areas))
+  weights_in <- .lv_as_clean_tibble(unit_weights)
   if (legacy) {
     national <- .level_encode_legacy(national)
     weights_in <- .level_encode_legacy(weights_in)
@@ -4912,9 +5072,11 @@ build_level_crop_targets <- function(
   tolerance_absolute = 1000,
   legacy = FALSE
 ) {
+  .alloc_check_finite_national(national, legacy = legacy)
+  .alloc_check_negative_irrig(national, legacy = legacy)
   shares <- .alloc_prepare_shares(admin_shares, legacy = legacy)
   placeable <- unit_weights |>
-    tibble::as_tibble() |>
+    .lv_as_clean_tibble() |>
     dplyr::inner_join(
       national,
       by = c("year", "polity_code", "item_prod_code"),
@@ -4965,7 +5127,10 @@ build_level_crop_targets <- function(
 # engine, which refuses a key it does not know. `pattern_extension` is not
 # among either: decision T31(b) fixes it at `"granted_units"` here.
 .alloc_split_config <- function(config) {
-  if (!is.list(config) || (length(config) > 0L && is.null(names(config)))) {
+  nms <- names(config)
+  bad_names <- length(config) > 0L &&
+    (is.null(nms) || anyNA(nms) || any(!nzchar(trimws(nms))))
+  if (!is.list(config) || bad_names) {
     cli::cli_abort("{.arg config} must be a named list.")
   }
   own <- utils::modifyList(
@@ -5020,6 +5185,20 @@ build_level_crop_targets <- function(
 # the ENGINE's inputs, not by a second implementation of the potential: the
 # plan's irrigation rule ("the engine's `ir_potential`, aggregated per
 # unit") only composes if the two are the same quantity.
+.alloc_empty_unit_weights <- function() {
+  tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    level_polity_code = character(),
+    item_prod_code = integer(),
+    weight_rainfed = numeric(),
+    weight_irrigated = numeric(),
+    cropland_rainfed_ha = numeric(),
+    cropland_irrigated_ha = numeric(),
+    n_cells = integer()
+  )
+}
+
 .alloc_unit_weights <- function(
   national,
   crop_patterns,
@@ -5028,6 +5207,10 @@ build_level_crop_targets <- function(
   engine,
   legacy = FALSE
 ) {
+  years <- sort(unique(as.integer(national$year)))
+  if (length(years) == 0L) {
+    return(.alloc_empty_unit_weights())
+  }
   cropland <- .ensure_gridded_irrigation(gridded_cropland)
   type_cl <- engine$type_cropland
   ctx <- list(
@@ -5043,16 +5226,15 @@ build_level_crop_targets <- function(
     type_lookup = .alloc_type_lookup(engine),
     legacy = legacy
   )
-  years <- sort(unique(as.integer(national$year)))
   ctx$grids_by_yr <- .slp_lv_grids_by_year(layer, years, legacy = legacy)
   parts <- purrr::map(years, \(yr) .alloc_weights_one_year(yr, ctx))
   non_empty <- vapply(parts, function(x) nrow(x) > 0L, logical(1L))
   if (!any(non_empty)) {
-    return(purrr::list_rbind(parts))
+    return(.alloc_empty_unit_weights())
   }
   out <- data.table::rbindlist(parts[non_empty], use.names = TRUE)
   data.table::setDF(out)
-  tibble::as_tibble(out)
+  .lv_as_clean_tibble(out)
 }
 
 .alloc_type_lookup <- function(engine) {
@@ -5123,17 +5305,7 @@ build_level_crop_targets <- function(
   )
   n_p <- nrow(pot)
   if (n_p == 0L) {
-    return(tibble::tibble(
-      year = integer(),
-      polity_code = character(),
-      level_polity_code = character(),
-      item_prod_code = integer(),
-      weight_rainfed = numeric(),
-      weight_irrigated = numeric(),
-      cropland_rainfed_ha = numeric(),
-      cropland_irrigated_ha = numeric(),
-      n_cells = integer()
-    ))
+    return(.alloc_empty_unit_weights())
   }
   hf <- pot[["harvest_fraction"]]
   rf <- pot[["rainfed_ha"]]
@@ -5236,7 +5408,7 @@ build_level_crop_targets <- function(
     c("year", "polity_code", "level_polity_code", "item_prod_code"),
     "admin_shares"
   )
-  rows <- tibble::as_tibble(admin_shares)
+  rows <- .lv_as_clean_tibble(admin_shares)
   rows <- .alloc_drop_non_area(rows)
   rows <- rows |>
     dplyr::mutate(
@@ -5311,6 +5483,27 @@ build_level_crop_targets <- function(
 # "Negative harvested area" has no reading, so it is refused where it enters
 # rather than repaired somewhere downstream.
 .alloc_check_negative_values <- function(rows) {
+  bad_nf <- dplyr::filter(
+    rows,
+    (!is.na(.data$value) & !is.finite(.data$value)) |
+      is.nan(.data$value) |
+      (!is.na(.data$share_reported) & !is.finite(.data$share_reported)) |
+      is.nan(.data$share_reported)
+  )
+  if (nrow(bad_nf) > 0L) {
+    first_nf <- bad_nf[1L, , drop = FALSE]
+    cli::cli_abort(
+      c(
+        "{nrow(bad_nf)} {.arg admin_shares} row{?s} report a non-finite area or
+         share.",
+        x = "First: unit {.val {first_nf$level_polity_code}}, item
+             {.val {first_nf$item_prod_code}}, {.val {first_nf$year}} --
+             value {.val {first_nf$value}}, share
+             {.val {first_nf$share_reported}}."
+      ),
+      class = "whep_alloc_nonfinite_value"
+    )
+  }
   bad <- dplyr::filter(
     rows,
     dplyr::coalesce(value, 0) < 0 | dplyr::coalesce(share_reported, 0) < 0
@@ -5371,26 +5564,70 @@ build_level_crop_targets <- function(
 # first and named the wrong quantity. The two are not redundant: this one
 # says the national total is impossible, that one says the split produced an
 # impossible unit target from a national total that was not.
-.alloc_check_negative_national <- function(national, legacy = FALSE) {
-  bad <- dplyr::filter(national, harvested_area_ha < 0)
+.alloc_check_finite_national <- function(national, legacy = FALSE) {
+  bad <- dplyr::filter(
+    national,
+    !is.finite(.data$harvested_area_ha) | !is.finite(.data$irrigated_area_ha)
+  )
   if (nrow(bad) == 0L) {
     return(invisible(NULL))
   }
-  worst <- bad[which.min(bad$harvested_area_ha), , drop = FALSE]
+  first_b <- bad[1L, , drop = FALSE]
+  key_label <- if (legacy) "area_code" else "polity_code"
+  shown <- if (legacy) as.integer(first_b$polity_code) else first_b$polity_code
+  cli::cli_abort(
+    c(
+      "{nrow(bad)} {.arg country_areas} national total{?s} are missing or
+       non-finite.",
+      x = "First: {key_label} {.val {shown}}, item
+           {.val {first_b$item_prod_code}}, {.val {first_b$year}} --
+           harvested {.val {first_b$harvested_area_ha}} ha, irrigated
+           {.val {first_b$irrigated_area_ha}} ha."
+    ),
+    class = "whep_alloc_nonfinite_national"
+  )
+}
+
+.alloc_check_negative_irrig <- function(national, legacy = FALSE) {
+  bad <- dplyr::filter(national, .data$irrigated_area_ha < 0)
+  if (nrow(bad) == 0L) {
+    return(invisible(NULL))
+  }
+  worst <- bad[which.min(bad$irrigated_area_ha), , drop = FALSE]
   key_label <- if (legacy) "area_code" else "polity_code"
   shown <- if (legacy) as.integer(worst$polity_code) else worst$polity_code
   cli::cli_abort(
     c(
-      "{nrow(bad)} {.arg country_areas} national total{?s} are negative.",
+      "{nrow(bad)} {.arg country_areas} national irrigated total{?s} are
+       negative.",
       x = "Worst: {key_label} {.val {shown}}, item
            {.val {worst$item_prod_code}}, {.val {worst$year}} --
-           {.val {worst$harvested_area_ha}} ha harvested.",
-      i = "There is no share of a negative area to allocate: every unit
-           target it produces is negative, and the engine's positivity
-           filter drops them all."
+           {.val {worst$irrigated_area_ha}} ha irrigated."
     ),
     class = "whep_alloc_negative_national"
   )
+}
+
+.alloc_check_negative_national <- function(national, legacy = FALSE) {
+  bad <- dplyr::filter(national, harvested_area_ha < 0)
+  if (nrow(bad) > 0L) {
+    worst <- bad[which.min(bad$harvested_area_ha), , drop = FALSE]
+    key_label <- if (legacy) "area_code" else "polity_code"
+    shown <- if (legacy) as.integer(worst$polity_code) else worst$polity_code
+    cli::cli_abort(
+      c(
+        "{nrow(bad)} {.arg country_areas} national total{?s} are negative.",
+        x = "Worst: {key_label} {.val {shown}}, item
+             {.val {worst$item_prod_code}}, {.val {worst$year}} --
+             {.val {worst$harvested_area_ha}} ha harvested.",
+        i = "There is no share of a negative area to allocate: every unit
+             target it produces is negative, and the engine's positivity
+             filter drops them all."
+      ),
+      class = "whep_alloc_negative_national"
+    )
+  }
+  .alloc_check_negative_irrig(national, legacy = legacy)
 }
 
 .alloc_drop_non_area <- function(rows) {
@@ -5687,9 +5924,12 @@ build_level_crop_targets <- function(
     candidate_share[c_crp] <- land_area[c_crp] / candidate_land[c_crp]
   }
 
-  residual_share <- data.table::fifelse(
-    rows$basis == "residual",
-    1 - rows$admin_sum / rows$denominator,
+  res_ok <- rows$basis == "residual" &
+    !is.na(rows$denominator) &
+    rows$denominator > 0
+  residual_share <- dplyr::if_else(
+    res_ok,
+    1 - .alloc_safe_ratio(rows$admin_sum, rows$denominator),
     0
   )
   share <- .alloc_unit_share(
@@ -6081,12 +6321,25 @@ build_level_crop_targets <- function(
     ))
   }
   slots <- .alloc_polity_slots(areas, layer)
-  parts <- .gridded_landuse_parts(
-    .alloc_encode_slots(areas, slots),
-    patterns,
-    cropland,
-    .alloc_encode_slots(layer, slots),
-    engine
+  parts <- withCallingHandlers(
+    .gridded_landuse_parts(
+      .alloc_encode_slots(areas, slots),
+      patterns,
+      cropland,
+      .alloc_encode_slots(layer, slots),
+      engine
+    ),
+    warning = function(w) {
+      if (
+        grepl(
+          "cannot join to any polity-keyed national table",
+          conditionMessage(w),
+          fixed = TRUE
+        )
+      ) {
+        invokeRestart("muffleWarning")
+      }
+    }
   )
   list(
     allocation = .alloc_decode_slots(parts$allocation, slots),
@@ -6192,6 +6445,18 @@ build_level_crop_targets <- function(
 # to that blindness. `cell_limited` marks a unit with fewer than 4 cells,
 # where the gridded pattern has almost no freedom left.
 .alloc_straddle <- function(allocation, layer) {
+  time_cols <- c(
+    "year",
+    "start_year",
+    "end_year",
+    "valid_from",
+    "valid_to",
+    "from_year",
+    "to_year"
+  )
+  if (any(time_cols %in% names(layer))) {
+    return(.alloc_straddle_by_year(allocation, layer))
+  }
   cells <- layer |>
     dplyr::distinct(lon, lat, polity_code, level_polity_code) |>
     # A SIBLING IS A UNIT OF THE SAME CONTAINER, so the count that decides it
@@ -6272,6 +6537,106 @@ build_level_crop_targets <- function(
       by = c("polity_code", "level_polity_code")
     ) |>
     dplyr::mutate(cell_limited = n_cells < 4L) |>
+    dplyr::arrange(
+      .data$year,
+      .data$polity_code,
+      .data$level_polity_code,
+      .data$item_prod_code
+    )
+}
+
+.alloc_straddle_by_year <- function(allocation, layer) {
+  if (nrow(allocation) == 0L) {
+    return(tibble::tibble(
+      year = allocation$year[0L],
+      polity_code = allocation$polity_code[0L],
+      level_polity_code = allocation$level_polity_code[0L],
+      item_prod_code = allocation$item_prod_code[0L],
+      allocated_ha = numeric(),
+      straddle_sibling = numeric(),
+      straddle_foreign = numeric(),
+      n_cells = integer(),
+      cell_limited = logical()
+    ))
+  }
+  yrs <- sort(unique(as.integer(allocation$year)))
+  cells_all <- purrr::map(yrs, function(yr) {
+    .filter_country_grid_year(layer, yr) |>
+      dplyr::mutate(year = yr) |>
+      dplyr::distinct(
+        .data$year,
+        .data$lon,
+        .data$lat,
+        .data$polity_code,
+        .data$level_polity_code
+      )
+  }) |>
+    purrr::list_rbind() |>
+    dplyr::mutate(
+      n_units_here = dplyr::n_distinct(.data$level_polity_code),
+      .by = c("year", "lon", "lat", "polity_code")
+    ) |>
+    dplyr::mutate(
+      n_areas_here = dplyr::n_distinct(.data$polity_code),
+      .by = c("year", "lon", "lat")
+    ) |>
+    dplyr::mutate(
+      shares_sibling = .data$n_units_here > 1L,
+      shares_foreign = .data$n_areas_here > 1L
+    )
+  unit_cells <- dplyr::summarise(
+    cells_all,
+    n_cells = dplyr::n(),
+    .by = c("year", "polity_code", "level_polity_code")
+  )
+  joined_alloc <- allocation |>
+    dplyr::mutate(
+      year = as.integer(.data$year),
+      cell_ha = .data$rainfed_ha + .data$irrigated_ha
+    ) |>
+    dplyr::left_join(
+      dplyr::select(
+        cells_all,
+        "year",
+        "lon",
+        "lat",
+        "polity_code",
+        "level_polity_code",
+        "shares_sibling",
+        "shares_foreign"
+      ),
+      by = c("year", "lon", "lat", "polity_code", "level_polity_code")
+    )
+  ch <- joined_alloc$cell_ha
+  ss <- joined_alloc$shares_sibling
+  sf <- joined_alloc$shares_foreign
+  s_keys <- c("year", "polity_code", "level_polity_code", "item_prod_code")
+  gid <- vctrs::vec_group_id(joined_alloc[s_keys])
+  n_g <- attr(gid, "n")
+  f <- structure(gid, levels = as.character(seq_len(n_g)), class = "factor")
+  first_pos <- which(!duplicated(gid))
+  tot <- .slp_lv_sum_by_f(ch, f)
+  sib_ha <- .slp_lv_sum_by_f(data.table::fifelse(!is.na(ss) & ss, ch, 0), f)
+  for_ha <- .slp_lv_sum_by_f(data.table::fifelse(!is.na(sf) & sf, ch, 0), f)
+  pos <- !is.na(tot) & tot > 0
+  summarised <- tibble::new_tibble(
+    list(
+      year = joined_alloc$year[first_pos],
+      polity_code = joined_alloc$polity_code[first_pos],
+      level_polity_code = joined_alloc$level_polity_code[first_pos],
+      item_prod_code = joined_alloc$item_prod_code[first_pos],
+      allocated_ha = tot,
+      straddle_sibling = dplyr::if_else(pos, sib_ha / tot, NA_real_),
+      straddle_foreign = dplyr::if_else(pos, for_ha / tot, NA_real_)
+    ),
+    nrow = n_g
+  )
+  summarised |>
+    dplyr::left_join(
+      unit_cells,
+      by = c("year", "polity_code", "level_polity_code")
+    ) |>
+    dplyr::mutate(cell_limited = .data$n_cells < 4L) |>
     dplyr::arrange(
       .data$year,
       .data$polity_code,
@@ -6861,6 +7226,9 @@ build_level_crop_targets <- function(
     dplyr::distinct(dplyr::pick(dplyr::all_of(c(key_col, "year"))))
   pairs[[key_col]] <- .level_coerce_key(pairs[[key_col]], key_col)
   pairs$year <- as.integer(pairs$year)
+  if (nrow(pairs) == 0L) {
+    return(pairs[0L, , drop = FALSE])
+  }
   purrr::map(sort(unique(pairs$year)), function(y) {
     have <- unique(.level_coerce_key(
       grid[[key_col]][grid$start_year <= y & grid$end_year > y],
@@ -6884,11 +7252,24 @@ build_level_crop_targets <- function(
   out
 }
 
+# Match polities whose semicolon-delimited `predecessor` list contains `code`.
+.level0_match_predecessor <- function(code) {
+  pred <- as.character(whep::polities$predecessor)
+  has <- !is.na(pred) & nzchar(trimws(pred))
+  hit <- rep(FALSE, length(pred))
+  if (any(has)) {
+    hit[has] <- vapply(
+      strsplit(pred[has], ";", fixed = TRUE),
+      function(parts) code %in% trimws(parts),
+      logical(1L)
+    )
+  }
+  whep::polities$polity_code[hit]
+}
+
 # Successor polities held by `grid` in `year` that `national` does NOT claim.
 .level0_successor_polities <- function(code, grid, national, year) {
-  kids <- whep::polities$polity_code[
-    !is.na(whep::polities$predecessor) & whep::polities$predecessor == code
-  ]
+  kids <- .level0_match_predecessor(code)
   if (!length(kids)) {
     return(character())
   }
@@ -6904,9 +7285,7 @@ build_level_crop_targets <- function(
 # Reporting areas of a polity's successors that the grid holds this year and the
 # national table does NOT report -- the cells it is safe to hand back.
 .level0_successor_areas <- function(code, grid, national, year) {
-  kids <- whep::polities$polity_code[
-    !is.na(whep::polities$predecessor) & whep::polities$predecessor == code
-  ]
+  kids <- .level0_match_predecessor(code)
   if (!length(kids)) {
     return(integer())
   }
@@ -6950,6 +7329,41 @@ build_level_crop_targets <- function(
   moved[[key_col]] <- .level_coerce_key(to_area, key_col)
   moved$start_year <- year
   moved$end_year <- year + 1L
+  fold_keys <- intersect(
+    c("lon", "lat", key_col, "level_polity_code", "start_year", "end_year"),
+    names(moved)
+  )
+  is_dup <- vctrs::vec_duplicate_detect(moved[fold_keys])
+  if (any(is_dup)) {
+    sum_cols <- intersect(
+      c(
+        "cell_area_frac",
+        "land_area_ha",
+        "polity_area_ha",
+        "inland_water_ha",
+        "ice_area_ha"
+      ),
+      names(moved)
+    )
+    dup_idx <- which(is_dup)
+    dup_sub <- moved[dup_idx, , drop = FALSE]
+    gid <- vctrs::vec_group_id(dup_sub[fold_keys])
+    n_g <- attr(gid, "n")
+    f <- structure(gid, levels = as.character(seq_len(n_g)), class = "factor")
+    first_dup <- which(!duplicated(gid))
+    folded_dup <- dup_sub[first_dup, , drop = FALSE]
+    for (sc in sum_cols) {
+      folded_dup[[sc]] <- .slp_lv_sum_by_f(dup_sub[[sc]], f, na_rm = TRUE)
+    }
+    pos_s <- which(!is_dup)
+    if (length(pos_s) == 0L) {
+      moved <- folded_dup
+    } else {
+      pos_d <- dup_idx[first_dup]
+      out_m <- dplyr::bind_rows(moved[pos_s, , drop = FALSE], folded_dup)
+      moved <- out_m[order(c(pos_s, pos_d)), , drop = FALSE]
+    }
+  }
   dplyr::bind_rows(grid[!hit, , drop = FALSE], before, moved, after)
 }
 
