@@ -211,17 +211,45 @@ coord_to_rowcol <- function(dt, grid) {
   as.numeric(gsub("[^0-9]", "", available[[1L]])) / 1024
 }
 
+.parse_positive_env_num <- function(name, default) {
+  raw <- trimws(Sys.getenv(name, unset = ""))
+  if (!nzchar(raw)) {
+    return(default)
+  }
+  val <- suppressWarnings(as.numeric(raw))
+  if (!is.finite(val) || val <= 0) {
+    cli::cli_abort(
+      "{.envvar {name}} must be a positive finite number, not {.val {raw}}."
+    )
+  }
+  val
+}
+
+.parse_positive_env_int <- function(name, default) {
+  raw <- trimws(Sys.getenv(name, unset = ""))
+  if (!nzchar(raw)) {
+    return(as.integer(default))
+  }
+  val <- suppressWarnings(as.integer(raw))
+  if (is.na(val) || val < 1L) {
+    cli::cli_abort(
+      "{.envvar {name}} must be a positive integer, not {.val {raw}}."
+    )
+  }
+  val
+}
+
 .auto_spatialize_workers <- function(max_years, worker_mb_default = 4500) {
   cores <- parallel::detectCores(logical = TRUE) %||% 1L
   mem_mb <- .mem_available_mb()
-  mem_fraction <- as.numeric(Sys.getenv(
+  mem_fraction <- .parse_positive_env_num(
     "WHEP_SPATIALIZE_MEM_FRACTION",
-    unset = "0.70"
-  ))
-  worker_mb <- as.numeric(Sys.getenv(
+    0.70
+  )
+  worker_mb <- .parse_positive_env_num(
     "WHEP_SPATIALIZE_WORKER_MB",
-    unset = as.character(worker_mb_default)
-  ))
+    worker_mb_default
+  )
   core_limit <- max(1L, cores - 1L)
   mem_limit <- if (is.finite(mem_mb)) {
     max(1L, floor((mem_mb * mem_fraction) / worker_mb))
@@ -1069,10 +1097,61 @@ cft_to_pft <- c(
   out
 }
 
+# ---- Atomic write helpers ------------------------------------------------
+.write_parquet_atomic <- function(data, path) {
+  out_dir <- dirname(path)
+  dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+  tmp <- tempfile(pattern = ".whep.", tmpdir = out_dir, fileext = ".parquet")
+  on.exit(if (file.exists(tmp)) unlink(tmp), add = TRUE)
+  nanoparquet::write_parquet(data, tmp)
+  if (!file.rename(tmp, path)) {
+    cli::cli_abort("Failed to move parquet into place: {.path {path}}.")
+  }
+  invisible(path)
+}
+
+.save_rds_atomic <- function(object, path) {
+  out_dir <- dirname(path)
+  dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+  tmp <- tempfile(pattern = ".whep.", tmpdir = out_dir, fileext = ".rds")
+  on.exit(if (file.exists(tmp)) unlink(tmp), add = TRUE)
+  saveRDS(object, tmp)
+  if (!file.rename(tmp, path)) {
+    cli::cli_abort("Failed to move RDS into place: {.path {path}}.")
+  }
+  invisible(path)
+}
+
+.finalise_nc_list <- function(nc_list) {
+  errs <- character()
+  for (item in nc_list) {
+    if (is.null(item)) {
+      next
+    }
+    err_msg <- tryCatch(
+      {
+        .nc_finalise(item)
+        NULL
+      },
+      error = function(e) conditionMessage(e)
+    )
+    if (!is.null(err_msg)) {
+      errs <- c(errs, err_msg)
+    }
+  }
+  if (length(errs) > 0L) {
+    cli::cli_abort(c(
+      "Failed to finalise {length(errs)} NetCDF file{?s}.",
+      stats::setNames(errs, rep("x", length(errs)))
+    ))
+  }
+  invisible(NULL)
+}
+
 # ---- Save parquet helper -------------------------------------------------
 .save_parquet <- function(data, dir, name) {
   path <- file.path(dir, paste0(name, ".parquet"))
-  nanoparquet::write_parquet(data, path)
+  .write_parquet_atomic(data, path)
   sz <- round(file.size(path) / 1024 / 1024, 1)
   cli::cli_alert_success("{name}.parquet: {nrow(data)} rows ({sz} MB)")
   invisible(path)
@@ -1125,8 +1204,8 @@ cft_to_pft <- c(
     start_year = min(year_range),
     end_year = max(year_range)
   )
-  nanoparquet::write_parquet(prod, prod_cache)
-  saveRDS(whep:::.prod_cache_meta(prod, fingerprint), meta_path)
+  .write_parquet_atomic(prod, prod_cache)
+  .save_rds_atomic(whep:::.prod_cache_meta(prod, fingerprint), meta_path)
   cli::cli_alert_info("Cached production data for reuse")
   prod
 }
@@ -2089,7 +2168,7 @@ prepare_crop_patterns <- function(l_files_dir, target_res) {
     # signal or residue on their own before they are summed; flooring the
     # pooled value instead would let two sub-floor residues add up to a
     # spurious signal, which is the case the floor exists to remove.
-    .share_pattern_groups(xwalk)
+    whep:::.share_pattern_groups(xwalk)
 }
 
 
@@ -5911,17 +5990,19 @@ report_forcing_end_years <- function(climate_dir, used = NULL) {
 .prepare_wind_input <- function(l_files_dir, climate_out, target_years) {
   existing <- list.files(climate_out, pattern = "^wind_.*\\.nc$")
   if (length(existing) > 0L) {
-    best <- existing[order(
-      vapply(
-        file.path(climate_out, existing),
-        .forcing_last_year,
-        numeric(1L)
-      ),
-      decreasing = TRUE
-    )][[1L]]
-    if (.forcing_last_year(file.path(climate_out, best)) >= max(target_years)) {
-      cli::cli_alert_success("Wind: {best}")
-      return(invisible(file.path(climate_out, best)))
+    last_yrs <- vapply(
+      file.path(climate_out, existing),
+      .forcing_last_year,
+      numeric(1L)
+    )
+    valid <- is.finite(last_yrs)
+    if (any(valid)) {
+      best_idx <- which(valid)[order(last_yrs[valid], decreasing = TRUE)][[1L]]
+      best <- existing[[best_idx]]
+      if (last_yrs[[best_idx]] >= max(target_years)) {
+        cli::cli_alert_success("Wind: {best}")
+        return(invisible(file.path(climate_out, best)))
+      }
     }
   }
 
@@ -5946,19 +6027,32 @@ report_forcing_end_years <- function(climate_dir, used = NULL) {
 
   base <- base[[1L]]
   base_last <- .forcing_last_year(base)
+  if (!is.finite(base_last)) {
+    cli::cli_abort("Cannot parse year span from wind base {.file {base}}.")
+  }
+  if (max(target_years) <= base_last) {
+    out_path <- file.path(climate_out, basename(base))
+    if (!file.exists(out_path)) {
+      if (!file.copy(base, out_path, overwrite = FALSE)) {
+        cli::cli_abort("Failed to copy wind base to {.path {out_path}}.")
+      }
+    }
+    cli::cli_alert_success("Wind: {basename(out_path)} (covers target years)")
+    return(invisible(out_path))
+  }
   out_path <- file.path(
     climate_out,
     sprintf("wind_gswp3-w5e5_era5_1901_%d_monthly.nc", max(target_years))
   )
   tail_path <- tempfile(fileext = ".nc")
-  on.exit(unlink(tail_path), add = TRUE)
+  on.exit(if (file.exists(tail_path)) unlink(tail_path), add = TRUE)
 
   cli::cli_alert("Wind: bias-correcting ERA5 onto {basename(base)}...")
   extend_lpjml_wind(
     era5_path = era5[[1L]],
     wind_path = base,
     out_path = tail_path,
-    target_years = seq(base_last + 1L, max(target_years))
+    target_years = seq.int(as.integer(base_last) + 1L, max(target_years))
   )
   # cdo, not ncks: mergetime reconciles the two time axes.
   .run_nc_tool(
@@ -6280,6 +6374,13 @@ extend_lpjml_radiation <- function(
 # rather than an error, since a 5.x run does not read these at all.
 .prepare_radiation_inputs <- function(l_files_dir, climate_out, target_years) {
   written <- character(0)
+  tail_paths <- character(0)
+  on.exit(
+    for (tp in tail_paths) {
+      if (file.exists(tp)) unlink(tp)
+    },
+    add = TRUE
+  )
   for (variable in c("rsds", "rlds")) {
     out_path <- file.path(
       climate_out,
@@ -6289,10 +6390,12 @@ extend_lpjml_radiation <- function(
         max(target_years)
       )
     )
-    if (
-      file.exists(out_path) &&
-        .forcing_last_year(out_path) >= max(target_years)
-    ) {
+    out_last <- if (file.exists(out_path)) {
+      .forcing_last_year(out_path)
+    } else {
+      NA_real_
+    }
+    if (is.finite(out_last) && out_last >= max(target_years)) {
       cli::cli_alert_success("Radiation: {basename(out_path)}")
       written <- c(written, out_path)
       next
@@ -6317,8 +6420,27 @@ extend_lpjml_radiation <- function(
       next
     }
     base <- base[[1L]]
+    base_last <- .forcing_last_year(base)
+    if (!is.finite(base_last)) {
+      cli::cli_abort(
+        "Cannot parse year span from radiation base {.file {base}}."
+      )
+    }
+    if (max(target_years) <= base_last) {
+      base_out <- file.path(climate_out, basename(base))
+      if (!file.exists(base_out)) {
+        if (!file.copy(base, base_out, overwrite = FALSE)) {
+          cli::cli_abort("Failed to copy radiation base to {.path {base_out}}.")
+        }
+      }
+      cli::cli_alert_success(
+        "Radiation: {basename(base_out)} (covers target years)"
+      )
+      written <- c(written, base_out)
+      next
+    }
     tail_path <- tempfile(fileext = ".nc")
-    on.exit(unlink(tail_path), add = TRUE)
+    tail_paths <- c(tail_paths, tail_path)
 
     cli::cli_alert("Radiation: splicing ERA5 onto {basename(base)}...")
     extend_lpjml_radiation(
@@ -6326,7 +6448,7 @@ extend_lpjml_radiation <- function(
       isimip_path = base,
       out_path = tail_path,
       variable = variable,
-      target_years = seq(.forcing_last_year(base) + 1L, max(target_years))
+      target_years = seq.int(as.integer(base_last) + 1L, max(target_years))
     )
     # cdo, not ncks: mergetime reconciles the two time axes.
     .run_nc_tool(
@@ -6963,7 +7085,7 @@ write_lpjml_static_inputs <- function(
 # Resolve PIK's standard input directory from the argument or the environment.
 .resolve_lpjml_stock_dir <- function(stock_dir) {
   resolved <- stock_dir %||% Sys.getenv("WHEP_LPJML_STOCK_DIR")
-  if (!.has_path(resolved)) {
+  if (!whep:::.has_path(resolved)) {
     cli::cli_abort(c(
       "No LPJmL standard input directory available.",
       i = "Pass {.arg stock_dir} or set {.envvar WHEP_LPJML_STOCK_DIR}.",
@@ -7798,11 +7920,10 @@ run_crop_spatialize <- function(
     ncatt_put(nc_yld$nc, 0, "whep_method_grid_source", grid_source)
   }
 
-  chunk_size <- as.integer(Sys.getenv(
+  chunk_size <- .parse_positive_env_int(
     "WHEP_SPATIALIZE_CHUNK_SIZE",
-    unset = as.character(max(1L, min(30L, n_workers * 2L)))
-  ))
-  chunk_size <- max(1L, chunk_size)
+    max(1L, min(30L, n_workers * 2L))
+  )
   cli::cli_alert_info(
     "Crop spatialization workers: {n_workers}; chunk size: {chunk_size}"
   )
@@ -8005,19 +8126,12 @@ run_crop_spatialize <- function(
     "Individual crops done in {round(elapsed / 60, 1)} minutes"
   )
 
-  tryCatch(
-    {
-      .nc_finalise(nc_lu)
-      if (has_nitrogen) {
-        .nc_finalise(nc_syn)
-      }
-      if (has_nitrogen) {
-        .nc_finalise(nc_man)
-      }
-      if (has_yields) .nc_finalise(nc_yld)
-    },
-    error = function(e) cli::cli_warn("NC finalise error: {e$message}")
-  )
+  .finalise_nc_list(list(
+    nc_lu,
+    if (has_nitrogen) nc_syn else NULL,
+    if (has_nitrogen) nc_man else NULL,
+    if (has_yields) nc_yld else NULL
+  ))
 
   summary_tbl <- dplyr::bind_rows(summary_rows) |>
     dplyr::arrange(year, cft_name)
@@ -8227,14 +8341,7 @@ run_livestock_spatialize <- function(
     gc()
   }
 
-  tryCatch(
-    purrr::walk(nc_ls, .nc_finalise),
-    error = function(e) cli::cli_warn("NC finalise error: {e$message}")
-  )
-  tryCatch(
-    .nc_finalise(nc_lsuha),
-    error = function(e) cli::cli_warn("lsuha NC finalise error: {e$message}")
-  )
+  .finalise_nc_list(c(nc_ls, list(nc_lsuha)))
 
   country_totals <- dplyr::summarise(
     livestock_data,

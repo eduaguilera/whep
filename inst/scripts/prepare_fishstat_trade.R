@@ -7,6 +7,11 @@
 # pin metadata are produced. Product-to-account standardization remains open.
 
 prepare_fishstat_candidate <- function(source_dir, output_dir) {
+  if (!rlang::is_string(output_dir) || !nzchar(trimws(output_dir))) {
+    cli::cli_abort(
+      "{.arg output_dir} must be a single non-empty path."
+    )
+  }
   if (file.exists(output_dir)) {
     cli::cli_abort("Refusing to overwrite {.path {output_dir}}.")
   }
@@ -17,6 +22,11 @@ prepare_fishstat_candidate <- function(source_dir, output_dir) {
     "fishstat_cbs_bridge.csv",
     package = "whep"
   )
+  if (!nzchar(bridge_path) || !file.exists(bridge_path)) {
+    cli::cli_abort(
+      "Missing FishStat CBS bridge file {.file fishstat_cbs_bridge.csv}."
+    )
+  }
   candidate <- whep:::.prepare_fishstat_candidate(
     data.table::fread(inputs[["TRADE_QUANTITY.csv"]]),
     data.table::fread(inputs[["CL_FI_COMMODITY_ISSCFC.csv"]]),
@@ -24,14 +34,31 @@ prepare_fishstat_candidate <- function(source_dir, output_dir) {
     data.table::fread(bridge_path)
   )
   whep:::.warn_fishstat_unresolved(candidate)
-  dir.create(output_dir, recursive = TRUE)
+  dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
+  succeeded <- FALSE
+  on.exit(
+    if (!succeeded && dir.exists(output_dir)) {
+      unlink(output_dir, recursive = TRUE)
+    },
+    add = TRUE
+  )
   path <- file.path(output_dir, "fishstat-classified-raw.parquet")
-  nanoparquet::write_parquet(candidate, path)
+  tmp_pq <- tempfile(
+    pattern = ".fishstat.",
+    tmpdir = output_dir,
+    fileext = ".parquet"
+  )
+  on.exit(if (file.exists(tmp_pq)) unlink(tmp_pq), add = TRUE)
+  nanoparquet::write_parquet(candidate, tmp_pq)
+  if (!file.rename(tmp_pq, path)) {
+    cli::cli_abort("Failed to write {.path {path}}.")
+  }
   readback <- tibble::as_tibble(nanoparquet::read_parquet(path))
   if (!identical(candidate, readback)) {
     cli::cli_abort("FishStat candidate readback differs from prepared rows.")
   }
   .write_fishstat_candidate_meta(candidate, inputs, bridge_path, path)
+  succeeded <- TRUE
   cli::cli_alert_success("Saved {nrow(candidate)} unconverted source rows.")
   cli::cli_alert_info("This candidate is rejected by the CBS reader (#1617).")
   invisible(candidate)
@@ -63,12 +90,7 @@ prepare_fishstat_candidate <- function(source_dir, output_dir) {
   files
 }
 
-.write_fishstat_candidate_meta <- function(
-  candidate,
-  inputs,
-  bridge_path,
-  path
-) {
+.fishstat_ambient_paths <- function() {
   polity_keys <- c(
     "WHEP_POLITIES_GPKG",
     "WHEP_POLITIES_FAOSTAT_MAP",
@@ -78,7 +100,21 @@ prepare_fishstat_candidate <- function(source_dir, output_dir) {
     "WHEP_POLITIES_MANIFEST"
   )
   polity_paths <- Sys.getenv(polity_keys)
-  polity_paths <- polity_paths[nzchar(polity_paths) & file.exists(polity_paths)]
+  polity_paths[
+    !is.na(polity_paths) &
+      nzchar(polity_paths) &
+      file.exists(polity_paths) &
+      !dir.exists(polity_paths)
+  ]
+}
+
+.write_fishstat_candidate_meta <- function(
+  candidate,
+  inputs,
+  bridge_path,
+  path
+) {
+  polity_paths <- .fishstat_ambient_paths()
   metadata <- list(
     artifact_type = "fishstat_classified_raw_v1",
     source_release = "FI_Trade_2025.1.0",
@@ -113,13 +149,23 @@ prepare_fishstat_candidate <- function(source_dir, output_dir) {
     unresolved_reporters = whep:::.fishstat_trade_coverage(candidate) |>
       dplyr::filter(.data$`Coverage Status` != "adopted")
   )
+  manifest_path <- file.path(dirname(path), "manifest.json")
+  tmp_json <- tempfile(
+    pattern = ".manifest.",
+    tmpdir = dirname(path),
+    fileext = ".json"
+  )
+  on.exit(if (file.exists(tmp_json)) unlink(tmp_json), add = TRUE)
   jsonlite::write_json(
     metadata,
-    file.path(dirname(path), "manifest.json"),
+    tmp_json,
     auto_unbox = TRUE,
     pretty = TRUE,
     na = "null"
   )
+  if (!file.rename(tmp_json, manifest_path)) {
+    cli::cli_abort("Failed to write {.path {manifest_path}}.")
+  }
 }
 
 if (sys.nframe() == 0L) {

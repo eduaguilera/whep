@@ -122,12 +122,14 @@ FAOSTAT_BULK_DOMAINS <- tibble::tibble(
 
   if (!file.exists(zip_path)) {
     cli::cli_alert("Downloading {.val {archive}}...")
-    # download.file() signals rather than returning non-zero on most
-    # failures, and a truncated file would pass the skip check next run.
+    # Download to a sibling temp file and rename atomically so an interrupted
+    # download never leaves a truncated zip that passes the skip check next run.
+    tmp_zip <- tempfile(pattern = paste0(archive, ".tmp."), tmpdir = dest_dir)
+    on.exit(if (file.exists(tmp_zip)) unlink(tmp_zip), add = TRUE)
     ok <- tryCatch(
       identical(
         as.integer(
-          utils::download.file(url, zip_path, mode = "wb", quiet = TRUE)
+          utils::download.file(url, tmp_zip, mode = "wb", quiet = TRUE)
         ),
         0L
       ),
@@ -136,8 +138,7 @@ FAOSTAT_BULK_DOMAINS <- tibble::tibble(
         FALSE
       }
     )
-    if (!ok || !file.exists(zip_path)) {
-      unlink(zip_path)
+    if (!ok || !file.exists(tmp_zip) || !file.rename(tmp_zip, zip_path)) {
       cli::cli_abort("Download failed for {.val {archive}}.")
     }
   }
@@ -167,12 +168,16 @@ download_faostat_bulk <- function(
     "faostat-emissions-livestock"
   )
 ) {
-  wanted <- FAOSTAT_BULK_DOMAINS |>
-    dplyr::filter(.data$alias %in% aliases)
-  if (nrow(wanted) != length(aliases)) {
-    missing <- setdiff(aliases, wanted$alias)
+  if (length(aliases) == 0L || anyNA(aliases)) {
+    cli::cli_abort("{.arg aliases} must be a non-empty character vector.")
+  }
+  aliases <- unique(aliases)
+  missing <- setdiff(aliases, FAOSTAT_BULK_DOMAINS$alias)
+  if (length(missing) > 0L) {
     cli::cli_abort("Unknown alias{?es}: {.val {missing}}")
   }
+  wanted <- FAOSTAT_BULK_DOMAINS |>
+    dplyr::filter(.data$alias %in% aliases)
 
   wanted |>
     dplyr::mutate(
@@ -189,5 +194,9 @@ download_faostat_bulk <- function(
 # stale mirror is visible before anything is uploaded.
 .faostat_year_range <- function(path) {
   years <- data.table::fread(path, select = "Year", showProgress = FALSE)$Year
-  paste(range(years, na.rm = TRUE), collapse = "-")
+  years <- years[is.finite(years)]
+  if (length(years) == 0L) {
+    cli::cli_abort("No finite {.field Year} values found in {.file {path}}.")
+  }
+  paste(range(years), collapse = "-")
 }

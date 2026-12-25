@@ -33,9 +33,35 @@
 #   )
 # -----------------------------------------------------------------------
 
-source("inst/scripts/download_all.R")
-source("inst/scripts/prepare_spatialize_all.R")
-source("inst/scripts/run_lpjml.R")
+.pipeline_script_dir <- function() {
+  frames <- sys.frames()
+  for (i in rev(seq_along(frames))) {
+    ofile <- frames[[i]]$ofile
+    if (is.character(ofile) && length(ofile) == 1L && nzchar(ofile)) {
+      cand <- dirname(normalizePath(ofile, mustWork = FALSE))
+      if (file.exists(file.path(cand, "download_all.R"))) {
+        return(cand)
+      }
+    }
+  }
+  cmd_args <- commandArgs(trailingOnly = FALSE)
+  file_arg <- grep("^--file=", cmd_args, value = TRUE)
+  if (length(file_arg) > 0L) {
+    cand <- dirname(normalizePath(
+      sub("^--file=", "", file_arg[[1L]]),
+      mustWork = FALSE
+    ))
+    if (file.exists(file.path(cand, "download_all.R"))) {
+      return(cand)
+    }
+  }
+  file.path("inst", "scripts")
+}
+
+.pipeline_dir <- .pipeline_script_dir()
+source(file.path(.pipeline_dir, "download_all.R"), local = TRUE)
+source(file.path(.pipeline_dir, "prepare_spatialize_all.R"), local = TRUE)
+source(file.path(.pipeline_dir, "run_lpjml.R"), local = TRUE)
 
 run_pipeline <- function(
   l_files_dir,
@@ -64,6 +90,35 @@ run_pipeline <- function(
   run_prepare = TRUE,
   run_lpjml = TRUE
 ) {
+  if (
+    missing(l_files_dir) ||
+      !rlang::is_string(l_files_dir) ||
+      !nzchar(trimws(l_files_dir))
+  ) {
+    cli::cli_abort(
+      "{.arg l_files_dir} must be a single non-empty directory path."
+    )
+  }
+  if (
+    !is.numeric(year_range) ||
+      length(year_range) == 0L ||
+      any(!is.finite(year_range))
+  ) {
+    cli::cli_abort(
+      "{.arg year_range} must be a non-empty finite numeric vector."
+    )
+  }
+  if (
+    isTRUE(run_lpjml) &&
+      (missing(model_path) ||
+        !rlang::is_string(model_path) ||
+        !nzchar(trimws(model_path)))
+  ) {
+    cli::cli_abort(
+      "{.arg model_path} must be a single non-empty directory path when {.arg run_lpjml} is TRUE."
+    )
+  }
+
   if (run_download) {
     cli::cli_h1("Step 1 / 3 — Download raw data")
     download_all(l_files_dir, datasets)

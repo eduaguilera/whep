@@ -138,8 +138,20 @@
       class = "whep_artifact_output"
     )
   }
+  succeeded <- FALSE
+  on.exit(
+    if (!succeeded && dir.exists(output_dir)) {
+      unlink(output_dir, recursive = TRUE)
+    },
+    add = TRUE
+  )
   path <- file.path(output_dir, "reporting-support.rds")
-  saveRDS(bundle, path)
+  tmp_rds <- tempfile(pattern = ".rsa.", tmpdir = output_dir, fileext = ".rds")
+  on.exit(if (file.exists(tmp_rds)) unlink(tmp_rds), add = TRUE)
+  saveRDS(bundle, tmp_rds)
+  if (!file.rename(tmp_rds, path)) {
+    cli::cli_abort("Could not write reporting-support artifact.")
+  }
   readback <- whep::read_reporting_support(path)
   if (!identical(partition, readback)) {
     cli::cli_abort("Readback changed support.")
@@ -171,13 +183,24 @@
     readback_identical = TRUE,
     runtime = list(R = R.version.string, sf = sf::sf_extSoftVersion())
   )
+  manifest_path <- file.path(output_dir, "manifest.json")
+  tmp_json <- tempfile(
+    pattern = ".rsa_manifest.",
+    tmpdir = output_dir,
+    fileext = ".json"
+  )
+  on.exit(if (file.exists(tmp_json)) unlink(tmp_json), add = TRUE)
   jsonlite::write_json(
     manifest,
-    file.path(output_dir, "manifest.json"),
+    tmp_json,
     pretty = TRUE,
     auto_unbox = TRUE,
     na = "null",
     digits = 15
   )
+  if (!file.rename(tmp_json, manifest_path)) {
+    cli::cli_abort("Could not write reporting-support manifest.")
+  }
+  succeeded <- TRUE
   invisible(manifest)
 }

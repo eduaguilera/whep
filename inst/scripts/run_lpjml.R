@@ -171,131 +171,73 @@ run_lpjml <- function(
     export_end
   )
 
+  input_names <- list(
+    coord_nc = coord_nc_name,
+    coord = coord_name,
+    lu = lu_name,
+    fert = fert_name,
+    manure = manure_name,
+    nhx = nhx_name,
+    noy = noy_name,
+    lakes = lakes_name,
+    soil = soil_name,
+    temp = temp_name,
+    prec = prec_name,
+    cloud = cloud_name,
+    wind = wind_name,
+    co2 = co2_name,
+    wetdays = wetdays_name,
+    lsuha = lsuha_name,
+    popdens = popdens_name,
+    swdown = swdown_name,
+    lwdown = lwdown_name,
+    kbf = kbf_name,
+    slope = slope_names,
+    hydrotopes = hydrotopes_name
+  )
+
   # The whep set must carry the whep-generated grassland landuse band + lsuha;
   # the stock set uses the model's own grassland inputs (no whep-file check).
   if (input_set == "whep") {
     .ensure_coord_bin(model_path, input_path, coord_nc_name, coord_name)
-    .check_inputs(
-      input_path,
-      coord_nc_name,
-      coord_name,
-      lu_name,
-      fert_name,
-      manure_name,
-      nhx_name,
-      noy_name,
-      lakes_name,
-      soil_name,
-      temp_name,
-      prec_name,
-      cloud_name,
-      wind_name,
-      co2_name,
-      wetdays_name,
-      lsuha_name,
-      popdens_name
-    )
-    .check_climate_coverage(
-      input_path,
-      simulation_start_year = simulation_start_year,
-      simulation_end_year = simulation_end_year,
-      soil = c(soil_name, "soil_type"),
-      temp = c(temp_name, "tmp"),
-      prec = c(prec_name, "pre"),
-      cloud = c(cloud_name, "cld")
-    )
+    .check_inputs(input_path, .required_whep_inputs(lpjml_version, input_names))
+    if (.is_lpjml6(lpjml_version)) {
+      .check_climate_coverage(
+        input_path,
+        simulation_start_year = simulation_start_year,
+        simulation_end_year = simulation_end_year,
+        soil = c(soil_name, "soil_type"),
+        temp = c(temp_name, "tmp"),
+        prec = c(prec_name, "pre"),
+        extra = list(
+          swdown = c(swdown_name, "rsds"),
+          lwdown = c(lwdown_name, "rlds")
+        )
+      )
+    } else {
+      .check_climate_coverage(
+        input_path,
+        simulation_start_year = simulation_start_year,
+        simulation_end_year = simulation_end_year,
+        soil = c(soil_name, "soil_type"),
+        temp = c(temp_name, "tmp"),
+        prec = c(prec_name, "pre"),
+        cloud = c(cloud_name, "cld")
+      )
+    }
   }
 
   # ---- Build config params tibble -------------------------------------
 
-  simulation_params <- tibble(
-    sim_name = "scenario_1",
-    inpath = input_path,
-    firstyear = simulation_start_year,
-    lastyear = simulation_end_year,
+  simulation_params <- .build_simulation_params(
+    input_set = input_set,
+    lpjml_version = lpjml_version,
+    input_path = input_path,
+    simulation_start_year = simulation_start_year,
+    simulation_end_year = simulation_end_year,
     nspinup = nspinup,
-    river_routing = TRUE,
-    landuse = "yes",
-    # Activate the managed-grassland livestock grazing module (Heinke/Herzfeld);
-    # without it the grassland stand writes no *_mgrass grazing balance.
-    grazing = "livestock",
-    # Drive grazing density from the grassland_lsuha input file. With
-    # prescribe_lsuha = FALSE (the model default) LPJmL ignores the file and
-    # falls back to the scalar param.lsuha (default 0): the grassland stand
-    # establishes but is never grazed and every *_mgrass output stays zero.
-    prescribe_lsuha = TRUE,
-
-    # Use spatially explicit WHEP fertilizer/manure inputs instead of
-    # global constant rates (fix_fertilization=true ignores the NC files)
-    fix_fertilization = FALSE
+    names = input_names
   )
-
-  if (input_set == "whep") {
-    # Year-dependent WHEP inputs override input.cjson names, including the
-    # whep-generated grassland landuse band and grazing density (lsuha).
-    simulation_params <- tibble::add_column(
-      simulation_params,
-      `input.landuse.name` = lu_name,
-      `input.fertilizer_nr.name` = fert_name,
-      `input.manure_nr.name` = manure_name,
-      `input.nh4deposition.name` = nhx_name,
-      `input.no3deposition.name` = noy_name,
-      `input.coord.name` = coord_name,
-      `input.coord.fmt` = "clm",
-      `input.temp.name` = temp_name,
-      `input.temp.fmt` = "cdf",
-      `input.temp.var` = "tmp",
-      `input.temp.unit` = "celsius",
-      `input.prec.name` = prec_name,
-      `input.prec.fmt` = "cdf",
-      `input.prec.var` = "pre",
-      # The CRU precipitation file stores monthly totals as "mm"; LPJmL asks
-      # NetCDF precipitation for kg/m2/day and would otherwise inflate it by
-      # roughly a month when udunits conversion is enabled.
-      `input.prec.unit` = "kg/m2/month",
-      # Radiation is version-dependent and is bound on after this block; see
-      # .radiation_params() and .lpjml6_static_params().
-      `input.wind.name` = wind_name,
-      `input.wind.fmt` = "cdf",
-      `input.wind.var` = "wind",
-      `input.wind.unit` = "m/s",
-      `input.wetdays.name` = wetdays_name,
-      `input.wetdays.fmt` = "cdf",
-      `input.wetdays.var` = "wet",
-      `input.wetdays.unit` = "day",
-      `input.co2.name` = co2_name,
-      `input.co2.fmt` = "txt",
-      `input.popdens.name` = popdens_name,
-      `input.popdens.fmt` = "cdf",
-      `input.popdens.var` = "popdens",
-      # Matches both the file attribute and what src/spitfire/popdens.c asks
-      # for, so no udunits conversion is applied.
-      `input.popdens.unit` = "km-2",
-      `input.grassland_lsuha.name` = lsuha_name,
-      `input.grassland_lsuha.fmt` = "cdf",
-      `input.grassland_lsuha.var` = "grassland_lsuha",
-      # LPJmL's udunits path does not understand LSU/ha; the value is already
-      # in the model's expected livestock-density scale, so skip conversion.
-      `input.grassland_lsuha.unit` = "-",
-      # Lakes — WHEP writes NC; input.cjson updated to cdf/var="lakes"
-      `input.lakes.name` = lakes_name,
-      `input.lakes.fmt` = "cdf"
-    )
-  }
-
-  # Radiation differs between LPJmL generations, and 6.x needs static terrain
-  # and groundwater fields that 5.x has no concept of. Both are bound on here
-  # so the shared block above stays version-agnostic.
-  simulation_params <- dplyr::bind_cols(
-    simulation_params,
-    .radiation_params(lpjml_version, cloud_name, swdown_name, lwdown_name)
-  )
-  if (.is_lpjml6(lpjml_version)) {
-    simulation_params <- dplyr::bind_cols(
-      simulation_params,
-      .lpjml6_static_params(kbf_name, slope_names, hydrotopes_name)
-    )
-  }
 
   # NOTE: the grazing outputs (pft_npp, cftfrac, and the *_mgrass C+N balance:
   # uptakec/yieldc/yieldn/fecesc/fecesn/urinec/urinen/respc/methanec_mgrass) must
@@ -332,6 +274,142 @@ run_lpjml <- function(
 }
 
 # ---- Private helpers --------------------------------------------------
+
+.required_whep_inputs <- function(lpjml_version, names) {
+  base_inputs <- c(
+    names$coord_nc,
+    names$coord,
+    names$lu,
+    names$fert,
+    names$manure,
+    names$nhx,
+    names$noy,
+    names$lakes,
+    names$soil,
+    names$temp,
+    names$prec,
+    names$wind,
+    names$co2,
+    names$wetdays,
+    names$lsuha,
+    names$popdens
+  )
+  if (.is_lpjml6(lpjml_version)) {
+    c(
+      base_inputs,
+      names$swdown,
+      names$lwdown,
+      names$kbf,
+      unname(names$slope),
+      names$hydrotopes
+    )
+  } else {
+    c(base_inputs, names$cloud)
+  }
+}
+
+.build_simulation_params <- function(
+  input_set,
+  lpjml_version,
+  input_path,
+  simulation_start_year,
+  simulation_end_year,
+  nspinup,
+  names
+) {
+  simulation_params <- tibble(
+    sim_name = "scenario_1",
+    inpath = input_path,
+    firstyear = simulation_start_year,
+    lastyear = simulation_end_year,
+    nspinup = nspinup,
+    river_routing = TRUE,
+    landuse = "yes",
+    # Activate the managed-grassland livestock grazing module (Heinke/Herzfeld);
+    # without it the grassland stand writes no *_mgrass grazing balance.
+    grazing = "livestock",
+    # Drive grazing density from the grassland_lsuha input file. With
+    # prescribe_lsuha = FALSE (the model default) LPJmL ignores the file and
+    # falls back to the scalar param.lsuha (default 0): the grassland stand
+    # establishes but is never grazed and every *_mgrass output stays zero.
+    prescribe_lsuha = TRUE,
+
+    # Use spatially explicit WHEP fertilizer/manure inputs instead of
+    # global constant rates (fix_fertilization=true ignores the NC files)
+    fix_fertilization = FALSE
+  )
+
+  if (input_set == "whep") {
+    # Year-dependent WHEP inputs override input.cjson names, including the
+    # whep-generated grassland landuse band and grazing density (lsuha).
+    simulation_params <- tibble::add_column(
+      simulation_params,
+      `input.landuse.name` = names$lu,
+      `input.fertilizer_nr.name` = names$fert,
+      `input.manure_nr.name` = names$manure,
+      `input.nh4deposition.name` = names$nhx,
+      `input.no3deposition.name` = names$noy,
+      `input.coord.name` = names$coord,
+      `input.coord.fmt` = "clm",
+      `input.temp.name` = names$temp,
+      `input.temp.fmt` = "cdf",
+      `input.temp.var` = "tmp",
+      `input.temp.unit` = "celsius",
+      `input.prec.name` = names$prec,
+      `input.prec.fmt` = "cdf",
+      `input.prec.var` = "pre",
+      # The CRU precipitation file stores monthly totals as "mm"; LPJmL asks
+      # NetCDF precipitation for kg/m2/day and would otherwise inflate it by
+      # roughly a month when udunits conversion is enabled.
+      `input.prec.unit` = "kg/m2/month",
+      `input.wind.name` = names$wind,
+      `input.wind.fmt` = "cdf",
+      `input.wind.var` = "wind",
+      `input.wind.unit` = "m/s",
+      `input.wetdays.name` = names$wetdays,
+      `input.wetdays.fmt` = "cdf",
+      `input.wetdays.var` = "wet",
+      `input.wetdays.unit` = "day",
+      `input.co2.name` = names$co2,
+      `input.co2.fmt` = "txt",
+      `input.popdens.name` = names$popdens,
+      `input.popdens.fmt` = "cdf",
+      `input.popdens.var` = "popdens",
+      # Matches both the file attribute and what src/spitfire/popdens.c asks
+      # for, so no udunits conversion is applied.
+      `input.popdens.unit` = "km-2",
+      `input.grassland_lsuha.name` = names$lsuha,
+      `input.grassland_lsuha.fmt` = "cdf",
+      `input.grassland_lsuha.var` = "grassland_lsuha",
+      # LPJmL's udunits path does not understand LSU/ha; the value is already
+      # in the model's expected livestock-density scale, so skip conversion.
+      `input.grassland_lsuha.unit` = "-",
+      # Lakes — WHEP writes NC; input.cjson updated to cdf/var="lakes"
+      `input.lakes.name` = names$lakes,
+      `input.lakes.fmt` = "cdf"
+    )
+    # Radiation differs between LPJmL generations, and 6.x needs static terrain
+    # and groundwater fields that 5.x has no concept of. Only bound for "whep"
+    # so "stock" runs keep LPJmL's own stock input files intact.
+    simulation_params <- dplyr::bind_cols(
+      simulation_params,
+      .radiation_params(
+        lpjml_version,
+        names$cloud,
+        names$swdown,
+        names$lwdown
+      )
+    )
+    if (.is_lpjml6(lpjml_version)) {
+      simulation_params <- dplyr::bind_cols(
+        simulation_params,
+        .lpjml6_static_params(names$kbf, names$slope, names$hydrotopes)
+      )
+    }
+  }
+
+  simulation_params
+}
 
 .input_name <- function(template, start, end) {
   sprintf(template, start, end)
@@ -399,7 +477,8 @@ run_lpjml <- function(
   soil,
   temp,
   prec,
-  cloud
+  cloud = NULL,
+  extra = list()
 ) {
   if (!requireNamespace("ncdf4", quietly = TRUE)) {
     stop(
@@ -413,7 +492,13 @@ run_lpjml <- function(
     soil[[2L]],
     land_only = TRUE
   )
-  climate_files <- list(temp = temp, prec = prec, cloud = cloud)
+  climate_files <- list(temp = temp, prec = prec)
+  if (!is.null(cloud)) {
+    climate_files$cloud <- cloud
+  }
+  if (length(extra) > 0L) {
+    climate_files <- c(climate_files, extra)
+  }
   climate_grids <- lapply(
     climate_files,
     function(x) {
@@ -434,7 +519,9 @@ run_lpjml <- function(
   .abort_missing_climate("precipitation", climate_on_soil$prec)
   prec_valid <- climate_on_soil$prec$valid
   .abort_missing_climate("temperature", climate_on_soil$temp, prec_valid)
-  .abort_missing_climate("cloud", climate_on_soil$cloud, prec_valid)
+  for (nm in setdiff(names(climate_on_soil), c("prec", "temp"))) {
+    .abort_missing_climate(nm, climate_on_soil[[nm]], prec_valid)
+  }
 
   invisible(TRUE)
 }
@@ -541,7 +628,8 @@ run_lpjml <- function(
 
   time_info <- var_info$dim[[time_dim]]
   time_vals <- .nc_dim_values(nc, time_info)
-  units <- ncdf4::ncatt_get(nc, time_info$name, "units")$value
+  units_att <- ncdf4::ncatt_get(nc, time_info$name, "units")
+  units <- if (isTRUE(units_att$hasatt)) units_att$value else NULL
   years <- .nc_time_years(time_vals, units)
   available <- range(years, na.rm = TRUE)
   if (first_year < available[[1L]] || last_year > available[[2L]]) {
@@ -558,16 +646,32 @@ run_lpjml <- function(
     )
   }
 
-  first <- which(years == first_year)[[1L]]
-  last <- min(
-    first + 11L,
-    which(years == last_year)[[length(which(years == last_year))]]
-  )
+  first_hits <- which(years == first_year)
+  last_hits <- which(years == last_year)
+  if (length(first_hits) == 0L || length(last_hits) == 0L) {
+    stop(
+      sprintf(
+        "%s:%s is missing requested boundary year(s) for LPJmL run %d-%d.",
+        path,
+        var,
+        first_year,
+        last_year
+      )
+    )
+  }
+  first <- first_hits[[1L]]
+  last <- min(first + 11L, last_hits[[length(last_hits)]])
   seq.int(first, last)
 }
 
 .nc_time_years <- function(time_vals, units) {
-  if (is.null(units) || is.na(units)) {
+  if (
+    is.null(units) ||
+      !is.character(units) ||
+      length(units) != 1L ||
+      is.na(units) ||
+      !nzchar(trimws(units))
+  ) {
     return(seq_along(time_vals))
   }
   origin <- sub(
@@ -576,22 +680,32 @@ run_lpjml <- function(
     units
   )
   if (identical(origin, units)) {
-    origin_year <- as.integer(sub(
+    origin_year <- suppressWarnings(as.integer(sub(
       ".*since[[:space:]]+([0-9]{4}).*",
       "\\1",
       units
-    ))
+    )))
+    origin_date <- if (!is.na(origin_year)) {
+      as.Date(sprintf("%04d-01-01", origin_year))
+    } else {
+      as.Date(NA_character_)
+    }
   } else {
-    origin_year <- as.integer(format(as.Date(origin), "%Y"))
+    origin_date <- as.Date(origin)
+    origin_year <- as.integer(format(origin_date, "%Y"))
   }
 
-  if (grepl("^days since", units)) {
-    dates <- as.Date(origin) + round(time_vals)
+  if (grepl("^days since", units, ignore.case = TRUE) && !is.na(origin_date)) {
+    dates <- origin_date + round(time_vals)
     as.integer(format(dates, "%Y"))
-  } else if (grepl("^months since", units)) {
-    origin_year + floor(time_vals / 12)
-  } else if (grepl("^years since", units)) {
-    origin_year + floor(time_vals)
+  } else if (
+    grepl("^months since", units, ignore.case = TRUE) && !is.na(origin_year)
+  ) {
+    as.integer(origin_year + floor(time_vals / 12))
+  } else if (
+    grepl("^years since", units, ignore.case = TRUE) && !is.na(origin_year)
+  ) {
+    as.integer(origin_year + floor(time_vals))
   } else {
     seq_along(time_vals)
   }
@@ -693,7 +807,12 @@ run_lpjml <- function(
   if (length(files) == 0L) {
     return(NA_character_)
   }
-  files[which.max(file.info(files)$mtime)]
+  mtimes <- file.info(files)$mtime
+  idx <- which.max(mtimes)
+  if (length(idx) == 0L) {
+    return(NA_character_)
+  }
+  files[[idx]]
 }
 
 .read_log_part <- function(label, path) {
@@ -756,7 +875,16 @@ run_lpjml <- function(
 
 # LPJmL 6.x is anything with a major version of 6 or above.
 .is_lpjml6 <- function(lpjml_version) {
-  as.integer(sub("^([0-9]+).*$", "\\1", as.character(lpjml_version))) >= 6L
+  ver <- as.character(lpjml_version)
+  if (length(ver) != 1L || is.na(ver) || !grepl("^[0-9]+", ver)) {
+    stop(
+      sprintf(
+        "Invalid lpjml_version '%s': expected a version starting with a major integer (e.g. '5.9' or '6.1').",
+        paste(ver, collapse = ", ")
+      )
+    )
+  }
+  as.integer(sub("^([0-9]+).*$", "\\1", ver)) >= 6L
 }
 
 # Radiation config, which is the hard break between the two generations.

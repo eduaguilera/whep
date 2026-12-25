@@ -216,7 +216,7 @@ jrc_resource_metadata <- function(root = JRC_PORTAL_ROOT) {
     tree$events,
     \(event) event$release %||% NA_character_
   )
-  releases <- sort(releases[!is.na(releases)])
+  releases <- sort(releases[!is.na(releases) & nzchar(trimws(releases))])
   if (length(releases) == 0L) {
     cli::cli_abort(
       "AGRI4CAST resource {JRC_RESOURCE_ID} reported no release
@@ -254,9 +254,15 @@ download_jrc_subnational <- function(
     dir.create(target_dir, recursive = TRUE)
   }
   path <- file.path(target_dir, basename(metadata$static_uri))
+  tmp_path <- tempfile(
+    pattern = ".jrc_download.",
+    tmpdir = target_dir,
+    fileext = ".tmp"
+  )
+  on.exit(if (file.exists(tmp_path)) unlink(tmp_path), add = TRUE)
   response <- httr::GET(
     metadata$url,
-    httr::write_disk(path, overwrite = TRUE),
+    httr::write_disk(tmp_path, overwrite = TRUE),
     httr::timeout(1800)
   )
   if (httr::http_error(response)) {
@@ -264,6 +270,9 @@ download_jrc_subnational <- function(
       "The AGRI4CAST download answered {httr::status_code(response)}
        for {.url {metadata$url}}."
     )
+  }
+  if (!file.rename(tmp_path, path)) {
+    cli::cli_abort("Failed to write downloaded archive {.file {path}}.")
   }
   headers <- httr::headers(response)
   record <- list(
@@ -314,7 +323,7 @@ download_jrc_subnational <- function(
 #' Accepts the downloaded `.zip` or the CSV it contains, and returns the
 #' publisher's 13 columns unchanged, as character.
 read_jrc_subnational <- function(path) {
-  csv_path <- if (tools::file_ext(path) == "zip") {
+  csv_path <- if (tolower(tools::file_ext(path)) == "zip") {
     .jrc_unzip_csv(path)
   } else {
     path
@@ -723,7 +732,17 @@ write_jrc_source_manifest <- function(
       paper_doi = meta$paper_doi,
       licence = meta$licence
     )
-  readr::write_csv(out, path)
+  dir.create(dirname(path), recursive = TRUE, showWarnings = FALSE)
+  tmp_csv <- tempfile(
+    pattern = ".jrc_manifest.",
+    tmpdir = dirname(path),
+    fileext = ".csv"
+  )
+  on.exit(if (file.exists(tmp_csv)) unlink(tmp_csv), add = TRUE)
+  readr::write_csv(out, tmp_csv)
+  if (!file.rename(tmp_csv, path)) {
+    cli::cli_abort("Failed to write JRC manifest {.file {path}}.")
+  }
   cli::cli_alert_success("JRC: manifest at {.file {path}}")
   out
 }
@@ -757,9 +776,15 @@ write_jrc_source_manifest <- function(
 
 .jrc_support_row <- function(root, uri, support_dir, retrieved_at) {
   path <- file.path(support_dir, basename(uri))
+  tmp_path <- tempfile(
+    pattern = ".jrc_support.",
+    tmpdir = support_dir,
+    fileext = ".tmp"
+  )
+  on.exit(if (file.exists(tmp_path)) unlink(tmp_path), add = TRUE)
   response <- httr::GET(
     paste0(root, uri),
-    httr::write_disk(path, overwrite = TRUE),
+    httr::write_disk(tmp_path, overwrite = TRUE),
     httr::timeout(600)
   )
   if (httr::http_error(response)) {
@@ -767,6 +792,9 @@ write_jrc_source_manifest <- function(
       "The JRC support file {.file {basename(uri)}} answered
        {httr::status_code(response)}."
     )
+  }
+  if (!file.rename(tmp_path, path)) {
+    cli::cli_abort("Failed to write support file {.file {path}}.")
   }
   tibble::tibble(
     relative_path = basename(uri),
@@ -797,8 +825,22 @@ stage_jrc_pin <- function(
   target <- file.path(staging_dir, alias, version)
   dir.create(target, recursive = TRUE, showWarnings = FALSE)
   paths <- file.path(target, paste0(alias, c(".csv", ".parquet")))
-  readr::write_csv(harmonized, paths[[1L]])
-  nanoparquet::write_parquet(harmonized, paths[[2L]])
+  tmp_csv <- tempfile(pattern = ".jrc.", tmpdir = target, fileext = ".csv")
+  tmp_pq <- tempfile(pattern = ".jrc.", tmpdir = target, fileext = ".parquet")
+  on.exit(
+    {
+      if (file.exists(tmp_csv)) {
+        unlink(tmp_csv)
+      }
+      if (file.exists(tmp_pq)) unlink(tmp_pq)
+    },
+    add = TRUE
+  )
+  readr::write_csv(harmonized, tmp_csv)
+  nanoparquet::write_parquet(harmonized, tmp_pq)
+  if (!file.rename(tmp_csv, paths[[1L]]) || !file.rename(tmp_pq, paths[[2L]])) {
+    cli::cli_abort("Failed to stage JRC pin files in {.file {target}}.")
+  }
   cli::cli_alert_success("JRC: pin folder staged at {.file {target}}")
   cli::cli_alert_info(c(
     "Not uploaded. To publish it: upload {.file {target}} to the board,
