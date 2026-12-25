@@ -535,3 +535,487 @@ test_that("prepare_livestock_emissions preserves restricted provenance and match
   expect_equal(iso[1:2], c("DEU", "ESP"))
   expect_true(all(is.na(iso[4:5])))
 })
+
+# Extended offline bridge, yield-join, and dressing-percentage coverage -------
+
+test_that("prepare_livestock_emissions validates args, preserves iso3, and forwards cohort options", {
+  base_d <- tibble::tribble(
+    ~item_cbs_code, ~unit,   ~value, ~year, ~polity_code,
+    960L,           "heads", 1000,   2020L, "DEU-1990-2025"
+  )
+
+  expect_error(
+    whep::prepare_livestock_emissions(base_d, method_cohorts = "bad"),
+    "must be one of"
+  )
+  expect_error(
+    whep::prepare_livestock_emissions(base_d, dressing_source = "bad"),
+    "must be one of"
+  )
+
+  # Pre-existing iso3 column is preserved without overwriting
+  with_iso <- dplyr::mutate(base_d, iso3 = "CUSTOM")
+  res_iso <- whep::prepare_livestock_emissions(with_iso)
+  expect_identical(res_iso$iso3, "CUSTOM")
+
+  # Legacy area_code + year drops temporary polity_code while setting iso3;
+  # area_code without year skips polity resolution and adds no iso3.
+  area_yr <- tibble::tribble(
+    ~item_cbs_code, ~unit,   ~value, ~year, ~area_code,
+    960L,           "heads", 1000,   2020L, 79L
+  )
+  res_ay <- whep::prepare_livestock_emissions(area_yr)
+  expect_false("polity_code" %in% names(res_ay))
+  expect_identical(res_ay$iso3, "DEU")
+
+  area_no_yr <- dplyr::select(area_yr, -"year")
+  res_any <- whep::prepare_livestock_emissions(area_no_yr)
+  expect_false("polity_code" %in% names(res_any))
+  expect_false("iso3" %in% names(res_any))
+
+  # method_cohorts = "uniform" conserves heads and forwards args cleanly
+  res_unif <- whep::prepare_livestock_emissions(
+    base_d,
+    expand_cohorts = TRUE,
+    method_cohorts = "uniform"
+  )
+  expect_equal(sum(res_unif$cohort_heads), 1000, tolerance = 1e-12)
+
+  # Restricted system_shares propagates restricted access on public data
+  sh_rest <- whep::whep_carry_access(
+    tibble::tribble(
+      ~species_gen, ~system, ~system_share, ~data_access,
+      "Cattle",     "Dairy", 1,             "restricted"
+    )
+  ) |>
+    dplyr::select(-"data_access")
+  res_sh_r <- whep::prepare_livestock_emissions(
+    base_d,
+    expand_cohorts = TRUE,
+    system_shares = sh_rest
+  )
+  expect_identical(whep::whep_data_access(res_sh_r), "restricted")
+
+  # Mock calculate_cohorts_systems() to verify forwarding without global state
+  captured <- new.env(parent = emptyenv())
+  testthat::local_mocked_bindings(
+    calculate_cohorts_systems = function(
+      data,
+      system_shares = NULL,
+      method_cohorts = "milk_animals"
+    ) {
+      captured$method <- method_cohorts
+      captured$shares <- system_shares
+      dplyr::mutate(
+        data,
+        cohort = "Adult Female",
+        system = "Dairy",
+        cohort_heads = .data$heads
+      )
+    }
+  )
+  out_mock <- whep::prepare_livestock_emissions(
+    base_d,
+    expand_cohorts = TRUE,
+    system_shares = sh_rest,
+    method_cohorts = "uniform"
+  )
+  expect_identical(captured$method, "uniform")
+  expect_identical(captured$shares, sh_rest)
+  expect_equal(out_mock$cohort_heads, 1000)
+
+  # .as_livestock_tibble() converts plain data.frame and strips .internal.selfref
+  df_plain <- as.data.frame(base_d)
+  tb_plain <- whep:::.as_livestock_tibble(df_plain)
+  expect_true(tibble::is_tibble(tb_plain))
+  expect_null(attr(tb_plain, ".internal.selfref"))
+
+  tb_dirty <- base_d
+  attr(tb_dirty, ".internal.selfref") <- "stale_ptr"
+  tb_clean <- whep:::.as_livestock_tibble(tb_dirty)
+  expect_null(attr(tb_clean, ".internal.selfref"))
+})
+
+test_that("heads extraction, yield joins, tagging, and mature-gain helpers cover edge branches", {
+  # All 5 excluded livestock codes drop cleanly with message
+  excl_all <- tibble::tribble(
+    ~item_cbs_code, ~unit,   ~value,
+    1140L,          "heads", 10,
+    1150L,          "heads", 20,
+    1171L,          "heads", 30,
+    1181L,          "heads", 40,
+    1190L,          "heads", 50,
+    960L,           NA_character_, 99
+  )
+  expect_message(
+    res_ex0 <- whep::prepare_livestock_emissions(excl_all),
+    "Excluded 5 rows"
+  )
+  expect_equal(nrow(res_ex0), 0L)
+  expect_true(all(c("heads", "species") %in% names(res_ex0)))
+
+  # 0-row heads + valid t_head yields attaches typed 0-length yield columns
+  excl_with_y <- tibble::tribble(
+    ~item_cbs_code, ~unit,    ~value, ~year, ~polity_code,    ~live_anim_code, ~item_prod_code,
+    1181L,          "heads",  500,    2020L, "DEU-1990-2025", NA_character_,   "1181",
+    960L,           "t_head", 5.0,    2020L, "DEU-1990-2025", "960",           "882"
+  )
+  res_ey <- suppressMessages(whep::prepare_livestock_emissions(excl_with_y))
+  expect_equal(nrow(res_ey), 0L)
+  expect_true(is.double(res_ey$milk_yield_kg_day))
+  expect_true(is.character(res_ey$method_milk_yield))
+
+  # Yield extraction without year/polity_code joins on item_cbs_code alone
+  no_geo <- tibble::tribble(
+    ~item_cbs_code, ~unit,    ~value, ~live_anim_code, ~item_prod_code,
+    960L,           "heads",  1000,   NA_integer_,     960L,
+    960L,           "t_head", 4.0,    960L,            882L
+  )
+  res_ng <- whep::prepare_livestock_emissions(no_geo)
+  expect_equal(res_ng$milk_yield_kg_day, 4.0 * 1000 / 365, tolerance = 1e-12)
+
+  # .join_heads_yields() branches: no extra cols, overlapping col, dup yield keys
+  h_base <- tibble::tibble(item_cbs_code = 960L, heads = 1000)
+  y_none <- tibble::tibble(item_cbs_code = 960L)
+  expect_identical(whep:::.join_heads_yields(h_base, y_none), h_base)
+
+  h_ov <- tibble::tibble(
+    item_cbs_code = 960L,
+    heads = 1000,
+    milk_yield_kg_day = 1.0
+  )
+  y_ov <- tibble::tibble(item_cbs_code = 960L, milk_yield_kg_day = 2.0)
+  res_ov <- whep:::.join_heads_yields(h_ov, y_ov)
+  expect_true(all(
+    c("milk_yield_kg_day.x", "milk_yield_kg_day.y") %in% names(res_ov)
+  ))
+
+  y_dup <- tibble::tibble(
+    item_cbs_code = c(960L, 960L),
+    milk_yield_kg_day = c(10, 12)
+  )
+  res_dup <- whep:::.join_heads_yields(h_base, y_dup)
+  expect_equal(nrow(res_dup), 2L)
+  expect_equal(res_dup$milk_yield_kg_day, c(10, 12))
+
+  # .tag_yields_to_animal_product(): numeric vs character + duplicate map fallback
+  pm_std <- whep:::.yield_product_map(whep::animals_codes)
+  yr_num <- tibble::tribble(
+    ~live_anim_code, ~item_prod_code, ~value,
+    960,             882,             5.0,
+    976,             982,             0.12
+  )
+  yr_chr <- dplyr::mutate(
+    yr_num,
+    live_anim_code = as.character(.data$live_anim_code),
+    item_prod_code = as.character(.data$item_prod_code)
+  )
+  t_num <- whep:::.tag_yields_to_animal_product(yr_num, pm_std)
+  t_chr <- whep:::.tag_yields_to_animal_product(yr_chr, pm_std)
+  expect_identical(t_num$Liv_prod_cat, t_chr$Liv_prod_cat)
+
+  pm_dup <- dplyr::bind_rows(pm_std[1L, ], pm_std[1L, ])
+  yr_nopr <- tibble::tibble(
+    live_anim_code = pm_std$item_cbs_code[1L],
+    value = 1.0
+  )
+  t_dup_np <- whep:::.tag_yields_to_animal_product(
+    yr_nopr,
+    dplyr::mutate(pm_dup, designated = TRUE)
+  )
+  expect_equal(nrow(t_dup_np), 2L)
+
+  yr_pr <- tibble::tibble(
+    live_anim_code = pm_std$item_cbs_code[1L],
+    item_prod_code = pm_std$Item_Code_product[1L],
+    value = 1.0
+  )
+  t_dup_pr <- whep:::.tag_yields_to_animal_product(yr_pr, pm_dup)
+  expect_equal(nrow(t_dup_pr), 2L)
+
+  # .drop_mature_weight_gain(): missing col early return & growing-only pass
+  no_wg <- tibble::tibble(
+    cohort = c("Adult Female", "Calves"),
+    heads = c(10, 5)
+  )
+  expect_identical(whep:::.drop_mature_weight_gain(no_wg), no_wg)
+
+  grow_only <- tibble::tibble(
+    cohort = c("Calves", "Heifers"),
+    weight_gain_kg_day = c(0.6, 0.5)
+  )
+  res_go <- whep:::.drop_mature_weight_gain(grow_only)
+  expect_equal(res_go$weight_gain_kg_day, c(0.6, 0.5))
+})
+
+test_that(".meat_to_weight_gain and .resolve_dressing_meat handle birth-weight floor, NAs, and reporting_polity_code", {
+  # Live weight <= birth weight (0.01 t / 0.55 = 18.18 kg <= 40 kg) -> NA gain;
+  # NA meat yield -> NA gain; unknown item_cbs_code -> NA dressing & unsourced
+  meat_edge <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~meat_yield_t_head,
+    2020L, "DEU-1990-2025", 961L,           0.01,
+    2020L, "DEU-1990-2025", 961L,           NA_real_,
+    2020L, "DEU-1990-2025", 99999L,         0.20,
+    2020L, NA_character_,   961L,           0.30,
+    2020L, "",              1049L,          0.09
+  )
+  out_leg <- whep:::.meat_to_weight_gain(
+    meat_edge,
+    whep::animals_codes,
+    dressing_source = "legacy"
+  )
+  expect_equal(out_leg$dressing_pct[1:2], c(0.55, 0.55))
+  expect_true(all(is.na(out_leg$weight_gain_kg_day[1:3])))
+  expect_true(is.na(out_leg$dressing_pct[3L]))
+  expect_identical(out_leg$method_dressing_pct[3L], "unsourced")
+  expect_gt(out_leg$weight_gain_kg_day[4L], 0)
+
+  out_gf <- whep:::.meat_to_weight_gain(
+    meat_edge,
+    whep::animals_codes,
+    dressing_source = "gleam_fao"
+  )
+  expect_true(all(is.na(out_gf$weight_gain_kg_day[1:3])))
+  expect_identical(
+    out_gf$method_dressing_pct,
+    c(
+      "gleam_region",
+      "gleam_region",
+      "unsourced",
+      "gleam_global_median",
+      "gleam_global_median"
+    )
+  )
+
+  # reporting_polity_code drives country/region dressing lookup without polity_code
+  meat_rep <- tibble::tribble(
+    ~year, ~reporting_polity_code, ~item_cbs_code, ~meat_yield_t_head,
+    2020L, "DEU-1990-2025",        1049L,          0.095,
+    2020L, "NGA-1961-2025",        961L,           0.130
+  )
+  out_rep <- whep:::.meat_to_weight_gain(
+    meat_rep,
+    whep::animals_codes,
+    dressing_source = "gleam_fao"
+  )
+  expect_equal(out_rep$dressing_pct, c(0.774, 0.47), tolerance = 1e-12)
+  expect_identical(
+    out_rep$method_dressing_pct,
+    c("gleam_country", "gleam_region")
+  )
+
+  # gleam_fao + expand_cohorts zeroes mature cohorts and conserves heads
+  prod_gf <- tibble::tribble(
+    ~item_cbs_code, ~unit,    ~value, ~year, ~polity_code,    ~live_anim_code, ~item_prod_code,
+    961L,           "heads",  1200,   2020L, "NGA-1961-2025", NA_character_,   "961",
+    961L,           "t_head", 0.130,  2020L, "NGA-1961-2025", "961",           "867"
+  )
+  exp_gf <- whep::prepare_livestock_emissions(
+    prod_gf,
+    expand_cohorts = TRUE,
+    dressing_source = "gleam_fao"
+  )
+  expected_g <- (0.130 * 1000 / 0.47 - 40) / 547.5
+  mat_rows <- dplyr::filter(
+    exp_gf,
+    .data$cohort %in% c("Adult Female", "Adult Male")
+  )
+  grw_rows <- dplyr::filter(
+    exp_gf,
+    !.data$cohort %in% c("Adult Female", "Adult Male")
+  )
+  expect_equal(sum(exp_gf$cohort_heads), 1200, tolerance = 1e-12)
+  expect_equal(mat_rows$weight_gain_kg_day, c(0, 0))
+  expect_equal(
+    grw_rows$weight_gain_kg_day,
+    rep(expected_g, nrow(grw_rows)),
+    tolerance = 1e-12
+  )
+  expect_true(all(exp_gf$method_dressing_pct == "gleam_region"))
+})
+
+test_that("get_carcass_dressing_pct direct schema, 5-tier lookup, aliases, and helper invariants hold", {
+  # Catalog structural invariants
+  cat_gf <- whep::get_carcass_dressing_pct(source = "gleam_fao")
+  cat_lg <- whep::get_carcass_dressing_pct(source = "legacy")
+  expect_equal(nrow(cat_lg), 5L)
+  expect_setequal(
+    unique(cat_gf$species),
+    whep:::.canonical_dressing_species()
+  )
+
+  # All 6 GLEAM species carry exactly 10 GLEAM regional rows; WE pig regional
+  # value equals the median of the WE country pig rows (with U.K. -> GBR).
+  reg_rows <- dplyr::filter(
+    cat_gf,
+    .data$dressing_source_scope == "gleam_region"
+  )
+  reg_counts <- dplyr::count(reg_rows, .data$species)
+  expect_true(all(reg_counts$n == 10L))
+  we_cty <- dplyr::filter(
+    cat_gf,
+    .data$species == "Pigs",
+    .data$dressing_source_scope == "country",
+    .data$gleam_region == "Western Europe"
+  )
+  we_reg <- dplyr::filter(
+    reg_rows,
+    .data$species == "Pigs",
+    .data$gleam_region == "Western Europe"
+  )
+  expect_true("GBR-1921-2025" %in% we_cty$polity_code)
+  expect_equal(
+    we_reg$dressing_pct,
+    stats::median(we_cty$dressing_pct),
+    tolerance = 1e-12
+  )
+
+  # species = NULL with polity_code resolves all 16 canonical species
+  all_deu <- whep::get_carcass_dressing_pct(polity_code = "DEU-1990-2025")
+  expect_equal(nrow(all_deu), 16L)
+  expect_setequal(all_deu$species, whep:::.canonical_dressing_species())
+
+  # Empty species or empty polity_code returns typed 0-row result
+  e_sp <- whep::get_carcass_dressing_pct(species = character(0))
+  e_pl <- whep::get_carcass_dressing_pct(
+    species = "Cattle",
+    polity_code = character(0)
+  )
+  expect_equal(nrow(e_sp), 0L)
+  expect_equal(nrow(e_pl), 0L)
+  expect_identical(names(e_sp), names(cat_gf))
+
+  # Blank / NA polity_code resolves to GLOBAL, and duplicate normalized aliases
+  # hit .resolve_dressing_pairs() deduplication (nu < n) with exact parity.
+  glob_na <- whep::get_carcass_dressing_pct(
+    species = c("Cattle", "Cattle, dairy", "Pigs", "Swine"),
+    polity_code = c(NA_character_, "")
+  )
+  expect_equal(nrow(glob_na), 8L)
+  expect_true(all(glob_na$polity_code == "GLOBAL"))
+  expect_true(all(glob_na$dressing_source_scope == "global_median"))
+  expect_equal(glob_na$dressing_pct[1L], glob_na$dressing_pct[3L])
+  expect_equal(glob_na$dressing_pct[5L], glob_na$dressing_pct[7L])
+
+  # 5-tier lookup order: country exact, ISO3 epoch, gleam_region,
+  # global_median, then unsourced.
+  tier_check <- whep::get_carcass_dressing_pct(
+    species = c("Pigs", "Cattle", "Ducks", "Asses"),
+    polity_code = c(
+      "DEU-1990-2025",
+      "DEU-1949-1990",
+      "IRN-1828-2025",
+      "ZZZ-2020-2025"
+    )
+  )
+  pick_scope <- function(sp, pol) {
+    dplyr::filter(
+      tier_check,
+      .data$species == sp,
+      .data$polity_code == pol
+    )$dressing_source_scope
+  }
+  expect_identical(pick_scope("Pigs", "DEU-1990-2025"), "country")
+  expect_identical(pick_scope("Pigs", "DEU-1949-1990"), "country")
+  expect_identical(pick_scope("Cattle", "DEU-1990-2025"), "gleam_region")
+  expect_identical(pick_scope("Cattle", "ZZZ-2020-2025"), "global_median")
+  expect_identical(pick_scope("Ducks", "IRN-1828-2025"), "country")
+  expect_identical(pick_scope("Ducks", "ZZZ-2020-2025"), "global_median")
+  expect_identical(pick_scope("Asses", "DEU-1990-2025"), "unsourced")
+
+  # Direct helper checks: .dressing_species_key, .dressing_method_label,
+  # and .bridge_polity_iso3 empty + .polity_iso3_vec() fallback
+  expect_identical(whep:::.dressing_species_key(character(0)), character(0))
+  expect_identical(
+    whep:::.dressing_species_key(c(
+      "  buffalo ",
+      "Goose",
+      "Rabbits and hares",
+      "Llamas",
+      "Alpacas",
+      "Camels",
+      "Donkeys",
+      "Mules",
+      "Mules and asses",
+      "Rodents, other",
+      NA_character_
+    )),
+    c(
+      "Buffaloes",
+      "Geese",
+      "Rabbits",
+      "Camelids, other",
+      "Camelids, other",
+      "Camels",
+      "Asses",
+      "Mules",
+      "Mules and asses",
+      "Rodents, other",
+      NA_character_
+    )
+  )
+
+  lbl_in <- tibble::tribble(
+    ~dressing_source_scope, ~source,
+    "country",              "FAO (2022) GLEAM 3.0 Supplement S1",
+    "gleam_region",         "FAO (2022) GLEAM 3.0 Supplement S1",
+    "global_median",        "FAO (2022) GLEAM 3.0 Supplement S1",
+    "country",              "FAO (2000) Technical Conversion Factors",
+    "global_median",        "FAO (2000) Technical Conversion Factors",
+    "unsourced",            "none"
+  )
+  expect_identical(
+    whep:::.dressing_method_label(lbl_in, "gleam_fao"),
+    c(
+      "gleam_country",
+      "gleam_region",
+      "gleam_global_median",
+      "fao_tcf_country",
+      "fao_tcf_global_median",
+      "unsourced"
+    )
+  )
+  expect_identical(
+    whep:::.dressing_method_label(
+      tibble::tibble(
+        dressing_source_scope = c("legacy_species", "unsourced"),
+        source = c("legacy", "none")
+      ),
+      "legacy"
+    ),
+    c("legacy", "unsourced")
+  )
+
+  expect_identical(whep:::.bridge_polity_iso3(character(0)), character(0))
+  testthat::local_mocked_bindings(
+    .polity_iso3_vec = function(x) {
+      ifelse(x == "SYN-1900-1950", "SYN", NA_character_)
+    }
+  )
+  expect_identical(
+    whep:::.bridge_polity_iso3(c("DEU-1990-2025", "SYN-1900-1950", NA)),
+    c("DEU", "SYN", NA_character_)
+  )
+
+  testthat::skip_if_not_installed("pointblank")
+  pointblank::expect_col_exists(cat_gf, "species")
+  pointblank::expect_col_exists(cat_gf, "dressing_pct")
+  pointblank::expect_col_exists(cat_gf, "dressing_source_scope")
+  pointblank::expect_col_vals_in_set(
+    cat_gf,
+    "dressing_source_scope",
+    c("country", "gleam_region", "global_median", "unsourced")
+  )
+  pointblank::expect_col_vals_between(
+    dplyr::filter(cat_gf, !is.na(.data$dressing_pct)),
+    "dressing_pct",
+    left = 0,
+    right = 1,
+    inclusive = c(FALSE, FALSE)
+  )
+  pointblank::expect_col_vals_in_set(
+    cat_lg,
+    "dressing_source_scope",
+    "legacy_species"
+  )
+})

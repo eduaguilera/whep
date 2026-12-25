@@ -510,3 +510,582 @@ test_that("diagnose_zero_stock_effect preserves restricted provenance without se
   expect_true(is.na(res_one$volatility$cv_ds_obs))
   expect_null(attr(res_one$volatility, ".internal.selfref"))
 })
+
+# Extended offline accounting, schema, and edge-case coverage -----------------
+
+test_that("accounting identities, quantiles, and volatility moments reconcile across all tables", {
+  wide <- .stk_fixture_wide()
+  res <- whep::diagnose_zero_stock_effect(wide, years = 1961L:1965L)
+
+  # Exact row, series, supply, and stock conservation across all groupings
+  s <- res$summary
+  for (tbl in list(res$by_group, res$by_item, res$by_polity)) {
+    expect_equal(sum(tbl$n_rows), s$n_rows)
+    expect_equal(sum(tbl$n_nonzero_stock), s$n_nonzero_stock)
+    expect_equal(
+      sum(tbl$total_domestic_supply),
+      s$total_domestic_supply,
+      tolerance = 1e-12
+    )
+    expect_equal(
+      sum(tbl$total_domestic_supply_zero),
+      s$total_domestic_supply_zero,
+      tolerance = 1e-12
+    )
+    expect_equal(
+      sum(tbl$total_abs_shift),
+      s$total_abs_shift,
+      tolerance = 1e-12
+    )
+    expect_equal(
+      sum(tbl$total_stock_addition),
+      s$total_stock_addition,
+      tolerance = 1e-12
+    )
+    expect_equal(
+      sum(tbl$total_stock_withdrawal),
+      s$total_stock_withdrawal,
+      tolerance = 1e-12
+    )
+    expect_equal(
+      sum(tbl$net_stock_variation),
+      s$net_stock_variation,
+      tolerance = 1e-12
+    )
+    expect_equal(sum(tbl$n_series), s$n_series)
+    # Row-level stock accounting identities on every group/item/polity row
+    expect_equal(
+      tbl$total_domestic_supply_zero - tbl$total_domestic_supply,
+      tbl$net_stock_variation,
+      tolerance = 1e-12
+    )
+    expect_equal(
+      tbl$total_stock_addition - tbl$total_stock_withdrawal,
+      tbl$net_stock_variation,
+      tolerance = 1e-12
+    )
+    expect_equal(
+      tbl$total_stock_addition + tbl$total_stock_withdrawal,
+      tbl$total_abs_shift,
+      tolerance = 1e-12
+    )
+  }
+  expect_equal(nrow(res$volatility), s$n_series)
+
+  # Exact manual shift quantiles on summary
+  sv_eff <- dplyr::coalesce(wide$stock_variation, 0)
+  abs_sh <- abs(sv_eff)
+  rel_sh <- abs_sh / wide$domestic_supply
+  expect_equal(s$mean_abs_shift, mean(abs_sh), tolerance = 1e-12)
+  expect_equal(s$median_abs_shift, stats::median(abs_sh), tolerance = 1e-12)
+  expect_equal(
+    s$p95_abs_shift,
+    unname(stats::quantile(abs_sh, 0.95, names = FALSE)),
+    tolerance = 1e-12
+  )
+  expect_equal(s$mean_rel_shift, mean(rel_sh), tolerance = 1e-12)
+  expect_equal(s$median_rel_shift, stats::median(rel_sh), tolerance = 1e-12)
+  expect_equal(
+    s$p95_rel_shift,
+    unname(stats::quantile(rel_sh, 0.95, names = FALSE)),
+    tolerance = 1e-12
+  )
+
+  # Exact volatility moment identities on wheat series (2511)
+  w_raw <- dplyr::filter(wide, .data$item_cbs_code == 2511L)
+  w_vol <- dplyr::filter(res$volatility, .data$item_cbs_code == 2511L)
+  ds_z <- w_raw$domestic_supply + w_raw$stock_variation
+  expect_equal(
+    w_vol$cv_ds_obs,
+    stats::sd(w_raw$domestic_supply) / mean(w_raw$domestic_supply),
+    tolerance = 1e-12
+  )
+  expect_equal(
+    w_vol$cv_ds_zero,
+    stats::sd(ds_z) / mean(ds_z),
+    tolerance = 1e-12
+  )
+  expect_equal(
+    w_vol$cv_prod,
+    stats::sd(w_raw$production) / mean(w_raw$production),
+    tolerance = 1e-12
+  )
+  expect_equal(
+    w_vol$var_dlog_ds_obs,
+    w_vol$sd_dlog_ds_obs^2,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    w_vol$var_dlog_ds_zero,
+    w_vol$sd_dlog_ds_zero^2,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    w_vol$var_dlog_prod,
+    w_vol$sd_dlog_prod^2,
+    tolerance = 1e-12
+  )
+
+  testthat::skip_if_not_installed("pointblank")
+  pointblank::expect_col_vals_not_null(res$summary, "stock_convention")
+  pointblank::expect_col_vals_not_null(res$by_group, "item_group")
+  pointblank::expect_col_vals_not_null(res$by_item, "item_cbs_code")
+  pointblank::expect_col_vals_not_null(res$by_polity, "polity_code")
+  pointblank::expect_col_exists(res$volatility, "stock_shock_slope")
+})
+
+test_that("argument, type, and schema validation guards reject malformed inputs", {
+  wide <- .stk_fixture_wide()
+  long <- .stk_wide_to_long(wide)
+
+  for (bad_yr in list(NA_integer_, c(1961, Inf), "1961")) {
+    expect_error(
+      whep::diagnose_zero_stock_effect(wide, years = bad_yr),
+      class = "whep_cbs_stock_diag_invalid_arg"
+    )
+  }
+  for (bad_grp in list(c("Cat_1", "comm_group"), NA_character_, "   ", 1L)) {
+    expect_error(
+      whep::diagnose_zero_stock_effect(wide, group_col = bad_grp),
+      class = "whep_cbs_stock_diag_invalid_arg"
+    )
+  }
+
+  # items_full validation
+  expect_error(
+    whep::diagnose_zero_stock_effect(wide, items_full = "bad"),
+    class = "whep_cbs_stock_diag_invalid_arg"
+  )
+  expect_error(
+    whep::diagnose_zero_stock_effect(
+      wide,
+      items_full = dplyr::select(whep::items_full, -"Cat_1")
+    ),
+    class = "whep_cbs_stock_diag_missing_cols"
+  )
+  expect_error(
+    whep::diagnose_zero_stock_effect(
+      wide,
+      items_full = dplyr::select(whep::items_full, -"item_cbs")
+    ),
+    class = "whep_cbs_stock_diag_missing_cols"
+  )
+
+  # items_full without Cat_1 succeeds when group_col is supplied explicitly
+  items_no_cat <- dplyr::select(whep::items_full, -"Cat_1")
+  res_nc <- whep::diagnose_zero_stock_effect(
+    wide,
+    years = 1961L:1965L,
+    group_col = "comm_group",
+    items_full = items_no_cat
+  )
+  expect_gt(nrow(res_nc$by_group), 0L)
+
+  # Wide missing stock_withdrawal when only stock_addition is supplied
+  wide_sa_only <- wide |>
+    dplyr::mutate(
+      stock_addition = pmax(dplyr::coalesce(stock_variation, 0), 0)
+    ) |>
+    dplyr::select(-"stock_variation")
+  expect_error(
+    whep::diagnose_zero_stock_effect(wide_sa_only, years = 1961L:1965L),
+    class = "whep_cbs_stock_diag_missing_cols"
+  )
+
+  # Negative stock_withdrawal in wide aborts
+  bad_sw <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~domestic_supply, ~stock_addition, ~stock_withdrawal,
+    1961L, "ESP-1800-2025", 2511L,          100,              0,               -5
+  )
+  expect_error(
+    whep::diagnose_zero_stock_effect(bad_sw, years = 1961L),
+    class = "whep_cbs_stock_diag_invalid_stock"
+  )
+
+  # Long missing required columns or territorial key
+  expect_error(
+    whep::diagnose_zero_stock_effect(dplyr::select(long, -"year")),
+    class = "whep_cbs_stock_diag_missing_cols"
+  )
+  expect_error(
+    whep::diagnose_zero_stock_effect(dplyr::select(long, -"polity_code")),
+    class = "whep_cbs_stock_diag_missing_cols"
+  )
+
+  # Non-numeric columns abort in both wide and long
+  expect_error(
+    whep::diagnose_zero_stock_effect(
+      dplyr::mutate(wide, domestic_supply = as.character(.data$domestic_supply))
+    ),
+    class = "whep_cbs_stock_diag_invalid_arg"
+  )
+  expect_error(
+    whep::diagnose_zero_stock_effect(
+      dplyr::mutate(wide, stock_variation = as.character(.data$stock_variation))
+    ),
+    class = "whep_cbs_stock_diag_invalid_arg"
+  )
+  expect_error(
+    whep::diagnose_zero_stock_effect(
+      dplyr::mutate(long, value = as.character(.data$value))
+    ),
+    class = "whep_cbs_stock_diag_invalid_arg"
+  )
+  expect_error(
+    whep::diagnose_zero_stock_effect(
+      dplyr::mutate(long, item_cbs_code = as.character(.data$item_cbs_code))
+    ),
+    class = "whep_cbs_stock_diag_invalid_arg"
+  )
+
+  # Single consistent unit column passes cleanly
+  one_unit <- dplyr::mutate(wide, unit = "tonnes")
+  expect_no_error(
+    whep::diagnose_zero_stock_effect(one_unit, years = 1961L:1965L)
+  )
+})
+
+test_that("long-format stock variants, split columns, irrelevant elements, and geo keys work cleanly", {
+  # Long split (stock_addition + stock_withdrawal) matches wide split identically
+  wide_sp <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~production, ~stock_addition, ~stock_withdrawal, ~domestic_supply,
+    1961L, "ESP-1800-2025", 2511L,          120,         20,              0,                 100,
+    1962L, "ESP-1800-2025", 2511L,          80,          0,               20,                100,
+    1963L, "ESP-1800-2025", 2511L,          110,         10,              NA_real_,          100,
+    1964L, "ESP-1800-2025", 2511L,          90,          NA_real_,        10,                100,
+    1965L, "ESP-1800-2025", 2511L,          100,         NA_real_,        NA_real_,          100
+  )
+  long_sp <- tidyr::pivot_longer(
+    wide_sp,
+    cols = c(
+      "production",
+      "stock_addition",
+      "stock_withdrawal",
+      "domestic_supply"
+    ),
+    names_to = "element",
+    values_to = "value"
+  ) |>
+    dplyr::bind_rows(
+      tibble::tribble(
+        ~year, ~polity_code,    ~item_cbs_code, ~element, ~value,
+        1961L, "ESP-1800-2025", 2511L,          "food",   95,
+        1962L, "ESP-1800-2025", 2511L,          "feed",   5,
+        1963L, "ESP-1800-2025", 2511L,          NA_character_, 999
+      )
+    )
+
+  r_wsp <- whep::diagnose_zero_stock_effect(wide_sp, years = 1961L:1965L)
+  r_lsp <- whep::diagnose_zero_stock_effect(long_sp, years = 1961L:1965L)
+  for (nm in names(r_wsp)) {
+    expect_equal(r_lsp[[nm]], r_wsp[[nm]], tolerance = 1e-12)
+  }
+  expect_equal(r_wsp$summary$n_nonzero_stock, 4L)
+  expect_equal(r_wsp$summary$total_stock_addition, 30, tolerance = 1e-12)
+  expect_equal(r_wsp$summary$total_stock_withdrawal, 30, tolerance = 1e-12)
+
+  # Unsigned split ignores stock_convention = "withdrawal_positive"
+  r_wsp_wdr <- whep::diagnose_zero_stock_effect(
+    wide_sp,
+    years = 1961L:1965L,
+    stock_convention = "withdrawal_positive"
+  )
+  expect_equal(r_wsp_wdr$by_item, r_wsp$by_item, tolerance = 1e-12)
+
+  # When both stock_variation and split cols are present, stock_variation wins
+  both_cols <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~domestic_supply, ~stock_variation, ~stock_addition, ~stock_withdrawal,
+    1961L, "ESP-1800-2025", 2511L,          100,              20,               0,               20
+  )
+  r_bc <- whep::diagnose_zero_stock_effect(
+    both_cols,
+    years = 1961L,
+    stock_convention = "withdrawal_positive"
+  )
+  expect_equal(r_bc$summary$net_stock_variation, -20)
+  expect_equal(r_bc$summary$total_domestic_supply_zero, 80)
+
+  # Long with ONLY stock_addition, ONLY stock_withdrawal, NO stock, NO DS,
+  # only irrelevant elements, and 1-row long
+  long_sa <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element,          ~value,
+    1961L, "ESP-1800-2025", 2511L,          "domestic_supply", 100,
+    1961L, "ESP-1800-2025", 2511L,          "stock_addition",  15
+  )
+  expect_equal(
+    whep::diagnose_zero_stock_effect(
+      long_sa,
+      years = 1961L
+    )$summary$net_stock_variation,
+    15
+  )
+
+  long_sw <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element,            ~value,
+    1961L, "ESP-1800-2025", 2511L,          "domestic_supply",   100,
+    1961L, "ESP-1800-2025", 2511L,          "stock_withdrawal",  12
+  )
+  expect_equal(
+    whep::diagnose_zero_stock_effect(
+      long_sw,
+      years = 1961L
+    )$summary$net_stock_variation,
+    -12
+  )
+
+  expect_error(
+    whep::diagnose_zero_stock_effect(
+      dplyr::mutate(long_sw, value = c(100, -5)),
+      years = 1961L
+    ),
+    class = "whep_cbs_stock_diag_invalid_stock"
+  )
+
+  long_no_stk <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element,          ~value,
+    1961L, "ESP-1800-2025", 2511L,          "domestic_supply", 100,
+    1962L, "ESP-1800-2025", 2511L,          "domestic_supply", 120,
+    1963L, "ESP-1800-2025", 2511L,          "domestic_supply", 90
+  )
+  r_nstk <- whep::diagnose_zero_stock_effect(long_no_stk, years = NULL)
+  expect_equal(r_nstk$summary$n_nonzero_stock, 0L)
+  expect_equal(r_nstk$volatility$buffer_ratio, 1, tolerance = 1e-12)
+
+  # Single-row long (n_dt == 1L)
+  r_1row <- whep::diagnose_zero_stock_effect(long_no_stk[1L, ], years = 1961L)
+  expect_equal(r_1row$summary$n_rows, 1L)
+  expect_equal(r_1row$summary$total_domestic_supply, 100)
+
+  # Long with no domestic_supply or only irrelevant elements -> 0-row result
+  long_nods <- dplyr::filter(long_sa, .data$element != "domestic_supply")
+  long_irrel <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value,
+    1961L, "ESP-1800-2025", 2511L,          "food",   50
+  )
+  expect_equal(
+    nrow(whep::diagnose_zero_stock_effect(long_nods, years = 1961L)$summary),
+    0L
+  )
+  expect_equal(
+    nrow(whep::diagnose_zero_stock_effect(long_irrel, years = 1961L)$summary),
+    0L
+  )
+
+  # Long with reporting_polity_code and area_code matches native polity_code
+  long_base <- .stk_wide_to_long(.stk_fixture_wide())
+  long_rep <- dplyr::rename(long_base, reporting_polity_code = "polity_code")
+  long_area <- long_base |>
+    dplyr::mutate(
+      area_code = dplyr::if_else(
+        .data$polity_code == "ESP-1800-2025",
+        203L,
+        68L
+      )
+    ) |>
+    dplyr::select(-"polity_code")
+  r_lb <- whep::diagnose_zero_stock_effect(long_base, years = 1962L:1965L)
+  r_lr <- whep::diagnose_zero_stock_effect(long_rep, years = 1962L:1965L)
+  r_la <- whep::diagnose_zero_stock_effect(long_area, years = 1962L:1965L)
+  expect_equal(r_lr$summary, r_lb$summary, tolerance = 1e-12)
+  expect_equal(r_la$summary, r_lb$summary, tolerance = 1e-12)
+
+  # Mock .ensure_polity_key() to verify delegation when polity_code is absent
+  called <- new.env(parent = emptyenv())
+  called$n <- 0L
+  testthat::local_mocked_bindings(
+    .ensure_polity_key = function(df) {
+      called$n <- called$n + 1L
+      dplyr::mutate(df, polity_code = "ESP-1800-2025")
+    }
+  )
+  long_m <- dplyr::mutate(long_sa, area_code = 203L) |>
+    dplyr::select(-"polity_code")
+  r_m <- whep::diagnose_zero_stock_effect(long_m, years = 1961L)
+  expect_equal(called$n, 1L)
+  expect_identical(r_m$by_polity$polity_code, "ESP-1800-2025")
+
+  # Wide without production/import/export computes shift metrics cleanly
+  wide_min <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~domestic_supply, ~stock_variation,
+    1961L, "ESP-1800-2025", 2511L,          100,              10,
+    1962L, "ESP-1800-2025", 2511L,          90,               -10,
+    1963L, "ESP-1800-2025", 2511L,          105,              5
+  )
+  r_min <- whep::diagnose_zero_stock_effect(wide_min, years = 1961L:1963L)
+  expect_equal(r_min$summary$total_abs_shift, 25)
+  expect_true(is.na(r_min$volatility$sd_diff_prod))
+  expect_true(is.na(r_min$volatility$cv_prod))
+  expect_true(is.na(r_min$volatility$passthrough_obs))
+  expect_true(is.na(r_min$volatility$stock_shock_slope))
+})
+
+test_that("zero/negative supply, exact 20% threshold, non-finite rows, and short/constant series behave cleanly", {
+  # Boundary cases: exact 20% shift (not > 20%), 20.01% (> 20%),
+  # ds = 0 turning negative (-5 < 0 -> counts), already negative ds = -10
+  # staying negative (-15 -> does NOT count as turning negative).
+  edge_s <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~domestic_supply, ~stock_variation,
+    1961L, "ESP-1800-2025", 2511L,          100,              20,
+    1962L, "ESP-1800-2025", 2511L,          100,              20.01,
+    1963L, "ESP-1800-2025", 2511L,          0,                -5,
+    1964L, "ESP-1800-2025", 2511L,          -10,              -5
+  )
+  r_es <- whep::diagnose_zero_stock_effect(edge_s, years = 1961L:1964L)
+  expect_equal(r_es$summary$n_shift_gt_20pct, 1L)
+  expect_equal(r_es$summary$n_negative_zero_stock, 1L)
+
+  # All non-positive domestic_supply -> all relative shifts NA
+  all_np <- edge_s[3:4, ]
+  r_np <- whep::diagnose_zero_stock_effect(all_np, years = 1963L:1964L)
+  expect_true(is.na(r_np$summary$pooled_rel_shift))
+  expect_true(is.na(r_np$summary$mean_rel_shift))
+  expect_true(is.na(r_np$summary$median_rel_shift))
+  expect_true(is.na(r_np$summary$p95_rel_shift))
+  expect_true(is.na(r_np$volatility$cv_ds_obs))
+
+  # Non-finite domestic_supply (NA/Inf/NaN): dropped when mixed, 0-row when all
+  nonfin <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~domestic_supply, ~stock_variation,
+    1961L, "ESP-1800-2025", 2511L,          NA_real_,         10,
+    1962L, "ESP-1800-2025", 2511L,          Inf,              5,
+    1963L, "ESP-1800-2025", 2511L,          NaN,              -5
+  )
+  expect_equal(
+    nrow(whep::diagnose_zero_stock_effect(nonfin, years = 1961L:1963L)$summary),
+    0L
+  )
+  mixed_nf <- dplyr::bind_rows(
+    nonfin,
+    tibble::tibble(
+      year = 1964L,
+      polity_code = "ESP-1800-2025",
+      item_cbs_code = 2511L,
+      domestic_supply = 100,
+      stock_variation = 10
+    )
+  )
+  r_mnf <- whep::diagnose_zero_stock_effect(mixed_nf, years = 1961L:1964L)
+  expect_equal(r_mnf$summary$n_rows, 1L)
+  expect_equal(r_mnf$summary$total_domestic_supply, 100)
+
+  # 2-year series: n_pairs = 1 -> diff SDs are NA, but CVs (n_years = 2) are finite
+  two_yr <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~production, ~stock_variation, ~domestic_supply,
+    1961L, "ESP-1800-2025", 2511L,          100,         10,               90,
+    1962L, "ESP-1800-2025", 2511L,          120,         -10,              130
+  )
+  r_2y <- whep::diagnose_zero_stock_effect(two_yr, years = 1961L:1962L)
+  expect_equal(r_2y$volatility$n_years, 2L)
+  expect_equal(r_2y$volatility$n_pairs, 1L)
+  expect_true(is.na(r_2y$volatility$sd_diff_ds_obs))
+  expect_true(is.na(r_2y$volatility$buffer_ratio))
+  expect_true(is.finite(r_2y$volatility$cv_ds_obs))
+  expect_true(is.finite(r_2y$volatility$cv_ds_zero))
+  expect_true(is.finite(r_2y$volatility$cv_prod))
+
+  # Non-positive ds_zero in middle year skips log-diff cleanly without NaN/Inf;
+  # constant production yields NA pass-through without divide-by-zero.
+  log_edge <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~production, ~stock_variation, ~domestic_supply,
+    1961L, "ESP-1800-2025", 2511L,          100,         0,                100,
+    1962L, "ESP-1800-2025", 2511L,          100,         -120,             100,
+    1963L, "ESP-1800-2025", 2511L,          100,         20,               90,
+    1964L, "ESP-1800-2025", 2511L,          100,         -15,              105,
+    1965L, "ESP-1800-2025", 2511L,          100,         25,               85
+  )
+  r_le <- whep::diagnose_zero_stock_effect(log_edge, years = 1961L:1965L)
+  expect_true(is.finite(r_le$volatility$sd_dlog_ds_zero))
+  expect_true(is.finite(r_le$volatility$log_buffer_ratio))
+  expect_true(is.na(r_le$volatility$passthrough_obs))
+  expect_true(is.na(r_le$volatility$passthrough_zero))
+  expect_true(is.na(r_le$volatility$stock_shock_slope))
+})
+
+test_that("unknown items, NA keys, varying groups, data.table immutability, restricted items_full, and private helpers work", {
+  # Unknown item_cbs_code with input item_cbs fallback + NA polity_code/group
+  unk_w <- tibble::tribble(
+    ~year, ~polity_code,  ~item_cbs_code, ~item_cbs,      ~domestic_supply, ~stock_variation, ~production,
+    1961L, NA_character_, 9999L,          "Custom Grain", 100,              10,               110,
+    1962L, NA_character_, 9999L,          "Custom Grain", 90,               -10,              80,
+    1963L, NA_character_, 9999L,          "Custom Grain", 110,              5,                115
+  )
+  unk_l <- tidyr::pivot_longer(
+    unk_w,
+    cols = c("domestic_supply", "stock_variation", "production"),
+    names_to = "element",
+    values_to = "value"
+  )
+  r_uw <- whep::diagnose_zero_stock_effect(unk_w, years = 1961L:1963L)
+  r_ul <- whep::diagnose_zero_stock_effect(unk_l, years = 1961L:1963L)
+  expect_equal(r_ul$by_item, r_uw$by_item, tolerance = 1e-12)
+  expect_identical(r_uw$by_item$item_cbs, "Custom Grain")
+  expect_true(is.na(r_uw$by_item$item_group))
+  expect_true(is.na(r_uw$by_polity$polity_code))
+  expect_equal(r_uw$by_polity$n_series, 1L)
+  expect_true(is.finite(r_uw$volatility$buffer_ratio))
+
+  # Varying custom group_col across years splits volatility series per group
+  var_g <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~domestic_supply, ~stock_variation, ~tier,
+    1961L, "ESP-1800-2025", 2511L,          100,              10,               "A",
+    1962L, "ESP-1800-2025", 2511L,          110,              -5,               "A",
+    1963L, "ESP-1800-2025", 2511L,          120,              5,                "B",
+    1964L, "ESP-1800-2025", 2511L,          90,               -10,              "B"
+  )
+  r_vg <- whep::diagnose_zero_stock_effect(
+    var_g,
+    years = 1961L:1964L,
+    group_col = "tier"
+  )
+  expect_equal(nrow(r_vg$volatility), 2L)
+  expect_setequal(r_vg$volatility$item_group, c("A", "B"))
+  expect_true(is.na(r_vg$by_item$item_group))
+
+  # Caller data.table input is never mutated in place
+  dt_in <- data.table::as.data.table(.stk_fixture_wide())
+  dt_snap <- data.table::copy(dt_in)
+  res_dt <- whep::diagnose_zero_stock_effect(dt_in, years = 1961L:1965L)
+  expect_identical(dt_in, dt_snap)
+  expect_equal(res_dt$summary$n_rows, nrow(dt_in))
+
+  # Public cbs + restricted items_full propagates restricted access everywhere
+  r_items <- whep::whep_carry_access(
+    dplyr::mutate(whep::items_full, data_access = "restricted")
+  ) |>
+    dplyr::select(-"data_access")
+  wide <- .stk_fixture_wide()
+  res_ri <- whep::diagnose_zero_stock_effect(
+    wide,
+    years = 1961L:1965L,
+    items_full = r_items
+  )
+  res_ri0 <- whep::diagnose_zero_stock_effect(
+    wide[0L, ],
+    years = 1961L:1965L,
+    items_full = r_items
+  )
+  for (res in list(res_ri, res_ri0)) {
+    for (tbl in res) {
+      expect_identical(whep::whep_data_access(tbl), "restricted")
+    }
+  }
+
+  # Direct private numerical helpers + empty volatility table
+  expect_true(is.na(whep:::.cbs_stk_safe_div(10, 0)))
+  expect_true(is.na(whep:::.cbs_stk_safe_div(10, -2)))
+  expect_true(is.na(whep:::.cbs_stk_safe_div(10, NA_real_)))
+  expect_equal(whep:::.cbs_stk_safe_div(10, 4), 2.5)
+  expect_true(is.na(whep:::.cbs_stk_mean_fin(c(NA_real_, Inf, -Inf))))
+  expect_equal(whep:::.cbs_stk_mean_fin(c(2, 4, NA_real_, Inf)), 3)
+  expect_true(is.na(whep:::.cbs_stk_med_fin(c(NA_real_, NaN))))
+  expect_equal(whep:::.cbs_stk_med_fin(c(1, 5, 10, NA_real_)), 5)
+  expect_true(is.na(whep:::.cbs_stk_p95(c(NA_real_, Inf))))
+  expect_equal(
+    whep:::.cbs_stk_p95(c(0, 100)),
+    95,
+    tolerance = 1e-12
+  )
+  v0 <- whep:::.cbs_stk_volatility(whep:::.cbs_stk_empty_panel())
+  expect_equal(nrow(v0), 0L)
+  expect_true(all(c("buffer_ratio", "log_buffer_ratio") %in% names(v0)))
+})
