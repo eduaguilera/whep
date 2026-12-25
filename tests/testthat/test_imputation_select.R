@@ -1853,3 +1853,112 @@ testthat::test_that("impute_series and select_headline reject remaining invalid 
     "> 0"
   )
 })
+
+testthat::test_that("select_headline stacking handles empty-string and NA gap_position safely", {
+  cands_empty <- tibble::tribble(
+    ~polity_code,    ~year, ~candidate, ~value, ~cell_status, ~gap_position, ~distance, ~gap_length,
+    "ESP-1800-2025", 2020L, "linear",   10,     "missing",    "",            1L,        1L,
+    "ESP-1800-2025", 2020L, "spline",   20,     "missing",    "",            1L,        1L,
+    "ESP-1800-2025", 2021L, "linear",   10,     "missing",    "interior",    1L,        1L,
+    "ESP-1800-2025", 2021L, "spline",   20,     "missing",    "interior",    1L,        1L
+  )
+
+  # 1. Empty gap_position with no "" or "*" row in scores falls back to mean
+  sc_no_star <- tibble::tribble(
+    ~candidate, ~gap_position, ~weight,
+    "linear",   "interior",    0.8,
+    "spline",   "interior",    0.2,
+    "linear",   "forward",     0.6,
+    "spline",   "forward",     0.4
+  )
+  res_fb <- whep::select_headline(
+    cands_empty,
+    value,
+    strategy = "stacking",
+    include_uncertainty = TRUE,
+    options = list(scores = sc_no_star)
+  )
+  row_empty_fb <- res_fb |> dplyr::filter(.data$year == 2020L)
+  row_int_fb <- res_fb |> dplyr::filter(.data$year == 2021L)
+  testthat::expect_equal(
+    row_empty_fb$value,
+    exp(0.7 * log(10) + 0.3 * log(20)),
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(row_empty_fb$headline_node, "stacking_weights")
+  testthat::expect_equal(row_empty_fb$imputation_status, "imputed")
+  testthat::expect_equal(
+    row_int_fb$value,
+    exp(0.8 * log(10) + 0.2 * log(20)),
+    tolerance = 1e-12
+  )
+
+  # 2. Empty gap_position uses "*" wildcard when provided
+  sc_star <- tibble::tribble(
+    ~candidate, ~gap_position, ~weight,
+    "linear",   "interior",    0.8,
+    "spline",   "interior",    0.2,
+    "linear",   "*",           0.25,
+    "spline",   "*",           0.75
+  )
+  res_star <- whep::select_headline(
+    cands_empty,
+    value,
+    strategy = "stacking",
+    options = list(scores = sc_star)
+  )
+  row_empty_star <- res_star |> dplyr::filter(.data$year == 2020L)
+  testthat::expect_equal(
+    row_empty_star$value,
+    exp(0.25 * log(10) + 0.75 * log(20)),
+    tolerance = 1e-12
+  )
+
+  # 3. Explicit "" row in scores matches empty gap_position without affecting others
+  sc_exact_empty <- tibble::tribble(
+    ~candidate, ~gap_position, ~weight,
+    "linear",   "interior",    0.8,
+    "spline",   "interior",    0.2,
+    "linear",   "",            0.1,
+    "spline",   "",            0.9
+  )
+  res_exact <- whep::select_headline(
+    cands_empty,
+    value,
+    strategy = "stacking",
+    options = list(scores = sc_exact_empty)
+  )
+  row_empty_ex <- res_exact |> dplyr::filter(.data$year == 2020L)
+  row_int_ex <- res_exact |> dplyr::filter(.data$year == 2021L)
+  testthat::expect_equal(
+    row_empty_ex$value,
+    exp(0.1 * log(10) + 0.9 * log(20)),
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    row_int_ex$value,
+    exp(0.8 * log(10) + 0.2 * log(20)),
+    tolerance = 1e-12
+  )
+
+  # 4. NA gap_position rows in scores must not break wildcard/fallback lookup
+  sc_with_na <- tibble::tribble(
+    ~candidate, ~gap_position, ~weight,
+    "linear",   NA_character_, 0.9,
+    "spline",   NA_character_, 0.1,
+    "linear",   "*",           0.4,
+    "spline",   "*",           0.6
+  )
+  res_na_sc <- whep::select_headline(
+    cands_empty,
+    value,
+    strategy = "stacking",
+    options = list(scores = sc_with_na)
+  )
+  row_int_na <- res_na_sc |> dplyr::filter(.data$year == 2021L)
+  testthat::expect_equal(
+    row_int_na$value,
+    exp(0.4 * log(10) + 0.6 * log(20)),
+    tolerance = 1e-12
+  )
+})

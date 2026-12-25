@@ -1809,12 +1809,14 @@ select_headline <- function(
     return(list(metric = metric, has_gp = FALSE, global = vec))
   }
 
-  star_sub <- tbl[tbl$gap_position == "*", , drop = FALSE]
-  c_ids <- unique(as.character(tbl$candidate))
+  gp_tbl <- as.character(tbl$gap_position)
+  star_sub <- tbl[!is.na(gp_tbl) & gp_tbl == "*", , drop = FALSE]
+  cand_tbl <- as.character(tbl$candidate)
+  c_ids <- unique(cand_tbl[!is.na(cand_tbl)])
   agg_vals <- vapply(
     c_ids,
     function(cid) {
-      vals <- as.numeric(tbl[[metric]][tbl$candidate == cid])
+      vals <- as.numeric(tbl[[metric]][!is.na(cand_tbl) & cand_tbl == cid])
       vals <- vals[is.finite(vals)]
       if (length(vals) == 0L) NA_real_ else mean(vals)
     },
@@ -1827,7 +1829,7 @@ select_headline <- function(
     if (is.na(gp)) {
       next
     }
-    sub <- tbl[tbl$gap_position == gp, , drop = FALSE]
+    sub <- tbl[!is.na(gp_tbl) & gp_tbl == gp, , drop = FALSE]
     if (nrow(sub) == 0L) {
       sub <- star_sub
     }
@@ -1836,7 +1838,7 @@ select_headline <- function(
     } else {
       fb_vec
     }
-    assign(gp, vec, envir = by_gp)
+    assign(paste0("gp:", gp), vec, envir = by_gp)
   }
   list(metric = metric, has_gp = TRUE, by_gp = by_gp, fallback = fb_vec)
 }
@@ -1964,7 +1966,7 @@ select_headline <- function(
           smap$fallback
         } else {
           get0(
-            g_val,
+            paste0("gp:", g_val),
             envir = smap$by_gp,
             inherits = FALSE,
             ifnotfound = smap$fallback
