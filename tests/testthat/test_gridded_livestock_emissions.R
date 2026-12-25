@@ -1105,3 +1105,488 @@ testthat::test_that("gridded emissions handle duplicate keys and fallback", {
     )
   }
 })
+
+# Conservation, homogeneity, determinism, and edge cases ----------------------
+
+testthat::test_that("Tier 1 and uniform-climate Tier 2 conserve gridded == national totals exactly", {
+  # Tier 1 across differing cell climate zones: divergence is identically 1
+  t1 <- whep::build_gridded_livestock_emissions(
+    .grid_fixture(),
+    method_diet = "uniform_medium",
+    tier = 1,
+    data = list(cell_climate = .climate_fixture())
+  )
+  for (col in c("enteric_ch4", "manure_ch4", "manure_n2o")) {
+    div_col <- paste0("divergence_", col)
+    kt_col <- paste0(col, "_kt")
+    nat_col <- paste0(col, "_national_kt")
+    testthat::expect_true(all(t1[[kt_col]] >= 0))
+    testthat::expect_equal(
+      t1[[div_col]],
+      rep(1, nrow(t1)),
+      tolerance = 1e-12
+    )
+    testthat::expect_equal(t1[[kt_col]], t1[[nat_col]], tolerance = 1e-12)
+  }
+
+  # Tier 2 when all cells share identical temperature and diet: divergence == 1
+  unif_clim <- dplyr::mutate(
+    .climate_fixture(),
+    mean_annual_temp_c = 21.1,
+    climate_zone = "Warm"
+  )
+  t2_unif <- whep::build_gridded_livestock_emissions(
+    .grid_fixture(),
+    method_diet = "uniform_medium",
+    tier = 2,
+    data = list(cell_climate = unif_clim)
+  )
+  for (col in c("enteric_ch4", "manure_ch4", "manure_n2o")) {
+    div_col <- paste0("divergence_", col)
+    kt_col <- paste0(col, "_kt")
+    nat_col <- paste0(col, "_national_kt")
+    testthat::expect_equal(
+      t2_unif[[div_col]],
+      rep(1, nrow(t2_unif)),
+      tolerance = 1e-12
+    )
+    testthat::expect_equal(
+      t2_unif[[kt_col]],
+      t2_unif[[nat_col]],
+      tolerance = 1e-12
+    )
+  }
+})
+
+testthat::test_that("gridded emissions satisfy head homogeneity, national rescaling conservation, and polity-year independence", {
+  # Rescaled national columns conserve national-grain totals even when cells diverge
+  base_res <- whep::build_gridded_livestock_emissions(
+    .grid_fixture(),
+    method_diet = "per_cell_feed",
+    tier = 2,
+    data = list(
+      cell_climate = .climate_fixture(),
+      feed_intake = .intake_fixture()
+    )
+  )
+  # Independent national-grain check on head-weighted mean temperature (19.62 C)
+  dairy_nat_grid <- tibble::tibble(
+    lon = 34.25,
+    lat = -0.25,
+    year = 1961L,
+    polity_code = "SLE-1961-2025",
+    species_group = "cattle_dairy",
+    heads = 200000,
+    milk_yield_kg_day = 5
+  )
+  dairy_nat_clim <- tibble::tibble(
+    lon = 34.25,
+    lat = -0.25,
+    year = 1961L,
+    mean_annual_temp_c = (120000 * 21.1 + 80000 * 17.4) / 200000,
+    climate_zone = "Warm",
+    method_climate_zone = "national_head_weighted_mean"
+  )
+  nat_ref <- whep::build_gridded_livestock_emissions(
+    dairy_nat_grid,
+    method_diet = "national_feed",
+    tier = 2,
+    data = list(
+      cell_climate = dairy_nat_clim,
+      feed_intake = dplyr::select(.intake_fixture(), -"sub_territory")
+    )
+  )
+  dairy_rows <- dplyr::filter(base_res, .data$species == "Cattle, dairy")
+  for (col in c("enteric_ch4", "manure_ch4", "manure_n2o")) {
+    nat_c <- paste0(col, "_national_kt")
+    kt_c <- paste0(col, "_kt")
+    div_c <- paste0("divergence_", col)
+    testthat::expect_equal(
+      sum(dairy_rows[[nat_c]]),
+      nat_ref[[kt_c]],
+      tolerance = 1e-12
+    )
+    testthat::expect_equal(
+      sum(dairy_rows[[kt_c]]) / nat_ref[[kt_c]],
+      dairy_rows[[div_c]][[1L]],
+      tolerance = 1e-12
+    )
+  }
+  # Exact positive homogeneity: scaling heads by k scales all kt columns by k
+  # while leaving divergence ratios invariant
+  k <- 3.5
+  scaled_grid <- dplyr::mutate(.grid_fixture(), heads = .data$heads * k)
+  scaled_res <- whep::build_gridded_livestock_emissions(
+    scaled_grid,
+    method_diet = "per_cell_feed",
+    tier = 2,
+    data = list(
+      cell_climate = .climate_fixture(),
+      feed_intake = .intake_fixture()
+    )
+  )
+  ord_cols <- c("year", "polity_code", "lon", "lat", "species")
+  b_ord <- dplyr::arrange(base_res, dplyr::across(dplyr::all_of(ord_cols)))
+  s_ord <- dplyr::arrange(scaled_res, dplyr::across(dplyr::all_of(ord_cols)))
+  for (col in c("enteric_ch4", "manure_ch4", "manure_n2o")) {
+    kt_c <- paste0(col, "_kt")
+    nat_c <- paste0(col, "_national_kt")
+    div_c <- paste0("divergence_", col)
+    testthat::expect_equal(s_ord[[kt_c]], b_ord[[kt_c]] * k, tolerance = 1e-11)
+    testthat::expect_equal(
+      s_ord[[nat_c]],
+      b_ord[[nat_c]] * k,
+      tolerance = 1e-11
+    )
+    testthat::expect_equal(s_ord[[div_c]], b_ord[[div_c]], tolerance = 1e-12)
+  }
+
+  # Determinism and row-order invariance
+  rev_res <- whep::build_gridded_livestock_emissions(
+    .grid_fixture()[rev(seq_len(nrow(.grid_fixture()))), ],
+    method_diet = "per_cell_feed",
+    tier = 2,
+    data = list(
+      cell_climate = .climate_fixture(),
+      feed_intake = .intake_fixture()
+    )
+  )
+  r_ord <- dplyr::arrange(rev_res, dplyr::across(dplyr::all_of(ord_cols)))
+  testthat::expect_equal(r_ord, b_ord, tolerance = 1e-12)
+
+  # Multi-polity, multi-year independence (no cross-polity or cross-year leakage)
+  g1 <- .grid_fixture()
+  g2 <- dplyr::mutate(
+    .grid_fixture(),
+    polity_code = "KEN-1926-1963",
+    year = 1962L
+  )
+  c2 <- dplyr::mutate(.climate_fixture(), year = 1962L)
+  clim_both <- dplyr::bind_rows(.climate_fixture(), c2)
+
+  solo_1 <- whep::build_gridded_livestock_emissions(
+    g1,
+    method_diet = "uniform_medium",
+    data = list(cell_climate = .climate_fixture())
+  )
+  solo_2 <- whep::build_gridded_livestock_emissions(
+    g2,
+    method_diet = "uniform_medium",
+    data = list(cell_climate = c2)
+  )
+  joint <- whep::build_gridded_livestock_emissions(
+    dplyr::bind_rows(g1, g2),
+    method_diet = "uniform_medium",
+    data = list(cell_climate = clim_both)
+  )
+  testthat::expect_equal(
+    dplyr::arrange(joint, dplyr::across(dplyr::all_of(ord_cols))),
+    dplyr::arrange(
+      dplyr::bind_rows(solo_1, solo_2),
+      dplyr::across(dplyr::all_of(ord_cols))
+    ),
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("0-row, all-zero-head, all-dropped-climate, and single-cell inputs work cleanly", {
+  empty_grid <- .grid_fixture()[0L, ]
+  nat_intake <- dplyr::select(.intake_fixture(), -"sub_territory")
+
+  for (tr in c(1, 2)) {
+    for (md in c("uniform_medium", "national_feed", "per_cell_feed")) {
+      fi <- if (md == "national_feed") nat_intake else .intake_fixture()
+      r0 <- whep::build_gridded_livestock_emissions(
+        empty_grid,
+        method_diet = md,
+        tier = tr,
+        data = list(cell_climate = .climate_fixture(), feed_intake = fi)
+      )
+      testthat::expect_s3_class(r0, "tbl_df")
+      testthat::expect_equal(nrow(r0), 0L)
+      testthat::expect_null(attr(r0, ".internal.selfref"))
+    }
+  }
+
+  # All-zero and NA heads return 0-row tibble
+  zero_grid <- dplyr::mutate(.grid_fixture(), heads = c(0, NA_real_, 0))
+  r_zero <- whep::build_gridded_livestock_emissions(
+    zero_grid,
+    method_diet = "uniform_medium",
+    data = list(cell_climate = .climate_fixture())
+  )
+  testthat::expect_equal(nrow(r_zero), 0L)
+
+  # All cells dropped by method_climate_gap = "drop" warn and return 0-row tibble
+  wrong_yr_clim <- dplyr::mutate(.climate_fixture(), year = 1962L)
+  for (tr in c(1, 2)) {
+    testthat::expect_warning(
+      r_drop <- whep::build_gridded_livestock_emissions(
+        .grid_fixture(),
+        method_diet = "uniform_medium",
+        method_climate_gap = "drop",
+        tier = tr,
+        data = list(cell_climate = wrong_yr_clim)
+      ),
+      "250000"
+    )
+    testthat::expect_equal(nrow(r_drop), 0L)
+  }
+
+  # Single-cell, single-polity, single-year build has exact divergence == 1
+  one_cell <- .grid_fixture()[1L, ]
+  r_one <- whep::build_gridded_livestock_emissions(
+    one_cell,
+    method_diet = "uniform_medium",
+    data = list(cell_climate = .climate_fixture())
+  )
+  testthat::expect_equal(nrow(r_one), 1L)
+  testthat::expect_equal(r_one$divergence_enteric_ch4, 1, tolerance = 1e-12)
+  testthat::expect_equal(r_one$divergence_manure_ch4, 1, tolerance = 1e-12)
+  testthat::expect_equal(r_one$divergence_manure_n2o, 1, tolerance = 1e-12)
+})
+
+testthat::test_that("supplied diet rung, national_feed, heads column, and edge feed_intake work", {
+  # Partial caller-supplied diet_quality: supplied rows keep method_diet = "supplied"
+  grid_diet <- dplyr::mutate(
+    .grid_fixture(),
+    diet_quality = c("High", NA_character_, "Low")
+  )
+  res_sup <- whep::build_gridded_livestock_emissions(
+    grid_diet,
+    method_diet = "uniform_medium",
+    data = list(cell_climate = .climate_fixture())
+  ) |>
+    dplyr::arrange(.data$lon, .data$species)
+  testthat::expect_identical(
+    res_sup$method_diet,
+    c("supplied", "supplied", "uniform_medium")
+  )
+  testthat::expect_identical(res_sup$diet_quality, c("High", "Low", "Medium"))
+
+  # method_diet = "national_feed" accepts CBS-grain feed_intake (no sub_territory)
+  # and ignores zero, negative, NA, NaN, and Inf dry-matter rows beside valid feed
+  nat_fi <- tibble::tribble(
+    ~year, ~polity_code,    ~live_anim_code, ~item_cbs_code, ~intake_dry_matter,
+    1961L, "SLE-1961-2025", 960L,            2555L,          9000,
+    1961L, "SLE-1961-2025", 960L,            2106L,          0,
+    1961L, "SLE-1961-2025", 960L,            2106L,          -50,
+    1961L, "SLE-1961-2025", 960L,            2106L,          NA_real_,
+    1961L, "SLE-1961-2025", 960L,            2106L,          NaN,
+    1961L, "SLE-1961-2025", 961L,            2106L,          4000
+  )
+  res_nf <- whep::build_gridded_livestock_emissions(
+    .grid_fixture(),
+    method_diet = "national_feed",
+    data = list(cell_climate = .climate_fixture(), feed_intake = nat_fi)
+  )
+  testthat::expect_true(all(res_nf$method_diet == "national_feed"))
+  testthat::expect_equal(
+    unique(res_nf$diet_quality[res_nf$species == "Cattle, dairy"]),
+    "High"
+  )
+  testthat::expect_equal(
+    unique(res_nf$diet_quality[res_nf$species == "Cattle, non-dairy"]),
+    "Low"
+  )
+
+  # species_heads using `heads` column without a `unit` column splits cleanly
+  heads_alt <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~heads,
+    1961L, "SLE-1961-2025", 976L,           300,
+    1961L, "SLE-1961-2025", 1016L,          100
+  )
+  res_alt <- whep::build_gridded_livestock_emissions(
+    .sheep_goat_grid(),
+    method_diet = "uniform_medium",
+    data = list(cell_climate = .climate_fixture(), species_heads = heads_alt)
+  )
+  testthat::expect_setequal(res_alt$species, c("Sheep", "Goats"))
+  testthat::expect_equal(sum(res_alt$heads), sum(.sheep_goat_grid()$heads))
+
+  # livestock_emissions_to_kt: 0-row, NA preservation, restricted provenance, bad tier
+  kt_0 <- whep::livestock_emissions_to_kt(
+    tibble::tibble(
+      enteric_ch4_tier2 = numeric(),
+      manure_ch4_tier2 = numeric(),
+      manure_n2o_total = numeric()
+    ),
+    tier = 2
+  )
+  testthat::expect_equal(nrow(kt_0), 0L)
+  testthat::expect_true(all(
+    c("enteric_ch4_kt", "manure_ch4_kt", "manure_n2o_kt") %in% names(kt_0)
+  ))
+
+  kt_na <- whep::livestock_emissions_to_kt(
+    tibble::tibble(
+      enteric_ch4_tier1 = c(1e6, NA_real_),
+      manure_ch4_tier1 = c(NA_real_, 2e6),
+      manure_n2o_total = c(0, 5e5)
+    ),
+    tier = 1
+  )
+  testthat::expect_equal(kt_na$enteric_ch4_kt, c(1, NA_real_))
+  testthat::expect_equal(kt_na$manure_ch4_kt, c(NA_real_, 2))
+  testthat::expect_equal(kt_na$manure_n2o_kt, c(0, 0.5))
+
+  kt_res <- whep::whep_carry_access(tibble::tibble(
+    enteric_ch4_tier1 = 1e6,
+    manure_ch4_tier1 = 1e6,
+    manure_n2o_total = 1e6,
+    data_access = "restricted"
+  )) |>
+    dplyr::select(-"data_access") |>
+    whep::livestock_emissions_to_kt(tier = 1)
+  testthat::expect_identical(whep::whep_data_access(kt_res), "restricted")
+  testthat::expect_error(
+    whep::whep_assert_publishable(kt_res),
+    class = "whep_restricted_publish"
+  )
+  testthat::expect_error(whep::livestock_emissions_to_kt(kt_na, tier = 3))
+})
+
+testthat::test_that("data.table parity, validation aborts, and mocked external readers work offline", {
+  # data.table inputs match tibble output without selfref or caller mutation
+  g_dt <- data.table::as.data.table(.grid_fixture())
+  c_dt <- data.table::as.data.table(.climate_fixture())
+  f_dt <- data.table::as.data.table(.intake_fixture())
+  g_snap <- data.table::copy(g_dt)
+  c_snap <- data.table::copy(c_dt)
+  f_snap <- data.table::copy(f_dt)
+
+  res_tbl <- whep::build_gridded_livestock_emissions(
+    .grid_fixture(),
+    method_diet = "per_cell_feed",
+    data = list(
+      cell_climate = .climate_fixture(),
+      feed_intake = .intake_fixture()
+    )
+  )
+  res_dt <- whep::build_gridded_livestock_emissions(
+    g_dt,
+    method_diet = "per_cell_feed",
+    data = list(cell_climate = c_dt, feed_intake = f_dt)
+  )
+  testthat::expect_identical(res_dt, res_tbl)
+  testthat::expect_s3_class(res_dt, "tbl_df")
+  testthat::expect_null(attr(res_dt, ".internal.selfref"))
+  testthat::expect_identical(g_dt, g_snap)
+  testthat::expect_identical(c_dt, c_snap)
+  testthat::expect_identical(f_dt, f_snap)
+
+  # Validation abort branches
+  testthat::expect_error(
+    whep::build_gridded_livestock_emissions(NULL),
+    "required"
+  )
+  testthat::expect_error(
+    whep::build_gridded_livestock_emissions(
+      dplyr::select(.grid_fixture(), -"species_group"),
+      method_diet = "uniform_medium",
+      data = list(cell_climate = .climate_fixture())
+    ),
+    "species"
+  )
+  testthat::expect_error(
+    whep::build_gridded_livestock_emissions(
+      .grid_fixture(),
+      method_diet = "uniform_medium",
+      tier = 3,
+      data = list(cell_climate = .climate_fixture())
+    )
+  )
+  testthat::expect_error(
+    whep::build_gridded_livestock_emissions(
+      .grid_fixture(),
+      method_diet = "uniform_medium",
+      method_species = "bogus",
+      data = list(cell_climate = .climate_fixture())
+    ),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::build_gridded_livestock_emissions(
+      .grid_fixture(),
+      method_diet = "per_cell_feed",
+      data = list(
+        cell_climate = .climate_fixture(),
+        feed_intake = dplyr::select(.intake_fixture(), -"sub_territory")
+      )
+    ),
+    "sub_territory"
+  )
+  testthat::expect_error(
+    whep::build_gridded_livestock_emissions(
+      tibble::tibble(
+        lon = 34.25,
+        lat = -0.25,
+        year = 1961L,
+        polity_code = "SLE-1961-2025",
+        species = "Unicorn",
+        heads = 100
+      ),
+      method_diet = "per_cell_feed",
+      data = list(
+        cell_climate = .climate_fixture(),
+        feed_intake = .intake_fixture()
+      )
+    ),
+    "item_cbs_code"
+  )
+
+  # Mocked external readers when data$cell_climate and data$species_heads are NULL
+  calls <- new.env(parent = emptyenv())
+  calls$clim_n <- 0L
+  calls$heads_n <- 0L
+  testthat::local_mocked_bindings(
+    build_cell_climate_zone = function(years, ...) {
+      calls$clim_n <- calls$clim_n + 1L
+      calls$clim_years <- years
+      .climate_fixture()
+    },
+    .read_species_heads = function(years) {
+      calls$heads_n <- calls$heads_n + 1L
+      calls$heads_years <- years
+      .species_heads_fixture()
+    },
+    .package = "whep"
+  )
+
+  res_mock <- whep::build_gridded_livestock_emissions(
+    .sheep_goat_grid(),
+    method_diet = "uniform_medium",
+    data = list()
+  )
+  res_exp <- whep::build_gridded_livestock_emissions(
+    .sheep_goat_grid(),
+    method_diet = "uniform_medium",
+    data = list(
+      cell_climate = .climate_fixture(),
+      species_heads = .species_heads_fixture()
+    )
+  )
+  testthat::expect_identical(calls$clim_n, 1L)
+  testthat::expect_identical(calls$heads_n, 1L)
+  testthat::expect_identical(calls$clim_years, 1961L)
+  testthat::expect_identical(calls$heads_years, 1961L)
+  testthat::expect_equal(res_mock, res_exp, tolerance = 1e-12)
+
+  # Dairy herd without milk_yield_kg_day also calls mocked .read_species_heads
+  milk_calls <- new.env(parent = emptyenv())
+  milk_calls$n <- 0L
+  testthat::local_mocked_bindings(
+    .read_species_heads = function(years) {
+      milk_calls$n <- milk_calls$n + 1L
+      .milk_heads_fixture()
+    },
+    .package = "whep"
+  )
+  res_milk_mock <- whep::build_gridded_livestock_emissions(
+    dplyr::select(.grid_fixture(), -"milk_yield_kg_day"),
+    method_diet = "uniform_medium",
+    data = list(cell_climate = .climate_fixture())
+  )
+  testthat::expect_identical(milk_calls$n, 1L)
+  testthat::expect_true(all(res_milk_mock$enteric_ch4_kt > 0))
+})
