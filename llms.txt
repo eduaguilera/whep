@@ -398,6 +398,11 @@ calibration, and exact bounded Stone-Byron balance reconciliation.
 - [`diagnose_balance_truncation()`](https://eduaguilera.github.io/whep/reference/diagnose_balance_truncation.md)
   : Diagnose post-balance truncation uncertainty on commodity balance
   sheets.
+- [`reconcile_processing_chain()`](https://eduaguilera.github.io/whep/reference/reconcile_processing_chain.md)
+  : Reconcile coupled commodity processing chains with bounded outer
+  iterations
+- [`diagnose_processing_reconcile()`](https://eduaguilera.github.io/whep/reference/diagnose_processing_reconcile.md)
+  : Diagnose bilinear processing reconciliation and convergence policies
 - [`reconcile_trade_matrix()`](https://eduaguilera.github.io/whep/reference/reconcile_trade_matrix.md)
   : Reconcile bilateral trade mirrors and world trade balances
 - [`benchmark_trade_mirror()`](https://eduaguilera.github.io/whep/reference/benchmark_trade_mirror.md)
@@ -954,6 +959,10 @@ its observational benchmark.
   : Partition soil carbon inputs across depth horizons.
 - [`diagnose_soc_depth_profile()`](https://eduaguilera.github.io/whep/reference/diagnose_soc_depth_profile.md)
   : Diagnose topsoil-fraction and subsoil-depth SOC sensitivity.
+- [`adjust_humification_for_cn()`](https://eduaguilera.github.io/whep/reference/adjust_humification_for_cn.md)
+  : Adjust humification fractions for litter C:N drift
+- [`diagnose_humification_cn_drift()`](https://eduaguilera.github.io/whep/reference/diagnose_humification_cn_drift.md)
+  : Diagnose SOC sensitivity to humification C:N drift
 - [`read_luh2_landuse()`](https://eduaguilera.github.io/whep/reference/read_luh2_landuse.md)
   : Read gridded yearly LUH2 land-use-class fractions and areas.
 - [`read_lpjml_crop_cover()`](https://eduaguilera.github.io/whep/reference/read_lpjml_crop_cover.md)

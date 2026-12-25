@@ -23,6 +23,7 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/add_polity_code.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/add_polity_name.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/add_polity_region.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/adjust_humification_for_cn.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/admin_coverage_prototype.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/admin_items_eurostat.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/admin_items_jrc.html</loc></url>
@@ -255,11 +256,13 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_grass_shortage.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_grid_polity_shift.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_headline_policy.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/diagnose_humification_cn_drift.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_ipcc_2019_divergence.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_irrig_rf_coverage.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_meat_nes_backcast.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_other_birds_gap.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_precision_pooling.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/diagnose_processing_reconcile.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_regime_ratio_divergence.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_soc_depth_profile.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_stock_vintage_footprint.html</loc></url>
@@ -490,6 +493,7 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/reconcile_balance_block.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/reconcile_balance_multi.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/reconcile_cbs_balances.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/reconcile_processing_chain.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/reconcile_trade_matrix.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/record_provenance.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/redistribute_feed.html</loc></url>
