@@ -677,3 +677,529 @@ testthat::test_that("calculate_enteric_ch4 achieves exact (polity_code, year) pa
     class = "whep_invalid_polity_key"
   )
 })
+
+# Offline mathematical invariants, tier consistency, edge cases, and mocks -----
+
+testthat::test_that("enteric CH4 obeys exact linearity in heads and GE, zero closure, bounds, and idempotency", {
+  sp_10 <- c(
+    "Dairy Cattle",
+    "Beef Cattle",
+    "Buffalo",
+    "Sheep",
+    "Goats",
+    "Swine",
+    "Poultry",
+    "Horses",
+    "Camels",
+    "Mules and Asses"
+  )
+
+  # Tier 1: non-negativity, zero-head closure, exact homogeneity in heads,
+  # cohort_heads precedence, and idempotency across ipcc_2019 and as_shipped
+  for (src in c("ipcc_2019", "as_shipped")) {
+    d0 <- tibble::tibble(
+      species = sp_10,
+      heads = 0,
+      polity_code = "DEU-1990-2025"
+    )
+    d1 <- tibble::tibble(
+      species = sp_10,
+      heads = 10,
+      polity_code = "DEU-1990-2025"
+    )
+    dk <- tibble::tibble(
+      species = sp_10,
+      heads = 35,
+      polity_code = "DEU-1990-2025"
+    )
+
+    r0 <- whep::calculate_enteric_ch4(
+      d0,
+      tier = 1,
+      options = list(enteric_ef_source = src)
+    )
+    r1 <- whep::calculate_enteric_ch4(
+      d1,
+      tier = 1,
+      options = list(enteric_ef_source = src)
+    )
+    r1_b <- whep::calculate_enteric_ch4(
+      d1,
+      tier = 1,
+      options = list(enteric_ef_source = src)
+    )
+    rk <- whep::calculate_enteric_ch4(
+      dk,
+      tier = 1,
+      options = list(enteric_ef_source = src)
+    )
+
+    testthat::expect_identical(r1, r1_b)
+    testthat::expect_true(all(r1$enteric_ef_kgch4 >= 0))
+    testthat::expect_true(all(r1$enteric_ch4_tier1 >= 0))
+    testthat::expect_true(all(r0$enteric_ch4_tier1 == 0))
+    testthat::expect_equal(rk$enteric_ef_kgch4, r1$enteric_ef_kgch4)
+    testthat::expect_equal(
+      rk$enteric_ch4_tier1,
+      3.5 * r1$enteric_ch4_tier1,
+      tolerance = 1e-12
+    )
+
+    # cohort_heads takes precedence over heads in Tier 1
+    d_coh <- dplyr::mutate(d1, cohort_heads = 2)
+    r_coh <- whep::calculate_enteric_ch4(
+      d_coh,
+      tier = 1,
+      options = list(enteric_ef_source = src)
+    )
+    testthat::expect_equal(r_coh$enteric_ch4_tier1, 2 * r_coh$enteric_ef_kgch4)
+  }
+
+  # Tier 2: exact IPCC Eq. 10.21 formula, linearity in gross_energy & heads,
+  # zero closure, Feedlot vs Pasture Ym ratio, and idempotency
+  e_conv <- whep::livestock_constants$energy_content_ch4_mj_kg
+  t2_base <- tibble::tribble(
+    ~species,       ~diet_quality, ~system,    ~gross_energy, ~heads,
+    "Dairy Cattle", "High",        "Pasture",  300,           10,
+    "Beef Cattle",  "Medium",      "Pasture",  150,           20,
+    "Beef Cattle",  "High",        "Feedlot",  150,           20,
+    "Buffalo",      "Medium",      "Pasture",  160,           15,
+    "Sheep",        "Medium",      "Pasture",  25,            50,
+    "Sheep",        "High",        "Feedlot",  25,            50,
+    "Goats",        "Low",         "Pasture",  20,            40,
+    "Camels",       "Low",         "Pasture",  120,           5
+  )
+  res_t2 <- whep:::.calc_enteric_ch4_tier2(t2_base)
+  res_t2_b <- whep:::.calc_enteric_ch4_tier2(t2_base)
+  testthat::expect_identical(res_t2, res_t2_b)
+  testthat::expect_equal(
+    res_t2$enteric_ch4_per_head,
+    res_t2$gross_energy * (res_t2$ym_factor / 100) * 365 / e_conv,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    res_t2$enteric_ch4_tier2,
+    res_t2$heads * res_t2$enteric_ch4_per_head,
+    tolerance = 1e-12
+  )
+  testthat::expect_true(all(res_t2$enteric_ch4_per_head > 0))
+  testthat::expect_true(all(res_t2$enteric_ch4_tier2 > 0))
+
+  # Feedlot Cattle Ym = 3.0 vs Pasture Cattle Ym = 6.5 at equal GE
+  testthat::expect_equal(
+    res_t2$enteric_ch4_per_head[[3L]] / res_t2$enteric_ch4_per_head[[2L]],
+    3.0 / 6.5,
+    tolerance = 1e-12
+  )
+  # Sheep Ym = 6.7 invariant across Pasture and Feedlot
+  testthat::expect_equal(
+    res_t2$enteric_ch4_per_head[[6L]],
+    res_t2$enteric_ch4_per_head[[5L]],
+    tolerance = 1e-12
+  )
+
+  # Exact scaling in gross_energy and heads + zero closure
+  res_ge2 <- whep:::.calc_enteric_ch4_tier2(
+    dplyr::mutate(t2_base, gross_energy = .data$gross_energy * 2.5)
+  )
+  testthat::expect_equal(
+    res_ge2$enteric_ch4_per_head,
+    2.5 * res_t2$enteric_ch4_per_head,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    res_ge2$enteric_ch4_tier2,
+    2.5 * res_t2$enteric_ch4_tier2,
+    tolerance = 1e-12
+  )
+
+  res_h3 <- whep:::.calc_enteric_ch4_tier2(
+    dplyr::mutate(t2_base, heads = .data$heads * 3)
+  )
+  testthat::expect_equal(
+    res_h3$enteric_ch4_per_head,
+    res_t2$enteric_ch4_per_head
+  )
+  testthat::expect_equal(
+    res_h3$enteric_ch4_tier2,
+    3 * res_t2$enteric_ch4_tier2,
+    tolerance = 1e-12
+  )
+
+  res_z_h <- whep:::.calc_enteric_ch4_tier2(dplyr::mutate(t2_base, heads = 0))
+  res_z_ge <- whep:::.calc_enteric_ch4_tier2(
+    dplyr::mutate(t2_base, gross_energy = 0)
+  )
+  testthat::expect_true(all(res_z_h$enteric_ch4_tier2 == 0))
+  testthat::expect_true(all(res_z_ge$enteric_ch4_per_head == 0))
+  testthat::expect_true(all(res_z_ge$enteric_ch4_tier2 == 0))
+})
+
+testthat::test_that("Tier 1 ipcc_2019 matches ipcc_2019_refinement and agrees in order of magnitude with Tier 2", {
+  sp_10 <- c(
+    "Dairy Cattle",
+    "Beef Cattle",
+    "Buffalo",
+    "Sheep",
+    "Goats",
+    "Swine",
+    "Horses",
+    "Camels",
+    "Mules and Asses",
+    "Poultry"
+  )
+  iso_9 <- c("DEU", "USA", "IND", "BRA", "NGA", "CHN", "AUS", "RUS", "SAU")
+  grid <- tidyr::expand_grid(species = sp_10, iso3 = iso_9) |>
+    dplyr::mutate(heads = 10)
+
+  r_19 <- whep::calculate_enteric_ch4(
+    grid,
+    tier = 1,
+    options = list(enteric_ef_source = "ipcc_2019")
+  )
+  r_ref <- whep::calculate_enteric_ch4(
+    grid,
+    tier = 1,
+    options = list(enteric_ef_source = "ipcc_2019_refinement")
+  )
+
+  testthat::expect_equal(r_19$enteric_ef_kgch4, r_ref$enteric_ef_kgch4)
+  testthat::expect_equal(r_19$enteric_ch4_tier1, r_ref$enteric_ch4_tier1)
+  testthat::expect_true(any(stringr::str_detect(
+    r_ref$method_enteric,
+    "enteric_ef_ipcc_2019_refinement"
+  )))
+
+  # Tier 1 vs Tier 2 consistency on European Dairy vs Beef cattle:
+  # Dairy > Beef in both tiers, and Tier 2 per-head stays within 2x of Tier 1
+  cattle <- tibble::tribble(
+    ~species,       ~cohort,        ~weight, ~milk_yield_kg_day, ~fat_percent, ~diet_quality, ~heads, ~polity_code,
+    "Dairy Cattle", "Adult Female", 600,     20,                 4.0,          "High",        100,    "DEU-1990-2025",
+    "Beef Cattle",  "Adult Male",   500,     0,                  NA_real_,     "Medium",      100,    "DEU-1990-2025"
+  )
+  c_t1 <- whep::calculate_enteric_ch4(cattle, tier = 1)
+  c_t2 <- whep::calculate_enteric_ch4(cattle, tier = 2)
+  testthat::expect_gt(c_t1$enteric_ef_kgch4[[1L]], c_t1$enteric_ef_kgch4[[2L]])
+  testthat::expect_gt(
+    c_t2$enteric_ch4_per_head[[1L]],
+    c_t2$enteric_ch4_per_head[[2L]]
+  )
+  ratio_t2_t1 <- c_t2$enteric_ch4_per_head / c_t1$enteric_ef_kgch4
+  testthat::expect_true(all(ratio_t2_t1 > 0.5 & ratio_t2_t1 < 2.0))
+
+  # Auto-tier selection (tier = NULL) dispatches Tier 1 vs Tier 2 from schema
+  auto_t1 <- whep::calculate_enteric_ch4(
+    dplyr::select(cattle, "species", "heads", "polity_code")
+  )
+  auto_t2 <- whep::calculate_enteric_ch4(cattle)
+  testthat::expect_true("enteric_ch4_tier1" %in% names(auto_t1))
+  testthat::expect_true("enteric_ch4_tier2" %in% names(auto_t2))
+  testthat::expect_identical(auto_t2, c_t2)
+})
+
+testthat::test_that("tier2_uncovered, camelid_mapping, explicit region, and unknown species work cleanly", {
+  # Mixed covered (Dairy Cattle) + uncovered (Horses, Swine) under tier = 2
+  mixed <- tibble::tribble(
+    ~row_id, ~species,       ~cohort,        ~weight, ~milk_yield_kg_day, ~fat_percent, ~diet_quality, ~heads, ~polity_code,
+    1L,      "Horses",       "Adult",        400,     0,                  NA_real_,     "Medium",      10,     "DEU-1990-2025",
+    2L,      "Dairy Cattle", "Adult Female", 600,     20,                 4.0,          "High",        50,     "DEU-1990-2025",
+    3L,      "Swine",        "Adult",        100,     0,                  NA_real_,     "High",        200,    "DEU-1990-2025"
+  )
+
+  # Default tier2_uncovered = "tier1": preserves row order, falls back uncovered
+  # rows to Tier 1 EF, keeps Tier 2 for Dairy Cattle
+  testthat::expect_message(
+    r_mix_t1 <- whep::calculate_enteric_ch4(
+      mixed,
+      tier = 2,
+      options = list(tier2_uncovered = "tier1")
+    ),
+    class = "whep_tier2_uncovered"
+  )
+  testthat::expect_identical(r_mix_t1$row_id, c(1L, 2L, 3L))
+  testthat::expect_identical(r_mix_t1$method_enteric[[2L]], "IPCC_2019_Tier2")
+  testthat::expect_true(stringr::str_detect(
+    r_mix_t1$method_enteric[[1L]],
+    "IPCC_2019_Tier1"
+  ))
+  testthat::expect_equal(r_mix_t1$enteric_ch4_tier2[[1L]], 10 * 18)
+  testthat::expect_equal(r_mix_t1$enteric_ch4_tier2[[3L]], 200 * 1.5)
+
+  # tier2_uncovered = "leave_na": warns and leaves uncovered species NA
+  testthat::expect_warning(
+    r_mix_na <- whep::calculate_enteric_ch4(
+      mixed,
+      tier = 2,
+      options = list(tier2_uncovered = "leave_na")
+    ),
+    class = "whep_tier2_uncovered"
+  )
+  testthat::expect_true(is.na(r_mix_na$enteric_ch4_tier2[[1L]]))
+  testthat::expect_true(is.finite(r_mix_na$enteric_ch4_tier2[[2L]]))
+  testthat::expect_true(is.na(r_mix_na$enteric_ch4_tier2[[3L]]))
+
+  # tier2_uncovered = "abort": aborts cleanly
+  testthat::expect_error(
+    whep::calculate_enteric_ch4(
+      mixed,
+      tier = 2,
+      options = list(tier2_uncovered = "abort")
+    ),
+    class = "whep_tier2_uncovered"
+  )
+
+  # camelid_mapping: legacy_camels borrows Camels (with warning & stamp);
+  # distinct keeps Other camelids separate with NA EF
+  cam <- tibble::tibble(
+    species = c("Camels", "Other camelids"),
+    heads = c(10, 20),
+    iso3 = c("PER", "PER")
+  )
+  testthat::expect_warning(
+    cam_leg <- whep::calculate_enteric_ch4(
+      cam,
+      tier = 1,
+      options = list(camelid_mapping = "legacy_camels")
+    ),
+    "legacy_camels"
+  )
+  testthat::expect_equal(cam_leg$enteric_ef_kgch4, c(46, 46))
+  testthat::expect_true(stringr::str_detect(
+    cam_leg$method_enteric[[2L]],
+    "camelid_borrowed_camels"
+  ))
+
+  cam_dist <- whep::calculate_enteric_ch4(
+    cam,
+    tier = 1,
+    options = list(camelid_mapping = "distinct")
+  )
+  testthat::expect_equal(cam_dist$enteric_ef_kgch4[[1L]], 46)
+  testthat::expect_true(is.na(cam_dist$enteric_ef_kgch4[[2L]]))
+  testthat::expect_error(
+    whep::calculate_enteric_ch4(
+      cam,
+      tier = 1,
+      options = list(camelid_mapping = "bad")
+    ),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::calculate_enteric_ch4(
+      cam,
+      tier = 1,
+      options = list(not_an_option = TRUE)
+    ),
+    class = "whep_manure_options"
+  )
+
+  # Explicit region column is preserved and overrides iso3; Global & unknown
+  # region fall back to as-shipped Global EF
+  exp_reg <- tibble::tribble(
+    ~species,       ~heads, ~iso3, ~region,
+    "Dairy Cattle", 10,     "IND", "North America",
+    "Dairy Cattle", 10,     "DEU", "Global",
+    "Dairy Cattle", 10,     "DEU", "Atlantis"
+  )
+  r_reg <- whep::calculate_enteric_ch4(exp_reg, tier = 1)
+  testthat::expect_true("region" %in% names(r_reg))
+  testthat::expect_identical(
+    r_reg$region,
+    c("North America", "Global", "Atlantis")
+  )
+  # North America dairy = 138; Global / Atlantis fall back to Global 80
+  testthat::expect_equal(r_reg$enteric_ef_kgch4, c(138, 80, 80))
+
+  # Unknown non-NA species stays in output with NA EF and NA CH4 (no drop)
+  unk <- tibble::tibble(
+    species = c("Dairy Cattle", "Unicorn"),
+    heads = c(10, 20),
+    iso3 = c("DEU", "DEU")
+  )
+  r_unk <- whep::calculate_enteric_ch4(unk, tier = 1)
+  testthat::expect_identical(nrow(r_unk), 2L)
+  testthat::expect_equal(r_unk$enteric_ef_kgch4[[1L]], 126)
+  testthat::expect_true(is.na(r_unk$enteric_ef_kgch4[[2L]]))
+  testthat::expect_true(is.na(r_unk$enteric_ch4_tier1[[2L]]))
+})
+
+testthat::test_that("edge cases: 0-row, NA heads/GE, duplicate keys, missing GE abort, mocks, data.table, and restricted access", {
+  # 0-row inputs for Tier 1 (ipcc_2019), Tier 2, and .calc_enteric_ch4_tier2
+  empty_t1 <- tibble::tibble(
+    species = character(),
+    heads = numeric(),
+    polity_code = character()
+  )
+  out_e1 <- whep::calculate_enteric_ch4(empty_t1, tier = 1)
+  testthat::expect_identical(nrow(out_e1), 0L)
+  testthat::expect_true(all(
+    c(
+      "species_gen",
+      "method_enteric",
+      "enteric_ef_kgch4",
+      "enteric_ch4_tier1"
+    ) %in%
+      names(out_e1)
+  ))
+
+  empty_t2 <- tibble::tibble(
+    species = character(),
+    cohort = character(),
+    heads = numeric(),
+    weight = numeric(),
+    diet_quality = character(),
+    gross_energy = numeric()
+  )
+  out_e2_d <- whep:::.calc_enteric_ch4_tier2(empty_t2)
+  out_e2 <- whep::calculate_enteric_ch4(empty_t2, tier = 2)
+  testthat::expect_identical(nrow(out_e2_d), 0L)
+  testthat::expect_identical(nrow(out_e2), 0L)
+  testthat::expect_true(all(
+    c("ym_factor", "enteric_ch4_per_head", "enteric_ch4_tier2") %in%
+      names(out_e2)
+  ))
+
+  # Missing gross_energy aborts in .calc_enteric_ch4_tier2
+  testthat::expect_error(
+    whep:::.calc_enteric_ch4_tier2(
+      tibble::tibble(
+        species = "Dairy Cattle",
+        heads = 10,
+        diet_quality = "High"
+      )
+    ),
+    "gross_energy"
+  )
+
+  # Partial NA in pre-populated species_gen fills only the NA entries;
+  # NA gross_energy on an uncovered species does NOT emit the Ym warning
+  part_sg <- tibble::tibble(
+    species = c("Dairy Cattle", "Horses"),
+    species_gen = c(NA_character_, "Horses"),
+    diet_quality = c("High", "Medium"),
+    gross_energy = c(250, NA_real_),
+    heads = c(10, 5)
+  )
+  testthat::expect_no_warning(
+    r_psg <- whep:::.calc_enteric_ch4_tier2(part_sg)
+  )
+  testthat::expect_identical(r_psg$species_gen, c("Cattle", "Horses"))
+  testthat::expect_true(is.finite(r_psg$enteric_ch4_tier2[[1L]]))
+  testthat::expect_true(is.na(r_psg$enteric_ch4_tier2[[2L]]))
+
+  # .join_ym without method_enteric column still stamps diet_assumed_medium
+  testthat::expect_warning(
+    r_ym_nom <- whep:::.join_ym(
+      tibble::tibble(species_gen = "Cattle", gross_energy = 250)
+    ),
+    "diet_quality"
+  )
+  testthat::expect_identical(r_ym_nom$method_enteric, "diet_assumed_medium")
+  testthat::expect_equal(r_ym_nom$ym_factor, 6.5)
+
+  # NA heads propagate cleanly without tainting sibling rows; duplicate rows
+  # preserve exact row count and per-row EFs
+  dup_na <- tibble::tribble(
+    ~species,       ~heads,   ~polity_code,
+    "Dairy Cattle", 10,       "DEU-1990-2025",
+    "Dairy Cattle", NA_real_, "DEU-1990-2025",
+    "Dairy Cattle", 20,       "DEU-1990-2025"
+  )
+  r_dup <- whep::calculate_enteric_ch4(dup_na, tier = 1)
+  testthat::expect_identical(nrow(r_dup), 3L)
+  testthat::expect_equal(r_dup$enteric_ef_kgch4, c(126, 126, 126))
+  testthat::expect_equal(r_dup$enteric_ch4_tier1[c(1L, 3L)], c(1260, 2520))
+  testthat::expect_true(is.na(r_dup$enteric_ch4_tier1[[2L]]))
+
+  # .gleam_region_of falls back to iso3 when polity_code is all NA
+  pol_na_iso <- tibble::tibble(
+    polity_code = c(NA_character_, NA_character_),
+    iso3 = c("DEU", "BRA")
+  )
+  testthat::expect_identical(
+    whep:::.gleam_region_of(pol_na_iso),
+    c("Western Europe", "Central & South America")
+  )
+  testthat::expect_identical(
+    whep:::.gleam_region_of(tibble::tibble(heads = c(1, 2))),
+    c(NA_character_, NA_character_)
+  )
+
+  # Mocked get_ipcc_2019_refinement_coefs via local_mocked_bindings (no <<-)
+  mock_env <- new.env(parent = emptyenv())
+  mock_env$calls <- 0L
+  mock_ref <- tibble::tribble(
+    ~tier_level, ~region,          ~category,      ~productivity_system, ~ef_kg_ch4_head_yr,
+    "Tier 1",    "Western Europe", "Dairy Cattle", "Mean",               999.5
+  )
+  testthat::local_mocked_bindings(
+    get_ipcc_2019_refinement_coefs = function(which, ...) {
+      mock_env$calls <- mock_env$calls + 1L
+      mock_ref
+    }
+  )
+  r_mock <- whep::calculate_enteric_ch4(
+    tibble::tibble(
+      species = c("Dairy Cattle", "Horses"),
+      heads = c(10, 10),
+      iso3 = c("DEU", "DEU")
+    ),
+    tier = 1,
+    options = list(enteric_ef_source = "ipcc_2019_refinement")
+  )
+  testthat::expect_identical(mock_env$calls, 1L)
+  # Dairy Cattle takes mocked 999.5; Horses (absent from mock) falls back to 18
+  testthat::expect_equal(r_mock$enteric_ef_kgch4, c(999.5, 18))
+  testthat::expect_true(stringr::str_detect(
+    r_mock$method_enteric[[1L]],
+    "enteric_ef_ipcc_2019_refinement"
+  ))
+  testthat::expect_true(stringr::str_detect(
+    r_mock$method_enteric[[2L]],
+    "enteric_ef_as_shipped_fallback"
+  ))
+
+  # data.table parity, immutability, and no .internal.selfref leak (T1 & T2)
+  t1_tbl <- tibble::tibble(
+    species = c("Dairy Cattle", "Sheep"),
+    heads = c(100, 200),
+    polity_code = c("DEU-1990-2025", "DEU-1990-2025")
+  )
+  t1_dt <- data.table::as.data.table(t1_tbl)
+  snap_t1 <- names(t1_dt)
+  out_t1_tbl <- whep::calculate_enteric_ch4(t1_tbl, tier = 1)
+  out_t1_dt <- whep::calculate_enteric_ch4(t1_dt, tier = 1)
+  testthat::expect_identical(out_t1_dt, out_t1_tbl)
+  testthat::expect_identical(names(t1_dt), snap_t1)
+  testthat::expect_s3_class(out_t1_dt, "tbl_df")
+  testthat::expect_false(inherits(out_t1_dt, "data.table"))
+  testthat::expect_null(attr(out_t1_dt, ".internal.selfref"))
+
+  t2_tbl <- dairy_tier2_fixture() |>
+    dplyr::mutate(polity_code = "DEU-1990-2025")
+  t2_dt <- data.table::as.data.table(t2_tbl)
+  out_t2_tbl <- whep::calculate_enteric_ch4(t2_tbl, tier = 2)
+  out_t2_dt <- whep::calculate_enteric_ch4(t2_dt, tier = 2)
+  testthat::expect_identical(out_t2_dt, out_t2_tbl)
+  testthat::expect_s3_class(out_t2_dt, "tbl_df")
+  testthat::expect_null(attr(out_t2_dt, ".internal.selfref"))
+
+  # Restricted provenance propagates through Tier 1 (ipcc_2019, as_shipped)
+  # and pure-covered Tier 2 even without a data_access column
+  r_tag <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  t1_r <- whep::whep_carry_access(t1_tbl, r_tag)
+  r_t1_19 <- whep::calculate_enteric_ch4(t1_r, tier = 1)
+  r_t1_sh <- whep::calculate_enteric_ch4(
+    t1_r,
+    tier = 1,
+    options = list(enteric_ef_source = "as_shipped")
+  )
+  testthat::expect_identical(whep::whep_data_access(r_t1_19), "restricted")
+  testthat::expect_identical(whep::whep_data_access(r_t1_sh), "restricted")
+
+  t2_r <- whep::whep_carry_access(t2_tbl, r_tag)
+  r_t2 <- whep::calculate_enteric_ch4(t2_r, tier = 2)
+  testthat::expect_identical(whep::whep_data_access(r_t2), "restricted")
+})
