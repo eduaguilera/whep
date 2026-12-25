@@ -172,7 +172,7 @@
       class = "whep_residue_2106_unclassified"
     )
   }
-  invisible(tibble::as_tibble(classes))
+  invisible(whep_carry_access(tibble::as_tibble(classes), classes, items_prod))
 }
 
 # Per `(year, polity_code)` dry-matter composition and non-fibrous share of
@@ -195,9 +195,9 @@
     feed_loss = feed_loss
   )
   if (nrow(split_tbl) == 0L) {
-    return(.empty_residue_2106_shares())
+    return(whep_carry_access(.empty_residue_2106_shares(), residues, classes))
   }
-  split_tbl |>
+  out <- split_tbl |>
     dplyr::summarise(
       gross_dm_t = sum(.data$row_gross_dm_t, na.rm = TRUE),
       gross_fibrous_dm_t = sum(
@@ -276,6 +276,7 @@
       )
     ) |>
     dplyr::arrange(.data$year, .data$polity_code)
+  whep_carry_access(out, residues, classes)
 }
 
 # Annual crop-by-crop diagnostic breakdown of item 2106 ("Other crop residues")
@@ -295,9 +296,9 @@
     feed_loss = feed_loss
   )
   if (nrow(split_tbl) == 0L) {
-    return(.empty_residue_2106_diag())
+    return(whep_carry_access(.empty_residue_2106_diag(), residues, classes))
   }
-  split_tbl |>
+  out <- split_tbl |>
     dplyr::summarise(
       gross_fm_t = sum(.data$row_gross_fm_t, na.rm = TRUE),
       gross_dm_t = sum(.data$row_gross_dm_t, na.rm = TRUE),
@@ -330,6 +331,7 @@
     ) |>
     dplyr::select(-"tot_gross", -"tot_feed") |>
     dplyr::arrange(.data$year, dplyr::desc(.data$gross_dm_t))
+  whep_carry_access(out, residues, classes)
 }
 
 .prep_residue_2106_split <- function(
@@ -347,17 +349,38 @@
       class = "whep_residue_no_dry_matter"
     )
   }
-  cls <- tibble::as_tibble(classes) |>
-    dplyr::mutate(item_cbs_code_crop = as.integer(.data$item_cbs_code_crop))
-  if (anyDuplicated(cls$item_cbs_code_crop) > 0L) {
+  req_cls <- c("item_cbs_code_crop", "residue_class", "residue_subgroup")
+  if (!is.data.frame(classes) || !all(rlang::has_name(classes, req_cls))) {
+    missing_cols <- setdiff(req_cls, names(classes))
     cli::cli_abort(
-      "2106 crop classification table has duplicate {.field item_cbs_code_crop}
-       entries.",
+      "2106 crop classification table is missing required column{?s}:
+       {.field {missing_cols}}.",
       class = "whep_residue_2106_invalid_class"
     )
   }
-  residues <- .ensure_residue_dm_polity(residues)
-  sub <- residues |>
+  cls <- tibble::as_tibble(classes) |>
+    dplyr::mutate(item_cbs_code_crop = as.integer(.data$item_cbs_code_crop))
+  if (
+    anyNA(cls$item_cbs_code_crop) ||
+      anyDuplicated(cls$item_cbs_code_crop) > 0L
+  ) {
+    cli::cli_abort(
+      "2106 crop classification table has missing or duplicate
+       {.field item_cbs_code_crop} entries.",
+      class = "whep_residue_2106_invalid_class"
+    )
+  }
+  bad_cls <- is.na(cls$residue_class) |
+    !(cls$residue_class %in% c("fibrous", "non_fibrous"))
+  if (any(bad_cls)) {
+    cli::cli_abort(
+      "Invalid {.field residue_class} values in 2106 classification table:
+       {.val {unique(cls$residue_class[bad_cls])}}.",
+      class = "whep_residue_2106_invalid_class"
+    )
+  }
+  residues_norm <- .ensure_residue_dm_polity(residues)
+  sub <- residues_norm |>
     dplyr::select(
       "year",
       "polity_code",
@@ -369,11 +392,12 @@
     dplyr::filter(
       as.integer(.data$item_cbs_code_residue) == 2106L,
       !is.na(.data$polity_code),
-      !is.na(.data$value),
-      .data$value > 0
+      is.finite(.data$value),
+      .data$value > 0,
+      is.finite(.data$value_dm)
     )
   if (nrow(sub) == 0L) {
-    return(tibble::tibble())
+    return(whep_carry_access(tibble::tibble(), residues, classes))
   }
   loss_share <- .feed_loss_shares(2106L, method = feed_loss)[[1L]]
   split_tbl <- sub |>
@@ -402,7 +426,11 @@
       by = "item_cbs_code_crop",
       relationship = "many-to-one"
     )
-  .handle_unclassified_2106(split_tbl, unclassified = unclassified)
+  whep_carry_access(
+    .handle_unclassified_2106(split_tbl, unclassified = unclassified),
+    residues,
+    classes
+  )
 }
 
 .handle_unclassified_2106 <- function(split_tbl, unclassified) {

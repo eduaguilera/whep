@@ -104,7 +104,7 @@ check_series_jumps <- function(
 ) {
   value_col_name <- rlang::as_name(rlang::enquo(value_col))
   time_col_name <- rlang::as_name(rlang::enquo(time_col))
-  by_cols <- if (is.null(.by)) character(0) else .by
+  by_cols <- .validate_by_cols(.by, time_col_name)
 
   .validate_jumps_inputs(
     data,
@@ -114,7 +114,9 @@ check_series_jumps <- function(
     ratio_bounds,
     bands,
     min_value,
-    allowlist
+    allowlist,
+    consecutive_only = consecutive_only,
+    verbose = verbose
   )
   panel_by <- .dropout_panel_by(dropouts, by_cols)
 
@@ -251,6 +253,12 @@ check_series_jumps <- function(
   consecutive_only,
   panel_by
 ) {
+  if (anyNA(dt[[".time_num"]])) {
+    dt <- dt[!is.na(dt[[".time_num"]])]
+    if (nrow(dt) == 0L) {
+      return(NULL)
+    }
+  }
   n <- nrow(dt)
   v <- dt[[".value_now"]]
   t <- dt[[".time_num"]]
@@ -260,24 +268,18 @@ check_series_jumps <- function(
     rep.int(1L, n)
   }
   same_next <- c(grp[-1L] == grp[-n], FALSE)
-  series_na_t <- if (anyNA(t)) {
-    grp %in% unique(grp[is.na(t)])
-  } else {
-    rep(FALSE, n)
-  }
 
   panel_next <- .dropout_next_panel_time(dt, t, time_col, panel_by)
   has_next_p <- panel_next$has_next
   next_p_num <- panel_next$next_num
 
   t_next_obs <- c(t[-1L], NA_real_)
-  is_dup_next <- same_next & !is.na(t) & !is.na(t_next_obs) & (t_next_obs == t)
+  is_dup_next <- same_next & !is.na(t_next_obs) & (t_next_obs == t)
   min_v <- gate$min_value
 
   # 1) Observed-to-observed pairs with no synthetic zero inserted between them.
   obs_adj <- same_next &
     (is_dup_next |
-      series_na_t |
       (has_next_p & !is.na(t_next_obs) & t_next_obs == next_p_num))
   obs_j <- which(obs_adj[-n])
   obs_hits <- NULL
@@ -312,8 +314,7 @@ check_series_jumps <- function(
   }
 
   # 2) Observed-to-synthetic-zero dropout pairs: row j followed by next_p_num[j].
-  drop_ok <- !series_na_t &
-    !is_dup_next &
+  drop_ok <- !is_dup_next &
     has_next_p &
     (!same_next | is.na(t_next_obs) | t_next_obs > next_p_num) &
     !is.na(v) &
@@ -421,7 +422,7 @@ check_series_jumps <- function(
 ) {
   bands <- gate$bands
   rb <- gate$ratio_bounds
-  if (is.null(bands)) {
+  if (is.null(bands) || nrow(bands) == 0L) {
     hit <- which(rat < rb[[1L]] | rat > rb[[2L]])
     if (length(hit) == 0L) {
       return(NULL)
@@ -440,8 +441,9 @@ check_series_jumps <- function(
   band_dt <- data.table::as.data.table(bands)
   band_keys <- setdiff(names(band_dt), c("lo", "hi"))
   if (length(band_keys) == 0L) {
-    lo_val <- band_dt[["lo"]][1L]
-    hi_val <- band_dt[["hi"]][1L]
+    last_row <- nrow(band_dt)
+    lo_val <- band_dt[["lo"]][last_row]
+    hi_val <- band_dt[["hi"]][last_row]
     hit <- which(rat < lo_val | rat > hi_val)
     if (length(hit) == 0L) {
       return(NULL)
@@ -629,6 +631,24 @@ check_series_jumps <- function(
   invisible(NULL)
 }
 
+.validate_by_cols <- function(.by, time_col) {
+  if (is.null(.by)) {
+    return(character(0))
+  }
+  if (!is.character(.by) || anyNA(.by)) {
+    cli::cli_abort(
+      "{.arg .by} must be {.val NULL} or a character vector without {.val NA}."
+    )
+  }
+  by_cols <- unique(.by)
+  if (time_col %in% by_cols) {
+    cli::cli_abort(
+      "{.arg .by} cannot include {.arg time_col} ({.field {time_col}})."
+    )
+  }
+  by_cols
+}
+
 .validate_jumps_inputs <- function(
   data,
   value_col,
@@ -637,9 +657,20 @@ check_series_jumps <- function(
   ratio_bounds,
   bands,
   min_value,
-  allowlist
+  allowlist,
+  consecutive_only = TRUE,
+  verbose = TRUE
 ) {
+  if (!is.data.frame(data)) {
+    cli::cli_abort("{.arg data} must be a data frame.")
+  }
   .require_cols(data, c(by_cols, time_col, value_col), "data")
+  if (!rlang::is_bool(consecutive_only)) {
+    cli::cli_abort("{.arg consecutive_only} must be `TRUE` or `FALSE`.")
+  }
+  if (!rlang::is_bool(verbose)) {
+    cli::cli_abort("{.arg verbose} must be `TRUE` or `FALSE`.")
+  }
   if (
     !is.numeric(ratio_bounds) ||
       length(ratio_bounds) != 2 ||
@@ -656,17 +687,44 @@ check_series_jumps <- function(
     .validate_bands(bands, by_cols)
   }
   if (!is.null(allowlist)) {
+    if (!is.data.frame(allowlist)) {
+      cli::cli_abort("{.arg allowlist} must be a data frame.")
+    }
     .require_cols(allowlist, c(by_cols, time_col), "allowlist")
   }
 }
 
 .validate_bands <- function(bands, by_cols) {
+  if (!is.data.frame(bands)) {
+    cli::cli_abort("{.arg bands} must be a data frame.")
+  }
   .require_cols(bands, c("lo", "hi"), "bands")
   band_keys <- setdiff(names(bands), c("lo", "hi"))
   extra <- band_keys[!band_keys %in% by_cols]
   if (length(extra) > 0) {
     cli::cli_abort(
       "{.arg bands} group column{?s} {.field {extra}} not in {.arg .by}."
+    )
+  }
+  lo <- bands[["lo"]]
+  hi <- bands[["hi"]]
+  if (!is.numeric(lo) || !is.numeric(hi)) {
+    cli::cli_abort(
+      "{.arg bands} columns {.field lo} and {.field hi} must be numeric."
+    )
+  }
+  if (
+    nrow(bands) > 0L &&
+      (anyNA(lo) ||
+        anyNA(hi) ||
+        any(!is.finite(lo)) ||
+        any(!is.finite(hi)) ||
+        any(lo <= 0) ||
+        any(hi <= 0) ||
+        any(lo >= hi))
+  ) {
+    cli::cli_abort(
+      "{.arg bands} {.field lo} and {.field hi} must be finite positive numbers with {.code lo < hi}."
     )
   }
 }

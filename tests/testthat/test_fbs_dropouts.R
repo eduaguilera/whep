@@ -860,3 +860,201 @@ test_that("contiguous vs non-contiguous series, boundaries, duplicates, and dt w
   expect_null(attr(res_dt$vintage_diff, ".internal.selfref"))
   expect_null(attr(res_dt$summary, ".internal.selfref"))
 })
+
+test_that("fbs_dropouts fixes provenance, aggregate target_years, year overflow, crosswalk schema, and macro items", {
+  r_tag <- tibble::tibble(data_access = "restricted")
+  f_old <- .fbs_drop_fixture_row(203L, "Spain", 2762L, 5511L, 2013L, 900)
+  f_new <- .fbs_drop_fixture_row(
+    203L,
+    "Spain",
+    2762L,
+    5511L,
+    2014L:2015L,
+    c(910, 920)
+  )
+  cw <- .fbs_drop_fixture_crosswalk()
+
+  # Bug 14: restricted provenance propagates from every input onto all 4 tables
+  cases_r <- list(
+    whep:::.diagnose_fbs_vintage_dropouts(
+      whep::whep_carry_access(f_old, r_tag),
+      f_new,
+      overlap_years = 2013L,
+      target_years = 2014L:2015L,
+      crosswalk = cw
+    ),
+    whep:::.diagnose_fbs_vintage_dropouts(
+      f_old,
+      whep::whep_carry_access(f_new, r_tag),
+      overlap_years = 2013L,
+      target_years = 2014L:2015L,
+      crosswalk = cw
+    ),
+    whep:::.diagnose_fbs_vintage_dropouts(
+      f_old,
+      f_new,
+      overlap_years = 2013L,
+      target_years = 2014L:2015L,
+      candidate_new = whep::whep_carry_access(f_new, r_tag),
+      crosswalk = cw
+    ),
+    whep:::.diagnose_fbs_vintage_dropouts(
+      f_old,
+      f_new,
+      overlap_years = 2013L,
+      target_years = 2014L:2015L,
+      crosswalk = whep::whep_carry_access(cw, r_tag)
+    )
+  )
+  for (res_r in cases_r) {
+    expect_identical(whep::whep_data_access(res_r$dropouts), "restricted")
+    expect_identical(whep::whep_data_access(res_r$late_starts), "restricted")
+    expect_identical(whep::whep_data_access(res_r$vintage_diff), "restricted")
+    expect_identical(whep::whep_data_access(res_r$summary), "restricted")
+  }
+
+  # Bug 15: aggregate-only rows (>= 5000 / 351) do not contaminate inferred target_years
+  f_new_agg <- dplyr::bind_rows(
+    f_new,
+    .fbs_drop_fixture_row(5000L, "World", 2762L, 5511L, 2016L, 50000),
+    .fbs_drop_fixture_row(351L, "China", 2762L, 5511L, 2017L, 20000)
+  )
+  res_agg <- whep:::.diagnose_fbs_vintage_dropouts(
+    f_old,
+    f_new_agg,
+    overlap_years = 2013L,
+    crosswalk = cw
+  )
+  expect_true(res_agg$ok)
+  expect_identical(nrow(res_agg$dropouts), 0L)
+
+  agg_only_new <- .fbs_drop_fixture_row(
+    5000L,
+    "World",
+    2762L,
+    5511L,
+    2014L,
+    50000
+  )
+  expect_error(
+    whep:::.diagnose_fbs_vintage_dropouts(
+      f_old,
+      agg_only_new,
+      overlap_years = 2013L,
+      crosswalk = cw
+    ),
+    class = "whep_fbs_dropouts_invalid_years"
+  )
+
+  # Bug 16: overlap_years / target_years integer overflow aborts cleanly
+  expect_no_warning(expect_error(
+    whep:::.diagnose_fbs_vintage_dropouts(
+      f_old,
+      f_new,
+      overlap_years = 1e12,
+      crosswalk = cw
+    ),
+    class = "whep_fbs_dropouts_invalid_years"
+  ))
+  expect_no_warning(expect_error(
+    whep:::.diagnose_fbs_vintage_dropouts(
+      f_old,
+      f_new,
+      overlap_years = 2013L,
+      target_years = 1e12,
+      crosswalk = cw
+    ),
+    class = "whep_fbs_dropouts_invalid_years"
+  ))
+  expect_no_warning(expect_error(
+    whep:::.diagnose_fbs_vintage_dropouts(
+      f_old,
+      f_new,
+      overlap_years = .Machine$integer.max,
+      crosswalk = cw
+    ),
+    class = "whep_fbs_dropouts_invalid_years"
+  ))
+
+  # Bug 17: invalid crosswalk missing area_code / polity_code aborts with schema class
+  for (bad_cw in list(
+    "not_a_df",
+    tibble::tibble(area_code = 203L),
+    tibble::tibble(polity_code = "ESP-1975-2025")
+  )) {
+    expect_no_warning(expect_error(
+      whep:::.diagnose_fbs_vintage_dropouts(
+        f_old,
+        f_new,
+        overlap_years = 2013L,
+        target_years = 2014L:2015L,
+        crosswalk = bad_cw
+      ),
+      class = "whep_fbs_dropouts_schema"
+    ))
+  }
+
+  # Bug 18: macro-only rows (2501 / >= 2900) do not mask complete or tail dropouts
+  old_macro <- dplyr::bind_rows(
+    .fbs_drop_fixture_row(203L, "Spain", 2762L, 5511L, 2013L, 900),
+    .fbs_drop_fixture_row(203L, "Spain", 2511L, 5142L, 2013L, 3000),
+    .fbs_drop_fixture_row(110L, "Japan", 2763L, 5511L, 2013L, 4800),
+    .fbs_drop_fixture_row(110L, "Japan", 2511L, 5142L, 2013L, 7000),
+    .fbs_drop_fixture_row(116L, "DPR Korea", 2762L, 5511L, 2013L, 700),
+    .fbs_drop_fixture_row(116L, "DPR Korea", 2511L, 5142L, 2013L, 2000)
+  )
+  new_macro <- dplyr::bind_rows(
+    .fbs_drop_fixture_row(
+      203L,
+      "Spain",
+      2762L,
+      5511L,
+      2014L:2015L,
+      c(910, 920)
+    ),
+    .fbs_drop_fixture_row(
+      203L,
+      "Spain",
+      2511L,
+      5142L,
+      2014L:2015L,
+      c(3050, 3100)
+    ),
+    .fbs_drop_fixture_row(
+      203L,
+      "Spain",
+      2501L,
+      511L,
+      2014L:2016L,
+      c(46, 46, 46)
+    ),
+    # Japan has ONLY population (2501) and Grand Total (2901) -> complete_dropout
+    .fbs_drop_fixture_row(110L, "Japan", 2501L, 511L, 2014L:2015L, c(127, 127)),
+    .fbs_drop_fixture_row(
+      110L,
+      "Japan",
+      2901L,
+      664L,
+      2014L:2015L,
+      c(2700, 2700)
+    ),
+    # DPR Korea has commodities in 2014 and ONLY population (2501) in 2015 -> tail_dropout
+    .fbs_drop_fixture_row(116L, "DPR Korea", 2762L, 5511L, 2014L, 710),
+    .fbs_drop_fixture_row(116L, "DPR Korea", 2511L, 5142L, 2014L, 2050),
+    .fbs_drop_fixture_row(116L, "DPR Korea", 2501L, 511L, 2015L, 25)
+  )
+  res_macro <- whep:::.diagnose_fbs_vintage_dropouts(
+    old_macro,
+    new_macro,
+    overlap_years = 2013L,
+    crosswalk = cw
+  )
+  kind_m <- stats::setNames(
+    res_macro$dropouts$dropout_kind,
+    res_macro$dropouts$area_code
+  )
+  expect_identical(unname(kind_m["110"]), "complete_dropout")
+  expect_identical(unname(kind_m["116"]), "tail_dropout")
+  expect_false("203" %in% names(kind_m))
+  expect_identical(res_macro$summary$n_fish_only_dropouts, 0L)
+})

@@ -696,3 +696,145 @@ test_that(".check_fodder_vs_arable handles duplicates, NAs, zeros, warnings, dt,
   expect_equal(res_mock$arable_excess$fodder_ha, 0)
   expect_equal(res_mock$arable_excess$non_fodder_arable_ha, 20000)
 })
+
+test_that(".check_fodder_vs_arable fixes provenance, Inf, arg overflow, tbl_df, NA CBS, and mixed duplicates", {
+  prod_base <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~unit, ~value, ~source,
+    1983L, "AUS-1901-2025", "645",           2003L,          "ha",  20e6,   "DM_yield_estimate_carried_backward",
+    1984L, "AUS-1901-2025", "645",           2003L,          "ha",  20e6,   "DM_yield_estimate_carried_backward",
+    1985L, "AUS-1901-2025", "645",           2003L,          "ha",  20e6,   "FAOSTAT_prod",
+    1985L, "AUS-1901-2025", "15",            2511L,          "ha",  10e6,   "FAOSTAT_prod"
+  )
+  arable_base <- tibble::tribble(
+    ~year, ~polity_code,    ~arable_ha,
+    1983L, "AUS-1901-2025", 15e6,
+    1984L, "AUS-1901-2025", 15e6,
+    1985L, "AUS-1901-2025", 15e6
+  )
+
+  # Bug 1: restricted provenance carries onto all three tables (empty & RHS too)
+  r_tag <- tibble::tibble(data_access = "restricted")
+  r_prod <- whep::whep_carry_access(prod_base, r_tag)
+  r_arable <- whep::whep_carry_access(arable_base, r_tag)
+
+  out_r_prod <- whep:::.check_fodder_vs_arable(
+    r_prod,
+    arable_base,
+    min_flat_years = 2L
+  )
+  out_r_rhs <- whep:::.check_fodder_vs_arable(
+    prod_base,
+    r_arable,
+    min_flat_years = 2L
+  )
+  out_r_empty <- whep:::.check_fodder_vs_arable(r_prod[0L, ], arable_base)
+  for (res_obj in list(out_r_prod, out_r_rhs, out_r_empty)) {
+    expect_identical(
+      whep::whep_data_access(res_obj$arable_excess),
+      "restricted"
+    )
+    expect_identical(
+      whep::whep_data_access(res_obj$flat_backfills),
+      "restricted"
+    )
+    expect_identical(whep::whep_data_access(res_obj$summary), "restricted")
+  }
+
+  # Bug 2: Inf/-Inf in production$value neither crashes tagged nor false-flags untagged
+  prod_inf_tag <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~unit, ~value, ~source,
+    1983L, "AUS-1901-2025", "645",           2003L,          "ha",  Inf,    "DM_yield_estimate_carried_backward",
+    1984L, "AUS-1901-2025", "645",           2003L,          "ha",  Inf,    "DM_yield_estimate_carried_backward",
+    1985L, "AUS-1901-2025", "645",           2003L,          "ha",  Inf,    "FAOSTAT_prod"
+  )
+  res_inf_tag <- whep:::.check_fodder_vs_arable(
+    prod_inf_tag,
+    arable_base,
+    min_flat_years = 2L
+  )
+  expect_identical(nrow(res_inf_tag$arable_excess), 0L)
+  expect_identical(nrow(res_inf_tag$flat_backfills), 0L)
+
+  prod_inf_unt <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~unit, ~value,
+    1980L, "PRY-1938-2025", "651",           2002L,          "ha",  Inf,
+    1981L, "PRY-1938-2025", "651",           2002L,          "ha",  100,
+    1982L, "PRY-1938-2025", "651",           2002L,          "ha",  200,
+    1983L, "PRY-1938-2025", "651",           2002L,          "ha",  300,
+    1984L, "PRY-1938-2025", "651",           2002L,          "ha",  400
+  )
+  res_inf_unt <- whep:::.check_fodder_vs_arable(
+    prod_inf_unt,
+    arable_base,
+    min_flat_years = 2L
+  )
+  expect_identical(nrow(res_inf_unt$flat_backfills), 0L)
+  expect_true(all(is.finite(res_inf_unt$arable_excess$fodder_ha)))
+
+  # Bug 3: integer-range overflow & non-finite / fractional fodder_cbs_codes abort cleanly
+  expect_no_warning(expect_error(
+    whep:::.check_fodder_vs_arable(
+      prod_base,
+      arable_base,
+      min_flat_years = 1e12
+    ),
+    class = "whep_fodder_diag_invalid_arg"
+  ))
+  for (bad_codes in list(Inf, -Inf, 1e12, 2003.5)) {
+    expect_no_warning(expect_error(
+      whep:::.check_fodder_vs_arable(
+        prod_base,
+        arable_base,
+        fodder_cbs_codes = bad_codes
+      ),
+      class = "whep_fodder_diag_invalid_arg"
+    ))
+  }
+
+  # Bug 4: data.frame and data.table inputs return tbl_df without .internal.selfref
+  res_df <- whep:::.check_fodder_vs_arable(
+    as.data.frame(prod_base),
+    as.data.frame(arable_base)
+  )
+  res_dt <- whep:::.check_fodder_vs_arable(
+    data.table::as.data.table(prod_base),
+    data.table::as.data.table(arable_base)
+  )
+  expect_s3_class(res_df$arable_excess, "tbl_df")
+  expect_s3_class(res_dt$arable_excess, "tbl_df")
+  expect_null(attr(res_dt$arable_excess, ".internal.selfref"))
+
+  # Bug 5: NA item_cbs_code is not silently booked as non_fodder_arable_ha
+  prod_na_cbs <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~unit, ~value,
+    1985L, "AUS-1901-2025", "15",            2511L,          "ha",  100,
+    1985L, "AUS-1901-2025", "999",           NA_integer_,    "ha",  500
+  )
+  res_na_cbs <- whep:::.check_fodder_vs_arable(prod_na_cbs, arable_base)
+  expect_equal(res_na_cbs$arable_excess$non_fodder_arable_ha, 100)
+  expect_equal(res_na_cbs$arable_excess$total_arable_crop_ha, 100)
+
+  res_only_na <- whep:::.check_fodder_vs_arable(
+    prod_na_cbs[2L, ],
+    arable_base
+  )
+  expect_identical(nrow(res_only_na$arable_excess), 0L)
+
+  # Bug 6: mixed-source duplicates sum only carried-back ha in backfilled_ha_yr
+  prod_mix <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~unit, ~value, ~source,
+    1983L, "AUS-1901-2025", "645",           2003L,          "ha",  100,    "DM_yield_estimate_carried_backward",
+    1984L, "AUS-1901-2025", "645",           2003L,          "ha",  100,    "DM_yield_estimate_carried_backward",
+    1984L, "AUS-1901-2025", "645",           2003L,          "ha",  200,    "FAOSTAT_prod",
+    1985L, "AUS-1901-2025", "645",           2003L,          "ha",  100,    "FAOSTAT_prod"
+  )
+  res_mix <- whep:::.check_fodder_vs_arable(
+    prod_mix,
+    arable_base,
+    min_flat_years = 2L
+  )
+  expect_equal(res_mix$flat_backfills$backfilled_ha_yr, 200)
+  expect_equal(sum(res_mix$arable_excess$fodder_carried_back_ha), 200)
+  expect_equal(res_mix$summary$total_backfilled_ha_yr, 200)
+  expect_identical(res_mix$flat_backfills$detected_by, "both")
+})

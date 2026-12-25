@@ -90,6 +90,7 @@ build_intake_dispersion <- function(
   nutrient <- rlang::arg_match(nutrient)
   estimand <- rlang::arg_match(estimand)
   temporal <- rlang::arg_match(temporal)
+  years <- .id_validate_years(years)
   cv <- data$habitual_cv %||% read_habitual_cv()
   norm <- .food_norm_polity(cv, c("year", "cv"), "data$habitual_cv")
 
@@ -154,6 +155,35 @@ read_habitual_cv <- function(years = NULL, data = NULL, dir = NULL) {
 # 21058, across the same eight countries (range 1.432-1.953 on protein).
 .id_calibration_k <- function() 1.477
 
+.id_validate_years <- function(years) {
+  if (is.null(years)) {
+    return(NULL)
+  }
+  if (!is.numeric(years)) {
+    cli::cli_abort(
+      "{.arg years} must be {.val NULL} or a numeric vector of whole years.",
+      class = "whep_intake_dispersion_invalid_years"
+    )
+  }
+  if (any(is.nan(years) | is.infinite(years))) {
+    cli::cli_abort(
+      "{.arg years} must contain finite whole years.",
+      class = "whep_intake_dispersion_invalid_years"
+    )
+  }
+  yr_vals <- years[!is.na(years)]
+  if (
+    any(abs(yr_vals) > .Machine$integer.max) ||
+      any(yr_vals != floor(yr_vals))
+  ) {
+    cli::cli_abort(
+      "{.arg years} must contain whole years in integer range.",
+      class = "whep_intake_dispersion_invalid_years"
+    )
+  }
+  sort(unique(as.integer(yr_vals)))
+}
+
 .id_sigma <- function(cv, nutrient, estimand) {
   scale <- 1
   if (nutrient == "protein") {
@@ -166,6 +196,12 @@ read_habitual_cv <- function(years = NULL, data = NULL, dir = NULL) {
     cv <- data.table::copy(cv)
   }
   cols <- as.list(cv)
+  if (!is.numeric(cols$cv) || any(!is.na(cols$cv) & cols$cv < 0)) {
+    cli::cli_abort(
+      "{.field cv} must be numeric and non-negative.",
+      class = "whep_intake_dispersion_invalid_cv"
+    )
+  }
   cols$sigma <- sqrt(log(1 + cols$cv^2)) * scale
   out <- tibble::new_tibble(cols, nrow = nrow(cv))
   whep_carry_access(out, cv)
@@ -189,8 +225,9 @@ read_habitual_cv <- function(years = NULL, data = NULL, dir = NULL) {
     )
     return(whep_carry_access(out, cv))
   }
+  years_int <- .id_validate_years(years)
   if (temporal == "observed_only") {
-    keep <- which(cv$year %in% years)
+    keep <- which(cv$year %in% years_int)
     out <- tibble::new_tibble(
       list(
         year = cv$year[keep],
@@ -203,7 +240,7 @@ read_habitual_cv <- function(years = NULL, data = NULL, dir = NULL) {
     return(whep_carry_access(out, cv))
   }
 
-  obs_idx <- which(cv$year %in% years)
+  obs_idx <- which(cv$year %in% years_int)
   obs_yr <- cv$year[obs_idx]
   obs_pol <- cv$polity_code[obs_idx]
   obs_cv <- cv$cv[obs_idx]
@@ -212,7 +249,6 @@ read_habitual_cv <- function(years = NULL, data = NULL, dir = NULL) {
   back_yr <- integer(0L)
   back_pol <- character(0L)
   back_cv <- cv$cv[0L]
-  years_int <- sort(as.integer(years[!is.na(years)]))
   if (n > 0L && length(years_int) > 0L) {
     ord <- order(cv$polity_code, cv$year, method = "radix")
     p_s <- cv$polity_code[ord]
@@ -344,6 +380,7 @@ read_habitual_cv <- function(years = NULL, data = NULL, dir = NULL) {
 # one long table, so an unfiltered read would silently mix, say, undernourishment
 # prevalence into a dispersion column.
 .fs_parse <- function(raw, years) {
+  years <- .id_validate_years(years)
   .check_columns(
     raw,
     c("Area Code", "Item Code", "Year", "Value"),
@@ -374,8 +411,8 @@ read_habitual_cv <- function(years = NULL, data = NULL, dir = NULL) {
     )
     return(whep_carry_access(out, raw))
   }
-  yr <- as.integer(raw[["Year"]][idx])
-  cv <- as.numeric(raw[["Value"]][idx])
+  yr <- suppressWarnings(as.integer(raw[["Year"]][idx]))
+  cv <- suppressWarnings(as.numeric(raw[["Value"]][idx]))
   ok <- is.finite(cv) & cv > 0
   if (!is.null(years)) {
     ok <- ok & (yr %in% years)
@@ -390,7 +427,7 @@ read_habitual_cv <- function(years = NULL, data = NULL, dir = NULL) {
   idx <- idx[ok]
   yr <- yr[ok]
   cv <- cv[ok]
-  ac <- as.integer(raw[["Area Code"]][idx])
+  ac <- suppressWarnings(as.integer(raw[["Area Code"]][idx]))
 
   # Boundary-1 FAOSTAT area -> polity_code resolution; drops non-polity
   # regional/statistical aggregates (e.g. World >= 5000, China 351).
