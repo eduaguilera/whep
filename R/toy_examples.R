@@ -356,12 +356,15 @@
     1874, "Fodder mix", "Rainfed", "Cropland", "Cropland", "livestock_rum", 605., "Spain",
     1983, "Oranges, Mandarines", "Irrigated", NA, "Livestock", "Cropland", 5290., "Spain",
     1997, "Barley and products", "Rainfed", "Cropland", "Cropland", "livestock_rum", 17549., "Spain",
-    # Every other row's destiny/origin is Cropland-only; these two add the
-    # semi_natural_agroecosystems box on both sides (input and output), so
-    # plot_input_output(system = "semi_natural_agroecosystems", example =
-    # TRUE) has data to plot instead of an empty series.
+    # Every other row's destiny/origin is Cropland-only; these four add the
+    # semi_natural_agroecosystems box on both sides (input and output) across
+    # two years so geom_area() in plot_input_output(system =
+    # "semi_natural_agroecosystems", example = TRUE) renders polygons without
+    # single-observation warnings.
     1958, "Grasses, Other", NA, NA, "Fixation", "semi_natural_agroecosystems", 812., "Spain",
-    1958, "Grasses, Other", NA, "semi_natural_agroecosystems", "semi_natural_agroecosystems", "livestock_rum", 1340., "Spain"
+    1958, "Grasses, Other", NA, "semi_natural_agroecosystems", "semi_natural_agroecosystems", "livestock_rum", 1340., "Spain",
+    1988, "Grasses, Other", NA, NA, "Fixation", "semi_natural_agroecosystems", 910., "Spain",
+    1988, "Grasses, Other", NA, "semi_natural_agroecosystems", "semi_natural_agroecosystems", "livestock_rum", 1210., "Spain"
   )
 }
 

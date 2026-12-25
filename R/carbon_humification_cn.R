@@ -376,6 +376,35 @@ diagnose_humification_cn_drift <- function(
   )
 }
 
+.chc_raw_h <- function(
+  h_base,
+  cn_ratio_rel,
+  cn_rel_change,
+  sensitivity,
+  response
+) {
+  h_raw <- if (identical(response, "power")) {
+    h_base * cn_ratio_rel^sensitivity
+  } else {
+    h_base * (1 + sensitivity * cn_rel_change)
+  }
+  zero_h <- h_base == 0
+  if (any(zero_h)) {
+    h_raw[zero_h] <- 0
+  }
+  if (length(sensitivity) == 1L) {
+    if (sensitivity == 0) {
+      h_raw <- h_base
+    }
+  } else {
+    zero_s <- sensitivity == 0
+    if (any(zero_s)) {
+      h_raw[zero_s] <- h_base[zero_s]
+    }
+  }
+  h_raw
+}
+
 .chc_compute_adjusted_h <- function(
   h_base,
   cn_ratio,
@@ -385,11 +414,13 @@ diagnose_humification_cn_drift <- function(
   bounds
 ) {
   cn_rel_change <- (cn_ratio - cn_ref) / cn_ref
-  h_raw <- if (identical(response, "power")) {
-    h_base * (cn_ratio / cn_ref)^sensitivity
-  } else {
-    h_base * (1 + sensitivity * cn_rel_change)
-  }
+  h_raw <- .chc_raw_h(
+    h_base = h_base,
+    cn_ratio_rel = cn_ratio / cn_ref,
+    cn_rel_change = cn_rel_change,
+    sensitivity = sensitivity,
+    response = response
+  )
   h_adjusted <- pmin(pmax(h_raw, bounds[[1L]]), bounds[[2L]])
   clamped <- (h_raw < bounds[[1L]]) | (h_raw > bounds[[2L]])
   h_rel_change <- data.table::fifelse(
@@ -685,11 +716,13 @@ diagnose_humification_cn_drift <- function(
 }
 
 .chc_sim_panel <- function(ctx, sensitivity, base_init) {
-  h_raw <- if (identical(ctx$response, "power")) {
-    ctx$h_base * ctx$cn_ratio_rel^sensitivity
-  } else {
-    ctx$h_base * (1 + sensitivity * ctx$cn_rel_change)
-  }
+  h_raw <- .chc_raw_h(
+    h_base = ctx$h_base,
+    cn_ratio_rel = ctx$cn_ratio_rel,
+    cn_rel_change = ctx$cn_rel_change,
+    sensitivity = sensitivity,
+    response = ctx$response
+  )
   lo <- ctx$bounds[[1L]]
   hi <- ctx$bounds[[2L]]
   h_adj <- pmin(pmax(h_raw, lo), hi)

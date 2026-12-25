@@ -903,3 +903,190 @@ testthat::test_that("build_land_balance_footprint assembles mocked extension, pr
     "single number"
   )
 })
+
+testthat::test_that("zero-production self-trade does not crash or create land", {
+  # Isolated zero-production self-trade previously left a zero diagonal in
+  # (D - M) where max(diag) == 0, causing an unhandled LAPACK singular error.
+  prod_z <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 10L,
+    value = 0
+  )
+  trade_self <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    partner_polity_code = "ESP-1800-2025",
+    item_cbs_code = 10L,
+    value = 40
+  )
+  ext_z <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 10L,
+    value = 0
+  )
+  fp_self_z <- whep::compute_footprint_balance(prod_z, trade_self, ext_z)
+  testthat::expect_identical(nrow(fp_self_z), 0L)
+
+  # Self-trade combined with an export from a zero-production polity must not
+  # blow up into fantasy land on the importer and must warn about dropped land.
+  prod_se <- tibble::tibble(
+    polity_code = c("ESP-1800-2025", "FRA-1919-2025"),
+    item_cbs_code = c(10L, 10L),
+    value = c(0, 0)
+  )
+  trade_se <- tibble::tribble(
+    ~polity_code,    ~partner_polity_code, ~item_cbs_code, ~value,
+    "ESP-1800-2025", "ESP-1800-2025",      10L,            40,
+    "ESP-1800-2025", "FRA-1919-2025",      10L,            20
+  )
+  ext_se <- tibble::tibble(
+    polity_code = c("ESP-1800-2025", "FRA-1919-2025"),
+    item_cbs_code = c(10L, 10L),
+    value = c(50, 0)
+  )
+  testthat::expect_warning(
+    fp_se <- whep::compute_footprint_balance(prod_se, trade_se, ext_se),
+    "no production or trade support"
+  )
+  testthat::expect_identical(nrow(fp_se), 0L)
+
+  # Direct helper call with zero-diagonal singular matrix uses finite positive
+  # ridge scaled from throughput instead of crashing in solve().
+  s_dir <- whep:::.solve_balance_intensity(40, matrix(40, 1L, 1L), 0)
+  testthat::expect_equal(s_dir, 0, tolerance = 1e-12)
+})
+
+testthat::test_that(".warn_orphan_land warns on zero-prod, exporter-only, self-trade, and NA-polity rows", {
+  empty_tr <- tibble::tibble(
+    polity_code = character(),
+    partner_polity_code = character(),
+    item_cbs_code = integer(),
+    value = numeric()
+  )
+
+  # 1) Zero-production row cannot support positive extension land
+  prod_zero <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 10L,
+    value = 0
+  )
+  ext_pos <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 10L,
+    value = 50
+  )
+  testthat::expect_warning(
+    fp_zp <- whep::compute_footprint_balance(prod_zero, empty_tr, ext_pos),
+    "no production or trade support"
+  )
+  testthat::expect_identical(nrow(fp_zp), 0L)
+
+  # 2) Exporter-only row contributes to exports, not throughput (p + imports)
+  prod_imp <- tibble::tibble(
+    polity_code = "FRA-1919-2025",
+    item_cbs_code = 10L,
+    value = 0
+  )
+  tr_exp <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    partner_polity_code = "FRA-1919-2025",
+    item_cbs_code = 10L,
+    value = 40
+  )
+  testthat::expect_warning(
+    fp_eo <- whep::compute_footprint_balance(prod_imp, tr_exp, ext_pos),
+    "no production or trade support"
+  )
+  testthat::expect_identical(nrow(fp_eo), 0L)
+
+  # 3) NA-polity extension row is dropped even if production also has NA polity
+  prod_na <- tibble::tibble(
+    polity_code = c("ESP-1800-2025", NA_character_),
+    item_cbs_code = c(10L, 10L),
+    value = c(100, 100)
+  )
+  ext_na <- tibble::tibble(
+    polity_code = c("ESP-1800-2025", NA_character_),
+    item_cbs_code = c(10L, 10L),
+    value = c(50, 75)
+  )
+  testthat::expect_warning(
+    fp_na <- whep::compute_footprint_balance(prod_na, empty_tr, ext_na),
+    "no production or trade support"
+  )
+  testthat::expect_equal(sum(fp_na$value), 50, tolerance = 1e-12)
+
+  # 4) Self-trade-only row provides zero net throughput and must warn
+  tr_self <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    partner_polity_code = "ESP-1800-2025",
+    item_cbs_code = 10L,
+    value = 40
+  )
+  testthat::expect_warning(
+    fp_st <- whep::compute_footprint_balance(prod_zero, tr_self, ext_pos),
+    "no production or trade support"
+  )
+  testthat::expect_identical(nrow(fp_st), 0L)
+
+  # 5) Positive off-diagonal import supports importer land without warning
+  ext_imp <- tibble::tibble(
+    polity_code = "FRA-1919-2025",
+    item_cbs_code = 10L,
+    value = 25
+  )
+  prod_exp <- tibble::tibble(
+    polity_code = c("ESP-1800-2025", "FRA-1919-2025"),
+    item_cbs_code = c(10L, 10L),
+    value = c(100, 0)
+  )
+  fp_ok <- testthat::expect_no_warning(
+    whep::compute_footprint_balance(prod_exp, tr_exp, ext_imp)
+  )
+  testthat::expect_equal(sum(fp_ok$value), 25, tolerance = 1e-12)
+})
+
+testthat::test_that("build_land_balance_footprint preserves restricted provenance from grassland extension", {
+  tag <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  pols <- c("ESP-1800-2025", "FRA-1919-2025")
+  m_crop <- matrix(c(0, 0, 40, 0), nrow = 2L, dimnames = list(pols, pols))
+
+  testthat::local_mocked_bindings(
+    build_grassland_land_extension = function(source, grassland_metric) {
+      whep::whep_carry_access(
+        tibble::tribble(
+          ~year, ~polity_code,    ~item_cbs_code, ~impact_u,
+          2015L, "ESP-1800-2025", 3000L,          80
+        ),
+        tag
+      )
+    },
+    build_fao_arable_fallow_extension = function(
+      temporary_grassland,
+      temp_grassland_basis,
+      unsupported_target
+    ) {
+      tibble::tribble(
+        ~year, ~polity_code,    ~item_cbs_code, ~impact_u,
+        2015L, "ESP-1800-2025", 2511L,          50
+      )
+    },
+    get_primary_production = function() {
+      tibble::tribble(
+        ~year, ~polity_code,    ~item_cbs_code, ~unit,    ~value,
+        2015L, "ESP-1800-2025", 2511L,          "tonnes", 100
+      )
+    },
+    get_bilateral_trade = function() {
+      tibble::tibble(
+        year = 2015L,
+        item_cbs_code = 2511L,
+        bilateral_trade = list(m_crop)
+      )
+    }
+  )
+
+  fp <- whep::build_land_balance_footprint(2015L)
+  testthat::expect_identical(whep::whep_data_access(fp), "restricted")
+})

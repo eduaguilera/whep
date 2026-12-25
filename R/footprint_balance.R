@@ -562,7 +562,7 @@ build_land_balance_footprint <- function(
     return(tmat)
   }
   vals <- as.numeric(t_val)
-  keep <- !is.na(ii) & !is.na(jj) & !is.na(vals)
+  keep <- !is.na(ii) & !is.na(jj) & !is.na(vals) & ii != jj
   if (!any(keep)) {
     return(tmat)
   }
@@ -604,7 +604,14 @@ build_land_balance_footprint <- function(
   s[act_idx] <- tryCatch(
     as.numeric(solve(a_sys, l_act)),
     error = function(e) {
-      a_sys[diag_pos] <- a_sys[diag_pos] + 1e-9 * max(a_sys[diag_pos])
+      diag_scale <- max(a_sys[diag_pos])
+      if (!is.finite(diag_scale) || diag_scale <= 0) {
+        diag_scale <- max(th_act)
+      }
+      if (!is.finite(diag_scale) || diag_scale <= 0) {
+        diag_scale <- 1
+      }
+      a_sys[diag_pos] <- a_sys[diag_pos] + 1e-9 * diag_scale
       as.numeric(solve(a_sys, l_act))
     }
   )
@@ -646,11 +653,12 @@ build_land_balance_footprint <- function(
   # The netting basis is pinned for the same reason: modelled CBS 3002 exists
   # for 26 EU polities over 2001-2019 only, and choosing another basis is an
   # open decision that must not arrive through a default change (whep#937).
-  crop <- build_fao_arable_fallow_extension(
+  crop_raw <- build_fao_arable_fallow_extension(
     temporary_grassland = grass_full,
     temp_grassland_basis = "modelled",
     unsupported_target = "unallocated"
-  ) |>
+  )
+  crop <- crop_raw |>
     dplyr::filter(.data$year == .env$year) |>
     .ensure_polity_key() |>
     dplyr::select("polity_code", "item_cbs_code", value = "impact_u")
@@ -658,7 +666,7 @@ build_land_balance_footprint <- function(
     dplyr::filter(.data$year == .env$year) |>
     .ensure_polity_key() |>
     dplyr::select("polity_code", "item_cbs_code", value = "impact_u")
-  dplyr::bind_rows(crop, grass)
+  whep_carry_access(dplyr::bind_rows(crop, grass), crop_raw, grass_full)
 }
 
 # Grass dry-matter tonnage is derived from grassland area times yield
@@ -670,7 +678,8 @@ build_land_balance_footprint <- function(
   grass_prod <- extension |>
     dplyr::filter(.data$item_cbs_code %in% grass_codes) |>
     dplyr::mutate(value = .data$value * grass_yield)
-  crop_prod <- get_primary_production() |>
+  prod_raw <- get_primary_production()
+  crop_prod <- prod_raw |>
     dplyr::filter(
       .data$year == .env$year,
       .data$unit == "tonnes",
@@ -684,11 +693,16 @@ build_land_balance_footprint <- function(
       .by = c("year", "polity_code", "item_cbs_code")
     ) |>
     dplyr::select("polity_code", "item_cbs_code", "value")
-  dplyr::bind_rows(crop_prod, grass_prod)
+  whep_carry_access(
+    dplyr::bind_rows(crop_prod, grass_prod),
+    prod_raw,
+    extension
+  )
 }
 
 .land_balance_trade <- function(year) {
-  get_bilateral_trade() |>
+  bt_raw <- get_bilateral_trade()
+  out <- bt_raw |>
     dplyr::filter(.data$year == .env$year) |>
     melt_bilateral_trade() |>
     dplyr::select(
@@ -697,6 +711,7 @@ build_land_balance_footprint <- function(
       "item_cbs_code",
       "value"
     )
+  whep_carry_access(out, bt_raw)
 }
 
 .validate_year <- function(year) {
@@ -715,29 +730,60 @@ build_land_balance_footprint <- function(
   }
 }
 
-# Direct land whose (item_cbs_code, polity_code) has no production and
-# no trade cannot carry a balance footprint and would vanish; surface
-# it instead of dropping it silently.
+# Direct land whose (item_cbs_code, polity_code) has no positive supply
+# throughput (production plus external imports) cannot carry a balance
+# footprint and would vanish; surface it instead of dropping it silently.
 .warn_orphan_land <- function(production, trade, extension) {
   ext_val <- .subset2(extension, "value")
   pos_idx <- which(ext_val > 0)
   if (length(pos_idx) == 0L) {
     return(invisible())
   }
-  sup_dt <- unique(data.table::rbindlist(list(
+  prod_it <- as.numeric(.subset2(production, "item_cbs_code"))
+  prod_pol <- as.character(.subset2(production, "polity_code"))
+  prod_val <- as.numeric(.subset2(production, "value"))
+  p_ok <- !is.na(prod_it) & !is.na(prod_pol) & !is.na(prod_val)
+
+  tr_it <- as.numeric(.subset2(trade, "item_cbs_code"))
+  tr_from <- as.character(.subset2(trade, "polity_code"))
+  tr_to <- as.character(.subset2(trade, "partner_polity_code"))
+  tr_val <- as.numeric(.subset2(trade, "value"))
+  t_ok <- !is.na(tr_it) &
+    !is.na(tr_from) &
+    !is.na(tr_to) &
+    !is.na(tr_val) &
+    tr_from != tr_to
+
+  sup_raw <- data.table::rbindlist(list(
     list(
-      item_key = as.numeric(.subset2(production, "item_cbs_code")),
-      pol_key = as.character(.subset2(production, "polity_code"))
+      item_key = prod_it[p_ok],
+      pol_key = prod_pol[p_ok],
+      val = prod_val[p_ok]
     ),
     list(
-      item_key = as.numeric(.subset2(trade, "item_cbs_code")),
-      pol_key = as.character(.subset2(trade, "polity_code"))
-    ),
-    list(
-      item_key = as.numeric(.subset2(trade, "item_cbs_code")),
-      pol_key = as.character(.subset2(trade, "partner_polity_code"))
+      item_key = tr_it[t_ok],
+      pol_key = tr_to[t_ok],
+      val = tr_val[t_ok]
     )
-  )))
+  ))
+  if (nrow(sup_raw) > 0L) {
+    sup_agg <- sup_raw[,
+      lapply(.SD, sum),
+      by = c("item_key", "pol_key"),
+      .SDcols = "val"
+    ]
+    sup_dt <- sup_agg[
+      sup_agg[["val"]] > 0,
+      c("item_key", "pol_key"),
+      with = FALSE
+    ]
+  } else {
+    sup_dt <- data.table::data.table(
+      item_key = numeric(0L),
+      pol_key = character(0L)
+    )
+  }
+
   ext_it <- .subset2(extension, "item_cbs_code")[pos_idx]
   pos_dt <- data.table::setDT(list(
     item_key = as.numeric(ext_it),

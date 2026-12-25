@@ -1074,3 +1074,67 @@ test_that("diagnose_humification_cn_drift obeys sensitivity monotonicity, preser
     whep::diagnose_humification_cn_drift(good, init_soc = "zero")
   )
 })
+
+test_that("h_base == 0 stays finite zero instead of 0 * Inf = NaN under overflow", {
+  # Power overflow (positive and negative exponents) with h_base == 0
+  out_pow <- whep::adjust_humification_for_cn(
+    h_base = c(0, 0, 0.25),
+    cn_ratio = c(100, 10, 100),
+    cn_ref = c(10, 100, 10),
+    sensitivity = c(400, -400, 400),
+    response = "power"
+  )
+  expect_false(any(is.nan(out_pow$h_adjusted)))
+  expect_false(anyNA(out_pow$clamped))
+  expect_equal(out_pow$h_adjusted, c(0, 0, 1), tolerance = 0)
+  expect_identical(out_pow$clamped, c(FALSE, FALSE, TRUE))
+  expect_true(all(is.na(out_pow$h_rel_change[c(1L, 2L)])))
+
+  # Custom non-zero lower bound still clamps h_raw = 0 to bounds[1]
+  out_pow_b <- whep::adjust_humification_for_cn(
+    h_base = 0,
+    cn_ratio = 100,
+    cn_ref = 10,
+    sensitivity = 400,
+    response = "power",
+    bounds = c(0.1, 0.5)
+  )
+  expect_equal(out_pow_b$h_adjusted, 0.1, tolerance = 0)
+  expect_identical(out_pow_b$clamped, TRUE)
+
+  # Linear overflow with h_base == 0 and sensitivity == 0 identity guard
+  out_lin <- whep::adjust_humification_for_cn(
+    h_base = c(0, 0, 0.25),
+    cn_ratio = c(1e200, 1e200, 1e308),
+    cn_ref = c(1, 1, 1e-308),
+    sensitivity = c(1e200, -1e200, 0),
+    response = "linear"
+  )
+  expect_false(any(is.nan(out_lin$h_adjusted)))
+  expect_false(anyNA(out_lin$clamped))
+  expect_equal(out_lin$h_adjusted, c(0, 0, 0.25), tolerance = 0)
+  expect_identical(out_lin$clamped, c(FALSE, FALSE, FALSE))
+
+  # diagnose_humification_cn_drift() handles h_base == 0 with overflowing power
+  panel_z <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    year = c(2000L, 2001L),
+    land_use = "cropland",
+    c_input_t_ha = c(3, 3),
+    h_base = c(0, 0),
+    k_rate = c(0.02, 0.02),
+    cn_ratio = c(10, 100)
+  )
+  res_z <- whep::diagnose_humification_cn_drift(
+    panel_z,
+    sensitivities = c(0, 400),
+    response = "power"
+  )
+  s400 <- res_z$series[res_z$series$sensitivity == 400, ]
+  t400 <- res_z$trajectories[res_z$trajectories$sensitivity == 400, ]
+  expect_equal(s400$h_adj_end, 0, tolerance = 0)
+  expect_identical(s400$n_clamped, 0L)
+  expect_equal(s400$final_soc_t_ha, 0, tolerance = 0)
+  expect_false(any(is.nan(t400$h_adjusted)))
+  expect_false(anyNA(t400$clamped))
+})

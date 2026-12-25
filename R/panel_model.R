@@ -1199,10 +1199,8 @@ impute_whep_panel <- function(
       !is.null(method) &&
       rlang::has_name(sd_scale, "method")
   ) {
-    sub_sc <- sd_scale[as.character(sd_scale$method) == method, , drop = FALSE]
-    if (nrow(sub_sc) > 0L) {
-      sd_scale <- sub_sc
-    }
+    m_col <- as.character(sd_scale$method)
+    sd_scale <- sd_scale[!is.na(m_col) & m_col == method, , drop = FALSE]
   }
 
   if (is_ssm && rlang::has_name(sd_scale, "scale_factor")) {

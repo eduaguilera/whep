@@ -1498,3 +1498,98 @@ testthat::test_that("leave-one-out peer median matches direct median on odd/even
   testthat::expect_equal(res_nc$value[[3L]], 110, tolerance = 1e-10)
   testthat::expect_equal(res_nc$value[[4L]], 550, tolerance = 1e-10)
 })
+
+testthat::test_that("sd_scale with method column does not leak across absent methods", {
+  df <- tibble::tibble(
+    polity_code = rep("ESP", 8L),
+    year = seq.int(2013L, 2020L),
+    value = c(100, 110, 121, NA_real_, NA_real_, 161, 177, 195)
+  )
+  cal_tbl <- tibble::tribble(
+    ~method,      ~gap_position, ~scale_factor, ~rel_sd,
+    "ssm_local",  "interior",    2.5,           NA_real_,
+    "interp_log", "interior",    NA_real_,      0.35
+  )
+  cal_det_only <- cal_tbl[cal_tbl$method == "interp_log", ]
+  cal_with_na <- dplyr::bind_rows(
+    cal_tbl,
+    tibble::tibble(
+      method = NA_character_,
+      gap_position = "interior",
+      scale_factor = 4.0,
+      rel_sd = 0.90
+    )
+  )
+
+  # Direct helper checks: absent method falls back to uncalibrated default
+  testthat::expect_equal(
+    whep:::.pm_resolve_sd_scale(
+      "interior",
+      cal_tbl,
+      is_ssm = TRUE,
+      method = "kalman_llt"
+    ),
+    1.0,
+    tolerance = 0
+  )
+  testthat::expect_true(is.na(whep:::.pm_resolve_sd_scale(
+    "interior",
+    cal_det_only,
+    is_ssm = FALSE,
+    method = "carry_last"
+  )))
+
+  # End-to-end impute_whep_panel: absent methods stay uncalibrated
+  kal_raw <- whep::impute_whep_panel(
+    df,
+    value,
+    .by = "polity_code",
+    method = "kalman_llt"
+  )
+  kal_cal <- whep::impute_whep_panel(
+    df,
+    value,
+    .by = "polity_code",
+    method = "kalman_llt",
+    options = list(sd_scale = cal_tbl)
+  )
+  testthat::expect_equal(kal_cal$sd_log, kal_raw$sd_log, tolerance = 1e-12)
+
+  cl_cal <- whep::impute_whep_panel(
+    df,
+    value,
+    .by = "polity_code",
+    method = "carry_last",
+    options = list(sd_scale = cal_det_only)
+  )
+  testthat::expect_true(all(is.na(cl_cal$sd_log[c(4L, 5L)])))
+
+  # Present methods still receive their exact calibrated values even with NA rows
+  ssm_raw <- whep::impute_whep_panel(
+    df,
+    value,
+    .by = "polity_code",
+    method = "ssm_local"
+  )
+  ssm_cal <- whep::impute_whep_panel(
+    df,
+    value,
+    .by = "polity_code",
+    method = "ssm_local",
+    options = list(sd_scale = cal_with_na)
+  )
+  testthat::expect_equal(
+    ssm_cal$sd_log[c(4L, 5L)],
+    ssm_raw$sd_log[c(4L, 5L)] * 2.5,
+    tolerance = 1e-12
+  )
+
+  il_cal <- whep::impute_whep_panel(
+    df,
+    value,
+    .by = "polity_code",
+    method = "interp_log",
+    options = list(sd_scale = cal_with_na)
+  )
+  testthat::expect_equal(il_cal$sd_log[c(4L, 5L)], c(0.35, 0.35), tolerance = 0)
+})

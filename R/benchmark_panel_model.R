@@ -630,10 +630,8 @@ calibrate_panel_sd <- function(benchmark, level = 0.90, min_cells = 10L) {
 
   sd_sc <- call_opts$sd_scale
   if (is.data.frame(sd_sc) && rlang::has_name(sd_sc, "method")) {
-    sub_sc <- sd_sc[sd_sc$method == method, , drop = FALSE]
-    if (nrow(sub_sc) > 0L) {
-      call_opts$sd_scale <- sub_sc
-    }
+    m_col <- as.character(sd_sc$method)
+    call_opts$sd_scale <- sd_sc[!is.na(m_col) & m_col == method, , drop = FALSE]
   }
   call_opts
 }
