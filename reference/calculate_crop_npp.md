@@ -14,7 +14,8 @@ calculate_crop_npp(
   residue_method = "ensemble",
   root_method = "ensemble",
   weights = list(w_ipcc = 0.5, w_ref = 0.5),
-  root_irrigation = "except_paddy"
+  root_irrigation = "except_paddy",
+  residue_anchor = c("ensemble", "cbs_anchored")
 )
 ```
 
@@ -46,10 +47,17 @@ calculate_crop_npp(
   [`calculate_crop_roots()`](https://eduaguilera.github.io/whep/reference/calculate_crop_roots.md)
   as `irrigation`.
 
+- residue_anchor:
+
+  Residue anchor option passed to
+  [`calculate_crop_residues()`](https://eduaguilera.github.io/whep/reference/calculate_crop_residues.md):
+  `"ensemble"` (default) or `"cbs_anchored"`.
+
 ## Value
 
 The input tibble with `product_dm_t`, `yield_dm_t_ha`, `residue_dm_t`,
-`root_dm_t`, `crop_npp_dm_t`, `method_residue` and `method_root`.
+`root_dm_t`, `crop_npp_dm_t`, `method_residue`, `method_residue_anchor`
+and `method_root`.
 
 ## Examples
 
@@ -57,11 +65,11 @@ The input tibble with `product_dm_t`, `yield_dm_t_ha`, `residue_dm_t`,
 calculate_crop_npp(
   tibble::tibble(item_prod_code = "15", production_t = 100, area_ha = 40)
 )
-#> # A tibble: 1 × 11
+#> # A tibble: 1 × 12
 #>   item_prod_code production_t area_ha product_dm_t yield_dm_t_ha
 #>   <chr>                 <dbl>   <dbl>        <dbl>         <dbl>
 #> 1 15                      100      40         87.9          2.20
-#> # ℹ 6 more variables: method_residue_group <chr>, residue_dm_t <dbl>,
-#> #   method_residue <chr>, root_dm_t <dbl>, method_root <chr>,
-#> #   crop_npp_dm_t <dbl>
+#> # ℹ 7 more variables: method_residue_group <chr>, residue_dm_t <dbl>,
+#> #   method_residue <chr>, method_residue_anchor <chr>, root_dm_t <dbl>,
+#> #   method_root <chr>, crop_npp_dm_t <dbl>
 ```

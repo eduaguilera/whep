@@ -55,7 +55,8 @@ dry matter) by running <code><a href="calculate_crop_residues.html">calculate_cr
 <span>  residue_method <span class="op">=</span> <span class="st">"ensemble"</span>,</span>
 <span>  root_method <span class="op">=</span> <span class="st">"ensemble"</span>,</span>
 <span>  weights <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span>w_ipcc <span class="op">=</span> <span class="fl">0.5</span>, w_ref <span class="op">=</span> <span class="fl">0.5</span><span class="op">)</span>,</span>
-<span>  root_irrigation <span class="op">=</span> <span class="st">"except_paddy"</span></span>
+<span>  root_irrigation <span class="op">=</span> <span class="st">"except_paddy"</span>,</span>
+<span>  residue_anchor <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"ensemble"</span>, <span class="st">"cbs_anchored"</span><span class="op">)</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -85,11 +86,17 @@ any optional adjustment columns used by the residue and root steps.</p></dd>
 <dd><p>Irrigated root:shoot scope passed to
 <code><a href="calculate_crop_roots.html">calculate_crop_roots()</a></code> as <code>irrigation</code>.</p></dd>
 
+
+<dt id="arg-residue-anchor">residue_anchor<a class="anchor" aria-label="anchor" href="#arg-residue-anchor"></a></dt>
+<dd><p>Residue anchor option passed to
+<code><a href="calculate_crop_residues.html">calculate_crop_residues()</a></code>: <code>"ensemble"</code> (default) or <code>"cbs_anchored"</code>.</p></dd>
+
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
     <p>The input tibble with <code>product_dm_t</code>, <code>yield_dm_t_ha</code>, <code>residue_dm_t</code>,
-<code>root_dm_t</code>, <code>crop_npp_dm_t</code>, <code>method_residue</code> and <code>method_root</code>.</p>
+<code>root_dm_t</code>, <code>crop_npp_dm_t</code>, <code>method_residue</code>, <code>method_residue_anchor</code> and
+<code>method_root</code>.</p>
     </div>
 
     <div class="section level2">
@@ -97,13 +104,13 @@ any optional adjustment columns used by the residue and root steps.</p></dd>
     <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="fu">calculate_crop_npp</span><span class="op">(</span></span></span>
 <span class="r-in"><span>  <span class="fu">tibble</span><span class="fu">::</span><span class="fu"><a href="https://tibble.tidyverse.org/reference/tibble.html" class="external-link">tibble</a></span><span class="op">(</span>item_prod_code <span class="op">=</span> <span class="st">"15"</span>, production_t <span class="op">=</span> <span class="fl">100</span>, area_ha <span class="op">=</span> <span class="fl">40</span><span class="op">)</span></span></span>
 <span class="r-in"><span><span class="op">)</span></span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 1 × 11</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 1 × 12</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   item_prod_code production_t area_ha product_dm_t yield_dm_t_ha</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>        <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span> 15                      100      40         87.9          2.20</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 6 more variables: method_residue_group &lt;chr&gt;, residue_dm_t &lt;dbl&gt;,</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   method_residue &lt;chr&gt;, root_dm_t &lt;dbl&gt;, method_root &lt;chr&gt;,</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   crop_npp_dm_t &lt;dbl&gt;</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 7 more variables: method_residue_group &lt;chr&gt;, residue_dm_t &lt;dbl&gt;,</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   method_residue &lt;chr&gt;, method_residue_anchor &lt;chr&gt;, root_dm_t &lt;dbl&gt;,</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   method_root &lt;chr&gt;, crop_npp_dm_t &lt;dbl&gt;</span></span>
 </code></pre></div>
     </div>
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>

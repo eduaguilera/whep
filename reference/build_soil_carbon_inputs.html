@@ -117,6 +117,7 @@ per-hectare values and humified fraction re-derived from the polity totals.</p>
 <span>  method_unspatialized <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"fodder_pattern"</span>, <span class="st">"reallocate"</span>, <span class="st">"drop"</span><span class="op">)</span>,</span>
 <span>  method_crop_weights <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"spatialized"</span>, <span class="st">"static"</span><span class="op">)</span>,</span>
 <span>  method_manure_placement <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"livestock"</span>, <span class="st">"crop_area"</span><span class="op">)</span>,</span>
+<span>  residue_anchor <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"ensemble"</span>, <span class="st">"cbs_anchored"</span><span class="op">)</span>,</span>
 <span>  example <span class="op">=</span> <span class="cn">FALSE</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
@@ -262,6 +263,22 @@ id) under <code>"livestock"</code>; a national stream aborts. Recorded in
 <code>method_manure_placement</code>.</p></dd>
 
 
+<dt id="arg-residue-anchor">residue_anchor<a class="anchor" aria-label="anchor" href="#arg-residue-anchor"></a></dt>
+<dd><p>How the turnkey NPP reader prices sugar cane (<code>156</code>)
+and oil palm fruit (<code>254</code>) residues. <code>"ensemble"</code> (default) keeps the
+existing <code><a href="calculate_crop_npp.html">calculate_crop_npp()</a></code> ensemble unchanged. <code>"cbs_anchored"</code>
+prices both crops with the commodity-balance field-measurement anchors of
+<code><a href="get_primary_residues.html">get_primary_residues()</a></code> (Hassuani, da Silva &amp; Neves 2005, 0.14 t DM per
+t fresh sugar cane stalk; Agensi Inovasi Malaysia 2013, 60 Mt DM /
+83.09 Mt fresh oil palm fruit bunches; whep#1653), reducing global
+cropland soil-returned residue carbon by 20.1 Tg C (2010) and 31.6 Tg C
+(2020), root carbon by 12.5 Tg C (2010) and 19.8 Tg C (2020), and
+soil-returned residue plus root nitrogen by 0.56 Tg N (2010) and 0.89 Tg N
+(2020). Passing <code>"cbs_anchored"</code> alongside a pre-computed <code>data$npp</code>
+aborts rather than silently ignoring the argument. Recorded in
+<code>method_residue_anchor</code> (<code>"supplied"</code> when <code>data$npp</code> is supplied).</p></dd>
+
+
 <dt id="arg-example">example<a class="anchor" aria-label="anchor" href="#arg-example"></a></dt>
 <dd><p>If <code>TRUE</code>, return a small fixture instead of reading remote
 data. Defaults to <code>FALSE</code>.</p></dd>
@@ -279,8 +296,8 @@ at <code>"grid"</code> resolution (or <code>(polity_code, item_prod_code, year)<
 <code>input_cn</code> times it is their carbon), <code>residue_n_mgn_ha_yr</code> and
 <code>root_n_mgn_ha_yr</code> (the soil-returned residue and root nitrogen within
 it, <code>NA</code> where unknown), <code>humified_fraction</code>, <code>method_c_input</code>,
-<code>method_unspatialized</code>, <code>method_crop_weights</code>, <code>method_manure_placement</code>
-and
+<code>method_unspatialized</code>, <code>method_crop_weights</code>, <code>method_manure_placement</code>,
+<code>method_residue_anchor</code> and
 <code>crop_area_ha</code> – the crop's area at that grain on the basis the
 densities are computed on: the FAOSTAT-renormalised cell area where a
 national harvested area was supplied, the spatialized area otherwise, so

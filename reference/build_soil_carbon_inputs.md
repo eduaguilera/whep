@@ -47,6 +47,7 @@ build_soil_carbon_inputs(
   method_unspatialized = c("fodder_pattern", "reallocate", "drop"),
   method_crop_weights = c("spatialized", "static"),
   method_manure_placement = c("livestock", "crop_area"),
+  residue_anchor = c("ensemble", "cbs_anchored"),
   example = FALSE
 )
 ```
@@ -204,6 +205,24 @@ build_soil_carbon_inputs(
   `"livestock"`; a national stream aborts. Recorded in
   `method_manure_placement`.
 
+- residue_anchor:
+
+  How the turnkey NPP reader prices sugar cane (`156`) and oil palm
+  fruit (`254`) residues. `"ensemble"` (default) keeps the existing
+  [`calculate_crop_npp()`](https://eduaguilera.github.io/whep/reference/calculate_crop_npp.md)
+  ensemble unchanged. `"cbs_anchored"` prices both crops with the
+  commodity-balance field-measurement anchors of
+  [`get_primary_residues()`](https://eduaguilera.github.io/whep/reference/get_primary_residues.md)
+  (Hassuani, da Silva & Neves 2005, 0.14 t DM per t fresh sugar cane
+  stalk; Agensi Inovasi Malaysia 2013, 60 Mt DM / 83.09 Mt fresh oil
+  palm fruit bunches; whep#1653), reducing global cropland soil-returned
+  residue carbon by 20.1 Tg C (2010) and 31.6 Tg C (2020), root carbon
+  by 12.5 Tg C (2010) and 19.8 Tg C (2020), and soil-returned residue
+  plus root nitrogen by 0.56 Tg N (2010) and 0.89 Tg N (2020). Passing
+  `"cbs_anchored"` alongside a pre-computed `data$npp` aborts rather
+  than silently ignoring the argument. Recorded in
+  `method_residue_anchor` (`"supplied"` when `data$npp` is supplied).
+
 - example:
 
   If `TRUE`, return a small fixture instead of reading remote data.
@@ -221,11 +240,12 @@ nitrogen, Mg N per hectare per year, so `input_cn` times it is their
 carbon), `residue_n_mgn_ha_yr` and `root_n_mgn_ha_yr` (the soil-returned
 residue and root nitrogen within it, `NA` where unknown),
 `humified_fraction`, `method_c_input`, `method_unspatialized`,
-`method_crop_weights`, `method_manure_placement` and `crop_area_ha` –
-the crop's area at that grain on the basis the densities are computed
-on: the FAOSTAT-renormalised cell area where a national harvested area
-was supplied, the spatialized area otherwise, so a consumer can recover
-the carbon mass without re-deriving it – plus the polity columns below.
+`method_crop_weights`, `method_manure_placement`,
+`method_residue_anchor` and `crop_area_ha` – the crop's area at that
+grain on the basis the densities are computed on: the
+FAOSTAT-renormalised cell area where a national harvested area was
+supplied, the spatialized area otherwise, so a consumer can recover the
+carbon mass without re-deriving it – plus the polity columns below.
 
 ## Polity columns
 

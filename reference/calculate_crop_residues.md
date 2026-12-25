@@ -11,7 +11,8 @@ their driver columns are present in `x`.
 calculate_crop_residues(
   x,
   method = c("ensemble", "ipcc", "ratio"),
-  weights = list(w_ipcc = 0.5)
+  weights = list(w_ipcc = 0.5),
+  residue_anchor = c("ensemble", "cbs_anchored")
 )
 ```
 
@@ -35,11 +36,23 @@ calculate_crop_residues(
   Named list; `w_ipcc` is the IPCC weight in the ensemble (0-1, default
   0.5), used only when `method = "ensemble"`.
 
+- residue_anchor:
+
+  How sugar cane (`156`) and oil palm fruit (`254`) residues are priced:
+  `"ensemble"` (default, keeps `method` unchanged for all crops) or
+  `"cbs_anchored"` (replaces those two crops with the commodity-balance
+  field-measurement anchors from
+  [`get_primary_residues()`](https://eduaguilera.github.io/whep/reference/get_primary_residues.md):
+  0.14 t DM per t fresh sugar cane stalk, Hassuani, da Silva & Neves
+  2005, Proc. ISSCT 25, p. 394; and 60 Mt DM / 83.09 Mt fresh oil palm
+  fruit bunches, Agensi Inovasi Malaysia 2013, National Biomass Strategy
+  2020, Exhibit 1; whep#1653). Recorded in `method_residue_anchor`.
+
 ## Value
 
 The input tibble with `product_dm_t`, `yield_dm_t_ha`, `residue_dm_t`,
-`method_residue` and `method_residue_group`. The latter is
-`"ipcc_group"` for an item with an IPCC crop group, and
+`method_residue`, `method_residue_anchor` and `method_residue_group`.
+The latter is `"ipcc_group"` for an item with an IPCC crop group, and
 `"unmapped_uncorrected"` for one without: that item gets no irrigation
 or modern-variety residue correction (both are keyed on the crop group),
 which is not the same as a correction that was computed and found to be
@@ -51,10 +64,10 @@ which is not the same as a correction that was computed and found to be
 calculate_crop_residues(
   tibble::tibble(item_prod_code = "15", production_t = 100, area_ha = 40)
 )
-#> # A tibble: 1 × 8
+#> # A tibble: 1 × 9
 #>   item_prod_code production_t area_ha product_dm_t yield_dm_t_ha
 #>   <chr>                 <dbl>   <dbl>        <dbl>         <dbl>
 #> 1 15                      100      40         87.9          2.20
-#> # ℹ 3 more variables: method_residue_group <chr>, residue_dm_t <dbl>,
-#> #   method_residue <chr>
+#> # ℹ 4 more variables: method_residue_group <chr>, residue_dm_t <dbl>,
+#> #   method_residue <chr>, method_residue_anchor <chr>
 ```
