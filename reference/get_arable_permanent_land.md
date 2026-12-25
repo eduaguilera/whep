@@ -88,10 +88,12 @@ get_arable_permanent_land(
   gap-filling method on `(polity_code, year)` series. One of `"legacy"`
   (default; deterministic 1961 LUH2 ratio splice, bitwise identical to
   prior releases), `"ssm_proxy"` (log-space state-space model driven by
-  LUH2 cropland with Policy 8 robust 1961-1965 anchor down-weighting),
-  `"monotone_cubic"` (Hyman monotone cubic Hermite interpolation),
-  `"kalman_llt"` (local linear trend Kalman smoother), or `"ssm_peer"`
-  (regional peer-drift state-space model using
+  LUH2 cropland with Policy 8 robust 1961-1965 anchor down-weighting for
+  pre-1961 backcasting, and `"ssm_local"` for post-1961 interior FAO
+  gaps where no LUH2 proxy is applied), `"monotone_cubic"` (Hyman
+  monotone cubic Hermite interpolation), `"kalman_llt"` (local linear
+  trend Kalman smoother), or `"ssm_peer"` (regional peer-drift
+  state-space model using
   [polity_regions](https://eduaguilera.github.io/whep/reference/polity_regions.md)).
   Raw FAO observations are never modified (Policy 8).
 
@@ -133,7 +135,8 @@ A tibble with one row per `(polity_code, year)`:
 
 - `source`: provenance, `"fao"` (\>= 1961 observed), `"luh2"` (legacy
   pre-1961 backcast), `"luh2_<method>"` (panel-model pre-1961 backcast),
-  or `"fao_<method>"` (panel-model post-1961 interior gap fill).
+  or `"fao_<method>"` (panel-model post-1961 interior gap fill, recorded
+  as `"fao_ssm_local"` when `imputation_method = "ssm_proxy"`).
 
 - When `include_uncertainty = TRUE`: `imputation_status`,
   `value_sd_log`, `value_lower`, and `value_upper` (90% log-scale

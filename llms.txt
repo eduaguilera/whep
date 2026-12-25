@@ -368,8 +368,13 @@ calibration, and exact bounded Stone-Byron balance reconciliation.
 - [`splice_panel_sources()`](https://eduaguilera.github.io/whep/reference/splice_panel_sources.md)
   : Splice historical and modern panel data sources across an overlap
   window
+- [`build_backcast_drivers()`](https://eduaguilera.github.io/whep/reference/build_backcast_drivers.md)
+  : Build pre-1961 backcast driver candidates on polity-year panels
 - [`benchmark_panel_model()`](https://eduaguilera.github.io/whep/reference/benchmark_panel_model.md)
   : Benchmark panel imputation methods via real-data masking
+- [`benchmark_driver_candidates()`](https://eduaguilera.github.io/whep/reference/benchmark_driver_candidates.md)
+  : Benchmark pre-1961 driver candidates head-to-head via
+  benchmark_panel_model
 - [`calibrate_panel_sd()`](https://eduaguilera.github.io/whep/reference/calibrate_panel_sd.md)
   : Calibrate panel imputation uncertainty from benchmark errors
 - [`reconcile_balance_block()`](https://eduaguilera.github.io/whep/reference/reconcile_balance_block.md)
@@ -1638,6 +1643,9 @@ availability.
 
 - [`redistribute_feed()`](https://eduaguilera.github.io/whep/reference/redistribute_feed.md)
   : Redistribute available feed supply among livestock demand.
+- [`diagnose_grass_shortage()`](https://eduaguilera.github.io/whep/reference/diagnose_grass_shortage.md)
+  : Diagnose per-polity cellular grass shortage and beyond-estimate
+  grazing
 - [`build_origin_residue_kgdm()`](https://eduaguilera.github.io/whep/reference/build_origin_residue_kgdm.md)
   : Build origin-weighted dry-matter content for composite crop-residue
   feed

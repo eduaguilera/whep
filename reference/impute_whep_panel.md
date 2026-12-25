@@ -107,6 +107,11 @@ impute_whep_panel(
     proxy elasticity under `"ssm_proxy"` (overrides `proxy_beta` where
     finite). Default: `NULL`.
 
+  - `proxy_sd_col`: Optional numeric column name giving per-step
+    log-scale driver standard deviations under `"ssm_proxy"` (added in
+    quadrature to the state transition variance where finite and
+    non-negative). Default: `NULL`.
+
   - `polity_col`: Optional character column name supplying polity codes
     for `method = "donor_share"`. Defaults to `"polity_code"` when
     `NULL`.

@@ -54,10 +54,12 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/backcast_admin_shares.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/balance_io_flows.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/balance_ras.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/benchmark_driver_candidates.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/benchmark_panel_model.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/biomass_coefs.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/build_ag_land_support.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/build_allocation_layer.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/build_backcast_drivers.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/build_carbon_balance.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/build_carbon_inputs.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/build_cbs_prices.html</loc></url>
@@ -232,6 +234,7 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/decompose_weighted_ratio.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/default_flag_reliability.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_fbs_trade_mechanisms.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/diagnose_grass_shortage.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_tobacco_manufacturing.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/disaggregate_benchmark_series.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/disaggregate_ussr.html</loc></url>

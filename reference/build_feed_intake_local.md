@@ -22,7 +22,9 @@ build_feed_intake_local(
   grass_availability = NULL,
   grass_availability_path = NULL,
   feed_eligibility = c("feed_table", "none"),
-  feed_loss = c("wirsenius", "flat", "none")
+  feed_loss = c("wirsenius", "flat", "none"),
+  grass_shortage = c("drop", "polity_room", "polity_room_and_beyond"),
+  format = c("cbs", "redistribute")
 )
 ```
 
@@ -112,11 +114,47 @@ build_feed_intake_local(
   Grass from the grassland sink and scavenging are not Commodity Balance
   Sheet items and carry no loss under any method.
 
+- grass_shortage:
+
+  How to handle cellular grass demand that remains unmet after own-cell
+  capping and immediate-neighbour border grazing (whep#1864). Recorded
+  in `method_grass_shortage`:
+
+  - `"drop"` (default): keep the own-cell plus neighbour-grazing
+    ceiling; any remaining unmet grass demand stays dropped (legacy
+    behaviour).
+
+  - `"polity_room"`: meet remaining unmet grass demand from unused grass
+    in other cells of the same polity, weighted proportionally to each
+    cell's remaining spare grass (booked on donor cells as
+    `9_grass_polity_room`, strictly conserving polity grass availability
+    and never crossing borders).
+
+  - `"polity_room_and_beyond"`: apply `"polity_room"` first, then book
+    any still-unmet grass demand on the animals' own cells as separate
+    `10_grass_beyond_estimate` rows so total local intake matches the
+    national run while keeping the beyond-estimate gap visible.
+
+- format:
+
+  Output schema to return:
+
+  - `"cbs"` (default): the reshaped per-animal Commodity Balance Sheet
+    view plus `sub_territory` (0.5-degree cell) and
+    `method_grass_shortage`.
+
+  - `"redistribute"`: the canonical
+    [`redistribute_feed()`](https://eduaguilera.github.io/whep/reference/redistribute_feed.md)
+    per-cell schema carrying `hierarchy_level` (including
+    `9_grass_polity_room` and `10_grass_beyond_estimate` when selected)
+    and `method_grass_shortage`.
+
 ## Value
 
-When `out_dir` is `NULL`, a tibble in the
-`get_feed_intake(format = "cbs")` contract plus a `sub_territory`
-(0.5-degree cell) column. Otherwise, invisibly, the written file paths.
+When `out_dir` is `NULL`, a tibble in the requested `format` (`"cbs"` by
+default, carrying `sub_territory` and `method_grass_shortage`; or
+`"redistribute"` carrying `hierarchy_level` and
+`method_grass_shortage`). Otherwise, invisibly, the written file paths.
 
 ## Polity columns
 
@@ -173,7 +211,7 @@ extra column.
 
 ``` r
 build_feed_intake_local(example = TRUE)
-#> # A tibble: 5 × 14
+#> # A tibble: 5 × 15
 #>    year polity_code   reporting_polity_code reporting_polity_name
 #>   <int> <chr>         <chr>                 <chr>                
 #> 1  2000 ESP-1800-2025 ESP-1800-2025         Spain                
@@ -181,8 +219,22 @@ build_feed_intake_local(example = TRUE)
 #> 3  2000 ESP-1800-2025 ESP-1800-2025         Spain                
 #> 4  2000 ESP-1800-2025 ESP-1800-2025         Spain                
 #> 5  2000 ESP-1800-2025 ESP-1800-2025         Spain                
-#> # ℹ 10 more variables: reporting_polity_has_geometry <lgl>,
+#> # ℹ 11 more variables: reporting_polity_has_geometry <lgl>,
 #> #   sub_territory <chr>, live_anim_code <int>, item_cbs_code <int>,
 #> #   feed_type <chr>, supply <dbl>, intake <dbl>, intake_dry_matter <dbl>,
-#> #   loss <dbl>, loss_share <dbl>
+#> #   loss <dbl>, loss_share <dbl>, method_grass_shortage <chr>
+build_feed_intake_local(example = TRUE, format = "redistribute")
+#> # A tibble: 4 × 20
+#>    year polity_code   reporting_polity_code reporting_polity_name
+#>   <int> <chr>         <chr>                 <chr>                
+#> 1  2000 ESP-1800-2025 ESP-1800-2025         Spain                
+#> 2  2000 ESP-1800-2025 ESP-1800-2025         Spain                
+#> 3  2000 ESP-1800-2025 ESP-1800-2025         Spain                
+#> 4  2000 ESP-1800-2025 ESP-1800-2025         Spain                
+#> # ℹ 16 more variables: reporting_polity_has_geometry <lgl>, territory <chr>,
+#> #   sub_territory <chr>, livestock_category <chr>, item_cbs_code <int>,
+#> #   feed_group <chr>, feed_quality <chr>, demand_dm_t <dbl>, intake_dm_t <dbl>,
+#> #   scaling_factor <dbl>, hierarchy_level <chr>, requested_item <int>,
+#> #   source_compartment <chr>, fixed_demand <lgl>,
+#> #   method_feed_eligibility <chr>, method_grass_shortage <chr>
 ```

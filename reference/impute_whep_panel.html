@@ -150,6 +150,10 @@ to EB-shrunk regional peer drift.</p></li>
 <li><p><code>proxy_beta_col</code>: Optional numeric column name giving per-series proxy
 elasticity under <code>"ssm_proxy"</code> (overrides <code>proxy_beta</code> where finite).
 Default: <code>NULL</code>.</p></li>
+<li><p><code>proxy_sd_col</code>: Optional numeric column name giving per-step log-scale
+driver standard deviations under <code>"ssm_proxy"</code> (added in quadrature to
+the state transition variance where finite and non-negative).
+Default: <code>NULL</code>.</p></li>
 <li><p><code>polity_col</code>: Optional character column name supplying polity codes for
 <code>method = "donor_share"</code>. Defaults to <code>"polity_code"</code> when <code>NULL</code>.</p></li>
 <li><p><code>donor_method</code>: Donor pooling rule forwarded to <code><a href="fill_donor_share.html">fill_donor_share()</a></code>

@@ -7,7 +7,8 @@ with the default rate of Table 10.19 (Updated) and the default typical
 animal mass of Table 10A.5 (New), to which the text under the equation
 points. Both inputs are stored beside the product. Tier 1 manure N2O
 reads this table by default; the `nex_source` manure-engine option
-selects it (`"ipcc_2019"`) or the older
+selects it (`"ipcc_2019"`), the 2006 Guidelines edition (`"ipcc_2006"`,
+`whep_coef_table("ipcc_2006_n_excretion_tier1")`), or the older
 [ipcc_2019_n_excretion](https://eduaguilera.github.io/whep/reference/ipcc_2019_n_excretion.md)
 (`"as_shipped"`), see
 [manure_engine_options](https://eduaguilera.github.io/whep/reference/manure_engine_options.md).

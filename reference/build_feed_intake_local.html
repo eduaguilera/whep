@@ -71,7 +71,9 @@ custom local inputs instead.</p>
 <span>  grass_availability <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  grass_availability_path <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  feed_eligibility <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"feed_table"</span>, <span class="st">"none"</span><span class="op">)</span>,</span>
-<span>  feed_loss <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"wirsenius"</span>, <span class="st">"flat"</span>, <span class="st">"none"</span><span class="op">)</span></span>
+<span>  feed_loss <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"wirsenius"</span>, <span class="st">"flat"</span>, <span class="st">"none"</span><span class="op">)</span>,</span>
+<span>  grass_shortage <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"drop"</span>, <span class="st">"polity_room"</span>, <span class="st">"polity_room_and_beyond"</span><span class="op">)</span>,</span>
+<span>  format <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"cbs"</span>, <span class="st">"redistribute"</span><span class="op">)</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -159,12 +161,39 @@ applies 10% to every item, the unsourced factor used before whep#1420.
 sink and scavenging are not Commodity Balance Sheet items and carry no
 loss under any method.</p></dd>
 
+
+<dt id="arg-grass-shortage">grass_shortage<a class="anchor" aria-label="anchor" href="#arg-grass-shortage"></a></dt>
+<dd><p>How to handle cellular grass demand that remains unmet
+after own-cell capping and immediate-neighbour border grazing (whep#1864).
+Recorded in <code>method_grass_shortage</code>:</p><ul><li><p><code>"drop"</code> (default): keep the own-cell plus neighbour-grazing ceiling;
+any remaining unmet grass demand stays dropped (legacy behaviour).</p></li>
+<li><p><code>"polity_room"</code>: meet remaining unmet grass demand from unused grass in
+other cells of the same polity, weighted proportionally to each cell's
+remaining spare grass (booked on donor cells as <code>9_grass_polity_room</code>,
+strictly conserving polity grass availability and never crossing
+borders).</p></li>
+<li><p><code>"polity_room_and_beyond"</code>: apply <code>"polity_room"</code> first, then book any
+still-unmet grass demand on the animals' own cells as separate
+<code>10_grass_beyond_estimate</code> rows so total local intake matches the
+national run while keeping the beyond-estimate gap visible.</p></li>
+</ul></dd>
+
+
+<dt id="arg-format">format<a class="anchor" aria-label="anchor" href="#arg-format"></a></dt>
+<dd><p>Output schema to return:</p><ul><li><p><code>"cbs"</code> (default): the reshaped per-animal Commodity Balance Sheet view
+plus <code>sub_territory</code> (0.5-degree cell) and <code>method_grass_shortage</code>.</p></li>
+<li><p><code>"redistribute"</code>: the canonical <code><a href="redistribute_feed.html">redistribute_feed()</a></code> per-cell schema
+carrying <code>hierarchy_level</code> (including <code>9_grass_polity_room</code> and
+<code>10_grass_beyond_estimate</code> when selected) and <code>method_grass_shortage</code>.</p></li>
+</ul></dd>
+
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
-    <p>When <code>out_dir</code> is <code>NULL</code>, a tibble in the <code>get_feed_intake(format = "cbs")</code>
-contract plus a <code>sub_territory</code> (0.5-degree cell) column. Otherwise,
-invisibly, the written file paths.</p>
+    <p>When <code>out_dir</code> is <code>NULL</code>, a tibble in the requested <code>format</code> (<code>"cbs"</code> by
+default, carrying <code>sub_territory</code> and <code>method_grass_shortage</code>; or
+<code>"redistribute"</code> carrying <code>hierarchy_level</code> and <code>method_grass_shortage</code>).
+Otherwise, invisibly, the written file paths.</p>
     </div>
     <div class="section level2">
     <h2 id="polity-columns">Polity columns<a class="anchor" aria-label="anchor" href="#polity-columns"></a></h2>
@@ -208,7 +237,7 @@ column.</p>
     <div class="section level2">
     <h2 id="ref-examples">Examples<a class="anchor" aria-label="anchor" href="#ref-examples"></a></h2>
     <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="fu">build_feed_intake_local</span><span class="op">(</span>example <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 5 × 14</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 5 × 15</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>    year polity_code   reporting_polity_code reporting_polity_name</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>  <span style="text-decoration: underline;">2</span>000 ESP-1800-2025 ESP-1800-2025         Spain                </span>
@@ -216,10 +245,24 @@ column.</p>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">3</span>  <span style="text-decoration: underline;">2</span>000 ESP-1800-2025 ESP-1800-2025         Spain                </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">4</span>  <span style="text-decoration: underline;">2</span>000 ESP-1800-2025 ESP-1800-2025         Spain                </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">5</span>  <span style="text-decoration: underline;">2</span>000 ESP-1800-2025 ESP-1800-2025         Spain                </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 10 more variables: reporting_polity_has_geometry &lt;lgl&gt;,</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 11 more variables: reporting_polity_has_geometry &lt;lgl&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   sub_territory &lt;chr&gt;, live_anim_code &lt;int&gt;, item_cbs_code &lt;int&gt;,</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   feed_type &lt;chr&gt;, supply &lt;dbl&gt;, intake &lt;dbl&gt;, intake_dry_matter &lt;dbl&gt;,</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   loss &lt;dbl&gt;, loss_share &lt;dbl&gt;</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   loss &lt;dbl&gt;, loss_share &lt;dbl&gt;, method_grass_shortage &lt;chr&gt;</span></span>
+<span class="r-in"><span><span class="fu">build_feed_intake_local</span><span class="op">(</span>example <span class="op">=</span> <span class="cn">TRUE</span>, format <span class="op">=</span> <span class="st">"redistribute"</span><span class="op">)</span></span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 4 × 20</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>    year polity_code   reporting_polity_code reporting_polity_name</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>  <span style="text-decoration: underline;">2</span>000 ESP-1800-2025 ESP-1800-2025         Spain                </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">2</span>  <span style="text-decoration: underline;">2</span>000 ESP-1800-2025 ESP-1800-2025         Spain                </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">3</span>  <span style="text-decoration: underline;">2</span>000 ESP-1800-2025 ESP-1800-2025         Spain                </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">4</span>  <span style="text-decoration: underline;">2</span>000 ESP-1800-2025 ESP-1800-2025         Spain                </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 16 more variables: reporting_polity_has_geometry &lt;lgl&gt;, territory &lt;chr&gt;,</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   sub_territory &lt;chr&gt;, livestock_category &lt;chr&gt;, item_cbs_code &lt;int&gt;,</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   feed_group &lt;chr&gt;, feed_quality &lt;chr&gt;, demand_dm_t &lt;dbl&gt;, intake_dm_t &lt;dbl&gt;,</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   scaling_factor &lt;dbl&gt;, hierarchy_level &lt;chr&gt;, requested_item &lt;int&gt;,</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   source_compartment &lt;chr&gt;, fixed_demand &lt;lgl&gt;,</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   method_feed_eligibility &lt;chr&gt;, method_grass_shortage &lt;chr&gt;</span></span>
 </code></pre></div>
     </div>
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>
