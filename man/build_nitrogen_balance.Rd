@@ -22,7 +22,11 @@ wet/dry factors of Table 11.1 (Updated) p. 11.13; \code{"ipcc2019_atl_med"},
 \code{"aguilera"} and \code{"ipcc2006"} are selectable), \code{rice_ef_regime}
 (forwarded to \code{\link[=calculate_soil_n2o]{calculate_soil_n2o()}}, default \code{"all_flooded"};
 \code{"irrigated_flooded"} keeps \code{EF1FR} on irrigated rice and prices rainfed
-rice with \code{EF1}, requiring \code{water_regime} on rice rows), \code{n2o_indirect}
+rice with \code{EF1}, requiring \code{water_regime} on rice rows),
+\code{aguilera_excreta} (forwarded to \code{\link[=calculate_soil_n2o]{calculate_soil_n2o()}}, default
+\code{"species_blend"}; \code{"excreta_other"} restores the pre-whep#1526
+\code{Excreta_other} modifier mapping for pooled grazing excreta under
+\code{n2o = "aguilera"}), \code{n2o_indirect}
 (forwarded to \code{\link[=calculate_indirect_n2o_nh3]{calculate_indirect_n2o_nh3()}}, default \code{"ipcc2019"}, the
 wet/dry EF4 of Table 11.3 (Updated) p. 11.26, or \code{"ipcc2019_atl_med"}),
 \code{leaching} (forwarded to \code{\link[=calculate_n_leaching]{calculate_n_leaching()}}, default
@@ -129,8 +133,8 @@ table is supplied. At polity resolution both must be supplied.
 \code{lpjml_years}, \code{lpjml_grid}, \code{regime_areas}, \code{moisture_regime}, and
 the leaching layers it lists); the balance's own \code{country_grid} and
 \code{carbon_balance} are shared with it. \code{n_loss_driver_methods}: optional
-list of its \code{methods} (\code{som_source}, \code{som_factor}, \code{root_depth}); its
-\code{leaching} is always \code{methods$leaching}.
+list of its \code{methods} (\code{som_source}, \code{som_factor}, \code{root_depth},
+\code{dry_climate}); its \code{leaching} is always \code{methods$leaching}.
 \item \code{n_balance_drivers}: additional per-\verb{(key, fert_type)} driver
 columns \code{\link[=calculate_nh3]{calculate_nh3()}}/\code{\link[=calculate_soil_n2o]{calculate_soil_n2o()}}/
 \code{\link[=calculate_indirect_n2o_nh3]{calculate_indirect_n2o_nh3()}} need beyond \code{n_input_t}/\code{fert_type}

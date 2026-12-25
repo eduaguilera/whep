@@ -146,14 +146,21 @@ calculate_nh3 <- function(x, method = "manner", example = FALSE) {
 #' (Cayuela et al. 2017), selectable where its `irrig_type`/`fert_type`
 #' granularity is available and its regional emission factors apply:
 #' `ef * mf`, `ef` from [n2o_efs_disaggregated] on `(irrig_type, climate)`,
-#' `mf` from [fertiliser_n2o_modifiers] on `(fert_type, climate)`. An
-#' `"Excreta"` row, whose species are carried as a share rather than in its
-#' label, takes `excreta_cpp_share * mf(Excreta_cattle_monog) + (1 -
-#' excreta_cpp_share) * mf(Excreta_other)`, stamped
-#' `"aguilera_excreta_blend"`; a fallback-labelled `"Excreta"` row, which is
+#' `mf` from [fertiliser_n2o_modifiers] on `(fert_type, climate)`. Under the
+#' default `aguilera_excreta = "species_blend"`, an `"Excreta"` row, whose
+#' species are carried as a share rather than in its label, takes
+#' `excreta_cpp_share * mf(Excreta_cattle_monog) + (1 - excreta_cpp_share) *
+#' mf(Excreta_other)` (ATL: 0.60 / 0.30; MED: 0.20 / 0.30), stamped
+#' `"aguilera_excreta_blend"`. Opting into
+#' `aguilera_excreta = "excreta_other"` restores the pre-whep#1526 mapping
+#' where every pooled grazing `"Excreta"` row takes `mf(Excreta_other)` (0.30
+#' on both ATL and MED) regardless of `excreta_cpp_share`, stamped
+#' `"aguilera_excreta_other"`. A fallback-labelled `"Excreta"` row, which is
 #' collected manure applied to the land and not grazing deposition, takes
 #' `mf(Solid)` (0.38 on MED, 0.60 on ATL), stamped
-#' `"aguilera_fallback_applied_manure"`.
+#' `"aguilera_fallback_applied_manure"`, under either `aguilera_excreta`
+#' mode; rows already labelled by species (`"Excreta_cattle_monog"`,
+#' `"Excreta_other"`) keep their own modifier.
 #' `"ipcc2006"` uses the [n2o_efs_ipcc2006]
 #' table (IPCC 2006 Tier 1 defaults, flat 0.010 except flooded rice 0.003),
 #' keyed like `"aguilera"` on `(irrig_type, climate)` with no `mf`. Under
@@ -173,6 +180,15 @@ calculate_nh3 <- function(x, method = "manner", example = FALSE) {
 #' (`whep_missing_water_regime`, also `whep_absent_input`), as does a missing
 #' or unknown value on any such row (`whep_water_regime_value`).
 #' `rice_ef_regime` does not apply to `"ipcc2019_atl_med"` or `"aguilera"`.
+#' `aguilera_excreta` applies only to `"aguilera"` (not `"ipcc2019"`,
+#' `"ipcc2019_atl_med"` or `"ipcc2006"`). Moving pooled grazing excreta from
+#' `"excreta_other"` (pre-whep#1526) to `"species_blend"` changed 2010 global
+#' direct N2O-N under `"aguilera"` (manure and excreta on, SOM mineralisation
+#' off) by +30.7 kt N2O-N (+2.3%, from 1,343.6 kt to 1,374.3 kt): +35.7 kt on
+#' wet (ATL) rows (modifier 0.30 toward 0.60) and -5.0 kt on dry (MED) rows
+#' (modifier 0.30 toward 0.20), all on grassland excreta (whep#1533). Under
+#' `aguilera_excreta = "excreta_other"`, `excreta_cpp_share` is not required
+#' on `"Excreta"` rows.
 #' An excreta row carrying N
 #' without an `excreta_cpp_share` aborts (`whep_excreta_share_missing`), as
 #' does a share outside 0 to 1 (`whep_excreta_share_invalid`) and a share on
@@ -212,6 +228,11 @@ calculate_nh3 <- function(x, method = "manner", example = FALSE) {
 #'   non-excreta rice row) or `"irrigated_flooded"` (irrigated rice keeps
 #'   `EF1FR` while rainfed rice takes `EF1`, an upper-bound sensitivity for
 #'   IPCC 2019 Table 11.1 footnote 7; requires `water_regime` on rice rows).
+#' @param aguilera_excreta How pooled grazing `"Excreta"` rows are priced
+#'   under `method = "aguilera"`: `"species_blend"` (default, blends
+#'   `Excreta_cattle_monog` and `Excreta_other` modifiers by
+#'   `excreta_cpp_share`) or `"excreta_other"` (pre-whep#1526 behaviour,
+#'   applying `Excreta_other` modifiers regardless of `excreta_cpp_share`).
 #' @param example If `TRUE`, return a small fixture instead of computing
 #'   from `x`. Defaults to `FALSE`.
 #' @return `x` with `n2o_direct_n_t` and `method_soil_n2o` appended.
@@ -220,7 +241,8 @@ calculate_nh3 <- function(x, method = "manner", example = FALSE) {
 #'   `"ipcc2019_ef1_rainfed_rice"`, `"ipcc2019_ef3prp_blend"`,
 #'   `"ipcc2019_fallback_applied_manure"`, for `"ipcc2006"` `"ipcc2006"` or
 #'   `"ipcc2006_ef1_rainfed_rice"`, and for `"aguilera"`
-#'   `"aguilera_excreta_blend"` on blended excreta rows and
+#'   `"aguilera_excreta_blend"` on species-blended excreta rows,
+#'   `"aguilera_excreta_other"` on `"excreta_other"` pooled excreta rows and
 #'   `"aguilera_fallback_applied_manure"` on fallback-labelled ones.
 #' @source IPCC (2019) 2019 Refinement to the 2006 IPCC Guidelines for
 #'   National Greenhouse Gas Inventories, Vol 4, Ch 11, Table 11.1
@@ -233,10 +255,12 @@ calculate_soil_n2o <- function(
   x,
   method = c("ipcc2019", "ipcc2019_atl_med", "aguilera", "ipcc2006"),
   rice_ef_regime = c("all_flooded", "irrigated_flooded"),
+  aguilera_excreta = c("species_blend", "excreta_other"),
   example = FALSE
 ) {
   method <- rlang::arg_match(method)
   rice_ef_regime <- rlang::arg_match(rice_ef_regime)
+  aguilera_excreta <- rlang::arg_match(aguilera_excreta)
   if (isTRUE(example)) {
     return(.example_soil_n2o())
   }
@@ -244,7 +268,7 @@ calculate_soil_n2o <- function(
     method,
     ipcc2019 = .soil_n2o_ipcc2019(x, rice_ef_regime),
     ipcc2019_atl_med = .soil_n2o_ipcc2019_atl_med(x),
-    aguilera = .soil_n2o_aguilera(x),
+    aguilera = .soil_n2o_aguilera(x, aguilera_excreta),
     ipcc2006 = .soil_n2o_ipcc2006(x, rice_ef_regime)
   )
 }
@@ -1020,28 +1044,36 @@ calculate_indirect_n2o_nh3 <- function(
 # aguilera: full disaggregated ef * mf, exposed separately so
 # calculate_indirect_n2o_nh3() can reuse the raw ef*mf product without a
 # second EF join.
-.soil_n2o_aguilera <- function(x) {
+.soil_n2o_aguilera <- function(x, aguilera_excreta = "species_blend") {
   fallback <- .n_excreta_fallback(x, x$fert_type)
-  blended <- x$fert_type %in% "Excreta" & !fallback
+  pooled <- x$fert_type %in% "Excreta" & !fallback
+  excreta_stamp <- if (aguilera_excreta == "species_blend") {
+    "aguilera_excreta_blend"
+  } else {
+    "aguilera_excreta_other"
+  }
   x |>
     dplyr::mutate(
-      n2o_direct_n_t = .data$n_input_t * .soil_n2o_ef_mf_aguilera(x),
+      n2o_direct_n_t = .data$n_input_t *
+        .soil_n2o_ef_mf_aguilera(x, aguilera_excreta),
       method_soil_n2o = dplyr::case_when(
         .env$fallback ~ "aguilera_fallback_applied_manure",
-        .env$blended ~ "aguilera_excreta_blend",
+        .env$pooled ~ .env$excreta_stamp,
         .default = "aguilera"
       )
     )
 }
 
 # An "Excreta" row carries its species as `excreta_cpp_share` rather than in
-# its label, so its modifier is the N-weighted blend of the cattle and
-# monogastric row (the CPP animals of IPCC 2019 Table 11.1) and the
-# other-animal row of fertiliser_n2o_modifiers. Rows already labelled by
+# its label. Under "species_blend" (default) its modifier is the N-weighted
+# blend of the cattle and monogastric row (the CPP animals of IPCC 2019
+# Table 11.1) and the other-animal row of fertiliser_n2o_modifiers; under
+# "excreta_other" (pre-whep#1526 behaviour) it takes the Excreta_other
+# modifier regardless of `excreta_cpp_share`. Rows already labelled by
 # species keep their own modifier. A fallback-labelled "Excreta" row carries
 # no species at all and is collected manure applied to the land, not grazing
 # deposition: it takes the Solid modifier of fertiliser_n2o_modifiers.
-.soil_n2o_ef_mf_aguilera <- function(x) {
+.soil_n2o_ef_mf_aguilera <- function(x, aguilera_excreta = "species_blend") {
   ef <- .soil_n2o_ef_disaggregated(x)
   # Any missing factor in the direct-N2O path is unsupported. The source
   # table's ATL non-Tier_1/Flooded rows deliberately carry NA, while every
@@ -1055,7 +1087,8 @@ calculate_indirect_n2o_nh3 <- function(
   }
   fert_type <- .human_legacy_fert_type(x$fert_type)
   fallback <- .n_excreta_fallback(x, fert_type)
-  blended <- fert_type == "Excreta" & !fallback
+  pooled <- fert_type == "Excreta" & !fallback
+  blended <- pooled & aguilera_excreta == "species_blend"
   share <- .n_excreta_share(x, blended, fert_type)
   mf_cpp <- .soil_n2o_mf("Excreta_cattle_monog", x$climate)
   mf_other <- .soil_n2o_mf("Excreta_other", x$climate)
@@ -1063,6 +1096,7 @@ calculate_indirect_n2o_nh3 <- function(
   mf <- dplyr::case_when(
     fallback ~ mf_applied,
     blended ~ share * mf_cpp + (1 - share) * mf_other,
+    pooled ~ mf_other,
     .default = .soil_n2o_mf(fert_type, x$climate)
   )
   .soil_n2o_check_mf(x, mf)

@@ -2588,6 +2588,168 @@ testthat::test_that("rice_ef_regime is validated and wired through build_nitroge
   )
 })
 
+testthat::test_that("aguilera_excreta is validated and wired through build_nitrogen_balance", {
+  defaults <- whep:::.nb_methods(list())
+  testthat::expect_identical(defaults$aguilera_excreta, "species_blend")
+
+  opt <- whep:::.nb_methods(list(aguilera_excreta = "excreta_other"))
+  testthat::expect_identical(opt$aguilera_excreta, "excreta_other")
+  testthat::expect_identical(opt$n2o, "ipcc2019")
+
+  testthat::expect_error(
+    whep:::.nb_methods(list(aguilera_excreta = "legacy")),
+    class = "rlang_error"
+  )
+
+  # Two cells (wet/ATL and dry/MED) carrying grassland excreta (CPP share 0.8)
+  # plus a synthetic cropland row: tests both ATL (+35.7 kt direction) and
+  # MED (-5.0 kt direction) deltas from whep#1533.
+  n_inputs <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~item_cbs_code, ~year, ~fert_type, ~n_input_t, ~excreta_cpp_share, ~method_excreta_species,
+    0.25, 50.25, "ESP-1975-2025", 3000L,          2010L, "excreta",   10,        0.8,                "engine_livestock_category",
+    0.75, 50.25, "ESP-1975-2025", 3000L,          2010L, "excreta",   10,        0.8,                "engine_livestock_category",
+    0.25, 50.25, "ESP-1975-2025", 2511L,          2010L, "synthetic", 10,        NA,                 NA
+  )
+  npp <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~year, ~item_prod_code, ~item_cbs_code, ~area_ha, ~product_dm_t, ~residue_dm_t, ~root_dm_t, ~residue_soil_dm_t,
+    0.25, 50.25, "ESP-1975-2025", 2010L, "15",            2511L,          10,       40,            20,            10,         10
+  )
+  res_dest <- tibble::tibble(
+    lon = double(),
+    lat = double(),
+    polity_code = character(),
+    item_cbs_code = integer(),
+    year = integer(),
+    item_prod_code = character(),
+    residue_dm_t = double(),
+    region_krausmann = character(),
+    region_un_sub = character()
+  )
+  drivers <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~item_cbs_code, ~year, ~fert_type,  ~climate, ~irrig_type, ~moisture_regime,
+    0.25, 50.25, "ESP-1975-2025", 3000L,          2010L, "Excreta",   "ATL",    "Tier_1",    "wet",
+    0.75, 50.25, "ESP-1975-2025", 3000L,          2010L, "Excreta",   "MED",    "Rainfed",   "dry",
+    0.25, 50.25, "ESP-1975-2025", 2511L,          2010L, "Synthetic", "ATL",    "Tier_1",    "wet"
+  )
+  leaching_drivers <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~item_cbs_code, ~year, ~moisture_regime, ~water_regime,
+    0.25, 50.25, "ESP-1975-2025", 3000L,          2010L, "wet",            "rainfed",
+    0.75, 50.25, "ESP-1975-2025", 3000L,          2010L, "dry",            "rainfed",
+    0.25, 50.25, "ESP-1975-2025", 2511L,          2010L, "wet",            "rainfed"
+  )
+  data <- list(
+    n_inputs = n_inputs,
+    npp_n_input = npp,
+    ag_land_support = tibble::tribble(
+      ~lon, ~lat,  ~polity_code,    ~item_cbs_code, ~year, ~land_use,   ~area_ha,
+      0.25, 50.25, "ESP-1975-2025", 3000L,          2010L, "grassland", 10,
+      0.75, 50.25, "ESP-1975-2025", 3000L,          2010L, "grassland", 10,
+      0.25, 50.25, "ESP-1975-2025", 2511L,          2010L, "cropland",  10
+    ),
+    residue_destiny_input = res_dest,
+    n_balance_drivers = drivers,
+    n_balance_leaching_drivers = leaching_drivers
+  )
+  base_methods <- list(
+    nh3 = "ipcc",
+    n2o = "aguilera",
+    n2o_indirect = "ipcc2019_atl_med",
+    leaching = "ipcc_fracleach",
+    regime = "none"
+  )
+  blended <- suppressMessages(whep::build_nitrogen_balance(
+    methods = base_methods,
+    data = data
+  ))
+  blended_explicit <- suppressMessages(whep::build_nitrogen_balance(
+    methods = c(base_methods, list(aguilera_excreta = "species_blend")),
+    data = data
+  ))
+  legacy <- suppressMessages(whep::build_nitrogen_balance(
+    methods = c(base_methods, list(aguilera_excreta = "excreta_other")),
+    data = data
+  ))
+  testthat::expect_identical(blended, blended_explicit)
+
+  atl_b <- dplyr::filter(
+    blended,
+    .data$lon == 0.25,
+    .data$item_cbs_code == 3000L
+  )
+  atl_l <- dplyr::filter(
+    legacy,
+    .data$lon == 0.25,
+    .data$item_cbs_code == 3000L
+  )
+  med_b <- dplyr::filter(
+    blended,
+    .data$lon == 0.75,
+    .data$item_cbs_code == 3000L
+  )
+  med_l <- dplyr::filter(
+    legacy,
+    .data$lon == 0.75,
+    .data$item_cbs_code == 3000L
+  )
+
+  # ATL Tier_1 (ef = 0.010): blend = 0.8 * 0.60 + 0.2 * 0.30 = 0.54 vs 0.30.
+  testthat::expect_equal(
+    atl_b$n2o_direct_n_t,
+    10 * 0.010 * 0.54,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    atl_l$n2o_direct_n_t,
+    10 * 0.010 * 0.30,
+    tolerance = 1e-12
+  )
+  testthat::expect_identical(atl_b$method_soil_n2o, "aguilera_excreta_blend")
+  testthat::expect_identical(atl_l$method_soil_n2o, "aguilera_excreta_other")
+
+  # MED Rainfed (ef = 0.0027): blend = 0.8 * 0.20 + 0.2 * 0.30 = 0.22 vs 0.30.
+  testthat::expect_equal(
+    med_b$n2o_direct_n_t,
+    10 * 0.0027 * 0.22,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    med_l$n2o_direct_n_t,
+    10 * 0.0027 * 0.30,
+    tolerance = 1e-12
+  )
+  testthat::expect_identical(med_b$method_soil_n2o, "aguilera_excreta_blend")
+  testthat::expect_identical(med_l$method_soil_n2o, "aguilera_excreta_other")
+
+  # Non-excreta cropland row is bit-for-bit identical across modes.
+  testthat::expect_identical(
+    dplyr::filter(blended, .data$item_cbs_code == 2511L),
+    dplyr::filter(legacy, .data$item_cbs_code == 2511L)
+  )
+})
+
+testthat::test_that("n_loss_driver_methods dry_climate = 'NA' forwards through build_nitrogen_balance", {
+  data <- .nb_built_driver_data()
+  data$n_loss_driver_methods <- list(dry_climate = "NA")
+
+  # Default IPCC 2019 wet/dry ignores climate and matches dry_climate = "MED".
+  ipcc_unmapped <- suppressMessages(whep::build_nitrogen_balance(
+    methods = .nb_ipcc_methods(),
+    data = data
+  ))
+  testthat::expect_identical(ipcc_unmapped, .nb_built_balance())
+
+  # Aguilera aborts cleanly on the unmapped dry rows rather than assigning MED.
+  testthat::expect_error(
+    suppressMessages(whep::build_nitrogen_balance(
+      methods = .nb_ipcc_methods(
+        n2o = "aguilera",
+        n2o_indirect = "ipcc2019_atl_med"
+      ),
+      data = data
+    ))
+  )
+})
+
 testthat::test_that("image_gnm leaching runs through the balance and closes", {
   data <- .nb_three_year_data()
   # Total runoff of 750, 0 and 375 mm: eq. 5 leaves (1 - 1 x 0.2) of it,

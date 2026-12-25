@@ -440,6 +440,19 @@ testthat::test_that("unknown driver methods are refused", {
   testthat::expect_identical(defaults$leaching, "ipcc_fracleach")
   testthat::expect_identical(defaults$som_factor, "pribyl_2010")
   testthat::expect_identical(defaults$root_depth, "by_regime")
+  testthat::expect_identical(defaults$dry_climate, "MED")
+})
+
+testthat::test_that("meisinger leaching drivers carry dry_climate = 'NA' provenance", {
+  out <- .nlx_build("meisinger_drainage", dry_climate = "NA")
+  wet <- out$moisture_regime == "wet"
+  dry <- out$moisture_regime == "dry"
+  testthat::expect_true(all(out$climate[wet] == "ATL"))
+  testthat::expect_true(all(out$method_climate[wet] == "from_moisture_regime"))
+  testthat::expect_true(all(is.na(out$climate[dry])))
+  testthat::expect_true(all(
+    out$method_climate[dry] == "from_moisture_regime;dry_unmapped"
+  ))
 })
 
 testthat::test_that("a crop row with N and no carbon input is stamped for the balance", {
