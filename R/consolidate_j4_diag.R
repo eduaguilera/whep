@@ -196,19 +196,26 @@ diagnose_precision_pooling <- function(
     source_correlation = source_correlation
   )
 
+  part_tbl <- if (
+    nrow(res_indep) > 0L && !is.null(corr_spec) && corr_spec$has_nonzero
+  ) {
+    .cj4_diag_participating(clean_tbl, cols, cell_keys, priority, dots)
+  }
+
   cells <- .cj4_diag_build_cells(
     res_prio = res_prio,
     res_indep = res_indep,
     res_corr = res_corr,
     cols = cols,
     cell_keys = cell_keys,
-    corr_spec = corr_spec
+    corr_spec = corr_spec,
+    part_tbl = part_tbl
   )
   summary_tbl <- .cj4_diag_build_summary(cells)
 
   list(
-    summary = whep_carry_access(summary_tbl, tbl),
-    cells = whep_carry_access(cells, tbl)
+    summary = whep_carry_access(summary_tbl, tbl, source_correlation),
+    cells = whep_carry_access(cells, tbl, source_correlation)
   )
 }
 
@@ -626,7 +633,7 @@ diagnose_precision_pooling <- function(
     ))
   }
 
-  pos_scale <- max(abs(v[v > 0]))
+  pos_scale <- if (any(v > 0)) max(abs(v[v > 0])) else max(abs(v))
   sd_lin <- pmax(pmax(abs(v), pos_scale) * s, 1e-6)
   lin <- .cj4_combine_linear_corr(v, sd_lin, src, conflict_z, corr_spec)
   list(
@@ -752,7 +759,8 @@ diagnose_precision_pooling <- function(
   res_corr,
   cols,
   cell_keys,
-  corr_spec
+  corr_spec,
+  part_tbl = NULL
 ) {
   key_df <- res_indep[, cell_keys, drop = FALSE]
   n_rows <- nrow(key_df)
@@ -779,9 +787,12 @@ diagnose_precision_pooling <- function(
   out_cols[["sources"]] <- src_chr
   out_cols[["is_overlap"]] <- n_src >= 2L
   out_cols[["has_correlation"]] <- .cj4_diag_cell_has_corr(
-    src_chr,
-    n_src,
-    corr_spec
+    key_df = key_df,
+    n_sources = n_src,
+    part_tbl = part_tbl,
+    cols = cols,
+    cell_keys = cell_keys,
+    corr_spec = corr_spec
   )
   out_cols[["value_priority"]] <- val_prio
   out_cols[["value_indep"]] <- val_indep
@@ -837,28 +848,122 @@ diagnose_precision_pooling <- function(
   tibble::as_tibble(out)
 }
 
-.cj4_diag_cell_has_corr <- function(sources_vec, n_sources, corr_spec) {
-  n <- length(sources_vec)
+.cj4_diag_participating <- function(tbl, cols, cell_keys, priority, dots) {
+  if (nrow(tbl) == 0L) {
+    return(tbl[0L, c(cell_keys, cols$source), drop = FALSE])
+  }
+  priority_scope <- dots$priority_scope %||% "specific"
+  priority_scope <- rlang::arg_match(priority_scope, c("specific", "source"))
+  drop_at <- if ("drop_at" %in% names(dots)) dots[["drop_at"]] else 100L
+  measure <- .cs_merge_opts(
+    dots$measure,
+    list(basis = NULL, penalty = 1000L, exempt = NULL),
+    "measure"
+  )
+  tie_break <- .cs_merge_opts(
+    dots$tie_break,
+    list(
+      coverage = TRUE,
+      coverage_by = NULL,
+      quality_col = NULL,
+      quality_levels = NULL,
+      quality_variants = FALSE
+    ),
+    "tie_break"
+  )
+  work <- .cs_prepare_work(
+    data = tbl,
+    cols = cols,
+    priority = priority,
+    priority_scope = priority_scope,
+    drop_at = drop_at,
+    verbose = FALSE
+  )
+  if (nrow(work) == 0L) {
+    return(work[0L, c(cell_keys, cols$source), drop = FALSE])
+  }
+  work <- .cs_resolve_variants(
+    work,
+    cell_keys,
+    cols,
+    tie_break,
+    verbose = FALSE
+  )
+  work <- .cs_add_effective_rank(work, measure)
+  pool_work <- .cs_filter_measure_pool(work, cell_keys, cols$value)
+  val_num <- as.numeric(pool_work[[cols$value]])
+  src_chr <- as.character(pool_work[[cols$source]])
+  keep <- is.finite(val_num) & !is.na(src_chr)
+  pool_work[keep, c(cell_keys, cols$source), drop = FALSE]
+}
+
+.cj4_diag_cell_has_corr <- function(
+  key_df,
+  n_sources,
+  part_tbl,
+  cols,
+  cell_keys,
+  corr_spec
+) {
+  n <- nrow(key_df)
   out <- rep(FALSE, n)
-  if (n == 0L || is.null(corr_spec) || !corr_spec$has_nonzero) {
+  if (
+    n == 0L ||
+      is.null(part_tbl) ||
+      nrow(part_tbl) == 0L ||
+      is.null(corr_spec) ||
+      !corr_spec$has_nonzero
+  ) {
     return(out)
   }
-  cand <- which(n_sources >= 2L & !is.na(sources_vec))
+  cand <- which(n_sources >= 2L)
   if (length(cand) == 0L) {
     return(out)
   }
-  cand_str <- sources_vec[cand]
-  u_str <- unique(cand_str)
+  nodes <- if (!is.null(corr_spec$nodes)) {
+    corr_spec$nodes
+  } else {
+    sort(unique(corr_spec$sources))
+  }
+  if (length(nodes) < 2L) {
+    return(out)
+  }
+  sid <- data.table::chmatch(as.character(part_tbl[[cols$source]]), nodes)
+  in_corr <- !is.na(sid)
+  if (!any(in_corr)) {
+    return(out)
+  }
+  part_sub <- part_tbl[in_corr, cell_keys, drop = FALSE]
+  c_idx <- vctrs::vec_match(part_sub, key_df[cand, , drop = FALSE])
+  hit <- !is.na(c_idx)
+  if (!any(hit)) {
+    return(out)
+  }
+  dt <- unique(data.table::data.table(.c = c_idx[hit], .s = sid[in_corr][hit]))
+  cnt <- tabulate(dt[[".c"]], nbins = length(cand))
+  keep_pair <- cnt[dt[[".c"]]] >= 2L
+  if (!any(keep_pair)) {
+    return(out)
+  }
+  dt <- dt[keep_pair]
+  data.table::setorderv(dt, c(".c", ".s"))
+  cell_groups <- split(dt[[".s"]], dt[[".c"]])
+  sigs <- vapply(
+    cell_groups,
+    \(ids) paste(ids, collapse = ","),
+    character(1L),
+    USE.NAMES = FALSE
+  )
+  u_sigs <- unique(sigs)
+  u_idx <- match(u_sigs, sigs)
   u_has <- vapply(
-    u_str,
-    function(src_str) {
-      parts <- strsplit(src_str, ",", fixed = TRUE)[[1L]]
-      !is.null(.cj4_build_cell_corr(parts, corr_spec))
-    },
+    u_idx,
+    \(k) !is.null(.cj4_build_cell_corr(nodes[cell_groups[[k]]], corr_spec)),
     logical(1L),
     USE.NAMES = FALSE
   )
-  out[cand] <- u_has[data.table::chmatch(cand_str, u_str)]
+  hit_cells <- as.integer(names(cell_groups))
+  out[cand[hit_cells]] <- u_has[data.table::chmatch(sigs, u_sigs)]
   out
 }
 

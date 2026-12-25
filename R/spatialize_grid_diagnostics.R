@@ -104,6 +104,8 @@ diagnose_grid_polity_shift <- function(
   basis <- .sgp_resolve_basis(area_tbl, geo_col, basis)
   area_col <- .sgp_resolve_area_col(area_tbl, area_col)
   .sgp_check_single_year(area_tbl, "area_tbl")
+  .sgp_check_single_year(centroid_grid, "centroid_grid")
+  .sgp_check_single_year(fraction_grid, "fraction_grid")
 
   if (identical(basis, "cell") && !is.null(cell_weights)) {
     cli::cli_abort(
@@ -396,7 +398,10 @@ diagnose_grid_polity_shift <- function(
       lat_i = as.integer(round(lat_d * 1e6))
     ))
   }
-  list(fast = FALSE, key = sprintf("%.6f_%.6f", lon_d, lat_d))
+  list(
+    fast = FALSE,
+    key = sprintf("%.6f_%.6f", round(lon_d, 6) + 0, round(lat_d, 6) + 0)
+  )
 }
 
 .sgp_local_cell_ids <- function(enc) {
