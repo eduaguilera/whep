@@ -62,7 +62,7 @@ classify_panel_cells <- function(
   )
 
   if (nrow(data) == 0L) {
-    return(.cls_empty_output(data))
+    return(.cls_empty_output(data, val_name))
   }
 
   sort_cols <- c(by_cols, time_name)
@@ -89,11 +89,26 @@ classify_panel_cells <- function(
     is_grp_start <- if (n == 1L) TRUE else c(TRUE, grp_id[-1L] != grp_id[-n])
   }
 
-  has_brk <- any(is_brk_key)
+  time_vec <- as.numeric(sorted[[time_name]])
+  same_time_prev <- if (n == 1L) {
+    FALSE
+  } else {
+    c(FALSE, !is_grp_start[-1L] & (time_vec[-1L] == time_vec[-n]))
+  }
+  if (any(is_brk_key) && any(same_time_prev)) {
+    ts_id <- cumsum(!same_time_prev)
+    ts_has_brk <- logical(ts_id[[n]])
+    ts_has_brk[ts_id[is_brk_key]] <- TRUE
+    is_brk_start <- ts_has_brk[ts_id] & !same_time_prev
+  } else {
+    is_brk_start <- is_brk_key & !same_time_prev
+  }
+
+  has_brk <- any(is_brk_start)
   if (!has_brk) {
     segment_id <- rep(1L, n)
   } else {
-    inc <- is_brk_key & !is_grp_start
+    inc <- is_brk_start & !is_grp_start
     cs <- cumsum(inc)
     grp_starts <- which(is_grp_start)
     segment_id <- 1L + cs - cs[grp_starts][grp_id]
@@ -128,12 +143,11 @@ classify_panel_cells <- function(
     seg_key <- grp_id
     is_seg_start <- is_grp_start
   } else {
-    is_seg_start <- is_grp_start | is_brk_key
+    is_seg_start <- is_grp_start | is_brk_start
     seg_key <- cumsum(is_seg_start)
   }
   seg_starts <- which(is_seg_start)
   seg_ends <- c(seg_starts[-1L] - 1L, n)
-  time_vec <- as.numeric(sorted[[time_name]])
 
   geom <- .cls_gap_geometry_vec(
     time_vec = time_vec,
@@ -200,7 +214,8 @@ classify_panel_cells <- function(
       length(cf_min) != 1L ||
       !is.finite(cf_min) ||
       cf_min < 2 ||
-      cf_min != as.integer(cf_min)
+      cf_min > .Machine$integer.max ||
+      cf_min != floor(cf_min)
   ) {
     cli::cli_abort(
       "{.arg options$carry_forward_min} must be a single integer >= 2."
@@ -228,6 +243,10 @@ classify_panel_cells <- function(
     cli::cli_abort(
       "Column{?s} {.field {missing_cols}} not found in {.arg data}."
     )
+  }
+  val_vec <- data[[val_name]]
+  if (!is.numeric(val_vec) && !(is.logical(val_vec) && all(is.na(val_vec)))) {
+    cli::cli_abort("{.field {val_name}} must be numeric.")
   }
   if (!is.numeric(data[[time_name]])) {
     cli::cli_abort("{.field {time_name}} must be numeric.")
@@ -269,8 +288,9 @@ classify_panel_cells <- function(
   invisible(TRUE)
 }
 
-.cls_empty_output <- function(data) {
+.cls_empty_output <- function(data, val_name) {
   out <- .panel_as_tibble(data)
+  out[[val_name]] <- numeric(0)
   out[["status"]] <- character(0)
   out[["weak_obs"]] <- logical(0)
   out[["segment_id"]] <- integer(0)

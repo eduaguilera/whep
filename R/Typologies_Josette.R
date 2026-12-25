@@ -430,8 +430,10 @@ create_typologies_of_josette <- function(
       Province_name = agg[["Province_name"]],
       SemiNatural_feed_MgN = agg[["SemiNatural_feed_MgN"]],
       Total_feed_MgN = agg[["Total_feed_MgN"]],
-      SemiNatural_feed_share = agg[["SemiNatural_feed_MgN"]] /
+      SemiNatural_feed_share = .typo_safe_div(
+        agg[["SemiNatural_feed_MgN"]],
         agg[["Total_feed_MgN"]]
+      )
     ),
     nrow = nrow(agg)
   )
@@ -507,13 +509,13 @@ create_typologies_of_josette <- function(
   yr_vec <- lu_dt[["Year"]]
   m_lu <- match(yr_vec, lu_yr[["Year"]])
   m_f <- match(yr_vec, f_yr[["Year"]])
-  lu_share <- lu_dt[["LU_total"]] / lu_yr[["LU_total"]][m_lu]
+  lu_share <- .typo_safe_div(lu_dt[["LU_total"]], lu_yr[["LU_total"]][m_lu])
   prod_prov <- lu_share * f_yr[["Production"]][m_f]
   imp_prov <- lu_share * f_yr[["Import"]][m_f]
   exp_prov <- lu_share * f_yr[["Export"]][m_f]
   net_imp <- imp_prov - exp_prov
   dom_net <- prod_prov - exp_prov
-  local_sh <- dom_net / (dom_net + imp_prov)
+  local_sh <- .typo_safe_div(dom_net, dom_net + imp_prov)
 
   out <- tibble::new_tibble(
     list(
@@ -565,7 +567,7 @@ create_typologies_of_josette <- function(
   data.table::set(
     agg,
     j = "Manure_share",
-    value = agg[["MgN_manure"]] / mgn_tot
+    value = .typo_safe_div(agg[["MgN_manure"]], mgn_tot)
   )
   out <- .typo_dt_to_tbl(agg, n_input_df) |>
     dplyr::group_by(.data$Year)
@@ -749,6 +751,26 @@ create_typologies_of_josette <- function(
     )
   )
 
+  if (nrow(df_plot) == 0L) {
+    return(
+      ggplot2::ggplot(
+        df_plot,
+        ggplot2::aes(
+          x = factor(Year),
+          y = N_input_value,
+          fill = N_input_type
+        )
+      ) +
+        ggplot2::labs(
+          title = "Nitrogen Inputs by Typology",
+          x = "Year",
+          y = "Nitrogen Input (GgN)",
+          fill = "Input Type"
+        ) +
+        ggplot2::theme_minimal()
+    )
+  }
+
   p <- ggplot2::ggplot(
     df_plot,
     ggplot2::aes(
@@ -857,7 +879,7 @@ create_typologies_of_josette <- function(
     dplyr::group_by(Year) |>
     dplyr::mutate(
       Total_N_input_all = sum(Total_N_input, na.rm = TRUE),
-      Percent_N_input = (Total_N_input / Total_N_input_all) * 100
+      Percent_N_input = .typo_safe_div(Total_N_input, Total_N_input_all) * 100
     ) |>
     dplyr::ungroup()
 

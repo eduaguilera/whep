@@ -1166,3 +1166,265 @@ testthat::test_that("create_typologies_grafs_spain runs offline with mocks", {
   )
   testthat::expect_equal(nrow(res_map), 2L)
 })
+
+# Regression tests for TU-1, TU-2, TU-3, TU-4 ---------------------------------
+
+testthat::test_that("TU-1: .assign_decision_tree carries RHS restricted access", {
+  mk_r <- function(x) {
+    whep::whep_carry_access(dplyr::mutate(x, data_access = "restricted")) |>
+      dplyr::select(-"data_access")
+  }
+  ld <- tibble::tibble(
+    Year = 1980,
+    Province_name = "Lugo",
+    Livestock_density = 0.5
+  )
+  pr <- tibble::tibble(
+    Year = 1980,
+    Province_name = "Lugo",
+    Productivity_kgN_ha = 80
+  )
+  sn <- tibble::tibble(
+    Year = 1980,
+    Province_name = "Lugo",
+    Semi_nat_share = 0.7
+  )
+  im <- tibble::tibble(
+    Year = 1980,
+    Province_name = "Lugo",
+    Imported_feed_share = 0.2
+  )
+
+  # Unmarked inputs remain unknown
+  out_pub <- whep:::.assign_decision_tree(ld, pr, sn, im, year = 1980)
+  testthat::expect_identical(
+    whep::whep_data_access(out_pub$Typologies),
+    "unknown"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(out_pub$Typologies_all_years),
+    "unknown"
+  )
+
+  # Each RHS table independently propagates "restricted" to both outputs
+  cases <- list(
+    prod = list(ld, mk_r(pr), sn, im),
+    semi = list(ld, pr, mk_r(sn), im),
+    imp = list(ld, pr, sn, mk_r(im))
+  )
+  for (args in cases) {
+    res <- whep:::.assign_decision_tree(
+      args[[1L]],
+      args[[2L]],
+      args[[3L]],
+      args[[4L]],
+      sf_provinces = NULL,
+      year = 1980
+    )
+    testthat::expect_identical(
+      whep::whep_data_access(res$Typologies),
+      "restricted"
+    )
+    testthat::expect_identical(
+      whep::whep_data_access(res$Typologies_all_years),
+      "restricted"
+    )
+  }
+})
+
+testthat::test_that("TU-2: zero denominators return NA_real_ and prevent misclassification", {
+  # .calculate_livestock_density: Area_ha == 0 -> NA_real_, not Inf/NaN
+  ld_tbl <- whep:::.calculate_livestock_density(
+    tibble::tribble(
+      ~Year, ~Province_name, ~LU_total,
+      1980,  "ZeroPos",      10,
+      1980,  "ZeroZero",     0,
+      1980,  "Valid",        25
+    ),
+    tibble::tribble(
+      ~Year, ~Province_name, ~Area_ha,
+      1980,  "ZeroPos",      0,
+      1980,  "ZeroZero",     0,
+      1980,  "Valid",        50
+    )
+  )
+  ld_map <- stats::setNames(ld_tbl$Livestock_density, ld_tbl$Province_name)
+  testthat::expect_true(is.na(ld_map[["ZeroPos"]]))
+  testthat::expect_false(is.nan(ld_map[["ZeroPos"]]))
+  testthat::expect_true(is.na(ld_map[["ZeroZero"]]))
+  testthat::expect_false(is.nan(ld_map[["ZeroZero"]]))
+  testthat::expect_equal(ld_map[["Valid"]], 0.5)
+
+  # Crop productivity returns NA_real_ when cropland area is zero
+  pr_tbl <- whep:::.aggregate_crop_productivity(
+    tibble::tribble(
+      ~Year, ~Province_name, ~LandUse,   ~Prod_MgN, ~Area_ygpit_ha,
+      1980,  "ZeroPos",      "Cropland", 10,        0,
+      1980,  "ZeroZero",     "Cropland", 0,         0,
+      1980,  "Valid",        "Cropland", 3,         50
+    )
+  )
+  pr_map <- stats::setNames(pr_tbl$Productivity_kgN_ha, pr_tbl$Province_name)
+  testthat::expect_true(is.na(pr_map[["ZeroPos"]]))
+  testthat::expect_false(is.nan(pr_map[["ZeroPos"]]))
+  testthat::expect_true(is.na(pr_map[["ZeroZero"]]))
+  testthat::expect_false(is.nan(pr_map[["ZeroZero"]]))
+  testthat::expect_equal(pr_map[["Valid"]], 60)
+
+  # Semi-natural feed share returns NA_real_ when total feed is zero
+  sn_tbl <- whep:::.calculate_semi_nat_feed_share(
+    tibble::tribble(
+      ~Year, ~Province_name, ~Box,                          ~Destiny, ~MgN,
+      1980,  "ZeroZero",     "Semi_natural_agroecosystems", "Feed",   0,
+      1980,  "ZeroCancel",   "Semi_natural_agroecosystems", "Feed",   10,
+      1980,  "ZeroCancel",   "Cropland",                    "Feed",   -10,
+      1980,  "Valid",        "Semi_natural_agroecosystems", "Feed",   30,
+      1980,  "Valid",        "Cropland",                    "Feed",   20
+    )
+  )
+  sn_map <- stats::setNames(sn_tbl$Semi_nat_share, sn_tbl$Province_name)
+  testthat::expect_true(is.na(sn_map[["ZeroZero"]]))
+  testthat::expect_false(is.nan(sn_map[["ZeroZero"]]))
+  testthat::expect_true(is.na(sn_map[["ZeroCancel"]]))
+  testthat::expect_false(is.nan(sn_map[["ZeroCancel"]]))
+  testthat::expect_equal(sn_map[["Valid"]], 0.6)
+
+  # .calculate_feed_import_share: national sum(LU_total) == 0 -> NA_real_
+  fi_tbl <- whep:::.calculate_feed_import_share(
+    tibble::tribble(
+      ~Year, ~Element, ~Destiny, ~Value_destiny,
+      1980,  "Import", "Feed",   100,
+      1981,  "Import", "Feed",   200
+    ),
+    tibble::tribble(
+      ~Year, ~Province_name, ~LU_total,
+      1980,  "ZeroAll",      0,
+      1981,  "Valid",        40
+    )
+  )
+  r80 <- fi_tbl[fi_tbl$Year == 1980, ]
+  testthat::expect_true(is.na(r80$LU_share))
+  testthat::expect_false(is.nan(r80$LU_share))
+  testthat::expect_true(is.na(r80$Feed_import_MgN))
+  testthat::expect_false(is.nan(r80$Feed_import_MgN))
+  r81 <- fi_tbl[fi_tbl$Year == 1981, ]
+  testthat::expect_equal(r81$LU_share, 1)
+  testthat::expect_equal(r81$Feed_import_MgN, 200)
+
+  # .calculate_imported_feed_share: cancelling zero denominator -> NA_real_
+  ifs_zero <- whep:::.calculate_imported_feed_share(
+    tibble::tibble(
+      Year = 1980,
+      Province_name = "Cancel",
+      LU_total = 10,
+      Feed_import_MgN = 10
+    ),
+    tibble::tibble(
+      Year = 1980,
+      Province_name = "Cancel",
+      Domestic_feed_MgN = -10
+    )
+  )
+  testthat::expect_true(is.na(ifs_zero$Imported_feed_share))
+  testthat::expect_false(is.nan(ifs_zero$Imported_feed_share))
+
+  # Downstream decision tree does NOT misclassify zero-area provinces via Inf
+  tree_zero_ld <- whep:::.assign_decision_tree(
+    ld_tbl[ld_tbl$Province_name == "ZeroPos", ],
+    tibble::tibble(
+      Year = 1980,
+      Province_name = "ZeroPos",
+      Productivity_kgN_ha = 80
+    ),
+    tibble::tibble(
+      Year = 1980,
+      Province_name = "ZeroPos",
+      Semi_nat_share = 0.8
+    ),
+    tibble::tibble(
+      Year = 1980,
+      Province_name = "ZeroPos",
+      Imported_feed_share = 0.1
+    ),
+    year = 1980
+  )
+  testthat::expect_true(is.na(tree_zero_ld$Typologies$Typologie))
+
+  tree_zero_pr <- whep:::.assign_decision_tree(
+    tibble::tibble(
+      Year = 1980,
+      Province_name = "ZeroPos",
+      Livestock_density = 0.2
+    ),
+    pr_tbl[pr_tbl$Province_name == "ZeroPos", ],
+    tibble::tibble(
+      Year = 1980,
+      Province_name = "ZeroPos",
+      Semi_nat_share = 0.2
+    ),
+    tibble::tibble(
+      Year = 1980,
+      Province_name = "ZeroPos",
+      Imported_feed_share = 0.1
+    ),
+    year = 1980
+  )
+  testthat::expect_true(is.na(tree_zero_pr$Typologies$Typologie))
+})
+
+testthat::test_that("TU-3: .typo_dt_left_join keeps inputs immutable & schema consistent", {
+  # Caller x_dt and y_dt must not be mutated when numeric key types differ
+  x_int <- data.table::data.table(
+    Year = 2000L,
+    Province_name = "Lugo",
+    shared = 1,
+    x_val = 10
+  )
+  y_dbl <- data.table::data.table(
+    Province_name = "Lugo",
+    y_val = 20,
+    shared = 2,
+    Year = 2000
+  )
+  snap_x <- serialize(x_int, NULL)
+  snap_y <- serialize(y_dbl, NULL)
+
+  j_uniq <- whep:::.typo_dt_left_join(x_int, y_dbl, c("Year", "Province_name"))
+  testthat::expect_identical(serialize(x_int, NULL), snap_x)
+  testthat::expect_identical(serialize(y_dbl, NULL), snap_y)
+  testthat::expect_identical(typeof(x_int$Year), "integer")
+  testthat::expect_identical(
+    names(j_uniq),
+    c("Year", "Province_name", "shared", "x_val", "y_val")
+  )
+  testthat::expect_equal(j_uniq$shared, 2)
+
+  # Duplicate RHS keys keep identical column names/order, no i.<col>, no mutation
+  y_dup <- data.table::data.table(
+    Province_name = c("Lugo", "Lugo"),
+    y_val = c(20, 30),
+    shared = c(2, 3),
+    Year = c(2000, 2000)
+  )
+  snap_yd <- serialize(y_dup, NULL)
+  j_dup <- whep:::.typo_dt_left_join(x_int, y_dup, c("Year", "Province_name"))
+  testthat::expect_identical(serialize(x_int, NULL), snap_x)
+  testthat::expect_identical(serialize(y_dup, NULL), snap_yd)
+  testthat::expect_identical(names(j_dup), names(j_uniq))
+  testthat::expect_false(any(startsWith(names(j_dup), "i.")))
+  testthat::expect_equal(nrow(j_dup), 2L)
+  testthat::expect_equal(j_dup$shared, c(2, 3))
+  testthat::expect_equal(j_dup$y_val, c(20, 30))
+  testthat::expect_equal(j_dup$x_val, c(10, 10))
+})
+
+testthat::test_that("TU-4: .clean_spain_provinces aborts clearly on missing province col", {
+  testthat::expect_error(
+    whep:::.clean_spain_provinces(tibble::tibble(foo = "Madrid")),
+    regexp = "NAME_1.*name.*NAME.*province"
+  )
+  testthat::expect_error(
+    whep:::.clean_spain_provinces(data.frame(foo = "Madrid")),
+    regexp = "NAME_1.*name.*NAME.*province"
+  )
+})
