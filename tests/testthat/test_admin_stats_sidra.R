@@ -449,9 +449,377 @@ testthat::test_that(".sidra_parse_values matches across uniform fast path and ra
   testthat::expect_identical(fast, slow)
 
   # A NULL field in a row parses cleanly to NA_character_ without warning
-  with_null <- payload[1:3]
+  with_null <- payload[seq_len(3L)]
   with_null[[2L]]$D4C <- NULL
   parsed_null <- testthat::expect_silent(whep:::.sidra_parse_values(with_null))
   testthat::expect_true(is.na(parsed_null$item_code[[1L]]))
   testthat::expect_identical(parsed_null$item_code[[2L]], fast$item_code[[2L]])
+})
+
+testthat::test_that("SIDRA invariants hold across all three table fixtures", {
+  fixtures <- list(
+    "5457" = "sidra_5457_pam_states.json",
+    "3939" = "sidra_3939_ppm_herds.json",
+    "94" = "sidra_94_milked_cows.json"
+  )
+  unit_map <- c(area = "ha", production = "tonnes", heads = "heads")
+
+  for (tbl in names(fixtures)) {
+    payload <- sidra_payload(fixtures[[tbl]])
+    stub <- sidra_stub(list(payload))
+    testthat::local_mocked_bindings(
+      .fetch_sidra = stub$fetch,
+      .package = "whep"
+    )
+    out <- whep::read_admin_stats_sidra(tbl, years = 2020L)
+
+    testthat::expect_s3_class(out, "tbl_df")
+    testthat::expect_null(attr(out, ".internal.selfref"))
+    testthat::expect_gt(nrow(out), 0L)
+
+    # Value, flag, and treatment_value are exact complements.
+    is_miss <- is.na(out$value)
+    testthat::expect_identical(is_miss, !is.na(out$value_flag))
+    testthat::expect_identical(is_miss, is.na(out$treatment_value))
+    testthat::expect_true(all(out$treatment_value[!is_miss] == "observed"))
+    testthat::expect_true(all(is.finite(out$value[!is_miss])))
+    testthat::expect_true(all(
+      out$value_flag[is_miss] %in% c("...", "..", "X")
+    ))
+
+    # Quantity deterministically fixes value_unit and indicator_used presence.
+    testthat::expect_identical(
+      unname(unit_map[out$quantity]),
+      out$value_unit
+    )
+    testthat::expect_identical(
+      out$quantity == "heads",
+      is.na(out$indicator_used)
+    )
+    testthat::expect_true(all(out$grain == "admin1"))
+    testthat::expect_true(all(is.na(out$nuts_version)))
+    testthat::expect_true(all(is.na(out$source_version)))
+
+    # Output order is invariant to payload row permutation.
+    perm_idx <- rev(seq_len(length(payload) - 1L)) + 1L
+    perm_payload <- c(payload[1L], payload[perm_idx])
+    stub_perm <- sidra_stub(list(perm_payload))
+    testthat::local_mocked_bindings(
+      .fetch_sidra = stub_perm$fetch,
+      .package = "whep"
+    )
+    out_perm <- whep::read_admin_stats_sidra(tbl, years = 2020L)
+    testthat::expect_identical(
+      dplyr::select(out_perm, -"recorded_at"),
+      dplyr::select(out, -"recorded_at")
+    )
+  }
+})
+
+testthat::test_that("suppression code X and zero/decimal variants parse end to end", {
+  hdr <- list(
+    V = "Valor",
+    D1C = "UF",
+    D1N = "UFN",
+    D2C = "Var",
+    D2N = "VarN",
+    D3C = "Ano",
+    D3N = "AnoN",
+    D4C = "Prod",
+    D4N = "ProdN",
+    MC = "MC",
+    MN = "MN"
+  )
+  mk_row <- function(uf, item, val, mc = "1006", mn = "Hectares") {
+    list(
+      V = val,
+      D1C = uf,
+      D1N = paste0("UF_", uf),
+      D2C = "216",
+      D2N = "Area colhida",
+      D3C = "2020",
+      D3N = "2020",
+      D4C = item,
+      D4N = paste0("Crop_", item),
+      MC = mc,
+      MN = mn
+    )
+  }
+  payload <- list(
+    hdr,
+    mk_row("11", "40101", "1250"),
+    mk_row("11", "40102", "12.75"),
+    mk_row("11", "40103", "-", mc = "", mn = ""),
+    mk_row("11", "40104", "0"),
+    mk_row("11", "40105", "0.0"),
+    mk_row("11", "40106", "..."),
+    mk_row("11", "40107", "..", mc = "", mn = ""),
+    mk_row("11", "40108", "X", mc = "", mn = "")
+  )
+  stub <- sidra_stub(list(payload))
+  testthat::local_mocked_bindings(
+    .fetch_sidra = stub$fetch,
+    .package = "whep"
+  )
+
+  out <- whep::read_admin_stats_sidra("5457", years = 2020L)
+
+  testthat::expect_identical(nrow(out), 8L)
+  by_item <- stats::setNames(seq_len(nrow(out)), out$source_native_item_code)
+  testthat::expect_equal(out$value[[by_item[["40101"]]]], 1250)
+  testthat::expect_equal(out$value[[by_item[["40102"]]]], 12.75)
+  testthat::expect_equal(out$value[[by_item[["40103"]]]], 0)
+  testthat::expect_true(is.na(out$value_flag[[by_item[["40103"]]]]))
+  testthat::expect_identical(
+    out$treatment_value[[by_item[["40103"]]]],
+    "observed"
+  )
+  testthat::expect_equal(out$value[[by_item[["40104"]]]], 0)
+  testthat::expect_equal(out$value[[by_item[["40105"]]]], 0)
+  testthat::expect_identical(out$value_flag[[by_item[["40106"]]]], "...")
+  testthat::expect_identical(out$value_flag[[by_item[["40107"]]]], "..")
+  testthat::expect_identical(out$value_flag[[by_item[["40108"]]]], "X")
+  testthat::expect_true(is.na(out$value[[by_item[["40108"]]]]))
+  testthat::expect_true(is.na(out$treatment_value[[by_item[["40108"]]]]))
+})
+
+testthat::test_that(".sidra_parse_value_codes covers empty, signed, and invalid tokens", {
+  empty <- whep:::.sidra_parse_value_codes(character(0L))
+  testthat::expect_identical(empty$value, numeric(0L))
+  testthat::expect_identical(empty$flag, character(0L))
+
+  signed <- whep:::.sidra_parse_value_codes(c("-0", "-5", "-3.25", "0"))
+  testthat::expect_equal(signed$value, c(0, -5, -3.25, 0))
+  testthat::expect_true(all(is.na(signed$flag)))
+
+  bad_tokens <- list("", NA_character_, "1e5", " 10", "1,000", "Inf", "NaN")
+  for (tok in bad_tokens) {
+    testthat::expect_error(
+      whep:::.sidra_parse_value_codes(tok),
+      class = "rlang_error"
+    )
+  }
+})
+
+testthat::test_that("read_admin_stats_sidra validates arguments and pages cleanly", {
+  payload_94 <- sidra_payload("sidra_94_milked_cows.json")
+  stub <- sidra_stub(list(payload_94))
+  testthat::local_mocked_bindings(
+    .fetch_sidra = stub$fetch,
+    .package = "whep"
+  )
+
+  # Invalid table, years, items, and years_per_request abort cleanly.
+  testthat::expect_error(
+    whep::read_admin_stats_sidra("9999", years = 2020L),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::read_admin_stats_sidra(5457L, years = 2020L),
+    class = "rlang_error"
+  )
+  for (bad_yr in list("2020", numeric(0L), NA_real_, c(2020, NA), NaN)) {
+    testthat::expect_error(
+      whep::read_admin_stats_sidra("94", years = bad_yr),
+      class = "rlang_error"
+    )
+  }
+  for (bad_items in list(character(0L), 40122L)) {
+    testthat::expect_error(
+      whep::read_admin_stats_sidra("5457", years = 2020L, items = bad_items),
+      class = "rlang_error"
+    )
+  }
+  for (bad_blk in list(0L, -3L, "5", c(1L, 2L))) {
+    testthat::expect_error(
+      whep::read_admin_stats_sidra(
+        "94",
+        years = 2020L,
+        years_per_request = bad_blk
+      ),
+      class = "rlang_error"
+    )
+  }
+
+  # Pre-1988 warning applies only to table 5457, never to 3939 or 94.
+  testthat::expect_no_warning(
+    whep::read_admin_stats_sidra("94", years = 1974L:1985L)
+  )
+  stub_3939 <- sidra_stub(list(sidra_payload("sidra_3939_ppm_herds.json")))
+  testthat::local_mocked_bindings(
+    .fetch_sidra = stub_3939$fetch,
+    .package = "whep"
+  )
+  testthat::expect_no_warning(
+    whep::read_admin_stats_sidra("3939", years = 1974L:1985L)
+  )
+
+  # Duplicate and unsorted years deduplicate and sort in the request URL.
+  stub_dedup <- sidra_stub(list(payload_94))
+  testthat::local_mocked_bindings(
+    .fetch_sidra = stub_dedup$fetch,
+    .package = "whep"
+  )
+  whep::read_admin_stats_sidra("94", years = c(2020L, 1990L, 2020L))
+  testthat::expect_length(stub_dedup$urls, 1L)
+  testthat::expect_true(grepl("/p/1990,2020\\?", stub_dedup$urls[[1L]]))
+
+  # Default years = NULL starts at 1974 and pages without hitting network.
+  stub_null <- sidra_stub(list(sidra_header_only(payload_94)))
+  testthat::local_mocked_bindings(
+    .fetch_sidra = stub_null$fetch,
+    .package = "whep"
+  )
+  out_null <- whep::read_admin_stats_sidra("94", years = NULL)
+  testthat::expect_identical(nrow(out_null), 0L)
+  testthat::expect_true(grepl("/p/1974,", stub_null$urls[[1L]]))
+  cur_yr <- as.integer(format(Sys.Date(), "%Y"))
+  expected_blocks <- ceiling((cur_yr - 1974L + 1L) / 25L)
+  testthat::expect_length(stub_null$urls, expected_blocks)
+})
+
+testthat::test_that("SIDRA rejects unknown variables, handles single-row/numeric/ragged payloads and HTTP errors", {
+  hdr <- list(
+    V = "Valor",
+    D1C = "UF",
+    D1N = "UFN",
+    D2C = "Var",
+    D2N = "VarN",
+    D3C = "Ano",
+    D3N = "AnoN",
+    D4C = "Prod",
+    D4N = "ProdN",
+    MC = "MC",
+    MN = "MN"
+  )
+
+  # Unknown variable code aborts.
+  bad_var <- list(
+    hdr,
+    list(
+      V = "10",
+      D1C = "11",
+      D1N = "RO",
+      D2C = "9999",
+      D2N = "Unknown",
+      D3C = "2020",
+      D3N = "2020",
+      D4C = "40122",
+      D4N = "Soja",
+      MC = "1006",
+      MN = "Hectares"
+    )
+  )
+  stub_bad <- sidra_stub(list(bad_var))
+  testthat::local_mocked_bindings(
+    .fetch_sidra = stub_bad$fetch,
+    .package = "whep"
+  )
+  testthat::expect_error(
+    whep::read_admin_stats_sidra("5457", years = 2020L),
+    class = "rlang_error"
+  )
+
+  # Single-row payload with numeric V matches string V identically.
+  row_str <- list(
+    V = "42",
+    D1C = "35",
+    D1N = "Sao Paulo",
+    D2C = "216",
+    D2N = "Area colhida",
+    D3C = "2020",
+    D3N = "2020",
+    D4C = "40122",
+    D4N = "Soja",
+    MC = "1006",
+    MN = "Hectares"
+  )
+  row_num <- row_str
+  row_num$V <- 42
+  stub_single <- sidra_stub(list(list(hdr, row_str), list(hdr, row_num)))
+  testthat::local_mocked_bindings(
+    .fetch_sidra = stub_single$fetch,
+    .package = "whep"
+  )
+  out_str <- whep::read_admin_stats_sidra("5457", years = 2020L)
+  out_num <- whep::read_admin_stats_sidra("5457", years = 2020L)
+  testthat::expect_identical(nrow(out_str), 1L)
+  testthat::expect_null(attr(out_str, ".internal.selfref"))
+  testthat::expect_identical(
+    dplyr::select(out_str, -"recorded_at"),
+    dplyr::select(out_num, -"recorded_at")
+  )
+
+  # Ragged payload omitting D4C/D4N on one row falls back to variable name.
+  row_no_item <- row_str[setdiff(names(row_str), c("D4C", "D4N"))]
+  row_no_item$D1C <- "41"
+  stub_rag <- sidra_stub(list(list(hdr, row_str, row_no_item)))
+  testthat::local_mocked_bindings(
+    .fetch_sidra = stub_rag$fetch,
+    .package = "whep"
+  )
+  out_rag <- whep::read_admin_stats_sidra("5457", years = 2020L)
+  testthat::expect_identical(nrow(out_rag), 2L)
+  missing_row <- out_rag[out_rag$source_native_unit_id == "41", ]
+  testthat::expect_true(is.na(missing_row$source_native_item_code))
+  testthat::expect_identical(
+    missing_row$source_native_item_name,
+    "Area colhida"
+  )
+
+  # Multi-block concatenation conserves exact row count and sorts by year.
+  row_2019 <- row_str
+  row_2019$D3C <- "2019"
+  row_2019$D3N <- "2019"
+  row_2021 <- row_str
+  row_2021$D3C <- "2021"
+  row_2021$D3N <- "2021"
+  stub_multi <- sidra_stub(list(
+    list(hdr, row_2021),
+    list(hdr, row_2019),
+    list(hdr, row_str)
+  ))
+  testthat::local_mocked_bindings(
+    .fetch_sidra = stub_multi$fetch,
+    .package = "whep"
+  )
+  out_multi <- whep::read_admin_stats_sidra(
+    "5457",
+    years = 2019L:2021L,
+    years_per_request = 1L
+  )
+  testthat::expect_length(stub_multi$urls, 3L)
+  testthat::expect_identical(out_multi$year, c(2019L, 2020L, 2021L))
+
+  # .sidra_add_variable_spec preserves restricted provenance from raw.
+  raw_restr <- whep::whep_carry_access(
+    whep:::.sidra_parse_values(list(hdr, row_str)),
+    tibble::tibble(data_access = "restricted")
+  )
+  spec_5457 <- whep:::.sidra_table_spec("5457")
+  joined_restr <- whep:::.sidra_add_variable_spec(raw_restr, spec_5457)
+  testthat::expect_identical(whep::whep_data_access(joined_restr), "restricted")
+})
+
+testthat::test_that(".fetch_sidra aborts with status and body on HTTP error and returns parsed body on success", {
+  testthat::local_mocked_bindings(
+    GET = function(url) structure(list(status_code = 400L), class = "response"),
+    http_error = function(x) TRUE,
+    status_code = function(x) 400L,
+    content = function(x, ...) "excedeu o limite: 50000",
+    .package = "httr"
+  )
+  testthat::expect_error(
+    whep:::.fetch_sidra("https://example.invalid/sidra"),
+    "50000"
+  )
+
+  testthat::local_mocked_bindings(
+    GET = function(url) structure(list(status_code = 200L), class = "response"),
+    http_error = function(x) FALSE,
+    content = function(x, ...) list(list(V = "Valor")),
+    .package = "httr"
+  )
+  parsed <- whep:::.fetch_sidra("https://example.invalid/sidra")
+  testthat::expect_identical(parsed, list(list(V = "Valor")))
 })
