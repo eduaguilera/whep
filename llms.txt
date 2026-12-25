@@ -394,6 +394,8 @@ comparison.
   : Prepare crop inputs on source reporting polities
 - [`build_gridded_landuse()`](https://eduaguilera.github.io/whep/reference/build_gridded_landuse.md)
   : Build gridded landuse dataset
+- [`build_gridded_crop_yield()`](https://eduaguilera.github.io/whep/reference/build_gridded_crop_yield.md)
+  : Build mass-conserving gridded crop yields
 - [`build_gridded_livestock()`](https://eduaguilera.github.io/whep/reference/build_gridded_livestock.md)
   : Build gridded livestock dataset
 - [`read_glw_density()`](https://eduaguilera.github.io/whep/reference/read_glw_density.md)
