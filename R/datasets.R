@@ -717,6 +717,22 @@
 #' with the larger FAOSTAT harvested area (2010: linseed 2.35 Mha against
 #' flax 0.22 Mha; true hemp 0.051 Mha against hempseed 0.005 Mha).
 #'
+#' Three harvested-area groups are deliberately excluded from gridded cropland:
+#' - **16 FAOSTAT forage crops** (`636`-`649`, `651`, `655`; commodity-balance
+#'   items `2000`-`2003`; 83.68 Mha in 2010), excluded pending the science
+#'   decision in `whep#1372`. While absent from `cft_mapping`,
+#'   [build_soil_carbon_inputs()] and [spatialize_country_n_to_crops()] place
+#'   their carbon and nitrogen fluxes via the static pooled Monfreda et al.
+#'   (2008) `spatialize-fodder-patterns` pin instead of
+#'   [build_gridded_landuse()].
+#' - **Temporary grassland** (`996`; commodity-balance item `3002`; 9.23 Mha in
+#'   2010 across 26 European polities from `EuropeAgriDB`), which has no
+#'   EarthStat raster, is excluded from the crop NPP, nitrogen, and soil-carbon
+#'   chains alongside permanent grassland, and is handled on the grassland side
+#'   (`whep#342`, `whep#1372`).
+#' - **Permanent pasture (`3001`) and rangeland (`3002`)**, gridded separately
+#'   via `spatialize-gridded-pasture` rather than as cropland.
+#'
 #' @format
 #' A tibble with one row per mapped FAOSTAT item. Columns:
 #' - `item_prod_code`: Integer FAOSTAT item code.
