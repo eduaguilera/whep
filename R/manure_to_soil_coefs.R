@@ -17,14 +17,10 @@
 #' and `notes`.
 #' @noRd
 .species_taxonomy_bridge <- function() {
-  system.file(
-    "extdata",
-    "feed",
-    "species_taxonomy_bridge.csv",
-    package = "whep"
-  ) |>
-    data.table::fread(na.strings = "") |>
-    tibble::as_tibble()
+  .mtsc_read_csv(
+    c("extdata", "feed", "species_taxonomy_bridge.csv"),
+    na_strings = ""
+  )
 }
 
 #' Feed nitrogen content per CBS feed item (kg N / kg DM).
@@ -39,21 +35,28 @@
   items = whep::items_full,
   coefs = whep::whep_coef_table("bio_coefs")
 ) {
-  coef_n <- tibble::as_tibble(coefs) |>
+  .mtsc_check_cols(items, c("item_cbs_code", "Name_biomass"), "items")
+  .mtsc_check_cols(coefs, c("name_biomass", "product_n_kgdm"), "coefs")
+  coef_n <- .mtsc_as_tibble(coefs) |>
     dplyr::transmute(
       name_biomass = .data$name_biomass,
       feed_n_kgn_kgdm = .data$product_n_kgdm
     ) |>
+    dplyr::filter(
+      !is.na(.data$name_biomass),
+      !is.na(.data$feed_n_kgn_kgdm)
+    ) |>
     dplyr::distinct(.data$name_biomass, .keep_all = TRUE)
 
-  tibble::as_tibble(items) |>
+  out <- .mtsc_as_tibble(items) |>
     dplyr::transmute(
       item_cbs_code = as.integer(.data$item_cbs_code),
       name_biomass = .data$Name_biomass
     ) |>
     dplyr::filter(!is.na(.data$item_cbs_code)) |>
     dplyr::distinct(.data$item_cbs_code, .keep_all = TRUE) |>
-    dplyr::left_join(coef_n, by = "name_biomass")
+    dplyr::left_join(coef_n, by = "name_biomass", na_matches = "never")
+  whep_carry_access(out, items, coefs)
 }
 
 #' Manure C:N and humification per species x manure type.
@@ -68,7 +71,17 @@
 #' [estimate_n_excretion()] now takes carbon from the volatile solids instead.
 #' @noRd
 .manure_cn_coefs <- function(coefs = whep::whep_coef_table("bio_coefs")) {
-  tibble::as_tibble(coefs) |>
+  .mtsc_check_cols(
+    coefs,
+    c(
+      "category",
+      "name_biomass",
+      "residue_c_n_ratio",
+      "residue_humified_c_kgc"
+    ),
+    "coefs"
+  )
+  out <- .mtsc_as_tibble(coefs) |>
     dplyr::filter(
       .data$category %in% c("Solid", "Liquid", "Excreta", "Urban")
     ) |>
@@ -78,6 +91,7 @@
       cn_ratio = .data$residue_c_n_ratio,
       humified_c_kgc = .data$residue_humified_c_kgc
     )
+  whep_carry_access(out, coefs)
 }
 
 #' Nitrogen content of grazed forage (kg N / kg DM).
@@ -128,13 +142,18 @@
 
 # GLEAM 3.0 Supplement S1 Tab. S.3.3 grass N content, read from the shipped
 # table rather than transcribed, so the coefficient stays traceable to its data.
-.gleam_grass_n <- function(method) {
-  tbl <- tibble::as_tibble(whep::gleam_feed_digestibility)
+.gleam_grass_n <- function(method, tbl = whep::gleam_feed_digestibility) {
+  method <- rlang::arg_match(
+    method,
+    c("gleam_grass_fresh", "gleam_grass_hay", "gleam_grass_mean")
+  )
+  tbl <- .mtsc_as_tibble(tbl)
   vals <- purrr::map_dbl(c("GRASSF", "GRASSH"), function(mat) {
-    v <- unique(tbl$n_content_g_kg[tbl$material == mat])
-    if (length(v) != 1 || is.na(v)) {
+    keep <- !is.na(tbl$material) & tbl$material == mat
+    v <- unique(tbl$n_content_g_kg[keep])
+    if (length(v) != 1L || !is.numeric(v) || !is.finite(v) || v < 0) {
       cli::cli_abort(
-        "No single GLEAM nitrogen content for feed material {.val {mat}}."
+        "No single valid GLEAM nitrogen content for feed material {.val {mat}}."
       )
     }
     v / 1000
@@ -150,13 +169,14 @@
 # The `Grass` rows of bio_coefs (item_prod_code 996 / 3001 / 3002) all carry the
 # same product_n_kgdm; abort rather than silently pick one if they diverge.
 .bio_coefs_grass_n <- function() {
-  v <- whep::whep_coef_table("bio_coefs") |>
+  v <- .mtsc_as_tibble(whep::whep_coef_table("bio_coefs")) |>
     dplyr::filter(.data$name_biomass == "Grass") |>
     dplyr::pull("product_n_kgdm") |>
     unique()
-  if (length(v) != 1 || is.na(v)) {
+  if (length(v) != 1L || !is.numeric(v) || !is.finite(v) || v < 0) {
     cli::cli_abort(
-      "Expected one {.field product_n_kgdm} for {.val Grass} in bio_coefs."
+      "Expected one valid {.field product_n_kgdm} for {.val Grass}
+       in bio_coefs."
     )
   }
   v
@@ -173,14 +193,10 @@
 #' (its losses enter the soil-deposition pathway, not management).
 #' @noRd
 .manure_loss_fractions <- function() {
-  system.file(
-    "extdata",
-    "manure",
-    "manure_loss_fractions.csv",
-    package = "whep"
-  ) |>
-    data.table::fread(na.strings = c("NA", "")) |>
-    tibble::as_tibble()
+  .mtsc_read_csv(
+    c("extdata", "manure", "manure_loss_fractions.csv"),
+    na_strings = c("NA", "")
+  )
 }
 
 #' Ratio of dinitrogen (N2) to nitrous-oxide (N2O) N lost in manure storage.
@@ -201,11 +217,17 @@
 #' not in any IPCC source.) `NA` MAT returns `NA`.
 #' @noRd
 .climate_zone_from_mat <- function(mat_c) {
+  if (!is.numeric(mat_c) && !(is.logical(mat_c) && all(is.na(mat_c)))) {
+    cli::cli_abort(
+      "{.arg mat_c} must be a numeric vector of temperatures in deg C."
+    )
+  }
+  mat_num <- as.numeric(mat_c)
   dplyr::case_when(
-    is.na(mat_c) ~ NA_character_,
-    mat_c <= 10 ~ "Cool",
-    mat_c <= 18 ~ "Temperate",
-    TRUE ~ "Warm"
+    !is.finite(mat_num) ~ NA_character_,
+    mat_num <= 10 ~ "Cool",
+    mat_num <= 18 ~ "Temperate",
+    .default = "Warm"
   )
 }
 
@@ -216,12 +238,36 @@
 #' modeled-v1 provenance backbone (afse data-validation framework).
 #' @noRd
 .manure_to_soil_sources <- function() {
-  system.file(
-    "extdata",
-    "manure",
-    "manure_to_soil_sources.csv",
-    package = "whep"
-  ) |>
-    data.table::fread(na.strings = c("NA", "")) |>
-    tibble::as_tibble()
+  .mtsc_read_csv(
+    c("extdata", "manure", "manure_to_soil_sources.csv"),
+    na_strings = c("NA", "")
+  )
+}
+
+# Internal helpers ----
+
+.mtsc_as_tibble <- function(x) {
+  out <- tibble::new_tibble(.subset(x, seq_along(x)), nrow = nrow(x))
+  whep_carry_access(out, x)
+}
+
+.mtsc_read_csv <- function(parts, na_strings) {
+  path <- do.call(system.file, c(as.list(parts), list(package = "whep")))
+  if (!nzchar(path) || !file.exists(path)) {
+    rel <- paste(parts, collapse = "/")
+    cli::cli_abort("Coefficient file {.val {rel}} not found.")
+  }
+  dt <- data.table::fread(path, na.strings = na_strings)
+  tibble::new_tibble(.subset(dt, seq_along(dt)), nrow = nrow(dt))
+}
+
+.mtsc_check_cols <- function(x, req, arg) {
+  if (!is.data.frame(x)) {
+    cli::cli_abort("{.arg {arg}} must be a data frame.")
+  }
+  miss <- req[!purrr::map_lgl(req, ~ rlang::has_name(x, .x))]
+  if (length(miss) > 0L) {
+    cli::cli_abort("{.arg {arg}} is missing column{?s}: {.val {miss}}.")
+  }
+  invisible(NULL)
 }
