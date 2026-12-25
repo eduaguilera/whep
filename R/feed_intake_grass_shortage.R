@@ -106,7 +106,12 @@ diagnose_grass_shortage <- function(
     nrow(local_intake) == 0L &&
       (is.null(national_intake) || nrow(national_intake) == 0L)
   ) {
-    return(.empty_grass_shortage_diag())
+    return(whep_carry_access(
+      .empty_grass_shortage_diag(),
+      local_intake,
+      national_intake,
+      grass_availability
+    ))
   }
   out <- if (schema == "redistribute") {
     .diag_local_redistribute(local_intake)
@@ -116,7 +121,8 @@ diagnose_grass_shortage <- function(
   out <- .diag_join_national(out, national_intake)
   out <- .diag_join_grass_avail(out, grass_availability)
   out <- dplyr::arrange(out, .data$year, .data$polity_code)
-  dplyr::select(out, dplyr::all_of(names(.empty_grass_shortage_diag())))
+  out <- dplyr::select(out, dplyr::all_of(names(.empty_grass_shortage_diag())))
+  whep_carry_access(out, local_intake, national_intake, grass_availability)
 }
 
 # ---- Grass shortage policy engine (whep#1864) -------------------------------
@@ -149,13 +155,33 @@ diagnose_grass_shortage <- function(
 ) {
   method <- rlang::arg_match(method, .grass_shortage_methods())
   if (method == "drop" || nrow(result) == 0L) {
-    return(result)
+    return(whep_carry_access(result, grass_availability))
   }
-  unmet <- .shortage_remaining_unmet(result)
+  s_idx <- which(
+    !is.na(result$feed_quality) &
+      result$feed_quality == "grass" &
+      is.na(result$item_cbs_code) &
+      !is.na(result$hierarchy_level) &
+      result$hierarchy_level == "6_grassland_unlimited"
+  )
+  if (length(s_idx) == 0L) {
+    return(whep_carry_access(result, grass_availability))
+  }
+  b_idx <- which(
+    !is.na(result$hierarchy_level) &
+      result$hierarchy_level == "8_grass_border_grazing"
+  )
+  unmet <- .shortage_remaining_unmet(result, s_idx = s_idx, b_idx = b_idx)
   if (nrow(unmet) == 0L) {
-    return(result)
+    return(whep_carry_access(result, grass_availability))
   }
-  spare <- .shortage_cell_spare(result, grass_availability, border_donated)
+  spare <- .shortage_cell_spare(
+    result,
+    grass_availability,
+    border_donated,
+    s_idx = s_idx,
+    b_idx = b_idx
+  )
   room <- .shortage_polity_room_rows(unmet, spare, result)
   parts <- list(result)
   if (nrow(room$rows) > 0L) {
@@ -168,23 +194,29 @@ diagnose_grass_shortage <- function(
     }
   }
   if (length(parts) == 1L) {
-    return(result)
+    return(whep_carry_access(result, grass_availability))
   }
-  dplyr::bind_rows(parts)
+  combined <- data.table::rbindlist(parts, use.names = TRUE, fill = TRUE)
+  whep_carry_access(.rf_dt_to_tibble(combined), result, grass_availability)
 }
 
 # Unmet grass demand remaining per (year, territory, sub_territory,
 # livestock_category) after cell capping, non-grass substitutes, and border
 # grazing.
-.shortage_remaining_unmet <- function(result) {
-  is_sink <- result$feed_quality == "grass" &
-    is.na(result$item_cbs_code) &
-    result$hierarchy_level == "6_grassland_unlimited"
-  if (!any(is_sink)) {
+.shortage_remaining_unmet <- function(result, s_idx = NULL, b_idx = NULL) {
+  if (is.null(s_idx)) {
+    s_idx <- which(
+      !is.na(result$feed_quality) &
+        result$feed_quality == "grass" &
+        is.na(result$item_cbs_code) &
+        !is.na(result$hierarchy_level) &
+        result$hierarchy_level == "6_grassland_unlimited"
+    )
+  }
+  if (length(s_idx) == 0L) {
     return(.empty_shortage_unmet())
   }
-  s_idx <- which(is_sink)
-  s_dt <- data.table::data.table(
+  s_dt <- data.table::setDT(list(
     year = as.integer(result$year[s_idx]),
     territory = as.character(result$territory[s_idx]),
     sub_territory = as.character(result$sub_territory[s_idx]),
@@ -193,20 +225,24 @@ diagnose_grass_shortage <- function(
       result$demand_dm_t[s_idx],
       result$scaling_factor[s_idx]
     )
-  )
+  ))
   keys <- c("year", "territory", "sub_territory", "livestock_category")
   unmet_dt <- s_dt[, .(.gs_unmet = sum(.gs_unmet, na.rm = TRUE)), by = keys]
 
-  is_border <- result$hierarchy_level == "8_grass_border_grazing"
-  if (any(is_border)) {
-    b_idx <- which(is_border)
-    b_dt <- data.table::data.table(
+  if (is.null(b_idx)) {
+    b_idx <- which(
+      !is.na(result$hierarchy_level) &
+        result$hierarchy_level == "8_grass_border_grazing"
+    )
+  }
+  if (length(b_idx) > 0L) {
+    b_dt <- data.table::setDT(list(
       year = as.integer(result$year[b_idx]),
       territory = as.character(result$territory[b_idx]),
       sub_territory = as.character(result$sub_territory[b_idx]),
       livestock_category = as.character(result$livestock_category[b_idx]),
       .gs_border = as.numeric(result$intake_dm_t[b_idx])
-    )[, .(.gs_border = sum(.gs_border, na.rm = TRUE)), by = keys]
+    ))[, .(.gs_border = sum(.gs_border, na.rm = TRUE)), by = keys]
     unmet_dt <- b_dt[unmet_dt, on = keys]
     unmet_dt[,
       .gs_unmet := pmax(0, .gs_unmet - data.table::fcoalesce(.gs_border, 0))
@@ -217,11 +253,11 @@ diagnose_grass_shortage <- function(
   if (nrow(unmet_dt) == 0L) {
     return(.empty_shortage_unmet())
   }
-  tibble::as_tibble(as.list(unmet_dt))
+  unmet_dt
 }
 
 .empty_shortage_unmet <- function() {
-  tibble::tibble(
+  data.table::data.table(
     year = integer(),
     territory = character(),
     sub_territory = character(),
@@ -234,7 +270,13 @@ diagnose_grass_shortage <- function(
 # in `grass_availability`, net of own-cell grazing (`6_grassland_unlimited`)
 # and neighbour donations (`8_grass_border_grazing`). Starting from
 # `grass_availability` includes animal-free grassland cells in the same polity.
-.shortage_cell_spare <- function(result, grass_availability, border_donated) {
+.shortage_cell_spare <- function(
+  result,
+  grass_availability,
+  border_donated,
+  s_idx = NULL,
+  b_idx = NULL
+) {
   if (is.null(grass_availability) || nrow(grass_availability) == 0L) {
     return(.empty_shortage_spare())
   }
@@ -243,52 +285,64 @@ diagnose_grass_shortage <- function(
     return(.empty_shortage_spare())
   }
   cell_keys <- c("year", "territory", "sub_territory")
-  ga_dt <- data.table::data.table(
+  ga_dt <- data.table::setDT(list(
     year = as.integer(ga$year),
     territory = as.character(ga$territory),
     sub_territory = as.character(ga$sub_territory),
     .gs_ceil = as.numeric(ga$grass_avail_dm_t)
-  )[, .(.gs_ceil = sum(.gs_ceil, na.rm = TRUE)), by = cell_keys]
+  ))[, .(.gs_ceil = sum(.gs_ceil, na.rm = TRUE)), by = cell_keys]
 
-  is_sink <- result$feed_quality == "grass" &
-    is.na(result$item_cbs_code) &
-    result$hierarchy_level == "6_grassland_unlimited"
-  if (any(is_sink)) {
-    s_idx <- which(is_sink)
-    used_dt <- data.table::data.table(
+  if (is.null(s_idx)) {
+    s_idx <- which(
+      !is.na(result$feed_quality) &
+        result$feed_quality == "grass" &
+        is.na(result$item_cbs_code) &
+        !is.na(result$hierarchy_level) &
+        result$hierarchy_level == "6_grassland_unlimited"
+    )
+  }
+  if (length(s_idx) > 0L) {
+    used_dt <- data.table::setDT(list(
       year = as.integer(result$year[s_idx]),
       territory = as.character(result$territory[s_idx]),
       sub_territory = as.character(result$sub_territory[s_idx]),
       .gs_used = as.numeric(result$intake_dm_t[s_idx])
-    )[, .(.gs_used = sum(.gs_used, na.rm = TRUE)), by = cell_keys]
+    ))[, .(.gs_used = sum(.gs_used, na.rm = TRUE)), by = cell_keys]
     ga_dt <- used_dt[ga_dt, on = cell_keys]
     ga_dt[, .gs_used := data.table::fcoalesce(.gs_used, 0)]
   } else {
     ga_dt[, .gs_used := 0]
   }
 
-  ga_dt <- .deduct_border_from_spare(ga_dt, result, border_donated, cell_keys)
+  ga_dt <- .deduct_border_from_spare(
+    ga_dt,
+    result,
+    border_donated,
+    cell_keys,
+    b_idx = b_idx
+  )
   ga_dt <- ga_dt[.gs_spare > 1e-9, .(year, territory, sub_territory, .gs_spare)]
   if (nrow(ga_dt) == 0L) {
     return(.empty_shortage_spare())
   }
-  tibble::as_tibble(as.list(ga_dt))
+  ga_dt
 }
 
 .deduct_border_from_spare <- function(
   ga_dt,
   result,
   border_donated,
-  cell_keys
+  cell_keys,
+  b_idx = NULL
 ) {
   if (!is.null(border_donated)) {
     if (nrow(border_donated) > 0L) {
-      d_dt <- data.table::data.table(
+      d_dt <- data.table::setDT(list(
         year = as.integer(border_donated$year),
         territory = as.character(border_donated$territory),
         sub_territory = as.character(border_donated$sub_territory),
         .gs_don = as.numeric(border_donated$donated)
-      )[, .(.gs_don = sum(.gs_don, na.rm = TRUE)), by = cell_keys]
+      ))[, .(.gs_don = sum(.gs_don, na.rm = TRUE)), by = cell_keys]
       ga_dt <- d_dt[ga_dt, on = cell_keys]
       ga_dt[, .gs_don := data.table::fcoalesce(.gs_don, 0)]
     } else {
@@ -298,17 +352,21 @@ diagnose_grass_shortage <- function(
     return(ga_dt)
   }
   ga_dt[, .gs_spare := pmax(0, .gs_ceil - .gs_used)]
-  is_border <- result$hierarchy_level == "8_grass_border_grazing"
-  if (!any(is_border)) {
+  if (is.null(b_idx)) {
+    b_idx <- which(
+      !is.na(result$hierarchy_level) &
+        result$hierarchy_level == "8_grass_border_grazing"
+    )
+  }
+  if (length(b_idx) == 0L) {
     return(ga_dt)
   }
-  b_idx <- which(is_border)
   pol_keys <- c("year", "territory")
-  b_pol <- data.table::data.table(
+  b_pol <- data.table::setDT(list(
     year = as.integer(result$year[b_idx]),
     territory = as.character(result$territory[b_idx]),
     .gs_border = as.numeric(result$intake_dm_t[b_idx])
-  )[, .(.gs_border = sum(.gs_border, na.rm = TRUE)), by = pol_keys]
+  ))[, .(.gs_border = sum(.gs_border, na.rm = TRUE)), by = pol_keys]
   ga_dt[, .gs_pol_sp := sum(.gs_spare, na.rm = TRUE), by = pol_keys]
   ga_dt <- b_pol[ga_dt, on = pol_keys]
   ga_dt[,
@@ -323,7 +381,7 @@ diagnose_grass_shortage <- function(
 }
 
 .normalise_shortage_grass <- function(grass_availability) {
-  ga <- tibble::as_tibble(grass_availability)
+  ga <- grass_availability
   if (!rlang::has_name(ga, "sub_territory")) {
     cli::cli_abort(
       "{.arg grass_availability} must carry {.field sub_territory} for cellular grass shortage pooling.",
@@ -336,12 +394,18 @@ diagnose_grass_shortage <- function(
       class = "whep_grass_shortage_schema"
     )
   }
-  ga$territory <- .shortage_polity_key(ga, "grass_availability")
-  ga[!is.na(ga$sub_territory) & !is.na(ga$territory), , drop = FALSE]
+  terr <- .shortage_polity_key(ga, "grass_availability")
+  keep <- !is.na(ga$sub_territory) & !is.na(terr)
+  data.table::setDT(list(
+    year = ga$year[keep],
+    territory = terr[keep],
+    sub_territory = ga$sub_territory[keep],
+    grass_avail_dm_t = ga$grass_avail_dm_t[keep]
+  ))
 }
 
 .empty_shortage_spare <- function() {
-  tibble::tibble(
+  data.table::data.table(
     year = integer(),
     territory = character(),
     sub_territory = character(),
@@ -355,18 +419,24 @@ diagnose_grass_shortage <- function(
 # N_unmet_categories), avoiding a deficit-cell x donor-cell Cartesian product.
 .shortage_polity_room_rows <- function(unmet, spare, result) {
   pol_keys <- c("year", "territory")
-  u_dt <- data.table::as.data.table(unmet)
+  u_dt <- if (data.table::is.data.table(unmet)) {
+    unmet
+  } else {
+    data.table::as.data.table(unmet)
+  }
   pol_unmet <- u_dt[, .(.gs_pol_un = sum(.gs_unmet)), by = pol_keys]
   if (nrow(spare) == 0L) {
     pol_unmet[, .gs_fill_r := 0]
     return(list(
       rows = result[0L, , drop = FALSE],
-      fill_ratios = tibble::as_tibble(as.list(
-        pol_unmet[, .(year, territory, .gs_fill_r)]
-      ))
+      fill_ratios = pol_unmet[, .(year, territory, .gs_fill_r)]
     ))
   }
-  s_dt <- data.table::as.data.table(spare)
+  s_dt <- if (data.table::is.data.table(spare)) {
+    spare
+  } else {
+    data.table::as.data.table(spare)
+  }
   pol_spare <- s_dt[, .(.gs_pol_sp = sum(.gs_spare)), by = pol_keys]
   pol <- pol_spare[pol_unmet, on = pol_keys]
   pol[, .gs_pol_sp := data.table::fcoalesce(.gs_pol_sp, 0)]
@@ -378,9 +448,7 @@ diagnose_grass_shortage <- function(
       0
     )
   ]
-  fill_ratios <- tibble::as_tibble(as.list(
-    pol[, .(year, territory, .gs_fill_r)]
-  ))
+  fill_ratios <- pol[, .(year, territory, .gs_fill_r)]
 
   active_pol <- pol[.gs_fill > 1e-9]
   if (nrow(active_pol) == 0L) {
@@ -407,17 +475,7 @@ diagnose_grass_shortage <- function(
   if (nrow(joined) == 0L) {
     return(list(rows = result[0L, , drop = FALSE], fill_ratios = fill_ratios))
   }
-  rows <- .shortage_make_grass_rows(
-    tibble::as_tibble(as.list(joined[, .(
-      year,
-      territory,
-      sub_territory,
-      livestock_category,
-      intake_dm_t
-    )])),
-    "9_grass_polity_room",
-    result
-  )
+  rows <- .shortage_make_grass_rows(joined, "9_grass_polity_room", result)
   list(rows = rows, fill_ratios = fill_ratios)
 }
 
@@ -425,8 +483,16 @@ diagnose_grass_shortage <- function(
 # separate `10_grass_beyond_estimate` rows.
 .shortage_beyond_rows <- function(unmet, fill_ratios, result) {
   pol_keys <- c("year", "territory")
-  u_dt <- data.table::as.data.table(unmet)
-  f_dt <- data.table::as.data.table(fill_ratios)
+  u_dt <- if (data.table::is.data.table(unmet)) {
+    unmet
+  } else {
+    data.table::as.data.table(unmet)
+  }
+  f_dt <- if (data.table::is.data.table(fill_ratios)) {
+    fill_ratios
+  } else {
+    data.table::as.data.table(fill_ratios)
+  }
   joined <- f_dt[u_dt, on = pol_keys]
   joined[, .gs_fill_r := data.table::fcoalesce(.gs_fill_r, 0)]
   joined[, intake_dm_t := .gs_unmet * (1 - .gs_fill_r)]
@@ -434,17 +500,7 @@ diagnose_grass_shortage <- function(
   if (nrow(joined) == 0L) {
     return(result[0L, , drop = FALSE])
   }
-  .shortage_make_grass_rows(
-    tibble::as_tibble(as.list(joined[, .(
-      year,
-      territory,
-      sub_territory,
-      livestock_category,
-      intake_dm_t
-    )])),
-    "10_grass_beyond_estimate",
-    result
-  )
+  .shortage_make_grass_rows(joined, "10_grass_beyond_estimate", result)
 }
 
 .shortage_make_grass_rows <- function(tbl, level, result) {
@@ -454,30 +510,38 @@ diagnose_grass_shortage <- function(
   } else {
     as.integer(tbl$year)
   }
-  out <- tibble::tibble(
+  cols <- list(
     year = yr,
     territory = as.character(tbl$territory),
     sub_territory = as.character(tbl$sub_territory),
     livestock_category = as.character(tbl$livestock_category),
-    item_cbs_code = rep(NA_integer_, n),
-    feed_group = rep("grass", n),
-    feed_quality = rep("grass", n),
-    demand_dm_t = rep(0, n),
+    item_cbs_code = rep.int(NA_integer_, n),
+    feed_group = rep.int("grass", n),
+    feed_quality = rep.int("grass", n),
+    demand_dm_t = numeric(n),
     intake_dm_t = as.numeric(tbl$intake_dm_t),
-    scaling_factor = rep(NA_real_, n),
-    hierarchy_level = rep(level, n),
-    requested_item = rep(NA_integer_, n),
+    scaling_factor = rep.int(NA_real_, n),
+    hierarchy_level = rep.int(level, n),
+    requested_item = rep.int(NA_integer_, n),
     source_compartment = as.character(tbl$sub_territory),
-    fixed_demand = rep(TRUE, n)
+    fixed_demand = rep.int(TRUE, n)
   )
   if (rlang::has_name(result, "method_feed_eligibility")) {
-    elig <- result$method_feed_eligibility[
-      !is.na(result$method_feed_eligibility)
-    ]
-    val <- if (length(elig) > 0L) as.character(elig[[1L]]) else NA_character_
-    out$method_feed_eligibility <- rep(val, n)
+    elig <- result$method_feed_eligibility
+    val <- NA_character_
+    if (length(elig) > 0L) {
+      if (!is.na(elig[[1L]])) {
+        val <- as.character(elig[[1L]])
+      } else {
+        first_ok <- which(!is.na(elig))[1L]
+        if (!is.na(first_ok)) {
+          val <- as.character(elig[[first_ok]])
+        }
+      }
+    }
+    cols$method_feed_eligibility <- rep.int(val, n)
   }
-  out
+  data.table::setDT(cols)
 }
 
 # ---- Diagnostic helpers -----------------------------------------------------
@@ -573,6 +637,7 @@ diagnose_grass_shortage <- function(
 }
 
 .diag_local_redistribute <- function(local_intake) {
+  yr <- as.integer(local_intake$year)
   pol <- .shortage_polity_key(local_intake, "local_intake")
   lvl <- as.character(local_intake$hierarchy_level)
   fq <- as.character(local_intake$feed_quality)
@@ -581,58 +646,124 @@ diagnose_grass_shortage <- function(
   inc <- as.numeric(local_intake$intake_dm_t)
   sf <- as.numeric(local_intake$scaling_factor)
 
-  is_sink <- !is.na(fq) &
-    fq == "grass" &
-    is.na(ic) &
-    !is.na(lvl) &
-    lvl == "6_grassland_unlimited"
-  is_border <- !is.na(lvl) & lvl == "8_grass_border_grazing"
-  is_room <- !is.na(lvl) & lvl == "9_grass_polity_room"
-  is_beyond <- !is.na(lvl) & lvl == "10_grass_beyond_estimate"
-  is_post <- is_border | is_room | is_beyond
+  b_idx <- which(lvl == "8_grass_border_grazing")
+  r_idx <- which(lvl == "9_grass_polity_room")
+  y_idx <- which(lvl == "10_grass_beyond_estimate")
+  post_idx <- c(b_idx, r_idx, y_idx)
 
-  row_dem <- dplyr::case_when(
-    is_post ~ 0,
-    !is.na(sf) & sf > 0 ~ inc / sf,
-    !is.na(inc) & inc == 0 & !is.na(dm) ~ dm,
-    .default = 0
-  )
-  pre_unmet <- dplyr::if_else(is_sink, .grass_row_unmet(dm, sf), 0)
-  meth <- if (rlang::has_name(local_intake, "method_grass_shortage")) {
-    as.character(local_intake$method_grass_shortage)
-  } else {
-    rep(NA_character_, nrow(local_intake))
+  row_dem <- numeric(length(inc))
+  sf_pos <- which(sf > 0)
+  if (length(sf_pos) > 0L) {
+    row_dem[sf_pos] <- inc[sf_pos] / sf[sf_pos]
+  }
+  zero_in <- which(inc == 0)
+  if (length(zero_in) > 0L) {
+    z_sf <- sf[zero_in]
+    z_dm <- dm[zero_in]
+    z_keep <- (is.na(z_sf) | z_sf <= 0) & !is.na(z_dm)
+    if (any(z_keep)) {
+      row_dem[zero_in[z_keep]] <- z_dm[z_keep]
+    }
+  }
+  if (length(post_idx) > 0L) {
+    row_dem[post_idx] <- 0
   }
 
-  dt <- data.table::data.table(
-    year = as.integer(local_intake$year),
+  keys <- c("year", "polity_code")
+  agg <- data.table::setDT(list(
+    year = yr,
     polity_code = pol,
     .gs_dem = row_dem,
-    .gs_inc = inc,
-    .gs_gdem = dplyr::if_else(is_sink, dm, 0),
-    .gs_cell = dplyr::if_else(is_sink, inc, 0),
-    .gs_bord = dplyr::if_else(is_border, inc, 0),
-    .gs_room = dplyr::if_else(is_room, inc, 0),
-    .gs_bey = dplyr::if_else(is_beyond, inc, 0),
-    .gs_pre = pre_unmet,
-    .gs_ginc = dplyr::if_else(!is.na(fq) & fq == "grass", inc, 0),
-    .gs_meth = meth
-  )
-  agg <- dt[,
+    .gs_inc = inc
+  ))[,
     .(
       total_demand_dm_t = sum(.gs_dem, na.rm = TRUE),
-      total_intake_dm_t = sum(.gs_inc, na.rm = TRUE),
-      grass_demand_dm_t = sum(.gs_gdem, na.rm = TRUE),
-      grass_cell_dm_t = sum(.gs_cell, na.rm = TRUE),
-      grass_border_dm_t = sum(.gs_bord, na.rm = TRUE),
-      grass_polity_room_dm_t = sum(.gs_room, na.rm = TRUE),
-      grass_beyond_estimate_dm_t = sum(.gs_bey, na.rm = TRUE),
-      .gs_pre = sum(.gs_pre, na.rm = TRUE),
-      total_grass_intake_dm_t = sum(.gs_ginc, na.rm = TRUE),
-      method_grass_shortage = .collapse_shortage_method(.gs_meth)
+      total_intake_dm_t = sum(.gs_inc, na.rm = TRUE)
     ),
-    by = c("year", "polity_code")
+    by = keys
   ]
+
+  # Aggregate grass-level components only over grass / post-grazing rows so we
+  # avoid allocating 7 full-table vectors and keep GForce active on every sum.
+  g_fq_idx <- which(fq == "grass")
+  g_idx <- if (length(post_idx) == 0L) {
+    g_fq_idx
+  } else {
+    sort(unique(c(g_fq_idx, post_idx)))
+  }
+  if (length(g_idx) > 0L) {
+    g_lvl <- lvl[g_idx]
+    g_fq <- fq[g_idx]
+    g_is_fq <- !is.na(g_fq) & g_fq == "grass"
+    g_is_sink <- g_is_fq &
+      is.na(ic[g_idx]) &
+      !is.na(g_lvl) &
+      g_lvl == "6_grassland_unlimited"
+    g_is_bord <- !is.na(g_lvl) & g_lvl == "8_grass_border_grazing"
+    g_is_room <- !is.na(g_lvl) & g_lvl == "9_grass_polity_room"
+    g_is_bey <- !is.na(g_lvl) & g_lvl == "10_grass_beyond_estimate"
+    g_inc <- inc[g_idx]
+    g_dm <- dm[g_idx]
+    g_pre <- numeric(length(g_idx))
+    if (any(g_is_sink)) {
+      g_pre[g_is_sink] <- .grass_row_unmet(
+        g_dm[g_is_sink],
+        sf[g_idx][g_is_sink]
+      )
+    }
+    g_dt <- data.table::setDT(list(
+      year = yr[g_idx],
+      polity_code = pol[g_idx],
+      .gs_gdem = data.table::fifelse(g_is_sink, g_dm, 0),
+      .gs_cell = data.table::fifelse(g_is_sink, g_inc, 0),
+      .gs_bord = data.table::fifelse(g_is_bord, g_inc, 0),
+      .gs_room = data.table::fifelse(g_is_room, g_inc, 0),
+      .gs_bey = data.table::fifelse(g_is_bey, g_inc, 0),
+      .gs_pre = g_pre,
+      .gs_ginc = data.table::fifelse(g_is_fq, g_inc, 0)
+    ))[,
+      .(
+        grass_demand_dm_t = sum(.gs_gdem, na.rm = TRUE),
+        grass_cell_dm_t = sum(.gs_cell, na.rm = TRUE),
+        grass_border_dm_t = sum(.gs_bord, na.rm = TRUE),
+        grass_polity_room_dm_t = sum(.gs_room, na.rm = TRUE),
+        grass_beyond_estimate_dm_t = sum(.gs_bey, na.rm = TRUE),
+        .gs_pre = sum(.gs_pre, na.rm = TRUE),
+        total_grass_intake_dm_t = sum(.gs_ginc, na.rm = TRUE)
+      ),
+      by = keys
+    ]
+    agg <- g_dt[agg, on = keys]
+    for (col in c(
+      "grass_demand_dm_t",
+      "grass_cell_dm_t",
+      "grass_border_dm_t",
+      "grass_polity_room_dm_t",
+      "grass_beyond_estimate_dm_t",
+      ".gs_pre",
+      "total_grass_intake_dm_t"
+    )) {
+      data.table::set(
+        agg,
+        j = col,
+        value = data.table::fcoalesce(agg[[col]], 0)
+      )
+    }
+  } else {
+    n <- nrow(agg)
+    for (col in c(
+      "grass_demand_dm_t",
+      "grass_cell_dm_t",
+      "grass_border_dm_t",
+      "grass_polity_room_dm_t",
+      "grass_beyond_estimate_dm_t",
+      ".gs_pre",
+      "total_grass_intake_dm_t"
+    )) {
+      data.table::set(agg, j = col, value = numeric(n))
+    }
+  }
+
   agg[,
     grass_dropped_dm_t := pmax(
       0,
@@ -647,49 +778,97 @@ diagnose_grass_shortage <- function(
     .gs_within := grass_cell_dm_t + grass_border_dm_t + grass_polity_room_dm_t
   ]
   agg[, .gs_pre := NULL]
-  tibble::as_tibble(as.list(agg))
+  data.table::set(
+    agg,
+    j = "method_grass_shortage",
+    value = .diag_polity_method(yr, pol, local_intake, agg, keys)
+  )
+  .rf_dt_to_tibble(agg)
 }
 
 .diag_local_cbs <- function(local_intake) {
+  yr <- as.integer(local_intake$year)
   pol <- .shortage_polity_key(local_intake, "local_intake")
   ft <- as.character(local_intake$feed_type)
   inc <- as.numeric(local_intake$intake_dry_matter)
-  meth <- if (rlang::has_name(local_intake, "method_grass_shortage")) {
-    as.character(local_intake$method_grass_shortage)
-  } else {
-    rep(NA_character_, nrow(local_intake))
-  }
-  dt <- data.table::data.table(
-    year = as.integer(local_intake$year),
+  keys <- c("year", "polity_code")
+
+  agg <- data.table::setDT(list(
+    year = yr,
     polity_code = pol,
-    .gs_inc = inc,
-    .gs_ginc = dplyr::if_else(!is.na(ft) & ft == "grass", inc, 0),
-    .gs_meth = meth
-  )
-  agg <- dt[,
-    .(
-      total_intake_dm_t = sum(.gs_inc, na.rm = TRUE),
-      total_grass_intake_dm_t = sum(.gs_ginc, na.rm = TRUE),
-      method_grass_shortage = .collapse_shortage_method(.gs_meth)
-    ),
-    by = c("year", "polity_code")
-  ]
+    .gs_inc = inc
+  ))[, .(total_intake_dm_t = sum(.gs_inc, na.rm = TRUE)), by = keys]
+
+  g_idx <- which(!is.na(ft) & ft == "grass")
+  if (length(g_idx) > 0L) {
+    g_dt <- data.table::setDT(list(
+      year = yr[g_idx],
+      polity_code = pol[g_idx],
+      .gs_ginc = inc[g_idx]
+    ))[, .(total_grass_intake_dm_t = sum(.gs_ginc, na.rm = TRUE)), by = keys]
+    agg <- g_dt[agg, on = keys]
+    data.table::set(
+      agg,
+      j = "total_grass_intake_dm_t",
+      value = data.table::fcoalesce(agg$total_grass_intake_dm_t, 0)
+    )
+  } else {
+    data.table::set(
+      agg,
+      j = "total_grass_intake_dm_t",
+      value = numeric(nrow(agg))
+    )
+  }
+
+  meth_out <- .diag_polity_method(yr, pol, local_intake, agg, keys)
   n <- nrow(agg)
-  tibble::tibble(
-    year = agg$year,
-    polity_code = agg$polity_code,
-    total_demand_dm_t = rep(NA_real_, n),
-    total_intake_dm_t = agg$total_intake_dm_t,
-    grass_demand_dm_t = rep(NA_real_, n),
-    grass_cell_dm_t = rep(NA_real_, n),
-    grass_border_dm_t = rep(NA_real_, n),
-    grass_polity_room_dm_t = rep(NA_real_, n),
-    grass_beyond_estimate_dm_t = rep(NA_real_, n),
-    grass_dropped_dm_t = rep(NA_real_, n),
-    total_grass_intake_dm_t = agg$total_grass_intake_dm_t,
-    method_grass_shortage = agg$method_grass_shortage,
-    .gs_within = agg$total_grass_intake_dm_t
+  tibble::new_tibble(
+    list(
+      year = agg$year,
+      polity_code = agg$polity_code,
+      total_demand_dm_t = rep.int(NA_real_, n),
+      total_intake_dm_t = agg$total_intake_dm_t,
+      grass_demand_dm_t = rep.int(NA_real_, n),
+      grass_cell_dm_t = rep.int(NA_real_, n),
+      grass_border_dm_t = rep.int(NA_real_, n),
+      grass_polity_room_dm_t = rep.int(NA_real_, n),
+      grass_beyond_estimate_dm_t = rep.int(NA_real_, n),
+      grass_dropped_dm_t = rep.int(NA_real_, n),
+      total_grass_intake_dm_t = agg$total_grass_intake_dm_t,
+      method_grass_shortage = meth_out,
+      .gs_within = agg$total_grass_intake_dm_t
+    ),
+    nrow = n
   )
+}
+
+# Collapse `method_grass_shortage` per (year, polity_code) outside GForce sum
+# queries; O(1) broadcast in the common single-method case.
+.diag_polity_method <- function(yr, pol, local_intake, agg, keys) {
+  n_out <- nrow(agg)
+  if (!rlang::has_name(local_intake, "method_grass_shortage")) {
+    return(rep.int(NA_character_, n_out))
+  }
+  meth <- as.character(local_intake$method_grass_shortage)
+  u_m <- unique(meth)
+  u_nz <- u_m[!is.na(u_m)]
+  if (length(u_nz) == 0L) {
+    return(rep.int(NA_character_, n_out))
+  }
+  if (length(u_nz) == 1L && !anyNA(u_m)) {
+    return(rep.int(u_nz, n_out))
+  }
+  ok <- which(!is.na(meth))
+  m_dt <- unique(data.table::setDT(list(
+    year = yr[ok],
+    polity_code = pol[ok],
+    .gs_meth = meth[ok]
+  )))
+  m_agg <- m_dt[,
+    .(.gs_meth = .collapse_shortage_method(.gs_meth)),
+    by = keys
+  ]
+  m_agg[agg[, keys, with = FALSE], on = keys, .gs_meth]
 }
 
 .collapse_shortage_method <- function(x) {

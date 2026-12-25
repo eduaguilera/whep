@@ -3147,3 +3147,131 @@ test_that(".grass_to_cells resolves yearless area_code cell_polity by grass year
     "polity share"
   )
 })
+
+test_that("vectorized border grazing conserves donor/receiver flows and respects cell caps", {
+  # Two surplus neighbours (0.25_0.25 and 1.25_0.25) both feed deficit cell
+  # 0.75_0.25 whose deficit (15) is smaller than total offered (0.5 * 50 + 0.5 * 50 = 50).
+  # Inflows must scale down to 15 and sum(donated) must equal sum(received).
+  result <- tibble::tribble(
+    ~year, ~territory,      ~sub_territory, ~livestock_category, ~item_cbs_code, ~feed_group, ~feed_quality, ~demand_dm_t, ~intake_dm_t, ~scaling_factor, ~hierarchy_level,        ~requested_item, ~source_compartment, ~fixed_demand,
+    2010L, "ESP-1800-2025", "0.25_0.25",    "Cattle_meat",       NA_integer_,    "grass",     "grass",       50,           50,           1.0,             "6_grassland_unlimited", NA_integer_,     "0.25_0.25",         TRUE,
+    2010L, "ESP-1800-2025", "1.25_0.25",    "Cattle_meat",       NA_integer_,    "grass",     "grass",       50,           50,           1.0,             "6_grassland_unlimited", NA_integer_,     "1.25_0.25",         TRUE,
+    2010L, "ESP-1800-2025", "0.75_0.25",    "Cattle_meat",       NA_integer_,    "grass",     "grass",       20,           10,           0.5,             "6_grassland_unlimited", NA_integer_,     "0.75_0.25",         TRUE,
+    2010L, "ESP-1800-2025", "0.75_0.25",    "Sheep",             NA_integer_,    "grass",     "grass",       10,            5,           0.5,             "6_grassland_unlimited", NA_integer_,     "0.75_0.25",         TRUE
+  )
+  ga <- tibble::tribble(
+    ~year, ~territory,      ~sub_territory, ~grass_avail_dm_t,
+    2010L, "ESP-1800-2025", "0.25_0.25",    100,
+    2010L, "ESP-1800-2025", "1.25_0.25",    100,
+    2010L, "ESP-1800-2025", "0.75_0.25",     15
+  )
+  out <- whep:::.apply_grass_border_grazing(
+    result,
+    ga,
+    allowance = 0.5,
+    return_donated = TRUE
+  )
+  border <- out$result[out$result$hierarchy_level == "8_grass_border_grazing", ]
+  expect_equal(sum(border$intake_dm_t), 15, tolerance = 1e-12)
+  expect_equal(sum(out$donated$donated), 15, tolerance = 1e-12)
+  expect_equal(
+    border$intake_dm_t[border$livestock_category == "Cattle_meat"],
+    10,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    border$intake_dm_t[border$livestock_category == "Sheep"],
+    5,
+    tolerance = 1e-12
+  )
+  expect_null(attr(out$result, ".internal.selfref"))
+})
+
+test_that("fused .reshape_redistribute_intake and Bouwman shares preserve parity and provenance", {
+  mark_res <- function(df) {
+    attr(df, "whep_access") <- "restricted"
+    whep::whep_carry_access(df)
+  }
+
+  # Bouwman shares preserve source_dm_share across carry-back, anchor, and interp.
+  sh <- whep:::.bouwman_feedtype_shares(
+    whep::conv_bouwman,
+    c(1950L, 1970L, 1982L, 2030L, 2040L)
+  )
+  expect_true("source_dm_share" %in% names(sh))
+  expect_identical(
+    unique(sh$source_dm_share[sh$year == 1950L]),
+    "First value carried backwards"
+  )
+  expect_identical(unique(sh$source_dm_share[sh$year == 1970L]), "Original")
+  expect_identical(
+    unique(sh$source_dm_share[sh$year == 1982L]),
+    "Linear interpolation"
+  )
+  expect_identical(
+    unique(sh$source_dm_share[sh$year == 2040L]),
+    "Last value carried forward"
+  )
+
+  # Fused reshape: multi-level grass (sink + border) + substitute + residue_kgdm
+  # + multi-animal split (Cattle_meat -> 961 & 946) + restricted provenance.
+  res_tbl <- tibble::tribble(
+    ~year, ~territory,      ~sub_territory, ~livestock_category, ~item_cbs_code, ~feed_group,  ~feed_quality, ~demand_dm_t, ~intake_dm_t, ~scaling_factor, ~hierarchy_level,            ~requested_item, ~source_compartment, ~fixed_demand,
+    2010L, "ESP-1800-2025", "0.25_0.25",    "Cattle_meat",       NA_integer_,    "grass",      "grass",       100,          40,           0.4,             "6_grassland_unlimited",     NA_integer_,     "0.25_0.25",         TRUE,
+    2010L, "ESP-1800-2025", "0.25_0.25",    "Cattle_meat",       NA_integer_,    "grass",      "grass",       0,            10,           NA_real_,        "8_grass_border_grazing",    NA_integer_,     "0.25_0.25",         TRUE,
+    2010L, "ESP-1800-2025", "0.25_0.25",    "Cattle_meat",       NA_integer_,    "substitute", "substitute",  0,            18,           NA_real_,        "7_grass_deficit_substitute",NA_integer_,     "0.25_0.25",         TRUE,
+    2010L, "ESP-1800-2025", "0.25_0.25",    "Cattle_meat",       2105L,          "Straw",      "residues",    50,           40,           0.8,             "3_feed_quality_sub",        NA_integer_,     NA_character_,       FALSE
+  )
+  cs_tbl <- tibble::tribble(
+    ~year, ~polity_code,    ~livestock_category, ~live_anim_code, ~code_share,
+    2010L, "ESP-1800-2025", "Cattle_meat",       961L,            0.75,
+    2010L, "ESP-1800-2025", "Cattle_meat",       946L,            0.25
+  )
+  res_kgdm <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~residue_kgdm_kgfm,
+    2010L, "ESP-1800-2025", 2105L,          0.80
+  )
+  out_loc <- whep:::.reshape_redistribute_intake(
+    mark_res(res_tbl),
+    cs_tbl,
+    data = whep:::.reshape_data(res_kgdm),
+    local = TRUE
+  )
+  expect_s3_class(out_loc, "whep_restricted_tbl")
+  expect_identical(whep::whep_data_access(out_loc), "restricted")
+  expect_null(attr(out_loc, ".internal.selfref"))
+  # Total DM conserved across reverse split (40 + 10 + 18 + 40 = 108).
+  expect_equal(sum(out_loc$intake_dry_matter), 108, tolerance = 1e-12)
+  # Residue fresh matter uses per-country 0.80 density -> 40 / 0.80 = 50 total.
+  straw_fm <- sum(out_loc$intake[out_loc$item_cbs_code %in% 2105L])
+  expect_equal(straw_fm, 50, tolerance = 1e-12)
+  # Substitute fresh matter uses 0.9 density -> 18 / 0.9 = 20 total.
+  sub_fm <- sum(out_loc$intake[is.na(out_loc$item_cbs_code)])
+  expect_equal(sub_fm, 20, tolerance = 1e-12)
+
+  # .distribute_demand_to_cells and .grass_to_cells also carry restricted access.
+  fd_nat <- tibble::tribble(
+    ~year, ~territory,      ~sub_territory, ~livestock_category, ~item_cbs_code, ~feed_group, ~feed_quality, ~demand_dm_t, ~fixed_demand,
+    2010L, "ESP-1800-2025", NA_character_,  "Cattle_meat",       NA_integer_,    NA_character_, "grass",     100,          TRUE
+  )
+  cell_sh <- tibble::tribble(
+    ~year, ~territory,      ~livestock_category, ~sub_territory, ~cell_share,
+    2010L, "ESP-1800-2025", "Cattle_meat",       "0.25_0.25",    0.6,
+    2010L, "ESP-1800-2025", "Cattle_meat",       "0.75_0.25",    0.4
+  )
+  out_dist <- whep:::.distribute_demand_to_cells(mark_res(fd_nat), cell_sh)
+  expect_s3_class(out_dist, "whep_restricted_tbl")
+  expect_equal(sum(out_dist$demand_dm_t), 100, tolerance = 1e-12)
+
+  grass_in <- tibble::tribble(
+    ~lon, ~lat, ~year, ~grass_avail_dm_t,
+    0.25, 0.25, 2010L, 200
+  )
+  cp_in <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~cell_area_frac,
+    0.25, 0.25, "ESP-1800-2025", 1.0
+  )
+  out_gc <- whep:::.grass_to_cells(mark_res(grass_in), cp_in)
+  expect_s3_class(out_gc, "whep_restricted_tbl")
+  expect_equal(out_gc$grass_avail_dm_t, 200, tolerance = 1e-12)
+})
