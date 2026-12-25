@@ -1103,3 +1103,119 @@ testthat::test_that("tie-breaking order and low-level critn helpers guard edge c
     c(NA_character_, NA_character_)
   )
 })
+
+testthat::test_that("missing or unknown biome on agricultural cells aborts rather than fabricating floor", {
+  ex <- whep:::.example_critical_n_inputs()
+  ref <- whep::calculate_critical_n(inputs = ex)
+
+  for (bad_biome in c(NA_integer_, 0L, 99L)) {
+    bad_inp <- ex
+    bad_inp$biome[1L] <- bad_biome
+    testthat::expect_error(
+      whep::calculate_critical_n(inputs = bad_inp),
+      class = "whep_critn_unknown_biome"
+    )
+    testthat::expect_error(
+      whep::calculate_critical_n(inputs = bad_inp),
+      class = "whep_critn_missing_input"
+    )
+
+    # Even bypassing input checks, .critn_env_deposition must not fabricate 0.
+    prep_bad <- whep:::.critn_prepare(bad_inp)
+    de_bad <- whep:::.critn_env_deposition(prep_bad)
+    testthat::expect_true(is.na(de_bad$x_ara[1L]))
+    testthat::expect_true(is.na(de_bad$x_igl[1L]))
+    testthat::expect_true(all(is.finite(de_bad$x_ara[-1L])))
+  }
+
+  # Non-agricultural cells with biome 0 or NA remain accepted and leave valid
+  # agricultural cells bit-identical.
+  nat_zero <- ex[1L, ]
+  nat_zero$cell_id <- 999901L
+  nat_zero$area_arable_ha <- 0
+  nat_zero$area_intensive_ha <- 0
+  nat_zero$biome <- 0L
+  nat_na <- nat_zero
+  nat_na$cell_id <- 999902L
+  nat_na$biome <- NA_integer_
+  with_nat <- dplyr::bind_rows(ex, nat_zero, nat_na)
+  testthat::expect_identical(whep::calculate_critical_n(inputs = with_nat), ref)
+})
+
+testthat::test_that(".critn_pick_threshold and mi handle NA/NaN thresholds consistently", {
+  mk <- function(fl, pre, cut, fn) {
+    list(floor_ara = fl, pre_ara = pre, cut_ara = cut, final_ara = fn)
+  }
+  resolved_nan <- list(
+    de = mk(
+      c(5, 5, 10, NaN, NaN, 5, NaN, NaN, NA_real_, NaN, 10, NA_real_, 10),
+      rep(1, 13L),
+      rep(FALSE, 13L),
+      c(5, 5, 10, NaN, NaN, 5, NaN, NaN, NA_real_, NaN, 10, NA_real_, 10)
+    ),
+    sw = mk(
+      c(NaN, 10, 5, 5, 10, NaN, 5, NaN, NA_real_, Inf, 10, 10, NA_real_),
+      rep(2, 13L),
+      rep(FALSE, 13L),
+      c(NaN, 10, 5, 5, 10, NaN, 5, NaN, NA_real_, Inf, 10, 10, NA_real_)
+    ),
+    gw = mk(
+      c(10, NaN, NaN, 10, 5, NaN, NaN, 5, NA_real_, NaN, NA_real_, 10, 10),
+      rep(3, 13L),
+      rep(FALSE, 13L),
+      c(10, NaN, NaN, 10, 5, NaN, NaN, 5, NA_real_, NaN, NA_real_, 10, 10)
+    )
+  )
+  picked <- whep:::.critn_pick_threshold(resolved_nan, "ara")
+  testthat::expect_identical(
+    picked$floor,
+    c(5, 5, 5, 5, 5, 5, 5, 5, NA_real_, Inf, 10, 10, 10)
+  )
+  testthat::expect_identical(
+    picked$pre,
+    c(1, 1, 2, 2, 3, 1, 2, 3, NA_real_, 2, 1, 2, 1)
+  )
+  testthat::expect_identical(
+    picked$cut,
+    c(rep(FALSE, 8L), NA, rep(FALSE, 4L))
+  )
+  testthat::expect_identical(picked$final, picked$floor)
+
+  # End-to-end synthetic cell where sw is NaN (surface-water load insensitive
+  # to agricultural N and equal to limit_sw -> 0/0) while de < gw are both
+  # finite: mi must pick de, not gw (>2x higher).
+  cell <- whep:::.example_critical_n_inputs()[2L, ]
+  cell$biome <- 16L
+  cell$surface_runoff_ag_kg <- 0
+  cell$surface_runoff_natural_kg <- 0
+  cell$groundwater_ag_kg <- 0
+  cell$groundwater_natural_kg <- 0
+  cell$erosion_ag_kg <- 0
+  cell$erosion_natural_kg <- 0
+  cell$allochthonous_kg <- 0
+  cell$aquaculture_kg <- 0
+  cell$deposition_water_kg <- 0
+  cell$runoff_l <- cell$runoff_l * 20
+  cell$wastewater_kg <- cell$runoff_l * 5e-6
+  prep <- whep:::.critn_prepare(cell)
+  sw_env <- whep:::.critn_env_surface_water(prep)
+  de_env <- whep:::.critn_env_deposition(prep)
+  gw_env <- whep:::.critn_env_groundwater(prep)
+  testthat::expect_true(is.nan(sw_env$x_ara))
+  testthat::expect_lt(max(de_env$x_ara, 0), max(gw_env$x_ara, 0))
+
+  out <- whep::calculate_critical_n(inputs = cell) |>
+    dplyr::filter(.data$critical_land_use == "ara")
+  de_row <- dplyr::filter(out, .data$critical_threshold == "de")
+  gw_row <- dplyr::filter(out, .data$critical_threshold == "gw")
+  mi_row <- dplyr::filter(out, .data$critical_threshold == "mi")
+  testthat::expect_lt(
+    de_row$critical_n_input_kgn_ha,
+    gw_row$critical_n_input_kgn_ha
+  )
+  testthat::expect_equal(
+    mi_row$critical_n_input_kgn_ha,
+    de_row$critical_n_input_kgn_ha
+  )
+  testthat::expect_identical(mi_row$critical_rule, de_row$critical_rule)
+})

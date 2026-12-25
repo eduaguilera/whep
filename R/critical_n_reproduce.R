@@ -426,6 +426,24 @@ calculate_critical_n <- function(
       class = "whep_critn_missing_input"
     )
   }
+  valid_biomes <- .critn_biome_rates()$biome
+  bad_biome <- ag &
+    (!is.numeric(inputs$biome) | !(inputs$biome %in% valid_biomes))
+  if (any(bad_biome)) {
+    unknown <- sort(unique(inputs$biome[bad_biome]), na.last = TRUE)
+    n_bad <- length(unknown)
+    cli::cli_abort(
+      c(
+        "Missing or unknown {.field biome} {cli::qty(n_bad)}code{?s} on cells
+         with agricultural land.",
+        x = "Found {.val {unknown}}; supported IMAGE biome codes are
+             {.val {valid_biomes}}.",
+        i = "Critical N deposition (SI Supplementary Table 2) is undefined
+             outside these biome codes."
+      ),
+      class = c("whep_critn_unknown_biome", "whep_critn_missing_input")
+    )
+  }
   inputs[ag, , drop = FALSE] |>
     dplyr::mutate(
       uptake_reducible_kg = .data$uptake_arable_kg + .data$uptake_intensive_kg
@@ -693,16 +711,20 @@ calculate_critical_n <- function(
   allowance <- p$limit_de - p$emission_fixed
   nh3_ara <- p$nh3_fer_ara + p$nh3_man_ara
   nh3_igl <- p$nh3_fer_igl + p$nh3_man_igl
-  list(
-    x_ara = .critn_div(
-      allowance * .critn_div(nh3_ara, nh3_ara + nh3_igl),
-      p$c_ara
-    ),
-    x_igl = .critn_div(
-      allowance * .critn_div(nh3_igl, nh3_ara + nh3_igl),
-      p$c_igl
-    )
+  x_ara <- .critn_div(
+    allowance * .critn_div(nh3_ara, nh3_ara + nh3_igl),
+    p$c_ara
   )
+  x_igl <- .critn_div(
+    allowance * .critn_div(nh3_igl, nh3_ara + nh3_igl),
+    p$c_igl
+  )
+  missing <- is.na(allowance)
+  if (any(missing)) {
+    x_ara[missing] <- NA_real_
+    x_igl[missing] <- NA_real_
+  }
+  list(x_ara = x_ara, x_igl = x_igl)
 }
 
 # SI Eqs. 11-28.
@@ -804,12 +826,15 @@ calculate_critical_n <- function(
   d_fl <- de[[fl]]
   s_fl <- sw[[fl]]
   g_fl <- gw[[fl]]
-  c_de <- d_fl <= s_fl & d_fl <= g_fl
-  c_sw <- s_fl <= g_fl
+  d_ok <- !is.na(d_fl)
+  s_ok <- !is.na(s_fl)
+  g_ok <- !is.na(g_fl)
+  c_de <- d_ok & (!s_ok | d_fl <= s_fl) & (!g_ok | d_fl <= g_fl)
+  c_sw <- s_ok & (!g_ok | s_fl <= g_fl)
   win <- .critn_ifelse(
-    !is.na(c_de) & c_de,
+    c_de,
     "de",
-    .critn_ifelse(!is.na(c_sw) & c_sw, "sw", "gw")
+    .critn_ifelse(c_sw, "sw", .critn_ifelse(g_ok, "gw", NA_character_))
   )
   list(
     floor = .critn_choose_field(win, de, sw, gw, fl),

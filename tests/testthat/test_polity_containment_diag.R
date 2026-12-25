@@ -1113,3 +1113,112 @@ testthat::test_that(".pcd_carve_cell_rows, transitive reduction, and .pcd_warn_c
   testthat::expect_match(conditionMessage(cond), "C10")
   testthat::expect_no_match(conditionMessage(cond), "C11")
 })
+
+testthat::test_that(".pcd_carve_cell_rows handles NA land_area_ha and deduplicates duplicate overlap pairs", {
+  ov_single <- tibble::tibble(
+    parent_polity_code = "P",
+    child_polity_code = "C1"
+  )
+
+  # Parent with NA land_area_ha and known polity_area_ha: does not crash,
+  # preserves NA land_area_ha without dropping parent, carves polity_area_ha.
+  rows_na_par <- tibble::tribble(
+    ~lon, ~lat, ~polity_code, ~land_area_ha, ~polity_area_ha,
+    10,   10,   "P",          NA_real_,      80,
+    10,   10,   "C1",         20,            20
+  )
+  res_par <- whep:::.pcd_carve_cell_rows(
+    rows_na_par,
+    ov_single,
+    "polity_code",
+    2000L
+  )
+  testthat::expect_identical(nrow(res_par$rows), 2L)
+  p_row <- res_par$rows[res_par$rows$polity_code == "P", ]
+  testthat::expect_true(is.na(p_row$land_area_ha))
+  testthat::expect_equal(p_row$polity_area_ha, 60)
+  testthat::expect_equal(res_par$summary$carved_land_ha, 0)
+
+  # Parent with both land_area_ha and polity_area_ha NA: untouched, no crash.
+  rows_na_both <- tibble::tribble(
+    ~lon, ~lat, ~polity_code, ~land_area_ha, ~polity_area_ha,
+    10,   10,   "P",          NA_real_,      NA_real_,
+    10,   10,   "C1",         20,            20
+  )
+  res_both <- whep:::.pcd_carve_cell_rows(
+    rows_na_both,
+    ov_single,
+    "polity_code",
+    2000L
+  )
+  testthat::expect_identical(res_both$rows, rows_na_both)
+  testthat::expect_equal(res_both$summary$carved_land_ha, 0)
+
+  # NA child land_area_ha alongside a valid sibling child: valid child still
+  # carves parent cleanly and conservation holds on non-NA land.
+  rows_na_child <- tibble::tribble(
+    ~lon, ~lat, ~polity_code, ~land_area_ha, ~polity_area_ha,
+    10,   10,   "P",          80,            80,
+    10,   10,   "C1",         NA_real_,      20,
+    10,   10,   "C2",         15,            15
+  )
+  ov_two <- tibble::tribble(
+    ~parent_polity_code, ~child_polity_code,
+    "P",                 "C1",
+    "P",                 "C2"
+  )
+  res_ch <- whep:::.pcd_carve_cell_rows(
+    rows_na_child,
+    ov_two,
+    "polity_code",
+    2000L
+  )
+  p_ch <- res_ch$rows[res_ch$rows$polity_code == "P", ]
+  testthat::expect_equal(p_ch$land_area_ha, 65)
+  testthat::expect_equal(p_ch$polity_area_ha, 45)
+  testthat::expect_equal(
+    res_ch$summary$carved_land_ha[res_ch$summary$child_polity_code == "C1"],
+    0
+  )
+  testthat::expect_equal(
+    res_ch$summary$carved_land_ha[res_ch$summary$child_polity_code == "C2"],
+    15
+  )
+  testthat::expect_equal(
+    sum(rows_na_child$land_area_ha, na.rm = TRUE) -
+      sum(res_ch$rows$land_area_ha, na.rm = TRUE),
+    sum(res_ch$summary$carved_land_ha)
+  )
+
+  # Duplicate (parent, child) pairs in overlaps must not double-subtract.
+  rows_dup <- tibble::tribble(
+    ~lon, ~lat, ~polity_code, ~land_area_ha, ~polity_area_ha,
+    10,   10,   "P",          80,            80,
+    10,   10,   "C1",         20,            20
+  )
+  ov_dup <- tibble::tribble(
+    ~parent_polity_code, ~child_polity_code,
+    "P",                 "C1",
+    "P",                 "C1"
+  )
+  ref_one <- whep:::.pcd_carve_cell_rows(
+    rows_dup,
+    ov_single,
+    "polity_code",
+    2000L
+  )
+  res_dup <- whep:::.pcd_carve_cell_rows(
+    rows_dup,
+    ov_dup,
+    "polity_code",
+    2000L
+  )
+  testthat::expect_identical(res_dup, ref_one)
+  testthat::expect_equal(
+    res_dup$rows$land_area_ha[res_dup$rows$polity_code == "P"],
+    60
+  )
+  testthat::expect_identical(res_dup$summary$cells, 1L)
+  testthat::expect_equal(res_dup$summary$carved_land_ha, 20)
+  testthat::expect_identical(nrow(whep:::.pcd_transitive_reduce(ov_dup)), 1L)
+})

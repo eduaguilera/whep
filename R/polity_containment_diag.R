@@ -760,6 +760,17 @@ diagnose_containment_overlap <- function(
   if (nrow(rows) == 0L || nrow(overlaps) == 0L) {
     return(list(rows = rows, summary = .pcd_carved_empty(), n_cells = 0L))
   }
+  overlaps <- overlaps[
+    !is.na(overlaps$parent_polity_code) &
+      !is.na(overlaps$child_polity_code) &
+      overlaps$parent_polity_code != overlaps$child_polity_code,
+    c("parent_polity_code", "child_polity_code"),
+    drop = FALSE
+  ]
+  overlaps <- vctrs::vec_unique(overlaps)
+  if (nrow(overlaps) == 0L) {
+    return(list(rows = rows, summary = .pcd_carved_empty(), n_cells = 0L))
+  }
   key_vals <- rows[[key_col]]
   parents <- unique(overlaps$parent_polity_code)
   children <- unique(overlaps$child_polity_code)
@@ -868,26 +879,35 @@ diagnose_containment_overlap <- function(
       for (j in seq_along(k_slots)) {
         k_rows <- s_starts + (k_slots[[j]] - 1L)
         kl <- agg_land[k_rows]
-        kid_lands[[j]] <- kl
-        sub_land <- sub_land + kl
-        sub_terr <- sub_terr + agg_terr[k_rows]
+        kt <- agg_terr[k_rows]
+        kl_eff <- data.table::fifelse(is.na(kl), 0, kl)
+        kt_eff <- data.table::fifelse(is.na(kt), 0, kt)
+        kid_lands[[j]] <- kl_eff
+        sub_land <- sub_land + kl_eff
+        sub_terr <- sub_terr + kt_eff
       }
 
+      p_land_ok <- !is.na(p_land)
+      p_terr_ok <- !is.na(p_terr)
       new_land <- pmax(p_land - sub_land, 0)
       new_terr <- pmax(p_terr - sub_terr, 0)
       agg_lscale[p_rows] <- data.table::fifelse(
-        p_land > 0,
-        new_land / p_land,
-        0
+        !p_land_ok,
+        1,
+        data.table::fifelse(p_land > 0, new_land / p_land, 0)
       )
       agg_tscale[p_rows] <- data.table::fifelse(
-        p_terr > 0,
-        new_terr / p_terr,
+        !p_terr_ok,
+        1,
+        data.table::fifelse(p_terr > 0, new_terr / p_terr, 0)
+      )
+      agg_drop[p_rows] <- p_land_ok & p_land > 0 & new_land <= 0
+
+      carved_total <- data.table::fifelse(
+        p_land_ok & p_land > 0,
+        p_land - new_land,
         0
       )
-      agg_drop[p_rows] <- p_land > 0 & new_land <= 0
-
-      carved_total <- p_land - new_land
       pos_sub <- sub_land > 0
       for (j in seq_along(kids)) {
         per_kid <- data.table::fifelse(
@@ -972,6 +992,7 @@ diagnose_containment_overlap <- function(
 # satisfies `(p, m)` and `(m, c)` on the same cell, so multi-level containment
 # hierarchies subtract each descendant's area exactly once.
 .pcd_transitive_reduce <- function(pairs) {
+  pairs <- vctrs::vec_unique(pairs)
   if (nrow(pairs) <= 1L) {
     return(pairs)
   }

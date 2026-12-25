@@ -1098,3 +1098,122 @@ test_that("evidence_for handles zero-row, disjoint, unsorted, mixed-key, and ide
     class = "whep_error_schema_violation"
   )
 })
+
+test_that("row_evidence validates length-1 recorded_at and converts non-UTC POSIXlt to UTC", {
+  rows <- tibble::tribble(
+    ~polity_code,    ~year, ~flag,
+    "ESP-1800-2025", 2020L, "A",
+    "BRA-1909-2025", 2020L, "E"
+  )
+  t1 <- as.POSIXct("2026-01-01 12:00:00", tz = "UTC")
+  t2 <- as.POSIXct("2026-01-02 12:00:00", tz = "UTC")
+
+  # Length != 1 recorded_at (POSIXct and POSIXlt) must abort cleanly.
+  expect_error(
+    whep::row_evidence(
+      rows,
+      "S",
+      c("polity_code", "year"),
+      "flag",
+      recorded_at = c(t1, t2)
+    ),
+    class = "whep_error_evidence_input"
+  )
+  expect_error(
+    whep::row_evidence(
+      rows,
+      "S",
+      c("polity_code", "year"),
+      "flag",
+      recorded_at = as.POSIXct(character(), tz = "UTC")
+    ),
+    class = "whep_error_evidence_input"
+  )
+  expect_error(
+    whep::row_evidence(
+      rows,
+      "S",
+      c("polity_code", "year"),
+      "flag",
+      recorded_at = as.POSIXlt(c(t1, t2))
+    ),
+    class = "whep_error_evidence_input"
+  )
+  expect_error(
+    whep::row_evidence(
+      rows,
+      "S",
+      c("polity_code", "year"),
+      "flag",
+      recorded_at = as.POSIXlt(character(), tz = "UTC")
+    ),
+    class = "whep_error_evidence_input"
+  )
+  expect_error(
+    whep::row_evidence(
+      rows,
+      "S",
+      c("polity_code", "year"),
+      "flag",
+      recorded_at = as.POSIXlt(NA, tz = "UTC")
+    ),
+    class = "whep_error_evidence_input"
+  )
+
+  # Non-UTC POSIXlt must convert to true UTC (not keep local wall-clock hour).
+  ny_ct <- as.POSIXct("2026-01-01 07:00:00", tz = "America/New_York")
+  ny_lt <- as.POSIXlt("2026-01-01 07:00:00", tz = "America/New_York")
+  ev_ct <- whep::row_evidence(
+    rows,
+    "S",
+    c("polity_code", "year"),
+    "flag",
+    recorded_at = ny_ct
+  )
+  ev_lt <- whep::row_evidence(
+    rows,
+    "S",
+    c("polity_code", "year"),
+    "flag",
+    recorded_at = ny_lt
+  )
+  expect_identical(ev_lt, ev_ct)
+  expect_identical(unique(ev_lt$recorded_at), "2026-01-01T12:00:00Z")
+
+  # Date rollover and DST offsets on POSIXlt match POSIXct UTC formatting.
+  tyo_lt <- as.POSIXlt("2026-01-01 02:30:00", tz = "Asia/Tokyo")
+  ev_tyo <- whep::row_evidence(
+    rows[1L, ],
+    "S",
+    c("polity_code", "year"),
+    "flag",
+    recorded_at = tyo_lt
+  )
+  expect_identical(ev_tyo$recorded_at, "2025-12-31T17:30:00Z")
+
+  ny_dst_lt <- as.POSIXlt("2026-07-01 08:00:00", tz = "America/New_York")
+  ev_dst <- whep::row_evidence(
+    rows[1L, ],
+    "S",
+    c("polity_code", "year"),
+    "flag",
+    recorded_at = ny_dst_lt
+  )
+  expect_identical(ev_dst$recorded_at, "2026-07-01T12:00:00Z")
+
+  # POSIXlt field vector converts non-UTC values to UTC and preserves NA.
+  lt_field <- as.POSIXlt(
+    c("2026-01-01 07:00:00", NA),
+    tz = "America/New_York"
+  )
+  ev_lt_f <- whep::row_evidence(
+    rows,
+    "S",
+    c("polity_code", "year"),
+    list(obs_ts = lt_field),
+    recorded_at = t1
+  )
+  expect_silent(whep::assert_table_schema(ev_lt_f, whep::row_evidence_schema()))
+  # BRA sorts before ESP in C locale, so NA (row 2) comes before row 1.
+  expect_identical(ev_lt_f$value, c(NA_character_, "2026-01-01T12:00:00Z"))
+})
