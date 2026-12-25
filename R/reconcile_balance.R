@@ -216,13 +216,43 @@ reconcile_balance_multi <- function(
   if (any(opt$lower > opt$upper)) {
     cli::cli_abort("{.arg options$lower} must not exceed {.arg options$upper}.")
   }
+  if (any(opt$lower == Inf)) {
+    cli::cli_abort("{.arg options$lower} must be less than {.val {Inf}}.")
+  }
+  if (any(opt$upper == -Inf)) {
+    cli::cli_abort("{.arg options$upper} must be greater than {.val {-Inf}}.")
+  }
+
+  v <- sd_num^2
+  sd0 <- (sd_num == 0) | (v == 0)
+  bound_tol <- pmin(opt$tol, 1e-12 * pmax(1, abs(x0_num)))
+  if (
+    any(sd0) &&
+      any(
+        x0_num[sd0] < opt$lower[sd0] - bound_tol[sd0] |
+          x0_num[sd0] > opt$upper[sd0] + bound_tol[sd0]
+      )
+  ) {
+    x_val <- pmin.int(pmax.int(x0_num, opt$lower), opt$upper)
+    x_val[sd0] <- x0_num[sd0]
+    b_act <- (opt$lower == opt$upper) |
+      (!sd0 & (x0_num < opt$lower | x0_num > opt$upper))
+    r_full <- as.numeric(g_mat %*% x_val) - rhs_num
+    return(list(
+      value = x_val,
+      adjustment = x_val - x0_num,
+      sd_post = sd_num,
+      bound_active = b_act,
+      converged = FALSE,
+      iterations = 0L,
+      max_residual = max(abs(r_full))
+    ))
+  }
 
   red <- .rb_reduce_constraints(g_mat, rhs_num, opt$tol)
   g_work <- red$g_mat
   rhs_work <- red$rhs
 
-  v <- sd_num^2
-  sd0 <- sd_num == 0
   fixed <- sd0 | (opt$lower == opt$upper)
   x_fix <- opt$lower
   if (any(sd0)) {
@@ -552,6 +582,7 @@ reconcile_cbs_balances <- function(
       "{.arg g_mat} must be a matrix or Matrix with {p} column{?s} and >= 1 row."
     )
   }
+  .rb_validate_g_mat_values(g_mat)
   if (!is.null(rhs)) {
     if (
       !is.numeric(rhs) || length(rhs) != nrow(g_mat) || any(!is.finite(rhs))
@@ -560,6 +591,23 @@ reconcile_cbs_balances <- function(
         "{.arg rhs} must be a finite numeric vector of length {nrow(g_mat)}."
       )
     }
+  }
+  invisible(NULL)
+}
+
+.rb_validate_g_mat_values <- function(g_mat) {
+  if (is.matrix(g_mat)) {
+    if (!is.numeric(g_mat) || any(!is.finite(g_mat))) {
+      cli::cli_abort("{.arg g_mat} must contain only finite numeric values.")
+    }
+    return(invisible(NULL))
+  }
+  if (!inherits(g_mat, "dMatrix")) {
+    cli::cli_abort("{.arg g_mat} must contain only finite numeric values.")
+  }
+  vals <- if (methods::.hasSlot(g_mat, "x")) g_mat@x else as.numeric(g_mat)
+  if (any(!is.finite(vals))) {
+    cli::cli_abort("{.arg g_mat} must contain only finite numeric values.")
   }
   invisible(NULL)
 }
@@ -696,13 +744,14 @@ reconcile_cbs_balances <- function(
 
 .rb_infeasible_block <- function(x0, sd, lower, upper) {
   valid_box <- (lower <= upper) & (lower < Inf) & (upper > -Inf)
+  sd0 <- (sd == 0) | ((sd * sd) == 0)
   x_fix <- ifelse(
-    sd == 0 | !valid_box,
+    sd0 | !valid_box,
     x0,
     pmin(pmax(x0, lower), upper)
   )
   bound_active <- valid_box &
-    (lower == upper | (sd > 0 & (x0 < lower | x0 > upper)))
+    (lower == upper | (!sd0 & (x0 < lower | x0 > upper)))
   list(
     value = x_fix,
     sd_post = sd,
@@ -720,7 +769,8 @@ reconcile_cbs_balances <- function(
   if (any(lower > upper) || any(lower == Inf) || any(upper == -Inf)) {
     return(.rb_infeasible_block(x0, sd, lower, upper))
   }
-  sd0 <- sd == 0
+  v <- sd * sd
+  sd0 <- (sd == 0) | (v == 0)
   if (
     any(sd0) &&
       any(x0[sd0] < lower[sd0] - feas_tol | x0[sd0] > upper[sd0] + feas_tol)
@@ -728,8 +778,12 @@ reconcile_cbs_balances <- function(
     return(.rb_infeasible_block(x0, sd, lower, upper))
   }
 
-  v <- sd * sd
-  free_cap <- (!sd0) & (g != 0) & (lower < upper)
+  vg <- v * g
+  free_cap <- (!sd0) &
+    (g != 0) &
+    (lower < upper) &
+    (vg != 0) &
+    ((g * vg) > 0)
   x_fix <- pmin.int(pmax.int(x0, lower), upper)
   if (any(sd0)) {
     x_fix[sd0] <- x0[sd0]
@@ -755,7 +809,6 @@ reconcile_cbs_balances <- function(
 
   g_fc <- g[free_cap]
   x0_fc <- x0[free_cap]
-  v_fc <- v[free_cap]
   lo_fc <- lower[free_cap]
   hi_fc <- upper[free_cap]
   gl <- g_fc * lo_fc
@@ -766,11 +819,15 @@ reconcile_cbs_balances <- function(
     return(.rb_infeasible_block(x0, sd, lower, upper))
   }
 
-  vg_fc <- v_fc * g_fc
+  vg_fc <- vg[free_cap]
   denom_all <- sum(g_fc * vg_fc)
   lambda_gls <- (rhs - h_fix - sum(g_fc * x0_fc)) / denom_all
   x_gls_free <- x0_fc + lambda_gls * vg_fc
-  if (all(x_gls_free >= lo_fc & x_gls_free <= hi_fc)) {
+  if (
+    is.finite(lambda_gls) &&
+      all(is.finite(x_gls_free)) &&
+      all(x_gls_free >= lo_fc & x_gls_free <= hi_fc)
+  ) {
     value <- x_fix
     value[free_cap] <- x_gls_free
     b_act <- logical(n)
@@ -1058,11 +1115,17 @@ reconcile_cbs_balances <- function(
   hi_aug <- if (has_disc) c(opt$upper, Inf) else opt$upper
   x0_aug <- if (has_disc) c(x0, 0) else x0
   v_aug <- sd_aug^2
-  free_cap <- (sd_aug > 0) & (g_aug != 0) & (lo_aug < hi_aug)
+  eff_zero <- (sd_aug == 0) | (v_aug == 0)
+  free_cap <- (!eff_zero) &
+    (g_aug != 0) &
+    (lo_aug < hi_aug) &
+    ((v_aug * g_aug) != 0) &
+    ((v_aug * g_aug * g_aug) > 0)
 
   can_vec <- any(free_cap) &&
+    !any((sd_aug > 0) & (v_aug == 0)) &&
     !any(lo_aug > hi_aug | lo_aug == Inf | hi_aug == -Inf) &&
-    !any((sd_aug == 0) & (x0_aug < lo_aug | x0_aug > hi_aug))
+    !any(eff_zero & (x0_aug < lo_aug | x0_aug > hi_aug))
 
   if (can_vec) {
     fix_nz <- !free_cap & (g_aug != 0)

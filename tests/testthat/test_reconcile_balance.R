@@ -2030,3 +2030,273 @@ testthat::test_that("reconcile_cbs_balances output satisfies pointblank invarian
   )
   pointblank::expect_col_vals_not_null(rec_dc, "balance_discrepancy")
 })
+
+# -- Regression guards for underflow, fixed-OOB, bounds, and g_mat bugs -------
+
+testthat::test_that("underflowing sd is handled consistently without NaN crashes in block and CBS solvers", {
+  # All-underflowing sd (v = sd^2 == 0): unbalanced -> infeasible, balanced -> feasible
+  fit_u_infeas <- whep::reconcile_balance_block(
+    x0 = c(100, 80),
+    sd = c(1e-200, 1e-200),
+    g = c(1, -1)
+  )
+  testthat::expect_false(fit_u_infeas$feasible)
+  testthat::expect_true(is.na(fit_u_infeas$lambda))
+  testthat::expect_equal(fit_u_infeas$elements$value, c(100, 80))
+  testthat::expect_equal(fit_u_infeas$residual, 20, tolerance = 1e-12)
+
+  fit_u_bal <- whep::reconcile_balance_block(
+    x0 = c(100, 100),
+    sd = c(1e-200, 1e-200),
+    g = c(1, -1)
+  )
+  testthat::expect_true(fit_u_bal$feasible)
+  testthat::expect_equal(fit_u_bal$lambda, 0)
+  testthat::expect_equal(fit_u_bal$elements$value, c(100, 100))
+  testthat::expect_equal(fit_u_bal$elements$sd_post, c(0, 0))
+  testthat::expect_equal(fit_u_bal$residual, 0)
+
+  # Mixed underflowing + normal sd: normal coordinate absorbs full adjustment
+  fit_u_mix <- whep::reconcile_balance_block(
+    x0 = c(100, 80),
+    sd = c(1e-200, 5),
+    g = c(1, -1)
+  )
+  testthat::expect_true(fit_u_mix$feasible)
+  testthat::expect_equal(
+    fit_u_mix$elements$value,
+    c(100, 100),
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(fit_u_mix$elements$sd_post, c(0, 0))
+  testthat::expect_lt(abs(fit_u_mix$residual), 1e-12)
+
+  # Mixed underflowing + bounded normal sd that cannot reach fixed coordinate:
+  # must report feasible = FALSE rather than feasible = TRUE with residual = 85.
+  fit_u_bnd <- whep::reconcile_balance_block(
+    x0 = c(100, 10),
+    sd = c(1e-200, 5),
+    g = c(1, -1),
+    options = list(lower = c(0, 0), upper = c(Inf, 15))
+  )
+  testthat::expect_false(fit_u_bnd$feasible)
+  testthat::expect_true(is.na(fit_u_bnd$lambda))
+
+  # Discrepancy absorbs imbalance cleanly when all element variances underflow
+  fit_u_disc <- whep::reconcile_balance_block(
+    x0 = c(100, 80),
+    sd = c(1e-200, 1e-200),
+    g = c(1, -1),
+    options = list(discrepancy_sd = 5)
+  )
+  testthat::expect_true(fit_u_disc$feasible)
+  testthat::expect_equal(
+    fit_u_disc$elements$value,
+    c(100, 80),
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(fit_u_disc$discrepancy, 20, tolerance = 1e-12)
+  testthat::expect_lt(abs(fit_u_disc$residual), 1e-12)
+
+  # Underflowing g * v * g (positive v, zero g^2 * v) also avoids division by 0
+  fit_vg_u <- whep::reconcile_balance_block(
+    x0 = c(100, 80),
+    sd = c(1e-100, 1e-100),
+    g = c(1e-100, -1e-100)
+  )
+  testthat::expect_true(is.logical(fit_vg_u$feasible))
+  testthat::expect_true(all(is.finite(fit_vg_u$elements$value)))
+
+  # MC uncertainty with underflowing sd runs cleanly without NaN errors
+  fit_u_mc <- whep::reconcile_balance_block(
+    x0 = c(100, 80),
+    sd = c(1e-200, 5),
+    g = c(1, -1),
+    options = list(mc_draws = 20L, seed = 41L)
+  )
+  testthat::expect_true(fit_u_mc$feasible)
+  testthat::expect_true(all(is.finite(fit_u_mc$elements$sd_mc)))
+  testthat::expect_true(all(fit_u_mc$elements$q05 <= fit_u_mc$elements$q95))
+
+  # CBS table with underflowing explicit *_sd works in exact, discrepancy, and auto MC
+  cbs_u <- tibble::tribble(
+    ~production, ~food, ~production_sd, ~food_sd,
+    100,          80,   1e-200,         1e-200,
+    100,         100,   1e-200,         1e-200,
+    100,          80,   1e-200,         5
+  )
+  rec_ex <- whep::reconcile_cbs_balances(cbs_u, closure = "exact")
+  testthat::expect_identical(rec_ex$balance_feasible, c(FALSE, TRUE, TRUE))
+  testthat::expect_equal(rec_ex$production, c(100, 100, 100), tolerance = 1e-12)
+  testthat::expect_equal(rec_ex$food, c(80, 100, 100), tolerance = 1e-12)
+  testthat::expect_equal(
+    rec_ex$balance_residual,
+    c(20, 0, 0),
+    tolerance = 1e-12
+  )
+
+  rec_dc <- whep::reconcile_cbs_balances(cbs_u, closure = "discrepancy")
+  testthat::expect_identical(rec_dc$balance_feasible, c(TRUE, TRUE, TRUE))
+  testthat::expect_equal(rec_dc$balance_discrepancy[1L], 20, tolerance = 1e-12)
+  testthat::expect_lt(max(abs(rec_dc$balance_residual)), 1e-12)
+
+  rec_auto <- whep::reconcile_cbs_balances(
+    cbs_u,
+    closure = "exact",
+    options = list(mc_policy = "auto_bound_active", auto_mc_draws = 20L)
+  )
+  testthat::expect_identical(
+    rec_auto$uncertainty_method,
+    c("infeasible", "gls_closed_form", "gls_closed_form")
+  )
+})
+
+testthat::test_that("reconcile_balance_multi marks fixed sd == 0 coordinates outside box bounds as infeasible", {
+  # Fixed x1 = -5 < lower = 0 with x2 absorbing rhs = 5: must NOT converge
+  fit_lo <- whep::reconcile_balance_multi(
+    x0 = c(-5, 10),
+    sd = c(0, 2),
+    g_mat = matrix(c(1, 1), nrow = 1L),
+    rhs = 5,
+    options = list(lower = 0, upper = Inf)
+  )
+  testthat::expect_false(fit_lo$converged)
+  testthat::expect_identical(fit_lo$iterations, 0L)
+  testthat::expect_true(all(is.finite(fit_lo$value)))
+
+  # All-fixed negative coordinates that satisfy linear equality still violate lower = 0
+  fit_both <- whep::reconcile_balance_multi(
+    x0 = c(-5, -5),
+    sd = c(0, 0),
+    g_mat = matrix(c(1, -1), nrow = 1L),
+    rhs = 0,
+    options = list(lower = 0, upper = Inf)
+  )
+  testthat::expect_false(fit_both$converged)
+  testthat::expect_identical(fit_both$iterations, 0L)
+
+  # Fixed coordinate above upper bound (50 > 10) must report converged = FALSE
+  fit_hi <- whep::reconcile_balance_multi(
+    x0 = c(50, 50),
+    sd = c(0, 5),
+    g_mat = matrix(c(1, -1), nrow = 1L),
+    rhs = 0,
+    options = list(lower = c(10, 0), upper = c(10, Inf))
+  )
+  testthat::expect_false(fit_hi$converged)
+  testthat::expect_identical(fit_hi$iterations, 0L)
+
+  # Sparse Matrix input with fixed OOB coordinate also reports converged = FALSE
+  fit_sp <- whep::reconcile_balance_multi(
+    x0 = c(-5, 10),
+    sd = c(0, 2),
+    g_mat = Matrix::Matrix(c(1, 1), nrow = 1L, sparse = TRUE),
+    rhs = 5,
+    options = list(lower = 0, upper = Inf)
+  )
+  testthat::expect_false(fit_sp$converged)
+
+  # Fixed coordinate ON exact bound [10, 10] remains feasible and converges
+  fit_ok <- whep::reconcile_balance_multi(
+    x0 = c(10, 50),
+    sd = c(0, 5),
+    g_mat = matrix(c(1, -1), nrow = 1L),
+    rhs = 0,
+    options = list(lower = c(10, 0), upper = c(10, Inf))
+  )
+  testthat::expect_true(fit_ok$converged)
+  testthat::expect_equal(fit_ok$value, c(10, 10), tolerance = 1e-12)
+  testthat::expect_equal(fit_ok$sd_post, c(0, 0))
+})
+
+testthat::test_that("reconcile_balance_multi aborts cleanly on empty infinite bounds and non-finite g_mat", {
+  g1 <- matrix(c(1, -1), nrow = 1L)
+
+  # Empty infinite boxes abort cleanly instead of crashing on NaN
+  testthat::expect_error(
+    whep::reconcile_balance_multi(
+      c(10, 10),
+      c(1, 1),
+      g1,
+      options = list(lower = Inf, upper = Inf)
+    ),
+    "options\\$lower"
+  )
+  testthat::expect_error(
+    whep::reconcile_balance_multi(
+      c(10, 10),
+      c(1, 1),
+      g1,
+      options = list(lower = -Inf, upper = -Inf)
+    ),
+    "options\\$upper"
+  )
+  testthat::expect_error(
+    whep::reconcile_balance_multi(
+      c(10, 10),
+      c(1, 1),
+      g1,
+      options = list(lower = c(0, Inf), upper = c(Inf, Inf))
+    ),
+    "options\\$lower"
+  )
+
+  # Valid one-sided and two-sided infinite boxes remain 100% supported
+  fit_pos <- whep::reconcile_balance_multi(
+    c(100, 80),
+    c(5, 5),
+    g1,
+    options = list(lower = 0, upper = Inf)
+  )
+  testthat::expect_true(fit_pos$converged)
+  testthat::expect_equal(fit_pos$value, c(90, 90), tolerance = 1e-12)
+
+  fit_unb <- whep::reconcile_balance_multi(
+    c(-20, -40),
+    c(5, 5),
+    g1,
+    options = list(lower = -Inf, upper = Inf)
+  )
+  testthat::expect_true(fit_unb$converged)
+  testthat::expect_equal(fit_unb$value, c(-30, -30), tolerance = 1e-12)
+
+  fit_hi_only <- whep::reconcile_balance_multi(
+    c(20, 5),
+    c(5, 5),
+    g1,
+    options = list(lower = -Inf, upper = 10)
+  )
+  testthat::expect_true(fit_hi_only$converged)
+  testthat::expect_true(all(fit_hi_only$value <= 10 + 1e-9))
+
+  # Non-finite and non-numeric dense/sparse g_mat abort cleanly
+  bad_mats <- list(
+    matrix(c(1, NA_real_), nrow = 1L),
+    matrix(c(1, NaN), nrow = 1L),
+    matrix(c(1, Inf), nrow = 1L),
+    matrix(c(1, -Inf), nrow = 1L),
+    matrix(c("1", "-1"), nrow = 1L),
+    matrix(c(TRUE, FALSE), nrow = 1L),
+    Matrix::Matrix(c(1, NA_real_), nrow = 1L, sparse = TRUE),
+    Matrix::Matrix(c(1, NaN), nrow = 1L, sparse = TRUE),
+    Matrix::Matrix(c(1, Inf), nrow = 1L, sparse = TRUE),
+    Matrix::Diagonal(2L, x = c(1, Inf)),
+    Matrix::Matrix(c(TRUE, FALSE), nrow = 1L, sparse = TRUE)
+  )
+  for (bm in bad_mats) {
+    testthat::expect_error(
+      whep::reconcile_balance_multi(c(10, 10), c(1, 1), bm),
+      "finite numeric"
+    )
+  }
+
+  # Unit Diagonal Matrix (no stored x entries) remains valid
+  fit_diag <- whep::reconcile_balance_multi(
+    c(10, 20),
+    c(2, 3),
+    Matrix::Diagonal(2L),
+    rhs = c(12, 18)
+  )
+  testthat::expect_true(fit_diag$converged)
+  testthat::expect_equal(fit_diag$value, c(12, 18), tolerance = 1e-12)
+})
