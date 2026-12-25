@@ -2351,6 +2351,9 @@ utils::globalVariables(
     "area_recovered_ha",
     "in_force",
     "method_irrigation",
+    # nh3_wind_wiring.R (whep#1078). Data.table NSE column for monthly
+    # windspeed aggregation
+    ".nh3w_val",
     NULL
   )
 )

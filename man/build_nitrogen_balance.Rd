@@ -17,7 +17,12 @@ build_nitrogen_balance(
 }
 \arguments{
 \item{methods}{A named list of method choices: \code{nh3} (forwarded to
-\code{\link[=calculate_nh3]{calculate_nh3()}}, default \code{"manner"}), \code{n2o} (forwarded to
+\code{\link[=calculate_nh3]{calculate_nh3()}}, default \code{"manner"}), \code{nh3_wind_source} (forwarded to
+\code{\link[=calculate_nh3]{calculate_nh3()}} as \code{wind_source}, default \code{"none"} holding legacy
+behaviour; \code{"lpjml"} opts into joining gridded LPJmL windspeed via
+\code{\link[=attach_nh3_windspeed]{attach_nh3_windspeed()}} at \code{resolution = "grid"}, using optional
+\code{data$wind} and \code{data$nh3_wind_options} and stamping \code{method_windspeed}),
+\code{n2o} (forwarded to
 \code{\link[=calculate_soil_n2o]{calculate_soil_n2o()}}, default \code{"ipcc2019"}, the IPCC 2019 Tier 1
 wet/dry factors of Table 11.1 (Updated) p. 11.13; \code{"ipcc2019_atl_med"},
 \code{"aguilera"} and \code{"ipcc2006"} are selectable), \code{rice_ef_regime}
@@ -177,8 +182,14 @@ over the year, stamped in \code{method_c_input} (an item with none aborts,
 drivers abort inside the called \verb{calculate_*()} function, naming the
 exact column; for the MANNER \code{nh3} methods the check runs on
 \code{n_balance_drivers} before any input is assembled, because no
-function in the package supplies those drivers (only \code{windspeed_ms}
-has a reader, \code{\link[=read_lpjml_wind]{read_lpjml_wind()}}, not wired in).
+function in the package supplies the non-wind MANNER drivers
+(\code{windspeed_ms} can be attached via \code{methods$nh3_wind_source = "lpjml"}
+at grid resolution, reading \code{data$wind} or \code{\link[=read_lpjml_wind]{read_lpjml_wind()}} with
+optional \code{data$nh3_wind_options}).
+\item \code{wind}, \code{nh3_wind_options}: optional pre-loaded monthly windspeed tibble
+matching \code{\link[=read_lpjml_wind]{read_lpjml_wind()}} and options list for
+\code{\link[=attach_nh3_windspeed]{attach_nh3_windspeed()}}, forwarded when
+\code{methods$nh3_wind_source = "lpjml"}.
 \item \code{drainage_mm}: annual drainage (mm) for \code{\link[=calculate_n_leaching]{calculate_n_leaching()}}'s
 \code{"meisinger_drainage"} (\code{"image_gnm"} reads \code{runoff_mm} instead), as
 a numeric vector aligned to the balance-key rows, or already present
@@ -274,7 +285,9 @@ supplied without production items), \code{NA} on a row with no residue
 term, and \code{method_residue_anchor} (\code{"ensemble"} or \code{"cbs_anchored"},
 when the regime split ran), plus \code{method_som_seq_allocation}
 (\code{"mirror_unattributed"} or \code{"mirror_unattributed_cell_fallback"},
-present when \code{som_seq_allocation = "mirror_unattributed"}), and the
+present when \code{som_seq_allocation = "mirror_unattributed"}),
+\code{method_windspeed} (present when \code{methods$nh3_wind_source = "lpjml"} and
+\code{methods$nh3} is a MANNER method), and the
 polity columns below. When the
 supplied \code{n_inputs} carry them, the
 \code{method_recycling_n}, \code{method_synthetic}, \code{method_deposition},
