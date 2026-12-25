@@ -1875,6 +1875,52 @@ testthat::test_that("shipped polities carries 91448e13 Saint Helena scope, edges
   )
 })
 
+testthat::test_that("shipped polities carries b1506fa5 CShapes 2.0 rebinds and dependents", {
+  testthat::skip_if_not_installed("sf")
+  expected <- tibble::tribble(
+    ~polity_code,         ~polygon_source, ~polygon_feature_id, ~area_km2,
+    "MMR-1885-2025",      "cshapes-2.0",   "775",                666681.42,
+    "NPL-1816-2025",      "cshapes-2.0",   "790",                147251.71,
+    "NLD-1830-2025",      "cshapes-2.0",   "210",                 34869.28,
+    "OMN-1856-2025",      "cshapes-2.0",   "698",                308702.32,
+    "MMR-LWR-1885-1890",  "constructed",   "MMR-LWR-1885-1890",  222891.20,
+    "BURIC-1934-1954",    "constructed",   "BURIC-1934-1954",   1419663.95,
+    "HIM4-1913-2025",     "constructed",   "HIM4-1913-2025",    1318460.24
+  )
+  got_sf <- whep::polities |>
+    dplyr::filter(.data$polity_code %in% expected$polity_code)
+  got <- got_sf |>
+    sf::st_drop_geometry() |>
+    dplyr::select(
+      "polity_code",
+      "has_geometry",
+      "polygon_source",
+      "polygon_feature_id",
+      "polygon_area_km2",
+      "computed_polygon_area_km2"
+    )
+  joined <- dplyr::left_join(expected, got, by = "polity_code")
+
+  testthat::expect_equal(nrow(got), nrow(expected))
+  testthat::expect_true(all(joined$has_geometry))
+  testthat::expect_true(all(sf::st_is_valid(got_sf)))
+  testthat::expect_identical(joined$polygon_source.y, joined$polygon_source.x)
+  testthat::expect_identical(
+    joined$polygon_feature_id.y,
+    joined$polygon_feature_id.x
+  )
+  testthat::expect_equal(
+    as.numeric(joined$polygon_area_km2),
+    joined$area_km2,
+    tolerance = 1e-6
+  )
+  testthat::expect_equal(
+    joined$computed_polygon_area_km2,
+    joined$area_km2,
+    tolerance = 1e-6
+  )
+})
+
 # Canonical region-attribute lookup parity (whep#1674) -----------------------
 
 testthat::test_that(".area_region_attributes maps every crosswalk reporting area via polity_regions", {
