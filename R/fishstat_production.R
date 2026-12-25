@@ -25,14 +25,15 @@
 #   with `Identifier = 276`, which collides with FAOSTAT Sudan (SDN). Nulling
 #   out Zanzibar's identifier prevents misattribution while keeping the strict
 #   ISO3 clash guard active for all other reporters.
-# - Under Policy 1, genuine pre-1961 observations outside FAOSTAT's 1961+
-#   `polity_area_crosswalk` window (notably USA 1950-1958 -> `USA-1867-1959`
-#   and Japan 1950-1951 -> `JPN-1945-1952`) and non-FAOSTAT territories (Isle
-#   of Man, Guernsey, Jersey, BES, Saint Martin) resolve via
-#   `resolve_polity_label(back_cast = FALSE)` directly against `whep::polities`
-#   and `whep::polity_label_aliases`. Remaining unresolved pre-independence
-#   territories stay visibly labelled (`coverage_status != "adopted"`) rather
-#   than being reassigned to contemporary polities.
+# - Under Policy 1, non-FAOSTAT territories (Isle of Man, Guernsey, Jersey,
+#   BES, Saint Martin) and observations outside FAOSTAT's live crosswalk spans
+#   (notably USA 1950-1958 -> `USA-1867-1959`, Japan 1950-1951 ->
+#   `JPN-1945-1952`, and the 16 verified `fishstat` colonial and trust-territory
+#   aliases synced from `whep-polities` 8b0e3247) resolve via
+#   `resolve_polity_label(source = "fishstat", back_cast = FALSE)` directly
+#   against `whep::polities` and `whep::polity_label_aliases`. Remaining
+#   unresolved territories stay visibly labelled (`coverage_status != "adopted"`)
+#   rather than being reassigned to contemporary polities.
 
 #' Read FAO FishStat Global Production (1950-present) in tonnes live weight
 #'
@@ -48,11 +49,12 @@
 #'
 #' Resolves source reporters to year-aware canonical WHEP `polity_code` values
 #' at Boundary 1 using `CL_FI_COUNTRY_GROUPS.csv`, [add_polity_code()]
-#' (`backcast_anchor = -Inf`), and [resolve_polity_label()] (`back_cast = FALSE`)
-#' for non-FAOSTAT territories and genuine pre-1961 observations outside the
-#' 1961+ FAOSTAT crosswalk window. Unresolved reporter-years stay visibly
-#' labelled with `polity_code = NA` and `coverage_status` (`"polity_not_live"`
-#' or `"area_unresolved"`) unless `include_unresolved = FALSE`.
+#' (`backcast_anchor = -Inf`), and [resolve_polity_label()] (`source =
+#' "fishstat"`, `back_cast = FALSE`) for non-FAOSTAT territories and
+#' observations outside FAOSTAT's live crosswalk spans. Unresolved
+#' reporter-years stay visibly labelled with `polity_code = NA` and
+#' `coverage_status` (`"polity_not_live"` or `"area_unresolved"`) unless
+#' `include_unresolved = FALSE`.
 #'
 #' Obtain the archive reproducibly via
 #' `inst/scripts/download/download_fishstat_production.R`.
@@ -653,11 +655,12 @@ diagnose_pre1961_fish_production <- function(
 # Resolve each (area_code, reporter_name, year) to its year-true WHEP polity.
 # Step 1: Boundary-1 FAOSTAT area crosswalk (`add_polity_code(backcast_anchor
 #   = -Inf)`), accepting only `matched` / `manual` live-polity hits.
-# Step 2 (Policy 1): Direct `resolve_polity_label(back_cast = FALSE)` against
-#   `whep::polities` and `whep::polity_label_aliases` for non-FAOSTAT
-#   territories (`area_unresolved`, any year) and genuine pre-1961
-#   observations outside FAOSTAT's 1961+ crosswalk window (`polity_not_live`
-#   with `year < 1961L`).
+# Step 2 (Policy 1): Direct `resolve_polity_label(source = "fishstat",
+#   back_cast = FALSE)` against `whep::polities` and
+#   `whep::polity_label_aliases` for non-FAOSTAT territories (`area_unresolved`)
+#   and observations outside FAOSTAT's live crosswalk spans (`polity_not_live`,
+#   including pre-1961 colonial periods and post-1960 trust territories such as
+#   `CAR-1945-1978` and `MNP-1899-1986`).
 .fsp_resolve_polities <- function(rows) {
   keys <- rows |>
     dplyr::filter(!is.na(.data$area_code)) |>
@@ -713,8 +716,8 @@ diagnose_pre1961_fish_production <- function(
 }
 
 .fsp_apply_label_fallback <- function(rows) {
-  need <- (rows$coverage_status == "area_unresolved" |
-    (rows$coverage_status == "polity_not_live" & rows$year < 1961L)) &
+  need <- rows$coverage_status %in%
+    c("area_unresolved", "polity_not_live") &
     !is.na(rows$reporter_name)
   if (!any(need)) {
     return(rows)
@@ -723,6 +726,7 @@ diagnose_pre1961_fish_production <- function(
     dplyr::distinct(.data$reporter_name, .data$year)
   uniq$label_polity <- resolve_polity_label(
     uniq$reporter_name,
+    source = "fishstat",
     year = uniq$year,
     back_cast = FALSE
   )
