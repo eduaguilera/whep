@@ -171,6 +171,8 @@ comparison.
   rules
 - [`diagnose_admin_livestock_drops()`](https://eduaguilera.github.io/whep/reference/diagnose_admin_livestock_drops.md)
   : Diagnose dropped and merged subnational livestock rows
+- [`diagnose_admin_treatment()`](https://eduaguilera.github.io/whep/reference/diagnose_admin_treatment.md)
+  : Diagnose value provenance across subnational admin-shares tables
 - [`resolve_admin_units()`](https://eduaguilera.github.io/whep/reference/resolve_admin_units.md)
   : Resolve source-native admin identifiers to polity codes
 - [`resolve_admin_shares()`](https://eduaguilera.github.io/whep/reference/resolve_admin_shares.md)
