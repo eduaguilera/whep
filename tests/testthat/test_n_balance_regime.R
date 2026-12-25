@@ -1579,3 +1579,332 @@ testthat::test_that("diagnose_regime_ratio_divergence quantifies real country-no
   testthat::expect_identical(sh_diag$summary$n_divergent, 0L)
   testthat::expect_equal(sh_diag$summary$max_abs_diff, 0)
 })
+
+# -- Opt-in CBS residue anchor wiring (#1653) --------------------------------
+
+.nb_anchor_fixture <- function(anchor = "ensemble") {
+  prod_2010 <- tibble::tribble(
+    ~polity_code,    ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~year, ~unit,    ~value,
+    "BRA-1909-2025", 156L,            2536L,          NA_integer_,     2010L, "tonnes", 717462101,
+    "BRA-1909-2025", 156L,            2536L,          NA_integer_,     2010L, "ha",     9076706,
+    "MYS-1965-2025", 254L,            254L,           NA_integer_,     2010L, "tonnes", 83090935,
+    "MYS-1965-2025", 254L,            254L,           NA_integer_,     2010L, "ha",     4850000,
+    "ESP-1800-2025", 15L,             2511L,          NA_integer_,     2010L, "tonnes", 160,
+    "ESP-1800-2025", 15L,             2511L,          NA_integer_,     2010L, "ha",     40
+  )
+  bound_prod <- tidyr::expand_grid(
+    tibble::tribble(
+      ~item_prod_code, ~yield_base,
+      156L,            717462101 / 9076706,
+      254L,            83090935 / 4850000,
+      15L,             4.0
+    ),
+    tibble::tribble(
+      ~polity_code,    ~factor,
+      "ARG-1861-2025", 3.0,
+      "CHL-1883-2025", 0.2
+    ),
+    year = 2001:2010
+  ) |>
+    dplyr::mutate(
+      tonnes = 1000 * .data$yield_base * .data$factor,
+      ha = 1000
+    ) |>
+    tidyr::pivot_longer(
+      c("tonnes", "ha"),
+      names_to = "unit",
+      values_to = "value"
+    ) |>
+    dplyr::select("year", "polity_code", "item_prod_code", "unit", "value") |>
+    dplyr::bind_rows(dplyr::select(
+      prod_2010,
+      "year",
+      "polity_code",
+      "item_prod_code",
+      "unit",
+      "value"
+    ))
+  coords <- tibble::tribble(
+    ~lon,   ~lat,   ~polity_code,    ~item_prod_code, ~item_cbs_code, ~irr_share, ~ratio_unbounded,
+    -47.25, -21.25, "BRA-1909-2025", "156",           2536L,          0.4,        1.5,
+    102.25,   3.25, "MYS-1965-2025", "254",           254L,           0.3,        1.4,
+     -3.75,  40.25, "ESP-1800-2025", "15",            2511L,          0.25,       1.8
+  )
+  wide <- whep:::.sci_crop_prod_wide(prod_2010) |>
+    dplyr::inner_join(
+      coords[, c(
+        "lon",
+        "lat",
+        "polity_code",
+        "item_prod_code",
+        "item_cbs_code"
+      )],
+      by = c("polity_code", "item_prod_code")
+    )
+  npp_raw <- whep:::.sci_crop_npp(wide, residue_anchor = anchor)
+  npp_cn <- npp_raw |>
+    whep::calculate_residue_destinies(
+      method = "recovery_regional",
+      bedding = "fraction",
+      bedding_fraction = 0.2
+    ) |>
+    whep::calculate_npp_carbon_nitrogen()
+  n_inputs <- dplyr::bind_rows(
+    dplyr::transmute(
+      npp_cn,
+      lon = .data$lon,
+      lat = .data$lat,
+      polity_code = .data$polity_code,
+      item_cbs_code = .data$item_cbs_code,
+      year = .data$year,
+      fert_type = "recycling",
+      n_input_t = .data$residue_soil_n_t + .data$root_n_t
+    ),
+    dplyr::transmute(
+      npp_cn,
+      lon = .data$lon,
+      lat = .data$lat,
+      polity_code = .data$polity_code,
+      item_cbs_code = .data$item_cbs_code,
+      year = .data$year,
+      fert_type = "synthetic",
+      n_input_t = 100
+    )
+  )
+  reg_areas <- wide |>
+    dplyr::inner_join(
+      coords[, c("polity_code", "item_prod_code", "irr_share")],
+      by = c("polity_code", "item_prod_code")
+    ) |>
+    dplyr::transmute(
+      lon = .data$lon,
+      lat = .data$lat,
+      polity_code = .data$polity_code,
+      item_prod_code = as.integer(.data$item_prod_code),
+      year = .data$year,
+      rainfed_ha = .data$area_ha * (1 - .data$irr_share),
+      irrigated_ha = .data$area_ha * .data$irr_share
+    )
+  reg_ratio <- coords |>
+    dplyr::transmute(
+      lon = .data$lon,
+      lat = .data$lat,
+      polity_code = .data$polity_code,
+      item_prod_code = as.integer(.data$item_prod_code),
+      year = 2010L,
+      ratio_unbounded = .data$ratio_unbounded
+    )
+  drv <- tidyr::expand_grid(
+    dplyr::distinct(
+      n_inputs,
+      .data$lon,
+      .data$lat,
+      .data$polity_code,
+      .data$item_cbs_code,
+      .data$year
+    ),
+    fert_type = c("Synthetic", "Recycling")
+  ) |>
+    dplyr::mutate(moisture_regime = "wet")
+  ldrv <- dplyr::distinct(
+    n_inputs,
+    .data$lon,
+    .data$lat,
+    .data$polity_code,
+    .data$item_cbs_code,
+    .data$year
+  ) |>
+    dplyr::mutate(moisture_regime = "wet")
+  list(
+    npp_cn = npp_cn,
+    data = list(
+      n_inputs = n_inputs,
+      npp_n_input = npp_raw,
+      residue_destiny_input = npp_raw,
+      residue_bedding = "fraction",
+      residue_bedding_fraction = 0.2,
+      regime_areas = reg_areas,
+      regime_ratio = reg_ratio,
+      regime_production = bound_prod,
+      n_balance_drivers = drv,
+      n_balance_leaching_drivers = ldrv
+    )
+  )
+}
+
+testthat::test_that("build_nitrogen_balance threads methods$residue_anchor and conserves CBS cane/palm DM (#1653)", {
+  testthat::expect_identical(
+    whep:::.nb_methods(list())$residue_anchor,
+    "ensemble"
+  )
+  testthat::expect_identical(
+    whep:::.nb_methods(list(residue_anchor = "cbs_anchored"))$residue_anchor,
+    "cbs_anchored"
+  )
+  testthat::expect_error(
+    whep:::.nb_methods(list(residue_anchor = "guess")),
+    class = "rlang_error"
+  )
+
+  fx_ens <- .nb_anchor_fixture("ensemble")
+  fx_anc <- .nb_anchor_fixture("cbs_anchored")
+  base_m <- list(
+    nh3 = "ipcc",
+    n2o = "ipcc2019",
+    n2o_indirect = "ipcc2019",
+    leaching = "ipcc_fracleach",
+    regime = "yield_split"
+  )
+
+  # Default (omitted) and explicit residue_anchor = "ensemble" are bit-for-bit
+  # identical and stamp method_residue_anchor = "ensemble".
+  bal_def <- suppressMessages(whep::build_nitrogen_balance(
+    methods = base_m,
+    resolution = "grid",
+    data = fx_ens$data
+  ))
+  bal_ens <- suppressMessages(whep::build_nitrogen_balance(
+    methods = c(base_m, list(residue_anchor = "ensemble")),
+    resolution = "grid",
+    data = fx_ens$data
+  ))
+  bal_anc <- suppressMessages(whep::build_nitrogen_balance(
+    methods = c(base_m, list(residue_anchor = "cbs_anchored")),
+    resolution = "grid",
+    data = fx_anc$data
+  ))
+  testthat::expect_identical(bal_def, bal_ens)
+  testthat::expect_true(all(bal_ens$method_residue_anchor == "ensemble"))
+  testthat::expect_true(all(bal_anc$method_residue_anchor == "cbs_anchored"))
+
+  # Unsplit balance (regime = "none") keeps legacy column set without
+  # method_residue_anchor.
+  bal_none <- suppressMessages(whep::build_nitrogen_balance(
+    methods = utils::modifyList(base_m, list(regime = "none")),
+    resolution = "grid",
+    data = fx_ens$data
+  ))
+  testthat::expect_false("method_residue_anchor" %in% names(bal_none))
+
+  # Sugar cane (2536) and oil palm (254) residue removals drop ~1.16x and ~2.18x
+  # under cbs_anchored while wheat (2511) is bit-for-bit identical.
+  rem_sum <- function(df, code) {
+    sub <- df[df$item_cbs_code == code, ]
+    sum(
+      sub$used_residue_n_t +
+        sub$bedding_residue_n_t +
+        sub$burnt_residue_n_t
+    )
+  }
+  testthat::expect_equal(
+    rem_sum(bal_ens, 2536L) / rem_sum(bal_anc, 2536L),
+    1.162265,
+    tolerance = 1e-4
+  )
+  testthat::expect_equal(
+    rem_sum(bal_ens, 254L) / rem_sum(bal_anc, 254L),
+    2.177675,
+    tolerance = 1e-4
+  )
+  wheat_ens <- bal_ens[bal_ens$item_cbs_code == 2511L, ]
+  wheat_anc <- bal_anc[bal_anc$item_cbs_code == 2511L, ]
+  testthat::expect_identical(
+    dplyr::select(wheat_anc, -"method_residue_anchor"),
+    dplyr::select(wheat_ens, -"method_residue_anchor")
+  )
+
+  # Gridded rainfed + irrigated residue N conserves exact CBS Hassuani (0.14)
+  # and Malaysia NBS (60/83.09) totals (< 1e-9), and per-regime shares equal
+  # exact production shares (0.50/0.50 for cane; 0.375/0.625 for oil palm).
+  for (code in c(2536L, 254L)) {
+    sub <- bal_anc[bal_anc$item_cbs_code == code, ]
+    ref <- fx_anc$npp_cn[fx_anc$npp_cn$item_cbs_code == code, ]
+    res_n_frac <- ref$residue_n_t / ref$residue_dm_t
+    ref_rem_n <- (ref$residue_feed_dm_t +
+      ref$residue_bedding_dm_t +
+      ref$residue_burn_dm_t) *
+      res_n_frac
+    grid_rem_n <- sum(
+      sub$used_residue_n_t +
+        sub$bedding_residue_n_t +
+        sub$burnt_residue_n_t
+    )
+    testthat::expect_equal(grid_rem_n, ref_rem_n, tolerance = 1e-9)
+    recovered_dm <- (grid_rem_n + ref$residue_soil_n_t) / res_n_frac
+    expected_dm <- if (code == 2536L) 0.14 * 717462101 else 60e6
+    testthat::expect_equal(recovered_dm, expected_dm, tolerance = 1e-9)
+  }
+  cane_ir <- bal_anc$used_residue_n_t[
+    bal_anc$item_cbs_code == 2536L & bal_anc$water_regime == "irrigated"
+  ]
+  cane_tot <- sum(bal_anc$used_residue_n_t[bal_anc$item_cbs_code == 2536L])
+  testthat::expect_equal(cane_ir / cane_tot, 0.5, tolerance = 1e-12)
+
+  palm_ir <- bal_anc$used_residue_n_t[
+    bal_anc$item_cbs_code == 254L & bal_anc$water_regime == "irrigated"
+  ]
+  palm_tot <- sum(bal_anc$used_residue_n_t[bal_anc$item_cbs_code == 254L])
+  testthat::expect_equal(palm_ir / palm_tot, 0.375, tolerance = 1e-12)
+
+  # Bedding attachment path (.nb_attach_regime_layer) threads residue_anchor
+  # and gives bedding_factor == 1 exactly on anchored cane and oil palm.
+  d_bed <- fx_anc$data
+  d_bed$n_inputs <- NULL
+  attached <- whep:::.nb_attach_regime_layer(
+    d_bed,
+    whep:::.nb_key("grid"),
+    "grid",
+    "yield_split",
+    residue_anchor = "cbs_anchored"
+  )
+  bf <- attached$.regime_bedding_factors
+  testthat::expect_equal(
+    bf$bedding_factor[bf$item_prod_code %in% c(156L, 254L)],
+    c(1, 1),
+    tolerance = 1e-12
+  )
+
+  # Invalid residue_anchor aborts at every regime-layer boundary.
+  testthat::expect_error(
+    whep:::.nb_regime_layer(
+      fx_anc$data,
+      whep:::.nb_key("grid"),
+      "yield_split",
+      residue_anchor = "guess"
+    ),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.nb_attach_regime_layer(
+      d_bed,
+      whep:::.nb_key("grid"),
+      "grid",
+      "yield_split",
+      residue_anchor = "guess"
+    ),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.nb_split_balance(
+      fx_anc$data$n_inputs,
+      fx_anc$data,
+      whep:::.nb_key("grid"),
+      "grid",
+      "yield_split",
+      residue_anchor = "guess"
+    ),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.nb_item_part_factors(
+      tibble::tibble(),
+      whep:::.nb_residue_item_key(),
+      residue_anchor = "guess"
+    ),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.nb_evaluate_parts(tibble::tibble(), residue_anchor = "guess"),
+    class = "rlang_error"
+  )
+})
