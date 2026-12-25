@@ -1907,3 +1907,412 @@ testthat::test_that("stand diagnostics collapse duplicate LPJmL rows by OR and e
   )
   testthat::expect_identical(whep::whep_data_access(sp_p), "restricted")
 })
+
+# -- Expanded offline branch, invariant & edge-case coverage ------------------
+
+testthat::test_that("pre-1913 builds skip fertilizer and cropland reads completely", {
+  # If all requested years precede 1913, neither cropland nor fertilizer is read.
+  testthat::local_mocked_bindings(
+    get_arable_permanent_land = function(...) {
+      rlang::abort("get_arable_permanent_land() must not be called pre-1913")
+    },
+    whep_read_file = function(file_alias, ...) {
+      rlang::abort(paste("unexpected read:", file_alias))
+    },
+    .package = "whep"
+  )
+  d <- .ryr_data()
+  d$cropland <- NULL
+  d$fertilizer <- NULL
+  cell_1900 <- .ryr_cell(203, 15, 1900)
+  out <- whep::build_regime_yield_ratio(cell_1900, data = d)
+  testthat::expect_identical(out$method_ratio_trend, "pre_synthetic_n")
+  testthat::expect_identical(out$method_ratio_n_2010, "not_needed")
+  testthat::expect_identical(out$method_ratio_cropland, "not_needed")
+  testthat::expect_identical(out$ratio_level, 1)
+  testthat::expect_identical(out$ratio_unbounded, 1)
+})
+
+testthat::test_that("missing or zero cropland yields no_cropland stamp and NA ratio (never Inf)", {
+  d_miss <- .ryr_data()
+  # Remove Spain's 2000 cropland while keeping 2000 N and 2010 N+cropland.
+  d_miss$cropland <- dplyr::filter(
+    d_miss$cropland,
+    !(.data$polity_code == "ESP-1800-2025" & .data$year == 2000L)
+  )
+  out_miss <- whep::build_regime_yield_ratio(
+    .ryr_cell(203, 15, 2000),
+    data = d_miss
+  )
+  testthat::expect_identical(out_miss$method_ratio_trend, "no_cropland")
+  testthat::expect_identical(out_miss$method_ratio_cropland, "none")
+  testthat::expect_true(is.na(out_miss$ratio_level))
+  testthat::expect_true(is.na(out_miss$ratio_unbounded))
+
+  # Zero cropland_ha in 2000 also produces no_cropland (never Inf from N / 0).
+  d_zero <- .ryr_data()
+  d_zero$cropland$cropland_ha[
+    d_zero$cropland$polity_code == "ESP-1800-2025" &
+      d_zero$cropland$year == 2000L
+  ] <- 0
+  out_zero <- whep::build_regime_yield_ratio(
+    .ryr_cell(203, 15, 2000),
+    data = d_zero
+  )
+  testthat::expect_identical(out_zero$method_ratio_trend, "no_cropland")
+  testthat::expect_true(is.na(out_zero$ratio_level))
+  testthat::expect_false(is.infinite(out_zero$ratio_unbounded))
+
+  # Lineage label helper maps "anchor" to "shared_polity" and preserves others.
+  testthat::expect_identical(
+    whep:::.ryr_lineage_label(
+      c("anchor", "predecessor", "sibling_interval", "aggregate")
+    ),
+    c("shared_polity", "predecessor", "sibling_interval", "aggregate")
+  )
+})
+
+testthat::test_that("1:1 historical successor ISO3 resolves SPAM while multi-successor federations do not collapse", {
+  avail <- c("GHA", "TZA", "RUS", "UKR", "ESP")
+  res <- whep:::.ryr_polity_spam_iso3(
+    c("ESP-1800-2025", "ASH-1800-1896", "BDK-1800-1890", "F228-1945-1991"),
+    avail
+  )
+  # 1:1 historical continuations resolve to their single SPAM successor ISO3;
+  # multi-successor USSR keeps unmapped "SUN" (not collapsed to RUS or UKR).
+  testthat::expect_identical(res, c("ESP", "GHA", "TZA", "SUN"))
+  testthat::expect_identical(
+    whep:::.ryr_polity_spam_iso3("ASH-1800-1896", "ESP"),
+    NA_character_
+  )
+})
+
+testthat::test_that("Linum/Hemp dominance tie goes to fibre and missing world SPAM keeps spam_none", {
+  d <- .ryr_data()
+  # Exact country tie (50 t seed vs 50 t fibre) in Spain and exact world tie -> fibre ("ofib").
+  d$faostat_production <- tibble::tribble(
+    ~polity_code,    ~item_prod_code, ~year, ~value,
+    "ESP-1800-2025", 333L,            2010L, 50,
+    "ESP-1800-2025", 771L,            2010L, 50
+  )
+  cells <- dplyr::bind_rows(
+    .ryr_cell(203, 772, 2010),
+    .ryr_cell(106, 772, 2010)
+  )
+  out <- whep::build_regime_yield_ratio(cells, data = d)
+  esp <- out[out$polity_code == "ESP-1800-2025", ]
+  ita <- out[out$polity_code == "ITA-1947-2025", ]
+  testthat::expect_identical(esp$spam_crop_used, "ofib")
+  testthat::expect_identical(esp$method_ratio_anchor, "spam_dominance_global")
+  testthat::expect_identical(ita$spam_crop_used, "ofib")
+  testthat::expect_identical(ita$method_ratio_anchor, "spam_dominance_world")
+
+  # When world SPAM lacks the chosen dominant crop entirely, stamp stays "spam_none".
+  d_no_ofib <- d
+  d_no_ofib$spam <- dplyr::filter(d_no_ofib$spam, .data$spam_crop != "ofib")
+  out_none <- whep::build_regime_yield_ratio(cells, data = d_no_ofib)
+  testthat::expect_identical(
+    out_none$method_ratio_anchor,
+    c("spam_none", "spam_none")
+  )
+  testthat::expect_true(all(is.na(out_none$ratio_unbounded)))
+
+  # Raw FAOSTAT production without "Production" element aborts loudly.
+  bad_raw <- tibble::tribble(
+    ~`Area Code`, ~`Item Code`, ~Element,         ~Year, ~Value,
+    203L,         333L,         "Area harvested", 2010L, 100
+  )
+  testthat::expect_error(
+    whep:::.ryr_dominance_tonnes(bad_raw),
+    class = "rlang_error"
+  )
+})
+
+testthat::test_that("cells rounding, deduplication, invalid diag areas, and anomaly guards behave cleanly", {
+  d <- .ryr_data()
+  # Unrounded duplicate keys collapse to 1 ratio row and sum area in diagnostic.
+  dup_cells <- tibble::tribble(
+    ~lon,     ~lat,    ~polity_code,    ~item_prod_code, ~year, ~rainfed_ha, ~irrigated_ha,
+    -3.25001, 40.24999, "ESP-1800-2025", 15L,            2010L, 40,          20,
+    -3.24999, 40.25001, "ESP-1800-2025", 15L,            2010L, 60,          30
+  )
+  out_dup <- whep::build_regime_yield_ratio(dup_cells, data = d)
+  testthat::expect_identical(nrow(out_dup), 1L)
+  testthat::expect_equal(out_dup$lon, -3.25)
+  testthat::expect_equal(out_dup$lat, 40.25)
+  align <- attr(out_dup, "lpjml_stand_alignment")$summary
+  testthat::expect_equal(align$total_ha[align$regime == "rainfed"], 100)
+  testthat::expect_equal(align$total_ha[align$regime == "irrigated"], 50)
+
+  # Invalid (negative or non-finite) extra area columns fall back to key-only diagnostic without aborting.
+  bad_area_cells <- dplyr::mutate(
+    .ryr_cell(203, 15, 2010),
+    rainfed_ha = -5,
+    irrigated_ha = Inf
+  )
+  out_bad_area <- whep::build_regime_yield_ratio(bad_area_cells, data = d)
+  testthat::expect_identical(nrow(out_bad_area), 1L)
+  align_key <- attr(out_bad_area, "lpjml_stand_alignment")$summary
+  testthat::expect_true(all(is.na(align_key$total_ha)))
+
+  # NA in key columns aborts with whep_regime_yield_columns.
+  na_cell <- dplyr::mutate(.ryr_cell(203, 15, 2010), year = NA_integer_)
+  testthat::expect_error(
+    whep::build_regime_yield_ratio(na_cell, data = d),
+    class = "whep_regime_yield_columns"
+  )
+
+  # Empty lpjml_grid aborts with whep_regime_yield_lpjml.
+  d_empty_grid <- d
+  d_empty_grid$lpjml_grid <- d$lpjml_grid[0L, ]
+  testthat::expect_error(
+    whep::build_regime_yield_ratio(
+      .ryr_cell(203, 15, 2010),
+      data = d_empty_grid
+    ),
+    class = "whep_regime_yield_lpjml"
+  )
+
+  # Orphan cell_normal without lpjml_normal aborts with whep_regime_yield_lpjml.
+  orphan <- tibble::tibble(
+    in_lpjml = TRUE,
+    cell_normal = 2,
+    lpjml_normal = NA_real_,
+    cell_ratio = 2,
+    lpjml_method = "lpjml_band_harvest"
+  )
+  testthat::expect_error(
+    whep:::.ryr_split_anomaly(orphan),
+    class = "whep_regime_yield_lpjml"
+  )
+
+  # .ryr_read_lpjml_grid routes to pin when run_dir is NULL and to read_lpjml_npp otherwise.
+  route <- new.env(parent = emptyenv())
+  testthat::local_mocked_bindings(
+    .lrg_run_dir_or_pin = function(run_dir) run_dir,
+    .lrg_read_pin = function(years, include_others = TRUE) {
+      route$last <- "pin"
+      tibble::tibble(lon = c(-3.25, -3.25), lat = c(40.25, 40.25))
+    },
+    read_lpjml_npp = function(var, years, run_dir) {
+      route$last <- paste0("npp:", var, ":", run_dir)
+      tibble::tibble(lon = 2.25, lat = 46.25)
+    },
+    .package = "whep"
+  )
+  g_pin <- whep:::.ryr_read_lpjml_grid(NULL)
+  testthat::expect_identical(route$last, "pin")
+  testthat::expect_identical(nrow(g_pin), 1L)
+  g_run <- whep:::.ryr_read_lpjml_grid("/fake/lpjml")
+  testthat::expect_identical(route$last, "npp:harvestc:/fake/lpjml")
+  testthat::expect_equal(g_run$lon, 2.25)
+})
+
+testthat::test_that("split_regime_yield enforces simultaneous ceiling+floor conservation, empty production, regional donor fallback, and legacy area_code", {
+  # 1. Simultaneous ceiling + floor on one cell:
+  # ar = 10, ai = 10, p = 100 (mean yield = 5), y_min = 4, y_max = 8, R = 10.
+  # Ceiling clips R -> 4 (Y_i = 8, Y_r = 2 < 4); floor lowers R -> 1.5 (Y_r = 4, Y_i = 6 <= 8).
+  prod_tight <- tibble::tibble(
+    year = c(1961L:2000L, 1961L:2000L),
+    polity_code = "ESP-1800-2025",
+    item_prod_code = 15L,
+    unit = c(rep("tonnes", 40L), rep("ha", 40L)),
+    value = c(seq(4, 8, length.out = 40L), rep(1, 40L))
+  )
+  y_lo <- stats::quantile(seq(4, 8, length.out = 40L), 0.01, names = FALSE)
+  y_hi <- stats::quantile(seq(4, 8, length.out = 40L), 0.99, names = FALSE)
+  cell_both <- tibble::tribble(
+    ~polity_code,    ~item_prod_code, ~production_t, ~rainfed_ha, ~irrigated_ha, ~ratio_unbounded,
+    "ESP-1800-2025", 15L,             100,           10,          10,            10
+  )
+  out_both <- whep::split_regime_yield(cell_both, production = prod_tight)
+  testthat::expect_identical(out_both$method_regime_bound, "clipped")
+  testthat::expect_identical(out_both$method_rainfed_floor, "rainfed_floor")
+  testthat::expect_equal(out_both$yield_rainfed, y_lo, tolerance = 1e-9)
+  testthat::expect_lte(out_both$yield_irrigated, y_hi + 1e-9)
+  testthat::expect_gte(out_both$ratio, 1)
+  testthat::expect_equal(
+    out_both$rainfed_ha *
+      out_both$yield_rainfed +
+      out_both$irrigated_ha * out_both$yield_irrigated,
+    out_both$production_t,
+    tolerance = 1e-12
+  )
+
+  # 2. Empty production or unmatched tonnes-only production gives no_bound with exact conservation.
+  prod_empty <- prod_tight[0L, ]
+  prod_tonnes_only <- dplyr::filter(prod_tight, .data$unit == "tonnes")
+  for (p_in in list(prod_empty, prod_tonnes_only)) {
+    out_nb <- whep::split_regime_yield(
+      cell_both,
+      bound = "region",
+      production = p_in
+    )
+    testthat::expect_identical(out_nb$method_bound_source, "none")
+    testthat::expect_identical(out_nb$method_regime_bound, "no_bound")
+    testthat::expect_identical(out_nb$method_rainfed_floor, "no_bound")
+    testthat::expect_true(is.na(out_nb$yield_max))
+    testthat::expect_true(is.na(out_nb$yield_min))
+    testthat::expect_equal(out_nb$ratio, 10)
+    testthat::expect_equal(
+      out_nb$rainfed_ha *
+        out_nb$yield_rainfed +
+        out_nb$irrigated_ha * out_nb$yield_irrigated,
+      100,
+      tolerance = 1e-12
+    )
+  }
+
+  # 3. Regional donor fallback: forage item 638 in Mexico falls back to world donor pool.
+  mex_forage <- tibble::tribble(
+    ~polity_code,    ~item_prod_code, ~production_t, ~rainfed_ha, ~irrigated_ha, ~ratio_unbounded,
+    "MEX-1848-2025", 638L,            500,           100,         50,            1000
+  )
+  out_reg_donor <- whep::split_regime_yield(
+    mex_forage,
+    bound = "region",
+    production = .ryr_bound_production()
+  )
+  testthat::expect_identical(
+    out_reg_donor$method_bound_source,
+    "bound_via_spam_crop_global"
+  )
+  testthat::expect_equal(out_reg_donor$yield_max, .ryr_global_max())
+  testthat::expect_equal(out_reg_donor$yield_min, .ryr_global_min())
+
+  # 4. Legacy area_code cells match native polity_code output numerically.
+  legacy_cell <- tibble::tibble(
+    lon = -3.25,
+    lat = 40.25,
+    area_code = 203L,
+    item_prod_code = 15L,
+    year = 2010L
+  )
+  r_leg <- whep::build_regime_yield_ratio(legacy_cell, data = .ryr_data())
+  r_nat <- .ryr_one(203, 15, 2010)
+  testthat::expect_equal(
+    r_leg$ratio_unbounded,
+    r_nat$ratio_unbounded,
+    tolerance = 1e-12
+  )
+  testthat::expect_identical(r_leg$polity_code, "ESP-1800-2025")
+
+  sc_leg <- tibble::tribble(
+    ~area_code, ~year, ~item_prod_code, ~production_t, ~rainfed_ha, ~irrigated_ha, ~ratio_unbounded,
+    203L,       2010L, 15L,             500,           100,         50,            1.8
+  )
+  sc_nat <- dplyr::mutate(
+    dplyr::select(sc_leg, -"area_code"),
+    polity_code = "ESP-1800-2025"
+  )
+  sp_leg <- whep::split_regime_yield(
+    sc_leg,
+    "region",
+    production = .ryr_bound_production()
+  )
+  sp_nat <- whep::split_regime_yield(
+    sc_nat,
+    "region",
+    production = .ryr_bound_production()
+  )
+  testthat::expect_equal(sp_leg$ratio, sp_nat$ratio, tolerance = 1e-12)
+  testthat::expect_equal(
+    sp_leg$yield_rainfed,
+    sp_nat$yield_rainfed,
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that(".ryr_item_split enforces uncovered_ratio = 'abort' on dual-regime gaps only", {
+  prod <- .ryr_bound_production()
+  ratio_tbl <- .ryr_one(203, 15, 2010)
+
+  # Uncovered dual-regime row (item 56 absent from ratio_tbl) aborts under "abort"
+  # and stays area-split under "area_split".
+  cells_gap <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~item_prod_code, ~year, ~production_t, ~rainfed_ha, ~irrigated_ha,
+    -3.25, 40.25, "ESP-1800-2025", 15L,             2010L, 500,           100,         50,
+    -3.25, 40.25, "ESP-1800-2025", 56L,             2010L, 200,           40,          20
+  )
+  testthat::expect_error(
+    whep:::.ryr_item_split(
+      cells_gap,
+      ratio = ratio_tbl,
+      production = prod,
+      uncovered_ratio = "abort"
+    ),
+    class = "whep_regime_ratio_uncovered"
+  )
+  out_split <- whep:::.ryr_item_split(
+    cells_gap,
+    ratio = ratio_tbl,
+    production = prod,
+    uncovered_ratio = "area_split"
+  )
+  testthat::expect_identical(
+    out_split$method_regime_split,
+    c("yield_ratio", "no_ratio")
+  )
+
+  # A single-regime trivial row missing from ratio_tbl does NOT abort under "abort".
+  cells_triv <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~item_prod_code, ~year, ~production_t, ~rainfed_ha, ~irrigated_ha,
+    -3.25, 40.25, "ESP-1800-2025", 15L,             2010L, 500,           100,         50,
+    -3.25, 40.25, "ESP-1800-2025", 56L,             2010L, 200,           40,          0
+  )
+  out_ok <- whep:::.ryr_item_split(
+    cells_triv,
+    ratio = ratio_tbl,
+    production = prod,
+    uncovered_ratio = "abort"
+  )
+  testthat::expect_identical(
+    out_ok$method_regime_split,
+    c("yield_ratio", "trivial_rainfed_only")
+  )
+})
+
+testthat::test_that("build_regime_yield_ratio and split_regime_yield propagate restricted access across all data slots and never mutate data.table inputs", {
+  tag <- structure(tibble::tibble(a = 1), whep_access = "restricted")
+  c_base <- .ryr_cell(203, 15, 2010)
+  d_base <- .ryr_data()
+
+  for (slot in c(
+    "fertilizer",
+    "cropland",
+    "lpjml",
+    "lpjml_window",
+    "faostat_production"
+  )) {
+    d_tag <- d_base
+    d_tag[[slot]] <- whep::whep_carry_access(d_base[[slot]], tag)
+    out_slot <- whep::build_regime_yield_ratio(c_base, data = d_tag)
+    testthat::expect_identical(
+      whep::whep_data_access(out_slot),
+      "restricted",
+      info = slot
+    )
+  }
+
+  # data.table inputs remain immutable and outputs carry no .internal.selfref.
+  dt_cells <- data.table::as.data.table(c_base)
+  snap_c <- serialize(dt_cells, NULL)
+  d_dt <- d_base
+  d_dt$spam <- data.table::as.data.table(d_base$spam)
+  snap_s <- serialize(d_dt$spam, NULL)
+  out_dt <- whep::build_regime_yield_ratio(dt_cells, data = d_dt)
+  testthat::expect_identical(serialize(dt_cells, NULL), snap_c)
+  testthat::expect_identical(serialize(d_dt$spam, NULL), snap_s)
+  testthat::expect_s3_class(out_dt, "tbl_df")
+  testthat::expect_null(attr(out_dt, ".internal.selfref"))
+
+  dt_sc <- data.table::as.data.table(.ryr_split_cells())
+  dt_pr <- data.table::as.data.table(.ryr_bound_production())
+  snap_sc <- serialize(dt_sc, NULL)
+  snap_pr <- serialize(dt_pr, NULL)
+  out_sp <- whep::split_regime_yield(dt_sc, production = dt_pr)
+  testthat::expect_identical(serialize(dt_sc, NULL), snap_sc)
+  testthat::expect_identical(serialize(dt_pr, NULL), snap_pr)
+  testthat::expect_s3_class(out_sp, "tbl_df")
+  testthat::expect_null(attr(out_sp, ".internal.selfref"))
+})
