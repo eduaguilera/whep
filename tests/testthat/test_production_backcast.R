@@ -1397,3 +1397,762 @@ testthat::test_that(".attach_production_uncertainty and .finalise_prod_uncertain
   testthat::expect_null(attr(fin, ".internal.selfref"))
   testthat::expect_identical(attr(fin, "whep_access"), "restricted")
 })
+
+testthat::test_that("diagnose_meat_nes_backcast obeys summary conservation, boundary years, duplicate summation, and DT immutability", {
+  prod <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~unit,    ~value,   ~source,
+    # 1849 excluded; 1850 & 1960 included; SSM_pop & historical_SSM_pop counted
+    1849L, "JPN-1952-2025", 1166L,           "tonnes", 999,      "LUH2_agriland",
+    1850L, "JPN-1952-2025", 1166L,           "tonnes", 10,       "SSM_pop",
+    1960L, "JPN-1952-2025", 1166L,           "tonnes", 20,       "historical_SSM_pop",
+    1960L, "JPN-1952-2025", 1166L,           "tonnes", 30,       "LUH2_SSM_agriland_pop",
+    # Non-finite values and NA polity ignored cleanly
+    1960L, "JPN-1952-2025", 1166L,           "tonnes", Inf,      "LUH2_agriland",
+    1960L, "JPN-1952-2025", 1166L,           "tonnes", NaN,      "LUH2_agriland",
+    1960L, "JPN-1952-2025", 1166L,           "tonnes", NA_real_, "LUH2_agriland",
+    1960L, NA_character_,   1166L,           "tonnes", 500,      "LUH2_agriland",
+    # Duplicate 1961 & 1987 rows sum into annual totals; 1966/1986/2001 outside windows
+    1961L, "JPN-1952-2025", 1166L,           "tonnes", 100,      "FAOSTAT_prod",
+    1961L, "JPN-1952-2025", 1166L,           "tonnes", 100,      "FAOSTAT_prod",
+    1966L, "JPN-1952-2025", 1166L,           "tonnes", 9999,     "FAOSTAT_prod",
+    1986L, "JPN-1952-2025", 1166L,           "tonnes", 9999,     "FAOSTAT_prod",
+    1987L, "JPN-1952-2025", 1166L,           "tonnes", 20,       "FAOSTAT_prod",
+    1987L, "JPN-1952-2025", 1166L,           "tonnes", 30,       "FAOSTAT_prod",
+    2001L, "JPN-1952-2025", 1166L,           "tonnes", 9999,     "FAOSTAT_prod",
+    # Anchor == 0 in 1961, peak > 0 in 1963 -> peak_collapse_ratio triggers flag
+    1961L, "NOR-1800-2025", 1166L,           "tonnes", 0,        "FAOSTAT_prod",
+    1963L, "NOR-1800-2025", 1166L,           "tonnes", 40,       "FAOSTAT_prod",
+    1990L, "NOR-1800-2025", 1166L,           "tonnes", 5,        "FAOSTAT_prod",
+    # Exact threshold boundary: collapse_ratio == 0.25 IS flagged; 0.26 is NOT
+    1961L, "ISL-1944-2025", 1166L,           "tonnes", 100,      "FAOSTAT_prod",
+    1990L, "ISL-1944-2025", 1166L,           "tonnes", 26,       "FAOSTAT_prod",
+    # Post-2000-only polity stays unflagged with NA anchor
+    2015L, "ESP-1800-2025", 1166L,           "tonnes", 50,       "FAOSTAT_prod"
+  )
+
+  diag <- whep::diagnose_meat_nes_backcast(
+    prod,
+    collapse_ratio_threshold = 0.25
+  )
+  jpn <- diag[diag$polity_code == "JPN-1952-2025", ]
+  nor <- diag[diag$polity_code == "NOR-1800-2025", ]
+  isl <- diag[diag$polity_code == "ISL-1944-2025", ]
+  esp <- diag[diag$polity_code == "ESP-1800-2025", ]
+
+  testthat::expect_equal(jpn$anchor_1961, 200, tolerance = 1e-12)
+  testthat::expect_equal(jpn$peak_1961_1965, 200, tolerance = 1e-12)
+  testthat::expect_equal(jpn$post_1986_median, 50, tolerance = 1e-12)
+  testthat::expect_equal(jpn$collapse_ratio, 0.25, tolerance = 1e-12)
+  testthat::expect_equal(jpn$pre_1961_backcast_mass, 60, tolerance = 1e-12)
+  testthat::expect_identical(jpn$pre_1961_backcast_rows, 3L)
+  testthat::expect_true(jpn$moratorium_collapse_flag)
+
+  testthat::expect_true(is.na(nor$collapse_ratio))
+  testthat::expect_equal(nor$peak_collapse_ratio, 5 / 40, tolerance = 1e-12)
+  testthat::expect_true(nor$moratorium_collapse_flag)
+  testthat::expect_false(isl$moratorium_collapse_flag)
+  testthat::expect_false(esp$moratorium_collapse_flag)
+  testthat::expect_true(is.na(esp$anchor_1961))
+
+  # Exact min_anchor_value boundary: strict ">" excludes anchor == 200.
+  diag_200 <- whep::diagnose_meat_nes_backcast(prod, min_anchor_value = 200)
+  testthat::expect_false(
+    diag_200$moratorium_collapse_flag[diag_200$polity_code == "JPN-1952-2025"]
+  )
+
+  # Summary attribute conserves all component totals identically.
+  sm <- attr(diag, "summary")
+  testthat::expect_identical(sm$n_polities, nrow(diag))
+  testthat::expect_identical(sm$n_flagged, sum(diag$moratorium_collapse_flag))
+  testthat::expect_equal(
+    sm$total_pre_1961_backcast_mass,
+    sum(diag$pre_1961_backcast_mass),
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    sm$flagged_pre_1961_backcast_mass,
+    sum(diag$pre_1961_backcast_mass[diag$moratorium_collapse_flag]),
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    sm$total_anchor_1961,
+    sum(diag$anchor_1961, na.rm = TRUE),
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    sm$flagged_anchor_1961,
+    sum(diag$anchor_1961[diag$moratorium_collapse_flag], na.rm = TRUE),
+    tolerance = 1e-12
+  )
+
+  # Single non-tonnes unit and all-NA unit accepted; DT input stays immutable.
+  dt_t <- data.table::as.data.table(dplyr::mutate(prod, unit = "t"))
+  dt_orig <- data.table::copy(dt_t)
+  diag_dt <- whep::diagnose_meat_nes_backcast(dt_t)
+  testthat::expect_s3_class(diag_dt, "tbl_df")
+  testthat::expect_null(attr(diag_dt, ".internal.selfref"))
+  testthat::expect_identical(dt_t, dt_orig)
+  testthat::expect_equal(diag_dt$anchor_1961, diag$anchor_1961)
+
+  na_unit <- tibble::tibble(
+    year = c(1961L, 1987L),
+    polity_code = "JPN-1952-2025",
+    item_prod_code = 1166L,
+    unit = c(NA_character_, NA_character_),
+    value = c(100, 10)
+  )
+  testthat::expect_true(
+    whep::diagnose_meat_nes_backcast(na_unit)$moratorium_collapse_flag
+  )
+
+  # Additional argument and blank-polity guards.
+  testthat::expect_error(
+    whep::diagnose_meat_nes_backcast(dplyr::mutate(na_unit, polity_code = "")),
+    class = "whep_invalid_polity_key"
+  )
+  testthat::expect_error(
+    whep::diagnose_meat_nes_backcast(prod, item_code = 1166.5),
+    class = "whep_error_meat_nes_diag_input"
+  )
+  testthat::expect_error(
+    whep::diagnose_meat_nes_backcast(prod, item_code = c(1166L, 1176L)),
+    class = "whep_error_meat_nes_diag_input"
+  )
+  testthat::expect_error(
+    whep::diagnose_meat_nes_backcast(prod, collapse_ratio_threshold = 1.1),
+    class = "whep_error_meat_nes_diag_input"
+  )
+  testthat::expect_error(
+    whep::diagnose_meat_nes_backcast(prod, min_anchor_value = Inf),
+    class = "whep_error_meat_nes_diag_input"
+  )
+})
+
+testthat::test_that(".read_backcast_covariates and .build_backcast_pop_wide work offline with mocked reader and weighted GDPpc", {
+  pop_ok <- tibble::tribble(
+    ~Year, ~area_code, ~pop,  ~GDPpc,
+    1950L, "CZE",      9000,  3000,
+    1950L, "SVK",      3000,  NA_real_,
+    1950L, "ESP",      28000, 2000,
+    1950L, "BAD",      0,     5000,
+    1950L, "",         1000,  5000
+  )
+  land_static <- tibble::tribble(
+    ~iso3c, ~area_code, ~polity_code,
+    "CZE",  167L,       "CZE-1993-2025",
+    "SVK",  199L,       "SVK-1993-2025"
+  )
+
+  # Mock .read_input to cover success, 0-row, NULL, and error fallback offline.
+  mode_env <- new.env(parent = emptyenv())
+  mode_env$mode <- "ok"
+  testthat::local_mocked_bindings(
+    .read_input = function(name, years = NULL, year_col = NULL) {
+      if (identical(mode_env$mode, "ok")) {
+        return(pop_ok)
+      }
+      if (identical(mode_env$mode, "empty")) {
+        return(pop_ok[0L, ])
+      }
+      if (identical(mode_env$mode, "null")) {
+        return(NULL)
+      }
+      stop("offline reader unavailable")
+    },
+    .package = "whep"
+  )
+
+  pw_ok <- whep:::.read_backcast_covariates(
+    years = 1950L,
+    land_areas = land_static,
+    federation_land = "successor_union"
+  )
+  testthat::expect_true(data.table::is.data.table(pw_ok))
+  csk <- pw_ok[pw_ok$area_code == 51L & pw_ok$year == 1950L, ]
+  testthat::expect_equal(csk$pop, 12000, tolerance = 1e-12)
+  # Only CZE has finite positive GDPpc, so weighted GDPpc is NOT diluted by SVK.
+  testthat::expect_equal(csk$gdppc, 3000, tolerance = 1e-12)
+
+  # federation_land = "none" does not synthesize CSK when native row is absent.
+  pw_none <- whep:::.build_backcast_pop_wide(
+    pop_ok,
+    land_areas = land_static,
+    federation_land = "none"
+  )
+  testthat::expect_false(51L %in% pw_none$area_code)
+
+  mode_env$mode <- "empty"
+  testthat::expect_null(whep:::.read_backcast_covariates(1950L))
+  mode_env$mode <- "null"
+  testthat::expect_null(whep:::.read_backcast_covariates(1950L))
+  mode_env$mode <- "err"
+  testthat::expect_null(whep:::.read_backcast_covariates(1950L))
+
+  # Missing required columns or all non-positive pop returns NULL; missing GDPpc works.
+  testthat::expect_null(
+    whep:::.build_backcast_pop_wide(dplyr::select(pop_ok, -"pop"))
+  )
+  testthat::expect_null(
+    whep:::.build_backcast_pop_wide(dplyr::mutate(pop_ok, pop = 0))
+  )
+  pw_nogdp <- whep:::.build_backcast_pop_wide(dplyr::select(pop_ok, -"GDPpc"))
+  testthat::expect_true(all(is.na(pw_nogdp$gdppc)))
+  testthat::expect_true(all(pw_nogdp$pop > 0))
+})
+
+testthat::test_that(".bc_group_id, .bc_has_both_masks, .bc_typed_match, .theil_sen_slope, and .yield_flag_lookup satisfy edge invariants", {
+  # Group id assignment and dual-mask series eligibility.
+  dt0 <- data.table::data.table(a = character(), b = integer())
+  testthat::expect_identical(whep:::.bc_group_id(dt0, c("a", "b")), integer(0L))
+  testthat::expect_identical(
+    whep:::.bc_has_both_masks(integer(0L), 0L, logical(0L), logical(0L)),
+    logical(0L)
+  )
+  gdt <- data.table::data.table(
+    a = c("x", "x", "y", "y", NA_character_, NA_character_),
+    b = c(1L, 1L, 1L, 1L, 1L, 1L)
+  )
+  gid <- whep:::.bc_group_id(gdt, c("a", "b"))
+  testthat::expect_equal(length(unique(gid)), 3L)
+  testthat::expect_identical(gid[5L], gid[6L])
+  both <- whep:::.bc_has_both_masks(
+    gid,
+    max(gid),
+    c(TRUE, FALSE, TRUE, FALSE, FALSE, FALSE),
+    c(FALSE, TRUE, FALSE, FALSE, TRUE, FALSE)
+  )
+  testthat::expect_identical(both, c(TRUE, TRUE, FALSE, FALSE, FALSE, FALSE))
+
+  # .bc_typed_match across factor/character, int/double, logical-NA, and 0-row
+  lhs <- data.table::data.table(
+    k1 = factor(c("a", "b", NA)),
+    k2 = c(1L, 2L, 3L)
+  )
+  rhs <- data.table::data.table(
+    k1 = c("b", "a", "a", NA),
+    k2 = c(2.0, 1.0, 1.0, 3.0)
+  )
+  lhs_orig <- data.table::copy(lhs)
+  rhs_orig <- data.table::copy(rhs)
+  testthat::expect_identical(
+    whep:::.bc_typed_match(lhs, rhs, c("k1", "k2")),
+    c(2L, 1L, 4L)
+  )
+  testthat::expect_identical(lhs, lhs_orig)
+  testthat::expect_identical(rhs, rhs_orig)
+  testthat::expect_identical(
+    whep:::.bc_typed_match(lhs[0L], rhs, c("k1", "k2")),
+    integer(0L)
+  )
+  testthat::expect_identical(
+    whep:::.bc_typed_match(lhs, rhs[0L], c("k1", "k2")),
+    rep(NA_integer_, 3L)
+  )
+
+  # .theil_sen_slope exact linear recovery with outlier and degenerate inputs
+  testthat::expect_equal(whep:::.theil_sen_slope(numeric(), numeric()), 0)
+  testthat::expect_equal(whep:::.theil_sen_slope(1961, 10), 0)
+  testthat::expect_equal(
+    whep:::.theil_sen_slope(c(1961, 1961, 1961), c(1, 2, 3)),
+    0
+  )
+  xs <- c(1961, 1962, 1963, 1964, 1965)
+  ys <- 10 + 2.5 * (xs - 1961)
+  ys[3L] <- 1000
+  testthat::expect_equal(
+    whep:::.theil_sen_slope(xs, ys),
+    2.5,
+    tolerance = 1e-12
+  )
+
+  # .yield_flag_lookup: unanimous flags kept, conflicting flags dropped, "t" & "tonnes" matched
+  testthat::expect_null(
+    whep:::.yield_flag_lookup(tibble::tibble(year = 2010L, unit = "tonnes"))
+  )
+  yf_in <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~unit,    ~fao_flag,
+    2010L, "ESP-1800-2025", "15",            "tonnes", "A",
+    2010L, "ESP-1800-2025", "15",            "t",      "A",
+    2011L, "ESP-1800-2025", "15",            "tonnes", "A",
+    2011L, "ESP-1800-2025", "15",            "tonnes", "I",
+    2012L, "ESP-1800-2025", "15",            "ha",     "A"
+  )
+  yf <- whep:::.yield_flag_lookup(yf_in)
+  testthat::expect_equal(nrow(yf), 1L)
+  testthat::expect_identical(yf$year, 2010L)
+  testthat::expect_identical(yf$fao_flag, "A")
+})
+
+testthat::test_that(".compute_robust_anchor_sd fast paths match scalar formula bit-for-bit and guard edges", {
+  scalar_ref <- function(yrs, vals, pxs, beta, base_sd) {
+    z <- log(vals) - beta * log(pxs)
+    sl <- whep:::.theil_sen_slope(yrs[-1L], z[-1L])
+    sl_cap <- max(-0.15, min(0.15, sl))
+    z_tr <- stats::median(z[-1L] - sl_cap * (yrs[-1L] - yrs[1L]))
+    z_lv <- stats::median(z[-1L])
+    dev <- min(abs(z[1L] - z_tr), abs(z[1L] - z_lv))
+    res <- z[-1L] - (z_tr + sl_cap * (yrs[-1L] - yrs[1L]))
+    sc <- max(0.025, 1.4826 * stats::median(abs(res)))
+    if (is.finite(dev) && dev > max(0.08, 3.0 * sc)) {
+      sqrt(base_sd^2 + (2.0 * dev)^2)
+    } else {
+      base_sd
+    }
+  }
+
+  # 4-year fast path (g4) and 5-year fast path (g5) vs scalar reference.
+  dt_both <- data.table::data.table(
+    polity_code = c(rep("ESP-1800-2025", 4L), rep("FRA-1800-2025", 5L)),
+    item_prod_code = "15",
+    year = c(c(1961L, 1962L, 1964L, 1965L), 1961L:1965L),
+    value = c(c(450, 100, 108, 114), c(35, 100, 103, 99, 104)),
+    ..proxy = c(c(10, 10, 10.5, 11), c(20, 20, 20.5, 20.2, 21)),
+    ..proxy_beta = c(rep(1.0, 4L), rep(0.5, 5L)),
+    fao_flag = c(rep("A", 4L), c("UNKNOWN_FLAG", rep("A", 4L)))
+  )
+  got <- whep:::.compute_robust_anchor_sd(
+    dt_both,
+    group_cols = c("polity_code", "item_prod_code"),
+    value_col = "value",
+    proxy_col = "..proxy",
+    beta_col = "..proxy_beta",
+    flag_col = "fao_flag"
+  )
+  ref4 <- scalar_ref(
+    c(1961L, 1962L, 1964L, 1965L),
+    c(450, 100, 108, 114),
+    c(10, 10, 10.5, 11),
+    1.0,
+    0.03
+  )
+  ref5 <- scalar_ref(
+    1961L:1965L,
+    c(35, 100, 103, 99, 104),
+    c(20, 20, 20.5, 20.2, 21),
+    0.5,
+    0.20
+  )
+  testthat::expect_equal(got[1L], ref4, tolerance = 1e-14)
+  testthat::expect_equal(got[5L], ref5, tolerance = 1e-14)
+  testthat::expect_equal(got[c(2L:4L, 6L:9L)], rep(0.03, 7L), tolerance = 1e-14)
+
+  # < 4 observations in window, non-finite beta, and flag_col = NULL stay at baseline.
+  dt_small <- data.table::data.table(
+    polity_code = "ESP-1800-2025",
+    item_prod_code = "15",
+    year = c(1961L, 1962L, 1963L),
+    value = c(900, 100, 100),
+    ..proxy = c(10, 10, 10),
+    ..proxy_beta = c(NA_real_, Inf, 1.0)
+  )
+  got_s <- whep:::.compute_robust_anchor_sd(
+    dt_small,
+    group_cols = c("polity_code", "item_prod_code"),
+    value_col = "value",
+    proxy_col = "..proxy",
+    beta_col = "..proxy_beta",
+    flag_col = NULL
+  )
+  testthat::expect_equal(got_s, rep(0.03, 3L), tolerance = 1e-14)
+})
+
+testthat::test_that(".assign_ssm_backcast_proxies and .fill_pre_faostat_ssm cover all routing branches and edges", {
+  # Variable .land_label, livestock tonnes with/without yield_px, t_LU pop fallback,
+  # granivore agriland fallback, grazer pop-only fallback.
+  panel <- data.table::data.table(
+    year = rep(c(1959L, 1961L), 6L),
+    polity_code = rep(
+      c("P1", "P2", "P3", "P4", "P5", "P6"),
+      each = 2L
+    ),
+    item_prod = c(
+      "Wheat",
+      "Wheat",
+      "Pigs",
+      "Pigs",
+      "Cattle",
+      "Cattle",
+      "Meat of cattle",
+      "Meat of cattle",
+      "Meat of cattle",
+      "Meat of cattle",
+      "Meat of cattle",
+      "Meat of cattle"
+    ),
+    item_prod_code = c(
+      15,
+      15,
+      1034,
+      1034,
+      866,
+      866,
+      867,
+      867,
+      867,
+      867,
+      867,
+      867
+    ),
+    item_cbs = "X",
+    item_cbs_code = 1L,
+    land_use = c("Cropland", "Cropland", rep("Pasture", 10L)),
+    live_anim = c(NA, NA, "Pigs", "Pigs", rep("Cattle", 8L)),
+    live_anim_code = c(NA, NA, 1034, 1034, rep(866, 8L)),
+    unit = c(
+      "ha",
+      "ha",
+      "heads",
+      "heads",
+      "heads",
+      "heads",
+      "tonnes",
+      "tonnes",
+      "t_LU",
+      "t_LU",
+      "tonnes",
+      "tonnes"
+    ),
+    Cropland = c(10, 20, rep(NA_real_, 10L)),
+    agriland = c(10, 20, 30, 40, NA, NA, 50, 60, NA, NA, 70, 80),
+    pop = c(NA, NA, NA, NA, 100, 120, 200, 250, 300, 350, NA, NA),
+    gdppc = c(rep(NA_real_, 6L), 1000, 1200, NA, NA, NA, NA),
+    .land_label = c("LUH2", "LUH2", rep("LUH2_polity", 10L))
+  )
+  fill_cols <- c(
+    "polity_code",
+    "item_prod",
+    "item_prod_code",
+    "item_cbs",
+    "item_cbs_code",
+    "land_use",
+    "unit"
+  )
+  assigned <- whep:::.assign_ssm_backcast_proxies(
+    panel,
+    fill_cols = fill_cols,
+    livestock_units = c("t_head", "t_LU"),
+    land_label = "LUH2"
+  )
+
+  # P1 crop -> LUH2_SSM_cropland; P2 granivore no pop -> LUH2_polity_SSM_agriland
+  testthat::expect_identical(assigned$..ssm_source[1L], "LUH2_SSM_cropland")
+  testthat::expect_identical(
+    assigned$..ssm_source[3L],
+    "LUH2_polity_SSM_agriland"
+  )
+  # P3 grazer no agriland -> SSM_pop
+  testthat::expect_identical(assigned$..ssm_source[5L], "SSM_pop")
+  # P4 livestock tonnes with agriland + pop + gdppc -> sqrt(agri*pop) * gdppc^0.25
+  testthat::expect_equal(
+    assigned$..proxy[7L],
+    sqrt(50 * 200) * (1000^0.25),
+    tolerance = 1e-12
+  )
+  # P5 livestock yield (t_LU) without gdppc -> SSM_pop_yield with beta = 0.25
+  testthat::expect_identical(assigned$..ssm_source[9L], "SSM_pop_yield")
+  testthat::expect_equal(assigned$..proxy_beta[9L], 0.25, tolerance = 1e-12)
+  # P6 livestock tonnes without yield_px -> pure stock_px (agriland)
+  testthat::expect_equal(assigned$..proxy[11L], 70, tolerance = 1e-12)
+
+  # 0-row panel returns 0 rows cleanly.
+  empty_asg <- whep:::.assign_ssm_backcast_proxies(
+    panel[0L],
+    fill_cols = fill_cols,
+    livestock_units = c("t_head", "t_LU"),
+    land_label = "LUH2"
+  )
+  testthat::expect_equal(nrow(empty_asg), 0L)
+
+  # .fill_pre_faostat_ssm edges: 0-row, post-1961-only, all-NA, historical_ prefix.
+  df_base <- tibble::tibble(
+    year = 1958L:1962L,
+    area = rep("Spain", 5L),
+    polity_code = rep("ESP-1800-2025", 5L),
+    item_prod = rep("Wheat", 5L),
+    item_prod_code = rep("15", 5L),
+    item_cbs = rep("Wheat", 5L),
+    item_cbs_code = rep(2511L, 5L),
+    land_use = rep("Cropland", 5L),
+    live_anim = rep(NA_character_, 5L),
+    live_anim_code = rep(NA_character_, 5L),
+    unit = rep("ha", 5L),
+    value = c(NA_real_, 950, NA_real_, 1000, 1020),
+    source = c(
+      NA_character_,
+      "historical_census",
+      NA_character_,
+      "FAOSTAT_prod",
+      "FAOSTAT_prod"
+    ),
+    fao_flag = c(NA_character_, NA_character_, NA_character_, "A", "A")
+  )
+  lw <- tibble::tibble(
+    year = 1958L:1962L,
+    polity_code = rep("ESP-1800-2025", 5L),
+    Cropland = c(920, 950, 975, 1000, 1020),
+    agriland = c(1420, 1450, 1475, 1500, 1520)
+  )
+
+  # 0-row and post-1961-only short circuits
+  out0 <- whep:::.fill_pre_faostat_ssm(df_base[0L, ], lw[0L, ])
+  testthat::expect_equal(nrow(out0), 0L)
+  testthat::expect_true(".backcast_sd_log" %in% names(out0))
+
+  out_post <- whep:::.fill_pre_faostat_ssm(df_base[df_base$year > 1961L, ], lw)
+  testthat::expect_equal(nrow(out_post), 1L)
+  testthat::expect_true(is.na(out_post$.backcast_sd_log))
+
+  # All-NA series stays NA without error
+  out_na <- whep:::.fill_pre_faostat_ssm(
+    dplyr::mutate(df_base, value = NA_real_, source = NA_character_),
+    lw
+  )
+  testthat::expect_true(all(is.na(out_na$value)))
+
+  # historical_ anchor keeps observed 1959 value/source and prefixes imputed rows
+  out_hist <- whep:::.fill_pre_faostat_ssm(df_base, lw)
+  r59 <- out_hist[out_hist$year == 1959L, ]
+  r58 <- out_hist[out_hist$year == 1958L, ]
+  testthat::expect_equal(r59$value, 950, tolerance = 1e-12)
+  testthat::expect_identical(r59$source, "historical_census")
+  testthat::expect_true(is.na(r59$.backcast_sd_log))
+  testthat::expect_identical(r58$source, "historical_LUH2_SSM_cropland")
+  testthat::expect_true(
+    is.finite(r58$.backcast_sd_log) && r58$.backcast_sd_log > 0
+  )
+})
+
+testthat::test_that(".backcast_crop_yields_ssm, .production_uncertainty_lookup, and .finalise_prod_uncertainty satisfy math invariants", {
+  # .backcast_crop_yields_ssm: 0-row, no yield column (pop^0.50), double year, caller DT immutability
+  wide_no_y <- data.table::data.table(
+    year = as.double(1959:1963),
+    area = rep("Spain", 5L),
+    polity_code = rep("ESP-1800-2025", 5L),
+    item_prod = rep("Wheat", 5L),
+    item_prod_code = rep("15", 5L),
+    ha = rep(1000, 5L),
+    tonnes = c(NA_real_, NA_real_, 2000, 2100, 2200),
+    t_ha = c(NA_real_, NA_real_, 2.0, 2.1, 2.2)
+  )
+  wide_orig <- data.table::copy(wide_no_y)
+  pw <- tibble::tibble(
+    year = 1959L:1963L,
+    polity_code = rep("ESP-1800-2025", 5L),
+    pop = c(90, 95, 100, 105, 110),
+    gdppc = rep(1000, 5L)
+  )
+  cy0 <- whep:::.backcast_crop_yields_ssm(wide_no_y[0L], pop_wide = pw)
+  testthat::expect_equal(nrow(cy0), 0L)
+  testthat::expect_true(".sd_log_t_ha" %in% names(cy0))
+
+  cy_pop <- whep:::.backcast_crop_yields_ssm(wide_no_y, pop_wide = pw)
+  testthat::expect_identical(wide_no_y, wide_orig)
+  testthat::expect_true(all(
+    is.finite(cy_pop$t_ha[cy_pop$year < 1961]) &
+      cy_pop$t_ha[cy_pop$year < 1961] > 0
+  ))
+  testthat::expect_true(all(
+    is.finite(cy_pop$.sd_log_t_ha[cy_pop$year < 1961])
+  ))
+
+  # .production_uncertainty_lookup: missing col -> empty DT; missing ha sd falls back to sd_y
+  no_sd <- tibble::tibble(year = 1959L, polity_code = "ESP-1800-2025")
+  testthat::expect_equal(nrow(whep:::.production_uncertainty_lookup(no_sd)), 0L)
+
+  prod_na_sd <- tibble::tibble(
+    year = 1959L,
+    area = "Spain",
+    polity_code = "ESP-1800-2025",
+    item_prod = "Wheat",
+    item_prod_code = "15",
+    item_cbs = "Wheat",
+    item_cbs_code = 2511L,
+    live_anim = NA_character_,
+    live_anim_code = NA_character_,
+    unit = "ha",
+    .backcast_sd_log = NA_real_
+  )
+  wide_y <- tibble::tibble(
+    year = 1959L,
+    area = "Spain",
+    polity_code = "ESP-1800-2025",
+    item_prod = "Wheat",
+    item_prod_code = "15",
+    item_cbs = "Wheat",
+    item_cbs_code = 2511L,
+    live_anim = NA_character_,
+    live_anim_code = NA_character_,
+    ha = 1000,
+    tonnes = 2000,
+    .sd_log_t_ha = 0.22
+  )
+  ul_y <- whep:::.production_uncertainty_lookup(prod_na_sd, wide_y)
+  testthat::expect_equal(
+    ul_y$.sd_log[ul_y$unit == "tonnes"],
+    0.22,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    ul_y$.sd_log[ul_y$unit == "t_ha"],
+    0.22,
+    tolerance = 1e-12
+  )
+
+  # .finalise_prod_uncertainty: exact log-normal symmetry, level monotonicity, status map, and edges
+  fin_in <- tibble::tribble(
+    ~year, ~polity_code,    ~unit,    ~value,    ~source,             ~fao_flag, ~.backcast_sd_log,
+    2000L, "ESP-1800-2025", "tonnes", 100,       "FAOSTAT_prod",      "A",       NA_real_,
+    2001L, "ESP-1800-2025", "tonnes", 100,       "historical_census", NA_character_, NA_real_,
+    2002L, "ESP-1800-2025", "tonnes", 100,       "LUH2_grassland",    NA_character_, NA_real_,
+    2003L, "ESP-1800-2025", "tonnes", 100,       "Estimated",         NA_character_, 0.20,
+    2004L, "ESP-1800-2025", "t_ha",   2.5,       "EuropeAgriDB",      NA_character_, NA_real_,
+    2005L, "ESP-1800-2025", "tonnes", 0,         "FAOSTAT_prod",      "A",       NA_real_,
+    2006L, "ESP-1800-2025", "tonnes", -10,       "FAOSTAT_prod",      "A",       NA_real_,
+    2007L, "ESP-1800-2025", "tonnes", Inf,       "FAOSTAT_prod",      "A",       NA_real_,
+    2008L, "ESP-1800-2025", "tonnes", NaN,       "FAOSTAT_prod",      "A",       NA_real_,
+    2009L, "ESP-1800-2025", "tonnes", NA_real_,  "FAOSTAT_prod",      "A",       NA_real_
+  )
+  f50 <- whep:::.finalise_prod_uncertainty(fin_in, level = 0.50)
+  f90 <- whep:::.finalise_prod_uncertainty(fin_in, level = 0.90)
+  f95 <- whep:::.finalise_prod_uncertainty(fin_in, level = 0.95)
+
+  testthat::expect_false(".backcast_sd_log" %in% names(f90))
+  testthat::expect_identical(
+    f90$imputation_status[1L:5L],
+    c("observed", "observed", "derived", "imputed", "derived")
+  )
+  # Observed without fao_flag defaults to 0.15 SD.
+  testthat::expect_equal(f90$value_sd_log[2L], 0.15, tolerance = 1e-12)
+  # Geometric mean exactness & exact z-score inversion on positive finite rows.
+  z90 <- stats::qnorm(0.95)
+  pos_i <- c(1L, 2L, 4L)
+  testthat::expect_equal(
+    sqrt(f90$value_lower[pos_i] * f90$value_upper[pos_i]),
+    f90$value[pos_i],
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    log(f90$value_upper[pos_i] / f90$value_lower[pos_i]) / (2 * z90),
+    f90$value_sd_log[pos_i],
+    tolerance = 1e-12
+  )
+  # Width monotonicity in confidence level: 50% < 90% < 95%.
+  w50 <- f50$value_upper[pos_i] - f50$value_lower[pos_i]
+  w90 <- f90$value_upper[pos_i] - f90$value_lower[pos_i]
+  w95 <- f95$value_upper[pos_i] - f95$value_lower[pos_i]
+  testthat::expect_true(all(w50 < w90 & w90 < w95))
+
+  # Zero -> (0, 0, 0); negative / Inf / NaN / NA -> NA bounds.
+  testthat::expect_equal(f90$value_sd_log[6L], 0)
+  testthat::expect_equal(f90$value_lower[6L], 0)
+  testthat::expect_equal(f90$value_upper[6L], 0)
+  testthat::expect_true(all(is.na(f90$value_lower[7L:10L])))
+  testthat::expect_true(all(is.na(f90$value_upper[7L:10L])))
+})
+
+testthat::test_that(".prod_gapfill_panel_dt and .merge_post1961_uncertainty cover peer/proxy/unit edges", {
+  # Invalid gapfill_method aborts cleanly.
+  testthat::expect_error(
+    whep:::.prod_gapfill_panel_dt(
+      data.table::data.table(
+        year = 2010L,
+        polity_code = "ESP-1800-2025",
+        item_prod_code = "15",
+        value = 10
+      ),
+      value_col = "value",
+      by_cols = c("polity_code", "item_prod_code"),
+      item_col = "item_prod_code",
+      gapfill_method = "bogus"
+    ),
+    class = "rlang_error"
+  )
+
+  # ssm_proxy with valid positive proxy_col uses SSM_proxy and preserves caller DT.
+  px_dt <- data.table::data.table(
+    year = 2010L:2015L,
+    polity_code = rep("ZZZ-9999-9999", 6L),
+    item_prod_code = rep("15", 6L),
+    value = c(100, 110, NA_real_, 130, 140, 150),
+    px = c(10, 11, 12, 13, 14, 15)
+  )
+  px_orig <- data.table::copy(px_dt)
+  res_px <- whep:::.prod_gapfill_panel_dt(
+    px_dt,
+    value_col = "value",
+    by_cols = c("polity_code", "item_prod_code"),
+    item_col = "item_prod_code",
+    gapfill_method = "ssm_proxy",
+    proxy_col = "px"
+  )
+  testthat::expect_identical(px_dt, px_orig)
+  testthat::expect_identical(res_px$source_value[3L], "SSM_proxy")
+  testthat::expect_equal(res_px$value[3L], 120, tolerance = 2)
+  testthat::expect_equal(
+    res_px$value[-3L],
+    px_orig$value[-3L],
+    tolerance = 1e-12
+  )
+
+  # ssm_peer includes complete regional peer (PRT) while keeping PRT unchanged.
+  peer_dt <- data.table::data.table(
+    year = rep(2010L:2014L, 2L),
+    polity_code = rep(c("ESP-1800-2025", "PRT-1975-2025"), each = 5L),
+    item_prod_code = rep("15", 10L),
+    value = c(100, NA_real_, 140, 160, 180, 50, 60, 70, 80, 90)
+  )
+  res_peer <- whep:::.prod_gapfill_panel_dt(
+    peer_dt,
+    value_col = "value",
+    by_cols = c("polity_code", "item_prod_code"),
+    item_col = "item_prod_code",
+    gapfill_method = "ssm_peer"
+  )
+  prt_rows <- res_peer[res_peer$polity_code == "PRT-1975-2025", ]
+  testthat::expect_equal(
+    prt_rows$value,
+    c(50, 60, 70, 80, 90),
+    tolerance = 1e-12
+  )
+  testthat::expect_identical(prt_rows$source_value, rep("Original", 5L))
+  testthat::expect_true(all(is.na(prt_rows$.backcast_sd_log)))
+  testthat::expect_identical(res_peer$source_value[2L], "SSM_peer")
+  testthat::expect_true(res_peer$value[2L] > 100 && res_peer$value[2L] < 140)
+
+  # .merge_post1961_uncertainty: "t" -> "tonnes", yield_all -> tonnes/ha propagation,
+  # t_head does NOT propagate to ha, and pre-existing .backcast_sd_log is never overwritten.
+  pl <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~unit,    ~source,        ~.backcast_sd_log,
+    2015L, "ESP-1800-2025", "15",            "tonnes", "Estimated",    NA_real_,
+    2015L, "ESP-1800-2025", "56",            "tonnes", "Estimated",    0.50,
+    2015L, "ESP-1800-2025", "44",            "ha",     "Estimated",    NA_real_,
+    2015L, "ESP-1800-2025", "867",           "ha",     "Estimated",    NA_real_,
+    2015L, "ESP-1800-2025", "27",            "tonnes", "Estimated",    NA_real_
+  )
+  pr <- tibble::tibble(
+    year = c(2015L, 2015L),
+    polity_code = c("ESP-1800-2025", "ESP-1800-2025"),
+    item_prod_code = c("15", "56"),
+    unit = c("t", "t"),
+    .backcast_sd_log = c(0.14, 0.99)
+  )
+  ya <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~unit,    ~t,       ~fu,      ~.backcast_sd_log,
+    2015L, "ESP-1800-2025", "27",            "t_ha",   NA_real_, 1000,     0.21,
+    2015L, "ESP-1800-2025", "44",            "t_ha",   2000,     NA_real_, 0.17,
+    2015L, "ESP-1800-2025", "867",           "t_head", 2000,     NA_real_, 0.33
+  )
+  m <- whep:::.merge_post1961_uncertainty(pl, pr, ya)
+  testthat::expect_equal(m$.backcast_sd_log[m$item_prod_code == "15"], 0.14)
+  # Pre-existing 0.50 on item 56 is preserved untouched.
+  testthat::expect_equal(m$.backcast_sd_log[m$item_prod_code == "56"], 0.50)
+  # yield_all is.na(t) & !is.na(fu) -> tonnes (item 27); t_ha & is.na(fu) & !is.na(t) -> ha (item 44).
+  testthat::expect_equal(m$.backcast_sd_log[m$item_prod_code == "27"], 0.21)
+  testthat::expect_equal(m$.backcast_sd_log[m$item_prod_code == "44"], 0.17)
+  # t_head does NOT propagate to ha (item 867).
+  testthat::expect_true(is.na(m$.backcast_sd_log[m$item_prod_code == "867"]))
+
+  # NULL inputs leave prod_long unchanged.
+  m_null <- whep:::.merge_post1961_uncertainty(pl, NULL, NULL)
+  testthat::expect_equal(m_null$.backcast_sd_log, pl$.backcast_sd_log)
+})

@@ -262,3 +262,390 @@ testthat::test_that(".diagnose_cbs_phantom_prod aborts cleanly on invalid inputs
     )
   )
 })
+
+testthat::test_that(".classify_cbs_prod_items covers all 7 classes, precedence, dedup, and 0-row fixtures", {
+  cls <- whep:::.classify_cbs_prod_items()
+  valid_cls <- whep:::.cbs_diag_item_classes()
+
+  # Exhaustive and mutually exclusive classification across package items_full.
+  non_na_codes <- unique(as.integer(stats::na.omit(
+    whep::items_full$item_cbs_code
+  )))
+  testthat::expect_equal(nrow(cls), length(non_na_codes))
+  testthat::expect_true(all(cls$item_class %in% valid_cls))
+  testthat::expect_false(anyNA(cls$item_class))
+  testthat::expect_false(anyNA(cls$is_cb_proc_output))
+
+  # Synthetic fixture exercising every precedence branch and NA/duplicate rows.
+  syn_items <- tibble::tribble(
+    ~item_cbs_code, ~item_cbs,      ~comm_group,
+    1L,             "Fish item",    "Fish",
+    2L,             "Straw",        "Herbaceous crop residues",
+    3L,             "Timber",       "Wood",
+    4L,             "Live goats",   "Live animals",
+    5L,             "Enzyme",       "Additives",
+    6L,             "Sheep milk",   "Milk",
+    7L,             "Novel meat",   "Misc",
+    8L,             "Barley",       "Cereals",
+    9L,             "Palm oil",     "Vegetable oils",
+    10L,            "Custom flour", "Unclassified",
+    11L,            "Mystery",      NA_character_,
+    8L,             "Barley dup",   "Fish",
+    NA_integer_,    "Drop NA",      "Cereals"
+  )
+  syn_prod <- tibble::tribble(
+    ~item_cbs_code, ~group,
+    7L,             "Livestock primary",
+    8L,             "Primary crops",
+    9L,             "Primary crops"
+  )
+  syn_proc <- tibble::tibble(ProcessedItem = c("Custom flour", "Palm oil"))
+
+  syn_cls <- whep:::.classify_cbs_prod_items(
+    items_full = syn_items,
+    items_prod_full = syn_prod,
+    cb_processing = syn_proc
+  )
+  cls_of <- function(code) {
+    syn_cls$item_class[syn_cls$item_cbs_code == code]
+  }
+  testthat::expect_equal(nrow(syn_cls), 11L)
+  testthat::expect_identical(cls_of(1L), "fish_aquatic")
+  testthat::expect_identical(cls_of(2L), "residue_fodder_wood")
+  testthat::expect_identical(cls_of(3L), "residue_fodder_wood")
+  testthat::expect_identical(cls_of(4L), "live_or_additive")
+  testthat::expect_identical(cls_of(5L), "live_or_additive")
+  testthat::expect_identical(cls_of(6L), "primary_livestock")
+  testthat::expect_identical(cls_of(7L), "primary_livestock")
+  # First row wins dedup on item_cbs_code == 8L ("Cereals" -> primary_crop).
+  testthat::expect_identical(cls_of(8L), "primary_crop")
+  # Processed comm_group overrides has_crop for item 9L.
+  testthat::expect_identical(cls_of(9L), "processed_cbs")
+  # cb_processing ProcessedItem promotes unclassified item 10L.
+  testthat::expect_identical(cls_of(10L), "processed_cbs")
+  testthat::expect_true(
+    syn_cls$is_cb_proc_output[syn_cls$item_cbs_code == 10L]
+  )
+  testthat::expect_identical(cls_of(11L), "other_cbs")
+
+  # 0-row tables return 0-row 5-column tibble.
+  cls0 <- whep:::.classify_cbs_prod_items(
+    items_full = syn_items[0L, ],
+    items_prod_full = syn_prod[0L, ],
+    cb_processing = syn_proc[0L, ]
+  )
+  testthat::expect_equal(nrow(cls0), 0L)
+  testthat::expect_identical(
+    names(cls0),
+    c(
+      "item_cbs_code",
+      "item_cbs",
+      "comm_group",
+      "item_class",
+      "is_cb_proc_output"
+    )
+  )
+
+  # Missing required columns abort cleanly.
+  testthat::expect_error(
+    whep:::.classify_cbs_prod_items(
+      items_full = dplyr::select(syn_items, -"comm_group")
+    )
+  )
+  testthat::expect_error(
+    whep:::.classify_cbs_prod_items(
+      items_prod_full = dplyr::select(syn_prod, -"group")
+    )
+  )
+  testthat::expect_error(
+    whep:::.classify_cbs_prod_items(
+      cb_processing = tibble::tibble(wrong_col = character())
+    )
+  )
+})
+
+testthat::test_that(".diagnose_cbs_phantom_prod covers all mechanisms, tol boundaries, and multi-row aggregation", {
+  cbs <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element,          ~value,  ~source,                   ~fao_flag,
+    # 1. Processed_round2
+    2012L, "DEU-1990-2025", 2656L,          "production",      500,     "Processed_round2",        NA_character_,
+    # 2. FAOSTAT_FBS_New_rebased published
+    2011L, "ESP-1800-2025", 2551L,          "production",      400,     "FAOSTAT_FBS_New_rebased", "I",
+    # 3. FAOSTAT_FBS_Old_scaled published on production row
+    2005L, "ESP-1800-2025", 2551L,          "production",      300,     "FAOSTAT_FBS_Old_scaled",  "S",
+    # 4. FAOSTAT_FBS_Old_rebased published on production row
+    2006L, "ESP-1800-2025", 2551L,          "production",      250,     "FAOSTAT_FBS_Old_rebased", "S",
+    # 5. mean published on production row
+    2007L, "ESP-1800-2025", 2551L,          "production",      200,     "mean",                    "S",
+    # 6. Unknown custom prod_source -> "other:<src>"
+    2008L, "ESP-1800-2025", 2551L,          "production",      150,     "custom_src",              "A",
+    # 7. NA prod_source + negative residual + year >= 2010 WITHOUT has_fbs_new
+    2014L, "FRA-1962-2025", 2551L,          "production",      120,     NA_character_,             NA_character_,
+    2014L, "FRA-1962-2025", 2551L,          "residuals",       -50,     "other_sib",               NA_character_,
+    # 8. NA prod_source + has_old_scaled takes precedence over negative residual
+    2014L, "ITA-1947-2025", 2551L,          "production",      110,     NA_character_,             NA_character_,
+    2014L, "ITA-1947-2025", 2551L,          "import",          200,     "FAOSTAT_FBS_Old_rebased", "S",
+    2014L, "ITA-1947-2025", 2551L,          "residuals",       -50,     "FAOSTAT_FBS_New",         "I",
+    # 9. Duplicate production & sibling rows sum accurately; all-NA sibling stays NA
+    2015L, "PRT-1975-2025", 2551L,          "production",       40,     NA_character_,             NA_character_,
+    2015L, "PRT-1975-2025", 2551L,          "production",       60,     "FAOSTAT_FBS_New",         "I",
+    2015L, "PRT-1975-2025", 2551L,          "import",           10,     "FAOSTAT_FBS_New",         "I",
+    2015L, "PRT-1975-2025", 2551L,          "import",           15,     "FAOSTAT_FBS_New",         "I",
+    2015L, "PRT-1975-2025", 2551L,          "food",       NA_real_,     "FAOSTAT_FBS_New",         "I",
+    # 10. Boundary tests at tol = 10: cbs == 10 excluded; primary == 10 flagged; primary > 10 excluded
+    2016L, "BEL-2000-2025", 2551L,          "production",       10,     "FAOSTAT_FBS_New",         "I",
+    2017L, "BEL-2000-2025", 2551L,          "production",       25,     "FAOSTAT_FBS_New",         "I",
+    2018L, "BEL-2000-2025", 2551L,          "production",       25,     "FAOSTAT_FBS_New",         "I",
+    # 11. residuals == -tol boundary does NOT trigger neg_residual
+    2019L, "BEL-2000-2025", 2551L,          "production",       20,     NA_character_,             NA_character_,
+    2019L, "BEL-2000-2025", 2551L,          "residuals",       -10,     "FAOSTAT_FBS_New",         "I",
+    # 12. Uncatalogued item_cbs_code -> other_cbs
+    2015L, "PRT-1975-2025", 99999L,         "production",       50,     "FAOSTAT_FBS_New",         "I",
+    # 13. Non-positive / NaN / NA production values ignored cleanly
+    2015L, "SWE-1905-2025", 2551L,          "production",        0,     "FAOSTAT_FBS_New",         "I",
+    2015L, "SWE-1905-2025", 2551L,          "production",      -50,     "FAOSTAT_FBS_New",         "I",
+    2015L, "SWE-1905-2025", 2551L,          "production",      NaN,     "FAOSTAT_FBS_New",         "I",
+    2015L, "SWE-1905-2025", 2551L,          "production", NA_real_,     "FAOSTAT_FBS_New",         "I"
+  )
+
+  primary <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit,    ~value,
+    # Primary sums two rows to 10 (== tol -> still flagged)
+    2017L, "BEL-2000-2025", 2551L,          "tonnes", 4,
+    2017L, "BEL-2000-2025", 2551L,          "tonnes", 6,
+    # Primary sums two rows to 10.1 (> tol -> suppressed)
+    2018L, "BEL-2000-2025", 2551L,          "tonnes", 5,
+    2018L, "BEL-2000-2025", 2551L,          "tonnes", 5.1
+  )
+
+  diag <- whep:::.diagnose_cbs_phantom_prod(
+    cbs,
+    primary,
+    item_classes = "all",
+    tol = 10
+  )
+
+  mech_at <- function(yr, pol, code = 2551L) {
+    diag$mechanism[
+      diag$year == yr & diag$polity_code == pol & diag$item_cbs_code == code
+    ]
+  }
+  testthat::expect_identical(
+    mech_at(2012L, "DEU-1990-2025", 2656L),
+    "processed_pipeline"
+  )
+  testthat::expect_identical(
+    mech_at(2011L, "ESP-1800-2025"),
+    "fbs_new_published"
+  )
+  testthat::expect_identical(
+    mech_at(2005L, "ESP-1800-2025"),
+    "fbs_old_scaled_published"
+  )
+  testthat::expect_identical(
+    mech_at(2006L, "ESP-1800-2025"),
+    "fbs_old_scaled_published"
+  )
+  testthat::expect_identical(
+    mech_at(2007L, "ESP-1800-2025"),
+    "cbs_old_or_mean_published"
+  )
+  testthat::expect_identical(
+    mech_at(2008L, "ESP-1800-2025"),
+    "other:custom_src"
+  )
+  testthat::expect_identical(
+    mech_at(2014L, "FRA-1962-2025"),
+    "prod_calc_fbs_new_neg_residual"
+  )
+  testthat::expect_identical(
+    mech_at(2014L, "ITA-1947-2025"),
+    "prod_calc_fbs_old_scaled"
+  )
+  testthat::expect_identical(
+    mech_at(2019L, "BEL-2000-2025"),
+    "prod_calc_fbs_new_other"
+  )
+
+  # Duplicate row summation and NA-preserving sibling context.
+  prt <- diag[
+    diag$polity_code == "PRT-1975-2025" & diag$item_cbs_code == 2551L,
+  ]
+  testthat::expect_equal(prt$cbs_prod_t, 100, tolerance = 1e-12)
+  testthat::expect_equal(prt$import, 25, tolerance = 1e-12)
+  testthat::expect_true(is.na(prt$food))
+  testthat::expect_identical(prt$prod_source, "FAOSTAT_FBS_New")
+
+  # Boundary assertions at tol = 10.
+  bel_yrs <- diag$year[diag$polity_code == "BEL-2000-2025"]
+  testthat::expect_false(2016L %in% bel_yrs)
+  testthat::expect_true(2017L %in% bel_yrs)
+  testthat::expect_false(2018L %in% bel_yrs)
+  testthat::expect_equal(
+    diag$primary_prod_t[
+      diag$polity_code == "BEL-2000-2025" & diag$year == 2017L
+    ],
+    10
+  )
+
+  # Uncatalogued item classified as other_cbs; SWE non-positive rows excluded.
+  unk <- diag[diag$item_cbs_code == 99999L, ]
+  testthat::expect_identical(unk$item_class, "other_cbs")
+  testthat::expect_false(unk$is_cb_proc_output)
+  testthat::expect_false("SWE-1905-2025" %in% diag$polity_code)
+
+  # Row-permutation invariance: reversed inputs give identical output.
+  diag_rev <- whep:::.diagnose_cbs_phantom_prod(
+    cbs[rev(seq_len(nrow(cbs))), ],
+    primary[rev(seq_len(nrow(primary))), ],
+    item_classes = "all",
+    tol = 10
+  )
+  testthat::expect_identical(diag_rev, diag)
+
+  # Summary component-sum conservation invariants.
+  sm <- whep:::.summarise_cbs_phantom_prod(diag)
+  testthat::expect_identical(sum(sm$by_mechanism$n_rows), nrow(diag))
+  testthat::expect_identical(sum(sm$by_item$n_rows), nrow(diag))
+  testthat::expect_equal(
+    sm$by_mechanism$mt_1961_2009 + sm$by_mechanism$mt_2010_2023,
+    sm$by_mechanism$total_mt,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    sm$by_item$mt_1961_2009 + sm$by_item$mt_2010_2023,
+    sm$by_item$total_mt,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    sm$by_item$mt_prod_calc + sm$by_item$mt_published_fbs,
+    sm$by_item$total_mt,
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that(".diagnose_cbs_phantom_prod geo precedence, 0-row, data.table, restricted, and validation edges", {
+  # Geo precedence: reporting_polity_code > polity_code > area_code.
+  cbs_all_geo <- tibble::tribble(
+    ~year, ~reporting_polity_code, ~polity_code,    ~area_code, ~item_cbs_code, ~element,     ~value,
+    2009L, "NLD-1830-2025",        "NLD-1830-2025", 150L,       2551L,          "production", 1000,
+    2010L, "NLD-1830-2025",        "NLD-1830-2025", 150L,       2551L,          "production", 2000
+  )
+  prim_empty <- tibble::tibble(
+    year = integer(),
+    reporting_polity_code = character(),
+    polity_code = character(),
+    area_code = integer(),
+    item_cbs_code = integer(),
+    value = double()
+  )
+  d_rep <- whep:::.diagnose_cbs_phantom_prod(cbs_all_geo, prim_empty)
+  testthat::expect_true("reporting_polity_code" %in% names(d_rep))
+  testthat::expect_false("polity_code" %in% names(d_rep))
+
+  d_pol <- whep:::.diagnose_cbs_phantom_prod(
+    dplyr::select(cbs_all_geo, -"reporting_polity_code"),
+    dplyr::select(prim_empty, -"reporting_polity_code")
+  )
+  testthat::expect_true("polity_code" %in% names(d_pol))
+  testthat::expect_false("area_code" %in% names(d_pol))
+
+  # 0-row cbs + 0-row summary return clean schemas with exact era split.
+  d0 <- whep:::.diagnose_cbs_phantom_prod(cbs_all_geo[0L, ], prim_empty)
+  testthat::expect_equal(nrow(d0), 0L)
+  sm0 <- whep:::.summarise_cbs_phantom_prod(d0)
+  testthat::expect_equal(nrow(sm0$by_mechanism), 0L)
+  testthat::expect_equal(nrow(sm0$by_item), 0L)
+
+  # Boundary years 2009 vs 2010 split cleanly in summary.
+  sm_era <- whep:::.summarise_cbs_phantom_prod(d_rep)
+  testthat::expect_equal(
+    sm_era$by_item$mt_1961_2009,
+    1000 / 1e6,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    sm_era$by_item$mt_2010_2023,
+    2000 / 1e6,
+    tolerance = 1e-12
+  )
+
+  # Duplicate item_classes subset deduplicated cleanly; class filter excludes non-matches.
+  d_dup_cls <- whep:::.diagnose_cbs_phantom_prod(
+    cbs_all_geo,
+    prim_empty,
+    item_classes = c("primary_crop", "primary_crop")
+  )
+  testthat::expect_equal(nrow(d_dup_cls), 2L)
+  d_no_match_cls <- whep:::.diagnose_cbs_phantom_prod(
+    cbs_all_geo,
+    prim_empty,
+    item_classes = "fish_aquatic"
+  )
+  testthat::expect_equal(nrow(d_no_match_cls), 0L)
+
+  # data.table inputs do not mutate callers and leak no .internal.selfref.
+  cbs_dt <- data.table::as.data.table(cbs_all_geo)
+  prim_dt <- data.table::as.data.table(prim_empty)
+  cbs_orig <- data.table::copy(cbs_dt)
+  prim_orig <- data.table::copy(prim_dt)
+  d_dt <- whep:::.diagnose_cbs_phantom_prod(cbs_dt, prim_dt)
+  testthat::expect_s3_class(d_dt, "tbl_df")
+  testthat::expect_null(attr(d_dt, ".internal.selfref"))
+  testthat::expect_identical(d_dt, d_rep)
+  testthat::expect_identical(cbs_dt, cbs_orig)
+  testthat::expect_identical(prim_dt, prim_orig)
+
+  # Restricted provenance on cbs persists through diagnose and summarise.
+  cbs_r <- cbs_all_geo
+  cbs_r$data_access <- "restricted"
+  cbs_r <- whep::whep_carry_access(cbs_r)
+  cbs_r$data_access <- NULL
+  d_r <- whep:::.diagnose_cbs_phantom_prod(cbs_r, prim_empty)
+  testthat::expect_identical(whep::whep_data_access(d_r), "restricted")
+  sm_r <- whep:::.summarise_cbs_phantom_prod(d_r)
+  testthat::expect_identical(
+    whep::whep_data_access(sm_r$by_mechanism),
+    "restricted"
+  )
+  testthat::expect_identical(whep::whep_data_access(sm_r$by_item), "restricted")
+
+  # Validation error branches for tol, item_classes, primary, and summary diag.
+  testthat::expect_error(
+    whep:::.diagnose_cbs_phantom_prod(cbs_all_geo, prim_empty, tol = Inf),
+    class = "whep_invalid_tolerance"
+  )
+  testthat::expect_error(
+    whep:::.diagnose_cbs_phantom_prod(cbs_all_geo, prim_empty, tol = c(0, 1)),
+    class = "whep_invalid_tolerance"
+  )
+  testthat::expect_error(
+    whep:::.diagnose_cbs_phantom_prod(cbs_all_geo, prim_empty, tol = "0"),
+    class = "whep_invalid_tolerance"
+  )
+  testthat::expect_error(
+    whep:::.diagnose_cbs_phantom_prod(
+      cbs_all_geo,
+      prim_empty,
+      item_classes = NA_character_
+    ),
+    class = "whep_invalid_item_classes"
+  )
+  testthat::expect_error(
+    whep:::.diagnose_cbs_phantom_prod(
+      cbs_all_geo,
+      prim_empty,
+      item_classes = 1L
+    ),
+    class = "whep_invalid_item_classes"
+  )
+  testthat::expect_error(
+    whep:::.diagnose_cbs_phantom_prod(
+      cbs_all_geo,
+      dplyr::select(prim_empty, -"value")
+    )
+  )
+  testthat::expect_error(
+    whep:::.summarise_cbs_phantom_prod(dplyr::select(d_rep, -"mechanism"))
+  )
+})
