@@ -1596,8 +1596,8 @@ test_that("vectorized LMDI handles NA keys, missing periods, and multi-group war
     2011,  NA,      60,        6
   ) |>
     dplyr::mutate(total_activity = sum(activity), .by = year)
-  res_sel <- suppressWarnings(
-    calculate_lmdi(
+  expect_no_warning(
+    res_sel <- calculate_lmdi(
       data_na_sel,
       identity = paste0(
         "emissions:total_activity*",
@@ -1605,11 +1605,13 @@ test_that("vectorized LMDI handles NA keys, missing periods, and multi-group war
         "(emissions[sector]/activity[sector])"
       ),
       time_var = year,
+      output_format = "total",
       verbose = FALSE
     )
   )
   expect_true(tibble::is_tibble(res_sel))
   expect_gt(nrow(res_sel), 0L)
+  expect_lt(max(abs(res_sel$closure_gap_additive), na.rm = TRUE), 1e-12)
 
   # Multi-group closure warnings include group context
   bad <- tibble::tribble(
@@ -3548,4 +3550,622 @@ test_that("panel balancing and rolling-mean edge helpers preserve contracts", {
       )
     )
   )
+})
+
+# Mechanical bug regressions (M1-M14) ------------------------------------------
+
+test_that("calculate_lmdi closes cleanly when bracket selector contains NA", {
+  df_na <- tibble::tribble(
+    ~year, ~sector, ~activity, ~emissions,
+    2010,  "a",     100,       10,
+    2010,  NA,      50,        5,
+    2011,  "a",     120,       12,
+    2011,  NA,      60,        6
+  )
+  id_1lvl <- paste0(
+    "emissions:activity*(activity[sector]/activity)*",
+    "(emissions[sector]/activity[sector])"
+  )
+  for (zm in c("limit", "small_value")) {
+    expect_no_warning(
+      res <- calculate_lmdi(
+        df_na,
+        identity = id_1lvl,
+        zero_method = zm,
+        output_format = "total",
+        verbose = FALSE
+      )
+    )
+    lmdi_assert_invariants(res)
+    act_add <- res$additive[res$factor_label == "activity"]
+    expect_equal(act_add, 3, tolerance = 1e-12)
+  }
+
+  # Multi-level bracket selector with NA in one level
+  df_2lvl <- tibble::tribble(
+    ~year, ~sector, ~fuel,  ~activity, ~emissions,
+    2010,  "a",     "gas",  100,       10,
+    2010,  "a",     NA,     50,        5,
+    2010,  NA,      "gas",  50,        5,
+    2011,  "a",     "gas",  120,       12,
+    2011,  "a",     NA,     60,        6,
+    2011,  NA,      "gas",  60,        6
+  )
+  id_2lvl <- paste0(
+    "emissions:activity*(activity[sector]/activity)*",
+    "(activity[sector+fuel]/activity[sector])*",
+    "(emissions[sector+fuel]/activity[sector+fuel])"
+  )
+  expect_no_warning(
+    res_2lvl <- calculate_lmdi(
+      df_2lvl,
+      identity = id_2lvl,
+      output_format = "total",
+      verbose = FALSE
+    )
+  )
+  lmdi_assert_invariants(res_2lvl)
+
+  # Direct .filter_by_group() isolates NA rows instead of keeping all rows
+  filt_na <- whep:::.filter_by_group(
+    dplyr::filter(df_na, year == 2010),
+    "sector",
+    list(sector = NA_character_)
+  )
+  expect_identical(nrow(filt_na), 1L)
+  expect_true(is.na(filt_na$sector))
+})
+
+test_that("calculate_lmdi handles grouped_df across factor and NA keys", {
+  df_fac <- tibble::tibble(
+    country = factor(c("ESP", "ESP", "FRA")),
+    year = c(2010, 2011, 2010),
+    activity = c(100, 120, 200),
+    intensity = c(0.1, 0.1, 0.2),
+    emissions = c(10, 12, 40)
+  )
+  res_ung <- calculate_lmdi(
+    df_fac,
+    "emissions:activity*intensity",
+    .by = "country",
+    output_format = "total",
+    verbose = FALSE
+  )
+  res_grp <- calculate_lmdi(
+    dplyr::group_by(df_fac, country),
+    "emissions:activity*intensity",
+    .by = "country",
+    output_format = "total",
+    verbose = FALSE
+  )
+  expect_identical(res_grp, res_ung)
+
+  # Restricted provenance survives ungrouping on grouped_df
+  df_rest <- whep:::.mark_restricted_derived(dplyr::group_by(df_fac, country))
+  res_rest <- calculate_lmdi(
+    df_rest,
+    "emissions:activity*intensity",
+    .by = "country",
+    verbose = FALSE
+  )
+  expect_identical(whep::whep_data_access(res_rest), "restricted")
+
+  # Direct .lmdi_balance_panel() also handles grouped_df without crashing
+  bal_grp <- whep:::.lmdi_balance_panel(
+    dplyr::group_by(df_fac, country),
+    year,
+    "country",
+    c("activity", "intensity", "emissions"),
+    FALSE
+  )
+  expect_false(dplyr::is_grouped_df(bal_grp))
+  expect_identical(nrow(bal_grp), 4L)
+})
+
+test_that("calculate_lmdi validates rolling_mean and clamps k_eff on 2-year data", {
+  df_2y <- tibble::tribble(
+    ~year, ~activity, ~intensity, ~emissions,
+    2010,  1000,      0.1,        100,
+    2011,  1200,      0.1,        120
+  )
+  expect_identical(
+    whep:::.lmdi_calc_effective_k(df_2y, year, character(0), 5, FALSE),
+    1L
+  )
+  expect_identical(
+    whep:::.lmdi_calc_effective_k(df_2y, year, character(0), 3, FALSE),
+    1L
+  )
+
+  res_k1 <- calculate_lmdi(
+    df_2y,
+    "emissions:activity*intensity",
+    rolling_mean = 1,
+    output_format = "total",
+    verbose = FALSE
+  )
+  res_k5 <- calculate_lmdi(
+    df_2y,
+    "emissions:activity*intensity",
+    rolling_mean = 5,
+    output_format = "total",
+    verbose = FALSE
+  )
+  expect_identical(res_k5, res_k1)
+  expect_equal(res_k5$additive[res_k5$component_type == "target"], 20)
+
+  # Invalid rolling_mean values abort cleanly
+  for (bad_rm in list(1.5, NA_real_, NA, Inf, -Inf, 0, -3, c(1, 3), "3")) {
+    expect_error(
+      calculate_lmdi(
+        df_2y,
+        "emissions:activity*intensity",
+        rolling_mean = bad_rm,
+        verbose = FALSE
+      ),
+      "rolling_mean"
+    )
+  }
+})
+
+test_that("calculate_lmdi drops missing time_var rows before rolling mean", {
+  df_clean <- tibble::tribble(
+    ~year, ~activity, ~intensity, ~emissions,
+    2010,  100,       0.1,        10,
+    2011,  110,       0.1,        11,
+    2012,  120,       0.1,        12
+  )
+  df_na_yr <- dplyr::bind_rows(
+    df_clean,
+    tibble::tibble(
+      year = NA_real_,
+      activity = 9000,
+      intensity = 0.1,
+      emissions = 900
+    )
+  )
+  res_clean <- calculate_lmdi(
+    df_clean,
+    "emissions:activity*intensity",
+    rolling_mean = 3,
+    output_format = "total",
+    verbose = FALSE
+  )
+  res_na_yr <- calculate_lmdi(
+    df_na_yr,
+    "emissions:activity*intensity",
+    rolling_mean = 3,
+    output_format = "total",
+    verbose = FALSE
+  )
+  expect_identical(res_na_yr, res_clean)
+})
+
+test_that(".tlcp_rollmean_uniform matches grouped helper and zoo on Inf inputs", {
+  skip_if_not_installed("zoo")
+  cases <- list(
+    c(1, Inf, 3),
+    c(1, -Inf, 3),
+    c(1, 2, 3, Inf, 5),
+    c(Inf, -Inf, 3)
+  )
+  for (xv in cases) {
+    n <- length(xv)
+    ref <- zoo::rollapply(
+      xv,
+      width = 3L,
+      FUN = function(v) mean(v, na.rm = TRUE),
+      align = "center",
+      partial = TRUE
+    )
+    u_out <- whep:::.tlcp_rollmean_uniform(xv, n, 1L, 3L)
+    g_out <- whep:::.tlcp_rollmean_grouped(xv, rep.int(1L, n), 3L)
+    expect_identical(u_out, g_out)
+    expect_equal(u_out, ref, tolerance = 1e-13)
+  }
+})
+
+test_that(".log_mean handles Inf inputs and zero-length recycling", {
+  expect_identical(whep:::.log_mean(Inf, 1), Inf)
+  expect_identical(whep:::.log_mean(1, Inf), Inf)
+  expect_identical(whep:::.log_mean(Inf, Inf), Inf)
+  expect_identical(whep:::.log_mean_positive(Inf, 1), Inf)
+  expect_identical(whep:::.log_mean_positive(1, Inf), Inf)
+  expect_identical(whep:::.log_mean(numeric(0), 5), numeric(0))
+  expect_identical(whep:::.log_mean(5, numeric(0)), numeric(0))
+})
+
+test_that("calculate_lmdi rejects infinite inputs and helpers guard NaN sums", {
+  df_inf <- tibble::tribble(
+    ~year, ~activity, ~intensity, ~emissions,
+    2010,  1000,      0.1,        100,
+    2011,  Inf,       0.1,        Inf
+  )
+  expect_error(
+    calculate_lmdi(
+      df_inf,
+      "emissions:activity*intensity",
+      zero_method = "small_value",
+      verbose = FALSE
+    ),
+    "finite|Inf"
+  )
+
+  df_ic <- tibble::tribble(
+    ~year, ~sector, ~activity, ~emissions,
+    2010,  "a",     100,       10,
+    2010,  "b",     100,       10,
+    2011,  "a",     100,       Inf,
+    2011,  "b",     100,       -Inf
+  )
+  id_1lvl <- paste0(
+    "emissions:activity*(activity[sector]/activity)*",
+    "(emissions[sector]/activity[sector])"
+  )
+  expect_error(
+    calculate_lmdi(df_ic, id_1lvl, verbose = FALSE),
+    "finite|Inf"
+  )
+
+  # Direct helper calls do not crash on Inf + (-Inf) = NaN
+  p_nan <- tibble::tibble(
+    .aid = c(1L, 1L),
+    .tid = c(1L, 1L),
+    v = c(Inf, -Inf)
+  )
+  agg_nan <- whep:::.lmdi_agg_level(p_nan, character(0), "v", is_limit = TRUE)
+  expect_true(is.na(agg_nan$coef[1L, 1L]))
+  expect_identical(
+    whep:::.lmdi_monomial_sum(c(Inf, -Inf)),
+    list(coef = NA_real_, power = NA_real_)
+  )
+})
+
+test_that("calculate_lmdi supports dotted column and selector names", {
+  df_dot <- tibble::tribble(
+    ~year, ~sec.id, ~act.x, ~int.y, ~co2.eq,
+    2010,  "s1",    600,    0.10,   60,
+    2010,  "s2",    400,    0.15,   60,
+    2011,  "s1",    700,    0.12,   84,
+    2011,  "s2",    500,    0.14,   70
+  )
+  vars <- whep:::.lmdi_extract_vars(
+    df_dot,
+    "co2.eq:act.x*int.y",
+    "co2.eq",
+    year
+  )
+  expect_setequal(vars$numeric_vars, c("co2.eq", "act.x", "int.y"))
+
+  res_rat <- calculate_lmdi(
+    dplyr::filter(df_dot, sec.id == "s1"),
+    "co2.eq:(co2.eq/act.x)*act.x",
+    output_format = "total",
+    verbose = FALSE
+  )
+  lmdi_assert_invariants(res_rat)
+
+  id_dot <- paste0(
+    "co2.eq:act.x*(act.x[sec.id]/act.x)*",
+    "(co2.eq[sec.id]/act.x[sec.id])"
+  )
+  res_str <- calculate_lmdi(
+    df_dot,
+    id_dot,
+    output_format = "total",
+    verbose = FALSE
+  )
+  lmdi_assert_invariants(res_str)
+})
+
+test_that("calculate_lmdi aborts cleanly on missing columns and bad identities", {
+  df <- lmdi_basic_fixture()
+
+  expect_error(
+    calculate_lmdi(df, "emissions:activity*missing_col", verbose = FALSE),
+    "not found"
+  )
+  expect_error(
+    calculate_lmdi(df, "missing_tgt:activity*intensity", verbose = FALSE),
+    "not found"
+  )
+  expect_error(
+    calculate_lmdi(
+      df,
+      "emissions:activity*intensity",
+      time_var = missing_yr,
+      verbose = FALSE
+    ),
+    "not found"
+  )
+  expect_error(
+    calculate_lmdi(df, "emissions:", verbose = FALSE),
+    "target:factor1"
+  )
+  expect_error(
+    calculate_lmdi(df, "emissions:activity*", verbose = FALSE),
+    "target:factor1"
+  )
+  expect_error(
+    calculate_lmdi(df, ":activity*intensity", verbose = FALSE),
+    "target:factor1"
+  )
+  expect_error(
+    calculate_lmdi(
+      df,
+      "emissions:((emissions/activity))*activity",
+      verbose = FALSE
+    ),
+    "Malformed factor"
+  )
+  expect_error(
+    calculate_lmdi(
+      df,
+      "emissions:activity{sector}*intensity",
+      verbose = FALSE
+    ),
+    "Malformed factor"
+  )
+})
+
+test_that("calculate_lmdi validates periods shapes, Dates, lists, and NAs", {
+  df <- lmdi_basic_fixture()
+
+  expect_error(
+    calculate_lmdi(
+      df,
+      "emissions:activity*intensity",
+      periods = matrix(c(2010, 2011), ncol = 1L),
+      verbose = FALSE
+    ),
+    "2-column matrix"
+  )
+  expect_error(
+    calculate_lmdi(
+      df,
+      "emissions:activity*intensity",
+      periods = matrix(c(2010, 2011, 2012), nrow = 1L),
+      verbose = FALSE
+    ),
+    "2-column matrix"
+  )
+  expect_error(
+    calculate_lmdi(
+      df,
+      "emissions:activity*intensity",
+      periods = c(2010, 2011),
+      periods_2 = matrix(c(2010, 2011, 2012), nrow = 1L),
+      verbose = FALSE
+    ),
+    "2-column matrix"
+  )
+  expect_error(
+    calculate_lmdi(
+      df,
+      "emissions:activity*intensity",
+      periods = list(2010, 2011),
+      verbose = FALSE
+    ),
+    "2-column matrix"
+  )
+  expect_error(
+    calculate_lmdi(
+      df,
+      "emissions:activity*intensity",
+      periods = c(2010, 2011),
+      periods_2 = list(2010, 2011),
+      verbose = FALSE
+    ),
+    "2-column matrix"
+  )
+
+  df_na <- dplyr::bind_rows(
+    df,
+    tibble::tibble(
+      year = NA_real_,
+      activity = 500,
+      intensity = 0.2,
+      emissions = 100
+    )
+  )
+  expect_error(
+    calculate_lmdi(
+      df_na,
+      "emissions:activity*intensity",
+      periods = c(2010, NA),
+      verbose = FALSE
+    ),
+    "missing|NA"
+  )
+  expect_error(
+    calculate_lmdi(
+      df_na,
+      "emissions:activity*intensity",
+      periods = c(2010, 2011),
+      periods_2 = c(2010, NA),
+      verbose = FALSE
+    ),
+    "missing|NA"
+  )
+
+  # Date periods work cleanly
+  df_date <- tibble::tibble(
+    year = as.Date(c("2010-01-01", "2011-01-01")),
+    activity = c(100, 120),
+    intensity = c(0.10, 0.12),
+    emissions = c(10, 14.4)
+  )
+  expect_no_warning(
+    res_date <- calculate_lmdi(
+      df_date,
+      "emissions:activity*intensity",
+      periods = as.Date(c("2010-01-01", "2011-01-01")),
+      output_format = "total",
+      verbose = FALSE
+    )
+  )
+  lmdi_assert_invariants(res_date)
+})
+
+test_that(".lmdi_closure_check handles duplicate periods and factor .by labels", {
+  df <- lmdi_basic_fixture()
+  res_dup <- calculate_lmdi(
+    df,
+    "emissions:activity*intensity",
+    periods = c(2010, 2011),
+    periods_2 = c(2010, 2011),
+    output_format = "total",
+    verbose = FALSE
+  )
+  expect_no_warning(
+    whep:::.lmdi_closure_check(res_dup, character(0), 1e-6, 1e-6)
+  )
+
+  # Factor .by labels render level names, not integer codes
+  cs <- tibble::tibble(
+    period = "2010-2011",
+    region = factor("EU", levels = c("NA", "EU")),
+    country = "ESP",
+    target_add = 200,
+    sum_factors_add = 100,
+    target_mult = 2,
+    prod_factors_mult = 1.1
+  )
+  warns <- testthat::capture_warnings(
+    whep:::.lmdi_warn_closure_gaps(
+      cs,
+      c("period", "region", "country"),
+      1e-6,
+      1e-6
+    )
+  )
+  expect_true(all(grepl("\\[2010-2011, EU, ESP\\]", warns)))
+  expect_false(any(grepl("\\[2010-2011, 2, ESP\\]", warns)))
+})
+
+test_that("calculate_lmdi scales additive closure tolerance for large magnitudes", {
+  df_big <- tibble::tibble(
+    year = c(2010, 2011),
+    a = c(1.13e12, 1.37e12),
+    b = c(0.73, 0.89),
+    c = c(2.41, 1.97)
+  ) |>
+    dplyr::mutate(y = a * b * c)
+
+  expect_no_warning(
+    res_big <- calculate_lmdi(
+      df_big,
+      "y:a*b*c",
+      output_format = "total",
+      verbose = FALSE
+    )
+  )
+  rel_gap <- abs(
+    res_big$closure_gap_additive[res_big$component_type == "target"]
+  ) /
+    res_big$target_final[res_big$component_type == "target"]
+  expect_lt(rel_gap, 1e-12)
+
+  # NA-selector fallback path also scales additive tolerance
+  df_big_na <- tibble::tribble(
+    ~year, ~sector, ~a,      ~y,
+    2010,  "s1",    1.13e12, 1.13e12 * 0.73 * 2.41,
+    2010,  NA,      0.50e12, 0.50e12 * 0.73 * 2.41,
+    2011,  "s1",    1.37e12, 1.37e12 * 0.89 * 1.97,
+    2011,  NA,      0.61e12, 0.61e12 * 0.89 * 1.97
+  )
+  expect_no_warning(
+    calculate_lmdi(
+      df_big_na,
+      "y:a*(a[sector]/a)*(y[sector]/a[sector])",
+      verbose = FALSE
+    )
+  )
+
+  # Genuinely inconsistent large-scale data still warns
+  df_big_bad <- dplyr::mutate(df_big, y = ifelse(year == 2011, y * 1.01, y))
+  warns_bad <- testthat::capture_warnings(
+    calculate_lmdi(df_big_bad, "y:a*b*c", verbose = FALSE)
+  )
+  expect_true(any(grepl("Additive contributions differ", warns_bad)))
+})
+
+test_that("direct LMDI helpers include sectors appearing only in t_final", {
+  df_unb <- tibble::tribble(
+    ~year, ~sector, ~activity, ~emissions,
+    2010,  "a",     100,       10,
+    2011,  "a",     100,       10,
+    2011,  "b",     50,        5
+  )
+  id_1lvl <- paste0(
+    "emissions:activity*(activity[sector]/activity)*",
+    "(emissions[sector]/activity[sector])"
+  )
+  parsed <- whep:::.parse_identity(id_1lvl)
+  info <- list(
+    identity = id_1lvl,
+    target_var = parsed$target,
+    factors = parsed$factors,
+    factor_labels = parsed$factors,
+    target_label_final = parsed$target,
+    zero_method = "limit"
+  )
+  ref <- calculate_lmdi(
+    df_unb,
+    id_1lvl,
+    output_format = "total",
+    verbose = FALSE
+  )
+
+  expect_no_warning(
+    res_proc <- whep:::.lmdi_process_all_groups(
+      df_unb,
+      tibble::tibble(t0 = 2010, t_t = 2011),
+      year,
+      "sector",
+      info,
+      character(0)
+    )$results[[1L]]
+  )
+  expect_equal(res_proc$additive, ref$additive, tolerance = 1e-12)
+  expect_lt(max(abs(res_proc$closure_gap_additive), na.rm = TRUE), 1e-12)
+
+  expect_no_warning(
+    res_per <- whep:::.lmdi_calc_period(
+      df_unb,
+      tibble::tibble(t0 = 2010, t_t = 2011),
+      1L,
+      year,
+      "sector",
+      info,
+      list(cols = character(0), values = NULL)
+    )
+  )
+  expect_equal(res_per$additive, ref$additive, tolerance = 1e-12)
+  expect_lt(max(abs(res_per$closure_gap_additive), na.rm = TRUE), 1e-12)
+})
+
+test_that("direct activity syntax stays invariant when active sectors expand", {
+  df_exp <- tibble::tribble(
+    ~year, ~sector, ~activity, ~emissions,
+    2010,  "a",     600,       60,
+    2010,  "c",     400,       40,
+    2011,  "a",     500,       50,
+    2011,  "b",     200,       20,
+    2011,  "c",     300,       30
+  )
+  id_1lvl <- paste0(
+    "emissions:activity*(activity[sector]/activity)*",
+    "(emissions[sector]/activity[sector])"
+  )
+  expect_no_warning(
+    res <- calculate_lmdi(
+      df_exp,
+      id_1lvl,
+      output_format = "total",
+      verbose = FALSE
+    )
+  )
+  lmdi_assert_invariants(res)
+  expect_equal(res$additive, c(0, 0, 0, 0), tolerance = 1e-12)
 })
