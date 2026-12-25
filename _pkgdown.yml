@@ -769,6 +769,7 @@ reference:
   - diagnose_fbs_trade_mechanisms
   - diagnose_meat_nes_backcast
   - diagnose_zero_stock_effect
+  - diagnose_stock_vintage_footprint
   - diagnose_tobacco_manufacturing
   - diagnose_cereal_bran
   - diagnose_french_dom_crop_gap
