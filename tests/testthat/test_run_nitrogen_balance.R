@@ -2851,11 +2851,12 @@ testthat::test_that("shared_from_carbon builds one ratio table and forwards iden
       irrigated_ha = c(40, 10)
     )
   }
-  ratio_calls <- 0L
-  seen_caches <- list()
+  ratio_state <- new.env(parent = emptyenv())
+  ratio_state$calls <- 0L
+  ratio_state$seen_caches <- list()
   mock_ratio <- function(cells, run_dir = NULL, data = NULL, example = FALSE) {
-    ratio_calls <<- ratio_calls + 1L
-    seen_caches[[ratio_calls]] <<- data$cache
+    ratio_state$calls <- ratio_state$calls + 1L
+    ratio_state$seen_caches[[ratio_state$calls]] <- data$cache
     dplyr::distinct(
       cells,
       .data$lon,
@@ -2875,9 +2876,12 @@ testthat::test_that("shared_from_carbon builds one ratio table and forwards iden
   )
 
   shared <- whep:::.nbd_build_shared_regime_ratio(2009:2010)
-  testthat::expect_identical(ratio_calls, 2L)
-  testthat::expect_true(is.environment(seen_caches[[1L]]))
-  testthat::expect_identical(seen_caches[[1L]], seen_caches[[2L]])
+  testthat::expect_identical(ratio_state$calls, 2L)
+  testthat::expect_true(is.environment(ratio_state$seen_caches[[1L]]))
+  testthat::expect_identical(
+    ratio_state$seen_caches[[1L]],
+    ratio_state$seen_caches[[2L]]
+  )
   testthat::expect_identical(sort(unique(shared$year)), 2009L:2010L)
 
   # Slicing preserves identical() on single-year tables and slices multi-year.
