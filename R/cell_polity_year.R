@@ -680,73 +680,102 @@
        non-missing."
     )
   }
+  n <- nrow(rows)
+  if (n == 0L) {
+    out <- tibble::as_tibble(rows)
+    out$no_data <- logical(0L)
+    out$overlap <- logical(0L)
+    out$container <- logical(0L)
+    out$removed_frac <- numeric(0L)
+    out$removed <- logical(0L)
+    out$removed_reason <- character(0L)
+    return(whep_carry_access(out, rows))
+  }
   has_filter <- !is.null(reporting)
-  rows |>
-    dplyr::mutate(
-      ..cpy_key = .data[[key_col]],
-      no_data = is.na(.data$..cpy_key) |
-        (has_filter & !.data$..cpy_key %in% reporting)
-    ) |>
-    dplyr::mutate(
-      overlap = .cpy_cell_overlaps(.data$polity_area_ha, .data$cell_area_ha),
-      container = .data$polity_rule == "contained_fold" &
-        .data$..cpy_key %in%
-          .data$..cpy_key[
-            .data$polity_rule != "contained_fold" & !.data$no_data
-          ],
-      .by = c("lon", "lat")
-    ) |>
-    dplyr::mutate(
-      removed_frac = .carbon_duplicate_frac(
-        .data$polity_area_ha,
-        .data$cell_area_ha,
-        .data$overlap & (.data$no_data | .data$container)
-      ),
-      .by = c("lon", "lat")
-    ) |>
-    dplyr::mutate(
-      removed = .data$removed_frac > 0,
-      removed_reason = dplyr::case_when(
-        !.data$removed ~ NA_character_,
-        is.na(.data$..cpy_key) ~ missing_reason,
-        .data$no_data ~ "no_national_data",
-        .default = "duplicates_container"
+  key_vec <- rows[[key_col]]
+  no_data <- is.na(key_vec) | (has_filter & !(key_vec %in% reporting))
+
+  dt <- data.table::data.table(
+    lon = rows$lon,
+    lat = rows$lat,
+    polity_area_ha = rows$polity_area_ha,
+    cell_area_ha = rows$cell_area_ha
+  )
+  tol_mult <- 1 + .cpy_overlap_tolerance()
+  dt[,
+    c("sum_pa", "first_ca") := list(
+      sum(polity_area_ha),
+      data.table::first(cell_area_ha)
+    ),
+    by = c("lon", "lat")
+  ]
+  overlap <- dt[["sum_pa"]] > dt[["first_ca"]] * tol_mult
+
+  container <- rep(FALSE, n)
+  is_cf <- !is.na(rows$polity_rule) & rows$polity_rule == "contained_fold"
+  if (any(is_cf)) {
+    non_cf_kept <- which(!is_cf & !no_data & !is.na(key_vec))
+    cf_idx <- which(is_cf & !is.na(key_vec))
+    if (length(non_cf_kept) > 0L && length(cf_idx) > 0L) {
+      kept_sig <- paste(
+        rows$lon[non_cf_kept],
+        rows$lat[non_cf_kept],
+        key_vec[non_cf_kept],
+        sep = "\r"
       )
-    ) |>
-    dplyr::select(-"..cpy_key")
+      cf_sig <- paste(
+        rows$lon[cf_idx],
+        rows$lat[cf_idx],
+        key_vec[cf_idx],
+        sep = "\r"
+      )
+      container[cf_idx] <- cf_sig %in% kept_sig
+    }
+  }
+
+  removed_frac <- rep(0, n)
+  removable <- !is.na(overlap) & overlap & (no_data | container)
+  if (any(removable)) {
+    data.table::set(dt, j = "row_id", value = seq_len(n))
+    data.table::set(dt, j = "rem_flag", value = removable)
+    ov_cells <- unique(dt[removable, c("lon", "lat"), with = FALSE])
+    sub_dt <- dt[ov_cells, on = c("lon", "lat"), nomatch = NULL]
+    sub_dt[,
+      "rf" := .carbon_duplicate_frac(
+        polity_area_ha,
+        cell_area_ha,
+        .SD[["rem_flag"]]
+      ),
+      by = c("lon", "lat")
+    ]
+    removed_frac[sub_dt[["row_id"]]] <- sub_dt[["rf"]]
+  }
+
+  removed <- removed_frac > 0
+  removed_reason <- rep(NA_character_, n)
+  if (any(removed)) {
+    rem_idx <- which(removed)
+    removed_reason[rem_idx] <- ifelse(
+      is.na(key_vec[rem_idx]),
+      missing_reason,
+      ifelse(no_data[rem_idx], "no_national_data", "duplicates_container")
+    )
+  }
+
+  out <- tibble::as_tibble(rows)
+  out$no_data <- no_data
+  out$overlap <- overlap
+  out$container <- container
+  out$removed_frac <- removed_frac
+  out$removed <- removed
+  out$removed_reason <- removed_reason
+  whep_carry_access(out, rows)
 }
 
 # The land share over the land the cell keeps. The denominator includes the
 # land of kept rows with no area code, so an unkeyable polity's hectares are
 # never handed to its neighbour; those rows then leave the table.
 .cpy_shares <- function(rows, area_key) {
-  out <- rows |>
-    dplyr::mutate(
-      land_area_ha = .data$land_area_ha * (1 - .data$removed_frac),
-      denominator = sum(.data$land_area_ha),
-      .by = c("lon", "lat")
-    ) |>
-    dplyr::filter(
-      .data$removed_frac < 1,
-      !is.na(.data$area_code),
-      .data$denominator > 0
-    ) |>
-    dplyr::summarise(
-      land_ha = sum(.data$land_area_ha),
-      denominator = dplyr::first(.data$denominator),
-      grid_area_code = paste(
-        sort(unique(.data$grid_area_code)),
-        collapse = "+"
-      ),
-      polity_rule = paste(sort(unique(.data$polity_rule)), collapse = "+"),
-      .by = c("lon", "lat", "area_code")
-    ) |>
-    dplyr::mutate(
-      polity_frac = .data$land_ha / .data$denominator,
-      cell_area_frac = .data$polity_frac,
-      cell_area_ha = .cell_area_ha_lat(.data$lat),
-      method_cell_polity = "year_aware"
-    )
   keep <- c(
     "lon",
     "lat",
@@ -758,7 +787,92 @@
     "polity_rule",
     "method_cell_polity"
   )
-  dplyr::select(out, dplyr::all_of(keep))
+  if (nrow(rows) == 0L) {
+    empty <- tibble::tibble(
+      lon = numeric(0L),
+      lat = numeric(0L),
+      area_code = integer(0L),
+      polity_frac = numeric(0L),
+      cell_area_ha = numeric(0L),
+      cell_area_frac = numeric(0L),
+      grid_area_code = character(0L),
+      polity_rule = character(0L),
+      method_cell_polity = character(0L)
+    )
+    return(whep_carry_access(dplyr::select(empty, dplyr::all_of(keep)), rows))
+  }
+  dt <- data.table::data.table(
+    lon = rows$lon,
+    lat = rows$lat,
+    area_code = rows$area_code,
+    grid_area_code = rows$grid_area_code,
+    polity_rule = rows$polity_rule,
+    land_area_ha = rows$land_area_ha * (1 - rows$removed_frac),
+    removed_frac = rows$removed_frac
+  )
+  dt[, "denominator" := sum(land_area_ha), by = c("lon", "lat")]
+  dt <- dt[
+    dt[["removed_frac"]] < 1 &
+      !is.na(dt[["area_code"]]) &
+      dt[["denominator"]] > 0
+  ]
+  if (nrow(dt) == 0L) {
+    return(.cpy_shares(rows[0L, , drop = FALSE], area_key))
+  }
+  key_cols <- c("lon", "lat", "area_code")
+  dup <- duplicated(dt, by = key_cols) |
+    duplicated(dt, by = key_cols, fromLast = TRUE)
+  if (any(dup)) {
+    data.table::set(dt, j = "row_ord", value = seq_len(nrow(dt)))
+    dup_agg <- tibble::as_tibble(dt[dup]) |>
+      dplyr::summarise(
+        land_ha = sum(.data$land_area_ha),
+        denominator = dplyr::first(.data$denominator),
+        grid_area_code = paste(
+          sort(unique(.data$grid_area_code)),
+          collapse = "+"
+        ),
+        polity_rule = paste(sort(unique(.data$polity_rule)), collapse = "+"),
+        row_ord = dplyr::first(.data$row_ord),
+        .by = c("lon", "lat", "area_code")
+      )
+    uniq_dt <- dt[!dup]
+    uniq_tbl <- tibble::tibble(
+      lon = uniq_dt[["lon"]],
+      lat = uniq_dt[["lat"]],
+      area_code = uniq_dt[["area_code"]],
+      land_ha = uniq_dt[["land_area_ha"]],
+      denominator = uniq_dt[["denominator"]],
+      grid_area_code = as.character(uniq_dt[["grid_area_code"]]),
+      polity_rule = as.character(uniq_dt[["polity_rule"]]),
+      row_ord = uniq_dt[["row_ord"]]
+    )
+    res <- dplyr::bind_rows(uniq_tbl, dup_agg)
+    res <- res[order(res$row_ord), , drop = FALSE]
+  } else {
+    res <- tibble::tibble(
+      lon = dt[["lon"]],
+      lat = dt[["lat"]],
+      area_code = dt[["area_code"]],
+      land_ha = dt[["land_area_ha"]],
+      denominator = dt[["denominator"]],
+      grid_area_code = as.character(dt[["grid_area_code"]]),
+      polity_rule = as.character(dt[["polity_rule"]])
+    )
+  }
+  polity_frac <- res$land_ha / res$denominator
+  out <- tibble::tibble(
+    lon = res$lon,
+    lat = res$lat,
+    area_code = res$area_code,
+    polity_frac = polity_frac,
+    cell_area_ha = .cell_area_ha_lat(res$lat),
+    cell_area_frac = polity_frac,
+    grid_area_code = res$grid_area_code,
+    polity_rule = res$polity_rule,
+    method_cell_polity = rep("year_aware", nrow(res))
+  )
+  whep_carry_access(dplyr::select(out, dplyr::all_of(keep)), rows)
 }
 
 .cpy_removed <- function(rows) {
@@ -816,26 +930,36 @@
   to,
   map = .cell_polity_support_map()
 ) {
+  n <- length(polity_code)
+  if (n == 0L) {
+    return(character(0L))
+  }
   from <- as.integer(from)
   to <- as.integer(to)
-  vapply(
-    seq_along(polity_code),
-    function(i) {
-      hit <- which(
-        map$polity_code == polity_code[[i]] &
-          from[[i]] >= map$start_year &
-          to[[i]] <= map$end_year
+  map_idx <- .build_key_groups(as.character(map$polity_code))
+  gid <- match(as.character(polity_code), map_idx$u)
+  matched <- which(!is.na(gid))
+  out <- rep(NA_character_, n)
+  if (length(matched) == 0L) {
+    return(out)
+  }
+  m_start <- map$start_year
+  m_end <- map$end_year
+  m_target <- map$target_polity_code
+  for (i in matched) {
+    cand <- map_idx$grp[[gid[i]]]
+    hit <- cand[from[i] >= m_start[cand] & to[i] <= m_end[cand]]
+    if (length(hit) > 1L) {
+      cli::cli_abort(
+        "Two rows of {.file polity_cell_support_map.csv} cover
+         {.val {polity_code[[i]]}} in the same year."
       )
-      if (length(hit) > 1L) {
-        cli::cli_abort(
-          "Two rows of {.file polity_cell_support_map.csv} cover
-           {.val {polity_code[[i]]}} in the same year."
-        )
-      }
-      if (length(hit) == 0L) NA_character_ else map$target_polity_code[[hit]]
-    },
-    character(1)
-  )
+    }
+    if (length(hit) == 1L) {
+      out[i] <- m_target[hit]
+    }
+  }
+  out
 }
 
 # Polity-native year-aware cell support: applies the three recorded rules
@@ -967,40 +1091,86 @@
 }
 
 .cpy_shares_polity <- function(rows) {
-  rows |>
-    dplyr::mutate(
-      land_area_ha = .data$land_area_ha * (1 - .data$removed_frac),
-      denominator = sum(.data$land_area_ha),
-      .by = c("lon", "lat")
-    ) |>
-    dplyr::filter(
-      .data$removed_frac < 1,
-      !is.na(.data$polity_code),
-      .data$denominator > 0
-    ) |>
-    dplyr::summarise(
-      land_ha = sum(.data$land_area_ha),
-      denominator = dplyr::first(.data$denominator),
-      polity_rule = paste(sort(unique(.data$polity_rule)), collapse = "+"),
-      .by = c("lon", "lat", "polity_code", "year")
-    ) |>
-    dplyr::mutate(
-      polity_frac = .data$land_ha / .data$denominator,
-      cell_area_frac = .data$polity_frac,
-      cell_area_ha = .cell_area_ha_lat(.data$lat),
-      method_cell_polity = "year_aware"
-    ) |>
-    dplyr::select(dplyr::all_of(c(
-      "lon",
-      "lat",
-      "polity_code",
-      "year",
-      "polity_frac",
-      "cell_area_ha",
-      "cell_area_frac",
-      "polity_rule",
-      "method_cell_polity"
-    )))
+  if (nrow(rows) == 0L) {
+    empty <- tibble::tibble(
+      lon = numeric(0L),
+      lat = numeric(0L),
+      polity_code = character(0L),
+      year = integer(0L),
+      polity_frac = numeric(0L),
+      cell_area_ha = numeric(0L),
+      cell_area_frac = numeric(0L),
+      polity_rule = character(0L),
+      method_cell_polity = character(0L)
+    )
+    return(whep_carry_access(empty, rows))
+  }
+  dt <- data.table::data.table(
+    lon = rows$lon,
+    lat = rows$lat,
+    polity_code = rows$polity_code,
+    year = rows$year,
+    polity_rule = rows$polity_rule,
+    land_area_ha = rows$land_area_ha * (1 - rows$removed_frac),
+    removed_frac = rows$removed_frac
+  )
+  dt[, "denominator" := sum(land_area_ha), by = c("lon", "lat")]
+  dt <- dt[
+    dt[["removed_frac"]] < 1 &
+      !is.na(dt[["polity_code"]]) &
+      dt[["denominator"]] > 0
+  ]
+  if (nrow(dt) == 0L) {
+    return(.cpy_shares_polity(rows[0L, , drop = FALSE]))
+  }
+  key_cols <- c("lon", "lat", "polity_code", "year")
+  dup <- duplicated(dt, by = key_cols) |
+    duplicated(dt, by = key_cols, fromLast = TRUE)
+  if (any(dup)) {
+    data.table::set(dt, j = "row_ord", value = seq_len(nrow(dt)))
+    dup_dt <- dt[dup]
+    dup_agg <- dup_dt[,
+      list(
+        land_area_ha = sum(land_area_ha),
+        denominator = data.table::first(.SD[["denominator"]]),
+        polity_rule = paste(
+          sort(unique(.SD[["polity_rule"]])),
+          collapse = "+"
+        ),
+        row_ord = data.table::first(.SD[["row_ord"]])
+      ),
+      by = c("lon", "lat", "polity_code", "year")
+    ]
+    uniq_dt <- dt[
+      !dup,
+      c(
+        "lon",
+        "lat",
+        "polity_code",
+        "year",
+        "land_area_ha",
+        "denominator",
+        "polity_rule",
+        "row_ord"
+      ),
+      with = FALSE
+    ]
+    dt <- data.table::rbindlist(list(uniq_dt, dup_agg), use.names = TRUE)
+    data.table::setorderv(dt, "row_ord")
+  }
+  polity_frac <- dt[["land_area_ha"]] / dt[["denominator"]]
+  out <- tibble::tibble(
+    lon = dt[["lon"]],
+    lat = dt[["lat"]],
+    polity_code = dt[["polity_code"]],
+    year = dt[["year"]],
+    polity_frac = polity_frac,
+    cell_area_ha = .cell_area_ha_lat(dt[["lat"]]),
+    cell_area_frac = polity_frac,
+    polity_rule = as.character(dt[["polity_rule"]]),
+    method_cell_polity = rep("year_aware", nrow(dt))
+  )
+  whep_carry_access(out, rows)
 }
 
 .cpy_removed_polity <- function(rows) {
@@ -1015,17 +1185,24 @@
 }
 
 .cpy_overlap_kept_polity <- function(rows) {
-  rows |>
-    dplyr::filter(
-      .data$overlap,
-      !.data$no_data,
-      !.data$container
-    ) |>
-    dplyr::mutate(
-      n_kept = dplyr::n_distinct(.data$polity_code),
-      .by = c("lon", "lat")
-    ) |>
-    dplyr::filter(.data$n_kept > 1L) |>
+  keep <- !is.na(rows$overlap) & rows$overlap & !rows$no_data & !rows$container
+  sub <- rows[keep, , drop = FALSE]
+  if (nrow(sub) == 0L) {
+    return(tibble::tibble(
+      source_polity_code = character(0L),
+      polity_code = character(0L),
+      year = integer(0L),
+      cells = integer(0L),
+      land_area_ha = numeric(0L)
+    ))
+  }
+  dt <- data.table::data.table(
+    lon = sub$lon,
+    lat = sub$lat,
+    polity_code = sub$polity_code
+  )
+  dt[, "n_kept" := data.table::uniqueN(polity_code), by = c("lon", "lat")]
+  sub[dt[["n_kept"]] > 1L, , drop = FALSE] |>
     dplyr::summarise(
       cells = dplyr::n_distinct(.data$lon, .data$lat),
       land_area_ha = sum(.data$land_area_ha),

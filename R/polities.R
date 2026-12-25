@@ -103,6 +103,62 @@ polity_coverage_gaps <- function(
     NULL
   }
 
+  if (!is.null(year_col)) {
+    counts <- dt[, list(n_rows = .N), by = c(code_column, year_col)]
+    resolved <- .add_polity_columns_dt(
+      counts[, c(code_column, year_col), with = FALSE],
+      code_col = code_column,
+      year_col = year_col,
+      include_unmapped = TRUE,
+      backcast_anchor = backcast_anchor,
+      backcast_polity = .backcast_polity_mode()
+    )
+    data.table::set(resolved, j = "n_rows", value = counts[["n_rows"]])
+    data.table::setnames(resolved, code_column, "area_code")
+    if (year_col != "year") {
+      data.table::setnames(resolved, year_col, "year")
+    }
+    gaps <- resolved[
+      !is.na(mapping_status) & mapping_status %in% .polity_gap_statuses()
+    ]
+    if (nrow(gaps) > 0L) {
+      gaps <- gaps[,
+        lapply(.SD, sum),
+        by = c(
+          "area_code",
+          "year",
+          "polity_code",
+          "polity_name",
+          "polity_start_year",
+          "polity_end_year",
+          "mapping_status"
+        ),
+        .SDcols = "n_rows"
+      ]
+      data.table::setorderv(gaps, c("area_code", "year"))
+    }
+    gap_kind <- .polity_gap_kind(
+      gaps[["year"]],
+      gaps[["polity_start_year"]],
+      backcast_anchor,
+      gaps[["mapping_status"]]
+    )
+    out <- tibble::new_tibble(
+      list(
+        area_code = gaps[["area_code"]],
+        year = gaps[["year"]],
+        polity_code = gaps[["polity_code"]],
+        polity_name = gaps[["polity_name"]],
+        polity_start_year = gaps[["polity_start_year"]],
+        polity_end_year = gaps[["polity_end_year"]],
+        gap_kind = gap_kind,
+        n_rows = as.integer(gaps[["n_rows"]])
+      ),
+      nrow = nrow(gaps)
+    )
+    return(whep_carry_access(out, table))
+  }
+
   resolved <- .add_polity_columns_dt(
     dt[, c(code_column, year_col), with = FALSE],
     code_col = code_column,
@@ -112,11 +168,7 @@ polity_coverage_gaps <- function(
     backcast_polity = .backcast_polity_mode()
   )
   data.table::setnames(resolved, code_column, "area_code")
-  if (is.null(year_col)) {
-    resolved[, year := NA_integer_]
-  } else if (year_col != "year") {
-    data.table::setnames(resolved, year_col, "year")
-  }
+  resolved[, year := NA_integer_]
 
   resolved[
     !is.na(mapping_status) & mapping_status %in% .polity_gap_statuses(),
@@ -142,7 +194,8 @@ polity_coverage_gaps <- function(
       .before = "n_rows"
     ) |>
     dplyr::select(-"mapping_status") |>
-    dplyr::arrange(.data$area_code, .data$year)
+    dplyr::arrange(.data$area_code, .data$year) |>
+    whep_carry_access(table)
 }
 
 # Polity helpers ---------------------------------------------------------------
@@ -357,18 +410,40 @@ polity_coverage_gaps <- function(
 .polity_map_handover <- function(area_code, map_year_start, map_year_end) {
   n <- length(area_code)
   if (n == 0L) {
-    return(numeric(0))
+    return(numeric(0L))
   }
+  out <- rep(Inf, n)
   start <- as.numeric(map_year_start)
-  # Row i hands over to row j when j is the same area and its map span opens
-  # after i's closes. A crosswalk has a few hundred rows, so the pairwise
-  # matrix is small.
-  later <- outer(area_code, area_code, "==") &
-    outer(as.numeric(map_year_end), start, "<")
-  later[is.na(later)] <- FALSE
-  candidates <- matrix(start, nrow = n, ncol = n, byrow = TRUE)
-  candidates[!later] <- Inf
-  apply(candidates, 1L, min)
+  end <- as.numeric(map_year_end)
+  valid <- which(!is.na(area_code))
+  if (length(valid) <= 1L) {
+    return(out)
+  }
+  ac_v <- area_code[valid]
+  dup <- duplicated(ac_v) | duplicated(ac_v, fromLast = TRUE)
+  if (!any(dup)) {
+    return(out)
+  }
+  grps <- split(valid[dup], ac_v[dup])
+  for (idx in grps) {
+    st <- start[idx]
+    en <- end[idx]
+    has_st <- !is.na(st)
+    if (!any(has_st)) {
+      next
+    }
+    st_ok <- st[has_st]
+    for (k in seq_along(idx)) {
+      ek <- en[k]
+      if (!is.na(ek)) {
+        later <- st_ok[ek < st_ok]
+        if (length(later) > 0L) {
+          out[idx[k]] <- min(later)
+        }
+      }
+    }
+  }
+  out
 }
 
 # The first year a crosswalk row answers for, which is the polity's own start
@@ -755,19 +830,14 @@ polity_coverage_gaps <- function(
   resolved <- lapply(split(multi, multi$iso3c), function(sub_df) {
     ord_asc <- order(sub_df$eff_last, sub_df$area_code)
     sub_df <- sub_df[ord_asc, , drop = FALSE]
-    latest_code <- sub_df$area_code[[nrow(sub_df)]]
-    picked <- vapply(
-      yr_vec,
-      function(yr) {
-        live <- which(sub_df$eff_last >= yr)
-        if (length(live) > 0L) sub_df$area_code[[live[[1L]]]] else latest_code
-      },
-      integer(1)
+    slot <- pmin(
+      findInterval(yr_vec, sub_df$eff_last, left.open = TRUE) + 1L,
+      nrow(sub_df)
     )
     tibble::tibble(
       iso3c = rep(sub_df$iso3c[[1L]], n_yr),
       year = yr_vec,
-      area_code = picked
+      area_code = sub_df$area_code[slot]
     )
   })
   dplyr::bind_rows(out_single, dplyr::bind_rows(resolved))
@@ -842,35 +912,41 @@ polity_coverage_gaps <- function(
   }
 
   pred_by_pol <- split(seq_len(nrow(pol_area)), pol_area$polity_code)
-  rows <- lapply(seq_len(nrow(edges)), function(i) {
-    pi <- pred_by_pol[[edges$pred[[i]]]]
-    si <- pred_by_pol[[edges$succ[[i]]]]
-    if (is.null(pi) || is.null(si)) {
-      return(NULL)
-    }
-    grid <- expand.grid(p = pi, s = si)
-    pa <- pol_area$area_code[grid$p]
-    sa <- pol_area$area_code[grid$s]
-    pl <- as.integer(area_last[as.character(pa)])
-    sf <- as.integer(area_first[as.character(sa)])
-    keep <- pa != sa & pl < horizon & sf > pl
-    if (!any(keep)) {
-      return(NULL)
-    }
-    tibble::tibble(
-      pred_area = pa[keep],
-      pred_iso3 = pol_area$iso3c[grid$p[keep]],
-      pred_last = pl[keep],
-      succ_area = sa[keep],
-      succ_iso3 = pol_area$iso3c[grid$s[keep]],
-      succ_first = sf[keep]
-    )
-  })
-  rows <- rows[!vapply(rows, is.null, logical(1))]
-  if (length(rows) == 0L) {
+  pol_keys <- names(pred_by_pol)
+  p_id <- match(edges$pred, pol_keys)
+  s_id <- match(edges$succ, pol_keys)
+  both <- which(!is.na(p_id) & !is.na(s_id))
+  if (length(both) == 0L) {
     return(empty)
   }
-  unique(dplyr::bind_rows(rows))
+  p_lists <- pred_by_pol[p_id[both]]
+  s_lists <- pred_by_pol[s_id[both]]
+  p_lens <- lengths(p_lists)
+  s_lens <- lengths(s_lists)
+  p_idx <- unlist(
+    mapply(rep, p_lists, each = s_lens, SIMPLIFY = FALSE),
+    use.names = FALSE
+  )
+  s_idx <- unlist(
+    mapply(rep, s_lists, times = p_lens, SIMPLIFY = FALSE),
+    use.names = FALSE
+  )
+  pa <- pol_area$area_code[p_idx]
+  sa <- pol_area$area_code[s_idx]
+  pl <- as.integer(area_last[as.character(pa)])
+  sf <- as.integer(area_first[as.character(sa)])
+  keep <- pa != sa & pl < horizon & sf > pl
+  if (!any(keep)) {
+    return(empty)
+  }
+  unique(tibble::tibble(
+    pred_area = pa[keep],
+    pred_iso3 = pol_area$iso3c[p_idx[keep]],
+    pred_last = pl[keep],
+    succ_area = sa[keep],
+    succ_iso3 = pol_area$iso3c[s_idx[keep]],
+    succ_first = sf[keep]
+  ))
 }
 
 # For any code-reuse split where the predecessor is active as its own key in
@@ -965,9 +1041,16 @@ polity_coverage_gaps <- function(
   if (nrow(bridge) == 0L) {
     return(rep(NA_integer_, n))
   }
-  key_in <- paste(as.character(iso3c), yr_int, sep = "\r")
-  key_br <- paste(bridge$iso3c, bridge$year, sep = "\r")
-  bridge$area_code[match(key_in, key_br)]
+  br_dt <- data.table::data.table(
+    iso3c = bridge$iso3c,
+    year = bridge$year,
+    area_code = bridge$area_code
+  )
+  in_dt <- data.table::data.table(
+    iso3c = as.character(iso3c),
+    year = yr_int
+  )
+  br_dt[in_dt, on = c("iso3c", "year")][["area_code"]]
 }
 
 # Canonical region-attribute lookup (whep#1674) -------------------------------

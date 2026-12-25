@@ -1020,3 +1020,54 @@ testthat::test_that("uncovered_polities = 'abort' stops loudly on 1949 coverage 
     class = "whep_total_population_uncovered"
   )
 })
+
+testthat::test_that("build_total_population_grid caches brackets with exact conservation and restricted provenance", {
+  cp <- tibble::tribble(
+    ~lon,  ~lat, ~polity_code,    ~polity_frac,
+    -3.75, 40.25, "ESP-1800-2025", 1.0,
+    -0.25, 39.25, "ESP-1800-2025", 0.6,
+    -0.25, 39.25, "FRA-1919-2025", 0.4,
+    2.25,  48.75, "FRA-1919-2025", 1.0
+  )
+  hyde <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~popc,
+    -3.75, 40.25, 1960L, 100,
+    -0.25, 39.25, 1960L, 200,
+    2.25,  48.75, 1960L, 300,
+    -3.75, 40.25, 1970L, 160,
+    -0.25, 39.25, 1970L, 240,
+    2.25,  48.75, 1970L, 400
+  )
+  yrs <- c(1960L, 1962L, 1965L, 1968L, 1970L, 1972L)
+  wpp <- tidyr::expand_grid(
+    year = yrs,
+    polity_code = c("ESP-1800-2025", "FRA-1919-2025")
+  ) |>
+    dplyr::mutate(
+      population = ifelse(polity_code == "ESP-1800-2025", 3.0e7, 5.0e7)
+    )
+  wpp_res <- whep::whep_carry_access(
+    dplyr::mutate(wpp, data_access = "restricted")
+  )
+
+  out <- suppressMessages(whep::build_total_population_grid(
+    years = yrs,
+    data = list(cell_polity = cp, hyde = hyde, wpp = wpp_res)
+  ))
+  testthat::expect_identical(whep::whep_data_access(out), "restricted")
+  testthat::expect_null(attr(out, ".internal.selfref", exact = TRUE))
+  testthat::expect_null(
+    attr(
+      attr(out, "coverage")$by_year_coverage,
+      ".internal.selfref",
+      exact = TRUE
+    )
+  )
+  sums <- dplyr::summarise(
+    out,
+    total = sum(.data$population),
+    .by = c("year", "polity_code")
+  ) |>
+    dplyr::left_join(wpp, by = c("year", "polity_code"))
+  testthat::expect_equal(sums$total, sums$population, tolerance = 1e-12)
+})

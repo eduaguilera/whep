@@ -1735,3 +1735,70 @@ testthat::test_that("fbs_polity aborts with whep_absent_input on unmatched densi
   testthat::expect_type(out_empty_pol$fbs_protein_density_share, "double")
   testthat::expect_type(out_empty_pol$method_protein_basis, "character")
 })
+
+testthat::test_that("food supply builders preserve restricted provenance without selfref leaks", {
+  cbs_pub <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~food_t,
+    2010L, "ESP-1800-2025", 2511L,          1000,
+    2010L, "ESP-1800-2025", 2514L,          500,
+    2010L, "ESP-1800-2025", 2517L,          0
+  )
+  pop_pub <- tibble::tribble(
+    ~year, ~polity_code,    ~population,
+    2010L, "ESP-1800-2025", 46000000
+  )
+  dens_pub <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~protein_g_kg_fm,
+    2010L, "ESP-1800-2025", 2511L,          95
+  )
+  cbs_res <- whep::whep_carry_access(
+    dplyr::mutate(cbs_pub, data_access = "restricted")
+  )
+  dens_res <- whep::whep_carry_access(
+    dplyr::mutate(dens_pub, data_access = "restricted")
+  )
+
+  out_edible <- whep::build_food_supply(
+    data = list(cbs_food = cbs_res, population = pop_pub),
+    protein_basis = "edible_portion"
+  )
+  testthat::expect_identical(whep::whep_data_access(out_edible), "restricted")
+  testthat::expect_null(attr(out_edible, ".internal.selfref", exact = TRUE))
+  testthat::expect_equal(out_edible$food_item_count, 2L)
+
+  out_pol <- whep::build_food_supply(
+    data = list(
+      cbs_food = cbs_pub,
+      population = pop_pub,
+      fbs_protein_density = dens_res
+    ),
+    protein_basis = "fbs_polity"
+  )
+  testthat::expect_identical(whep::whep_data_access(out_pol), "restricted")
+  testthat::expect_null(attr(out_pol, ".internal.selfref", exact = TRUE))
+
+  raw_fbs <- tibble::tribble(
+    ~`Area Code`, ~`Item Code`, ~`Element Code`, ~Year, ~Value,
+    203L,         2901L,        674L,            2010L, 102.0,
+    203L,         2901L,        664L,            2010L, 3200.0,
+    203L,         2501L,        511L,            2010L, 46000.0,
+    203L,         2511L,        645L,            2010L, 90.0,
+    203L,         2511L,        674L,            2010L, 24.0
+  )
+  raw_fbs_res <- whep::whep_carry_access(
+    dplyr::mutate(raw_fbs, data_access = "restricted")
+  )
+  out_fbs <- whep::build_food_supply(
+    method = "faostat_fbs",
+    data = list(fbs_old = raw_fbs_res, fbs_new = raw_fbs)
+  )
+  testthat::expect_identical(whep::whep_data_access(out_fbs), "restricted")
+  testthat::expect_null(attr(out_fbs, ".internal.selfref", exact = TRUE))
+
+  out_dens <- whep::build_fbs_protein_density(
+    data = list(fbs_old = raw_fbs_res, fbs_new = raw_fbs)
+  )
+  testthat::expect_identical(whep::whep_data_access(out_dens), "restricted")
+  testthat::expect_null(attr(out_dens, ".internal.selfref", exact = TRUE))
+  testthat::expect_identical(out_dens$fbs_density_source, "FAOSTAT FBS new")
+})

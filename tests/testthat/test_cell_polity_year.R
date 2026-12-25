@@ -1110,3 +1110,37 @@ testthat::test_that("overlap resolution avoids constant_territory duplication an
     c("TZA-1961-1964", "ZNZ-1890-1963")
   )
 })
+
+testthat::test_that("cell_polity_year fast paths preserve restricted provenance and avoid selfref leaks", {
+  sup <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~start_year, ~end_year, ~cell_area_ha, ~polity_area_ha, ~land_area_ha, ~support_role,
+    -3.75, 40.25, "ESP-1800-2025", 1950L,       2025L,     240000,        240000,          220000,        "partition",
+    -0.25, 42.75, "ESP-1800-2025", 1950L,       2025L,     240000,        150000,          140000,        "partition",
+    -0.25, 42.75, "FRA-1919-2025", 1950L,       2025L,     240000,        150000,          140000,        "partition",
+    -0.25, 42.75, "PRT-1975-2025", 1950L,       2025L,     240000,        60000,           55000,         "partition"
+  ) |>
+    dplyr::mutate(data_access = "restricted") |>
+    whep::whep_carry_access()
+
+  out_pol <- suppressMessages(whep:::.cell_polity_support_polity(
+    sup,
+    year = 1980L,
+    reporting_polities = c("ESP-1800-2025", "FRA-1919-2025")
+  ))
+  testthat::expect_identical(whep::whep_data_access(out_pol), "restricted")
+  testthat::expect_null(attr(out_pol, ".internal.selfref", exact = TRUE))
+  testthat::expect_null(
+    attr(attr(out_pol, "deduplicated"), ".internal.selfref", exact = TRUE)
+  )
+  testthat::expect_null(
+    attr(attr(out_pol, "overlap_kept"), ".internal.selfref", exact = TRUE)
+  )
+
+  out_area <- suppressMessages(whep:::.cell_polity_year_support(
+    sup,
+    year = 1980L,
+    reporting_areas = c(203L, 68L)
+  ))
+  testthat::expect_identical(whep::whep_data_access(out_area), "restricted")
+  testthat::expect_null(attr(out_area, ".internal.selfref", exact = TRUE))
+})
