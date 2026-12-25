@@ -1656,3 +1656,265 @@ test_that("redistribute_feed conserves totals and passes pointblank schema on mu
   expect_equal(sum(out_fix$intake_dm_t), sum(d$demand_dm_t), tolerance = 1e-9)
   expect_true(all(abs(out_fix$scaling_factor - 1) < 1e-9))
 })
+
+test_that("max_intake_share nongrass reroute conserves scarce supply across competing buckets", {
+  # Two grass-capped categories in one (year, territory) competing for 30 t
+  # of leftover non-grass item 2515 (50 t freed each -> 100 t total need).
+  d <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~livestock_category,
+    ~item_cbs_code, ~feed_group, ~feed_quality, ~demand_dm_t, ~fixed_demand,
+    2000L, "T1",       "P1",           "Pigs",
+    2514L,          "cereals",   "high_quality", 60,          FALSE,
+    2000L, "T1",       "P1",           "Pigs",
+    2555L,          "grass",     "grass",        40,          FALSE,
+    2000L, "T1",       "P1",           "Poultry",
+    2514L,          "cereals",   "high_quality", 60,          FALSE,
+    2000L, "T1",       "P1",           "Poultry",
+    2555L,          "grass",     "grass",        40,          FALSE
+  )
+  a <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~item_cbs_code,
+    ~feed_group, ~feed_quality, ~avail_dm_t, ~feed_scale,
+    2000L, "T1",       "P1",           2514L,
+    "cereals",   "high_quality", 120,         "provincial",
+    2000L, "T1",       "P1",           2555L,
+    "grass",     "grass",        80,          "provincial",
+    2000L, "T1",       "P1",           2515L,
+    "roots",     "low_quality",  30,          "provincial"
+  )
+  caps <- tibble::tribble(
+    ~livestock_category, ~var,            ~var_value, ~max_intake_share,
+    "Pigs",              "item_cbs_code", "2514",     0.2,
+    "Pigs",              "feed_quality",  "grass",    0.5,
+    "Poultry",           "item_cbs_code", "2514",     0.2,
+    "Poultry",           "feed_quality",  "grass",    0.5
+  )
+  out <- whep::redistribute_feed(
+    d,
+    a,
+    options = list(max_intake_share = caps, distribute_surplus = FALSE)
+  )
+
+  # Finite item intake must never exceed availability.
+  by_item <- out |>
+    dplyr::filter(!is.na(.data$item_cbs_code)) |>
+    dplyr::summarise(
+      in_t = sum(.data$intake_dm_t),
+      .by = c("year", "territory", "item_cbs_code")
+    ) |>
+    dplyr::inner_join(
+      a |>
+        dplyr::summarise(
+          av_t = sum(.data$avail_dm_t),
+          .by = c("year", "territory", "item_cbs_code")
+        ),
+      by = c("year", "territory", "item_cbs_code")
+    )
+  expect_true(all(by_item$in_t <= by_item$av_t + 1e-9))
+  expect_equal(
+    .intake_by(out, c("Pigs", "Poultry"), 2515L),
+    30,
+    tolerance = 1e-9
+  )
+  expect_equal(.intake_by(out, "Pigs", 2515L), 15, tolerance = 1e-9)
+  expect_equal(.intake_by(out, "Poultry", 2515L), 15, tolerance = 1e-9)
+
+  # Two sub-territories of the same category sharing national leftover supply
+  # must also conserve that supply.
+  d_sub <- d |>
+    dplyr::mutate(
+      sub_territory = ifelse(.data$livestock_category == "Pigs", "P1", "P2"),
+      livestock_category = "Pigs"
+    )
+  a_sub <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~item_cbs_code,
+    ~feed_group, ~feed_quality, ~avail_dm_t, ~feed_scale,
+    2000L, "T1",       NA_character_,  2514L,
+    "cereals",   "high_quality", 120,         "national",
+    2000L, "T1",       NA_character_,  2555L,
+    "grass",     "grass",        80,          "national",
+    2000L, "T1",       NA_character_,  2515L,
+    "roots",     "low_quality",  30,          "national"
+  )
+  caps_sub <- caps |>
+    dplyr::filter(.data$livestock_category == "Pigs")
+  out_sub <- whep::redistribute_feed(
+    d_sub,
+    a_sub,
+    options = list(max_intake_share = caps_sub, distribute_surplus = FALSE)
+  )
+  expect_equal(.intake_by(out_sub, "Pigs", 2515L), 30, tolerance = 1e-9)
+
+  # Exclusions with competing grass-capped buckets: barred category takes 0
+  # and does not dilute the eligible category's share of the barred item.
+  a_ex <- dplyr::bind_rows(
+    a,
+    tibble::tribble(
+      ~year, ~territory, ~sub_territory, ~item_cbs_code,
+      ~feed_group, ~feed_quality, ~avail_dm_t, ~feed_scale,
+      2000L, "T1",       "P1",           2105L,
+      "Straw",     "residues",     25,          "provincial"
+    )
+  )
+  out_ex <- whep::redistribute_feed(
+    d,
+    a_ex,
+    options = list(
+      max_intake_share = caps,
+      feed_exclusions = .pig_straw_exclusion(),
+      distribute_surplus = FALSE
+    )
+  )
+  expect_equal(.intake_by(out_ex, "Pigs", 2105L), 0, tolerance = 1e-9)
+  expect_equal(.intake_by(out_ex, "Poultry", 2105L), 25, tolerance = 1e-9)
+  expect_equal(
+    .intake_by(out_ex, c("Pigs", "Poultry"), 2515L),
+    30,
+    tolerance = 1e-9
+  )
+
+  # Abundant supply parity: when leftover supply covers total freed DM (100 t),
+  # each bucket receives its full 50 t freed DM.
+  a_full <- a |>
+    dplyr::mutate(
+      avail_dm_t = ifelse(.data$item_cbs_code == 2515L, 120, .data$avail_dm_t)
+    )
+  out_full <- whep::redistribute_feed(
+    d,
+    a_full,
+    options = list(max_intake_share = caps, distribute_surplus = FALSE)
+  )
+  expect_equal(.intake_by(out_full, "Pigs", 2515L), 50, tolerance = 1e-9)
+  expect_equal(.intake_by(out_full, "Poultry", 2515L), 50, tolerance = 1e-9)
+  expect_equal(sum(out_full$intake_dm_t), sum(d$demand_dm_t), tolerance = 1e-9)
+})
+
+test_that("overlapping item_cbs_code and feed_quality max_intake_share caps conserve dry matter", {
+  d <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~livestock_category,
+    ~item_cbs_code, ~feed_group, ~feed_quality, ~demand_dm_t, ~fixed_demand,
+    2000L, "T1",       "P1",           "Pigs",
+    2514L,          "cereals",   "high_quality", 80,          FALSE,
+    2000L, "T1",       "P1",           "Pigs",
+    2555L,          "grass",     "grass",        20,          FALSE
+  )
+  a <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~item_cbs_code,
+    ~feed_group, ~feed_quality, ~avail_dm_t, ~feed_scale,
+    2000L, "T1",       "P1",           2514L,
+    "cereals",   "high_quality", 80,          "provincial",
+    2000L, "T1",       "P1",           2555L,
+    "grass",     "grass",        20,          "provincial"
+  )
+
+  # Equal overlapping caps must not double-reduce item 2514 or fabricate DM.
+  caps_eq <- tibble::tribble(
+    ~livestock_category, ~var,            ~var_value,     ~max_intake_share,
+    "Pigs",              "item_cbs_code", "2514",         0.5,
+    "Pigs",              "feed_quality",  "high_quality", 0.5
+  )
+  out_eq <- whep::redistribute_feed(
+    d,
+    a,
+    options = list(max_intake_share = caps_eq, distribute_surplus = FALSE)
+  )
+  expect_equal(sum(out_eq$intake_dm_t), sum(d$demand_dm_t), tolerance = 1e-9)
+  expect_equal(.intake_by(out_eq, "Pigs", 2514L), 20, tolerance = 1e-9)
+  expect_lte(
+    .intake_by(out_eq, "Pigs", 2514L),
+    0.5 * sum(out_eq$intake_dm_t) + 1e-6
+  )
+
+  # Tighter quality cap (0.4 vs 0.5 item cap) binds to 20 * 0.4 / 0.6 and
+  # conserves total DM at 100 t.
+  caps_q <- tibble::tribble(
+    ~livestock_category, ~var,            ~var_value,     ~max_intake_share,
+    "Pigs",              "item_cbs_code", "2514",         0.5,
+    "Pigs",              "feed_quality",  "high_quality", 0.4
+  )
+  out_q <- whep::redistribute_feed(
+    d,
+    a,
+    options = list(max_intake_share = caps_q, distribute_surplus = FALSE)
+  )
+  expect_equal(sum(out_q$intake_dm_t), sum(d$demand_dm_t), tolerance = 1e-9)
+  expect_equal(
+    .intake_by(out_q, "Pigs", 2514L),
+    20 * 0.4 / 0.6,
+    tolerance = 1e-9
+  )
+
+  # Tighter item cap (0.2 vs 0.5 quality cap) binds to 20 * 0.2 / 0.8 = 5 t
+  # without a second quality reduction and conserves total DM at 100 t.
+  caps_i <- tibble::tribble(
+    ~livestock_category, ~var,            ~var_value,     ~max_intake_share,
+    "Pigs",              "item_cbs_code", "2514",         0.2,
+    "Pigs",              "feed_quality",  "high_quality", 0.5
+  )
+  out_i <- whep::redistribute_feed(
+    d,
+    a,
+    options = list(max_intake_share = caps_i, distribute_surplus = FALSE)
+  )
+  expect_equal(sum(out_i$intake_dm_t), sum(d$demand_dm_t), tolerance = 1e-9)
+  expect_equal(.intake_by(out_i, "Pigs", 2514L), 5, tolerance = 1e-9)
+
+  # Multi-item quality group with grass capped and zero leftover supply:
+  # both caps hold simultaneously and intake <= demand, intake <= avail.
+  d_m <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~livestock_category,
+    ~item_cbs_code, ~feed_group, ~feed_quality, ~demand_dm_t, ~fixed_demand,
+    2000L, "T1",       "P1",           "Pigs",
+    2514L,          "cereals",   "high_quality", 60,          FALSE,
+    2000L, "T1",       "P1",           "Pigs",
+    2511L,          "cereals",   "high_quality", 20,          FALSE,
+    2000L, "T1",       "P1",           "Pigs",
+    2515L,          "roots",     "low_quality",  20,          FALSE
+  )
+  a_m <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~item_cbs_code,
+    ~feed_group, ~feed_quality, ~avail_dm_t, ~feed_scale,
+    2000L, "T1",       "P1",           2514L,
+    "cereals",   "high_quality", 60,          "provincial",
+    2000L, "T1",       "P1",           2511L,
+    "cereals",   "high_quality", 20,          "provincial",
+    2000L, "T1",       "P1",           2515L,
+    "roots",     "low_quality",  20,          "provincial"
+  )
+  caps_m <- tibble::tribble(
+    ~livestock_category, ~var,            ~var_value,     ~max_intake_share,
+    "Pigs",              "item_cbs_code", "2514",         0.2,
+    "Pigs",              "feed_quality",  "high_quality", 0.5,
+    "Pigs",              "feed_quality",  "grass",        0
+  )
+  out_m <- whep::redistribute_feed(
+    d_m,
+    a_m,
+    options = list(max_intake_share = caps_m, distribute_surplus = FALSE)
+  )
+  tot_m <- sum(out_m$intake_dm_t)
+  hq_m <- sum(out_m$intake_dm_t[out_m$feed_quality == "high_quality"])
+  expect_lte(tot_m, sum(d_m$demand_dm_t) + 1e-9)
+  expect_lte(tot_m, sum(a_m$avail_dm_t) + 1e-9)
+  expect_lte(.intake_by(out_m, "Pigs", 2514L), 0.2 * tot_m + 1e-6)
+  expect_lte(hq_m, 0.5 * tot_m + 1e-6)
+
+  # Disjoint item and feed_quality caps retain exact parity and conserve DM.
+  caps_dis <- tibble::tribble(
+    ~livestock_category, ~var,            ~var_value,    ~max_intake_share,
+    "Pigs",              "item_cbs_code", "2514",        0.2,
+    "Pigs",              "feed_quality",  "low_quality", 0.1
+  )
+  out_dis <- whep::redistribute_feed(
+    d_m,
+    a_m,
+    options = list(max_intake_share = caps_dis, distribute_surplus = FALSE)
+  )
+  expect_equal(sum(out_dis$intake_dm_t), sum(d_m$demand_dm_t), tolerance = 1e-9)
+  expect_equal(.intake_by(out_dis, "Pigs", 2514L), 10, tolerance = 1e-9)
+  expect_equal(
+    .intake_by(out_dis, "Pigs", 2515L),
+    80 * 0.1 / 0.9,
+    tolerance = 1e-9
+  )
+})
