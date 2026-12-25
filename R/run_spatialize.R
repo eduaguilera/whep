@@ -30,8 +30,13 @@
 #'   - `aggregate_to_cft` (logical, default `TRUE`): write a
 #'     CFT-aggregated parquet alongside the crop-level output.
 #'   - `max_iterations`: forwarded to the landuse engine.
-#'   - `expansion_threshold`: defunct, dropped with a warning; it never
-#'     changed the allocation (whep#1001). See [build_gridded_landuse()].
+#'   - `expansion_mode`: `"none"` (default) or `"expand_after_threshold"`,
+#'     forwarded to [build_gridded_landuse()].
+#'   - `expansion_threshold`: under `expansion_mode = "none"` (default),
+#'     defunct and dropped with a warning (whep#1001). Under
+#'     `expansion_mode = "expand_after_threshold"`, forwarded as the
+#'     expansion iteration threshold (default `100L`). See
+#'     [build_gridded_landuse()].
 #'   - `pattern_signal_floor`: forwarded to the landuse engine as
 #'     `config$pattern_signal_floor`; the `harvest_fraction` below which a
 #'     `crop_patterns` cell is float underflow rather than an allocated
@@ -302,7 +307,9 @@ run_spatialize <- function(
 ) {
   preset <- match.arg(preset)
   components <- .validate_components(components)
-  overrides <- .drop_defunct_config_keys(overrides, "overrides")
+  if (!identical(overrides$expansion_mode, "expand_after_threshold")) {
+    overrides <- .drop_defunct_config_keys(overrides, "overrides")
+  }
   .validate_overrides(overrides)
   .validate_paths(paths)
   cft_target <- .resolve_cft_target(overrides$cft_target, preset)
@@ -422,21 +429,26 @@ run_spatialize <- function(
       out_dir
     ))
   }
+  lu_cfg <- list(
+    type_cropland = lu_inputs$type_cropland,
+    type_mapping = lu_inputs$type_mapping,
+    multicropping = lu_inputs$multicropping,
+    years = resolved_years,
+    max_iterations = config$max_iterations,
+    area_key = config$area_key,
+    pattern_signal_floor = config$pattern_signal_floor,
+    polity_support = lu_inputs$polity_support
+  )
+  if (identical(config$expansion_mode, "expand_after_threshold")) {
+    lu_cfg$expansion_threshold <- config$expansion_threshold
+  }
   result_crops <- build_gridded_landuse(
     country_areas = lu_inputs$country_areas,
     crop_patterns = lu_inputs$crop_patterns,
     gridded_cropland = lu_inputs$gridded_cropland,
     country_grid = lu_inputs$country_grid,
-    config = list(
-      type_cropland = lu_inputs$type_cropland,
-      type_mapping = lu_inputs$type_mapping,
-      multicropping = lu_inputs$multicropping,
-      years = resolved_years,
-      max_iterations = config$max_iterations,
-      area_key = config$area_key,
-      pattern_signal_floor = config$pattern_signal_floor,
-      polity_support = lu_inputs$polity_support
-    )
+    config = lu_cfg,
+    expansion_mode = config$expansion_mode
   )
   # Decision 10's output grain is applied HERE, after the engine and outside
   # its year loop: the engine allocates at the granted depth, and what is
@@ -521,7 +533,8 @@ run_spatialize <- function(
       constraint_exclude = NULL,
       livestock_proxy = "luh2",
       livestock_glw_variant = "DA",
-      pattern_signal_floor = .crop_pattern_signal_floor()
+      pattern_signal_floor = .crop_pattern_signal_floor(),
+      expansion_mode = "none"
     ),
     whep = list(
       use_type_constraint = TRUE,
@@ -538,7 +551,8 @@ run_spatialize <- function(
       constraint_exclude = NULL,
       livestock_proxy = "luh2",
       livestock_glw_variant = "DA",
-      pattern_signal_floor = .crop_pattern_signal_floor()
+      pattern_signal_floor = .crop_pattern_signal_floor(),
+      expansion_mode = "none"
     )
   )
 }
@@ -560,7 +574,8 @@ run_spatialize <- function(
     "constraint_exclude",
     "livestock_proxy",
     "livestock_glw_variant",
-    "pattern_signal_floor"
+    "pattern_signal_floor",
+    "expansion_mode"
   )
 }
 
@@ -661,7 +676,11 @@ run_spatialize <- function(
   if (is.null(names(overrides)) || any(names(overrides) == "")) {
     cli::cli_abort("{.arg overrides} must be a fully named list.")
   }
-  unknown <- setdiff(names(overrides), .known_override_keys())
+  known <- .known_override_keys()
+  if (identical(overrides$expansion_mode, "expand_after_threshold")) {
+    known <- c(known, "expansion_threshold")
+  }
+  unknown <- setdiff(names(overrides), known)
   if (length(unknown) > 0L) {
     cli::cli_abort(c(
       "{length(unknown)} unknown {.arg overrides} entr{?y/ies}:",
@@ -723,6 +742,16 @@ run_spatialize <- function(
   config$livestock_glw_variant <- .check_glw_run_variant(
     config$livestock_glw_variant
   )
+  config$expansion_mode <- .spe_resolve_mode(
+    config$expansion_mode %||% "none",
+    "overrides$expansion_mode"
+  )
+  if (identical(config$expansion_mode, "expand_after_threshold")) {
+    config$expansion_threshold <- .spe_resolve_threshold(
+      config$expansion_threshold,
+      "overrides$expansion_threshold"
+    )
+  }
   # Assigned through `[` so an empty hold-out stays a recorded `NULL` key
   # rather than disappearing from the config -- `$<- NULL` deletes the element,
   # and `run_metadata.yaml` would then not say the run had no hold-out.
