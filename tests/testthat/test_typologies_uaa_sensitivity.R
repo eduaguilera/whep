@@ -432,3 +432,422 @@ test_that("UAA helpers handle empty UAA subset, caller DT immutability, and prov
     "restricted"
   )
 })
+
+test_that("UAA sensitivity satisfies threshold monotonicity, area dominance, and bounds", {
+  # Four province-years spanning the threshold regions:
+  # - Huesca 2000: cropping-specialized (low density under both bases).
+  # - Zaragoza 2000: whole-province 0.4 (< 0.5), UAA 1.0 (in (0.5, 1.0]).
+  # - Teruel 2000: whole-province 0.6 (in (0.5, 1.0]), UAA 1.5 (> 1.0).
+  # - Lugo 2010: whole-province 1.2 (> 1.0), UAA 2.0 (> 1.0).
+  baseline <- tibble::tribble(
+    ~year, ~province_name, ~production_seminatural, ~production_crops,
+    ~animal_ingestion, ~synthetic_share, ~crop_productivity, ~LU_total,
+    ~Livestock_density, ~imported_feed_share, ~feed_from_seminatural_share,
+    ~local_feed_share, ~Manure_share, ~Typology_base,
+    2000, "Huesca", 1, 100, 5, 0.8, 40, 500,
+    0.1, 0.1, 0.1, 0.1, 0.1, "Specialized cropping systems (intensive)",
+    2000, "Zaragoza", 1, 10, 50, 0.1, 40, 6000,
+    0.4, 0.8, 0.1, 0.1, 0.1, "Specialized livestock systems (extensive)",
+    2000, "Teruel", 1, 10, 50, 0.1, 40, 6000,
+    0.6, 0.8, 0.1, 0.1, 0.1, "Specialized livestock systems (intensive)",
+    2010, "Lugo", 1, 10, 50, 0.1, 40, 8000,
+    1.2, 0.8, 0.1, 0.1, 0.1, "Specialized livestock systems (intensive)"
+  )
+  npp_ygpit <- tibble::tribble(
+    ~Year, ~Province_name, ~LandUse, ~Area_ygpit_ha,
+    2000, "Huesca", "Cropland", 4000,
+    2000, "Huesca", "Forest_high", 1000,
+    2000, "Zaragoza", "Cropland", 4000,
+    2000, "Zaragoza", "Pasture_Shrubland", 2000,
+    2000, "Zaragoza", "Forest_high", 9000,
+    2000, "Teruel", "Cropland", 2500,
+    2000, "Teruel", "Dehesa", 1500,
+    2000, "Teruel", "Forest_high", 6000,
+    2010, "Lugo", "Pasture_Shrubland", 4000,
+    2010, "Lugo", "Forest_high", 2666.67
+  )
+
+  out <- whep::run_typology_area_sensitivity(
+    baseline = baseline,
+    npp_ygpit = npp_ygpit
+  )
+
+  n_obs <- nrow(baseline)
+  # Bounds and exact discrete granularity on agreement_pct and counts.
+  expect_true(all(out$agreement_pct >= 0 & out$agreement_pct <= 100))
+  expect_true(all(
+    out$n_specialized_livestock >= 0L & out$n_specialized_livestock <= n_obs
+  ))
+  agree_counts <- out$agreement_pct * n_obs / 100
+  expect_equal(agree_counts, round(agree_counts))
+
+  # Monotonicity: Josette (1.0) <= Julia (0.5) on each area basis.
+  for (basis in c("whole_province", "uaa")) {
+    n_julia <- out$n_specialized_livestock[
+      out$source == "Julia" & out$area_basis == basis
+    ]
+    n_josette <- out$n_specialized_livestock[
+      out$source == "Josette" & out$area_basis == basis
+    ]
+    expect_lte(n_josette, n_julia)
+  }
+
+  # Area-basis dominance: UAA <= whole-province area => density_uaa >= density_wp
+  # => n_specialized_livestock(uaa) >= n_specialized_livestock(whole_province).
+  for (src in c("Julia", "Josette")) {
+    n_wp <- out$n_specialized_livestock[
+      out$source == src & out$area_basis == "whole_province"
+    ]
+    n_uaa <- out$n_specialized_livestock[
+      out$source == src & out$area_basis == "uaa"
+    ]
+    expect_gte(n_uaa, n_wp)
+  }
+
+  # Exact expected counts:
+  # whole_province: densities (0.1, 0.4, 0.6, 1.2) -> Julia: 2, Josette: 1.
+  # uaa:            densities (0.125, 1.0, 1.5, 2.0) -> Julia: 3, Josette: 2.
+  expect_equal(
+    out$n_specialized_livestock[
+      out$source == "Julia" & out$area_basis == "whole_province"
+    ],
+    2L
+  )
+  expect_equal(
+    out$n_specialized_livestock[
+      out$source == "Josette" & out$area_basis == "whole_province"
+    ],
+    1L
+  )
+  expect_equal(
+    out$n_specialized_livestock[
+      out$source == "Julia" & out$area_basis == "uaa"
+    ],
+    3L
+  )
+  expect_equal(
+    out$n_specialized_livestock[
+      out$source == "Josette" & out$area_basis == "uaa"
+    ],
+    2L
+  )
+
+  # Row-order permutation invariance and grouped tibble invariance.
+  perm_out <- whep::run_typology_area_sensitivity(
+    baseline = baseline[rev(seq_len(n_obs)), ],
+    npp_ygpit = npp_ygpit[rev(seq_len(nrow(npp_ygpit))), ]
+  )
+  expect_identical(perm_out, out)
+
+  grp_out <- whep::run_typology_area_sensitivity(
+    baseline = dplyr::group_by(baseline, .data$year),
+    npp_ygpit = npp_ygpit
+  )
+  expect_identical(grp_out, out)
+})
+
+test_that("UAA sensitivity matches whole_province when non-UAA area is zero and honors strict threshold cuts", {
+  x <- .uaa_alias_fixture()
+  # Exact UAA == whole-province area (LU_total = 6000, density = 0.4 -> 15000 ha).
+  npp_eq <- tibble::tribble(
+    ~Year, ~Province_name, ~LandUse, ~Area_ygpit_ha,
+    2020, "Alicante", "Cropland", 10000,
+    2020, "Alicante", "Dehesa", 5000
+  )
+  out_eq <- whep::run_typology_area_sensitivity(
+    baseline = x$baseline,
+    npp_ygpit = npp_eq
+  )
+  for (src in c("Julia", "Josette")) {
+    wp <- out_eq[out_eq$source == src & out_eq$area_basis == "whole_province", ]
+    uaa <- out_eq[out_eq$source == src & out_eq$area_basis == "uaa", ]
+    expect_equal(uaa$agreement_pct, wp$agreement_pct)
+    expect_equal(uaa$n_specialized_livestock, wp$n_specialized_livestock)
+  }
+
+  # Strict inequality boundary (> threshold): UAA = 6000 ha.
+  # LU_total = 3000 -> UAA density = 0.5 exactly -> does NOT clear Julia (0.5).
+  b_at_half <- x$baseline |> dplyr::mutate(LU_total = 3000)
+  out_at_half <- whep::run_typology_area_sensitivity(
+    baseline = b_at_half,
+    npp_ygpit = x$npp
+  )
+  expect_equal(
+    out_at_half$n_specialized_livestock[
+      out_at_half$source == "Julia" & out_at_half$area_basis == "uaa"
+    ],
+    0L
+  )
+
+  # LU_total = 3000.01 -> UAA density > 0.5 -> clears Julia, not Josette.
+  b_over_half <- x$baseline |> dplyr::mutate(LU_total = 3000.01)
+  out_over_half <- whep::run_typology_area_sensitivity(
+    baseline = b_over_half,
+    npp_ygpit = x$npp
+  )
+  expect_equal(
+    out_over_half$n_specialized_livestock[
+      out_over_half$source == "Julia" & out_over_half$area_basis == "uaa"
+    ],
+    1L
+  )
+  expect_equal(
+    out_over_half$n_specialized_livestock[
+      out_over_half$source == "Josette" & out_over_half$area_basis == "uaa"
+    ],
+    0L
+  )
+
+  # LU_total = 6000 -> UAA density = 1.0 exactly -> does NOT clear Josette (1.0).
+  out_at_one <- whep::run_typology_area_sensitivity(
+    baseline = x$baseline,
+    npp_ygpit = x$npp
+  )
+  expect_equal(
+    out_at_one$n_specialized_livestock[
+      out_at_one$source == "Josette" & out_at_one$area_basis == "uaa"
+    ],
+    0L
+  )
+
+  # LU_total = 6000.01 -> UAA density > 1.0 -> clears both Julia and Josette.
+  b_over_one <- x$baseline |> dplyr::mutate(LU_total = 6000.01)
+  out_over_one <- whep::run_typology_area_sensitivity(
+    baseline = b_over_one,
+    npp_ygpit = x$npp
+  )
+  expect_equal(
+    out_over_one$n_specialized_livestock[
+      out_over_one$source == "Josette" & out_over_one$area_basis == "uaa"
+    ],
+    1L
+  )
+})
+
+test_that("UAA handles additive sub-rows, zero livestock, zero partial UAA, and NA classifier indicators", {
+  x <- .uaa_alias_fixture()
+
+  # Multiple rows of the same LandUse sum additively per polity-year.
+  multi_lu <- tibble::tribble(
+    ~Year, ~Province_name, ~LandUse, ~Area_ygpit_ha,
+    2020, "Alicante", "Cropland", 1500,
+    2020, "Alicante", "Cropland", 2500,
+    2020, "Alicante", "Pasture_Shrubland", 0,
+    2020, "Alicante", "Dehesa", 2000,
+    2020, "Alicante", "Forest_high", 9000
+  )
+  uaa_sum <- whep:::.calculate_uaa_area(multi_lu)
+  expect_equal(nrow(uaa_sum), 1L)
+  expect_equal(uaa_sum$Area_ha_uaa, 6000)
+
+  # Zero livestock (LU_total = 0, Livestock_density = 0) stays finite and 0.
+  b_zero <- x$baseline |>
+    dplyr::mutate(LU_total = 0, Livestock_density = 0)
+  out_zero <- whep::run_typology_area_sensitivity(
+    baseline = b_zero,
+    npp_ygpit = multi_lu
+  )
+  expect_true(all(is.finite(out_zero$agreement_pct)))
+  expect_true(all(out_zero$n_specialized_livestock == 0L))
+
+  # NA in a non-density classifier column falls through cleanly without crash.
+  b_na <- x$baseline |> dplyr::mutate(imported_feed_share = NA_real_)
+  out_na <- whep::run_typology_area_sensitivity(
+    baseline = b_na,
+    npp_ygpit = x$npp
+  )
+  expect_equal(nrow(out_na), 4L)
+  expect_true(all(out_na$n_specialized_livestock == 0L))
+})
+
+test_that("UAA agreement, density attachment, and polity helpers cover edge cases and abort paths", {
+  x <- .uaa_alias_fixture()
+  b2 <- tibble::tribble(
+    ~year, ~province_name, ~Typology_base,
+    2000, "Huesca", "Specialized livestock systems (intensive)",
+    2000, "Zaragoza", "Specialized livestock systems (extensive)"
+  )
+
+  # Reversed row order produces identical 100% agreement and counts both
+  # specialized-livestock categories.
+  agr_rev <- whep:::.compute_uaa_agreement(
+    b2,
+    b2[c(2L, 1L), ],
+    "Julia",
+    0.5,
+    "uaa"
+  )
+  expect_equal(agr_rev$agreement_pct, 100)
+  expect_equal(agr_rev$n_specialized_livestock, 2L)
+
+  # Extra row in result or missing row from result aborts.
+  b3 <- dplyr::bind_rows(
+    b2,
+    tibble::tibble(
+      year = 2000,
+      province_name = "Teruel",
+      Typology_base = "Semi-natural agroecosystems"
+    )
+  )
+  expect_error(
+    whep:::.compute_uaa_agreement(b2, b3, "Julia", 0.5, "uaa"),
+    class = "whep_uaa_missing_support"
+  )
+  expect_error(
+    whep:::.compute_uaa_agreement(b3, b2, "Julia", 0.5, "uaa"),
+    class = "whep_uaa_missing_support"
+  )
+
+  # Restricted provenance propagates from either baseline or result.
+  b2_r <- whep::whep_carry_access(
+    b2,
+    tibble::tibble(data_access = "restricted")
+  )
+  expect_identical(
+    whep::whep_data_access(
+      whep:::.compute_uaa_agreement(b2_r, b2, "Julia", 0.5, "uaa")
+    ),
+    "restricted"
+  )
+  expect_identical(
+    whep::whep_data_access(
+      whep:::.compute_uaa_agreement(b2, b2_r, "Julia", 0.5, "uaa")
+    ),
+    "restricted"
+  )
+
+  # Missing required columns and non-finite/negative livestock indicators abort.
+  for (col in c(
+    "year",
+    "province_name",
+    "Typology_base",
+    "LU_total",
+    "Livestock_density"
+  )) {
+    expect_error(
+      whep::run_typology_area_sensitivity(
+        baseline = dplyr::select(x$baseline, -dplyr::all_of(col)),
+        npp_ygpit = x$npp
+      ),
+      class = "whep_uaa_missing_support"
+    )
+  }
+  for (bad in c(NA_real_, NaN, -1, -Inf, Inf)) {
+    expect_error(
+      whep::run_typology_area_sensitivity(
+        baseline = dplyr::mutate(x$baseline, LU_total = bad),
+        npp_ygpit = x$npp
+      ),
+      class = "whep_uaa_missing_support"
+    )
+    expect_error(
+      whep::run_typology_area_sensitivity(
+        baseline = dplyr::mutate(x$baseline, Livestock_density = bad),
+        npp_ygpit = x$npp
+      ),
+      class = "whep_uaa_missing_support"
+    )
+  }
+  for (bad_yr in list(NA_real_, Inf, 2020.5, "2020")) {
+    expect_error(
+      whep::run_typology_area_sensitivity(
+        baseline = x$baseline,
+        npp_ygpit = dplyr::mutate(x$npp, Year = bad_yr)
+      ),
+      class = "whep_grafs_geography"
+    )
+  }
+
+  # .uaa_polity_rows validates supplied codes, empty strings, NA, and 0-row frames.
+  resolved <- whep:::.uaa_polity_rows(
+    tibble::tibble(Year = 2020, Province_name = "Alicante")
+  )
+  valid_sup <- tibble::tibble(
+    Year = 2020,
+    Province_name = "Alicante",
+    reporting_polity_code = resolved$reporting_polity_code,
+    grafs_geography_key = "stale"
+  )
+  checked <- whep:::.uaa_polity_rows(valid_sup)
+  expect_identical(
+    checked$reporting_polity_code,
+    resolved$reporting_polity_code
+  )
+  expect_false("grafs_geography_key" %in% names(checked))
+
+  expect_error(
+    whep:::.uaa_polity_rows(
+      tibble::tibble(
+        Year = 2020,
+        Province_name = "Alicante",
+        reporting_polity_code = NA_character_
+      )
+    ),
+    class = "whep_uaa_unresolved_identity"
+  )
+  expect_error(
+    whep:::.uaa_polity_rows(
+      tibble::tibble(Year = 2020, Province_name = NA_character_)
+    ),
+    class = "whep_grafs_geography"
+  )
+  expect_error(
+    whep:::.uaa_polity_rows(tibble::tibble(Year = 2020, Province_name = "")),
+    class = "whep_grafs_geography"
+  )
+
+  empty_in <- whep::whep_carry_access(
+    tibble::tibble(Year = numeric(0L), Province_name = character(0L)),
+    tibble::tibble(data_access = "restricted")
+  )
+  empty_out <- whep:::.uaa_polity_rows(empty_in)
+  expect_identical(nrow(empty_out), 0L)
+  expect_identical(whep::whep_data_access(empty_out), "restricted")
+
+  # Restricted provenance propagates from baseline (tbl, data.table, raw column).
+  b_tbl_r <- whep::whep_carry_access(
+    x$baseline,
+    tibble::tibble(data_access = "restricted")
+  )
+  b_dt_r <- whep::whep_carry_access(
+    data.table::as.data.table(x$baseline),
+    tibble::tibble(data_access = "restricted")
+  )
+  b_col_r <- dplyr::mutate(x$baseline, data_access = "restricted")
+  for (cand in list(b_tbl_r, b_dt_r, b_col_r)) {
+    res <- whep::run_typology_area_sensitivity(
+      baseline = cand,
+      npp_ygpit = x$npp
+    )
+    expect_identical(whep::whep_data_access(res), "restricted")
+  }
+})
+
+test_that("run_typology_area_sensitivity wires default readers offline when inputs are NULL", {
+  x <- .uaa_alias_fixture()
+  seen <- new.env(parent = emptyenv())
+  seen$make_map <- NULL
+  seen$alias <- NULL
+  testthat::local_mocked_bindings(
+    create_typologies_spain = function(n_prov_destiny = NULL, make_map = TRUE) {
+      seen$make_map <- make_map
+      x$baseline
+    },
+    whep_read_file = function(alias) {
+      seen$alias <- alias
+      x$npp
+    },
+    .package = "whep"
+  )
+
+  out <- whep::run_typology_area_sensitivity()
+  expect_false(seen$make_map)
+  expect_identical(seen$alias, "npp_ygpit")
+  expect_identical(
+    out,
+    whep::run_typology_area_sensitivity(
+      baseline = x$baseline,
+      npp_ygpit = x$npp
+    )
+  )
+})

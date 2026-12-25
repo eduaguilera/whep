@@ -315,4 +315,304 @@ testthat::test_that("population_source_reach handles empty, data.table, and rest
   )
   out_restr_sf <- whep::population_source_reach(vocab, crosswalk = restr_sf)
   testthat::expect_identical(whep::whep_data_access(out_restr_sf), "restricted")
+
+  # Restricted data.table crosswalk preserves provenance without mutating caller.
+  restr_dt <- whep::whep_carry_access(
+    data.table::as.data.table(.reach_crosswalk()),
+    tibble::tibble(data_access = "restricted")
+  )
+  dt_r_snap <- data.table::copy(restr_dt)
+  out_restr_dt <- whep::population_source_reach(vocab, crosswalk = restr_dt)
+  testthat::expect_identical(whep::whep_data_access(out_restr_dt), "restricted")
+  testthat::expect_identical(restr_dt, dt_r_snap)
+  testthat::expect_null(attr(out_restr_dt, ".internal.selfref"))
+})
+
+testthat::test_that("population_source_reach obeys completeness, bounds, and reach/n_iso3 invariants", {
+  vocab <- union(.live_polity_iso3(), c("CUW", "SXM", "BES", "ABW", "XKX"))
+  valid_reach <- c("direct", "successor", "unreachable")
+
+  for (pol in c("stop_at_iso3", "descend_partition")) {
+    out <- whep::population_source_reach(vocab, reused_iso3_policy = pol)
+
+    testthat::expect_s3_class(out, "tbl_df")
+    testthat::expect_null(attr(out, ".internal.selfref"))
+    testthat::expect_gt(nrow(out), 0L)
+
+    # Complete partition of reach categories, no NAs.
+    testthat::expect_false(anyNA(out$reach))
+    testthat::expect_true(all(out$reach %in% valid_reach))
+    n_dir <- sum(out$reach == "direct")
+    n_suc <- sum(out$reach == "successor")
+    n_unr <- sum(out$reach == "unreachable")
+    testthat::expect_identical(n_dir + n_suc + n_unr, nrow(out))
+
+    # Coverage ratio bounded in [0, 1].
+    cov_rate <- mean(out$reach != "unreachable")
+    testthat::expect_gte(cov_rate, 0)
+    testthat::expect_lte(cov_rate, 1)
+
+    # Exact consistency between reach, n_iso3, iso3_reached, and extent flag.
+    is_unr <- out$reach == "unreachable"
+    testthat::expect_identical(is_unr, out$n_iso3 == 0L)
+    testthat::expect_identical(is_unr, is.na(out$iso3_reached))
+    testthat::expect_false(any(out$extent_exceeds_iso3[is_unr]))
+
+    is_dir <- out$reach == "direct"
+    testthat::expect_true(all(out$n_iso3[is_dir] == 1L))
+    testthat::expect_identical(out$iso3_reached[is_dir], out$own_iso3[is_dir])
+
+    # Every reached row's iso3_reached has exactly n_iso3 unique sorted tokens
+    # all drawn from the supplied vocabulary.
+    reached_idx <- which(!is_unr)
+    tokens <- strsplit(out$iso3_reached[reached_idx], ", ", fixed = TRUE)
+    testthat::expect_identical(
+      as.integer(lengths(tokens)),
+      out$n_iso3[reached_idx]
+    )
+    testthat::expect_true(all(vapply(
+      tokens,
+      function(tok) identical(tok, sort(unique(tok))) && all(tok %in% vocab),
+      logical(1L)
+    )))
+
+    # Deterministic radix sort order and named extent flag.
+    expected_ord <- order(
+      out$area_code,
+      out$map_year_start,
+      out$polity_code,
+      method = "radix"
+    )
+    testthat::expect_identical(expected_ord, seq_len(nrow(out)))
+    testthat::expect_identical(
+      names(out$extent_exceeds_iso3),
+      out$polity_code
+    )
+  }
+})
+
+testthat::test_that("population_source_reach is monotone in vocabulary and invariant to duplicates/NAs", {
+  v_small <- c("CZE", "SVK", "BEL", "SDN")
+  v_large <- union(v_small, c("LUX", "CUW", "SXM", "BES", "SSD", "SRB", "MNE"))
+
+  for (pol in c("stop_at_iso3", "descend_partition")) {
+    r_small <- whep::population_source_reach(v_small, reused_iso3_policy = pol)
+    r_large <- whep::population_source_reach(v_large, reused_iso3_policy = pol)
+    testthat::expect_identical(r_small$polity_code, r_large$polity_code)
+
+    # Expanding vocabulary never turns a reachable period unreachable.
+    was_reached <- r_small$reach != "unreachable"
+    testthat::expect_true(all(r_large$reach[was_reached] != "unreachable"))
+    testthat::expect_gte(
+      mean(r_large$reach != "unreachable"),
+      mean(r_small$reach != "unreachable")
+    )
+    if (identical(pol, "stop_at_iso3")) {
+      was_dir <- r_small$reach == "direct"
+      testthat::expect_true(all(r_large$reach[was_dir] == "direct"))
+    }
+  }
+
+  # Duplicate codes and NA entries in iso3_codes do not alter output.
+  cw <- .reach_crosswalk()
+  clean <- whep::population_source_reach(c("CZE", "SVK"), crosswalk = cw)
+  noisy <- whep::population_source_reach(
+    c("CZE", NA_character_, "SVK", "CZE", NA_character_),
+    crosswalk = cw
+  )
+  testthat::expect_identical(noisy, clean)
+
+  # All-NA or completely disjoint vocabulary leaves every period unreachable.
+  for (empty_v in list(NA_character_, "ZZZ")) {
+    unr <- whep::population_source_reach(empty_v, crosswalk = cw)
+    testthat::expect_true(all(unr$reach == "unreachable"))
+    testthat::expect_true(all(unr$n_iso3 == 0L))
+    testthat::expect_true(all(is.na(unr$iso3_reached)))
+    testthat::expect_false(any(unr$extent_exceeds_iso3))
+  }
+})
+
+testthat::test_that("reused_iso3_policy = 'descend_partition' expands reused-ISO3 partitions accurately", {
+  cw_sud <- tibble::tibble(
+    polity_area_code = 206L,
+    polity_code = "SUD-1956-2011",
+    polity_name = "Sudan (former)",
+    iso3_code = "SDN",
+    map_year_start = 1961L,
+    map_year_end = 2011L
+  )
+
+  # stop_at_iso3 stops on SDN and flags extent_exceeds_iso3 = TRUE.
+  r_stop <- whep::population_source_reach(
+    c("SDN", "SSD"),
+    crosswalk = cw_sud,
+    reused_iso3_policy = "stop_at_iso3"
+  )
+  testthat::expect_identical(r_stop$reach, "direct")
+  testthat::expect_identical(r_stop$n_iso3, 1L)
+  testthat::expect_identical(r_stop$iso3_reached, "SDN")
+  testthat::expect_true(r_stop$extent_exceeds_iso3)
+
+  # descend_partition with both SDN and SSD reaches both and clears extent flag.
+  r_desc_full <- whep::population_source_reach(
+    c("SDN", "SSD"),
+    crosswalk = cw_sud,
+    reused_iso3_policy = "descend_partition"
+  )
+  testthat::expect_identical(r_desc_full$reach, "successor")
+  testthat::expect_identical(r_desc_full$n_iso3, 2L)
+  testthat::expect_identical(r_desc_full$iso3_reached, "SDN, SSD")
+  testthat::expect_false(r_desc_full$extent_exceeds_iso3)
+
+  # descend_partition with only one part keeps extent_exceeds_iso3 = TRUE.
+  for (single_iso in c("SDN", "SSD")) {
+    r_part <- whep::population_source_reach(
+      single_iso,
+      crosswalk = cw_sud,
+      reused_iso3_policy = "descend_partition"
+    )
+    testthat::expect_identical(r_part$reach, "successor")
+    testthat::expect_identical(r_part$n_iso3, 1L)
+    testthat::expect_identical(r_part$iso3_reached, single_iso)
+    testthat::expect_true(r_part$extent_exceeds_iso3)
+  }
+
+  # Neither part in vocabulary yields unreachable with extent flag FALSE.
+  r_none <- whep::population_source_reach(
+    "ZZZ",
+    crosswalk = cw_sud,
+    reused_iso3_policy = "descend_partition"
+  )
+  testthat::expect_identical(r_none$reach, "unreachable")
+  testthat::expect_identical(r_none$n_iso3, 0L)
+  testthat::expect_true(is.na(r_none$iso3_reached))
+  testthat::expect_false(r_none$extent_exceeds_iso3)
+
+  # Across the full crosswalk, periods without extent_exceeds_iso3 under
+  # stop_at_iso3 agree identically with descend_partition.
+  vocab <- union(.live_polity_iso3(), c("CUW", "SXM", "BES", "ABW", "XKX"))
+  all_stop <- whep::population_source_reach(
+    vocab,
+    reused_iso3_policy = "stop_at_iso3"
+  )
+  all_desc <- whep::population_source_reach(
+    vocab,
+    reused_iso3_policy = "descend_partition"
+  )
+  clean_idx <- which(!all_stop$extent_exceeds_iso3)
+  testthat::expect_identical(
+    all_desc$reach[clean_idx],
+    all_stop$reach[clean_idx]
+  )
+  testthat::expect_identical(
+    all_desc$n_iso3[clean_idx],
+    all_stop$n_iso3[clean_idx]
+  )
+  testthat::expect_identical(
+    all_desc$iso3_reached[clean_idx],
+    all_stop$iso3_reached[clean_idx]
+  )
+})
+
+testthat::test_that("population_source_reach handles cycles, multi-hop chains, diamond DAGs, and crosswalk shapes", {
+  # Synthetic graph with a cycle (CYC1 and CYC2), a 3-hop chain (HOP1 through
+  # HOP4 with iso H4), and a diamond DAG (DIA1 via DIA2 and DIA3 to DIA4).
+  edges <- list(
+    "CYC1" = "CYC2",
+    "CYC2" = "CYC1",
+    "HOP1" = "HOP2",
+    "HOP2" = "HOP3",
+    "HOP3" = "HOP4",
+    "HOP4" = character(0L),
+    "DIA1" = c("DIA2", "DIA3"),
+    "DIA2" = "DIA4",
+    "DIA3" = "DIA4",
+    "DIA4" = character(0L)
+  )
+  iso3 <- c(
+    "CYC1" = "C1",
+    "CYC2" = "C2",
+    "HOP1" = NA_character_,
+    "HOP2" = "H2",
+    "HOP3" = NA_character_,
+    "HOP4" = "H4",
+    "DIA1" = NA_character_,
+    "DIA2" = NA_character_,
+    "DIA3" = NA_character_,
+    "DIA4" = "D4"
+  )
+  cw_graph <- tibble::tribble(
+    ~polity_code, ~polity_name, ~iso3_code,    ~start_year, ~end_year,
+    "CYC1",       "Cycle 1",    "C1",          1900L,       2000L,
+    "HOP1",       "Hop 1",      NA_character_, 1900L,       2000L,
+    "DIA1",       "Diamond 1",  NA_character_, 1900L,       2000L
+  )
+  testthat::local_mocked_bindings(
+    .polity_successor_edges = function() edges,
+    .polity_iso3_lookup = function() iso3,
+    .package = "whep"
+  )
+
+  # Cycle terminates cleanly without hanging; multi-hop reaches H4; diamond
+  # deduplicates D4 to n_iso3 = 1L.
+  res <- whep::population_source_reach(c("H4", "D4"), crosswalk = cw_graph)
+  by_code <- stats::setNames(seq_len(nrow(res)), res$polity_code)
+  testthat::expect_identical(res$reach[[by_code[["CYC1"]]]], "unreachable")
+  testthat::expect_identical(res$reach[[by_code[["HOP1"]]]], "successor")
+  testthat::expect_identical(res$iso3_reached[[by_code[["HOP1"]]]], "H4")
+  testthat::expect_identical(res$reach[[by_code[["DIA1"]]]], "successor")
+  testthat::expect_identical(res$n_iso3[[by_code[["DIA1"]]]], 1L)
+  testthat::expect_identical(res$iso3_reached[[by_code[["DIA1"]]]], "D4")
+
+  # Intermediate H2 in vocabulary stops the chain early without expanding to H4.
+  res_stop <- whep::population_source_reach(
+    c("H2", "H4"),
+    crosswalk = cw_graph[cw_graph$polity_code == "HOP1", ]
+  )
+  testthat::expect_identical(res_stop$n_iso3, 1L)
+  testthat::expect_identical(res_stop$iso3_reached, "H2")
+})
+
+testthat::test_that("population_source_reach collapses duplicate periods, drops NA keys, and validates args", {
+  # Duplicate polity_code under same area_code collapses to [min, max] years;
+  # same polity_code under distinct area_codes stays distinct; NA polity_code
+  # or NA area_code rows drop.
+  cw_dup <- tibble::tribble(
+    ~area_code, ~polity_code,    ~polity_name, ~iso3_code, ~map_year_start, ~map_year_end,
+    167L,       "CZE-1993-2025", "Czechia",    "CZE",      1993L,           2005L,
+    167L,       "CZE-1993-2025", "Czechia",    "CZE",      2006L,           2024L,
+    999L,       "CZE-1993-2025", "Czechia",    "CZE",      2000L,           2010L,
+    NA_integer_, "CZE-1993-2025", "Czechia",   "CZE",      2000L,           2010L,
+    167L,       NA_character_,   "Missing",    "CZE",      2000L,           2010L
+  )
+  out_dup <- whep::population_source_reach("CZE", crosswalk = cw_dup)
+  testthat::expect_identical(nrow(out_dup), 2L)
+  testthat::expect_identical(out_dup$area_code, c(167L, 999L))
+  r167 <- out_dup[out_dup$area_code == 167L, ]
+  testthat::expect_identical(r167$map_year_start, 1993L)
+  testthat::expect_identical(r167$map_year_end, 2024L)
+
+  # Pure polity_code crosswalk (no area_code) with duplicates collapses cleanly.
+  cw_pol_dup <- dplyr::select(cw_dup[seq_len(2L), ], -"area_code")
+  out_pol_dup <- whep::population_source_reach("CZE", crosswalk = cw_pol_dup)
+  testthat::expect_identical(nrow(out_pol_dup), 1L)
+  testthat::expect_false("area_code" %in% names(out_pol_dup))
+  testthat::expect_identical(out_pol_dup$map_year_start, 1993L)
+  testthat::expect_identical(out_pol_dup$map_year_end, 2024L)
+
+  # Invalid reused_iso3_policy and bad iso3_codes types abort cleanly.
+  testthat::expect_error(
+    whep::population_source_reach(
+      "CZE",
+      crosswalk = .reach_crosswalk(),
+      reused_iso3_policy = "expand"
+    ),
+    class = "rlang_error"
+  )
+  for (bad_iso in list(NULL, logical(0L), list("CZE"))) {
+    testthat::expect_error(
+      whep::population_source_reach(bad_iso, crosswalk = .reach_crosswalk()),
+      class = "whep_bad_iso3_vocabulary"
+    )
+  }
 })

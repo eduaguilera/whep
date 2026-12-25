@@ -232,7 +232,7 @@ test_that("residue C uses residue_soil_c_t, not gross residue_c_t", {
     fodder_patterns = .sci_fodder_fixture(),
     residue_humification = whep::residue_humification
   )
-  out <- .sci_static(resolution = "polity", data = data)
+  out <- suppressWarnings(.sci_static(resolution = "polity", data = data))
   crop15 <- out[out$item_prod_code == "15", ]
   testthat::expect_equal(crop15$residue_c_mgc_ha_yr, 50 / 40)
 })
@@ -2571,4 +2571,642 @@ testthat::test_that("wide gridding preserves mass, nitrogen, manure-only cells, 
     110 + 50 + 20,
     tolerance = 1e-12
   )
+})
+
+testthat::test_that("soil carbon inputs obey degree-1 scaling, humification bounds, and zero-input invariants", {
+  base_data <- .sci_polity_fixture_data()
+  base_data$npp <- base_data$npp[seq_len(2L), ]
+  base_data$harvested_area <- base_data$harvested_area[seq_len(2L), ]
+  base_data$crop_patterns <- tibble::tribble(
+    ~lon, ~lat, ~item_prod_code, ~harvest_fraction, ~crop_area_ha,
+    0.25, 0.25, "15", 0.75, 30,
+    0.75, 0.25, "15", 0.25, 10,
+    0.25, 0.25, "27", 0.25, 5,
+    0.75, 0.25, "27", 0.75, 15
+  )
+
+  k <- 3.5
+  scaled_data <- base_data
+  scaled_data$npp <- base_data$npp |>
+    dplyr::mutate(
+      residue_soil_c_t = .data$residue_soil_c_t * k,
+      root_c_t = .data$root_c_t * k,
+      weed_npp_c_t = .data$weed_npp_c_t * k,
+      residue_soil_n_t = .data$residue_soil_n_t * k,
+      root_n_t = .data$root_n_t * k
+    )
+  scaled_data$manure <- base_data$manure |>
+    dplyr::mutate(
+      applied_c = .data$applied_c * k,
+      applied_n = .data$applied_n * k
+    )
+
+  for (res in c("grid", "polity")) {
+    out_1 <- .sci_static(resolution = res, data = base_data)
+    out_k <- .sci_static(resolution = res, data = scaled_data)
+
+    # Non-negativity on all physical quantities and zero selfref leak.
+    testthat::expect_null(attr(out_1, ".internal.selfref"))
+    nonneg_cols <- c(
+      "crop_area_ha",
+      "residue_c_mgc_ha_yr",
+      "root_c_mgc_ha_yr",
+      "weed_c_mgc_ha_yr",
+      "manure_c_mgc_ha_yr",
+      "total_c_input_mgc_ha_yr",
+      "input_n_mgn_ha_yr",
+      "humified_fraction"
+    )
+    for (col in nonneg_cols) {
+      testthat::expect_true(all(out_1[[col]] >= 0))
+    }
+
+    # Exact linear scaling of all per-ha carbon and nitrogen rates; area,
+    # C:N ratio, and humified fraction remain strictly invariant.
+    rate_cols <- c(
+      "residue_c_mgc_ha_yr",
+      "root_c_mgc_ha_yr",
+      "weed_c_mgc_ha_yr",
+      "manure_c_mgc_ha_yr",
+      "total_c_input_mgc_ha_yr",
+      "input_n_mgn_ha_yr",
+      "residue_n_mgn_ha_yr",
+      "root_n_mgn_ha_yr"
+    )
+    for (col in rate_cols) {
+      testthat::expect_equal(out_k[[col]], out_1[[col]] * k, tolerance = 1e-12)
+    }
+    testthat::expect_equal(out_k$crop_area_ha, out_1$crop_area_ha)
+    testthat::expect_equal(out_k$input_cn, out_1$input_cn, tolerance = 1e-12)
+    testthat::expect_equal(
+      out_k$humified_fraction,
+      out_1$humified_fraction,
+      tolerance = 1e-12
+    )
+
+    # Humified fraction lies strictly inside the convex hull [min(h), max(h)].
+    h_vals <- whep::residue_humification$humified_fraction[
+      whep::residue_humification$input_type %in%
+        c("crop_residue", "root", "weed", "manure")
+    ]
+    testthat::expect_true(all(
+      out_1$humified_fraction >= min(h_vals) - 1e-12 &
+        out_1$humified_fraction <= max(h_vals) + 1e-12
+    ))
+  }
+
+  # Single-component purity: when only one component is positive, humified
+  # fraction equals that exact component's coefficient.
+  rh <- whep::residue_humification
+  pure_cases <- list(
+    list(type = "crop_residue", res = 50, rt = 0, wd = 0, mn = 0),
+    list(type = "root", res = 0, rt = 50, wd = 0, mn = 0),
+    list(type = "weed", res = 0, rt = 0, wd = 50, mn = 0),
+    list(type = "manure", res = 0, rt = 0, wd = 0, mn = 50)
+  )
+  for (pc in pure_cases) {
+    d_p <- base_data
+    d_p$npp <- d_p$npp[1L, ] |>
+      dplyr::mutate(
+        residue_soil_c_t = pc$res,
+        root_c_t = pc$rt,
+        weed_npp_c_t = pc$wd
+      )
+    d_p$manure <- d_p$manure[1L, ] |> dplyr::mutate(applied_c = pc$mn)
+    out_p <- suppressWarnings(.sci_static(resolution = "polity", data = d_p))
+    exp_h <- rh$humified_fraction[rh$input_type == pc$type]
+    testthat::expect_equal(out_p$humified_fraction, exp_h, tolerance = 1e-12)
+  }
+
+  # All-zero components produce 0 total C, 0 humified_fraction (never NaN),
+  # and NA input_cn (never Inf/NaN).
+  d_zero <- base_data
+  d_zero$npp <- d_zero$npp[1L, ] |>
+    dplyr::mutate(
+      residue_soil_c_t = 0,
+      root_c_t = 0,
+      weed_npp_c_t = 0,
+      residue_soil_n_t = 0,
+      root_n_t = 0
+    )
+  d_zero$manure <- d_zero$manure[1L, ] |>
+    dplyr::mutate(applied_c = 0, applied_n = 0)
+  out_z <- suppressWarnings(.sci_static(resolution = "grid", data = d_zero))
+  testthat::expect_true(all(out_z$total_c_input_mgc_ha_yr == 0))
+  testthat::expect_true(all(out_z$humified_fraction == 0))
+  testthat::expect_true(all(is.na(out_z$input_cn)))
+})
+
+testthat::test_that("multi-polity border cells conserve C, N, area, and humification between grid and polity", {
+  # Border cell (0.25, 0.25) split 60/40 between ESP and FRA; interior cell
+  # (0.75, 0.25) is 100% ESP.
+  d_border <- list(
+    npp = tibble::tribble(
+      ~polity_code,    ~item_prod_code, ~year, ~residue_soil_c_t, ~root_c_t, ~weed_npp_c_t, ~residue_soil_n_t, ~root_n_t,
+      "ESP-1800-2025", "15",            2020L, 60,                40,        10,            1.5,               1.0,
+      "FRA-1962-2025", "15",            2020L, 30,                15,        5,             0.75,              0.5
+    ),
+    manure = tibble::tribble(
+      ~year, ~territory,      ~sub_territory, ~land_use, ~crop, ~applied_c, ~applied_n,
+      2020L, "ESP-1800-2025", "0.25_0.25",    "Cropland", "15", 20,         2.0,
+      2020L, "FRA-1962-2025", "0.25_0.25",    "Cropland", "15", 10,         1.0
+    ),
+    country_grid = tibble::tribble(
+      ~lon, ~lat, ~polity_code,    ~cell_area_frac,
+      0.25, 0.25, "ESP-1800-2025", 0.6,
+      0.25, 0.25, "FRA-1962-2025", 0.4,
+      0.75, 0.25, "ESP-1800-2025", 1.0
+    ),
+    crop_patterns = tibble::tribble(
+      ~lon, ~lat, ~item_prod_code, ~harvest_fraction, ~crop_area_ha,
+      0.25, 0.25, "15",            0.5,               100,
+      0.75, 0.25, "15",            0.5,               40
+    ),
+    fodder_patterns = .sci_fodder_fixture(),
+    harvested_area = tibble::tribble(
+      ~polity_code,    ~item_prod_code, ~year, ~faostat_area_ha,
+      "ESP-1800-2025", "15",            2020L, 100,
+      "FRA-1962-2025", "15",            2020L, 40
+    ),
+    residue_humification = whep::residue_humification
+  )
+
+  # Livestock placement: cell-specific manure differs across ESP's two cells,
+  # yet polity resolution must exactly conserve area, C, N, and C-weighted
+  # humified fraction from grid resolution with zero cross-polity leakage.
+  g_liv <- whep::build_soil_carbon_inputs(
+    resolution = "grid",
+    data = d_border,
+    method_crop_weights = "static",
+    method_unspatialized = "drop",
+    method_manure_placement = "livestock"
+  )
+  p_liv <- whep::build_soil_carbon_inputs(
+    resolution = "polity",
+    data = d_border,
+    method_crop_weights = "static",
+    method_unspatialized = "drop",
+    method_manure_placement = "livestock"
+  )
+
+  agg_g <- g_liv |>
+    dplyr::mutate(
+      c_mass = .data$total_c_input_mgc_ha_yr * .data$crop_area_ha,
+      n_mass = .data$input_n_mgn_ha_yr * .data$crop_area_ha,
+      hum_c = .data$humified_fraction * .data$c_mass
+    ) |>
+    dplyr::summarise(
+      area = sum(.data$crop_area_ha),
+      c_mass = sum(.data$c_mass),
+      n_mass = sum(.data$n_mass),
+      hum = sum(.data$hum_c) / sum(.data$c_mass),
+      .by = "polity_code"
+    ) |>
+    dplyr::arrange(.data$polity_code)
+  p_ord <- dplyr::arrange(p_liv, .data$polity_code)
+
+  testthat::expect_equal(p_ord$crop_area_ha, agg_g$area, tolerance = 1e-12)
+  testthat::expect_equal(
+    p_ord$total_c_input_mgc_ha_yr * p_ord$crop_area_ha,
+    agg_g$c_mass,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    p_ord$input_n_mgn_ha_yr * p_ord$crop_area_ha,
+    agg_g$n_mass,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(p_ord$humified_fraction, agg_g$hum, tolerance = 1e-12)
+  # ESP gets 110 + 20 = 130 Mg C; FRA gets 50 + 10 = 60 Mg C.
+  testthat::expect_equal(agg_g$c_mass, c(130, 60), tolerance = 1e-12)
+
+  # Single-cell polity (FRA) has identical numeric columns at grid and polity.
+  fra_g <- g_liv[g_liv$polity_code == "FRA-1962-2025", ]
+  fra_p <- p_liv[p_liv$polity_code == "FRA-1962-2025", ]
+  testthat::expect_identical(nrow(fra_g), 1L)
+  testthat::expect_equal(
+    fra_g$total_c_input_mgc_ha_yr,
+    fra_p$total_c_input_mgc_ha_yr
+  )
+  testthat::expect_equal(fra_g$humified_fraction, fra_p$humified_fraction)
+  testthat::expect_equal(fra_g$input_cn, fra_p$input_cn)
+
+  # Duplicate NPP rows for the same (polity_code, item_prod_code, year) sum
+  # additively without losing or inflating area.
+  d_dup <- d_border
+  d_dup$manure$sub_territory <- NA_character_
+  d_dup$npp <- dplyr::bind_rows(d_dup$npp, d_dup$npp[1L, ])
+  out_dup <- whep::build_soil_carbon_inputs(
+    resolution = "polity",
+    data = d_dup,
+    method_crop_weights = "static",
+    method_unspatialized = "drop",
+    method_manure_placement = "crop_area"
+  )
+  esp_dup <- out_dup[out_dup$polity_code == "ESP-1800-2025", ]
+  testthat::expect_equal(esp_dup$crop_area_ha, 100)
+  testthat::expect_equal(
+    esp_dup$total_c_input_mgc_ha_yr * esp_dup$crop_area_ha,
+    2 * 110 + 20,
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("soil carbon inputs enforce validation guards, warnings, and method choices", {
+  pol_data <- .sci_polity_fixture_data()
+
+  # residue_anchor = "cbs_anchored" with pre-computed data$npp aborts.
+  testthat::expect_error(
+    whep::build_soil_carbon_inputs(
+      data = pol_data,
+      method_crop_weights = "static",
+      method_manure_placement = "crop_area",
+      residue_anchor = "cbs_anchored"
+    ),
+    class = "whep_sci_residue_anchor_conflict"
+  )
+
+  # Invalid enum arguments abort cleanly.
+  testthat::expect_error(
+    whep::build_soil_carbon_inputs(resolution = "county", data = pol_data),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::build_soil_carbon_inputs(
+      method_manure_placement = "uniform",
+      data = pol_data
+    ),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::build_soil_carbon_inputs(
+      residue_anchor = "custom",
+      data = pol_data
+    ),
+    class = "rlang_error"
+  )
+
+  # National manure (sub_territory = NA) under livestock placement aborts.
+  testthat::expect_error(
+    whep::build_soil_carbon_inputs(
+      data = pol_data,
+      method_crop_weights = "static",
+      method_manure_placement = "livestock"
+    ),
+    class = "whep_sci_manure_grain_mismatch"
+  )
+
+  # Duplicate (lon, lat, polity_code) in country_grid aborts.
+  d_dup_cg <- pol_data
+  d_dup_cg$country_grid <- dplyr::bind_rows(
+    pol_data$country_grid,
+    pol_data$country_grid[1L, ]
+  )
+  testthat::expect_error(
+    .sci_static(resolution = "grid", data = d_dup_cg),
+    class = "whep_polity_grid_duplicate"
+  )
+
+  # Missing or duplicated residue_humification input_type aborts.
+  rh_miss <- dplyr::filter(
+    whep::residue_humification,
+    .data$input_type != "weed"
+  )
+  rh_dup <- dplyr::bind_rows(
+    whep::residue_humification,
+    whep::residue_humification[1L, ]
+  )
+  testthat::expect_error(
+    whep:::.sci_humification_lookup(rh_miss),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep:::.sci_humification_lookup(rh_dup),
+    class = "rlang_error"
+  )
+
+  # Ambiguous manure crop name ("fallow" maps to 3003 & Fallow) aborts,
+  # while padded unambiguous names trim and resolve cleanly.
+  testthat::expect_error(
+    whep:::.sci_manure_crop_prod_code("fallow"),
+    class = "rlang_error"
+  )
+  testthat::expect_identical(
+    whep:::.sci_manure_crop_prod_code(c("  Wheat  ", " 15 ")),
+    c("15", "15")
+  )
+
+  # Cropland manure with NA crop warns when applied_c > 0, silent on 0 or grassland.
+  m_drop <- tibble::tribble(
+    ~year, ~territory,      ~sub_territory, ~land_use,  ~crop, ~applied_c,
+    2020L, "ESP-1800-2025", NA_character_,  "Cropland", NA,    15
+  )
+  testthat::expect_warning(
+    res_drop <- whep:::.sci_manure_components(m_drop),
+    "no crop and is dropped"
+  )
+  testthat::expect_identical(nrow(res_drop), 0L)
+
+  m_silent <- tibble::tribble(
+    ~year, ~territory,      ~sub_territory, ~land_use,   ~crop, ~applied_c,
+    2020L, "ESP-1800-2025", NA_character_,  "Cropland",  NA,    0,
+    2020L, "ESP-1800-2025", NA_character_,  "Grassland", NA,    25
+  )
+  testthat::expect_no_warning(
+    res_silent <- whep:::.sci_manure_components(m_silent)
+  )
+  testthat::expect_identical(nrow(res_silent), 0L)
+
+  # Zero-weed warning fires when weed_npp_c_t is all zero/NA.
+  rlang::reset_warning_verbosity("sci_zero_weeds")
+  testthat::expect_warning(
+    whep:::.sci_warn_zero_weeds(tibble::tibble(weed_npp_c_t = c(0, NA_real_))),
+    "Weed carbon is zero"
+  )
+  testthat::expect_no_warning(
+    whep:::.sci_warn_zero_weeds(tibble::tibble(weed_npp_c_t = c(0, 1)))
+  )
+
+  # Supplying both crop_patterns and gridded_crops under "spatialized" is allowed
+  # and uses gridded_crops.
+  d_both <- pol_data
+  d_both$npp <- d_both$npp[1L, ]
+  d_both$manure <- d_both$manure[1L, ]
+  d_both$harvested_area <- d_both$harvested_area[1L, ]
+  d_both$gridded_crops <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~item_prod_code, ~year, ~rainfed_ha, ~irrigated_ha,
+    0.25, 0.25, "ESP-1800-2025", "15",            2020L, 10,          0,
+    0.75, 0.25, "ESP-1800-2025", "15",            2020L, 30,          0
+  )
+  out_both <- .sci_crop_area_build(
+    resolution = "grid",
+    data = d_both,
+    method_crop_weights = "spatialized",
+    method_unspatialized = "drop"
+  )
+  testthat::expect_equal(
+    out_both$crop_area_ha[out_both$lon == 0.25],
+    10
+  )
+  testthat::expect_identical(unique(out_both$method_residue_anchor), "supplied")
+})
+
+testthat::test_that("build_soil_carbon_inputs threads years and residue_anchor into mocked default readers", {
+  seen <- new.env(parent = emptyenv())
+  seen$npp_years <- NULL
+  seen$npp_anchor <- NULL
+  seen$ha_years <- NULL
+  seen$man_anchor <- NULL
+  testthat::local_mocked_bindings(
+    .sci_read_npp = function(years = NULL, residue_anchor = "ensemble") {
+      seen$npp_years <- years
+      seen$npp_anchor <- residue_anchor
+      tibble::tribble(
+        ~polity_code,    ~item_prod_code, ~year, ~residue_soil_c_t, ~root_c_t, ~weed_npp_c_t, ~residue_soil_n_t, ~root_n_t,
+        "ESP-1800-2025", "15",            2020L, 60,                40,        10,            1.2,               0.8
+      )
+    },
+    .sci_read_harvested_area = function(years = NULL) {
+      seen$ha_years <- years
+      tibble::tribble(
+        ~polity_code,    ~item_prod_code, ~year, ~faostat_area_ha,
+        "ESP-1800-2025", "15",            2020L, 40
+      )
+    },
+    .sci_read_manure = function(years = NULL, residue_anchor = "ensemble") {
+      seen$man_anchor <- residue_anchor
+      tibble::tribble(
+        ~year, ~territory,      ~sub_territory, ~land_use,  ~crop, ~applied_c, ~applied_n,
+        2020L, "ESP-1800-2025", NA_character_,  "Cropland", "15",  20,         1.6
+      )
+    },
+    .sci_read_crop_patterns = function() {
+      tibble::tribble(
+        ~lon, ~lat, ~item_prod_code, ~crop_area_ha,
+        0.25, 0.25, "15",            30,
+        0.75, 0.25, "15",            10
+      )
+    },
+    read_polycell_support = function(..., role = "partition") {
+      tibble::tribble(
+        ~lon, ~lat, ~polity_code,    ~start_year, ~end_year, ~cell_area_ha, ~polity_area_ha, ~land_area_ha, ~support_role,
+        0.25, 0.25, "ESP-1800-2025", 1800L,       2025L,     100000,        100000,          100000,        "partition",
+        0.75, 0.25, "ESP-1800-2025", 1800L,       2025L,     100000,        100000,          100000,        "partition"
+      )
+    },
+    .package = "whep"
+  )
+
+  out <- whep::build_soil_carbon_inputs(
+    resolution = "polity",
+    years = 2020L,
+    method_crop_weights = "static",
+    method_unspatialized = "drop",
+    method_manure_placement = "crop_area",
+    residue_anchor = "cbs_anchored"
+  )
+
+  testthat::expect_identical(seen$npp_years, 2020L)
+  testthat::expect_identical(seen$ha_years, 2020L)
+  testthat::expect_identical(seen$npp_anchor, "cbs_anchored")
+  testthat::expect_identical(seen$man_anchor, "cbs_anchored")
+  testthat::expect_identical(out$method_residue_anchor, "cbs_anchored")
+  testthat::expect_equal(out$total_c_input_mgc_ha_yr * out$crop_area_ha, 130)
+})
+
+testthat::test_that("data.table inputs keep parity/immutability and restricted provenance propagates from every slot", {
+  base_d <- list(
+    npp = tibble::tribble(
+      ~polity_code,    ~item_prod_code, ~year, ~residue_soil_c_t, ~root_c_t, ~weed_npp_c_t, ~residue_soil_n_t, ~root_n_t,
+      "ESP-1800-2025", "15",            2020L, 60,                40,        10,            1.2,               0.8
+    ),
+    manure = tibble::tribble(
+      ~year, ~territory,      ~sub_territory, ~land_use,  ~crop, ~applied_c, ~applied_n,
+      2020L, "ESP-1800-2025", NA_character_,  "Cropland", "15",  20,         1.6
+    ),
+    country_grid = tibble::tribble(
+      ~lon, ~lat, ~polity_code,    ~cell_area_frac,
+      0.25, 0.25, "ESP-1800-2025", 1,
+      0.75, 0.25, "ESP-1800-2025", 1
+    ),
+    crop_patterns = tibble::tribble(
+      ~lon, ~lat, ~item_prod_code, ~harvest_fraction, ~crop_area_ha,
+      0.25, 0.25, "15",            0.75,              30,
+      0.75, 0.25, "15",            0.25,              10
+    ),
+    fodder_patterns = .sci_fodder_fixture(),
+    harvested_area = tibble::tribble(
+      ~polity_code,    ~item_prod_code, ~year, ~faostat_area_ha,
+      "ESP-1800-2025", "15",            2020L, 40
+    ),
+    residue_humification = whep::residue_humification
+  )
+  ref <- .sci_static(resolution = "grid", data = base_d)
+
+  # data.table inputs on npp, manure, crop_patterns, harvested_area,
+  # residue_humification match tibble output identically without mutation.
+  dt_slots <- c(
+    "npp",
+    "manure",
+    "crop_patterns",
+    "harvested_area",
+    "residue_humification"
+  )
+  d_dt <- base_d
+  snaps <- list()
+  for (nm in dt_slots) {
+    d_dt[[nm]] <- data.table::as.data.table(base_d[[nm]])
+    snaps[[nm]] <- serialize(d_dt[[nm]], NULL)
+  }
+  out_dt <- .sci_static(resolution = "grid", data = d_dt)
+  testthat::expect_identical(out_dt, ref)
+  testthat::expect_null(attr(out_dt, ".internal.selfref"))
+  for (nm in dt_slots) {
+    testthat::expect_identical(serialize(d_dt[[nm]], NULL), snaps[[nm]])
+  }
+
+  # Restricted provenance propagates from EVERY slot in data (both via
+  # whep_carry_access and via a raw data_access = "restricted" column).
+  for (nm in names(base_d)) {
+    d_carried <- base_d
+    d_carried[[nm]] <- whep::whep_carry_access(
+      base_d[[nm]],
+      tibble::tibble(data_access = "restricted")
+    )
+    out_c <- .sci_static(resolution = "grid", data = d_carried)
+    testthat::expect_identical(whep::whep_data_access(out_c), "restricted")
+
+    d_col <- base_d
+    d_col[[nm]] <- dplyr::mutate(base_d[[nm]], data_access = "restricted")
+    out_col <- .sci_static(resolution = "grid", data = d_col)
+    testthat::expect_identical(whep::whep_data_access(out_col), "restricted")
+  }
+})
+
+testthat::test_that("soil carbon helpers handle zero-area, NA, duplicate, empty, and affine fallback edges", {
+  # .sci_spatialized_weights filters out zero/NA area cells and normalizes to 1.
+  gc_mix <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~item_prod_code, ~year, ~rainfed_ha, ~irrigated_ha,
+    0.25, 0.25, "ESP-1800-2025", "15",            2020L, 30,          0,
+    0.75, 0.25, "ESP-1800-2025", "15",            2020L, 0,           0,
+    1.25, 0.25, "ESP-1800-2025", "15",            2020L, NA_real_,    10,
+    1.75, 0.25, "ESP-1800-2025", "15",            2020L, 10,          0
+  )
+  w_mix <- whep:::.sci_spatialized_weights(gc_mix)
+  testthat::expect_identical(nrow(w_mix), 2L)
+  testthat::expect_equal(sum(w_mix$area_weight), 1)
+  testthat::expect_equal(w_mix$area_weight, c(0.75, 0.25))
+
+  w_zero <- whep:::.sci_spatialized_weights(gc_mix[2L, ])
+  testthat::expect_identical(nrow(w_zero), 0L)
+
+  # .sci_areas_to_polity handles 0-row input and sums duplicate rows.
+  empty_ca <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    item_prod_code = character(),
+    harvested_area_ha = numeric()
+  )
+  testthat::expect_identical(nrow(whep:::.sci_areas_to_polity(empty_ca)), 0L)
+
+  dup_ca <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~harvested_area_ha, ~irrigated_area_ha,
+    2020L, "ESP-1800-2025", "15",            30,                 5,
+    2020L, "ESP-1800-2025", "15",            20,                 10
+  )
+  agg_ca <- whep:::.sci_areas_to_polity(
+    dup_ca,
+    support_polities = "ESP-1800-2025",
+    years = 2020L
+  )
+  testthat::expect_identical(nrow(agg_ca), 1L)
+  testthat::expect_equal(agg_ca$harvested_area_ha, 50)
+  testthat::expect_equal(agg_ca$irrigated_area_ha, 15)
+
+  # .sci_harvested_area and .sci_manure_crop_layer drop NA/0 sums, sum
+  # duplicate ha rows, and handle 0-row inputs cleanly.
+  pp_edge <- tibble::tribble(
+    ~polity_code,    ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~year, ~unit, ~value,
+    "ESP-1800-2025", 15,              2511L,          NA,              2000L, "ha",  NA_real_,
+    "ESP-1800-2025", 27,              2807L,          NA,              2000L, "ha",  0,
+    "ESP-1800-2025", 56,              2514L,          NA,              2000L, "ha",  10,
+    "ESP-1800-2025", 56,              2514L,          NA,              2000L, "ha",  15
+  )
+  ha_edge <- whep:::.sci_harvested_area(pp_edge)
+  testthat::expect_identical(ha_edge$item_prod_code, "56")
+  testthat::expect_equal(ha_edge$faostat_area_ha, 25)
+  testthat::expect_identical(
+    nrow(whep:::.sci_harvested_area(pp_edge[0L, ])),
+    0L
+  )
+
+  mcl_edge <- whep:::.sci_manure_crop_layer(pp_edge)
+  testthat::expect_identical(mcl_edge$crop, "56")
+  testthat::expect_equal(mcl_edge$crop_area_ha, 25)
+  testthat::expect_identical(
+    nrow(whep:::.sci_manure_crop_layer(pp_edge[0L, ])),
+    0L
+  )
+
+  # .sci_crop_prod_wide returns 0 rows cleanly when ha is absent (tonnes only)
+  # or tonnes is absent (ha only).
+  pp_ha <- pp_edge[3L, ]
+  testthat::expect_identical(nrow(whep:::.sci_crop_prod_wide(pp_ha)), 0L)
+  pp_t <- dplyr::mutate(pp_ha, unit = "tonnes")
+  testthat::expect_identical(nrow(whep:::.sci_crop_prod_wide(pp_t)), 0L)
+
+  # .sci_crop_npp affine path (>500 rows) matches direct evaluation with
+  # constant-yield groups, small fallback groups, and 0/NA production_t,
+  # and handles 0-row input cleanly.
+  yields <- c(rep(2.0, 20L), seq(0.5, 5.0, length.out = 30L), 0, NA_real_)
+  grid_aff <- tidyr::expand_grid(
+    item_prod_code = c("15", "27", "56", "236", "260"),
+    year = 2015L,
+    region_hanpp = "West Europe",
+    water_regime = c("Rainfed", "Irrigated"),
+    idx = seq_along(yields)
+  )
+  grid_aff$yield_t_ha <- ifelse(
+    grid_aff$item_prod_code == "56",
+    3.0,
+    yields[grid_aff$idx]
+  )
+  grid_aff$idx <- NULL
+  grid_aff$production_t <- grid_aff$yield_t_ha
+  grid_aff$area_ha <- 1
+  small_grp <- tibble::tibble(
+    item_prod_code = c("15", "15"),
+    year = 2016L,
+    region_hanpp = "West Europe",
+    water_regime = "Rainfed",
+    yield_t_ha = c(2.0, 4.0),
+    production_t = c(2.0, 4.0),
+    area_ha = c(1, 1)
+  )
+  grid_aff <- dplyr::bind_rows(grid_aff, small_grp)
+  testthat::expect_true(whep:::.scip_can_affine_npp(grid_aff))
+  fast <- whep:::.sci_crop_npp(grid_aff)
+  codes <- as.character(grid_aff$item_prod_code)
+  cereal <- codes %in% whep:::.residue_cereal_codes()
+  lined <- !cereal & codes %in% whep:::.residue_ipcc_line_codes()
+  other <- !cereal & !lined
+  direct <- dplyr::bind_rows(
+    whep:::.scip_crop_npp_direct(
+      grid_aff[cereal, , drop = FALSE],
+      "cereal",
+      "ensemble"
+    ),
+    whep:::.scip_crop_npp_direct(
+      grid_aff[lined, , drop = FALSE],
+      "lined",
+      "ensemble"
+    ),
+    whep:::.scip_crop_npp_direct(
+      grid_aff[other, , drop = FALSE],
+      "other",
+      "ensemble"
+    )
+  )
+  testthat::expect_equal(fast, direct, tolerance = 1e-12)
+  testthat::expect_identical(nrow(whep:::.sci_crop_npp(grid_aff[0L, ])), 0L)
 })
