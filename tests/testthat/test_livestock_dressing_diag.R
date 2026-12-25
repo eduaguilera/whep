@@ -934,3 +934,57 @@ test_that("diagnose_dressing_percentages preserves data.table, provenance, and m
   cat_pert <- whep::get_dressing_pct_catalog(species = "Cattle")
   expect_equal(cat_pert$dressing_pct, 0.6123, tolerance = 1e-12)
 })
+
+test_that("dressing diag handles unknown codes, Inf values, and duplicate heads cleanly", {
+  # L1: Unknown item_cbs_code must not drop rows via NA == NA or emit n_rows = 0.
+  unk_my <- tibble::tribble(
+    ~item_cbs_code, ~meat_yield_t_head,
+    961L,           0.320,
+    9999L,          0.100,
+    9999L,          0.200
+  )
+  res_unk <- whep::diagnose_dressing_percentages(unk_my)
+  wgs <- res_unk$weight_gain_shift
+  expect_true(all(wgs$n_rows > 0L))
+  expect_identical(sum(wgs$n_rows), nrow(unk_my))
+  expect_identical(wgs$n_rows[is.na(wgs$species)], 2L)
+
+  # L2: Inf heads or Inf tonnage values must never poison means/shares with NaN.
+  inf_my <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~meat_yield_t_head, ~heads,
+    2020L, "DEU-1990-2025", 961L,           0.320,              1000,
+    2020L, "FRA-1919-2025", 961L,           0.280,              Inf
+  )
+  res_imy <- whep::diagnose_dressing_percentages(inf_my)
+  expect_true(is.finite(res_imy$weight_gain_shift$wg_legacy_wt))
+  expect_true(is.finite(res_imy$weight_gain_shift$wg_gleam_fao_wt))
+  expect_false(any(is.nan(res_imy$weight_gain_shift$wg_pct_chg_paired)))
+
+  inf_prod <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~item_prod_code, ~live_anim_code, ~unit,    ~value,
+    2020L, "DEU-1990-2025", 2731L,          "867",           "961",           "tonnes", 320,
+    2020L, "FRA-1919-2025", 2731L,          "867",           "961",           "tonnes", Inf,
+    2020L, "IND-1949-2025", 2731L,          "947",           "946",           "tonnes", 100
+  )
+  res_ip <- whep::diagnose_dressing_percentages(inf_prod)
+  expect_false(any(is.nan(res_ip$item_coverage$meat_share_pct)))
+  expect_equal(sum(res_ip$item_coverage$meat_share_pct), 100, tolerance = 1e-12)
+  lw <- res_ip$live_weight_shift
+  expect_true(all(is.finite(lw$carcass_tonnes)))
+  expect_false(any(is.nan(lw$lw_delta_tonnes)))
+  expect_false(any(is.nan(lw$lw_pct_change)))
+  expect_false(any(is.nan(lw$eff_dp_legacy)))
+  expect_equal(lw$carcass_tonnes[lw$species == "Cattle"], 320)
+
+  # L3: Duplicate heads rows on the same (year, polity_code, item_cbs_code) sum.
+  dup_heads <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~item_prod_code, ~live_anim_code, ~unit,    ~value,
+    2020L, "IND-1949-2025", 946L,           "946",           NA_character_,   "heads",  1000,
+    2020L, "IND-1949-2025", 946L,           "946",           NA_character_,   "heads",  3000,
+    2020L, "IND-1949-2025", 2731L,          "947",           "946",           "t_head", 0.0207
+  )
+  ext <- whep:::.dp_extract_meat_yields(dup_heads, mode = "production")
+  expect_equal(ext$heads, 4000)
+  res_dh <- whep::diagnose_dressing_percentages(dup_heads)
+  expect_equal(res_dh$cliff_rows$heads, 4000)
+})

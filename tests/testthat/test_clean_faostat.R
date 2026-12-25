@@ -617,7 +617,7 @@ testthat::test_that(".qc_summary reports missing column, zero flags, breakdown, 
   testthat::expect_true(any(grepl("spike: 1", msg_brk)))
   testthat::expect_true(any(grepl("fodder_break: 1", msg_brk)))
 
-  # Empty tibble with qc_flag does not error.
+  # Empty tibble with qc_flag does not error and prints 0 (0%), not NaN%.
   msg_empty <- testthat::capture_messages(
     res_empty <- whep:::.qc_summary(
       tibble::tibble(qc_flag = character()),
@@ -626,4 +626,6 @@ testthat::test_that(".qc_summary reports missing column, zero flags, breakdown, 
   )
   testthat::expect_null(res_empty)
   testthat::expect_true(any(grepl("Total rows: 0", msg_empty)))
+  testthat::expect_true(any(grepl("Flagged:\\s+0 \\(0%\\)", msg_empty)))
+  testthat::expect_false(any(grepl("NaN%", msg_empty, fixed = TRUE)))
 })
