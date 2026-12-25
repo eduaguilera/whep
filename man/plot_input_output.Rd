@@ -30,5 +30,7 @@ values), production, residues, and surplus over time for either cropland or
 semi-natural agroecosystems.
 }
 \examples{
-plot_input_output(example = TRUE)
+if (requireNamespace("ggplot2", quietly = TRUE)) {
+  plot_input_output(example = TRUE)
+}
 }

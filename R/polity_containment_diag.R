@@ -65,6 +65,7 @@ diagnose_containment_overlap <- function(
   edges <- .pcd_check_containment(containment)
   if (!is.null(polities)) {
     .pcd_check_polities(polities)
+    rlang::check_installed("sf", "to measure geodesic containment overlaps.")
   }
   plan <- .pcd_resolve_reporting(reporting_polities, years)
   if (length(plan$years) == 0L || nrow(edges) == 0L) {
@@ -629,6 +630,7 @@ diagnose_containment_overlap <- function(
 }
 
 .pcd_pair_geodesic <- function(parent_code, child_code, polities) {
+  rlang::check_installed("sf", "to measure geodesic containment overlaps.")
   p_rows <- polities[polities$polity_code == parent_code, , drop = FALSE]
   c_rows <- polities[polities$polity_code == child_code, , drop = FALSE]
   p_geom <- sf::st_geometry(p_rows)
@@ -656,6 +658,7 @@ diagnose_containment_overlap <- function(
 }
 
 .pcd_pair_s2 <- function(p_geom, c_geom, p_has, c_has) {
+  rlang::check_installed("s2", "to compute spherical geodesic overlaps.")
   p_s2 <- if (p_has) .pcd_to_s2(p_geom) else NULL
   c_s2 <- if (c_has) .pcd_to_s2(c_geom) else NULL
   parent_km2 <- if (p_has) sum(s2::s2_area(p_s2)) / 1e6 else NA_real_
@@ -682,6 +685,7 @@ diagnose_containment_overlap <- function(
 }
 
 .pcd_to_s2 <- function(geom) {
+  rlang::check_installed(c("sf", "s2"), "to convert polity geometries to s2.")
   geom <- geom[!sf::st_is_empty(geom)]
   old_s2 <- sf::sf_use_s2()
   on.exit(suppressMessages(sf::sf_use_s2(old_s2)), add = TRUE)
@@ -709,6 +713,7 @@ diagnose_containment_overlap <- function(
 }
 
 .pcd_pair_sf <- function(p_geom, c_geom, p_has, c_has) {
+  rlang::check_installed("sf", "to measure containment overlap geometry.")
   p_clean <- if (p_has) {
     sf::st_union(sf::st_make_valid(p_geom[!sf::st_is_empty(p_geom)]))
   } else {
@@ -742,6 +747,7 @@ diagnose_containment_overlap <- function(
 }
 
 .pcd_area_km2 <- function(geom) {
+  rlang::check_installed("sf", "to compute geometry areas.")
   if (length(geom) == 0L) {
     return(0)
   }

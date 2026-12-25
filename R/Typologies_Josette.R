@@ -38,10 +38,16 @@ create_typologies_of_josette <- function(
   if (example) {
     return(.example_typologies_josette())
   }
-  shapefile_path <- .provinces_shapefile(shapefile_path)
+  rlang::check_installed(
+    if (make_map) c("sf", "ggplot2") else "ggplot2",
+    "to build Josette's Spanish typologies and plots."
+  )
+  if (make_map) {
+    shapefile_path <- .provinces_shapefile(shapefile_path)
+  }
 
   # Load datasets
-  data <- .load_inputs_josette(shapefile_path)
+  data <- .load_inputs_josette(if (make_map) shapefile_path else NULL)
 
   consumption <- .calculate_consumption_prod(data$grafs_prod_destiny_git)
   food_consumption_df <- consumption$food_consumption
@@ -137,7 +143,7 @@ create_typologies_of_josette <- function(
 #' @param shapefile_path The local path where the input data are located.
 #' @keywords internal
 #' @noRd
-.load_inputs_josette <- function(shapefile_path) {
+.load_inputs_josette <- function(shapefile_path = NULL) {
   list(
     Livestock_Prod_ygps = whep_read_file("livestock_prod_ygps"),
     livestock_units = whep_read_file("livestock_units"),
@@ -146,7 +152,9 @@ create_typologies_of_josette <- function(
     grafs_prod_destiny_git = .grafs_prod_destiny_legacy(),
     PIE_FullDestinies_FM = whep_read_file("pie_full_destinies_fm"),
     biomass_coefs = whep::biomass_coefs,
-    sf_provinces_spain = .read_spain_provinces(shapefile_path),
+    sf_provinces_spain = if (!is.null(shapefile_path)) {
+      .read_spain_provinces(shapefile_path)
+    },
     # N soil inputs are computed by the package rather than read from a
     # precomputed file, so they follow the current n_balance pin (including
     # the corrected Excreta) instead of a frozen snapshot.
@@ -620,6 +628,10 @@ create_typologies_of_josette <- function(
   shapefile_path,
   map_year
 ) {
+  rlang::check_installed(
+    c("sf", "ggplot2"),
+    "to draw the Spanish typologies map."
+  )
   sf_provinces <- .read_spain_provinces(shapefile_path) |>
     .clean_spain_provinces(out_col = "name", drop_balears = TRUE)
 
@@ -675,6 +687,10 @@ create_typologies_of_josette <- function(
   n_input_df,
   imported_feed_share_df
 ) {
+  rlang::check_installed(
+    "ggplot2",
+    "to draw the nitrogen-input typology plots."
+  )
   # Filter datasets to those years
   typologies_df_filtered <- typologies_df |>
     dplyr::group_by(Year, Province_name) |>

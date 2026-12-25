@@ -26,5 +26,7 @@ production is split into ruminant and monogastric output using the
 is used so the plot builds offline.
 }
 \examples{
-plot_input_output_livestock(example = TRUE)
+if (requireNamespace("ggplot2", quietly = TRUE)) {
+  plot_input_output_livestock(example = TRUE)
+}
 }

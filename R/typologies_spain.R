@@ -7,6 +7,10 @@ create_typologies_spain <- function(
   map_year = 1860
 ) {
   if (make_map) {
+    rlang::check_installed(
+      c("sf", "ggplot2", "ggpattern"),
+      "to draw the Spanish typologies map."
+    )
     shapefile_path <- .provinces_shapefile(shapefile_path)
   }
   if (is.null(n_prov_destiny)) {

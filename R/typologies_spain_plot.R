@@ -5,7 +5,16 @@ create_typo_ts_plot <- function(
   ncols = NULL,
   out_dir = NULL
 ) {
-  shapefile_path <- .provinces_shapefile(shapefile_path)
+  if (!is.null(shapefile_path)) {
+    shapefile_path <- .provinces_shapefile(shapefile_path)
+  }
+  rlang::check_installed(
+    c("sf", "ggplot2", "ggpattern", "patchwork"),
+    "to draw the Spanish typologies time-series plot."
+  )
+  if (is.null(shapefile_path)) {
+    shapefile_path <- .provinces_shapefile(NULL)
+  }
   if (is.null(n_prov_destiny)) {
     n_prov_destiny <- create_n_prov_destiny()
   }
