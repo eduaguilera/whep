@@ -993,3 +993,551 @@ test_that("fao56_root_depth transcribes the FAO-56 Table 22 ranges", {
   testthat::expect_equal(joined$depth_min_m, joined$depth_min_m_expected)
   testthat::expect_equal(joined$depth_max_m, joined$depth_max_m_expected)
 })
+
+# ---- Expanded structural and cross-table invariants --------------------------
+
+testthat::test_that("soc_soil_cover_curve forms a complete seasonal-vs-perennial grid", {
+  x <- whep::soc_soil_cover_curve
+  testthat::expect_identical(
+    names(x),
+    c("land_use", "months_from_peak", "soil_cover")
+  )
+  testthat::expect_identical(nrow(x), 48L)
+  testthat::expect_false(anyNA(x))
+  testthat::expect_false(
+    vctrs::vec_duplicate_any(x[c("land_use", "months_from_peak")])
+  )
+  testthat::expect_setequal(
+    unique(x$land_use),
+    c("cropland", "grassland", "natural", "woody_cropland")
+  )
+  for (lu in unique(x$land_use)) {
+    sub <- x[x$land_use == lu, ]
+    testthat::expect_setequal(sub$months_from_peak, -5L:6L)
+  }
+  testthat::expect_true(all(x$soil_cover >= 0 & x$soil_cover <= 1))
+
+  # Cropland peaks at offset 0 and drops to fallow off-season; perennials stay
+  # covered year-round above fallow cover.
+  crop <- x[x$land_use == "cropland", ]
+  testthat::expect_equal(crop$soil_cover[crop$months_from_peak == 0L], 0.95)
+  testthat::expect_identical(
+    crop$months_from_peak[which.max(crop$soil_cover)],
+    0L
+  )
+  fallow <- crop$soil_cover[crop$months_from_peak %in% c(-5L:-3L, 3L:6L)]
+  testthat::expect_true(all(fallow == 0.05))
+  peren <- x[x$land_use != "cropland", ]
+  testthat::expect_true(all(peren$soil_cover == 0.85))
+  # RothC cover modifier 0.6 + 0.4 * (1 - soil_cover) stays in [0.6, 1.0].
+  cov_mod <- 0.6 + 0.4 * (1 - x$soil_cover)
+  testthat::expect_true(all(cov_mod >= 0.6 & cov_mod <= 1.0))
+})
+
+testthat::test_that("soc_turnover_params conserves pool fractions and model anchors", {
+  x <- whep::soc_turnover_params
+  testthat::expect_false(anyNA(x))
+  testthat::expect_true(all(is.finite(x$value)))
+  testthat::expect_false(
+    vctrs::vec_duplicate_any(x[c("model", "component", "parameter")])
+  )
+
+  # Decomposition and base rates are non-negative; only inert IOM is 0.
+  rates <- x[x$parameter %in% c("decomposition_rate", "base_rate_weekly"), ]
+  testthat::expect_true(all(rates$value >= 0))
+  testthat::expect_true(all(rates$component[rates$value == 0] == "iom"))
+  testthat::expect_true(all(rates$value[rates$component != "iom"] > 0))
+
+  # Initial active/pool fractions sum strictly to 1 for RothC and Century.
+  rothc_init <- x[
+    x$model == "rothc" & x$parameter == "init_active_fraction",
+  ]
+  testthat::expect_equal(sum(rothc_init$value), 1)
+  century_init <- x[
+    x$model == "century" & x$parameter == "init_fraction",
+  ]
+  testthat::expect_equal(sum(century_init$value), 1)
+
+  # Key model anchors across ICBM, AMG, RothC, and LPJmL.
+  pick <- function(m, c, p) {
+    x$value[x$model == m & x$component == c & x$parameter == p]
+  }
+  testthat::expect_equal(pick("rothc", "dpm", "decomposition_rate"), 10)
+  testthat::expect_equal(pick("rothc", "rpm", "decomposition_rate"), 0.3)
+  testthat::expect_equal(pick("rothc", "bio", "decomposition_rate"), 0.66)
+  testthat::expect_equal(pick("rothc", "hum", "decomposition_rate"), 0.02)
+  testthat::expect_equal(pick("rothc", "input", "dpm_rpm_ratio"), 1.44)
+  testthat::expect_equal(pick("icbm", "young", "decomposition_rate"), 0.8)
+  testthat::expect_equal(pick("icbm", "old", "decomposition_rate"), 0.00605)
+  testthat::expect_equal(
+    pick("icbm", "transfer", "humification_coefficient"),
+    0.13
+  )
+  testthat::expect_equal(pick("amg", "active", "decomposition_rate"), 0.165)
+  testthat::expect_equal(pick("amg", "stable", "inert_fraction"), 0.65)
+  testthat::expect_equal(pick("lpjml", "fast", "decomposition_rate"), 0.04)
+  testthat::expect_equal(pick("lpjml", "slow", "decomposition_rate"), 0.001)
+  testthat::expect_equal(pick("lpjml", "soil", "fast_fraction"), 0.98)
+  testthat::expect_equal(pick("lpjml", "litter", "atmosphere_fraction"), 0.5)
+})
+
+testthat::test_that("amg_h_by_input_type enforces priority order and valid regexes", {
+  x <- whep::amg_h_by_input_type
+  testthat::expect_identical(
+    names(x),
+    c("match_order", "input_type", "pattern", "h")
+  )
+  testthat::expect_equal(x$match_order, seq_len(nrow(x)))
+  testthat::expect_false(anyDuplicated(x$input_type) > 0L)
+  testthat::expect_true(all(is.finite(x$h) & x$h > 0 & x$h < 1))
+
+  # Only the final fallthrough row ("default") has NA pattern.
+  n <- nrow(x)
+  testthat::expect_identical(x$input_type[n], "default")
+  testthat::expect_true(is.na(x$pattern[n]))
+  non_def <- x$pattern[seq_len(n - 1L)]
+  testthat::expect_false(anyNA(non_def))
+  testthat::expect_true(all(vapply(
+    non_def,
+    \(pat) is.logical(grepl(pat, "test_input")),
+    logical(1)
+  )))
+
+  # Specific composite patterns must precede broader fallback terms.
+  ord <- stats::setNames(x$match_order, x$input_type)
+  testthat::expect_lt(ord[["green_manure"]], ord[["manure"]])
+  testthat::expect_lt(ord[["mineral_manure"]], ord[["manure"]])
+  testthat::expect_lt(ord[["mineral_manure"]], ord[["mineral"]])
+})
+
+testthat::test_that("soil_cn_ratios satisfies directional bracketing on all rows", {
+  x <- whep::soil_cn_ratios
+  testthat::expect_false(anyNA(x))
+  testthat::expect_true(all(x$cn_mineralization > 0))
+  testthat::expect_true(all(x$cn_mineralization <= x$cn_ratio))
+  testthat::expect_true(all(x$cn_ratio <= x$cn_sequestration))
+
+  # NonCropland carries wider bulk C:N than Cropland; Organic cropland
+  # sequesters at a wider C:N than Conventional cropland.
+  crop_conv <- x[
+    x$cropland_class == "Cropland" & x$management == "Conventional",
+  ]
+  crop_org <- x[
+    x$cropland_class == "Cropland" & x$management == "Organic",
+  ]
+  noncrop_conv <- x[
+    x$cropland_class == "NonCropland" & x$management == "Conventional",
+  ]
+  testthat::expect_gt(noncrop_conv$cn_ratio, crop_conv$cn_ratio)
+  testthat::expect_gt(crop_org$cn_sequestration, crop_conv$cn_sequestration)
+  testthat::expect_equal(noncrop_conv$cn_mineralization, 11)
+  testthat::expect_equal(noncrop_conv$cn_sequestration, 15)
+})
+
+testthat::test_that("residue_humification covers all 10 input types with biophysical ordering", {
+  x <- whep::residue_humification
+  expected_types <- c(
+    "crop_residue",
+    "root",
+    "weed",
+    "woody_residue",
+    "manure",
+    "excreta",
+    "urban",
+    "urban_compost",
+    "compost",
+    "green_manure"
+  )
+  testthat::expect_setequal(x$input_type, expected_types)
+  testthat::expect_false(anyDuplicated(x$input_type) > 0L)
+  testthat::expect_false(anyNA(x))
+  testthat::expect_true(all(nzchar(trimws(x$description))))
+
+  h <- stats::setNames(x$humified_fraction, x$input_type)
+  # Katterer et al. (2011): belowground roots humify more than aboveground
+  # herbaceous residues; stabilised amendments exceed fresh residues.
+  testthat::expect_gt(h[["root"]], h[["crop_residue"]])
+  testthat::expect_gt(h[["woody_residue"]], h[["root"]])
+  testthat::expect_gt(h[["compost"]], h[["urban_compost"]])
+  testthat::expect_gt(h[["manure"]], h[["crop_residue"]])
+})
+
+testthat::test_that("drainage_ranges, som_ranges and meisinger_denitrification partition cleanly", {
+  dr <- whep::drainage_ranges
+  testthat::expect_identical(nrow(dr), 6L)
+  testthat::expect_false(anyNA(dr))
+  testthat::expect_false(anyDuplicated(dr$drainage_rate) > 0L)
+  dr_ord <- dr[order(dr$s_min), ]
+  testthat::expect_true(all(dr_ord$s_min < dr_ord$s_max))
+  # Contiguous partition with zero gaps or overlaps from -0.1 to 3000 mm.
+  testthat::expect_equal(
+    dr_ord$s_max[-nrow(dr_ord)],
+    dr_ord$s_min[-1L]
+  )
+  testthat::expect_equal(dr_ord$s_min[1L], -0.1)
+  testthat::expect_equal(dr_ord$s_max[nrow(dr_ord)], 3000)
+
+  sr <- whep::som_ranges
+  testthat::expect_identical(names(sr), c("som_content", "som_min", "som_max"))
+  testthat::expect_identical(nrow(sr), 3L)
+  testthat::expect_false(anyNA(sr))
+  testthat::expect_setequal(sr$som_content, c("Low", "Medium", "High"))
+  sr_ord <- sr[order(sr$som_min), ]
+  testthat::expect_true(all(sr_ord$som_min < sr_ord$som_max))
+  testthat::expect_equal(sr_ord$som_max[-nrow(sr_ord)], sr_ord$som_min[-1L])
+  testthat::expect_equal(sr_ord$som_min[1L], 0)
+  testthat::expect_equal(sr_ord$som_max[nrow(sr_ord)], 1)
+
+  # Cross-table alignment and monotonicity in meisinger_denitrification.
+  md <- whep::meisinger_denitrification
+  testthat::expect_false(anyNA(md))
+  testthat::expect_setequal(md$drainage_rate, dr$drainage_rate)
+  testthat::expect_setequal(md$som_content, sr$som_content)
+  testthat::expect_setequal(md$climate, c("MED", "ATL"))
+  testthat::expect_false(vctrs::vec_duplicate_any(md[c(
+    "fert_cat",
+    "tillage",
+    "som_content",
+    "climate",
+    "drainage_rate"
+  )]))
+  testthat::expect_true(all(md$denit_share >= 0 & md$denit_share <= 1))
+
+  drain_order <- c("Very_high", "High", "Medium", "Low", "Very_low", "None")
+  md_ord <- md |>
+    dplyr::mutate(d_rank = match(.data$drainage_rate, drain_order)) |>
+    dplyr::arrange(
+      .data$fert_cat,
+      .data$tillage,
+      .data$som_content,
+      .data$climate,
+      .data$d_rank
+    )
+  mono <- md_ord |>
+    dplyr::summarise(
+      non_dec = all(diff(.data$denit_share) >= 0),
+      .by = c("fert_cat", "tillage", "som_content", "climate")
+    )
+  testthat::expect_true(all(mono$non_dec))
+})
+
+testthat::test_that("n2o_efs_ipcc2006 and n2o_efs_disaggregated share keys and valid bounds", {
+  ef06 <- whep::n2o_efs_ipcc2006
+  ef_dis <- whep::n2o_efs_disaggregated
+  testthat::expect_identical(names(ef06), c("irrig_type", "climate", "ef"))
+  testthat::expect_identical(nrow(ef06), 12L)
+  testthat::expect_false(anyNA(ef06))
+  testthat::expect_false(vctrs::vec_duplicate_any(ef06[c(
+    "irrig_type",
+    "climate"
+  )]))
+  testthat::expect_identical(
+    ef06[c("irrig_type", "climate")],
+    ef_dis[c("irrig_type", "climate")]
+  )
+
+  # IPCC 2006 assigns 0.003 exclusively to Flooded rice and 0.010 elsewhere.
+  flooded <- ef06$irrig_type == "Flooded"
+  testthat::expect_true(all(ef06$ef[flooded] == 0.003))
+  testthat::expect_true(all(ef06$ef[!flooded] == 0.010))
+
+  # Disaggregated EFs: ATL non-flooded irrigation strata are NA; all others
+  # lie strictly in (0, 1).
+  atl_na <- ef_dis$climate == "ATL" &
+    ef_dis$irrig_type %in% c("Rainfed", "Traditional", "Drip", "Sprinkler")
+  testthat::expect_true(all(is.na(ef_dis$ef[atl_na])))
+  testthat::expect_false(anyNA(ef_dis$ef[!atl_na]))
+  testthat::expect_true(all(ef_dis$ef[!atl_na] > 0 & ef_dis$ef[!atl_na] < 1))
+})
+
+testthat::test_that("subsoil_no3_reduction is a complete 9x2x2 grid with wet/irrigated ordering", {
+  x <- whep::subsoil_no3_reduction
+  testthat::expect_identical(nrow(x), 36L)
+  testthat::expect_false(anyNA(x))
+  testthat::expect_false(vctrs::vec_duplicate_any(x[c(
+    "fert_type",
+    "climate",
+    "irrig_cat"
+  )]))
+  testthat::expect_setequal(
+    unique(x$fert_type),
+    c(
+      "Synthetic",
+      "SOM",
+      "Deposition",
+      "Solid",
+      "Excreta_cattle_monog",
+      "Excreta_other",
+      "Liquid",
+      "Human",
+      "BNF"
+    )
+  )
+  testthat::expect_true(all(x$no3_red > 0 & x$no3_red < 1))
+
+  wide_irr <- tidyr::pivot_wider(
+    x,
+    names_from = "irrig_cat",
+    values_from = "no3_red"
+  )
+  testthat::expect_true(all(wide_irr$Irrigated > wide_irr$Rainfed))
+  wide_clim <- tidyr::pivot_wider(
+    x,
+    names_from = "climate",
+    values_from = "no3_red"
+  )
+  testthat::expect_true(all(wide_clim$ATL > wide_clim$MED))
+})
+
+testthat::test_that("MANNER tables are complete, monotonic, and cross-table consistent", {
+  mp <- whep::manner_params
+  testthat::expect_false(vctrs::vec_duplicate_any(mp[c(
+    "category",
+    "key",
+    "sub_key"
+  )]))
+  testthat::expect_setequal(
+    unique(mp$category),
+    c(
+      "max_nh3",
+      "ph",
+      "incorporation",
+      "technique",
+      "windspeed",
+      "rainfall_wet"
+    )
+  )
+  testthat::expect_true(all(is.na(mp$sub_key) == (mp$category != "ph")))
+  testthat::expect_true(all(is.finite(mp$factor) & mp$factor > 0))
+
+  # Windspeed increases monotonically; rainfall_wet decreases dry -> heavy wet.
+  ws <- mp[mp$category == "windspeed", ]
+  ws_map <- stats::setNames(ws$factor, ws$key)
+  testthat::expect_lt(ws_map[["nowind"]], ws_map[["moderawind"]])
+  testthat::expect_lt(ws_map[["moderawind"]], ws_map[["strongwind"]])
+  rw <- mp[mp$category == "rainfall_wet", ]
+  testthat::expect_identical(nrow(rw), 9L)
+  testthat::expect_true(all(diff(rw$factor) < 0))
+
+  # manner_rate_factor: 4 fertilisers x 2 soil types x 8 rate bins = 64 rows.
+  mrf <- whep::manner_rate_factor
+  testthat::expect_identical(
+    names(mrf),
+    c("fertiliser", "soil_type", "rate_bin", "factor")
+  )
+  testthat::expect_identical(nrow(mrf), 64L)
+  testthat::expect_false(anyNA(mrf))
+  testthat::expect_false(vctrs::vec_duplicate_any(mrf[c(
+    "fertiliser",
+    "soil_type",
+    "rate_bin"
+  )]))
+  testthat::expect_setequal(
+    unique(mrf$fertiliser),
+    c("Urea", "AN", "CAN", "AS")
+  )
+  testthat::expect_setequal(
+    unique(mrf$soil_type),
+    c("calcareous", "non-calcareous")
+  )
+  testthat::expect_true(all(
+    mrf$factor[mrf$fertiliser %in% c("AN", "CAN")] == 1
+  ))
+  testthat::expect_true(all(
+    mrf$factor[
+      mrf$fertiliser == "AS" & mrf$soil_type == "non-calcareous"
+    ] ==
+      1
+  ))
+  bins <- c(
+    "0-30",
+    "30-60",
+    "60-90",
+    "90-120",
+    "120-150",
+    "150-180",
+    "180-200",
+    ">200"
+  )
+  urea_cal <- mrf[mrf$fertiliser == "Urea" & mrf$soil_type == "calcareous", ]
+  as_cal <- mrf[mrf$fertiliser == "AS" & mrf$soil_type == "calcareous", ]
+  urea_ord <- urea_cal$factor[match(bins, urea_cal$rate_bin)]
+  as_ord <- as_cal$factor[match(bins, as_cal$rate_bin)]
+  testthat::expect_equal(as_ord, urea_ord)
+  testthat::expect_true(all(diff(urea_ord) > 0))
+  testthat::expect_equal(urea_ord[1L], 0.4)
+  testthat::expect_equal(urea_ord[length(urea_ord)], 1.0)
+
+  # manner_rain_factor: 4 fertilisers x 2 pH classes x 9 rainfall classes.
+  rain <- whep::manner_rain_factor
+  testthat::expect_identical(
+    names(rain),
+    c("fertiliser", "ph_class", "rainfall_class", "factor")
+  )
+  testthat::expect_identical(nrow(rain), 72L)
+  testthat::expect_false(anyNA(rain))
+  testthat::expect_false(vctrs::vec_duplicate_any(rain[c(
+    "fertiliser",
+    "ph_class",
+    "rainfall_class"
+  )]))
+  testthat::expect_setequal(unique(rain$rainfall_class), rw$key)
+  testthat::expect_true(all(rain$factor > 0 & rain$factor <= 1))
+  testthat::expect_true(all(
+    rain$factor[rain$fertiliser %in% c("AN", "CAN")] == 1
+  ))
+  testthat::expect_true(all(
+    rain$factor[rain$fertiliser == "AS" & rain$ph_class == "pH<7"] == 1
+  ))
+  urea_lo <- rain[rain$fertiliser == "Urea" & rain$ph_class == "pH<7", ]
+  urea_hi <- rain[rain$fertiliser == "Urea" & rain$ph_class == "other pH", ]
+  testthat::expect_equal(
+    urea_lo$factor[order(urea_lo$rainfall_class)],
+    urea_hi$factor[order(urea_hi$rainfall_class)]
+  )
+
+  # manner_incorporation_factor: 4 manure types x 10 delay bins, strictly
+  # increasing with delay and 1.0 for No incorporation (delay_hours = NA).
+  inc <- whep::manner_incorporation_factor
+  testthat::expect_identical(
+    names(inc),
+    c("manure_type", "delay_bin", "delay_hours", "factor")
+  )
+  testthat::expect_identical(nrow(inc), 40L)
+  testthat::expect_false(vctrs::vec_duplicate_any(inc[c(
+    "manure_type",
+    "delay_bin"
+  )]))
+  testthat::expect_setequal(
+    unique(inc$manure_type),
+    c("cattle_slurry", "pig_slurry", "FYM", "poultry_manure")
+  )
+  for (mt in unique(inc$manure_type)) {
+    sub <- inc[inc$manure_type == mt, ]
+    no_inc <- sub[sub$delay_bin == "No incorporation", ]
+    testthat::expect_identical(nrow(no_inc), 1L)
+    testthat::expect_true(is.na(no_inc$delay_hours))
+    testthat::expect_equal(no_inc$factor, 1)
+    timed <- sub[sub$delay_bin != "No incorporation", ]
+    testthat::expect_false(anyNA(timed$delay_hours))
+    testthat::expect_true(all(diff(timed$delay_hours) > 0))
+    testthat::expect_true(all(diff(timed$factor) > 0))
+    testthat::expect_true(all(timed$factor > 0 & timed$factor < 1))
+  }
+
+  # manner_default_technique_mix: Broadcast + 4 equal delay shares summing to 1.
+  mix <- whep::manner_default_technique_mix
+  testthat::expect_identical(
+    names(mix),
+    c("technique", "delay_bin", "incorporation_delay_h", "share")
+  )
+  testthat::expect_identical(nrow(mix), 4L)
+  testthat::expect_true(all(mix$technique == "Broadcast"))
+  testthat::expect_true(all(
+    mix$technique %in% mp$key[mp$category == "technique"]
+  ))
+  testthat::expect_equal(sum(mix$share), 1)
+  testthat::expect_true(all(mix$share == 0.25))
+  inc_bins <- dplyr::distinct(inc, .data$delay_bin, .data$delay_hours)
+  mix_chk <- dplyr::left_join(mix, inc_bins, by = "delay_bin")
+  testthat::expect_equal(mix_chk$incorporation_delay_h, mix_chk$delay_hours)
+})
+
+testthat::test_that("manure_inorganic_n covers MANNER streams with valid fractions", {
+  x <- whep::manure_inorganic_n
+  testthat::expect_identical(
+    names(x),
+    c("species", "manure_stream", "inorganic_n_fraction", "source")
+  )
+  testthat::expect_identical(nrow(x), 19L)
+  testthat::expect_false(anyNA(x))
+  testthat::expect_false(vctrs::vec_duplicate_any(x[c(
+    "species",
+    "manure_stream"
+  )]))
+  testthat::expect_true(all(
+    x$inorganic_n_fraction > 0 & x$inorganic_n_fraction < 1
+  ))
+  testthat::expect_true(all(nzchar(trimws(x$source))))
+  testthat::expect_setequal(
+    unique(x$manure_stream),
+    c("Excreta", "Liquid", "Solid")
+  )
+  testthat::expect_setequal(
+    unique(x$species),
+    c(
+      "Sheep",
+      "Goats",
+      "Poultry",
+      "Cattle",
+      "Pigs",
+      "Horses",
+      "Donkeys_mules",
+      "Rabbits"
+    )
+  )
+
+  # Every species has Solid < Excreta (solid fraction holds less TAN).
+  wide <- tidyr::pivot_wider(
+    dplyr::select(x, "species", "manure_stream", "inorganic_n_fraction"),
+    names_from = "manure_stream",
+    values_from = "inorganic_n_fraction"
+  )
+  testthat::expect_false(anyNA(wide$Excreta))
+  testthat::expect_false(anyNA(wide$Solid))
+  testthat::expect_true(all(wide$Solid < wide$Excreta))
+
+  # Required MANNER organic-manure lookup targets exist.
+  req <- tibble::tribble(
+    ~species,  ~manure_stream,
+    "Cattle",  "Liquid",
+    "Pigs",    "Liquid",
+    "Cattle",  "Solid",
+    "Poultry", "Solid"
+  )
+  testthat::expect_identical(
+    nrow(dplyr::inner_join(req, x, by = c("species", "manure_stream"))),
+    4L
+  )
+})
+
+testthat::test_that("soil_hydraulic_by_texture and hwsd_texture_usda satisfy physical bounds", {
+  hyd <- whep::soil_hydraulic_by_texture
+  testthat::expect_identical(
+    names(hyd),
+    c("usda_texture_class", "porosity", "field_capacity", "wilting_point")
+  )
+  testthat::expect_identical(nrow(hyd), 12L)
+  testthat::expect_false(anyNA(hyd))
+  testthat::expect_false(anyDuplicated(hyd$usda_texture_class) > 0L)
+  testthat::expect_true(all(hyd$wilting_point > 0))
+  testthat::expect_true(all(hyd$field_capacity > hyd$wilting_point))
+  testthat::expect_true(all(hyd$porosity > hyd$field_capacity))
+  testthat::expect_true(all(hyd$porosity < 1))
+
+  hwsd <- whep::hwsd_texture_usda
+  testthat::expect_identical(
+    names(hwsd),
+    c("t_usda_tex", "usda_texture_class")
+  )
+  testthat::expect_identical(nrow(hwsd), 13L)
+  testthat::expect_false(anyNA(hwsd))
+  testthat::expect_true(is.integer(hwsd$t_usda_tex))
+  testthat::expect_setequal(hwsd$t_usda_tex, 1L:13L)
+  testthat::expect_setequal(hwsd$usda_texture_class, hyd$usda_texture_class)
+  # HWSD heavy clay (1) and light clay (3) both map to USDA "clay".
+  testthat::expect_identical(
+    hwsd$usda_texture_class[hwsd$t_usda_tex %in% c(1L, 3L)],
+    c("clay", "clay")
+  )
+})
+
+testthat::test_that("human_kgn_cap_reference covers all human_n_reference years positively", {
+  x <- whep::human_kgn_cap_reference
+  testthat::expect_identical(names(x), c("year", "human_kgn_cap"))
+  testthat::expect_identical(nrow(x), nrow(whep::human_n_reference))
+  testthat::expect_false(anyNA(x))
+  testthat::expect_equal(x$year, whep::human_n_reference$year)
+  testthat::expect_true(all(diff(x$year) > 0))
+  testthat::expect_true(all(is.finite(x$human_kgn_cap) & x$human_kgn_cap > 0))
+})

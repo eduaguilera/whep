@@ -1803,3 +1803,843 @@ testthat::test_that("GRAFS fast helpers preserve empty schemas, dt immutability,
   testthat::expect_true(inherits(irr_empty, "whep_restricted_tbl"))
   testthat::expect_true(inherits(res_empty, "whep_restricted_tbl"))
 })
+
+# ---- Expanded coverage: end-to-end, conservation, branches & edge cases ------
+
+.grafs_e2e_mocks <- function(restrict = "none") {
+  tag <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  prov_rows <- tibble::tribble(
+    ~Province_name, ~Year, ~Item,                ~Irrig_cat,   ~Box,      ~Origin,     ~Destiny,                   ~MgN,
+    "Huesca",       2000L, "Wheat and products", "Rainfed",    "Cropland","Cropland",  "export",                   100,
+    "Huesca",       2000L, "Wheat and products", "Rainfed",    "Cropland","Cropland",  "population_food",           40,
+    "Huesca",       2000L, "Wheat and products", "Rainfed",    "Cropland","Cropland",  "livestock_rum",             30,
+    "Huesca",       2000L, "Flour",              NA_character_,"Cropland","Cropland",  "population_food",           20,
+    "Huesca",       2000L, "Tomatoes",           "Greenhouse", "Cropland","Cropland",  "population_food",           10,
+    "Huesca",       2000L, "Wheat and products", "Rainfed",    "Cropland","Cropland",  "population_food_inedible",   5,
+    "Huesca",       2000L, "Wheat and products", "Rainfed",    "Cropland","Synthetic", "Cropland",                 250,
+    "Huesca",       2000L, "Bovine Meat",        NA_character_,"Livestock","Livestock","population_food",           15,
+    "Huesca",       2000L, "Bovine Meat",        NA_character_,"Livestock","Livestock","population_food_inedible",   3,
+    "Huesca",       2000L, "Bovine Meat",        NA_character_,"Livestock","Livestock","export",                     5,
+    "Huesca",       2000L, "Wheat and products", NA_character_,"Cropland","People",    "Cropland",                   8,
+    "Teruel",       2000L, "Wheat and products", "Rainfed",    "Cropland","Cropland",  "export",                    50,
+    "Teruel",       2000L, "Wheat and products", "Rainfed",    "Cropland","Synthetic", "Cropland",                  80
+  )
+  spain_rows <- prov_rows |>
+    dplyr::summarise(
+      MgN = sum(.data$MgN),
+      .by = c("Year", "Item", "Irrig_cat", "Box", "Origin", "Destiny")
+    ) |>
+    dplyr::mutate(Province_name = "Spain")
+  flows <- dplyr::bind_rows(prov_rows, spain_rows)
+
+  # Flour splits 75% Rainfed Wheat (15 MgN) + 25% Greenhouse Tomato (5 MgN).
+  sup_prov <- tibble::tribble(
+    ~Province_name, ~Year, ~Item,   ~Name_biomass, ~Irrig_cat,   ~support_n,
+    "Huesca",       2000L, "Flour", "Wheat",       "Rainfed",    15,
+    "Huesca",       2000L, "Flour", "Tomato",      "Greenhouse",  5
+  )
+  sup_nat <- dplyr::mutate(sup_prov, Province_name = "Spain")
+  support <- dplyr::bind_rows(sup_prov, sup_nat)
+
+  n_bal <- tibble::tribble(
+    ~Province_name, ~Year, ~LandUse,     ~Name_biomass, ~Irrig_cat,   ~Area_ygpit_ha, ~Prod_MgN, ~UsedResidue_MgN, ~GrazedWeeds_MgN,
+    "Huesca",       2000L, "Cropland",   "Wheat",       "Rainfed",    1000,           150,       20,               0,
+    "Huesca",       2000L, "Cropland",   "Tomato",      "Greenhouse",   50,            10,        0,               0,
+    "Huesca",       2000L, "Forest_low", "Oak",         NA_character_,2000,            12,        0,               3,
+    "Teruel",       2000L, "Cropland",   "Wheat",       "Rainfed",     500,            50,        5,               0,
+    "Teruel",       2000L, "Forest_low", "Oak",         NA_character_,1000,             5,        0,               0
+  )
+
+  if (restrict == "flows") {
+    flows <- whep::whep_carry_access(flows, tag)
+  }
+  if (restrict == "n_bal") {
+    n_bal <- whep::whep_carry_access(n_bal, tag)
+  }
+
+  list(flows = flows, support = support, n_bal = n_bal)
+}
+
+testthat::test_that("create_grafs_plot_df(example = FALSE) conserves GRAFS balances end-to-end", {
+  m <- .grafs_e2e_mocks()
+  testthat::local_mocked_bindings(
+    .combine_prov_nat_destiny = function(return_support = FALSE) {
+      if (return_support) {
+        list(flows = m$flows, processing_support = m$support)
+      } else {
+        m$flows
+      }
+    },
+    .processing_item_shares = function(...) {
+      tibble::tribble(
+        ~Item,   ~Name_biomass, ~share,
+        "Flour", "Wheat",       1
+      )
+    },
+    whep_read_file = function(alias) {
+      switch(
+        alias,
+        n_balance_ygpit_all = m$n_bal,
+        grafs_crop_categories = tibble::tribble(
+          ~crop_type,      ~Name_biomass,
+          "non_permanent", "Wheat",
+          "horticulture",  "Tomato"
+        ),
+        codes_coefs_items_full = tibble::tribble(
+          ~item,                ~Name_biomass, ~group,
+          "Wheat and products", "Wheat",       "Crop products",
+          "Flour",              "Flour",       "Crop products",
+          "Tomatoes",           "Tomato",      "Crop products",
+          "Bovine Meat",        "Bovine Meat", "Livestock products"
+        ),
+        livestock_prod_ygps = tibble::tribble(
+          ~Province_name, ~Year, ~Livestock_cat, ~Stock_Number,
+          "Huesca",       2000L, "Cattle",       10000
+        ),
+        livestock_units = tibble::tribble(
+          ~Livestock_cat, ~LU_head, ~system,
+          "Cattle",       0.8,      "ruminant"
+        ),
+        population_yg = tibble::tribble(
+          ~Province_name, ~Year, ~Pop_Mpeop_yg,
+          "Huesca",       2000L, 0.22,
+          "Teruel",       2000L, 0.14
+        ),
+        n_excretion_ygs = tibble::tribble(
+          ~Year, ~Province_name, ~Livestock_cat, ~N_excr_MgN,
+          2000L, "Huesca",       "Cattle",       40,
+          2000L, "Teruel",       "Cattle",       10
+        )
+      )
+    },
+    .package = "whep"
+  )
+
+  # Invalid method_crop_allocation aborts loudly.
+  testthat::expect_error(
+    whep::create_grafs_plot_df(
+      example = FALSE,
+      method_crop_allocation = "unknown_method"
+    )
+  )
+
+  out_po <- whep::create_grafs_plot_df(
+    example = FALSE,
+    method_crop_allocation = "processing_origin"
+  )
+  testthat::expect_identical(
+    unique(out_po$method_crop_allocation),
+    "processing_origin"
+  )
+  testthat::expect_false(vctrs::vec_duplicate_any(out_po[c(
+    "province",
+    "year",
+    "label"
+  )]))
+
+  num <- function(df, prov, lbl) {
+    as.numeric(df$data[df$province == prov & df$label == lbl])
+  }
+  txt <- function(df, prov, lbl) {
+    df$data[df$province == prov & df$label == lbl]
+  }
+
+  # Exact Huesca GRAFS conservation (all N values rescaled MgN -> GgN / 1000):
+  # Cropland total = 100 + (40 + 20 + 10) + 30 + 5 = 205 MgN = 0.205 GgN.
+  # Crop types: NPErN = (175 + 15) / 1000 = 0.190; GREHN = (10 + 5) / 1000 = 0.015.
+  testthat::expect_equal(num(out_po, "Huesca", "{CRPLNDTOTN}"), 0.205)
+  testthat::expect_equal(num(out_po, "Huesca", "{NPErN}"), 0.190)
+  testthat::expect_equal(num(out_po, "Huesca", "{GREHN}"), 0.015)
+  testthat::expect_equal(
+    num(out_po, "Huesca", "{NPErN}") + num(out_po, "Huesca", "{GREHN}"),
+    num(out_po, "Huesca", "{CRPLNDTOTN}")
+  )
+  # Cropland surplus = (250 - 205) / 1000 = 0.045 GgN.
+  testthat::expect_equal(num(out_po, "Huesca", "{CROP_SURPLUS}"), 0.045)
+  # Livestock gaseous loss = (30 - (15 + 3 + 5)) / 1000 = 0.007 GgN.
+  testthat::expect_equal(num(out_po, "Huesca", "{LIVGASLOSS}"), 0.007)
+  # Wastewater = ((40 + 20 + 10 + 15) - 8) / 1000 = 0.077 GgN.
+  testthat::expect_equal(num(out_po, "Huesca", "{WASTEWATER}"), 0.077)
+  # Non-N labels stay unscaled (population, width, province/year text).
+  testthat::expect_equal(num(out_po, "Huesca", "{POPULATIONM}"), 0.22)
+  testthat::expect_identical(txt(out_po, "Huesca", "{WIDTH_MAX}"), "1500")
+  testthat::expect_identical(txt(out_po, "Huesca", "{PROVINCE_NAME}"), "Huesca")
+  testthat::expect_identical(txt(out_po, "Huesca", "{YEAR}"), "2000")
+
+  # Spain totals sum provincial values for missing_labels without rescaling twice.
+  testthat::expect_equal(num(out_po, "Spain", "{POPULATIONM}"), 0.36)
+  testthat::expect_equal(num(out_po, "Spain", "{FORN}"), 0.020)
+  testthat::expect_equal(num(out_po, "Spain", "{AN_LS}"), 0.050)
+  testthat::expect_equal(num(out_po, "Spain", "{CRPLNDTOTN}"), 0.255)
+
+  # pooled_equal routes Flour 100% to Rainfed Wheat (no greenhouse split).
+  out_pe <- whep::create_grafs_plot_df(
+    example = FALSE,
+    method_crop_allocation = "pooled_equal"
+  )
+  testthat::expect_identical(
+    unique(out_pe$method_crop_allocation),
+    "pooled_equal"
+  )
+  testthat::expect_equal(num(out_pe, "Huesca", "{NPErN}"), 0.195)
+  testthat::expect_equal(num(out_pe, "Huesca", "{GREHN}"), 0.010)
+  testthat::expect_equal(
+    num(out_pe, "Huesca", "{NPErN}") + num(out_pe, "Huesca", "{GREHN}"),
+    num(out_pe, "Huesca", "{CRPLNDTOTN}")
+  )
+})
+
+testthat::test_that("create_grafs_plot_df(example = FALSE) carries restricted provenance from flows and n_balance", {
+  for (which_r in c("flows", "n_bal")) {
+    m <- .grafs_e2e_mocks(restrict = which_r)
+    testthat::local_mocked_bindings(
+      .combine_prov_nat_destiny = function(return_support = FALSE) {
+        list(flows = m$flows, processing_support = m$support)
+      },
+      whep_read_file = function(alias) {
+        switch(
+          alias,
+          n_balance_ygpit_all = m$n_bal,
+          grafs_crop_categories = tibble::tribble(
+            ~crop_type,      ~Name_biomass,
+            "non_permanent", "Wheat",
+            "horticulture",  "Tomato"
+          ),
+          codes_coefs_items_full = tibble::tribble(
+            ~item,                ~Name_biomass, ~group,
+            "Wheat and products", "Wheat",       "Crop products",
+            "Flour",              "Flour",       "Crop products",
+            "Tomatoes",           "Tomato",      "Crop products",
+            "Bovine Meat",        "Bovine Meat", "Livestock products"
+          ),
+          livestock_prod_ygps = tibble::tribble(
+            ~Province_name, ~Year, ~Livestock_cat, ~Stock_Number,
+            "Huesca",       2000L, "Cattle",       10000
+          ),
+          livestock_units = tibble::tribble(
+            ~Livestock_cat, ~LU_head, ~system,
+            "Cattle",       0.8,      "ruminant"
+          ),
+          population_yg = tibble::tribble(
+            ~Province_name, ~Year, ~Pop_Mpeop_yg,
+            "Huesca",       2000L, 0.22
+          ),
+          n_excretion_ygs = tibble::tribble(
+            ~Year, ~Province_name, ~Livestock_cat, ~N_excr_MgN,
+            2000L, "Huesca",       "Cattle",       40
+          )
+        )
+      },
+      .package = "whep"
+    )
+    out <- whep::create_grafs_plot_df(
+      example = FALSE,
+      method_crop_allocation = "processing_origin"
+    )
+    testthat::expect_identical(whep::whep_data_access(out), "restricted")
+  }
+})
+
+testthat::test_that(".combine_prov_nat_destiny and .grafs_destiny_bundle assemble provincial and Spain rows", {
+  # return_support = FALSE drops any Spain row from prov and binds national.
+  testthat::local_mocked_bindings(
+    create_n_prov_destiny = function() {
+      tibble::tribble(
+        ~year, ~province_name, ~item,   ~irrig_cat, ~box,      ~origin,    ~destiny, ~mg_n,
+        2000L, "Huesca",       "Wheat", "Rainfed",  "Cropland","Cropland", "export", 10,
+        2000L, "Spain",        "Wheat", "Rainfed",  "Cropland","Cropland", "export", 999
+      )
+    },
+    create_n_nat_destiny = function() {
+      tibble::tribble(
+        ~year, ~province_name, ~item,   ~irrig_cat, ~box,      ~origin,    ~destiny, ~mg_n,
+        2000L, "National",     "Wheat", "Rainfed",  "Cropland","Cropland", "export", 25
+      )
+    },
+    .package = "whep"
+  )
+  combined <- whep:::.combine_prov_nat_destiny(return_support = FALSE)
+  testthat::expect_identical(combined$Province_name, c("Huesca", "Spain"))
+  testthat::expect_equal(combined$MgN, c(10, 25))
+
+  # return_support = TRUE delegates to .grafs_destiny_bundle(), excluding
+  # "National" from provincial flows and summing support_n into "Spain".
+  testthat::local_mocked_bindings(
+    .build_n_prov_destiny_raw = function(return_support = FALSE) {
+      list(
+        flows = tibble::tribble(
+          ~province_name, ~year, ~item,   ~irrig_cat, ~box,      ~origin,    ~destiny,          ~mg_n,
+          "Huesca",       2000L, "Wheat", "Rainfed",  "Cropland","Cropland", "population_food", 100,
+          "Teruel",       2000L, "Wheat", "Rainfed",  "Cropland","Cropland", "population_food",  50,
+          "National",     2000L, "Wheat", "Rainfed",  "Cropland","Cropland", "population_food", 150
+        ),
+        processing_support = tibble::tribble(
+          ~Province_name, ~Year, ~Item,   ~Name_biomass, ~Irrig_cat, ~support_n,
+          "Huesca",       2000L, "Flour", "Wheat",       "Rainfed",  10,
+          "Teruel",       2000L, "Flour", "Wheat",       "Rainfed",   5
+        )
+      )
+    },
+    .assemble_n_nat_destiny = function(raw_flows) {
+      dplyr::filter(raw_flows, .data$province_name == "National")
+    },
+    .split_food_inedible_loss = function(df) df,
+    .package = "whep"
+  )
+  bundle <- whep:::.combine_prov_nat_destiny(return_support = TRUE)
+  testthat::expect_setequal(
+    bundle$flows$Province_name,
+    c("Huesca", "Teruel", "Spain")
+  )
+  testthat::expect_equal(
+    bundle$flows$MgN[bundle$flows$Province_name == "Spain"],
+    150
+  )
+  testthat::expect_equal(
+    bundle$processing_support$support_n[
+      bundle$processing_support$Province_name == "Spain"
+    ],
+    15
+  )
+})
+
+testthat::test_that(".assemble_grafs_df drops NA keys, handles empty inputs, and carries access", {
+  tag <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  comp_a <- tibble::tribble(
+    ~province,     ~year, ~label,    ~data, ~align,
+    "Huesca",      2000L, "{FORN}",  2000,  "R",
+    "Teruel",      2000L, "{FORN}",  1000,  "R",
+    NA_character_, 2000L, "{FORN}",  9999,  "R",
+    "Huesca",      NA,    "{FORN}",  9999,  "R"
+  )
+  comp_b <- whep::whep_carry_access(
+    tibble::tribble(
+      ~province, ~year, ~label,          ~data,  ~align,
+      "Huesca",  2000L, "{POPULATIONM}", "0.22", "L"
+    ),
+    tag
+  )
+  out <- whep:::.assemble_grafs_df(list(a = comp_a, b = comp_b))
+  testthat::expect_false(anyNA(out$province))
+  testthat::expect_false(anyNA(out$year))
+  testthat::expect_identical(whep::whep_data_access(out), "restricted")
+  # FORN rescaled (/ 1000) and summed into Spain = 2 + 1 = 3.
+  testthat::expect_equal(
+    as.numeric(out$data[out$province == "Spain" & out$label == "{FORN}"]),
+    3
+  )
+  testthat::expect_true(all(out$arrowColor == ""))
+
+  empty_c <- whep::whep_carry_access(
+    tibble::tibble(
+      province = character(),
+      year = integer(),
+      label = character(),
+      data = numeric(),
+      align = character()
+    ),
+    tag
+  )
+  out_empty <- whep:::.assemble_grafs_df(list(a = empty_c))
+  testthat::expect_identical(nrow(out_empty), 0L)
+  testthat::expect_identical(
+    names(out_empty),
+    c("province", "year", "label", "data", "align", "arrowColor")
+  )
+  testthat::expect_identical(whep::whep_data_access(out_empty), "restricted")
+})
+
+testthat::test_that(".create_n_import_df covers all import, dairy, egg, fish, and grass soil-input branches", {
+  testthat::local_mocked_bindings(
+    whep_read_file = function(alias) {
+      tibble::tribble(
+        ~item,                    ~group,
+        "Milk - Excluding Butter","Livestock products",
+        "Eggs",                   "Livestock products",
+        "Marine fish",            "Fish",
+        "Barley",                 "Primary crops"
+      )
+    },
+    .package = "whep"
+  )
+  tag <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  prov <- whep::whep_carry_access(
+    tibble::tribble(
+      ~Province_name, ~Year, ~Item,                    ~Irrig_cat,   ~Box,                         ~Origin,      ~Destiny,                      ~MgN,
+      "Huesca",       2000L, "Milk - Excluding Butter",NA_character_,"Livestock",                  "Outside",    "population_food",             10,
+      "Huesca",       2000L, "Eggs",                   NA_character_,"Livestock",                  "Outside",    "population_food",              4,
+      "Huesca",       2000L, "Marine fish",            NA_character_,"Fish",                       "Outside",    "population_food",              6,
+      "Huesca",       2000L, "Barley",                 NA_character_,"Cropland",                   "Outside",    "livestock_mono",              12,
+      "Huesca",       2000L, "Holm oak",               NA_character_,NA_character_,                "Outside",    "livestock_rum",                3,
+      "Huesca",       2000L, "Fallow",                 NA_character_,NA_character_,                "Livestock",  "Cropland",                    20,
+      "Huesca",       2000L, "Unlisted item",          NA_character_,"semi_natural_agroecosystems","Livestock",  "semi_natural_agroecosystems",  7,
+      "Huesca",       2000L, "Unlisted item",          NA_character_,"semi_natural_agroecosystems","Deposition", "semi_natural_agroecosystems",  5,
+      "Huesca",       2000L, "Unlisted item",          NA_character_,"semi_natural_agroecosystems","Fixation",   "semi_natural_agroecosystems",  9,
+      "Huesca",       2000L, "Unlisted item",          NA_character_,"semi_natural_agroecosystems","Synthetic",  "semi_natural_agroecosystems",  2,
+      "Teruel",       2000L, "Eggs",                   NA_character_,"Livestock",                  "Outside",    "population_food",              1
+    ),
+    tag
+  )
+  out <- whep:::.create_n_import_df(prov)
+  testthat::expect_identical(whep::whep_data_access(out), "restricted")
+
+  pick <- function(p, l) {
+    out$data[out$province == p & out$label == l]
+  }
+  testthat::expect_equal(pick("Huesca", "{IMPHUMMILK}"), 10)
+  testthat::expect_equal(pick("Huesca", "{IMPHUMANEGGS}"), 4)
+  testthat::expect_equal(pick("Huesca", "{IMPHUMFISH}"), 6)
+  testthat::expect_equal(pick("Huesca", "{IMPHMANA}"), 20)
+  testthat::expect_equal(pick("Huesca", "{IMPORT_ANIMALCR_MONOG}"), 12)
+  testthat::expect_equal(pick("Huesca", "{IMPORT_ANIMALCR_RUM}"), 3)
+  testthat::expect_equal(pick("Huesca", "{IMPORT_ANIMALCR}"), 15)
+  testthat::expect_equal(pick("Huesca", "{LIVESTOCK_TO_CROPS}"), 20)
+  testthat::expect_equal(pick("Huesca", "{LIVESTOCK_TO_GRASS}"), 7)
+  testthat::expect_equal(pick("Huesca", "{OXDEPGRASS}"), 5)
+  testthat::expect_equal(pick("Huesca", "{FIXGR}"), 9)
+  testthat::expect_equal(pick("Huesca", "{SYF_GRASS}"), 2)
+  testthat::expect_equal(pick("Huesca", "{FIX_DEP_GRASS}"), 14)
+  # Grid completion zero-fills labels absent in Teruel.
+  testthat::expect_equal(pick("Teruel", "{IMPHUMMILK}"), 0)
+  testthat::expect_equal(pick("Teruel", "{IMPHUMANEGGS}"), 1)
+})
+
+testthat::test_that(".create_land_area_df, .create_n_input_df, and .complete_grafs_crop_types cover edge paths", {
+  tag <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  nb <- whep::whep_carry_access(
+    tibble::tribble(
+      ~Province_name, ~Year, ~LandUse,     ~Name_biomass, ~Irrig_cat,   ~Area_ygpit_ha, ~Prod_MgN, ~UsedResidue_MgN, ~GrazedWeeds_MgN,
+      "Huesca",       2000L, "Cropland",   "Olive",       "Irrigated",  1000,           10,        2,                1,
+      "Huesca",       2000L, "Cropland",   "Olive",       "Rainfed",    2000,            5,        1,                0,
+      "Huesca",       2000L, "Cropland",   "Tomato",      "Irrigated",   500,            8,        2,                0,
+      "Huesca",       2000L, "Cropland",   "Tomato",      "Rainfed",     250,            3,        1,                0,
+      "Huesca",       2000L, "Cropland",   "Wheat",       "Irrigated",  3000,           20,        5,                0,
+      "Huesca",       2000L, "Cropland",   "Wheat",       "Rainfed",    4000,           15,        3,                0,
+      "Huesca",       2000L, "Dehesa",     "Oak",         NA_character_,5000,            6,        0,                4
+    ),
+    tag
+  )
+  area_out <- whep:::.create_land_area_df(
+    nb,
+    forest_land = c("Forest_low", "Forest_high", "Dehesa"),
+    permanent_biomass = "Olive",
+    horticulture_biomass = "Tomato",
+    non_permanent_biomass = "Wheat"
+  )
+  testthat::expect_identical(nrow(area_out), 17L)
+  testthat::expect_identical(whep::whep_data_access(area_out), "restricted")
+  ap <- function(l) area_out$data[area_out$label == l]
+  testthat::expect_equal(ap("{FORha}"), 5000)
+  testthat::expect_equal(ap("{FORMha}"), 5000 / 1e6)
+  testthat::expect_equal(ap("{FORN}"), 10)
+  testthat::expect_equal(ap("{HORiN}"), 10)
+  testthat::expect_equal(ap("{HORrN}"), 4)
+  testthat::expect_equal(ap("{PERiMha}"), ap("{PERiha}") / 1e6)
+  testthat::expect_equal(ap("{PERrMha}"), ap("{PERrha}") / 1e6)
+  testthat::expect_equal(ap("{NPEiMha}"), ap("{NPEiha}") / 1e6)
+  testthat::expect_equal(ap("{NPErMha}"), ap("{NPErha}") / 1e6)
+
+  # Non-matching LandUse yields 0-row schema preserving restricted provenance.
+  area_empty <- whep:::.create_land_area_df(
+    dplyr::mutate(nb, LandUse = "Urban"),
+    forest_land = c("Forest_low", "Forest_high", "Dehesa"),
+    permanent_biomass = "Olive",
+    horticulture_biomass = "Tomato",
+    non_permanent_biomass = "Wheat"
+  )
+  testthat::expect_identical(nrow(area_empty), 0L)
+  testthat::expect_identical(whep::whep_data_access(area_empty), "restricted")
+
+  # .create_n_input_df with 0-row n_balance still emits {GREHN} from destiny.
+  pd_gh <- whep::whep_carry_access(
+    tibble::tribble(
+      ~Province_name, ~Year, ~Origin,    ~Irrig_cat,   ~Destiny,          ~MgN,
+      "Huesca",       2000L, "Cropland", "Greenhouse", "population_food", 14
+    ),
+    tag
+  )
+  inp_empty_nb <- whep:::.create_n_input_df(nb[0L, ], pd_gh)
+  testthat::expect_identical(inp_empty_nb$label, "{GREHN}")
+  testthat::expect_equal(inp_empty_nb$data, 14)
+  testthat::expect_identical(whep::whep_data_access(inp_empty_nb), "restricted")
+
+  # .complete_grafs_crop_types keeps an explicit Chicory roots entry intact.
+  existing_lu <- tibble::tibble(
+    Name_biomass = "Chicory roots",
+    crop_type = "permanent"
+  )
+  kept_lu <- whep:::.complete_grafs_crop_types(existing_lu)
+  testthat::expect_identical(kept_lu, existing_lu)
+  filled_lu <- whep:::.complete_grafs_crop_types(
+    tibble::tibble(Name_biomass = "Wheat", crop_type = "non_permanent")
+  )
+  testthat::expect_true("Chicory roots" %in% filled_lu$Name_biomass)
+})
+
+testthat::test_that(".allocate_processing_origin, .crop_origin_shares, and .create_crop_type_n_df guard errors and conserve mass", {
+  targets <- tibble::tribble(
+    ~Province_name, ~Year, ~Item,   ~Irrig_cat,   ~MgN,
+    "Huesca",       2020L, "Flour", NA_character_, 12,
+    "Huesca",       2020L, "Straw", "Rainfed",      8
+  )
+  support <- tibble::tribble(
+    ~Province_name, ~Year, ~Item,   ~Name_biomass, ~Irrig_cat, ~support_n,
+    "Huesca",       2020L, "Flour", "Wheat",       "Rainfed",  3,
+    "Huesca",       2020L, "Flour", "Maize",       "Irrigated",1,
+    "Huesca",       2020L, "Straw", "Wheat",       "Rainfed",  4,
+    "Huesca",       2020L, "Straw", "Maize",       "Irrigated",4
+  )
+
+  # NULL support aborts with whep_grafs_missing_support.
+  testthat::expect_error(
+    whep:::.allocate_processing_origin(targets, NULL),
+    class = "whep_grafs_missing_support"
+  )
+
+  # Zero total support_n produces NaN share -> aborts for positive MgN.
+  zero_sup <- dplyr::mutate(support, support_n = 0)
+  testthat::expect_error(
+    whep:::.allocate_processing_origin(targets, zero_sup),
+    class = "whep_grafs_missing_support"
+  )
+
+  # Mixed unknown + known Irrig_cat targets allocate simultaneously and conserve
+  # exact total MgN (12 + 8 = 20).
+  alloc <- whep:::.allocate_processing_origin(targets, support)
+  testthat::expect_equal(sum(alloc$MgN), 20)
+  testthat::expect_equal(alloc$MgN[alloc$Item == "Straw"], 8)
+  testthat::expect_identical(alloc$Irrig_cat[alloc$Item == "Straw"], "Rainfed")
+
+  # Empty targets & empty support return valid 0-row schemas; provenance stays.
+  tag <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  alloc_empty <- whep:::.allocate_processing_origin(targets[0L, ], support)
+  testthat::expect_identical(nrow(alloc_empty), 0L)
+  testthat::expect_true("Name_biomass" %in% names(alloc_empty))
+  sh_empty <- whep:::.crop_origin_shares(support[0L, ], FALSE)
+  testthat::expect_identical(nrow(sh_empty), 0L)
+  testthat::expect_true("share" %in% names(sh_empty))
+  sh_r <- whep:::.crop_origin_shares(
+    whep::whep_carry_access(support, tag),
+    FALSE
+  )
+  testthat::expect_identical(whep::whep_data_access(sh_r), "restricted")
+
+  # Unclassified processed crop origin & primary crop with missing Irrig_cat
+  # both abort under processing_origin.
+  testthat::local_mocked_bindings(
+    whep_read_file = function(...) {
+      tibble::tribble(
+        ~item,   ~Name_biomass,
+        "Flour", "Flour",
+        "Wheat", "Wheat"
+      )
+    },
+    .package = "whep"
+  )
+  nb <- tibble::tibble(
+    Province_name = "Huesca",
+    Year = 2020L,
+    LandUse = "Cropland",
+    Name_biomass = "Wheat",
+    Irrig_cat = "Rainfed",
+    Prod_MgN = 10,
+    UsedResidue_MgN = 0,
+    GrazedWeeds_MgN = 0
+  )
+  lookup <- tibble::tibble(Name_biomass = "Wheat", crop_type = "non_permanent")
+
+  bad_proc_flows <- tibble::tibble(
+    Province_name = "Huesca",
+    Year = 2020L,
+    Item = "Flour",
+    Irrig_cat = NA_character_,
+    Origin = "Cropland",
+    Destiny = "export",
+    MgN = 10
+  )
+  bad_proc_sup <- tibble::tibble(
+    Province_name = "Huesca",
+    Year = 2020L,
+    Item = "Flour",
+    Name_biomass = "UnknownCrop",
+    Irrig_cat = "Rainfed",
+    support_n = 10
+  )
+  testthat::expect_error(
+    whep:::.create_crop_type_n_df(
+      bad_proc_flows,
+      lookup,
+      nb,
+      bad_proc_sup,
+      "processing_origin"
+    ),
+    class = "whep_grafs_missing_support"
+  )
+
+  # Primary crop with Irrig_cat = NA is caught by .check_crop_type_coverage().
+  bad_prim_flows <- tibble::tibble(
+    Province_name = "Huesca",
+    Year = 2020L,
+    Item = "Wheat",
+    Irrig_cat = NA_character_,
+    Origin = "Cropland",
+    Destiny = "export",
+    MgN = 10
+  )
+  testthat::expect_error(
+    whep:::.create_crop_type_n_df(
+      bad_prim_flows,
+      lookup,
+      nb,
+      support[0L, ],
+      "processing_origin"
+    ),
+    class = "whep_grafs_missing_support"
+  )
+
+  # .compute_residue_shares excludes Greenhouse from denominator so shares sum
+  # strictly to 1 across the 4 tracked crop-type/irrigation categories.
+  nb_gh <- tibble::tribble(
+    ~Province_name, ~Year, ~LandUse,   ~Name_biomass, ~Irrig_cat,   ~UsedResidue_MgN,
+    "Huesca",       2020L, "Cropland", "Wheat",       "Irrigated",  30,
+    "Huesca",       2020L, "Cropland", "Wheat",       "Rainfed",    70,
+    "Huesca",       2020L, "Cropland", "Wheat",       "Greenhouse", 999
+  )
+  rs <- whep:::.compute_residue_shares(nb_gh, lookup)
+  testthat::expect_equal(sum(rs$share), 1)
+  testthat::expect_equal(rs$share[rs$crop_group == "NPEiN"], 0.3)
+  testthat::expect_equal(rs$share[rs$crop_group == "NPErN"], 0.7)
+
+  # .add_national_n_balance returns 0-row input untouched and carries access.
+  nb_r <- whep::whep_carry_access(nb, tag)
+  testthat::expect_identical(nrow(whep:::.add_national_n_balance(nb[0L, ])), 0L)
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.add_national_n_balance(nb_r)),
+    "restricted"
+  )
+})
+
+testthat::test_that(".grafs_province_keys, .grafs_join_support, and .grafs_validate_prov_year handle all aliases and bad inputs", {
+  # All six Spain province spelling aliases resolve in one vectorized call;
+  # an unknown label stays NA in reporting_polity_code with an explicit
+  # unresolved join key.
+  provs <- tibble::tibble(
+    Province_name = c(
+      "Alicante",
+      "Araba",
+      "Castello",
+      "Rioja",
+      "Tenerife",
+      "Valencia",
+      "Atlantis"
+    ),
+    Year = rep.int(2000L, 7L)
+  )
+  keys <- whep:::.grafs_province_keys(provs)
+  testthat::expect_true(all(!is.na(keys$reporting_polity_code[1:6])))
+  testthat::expect_true(all(grepl("^ESP-", keys$reporting_polity_code[1:6])))
+  testthat::expect_true(is.na(keys$reporting_polity_code[7L]))
+  testthat::expect_identical(
+    keys$grafs_geography_key[7L],
+    "unresolved:nitrogen-spain:Atlantis"
+  )
+
+  # Unresolved labels still join deterministically on their explicit key.
+  unres_x <- tibble::tibble(Province_name = "Atlantis", Year = 2000L)
+  unres_y <- tibble::tibble(Province_name = "Atlantis", Year = 2000L, v = 42)
+  testthat::expect_equal(whep:::.grafs_join_support(unres_x, unres_y)$v, 42)
+
+  # 0-row paths for keys and joins.
+  z <- tibble::tibble(Province_name = character(), Year = integer())
+  zk <- whep:::.grafs_province_keys(z)
+  testthat::expect_identical(nrow(zk), 0L)
+  testthat::expect_true(all(
+    c("reporting_polity_code", "grafs_geography_key") %in% names(zk)
+  ))
+  j_x0 <- whep:::.grafs_join_support(z, unres_y)
+  j_y0 <- whep:::.grafs_join_support(
+    unres_x,
+    tibble::tibble(Province_name = character(), Year = integer(), v = numeric())
+  )
+  testthat::expect_identical(nrow(j_x0), 0L)
+  testthat::expect_true(is.na(j_y0$v))
+
+  # Validation aborts with whep_grafs_geography on invalid labels / years.
+  bad_cases <- list(
+    tibble::tibble(Province_name = NA_character_, Year = 2000L),
+    tibble::tibble(Province_name = "", Year = 2000L),
+    tibble::tibble(Province_name = "Huesca", Year = "2000"),
+    tibble::tibble(Province_name = "Huesca", Year = Inf),
+    tibble::tibble(Province_name = "Huesca", Year = 2000.5)
+  )
+  for (bc in bad_cases) {
+    testthat::expect_error(
+      whep:::.grafs_validate_prov_year(bc),
+      class = "whep_grafs_geography"
+    )
+  }
+})
+
+testthat::test_that("GRAFS flow and surplus helpers handle empty inputs, missing sides, and restricted access", {
+  tag <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  empty_pd <- whep::whep_carry_access(
+    tibble::tibble(
+      Province_name = character(),
+      Year = integer(),
+      Item = character(),
+      Irrig_cat = character(),
+      Box = character(),
+      Origin = character(),
+      Destiny = character(),
+      MgN = numeric()
+    ),
+    tag
+  )
+  empty_fl <- whep::whep_carry_access(
+    tibble::tibble(
+      province = character(),
+      year = integer(),
+      label = character(),
+      data = numeric(),
+      align = character()
+    ),
+    tag
+  )
+
+  # Empty inputs return 0 rows and preserve restricted provenance.
+  for (fn in list(
+    whep:::.create_n_flow_df,
+    whep:::.create_livestock_df,
+    whep:::.create_milk_df,
+    whep:::.create_livestock_export_df,
+    whep:::.create_livestock_inedible_df,
+    whep:::.create_crop_losses_df,
+    whep:::.create_processing_losses_df,
+    whep:::.create_livestock_total_df,
+    whep:::.create_livestock_surplus_df
+  )) {
+    inp <- if (identical(fn, whep:::.create_livestock_surplus_df)) {
+      empty_fl
+    } else {
+      empty_pd
+    }
+    res <- fn(inp)
+    testthat::expect_identical(nrow(res), 0L)
+    testthat::expect_identical(whep::whep_data_access(res), "restricted")
+  }
+
+  # .create_cropland_total_df: 0-row, Spain-only, and string-numeric data.
+  ct0 <- whep:::.create_cropland_total_df(empty_fl, empty_fl)
+  testthat::expect_identical(nrow(ct0), 0L)
+  testthat::expect_identical(whep::whep_data_access(ct0), "restricted")
+  ct_str <- whep:::.create_cropland_total_df(
+    tibble::tibble(
+      province = "Spain",
+      year = 2000L,
+      label = "{CROP_EXPORT}",
+      data = "42.5",
+      align = "L"
+    ),
+    tibble::tibble(
+      province = "Spain",
+      year = 2000L,
+      label = "{CRP_PROCLOSS}",
+      data = "7.5",
+      align = "L"
+    )
+  )
+  testthat::expect_equal(ct_str$data, 50)
+  testthat::expect_identical(ct_str$province, "Spain")
+
+  # Missing-side surpluses produce exact signed residuals: outputs-only gives
+  # negative surplus, inputs-only gives positive surplus.
+  grass_out_only <- tibble::tribble(
+    ~Province_name, ~Year, ~Origin,                       ~Destiny,        ~MgN,
+    "Huesca",       2000L, "semi_natural_agroecosystems", "livestock_rum", 18
+  )
+  ls_neg <- whep:::.create_land_surplus_df(grass_out_only)
+  testthat::expect_identical(ls_neg$label, "{GRASS_SURPLUS}")
+  testthat::expect_equal(ls_neg$data, -18)
+
+  lv_out_only <- tibble::tibble(
+    province = "Huesca",
+    year = 2000L,
+    label = "{LIVESTOCK_EXPORTED}",
+    data = 9,
+    align = "L"
+  )
+  lv_neg <- whep:::.create_livestock_surplus_df(lv_out_only)
+  testthat::expect_equal(lv_neg$data, -9)
+
+  # .combine_and_finalize_df on all-empty inputs keeps schema and provenance.
+  cf0 <- whep:::.combine_and_finalize_df(
+    empty_fl,
+    empty_fl,
+    empty_fl,
+    empty_fl,
+    empty_fl,
+    empty_fl,
+    empty_fl,
+    empty_fl,
+    empty_fl,
+    empty_fl
+  )
+  testthat::expect_identical(nrow(cf0), 0L)
+  testthat::expect_identical(whep::whep_data_access(cf0), "restricted")
+
+  # .add_spain_totals with no matching missing_labels returns input unchanged.
+  no_miss <- tibble::tibble(
+    province = "Huesca",
+    year = 2000L,
+    label = "{CROP_EXPORT}",
+    data = "10",
+    align = "L",
+    arrowColor = ""
+  )
+  testthat::expect_identical(whep:::.add_spain_totals(no_miss), no_miss)
+
+  # .create_livestock_lu_df and .create_animal_losses_df tolerate 0-row pins.
+  testthat::local_mocked_bindings(
+    whep_read_file = function(alias) {
+      if (alias == "livestock_prod_ygps") {
+        return(tibble::tibble(
+          Province_name = character(),
+          Year = integer(),
+          Livestock_cat = character(),
+          Stock_Number = numeric()
+        ))
+      }
+      if (alias == "livestock_units") {
+        return(tibble::tibble(
+          Livestock_cat = "Cattle",
+          LU_head = 0.8,
+          system = "ruminant"
+        ))
+      }
+      tibble::tibble(
+        Year = integer(),
+        Province_name = character(),
+        Livestock_cat = character(),
+        N_excr_MgN = numeric()
+      )
+    },
+    .package = "whep"
+  )
+  testthat::expect_identical(nrow(whep:::.create_livestock_lu_df()), 0L)
+  testthat::expect_identical(
+    nrow(whep:::.create_animal_losses_df(empty_pd)),
+    0L
+  )
+})
