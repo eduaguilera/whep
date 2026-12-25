@@ -533,6 +533,7 @@ reference:
   - polity_coverage_gaps
   - polity_mapping_provenance
   - diagnose_containment_overlap
+  - diagnose_reused_iso3_partitions
   - add_area_code
   - add_area_name
   - get_polity_geometries

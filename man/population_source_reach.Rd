@@ -4,7 +4,11 @@
 \alias{population_source_reach}
 \title{Report which areas a present-day-ISO3 population source can reach.}
 \usage{
-population_source_reach(iso3_codes, crosswalk = NULL)
+population_source_reach(
+  iso3_codes,
+  crosswalk = NULL,
+  reused_iso3_policy = c("stop_at_iso3", "descend_partition")
+)
 }
 \arguments{
 \item{iso3_codes}{Character vector of the present-day ISO3 codes the
@@ -13,6 +17,12 @@ population source publishes, e.g. \code{unique(read_wpp_population()$iso3c)}.}
 \item{crosswalk}{Optional crosswalk overriding \link{polity_area_crosswalk}, for
 testing. May be a pure \code{polity_code}-keyed table (such as \link{polities})
 without numeric area columns.}
+
+\item{reused_iso3_policy}{How the successor walk treats a polity that reuses
+one of its own direct successors' ISO3 codes (#933): \code{"stop_at_iso3"}
+(default, legacy behavior stopping on the first reachable ISO3) or
+\code{"descend_partition"} (expanding reused-ISO3 partition nodes into their
+direct successors).}
 }
 \value{
 A tibble with one row per \code{polity_code} reporting period (plus
@@ -73,4 +83,7 @@ of its own.
 }
 \examples{
 population_source_reach(c("BEL", "LUX", "CZE", "SVK", "CUW"))
+}
+\seealso{
+\code{\link[=diagnose_reused_iso3_partitions]{diagnose_reused_iso3_partitions()}}
 }

@@ -8,7 +8,8 @@ read_wpp_population(
   years = NULL,
   by = c("total", "age_sex"),
   data = NULL,
-  dir = NULL
+  dir = NULL,
+  polity_resolution = c("crosswalk", "polities")
 )
 }
 \arguments{
@@ -24,12 +25,18 @@ the tests so the whole path stays offline.}
 
 \item{dir}{Optional directory holding the WPP CSV,
 \code{WPP2024_PopulationByAge5GroupSex_Medium.csv.gz}.}
+
+\item{polity_resolution}{How WPP \verb{(iso3c, year)} rows resolve to
+\code{polity_code} (#933): \code{"crosswalk"} (default, legacy behavior routing
+through \link{polity_area_crosswalk}, which drops non-FAOSTAT territories such
+as Kosovo \code{XKX}) or \code{"polities"} (falls back to \link{polities} by \code{iso3_code}
+for crosswalk-unmapped codes, translating UN WPP \code{XKX} to \code{KOS} so Kosovo
+resolves to \code{KOS-2008-2025} while preserving crosswalk pre-split mappings).}
 }
 \value{
 A tibble with \code{year}, \code{polity_code}, \code{iso3c}, \code{population} (persons)
 and, for \code{by = "age_sex"}, \code{age_start}, \code{age_span} and \code{sex} (\code{"m"} /
-\code{"f"}). ISO3 codes the crosswalk does not resolve to a polity are
-dropped and named.
+\code{"f"}). ISO3 codes that still resolve to no polity are dropped and named.
 }
 \description{
 Reads the UN WPP 2024 medium-variant population by five-year age group and
