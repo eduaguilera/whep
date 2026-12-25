@@ -513,7 +513,7 @@ get_arable_permanent_land <- function(
     .(luh2_ha = sum(Area_Mha, na.rm = TRUE) * 1e6),
     by = .(polity_code, year = as.integer(year))
   ]
-  .app_dt_to_tibble(out)
+  whep_carry_access(.app_dt_to_tibble(out), dt, luh2_data)
 }
 
 # The `luh2-areas` rows for `states`, with `year` and `polity_code` attached at
@@ -550,9 +550,9 @@ get_arable_permanent_land <- function(
       polity_code = as.character(polity_code),
       year = as.integer(year)
     )]
-    return(out[!is.na(polity_code)])
+    return(whep_carry_access(out[!is.na(polity_code)], raw))
   }
-  .luh2_bridge_iso3c_polity(sub)
+  whep_carry_access(.luh2_bridge_iso3c_polity(sub), raw)
 }
 
 # Refuse a `Land_Use` vocabulary that no longer carries the states a LUH2
@@ -2185,10 +2185,10 @@ check_arable_composition <- function(
 # the term's hectares per polity-year; a polity-year missing from it, or
 # carrying a non-positive value, counts as absent.
 .term_coverage <- function(panel, present, term) {
-  p_dt <- data.table::data.table(
+  p_dt <- unique(data.table::data.table(
     year = panel[["year"]],
     polity_code = panel[["polity_code"]]
-  )
+  ))
   n_p <- nrow(p_dt)
   if (n_p == 0L) {
     return(.arable_composition_proto())
@@ -2222,6 +2222,7 @@ check_arable_composition <- function(
 
   term_first <- rep.int(NA_integer_, n_pol)
   term_last <- rep.int(NA_integer_, n_pol)
+  last_row <- rep.int(NA_integer_, n_pol)
   n_present <- integer(n_pol)
   pos_rows <- which(has_term)
   if (length(pos_rows) > 0L) {
@@ -2232,11 +2233,15 @@ check_arable_composition <- function(
     last_pos <- !duplicated(p_idx, fromLast = TRUE)
     term_first[p_idx[first_pos]] <- pos_yr[first_pos]
     term_last[p_idx[last_pos]] <- pos_yr[last_pos]
+    last_row[p_idx[last_pos]] <- pos_rows[last_pos]
   }
   n_absent <- panel_n - n_present
   never_present <- is.na(term_last)
   broken <- !never_present & term_last < panel_last
-  break_year <- data.table::fifelse(broken, term_last + 1L, NA_integer_)
+  break_year <- rep.int(NA_integer_, n_pol)
+  if (any(broken)) {
+    break_year[broken] <- p_yr[last_row[broken] + 1L]
+  }
 
   tibble::new_tibble(
     list(
@@ -2522,7 +2527,7 @@ check_arable_composition <- function(
   dt <- dt[
     as.integer(item_code) == 6633L &
       element == "Area" &
-      unit %in% c("1000 ha", "1000 Ha", "1000ha")
+      .rl_unit_key(unit) == .rl_unit_key("1000 ha")
   ]
   if (isTRUE(official_only)) {
     dt <- dt[!is.na(flag) & flag == "A"]

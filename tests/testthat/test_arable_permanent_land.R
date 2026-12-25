@@ -2038,3 +2038,124 @@ testthat::test_that("unsupported_target uncertainty, legacy carry_forward uncert
     integer(0L)
   )
 })
+
+# Regression tests for mechanical bugs (sparse break_year, LUH2 provenance,
+# FAO 6633 unit normalization) ------------------------------------------------
+
+testthat::test_that("check_arable_composition picks first panel year after term_last_year on sparse panels", {
+  # Bug 8: .term_coverage() must pick min(panel_years[panel_years > term_last]),
+  # never fabricate term_last + 1L off-panel.
+  items <- tibble::tribble(
+    ~item_cbs_code, ~Herb_Woody,
+    2511L,          "Herbaceous",
+    2003L,          "Herbaceous"
+  )
+  ext_sparse <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~impact_u, ~temp_grassland_source,
+    2010L, "ESP-1939-2025", 2003L,          100,       "fao_6633_official",
+    2010L, "ESP-1939-2025", 2511L,          900,       "fao_6633_official",
+    2015L, "ESP-1939-2025", 2003L,          100,       "absent",
+    2015L, "ESP-1939-2025", 2511L,          900,       "absent",
+    2020L, "ESP-1939-2025", 2511L,          1000,      "absent",
+    2018L, "FRA-1871-2025", 2003L,          150,       "fao_6633_official",
+    2018L, "FRA-1871-2025", 2511L,          850,       "fao_6633_official",
+    2019L, "FRA-1871-2025", 2511L,          1000,      "fao_6633_official",
+    2020L, "FRA-1871-2025", 2511L,          1000,      "fao_6633_official"
+  )
+  comp <- whep::check_arable_composition(ext_sparse, items_prod_full = items)
+
+  esp_fod <- comp[
+    comp$polity_code == "ESP-1939-2025" & comp$term == "fodder",
+  ]
+  testthat::expect_true(esp_fod$broken)
+  testthat::expect_identical(esp_fod$term_last_year, 2015L)
+  testthat::expect_identical(esp_fod$break_year, 2020L)
+
+  esp_tg <- comp[
+    comp$polity_code == "ESP-1939-2025" &
+      comp$term == "temp_grassland_netting",
+  ]
+  testthat::expect_true(esp_tg$broken)
+  testthat::expect_identical(esp_tg$term_last_year, 2010L)
+  testthat::expect_identical(esp_tg$break_year, 2015L)
+
+  # Consecutive panel years still match term_last + 1L; unbroken stays NA.
+  fra_fod <- comp[
+    comp$polity_code == "FRA-1871-2025" & comp$term == "fodder",
+  ]
+  testthat::expect_true(fra_fod$broken)
+  testthat::expect_identical(fra_fod$term_last_year, 2018L)
+  testthat::expect_identical(fra_fod$break_year, 2019L)
+
+  fra_tg <- comp[
+    comp$polity_code == "FRA-1871-2025" &
+      comp$term == "temp_grassland_netting",
+  ]
+  testthat::expect_false(fra_tg$broken)
+  testthat::expect_identical(fra_tg$break_year, NA_integer_)
+})
+
+testthat::test_that(".luh2_national_states preserves restricted provenance across all input paths", {
+  # Bug 9: wrap .luh2_national_states() output in whep_carry_access().
+  tag <- structure(tibble::tibble(a = 1), whep_access = "restricted")
+  luh2_iso <- tibble::tribble(
+    ~ISO3, ~Year, ~Land_Use, ~Area_Mha,
+    "ESP", 1960L, "pastr",   1.2,
+    "ESP", 1960L, "range",   0.8
+  )
+  out_pub <- whep:::.luh2_national_states(
+    c("pastr", "range"),
+    luh2_data = luh2_iso
+  )
+  testthat::expect_identical(whep::whep_data_access(out_pub), "unknown")
+
+  out_iso_r <- whep:::.luh2_national_states(
+    c("pastr", "range"),
+    luh2_data = whep::whep_carry_access(luh2_iso, tag)
+  )
+  testthat::expect_identical(whep::whep_data_access(out_iso_r), "restricted")
+  testthat::expect_error(
+    whep::whep_assert_publishable(out_iso_r),
+    class = "whep_restricted_publish"
+  )
+
+  luh2_pol <- tibble::tribble(
+    ~polity_code,    ~Year, ~Land_Use, ~Area_Mha,
+    "ESP-1939-2025", 1960L, "pastr",   1.2,
+    "ESP-1939-2025", 1960L, "range",   0.8
+  ) |>
+    whep::whep_carry_access(tag)
+  out_pol_r <- whep:::.luh2_national_states(
+    c("pastr", "range"),
+    luh2_data = luh2_pol
+  )
+  testthat::expect_identical(whep::whep_data_access(out_pol_r), "restricted")
+
+  # Reader-loaded restricted luh2-areas pin (luh2_data = NULL).
+  out_pin_r <- testthat::with_mocked_bindings(
+    whep:::.luh2_national_states(c("pastr", "range")),
+    .read_input = function(name, ...) whep::whep_carry_access(luh2_iso, tag),
+    .package = "whep"
+  )
+  testthat::expect_identical(whep::whep_data_access(out_pin_r), "restricted")
+})
+
+testthat::test_that(".fao_temp_meadows_ha normalizes unit case and spacing via .rl_unit_key", {
+  # Bug 10: "1000 HA" / "1000  Ha" must be retained alongside "1000 ha"/"1000ha",
+  # while non-matching units like "ha" are still excluded.
+  fao_units <- tibble::tribble(
+    ~"Area Code", ~"Item Code", ~Element, ~Unit,       ~Year, ~Value, ~Flag,
+    2L,           6633L,        "Area",   "1000 HA",   2018L, 1.5,    "A",
+    2L,           6633L,        "Area",   "1000  Ha",  2019L, 2.0,    "A",
+    2L,           6633L,        "Area",   "1000ha",    2020L, 2.5,    "A",
+    2L,           6633L,        "Area",   "ha",        2021L, 9.0,    "A"
+  )
+  out <- testthat::with_mocked_bindings(
+    whep:::.fao_temp_meadows_ha(official_only = TRUE),
+    .fetch_fao_rl = function(...) fao_units,
+    .package = "whep"
+  )
+  out <- out[order(year)]
+  testthat::expect_identical(out$year, c(2018L, 2019L, 2020L))
+  testthat::expect_equal(out$temp_grassland_ha, c(1500, 2000, 2500))
+})

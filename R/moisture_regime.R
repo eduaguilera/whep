@@ -285,7 +285,7 @@ build_cell_moisture_regime <- function(
     rlang::arg_match(water),
     config
   )
-  areas_raw <- .nb_regime_areas(data, spec$needed)
+  areas_raw <- .nb_regime_areas(data, spec$area_years)
   entered <- if (
     is.data.frame(areas_raw) &&
       rlang::has_name(areas_raw, "year") &&
@@ -298,7 +298,7 @@ build_cell_moisture_regime <- function(
     list(data = areas_raw, legacy = FALSE, map = NULL)
   }
   data$regime_areas <- entered$data
-  areas <- .cmr_regime_areas(data, spec$needed)
+  areas <- .cmr_regime_areas(data, spec$area_years)
   rows <- .cmr_regime_keys(dplyr::filter(areas, .data$year %in% spec$years))
   irrigation <- if (spec$water == "precip_irrig") {
     .cmr_irrigation(areas, rows, data, spec)
@@ -327,7 +327,7 @@ build_cell_moisture_regime <- function(
     .add_reporting_polity_columns() |>
     tibble::as_tibble() |>
     .cmr_report_unclassified()
-  whep_carry_access(out, areas_raw, data)
+  whep_carry_access(out, areas_raw, data, climate$table, irrigation)
 }
 
 # Classify rows into the IPCC 2019 wet/dry climate classes.
@@ -370,14 +370,24 @@ build_cell_moisture_regime <- function(
   # 1991-2020 is an assumed choice, the most recent complete 30-year period;
   # no source used here prescribes it.
   normal_period = 1991:2020,
-  irrigation = NULL
+  irrigation = NULL,
+  check_supplied = TRUE
 ) {
   window <- rlang::arg_match(window)
   water <- rlang::arg_match(water)
   own <- water == "precip_irrig" && !is.null(irrigation)
-  inputs <- .check_moisture_inputs(data, if (own) "precip" else water)
+  irr_in <- irrigation
+  inputs <- .check_moisture_inputs(
+    data,
+    if (own) "precip" else water,
+    check_supplied = check_supplied
+  )
   if (own) {
-    irrigation <- .check_moisture_irrigation(irrigation, inputs)
+    irrigation <- .check_moisture_irrigation(
+      irrigation,
+      inputs,
+      check_supplied = check_supplied
+    )
   }
   covered <- sort(unique(inputs$year))
   frame <- .moisture_frame(
@@ -386,12 +396,13 @@ build_cell_moisture_regime <- function(
     normal_period,
     covered
   )
-  .moisture_series_years(inputs, frame$years) |>
+  out <- .moisture_series_years(inputs, frame$years) |>
     .join_window_climate(inputs, frame) |>
     .join_window_irrigation(inputs, frame, water, irrigation) |>
     .apply_wet_dry(water) |>
     .report_unclassified() |>
     .stamp_moisture_regime(frame, water)
+  whep_carry_access(out, data, if (own) irr_in)
 }
 
 # Private helpers ----
@@ -465,7 +476,7 @@ build_cell_moisture_regime <- function(
 
 # Validate the supplied table and return it as a data.table with integer years
 # and double values.
-.check_moisture_inputs <- function(data, water) {
+.check_moisture_inputs <- function(data, water, check_supplied = TRUE) {
   required <- c(
     "lon",
     "lat",
@@ -484,14 +495,20 @@ build_cell_moisture_regime <- function(
   inputs[, (values) := lapply(.SD, as.double), .SDcols = values]
   .check_moisture_key(inputs, key)
   .check_moisture_domain(inputs)
-  .check_moisture_supplied(inputs, water)
+  if (isTRUE(check_supplied)) {
+    .check_moisture_supplied(inputs, water)
+  }
   inputs
 }
 
 # Validate a separate irrigation record against the series of `inputs` and
 # return it as a data.table, under the same domain and supply rules as an
 # `irrig_mm` column of `data`.
-.check_moisture_irrigation <- function(irrigation, inputs) {
+.check_moisture_irrigation <- function(
+  irrigation,
+  inputs,
+  check_supplied = TRUE
+) {
   key <- c(.moisture_series_key(inputs), "year")
   .check_moisture_columns(irrigation, c(key, "irrig_mm"))
   irrigation <- data.table::as.data.table(irrigation)[,
@@ -507,7 +524,7 @@ build_cell_moisture_regime <- function(
   } else {
     irrigation
   }
-  if (nrow(irrigated) > 0L) {
+  if (isTRUE(check_supplied) && nrow(irrigated) > 0L) {
     check_inputs_supplied(
       irrigated,
       "irrig_mm",
@@ -561,6 +578,14 @@ build_cell_moisture_regime <- function(
 # label outside the vocabulary is a corrupted input: no row can be classified
 # from it, so it aborts rather than being stamped.
 .check_moisture_domain <- function(inputs) {
+  numeric_cols <- intersect(
+    c(.moisture_climate_cols(), "irrig_mm"),
+    names(inputs)
+  )
+  non_finite <- numeric_cols[purrr::map_lgl(numeric_cols, \(col) {
+    any(is.infinite(inputs[[col]]))
+  })]
+  .abort_moisture_domain(non_finite, "{.field {bad}} must be finite.")
   counts <- intersect(
     c("frost_days", "prec_mm", "pet_mm", "irrig_mm"),
     names(inputs)
@@ -1050,12 +1075,19 @@ build_cell_moisture_regime <- function(
 .cmr_spec <- function(years, window, water, config) {
   config <- .cmr_config(config)
   years <- .cmr_check_years(years)
+  needed <- .cmr_window_years(years, window, config$normal_period)
+  area_years <- if (water == "precip") {
+    years
+  } else {
+    sort(unique(c(years, needed)))
+  }
   list(
     years = years,
     window = window,
     water = water,
     config = config,
-    needed = .cmr_window_years(years, window, config$normal_period)
+    needed = needed,
+    area_years = area_years
   )
 }
 
@@ -1092,11 +1124,16 @@ build_cell_moisture_regime <- function(
 }
 
 .cmr_check_years <- function(years) {
-  ok <- is.numeric(years) && length(years) > 0L && !anyNA(years)
+  ok <- is.numeric(years) &&
+    length(years) > 0L &&
+    all(is.finite(years)) &&
+    all(years == trunc(years)) &&
+    all(abs(years) <= .Machine$integer.max)
   if (!ok) {
     cli::cli_abort(
       c(
-        "{.arg years} must name the years to classify.",
+        "{.arg years} must be whole, finite numbers naming the years to
+         classify.",
         i = "Expanded to cells, crops and regimes, the whole record does not
              fit in memory."
       ),
@@ -1179,8 +1216,14 @@ build_cell_moisture_regime <- function(
 # the pooled depth (in-run years) and the irrigated hectares of the years
 # outside the run, which the classification groups fill.
 .cmr_irrigation <- function(areas, rows, data, spec) {
+  window_areas <- areas[which(areas$year %in% spec$needed), , drop = FALSE]
   check_inputs_supplied(
     areas,
+    "irrigated_ha",
+    details = c(i = "The regime areas carry no irrigated hectares at all.")
+  )
+  check_inputs_supplied(
+    window_areas,
     "irrigated_ha",
     details = c(i = "The regime areas carry no irrigated hectares at all.")
   )
@@ -1193,7 +1236,11 @@ build_cell_moisture_regime <- function(
   if (nrow(series) == 0L) {
     return(NULL)
   }
-  irrigated <- areas[which(areas$irrigated_ha > 0), , drop = FALSE]
+  irrigated <- window_areas[
+    which(window_areas$irrigated_ha > 0),
+    ,
+    drop = FALSE
+  ]
   lpjml <- .cmr_crop_depth(sort(unique(irrigated$year)), data, spec$config)
   # Every irrigated row of the window years gets a depth: the country and
   # world means of a stand-gap fill average over all of them, the series'
@@ -1210,9 +1257,11 @@ build_cell_moisture_regime <- function(
     c(key, "year"),
     na_rm = FALSE
   )
+  cbs <- .cmr_cbs_depth(depth[which(in_run), , drop = FALSE]) |>
+    .cmr_absent_area_years(series, window_areas, spec$needed) |>
+    whep_carry_access(areas, lpjml$crop)
   list(
-    cbs = .cmr_cbs_depth(depth[which(in_run), , drop = FALSE]) |>
-      .cmr_absent_area_years(series, areas, spec$needed),
+    cbs = cbs,
     outside = outside,
     run_years = lpjml$run_years,
     vintage = .cmr_vintage(lpjml$crop)
@@ -1639,9 +1688,57 @@ build_cell_moisture_regime <- function(
     depth = .cmr_group_irrigation(irrigation, group, spec),
     spec = spec
   )
+  if (nrow(ctx$rows) > 0L) {
+    .cmr_check_group_supplied(ctx)
+  }
   .cmr_cell_blocks(ctx$rows, frame, spec$config$max_rows) |>
     purrr::map(\(cells) .cmr_classify_block(cells, ctx)) |>
     dplyr::bind_rows()
+}
+
+.cmr_check_cells_climate <- function(climate_tbl, cells) {
+  in_cells <- !is.na(vctrs::vec_match(climate_tbl[c("lon", "lat")], cells))
+  clim_sub <- climate_tbl[which(in_cells), , drop = FALSE]
+  if (nrow(clim_sub) == 0L) {
+    clim_sub <- tibble::tibble(prec_mm = NA_real_, pet_mm = NA_real_)
+  }
+  check_inputs_supplied(
+    clim_sub,
+    c("prec_mm", "pet_mm"),
+    details = c(i = "Supply annual totals in mm per year.")
+  )
+  invisible(NULL)
+}
+
+# Validate global presence of climate and irrigation inputs once across all
+# blocks of a year group so block splitting via `config$max_rows` cannot
+# falsely reject a single desert (`prec_mm == 0`) or wet (`irrig_mm == 0`) block.
+.cmr_check_group_supplied <- function(ctx) {
+  all_cells <- vctrs::vec_unique(ctx$rows[c("lon", "lat")])
+  .cmr_check_cells_climate(ctx$climate, all_cells)
+  if (ctx$spec$water == "precip_irrig" && !is.null(ctx$depth)) {
+    ir_idx <- which(ctx$rows$water_regime == "irrigated")
+    if (length(ir_idx) > 0L) {
+      key <- .cmr_series_key()
+      ir_series <- vctrs::vec_unique(ctx$rows[ir_idx, key, drop = FALSE])
+      d_keep <- which(
+        !is.na(vctrs::vec_match(
+          ctx$depth$rows[key],
+          ir_series
+        ))
+      )
+      if (length(d_keep) > 0L) {
+        check_inputs_supplied(
+          ctx$depth$rows[d_keep, , drop = FALSE],
+          "irrig_mm",
+          details = c(
+            i = "Every irrigated row has zero or missing irrigation depth."
+          )
+        )
+      }
+    }
+  }
+  invisible(NULL)
 }
 
 # The irrigation record the group's windows read, with the years outside the
@@ -1818,7 +1915,13 @@ build_cell_moisture_regime <- function(
 
 # The classifier on one block, its per-block report of unclassified rows
 # held back: the wrapper reports once over every block.
-.cmr_run_classifier <- function(data, ctx, water, irrigation = NULL) {
+.cmr_run_classifier <- function(
+  data,
+  ctx,
+  water,
+  irrigation = NULL,
+  check_supplied = FALSE
+) {
   withCallingHandlers(
     .classify_moisture_regime(
       data,
@@ -1826,7 +1929,8 @@ build_cell_moisture_regime <- function(
       window = ctx$spec$window,
       water = water,
       normal_period = ctx$spec$config$normal_period,
-      irrigation = irrigation
+      irrigation = irrigation,
+      check_supplied = check_supplied
     ),
     whep_moisture_regime_unclassified = .cmr_muffle
   )
@@ -1926,34 +2030,28 @@ build_cell_moisture_regime <- function(
 .cmr_stamp_fills <- function(stamps, fills) {
   key <- .cmr_series_key()
   fills <- fills %||% .cmr_empty_fills()
-  stamps |>
-    dplyr::left_join(fills, by = key) |>
-    dplyr::mutate(
-      method = .lid_method_rank()[dplyr::na_if(.data$rank, 0L)],
-      method = dplyr::if_else(
-        .data$recycled &
-          .data$method %in% c(.lid_lpjml_methods(), .lid_stand_fill_methods()),
-        paste0(.data$method, "_recycled_climate"),
-        .data$method
-      ),
-      method_irrig_depth = dplyr::if_else(
-        is.na(.data$n_filled),
-        .data$method,
-        paste0(
-          .data$method,
-          ";outside_run_",
-          .data$n_filled,
-          "of",
-          .data$n_window,
-          "_",
-          .data$fill
-        )
-      )
-    ) |>
-    dplyr::select(
-      dplyr::all_of(c(key, "year")),
-      "method_irrig_depth"
-    )
+  joined <- dplyr::left_join(stamps, fills, by = key)
+  method <- .lid_method_rank()[dplyr::na_if(joined$rank, 0L)]
+  rec_methods <- c(.lid_lpjml_methods(), .lid_stand_fill_methods())
+  method <- dplyr::if_else(
+    joined$recycled & method %in% rec_methods,
+    paste0(method, "_recycled_climate"),
+    method
+  )
+  tag <- paste0(
+    "outside_run_",
+    joined$n_filled,
+    "of",
+    joined$n_window,
+    "_",
+    joined$fill
+  )
+  joined$method_irrig_depth <- dplyr::case_when(
+    is.na(joined$n_filled) ~ method,
+    is.na(method) ~ tag,
+    .default = paste0(method, ";", tag)
+  )
+  dplyr::select(joined, dplyr::all_of(c(key, "year")), "method_irrig_depth")
 }
 
 .cmr_empty_fills <- function() {
@@ -1981,7 +2079,7 @@ build_cell_moisture_regime <- function(
     details = c(i = "Supply annual totals in mm per year.")
   )
   filled <- .cmr_nearest_climate(climate$table, cells)
-  climate$table <- filled$table
+  climate$table <- whep_carry_access(filled$table, climate$table, data)
   climate$fills <- filled$fills
   climate
 }
@@ -2315,6 +2413,7 @@ build_cell_moisture_regime <- function(
 # what a row with no crop takes, since no crop means no irrigation. Same
 # climate, nearest-cell fill and window as the crop rows.
 .cmr_cell_classes <- function(cells, spec, data) {
+  cells_in <- cells
   climate <- .cmr_climate(data, spec, cells)
   frame <- .moisture_frame(
     spec$years,
@@ -2335,6 +2434,15 @@ build_cell_moisture_regime <- function(
       lat = round(as.numeric(.data$lat), 2)
     )
   )
+  if (nrow(cells) == 0L) {
+    return(whep_carry_access(
+      .cmr_cell_class_proto(),
+      cells_in,
+      data,
+      climate$table
+    ))
+  }
+  .cmr_check_cells_climate(table, cells)
   n_blocks <- min(
     max(
       1L,
@@ -2343,7 +2451,7 @@ build_cell_moisture_regime <- function(
     nrow(cells)
   )
   block <- (seq_len(nrow(cells)) - 1L) %% n_blocks
-  unname(split(cells, block)) |>
+  out <- unname(split(cells, block)) |>
     purrr::map(\(cell_block) {
       tidyr::expand_grid(cell_block, year = ctx$read_years) |>
         dplyr::left_join(table, by = c("lon", "lat", "year")) |>
@@ -2351,6 +2459,25 @@ build_cell_moisture_regime <- function(
     }) |>
     dplyr::bind_rows() |>
     .cmr_stamp_climate_fill(climate$fills)
+  whep_carry_access(out, cells_in, data, climate$table)
+}
+
+.cmr_cell_class_proto <- function() {
+  tibble::tibble(
+    lon = double(),
+    lat = double(),
+    year = integer(),
+    mat_c = double(),
+    frost_days = double(),
+    prec_mm = double(),
+    pet_mm = double(),
+    water_mm = double(),
+    moisture_ratio = double(),
+    tropical = logical(),
+    moisture_regime = character(),
+    method_moisture_regime = character(),
+    climate_fill_km = double()
+  )
 }
 
 # The four CRU variables over the years the classifier reads: the record's
@@ -2365,10 +2492,15 @@ build_cell_moisture_regime <- function(
     spec$config$normal_period,
     record
   )$plan$read_years
-  table <- purrr::map(c("tmp", "pre", "pet", "frs"), \(var) {
+  parts <- purrr::map(c("tmp", "pre", "pet", "frs"), \(var) {
     .cru_annual(dir, read, var)
-  }) |>
-    purrr::reduce(dplyr::full_join, by = c("lon", "lat", "year"))
+  })
+  table <- purrr::reduce(
+    parts,
+    dplyr::full_join,
+    by = c("lon", "lat", "year")
+  ) |>
+    whep_carry_access(parts)
   list(table = .cmr_rename_climate(table), record = record)
 }
 
@@ -2491,7 +2623,7 @@ build_cell_moisture_regime <- function(
 }
 
 .nblp_cmr_precip_irrig_block <- function(rows, climate, ctx) {
-  clim_dt <- .check_moisture_inputs(climate, "precip")
+  clim_dt <- .check_moisture_inputs(climate, "precip", check_supplied = FALSE)
   covered <- sort(unique(clim_dt$year))
   frame <- .moisture_frame(
     .resolve_climate_years(ctx$group, covered),
@@ -2509,15 +2641,6 @@ build_cell_moisture_regime <- function(
   rf_out <- if (length(rf_idx) > 0L) {
     rf_rows <- rows[rf_idx, , drop = FALSE]
     rf_cells <- vctrs::vec_unique(rf_rows[c("lon", "lat")])
-    in_rf <- !is.na(vctrs::vec_match(
-      clim_dt[, c("lon", "lat"), with = FALSE],
-      rf_cells
-    ))
-    check_inputs_supplied(
-      clim_dt[in_rf],
-      c("prec_mm", "pet_mm"),
-      details = c(i = "Supply annual totals in mm per year.")
-    )
     rf_cell_means <- clim_means[
       !is.na(vctrs::vec_match(
         clim_means[, c("lon", "lat"), with = FALSE],
@@ -2549,24 +2672,8 @@ build_cell_moisture_regime <- function(
     irrigated <- rows[ir_idx, , drop = FALSE]
     key <- .cmr_series_key()
     series <- vctrs::vec_unique(irrigated[key])
-    in_ir_cells <- !is.na(vctrs::vec_match(
-      clim_dt[, c("lon", "lat"), with = FALSE],
-      vctrs::vec_unique(series[c("lon", "lat")])
-    ))
-    check_inputs_supplied(
-      clim_dt[in_ir_cells],
-      c("prec_mm", "pet_mm"),
-      details = c(i = "Supply annual totals in mm per year.")
-    )
     d_keep <- which(!is.na(vctrs::vec_match(ctx$depth$rows[key], series)))
     depth <- ctx$depth$rows[d_keep, , drop = FALSE]
-    irr_tbl <- tibble::new_tibble(
-      c(
-        as.list(depth)[c(key, "year", "irrig_mm")],
-        list(water_regime = rep("irrigated", nrow(depth)))
-      ),
-      nrow = nrow(depth)
-    )
     ser_proto <- tibble::new_tibble(
       c(
         as.list(series)[key],
@@ -2574,12 +2681,31 @@ build_cell_moisture_regime <- function(
       ),
       nrow = nrow(series)
     )
-    irr_dt <- .check_moisture_irrigation(irr_tbl, ser_proto)
-    irr_key <- c(key, "water_regime")
-    irr_means <- .irrigated_years_means(irr_dt, irr_key, frame)
     ir_sy <- .cross_years(data.table::as.data.table(ser_proto), frame$years)
     ir_joined <- clim_means[ir_sy, on = c("lon", "lat", "year")]
-    ir_joined <- irr_means[ir_joined, on = c(irr_key, "year")]
+    if (nrow(depth) > 0L) {
+      irr_tbl <- tibble::new_tibble(
+        c(
+          as.list(depth)[c(key, "year", "irrig_mm")],
+          list(water_regime = rep("irrigated", nrow(depth)))
+        ),
+        nrow = nrow(depth)
+      )
+      irr_dt <- .check_moisture_irrigation(
+        irr_tbl,
+        ser_proto,
+        check_supplied = FALSE
+      )
+      irr_key <- c(key, "water_regime")
+      irr_means <- .irrigated_years_means(irr_dt, irr_key, frame)
+      ir_joined <- irr_means[ir_joined, on = c(irr_key, "year")]
+    } else {
+      data.table::set(
+        ir_joined,
+        j = "irrig_mm",
+        value = rep(NA_real_, nrow(ir_joined))
+      )
+    }
     ir_cls <- ir_joined |>
       .apply_wet_dry("precip_irrig") |>
       .stamp_moisture_regime(frame, "precip_irrig")

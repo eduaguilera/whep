@@ -1682,3 +1682,481 @@ testthat::test_that("great-circle distance, nearest-cell ties, stamp order, cell
     class = "whep_moisture_regime_unclassified"
   )
 })
+
+# Regression tests for mechanical bugs (normal window, stamps, block parity,
+# non-finite domain/years, 0-row cell classes, restricted provenance) ---------
+
+testthat::test_that("normal window classifies requested years outside normal_period with zero drift inside", {
+  # Bug 1: regime_areas must be retained for spec$years while climate and
+  # irrigation climatologies still average over config$normal_period.
+  norm_yrs <- 2001L:2005L
+  clim <- .mr_wrap_climate(norm_yrs) |>
+    dplyr::mutate(
+      annual_precip_mm = .data$annual_precip_mm + 20 * (.data$year - 2001L)
+    )
+  crop <- .mr_wrap_crop(norm_yrs)
+  areas_all <- .mr_wrap_areas(c(1980L, norm_yrs))
+  areas_1980 <- .mr_wrap_areas(1980L)
+
+  # Precipitation-only: strictly outside normal_period (even when regime_areas
+  # only covers 1980) and mixed (outside + inside normal_period).
+  out_p_1980 <- whep::build_cell_moisture_regime(
+    years = 1980L,
+    window = "normal",
+    water = "precip",
+    data = list(climate = clim, regime_areas = areas_1980),
+    config = list(normal_period = norm_yrs)
+  )
+  testthat::expect_identical(nrow(out_p_1980), 5L)
+  testthat::expect_true(all(out_p_1980$year == 1980L))
+  testthat::expect_identical(
+    unique(out_p_1980$method_moisture_regime),
+    "ipcc2019_wet_dry;normal_2001_2005;precip"
+  )
+  testthat::expect_equal(
+    unique(out_p_1980$prec_mm[out_p_1980$lon == 9.25]),
+    600 + 20 * mean(0:4),
+    tolerance = 1e-12
+  )
+
+  out_p_inside <- whep::build_cell_moisture_regime(
+    years = 2002L,
+    window = "normal",
+    water = "precip",
+    data = list(climate = clim, regime_areas = areas_all),
+    config = list(normal_period = norm_yrs)
+  )
+  out_p_mixed <- whep::build_cell_moisture_regime(
+    years = c(1980L, 2002L),
+    window = "normal",
+    water = "precip",
+    data = list(climate = clim, regime_areas = areas_all),
+    config = list(normal_period = norm_yrs)
+  )
+  testthat::expect_identical(
+    out_p_mixed[out_p_mixed$year == 2002L, ],
+    out_p_inside
+  )
+  testthat::expect_identical(
+    out_p_mixed[out_p_mixed$year == 1980L, ],
+    out_p_1980
+  )
+
+  # Precipitation + irrigation: crop_depth covers ONLY normal_period (2001:2005),
+  # never 1980, yet 1980 rows classify using the 2001:2005 normal climatology.
+  out_i_inside <- whep::build_cell_moisture_regime(
+    years = 2002L,
+    window = "normal",
+    water = "precip_irrig",
+    data = list(climate = clim, crop_depth = crop, regime_areas = areas_all),
+    config = list(normal_period = norm_yrs)
+  )
+  out_i_mixed <- whep::build_cell_moisture_regime(
+    years = c(1980L, 2002L),
+    window = "normal",
+    water = "precip_irrig",
+    data = list(climate = clim, crop_depth = crop, regime_areas = areas_all),
+    config = list(normal_period = norm_yrs)
+  )
+  testthat::expect_identical(
+    out_i_mixed[out_i_mixed$year == 2002L, ],
+    out_i_inside
+  )
+  out_i_1980 <- out_i_mixed[out_i_mixed$year == 1980L, ]
+  testthat::expect_identical(nrow(out_i_1980), 5L)
+  irr_1980 <- out_i_1980[
+    out_i_1980$lon == 9.25 & out_i_1980$water_regime == "irrigated",
+  ]
+  testthat::expect_equal(irr_1980$water_mm, 640 + 500, tolerance = 1e-12)
+  testthat::expect_identical(irr_1980$moisture_regime, "wet")
+  testthat::expect_identical(
+    irr_1980$method_moisture_regime,
+    "ipcc2019_wet_dry;normal_2001_2005;precip_irrig"
+  )
+
+  # Series irrigated in 1980 but never irrigated during normal_period stays
+  # unclassified (missing=irrig_mm) identically under max_rows = 1 and 1e6.
+  areas_no_norm_irr <- areas_all |>
+    dplyr::mutate(
+      irrigated_ha = dplyr::if_else(
+        .data$lon == 9.75 & .data$year %in% norm_yrs,
+        0,
+        .data$irrigated_ha
+      )
+    )
+  d_no_norm <- list(
+    climate = clim,
+    crop_depth = crop,
+    regime_areas = areas_no_norm_irr
+  )
+  res_big <- suppressMessages(whep::build_cell_moisture_regime(
+    years = 1980L,
+    window = "normal",
+    water = "precip_irrig",
+    data = d_no_norm,
+    config = list(normal_period = norm_yrs, max_rows = 1e6)
+  ))
+  res_one <- suppressMessages(whep::build_cell_moisture_regime(
+    years = 1980L,
+    window = "normal",
+    water = "precip_irrig",
+    data = d_no_norm,
+    config = list(normal_period = norm_yrs, max_rows = 1)
+  ))
+  testthat::expect_identical(res_one, res_big)
+  uncl_row <- res_big[
+    res_big$lon == 9.75 & res_big$water_regime == "irrigated",
+  ]
+  testthat::expect_true(is.na(uncl_row$moisture_regime))
+  testthat::expect_match(uncl_row$method_moisture_regime, "missing=irrig_mm$")
+})
+
+testthat::test_that(".cmr_stamp_fills omits NA prefix when base method is absent", {
+  # Bug 2: series filled solely from outside-run country_mean has rank = 0L
+  # (base method = NA), so method_irrig_depth must not start with literal "NA;".
+  stamps <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~item_cbs_code, ~year, ~rank, ~recycled, ~n_window,
+    9.25,  47.75, "DEU-1990-2025", 2514L,          2012L, 0L,    FALSE,     30L,
+    9.75,  47.75, "DEU-1990-2025", 2514L,          2012L, 1L,    FALSE,     30L,
+    10.25, 47.75, "DEU-1990-2025", 2514L,          2012L, 0L,    FALSE,     30L
+  )
+  fills <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~item_cbs_code, ~n_filled, ~fill,
+    9.25, 47.75, "DEU-1990-2025", 2514L,          2L,        "country_mean",
+    9.75, 47.75, "DEU-1990-2025", 2514L,          2L,        "series_mean"
+  )
+  stamped <- whep:::.cmr_stamp_fills(stamps, fills)
+  testthat::expect_identical(
+    stamped$method_irrig_depth,
+    c(
+      "outside_run_2of30_country_mean",
+      "lpjml_airrig_stand;outside_run_2of30_series_mean",
+      NA_character_
+    )
+  )
+
+  # End-to-end via build_cell_moisture_regime(): cell 9.75 is irrigated only
+  # outside lpjml_years (2011:2012), filled by country_mean from cell 9.25.
+  yrs <- 1983L:2012L
+  clim <- .mr_wrap_climate(yrs)
+  crop <- .mr_wrap_crop(1983L:2010L)
+  areas <- .mr_wrap_areas(yrs) |>
+    dplyr::mutate(
+      irrigated_ha = dplyr::if_else(
+        .data$lon == 9.75 & .data$year <= 2010L,
+        0,
+        .data$irrigated_ha
+      )
+    )
+  out <- whep::build_cell_moisture_regime(
+    years = 2012L,
+    window = "trailing_30",
+    water = "precip_irrig",
+    data = list(
+      climate = clim,
+      crop_depth = crop,
+      lpjml_years = 1983L:2010L,
+      regime_areas = areas
+    )
+  )
+  c2_irr <- out[out$lon == 9.75 & out$water_regime == "irrigated", ]
+  testthat::expect_identical(
+    c2_irr$method_irrig_depth,
+    "outside_run_2of30_country_mean"
+  )
+  testthat::expect_false(grepl("^NA;", c2_irr$method_irrig_depth))
+})
+
+testthat::test_that("block splitting is bit-exact invariant with desert (prec=0) and wet (irrig=0) cells", {
+  # Bug 3: check_inputs_supplied() must run once globally, not per block.
+  clim <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~mean_annual_temp_c, ~annual_precip_mm, ~annual_pet_mm, ~annual_frost_days,
+    9.25,  47.75, 2010L, 12,                  600,               1000,           40,
+    9.75,  47.75, 2010L, 24,                  0,                 1800,           0,
+    10.25, 47.75, 2010L, 12,                  1500,              1000,           20
+  )
+  crop <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~lpjml_crop, ~irrig_mm_irrigated, ~stand_frac_irrigated,
+    9.25,  47.75, 2010L, "maize",     500,                 0.4,
+    9.75,  47.75, 2010L, "maize",     600,                 0.3,
+    10.25, 47.75, 2010L, "maize",     0,                   0.3
+  ) |>
+    dplyr::mutate(
+      irrig_mm_rainfed = 0,
+      stand_frac_rainfed = 0.2,
+      lpjml_version = "LPJmL 6.1.1",
+      lpjml_git_hash = "0000000",
+      lpjml_run = "fixture/test"
+    )
+  areas <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~item_prod_code, ~year, ~rainfed_ha, ~irrigated_ha,
+    9.25,  47.75, "DEU-1990-2025", 56L,             2010L, 30,          50,
+    9.75,  47.75, "DEU-1990-2025", 56L,             2010L, 20,          25,
+    10.25, 47.75, "DEU-1990-2025", 56L,             2010L, 40,          25
+  )
+  d <- list(climate = clim, crop_depth = crop, regime_areas = areas)
+
+  for (w in c("precip", "precip_irrig")) {
+    out_big <- whep::build_cell_moisture_regime(
+      years = 2010L,
+      window = "annual",
+      water = w,
+      data = d,
+      config = list(max_rows = 1e6)
+    )
+    out_one <- whep::build_cell_moisture_regime(
+      years = 2010L,
+      window = "annual",
+      water = w,
+      data = d,
+      config = list(max_rows = 1)
+    )
+    testthat::expect_identical(out_one, out_big)
+  }
+
+  # .cmr_cell_classes() is also invariant with a desert (prec_mm = 0) cell.
+  cells <- dplyr::distinct(clim, .data$lon, .data$lat)
+  spec_big <- whep:::.cmr_spec(2010L, "annual", "precip", list(max_rows = 1e6))
+  spec_one <- whep:::.cmr_spec(2010L, "annual", "precip", list(max_rows = 1))
+  cc_big <- whep:::.cmr_cell_classes(cells, spec_big, list(climate = clim))
+  cc_one <- whep:::.cmr_cell_classes(cells, spec_one, list(climate = clim))
+  testthat::expect_identical(
+    dplyr::arrange(cc_one, .data$lon),
+    dplyr::arrange(cc_big, .data$lon)
+  )
+
+  # Globally absent precip or irrigation still aborts regardless of max_rows.
+  d_zero_irr <- d
+  d_zero_irr$crop_depth$irrig_mm_irrigated <- 0
+  for (mr in c(1, 1e6)) {
+    testthat::expect_error(
+      whep::build_cell_moisture_regime(
+        years = 2010L,
+        window = "annual",
+        water = "precip_irrig",
+        data = d_zero_irr,
+        config = list(max_rows = mr)
+      ),
+      class = "whep_absent_input"
+    )
+  }
+})
+
+testthat::test_that(".check_moisture_domain rejects non-finite Inf/-Inf while keeping NA handling", {
+  # Bug 4: Inf/-Inf in climate or water columns must abort cleanly.
+  base <- .mr_panel(years = 2000L)
+  bad_cases <- list(
+    dplyr::mutate(base, prec_mm = Inf, pet_mm = Inf),
+    dplyr::mutate(base, prec_mm = Inf),
+    dplyr::mutate(base, pet_mm = Inf),
+    dplyr::mutate(base, mat_c = Inf),
+    dplyr::mutate(base, mat_c = -Inf),
+    dplyr::mutate(base, frost_days = Inf)
+  )
+  for (tbl in bad_cases) {
+    testthat::expect_error(
+      .mr_classify(tbl, window = "annual", water = "precip"),
+      class = "whep_moisture_regime_domain"
+    )
+  }
+
+  # Non-finite irrig_mm aborts both inline and in a separate irrigation table.
+  inf_irr <- .mr_regimes() |>
+    dplyr::mutate(
+      irrig_mm = dplyr::if_else(.data$water_regime == "irrigated", Inf, 0)
+    )
+  testthat::expect_error(
+    .mr_classify_irrig(inf_irr, window = "annual"),
+    class = "whep_moisture_regime_domain"
+  )
+  testthat::expect_error(
+    .mr_classify_irrig(
+      dplyr::select(inf_irr, -"irrig_mm"),
+      window = "annual",
+      irrigation = dplyr::select(
+        inf_irr,
+        "lon",
+        "lat",
+        "item_cbs_code",
+        "water_regime",
+        "year",
+        "irrig_mm"
+      )
+    ),
+    class = "whep_moisture_regime_domain"
+  )
+
+  # Legitimate NA still classifies without aborting and tags missing=.
+  na_ok <- dplyr::bind_rows(
+    .mr_panel(years = 2000L, lon = 0.25),
+    .mr_panel(years = 2000L, lon = 0.75, prec = NA_real_)
+  )
+  testthat::expect_message(
+    out_na <- .mr_classify(na_ok, window = "annual", water = "precip"),
+    class = "whep_moisture_regime_unclassified"
+  )
+  testthat::expect_match(
+    out_na$method_moisture_regime[out_na$lon == 0.75],
+    "missing=prec_mm$"
+  )
+})
+
+testthat::test_that(".cmr_check_years rejects Inf, -Inf, NaN, and fractional years without coercion warnings", {
+  # Bug 5: non-finite and non-whole numbers must abort cleanly.
+  for (bad in list(Inf, -Inf, NaN, 2010.5, c(2010, 2010.5), 1e20)) {
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep:::.cmr_check_years(bad),
+        class = "whep_moisture_regime_years"
+      )
+    )
+  }
+  testthat::expect_identical(
+    whep:::.cmr_check_years(c(2010, 2005, 2010)),
+    c(2005L, 2010L)
+  )
+})
+
+testthat::test_that(".cmr_cell_classes returns exact typed 0-row schema on empty cells", {
+  # Bug 6: 0-row cells must return the full classified cell schema, not just
+  # climate_fill_km.
+  clim <- .mr_wrap_climate(2010L)
+  spec <- whep:::.cmr_spec(2010L, "annual", "precip", list())
+  nonempty <- whep:::.cmr_cell_classes(
+    tibble::tibble(lon = 9.25, lat = 47.75),
+    spec,
+    list(climate = clim)
+  )
+  empty <- whep:::.cmr_cell_classes(
+    tibble::tibble(lon = double(), lat = double()),
+    spec,
+    list(climate = clim)
+  )
+  testthat::expect_identical(nrow(empty), 0L)
+  testthat::expect_identical(empty, nonempty[0L, ])
+})
+
+testthat::test_that("restricted provenance propagates through .classify_moisture_regime, .cmr_cell_classes, and build_cell_moisture_regime", {
+  # Bug 7: whep_carry_access() across all classifier and wrapper inputs.
+  tag <- structure(tibble::tibble(a = 1), whep_access = "restricted")
+
+  # .classify_moisture_regime(): restricted data and restricted irrigation.
+  panel <- .mr_panel(years = 2000L)
+  out_pub <- .mr_classify(panel, window = "annual", water = "precip")
+  testthat::expect_identical(whep::whep_data_access(out_pub), "unknown")
+
+  out_data_r <- .mr_classify(
+    whep::whep_carry_access(panel, tag),
+    window = "annual",
+    water = "precip"
+  )
+  testthat::expect_identical(whep::whep_data_access(out_data_r), "restricted")
+
+  reg_base <- .mr_regimes()
+  irr_r <- reg_base |>
+    dplyr::select(
+      "lon",
+      "lat",
+      "item_cbs_code",
+      "water_regime",
+      "year",
+      "irrig_mm"
+    ) |>
+    whep::whep_carry_access(tag)
+  out_irr_r <- .mr_classify_irrig(
+    dplyr::select(reg_base, -"irrig_mm"),
+    window = "annual",
+    irrigation = irr_r
+  )
+  testthat::expect_identical(whep::whep_data_access(out_irr_r), "restricted")
+
+  # .cmr_cell_classes(): restricted climate, restricted cells, and 0-row cells.
+  clim <- .mr_wrap_climate(2010L)
+  spec <- whep:::.cmr_spec(2010L, "annual", "precip", list())
+  cells <- tibble::tibble(lon = 9.25, lat = 47.75)
+
+  cc_clim_r <- whep:::.cmr_cell_classes(
+    cells,
+    spec,
+    list(climate = whep::whep_carry_access(clim, tag))
+  )
+  testthat::expect_identical(whep::whep_data_access(cc_clim_r), "restricted")
+
+  cc_cells_r <- whep:::.cmr_cell_classes(
+    whep::whep_carry_access(cells, tag),
+    spec,
+    list(climate = clim)
+  )
+  testthat::expect_identical(whep::whep_data_access(cc_cells_r), "restricted")
+
+  cc_empty_r <- whep:::.cmr_cell_classes(
+    cells[0L, ],
+    spec,
+    list(climate = whep::whep_carry_access(clim, tag))
+  )
+  testthat::expect_identical(whep::whep_data_access(cc_empty_r), "restricted")
+
+  # build_cell_moisture_regime(): restricted reader-loaded crop_depth (when
+  # data$crop_depth is NULL) and restricted reader-loaded CRU climate.
+  areas <- .mr_wrap_areas(2010L) |> dplyr::filter(.data$lon == 9.25)
+  crop_r <- .mr_wrap_crop(2010L) |>
+    dplyr::filter(.data$lon == 9.25) |>
+    whep::whep_carry_access(tag)
+  out_pin_r <- testthat::with_mocked_bindings(
+    whep::build_cell_moisture_regime(
+      years = 2010L,
+      window = "annual",
+      water = "precip_irrig",
+      data = list(climate = clim, regime_areas = areas)
+    ),
+    .lid_run_dir_or_pin = function(run_dir) NULL,
+    .lid_crop_depth = function(years, run_dir = NULL) crop_r,
+    .package = "whep"
+  )
+  testthat::expect_identical(whep::whep_data_access(out_pin_r), "restricted")
+  testthat::expect_error(
+    whep::whep_assert_publishable(out_pin_r),
+    class = "whep_restricted_publish"
+  )
+
+  clim_vars_r <- list(
+    tmp = tibble::tibble(
+      lon = 9.25,
+      lat = 47.75,
+      year = 2010L,
+      mean_annual_temp_c = 12
+    ),
+    pre = tibble::tibble(
+      lon = 9.25,
+      lat = 47.75,
+      year = 2010L,
+      annual_precip_mm = 600
+    ) |>
+      whep::whep_carry_access(tag),
+    pet = tibble::tibble(
+      lon = 9.25,
+      lat = 47.75,
+      year = 2010L,
+      annual_pet_mm = 1000
+    ),
+    frs = tibble::tibble(
+      lon = 9.25,
+      lat = 47.75,
+      year = 2010L,
+      annual_frost_days = 40
+    )
+  )
+  out_cru_r <- testthat::with_mocked_bindings(
+    whep::build_cell_moisture_regime(
+      years = 2010L,
+      window = "annual",
+      water = "precip",
+      data = list(regime_areas = areas)
+    ),
+    .resolve_cru_dir = function(cru_dir) "/mock/cru",
+    .cru_covered_years = function(dir) 2010L,
+    .cru_annual = function(dir, years, var) clim_vars_r[[var]],
+    .package = "whep"
+  )
+  testthat::expect_identical(whep::whep_data_access(out_cru_r), "restricted")
+})
