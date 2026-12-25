@@ -1903,3 +1903,134 @@ testthat::test_that("polity SHA256 guards, restricted upload refusals, and error
     )
   )
 })
+
+# ---- Bugfix regression tests (whep#2168 bugs 15-20) --------------------------
+
+testthat::test_that(".choose_version handles NA, length-0, and blank user_version cleanly", {
+  frozen <- "20250101T000000Z-aaaaa"
+  testthat::expect_identical(
+    whep:::.choose_version(frozen, NA_character_),
+    frozen
+  )
+  testthat::expect_identical(
+    whep:::.choose_version(frozen, character(0L)),
+    frozen
+  )
+  testthat::expect_identical(
+    whep:::.choose_version(frozen, ""),
+    frozen
+  )
+  testthat::expect_identical(
+    whep:::.choose_version(frozen, "   "),
+    frozen
+  )
+  testthat::expect_null(whep:::.choose_version("", ""))
+  testthat::expect_null(whep:::.choose_version(NA_character_, NA_character_))
+  testthat::expect_null(whep:::.choose_version("latest", character(0L)))
+  testthat::expect_null(whep:::.choose_version(c(a = "latest"), NULL))
+  testthat::expect_null(whep:::.choose_version(frozen, c(u = "latest")))
+})
+
+testthat::test_that(".read_pin_polities_sha256 handles scalar user YAML without crashing", {
+  d <- withr::local_tempdir()
+  readr::write_lines("user: plain_string", fs::path(d, "data.txt"))
+  pq <- fs::path(d, "data.parquet")
+  testthat::expect_null(whep:::.read_pin_polities_sha256(pq))
+  testthat::expect_warning(
+    whep:::.check_pin_polities_sha256(
+      "polycell_support",
+      pq,
+      expected_sha = "abc123"
+    ),
+    class = "whep_warn_pin_polities_sha256_missing"
+  )
+
+  d2 <- withr::local_tempdir()
+  readr::write_lines("plain_root_scalar", fs::path(d2, "data.txt"))
+  testthat::expect_null(
+    whep:::.read_pin_polities_sha256(fs::path(d2, "data.parquet"))
+  )
+})
+
+testthat::test_that("whep_registry raises whep_registry_error on non-character and directory paths", {
+  testthat::local_reproducible_output()
+  testthat::expect_error(
+    whep::whep_registry(123),
+    class = "whep_registry_error"
+  )
+  testthat::expect_error(
+    whep::whep_registry(c("a.csv", "b.csv")),
+    class = "whep_registry_error"
+  )
+  d <- withr::local_tempdir()
+  testthat::expect_no_warning(
+    testthat::expect_error(
+      whep::whep_registry(d),
+      class = "whep_registry_error"
+    )
+  )
+})
+
+testthat::test_that(".read_file supports type = 'raw' on non-.raw paths and omits NA format hint", {
+  tmpdir <- withr::local_tempdir()
+  csv_p <- fs::path(tmpdir, "a.csv")
+  pq_p <- fs::path(tmpdir, "a.parquet")
+  meta_p <- fs::path(tmpdir, "data.txt")
+  yaml_p <- fs::path(tmpdir, "_pins.yaml")
+
+  # type = "raw" returns non-bookkeeping file paths without requiring .raw suffix
+  raw_out <- whep:::.read_file(c(csv_p, pq_p, meta_p, yaml_p), "raw")
+  testthat::expect_identical(raw_out, c(csv_p, pq_p))
+  testthat::expect_error(
+    whep:::.read_file(c(csv_p, pq_p), "raw", years = 2001L),
+    "cannot be applied"
+  )
+
+  # Missing known format when only bookkeeping files exist does not print NA
+  err <- testthat::expect_error(
+    whep:::.read_file(c(meta_p, yaml_p), "csv"),
+    "no \"csv\" file"
+  )
+  testthat::expect_false(grepl(
+    "type = \"NA\"",
+    conditionMessage(err),
+    fixed = TRUE
+  ))
+  testthat::expect_error(
+    whep:::.read_file(c(meta_p, yaml_p), "raw"),
+    "no \"raw\" file"
+  )
+})
+
+testthat::test_that(".resolve_whep_path guards length-0, length->1, and whitespace-only paths", {
+  withr::local_envvar(WHEP_TEST_PATH_DIR = "/from/env")
+  for (bad in list(character(0L), c("a", "b"), "   ", "\t\n")) {
+    testthat::expect_null(
+      whep:::.resolve_whep_path(
+        bad,
+        "WHEP_TEST_PATH_DIR",
+        required = FALSE
+      )
+    )
+    testthat::expect_error(
+      whep:::.resolve_whep_path(
+        bad,
+        "WHEP_TEST_PATH_DIR",
+        required = TRUE,
+        class = "whep_test_bad_path"
+      ),
+      class = "whep_test_bad_path"
+    )
+  }
+})
+
+testthat::test_that(".validate_registry strips .internal.selfref from data.table inputs", {
+  dt <- data.table::data.table(
+    alias = "a",
+    board_url = "https://saco.csic.es/public.php/dav/files/Tok/_pins.yaml",
+    version = NA
+  )
+  out <- whep:::.validate_registry(dt)
+  testthat::expect_identical(class(out), c("tbl_df", "tbl", "data.frame"))
+  testthat::expect_null(attr(out, ".internal.selfref", exact = TRUE))
+})
