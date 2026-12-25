@@ -633,6 +633,7 @@
   } else if (isTRUE(include_uncertainty)) {
     flag_data <- .cbs_extract_flag_data(cbs_hist, NULL)
   }
+  rm(raw_dt, hist_dt)
 
   # Every key below is `polity_code`, never the `area` label. The label is one
   # display name per polity (`.cbs_polity_labels()`, whep#580) and it is
@@ -674,6 +675,7 @@
   } else {
     observed_sources <- obs_dt[, c(obs_keys, "source"), with = FALSE]
   }
+  rm(obs_dt)
   data.table::setnames(observed_sources, "source", "observed_source")
 
   # `fao_flag` goes with `source` here, and unlike `source` it does not come
@@ -704,6 +706,7 @@
   )
 
   pre_dt <- data.table::setDT(as.list(cbs_hist))[year < 1961]
+  rm(cbs_hist)
   pre_dt[, observed_source := NA_character_]
   if (nrow(observed_sources) > 0L) {
     pre_dt[
@@ -712,6 +715,7 @@
       on = obs_keys
     ]
   }
+  rm(observed_sources)
   pre_is_obs <- !is.na(pre_dt[["observed_source"]])
   sup_neg <- if ("supply_negative" %in% names(pre_dt)) {
     pre_dt$supply_negative
@@ -2327,6 +2331,10 @@
   work <- merge(work, land_dt, by = join_cols, all.x = TRUE, sort = FALSE)
   data.table::setorderv(work, c(by_cols, "year"))
   data.table::set(work, j = "..row_id", value = seq_len(nrow(work)))
+  # `work` is sorted by `c(by_cols, "year")`, so an integer run-length ID
+  # replaces 5x repeated composite-string hashing across proxy elements
+  # (whep#777).
+  work_skey <- data.table::rleidv(work, cols = by_cols)
 
   for (elem_col in proxy_elems) {
     if (!(elem_col %in% names(work))) {
@@ -2338,9 +2346,11 @@
       by_cols = by_cols,
       flag_data = flag_data,
       anchor_window = anchor_window,
-      include_uncertainty = include_uncertainty
+      include_uncertainty = include_uncertainty,
+      skey = work_skey
     )
   }
+  rm(work_skey)
 
   work <- work[!(work[["..is_anchor_ext"]] %in% TRUE)]
   drop_cols <- intersect(
@@ -2382,15 +2392,16 @@
     )
     anc_w <- data.table::copy(anc[, keep_cols, with = FALSE])
   }
-  work_skeys <- unique(.cbs_composite_key(work, by_cols))
-  anc_skeys <- .cbs_composite_key(anc_w, by_cols)
-  anc_w <- anc_w[anc_skeys %in% work_skeys]
+  work_skeys <- unique(data.table::setDT(as.list(work)[by_cols]))
+  keep_s <- !is.na(.cbs_match_key_rows(work_skeys, anc_w, by_cols))
+  anc_w <- anc_w[keep_s]
   if (nrow(anc_w) == 0L) {
     return(NULL)
   }
-  work_yr_keys <- unique(.cbs_composite_key(work, c(by_cols, "year")))
-  anc_yr_keys <- .cbs_composite_key(anc_w, c(by_cols, "year"))
-  anc_w <- anc_w[!(anc_yr_keys %in% work_yr_keys)]
+  yr_cols <- c(by_cols, "year")
+  work_yr_keys <- unique(data.table::setDT(as.list(work)[yr_cols]))
+  drop_y <- !is.na(.cbs_match_key_rows(work_yr_keys, anc_w, yr_cols))
+  anc_w <- anc_w[!drop_y]
   if (nrow(anc_w) == 0L) {
     return(NULL)
   }
@@ -2421,16 +2432,18 @@
   if (is.null(flag_data) || nrow(flag_data) == 0L) {
     return(NULL)
   }
-  fd <- data.table::as.data.table(flag_data)
+  fd <- data.table::setDT(as.list(flag_data))
   fd_el <- fd[fd[["element"]] == elem_col]
   if (nrow(fd_el) == 0L) {
     return(NULL)
   }
   join_cols <- c("year", "polity_code", "item_cbs_code")
-  s_key <- .cbs_composite_key(sub, join_cols)
-  f_key <- .cbs_composite_key(fd_el, join_cols)
-  idx <- match(s_key, f_key)
-  flgs <- as.character(fd_el[["fao_flag"]][idx])
+  fd_u <- unique(
+    fd_el[, c(join_cols, "fao_flag"), with = FALSE],
+    by = join_cols
+  )
+  idx <- .cbs_match_key_rows(fd_u, sub, join_cols)
+  flgs <- as.character(fd_u[["fao_flag"]][idx])
   # Nearly all FAOSTAT FBS/CBS old rows carry flag "S" ("Standardized /
   # derived", obs_sd_log = 0.15). Normalising universal "S"/"SD" to baseline
   # "A" (0.03) avoids over-smoothing clean anchors while retaining full
@@ -2446,7 +2459,8 @@
   by_cols,
   flag_data = NULL,
   anchor_window = NULL,
-  include_uncertainty = FALSE
+  include_uncertainty = FALSE,
+  skey = NULL
 ) {
   sd_col <- paste0(elem_col, "_sd_log")
   if (isTRUE(include_uncertainty) && !(sd_col %in% names(work))) {
@@ -2455,7 +2469,9 @@
 
   val <- as.numeric(work[[elem_col]])
   is_orig <- !(work[["..is_anchor_ext"]] %in% TRUE)
-  skey <- .cbs_composite_key(work, by_cols)
+  if (is.null(skey)) {
+    skey <- .bc_group_id(work, by_cols)
+  }
 
   has_na_keys <- unique(skey[is_orig & is.na(val)])
   if (length(has_na_keys) == 0L) {
@@ -2468,13 +2484,28 @@
     return(work)
   }
 
-  sub <- work[skey %in% elig_keys]
+  elig_idx <- which(skey %in% elig_keys)
+  sub_cols <- unique(intersect(
+    c(
+      "..row_id",
+      "year",
+      "..is_anchor_ext",
+      "pop",
+      "gdppc",
+      "agriland",
+      elem_col,
+      by_cols
+    ),
+    names(work)
+  ))
+  sub <- work[elig_idx, sub_cols, with = FALSE]
   sub_val <- as.numeric(sub[[elem_col]])
   # Mask any negative values in appended post-1961 anchor rows before log-space
   # fitting; raw observations in `work` are never modified.
   sub_val[is.finite(sub_val) & sub_val < 0] <- NA_real_
 
-  sub_key <- .cbs_composite_key(sub, by_cols)
+  sub_key <- skey[elig_idx]
+  rm(elig_idx)
   sub_orig <- !(sub[["..is_anchor_ext"]] %in% TRUE)
   need_m <- sub_orig & is.na(sub_val)
   anc_m <- is.finite(sub_val) & sub_val > 0
@@ -2525,7 +2556,7 @@
       c(pg_keys, pop_keys)
     )
   } else {
-    character(0)
+    integer(0L)
   }
 
   use_pg <- sub_key %in% pg_keys

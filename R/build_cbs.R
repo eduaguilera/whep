@@ -835,8 +835,21 @@ build_commodity_balances <- function(
   input_accounts <- attr(.fixed_data, "input_accounts")
   palm_support <- attr(.fixed_data, "palm_kernel_support")
   if (is.null(.fixed_data)) {
-    raw <- .read_cbs(
-      primary_all,
+    # Hand `primary_all` to `.read_cbs()` through a one-shot box and clear the
+    # local reference (or strip `.cb_extracts` when `format == "wide"`) before
+    # piping into `.fix_cbs()`, so neither `raw` nor the ~1.5 GB `.cb_extracts`
+    # stays pinned across `.cbs_extend_historical()` and `.fix_cbs()` (whep#777).
+    raw_env <- new.env(parent = emptyenv())
+    if (!missing(primary_all)) {
+      raw_env$primary_all <- primary_all
+      if (format == "long") {
+        primary_all <- NULL
+      } else if (!is.null(attr(primary_all, ".cb_extracts"))) {
+        attr(primary_all, ".cb_extracts") <- NULL
+      }
+    }
+    fixed <- .read_cbs(
+      .cbs_pop_primary(raw_env),
       start_year,
       end_year,
       historical_data,
@@ -855,18 +868,7 @@ build_commodity_balances <- function(
       reconcile_mirror = options$reconcile_mirror,
       method_balance = options$method_balance,
       include_uncertainty = options$include_uncertainty
-    )
-    scale_log <- attr(raw, ".hist_trade_scale_log")
-    unc_lookup <- attr(raw, ".cbs_unc_lookup")
-    sb_unc_lookup <- attr(raw, ".cbs_sb_unc_lookup")
-    mirror_summary <- attr(raw, "trade_mirror_summary")
-    mirror_residuals <- attr(raw, "trade_mirror_residuals")
-    bilat_reconciled <- attr(raw, "bilateral_reconciled")
-    residue_kgdm <- attr(raw, "residue_feed_kgdm")
-    source_accounts <- attr(raw, "source_accounts")
-    input_accounts <- attr(raw, "input_accounts")
-    palm_support <- attr(raw, "palm_kernel_support")
-    fixed <- raw |>
+    ) |>
       .fix_cbs(
         trade_recovery = options$trade_recovery,
         trade_zero = options$trade_zero,
@@ -875,14 +877,36 @@ build_commodity_balances <- function(
         export_share_basis = options$export_share_basis,
         method_balance = options$method_balance,
         defer_balance = !identical(options$method_balance, "legacy"),
-        reconcile_mirror = options$reconcile_mirror &&
-          is.null(mirror_summary),
+        reconcile_mirror = options$reconcile_mirror,
         include_uncertainty = options$include_uncertainty
       )
-    if (is.null(mirror_summary)) {
-      mirror_summary <- attr(fixed, "trade_mirror_summary")
-      mirror_residuals <- attr(fixed, "trade_mirror_residuals")
-      bilat_reconciled <- attr(fixed, "bilateral_reconciled")
+    scale_log <- attr(fixed, ".hist_trade_scale_log")
+    unc_lookup <- attr(fixed, ".cbs_unc_lookup")
+    sb_unc_lookup <- attr(fixed, ".cbs_sb_unc_lookup")
+    mirror_summary <- attr(fixed, "trade_mirror_summary")
+    mirror_residuals <- attr(fixed, "trade_mirror_residuals")
+    bilat_reconciled <- attr(fixed, "bilateral_reconciled")
+    residue_kgdm <- attr(fixed, "residue_feed_kgdm")
+    source_accounts <- attr(fixed, "source_accounts")
+    input_accounts <- attr(fixed, "input_accounts")
+    palm_support <- attr(fixed, "palm_kernel_support")
+    for (a in c(
+      ".hist_trade_scale_log",
+      ".cbs_unc_lookup",
+      ".cbs_sb_unc_lookup",
+      ".years",
+      ".fao_trade",
+      "trade_mirror_summary",
+      "trade_mirror_residuals",
+      "bilateral_reconciled",
+      "residue_feed_kgdm",
+      "source_accounts",
+      "input_accounts",
+      "palm_kernel_support"
+    )) {
+      if (!is.null(attr(fixed, a))) {
+        attr(fixed, a) <- NULL
+      }
     }
   } else {
     if (!is.null(historical_data)) {
@@ -906,13 +930,15 @@ build_commodity_balances <- function(
     }
     fixed <- data.table::copy(.fixed_data)
   }
-  long <- fixed |>
-    dplyr::mutate(value = .round_reproducible(.data$value)) |>
-    .qc_cbs(smooth = smooth_carry_forward) |>
-    .format_cbs_output() |>
-    .report_negative_cbs_values(
-      negative_supply = if (is.null(.fixed_data)) options$negative_supply
-    )
+  fixed <- dplyr::mutate(fixed, value = .round_reproducible(.data$value))
+  fixed <- .qc_cbs(fixed, smooth = smooth_carry_forward)
+  fixed <- .format_cbs_output(fixed)
+  long <- .report_negative_cbs_values(
+    fixed,
+    negative_supply = if (is.null(.fixed_data)) options$negative_supply
+  )
+  rm(fixed)
+  .maybe_gc(nrow(long))
   source_accounts <- .cbs_account_ledger(source_accounts)
   long <- .cbs_restore_accounts(
     long,
@@ -972,6 +998,12 @@ build_commodity_balances <- function(
     attr(wide, "bilateral_reconciled") <- bilat_reconciled
   }
   wide
+}
+
+.cbs_pop_primary <- function(box) {
+  val <- box$primary_all
+  box$primary_all <- NULL
+  val
 }
 
 .validate_cbs_options <- function(options) {
@@ -1082,6 +1114,7 @@ build_commodity_balances <- function(
     residue_backcast = residue_backcast,
     aggregate_proxy = aggregate_proxy
   )
+  rm(primary_all)
 
   # 2. Build first raw CBS (combine sources, select best)
   cli::cli_progress_step("Combining CBS sources")
@@ -1102,11 +1135,33 @@ build_commodity_balances <- function(
   }
   source_accounts <- data.table::copy(attr(cbs_raw0, "source_accounts"))
   palm_support <- attr(cbs_raw0, "palm_kernel_support")
+  input_accounts <- dplyr::bind_rows(
+    lapply(inputs, attr, which = "source_accounts")
+  )
+  residue_feed_kgdm <- inputs$residue_feed_kgdm
+  hist_trade_scale_log <- attr(inputs$trade_hist, "hist_trade_scale_log")
+  # Release raw CBS inputs no longer needed after source combination (whep#777).
+  for (nm in c(
+    "fbs_new",
+    "fbs_old",
+    "palm_support",
+    "cbs_crops",
+    "cbs_animals",
+    "cbs_new",
+    "trade_hist",
+    "primary_cbs",
+    "crop_residues",
+    "residue_feed_kgdm",
+    "fbs_rebase"
+  )) {
+    inputs[[nm]] <- NULL
+  }
   src_meta <- NULL
   if (track_src_meta) {
     parked_src <- .cbs_park_unc_lookup(cbs_raw0)
     cbs_raw0 <- parked_src$data
     src_meta <- parked_src$lookup
+    rm(parked_src)
   }
   historical_rows <- .prepare_historical_cbs(
     historical_data,
@@ -1126,6 +1181,8 @@ build_commodity_balances <- function(
       .collapse_cbs_observations() |>
       dplyr::filter(!element %in% .cbs_account_only_elements())
   }
+  rm(historical_rows)
+  .maybe_gc(nrow(cbs_raw0))
 
   # 3. Historical extension
   cli::cli_progress_step("Extending CBS historical series")
@@ -1152,6 +1209,16 @@ build_commodity_balances <- function(
       include_uncertainty = need_hist_unc
     )
   }
+  rm(cbs_raw0)
+  for (nm in c(
+    "primary_cbs_area",
+    "gdp_pop",
+    "land_areas_wide",
+    "residue_backcast"
+  )) {
+    inputs[[nm]] <- NULL
+  }
+  .maybe_gc(nrow(cbs_raw))
 
   # Trim to requested years and attach context for downstream
   cbs_raw <- .filter_years(cbs_raw, output_years)
@@ -1169,18 +1236,15 @@ build_commodity_balances <- function(
         backcast_method = backcast_method
       )
     }
+    rm(parked_hist)
   }
+  rm(src_meta)
   attr(cbs_raw, "source_accounts") <- source_accounts
-  attr(cbs_raw, "input_accounts") <- dplyr::bind_rows(
-    lapply(inputs, attr, which = "source_accounts")
-  )
+  attr(cbs_raw, "input_accounts") <- input_accounts
   attr(cbs_raw, "palm_kernel_support") <- palm_support
   attr(cbs_raw, ".years") <- output_years
-  attr(cbs_raw, "residue_feed_kgdm") <- inputs$residue_feed_kgdm
-  attr(cbs_raw, ".hist_trade_scale_log") <- attr(
-    inputs$trade_hist,
-    "hist_trade_scale_log"
-  )
+  attr(cbs_raw, "residue_feed_kgdm") <- residue_feed_kgdm
+  attr(cbs_raw, ".hist_trade_scale_log") <- hist_trade_scale_log
   if (!is.null(unc_lookup)) {
     attr(cbs_raw, ".cbs_unc_lookup") <- unc_lookup
   }
@@ -1197,6 +1261,7 @@ build_commodity_balances <- function(
     inputs$fao_trade,
     inputs$fishstat_trade
   )
+  rm(inputs)
   if (isTRUE(reconcile_mirror)) {
     mirror_closure <- if (identical(method_balance, "stone_byron_exact")) {
       "exact"
@@ -1282,46 +1347,70 @@ build_commodity_balances <- function(
   fao_trade_cbs <- attr(df, ".fao_trade")
   unc_lookup <- attr(df, ".cbs_unc_lookup")
   sb_unc_lookup <- attr(df, ".cbs_sb_unc_lookup")
-  cbs_raw <- df
+  carry_names <- c(
+    ".hist_trade_scale_log",
+    ".cbs_unc_lookup",
+    ".cbs_sb_unc_lookup",
+    "trade_mirror_summary",
+    "trade_mirror_residuals",
+    "bilateral_reconciled",
+    "residue_feed_kgdm",
+    "source_accounts",
+    "input_accounts",
+    "palm_kernel_support"
+  )
+  carry_attrs <- stats::setNames(
+    lapply(carry_names, function(nm) attr(df, nm)),
+    carry_names
+  )
+  cbs <- df
+  rm(df)
 
-  # Strip attributes to avoid carrying large objects downstream
-  attr(cbs_raw, ".years") <- NULL
-  attr(cbs_raw, ".fao_trade") <- NULL
-  attr(cbs_raw, ".cbs_unc_lookup") <- NULL
-  attr(cbs_raw, ".cbs_sb_unc_lookup") <- NULL
+  # Strip attributes so no intermediate step carries large ledgers downstream,
+  # and overwrite one `cbs` binding per stage so prior 10M-row copies release
+  # immediately rather than accumulating ~14.6 GB live in this frame (whep#777).
+  for (nm in c(".years", ".fao_trade", carry_names)) {
+    if (!is.null(attr(cbs, nm))) {
+      attr(cbs, nm) <- NULL
+    }
+  }
 
   # 4. Processing coefficients (global calibration)
   cli::cli_progress_step("Calibrating processing coefficients")
-  proc_result <- .cbs_calibrate_processing(cbs_raw)
+  proc_result <- .cbs_calibrate_processing(cbs)
 
   # 5. Re-estimate processed products
   cli::cli_progress_step("Adding processed products")
-  cbs_raw2 <- .cbs_add_processed(
-    cbs_raw,
+  cbs <- .cbs_add_processed(
+    cbs,
     proc_result,
     years
   )
   # The `"processed"` export-share basis of step 9 (whep#1143).
-  proc_result$cbs_glob_processed <- .cbs_world_trade_supply(cbs_raw2)
+  proc_result$cbs_glob_processed <- .cbs_world_trade_supply(cbs)
 
   # Extract source provenance once for all remaining steps.
   # Each step re-joins the same lookup at its end.
-  src_lookup <- .extract_source_lookup(cbs_raw2)
+  src_lookup <- .extract_source_lookup(cbs)
+  .maybe_gc(nrow(cbs))
 
   # 6. Redistribute non-processed items
   cli::cli_progress_step("Redistributing non-processed items")
-  cbs_raw3 <- .cbs_redistribute_notprocessed(
-    cbs_raw2,
+  cbs <- .cbs_redistribute_notprocessed(
+    cbs,
     proc_result$processd_raw,
     src_lookup = src_lookup,
     unmatched_processing = unmatched_processing
   )
+  proc_result$processd_raw <- NULL
+  .maybe_gc(nrow(cbs))
 
-  mirror_summary <- NULL
-  mirror_residuals <- NULL
-  bilat_reconciled <- NULL
+  mirror_summary <- carry_attrs[["trade_mirror_summary"]]
+  mirror_residuals <- carry_attrs[["trade_mirror_residuals"]]
+  bilat_reconciled <- carry_attrs[["bilateral_reconciled"]]
   if (
     isTRUE(reconcile_mirror) &&
+      is.null(mirror_summary) &&
       !is.null(fao_trade_cbs) &&
       nrow(fao_trade_cbs) > 0L
   ) {
@@ -1345,35 +1434,39 @@ build_commodity_balances <- function(
   if (trade_recovery != "none") {
     cli::cli_progress_step("Recovering trade-only rows")
     recovered <- .cbs_trade_recovery_rows(
-      cbs_raw3,
+      cbs,
       fao_trade_cbs,
       years,
       method = trade_recovery
     )
-    cbs_raw3 <- .cbs_bind_recovered(cbs_raw3, recovered)
+    cbs <- .cbs_bind_recovered(cbs, recovered)
     src_lookup <- .add_recovered_sources(src_lookup, recovered)
+    rm(recovered)
   }
 
   # 7. Impute trade and domestic supply
   cli::cli_progress_step("Imputing trade and domestic supply")
-  cbs_raw4 <- .cbs_impute_trade(
-    cbs_raw3,
+  cbs <- .cbs_impute_trade(
+    cbs,
     fao_trade_cbs,
     src_lookup = src_lookup,
     trade_zero = trade_zero
   )
+  rm(fao_trade_cbs)
   # Step 7 may replace a CBS observation with a standalone trade record.
   # Later pivot cycles must retain the winning source, not restore the old one.
-  src_lookup <- .extract_source_lookup(cbs_raw4)
+  src_lookup <- .extract_source_lookup(cbs)
+  .maybe_gc(nrow(cbs))
 
   # 8. Fill destiny gaps
   cli::cli_progress_step("Filling destiny gaps")
-  cbs_raw5 <- .cbs_fill_destinies(cbs_raw4)
+  cbs <- .cbs_fill_destinies(cbs)
+  .maybe_gc(nrow(cbs))
 
   # 9. Second round of processed products
   cli::cli_progress_step("Second round of processed products")
-  cbs_raw6 <- .cbs_second_processed_round(
-    cbs_raw5,
+  cbs <- .cbs_second_processed_round(
+    cbs,
     proc_result,
     export_share_overflow = export_share_overflow,
     export_share_basis = export_share_basis
@@ -1381,22 +1474,37 @@ build_commodity_balances <- function(
 
   # 10. Reclassify processing
   cli::cli_progress_step("Reclassifying processing")
-  cbs_raw7 <- .cbs_reclassify_processing(
-    cbs_raw6,
+  cbs <- .cbs_reclassify_processing(
+    cbs,
     proc_result$cb_processing_glo,
     src_lookup = src_lookup
   )
+  rm(proc_result)
+  .maybe_gc(nrow(cbs))
 
   # 11. Final balancing
   cli::cli_progress_step("Final balancing")
   out <- .cbs_final_balance(
-    cbs_raw7,
+    cbs,
     years,
     src_lookup = src_lookup,
     method_balance = method_balance,
     defer_balance = defer_balance,
     unc_lookup = sb_unc_lookup %||% unc_lookup
   )
+  rm(cbs, src_lookup)
+  for (nm in setdiff(
+    carry_names,
+    c(
+      "trade_mirror_summary",
+      "trade_mirror_residuals",
+      "bilateral_reconciled"
+    )
+  )) {
+    if (!is.null(carry_attrs[[nm]])) {
+      attr(out, nm) <- carry_attrs[[nm]]
+    }
+  }
   if (!is.null(mirror_summary)) {
     attr(out, "trade_mirror_summary") <- mirror_summary
     attr(out, "trade_mirror_residuals") <- mirror_residuals

@@ -5451,3 +5451,84 @@ test_that(".read_production passes target_years only for scoped builds", {
   expect_equal(scoped_seen$yield_target, 2007L:2013L)
   expect_null(full_seen$yield_target)
 })
+
+test_that(".dedup_production fast path and duplicate subset preserve order and ranking", {
+  unique_df <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~unit,    ~source,        ~value,
+    2010L, "ESP-1975-2025", "15",            "tonnes", "FAOSTAT_prod", 200,
+    2005L, "ESP-1975-2025", "15",            "tonnes", "FAOSTAT_prod", 100
+  )
+  out_u <- whep:::.dedup_production(unique_df)
+  expect_identical(out_u, unique_df)
+
+  # Without polity_code column, resolved helper column must not leak back out.
+  legacy_df <- tibble::tribble(
+    ~year, ~area_code, ~item_prod_code, ~unit,    ~source,        ~value,
+    2010L, 203L,       "15",            "tonnes", "FAOSTAT_prod", 200,
+    2005L, 203L,       "15",            "tonnes", "FAOSTAT_prod", 100
+  )
+  out_leg <- whep:::.dedup_production(legacy_df)
+  expect_false("polity_code" %in% names(out_leg))
+  expect_identical(out_leg, legacy_df)
+
+  # Duplicate keys keep best-ranked source and preserve original survivor order.
+  dup_df <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~unit,    ~source,        ~value,
+    2012L, "ESP-1975-2025", "27",            "tonnes", "FAOSTAT_prod", 50,
+    2010L, "ESP-1975-2025", "15",            "tonnes", "FAOSTAT_CBS",  190,
+    2008L, "ESP-1975-2025", "56",            "tonnes", "FAOSTAT_prod", 30,
+    2010L, "ESP-1975-2025", "15",            "tonnes", "FAOSTAT_prod", 200
+  )
+  out_d <- whep:::.dedup_production(dup_df)
+  expect_equal(out_d$year, c(2012L, 2008L, 2010L))
+  expect_equal(out_d$value, c(50, 30, 200))
+  expect_equal(out_d$source, c("FAOSTAT_prod", "FAOSTAT_prod", "FAOSTAT_prod"))
+})
+
+test_that(".prod_ensure_polity with .copy = FALSE never mutates caller polity_code", {
+  dt <- data.table::data.table(
+    year = c(2010L, 2010L),
+    area_code = c(203L, 203L),
+    polity_code = c("ESP-1800-2025", NA_character_),
+    value = c(10, 20)
+  )
+  orig_polity <- data.table::copy(dt$polity_code)
+  out <- whep:::.prod_ensure_polity(dt, .copy = FALSE)
+  expect_identical(dt$polity_code, orig_polity)
+  expect_equal(out$polity_code, c("ESP-1800-2025", "ESP-1800-2025"))
+})
+
+test_that(".cb_extract_prod_rows filters production rows and .with_prod_extracts controls retention", {
+  mk_cb <- function(src) {
+    tibble::tribble(
+      ~year, ~area,   ~area_code, ~item_cbs, ~item_cbs_code, ~element,     ~value,
+      2010L, "Spain", 203L,       "Wheat",   2511L,          "production", 100,
+      2010L, "Spain", 203L,       "Wheat",   2511L,          "food",       80
+    )
+  }
+  prod_only <- whep:::.cb_extract_prod_rows(mk_cb("fbs_new"))
+  expect_equal(nrow(prod_only), 1L)
+  expect_equal(prod_only$element, "production")
+
+  local_mocked_bindings(
+    .extract_cb = function(pin_alias, years = NULL, elements = NULL, ...) {
+      mk_cb(pin_alias)
+    },
+    .package = "whep"
+  )
+
+  with_ext <- suppressMessages(
+    whep:::.with_prod_extracts(TRUE, whep:::.read_cbs_production(2010L))
+  )
+  without_ext <- suppressMessages(
+    whep:::.with_prod_extracts(FALSE, whep:::.read_cbs_production(2010L))
+  )
+  expect_true(is.list(attr(with_ext, ".cb_extracts")))
+  expect_null(attr(without_ext, ".cb_extracts"))
+  with_ext_body <- tibble::as_tibble(with_ext)
+  attr(with_ext_body, ".cb_extracts") <- NULL
+  expect_equal(
+    with_ext_body,
+    tibble::as_tibble(without_ext)
+  )
+})

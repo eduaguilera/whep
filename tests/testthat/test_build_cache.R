@@ -340,3 +340,124 @@ test_that(".cached_cbs_built isolates non-default cbs_options into separate cach
   expect_equal(sb$method_balance, "stone_byron_discrepancy")
   expect_equal(leg_again$method_balance, "legacy")
 })
+
+test_that(".evict_covered_primary_prod drops covered scoped slots only", {
+  local_isolated_build_cache()
+
+  assign(
+    "primary_prod__2005__2015",
+    tibble::tibble(year = 2005:2015),
+    envir = whep:::.build_cache
+  )
+  assign(
+    "primary_prod__2024__2025",
+    tibble::tibble(year = 2024:2025),
+    envir = whep:::.build_cache
+  )
+  assign(
+    "cbs_built__byproduct_residual",
+    tibble::tibble(year = 2005:2015),
+    envir = whep:::.build_cache
+  )
+
+  full_pp <- tibble::tibble(year = 1850:2023)
+  evicted <- whep:::.evict_covered_primary_prod(full_pp)
+
+  expect_identical(evicted, "primary_prod__2005__2015")
+  expect_false(exists("primary_prod__2005__2015", envir = whep:::.build_cache))
+  expect_true(exists("primary_prod__2024__2025", envir = whep:::.build_cache))
+  expect_true(
+    exists("cbs_built__byproduct_residual", envir = whep:::.build_cache)
+  )
+})
+
+test_that(".take_cached_cbs_primary_prod strips cached .cb_extracts before CBS build", {
+  local_isolated_build_cache()
+
+  pp_full <- tibble::tibble(year = 2010L, value = 1)
+  attr(pp_full, ".cb_extracts") <- list(fbs_new = tibble::tibble(x = 1))
+  assign("primary_prod", pp_full, envir = whep:::.build_cache)
+
+  seen_extracts_inside_cbs <- NULL
+  cache_extracts_during_cbs <- "not_checked"
+  local_mocked_bindings(
+    build_commodity_balances = function(primary_all, options = cbs_options()) {
+      seen_extracts_inside_cbs <<- attr(primary_all, ".cb_extracts")
+      cached_now <- get0(
+        "primary_prod",
+        envir = whep:::.build_cache,
+        inherits = FALSE
+      )
+      cache_extracts_during_cbs <<- attr(cached_now, ".cb_extracts")
+      tibble::tibble(year = 2010L, value = 1)
+    },
+    .package = "whep"
+  )
+
+  suppressMessages(whep:::.cached_cbs_built(2010L))
+
+  expect_identical(seen_extracts_inside_cbs, attr(pp_full, ".cb_extracts"))
+  expect_null(cache_extracts_during_cbs)
+})
+
+test_that("get_primary_production strips private .cb_extracts and scoped builds skip extracts", {
+  local_isolated_build_cache()
+
+  seen_extracts_opt <- logical()
+  local_mocked_bindings(
+    build_primary_production = function(
+      start_year = 1850,
+      end_year = 2023,
+      ...
+    ) {
+      seen_extracts_opt <<- c(
+        seen_extracts_opt,
+        isTRUE(whep:::.prod_build_opts$extracts)
+      )
+      out <- tibble::tibble(year = seq.int(start_year, end_year), value = 1)
+      if (isTRUE(whep:::.prod_build_opts$extracts)) {
+        attr(out, ".cb_extracts") <- list(dummy = 1L)
+      }
+      out
+    },
+    .package = "whep"
+  )
+
+  scoped <- suppressMessages(whep::get_primary_production(years = 2010:2012))
+  expect_false(seen_extracts_opt[[1L]])
+  expect_null(attr(scoped, ".cb_extracts"))
+
+  full <- suppressMessages(whep::get_primary_production())
+  expect_true(seen_extracts_opt[[2L]])
+  expect_null(attr(full, ".cb_extracts"))
+  # Full cache slot keeps `.cb_extracts` until CBS consumes it, and covered
+  # scoped slot was evicted when the full slot landed.
+  cached_full <- get0(
+    "primary_prod",
+    envir = whep:::.build_cache,
+    inherits = FALSE
+  )
+  expect_identical(attr(cached_full, ".cb_extracts"), list(dummy = 1L))
+  expect_false(exists("primary_prod__2010__2012", envir = whep:::.build_cache))
+})
+
+test_that(".clear_cbs_cache removes CBS slots while preserving primary_prod", {
+  local_isolated_build_cache()
+
+  built_key <- whep:::.cache_key("cbs_built", NULL, "byproduct_residual")
+  wide_key <- whep:::.cache_key("cbs_wide", 2010L, "byproduct_residual")
+  assign(
+    "primary_prod",
+    tibble::tibble(year = 2010L),
+    envir = whep:::.build_cache
+  )
+  assign(built_key, tibble::tibble(year = 2010L), envir = whep:::.build_cache)
+  assign(wide_key, tibble::tibble(year = 2010L), envir = whep:::.build_cache)
+
+  removed <- whep:::.clear_cbs_cache()
+
+  expect_setequal(removed, c(built_key, wide_key))
+  expect_true(exists("primary_prod", envir = whep:::.build_cache))
+  expect_false(exists(built_key, envir = whep:::.build_cache))
+  expect_false(exists(wide_key, envir = whep:::.build_cache))
+})

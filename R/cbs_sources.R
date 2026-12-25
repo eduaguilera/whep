@@ -37,26 +37,31 @@
     fiber_tobacco,
     items
   )
+  rm(palm_kernels, traded_residues, fiber_tobacco)
 
   # Losses, residuals and tourist use are parked in the source ledger and
   # restored after calibration by .cbs_restore_accounts(); the calibration
   # itself never sees them, so admitting them moves no calibrated quantity.
   source_accounts <- .cbs_account_observations(cbs_raw_all)
+  fbs_rebase <- inputs$fbs_rebase
+  palm_support <- attr(inputs, "palm_kernel_support")
+  rm(inputs)
 
   # Select best value among sources, with FBS trade on the old vintage's
   # level (whep#1495, whep#1550). Excluding account-only elements inside
   # .select_best_source() avoids copying the full assembled table first.
   out <- .select_best_source(
     cbs_raw_all,
-    rebase = inputs$fbs_rebase,
+    rebase = fbs_rebase,
     exclude_elements = .cbs_account_only_elements(),
     combine_mode = combine_mode,
     reliability = reliability,
     conflict_z = conflict_z,
     include_uncertainty = include_uncertainty
   )
+  rm(cbs_raw_all)
   attr(out, "source_accounts") <- source_accounts
-  attr(out, "palm_kernel_support") <- attr(inputs, "palm_kernel_support")
+  attr(out, "palm_kernel_support") <- palm_support
   out
 }
 
@@ -2194,9 +2199,9 @@
 # keeps one row per key, and taking the two from different rows would let a
 # key claim FBS_New's provenance for an FBS_Old number.
 .extract_source_lookup <- function(df) {
-  dt <- if (data.table::is.data.table(df)) df else data.table::as.data.table(df)
-  geo_col <- .cbs_active_geo_col(dt)
+  geo_col <- .cbs_active_geo_col(df)
   by_cols <- c("year", geo_col, "item_cbs_code", "element")
-  cols <- c(by_cols, "source", intersect("fao_flag", names(dt)))
-  unique(dt[, cols, with = FALSE], by = by_cols)
+  cols <- c(by_cols, "source", intersect("fao_flag", names(df)))
+  dt <- data.table::setDT(as.list(df)[cols])
+  unique(dt, by = by_cols)
 }

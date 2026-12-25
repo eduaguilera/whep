@@ -350,6 +350,7 @@ build_processing_coefs <- function(
   }
 
   reconciled <- .resolve_processed_production(observed, proc_dt, items)
+  rm(observed, proc_dt)
 
   out_dt <- data.table::rbindlist(
     list(
@@ -359,6 +360,7 @@ build_processing_coefs <- function(
     use.names = TRUE,
     fill = TRUE
   )
+  rm(reconciled)
   keep_out <- out_dt[["year"]] %in%
     years &
     !is.na(out_dt[["polity_code"]]) &
@@ -369,6 +371,7 @@ build_processing_coefs <- function(
   if (!all(keep_out)) {
     out_dt <- out_dt[which(keep_out)]
   }
+  rm(keep_out)
   out_cols <- c(
     "year",
     intersect(c("area", "polity_code", "area_code"), names(out_dt)),
@@ -379,7 +382,11 @@ build_processing_coefs <- function(
     "value",
     intersect("fao_flag", names(out_dt))
   )
-  out_dt <- out_dt[, out_cols, with = FALSE]
+  drop_cols <- setdiff(names(out_dt), out_cols)
+  if (length(drop_cols) > 0L) {
+    data.table::set(out_dt, j = drop_cols, value = NULL)
+  }
+  data.table::setcolorder(out_dt, out_cols)
   out_dt <- .proc_restore_polity_col(out_dt, cbs_raw)
   data.table::setDF(out_dt)
   attr(out_dt, ".internal.selfref") <- NULL
@@ -586,11 +593,13 @@ build_processing_coefs <- function(
     use.names = TRUE,
     fill = TRUE
   )
+  rm(affected, np)
   fixed <- combined[
     !is.na(combined[["element"]]) & combined[["element"]] != "processing",
     .(value = base::sum(value, na.rm = TRUE)),
     by = c("year", "polity_code", "item_cbs", "item_cbs_code", "element")
   ]
+  rm(combined)
 
   # Recompute domestic_supply in long format (avoids dcast+melt overhead)
   elem_cols <- c(
@@ -613,6 +622,7 @@ build_processing_coefs <- function(
     list(fixed, ds_new),
     use.names = TRUE
   )
+  rm(ds_new)
   fixed <- fixed[,
     .(value = base::sum(value, na.rm = TRUE)),
     by = c("year", "polity_code", "item_cbs", "item_cbs_code", "element")
@@ -621,8 +631,10 @@ build_processing_coefs <- function(
   if (geo_consistent) {
     fixed <- .proc_carry_geo(fixed, cbs_in)
     out <- data.table::rbindlist(list(ok, fixed), use.names = TRUE)
+    rm(ok, fixed)
   } else {
     out <- data.table::rbindlist(list(ok, fixed), use.names = TRUE)
+    rm(ok, fixed)
     out <- .proc_carry_geo(out, cbs_in)
   }
   out <- .reclass_attach_source(out, cbs_in, src_lookup)

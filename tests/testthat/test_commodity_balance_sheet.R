@@ -1248,3 +1248,20 @@ testthat::test_that(".get_livestock_trade_totals pushes down item codes and rest
   )
   testthat::expect_gt(nrow(totals), 0L)
 })
+
+testthat::test_that(".pivot_cbs_wide handles integer and double values without mutating caller", {
+  cbs_int <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element,          ~value,
+    2010L, "ESP-1975-2025", 2511L,          "production",      100L,
+    2010L, "ESP-1975-2025", 2511L,          "stock_variation", -15L
+  )
+  wide_int <- whep:::.pivot_cbs_wide(cbs_int)
+  testthat::expect_true(is.integer(cbs_int$value))
+  testthat::expect_equal(wide_int$production, 100)
+  testthat::expect_equal(wide_int$stock_addition, 0)
+  testthat::expect_equal(wide_int$stock_withdrawal, 15)
+
+  cbs_dbl <- dplyr::mutate(cbs_int, value = as.double(.data$value))
+  wide_dbl <- whep:::.pivot_cbs_wide(cbs_dbl)
+  testthat::expect_identical(wide_dbl, wide_int)
+})

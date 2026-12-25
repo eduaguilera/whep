@@ -7345,6 +7345,43 @@ test_that("build_commodity_balances wires backcast_method and Stone-Byron end-to
   expect_true(all(bal_br$balanced))
 })
 
+test_that(".cbs_anchor_to_wide, .cbs_anchor_flag_vec, and .cbs_pop_primary preserve exact key matching", {
+  work <- data.table::data.table(
+    year = c(1960L, 1961L),
+    polity_code = c("ESP-1939-1975", "ESP-1939-1975"),
+    item_cbs = c("Wheat", "Wheat"),
+    item_cbs_code = c(2511L, 2511L),
+    food = c(NA_real_, 100)
+  )
+  # Supply double year/item_cbs_code in anchor_data to cover type alignment.
+  anchor <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs, ~item_cbs_code, ~element, ~value,
+    1961,  "ESP-1939-1975", "Wheat",   2511,           "food",   100,
+    1962,  "ESP-1939-1975", "Wheat",   2511,           "food",   110,
+    1962,  "FRA-1958-2025", "Wheat",   2511,           "food",   200
+  )
+  by_cols <- c("polity_code", "item_cbs", "item_cbs_code")
+  anc_w <- whep:::.cbs_anchor_to_wide(anchor, work, by_cols)
+  expect_equal(nrow(anc_w), 1L)
+  expect_equal(anc_w$year, 1962)
+  expect_equal(anc_w$food, 110)
+
+  flag_data <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~fao_flag,
+    1961,  "ESP-1939-1975", 2511,           "food",   "E",
+    1961,  "ESP-1939-1975", 2511,           "food",   "I",
+    1960,  "ESP-1939-1975", 2511,           "food",   "S"
+  )
+  flgs <- whep:::.cbs_anchor_flag_vec(work, "food", flag_data)
+  expect_identical(flgs, c("A", "E"))
+
+  box <- new.env(parent = emptyenv())
+  box$primary_all <- tibble::tibble(year = 2010L)
+  popped <- whep:::.cbs_pop_primary(box)
+  expect_identical(popped, tibble::tibble(year = 2010L))
+  expect_null(box$primary_all)
+})
+
 test_that("the shared CBS runs were never mutated", {
   expect_memo_fixtures_untouched("cbs_")
 })
