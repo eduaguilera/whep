@@ -230,6 +230,22 @@
 #'   (default), `"ar5"` or `"ar4"`, matching [build_crop_soil_n2o_extension()].
 #' @param example If `TRUE`, return a small fixture instead of assembling
 #'   real data. Defaults to `FALSE`.
+#' @param som_seq_allocation How cropland soil organic-matter (SOM)
+#'   sequestration from `data$carbon_balance` is keyed onto balance rows
+#'   (whep#1983). `"legacy_na"` (default, preserved under Policy 18 until
+#'   maintainer review) attaches cropland SOM sequestration onto
+#'   `item_cbs_code = NA` cell rows, where `.nb_cap_som()` zeroes it whenever
+#'   all N inputs were allocated onto crop rows (emitting a
+#'   `whep_som_seq_legacy_na_zeroed` diagnostic message when sequestration is
+#'   zeroed on zero-input `NA`-item rows). `"mirror_unattributed"` allocates
+#'   positive cropland SOM sequestration onto non-`NA` crop rows using the
+#'   same area weights [build_n_inputs()] uses for SOM mineralization
+#'   (cropland support under `"cropland_area"`, cropland plus grassland CBS
+#'   3000 under `"agricultural_area"`, falling back to cell-level
+#'   `item_cbs_code = NA` rows only when a cell has zero support area), so
+#'   N-limitation capping evaluates against real crop-row inputs and zero-mass
+#'   `NA`-item ghost rows are not created. Recorded in
+#'   `method_som_seq_allocation` when `"mirror_unattributed"` is selected.
 #' @return A tibble keyed by `year`/`polity_code`/`item_cbs_code` (plus
 #'   `lon`/`lat` at `resolution = "grid"`, and `water_regime`, `"rainfed"` or
 #'   `"irrigated"`, at grid resolution unless `methods$regime = "none"`) with
@@ -283,7 +299,10 @@
 #'   `"area_split"`) or `"yield_share"` (the production share, for shares
 #'   supplied without production items), `NA` on a row with no residue
 #'   term, and `method_residue_anchor` (`"ensemble"` or `"cbs_anchored"`,
-#'   when the regime split ran), plus the polity columns below. When the
+#'   when the regime split ran), plus `method_som_seq_allocation`
+#'   (`"mirror_unattributed"` or `"mirror_unattributed_cell_fallback"`,
+#'   present when `som_seq_allocation = "mirror_unattributed"`), and the
+#'   polity columns below. When the
 #'   supplied `n_inputs` carry them, the
 #'   `method_recycling_n`, `method_synthetic`, `method_deposition`,
 #'   `method_deposition_scope`, `method_human_population`,
@@ -427,11 +446,13 @@ build_nitrogen_balance <- function(
   polity_validity = c("keep", "flag", "drop"),
   data = list(),
   gwp = c("ar6", "ar5", "ar4"),
-  example = FALSE
+  example = FALSE,
+  som_seq_allocation = c("legacy_na", "mirror_unattributed")
 ) {
   resolution <- rlang::arg_match(resolution)
   polity_validity <- rlang::arg_match(polity_validity)
   gwp <- rlang::arg_match(gwp)
+  som_seq_allocation <- rlang::arg_match(som_seq_allocation)
   if (isTRUE(example)) {
     return(.resolve_polity_validity(
       .example_nitrogen_balance(),
@@ -485,14 +506,17 @@ build_nitrogen_balance <- function(
     resolution,
     m$regime,
     uncovered_ratio = m$uncovered_ratio,
-    residue_anchor = m$residue_anchor
+    residue_anchor = m$residue_anchor,
+    som_seq_allocation = som_seq_allocation
   )
   drivers <- .nb_resolve_drivers(data, split, m)
   data[names(drivers$tables)] <- drivers$tables
-  pass2 <- split$x |>
+  pass1 <- split$x |>
     .nb_losses(split$n_inputs, split$key, m, data) |>
-    .nb_indicators_pass1() |>
-    .nb_cap_som() |>
+    .nb_indicators_pass1()
+  capped <- .nb_cap_som(pass1)
+  .nbs_inform_legacy_zeroed(pass1, capped, som_seq_allocation)
+  pass2 <- capped |>
     .nb_indicators_pass2(m, data, split$key, gwp)
   retained_pool <- attr(pass2, "retained_pool")
   out <- pass2 |>
@@ -1113,12 +1137,16 @@ build_nitrogen_balance <- function(
 
 # ---- Step 2: output aggregates ---------------------------------------------
 
-.nb_outputs <- function(x, data, key) {
+.nb_outputs <- function(x, data, key, som_seq_allocation = "legacy_na") {
   x |>
     .nb_add_prod_n(data, key) |>
     .nb_add_residue_destiny(data, key) |>
     .nb_add_grazed_weeds(data, key) |>
-    .nb_add_som_sequestration(data, key)
+    .nb_add_som_sequestration(
+      data,
+      key,
+      som_seq_allocation = som_seq_allocation
+    )
 }
 
 # prod_n_t: the SAME calculate_npp_carbon_nitrogen() result build_n_inputs()
@@ -1406,7 +1434,19 @@ build_nitrogen_balance <- function(
 # (son_change_kgn_ha < 0) emits no som_mineralization input row, so .nb_merge_
 # output_term()'s full join is what keeps the sequestration output when no
 # NA-item input row (deposition/human/SOM) exists at that cell to attach to.
-.nb_add_som_sequestration <- function(x, data, key) {
+.nb_add_som_sequestration <- function(
+  x,
+  data,
+  key,
+  som_seq_allocation = "legacy_na"
+) {
+  som_seq_allocation <- rlang::arg_match(
+    som_seq_allocation,
+    c("legacy_na", "mirror_unattributed")
+  )
+  if (som_seq_allocation == "mirror_unattributed") {
+    return(.nbs_allocate_som_seq(x, data, key))
+  }
   if (is.null(data$carbon_balance)) {
     return(dplyr::mutate(x, som_sequestration_n_t = 0))
   }
@@ -1424,6 +1464,164 @@ build_nitrogen_balance <- function(
       .by = dplyr::all_of(key)
     )
   .nb_merge_output_term(x, seq_n, key)
+}
+
+# Opt-in allocation of cropland SOM sequestration onto non-NA crop rows using
+# the same area weights .ni_allocate_unattributed() uses for SOM mineralization
+# (whep#1983). Falls back to cell-level NA rows only when a sequestering cell
+# has zero support area, preserving 100% of pre-cap sequestration mass.
+.nbs_allocate_som_seq <- function(x, data, key) {
+  if (is.null(data$carbon_balance)) {
+    return(dplyr::mutate(
+      x,
+      som_sequestration_n_t = 0,
+      method_som_seq_allocation = "mirror_unattributed"
+    ))
+  }
+  cell_key <- setdiff(key, "item_cbs_code")
+  seq_n <- data$carbon_balance |>
+    dplyr::filter(
+      .soc_is_cropland(.data$land_use),
+      !is.na(.data$son_change_kgn_ha),
+      .data$son_change_kgn_ha < 0
+    ) |>
+    dplyr::summarise(
+      som_sequestration_n_t = sum(
+        -.data$son_change_kgn_ha * .data$area_ha / 1000,
+        na.rm = TRUE
+      ),
+      .by = dplyr::all_of(cell_key)
+    ) |>
+    dplyr::filter(.data$som_sequestration_n_t > 0)
+  if (nrow(seq_n) == 0L) {
+    return(dplyr::mutate(
+      x,
+      som_sequestration_n_t = 0,
+      method_som_seq_allocation = "mirror_unattributed"
+    ))
+  }
+  unattr_method <- .nbs_unattributed_method(x, data)
+  weights <- .nbs_allocation_weights(x, data, key, unattr_method)
+  allocated <- .nbs_spread_weights(seq_n, weights, key, cell_key)
+  unmatched <- dplyr::anti_join(seq_n, weights, by = cell_key)
+  term <- if (nrow(unmatched) == 0L) {
+    allocated
+  } else {
+    fallback <- unmatched |>
+      dplyr::mutate(item_cbs_code = NA_integer_) |>
+      dplyr::select(dplyr::all_of(c(key, "som_sequestration_n_t")))
+    dplyr::bind_rows(allocated, fallback)
+  }
+  .nb_merge_output_term(x, term, key) |>
+    dplyr::mutate(
+      method_som_seq_allocation = dplyr::if_else(
+        is.na(.data$item_cbs_code) & .data$som_sequestration_n_t > 0,
+        "mirror_unattributed_cell_fallback",
+        "mirror_unattributed"
+      )
+    )
+}
+
+# Mirror the unattributed_method governing build_n_inputs(): read data first,
+# then the unique stamp carried on pre-built n_inputs, defaulting to
+# "cropland_area".
+.nbs_unattributed_method <- function(x, data) {
+  if (!is.null(data$unattributed_method)) {
+    return(.ni_unattributed_method(data))
+  }
+  if (rlang::has_name(x, "method_unattributed")) {
+    vals <- unique(stats::na.omit(as.character(x$method_unattributed)))
+    if (length(vals) == 1L && vals %in% .ni_unattributed_methods()) {
+      return(vals)
+    }
+  }
+  "cropland_area"
+}
+
+# Area weights per balance key matching .ni_allocation_support(): physical
+# support from ag_land_support when available, else positive area_ha on x's
+# non-NA crop rows (excluding grassland CBS 3000 unless "agricultural_area").
+.nbs_allocation_weights <- function(x, data, key, unattr_method) {
+  if (!is.null(data$ag_land_support)) {
+    support <- .ni_land_support(data) |>
+      .ni_allocation_support(unattr_method)
+    return(.nb_sum_by(support, "area_ha", key, na_rm = FALSE))
+  }
+  if (!rlang::has_name(x, "area_ha")) {
+    return(tibble::as_tibble(x[0L, c(key, "area_ha"), drop = FALSE]))
+  }
+  keep <- !is.na(x$item_cbs_code) & is.finite(x$area_ha) & x$area_ha > 0
+  if (unattr_method != "agricultural_area") {
+    keep <- keep & x$item_cbs_code != 3000L
+  }
+  if (!any(keep)) {
+    return(tibble::as_tibble(x[0L, c(key, "area_ha"), drop = FALSE]))
+  }
+  .nb_sum_by(
+    x[keep, c(key, "area_ha"), drop = FALSE],
+    "area_ha",
+    key,
+    na_rm = FALSE
+  )
+}
+
+.nbs_spread_weights <- function(seq_n, weights, key, cell_key) {
+  if (nrow(weights) == 0L) {
+    return(
+      tibble::as_tibble(weights[0L, key, drop = FALSE]) |>
+        dplyr::mutate(som_sequestration_n_t = double())
+    )
+  }
+  indexed <- dplyr::mutate(seq_n, .nbs_id = dplyr::row_number())
+  joined <- dplyr::inner_join(
+    indexed,
+    weights,
+    by = cell_key,
+    relationship = "one-to-many"
+  )
+  if (nrow(joined) == 0L) {
+    return(
+      tibble::as_tibble(weights[0L, key, drop = FALSE]) |>
+        dplyr::mutate(som_sequestration_n_t = double())
+    )
+  }
+  dt <- data.table::setDT(list(
+    .nbs_id = joined$.nbs_id,
+    area_ha = as.double(joined$area_ha)
+  ))
+  tot <- dt[, lapply(.SD, sum), by = ".nbs_id", .SDcols = "area_ha"]
+  denom <- tot[["area_ha"]][match(joined$.nbs_id, tot[[".nbs_id"]])]
+  joined$som_sequestration_n_t <- joined$som_sequestration_n_t *
+    joined$area_ha /
+    denom
+  dplyr::select(joined, dplyr::all_of(c(key, "som_sequestration_n_t")))
+}
+
+.nbs_inform_legacy_zeroed <- function(before, after, som_seq_allocation) {
+  if (som_seq_allocation != "legacy_na") {
+    return(invisible(NULL))
+  }
+  na_rows <- is.na(before$item_cbs_code) &
+    before$n_input_full_t == 0 &
+    before$som_sequestration_n_t > 0 &
+    after$som_sequestration_n_t == 0
+  if (!any(na_rows)) {
+    return(invisible(NULL))
+  }
+  zeroed_t <- sum(before$som_sequestration_n_t[na_rows], na.rm = TRUE)
+  cli::cli_inform(
+    c(
+      i = "{.code som_seq_allocation = \"legacy_na\"} zeroed \\
+           {signif(zeroed_t, 6)} t N of cropland SOM sequestration across \\
+           {sum(na_rows)} {.field item_cbs_code} = {.code NA} row{?s} \\
+           with zero input N (whep#1983).",
+      i = "Use {.code som_seq_allocation = \"mirror_unattributed\"} to \\
+           allocate cropland SOM sequestration onto crop rows before \\
+           N-limitation capping."
+    ),
+    class = "whep_som_seq_legacy_na_zeroed"
+  )
+  invisible(NULL)
 }
 
 # Merge an output term keyed by `key` onto x. Unlike a left join (which drops
@@ -2342,7 +2540,8 @@ build_nitrogen_balance <- function(
         "method_regime",
         "method_regime_split",
         "method_residue_regime",
-        "method_residue_anchor"
+        "method_residue_anchor",
+        "method_som_seq_allocation"
       ),
       names(x)
     ),
