@@ -1165,14 +1165,46 @@ spatialize_country_n_to_crops <- function(
 # (whep#694). Reading the env var alone kept each machine on whatever vintage
 # its local file held, so a pin bump never reached the N balance (whep#1475).
 # `years` is pushed into the pin read; the caller still filters, because the
-# override path reads the whole file.
-.n_read_grid_input <- function(input, years = NULL) {
-  env_var <- .n_grid_input_env_vars()[[input]]
-  if (.has_path(Sys.getenv(env_var))) {
-    return(.n_read_parquet_env(env_var))
-  }
+# override path reads the whole file. Every returned tibble carries its
+# provenance on `attr(x, "whep_surface_source")` (`pin:<alias>@<version>` or
+# `override:<path>`), and local overrides warn and check vocabulary drift
+# against `reference_items` or an offline cached pin copy (whep#1539).
+.n_read_grid_input <- function(
+  input,
+  years = NULL,
+  reference_items = NULL,
+  vocab_col = NULL
+) {
+  env_vars <- .n_grid_input_env_vars()
+  input <- rlang::arg_match(input, names(env_vars))
+  env_var <- env_vars[[input]]
   alias <- .spatial_input_aliases()[[input]]
-  tryCatch(
+  pin_version <- .n_grid_pin_version(alias)
+  path <- Sys.getenv(env_var)
+  if (.has_path(path)) {
+    raw <- .n_read_parquet_env(env_var)
+    .n_warn_override_active(
+      env_var = env_var,
+      path = path,
+      alias = alias,
+      pin_version = pin_version
+    )
+    col <- vocab_col %||% .n_grid_input_vocab_col(input)
+    ref <- reference_items %||% .n_cached_pin_vocab(alias, pin_version, col)
+    .n_check_override_vocab(
+      override = raw,
+      reference_items = ref,
+      vocab_col = col,
+      env_var = env_var,
+      path = path,
+      alias = alias
+    )
+    return(.n_stamp_surface_source(
+      raw,
+      .n_surface_source_label("override", path)
+    ))
+  }
+  out <- tryCatch(
     whep_read_file(alias, years = years),
     error = function(e) {
       cli::cli_abort(
@@ -1185,6 +1217,10 @@ spatialize_country_n_to_crops <- function(
       )
     }
   )
+  .n_stamp_surface_source(
+    out,
+    .n_surface_source_label("pin", alias, pin_version)
+  )
 }
 
 .n_grid_input_env_vars <- function() {
@@ -1192,6 +1228,177 @@ spatialize_country_n_to_crops <- function(
     type_cropland = "WHEP_TYPE_CROPLAND_PATH",
     gridded_pasture = "WHEP_GRIDDED_PASTURE_PATH"
   )
+}
+
+.n_grid_pin_version <- function(alias) {
+  reg <- .whep_registry()
+  idx <- match(alias, reg$alias)
+  if (is.na(idx)) {
+    return(NA_character_)
+  }
+  ver <- as.character(reg$version[[idx]])
+  if (is.na(ver) || !nzchar(ver)) NA_character_ else ver
+}
+
+.n_surface_source_label <- function(kind, name, version = NULL) {
+  if (identical(kind, "override")) {
+    return(paste0("override:", name))
+  }
+  if (identical(kind, "pin")) {
+    if (!is.null(version) && !is.na(version) && nzchar(version)) {
+      return(paste0("pin:", name, "@", version))
+    }
+    return(paste0("pin:", name))
+  }
+  as.character(kind)
+}
+
+.n_stamp_surface_source <- function(x, source) {
+  attr(x, "whep_surface_source") <- source
+  x
+}
+
+.n_grid_input_vocab_col <- function(input) {
+  cols <- c(
+    type_cropland = "luh2_type",
+    crop_patterns = "item_prod_code"
+  )
+  if (input %in% names(cols)) cols[[input]] else NULL
+}
+
+.n_sort_vocab <- function(x) {
+  vals <- unique(as.character(stats::na.omit(x)))
+  if (length(vals) <= 1L) {
+    return(vals)
+  }
+  nums <- suppressWarnings(as.numeric(vals))
+  if (all(!is.na(nums))) {
+    return(vals[order(nums, vals)])
+  }
+  sort(vals)
+}
+
+.n_cached_pin_parquet <- function(alias, version = NULL) {
+  reg <- .whep_registry()
+  idx <- match(alias, reg$alias)
+  if (is.na(idx)) {
+    return(NULL)
+  }
+  file_info <- reg[idx, , drop = FALSE]
+  ver <- version %||% file_info$version[[1L]]
+  if (!is.null(ver) && (is.na(ver) || !nzchar(ver))) {
+    ver <- NULL
+  }
+  cache_dir <- tryCatch(
+    .find_cache_dir(file_info, alias, ver),
+    error = function(e) NULL
+  )
+  if (is.null(cache_dir)) {
+    return(NULL)
+  }
+  files <- list.files(
+    cache_dir,
+    pattern = "\\.parquet$",
+    full.names = TRUE
+  )
+  if (length(files) == 0L) NULL else files[[1L]]
+}
+
+.n_cached_pin_vocab <- function(alias, version = NULL, vocab_col = NULL) {
+  if (is.null(vocab_col)) {
+    return(NULL)
+  }
+  pq <- .n_cached_pin_parquet(alias, version)
+  if (is.null(pq) || !file.exists(pq)) {
+    return(NULL)
+  }
+  tryCatch(
+    {
+      tbl <- nanoparquet::read_parquet(pq, col_select = vocab_col)
+      .n_sort_vocab(tbl[[vocab_col]])
+    },
+    error = function(e) NULL
+  )
+}
+
+.n_warn_override_active <- function(env_var, path, alias, pin_version) {
+  pin_label <- .n_surface_source_label("pin", alias, pin_version)
+  cli::cli_warn(
+    c(
+      "!" = "Using local override {.envvar {env_var}} ({.file {path}}) instead
+             of {.val {pin_label}}.",
+      "i" = "An override bypasses the frozen pin vintage (whep#1539). Unset
+             {.envvar {env_var}} to read the pinned surface."
+    ),
+    class = "whep_override_surface_active",
+    env_var = env_var,
+    path = path,
+    alias = alias,
+    pin_version = pin_version
+  )
+  invisible(NULL)
+}
+
+.n_check_override_vocab <- function(
+  override,
+  reference_items,
+  vocab_col,
+  env_var,
+  path,
+  alias
+) {
+  if (is.null(reference_items) || is.null(vocab_col)) {
+    return(invisible(NULL))
+  }
+  ref <- .n_sort_vocab(reference_items)
+  if (length(ref) == 0L) {
+    return(invisible(NULL))
+  }
+  obs <- if (rlang::has_name(override, vocab_col)) {
+    .n_sort_vocab(override[[vocab_col]])
+  } else {
+    character()
+  }
+  missing <- .n_sort_vocab(setdiff(ref, obs))
+  extra <- .n_sort_vocab(setdiff(obs, ref))
+  if (length(missing) == 0L && length(extra) == 0L) {
+    return(invisible(NULL))
+  }
+  bullets <- c(
+    "!" = "Local override {.envvar {env_var}} ({.file {path}}) differs from
+           the {.val {alias}} pin vocabulary in {.field {vocab_col}}."
+  )
+  if (length(missing) > 0L) {
+    bullets <- c(
+      bullets,
+      x = "{length(missing)} item{?s} present in pin but missing from override:
+           {.val {missing}}."
+    )
+  }
+  if (length(extra) > 0L) {
+    bullets <- c(
+      bullets,
+      i = "{length(extra)} item{?s} present in override but absent from pin:
+           {.val {extra}}."
+    )
+  }
+  bullets <- c(
+    bullets,
+    i = "Items absent from an override receive zero area while cropland totals
+         still reconcile (whep#1539). Unset {.envvar {env_var}} or rebuild the
+         local parquet against the current pin."
+  )
+  cli::cli_warn(
+    bullets,
+    class = "whep_override_vocab_drift",
+    env_var = env_var,
+    path = path,
+    alias = alias,
+    vocab_col = vocab_col,
+    missing = missing,
+    extra = extra
+  )
+  invisible(list(missing = missing, extra = extra))
 }
 
 # Read a parquet path from an env var, aborting with the env var name if

@@ -93,7 +93,13 @@
 #'   mean yield in that regime. Weed and manure carbon keep the crop's
 #'   density on both parts. `"area_split"` keeps the crop's densities on
 #'   both parts, the rule before the yield split. Recorded per class in
-#'   `method_regime`.
+#'   `method_regime`. `uncovered_ratio`: what to do under `"yield_split"` when
+#'   a dual-regime cell-crop-year has no matching ratio in `data$regime_ratio`
+#'   (or `ratio_unbounded` is `NA`). `"area_split"` (default) keeps the crop's
+#'   own densities on both parts and stamps `method_regime_split = "no_ratio"`.
+#'   `"abort"` aborts loudly (`whep_regime_ratio_uncovered`) naming the
+#'   uncovered `(polity_code, item_prod_code, year, lon, lat)` keys. Ignored
+#'   when `regime = "area_split"` or `method = "none"`.
 #'
 #'   **Inputs the default needs.** Unless `data$regime_ratio` and
 #'   `data$regime_production` are supplied, `"yield_split"` builds the ratio
@@ -980,7 +986,8 @@ build_carbon_inputs <- function(
     tibble::as_tibble(split_in),
     yr_ratio,
     regime$production,
-    regime$ratio_data
+    regime$ratio_data,
+    uncovered_ratio = regime$uncovered_ratio %||% "area_split"
   )
   if (is_unique) {
     out$ratio[has_yield] <- split$ratio
@@ -1203,7 +1210,7 @@ build_carbon_inputs <- function(
 # their default; unknown names or values abort, so a typo cannot silently
 # select the single-class path.
 .ci_group_config <- function(crop_groups = list()) {
-  known <- c("method", "irrigation", "regime")
+  known <- c("method", "irrigation", "regime", "uncovered_ratio")
   extra <- setdiff(names(crop_groups), known)
   if (length(extra) > 0L) {
     cli::cli_abort(
@@ -1225,6 +1232,11 @@ build_carbon_inputs <- function(
       crop_groups$regime %||% "yield_split",
       c("yield_split", "area_split"),
       arg_nm = "crop_groups$regime"
+    ),
+    uncovered_ratio = rlang::arg_match0(
+      crop_groups$uncovered_ratio %||% "area_split",
+      c("area_split", "abort"),
+      arg_nm = "crop_groups$uncovered_ratio"
     )
   )
 }
@@ -1316,6 +1328,7 @@ build_carbon_inputs <- function(
   }
   list(
     method = cfg$regime,
+    uncovered_ratio = cfg$uncovered_ratio %||% "area_split",
     ratio = data$regime_ratio,
     ratio_by_year = ratio_by_year,
     production = data$regime_production,

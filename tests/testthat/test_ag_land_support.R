@@ -154,11 +154,16 @@ testthat::test_that("the example fixture matches the documented contract", {
       "lat",
       "item_cbs_code",
       "land_use",
-      "area_ha"
+      "area_ha",
+      "surface_source"
     )
   )
   testthat::expect_true(all(out$area_ha > 0))
   testthat::expect_setequal(out$land_use, c("cropland", "grassland"))
+  testthat::expect_named(
+    attr(out, "whep_surface_source"),
+    c("type_cropland", "crop_allocation", "grassland")
+  )
 })
 
 testthat::test_that("physical cropland area is apportioned, never inflated", {
@@ -721,4 +726,366 @@ testthat::test_that("build_ag_land_support NetCDF LUH2 path forwards beyond_hori
   testthat::expect_equal(g851$area_ha, g850$area_ha, tolerance = 1e-12)
   testthat::expect_equal(attr(out, "held_years"), 851L)
   testthat::expect_equal(whep::get_provenance(out)$held_years[[1L]], 851L)
+  testthat::expect_match(
+    attr(out, "whep_surface_source")[["grassland"]],
+    "^luh2:local:UofMD-landState-LUH2-GCB2022$"
+  )
+})
+
+# ---- Surface provenance stamping and crop-area coverage guard (#1539) -------
+
+.alsf_strip_source <- function(tbl) {
+  out <- dplyr::select(tbl, -"surface_source")
+  attr(out, "whep_surface_source") <- NULL
+  out
+}
+
+testthat::test_that("build_ag_land_support stamps pin vs override provenance with zero numeric drift (#1539)", {
+  withr::local_envvar(
+    WHEP_TYPE_CROPLAND_PATH = "",
+    WHEP_GRIDDED_PASTURE_PATH = "",
+    PINS_CACHE_DIR = withr::local_tempdir()
+  )
+  tc_ver <- whep::whep_inputs$version[
+    whep::whep_inputs$alias == "spatialize-type-cropland"
+  ]
+  gp_ver <- whep::whep_inputs$version[
+    whep::whep_inputs$alias == "spatialize-gridded-pasture"
+  ]
+  cp_ver <- whep::whep_inputs$version[
+    whep::whep_inputs$alias == "spatialize-crop-patterns"
+  ]
+
+  # 1. Supplied in-memory inputs stamp "supplied" cleanly.
+  sup <- whep::build_ag_land_support(data = .alsf_data())
+  testthat::expect_identical(
+    attr(sup, "whep_surface_source"),
+    c(
+      type_cropland = "supplied",
+      crop_allocation = "supplied",
+      grassland = "supplied"
+    )
+  )
+  testthat::expect_true(all(
+    sup$surface_source ==
+      "type_cropland=supplied; crop_allocation=supplied; grassland=supplied"
+  ))
+
+  # 2. Pinned readers stamp pin:<alias>@<version> for type_cropland,
+  # gridded_pasture, and crop_allocation (spatialize-crop-patterns).
+  testthat::local_mocked_bindings(
+    whep_read_file = function(file_alias, ...) {
+      if (file_alias == "spatialize-type-cropland") {
+        .alsf_type_cropland()
+      } else if (file_alias == "spatialize-gridded-pasture") {
+        .alsf_gridded_pasture()
+      } else {
+        cli::cli_abort("Unexpected pin alias: {file_alias}")
+      }
+    },
+    .crop_allocation = function(years, cell_polity, data = list(), ...) {
+      .alsf_allocation(years = years)
+    },
+    .package = "whep"
+  )
+  pin_data <- list(
+    cell_polity = .alsf_cell_polity(),
+    harvested_area = .alsf_harvested_area()
+  )
+  from_pin <- testthat::expect_no_warning(
+    whep::build_ag_land_support(years = 2010L, data = pin_data)
+  )
+  expected_pin_src <- c(
+    type_cropland = paste0("pin:spatialize-type-cropland@", tc_ver),
+    crop_allocation = paste0("pin:spatialize-crop-patterns@", cp_ver),
+    grassland = paste0("pin:spatialize-gridded-pasture@", gp_ver)
+  )
+  testthat::expect_identical(
+    attr(from_pin, "whep_surface_source"),
+    expected_pin_src
+  )
+  testthat::expect_true(all(
+    grepl(
+      paste0("pin:spatialize-type-cropland@", tc_ver),
+      from_pin$surface_source,
+      fixed = TRUE
+    ) &
+      grepl(
+        paste0("pin:spatialize-crop-patterns@", cp_ver),
+        from_pin$surface_source,
+        fixed = TRUE
+      ) &
+      grepl(
+        paste0("pin:spatialize-gridded-pasture@", gp_ver),
+        from_pin$surface_source,
+        fixed = TRUE
+      )
+  ))
+
+  # 3. Local overrides warn and stamp override:<path>, with bit-for-bit
+  # identical numeric values when the parquet contents match the pin.
+  tc_path <- withr::local_tempfile(fileext = ".parquet")
+  gp_path <- withr::local_tempfile(fileext = ".parquet")
+  nanoparquet::write_parquet(.alsf_type_cropland(), tc_path)
+  nanoparquet::write_parquet(.alsf_gridded_pasture(), gp_path)
+  withr::local_envvar(
+    WHEP_TYPE_CROPLAND_PATH = tc_path,
+    WHEP_GRIDDED_PASTURE_PATH = gp_path
+  )
+  warns <- list()
+  from_override <- withCallingHandlers(
+    whep::build_ag_land_support(years = 2010L, data = pin_data),
+    warning = function(w) {
+      warns <<- c(warns, list(w))
+      invokeRestart("muffleWarning")
+    }
+  )
+  active <- Filter(\(w) inherits(w, "whep_override_surface_active"), warns)
+  testthat::expect_length(active, 2L)
+  testthat::expect_identical(
+    attr(from_override, "whep_surface_source"),
+    c(
+      type_cropland = paste0("override:", tc_path),
+      crop_allocation = paste0("pin:spatialize-crop-patterns@", cp_ver),
+      grassland = paste0("override:", gp_path)
+    )
+  )
+  testthat::expect_identical(
+    .alsf_strip_source(from_override),
+    .alsf_strip_source(from_pin)
+  )
+  testthat::expect_identical(
+    .alsf_strip_source(from_pin),
+    .alsf_strip_source(sup)
+  )
+
+  # 4. grassland = "none" stamps grassland=none.
+  no_grass <- whep::build_ag_land_support(
+    grassland = "none",
+    data = .alsf_data()
+  )
+  testthat::expect_identical(
+    attr(no_grass, "whep_surface_source")[["grassland"]],
+    "none"
+  )
+})
+
+testthat::test_that("check_crop_area_coverage catches #1539 zero-area crop N keys", {
+  # Reproduces whep#1539: barley (2513), fodder legumes (2001), fodder mix
+  # (2003), flax (772) and coconuts (248) carry 10.38 Tg N across two polities,
+  # while land support only covers wheat (2511) and Coconuts - Incl Copra (2560)
+  # plus an explicit area_ha = 0 row for flax.
+  n_inputs <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~item_cbs_code, ~year, ~fert_type,  ~n_input_t,
+    0.25, 50.25, "AUS-1901-2025", 2511L,          2010L, "synthetic", 200e6,
+    0.25, 50.25, "AUS-1901-2025", 2513L,          2010L, "synthetic", 3.00e6,
+    0.25, 50.25, "AUS-1901-2025", 2513L,          2010L, "bnf",       0.50e6,
+    0.25, 50.25, "AUS-1901-2025", 2001L,          2010L, "bnf",       3.88e6,
+    0.75, 50.25, "BWA-1966-2025", 2003L,          2010L, "manure",    1.50e6,
+    0.75, 50.25, "BWA-1966-2025", 772L,           2010L, "synthetic", 0.50e6,
+    0.75, 50.25, "BWA-1966-2025", 248L,           2010L, "synthetic", 1.00e6,
+    0.25, 50.25, "AUS-1901-2025", 3000L,          2010L, "excreta",   50e6,
+    0.25, 50.25, "AUS-1901-2025", NA_integer_,    2010L, "human",     10e6
+  )
+  support <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~item_cbs_code, ~year, ~land_use,   ~area_ha,
+    0.25, 50.25, "AUS-1901-2025", 2511L,          2010L, "cropland",  1000,
+    0.75, 50.25, "BWA-1966-2025", 2560L,          2010L, "cropland",  12.7e6,
+    0.75, 50.25, "BWA-1966-2025", 772L,           2010L, "cropland",  0,
+    0.25, 50.25, "AUS-1901-2025", 3000L,          2010L, "grassland", 5000
+  )
+
+  w <- testthat::expect_warning(
+    diag <- whep::check_crop_area_coverage(n_inputs, support),
+    class = "whep_crop_area_zero_with_n"
+  )
+  testthat::expect_s3_class(diag, "tbl_df")
+  testthat::expect_named(
+    diag,
+    c(
+      "polity_code",
+      "item_cbs_code",
+      "year",
+      "n_input_t",
+      "n_input_tg",
+      "area_ha"
+    )
+  )
+  testthat::expect_equal(nrow(diag), 5L)
+  testthat::expect_setequal(
+    diag$item_cbs_code,
+    c(248L, 772L, 2001L, 2003L, 2513L)
+  )
+  testthat::expect_equal(sum(diag$n_input_t), 10.38e6)
+  testthat::expect_equal(sum(diag$n_input_tg), 10.38)
+  testthat::expect_true(all(diag$area_ha == 0))
+
+  testthat::expect_equal(w$n_polities, 2L)
+  testthat::expect_equal(w$n_keys, 5L)
+  testthat::expect_equal(w$n_input_t, 10.38e6)
+  testthat::expect_equal(w$n_input_tg, 10.38)
+  testthat::expect_identical(
+    w$affected_items,
+    c(248L, 772L, 2001L, 2003L, 2513L)
+  )
+  msg <- conditionMessage(w)
+  testthat::expect_match(msg, "10\\.38 Tg N")
+  testthat::expect_match(msg, "2 polities")
+  for (code in c("248", "772", "2001", "2003", "2513")) {
+    testthat::expect_match(msg, code)
+  }
+
+  # action = "abort" turns the guard into a hard stop with the same class.
+  testthat::expect_error(
+    whep::check_crop_area_coverage(n_inputs, support, action = "abort"),
+    class = "whep_crop_area_zero_with_n"
+  )
+})
+
+testthat::test_that("check_crop_area_coverage is silent when covered and respects tol, item_prod_code, and edge cases", {
+  n_inputs <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~item_cbs_code, ~year, ~n_input_t,
+    0.25, 50.25, "AUS-1901-2025", 2511L,          2010L, 100,
+    0.75, 50.25, "AUS-1901-2025", 2511L,          2010L, 50,
+    0.25, 50.25, "AUS-1901-2025", 2513L,          2010L, 1e-9,
+    0.25, 50.25, "AUS-1901-2025", 3000L,          2010L, 500
+  )
+  support <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~item_cbs_code, ~year, ~land_use,  ~area_ha,
+    0.25, 50.25, "AUS-1901-2025", 2511L,          2010L, "cropland", 750
+  )
+
+  # Barley dust (1e-9 t N) is caught at tol = 0 and ignored at tol = 1e-6.
+  testthat::expect_warning(
+    whep::check_crop_area_coverage(n_inputs, support, tol = 0),
+    class = "whep_crop_area_zero_with_n"
+  )
+  clean <- testthat::expect_no_warning(
+    whep::check_crop_area_coverage(n_inputs, support, tol = 1e-6)
+  )
+  testthat::expect_equal(nrow(clean), 0L)
+  testthat::expect_named(
+    clean,
+    c(
+      "polity_code",
+      "item_cbs_code",
+      "year",
+      "n_input_t",
+      "n_input_tg",
+      "area_ha"
+    )
+  )
+
+  # item_prod_code on both sides works directly (and accepts n_t column).
+  n_prod <- tibble::tribble(
+    ~polity_code,    ~item_prod_code, ~year, ~n_t,
+    "AUS-1901-2025", 15L,             2010L, 100,
+    "AUS-1901-2025", 44L,             2010L, 25
+  )
+  sup_prod <- tibble::tribble(
+    ~polity_code,    ~item_prod_code, ~year, ~area_ha,
+    "AUS-1901-2025", 15L,             2010L, 500
+  )
+  w_prod <- testthat::expect_warning(
+    d_prod <- whep::check_crop_area_coverage(n_prod, sup_prod),
+    class = "whep_crop_area_zero_with_n"
+  )
+  testthat::expect_identical(w_prod$affected_items, 44L)
+  testthat::expect_identical(d_prod$item_prod_code, 44L)
+  testthat::expect_equal(d_prod$n_input_t, 25)
+
+  # item_prod_code on n_inputs maps to item_cbs_code on ag_land_support.
+  w_cross <- testthat::expect_warning(
+    d_cross <- whep::check_crop_area_coverage(n_prod, support),
+    class = "whep_crop_area_zero_with_n"
+  )
+  testthat::expect_identical(w_cross$affected_items, 2513L)
+  testthat::expect_identical(d_cross$item_cbs_code, 2513L)
+
+  # Zero-row n_inputs is silent; zero-row support with positive N warns!
+  empty_n <- n_inputs[0L, ]
+  res_empty_n <- testthat::expect_no_warning(
+    whep::check_crop_area_coverage(empty_n, support)
+  )
+  testthat::expect_equal(nrow(res_empty_n), 0L)
+
+  empty_sup <- support[0L, ]
+  testthat::expect_warning(
+    res_empty_sup <- whep::check_crop_area_coverage(
+      dplyr::filter(n_inputs, .data$item_cbs_code == 2511L),
+      empty_sup
+    ),
+    class = "whep_crop_area_zero_with_n"
+  )
+  testthat::expect_equal(nrow(res_empty_sup), 1L)
+  testthat::expect_equal(res_empty_sup$n_input_t, 150)
+
+  # Legacy area_code inputs and reporting_polity_code-only inputs resolve cleanly.
+  n_leg <- tibble::tribble(
+    ~area_code, ~item_cbs_code, ~year, ~n_input_t,
+    10L,        2511L,          2010L, 100,
+    10L,        2513L,          2010L, 40
+  )
+  sup_leg <- tibble::tribble(
+    ~area_code, ~item_cbs_code, ~year, ~land_use,  ~area_ha,
+    10L,        2511L,          2010L, "cropland", 750
+  )
+  w_leg <- testthat::expect_warning(
+    d_leg <- whep::check_crop_area_coverage(n_leg, sup_leg),
+    class = "whep_crop_area_zero_with_n"
+  )
+  testthat::expect_identical(w_leg$affected_items, 2513L)
+  testthat::expect_identical(d_leg$polity_code, "AUS-1901-2025")
+
+  n_rep <- dplyr::rename(n_inputs, reporting_polity_code = "polity_code")
+  sup_rep <- dplyr::rename(support, reporting_polity_code = "polity_code")
+  testthat::expect_no_warning(
+    whep::check_crop_area_coverage(n_rep, sup_rep, tol = 1e-6)
+  )
+
+  # Missing-column and bad-argument failure branches abort cleanly.
+  testthat::expect_error(
+    whep::check_crop_area_coverage(
+      dplyr::select(n_inputs, -"n_input_t"),
+      support
+    ),
+    "n_input_t"
+  )
+  testthat::expect_error(
+    whep::check_crop_area_coverage(
+      n_inputs,
+      dplyr::select(support, -"area_ha")
+    ),
+    "area_ha"
+  )
+  testthat::expect_error(
+    whep::check_crop_area_coverage(n_inputs, sup_prod),
+    class = "whep_incompatible_item_key"
+  )
+  testthat::expect_error(
+    whep::check_crop_area_coverage("not_a_df", support),
+    "data frame"
+  )
+  testthat::expect_error(
+    whep::check_crop_area_coverage(n_inputs, "not_a_df"),
+    "data frame"
+  )
+  testthat::expect_error(
+    whep::check_crop_area_coverage(
+      dplyr::select(n_inputs, -"polity_code"),
+      support
+    ),
+    class = "whep_missing_polity_key"
+  )
+  testthat::expect_error(
+    whep::check_crop_area_coverage(
+      dplyr::select(n_inputs, -"item_cbs_code"),
+      support
+    ),
+    class = "whep_missing_column"
+  )
+  testthat::expect_error(
+    whep::check_crop_area_coverage(n_inputs, support, tol = -1),
+    "tol"
+  )
 })

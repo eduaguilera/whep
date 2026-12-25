@@ -92,10 +92,14 @@
 #'
 #' @return A tibble with `lon`, `lat`, `polity_code` (or `area_code` for legacy
 #'   `area_code`-only callers), `item_cbs_code`, `year`, `land_use`
-#'   (`"cropland"` or `"grassland"`) and positive `area_ha`, plus the polity
+#'   (`"cropland"` or `"grassland"`), positive `area_ha`, and `surface_source`
+#'   (a provenance label recording the `pin:<alias>@<version>`,
+#'   `override:<path>`, `luh2:...`, `supplied`, or `none` source of
+#'   `type_cropland`, `crop_allocation`, and `grassland`), plus the polity
 #'   columns below, plus `reporting_polity_out_of_span` when
-#'   `polity_validity = "flag"`. Any LUH2 grassland years held under
-#'   `beyond_horizon = "hold_last"` are recorded on
+#'   `polity_validity = "flag"`. The same per-surface map is attached as a named
+#'   character vector on `attr(result, "whep_surface_source")`. Any LUH2
+#'   grassland years held under `beyond_horizon = "hold_last"` are recorded on
 #'   `attr(result, "held_years")` (`integer(0)` when none were held), and
 #'   NetCDF provenance is attached when LUH2 states were read from disk.
 #' @inheritSection whep_polity_columns Polity columns
@@ -114,10 +118,11 @@ build_ag_land_support <- function(
   polity_validity <- rlang::arg_match(polity_validity)
   beyond_horizon <- rlang::arg_match(beyond_horizon)
   if (isTRUE(example)) {
-    return(.resolve_polity_validity(
-      .example_ag_land_support(),
-      polity_validity
-    ))
+    ex <- .example_ag_land_support()
+    src <- attr(ex, "whep_surface_source")
+    res <- .resolve_polity_validity(ex, polity_validity)
+    attr(res, "whep_surface_source") <- src
+    return(res)
   }
   .crop_alloc_refuse_patterns(data, "build_ag_land_support")
   raw_cell_polity <- data$cell_polity %||% build_cell_polity()
@@ -140,13 +145,122 @@ build_ag_land_support <- function(
   )
   held_years <- as.integer(attr(grassland_tbl, "held_years") %||% integer(0L))
   prov <- get_provenance(grassland_tbl)
+  surface_sources <- c(
+    type_cropland = attr(cropland_ha, "whep_surface_source") %||% "supplied",
+    crop_allocation = .als_crop_allocation_source(data),
+    grassland = attr(grassland_tbl, "whep_surface_source") %||% "supplied"
+  )
   out <- .als_finalise(cropland, grassland_tbl) |>
     .als_resolve_validity_native(polity_validity)
+  out$surface_source <- rep(
+    .als_format_surface_source(surface_sources),
+    nrow(out)
+  )
   attr(out, "held_years") <- held_years
+  attr(out, "whep_surface_source") <- surface_sources
   if (!is.null(prov)) {
     out <- attach_provenance(out, prov)
   }
   out
+}
+
+#' Detect crop nitrogen inputs whose polity-year has zero land support.
+#'
+#' @description
+#' Guard against silent zero-area crops in the spirit of
+#' [check_inputs_supplied()]. A stale local surface override or an incomplete
+#' crop allocation can leave a crop with zero cropland hectares across an entire
+#' polity-year while physical cropland totals still reconcile (whep#1539). Any
+#' such crop carrying positive nitrogen in `n_inputs` receives `NA` per-hectare
+#' rates and boundary exceedance downstream.
+#'
+#' Sums crop nitrogen in `n_inputs` and cropland hectares in `ag_land_support`
+#' per `(polity_code, item, year)`, excluding grassland items (`3000`, `3002`,
+#' `3003`, or `land_use == "grassland"`) and non-item (`NA`) rows. Every crop
+#' key carrying more than `tol` tonnes of nitrogen while holding `<= 0` hectares
+#' (either absent or zero) across its entire polity-year triggers a warning (or
+#' abort when `action = "abort"`) with class `whep_crop_area_zero_with_n` naming
+#' the affected crop codes, polity count, and total Tg N.
+#'
+#' @param n_inputs Tibble of nitrogen inputs carrying a territorial key
+#'   (`polity_code`, `reporting_polity_code`, or legacy `area_code`), `year`,
+#'   an item key (`item_cbs_code` or `item_prod_code`), and nitrogen mass in
+#'   tonnes (`n_input_t`, or `n_t`).
+#' @param ag_land_support Agricultural land-support tibble from
+#'   [build_ag_land_support()] carrying a territorial key, `year`, an item key
+#'   (`item_cbs_code` or `item_prod_code`), and `area_ha` (optionally
+#'   `land_use`).
+#' @param tol Non-negative numeric threshold in tonnes N. Only polity-crop-year
+#'   totals strictly greater than `tol` are checked. Defaults to `0`.
+#' @param action `"warn"` (default) to emit a `whep_crop_area_zero_with_n`
+#'   warning and return the diagnostic tibble, or `"abort"` to raise an error of
+#'   the same class.
+#'
+#' @return Invisibly, a tidy diagnostic tibble of uncovered crop keys with
+#'   columns `polity_code`, `item_cbs_code` (or `item_prod_code`), `year`,
+#'   `n_input_t`, `n_input_tg`, and `area_ha`. Zero rows when every crop with
+#'   positive nitrogen has positive cropland support.
+#' @export
+#' @examples
+#' n_in <- tibble::tribble(
+#'   ~polity_code,    ~item_cbs_code, ~year, ~n_input_t,
+#'   "AUS-1901-2025", 2511L,          2010L, 100,
+#'   "AUS-1901-2025", 2513L,          2010L, 25
+#' )
+#' land <- tibble::tribble(
+#'   ~polity_code,    ~item_cbs_code, ~year, ~land_use,  ~area_ha,
+#'   "AUS-1901-2025", 2511L,          2010L, "cropland", 750,
+#'   "AUS-1901-2025", 2513L,          2010L, "cropland", 250
+#' )
+#' check_crop_area_coverage(n_in, land)
+check_crop_area_coverage <- function(
+  n_inputs,
+  ag_land_support,
+  tol = 0,
+  action = c("warn", "abort")
+) {
+  action <- rlang::arg_match(action)
+  .cca_validate_args(n_inputs, ag_land_support, tol)
+  item_key <- .cca_resolve_item_key(n_inputs, ag_land_support)
+  n_col <- .cca_resolve_n_col(n_inputs)
+  .check_columns(ag_land_support, "area_ha", "ag_land_support")
+  n_tbl <- .cca_ensure_polity(n_inputs, "n_inputs")
+  support_tbl <- .cca_ensure_polity(ag_land_support, "ag_land_support")
+  item_col <- item_key$item_col
+  crop_n <- .cca_crop_n_totals(n_tbl, item_key, n_col, tol)
+  if (nrow(crop_n) == 0L) {
+    return(invisible(.cca_empty_result(item_col)))
+  }
+  total_crop_n_t <- sum(crop_n$n_input_t)
+  crop_area <- .cca_crop_area_totals(support_tbl, item_col)
+  uncovered <- crop_n |>
+    dplyr::left_join(
+      crop_area,
+      by = c("polity_code", "item_code", "year")
+    ) |>
+    dplyr::mutate(area_ha = dplyr::coalesce(.data$area_ha, 0)) |>
+    dplyr::filter(!is.finite(.data$area_ha) | .data$area_ha <= 0) |>
+    dplyr::mutate(n_input_tg = .data$n_input_t / 1e6) |>
+    dplyr::arrange(
+      dplyr::desc(.data$n_input_t),
+      .data$year,
+      .data$polity_code,
+      .data$item_code
+    ) |>
+    dplyr::select(
+      "polity_code",
+      "item_code",
+      "year",
+      "n_input_t",
+      "n_input_tg",
+      "area_ha"
+    )
+  names(uncovered)[names(uncovered) == "item_code"] <- item_col
+  if (nrow(uncovered) == 0L) {
+    return(invisible(uncovered))
+  }
+  .cca_signal_uncovered(uncovered, item_col, total_crop_n_t, action)
+  invisible(uncovered)
 }
 
 # ---- Boundary-1 territorial key normalization ------------------------------
@@ -260,6 +374,7 @@ build_ag_land_support <- function(
 # "every year the surface covers" instead of filtering to an empty table.
 .als_type_cropland <- function(data, years) {
   raw <- data$type_cropland %||% .n_read_grid_input("type_cropland", years)
+  src <- attr(raw, "whep_surface_source") %||% "supplied"
   .check_columns(
     raw,
     c("lon", "lat", "year", "luh2_type", "type_ha"),
@@ -270,12 +385,14 @@ build_ag_land_support <- function(
     raw <- dplyr::filter(raw, .data$year %in% years)
   }
   if (nrow(raw) == 0L) {
-    return(tibble::tibble(
+    out <- tibble::tibble(
       lon = raw$lon[0L],
       lat = raw$lat[0L],
       year = raw$year[0L],
       type_ha = double()
-    ))
+    )
+    attr(out, "whep_surface_source") <- src
+    return(out)
   }
   dt <- data.table::setDT(list(
     lon = raw$lon,
@@ -288,7 +405,9 @@ build_ag_land_support <- function(
     by = c("lon", "lat", "year")
   ]
   dt <- dt[is.finite(type_ha) & type_ha > 0]
-  .als_dt_to_tibble(dt)
+  out <- .als_dt_to_tibble(dt)
+  attr(out, "whep_surface_source") <- src
+  out
 }
 
 # Each polycell's crop composition as shares summing to 1 per year: the
@@ -508,22 +627,33 @@ build_ag_land_support <- function(
   beyond_horizon = "error"
 ) {
   if (grassland == "none") {
-    return(.als_empty())
+    out <- .als_empty()
+    attr(out, "whep_surface_source") <- "none"
+    return(out)
   }
   years <- sort(unique(cropland$year))
   raw <- if (!is.null(data$grassland_ha)) {
+    src_gh <- attr(data$grassland_ha, "whep_surface_source") %||% "supplied"
     if (nrow(data$grassland_ha) == 0L) {
-      return(.als_empty())
+      out <- .als_empty()
+      attr(out, "whep_surface_source") <- src_gh
+      return(out)
     }
-    .ensure_polity_key(data$grassland_ha)
+    res_gh <- .ensure_polity_key(data$grassland_ha)
+    attr(res_gh, "whep_surface_source") <- src_gh
+    res_gh
   } else {
     .als_read_grassland(data, cell_polity, years, grassland, beyond_horizon)
   }
   if (is.null(raw) || nrow(raw) == 0L) {
-    return(.als_empty())
+    out <- .als_empty()
+    attr(out, "whep_surface_source") <- attr(raw, "whep_surface_source") %||%
+      grassland
+    return(out)
   }
   held_years <- as.integer(attr(raw, "held_years") %||% integer(0L))
   prov <- get_provenance(raw)
+  src <- attr(raw, "whep_surface_source") %||% "supplied"
   .check_columns(
     raw,
     c("lon", "lat", "polity_code", "year", "area_ha"),
@@ -532,6 +662,7 @@ build_ag_land_support <- function(
   .als_warn_year_gap(years, sort(unique(raw$year)))
   out <- .als_grassland_rows(raw, years)
   attr(out, "held_years") <- held_years
+  attr(out, "whep_surface_source") <- src
   if (!is.null(prov)) {
     out <- attach_provenance(out, prov)
   }
@@ -573,13 +704,14 @@ build_ag_land_support <- function(
 # cells are split by the SAME cell_polity crosswalk the cropland side uses.
 .als_read_gridded_pasture <- function(data, cell_polity, years) {
   raw <- data$gridded_pasture %||% .n_read_grid_input("gridded_pasture", years)
+  src <- attr(raw, "whep_surface_source") %||% "supplied"
   .check_columns(
     raw,
     c("lon", "lat", "year", "pasture_ha", "rangeland_ha"),
     "gridded_pasture"
   )
   join_cols <- .als_cell_polity_join_cols(cell_polity)
-  tibble::as_tibble(raw) |>
+  out <- tibble::as_tibble(raw) |>
     dplyr::filter(.data$year %in% years) |>
     dplyr::inner_join(
       dplyr::select(
@@ -596,6 +728,8 @@ build_ag_land_support <- function(
       year = .data$year,
       area_ha = (.data$pasture_ha + .data$rangeland_ha) * .data$polity_frac
     )
+  attr(out, "whep_surface_source") <- src
+  out
 }
 
 # Read the gridded LUH2 grassland class under the unified beyond_horizon policy
@@ -646,6 +780,10 @@ build_ag_land_support <- function(
       area_ha = .data$area_ha * .data$polity_frac
     )
   attr(out, "held_years") <- held_years
+  attr(out, "whep_surface_source") <- .als_luh2_surface_source(
+    !is.null(data$states),
+    prov
+  )
   if (!is.null(prov)) {
     out <- attach_provenance(out, prov)
   }
@@ -752,11 +890,307 @@ build_ag_land_support <- function(
   )
 }
 
+.als_format_surface_source <- function(sources) {
+  paste0(names(sources), "=", unname(sources), collapse = "; ")
+}
+
+.als_crop_allocation_source <- function(data) {
+  if (!is.null(data$crop_allocation)) {
+    return(attr(data$crop_allocation, "whep_surface_source") %||% "supplied")
+  }
+  if (!is.null(data$gridded_crops) || !is.null(data$engine_inputs)) {
+    return("supplied")
+  }
+  alias <- .spatial_input_aliases()[["crop_patterns"]]
+  .n_surface_source_label("pin", alias, .n_grid_pin_version(alias))
+}
+
+.als_luh2_surface_source <- function(supplied_states, prov) {
+  if (isTRUE(supplied_states)) {
+    return("supplied")
+  }
+  if (
+    !is.null(prov) &&
+      nrow(prov) > 0L &&
+      rlang::has_name(prov, "input_origin") &&
+      rlang::has_name(prov, "input_source_id")
+  ) {
+    return(paste0(
+      "luh2:",
+      prov$input_origin[[1L]],
+      ":",
+      prov$input_source_id[[1L]]
+    ))
+  }
+  "luh2"
+}
+
+# ---- Crop area coverage guard (whep#1539) ----------------------------------
+
+.cca_validate_args <- function(n_inputs, ag_land_support, tol) {
+  if (!is.data.frame(n_inputs)) {
+    cli::cli_abort("{.arg n_inputs} must be a data frame.")
+  }
+  if (!is.data.frame(ag_land_support)) {
+    cli::cli_abort("{.arg ag_land_support} must be a data frame.")
+  }
+  if (
+    !is.numeric(tol) ||
+      length(tol) != 1L ||
+      !is.finite(tol) ||
+      tol < 0
+  ) {
+    cli::cli_abort(
+      "{.arg tol} must be a single finite non-negative number."
+    )
+  }
+  invisible(NULL)
+}
+
+.cca_resolve_item_key <- function(n_inputs, ag_land_support) {
+  n_has_cbs <- rlang::has_name(n_inputs, "item_cbs_code")
+  n_has_prod <- rlang::has_name(n_inputs, "item_prod_code")
+  s_has_cbs <- rlang::has_name(ag_land_support, "item_cbs_code")
+  s_has_prod <- rlang::has_name(ag_land_support, "item_prod_code")
+  if (!n_has_cbs && !n_has_prod) {
+    cli::cli_abort(
+      "{.arg n_inputs} must contain {.field item_cbs_code} or
+       {.field item_prod_code}.",
+      class = "whep_missing_column"
+    )
+  }
+  if (!s_has_cbs && !s_has_prod) {
+    cli::cli_abort(
+      "{.arg ag_land_support} must contain {.field item_cbs_code} or
+       {.field item_prod_code}.",
+      class = "whep_missing_column"
+    )
+  }
+  if (n_has_cbs && s_has_cbs) {
+    return(list(item_col = "item_cbs_code", map_prod_to_cbs = FALSE))
+  }
+  if (n_has_prod && s_has_prod) {
+    return(list(item_col = "item_prod_code", map_prod_to_cbs = FALSE))
+  }
+  if (n_has_prod && s_has_cbs) {
+    return(list(item_col = "item_cbs_code", map_prod_to_cbs = TRUE))
+  }
+  cli::cli_abort(
+    "{.arg n_inputs} carries {.field item_cbs_code} while
+     {.arg ag_land_support} carries only {.field item_prod_code}; supply a
+     shared item key column.",
+    class = "whep_incompatible_item_key"
+  )
+}
+
+.cca_resolve_n_col <- function(n_inputs) {
+  if (rlang::has_name(n_inputs, "n_input_t")) {
+    return("n_input_t")
+  }
+  if (rlang::has_name(n_inputs, "n_t")) {
+    return("n_t")
+  }
+  .check_columns(n_inputs, "n_input_t", "n_inputs")
+}
+
+.cca_ensure_polity <- function(tbl, name) {
+  has_pol <- rlang::has_name(tbl, "polity_code")
+  has_rep <- rlang::has_name(tbl, "reporting_polity_code")
+  has_area <- rlang::has_name(tbl, "area_code")
+  if (!has_pol && !has_rep && !has_area) {
+    .abort_missing_polity_key(tbl, "year", "polity_code", "area_code")
+  }
+  .check_columns(tbl, "year", name)
+  if (nrow(tbl) == 0L) {
+    out <- tibble::as_tibble(tbl)
+    out$polity_code <- character(0L)
+    return(out)
+  }
+  .ensure_polity_key(
+    tbl,
+    year_col = "year",
+    polity_col = "polity_code",
+    area_col = "area_code"
+  )
+}
+
+.cca_prod_to_cbs_lookup <- function() {
+  whep::items_prod_full |>
+    dplyr::transmute(
+      item_prod_code = .as_integer_quiet(.data$item_prod_code),
+      item_cbs_code = .as_integer_quiet(.data$item_cbs_code)
+    ) |>
+    dplyr::filter(!is.na(.data$item_prod_code), !is.na(.data$item_cbs_code)) |>
+    dplyr::distinct(.data$item_prod_code, .data$item_cbs_code)
+}
+
+.cca_crop_n_totals <- function(n_inputs, item_key, n_col, tol) {
+  grass <- c(3000L, 3002L, 3003L)
+  tbl <- tibble::as_tibble(n_inputs)
+  if (rlang::has_name(tbl, "land_use")) {
+    tbl <- dplyr::filter(
+      tbl,
+      is.na(.data$land_use) | tolower(.data$land_use) != "grassland"
+    )
+  }
+  if (isTRUE(item_key$map_prod_to_cbs)) {
+    tbl <- tbl |>
+      dplyr::mutate(
+        item_prod_code = .as_integer_quiet(.data$item_prod_code)
+      ) |>
+      dplyr::filter(!is.na(.data$item_prod_code)) |>
+      dplyr::left_join(.cca_prod_to_cbs_lookup(), by = "item_prod_code")
+  }
+  item_col <- item_key$item_col
+  tbl <- tbl |>
+    dplyr::transmute(
+      polity_code = as.character(.data$polity_code),
+      item_code = .as_integer_quiet(.data[[item_col]]),
+      year = as.integer(.data$year),
+      n_val = as.numeric(.data[[n_col]])
+    ) |>
+    dplyr::filter(
+      !is.na(.data$polity_code),
+      !is.na(.data$year),
+      !is.na(.data$item_code),
+      is.finite(.data$n_val)
+    )
+  if (identical(item_col, "item_cbs_code")) {
+    tbl <- dplyr::filter(tbl, !.data$item_code %in% grass)
+  }
+  if (nrow(tbl) == 0L) {
+    return(tibble::tibble(
+      polity_code = character(),
+      item_code = integer(),
+      year = integer(),
+      n_input_t = double()
+    ))
+  }
+  tbl |>
+    dplyr::summarise(
+      n_input_t = sum(.data$n_val),
+      .by = c("polity_code", "item_code", "year")
+    ) |>
+    dplyr::filter(is.finite(.data$n_input_t), .data$n_input_t > tol)
+}
+
+.cca_crop_area_totals <- function(ag_land_support, item_col) {
+  grass <- c(3000L, 3002L, 3003L)
+  tbl <- tibble::as_tibble(ag_land_support)
+  if (rlang::has_name(tbl, "land_use")) {
+    tbl <- dplyr::filter(
+      tbl,
+      is.na(.data$land_use) | tolower(.data$land_use) == "cropland"
+    )
+  }
+  tbl <- tbl |>
+    dplyr::transmute(
+      polity_code = as.character(.data$polity_code),
+      item_code = .as_integer_quiet(.data[[item_col]]),
+      year = as.integer(.data$year),
+      area_ha = as.numeric(.data$area_ha)
+    ) |>
+    dplyr::filter(
+      !is.na(.data$polity_code),
+      !is.na(.data$year),
+      !is.na(.data$item_code),
+      is.finite(.data$area_ha)
+    )
+  if (identical(item_col, "item_cbs_code")) {
+    tbl <- dplyr::filter(tbl, !.data$item_code %in% grass)
+  }
+  if (nrow(tbl) == 0L) {
+    return(tibble::tibble(
+      polity_code = character(),
+      item_code = integer(),
+      year = integer(),
+      area_ha = double()
+    ))
+  }
+  tbl |>
+    dplyr::summarise(
+      area_ha = sum(.data$area_ha),
+      .by = c("polity_code", "item_code", "year")
+    )
+}
+
+.cca_empty_result <- function(item_col) {
+  out <- tibble::tibble(
+    polity_code = character(),
+    item_code = integer(),
+    year = integer(),
+    n_input_t = double(),
+    n_input_tg = double(),
+    area_ha = double()
+  )
+  names(out)[names(out) == "item_code"] <- item_col
+  out
+}
+
+.cca_signal_uncovered <- function(
+  uncovered,
+  item_col,
+  total_crop_n_t,
+  action
+) {
+  n_keys <- nrow(uncovered)
+  n_polities <- dplyr::n_distinct(uncovered$polity_code)
+  affected_items <- sort(unique(uncovered[[item_col]]))
+  total_n_t <- sum(uncovered$n_input_t)
+  total_n_tg <- total_n_t / 1e6
+  tg_label <- format(signif(total_n_tg, 4), scientific = FALSE, trim = TRUE)
+  share_pct <- if (total_crop_n_t > 0) {
+    round(100 * total_n_t / total_crop_n_t, 2)
+  } else {
+    NA_real_
+  }
+  bullets <- c(
+    "!" = "{n_keys} polity-crop-year key{?s} across {n_polities}
+           polit{?y/ies} carry {tg_label} Tg N ({round(total_n_t, 2)} t N;
+           {share_pct}% of crop N) with zero hectares in
+           {.arg ag_land_support}.",
+    x = "{cli::qty(length(affected_items))}Affected {.field {item_col}}{?s}:
+         {.val {affected_items}}.",
+    i = "Zero crop area produces NA per-hectare rates and boundary exceedance
+         while cropland totals still reconcile (whep#1539). Check
+         {.field surface_source} on {.arg ag_land_support} for a stale
+         {.envvar WHEP_*_PATH} override or missing crop allocation coverage."
+  )
+  if (identical(action, "abort")) {
+    cli::cli_abort(
+      bullets,
+      class = "whep_crop_area_zero_with_n",
+      affected_items = affected_items,
+      n_polities = n_polities,
+      n_keys = n_keys,
+      n_input_t = total_n_t,
+      n_input_tg = total_n_tg,
+      uncovered = uncovered,
+      call = rlang::caller_env(2)
+    )
+  }
+  cli::cli_warn(
+    bullets,
+    class = "whep_crop_area_zero_with_n",
+    affected_items = affected_items,
+    n_polities = n_polities,
+    n_keys = n_keys,
+    n_input_t = total_n_t,
+    n_input_tg = total_n_tg,
+    uncovered = uncovered
+  )
+}
+
 # A real build_ag_land_support() run over two cells, one of them shared 60/40
 # between two polities: 1000 physical cropland ha split 75/25 by a 0.9/0.3
 # wheat/barley pattern, and the LUH2 grassland fraction of each cell.
 .example_ag_land_support <- function() {
-  tibble::tribble(
+  sources <- c(
+    type_cropland = "supplied",
+    crop_allocation = "supplied",
+    grassland = "supplied"
+  )
+  out <- tibble::tribble(
     ~lon, ~lat, ~polity_code,    ~item_cbs_code, ~year, ~land_use,   ~area_ha,
     0.25, 50.25, "AUS-1901-2025", 2511L,          2010L, "cropland",  750,
     0.25, 50.25, "AUS-1901-2025", 2513L,          2010L, "cropland",  250,
@@ -767,4 +1201,7 @@ build_ag_land_support <- function(
     0.75, 50.25, "BWA-1966-2025", 3000L,          2010L, "grassland", 1581.24
   ) |>
     .add_reporting_polity_columns()
+  out$surface_source <- rep(.als_format_surface_source(sources), nrow(out))
+  attr(out, "whep_surface_source") <- sources
+  out
 }

@@ -68,6 +68,18 @@
 #   WHEP_NBD_REGIME=yield_split|area_split|none
 #                           rainfed/irrigated split of the balance rows
 #                           (default yield_split; see build_nitrogen_balance()).
+#   WHEP_NBD_SHARED_RATIO=separate|shared_from_carbon
+#                           whether the carbon and nitrogen chains build their
+#                           own regime yield ratios (`separate`, default,
+#                           bit-for-bit identical to prior runs) or share ONE
+#                           ratio table built on the carbon chain's crop-cell
+#                           support (`shared_from_carbon`, whep#1537).
+#   WHEP_NBD_UNCOVERED_RATIO=area_split|abort
+#                           what to do under `yield_split` when a dual-regime
+#                           cell-crop-year lacks a ratio (`area_split`,
+#                           default, keeps equal densities/area share stamped
+#                           `no_ratio`; `abort` fails loudly with
+#                           `whep_regime_ratio_uncovered`, whep#1537).
 #   WHEP_NBD_LEACHING=ipcc_fracleach|meisinger_drainage|fracleach_surplus|image_gnm
 #                           leaching method (default `ipcc_fracleach`). Under
 #                           `meisinger_drainage`, each year persists its
@@ -194,6 +206,8 @@ isolate_build <- whep:::.nbd_parse_flag(
   Sys.getenv("WHEP_NBD_ISOLATE_BUILD"),
   "WHEP_NBD_ISOLATE_BUILD"
 )
+regime_ratio_policy <- whep:::.nbd_regime_ratio_policy()
+uncovered_ratio <- whep:::.nbd_uncovered_ratio_policy()
 
 # ---- staging ----------------------------------------------------------------
 
@@ -697,7 +711,8 @@ NBD_LOSS_METHODS <- list(
   nh3 = "ipcc",
   n2o = "ipcc2019",
   leaching = whep:::.nbd_leaching_method(),
-  regime = Sys.getenv("WHEP_NBD_REGIME", "yield_split")
+  regime = Sys.getenv("WHEP_NBD_REGIME", "yield_split"),
+  uncovered_ratio = uncovered_ratio
 )
 
 # The harvest-removal surplus re-derived from the balance's own pre-loss
@@ -744,7 +759,9 @@ if (nzchar(march_root)) {
         carbon_balance_path
       } else {
         NULL
-      }
+      },
+      regime_ratio_policy = regime_ratio_policy,
+      uncovered_ratio = uncovered_ratio
     ),
     whep_state = whep_state
   )
@@ -830,6 +847,7 @@ series_cbs$value <- NULL
 carbon_dir <- NULL
 ephemeral_carbon_dir <- FALSE
 series_carbon <- NULL
+series_shared_ratio <- NULL
 if (carbon_mode == "continuous") {
   if (nzchar(march_root)) {
     carbon_dir <- file.path(march_root, "carbon_march")
@@ -1069,6 +1087,44 @@ if (use_retained_pool) {
   # (whep#1120, .gn_check_grazing_years()). FAOSTAT CBS begins at 1961, so
   # "lpjml" supplies grassland offtake across pre-1961 spin-up years and is
   # recorded in the output's method_grazing column.
+  # Opt-in shared regime_ratio under WHEP_NBD_SHARED_RATIO=shared_from_carbon
+  # (#1537): under rolling_30yr, build once on the year's carbon spin-up span
+  # and pass the same table to build_carbon_balance() and
+  # build_nitrogen_balance(); under continuous/prebuilt, reuse the series table.
+  yr_shared_ratio <- NULL
+  if (
+    identical(regime_ratio_policy, "shared_from_carbon") &&
+      need_regime
+  ) {
+    if (carbon_mode == "rolling_30yr") {
+      yr_shared_ratio <- nbd_stage(
+        "shared_regime_ratio",
+        whep:::.nbd_build_shared_regime_ratio(
+          years = seq.int(year - NBD_SPINUP_YEARS, year)
+        ),
+        heavy = FALSE,
+        detail = paste0(
+          "regime_ratio_policy = shared_from_carbon (",
+          year - NBD_SPINUP_YEARS,
+          ":",
+          year,
+          ")"
+        )
+      )
+    } else if (!is.null(series_shared_ratio)) {
+      yr_shared_ratio <- if (series_shared_ratio$status == "ok") {
+        series_shared_ratio$value
+      } else {
+        NULL
+      }
+      .nbd_record_series_stage(
+        series_shared_ratio,
+        yr_shared_ratio,
+        first_year = first_year,
+        reuse_detail = "reused from shared series shared_regime_ratio build"
+      )
+    }
+  }
   carbon_balance <- if (carbon_mode == "prebuilt") {
     nbd_stage(
       "carbon_balance",
@@ -1121,24 +1177,34 @@ if (use_retained_pool) {
       cb
     }
   } else {
-    nbd_stage(
-      "carbon_balance",
-      whep:::.nbd_build_carbon_year(
-        year = year,
-        mode = "rolling_30yr",
-        resolution = "grid",
-        spinup_years = NBD_SPINUP_YEARS,
-        method_grazing = "lpjml"
-      ),
-      heavy = TRUE,
-      detail = paste0(
-        "carbon_mode = rolling_30yr (",
-        year - NBD_SPINUP_YEARS,
-        ":",
-        year,
-        ")"
+    if (
+      identical(regime_ratio_policy, "shared_from_carbon") &&
+        need_regime &&
+        is.null(yr_shared_ratio)
+    ) {
+      NULL
+    } else {
+      nbd_stage(
+        "carbon_balance",
+        whep:::.nbd_build_carbon_year(
+          year = year,
+          mode = "rolling_30yr",
+          resolution = "grid",
+          spinup_years = NBD_SPINUP_YEARS,
+          method_grazing = "lpjml",
+          regime_ratio = yr_shared_ratio,
+          uncovered_ratio = uncovered_ratio
+        ),
+        heavy = TRUE,
+        detail = paste0(
+          "carbon_mode = rolling_30yr (",
+          year - NBD_SPINUP_YEARS,
+          ":",
+          year,
+          ")"
+        )
       )
-    )
+    }
   }
   # Wide CBS and trimmed 1961-2023 yield-bound production were built once for
   # the series above (optionally in an isolated subprocess, #777, #1832);
@@ -1424,7 +1490,8 @@ if (use_retained_pool) {
           n_inputs,
           regime_areas,
           regime_production = regime_production,
-          initial_retained_pool = initial_retained_pool
+          initial_retained_pool = initial_retained_pool,
+          regime_ratio = whep:::.nbd_slice_regime_ratio(yr_shared_ratio, year)
         )
       )
     )
@@ -1507,6 +1574,8 @@ if (use_retained_pool) {
     carbon_source = carbon_source,
     carbon_mode = carbon_mode,
     carbon_spinup_start = carbon_spinup_start,
+    regime_ratio_policy = regime_ratio_policy,
+    uncovered_ratio = uncovered_ratio,
     human_n_population_basis = human_n_basis,
     total_population_coverage = total_population_coverage,
     report = final_report,
@@ -1561,6 +1630,29 @@ series_summaries <- list()
 last_result <- NULL
 tryCatch(
   {
+    if (
+      identical(regime_ratio_policy, "shared_from_carbon") &&
+        need_regime &&
+        carbon_mode != "rolling_30yr"
+    ) {
+      ratio_years <- if (carbon_mode == "continuous") {
+        carbon_cfg$plan$march_years
+      } else {
+        pending_years
+      }
+      series_shared_ratio <- .nbd_run_series_stage(
+        "shared_regime_ratio",
+        whep:::.nbd_build_shared_regime_ratio(years = ratio_years),
+        heavy = FALSE,
+        detail = paste0(
+          "regime_ratio_policy = shared_from_carbon (",
+          min(ratio_years),
+          ":",
+          max(ratio_years),
+          ")"
+        )
+      )
+    }
     if (carbon_mode == "continuous") {
       series_carbon <- .nbd_run_series_stage(
         "carbon_balance",
@@ -1571,7 +1663,21 @@ tryCatch(
           spinup_years = NBD_SPINUP_YEARS,
           method_grazing = "lpjml",
           force = march_force,
-          whep_state = whep_state %||% whep:::.nbd_whep_state()
+          whep_state = whep_state %||% whep:::.nbd_whep_state(),
+          regime_ratio = if (
+            !is.null(series_shared_ratio) &&
+              identical(series_shared_ratio$status, "ok")
+          ) {
+            series_shared_ratio$value
+          } else {
+            NULL
+          },
+          regime_ratio_policy = if (need_regime) {
+            regime_ratio_policy
+          } else {
+            "separate"
+          },
+          uncovered_ratio = uncovered_ratio
         ),
         heavy = TRUE
       )
