@@ -1494,6 +1494,8 @@ diagnostics.
   : Assert that footprint conservation invariants hold.
 - [`check_supply_use_balance()`](https://eduaguilera.github.io/whep/reference/check_supply_use_balance.md)
   : Check the commodity balance sheet supply-use identity.
+- [`diagnose_fbs_trade_mechanisms()`](https://eduaguilera.github.io/whep/reference/diagnose_fbs_trade_mechanisms.md)
+  : Diagnose mechanisms behind FBS global trade imbalances
 - [`check_series_jumps()`](https://eduaguilera.github.io/whep/reference/check_series_jumps.md)
   : Flag implausible year-on-year jumps in a time series.
 - [`check_keys_complete()`](https://eduaguilera.github.io/whep/reference/check_keys_complete.md)
