@@ -43,6 +43,7 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/allocate_manure_to_land.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/allocate_manure_transport.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/amg_h_by_input_type.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/animal_mass_table.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/animals_codes.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/apply_management_losses.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/as_annual_livestock_water.html</loc></url>
@@ -249,12 +250,14 @@
 <url><loc>https://eduaguilera.github.io/whep/reference/default_irrig_rf_ratios.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/default_source_correlations.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_admin_livestock_drops.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/diagnose_animal_mass_coverage.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_balance_truncation.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_bilateral_unit_dedup.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_cereal_bran.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_containment_overlap.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_enteric_ch4_tier_gap.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_fbs_trade_mechanisms.html</loc></url>
+<url><loc>https://eduaguilera.github.io/whep/reference/diagnose_fishstat_weight_basis.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_fodder_level_jumps.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_french_dom_crop_gap.html</loc></url>
 <url><loc>https://eduaguilera.github.io/whep/reference/diagnose_grass_shortage.html</loc></url>

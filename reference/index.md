@@ -1302,6 +1302,8 @@ diagnostics.
   : Diagnose pre-1961 FishStat production against 1961 CBS/FBS anchors
 - [`diagnose_pre1961_fish_stock_draw()`](https://eduaguilera.github.io/whep/reference/diagnose_pre1961_fish_stock_draw.md)
   : Diagnose pre-1961 unbacked fish supply and candidate CBS treatments
+- [`diagnose_fishstat_weight_basis()`](https://eduaguilera.github.io/whep/reference/diagnose_fishstat_weight_basis.md)
+  : Diagnose product-weight versus live-weight FishStat trade
 - [`diagnose_meat_nes_backcast()`](https://eduaguilera.github.io/whep/reference/diagnose_meat_nes_backcast.md)
   : Diagnose pre-1961 "Meat nes" (1166) back-cast exposure and collapse
   signals
@@ -1444,6 +1446,14 @@ methods for enteric methane, manure methane, and manure nitrous oxide.
 
 - [`get_typical_animal_mass()`](https://eduaguilera.github.io/whep/reference/get_typical_animal_mass.md)
   : Get typical animal mass by live-animal item and IPCC region.
+
+- [`animal_mass_table()`](https://eduaguilera.github.io/whep/reference/animal_mass_table.md)
+  : Return Policy-18 typical animal mass catalog by CBS item and IPCC
+  region
+
+- [`diagnose_animal_mass_coverage()`](https://eduaguilera.github.io/whep/reference/diagnose_animal_mass_coverage.md)
+  : Diagnose typical animal mass coverage and borrowing on a livestock
+  herd table
 
 - [`estimate_n_excretion()`](https://eduaguilera.github.io/whep/reference/estimate_n_excretion.md)
   : Estimate livestock nitrogen, carbon and volatile-solids excretion.
