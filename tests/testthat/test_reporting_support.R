@@ -1350,3 +1350,191 @@ testthat::test_that("closure, audit, data.table inventory, and restricted water 
     )
   }
 })
+
+testthat::test_that("RS-1: read_reporting_support round-trips restricted bundles", {
+  testthat::skip_if_not_installed("sf")
+  x <- .reporting_test_geoms()
+  inv <- .reporting_test_inventory()
+  dom <- .reporting_test_domain(x)
+  water_r <- whep::whep_carry_access(
+    tibble::tibble(lon = 10.25, lat = 45.25, water_frac = 0.01),
+    tibble::tibble(data_access = "restricted")
+  )
+  ice_ok <- sf::st_sf(
+    geometry = sf::st_sfc(.reporting_test_rect(10.8, 10.9), crs = 4326)
+  )
+  b <- whep::build_reporting_support(
+    inv,
+    dom,
+    x,
+    layers = list(water = water_r, ice = ice_ok)
+  )
+
+  part <- whep::read_reporting_support(b, role = "partition")
+  fp <- whep::read_reporting_support(b, role = "footprints")
+  testthat::expect_identical(part, b$support)
+  testthat::expect_identical(fp, b$footprints)
+  testthat::expect_s3_class(part, "whep_restricted_tbl")
+  testthat::expect_s3_class(fp, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(part), "restricted")
+  testthat::expect_identical(whep::whep_data_access(fp), "restricted")
+
+  rds_path <- withr::local_tempfile(fileext = ".rds")
+  saveRDS(b, rds_path)
+  part_rds <- whep::read_reporting_support(rds_path, role = "partition")
+  testthat::expect_identical(part_rds, b$support)
+  testthat::expect_s3_class(part_rds, "whep_restricted_tbl")
+})
+
+testthat::test_that("RS-2: read_reporting_support validates dated multi-epoch geometries", {
+  testthat::skip_if_not_installed("sf")
+  g <- sf::st_sf(
+    polity_code = c("AAA", "AAA", "BBB"),
+    start_year = c(1990L, 2000L, 2000L),
+    end_year = c(2000L, 2020L, 2020L),
+    geometry = sf::st_sfc(
+      .reporting_test_rect(10.1, 10.15),
+      .reporting_test_rect(10.1, 10.2),
+      .reporting_test_rect(10.2, 10.3),
+      crs = 4326
+    )
+  )
+  inv <- tibble::tibble(
+    source = "fixture",
+    year = 2010L,
+    reporting_polity_code = "AAA"
+  )
+  dom <- sf::st_sf(
+    domain_source = "fixture-dom",
+    year = 2010L,
+    geometry = sf::st_union(g[c(2L, 3L), ])
+  )
+  b <- suppressWarnings(whep::build_reporting_support(inv, dom, g))
+  out <- whep::read_reporting_support(b, require_layers = FALSE)
+  testthat::expect_identical(out, b$support)
+  testthat::expect_identical(unique(out$polity_code), "AAA")
+
+  # Tampered bundle with only an inactive epoch still aborts
+  bad_inactive <- b
+  bad_inactive$canonical_geometries <- g[c(1L, 3L), ]
+  testthat::expect_error(
+    whep::read_reporting_support(bad_inactive, require_layers = FALSE),
+    class = "whep_reporting_bundle"
+  )
+
+  # Tampered bundle with two overlapping active epochs still aborts
+  bad_overlap <- b
+  bad_overlap$canonical_geometries <- dplyr::bind_rows(g, g[2L, ])
+  testthat::expect_error(
+    whep::read_reporting_support(bad_overlap, require_layers = FALSE),
+    class = "whep_reporting_bundle"
+  )
+})
+
+testthat::test_that("RS-3: build_reporting_support propagates restricted access from all inputs", {
+  testthat::skip_if_not_installed("sf")
+  x <- .reporting_test_geoms()
+  inv <- .reporting_test_inventory()
+  dom <- .reporting_test_domain(x)
+  r_tag <- tibble::tibble(data_access = "restricted")
+  slots <- c("support", "footprints", "domain_support", "audit")
+
+  cases <- list(
+    inv_attr = list(
+      inv = whep::whep_carry_access(inv, r_tag),
+      dom = dom,
+      g = x
+    ),
+    inv_col = list(
+      inv = dplyr::mutate(inv, data_access = "restricted"),
+      dom = dom,
+      g = x
+    ),
+    dom_attr = list(
+      inv = inv,
+      dom = whep::whep_carry_access(dom, r_tag),
+      g = x
+    ),
+    geom_attr = list(
+      inv = inv,
+      dom = dom,
+      g = whep::whep_carry_access(x, r_tag)
+    )
+  )
+
+  for (case in cases) {
+    b <- suppressWarnings(whep::build_reporting_support(
+      case$inv,
+      case$dom,
+      case$g
+    ))
+    for (slot in slots) {
+      testthat::expect_s3_class(b[[slot]], "whep_restricted_tbl")
+      testthat::expect_identical(
+        whep::whep_data_access(b[[slot]]),
+        "restricted"
+      )
+    }
+    out <- whep::read_reporting_support(b, require_layers = FALSE)
+    testthat::expect_s3_class(out, "whep_restricted_tbl")
+    testthat::expect_identical(whep::whep_data_access(out), "restricted")
+  }
+})
+
+testthat::test_that("RS-4: .rs_close_support rejects NA cell_id cleanly", {
+  x_over <- tibble::tribble(
+    ~cell_id,    ~polity_code, ~land_area_ha, ~domain_land_area_ha,
+    NA_integer_, "A",          60 + 2e-7,     100,
+    NA_integer_, "B",          40 + 2e-7,     100
+  )
+  testthat::expect_error(
+    whep:::.rs_close_support(x_over),
+    class = "whep_reporting_capacity"
+  )
+
+  x_under <- tibble::tribble(
+    ~cell_id,    ~polity_code, ~land_area_ha, ~domain_land_area_ha,
+    NA_integer_, "A",          40,            100
+  )
+  testthat::expect_error(
+    whep:::.rs_close_support(x_under),
+    class = "whep_reporting_capacity"
+  )
+})
+
+testthat::test_that("RS-5: build_reporting_support validates layers and character sources", {
+  testthat::skip_if_not_installed("sf")
+  x <- .reporting_test_geoms()
+  inv <- .reporting_test_inventory()
+  dom <- .reporting_test_domain(x)
+
+  for (bad_layers in list(123, "water", tibble::tibble(water = 1))) {
+    testthat::expect_error(
+      whep::build_reporting_support(inv, dom, x, layers = bad_layers),
+      class = "whep_reporting_layers"
+    )
+  }
+
+  # NULL layers is accepted as empty layer list
+  b_null <- suppressWarnings(whep::build_reporting_support(
+    inv,
+    dom,
+    x,
+    layers = NULL
+  ))
+  testthat::expect_s3_class(b_null, "whep_reporting_support")
+
+  inv_num <- inv
+  inv_num$source <- 123
+  testthat::expect_error(
+    whep::build_reporting_support(inv_num, dom, x),
+    class = "whep_reporting_inventory"
+  )
+
+  dom_num <- dom
+  dom_num$domain_source <- 123
+  testthat::expect_error(
+    whep::build_reporting_support(inv, dom_num, x),
+    class = "whep_reporting_domain"
+  )
+})

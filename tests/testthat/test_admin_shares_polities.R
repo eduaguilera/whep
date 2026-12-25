@@ -959,3 +959,121 @@ test_that("resolve_admin_units validates malformed inputs, dt aliases, and attr-
   expect_s3_class(out_r$diagnostics, "whep_restricted_tbl")
   expect_identical(whep::whep_data_access(out_r$diagnostics), "restricted")
 })
+
+test_that("ASP-1: blank or whitespace nuts_version yields NA slug and stays unresolved", {
+  al_bare <- dplyr::bind_rows(
+    alias_rows("FR21", "eurostat-nuts", "FIX-BARE-EU"),
+    alias_rows("FR21", "jrc-nuts", "FIX-BARE-JRC"),
+    alias_rows("FR21", "eurostat-nuts2013", "FIX-EU-2013")
+  )
+  x_blank <- tibble::tibble(
+    source = "S",
+    source_native_unit_id = c("FR21", "FR21", "FR21"),
+    nuts_version = c("", "   ", "2013"),
+    year = c(1995L, 1995L, 1995L)
+  )
+
+  # Scalar versioned code_system (.admin_alias_slug_fast)
+  out_eu <- whep::resolve_admin_units(
+    x_blank,
+    "eurostat-nuts",
+    aliases = al_bare
+  )
+  expect_identical(
+    out_eu$rows$alias_source,
+    c(NA_character_, NA_character_, "eurostat-nuts2013")
+  )
+  expect_identical(
+    out_eu$rows$level_polity_code,
+    c(NA_character_, NA_character_, "FIX-EU-2013")
+  )
+
+  # Per-row vector code_system (.admin_alias_slug)
+  out_vec <- whep::resolve_admin_units(
+    x_blank,
+    c("eurostat-nuts", "jrc-nuts", "eurostat-nuts"),
+    aliases = al_bare
+  )
+  expect_identical(
+    out_vec$rows$alias_source,
+    c(NA_character_, NA_character_, "eurostat-nuts2013")
+  )
+  expect_identical(
+    out_vec$rows$level_polity_code,
+    c(NA_character_, NA_character_, "FIX-EU-2013")
+  )
+})
+
+test_that("ASP-2: non-finite, out-of-range, or fractional years abort cleanly", {
+  al <- alias_rows("19", "usda-nass-fips", "FIX-BASE")
+  bad_years <- list(Inf, -Inf, NaN, 1e12, -1e12, 2000.5)
+  for (bad_y in bad_years) {
+    x_bad <- tibble::tibble(
+      source = "S",
+      source_native_unit_id = "19",
+      year = bad_y
+    )
+    expect_no_warning(
+      expect_error(
+        whep::resolve_admin_units(x_bad, "usda-nass-fips", aliases = al),
+        "year"
+      )
+    )
+  }
+
+  # Genuine NA_integer_ and NA_real_ remain valid
+  x_na <- tibble::tibble(
+    source = "S",
+    source_native_unit_id = c("19", "19"),
+    year = c(NA_real_, 2000)
+  )
+  out_na <- whep::resolve_admin_units(x_na, "usda-nass-fips", aliases = al)
+  expect_identical(out_na$rows$level_polity_code, c("FIX-BASE", "FIX-BASE"))
+})
+
+test_that("ASP-3: missing nuts_version stays unresolved even with unscoped aliases", {
+  al_unscoped <- dplyr::bind_rows(
+    alias_rows("FR21", NA_character_, "FIX-UNSCOPED-NA"),
+    alias_rows("FR22", "", "FIX-UNSCOPED-EMPTY"),
+    alias_rows("FR21", "eurostat-nuts2013", "FIX-SCOPED")
+  )
+  x_miss <- tibble::tibble(
+    source = "S",
+    source_native_unit_id = c("FR21", "FR22", "FR21"),
+    nuts_version = c(NA_character_, NA_character_, "2013"),
+    year = c(1995L, 1995L, 1995L)
+  )
+  out <- whep::resolve_admin_units(
+    x_miss,
+    "eurostat-nuts",
+    aliases = al_unscoped
+  )
+  expect_identical(
+    out$rows$alias_source,
+    c(NA_character_, NA_character_, "eurostat-nuts2013")
+  )
+  expect_identical(
+    out$rows$level_polity_code,
+    c(NA_character_, NA_character_, "FIX-SCOPED")
+  )
+})
+
+test_that("ASP-4: 0-row versioned input enforces nuts_version schema check", {
+  x_zero_no_ver <- tibble::tibble(
+    source = character(),
+    source_native_unit_id = character(),
+    year = integer()
+  )
+  for (sys in c("eurostat-nuts", "jrc-nuts")) {
+    expect_error(
+      whep::resolve_admin_units(x_zero_no_ver, sys),
+      "nuts_version"
+    )
+  }
+
+  # 0-row versioned input with nuts_version present succeeds cleanly
+  x_zero_ok <- dplyr::mutate(x_zero_no_ver, nuts_version = character())
+  out_ok <- whep::resolve_admin_units(x_zero_ok, "eurostat-nuts")
+  expect_identical(nrow(out_ok$rows), 0L)
+  expect_identical(nrow(out_ok$diagnostics), 0L)
+})
