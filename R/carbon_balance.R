@@ -37,9 +37,10 @@
 #'   choice sets the equilibrium target, and through the time constant
 #'   \code{soc_eq / c_input} the speed the stock relaxes toward it; the
 #'   transient itself is a single exponential for every model.
-#' @param init How each land-use class's opening stock is set. Neither option
-#'   is the physical one and the default is **not** settled evidence; the
-#'   measurements behind both sit on \code{.cb_init_density()} in the source.
+#' @param init How each land-use class's opening stock is set. Neither
+#'   equilibrium option is the physical one and the default is **not** settled
+#'   evidence; the measurements behind both sit on \code{.cb_init_density()} in
+#'   the source.
 #'   \code{"own_equilibrium"} (default) starts every class at the stock its own
 #'   carbon input and climate support: it removes the opening transient the
 #'   balance would otherwise report as soil nitrogen mineralization, at the
@@ -50,7 +51,15 @@
 #'   it opens cropland near its observed stock, as a proxy for the
 #'   legacy carbon of the vegetation it replaced, at the cost of then draining
 #'   that stock toward an equilibrium whep#799 puts several-fold too low.
-#'   Recorded in \code{method_soc_init}.
+#'   \code{"hwsd"} opens every class in a cell at the observed 0-30 cm topsoil
+#'   SOC stock from \code{\link{read_hwsd_topsoil_soc}} (or
+#'   \code{data$initial_soc} when pre-loaded). \code{"supplied"} opens from an
+#'   explicitly supplied \code{data$initial_soc} table keyed by
+#'   \code{(lon, lat)} (applied to every class in each cell) or
+#'   \code{(lon, lat, land_use)} (per-class initial stock), carrying
+#'   \code{stock_mgc_ha} or \code{soc_obs_mgc_ha}. Both observed/supplied
+#'   options abort when any opening cell or class lacks a finite non-negative
+#'   stock rather than zero-filling. Recorded in \code{method_soc_init}.
 #' @param resolution \code{"grid"} (default, per cell and land-use class) or
 #'   \code{"polity"} (aggregated to \code{area_code} conserving carbon mass).
 #' @param years Optional integer vector of calendar years to keep. \code{NULL}
@@ -96,7 +105,13 @@
 #'   optional \code{equilibrium_climate} (the pre-industrial climatological
 #'   normal, one representative monthly cycle per cell, used only for the
 #'   equilibrium spin-up modifier while the forward march uses the year-specific
-#'   drivers). Two further entries are forwarded to
+#'   drivers); and an optional \code{initial_soc} table (required under
+#'   \code{init = "supplied"} and optionally pre-loaded under
+#'   \code{init = "hwsd"}, ignored under \code{"own_equilibrium"} and
+#'   \code{"cell_average"}), keyed by \code{(lon, lat)} or
+#'   \code{(lon, lat, land_use)} with \code{stock_mgc_ha} or
+#'   \code{soc_obs_mgc_ha} in Mg C per ha (0-30 cm topsoil). Two further
+#'   entries are forwarded to
 #'   \code{\link{build_carbon_inputs}} for the grassland grazing terms, and
 #'   read only when \code{c_inputs} is not supplied:
 #'   \code{livestock_intake} (the \code{\link{redistribute_feed}} result) and
@@ -374,7 +389,7 @@
 #' build_carbon_balance(example = TRUE)
 build_carbon_balance <- function(
   model = c("hsoc", "rothc", "icbm", "amg", "century", "lpjml"),
-  init = c("own_equilibrium", "cell_average"),
+  init = c("own_equilibrium", "cell_average", "hwsd", "supplied"),
   resolution = c("grid", "polity"),
   polity_validity = c("keep", "flag", "drop"),
   data = list(),
@@ -407,6 +422,7 @@ build_carbon_balance <- function(
   model <- rlang::arg_match(model)
   init <- rlang::arg_match(init)
   resolution <- rlang::arg_match(resolution)
+  .cb_check_init_inputs(data, init)
   .cb_check_grazing_inputs(data, method_grazing)
   opts <- list(
     model = model,
@@ -569,6 +585,13 @@ build_carbon_balance <- function(
   }
   if (is.null(data$clay) && !is.null(data$climate)) {
     data$clay <- .cb_clay_from_climate(data$climate) %||% .cb_read_clay()
+  }
+  if (opts$init == "hwsd" && is.null(data$initial_soc)) {
+    data$initial_soc <- .cb_read_hwsd_soc()
+  }
+  if (opts$init %in% c("hwsd", "supplied")) {
+    label <- if (opts$init == "hwsd") "HWSD topsoil SOC" else "data$initial_soc"
+    data$initial_soc <- .cb_validate_initial_soc(data$initial_soc, label)
   }
   if (opts$progress) {
     cli::cli_progress_done()
@@ -1071,6 +1094,32 @@ build_carbon_balance <- function(
 
 # -- Input resolution ---------------------------------------------------------
 
+.cb_check_init_inputs <- function(data, init) {
+  if (!init %in% c("hwsd", "supplied")) {
+    return(invisible(NULL))
+  }
+  if (init == "supplied" && is.null(data$initial_soc)) {
+    cli::cli_abort(
+      c(
+        "{.code init = \"supplied\"} requires {.field data$initial_soc}.",
+        i = "Supply a tibble keyed by {.field (lon, lat)} or
+             {.field (lon, lat, land_use)} with {.field stock_mgc_ha} or
+             {.field soc_obs_mgc_ha} (Mg C per ha, 0-30 cm topsoil)."
+      ),
+      class = "whep_carbon_init_missing",
+      call = rlang::caller_env()
+    )
+  }
+  if (!is.null(data$initial_soc)) {
+    .cb_validate_initial_soc(
+      data$initial_soc,
+      source_label = "data$initial_soc",
+      call = rlang::caller_env()
+    )
+  }
+  invisible(NULL)
+}
+
 # Issue whep#1120. The default `method_grazing = "whep"` needs two inputs
 # that have no reader to fall back on, and a gridded balance always builds a
 # grassland class, so whether the call can succeed is decidable from `data`
@@ -1143,7 +1192,8 @@ build_carbon_balance <- function(
     clay = clay,
     natural_cover = data$natural_cover,
     cropland_cover = data$cropland_cover,
-    equilibrium_climate = eq_climate
+    equilibrium_climate = eq_climate,
+    initial_soc = data$initial_soc
   )
 }
 
@@ -4250,7 +4300,7 @@ build_carbon_balance <- function(
 # uses the year-specific modifier already carried in `soc_eq_mgc_ha`.
 .cb_initialise <- function(classes, model, d, init) {
   if (nrow(classes) == 0L) {
-    return(.cb_init_density(classes, init))
+    return(.cb_init_density(classes, init, d$initial_soc))
   }
   min_y <- min(classes$year)
   at_min <- classes$year == min_y
@@ -4266,8 +4316,10 @@ build_carbon_balance <- function(
     key_dt[, .min_yr := min(year), by = c("lon", "lat", "polity_code")]
     first <- vctrs::vec_slice(classes, key_dt$year == key_dt$.min_yr)
   }
-  first <- .cb_apply_equilibrium_climate(first, model, d)
-  .cb_init_density(first, init)
+  if (init %in% c("own_equilibrium", "cell_average")) {
+    first <- .cb_apply_equilibrium_climate(first, model, d)
+  }
+  .cb_init_density(first, init, d$initial_soc)
 }
 
 # Recompute the first-year per-class equilibrium densities under the
@@ -4426,7 +4478,10 @@ build_carbon_balance <- function(
 # the work: the non-item nitrogen stream is 309 against 209 Tg N over 1980-2010
 # and 318 against 251 Tg N over 1950-2010, and the 2010 area-weighted cropland
 # stock 74.9 against 44.3 and 79.2 against 60.4 MgC/ha.
-.cb_init_density <- function(classes, init) {
+.cb_init_density <- function(classes, init, initial_soc = NULL) {
+  if (init %in% c("hwsd", "supplied")) {
+    return(.cb_init_supplied(classes, initial_soc, init))
+  }
   if (init != "cell_average") {
     return(tibble::tibble(
       lon = classes$lon,
@@ -4450,6 +4505,191 @@ build_carbon_balance <- function(
     c("lon", "lat", "polity_code", "land_use", "stock_mgc_ha")
   )
   .ma_dt_to_tibble(dt)
+}
+
+# Validate and normalise an observed/supplied opening SOC table into
+# (lon, lat, [land_use], stock_mgc_ha) at the system boundary.
+.cb_validate_initial_soc <- function(
+  tbl,
+  source_label = "data$initial_soc",
+  call = rlang::caller_env()
+) {
+  if (!is.data.frame(tbl) || nrow(tbl) == 0L) {
+    cli::cli_abort(
+      "{.arg {source_label}} must be a non-empty data frame.",
+      class = "whep_carbon_init_invalid",
+      call = call
+    )
+  }
+  has_lu <- .cb_init_soc_check_keys(tbl, source_label, call)
+  stock_col <- .cb_init_soc_stock_col(tbl, source_label, call)
+  vals <- tbl[[stock_col]]
+  if (!is.numeric(vals) || any(!is.finite(vals) | vals < 0)) {
+    n_bad <- if (is.numeric(vals)) {
+      sum(!is.finite(vals) | vals < 0)
+    } else {
+      nrow(tbl)
+    }
+    cli::cli_abort(
+      "{.arg {source_label}} {.field {stock_col}} has {n_bad} non-finite or
+       negative value{?s}.",
+      class = "whep_carbon_init_invalid",
+      call = call
+    )
+  }
+  out <- tibble::tibble(
+    lon = as.numeric(tbl$lon),
+    lat = as.numeric(tbl$lat),
+    stock_mgc_ha = as.numeric(vals)
+  )
+  if (has_lu) {
+    out$land_use <- tbl$land_use
+    out <- out[c("lon", "lat", "land_use", "stock_mgc_ha")]
+  }
+  out
+}
+
+.cb_init_soc_check_keys <- function(tbl, source_label, call) {
+  missing_coords <- setdiff(c("lon", "lat"), names(tbl))
+  if (length(missing_coords) > 0L) {
+    cli::cli_abort(
+      "{.arg {source_label}} lacks required column{?s}:
+       {.field {missing_coords}}.",
+      class = "whep_carbon_init_invalid",
+      call = call
+    )
+  }
+  bad_coords <- !is.numeric(tbl$lon) ||
+    !is.numeric(tbl$lat) ||
+    any(!is.finite(tbl$lon) | !is.finite(tbl$lat))
+  if (bad_coords) {
+    cli::cli_abort(
+      "{.arg {source_label}} {.field lon} and {.field lat} must be finite
+       numeric coordinates.",
+      class = "whep_carbon_init_invalid",
+      call = call
+    )
+  }
+  has_lu <- rlang::has_name(tbl, "land_use")
+  if (
+    has_lu &&
+      (!is.character(tbl$land_use) ||
+        anyNA(tbl$land_use) ||
+        any(!nzchar(tbl$land_use)))
+  ) {
+    cli::cli_abort(
+      "{.arg {source_label}} {.field land_use} must be non-empty character
+       values without {.val NA}.",
+      class = "whep_carbon_init_invalid",
+      call = call
+    )
+  }
+  key_cols <- if (has_lu) c("lon", "lat", "land_use") else c("lon", "lat")
+  dup <- duplicated(tbl[key_cols])
+  if (any(dup)) {
+    cli::cli_abort(
+      "{.arg {source_label}} repeats {sum(dup)} key row{?s} on
+       {.field ({paste(key_cols, collapse = ', ')})}.",
+      class = "whep_carbon_init_invalid",
+      call = call
+    )
+  }
+  has_lu
+}
+
+.cb_init_soc_stock_col <- function(tbl, source_label, call) {
+  has_stock <- rlang::has_name(tbl, "stock_mgc_ha")
+  has_obs <- rlang::has_name(tbl, "soc_obs_mgc_ha")
+  if (!has_stock && !has_obs) {
+    cli::cli_abort(
+      "{.arg {source_label}} must carry {.field stock_mgc_ha} or
+       {.field soc_obs_mgc_ha}.",
+      class = "whep_carbon_init_invalid",
+      call = call
+    )
+  }
+  if (has_stock && has_obs) {
+    cli::cli_abort(
+      "{.arg {source_label}} carries both {.field stock_mgc_ha} and
+       {.field soc_obs_mgc_ha}; supply only one.",
+      class = "whep_carbon_init_invalid",
+      call = call
+    )
+  }
+  if (has_stock) "stock_mgc_ha" else "soc_obs_mgc_ha"
+}
+
+# Opening stocks from an observed (HWSD) or caller-supplied table, keyed by
+# (lon, lat) or (lon, lat, land_use). Aborts on any uncovered opening cell or
+# class rather than zero-filling.
+.cb_init_supplied <- function(classes, initial_soc, init) {
+  if (nrow(classes) == 0L) {
+    return(tibble::tibble(
+      lon = numeric(0L),
+      lat = numeric(0L),
+      polity_code = character(0L),
+      land_use = character(0L),
+      stock_mgc_ha = numeric(0L)
+    ))
+  }
+  if (is.null(initial_soc)) {
+    if (init == "hwsd") {
+      initial_soc <- .cb_read_hwsd_soc()
+    } else {
+      cli::cli_abort(
+        "{.code init = \"supplied\"} requires {.field data$initial_soc}.",
+        class = "whep_carbon_init_missing"
+      )
+    }
+  }
+  label <- if (init == "hwsd") "HWSD topsoil SOC" else "data$initial_soc"
+  soc <- .cb_validate_initial_soc(initial_soc, source_label = label)
+  key_tbl <- tibble::tibble(
+    lon = classes$lon,
+    lat = classes$lat,
+    polity_code = classes$polity_code,
+    land_use = classes$land_use
+  )
+  joined <- if (rlang::has_name(soc, "land_use")) {
+    dplyr::left_join(
+      key_tbl,
+      soc,
+      by = c("lon", "lat", "land_use"),
+      relationship = "many-to-one"
+    )
+  } else {
+    dplyr::left_join(
+      key_tbl,
+      soc,
+      by = c("lon", "lat"),
+      relationship = "many-to-one"
+    )
+  }
+  missing <- is.na(joined$stock_mgc_ha)
+  if (any(missing)) {
+    n_miss <- sum(missing)
+    n_cells <- nrow(unique(joined[missing, c("lon", "lat"), drop = FALSE]))
+    first_bad <- which(missing)[[1L]]
+    hint <- if (rlang::has_name(soc, "land_use")) {
+      "Omit {.field land_use} from {.arg data$initial_soc} to apply one
+       cell-level stock to every class in the cell (including crop groups)."
+    } else {
+      "Supply an observed SOC density for every opening cell before calling
+       {.fn build_carbon_balance}."
+    }
+    cli::cli_abort(
+      c(
+        "Initial SOC is missing for {n_miss} opening class row{?s} across
+         {n_cells} cell{?s}.",
+        i = "First missing: lon {.val {joined$lon[first_bad]}},
+             lat {.val {joined$lat[first_bad]}},
+             land_use {.val {joined$land_use[first_bad]}}.",
+        i = hint
+      ),
+      class = "whep_carbon_init_coverage"
+    )
+  }
+  tibble::as_tibble(joined)
 }
 
 # -- Forward march ------------------------------------------------------------
@@ -5497,6 +5737,12 @@ build_carbon_balance <- function(
   sup <- .carbon_cell_support(geographic_key = "polity")
   cols <- c("lon", "lat", "polity_code")
   .cb_hwsd_clay(sup[!duplicated(sup[cols]), cols, drop = FALSE])
+}
+
+# Observed 0-30 cm topsoil organic carbon from HWSD, used only when
+# `init = "hwsd"` and `data$initial_soc` is not pre-loaded.
+.cb_read_hwsd_soc <- function() {
+  read_hwsd_topsoil_soc()
 }
 
 # Whether to print phase-progress feedback. Real runs (including non-interactive

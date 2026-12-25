@@ -646,3 +646,18 @@ testthat::test_that("block-streamed and Parquet carbon balance runs natively on 
     tolerance = 1e-12
   )
 })
+
+testthat::test_that("blocked builds match one pass under init = 'supplied' and 'hwsd'", {
+  d <- .cbb_data()
+  cells <- dplyr::distinct(d$land_use, .data$lon, .data$lat)
+  d$initial_soc <- dplyr::mutate(
+    cells,
+    soc_obs_mgc_ha = seq(55, by = 10, length.out = nrow(cells))
+  )
+  for (init_opt in c("supplied", "hwsd")) {
+    one <- .cbb_build(Inf, data = d, init = init_opt)
+    blocked <- .cbb_build(2L, data = d, init = init_opt)
+    testthat::expect_identical(blocked, one, info = init_opt)
+    testthat::expect_setequal(one$value$method_soc_init, init_opt)
+  }
+})
