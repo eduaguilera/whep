@@ -513,3 +513,536 @@ testthat::test_that("diagnose_animal_mass_coverage preserves whep_restricted_tbl
     )
   }
 })
+
+testthat::test_that("animal_mass_table handles Buffalo regions, empty filters, and mocked catalog guards", {
+  # Buffalo (946) is missing only in North America and Oceania, sourced in 7 regions
+  buf <- whep::animal_mass_table(item_cbs_code = 946L)
+  testthat::expect_equal(nrow(buf), 9L)
+  testthat::expect_setequal(
+    buf$ipcc_region[buf$tam_status == "missing"],
+    c("North America", "Oceania")
+  )
+  testthat::expect_equal(sum(buf$tam_status == "sourced"), 7L)
+
+  # Empty filter, combined intersecting filter, and all-missing exclude
+  full <- whep::animal_mass_table()
+  e_code <- whep::animal_mass_table(item_cbs_code = integer(0))
+  e_mis <- whep::animal_mass_table(
+    item_cbs_code = 1072L,
+    include_missing = FALSE
+  )
+  for (tbl in list(e_code, e_mis)) {
+    testthat::expect_equal(nrow(tbl), 0L)
+    testthat::expect_identical(names(tbl), names(full))
+  }
+  both_f <- whep::animal_mass_table(
+    item_cbs_code = c(1140L, 1157L),
+    item_cbs = "Rabbits and hares",
+    ipcc_region = "Asia"
+  )
+  testthat::expect_equal(nrow(both_f), 1L)
+  testthat::expect_identical(both_f$item_cbs_code, 1140L)
+
+  # Additional filter / argument validation branches
+  testthat::expect_error(
+    whep::animal_mass_table(include_missing = c(TRUE, FALSE)),
+    class = "whep_error_tam_input"
+  )
+  testthat::expect_error(
+    whep::animal_mass_table(item_cbs_code = c(1157L, NA_integer_)),
+    class = "whep_error_tam_filter"
+  )
+  testthat::expect_error(
+    whep::animal_mass_table(item_cbs = 123L),
+    class = "whep_error_tam_filter"
+  )
+  testthat::expect_error(
+    whep::animal_mass_table(item_cbs = c("Geese", NA_character_)),
+    class = "whep_error_tam_filter"
+  )
+  testthat::expect_error(
+    whep::animal_mass_table(ipcc_region = 123L),
+    class = "whep_error_tam_filter"
+  )
+  testthat::expect_error(
+    whep::animal_mass_table(ipcc_region = c("Asia", NA_character_)),
+    class = "whep_error_tam_filter"
+  )
+
+  # .tam_method_label covers all status and source_table branches
+  testthat::expect_identical(
+    whep:::.tam_method_label(
+      c("missing", "borrowed", "sourced", "sourced", "sourced", "sourced"),
+      c(
+        NA_character_,
+        "Table 10A.5",
+        "Table 10A.5",
+        "Table 10A-9",
+        "Table 10.10",
+        "Custom Table"
+      )
+    ),
+    c(
+      "missing",
+      "borrowed",
+      "ipcc_2019_table_10a5",
+      "ipcc_2006_table_10a9",
+      "ipcc_2019_table_10_10_liveweight",
+      "sourced_other"
+    )
+  )
+
+  # Additional .tam_validate_catalog failure branches
+  ok_row <- full[1L, , drop = FALSE]
+  testthat::expect_error(
+    whep:::.tam_validate_catalog(
+      dplyr::mutate(ok_row, tam_status = "guessed")
+    ),
+    class = "whep_error_tam_catalog"
+  )
+  testthat::expect_error(
+    whep:::.tam_validate_catalog(
+      dplyr::mutate(ok_row, item_cbs_code = NA_integer_)
+    ),
+    class = "whep_error_tam_catalog"
+  )
+  testthat::expect_error(
+    whep:::.tam_validate_catalog(dplyr::mutate(ok_row, tam_kg = 0)),
+    class = "whep_error_tam_catalog"
+  )
+  testthat::expect_error(
+    whep:::.tam_validate_catalog(dplyr::mutate(ok_row, page = "  ")),
+    class = "whep_error_tam_catalog"
+  )
+  testthat::expect_error(
+    whep:::.tam_validate_catalog(
+      dplyr::mutate(
+        ok_row,
+        tam_status = "missing",
+        tam_kg = NA_real_,
+        borrowed_from = "Camels"
+      )
+    ),
+    class = "whep_error_tam_catalog"
+  )
+
+  # Mocked get_typical_animal_mass: unknown item aborts in .tam_base_catalog
+  real_raw <- whep::get_typical_animal_mass(include_unsourced = TRUE)
+  bad_item_raw <- dplyr::mutate(
+    real_raw[1L, , drop = FALSE],
+    item_code = 99999L,
+    item_cbs = "Unicorn"
+  )
+  testthat::local_mocked_bindings(
+    get_typical_animal_mass = function(include_unsourced = TRUE) bad_item_raw,
+    .package = "whep"
+  )
+  testthat::expect_error(
+    whep::animal_mass_table(),
+    class = "whep_error_tam_catalog"
+  )
+
+  # Mocked catalog missing 1157 (Camelids, other) aborts under borrow & missing
+  no_1157 <- dplyr::filter(real_raw, .data$item_code != 1157L)
+  testthat::local_mocked_bindings(
+    get_typical_animal_mass = function(include_unsourced = TRUE) no_1157,
+    .package = "whep"
+  )
+  testthat::expect_error(
+    whep::animal_mass_table(camelid_policy = "legacy_camel_borrow"),
+    class = "whep_error_tam_catalog"
+  )
+  testthat::expect_error(
+    whep::animal_mass_table(camelid_policy = "missing"),
+    class = "whep_error_tam_catalog"
+  )
+
+  # Mocked catalog missing 1126 (Camels) aborts under legacy_camel_borrow only
+  no_1126 <- dplyr::filter(real_raw, .data$item_code != 1126L)
+  testthat::local_mocked_bindings(
+    get_typical_animal_mass = function(include_unsourced = TRUE) no_1126,
+    .package = "whep"
+  )
+  testthat::expect_error(
+    whep::animal_mass_table(camelid_policy = "legacy_camel_borrow"),
+    class = "whep_error_tam_catalog"
+  )
+  res_no_cam <- whep::animal_mass_table(
+    camelid_policy = "sourced_llama_alpaca",
+    item_cbs_code = 1157L
+  )
+  testthat::expect_equal(nrow(res_no_cam), 9L)
+})
+
+testthat::test_that("diagnose_animal_mass_coverage preserves multi-year conservation and alternate keys", {
+  herds_yr <- tibble::tribble(
+    ~polity_code,    ~year, ~item_cbs_code, ~heads,
+    "PER-1942-2025", 2019L, 1157L,          4000000,
+    "CHN-1950-2025", 2019L, 1140L,          100000000,
+    "CHN-1950-2025", 2019L, 1072L,          20000000,
+    "PER-1942-2025", 2020L, 1157L,          5000000,
+    "CHN-1950-2025", 2020L, 1140L,          90000000,
+    "PER-1942-2025", 2020L, 99999L,         1000000
+  )
+  res <- whep::diagnose_animal_mass_coverage(
+    herds_yr,
+    camelid_policy = "legacy_camel_borrow",
+    warn_on_issues = FALSE
+  )
+
+  # Summary sorted by year with per-year head and biomass conservation
+  sm <- res$summary
+  testthat::expect_identical(sm$year, c(2019L, 2020L))
+  testthat::expect_equal(
+    sm$sourced_heads + sm$borrowed_heads + sm$missing_heads + sm$unmapped_heads,
+    sm$total_heads
+  )
+  testthat::expect_equal(
+    sm$share_sourced_heads + sm$share_borrowed_heads + sm$share_missing_heads,
+    (sm$total_heads - sm$unmapped_heads) / sm$total_heads
+  )
+  testthat::expect_equal(
+    sm$biomass_kt - sm$sourced_biomass_kt,
+    sm$borrow_biomass_delta_kt
+  )
+
+  # by_item head shares sum to 1 within each year separately
+  yr_shares <- res$by_item |>
+    dplyr::summarise(
+      share_sum = sum(.data$share_of_total_heads),
+      heads_sum = sum(.data$heads),
+      .by = "year"
+    )
+  testthat::expect_equal(yr_shares$share_sum, c(1, 1))
+  testthat::expect_equal(yr_shares$heads_sum, sm$total_heads)
+
+  # Alternate territory keys (region, reporting_polity_code, area_code)
+  res_reg <- whep::diagnose_animal_mass_coverage(
+    tibble::tibble(
+      region = "Latin America",
+      item_cbs = "Camelids, other",
+      heads = 100
+    ),
+    warn_on_issues = FALSE
+  )
+  testthat::expect_identical(res_reg$by_row$ipcc_region, "Latin America")
+  testthat::expect_identical(res_reg$by_row$item_cbs_code, 1157L)
+  testthat::expect_false("polity_code" %in% names(res_reg$by_row))
+
+  res_rpc <- whep::diagnose_animal_mass_coverage(
+    tibble::tibble(
+      reporting_polity_code = "PER-1942-2025",
+      item_cbs_code = 1157L,
+      heads = 100
+    ),
+    warn_on_issues = FALSE
+  )
+  testthat::expect_identical(res_rpc$by_row$ipcc_region, "Latin America")
+  testthat::expect_false("polity_code" %in% names(res_rpc$by_row))
+
+  res_ac <- whep::diagnose_animal_mass_coverage(
+    tibble::tibble(
+      area_code = 170L,
+      year = 2020L,
+      item_cbs_code = 1157L,
+      heads = 100
+    ),
+    warn_on_issues = FALSE
+  )
+  testthat::expect_identical(res_ac$by_row$ipcc_region, "Latin America")
+
+  # Alternate head-count units: Head, 1000 Head, case/whitespace variants
+  unit_tbl <- tibble::tribble(
+    ~ipcc_region,    ~item_cbs_code, ~unit,        ~value,
+    "Latin America", 1140L,          " Head ",     500,
+    "Latin America", 1140L,          "1000 Head",  2,
+    "Latin America", 1140L,          " 1000 an ",  3,
+    "Latin America", 1140L,          " NO ",       50
+  )
+  res_u <- whep::diagnose_animal_mass_coverage(unit_tbl, warn_on_issues = FALSE)
+  testthat::expect_equal(res_u$by_row$heads, c(500, 2000, 3000, 50))
+  testthat::expect_equal(res_u$summary$total_heads, 5550)
+
+  # Alternate item keys: unknown item_cbs_code + item_cbs fallback,
+  # mismatched (item_code, item_cbs), and unknown item_code + item label
+  res_fb1 <- whep::diagnose_animal_mass_coverage(
+    tibble::tibble(
+      ipcc_region = "Asia",
+      item_cbs_code = 99999L,
+      item_cbs = "Custom fowl",
+      heads = 10
+    ),
+    warn_on_issues = FALSE
+  )
+  testthat::expect_identical(res_fb1$by_row$tam_status, "unmapped_item")
+  testthat::expect_identical(res_fb1$by_row$item_cbs, "Custom fowl")
+
+  res_fb2 <- whep::diagnose_animal_mass_coverage(
+    tibble::tibble(
+      ipcc_region = "Asia",
+      item_code = 866L,
+      item_cbs = "Wrong label",
+      heads = 10
+    ),
+    warn_on_issues = FALSE
+  )
+  testthat::expect_identical(res_fb2$by_row$tam_status, "unmapped_item")
+  testthat::expect_true(is.na(res_fb2$by_row$item_cbs_code))
+
+  res_fb3 <- whep::diagnose_animal_mass_coverage(
+    tibble::tibble(
+      ipcc_region = "Asia",
+      item_code = 99999L,
+      item = "Mystery beast",
+      heads = 10
+    ),
+    warn_on_issues = FALSE
+  )
+  testthat::expect_identical(res_fb3$by_row$item_cbs, "Mystery beast")
+  testthat::expect_identical(res_fb3$by_row$tam_status, "unmapped_item")
+
+  # Public input stays publishable
+  testthat::expect_identical(whep::whep_data_access(res$summary), "unknown")
+  testthat::expect_silent(whep::whep_assert_publishable(res$by_row))
+})
+
+testthat::test_that("diagnose_animal_mass_coverage isolates warnings, zero/NA heads, and empty schemas", {
+  # Only borrowed positive rows -> only borrowed warning
+  only_bor <- tibble::tibble(
+    ipcc_region = "Latin America",
+    item_cbs_code = 1157L,
+    heads = 100
+  )
+  seen_b <- rlang::env(classes = character())
+  withCallingHandlers(
+    whep::diagnose_animal_mass_coverage(only_bor, warn_on_issues = TRUE),
+    warning = function(w) {
+      seen_b$classes <- c(seen_b$classes, class(w))
+      invokeRestart("muffleWarning")
+    }
+  )
+  testthat::expect_true("whep_warning_tam_borrowed" %in% seen_b$classes)
+  testthat::expect_false("whep_warning_tam_missing" %in% seen_b$classes)
+
+  # Only missing positive rows -> only missing warning
+  only_mis <- tibble::tibble(
+    ipcc_region = "Asia",
+    item_cbs_code = 1072L,
+    heads = 100
+  )
+  seen_m <- rlang::env(classes = character())
+  withCallingHandlers(
+    whep::diagnose_animal_mass_coverage(only_mis, warn_on_issues = TRUE),
+    warning = function(w) {
+      seen_m$classes <- c(seen_m$classes, class(w))
+      invokeRestart("muffleWarning")
+    }
+  )
+  testthat::expect_true("whep_warning_tam_missing" %in% seen_m$classes)
+  testthat::expect_false("whep_warning_tam_borrowed" %in% seen_m$classes)
+
+  # Sourced-only and NA-head borrowed/missing rows stay silent
+  testthat::expect_no_warning(
+    whep::diagnose_animal_mass_coverage(
+      tibble::tibble(ipcc_region = "Asia", item_cbs_code = 1140L, heads = 500),
+      warn_on_issues = TRUE
+    )
+  )
+  na_h <- tibble::tibble(
+    ipcc_region = c("Latin America", "Asia"),
+    item_cbs_code = c(1157L, 1072L),
+    heads = c(NA_real_, NA_real_)
+  )
+  res_na <- testthat::expect_no_warning(
+    whep::diagnose_animal_mass_coverage(na_h, warn_on_issues = TRUE)
+  )
+  testthat::expect_equal(res_na$summary$total_heads, 0)
+  testthat::expect_true(is.na(res_na$summary$share_borrowed_heads))
+  testthat::expect_true(is.na(res_na$summary$share_missing_heads))
+  testthat::expect_true(all(is.na(res_na$by_item$share_of_total_heads)))
+  testthat::expect_true(all(is.na(res_na$by_item$borrow_mass_ratio)))
+
+  # 0-row schema parity across (has_polity, has_year) combinations & value/unit
+  base_full <- tibble::tibble(
+    polity_code = "PER-1942-2025",
+    year = 2020L,
+    item_cbs_code = 1140L,
+    heads = 100
+  )
+  ref_py <- whep::diagnose_animal_mass_coverage(
+    base_full,
+    warn_on_issues = FALSE
+  )
+  emp_py <- whep::diagnose_animal_mass_coverage(
+    base_full[0L, ],
+    warn_on_issues = FALSE
+  )
+  for (nm in c("by_row", "by_item", "summary")) {
+    testthat::expect_identical(names(emp_py[[nm]]), names(ref_py[[nm]]))
+    testthat::expect_identical(
+      vapply(emp_py[[nm]], typeof, character(1L)),
+      vapply(ref_py[[nm]], typeof, character(1L))
+    )
+  }
+
+  emp_vu <- whep::diagnose_animal_mass_coverage(
+    tibble::tibble(
+      ipcc_region = character(),
+      item_cbs_code = integer(),
+      value = double(),
+      unit = character()
+    )
+  )
+  testthat::expect_equal(nrow(emp_vu$by_row), 0L)
+  testthat::expect_false("polity_code" %in% names(emp_vu$by_row))
+  testthat::expect_false("year" %in% names(emp_vu$summary))
+})
+
+testthat::test_that("diagnose_animal_mass_coverage aborts on all remaining schema and value errors", {
+  # Invalid year
+  testthat::expect_error(
+    whep::diagnose_animal_mass_coverage(
+      tibble::tibble(
+        ipcc_region = "Asia",
+        year = "2020",
+        item_cbs_code = 1140L,
+        heads = 10
+      )
+    ),
+    class = "whep_error_tam_value"
+  )
+  testthat::expect_error(
+    whep::diagnose_animal_mass_coverage(
+      tibble::tibble(
+        ipcc_region = "Asia",
+        year = NA_integer_,
+        item_cbs_code = 1140L,
+        heads = 10
+      )
+    ),
+    class = "whep_error_tam_value"
+  )
+
+  # Invalid heads / missing count / invalid value & unit
+  testthat::expect_error(
+    whep::diagnose_animal_mass_coverage(
+      tibble::tibble(ipcc_region = "Asia", item_cbs_code = 1140L, heads = "10")
+    ),
+    class = "whep_error_tam_value"
+  )
+  testthat::expect_error(
+    whep::diagnose_animal_mass_coverage(
+      tibble::tibble(ipcc_region = "Asia", item_cbs_code = 1140L, heads = Inf)
+    ),
+    class = "whep_error_tam_value"
+  )
+  testthat::expect_error(
+    whep::diagnose_animal_mass_coverage(
+      tibble::tibble(ipcc_region = "Asia", item_cbs_code = 1140L)
+    ),
+    class = "whep_error_tam_schema"
+  )
+  testthat::expect_error(
+    whep::diagnose_animal_mass_coverage(
+      tibble::tibble(
+        ipcc_region = "Asia",
+        item_cbs_code = 1140L,
+        value = "10",
+        unit = "An"
+      )
+    ),
+    class = "whep_error_tam_value"
+  )
+  testthat::expect_error(
+    whep::diagnose_animal_mass_coverage(
+      tibble::tibble(
+        ipcc_region = "Asia",
+        item_cbs_code = 1140L,
+        value = -1,
+        unit = "An"
+      )
+    ),
+    class = "whep_error_tam_value"
+  )
+  testthat::expect_error(
+    whep::diagnose_animal_mass_coverage(
+      tibble::tibble(
+        ipcc_region = "Asia",
+        item_cbs_code = 1140L,
+        value = 10,
+        unit = 1L
+      )
+    ),
+    class = "whep_error_tam_unit"
+  )
+  testthat::expect_error(
+    whep::diagnose_animal_mass_coverage(
+      tibble::tibble(
+        ipcc_region = "Asia",
+        item_cbs_code = 1140L,
+        value = 10,
+        unit = "  "
+      )
+    ),
+    class = "whep_error_tam_unit"
+  )
+
+  # Invalid item keys & remaining ambiguous split codes (1034, 1057)
+  testthat::expect_error(
+    whep::diagnose_animal_mass_coverage(
+      tibble::tibble(ipcc_region = "Asia", heads = 10)
+    ),
+    class = "whep_error_tam_schema"
+  )
+  testthat::expect_error(
+    whep::diagnose_animal_mass_coverage(
+      tibble::tibble(ipcc_region = "Asia", item_cbs_code = "1140", heads = 10)
+    ),
+    class = "whep_error_tam_value"
+  )
+  testthat::expect_error(
+    whep::diagnose_animal_mass_coverage(
+      tibble::tibble(
+        ipcc_region = "Asia",
+        item_code = "866",
+        item_cbs = "Cattle, dairy",
+        heads = 10
+      )
+    ),
+    class = "whep_error_tam_value"
+  )
+  testthat::expect_error(
+    whep::diagnose_animal_mass_coverage(
+      tibble::tibble(ipcc_region = "Asia", item_code = "1140", heads = 10)
+    ),
+    class = "whep_error_tam_value"
+  )
+  for (amb_code in c(1034L, 1057L)) {
+    testthat::expect_error(
+      whep::diagnose_animal_mass_coverage(
+        tibble::tibble(ipcc_region = "Asia", item_code = amb_code, heads = 10)
+      ),
+      class = "whep_error_tam_ambiguous_item"
+    )
+  }
+  testthat::expect_error(
+    whep::diagnose_animal_mass_coverage(
+      tibble::tibble(ipcc_region = "Asia", species = 1140L, heads = 10)
+    ),
+    class = "whep_error_tam_value"
+  )
+
+  # Invalid region types
+  testthat::expect_error(
+    whep::diagnose_animal_mass_coverage(
+      tibble::tibble(ipcc_region = 1L, item_cbs_code = 1140L, heads = 10)
+    ),
+    class = "whep_error_tam_value"
+  )
+  testthat::expect_error(
+    whep::diagnose_animal_mass_coverage(
+      tibble::tibble(region = 1L, item_cbs_code = 1140L, heads = 10)
+    ),
+    class = "whep_error_tam_value"
+  )
+})

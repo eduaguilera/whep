@@ -699,3 +699,433 @@ testthat::test_that("French DOM helpers preserve restricted access and handle pl
   )
   testthat::expect_null(attr(folded_r, ".internal.selfref"))
 })
+
+testthat::test_that("diagnose_french_dom_crop_gap handles multi-year baselines, element-only, and residual-only items", {
+  # Multi-year baseline (2004-2006 -> denom = 3):
+  # - Cane (156) present all 3 yrs in REU (mean = (180+210+240)/3 = 210)
+  # - Bananas (486) present only 2006 (mean = 300/3 = 100), France has 0 in
+  #   2007-2008 and positive in 2009 -> still delayed_in_france
+  # - Unknown crop (99999) has ONLY post-cutover DOM residual (no pre rows)
+  prod_my <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~element,         ~value,
+    2004L, "REU-1946-2025", 156L,            "Production",     180,
+    2005L, "REU-1946-2025", 156L,            "Production",     210,
+    2006L, "REU-1946-2025", 156L,            "Production",     240,
+    2006L, "GLP-1816-2025", 486L,            "Production",     300,
+    2006L, "GLP-1816-2025", 486L,            "Area harvested", 12,
+    2007L, "FRA-1919-2025", 486L,            "Production",     0,
+    2008L, "FRA-1919-2025", 486L,            "Production",     0,
+    2009L, "FRA-1919-2025", 486L,            "Production",     250,
+    2007L, "REU-1946-2025", 99999L,          "Production",     45
+  )
+
+  res <- whep::diagnose_french_dom_crop_gap(
+    prod_my,
+    cutover_year = 2007L,
+    baseline_years = 2004L:2006L
+  )
+
+  # Element-only input defaults unit to "tonnes" / "ha"
+  p_rows <- dplyr::filter(res$by_item, .data$element == "production")
+  h_rows <- dplyr::filter(res$by_item, .data$element == "area_harvested")
+  testthat::expect_true(all(p_rows$unit == "tonnes"))
+  testthat::expect_true(all(h_rows$unit == "ha"))
+
+  # Exact 3-year baseline denominator and last-pre values
+  cane <- dplyr::filter(p_rows, .data$item_prod_code == 156L)
+  testthat::expect_equal(cane$dom_baseline_mean, 210)
+  testthat::expect_equal(cane$dom_baseline_years_n, 3L)
+  testthat::expect_equal(cane$dom_last_pre_year, 2006L)
+  testthat::expect_equal(cane$dom_last_pre_value, 240)
+  testthat::expect_identical(cane$status, "absent_in_france")
+
+  # Explicit zeros in France 2007-2008 do not mask delayed_in_france
+  ban <- dplyr::filter(p_rows, .data$item_prod_code == 486L)
+  testthat::expect_equal(ban$dom_baseline_mean, 100)
+  testthat::expect_identical(ban$status, "delayed_in_france")
+  testthat::expect_equal(ban$france_post_first_year, 2009L)
+  testthat::expect_equal(ban$france_post_missing_years, 2L)
+
+  # Post-cutover residual-only unknown item gets NA name and NA dom_last_pre_year
+  unk <- dplyr::filter(p_rows, .data$item_prod_code == 99999L)
+  testthat::expect_true(is.na(unk$item_prod_name))
+  testthat::expect_true(is.na(unk$dom_last_pre_year))
+  testthat::expect_equal(unk$dom_baseline_mean, 0)
+  testthat::expect_true(unk$dom_has_post_residual)
+  testthat::expect_equal(unk$dom_post_total, 45)
+
+  # Ordering: absent_in_france (desc baseline: 156 then 99999) before delayed (486)
+  testthat::expect_identical(p_rows$item_prod_code, c(156L, 99999L, 486L))
+
+  # Residual-only dataset (zero total baseline) gives share_of_dom_baseline = 0
+  res_only <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~element,     ~unit,    ~value,
+    2007L, "REU-1946-2025", 156L,            "production", "tonnes", 50
+  )
+  out_ro <- whep::diagnose_french_dom_crop_gap(res_only)
+  testthat::expect_equal(out_ro$summary$share_of_dom_baseline, 0)
+  testthat::expect_equal(out_ro$summary$dom_post_residual_total, 50)
+
+  # Pre-baseline-only or zero-only France/DOM rows return typed empty frames
+  zero_dom <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~element,     ~unit,    ~value,
+    2000L, "REU-1946-2025", 156L,            "production", "tonnes", 1000,
+    2006L, "REU-1946-2025", 156L,            "production", "tonnes", 0,
+    2007L, "FRA-1919-2025", 15L,             "production", "tonnes", 1000
+  )
+  out_zd <- whep::diagnose_french_dom_crop_gap(zero_dom)
+  testthat::expect_equal(nrow(out_zd$by_item), 0L)
+  testthat::expect_equal(nrow(out_zd$summary), 0L)
+  testthat::expect_identical(names(out_zd$by_item), names(res$by_item))
+  testthat::expect_identical(names(out_zd$summary), names(res$summary))
+  testthat::expect_identical(
+    vapply(out_zd$by_item, typeof, character(1L)),
+    vapply(res$by_item, typeof, character(1L))
+  )
+  testthat::expect_identical(
+    vapply(out_zd$summary, typeof, character(1L)),
+    vapply(res$summary, typeof, character(1L))
+  )
+})
+
+testthat::test_that("fold_into_france populates optional columns, element style, NA placeholders, and dual overlaps", {
+  prod_rich <- tibble::tribble(
+    ~year, ~polity_code,    ~reporting_polity_code, ~reporting_polity_name, ~reporting_polity_has_geometry, ~area_code, ~polity_area_code, ~item_prod_code, ~item_cbs_code, ~element,         ~unit,    ~value,   ~source,        ~method_french_dom,
+    2006L, "REU-1946-2025", "REU-1946-2025",        "Reunion",              TRUE,                           182,        182L,              156L,            2536L,          "Production",     "tonnes", 1800000,  "FAOSTAT_prod", NA_character_,
+    2007L, "FRA-1919-2025", "FRA-1919-2025",        "France",               TRUE,                           68,         68L,               156L,            2536L,          "Production",     "tonnes", NA_real_, "FAOSTAT_prod", "none",
+    2007L, "REU-1946-2025", "REU-1946-2025",        "Reunion",              TRUE,                           182,        182L,              156L,            2536L,          "Production",     "tonnes", 0,        "FAOSTAT_prod", NA_character_,
+    2008L, "FRA-1919-2025", "FRA-1919-2025",        "France",               TRUE,                           68,         68L,               486L,            2615L,          "Production",     "tonnes", 200000,   "FAOSTAT_prod", NA_character_,
+    2008L, "GLP-1816-2025", "GLP-1816-2025",        "Guadeloupe",           TRUE,                           87,         87L,               486L,            2615L,          "Production",     "tonnes", 90000,    "FAOSTAT_prod", NA_character_
+  )
+  supp_rich <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~element,         ~unit,     ~value,  ~source,
+    2007L, "REU-1946-2025", 156L,            "production",     "tonnes",  1500000, "Agreste_SAA",
+    2007L, "GLP-1816-2025", 156L,            "production",     "tonnes",  500000,  "DAAF_GLP",
+    2007L, "REU-1946-2025", 156L,            "area_harvested", "1000 ha", 25,      NA_character_,
+    2008L, "GLP-1816-2025", 486L,            "production",     "tonnes",  90000,   "Eurostat_apro"
+  )
+
+  # Also test data.table input conversion returns a tibble
+  out <- whep::supplement_french_dom_crops(
+    data.table::as.data.table(prod_rich),
+    supp_rich,
+    method = "fold_into_france",
+    overlap_policy = "keep_france"
+  )
+  testthat::expect_s3_class(out, "tbl_df")
+  testthat::expect_false(inherits(out, "data.table"))
+
+  # NA method_french_dom on untouched rows coalesced to "none"
+  untouched <- dplyr::filter(out, .data$method_french_dom != "fold_into_france")
+  testthat::expect_true(all(untouched$method_french_dom == "none"))
+
+  # Folded cane 2007 replaces NA placeholder, inherits element style, optional
+  # columns, double area_code type, and sorted collapsed multi-source string
+  added_p <- dplyr::filter(
+    out,
+    .data$method_french_dom == "fold_into_france",
+    .data$element == "Production"
+  )
+  testthat::expect_equal(nrow(added_p), 1L)
+  testthat::expect_equal(added_p$value, 2000000)
+  testthat::expect_identical(added_p$reporting_polity_code, "FRA-1919-2025")
+  testthat::expect_identical(added_p$reporting_polity_name, "France")
+  testthat::expect_true(added_p$reporting_polity_has_geometry)
+  testthat::expect_identical(added_p$area_code, 68)
+  testthat::expect_identical(added_p$polity_area_code, 68L)
+  testthat::expect_identical(added_p$item_cbs_code, 2536L)
+  testthat::expect_identical(added_p$source, "Agreste_SAA; DAAF_GLP")
+
+  # Area row inherits "1000 ha" from supp_norm$unit_map and default source
+  added_h <- dplyr::filter(
+    out,
+    .data$method_french_dom == "fold_into_france",
+    .data$element == "area_harvested"
+  )
+  testthat::expect_equal(nrow(added_h), 1L)
+  testthat::expect_identical(added_h$unit, "1000 ha")
+  testthat::expect_identical(added_h$source, "french_dom_supplement")
+
+  # Dual overlap (2008 bananas in both FRA & GLP) counted under france_overlap
+  meta <- attr(out, "french_dom_summary")
+  testthat::expect_equal(meta$n_supplement_cells, 3L)
+  testthat::expect_equal(meta$n_added, 2L)
+  testthat::expect_equal(meta$n_skipped, 1L)
+  testthat::expect_equal(meta$n_skipped_france_overlap, 1L)
+  testthat::expect_equal(meta$n_skipped_dom_overlap, 0L)
+  testthat::expect_equal(
+    meta$n_skipped_france_overlap + meta$n_skipped_dom_overlap,
+    meta$n_skipped
+  )
+
+  # Zero/NA-only supplement produces empty audit summary and leaves values equal
+  zero_supp <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~element,     ~unit,    ~value,
+    2007L, "REU-1946-2025", 156L,            "production", "tonnes", 0,
+    2007L, "GLP-1816-2025", 156L,            "production", "tonnes", NA_real_
+  )
+  out_zs <- whep::supplement_french_dom_crops(
+    prod_rich,
+    zero_supp,
+    method = "fold_into_france"
+  )
+  meta_zs <- attr(out_zs, "french_dom_summary")
+  testthat::expect_equal(meta_zs$n_supplement_cells, 0L)
+  testthat::expect_equal(meta_zs$n_added, 0L)
+  testthat::expect_equal(nrow(meta_zs$by_element), 0L)
+
+  # Legacy area_code-only + element-only inputs fold cleanly and add polity_code
+  prod_leg <- tibble::tribble(
+    ~year, ~area_code, ~item_prod_code, ~element,     ~value,
+    2006L, 182L,       156L,            "production", 1800000,
+    2007L, 68L,        15L,             "production", 32000000
+  )
+  supp_leg <- tibble::tribble(
+    ~year, ~area_code, ~item_prod_code, ~element,     ~value,
+    2007L, 182L,       156L,            "production", 1750000,
+    2007L, 87L,        156L,            "production", 750000
+  )
+  out_leg <- whep::supplement_french_dom_crops(
+    prod_leg,
+    supp_leg,
+    method = "fold_into_france"
+  )
+  testthat::expect_true("polity_code" %in% names(out_leg))
+  add_leg <- dplyr::filter(
+    out_leg,
+    .data$method_french_dom == "fold_into_france"
+  )
+  testthat::expect_identical(add_leg$polity_code, "FRA-1919-2025")
+  testthat::expect_identical(add_leg$area_code, 68L)
+  testthat::expect_equal(add_leg$value, 2500000)
+
+  # Restricted production with public supplement propagates access on both paths
+  r_prod <- whep::whep_carry_access(
+    dplyr::mutate(prod_leg, data_access = "restricted")
+  ) |>
+    dplyr::select(-"data_access")
+  out_rp <- whep::supplement_french_dom_crops(
+    r_prod,
+    supp_leg,
+    method = "fold_into_france"
+  )
+  testthat::expect_identical(whep::whep_data_access(out_rp), "restricted")
+  testthat::expect_error(
+    whep::whep_assert_publishable(out_rp),
+    class = "whep_restricted_publish"
+  )
+  testthat::expect_silent(whep::whep_assert_publishable(out_leg))
+})
+
+testthat::test_that("additional validation and conservation guards abort with classed errors", {
+  prod <- .fdom_fixture_prod()
+  supp <- .fdom_fixture_supp()
+
+  # Non-data-frame and malformed numeric columns
+  testthat::expect_error(
+    whep::diagnose_french_dom_crop_gap("not_a_df"),
+    class = "whep_error_french_dom_input"
+  )
+  testthat::expect_error(
+    whep::supplement_french_dom_crops(
+      prod,
+      "not_a_df",
+      method = "fold_into_france"
+    ),
+    class = "whep_error_french_dom_input"
+  )
+  testthat::expect_error(
+    whep::diagnose_french_dom_crop_gap(
+      dplyr::mutate(prod, value = as.character(.data$value))
+    ),
+    class = "whep_error_french_dom_input"
+  )
+  testthat::expect_error(
+    whep::diagnose_french_dom_crop_gap(
+      dplyr::mutate(
+        prod,
+        value = replace(.data$value, 1L, Inf)
+      )
+    ),
+    class = "whep_error_french_dom_input"
+  )
+  testthat::expect_error(
+    whep::diagnose_french_dom_crop_gap(
+      dplyr::mutate(prod, year = as.character(.data$year))
+    ),
+    class = "whep_error_french_dom_input"
+  )
+  testthat::expect_error(
+    whep::diagnose_french_dom_crop_gap(
+      dplyr::mutate(
+        prod,
+        year = replace(as.double(.data$year), 1L, Inf)
+      )
+    ),
+    class = "whep_error_french_dom_input"
+  )
+
+  # cutover_year and baseline_years guards
+  testthat::expect_error(
+    whep::diagnose_french_dom_crop_gap(prod, cutover_year = c(2007L, 2008L)),
+    class = "whep_error_french_dom_input"
+  )
+  testthat::expect_error(
+    whep::diagnose_french_dom_crop_gap(prod, cutover_year = NA_integer_),
+    class = "whep_error_french_dom_input"
+  )
+  testthat::expect_error(
+    whep::diagnose_french_dom_crop_gap(prod, baseline_years = integer(0)),
+    class = "whep_error_french_dom_input"
+  )
+  testthat::expect_error(
+    whep::diagnose_french_dom_crop_gap(
+      prod,
+      baseline_years = c(2005L, NA_integer_)
+    ),
+    class = "whep_error_french_dom_input"
+  )
+  testthat::expect_error(
+    whep::diagnose_french_dom_crop_gap(prod, baseline_years = 2005.5),
+    class = "whep_error_french_dom_input"
+  )
+
+  # Supplement item_prod_code, element, NA polity, and area-unit checks
+  testthat::expect_error(
+    whep::supplement_french_dom_crops(
+      prod,
+      tibble::tibble(
+        year = 2007L,
+        polity_code = "REU-1946-2025",
+        item_prod_code = "bad_code",
+        element = "production",
+        unit = "tonnes",
+        value = 100
+      ),
+      method = "fold_into_france"
+    ),
+    class = "whep_error_french_dom_input"
+  )
+  testthat::expect_error(
+    whep::supplement_french_dom_crops(
+      prod,
+      tibble::tibble(
+        year = 2007L,
+        polity_code = "REU-1946-2025",
+        item_prod_code = 156L,
+        element = "yield",
+        unit = "t_ha",
+        value = 70
+      ),
+      method = "fold_into_france"
+    ),
+    class = "whep_error_french_dom_input"
+  )
+  testthat::expect_error(
+    whep::supplement_french_dom_crops(
+      prod,
+      tibble::tibble(
+        year = 2007L,
+        polity_code = NA_character_,
+        item_prod_code = 156L,
+        element = "production",
+        unit = "tonnes",
+        value = 100
+      ),
+      method = "fold_into_france"
+    ),
+    class = "whep_missing_polity_key"
+  )
+  testthat::expect_error(
+    whep::supplement_french_dom_crops(
+      prod,
+      tibble::tibble(
+        year = c(2007L, 2007L),
+        polity_code = c("REU-1946-2025", NA_character_),
+        item_prod_code = c(156L, 156L),
+        element = c("production", "production"),
+        unit = c("tonnes", "tonnes"),
+        value = c(100, 200)
+      ),
+      method = "fold_into_france"
+    ),
+    class = "whep_error_french_dom_input"
+  )
+  testthat::expect_error(
+    whep::supplement_french_dom_crops(
+      prod,
+      tibble::tibble(
+        year = 2007L,
+        polity_code = "REU-1946-2025",
+        item_prod_code = 156L,
+        element = "area_harvested",
+        unit = "tonnes",
+        value = 100
+      ),
+      method = "fold_into_france"
+    ),
+    class = "whep_error_french_dom_mixed_units"
+  )
+  testthat::expect_error(
+    whep::diagnose_french_dom_crop_gap(
+      dplyr::bind_rows(
+        prod,
+        tibble::tibble(
+          year = 2006L,
+          polity_code = "REU-1946-2025",
+          item_prod_code = 156L,
+          element = "area_harvested",
+          unit = "1000 ha",
+          value = 10
+        )
+      )
+    ),
+    class = "whep_error_french_dom_mixed_units"
+  )
+  testthat::expect_error(
+    whep::supplement_french_dom_crops(prod, supp, method = "unknown")
+  )
+  testthat::expect_error(
+    whep::supplement_french_dom_crops(
+      prod,
+      supp,
+      method = "fold_into_france",
+      overlap_policy = "overwrite"
+    )
+  )
+
+  # Direct conservation guard abort on tampered after_df
+  p_small <- tibble::tibble(
+    year = 2006L,
+    polity_code = "REU-1946-2025",
+    item_prod_code = 156L,
+    element = "production",
+    unit = "tonnes",
+    value = 1000
+  )
+  p_norm <- whep:::.fdom_normalise_measure(p_small, "production", TRUE)
+  to_add <- tibble::tibble(
+    year = 2007L,
+    item_prod_code = 156L,
+    element = "production",
+    supp_value = 500,
+    supp_source = "test"
+  )
+  skipped <- to_add[0L, , drop = FALSE]
+  tampered <- dplyr::bind_rows(
+    p_small,
+    dplyr::mutate(p_small, year = 2007L, value = 450)
+  )
+  testthat::expect_error(
+    whep:::.fdom_verify_conservation(
+      before_df = p_small,
+      before_norm = p_norm,
+      after_df = tampered,
+      after_elem = c("production", "production"),
+      to_add = to_add,
+      skipped = skipped,
+      supp_norm = p_norm
+    ),
+    class = "whep_error_french_dom_conservation"
+  )
+})
