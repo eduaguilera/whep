@@ -2305,6 +2305,24 @@ utils::globalVariables(
     "method_dressing_pct",
     "source_page_or_table",
     "n_countries",
+    # cbs_bran.R (#1547) — cereal milling bran diagnostic and opt-in carving
+    # data.table temporaries and coefficient columns
+    "cbs_mass_basis",
+    "bran_fraction",
+    ".cf",
+    ".rcf",
+    ".ucf",
+    ".cp",
+    ".rmf",
+    ".ebp",
+    ".ebf",
+    ".inrb",
+    ".irb",
+    ".ic_int",
+    ".delta",
+    "i..delta",
+    ".exists",
+    "method_cereal_bran",
     # feed_intake_grass_shortage.R — data.table NSE columns for cellular grass
     # shortage pooling and per-polity diagnostics (whep#1864)
     ".gs_bey",

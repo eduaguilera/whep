@@ -2355,8 +2355,10 @@ split_regime_yield <- function(
   cells,
   ratio = NULL,
   production = NULL,
-  data = NULL
+  data = NULL,
+  uncovered_ratio = c("area_split", "abort")
 ) {
+  uncovered_ratio <- rlang::arg_match(uncovered_ratio)
   if (!is.null(production)) {
     production <- .ryr_trim_production(production)
   }
@@ -2379,8 +2381,41 @@ split_regime_yield <- function(
     ) |>
     dplyr::select(-".ryr_polity") |>
     split_regime_yield(production = production)
+  if (identical(uncovered_ratio, "abort")) {
+    .ryr_check_uncovered_ratio(out)
+  }
   attr(out, "lpjml_stand_alignment") <- attr(ratio, "lpjml_stand_alignment")
   out
+}
+
+# Abort loudly when `uncovered_ratio = "abort"` and any dual-regime crop row
+# lacks a matching finite ratio (`method_regime_split == "no_ratio"`), naming
+# the exact uncovered polity, crop, year, and cell keys (whep#1537).
+.ryr_check_uncovered_ratio <- function(split) {
+  uncovered <- split[split$method_regime_split == "no_ratio", , drop = FALSE]
+  if (nrow(uncovered) == 0L) {
+    return(invisible(split))
+  }
+  key_cols <- intersect(
+    c("polity_code", "item_cbs_code", "item_prod_code", "year", "lon", "lat"),
+    names(uncovered)
+  )
+  shown <- uncovered |>
+    dplyr::distinct(dplyr::across(dplyr::all_of(key_cols))) |>
+    utils::head(5L)
+  examples <- purrr::pmap_chr(shown, \(...) paste(c(...), collapse = "/"))
+  cli::cli_abort(
+    c(
+      "{nrow(uncovered)} dual-regime cell-crop-year{?s} ha{?s/ve} no regime
+       yield ratio ({.code uncovered_ratio = \"abort\"}).",
+      i = "Uncovered keys ({paste(key_cols, collapse = \"/\")}), first
+           {length(examples)}: {.val {examples}}.",
+      i = "Supply a complete {.code regime_ratio} table or set
+           {.code uncovered_ratio = \"area_split\"} to keep equal
+           per-hectare densities on uncovered rows."
+    ),
+    class = "whep_regime_ratio_uncovered"
+  )
 }
 
 # -- LPJmL stand-forcing alignment diagnostic (#1523) -------------------------
