@@ -32,7 +32,7 @@
 #    every surplus quoted from a run silently becomes a function of whichever
 #    loss configuration that run used.
 #
-# 2. No cell-crop-year is duplicated. The balance key is the grain the
+# 2. No cell-polity-crop-year is duplicated. The balance key is the grain the
 #    boundary comparison and the footprint both join on.
 #
 # 3. The global standard nitrogen input sits inside 50-300 Tg N/yr. Wide, on
@@ -97,8 +97,15 @@ report(
 # ---- 2. the balance key is a key -------------------------------------------
 # `water_regime` is part of the key once the balance is split into rainfed
 # and irrigated rows (build_nitrogen_balance(methods$regime)).
+required_key <- c("polity_code", "item_cbs_code", "year")
+missing_key <- setdiff(required_key, names(balance))
+if (length(missing_key) > 0L) {
+  cli::cli_abort(
+    "Balance is missing required key column{?s}: {.field {missing_key}}."
+  )
+}
 key <- intersect(
-  c("lon", "lat", "area_code", "item_cbs_code", "water_regime", "year"),
+  c("lon", "lat", "polity_code", "item_cbs_code", "water_regime", "year"),
   names(balance)
 )
 duplicated_keys <- sum(duplicated(balance[key]))

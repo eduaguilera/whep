@@ -842,6 +842,9 @@ reference:
   - manure_engine_options
   - get_typical_animal_mass
   - estimate_n_excretion
+  - get_ipcc_2019_refinement_coefs
+  - diagnose_ipcc_2019_divergence
+  - check_excretion_faostat_floor
   - get_live_animal_nutrients
   - check_live_animal_n_retention
   - get_reindeer_ipcc_coefs
