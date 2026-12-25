@@ -85,6 +85,9 @@ reference:
   - build_gridded_landuse
   - build_gridded_crop_yield
   - build_gridded_livestock
+  - default_irrig_rf_ratios
+  - map_irrig_rf_ratios
+  - diagnose_irrig_rf_coverage
   - read_glw_density
   - admin_shares_prototype
   - admin_shares_schema
