@@ -36,6 +36,7 @@ build_grass_natural_carbon_inputs(
   run_dir = NULL,
   excreta_area_basis = c("luh2_grassland", "charged_grassland", "luh2_all_grassland"),
   grazed_area_basis = c("luh2_grassland", "charged_grassland"),
+  humified_weighting = c("area", "c_mass"),
   example = FALSE
 )
 ```
@@ -214,6 +215,21 @@ natural carbon inputs per the WHEP historical carbon-balance design.
   bites under `method_grazing = "whep"`; `"lpjml"` takes the run's own
   harvest, which is already per cell.
 
+- humified_weighting:
+
+  How `humified_fraction` is aggregated across cells within each
+  `(polity_code, year, land_use)` group when `resolution = "polity"`
+  (whep#2002). `"area"` (default) retains the legacy area-weighted mean
+  (`sum(humified_fraction * area_ha) / sum(area_ha)`), held unchanged
+  until validation review (Policy 18). `"c_mass"` weights
+  `humified_fraction` by per-cell total carbon input mass
+  (`c_input_mgc_ha_yr * area_ha`), strictly conserving total humified
+  carbon input `sum(humified_fraction * c_input_mgc_ha_yr * area_ha)`
+  across cells and falling back to the area-weighted mean when total
+  carbon mass is zero (or an equal-weight carbon/plain mean when total
+  land-use area is zero, returning `0` rather than `NaN` when all
+  fractions are `NA`). Recorded in `method_humified_weighting`.
+
 - example:
 
   If `TRUE`, return a small fixture instead of reading remote data.
@@ -224,8 +240,9 @@ natural carbon inputs per the WHEP historical carbon-balance design.
 A tibble keyed by `(lon, lat, area_code, year, land_use)` at `"grid"`
 resolution (or `(area_code, year, land_use)` at `"polity"`), with
 `c_input_mgc_ha_yr`, `humified_fraction`, `method_c_input`,
-`method_excreta_area` and `method_grazed_area`, for `land_use` in
-`"grassland"` and `"natural"`, plus the polity columns below.
+`method_excreta_area`, `method_grazed_area` and
+`method_humified_weighting`, for `land_use` in `"grassland"` and
+`"natural"`, plus the polity columns below.
 
 ## Which grassland hectares the grazing excreta is divided by
 

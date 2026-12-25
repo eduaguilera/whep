@@ -1604,6 +1604,8 @@ diagnostics.
   : Diagnose cereal milling bran hidden in CBS food
 - [`diagnose_french_dom_crop_gap()`](https://eduaguilera.github.io/whep/reference/diagnose_french_dom_crop_gap.md)
   : Diagnose French overseas departments crop gap in primary production
+- [`diagnose_fodder_level_jumps()`](https://eduaguilera.github.io/whep/reference/diagnose_fodder_level_jumps.md)
+  : Diagnose multi-fold fodder level jumps and plateaus
 - [`check_series_jumps()`](https://eduaguilera.github.io/whep/reference/check_series_jumps.md)
   : Flag implausible year-on-year jumps in a time series.
 - [`check_keys_complete()`](https://eduaguilera.github.io/whep/reference/check_keys_complete.md)
