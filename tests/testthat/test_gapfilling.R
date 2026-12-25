@@ -3270,3 +3270,466 @@ testthat::test_that("grouped fill_sum accumulates from an all-NA column", {
     dplyr::pull(value) |>
     testthat::expect_equal(c(0.4, 0.8, 1.2))
 })
+
+# Vectorized hot-path parity and edge-case tests -------------------------------
+
+testthat::test_that("fill_linear, fill_sum, and fill_proxy_growth do not mutate caller inputs", {
+  base_df <- tibble::tibble(
+    grp = rep(c("a", "b"), each = 6L),
+    region = rep(c("r1", "r2"), each = 6L),
+    year = rep(2010:2015, times = 2L),
+    value = c(NA, 10, NA, NA, 20, NA, 5, NA, 15, NA, NA, 30),
+    pop = c(100, 105, 110, 115, 120, 125, 200, 210, 220, 230, 240, 250),
+    chg = rep(2, 12L),
+    extra_chr = paste0("k", seq_len(12L)),
+    extra_num = as.numeric(seq_len(12L))
+  )
+  scrambled <- base_df[c(12, 1, 7, 3, 9, 2, 11, 5, 8, 4, 10, 6), ]
+  snap_sorted <- data.table::copy(base_df)
+  snap_scrambled <- data.table::copy(scrambled)
+
+  invisible(whep::fill_linear(base_df, value, .by = "grp"))
+  invisible(whep::fill_linear(scrambled, value, .by = "grp"))
+  invisible(whep::fill_linear(
+    base_df,
+    value,
+    value_smooth_window = 3L,
+    .by = "grp"
+  ))
+  invisible(whep::fill_sum(base_df, value, chg, .by = "grp"))
+  invisible(whep::fill_sum(scrambled, value, chg, .by = "grp"))
+  invisible(whep::fill_proxy_growth(
+    base_df,
+    value,
+    proxy_col = c("pop", "region"),
+    .by = "grp",
+    verbose = FALSE
+  ))
+  invisible(whep::fill_proxy_growth(
+    scrambled,
+    value,
+    proxy_col = "pop",
+    value_smooth_window = 3L,
+    .by = "grp",
+    verbose = FALSE
+  ))
+
+  testthat::expect_identical(base_df, snap_sorted)
+  testthat::expect_identical(scrambled, snap_scrambled)
+})
+
+testthat::test_that("grouped fill_linear with narrow untouched cols and value_smooth_window matches per-group ungrouped fills", {
+  panel <- tibble::tibble(
+    grp = rep(c("g1", "g2", "g3"), each = 10L),
+    year = rep(2000:2009, times = 3L),
+    value = c(
+      NA,
+      10,
+      14,
+      12,
+      NA,
+      NA,
+      22,
+      26,
+      24,
+      NA,
+      5,
+      7,
+      9,
+      NA,
+      15,
+      18,
+      21,
+      NA,
+      NA,
+      30,
+      NA,
+      NA,
+      4,
+      8,
+      12,
+      NA,
+      20,
+      24,
+      28,
+      NA
+    ),
+    note = paste0("row_", seq_len(30L)),
+    extra = as.numeric(seq_len(30L)) * 10
+  )
+
+  for (w in c(2L, 3L, 4L)) {
+    expected <- dplyr::bind_rows(lapply(c("g1", "g2", "g3"), function(g) {
+      sub <- panel[panel$grp == g, ]
+      whep::fill_linear(
+        sub,
+        value,
+        log_space = TRUE,
+        value_smooth_window = w,
+        max_gap = 6,
+        max_jump = 5,
+        breaks = 2005
+      )
+    }))
+
+    for (ord_df in hostile_row_orders(panel)) {
+      got <- whep::fill_linear(
+        ord_df,
+        value,
+        log_space = TRUE,
+        value_smooth_window = w,
+        max_gap = 6,
+        max_jump = 5,
+        breaks = 2005,
+        .by = "grp"
+      )
+      testthat::expect_equal(got, expected, tolerance = 1e-12)
+      testthat::expect_identical(names(got), names(expected))
+    }
+  }
+
+  with_src <- dplyr::mutate(
+    panel,
+    source_value = "prev",
+    tail_col = seq_len(30L)
+  )
+  res_src <- whep::fill_linear(
+    with_src[rev(seq_len(30L)), ],
+    value,
+    .by = "grp"
+  )
+  testthat::expect_identical(names(res_src), names(with_src))
+
+  inf_panel <- panel[1:20, ]
+  inf_panel$value[3] <- Inf
+  res_inf <- whep::fill_linear(
+    inf_panel,
+    value,
+    value_smooth_window = 3L,
+    .by = "grp"
+  )
+  testthat::expect_equal(nrow(res_inf), 20L)
+
+  dup_panel <- dplyr::bind_rows(panel[1:10, ], panel[2, ])
+  testthat::expect_warning(
+    whep::fill_linear(
+      dup_panel,
+      value,
+      value_smooth_window = 3L,
+      .by = "grp"
+    ),
+    "Duplicate year"
+  )
+})
+
+testthat::test_that("fill_sum handles mixed single-step, multi-step, NA changes, unsorted, and empty inputs", {
+  df <- tibble::tibble(
+    grp = rep(c("a", "b", "c"), each = 6L),
+    year = rep(2010:2015, times = 3L),
+    value = c(
+      NA,
+      10,
+      NA,
+      20,
+      NA,
+      NA,
+      NA,
+      NA,
+      5,
+      NA,
+      NA,
+      NA,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6
+    ),
+    chg = c(
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      2,
+      3,
+      1,
+      4,
+      NA,
+      7,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ),
+    meta = seq_len(18L)
+  )
+
+  res_t <- whep::fill_sum(df, value, chg, start_with_zero = TRUE, .by = "grp")
+  testthat::expect_equal(
+    res_t$value,
+    c(
+      1,
+      10,
+      13,
+      20,
+      25,
+      31,
+      2,
+      5,
+      5,
+      9,
+      NA,
+      NA,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6
+    )
+  )
+  testthat::expect_identical(
+    res_t$source_value,
+    c(
+      "Filled with sum",
+      "Original",
+      "Filled with sum",
+      "Original",
+      "Filled with sum",
+      "Filled with sum",
+      "Filled with sum",
+      "Filled with sum",
+      "Original",
+      "Filled with sum",
+      NA_character_,
+      NA_character_,
+      rep("Original", 6L)
+    )
+  )
+
+  res_f <- whep::fill_sum(df, value, chg, start_with_zero = FALSE, .by = "grp")
+  testthat::expect_equal(
+    res_f$value,
+    c(
+      NA,
+      10,
+      13,
+      20,
+      25,
+      31,
+      NA,
+      NA,
+      5,
+      9,
+      NA,
+      NA,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6
+    )
+  )
+  testthat::expect_true(all(is.na(res_f$source_value[c(1, 7, 8, 11, 12)])))
+
+  res_scr <- whep::fill_sum(
+    df[rev(seq_len(18L)), ],
+    value,
+    chg,
+    start_with_zero = TRUE,
+    .by = "grp"
+  )
+  testthat::expect_identical(res_scr, res_t)
+
+  res_empty <- whep::fill_sum(df[0, ], value, chg, .by = "grp")
+  testthat::expect_equal(nrow(res_empty), 0L)
+  testthat::expect_true("source_value" %in% names(res_empty))
+})
+
+testthat::test_that("fill_proxy_growth matches across row orders with weighted aggregation, varying groups, and smoothing", {
+  df <- tibble::tibble(
+    country = rep(c("c1", "c2", "c3", "c4"), each = 8L),
+    region = c(
+      rep("r1", 8L),
+      rep("r1", 8L),
+      rep("r2", 4L),
+      rep("r3", 4L),
+      rep("r2", 8L)
+    ),
+    year = rep(2000:2007, times = 4L),
+    value = c(
+      NA,
+      100,
+      NA,
+      NA,
+      NA,
+      NA,
+      160,
+      NA,
+      50,
+      55,
+      60,
+      66,
+      72,
+      79,
+      87,
+      95,
+      NA,
+      40,
+      NA,
+      48,
+      52,
+      NA,
+      NA,
+      65,
+      80,
+      84,
+      88,
+      92,
+      97,
+      102,
+      107,
+      112
+    ),
+    pop = c(
+      10,
+      11,
+      NA,
+      NA,
+      14,
+      15,
+      16,
+      17,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      30,
+      31,
+      32,
+      33,
+      34,
+      35,
+      36,
+      37,
+      40,
+      41,
+      42,
+      43,
+      44,
+      45,
+      46,
+      47
+    ),
+    gdp = seq(100, 410, by = 10),
+    w = c(
+      rep(c(10, NA, 0, -1), each = 2L),
+      rep(100, 8L),
+      rep(NA_real_, 8L),
+      rep(50, 8L)
+    ),
+    extra = paste0("x", seq_len(32L))
+  )
+
+  res_sorted <- whep::fill_proxy_growth(
+    df,
+    value,
+    proxy_col = c("pop", "gdp:region[w]", "global"),
+    max_gap = 10,
+    max_gap_linear = 2,
+    max_jump = 5,
+    .by = "country",
+    verbose = FALSE
+  )
+  perm <- c(seq(2L, 32L, by = 2L), seq(1L, 31L, by = 2L))
+  res_scrambled <- whep::fill_proxy_growth(
+    df[perm, ],
+    value,
+    proxy_col = c("pop", "gdp:region[w]", "global"),
+    max_gap = 10,
+    max_gap_linear = 2,
+    max_jump = 5,
+    .by = "country",
+    verbose = FALSE
+  )
+  res_scrambled_aligned <- res_scrambled[
+    order(res_scrambled$country, res_scrambled$year),
+  ]
+  rownames(res_scrambled_aligned) <- NULL
+  testthat::expect_equal(res_scrambled_aligned, res_sorted, tolerance = 1e-12)
+  testthat::expect_false(anyNA(res_sorted$value))
+
+  df_sm <- df[c(1:16), ]
+  ord_interleaved <- as.integer(rbind(1:8, 9:16))
+  sm_sorted <- whep::fill_proxy_growth(
+    df_sm,
+    value,
+    proxy_col = "pop",
+    value_smooth_window = 3L,
+    .by = "country",
+    verbose = FALSE
+  )
+  sm_inter <- whep::fill_proxy_growth(
+    df_sm[ord_interleaved, ],
+    value,
+    proxy_col = "pop",
+    value_smooth_window = 3L,
+    .by = "country",
+    verbose = FALSE
+  )
+  sm_inter_aligned <- sm_inter[order(sm_inter$country, sm_inter$year), ]
+  rownames(sm_inter_aligned) <- NULL
+  testthat::expect_equal(sm_inter_aligned, sm_sorted, tolerance = 1e-12)
+})
+
+testthat::test_that("interp_vec handles NaN, Inf, empty xout, and non-finite anchors identically to approx", {
+  x <- c(1, 2, 3)
+  y <- c(10, 20, 40)
+  xout <- c(-Inf, 0, 1, 1.5, 2, 3, 4, Inf, NA_real_, NaN)
+
+  for (rule in c(1L, 2L)) {
+    for (ls in c(FALSE, TRUE)) {
+      res <- whep::interp_vec(x, y, xout, log_space = ls, rule = rule)
+      testthat::expect_true(is.nan(res$y[length(xout)]))
+      testthat::expect_true(is.na(res$y[length(xout) - 1L]))
+      testthat::expect_false(is.nan(res$y[length(xout) - 1L]))
+      testthat::expect_identical(res$y[3], 10)
+      testthat::expect_identical(res$y[5], 20)
+      testthat::expect_identical(res$y[6], 40)
+      if (rule == 2L) {
+        testthat::expect_identical(res$y[1], 10)
+        testthat::expect_identical(res$y[8], 40)
+      } else {
+        testthat::expect_true(is.na(res$y[1]))
+        testthat::expect_true(is.na(res$y[8]))
+      }
+    }
+  }
+
+  empty <- whep::interp_vec(x, y, numeric(0), log_space = TRUE, rule = 2L)
+  testthat::expect_identical(empty, list(y = numeric(0), method = character(0)))
+
+  inf_res <- whep::interp_vec(
+    c(1, 2, 3),
+    c(Inf, 10, 20),
+    c(1, 1.5, 2, 2.5, 3),
+    log_space = TRUE
+  )
+  testthat::expect_identical(inf_res$y[c(1, 3, 5)], c(Inf, 10, 20))
+  testthat::expect_true(is.nan(inf_res$y[2]))
+  testthat::expect_equal(inf_res$y[4], sqrt(200))
+  testthat::expect_identical(
+    inf_res$method,
+    c("linear", NA_character_, "linear", "loglinear", "linear")
+  )
+})
