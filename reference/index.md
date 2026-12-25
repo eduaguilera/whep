@@ -39,11 +39,11 @@ reading, gap-filling, historical extension, and balance validation.
 
 Imputation provenance and domain registries, empirical observation
 reliability, precision-weighted multi-source pooling, Step 0 missingness
-classification, 1D hierarchical state-space panel imputation,
-hierarchical donor-share imputation, multi-candidate dispatch and
-headline selection, multi-source overlap splicing, masking benchmarks,
-conformal uncertainty calibration, and exact bounded Stone-Byron balance
-reconciliation.
+classification, 1D hierarchical state-space panel imputation, temporal
+disaggregation and historical census benchmarking, hierarchical
+donor-share imputation, multi-candidate dispatch and headline selection,
+multi-source overlap splicing, masking benchmarks, conformal uncertainty
+calibration, and exact bounded Stone-Byron balance reconciliation.
 
 - [`read_imputation_methods()`](https://eduaguilera.github.io/whep/reference/read_imputation_methods.md)
   : Read the imputation source-to-method provenance registry
@@ -66,6 +66,8 @@ reconciliation.
   : Classify panel cells before temporal imputation
 - [`impute_whep_panel()`](https://eduaguilera.github.io/whep/reference/impute_whep_panel.md)
   : Impute missing values in a WHEP panel dataset
+- [`disaggregate_benchmark_series()`](https://eduaguilera.github.io/whep/reference/disaggregate_benchmark_series.md)
+  : Disaggregate and benchmark panel series against historical censuses
 - [`fill_donor_share()`](https://eduaguilera.github.io/whep/reference/fill_donor_share.md)
   : Impute missing panel cells from hierarchical L1-L5 donor pools
 - [`impute_series()`](https://eduaguilera.github.io/whep/reference/impute_series.md)
