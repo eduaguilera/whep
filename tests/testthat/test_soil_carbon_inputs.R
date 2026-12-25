@@ -2440,3 +2440,135 @@ testthat::test_that("pre-1961 build_soil_carbon_inputs passes irrigated water ch
     tolerance = 1e-10
   )
 })
+
+testthat::test_that(".sci_crop_npp affine probe matches direct evaluation across crops and kinks", {
+  # >500 rows with unit area exercises .scip_crop_npp_bucket() across cereal
+  # (including rice 27), IPCC-lined non-cereal (236, 116), and other (260, 515)
+  # buckets, plus very low yields where the root cap kinks and forces fallback.
+  yields <- c(0.001, 0.01, seq(0.5, 10.0, length.out = 26L))
+  grid <- tidyr::expand_grid(
+    item_prod_code = c("15", "27", "56", "116", "236", "260", "515"),
+    year = 2015L,
+    region_hanpp = "West Europe",
+    water_regime = c("Rainfed", "Irrigated"),
+    yield_t_ha = yields
+  )
+  grid$production_t <- grid$yield_t_ha
+  grid$area_ha <- 1
+
+  for (anchor in c("ensemble", "cbs_anchored")) {
+    fast <- whep:::.sci_crop_npp(grid, residue_anchor = anchor)
+    # Force direct path on every bucket for ground-truth comparison.
+    codes <- as.character(grid$item_prod_code)
+    cereal <- codes %in% whep:::.residue_cereal_codes()
+    lined <- !cereal & codes %in% whep:::.residue_ipcc_line_codes()
+    other <- !cereal & !lined
+    direct <- dplyr::bind_rows(
+      whep:::.scip_crop_npp_direct(
+        grid[cereal, , drop = FALSE],
+        "cereal",
+        anchor
+      ),
+      whep:::.scip_crop_npp_direct(
+        grid[lined, , drop = FALSE],
+        "lined",
+        anchor
+      ),
+      whep:::.scip_crop_npp_direct(grid[other, , drop = FALSE], "other", anchor)
+    )
+    testthat::expect_identical(names(fast), names(direct))
+    testthat::expect_identical(nrow(fast), nrow(direct))
+    testthat::expect_equal(fast, direct, tolerance = 1e-12)
+  }
+})
+
+testthat::test_that("wide gridding preserves mass, nitrogen, manure-only cells, and restricted provenance", {
+  npp <- tibble::tribble(
+    ~polity_code, ~item_prod_code, ~year, ~residue_soil_c_t, ~root_c_t,
+    ~weed_npp_c_t, ~residue_soil_n_t, ~root_n_t,
+    "ESP-1978-2025", "15", 2015L, 60, 40, 10, 1.5, 1.0,
+    "ESP-1978-2025", "221", 2015L, 30, 20, 0, NA_real_, 0.5
+  )
+  ha <- tibble::tribble(
+    ~polity_code, ~item_prod_code, ~year, ~faostat_area_ha,
+    "ESP-1978-2025", "15", 2015L, 100,
+    "ESP-1978-2025", "221", 2015L, 50,
+    "ESP-1978-2025", "27", 2015L, 25
+  )
+  cg <- tibble::tribble(
+    ~lon, ~lat, ~polity_code, ~cell_area_frac,
+    -3.75, 40.25, "ESP-1978-2025", 1,
+    -3.25, 40.25, "ESP-1978-2025", 1
+  )
+  gc <- tibble::tribble(
+    ~lon, ~lat, ~polity_code, ~item_prod_code, ~year, ~rainfed_ha, ~irrigated_ha,
+    -3.75, 40.25, "ESP-1978-2025", "15", 2015L, 60, 20,
+    -3.25, 40.25, "ESP-1978-2025", "15", 2015L, 20, 0,
+    -3.75, 40.25, "ESP-1978-2025", "27", 2015L, 0, 25
+  )
+  manure_cell <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~land_use, ~crop, ~applied_c, ~applied_n,
+    2015L, "ESP-1978-2025", "-3.75_40.25", "Cropland", "15", 12, 1.2,
+    2015L, "ESP-1978-2025", "-3.75_40.25", "Cropland", "27", 5, NA_real_
+  )
+  npp_restricted <- whep::whep_carry_access(
+    npp,
+    whep:::.mark_access(tibble::tibble(x = 1), "restricted")
+  )
+  out_grid <- suppressWarnings(suppressMessages(
+    whep::build_soil_carbon_inputs(
+      resolution = "grid",
+      years = 2015L,
+      method_unspatialized = "reallocate",
+      method_crop_weights = "spatialized",
+      method_manure_placement = "livestock",
+      data = list(
+        npp = npp_restricted,
+        manure = manure_cell,
+        country_grid = cg,
+        gridded_crops = gc,
+        harvested_area = ha,
+        residue_humification = whep::residue_humification
+      )
+    )
+  ))
+  testthat::expect_identical(whep::whep_data_access(out_grid), "restricted")
+  # Manure-only crop 27 row survives with zero residue/root and NA input_cn.
+  c27 <- out_grid[out_grid$item_prod_code == "27", , drop = FALSE]
+  testthat::expect_identical(nrow(c27), 1L)
+  testthat::expect_equal(c27$manure_c_mgc_ha_yr * c27$crop_area_ha, 5)
+  testthat::expect_true(is.na(c27$input_cn))
+  # Total carbon mass across all three crops equals NPP + applied manure.
+  testthat::expect_equal(
+    sum(out_grid$total_c_input_mgc_ha_yr * out_grid$crop_area_ha),
+    110 + 50 + 12 + 5,
+    tolerance = 1e-12
+  )
+  # Polity resolution under crop_area shortcut conserves exact polity mass.
+  manure_nat <- tibble::tribble(
+    ~year, ~territory, ~sub_territory, ~land_use, ~crop, ~applied_c, ~applied_n,
+    2015L, "ESP-1978-2025", NA_character_, "Cropland", "Wheat", 20, 2.0
+  )
+  out_pol <- suppressWarnings(suppressMessages(
+    whep::build_soil_carbon_inputs(
+      resolution = "polity",
+      years = 2015L,
+      method_unspatialized = "reallocate",
+      method_crop_weights = "spatialized",
+      method_manure_placement = "crop_area",
+      data = list(
+        npp = npp,
+        manure = manure_nat,
+        country_grid = cg,
+        gridded_crops = gc,
+        harvested_area = ha,
+        residue_humification = whep::residue_humification
+      )
+    )
+  ))
+  testthat::expect_equal(
+    sum(out_pol$total_c_input_mgc_ha_yr * out_pol$crop_area_ha),
+    110 + 50 + 20,
+    tolerance = 1e-12
+  )
+})
