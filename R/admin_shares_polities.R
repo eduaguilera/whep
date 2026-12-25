@@ -265,9 +265,6 @@ resolve_admin_units <- function(
   if (!(code_system %in% .admin_versioned_systems())) {
     return(rep(code_system, n))
   }
-  if (n == 0L) {
-    return(character(0L))
-  }
   if (!rlang::has_name(x, "nuts_version")) {
     cli::cli_abort(c(
       "{.arg x} must carry {.field nuts_version} for code system{?s}
@@ -276,15 +273,19 @@ resolve_admin_units <- function(
            version."
     ))
   }
+  if (n == 0L) {
+    return(character(0L))
+  }
   version <- x[["nuts_version"]]
   if (!is.character(version)) {
     version <- as.character(version)
   }
   u_ver <- unique(version)
+  u_trim <- trimws(u_ver)
   u_slug <- rep(NA_character_, length(u_ver))
-  ok <- !is.na(u_ver)
+  ok <- !is.na(u_trim) & nzchar(u_trim)
   if (any(ok)) {
-    u_slug[ok] <- paste0(code_system, u_ver[ok])
+    u_slug[ok] <- paste0(code_system, u_trim[ok])
   }
   u_slug[match(version, u_ver)]
 }
@@ -305,10 +306,10 @@ resolve_admin_units <- function(
            version."
     ))
   }
-  version <- as.character(x[["nuts_version"]])
+  version <- trimws(as.character(x[["nuts_version"]]))
   out <- code_system
   out[versioned] <- NA_character_
-  ok <- which(versioned & !is.na(version))
+  ok <- which(versioned & !is.na(version) & nzchar(version))
   if (length(ok) == 0L) {
     return(out)
   }
@@ -346,11 +347,24 @@ resolve_admin_units <- function(
       "{.arg x} is missing column{?s} {.field {missing}}."
     )
   }
-  if (!is.numeric(x[[year_col]])) {
+  yr <- x[[year_col]]
+  if (!is.numeric(yr)) {
     cli::cli_abort(
       "{.arg x}'s {.field {year_col}} must be numeric, not
-       {.cls {class(x[[year_col]])}}."
+       {.cls {class(yr)}}."
     )
+  }
+  if (!is.integer(yr)) {
+    bad_yr <- is.nan(yr) |
+      (!is.na(yr) &
+        (!is.finite(yr) |
+          yr != trunc(yr) |
+          abs(yr) > .Machine$integer.max))
+    if (any(bad_yr)) {
+      cli::cli_abort(
+        "{.arg x}'s {.field {year_col}} must contain finite whole integer years (or {.code NA})."
+      )
+    }
   }
   if (data.table::is.data.table(x)) {
     return(tibble::new_tibble(
@@ -423,7 +437,7 @@ resolve_admin_units <- function(
 
 .resolve_alias_pairs <- function(row_grp, source_c, year_i, idx, n) {
   out <- rep(NA_character_, n)
-  hit <- which(!is.na(row_grp))
+  hit <- which(!is.na(row_grp) & !is.na(source_c))
   if (length(hit) == 0L) {
     return(out)
   }
@@ -454,7 +468,7 @@ resolve_admin_units <- function(
     first_r <- r_idx[[1L]]
     src <- source_c[[first_r]]
     ci <- grp_list[[row_grp[[first_r]]]]
-    keep_s <- !a_src_scoped[ci] | (!is.na(src) & a_src[ci] == src)
+    keep_s <- !a_src_scoped[ci] | (a_src[ci] == src)
     ci <- ci[keep_s]
     if (length(ci) == 0L) {
       next
