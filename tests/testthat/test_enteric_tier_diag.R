@@ -648,3 +648,514 @@ testthat::test_that("output column schema meets pointblank expectations", {
     columns = c("scenario", "species", "tier2_ch4", "delta_vs_canonical")
   )
 })
+
+testthat::test_that("sensitivity covers all six counterfactuals with expected signs and ratios", {
+  herd <- tibble::tribble(
+    ~polity_code,    ~year, ~species,            ~heads, ~milk_yield_kg_day, ~diet_quality,
+    "DEU-1990-2025", 2020L, "Cattle, dairy",     2e6,    25,                 "Medium",
+    "DEU-1990-2025", 2020L, "Cattle, non-dairy", 4e6,    NA_real_,           "Medium",
+    "IND-1949-2025", 2020L, "Buffalo",           5e6,    5,                  "Medium"
+  )
+  diag <- whep::diagnose_enteric_ch4_tier_gap(herd, tier1_source = "as_shipped")
+  sens <- diag$sensitivity
+
+  expected_scens <- c(
+    "canonical_tier2",
+    "uniform_cohorts",
+    "adult_weight_gain",
+    "zero_milk_yield",
+    "diet_low",
+    "diet_high"
+  )
+  testthat::expect_setequal(unique(sens$scenario), expected_scens)
+  testthat::expect_equal(nrow(sens), 18L)
+
+  can <- dplyr::filter(sens, .data$scenario == "canonical_tier2")
+  testthat::expect_equal(can$delta_vs_canonical, rep(0, 3L), tolerance = 1e-12)
+  testthat::expect_equal(can$pct_vs_canonical, rep(0, 3L), tolerance = 1e-12)
+
+  s_val <- function(sc, sp, col) {
+    sens[[col]][sens$scenario == sc & sens$species == sp]
+  }
+  testthat::expect_lt(
+    s_val("uniform_cohorts", "Cattle, dairy", "delta_vs_canonical"),
+    0
+  )
+  testthat::expect_equal(
+    s_val("uniform_cohorts", "Cattle, non-dairy", "delta_vs_canonical"),
+    0,
+    tolerance = 1e-12
+  )
+  testthat::expect_gt(
+    s_val("adult_weight_gain", "Cattle, non-dairy", "delta_vs_canonical"),
+    0
+  )
+  testthat::expect_lt(
+    s_val("zero_milk_yield", "Cattle, dairy", "delta_vs_canonical"),
+    0
+  )
+  testthat::expect_gt(
+    s_val("diet_low", "Cattle, dairy", "tier2_ch4"),
+    s_val("diet_high", "Cattle, dairy", "tier2_ch4")
+  )
+
+  # Exact algebraic invariants on pct_vs_canonical and Tier 1 ratios.
+  c_idx <- match(sens$species, can$species)
+  sp_idx <- match(sens$species, diag$by_species$species)
+  testthat::expect_equal(
+    sens$pct_vs_canonical,
+    100 * sens$delta_vs_canonical / can$tier2_ch4[c_idx],
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    sens$ratio_vs_tier1_ref,
+    sens$tier2_ch4 / diag$by_species$tier1_ref_ch4[sp_idx],
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    sens$ratio_vs_tier1_2019,
+    sens$tier2_ch4 / diag$by_species$tier1_2019_ch4[sp_idx],
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("territorial keys, multi-year, year-free ref, and non-cattle ordering work", {
+  # Non-cattle-first ordering guards against .join_enteric_ef_tier1() reordering
+  # under tier1_source = "as_shipped".
+  herd_ord <- tibble::tribble(
+    ~polity_code,    ~year, ~species,            ~heads, ~milk_yield_kg_day,
+    "IND-1949-2025", 2020L, "Buffalo",           1e6,    5,
+    "DEU-1990-2025", 2020L, "Cattle, dairy",     1e6,    22,
+    "KEN-1963-2025", 2020L, "Sheep",             1e6,    NA_real_,
+    "USA-1959-2025", 2020L, "Cattle, non-dairy", 1e6,    NA_real_
+  )
+  d_ord <- whep::diagnose_enteric_ch4_tier_gap(
+    herd_ord,
+    tier1_source = "as_shipped",
+    tier2_config = list(include_sensitivity = FALSE)
+  )
+  r_ord <- d_ord$by_polity_species
+  testthat::expect_equal(
+    r_ord$ef_tier1_ref_kg_head,
+    c(55, 117, 8, 53),
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    r_ord$ef_tier1_2019_kg_head,
+    c(85, 126, 5, 64),
+    tolerance = 1e-12
+  )
+  testthat::expect_lt(d_ord$summary$max_row_conservation_err, 1e-12)
+
+  # reporting_polity_code produces numerically identical results to polity_code.
+  herd_rep <- dplyr::rename(
+    herd_ord[1:2, ],
+    reporting_polity_code = "polity_code"
+  )
+  d_pol <- whep::diagnose_enteric_ch4_tier_gap(
+    herd_ord[1:2, ],
+    tier2_config = list(include_sensitivity = FALSE)
+  )
+  d_rep <- whep::diagnose_enteric_ch4_tier_gap(
+    herd_rep,
+    tier2_config = list(include_sensitivity = FALSE)
+  )
+  testthat::expect_equal(d_rep$summary$tier2_ch4, d_pol$summary$tier2_ch4)
+  testthat::expect_identical(
+    d_rep$by_polity_species$ipcc_region,
+    d_pol$by_polity_species$ipcc_region
+  )
+
+  # region key directly populates ipcc_region; blank maps to Global / Unmapped.
+  herd_reg <- tibble::tribble(
+    ~region,          ~species,            ~heads, ~milk_yield_kg_day,
+    "Western Europe", "Cattle, dairy",     1e6,    22,
+    "",               "Cattle, non-dairy", 1e6,    NA_real_
+  )
+  d_reg <- whep::diagnose_enteric_ch4_tier_gap(
+    herd_reg,
+    tier2_config = list(include_sensitivity = FALSE)
+  )
+  testthat::expect_identical(
+    d_reg$by_polity_species$ipcc_region,
+    c("Western Europe", "Global / Unmapped")
+  )
+  testthat::expect_lt(d_reg$summary$max_row_conservation_err, 1e-12)
+
+  # Multi-year data keeps separate year keys, whereas year-free tier1_ref
+  # collapses keys across years cleanly.
+  herd_my <- tibble::tribble(
+    ~polity_code,    ~year, ~species,        ~heads, ~milk_yield_kg_day,
+    "DEU-1990-2025", 2015L, "Cattle, dairy", 1.0e6,  20,
+    "DEU-1990-2025", 2020L, "Cattle, dairy", 1.5e6,  24
+  )
+  d_my <- whep::diagnose_enteric_ch4_tier_gap(
+    herd_my,
+    tier2_config = list(include_sensitivity = FALSE)
+  )
+  testthat::expect_equal(nrow(d_my$by_polity_species), 2L)
+  testthat::expect_equal(d_my$by_species$heads_tier2, 2.5e6)
+
+  ref_noyr <- tibble::tribble(
+    ~polity_code,    ~species,        ~heads_ref, ~enteric_ch4_kg,
+    "DEU-1990-2025", "Cattle, dairy", 2.5e6,      2.5e6 * 126
+  )
+  d_noyr <- whep::diagnose_enteric_ch4_tier_gap(
+    herd_my,
+    tier1_ref = ref_noyr,
+    tier2_config = list(include_sensitivity = FALSE)
+  )
+  testthat::expect_false("year" %in% names(d_noyr$by_polity_species))
+  testthat::expect_equal(nrow(d_noyr$by_polity_species), 1L)
+  testthat::expect_equal(d_noyr$summary$heads_tier1, 2.5e6)
+  testthat::expect_equal(d_noyr$summary$delta_head_count, 0, tolerance = 1e-12)
+  testthat::expect_equal(
+    d_noyr$summary$delta_comparator_edition,
+    0,
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("tier1_ref column variants, duplicates, and asymmetric empties work", {
+  # Duplicate rows per key in both data and tier1_ref aggregate cleanly.
+  herd_dup <- tibble::tribble(
+    ~polity_code,    ~year, ~species,  ~heads, ~milk_yield_kg_day,
+    "IND-1949-2025", 2020L, "Buffalo", 0.4e6,  5,
+    "IND-1949-2025", 2020L, "Buffalo", 0.6e6,  5
+  )
+  ref_kg <- tibble::tribble(
+    ~polity_code,    ~year, ~species_group, ~enteric_ch4_tier1,
+    "IND-1949-2025", 2020L, "buffalo",      30e6,
+    "IND-1949-2025", 2020L, "buffalo",      25e6
+  )
+  ref_kt <- tibble::tribble(
+    ~polity_code,    ~year, ~species,  ~heads, ~enteric_ch4_kt,
+    "IND-1949-2025", 2020L, "Buffalo", 1.0e6,  55
+  )
+
+  # ref_kg omits heads column -> inherits heads_tier2 when all keys match data.
+  d_kg <- whep::diagnose_enteric_ch4_tier_gap(
+    herd_dup,
+    tier1_ref = ref_kg,
+    tier2_config = list(include_sensitivity = FALSE)
+  )
+  d_kt <- whep::diagnose_enteric_ch4_tier_gap(
+    herd_dup,
+    tier1_ref = ref_kt,
+    tier2_config = list(include_sensitivity = FALSE)
+  )
+  testthat::expect_equal(d_kg$summary$tier1_ref_ch4, 55, tolerance = 1e-12)
+  testthat::expect_equal(d_kg$summary$heads_tier1, 1.0e6)
+  testthat::expect_equal(d_kg$summary$delta_head_count, 0, tolerance = 1e-12)
+  testthat::expect_equal(
+    d_kg$by_polity_species,
+    d_kt$by_polity_species,
+    tolerance = 1e-12
+  )
+
+  # 0-row tier1_ref with non-empty data sets C0 = C1 = 0 and conserves gap.
+  empty_ref <- tibble::tibble(
+    polity_code = character(),
+    year = integer(),
+    species = character(),
+    heads = numeric(),
+    enteric_ch4_kt = numeric()
+  )
+  d_ref0 <- whep::diagnose_enteric_ch4_tier_gap(
+    herd_dup[1L, ],
+    tier1_ref = empty_ref,
+    tier2_config = list(include_sensitivity = FALSE)
+  )
+  testthat::expect_equal(d_ref0$summary$tier1_ref_ch4, 0)
+  testthat::expect_equal(d_ref0$summary$tier1_2019_ref_heads_ch4, 0)
+  testthat::expect_gt(d_ref0$summary$delta_head_count, 0)
+  testthat::expect_lt(d_ref0$summary$max_row_conservation_err, 1e-12)
+
+  # 0-row data with non-empty tier1_ref sets Tier 2 checkpoints to 0.
+  empty_data <- tibble::tibble(
+    polity_code = character(),
+    year = integer(),
+    species = character(),
+    heads = numeric()
+  )
+  d_dat0 <- whep::diagnose_enteric_ch4_tier_gap(
+    empty_data,
+    tier1_ref = ref_kt,
+    tier2_config = list(include_sensitivity = TRUE)
+  )
+  testthat::expect_equal(d_dat0$summary$tier1_ref_ch4, 55)
+  testthat::expect_equal(d_dat0$summary$tier1_2019_ref_heads_ch4, 85)
+  testthat::expect_equal(d_dat0$summary$tier2_ch4, 0)
+  testthat::expect_equal(d_dat0$summary$delta_head_count, -85)
+  testthat::expect_equal(nrow(d_dat0$sensitivity), 0L)
+  testthat::expect_lt(d_dat0$summary$max_row_conservation_err, 1e-12)
+
+  # Both empty with include_sensitivity = FALSE sets sensitivity = NULL.
+  d_both0 <- whep::diagnose_enteric_ch4_tier_gap(
+    empty_data,
+    tier1_ref = empty_ref,
+    tier2_config = list(include_sensitivity = FALSE)
+  )
+  testthat::expect_identical(
+    d_both0$summary$comparator_source,
+    "supplied_tier1_ref"
+  )
+  testthat::expect_null(d_both0$sensitivity)
+})
+
+testthat::test_that("system_shares, cohort_heads, adult_weight_gain modes, and partial diet work", {
+  # Custom system_shares on Sheep shifts Tier 2 output cleanly.
+  sheep <- tibble::tribble(
+    ~polity_code,    ~year, ~species, ~heads, ~milk_yield_kg_day, ~diet_quality,
+    "DEU-1990-2025", 2020L, "Sheep",  2e6,    0.8,                "High",
+    "ESP-1800-2025", 2020L, "Sheep",  2e6,    0.8,                NA_character_
+  )
+  ss_dairy <- tibble::tribble(
+    ~species_gen, ~system, ~system_share,
+    "Sheep",      "Dairy", 0.9,
+    "Sheep",      "Meat",  0.1
+  )
+  d_def <- whep::diagnose_enteric_ch4_tier_gap(
+    sheep,
+    tier2_config = list(include_sensitivity = FALSE)
+  )
+  d_cus <- whep::diagnose_enteric_ch4_tier_gap(
+    sheep,
+    tier2_config = list(
+      system_shares = ss_dairy,
+      include_sensitivity = FALSE
+    )
+  )
+  testthat::expect_equal(d_def$summary$diet_assumed_medium_rows, 1L)
+  testthat::expect_true(is.finite(d_cus$summary$tier2_ch4))
+  testthat::expect_lt(d_cus$summary$max_row_conservation_err, 1e-12)
+
+  # Pre-expanded data with cohort_heads only (no heads column) + covariates +
+  # adult_weight_gain = "species_default" vs "zero_mature".
+  base_cattle <- tibble::tribble(
+    ~polity_code,    ~year, ~species,            ~heads, ~temperature_c, ~fat_percent,
+    "DEU-1990-2025", 2020L, "Cattle, non-dairy", 2e6,    12,             4.0
+  )
+  exp_only_ch <- whep::calculate_cohorts_systems(base_cattle) |>
+    dplyr::mutate(weight_gain_kg_day = 0.4) |>
+    dplyr::select(-"heads")
+
+  d_sd <- whep::diagnose_enteric_ch4_tier_gap(
+    exp_only_ch,
+    tier2_config = list(
+      adult_weight_gain = "species_default",
+      include_sensitivity = FALSE
+    )
+  )
+  d_zm <- whep::diagnose_enteric_ch4_tier_gap(
+    exp_only_ch,
+    tier2_config = list(
+      adult_weight_gain = "zero_mature",
+      include_sensitivity = FALSE
+    )
+  )
+  testthat::expect_gt(d_sd$summary$delta_adult_weight_gain, 0)
+  testthat::expect_equal(d_zm$summary$delta_adult_weight_gain, 0)
+  testthat::expect_gt(d_sd$summary$tier2_ch4, d_zm$summary$tier2_ch4)
+  testthat::expect_lt(d_sd$summary$max_row_conservation_err, 1e-12)
+
+  # Pre-expanded rows with ONLY growing cohorts hit !is_mat early return.
+  grow_only <- dplyr::filter(
+    exp_only_ch,
+    !grepl("^Adult", .data$cohort)
+  )
+  d_grow <- whep::diagnose_enteric_ch4_tier_gap(
+    grow_only,
+    tier2_config = list(
+      adult_weight_gain = "species_default",
+      include_sensitivity = FALSE
+    )
+  )
+  testthat::expect_equal(d_grow$summary$delta_adult_weight_gain, 0)
+  testthat::expect_lt(d_grow$summary$max_row_conservation_err, 1e-12)
+
+  # Unexpanded as_supplied retains caller weight_gain_kg_day on mature cohorts.
+  unexp_wg <- dplyr::mutate(base_cattle, weight_gain_kg_day = 0.5)
+  d_as <- whep::diagnose_enteric_ch4_tier_gap(
+    unexp_wg,
+    tier2_config = list(
+      adult_weight_gain = "as_supplied",
+      include_sensitivity = FALSE
+    )
+  )
+  testthat::expect_gt(d_as$summary$delta_adult_weight_gain, 0)
+
+  # options$enteric_ef_source = "ipcc_2019_refinement" anchors C1/C2 even when
+  # tier1_source = "as_shipped".
+  d_opt_ref <- whep::diagnose_enteric_ch4_tier_gap(
+    base_cattle,
+    tier1_source = "as_shipped",
+    tier2_config = list(include_sensitivity = FALSE),
+    options = list(enteric_ef_source = "ipcc_2019_refinement")
+  )
+  testthat::expect_lt(d_opt_ref$summary$max_row_conservation_err, 1e-12)
+})
+
+testthat::test_that("zero heads, NA heads, all-incomplete rows, and conservation guard work", {
+  # Zero heads produce zero emissions and NA ratios/EFs (no NaN/Inf).
+  h_zero <- tibble::tribble(
+    ~polity_code,    ~year, ~species,        ~heads, ~milk_yield_kg_day,
+    "DEU-1990-2025", 2020L, "Cattle, dairy", 0,      20
+  )
+  d_z <- whep::diagnose_enteric_ch4_tier_gap(
+    h_zero,
+    tier2_config = list(include_sensitivity = FALSE)
+  )
+  testthat::expect_equal(d_z$summary$tier1_ref_ch4, 0)
+  testthat::expect_equal(d_z$summary$tier2_ch4, 0)
+  testthat::expect_equal(d_z$summary$conservation_err, 0)
+  testthat::expect_true(is.na(d_z$summary$total_ratio))
+  testthat::expect_true(is.na(d_z$summary$ef_tier1_ref_kg_head))
+  testthat::expect_true(is.na(d_z$summary$ef_tier2_kg_head))
+
+  # NA heads stay incomplete without error.
+  h_na <- tibble::tribble(
+    ~polity_code,    ~year, ~species,        ~heads,
+    "DEU-1990-2025", 2020L, "Cattle, dairy", NA_real_
+  )
+  d_na <- whep::diagnose_enteric_ch4_tier_gap(h_na)
+  testthat::expect_equal(d_na$summary$n_na_rows, 1L)
+  testthat::expect_true(is.na(d_na$summary$max_row_conservation_err))
+  testthat::expect_equal(nrow(d_na$sensitivity), 0L)
+
+  # All-incomplete via tier2_uncovered = "leave_na" yields NA aggregates and
+  # zero-row sensitivity.
+  h_swine <- tibble::tribble(
+    ~polity_code,    ~year, ~species, ~heads,
+    "DEU-1990-2025", 2020L, "Swine",  1e5
+  )
+  d_sw <- suppressWarnings(whep::diagnose_enteric_ch4_tier_gap(
+    h_swine,
+    options = list(tier2_uncovered = "leave_na")
+  ))
+  testthat::expect_equal(d_sw$summary$n_na_rows, 1L)
+  testthat::expect_true(is.na(d_sw$summary$tier2_ch4))
+  testthat::expect_true(is.na(d_sw$by_region$tier2_ch4))
+  testthat::expect_equal(nrow(d_sw$sensitivity), 0L)
+
+  # Direct conservation guard check: empty/valid pass, perturbed error aborts.
+  testthat::expect_null(
+    whep:::.etd_assert_conservation(tibble::tibble(
+      tier1_ref_ch4 = numeric(),
+      tier2_ch4 = numeric(),
+      conservation_err = numeric()
+    ))
+  )
+  testthat::expect_error(
+    whep:::.etd_assert_conservation(tibble::tibble(
+      tier1_ref_ch4 = 100,
+      tier2_ch4 = 110,
+      conservation_err = 1e-6
+    )),
+    class = "whep_error_enteric_conservation"
+  )
+})
+
+testthat::test_that("remaining invalid argument branches abort cleanly", {
+  good <- tibble::tibble(
+    polity_code = "DEU-1990-2025",
+    year = 2020L,
+    species = "Cattle, dairy",
+    heads = 1e5
+  )
+
+  testthat::expect_error(
+    whep::diagnose_enteric_ch4_tier_gap(
+      dplyr::mutate(good, heads = "100")
+    ),
+    class = "whep_error_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::diagnose_enteric_ch4_tier_gap(
+      dplyr::mutate(good, heads = Inf)
+    ),
+    class = "whep_error_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::diagnose_enteric_ch4_tier_gap(
+      good,
+      tier2_config = list(method_cohorts = "bad")
+    )
+  )
+  testthat::expect_error(
+    whep::diagnose_enteric_ch4_tier_gap(
+      good,
+      tier2_config = list(adult_weight_gain = "bad")
+    )
+  )
+  testthat::expect_error(
+    whep::diagnose_enteric_ch4_tier_gap(
+      good,
+      tier2_config = list(system_shares = "bad")
+    ),
+    class = "whep_error_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::diagnose_enteric_ch4_tier_gap(
+      good,
+      tier2_config = list(system_shares = tibble::tibble(species_gen = "Sheep"))
+    ),
+    class = "whep_error_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::diagnose_enteric_ch4_tier_gap(
+      good,
+      tier1_ref = tibble::tibble(
+        polity_code = "DEU-1990-2025",
+        enteric_ch4_kt = 10
+      )
+    ),
+    class = "whep_error_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::diagnose_enteric_ch4_tier_gap(
+      good,
+      tier1_ref = tibble::tibble(
+        polity_code = "DEU-1990-2025",
+        species = "Cattle, dairy",
+        enteric_ch4_kt = "10"
+      )
+    ),
+    class = "whep_error_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::diagnose_enteric_ch4_tier_gap(
+      good,
+      tier1_ref = tibble::tibble(
+        polity_code = "DEU-1990-2025",
+        species = "Cattle, dairy",
+        enteric_ch4_kt = Inf
+      )
+    ),
+    class = "whep_error_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::diagnose_enteric_ch4_tier_gap(
+      good,
+      tier1_ref = tibble::tibble(
+        polity_code = "DEU-1990-2025",
+        species = "Cattle, dairy",
+        heads = "100",
+        enteric_ch4_kt = 10
+      )
+    ),
+    class = "whep_error_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::diagnose_enteric_ch4_tier_gap(
+      good,
+      tier1_ref = tibble::tibble(
+        polity_code = "DEU-1990-2025",
+        species = "Cattle, dairy",
+        heads_ref = -5,
+        enteric_ch4_kt = 10
+      )
+    ),
+    class = "whep_error_invalid_arg"
+  )
+})

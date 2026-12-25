@@ -524,3 +524,510 @@ testthat::test_that("diagnose_other_birds_gap keeps NA polities unjoined and car
     "restricted"
   )
 })
+
+testthat::test_that("tonnes, 1000 tonnes, padded units, data.frame, double year, and NA values work", {
+  stocks_df <- as.data.frame(tibble::tribble(
+    ~polity_code,    ~year, ~unit,       ~value,
+    "EGY-1979-2025", 2020,  " 1000 An ", 100,
+    "EGY-1979-2025", 2020,  " 1000 An ", NA_real_
+  ))
+  meat_tonnes <- tibble::tribble(
+    ~polity_code,    ~year, ~unit,      ~value,
+    "EGY-1979-2025", 2020L, " tonnes ", 2500
+  )
+  meat_1000t <- tibble::tribble(
+    ~polity_code,    ~year, ~unit,         ~value,
+    "EGY-1979-2025", 2020L, "1000 tonnes", 2.5
+  )
+
+  r_t <- whep::diagnose_other_birds_gap(stocks_df, meat_1089 = meat_tonnes)
+  r_kt <- whep::diagnose_other_birds_gap(stocks_df, meat_1089 = meat_1000t)
+
+  testthat::expect_true(is.integer(r_t$by_polity_year$year))
+  testthat::expect_equal(r_t$by_polity_year$stocks_1083_heads, 100000)
+  testthat::expect_equal(r_t$by_polity_year$meat_1089_tonnes, 2500)
+  testthat::expect_equal(r_t$by_polity_year, r_kt$by_polity_year)
+  testthat::expect_equal(r_t$summary, r_kt$summary)
+
+  # All-NA value tables return typed zero-row outputs cleanly.
+  na_stocks <- tibble::tribble(
+    ~polity_code,    ~year, ~unit,     ~value,
+    "EGY-1979-2025", 2020L, "1000 An", NA_real_
+  )
+  na_meat <- tibble::tribble(
+    ~polity_code,    ~year, ~unit, ~value,
+    "EGY-1979-2025", 2020L, "t",   NA_real_
+  )
+  na_trade <- tibble::tribble(
+    ~polity_code,    ~year, ~element, ~unit,       ~value,
+    "EGY-1979-2025", 2020L, "import", "1000 Head", NA_real_
+  )
+  r_all_na <- whep::diagnose_other_birds_gap(
+    na_stocks,
+    meat_1089 = na_meat,
+    trade_1083 = na_trade
+  )
+  testthat::expect_equal(nrow(r_all_na$by_polity_year), 0L)
+  testthat::expect_equal(nrow(r_all_na$summary), 0L)
+})
+
+testthat::test_that("partial optional arguments, zero denominators, and trade boundaries hold", {
+  stocks <- tibble::tribble(
+    ~polity_code,    ~year, ~unit,     ~value,
+    "EGY-1979-2025", 2020L, "1000 An", 50
+  )
+
+  # stocks_1083 alone leaves all optional outputs NA.
+  r_only <- whep::diagnose_other_birds_gap(stocks)
+  py_o <- r_only$by_polity_year
+  sm_o <- r_only$summary
+  testthat::expect_true(is.na(py_o$poultry_stocks_before_heads))
+  testthat::expect_true(is.na(py_o$poultry_stocks_after_heads))
+  testthat::expect_true(is.na(py_o$meat_1089_tonnes))
+  testthat::expect_true(is.na(py_o$meat_1089_lacks_1083_stocks))
+  testthat::expect_true(is.na(py_o$trade_1083_heads))
+  testthat::expect_true(is.na(py_o$broiler_trade_before_heads))
+  testthat::expect_true(is.na(sm_o$n_polities_1089_meat))
+  testthat::expect_true(is.na(sm_o$n_polities_1083_trade))
+
+  # trade_1083 alone (directed with mixed case/whitespace) keeps broiler cols NA.
+  t_case <- tibble::tribble(
+    ~polity_code,    ~year, ~element,          ~unit,       ~value,
+    "EGY-1979-2025", 2020L, " IMPORT ",        "1000 Head", 4,
+    "EGY-1979-2025", 2020L, "Export",          "1000 Head", 6,
+    "EGY-1979-2025", 2020L, "import quantity", "1000 Head", 1,
+    "EGY-1979-2025", 2020L, "export quantity", "1000 Head", 2
+  )
+  r_t_only <- whep::diagnose_other_birds_gap(stocks, trade_1083 = t_case)
+  testthat::expect_equal(r_t_only$by_polity_year$trade_1083_import_heads, 5000)
+  testthat::expect_equal(r_t_only$by_polity_year$trade_1083_export_heads, 8000)
+  testthat::expect_equal(r_t_only$by_polity_year$trade_1083_heads, 13000)
+  testthat::expect_true(is.na(
+    r_t_only$by_polity_year$broiler_trade_after_heads
+  ))
+  testthat::expect_true(is.na(r_t_only$summary$share_1083_of_broiler_trade))
+
+  # broiler_trade alone populates before-heads and leaves 1083/after-heads NA.
+  r_b_only <- whep::diagnose_other_birds_gap(stocks, broiler_trade = t_case)
+  testthat::expect_equal(
+    r_b_only$by_polity_year$broiler_trade_before_heads,
+    13000
+  )
+  testthat::expect_equal(
+    r_b_only$by_polity_year$broiler_trade_import_heads,
+    5000
+  )
+  testthat::expect_true(is.na(r_b_only$by_polity_year$trade_1083_heads))
+  testthat::expect_true(is.na(
+    r_b_only$by_polity_year$broiler_trade_after_heads
+  ))
+
+  # Empty stocks_1083 with non-empty meat_1089 flags meat lacking 1083 stocks;
+  # empty directed trade_1083 paired with broiler_trade gives 0 share.
+  empty_st <- tibble::tibble(
+    polity_code = character(),
+    year = integer(),
+    unit = character(),
+    value = numeric()
+  )
+  empty_t_dir <- tibble::tibble(
+    polity_code = character(),
+    year = integer(),
+    element = character(),
+    unit = character(),
+    value = numeric()
+  )
+  meat_only <- tibble::tribble(
+    ~polity_code,    ~year, ~unit, ~value,
+    "EGY-1979-2025", 2020L, "t",   42
+  )
+  r_emp_st <- whep::diagnose_other_birds_gap(
+    empty_st,
+    meat_1089 = meat_only,
+    trade_1083 = empty_t_dir,
+    broiler_trade = t_case
+  )
+  testthat::expect_equal(r_emp_st$by_polity_year$stocks_1083_heads, 0)
+  testthat::expect_true(r_emp_st$by_polity_year$meat_1089_lacks_1083_stocks)
+  testthat::expect_equal(r_emp_st$summary$meat_1089_no_1083_stocks_t, 42)
+  testthat::expect_equal(
+    r_emp_st$by_polity_year$broiler_trade_after_heads,
+    13000
+  )
+  testthat::expect_equal(r_emp_st$by_polity_year$share_1083_of_broiler_trade, 0)
+
+  # Zero denominators produce NA shares (not NaN); exact equality gives after = 0.
+  st_zero <- tibble::tribble(
+    ~polity_code,    ~year, ~unit, ~value,
+    "EGY-1979-2025", 2020L, "An",  0
+  )
+  t_zero <- tibble::tribble(
+    ~polity_code,    ~year, ~unit, ~value,
+    "EGY-1979-2025", 2020L, "An",  0
+  )
+  r_zero <- whep::diagnose_other_birds_gap(
+    st_zero,
+    poultry_stocks = st_zero,
+    trade_1083 = t_zero,
+    broiler_trade = t_zero
+  )
+  testthat::expect_true(is.na(
+    r_zero$by_polity_year$share_1083_of_poultry_heads
+  ))
+  testthat::expect_true(is.na(
+    r_zero$by_polity_year$share_1083_of_broiler_trade
+  ))
+  testthat::expect_true(is.na(r_zero$summary$share_1083_of_poultry_heads))
+
+  r_eq <- whep::diagnose_other_birds_gap(
+    stocks,
+    trade_1083 = t_case,
+    broiler_trade = t_case
+  )
+  testthat::expect_equal(r_eq$by_polity_year$broiler_trade_after_heads, 0)
+  testthat::expect_equal(r_eq$by_polity_year$share_1083_of_broiler_trade, 1)
+  testthat::expect_equal(r_eq$by_polity_year$share_1083_of_broiler_import, 1)
+  testthat::expect_equal(r_eq$by_polity_year$share_1083_of_broiler_export, 1)
+})
+
+testthat::test_that("multi-year ordering, conservation, and all-NA finite polity rows hold", {
+  # Unsorted years/polities with duplicates across multiple tables.
+  stocks <- tibble::tribble(
+    ~polity_code,    ~year, ~unit,     ~value,
+    "HKG-1898-2025", 2021L, "1000 An", 6000,
+    "EGY-1979-2025", 2019L, "1000 An", 11000,
+    "EGY-1979-2025", 2021L, "1000 An", 12000,
+    NA_character_,   2021L, "1000 An", 500
+  )
+  poultry <- tibble::tribble(
+    ~polity_code,    ~year, ~unit,     ~value,
+    "EGY-1979-2025", 2019L, "1000 An", 100000,
+    "EGY-1979-2025", 2019L, "1000 An", 150000,
+    "HKG-1898-2025", 2021L, "1000 An", 4000,
+    NA_character_,   2021L, "1000 An", 1000
+  )
+  meat <- tibble::tribble(
+    ~polity_code,    ~year, ~unit, ~value,
+    "MAC-1800-2025", 2019L, "t",   10,
+    "MAC-1800-2025", 2019L, "t",   5,
+    "EGY-1979-2025", 2021L, "t",   12000
+  )
+  t1083 <- tibble::tribble(
+    ~polity_code,    ~year, ~element, ~unit,       ~value,
+    "EGY-1979-2025", 2021L, "export", "1000 Head", 100,
+    NA_character_,   2021L, "import", "1000 Head", 20
+  )
+  broil <- tibble::tribble(
+    ~polity_code,    ~year, ~element, ~unit,       ~value,
+    "EGY-1979-2025", 2021L, "export", "1000 Head", 150,
+    "EGY-1979-2025", 2021L, "export", "1000 Head", 50
+  )
+
+  # Duplicate broiler_trade rows sum cleanly; NA polity in trade_1083 never
+  # joins with broiler_trade and therefore trips the trade bounds check.
+  r_dup_br <- whep::diagnose_other_birds_gap(
+    stocks_1083 = stocks,
+    trade_1083 = t1083[1L, ],
+    broiler_trade = broil
+  )
+  testthat::expect_equal(
+    r_dup_br$summary$broiler_trade_before_heads[r_dup_br$summary$year == 2021L],
+    200000
+  )
+  testthat::expect_error(
+    whep::diagnose_other_birds_gap(
+      stocks_1083 = stocks,
+      trade_1083 = t1083,
+      broiler_trade = broil
+    ),
+    class = "whep_error_other_birds_trade_bounds"
+  )
+
+  res <- whep::diagnose_other_birds_gap(
+    stocks_1083 = stocks,
+    meat_1089 = meat,
+    trade_1083 = t1083,
+    poultry_stocks = poultry
+  )
+  py <- res$by_polity_year
+  sm <- res$summary
+
+  testthat::expect_identical(sm$year, c(2019L, 2021L))
+  testthat::expect_true(all(diff(py$year) >= 0L))
+  # Within 2021, NA polities sort last and stay unjoined across 3 tables.
+  py_21 <- dplyr::filter(py, .data$year == 2021L)
+  testthat::expect_identical(sum(is.na(py_21$polity_code)), 3L)
+  testthat::expect_true(all(is.na(utils::tail(py_21$polity_code, 3L))))
+
+  # NA polities are excluded from polity counts but conserved in head sums.
+  sm_21 <- dplyr::filter(sm, .data$year == 2021L)
+  testthat::expect_identical(sm_21$n_polities_1083_stocks, 2L)
+  testthat::expect_identical(sm_21$n_polities_1083_trade, 1L)
+  testthat::expect_equal(sm_21$stocks_1083_heads, (6000 + 12000 + 500) * 1000)
+  testthat::expect_equal(sm_21$trade_1083_heads, (100 + 20) * 1000)
+
+  # Per-year additive conservation between by_polity_year and summary.
+  for (yr in sm$year) {
+    sub_py <- dplyr::filter(py, .data$year == yr)
+    sub_sm <- dplyr::filter(sm, .data$year == yr)
+    testthat::expect_equal(
+      sum(sub_py$stocks_1083_heads),
+      sub_sm$stocks_1083_heads
+    )
+    testthat::expect_equal(
+      sum(sub_py$poultry_stocks_before_heads),
+      sub_sm$poultry_stocks_before_heads
+    )
+    testthat::expect_equal(
+      sum(sub_py$poultry_stocks_after_heads),
+      sub_sm$poultry_stocks_after_heads
+    )
+    testthat::expect_equal(
+      sum(sub_py$meat_1089_tonnes),
+      sub_sm$meat_1089_tonnes
+    )
+    testthat::expect_equal(
+      sum(sub_py$trade_1083_heads),
+      sub_sm$trade_1083_heads
+    )
+  }
+
+  # All-NA finite polities branch (!any(ok_all) in .ob_join_tables).
+  st_na_fin <- tibble::tribble(
+    ~polity_code,    ~year, ~unit,     ~value,
+    "EGY-1979-2025", 2020L, "1000 An", NA_real_,
+    NA_character_,   2021L, "1000 An", 20,
+    NA_character_,   2020L, "1000 An", 10
+  )
+  meat_na_fin <- tibble::tribble(
+    ~polity_code,    ~year, ~unit, ~value,
+    "EGY-1979-2025", 2020L, "t",   NA_real_,
+    NA_character_,   2020L, "t",   35
+  )
+  r_na <- whep::diagnose_other_birds_gap(st_na_fin, meat_1089 = meat_na_fin)
+  testthat::expect_identical(nrow(r_na$by_polity_year), 3L)
+  testthat::expect_identical(r_na$summary$year, c(2020L, 2021L))
+  testthat::expect_identical(r_na$summary$n_polities_1083_stocks, c(0L, 0L))
+  testthat::expect_equal(r_na$summary$stocks_1083_heads, c(10000, 20000))
+  testthat::expect_equal(r_na$summary$meat_1089_tonnes, c(35, 0))
+})
+
+testthat::test_that("restricted provenance propagates from every optional input and empty tables", {
+  base_st <- tibble::tribble(
+    ~polity_code,    ~year, ~unit,     ~value,
+    "EGY-1979-2025", 2020L, "1000 An", 100
+  )
+  base_p <- tibble::tribble(
+    ~polity_code,    ~year, ~unit,     ~value,
+    "EGY-1979-2025", 2020L, "1000 An", 200
+  )
+  base_m <- tibble::tribble(
+    ~polity_code,    ~year, ~unit, ~value,
+    "EGY-1979-2025", 2020L, "t",   50
+  )
+  base_t <- tibble::tribble(
+    ~polity_code,    ~year, ~unit,       ~value,
+    "EGY-1979-2025", 2020L, "1000 Head", 10
+  )
+  base_b <- tibble::tribble(
+    ~polity_code,    ~year, ~unit,       ~value,
+    "EGY-1979-2025", 2020L, "1000 Head", 30
+  )
+  mark_res <- function(df) {
+    structure(df, whep_access = "restricted") |>
+      whep::whep_carry_access()
+  }
+
+  cases <- list(
+    whep::diagnose_other_birds_gap(base_st, meat_1089 = mark_res(base_m)),
+    whep::diagnose_other_birds_gap(base_st, trade_1083 = mark_res(base_t)),
+    whep::diagnose_other_birds_gap(base_st, broiler_trade = mark_res(base_b)),
+    whep::diagnose_other_birds_gap(base_st, poultry_stocks = mark_res(base_p)),
+    whep::diagnose_other_birds_gap(mark_res(base_st[0L, ]))
+  )
+  for (res in cases) {
+    testthat::expect_identical(
+      whep::whep_data_access(res$by_polity_year),
+      "restricted"
+    )
+    testthat::expect_identical(
+      whep::whep_data_access(res$summary),
+      "restricted"
+    )
+    testthat::expect_error(
+      whep::whep_assert_publishable(res$by_polity_year),
+      class = "whep_restricted_publish"
+    )
+    testthat::expect_identical(
+      whep::whep_data_access(res$catalog_audit),
+      "unknown"
+    )
+    testthat::expect_identical(whep::whep_data_access(res$coef_gaps), "unknown")
+  }
+})
+
+testthat::test_that("mocked cbs_trade_codes covers clean-routed and absent catalog branches", {
+  empty_st <- tibble::tibble(
+    polity_code = character(),
+    year = integer(),
+    unit = character(),
+    value = numeric()
+  )
+
+  # Case 1: item 1083 routed outside 'Chickens, broilers' and 1089 present.
+  testthat::local_mocked_bindings(
+    .ob_read_cbs_trade_csv = function() {
+      tibble::tribble(
+        ~item_code_trade, ~item_cbs,
+        1083L,            "Other birds",
+        1089L,            "Meat, Other"
+      )
+    },
+    .package = "whep"
+  )
+  r_clean <- whep::diagnose_other_birds_gap(empty_st)
+  tc1083 <- dplyr::filter(
+    r_clean$catalog_audit,
+    .data$catalog == "cbs_trade_codes.csv",
+    .data$faostat_item_code == 1083L
+  )
+  testthat::expect_true(tc1083$present)
+  testthat::expect_false(tc1083$broiler_contaminated)
+  testthat::expect_false(tc1083$issue_flag)
+  testthat::expect_match(tc1083$note, "outside 'Chickens, broilers'")
+
+  # Case 2: both item 1083 and item 1089 absent from cbs_trade_codes.csv.
+  testthat::local_mocked_bindings(
+    .ob_read_cbs_trade_csv = function() {
+      tibble::tibble(item_code_trade = integer(), item_cbs = character())
+    },
+    .package = "whep"
+  )
+  r_miss <- whep::diagnose_other_birds_gap(empty_st)
+  tc_rows <- dplyr::filter(
+    r_miss$catalog_audit,
+    .data$catalog == "cbs_trade_codes.csv"
+  )
+  testthat::expect_equal(tc_rows$present, c(FALSE, FALSE))
+  testthat::expect_equal(tc_rows$issue_flag, c(TRUE, TRUE))
+  testthat::expect_true(all(is.na(tc_rows$mapped_target)))
+})
+
+testthat::test_that("remaining value, unit, element, and export/undirected trade-bound errors abort", {
+  good <- tibble::tribble(
+    ~polity_code,    ~year, ~unit,     ~value,
+    "EGY-1979-2025", 2020L, "1000 An", 100
+  )
+
+  # Optional input not a data frame.
+  testthat::expect_error(
+    whep::diagnose_other_birds_gap(good, meat_1089 = "bad"),
+    class = "whep_error_other_birds_schema"
+  )
+  # Invalid year/value/unit types and values.
+  testthat::expect_error(
+    whep::diagnose_other_birds_gap(dplyr::mutate(good, year = "2020")),
+    class = "whep_error_other_birds_value"
+  )
+  testthat::expect_error(
+    whep::diagnose_other_birds_gap(dplyr::mutate(good, year = Inf)),
+    class = "whep_error_other_birds_value"
+  )
+  testthat::expect_error(
+    whep::diagnose_other_birds_gap(dplyr::mutate(good, value = "100")),
+    class = "whep_error_other_birds_value"
+  )
+  testthat::expect_error(
+    whep::diagnose_other_birds_gap(dplyr::mutate(good, value = Inf)),
+    class = "whep_error_other_birds_value"
+  )
+  testthat::expect_error(
+    whep::diagnose_other_birds_gap(dplyr::mutate(good, unit = 1000)),
+    class = "whep_error_other_birds_unit"
+  )
+  testthat::expect_error(
+    whep::diagnose_other_birds_gap(dplyr::mutate(good, unit = "   ")),
+    class = "whep_error_other_birds_unit"
+  )
+
+  # Invalid element types: NA, numeric, and 0-row directed with non-char element.
+  t_na_el <- tibble::tribble(
+    ~polity_code,    ~year, ~element,      ~unit,       ~value,
+    "EGY-1979-2025", 2020L, NA_character_, "1000 Head", 5
+  )
+  testthat::expect_error(
+    whep::diagnose_other_birds_gap(good, trade_1083 = t_na_el),
+    class = "whep_error_other_birds_element"
+  )
+  testthat::expect_error(
+    whep::diagnose_other_birds_gap(
+      good,
+      trade_1083 = dplyr::mutate(t_na_el, element = 1L)
+    ),
+    class = "whep_error_other_birds_element"
+  )
+  testthat::expect_error(
+    whep::diagnose_other_birds_gap(
+      good,
+      trade_1083 = tibble::tibble(
+        polity_code = character(),
+        year = integer(),
+        element = numeric(),
+        unit = character(),
+        value = numeric()
+      )
+    ),
+    class = "whep_error_other_birds_element"
+  )
+
+  # Export-only trade bound violation (total OK: 6 <= 13, import OK: 1 <= 10,
+  # export fails: 5 > 3).
+  t_exp_bad <- tibble::tribble(
+    ~polity_code,    ~year, ~element, ~unit,       ~value,
+    "EGY-1979-2025", 2020L, "import", "1000 Head", 1,
+    "EGY-1979-2025", 2020L, "export", "1000 Head", 5
+  )
+  b_exp_ok_tot <- tibble::tribble(
+    ~polity_code,    ~year, ~element, ~unit,       ~value,
+    "EGY-1979-2025", 2020L, "import", "1000 Head", 10,
+    "EGY-1979-2025", 2020L, "export", "1000 Head", 3
+  )
+  testthat::expect_error(
+    whep::diagnose_other_birds_gap(
+      good,
+      trade_1083 = t_exp_bad,
+      broiler_trade = b_exp_ok_tot
+    ),
+    class = "whep_error_other_birds_trade_bounds"
+  )
+
+  # Undirected trade bound violation and missing polity in broiler_trade.
+  t_u <- tibble::tribble(
+    ~polity_code,    ~year, ~unit,       ~value,
+    "EGY-1979-2025", 2020L, "1000 Head", 10
+  )
+  b_u_small <- tibble::tribble(
+    ~polity_code,    ~year, ~unit,       ~value,
+    "EGY-1979-2025", 2020L, "1000 Head", 5
+  )
+  b_u_other <- tibble::tribble(
+    ~polity_code,    ~year, ~unit,       ~value,
+    "HKG-1898-2025", 2020L, "1000 Head", 50
+  )
+  testthat::expect_error(
+    whep::diagnose_other_birds_gap(
+      good,
+      trade_1083 = t_u,
+      broiler_trade = b_u_small
+    ),
+    class = "whep_error_other_birds_trade_bounds"
+  )
+  testthat::expect_error(
+    whep::diagnose_other_birds_gap(
+      good,
+      trade_1083 = t_u,
+      broiler_trade = b_u_other
+    ),
+    class = "whep_error_other_birds_trade_bounds"
+  )
+})
