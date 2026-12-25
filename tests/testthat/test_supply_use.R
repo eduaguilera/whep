@@ -548,46 +548,48 @@ testthat::test_that(".build_slaughtering consumes live animals and supplies slau
 
 testthat::test_that(".build_crop_production combines supply and use", {
   testthat::skip_if_not_installed("pointblank")
-  crop_prod_items <- tibble::tibble(
-    item_prod_code = c(1)
-  )
-  cbs <- tibble::tribble(
-    ~year, ~polity_code,    ~item_cbs_code, ~seed,
-    2000,  "ESP-1800-2025", 10,             5
-  )
-  primary_prod <- tibble::tribble(
-    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit,    ~value,
-    2000,  "ESP-1800-2025", 1,               10,             NA,              "tonnes", 100
-  )
-  crop_residues <- tibble::tribble(
-    ~year, ~polity_code,    ~item_cbs_code_crop, ~item_cbs_code_residue, ~value,
-    2000,  "ESP-1800-2025", 10,                  200,                    30
-  )
+  .with_full_recovery({
+    crop_prod_items <- tibble::tibble(
+      item_prod_code = c(1)
+    )
+    cbs <- tibble::tribble(
+      ~year, ~polity_code,    ~item_cbs_code, ~seed,
+      2000,  "ESP-1800-2025", 10,             5
+    )
+    primary_prod <- tibble::tribble(
+      ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit,    ~value,
+      2000,  "ESP-1800-2025", 1,               10,             NA,              "tonnes", 100
+    )
+    crop_residues <- tibble::tribble(
+      ~year, ~polity_code,    ~item_cbs_code_crop, ~item_cbs_code_residue, ~value,
+      2000,  "ESP-1800-2025", 10,                  200,                    30
+    )
 
-  result <- .build_crop_production(
-    crop_prod_items,
-    cbs,
-    primary_prod,
-    crop_residues
-  )
+    result <- .build_crop_production(
+      crop_prod_items,
+      cbs,
+      primary_prod,
+      crop_residues
+    )
 
-  pointblank::expect_col_vals_in_set(
-    result,
-    "proc_group",
-    set = "crop_production"
-  )
-  pointblank::expect_col_vals_in_set(
-    result,
-    "type",
-    set = c("supply", "use")
-  )
-  supply <- result |>
-    dplyr::filter(type == "supply")
-  use <- result |>
-    dplyr::filter(type == "use")
-  testthat::expect_equal(nrow(supply), 2)
-  testthat::expect_equal(nrow(use), 1)
-  testthat::expect_equal(use$value, 5)
+    pointblank::expect_col_vals_in_set(
+      result,
+      "proc_group",
+      set = "crop_production"
+    )
+    pointblank::expect_col_vals_in_set(
+      result,
+      "type",
+      set = c("supply", "use")
+    )
+    supply <- result |>
+      dplyr::filter(type == "supply")
+    use <- result |>
+      dplyr::filter(type == "use")
+    testthat::expect_equal(nrow(supply), 2)
+    testthat::expect_equal(nrow(use), 1)
+    testthat::expect_equal(use$value, 5)
+  })
 })
 
 testthat::test_that(".build_husbandry combines feed use and livestock supply", {
@@ -791,7 +793,7 @@ testthat::test_that("build_supply_use() calls .build_redistribute_intake() with 
   # anything. The mock below mirrors .build_redistribute_intake()'s real
   # signature (feed_mode with no default) so a regression reproduces the
   # exact original error instead of silently accepting a missing argument.
-  captured <- NULL
+  cap <- new.env(parent = emptyenv())
   testthat::local_mocked_bindings(
     get_wide_cbs = function(...) "cbs_stub",
     get_primary_production = function(...) "primary_prod_stub",
@@ -806,7 +808,7 @@ testthat::test_that("build_supply_use() calls .build_redistribute_intake() with 
       years = NULL,
       format = c("redistribute", "cbs")
     ) {
-      captured <<- list(
+      cap$captured <- list(
         grain = grain,
         demand_tier = demand_tier,
         feed_mode = feed_mode,
@@ -835,8 +837,8 @@ testthat::test_that("build_supply_use() calls .build_redistribute_intake() with 
   result <- build_supply_use()
 
   testthat::expect_equal(result, "supply_use_stub")
-  testthat::expect_equal(captured$feed_mode, "historical")
-  testthat::expect_equal(captured$format, "cbs")
+  testthat::expect_equal(cap$captured$feed_mode, "historical")
+  testthat::expect_equal(cap$captured$format, "cbs")
 })
 
 testthat::test_that("supply-use supplies the recovered residue, not the whole crop", {
@@ -847,20 +849,20 @@ testthat::test_that("supply-use supplies the recovered residue, not the whole cr
   # surface as an error -- the output vector falls back to a Z/Y-derived
   # figure where CBS production is 0, and the residue column of A is inflated
   # by 1 / recovery elsewhere.
-  cbs_items <- tibble::tibble(item_cbs_code_crop = 15L)
+  cbs_items <- tibble::tibble(item_cbs_code_crop = 2511L)
   residues <- tibble::tibble(
     year = 2020L,
     polity_code = "ESP-1800-2025",
-    item_cbs_code_crop = 15L,
+    item_cbs_code_crop = 2511L,
     item_cbs_code_residue = 2105L,
     value = 1000
   )
   supply <- whep:::.build_supply_crop_residue(cbs_items, residues)
   testthat::expect_equal(nrow(supply), 1L)
-  # Recovery is a fraction, so the supplied mass must be strictly less than
-  # the standing residue and non-negative.
+  # Recovery is a positive fraction, so the supplied mass is strictly between
+  # zero and the standing residue.
   testthat::expect_lt(supply$value, 1000)
-  testthat::expect_gte(supply$value, 0)
+  testthat::expect_gt(supply$value, 0)
 
   # And it must equal what the CBS path books as production for the same rows,
   # which is the invariant the two sides were violating.
@@ -1416,4 +1418,576 @@ testthat::test_that("supply_use preserves data.table immutability, provenance, a
   )
   testthat::expect_identical(nrow(empty_dr), 0L)
   testthat::expect_true(is.double(empty_dr$year))
+})
+
+# ---- Expanded offline invariants and edge cases -----------------------------
+
+testthat::test_that("supply-use enforces draught, seed, processing, and slaughter conservation invariants", {
+  .with_full_recovery({
+    items_cbs <- tibble::tribble(
+      ~item_cbs_code, ~item_type,
+      2511L,          "crop",
+      2559L,          "crop",
+      2661L,          "crop",
+      866L,           "livestock_meat",
+      946L,           "livestock_draft",
+      1096L,          "livestock_draft",
+      2731L,          "slaughter_product",
+      2848L,          "livestock_product",
+      4000L,          "other"
+    )
+    items_prod <- tibble::tribble(
+      ~item_prod_code, ~item_type,
+      15L,             "crop_product",
+      329L,            "crop_product",
+      767L,            "crop_product"
+    )
+    cbs <- tibble::tribble(
+      ~year, ~polity_code,    ~item_cbs_code, ~seed, ~processing,
+      2000L, "ESP-1800-2025", 2511L,          45,    200,
+      2000L, "ESP-1800-2025", 2559L,          15,    0,
+      2000L, "ESP-1800-2025", 866L,           0,     30,
+      2001L, "ESP-1800-2025", 2511L,          50,    100,
+      2000L, "FRA-1919-2025", 2511L,          80,    0,
+      2000L, "FRA-1919-2025", 866L,           0,     12
+    )
+    primary_prod <- tibble::tribble(
+      ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit,    ~value,
+      2000L, "ESP-1800-2025", 15L,             2511L,          NA_integer_,     "tonnes", 400,
+      2000L, "ESP-1800-2025", 15L,             2511L,          NA_integer_,     "ha",     80,
+      2000L, "ESP-1800-2025", 328L,            328L,           NA_integer_,     "ha",     20,
+      2000L, "ESP-1800-2025", 329L,            2559L,          NA_integer_,     "tonnes", 60,
+      2000L, "ESP-1800-2025", 767L,            2661L,          NA_integer_,     "tonnes", 40,
+      2000L, "ESP-1800-2025", 866L,            866L,           NA_integer_,     "heads",  500,
+      2000L, "ESP-1800-2025", 867L,            2731L,          866L,            "tonnes", 90,
+      2000L, "ESP-1800-2025", 882L,            2848L,          866L,            "tonnes", 150,
+      2000L, "ESP-1800-2025", 946L,            946L,           NA_integer_,     "LU",     10,
+      2000L, "ESP-1800-2025", 1096L,           1096L,          NA_integer_,     "LU",     25,
+      2001L, "ESP-1800-2025", 15L,             2511L,          NA_integer_,     "tonnes", 420,
+      2001L, "ESP-1800-2025", 15L,             2511L,          NA_integer_,     "ha",     100,
+      2001L, "ESP-1800-2025", 1096L,           1096L,          NA_integer_,     "LU",     20,
+      2000L, "FRA-1919-2025", 15L,             2511L,          NA_integer_,     "tonnes", 600,
+      2000L, "FRA-1919-2025", 15L,             2511L,          NA_integer_,     "ha",     120,
+      2000L, "FRA-1919-2025", 866L,            866L,           NA_integer_,     "heads",  300,
+      2000L, "FRA-1919-2025", 867L,            2731L,          866L,            "tonnes", 50,
+      2000L, "FRA-1919-2025", 1096L,           1096L,          NA_integer_,     "LU",     15
+    )
+    crop_residues <- tibble::tribble(
+      ~year, ~polity_code,    ~item_cbs_code_crop, ~item_cbs_code_residue, ~value,
+      2000L, "ESP-1800-2025", 2511L,               2105L,                  120,
+      2000L, "ESP-1800-2025", 328L,                2106L,                  30,
+      2000L, "FRA-1919-2025", 2511L,               2105L,                  180
+    )
+    feed_intake <- tibble::tribble(
+      ~year, ~polity_code,    ~live_anim_code, ~item_cbs_code, ~supply,
+      2000L, "ESP-1800-2025", 866L,            2511L,          70,
+      2000L, "ESP-1800-2025", 1096L,           2105L,          25,
+      2000L, "FRA-1919-2025", 866L,            2511L,          40
+    )
+    coeffs <- tibble::tribble(
+      ~year, ~polity_code,    ~item_cbs_code_to_process, ~value_to_process, ~item_cbs_code_processed, ~final_value_processed,
+      2000L, "ESP-1800-2025", 2511L,                     200,               3001L,                    140,
+      2000L, "ESP-1800-2025", 2511L,                     200,               3002L,                    45,
+      2001L, "ESP-1800-2025", 2511L,                     100,               3001L,                    75
+    )
+
+    su <- whep:::.build_supply_use_from_inputs(
+      items_prod = items_prod,
+      items_cbs = items_cbs,
+      coeffs = coeffs,
+      cbs = cbs,
+      crop_residues = crop_residues,
+      primary_prod = primary_prod,
+      feed_intake = feed_intake
+    )
+
+    # Exact schema and domain invariants.
+    testthat::expect_named(
+      su,
+      c(
+        "year",
+        "polity_code",
+        "proc_group",
+        "proc_cbs_code",
+        "item_cbs_code",
+        "type",
+        "value"
+      )
+    )
+    testthat::expect_true(all(su$type %in% c("supply", "use")))
+    testthat::expect_true(all(
+      su$proc_group %in%
+        c(
+          "crop_production",
+          "animal_draught",
+          "husbandry",
+          "slaughtering",
+          "processing"
+        )
+    ))
+    testthat::expect_false(anyNA(su$polity_code))
+    testthat::expect_true(all(su$value >= 0))
+
+    # Invariant 1: Draught energy is conserved per (year, polity_code).
+    dr_sup <- su |>
+      dplyr::filter(
+        .data$proc_group == "animal_draught",
+        .data$type == "supply"
+      ) |>
+      dplyr::summarise(sup = sum(.data$value), .by = c("year", "polity_code"))
+    dr_use <- su |>
+      dplyr::filter(
+        .data$proc_group == "crop_production",
+        .data$type == "use",
+        .data$item_cbs_code == 4000L
+      ) |>
+      dplyr::summarise(use = sum(.data$value), .by = c("year", "polity_code"))
+    dr_chk <- dplyr::full_join(dr_sup, dr_use, by = c("year", "polity_code"))
+    testthat::expect_equal(dr_chk$use, dr_chk$sup, tolerance = 1e-12)
+
+    # Invariant 2: Seed use conserves CBS seed across crop processes.
+    seed_use <- su |>
+      dplyr::filter(
+        .data$proc_group == "crop_production",
+        .data$type == "use",
+        .data$item_cbs_code != 4000L
+      ) |>
+      dplyr::summarise(
+        use = sum(.data$value),
+        .by = c("year", "polity_code", "item_cbs_code")
+      )
+    cbs_seed <- dplyr::filter(cbs, .data$seed > 0)
+    seed_chk <- dplyr::full_join(
+      cbs_seed,
+      seed_use,
+      by = c("year", "polity_code", "item_cbs_code")
+    )
+    testthat::expect_equal(seed_chk$use, seed_chk$seed)
+
+    # Invariant 3: Slaughter products never leak into husbandry supply.
+    husb_items <- su |>
+      dplyr::filter(.data$proc_group == "husbandry", .data$type == "supply") |>
+      dplyr::pull(.data$item_cbs_code)
+    slau_items <- su |>
+      dplyr::filter(
+        .data$proc_group == "slaughtering",
+        .data$type == "supply"
+      ) |>
+      dplyr::pull(.data$item_cbs_code)
+    testthat::expect_false(2731L %in% husb_items)
+    testthat::expect_true(2848L %in% husb_items)
+    testthat::expect_true(all(slau_items == 2731L))
+
+    # Invariant 4: Processing emits one use row per unique input and all outputs.
+    proc_use <- dplyr::filter(
+      su,
+      .data$proc_group == "processing",
+      .data$type == "use"
+    )
+    proc_sup <- dplyr::filter(
+      su,
+      .data$proc_group == "processing",
+      .data$type == "supply"
+    )
+    testthat::expect_equal(nrow(proc_use), 2L)
+    testthat::expect_equal(sum(proc_use$value), 300)
+    testthat::expect_equal(nrow(proc_sup), 3L)
+    testthat::expect_equal(
+      sum(proc_sup$value),
+      sum(coeffs$final_value_processed)
+    )
+
+    # Invariant 5: Order-invariance on reversed input rows.
+    su_rev <- whep:::.build_supply_use_from_inputs(
+      items_prod = items_prod[rev(seq_len(nrow(items_prod))), ],
+      items_cbs = items_cbs[rev(seq_len(nrow(items_cbs))), ],
+      coeffs = coeffs[rev(seq_len(nrow(coeffs))), ],
+      cbs = cbs[rev(seq_len(nrow(cbs))), ],
+      crop_residues = crop_residues[rev(seq_len(nrow(crop_residues))), ],
+      primary_prod = primary_prod[rev(seq_len(nrow(primary_prod))), ],
+      feed_intake = feed_intake[rev(seq_len(nrow(feed_intake))), ]
+    )
+    .expect_equal_unordered(su_rev, su)
+  })
+})
+
+testthat::test_that("supply-use handles residue-coded seed, 0-row inputs, and all seam abort paths", {
+  # Residue item carrying positive seed hits the res_has_seed branch.
+  .with_full_recovery({
+    crop_items <- tibble::tibble(item_prod_code = 15L)
+    pp <- tibble::tribble(
+      ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit,    ~value,
+      2000L, "ESP-1800-2025", 15L,             2511L,          NA_integer_,     "tonnes", 100
+    )
+    res <- tibble::tribble(
+      ~year, ~polity_code,    ~item_cbs_code_crop, ~item_cbs_code_residue, ~value,
+      2000L, "ESP-1800-2025", 2511L,               2105L,                  40
+    )
+    cbs_res_seed <- tibble::tribble(
+      ~year, ~polity_code,    ~item_cbs_code, ~seed,
+      2000L, "ESP-1800-2025", 2105L,          8
+    )
+    cp_out <- whep:::.build_crop_production(crop_items, cbs_res_seed, pp, res)
+    use_row <- dplyr::filter(cp_out, .data$type == "use")
+    testthat::expect_equal(nrow(use_row), 1L)
+    testthat::expect_equal(use_row$item_cbs_code, 2105L)
+    testthat::expect_equal(use_row$proc_cbs_code, 2511L)
+    testthat::expect_equal(use_row$value, 8)
+  })
+
+  # All-empty inputs produce a typed 0-row 7-column tibble.
+  empty_su <- whep:::.build_supply_use_from_inputs(
+    items_prod = tibble::tibble(
+      item_prod_code = integer(),
+      item_type = character()
+    ),
+    items_cbs = tibble::tibble(
+      item_cbs_code = integer(),
+      item_type = character()
+    ),
+    coeffs = tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      item_cbs_code_to_process = integer(),
+      value_to_process = double(),
+      item_cbs_code_processed = integer(),
+      final_value_processed = double()
+    ),
+    cbs = tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      item_cbs_code = integer(),
+      seed = double(),
+      processing = double()
+    ),
+    crop_residues = tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      item_cbs_code_crop = integer(),
+      item_cbs_code_residue = integer(),
+      value = double()
+    ),
+    primary_prod = tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      item_prod_code = integer(),
+      item_cbs_code = integer(),
+      live_anim_code = integer(),
+      unit = character(),
+      value = double()
+    ),
+    feed_intake = tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      live_anim_code = integer(),
+      item_cbs_code = integer(),
+      supply = double()
+    )
+  )
+  testthat::expect_identical(nrow(empty_su), 0L)
+  testthat::expect_named(
+    empty_su,
+    c(
+      "year",
+      "polity_code",
+      "proc_group",
+      "proc_cbs_code",
+      "item_cbs_code",
+      "type",
+      "value"
+    )
+  )
+
+  # Seam validation aborts for missing columns or NA keys across every table.
+  x <- supply_use_seam_inputs()
+  good_pp <- tibble::tibble(year = 2000L, polity_code = "ESP-1800-2025")
+  good_cr <- tibble::tibble(year = 2000L, polity_code = "ESP-1800-2025")
+  good_cf <- tibble::tibble(year = 2000L, polity_code = "ESP-1800-2025")
+
+  testthat::expect_error(
+    whep:::.check_supply_use_inputs(
+      dplyr::select(x$cbs, -"seed"),
+      x$feed_intake
+    ),
+    class = "whep_error_schema_violation"
+  )
+  testthat::expect_error(
+    whep:::.check_supply_use_inputs(
+      x$cbs,
+      dplyr::mutate(x$feed_intake, polity_code = NA_character_)
+    ),
+    class = "whep_error_schema_violation"
+  )
+  testthat::expect_error(
+    whep:::.check_supply_use_inputs(
+      x$cbs,
+      dplyr::mutate(x$feed_intake, live_anim_code = NA_integer_)
+    ),
+    class = "whep_error_schema_violation"
+  )
+  testthat::expect_error(
+    whep:::.check_supply_use_inputs(
+      x$cbs,
+      x$feed_intake,
+      crop_residues = dplyr::select(good_cr, -"polity_code")
+    ),
+    class = "whep_error_schema_violation"
+  )
+  testthat::expect_error(
+    whep:::.check_supply_use_inputs(
+      x$cbs,
+      x$feed_intake,
+      coeffs = dplyr::select(good_cf, -"year")
+    ),
+    class = "whep_error_schema_violation"
+  )
+  testthat::expect_no_error(
+    whep:::.check_supply_use_inputs(
+      x$cbs,
+      x$feed_intake,
+      primary_prod = good_pp,
+      crop_residues = good_cr,
+      coeffs = good_cf
+    )
+  )
+})
+
+testthat::test_that("supply-use propagates restricted provenance from every input and supports example=TRUE", {
+  ex <- whep::build_supply_use(example = TRUE)
+  testthat::expect_s3_class(ex, "tbl_df")
+  testthat::expect_gt(nrow(ex), 0L)
+  testthat::expect_true(all(
+    c(
+      "year",
+      "proc_group",
+      "proc_cbs_code",
+      "item_cbs_code",
+      "type",
+      "value"
+    ) %in%
+      names(ex)
+  ))
+
+  items_cbs <- tibble::tribble(
+    ~item_cbs_code, ~item_type,
+    2511L,          "crop",
+    866L,           "livestock_meat",
+    2731L,          "slaughter_product"
+  )
+  items_prod <- tibble::tibble(item_prod_code = 15L, item_type = "crop_product")
+  base_inputs <- list(
+    cbs = tibble::tribble(
+      ~year, ~polity_code,    ~item_cbs_code, ~seed, ~processing,
+      2020L, "ESP-1800-2025", 2511L,          5,     0,
+      2020L, "ESP-1800-2025", 866L,           0,     10
+    ),
+    crop_residues = tibble::tribble(
+      ~year, ~polity_code,    ~item_cbs_code_crop, ~item_cbs_code_residue, ~value,
+      2020L, "ESP-1800-2025", 2511L,               2105L,                  100
+    ),
+    primary_prod = tibble::tribble(
+      ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit,    ~value,
+      2020L, "ESP-1800-2025", 15L,             2511L,          NA_integer_,     "tonnes", 200,
+      2020L, "ESP-1800-2025", 866L,            866L,           NA_integer_,     "heads",  100,
+      2020L, "ESP-1800-2025", 867L,            2731L,          866L,            "tonnes", 40
+    ),
+    feed_intake = tibble::tribble(
+      ~year, ~polity_code,    ~live_anim_code, ~item_cbs_code, ~supply,
+      2020L, "ESP-1800-2025", 866L,            2511L,          30
+    ),
+    coeffs = tibble::tribble(
+      ~year, ~polity_code,    ~item_cbs_code_to_process, ~value_to_process, ~item_cbs_code_processed, ~final_value_processed,
+      2020L, "ESP-1800-2025", 2511L,                     50,                3001L,                    35
+    )
+  )
+
+  # Marking any one of the 5 inputs restricted propagates to the assembled output.
+  for (slot in names(base_inputs)) {
+    cur <- base_inputs
+    cur[[slot]] <- whep::whep_carry_access(
+      dplyr::mutate(cur[[slot]], data_access = "restricted")
+    )
+    out <- whep:::.build_supply_use_from_inputs(
+      items_prod = items_prod,
+      items_cbs = items_cbs,
+      coeffs = cur$coeffs,
+      cbs = cur$cbs,
+      crop_residues = cur$crop_residues,
+      primary_prod = cur$primary_prod,
+      feed_intake = cur$feed_intake
+    )
+    testthat::expect_identical(whep::whep_data_access(out), "restricted")
+    testthat::expect_error(
+      whep::whep_assert_publishable(out),
+      class = "whep_restricted_publish"
+    )
+  }
+
+  # Empty restricted coeffs still propagates provenance through .build_processing().
+  empty_cf_res <- whep::whep_carry_access(
+    dplyr::mutate(base_inputs$coeffs[0L, ], data_access = character())
+  )
+  attr(empty_cf_res, "whep_access") <- "restricted"
+  class(empty_cf_res) <- unique(c("whep_restricted_tbl", class(empty_cf_res)))
+  proc_empty <- whep:::.build_processing(empty_cf_res)
+  testthat::expect_identical(nrow(proc_empty), 0L)
+  testthat::expect_identical(whep::whep_data_access(proc_empty), "restricted")
+})
+
+testthat::test_that("supply-use private helpers handle edge cases, fallbacks, and type coercions", {
+  # .animal_draught_item_code() when 4000L is absent vs present.
+  testthat::expect_identical(
+    whep:::.animal_draught_item_code(tibble::tibble(item_cbs_code = 2511L)),
+    integer()
+  )
+  testthat::expect_identical(
+    whep:::.animal_draught_item_code(
+      tibble::tibble(item_cbs_code = c(4000L, 4000L))
+    ),
+    4000L
+  )
+
+  # .ensure_process_column() preserves existing proc_cbs_code.
+  with_proc <- tibble::tibble(item_cbs_code = 10L, proc_cbs_code = 99L)
+  testthat::expect_identical(
+    whep:::.ensure_process_column(with_proc, "item_cbs_code")$proc_cbs_code,
+    99L
+  )
+
+  # .build_use_crop_draught() returns empty rows when draught/area don't overlap.
+  pp_no_area <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit, ~value,
+    2000L, "ESP-1800-2025", 1L,              1096L,          NA_integer_,     "LU",  10
+  )
+  testthat::expect_identical(
+    nrow(whep:::.build_use_crop_draught(
+      tibble::tibble(item_prod_code = 15L),
+      pp_no_area,
+      tibble::tibble(live_anim_code = 1096L),
+      4000L
+    )),
+    0L
+  )
+  testthat::expect_identical(
+    nrow(whep:::.build_use_crop_draught(
+      tibble::tibble(item_prod_code = 15L),
+      pp_no_area,
+      tibble::tibble(live_anim_code = integer()),
+      4000L
+    )),
+    0L
+  )
+  # Draught supply with double year vs integer crop_area year aligns cleanly.
+  pp_mixed_yr <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit, ~value,
+    2000,  "ESP-1800-2025", 15L,             2511L,          NA_integer_,     "ha",  100
+  )
+  dr_int_yr <- tibble::tibble(
+    year = 2000L,
+    polity_code = "ESP-1800-2025",
+    proc_cbs_code = 1096L,
+    item_cbs_code = 4000L,
+    value = 12
+  )
+  dr_used <- whep:::.build_use_crop_draught(
+    tibble::tibble(item_prod_code = 15L),
+    pp_mixed_yr,
+    tibble::tibble(live_anim_code = 1096L),
+    4000L,
+    animal_draught_supply = dr_int_yr
+  )
+  testthat::expect_equal(dr_used$value, 12)
+
+  # .build_animal_draught_supply() zero work_hours_day & duplicate draft_items.
+  testthat::expect_identical(
+    nrow(whep:::.build_animal_draught_supply(
+      pp_no_area,
+      tibble::tibble(live_anim_code = 1096L, work_hours_day = 0),
+      4000L
+    )),
+    0L
+  )
+  dup_dr <- whep:::.build_animal_draught_supply(
+    pp_no_area,
+    tibble::tibble(live_anim_code = c(1096L, 1096L), work_hours_day = c(4, 4)),
+    4000L
+  )
+  testthat::expect_equal(nrow(dup_dr), 2L)
+
+  # Duplicate husbandry_items hits fallback branches in livestock supply helpers.
+  pp_lv <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit,    ~value,
+    2000L, "ESP-1800-2025", 1L,              866L,           NA_integer_,     "heads",  50,
+    2000L, "ESP-1800-2025", 2L,              2848L,          866L,            "tonnes", 20
+  )
+  dup_h <- tibble::tibble(live_anim_code = c(866L, 866L))
+  testthat::expect_equal(
+    nrow(whep:::.build_livestock_supply(pp_lv, dup_h)),
+    2L
+  )
+  testthat::expect_equal(
+    nrow(whep:::.build_livestock_prods_supply(pp_lv, dup_h)),
+    2L
+  )
+
+  # .build_slaughtering() with zero positive processing emits supply rows only,
+  # and with int/double year coercion matches cleanly.
+  cbs_dbl <- tibble::tibble(
+    year = 2000,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 866,
+    processing = 12
+  )
+  pp_sl <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit,    ~value,
+    2000L, "ESP-1800-2025", 867L,            2731L,          866L,            "tonnes", 80
+  )
+  sl_mixed <- whep:::.build_slaughtering(
+    tibble::tibble(live_anim_code = 866),
+    tibble::tibble(item_cbs_code = 2731L),
+    cbs_dbl,
+    pp_sl
+  )
+  testthat::expect_equal(nrow(sl_mixed), 2L)
+  testthat::expect_equal(
+    dplyr::filter(sl_mixed, .data$type == "use")$value,
+    12
+  )
+
+  # .double_crop_* and .primary_double_* helpers handle empty/unmatched inputs.
+  empty_dp <- tibble::tibble(
+    family = character(),
+    output_key = character(),
+    item_prod_code = integer(),
+    item_cbs_code = integer()
+  )
+  testthat::expect_identical(
+    nrow(whep:::.double_crop_process_map(empty_dp)),
+    0L
+  )
+  testthat::expect_identical(
+    nrow(whep:::.primary_double_area_map(empty_dp)),
+    0L
+  )
+  testthat::expect_identical(
+    nrow(whep:::.double_crop_area_process_map(
+      crop_prod_items = tibble::tibble(item_prod_code = -999L)
+    )),
+    0L
+  )
+  testthat::expect_identical(
+    nrow(whep:::.primary_double_item_map(multi_types = "Nonexistent")),
+    0L
+  )
+
+  # .match_item_pairs() handles non-matching and duplicate map rows cleanly.
+  map_dup <- tibble::tibble(
+    item_prod_code = c(10L, 10L),
+    item_cbs_code = c(100L, 100L)
+  )
+  hit <- whep:::.match_item_pairs(c(10L, 20L), c(100L, 200L), map_dup)
+  testthat::expect_identical(hit$idx, 1L)
+  testthat::expect_identical(hit$map_row, 1L)
+  miss <- whep:::.match_item_pairs(99L, 99L, map_dup)
+  testthat::expect_identical(miss$idx, integer())
 })
