@@ -72,24 +72,46 @@ create_typologies_of_josette <- function(
   )
   manure_share_df <- .calculate_manure_share(data$n_input_df)
 
-  typologies_df <- food_consumption_df |>
-    dplyr::left_join(production_df, by = c("Year", "Province_name")) |>
-    dplyr::left_join(cropland_prod_df, by = c("Year", "Province_name")) |>
-    dplyr::left_join(animal_ingestion_df, by = c("Year", "Province_name")) |>
-    dplyr::left_join(
-      intensive_list$livestock_density_df,
-      by = c("Year", "Province_name")
-    ) |>
-    dplyr::left_join(
-      intensive_list$imported_feed_share_df,
-      by = c("Year", "Province_name")
-    ) |>
-    dplyr::left_join(seminatural_df, by = c("Year", "Province_name")) |>
-    dplyr::left_join(feed_domestic_df, by = c("Year", "Province_name")) |>
-    dplyr::left_join(manure_share_df, by = c("Year", "Province_name"))
+  by_yp <- c("Year", "Province_name")
+  typ_dt <- .typo_slice_dt(
+    food_consumption_df,
+    names(food_consumption_df)
+  )
+  join_list <- list(
+    production_df,
+    cropland_prod_df,
+    animal_ingestion_df,
+    intensive_list$livestock_density_df,
+    intensive_list$imported_feed_share_df,
+    seminatural_df,
+    feed_domestic_df,
+    manure_share_df
+  )
+  for (rhs in join_list) {
+    rhs_dt <- .typo_slice_dt(rhs, names(rhs))
+    typ_dt <- .typo_dt_left_join(typ_dt, rhs_dt, by_yp)
+  }
+  typologies_df <- .typo_dt_to_tbl(
+    typ_dt,
+    food_consumption_df,
+    production_df,
+    cropland_prod_df,
+    animal_ingestion_df,
+    intensive_list$livestock_density_df,
+    intensive_list$imported_feed_share_df,
+    seminatural_df,
+    feed_domestic_df,
+    manure_share_df
+  )
 
-  typologies_df <- .assign_typologies(typologies_df) |>
-    dplyr::distinct(Year, Province_name, Typology)
+  typologies_df <- .assign_typologies(typologies_df)
+  typologies_df <- .typo_dt_to_tbl(
+    unique(.typo_slice_dt(
+      typologies_df,
+      c("Year", "Province_name", "Typology")
+    )),
+    typologies_df
+  )
 
   if (make_map) {
     .create_typologies_map_josette(typologies_df, shapefile_path, map_year)
@@ -151,49 +173,76 @@ create_typologies_of_josette <- function(
 #' @keywords internal
 #' @noRd
 .calculate_consumption_prod <- function(grafs_prod_destiny_git) {
-  # Food consumption
-  food_consumption <- grafs_prod_destiny_git |>
-    dplyr::filter(Destiny == "Food") |>
-    dplyr::group_by(Year, Province_name) |>
-    dplyr::summarise(
-      Food_Consumption_MgN = sum(
-        MgN,
-        na.rm = TRUE
+  prod_dests <- c("Food", "Feed", "Other_uses", "Export", "Import")
+  ds <- grafs_prod_destiny_git[["Destiny"]]
+  keep <- which(ds %in% prod_dests)
+  if (length(keep) == 0L) {
+    yr0 <- grafs_prod_destiny_git[["Year"]][0L]
+    pr0 <- grafs_prod_destiny_git[["Province_name"]][0L]
+    m0 <- double(0L)
+    return(list(
+      food_consumption = whep_carry_access(
+        tibble::tibble(
+          Year = yr0,
+          Province_name = pr0,
+          Food_Consumption_MgN = m0
+        ),
+        grafs_prod_destiny_git
       ),
-      .groups = "drop"
-    )
+      production = whep_carry_access(
+        tibble::tibble(
+          Year = yr0,
+          Province_name = pr0,
+          Production_MgN = m0
+        ),
+        grafs_prod_destiny_git
+      )
+    ))
+  }
 
-  # Agricultural production
-  production <- grafs_prod_destiny_git |>
-    dplyr::filter(
-      Destiny %in%
-        c(
-          "Food",
-          "Feed",
-          "Other_uses",
-          "Export",
-          "Import"
-        )
-    ) |>
-    dplyr::group_by(Year, Province_name, Destiny) |>
-    dplyr::summarise(MgN = sum(MgN, na.rm = TRUE), .groups = "drop") |>
-    dplyr::group_by(Year, Province_name) |>
-    dplyr::summarise(
-      Production_MgN = sum(
-        MgN[
-          Destiny %in%
-            c(
-              "Food",
-              "Feed",
-              "Other_uses",
-              "Export"
-            )
-        ],
-        na.rm = TRUE
-      ) -
-        sum(MgN[Destiny == "Import"], na.rm = TRUE),
-      .groups = "drop"
-    )
+  ds_k <- ds[keep]
+  mgn_k <- as.double(grafs_prod_destiny_git[["MgN"]][keep])
+  is_food <- ds_k == "Food"
+  is_imp <- ds_k == "Import"
+  dt <- data.table::setDT(list(
+    Year = grafs_prod_destiny_git[["Year"]][keep],
+    Province_name = grafs_prod_destiny_git[["Province_name"]][keep],
+    food_mgn = data.table::fifelse(is_food, mgn_k, NA_real_),
+    n_food = as.integer(is_food),
+    pos_mgn = data.table::fifelse(is_imp, 0, mgn_k),
+    imp_mgn = data.table::fifelse(is_imp, mgn_k, 0)
+  ))
+  agg <- dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c("Year", "Province_name"),
+    .SDcols = c("food_mgn", "n_food", "pos_mgn", "imp_mgn")
+  ]
+  data.table::setorderv(agg, c("Year", "Province_name"))
+
+  f_mask <- agg[["n_food"]] > 0L
+  food_consumption <- whep_carry_access(
+    tibble::new_tibble(
+      list(
+        Year = agg[["Year"]][f_mask],
+        Province_name = agg[["Province_name"]][f_mask],
+        Food_Consumption_MgN = agg[["food_mgn"]][f_mask]
+      ),
+      nrow = sum(f_mask)
+    ),
+    grafs_prod_destiny_git
+  )
+
+  production <- whep_carry_access(
+    tibble::new_tibble(
+      list(
+        Year = agg[["Year"]],
+        Province_name = agg[["Province_name"]],
+        Production_MgN = agg[["pos_mgn"]] - agg[["imp_mgn"]]
+      ),
+      nrow = nrow(agg)
+    ),
+    grafs_prod_destiny_git
+  )
 
   list(
     food_consumption = food_consumption,
@@ -208,42 +257,58 @@ create_typologies_of_josette <- function(
 #' @keywords internal
 #' @noRd
 .calculate_crop_prod_feed <- function(grafs_prod_destiny_git) {
-  # Cropland  production
-  cropland_prod <- grafs_prod_destiny_git |>
-    dplyr::filter(
-      Box == "Cropland",
-      Destiny %in%
-        c(
-          "Food",
-          "Feed",
-          "Other_uses",
-          "Export",
-          "Import"
-        )
-    ) |>
-    dplyr::group_by(Year, Province_name, Destiny) |>
-    dplyr::summarise(MgN = sum(MgN, na.rm = TRUE), .groups = "drop") |>
-    tidyr::pivot_wider(
-      names_from = Destiny,
-      values_from = MgN,
-      values_fill = 0
-    ) |>
-    dplyr::mutate(
-      Cropland_Production_MgN = Food + Feed + `Other_uses` + Export - Import
-    ) |>
-    dplyr::select(Year, Province_name, Cropland_Production_MgN)
+  prod_dests <- c("Food", "Feed", "Other_uses", "Export", "Import")
+  bx <- grafs_prod_destiny_git[["Box"]]
+  ds <- grafs_prod_destiny_git[["Destiny"]]
+
+  # Cropland production
+  crop_keep <- which(!is.na(bx) & bx == "Cropland" & ds %in% prod_dests)
+  if (length(crop_keep) == 0L) {
+    cropland_prod <- whep_carry_access(
+      tibble::tibble(
+        Year = grafs_prod_destiny_git[["Year"]][0L],
+        Province_name = grafs_prod_destiny_git[["Province_name"]][0L],
+        Cropland_Production_MgN = double(0L)
+      ),
+      grafs_prod_destiny_git
+    )
+  } else {
+    is_imp <- ds[crop_keep] == "Import"
+    cm <- as.double(grafs_prod_destiny_git[["MgN"]][crop_keep])
+    c_dt <- data.table::setDT(list(
+      Year = grafs_prod_destiny_git[["Year"]][crop_keep],
+      Province_name = grafs_prod_destiny_git[["Province_name"]][crop_keep],
+      pos_mgn = data.table::fifelse(is_imp, 0, cm),
+      imp_mgn = data.table::fifelse(is_imp, cm, 0)
+    ))
+    c_agg <- c_dt[,
+      lapply(.SD, sum, na.rm = TRUE),
+      by = c("Year", "Province_name"),
+      .SDcols = c("pos_mgn", "imp_mgn")
+    ]
+    data.table::setorderv(c_agg, c("Year", "Province_name"))
+    cropland_prod <- whep_carry_access(
+      tibble::new_tibble(
+        list(
+          Year = c_agg[["Year"]],
+          Province_name = c_agg[["Province_name"]],
+          Cropland_Production_MgN = c_agg[["pos_mgn"]] - c_agg[["imp_mgn"]]
+        ),
+        nrow = nrow(c_agg)
+      ),
+      grafs_prod_destiny_git
+    )
+  }
 
   # Animal ingestion (Feed)
-  animal_ingestion <- grafs_prod_destiny_git |>
-    dplyr::filter(Destiny == "Feed") |>
-    dplyr::group_by(Year, Province_name) |>
-    dplyr::summarise(
-      Animal_Ingestion_MgN = sum(
-        MgN,
-        na.rm = TRUE
-      ),
-      .groups = "drop"
-    )
+  feed_keep <- which(!is.na(ds) & ds == "Feed")
+  animal_ingestion <- .typo_sum_by(
+    grafs_prod_destiny_git,
+    by_cols = c("Year", "Province_name"),
+    sum_cols = "MgN",
+    out_names = "Animal_Ingestion_MgN",
+    keep = feed_keep
+  )
 
   list(
     cropland_prod = cropland_prod,
@@ -288,13 +353,16 @@ create_typologies_of_josette <- function(
 
   feed_import_by_province <- .calculate_feed_import_share(feed_df, lu_totals)
 
-  domestic_feed_by_province <- destiny_df |>
-    dplyr::filter(Destiny == "Feed", Box == "Cropland") |>
-    dplyr::group_by(Year, Province_name) |>
-    dplyr::summarise(
-      Domestic_feed_MgN = sum(MgN, na.rm = TRUE),
-      .groups = "drop"
-    )
+  ds <- destiny_df[["Destiny"]]
+  bx <- destiny_df[["Box"]]
+  dom_keep <- which(!is.na(ds) & ds == "Feed" & !is.na(bx) & bx == "Cropland")
+  domestic_feed_by_province <- .typo_sum_by(
+    destiny_df,
+    by_cols = c("Year", "Province_name"),
+    sum_cols = "MgN",
+    out_names = "Domestic_feed_MgN",
+    keep = dom_keep
+  )
 
   imported_feed_share_df <- .calculate_imported_feed_share(
     feed_import_by_province,
@@ -316,29 +384,50 @@ create_typologies_of_josette <- function(
 #' @keywords internal
 #' @noRd
 .calculate_natural_feed_share <- function(destiny_df) {
-  seminatural_feed <- destiny_df |>
-    dplyr::filter(Destiny == "Feed", Box == "Semi_natural_agroecosystems") |>
-    dplyr::group_by(Year, Province_name) |>
-    dplyr::summarise(
-      SemiNatural_feed_MgN = sum(
-        MgN,
-        na.rm = TRUE
-      ),
-      .groups = "drop"
+  ds <- destiny_df[["Destiny"]]
+  keep <- which(!is.na(ds) & ds == "Feed")
+  if (length(keep) == 0L) {
+    empty <- tibble::tibble(
+      Year = destiny_df[["Year"]][0L],
+      Province_name = destiny_df[["Province_name"]][0L],
+      SemiNatural_feed_MgN = double(0L),
+      Total_feed_MgN = double(0L),
+      SemiNatural_feed_share = double(0L)
     )
+    return(whep_carry_access(empty, destiny_df))
+  }
 
-  total_feed <- destiny_df |>
-    dplyr::filter(Destiny == "Feed") |>
-    dplyr::group_by(Year, Province_name) |>
-    dplyr::summarise(Total_feed_MgN = sum(MgN, na.rm = TRUE), .groups = "drop")
-
-  seminatural_share_df <- seminatural_feed |>
-    dplyr::left_join(total_feed, by = c("Year", "Province_name")) |>
-    dplyr::mutate(
-      SemiNatural_feed_share = SemiNatural_feed_MgN / Total_feed_MgN
-    )
-
-  seminatural_share_df
+  bx <- destiny_df[["Box"]][keep]
+  is_semi <- !is.na(bx) & bx == "Semi_natural_agroecosystems"
+  mgn <- as.double(destiny_df[["MgN"]][keep])
+  dt <- data.table::setDT(list(
+    Year = destiny_df[["Year"]][keep],
+    Province_name = destiny_df[["Province_name"]][keep],
+    SemiNatural_feed_MgN = data.table::fifelse(is_semi, mgn, NA_real_),
+    Total_feed_MgN = mgn,
+    n_semi = as.integer(is_semi)
+  ))
+  agg <- dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c("Year", "Province_name"),
+    .SDcols = c("SemiNatural_feed_MgN", "Total_feed_MgN", "n_semi")
+  ]
+  agg <- agg[agg[["n_semi"]] > 0L, ]
+  if (nrow(agg) > 0L) {
+    data.table::setorderv(agg, c("Year", "Province_name"))
+  }
+  out <- tibble::new_tibble(
+    list(
+      Year = agg[["Year"]],
+      Province_name = agg[["Province_name"]],
+      SemiNatural_feed_MgN = agg[["SemiNatural_feed_MgN"]],
+      Total_feed_MgN = agg[["Total_feed_MgN"]],
+      SemiNatural_feed_share = agg[["SemiNatural_feed_MgN"]] /
+        agg[["Total_feed_MgN"]]
+    ),
+    nrow = nrow(agg)
+  )
+  whep_carry_access(out, destiny_df)
 }
 
 #' @title Decision: >25% animal feed from local crop ---------------------------
@@ -354,84 +443,85 @@ create_typologies_of_josette <- function(
   codes_coefs_item,
   biomass_coefs
 ) {
-  # FM to DM to N
-  feed_df <- feed_df |>
-    dplyr::left_join(
-      codes_coefs_item |> dplyr::select(item, Name_biomass),
-      by = c("Item" = "item")
-    ) |>
-    dplyr::left_join(
-      biomass_coefs |>
-        dplyr::select(
-          Name_biomass,
-          Product_kgDM_kgFM,
-          Product_kgN_kgDM
-        ),
-      by = "Name_biomass"
-    ) |>
-    dplyr::mutate(
-      Value_destiny_DM = Value_destiny * Product_kgDM_kgFM,
-      Value_destiny_N = Value_destiny_DM * Product_kgN_kgDM
+  # Filter relevant feed rows before joining biomass coefficients
+  el <- feed_df[["Element"]]
+  ds <- feed_df[["Destiny"]]
+  keep <- which(
+    el %in% c("Production", "Export", "Import") & !is.na(ds) & ds == "Feed"
+  )
+
+  if (length(keep) == 0L) {
+    f_yr <- data.table::setDT(list(
+      Year = feed_df[["Year"]][0L],
+      Production = double(0L),
+      Export = double(0L),
+      Import = double(0L)
+    ))
+  } else {
+    f_dt <- .typo_slice_dt(
+      feed_df,
+      c("Year", "Item", "Element", "Value_destiny"),
+      keep = keep
     )
-
-  # Filter relevant feed data: Production, Exports and
-  # Imports destined for feed use
-  feed_summary <- feed_df |>
-    dplyr::filter(
-      Element %in% c("Production", "Export", "Import"),
-      Destiny == "Feed"
-    ) |>
-    tidyr::pivot_wider(
-      names_from = Element,
-      values_from = Value_destiny_N,
-      values_fill = 0
-    ) |>
-    dplyr::summarise(
-      dplyr::across(c(Production, Export, Import), \(x) sum(x, na.rm = TRUE)),
-      .by = Year
+    cc_dt <- .typo_slice_dt(codes_coefs_item, c("item", "Name_biomass"))
+    data.table::setnames(cc_dt, "item", "Item")
+    bc_dt <- .typo_slice_dt(
+      biomass_coefs,
+      c("Name_biomass", "Product_kgDM_kgFM", "Product_kgN_kgDM")
     )
+    f_dt <- .typo_dt_left_join(f_dt, cc_dt, "Item")
+    f_dt <- .typo_dt_left_join(f_dt, bc_dt, "Name_biomass")
 
-  # Calculate total Livestock Units (LU) in Spain per year
-  total_lu_spain <- lu_df |>
-    dplyr::group_by(Year) |>
-    dplyr::summarise(
-      LU_total_spain = sum(
-        LU_total,
-        na.rm = TRUE
-      ),
-      .groups = "drop"
-    )
+    val_n <- as.double(f_dt[["Value_destiny"]]) *
+      f_dt[["Product_kgDM_kgFM"]] *
+      f_dt[["Product_kgN_kgDM"]]
+    f_el <- f_dt[["Element"]]
+    sum_dt <- data.table::setDT(list(
+      Year = f_dt[["Year"]],
+      Production = data.table::fifelse(f_el == "Production", val_n, 0),
+      Export = data.table::fifelse(f_el == "Export", val_n, 0),
+      Import = data.table::fifelse(f_el == "Import", val_n, 0)
+    ))
+    f_yr <- sum_dt[,
+      lapply(.SD, sum, na.rm = TRUE),
+      by = "Year",
+      .SDcols = c("Production", "Export", "Import")
+    ]
+  }
 
-  # Calculate LU share per province
-  lu_with_share <- lu_df |>
-    dplyr::left_join(total_lu_spain, by = "Year") |>
-    dplyr::mutate(LU_share = LU_total / LU_total_spain)
+  lu_dt <- .typo_slice_dt(lu_df, c("Year", "Province_name", "LU_total"))
+  lu_yr <- lu_dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = "Year",
+    .SDcols = "LU_total"
+  ]
 
-  # Allocate Production and Import to provinces proportional to LU share
-  # Calculate local feed share per province: share of feed coming from domestic
-  feed_prov <- lu_with_share |>
-    dplyr::left_join(feed_summary, by = "Year") |>
-    dplyr::mutate(
-      Production_prov = LU_share * Production,
-      Import_prov = LU_share * Import,
-      Export_prov = LU_share * Export,
-      Net_feed_import = Import_prov - Export_prov,
-      local_feed_share = (Production_prov - Export_prov) /
-        ((Production_prov - Export_prov) + Import_prov),
-    ) |>
-    dplyr::select(
-      Year,
-      Province_name,
-      LU_total,
-      LU_share,
-      Production_prov,
-      Import_prov,
-      Export_prov,
-      Net_feed_import,
-      local_feed_share
-    )
+  yr_vec <- lu_dt[["Year"]]
+  m_lu <- match(yr_vec, lu_yr[["Year"]])
+  m_f <- match(yr_vec, f_yr[["Year"]])
+  lu_share <- lu_dt[["LU_total"]] / lu_yr[["LU_total"]][m_lu]
+  prod_prov <- lu_share * f_yr[["Production"]][m_f]
+  imp_prov <- lu_share * f_yr[["Import"]][m_f]
+  exp_prov <- lu_share * f_yr[["Export"]][m_f]
+  net_imp <- imp_prov - exp_prov
+  dom_net <- prod_prov - exp_prov
+  local_sh <- dom_net / (dom_net + imp_prov)
 
-  feed_prov
+  out <- tibble::new_tibble(
+    list(
+      Year = yr_vec,
+      Province_name = lu_dt[["Province_name"]],
+      LU_total = lu_dt[["LU_total"]],
+      LU_share = lu_share,
+      Production_prov = prod_prov,
+      Import_prov = imp_prov,
+      Export_prov = exp_prov,
+      Net_feed_import = net_imp,
+      local_feed_share = local_sh
+    ),
+    nrow = nrow(lu_dt)
+  )
+  whep_carry_access(out, feed_df, lu_df, codes_coefs_item, biomass_coefs)
 }
 
 
@@ -442,22 +532,36 @@ create_typologies_of_josette <- function(
 #' @keywords internal
 #' @noRd
 .calculate_manure_share <- function(n_input_df) {
-  cropland_n_inputs <- n_input_df |>
-    dplyr::filter(Box == "Cropland") |>
-    dplyr::group_by(Year, Province_name) |>
-    dplyr::summarise(
-      MgN_manure = sum(MgN_manure, na.rm = TRUE),
-      MgN_dep = sum(MgN_dep, na.rm = TRUE),
-      MgN_fix = sum(MgN_fix, na.rm = TRUE),
-      MgN_syn = sum(MgN_syn, na.rm = TRUE),
-      MgN_urban = sum(MgN_urban, na.rm = TRUE)
-    ) |>
-    dplyr::mutate(
-      MgN_total = MgN_dep + MgN_fix + MgN_syn + MgN_manure + MgN_urban,
-      Manure_share = MgN_manure / MgN_total
-    )
-
-  cropland_n_inputs
+  bx <- n_input_df[["Box"]]
+  keep <- which(!is.na(bx) & bx == "Cropland")
+  n_cols <- c("MgN_manure", "MgN_dep", "MgN_fix", "MgN_syn", "MgN_urban")
+  dt <- .typo_slice_dt(
+    n_input_df,
+    c("Year", "Province_name", n_cols),
+    keep = keep
+  )
+  agg <- dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c("Year", "Province_name"),
+    .SDcols = n_cols
+  ]
+  if (nrow(agg) > 0L) {
+    data.table::setorderv(agg, c("Year", "Province_name"))
+  }
+  mgn_tot <- agg[["MgN_dep"]] +
+    agg[["MgN_fix"]] +
+    agg[["MgN_syn"]] +
+    agg[["MgN_manure"]] +
+    agg[["MgN_urban"]]
+  data.table::set(agg, j = "MgN_total", value = mgn_tot)
+  data.table::set(
+    agg,
+    j = "Manure_share",
+    value = agg[["MgN_manure"]] / mgn_tot
+  )
+  out <- .typo_dt_to_tbl(agg, n_input_df) |>
+    dplyr::group_by(.data$Year)
+  whep_carry_access(out, n_input_df)
 }
 
 #' @title Assign Typologies----------------------------------------------------
@@ -468,23 +572,38 @@ create_typologies_of_josette <- function(
 #' @keywords internal
 #' @noRd
 .assign_typologies <- function(df) {
-  df |>
-    dplyr::mutate(
-      Typology = dplyr::case_when(
-        Food_Consumption_MgN > Production_MgN ~ "Urban system",
-        Cropland_Production_MgN > 1.5 * Animal_Ingestion_MgN ~
-          "Specialized stockless cropping system",
-        Livestock_density > 1 &
-          Imported_feed_share > 0.33 ~
-          "Specialized livestock system",
-        SemiNatural_feed_share > 0.5 ~ "Grass-based crop & livestock system",
-        local_feed_share > 0.05 &
-          Manure_share > 0.05 ~
-          "Forage-based crop & livestock system",
-        TRUE ~ "Disconnected crop & livestock system"
-      )
-    ) |>
-    dplyr::select(Year, Province_name, Typology)
+  typ <- data.table::fcase(
+    df[["Food_Consumption_MgN"]] > df[["Production_MgN"]]                ,
+    "Urban system"                                                       ,
+    df[["Cropland_Production_MgN"]] > 1.5 * df[["Animal_Ingestion_MgN"]] ,
+    "Specialized stockless cropping system"                              ,
+    df[["Livestock_density"]] > 1 & df[["Imported_feed_share"]] > 0.33   ,
+    "Specialized livestock system"                                       ,
+    df[["SemiNatural_feed_share"]] > 0.5                                 ,
+    "Grass-based crop & livestock system"                                ,
+    df[["local_feed_share"]] > 0.05 & df[["Manure_share"]] > 0.05        ,
+    "Forage-based crop & livestock system"                               ,
+    default = "Disconnected crop & livestock system"
+  )
+  out <- tibble::new_tibble(
+    list(
+      Year = df[["Year"]],
+      Province_name = df[["Province_name"]],
+      Typology = typ
+    ),
+    nrow = nrow(df)
+  )
+  if (data.table::is.data.table(df)) {
+    out <- tibble::new_tibble(
+      list(
+        Year = data.table::copy(df[["Year"]]),
+        Province_name = data.table::copy(df[["Province_name"]]),
+        Typology = typ
+      ),
+      nrow = nrow(df)
+    )
+  }
+  whep_carry_access(out, df)
 }
 
 #' @title Create map-----------------------------------------------------------

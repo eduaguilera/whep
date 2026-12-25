@@ -703,3 +703,75 @@ test_that("four panel checks its plotting packages up front", {
   )
   expect_equal(record$pkg, c("ggplot2", "patchwork"))
 })
+
+# Edge cases, single-load multi-panel, DT immutability & provenance -----------
+
+test_that("input-output helpers handle empty inputs, NA values, and provenance", {
+  empty_fx <- .fixture_nat_destiny()[0L, ]
+  expect_equal(nrow(whep:::.system_inputs(empty_fx, "Cropland")), 0L)
+  expect_equal(nrow(whep:::.system_production(empty_fx, "Cropland")), 0L)
+  expect_equal(nrow(whep:::.livestock_feed_inputs(empty_fx)), 0L)
+  expect_equal(nrow(whep:::.livestock_production(empty_fx)), 0L)
+  expect_equal(nrow(whep:::.livestock_manure_output(empty_fx)), 0L)
+  expect_equal(nrow(whep:::.livestock_feed_by_origin(empty_fx)), 0L)
+  expect_equal(nrow(whep:::.system_level_inputs(empty_fx)), 0L)
+  expect_equal(nrow(whep:::.system_level_uses(empty_fx)), 0L)
+
+  # NA propagation matches sum(MgN) (na.rm = FALSE) in system-level helpers
+  # and sum(MgN, na.rm = TRUE) in .system_inputs().
+  na_fx <- tibble::tribble(
+    ~Year, ~Province_name, ~Item,   ~Origin,     ~Destiny,          ~MgN,
+    2000,  "Spain",        "Wheat", "Synthetic", "Cropland",        10,
+    2000,  "Spain",        "Wheat", "Synthetic", "Cropland",        NA_real_,
+    2000,  "Spain",        "Wheat", "Cropland",  "population_food", 20,
+    2000,  "Spain",        "Wheat", "Cropland",  "population_food", NA_real_
+  )
+  expect_equal(whep:::.system_inputs(na_fx, "Cropland")$MgN, 10)
+  expect_true(is.na(whep:::.system_level_inputs(na_fx)$MgN))
+  expect_true(is.na(whep:::.system_level_uses(na_fx)$MgN))
+
+  # Caller data.table immutability & restricted provenance propagation.
+  dt_fx <- data.table::as.data.table(.fixture_nat_destiny())
+  snap <- serialize(dt_fx, NULL)
+  out_si <- whep:::.system_inputs(dt_fx, "Cropland")
+  expect_identical(serialize(dt_fx, NULL), snap)
+  expect_null(attr(out_si, ".internal.selfref"))
+  out_snap <- serialize(out_si, NULL)
+  data.table::setorderv(dt_fx, "MgN", -1L)
+  expect_identical(serialize(out_si, NULL), out_snap)
+
+  restr <- whep::whep_carry_access(
+    .fixture_nat_destiny() |> dplyr::mutate(data_access = "restricted")
+  )
+  expect_equal(
+    whep::whep_data_access(whep:::.system_inputs(restr, "Cropland")),
+    "restricted"
+  )
+  expect_equal(
+    whep::whep_data_access(whep:::.system_level_uses(restr)),
+    "restricted"
+  )
+})
+
+test_that("multi-panel input-output builders load national destiny only once", {
+  skip_if_not_installed("ggplot2")
+  skip_if_not_installed("patchwork")
+  skip_if("package:patchwork" %in% search(), "patchwork is attached")
+
+  cnt <- new.env(parent = emptyenv())
+  cnt$n <- 0L
+  ex_df <- whep::create_n_nat_destiny(example = TRUE)
+  testthat::local_mocked_bindings(
+    create_n_nat_destiny = function(example = FALSE) {
+      cnt$n <- cnt$n + 1L
+      ex_df
+    }
+  )
+
+  whep::plot_input_output_four_panel(example = TRUE)
+  expect_equal(cnt$n, 1L)
+
+  cnt$n <- 0L
+  whep::plot_input_output_land_panel(example = TRUE)
+  expect_equal(cnt$n, 1L)
+})

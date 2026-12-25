@@ -95,33 +95,45 @@ run_typology_area_sensitivity <- function(
   baseline <- .uaa_key_panel(dplyr::ungroup(baseline))
   npp_ygpit <- npp_ygpit %||% whep_read_file("npp_ygpit")
 
-  baseline_uaa <- .attach_uaa_density(baseline, npp_ygpit)
+  known_keys <- data.table::setDT(list(
+    Year = as.double(baseline[["year"]]),
+    Province_name = baseline[["province_name"]],
+    reporting_polity_code = baseline[["reporting_polity_code"]]
+  ))
+  baseline_uaa <- .attach_uaa_density(
+    baseline,
+    npp_ygpit,
+    known_keys = known_keys
+  )
 
   area_bases <- list(whole_province = baseline, uaa = baseline_uaa)
+  base_typ <- baseline[["Typology_base"]]
+  base_th <- .typology_thresholds()
+  sources_tbl <- .literature_livestock_sources()
+  grid <- tidyr::expand_grid(sources_tbl, area_basis = names(area_bases))
 
-  tidyr::expand_grid(
-    .literature_livestock_sources(),
-    area_basis = names(area_bases)
-  ) |>
-    purrr::pmap(function(source, uaa_threshold, area_basis) {
-      th <- utils::modifyList(
-        .typology_thresholds(),
-        list(
-          livestock_density_int = uaa_threshold,
-          livestock_density_ext_lo = uaa_threshold,
-          livestock_density_ext_hi = uaa_threshold
-        )
-      )
-      result <- .classify_typology_base(area_bases[[area_basis]], th)
-      .compute_uaa_agreement(
-        baseline,
-        result,
-        source,
-        uaa_threshold,
-        area_basis
-      )
-    }) |>
-    purrr::list_rbind()
+  rows <- vector("list", nrow(grid))
+  for (i in seq_len(nrow(grid))) {
+    u_th <- grid[["uaa_threshold"]][[i]]
+    ab <- grid[["area_basis"]][[i]]
+    th <- base_th
+    th$livestock_density_int <- u_th
+    th$livestock_density_ext_lo <- u_th
+    th$livestock_density_ext_hi <- u_th
+    result <- .classify_typology_base(area_bases[[ab]], th)
+    rows[[i]] <- .compute_uaa_agreement_keyed(
+      base_typ,
+      result[["Typology_base"]],
+      grid[["source"]][[i]],
+      u_th,
+      ab
+    )
+  }
+  out <- tibble::new_tibble(
+    as.list(data.table::rbindlist(rows)),
+    nrow = nrow(grid)
+  )
+  whep_carry_access(out, baseline, npp_ygpit)
 }
 
 # --- Private helpers ---------------------------------------------------------
@@ -153,49 +165,105 @@ run_typology_area_sensitivity <- function(
 #' @return A tibble with `Year`, `reporting_polity_code`, `Area_ha_uaa`.
 #' @keywords internal
 #' @noRd
-.calculate_uaa_area <- function(npp_ygpit) {
+.calculate_uaa_area <- function(npp_ygpit, known_keys = NULL) {
   .uaa_require_columns(
     npp_ygpit,
     c("Year", "Province_name", "LandUse", "Area_ygpit_ha")
   )
-  if (anyNA(npp_ygpit$LandUse) || any(!nzchar(npp_ygpit$LandUse))) {
+  lu_col <- npp_ygpit[["LandUse"]]
+  if (anyNA(lu_col) || any(!nzchar(lu_col))) {
     cli::cli_abort(
       "UAA source rows require explicit land-use categories.",
       class = "whep_uaa_missing_support"
     )
   }
-  rows <- npp_ygpit |>
-    dplyr::filter(LandUse %in% c("Cropland", "Pasture_Shrubland", "Dehesa")) |>
-    .uaa_polity_rows() |>
-    dplyr::rename(year = Year)
-  if (
-    !is.numeric(rows$Area_ygpit_ha) ||
-      any(!is.finite(rows$Area_ygpit_ha) | rows$Area_ygpit_ha < 0)
-  ) {
+  keep <- which(lu_col %in% c("Cropland", "Pasture_Shrubland", "Dehesa"))
+  sub_cols <- intersect(
+    c("Year", "Province_name", "Area_ygpit_ha", "reporting_polity_code"),
+    names(npp_ygpit)
+  )
+  sub_lst <- lapply(sub_cols, function(nm) npp_ygpit[[nm]][keep])
+  names(sub_lst) <- sub_cols
+  rows <- tibble::new_tibble(sub_lst, nrow = length(keep)) |>
+    .uaa_polity_rows(known_keys = known_keys)
+
+  area_v <- rows[["Area_ygpit_ha"]]
+  if (!is.numeric(area_v) || any(!is.finite(area_v) | area_v < 0)) {
     cli::cli_abort(
       "UAA requires finite, non-negative supplied area values.",
       class = "whep_uaa_missing_support"
     )
   }
-  aliases <- rows |>
-    dplyr::summarise(
-      uaa_source_labels = dplyr::n_distinct(Province_name),
-      .by = c(year, reporting_polity_code)
-    ) |>
-    dplyr::filter(uaa_source_labels > 1L)
-  if (nrow(aliases) > 0L) {
+
+  if (nrow(rows) == 0L) {
+    empty <- tibble::tibble(
+      Year = rows[["Year"]][0L],
+      reporting_polity_code = character(0L),
+      Area_ha_uaa = double(0L)
+    )
+    return(whep_carry_access(empty, npp_ygpit))
+  }
+
+  dt <- data.table::setDT(list(
+    year = rows[["Year"]],
+    reporting_polity_code = rows[["reporting_polity_code"]],
+    Province_name = rows[["Province_name"]],
+    Area_ha_uaa = as.double(area_v)
+  ))
+  by_alias <- dt[,
+    lapply(.SD, sum),
+    by = c("year", "reporting_polity_code", "Province_name"),
+    .SDcols = "Area_ha_uaa"
+  ]
+  if (anyDuplicated(by_alias, by = c("year", "reporting_polity_code")) > 0L) {
+    cnt <- by_alias[,
+      list(uaa_source_labels = .N),
+      by = c("year", "reporting_polity_code")
+    ]
+    cnt <- cnt[cnt[["uaa_source_labels"]] > 1L, ]
+    aliases <- tibble::new_tibble(as.list(cnt), nrow = nrow(cnt))
     cli::cli_abort(
       "Multiple source aliases supply the same polity-year UAA.",
       class = "whep_uaa_duplicate_identity",
       unresolved = aliases
     )
   }
-  rows |>
-    dplyr::summarise(
-      Area_ha_uaa = sum(Area_ygpit_ha),
-      .by = c(year, reporting_polity_code)
-    ) |>
-    dplyr::rename(Year = year)
+
+  out <- tibble::new_tibble(
+    list(
+      Year = by_alias[["year"]],
+      reporting_polity_code = by_alias[["reporting_polity_code"]],
+      Area_ha_uaa = by_alias[["Area_ha_uaa"]]
+    ),
+    nrow = nrow(by_alias)
+  )
+  whep_carry_access(out, npp_ygpit)
+}
+
+.compute_uaa_agreement_keyed <- function(
+  base_typ,
+  res_typ,
+  source,
+  uaa_threshold,
+  area_basis
+) {
+  if (anyNA(base_typ) || anyNA(res_typ)) {
+    cli::cli_abort(
+      "Agreement requires complete classifications on identical polity-years.",
+      class = "whep_uaa_missing_support"
+    )
+  }
+  specialized <- c(
+    "Specialized livestock systems (intensive)",
+    "Specialized livestock systems (extensive)"
+  )
+  data.table::data.table(
+    source = source,
+    uaa_threshold = uaa_threshold,
+    area_basis = area_basis,
+    agreement_pct = mean(base_typ == res_typ) * 100,
+    n_specialized_livestock = sum(res_typ %in% specialized)
+  )
 }
 
 #' @title Agreement and specialized-livestock count for one source/basis -----
@@ -223,52 +291,47 @@ run_typology_area_sensitivity <- function(
   uaa_threshold,
   area_basis
 ) {
-  specialized <- c(
-    "Specialized livestock systems (intensive)",
-    "Specialized livestock systems (extensive)"
-  )
-
   baseline <- .uaa_key_panel(baseline)
   result <- .uaa_key_panel(result)
-  key <- c("year", "reporting_polity_code")
-  missing <- dplyr::anti_join(baseline, result, by = key)
-  extra <- dplyr::anti_join(result, baseline, by = key)
+
+  b_dt <- data.table::setDT(list(
+    year = as.double(baseline[["year"]]),
+    reporting_polity_code = baseline[["reporting_polity_code"]]
+  ))
+  r_dt <- data.table::setDT(list(
+    year = as.double(result[["year"]]),
+    reporting_polity_code = result[["reporting_polity_code"]]
+  ))
+  idx <- r_dt[
+    b_dt,
+    on = c("year", "reporting_polity_code"),
+    which = TRUE
+  ]
+  miss_mask <- is.na(idx)
+  has_extra <- nrow(r_dt) != nrow(b_dt) || any(miss_mask)
   if (
-    nrow(missing) > 0L ||
-      nrow(extra) > 0L ||
-      anyNA(baseline$Typology_base) ||
-      anyNA(result$Typology_base)
+    any(miss_mask) ||
+      has_extra ||
+      anyNA(baseline[["Typology_base"]]) ||
+      anyNA(result[["Typology_base"]])
   ) {
+    missing <- baseline[miss_mask, , drop = FALSE]
     cli::cli_abort(
       "Agreement requires complete classifications on identical polity-years.",
       class = "whep_uaa_missing_support",
       unresolved = missing
     )
   }
-  baseline |>
-    dplyr::select(year, reporting_polity_code, Typology_base) |>
-    dplyr::left_join(
-      dplyr::select(result, year, reporting_polity_code, Typology_base),
-      by = key,
-      relationship = "one-to-one",
-      suffix = c("_base", "_uaa")
-    ) |>
-    dplyr::summarise(
-      agreement_pct = mean(Typology_base_base == Typology_base_uaa) * 100,
-      n_specialized_livestock = sum(Typology_base_uaa %in% specialized)
-    ) |>
-    dplyr::mutate(
-      source = source,
-      uaa_threshold = uaa_threshold,
-      area_basis = area_basis
-    ) |>
-    dplyr::select(
-      source,
-      uaa_threshold,
-      area_basis,
-      agreement_pct,
-      n_specialized_livestock
-    )
+
+  row_dt <- .compute_uaa_agreement_keyed(
+    baseline[["Typology_base"]],
+    result[["Typology_base"]][idx],
+    source,
+    uaa_threshold,
+    area_basis
+  )
+  out <- tibble::new_tibble(as.list(row_dt), nrow = 1L)
+  whep_carry_access(out, baseline, result)
 }
 
 
@@ -285,22 +348,81 @@ run_typology_area_sensitivity <- function(
 # substitute identity: the pre-1927 Canary source territories remain subject
 # to whep-polities#741. Expose the unresolved observations instead of silently
 # classifying a missing denominator or matching historical names.
-.uaa_polity_rows <- function(rows) {
+.uaa_polity_rows <- function(rows, known_keys = NULL) {
   .uaa_require_columns(rows, c("Year", "Province_name"))
+  rows_in <- rows
+  if (data.table::is.data.table(rows)) {
+    rows <- tibble::new_tibble(
+      as.list(data.table::copy(rows)),
+      nrow = nrow(rows)
+    )
+  }
   supplied <- if (rlang::has_name(rows, "reporting_polity_code")) {
-    rows$reporting_polity_code
+    rows[["reporting_polity_code"]]
   }
-  rows <- .grafs_province_keys(rows)
-  invalid <- is.na(rows$reporting_polity_code)
+
+  prov <- rows[["Province_name"]]
+  yr <- rows[["Year"]]
+  if (
+    anyNA(prov) ||
+      any(!nzchar(prov)) ||
+      !is.numeric(yr) ||
+      any(!is.finite(yr)) ||
+      any(yr != floor(yr))
+  ) {
+    .grafs_province_keys(rows)
+  }
+
+  n_rows <- nrow(rows)
+  if (n_rows == 0L) {
+    rows[["reporting_polity_code"]] <- character(0L)
+    if (rlang::has_name(rows, "grafs_geography_key")) {
+      rows[["grafs_geography_key"]] <- NULL
+    }
+    return(whep_carry_access(rows, rows_in))
+  }
+
+  key_dt <- data.table::setDT(list(Year = as.double(yr), Province_name = prov))
+  uniq_dt <- unique(key_dt)
+  n_uniq <- nrow(uniq_dt)
+  uniq_rpc <- rep(NA_character_, n_uniq)
+  need_res <- seq_len(n_uniq)
+  if (!is.null(known_keys) && nrow(known_keys) > 0L) {
+    hit <- known_keys[uniq_dt, on = c("Year", "Province_name"), which = TRUE]
+    found <- !is.na(hit)
+    if (any(found)) {
+      uniq_rpc[found] <- known_keys[["reporting_polity_code"]][hit[found]]
+      need_res <- which(!found)
+    }
+  }
+  if (length(need_res) > 0L) {
+    miss_tbl <- tibble::new_tibble(
+      list(
+        Year = uniq_dt[["Year"]][need_res],
+        Province_name = uniq_dt[["Province_name"]][need_res]
+      ),
+      nrow = length(need_res)
+    )
+    miss_res <- .grafs_province_keys(miss_tbl)
+    uniq_rpc[need_res] <- miss_res[["reporting_polity_code"]]
+  }
+
+  idx <- uniq_dt[key_dt, on = c("Year", "Province_name"), which = TRUE]
+  resolved_rpc <- uniq_rpc[idx]
+
+  invalid <- is.na(resolved_rpc)
   if (!is.null(supplied)) {
-    invalid <- invalid |
-      is.na(supplied) |
-      supplied != rows$reporting_polity_code
+    invalid <- invalid | is.na(supplied) | supplied != resolved_rpc
   }
-  unresolved <- rows[invalid, ]
-  if (nrow(unresolved) > 0L) {
+  if (any(invalid)) {
+    rows[["reporting_polity_code"]] <- resolved_rpc
+    rows[["grafs_geography_key"]] <- dplyr::coalesce(
+      resolved_rpc,
+      paste0("unresolved:nitrogen-spain:", prov)
+    )
+    unresolved <- rows[invalid, , drop = FALSE]
     if (!is.null(supplied)) {
-      unresolved$supplied_polity_code <- supplied[invalid]
+      unresolved[["supplied_polity_code"]] <- supplied[invalid]
     }
     cli::cli_abort(
       "UAA sensitivity requires consistent, resolved dated polity identities.",
@@ -308,48 +430,70 @@ run_typology_area_sensitivity <- function(
       unresolved = unresolved
     )
   }
-  rows |> dplyr::select(-grafs_geography_key)
+  rows[["reporting_polity_code"]] <- resolved_rpc
+  if (rlang::has_name(rows, "grafs_geography_key")) {
+    rows[["grafs_geography_key"]] <- NULL
+  }
+  whep_carry_access(rows, rows_in)
 }
 
 .uaa_key_panel <- function(rows) {
   .uaa_require_columns(rows, c("year", "province_name", "Typology_base"))
+  typ <- rows[["Typology_base"]]
   if (
     nrow(rows) == 0L ||
-      anyNA(rows$Typology_base) ||
-      any(!nzchar(as.character(rows$Typology_base)))
+      anyNA(typ) ||
+      any(!nzchar(as.character(typ)))
   ) {
     cli::cli_abort(
       "Typology sensitivity requires a non-empty classified panel.",
       class = "whep_uaa_missing_support"
     )
   }
-  rows <- rows |>
-    dplyr::rename(Year = year, Province_name = province_name) |>
-    .uaa_polity_rows() |>
-    dplyr::rename(year = Year, province_name = Province_name)
-  duplicates <- rows |>
-    dplyr::count(year, reporting_polity_code) |>
-    dplyr::filter(n > 1L)
-  if (nrow(duplicates) > 0L) {
+  rows_in <- rows
+  if (data.table::is.data.table(rows)) {
+    rows <- tibble::new_tibble(
+      as.list(data.table::copy(rows)),
+      nrow = nrow(rows)
+    )
+  }
+  nms <- names(rows)
+  nms[nms == "year"] <- "Year"
+  nms[nms == "province_name"] <- "Province_name"
+  names(rows) <- nms
+  rows <- .uaa_polity_rows(rows)
+  nms <- names(rows)
+  nms[nms == "Year"] <- "year"
+  nms[nms == "Province_name"] <- "province_name"
+  names(rows) <- nms
+
+  k_dt <- data.table::setDT(list(
+    year = rows[["year"]],
+    reporting_polity_code = rows[["reporting_polity_code"]]
+  ))
+  if (anyDuplicated(k_dt) > 0L) {
+    cnt <- k_dt[, list(n = .N), by = c("year", "reporting_polity_code")]
+    cnt <- cnt[cnt[["n"]] > 1L, ]
+    data.table::setorderv(cnt, c("year", "reporting_polity_code"))
+    duplicates <- tibble::new_tibble(as.list(cnt), nrow = nrow(cnt))
     cli::cli_abort(
       "Typology panel has repeated dated polity identities.",
       class = "whep_uaa_duplicate_identity",
       unresolved = duplicates
     )
   }
-  rows
+  whep_carry_access(rows, rows_in)
 }
 
-.attach_uaa_density <- function(baseline, npp_ygpit) {
+.attach_uaa_density <- function(baseline, npp_ygpit, known_keys = NULL) {
   .uaa_require_columns(baseline, c("LU_total", "Livestock_density"))
+  lu_v <- baseline[["LU_total"]]
+  ld_v <- baseline[["Livestock_density"]]
   if (
-    !is.numeric(baseline$LU_total) ||
-      any(!is.finite(baseline$LU_total) | baseline$LU_total < 0) ||
-      !is.numeric(baseline$Livestock_density) ||
-      any(
-        !is.finite(baseline$Livestock_density) |
-          baseline$Livestock_density < 0
-      )
+    !is.numeric(lu_v) ||
+      any(!is.finite(lu_v) | lu_v < 0) ||
+      !is.numeric(ld_v) ||
+      any(!is.finite(ld_v) | ld_v < 0)
   ) {
     cli::cli_abort(
       "Sensitivity requires finite, non-negative livestock indicators.",
@@ -357,33 +501,44 @@ run_typology_area_sensitivity <- function(
     )
   }
   .uaa_require_columns(npp_ygpit, "Year")
+  npp_yr <- npp_ygpit[["Year"]]
   if (
-    !is.numeric(npp_ygpit$Year) ||
-      any(!is.finite(npp_ygpit$Year)) ||
-      any(npp_ygpit$Year != floor(npp_ygpit$Year))
+    !is.numeric(npp_yr) ||
+      any(!is.finite(npp_yr)) ||
+      any(npp_yr != floor(npp_yr))
   ) {
     cli::cli_abort(
       "UAA source years must be supplied finite integers.",
       class = "whep_grafs_geography"
     )
   }
-  area <- npp_ygpit |>
-    dplyr::filter(Year %in% baseline$year) |>
-    .calculate_uaa_area()
-  result <- baseline |>
-    dplyr::left_join(
-      area,
-      by = c("year" = "Year", "reporting_polity_code"),
-      relationship = "one-to-one"
-    )
-  unresolved <- result |>
-    dplyr::filter(!is.finite(Area_ha_uaa) | Area_ha_uaa <= 0)
-  if (nrow(unresolved) > 0L) {
+
+  keep_yr <- which(npp_yr %in% baseline[["year"]])
+  npp_sub <- npp_ygpit[keep_yr, , drop = FALSE]
+  area <- .calculate_uaa_area(npp_sub, known_keys = known_keys)
+
+  b_dt <- data.table::setDT(list(
+    year = as.double(baseline[["year"]]),
+    reporting_polity_code = baseline[["reporting_polity_code"]]
+  ))
+  a_dt <- data.table::setDT(list(
+    year = as.double(area[["Year"]]),
+    reporting_polity_code = area[["reporting_polity_code"]]
+  ))
+  idx <- a_dt[b_dt, on = c("year", "reporting_polity_code"), which = TRUE]
+  area_uaa <- area[["Area_ha_uaa"]][idx]
+
+  result <- baseline
+  result[["Area_ha_uaa"]] <- area_uaa
+  bad <- !is.finite(area_uaa) | area_uaa <= 0
+  if (any(bad)) {
+    unresolved <- result[bad, , drop = FALSE]
     cli::cli_abort(
       "Every classified polity-year requires supplied positive UAA.",
       class = "whep_uaa_missing_support",
       unresolved = unresolved
     )
   }
-  result |> dplyr::mutate(Livestock_density = LU_total / Area_ha_uaa)
+  result[["Livestock_density"]] <- lu_v / area_uaa
+  whep_carry_access(result, baseline, npp_ygpit)
 }

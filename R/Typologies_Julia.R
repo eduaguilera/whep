@@ -83,11 +83,6 @@ create_typologies_grafs_spain <- function(
   # Calculate cropland productivity
   cropland_productivity <- .aggregate_crop_productivity(data$NPP_ygpit)
 
-  # Aggregate feed from semi natural agroecosystems
-  semi_natural_feed <- .aggregate_semi_nat_feed_mgn(data$GRAFS_Prod_Destiny_git)
-
-  cropland_feed <- .aggregate_cropland_feed_mgn(data$GRAFS_Prod_Destiny_git)
-
   # Calculate feed share (semi_natural feed / total feed)
   feed_share <- .calculate_semi_nat_feed_share(data$GRAFS_Prod_Destiny_git)
 
@@ -228,40 +223,88 @@ create_typologies_grafs_spain <- function(
 .grafs_prod_destiny_legacy <- function(
   prod_destiny = create_n_prov_destiny()
 ) {
-  legacy_destiny <- c(
-    population_food = "Food",
+  req_cols <- c(
+    "province_name",
+    "year",
+    "item",
+    "irrig_cat",
+    "box",
+    "origin",
+    "destiny",
+    "mg_n"
+  )
+  if (!all(rlang::has_name(prod_destiny, req_cols))) {
+    .rename_destiny_pascal(prod_destiny)
+  }
+
+  legacy_keys <- c(
+    "population_food",
     # population_food_inedible is the remainder .split_food_inedible_loss()
     # (n_prov_destiny.R) split out of population_food; the legacy vocabulary
     # predates that split, so fold it back into "Food" or it would be
-    # silently dropped by the names(legacy_destiny) filter below.
-    population_food_inedible = "Food",
-    population_other_uses = "Other_uses",
-    livestock_rum = "Feed",
-    livestock_mono = "Feed",
-    export = "Export"
+    # silently dropped by the filter below.
+    "population_food_inedible",
+    "population_other_uses",
+    "livestock_rum",
+    "livestock_mono",
+    "export"
   )
+  legacy_vals <- c("Food", "Food", "Other_uses", "Feed", "Feed", "Export")
 
-  flows <- prod_destiny |>
-    .rename_destiny_pascal() |>
-    dplyr::filter(Destiny %in% names(legacy_destiny)) |>
-    dplyr::mutate(
-      Box = dplyr::if_else(
-        Box == "semi_natural_agroecosystems",
-        "Semi_natural_agroecosystems",
-        Box
-      )
+  d_idx <- match(prod_destiny[["destiny"]], legacy_keys)
+  keep <- which(!is.na(d_idx))
+  if (length(keep) == 0L) {
+    empty <- tibble::tibble(
+      Year = prod_destiny[["year"]][0L],
+      Province_name = prod_destiny[["province_name"]][0L],
+      Item = prod_destiny[["item"]][0L],
+      Box = character(0L),
+      Destiny = character(0L),
+      MgN = prod_destiny[["mg_n"]][0L]
     )
+    return(whep_carry_access(empty, prod_destiny))
+  }
 
-  dplyr::bind_rows(
-    flows |> dplyr::mutate(Destiny = unname(legacy_destiny[Destiny])),
-    flows |>
-      dplyr::filter(Origin == "Outside") |>
-      dplyr::mutate(Destiny = "Import")
-  ) |>
-    dplyr::summarise(
-      MgN = sum(MgN, na.rm = TRUE),
-      .by = c("Year", "Province_name", "Item", "Box", "Destiny")
-    )
+  yr <- prod_destiny[["year"]][keep]
+  prov <- prod_destiny[["province_name"]][keep]
+  itm <- prod_destiny[["item"]][keep]
+  bx <- prod_destiny[["box"]][keep]
+  semi_mask <- !is.na(bx) & bx == "semi_natural_agroecosystems"
+  if (any(semi_mask)) {
+    bx[semi_mask] <- "Semi_natural_agroecosystems"
+  }
+  orig <- prod_destiny[["origin"]][keep]
+  mgn <- prod_destiny[["mg_n"]][keep]
+  dest <- legacy_vals[d_idx[keep]]
+
+  out_idx <- which(!is.na(orig) & orig == "Outside")
+  n_out <- length(out_idx)
+  dt <- if (n_out > 0L) {
+    data.table::setDT(list(
+      Year = c(yr, yr[out_idx]),
+      Province_name = c(prov, prov[out_idx]),
+      Item = c(itm, itm[out_idx]),
+      Box = c(bx, bx[out_idx]),
+      Destiny = c(dest, rep.int("Import", n_out)),
+      MgN = c(mgn, mgn[out_idx])
+    ))
+  } else {
+    data.table::setDT(list(
+      Year = yr,
+      Province_name = prov,
+      Item = itm,
+      Box = bx,
+      Destiny = dest,
+      MgN = mgn
+    ))
+  }
+
+  agg <- dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c("Year", "Province_name", "Item", "Box", "Destiny"),
+    .SDcols = "MgN"
+  ]
+  .typo_dt_to_tbl(agg, prod_destiny)
 }
 
 #' @title Prepare LU coefficients with Livestock_cat mapping -------------------
@@ -275,9 +318,10 @@ create_typologies_grafs_spain <- function(
 #' @keywords internal
 #' @noRd
 .prepare_lu_coefs <- function(livestock_units_df) {
-  livestock_units_df |>
-    dplyr::select(Livestock_cat, Animal_class, LU_head) |>
-    dplyr::distinct()
+  cols <- c("Livestock_cat", "Animal_class", "LU_head")
+  dt <- .typo_slice_dt(livestock_units_df, cols)
+  out <- unique(dt)
+  .typo_dt_to_tbl(out, livestock_units_df)
 }
 
 #' @title Calculate LU_total per row -------------------------------------------
@@ -290,20 +334,60 @@ create_typologies_grafs_spain <- function(
 #' @keywords internal
 #' @noRd
 .calculate_lu_totals <- function(livestock_df, lu_coefs_df) {
-  livestock_df |>
-    dplyr::select(Year, Province_name, Livestock_cat, Stock_Number) |>
-    dplyr::left_join(lu_coefs_df, by = "Livestock_cat") |>
-    dplyr::mutate(LU_total = Stock_Number * LU_head) |>
-    dplyr::select(
-      Year,
-      Province_name,
-      Livestock_cat,
-      Animal_class,
-      Stock_Number,
-      LU_head,
-      LU_total
-    ) |>
-    dplyr::distinct()
+  base_cols <- c("Year", "Province_name", "Livestock_cat", "Stock_Number")
+  dt <- unique(.typo_slice_dt(livestock_df, base_cols))
+  if (nrow(dt) == 0L) {
+    empty <- tibble::tibble(
+      Year = livestock_df[["Year"]][0L],
+      Province_name = livestock_df[["Province_name"]][0L],
+      Livestock_cat = livestock_df[["Livestock_cat"]][0L],
+      Animal_class = lu_coefs_df[["Animal_class"]][0L],
+      Stock_Number = livestock_df[["Stock_Number"]][0L],
+      LU_head = lu_coefs_df[["LU_head"]][0L],
+      LU_total = double(0L)
+    )
+    return(whep_carry_access(empty, livestock_df, lu_coefs_df))
+  }
+
+  coef_dt <- unique(.typo_slice_dt(
+    lu_coefs_df,
+    c("Livestock_cat", "Animal_class", "LU_head")
+  ))
+  if (anyDuplicated(coef_dt[["Livestock_cat"]]) == 0L) {
+    m <- match(dt[["Livestock_cat"]], coef_dt[["Livestock_cat"]])
+    out <- tibble::new_tibble(
+      list(
+        Year = dt[["Year"]],
+        Province_name = dt[["Province_name"]],
+        Livestock_cat = dt[["Livestock_cat"]],
+        Animal_class = coef_dt[["Animal_class"]][m],
+        Stock_Number = dt[["Stock_Number"]],
+        LU_head = coef_dt[["LU_head"]][m],
+        LU_total = dt[["Stock_Number"]] * coef_dt[["LU_head"]][m]
+      ),
+      nrow = nrow(dt)
+    )
+    return(whep_carry_access(out, livestock_df, lu_coefs_df))
+  }
+
+  joined <- coef_dt[dt, on = "Livestock_cat", allow.cartesian = TRUE]
+  data.table::set(
+    joined,
+    j = "LU_total",
+    value = joined[["Stock_Number"]] * joined[["LU_head"]]
+  )
+  out_cols <- c(
+    "Year",
+    "Province_name",
+    "Livestock_cat",
+    "Animal_class",
+    "Stock_Number",
+    "LU_head",
+    "LU_total"
+  )
+  data.table::setcolorder(joined, out_cols)
+  joined <- unique(joined)
+  .typo_dt_to_tbl(joined, livestock_df, lu_coefs_df)
 }
 
 #' @title Aggregate LU_total ---------------------------------------------------
@@ -317,18 +401,11 @@ create_typologies_grafs_spain <- function(
 #' @keywords internal
 #' @noRd
 .aggregate_lu_totals <- function(lu_detailed_df) {
-  lu_aggregated <- lu_detailed_df |>
-    dplyr::group_by(Year, Province_name) |>
-    dplyr::summarise(
-      LU_total = sum(
-        LU_total,
-        na.rm = TRUE
-      ),
-      .groups = "drop"
-    ) |>
-    dplyr::arrange(Year, Province_name)
-
-  lu_aggregated
+  .typo_sum_by(
+    lu_detailed_df,
+    by_cols = c("Year", "Province_name"),
+    sum_cols = "LU_total"
+  )
 }
 
 #' @title Aggregate Area AA ----------------------------------------------------
@@ -341,15 +418,12 @@ create_typologies_grafs_spain <- function(
 #' @keywords internal
 #' @noRd
 .aggregate_area_aa <- function(npp_df) {
-  npp_df |>
-    dplyr::group_by(Year, Province_name) |>
-    dplyr::summarise(
-      Area_ha = sum(
-        Area_ygpit_ha,
-        na.rm = TRUE
-      ),
-      .groups = "drop"
-    )
+  .typo_sum_by(
+    npp_df,
+    by_cols = c("Year", "Province_name"),
+    sum_cols = "Area_ygpit_ha",
+    out_names = "Area_ha"
+  )
 }
 
 #' @title Calculate livestock density ------------------------------------------
@@ -362,11 +436,21 @@ create_typologies_grafs_spain <- function(
 #' @keywords internal
 #' @noRd
 .calculate_livestock_density <- function(lu_totals_df, area_df) {
-  lu_totals_df |>
-    dplyr::left_join(area_df, by = c("Year", "Province_name")) |>
-    dplyr::mutate(Livestock_density = LU_total / Area_ha) |>
-    dplyr::select(Year, Province_name, LU_total, Area_ha, Livestock_density) |>
-    dplyr::arrange(Year, Province_name)
+  by_cols <- c("Year", "Province_name")
+  x_dt <- .typo_slice_dt(lu_totals_df, c(by_cols, "LU_total"))
+  y_dt <- .typo_slice_dt(area_df, c(by_cols, "Area_ha"))
+  joined <- .typo_dt_left_join(x_dt, y_dt, by_cols)
+  data.table::set(
+    joined,
+    j = "Livestock_density",
+    value = joined[["LU_total"]] / joined[["Area_ha"]]
+  )
+  data.table::setcolorder(
+    joined,
+    c("Year", "Province_name", "LU_total", "Area_ha", "Livestock_density")
+  )
+  data.table::setorderv(joined, by_cols)
+  .typo_dt_to_tbl(joined, lu_totals_df, area_df)
 }
 
 #' @title Aggregate Productivity for Cropland ----------------------------------
@@ -379,20 +463,30 @@ create_typologies_grafs_spain <- function(
 #' @keywords internal
 #' @noRd
 .aggregate_crop_productivity <- function(npp_df) {
-  cropland_prod <- npp_df |>
-    dplyr::filter(LandUse == "Cropland") |>
-    dplyr::group_by(Year, Province_name) |>
-    dplyr::summarise(
-      Prod_MgN_total = sum(Prod_MgN, na.rm = TRUE),
-      Area_ha_cropland = sum(Area_ygpit_ha, na.rm = TRUE),
-      .groups = "drop"
-    ) |>
-    dplyr::mutate(
-      Productivity_kgN_ha = Prod_MgN_total / Area_ha_cropland * 1000
-    ) |>
-    dplyr::arrange(Year, Province_name)
-
-  cropland_prod
+  lu <- npp_df[["LandUse"]]
+  keep <- which(!is.na(lu) & lu == "Cropland")
+  dt <- .typo_slice_dt(
+    npp_df,
+    c("Year", "Province_name", "Prod_MgN", "Area_ygpit_ha"),
+    keep = keep
+  )
+  agg <- dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c("Year", "Province_name"),
+    .SDcols = c("Prod_MgN", "Area_ygpit_ha")
+  ]
+  data.table::setnames(
+    agg,
+    c("Prod_MgN", "Area_ygpit_ha"),
+    c("Prod_MgN_total", "Area_ha_cropland")
+  )
+  data.table::set(
+    agg,
+    j = "Productivity_kgN_ha",
+    value = agg[["Prod_MgN_total"]] / agg[["Area_ha_cropland"]] * 1000
+  )
+  data.table::setorderv(agg, c("Year", "Province_name"))
+  .typo_dt_to_tbl(agg, npp_df)
 }
 
 #' @title Aggregate Feed from Semi natural agroecosystems for Grassland > 60%
@@ -406,16 +500,21 @@ create_typologies_grafs_spain <- function(
 #' @keywords internal
 #' @noRd
 .aggregate_semi_nat_feed_mgn <- function(df) {
-  df |>
-    dplyr::filter(Box == "Semi_natural_agroecosystems", Destiny == "Feed") |>
-    dplyr::group_by(Year, Province_name) |>
-    dplyr::summarise(
-      Semi_nat_feed_MgN = sum(
-        MgN,
-        na.rm = TRUE
-      ),
-      .groups = "drop"
-    )
+  bx <- df[["Box"]]
+  ds <- df[["Destiny"]]
+  keep <- which(
+    !is.na(bx) &
+      bx == "Semi_natural_agroecosystems" &
+      !is.na(ds) &
+      ds == "Feed"
+  )
+  .typo_sum_by(
+    df,
+    by_cols = c("Year", "Province_name"),
+    sum_cols = "MgN",
+    out_names = "Semi_nat_feed_MgN",
+    keep = keep
+  )
 }
 
 #' @title Aggregate Feed from Cropland ----------------------------------------
@@ -428,16 +527,18 @@ create_typologies_grafs_spain <- function(
 #' @keywords internal
 #' @noRd
 .aggregate_cropland_feed_mgn <- function(df) {
-  df |>
-    dplyr::filter(Box == "Cropland", Destiny == "Feed") |>
-    dplyr::group_by(Year, Province_name) |>
-    dplyr::summarise(
-      Cropland_feed_MgN = sum(
-        MgN,
-        na.rm = TRUE
-      ),
-      .groups = "drop"
-    )
+  bx <- df[["Box"]]
+  ds <- df[["Destiny"]]
+  keep <- which(
+    !is.na(bx) & bx == "Cropland" & !is.na(ds) & ds == "Feed"
+  )
+  .typo_sum_by(
+    df,
+    by_cols = c("Year", "Province_name"),
+    sum_cols = "MgN",
+    out_names = "Cropland_feed_MgN",
+    keep = keep
+  )
 }
 
 #' Aggregate total feed from all boxes (Feed destiny) -------------------------
@@ -449,20 +550,21 @@ create_typologies_grafs_spain <- function(
 #' @keywords internal
 #' @noRd
 .aggregate_total_feed_mgn <- function(df) {
-  df |>
-    dplyr::filter(
-      Destiny == "Feed",
-      Box %in% c("Semi_natural_agroecosystems", "Cropland")
-    ) |>
-    dplyr::group_by(Year, Province_name) |>
-    dplyr::summarise(
-      Total_feed_MgN = sum(
-        MgN,
-        na.rm = TRUE
-      ),
-      .groups = "drop"
-    ) |>
-    dplyr::arrange(Year, Province_name)
+  bx <- df[["Box"]]
+  ds <- df[["Destiny"]]
+  keep <- which(
+    !is.na(ds) &
+      ds == "Feed" &
+      !is.na(bx) &
+      (bx == "Semi_natural_agroecosystems" | bx == "Cropland")
+  )
+  .typo_sum_by(
+    df,
+    by_cols = c("Year", "Province_name"),
+    sum_cols = "MgN",
+    out_names = "Total_feed_MgN",
+    keep = keep
+  )
 }
 
 #' @title Calculate Feed share (between semi natural agroecosystems and total
@@ -476,23 +578,42 @@ create_typologies_grafs_spain <- function(
 #' @keywords internal
 #' @noRd
 .calculate_semi_nat_feed_share <- function(df) {
-  total_feed <- .aggregate_total_feed_mgn(df)
-  semi_nat_feed <- .aggregate_semi_nat_feed_mgn(df)
+  bx <- df[["Box"]]
+  ds <- df[["Destiny"]]
+  is_semi <- !is.na(bx) & bx == "Semi_natural_agroecosystems"
+  keep <- which(
+    !is.na(ds) & ds == "Feed" & (is_semi | (!is.na(bx) & bx == "Cropland"))
+  )
+  if (length(keep) == 0L) {
+    empty <- tibble::tibble(
+      Year = df[["Year"]][0L],
+      Province_name = df[["Province_name"]][0L],
+      Total_feed_MgN = double(0L),
+      Semi_nat_feed_MgN = double(0L),
+      Semi_nat_share = double(0L)
+    )
+    return(whep_carry_access(empty, df))
+  }
 
-  dplyr::left_join(
-    total_feed,
-    semi_nat_feed,
-    by = c("Year", "Province_name")
-  ) |>
-    dplyr::mutate(
-      Semi_nat_feed_MgN = ifelse(
-        is.na(Semi_nat_feed_MgN),
-        0,
-        Semi_nat_feed_MgN
-      ),
-      Semi_nat_share = Semi_nat_feed_MgN / Total_feed_MgN
-    ) |>
-    dplyr::arrange(Year, Province_name)
+  mgn <- as.double(df[["MgN"]][keep])
+  dt <- data.table::setDT(list(
+    Year = df[["Year"]][keep],
+    Province_name = df[["Province_name"]][keep],
+    Total_feed_MgN = mgn,
+    Semi_nat_feed_MgN = data.table::fifelse(is_semi[keep], mgn, NA_real_)
+  ))
+  agg <- dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c("Year", "Province_name"),
+    .SDcols = c("Total_feed_MgN", "Semi_nat_feed_MgN")
+  ]
+  data.table::set(
+    agg,
+    j = "Semi_nat_share",
+    value = agg[["Semi_nat_feed_MgN"]] / agg[["Total_feed_MgN"]]
+  )
+  data.table::setorderv(agg, c("Year", "Province_name"))
+  .typo_dt_to_tbl(agg, df)
 }
 
 #' @title Calculate feed domestic supply ---------------------------------------
@@ -506,23 +627,25 @@ create_typologies_grafs_spain <- function(
 #' @keywords internal
 #' @noRd
 .calculate_feed_domest_supply <- function(grafs_df, lu_df) {
-  domestic_feed <- grafs_df |>
-    dplyr::filter(Destiny == "Feed") |>
-    dplyr::group_by(Year, Province_name) |>
-    dplyr::summarise(
-      Domestic_feed_MgN = sum(
-        MgN,
-        na.rm = TRUE
-      ),
-      .groups = "drop"
-    )
+  ds <- grafs_df[["Destiny"]]
+  keep <- which(!is.na(ds) & ds == "Feed")
+  by_cols <- c("Year", "Province_name")
+  dom_dt <- .typo_slice_dt(grafs_df, c(by_cols, "MgN"), keep = keep)
+  dom_agg <- dom_dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = by_cols,
+    .SDcols = "MgN"
+  ]
+  data.table::setnames(dom_agg, "MgN", "Domestic_feed_MgN")
+  data.table::setorderv(dom_agg, by_cols)
 
-  # Add LU_total for use in further steps
-  domestic_feed |>
-    dplyr::left_join(
-      lu_df |> dplyr::select(Year, Province_name, LU_total),
-      by = c("Year", "Province_name")
-    )
+  lu_sub <- .typo_slice_dt(lu_df, c(by_cols, "LU_total"))
+  joined <- .typo_dt_left_join(dom_agg, lu_sub, by_cols)
+  data.table::setcolorder(
+    joined,
+    c("Year", "Province_name", "Domestic_feed_MgN", "LU_total")
+  )
+  .typo_dt_to_tbl(joined, grafs_df, lu_df)
 }
 
 #' @title Calculate feed import per province -----------------------------------
@@ -536,37 +659,42 @@ create_typologies_grafs_spain <- function(
 #' @keywords internal
 #' @noRd
 .calculate_feed_import_share <- function(feed_df, lu_df) {
-  feed_filtered <- feed_df |>
-    dplyr::filter(Element == "Import", Destiny == "Feed") |>
-    dplyr::group_by(Year) |>
-    dplyr::summarise(
-      Total_feed_import = sum(
-        Value_destiny,
-        na.rm = TRUE
-      ),
-      .groups = "drop"
-    )
+  el <- feed_df[["Element"]]
+  ds <- feed_df[["Destiny"]]
+  keep <- which(
+    !is.na(el) & el == "Import" & !is.na(ds) & ds == "Feed"
+  )
+  f_dt <- .typo_slice_dt(feed_df, c("Year", "Value_destiny"), keep = keep)
+  f_agg <- f_dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = "Year",
+    .SDcols = "Value_destiny"
+  ]
 
-  total_lu_spain <- lu_df |>
-    dplyr::group_by(Year) |>
-    dplyr::summarise(
-      LU_total_spain = sum(
-        LU_total,
-        na.rm = TRUE
-      ),
-      .groups = "drop"
-    )
+  lu_dt <- .typo_slice_dt(lu_df, c("Year", "Province_name", "LU_total"))
+  lu_yr <- lu_dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = "Year",
+    .SDcols = "LU_total"
+  ]
 
-  lu_with_share <- lu_df |>
-    dplyr::left_join(total_lu_spain, by = "Year") |>
-    dplyr::mutate(LU_share = LU_total / LU_total_spain)
+  yr_vec <- lu_dt[["Year"]]
+  m_lu <- match(yr_vec, lu_yr[["Year"]])
+  m_imp <- match(yr_vec, f_agg[["Year"]])
+  lu_share <- lu_dt[["LU_total"]] / lu_yr[["LU_total"]][m_lu]
+  feed_imp <- lu_share * f_agg[["Value_destiny"]][m_imp]
 
-  feed_import_by_province <- lu_with_share |>
-    dplyr::left_join(feed_filtered, by = "Year") |>
-    dplyr::mutate(Feed_import_MgN = LU_share * Total_feed_import) |>
-    dplyr::select(Year, Province_name, LU_total, LU_share, Feed_import_MgN)
-
-  feed_import_by_province
+  out <- tibble::new_tibble(
+    list(
+      Year = yr_vec,
+      Province_name = lu_dt[["Province_name"]],
+      LU_total = lu_dt[["LU_total"]],
+      LU_share = lu_share,
+      Feed_import_MgN = feed_imp
+    ),
+    nrow = nrow(lu_dt)
+  )
+  whep_carry_access(out, feed_df, lu_df)
 }
 
 #' @title Calculate feed share of imported/consumed feed -----------------------
@@ -584,29 +712,33 @@ create_typologies_grafs_spain <- function(
   # Both inputs carry LU_total, derived from the same aggregated LU table, so
   # joining them unsuffixed would produce LU_total.x / LU_total.y and the
   # select() below would find no LU_total at all. Keep the import-side copy.
-  feed_import_by_province |>
-    dplyr::left_join(
-      domestic_feed_by_province |> dplyr::select(-dplyr::any_of("LU_total")),
-      by = c("Year", "Province_name")
-    ) |>
-    dplyr::mutate(
-      Total_feed_MgN = Domestic_feed_MgN + Feed_import_MgN,
-      Imported_feed_share = Feed_import_MgN / Total_feed_MgN,
-      Imported_feed_share = ifelse(
-        is.nan(Imported_feed_share),
-        NA,
-        Imported_feed_share
-      )
-    ) |>
-    dplyr::select(
-      Year,
-      Province_name,
-      LU_total = LU_total,
-      Feed_import_MgN,
-      Domestic_feed_MgN,
-      Total_feed_MgN,
-      Imported_feed_share
-    )
+  by_cols <- c("Year", "Province_name")
+  x_dt <- .typo_slice_dt(
+    feed_import_by_province,
+    c(by_cols, "LU_total", "Feed_import_MgN")
+  )
+  y_dt <- .typo_slice_dt(
+    domestic_feed_by_province,
+    c(by_cols, "Domestic_feed_MgN")
+  )
+  joined <- .typo_dt_left_join(x_dt, y_dt, by_cols)
+  tot <- joined[["Domestic_feed_MgN"]] + joined[["Feed_import_MgN"]]
+  share <- joined[["Feed_import_MgN"]] / tot
+  share[is.nan(share)] <- NA_real_
+
+  out <- tibble::new_tibble(
+    list(
+      Year = joined[["Year"]],
+      Province_name = joined[["Province_name"]],
+      LU_total = joined[["LU_total"]],
+      Feed_import_MgN = joined[["Feed_import_MgN"]],
+      Domestic_feed_MgN = joined[["Domestic_feed_MgN"]],
+      Total_feed_MgN = tot,
+      Imported_feed_share = share
+    ),
+    nrow = nrow(joined)
+  )
+  whep_carry_access(out, feed_import_by_province, domestic_feed_by_province)
 }
 
 #' @title Assign Typologies and optionally plot map----------------------------
@@ -630,34 +762,42 @@ create_typologies_grafs_spain <- function(
   sf_provinces,
   year
 ) {
-  typologies <- livestock_density |>
+  joined_all <- livestock_density |>
     dplyr::inner_join(productivity, by = c("Year", "Province_name")) |>
     dplyr::inner_join(semi_nat_share, by = c("Year", "Province_name")) |>
-    dplyr::inner_join(imported_feed_share, by = c("Year", "Province_name")) |>
-    dplyr::filter(Year == year) |>
-    dplyr::mutate(
-      Typologie = dplyr::case_when(
-        Livestock_density < 0.4 &
-          Productivity_kgN_ha > 60 ~
-          "Specialized cropping system",
-        Livestock_density < 0.4 &
-          Productivity_kgN_ha <= 60 ~
-          "Extensive cropping system",
-        Livestock_density >= 0.4 &
-          Semi_nat_share > 0.6 ~
-          "Extensive mixed crop-livestock system",
-        Livestock_density >= 0.4 &
-          Semi_nat_share <= 0.6 &
-          Imported_feed_share < 0.5 ~
-          "Intensive mixed crop-livestock system",
-        Livestock_density >= 0.4 &
-          Semi_nat_share <= 0.6 &
-          Imported_feed_share >= 0.5 ~
-          "Specialized livestock-farming system",
-        TRUE ~ NA_character_
-      )
-    ) |>
-    dplyr::select(Province_name, Typologie)
+    dplyr::inner_join(imported_feed_share, by = c("Year", "Province_name"))
+
+  ld <- joined_all[["Livestock_density"]]
+  prod <- joined_all[["Productivity_kgN_ha"]]
+  sn <- joined_all[["Semi_nat_share"]]
+  imp <- joined_all[["Imported_feed_share"]]
+  typ_vec <- data.table::fcase(
+    ld < 0.4 & prod > 60                    ,
+    "Specialized cropping system"           ,
+    ld < 0.4 & prod <= 60                   ,
+    "Extensive cropping system"             ,
+    ld >= 0.4 & sn > 0.6                    ,
+    "Extensive mixed crop-livestock system" ,
+    ld >= 0.4 & sn <= 0.6 & imp < 0.5       ,
+    "Intensive mixed crop-livestock system" ,
+    ld >= 0.4 & sn <= 0.6 & imp >= 0.5      ,
+    "Specialized livestock-farming system"  ,
+    default = NA_character_
+  )
+
+  yr_col <- joined_all[["Year"]]
+  prov_col <- joined_all[["Province_name"]]
+  keep_yr <- !is.na(yr_col) & yr_col == year
+  typologies <- whep_carry_access(
+    tibble::new_tibble(
+      list(
+        Province_name = prov_col[keep_yr],
+        Typologie = typ_vec[keep_yr]
+      ),
+      nrow = sum(keep_yr)
+    ),
+    joined_all
+  )
 
   sf_provinces_filtered <- sf_provinces |>
     dplyr::rename(Province_name = name) |>
@@ -681,39 +821,80 @@ create_typologies_grafs_spain <- function(
     ) +
     ggplot2::theme_minimal()
 
-  # Typologies for each year as a dataset
-  typologies_all_years <- livestock_density |>
-    dplyr::inner_join(productivity, by = c("Year", "Province_name")) |>
-    dplyr::inner_join(semi_nat_share, by = c("Year", "Province_name")) |>
-    dplyr::inner_join(imported_feed_share, by = c("Year", "Province_name")) |>
-    dplyr::mutate(
-      Typologie = dplyr::case_when(
-        Livestock_density < 0.4 &
-          Productivity_kgN_ha > 60 ~
-          "Specialized cropping system",
-        Livestock_density < 0.4 &
-          Productivity_kgN_ha <= 60 ~
-          "Extensive cropping system",
-        Livestock_density >= 0.4 &
-          Semi_nat_share > 0.6 ~
-          "Extensive mixed crop-livestock system",
-        Livestock_density >= 0.4 &
-          Semi_nat_share <= 0.6 &
-          Imported_feed_share < 0.5 ~
-          "Intensive mixed crop-livestock system",
-        Livestock_density >= 0.4 &
-          Semi_nat_share <= 0.6 &
-          Imported_feed_share >= 0.5 ~
-          "Specialized livestock-farming system",
-        TRUE ~ NA_character_
-      )
-    ) |>
-    dplyr::select(Year, Province_name, Typologie) |>
-    dplyr::arrange(Year, Province_name)
+  all_dt <- data.table::setDT(list(
+    Year = data.table::copy(yr_col),
+    Province_name = data.table::copy(prov_col),
+    Typologie = typ_vec
+  ))
+  data.table::setorderv(all_dt, c("Year", "Province_name"))
+  typologies_all_years <- .typo_dt_to_tbl(all_dt, joined_all)
 
   list(
     Typologies = typologies,
     Typologies_map = map,
     Typologies_all_years = typologies_all_years
   )
+}
+
+# Shared data.table helpers for Spanish typology modules -----------------------
+
+.typo_dt_to_tbl <- function(dt, ...) {
+  out <- tibble::new_tibble(as.list(dt), nrow = nrow(dt))
+  whep_carry_access(out, ...)
+}
+
+.typo_slice_dt <- function(df, cols, keep = NULL) {
+  if (is.null(keep)) {
+    if (data.table::is.data.table(df)) {
+      return(data.table::copy(df[, cols, with = FALSE]))
+    }
+    return(data.table::setDT(as.list(df)[cols]))
+  }
+  lst <- lapply(cols, function(nm) df[[nm]][keep])
+  names(lst) <- cols
+  data.table::setDT(lst)
+}
+
+.typo_sum_by <- function(
+  df,
+  by_cols,
+  sum_cols,
+  out_names = sum_cols,
+  keep = NULL,
+  sort_by = by_cols
+) {
+  dt <- .typo_slice_dt(df, c(by_cols, sum_cols), keep = keep)
+  agg <- dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = by_cols,
+    .SDcols = sum_cols
+  ]
+  if (!identical(sum_cols, out_names)) {
+    data.table::setnames(agg, sum_cols, out_names)
+  }
+  if (!is.null(sort_by) && nrow(agg) > 0L) {
+    data.table::setorderv(agg, sort_by)
+  }
+  .typo_dt_to_tbl(agg, df)
+}
+
+.typo_dt_left_join <- function(x_dt, y_dt, by_cols) {
+  for (k in by_cols) {
+    tx <- typeof(x_dt[[k]])
+    ty <- typeof(y_dt[[k]])
+    if (tx != ty && is.numeric(x_dt[[k]]) && is.numeric(y_dt[[k]])) {
+      data.table::set(x_dt, j = k, value = as.double(x_dt[[k]]))
+      data.table::set(y_dt, j = k, value = as.double(y_dt[[k]]))
+    }
+  }
+  y_cols <- setdiff(names(y_dt), by_cols)
+  if (anyDuplicated(y_dt, by = by_cols) == 0L) {
+    idx <- y_dt[x_dt[, by_cols, with = FALSE], on = by_cols, which = TRUE]
+    out <- data.table::copy(x_dt)
+    for (col in y_cols) {
+      data.table::set(out, j = col, value = y_dt[[col]][idx])
+    }
+    return(out)
+  }
+  y_dt[x_dt, on = by_cols, allow.cartesian = TRUE]
 }

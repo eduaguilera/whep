@@ -602,3 +602,77 @@ testthat::test_that("monotone_cubic and kalman_llt beat linear on smooth nonline
   testthat::expect_true(all(is.finite(mc_cal$rel_sd)))
   testthat::expect_true(all(lo_cal$n_cells == 0L))
 })
+
+testthat::test_that("max_series subsetting matches full-panel imputation with natural gaps", {
+  df <- bm_growth_panel(n_series = 12L, yrs = 2001:2024, rate = 0.04)
+  # Introduce natural gaps in unselected series to verify strict independence.
+  df$value[
+    df$polity_code %in% c("P01", "P05", "P11") & df$year %in% 2010:2012
+  ] <-
+    NA_real_
+
+  b_sub <- benchmark_panel_model(
+    df,
+    value,
+    .by = "polity_code",
+    methods = c("ssm_local", "interp_log"),
+    options = list(
+      scenarios = "short_interior",
+      max_series = 4L,
+      seed = 11L
+    )
+  )
+  kept <- unique(b_sub$cell_errors$polity_code)
+  b_ref <- benchmark_panel_model(
+    df[df$polity_code %in% kept, , drop = FALSE],
+    value,
+    .by = "polity_code",
+    methods = c("ssm_local", "interp_log"),
+    options = list(
+      scenarios = "short_interior",
+      seed = 11L
+    )
+  )
+
+  testthat::expect_equal(b_sub$summary, b_ref$summary, tolerance = 1e-12)
+  testthat::expect_equal(
+    b_sub$by_distance,
+    b_ref$by_distance,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(b_sub$horizon_caps, b_ref$horizon_caps)
+  testthat::expect_equal(
+    b_sub$cell_errors,
+    b_ref$cell_errors,
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("benchmark_panel_model and calibrate_panel_sd propagate provenance and handle NA groups", {
+  df <- bm_growth_panel(n_series = 4L, yrs = 2001:2020, rate = 0.04) |>
+    dplyr::mutate(data_access = "restricted") |>
+    whep::whep_carry_access()
+
+  bench <- benchmark_panel_model(
+    df,
+    value,
+    .by = "polity_code",
+    methods = c("ssm_local", "interp_log"),
+    options = list(scenarios = "short_interior", seed = 1L)
+  )
+  for (nm in c("summary", "by_distance", "horizon_caps", "cell_errors")) {
+    testthat::expect_equal(whep::whep_data_access(bench[[nm]]), "restricted")
+    testthat::expect_null(attr(bench[[nm]], ".internal.selfref"))
+  }
+
+  snap_b <- serialize(bench, NULL)
+  cal <- calibrate_panel_sd(bench, level = 0.90, min_cells = 5L)
+  testthat::expect_identical(serialize(bench, NULL), snap_b)
+  testthat::expect_equal(whep::whep_data_access(cal), "restricted")
+
+  # NA gap_position in cell_errors does not crash group boundary detection.
+  b_na <- bench
+  b_na$cell_errors$gap_position[1L] <- NA_character_
+  cal_na <- calibrate_panel_sd(b_na, level = 0.90, min_cells = 5L)
+  testthat::expect_true(anyNA(cal_na$gap_position))
+})

@@ -1,3 +1,5 @@
+.reg_cache <- new.env(parent = emptyenv())
+
 #' Read the imputation source-to-method provenance registry
 #'
 #' @description
@@ -20,23 +22,33 @@
 #' @examples
 #' read_imputation_methods()
 read_imputation_methods <- function(path = NULL) {
+  if (is.null(path)) {
+    cached <- get0("imputation_methods", envir = .reg_cache, inherits = FALSE)
+    if (!is.null(cached)) {
+      return(cached)
+    }
+  }
   file_path <- .reg_resolve_path(path, "imputation_methods.csv")
-  col_spec <- readr::cols(
-    source = readr::col_character(),
-    method_id = readr::col_character(),
-    method_class = readr::col_character(),
-    estimation_method = readr::col_character(),
-    data_tier = readr::col_character(),
-    is_observed = readr::col_logical(),
-    reliability_class = readr::col_character(),
-    notes = readr::col_character()
+  col_types <- c(
+    source = "character",
+    method_id = "character",
+    method_class = "character",
+    estimation_method = "character",
+    data_tier = "character",
+    is_observed = "logical",
+    reliability_class = "character",
+    notes = "character"
   )
-  .reg_read_csv(
+  out <- .reg_read_csv(
     file_path = file_path,
-    col_spec = col_spec,
-    required_cols = names(col_spec$cols),
+    col_types = col_types,
+    required_cols = names(col_types),
     na = c("", "NA")
   )
+  if (is.null(path)) {
+    assign("imputation_methods", out, envir = .reg_cache)
+  }
+  out
 }
 
 #' Read the WHEP imputation method catalogue
@@ -70,34 +82,45 @@ read_imputation_catalogue <- function(path = NULL, only_available = FALSE) {
   if (!rlang::is_bool(only_available)) {
     cli::cli_abort("{.arg only_available} must be a single `TRUE` or `FALSE`.")
   }
-  file_path <- .reg_resolve_path(path, "imputation_catalogue.csv")
-  col_spec <- readr::cols(
-    method_id = readr::col_character(),
-    method_family = readr::col_character(),
-    whep_function = readr::col_character(),
-    implementation_status = readr::col_character(),
-    domains = readr::col_character(),
-    gap_regimes = readr::col_character(),
-    required_covariates = readr::col_character(),
-    native_uncertainty = readr::col_logical(),
-    preserves_nonnegativity = readr::col_logical(),
-    polity_aware = readr::col_logical(),
-    default_priority = readr::col_integer(),
-    reference = readr::col_character()
-  )
-  out <- .reg_read_csv(
-    file_path = file_path,
-    col_spec = col_spec,
-    required_cols = names(col_spec$cols),
-    na = c("", "NA")
-  )
+  out <- if (is.null(path)) {
+    get0("imputation_catalogue", envir = .reg_cache, inherits = FALSE)
+  } else {
+    NULL
+  }
+  if (is.null(out)) {
+    file_path <- .reg_resolve_path(path, "imputation_catalogue.csv")
+    col_types <- c(
+      method_id = "character",
+      method_family = "character",
+      whep_function = "character",
+      implementation_status = "character",
+      domains = "character",
+      gap_regimes = "character",
+      required_covariates = "character",
+      native_uncertainty = "logical",
+      preserves_nonnegativity = "logical",
+      polity_aware = "logical",
+      default_priority = "integer",
+      reference = "character"
+    )
+    out <- .reg_read_csv(
+      file_path = file_path,
+      col_types = col_types,
+      required_cols = names(col_types),
+      na = c("", "NA")
+    )
+    ord <- order(out$default_priority, out$method_id, na.last = TRUE)
+    out <- out[ord, , drop = FALSE]
+    if (is.null(path)) {
+      assign("imputation_catalogue", out, envir = .reg_cache)
+    }
+  }
   if (only_available) {
     keep <- !is.na(out$implementation_status) &
       out$implementation_status == "available"
     out <- out[keep, , drop = FALSE]
   }
-  ord <- order(out$default_priority, out$method_id, na.last = TRUE)
-  tibble::as_tibble(out[ord, , drop = FALSE])
+  out
 }
 
 #' Read the canonical flag-reliability prior registry
@@ -122,26 +145,35 @@ read_imputation_catalogue <- function(path = NULL, only_available = FALSE) {
 #' @examples
 #' read_flag_reliability()
 read_flag_reliability <- function(path = NULL) {
+  if (is.null(path)) {
+    cached <- get0("flag_reliability", envir = .reg_cache, inherits = FALSE)
+    if (!is.null(cached)) {
+      return(cached)
+    }
+  }
   file_path <- .reg_resolve_path(path, "flag_reliability.csv")
-  col_spec <- readr::cols(
-    flag = readr::col_character(),
-    obs_sd_log = readr::col_double(),
-    tier = readr::col_character(),
-    basis = readr::col_character()
+  col_types <- c(
+    flag = "character",
+    obs_sd_log = "double",
+    tier = "character",
+    basis = "character"
   )
   out <- .reg_read_csv(
     file_path = file_path,
-    col_spec = col_spec,
-    required_cols = names(col_spec$cols),
+    col_types = col_types,
+    required_cols = names(col_types),
     na = "NA"
   )
   sd_val <- out$obs_sd_log
-  out[["precision_weight"]] <- ifelse(
+  out[["precision_weight"]] <- data.table::fifelse(
     is.finite(sd_val) & sd_val > 0,
     1 / (sd_val^2),
     NA_real_
   )
-  tibble::as_tibble(out)
+  if (is.null(path)) {
+    assign("flag_reliability", out, envir = .reg_cache)
+  }
+  out
 }
 
 #' Read the documented structural-zero and not-applicable domain rules
@@ -196,35 +228,45 @@ read_structural_zeros <- function(path = NULL, domain = NULL, decision = NULL) {
     ))
   }
 
-  file_path <- .reg_resolve_path(path, "structural_zeros.csv")
-  col_spec <- readr::cols(
-    rule_id = readr::col_character(),
-    domain = readr::col_character(),
-    polity_code = readr::col_character(),
-    item_code_type = readr::col_character(),
-    item_code = readr::col_character(),
-    element = readr::col_character(),
-    start_year = readr::col_integer(),
-    end_year = readr::col_integer(),
-    decision = readr::col_character(),
-    rule_type = readr::col_character(),
-    reason = readr::col_character(),
-    evidence_source = readr::col_character(),
-    verification_status = readr::col_character()
-  )
-  out <- .reg_read_csv(
-    file_path = file_path,
-    col_spec = col_spec,
-    required_cols = names(col_spec$cols),
-    na = c("", "NA")
-  )
+  out <- if (is.null(path)) {
+    get0("structural_zeros", envir = .reg_cache, inherits = FALSE)
+  } else {
+    NULL
+  }
+  if (is.null(out)) {
+    file_path <- .reg_resolve_path(path, "structural_zeros.csv")
+    col_types <- c(
+      rule_id = "character",
+      domain = "character",
+      polity_code = "character",
+      item_code_type = "character",
+      item_code = "character",
+      element = "character",
+      start_year = "integer",
+      end_year = "integer",
+      decision = "character",
+      rule_type = "character",
+      reason = "character",
+      evidence_source = "character",
+      verification_status = "character"
+    )
+    out <- .reg_read_csv(
+      file_path = file_path,
+      col_types = col_types,
+      required_cols = names(col_types),
+      na = c("", "NA")
+    )
+    if (is.null(path)) {
+      assign("structural_zeros", out, envir = .reg_cache)
+    }
+  }
   if (!is.null(domain)) {
     out <- out[out$domain %in% domain, , drop = FALSE]
   }
   if (!is.null(decision)) {
     out <- out[out$decision %in% decision, , drop = FALSE]
   }
-  tibble::as_tibble(out)
+  out
 }
 
 #' Validate cross-registry integrity of the WHEP imputation registries
@@ -302,7 +344,15 @@ validate_imputation_registries <- function(
     .reg_chk_sz_unique(sz_tbl),
     .reg_chk_sz_refs(sz_tbl)
   )
-  report <- dplyr::bind_rows(checks) |> tibble::as_tibble()
+  report <- tibble::new_tibble(
+    list(
+      registry = vapply(checks, `[[`, character(1L), "registry"),
+      check = vapply(checks, `[[`, character(1L), "check"),
+      status = vapply(checks, `[[`, character(1L), "status"),
+      detail = vapply(checks, `[[`, character(1L), "detail")
+    ),
+    nrow = length(checks)
+  )
 
   fails <- report[report$status == "fail", , drop = FALSE]
   if (strict && nrow(fails) > 0L) {
@@ -343,14 +393,27 @@ validate_imputation_registries <- function(
   path
 }
 
-.reg_read_csv <- function(file_path, col_spec, required_cols, na) {
-  header <- names(readr::read_csv(
+.reg_parse_logical <- function(x) {
+  if (length(x) == 0L) {
+    return(logical(0L))
+  }
+  u <- toupper(x)
+  out <- rep(NA, length(x))
+  out[u == "TRUE" | u == "T" | u == "1"] <- TRUE
+  out[u == "FALSE" | u == "F" | u == "0"] <- FALSE
+  out
+}
+
+.reg_read_csv <- function(file_path, col_types, required_cols, na) {
+  dt <- data.table::fread(
     file_path,
-    n_max = 0L,
-    show_col_types = FALSE,
-    progress = FALSE
-  ))
-  missing_cols <- setdiff(required_cols, header)
+    colClasses = "character",
+    na.strings = na,
+    keepLeadingZeros = TRUE,
+    showProgress = FALSE,
+    encoding = "UTF-8"
+  )
+  missing_cols <- setdiff(required_cols, names(dt))
   if (length(missing_cols) > 0L) {
     cli::cli_abort(
       c(
@@ -360,14 +423,20 @@ validate_imputation_registries <- function(
       class = "whep_registry_schema_error"
     )
   }
-  readr::read_csv(
-    file_path,
-    col_types = col_spec,
-    na = na,
-    show_col_types = FALSE,
-    progress = FALSE
-  ) |>
-    tibble::as_tibble()
+  lst <- as.list(dt)
+  for (nm in names(col_types)) {
+    tp <- col_types[[nm]]
+    if (tp == "integer") {
+      lst[[nm]] <- suppressWarnings(as.integer(lst[[nm]]))
+    } else if (tp == "double") {
+      lst[[nm]] <- suppressWarnings(as.double(lst[[nm]]))
+    } else if (tp == "logical") {
+      lst[[nm]] <- .reg_parse_logical(lst[[nm]])
+    } else if (tp == "character" && !is.character(lst[[nm]])) {
+      lst[[nm]] <- as.character(lst[[nm]])
+    }
+  }
+  tibble::new_tibble(lst, nrow = nrow(dt))
 }
 
 .reg_resolve_tbl <- function(tbl, arg_name, reader) {
@@ -377,27 +446,38 @@ validate_imputation_registries <- function(
   if (!is.data.frame(tbl)) {
     cli::cli_abort("{.arg {arg_name}} must be `NULL` or a data frame.")
   }
+  if (data.table::is.data.table(tbl)) {
+    return(tibble::new_tibble(
+      as.list(data.table::copy(tbl)),
+      nrow = nrow(tbl)
+    ))
+  }
   tibble::as_tibble(tbl)
 }
 
 .reg_read_source_flags <- function() {
+  cached <- get0("source_flags", envir = .reg_cache, inherits = FALSE)
+  if (!is.null(cached)) {
+    return(cached)
+  }
   path <- .reg_resolve_path(NULL, "source_flags.csv")
-  readr::read_csv(
-    path,
-    col_types = readr::cols(
-      source = readr::col_character(),
-      description = readr::col_character(),
-      reference = readr::col_character()
-    ),
-    na = c("", "NA"),
-    show_col_types = FALSE,
-    progress = FALSE
-  ) |>
-    tibble::as_tibble()
+  col_types <- c(
+    source = "character",
+    description = "character",
+    reference = "character"
+  )
+  out <- .reg_read_csv(
+    file_path = path,
+    col_types = col_types,
+    required_cols = names(col_types),
+    na = c("", "NA")
+  )
+  assign("source_flags", out, envir = .reg_cache)
+  out
 }
 
 .reg_check_row <- function(registry, check, ok, detail) {
-  tibble::tibble(
+  list(
     registry = registry,
     check = check,
     status = if (isTRUE(ok)) "pass" else "fail",
@@ -784,12 +864,13 @@ validate_imputation_registries <- function(
     ))
   }
   tier_order <- c("official", "unofficial", "estimated", "imputed", "qc_weak")
-  tier_means <- purrr::map_dbl(
+  tier_means <- vapply(
     tier_order,
     function(tr) {
       vals <- rel_tbl$obs_sd_log[!is_miss & rel_tbl$tier == tr]
       if (length(vals) == 0L) NA_real_ else mean(vals)
-    }
+    },
+    numeric(1L)
   )
   if (anyNA(tier_means) || any(diff(tier_means) <= 0)) {
     return(.reg_check_row(
@@ -920,18 +1001,33 @@ validate_imputation_registries <- function(
   bad_types <- setdiff(unique(sz_tbl$item_code_type), valid_types)
 
   pols <- setdiff(unique(sz_tbl$polity_code), "*")
-  known_pols <- as.character(whep::polities$polity_code)
+  known_pols <- get0("known_pols", envir = .reg_cache, inherits = FALSE)
+  if (is.null(known_pols)) {
+    known_pols <- as.character(whep::polities$polity_code)
+    assign("known_pols", known_pols, envir = .reg_cache)
+  }
   bad_pols <- setdiff(pols, known_pols)
+
+  known_prod <- get0("known_prod", envir = .reg_cache, inherits = FALSE)
+  if (is.null(known_prod)) {
+    known_prod <- as.character(whep::items_prod_full$item_prod_code)
+    assign("known_prod", known_prod, envir = .reg_cache)
+  }
+  known_cbs <- get0("known_cbs", envir = .reg_cache, inherits = FALSE)
+  if (is.null(known_cbs)) {
+    known_cbs <- as.character(whep::items_full$item_cbs_code)
+    assign("known_cbs", known_cbs, envir = .reg_cache)
+  }
 
   prod_rows <- sz_tbl$item_code_type == "item_prod_code"
   cbs_rows <- sz_tbl$item_code_type == "item_cbs_code"
   bad_prod <- setdiff(
     unique(as.character(sz_tbl$item_code[prod_rows])),
-    as.character(whep::items_prod_full$item_prod_code)
+    known_prod
   )
   bad_cbs <- setdiff(
     unique(as.character(sz_tbl$item_code[cbs_rows])),
-    as.character(whep::items_full$item_cbs_code)
+    known_cbs
   )
 
   probs <- character(0)

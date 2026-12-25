@@ -421,3 +421,73 @@ test_that("diagnose_tobacco_manufacturing aborts on invalid inputs", {
     "unit"
   )
 })
+
+# Edge cases, caller DT immutability & provenance -----------------------------
+
+test_that("tobacco helpers preserve caller DT immutability, NA rows, and provenance", {
+  dt_in <- .tobacco_fixture()
+  snap_in <- serialize(dt_in, NULL)
+
+  diag <- whep::diagnose_tobacco_manufacturing(dt_in)
+  expect_identical(serialize(dt_in, NULL), snap_in)
+  expect_null(attr(diag, ".internal.selfref"))
+  diag_snap <- serialize(diag, NULL)
+  data.table::setorderv(dt_in, c("polity_code", "value"), c(-1L, -1L))
+  expect_identical(serialize(diag, NULL), diag_snap)
+
+  dt_in2 <- .tobacco_fixture()
+  snap_in2 <- serialize(dt_in2, NULL)
+  out_use <- whep:::.cbs_tobacco_leaf_use(dt_in2, "one_to_one")
+  expect_identical(serialize(dt_in2, NULL), snap_in2)
+  out_snap <- serialize(out_use, NULL)
+  data.table::setorderv(dt_in2, "value")
+  expect_identical(serialize(out_use, NULL), out_snap)
+
+  # NA keys/codes are skipped cleanly; all 3 manufactured codes combine in bitmask.
+  all3 <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element,     ~value,
+    2019L, "ESP-1800-2025", 826L,           "other_uses", 100L,
+    2019L, "ESP-1800-2025", 828L,           "production", 10L,
+    2019L, "ESP-1800-2025", 829L,           "production", 20L,
+    2019L, "ESP-1800-2025", 831L,           "production", 30L,
+    NA_integer_, "ESP-1800-2025", 828L,     "production", 50L,
+    2019L, NA_character_,   828L,           "production", 50L,
+    2019L, "ESP-1800-2025", NA_integer_,    "production", 50L
+  )
+  d3 <- whep::diagnose_tobacco_manufacturing(all3)
+  expect_equal(nrow(d3), 1L)
+  expect_equal(d3$manuf_codes, "828,829,831")
+  expect_equal(d3$deducted_other_uses, 60)
+
+  # Integer value column promotes cleanly in .cbs_tobacco_leaf_use.
+  int_in <- all3[1:4, ]
+  int_out <- whep:::.cbs_tobacco_leaf_use(
+    int_in,
+    "one_to_one",
+    leaf_ratio = 0.5
+  )
+  expect_equal(
+    int_out$value[
+      int_out$item_cbs_code == 826L & int_out$element == "other_uses"
+    ],
+    70
+  )
+
+  # Restricted provenance propagates on both non-empty and empty paths.
+  restr <- whep::whep_carry_access(
+    tibble::as_tibble(.tobacco_fixture()) |>
+      dplyr::mutate(data_access = "restricted")
+  )
+  expect_equal(
+    whep::whep_data_access(whep::diagnose_tobacco_manufacturing(restr)),
+    "restricted"
+  )
+  expect_equal(
+    whep::whep_data_access(whep::diagnose_tobacco_manufacturing(restr[0L, ])),
+    "restricted"
+  )
+  expect_equal(
+    whep::whep_data_access(whep:::.cbs_tobacco_leaf_use(restr, "one_to_one")),
+    "restricted"
+  )
+})
