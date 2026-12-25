@@ -7,5 +7,5 @@ Pigs,Swine,All,Swine,Swine - Market,Swine,Pigs,pigs,derived,market swine as repr
 Poultry,Poultry,All,Poultry,Poultry - Broilers,Poultry,Poultry,poultry,derived,broilers as representative; layers lumped
 Horses,Horses,All,Horses,Horses,Other animals,Horses,equines,verified,
 Donkeys_mules,Mules and Asses,All,Mules and Asses,Mules and Asses,Other animals,Donkeys_mules,equines,verified,
-Rabbits,Swine,All,Swine,Swine - Market,Swine,Rabbits,other,placeholder,no IPCC rabbit coefficients; monogastric swine proxy for energy/MMS (C:N has real Rabbits row)
+Rabbits,Swine,All,Swine,Swine - Market,Swine,Rabbits,other,placeholder,IPCC has rabbit Tier 1 coefs (2006 Table 10A-9 p. 10.83: 1.60 kg mass / VS 0.10 / Bo 0.32; 2019 Table 10.15/10.19: CH4 EF 0.08 / 8.10 kg N head-1 yr-1 per doe) but no Tier 2 energy or regional GLEAM MMS table; legacy swine proxy retained pending Policy 18 review (C:N has real Rabbits row)
 Other,Camels,All,Camels,Camels,Other animals,All_species,other,placeholder,lumps camels/camelids/rodents/game/bees; camel proxy for IPCC coefs; All_species for C:N

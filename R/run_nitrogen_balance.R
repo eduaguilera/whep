@@ -334,6 +334,170 @@
   )
 }
 
+# Resolve WHEP_NBD_PRE1961_SYNTH for inst/scripts/run_nitrogen_balance.R.
+# Defaults to "none" so pre-1961 runs keep the current loud whep_absent_input
+# abort unless explicitly opted into Smil (2001) backcasting (#1827, Policy 18).
+.nbd_pre1961_synth_policy <- function(
+  env = Sys.getenv("WHEP_NBD_PRE1961_SYNTH", "")
+) {
+  raw <- trimws(as.character(env %||% ""))
+  policy <- if (length(raw) == 1L && !is.na(raw) && nzchar(raw)) {
+    raw
+  } else {
+    "none"
+  }
+  rlang::arg_match0(
+    policy,
+    c("none", "smil_2001"),
+    arg_nm = "WHEP_NBD_PRE1961_SYNTH"
+  )
+}
+
+# Resolve WHEP_NBD_PRE1950_POP for inst/scripts/run_nitrogen_balance.R.
+# Defaults to "wpp" so pre-1950 runs keep the current loud
+# whep_total_population_uncovered abort unless explicitly opted into
+# read_population() ("historical_panel") (#1827, Policy 18).
+.nbd_pre1950_pop_policy <- function(
+  env = Sys.getenv("WHEP_NBD_PRE1950_POP", "")
+) {
+  raw <- trimws(as.character(env %||% ""))
+  policy <- if (length(raw) == 1L && !is.na(raw) && nzchar(raw)) {
+    raw
+  } else {
+    "wpp"
+  }
+  rlang::arg_match0(
+    policy,
+    c("wpp", "historical_panel"),
+    arg_nm = "WHEP_NBD_PRE1950_POP"
+  )
+}
+
+# Load national synthetic fertiliser for one driven year (#1827). Under "none"
+# (default) or for years >= 1961, filters the raw FAOSTAT pin identically to
+# legacy runs. Under "smil_2001" for years < 1961, delegates to
+# backcast_synthetic_n_smil() (1913-1960 backcast; <1913 zero pre-Haber-Bosch).
+.nbd_driver_fertilizer <- function(
+  year,
+  pre1961_synth = c("none", "smil_2001"),
+  raw = NULL,
+  smil_global = NULL
+) {
+  pre1961_synth <- rlang::arg_match(pre1961_synth)
+  yr <- as.integer(year)
+  fert_raw <- raw %||% whep_read_file("faostat-fertilizer-nutrients")
+  if (identical(pre1961_synth, "none") || yr >= 1961L) {
+    return(dplyr::filter(fert_raw, as.integer(.data$Year) == !!yr))
+  }
+  backcast_synthetic_n_smil(
+    faostat_synth = fert_raw,
+    years = yr,
+    smil_global = smil_global
+  )
+}
+
+# Translate a legitimately zero pre-Haber-Bosch (<1913) synthetic N table into
+# NULL for build_n_inputs() only under opt-in "smil_2001", so build_n_inputs()
+# does not abort with whep_absent_input on zero pre-1913 synthetic N while
+# keeping every post-1912 or "none" absence a loud abort (#1827).
+.nbd_fertilizer_for_balance <- function(
+  fertilizer,
+  pre1961_synth = c("none", "smil_2001"),
+  year
+) {
+  pre1961_synth <- rlang::arg_match(pre1961_synth)
+  yr <- as.integer(year)
+  is_pre_hb <- identical(pre1961_synth, "smil_2001") &&
+    yr < .snb_first_smil_year() &&
+    is.data.frame(fertilizer) &&
+    rlang::has_name(fertilizer, "method_synthetic_n") &&
+    nrow(fertilizer) > 0L &&
+    all(fertilizer$method_synthetic_n == "zero_pre_haber_bosch") &&
+    all(fertilizer$synthetic_n_t == 0)
+  if (!is_pre_hb) {
+    return(fertilizer)
+  }
+  cli::cli_inform(c(
+    i = "Year {yr} precedes industrial Haber-Bosch synthesis (1913);
+         synthetic N input is zero ({.val zero_pre_haber_bosch})."
+  ))
+  NULL
+}
+
+# Area codes carrying positive national production or synthetic nitrogen in
+# the driven year. Handles both raw FAOSTAT fertilizer and polity-keyed
+# backcast_synthetic_n_smil() output (#1827).
+.nbd_reporting_areas <- function(primary_prod, fertilizer) {
+  produced <- .nbd_positive_prod_areas(primary_prod)
+  fertilised <- .nbd_positive_fert_areas(fertilizer)
+  sort(unique(as.integer(stats::na.omit(c(produced, fertilised)))))
+}
+
+.nbd_positive_prod_areas <- function(primary_prod) {
+  if (is.null(primary_prod) || nrow(primary_prod) == 0L) {
+    return(integer())
+  }
+  pos <- dplyr::filter(primary_prod, is.finite(.data$value), .data$value > 0)
+  if (rlang::has_name(pos, "area_code")) {
+    return(as.integer(pos$area_code))
+  }
+  if (rlang::has_name(pos, "polity_code")) {
+    return(.nbd_polity_to_area_codes(unique(pos$polity_code)))
+  }
+  integer()
+}
+
+.nbd_positive_fert_areas <- function(fertilizer) {
+  if (is.null(fertilizer) || nrow(fertilizer) == 0L) {
+    return(integer())
+  }
+  is_polity_fert <- rlang::has_name(fertilizer, "polity_code") &&
+    !rlang::has_name(fertilizer, "Area Code")
+  if (is_polity_fert) {
+    pos_pol <- .synthetic_n_polity(fertilizer) |>
+      dplyr::filter(.data$synthetic_n_t > 0) |>
+      dplyr::pull("polity_code") |>
+      unique()
+    return(.nbd_polity_to_area_codes(pos_pol))
+  }
+  .synthetic_n_country(fertilizer) |>
+    dplyr::filter(.data$synthetic_n_t > 0) |>
+    dplyr::pull("area_code") |>
+    as.integer()
+}
+
+.nbd_polity_to_area_codes <- function(polity_codes) {
+  if (length(polity_codes) == 0L) {
+    return(integer())
+  }
+  cw <- whep::polity_area_crosswalk
+  idx <- match(as.character(polity_codes), as.character(cw$polity_code))
+  as.integer(stats::na.omit(unique(cw$polity_area_code[idx])))
+}
+
+# Build gridded total population for one driven year with the configured
+# pre-1950 population policy (#1827).
+.nbd_build_total_population <- function(
+  year,
+  cell_polity,
+  pop_source = c("wpp", "historical_panel"),
+  uncovered_polities = c("warn", "abort"),
+  data = list(),
+  hyde_dir = NULL
+) {
+  pop_source <- rlang::arg_match(pop_source)
+  uncovered_polities <- rlang::arg_match(uncovered_polities)
+  pop_data <- data
+  pop_data$cell_polity <- cell_polity
+  build_total_population_grid(
+    years = as.integer(year),
+    hyde_dir = hyde_dir,
+    data = pop_data,
+    pop_source = pop_source,
+    uncovered_polities = uncovered_polities
+  )
+}
+
 # Resolve WHEP_NBD_UNCOVERED_RATIO for inst/scripts/run_nitrogen_balance.R.
 # Defaults to "area_split" so uncovered cells keep the legacy fallback unless
 # explicitly hardened to "abort" (#1537).
@@ -664,6 +828,16 @@
     c("area_split", "abort"),
     arg_nm = "uncovered_ratio"
   )
+  pre1961_synth <- rlang::arg_match0(
+    config$pre1961_synth %||% "none",
+    c("none", "smil_2001"),
+    arg_nm = "pre1961_synth"
+  )
+  pre1950_pop <- rlang::arg_match0(
+    config$pre1950_pop %||% "wpp",
+    c("wpp", "historical_panel"),
+    arg_nm = "pre1950_pop"
+  )
   .nbd_march_identity(
     whep_state,
     list(
@@ -681,7 +855,9 @@
       carbon_spinup_start = carbon_spinup_start,
       carbon_prebuilt_sha256 = carbon_prebuilt_sha256,
       regime_ratio_policy = regime_ratio_policy,
-      uncovered_ratio = uncovered_ratio
+      uncovered_ratio = uncovered_ratio,
+      pre1961_synth = pre1961_synth,
+      pre1950_pop = pre1950_pop
     )
   )
 }
