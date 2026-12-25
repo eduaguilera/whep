@@ -41,7 +41,7 @@ the item. It is a \strong{stand-in, not a product identity}: it says which
 feed-table row the item was given, not which substance the item is, and
 must not be read as evidence of what a row represents (whep#1131). Why
 each entry was chosen is not recorded upstream. On the 28 \code{Additives}
-rows, 4008 Enzimes and 4016 Phytase share PROTEINA DE PATATA (potato
+rows, 4008 \code{Enzimes} and 4016 \code{Phytase} share PROTEINA DE PATATA (potato
 protein), 4005 Calcium carbonate and 4013 Minerals share CARBONATO
 CALCICO, and several name a different substance outright: 4018
 Potassium carbonate is CARBONATO SODIO, 4027 Vitamins AC. CITRICO,

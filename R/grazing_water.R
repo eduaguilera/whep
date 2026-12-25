@@ -8,7 +8,7 @@
 #'
 #' `biomass_allocation` multiplies occupied-domain ET by consumed dry matter
 #' divided by reference available dry matter. Heinke et al. (2020),
-#' doi:10.1029/2019WR026995, Methods p. 3, use this attribution principle with
+#' \doi{10.1029/2019WR026995}, Methods p. 3, use this attribution principle with
 #' ET and maximum biomass yield from dedicated grazing-intensity simulations.
 #' This function does not turn whole-plant NPP or realized herd intake into
 #' that reference yield. The caller must identify the reference basis and
@@ -19,7 +19,7 @@
 #'
 #' `occupation` attributes all supplied grassland ET to occupation of that
 #' domain. `value_allocation` applies a supplied economic allocation fraction
-#' to the same domain. Schyns et al. (2019), doi:10.1073/pnas.1817380116,
+#' to the same domain. Schyns et al. (2019), \doi{10.1073/pnas.1817380116},
 #' Supplement S3, describe economic attribution; this function applies the
 #' supplied fraction and does not derive or validate its ecosystem valuation.
 #' These methods answer different accounting questions. None is a silent

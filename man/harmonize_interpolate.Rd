@@ -49,7 +49,7 @@ example, to disaggregate "wheatrice":
 Do not provide a single row; the function will not create
 duplicates automatically.
 
-A 1:n contribution can turn out to be unvaluable, because its
+A 1:n contribution can turn out to be unevaluable, because its
 \code{value} is missing or because its share could neither be computed
 nor interpolated (e.g. every year of the group has a zero total).
 Such contributions are dropped with a warning rather than summed,
