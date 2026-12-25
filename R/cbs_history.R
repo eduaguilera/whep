@@ -39,9 +39,9 @@
   )
   element <- .coalesce_historical_cols(raw, c("element", "Element"))
   source <- .coalesce_historical_cols(raw, c("source", "raw_source"))
-  source <- dplyr::if_else(is.na(source) | source == "", "unknown", source)
-  source <- dplyr::if_else(
-    stringr::str_starts(source, "historical_"),
+  source <- data.table::fifelse(is.na(source) | source == "", "unknown", source)
+  source <- data.table::fifelse(
+    startsWith(source, "historical_"),
     source,
     paste0("historical_", source)
   )
@@ -61,16 +61,13 @@
     rep(NA_character_, nrow(raw))
   }
 
-  value_multiplier <- dplyr::case_when(
-    unit %in% c("1000 tonnes", "1000 t") ~ 1000,
-    TRUE ~ 1
-  )
-  unit <- dplyr::case_when(
-    unit %in% c("t", "tonne", "tonnes", "1000 tonnes", "1000 t") ~ "tonnes",
-    TRUE ~ unit
-  )
-  element <- dplyr::if_else(
-    (is.na(element) | element == "") & unit == "tonnes",
+  is_kt <- !is.na(unit) & .chr_in(unit, c("1000 tonnes", "1000 t"))
+  value_multiplier <- data.table::fifelse(is_kt, 1000, 1)
+  is_t <- !is.na(unit) &
+    .chr_in(unit, c("t", "tonne", "tonnes", "1000 tonnes", "1000 t"))
+  unit <- data.table::fifelse(is_t, "tonnes", unit)
+  element <- data.table::fifelse(
+    (is.na(element) | element == "") & !is.na(unit) & unit == "tonnes",
     "production",
     element
   )
@@ -181,32 +178,19 @@
   ]
   prod_lookup <- unique(prod_lookup, by = "item_prod_code")
 
-  dt <- merge(dt, cbs_lookup, by = "item_cbs_code", all.x = TRUE, sort = FALSE)
-  dt <- merge(
-    dt,
-    prod_lookup,
-    by = "item_prod_code",
-    all.x = TRUE,
-    sort = FALSE
-  )
+  ic_idx <- match(dt[["item_cbs_code"]], cbs_lookup[["item_cbs_code"]])
+  ip_idx <- match(dt[["item_prod_code"]], prod_lookup[["item_prod_code"]])
   dt[, `:=`(
     item_cbs_code = data.table::fcoalesce(
       item_cbs_code,
-      item_cbs_code_from_prod
+      prod_lookup[["item_cbs_code_from_prod"]][ip_idx]
     ),
     item_cbs = data.table::fcoalesce(
-      item_cbs_lookup,
-      item_cbs_from_prod,
+      cbs_lookup[["item_cbs_lookup"]][ic_idx],
+      prod_lookup[["item_cbs_from_prod"]][ip_idx],
       item_cbs
     )
   )]
-  dt[,
-    c(
-      "item_cbs_lookup",
-      "item_cbs_code_from_prod",
-      "item_cbs_from_prod"
-    ) := NULL
-  ]
   dt <- dt[
     !is.na(polity_code) &
       !is.na(area) &
@@ -230,15 +214,12 @@
     "item_cbs_code",
     "element"
   )
-  # Best source per group WITHOUT calling .best_cbs_source() per group (which
-  # re-ran .cbs_source_rank()'s case_when for every group). Rank every row once,
-  # then take the mean value and the lowest-ranked (then alphabetical) non-NA
-  # source per group by ordering. Left join reproduces NA source for all-NA
-  # groups, exactly as the per-group call returned.
+  # Rank every row once, compute exact GForce mean value + first area, and take
+  # the lowest-ranked (then alphabetical) non-NA source per group.
   dt[, .src_rank := .cbs_source_rank(source, year)]
   dt[is.na(.src_rank), .src_rank := .Machine$integer.max]
   val <- dt[,
-    .(area = area[1L], value = mean(value, na.rm = TRUE)),
+    .(area = data.table::first(area), value = mean(value, na.rm = TRUE)),
     by = key_cols
   ]
   if (has_legacy) {
@@ -255,13 +236,10 @@
   }
   src <- dt[!is.na(source)]
   data.table::setorderv(src, c(key_cols, ".src_rank", "source"))
-  src <- src[
-    src[, .I[1L], by = key_cols]$V1,
-    c(key_cols, "source"),
-    with = FALSE
-  ]
-  out <- merge(val, src, by = key_cols, all.x = TRUE, sort = FALSE)
-  out <- out[!is.nan(value)]
+  src <- unique(src, by = key_cols)
+  s_hit <- .cbs_match_key_rows(src, val, key_cols)
+  data.table::set(val, j = "source", value = src[["source"]][s_hit])
+  out <- val[!is.nan(val[["value"]])]
   if (nrow(out) < n_in) {
     cli::cli_alert_info(
       "Kept {nrow(out)} of {n_in} harmonized historical CBS row{?s} after year/schema filtering and duplicate collapse"
@@ -269,7 +247,11 @@
   }
 
   out_cols <- .historical_cbs_cols(include_legacy = has_legacy)
-  tibble::as_tibble(out[, out_cols, with = FALSE])
+  res <- .cbs_dt_to_tibble(out[, out_cols, with = FALSE])
+  if (is.data.frame(historical_data)) {
+    res <- whep_carry_access(res, historical_data)
+  }
+  res
 }
 
 .empty_historical_cbs <- function(include_legacy = FALSE) {
@@ -348,13 +330,27 @@
       names(out) &&
       (nrow(out) == 0L || !all(is.na(out$polity_code)))
   ) {
-    out[, polity_code := as.character(polity_code)]
-    need <- is.na(out$polity_code) | !nzchar(trimws(out$polity_code))
-    if (any(need) && has_legacy) {
-      out[
-        need,
-        polity_code := .resolve_area_year_polity(out[["area_code"]][need], year)
-      ]
+    if (!is.character(out[["polity_code"]])) {
+      data.table::set(
+        out,
+        j = "polity_code",
+        value = as.character(out[["polity_code"]])
+      )
+    }
+    if (has_legacy && nrow(out) > 0L) {
+      pc_v <- out[["polity_code"]]
+      u_pc <- unique(pc_v)
+      bad_u <- is.na(u_pc) | !nzchar(trimws(u_pc))
+      if (any(bad_u)) {
+        need <- is.na(pc_v) | .chr_in(pc_v, u_pc[bad_u & !is.na(u_pc)])
+        out[
+          need,
+          polity_code := .resolve_area_year_polity(
+            out[["area_code"]][need],
+            year
+          )
+        ]
+      }
     }
   } else if (
     "reporting_polity_code" %in%
@@ -533,19 +529,20 @@
   dt <- dt[!is.nan(value)]
   dt[, .source_rank := .cbs_source_rank(source, year)]
   data.table::setorderv(dt, c(key_cols, ".source_rank", "source"))
-  out <- dt[dt[, .I[1L], by = key_cols]$V1]
+  out <- unique(dt, by = key_cols)
   out[, .source_rank := NULL]
   if (has_area) {
     out <- .attach_cbs_polity_label(out, label_lookup)
   }
-  tibble::as_tibble(out)
+  whep_carry_access(.cbs_dt_to_tibble(out), df)
 }
 
 .normalise_historical_unit <- function(unit) {
   unit <- stringr::str_squish(tolower(as.character(unit)))
-  dplyr::case_when(
-    unit %in% c("tons", "ton") ~ "tonnes",
-    TRUE ~ unit
+  data.table::fifelse(
+    !is.na(unit) & .chr_in(unit, c("tons", "ton")),
+    "tonnes",
+    unit
   )
 }
 
@@ -607,13 +604,28 @@
     cbs_raw0 <- dplyr::bind_rows(cbs_raw0, rb)
   }
 
-  ctx <- .enter_cbs_hist_polity(cbs_raw0, drop_legacy = TRUE)
+  # Restrict to the historical + anchor window BEFORE `.enter_cbs_hist_polity()`
+  # so we never deep-copy the ~9M post-1961 rows just to discard them.
+  max_hist_yr <- if (identical(backcast_method, "ssm_proxy")) 1975L else 1961L
+  src_raw0 <- if (data.table::is.data.table(cbs_raw0)) {
+    cbs_raw0
+  } else {
+    data.table::setDT(as.list(cbs_raw0))
+  }
+  raw_yr <- src_raw0[["year"]]
+  le_idx <- which(!is.na(raw_yr) & raw_yr <= max_hist_yr)
+  hist_keep <- if (length(le_idx) > 0L) {
+    le_idx[raw_yr[le_idx] %in% years]
+  } else {
+    integer(0L)
+  }
+  hist_in <- src_raw0[hist_keep]
+  ctx <- .enter_cbs_hist_polity(hist_in, drop_legacy = TRUE)
+  rm(hist_in)
   raw_dt <- ctx$dt
   has_area <- "area" %in% names(raw_dt)
   hist_dt <- raw_dt[
-    year %in%
-      years &
-      year < 1962L &
+    year < 1962L &
       !is.na(polity_code) &
       !is.na(item_cbs) &
       !is.na(item_cbs_code) &
@@ -642,7 +654,8 @@
   # with the year axis, so two labels give a polity two full year skeletons, and
   # the observed-source join then matches only the half whose label agrees.
   area_lookup <- if (has_area) {
-    .cbs_polity_labels(data.table::as.data.table(cbs_hist)[!is.na(area)])
+    hist_view <- data.table::setDT(as.list(cbs_hist))
+    .cbs_polity_labels(hist_view[!is.na(hist_view[["area"]])])
   } else {
     NULL
   }
@@ -658,7 +671,7 @@
     "item_cbs_code",
     "element"
   )
-  obs_dt <- data.table::as.data.table(cbs_hist)[!is.na(value)]
+  obs_dt <- data.table::setDT(as.list(cbs_hist))[!is.na(value)]
   if (anyDuplicated(obs_dt, by = obs_keys) > 0L) {
     obs_dt[, .src_rank := .cbs_source_rank(source, year)]
     obs_dt[is.na(.src_rank) | is.na(source), .src_rank := .Machine$integer.max]
@@ -667,8 +680,7 @@
       c(obs_keys, ".src_rank", "source"),
       na.last = TRUE
     )
-    observed_sources <- obs_dt[
-      obs_dt[, .I[1L], by = obs_keys]$V1,
+    observed_sources <- unique(obs_dt, by = obs_keys)[,
       c(obs_keys, "source"),
       with = FALSE
     ]
@@ -684,8 +696,11 @@
   # `"historical_fill"` precisely because the result is WHEP's estimate rather
   # than a reported figure. A FAOSTAT flag carried across that would describe
   # a number FAOSTAT never published, so the pre-1961 extension keeps NA.
-  cbs_hist <- cbs_hist |>
-    dplyr::select(-dplyr::any_of(c("source", "area", "fao_flag")))
+  keep_hist_cols <- setdiff(names(cbs_hist), c("source", "area", "fao_flag"))
+  cbs_hist <- tibble::new_tibble(
+    as.list(cbs_hist)[keep_hist_cols],
+    nrow = nrow(cbs_hist)
+  )
 
   cbs_hist <- .fill_historical_destinies(
     cbs_hist,
@@ -709,11 +724,14 @@
   rm(cbs_hist)
   pre_dt[, observed_source := NA_character_]
   if (nrow(observed_sources) > 0L) {
-    pre_dt[
-      observed_sources,
-      observed_source := i.observed_source,
-      on = obs_keys
-    ]
+    obs_pre <- observed_sources[observed_sources[["year"]] < 1961L]
+    if (nrow(obs_pre) > 0L) {
+      pre_dt[
+        obs_pre,
+        observed_source := i.observed_source,
+        on = obs_keys
+      ]
+    }
   }
   rm(observed_sources)
   pre_is_obs <- !is.na(pre_dt[["observed_source"]])
@@ -736,7 +754,7 @@
     pre_dt <- .cbs_attach_pre_unc(pre_dt, pre_is_obs, flag_data)
   }
   pre_dt <- .exit_cbs_hist_polity(pre_dt, ctx)
-  post_dt <- data.table::setDT(as.list(cbs_raw0))[year > 1960]
+  post_dt <- src_raw0[which(raw_yr > 1960L)]
   if (isTRUE(include_uncertainty)) {
     post_dt <- .cbs_attach_post_unc(post_dt)
   }
@@ -745,9 +763,7 @@
     use.names = TRUE,
     fill = TRUE
   )
-  data.table::setDF(out_dt)
-  attr(out_dt, ".internal.selfref") <- NULL
-  tibble::as_tibble(out_dt)
+  whep_carry_access(.cbs_dt_to_tibble(out_dt), cbs_raw0)
 }
 
 .fill_historical_destinies <- function(
@@ -844,21 +860,23 @@
   for (col in setdiff(expected_elements, names(wide_dt))) {
     wide_dt[, (col) := NA_real_]
   }
-  data.table::setDF(wide_dt)
-  attr(wide_dt, ".internal.selfref") <- NULL
-
-  wide_tbl <- tibble::as_tibble(wide_dt) |>
-    .resolve_historical_supply(negative_supply) |>
-    dplyr::mutate(
-      food_share = .cbs_safe_ratio(food, domestic_supply),
-      feed_share = .cbs_safe_ratio(feed, domestic_supply),
-      other_uses_share = .cbs_safe_ratio(other_uses, domestic_supply),
-      processing_share = .cbs_safe_ratio(processing, domestic_supply),
-      processing_primary_share = .cbs_safe_ratio(
-        processing_primary,
-        domestic_supply
-      )
-    )
+  wide_tbl <- .cbs_dt_to_tibble(wide_dt) |>
+    .resolve_historical_supply(negative_supply)
+  ds_v <- wide_tbl[["domestic_supply"]]
+  wide_tbl[["food_share"]] <- .cbs_safe_ratio(wide_tbl[["food"]], ds_v)
+  wide_tbl[["feed_share"]] <- .cbs_safe_ratio(wide_tbl[["feed"]], ds_v)
+  wide_tbl[["other_uses_share"]] <- .cbs_safe_ratio(
+    wide_tbl[["other_uses"]],
+    ds_v
+  )
+  wide_tbl[["processing_share"]] <- .cbs_safe_ratio(
+    wide_tbl[["processing"]],
+    ds_v
+  )
+  wide_tbl[["processing_primary_share"]] <- .cbs_safe_ratio(
+    wide_tbl[["processing_primary"]],
+    ds_v
+  )
   over <- .destiny_shares_above_one(wide_tbl)
   dropped_overflow <- if (share_overflow == "drop") {
     .dropped_overflow_anchors(over)
@@ -866,12 +884,19 @@
     NULL
   }
 
+  wide_tbl <- .apply_share_overflow(wide_tbl, share_overflow, over = over)
+  pa_keys <- c("year", "polity_code", "item_cbs", "item_cbs_code")
+  pa_extra <- setdiff(names(pa_dt), pa_keys)
+  if (length(pa_extra) > 0L && anyDuplicated(pa_dt, by = pa_keys) == 0L) {
+    pa_hit <- .cbs_match_key_rows(pa_dt, wide_tbl, pa_keys)
+    for (col in pa_extra) {
+      wide_tbl[[col]] <- pa_dt[[col]][pa_hit]
+    }
+  } else {
+    wide_tbl <- dplyr::left_join(wide_tbl, primary_area_pol, by = pa_keys)
+  }
+
   out <- wide_tbl |>
-    .apply_share_overflow(share_overflow, over = over) |>
-    dplyr::left_join(
-      primary_area_pol,
-      by = c("year", "polity_code", "item_cbs", "item_cbs_code")
-    ) |>
     .derive_seed_rate(seed_backcast) |>
     .fill_share_columns() |>
     .report_seed_backcast(seed_backcast) |>
@@ -893,7 +918,7 @@
       include_uncertainty = include_uncertainty
     )
 
-  .exit_cbs_hist_polity(out, ctx, reorder = TRUE)
+  whep_carry_access(.exit_cbs_hist_polity(out, ctx, reorder = TRUE), df)
 }
 
 # -- The pre-1962 seed back-cast ----------------------------------------------
@@ -935,13 +960,12 @@
 }
 
 .derive_seed_rate <- function(df, seed_backcast) {
-  dplyr::mutate(
-    df,
-    seed_rate = .cbs_safe_ratio(
-      seed,
-      .seed_backcast_basis(df, seed_backcast)
-    )
+  out <- if (data.table::is.data.table(df)) data.table::copy(df) else df
+  out[["seed_rate"]] <- .cbs_safe_ratio(
+    out[["seed"]],
+    .seed_backcast_basis(out, seed_backcast)
   )
+  out
 }
 
 # Name the method out loud, and separate the two ways a pre-1962 seed can come
@@ -991,7 +1015,7 @@
 # undefined ratio as NA so it gets filled like any other gap instead of being
 # carried forward as non-finite data.
 .cbs_safe_ratio <- function(num, denom) {
-  dplyr::if_else(is.na(denom) | denom == 0, NA_real_, num / denom)
+  data.table::fifelse(is.na(denom) | denom == 0, NA_real_, num / denom)
 }
 
 # -- Destiny shares above one --------------------------------------------------
@@ -1041,22 +1065,29 @@
 }
 
 .one_share_above_one <- function(df, share_col, element) {
-  out <- tibble::as_tibble(df) |>
-    dplyr::filter(!is.na(.data[[share_col]]), .data[[share_col]] > 1)
-  geo_cols <- intersect(c("polity_code", "area_code"), names(out))
-  out |>
-    dplyr::transmute(
-      destiny = element,
-      year = .data$year,
-      dplyr::across(dplyr::all_of(geo_cols)),
-      item_cbs = .data$item_cbs,
-      item_cbs_code = .data$item_cbs_code,
-      value = .data[[element]],
-      domestic_supply = .data$domestic_supply,
-      share = .data[[share_col]],
-      structural = element == "processing_primary" &
-        .data$item_cbs %in% .cbs_pp_items()
-    )
+  s <- df[[share_col]]
+  idx <- which(!is.na(s) & s > 1)
+  geo_cols <- intersect(c("polity_code", "area_code"), names(df))
+  n_hit <- length(idx)
+  out_list <- list(
+    destiny = rep(element, n_hit),
+    year = df[["year"]][idx]
+  )
+  for (gc in geo_cols) {
+    out_list[[gc]] <- df[[gc]][idx]
+  }
+  it_v <- df[["item_cbs"]][idx]
+  out_list[["item_cbs"]] <- it_v
+  out_list[["item_cbs_code"]] <- df[["item_cbs_code"]][idx]
+  out_list[["value"]] <- df[[element]][idx]
+  out_list[["domestic_supply"]] <- df[["domestic_supply"]][idx]
+  out_list[["share"]] <- s[idx]
+  out_list[["structural"]] <- if (element == "processing_primary") {
+    .chr_in(it_v, .cbs_pp_items())
+  } else {
+    logical(n_hit)
+  }
+  tibble::new_tibble(out_list, nrow = n_hit)
 }
 
 .empty_overflow_summary <- function() {
@@ -1131,13 +1162,12 @@
   }
   out <- if (data.table::is.data.table(df)) data.table::copy(df) else df
   key_cols <- c("year", "polity_code", "item_cbs", "item_cbs_code")
-  row_keys <- .cbs_composite_key(out, key_cols)
   for (el in unique(dropped[["destiny"]])) {
     if (!(el %in% names(out))) {
       next
     }
     sub <- dropped[dropped[["destiny"]] == el, , drop = FALSE]
-    idx <- match(.cbs_composite_key(sub, key_cols), row_keys)
+    idx <- .cbs_match_key_rows(out, sub, key_cols)
     ok <- !is.na(idx)
     if (!any(ok)) {
       next
@@ -1223,21 +1253,23 @@
     names(.destiny_share_map()),
     "processing_primary_share"
   )
-  is_pp <- df[["item_cbs"]] %in% .cbs_pp_items()
-  df |>
-    dplyr::mutate(
-      dplyr::across(
-        dplyr::all_of(non_pp_shares),
-        \(x) dplyr::if_else(!is.na(x) & x > 1, replacement, x)
-      ),
-      processing_primary_share = dplyr::if_else(
-        !is_pp &
-          !is.na(.data$processing_primary_share) &
-          .data$processing_primary_share > 1,
-        replacement,
-        .data$processing_primary_share
-      )
-    )
+  out <- if (data.table::is.data.table(df)) data.table::copy(df) else df
+  is_pp <- .chr_in(out[["item_cbs"]], .cbs_pp_items())
+  for (col in non_pp_shares) {
+    x <- out[[col]]
+    bad <- !is.na(x) & x > 1
+    if (any(bad)) {
+      x[bad] <- replacement
+      out[[col]] <- x
+    }
+  }
+  pp_x <- out[["processing_primary_share"]]
+  pp_bad <- !is_pp & !is.na(pp_x) & pp_x > 1
+  if (any(pp_bad)) {
+    pp_x[pp_bad] <- replacement
+    out[["processing_primary_share"]] <- pp_x
+  }
+  out
 }
 
 .report_share_overflow <- function(over, method) {
@@ -1350,21 +1382,20 @@
 # Only the reconstructed value can be: `.select_best_source()` clamps every
 # observed `domestic_supply` at zero before this point.
 .negative_computed_supply <- function(df, computed) {
-  is_computed <- is.na(df$domestic_supply) & !is.na(computed)
+  is_computed <- is.na(df[["domestic_supply"]]) & !is.na(computed)
   keep <- which(is_computed & computed < 0)
-  sub <- tibble::as_tibble(df)[keep, ]
-  geo_cols <- intersect(c("polity_code", "area_code"), names(sub))
-  sub |>
-    dplyr::transmute(
-      year = .data$year,
-      dplyr::across(dplyr::all_of(geo_cols)),
-      item_cbs = .data$item_cbs,
-      item_cbs_code = .data$item_cbs_code,
-      production = .data$production,
-      import = .data$import,
-      export = .data$export,
-      computed_supply = computed[keep]
-    )
+  geo_cols <- intersect(c("polity_code", "area_code"), names(df))
+  out_list <- list(year = df[["year"]][keep])
+  for (gc in geo_cols) {
+    out_list[[gc]] <- df[[gc]][keep]
+  }
+  out_list[["item_cbs"]] <- df[["item_cbs"]][keep]
+  out_list[["item_cbs_code"]] <- df[["item_cbs_code"]][keep]
+  out_list[["production"]] <- df[["production"]][keep]
+  out_list[["import"]] <- df[["import"]][keep]
+  out_list[["export"]] <- df[["export"]][keep]
+  out_list[["computed_supply"]] <- computed[keep]
+  tibble::new_tibble(out_list, nrow = length(keep))
 }
 
 # A negative reconstructed supply says the row's exports exceed its
@@ -1401,9 +1432,12 @@
 # difference and the same negative sits on both sides. That is why this
 # reports on the SIGN rather than relying on a balance check.
 .resolve_historical_supply <- function(df, method) {
-  computed <- dplyr::if_else(
-    !is.na(df$production) & !is.na(df$import) & !is.na(df$export),
-    df$production + df$import - df$export,
+  prod <- df[["production"]]
+  imp <- df[["import"]]
+  exp <- df[["export"]]
+  computed <- data.table::fifelse(
+    !is.na(prod) & !is.na(imp) & !is.na(exp),
+    prod + imp - exp,
     NA_real_
   )
   negative <- .negative_computed_supply(df, computed)
@@ -1412,14 +1446,20 @@
   # its own provenance: `.cbs_extend_historical()` turns it into the
   # `.negative_supply_source()` label of every value WHEP estimated for the
   # key.
-  df$supply_negative <- is.na(df$domestic_supply) &
-    !is.na(computed) &
-    computed < 0
+  out <- if (data.table::is.data.table(df)) data.table::copy(df) else df
+  ds_in <- out[["domestic_supply"]]
+  out[["supply_negative"]] <- is.na(ds_in) & !is.na(computed) & computed < 0
   if (method == "floor") {
-    computed <- dplyr::if_else(!is.na(computed) & computed < 0, 0, computed)
+    neg_c <- !is.na(computed) & computed < 0
+    if (any(neg_c)) {
+      computed[neg_c] <- 0
+    }
   }
-  df$domestic_supply <- dplyr::coalesce(df$domestic_supply, computed)
-  df
+  out[["domestic_supply"]] <- data.table::fcoalesce(
+    as.double(ds_in),
+    computed
+  )
+  out
 }
 
 # The `source` of a value the historical extension estimated. A key whose
@@ -1524,8 +1564,7 @@
   # groups below without moving a value (whep#709, whep#1674).
   by_cols <- c("polity_code", "item_cbs", "item_cbs_code")
   dt <- if (data.table::is.data.table(df)) {
-    data.table::setalloccol(df)
-    df
+    data.table::copy(df)
   } else {
     data.table::setDT(as.list(df))
   }
@@ -1551,41 +1590,47 @@
   if (!any(is_na)) {
     return(val)
   }
-  locf_raw <- data.table::nafill(val, "locf")
-  nocb_raw <- data.table::nafill(val, "nocb")
   valid_idx <- data.table::fifelse(!is_na, seq_len(nn), NA_integer_)
   locf_idx <- data.table::nafill(valid_idx, "locf")
   nocb_idx <- data.table::nafill(valid_idx, "nocb")
-  locf_ok <- !is.na(locf_idx) & grp[locf_idx] == grp
-  nocb_ok <- !is.na(nocb_idx) & grp[nocb_idx] == grp
-  locf <- data.table::fifelse(locf_ok, locf_raw, NA_real_)
-  nocb <- data.table::fifelse(nocb_ok, nocb_raw, NA_real_)
-  filled <- val
 
-  time_valid <- data.table::fifelse(!is_na, tm, NA_real_)
-  tl <- data.table::fifelse(
-    locf_ok,
-    data.table::nafill(time_valid, "locf"),
-    NA_real_
-  )
-  tn <- data.table::fifelse(
-    nocb_ok,
-    data.table::nafill(time_valid, "nocb"),
-    NA_real_
-  )
-  denom <- tn - tl
-  frac <- data.table::fifelse(
-    !is.na(denom) & denom != 0,
-    (tm - tl) / denom,
-    NA_real_
-  )
-  interp <- locf + (nocb - locf) * frac
-  m_int <- is_na & !is.na(interp) & locf_ok & nocb_ok
-  filled[m_int] <- interp[m_int]
-  m_back <- is_na & !locf_ok & nocb_ok
-  filled[m_back] <- nocb[m_back]
-  m_fwd <- is_na & locf_ok & !nocb_ok
-  filled[m_fwd] <- locf[m_fwd]
+  na_pos <- which(is_na)
+  g_na <- grp[na_pos]
+  li <- locf_idx[na_pos]
+  ni <- nocb_idx[na_pos]
+  locf_ok <- !is.na(li) & grp[li] == g_na
+  nocb_ok <- !is.na(ni) & grp[ni] == g_na
+
+  filled <- val
+  both <- locf_ok & nocb_ok
+  if (any(both)) {
+    bi <- which(both)
+    li_b <- li[bi]
+    ni_b <- ni[bi]
+    tl <- tm[li_b]
+    tn <- tm[ni_b]
+    denom <- tn - tl
+    ok_d <- !is.na(denom) & denom != 0
+    if (any(ok_d)) {
+      ob <- bi[ok_d]
+      vl <- val[li[ob]]
+      vn <- val[ni[ob]]
+      frac <- (tm[na_pos[ob]] - tl[ok_d]) / denom[ok_d]
+      interp <- vl + (vn - vl) * frac
+      ok_i <- !is.na(interp)
+      if (any(ok_i)) {
+        filled[na_pos[ob[ok_i]]] <- interp[ok_i]
+      }
+    }
+  }
+  back_only <- !locf_ok & nocb_ok
+  if (any(back_only)) {
+    filled[na_pos[back_only]] <- val[ni[back_only]]
+  }
+  fwd_only <- locf_ok & !nocb_ok
+  if (any(fwd_only)) {
+    filled[na_pos[fwd_only]] <- val[li[fwd_only]]
+  }
   filled
 }
 
@@ -1597,36 +1642,33 @@
     seed_backcast,
     .cbs_seed_backcast_choices()
   )
-  df |>
-    dplyr::mutate(
-      food = dplyr::coalesce(
-        food,
-        domestic_supply * food_share
-      ),
-      feed = dplyr::coalesce(
-        feed,
-        domestic_supply * feed_share
-      ),
-      other_uses = dplyr::coalesce(
-        other_uses,
-        domestic_supply * other_uses_share
-      ),
-      processing = dplyr::coalesce(
-        processing,
-        domestic_supply * processing_share
-      ),
-      processing_primary = dplyr::coalesce(
-        processing_primary,
-        domestic_supply * processing_primary_share
-      ),
-      # `seed_rate` is per unit of its own basis, so it is spent on that same
-      # basis and nothing else. whep#699: this used to be
-      # `production * seed_rate` against a rate defined per hectare.
-      seed = dplyr::coalesce(
-        seed,
-        .seed_backcast_basis(df, seed_backcast) * seed_rate
-      )
-    )
+  out <- if (data.table::is.data.table(df)) data.table::copy(df) else df
+  ds <- as.double(out[["domestic_supply"]])
+  pairs <- c(
+    food = "food_share",
+    feed = "feed_share",
+    other_uses = "other_uses_share",
+    processing = "processing_share",
+    processing_primary = "processing_primary_share"
+  )
+  for (el in names(pairs)) {
+    cur <- as.double(out[[el]])
+    na_m <- is.na(cur)
+    if (any(na_m)) {
+      sh <- as.double(out[[pairs[[el]]]])
+      cur[na_m] <- ds[na_m] * sh[na_m]
+      out[[el]] <- cur
+    }
+  }
+  cur_seed <- as.double(out[["seed"]])
+  na_s <- is.na(cur_seed)
+  if (any(na_s)) {
+    basis <- as.double(.seed_backcast_basis(out, seed_backcast))
+    sr <- as.double(out[["seed_rate"]])
+    cur_seed[na_s] <- basis[na_s] * sr[na_s]
+    out[["seed"]] <- cur_seed
+  }
+  out
 }
 
 # Put a proxy table keyed by ISO3 on the same bucket key. Rows whose ISO3 has no
@@ -1820,9 +1862,13 @@
   data.table::set(
     pop_dt,
     j = "..gdp_num",
-    value = ifelse(ok_g, gdp_v * pop_v, 0)
+    value = data.table::fifelse(ok_g, gdp_v * pop_v, 0)
   )
-  data.table::set(pop_dt, j = "..gdp_den", value = ifelse(ok_g, pop_v, 0))
+  data.table::set(
+    pop_dt,
+    j = "..gdp_den",
+    value = data.table::fifelse(ok_g, pop_v, 0)
+  )
   out <- pop_dt[,
     list(
       pop = sum(.SD[["pop"]], na.rm = TRUE),
@@ -1832,7 +1878,7 @@
     by = c("year", "polity_code")
   ]
   g_den <- out[["..gdp_den"]]
-  g_w <- ifelse(g_den > 0, out[["..gdp_num"]] / g_den, NA_real_)
+  g_w <- data.table::fifelse(g_den > 0, out[["..gdp_num"]] / g_den, NA_real_)
   g_w[!is.finite(g_w) | g_w <= 0] <- NA_real_
   data.table::set(out, j = "gdppc", value = g_w)
   data.table::set(out, j = c("..gdp_num", "..gdp_den"), value = NULL)
@@ -1918,8 +1964,8 @@
   land_dt <- .proxy_land_polity_dt(land_wide, aggregate_proxy)
 
   join_cols <- c("year", "polity_code")
-  dt <- merge(dt, pop_dt, by = join_cols, all.x = TRUE, sort = FALSE)
-  dt <- merge(dt, land_dt, by = join_cols, all.x = TRUE, sort = FALSE)
+  dt <- .hist_left_join_dt(dt, pop_dt, join_cols)
+  dt <- .hist_left_join_dt(dt, land_dt, join_cols)
   data.table::setorderv(dt, sort_cols)
 
   # Four consecutive fills sharing one sort and one group index, skipping
@@ -2276,10 +2322,7 @@
     return(NULL)
   }
   out <- data.table::rbindlist(parts, use.names = TRUE)
-  out[,
-    list(fao_flag = .SD[["fao_flag"]][1L]),
-    by = c("year", "polity_code", "item_cbs_code", "element")
-  ]
+  unique(out, by = c("year", "polity_code", "item_cbs_code", "element"))
 }
 
 .fill_with_proxies_ssm <- function(
@@ -2648,18 +2691,27 @@
 }
 
 .finalise_historical_ssm <- function(df, items, include_uncertainty = FALSE) {
-  dt <- data.table::setDT(as.list(df))
-  it_dt <- unique(
-    data.table::setDT(as.list(items))[, c("item_cbs", "group"), with = FALSE],
-    by = "item_cbs"
-  )
-  dt <- merge(
-    dt,
-    it_dt,
-    by = "item_cbs",
-    all.x = TRUE,
-    sort = FALSE
-  )
+  dt <- if (data.table::is.data.table(df)) {
+    data.table::copy(df)
+  } else {
+    data.table::setDT(as.list(df))
+  }
+  if (anyDuplicated(items[["item_cbs"]]) == 0L) {
+    g_idx <- match(dt[["item_cbs"]], items[["item_cbs"]])
+    data.table::set(dt, j = "group", value = items[["group"]][g_idx])
+  } else {
+    it_dt <- unique(
+      data.table::setDT(as.list(items))[, c("item_cbs", "group"), with = FALSE],
+      by = "item_cbs"
+    )
+    dt <- merge(
+      dt,
+      it_dt,
+      by = "item_cbs",
+      all.x = TRUE,
+      sort = FALSE
+    )
+  }
 
   zero_cols <- c(
     "food",
@@ -2739,15 +2791,27 @@
   data.table::set(long, j = "..row_id", value = seq_len(nrow(long)))
 
   cls_by <- c(geo_col, "item_cbs", "item_cbs_code", "element")
-  series_key <- .cbs_composite_key(long, cls_by)
+  n_long <- nrow(long)
+  key_df <- structure(
+    as.list(long)[cls_by],
+    class = "data.frame",
+    row.names = c(NA_integer_, -n_long)
+  )
+  series_id <- vctrs::vec_group_id(key_df)
+  n_ser <- attr(series_id, "n")
+  attributes(series_id) <- NULL
   val <- as.numeric(long[["value"]])
   elem <- as.character(long[["element"]])
   grp <- as.character(long[["group"]])
   item_nm <- as.character(long[["item_cbs"]])
   is_na <- is.na(val)
 
-  pos_keys <- unique(series_key[is.finite(val) & val > 0])
-  ever_pos <- series_key %in% pos_keys
+  has_pos_ser <- logical(n_ser)
+  pos_m <- is.finite(val) & val > 0
+  if (any(pos_m)) {
+    has_pos_ser[series_id[pos_m]] <- TRUE
+  }
+  ever_pos <- has_pos_ser[series_id]
 
   # Domain structural-zero rules (passed into `classify_panel_cells()`):
   # 1. Non-processed-crop production without record -> structural zero.
@@ -2760,31 +2824,33 @@
   sz_seed <- is_na & elem == "seed" & !is.na(grp) & grp != "Primary crops"
   sz_pp <- is_na &
     elem == "processing_primary" &
-    !(item_nm %in% .cbs_pp_items())
+    !.chr_in(item_nm, .cbs_pp_items())
   sz_unused <- is_na &
-    (elem %in% zero_cols) &
+    .chr_in(elem, zero_cols) &
     (long[["..row_active"]] %in% TRUE) &
     !ever_pos
   is_sz <- sz_prod | sz_seed | sz_pp | sz_unused
 
   cls_elems <- c("production", zero_cols)
-  need_cls_keys <- unique(
-    series_key[(elem %in% cls_elems) & (is_na | (is.finite(val) & val == 0))]
-  )
-  need_cls <- series_key %in% need_cls_keys
+  need_ser <- logical(n_ser)
+  need_row_m <- .chr_in(elem, cls_elems) & (is_na | (is.finite(val) & val == 0))
+  if (any(need_row_m)) {
+    need_ser[series_id[need_row_m]] <- TRUE
+  }
+  need_cls <- need_ser[series_id]
 
-  cell_status <- ifelse(
+  cell_status <- data.table::fifelse(
     is_na,
     "missing",
-    ifelse(is.finite(val) & val == 0, "published_zero", "observed")
+    data.table::fifelse(is.finite(val) & val == 0, "published_zero", "observed")
   )
 
   if (any(need_cls)) {
     cls_cols <- c("..row_id", "year", cls_by, "value")
-    cls_in <- long[need_cls, cls_cols, with = FALSE]
+    cls_in <- long[which(need_cls), cls_cols, with = FALSE]
     sz_rows <- need_cls & is_sz
     sz_tbl <- if (any(sz_rows)) {
-      unique(long[sz_rows, c("year", cls_by), with = FALSE])
+      unique(long[which(sz_rows), c("year", cls_by), with = FALSE])
     } else {
       NULL
     }
@@ -2806,18 +2872,18 @@
   # Keep observed, imputed, published-zero, and structural-zero rows; omit
   # genuinely unobserved `"missing"` cells instead of blindly booking them as 0.
   keep <- cell_status != "missing" & !is.na(long[["value"]])
-  long <- long[keep]
+  long <- long[which(keep)]
 
   out_cols <- c(id_cols, "element", "value")
   if (isTRUE(include_uncertainty)) {
     sd_vec <- rep(NA_real_, nrow(long))
     if (!is.null(sd_lookup) && nrow(sd_lookup) > 0L && nrow(long) > 0L) {
       lk_cols <- c("year", geo_col, "item_cbs", "item_cbs_code", "element")
-      l_key <- .cbs_composite_key(long, lk_cols)
-      s_key <- .cbs_composite_key(sd_lookup, lk_cols)
-      s_idx <- match(l_key, s_key)
+      s_idx <- .cbs_match_key_rows(sd_lookup, long, lk_cols)
       hit <- !is.na(s_idx)
-      sd_vec[hit] <- sd_lookup[["..sd_log"]][s_idx[hit]]
+      if (any(hit)) {
+        sd_vec[hit] <- sd_lookup[["..sd_log"]][s_idx[hit]]
+      }
     }
     st_vec <- as.character(long[["..cell_status"]])
     st_vec[st_vec == "observed" & is.finite(sd_vec)] <- "imputed"
@@ -2833,10 +2899,7 @@
     )
   }
 
-  long <- long[, out_cols, with = FALSE]
-  data.table::setDF(long)
-  attr(long, ".internal.selfref") <- NULL
-  tibble::as_tibble(long)
+  whep_carry_access(.cbs_dt_to_tibble(long[, out_cols, with = FALSE]), df)
 }
 
 .cbs_melt_one_sd <- function(sc, dt, key_cols) {
@@ -2869,20 +2932,34 @@
 }
 
 .cbs_compute_unc_bounds <- function(dt, level = 0.90) {
-  val <- as.numeric(dt[["value"]])
-  sd_log <- as.numeric(dt[["value_sd_log"]])
+  n <- nrow(dt)
+  val <- dt[["value"]]
+  if (!is.double(val)) {
+    val <- as.double(val)
+  }
+  sd_log <- dt[["value_sd_log"]]
+  if (!is.double(sd_log)) {
+    sd_log <- as.double(sd_log)
+  }
   z <- stats::qnorm(0.5 + level / 2)
 
   has_pos <- is.finite(val) & val > 0 & is.finite(sd_log) & sd_log >= 0
   is_zero <- is.finite(val) & val == 0
 
-  lower <- rep(NA_real_, nrow(dt))
-  upper <- rep(NA_real_, nrow(dt))
-  lower[has_pos] <- val[has_pos] * exp(-z * sd_log[has_pos])
-  upper[has_pos] <- val[has_pos] * exp(z * sd_log[has_pos])
-  lower[is_zero] <- 0
-  upper[is_zero] <- 0
-  sd_log[is_zero] <- 0
+  lower <- rep(NA_real_, n)
+  upper <- rep(NA_real_, n)
+  if (any(has_pos)) {
+    hp <- which(has_pos)
+    val_hp <- val[hp]
+    zsd <- z * sd_log[hp]
+    lower[hp] <- val_hp * exp(-zsd)
+    upper[hp] <- val_hp * exp(zsd)
+  }
+  if (any(is_zero)) {
+    lower[is_zero] <- 0
+    upper[is_zero] <- 0
+    sd_log[is_zero] <- 0
+  }
 
   data.table::set(dt, j = "value_sd_log", value = sd_log)
   data.table::set(dt, j = "value_lower", value = lower)
@@ -2892,8 +2969,10 @@
 
 .cbs_flag_to_sd <- function(flags) {
   rel <- default_flag_reliability()
-  flgs <- as.character(flags)
-  out <- as.numeric(rel$obs_sd_log[match(flgs, as.character(rel$flag))])
+  flgs <- if (is.character(flags)) flags else as.character(flags)
+  out <- as.numeric(
+    rel[["obs_sd_log"]][data.table::chmatch(flgs, as.character(rel[["flag"]]))]
+  )
   out[is.na(out)] <- 0.15
   out
 }
@@ -2907,16 +2986,19 @@
     data.table::set(pre_dt, j = "value_upper", value = numeric(0))
     return(pre_dt)
   }
-  val <- as.numeric(pre_dt[["value"]])
+  val <- pre_dt[["value"]]
+  if (!is.double(val)) {
+    val <- as.double(val)
+  }
   is_zero <- is.finite(val) & val == 0
 
   status_in <- if ("imputation_status" %in% names(pre_dt)) {
     as.character(pre_dt[["imputation_status"]])
   } else {
-    ifelse(
+    data.table::fifelse(
       pre_is_obs & is_zero,
       "published_zero",
-      ifelse(pre_is_obs, "observed", "imputed")
+      data.table::fifelse(pre_is_obs, "observed", "imputed")
     )
   }
   sd_in <- if ("value_sd_log" %in% names(pre_dt)) {
@@ -2929,25 +3011,27 @@
   st_out[pre_is_obs & is_zero] <- "published_zero"
   st_out[pre_is_obs & !is_zero] <- "observed"
   st_out[
-    !pre_is_obs & !(st_out %in% c("structural_zero", "published_zero"))
+    !pre_is_obs & !.chr_in(st_out, c("structural_zero", "published_zero"))
   ] <- "imputed"
 
   sd_out <- sd_in
-  if (any(pre_is_obs & !is_zero)) {
-    obs_flags <- rep(NA_character_, n)
+  obs_idx <- which(pre_is_obs & !is_zero)
+  if (length(obs_idx) > 0L) {
     if (!is.null(flag_data) && nrow(flag_data) > 0L) {
+      obs_flags <- rep(NA_character_, length(obs_idx))
       lk_cols <- c("year", "polity_code", "item_cbs_code", "element")
-      p_key <- .cbs_composite_key(pre_dt, lk_cols)
-      f_key <- .cbs_composite_key(flag_data, lk_cols)
-      idx <- match(p_key, f_key)
+      pre_sub <- pre_dt[obs_idx, lk_cols, with = FALSE]
+      idx <- .cbs_match_key_rows(flag_data, pre_sub, lk_cols)
       hit <- !is.na(idx)
-      obs_flags[hit] <- as.character(flag_data[["fao_flag"]][idx[hit]])
+      if (any(hit)) {
+        obs_flags[hit] <- as.character(flag_data[["fao_flag"]][idx[hit]])
+      }
+      sd_out[obs_idx] <- .cbs_flag_to_sd(obs_flags)
+    } else {
+      sd_out[obs_idx] <- 0.15
     }
-    obs_sd <- .cbs_flag_to_sd(obs_flags)
-    obs_mask <- pre_is_obs & !is_zero
-    sd_out[obs_mask] <- obs_sd[obs_mask]
   }
-  sd_out[st_out %in% c("structural_zero", "published_zero")] <- 0
+  sd_out[.chr_in(st_out, c("structural_zero", "published_zero"))] <- 0
 
   data.table::set(pre_dt, j = "imputation_status", value = st_out)
   data.table::set(pre_dt, j = "value_sd_log", value = sd_out)
@@ -2963,19 +3047,53 @@
     data.table::set(post_dt, j = "value_upper", value = numeric(0))
     return(post_dt)
   }
-  val <- as.numeric(post_dt[["value"]])
+  val <- post_dt[["value"]]
+  if (!is.double(val)) {
+    val <- as.double(val)
+  }
   is_zero <- is.finite(val) & val == 0
-  st_out <- ifelse(is_zero, "published_zero", "observed")
+  st_out <- data.table::fifelse(is_zero, "published_zero", "observed")
 
   flgs <- if ("fao_flag" %in% names(post_dt)) {
     post_dt[["fao_flag"]]
   } else {
-    rep(NA_character_, n)
+    NULL
   }
-  sd_out <- .cbs_flag_to_sd(flgs)
-  sd_out[is_zero] <- 0
+  sd_out <- if (is.null(flgs)) {
+    rep(0.15, n)
+  } else {
+    .cbs_flag_to_sd(flgs)
+  }
+  if (any(is_zero)) {
+    sd_out[is_zero] <- 0
+  }
 
   data.table::set(post_dt, j = "imputation_status", value = st_out)
   data.table::set(post_dt, j = "value_sd_log", value = sd_out)
   .cbs_compute_unc_bounds(post_dt)
+}
+
+.hist_left_join_dt <- function(dt, rhs, join_cols) {
+  extra <- setdiff(names(rhs), join_cols)
+  if (length(extra) == 0L) {
+    return(dt)
+  }
+  if (nrow(rhs) == 0L) {
+    for (col in extra) {
+      data.table::set(
+        dt,
+        j = col,
+        value = rhs[[col]][rep(NA_integer_, nrow(dt))]
+      )
+    }
+    return(dt)
+  }
+  if (anyDuplicated(rhs, by = join_cols) == 0L) {
+    hit <- .cbs_match_key_rows(rhs, dt, join_cols)
+    for (col in extra) {
+      data.table::set(dt, j = col, value = rhs[[col]][hit])
+    }
+    return(dt)
+  }
+  merge(dt, rhs, by = join_cols, all.x = TRUE, sort = FALSE)
 }

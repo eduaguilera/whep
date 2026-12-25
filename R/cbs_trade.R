@@ -258,52 +258,149 @@
   )
   block_keys <- c("year", "item_cbs_code", if (has_unit) "unit")
 
-  agg <- reconciled |>
-    dplyr::summarise(
-      value = if (all(is.na(.data$value))) {
-        NA_real_
-      } else {
-        sum(.data$value, na.rm = TRUE)
-      },
-      reconcile_residual = .data$reconcile_residual[[1L]],
-      mirror_conflicts = as.integer(sum(.data$mirror_conflict, na.rm = TRUE)),
-      method_trade_reconcile = .data$method_trade_reconcile[[1L]],
-      .by = dplyr::all_of(agg_keys)
-    ) |>
-    dplyr::mutate(
-      source = "trade_mirror_reconciled",
-      fao_flag = NA_character_
-    ) |>
-    dplyr::select(
-      dplyr::all_of(c(
-        agg_keys,
-        "value",
-        "source",
-        "fao_flag",
-        "reconcile_residual",
-        "mirror_conflicts",
-        "method_trade_reconcile"
-      ))
-    )
+  n_rec <- nrow(reconciled)
+  if (n_rec == 0L) {
+    empty_out <- .cbs_bilat_empty_output(has_unit)
+    if (include_uncertainty) {
+      attr(empty_out, "bilateral_reconciled") <- reconciled
+    }
+    return(whep_carry_access(empty_out, reconciled))
+  }
 
-  summary_tbl <- reconciled |>
-    dplyr::summarise(
-      n_flows = sum(.data$element %in% c("export", "import")),
-      n_conflicts = as.integer(sum(
-        .data$mirror_conflict & .data$element == "export",
-        na.rm = TRUE
-      )),
-      reconcile_residual = .data$reconcile_residual[[1L]],
-      closure = closure,
-      method_trade_reconcile = .data$method_trade_reconcile[[1L]],
-      .by = dplyr::all_of(block_keys)
-    )
+  agg_key_df <- structure(
+    as.list(reconciled)[agg_keys],
+    class = "data.frame",
+    row.names = c(NA_integer_, -n_rec)
+  )
+  gid <- vctrs::vec_group_id(agg_key_df)
+  ng <- attr(gid, "n")
+  attributes(gid) <- NULL
+
+  u_loc <- integer(ng)
+  u_loc[rev(gid)] <- seq.int(n_rec, 1L, by = -1L)
+
+  v_num <- as.double(.subset2(reconciled, "value"))
+  val_agg <- .cbs_sum_by_gid_exact(v_num, gid, ng, all_na_as_na = TRUE)
+
+  mc <- .subset2(reconciled, "mirror_conflict")
+  mc_pos <- which(!is.na(mc) & mc)
+  mc_cnt <- if (length(mc_pos) > 0L) {
+    as.integer(tabulate(gid[mc_pos], nbins = ng))
+  } else {
+    integer(ng)
+  }
+
+  agg_list <- lapply(as.list(reconciled)[agg_keys], function(x) x[u_loc])
+  agg_list[["value"]] <- val_agg
+  agg_list[["source"]] <- rep("trade_mirror_reconciled", ng)
+  agg_list[["fao_flag"]] <- rep(NA_character_, ng)
+  agg_list[["reconcile_residual"]] <- .subset2(
+    reconciled,
+    "reconcile_residual"
+  )[u_loc]
+  agg_list[["mirror_conflicts"]] <- mc_cnt
+  agg_list[["method_trade_reconcile"]] <- .subset2(
+    reconciled,
+    "method_trade_reconcile"
+  )[u_loc]
+  agg <- whep_carry_access(tibble::new_tibble(agg_list, nrow = ng), reconciled)
+
+  blk_key_df <- structure(
+    as.list(reconciled)[block_keys],
+    class = "data.frame",
+    row.names = c(NA_integer_, -n_rec)
+  )
+  bid <- vctrs::vec_group_id(blk_key_df)
+  nb <- attr(bid, "n")
+  attributes(bid) <- NULL
+
+  u_blk <- integer(nb)
+  u_blk[rev(bid)] <- seq.int(n_rec, 1L, by = -1L)
+
+  el_v <- .subset2(reconciled, "element")
+  flow_pos <- which(.chr_in(el_v, c("export", "import")))
+  n_flows <- if (length(flow_pos) > 0L) {
+    as.integer(tabulate(bid[flow_pos], nbins = nb))
+  } else {
+    integer(nb)
+  }
+  conf_pos <- which(!is.na(mc) & mc & !is.na(el_v) & el_v == "export")
+  n_conf <- if (length(conf_pos) > 0L) {
+    as.integer(tabulate(bid[conf_pos], nbins = nb))
+  } else {
+    integer(nb)
+  }
+
+  sum_list <- lapply(as.list(reconciled)[block_keys], function(x) x[u_blk])
+  sum_list[["n_flows"]] <- n_flows
+  sum_list[["n_conflicts"]] <- n_conf
+  sum_list[["reconcile_residual"]] <- .subset2(
+    reconciled,
+    "reconcile_residual"
+  )[u_blk]
+  sum_list[["closure"]] <- rep(closure, nb)
+  sum_list[["method_trade_reconcile"]] <- .subset2(
+    reconciled,
+    "method_trade_reconcile"
+  )[u_blk]
+  summary_tbl <- whep_carry_access(
+    tibble::new_tibble(sum_list, nrow = nb),
+    reconciled
+  )
 
   attr(agg, "trade_mirror_summary") <- summary_tbl
   if (include_uncertainty) {
     attr(agg, "bilateral_reconciled") <- reconciled
   }
   agg
+}
+
+.cbs_sum_by_gid_exact <- function(v, gid, ng, all_na_as_na = FALSE) {
+  ok_idx <- which(!is.na(v))
+  if (length(ok_idx) == 0L) {
+    return(rep(if (isTRUE(all_na_as_na)) NA_real_ else 0, ng))
+  }
+  g_ok <- gid[ok_idx]
+  v_ok <- v[ok_idx]
+  cnt <- tabulate(g_ok, nbins = ng)
+  s <- if (isTRUE(all_na_as_na)) rep(NA_real_, ng) else numeric(ng)
+  c_of <- cnt[g_ok]
+  m1 <- c_of == 1L
+  if (any(m1)) {
+    s[g_ok[m1]] <- v_ok[m1]
+  }
+  u2 <- which(cnt == 2L)
+  if (length(u2) > 0L) {
+    m2 <- c_of == 2L
+    g2 <- g_ok[m2]
+    v2 <- v_ok[m2]
+    n2 <- length(g2)
+    p1 <- integer(ng)
+    p2 <- integer(ng)
+    p2[g2] <- seq_len(n2)
+    p1[rev(g2)] <- seq.int(n2, 1L, by = -1L)
+    s[u2] <- v2[p1[u2]] + v2[p2[u2]]
+  }
+  u3 <- which(cnt >= 3L)
+  if (length(u3) > 0L) {
+    m3 <- c_of >= 3L
+    g3 <- g_ok[m3]
+    v3 <- v_ok[m3]
+    lut <- integer(ng)
+    lut[u3] <- seq_along(u3)
+    f3 <- structure(
+      lut[g3],
+      levels = as.character(seq_along(u3)),
+      class = "factor"
+    )
+    s[u3] <- vapply(
+      split.default(v3, f3),
+      base::sum,
+      numeric(1L),
+      USE.NAMES = FALSE
+    )
+  }
+  s
 }
 
 .cbs_bilat_empty_output <- function(has_unit) {
@@ -386,23 +483,47 @@
   fao_dt <- if (data.table::is.data.table(fao_trade)) {
     fao_trade
   } else {
-    data.table::as.data.table(fao_trade)
+    data.table::setDT(as.list(fao_trade))
   }
-  dt <- fao_dt[element %in% c("import", "export")]
-  dt <- merge(
-    dt,
-    trade_bridge,
-    by = "item_code_trade",
-    all = FALSE,
-    sort = FALSE
-  )
-  dt[,
-    value := data.table::fifelse(unit == "1000 An", value * 1000, value)
-  ]
-  dt[, unit := data.table::fifelse(unit == "1000 An", "An", unit)]
-  dt[, source := "FAOSTAT_trade"]
-  .sum_trade_provenance(dt, c(.cbs_trade_keys(dt), "unit")) |>
+  keep_el <- which(.chr_in(fao_dt[["element"]], c("import", "export")))
+  dt <- fao_dt[keep_el]
+  if (anyDuplicated(trade_bridge[["item_code_trade"]]) == 0L) {
+    m_idx <- match(
+      as.double(dt[["item_code_trade"]]),
+      as.double(trade_bridge[["item_code_trade"]])
+    )
+    ok <- !is.na(m_idx)
+    if (!all(ok)) {
+      dt <- dt[which(ok)]
+      m_idx <- m_idx[ok]
+    }
+    data.table::set(
+      dt,
+      j = "item_cbs_code",
+      value = trade_bridge[["item_cbs_code"]][m_idx]
+    )
+  } else {
+    dt <- merge(
+      dt,
+      trade_bridge,
+      by = "item_code_trade",
+      all = FALSE,
+      sort = FALSE
+    )
+  }
+  u_v <- dt[["unit"]]
+  is_kan <- !is.na(u_v) & u_v == "1000 An"
+  if (any(is_kan)) {
+    val_v <- as.double(dt[["value"]])
+    val_v[is_kan] <- val_v[is_kan] * 1000
+    data.table::set(dt, j = "value", value = val_v)
+    u_v[is_kan] <- "An"
+    data.table::set(dt, j = "unit", value = u_v)
+  }
+  data.table::set(dt, j = "source", value = rep("FAOSTAT_trade", nrow(dt)))
+  out <- .sum_trade_provenance(dt, c(.cbs_trade_keys(dt), "unit")) |>
     data.table::as.data.table()
+  whep_carry_access(out, fao_trade)
 }
 
 # The unit labels that denominate mass in WHEP's trade inputs. FAOSTAT trade
@@ -621,30 +742,56 @@
   pnames <- pnames[ord]
   pstart <- pstart[ord]
   jend <- jend[ord]
-  by_iso <- split(seq_along(iso), iso)
 
-  q_iso <- toupper(trimws(as.character(iso3c)))
+  raw_chr <- as.character(iso3c)
+  u_raw <- unique(raw_chr)
+  q_iso <- toupper(trimws(u_raw))[data.table::chmatch(raw_chr, u_raw)]
   q_yr <- as.numeric(year)
-  keys <- vctrs::data_frame(iso = q_iso, yr = q_yr)
-  grp <- vctrs::vec_group_id(keys)
-  u_loc <- vctrs::vec_unique_loc(keys)
+  key_df <- structure(
+    list(iso = q_iso, yr = q_yr),
+    class = "data.frame",
+    row.names = c(NA_integer_, -n)
+  )
+  grp <- vctrs::vec_group_id(key_df)
+  nu <- attr(grp, "n")
+  attributes(grp) <- NULL
+  u_loc <- integer(nu)
+  u_loc[rev(grp)] <- seq.int(n, 1L, by = -1L)
+  u_iso <- q_iso[u_loc]
+  u_yr <- q_yr[u_loc]
 
-  hit_idx <- vapply(
-    u_loc,
-    function(i) {
-      cand <- by_iso[[q_iso[i]]]
-      if (is.null(cand) || is.na(q_yr[i])) {
-        return(NA_integer_)
-      }
-      ok <- cand[pstart[cand] <= q_yr[i] & jend[cand] > q_yr[i]]
-      if (length(ok) == 0L) NA_integer_ else ok[1L]
-    },
-    integer(1)
-  )[grp]
+  valid_u <- which(!is.na(u_iso) & !is.na(u_yr))
+  hit_u <- rep(NA_integer_, nu)
+  p_ok <- which(!is.na(pstart) & !is.na(jend))
+  if (length(valid_u) > 0L && length(p_ok) > 0L) {
+    p_dt <- data.table::setDT(list(
+      .iso = iso[p_ok],
+      .s = pstart[p_ok],
+      .e = jend[p_ok],
+      .pr = p_ok
+    ))
+    q_dt <- data.table::setDT(list(
+      .iso = u_iso[valid_u],
+      .yr = u_yr[valid_u],
+      .uid = valid_u
+    ))
+    m <- p_dt[
+      q_dt,
+      on = c(".iso == .iso", ".s <= .yr", ".e > .yr"),
+      nomatch = NULL,
+      allow.cartesian = TRUE
+    ]
+    if (nrow(m) > 0L) {
+      data.table::setorderv(m, c(".uid", ".pr"))
+      m <- unique(m, by = ".uid")
+      hit_u[m[[".uid"]]] <- m[[".pr"]]
+    }
+  }
 
+  hit_idx <- hit_u[grp]
   list(
-    polity_code = ifelse(is.na(hit_idx), NA_character_, codes[hit_idx]),
-    polity_name = ifelse(is.na(hit_idx), NA_character_, pnames[hit_idx])
+    polity_code = codes[hit_idx],
+    polity_name = pnames[hit_idx]
   )
 }
 
@@ -980,15 +1127,20 @@
 # in a mass unit. A head count in `An` / `1000 An` is not a mass and cannot
 # bound a tonnage (whep#865).
 .hist_trade_mass_rows <- function(fao_trade, extra_cols = character()) {
-  dt <- data.table::as.data.table(fao_trade)
   needed <- c("item_code_trade", "element", "unit", "value", "year", extra_cols)
-  if (!all(needed %in% names(dt))) {
+  if (!all(needed %in% names(fao_trade))) {
     cli::cli_abort(c(
-      "{.arg fao_trade} is missing {.field {setdiff(needed, names(dt))}}.",
+      "{.arg fao_trade} is missing {.field {setdiff(needed, names(fao_trade))}}.",
       "i" = "The historical trade screen bounds a tonnage with a tonnage."
     ))
   }
-  dt[unit %in% .mass_trade_units() & element %in% c("import", "export")]
+  keep <- which(
+    .chr_in(.subset2(fao_trade, "unit"), .mass_trade_units()) &
+      .chr_in(.subset2(fao_trade, "element"), c("import", "export"))
+  )
+  data.table::setDT(
+    lapply(as.list(fao_trade)[needed], function(x) x[keep])
+  )
 }
 
 # Screen the pre-1961 historical trade rows against that bound.
@@ -1311,15 +1463,63 @@
     "fao_flag"
   )
 
-  candidates |>
-    tidyr::pivot_longer(
-      c("import", "export"),
-      names_to = "element",
-      values_to = "value"
-    ) |>
-    dplyr::filter(.data$value > 0) |>
-    .cbs_recovery_provenance(trade_in, geo_col = geo_col) |>
-    dplyr::select(dplyr::all_of(out_cols))
+  n_c <- nrow(candidates)
+  if (n_c == 0L) {
+    empty_l <- lapply(
+      as.list(candidates)[setdiff(
+        out_cols,
+        c("element", "value", "source", "fao_flag")
+      )],
+      function(x) x[0L]
+    )
+    empty_l[["element"]] <- character(0L)
+    empty_l[["value"]] <- numeric(0L)
+    empty_l[["source"]] <- character(0L)
+    empty_l[["fao_flag"]] <- character(0L)
+    return(whep_carry_access(
+      tibble::new_tibble(empty_l[out_cols], nrow = 0L),
+      cbs,
+      fao_trade_cbs
+    ))
+  }
+  imp_v <- as.double(.subset2(candidates, "import"))
+  exp_v <- as.double(.subset2(candidates, "export"))
+  val2 <- double(2L * n_c)
+  val2[seq.int(1L, 2L * n_c, by = 2L)] <- imp_v
+  val2[seq.int(2L, 2L * n_c, by = 2L)] <- exp_v
+  keep_p <- which(!is.na(val2) & val2 > 0)
+  n_p <- length(keep_p)
+  if (n_p == 0L) {
+    empty_l <- lapply(
+      as.list(candidates)[setdiff(
+        out_cols,
+        c("element", "value", "source", "fao_flag")
+      )],
+      function(x) x[0L]
+    )
+    empty_l[["element"]] <- character(0L)
+    empty_l[["value"]] <- numeric(0L)
+    empty_l[["source"]] <- character(0L)
+    empty_l[["fao_flag"]] <- character(0L)
+    return(whep_carry_access(
+      tibble::new_tibble(empty_l[out_cols], nrow = 0L),
+      cbs,
+      fao_trade_cbs
+    ))
+  }
+  row_i <- (keep_p + 1L) %/% 2L
+  is_imp_p <- (keep_p %% 2L) == 1L
+  cand_keep <- setdiff(names(candidates), c("import", "export"))
+  piv_list <- lapply(as.list(candidates)[cand_keep], function(x) x[row_i])
+  piv_list[["element"]] <- data.table::fifelse(is_imp_p, "import", "export")
+  piv_list[["value"]] <- val2[keep_p]
+  piv_tbl <- tibble::new_tibble(piv_list, nrow = n_p)
+  out_tbl <- .cbs_recovery_provenance(piv_tbl, trade_in, geo_col = geo_col)
+  whep_carry_access(
+    tibble::new_tibble(as.list(out_tbl)[out_cols], nrow = nrow(out_tbl)),
+    cbs,
+    fao_trade_cbs
+  )
 }
 
 # The provenance of a recovered row is the provenance of the trade record that
@@ -1343,42 +1543,53 @@
   fao_trade_cbs,
   geo_col = .cbs_active_geo_col(rows)
 ) {
-  if (nrow(rows) == 0L) {
-    return(dplyr::mutate(rows, source = character(), fao_flag = character()))
+  n_rows <- nrow(rows)
+  if (n_rows == 0L) {
+    out <- if (data.table::is.data.table(rows)) {
+      tibble::as_tibble(data.table::copy(rows))
+    } else {
+      tibble::as_tibble(rows)
+    }
+    out[["source"]] <- character(0L)
+    out[["fao_flag"]] <- character(0L)
+    return(out)
   }
   keys <- c("year", geo_col, "item_cbs_code", "element")
-  tr <- if (data.table::is.data.table(fao_trade_cbs)) {
-    fao_trade_cbs
-  } else {
-    data.table::as.data.table(fao_trade_cbs)
-  }
-  rows_keys <- data.table::as.data.table(as.list(rows)[keys])
-  idx <- tr[rows_keys, on = keys, which = TRUE]
-  if (length(idx) != nrow(rows)) {
+  tr_keys <- data.table::setDT(as.list(fao_trade_cbs)[keys])
+  rows_keys <- data.table::setDT(as.list(rows)[keys])
+  idx <- tr_keys[rows_keys, on = keys, which = TRUE]
+  if (length(idx) != n_rows) {
     cli::cli_abort(c(
       "Crosswalked trade is not unique per {.val {keys}}.",
       "i" = "Aggregate the trade record before recovering CBS rows."
     ))
   }
-  rec_val <- .subset2(tr, "value")[idx]
-  tr_src <- .as_chr_col(tr, "source")
-  tr_flg <- .as_chr_col(tr, "fao_flag")
+  rec_val <- .subset2(fao_trade_cbs, "value")[idx]
+  tr_src <- .as_chr_col(fao_trade_cbs, "source")
+  tr_flg <- .as_chr_col(fao_trade_cbs, "fao_flag")
   rec_src <- if (is.null(tr_src)) {
-    rep(NA_character_, nrow(rows))
+    rep(NA_character_, n_rows)
   } else {
     tr_src[idx]
   }
   rec_flg <- if (is.null(tr_flg)) {
-    rep(NA_character_, nrow(rows))
+    rep(NA_character_, n_rows)
   } else {
     tr_flg[idx]
   }
   changed <- .subset2(rows, "value") != rec_val
-  dplyr::mutate(
-    rows,
-    source = dplyr::if_else(changed, .capped_source_label(rec_src), rec_src),
-    fao_flag = dplyr::if_else(changed, NA_character_, rec_flg)
+  out <- if (data.table::is.data.table(rows)) {
+    tibble::as_tibble(data.table::copy(rows))
+  } else {
+    rows
+  }
+  out[["source"]] <- data.table::fifelse(
+    changed,
+    .capped_source_label(rec_src),
+    rec_src
   )
+  out[["fao_flag"]] <- data.table::fifelse(changed, NA_character_, rec_flg)
+  out
 }
 
 # `"FishStat_trade"` -> `"FishStat_trade_capped_at_import"`, per dataset when
@@ -1434,14 +1645,15 @@
   trade_dt <- if (data.table::is.data.table(fao_trade_cbs)) {
     fao_trade_cbs
   } else {
-    data.table::as.data.table(fao_trade_cbs)
+    data.table::setDT(as.list(fao_trade_cbs))
   }
-  trade <- trade_dt[
-    year %in%
+  keep_tr <- which(
+    trade_dt[["year"]] %in%
       years &
-      element %in% c("import", "export") &
-      !item_cbs_code %in% .live_animal_cbs_codes()
-  ]
+      .chr_in(trade_dt[["element"]], c("import", "export")) &
+      !(trade_dt[["item_cbs_code"]] %in% .live_animal_cbs_codes())
+  )
+  trade <- trade_dt[keep_tr]
   key3 <- c("year", geo_col, "item_cbs_code")
   covered <- unique(data.table::setDT(stats::setNames(
     list(
@@ -1461,18 +1673,24 @@
   cast_formula <- stats::as.formula(
     paste("year +", geo_col, "+ item_cbs_code ~ element")
   )
-  data.table::dcast(
+  wide_tr <- data.table::dcast(
     trade,
     cast_formula,
     value.var = "value",
     fill = 0
-  ) |>
-    tibble::as_tibble() |>
-    ensure_columns(
-      empty[, c("import", "export")],
-      defaults = list(import = 0, export = 0)
-    ) |>
-    .label_recovered_rows(cbs, geo_col = geo_col, carry_col = carry_col)
+  )
+  for (col in c("import", "export")) {
+    if (!(col %in% names(wide_tr))) {
+      data.table::set(wide_tr, j = col, value = numeric(nrow(wide_tr)))
+    }
+  }
+  .label_recovered_rows(
+    .cbs_dt_to_tibble(wide_tr),
+    cbs,
+    geo_col = geo_col,
+    carry_col = carry_col,
+    covered_keys = covered
+  )
 }
 
 # What a candidate whose export is not below its import becomes, by method.
@@ -1499,25 +1717,26 @@
 # A net importer is the same under all three.
 .cbs_recovery_net_exports <- function(candidates, method) {
   if (method == "net_import") {
-    return(dplyr::filter(candidates, .data$import > .data$export))
+    imp_v <- .subset2(candidates, "import")
+    exp_v <- .subset2(candidates, "export")
+    keep <- which(!is.na(imp_v) & !is.na(exp_v) & imp_v > exp_v)
+    return(candidates[keep, , drop = FALSE])
   }
-  candidates <- candidates |>
-    dplyr::mutate(
-      residual = method == "byproduct_residual" &
-        .data$item_cbs_code %in% .cbs_residual_byproducts()
-    ) |>
-    dplyr::filter(.data$import > 0 | .data$residual)
-  excess <- pmax(candidates$export - candidates$import, 0)
-  .report_recovery_excess(excess, candidates$residual)
-  candidates |>
-    dplyr::mutate(
-      export = dplyr::if_else(
-        .data$residual,
-        .data$export,
-        pmin(.data$export, .data$import)
-      )
-    ) |>
-    dplyr::select(-"residual")
+  residual <- if (method == "byproduct_residual") {
+    .subset2(candidates, "item_cbs_code") %in% .cbs_residual_byproducts()
+  } else {
+    rep(FALSE, nrow(candidates))
+  }
+  imp_v <- .subset2(candidates, "import")
+  keep <- which((!is.na(imp_v) & imp_v > 0) | residual)
+  out <- candidates[keep, , drop = FALSE]
+  res_k <- residual[keep]
+  imp_k <- .subset2(out, "import")
+  exp_k <- .subset2(out, "export")
+  excess <- pmax(exp_k - imp_k, 0)
+  .report_recovery_excess(excess, res_k)
+  out[["export"]] <- data.table::fifelse(res_k, exp_k, pmin(exp_k, imp_k))
+  out
 }
 
 # Name the tonnage each branch of `.cbs_recovery_net_exports()` decided on:
@@ -1739,76 +1958,122 @@
     return(empty)
   }
 
-  edges <- tibble::as_tibble(containment) |>
-    dplyr::transmute(
-      member_polity = as.character(.data$member_code),
-      container_polity = as.character(.data$container_code),
-      start_year = as.integer(.data$start_year),
-      end_year = as.integer(.data$end_year)
-    ) |>
-    dplyr::filter(
-      !is.na(.data$member_polity),
-      !is.na(.data$container_polity),
-      !is.na(.data$start_year),
-      !is.na(.data$end_year)
-    )
+  edges <- data.table::setDT(list(
+    member_polity = as.character(.subset2(containment, "member_code")),
+    container_polity = as.character(.subset2(containment, "container_code")),
+    start_year = as.integer(.subset2(containment, "start_year")),
+    end_year = as.integer(.subset2(containment, "end_year"))
+  ))
+  edges <- edges[
+    !is.na(edges[["member_polity"]]) &
+      !is.na(edges[["container_polity"]]) &
+      !is.na(edges[["start_year"]]) &
+      !is.na(edges[["end_year"]])
+  ]
   if (nrow(edges) == 0L) {
     return(empty)
   }
 
-  orphan_py <- tibble::as_tibble(unique(orphan[, c("year", "polity_code")])) |>
-    dplyr::rename(member_polity = "polity_code")
-  matched <- orphan_py |>
-    dplyr::inner_join(
-      edges,
-      by = "member_polity",
-      relationship = "many-to-many"
-    ) |>
-    dplyr::filter(
-      .data$year >= .data$start_year,
-      .data$year <= .data$end_year
-    ) |>
-    dplyr::mutate(
-      in_half_open = .data$year < .data$end_year,
-      container_key = paste(.data$year, .data$container_polity, sep = "\r")
-    ) |>
-    dplyr::filter(
-      !is.na(data.table::chmatch(.data$container_key, cbs_key))
-    ) |>
-    dplyr::distinct(
-      .data$year,
-      .data$member_polity,
-      .data$container_polity,
-      .data$in_half_open
-    )
+  orphan_py <- unique(orphan[, c("year", "polity_code"), with = FALSE])
+  data.table::setnames(orphan_py, "polity_code", "member_polity")
+  matched <- merge(
+    orphan_py,
+    edges,
+    by = "member_polity",
+    all = FALSE,
+    sort = FALSE,
+    allow.cartesian = TRUE
+  )
+  yr_m <- matched[["year"]]
+  in_span <- yr_m >= matched[["start_year"]] & yr_m <= matched[["end_year"]]
+  matched <- matched[which(in_span)]
   if (nrow(matched) == 0L) {
     return(empty)
   }
+  ck <- paste(matched[["year"]], matched[["container_polity"]], sep = "\r")
+  in_cbs <- !is.na(data.table::chmatch(ck, cbs_key))
+  matched <- matched[which(in_cbs)]
+  if (nrow(matched) == 0L) {
+    return(empty)
+  }
+  data.table::set(
+    matched,
+    j = "in_half_open",
+    value = matched[["year"]] < matched[["end_year"]]
+  )
+  matched <- unique(
+    matched[,
+      c("year", "member_polity", "container_polity", "in_half_open"),
+      with = FALSE
+    ]
+  )
 
-  tibble::as_tibble(orphan) |>
-    dplyr::rename(member_polity = "polity_code") |>
-    dplyr::inner_join(
-      matched,
-      by = c("year", "member_polity"),
-      relationship = "many-to-many"
-    ) |>
-    dplyr::summarise(
-      year_min = min(.data$year),
-      year_max = max(.data$year),
-      n_years = dplyr::n_distinct(.data$year),
-      n_rows = dplyr::n(),
-      import_tonnes = sum(
-        .data$value[.data$element == "import"],
-        na.rm = TRUE
-      ),
-      export_tonnes = sum(
-        .data$value[.data$element == "export"],
-        na.rm = TRUE
-      ),
-      total_tonnes = sum(.data$value, na.rm = TRUE),
-      .by = c("member_polity", "container_polity", "in_half_open")
-    ) |>
-    dplyr::arrange(dplyr::desc(.data$total_tonnes))
+  data.table::setnames(orphan, "polity_code", "member_polity")
+  joined <- merge(
+    orphan,
+    matched,
+    by = c("year", "member_polity"),
+    all = FALSE,
+    sort = FALSE,
+    allow.cartesian = TRUE
+  )
+  if (nrow(joined) == 0L) {
+    return(empty)
+  }
+  grp_cols <- c("member_polity", "container_polity", "in_half_open")
+  nj <- nrow(joined)
+  key_df <- structure(
+    as.list(joined)[grp_cols],
+    class = "data.frame",
+    row.names = c(NA_integer_, -nj)
+  )
+  gid <- vctrs::vec_group_id(key_df)
+  ng <- attr(gid, "n")
+  attributes(gid) <- NULL
+  u_loc <- integer(ng)
+  u_loc[rev(gid)] <- seq.int(nj, 1L, by = -1L)
+
+  j_yr <- joined[["year"]]
+  j_el <- joined[["element"]]
+  j_val <- as.double(joined[["value"]])
+
+  out_dt <- data.table::setDT(
+    lapply(as.list(joined)[grp_cols], function(x) x[u_loc])
+  )
+  yr_dt <- data.table::setDT(list(.g = gid, .y = j_yr))
+  yr_agg <- yr_dt[,
+    list(
+      year_min = min(.SD[[".y"]]),
+      year_max = max(.SD[[".y"]]),
+      n_years = data.table::uniqueN(.SD[[".y"]])
+    ),
+    by = ".g"
+  ]
+  yr_ord <- match(seq_len(ng), yr_agg[[".g"]])
+  data.table::set(out_dt, j = "year_min", value = yr_agg[["year_min"]][yr_ord])
+  data.table::set(out_dt, j = "year_max", value = yr_agg[["year_max"]][yr_ord])
+  data.table::set(out_dt, j = "n_years", value = yr_agg[["n_years"]][yr_ord])
+  data.table::set(out_dt, j = "n_rows", value = as.integer(tabulate(gid, ng)))
+
+  imp_v <- data.table::fifelse(j_el == "import", j_val, NA_real_)
+  exp_v <- data.table::fifelse(j_el == "export", j_val, NA_real_)
+  data.table::set(
+    out_dt,
+    j = "import_tonnes",
+    value = .cbs_sum_by_gid_exact(imp_v, gid, ng)
+  )
+  data.table::set(
+    out_dt,
+    j = "export_tonnes",
+    value = .cbs_sum_by_gid_exact(exp_v, gid, ng)
+  )
+  data.table::set(
+    out_dt,
+    j = "total_tonnes",
+    value = .cbs_sum_by_gid_exact(j_val, gid, ng)
+  )
+  data.table::setorderv(out_dt, "total_tonnes", order = -1L)
+  whep_carry_access(.cbs_dt_to_tibble(out_dt), trade, cbs)
 }
 
 # One `(year, geo_col, item_cbs_code, element)` per trade row, or the dcast
@@ -1841,30 +2106,37 @@
   candidates,
   cbs,
   geo_col = .cbs_active_geo_col(cbs),
-  carry_col = NULL
+  carry_col = NULL,
+  covered_keys = NULL
 ) {
   has_area <- rlang::has_name(cbs, "area")
   has_carry <- !is.null(carry_col) && rlang::has_name(cbs, carry_col)
-  cols <- c(
-    "year",
-    geo_col,
-    if (has_carry) carry_col,
-    if (has_area) "area"
-  )
-  areas <- unique(data.table::setDT(as.list(cbs)[cols]))
-  if (has_area) {
-    .abort_if_area_label_ambiguous(areas, geo_col = geo_col)
-  }
-  if (has_carry && anyDuplicated(areas, by = c("year", geo_col)) > 0L) {
-    areas <- unique(areas, by = c("year", geo_col))
+  if (!has_area && !has_carry && !is.null(covered_keys)) {
+    areas <- unique(covered_keys[, c("year", geo_col), with = FALSE])
+  } else {
+    cols <- c(
+      "year",
+      geo_col,
+      if (has_carry) carry_col,
+      if (has_area) "area"
+    )
+    areas <- unique(data.table::setDT(as.list(cbs)[cols]))
+    if (has_area) {
+      .abort_if_area_label_ambiguous(areas, geo_col = geo_col)
+    }
+    if (has_carry && anyDuplicated(areas, by = c("year", geo_col)) > 0L) {
+      areas <- unique(areas, by = c("year", geo_col))
+    }
   }
 
-  candidates |>
-    dplyr::inner_join(
-      tibble::as_tibble(as.list(areas)),
-      by = c("year", geo_col)
-    ) |>
-    add_item_cbs_name(name_column = "item_cbs")
+  hit <- .cbs_match_key_rows(areas, candidates, c("year", geo_col))
+  ok <- which(!is.na(hit))
+  out <- candidates[ok, , drop = FALSE]
+  extra <- setdiff(names(areas), c("year", geo_col))
+  for (col in extra) {
+    out[[col]] <- areas[[col]][hit[ok]]
+  }
+  add_item_cbs_name(out, name_column = "item_cbs")
 }
 
 # One territorial bucket must carry one `area` label in a given year (whep#563).
@@ -2245,7 +2517,7 @@
     attr(out, "trade_mirror_summary") <- mirror_summary
     attr(out, "trade_mirror_residuals") <- mirror_residuals
   }
-  out
+  whep_carry_access(out, cbs_raw3, fao_trade_cbs)
 }
 
 .cbs_impute_empty <- function(cbs_raw3) {
@@ -2280,7 +2552,18 @@
     ),
     key3
   ))
-  u_loc <- which(!duplicated(dt_keys))
+  n_in <- nrow(dt_keys)
+  k_cbs <- data.table::frankv(
+    dt_keys,
+    cols = key3,
+    ties.method = "dense",
+    na.last = FALSE
+  )
+  n_keys <- if (n_in == 0L) 0L else max(k_cbs)
+  u_loc <- integer(n_keys)
+  if (n_in > 0L) {
+    u_loc[rev(k_cbs)] <- seq.int(n_in, 1L, by = -1L)
+  }
   wk_cols <- stats::setNames(
     list(
       .subset2(dt_keys, "year")[u_loc],
@@ -2300,8 +2583,7 @@
   }
   wk <- data.table::setDT(wk_cols)
   data.table::setkeyv(wk, key3)
-  k_cbs <- wk[dt_keys, on = key3, which = TRUE]
-  list(wk = wk, k_cbs = k_cbs, n_keys = nrow(wk))
+  list(wk = wk, k_cbs = k_cbs, n_keys = n_keys)
 }
 
 .cbs_scatter_wide <- function(cbs_raw3, k_cbs, n_keys) {

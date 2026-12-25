@@ -166,88 +166,81 @@ get_livestock_cbs <- function(
 ) {
   head_method <- rlang::arg_match(method_head_units)
   method_cull <- rlang::arg_match(method_cull)
+  primary_orig <- primary_prod
   primary_prod <- .ensure_polity_key(primary_prod)
-  slaughter_livestock <- .slaughter_livestock_items(primary_prod) |>
-    dplyr::rename(item_cbs_code = live_anim_code)
+  slaughter_livestock <- .slaughter_livestock_items(primary_prod)
+  names(slaughter_livestock)[
+    names(slaughter_livestock) == "live_anim_code"
+  ] <- "item_cbs_code"
 
-  slaughtered <- primary_prod |>
-    dplyr::filter(unit == "slaughtered_heads") |>
-    .fold_split_slaughter(method_cull) |>
-    dplyr::inner_join(
-      .live_balance_codes(slaughter_livestock, method_cull),
-      dplyr::join_by(item_cbs_code)
-    ) |>
-    dplyr::summarise(
-      slaughtered = sum(.data$value, na.rm = TRUE),
-      .by = c("year", "polity_code", "item_cbs_code")
-    )
+  u_pp <- .subset2(primary_prod, "unit")
+  sl_idx <- which(!is.na(u_pp) & u_pp == "slaughtered_heads")
+  sl_sub <- data.table::setDT(list(
+    year = .subset2(primary_prod, "year")[sl_idx],
+    polity_code = .subset2(primary_prod, "polity_code")[sl_idx],
+    item_cbs_code = .subset2(primary_prod, "item_cbs_code")[sl_idx],
+    value = .subset2(primary_prod, "value")[sl_idx]
+  ))
+  sl_sub <- .fold_split_slaughter(sl_sub, method_cull)
+  bal_codes <- .live_balance_codes(slaughter_livestock, method_cull)[[
+    "item_cbs_code"
+  ]]
+  sl_keep <- which(sl_sub[["item_cbs_code"]] %in% bal_codes)
+  sl_sub <- sl_sub[sl_keep]
+  slaughtered <- .cbs_sum_exact_dt(
+    sl_sub,
+    c("year", "polity_code", "item_cbs_code"),
+    val_col = "value"
+  )
+  data.table::setnames(slaughtered, "value", "slaughtered")
 
   live_trade <- .get_livestock_trade_totals(
-    slaughter_livestock$item_cbs_code,
+    slaughter_livestock[["item_cbs_code"]],
     head_method
   )
 
   # A left_join here would drop any (year, polity_code, item_cbs_code) that
-  # trades live animals but has no `slaughtered_heads` row of its own (e.g.
-  # a pure importer that never slaughters that species itself) -- its whole
-  # trade volume would vanish from the CBS/IO model instead of entering it
-  # (whep#168). full_join keeps that key, with `slaughtered` filled to 0.
-  live_prod_raw <- dplyr::full_join(
-    slaughtered,
-    live_trade,
-    by = c("year", "polity_code", "item_cbs_code")
-  )
+  # trades live animals but has no `slaughtered_heads` row of its own (whep#168).
+  k3 <- c("year", "polity_code", "item_cbs_code")
+  live_prod_raw <- .full_join_live_keys(slaughtered, live_trade, k3)
   .warn_trade_only_livestock(live_prod_raw)
 
-  # Under `method_cull = "separate"` the 960 / 1052 keys never match a trade
-  # row, so their import and export fill to 0 below. That zero is structural:
-  # live-animal trade is reported per species, and all of it is on 961 / 1053.
-  live_prod <- live_prod_raw |>
-    dplyr::mutate(
-      slaughtered = tidyr::replace_na(slaughtered, 0),
-      import = tidyr::replace_na(import, 0),
-      export = tidyr::replace_na(export, 0),
-      # FABIO convention: production = animals raised in country
-      production = pmax(slaughtered + export - import, 0),
-      domestic_supply = production + import - export
-    )
+  n_out <- nrow(live_prod_raw)
+  sl_v <- as.double(live_prod_raw[["slaughtered"]])
+  sl_v[is.na(sl_v)] <- 0
+  imp_v <- as.double(live_prod_raw[["import"]])
+  imp_v[is.na(imp_v)] <- 0
+  exp_v <- as.double(live_prod_raw[["export"]])
+  exp_v[is.na(exp_v)] <- 0
+  # FABIO convention: production = animals raised in country
+  prod_v <- pmax(sl_v + exp_v - imp_v, 0)
+  ds_v <- prod_v + imp_v - exp_v
+  zeros <- numeric(n_out)
 
-  live_prod |>
-    dplyr::mutate(
-      # Every quantity here is a count of animals: `slaughtered` sums the
-      # `slaughtered_heads` rows and the trade totals keep `unit == "heads"`
-      # only. Labelled so the wide CBS, which binds these rows onto the
-      # tonnes CBS, says which rows are counts (whep#1055).
-      unit = "heads",
-      food = 0,
-      feed = 0,
-      seed = 0,
-      processing = domestic_supply,
-      processing_primary = 0,
-      other_uses = 0,
-      stock_withdrawal = 0,
-      stock_addition = 0,
-      method_cull = method_cull
-    ) |>
-    dplyr::select(
-      "year",
-      "polity_code",
-      "item_cbs_code",
-      "unit",
-      "production",
-      "import",
-      "export",
-      "food",
-      "feed",
-      "seed",
-      "processing",
-      "processing_primary",
-      "other_uses",
-      "stock_withdrawal",
-      "stock_addition",
-      "domestic_supply",
-      "method_cull"
-    )
+  out_list <- list(
+    year = live_prod_raw[["year"]],
+    polity_code = live_prod_raw[["polity_code"]],
+    item_cbs_code = live_prod_raw[["item_cbs_code"]],
+    unit = rep("heads", n_out),
+    production = prod_v,
+    import = imp_v,
+    export = exp_v,
+    food = zeros,
+    feed = zeros,
+    seed = zeros,
+    processing = ds_v,
+    processing_primary = zeros,
+    other_uses = zeros,
+    stock_withdrawal = zeros,
+    stock_addition = zeros,
+    domestic_supply = ds_v,
+    method_cull = rep(method_cull, n_out)
+  )
+  whep_carry_access(
+    tibble::new_tibble(out_list, nrow = n_out),
+    primary_orig,
+    live_trade
+  )
 }
 
 # Put the slaughter FAOSTAT books on a stock sub-item back onto the live
@@ -280,22 +273,25 @@ get_livestock_cbs <- function(
 # cows and spent hens to the non-dairy / broiler sector. The meat of those
 # animals was credited there already, since it is keyed on 961 / 1053.
 .fold_split_slaughter <- function(slaughter, method_cull = "fold") {
-  folds <- tibble::tribble(
-    ~item_cbs_code, ~folded_code,
-    1051,           1049
-  )
-  if (method_cull == "fold") {
-    folds <- dplyr::bind_rows(
-      folds,
-      dplyr::rename(.cull_sub_items(), folded_code = meat_code)
-    )
+  out <- if (data.table::is.data.table(slaughter)) {
+    data.table::copy(slaughter)
+  } else {
+    slaughter
   }
-  slaughter |>
-    dplyr::left_join(folds, by = "item_cbs_code") |>
-    dplyr::mutate(
-      item_cbs_code = dplyr::coalesce(.data$folded_code, .data$item_cbs_code)
-    ) |>
-    dplyr::select(-"folded_code")
+  ic <- out[["item_cbs_code"]]
+  if (length(ic) == 0L) {
+    return(out)
+  }
+  from_codes <- if (method_cull == "fold") c(1051, 960, 1052) else 1051
+  to_codes <- if (method_cull == "fold") c(1049, 961, 1053) else 1049
+  hit <- match(as.double(ic), from_codes)
+  ok <- !is.na(hit)
+  ic_new <- as.double(ic)
+  if (any(ok)) {
+    ic_new[ok] <- to_codes[hit[ok]]
+  }
+  out[["item_cbs_code"]] <- ic_new
+  out
 }
 
 # Stock sub-items that are IO sectors of their own but whose slaughter's meat
@@ -327,23 +323,23 @@ get_livestock_cbs <- function(
 # matching `slaughtered_heads` row, so the full_join filling them to 0 is
 # never a silent substitute for real slaughter data (whep#168).
 .warn_trade_only_livestock <- function(live_prod_raw) {
-  trade_only <- dplyr::filter(live_prod_raw, is.na(slaughtered))
-  if (nrow(trade_only) == 0L) {
+  n_trade_only <- sum(is.na(.subset2(live_prod_raw, "slaughtered")))
+  if (n_trade_only == 0L) {
     return(invisible(NULL))
   }
   cli::cli_warn(c(
-    "!" = "{nrow(trade_only)} live-animal (year, area, item) key{?s} \\
+    "!" = "{n_trade_only} live-animal (year, area, item) key{?s} \\
            traded with no {.val slaughtered_heads} row.",
-    "i" = "Treating {cli::qty(nrow(trade_only))} th{?is/ese} as 0 slaughter \\
+    "i" = "Treating {cli::qty(n_trade_only)} th{?is/ese} as 0 slaughter \\
            instead of dropping the trade volume."
   ))
 }
 
 .slaughter_product_codes <- function(items_cbs = whep::items_cbs) {
-  items_cbs |>
-    dplyr::filter(item_type == "slaughter_product") |>
-    dplyr::pull(item_cbs_code) |>
-    unique()
+  it <- .subset2(items_cbs, "item_type")
+  unique(.subset2(items_cbs, "item_cbs_code")[
+    which(!is.na(it) & it == "slaughter_product")
+  ])
 }
 
 .slaughter_livestock_items <- function(
@@ -353,14 +349,17 @@ get_livestock_cbs <- function(
   if (length(slaughter_product_codes) == 0L) {
     return(tibble::tibble(live_anim_code = integer()))
   }
-
-  primary_prod |>
-    dplyr::filter(
-      unit == "tonnes",
-      !is.na(live_anim_code),
-      item_cbs_code %in% slaughter_product_codes
-    ) |>
-    dplyr::distinct(live_anim_code = as.integer(live_anim_code))
+  u <- .subset2(primary_prod, "unit")
+  la <- .subset2(primary_prod, "live_anim_code")
+  ic <- .subset2(primary_prod, "item_cbs_code")
+  idx <- which(
+    !is.na(u) & u == "tonnes" & !is.na(la) & ic %in% slaughter_product_codes
+  )
+  u_la <- unique(as.integer(la[idx]))
+  tibble::new_tibble(
+    list(live_anim_code = u_la),
+    nrow = length(u_la)
+  )
 }
 
 # Extract per-country import and export totals for live animals
@@ -443,25 +442,97 @@ get_livestock_cbs <- function(
     ))
   }
 
-  imports <- btd |>
-    dplyr::summarise(
-      import = sum(.data$value, na.rm = TRUE),
-      .by = c("year", "to_code", "item_cbs_code")
-    ) |>
-    dplyr::rename(polity_code = "to_code")
+  imports <- .cbs_sum_exact_dt(
+    btd,
+    c("year", "to_code", "item_cbs_code"),
+    val_col = "value"
+  )
+  data.table::setnames(
+    imports,
+    c("to_code", "value"),
+    c("polity_code", "import")
+  )
 
-  exports <- btd |>
-    dplyr::summarise(
-      export = sum(.data$value, na.rm = TRUE),
-      .by = c("year", "from_code", "item_cbs_code")
-    ) |>
-    dplyr::rename(polity_code = "from_code")
+  exports <- .cbs_sum_exact_dt(
+    btd,
+    c("year", "from_code", "item_cbs_code"),
+    val_col = "value"
+  )
+  data.table::setnames(
+    exports,
+    c("from_code", "value"),
+    c("polity_code", "export")
+  )
 
-  dplyr::full_join(
+  out <- .full_join_live_keys(
     imports,
     exports,
-    by = c("year", "polity_code", "item_cbs_code")
+    c("year", "polity_code", "item_cbs_code")
   )
+  whep_carry_access(out, btd)
+}
+
+.full_join_live_keys <- function(lhs, rhs, keys) {
+  l_extra <- setdiff(names(lhs), keys)
+  r_extra <- setdiff(names(rhs), keys)
+  n_l <- nrow(lhs)
+  n_r <- nrow(rhs)
+  if (n_l == 0L && n_r == 0L) {
+    out_l <- lapply(as.list(lhs)[c(keys, l_extra)], function(x) x[0L])
+    for (col in r_extra) {
+      out_l[[col]] <- rhs[[col]][0L]
+    }
+    return(tibble::new_tibble(out_l, nrow = 0L))
+  }
+  if (n_l == 0L) {
+    out_l <- as.list(rhs)[keys]
+    for (col in l_extra) {
+      out_l[[col]] <- lhs[[col]][rep(NA_integer_, n_r)]
+    }
+    for (col in r_extra) {
+      out_l[[col]] <- rhs[[col]]
+    }
+    return(tibble::new_tibble(out_l, nrow = n_r))
+  }
+  if (n_r == 0L) {
+    out_l <- as.list(lhs)[c(keys, l_extra)]
+    for (col in r_extra) {
+      out_l[[col]] <- rhs[[col]][rep(NA_integer_, n_l)]
+    }
+    return(tibble::new_tibble(out_l, nrow = n_l))
+  }
+  hit <- .cbs_match_key_rows(lhs, rhs, keys)
+  unm <- which(is.na(hit))
+  n_u <- length(unm)
+  n_tot <- n_l + n_u
+  out_l <- vector("list", length(keys) + length(l_extra) + length(r_extra))
+  names(out_l) <- c(keys, l_extra, r_extra)
+  for (col in keys) {
+    lv <- lhs[[col]]
+    rv <- rhs[[col]]
+    if (is.numeric(lv) && is.numeric(rv) && typeof(lv) != typeof(rv)) {
+      lv <- as.double(lv)
+      rv <- as.double(rv)
+    }
+    out_l[[col]] <- if (n_u > 0L) c(lv, rv[unm]) else lv
+  }
+  for (col in l_extra) {
+    lv <- lhs[[col]]
+    out_l[[col]] <- if (n_u > 0L) c(lv, lv[rep(NA_integer_, n_u)]) else lv
+  }
+  mat <- which(!is.na(hit))
+  for (col in r_extra) {
+    rv <- rhs[[col]]
+    col_v <- rv[rep(NA_integer_, n_tot)]
+    if (length(mat) > 0L) {
+      col_v[hit[mat]] <- rv[mat]
+    }
+    if (n_u > 0L) {
+      col_v[(n_l + 1L):n_tot] <- rv[unm]
+    }
+    out_l[[col]] <- col_v
+  }
+  tibble::new_tibble(out_l, nrow = n_tot)
 }
 
 # Map raw FAOSTAT reporter/partner codes of the bilateral trade data onto
@@ -470,19 +541,22 @@ get_livestock_cbs <- function(
 # not map to a polity are dropped, mirroring the slaughter side, and flows are
 # re-aggregated at polity level.
 .map_livestock_trade_polities <- function(btd) {
-  dt <- data.table::as.data.table(btd)
-  if (is.character(dt$from_code) && is.character(dt$to_code)) {
-    dt <- dt[!is.na(from_code) & !is.na(to_code)]
-    return(
-      dt[,
-        .(value = sum(value, na.rm = TRUE)),
-        by = c("year", "from_code", "to_code", "item_cbs_code", "unit")
-      ] |>
-        tibble::as_tibble()
-    )
+  src <- if (data.table::is.data.table(btd)) {
+    btd
+  } else {
+    data.table::setDT(as.list(btd))
+  }
+  if (is.character(src[["from_code"]]) && is.character(src[["to_code"]])) {
+    keep <- which(!is.na(src[["from_code"]]) & !is.na(src[["to_code"]]))
+    dt <- src[keep]
+    agg <- dt[,
+      .(value = sum(value, na.rm = TRUE)),
+      by = c("year", "from_code", "to_code", "item_cbs_code", "unit")
+    ]
+    return(whep_carry_access(.cbs_dt_to_tibble(agg), btd))
   }
 
-  dt <- dt |>
+  dt <- data.table::copy(src) |>
     .add_polity_columns_dt(
       code_col = "from_code",
       year_col = "year",
@@ -500,11 +574,11 @@ get_livestock_cbs <- function(
   dt[, from_code := as.character(from_polity_code)]
   dt[, to_code := as.character(to_polity_code)]
 
-  dt[,
+  agg <- dt[,
     .(value = sum(value, na.rm = TRUE)),
     by = c("year", "from_code", "to_code", "item_cbs_code", "unit")
-  ] |>
-    tibble::as_tibble()
+  ]
+  whep_carry_access(.cbs_dt_to_tibble(agg), btd)
 }
 
 #' Processed products share factors
@@ -597,12 +671,75 @@ get_processing_coefs <- function(
 # row at all would otherwise crash the mutate() below with "object
 # 'stock_variation' not found".
 .pivot_cbs_wide <- function(cbs_long) {
+  cbs_orig <- cbs_long
   cbs_long <- .ensure_polity_key(cbs_long)
   id_cols <- c("year", "polity_code", "item_cbs_code")
   key_cols <- c(id_cols, "element")
-  dt <- data.table::setDT(as.list(cbs_long)[c(key_cols, "value")])
+  n <- nrow(cbs_long)
 
-  if (anyDuplicated(dt, by = key_cols) > 0L) {
+  if (n == 0L) {
+    return(whep_carry_access(
+      tibble::new_tibble(
+        c(
+          lapply(as.list(cbs_long)[id_cols], function(x) x[0L]),
+          list(stock_addition = double(), stock_withdrawal = double())
+        ),
+        nrow = 0L
+      ),
+      cbs_orig
+    ))
+  }
+
+  el_chr <- as.character(.subset2(cbs_long, "element"))
+  el_chr[is.na(el_chr)] <- "NA"
+  elem_cols <- unique(el_chr)
+  el_id <- data.table::chmatch(el_chr, elem_cols)
+  n_el <- length(elem_cols)
+
+  id_dt <- data.table::setDT(as.list(cbs_long)[id_cols])
+  k_id <- data.table::frankv(
+    id_dt,
+    cols = id_cols,
+    ties.method = "dense",
+    na.last = FALSE
+  )
+  n_keys <- max(k_id)
+
+  vals <- .subset2(cbs_long, "value")
+  if (!is.double(vals)) {
+    vals <- as.numeric(vals)
+  }
+
+  u_loc <- integer(n_keys)
+  u_loc[rev(k_id)] <- seq.int(n, 1L, by = -1L)
+
+  out_list <- vector("list", 3L + n_el + 2L)
+  names(out_list) <- c(
+    id_cols,
+    elem_cols,
+    "stock_addition",
+    "stock_withdrawal"
+  )
+  for (ic in id_cols) {
+    out_list[[ic]] <- .subset2(cbs_long, ic)[u_loc]
+  }
+
+  has_dup <- FALSE
+  for (j in seq_len(n_el)) {
+    rows <- which(el_id == j)
+    ks <- k_id[rows]
+    seen <- logical(n_keys)
+    seen[ks] <- TRUE
+    if (sum(seen) != length(ks)) {
+      has_dup <- TRUE
+      break
+    }
+    col_v <- numeric(n_keys)
+    col_v[ks] <- vals[rows]
+    out_list[[3L + j]] <- col_v
+  }
+  if (has_dup) {
+    dt <- data.table::setDT(as.list(cbs_long)[c(key_cols, "value")])
     n_dups <- sum(
       duplicated(dt, by = key_cols) &
         !duplicated(dt, by = key_cols, fromLast = TRUE)
@@ -615,38 +752,17 @@ get_processing_coefs <- function(
     ))
   }
 
-  if (nrow(dt) == 0L) {
-    return(tibble::as_tibble(c(
-      as.list(dt[, id_cols, with = FALSE]),
-      list(stock_addition = double(), stock_withdrawal = double())
-    )))
-  }
-
-  elem_cols <- unique(as.character(dt$element))
-  elem_cols[is.na(elem_cols)] <- "NA"
-  if (!is.double(dt[["value"]])) {
-    data.table::set(dt, j = "value", value = as.numeric(dt[["value"]]))
-  }
-  lhs <- paste(id_cols, collapse = " + ")
-  wide <- data.table::dcast(
-    dt,
-    stats::as.formula(paste(lhs, "~ element")),
-    value.var = "value",
-    fill = 0
-  )
-  present_elems <- intersect(elem_cols, names(wide))
-  data.table::setcolorder(wide, c(id_cols, present_elems))
-  sv <- if ("stock_variation" %in% names(wide)) {
-    wide[["stock_variation"]]
+  sv <- if ("stock_variation" %in% elem_cols) {
+    out_list[["stock_variation"]]
   } else {
-    rep(0, nrow(wide))
+    numeric(n_keys)
   }
-  wide[, stock_addition := data.table::fifelse(sv > 0, sv, 0)]
-  wide[, stock_withdrawal := data.table::fifelse(sv < 0, -sv, 0)]
-  if ("stock_variation" %in% names(wide)) {
-    wide[, stock_variation := NULL]
+  out_list[["stock_addition"]] <- data.table::fifelse(sv > 0, sv, 0)
+  out_list[["stock_withdrawal"]] <- data.table::fifelse(sv < 0, -sv, 0)
+  if ("stock_variation" %in% elem_cols) {
+    out_list[["stock_variation"]] <- NULL
   }
-  tibble::as_tibble(as.list(wide))
+  whep_carry_access(tibble::new_tibble(out_list, nrow = n_keys), cbs_orig)
 }
 
 # The wide CBS dataset as users consume it. It lives beside the long build so

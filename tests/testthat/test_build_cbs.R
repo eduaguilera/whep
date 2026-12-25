@@ -7382,6 +7382,143 @@ test_that(".cbs_anchor_to_wide, .cbs_anchor_flag_vec, and .cbs_pop_primary prese
   expect_null(box$primary_all)
 })
 
+test_that(".cbs_sum_exact_dt matches base::sum across group sizes and NAs", {
+  dt <- data.table::data.table(
+    g = c("b", "a", "b", "c", "c", "c", "d", "d"),
+    v = c(10.1, 5.5, 20.2, 1e8, 0.3, 0.7, NA_real_, NA_real_)
+  )
+  out0 <- whep:::.cbs_sum_exact_dt(dt, "g", val_col = "v", all_na_as_na = FALSE)
+  expect_identical(out0$g, c("b", "a", "c", "d"))
+  expect_identical(
+    out0$v,
+    c(
+      base::sum(c(10.1, 20.2)),
+      5.5,
+      base::sum(c(1e8, 0.3, 0.7)),
+      0
+    )
+  )
+  out_na <- whep:::.cbs_sum_exact_dt(
+    dt,
+    "g",
+    val_col = "v",
+    all_na_as_na = TRUE
+  )
+  expect_true(is.na(out_na$v[4L]))
+  expect_identical(out_na$v[1:3], out0$v[1:3])
+
+  empty <- whep:::.cbs_sum_exact_dt(dt[0L], "g", val_col = "v")
+  expect_equal(nrow(empty), 0L)
+  expect_true(is.double(empty$v))
+})
+
+test_that("processing and uncertainty hot paths keep DT inputs immutable and carry access", {
+  cbs_dt <- data.table::data.table(
+    year = c(2015L, 2015L, 2015L, 2015L),
+    polity_code = rep("ESP-1975-2025", 4L),
+    item_cbs = c(
+      "Soyabeans",
+      "Soyabeans",
+      "Soyabean Oil",
+      "Wheat and products"
+    ),
+    item_cbs_code = c(2555L, 2555L, 2571L, 2511L),
+    element = c("processing", "food", "production", "processing"),
+    source = rep("FAOSTAT_FBS_New", 4L),
+    fao_flag = rep("A", 4L),
+    value = c(100, 20, 18, 50)
+  )
+  snap_in <- serialize(cbs_dt, NULL)
+  cbs_r <- whep:::.mark_restricted_derived(data.table::copy(cbs_dt))
+
+  proc_res <- whep:::.cbs_calibrate_processing(cbs_dt)
+  out_add <- whep:::.cbs_add_processed(cbs_r, proc_res, 2015L)
+  expect_identical(whep::whep_data_access(out_add), "restricted")
+
+  lk <- whep:::.extract_source_lookup(cbs_dt)
+  out_red <- whep:::.cbs_redistribute_notprocessed(
+    cbs_r,
+    proc_res$processd_raw,
+    src_lookup = lk
+  )
+  expect_identical(whep::whep_data_access(out_red), "restricted")
+
+  out_rec <- whep:::.cbs_reclassify_processing(
+    cbs_dt,
+    proc_res$cb_processing_glo,
+    src_lookup = lk
+  )
+  expect_identical(serialize(cbs_dt, NULL), snap_in)
+  rec_snap <- serialize(out_rec, NULL)
+  data.table::setorderv(cbs_dt, "value")
+  expect_identical(serialize(out_rec, NULL), rec_snap)
+
+  out_rec_r <- whep:::.cbs_reclassify_processing(
+    cbs_r,
+    proc_res$cb_processing_glo,
+    src_lookup = lk
+  )
+  expect_identical(whep::whep_data_access(out_rec_r), "restricted")
+
+  cbs_no_nm <- cbs_r[, setdiff(names(cbs_r), "item_cbs"), with = FALSE]
+  bpc <- whep::build_processing_coefs(
+    cbs_no_nm,
+    start_year = 2015L,
+    end_year = 2015L
+  )
+  expect_identical(whep::whep_data_access(bpc), "restricted")
+
+  # Uncertainty helpers preserve caller DT immutability, custom attrs, & access
+  u_dt <- data.table::data.table(
+    year = c(2015L, 2015L),
+    polity_code = c("ESP-1975-2025", "ESP-1975-2025"),
+    item_cbs_code = c(2511L, 2555L),
+    element = c("food", "production"),
+    source = c("FAOSTAT_FBS_New", "FAOSTAT_prod"),
+    fao_flag = c("A", "E"),
+    value = c(100, 0),
+    value_sd_log = c(0.1, 0.2),
+    conflict_flag = c(FALSE, TRUE)
+  )
+  u_snap <- serialize(u_dt, NULL)
+  parked <- whep:::.cbs_park_unc_lookup(u_dt)
+  expect_identical(serialize(u_dt, NULL), u_snap)
+  expect_equal(nrow(parked$lookup), 2L)
+
+  u_tbl <- whep:::.mark_restricted_derived(tibble::as_tibble(u_dt))
+  attr(u_tbl, "custom_tag") <- "keep_me"
+  parked_t <- whep:::.cbs_park_unc_lookup(u_tbl)
+  expect_identical(attr(parked_t$data, "custom_tag"), "keep_me")
+  expect_identical(whep::whep_data_access(parked_t$data), "restricted")
+
+  base_dt <- data.table::copy(u_dt[,
+    c(
+      "year",
+      "polity_code",
+      "item_cbs_code",
+      "element",
+      "source",
+      "fao_flag",
+      "value"
+    ),
+    with = FALSE
+  ])
+  b_snap <- serialize(base_dt, NULL)
+  fin <- whep:::.finalise_cbs_uncertainty(base_dt, parked$lookup)
+  expect_identical(serialize(base_dt, NULL), b_snap)
+  fin_snap <- serialize(fin, NULL)
+  data.table::setorderv(base_dt, "value")
+  expect_identical(serialize(fin, NULL), fin_snap)
+
+  fin_r <- whep:::.finalise_cbs_uncertainty(parked_t$data, parked_t$lookup)
+  expect_identical(whep::whep_data_access(fin_r), "restricted")
+  con_r <- whep:::.cbs_attach_consolidation(parked_t$data, parked_t$lookup)
+  expect_identical(whep::whep_data_access(con_r), "restricted")
+
+  fin_empty <- whep:::.finalise_cbs_uncertainty(base_dt[0L], parked$lookup)
+  expect_equal(nrow(fin_empty), 0L)
+})
+
 test_that("the shared CBS runs were never mutated", {
   expect_memo_fixtures_untouched("cbs_")
 })

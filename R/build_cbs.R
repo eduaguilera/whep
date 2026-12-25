@@ -1536,15 +1536,18 @@ build_commodity_balances <- function(
   )
   key_cols <- c("year", geo_cols, "item_cbs_code", "element")
   keep_lk <- intersect(c(key_cols, present), names(df))
-  dt <- data.table::as.data.table(df)
-  lookup <- dt[, keep_lk, with = FALSE]
+  lk_view <- data.table::setDT(as.list(df)[keep_lk])
   if (length(geo_cols) > 0L) {
     dedup_k <- c("year", geo_cols[[1L]], "item_cbs_code", "element")
-    lookup <- unique(lookup, by = dedup_k)
+    lookup <- unique(lk_view, by = dedup_k)
+  } else {
+    lookup <- data.table::copy(lk_view)
   }
   core_cols <- setdiff(names(df), present)
   clean <- if (data.table::is.data.table(df)) {
-    dt[, core_cols, with = FALSE]
+    df[, core_cols, with = FALSE]
+  } else if (tibble::is_tibble(df)) {
+    df[, core_cols, drop = FALSE]
   } else {
     tibble::as_tibble(df)[, core_cols, drop = FALSE]
   }
@@ -1559,21 +1562,20 @@ build_commodity_balances <- function(
     return(hist_lk)
   }
   h_dt <- data.table::copy(data.table::as.data.table(hist_lk))
-  s_dt <- data.table::as.data.table(src_lk)
   geo_cand <- intersect(
     c("polity_code", "reporting_polity_code", "area_code"),
-    intersect(names(h_dt), names(s_dt))
+    intersect(names(h_dt), names(src_lk))
   )
   if (length(geo_cand) == 0L) {
     return(h_dt)
   }
   join_k <- c("year", geo_cand[[1L]], "item_cbs_code", "element")
-  s_sub <- unique(s_dt, by = join_k)
-  hit <- s_sub[h_dt[, join_k, with = FALSE], on = join_k, which = TRUE]
+  hit <- .cbs_match_key_rows(src_lk, h_dt, join_k)
   ok <- !is.na(hit)
   if (any(ok)) {
-    if ("value_sd_log" %in% names(s_sub)) {
-      s_sd <- as.double(s_sub[["value_sd_log"]][hit[ok]])
+    hit_ok <- hit[ok]
+    if ("value_sd_log" %in% names(src_lk)) {
+      s_sd <- as.double(src_lk[["value_sd_log"]][hit_ok])
       h_sd <- if ("value_sd_log" %in% names(h_dt)) {
         as.double(h_dt[["value_sd_log"]])
       } else {
@@ -1588,10 +1590,10 @@ build_commodity_balances <- function(
     }
     for (col in intersect(
       c("method_consolidation", "conflict_flag"),
-      names(s_sub)
+      names(src_lk)
     )) {
       if (!col %in% names(h_dt)) {
-        na_val <- if (is.logical(s_sub[[col]])) {
+        na_val <- if (is.logical(src_lk[[col]])) {
           rep(NA, nrow(h_dt))
         } else {
           rep(NA_character_, nrow(h_dt))
@@ -1599,7 +1601,7 @@ build_commodity_balances <- function(
         data.table::set(h_dt, j = col, value = na_val)
       }
       cur <- h_dt[[col]]
-      cur[ok] <- s_sub[[col]][hit[ok]]
+      cur[ok] <- src_lk[[col]][hit_ok]
       data.table::set(h_dt, j = col, value = cur)
     }
   }
@@ -1624,7 +1626,11 @@ build_commodity_balances <- function(
 
   hist_pre <- NULL
   if (use_hist) {
-    h_dt <- data.table::as.data.table(hist_lk)
+    h_dt <- if (data.table::is.data.table(hist_lk)) {
+      hist_lk
+    } else {
+      data.table::setDT(as.list(hist_lk))
+    }
     keep <- h_dt[["year"]] < 1961L
     if ("imputation_status" %in% names(h_dt)) {
       keep <- keep & h_dt[["imputation_status"]] == "imputed"
@@ -1641,20 +1647,24 @@ build_commodity_balances <- function(
     return(data.table::as.data.table(src_lk))
   }
 
-  s_dt <- data.table::as.data.table(src_lk)
+  s_dt <- if (data.table::is.data.table(src_lk)) {
+    src_lk
+  } else {
+    data.table::setDT(as.list(src_lk))
+  }
   geo_cand <- intersect(
     c("polity_code", "reporting_polity_code", "area_code"),
     intersect(names(hist_pre), names(s_dt))
   )
   if (length(geo_cand) == 0L) {
-    return(s_dt)
+    return(data.table::copy(s_dt))
   }
   common_cols <- intersect(
     c("year", geo_cand[[1L]], "item_cbs_code", "element", "value_sd_log"),
     intersect(names(hist_pre), names(s_dt))
   )
   if (!"value_sd_log" %in% common_cols) {
-    return(s_dt)
+    return(data.table::copy(s_dt))
   }
   join_k <- c("year", geo_cand[[1L]], "item_cbs_code", "element")
   out <- data.table::rbindlist(
@@ -1840,16 +1850,17 @@ build_commodity_balances <- function(
   if (is.null(unc_lookup) || nrow(unc_lookup) == 0L || nrow(long) == 0L) {
     return(NULL)
   }
-  ul <- data.table::as.data.table(unc_lookup)
+  ul_nms <- names(unc_lookup)
+  l_nms <- names(long)
   l_geo <- if (
     "reporting_polity_code" %in%
-      names(long) &&
+      l_nms &&
       !anyNA(long[["reporting_polity_code"]])
   ) {
     "reporting_polity_code"
-  } else if ("polity_code" %in% names(long) && !anyNA(long[["polity_code"]])) {
+  } else if ("polity_code" %in% l_nms && !anyNA(long[["polity_code"]])) {
     "polity_code"
-  } else if ("area_code" %in% names(long)) {
+  } else if ("area_code" %in% l_nms) {
     "area_code"
   } else {
     NULL
@@ -1857,11 +1868,11 @@ build_commodity_balances <- function(
   if (is.null(l_geo)) {
     return(NULL)
   }
-  u_geo <- if (l_geo %in% names(ul)) {
+  u_geo <- if (l_geo %in% ul_nms) {
     l_geo
-  } else if (l_geo == "reporting_polity_code" && "polity_code" %in% names(ul)) {
+  } else if (l_geo == "reporting_polity_code" && "polity_code" %in% ul_nms) {
     "polity_code"
-  } else if ("area_code" %in% names(ul) && "area_code" %in% names(long)) {
+  } else if ("area_code" %in% ul_nms && "area_code" %in% l_nms) {
     l_geo <- "area_code"
     "area_code"
   } else {
@@ -1870,22 +1881,30 @@ build_commodity_balances <- function(
   if (is.null(u_geo)) {
     return(NULL)
   }
-  ul_work <- data.table::copy(ul)
-  if (!identical(u_geo, l_geo)) {
-    data.table::setnames(ul_work, u_geo, l_geo)
-  }
   join_k <- c("year", l_geo, "item_cbs_code", "element")
-  if (!all(join_k %in% names(ul_work)) || !all(join_k %in% names(long))) {
+  u_src_k <- c("year", u_geo, "item_cbs_code", "element")
+  if (!all(u_src_k %in% ul_nms) || !all(join_k %in% l_nms)) {
     return(NULL)
   }
-  ul_work <- unique(ul_work, by = join_k)
+  # Match on a lightweight 4-column key view (`mult = "first"` mirrors
+  # `unique(..., by = join_k)`) without deep-copying the full lookup table.
+  u_keys <- data.table::setDT(stats::setNames(
+    as.list(unc_lookup)[u_src_k],
+    join_k
+  ))
   l_keys <- data.table::setDT(as.list(long)[join_k])
-  hit <- ul_work[l_keys, on = join_k, which = TRUE]
-  list(ul = ul_work, hit = hit)
+  hit <- .cbs_match_key_rows(u_keys, l_keys, join_k)
+  list(ul = unc_lookup, hit = hit)
 }
 
 .cbs_attach_consolidation <- function(long, unc_lookup = NULL) {
-  out <- tibble::as_tibble(long)
+  out <- if (data.table::is.data.table(long)) {
+    tibble::as_tibble(data.table::copy(long))
+  } else if (tibble::is_tibble(long)) {
+    long
+  } else {
+    tibble::as_tibble(long)
+  }
   n <- nrow(out)
   cf <- rep(FALSE, n)
   m <- .cbs_match_unc_rows(out, unc_lookup)
@@ -1898,18 +1917,24 @@ build_commodity_balances <- function(
   }
   out[["method_consolidation"]] <- rep("precision", n)
   out[["conflict_flag"]] <- cf
-  out
+  whep_carry_access(out, long)
 }
 
 .finalise_cbs_uncertainty <- function(long, unc_lookup = NULL, level = 0.90) {
-  out <- tibble::as_tibble(long)
+  out <- if (data.table::is.data.table(long)) {
+    tibble::as_tibble(data.table::copy(long))
+  } else if (tibble::is_tibble(long)) {
+    long
+  } else {
+    tibble::as_tibble(long)
+  }
   n <- nrow(out)
   if (n == 0L) {
     out[["imputation_status"]] <- character(0)
     out[["value_sd_log"]] <- numeric(0)
     out[["value_lower"]] <- numeric(0)
     out[["value_upper"]] <- numeric(0)
-    return(out)
+    return(whep_carry_access(out, long))
   }
 
   val <- as.double(out[["value"]])
@@ -1923,44 +1948,48 @@ build_commodity_balances <- function(
 
   is_missing <- is.na(val)
   is_zero <- !is_missing & is.finite(val) & val == 0
-  is_derived <- elem %in%
-    c("domestic_supply", "balance_discrepancy") |
-    (!is.na(src) &
-      src %in%
+  src_ok <- !is.na(src)
+  is_derived <- .chr_in(elem, c("domestic_supply", "balance_discrepancy")) |
+    (src_ok &
+      .chr_in(
+        src,
         c(
           "Processed",
           "Processed_round2",
           "WHEP_account_reconciliation",
           "WHEP_stone_byron"
-        ))
-  is_imputed <- !is.na(src) &
+        )
+      ))
+  is_imputed <- src_ok &
     (startsWith(src, "historical_fill") |
       startsWith(src, "historical_residue_") |
-      src %in%
+      .chr_in(
+        src,
         c(
           "trade_balance_residual",
           "trade_default_zero",
           "WHEP_default_destiny",
           "mean"
-        ))
+        )
+      ))
   is_obs <- !is_missing & !is_derived & !is_imputed
 
-  imp_status <- ifelse(
+  imp_status <- data.table::fifelse(
     is_missing,
     "missing",
-    ifelse(
+    data.table::fifelse(
       is_imputed,
       "imputed",
-      ifelse(
+      data.table::fifelse(
         is_derived,
         "derived",
-        ifelse(is_zero, "published_zero", "observed")
+        data.table::fifelse(is_zero, "published_zero", "observed")
       )
     )
   )
 
   rel <- default_flag_reliability()
-  flg_sd <- as.numeric(rel[["obs_sd_log"]][match(
+  flg_sd <- as.numeric(rel[["obs_sd_log"]][data.table::chmatch(
     flg,
     as.character(rel[["flag"]])
   )])
@@ -1970,48 +1999,64 @@ build_commodity_balances <- function(
   m <- .cbs_match_unc_rows(out, unc_lookup)
   if (!is.null(m)) {
     ok <- !is.na(m$hit)
-    if (any(ok) && "value_sd_log" %in% names(m$ul)) {
-      matched_sd <- as.double(m$ul[["value_sd_log"]][m$hit[ok]])
-      good <- is.finite(matched_sd) & matched_sd >= 0
-      if (any(good)) {
-        lk_sd[which(ok)[good]] <- matched_sd[good]
+    if (any(ok)) {
+      ok_idx <- which(ok)
+      hit_ok <- m$hit[ok_idx]
+      if ("value_sd_log" %in% names(m$ul)) {
+        matched_sd <- as.double(m$ul[["value_sd_log"]][hit_ok])
+        good <- is.finite(matched_sd) & matched_sd >= 0
+        if (any(good)) {
+          lk_sd[ok_idx[good]] <- matched_sd[good]
+        }
       }
-    }
-    if (any(ok) && "imputation_status" %in% names(m$ul)) {
-      matched_st <- as.character(m$ul[["imputation_status"]][m$hit[ok]])
-      use_st <- !is.na(matched_st) &
-        matched_st %in% c("imputed", "structural_zero", "published_zero") &
-        !is_missing[ok] &
-        !is_derived[ok]
-      if (any(use_st)) {
-        imp_status[which(ok)[use_st]] <- matched_st[use_st]
+      if ("imputation_status" %in% names(m$ul)) {
+        matched_st <- as.character(m$ul[["imputation_status"]][hit_ok])
+        use_st <- !is.na(matched_st) &
+          .chr_in(
+            matched_st,
+            c("imputed", "structural_zero", "published_zero")
+          ) &
+          !is_missing[ok_idx] &
+          !is_derived[ok_idx]
+        if (any(use_st)) {
+          imp_status[ok_idx[use_st]] <- matched_st[use_st]
+        }
       }
-    }
-    if (!"conflict_flag" %in% names(out) && "conflict_flag" %in% names(m$ul)) {
-      cf <- rep(FALSE, n)
-      if (any(ok)) {
-        cf[ok] <- data.table::fcoalesce(
-          as.logical(m$ul[["conflict_flag"]][m$hit[ok]]),
+      if (
+        !"conflict_flag" %in% names(out) && "conflict_flag" %in% names(m$ul)
+      ) {
+        cf <- rep(FALSE, n)
+        cf[ok_idx] <- data.table::fcoalesce(
+          as.logical(m$ul[["conflict_flag"]][hit_ok]),
           FALSE
         )
+        out[["conflict_flag"]] <- cf
       }
-      out[["conflict_flag"]] <- cf
+    } else if (
+      !"conflict_flag" %in% names(out) && "conflict_flag" %in% names(m$ul)
+    ) {
+      out[["conflict_flag"]] <- rep(FALSE, n)
     }
   }
 
-  sd_log <- dplyr::coalesce(lk_sd, flg_sd)
+  sd_log <- data.table::fcoalesce(lk_sd, flg_sd)
   sd_log[is.na(sd_log) & is_obs] <- 0.15
   sd_log[is.na(sd_log) & (is_imputed | is_derived)] <- 0.25
   sd_log[
-    is_missing | elem %in% c("residuals", "balance_discrepancy")
+    is_missing | .chr_in(elem, c("residuals", "balance_discrepancy"))
   ] <- NA_real_
 
   z <- stats::qnorm(0.5 + level / 2)
   has_pos <- is.finite(val) & val > 0 & is.finite(sd_log) & sd_log >= 0
   lower <- rep(NA_real_, n)
   upper <- rep(NA_real_, n)
-  lower[has_pos] <- val[has_pos] * exp(-z * sd_log[has_pos])
-  upper[has_pos] <- val[has_pos] * exp(z * sd_log[has_pos])
+  if (any(has_pos)) {
+    hp <- which(has_pos)
+    val_hp <- val[hp]
+    zsd <- z * sd_log[hp]
+    lower[hp] <- val_hp * exp(-zsd)
+    upper[hp] <- val_hp * exp(zsd)
+  }
   lower[is_zero] <- 0
   upper[is_zero] <- 0
   sd_log[is_zero] <- 0
@@ -2020,5 +2065,5 @@ build_commodity_balances <- function(
   out[["value_sd_log"]] <- sd_log
   out[["value_lower"]] <- lower
   out[["value_upper"]] <- upper
-  out
+  whep_carry_access(out, long)
 }

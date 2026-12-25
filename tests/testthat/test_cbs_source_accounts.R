@@ -463,3 +463,56 @@ test_that(".cbs_restore_accounts handles empty models, mixed key types, and expl
       out$element == "stock_variation"
   ]))
 })
+
+test_that("source account helpers preserve DT immutability and carry access", {
+  model_dt <- data.table::data.table(
+    year = c(2015L, 2015L),
+    reporting_polity_code = c("ESP-1800-2025", "ESP-1800-2025"),
+    item_cbs_code = c(2511L, 2511L),
+    element = c("production", "food"),
+    value = c(100, 90),
+    source = c("m", "m"),
+    fao_flag = c("A", "A")
+  )
+  obs_dt <- data.table::data.table(
+    year = 2015L,
+    reporting_polity_code = "ESP-1800-2025",
+    item_cbs_code = 2511L,
+    element = "losses",
+    value = 4,
+    source = "FAOSTAT_FBS_New",
+    fao_flag = "I"
+  )
+  m_snap <- serialize(model_dt, NULL)
+  o_snap <- serialize(obs_dt, NULL)
+  out <- whep:::.cbs_restore_accounts(model_dt, obs_dt)
+  expect_identical(serialize(model_dt, NULL), m_snap)
+  expect_identical(serialize(obs_dt, NULL), o_snap)
+  out_snap <- serialize(out, NULL)
+  data.table::setorderv(model_dt, "value")
+  expect_identical(serialize(out, NULL), out_snap)
+
+  model_r <- whep:::.mark_restricted_derived(data.table::copy(model_dt))
+  out_r <- whep:::.cbs_restore_accounts(model_r, obs_dt)
+  expect_identical(whep::whep_data_access(out_r), "restricted")
+
+  tot_r <- whep:::.cbs_account_totals(
+    out_r,
+    c("year", "reporting_polity_code", "item_cbs_code")
+  )
+  expect_identical(whep::whep_data_access(tot_r), "restricted")
+  expect_equal(tot_r$domestic_supply, 94)
+  expect_equal(tot_r$balance_discrepancy, 6)
+
+  raw_r <- whep:::.mark_restricted_derived(data.table::data.table(
+    year = 2015L,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 2511L,
+    element = "losses",
+    source = "FAOSTAT_FBS_New",
+    value = 4,
+    fao_flag = "I"
+  ))
+  obs_r <- whep:::.cbs_account_observations(raw_r)
+  expect_identical(whep::whep_data_access(obs_r), "restricted")
+})

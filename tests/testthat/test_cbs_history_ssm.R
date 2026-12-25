@@ -817,3 +817,64 @@ test_that("ssm_proxy respects weak anchor flags and preserves legacy area_code p
   expect_equal(pol_ord$element, leg_ord$element)
   expect_equal(pol_ord$value, leg_ord$value, tolerance = 1e-12)
 })
+
+test_that(".cbs_extend_historical and share helpers keep DT immutability and carry access", {
+  fix <- .ssm_hist_fixture()
+  cbs_dt <- data.table::as.data.table(fix$cbs_raw0)
+  snap <- serialize(cbs_dt, NULL)
+
+  out_leg <- suppressMessages(whep:::.cbs_extend_historical(
+    cbs_dt,
+    fix$inputs,
+    fix$years,
+    backcast_method = "legacy",
+    include_uncertainty = TRUE
+  ))
+  expect_identical(serialize(cbs_dt, NULL), snap)
+  expect_true(all(
+    c("imputation_status", "value_sd_log", "value_lower", "value_upper") %in%
+      names(out_leg)
+  ))
+
+  cbs_r <- whep:::.mark_restricted_derived(data.table::copy(cbs_dt))
+  out_r <- suppressMessages(whep:::.cbs_extend_historical(
+    cbs_r,
+    fix$inputs,
+    fix$years,
+    backcast_method = "ssm_proxy",
+    include_uncertainty = TRUE
+  ))
+  expect_identical(whep::whep_data_access(out_r), "restricted")
+
+  # .fill_share_columns & .apply_filled_shares must not mutate caller DT
+  sh_dt <- data.table::data.table(
+    year = c(1959L, 1960L, 1961L),
+    polity_code = rep("ESP-1800-2025", 3L),
+    item_cbs = rep("Wheat and products", 3L),
+    item_cbs_code = rep(2511L, 3L),
+    domestic_supply = c(100, 100, 100),
+    production = c(100, 100, 100),
+    area_ha = c(50, 50, 50),
+    food = c(NA_real_, NA_real_, 60),
+    feed = c(NA_real_, NA_real_, 20),
+    other_uses = c(NA_real_, NA_real_, 10),
+    processing = c(NA_real_, NA_real_, 5),
+    processing_primary = c(NA_real_, NA_real_, 0),
+    seed = c(NA_real_, NA_real_, 5),
+    food_share = c(0.4, NA_real_, 0.6),
+    feed_share = c(NA_real_, NA_real_, 0.2),
+    other_uses_share = c(NA_real_, NA_real_, 0.1),
+    processing_share = c(NA_real_, NA_real_, 0.05),
+    processing_primary_share = c(NA_real_, NA_real_, 0),
+    seed_rate = c(NA_real_, NA_real_, 0.1)
+  )
+  sh_snap <- serialize(sh_dt, NULL)
+  filled_sh <- whep:::.fill_share_columns(sh_dt)
+  expect_identical(serialize(sh_dt, NULL), sh_snap)
+  expect_equal(filled_sh$food_share, c(0.4, 0.5, 0.6))
+
+  app_snap <- serialize(filled_sh, NULL)
+  applied <- whep:::.apply_filled_shares(filled_sh, "area_rate")
+  expect_identical(serialize(filled_sh, NULL), app_snap)
+  expect_equal(applied$food, c(40, 50, 60))
+})

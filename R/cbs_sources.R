@@ -142,38 +142,53 @@
     ),
     names(fao_trade)
   )
-  dt <- data.table::setDT(as.list(fao_trade)[keep_cols])[keep]
-  lk_dt <- data.table::setDT(as.list(lookup))
-  if (
-    is.integer(dt[["item_code_trade"]]) &&
-      is.double(lk_dt[["item_code_trade"]])
-  ) {
+  dt <- data.table::setDT(
+    lapply(as.list(fao_trade)[keep_cols], function(x) x[keep])
+  )
+  lk_codes <- lookup[["item_code_trade"]]
+  if (anyDuplicated(lk_codes) == 0L) {
+    m_idx <- match(as.double(dt[["item_code_trade"]]), as.double(lk_codes))
+    ok <- !is.na(m_idx)
+    if (!all(ok)) {
+      dt <- dt[which(ok)]
+      m_idx <- m_idx[ok]
+    }
+    data.table::set(dt, j = "item_cbs", value = lookup[["item_cbs"]][m_idx])
     data.table::set(
       dt,
-      j = "item_code_trade",
-      value = as.double(dt[["item_code_trade"]])
+      j = "item_cbs_code",
+      value = lookup[["item_cbs_code"]][m_idx]
     )
-  } else if (
-    is.double(dt[["item_code_trade"]]) &&
-      is.integer(lk_dt[["item_code_trade"]])
-  ) {
-    data.table::set(
-      lk_dt,
-      j = "item_code_trade",
-      value = as.double(lk_dt[["item_code_trade"]])
-    )
+    joined <- dt
+  } else {
+    lk_dt <- data.table::setDT(as.list(lookup))
+    if (
+      is.integer(dt[["item_code_trade"]]) &&
+        is.double(lk_dt[["item_code_trade"]])
+    ) {
+      data.table::set(
+        dt,
+        j = "item_code_trade",
+        value = as.double(dt[["item_code_trade"]])
+      )
+    } else if (
+      is.double(dt[["item_code_trade"]]) &&
+        is.integer(lk_dt[["item_code_trade"]])
+    ) {
+      data.table::set(
+        lk_dt,
+        j = "item_code_trade",
+        value = as.double(lk_dt[["item_code_trade"]])
+      )
+    }
+    joined <- lk_dt[
+      dt,
+      on = "item_code_trade",
+      nomatch = NULL,
+      allow.cartesian = TRUE
+    ]
   }
-
-  joined <- lk_dt[
-    dt,
-    on = "item_code_trade",
-    nomatch = NULL,
-    allow.cartesian = TRUE
-  ]
-  joined <- .drop_non_mass_rows(
-    tibble::as_tibble(as.list(joined)),
-    "faostat-trade-totals"
-  )
+  joined <- .drop_non_mass_rows(joined, "faostat-trade-totals")
 
   by_cols <- c(
     "year",
@@ -183,16 +198,19 @@
     "element"
   )
   if (nrow(joined) == 0L) {
-    return(tibble::as_tibble(c(
-      as.list(joined)[by_cols],
-      list(value = joined[["value"]][0L])
-    )))
+    return(whep_carry_access(
+      tibble::new_tibble(
+        c(
+          as.list(joined)[by_cols],
+          list(value = joined[["value"]][0L])
+        ),
+        nrow = 0L
+      ),
+      fao_trade
+    ))
   }
-  joined |>
-    dplyr::summarise(
-      value = sum(.data$value, na.rm = TRUE),
-      .by = dplyr::all_of(by_cols)
-    )
+  out_dt <- .cbs_sum_exact_dt(joined, by_cols)
+  whep_carry_access(.cbs_dt_to_tibble(out_dt), fao_trade)
 }
 
 # Fibre and tobacco rows from the Commodity Balances (non-food) record, which
@@ -242,37 +260,55 @@
   sub_list[["item_code_trade"]] <- ic[keep]
   sub_list[["value"]] <- cbs_new[["value"]][keep]
   sub_dt <- data.table::setDT(sub_list)
-  ct_dt <- data.table::setDT(
-    as.list(cbs_trade)[c("item_code_trade", "item_cbs")]
-  )
+
   if (
-    is.integer(sub_dt[["item_code_trade"]]) &&
-      is.double(ct_dt[["item_code_trade"]])
+    anyDuplicated(cbs_trade[["item_code_trade"]]) == 0L &&
+      anyDuplicated(items[["item_cbs"]]) == 0L &&
+      !anyNA(items[["item_cbs"]])
   ) {
+    ct_idx <- match(
+      as.double(sub_dt[["item_code_trade"]]),
+      as.double(cbs_trade[["item_code_trade"]])
+    )
+    icbs_v <- cbs_trade[["item_cbs"]][ct_idx]
+    it_idx <- match(icbs_v, items[["item_cbs"]])
+    data.table::set(sub_dt, j = "item_cbs", value = icbs_v)
     data.table::set(
       sub_dt,
-      j = "item_code_trade",
-      value = as.double(sub_dt[["item_code_trade"]])
+      j = "item_cbs_code",
+      value = items[["item_cbs_code"]][it_idx]
     )
-  } else if (
-    is.double(sub_dt[["item_code_trade"]]) &&
-      is.integer(ct_dt[["item_code_trade"]])
-  ) {
-    data.table::set(
-      ct_dt,
-      j = "item_code_trade",
-      value = as.double(ct_dt[["item_code_trade"]])
+    joined <- sub_dt
+  } else {
+    ct_dt <- data.table::setDT(
+      as.list(cbs_trade)[c("item_code_trade", "item_cbs")]
     )
-  }
+    if (
+      is.integer(sub_dt[["item_code_trade"]]) &&
+        is.double(ct_dt[["item_code_trade"]])
+    ) {
+      data.table::set(
+        sub_dt,
+        j = "item_code_trade",
+        value = as.double(sub_dt[["item_code_trade"]])
+      )
+    } else if (
+      is.double(sub_dt[["item_code_trade"]]) &&
+        is.integer(ct_dt[["item_code_trade"]])
+    ) {
+      data.table::set(
+        ct_dt,
+        j = "item_code_trade",
+        value = as.double(ct_dt[["item_code_trade"]])
+      )
+    }
 
-  joined <- ct_dt[sub_dt, on = "item_code_trade", allow.cartesian = TRUE]
-  it_dt <- data.table::setDT(as.list(items)[c("item_cbs", "item_cbs_code")])
-  joined <- it_dt[joined, on = "item_cbs", allow.cartesian = TRUE]
-  tibble::as_tibble(as.list(joined)[c(by_cols, "value")]) |>
-    dplyr::summarise(
-      value = sum(.data$value, na.rm = TRUE),
-      .by = dplyr::all_of(by_cols)
-    )
+    joined <- ct_dt[sub_dt, on = "item_code_trade", allow.cartesian = TRUE]
+    it_dt <- data.table::setDT(as.list(items)[c("item_cbs", "item_cbs_code")])
+    joined <- it_dt[joined, on = "item_cbs", allow.cartesian = TRUE]
+  }
+  out_dt <- .cbs_sum_exact_dt(joined, by_cols)
+  whep_carry_access(.cbs_dt_to_tibble(out_dt), cbs_new)
 }
 
 # Commodity Balances (non-food) item codes that are a downstream link of a
@@ -312,7 +348,11 @@
   fiber_tobacco,
   items
 ) {
-  fbs_new <- data.table::as.data.table(inputs$fbs_new)
+  fbs_new <- if (data.table::is.data.table(inputs$fbs_new)) {
+    inputs$fbs_new
+  } else {
+    data.table::setDT(as.list(inputs$fbs_new))
+  }
   if (nrow(fbs_new) > 0L) {
     el_fn <- fbs_new[["element"]]
     ic_fn <- fbs_new[["item_cbs_code"]]
@@ -334,7 +374,10 @@
       )
     ) &
       it_fn == "Palm kernels"
-    fbs_new <- fbs_new[!(drop_tea | drop_pk)]
+    drop_mask <- drop_tea | drop_pk
+    if (any(drop_mask)) {
+      fbs_new <- fbs_new[which(!drop_mask)]
+    }
   }
 
   # Historical (pre-1961) trade evidence. FAOSTAT trade begins in 1961, so this
@@ -502,9 +545,14 @@
   if (is.null(trade_hist) || nrow(trade_hist) == 0L) {
     return(data.table::data.table())
   }
-  dt <- data.table::as.data.table(trade_hist)
-  dt <- dt[year < 1961L]
-  data.table::set(dt, j = "source", value = "trade_hist")
+  src <- if (data.table::is.data.table(trade_hist)) {
+    trade_hist
+  } else {
+    data.table::setDT(as.list(trade_hist))
+  }
+  keep <- which(src[["year"]] < 1961L)
+  dt <- src[keep]
+  data.table::set(dt, j = "source", value = rep("trade_hist", nrow(dt)))
   dt
 }
 
@@ -524,7 +572,11 @@
     include_uncertainty
   )
   is_precision <- identical(combine_mode, "precision")
-  dt_raw <- data.table::as.data.table(cbs_raw_all)
+  dt_raw <- if (data.table::is.data.table(cbs_raw_all)) {
+    cbs_raw_all
+  } else {
+    data.table::setDT(as.list(cbs_raw_all))
+  }
   geo_col <- .cbs_active_geo_col(dt_raw)
   has_area <- "area" %in% names(dt_raw)
 
@@ -609,9 +661,14 @@
   } else {
     dt_raw[["area"]][keep_idx]
   }
-  val_num <- as.double(
-    if (is.null(keep_idx)) dt_raw[["value"]] else dt_raw[["value"]][keep_idx]
-  )
+  # Copy `value` when `keep_idx` is NULL because `setorderv(work_dt, "k")`
+  # below reorders `val_num` in place; copying only this 1 column avoids
+  # copying the entire 10-column `cbs_raw_all` while preserving caller safety.
+  val_num <- if (is.null(keep_idx)) {
+    data.table::copy(as.double(dt_raw[["value"]]))
+  } else {
+    as.double(dt_raw[["value"]][keep_idx])
+  }
   has_flag_col <- "fao_flag" %in% names(dt_raw)
   v_flag <- if (!has_flag_col) {
     NULL
@@ -712,7 +769,13 @@
     )
   }
   if (is_precision) {
-    src_enc <- .cbs_encode_chr_known(v_src, primary_sources)
+    known_srcs <- c(
+      primary_sources,
+      "FAOSTAT_CBS",
+      "FAOSTAT_trade",
+      "trade_hist"
+    )
+    src_enc <- .cbs_encode_chr_known(v_src, known_srcs)
     src_vocab <- src_enc$vocab
     src_id <- src_enc$id
     rm(src_enc)
@@ -933,7 +996,7 @@
   if (!is.null(rebase) && nrow(rebase) > 0L) {
     wide <- .rebase_selected_fbs(wide, rebase)
   }
-  .cbs_attach_precision_cols(
+  out_dt <- .cbs_attach_precision_cols(
     wide = wide,
     combine_mode = combine_mode,
     include_uncertainty = include_uncertainty,
@@ -941,6 +1004,7 @@
     prec_res = prec_res,
     winner = winner
   )
+  whep_carry_access(out_dt, cbs_raw_all)
 }
 
 .cbs_check_combine_args <- function(
@@ -1546,29 +1610,41 @@
   reliability,
   default_sd = 0.20
 ) {
-  src_norm <- data.table::fcase(
-    sources %in% c("FAOSTAT_FBS_Old_scaled", "FAOSTAT_FBS_Old_rebased") ,
-    "FAOSTAT_FBS_Old"                                                   ,
-    sources == "FAOSTAT_FBS_New_rebased"                                ,
-    "FAOSTAT_FBS_New"                                                   ,
-    default = as.character(sources)
-  )
   if (is.null(reliability)) {
-    return(.cs_lookup_flag_sd(flags, default_flag_reliability(), default_sd))
+    rel <- default_flag_reliability()
+    flgs <- if (is.character(flags)) flags else as.character(flags)
+    out <- as.numeric(
+      rel[["obs_sd_log"]][data.table::chmatch(
+        flgs,
+        as.character(rel[["flag"]])
+      )]
+    )
+    out[!is.finite(out) | out <= 0] <- default_sd
+    return(out)
   }
+  if (is.data.frame(reliability)) {
+    has_flag <- "flag" %in% names(reliability)
+    has_src <- "source" %in% names(reliability)
+    if (has_flag && !has_src) {
+      return(.cs_lookup_flag_sd(flags, reliability, default_sd))
+    }
+  }
+  src_chr <- if (is.character(sources)) sources else as.character(sources)
+  src_norm <- data.table::fcase(
+    .chr_in(src_chr, c("FAOSTAT_FBS_Old_scaled", "FAOSTAT_FBS_Old_rebased")) ,
+    "FAOSTAT_FBS_Old"                                                        ,
+    src_chr == "FAOSTAT_FBS_New_rebased"                                     ,
+    "FAOSTAT_FBS_New"                                                        ,
+    default = src_chr
+  )
   if (is.numeric(reliability) && !is.data.frame(reliability)) {
-    hit <- match(src_norm, names(reliability))
+    hit <- data.table::chmatch(src_norm, names(reliability))
     out <- as.numeric(reliability[hit])
     out[!is.finite(out) | out <= 0] <- default_sd
     return(out)
   }
-  has_flag <- "flag" %in% names(reliability)
-  has_src <- "source" %in% names(reliability)
-  if (has_flag && !has_src) {
-    return(.cs_lookup_flag_sd(flags, reliability, default_sd))
-  }
   if (has_src && !has_flag) {
-    hit <- match(src_norm, as.character(reliability[["source"]]))
+    hit <- data.table::chmatch(src_norm, as.character(reliability[["source"]]))
     out <- as.numeric(reliability[["obs_sd_log"]][hit])
     out[!is.finite(out) | out <= 0] <- default_sd
     return(out)
@@ -2041,13 +2117,16 @@
   dt <- dt[!is.nan(value)]
   dt[, .source_rank := .cbs_source_rank(source, year)]
   data.table::setorderv(dt, c(key_cols, ".source_rank", "source"))
-  out <- dt[dt[, .I[1L], by = key_cols]$V1]
+  out <- unique(dt, by = key_cols)
   out[, .source_rank := NULL]
   if (has_area) {
-    return(tibble::as_tibble(.attach_cbs_area_label(out, area_lookup)))
+    return(whep_carry_access(
+      tibble::as_tibble(.attach_cbs_area_label(out, area_lookup)),
+      df
+    ))
   }
   data.table::setcolorder(out, c("year", geo_col))
-  tibble::as_tibble(out)
+  whep_carry_access(.cbs_dt_to_tibble(out), df)
 }
 
 # Put a key's one display label back on a frame that is keyed on the code.
@@ -2067,20 +2146,53 @@
 }
 
 .cbs_source_rank <- function(source, year) {
-  source <- tidyr::replace_na(source, "")
-  dplyr::case_when(
-    year < 1961L & stringr::str_starts(source, "historical_") ~ 1L,
-    source == "FAOSTAT_prod" ~ 2L,
-    source %in% c("FAOSTAT_FBS_New", "FAOSTAT_FBS_New_rebased") ~ 3L,
-    source %in% c("FAOSTAT_FBS_Old_scaled", "FAOSTAT_FBS_Old_rebased") ~ 4L,
-    source == "FAOSTAT_FBS_Old" ~ 5L,
-    source == "FAOSTAT_CBS" ~ 6L,
-    source == "FAOSTAT_trade" ~ 7L,
-    stringr::str_starts(source, "historical_") ~ 8L,
-    source == "mean" | stringr::str_detect(source, ",") ~ 9L,
-    source == "historical_fill" ~ 10L,
-    TRUE ~ 11L
+  n <- length(source)
+  if (n == 0L) {
+    return(integer(0L))
+  }
+  src <- as.character(source)
+  if (anyNA(src)) {
+    src[is.na(src)] <- ""
+  }
+  exact_tbl <- c(
+    "FAOSTAT_prod",
+    "FAOSTAT_FBS_New",
+    "FAOSTAT_FBS_New_rebased",
+    "FAOSTAT_FBS_Old_scaled",
+    "FAOSTAT_FBS_Old_rebased",
+    "FAOSTAT_FBS_Old",
+    "FAOSTAT_CBS",
+    "FAOSTAT_trade",
+    "mean"
   )
+  exact_rk <- c(2L, 3L, 3L, 4L, 4L, 5L, 6L, 7L, 9L)
+  idx <- data.table::chmatch(src, exact_tbl)
+  rk <- rep.int(11L, n)
+  hit <- !is.na(idx)
+  if (any(hit)) {
+    rk[hit] <- exact_rk[idx[hit]]
+  }
+  is_hist <- startsWith(src, "historical_")
+  if (any(is_hist)) {
+    yr_pre <- !is.na(year) & year < 1961L
+    rk[is_hist] <- 8L
+    if (length(yr_pre) == 1L) {
+      if (isTRUE(yr_pre)) {
+        rk[is_hist] <- 1L
+      }
+    } else {
+      rk[is_hist & yr_pre] <- 1L
+    }
+  }
+  rem <- !hit & !is_hist
+  if (any(rem)) {
+    rem_idx <- which(rem)
+    has_comma <- grepl(",", src[rem_idx], fixed = TRUE)
+    if (any(has_comma)) {
+      rk[rem_idx[has_comma]] <- 9L
+    }
+  }
+  rk
 }
 
 # The order `.assemble_cbs_sources()` binds its sources in. It is what decided

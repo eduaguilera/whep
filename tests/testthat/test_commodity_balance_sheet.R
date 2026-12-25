@@ -1265,3 +1265,51 @@ testthat::test_that(".pivot_cbs_wide handles integer and double values without m
   wide_dbl <- whep:::.pivot_cbs_wide(cbs_dbl)
   testthat::expect_identical(wide_dbl, wide_int)
 })
+
+testthat::test_that(".pivot_cbs_wide and get_livestock_cbs keep DT immutability and carry access", {
+  cbs_dt <- data.table::data.table(
+    year = c(2015L, 2010L, 2010L),
+    polity_code = c("FRA-1958-2025", "ESP-1975-2025", "ESP-1975-2025"),
+    item_cbs_code = c(2511L, 2511L, 2511L),
+    element = c("production", "stock_variation", "production"),
+    value = c(50, -10, 100)
+  )
+  snap <- serialize(cbs_dt, NULL)
+  w <- whep:::.pivot_cbs_wide(cbs_dt)
+  testthat::expect_identical(serialize(cbs_dt, NULL), snap)
+  w_snap <- serialize(w, NULL)
+  data.table::setorderv(cbs_dt, "value")
+  testthat::expect_identical(serialize(w, NULL), w_snap)
+  testthat::expect_identical(w$year, c(2010L, 2015L))
+
+  cbs_r <- whep:::.mark_restricted_derived(tibble::as_tibble(cbs_dt))
+  w_r <- whep:::.pivot_cbs_wide(cbs_r)
+  testthat::expect_identical(whep::whep_data_access(w_r), "restricted")
+
+  w_empty <- whep:::.pivot_cbs_wide(cbs_r[0L, ])
+  testthat::expect_equal(nrow(w_empty), 0L)
+  testthat::expect_identical(whep::whep_data_access(w_empty), "restricted")
+
+  pp_r <- whep:::.mark_restricted_derived(tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~live_anim_code, ~unit,               ~value,
+    2015L, "ESP-1975-2025", 2731L,          961L,            "tonnes",            100,
+    2015L, "ESP-1975-2025", 960L,           NA_integer_,     "slaughtered_heads", 30,
+    2015L, "ESP-1975-2025", 961L,           NA_integer_,     "slaughtered_heads", 70
+  ))
+  testthat::local_mocked_bindings(
+    .get_livestock_trade_totals = function(...) {
+      tibble::tibble(
+        year = 2015L,
+        polity_code = "ESP-1975-2025",
+        item_cbs_code = 961,
+        import = 10,
+        export = 25
+      )
+    },
+    .package = "whep"
+  )
+  lv <- whep:::get_livestock_cbs(pp_r)
+  testthat::expect_identical(whep::whep_data_access(lv), "restricted")
+  testthat::expect_equal(lv$production, 115)
+  testthat::expect_equal(lv$domestic_supply, 100)
+})
