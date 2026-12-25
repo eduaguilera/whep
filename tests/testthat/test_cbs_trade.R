@@ -1176,3 +1176,1036 @@ test_that(".cbs_bilat_agg_reconciled, .cbs_impute_trade, and recovery preserve p
   )
   expect_identical(whep::whep_data_access(imp_r), "restricted")
 })
+
+# -- Boundary alignment, bridge, and bilateral prep helpers --------------------
+
+test_that(".cbs_trade_align_geo, resolve_boundary, and item_bridge enforce contracts", {
+  leg_df <- tibble::tribble(
+    ~year, ~area_code, ~item_cbs_code, ~element, ~value,
+    2010L, 203L,       2511L,          "import", 50
+  )
+
+  expect_null(whep:::.cbs_trade_align_geo(NULL, "polity_code"))
+  expect_identical(whep:::.cbs_trade_align_geo(leg_df, "area_code"), leg_df)
+
+  pol_df <- whep:::.cbs_trade_align_geo(leg_df, "polity_code")
+  expect_true("polity_code" %in% names(pol_df))
+  expect_identical(whep:::.cbs_trade_align_geo(pol_df, "polity_code"), pol_df)
+
+  rep_df <- whep:::.cbs_trade_align_geo(leg_df, "reporting_polity_code")
+  expect_true("reporting_polity_code" %in% names(rep_df))
+  expect_false(is.na(rep_df$reporting_polity_code))
+  expect_identical(whep:::.cbs_trade_align_geo(leg_df, "other_col"), leg_df)
+
+  # Legacy CBS + reporting_polity_code trade resolves onto temporary polity_code.
+  tr_rep <- tibble::tribble(
+    ~year, ~reporting_polity_code, ~item_cbs_code, ~element, ~value,
+    2010L, "ESP-1800-2025",        2511L,          "import", 50
+  )
+  bnd_mix <- whep:::.cbs_trade_resolve_boundary(leg_df, tr_rep, leg_df)
+  expect_identical(bnd_mix$geo_col, "polity_code")
+  expect_true(bnd_mix$drop_temp_polity)
+  expect_true("polity_code" %in% names(bnd_mix$cbs))
+  expect_true("polity_code" %in% names(bnd_mix$trade))
+  expect_true("polity_code" %in% names(bnd_mix$src_lookup))
+
+  # Legacy CBS with NULL or 0-row trade stays on area_code.
+  bnd_null <- whep:::.cbs_trade_resolve_boundary(leg_df, NULL)
+  expect_identical(bnd_null$geo_col, "area_code")
+  expect_false(bnd_null$drop_temp_polity)
+  bnd_empty <- whep:::.cbs_trade_resolve_boundary(leg_df, tr_rep[0L, ])
+  expect_identical(bnd_empty$geo_col, "area_code")
+  expect_false(bnd_empty$drop_temp_polity)
+
+  # reporting_polity_code-only CBS aligns legacy companion trade and src_lookup.
+  rep_only <- dplyr::select(rep_df, -"area_code")
+  bnd_rep <- whep:::.cbs_trade_resolve_boundary(rep_only, leg_df, leg_df)
+  expect_identical(bnd_rep$geo_col, "reporting_polity_code")
+  expect_false(bnd_rep$drop_temp_polity)
+  expect_true("reporting_polity_code" %in% names(bnd_rep$trade))
+  expect_true("reporting_polity_code" %in% names(bnd_rep$src_lookup))
+
+  # Trade item bridge is a unique non-NA data.table with canonical mappings.
+  br <- whep:::.cbs_trade_item_bridge()
+  expect_s3_class(br, "data.table")
+  expect_identical(names(br), c("item_code_trade", "item_cbs_code"))
+  expect_gt(nrow(br), 100L)
+  expect_false(anyNA(br$item_cbs_code))
+  expect_equal(nrow(br), nrow(unique(br)))
+  expect_equal(br[item_code_trade == 15L]$item_cbs_code, 2511)
+  expect_equal(br[item_code_trade == 16L]$item_cbs_code, 2511)
+  expect_equal(br[item_code_trade == 1057L]$item_cbs_code, 1053)
+})
+
+test_that("bilateral prep, partner, collapse, and exact sum cover all branches", {
+  # Missing required columns abort cleanly.
+  bad_bilat <- tibble::tribble(
+    ~polity_code,    ~partner_polity_code, ~item_cbs_code, ~element,
+    "ESP-1800-2025", "FRA-1919-2025",      2511L,          "export"
+  )
+  expect_error(
+    whep:::.cbs_bilat_prepare_input(bad_bilat, list()),
+    "year.*value|value.*year"
+  )
+
+  # Raw item_code_trade with only non-trade elements or unmapped codes -> 0 rows.
+  raw_unmapped <- tibble::tribble(
+    ~year, ~polity_code,    ~partner_polity_code, ~item_code_trade, ~element,       ~value,
+    2010L, "ESP-1800-2025", "FRA-1919-2025",      15L,              "export_value", 999,
+    2010L, "ESP-1800-2025", "FRA-1919-2025",      999999L,          "export",       10
+  )
+  prep_zero <- whep:::.cbs_bilat_prepare_input(raw_unmapped, list())
+  expect_equal(nrow(prep_zero$data), 0L)
+  expect_false(prep_zero$has_unit)
+
+  # Raw item_code_trade without unit maps and collapses duplicates onto 2511.
+  raw_no_unit <- tibble::tribble(
+    ~year, ~polity_code,    ~partner_polity_code, ~item_code_trade, ~element, ~value,
+    2010L, "ESP-1800-2025", "FRA-1919-2025",      15L,              "export", 40,
+    2010L, "ESP-1800-2025", "FRA-1919-2025",      16L,              "export", 15
+  )
+  prep_nu <- whep:::.cbs_bilat_prepare_input(raw_no_unit, list())
+  expect_false(prep_nu$has_unit)
+  expect_equal(nrow(prep_nu$data), 1L)
+  expect_equal(prep_nu$data$item_cbs_code, 2511)
+  expect_equal(prep_nu$data$value, 55)
+
+  # Legacy area_code_p partner resolution keeps NA partners as NA and handles 0 rows.
+  leg_p <- tibble::tribble(
+    ~year, ~polity_code,    ~area_code_p, ~item_cbs_code, ~element, ~value,
+    2010L, "ESP-1800-2025", 68L,          2511L,          "export", 30,
+    2010L, "ESP-1800-2025", NA_integer_,  2511L,          "export", 10
+  )
+  res_p <- whep:::.cbs_bilat_ensure_partner(leg_p)
+  expect_false(is.na(res_p$partner_polity_code[[1L]]))
+  expect_true(is.na(res_p$partner_polity_code[[2L]]))
+  res_p0 <- whep:::.cbs_bilat_ensure_partner(leg_p[0L, ])
+  expect_identical(res_p0$partner_polity_code, character(0L))
+
+  # Duplicate pair collapsing with `flag`, custom `flag_col`, and flagless tables.
+  dup_base <- data.table::data.table(
+    year = c(2010L, 2010L),
+    item_cbs_code = c(2511L, 2511L),
+    polity_code = c("ESP-1800-2025", "ESP-1800-2025"),
+    partner_polity_code = c("FRA-1919-2025", "FRA-1919-2025"),
+    element = c("export", "export"),
+    value = c(30, 70)
+  )
+  col_agree <- whep:::.cbs_bilat_collapse_pairs(
+    data.table::copy(dup_base)[, flag := c("A", "A")],
+    has_unit = FALSE,
+    options = list()
+  )
+  expect_equal(nrow(col_agree), 1L)
+  expect_equal(col_agree$value, 100)
+  expect_identical(col_agree$flag, "A")
+
+  # Disagreeing flags fold to NA rather than misrepresenting mixed provenance.
+  col_mix <- whep:::.cbs_bilat_collapse_pairs(
+    data.table::copy(dup_base)[, flag := c("A", "E")],
+    has_unit = FALSE,
+    options = list()
+  )
+  expect_equal(col_mix$value, 100)
+  expect_true(is.na(col_mix$flag))
+
+  col_custom <- whep:::.cbs_bilat_collapse_pairs(
+    data.table::copy(dup_base)[, my_flg := c("A", NA_character_)],
+    has_unit = FALSE,
+    options = list(flag_col = "my_flg")
+  )
+  expect_equal(nrow(col_custom), 1L)
+  expect_equal(col_custom$value, 100)
+  expect_true(is.na(col_custom$my_flg))
+
+  col_none <- whep:::.cbs_bilat_collapse_pairs(
+    data.table::copy(dup_base),
+    has_unit = FALSE,
+    options = list()
+  )
+  expect_equal(col_none$value, 100)
+
+  # .cbs_reconcile_bilateral_trade respects cif_fob_ratio != 1.0.
+  bilat_cif <- tibble::tribble(
+    ~year, ~item_cbs_code, ~polity_code,    ~partner_polity_code, ~element, ~value, ~fao_flag,
+    2020L, 2511L,          "ESP-1800-2025", "FRA-1919-2025",      "export", 100,    "A",
+    2020L, 2511L,          "FRA-1919-2025", "ESP-1800-2025",      "import", 110,    "A"
+  )
+  rec_cif <- whep:::.cbs_reconcile_bilateral_trade(
+    bilat_cif,
+    closure = "exact",
+    cif_fob_ratio = 1.1
+  )
+  direct_cif <- whep::reconcile_trade_matrix(
+    bilat_cif,
+    cif_fob_ratio = 1.1,
+    closure = "exact"
+  ) |>
+    dplyr::summarise(
+      value = sum(.data$value, na.rm = TRUE),
+      .by = c("year", "polity_code", "item_cbs_code", "element")
+    ) |>
+    dplyr::arrange(.data$polity_code, .data$element)
+  expect_equal(
+    dplyr::arrange(rec_cif, .data$polity_code, .data$element)$value,
+    direct_cif$value,
+    tolerance = 1e-12
+  )
+
+  # .cbs_bilat_agg_reconciled on 0-row input with include_uncertainty = TRUE.
+  rec0 <- whep:::.mark_restricted_derived(tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    partner_polity_code = character(),
+    item_cbs_code = integer(),
+    element = character(),
+    value = numeric(),
+    reconcile_residual = numeric(),
+    mirror_conflict = logical(),
+    method_trade_reconcile = character()
+  ))
+  agg0 <- whep:::.cbs_bilat_agg_reconciled(
+    rec0,
+    has_unit = FALSE,
+    closure = "discrepancy",
+    include_uncertainty = TRUE
+  )
+  expect_equal(nrow(agg0), 0L)
+  expect_identical(whep::whep_data_access(agg0), "restricted")
+  expect_identical(attr(agg0, "bilateral_reconciled"), rec0)
+
+  # .cbs_sum_by_gid_exact across group sizes 0 (all-NA), 1, 2, 3 and all-NA vec.
+  v <- c(NA_real_, 5, 10, 20, 1, 2, 3, NA_real_)
+  gid <- c(1L, 2L, 3L, 3L, 4L, 4L, 4L, 4L)
+  expect_equal(
+    whep:::.cbs_sum_by_gid_exact(v, gid, 4L, all_na_as_na = FALSE),
+    c(0, 5, 30, 6)
+  )
+  res_na <- whep:::.cbs_sum_by_gid_exact(v, gid, 4L, all_na_as_na = TRUE)
+  expect_true(is.na(res_na[[1L]]))
+  expect_equal(res_na[2:4], c(5, 30, 6))
+  expect_equal(
+    whep:::.cbs_sum_by_gid_exact(c(NA_real_, NA_real_), c(1L, 2L), 2L, FALSE),
+    c(0, 0)
+  )
+  expect_true(all(is.na(
+    whep:::.cbs_sum_by_gid_exact(c(NA_real_, NA_real_), c(1L, 2L), 2L, TRUE)
+  )))
+})
+
+test_that(".aggregate_fao_trade_to_cbs and .mass_only_trade cover edge cases and access", {
+  # Tibble input: unmapped item dropped, 15+16 summed to 2511, 1000 An + An summed.
+  fao_tbl <- whep:::.mark_restricted_derived(tibble::tribble(
+    ~year, ~polity_code,    ~item_code_trade, ~element, ~unit,     ~value, ~fao_flag,
+    2010L, "ESP-1800-2025", 15L,              "import", "t",       30,     "A",
+    2010L, "ESP-1800-2025", 16L,              "import", "t",       20,     "A",
+    2010L, "ESP-1800-2025", 999999L,          "import", "t",       500,    "A",
+    2010L, "ESP-1800-2025", 1057L,            "import", "1000 An", 2,      "A",
+    2010L, "ESP-1800-2025", 1057L,            "import", "An",      500,    "A"
+  ))
+  agg <- whep:::.aggregate_fao_trade_to_cbs(fao_tbl)
+  expect_s3_class(agg, "data.table")
+  expect_identical(whep::whep_data_access(agg), "restricted")
+  expect_equal(agg[item_cbs_code == 2511L]$value, 50)
+  expect_equal(agg[item_cbs_code == 1053L]$value, 2500)
+  expect_identical(agg[item_cbs_code == 1053L]$unit, "An")
+  expect_false(999999L %in% agg$item_cbs_code)
+
+  # Duplicate bridge fallback merge() branch matches fast-path values.
+  testthat::local_mocked_bindings(
+    .cbs_trade_item_bridge = function() {
+      data.table::data.table(
+        item_code_trade = c(15L, 15L, 16L),
+        item_cbs_code = c(2511, 2511, 2511)
+      )
+    },
+    .package = "whep"
+  )
+  agg_dup_br <- whep:::.aggregate_fao_trade_to_cbs(fao_tbl[1:2, ])
+  expect_equal(agg_dup_br[item_cbs_code == 2511L]$value, 80)
+
+  # Restricted reconcile_mirror = TRUE preserves restricted access.
+  bilat_r <- whep:::.mark_restricted_derived(tibble::tribble(
+    ~year, ~polity_code,    ~partner_polity_code, ~item_cbs_code, ~element, ~value, ~fao_flag,
+    2010L, "ESP-1800-2025", "FRA-1919-2025",      2511L,          "export", 100,    "A",
+    2010L, "FRA-1919-2025", "ESP-1800-2025",      2511L,          "import", 100,    "A"
+  ))
+  agg_mir_r <- whep:::.aggregate_fao_trade_to_cbs(
+    bilat_r,
+    reconcile_mirror = TRUE,
+    closure = "exact"
+  )
+  expect_identical(whep::whep_data_access(agg_mir_r), "restricted")
+
+  # .mass_only_trade collapses "t" + "tonnes", drops non-mass with warning, drops unit.
+  mixed <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~unit,         ~value, ~source,          ~fao_flag,
+    2010L, "ESP-1800-2025", 2511L,          "import", "t",           40,     "FAOSTAT_trade",  "A",
+    2010L, "ESP-1800-2025", 2511L,          "import", "tonnes",      10,     "FishStat_trade", "A",
+    2010L, "ESP-1800-2025", 1053L,          "import", "An",          2000,   "FAOSTAT_trade",  "A",
+    2010L, "ESP-1800-2025", 1181L,          "import", NA_character_, 5,      "FAOSTAT_trade",  "A"
+  )
+  expect_identical(whep:::.mass_trade_units(), c("t", "tonnes"))
+  expect_warning(
+    mass_out <- whep:::.mass_only_trade(mixed, "mixed-test"),
+    "not denominated in mass"
+  )
+  expect_s3_class(mass_out, "data.table")
+  expect_false("unit" %in% names(mass_out))
+  expect_equal(nrow(mass_out), 1L)
+  expect_equal(mass_out$value, 50)
+  expect_no_warning(empty_mo <- whep:::.mass_only_trade(mixed[0L, ], "empty"))
+  expect_equal(nrow(empty_mo), 0L)
+})
+
+# -- Offline mocked readers and historical trade scale screen ------------------
+
+test_that(".read_fao_trade and .read_fishstat_trade transform mocked pins offline", {
+  seen <- new.env(parent = emptyenv())
+  testthat::local_mocked_bindings(
+    .extract_fao = function(alias, years = NULL) {
+      seen$alias <- alias
+      seen$years <- years
+      tibble::tribble(
+        ~year, ~polity_code,    ~item_cbs, ~item_cbs_code, ~element, ~unit, ~value, ~fao_flag,
+        2010L, "ESP-1800-2025", "Wheat",   15L,            "import", "t",   120,    "A"
+      )
+    },
+    .package = "whep"
+  )
+  fao_out <- whep:::.read_fao_trade(years = 2010L)
+  expect_identical(seen$alias, "faostat-trade-totals")
+  expect_identical(seen$years, 2010L)
+  expect_s3_class(fao_out, "data.table")
+  expect_true(all(c("item_trade", "item_code_trade") %in% names(fao_out)))
+  expect_false(any(c("item_cbs", "item_cbs_code") %in% names(fao_out)))
+  expect_equal(fao_out$item_code_trade, 15L)
+
+  seen_fs <- new.env(parent = emptyenv())
+  testthat::local_mocked_bindings(
+    .read_input = function(alias, years = NULL, year_col = NULL) {
+      seen_fs$alias <- alias
+      seen_fs$years <- years
+      seen_fs$year_col <- year_col
+      data.table::data.table(
+        Year = c(2010L, 2010L),
+        `Area Code` = c(203L, 203L),
+        `Item Code` = c(2761L, 2761L),
+        Element = c("Import quantity", "Export quantity"),
+        Value = c(500, 120),
+        Unit = c("tonnes", "tonnes")
+      )
+    },
+    .package = "whep"
+  )
+  fs_out <- whep:::.read_fishstat_trade(years = 2010L)
+  expect_identical(seen_fs$alias, "fishstat-trade")
+  expect_identical(seen_fs$years, 2010L)
+  expect_identical(seen_fs$year_col, "Year")
+  expect_setequal(fs_out$element, c("import", "export"))
+  expect_equal(fs_out[element == "import"]$value, 500)
+  expect_equal(fs_out[element == "export"]$value, 120)
+})
+
+test_that(".read_historical_trade scales, drops live animals, orders, and widens for correct", {
+  expect_null(whep:::.hist_trade_read_years(NULL, "correct"))
+  expect_identical(
+    whep:::.hist_trade_read_years(1950L:1952L, "drop"),
+    1950L:1952L
+  )
+  w <- whep:::.hist_trade_neighbour_years()
+  expect_identical(
+    whep:::.hist_trade_read_years(c(1950L, 1952L), "correct"),
+    seq(1950L - w, 1952L + w)
+  )
+
+  # .drop_hist_live_animals drops live codes with message, silent otherwise.
+  live_dt <- data.table::data.table(
+    year = c(1950L, 1951L, 1952L),
+    item_cbs = c("Pigs", "Wheat", NA_character_),
+    item_cbs_code = c(1049L, 2511L, NA_integer_),
+    value = c(10, 20, 30)
+  )
+  expect_message(
+    kept_live <- whep:::.drop_hist_live_animals(live_dt),
+    "live-animal"
+  )
+  expect_equal(nrow(kept_live), 2L)
+  expect_no_message(whep:::.drop_hist_live_animals(kept_live))
+
+  # Mock pins with non-mass rows, NA iso3, live animals, and a proven x10 slip.
+  seen <- new.env(parent = emptyenv())
+  seen$reads <- list()
+  exp_pin <- data.table::data.table(
+    year = c(1950L, 1951L, 1952L, 1951L, 1951L, 1951L),
+    iso3 = c("USA", "USA", "USA", "USA", "USA", NA_character_),
+    item_code = c(15L, 15L, 15L, 1034L, 15L, 15L),
+    measurement = c(
+      "1000 MT",
+      "1000 tons",
+      "1000 MT",
+      "1000 MT",
+      "1000 USD",
+      "1000 MT"
+    ),
+    value = c(10, 100, 10, 5, 999, 50)
+  )
+  imp_pin <- data.table::data.table(
+    year = c(1950L, 1951L, 1952L),
+    iso3 = c("ESP", "ESP", "ESP"),
+    item_code = c(15L, 15L, 15L),
+    measurement = c("1000 MT", "1000 MT", "1000 MT"),
+    value = c(12, 15, 12)
+  )
+  testthat::local_mocked_bindings(
+    .read_input = function(alias, years = NULL, year_col = NULL) {
+      seen$reads[[alias]] <- years
+      src <- if (alias == "historical-trade-exports") exp_pin else imp_pin
+      if (is.null(years)) {
+        return(data.table::copy(src))
+      }
+      data.table::copy(src[year %in% years])
+    },
+    .package = "whep"
+  )
+
+  world_ref <- data.table::data.table(
+    item_code_trade = 15L,
+    element = "export",
+    world_max = 50000
+  )
+
+  # Correct mode reads widened window, divides proven x10 100000 -> 10000, trims to 1951.
+  expect_warning(
+    out_corr <- suppressMessages(whep:::.read_historical_trade(
+      years = 1951L,
+      reference = world_ref,
+      scale_screen = "correct"
+    )),
+    class = "whep_hist_trade_scale"
+  )
+  expect_identical(
+    seen$reads[["historical-trade-exports"]],
+    seq(1951L - w, 1951L + w)
+  )
+  expect_equal(unique(out_corr$year), 1951L)
+  expect_identical(unique(out_corr$unit), "tonnes")
+  expect_false(1049L %in% out_corr$item_cbs_code)
+  expect_equal(
+    out_corr[element == "export" & item_cbs_code == 2511L]$value,
+    10000
+  )
+  expect_equal(
+    out_corr[element == "import" & item_cbs_code == 2511L]$value,
+    15000
+  )
+  expect_true(!is.null(attr(out_corr, "hist_trade_scale_log")))
+  expect_identical(
+    names(out_corr),
+    c(
+      "year",
+      "area_code",
+      "polity_code",
+      "item_cbs",
+      "item_cbs_code",
+      "element",
+      "value",
+      "unit"
+    )
+  )
+
+  # Deterministic row ordering even when pins arrive reversed.
+  out_a <- suppressMessages(whep:::.read_historical_trade(
+    years = 1950L:1952L,
+    scale_screen = "report"
+  ))
+  exp_pin_rev <- exp_pin[rev(seq_len(nrow(exp_pin)))]
+  imp_pin_rev <- imp_pin[rev(seq_len(nrow(imp_pin)))]
+  testthat::local_mocked_bindings(
+    .read_input = function(alias, years = NULL, year_col = NULL) {
+      src <- if (alias == "historical-trade-exports") {
+        exp_pin_rev
+      } else {
+        imp_pin_rev
+      }
+      data.table::copy(src[year %in% years])
+    },
+    .package = "whep"
+  )
+  out_b <- suppressMessages(whep:::.read_historical_trade(
+    years = 1950L:1952L,
+    scale_screen = "report"
+  ))
+  expect_identical(out_a, out_b)
+
+  expect_error(
+    whep:::.read_historical_trade(scale_screen = "invalid"),
+    class = "rlang_error"
+  )
+})
+
+test_that(".resolve_hist_trade_polities resolves transitions, pre-1961, and immutability", {
+  dt <- data.table::data.table(
+    iso3c = c("SDN", "SDN", "ETH", "ETH", " esp ", "ESP", "PAK", NA_character_),
+    year = c(2011, 2012, 1961, 1995, 1900, 1900, 1920, 1950),
+    value = seq_len(8L) * 10
+  )
+  snap <- data.table::copy(dt)
+  out <- whep:::.resolve_hist_trade_polities(dt)
+  expect_identical(dt, snap)
+  expect_identical(
+    names(out),
+    c("iso3c", "year", "value", "area", "area_code", "polity_code")
+  )
+  expect_identical(out$polity_code[[1L]], "SUD-1956-2011")
+  expect_identical(out$polity_code[[2L]], "SDN-2011-2025")
+  expect_identical(out$polity_code[[3L]], "ETH-1952-1993")
+  expect_identical(out$polity_code[[4L]], "ETH-1993-2025")
+  # Pre-1961 duplicate queries normalize case/whitespace identically.
+  expect_false(is.na(out$polity_code[[5L]]))
+  expect_identical(out$polity_code[[5L]], out$polity_code[[6L]])
+  # Pre-existence PAK 1920 and NA iso3c stay NA.
+  expect_true(is.na(out$polity_code[[7L]]))
+  expect_true(is.na(out$area_code[[7L]]))
+  expect_true(is.na(out$polity_code[[8L]]))
+})
+
+test_that("world/reporter references and .screen_hist_trade_scale cover all branches", {
+  # Empty, NULL, and non-mass inputs return typed empty data.tables.
+  expect_equal(nrow(whep:::.hist_trade_world_reference(NULL)), 0L)
+  expect_equal(nrow(whep:::.hist_trade_reporter_reference(NULL)), 0L)
+
+  non_mass <- data.table::data.table(
+    year = 2010L,
+    polity_code = "ESP-1800-2025",
+    item_code_trade = 1057L,
+    element = "import",
+    unit = "An",
+    value = 500
+  )
+  expect_equal(nrow(whep:::.hist_trade_world_reference(non_mass)), 0L)
+  expect_equal(nrow(whep:::.hist_trade_reporter_reference(non_mass)), 0L)
+  expect_error(
+    whep:::.hist_trade_mass_rows(dplyr::select(non_mass, -"unit")),
+    "missing"
+  )
+
+  # World reference sums across reporters per year, then takes max over years.
+  fao_w <- data.table::data.table(
+    year = c(2010L, 2010L, 2011L, 2011L, 2011L),
+    polity_code = c(
+      "ESP-1800-2025",
+      "FRA-1919-2025",
+      "ESP-1800-2025",
+      "FRA-1919-2025",
+      "ESP-1800-2025"
+    ),
+    item_code_trade = c(15L, 15L, 15L, 15L, 15L),
+    element = c("export", "export", "export", "export", "export_value"),
+    unit = c("t", "tonnes", "t", "t", "1000 US$"),
+    value = c(100, 200, 150, 250, 999999)
+  )
+  w_ref <- whep:::.hist_trade_world_reference(fao_w)
+  expect_equal(nrow(w_ref), 1L)
+  expect_equal(w_ref$world_max, 400)
+
+  # Reporter reference works on legacy area_code (double year) and returns
+  # 0 rows when all polities are unknown.
+  fao_leg <- data.table::data.table(
+    year = c(2010, 2010, 2015),
+    area_code = c(203L, 206L, 277L),
+    item_code_trade = c(15L, 15L, 15L),
+    element = c("import", "import", "import"),
+    unit = c("t", "t", "t"),
+    value = c(80, 120, 45)
+  )
+  r_leg <- whep:::.hist_trade_reporter_reference(fao_leg)
+  expect_equal(r_leg[iso3c == "ESP"]$reporter_max, 80)
+  expect_equal(r_leg[iso3c == "SDN"]$reporter_max, 120)
+  expect_equal(r_leg[iso3c == "SSD"]$reporter_max, 45)
+
+  fao_unk <- data.table::data.table(
+    year = 2010L,
+    reporting_polity_code = "ZZZ-1900-2025",
+    item_code_trade = 15L,
+    element = "import",
+    unit = "t",
+    value = 50
+  )
+  expect_equal(nrow(whep:::.hist_trade_reporter_reference(fao_unk)), 0L)
+
+  # .screen_hist_trade_scale branches: empty ref, clean, report, drop, abort, correct.
+  hist_dt <- data.table::data.table(
+    year = c(1950L, 1951L, 1952L, 1951L, 1951L, 1961L),
+    iso3c = c("USA", "USA", "USA", "USA", "USA", "USA"),
+    item_code_trade = c(15L, 15L, 15L, 831L, 999L, 15L),
+    element = c("export", "export", "export", "export", "export", "export"),
+    value = c(100, 1000, 100, 5000, 777, 250)
+  )
+  hist_mir <- data.table::rbindlist(list(
+    hist_dt,
+    data.table::data.table(
+      year = c(1950L, 1951L, 1952L),
+      iso3c = c("ESP", "ESP", "ESP"),
+      item_code_trade = c(15L, 15L, 15L),
+      element = c("import", "import", "import"),
+      value = c(120, 150, 120)
+    )
+  ))
+  ref_w <- data.table::data.table(
+    item_code_trade = c(15L, 831L),
+    element = c("export", "export"),
+    world_max = c(500, 1000)
+  )
+  ref_r <- data.table::data.table(
+    iso3c = "USA",
+    item_code_trade = 15L,
+    element = "export",
+    reporter_max = 200
+  )
+
+  expect_warning(
+    unscreened <- whep:::.screen_hist_trade_scale(hist_dt, ref_w[0L], "report"),
+    "no FAOSTAT world reference"
+  )
+  expect_equal(nrow(unscreened), nrow(hist_dt))
+
+  # Clean rows emit no warning even when 1961 row exceeds reporter_max.
+  clean_dt <- hist_dt[year %in% c(1950L, 1961L)]
+  expect_no_warning(
+    clean_out <- whep:::.screen_hist_trade_scale(
+      clean_dt,
+      ref_w,
+      "report",
+      reporter_reference = ref_r
+    )
+  )
+  expect_equal(nrow(clean_out), 2L)
+  expect_false(any(c("world_max", "reporter_max") %in% names(clean_out)))
+
+  # Report keeps all rows and warns on both reporter (< 1961) and world classes.
+  expect_warning(
+    expect_warning(
+      rep_out <- whep:::.screen_hist_trade_scale(
+        hist_dt,
+        ref_w,
+        "report",
+        reporter_reference = ref_r
+      ),
+      class = "whep_hist_trade_reporter_scale"
+    ),
+    class = "whep_hist_trade_scale"
+  )
+  expect_equal(nrow(rep_out), nrow(hist_dt))
+
+  # Drop removes only value > world_max rows (keeps NA world_max item 999).
+  expect_warning(
+    drop_out <- whep:::.screen_hist_trade_scale(hist_dt, ref_w, "drop"),
+    class = "whep_hist_trade_scale"
+  )
+  expect_equal(nrow(drop_out), nrow(hist_dt) - 2L)
+  expect_true(999L %in% drop_out$item_code_trade)
+  expect_false(831L %in% drop_out$item_code_trade)
+
+  # Abort emits reporter warning BEFORE aborting on world class.
+  expect_warning(
+    expect_error(
+      whep:::.screen_hist_trade_scale(
+        hist_dt,
+        ref_w,
+        "abort",
+        reporter_reference = ref_r
+      ),
+      class = "whep_hist_trade_scale"
+    ),
+    class = "whep_hist_trade_reporter_scale"
+  )
+
+  # Correct divides proven x10 row (1000 -> 100), drops not_mass 831, trims keep_years.
+  expect_warning(
+    corr_out <- suppressMessages(whep:::.screen_hist_trade_scale(
+      hist_mir,
+      ref_w,
+      "correct",
+      keep_years = 1951L
+    )),
+    class = "whep_hist_trade_scale"
+  )
+  expect_equal(
+    corr_out[iso3c == "USA" & item_code_trade == 15L]$value,
+    100
+  )
+  expect_false(831L %in% corr_out$item_code_trade)
+  expect_true(999L %in% corr_out$item_code_trade)
+  expect_equal(unique(corr_out$year), 1951L)
+  expect_error(
+    whep:::.screen_hist_trade_scale(hist_dt, ref_w, "bogus"),
+    class = "rlang_error"
+  )
+})
+
+# -- Recovery, provenance, off-window, union-mismatch, and Tier-2 edge cases ---
+
+test_that("recovery helpers handle empty, zero, export-only, labels, and restricted access", {
+  cbs_r <- whep:::.mark_restricted_derived(tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs, ~item_cbs_code, ~element,     ~value, ~source,        ~unit,
+    2010L, "SGP-1965-2025", "Wheat",   2511L,          "production", 0,      "FAOSTAT_prod", "tonnes"
+  ))
+  tr_empty <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    item_cbs_code = integer(),
+    element = character(),
+    value = numeric(),
+    source = character(),
+    fao_flag = character()
+  )
+
+  # Empty and NULL trade return 0-row typed schema with restricted provenance.
+  rec_null <- whep:::.cbs_trade_recovery_rows(cbs_r, NULL, years = 2010L)
+  rec_emp <- whep:::.cbs_trade_recovery_rows(cbs_r, tr_empty, years = 2010L)
+  expect_equal(nrow(rec_null), 0L)
+  expect_identical(rec_null, rec_emp)
+  expect_identical(whep::whep_data_access(rec_null), "restricted")
+
+  # Zero-valued or live-animal-only or out-of-year trade produces 0 rows.
+  tr_zero <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value, ~source,
+    2010L, "SGP-1965-2025", 2807L,          "import", 0,      "FAOSTAT_trade",
+    2010L, "SGP-1965-2025", 1049L,          "import", 500,    "FAOSTAT_trade",
+    2015L, "SGP-1965-2025", 2807L,          "import", 500,    "FAOSTAT_trade"
+  )
+  rec_z <- whep:::.cbs_trade_recovery_rows(cbs_r, tr_zero, years = 2010L)
+  expect_equal(nrow(rec_z), 0L)
+  expect_identical(whep::whep_data_access(rec_z), "restricted")
+
+  # Export-only Meat Meal (2112): kept by byproduct_residual, dropped by pass_through/net_import.
+  tr_exp_only <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value, ~source,
+    2010L, "SGP-1965-2025", 2112L,          "export", 400,    "FAOSTAT_trade"
+  )
+  rec_byp <- suppressMessages(whep:::.cbs_trade_recovery_rows(
+    cbs_r,
+    tr_exp_only,
+    years = 2010L,
+    method = "byproduct_residual"
+  ))
+  expect_equal(nrow(rec_byp), 1L)
+  expect_equal(rec_byp$value, 400)
+  expect_identical(whep::whep_data_access(rec_byp), "restricted")
+  expect_equal(
+    nrow(whep:::.cbs_trade_recovery_rows(
+      cbs_r,
+      tr_exp_only,
+      years = 2010L,
+      method = "pass_through"
+    )),
+    0L
+  )
+  expect_equal(
+    nrow(whep:::.cbs_trade_recovery_rows(
+      cbs_r,
+      tr_exp_only,
+      years = 2010L,
+      method = "net_import"
+    )),
+    0L
+  )
+
+  # .capped_source_label handles NA, single, and composite sources.
+  expect_identical(
+    whep:::.capped_source_label(c(
+      NA_character_,
+      "FishStat_trade",
+      "FAOSTAT_trade + FishStat_trade"
+    )),
+    c(
+      "trade_capped_at_import",
+      "FishStat_trade_capped_at_import",
+      "FAOSTAT_trade_capped_at_import + FishStat_trade_capped_at_import"
+    )
+  )
+
+  # .cbs_recovery_provenance handles 0 rows, unlabelled trade, and duplicate keys.
+  p0 <- whep:::.cbs_recovery_provenance(
+    data.table::data.table(
+      year = integer(),
+      polity_code = character(),
+      item_cbs_code = integer(),
+      element = character(),
+      value = numeric()
+    ),
+    tr_exp_only
+  )
+  expect_equal(nrow(p0), 0L)
+  expect_true(all(c("source", "fao_flag") %in% names(p0)))
+
+  unlab_tr <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value,
+    2010L, "SGP-1965-2025", 2656L,          "import", 100,
+    2010L, "SGP-1965-2025", 2656L,          "export", 500
+  )
+  unlab_rows <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value,
+    2010L, "SGP-1965-2025", 2656L,          "import", 100,
+    2010L, "SGP-1965-2025", 2656L,          "export", 100
+  )
+  prov_u <- whep:::.cbs_recovery_provenance(unlab_rows, unlab_tr)
+  expect_true(is.na(prov_u$source[[1L]]))
+  expect_identical(prov_u$source[[2L]], "trade_capped_at_import")
+  expect_true(all(is.na(prov_u$fao_flag)))
+
+  expect_error(
+    whep:::.cbs_recovery_provenance(
+      unlab_rows[1L, ],
+      dplyr::bind_rows(unlab_tr[1L, ], unlab_tr[1L, ])
+    ),
+    "not unique"
+  )
+
+  # .cbs_bind_recovered handles 0-row recovered and completes absent CBS columns.
+  expect_message(
+    unch <- whep:::.cbs_bind_recovered(cbs_r, rec_emp),
+    "No trade-only"
+  )
+  expect_identical(unch, cbs_r)
+  expect_message(
+    expect_message(
+      bound_u <- whep:::.cbs_bind_recovered(cbs_r, rec_byp),
+      "Recovered 1 trade-only CBS row"
+    ),
+    "unit"
+  )
+  expect_equal(nrow(bound_u), 2L)
+  expect_true(is.na(bound_u$unit[[2L]]))
+
+  # .add_recovered_sources handles 0-row recovered cleanly.
+  sl <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element,     ~source,
+    2010L, "SGP-1965-2025", 2511L,          "production", "FAOSTAT_prod"
+  )
+  expect_identical(whep:::.add_recovered_sources(sl, rec_emp), sl)
+
+  # .live_animal_cbs_codes default and custom table.
+  live_def <- whep:::.live_animal_cbs_codes()
+  expect_true(all(c(1049, 1053, 1096) %in% live_def))
+  expect_false(2511 %in% live_def)
+  custom_items <- tibble::tribble(
+    ~item_cbs_code, ~item_type,
+    1L,             "livestock",
+    2L,             "livestock_draft",
+    3L,             "crop"
+  )
+  expect_identical(whep:::.live_animal_cbs_codes(custom_items), c(1L, 2L))
+})
+
+test_that("off-window helpers and union mismatches cover edge cases and provenance", {
+  expect_null(whep:::.cbs_off_window_frame(NULL))
+  no_geo <- tibble::tibble(year = 2010L, value = 1)
+  expect_identical(whep:::.cbs_off_window_frame(no_geo), no_geo)
+
+  # Legacy area_code data.table and polity_code tibble off-window filtering.
+  tr_off_leg <- data.table::data.table(
+    year = c(1990L, 2010L),
+    area_code = c(255L, 255L),
+    item_cbs_code = c(2761L, 2761L),
+    element = c("import", "import"),
+    value = c(1000, 2000)
+  )
+  expect_message(
+    kept_leg <- whep:::.drop_off_window_trade(tr_off_leg),
+    "Not recovering 1 trade row"
+  )
+  expect_equal(nrow(kept_leg), 1L)
+  expect_equal(kept_leg$year, 2010L)
+
+  tr_off_pol <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value,
+    1990L, "BEL-1831-2025", 2761L,          "import", 1000,
+    2010L, "BEL-1831-2025", 2761L,          "import", 2000
+  )
+  expect_message(
+    kept_pol <- whep:::.drop_off_window_trade(tr_off_pol),
+    "Not recovering 1 trade row"
+  )
+  expect_equal(nrow(kept_pol), 1L)
+  expect_equal(kept_pol$year, 2010L)
+
+  # Union mismatches: multi-year rollup, non-trade ignored, restricted provenance.
+  cbs_u <- whep:::.mark_restricted_derived(tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value,
+    1990L, "BLX-1850-1999", 2761L,          "import", 20000,
+    1991L, "BLX-1850-1999", 2761L,          "import", 21000
+  ))
+  tr_u <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element,     ~value,
+    1990L, "BEL-1831-2025", 2761L,          "import",     1000,
+    1991L, "BEL-1831-2025", 2761L,          "export",     500,
+    1991L, "BEL-1831-2025", 2761L,          "production", 99999,
+    1990L, "LUX-1839-2025", 2761L,          "import",     3000
+  )
+  um <- whep:::.cbs_trade_union_mismatches(tr_u, cbs_u)
+  expect_identical(whep::whep_data_access(um), "restricted")
+  expect_equal(nrow(um), 2L)
+  # Sorted descending by total_tonnes: LUX (3000) before BEL (1500).
+  expect_identical(um$member_polity, c("LUX-1839-2025", "BEL-1831-2025"))
+  bel <- dplyr::filter(um, .data$member_polity == "BEL-1831-2025")
+  expect_equal(c(bel$year_min, bel$year_max, bel$n_years), c(1990L, 1991L, 2L))
+  expect_equal(
+    c(bel$import_tonnes, bel$export_tonnes, bel$total_tonnes),
+    c(1000, 500, 1500)
+  )
+
+  # Edge guards return 0-row typed tibble cleanly.
+  expect_equal(nrow(whep:::.cbs_trade_union_mismatches(tr_u, NULL)), 0L)
+  expect_equal(nrow(whep:::.cbs_trade_union_mismatches(tr_u, cbs_u, NULL)), 0L)
+  expect_equal(
+    nrow(whep:::.cbs_trade_union_mismatches(
+      dplyr::select(tr_u, -"element"),
+      cbs_u
+    )),
+    0L
+  )
+  expect_equal(
+    nrow(whep:::.cbs_trade_union_mismatches(
+      dplyr::select(tr_u, -"year"),
+      cbs_u
+    )),
+    0L
+  )
+})
+
+test_that("tier-1/tier-2 export residuals, sugar beet exclusion, and supply re-estimation stay exact", {
+  # Direct truth table for .fill_tier1_trade and .is_trade_zero_conflict.
+  cbs_v <- c(NA_real_, 0, 0, 0, 20, NA_real_)
+  tr_v <- c(50, 50, 0, NA_real_, 50, NA_real_)
+  expect_identical(
+    whep:::.is_trade_zero_conflict(cbs_v, tr_v),
+    c(FALSE, TRUE, FALSE, FALSE, FALSE, FALSE)
+  )
+  expect_equal(
+    whep:::.fill_tier1_trade(cbs_v, tr_v, "prefer_record"),
+    c(50, 50, 0, 0, 20, NA_real_)
+  )
+  expect_equal(
+    whep:::.fill_tier1_trade(cbs_v, tr_v, "keep"),
+    c(50, 0, 0, 0, 20, NA_real_)
+  )
+
+  # Tier-2 export residual (prod > ds), sugar beet 2537 exclusion, Tier-1 export zero hit,
+  # extra trade elements, integer values, and missing production with stock_variation.
+  cbs <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs,    ~item_cbs_code, ~element,          ~value,
+    2010L, "ESP-1800-2025", "Wheat",      2511L,          "production",      200L,
+    2010L, "ESP-1800-2025", "Wheat",      2511L,          "food",            120L,
+    2010L, "ESP-1800-2025", "Wheat",      2511L,          "export",          0L,
+    2010L, "ESP-1800-2025", "Barley",     2513L,          "production",      180L,
+    2010L, "ESP-1800-2025", "Barley",     2513L,          "food",            110L,
+    2010L, "ESP-1800-2025", "Sugar beet", 2537L,          "production",      150L,
+    2010L, "ESP-1800-2025", "Sugar beet", 2537L,          "food",            100L,
+    2010L, "ESP-1800-2025", "Maize",      2514L,          "food",            90L,
+    2010L, "ESP-1800-2025", "Maize",      2514L,          "stock_variation", -15L,
+    2010L, "ESP-1800-2025", "Maize",      2514L,          "export",          25L,
+    2010L, "ESP-1800-2025", "Maize",      2514L,          "import",          10L
+  )
+  trade_r <- whep:::.mark_restricted_derived(tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element,             ~value,
+    2010L, "ESP-1800-2025", 2511L,          "export",             45L,
+    2010L, "ESP-1800-2025", 2511L,          "reconcile_residual", 5L,
+    2010L, "ARM-1991-2025", 2513L,          "export",             10L,
+    2010L, "ARM-1991-2025", 2537L,          "export",             10L
+  ))
+  sl_extra <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element,     ~source,        ~fao_flag,
+    2010L, "ESP-1800-2025", 2511L,          "production", "FAOSTAT_prod", "A",
+    2010L, "ESP-1800-2025", 2511L,          "losses",     "FAOSTAT_FBS",  "I",
+    2010L, "ZZZ-1900-2025", 2511L,          "production", "FAOSTAT_prod", "A"
+  )
+
+  expect_message(
+    out <- whep:::.cbs_impute_trade(
+      cbs,
+      trade_r,
+      src_lookup = sl_extra,
+      trade_zero = "prefer_record"
+    ),
+    "1 key, 45 tonnes"
+  )
+  expect_identical(whep::whep_data_access(out), "restricted")
+
+  # Tier-1 export zero replaced by 45 (sourceless trade -> NA source/flag).
+  w_exp <- .cbs_trade_elem(out, 2511L, "export")
+  expect_equal(w_exp$value, 45)
+  expect_true(is.na(w_exp$source))
+  expect_true(is.na(w_exp$fao_flag))
+
+  # Tier-2 export residual fires for barley (prod 180 - ds 110 = 70).
+  b_exp <- .cbs_trade_elem(out, 2513L, "export")
+  expect_equal(b_exp$value, 70)
+  expect_identical(b_exp$source, "trade_balance_residual")
+  expect_true(is.na(b_exp$fao_flag))
+
+  # Sugar beet 2537 is excluded from Tier-2 export residual -> 0 default.
+  sb_exp <- .cbs_trade_elem(out, 2537L, "export")
+  expect_equal(sb_exp$value, 0)
+  expect_identical(sb_exp$source, "trade_default_zero")
+
+  # Maize missing production imputed as ds (90) - imp (10) + exp (25) + sv (-15) = 90.
+  expect_equal(.cbs_trade_elem(out, 2514L, "production")$value, 90)
+  expect_equal(.cbs_trade_elem(out, 2514L, "stock_variation")$value, -15)
+
+  # Supply-use conservation identity holds on every item.
+  wide <- out |>
+    dplyr::select("year", "polity_code", "item_cbs_code", "element", "value") |>
+    tidyr::pivot_wider(names_from = "element", values_from = "value")
+  expect_equal(
+    wide$production + wide$import - wide$export - wide$stock_variation,
+    wide$domestic_supply
+  )
+
+  # Under trade_zero = "keep", wheat export zero survives.
+  out_keep <- suppressMessages(whep:::.cbs_impute_trade(
+    cbs,
+    trade_r,
+    trade_zero = "keep"
+  ))
+  expect_equal(.cbs_trade_elem(out_keep, 2511L, "export")$value, 0)
+
+  # Exact mirror closure inside .cbs_impute_trade leaves 0 residual rows.
+  bilat_ex <- tibble::tribble(
+    ~year, ~item_cbs_code, ~polity_code,    ~partner_polity_code, ~element, ~value, ~fao_flag,
+    2010L, 2511L,          "ESP-1800-2025", "FRA-1919-2025",      "export", 40,     "A",
+    2010L, 2511L,          "FRA-1919-2025", "ESP-1800-2025",      "import", 60,     "E"
+  )
+  out_ex <- whep:::.cbs_impute_trade(
+    cbs[1:2, ],
+    bilat_ex,
+    reconcile_mirror = TRUE,
+    mirror_closure = "exact"
+  )
+  expect_equal(nrow(attr(out_ex, "trade_mirror_residuals")), 0L)
+  expect_identical(attr(out_ex, "trade_mirror_summary")$closure, "exact")
+
+  expect_error(
+    whep:::.cbs_impute_trade(cbs, NULL, trade_zero = "invalid"),
+    class = "rlang_error"
+  )
+
+  # .reestimate_domestic_supply covers all 5 cascade tiers and tibble path.
+  re_tbl <- tibble::tribble(
+    ~domestic_supply, ~production, ~import, ~export, ~stock_variation, ~food, ~feed, ~seed, ~other_uses, ~processing, ~processing_primary,
+    100,              NA_real_,    10,      5,       2,                60,    30,    5,     5,           0,           0,
+    0,                50,          0,       0,       0,                40,    0,     0,     0,           0,           0,
+    0,                30,          20,      10,      0,                0,     0,     0,     0,           0,           0,
+    0,                10,          0,       15,      -25,              0,     0,     0,     0,           0,           0,
+    0,                NA_real_,    50,      10,      0,                0,     0,     0,     0,           0,           0
+  )
+  re_out <- whep:::.reestimate_domestic_supply(re_tbl)
+  expect_equal(re_out$domestic_supply, c(100, 40, 40, 20, 40))
+  # Row 5: ds_old (0) - imp (50) + exp (10) + sv (0) = -40 -> clamped to 0.
+  expect_equal(re_out$production, c(97, 50, 30, 10, 0))
+  expect_equal(
+    re_out$production + re_out$import - re_out$export - re_out$stock_variation,
+    re_out$domestic_supply
+  )
+})
