@@ -77,9 +77,13 @@
   primary_cbs <- .primary_to_cbs(primary_all)
   primary_cbs_area <- .primary_to_cbs_area(primary_all)
 
-  # Crop residues, and the pre-1961 years the pin does not reach grown back
-  # along the crops they come from (whep#1508).
-  residues <- .filter_years(get_primary_residues(), years)
+  # Crop residues from the supplied primary production (whep#1984), plus
+  # pre-anchor back-cast when residues start after the requested window
+  # (whep#1508).
+  residues <- .filter_years(
+    get_primary_residues(production = primary_all, years = years),
+    years
+  )
   crop_residues <- .read_crop_residues(residues = residues)
   residue_backcast <- .cbs_residue_backcast(
     residues,
@@ -919,7 +923,7 @@
   items_prod <- whep::items_prod_full
 
   if (is.null(residues)) {
-    residues <- get_primary_residues()
+    residues <- get_primary_residues(years = years)
   }
   res <- residues |>
     .filter_years(years) |>

@@ -54,6 +54,7 @@ reference:
   - read_imputation_catalogue
   - read_flag_reliability
   - read_structural_zeros
+  - diagnose_zero_fills
   - validate_imputation_registries
   - default_flag_reliability
   - estimate_source_reliability
@@ -74,6 +75,7 @@ reference:
   - reconcile_cbs_balances
   - diagnose_balance_truncation
   - reconcile_trade_matrix
+  - benchmark_trade_mirror
 
 - title: Spatialization
   desc: >
@@ -521,6 +523,7 @@ reference:
   - polity_anchor_drift
   - polity_coverage_gaps
   - polity_mapping_provenance
+  - diagnose_containment_overlap
   - add_area_code
   - add_area_name
   - get_polity_geometries

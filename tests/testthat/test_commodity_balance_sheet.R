@@ -805,7 +805,7 @@ testthat::test_that("CBS readers carry the historical mix into scoped intake", {
     .primary_to_cbs = .cbs_empty_reader,
     .primary_to_cbs_area = .cbs_empty_reader,
     .read_land_areas_wide = .cbs_empty_reader,
-    get_primary_residues = .fi_residue_history,
+    get_primary_residues = function(...) .fi_residue_history(),
     .cbs_combine_sources = function(inputs, bucket_coverage) {
       inputs$residue_backcast
     },
