@@ -2705,3 +2705,20 @@
     -179.75, 89.75, 1901L, 1L, 3.2
   )
 }
+
+# Toy fixture for read_fishstat_production(example = TRUE) (whep#1577).
+.example_fishstat_production <- function() {
+  tibble::tribble(
+    ~year, ~polity_code,    ~coverage_status, ~polity_source,   ~reporter_code, ~reporter_name,             ~species_code, ~species_name,       ~isscaap_group_name,             ~fishing_area_code, ~production_source, ~production_source_detail, ~value,   ~unit,                ~source_measure, ~source_flag, ~source,                      ~method_fish_prod,
+    1950L, "JPN-1945-1952", "adopted",        "polity_label",   "392",          "Japan",                    "JPS",         "Japanese pilchard", "Herrings, sardines, anchovies", "61",               "capture",          "capture",                 1050000,  "tonnes_live_weight", "Q_tlw",         "A",          "fishstat_global_production", "fishstat_live_weight",
+    1955L, "JPN-1952-2025", "adopted",        "area_crosswalk", "392",          "Japan",                    "JPS",         "Japanese pilchard", "Herrings, sardines, anchovies", "61",               "capture",          "capture",                 1800000,  "tonnes_live_weight", "Q_tlw",         "A",          "fishstat_global_production", "fishstat_live_weight",
+    1960L, "JPN-1952-2025", "adopted",        "area_crosswalk", "392",          "Japan",                    "JPS",         "Japanese pilchard", "Herrings, sardines, anchovies", "61",               "capture",          "capture",                 2400000,  "tonnes_live_weight", "Q_tlw",         "A",          "fishstat_global_production", "fishstat_live_weight",
+    1961L, "JPN-1952-2025", "adopted",        "area_crosswalk", "392",          "Japan",                    "JPS",         "Japanese pilchard", "Herrings, sardines, anchovies", "61",               "capture",          "capture",                 2767000,  "tonnes_live_weight", "Q_tlw",         "A",          "fishstat_global_production", "fishstat_live_weight",
+    1950L, "PER-1942-2025", "adopted",        "area_crosswalk", "604",          "Peru",                     "VET",         "Anchoveta",         "Herrings, sardines, anchovies", "87",               "capture",          "capture",                 73000,    "tonnes_live_weight", "Q_tlw",         "A",          "fishstat_global_production", "fishstat_live_weight",
+    1955L, "PER-1942-2025", "adopted",        "area_crosswalk", "604",          "Peru",                     "VET",         "Anchoveta",         "Herrings, sardines, anchovies", "87",               "capture",          "capture",                 184000,   "tonnes_live_weight", "Q_tlw",         "A",          "fishstat_global_production", "fishstat_live_weight",
+    1960L, "PER-1942-2025", "adopted",        "area_crosswalk", "604",          "Peru",                     "VET",         "Anchoveta",         "Herrings, sardines, anchovies", "87",               "capture",          "capture",                 3500000,  "tonnes_live_weight", "Q_tlw",         "A",          "fishstat_global_production", "fishstat_live_weight",
+    1961L, "PER-1942-2025", "adopted",        "area_crosswalk", "604",          "Peru",                     "VET",         "Anchoveta",         "Herrings, sardines, anchovies", "87",               "capture",          "capture",                 5200000,  "tonnes_live_weight", "Q_tlw",         "A",          "fishstat_global_production", "fishstat_live_weight",
+    1955L, "USA-1867-1959", "adopted",        "polity_label",   "840",          "United States of America", "COD",         "Atlantic cod",      "Cods, hakes, haddocks",         "21",               "capture",          "capture",                 860000,   "tonnes_live_weight", "Q_tlw",         "A",          "fishstat_global_production", "fishstat_live_weight",
+    1961L, "USA-1959-2025", "adopted",        "area_crosswalk", "840",          "United States of America", "COD",         "Atlantic cod",      "Cods, hakes, haddocks",         "21",               "capture",          "capture",                 900000,   "tonnes_live_weight", "Q_tlw",         "A",          "fishstat_global_production", "fishstat_live_weight"
+  )
+}
