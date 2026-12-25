@@ -13,7 +13,7 @@ asymmetric soil carbon-to-nitrogen ratios.
 ``` r
 build_carbon_balance(
   model = c("hsoc", "rothc", "icbm", "amg", "century", "lpjml"),
-  init = c("own_equilibrium", "cell_average"),
+  init = c("own_equilibrium", "cell_average", "hwsd", "supplied"),
   resolution = c("grid", "polity"),
   polity_validity = c("keep", "flag", "drop"),
   data = list(),
@@ -53,20 +53,29 @@ historical reconstruction.
 
 - init:
 
-  How each land-use class's opening stock is set. Neither option is the
-  physical one and the default is **not** settled evidence; the
-  measurements behind both sit on `.cb_init_density()` in the source.
-  `"own_equilibrium"` (default) starts every class at the stock its own
-  carbon input and climate support: it removes the opening transient the
-  balance would otherwise report as soil nitrogen mineralization, at the
-  cost of opening cropland at roughly a third of the carbon measured in
-  those soils. `"cell_average"` starts every class in a cell at the
-  fraction-weighted mean of the classes sharing it, the behaviour of the
-  earlier regional historical reconstruction this balance is ported
-  from: it opens cropland near its observed stock, as a proxy for the
-  legacy carbon of the vegetation it replaced, at the cost of then
-  draining that stock toward an equilibrium whep#799 puts several-fold
-  too low. Recorded in `method_soc_init`.
+  How each land-use class's opening stock is set. Neither equilibrium
+  option is the physical one and the default is **not** settled
+  evidence; the measurements behind both sit on `.cb_init_density()` in
+  the source. `"own_equilibrium"` (default) starts every class at the
+  stock its own carbon input and climate support: it removes the opening
+  transient the balance would otherwise report as soil nitrogen
+  mineralization, at the cost of opening cropland at roughly a third of
+  the carbon measured in those soils. `"cell_average"` starts every
+  class in a cell at the fraction-weighted mean of the classes sharing
+  it, the behaviour of the earlier regional historical reconstruction
+  this balance is ported from: it opens cropland near its observed
+  stock, as a proxy for the legacy carbon of the vegetation it replaced,
+  at the cost of then draining that stock toward an equilibrium whep#799
+  puts several-fold too low. `"hwsd"` opens every class in a cell at the
+  observed 0-30 cm topsoil SOC stock from
+  [`read_hwsd_topsoil_soc`](https://eduaguilera.github.io/whep/reference/read_hwsd_topsoil_soc.md)
+  (or `data$initial_soc` when pre-loaded). `"supplied"` opens from an
+  explicitly supplied `data$initial_soc` table keyed by `(lon, lat)`
+  (applied to every class in each cell) or `(lon, lat, land_use)`
+  (per-class initial stock), carrying `stock_mgc_ha` or
+  `soc_obs_mgc_ha`. Both observed/supplied options abort when any
+  opening cell or class lacks a finite non-negative stock rather than
+  zero-filling. Recorded in `method_soc_init`.
 
 - resolution:
 
@@ -126,7 +135,12 @@ historical reconstruction.
   calendar); and an optional `equilibrium_climate` (the pre-industrial
   climatological normal, one representative monthly cycle per cell, used
   only for the equilibrium spin-up modifier while the forward march uses
-  the year-specific drivers). Two further entries are forwarded to
+  the year-specific drivers); and an optional `initial_soc` table
+  (required under `init = "supplied"` and optionally pre-loaded under
+  `init = "hwsd"`, ignored under `"own_equilibrium"` and
+  `"cell_average"`), keyed by `(lon, lat)` or `(lon, lat, land_use)`
+  with `stock_mgc_ha` or `soc_obs_mgc_ha` in Mg C per ha (0-30 cm
+  topsoil). Two further entries are forwarded to
   [`build_carbon_inputs`](https://eduaguilera.github.io/whep/reference/build_carbon_inputs.md)
   for the grassland grazing terms, and read only when `c_inputs` is not
   supplied: `livestock_intake` (the

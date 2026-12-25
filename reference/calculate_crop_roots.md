@@ -18,7 +18,8 @@ calculate_crop_roots(
   x,
   method = c("ensemble", "root_shoot", "reference"),
   weights = list(w_ref = 0.5),
-  irrigation = c("except_paddy", "all_crops", "none")
+  irrigation = c("except_paddy", "all_crops", "none"),
+  unmapped_root_n = c("wheat_reference", "uncorrected")
 )
 ```
 
@@ -55,10 +56,28 @@ calculate_crop_roots(
   Seidel et al. 2024, doi:10.1016/j.scitotenv.2024.176738), implying an
   irrigated factor of about 0.70 to 0.88 (whep#1536).
 
+- unmapped_root_n:
+
+  How crops absent from `ipcc_crop_mapping` (or whose `crop_group` is
+  absent from `crop_rs_n_response`) are treated when `x` has
+  `n_input_kg_ha`: `"wheat_reference"` (default; assumed, unverified,
+  fills missing `rs_n_sensitivity` with 1, the Wheat reference maximum
+  in `crop_rs_n_response`, keeping existing outputs unchanged pending
+  maintainer decision on whep#1663) or `"uncorrected"` (fills missing
+  `rs_n_sensitivity` with 0, applying no nitrogen root:shoot adjustment,
+  matching
+  [`calculate_crop_residues()`](https://eduaguilera.github.io/whep/reference/calculate_crop_residues.md)).
+  Recorded per row in `method_root_n_group`.
+
 ## Value
 
-The input tibble with `root_dm_t` and `method_root`, plus
-`method_root_irrigation` when `x` has `water_regime`.
+The input tibble with `root_dm_t`, `method_root` and
+`method_root_n_group`, plus `method_root_irrigation` when `x` has
+`water_regime`. `method_root_n_group` is `"not_applied"` when `x` has no
+`n_input_kg_ha`, `"ipcc_group"` when `n_input_kg_ha` is present and the
+item maps to `crop_rs_n_response`, and `"unmapped_wheat_reference"` or
+`"unmapped_uncorrected"` for an unmapped item according to
+`unmapped_root_n`.
 
 ## Examples
 
@@ -71,8 +90,9 @@ calculate_crop_roots(
     area_ha = 40
   )
 )
-#> # A tibble: 1 × 6
-#>   item_prod_code product_dm_t residue_dm_t area_ha root_dm_t method_root
-#>   <chr>                 <dbl>        <dbl>   <dbl>     <dbl> <chr>      
-#> 1 15                     87.9         136.      40      67.4 ensemble   
+#> # A tibble: 1 × 7
+#>   item_prod_code product_dm_t residue_dm_t area_ha method_root_n_group root_dm_t
+#>   <chr>                 <dbl>        <dbl>   <dbl> <chr>                   <dbl>
+#> 1 15                     87.9         136.      40 not_applied              67.4
+#> # ℹ 1 more variable: method_root <chr>
 ```

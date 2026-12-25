@@ -64,7 +64,7 @@ carbon-to-nitrogen ratios.</p>
     <h2 id="ref-usage">Usage<a class="anchor" aria-label="anchor" href="#ref-usage"></a></h2>
     <div class="sourceCode"><pre class="sourceCode r"><code><span><span class="fu">build_carbon_balance</span><span class="op">(</span></span>
 <span>  model <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"hsoc"</span>, <span class="st">"rothc"</span>, <span class="st">"icbm"</span>, <span class="st">"amg"</span>, <span class="st">"century"</span>, <span class="st">"lpjml"</span><span class="op">)</span>,</span>
-<span>  init <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"own_equilibrium"</span>, <span class="st">"cell_average"</span><span class="op">)</span>,</span>
+<span>  init <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"own_equilibrium"</span>, <span class="st">"cell_average"</span>, <span class="st">"hwsd"</span>, <span class="st">"supplied"</span><span class="op">)</span>,</span>
 <span>  resolution <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"grid"</span>, <span class="st">"polity"</span><span class="op">)</span>,</span>
 <span>  polity_validity <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"keep"</span>, <span class="st">"flag"</span>, <span class="st">"drop"</span><span class="op">)</span>,</span>
 <span>  data <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span><span class="op">)</span>,</span>
@@ -104,9 +104,10 @@ transient itself is a single exponential for every model.</p></dd>
 
 
 <dt id="arg-init">init<a class="anchor" aria-label="anchor" href="#arg-init"></a></dt>
-<dd><p>How each land-use class's opening stock is set. Neither option
-is the physical one and the default is <strong>not</strong> settled evidence; the
-measurements behind both sit on <code>.cb_init_density()</code> in the source.
+<dd><p>How each land-use class's opening stock is set. Neither
+equilibrium option is the physical one and the default is <strong>not</strong> settled
+evidence; the measurements behind both sit on <code>.cb_init_density()</code> in
+the source.
 <code>"own_equilibrium"</code> (default) starts every class at the stock its own
 carbon input and climate support: it removes the opening transient the
 balance would otherwise report as soil nitrogen mineralization, at the
@@ -117,7 +118,15 @@ earlier regional historical reconstruction this balance is ported from:
 it opens cropland near its observed stock, as a proxy for the
 legacy carbon of the vegetation it replaced, at the cost of then draining
 that stock toward an equilibrium whep#799 puts several-fold too low.
-Recorded in <code>method_soc_init</code>.</p></dd>
+<code>"hwsd"</code> opens every class in a cell at the observed 0-30 cm topsoil
+SOC stock from <code><a href="read_hwsd_topsoil_soc.html">read_hwsd_topsoil_soc</a></code> (or
+<code>data$initial_soc</code> when pre-loaded). <code>"supplied"</code> opens from an
+explicitly supplied <code>data$initial_soc</code> table keyed by
+<code>(lon, lat)</code> (applied to every class in each cell) or
+<code>(lon, lat, land_use)</code> (per-class initial stock), carrying
+<code>stock_mgc_ha</code> or <code>soc_obs_mgc_ha</code>. Both observed/supplied
+options abort when any opening cell or class lacks a finite non-negative
+stock rather than zero-filling. Recorded in <code>method_soc_init</code>.</p></dd>
 
 
 <dt id="arg-resolution">resolution<a class="anchor" aria-label="anchor" href="#arg-resolution"></a></dt>
@@ -174,7 +183,13 @@ curve against 0.343 on the calendar); and an
 optional <code>equilibrium_climate</code> (the pre-industrial climatological
 normal, one representative monthly cycle per cell, used only for the
 equilibrium spin-up modifier while the forward march uses the year-specific
-drivers). Two further entries are forwarded to
+drivers); and an optional <code>initial_soc</code> table (required under
+<code>init = "supplied"</code> and optionally pre-loaded under
+<code>init = "hwsd"</code>, ignored under <code>"own_equilibrium"</code> and
+<code>"cell_average"</code>), keyed by <code>(lon, lat)</code> or
+<code>(lon, lat, land_use)</code> with <code>stock_mgc_ha</code> or
+<code>soc_obs_mgc_ha</code> in Mg C per ha (0-30 cm topsoil). Two further
+entries are forwarded to
 <code><a href="build_carbon_inputs.html">build_carbon_inputs</a></code> for the grassland grazing terms, and
 read only when <code>c_inputs</code> is not supplied:
 <code>livestock_intake</code> (the <code><a href="redistribute_feed.html">redistribute_feed</a></code> result) and

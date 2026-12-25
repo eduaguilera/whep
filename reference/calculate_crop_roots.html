@@ -75,7 +75,8 @@ columns are present in <code>x</code>.</p>
 <span>  <span class="va">x</span>,</span>
 <span>  method <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"ensemble"</span>, <span class="st">"root_shoot"</span>, <span class="st">"reference"</span><span class="op">)</span>,</span>
 <span>  weights <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span>w_ref <span class="op">=</span> <span class="fl">0.5</span><span class="op">)</span>,</span>
-<span>  irrigation <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"except_paddy"</span>, <span class="st">"all_crops"</span>, <span class="st">"none"</span><span class="op">)</span></span>
+<span>  irrigation <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"except_paddy"</span>, <span class="st">"all_crops"</span>, <span class="st">"none"</span><span class="op">)</span>,</span>
+<span>  unmapped_root_n <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"wheat_reference"</span>, <span class="st">"uncorrected"</span><span class="op">)</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -113,11 +114,28 @@ doi:10.3389/fpls.2022.1085409; Seidel et al. 2024,
 doi:10.1016/j.scitotenv.2024.176738), implying an irrigated factor of
 about 0.70 to 0.88 (whep#1536).</p></dd>
 
+
+<dt id="arg-unmapped-root-n">unmapped_root_n<a class="anchor" aria-label="anchor" href="#arg-unmapped-root-n"></a></dt>
+<dd><p>How crops absent from <code>ipcc_crop_mapping</code> (or whose
+<code>crop_group</code> is absent from <code>crop_rs_n_response</code>) are treated when <code>x</code>
+has <code>n_input_kg_ha</code>: <code>"wheat_reference"</code> (default; assumed, unverified,
+fills missing <code>rs_n_sensitivity</code> with 1, the Wheat reference maximum in
+<code>crop_rs_n_response</code>, keeping existing outputs unchanged pending
+maintainer decision on whep#1663) or <code>"uncorrected"</code> (fills missing
+<code>rs_n_sensitivity</code> with 0, applying no nitrogen root:shoot adjustment,
+matching <code><a href="calculate_crop_residues.html">calculate_crop_residues()</a></code>). Recorded per row in
+<code>method_root_n_group</code>.</p></dd>
+
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
-    <p>The input tibble with <code>root_dm_t</code> and <code>method_root</code>, plus
-<code>method_root_irrigation</code> when <code>x</code> has <code>water_regime</code>.</p>
+    <p>The input tibble with <code>root_dm_t</code>, <code>method_root</code> and
+<code>method_root_n_group</code>, plus <code>method_root_irrigation</code> when <code>x</code> has
+<code>water_regime</code>. <code>method_root_n_group</code> is <code>"not_applied"</code> when <code>x</code> has no
+<code>n_input_kg_ha</code>, <code>"ipcc_group"</code> when <code>n_input_kg_ha</code> is present and the
+item maps to <code>crop_rs_n_response</code>, and <code>"unmapped_wheat_reference"</code> or
+<code>"unmapped_uncorrected"</code> for an unmapped item according to
+<code>unmapped_root_n</code>.</p>
     </div>
 
     <div class="section level2">
@@ -130,10 +148,11 @@ about 0.70 to 0.88 (whep#1536).</p></dd>
 <span class="r-in"><span>    area_ha <span class="op">=</span> <span class="fl">40</span></span></span>
 <span class="r-in"><span>  <span class="op">)</span></span></span>
 <span class="r-in"><span><span class="op">)</span></span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 1 × 6</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>   item_prod_code product_dm_t residue_dm_t area_ha root_dm_t method_root</span>
-<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>        <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>     <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>      </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span> 15                     87.9         136.      40      67.4 ensemble   </span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 1 × 7</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   item_prod_code product_dm_t residue_dm_t area_ha method_root_n_group root_dm_t</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>        <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                   <span style="color: #949494; font-style: italic;">&lt;dbl&gt;</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span> 15                     87.9         136.      40 not_applied              67.4</span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 1 more variable: method_root &lt;chr&gt;</span></span>
 </code></pre></div>
     </div>
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>
