@@ -32,6 +32,11 @@
 #'   - `"tonnes"`: seed every matrix from its tonnes rows only, the
 #'     behaviour before whep#1031. A live-animal (year, item) with no
 #'     tonnes rows gets no matrix at all.
+#'   - `"match_single_unit"`: seed from tonnes whenever a `(year, item)`
+#'     group carries any tonnes row (dropping non-mass rows so units never
+#'     mix); when a group has zero tonnes rows and all observed rows share a
+#'     single non-tonnes physical unit (such as `"heads"`), keep that
+#'     homogeneous unit as its seed; refuse mixed non-tonnes groups.
 #'
 #'   `example = TRUE` always returns the `"target"` fixture.
 #'
@@ -203,8 +208,14 @@
 #' - `unit`: the denomination of the matrix values, taken from the CBS
 #'   margins it was balanced onto: `"tonnes"`, or `"heads"` for the live
 #'   animals. A matrix balanced onto its own reported flows
-#'   (`has_cbs_totals == FALSE`) is seeded from, and so denominated in,
-#'   tonnes.
+#'   (`has_cbs_totals == FALSE`) takes the unit of its seed (`"tonnes"`
+#'   under `"target"` and `"tonnes"`, or the single homogeneous `seed_unit`
+#'   under `"match_single_unit"`).
+#' - `seed_unit`: the physical unit (`"tonnes"` or `"heads"`) of the
+#'   observed bilateral seed rows that supplied partner structure before
+#'   balancing. Matches `unit` under `"target"`, is always `"tonnes"` under
+#'   `"tonnes"`, and is `"heads"` for homogeneous head-only groups under
+#'   `"match_single_unit"`.
 #' - `method_seed_unit`: the seed-unit method chosen, see
 #'   `method_seed_unit`.
 #'
@@ -274,7 +285,7 @@ get_bilateral_trade <- function(
   example = FALSE,
   cbs = NULL,
   method_items_not_in_cbs = c("drop", "keep", "abort"),
-  method_seed_unit = c("target", "tonnes")
+  method_seed_unit = c("target", "tonnes", "match_single_unit")
 ) {
   method <- rlang::arg_match(method_items_not_in_cbs)
   seed_method <- rlang::arg_match(method_seed_unit)
@@ -318,7 +329,12 @@ get_bilateral_trade <- function(
     .process_bilateral_trade(codes) |>
     dplyr::select(-total_trade) |>
     dplyr::mutate(method_items_not_in_cbs = method) |>
-    dplyr::relocate(unit, method_seed_unit, .after = dplyr::last_col())
+    dplyr::relocate(
+      unit,
+      seed_unit,
+      method_seed_unit,
+      .after = dplyr::last_col()
+    )
 }
 
 .process_bilateral_trade <- function(btd, codes) {
@@ -930,6 +946,12 @@ get_bilateral_trade <- function(
     .normalise_trade_units() |>
     .filter_only_items_in_cbs(cbs, method)
 
+  single_units <- if (seed_method == "match_single_unit") {
+    .hts_single_unit_map(in_cbs)
+  } else {
+    NULL
+  }
+
   in_cbs |>
     .seed_bilateral_trade(margin_units, seed_method) |>
     .warn_seedless_trade_groups(in_cbs) |>
@@ -938,7 +960,7 @@ get_bilateral_trade <- function(
       .by = c(year, item_cbs_code)
     ) |>
     .attach_total_trade(cbs, codes, method) |>
-    .attach_matrix_unit(margin_units, seed_method)
+    .attach_matrix_unit(margin_units, seed_method, single_units)
 }
 
 # One unit per (year, item) of the CBS margins, the unit each matrix is
@@ -965,6 +987,9 @@ get_bilateral_trade <- function(
 .seed_bilateral_trade <- function(btd, margin_units, seed_method) {
   if (seed_method == "tonnes") {
     return(.mass_only_bilateral_trade(btd))
+  }
+  if (seed_method == "match_single_unit") {
+    return(.hts_seed_single_unit(btd))
   }
 
   m_unit <- .lookup_margin_unit(btd, margin_units)
@@ -1052,14 +1077,40 @@ get_bilateral_trade <- function(
   ))
 }
 
-# Record what each matrix counts. It is balanced onto its CBS margins, so it
-# takes their unit under either seed method; a matrix balanced onto its own
-# flows (`has_cbs_totals == FALSE`) was seeded from tonnes.
-.attach_matrix_unit <- function(nested, margin_units, seed_method) {
-  nested |>
-    dplyr::left_join(margin_units, dplyr::join_by(year, item_cbs_code)) |>
+# Record what each matrix counts (`unit`) and which physical unit seeded its
+# partner structure (`seed_unit`).
+.attach_matrix_unit <- function(
+  nested,
+  margin_units,
+  seed_method,
+  single_units = NULL
+) {
+  out <- nested |>
+    dplyr::left_join(margin_units, dplyr::join_by(year, item_cbs_code))
+
+  if (seed_method == "match_single_unit" && !is.null(single_units)) {
+    su_lut <- dplyr::select(single_units, "year", "item_cbs_code", "seed_unit")
+    return(
+      out |>
+        dplyr::left_join(su_lut, dplyr::join_by(year, item_cbs_code)) |>
+        dplyr::mutate(
+          unit = dplyr::if_else(has_cbs_totals, margin_unit, seed_unit),
+          method_seed_unit = seed_method
+        ) |>
+        dplyr::select(-margin_unit) |>
+        dplyr::relocate(
+          "unit",
+          "seed_unit",
+          "method_seed_unit",
+          .after = dplyr::last_col()
+        )
+    )
+  }
+
+  out |>
     dplyr::mutate(
       unit = dplyr::if_else(has_cbs_totals, margin_unit, "tonnes"),
+      seed_unit = if (seed_method == "tonnes") "tonnes" else unit,
       method_seed_unit = seed_method
     ) |>
     dplyr::select(-margin_unit)

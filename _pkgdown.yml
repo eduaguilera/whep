@@ -481,6 +481,7 @@ reference:
     Bilateral trade datasets.
   contents:
   - get_bilateral_trade
+  - diagnose_head_trade_seeding
 - subtitle: Nitrogen cycles
   desc: >
     Nitrogen inputs, outputs, production, and destinies for Spain.
