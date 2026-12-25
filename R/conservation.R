@@ -80,31 +80,67 @@ check_footprint_conservation <- function(
     tol
   )
 
-  source_tbl <- .footprint_source_totals(
+  source_dt <- .footprint_source_totals_dt(
     extensions,
     labels,
     x_vec,
     output_tol
   )
-  embodied_tbl <- footprint |>
-    dplyr::summarise(
-      embodied = sum(.data$value, na.rm = TRUE),
-      .by = c("origin_polity_code", "origin_item")
-    )
+  embodied_dt <- .footprint_embodied_totals_dt(footprint)
 
-  source_tbl |>
-    dplyr::full_join(
-      embodied_tbl,
-      by = c("origin_polity_code", "origin_item")
-    ) |>
-    dplyr::mutate(
-      direct = tidyr::replace_na(.data$direct, 0),
-      embodied = tidyr::replace_na(.data$embodied, 0),
-      discrepancy = .data$embodied - .data$direct,
-      rel_discrepancy = .safe_rel(.data$discrepancy, .data$direct),
-      status = .conservation_status(.data$direct, .data$embodied, tol)
-    ) |>
-    dplyr::arrange(dplyr::desc(abs(.data$rel_discrepancy)))
+  src_k <- tibble::new_tibble(
+    list(
+      origin_polity_code = source_dt[["origin_polity_code"]],
+      origin_item = source_dt[["origin_item"]]
+    ),
+    nrow = nrow(source_dt)
+  )
+  emb_k <- tibble::new_tibble(
+    list(
+      origin_polity_code = embodied_dt[["origin_polity_code"]],
+      origin_item = embodied_dt[["origin_item"]]
+    ),
+    nrow = nrow(embodied_dt)
+  )
+  m_src <- vctrs::vec_match(src_k, emb_k)
+  extra_emb <- which(is.na(vctrs::vec_match(emb_k, src_k)))
+
+  pol_out <- vctrs::vec_c(
+    source_dt[["origin_polity_code"]],
+    embodied_dt[["origin_polity_code"]][extra_emb]
+  )
+  item_out <- vctrs::vec_c(
+    source_dt[["origin_item"]],
+    embodied_dt[["origin_item"]][extra_emb]
+  )
+  direct <- c(source_dt[["direct"]], rep(0, length(extra_emb)))
+  emb_matched <- embodied_dt[["embodied"]][m_src]
+  emb_matched[is.na(emb_matched)] <- 0
+  embodied <- c(emb_matched, embodied_dt[["embodied"]][extra_emb])
+  embodied[is.na(embodied)] <- 0
+
+  discrepancy <- embodied - direct
+  rel_discrepancy <- .safe_rel(discrepancy, direct)
+  status <- .conservation_status(direct, embodied, tol)
+  ord <- order(
+    abs(rel_discrepancy),
+    decreasing = TRUE,
+    na.last = TRUE,
+    method = "radix"
+  )
+  out <- tibble::new_tibble(
+    list(
+      origin_polity_code = pol_out[ord],
+      origin_item = item_out[ord],
+      direct = direct[ord],
+      embodied = embodied[ord],
+      discrepancy = discrepancy[ord],
+      rel_discrepancy = rel_discrepancy[ord],
+      status = status[ord]
+    ),
+    nrow = length(ord)
+  )
+  whep_carry_access(out, footprint, labels)
 }
 
 #' Summarise a footprint conservation report.
@@ -144,21 +180,27 @@ summarise_conservation <- function(report) {
     c("direct", "embodied", "status"),
     "report"
   )
-  report |>
-    dplyr::summarise(
-      n_origin = dplyr::n(),
-      n_ok = sum(status == "ok"),
-      n_flagged = sum(status != "ok"),
-      n_dropped = sum(status == "dropped"),
-      n_under_traced = sum(status == "under_traced"),
-      n_over_traced = sum(status == "over_traced"),
-      total_direct = sum(direct),
-      total_embodied = sum(embodied),
+  st <- report[["status"]]
+  tot_direct <- sum(report[["direct"]])
+  tot_embodied <- sum(report[["embodied"]])
+  out <- tibble::new_tibble(
+    list(
+      n_origin = nrow(report),
+      n_ok = sum(st == "ok"),
+      n_flagged = sum(st != "ok"),
+      n_dropped = sum(st == "dropped"),
+      n_under_traced = sum(st == "under_traced"),
+      n_over_traced = sum(st == "over_traced"),
+      total_direct = tot_direct,
+      total_embodied = tot_embodied,
       global_rel_discrepancy = .safe_rel(
-        sum(embodied) - sum(direct),
-        sum(direct)
+        tot_embodied - tot_direct,
+        tot_direct
       )
-    )
+    ),
+    nrow = 1L
+  )
+  whep_carry_access(out, report)
 }
 
 #' Check the commodity balance sheet supply-use identity.
@@ -219,62 +261,84 @@ check_supply_use_balance <- function(cbs, tol = 1e-6) {
   )
   .require_cols(cbs, c(supply_cols, use_cols), "cbs")
   .validate_tol(tol, "tol")
-  accounts <- c(
-    "processing_primary",
-    "losses",
-    "tourist_consumption",
-    "residuals",
-    "balance_discrepancy"
-  )
 
-  cbs |>
-    ensure_columns(
-      tibble::as_tibble(rlang::rep_named(accounts, list(double()))),
-      defaults = rlang::rep_named(accounts, list(0))
-    ) |>
-    dplyr::mutate(
-      flow_use = export +
-        food +
-        feed +
-        seed +
-        processing +
-        processing_primary +
-        other_uses +
-        losses +
-        tourist_consumption,
-      supply = production + import + stock_withdrawal,
-      use = flow_use + stock_addition,
-      abs_diff = abs(supply - use),
-      rel_diff = .safe_rel(abs_diff, supply),
-      balanced = abs_diff <= tol,
-      accounting_diff = production +
-        import +
-        dplyr::coalesce(stock_withdrawal, 0) -
-        flow_use -
-        dplyr::coalesce(stock_addition, 0) -
-        residuals -
-        balance_discrepancy,
-      accounting_balanced = abs(accounting_diff) <= tol
-    ) |>
-    dplyr::select(
-      dplyr::any_of(c(
-        "year",
-        "polity_code",
-        "reporting_polity_code",
-        "item_cbs_code",
-        "unit"
-      )),
-      supply,
-      use,
-      abs_diff,
-      rel_diff,
-      balanced,
-      residuals,
-      balance_discrepancy,
-      accounting_diff,
-      accounting_balanced
-    ) |>
-    dplyr::arrange(dplyr::desc(abs_diff))
+  n <- nrow(cbs)
+  prod_v <- as.double(cbs[["production"]])
+  imp_v <- cbs[["import"]]
+  sw_v <- cbs[["stock_withdrawal"]]
+  sa_v <- cbs[["stock_addition"]]
+  flow_use <- as.double(cbs[["export"]]) +
+    cbs[["food"]] +
+    cbs[["feed"]] +
+    cbs[["seed"]] +
+    cbs[["processing"]] +
+    cbs[["other_uses"]]
+  for (opt_col in c("processing_primary", "losses", "tourist_consumption")) {
+    if (rlang::has_name(cbs, opt_col)) {
+      flow_use <- flow_use + .as_double_balance_col(cbs[[opt_col]])
+    }
+  }
+  residuals_v <- if (rlang::has_name(cbs, "residuals")) {
+    .as_double_balance_col(cbs[["residuals"]])
+  } else {
+    rep(0, n)
+  }
+  discrep_v <- if (rlang::has_name(cbs, "balance_discrepancy")) {
+    .as_double_balance_col(cbs[["balance_discrepancy"]])
+  } else {
+    rep(0, n)
+  }
+
+  supply <- prod_v + imp_v + sw_v
+  use <- flow_use + sa_v
+  abs_diff <- abs(supply - use)
+  rel_diff <- .safe_rel(abs_diff, supply)
+  balanced <- abs_diff <= tol
+
+  sw0 <- if (anyNA(sw_v)) {
+    v <- sw_v
+    v[is.na(v)] <- 0
+    v
+  } else {
+    sw_v
+  }
+  sa0 <- if (anyNA(sa_v)) {
+    v <- sa_v
+    v[is.na(v)] <- 0
+    v
+  } else {
+    sa_v
+  }
+  accounting_diff <- prod_v +
+    imp_v +
+    sw0 -
+    flow_use -
+    sa0 -
+    residuals_v -
+    discrep_v
+  accounting_balanced <- abs(accounting_diff) <= tol
+
+  ord <- order(abs_diff, decreasing = TRUE, na.last = TRUE, method = "radix")
+  key_cols <- intersect(
+    c("year", "polity_code", "reporting_polity_code", "item_cbs_code", "unit"),
+    names(cbs)
+  )
+  out_list <- lapply(
+    stats::setNames(key_cols, key_cols),
+    function(nm) cbs[[nm]][ord]
+  )
+  out_list[["supply"]] <- supply[ord]
+  out_list[["use"]] <- use[ord]
+  out_list[["abs_diff"]] <- abs_diff[ord]
+  out_list[["rel_diff"]] <- rel_diff[ord]
+  out_list[["balanced"]] <- balanced[ord]
+  out_list[["residuals"]] <- residuals_v[ord]
+  out_list[["balance_discrepancy"]] <- discrep_v[ord]
+  out_list[["accounting_diff"]] <- accounting_diff[ord]
+  out_list[["accounting_balanced"]] <- accounting_balanced[ord]
+
+  out <- tibble::new_tibble(out_list, nrow = n)
+  whep_carry_access(out, cbs)
 }
 
 #' Assert that footprint conservation invariants hold.
@@ -364,38 +428,91 @@ assert_footprint_invariants <- function(
   NULL
 }
 
+.as_double_balance_col <- function(v) {
+  if (is.double(v)) {
+    return(v)
+  }
+  vctrs::vec_cast(v, double())
+}
+
 .footprint_source_totals <- function(
   extensions,
   labels,
   x_vec,
   output_tol
 ) {
-  direct <- ifelse(x_vec <= output_tol, 0, pmax(extensions, 0))
-  direct[is.na(direct)] <- 0
+  dt <- .footprint_source_totals_dt(extensions, labels, x_vec, output_tol)
+  tibble::new_tibble(as.list(dt), nrow = nrow(dt))
+}
+
+.footprint_source_totals_dt <- function(
+  extensions,
+  labels,
+  x_vec,
+  output_tol
+) {
+  direct <- as.double(extensions)
+  direct[
+    is.na(direct) | direct < 0 | is.na(x_vec) | x_vec <= output_tol
+  ] <- 0
   pol_col <- .conservation_polity_col(labels) %||% "polity_code"
-  tibble::tibble(
-    origin_polity_code = as.character(labels[[pol_col]]),
-    origin_item = as.integer(labels$item_cbs_code),
+  pol_vec <- as.character(labels[[pol_col]])
+  item_vec <- as.integer(labels[["item_cbs_code"]])
+  if (length(direct) == 0L) {
+    return(data.table::data.table(
+      origin_polity_code = character(),
+      origin_item = integer(),
+      direct = double()
+    ))
+  }
+  dt <- data.table::data.table(
+    origin_polity_code = pol_vec,
+    origin_item = item_vec,
     direct = direct
-  ) |>
-    dplyr::summarise(
-      direct = sum(.data$direct),
-      .by = c("origin_polity_code", "origin_item")
-    )
+  )
+  dt[,
+    lapply(.SD, sum),
+    by = c("origin_polity_code", "origin_item"),
+    .SDcols = "direct"
+  ]
+}
+
+.footprint_embodied_totals_dt <- function(footprint) {
+  if (nrow(footprint) == 0L) {
+    return(data.table::data.table(
+      origin_polity_code = footprint[["origin_polity_code"]][0L],
+      origin_item = footprint[["origin_item"]][0L],
+      embodied = double()
+    ))
+  }
+  fp_dt <- data.table::data.table(
+    origin_polity_code = footprint[["origin_polity_code"]],
+    origin_item = footprint[["origin_item"]],
+    embodied = as.double(footprint[["value"]])
+  )
+  fp_dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c("origin_polity_code", "origin_item"),
+    .SDcols = "embodied"
+  ]
 }
 
 .conservation_status <- function(direct, embodied, tol) {
-  dplyr::case_when(
-    embodied > direct * (1 + tol) ~ "over_traced",
-    direct <= 0 ~ "ok",
-    embodied <= 0 ~ "dropped",
-    embodied < direct * (1 - tol) ~ "under_traced",
-    .default = "ok"
-  )
+  status <- rep("ok", length(direct))
+  status[which(embodied < direct * (1 - tol))] <- "under_traced"
+  status[which(embodied <= 0)] <- "dropped"
+  status[which(direct <= 0)] <- "ok"
+  status[which(embodied > direct * (1 + tol))] <- "over_traced"
+  status
 }
 
 .safe_rel <- function(num, den) {
-  ifelse(den > 0, num / den, NA_real_)
+  out <- rep(NA_real_, length(den))
+  pos <- which(den > 0)
+  if (length(pos) > 0L) {
+    out[pos] <- num[pos] / den[pos]
+  }
+  out
 }
 
 .validate_conservation_inputs <- function(

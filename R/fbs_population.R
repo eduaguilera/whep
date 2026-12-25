@@ -120,13 +120,18 @@ read_fbs_population <- function(years = NULL, data = list(), example = FALSE) {
   }
   old <- data$fbs_old %||% whep_read_file("faostat-fbs-old")
   new <- data$fbs_new %||% whep_read_file("faostat-fbs-new")
-  dplyr::bind_rows(
-    .fbs_pop_parse(old, years, "FAOSTAT FBS old", 2L),
-    .fbs_pop_parse(new, years, "FAOSTAT FBS new", 1L)
-  ) |>
-    .fbs_pop_prefer_new() |>
-    dplyr::arrange(.data$year, .data$polity_code) |>
-    .add_reporting_polity_columns()
+  ext_old <- .fbs_pop_extract(old, years, "FAOSTAT FBS old", 2L)
+  ext_new <- .fbs_pop_extract(new, years, "FAOSTAT FBS new", 1L)
+  combined <- dplyr::bind_rows(ext_old, ext_new) |>
+    whep_carry_access(ext_old, ext_new)
+  resolved <- .fbs_pop_resolve(combined)
+  pref <- .fbs_pop_prefer_new(resolved)
+  if (nrow(pref) > 1L) {
+    ord <- order(pref[["year"]], pref[["polity_code"]], method = "radix")
+    pref <- pref[ord, , drop = FALSE]
+  }
+  .add_reporting_polity_columns(pref) |>
+    whep_carry_access(old, new)
 }
 
 # ---- Private helpers -------------------------------------------------------
@@ -136,32 +141,58 @@ read_fbs_population <- function(years = NULL, data = list(), example = FALSE) {
 # numerator, so the two agree on which bucket a FAOSTAT area belongs to in a
 # given year. `rank` orders the two vintages for `.fbs_pop_prefer_new()`.
 .fbs_pop_parse <- function(raw, years, label, rank) {
+  .fbs_pop_extract(raw, years, label, rank) |>
+    .fbs_pop_resolve()
+}
+
+.fbs_pop_extract <- function(raw, years, label, rank) {
   needed <- c("Area Code", "Item Code", "Element Code", "Year", "Value")
   .check_columns(raw, needed, "the FAOSTAT FBS table")
-  out <- tibble::as_tibble(raw) |>
-    dplyr::filter(
-      as.integer(.data[["Item Code"]]) == .fbs_population_item(),
-      as.integer(.data[["Element Code"]]) == .fbs_population_element()
-    ) |>
-    dplyr::transmute(
-      year = as.integer(.data[["Year"]]),
-      area_code = as.integer(.data[["Area Code"]]),
-      # FAOSTAT publishes this item in thousands in both pins ("1000 persons"
-      # in the old one, "1000 No" in the new one).
-      population = as.numeric(.data[["Value"]]) * .persons_per_thousand(),
-      source_pop = .env$label,
-      source_rank = .env$rank
-    ) |>
-    dplyr::filter(
-      !is.na(.data$year),
-      !is.na(.data$area_code),
-      is.finite(.data$population),
-      .data$population > 0
-    )
-  if (!is.null(years)) {
-    out <- dplyr::filter(out, .data$year %in% years)
+  item_raw <- raw[["Item Code"]]
+  item_int <- if (is.integer(item_raw)) item_raw else as.integer(item_raw)
+  idx <- which(item_int == .fbs_population_item())
+  if (length(idx) > 0L) {
+    elem_raw <- raw[["Element Code"]][idx]
+    elem_int <- if (is.integer(elem_raw)) elem_raw else as.integer(elem_raw)
+    idx <- idx[which(elem_int == .fbs_population_element())]
   }
-  .fbs_pop_resolve(out)
+  if (length(idx) == 0L) {
+    return(
+      tibble::new_tibble(
+        list(
+          year = integer(),
+          area_code = integer(),
+          population = double(),
+          source_pop = character(),
+          source_rank = integer()
+        ),
+        nrow = 0L
+      ) |>
+        whep_carry_access(raw)
+    )
+  }
+  yr <- as.integer(raw[["Year"]][idx])
+  ac <- as.integer(raw[["Area Code"]][idx])
+  # FAOSTAT publishes this item in thousands in both pins ("1000 persons"
+  # in the old one, "1000 No" in the new one).
+  pop <- as.numeric(raw[["Value"]][idx]) * .persons_per_thousand()
+  ok <- !is.na(yr) & !is.na(ac) & is.finite(pop) & pop > 0
+  if (!is.null(years)) {
+    ok <- ok & (yr %in% years)
+  }
+  keep <- which(ok)
+  n_keep <- length(keep)
+  tibble::new_tibble(
+    list(
+      year = yr[keep],
+      area_code = ac[keep],
+      population = pop[keep],
+      source_pop = rep(label, n_keep),
+      source_rank = rep(rank, n_keep)
+    ),
+    nrow = n_keep
+  ) |>
+    whep_carry_access(raw)
 }
 
 # Boundary-1 FAOSTAT area code -> `polity_code`, year by year. Areas that
@@ -184,12 +215,34 @@ read_fbs_population <- function(years = NULL, data = list(), example = FALSE) {
     year_column = "year"
   )
   .fbs_pop_report_aggregates(resolved)
-  resolved |>
-    dplyr::filter(!is.na(.data$polity_code)) |>
-    dplyr::summarise(
-      population = sum(.data$population),
-      .by = c("year", "polity_code", "source_pop", "source_rank")
+  valid <- which(!is.na(resolved[["polity_code"]]))
+  if (length(valid) == 0L) {
+    out <- tibble::new_tibble(
+      list(
+        year = integer(),
+        polity_code = character(),
+        source_pop = character(),
+        source_rank = integer(),
+        population = double()
+      ),
+      nrow = 0L
     )
+    return(whep_carry_access(out, resolved))
+  }
+  dt <- data.table::data.table(
+    year = resolved[["year"]][valid],
+    polity_code = resolved[["polity_code"]][valid],
+    source_pop = resolved[["source_pop"]][valid],
+    source_rank = resolved[["source_rank"]][valid],
+    population = resolved[["population"]][valid]
+  )
+  agg <- dt[,
+    lapply(.SD, sum),
+    by = c("year", "polity_code", "source_pop", "source_rank"),
+    .SDcols = "population"
+  ]
+  out <- tibble::new_tibble(as.list(agg), nrow = nrow(agg))
+  whep_carry_access(out, resolved)
 }
 
 # Name the areas dropped for holding a bucket code but no polity. The
@@ -198,15 +251,12 @@ read_fbs_population <- function(years = NULL, data = list(), example = FALSE) {
 # still has no territory is the one that can otherwise be summed into a
 # denominator, so it is named rather than dropped in silence.
 .fbs_pop_report_aggregates <- function(resolved) {
-  aggregates <- dplyr::filter(
-    resolved,
-    !is.na(.data$polity_area_code),
-    is.na(.data$polity_code)
-  )
-  if (nrow(aggregates) == 0L) {
+  is_agg <- !is.na(resolved[["polity_area_code"]]) &
+    is.na(resolved[["polity_code"]])
+  if (!any(is_agg)) {
     return(invisible(NULL))
   }
-  codes <- sort(unique(aggregates$area_code))
+  codes <- sort(unique(resolved[["area_code"]][is_agg]))
   cli::cli_inform(c(
     i = "Dropped {length(codes)} FAOSTAT area{?s} that reach{?es/} a
          {.field polity_area_code} but resolve{?s/} to no polity:
@@ -224,14 +274,43 @@ read_fbs_population <- function(years = NULL, data = list(), example = FALSE) {
 # gives them on the food side, so a per-capita ratio is not built from two
 # vintages of the same year.
 .fbs_pop_prefer_new <- function(stacked) {
-  .ensure_polity_key(stacked) |>
-    dplyr::slice_min(
-      .data$source_rank,
-      n = 1L,
-      by = c("year", "polity_code"),
-      with_ties = FALSE
-    ) |>
-    dplyr::select(-"source_rank")
+  tbl <- .ensure_polity_key(stacked)
+  keep_cols <- setdiff(names(tbl), "source_rank")
+  if (nrow(tbl) == 0L) {
+    empty_list <- lapply(
+      stats::setNames(keep_cols, keep_cols),
+      function(nm) tbl[[nm]][0L]
+    )
+    out <- tibble::new_tibble(empty_list, nrow = 0L)
+    return(whep_carry_access(out, stacked, tbl))
+  }
+  sr <- tbl[["source_rank"]]
+  valid <- which(!is.na(sr))
+  if (length(valid) == 0L) {
+    empty_list <- lapply(
+      stats::setNames(keep_cols, keep_cols),
+      function(nm) tbl[[nm]][0L]
+    )
+    out <- tibble::new_tibble(empty_list, nrow = 0L)
+    return(whep_carry_access(out, stacked, tbl))
+  }
+  grp <- vctrs::vec_group_id(
+    tibble::new_tibble(
+      list(
+        year = tbl[["year"]][valid],
+        polity_code = tbl[["polity_code"]][valid]
+      ),
+      nrow = length(valid)
+    )
+  )
+  ord <- order(grp, sr[valid], valid, method = "radix")
+  keep_rows <- valid[ord[!duplicated(grp[ord])]]
+  out_list <- lapply(
+    stats::setNames(keep_cols, keep_cols),
+    function(nm) tbl[[nm]][keep_rows]
+  )
+  out <- tibble::new_tibble(out_list, nrow = length(keep_rows))
+  whep_carry_access(out, stacked, tbl)
 }
 
 .fbs_population_item <- function() 2501L

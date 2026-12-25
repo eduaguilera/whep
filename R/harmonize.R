@@ -57,12 +57,26 @@
 #' )
 #' harmonize_simple(df_mixed)
 harmonize_simple <- function(data, ...) {
-  data |>
-    dplyr::filter(type == "simple") |>
-    dplyr::summarise(
-      value = sum(value, na.rm = TRUE),
-      .by = c("item_code_harm", "year", ...)
+  grouping_cols <- rlang::enquos(...)
+  extra_names <- .harmonize_extra_names(data, grouping_cols)
+  by_cols <- unique(c("item_code_harm", "year", extra_names))
+  keep <- which(data[["type"]] == "simple")
+  if (length(keep) == 0L) {
+    empty_cols <- lapply(
+      stats::setNames(by_cols, by_cols),
+      function(nm) data[[nm]][0L]
     )
+    empty_cols[["value"]] <- sum(data[["value"]][0L], na.rm = TRUE)[0L]
+    out <- tibble::new_tibble(empty_cols, nrow = 0L)
+    return(whep_carry_access(out, data))
+  }
+  cols <- c(by_cols, "value")
+  dt <- data.table::setDT(
+    lapply(stats::setNames(cols, cols), function(nm) data[[nm]][keep])
+  )
+  agg <- dt[, lapply(.SD, sum, na.rm = TRUE), by = by_cols, .SDcols = "value"]
+  out <- tibble::new_tibble(as.list(agg), nrow = nrow(agg))
+  whep_carry_access(out, data)
 }
 
 #' Harmonize advanced cases with interpolation for 1:N groups
@@ -152,250 +166,339 @@ harmonize_simple <- function(data, ...) {
 #' harmonize_interpolate(df_grouped, country)
 harmonize_interpolate <- function(data, ...) {
   grouping_cols <- rlang::enquos(...)
-  data_groups <- data |>
-    dplyr::filter(type == "1:n") |>
-    dplyr::distinct(item, item_code_harm, !!!grouping_cols)
+  extra_names <- .harmonize_extra_names(data, grouping_cols)
   df_simple <- harmonize_simple(data, ...)
+  idx_1n <- which(data[["type"]] == "1:n")
 
-  if (nrow(data_groups) == 0) {
+  if (length(idx_1n) == 0L) {
     cli::cli_inform(c(
       "i" = "Only simple harmonization detected,
         returning simple harmonizations only."
     ))
-    return(df_simple |> dplyr::rename(item_code = item_code_harm))
+    nms <- names(df_simple)
+    nms[nms == "item_code_harm"] <- "item_code"
+    names(df_simple) <- nms
+    return(df_simple)
   }
 
-  harm_groups <- data_groups |>
-    dplyr::summarise(
-      harm_set = list(unique(item_code_harm)),
-      .by = c(item, !!!grouping_cols)
-    )
-
-  group_year_presence <- .find_group_year_presence(
-    df_simple,
-    data_groups,
-    harm_groups,
-    grouping_cols
+  cols_1n <- unique(c("item", "item_code_harm", "year", "value", extra_names))
+  dt_1n <- data.table::setDT(
+    lapply(stats::setNames(cols_1n, cols_1n), function(nm) data[[nm]][idx_1n])
   )
+  grp_item_cols <- unique(c("item", extra_names))
+  dg_cols <- unique(c("item", "item_code_harm", extra_names))
+  dt_groups <- unique(dt_1n[, dg_cols, with = FALSE])
 
-  .check_group_year_presence(harm_groups, group_year_presence, grouping_cols)
-
-  year_bounds <- .find_year_bounds(group_year_presence, data, grouping_cols)
-  complex_shares <- .calc_complex_shares(
-    data_groups,
+  gyp <- .find_group_year_presence_dt(
+    df_simple,
+    dt_groups,
+    grp_item_cols,
+    extra_names
+  )
+  year_bounds <- .find_year_bounds_dt(gyp, dt_1n, grp_item_cols, extra_names)
+  complex_shares <- .calc_complex_shares_dt(
+    dt_groups,
     df_simple,
     year_bounds,
-    grouping_cols
+    grp_item_cols,
+    extra_names
   )
 
-  .calc_return_harm_int(data, complex_shares, df_simple, grouping_cols)
-}
-
-# Identify 1:n groups with full year presence
-#
-# For each `items` group determine which harm members
-# are observed for each year and return only groups where all harm
-# members are present.
-.find_group_year_presence <- function(
-  df_simple,
-  data_groups,
-  harm_groups,
-  grouping_cols
-) {
-  grouping_names <- .group_names(grouping_cols)
-
-  df_simple |>
-    dplyr::select(item_code_harm, year, dplyr::all_of(grouping_names)) |>
-    dplyr::left_join(
-      data_groups,
-      by = c("item_code_harm", grouping_names),
-      relationship = "many-to-many"
-    ) |>
-    dplyr::summarise(
-      observed_harm = list(unique(item_code_harm)),
-      .by = c("item", "year", dplyr::all_of(grouping_names))
-    ) |>
-    dplyr::left_join(
-      harm_groups,
-      by = c("item", grouping_names),
-      relationship = "many-to-many"
-    ) |>
-    dplyr::mutate(
-      all_present = purrr::map2_lgl(harm_set, observed_harm, ~ all(.x %in% .y))
-    ) |>
-    dplyr::filter(all_present)
-}
-
-# Abort on incomplete 1:n groups
-#
-# Abort with an informative message if any 1:n group is
-# missing data for some years.
-.check_group_year_presence <- function(
-  harm_groups,
-  group_year_presence,
-  grouping_cols
-) {
-  incomplete_groups <- dplyr::anti_join(
-    harm_groups |>
-      dplyr::distinct(item, !!!grouping_cols),
-    group_year_presence |>
-      dplyr::distinct(item, !!!grouping_cols),
-    by = c(
-      "item",
-      names(dplyr::select(
-        harm_groups |>
-          dplyr::distinct(item, !!!grouping_cols),
-        !!!grouping_cols
-      ))
-    )
+  .calc_return_harm_int_dt(
+    dt_1n,
+    complex_shares,
+    df_simple,
+    extra_names,
+    data
   )
+}
 
-  if (nrow(incomplete_groups) > 0) {
-    formatted_rows <- with(incomplete_groups, paste0(item))
-    msg <- c(
-      "x" = "ERROR: Incomplete 1:n groups detected",
-      "i" = "Revise following groups to ensure items have data for all years:"
-    )
-    cli::cli_abort(c(
-      msg,
-      stats::setNames(formatted_rows, rep("*", length(formatted_rows)))
-    ))
+.harmonize_extra_names <- function(data, grouping_cols) {
+  if (length(grouping_cols) == 0L) {
+    return(character(0L))
   }
+  simple_quo <- vapply(
+    grouping_cols,
+    function(q) {
+      rlang::quo_is_symbol(q) || rlang::is_string(rlang::quo_get_expr(q))
+    },
+    logical(1L)
+  )
+  if (all(simple_quo)) {
+    return(vapply(grouping_cols, rlang::as_name, character(1L)))
+  }
+  names(dplyr::select(data[0L, , drop = FALSE], !!!grouping_cols))
 }
 
-# Compute start and end year bounds for each items group
-#
-# Combine observed group-year rows with original
-# 1:n rows and compute start and end years per `items` group.
-.find_year_bounds <- function(group_year_presence, data, grouping_cols) {
-  grouping_names <- .group_names(grouping_cols)
+# Identify 1:n groups with full year presence and abort on incomplete ones.
+# Since `df_simple` is unique on `(item_code_harm, year, extra_names)` and
+# `dt_groups` is unique on `(item, item_code_harm, extra_names)`, every matched
+# row in their join is a distinct member of `item`'s target set, so full
+# presence is equivalent to `.obs_n == .expected_n`.
+.find_group_year_presence_dt <- function(
+  df_simple,
+  dt_groups,
+  grp_item_cols,
+  extra_names
+) {
+  expected <- dt_groups[, list(.expected_n = .N), by = grp_item_cols]
+  iy_cols <- unique(c("item", "year", extra_names))
+  join_cols <- unique(c("item_code_harm", extra_names))
 
-  dplyr::bind_rows(
-    group_year_presence |>
-      dplyr::select(item, year, dplyr::all_of(grouping_names)),
-    data |>
-      dplyr::filter(type == "1:n") |>
-      dplyr::select(item, year, dplyr::all_of(grouping_names))
-  ) |>
-    dplyr::summarise(
-      start_year = min(year, na.rm = TRUE),
-      end_year = max(year, na.rm = TRUE),
-      .by = c("item", dplyr::all_of(grouping_names))
+  if (nrow(df_simple) == 0L) {
+    .abort_incomplete_harm_groups(expected[["item"]])
+  }
+  simp_keys <- data.table::setDT(
+    lapply(
+      stats::setNames(
+        unique(c("item_code_harm", "year", extra_names)),
+        unique(c("item_code_harm", "year", extra_names))
+      ),
+      function(nm) df_simple[[nm]]
     )
+  )
+  joined <- merge(
+    simp_keys,
+    dt_groups,
+    by = join_cols,
+    allow.cartesian = TRUE,
+    sort = FALSE
+  )
+  if (nrow(joined) == 0L) {
+    .abort_incomplete_harm_groups(expected[["item"]])
+  }
+  obs <- joined[, list(.obs_n = .N), by = iy_cols]
+  exp_idx <- vctrs::vec_match(
+    tibble::new_tibble(
+      as.list(obs[, grp_item_cols, with = FALSE]),
+      nrow = nrow(obs)
+    ),
+    tibble::new_tibble(
+      as.list(expected[, grp_item_cols, with = FALSE]),
+      nrow = nrow(expected)
+    )
+  )
+  keep <- which(obs[[".obs_n"]] == expected[[".expected_n"]][exp_idx])
+  gyp <- obs[keep, iy_cols, with = FALSE]
+  present_grps <- unique(gyp[, grp_item_cols, with = FALSE])
+  missing_mask <- !vctrs::vec_in(
+    tibble::new_tibble(
+      as.list(expected[, grp_item_cols, with = FALSE]),
+      nrow = nrow(expected)
+    ),
+    tibble::new_tibble(
+      as.list(present_grps),
+      nrow = nrow(present_grps)
+    )
+  )
+  if (any(missing_mask)) {
+    .abort_incomplete_harm_groups(expected[["item"]][missing_mask])
+  }
+  gyp
 }
 
-# Calculate value shares for complex 1:n harmonizations
-#
-# Expand `data_groups` to all years between `start_year`
-# and `end_year`, join simple values and compute value shares per
-# year. Missing years are filled using `linear_fill()`. Shares are
-# then renormalized to sum to 1 within each `(item, year)` group so
-# that 1:n splits conserve mass in partially observed years (where
-# some members lack a simple value and their share is interpolated).
-.calc_complex_shares <- function(
-  data_groups,
+.abort_incomplete_harm_groups <- function(items) {
+  formatted_rows <- paste0(items)
+  msg <- c(
+    "x" = "ERROR: Incomplete 1:n groups detected",
+    "i" = "Revise following groups to ensure items have data for all years:"
+  )
+  cli::cli_abort(c(
+    msg,
+    stats::setNames(formatted_rows, rep("*", length(formatted_rows)))
+  ))
+}
+
+# Compute start and end year bounds for each items group.
+.find_year_bounds_dt <- function(gyp, dt_1n, grp_item_cols, extra_names) {
+  iy_cols <- unique(c("item", "year", extra_names))
+  yr_all <- data.table::rbindlist(
+    list(gyp, dt_1n[, iy_cols, with = FALSE]),
+    use.names = TRUE
+  )
+  y_min <- yr_all[,
+    lapply(.SD, min, na.rm = TRUE),
+    by = grp_item_cols,
+    .SDcols = "year"
+  ]
+  y_max <- yr_all[,
+    lapply(.SD, max, na.rm = TRUE),
+    by = grp_item_cols,
+    .SDcols = "year"
+  ]
+  data.table::setnames(y_min, "year", "start_year")
+  data.table::set(y_min, j = "end_year", value = y_max[["year"]])
+  y_min
+}
+
+# Calculate value shares for complex 1:n harmonizations.
+.calc_complex_shares_dt <- function(
+  dt_groups,
   df_simple,
   year_bounds,
-  grouping_cols
+  grp_item_cols,
+  extra_names
 ) {
-  grouping_names <- .group_names(grouping_cols)
-
-  data_groups |>
-    dplyr::left_join(
-      year_bounds,
-      by = c("item", grouping_names),
-      relationship = "many-to-many"
-    ) |>
-    dplyr::mutate(year = purrr::map2(start_year, end_year, seq)) |>
-    tidyr::unnest(year) |>
-    dplyr::left_join(
-      df_simple,
-      by = c("year", "item_code_harm", grouping_names),
-      relationship = "many-to-many"
-    ) |>
-    dplyr::mutate(
-      total_value = sum(value, na.rm = TRUE),
-      value_share = value / total_value,
-      year = as.numeric(year),
-      .by = c("item", "year", dplyr::all_of(grouping_names))
-    ) |>
-    fill_linear(
-      value_share,
-      year,
-      .by = c("item", "item_code_harm", grouping_names)
-    ) |>
-    dplyr::mutate(
-      share_sum = sum(value_share, na.rm = TRUE),
-      value_share = dplyr::if_else(
-        share_sum > 0,
-        value_share / share_sum,
-        value_share
-      ),
-      .by = c("item", "year", dplyr::all_of(grouping_names))
-    ) |>
-    dplyr::select(
-      item,
-      item_code_harm,
-      year,
-      value_share,
-      dplyr::all_of(grouping_names)
+  b_idx <- vctrs::vec_match(
+    tibble::new_tibble(
+      as.list(dt_groups[, grp_item_cols, with = FALSE]),
+      nrow = nrow(dt_groups)
+    ),
+    tibble::new_tibble(
+      as.list(year_bounds[, grp_item_cols, with = FALSE]),
+      nrow = nrow(year_bounds)
     )
+  )
+  sy <- year_bounds[["start_year"]][b_idx]
+  ey <- year_bounds[["end_year"]][b_idx]
+  if (all(sy == floor(sy)) && all(ey == floor(ey))) {
+    n_yrs <- as.integer(ey - sy) + 1L
+    rep_idx <- rep.int(seq_len(nrow(dt_groups)), n_yrs)
+    yr_vec <- as.numeric(sequence(n_yrs, from = as.integer(sy)))
+  } else {
+    yr_list <- Map(seq, sy, ey)
+    n_yrs <- lengths(yr_list)
+    rep_idx <- rep.int(seq_len(nrow(dt_groups)), n_yrs)
+    yr_vec <- as.numeric(unlist(yr_list, use.names = FALSE))
+  }
+  dt <- dt_groups[rep_idx]
+  data.table::set(dt, j = "year", value = yr_vec)
+
+  join_cols <- unique(c("year", "item_code_harm", extra_names))
+  s_idx <- vctrs::vec_match(
+    tibble::new_tibble(
+      as.list(dt[, join_cols, with = FALSE]),
+      nrow = nrow(dt)
+    ),
+    tibble::new_tibble(
+      unclass(df_simple)[join_cols],
+      nrow = nrow(df_simple)
+    )
+  )
+  val_vec <- as.double(df_simple[["value"]][s_idx])
+
+  iy_cols <- unique(c("item", "year", extra_names))
+  iy_grp <- vctrs::vec_group_id(
+    tibble::new_tibble(
+      as.list(dt[, iy_cols, with = FALSE]),
+      nrow = nrow(dt)
+    )
+  )
+  tot_val <- unname(
+    rowsum(val_vec, iy_grp, reorder = FALSE, na.rm = TRUE)[, 1L][iy_grp]
+  )
+  data.table::set(dt, j = "value_share", value = val_vec / tot_val)
+
+  filled <- fill_linear(
+    dt,
+    value_share,
+    year,
+    .by = unique(c("item", "item_code_harm", extra_names)),
+    .copy = FALSE
+  )
+  vs <- filled[["value_share"]]
+  iy_grp2 <- vctrs::vec_group_id(
+    tibble::new_tibble(unclass(filled)[iy_cols], nrow = nrow(filled))
+  )
+  sh_sum <- unname(
+    rowsum(vs, iy_grp2, reorder = FALSE, na.rm = TRUE)[, 1L][iy_grp2]
+  )
+  pos <- which(sh_sum > 0)
+  if (length(pos) > 0L) {
+    vs[pos] <- vs[pos] / sh_sum[pos]
+  }
+  filled[["value_share"]] <- vs
+  out_cols <- unique(c(
+    "item",
+    "item_code_harm",
+    "year",
+    "value_share",
+    extra_names
+  ))
+  filled[, out_cols, drop = FALSE]
 }
 
-# Apply computed shares and return harmonized series
-#
-# Multiply 1:n `value` by `value_share`, bind simple
-# series and sum to return harmonized series by `item_code` and
-# year. Unvaluable 1:n contributions are dropped beforehand, so the
-# final `sum()` never sees a missing value and needs no `na.rm`.
-.calc_return_harm_int <- function(
-  data,
+# Apply computed shares and return harmonized series.
+.calc_return_harm_int_dt <- function(
+  dt_1n,
   complex_shares,
   df_simple,
-  grouping_cols
+  extra_names,
+  data
 ) {
-  grouping_names <- .group_names(grouping_cols)
-
-  data |>
-    dplyr::filter(type == "1:n") |>
-    dplyr::left_join(
-      complex_shares,
-      by = c("item", "item_code_harm", "year", grouping_names),
-      relationship = "many-to-many"
-    ) |>
-    dplyr::mutate(value = value * value_share) |>
-    dplyr::select(
-      year,
-      item_code_harm,
-      value,
-      dplyr::all_of(grouping_names)
-    ) |>
-    .drop_unusable_splits(grouping_names) |>
-    dplyr::bind_rows(df_simple) |>
-    dplyr::rename(item_code = item_code_harm) |>
-    dplyr::summarise(
-      value = sum(value),
-      .by = .group_by_chars("item_code", "year", grouping_cols = grouping_cols)
+  join_cols <- unique(c("item", "item_code_harm", "year", extra_names))
+  yr_1n <- as.numeric(dt_1n[["year"]])
+  left_k <- lapply(
+    stats::setNames(join_cols, join_cols),
+    function(nm) if (nm == "year") yr_1n else dt_1n[[nm]]
+  )
+  sh_idx <- vctrs::vec_match(
+    tibble::new_tibble(left_k, nrow = nrow(dt_1n)),
+    tibble::new_tibble(
+      unclass(complex_shares)[join_cols],
+      nrow = nrow(complex_shares)
     )
-}
+  )
+  split_val <- dt_1n[["value"]] * complex_shares[["value_share"]][sh_idx]
 
-# Drop 1:n contributions that carry no usable value
-#
-# A split value is missing either because the raw 1:n `value` is
-# missing, or because its `value_share` could not be computed and not
-# interpolated (e.g. every year of the group has a zero total, so the
-# shares are `NaN`). Summing such a row would propagate the missing
-# value to the whole harmonized `(item_code, year)` cell and destroy
-# the observed "simple" component summed into it, so it is dropped
-# with a warning instead: the split is unrecoverable, but the observed
-# values are real and must survive it.
-.drop_unusable_splits <- function(split_values, grouping_names) {
-  unusable <- split_values |> dplyr::filter(is.na(value))
-
-  if (nrow(unusable) == 0) {
-    return(split_values)
+  bad <- which(is.na(split_val))
+  if (length(bad) > 0L) {
+    unusable_cols <- unique(c("item_code_harm", "year", extra_names))
+    unusable <- tibble::new_tibble(
+      lapply(
+        stats::setNames(unusable_cols, unusable_cols),
+        function(nm) if (nm == "year") yr_1n[bad] else dt_1n[[nm]][bad]
+      ),
+      nrow = length(bad)
+    )
+    .warn_unusable_splits(unusable, extra_names)
+    good <- which(!is.na(split_val))
+  } else {
+    good <- seq_len(nrow(dt_1n))
   }
 
+  out_key_cols <- unique(c("item_code", "year", extra_names))
+  split_list <- lapply(
+    stats::setNames(out_key_cols, out_key_cols),
+    function(nm) {
+      if (nm == "item_code") {
+        dt_1n[["item_code_harm"]][good]
+      } else if (nm == "year") {
+        yr_1n[good]
+      } else {
+        dt_1n[[nm]][good]
+      }
+    }
+  )
+  split_list[["value"]] <- split_val[good]
+  split_dt <- data.table::setDT(split_list)
+
+  simp_list <- lapply(
+    stats::setNames(out_key_cols, out_key_cols),
+    function(nm) {
+      if (nm == "item_code") {
+        df_simple[["item_code_harm"]]
+      } else if (nm == "year") {
+        as.numeric(df_simple[["year"]])
+      } else {
+        df_simple[[nm]]
+      }
+    }
+  )
+  simp_list[["value"]] <- as.double(df_simple[["value"]])
+  simp_dt <- data.table::setDT(simp_list)
+
+  combined <- data.table::rbindlist(list(split_dt, simp_dt), use.names = TRUE)
+  agg <- combined[,
+    lapply(.SD, sum),
+    by = out_key_cols,
+    .SDcols = "value"
+  ]
+  out <- tibble::new_tibble(as.list(agg), nrow = nrow(agg))
+  whep_carry_access(out, data)
+}
+
+.warn_unusable_splits <- function(unusable, grouping_names) {
   affected <- cli::cli_vec(
     .format_unusable_cells(unusable, grouping_names),
     style = list("vec-trunc" = 5)
@@ -411,8 +514,6 @@ harmonize_interpolate <- function(data, ...) {
     ),
     class = "whep_harmonize_unusable_split"
   )
-
-  split_values |> dplyr::filter(!is.na(value))
 }
 
 # Label the harmonized cells of unvaluable 1:n contributions

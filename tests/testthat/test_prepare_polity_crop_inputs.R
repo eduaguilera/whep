@@ -335,3 +335,73 @@ testthat::test_that("pure polity_code preparation matches Boundary-1 faostat num
     )
   }
 })
+
+testthat::test_that("prepare_polity_crop_inputs preserves join class, dt immutability, and access", {
+  base_data <- .polity_preparation_data()
+  targets <- tibble::tibble(
+    year = 1900L,
+    polity_code = "AAA-1800-1950",
+    item_prod_code = 15L,
+    harvested_area_ha = 30
+  )
+  dup_land <- tibble::tibble(
+    year = c(1900L, 1900L),
+    polity_code = c("AAA-1800-1950", "AAA-1800-1950"),
+    total_irrig_ha = c(10, 20)
+  )
+  mirca_ok <- tibble::tibble(
+    year = 1900L,
+    polity_code = "AAA-1800-1950",
+    item_prod_code = 15L,
+    irrig_frac = 0.5
+  )
+  testthat::expect_error(
+    whep:::.allocate_polity_mirca(targets, dup_land, mirca_ok),
+    class = "dplyr_error_join_relationship_many_to_one"
+  )
+
+  # Caller data.table immutability & output isolation
+  dt_data <- base_data
+  dt_data$luh2 <- data.table::as.data.table(base_data$luh2)
+  snap_luh2 <- serialize(dt_data$luh2, NULL)
+  out_dt <- whep::prepare_polity_crop_inputs(dt_data, method = "mirca")
+  testthat::expect_identical(serialize(dt_data$luh2, NULL), snap_luh2)
+  testthat::expect_null(attr(out_dt$gridded_cropland, ".internal.selfref"))
+  testthat::expect_null(attr(out_dt$type_cropland, ".internal.selfref"))
+  snap_tc <- serialize(out_dt$type_cropland, NULL)
+  data.table::setorderv(dt_data$luh2, "luh2_type", order = -1L)
+  testthat::expect_identical(serialize(out_dt$type_cropland, NULL), snap_tc)
+
+  dt_tgt <- data.table::as.data.table(targets)
+  dt_land <- data.table::data.table(
+    year = 1900L,
+    polity_code = "AAA-1800-1950",
+    total_irrig_ha = 10
+  )
+  dt_mirca <- data.table::as.data.table(mirca_ok)
+  snap_tgt <- serialize(dt_tgt, NULL)
+  out_alloc <- whep:::.allocate_polity_mirca(dt_tgt, dt_land, dt_mirca)
+  testthat::expect_identical(serialize(dt_tgt, NULL), snap_tgt)
+  testthat::expect_null(attr(out_alloc, ".internal.selfref"))
+  snap_alloc <- serialize(out_alloc, NULL)
+  data.table::setorderv(dt_tgt, "year")
+  testthat::expect_identical(serialize(out_alloc, NULL), snap_alloc)
+
+  # Restricted provenance propagation
+  r_data <- base_data
+  r_data$luh2 <- whep::whep_carry_access(
+    base_data$luh2,
+    tibble::tibble(data_access = "restricted")
+  )
+  out_r <- whep::prepare_polity_crop_inputs(r_data, method = "luh2")
+  testthat::expect_s3_class(out_r$gridded_cropland, "whep_restricted_tbl")
+  testthat::expect_identical(
+    whep::whep_data_access(out_r$gridded_cropland),
+    "restricted"
+  )
+  testthat::expect_s3_class(out_r$type_cropland, "whep_restricted_tbl")
+  testthat::expect_identical(
+    whep::whep_data_access(out_r$type_cropland),
+    "restricted"
+  )
+})

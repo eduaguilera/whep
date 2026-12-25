@@ -389,3 +389,56 @@ test_that("harmonize_interpolate preserves simple values unchanged", {
     dplyr::pull(value) |>
     expect_equal(c(6, 4, 8, 2))
 })
+
+test_that("harmonize handles empty inputs, dt immutability, and access", {
+  empty_in <- tibble::tibble(
+    item = character(),
+    item_code_harm = double(),
+    year = integer(),
+    value = double(),
+    type = character(),
+    country = character()
+  )
+  res_emp <- whep::harmonize_simple(empty_in, country)
+  expect_identical(nrow(res_emp), 0L)
+  expect_named(res_emp, c("item_code_harm", "year", "country", "value"))
+  expect_null(attr(res_emp, ".internal.selfref"))
+
+  res_int_emp <- suppressMessages(whep::harmonize_interpolate(
+    empty_in,
+    country
+  ))
+  expect_identical(nrow(res_int_emp), 0L)
+  expect_named(res_int_emp, c("item_code", "year", "country", "value"))
+
+  dt_in <- data.table::data.table(
+    item = c("wheat", "rice", "wheatrice", "wheatrice", "wheat", "rice"),
+    item_code_harm = c(1, 2, 1, 2, 1, 2),
+    year = c(2000L, 2000L, 2001L, 2001L, 2002L, 2002L),
+    value = c(6, 4, 10, 10, 8, 2),
+    type = c("simple", "simple", "1:n", "1:n", "simple", "simple"),
+    country = rep("usa", 6L)
+  )
+  snap_dt <- serialize(dt_in, NULL)
+  out_s <- whep::harmonize_simple(dt_in, country)
+  out_i <- whep::harmonize_interpolate(dt_in, country)
+  expect_identical(serialize(dt_in, NULL), snap_dt)
+  expect_null(attr(out_s, ".internal.selfref"))
+  expect_null(attr(out_i, ".internal.selfref"))
+  snap_s <- serialize(out_s, NULL)
+  snap_i <- serialize(out_i, NULL)
+  data.table::setorderv(dt_in, "year", order = -1L)
+  expect_identical(serialize(out_s, NULL), snap_s)
+  expect_identical(serialize(out_i, NULL), snap_i)
+
+  r_in <- whep::whep_carry_access(
+    tibble::as_tibble(dt_in),
+    tibble::tibble(data_access = "restricted")
+  )
+  r_s <- whep::harmonize_simple(r_in, country)
+  r_i <- whep::harmonize_interpolate(r_in, country)
+  expect_s3_class(r_s, "whep_restricted_tbl")
+  expect_identical(whep::whep_data_access(r_s), "restricted")
+  expect_s3_class(r_i, "whep_restricted_tbl")
+  expect_identical(whep::whep_data_access(r_i), "restricted")
+})

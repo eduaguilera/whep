@@ -308,3 +308,61 @@ testthat::test_that(".get_cbs_items and .get_prod_items never return a duplicate
     dplyr::n_distinct(prod_items$item_prod_code)
   )
 })
+
+testthat::test_that("code_names helpers preserve empty, NA, dt immutability, and access", {
+  empty_tbl <- tibble::tibble(
+    area_code = integer(),
+    item_cbs_code = integer(),
+    item_prod_code = integer(),
+    polity_code = character()
+  )
+  out_emp <- empty_tbl |>
+    whep::add_area_name() |>
+    whep::add_item_cbs_name() |>
+    whep::add_item_prod_name() |>
+    whep::add_polity_name() |>
+    whep::add_polity_region(cols = "region")
+  testthat::expect_identical(nrow(out_emp), 0L)
+  testthat::expect_type(out_emp$item_cbs_code, "double")
+  testthat::expect_type(out_emp$item_prod_code, "double")
+
+  na_tbl <- tibble::tibble(
+    area_code = c(1L, NA_integer_, 99999L),
+    area_name_in = c("Armenia", NA_character_, "Missing"),
+    item_cbs_code = c(2559L, NA_integer_, 99999L),
+    item_prod_code = c(27L, NA_integer_, 99999L)
+  )
+  out_na <- na_tbl |>
+    whep::add_area_name() |>
+    whep::add_area_code(name_column = "area_name_in", code_column = "ac_out") |>
+    whep::add_item_cbs_name() |>
+    whep::add_item_prod_name()
+  testthat::expect_identical(out_na$area_name, c("Armenia", NA, NA))
+  testthat::expect_identical(out_na$ac_out, c(1L, NA_integer_, NA_integer_))
+  testthat::expect_identical(out_na$item_cbs_name, c("Cottonseed", NA, NA))
+  testthat::expect_identical(out_na$item_prod_name, c("Rice", NA, NA))
+
+  # data.table caller immutability
+  dt_in <- data.table::data.table(
+    area_code = c(2L, 1L),
+    item_cbs_code = c(2744L, 2559L),
+    polity_code = c("ESP-1800-2025", "FRA-1919-2025")
+  )
+  snap_dt <- serialize(dt_in, NULL)
+  out_dt <- dt_in |>
+    whep::add_area_name() |>
+    whep::add_item_cbs_name() |>
+    whep::add_polity_name() |>
+    whep::add_polity_region(cols = "region")
+  testthat::expect_identical(serialize(dt_in, NULL), snap_dt)
+  testthat::expect_identical(out_dt$area_name, c("Afghanistan", "Armenia"))
+
+  # Restricted provenance preserved across lookup helpers
+  r_tbl <- whep::whep_carry_access(
+    tibble::tibble(area_code = c(1L, 2L), item_cbs_code = c(2559, 2744)),
+    tibble::tibble(data_access = "restricted")
+  )
+  r_out <- r_tbl |> whep::add_area_name() |> whep::add_item_cbs_name()
+  testthat::expect_s3_class(r_out, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(r_out), "restricted")
+})
