@@ -473,3 +473,302 @@ testthat::test_that("compare_meat_nes_policies handles empty, pre-only, and inva
     class = "rlang_error"
   )
 })
+
+testthat::test_that("compare_meat_nes_policies handles multi-row sums, zero post-baseline, anchor_only, and tie sorting", {
+  panel <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~unit,    ~value, ~source,
+    # Polity A: multi-row 1960 (proxy + observed) and multi-row 1961 + complete post collapse to 0
+    1960L, "AAA-1900-2025", 1166L,           "tonnes", 40,     "historical_SSM_pop",
+    1960L, "AAA-1900-2025", 1166L,           "tonnes", 25,     "historical_census",
+    1960L, "AAA-1900-2025", 1166L,           "tonnes", 10,     NA_character_,
+    1961L, "AAA-1900-2025", 1166L,           "tonnes", 60,     "FAOSTAT_prod",
+    1961L, "AAA-1900-2025", 1166L,           "tonnes", 40,     "FAOSTAT_prod",
+    1987L, "AAA-1900-2025", 1166L,           "tonnes", 0,      "FAOSTAT_prod",
+    # Polity B: anchor_1961 == 0, peak > 0, post collapse -> peak_only & NA terrestrial_share
+    1960L, "BBB-1900-2025", 1166L,           "tonnes", 12,     "LUH2_agriland",
+    1961L, "BBB-1900-2025", 1166L,           "tonnes", 0,      "FAOSTAT_prod",
+    1965L, "BBB-1900-2025", 1166L,           "tonnes", 50,     "FAOSTAT_prod",
+    1987L, "BBB-1900-2025", 1166L,           "tonnes", 5,      "FAOSTAT_prod",
+    # Polity C: anchor_1961 collapses but 1962-1970 peak does NOT (tests anchor_only under anchor_or_peak)
+    1960L, "CCC-1900-2025", 1166L,           "tonnes", 12,     "LUH2_agriland",
+    1961L, "CCC-1900-2025", 1166L,           "tonnes", 100,    "FAOSTAT_prod",
+    1965L, "CCC-1900-2025", 1166L,           "tonnes", 30,     "FAOSTAT_prod",
+    1987L, "CCC-1900-2025", 1166L,           "tonnes", 20,     "FAOSTAT_prod",
+    # Polities D & E: identical unflagged proxy mass & anchor for alphabetical tie-break
+    1960L, "EEE-1900-2025", 1166L,           "tonnes", 5,      "LUH2_agriland",
+    1961L, "EEE-1900-2025", 1166L,           "tonnes", 10,     "FAOSTAT_prod",
+    1987L, "EEE-1900-2025", 1166L,           "tonnes", 10,     "FAOSTAT_prod",
+    1960L, "DDD-1900-2025", 1166L,           "tonnes", 5,      "LUH2_agriland",
+    1961L, "DDD-1900-2025", 1166L,           "tonnes", 10,     "FAOSTAT_prod",
+    1987L, "DDD-1900-2025", 1166L,           "tonnes", 10,     "FAOSTAT_prod"
+  )
+
+  res <- whep::compare_meat_nes_policies(
+    panel,
+    policy = "post_moratorium_anchor",
+    thresholds = list(pre_peak_window = c(1962L, 1970L))
+  )
+  pol <- res$polities
+
+  # Flagged sorted first by descending proxy mass, then descending anchor, then alpha
+  testthat::expect_identical(
+    pol$polity_code,
+    c(
+      "AAA-1900-2025",
+      "CCC-1900-2025",
+      "BBB-1900-2025",
+      "DDD-1900-2025",
+      "EEE-1900-2025"
+    )
+  )
+
+  p_a <- pol[pol$polity_code == "AAA-1900-2025", ]
+  testthat::expect_equal(p_a$anchor_1961, 100)
+  testthat::expect_equal(p_a$seam_1960_value, 40)
+  testthat::expect_equal(p_a$pre_1961_backcast_mass, 40)
+  testthat::expect_equal(p_a$pre_1961_observed_mass, 35)
+  testthat::expect_equal(p_a$terrestrial_share, 0)
+  testthat::expect_equal(p_a$implied_terrestrial_1961, 0)
+  testthat::expect_equal(p_a$implied_marine_excess_1961, 100)
+  testthat::expect_equal(p_a$pre_1961_policy_mass, 0)
+
+  p_b <- pol[pol$polity_code == "BBB-1900-2025", ]
+  testthat::expect_true(is.na(p_b$drop_ratio_anchor))
+  testthat::expect_true(is.na(p_b$terrestrial_share))
+  testthat::expect_true(p_b$moratorium_collapse_flag)
+  testthat::expect_identical(p_b$flag_reason, "peak_only")
+  testthat::expect_equal(p_b$policy_scale_factor, 0)
+
+  p_c <- pol[pol$polity_code == "CCC-1900-2025", ]
+  testthat::expect_true(p_c$moratorium_collapse_flag)
+  testthat::expect_identical(p_c$flag_reason, "anchor_only")
+  testthat::expect_equal(p_c$policy_scale_factor, 0.2, tolerance = 1e-12)
+
+  # flag_on = "anchor_only" also stamps flag_reason == "anchor_only" on Japan
+  res_ao <- whep::compare_meat_nes_policies(
+    .mnp_fixture_panel(),
+    thresholds = list(flag_on = "anchor_only")
+  )
+  jpn_ao <- res_ao$polities[res_ao$polities$polity_code == "JPN-1952-2025", ]
+  testthat::expect_identical(jpn_ao$flag_reason, "anchor_only")
+})
+
+testthat::test_that("compare_meat_nes_policies enforces conservation, custom windows, units, and allowlists", {
+  panel <- .mnp_fixture_panel()
+  for (pol_nm in c(
+    "agriland",
+    "post_moratorium_anchor",
+    "no_backcast_flagged",
+    "no_backcast_all"
+  )) {
+    res <- whep::compare_meat_nes_policies(panel, policy = pol_nm)
+    s <- res$summary
+    comp <- res$policy_comparison
+
+    testthat::expect_equal(
+      s$flagged_pre_1961_proxy_mass + s$unflagged_pre_1961_proxy_mass,
+      s$total_pre_1961_proxy_mass,
+      tolerance = 1e-12
+    )
+    testthat::expect_equal(
+      s$selected_delta_vs_agriland,
+      sum(res$polities$delta_pre_1961_mass),
+      tolerance = 1e-12
+    )
+    testthat::expect_equal(
+      s$selected_delta_vs_agriland,
+      sum(res$rows$delta_value),
+      tolerance = 1e-12
+    )
+    testthat::expect_true(s$flagged_anchor_1961 <= s$total_anchor_1961)
+    testthat::expect_true(s$flagged_marine_excess_1961 <= s$flagged_anchor_1961)
+    testthat::expect_equal(
+      comp$n_proxy_rows_kept + comp$n_proxy_rows_omitted,
+      rep(sum(res$polities$pre_1961_backcast_rows), 4L)
+    )
+    testthat::expect_true(all(
+      comp$n_proxy_rows_adjusted <= comp$n_proxy_rows_kept
+    ))
+  }
+
+  # Force-flagged growing polity (scale == 1) is not counted as adjusted
+  res_grow <- whep::compare_meat_nes_policies(
+    panel,
+    policy = "post_moratorium_anchor",
+    thresholds = list(
+      flagged_polities = c("", "FRA-1919-2025", "FRA-1919-2025")
+    )
+  )
+  comp_pm <- res_grow$policy_comparison[
+    res_grow$policy_comparison$policy == "post_moratorium_anchor",
+  ]
+  testthat::expect_identical(comp_pm$n_polities_affected, 0L)
+  testthat::expect_identical(comp_pm$n_proxy_rows_adjusted, 0L)
+
+  # Empty flagged_polities overrides automated screening to flag 0 polities
+  res_none_fl <- whep::compare_meat_nes_policies(
+    panel,
+    thresholds = list(flagged_polities = character(0))
+  )
+  testthat::expect_identical(res_none_fl$summary$n_flagged, 0L)
+
+  # Custom item_code, custom backcast_window, single-year post_window,
+  # collapse_ratio = 1, and single non-tonnes unit
+  custom_df <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~unit, ~value, ~source,
+    1954L, "JPN-1952-2025", 1176L,           "t",   20,     "LUH2_agriland",
+    1955L, "JPN-1952-2025", 1176L,           "t",   25,     "LUH2_agriland",
+    1961L, "JPN-1952-2025", 1176L,           "t",   50,     "FAOSTAT_prod",
+    1987L, "JPN-1952-2025", 1176L,           "t",   50,     "FAOSTAT_prod"
+  )
+  res_cust <- whep::compare_meat_nes_policies(
+    custom_df,
+    item_code = 1176L,
+    thresholds = list(
+      collapse_ratio = 1,
+      backcast_window = c(1950L, 1955L),
+      post_window = c(1987L, 1987L)
+    )
+  )
+  testthat::expect_identical(res_cust$summary$item_code, 1176L)
+  testthat::expect_equal(res_cust$polities$seam_1960_value, 25)
+  testthat::expect_true(res_cust$polities$moratorium_collapse_flag)
+
+  # 1961+-only input (0 proxy mass) yields NA shares, never NaN/Inf
+  post_only <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~unit,    ~value, ~source,
+    1961L, "JPN-1952-2025", 1166L,           "tonnes", 179,    "FAOSTAT_prod",
+    1987L, "JPN-1952-2025", 1166L,           "tonnes", 5,      "FAOSTAT_prod"
+  )
+  res_po <- whep::compare_meat_nes_policies(post_only)
+  testthat::expect_equal(res_po$summary$total_pre_1961_proxy_mass, 0)
+  testthat::expect_true(is.na(res_po$summary$flagged_share_of_proxy))
+  testthat::expect_true(all(is.na(
+    res_po$policy_comparison$pct_delta_vs_agriland
+  )))
+  testthat::expect_true(all(is.na(
+    res_po$policy_comparison$retained_share_of_agriland
+  )))
+})
+
+testthat::test_that("compare_meat_nes_policies filters NA/Inf rows, rejects blank polity_code, protects data.tables, and validates edge errors", {
+  dirty <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~unit,    ~value,    ~source,
+    1960L, "JPN-1952-2025", 1166L,           "tonnes", 100,       "LUH2_agriland",
+    1960L, "JPN-1952-2025", 1166L,           "tonnes", NA_real_,  "LUH2_agriland",
+    1960L, "JPN-1952-2025", 1166L,           "tonnes", Inf,       "LUH2_agriland",
+    1960L, "JPN-1952-2025", 1166L,           "tonnes", -Inf,      "LUH2_agriland",
+    1960L, "JPN-1952-2025", 1166L,           "tonnes", NaN,       "LUH2_agriland",
+    NA,    "JPN-1952-2025", 1166L,           "tonnes", 50,        "LUH2_agriland",
+    1960L, NA_character_,   1166L,           "tonnes", 50,        "LUH2_agriland",
+    1961L, "JPN-1952-2025", 1166L,           "tonnes", 200,       "FAOSTAT_prod",
+    1987L, "JPN-1952-2025", 1166L,           "tonnes", 10,        "FAOSTAT_prod"
+  )
+  res_dirty <- whep::compare_meat_nes_policies(dirty)
+  testthat::expect_equal(nrow(res_dirty$polities), 1L)
+  testthat::expect_equal(res_dirty$polities$pre_1961_backcast_mass, 100)
+  testthat::expect_equal(nrow(res_dirty$rows), 3L)
+
+  # Empty-string polity_code is rejected loudly by .ensure_polity_key()
+  blank_pol <- tibble::tibble(
+    year = 1960L,
+    polity_code = "",
+    item_prod_code = 1166L,
+    value = 50
+  )
+  testthat::expect_error(
+    whep::compare_meat_nes_policies(blank_pol),
+    class = "whep_invalid_polity_key"
+  )
+
+  # All-non-finite rows collapse to empty result cleanly
+  all_bad <- dirty[2:7, ]
+  res_all_bad <- whep::compare_meat_nes_policies(all_bad)
+  testthat::expect_equal(nrow(res_all_bad$polities), 0L)
+  testthat::expect_equal(nrow(res_all_bad$rows), 0L)
+
+  # data.table immutability and restricted provenance propagation
+  dt_in <- data.table::as.data.table(.mnp_fixture_panel())
+  dt_snap <- serialize(dt_in, NULL)
+  res_dt <- whep::compare_meat_nes_policies(dt_in)
+  testthat::expect_identical(serialize(dt_in, NULL), dt_snap)
+  for (tbl in res_dt) {
+    testthat::expect_s3_class(tbl, "tbl_df")
+    testthat::expect_null(attr(tbl, ".internal.selfref"))
+  }
+
+  r_dt <- whep::whep_carry_access(
+    data.table::copy(dt_in),
+    whep::whep_carry_access(tibble::tibble(x = 1, data_access = "restricted"))
+  )
+  res_r_dt <- whep::compare_meat_nes_policies(r_dt)
+  for (tbl in res_r_dt) {
+    testthat::expect_s3_class(tbl, "whep_restricted_tbl")
+    testthat::expect_identical(whep::whep_data_access(tbl), "restricted")
+    testthat::expect_null(attr(tbl, ".internal.selfref"))
+  }
+
+  # Additional validation abort arms
+  ok <- dirty[c(1L, 8L, 9L), ]
+  for (bad_ic in list(1166.5, c(1166L, 1176L), Inf, "1166")) {
+    testthat::expect_error(
+      whep::compare_meat_nes_policies(ok, item_code = bad_ic),
+      class = "whep_error_meat_nes_policy"
+    )
+  }
+  testthat::expect_error(
+    whep::compare_meat_nes_policies(
+      ok,
+      thresholds = list(collapse_ratio = 0.25, 0.5)
+    ),
+    class = "whep_error_meat_nes_policy"
+  )
+  for (bad_cr in list(1.1, -0.1, NA_real_, Inf, c(0.1, 0.2), "0.25")) {
+    testthat::expect_error(
+      whep::compare_meat_nes_policies(
+        ok,
+        thresholds = list(collapse_ratio = bad_cr)
+      ),
+      class = "whep_error_meat_nes_policy"
+    )
+  }
+  for (bad_mav in list(NA_real_, Inf, c(0, 1), "0")) {
+    testthat::expect_error(
+      whep::compare_meat_nes_policies(
+        ok,
+        thresholds = list(min_anchor_value = bad_mav)
+      ),
+      class = "whep_error_meat_nes_policy"
+    )
+  }
+  for (bad_win in list(1961L, c(1961.5, 1970), c(1961L, NA_integer_), "1961")) {
+    testthat::expect_error(
+      whep::compare_meat_nes_policies(
+        ok,
+        thresholds = list(pre_peak_window = bad_win)
+      ),
+      class = "whep_error_meat_nes_policy"
+    )
+    testthat::expect_error(
+      whep::compare_meat_nes_policies(
+        ok,
+        thresholds = list(backcast_window = bad_win)
+      ),
+      class = "whep_error_meat_nes_policy"
+    )
+  }
+  testthat::expect_error(
+    whep::compare_meat_nes_policies(
+      ok,
+      thresholds = list(flag_on = "peak_only")
+    ),
+    class = "rlang_error"
+  )
+  testthat::expect_error(
+    whep::compare_meat_nes_policies(
+      ok,
+      thresholds = list(flagged_polities = 110L)
+    ),
+    class = "whep_error_meat_nes_policy"
+  )
+})

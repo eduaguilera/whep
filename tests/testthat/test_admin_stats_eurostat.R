@@ -688,3 +688,293 @@ test_that(".eurostat_normalize preserves restricted provenance and drops selfref
   expect_equal(nrow(empty), 0L)
   expect_true(all(vapply(empty, is.character, logical(1L))))
 })
+
+# ---- Direct .fetch_eurostat & synthetic SDMX-CSV edge cases -----------
+
+test_that(".fetch_eurostat constructs URL/query, parses 200, and aborts on HTTP error", {
+  rec <- new.env(parent = emptyenv())
+  sample_csv <- paste(
+    "DATAFLOW,LAST UPDATE,freq,crops,strucpro,geo,TIME_PERIOD,OBS_VALUE,OBS_FLAG,CONF_STATUS",
+    "ESTAT:APRO_CPSHR(1.0),28/05/26 23:00:00,A:Annual,C1110:Wheat,AR_THS_HA:Area - thousand hectares,FRF2:Champagne-Ardenne,2020,12.5,,",
+    sep = "\n"
+  )
+
+  local_mocked_bindings(
+    GET = function(url, query = list(), ...) {
+      rec$url <- url
+      rec$query <- query
+      structure(list(ok = TRUE), class = "fake_resp")
+    },
+    http_error = function(x) FALSE,
+    content = function(x, as = "text", encoding = "UTF-8") {
+      paste0(sample_csv, "\n")
+    },
+    .package = "httr"
+  )
+
+  parsed <- whep:::.fetch_eurostat(
+    "apro_cpshr",
+    "A.C1110..FRF2",
+    query = list(startPeriod = 2020L, endPeriod = 2020L)
+  )
+  expect_s3_class(parsed, "tbl_df")
+  expect_equal(nrow(parsed), 1L)
+  expect_equal(
+    rec$url,
+    paste0(whep:::.eurostat_base_url(), "/data/apro_cpshr/A.C1110..FRF2")
+  )
+  expect_equal(
+    rec$query,
+    list(
+      format = "SDMX-CSV",
+      label = "both",
+      startPeriod = 2020L,
+      endPeriod = 2020L
+    )
+  )
+
+  local_mocked_bindings(
+    GET = function(url, query = list(), ...) structure(list(), class = "fake"),
+    http_error = function(x) TRUE,
+    status_code = function(x) 503L,
+    .package = "httr"
+  )
+  expect_error(
+    whep:::.fetch_eurostat("apro_cpshr", "A..."),
+    "503"
+  )
+})
+
+test_that("flags, MAR_THS_HA, HPRD_HUMD_EU_THS_T, NUTS 3, colons, and unknown geos work", {
+  sdmx_lines <- c(
+    "DATAFLOW,LAST UPDATE,freq,crops,strucpro,geo,TIME_PERIOD,OBS_VALUE,OBS_FLAG,CONF_STATUS",
+    "ESTAT:APRO_CPSHR(1.0),28/05/26 23:00:00,A:Annual,\"C1110:Wheat: winter, soft\",MAR_THS_HA:Main area - thousand hectares,FR:France,2020,500,,",
+    "ESTAT:APRO_CPSHR(1.0),28/05/26 23:00:00,A:Annual,\"C1110:Wheat: winter, soft\",MAR_THS_HA:Main area - thousand hectares,FRF:Grand Est,2020,200,p,",
+    "ESTAT:APRO_CPSHR(1.0),28/05/26 23:00:00,A:Annual,\"C1110:Wheat: winter, soft\",MAR_THS_HA:Main area - thousand hectares,FRF2:Champagne-Ardenne,2020,100,e,C",
+    "ESTAT:APRO_CPSHR(1.0),28/05/26 23:00:00,A:Annual,\"C1110:Wheat: winter, soft\",HPRD_HUMD_EU_THS_T:Harvested production - thousand tonnes,FRF21:Ardennes,2020,45.2,,C",
+    "ESTAT:APRO_CPSHR(1.0),28/05/26 23:00:00,A:Annual,\"C1110:Wheat: winter, soft\",HPRD_HUMD_EU_THS_T:Harvested production - thousand tonnes,FRF22:Aube,2020,,e,C",
+    "ESTAT:APRO_CPSHR(1.0),28/05/26 23:00:00,A:Annual,\"C1110:Wheat: winter, soft\",MAR_THS_HA:Main area - thousand hectares,EA19:Euro area 19,2020,900,,",
+    "ESTAT:APRO_CPSHR(1.0),28/05/26 23:00:00,A:Annual,\"C1110:Wheat: winter, soft\",MAR_THS_HA:Main area - thousand hectares,BADCODE1:Unknown geo,2020,10,,"
+  )
+  path <- withr::local_tempfile(fileext = ".csv")
+  readr::write_file(paste0(paste(sdmx_lines, collapse = "\n"), "\n"), path)
+
+  msgs <- capture_messages(
+    out <- whep::read_admin_stats_eurostat(
+      table = "apro_cpshr",
+      nuts_level = c(1L, 2L, 3L),
+      file = path
+    )
+  )
+
+  expect_true(any(grepl("EA19", msgs)))
+  expect_true(any(grepl("BADCODE1", msgs)))
+  expect_equal(nrow(out), 4L)
+  expect_identical(
+    out$source_native_unit_id,
+    c("FRF", "FRF2", "FRF21", "FRF22")
+  )
+  expect_true(all(out$source_native_item_code == "C1110"))
+  expect_true(all(out$source_native_item_name == "Wheat: winter, soft"))
+
+  expect_equal(
+    out$indicator_used,
+    c("area_main", "area_main", "production", "production")
+  )
+  expect_equal(out$value_unit, c("ha", "ha", "tonnes", "tonnes"))
+  expect_equal(out$value, c(200000, 100000, 45200, NA_real_))
+  expect_equal(out$value_flag, c("p", "e|C", "C", "e|C"))
+  expect_equal(
+    out$treatment_value,
+    c("observed", "reconstructed", "observed", NA_character_)
+  )
+  expect_equal(out$grain, c(NA_character_, "admin1", "admin2", "admin2"))
+  expect_equal(out$nuts_level, c(1L, 2L, 3L, 3L))
+
+  nat <- attr(out, "national_check")
+  expect_equal(nrow(nat), 1L)
+  expect_equal(nat$source_native_unit_id, "FR")
+  expect_equal(nat$value, 500000)
+
+  # Direct helper coverage for label without colon and EA / unknown geo classes
+  expect_true(is.na(whep:::.eurostat_label_name("NO_COLON")))
+  expect_equal(
+    whep:::.eurostat_geo_class(c("EA", "EA19", "EA20", "123", "ABCDEF")),
+    c("supranational", "supranational", "supranational", "unknown", "unknown")
+  )
+})
+
+test_that("vintage dedupe reports disagreements, 3 vintages, cross-measure and cross-country rules", {
+  sdmx_lines <- c(
+    "DATAFLOW,LAST UPDATE,freq,crops,strucpro,geo,TIME_PERIOD,OBS_VALUE,OBS_FLAG,CONF_STATUS",
+    # 3 vintages of same territory with value disagreements + extra spaces
+    "ESTAT:APRO_CPNHR_H(1.0),01/08/23 23:00:00,A:Annual,C1110:Wheat,AR_THS_HA:Area - thousand hectares,FR11:Centre  (NUTS 2010),1995,100,,",
+    "ESTAT:APRO_CPNHR_H(1.0),01/08/23 23:00:00,A:Annual,C1110:Wheat,AR_THS_HA:Area - thousand hectares,FR21:Centre (NUTS 2013),1995,105,,",
+    "ESTAT:APRO_CPNHR_H(1.0),01/08/23 23:00:00,A:Annual,C1110:Wheat,AR_THS_HA:Area - thousand hectares,FRF2:Centre,1995,110,,",
+    # Different indicator_used (MAR_THS_HA vs AR_THS_HA) must NOT collapse
+    "ESTAT:APRO_CPNHR_H(1.0),01/08/23 23:00:00,A:Annual,C1110:Wheat,MAR_THS_HA:Main area - thousand hectares,FR21:Centre (NUTS 2013),1995,105,,",
+    # Equivalent production measures across two vintages MUST collapse to newest
+    "ESTAT:APRO_CPNHR_H(1.0),01/08/23 23:00:00,A:Annual,C1110:Wheat,HPRD_THS_T:Harvested production - thousand tonnes,FR21:Centre (NUTS 2013),1995,500,,",
+    "ESTAT:APRO_CPNHR_H(1.0),01/08/23 23:00:00,A:Annual,C1110:Wheat,HPRD_HUMD_EU_THS_T:Harvested production - thousand tonnes,FRF2:Centre,1995,520,,",
+    # Same label in another country stays separate
+    "ESTAT:APRO_CPNHR_H(1.0),01/08/23 23:00:00,A:Annual,C1110:Wheat,AR_THS_HA:Area - thousand hectares,BE21:Centre,1995,40,,"
+  )
+  path <- withr::local_tempfile(fileext = ".csv")
+  readr::write_file(paste0(paste(sdmx_lines, collapse = "\n"), "\n"), path)
+
+  msgs <- capture_messages(
+    out <- whep::read_admin_stats_eurostat("apro_cpnhr_h", file = path)
+  )
+
+  expect_true(any(grepl("3 dropped rows disagreed", msgs)))
+  expect_true("BE21" %in% out$source_native_unit_id)
+  fr_harv <- dplyr::filter(
+    out,
+    stringr::str_starts(source_native_unit_id, "FR"),
+    indicator_used == "area_harvested"
+  )
+  expect_equal(nrow(fr_harv), 1L)
+  expect_equal(fr_harv$source_native_unit_id, "FRF2")
+  expect_equal(fr_harv$value, 110000)
+
+  fr_main <- dplyr::filter(
+    out,
+    stringr::str_starts(source_native_unit_id, "FR"),
+    indicator_used == "area_main"
+  )
+  expect_equal(nrow(fr_main), 1L)
+  expect_equal(fr_main$source_native_unit_id, "FR21")
+
+  fr_prod <- dplyr::filter(
+    out,
+    stringr::str_starts(source_native_unit_id, "FR"),
+    quantity == "production"
+  )
+  expect_equal(nrow(fr_prod), 1L)
+  expect_equal(fr_prod$source_native_unit_id, "FRF2")
+  expect_equal(fr_prod$value, 520000)
+
+  # Same unit code under two equivalent measures (n_codes == 1) keeps both silently
+  same_code <- c(
+    "DATAFLOW,LAST UPDATE,freq,crops,strucpro,geo,TIME_PERIOD,OBS_VALUE,OBS_FLAG,CONF_STATUS",
+    "ESTAT:APRO_CPNHR_H(1.0),01/08/23 23:00:00,A:Annual,C1110:Wheat,HPRD_THS_T:Harvested production - thousand tonnes,FRF2:Centre,1995,500,,",
+    "ESTAT:APRO_CPNHR_H(1.0),01/08/23 23:00:00,A:Annual,C1110:Wheat,HPRD_HUMD_EU_THS_T:Harvested production - thousand tonnes,FRF2:Centre,1995,500,,"
+  )
+  path2 <- withr::local_tempfile(fileext = ".csv")
+  readr::write_file(paste0(paste(same_code, collapse = "\n"), "\n"), path2)
+  expect_no_warning(
+    out_same <- suppressMessages(
+      whep::read_admin_stats_eurostat("apro_cpnhr_h", file = path2)
+    )
+  )
+  expect_equal(nrow(out_same), 2L)
+})
+
+test_that("zero-row post-filter, all-unknown measures, 1-row sorting, dt safety, and validation errors hold", {
+  # Year filter leaving 0 rows returns typed empty tibble + empty national_check
+  out_empty_yr <- read_eurostat_fixture(
+    "apro_cpnhr_h",
+    filters = list(years = 1800L)
+  )
+  expect_s3_class(out_empty_yr, "tbl_df")
+  expect_named(out_empty_yr, eurostat_output_columns)
+  expect_equal(nrow(out_empty_yr), 0L)
+  expect_equal(nrow(attr(out_empty_yr, "national_check")), 0L)
+
+  # All-unknown measures drop cleanly to 0 rows
+  only_yield <- c(
+    "DATAFLOW,LAST UPDATE,freq,crops,strucpro,geo,TIME_PERIOD,OBS_VALUE,OBS_FLAG,CONF_STATUS",
+    "ESTAT:APRO_CPSHR(1.0),28/05/26 23:00:00,A:Annual,C1110:Wheat,YLD_HUMD_EU_T_HA:Yield - t/ha,FRF2:Centre,2020,7.5,,"
+  )
+  p_yld <- withr::local_tempfile(fileext = ".csv")
+  readr::write_file(paste0(paste(only_yield, collapse = "\n"), "\n"), p_yld)
+  msgs_yld <- capture_messages(
+    out_yld <- whep::read_admin_stats_eurostat("apro_cpshr", file = p_yld)
+  )
+  expect_true(any(grepl("YLD_HUMD_EU_T_HA", msgs_yld)))
+  expect_equal(nrow(out_yld), 0L)
+  expect_named(out_yld, eurostat_output_columns)
+
+  # 1-row valid input hits nrow <= 1 early path in .eurostat_order_output()
+  one_row <- c(
+    "DATAFLOW,LAST UPDATE,freq,crops,strucpro,geo,TIME_PERIOD,OBS_VALUE,OBS_FLAG,CONF_STATUS",
+    "ESTAT:APRO_CPSHR(1.0),28/05/26 23:00:00,A:Annual,C1110:Wheat,AR_THS_HA:Area - thousand hectares,FRF2:Centre,2020,10,,"
+  )
+  p_one <- withr::local_tempfile(fileext = ".csv")
+  readr::write_file(paste0(paste(one_row, collapse = "\n"), "\n"), p_one)
+  out_one <- whep::read_admin_stats_eurostat("apro_cpshr", file = p_one)
+  expect_equal(nrow(out_one), 1L)
+  expect_equal(out_one$value, 10000)
+
+  # Output ordering invariant: sorted by (unit_id, item_code, quantity, year)
+  full_out <- read_eurostat_fixture("apro_cpshr")
+  ord_idx <- order(
+    full_out$source_native_unit_id,
+    full_out$source_native_item_code,
+    full_out$quantity,
+    full_out$year
+  )
+  expect_identical(ord_idx, seq_len(nrow(full_out)))
+
+  # data.table input to .eurostat_normalize is not mutated and drops selfref
+  raw_dt <- data.table::as.data.table(
+    whep:::.eurostat_parse_sdmx(
+      readr::read_file(eurostat_fixture("apro_cpshr"))
+    )
+  )
+  snap_dt <- serialize(raw_dt, NULL)
+  out_dt <- suppressMessages(
+    whep:::.eurostat_normalize(raw_dt, "apro_cpshr", list(), 2L)
+  )
+  expect_identical(serialize(raw_dt, NULL), snap_dt)
+  expect_null(attr(out_dt, ".internal.selfref"))
+
+  # Validation error branches
+  expect_error(whep:::.eurostat_parse_sdmx(""), "empty or not a CSV")
+  expect_error(
+    whep:::.eurostat_check_levels("a"),
+    "nuts_level"
+  )
+  expect_error(
+    whep:::.eurostat_check_levels(4L),
+    "nuts_level"
+  )
+  expect_error(
+    whep:::.eurostat_check_filters(list(geo = "FR", "C1110")),
+    "filters"
+  )
+
+  # Empty response with no filters reports "The whole table came back empty."
+  hdr_only <- paste0(
+    readr::read_lines(eurostat_fixture("apro_cpshr"), n_max = 1L),
+    "\n"
+  )
+  p_emp <- withr::local_tempfile(fileext = ".csv")
+  readr::write_file(hdr_only, p_emp)
+  expect_error(
+    whep::read_admin_stats_eurostat("apro_cpshr", file = p_emp),
+    "whole table came back empty"
+  )
+
+  # Missing required SDMX column aborts naming the column
+  bad_hdr <- paste(
+    "DATAFLOW,LAST UPDATE,freq,crops,strucpro,geo,OBS_VALUE,OBS_FLAG,CONF_STATUS",
+    "ESTAT:APRO_CPSHR(1.0),28/05/26 23:00:00,A:Annual,C1110:Wheat,AR_THS_HA:Area - thousand hectares,FRF2:Centre,10,,",
+    sep = "\n"
+  )
+  p_bad <- withr::local_tempfile(fileext = ".csv")
+  readr::write_file(paste0(bad_hdr, "\n"), p_bad)
+  expect_error(
+    whep::read_admin_stats_eurostat("apro_cpshr", file = p_bad),
+    "time_period"
+  )
+
+  testthat::skip_if_not_installed("pointblank")
+  pointblank::expect_col_exists(full_out, "source_native_unit_id")
+  pointblank::expect_col_vals_in_set(
+    full_out,
+    "quantity",
+    c("area", "production", "heads")
+  )
+  pointblank::expect_col_vals_not_null(full_out, "year")
+})
