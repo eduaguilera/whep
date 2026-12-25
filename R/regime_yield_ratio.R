@@ -261,6 +261,11 @@ build_regime_yield_ratio <- function(
   }
   data <- .ryr_check_data(data)
   keys <- .ryr_check_cells(cells)
+  if (nrow(keys) == 0L) {
+    out <- whep_carry_access(.ryr_empty_output(), cells, data)
+    attr(out, "lpjml_stand_alignment") <- .ryr_align_empty()
+    return(out)
+  }
   diag_cells <- .ryr_diag_cells(cells, keys)
   anchor <- .ryr_anchor(
     dplyr::distinct(keys, .data$polity_code, .data$item_prod_code),
@@ -286,7 +291,7 @@ build_regime_yield_ratio <- function(
     ) |>
     .ryr_combine() |>
     .ryr_finalize_polity_cols()
-  out <- whep_carry_access(out, cells, data)
+  out <- whep_carry_access(out, cells, data, anchor, trend, anomaly)
   attr(out, "lpjml_stand_alignment") <- alignment
   out
 }
@@ -392,6 +397,30 @@ split_regime_yield <- function(
     year_col = if (rlang::has_name(cells, "year")) "year" else NULL
   )
   .ryr_check_split_values(cells)
+  if (nrow(cells) == 0L) {
+    if (!is.null(production)) {
+      production <- .ryr_trim_production(production)
+    }
+    empty_bounds <- list(
+      global = tibble::tibble(
+        item_prod_code = integer(),
+        yield_max = double(),
+        yield_min = double(),
+        method_bound_source = character()
+      ),
+      region = tibble::tibble(
+        item_prod_code = integer(),
+        region = character(),
+        yield_max = double(),
+        yield_min = double(),
+        method_bound_source = character()
+      )
+    )
+    out <- cells |>
+      .ryr_attach_bounds(empty_bounds, bound) |>
+      .ryr_split()
+    return(whep_carry_access(out, cells, production))
+  }
   production <- production %||%
     get_primary_production(
       years = .ryr_bound_years()
@@ -612,11 +641,30 @@ split_regime_yield <- function(
 }
 
 .ryr_check_split_values <- function(cells) {
-  vals <- c(cells$production_t, cells$rainfed_ha, cells$irrigated_ha)
-  if (anyNA(vals) || any(vals < 0)) {
+  num_cols <- c("production_t", "rainfed_ha", "irrigated_ha")
+  bad_num <- vapply(
+    num_cols,
+    function(col) {
+      v <- cells[[col]]
+      !is.numeric(v) || any(!is.finite(v) | v < 0)
+    },
+    logical(1L)
+  )
+  if (any(bad_num)) {
     cli::cli_abort(
       "{.field production_t}, {.field rainfed_ha} and {.field irrigated_ha}
-       must be present and not negative.",
+       must be finite and not negative.",
+      class = "whep_regime_yield_columns"
+    )
+  }
+  r <- cells$ratio_unbounded
+  all_na_lgl <- is.logical(r) && all(is.na(r))
+  bad_ratio <- (!is.numeric(r) && !all_na_lgl) ||
+    (is.numeric(r) &&
+      any(is.nan(r) | (!is.na(r) & (!is.finite(r) | r < 1))))
+  if (bad_ratio) {
+    cli::cli_abort(
+      "{.field ratio_unbounded} must be {.code NA} or finite and at least 1.",
       class = "whep_regime_yield_columns"
     )
   }
@@ -682,6 +730,16 @@ split_regime_yield <- function(
 }
 
 .ryr_anchor <- function(pairs, data) {
+  if (nrow(pairs) == 0L) {
+    return(tibble::tibble(
+      polity_code = character(),
+      item_prod_code = integer(),
+      ratio_spam = double(),
+      spam_crop_used = character(),
+      method_ratio_anchor = character(),
+      method_dominance = character()
+    ))
+  }
   mapping <- .ryr_mapping()
   spam <- .ryr_once(
     data,
@@ -810,8 +868,11 @@ split_regime_yield <- function(
 # members are keyed on that string, not on the item, because a dominance item
 # uses a different SPAM crop in different countries.
 .ryr_members <- function(pairs, sep) {
-  pairs |>
-    dplyr::distinct(.data$spam_crop) |>
+  u <- dplyr::distinct(pairs, .data$spam_crop)
+  if (nrow(u) == 0L) {
+    return(tibble::tibble(spam_crop = character(), member = character()))
+  }
+  u |>
     dplyr::mutate(member = stringr::str_split(.data$spam_crop, sep)) |>
     tidyr::unnest_longer("member", ptype = character())
 }
@@ -1222,7 +1283,7 @@ split_regime_yield <- function(
     !duplicated(base_fam, fromLast = TRUE)
   fam_idx <- match(
     .polity_family(keyed$polity_code),
-    ifelse(uniq_fam, base_fam, NA_character_),
+    dplyr::if_else(uniq_fam, base_fam, NA_character_),
     incomparables = NA_character_
   )
   idx <- dplyr::coalesce(exact_idx, fam_idx)
@@ -1719,14 +1780,15 @@ split_regime_yield <- function(
 .ryr_cell_ratio <- function(lpjml) {
   yi <- as.double(lpjml$yield_irrigated)
   yr <- as.double(lpjml$yield_rainfed)
-  def <- !is.na(yi) & !is.na(yr) & yr > 0
+  r <- yi / yr
+  def <- is.finite(yi) & is.finite(yr) & yi >= 0 & yr > 0 & is.finite(r)
   tibble::new_tibble(
     list(
       lon = round(as.numeric(lpjml$lon), 2),
       lat = round(as.numeric(lpjml$lat), 2),
       year = as.integer(lpjml$year),
       lpjml_crop = lpjml$lpjml_crop,
-      cell_ratio = data.table::fifelse(def, yi / yr, NA_real_),
+      cell_ratio = data.table::fifelse(def, r, NA_real_),
       lpjml_method = lpjml$method_regime_yield
     ),
     nrow = nrow(lpjml)
@@ -1850,10 +1912,12 @@ split_regime_yield <- function(
   sfi <- as.double(lpjml_window$stand_frac_irrigated[keep])
   sfr <- as.double(lpjml_window$stand_frac_rainfed[keep])
   cell_ha <- .cell_area_ha_lat(lat)
-  a_i <- data.table::fifelse(is.na(yi), 0, sfi * cell_ha)
-  a_r <- data.table::fifelse(is.na(yr), 0, sfr * cell_ha)
-  s_i <- a_i * data.table::fifelse(is.na(yi), 0, yi)
-  s_r <- a_r * data.table::fifelse(is.na(yr), 0, yr)
+  ok_i <- is.finite(yi) & is.finite(sfi) & sfi > 0
+  ok_r <- is.finite(yr) & is.finite(sfr) & sfr > 0
+  a_i <- data.table::fifelse(ok_i, sfi * cell_ha, 0)
+  a_r <- data.table::fifelse(ok_r, sfr * cell_ha, 0)
+  s_i <- data.table::fifelse(ok_i, a_i * yi, 0)
+  s_r <- data.table::fifelse(ok_r, a_r * yr, 0)
   raw <- tibble::new_tibble(
     list(
       lon = lon,
@@ -1976,6 +2040,30 @@ split_regime_yield <- function(
     ),
     nrow = nrow(x)
   )
+}
+
+.ryr_empty_output <- function() {
+  tibble::tibble(
+    lon = double(),
+    lat = double(),
+    polity_code = character(),
+    item_prod_code = integer(),
+    year = integer(),
+    ratio_spam = double(),
+    n_scale = double(),
+    ratio_spatial = double(),
+    ratio_temporal = double(),
+    spam_crop_used = character(),
+    method_ratio_anchor = character(),
+    method_ratio_trend = character(),
+    method_ratio_n_2010 = character(),
+    method_ratio_cropland = character(),
+    method_dominance = character(),
+    method_ratio_spatial = character(),
+    method_ratio_temporal = character()
+  ) |>
+    .ryr_combine() |>
+    .ryr_finalize_polity_cols()
 }
 
 # -- Split and bound ----------------------------------------------------------
@@ -2122,14 +2210,20 @@ split_regime_yield <- function(
 # its `spam_crop`, split on `+` and `|`.
 .ryr_bound_donors <- function(items) {
   mapping <- .ryr_mapping()
+  matched <- dplyr::filter(mapping, .data$item_prod_code %in% items)
+  if (nrow(matched) == 0L) {
+    return(tibble::tibble(
+      item_prod_code = integer(),
+      donor = integer()
+    ))
+  }
   carriers <- mapping |>
     dplyr::filter(
       .data$spam_basis %in% c("direct", "direct_aggregate"),
       !stringr::str_detect(.data$spam_crop, "[+|]")
     ) |>
     dplyr::select(donor = "item_prod_code", member = "spam_crop")
-  mapping |>
-    dplyr::filter(.data$item_prod_code %in% items) |>
+  matched |>
     dplyr::mutate(member = stringr::str_split(.data$spam_crop, "[+|]")) |>
     tidyr::unnest_longer("member", ptype = character()) |>
     dplyr::inner_join(carriers, by = "member", relationship = "many-to-many") |>
@@ -2199,6 +2293,9 @@ split_regime_yield <- function(
 # adding or removing columns on `cells`. Handles native `polity_code`,
 # `reporting_polity_code`, and legacy integer keys with or without `year`.
 .ryr_cells_polity_vec <- function(cells) {
+  if (nrow(cells) == 0L) {
+    return(character())
+  }
   if (.has_populated_polity_key(cells, "polity_code")) {
     return(as.character(cells$polity_code))
   }
@@ -2211,7 +2308,10 @@ split_regime_yield <- function(
 # Join the bounds onto the cells: the regional pool first where `bound =
 # "region"`, the global pool for what it leaves.
 .ryr_attach_bounds <- function(cells, bounds, bound) {
-  out <- tibble::as_tibble(cells)
+  out <- tibble::new_tibble(
+    .subset(cells, seq_along(cells)),
+    nrow = nrow(cells)
+  )
   n <- nrow(out)
   items <- as.integer(out$item_prod_code)
   gb <- bounds$global
@@ -2263,8 +2363,10 @@ split_regime_yield <- function(
 # regime only is a trivial split: all its production is on that regime and
 # no ratio applies, so `ratio` is set to 1 and the bounds do not apply.
 .ryr_split <- function(cells) {
-  out <- tibble::as_tibble(cells)
-  attr(out, ".internal.selfref") <- NULL
+  out <- tibble::new_tibble(
+    .subset(cells, seq_along(cells)),
+    nrow = nrow(cells)
+  )
   p <- as.double(out$production_t)
   ar <- as.double(out$rainfed_ha)
   ai <- as.double(out$irrigated_ha)
@@ -2291,37 +2393,58 @@ split_regime_yield <- function(
     data.table::fifelse(is_triv, 1, NA_real_)
   )
   # Ceiling
-  yi_pre <- ratio * p / (ar + ratio * ai)
-  clip <- is_yr & !is.na(y_max) & yi_pre > y_max
-  r_star <- y_max * ar / (p - y_max * ai)
+  denom_pre <- ar + ratio * ai
+  num_i <- ratio * p
+  yi_pre <- num_i / denom_pre
+  ovf_pre <- is_yr & (!is.finite(num_i) | !is.finite(denom_pre))
+  if (any(ovf_pre)) {
+    yi_pre[ovf_pre] <- p[ovf_pre] /
+      (ar[ovf_pre] / ratio[ovf_pre] + ai[ovf_pre])
+  }
+  denom_star <- p - y_max * ai
+  clip <- is_yr & !is.na(y_max) & yi_pre > y_max & denom_star > 0
+  r_star <- y_max * ar / denom_star
   clip_t <- !is.na(clip) & clip
   if (any(clip_t)) {
-    ratio[clip_t] <- pmax(1, r_star[clip_t])
+    ratio[clip_t] <- pmin(ratio[clip_t], pmax(1, r_star[clip_t]))
   }
   m_bound <- .ryr_bound_stamp(
     m_split,
     y_max,
-    clip,
+    clip_t,
     r_star < 1,
     c("clipped", "clipped_at_one")
   )
   # Floor
-  yr_pre <- p / (ar + ratio * ai)
+  denom_fl <- ar + ratio * ai
+  yr_pre <- p / denom_fl
+  ovf_fl <- is_yr & !is.finite(denom_fl)
+  if (any(ovf_fl)) {
+    yr_pre[ovf_fl] <- (p[ovf_fl] / ratio[ovf_fl]) /
+      (ar[ovf_fl] / ratio[ovf_fl] + ai[ovf_fl])
+  }
   low <- is_yr & !is.na(y_min) & yr_pre < y_min
   r_floor <- (p - y_min * ar) / (y_min * ai)
   low_t <- !is.na(low) & low
   if (any(low_t)) {
-    ratio[low_t] <- pmax(1, r_floor[low_t])
+    ratio[low_t] <- pmin(ratio[low_t], pmax(1, r_floor[low_t]))
   }
   m_floor <- .ryr_bound_stamp(
     m_split,
     y_min,
-    low,
+    low_t,
     r_floor < 1,
     c("rainfed_floor", "rainfed_floor_at_one")
   )
-  y_rf <- p / (ar + ratio * ai)
+  denom_out <- ar + ratio * ai
+  y_rf <- p / denom_out
   y_ir <- ratio * y_rf
+  ovf_out <- is_yr & !is.finite(denom_out)
+  if (any(ovf_out)) {
+    scaled_d <- ar[ovf_out] / ratio[ovf_out] + ai[ovf_out]
+    y_rf[ovf_out] <- (p[ovf_out] / ratio[ovf_out]) / scaled_d
+    y_ir[ovf_out] <- p[ovf_out] / scaled_d
+  }
   out$ratio <- ratio
   out$yield_rainfed <- y_rf
   out$yield_irrigated <- y_ir
@@ -2419,6 +2542,7 @@ split_regime_yield <- function(
   if (identical(uncovered_ratio, "abort")) {
     .ryr_check_uncovered_ratio(out)
   }
+  out <- whep_carry_access(out, cells, ratio, production, data)
   attr(out, "lpjml_stand_alignment") <- attr(ratio, "lpjml_stand_alignment")
   out
 }

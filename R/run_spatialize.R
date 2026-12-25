@@ -312,6 +312,7 @@ run_spatialize <- function(
   }
   .validate_overrides(overrides)
   .validate_paths(paths)
+  resolved_years <- .validate_spatialize_years(years)
   cft_target <- .resolve_cft_target(overrides$cft_target, preset)
   # Engine overrides = overrides minus cft_target (which affects
   # aggregation target, not engine flags).
@@ -323,15 +324,9 @@ run_spatialize <- function(
   input_dir <- resolved$input_dir
   out_dir <- resolved$out_dir
   .check_polity_run_dir(config, input_dir)
-  if (identical(config$geographic_key, "polity") && !is.null(years)) {
-    .check_polity_input_years(years)
-  }
   dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
   .warn_if_out_dir_occupied(out_dir)
 
-  resolved_years <- if (!is.null(years)) {
-    sort(unique(as.integer(years)))
-  }
   output_paths <- list()
   admin <- NULL
   polity_inputs <- NULL
@@ -842,10 +837,35 @@ run_spatialize <- function(
   purrr::map(exclude, \(x) sort(unique(as.integer(x))))
 }
 
+.validate_spatialize_years <- function(years) {
+  if (is.null(years)) {
+    return(NULL)
+  }
+  if (
+    !is.numeric(years) ||
+      length(years) == 0L ||
+      any(!is.finite(years)) ||
+      any(years != floor(years))
+  ) {
+    cli::cli_abort(
+      "{.arg years} must be a non-empty vector of finite whole years.",
+      class = "whep_spatialize_years"
+    )
+  }
+  sort(unique(as.integer(years)))
+}
+
 .resolve_years <- function(years, preset, country_areas) {
-  available <- sort(unique(as.integer(country_areas$year)))
   if (!is.null(years)) {
-    return(sort(unique(as.integer(years))))
+    return(.validate_spatialize_years(years))
+  }
+  raw_years <- country_areas$year
+  available <- sort(unique(as.integer(raw_years[is.finite(raw_years)])))
+  if (length(available) == 0L) {
+    cli::cli_abort(
+      "No valid years found to spatialize.",
+      class = "whep_spatialize_years"
+    )
   }
   if (preset == "lpjml") {
     picked <- intersect(.benchmark_years(), available)
@@ -1651,7 +1671,10 @@ run_spatialize <- function(
            unit-resolution diagnostics in {.file run_metadata.yaml}."
     ))
   }
-  list(shares = kept, diagnostics = resolved$diagnostics)
+  list(
+    shares = whep_carry_access(kept, shares),
+    diagnostics = resolved$diagnostics
+  )
 }
 
 # WHICH CODE SYSTEM EACH SOURCE'S IDENTIFIERS BELONG TO. "21" is a NUTS code,
@@ -1826,9 +1849,10 @@ run_spatialize <- function(
 .admin_gate_shares <- function(shares) {
   entered <- .nb_enter_polity(shares)
   d <- entered$data
-  if (nrow(d) == 0L) {
-    d$share_basis <- character()
-    return(whep_carry_access(.nb_exit_polity(d, entered), shares))
+  out <- tibble::new_tibble(.subset(d, seq_along(d)), nrow = nrow(d))
+  if (nrow(out) == 0L) {
+    out$share_basis <- character()
+    return(whep_carry_access(.nb_exit_polity(out, entered), shares))
   }
   by_cols <- c("polity_code", "level", "item_prod_code", "year")
   share_num <- as.numeric(d$share)
@@ -1864,7 +1888,6 @@ run_spatialize <- function(
     val_num / dt$.val_sum,
     share_num
   )
-  out <- tibble::as_tibble(d)
   out$share_basis <- basis
   out$share <- new_share
   whep_carry_access(.nb_exit_polity(out, entered), shares)

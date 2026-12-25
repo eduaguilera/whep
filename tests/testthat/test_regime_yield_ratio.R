@@ -2316,3 +2316,371 @@ testthat::test_that("build_regime_yield_ratio and split_regime_yield propagate r
   testthat::expect_s3_class(out_sp, "tbl_df")
   testthat::expect_null(attr(out_sp, ".internal.selfref"))
 })
+
+testthat::test_that("build_regime_yield_ratio returns typed 0-row schema and preserves restricted provenance", {
+  tag <- structure(tibble::tibble(a = 1), whep_access = "restricted")
+  c1 <- .ryr_cell(203, 15, 2010)
+  d_base <- .ryr_data()
+  ref <- whep::build_regime_yield_ratio(c1, data = d_base)
+
+  c0 <- c1[0L, ]
+  testthat::local_mocked_bindings(
+    whep_read_file = function(...) {
+      rlang::abort("whep_read_file must not be called for 0-row cells")
+    },
+    get_arable_permanent_land = function(...) {
+      rlang::abort("get_arable_permanent_land must not be called for 0-row")
+    },
+    .package = "whep"
+  )
+  out0 <- whep::build_regime_yield_ratio(c0)
+  testthat::expect_s3_class(out0, "tbl_df")
+  testthat::expect_identical(nrow(out0), 0L)
+  testthat::expect_identical(names(out0), names(ref))
+  testthat::expect_identical(
+    vapply(out0, typeof, character(1L)),
+    vapply(ref, typeof, character(1L))
+  )
+  testthat::expect_identical(
+    attr(out0, "lpjml_stand_alignment"),
+    whep:::.ryr_align_empty()
+  )
+  testthat::expect_identical(whep::whep_data_access(out0), "unknown")
+
+  # Legacy area_code 0-row input and data.table 0-row input also succeed cleanly.
+  c0_leg <- tibble::tibble(
+    lon = double(),
+    lat = double(),
+    area_code = integer(),
+    item_prod_code = integer(),
+    year = integer()
+  )
+  out0_leg <- whep::build_regime_yield_ratio(c0_leg)
+  testthat::expect_identical(nrow(out0_leg), 0L)
+  testthat::expect_identical(names(out0_leg), names(ref))
+
+  dt0 <- data.table::as.data.table(c0)
+  out0_dt <- whep::build_regime_yield_ratio(dt0)
+  testthat::expect_s3_class(out0_dt, "tbl_df")
+  testthat::expect_null(attr(out0_dt, ".internal.selfref"))
+
+  # Restricted provenance carries from cells and from data on 0-row inputs.
+  out0_rc <- whep::build_regime_yield_ratio(whep::whep_carry_access(c0, tag))
+  testthat::expect_identical(whep::whep_data_access(out0_rc), "restricted")
+
+  d_spam <- d_base
+  d_spam$spam <- whep::whep_carry_access(d_base$spam, tag)
+  out0_rd <- whep::build_regime_yield_ratio(c0, data = d_spam)
+  testthat::expect_identical(whep::whep_data_access(out0_rd), "restricted")
+
+  # Direct 0-row anchor and member helpers return typed 0-row tibbles.
+  anc0 <- whep:::.ryr_anchor(
+    tibble::tibble(polity_code = character(), item_prod_code = integer()),
+    list()
+  )
+  testthat::expect_identical(nrow(anc0), 0L)
+  testthat::expect_identical(
+    names(anc0),
+    c(
+      "polity_code",
+      "item_prod_code",
+      "ratio_spam",
+      "spam_crop_used",
+      "method_ratio_anchor",
+      "method_dominance"
+    )
+  )
+  mem0 <- whep:::.ryr_members(tibble::tibble(spam_crop = character()), "\\+")
+  testthat::expect_identical(nrow(mem0), 0L)
+  testthat::expect_identical(typeof(mem0$member), "character")
+})
+
+testthat::test_that("split_regime_yield returns typed 0-row schema, handles unmapped items, and preserves provenance", {
+  tag <- structure(tibble::tibble(a = 1), whep_access = "restricted")
+  prod <- .ryr_bound_production()
+  sc1 <- .ryr_split_cells()[1L, ]
+  ref_g <- whep::split_regime_yield(sc1, "global", production = prod)
+  ref_r <- whep::split_regime_yield(sc1, "region", production = prod)
+  sc0 <- sc1[0L, ]
+  testthat::local_mocked_bindings(
+    get_primary_production = function(...) {
+      rlang::abort("get_primary_production must not be called for 0-row cells")
+    },
+    .package = "whep"
+  )
+
+  # Both bounds work offline without production and with production supplied.
+  for (b in c("global", "region")) {
+    ref <- if (b == "global") ref_g else ref_r
+    out_null <- whep::split_regime_yield(sc0, bound = b)
+    testthat::expect_s3_class(out_null, "tbl_df")
+    testthat::expect_identical(nrow(out_null), 0L)
+    testthat::expect_identical(names(out_null), names(ref))
+    testthat::expect_identical(
+      vapply(out_null, typeof, character(1L)),
+      vapply(ref, typeof, character(1L))
+    )
+
+    out_pr <- whep::split_regime_yield(sc0, bound = b, production = prod)
+    testthat::expect_identical(out_pr, out_null)
+  }
+
+  # Restricted provenance carries from cells and production on 0-row cells.
+  out0_rc <- whep::split_regime_yield(
+    whep::whep_carry_access(sc0, tag),
+    production = prod
+  )
+  testthat::expect_identical(whep::whep_data_access(out0_rc), "restricted")
+
+  out0_rp <- whep::split_regime_yield(
+    sc0,
+    production = whep::whep_carry_access(prod, tag)
+  )
+  testthat::expect_identical(whep::whep_data_access(out0_rp), "restricted")
+
+  # 0-row keyed data.table input strips all DT attributes.
+  dt0 <- data.table::as.data.table(sc0)
+  data.table::setkeyv(dt0, "polity_code")
+  out0_dt <- whep::split_regime_yield(dt0, production = prod)
+  testthat::expect_s3_class(out0_dt, "tbl_df")
+  testthat::expect_null(attr(out0_dt, ".internal.selfref"))
+  testthat::expect_null(attr(out0_dt, "sorted"))
+
+  # Non-empty unmapped item_prod_code no longer crashes in .ryr_bound_donors().
+  sc_unmapped <- dplyr::mutate(sc1, item_prod_code = 999999L)
+  out_unmapped <- whep::split_regime_yield(sc_unmapped, production = prod)
+  testthat::expect_identical(out_unmapped$method_bound_source, "none")
+  testthat::expect_identical(out_unmapped$method_regime_bound, "no_bound")
+  testthat::expect_equal(
+    out_unmapped$rainfed_ha *
+      out_unmapped$yield_rainfed +
+      out_unmapped$irrigated_ha * out_unmapped$yield_irrigated,
+    out_unmapped$production_t,
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("split_regime_yield rejects non-finite or < 1 inputs and conserves mass on extreme finite ratios", {
+  prod <- .ryr_bound_production()
+  base <- .ryr_split_cells()[1L, ]
+
+  # Non-finite production/areas and non-finite or < 1 ratio_unbounded abort.
+  bad_cases <- list(
+    prod_inf = dplyr::mutate(base, production_t = Inf),
+    rain_inf = dplyr::mutate(base, rainfed_ha = Inf),
+    irr_inf = dplyr::mutate(base, irrigated_ha = Inf),
+    prod_nan = dplyr::mutate(base, production_t = NaN),
+    ratio_inf = dplyr::mutate(base, ratio_unbounded = Inf),
+    ratio_ninf = dplyr::mutate(base, ratio_unbounded = -Inf),
+    ratio_nan = dplyr::mutate(base, ratio_unbounded = NaN),
+    ratio_lt1 = dplyr::mutate(base, ratio_unbounded = 0.5),
+    ratio_zero = dplyr::mutate(base, ratio_unbounded = 0),
+    ratio_neg = dplyr::mutate(base, ratio_unbounded = -2)
+  )
+  for (nm in names(bad_cases)) {
+    testthat::expect_error(
+      whep::split_regime_yield(bad_cases[[nm]], production = prod),
+      class = "whep_regime_yield_columns",
+      info = nm
+    )
+  }
+
+  # All-NA logical ratio_unbounded remains valid (no_ratio).
+  na_lgl <- dplyr::mutate(base, ratio_unbounded = NA)
+  out_na <- whep::split_regime_yield(na_lgl, production = prod)
+  testthat::expect_identical(out_na$method_regime_split, "no_ratio")
+
+  # Huge valid finite ratio (1e308) clips ceiling accurately and conserves mass.
+  prod_tight <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~unit,    ~value,
+    2010L, "ESP-1800-2025", 15L,             "tonnes", 3000,
+    2010L, "ESP-1800-2025", 15L,             "ha",     1000
+  )
+  huge_cell <- dplyr::mutate(base, ratio_unbounded = 1e308)
+  out_huge <- whep::split_regime_yield(huge_cell, production = prod_tight)
+  testthat::expect_identical(out_huge$method_regime_bound, "clipped_at_one")
+  testthat::expect_identical(out_huge$method_rainfed_floor, "not_binding")
+  testthat::expect_identical(out_huge$ratio, 1)
+  testthat::expect_true(all(is.finite(c(
+    out_huge$yield_rainfed,
+    out_huge$yield_irrigated
+  ))))
+  testthat::expect_equal(
+    out_huge$rainfed_ha *
+      out_huge$yield_rainfed +
+      out_huge$irrigated_ha * out_huge$yield_irrigated,
+    out_huge$production_t,
+    tolerance = 1e-12
+  )
+
+  # Huge finite ratio with no bounds still yields finite conserving yields.
+  out_huge_nb <- whep::split_regime_yield(
+    huge_cell,
+    production = prod_tight[0L, ]
+  )
+  testthat::expect_true(all(is.finite(c(
+    out_huge_nb$yield_rainfed,
+    out_huge_nb$yield_irrigated
+  ))))
+  testthat::expect_equal(
+    out_huge_nb$rainfed_ha *
+      out_huge_nb$yield_rainfed +
+      out_huge_nb$irrigated_ha * out_huge_nb$yield_irrigated,
+    out_huge_nb$production_t,
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that(".ryr_item_split preserves restricted provenance from ratio, data, cells, and production", {
+  tag <- structure(tibble::tibble(a = 1), whep_access = "restricted")
+  prod <- .ryr_bound_production()
+  d_base <- .ryr_data()
+  cells <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~item_prod_code, ~year, ~production_t, ~rainfed_ha, ~irrigated_ha,
+    -3.25, 40.25, "ESP-1800-2025", 15L,             2010L, 500,           100,         50
+  )
+  ratio_pub <- whep::build_regime_yield_ratio(cells, data = d_base)
+
+  # Public inputs remain unmarked.
+  out_pub <- whep:::.ryr_item_split(
+    cells,
+    ratio = ratio_pub,
+    production = prod
+  )
+  testthat::expect_identical(whep::whep_data_access(out_pub), "unknown")
+
+  # Restricted explicit `ratio` propagates.
+  out_rr <- whep:::.ryr_item_split(
+    cells,
+    ratio = whep::whep_carry_access(ratio_pub, tag),
+    production = prod
+  )
+  testthat::expect_identical(whep::whep_data_access(out_rr), "restricted")
+
+  # Restricted `data` slot when `ratio = NULL` propagates.
+  d_spam <- d_base
+  d_spam$spam <- whep::whep_carry_access(d_base$spam, tag)
+  out_rd <- whep:::.ryr_item_split(
+    cells,
+    ratio = NULL,
+    production = prod,
+    data = d_spam
+  )
+  testthat::expect_identical(whep::whep_data_access(out_rd), "restricted")
+
+  # Restricted `cells` and restricted `production` propagate.
+  out_rc <- whep:::.ryr_item_split(
+    whep::whep_carry_access(cells, tag),
+    ratio = ratio_pub,
+    production = prod
+  )
+  testthat::expect_identical(whep::whep_data_access(out_rc), "restricted")
+
+  out_rp <- whep:::.ryr_item_split(
+    cells,
+    ratio = ratio_pub,
+    production = whep::whep_carry_access(prod, tag)
+  )
+  testthat::expect_identical(whep::whep_data_access(out_rp), "restricted")
+
+  # 0-row cells with restricted ratio or data also preserve provenance.
+  out0_rr <- whep:::.ryr_item_split(
+    cells[0L, ],
+    ratio = whep::whep_carry_access(ratio_pub, tag),
+    production = prod
+  )
+  testthat::expect_identical(nrow(out0_rr), 0L)
+  testthat::expect_identical(whep::whep_data_access(out0_rr), "restricted")
+
+  out0_rd <- whep:::.ryr_item_split(
+    cells[0L, ],
+    ratio = NULL,
+    production = prod,
+    data = d_spam
+  )
+  testthat::expect_identical(nrow(out0_rd), 0L)
+  testthat::expect_identical(whep::whep_data_access(out0_rd), "restricted")
+})
+
+testthat::test_that("single NA stand_frac in lpjml_window does not poison 30-year cell or country normals", {
+  d_clean <- .ryr_data()
+  cell2 <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~item_prod_code, ~year,
+    -3.25, 40.25, "ESP-1800-2025", 15L,             2010L,
+    -2.25, 40.25, "ESP-1800-2025", 15L,             2010L
+  )
+  d_clean$lpjml <- dplyr::bind_rows(
+    d_clean$lpjml,
+    .ryr_lpjml_row(-2.25, 40.25, 2010L, "temperate cereals", 100, 300, 0.1, 0.1)
+  )
+  d_clean$lpjml_grid <- dplyr::bind_rows(
+    d_clean$lpjml_grid,
+    tibble::tibble(lon = -2.25, lat = 40.25)
+  )
+  d_clean$lpjml_window <- dplyr::bind_rows(
+    d_clean$lpjml_window,
+    .ryr_lpjml_row(-2.25, 40.25, 2000L, "temperate cereals", 100, 300, 0.1, 0.1)
+  )
+
+  ref <- whep::build_regime_yield_ratio(cell2, data = d_clean)
+
+  # A row with NA stand fractions in both regimes adds zero stand area and
+  # keeps every ratio bit-exact identical to the clean baseline.
+  d_both_na <- d_clean
+  d_both_na$lpjml_window <- dplyr::bind_rows(
+    d_clean$lpjml_window,
+    .ryr_lpjml_row(
+      -3.25,
+      40.25,
+      2005L,
+      "temperate cereals",
+      100,
+      200,
+      NA_real_,
+      NA_real_
+    )
+  )
+  out_both_na <- whep::build_regime_yield_ratio(cell2, data = d_both_na)
+  testthat::expect_identical(out_both_na, ref)
+
+  # One-sided NA stand_frac in sibling years (2005: f_r = 0.1, f_i = NA;
+  # 2006: f_r = NA, f_i = 0.1) never poisons cell or country normals.
+  # Cell 1 normal = 2, Cell 2 normal = 3, country normal = (0.2*200 + 0.1*300) /
+  # (0.2*100 + 0.1*100) = 7/3 -> spatial = c(6/7, 9/7).
+  d_one_na <- d_clean
+  d_one_na$lpjml_window <- dplyr::bind_rows(
+    d_clean$lpjml_window,
+    .ryr_lpjml_row(
+      -3.25,
+      40.25,
+      2005L,
+      "temperate cereals",
+      100,
+      200,
+      0.1,
+      NA_real_
+    ),
+    .ryr_lpjml_row(
+      -3.25,
+      40.25,
+      2006L,
+      "temperate cereals",
+      100,
+      200,
+      NA_real_,
+      0.1
+    )
+  )
+  out_one_na <- whep::build_regime_yield_ratio(cell2, data = d_one_na)
+  testthat::expect_identical(nrow(out_one_na), 2L)
+  testthat::expect_identical(
+    out_one_na$method_ratio_spatial,
+    c("lpjml", "lpjml")
+  )
+  testthat::expect_equal(
+    out_one_na$ratio_spatial,
+    c(6 / 7, 9 / 7),
+    tolerance = 1e-12
+  )
+  testthat::expect_true(all(is.finite(out_one_na$ratio_unbounded)))
+})
