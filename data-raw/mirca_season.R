@@ -33,19 +33,31 @@ library(readr)
 library(dplyr)
 devtools::load_all(".")
 
-source("data-raw/_mirca.R")
+source(here::here("data-raw", "_mirca.R"), local = TRUE)
 mirca_dir <- mirca_calendar_dir()
-names_file <- Sys.getenv(
-  "WHEP_MIRCA_NAMES",
-  "data-raw/mirca/mirca_names.txt"
-)
-bridge_file <- Sys.getenv(
-  "WHEP_MIRCA_BRIDGE",
-  "data-raw/mirca/crop_types_Monfreda_FAOSTAT_MIRCA.csv"
-)
+names_file <- {
+  val <- Sys.getenv("WHEP_MIRCA_NAMES", unset = "")
+  if (nzchar(val)) {
+    val
+  } else {
+    here::here("data-raw", "mirca", "mirca_names.txt")
+  }
+}
+bridge_file <- {
+  val <- Sys.getenv("WHEP_MIRCA_BRIDGE", unset = "")
+  if (nzchar(val)) {
+    val
+  } else {
+    here::here(
+      "data-raw",
+      "mirca",
+      "crop_types_Monfreda_FAOSTAT_MIRCA.csv"
+    )
+  }
+}
 
 mirca_names <- readLines(names_file)
-class_names <- data.table(
+class_names <- data.table::data.table(
   mirca_class = seq_along(mirca_names),
   mirca_name = mirca_names
 )
@@ -53,28 +65,47 @@ class_names <- data.table(
 # Parse one condensed calendar file: unit, class, n_sc, then (area start end)
 # repeated for up to five sub-crops. Variable column count, four header lines.
 read_ccc <- function(path) {
-  raw <- fread(
+  if (!is.character(path) || length(path) != 1L || !file.exists(path)) {
+    cli::cli_abort("MIRCA calendar file not found: {.path {path}}.")
+  }
+  empty_ccc <- data.table::data.table(
+    mirca_class = integer(),
+    area = numeric(),
+    start = integer(),
+    end = integer()
+  )
+  lines <- readLines(path, warn = FALSE)
+  if (length(lines) <= 4L || !any(nzchar(trimws(lines[-(1:4)])))) {
+    return(empty_ccc)
+  }
+  raw <- data.table::fread(
     path,
-    skip = 4,
+    skip = 4L,
     fill = TRUE,
     header = FALSE,
     sep = " ",
     blank.lines.skip = TRUE
   )
-  setnames(raw, 1:3, c("unit", "mirca_class", "n_sc"))
+  if (nrow(raw) == 0L || ncol(raw) < 6L) {
+    return(empty_ccc)
+  }
+  data.table::setnames(raw, 1:3, c("unit", "mirca_class", "n_sc"))
   raw[, mirca_class := as.integer(mirca_class)]
   blocks <- list()
-  for (sc in 1:5) {
+  for (sc in seq_len(5L)) {
     cols <- 3L + (sc - 1L) * 3L + 1:3
     if (max(cols) > ncol(raw)) {
       break
     }
-    blocks[[sc]] <- raw[, .(
-      mirca_class,
-      area = as.numeric(get(paste0("V", cols[1]))),
-      start = as.integer(get(paste0("V", cols[2]))),
-      end = as.integer(get(paste0("V", cols[3])))
-    )]
+    blocks[[sc]] <- data.table::data.table(
+      mirca_class = raw$mirca_class,
+      area = as.numeric(raw[[cols[[1L]]]]),
+      start = as.integer(raw[[cols[[2L]]]]),
+      end = as.integer(raw[[cols[[3L]]]])
+    )
+  }
+  if (length(blocks) == 0L) {
+    return(empty_ccc)
   }
   data.table::rbindlist(blocks)
 }
@@ -177,4 +208,7 @@ mirca_season <- mirca_season |>
   dplyr::bind_rows(supplementary) |>
   dplyr::arrange(item_cbs_code)
 
-write_csv(mirca_season, "inst/extdata/mirca_season.csv")
+readr::write_csv(
+  mirca_season,
+  here::here("inst", "extdata", "mirca_season.csv")
+)

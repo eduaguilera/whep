@@ -17,21 +17,33 @@ library(data.table)
 library(readr)
 devtools::load_all(".")
 
-source("data-raw/_gaez.R")
+source(here::here("data-raw", "_gaez.R"), local = TRUE)
 lgp <- rast(gaez_layer("data/res01/CRUTS32/Hist/lgd_CRUTS32_Hist_8110.tif"))
 tc <- rast(gaez_layer("data/LR/aez/thz_class_CRUTS32_Hist_8110_100_avg.tif"))
 lgp5 <- aggregate(lgp, fact = 6, fun = "mean", na.rm = TRUE)
 tc5 <- aggregate(tc, fact = 6, fun = "modal", na.rm = TRUE)
 
 # spatializer grid cells (0.5 degrees)
-input_dir <- Sys.getenv(
-  "WHEP_LFILES_INPUT_DIR",
-  file.path(getwd(), "LPJmL_inputs", "whep", "inputs")
-)
-cells <- as.data.table(
-  nanoparquet::read_parquet(file.path(input_dir, "country_grid.parquet"))
-)
+input_dir <- {
+  val <- Sys.getenv("WHEP_LFILES_INPUT_DIR", unset = "")
+  if (nzchar(val)) {
+    val
+  } else {
+    file.path(getwd(), "LPJmL_inputs", "whep", "inputs")
+  }
+}
+grid_path <- file.path(input_dir, "country_grid.parquet")
+if (!file.exists(grid_path) || dir.exists(grid_path)) {
+  cli::cli_abort(c(
+    "Spatializer grid parquet not found.",
+    "x" = "Looked for {.path {grid_path}}.",
+    "i" = "Set {.envvar WHEP_LFILES_INPUT_DIR} to the directory holding
+           {.file country_grid.parquet}."
+  ))
+}
+cells <- data.table::as.data.table(nanoparquet::read_parquet(grid_path))
 cells <- unique(cells[, .(lon, lat)])
+data.table::setorder(cells, lon, lat)
 pts <- vect(as.data.frame(cells), geom = c("lon", "lat"), crs = crs(lgp))
 
 grid_aez <- cells[, .(

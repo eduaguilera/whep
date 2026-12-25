@@ -22,11 +22,41 @@ library(data.table)
 library(readr)
 devtools::load_all(".")
 
-input_dir <- Sys.getenv(
-  "WHEP_LFILES_INPUT_DIR",
-  file.path(getwd(), "LPJmL_inputs", "whep", "inputs")
-)
-ref_year <- as.integer(Sys.getenv("WHEP_CROPGRIDS_FALLOW_YEAR", "2020"))
+input_dir <- {
+  val <- Sys.getenv("WHEP_LFILES_INPUT_DIR", unset = "")
+  if (nzchar(val)) {
+    val
+  } else {
+    file.path(getwd(), "LPJmL_inputs", "whep", "inputs")
+  }
+}
+ref_year <- {
+  val <- Sys.getenv("WHEP_CROPGRIDS_FALLOW_YEAR", unset = "")
+  if (!nzchar(val)) {
+    2020L
+  } else {
+    yr <- suppressWarnings(as.integer(val))
+    if (is.na(yr) || !grepl("^[0-9]{4}$", trimws(val))) {
+      cli::cli_abort(c(
+        "Invalid {.envvar WHEP_CROPGRIDS_FALLOW_YEAR} value.",
+        "x" = "Expected a 4-digit integer year, got {.val {val}}."
+      ))
+    }
+    yr
+  }
+}
+
+.ensure_ref_year_polity <- function(df, year) {
+  if ("polity_code" %in% names(df)) {
+    return(df)
+  }
+  df |>
+    dplyr::filter(!is.na(.data$area_code), .data$area_code < 1000L) |>
+    dplyr::mutate(year = as.integer(year)) |>
+    whep::add_polity_code(code_column = "area_code", year_column = "year") |>
+    dplyr::filter(!is.na(.data$polity_code)) |>
+    dplyr::select(-dplyr::any_of(c("year", "area_code")))
+}
 
 cropgrids <- whep::whep_read_file("cropgrids-land")
 
@@ -36,9 +66,19 @@ inputs <- whep:::.load_landuse_inputs(
   list(use_type_constraint = FALSE)
 )
 avail <- sort(unique(inputs$country_areas$year))
-ref_year <- max(avail[avail <= ref_year])
+eligible_years <- avail[!is.na(avail) & avail <= ref_year]
+if (length(eligible_years) == 0L) {
+  cli::cli_abort(c(
+    "No available land-use year is at or before {.val {ref_year}}.",
+    "x" = "Available years: {.val {avail}}."
+  ))
+}
+ref_year <- max(eligible_years)
 message("Reference year: ", ref_year)
-gridded <- build_gridded_landuse(
+
+cropgrids <- .ensure_ref_year_polity(cropgrids, ref_year)
+
+gridded <- whep::build_gridded_landuse(
   inputs$country_areas,
   inputs$crop_patterns,
   inputs$gridded_cropland,
@@ -52,22 +92,27 @@ gridded <- build_gridded_landuse(
 
 # map item_prod -> item_cbs per cell (rainfed area is the fallow-weighting base)
 prod2cbs <- whep::items_prod_full |>
-  transmute(
-    item_prod_code = as.integer(item_prod_code),
-    item_cbs_code = as.integer(item_cbs_code)
+  dplyr::filter(
+    grepl("^[0-9]+$", as.character(.data$item_prod_code)),
+    !is.na(.data$item_cbs_code)
   ) |>
-  filter(!is.na(item_prod_code), !is.na(item_cbs_code)) |>
-  distinct()
-gridded_cbs <- as.data.table(gridded)[
-  as.data.table(prod2cbs),
+  dplyr::transmute(
+    item_prod_code = as.integer(.data$item_prod_code),
+    item_cbs_code = as.integer(.data$item_cbs_code)
+  ) |>
+  dplyr::distinct()
+
+gridded_polity <- .ensure_ref_year_polity(gridded, ref_year)
+gridded_cbs <- data.table::as.data.table(gridded_polity)[
+  data.table::as.data.table(prod2cbs),
   on = "item_prod_code",
   nomatch = 0
 ][,
   .(rainfed_ha = sum(rainfed_ha, na.rm = TRUE)),
-  by = .(lon, lat, area_code, item_cbs_code)
+  by = .(lon, lat, polity_code, item_cbs_code)
 ]
 
-weights <- gridded_fallow_weights(tibble::as_tibble(gridded_cbs))
+weights <- whep::gridded_fallow_weights(tibble::as_tibble(gridded_cbs))
 
 # FAOSTAT "Temporary fallow" (item 6640), reference year, ha
 fallow_total <- whep::whep_read_file("faostat-landuse") |>
@@ -80,20 +125,24 @@ fallow_total <- whep::whep_read_file("faostat-landuse") |>
     area_code = as.integer(.data[["Area Code"]]),
     fallow_ha = .data$Value * 1000
   ) |>
-  dplyr::filter(!is.na(fallow_ha), fallow_ha > 0)
+  dplyr::filter(!is.na(.data$fallow_ha), .data$fallow_ha > 0) |>
+  .ensure_ref_year_polity(ref_year)
 
-cropgrids_fallow_land <- attribute_fallow_to_crops(
+cropgrids_fallow_land <- whep::attribute_fallow_to_crops(
   cropgrids,
   tibble::as_tibble(fallow_total),
   weights
 ) |>
-  transmute(
-    area_code = as.integer(area_code),
-    item_cbs_code = as.integer(item_cbs_code),
-    physical_ha = round(physical_ha, 1),
-    harvested_ha = round(harvested_ha, 1)
+  dplyr::transmute(
+    polity_code = as.character(.data$polity_code),
+    item_cbs_code = as.integer(.data$item_cbs_code),
+    physical_ha = round(.data$physical_ha, 1),
+    harvested_ha = round(.data$harvested_ha, 1)
   ) |>
-  filter(harvested_ha > 0) |>
-  arrange(area_code, item_cbs_code)
+  dplyr::filter(.data$harvested_ha > 0) |>
+  dplyr::arrange(.data$polity_code, .data$item_cbs_code)
 
-write_csv(cropgrids_fallow_land, "inst/extdata/cropgrids_fallow_land.csv")
+readr::write_csv(
+  cropgrids_fallow_land,
+  here::here("inst", "extdata", "cropgrids_fallow_land.csv")
+)

@@ -2,6 +2,20 @@ whep_polities_gpkg <- Sys.getenv(
   "WHEP_POLITIES_GPKG",
   unset = path.expand("~/whep-polities/data/final/polities_database.gpkg")
 )
+if (
+  !nzchar(whep_polities_gpkg) ||
+    !file.exists(whep_polities_gpkg) ||
+    dir.exists(whep_polities_gpkg)
+) {
+  cli::cli_abort(c(
+    "The published polities GeoPackage is missing.",
+    x = "Looked for {.path {whep_polities_gpkg}}.",
+    i = paste(
+      "Point {.envvar WHEP_POLITIES_GPKG} at",
+      "{.path data/final/polities_database.gpkg} from whep-polities."
+    )
+  ))
+}
 
 polities <- sf::st_read(whep_polities_gpkg, quiet = TRUE)
 polities$iso3c <- polities$iso3_code
@@ -47,7 +61,7 @@ excel_na <- c("", "NA", "#N/A", "#DIV/0!", "#REF!")
 
 # repair_table_labels(): cleans vendored regions_full.csv labels before
 # building the crosswalk and polity_regions.
-source("data-raw/_labels.R")
+source(here::here("data-raw", "_labels.R"), local = TRUE)
 # The source-label -> polity map published by whep-polities
 # (data/final/label_alias_map.csv, gated there by write_label_alias_map.py
 # --check). Embedded rather than resolved at runtime, for the same reason
@@ -345,6 +359,14 @@ read_label_item_corrections <- function(path) {
     show_col_types = FALSE,
     col_types = readr::cols(.default = readr::col_character())
   ))
+  known <- identical(header, expected) || identical(header, legacy)
+  if (!known) {
+    cli::cli_abort(c(
+      "The label-item corrections table has an unexpected header.",
+      x = "Got {.val {header}}.",
+      i = "Teach {.fn resolve_polity_label} every key column before shipping it."
+    ))
+  }
   types <- label_item_correction_types
   if (identical(header, legacy)) {
     types$cols <- types$cols[legacy]
@@ -363,13 +385,6 @@ read_label_item_corrections <- function(path) {
       dplyr::all_of(label_item_scope_columns),
       .after = "year_end"
     )
-  }
-  if (!identical(names(corrections), expected)) {
-    cli::cli_abort(c(
-      "The label-item corrections table has an unexpected header.",
-      x = "Got {.val {header}}.",
-      i = "Teach {.fn resolve_polity_label} every key column before shipping it."
-    ))
   }
   corrections
 }
