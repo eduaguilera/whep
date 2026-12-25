@@ -363,6 +363,7 @@ reference:
   - build_n_boundary_country
   - build_n_pathway_exceedance
   - build_food_supply
+  - build_fbs_protein_density
   - build_protein_requirement
   - read_habitual_cv
   - build_intake_dispersion
