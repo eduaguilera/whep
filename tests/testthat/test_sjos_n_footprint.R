@@ -793,3 +793,29 @@ testthat::test_that("signed SJOS trace cancels equal opposing sector flows to ze
   testthat::expect_equal(sum(out$fp_all$impact_u), 15)
   testthat::expect_false(any(out$fp_all$origin_polity_code == "ARM-1991-2025"))
 })
+
+testthat::test_that("build_sjos_n_footprint preserves restricted provenance on all outputs", {
+  flows <- whep::whep_carry_access(
+    tibble::tribble(
+      ~year, ~origin_polity_code, ~origin_item, ~target_polity_code,
+      ~target_item, ~target_fd, ~value, ~data_access,
+      2000L, "ARM-1991-2025", 10L, "ARM-1991-2025", 10L, "food", 60, "restricted",
+      2000L, "ARM-1991-2025", 10L, "ALB-1913-2025", 10L, "other_uses", 40, "restricted"
+    )
+  )
+  tc <- tibble::tribble(
+    ~year, ~polity_code, ~nourish,
+    2000L, "ARM-1991-2025", "Adequate",
+    2000L, "ALB-1913-2025", "Under"
+  )
+  out <- whep::build_sjos_n_footprint(
+    data = list(fp_flows = flows, target_classes = tc)
+  )
+  testthat::expect_identical(whep::whep_data_access(out), "restricted")
+  testthat::expect_identical(whep::whep_data_access(out$fp_all), "restricted")
+  testthat::expect_identical(whep::whep_data_access(out$fp_food), "restricted")
+  testthat::expect_identical(
+    whep::whep_data_access(out$target_class_diag),
+    "restricted"
+  )
+})

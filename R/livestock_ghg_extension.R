@@ -127,7 +127,8 @@ build_livestock_ghg_extension <- function(
       options
     ) |>
     .ghg_co2e_extension(tier, gwp, method_diet) |>
-    .attach_polity_label_meta()
+    .attach_polity_label_meta() |>
+    whep_carry_access(primary_prod, data$feed_intake)
 }
 
 # Run the cohort emissions pipeline, expanding to cohorts only for Tier 2 so
@@ -189,7 +190,7 @@ build_livestock_ghg_extension <- function(
 
   keep <- !is.na(co2e)
   if (!any(keep)) {
-    return(tibble::tibble(
+    empty <- tibble::tibble(
       year = integer(),
       polity_code = character(),
       item_cbs_code = integer(),
@@ -197,7 +198,8 @@ build_livestock_ghg_extension <- function(
       method_ghg = character(),
       method_mms = character(),
       method_manure_ch4 = character()
-    ))
+    )
+    return(whep_carry_access(empty, emissions))
   }
 
   yr <- as.integer(emissions[["year"]][keep])
@@ -225,7 +227,7 @@ build_livestock_ghg_extension <- function(
 
   pos <- agg[["impact_u"]] > 0
   n_out <- sum(pos)
-  tibble::new_tibble(
+  out <- tibble::new_tibble(
     list(
       year = agg[["year"]][pos],
       polity_code = agg[["polity_code"]][pos],
@@ -237,6 +239,7 @@ build_livestock_ghg_extension <- function(
     ),
     nrow = n_out
   )
+  whep_carry_access(out, emissions)
 }
 
 # Collapse a character method column to one sorted "|"-joined label per

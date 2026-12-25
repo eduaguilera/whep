@@ -313,3 +313,23 @@ testthat::test_that("combine_cov vector fast path matches matrix path and sensit
   testthat::expect_equal(sens$sector, c(1L, 2L))
   testthat::expect_true(all(is.na(sens$elasticity)))
 })
+
+testthat::test_that("propagate_fp_uncertainty preserves restricted provenance from run_fn output", {
+  restricted_fn <- function(ext) {
+    whep::whep_carry_access(
+      tibble::tibble(
+        target_area = 1L,
+        target_item = 10L,
+        value = sum(ext),
+        data_access = "restricted"
+      )
+    )
+  }
+  res <- whep::propagate_fp_uncertainty(
+    restricted_fn,
+    extensions = c(60, 40),
+    cov = 0.1,
+    options = list(n = 5L, seed = 1L)
+  )
+  testthat::expect_identical(whep::whep_data_access(res), "restricted")
+})

@@ -112,7 +112,8 @@ build_energy_co2_extension <- function(
   by_group |>
     .energy_allocate_to_sectors(primary_prod) |>
     .energy_finalise_extension(method) |>
-    .attach_polity_label_meta()
+    .attach_polity_label_meta() |>
+    whep_carry_access(primary_prod, hierarchy, intensity)
 }
 
 # ---- meat-group definitions ----------------------------------------------

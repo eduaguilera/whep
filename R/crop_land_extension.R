@@ -101,7 +101,14 @@ build_crop_land_extension <- function(
 
   out <- .aggregate_crop_land_to_cbs(physical, items_prod_full)
   out[["method_land"]] <- rep.int(method, nrow(out))
-  .attach_polity_label_meta(out)
+  out |>
+    .attach_polity_label_meta() |>
+    whep_carry_access(
+      gridded_crops,
+      gridded_cropland,
+      items_prod_full,
+      multicropping
+    )
 }
 
 #' Get the per-crop physical cropland extension from spatialization inputs.
@@ -354,7 +361,7 @@ build_cropgrids_land_extension <- function(
   impact_u <- h_ha * eff_ratio
   pos <- !is.na(impact_u) & impact_u > 0
   n_out <- sum(pos)
-  tibble::new_tibble(
+  out <- tibble::new_tibble(
     list(
       year = h_yr[pos],
       polity_code = h_pol[pos],
@@ -364,6 +371,7 @@ build_cropgrids_land_extension <- function(
     ),
     nrow = n_out
   )
+  whep_carry_access(out, harvested, cropgrids)
 }
 
 # Fast first-match numeric lookup keyed by (character, integer) pair without
@@ -574,7 +582,7 @@ build_hayr_land_extension <- function(
     impact_u <- occ_ha * s_months / 12 + data.table::fcoalesce(fal_joined, 0)
     pos <- !is.na(impact_u) & impact_u > 0
     n_out <- sum(pos)
-    return(tibble::new_tibble(
+    out <- tibble::new_tibble(
       list(
         year = occ_yr[pos],
         polity_code = occ_pol[pos],
@@ -583,7 +591,8 @@ build_hayr_land_extension <- function(
         method_land = rep.int(paste0(base, "_hayr"), n_out)
       ),
       nrow = n_out
-    ))
+    )
+    return(whep_carry_access(out, harvested, fallow, season))
   }
 
   occ <- tibble::new_tibble(
@@ -600,7 +609,7 @@ build_hayr_land_extension <- function(
     c(as.list(fal_keys), list(fallow_ha = fal_vals)),
     nrow = nrow(fal_keys)
   )
-  occ |>
+  out <- occ |>
     dplyr::left_join(fal_tbl, by = c("year", "polity_code", "item_cbs_code")) |>
     .hayr_check_fallow(base) |>
     dplyr::mutate(
@@ -619,6 +628,7 @@ build_hayr_land_extension <- function(
       "impact_u",
       "method_land"
     )
+  whep_carry_access(out, harvested, fallow, season)
 }
 
 # `base = "cropgrids_fallow"` stamps every row `cropgrids_fallow_hayr`, a claim
@@ -780,12 +790,13 @@ attribute_fallow_to_crops <- function(cropgrids, fallow_total, alloc_weight) {
   fal[is.na(fal)] <- 0
 
   if (n_cg == 0L) {
-    return(tibble::tibble(
+    empty <- tibble::tibble(
       polity_code = character(),
       item_cbs_code = integer(),
       physical_ha = numeric(),
       harvested_ha = numeric()
-    ))
+    )
+    return(whep_carry_access(empty, cropgrids, fallow_total, alloc_weight))
   }
   u_pol <- unique(cg_pol)
   pol_id <- data.table::chmatch(cg_pol, u_pol)
@@ -807,7 +818,8 @@ attribute_fallow_to_crops <- function(cropgrids, fallow_total, alloc_weight) {
     c("polity_code", "item_cbs_code"),
     na.last = TRUE
   )
-  tibble::new_tibble(as.list(out_dt), nrow = n_cg)
+  out <- tibble::new_tibble(as.list(out_dt), nrow = n_cg)
+  whep_carry_access(out, cropgrids, fallow_total, alloc_weight)
 }
 
 # Positive fallow that reaches no crop turns every fallow hectare into zero
@@ -918,11 +930,12 @@ gridded_fallow_weights <- function(
   ) {
     n_gc <- nrow(gridded_crops)
     if (n_gc == 0L) {
-      return(tibble::tibble(
+      empty <- tibble::tibble(
         polity_code = character(),
         item_cbs_code = integer(),
         weight = numeric()
-      ))
+      )
+      return(whep_carry_access(empty, gridded_crops, grid_aez, propensity))
     }
     pol <- as.character(gridded_crops[["polity_code"]])
     item <- as.integer(gridded_crops[["item_cbs_code"]])
@@ -967,14 +980,15 @@ gridded_fallow_weights <- function(
     w_agg <- as.numeric(rowsum.default(w, gid, reorder = FALSE))
     pos_w <- w_agg > 0
     n_out <- sum(pos_w)
-    return(tibble::new_tibble(
+    out <- tibble::new_tibble(
       list(
         polity_code = pol[first_idx[pos_w]],
         item_cbs_code = item[first_idx[pos_w]],
         weight = w_agg[pos_w]
       ),
       nrow = n_out
-    ))
+    )
+    return(whep_carry_access(out, gridded_crops, grid_aez, propensity))
   }
 
   aez <- tibble::new_tibble(
@@ -1003,21 +1017,23 @@ gridded_fallow_weights <- function(
     )
 
   if (nrow(scored) == 0L) {
-    return(tibble::tibble(
+    empty <- tibble::tibble(
       polity_code = character(),
       item_cbs_code = integer(),
       weight = numeric()
-    ))
+    )
+    return(whep_carry_access(empty, gridded_crops, grid_aez, propensity))
   }
   keys <- paste(scored$polity_code, scored$item_cbs_code, sep = "\r")
   agg <- rowsum(matrix(scored$w, ncol = 1L), group = keys, reorder = FALSE)
   parts <- strsplit(rownames(agg), "\r", fixed = TRUE)
-  tibble::tibble(
+  out <- tibble::tibble(
     polity_code = vapply(parts, `[[`, character(1L), 1L),
     item_cbs_code = as.integer(vapply(parts, `[[`, character(1L), 2L)),
     weight = as.numeric(agg[, 1L])
   ) |>
     dplyr::filter(.data$weight > 0)
+  whep_carry_access(out, gridded_crops, grid_aez, propensity)
 }
 
 # An AEZ grid on another lattice from the crops -- offset centres, rounded
@@ -1146,12 +1162,13 @@ gridded_fallow_weights <- function(
     !is.na(items) &
     !(items %in% grass_items)
   if (!any(keep)) {
-    return(tibble::tibble(
+    empty <- tibble::tibble(
       year = primary_prod[["year"]][0L],
       polity_code = primary_prod[["polity_code"]][0L],
       item_cbs_code = items[0L],
       harvested_ha = numeric()
-    ))
+    )
+    return(whep_carry_access(empty, primary_prod))
   }
   dt <- data.table::data.table(
     year = primary_prod[["year"]][keep],
@@ -1163,7 +1180,10 @@ gridded_fallow_weights <- function(
     .(harvested_ha = sum(value, na.rm = TRUE)),
     by = c("year", "polity_code", "item_cbs_code")
   ]
-  tibble::new_tibble(as.list(out), nrow = nrow(out))
+  whep_carry_access(
+    tibble::new_tibble(as.list(out), nrow = nrow(out)),
+    primary_prod
+  )
 }
 
 .read_cropgrids_land <- function(source = "cropgrids") {

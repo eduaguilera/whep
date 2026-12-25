@@ -101,7 +101,8 @@ build_grassland_land_extension <- function(
   held_years <- as.integer(attr(occupation, "held_years") %||% integer(0L))
   if (grassland_metric == "occupation") {
     out <- dplyr::mutate(occupation, method_grassland = "occupation") |>
-      .attach_polity_label_meta()
+      .attach_polity_label_meta() |>
+      whep_carry_access(occupation, data$primary_prod, data$landuse)
     attr(out, "held_years") <- held_years
     return(out)
   }
@@ -117,7 +118,13 @@ build_grassland_land_extension <- function(
     feed_intake,
     usable_grass_yield_dm_t_ha
   ) |>
-    .attach_polity_label_meta()
+    .attach_polity_label_meta() |>
+    whep_carry_access(
+      occupation,
+      feed_intake,
+      data$primary_prod,
+      data$landuse
+    )
   attr(out, "held_years") <- held_years
   out
 }
@@ -213,7 +220,8 @@ build_grassland_land_extension <- function(
     filter_years = !is.null(years),
     beyond_horizon = beyond_horizon,
     context = "LUH2 grassland (item_cbs_code 3000) in primary production"
-  )
+  ) |>
+    whep_carry_access(primary_prod)
 }
 
 # FAOSTAT "Permanent meadows and pastures" area (item 6655), filtered live from
@@ -261,7 +269,8 @@ build_grassland_land_extension <- function(
     filter_years = !is.null(years),
     beyond_horizon = beyond_horizon,
     context = "FAOSTAT permanent pasture (item 6655)"
-  )
+  ) |>
+    whep_carry_access(landuse)
 }
 
 .check_landuse_labels <- function(landuse) {
@@ -432,7 +441,8 @@ build_grassland_land_extension <- function(
       luh2_horizon_source = occupation[["luh2_horizon_source"]]
     ),
     nrow = n_occ
-  )
+  ) |>
+    whep_carry_access(occupation, feed_intake)
 }
 
 .check_usable_grass_yield <- function(usable_grass_yield_dm_t_ha) {

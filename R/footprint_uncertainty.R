@@ -150,9 +150,13 @@ footprint_sensitivity <- function(run_fn, extensions, options = list()) {
   mat_cap <- 0L
   has_rows <- logical(n_draw)
   template <- NULL
+  restricted_src <- if (.has_restricted_access(extensions)) extensions else NULL
 
   for (k in seq_len(n_draw)) {
     result <- run_fn(extensions * factors[, k])
+    if (is.null(restricted_src) && .has_restricted_access(result)) {
+      restricted_src <- result
+    }
     if (!is.data.frame(result) || !all(req_cols %in% names(result))) {
       .require_cols(result, req_cols, "run_fn output")
     }
@@ -203,7 +207,8 @@ footprint_sensitivity <- function(run_fn, extensions, options = list()) {
     } else {
       tibble::as_tibble(template)
     }
-    return(.fep_summarise_mat(empty_keys, matrix(numeric(), 0L, 0L), opt$probs))
+    out <- .fep_summarise_mat(empty_keys, matrix(numeric(), 0L, 0L), opt$probs)
+    return(whep_carry_access(out, restricted_src))
   }
   if (n_keys < mat_cap) {
     mat <- mat[seq_len(n_keys), , drop = FALSE]
@@ -211,7 +216,8 @@ footprint_sensitivity <- function(run_fn, extensions, options = list()) {
   if (!all(has_rows)) {
     mat <- mat[, has_rows, drop = FALSE]
   }
-  .fep_summarise_mat(key_tbl, mat, opt$probs)
+  out <- .fep_summarise_mat(key_tbl, mat, opt$probs)
+  whep_carry_access(out, restricted_src)
 }
 
 .fep_same_keys <- function(result, key_tbl, by) {

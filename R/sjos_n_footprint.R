@@ -107,16 +107,26 @@ build_sjos_n_footprint <- function(
     data$origin_classes,
     target_classes
   ) |>
-    .sjos_fp_exit_flows(entered)
+    .sjos_fp_exit_flows(entered) |>
+    whep_carry_access(
+      exceedance,
+      io,
+      flows,
+      data$origin_classes,
+      data$target_classes
+    )
   is_food <- !is.na(fp_all[["target_fd"]]) & fp_all[["target_fd"]] == "food"
+  fp_food <- vctrs::vec_slice(fp_all, is_food) |>
+    whep_carry_access(fp_all)
   out <- list(
     fp_all = fp_all,
-    fp_food = vctrs::vec_slice(fp_all, is_food)
+    fp_food = fp_food
   )
   if (is.null(target_classes)) {
     return(out)
   }
-  out$target_class_diag <- .sjos_fp_target_class_diag(out)
+  out$target_class_diag <- .sjos_fp_target_class_diag(out) |>
+    whep_carry_access(fp_all)
   .sjos_fp_warn_unclassified(out$fp_all)
   out
 }

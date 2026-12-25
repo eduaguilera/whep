@@ -118,13 +118,16 @@ build_n_exceedance_extension <- function(
   )
   if (legacy_area) {
     names(cols)[2L] <- "area_code"
-    return(tibble::new_tibble(cols, nrow = n_out))
+    return(whep_carry_access(
+      tibble::new_tibble(cols, nrow = n_out),
+      exceedance
+    ))
   }
   out <- tibble::new_tibble(cols, nrow = n_out)
   if (n_out > 0L) {
     .ensure_polity_key(out)
   }
-  out
+  whep_carry_access(out, exceedance)
 }
 
 .nex_validate_attribution <- function(x) {
