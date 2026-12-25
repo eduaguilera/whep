@@ -21,7 +21,12 @@
 #'     `reliability` (default [default_flag_reliability()]), flagging
 #'     inter-source conflicts whenever the maximum standardized pairwise
 #'     discrepancy exceeds `conflict_z`, and recording
-#'     `method_consolidation = "precision"`. Single-source cells pass through
+#'     `method_consolidation = "precision"`. Passing opt-in
+#'     `source_correlation` (for example [default_source_correlations()])
+#'     switches per-cell pooling to correlated generalized least squares so
+#'     derived vintages do not double-count shared information; the default
+#'     `NULL` assumes `rho = 0` and stays bit-for-bit identical to independent
+#'     pooling. Single-source cells pass through
 #'     their exact value unchanged. When `priority` is supplied, hard drop
 #'     (`rank >= drop_at`) still removes excluded sources before pooling; when
 #'     `measure$basis` is supplied, measure-demoted rows are excluded from a
@@ -211,6 +216,13 @@
 #'   (log-scale pooled or winning observation SD) and `conflict_flag` (logical
 #'   indicator of inter-source disagreement exceeding `conflict_z`). Default:
 #'   `FALSE`.
+#' @param source_correlation Optional pairwise error correlation specification
+#'   passed to [pool_sources_precision()] when `mode = "precision"` (and for
+#'   conflict evaluation when `include_uncertainty = TRUE`): `NULL` (default,
+#'   independent `rho = 0`), a data frame or tibble with columns `source_a`,
+#'   `source_b`, and `rho` (such as [default_source_correlations()]), or a list
+#'   of `(source_a, source_b, rho)` entries. Every `rho` must lie in
+#'   `[0, 0.99]` and imply a positive-definite correlation matrix.
 #'
 #' @return
 #'   A tibble with one consolidated row per (`.by`, `time_col`) cell, the
@@ -301,7 +313,8 @@ consolidate_sources <- function(
   mode = c("priority", "precision"),
   reliability = NULL,
   conflict_z = 3,
-  include_uncertainty = FALSE
+  include_uncertainty = FALSE,
+  source_correlation = NULL
 ) {
   cols <- list(
     value = rlang::as_name(rlang::enquo(value_col)),
@@ -334,7 +347,8 @@ consolidate_sources <- function(
     priority = priority,
     reliability = reliability,
     conflict_z = conflict_z,
-    include_uncertainty = include_uncertainty
+    include_uncertainty = include_uncertainty,
+    source_correlation = source_correlation
   )
   .cs_check_inputs(data, cols, measure, tie_break, mode, include_uncertainty)
 
@@ -362,7 +376,8 @@ consolidate_sources <- function(
       reliability = reliability,
       conflict_z = conflict_z,
       include_uncertainty = include_uncertainty,
-      verbose = verbose
+      verbose = verbose,
+      source_correlation = source_correlation
     )
     return(.cs_finalize(won, data, cell_keys, mode, include_uncertainty))
   }
@@ -380,7 +395,8 @@ consolidate_sources <- function(
       cell_keys = cell_keys,
       tie_break = tie_break,
       reliability = reliability,
-      conflict_z = conflict_z
+      conflict_z = conflict_z,
+      source_correlation = source_correlation
     )
   }
   .cs_finalize(won, data, cell_keys, mode, include_uncertainty)
@@ -495,7 +511,8 @@ consolidate_sources <- function(
   priority,
   reliability,
   conflict_z,
-  include_uncertainty
+  include_uncertainty,
+  source_correlation = NULL
 ) {
   if (!rlang::is_bool(include_uncertainty)) {
     cli::cli_abort(
@@ -518,6 +535,7 @@ consolidate_sources <- function(
     )
   }
   .cs_check_reliability(reliability, cols$source)
+  .cj4_parse_source_corr(source_correlation)
   invisible(NULL)
 }
 
@@ -1239,7 +1257,8 @@ consolidate_sources <- function(
   reliability,
   conflict_z,
   include_uncertainty,
-  verbose
+  verbose,
+  source_correlation = NULL
 ) {
   pool_work <- .cs_filter_measure_pool(work, cell_keys, cols$value)
   sd_spec <- .cs_resolve_pool_sd(
@@ -1252,7 +1271,12 @@ consolidate_sources <- function(
   pool_in <- sd_spec$work
   pool_in$.cs_row_sd <- sd_spec$row_sd
 
-  pooled <- .cs_call_pool_precision(pool_in, cols, sd_spec$options)
+  pooled <- .cs_call_pool_precision(
+    pool_in,
+    cols,
+    sd_spec$options,
+    source_correlation = source_correlation
+  )
 
   template <- .cs_select_template_rows(pool_in, cols, cell_keys)
   cell_counts <- .cs_count_cell_rows(pool_in, cell_keys)
@@ -1538,7 +1562,12 @@ consolidate_sources <- function(
   )
 }
 
-.cs_call_pool_precision <- function(pool_in, cols, options) {
+.cs_call_pool_precision <- function(
+  pool_in,
+  cols,
+  options,
+  source_correlation = NULL
+) {
   keep_cols <- unique(c(
     cols$by,
     cols$time,
@@ -1556,7 +1585,8 @@ consolidate_sources <- function(
     source_col = !!rlang::sym(cols$source),
     time_col = !!rlang::sym(cols$time),
     .by = cols$by,
-    options = options
+    options = options,
+    source_correlation = source_correlation
   )
 }
 
@@ -1567,7 +1597,8 @@ consolidate_sources <- function(
   cell_keys,
   tie_break,
   reliability,
-  conflict_z
+  conflict_z,
+  source_correlation = NULL
 ) {
   pool_work <- .cs_filter_measure_pool(work, cell_keys, cols$value)
   sd_spec <- .cs_resolve_pool_sd(
@@ -1577,7 +1608,12 @@ consolidate_sources <- function(
     reliability,
     conflict_z
   )
-  pooled <- .cs_call_pool_precision(sd_spec$work, cols, sd_spec$options)
+  pooled <- .cs_call_pool_precision(
+    sd_spec$work,
+    cols,
+    sd_spec$options,
+    source_correlation = source_correlation
+  )
 
   win_sd_spec <- .cs_resolve_pool_sd(
     won,
