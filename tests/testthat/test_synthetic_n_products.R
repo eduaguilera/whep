@@ -654,3 +654,399 @@ testthat::test_that("build_synthetic_n_products sums duplicate element rows, pre
   testthat::expect_equal(urea$n_unscaled_t, 10000 * 0.46)
   testthat::expect_equal(sum(out$n_t), 7950, tolerance = 1e-12)
 })
+
+testthat::test_that("aggregates guard and polity resolution cover buckets, fractional codes, char codes, and unmapped areas", {
+  # Aggregate buckets (901, 999), non-integer area_code (153.5), aggregate
+  # polity_code buckets (ROW, REUR), unmapped non-aggregate code (4999), and
+  # valid rows with mixed polity_code + character area_code.
+  prod_mix <- tibble::tribble(
+    ~polity_code,    ~area_code, ~product_code, ~element,           ~year, ~value,
+    "ROW-1850-2025", NA_real_,   4001L,         "Agricultural Use", 2020L, 50000,
+    "REUR-1850-2025", NA_real_,  4001L,         "Agricultural Use", 2020L, 40000,
+    NA_character_,   901,        4001L,         "Agricultural Use", 2020L, 30000,
+    NA_character_,   999,        4001L,         "Agricultural Use", 2020L, 20000,
+    NA_character_,   153.5,      4001L,         "Agricultural Use", 2020L, 10000,
+    NA_character_,   4999,       4001L,         "Agricultural Use", 2020L,  5000,
+    "ESP-1800-2025", NA_real_,   4001L,         "Agricultural Use", 2020L, 10000,
+    NA_character_,   68,         4003L,         "Agricultural Use", 2020L, 10000
+  )
+  tot_mix <- tibble::tribble(
+    ~polity_code,    ~area_code, ~year, ~total_n_t,
+    "ROW-1850-2025", NA_character_, 2020L, 9999,
+    NA_character_,   "999",         2020L, 8888,
+    NA_character_,   "4999",        2020L, 7777,
+    NA_character_,   "",            2020L, 6666,
+    NA_character_,   " 203 ",       2020L, 4600,
+    NA_character_,   "68",          2020L, 3350
+  )
+
+  out <- whep::build_synthetic_n_products(prod_mix, tot_mix)
+  audit <- attr(out, "audit_log")
+
+  testthat::expect_setequal(
+    out$polity_code,
+    c("ESP-1800-2025", "FRA-1919-2025")
+  )
+  testthat::expect_equal(sum(out$n_t), 4600 + 3350, tolerance = 1e-9)
+
+  agg_log <- audit[audit$action == "dropped_aggregate", ]
+  testthat::expect_true("aggregate polity_code bucket" %in% agg_log$reason)
+  testthat::expect_true(
+    "FAOSTAT aggregate or rollup area_code" %in% agg_log$reason
+  )
+  testthat::expect_true(all(c(901L, 999L) %in% agg_log$area_code))
+
+  unm_log <- audit[audit$action == "dropped_unmapped_area", ]
+  testthat::expect_true(4999L %in% unm_log$area_code)
+  testthat::expect_setequal(unique(unm_log$unit), c("t N", "t product"))
+
+  # Unparseable character area_code aborts loudly.
+  bad_ac <- tibble::tribble(
+    ~area_code, ~product_code, ~element,           ~year, ~value,
+    "NOT_NUM",  4001L,         "Agricultural Use", 2020L, 1000
+  )
+  testthat::expect_error(
+    whep::build_synthetic_n_products(bad_ac, tot_mix[5L, ]),
+    class = "whep_error_invalid_arg"
+  )
+})
+
+testthat::test_that("total_n column aliases, RFN filtering, snake_case elements, and unit/value guards work", {
+  prod_snake <- tibble::tribble(
+    ~polity_code,    ~year,       ~item_code, ~element,          ~unit,    ~value,
+    "ESP-1800-2025", 2020L,       4001L,      "agricultural_use", "tonne",  10000,
+    "ESP-1800-2025", 2020L,       4003L,      "production",       "tonnes",  8000,
+    "ESP-1800-2025", 2020L,       4003L,      "import_quantity",  "t",       4000,
+    "ESP-1800-2025", 2020L,       4003L,      "export_quantity",  "",        2000,
+    "ESP-1800-2025", 2020L,       4001L,      "import_value",     "USD",     9999,
+    "ESP-1800-2025", 2020L,       4001L,      "export_value",     "USD",     8888,
+    "ESP-1800-2025", 2020L,       4001L,      NA_character_,      NA,        7777,
+    "ESP-1800-2025", NA_integer_, 4001L,      "agricultural_use", "t",       5555,
+    "ESP-1800-2025", 2020L,       4001L,      "agricultural_use", "t",       NA_real_
+  )
+
+  # Alternative total_n value column names produce identical results.
+  alt_names <- c("synthetic_n_t", "n_t", "n_input_t", "value", "Value")
+  base_out <- whep::build_synthetic_n_products(
+    prod_snake,
+    tibble::tibble(
+      polity_code = "ESP-1800-2025",
+      year = 2020L,
+      total_n_t = 7950
+    )
+  )
+  testthat::expect_equal(nrow(base_out), 2L)
+  testthat::expect_equal(sum(base_out$n_t), 7950, tolerance = 1e-9)
+  testthat::expect_identical(
+    base_out$use_source[order(base_out$product_code)],
+    c("reported", "apparent_balance")
+  )
+  for (col_nm in alt_names) {
+    tot_alt <- tibble::tibble(polity_code = "ESP-1800-2025", year = 2020L)
+    tot_alt[[col_nm]] <- 7950
+    res_alt <- whep::build_synthetic_n_products(prod_snake, tot_alt)
+    testthat::expect_equal(res_alt$n_t, base_out$n_t, tolerance = 1e-12)
+  }
+
+  # FAOSTAT RFN layout filters to Agricultural Use and Nutrient nitrogen N only.
+  tot_rfn <- tibble::tribble(
+    ~polity_code,    ~Element,           ~Item,                         ~Year, ~Unit,    ~Value,
+    "ESP-1800-2025", "Agricultural Use", "Nutrient nitrogen N (total)", 2020L, "tonnes", 7950,
+    "ESP-1800-2025", "Production",       "Nutrient nitrogen N (total)", 2020L, "tonnes", 99999,
+    "ESP-1800-2025", "Agricultural Use", "Nutrient phosphate P2O5",     2020L, "tonnes", 50000,
+    "ESP-1800-2025", "Agricultural Use", "Nutrient nitrogen N (total)", NA_integer_, "t", 100
+  )
+  out_rfn <- whep::build_synthetic_n_products(prod_snake, tot_rfn)
+  testthat::expect_equal(sum(out_rfn$n_t), 7950, tolerance = 1e-9)
+
+  # Validation aborts: unknown element, missing cols, bad unit/Inf/negative, bad spike_k.
+  tot_ok <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    year = 2020L,
+    total_n_t = 1000
+  )
+  prod_ok <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    year = 2020L,
+    product_code = 4001L,
+    element = "agricultural_use",
+    value = 1000
+  )
+  testthat::expect_error(
+    whep::build_synthetic_n_products(
+      dplyr::mutate(prod_ok, element = "Stocks"),
+      tot_ok
+    ),
+    class = "whep_error_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::build_synthetic_n_products(
+      dplyr::select(prod_ok, -"product_code"),
+      tot_ok
+    ),
+    class = "whep_error_missing_column"
+  )
+  testthat::expect_error(
+    whep::build_synthetic_n_products(
+      prod_ok,
+      dplyr::select(tot_ok, -"polity_code")
+    ),
+    class = "whep_error_missing_column"
+  )
+  testthat::expect_error(
+    whep::build_synthetic_n_products(
+      prod_ok,
+      dplyr::select(tot_ok, -"total_n_t")
+    ),
+    class = "whep_error_missing_column"
+  )
+  testthat::expect_error(
+    whep::build_synthetic_n_products(
+      prod_ok,
+      dplyr::mutate(tot_ok, unit = "kg")
+    ),
+    class = "whep_error_invalid_unit"
+  )
+  testthat::expect_error(
+    whep::build_synthetic_n_products(
+      prod_ok,
+      dplyr::mutate(tot_ok, total_n_t = -1)
+    ),
+    class = "whep_error_negative_value"
+  )
+  testthat::expect_error(
+    whep::build_synthetic_n_products(
+      prod_ok,
+      dplyr::mutate(tot_ok, total_n_t = Inf)
+    ),
+    class = "whep_error_negative_value"
+  )
+  testthat::expect_error(
+    whep::build_synthetic_n_products(
+      dplyr::mutate(prod_ok, value = Inf),
+      tot_ok
+    ),
+    class = "whep_error_negative_value"
+  )
+  for (bad_k in list(-1, Inf, NA_real_, c(1.5, 2.0), "1.5")) {
+    testthat::expect_error(
+      whep::build_synthetic_n_products(prod_ok, tot_ok, spike_k = bad_k),
+      class = "whep_error_invalid_arg"
+    )
+  }
+})
+
+testthat::test_that("crosswalk validation covers all guards and custom crosswalk reconciliation", {
+  prod_ok <- tibble::tribble(
+    ~polity_code,    ~year, ~product_code, ~element,           ~value,
+    "ESP-1800-2025", 2020L, 4001L,         "Agricultural Use", 1000,
+    "ESP-1800-2025", 2020L, 4900L,         "Agricultural Use", 2000
+  )
+  tot_ok <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    year = 2020L,
+    total_n_t = 500
+  )
+
+  # Custom crosswalk with 0-N product (NA manner_product allowed when frac == 0).
+  cw_custom <- tibble::tribble(
+    ~product_code, ~product_name, ~manner_product, ~n_content_fraction, ~is_intermediate_feedstock,
+    4001L,         "Urea",        "Urea",          0.50,                FALSE,
+    4900L,         "Inert",       NA_character_,   0.00,                FALSE
+  )
+  out_cw <- whep::build_synthetic_n_products(
+    prod_ok,
+    tot_ok,
+    crosswalk = cw_custom
+  )
+  testthat::expect_identical(out_cw$product_code, 4001L)
+  testthat::expect_equal(out_cw$n_t, 500, tolerance = 1e-12)
+  testthat::expect_identical(out_cw$reconciliation_status, "exact")
+
+  # Malformed crosswalk variants abort with whep_error_invalid_crosswalk.
+  bad_cws <- list(
+    missing_col = dplyr::select(cw_custom, -"manner_product"),
+    na_code = dplyr::mutate(cw_custom, product_code = c(NA_integer_, 4900L)),
+    dup_code = dplyr::mutate(cw_custom, product_code = c(4001L, 4001L)),
+    na_interm = dplyr::mutate(
+      cw_custom,
+      is_intermediate_feedstock = c(NA, FALSE)
+    ),
+    neg_frac = dplyr::mutate(cw_custom, n_content_fraction = c(-0.1, 0)),
+    gt1_frac = dplyr::mutate(cw_custom, n_content_fraction = c(1.1, 0)),
+    inf_frac = dplyr::mutate(cw_custom, n_content_fraction = c(Inf, 0))
+  )
+  purrr::iwalk(bad_cws, function(cw, lbl) {
+    testthat::expect_error(
+      whep::build_synthetic_n_products(prod_ok, tot_ok, crosswalk = cw),
+      class = "whep_error_invalid_crosswalk",
+      label = lbl
+    )
+  })
+})
+
+testthat::test_that("guard edge cases: zero reported use, negative balance, zero total with detail, all-flagged spikes, and conservation check", {
+  # 1) Directly reported ag_use == 0 with positive imports does NOT derive
+  #    apparent balance; negative apparent balance clamps to 0; intermediate
+  #    with exports > production has apparent == 0 and is NOT logged as skipped.
+  prod_edges <- tibble::tribble(
+    ~polity_code,    ~year, ~product_code, ~element,           ~value,
+    "ESP-1800-2025", 2020L, 4001L,         "Agricultural Use",    0,
+    "ESP-1800-2025", 2020L, 4001L,         "Import quantity",  5000,
+    "FRA-1962-2025", 2020L, 4001L,         "Production",       1000,
+    "FRA-1962-2025", 2020L, 4001L,         "Export quantity",  5000,
+    "DEU-1990-2025", 2020L, 4007L,         "Production",       1000,
+    "DEU-1990-2025", 2020L, 4007L,         "Export quantity",  2000
+  )
+  tot_edges <- tibble::tribble(
+    ~polity_code,    ~year, ~total_n_t,
+    "ESP-1800-2025", 2020L, 1200,
+    "FRA-1962-2025", 2020L,  800,
+    "DEU-1990-2025", 2020L,  600
+  )
+  out_edges <- whep::build_synthetic_n_products(prod_edges, tot_edges)
+  testthat::expect_true(all(out_edges$product_name == "other_synthetic"))
+  testthat::expect_equal(
+    out_edges$n_t[match(tot_edges$polity_code, out_edges$polity_code)],
+    tot_edges$total_n_t,
+    tolerance = 1e-9
+  )
+  skip_rows <- dplyr::filter(
+    attr(out_edges, "audit_log"),
+    .data$action == "skipped_intermediate_balance"
+  )
+  testthat::expect_equal(nrow(skip_rows), 0L)
+
+  # 2) total_n_t == 0 WITH matching positive product detail scales down to 0
+  #    with NA product_share and conserves total_n_t == 0.
+  prod_pos <- tibble::tribble(
+    ~polity_code,    ~year, ~product_code, ~element,           ~value,
+    "ESP-1800-2025", 2020L, 4001L,         "Agricultural Use", 10000
+  )
+  tot_zero <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    year = 2020L,
+    total_n_t = 0
+  )
+  out_zero_match <- whep::build_synthetic_n_products(prod_pos, tot_zero)
+  testthat::expect_equal(out_zero_match$n_t, 0)
+  testthat::expect_equal(out_zero_match$scale_factor, 0)
+  testthat::expect_true(is.na(out_zero_match$product_share))
+  testthat::expect_identical(
+    out_zero_match$reconciliation_status,
+    "scaled_down"
+  )
+
+  # 3) Spike filter with spike_k < 1 flags every year -> .snp_clean_median()
+  #    returns NA -> falls back to other_synthetic while conserving mass.
+  prod_all_sp <- tibble::tribble(
+    ~polity_code,    ~year, ~product_code, ~element,           ~value,
+    "ESP-1800-2025", 2020L, 4001L,         "Agricultural Use", 1000,
+    "ESP-1800-2025", 2020L, 4001L,         "Import quantity",   100,
+    "ESP-1800-2025", 2021L, 4001L,         "Agricultural Use", 1000,
+    "ESP-1800-2025", 2021L, 4001L,         "Import quantity",   100
+  )
+  tot_2yr <- tibble::tribble(
+    ~polity_code,    ~year, ~total_n_t,
+    "ESP-1800-2025", 2020L, 500,
+    "ESP-1800-2025", 2021L, 700
+  )
+  out_all_sp <- whep::build_synthetic_n_products(
+    prod_all_sp,
+    tot_2yr,
+    spike_k = 0.5
+  )
+  testthat::expect_true(all(out_all_sp$product_name == "other_synthetic"))
+  testthat::expect_equal(out_all_sp$n_t, c(500, 700), tolerance = 1e-9)
+  testthat::expect_equal(
+    sum(attr(out_all_sp, "audit_log")$action == "spike_flagged"),
+    2L
+  )
+
+  # 4) Spike series containing an NA agricultural_use year (imports only) flags
+  #    only the spike year and derives apparent balance for the missing year.
+  prod_na_yr <- tibble::tribble(
+    ~polity_code,    ~year, ~product_code, ~element,           ~value,
+    "ESP-1800-2025", 2019L, 4001L,         "Import quantity",   200,
+    "ESP-1800-2025", 2020L, 4001L,         "Agricultural Use",  100,
+    "ESP-1800-2025", 2020L, 4001L,         "Import quantity",    10,
+    "ESP-1800-2025", 2021L, 4001L,         "Agricultural Use", 10000,
+    "ESP-1800-2025", 2021L, 4001L,         "Import quantity",    10
+  )
+  tot_3yr <- tibble::tribble(
+    ~polity_code,    ~year, ~total_n_t,
+    "ESP-1800-2025", 2019L, 92,
+    "ESP-1800-2025", 2020L, 46,
+    "ESP-1800-2025", 2021L, 46
+  )
+  out_na_yr <- whep::build_synthetic_n_products(prod_na_yr, tot_3yr)
+  testthat::expect_identical(
+    out_na_yr$use_source,
+    c("apparent_balance", "reported", "spike_replaced_median")
+  )
+  testthat::expect_identical(out_na_yr$spike_flagged, c(FALSE, FALSE, TRUE))
+  testthat::expect_equal(out_na_yr$n_t, c(92, 46, 46), tolerance = 1e-9)
+
+  # 5) Direct .snp_check_conservation() guard aborts on violated mass balance.
+  bad_reconciled <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    year = 2020L,
+    n_t = 999
+  )
+  testthat::expect_error(
+    whep:::.snp_check_conservation(
+      bad_reconciled,
+      tibble::tibble(
+        polity_code = "ESP-1800-2025",
+        year = 2020L,
+        total_n_t = 500
+      )
+    ),
+    class = "whep_error_mass_conservation"
+  )
+})
+
+testthat::test_that("total_n restricted provenance propagates and data.table inputs remain immutable", {
+  tag <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  prod_dt <- data.table::data.table(
+    polity_code = c("FRA-1962-2025", "ESP-1800-2025", "ESP-1800-2025"),
+    year = c(2020L, 2020L, 2020L),
+    product_code = c(4001L, 4003L, 4001L),
+    element = c("Agricultural Use", "Agricultural Use", "Agricultural Use"),
+    value = c(5000, 10000, 10000)
+  )
+  tot_dt <- data.table::data.table(
+    polity_code = c("FRA-1962-2025", "ESP-1800-2025"),
+    year = c(2020L, 2020L),
+    total_n_t = c(2300, 7950)
+  )
+  snap_dt <- serialize(list(prod_dt, tot_dt), NULL)
+
+  out_dt <- whep::build_synthetic_n_products(prod_dt, tot_dt)
+  testthat::expect_identical(serialize(list(prod_dt, tot_dt), NULL), snap_dt)
+  testthat::expect_null(attr(out_dt, ".internal.selfref", exact = TRUE))
+  testthat::expect_identical(
+    out_dt$polity_code,
+    c("ESP-1800-2025", "ESP-1800-2025", "FRA-1962-2025")
+  )
+
+  # Restricted provenance on total_n (populated and 0-row) propagates to out.
+  tot_res <- whep::whep_carry_access(tibble::as_tibble(tot_dt), tag)
+  out_res <- whep::build_synthetic_n_products(
+    tibble::as_tibble(prod_dt),
+    tot_res
+  )
+  testthat::expect_s3_class(out_res, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(out_res), "restricted")
+
+  tot_res_emp <- whep::whep_carry_access(tot_res[0L, ], tag)
+  out_res_emp <- whep::build_synthetic_n_products(
+    tibble::as_tibble(prod_dt),
+    tot_res_emp
+  )
+  testthat::expect_equal(nrow(out_res_emp), 0L)
+  testthat::expect_s3_class(out_res_emp, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(out_res_emp), "restricted")
+})
