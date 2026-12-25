@@ -735,3 +735,342 @@ test_that("diagnose_humification_cn_drift preserves ragged series order, restric
   expect_null(attr(res$summary, ".internal.selfref"))
   expect_null(attr(res$trajectories, ".internal.selfref"))
 })
+
+test_that("adjust_humification_for_cn recycles vectors, coerces integers, and clamps h_base outside bounds", {
+  out_vec <- whep::adjust_humification_for_cn(
+    h_base = c(0.2, 0.3, 0.4),
+    cn_ratio = c(60, 75, 90),
+    cn_ref = c(50, 75, 60),
+    sensitivity = c(-0.5, 1.0, 0.5),
+    response = "power"
+  )
+  exp_pow <- c(0.2 * (60 / 50)^(-0.5), 0.3, 0.4 * (90 / 60)^0.5)
+  expect_equal(out_vec$h_adjusted, exp_pow, tolerance = 1e-14)
+  expect_equal(out_vec$cn_rel_change, c(0.2, 0, 0.5), tolerance = 1e-14)
+  expect_false(any(out_vec$clamped))
+
+  out_int <- whep::adjust_humification_for_cn(
+    h_base = c(0L, 1L),
+    cn_ratio = c(60L, 70L),
+    cn_ref = 60L,
+    sensitivity = -1L,
+    response = "linear"
+  )
+  expect_type(out_int$h_base, "double")
+  expect_type(out_int$cn_ratio, "double")
+  expect_type(out_int$h_adjusted, "double")
+  expect_equal(out_int$h_adjusted, c(0, 1 - 10 / 60), tolerance = 1e-14)
+  expect_true(is.na(out_int$h_rel_change[[1L]]))
+
+  # h_base outside custom bounds is clamped even at sensitivity = 0 or identity
+  out_oob <- whep::adjust_humification_for_cn(
+    h_base = c(0.05, 0.60, 0.0),
+    cn_ratio = c(67, 67, 67),
+    cn_ref = 67,
+    sensitivity = 0,
+    bounds = c(0.1, 0.5)
+  )
+  expect_equal(out_oob$h_adjusted, c(0.1, 0.5, 0.1), tolerance = 1e-14)
+  expect_identical(out_oob$clamped, c(TRUE, TRUE, TRUE))
+  expect_equal(out_oob$h_rel_change[[1L]], 1, tolerance = 1e-14)
+  expect_true(is.na(out_oob$h_rel_change[[3L]]))
+
+  # Equal bounds [0.25, 0.25] are valid
+  out_eq <- whep::adjust_humification_for_cn(
+    h_base = c(0.25, 0.30),
+    cn_ratio = 67,
+    cn_ref = 67,
+    sensitivity = 0,
+    bounds = c(0.25, 0.25)
+  )
+  expect_equal(out_eq$h_adjusted, c(0.25, 0.25), tolerance = 1e-14)
+  expect_identical(out_eq$clamped, c(FALSE, TRUE))
+
+  # All zero-length inputs match non-empty schema types
+  out_all_empty <- whep::adjust_humification_for_cn(
+    h_base = numeric(),
+    cn_ratio = numeric(),
+    cn_ref = numeric(),
+    sensitivity = numeric()
+  )
+  expect_identical(nrow(out_all_empty), 0L)
+  expect_identical(
+    vapply(out_all_empty, typeof, character(1L)),
+    vapply(out_vec, typeof, character(1L))
+  )
+
+  # Additional bounds/type/length error paths
+  expect_error(
+    whep::adjust_humification_for_cn(
+      h_base = 0.25,
+      cn_ratio = 70,
+      cn_ref = 67,
+      sensitivity = -0.5,
+      bounds = c(0, 1.2)
+    ),
+    class = "whep_chc_invalid_bounds"
+  )
+  expect_error(
+    whep::adjust_humification_for_cn(
+      h_base = 0.25,
+      cn_ratio = 70,
+      cn_ref = 67,
+      sensitivity = -0.5,
+      bounds = c(0, NA_real_)
+    ),
+    class = "whep_chc_invalid_bounds"
+  )
+  expect_error(
+    whep::adjust_humification_for_cn(
+      h_base = 0.25,
+      cn_ratio = 70,
+      cn_ref = 67,
+      sensitivity = -0.5,
+      bounds = 0.5
+    ),
+    class = "whep_chc_invalid_bounds"
+  )
+  expect_error(
+    whep::adjust_humification_for_cn(
+      h_base = 0.25,
+      cn_ratio = 70,
+      cn_ref = c(60, 67),
+      sensitivity = c(-1, 0, 1)
+    ),
+    class = "whep_chc_length_mismatch"
+  )
+  expect_error(
+    whep::adjust_humification_for_cn(
+      h_base = 0.25,
+      cn_ratio = 70,
+      cn_ref = NaN,
+      sensitivity = -0.5
+    ),
+    class = "whep_chc_invalid_arg"
+  )
+  expect_error(
+    whep::adjust_humification_for_cn(
+      h_base = "0.25",
+      cn_ratio = 70,
+      cn_ref = 67,
+      sensitivity = -0.5
+    ),
+    class = "whep_chc_invalid_arg"
+  )
+})
+
+test_that("diagnose_humification_cn_drift handles 1-row panel, factor land_use, all spatial keys, and empty provenance", {
+  one_row <- tibble::tribble(
+    ~polity_code,    ~cell_id, ~cell, ~lon,  ~lat, ~land_use, ~year, ~c_input_t_ha, ~h_base, ~k_rate, ~cn_ratio, ~extra_note,
+    "ESP-1800-2025", 10L,      "c10", -3.75, 40.5, "natural", 2000L, 4.0,           0.25,    0.02,    70.0,      "drop_me"
+  )
+  one_row$land_use <- factor(one_row$land_use)
+
+  res1 <- whep::diagnose_humification_cn_drift(
+    soc_panel = one_row,
+    cn_ref = 65.0,
+    sensitivities = c(-0.5, 0),
+    response = "power",
+    init_soc = "shared_baseline"
+  )
+
+  expect_identical(nrow(res1$series), 2L)
+  expect_identical(nrow(res1$trajectories), 2L)
+  expect_type(res1$series$land_use, "character")
+  expect_type(res1$summary$land_use, "character")
+  expect_false("extra_note" %in% names(res1$series))
+  expect_true(all(
+    c("polity_code", "cell_id", "cell", "lon", "lat", "land_use") %in%
+      names(res1$series)
+  ))
+  expect_true(all(
+    c("polity_code", "cell_id", "cell", "lon", "lat", "land_use") %in%
+      names(res1$trajectories)
+  ))
+
+  # Exact 1-step conservation on single-row panel (n_tot == 1L path)
+  s_neg <- res1$series[res1$series$sensitivity == -0.5, ]
+  t_neg <- res1$trajectories[res1$trajectories$sensitivity == -0.5, ]
+  expect_identical(t_neg$dt_yr, 1)
+  expect_equal(
+    t_neg$soc_t_ha - s_neg$soc_init_t_ha,
+    t_neg$humified_c_t_ha - t_neg$mineralized_c_t_ha,
+    tolerance = 1e-12
+  )
+
+  # Empty panel preserves restricted provenance and exact column types/names
+  empty_r <- one_row[0L, ]
+  empty_r$land_use <- character()
+  empty_r$data_access <- character()
+  tag <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  empty_r <- whep::whep_carry_access(empty_r, tag)
+
+  res0 <- whep::diagnose_humification_cn_drift(empty_r)
+  expect_identical(names(res0$series), names(res1$series))
+  expect_identical(names(res0$summary), names(res1$summary))
+  expect_identical(names(res0$trajectories), names(res1$trajectories))
+  expect_identical(
+    vapply(res0$series, typeof, character(1L)),
+    vapply(res1$series, typeof, character(1L))
+  )
+  expect_identical(
+    vapply(res0$summary, typeof, character(1L)),
+    vapply(res1$summary, typeof, character(1L))
+  )
+  expect_identical(
+    vapply(res0$trajectories, typeof, character(1L)),
+    vapply(res1$trajectories, typeof, character(1L))
+  )
+  expect_identical(whep::whep_data_access(res0$series), "restricted")
+  expect_identical(whep::whep_data_access(res0$summary), "restricted")
+  expect_identical(whep::whep_data_access(res0$trajectories), "restricted")
+})
+
+test_that("diagnose_humification_cn_drift handles mid/terminal zero k_rate, varying soc_init, and summary NA aggregation", {
+  # Opening year has k_rate > 0, middle and final years have k_rate = 0
+  k0_panel <- tibble::tribble(
+    ~year, ~land_use, ~c_input_t_ha, ~h_base, ~k_rate, ~cn_ratio,
+    2000L, "natural", 4.0,           0.25,    0.02,    67.0,
+    2001L, "natural", 4.0,           0.25,    0.00,    70.0,
+    2003L, "natural", 4.0,           0.25,    0.00,    74.0
+  )
+  res_k0 <- whep::diagnose_humification_cn_drift(
+    k0_panel,
+    sensitivities = c(-1, 0),
+    response = "power"
+  )
+  tr_neg <- res_k0$trajectories[res_k0$trajectories$sensitivity == -1, ]
+  sr_neg <- res_k0$series[res_k0$series$sensitivity == -1, ]
+  expect_equal(tr_neg$mineralized_c_t_ha[2:3], c(0, 0), tolerance = 0)
+  expect_true(is.finite(tr_neg$soc_eq_t_ha[[1L]]))
+  expect_true(all(is.na(tr_neg$soc_eq_t_ha[2:3])))
+  expect_true(is.na(sr_neg$steady_state_t_ha))
+  expect_true(is.na(sr_neg$steady_state_ratio))
+  soc_prev <- c(sr_neg$soc_init_t_ha, tr_neg$soc_t_ha[-nrow(tr_neg)])
+  expect_equal(
+    tr_neg$soc_t_ha - soc_prev,
+    tr_neg$humified_c_t_ha * tr_neg$dt_yr - tr_neg$mineralized_c_t_ha,
+    tolerance = 1e-12
+  )
+
+  # Unsorted panel with varying soc_init_t_ha uses earliest-year opening stock
+  init_panel <- tibble::tribble(
+    ~year, ~land_use, ~c_input_t_ha, ~h_base, ~k_rate, ~cn_ratio, ~soc_init_t_ha,
+    2002L, "pasture", 3.0,           0.20,    0.02,    70.0,      999.0,
+    2000L, "pasture", 3.0,           0.20,    0.02,    65.0,      42.0,
+    2001L, "pasture", 3.0,           0.20,    0.02,    68.0,      555.0
+  )
+  res_init <- whep::diagnose_humification_cn_drift(
+    init_panel,
+    sensitivities = c(0, 0.5)
+  )
+  expect_equal(unique(res_init$series$soc_init_t_ha), 42.0, tolerance = 0)
+
+  # Multi-series summary aggregates finite series while ignoring NA pct/ratio
+  multi <- tibble::tribble(
+    ~cell_id, ~land_use, ~year, ~c_input_t_ha, ~h_base, ~k_rate, ~cn_ratio,
+    1L,       "natural", 2000L, 4.0,           0.25,    0.02,    60.0,
+    1L,       "natural", 2005L, 4.0,           0.25,    0.02,    72.0,
+    2L,       "natural", 2000L, 6.0,           0.30,    0.02,    60.0,
+    2L,       "natural", 2005L, 6.0,           0.30,    0.02,    90.0,
+    3L,       "natural", 2000L, 0.0,           0.25,    0.02,    60.0,
+    3L,       "natural", 2005L, 0.0,           0.25,    0.02,    75.0
+  )
+  res_m <- whep::diagnose_humification_cn_drift(
+    multi,
+    sensitivities = c(-2, 0),
+    response = "linear",
+    bounds = c(0.05, 0.50)
+  )
+  s_m <- res_m$series[res_m$series$sensitivity == -2, ]
+  u_m <- res_m$summary[res_m$summary$sensitivity == -2, ]
+  expect_identical(u_m$n_series, 3L)
+  expect_identical(u_m$n_clamped_rows, as.integer(sum(s_m$n_clamped)))
+  expect_true(u_m$n_clamped_rows >= 1L)
+  expect_equal(
+    u_m$mean_final_soc_diff_t_ha,
+    mean(s_m$final_soc_diff_t_ha),
+    tolerance = 1e-12
+  )
+  expect_equal(
+    u_m$median_final_soc_diff_t_ha,
+    stats::median(s_m$final_soc_diff_t_ha),
+    tolerance = 1e-12
+  )
+  expect_equal(
+    u_m$mean_final_soc_diff_pct,
+    mean(s_m$final_soc_diff_pct, na.rm = TRUE),
+    tolerance = 1e-12
+  )
+  expect_equal(
+    u_m$median_final_soc_diff_pct,
+    stats::median(s_m$final_soc_diff_pct, na.rm = TRUE),
+    tolerance = 1e-12
+  )
+  expect_equal(
+    u_m$mean_steady_state_ratio,
+    mean(s_m$steady_state_ratio, na.rm = TRUE),
+    tolerance = 1e-12
+  )
+})
+
+test_that("diagnose_humification_cn_drift obeys sensitivity monotonicity, preserves data.table inputs, and validates edge errors", {
+  yrs <- 1951L:1980L
+  panel_dt <- data.table::data.table(
+    polity_code = "ESP-1800-2025",
+    year = yrs,
+    land_use = "natural",
+    c_input_t_ha = 4.5,
+    h_base = 0.25,
+    k_rate = 0.02,
+    cn_ratio = seq(65, 78, length.out = length(yrs))
+  )
+  snap_dt <- serialize(panel_dt, NULL)
+
+  sens_grid <- c(-1, -0.5, 0, 0.5, 1)
+  for (resp in c("power", "linear")) {
+    res <- whep::diagnose_humification_cn_drift(
+      panel_dt,
+      sensitivities = sens_grid,
+      response = resp
+    )
+    expect_identical(res$series$sensitivity, sens_grid)
+    expect_true(all(diff(res$series$final_soc_t_ha) > 0))
+    expect_true(all(diff(res$series$cum_humified_c_t_ha) > 0))
+    expect_true(all(diff(res$series$steady_state_ratio) > 0))
+  }
+  expect_identical(serialize(panel_dt, NULL), snap_dt)
+
+  # Additional validation branches: non-char land_use, NA lon, Inf values
+  good <- tibble::tribble(
+    ~lon,  ~year, ~land_use, ~c_input_t_ha, ~h_base, ~k_rate, ~cn_ratio,
+    -3.75, 2000L, "natural", 4.0,           0.25,    0.02,    67.0
+  )
+  bad_lu_num <- good
+  bad_lu_num$land_use <- 1L
+  expect_error(
+    whep::diagnose_humification_cn_drift(bad_lu_num),
+    class = "whep_chc_invalid_panel"
+  )
+  bad_lon <- good
+  bad_lon$lon <- NA_real_
+  expect_error(
+    whep::diagnose_humification_cn_drift(bad_lon),
+    class = "whep_chc_invalid_panel"
+  )
+  bad_inf <- good
+  bad_inf$c_input_t_ha <- Inf
+  expect_error(
+    whep::diagnose_humification_cn_drift(bad_inf),
+    class = "whep_chc_invalid_panel"
+  )
+  expect_error(
+    whep::diagnose_humification_cn_drift(good, cn_ref = Inf),
+    class = "whep_chc_invalid_range"
+  )
+  expect_error(
+    whep::diagnose_humification_cn_drift(good, init_soc = "zero")
+  )
+})

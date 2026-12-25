@@ -775,3 +775,412 @@ test_that("multi-panel input-output builders load national destiny only once", {
   whep::plot_input_output_land_panel(example = TRUE)
   expect_equal(cnt$n, 1L)
 })
+
+.fixture_multiyear_nat_destiny <- function() {
+  tibble::tribble(
+    ~year, ~province_name, ~item,                 ~irrig_cat, ~box,                          ~origin,                       ~destiny,                      ~mg_n,
+    1980,  "Spain",        "Wheat and products",  "Rainfed",  "Cropland",                    "Synthetic",                   "Cropland",                    600,
+    1980,  "Spain",        "Wheat and products",  "Rainfed",  "Cropland",                    "Fixation",                    "Cropland",                    200,
+    1980,  "Spain",        "Wheat and products",  "Rainfed",  "Cropland",                    "Deposition",                  "Cropland",                    100,
+    1980,  "Spain",        "Manure",              "Rainfed",  "Cropland",                    "Livestock",                   "Cropland",                    150,
+    1980,  "Spain",        "Wheat and products",  "Rainfed",  "Cropland",                    "Cropland",                    "population_food",             250,
+    1980,  "Spain",        "Straw",               "Rainfed",  "Cropland",                    "Cropland",                    "livestock_rum",               120,
+    1980,  "Spain",        "Wheat and products",  "Rainfed",  "Cropland",                    "Cropland",                    "export",                      80,
+    1980,  "Spain",        "Grass",               NA,         "semi_natural_agroecosystems", "Fixation",                    "semi_natural_agroecosystems", 400,
+    1980,  "Spain",        "Grass",               NA,         "semi_natural_agroecosystems", "Deposition",                  "semi_natural_agroecosystems", 100,
+    1980,  "Spain",        "Grass",               NA,         "semi_natural_agroecosystems", "semi_natural_agroecosystems", "livestock_rum",               260,
+    1980,  "Spain",        "Soybeans",            NA,         NA,                            "Outside",                     "livestock_mono",              90,
+    1980,  "Spain",        "Bovine Meat",         NA,         NA,                            "Outside",                     "population_food",             40,
+    1980,  "Spain",        "Bovine Meat",         NA,         "Livestock",                   "Livestock",                   "population_food",             70,
+    1980,  "Spain",        "Pigmeat",             NA,         "Livestock",                   "Livestock",                   "population_food",             50,
+    1980,  "Sea",          "Fish",                NA,         NA,                            "Synthetic",                   "Cropland",                    9999,
+    1980,  NA_character_,  "Unknown",             NA,         NA,                            "Synthetic",                   "Cropland",                    9999,
+    2000,  "Spain",        "Wheat and products",  "Rainfed",  "Cropland",                    "Synthetic",                   "Cropland",                    800,
+    2000,  "Spain",        "Wheat and products",  "Rainfed",  "Cropland",                    "Fixation",                    "Cropland",                    250,
+    2000,  "Spain",        "Wheat and products",  "Rainfed",  "Cropland",                    "Deposition",                  "Cropland",                    120,
+    2000,  "Spain",        "Manure",              "Rainfed",  "Cropland",                    "Livestock",                   "Cropland",                    180,
+    2000,  "Spain",        "Wheat and products",  "Rainfed",  "Cropland",                    "Cropland",                    "population_food",             320,
+    2000,  "Spain",        "Straw",               "Rainfed",  "Cropland",                    "Cropland",                    "livestock_rum",               140,
+    2000,  "Spain",        "Wheat and products",  "Rainfed",  "Cropland",                    "Cropland",                    "export",                      100,
+    2000,  "Spain",        "Grass",               NA,         "semi_natural_agroecosystems", "Fixation",                    "semi_natural_agroecosystems", 450,
+    2000,  "Spain",        "Grass",               NA,         "semi_natural_agroecosystems", "Deposition",                  "semi_natural_agroecosystems", 110,
+    2000,  "Spain",        "Grass",               NA,         "semi_natural_agroecosystems", "semi_natural_agroecosystems", "livestock_rum",               290,
+    2000,  "Spain",        "Soybeans",            NA,         NA,                            "Outside",                     "livestock_mono",              120,
+    2000,  "Spain",        "Bovine Meat",         NA,         NA,                            "Outside",                     "population_food",             55,
+    2000,  "Spain",        "Bovine Meat",         NA,         "Livestock",                   "Livestock",                   "population_food",             85,
+    2000,  "Spain",        "Pigmeat",             NA,         "Livestock",                   "Livestock",                   "population_food",             75,
+    2020,  "Spain",        "Wheat and products",  "Rainfed",  "Cropland",                    "Synthetic",                   "Cropland",                    700,
+    2020,  "Spain",        "Wheat and products",  "Rainfed",  "Cropland",                    "Fixation",                    "Cropland",                    220,
+    2020,  "Spain",        "Wheat and products",  "Rainfed",  "Cropland",                    "Deposition",                  "Cropland",                    110,
+    2020,  "Spain",        "Manure",              "Rainfed",  "Cropland",                    "Livestock",                   "Cropland",                    160,
+    2020,  "Spain",        "Wheat and products",  "Rainfed",  "Cropland",                    "Cropland",                    "population_food",             300,
+    2020,  "Spain",        "Straw",               "Rainfed",  "Cropland",                    "Cropland",                    "livestock_rum",               130,
+    2020,  "Spain",        "Wheat and products",  "Rainfed",  "Cropland",                    "Cropland",                    "export",                      90,
+    2020,  "Spain",        "Grass",               NA,         "semi_natural_agroecosystems", "Fixation",                    "semi_natural_agroecosystems", 420,
+    2020,  "Spain",        "Grass",               NA,         "semi_natural_agroecosystems", "Deposition",                  "semi_natural_agroecosystems", 105,
+    2020,  "Spain",        "Grass",               NA,         "semi_natural_agroecosystems", "semi_natural_agroecosystems", "livestock_rum",               275,
+    2020,  "Spain",        "Soybeans",            NA,         NA,                            "Outside",                     "livestock_mono",              110,
+    2020,  "Spain",        "Bovine Meat",         NA,         NA,                            "Outside",                     "population_food",             50,
+    2020,  "Spain",        "Bovine Meat",         NA,         "Livestock",                   "Livestock",                   "population_food",             80,
+    2020,  "Spain",        "Pigmeat",             NA,         "Livestock",                   "Livestock",                   "population_food",             65
+  )
+}
+
+.fixture_n_balance_area <- function() {
+  tibble::tribble(
+    ~Year, ~LandUse,   ~Area_ygpit_ha,
+    1980,  "Cropland", 2000,
+    1980,  "Pasture",  1000,
+    1980,  "Forest",   500,
+    2000,  "Cropland", 2500,
+    2000,  "Pasture",  1200,
+    2000,  "Forest",   300,
+    2020,  "Cropland", 2200,
+    2020,  "Pasture",  1100,
+    2020,  "Forest",   700
+  )
+}
+
+.fixture_stock_prod_map <- function() {
+  tibble::tribble(
+    ~item_cbs,     ~Livestock_cat,
+    "Bovine Meat", "Cattle_meat",
+    "Pigmeat",     "Pigs"
+  )
+}
+
+test_that("all single-panel plot builders obey N mass balance, exclude Sea/NA, scale per_ha, and build cleanly", {
+  skip_if_not_installed("ggplot2")
+
+  fx <- .fixture_multiyear_nat_destiny()
+  nb <- .fixture_n_balance_area()
+  sp <- .fixture_stock_prod_map()
+
+  testthat::local_mocked_bindings(
+    create_n_nat_destiny = function(example = FALSE) fx,
+    whep_read_file = function(alias) {
+      if (identical(alias, "n_balance_ygpit_all")) nb else sp
+    }
+  )
+
+  # 1) Cropland & semi-natural (Gg N and kg N/ha)
+  p_crop_gg <- whep::plot_input_output("Cropland", per_ha = FALSE)
+  p_crop_ha <- whep::plot_input_output("Cropland", per_ha = TRUE)
+  p_sn_gg <- whep::plot_input_output(
+    "semi_natural_agroecosystems",
+    per_ha = FALSE
+  )
+  p_sn_ha <- whep::plot_input_output(
+    "semi_natural_agroecosystems",
+    per_ha = TRUE
+  )
+  # 2) Livestock & full agro-food system (Gg N and kg N/ha)
+  p_lv_gg <- whep::plot_input_output_livestock(per_ha = FALSE)
+  p_lv_ha <- whep::plot_input_output_livestock(per_ha = TRUE)
+  p_sys_gg <- whep::plot_input_output_system(per_ha = FALSE)
+  p_sys_ha <- whep::plot_input_output_system(per_ha = TRUE)
+
+  all_plots <- list(
+    p_crop_gg,
+    p_crop_ha,
+    p_sn_gg,
+    p_sn_ha,
+    p_lv_gg,
+    p_lv_ha,
+    p_sys_gg,
+    p_sys_ha
+  )
+  for (p in all_plots) {
+    built <- expect_no_warning(ggplot2::ggplot_build(p))
+    expect_gt(nrow(built$data[[1L]]), 0L)
+    # Signed N balance closes to zero in every year when inputs >= outputs
+    yr_sums <- p$data |>
+      dplyr::summarise(net = sum(.data$MgN), .by = "Year")
+    expect_equal(yr_sums$net, rep(0, nrow(yr_sums)), tolerance = 1e-11)
+  }
+
+  # Sea and NA province distractors (9999 MgN each) excluded from Cropland 1980
+  c1980_synth <- p_crop_gg$data |>
+    dplyr::filter(.data$Year == 1980, .data$Type == "Synthetic_fertilizer") |>
+    dplyr::pull("MgN")
+  expect_equal(c1980_synth, -0.6, tolerance = 1e-12)
+
+  # Exact per_ha scaling factor: (MgN * 1000 / area) / (MgN / 1000) == 1e6 / area
+  expect_equal(p_crop_ha$labels$y, "kg N/ha")
+  expect_equal(p_sn_ha$labels$y, "kg N/ha")
+  expect_equal(p_lv_ha$labels$y, "kg N/ha")
+  expect_equal(p_sys_ha$labels$y, "kg N/ha")
+
+  # Semi-natural uses Pasture + Forest area (1500 ha in 1980)
+  sn1980_gg <- p_sn_gg$data |>
+    dplyr::filter(.data$Year == 1980, .data$Type == "Fixation") |>
+    dplyr::pull("MgN")
+  sn1980_ha <- p_sn_ha$data |>
+    dplyr::filter(.data$Year == 1980, .data$Type == "Fixation") |>
+    dplyr::pull("MgN")
+  expect_equal(sn1980_ha, sn1980_gg * 1e6 / 1500, tolerance = 1e-11)
+
+  # Livestock & system share total agricultural area (3500 ha in 1980)
+  sys1980_gg <- p_sys_gg$data |>
+    dplyr::filter(.data$Year == 1980, .data$Type == "Synthetic_fertilizer") |>
+    dplyr::pull("MgN")
+  sys1980_ha <- p_sys_ha$data |>
+    dplyr::filter(.data$Year == 1980, .data$Type == "Synthetic_fertilizer") |>
+    dplyr::pull("MgN")
+  expect_equal(sys1980_ha, sys1980_gg * 1e6 / 3500, tolerance = 1e-11)
+
+  # Annotation labels and invalid system abort
+  expect_identical(
+    p_sn_gg$layers[[3L]]$aes_params$label,
+    "Semi-natural agroecosystems"
+  )
+  expect_identical(p_crop_gg$layers[[3L]]$aes_params$label, "Cropland")
+  expect_error(whep::plot_input_output(system = "Forest", example = TRUE))
+})
+
+test_that("multi-panel builders handle real per_ha, shared area reads, NULL fallback, and patchwork grobs", {
+  skip_if_not_installed("ggplot2")
+  skip_if_not_installed("patchwork")
+
+  fx <- .fixture_multiyear_nat_destiny()
+  nb <- .fixture_n_balance_area()
+  sp <- .fixture_stock_prod_map()
+  calls <- new.env(parent = emptyenv())
+  calls$dest <- 0L
+  calls$nb <- 0L
+  calls$sp <- 0L
+
+  testthat::local_mocked_bindings(
+    create_n_nat_destiny = function(example = FALSE) {
+      calls$dest <- calls$dest + 1L
+      fx
+    },
+    whep_read_file = function(alias) {
+      if (identical(alias, "n_balance_ygpit_all")) {
+        calls$nb <- calls$nb + 1L
+        nb
+      } else {
+        calls$sp <- calls$sp + 1L
+        sp
+      }
+    }
+  )
+
+  # Land panel per_ha = TRUE loads destiny & n_balance once each, applies labels
+  p_land_ha <- whep::plot_input_output_land_panel(per_ha = TRUE)
+  expect_identical(calls$dest, 1L)
+  expect_identical(calls$nb, 1L)
+  expect_identical(p_land_ha[[1L]]$labels$y, "kg N / ha cropland")
+  expect_identical(p_land_ha[[2L]]$labels$y, "kg N / ha semi-natural")
+  expect_identical(
+    p_land_ha$patches$annotation$caption,
+    "Each panel per hectare of its own land-use area."
+  )
+  expect_s3_class(
+    expect_no_warning(patchwork::patchworkGrob(p_land_ha)),
+    "gtable"
+  )
+
+  # Total panel per_ha = TRUE loads n_balance once (shared by livestock & system)
+  calls$dest <- 0L
+  calls$nb <- 0L
+  p_tot_ha <- whep::plot_input_output_total_panel(per_ha = TRUE)
+  expect_identical(calls$dest, 1L)
+  expect_identical(calls$nb, 1L)
+  expect_identical(p_tot_ha[[1L]]$labels$y, "kg N / ha total agri. land")
+  expect_identical(p_tot_ha[[2L]]$labels$y, "kg N / ha total agri. land")
+  expect_identical(
+    p_tot_ha$patches$annotation$caption,
+    "Both panels per hectare of total national agricultural land."
+  )
+  expect_s3_class(
+    expect_no_warning(patchwork::patchworkGrob(p_tot_ha)),
+    "gtable"
+  )
+
+  # Total panel per_ha = FALSE & four panel real-data path build cleanly
+  p_tot_gg <- whep::plot_input_output_total_panel(per_ha = FALSE)
+  expect_identical(p_tot_gg[[1L]]$labels$y, "Gg N")
+  expect_null(p_tot_gg$patches$annotation$caption)
+
+  calls$dest <- 0L
+  p_four <- whep::plot_input_output_four_panel(example = FALSE)
+  expect_identical(calls$dest, 1L)
+  expect_s3_class(
+    expect_no_warning(patchwork::patchworkGrob(p_four)),
+    "gtable"
+  )
+
+  # NULL n_balance falls back silently to Gg N with NULL caption
+  testthat::local_mocked_bindings(
+    whep_read_file = function(alias) {
+      if (identical(alias, "n_balance_ygpit_all")) NULL else sp
+    }
+  )
+  p_land_fb <- whep::plot_input_output_land_panel(per_ha = TRUE)
+  expect_identical(p_land_fb[[1L]]$labels$y, "Gg N")
+  expect_identical(p_land_fb[[2L]]$labels$y, "Gg N")
+  expect_null(p_land_fb$patches$annotation$caption)
+})
+
+test_that(".livestock_prod_type_map covers all ruminant/monogastric categories and fallback split", {
+  tag <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  all_cats <- whep::whep_carry_access(
+    tibble::tribble(
+      ~item_cbs,     ~Livestock_cat,
+      "Beef",        "Cattle_meat",
+      "Milk",        "Cattle_milk",
+      "GoatMeat",    "Goats",
+      "Mutton",      "Sheep",
+      "HorseMeat",   "Horses",
+      "MuleMeat",    "Donkeys_mules",
+      "Pork",        "Pigs",
+      "HogFat",      "Hogs",
+      "Chicken",     "Poultry",
+      "RabbitMeat",  "Rabbits",
+      "Honey",       "Bees",
+      "DuckMeat",    "Other_birds",
+      "DuckMeat",    "Other_birds",
+      "IgnoredItem", "Unknown_species"
+    ),
+    tag
+  )
+
+  mp <- whep:::.livestock_prod_type_map(all_cats)
+  expect_identical(nrow(mp), 12L)
+  expect_false("IgnoredItem" %in% mp$Item)
+  expect_identical(
+    sum(mp$prod_type == "Production_rum"),
+    6L
+  )
+  expect_identical(
+    sum(mp$prod_type == "Production_mono"),
+    6L
+  )
+  expect_identical(whep::whep_data_access(mp), "restricted")
+
+  # Unmapped livestock item defaults to Production_rum; provenance propagates
+  lv_df <- tibble::tribble(
+    ~Year, ~Origin,     ~Destiny,          ~Item,      ~MgN,
+    2000,  "Livestock", "population_food", "DuckMeat", 30,
+    2000,  "Livestock", "population_food", "Unmapped", 45
+  )
+  sp <- whep:::.livestock_production_split(lv_df, mp)
+  expect_equal(sp$MgN[sp$Type == "Production_mono"], 30)
+  expect_equal(sp$MgN[sp$Type == "Production_rum"], 45)
+  expect_identical(whep::whep_data_access(sp), "restricted")
+
+  # Empty matching rows return 0-row tibble with carried provenance
+  sp0 <- whep:::.livestock_production_split(lv_df[0L, ], mp)
+  expect_identical(nrow(sp0), 0L)
+  expect_identical(whep::whep_data_access(sp0), "restricted")
+})
+
+test_that("fast rowsum path and data.table fallback path match with restricted provenance", {
+  tag <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  fx_dbl <- whep::whep_carry_access(
+    tibble::tribble(
+      ~Year, ~Province_name, ~Item,   ~Origin,                       ~Destiny,          ~MgN,
+      2000L, "Spain",        "Wheat", "Synthetic",                   "Cropland",        800,
+      2000L, "Spain",        "Wheat", "Fixation",                    "Cropland",        200,
+      2000L, "Spain",        "Wheat", "Cropland",                    "population_food", 300,
+      2000L, "Spain",        "Straw", "Cropland",                    "livestock_rum",   100,
+      2000L, "Spain",        "Grass", "semi_natural_agroecosystems", "livestock_rum",   90,
+      2000L, "Spain",        "Soy",   "Outside",                     "livestock_mono",  40,
+      2000L, "Spain",        "Beef",  "Outside",                     "population_food", 30,
+      2000L, "Spain",        "Beef",  "Livestock",                   "population_food", 50,
+      2000L, "Spain",        "Manure","Livestock",                   "Cropland",        70,
+      2000L, "Spain",        "Wheat", "Cropland",                    "export",          60
+    ),
+    tag
+  )
+  # Integer MgN forces the data.table fallback in every helper
+  fx_int <- fx_dbl
+  fx_int$MgN <- as.integer(fx_int$MgN)
+
+  helpers <- list(
+    si = function(d) whep:::.system_inputs(d, "Cropland"),
+    sp = function(d) whep:::.system_production(d, "Cropland"),
+    lfi = whep:::.livestock_feed_inputs,
+    lp = whep:::.livestock_production,
+    lm = whep:::.livestock_manure_output,
+    lfo = whep:::.livestock_feed_by_origin,
+    sli = whep:::.system_level_inputs,
+    slu = whep:::.system_level_uses,
+    imp = function(d) whep:::.import_use(d, "population_food", "Food_import")
+  )
+  for (nm in names(helpers)) {
+    res_dbl <- helpers[[nm]](fx_dbl)
+    res_int <- helpers[[nm]](fx_int)
+    expect_equal(res_int, res_dbl, ignore_attr = FALSE, tolerance = 1e-12)
+    expect_identical(whep::whep_data_access(res_dbl), "restricted")
+    expect_identical(whep::whep_data_access(res_int), "restricted")
+  }
+
+  # .io_rowsum_year_code returns NULL on fractional years or huge span
+  expect_null(
+    whep:::.io_rowsum_year_code(c(2000.5, 2001.5), c(1L, 1L), "A", c(1, 2))
+  )
+  expect_null(
+    whep:::.io_rowsum_year_code(c(1, 200000), c(1L, 1L), "A", c(1, 2))
+  )
+
+  # .get_area_national fast path vs integer fallback & .system_landuse
+  nb_dbl <- whep::whep_carry_access(.fixture_n_balance_area(), tag)
+  nb_int <- nb_dbl
+  nb_int$Area_ygpit_ha <- as.integer(nb_int$Area_ygpit_ha)
+  expect_equal(
+    whep:::.get_area_national(nb_int, "Cropland"),
+    whep:::.get_area_national(nb_dbl, "Cropland")
+  )
+  expect_equal(
+    whep:::.get_area_national(nb_int, NULL),
+    whep:::.get_area_national(nb_dbl, NULL)
+  )
+  expect_identical(
+    whep::whep_data_access(whep:::.get_area_national(nb_dbl, NULL)),
+    "restricted"
+  )
+  expect_identical(whep:::.system_landuse(NULL, "Cropland"), "Cropland")
+  expect_setequal(
+    whep:::.system_landuse(nb_dbl, "semi_natural_agroecosystems"),
+    c("Pasture", "Forest")
+  )
+
+  # .surplus_from_totals empty inputs & fallback provenance propagation
+  empty_t <- tibble::tibble(
+    Year = integer(),
+    Type = character(),
+    MgN = integer()
+  )
+  uses_r <- whep::whep_carry_access(
+    tibble::tibble(Year = c(2000L, 2001L), Type = "Food", MgN = c(10L, 20L)),
+    tag
+  )
+  sur_pos <- whep:::.surplus_from_totals(empty_t, uses_r, positive_only = TRUE)
+  sur_neg <- whep:::.surplus_from_totals(empty_t, uses_r, positive_only = FALSE)
+  expect_equal(sur_pos$MgN, c(0, 0))
+  expect_equal(sur_neg$MgN, c(-10, -20))
+  expect_identical(whep::whep_data_access(sur_pos), "restricted")
+  expect_identical(
+    nrow(whep:::.surplus_from_totals(empty_t, empty_t, positive_only = TRUE)),
+    0L
+  )
+
+  # Single-panel check_installed guards
+  record <- new.env(parent = emptyenv())
+  .stub_check_installed_io(record)
+  for (fn in list(
+    function() whep::plot_input_output(example = TRUE),
+    function() whep::plot_input_output_livestock(example = TRUE),
+    function() whep::plot_input_output_system(example = TRUE)
+  )) {
+    record$pkg <- NULL
+    expect_error(fn(), class = "whep_test_stub_guard")
+    expect_identical(record$pkg, "ggplot2")
+  }
+})

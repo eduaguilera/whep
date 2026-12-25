@@ -479,3 +479,427 @@ testthat::test_that("footprint_balance preserves caller dt immutability, provena
   testthat::expect_identical(nrow(tr_2015), 1L)
   testthat::expect_equal(tr_2015$value, 12)
 })
+
+testthat::test_that("land balance solves multi-hop transit, mixed supply pools, cycles, self-trade, and zero-trade", {
+  # 1) 3-polity transit chain: A -> B -> C (B produces 0, re-exports half)
+  prod_chain <- tibble::tribble(
+    ~polity_code,    ~item_cbs_code, ~value,
+    "ESP-1800-2025", 10L,            100,
+    "FRA-1919-2025", 10L,            0,
+    "DEU-1990-2025", 10L,            0
+  )
+  trade_chain <- tibble::tribble(
+    ~polity_code,    ~partner_polity_code, ~item_cbs_code, ~value,
+    "ESP-1800-2025", "FRA-1919-2025",      10L,            40,
+    "FRA-1919-2025", "DEU-1990-2025",      10L,            20
+  )
+  ext_chain <- tibble::tribble(
+    ~polity_code,    ~item_cbs_code, ~value,
+    "ESP-1800-2025", 10L,            50
+  )
+  fp_chain <- whep::compute_footprint_balance(
+    prod_chain,
+    trade_chain,
+    ext_chain
+  )
+  vals_chain <- fp_chain$value[match(
+    c("ESP-1800-2025", "FRA-1919-2025", "DEU-1990-2025"),
+    fp_chain$polity_code
+  )]
+  testthat::expect_equal(vals_chain, c(30, 10, 10), tolerance = 1e-12)
+  testthat::expect_equal(sum(fp_chain$value), 50, tolerance = 1e-12)
+
+  # 2) Mixed domestic + imported supply pool (blended intensity s_B = 0.75)
+  prod_mix <- tibble::tribble(
+    ~polity_code,    ~item_cbs_code, ~value,
+    "ESP-1800-2025", 10L,            100,
+    "FRA-1919-2025", 10L,            50
+  )
+  trade_mix <- tibble::tribble(
+    ~polity_code,    ~partner_polity_code, ~item_cbs_code, ~value,
+    "ESP-1800-2025", "FRA-1919-2025",      10L,            50,
+    "FRA-1919-2025", "DEU-1990-2025",      10L,            20
+  )
+  ext_mix <- tibble::tribble(
+    ~polity_code,    ~item_cbs_code, ~value,
+    "ESP-1800-2025", 10L,            100,
+    "FRA-1919-2025", 10L,            25
+  )
+  fp_mix <- whep::compute_footprint_balance(prod_mix, trade_mix, ext_mix)
+  vals_mix <- fp_mix$value[match(
+    c("ESP-1800-2025", "FRA-1919-2025", "DEU-1990-2025"),
+    fp_mix$polity_code
+  )]
+  testthat::expect_equal(vals_mix, c(50, 60, 15), tolerance = 1e-12)
+  testthat::expect_equal(sum(fp_mix$value), 125, tolerance = 1e-12)
+
+  # 3) Bilateral trade cycle A <-> B: s_A = 11/9, s_B = 16/9, exact sum = 300
+  prod_cyc <- tibble::tribble(
+    ~polity_code,    ~item_cbs_code, ~value,
+    "ESP-1800-2025", 10L,            100,
+    "FRA-1919-2025", 10L,            100
+  )
+  trade_cyc <- tibble::tribble(
+    ~polity_code,    ~partner_polity_code, ~item_cbs_code, ~value,
+    "ESP-1800-2025", "FRA-1919-2025",      10L,            40,
+    "FRA-1919-2025", "ESP-1800-2025",      10L,            40
+  )
+  ext_cyc <- tibble::tribble(
+    ~polity_code,    ~item_cbs_code, ~value,
+    "ESP-1800-2025", 10L,            100,
+    "FRA-1919-2025", 10L,            200
+  )
+  fp_cyc <- whep::compute_footprint_balance(prod_cyc, trade_cyc, ext_cyc)
+  vals_cyc <- fp_cyc$value[match(
+    c("ESP-1800-2025", "FRA-1919-2025"),
+    fp_cyc$polity_code
+  )]
+  testthat::expect_equal(
+    vals_cyc,
+    c(100 * 11 / 9, 100 * 16 / 9),
+    tolerance = 1e-11
+  )
+  testthat::expect_equal(sum(fp_cyc$value), 300, tolerance = 1e-11)
+
+  # 4) Self-trade with positive production cancels cleanly
+  trade_self <- tibble::tribble(
+    ~polity_code,    ~partner_polity_code, ~item_cbs_code, ~value,
+    "ESP-1800-2025", "ESP-1800-2025",      10L,            40
+  )
+  fp_self <- whep::compute_footprint_balance(
+    prod_chain[1L, ],
+    trade_self,
+    ext_chain
+  )
+  testthat::expect_equal(fp_self$value, 50, tolerance = 1e-12)
+
+  # 5) Zero-trade fast path returns domestic direct land unchanged
+  empty_trade <- trade_chain[0L, ]
+  fp_notrade <- whep::compute_footprint_balance(prod_cyc, empty_trade, ext_cyc)
+  vals_nt <- fp_notrade$value[match(
+    c("ESP-1800-2025", "FRA-1919-2025"),
+    fp_notrade$polity_code
+  )]
+  testthat::expect_equal(vals_nt, c(100, 200), tolerance = 1e-12)
+
+  # 6) Singular zero-production pure re-export cycle hits regularization cleanly
+  prod_zero <- tibble::tribble(
+    ~polity_code,    ~item_cbs_code, ~value,
+    "ESP-1800-2025", 10L,            0,
+    "FRA-1919-2025", 10L,            0
+  )
+  ext_zero <- tibble::tribble(
+    ~polity_code,    ~item_cbs_code, ~value,
+    "ESP-1800-2025", 10L,            0,
+    "FRA-1919-2025", 10L,            0
+  )
+  fp_sing <- whep::compute_footprint_balance(prod_zero, trade_cyc, ext_zero)
+  testthat::expect_identical(nrow(fp_sing), 0L)
+})
+
+testthat::test_that("land balance conserves per-item multi-item land, sums duplicates, and rejects bad inputs", {
+  prod <- tibble::tribble(
+    ~polity_code,    ~item_cbs_code, ~value,
+    "ESP-1800-2025", 10L,            60,
+    "ESP-1800-2025", 10L,            40,
+    "FRA-1919-2025", 20L,            80,
+    "ESP-1800-2025", 30L,            50
+  )
+  trade <- tibble::tribble(
+    ~polity_code,    ~partner_polity_code, ~item_cbs_code, ~value,
+    "ESP-1800-2025", "FRA-1919-2025",      10L,            25,
+    "ESP-1800-2025", "FRA-1919-2025",      10L,            15,
+    "FRA-1919-2025", "ESP-1800-2025",      20L,            20
+  )
+  ext <- tibble::tribble(
+    ~polity_code,    ~item_cbs_code, ~value,
+    "ESP-1800-2025", 10L,            30,
+    "ESP-1800-2025", 10L,            20,
+    "FRA-1919-2025", 20L,            40,
+    "ESP-1800-2025", 30L,            0
+  )
+
+  fp <- whep::compute_footprint_balance(prod, trade, ext)
+  testthat::expect_false(30L %in% fp$item_cbs_code)
+  by_item <- fp |>
+    dplyr::summarise(total = sum(.data$value), .by = "item_cbs_code") |>
+    dplyr::arrange(.data$item_cbs_code)
+  testthat::expect_identical(by_item$item_cbs_code, c(10L, 20L))
+  testthat::expect_equal(by_item$total, c(50, 40), tolerance = 1e-12)
+
+  # All-zero non-empty inputs and all-NA polity inputs return empty with access
+  tag <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  z_prod <- whep::whep_carry_access(
+    tibble::tibble(
+      polity_code = "ESP-1800-2025",
+      item_cbs_code = 10L,
+      value = 0
+    ),
+    tag
+  )
+  z_tr <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    partner_polity_code = "FRA-1919-2025",
+    item_cbs_code = 10L,
+    value = 0
+  )
+  z_ext <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 10L,
+    value = 0
+  )
+  fp_z <- whep::compute_footprint_balance(z_prod, z_tr, z_ext)
+  testthat::expect_identical(nrow(fp_z), 0L)
+  testthat::expect_true(inherits(fp_z, "whep_restricted_tbl"))
+
+  na_pol_prod <- tibble::tibble(
+    polity_code = NA_character_,
+    item_cbs_code = 10L,
+    value = 10
+  )
+  testthat::expect_error(
+    whep::compute_footprint_balance(
+      na_pol_prod,
+      z_tr[0L, ],
+      z_ext[0L, ]
+    ),
+    class = "whep_missing_polity_key"
+  )
+
+  na_pol_tr <- tibble::tibble(
+    polity_code = NA_character_,
+    partner_polity_code = NA_character_,
+    item_cbs_code = 10L,
+    value = 10
+  )
+  fp_na_tr <- whep::compute_footprint_balance(
+    z_prod[0L, ],
+    na_pol_tr,
+    z_ext[0L, ]
+  )
+  testthat::expect_identical(nrow(fp_na_tr), 0L)
+
+  # Validation aborts: non-data.frame, missing trade cols, non-finite prod/trade
+  inp <- .balance_inputs()
+  testthat::expect_error(
+    whep::compute_footprint_balance(list(), inp$trade, inp$extension),
+    "data frame"
+  )
+  testthat::expect_error(
+    whep::compute_footprint_balance(inp$production, list(), inp$extension),
+    "data frame"
+  )
+  testthat::expect_error(
+    whep::compute_footprint_balance(inp$production, inp$trade, list()),
+    "data frame"
+  )
+  bad_prod <- inp$production
+  bad_prod$value[[1L]] <- Inf
+  testthat::expect_error(
+    whep::compute_footprint_balance(bad_prod, inp$trade, inp$extension),
+    "finite"
+  )
+  bad_trade <- inp$trade
+  bad_trade$value[[1L]] <- NaN
+  testthat::expect_error(
+    whep::compute_footprint_balance(inp$production, bad_trade, inp$extension),
+    "finite"
+  )
+  bad_ft <- tibble::tibble(
+    from_polity_code = "ESP-1800-2025",
+    item_cbs_code = 10L,
+    value = 5
+  )
+  testthat::expect_error(
+    whep::compute_footprint_balance(inp$production, bad_ft, inp$extension),
+    "missing column"
+  )
+})
+
+testthat::test_that("compare_footprint_methods satisfies symmetry, duplicate summation, zero/NA rules, and empty-side handling", {
+  a <- tibble::tribble(
+    ~polity_code,    ~item_cbs_code, ~value,
+    "ESP-1800-2025", 10,             15,
+    "ESP-1800-2025", 10,             15,
+    "FRA-1919-2025", 10,             0,
+    "DEU-1990-2025", 10,             NA_real_
+  )
+  b <- tibble::tribble(
+    ~polity_code,    ~item_cbs_code, ~value,
+    "ESP-1800-2025", 10L,            20,
+    "FRA-1919-2025", 10L,            0,
+    "DEU-1990-2025", 10L,            12
+  )
+
+  cmp_ab <- whep::compare_footprint_methods(a, b)
+  cmp_ba <- whep::compare_footprint_methods(b, a)
+
+  testthat::expect_identical(cmp_ab$polity_code, cmp_ba$polity_code)
+  testthat::expect_equal(cmp_ab$abs_diff, cmp_ba$abs_diff, tolerance = 0)
+  testthat::expect_equal(cmp_ab$rel_diff, cmp_ba$rel_diff, tolerance = 0)
+  testthat::expect_equal(cmp_ab$value_a, cmp_ba$value_b, tolerance = 0)
+
+  # Descending abs_diff with NA sorted last
+  testthat::expect_identical(
+    cmp_ab$polity_code,
+    c("ESP-1800-2025", "FRA-1919-2025", "DEU-1990-2025")
+  )
+  testthat::expect_equal(cmp_ab$value_a[[1L]], 30)
+  testthat::expect_equal(cmp_ab$abs_diff[[1L]], 10)
+  testthat::expect_equal(cmp_ab$rel_diff[[1L]], 10 / 30, tolerance = 1e-14)
+  testthat::expect_equal(cmp_ab$abs_diff[[2L]], 0)
+  testthat::expect_true(is.na(cmp_ab$rel_diff[[2L]]))
+  testthat::expect_true(is.na(cmp_ab$abs_diff[[3L]]))
+
+  # Empty method_a vs non-empty method_b
+  empty_a <- b[0L, ]
+  cmp_one <- whep::compare_footprint_methods(empty_a, b[1L, ])
+  testthat::expect_identical(nrow(cmp_one), 1L)
+  testthat::expect_equal(cmp_one$value_a, 0)
+  testthat::expect_equal(cmp_one$value_b, 20)
+  testthat::expect_equal(cmp_one$abs_diff, 20)
+  testthat::expect_equal(cmp_one$rel_diff, 1)
+
+  # Validation aborts
+  testthat::expect_error(
+    whep::compare_footprint_methods(list(), b),
+    "data frame"
+  )
+  testthat::expect_error(
+    whep::compare_footprint_methods(a, tibble::tibble(polity_code = "ESP")),
+    "missing column"
+  )
+})
+
+testthat::test_that("melt_bilateral_trade handles empty, diagonal-only, NA, 0x0, and non-matrix entries", {
+  tag <- whep::whep_carry_access(
+    tibble::tibble(x = 1, data_access = "restricted")
+  )
+  bt_empty <- whep::whep_carry_access(
+    tibble::tibble(
+      year = integer(),
+      item_cbs_code = integer(),
+      bilateral_trade = list()
+    ),
+    tag
+  )
+  out_empty <- whep::melt_bilateral_trade(bt_empty)
+  testthat::expect_identical(nrow(out_empty), 0L)
+  testthat::expect_true(inherits(out_empty, "whep_restricted_tbl"))
+
+  pols <- c("ESP-1800-2025", "FRA-1919-2025")
+  m_diag_only <- matrix(c(10, 0, 0, 20), nrow = 2, dimnames = list(pols, pols))
+  m_mixed <- matrix(
+    c(99, 15, NA_real_, 88),
+    nrow = 2,
+    dimnames = list(pols, pols)
+  )
+  df_mat <- as.data.frame(
+    matrix(c(0, 0, 7, 0), nrow = 2, dimnames = list(pols, pols))
+  )
+  m_0x0 <- matrix(numeric(), 0, 0)
+
+  bt_cases <- tibble::tibble(
+    year = c(2010L, 2011L, 2012L, 2013L),
+    item_cbs_code = c(10L, 20L, 30L, 40L),
+    bilateral_trade = list(m_diag_only, m_mixed, df_mat, m_0x0)
+  )
+  out <- whep::melt_bilateral_trade(bt_cases)
+  testthat::expect_identical(nrow(out), 2L)
+  testthat::expect_identical(out$year, c(2011L, 2012L))
+  testthat::expect_identical(
+    out$polity_code,
+    c("FRA-1919-2025", "ESP-1800-2025")
+  )
+  testthat::expect_identical(
+    out$partner_polity_code,
+    c("ESP-1800-2025", "FRA-1919-2025")
+  )
+  testthat::expect_equal(out$value, c(15, 7))
+})
+
+testthat::test_that("build_land_balance_footprint assembles mocked extension, production, and trade end to end", {
+  pols <- c("ESP-1800-2025", "FRA-1919-2025")
+  m_crop <- matrix(c(0, 0, 40, 0), nrow = 2, dimnames = list(pols, pols))
+
+  testthat::local_mocked_bindings(
+    build_grassland_land_extension = function(source, grassland_metric) {
+      tibble::tribble(
+        ~year, ~polity_code,    ~item_cbs_code, ~impact_u,
+        2015L, "ESP-1800-2025", 3000L,          80,
+        2015L, "FRA-1919-2025", 3002L,          30,
+        2014L, "ESP-1800-2025", 3000L,          999
+      )
+    },
+    build_fao_arable_fallow_extension = function(
+      temporary_grassland,
+      temp_grassland_basis,
+      unsupported_target
+    ) {
+      tibble::tribble(
+        ~year, ~polity_code,    ~item_cbs_code, ~impact_u,
+        2015L, "ESP-1800-2025", 2511L,          50,
+        2014L, "ESP-1800-2025", 2511L,          999
+      )
+    },
+    get_primary_production = function() {
+      tibble::tribble(
+        ~year, ~polity_code,    ~item_cbs_code, ~unit,    ~value,
+        2015L, "ESP-1800-2025", 2511L,          "tonnes", 60,
+        2015L, "ESP-1800-2025", 2511L,          "tonnes", 40,
+        2015L, "ESP-1800-2025", 2511L,          "ha",     999,
+        2015L, "ESP-1800-2025", NA_integer_,    "tonnes", 999,
+        2015L, "ESP-1800-2025", 3000L,          "tonnes", 999,
+        2015L, "ESP-1800-2025", 2511L,          "tonnes", 0,
+        2014L, "ESP-1800-2025", 2511L,          "tonnes", 999
+      )
+    },
+    get_bilateral_trade = function() {
+      tibble::tibble(
+        year = c(2015L, 2014L),
+        item_cbs_code = c(2511L, 2511L),
+        bilateral_trade = list(m_crop, m_crop)
+      )
+    }
+  )
+
+  # Direct check of .land_balance_production() filters and grass DM derivation
+  ext_2015 <- whep:::.land_balance_extension(2015L)
+  prod_2015 <- whep:::.land_balance_production(2015L, ext_2015)
+  testthat::expect_equal(
+    prod_2015$value[prod_2015$item_cbs_code == 2511L],
+    100
+  )
+  testthat::expect_equal(
+    prod_2015$value[prod_2015$item_cbs_code == 3000L],
+    80 * 2.06,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    prod_2015$value[prod_2015$item_cbs_code == 3002L],
+    30 * 2.06,
+    tolerance = 1e-12
+  )
+
+  # Full end-to-end build_land_balance_footprint() conserves crop + grass land
+  fp <- whep::build_land_balance_footprint(2015L)
+  testthat::expect_equal(sum(fp$value), 50 + 80 + 30, tolerance = 1e-12)
+  crop_fp <- dplyr::filter(fp, .data$item_cbs_code == 2511L) |>
+    dplyr::arrange(.data$polity_code)
+  testthat::expect_equal(crop_fp$value, c(30, 20), tolerance = 1e-12)
+  grass_fp <- dplyr::filter(fp, .data$item_cbs_code %in% c(3000L, 3002L)) |>
+    dplyr::arrange(.data$item_cbs_code)
+  testthat::expect_equal(grass_fp$value, c(80, 30), tolerance = 1e-12)
+
+  # Additional year validation branches
+  testthat::expect_error(
+    whep::build_land_balance_footprint(NA_real_),
+    "single number"
+  )
+  testthat::expect_error(
+    whep::build_land_balance_footprint(c(2015, 2016)),
+    "single number"
+  )
+})
