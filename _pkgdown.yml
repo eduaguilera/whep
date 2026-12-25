@@ -97,6 +97,8 @@ reference:
   - read_admin_stats_sidra
   - read_admin_family
   - read_admin_shares
+  - assemble_admin_livestock
+  - diagnose_admin_livestock_drops
   - resolve_admin_units
   - resolve_admin_shares
   - read_level_country_grid
