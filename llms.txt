@@ -315,6 +315,8 @@ reading, gap-filling, historical extension, and balance validation.
   : Build commodity balance sheets
 - [`cbs_options()`](https://eduaguilera.github.io/whep/reference/cbs_options.md)
   : Configure commodity balance sheet policy options
+- [`carve_cereal_bran()`](https://eduaguilera.github.io/whep/reference/carve_cereal_bran.md)
+  : Carve cereal milling bran from CBS food into Brans feed
 - [`build_processing_coefs()`](https://eduaguilera.github.io/whep/reference/build_processing_coefs.md)
   : Build processing coefficients
 - [`build_detailed_trade()`](https://eduaguilera.github.io/whep/reference/build_detailed_trade.md)
@@ -539,6 +541,8 @@ dynamics.
 - [`split_regime_yield()`](https://eduaguilera.github.io/whep/reference/split_regime_yield.md)
   : Split a cell-crop's production between its rainfed and irrigated
   regimes.
+- [`diagnose_regime_ratio_divergence()`](https://eduaguilera.github.io/whep/reference/diagnose_regime_ratio_divergence.md)
+  : Diagnose divergence between carbon and nitrogen regime yield ratios
 - [`read_cru_climate()`](https://eduaguilera.github.io/whep/reference/read_cru_climate.md)
   : Read a CRU TS 4.09 monthly climate variable into a tidy tibble.
 - [`read_soil_hydraulic()`](https://eduaguilera.github.io/whep/reference/read_soil_hydraulic.md)
@@ -1283,6 +1287,8 @@ downstream can forge.
 - [`check_labels_supplied()`](https://eduaguilera.github.io/whep/reference/check_labels_supplied.md)
   : Refuse a value vocabulary that no longer contains the labels a
   filter needs
+- [`check_crop_area_coverage()`](https://eduaguilera.github.io/whep/reference/check_crop_area_coverage.md)
+  : Detect crop nitrogen inputs whose polity-year has zero land support.
 - [`stamp_inputs_supplied()`](https://eduaguilera.github.io/whep/reference/stamp_inputs_supplied.md)
   : Record which optional inputs a build consumed
 
@@ -1507,6 +1513,8 @@ diagnostics.
   : Diagnose mechanisms behind FBS global trade imbalances
 - [`diagnose_tobacco_manufacturing()`](https://eduaguilera.github.io/whep/reference/diagnose_tobacco_manufacturing.md)
   : Diagnose tobacco leaf-to-product double-counting
+- [`diagnose_cereal_bran()`](https://eduaguilera.github.io/whep/reference/diagnose_cereal_bran.md)
+  : Diagnose cereal milling bran hidden in CBS food
 - [`check_series_jumps()`](https://eduaguilera.github.io/whep/reference/check_series_jumps.md)
   : Flag implausible year-on-year jumps in a time series.
 - [`check_keys_complete()`](https://eduaguilera.github.io/whep/reference/check_keys_complete.md)
@@ -1617,6 +1625,10 @@ methods for enteric methane, manure methane, and manure nitrous oxide.
   : Manure engine options
 - [`estimate_n_excretion()`](https://eduaguilera.github.io/whep/reference/estimate_n_excretion.md)
   : Estimate livestock nitrogen, carbon and volatile-solids excretion.
+- [`get_live_animal_nutrients()`](https://eduaguilera.github.io/whep/reference/get_live_animal_nutrients.md)
+  : Return live-animal whole-body nutrient composition
+- [`check_live_animal_n_retention()`](https://eduaguilera.github.io/whep/reference/check_live_animal_n_retention.md)
+  : Cross-check live-animal nitrogen retention by mass balance
 - [`split_manure_management()`](https://eduaguilera.github.io/whep/reference/split_manure_management.md)
   : Split livestock excretion across manure-management systems.
 - [`add_manure_bedding()`](https://eduaguilera.github.io/whep/reference/add_manure_bedding.md)

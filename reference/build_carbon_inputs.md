@@ -137,7 +137,14 @@ assembled per the WHEP historical carbon-balance design.
   re-evaluated at its mean yield in that regime. Weed and manure carbon
   keep the crop's density on both parts. `"area_split"` keeps the crop's
   densities on both parts, the rule before the yield split. Recorded per
-  class in `method_regime`.
+  class in `method_regime`. `uncovered_ratio`: what to do under
+  `"yield_split"` when a dual-regime cell-crop-year has no matching
+  ratio in `data$regime_ratio` (or `ratio_unbounded` is `NA`).
+  `"area_split"` (default) keeps the crop's own densities on both parts
+  and stamps `method_regime_split = "no_ratio"`. `"abort"` aborts loudly
+  (`whep_regime_ratio_uncovered`) naming the uncovered
+  `(polity_code, item_prod_code, year, lon, lat)` keys. Ignored when
+  `regime = "area_split"` or `method = "none"`.
 
   **Inputs the default needs.** Unless `data$regime_ratio` and
   `data$regime_production` are supplied, `"yield_split"` builds the

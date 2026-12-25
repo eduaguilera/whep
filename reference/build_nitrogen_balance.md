@@ -65,8 +65,14 @@ build_nitrogen_balance(
   through the years of the balance on each key without its year) and
   `regime`, how each grid row is split into a rainfed and an irrigated
   part (see Details): `"yield_split"` (default), `"area_split"` or
-  `"none"`. The IPCC 2019 wet/dry methods read `moisture_regime` from
-  the driver tables in `data`.
+  `"none"`, and `uncovered_ratio`, what to do under
+  `regime = "yield_split"` when a dual-regime cell-crop-year has no
+  matching ratio in `data$regime_ratio` (or `ratio_unbounded` is `NA`):
+  `"area_split"` (default, falls back to the area share and stamps
+  `method_regime_split = "no_ratio"`) or `"abort"` (aborts with
+  `whep_regime_ratio_uncovered` naming the uncovered keys; ignored when
+  `regime != "yield_split"`). The IPCC 2019 wet/dry methods read
+  `moisture_regime` from the driver tables in `data`.
 
 - resolution:
 
@@ -302,14 +308,15 @@ carries the method chosen suffixed `"_no_loss_row"`, e.g.
 carry them (as built ones do), the row's wet/dry `moisture_regime`, how
 it was obtained (`method_moisture_regime`) and `climate_fill_km`,
 `method_regime` and `method_regime_split` when the split ran
-(`"yield_ratio"`; `"area_no_production"` where the crop's production
-could not be expressed in fresh weight and the area share was used for
-everything; `"regime_shares"` for shares supplied as
-`data$regime_shares`; or `"no_regime_share"` for a row booked wholly
-rainfed because the regime layer does not cover it), and
-`method_residue_regime`, how the row's residue terms were split, the
-rules of its production items joined by `"|"`: `"part_yield"`
-(re-evaluated at a rainfed part's yield),
+(`"yield_ratio"`; `"no_ratio"` where a dual-regime cell-crop-year had
+known production but no matching yield ratio and fell back to the area
+share; `"area_no_production"` where the crop's production could not be
+expressed in fresh weight and the area share was used for everything;
+`"regime_shares"` for shares supplied as `data$regime_shares`; or
+`"no_regime_share"` for a row booked wholly rainfed because the regime
+layer does not cover it), and `method_residue_regime`, how the row's
+residue terms were split, the rules of its production items joined by
+`"|"`: `"part_yield"` (re-evaluated at a rainfed part's yield),
 `"part_yield_irrigation_terms"` (re-evaluated at an irrigated part's
 yield, with the model's irrigation terms), `"crop_density"` (the item's
 per-hectare values on the part's area: no part yield, or `"area_split"`)

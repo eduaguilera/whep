@@ -109,12 +109,17 @@ build_ag_land_support(
 
 A tibble with `lon`, `lat`, `polity_code` (or `area_code` for legacy
 `area_code`-only callers), `item_cbs_code`, `year`, `land_use`
-(`"cropland"` or `"grassland"`) and positive `area_ha`, plus the polity
-columns below, plus `reporting_polity_out_of_span` when
-`polity_validity = "flag"`. Any LUH2 grassland years held under
-`beyond_horizon = "hold_last"` are recorded on
-`attr(result, "held_years")` (`integer(0)` when none were held), and
-NetCDF provenance is attached when LUH2 states were read from disk.
+(`"cropland"` or `"grassland"`), positive `area_ha`, and
+`surface_source` (a provenance label recording the
+`pin:<alias>@<version>`, `override:<path>`, `luh2:...`, `supplied`, or
+`none` source of `type_cropland`, `crop_allocation`, and `grassland`),
+plus the polity columns below, plus `reporting_polity_out_of_span` when
+`polity_validity = "flag"`. The same per-surface map is attached as a
+named character vector on `attr(result, "whep_surface_source")`. Any
+LUH2 grassland years held under `beyond_horizon = "hold_last"` are
+recorded on `attr(result, "held_years")` (`integer(0)` when none were
+held), and NetCDF provenance is attached when LUH2 states were read from
+disk.
 
 ## Polity columns
 
@@ -171,7 +176,7 @@ extra column.
 
 ``` r
 build_ag_land_support(example = TRUE)
-#> # A tibble: 7 × 10
+#> # A tibble: 7 × 11
 #>    year polity_code   reporting_polity_code reporting_polity_name
 #>   <int> <chr>         <chr>                 <chr>                
 #> 1  2010 AUS-1901-2025 AUS-1901-2025         Australia            
@@ -181,6 +186,7 @@ build_ag_land_support(example = TRUE)
 #> 5  2010 AUS-1901-2025 AUS-1901-2025         Australia            
 #> 6  2010 BWA-1966-2025 BWA-1966-2025         Botswana             
 #> 7  2010 BWA-1966-2025 BWA-1966-2025         Botswana             
-#> # ℹ 6 more variables: reporting_polity_has_geometry <lgl>, lon <dbl>,
-#> #   lat <dbl>, item_cbs_code <int>, land_use <chr>, area_ha <dbl>
+#> # ℹ 7 more variables: reporting_polity_has_geometry <lgl>, lon <dbl>,
+#> #   lat <dbl>, item_cbs_code <int>, land_use <chr>, area_ha <dbl>,
+#> #   surface_source <chr>
 ```
