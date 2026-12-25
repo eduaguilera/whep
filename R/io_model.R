@@ -25,8 +25,9 @@
 #'   columns: `year`, `polity_code`, `item_cbs_code`, `production`,
 #'   `export`, `stock_withdrawal`, `stock_addition`,
 #'   plus final demand columns (`food`, `other_uses`). `import` is read
-#'   only when `bilateral_trade` is `NULL`, by [get_bilateral_trade()],
-#'   which balances the trade matrices against it. `year`, `polity_code`
+#'   when `bilateral_trade` is `NULL` (by [get_bilateral_trade()],
+#'   which balances the trade matrices against it) or when
+#'   `gap_reconciliation` is not `"none"`. `year`, `polity_code`
 #'   and `item_cbs_code` must hold no `NA`, here and in `supply_use`: a row
 #'   with a missing code cannot be placed in the model.
 #' @param years Numeric vector of years to compute, or NULL.
@@ -64,12 +65,33 @@
 #'   inventory for them and warns, as FABIO does; `"abort"` refuses. The
 #'   choice is returned in the `method_stock_coverage` column and the rows in
 #'   the `unknown_stock_accounts` attribute.
+#' @param gap_reconciliation How to handle negative physical supply-use gaps
+#'   in `cbs` (keys where total domestic physical uses exceed available
+#'   physical supply `production + import + stock_withdrawal - export`,
+#'   leaving uses with no physical origin; see `whep#1625`). One of:
+#'   - `"none"` (default): keep source uses unmodified, preserving bit-for-bit
+#'     parity with the unreconciled IO model.
+#'   - `"fabio"`: absorb negative physical gaps sequentially following FABIO
+#'     (`fineprint-global/fabio@66a9298`, `R/03_1b_balance_cbs.R:384-468`)
+#'     without turning any use negative: (1) `stock_addition`,
+#'     (2) `other_uses`, (3) `processing`, then (4) remaining positive domestic
+#'     uses (`food`, `feed`, `seed`, `losses`, `tourist_consumption`,
+#'     `processing_primary`) proportionally. Reductions in `processing`, `seed`
+#'     and `feed` are propagated proportionally into the matching `supply_use`
+#'     `use` rows.
+#'   - `"processing_cap"`: trim only `processing` overrun by
+#'     `min(deficit, processing)` (and scale matching `supply_use` processing
+#'     `use` rows), leaving all other uses untouched.
+#'
+#'   Non-deficit keys are untouched, and unobserved (`NA`) stock accounts
+#'   remain `NA`. Recorded in the `method_gap_reconciliation` column.
 #'
 #' @return A tibble with one row per year and list-columns:
 #'   - `Z`: Inter-industry flow matrix (product-by-product).
 #'   - `Y`: Final demand matrix.
 #'   - `X`: Total output vector.
 #'   - `method_stock_coverage`: the `stock_coverage` choice.
+#'   - `method_gap_reconciliation`: the `gap_reconciliation` choice.
 #'   - `labels`: Tibble mapping row/column indices to
 #'     `polity_code`, `item_cbs_code`, and reporting polity metadata.
 #'   - `fd_labels`: Tibble mapping each Y column to its
@@ -94,9 +116,11 @@ build_io_model <- function(
   method = c("mass", "value"),
   prices = NULL,
   trade_recovery = .cbs_trade_recovery_choices(),
-  stock_coverage = c("known_flows", "abort")
+  stock_coverage = c("known_flows", "abort"),
+  gap_reconciliation = c("none", "fabio", "processing_cap")
 ) {
   stock_coverage <- rlang::arg_match(stock_coverage)
+  gap_reconciliation <- rlang::arg_match(gap_reconciliation)
   method <- rlang::arg_match(method)
   trade_recovery <- rlang::arg_match(trade_recovery)
   if (!is.null(years) && !is.numeric(years)) {
@@ -114,7 +138,8 @@ build_io_model <- function(
       method = method,
       prices = prices,
       trade_recovery = trade_recovery,
-      stock_coverage = stock_coverage
+      stock_coverage = stock_coverage,
+      gap_reconciliation = gap_reconciliation
     ))
   }
   build_years <- .build_years(years)
@@ -191,6 +216,7 @@ build_io_model <- function(
   cbs <- prep$cbs
   area_map <- prep$area_map
   .validate_io_inputs(supply_use, bilateral_trade, cbs)
+  .validate_io_gap_inputs(cbs, gap_reconciliation)
   if (method == "value" && is.null(prices)) {
     prices <- .cache_get(
       .cache_key("cbs_prices", build_years, cbs_method),
@@ -225,6 +251,9 @@ build_io_model <- function(
     ),
     " " = "Year range: {min(years)}-{max(years)}.",
     " " = "Final demand columns: {.field {fd_cols}}.",
+    if (gap_reconciliation != "none") {
+      c(" " = "Gap reconciliation: {.val {gap_reconciliation}}.")
+    },
     if (endogenize_losses) " " else NULL,
     if (endogenize_losses) "Losses will be endogenized into Z." else NULL
   ))
@@ -240,14 +269,18 @@ build_io_model <- function(
       fd_cols = fd_cols,
       endogenize_losses = endogenize_losses,
       method = method,
-      prices_yr = .io_prices_for_year(prices, yr)
+      prices_yr = .io_prices_for_year(prices, yr),
+      gap_reconciliation = gap_reconciliation
     )
     .io_attach_legacy_area(res, yr, area_map)
   })
 
   cli::cli_alert_success("IO model complete.")
   out <- .io_results_to_tibble(results, years) |>
-    dplyr::mutate(method_stock_coverage = stock_coverage)
+    dplyr::mutate(
+      method_stock_coverage = stock_coverage,
+      method_gap_reconciliation = gap_reconciliation
+    )
   attr(out, "unknown_stock_accounts") <- stock_missing
   out
 }
@@ -288,7 +321,8 @@ build_io_model <- function(
   method = "mass",
   prices = NULL,
   trade_recovery = .cbs_trade_recovery_choices()[[1]],
-  stock_coverage = "known_flows"
+  stock_coverage = "known_flows",
+  gap_reconciliation = "none"
 ) {
   years <- .io_requested_years(years)
   cli::cli_inform(c(
@@ -311,7 +345,8 @@ build_io_model <- function(
         method = method,
         prices = .io_filter_optional_years(prices, yr),
         trade_recovery = trade_recovery,
-        stock_coverage = stock_coverage
+        stock_coverage = stock_coverage,
+        gap_reconciliation = gap_reconciliation
       )
     }
   ) |>
@@ -335,7 +370,8 @@ build_io_model <- function(
   fd_cols,
   endogenize_losses = FALSE,
   method = "mass",
-  prices_yr = NULL
+  prices_yr = NULL,
+  gap_reconciliation = "none"
 ) {
   dims <- .get_io_dims(su, cbs_yr)
   n_sectors <- dims$n_areas * dims$n_items
@@ -343,6 +379,12 @@ build_io_model <- function(
     " " = "  {dims$n_areas} areas, {dims$n_items} items,",
     " " = "  {dims$n_procs} processes -> {n_sectors} sectors."
   ))
+
+  if (gap_reconciliation != "none") {
+    cbs_before <- cbs_yr
+    cbs_yr <- .reconcile_io_cbs_gaps(cbs_yr, gap_reconciliation)
+    su <- .reconcile_io_su_uses(su, cbs_before, cbs_yr)
+  }
 
   cbs_yr <- .adjust_food_for_leftovers(cbs_yr, su)
 
@@ -755,6 +797,248 @@ build_io_model <- function(
     cli::cli_warn(text, class = "whep_io_stock_coverage")
   }
   unknown
+}
+
+# --- CBS physical gap reconciliation ---
+
+.validate_io_gap_inputs <- function(cbs, gap_reconciliation) {
+  if (gap_reconciliation == "none") {
+    return(invisible(NULL))
+  }
+  if (!rlang::has_name(cbs, "import")) {
+    cli::cli_abort(
+      c(
+        "{.arg cbs} must have an {.field import} column when \
+         {.arg gap_reconciliation} is {.val {gap_reconciliation}}.",
+        "i" = "Physical supply-use gaps require {.field production}, \
+               {.field import}, {.field export}, and stock flows."
+      ),
+      class = "whep_error_schema_violation"
+    )
+  }
+  invisible(NULL)
+}
+
+# Reconcile negative physical supply-use gaps (uses > available supply) in a
+# wide CBS table for the IO model (whep#1625):
+# - "none": return `cbs` unchanged.
+# - "fabio": absorb deficits sequentially following
+#   fineprint-global/fabio@66a9298 (R/03_1b_balance_cbs.R:384-468):
+#   stock_addition -> other_uses -> processing -> proportional remaining uses.
+# - "processing_cap": trim only `processing` overrun by
+#   min(deficit, processing), leaving all other uses untouched.
+.reconcile_io_cbs_gaps <- function(
+  cbs,
+  gap_reconciliation = c("none", "fabio", "processing_cap")
+) {
+  gap_reconciliation <- rlang::arg_match(gap_reconciliation)
+  if (gap_reconciliation == "none") {
+    return(cbs)
+  }
+  .validate_io_gap_inputs(cbs, gap_reconciliation)
+  if (nrow(cbs) == 0L) {
+    return(cbs)
+  }
+
+  deficit <- .reconcile_cbs_deficit(cbs)
+  if (!any(deficit > 0)) {
+    return(cbs)
+  }
+
+  if (gap_reconciliation == "processing_cap") {
+    return(.reconcile_cbs_proc_cap(cbs, deficit))
+  }
+  .reconcile_cbs_fabio(cbs, deficit)
+}
+
+.reconcile_cbs_use_cols <- function() {
+  c(
+    "stock_addition",
+    "other_uses",
+    "processing",
+    "processing_primary",
+    "food",
+    "feed",
+    "seed",
+    "losses",
+    "tourist_consumption"
+  )
+}
+
+.reconcile_cbs_deficit <- function(cbs) {
+  sw <- if (rlang::has_name(cbs, "stock_withdrawal")) {
+    dplyr::coalesce(as.numeric(cbs$stock_withdrawal), 0)
+  } else {
+    numeric(nrow(cbs))
+  }
+  avail <- dplyr::coalesce(as.numeric(cbs$production), 0) +
+    dplyr::coalesce(as.numeric(cbs$import), 0) +
+    sw -
+    dplyr::coalesce(as.numeric(cbs$export), 0)
+  present_uses <- intersect(.reconcile_cbs_use_cols(), names(cbs))
+  total_uses <- purrr::reduce(
+    present_uses,
+    \(acc, col) acc + dplyr::coalesce(as.numeric(cbs[[col]]), 0),
+    .init = numeric(nrow(cbs))
+  )
+  pmax(total_uses - avail, 0)
+}
+
+.reduce_cbs_use_col <- function(cbs, col, rem) {
+  if (!rlang::has_name(cbs, col) || !any(rem > 0)) {
+    return(list(cbs = cbs, rem = rem))
+  }
+  v_raw <- as.numeric(cbs[[col]])
+  v_pos <- dplyr::if_else(!is.na(v_raw) & v_raw > 0, v_raw, 0)
+  delta <- pmin(rem, v_pos)
+  hit <- delta > 0
+  if (any(hit)) {
+    v_raw[hit] <- pmax(v_raw[hit] - delta[hit], 0)
+    cbs[[col]] <- v_raw
+    rem[hit] <- rem[hit] - delta[hit]
+  }
+  list(cbs = cbs, rem = rem)
+}
+
+.reconcile_cbs_proc_cap <- function(cbs, deficit) {
+  .reduce_cbs_use_col(cbs, "processing", deficit)$cbs
+}
+
+.reconcile_cbs_fabio <- function(cbs, deficit) {
+  seq_cols <- c("stock_addition", "other_uses", "processing")
+  step <- purrr::reduce(
+    seq_cols,
+    \(st, col) .reduce_cbs_use_col(st$cbs, col, st$rem),
+    .init = list(cbs = cbs, rem = deficit)
+  )
+  cbs <- step$cbs
+  rem <- step$rem
+  if (!any(rem > 0)) {
+    return(cbs)
+  }
+
+  prop_cols <- intersect(
+    c(
+      "food",
+      "feed",
+      "seed",
+      "losses",
+      "tourist_consumption",
+      "processing_primary"
+    ),
+    names(cbs)
+  )
+  if (length(prop_cols) == 0L) {
+    return(cbs)
+  }
+
+  rem_sum <- purrr::reduce(
+    prop_cols,
+    \(acc, col) {
+      v <- as.numeric(cbs[[col]])
+      acc + dplyr::if_else(!is.na(v) & v > 0, v, 0)
+    },
+    .init = numeric(nrow(cbs))
+  )
+  active <- rem > 0 & rem_sum > 0
+  if (!any(active)) {
+    return(cbs)
+  }
+
+  frac <- numeric(nrow(cbs))
+  frac[active] <- pmin(rem[active], rem_sum[active]) / rem_sum[active]
+  purrr::reduce(
+    prop_cols,
+    \(tbl, col) {
+      v_raw <- as.numeric(tbl[[col]])
+      hit <- active & !is.na(v_raw) & v_raw > 0
+      if (any(hit)) {
+        v_raw[hit] <- pmax(v_raw[hit] * (1 - frac[hit]), 0)
+        tbl[[col]] <- v_raw
+      }
+      tbl
+    },
+    .init = cbs
+  )
+}
+
+# Propagate CBS use reductions (`processing`, `seed`, `feed`) into matching
+# `supply_use` `type == "use"` rows so `Z` reflects reconciled intermediate
+# demand rather than pre-reconciliation overruns.
+.reconcile_io_su_uses <- function(su, cbs_before, cbs_after) {
+  if (nrow(su) == 0L || nrow(cbs_before) == 0L) {
+    return(su)
+  }
+  su <- .scale_su_use_group(
+    su,
+    cbs_before,
+    cbs_after,
+    cbs_col = "processing",
+    proc_groups = c("processing", "slaughtering")
+  )
+  su <- .scale_su_use_group(
+    su,
+    cbs_before,
+    cbs_after,
+    cbs_col = "seed",
+    proc_groups = "crop_production"
+  )
+  .scale_su_use_group(
+    su,
+    cbs_before,
+    cbs_after,
+    cbs_col = "feed",
+    proc_groups = "husbandry"
+  )
+}
+
+.scale_su_use_group <- function(
+  su,
+  cbs_before,
+  cbs_after,
+  cbs_col,
+  proc_groups
+) {
+  if (
+    !rlang::has_name(cbs_before, cbs_col) ||
+      !rlang::has_name(cbs_after, cbs_col)
+  ) {
+    return(su)
+  }
+  old_val <- dplyr::coalesce(as.numeric(cbs_before[[cbs_col]]), 0)
+  new_val <- dplyr::coalesce(as.numeric(cbs_after[[cbs_col]]), 0)
+  changed <- old_val > 0 & new_val < old_val
+  if (!any(changed)) {
+    return(su)
+  }
+
+  ratio <- new_val[changed] / old_val[changed]
+  cbs_key <- paste(
+    as.integer(cbs_before$year[changed]),
+    as.character(cbs_before$polity_code[changed]),
+    as.integer(cbs_before$item_cbs_code[changed]),
+    sep = "\r"
+  )
+
+  idx_target <- which(su$type == "use" & su$proc_group %in% proc_groups)
+  if (length(idx_target) == 0L) {
+    return(su)
+  }
+  su_key <- paste(
+    as.integer(su$year[idx_target]),
+    as.character(su$polity_code[idx_target]),
+    as.integer(su$item_cbs_code[idx_target]),
+    sep = "\r"
+  )
+  hit <- match(su_key, cbs_key)
+  matched <- !is.na(hit)
+  if (!any(matched)) {
+    return(su)
+  }
+
+  su$value[idx_target[matched]] <- su$value[idx_target[matched]] *
+    ratio[hit[matched]]
+  su
 }
 
 .detect_fd_columns <- function(cbs, endogenize_losses = FALSE) {
