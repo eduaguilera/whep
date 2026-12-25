@@ -376,6 +376,7 @@ calculate_lmdi <- function(
 ) {
   zero_method <- rlang::arg_match(zero_method)
   orig_data <- data
+  data <- .lmdi_as_tibble(data)
   id <- .parse_identity(identity)
   target_var <- id$target
   factors <- id$factors
@@ -836,6 +837,17 @@ calculate_lmdi <- function(
   list(group_vars = group_vars, .by = .by)
 }
 
+.lmdi_col_df <- function(data, cols = seq_along(data)) {
+  tibble::new_tibble(.subset(data, cols), nrow = nrow(data))
+}
+
+.lmdi_as_tibble <- function(data) {
+  if (!data.table::is.data.table(data)) {
+    return(data)
+  }
+  whep_carry_access(.lmdi_col_df(data), data)
+}
+
 .lmdi_extract_vars <- function(
   data,
   identity,
@@ -849,7 +861,10 @@ calculate_lmdi <- function(
     stringr::str_extract_all(identity, "[a-zA-Z0-9_]+")[[1]]
   ))
   numeric_vars <- all_vars[all_vars %in% names(data)]
-  numeric_vars <- numeric_vars[purrr::map_lgl(data[numeric_vars], is.numeric)]
+  numeric_vars <- numeric_vars[purrr::map_lgl(
+    .subset(data, numeric_vars),
+    is.numeric
+  )]
   # Bracket selectors (e.g. `sector` in `activity[sector]`) are grouping keys,
   # never numeric decomposition variables, even when integer-coded (#247).
   selectors <- .extract_selectors(identity)
@@ -873,7 +888,7 @@ calculate_lmdi <- function(
 # (#1232).
 .lmdi_key_cols <- function(data, exclude, selectors, .by) {
   candidates <- setdiff(names(data), exclude)
-  is_key <- !purrr::map_lgl(data[candidates], is.numeric) |
+  is_key <- !purrr::map_lgl(.subset(data, candidates), is.numeric) |
     candidates %in% c(selectors, .by)
   candidates[is_key]
 }
@@ -920,7 +935,7 @@ calculate_lmdi <- function(
       return(NULL)
     }
   }
-  if (vctrs::vec_duplicate_any(data[key_cols])) {
+  if (vctrs::vec_duplicate_any(.lmdi_col_df(data, key_cols))) {
     return(NULL)
   }
 
@@ -1002,7 +1017,7 @@ calculate_lmdi <- function(
     )
   }
   n <- nrow(data)
-  cols <- unclass(data)
+  cols <- .subset(data, seq_along(data))
   for (nm in numeric_vars) {
     v <- cols[[nm]]
     if (anyNA(v)) {
@@ -1031,7 +1046,7 @@ calculate_lmdi <- function(
   }
   epsilon <- 1e-12
   n <- nrow(data)
-  cols <- unclass(data)
+  cols <- .subset(data, seq_along(data))
 
   # Rows where at least one numeric column will be epsilon-replaced. Only these
   # rows get their target re-derived, so adding a single zero elsewhere never
@@ -1096,10 +1111,10 @@ calculate_lmdi <- function(
   is_simple <- length(simple_factors) == length(factors) &&
     all(simple_factors %in% names(data))
   if (!is_simple) {
-    return(data)
+    return(.lmdi_as_tibble(data))
   }
   n <- nrow(data)
-  cols <- unclass(data)
+  cols <- .subset(data, seq_along(data))
   prod_factors <- as.double(cols[[simple_factors[[1L]]]])
   if (length(simple_factors) > 1L) {
     for (j in seq.int(2L, length(simple_factors))) {
@@ -1125,9 +1140,11 @@ calculate_lmdi <- function(
   time_var_str <- rlang::as_name(rlang::enquo(time_var))
   min_years <- if (length(group_cols) > 0L && nrow(data) > 0L) {
     gt_cols <- c(group_cols, time_var_str)
-    gt_gid <- vctrs::vec_group_id(data[gt_cols])
+    gt_gid <- vctrs::vec_group_id(.lmdi_col_df(data, gt_cols))
     u_rows <- !duplicated(gt_gid)
-    g_gid <- vctrs::vec_group_id(data[u_rows, group_cols, drop = FALSE])
+    g_gid <- vctrs::vec_group_id(
+      .lmdi_col_df(data, group_cols)[u_rows, , drop = FALSE]
+    )
     min(tabulate(g_gid, nbins = attr(g_gid, "n")))
   } else {
     length(unique(data[[time_var_str]]))
@@ -1371,8 +1388,8 @@ calculate_lmdi <- function(
   group_vars <- group_info$group_vars
   if (
     !is.null(group_vars) &&
-      (anyNA(period_data$d0[group_vars]) ||
-        anyNA(period_data$d_final[group_vars]))
+      (anyNA(.lmdi_col_df(period_data$d0, group_vars)) ||
+        anyNA(.lmdi_col_df(period_data$d_final, group_vars)))
   ) {
     return(.lmdi_contribs_small_na(
       period_data,
@@ -1500,8 +1517,8 @@ calculate_lmdi <- function(
   group_vars <- group_info$group_vars
   if (
     !is.null(group_vars) &&
-      (anyNA(period_data$d0[group_vars]) ||
-        anyNA(period_data$d_final[group_vars]))
+      (anyNA(.lmdi_col_df(period_data$d0, group_vars)) ||
+        anyNA(.lmdi_col_df(period_data$d_final, group_vars)))
   ) {
     groups <- group_info$groups
     factors <- identity_info$factors
@@ -1793,7 +1810,7 @@ calculate_lmdi <- function(
   if (nrow(data) == 0L || nrow(periods) == 0L) {
     return(list(results = list()))
   }
-  if (!is.null(group_vars) && anyNA(data[group_vars])) {
+  if (!is.null(group_vars) && anyNA(.lmdi_col_df(data, group_vars))) {
     return(.lmdi_process_groups_na(
       data,
       periods,
@@ -2069,7 +2086,7 @@ calculate_lmdi <- function(
         )
       }
     } else {
-      ag_raw <- data[non_na_idx, analysis_cols, drop = FALSE]
+      ag_raw <- .lmdi_col_df(data, analysis_cols)[non_na_idx, , drop = FALSE]
       gid <- vctrs::vec_group_id(ag_raw)
       n_ag <- attr(gid, "n")
       ag_tbl <- ag_raw[!duplicated(gid), , drop = FALSE]

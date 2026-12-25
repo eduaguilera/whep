@@ -1698,3 +1698,534 @@ test_that("vectorized rolling mean matches zoo::rollapply across odd/even k, NAs
   expect_identical(whep::whep_data_access(res_r), "restricted")
   expect_null(attr(res_r, ".internal.selfref"))
 })
+
+# data.table input support and attribute hygiene -------------------------------
+
+test_that("calculate_lmdi supports unkeyed and keyed data.table inputs identically to tibble", {
+  # Unkeyed and keyed + indexed multi-group panel (.by = "country")
+  dt_unkeyed <- data.table::as.data.table(lmdi_country_fixture())
+  dt_keyed <- data.table::copy(dt_unkeyed)
+  data.table::setkeyv(dt_keyed, c("country", "year"))
+  data.table::setindexv(dt_keyed, "year")
+
+  ref_unkeyed <- calculate_lmdi(
+    tibble::as_tibble(dt_unkeyed),
+    identity = "emissions:activity*intensity",
+    time_var = year,
+    .by = "country",
+    verbose = FALSE
+  )
+  res_unkeyed <- calculate_lmdi(
+    dt_unkeyed,
+    identity = "emissions:activity*intensity",
+    time_var = year,
+    .by = "country",
+    verbose = FALSE
+  )
+  expect_identical(res_unkeyed, ref_unkeyed)
+  expect_null(attr(res_unkeyed, ".internal.selfref"))
+  expect_null(attr(res_unkeyed, "sorted"))
+  expect_null(attr(res_unkeyed, "index"))
+
+  ref_keyed <- calculate_lmdi(
+    tibble::as_tibble(dt_keyed),
+    identity = "emissions:activity*intensity",
+    time_var = year,
+    .by = "country",
+    verbose = FALSE
+  )
+  res_keyed <- calculate_lmdi(
+    dt_keyed,
+    identity = "emissions:activity*intensity",
+    time_var = year,
+    .by = "country",
+    verbose = FALSE
+  )
+  expect_identical(res_keyed, ref_keyed)
+  expect_null(attr(res_keyed, ".internal.selfref"))
+  expect_null(attr(res_keyed, "sorted"))
+  expect_null(attr(res_keyed, "index"))
+
+  # .by = NULL on unkeyed and keyed data.table (keyed on year)
+  dt_null_u <- data.table::as.data.table(lmdi_varying_fixture())
+  dt_null_k <- data.table::copy(dt_null_u)
+  data.table::setkeyv(dt_null_k, "year")
+
+  ref_null <- calculate_lmdi(
+    tibble::as_tibble(dt_null_u),
+    identity = "emissions:activity*intensity",
+    time_var = year,
+    verbose = FALSE
+  )
+  res_null_u <- calculate_lmdi(
+    dt_null_u,
+    identity = "emissions:activity*intensity",
+    time_var = year,
+    verbose = FALSE
+  )
+  res_null_k <- calculate_lmdi(
+    dt_null_k,
+    identity = "emissions:activity*intensity",
+    time_var = year,
+    verbose = FALSE
+  )
+  expect_identical(res_null_u, ref_null)
+  expect_identical(res_null_k, ref_null)
+  expect_null(attr(res_null_k, ".internal.selfref"))
+  expect_null(attr(res_null_k, "sorted"))
+
+  # Multi-.by + structural brackets + rolling_mean + both zero_method values
+  panel <- tidyr::expand_grid(
+    region = c("EU", "NA"),
+    country = c("ESP", "FRA"),
+    year = 2010:2013,
+    sector = c("crop", "livestock")
+  ) |>
+    dplyr::mutate(
+      activity = c(
+        100,
+        50,
+        110,
+        60,
+        120,
+        0,
+        130,
+        70,
+        200,
+        80,
+        210,
+        90,
+        220,
+        100,
+        230,
+        110,
+        150,
+        40,
+        160,
+        50,
+        170,
+        60,
+        180,
+        70,
+        250,
+        90,
+        260,
+        95,
+        270,
+        100,
+        280,
+        105
+      ),
+      emissions = activity * 0.25
+    ) |>
+    dplyr::mutate(
+      total_activity = sum(activity),
+      .by = c(region, country, year)
+    )
+  dt_struct <- data.table::as.data.table(panel)
+  data.table::setkeyv(dt_struct, c("region", "country", "year", "sector"))
+  id_struct <- paste0(
+    "emissions:total_activity*",
+    "(activity[sector]/total_activity)*",
+    "(emissions[sector]/activity[sector])"
+  )
+
+  for (zm in c("limit", "small_value")) {
+    ref_s <- suppressWarnings(calculate_lmdi(
+      tibble::as_tibble(dt_struct),
+      identity = id_struct,
+      time_var = year,
+      .by = c("region", "country"),
+      rolling_mean = 3,
+      output_format = "total",
+      zero_method = zm,
+      verbose = FALSE
+    ))
+    res_s <- suppressWarnings(calculate_lmdi(
+      dt_struct,
+      identity = id_struct,
+      time_var = year,
+      .by = c("region", "country"),
+      rolling_mean = 3,
+      output_format = "total",
+      zero_method = zm,
+      verbose = FALSE
+    ))
+    expect_identical(res_s, ref_s)
+    expect_null(attr(res_s, ".internal.selfref"))
+    expect_null(attr(res_s, "sorted"))
+  }
+})
+
+test_that("calculate_lmdi never mutates caller data.table in place", {
+  dt_unsorted <- data.table::data.table(
+    country = c("FRA", "ESP", "FRA", "ESP", "FRA", "ESP"),
+    year = c(2012, 2012, 2010, 2010, 2011, 2011),
+    activity = c(2400, 1200, 2000, 1000, 2200, 1100),
+    intensity = c(0.05, 0.10, 0.05, 0.00, 0.05, 0.11),
+    emissions = c(120, 120, 100, 0, 110, 121)
+  )
+  snap_unsorted <- data.table::copy(dt_unsorted)
+
+  dt_keyed <- data.table::copy(dt_unsorted)
+  data.table::setkeyv(dt_keyed, c("country", "year"))
+  snap_keyed <- data.table::copy(dt_keyed)
+
+  calculate_lmdi(
+    dt_unsorted,
+    identity = "emissions:activity*intensity",
+    time_var = year,
+    .by = "country",
+    rolling_mean = 3,
+    zero_method = "small_value",
+    verbose = FALSE
+  )
+  expect_identical(dt_unsorted, snap_unsorted)
+  expect_null(data.table::key(dt_unsorted))
+
+  calculate_lmdi(
+    dt_keyed,
+    identity = "emissions:activity*intensity",
+    time_var = year,
+    .by = "country",
+    rolling_mean = 3,
+    zero_method = "limit",
+    verbose = FALSE
+  )
+  expect_identical(dt_keyed, snap_keyed)
+  expect_identical(data.table::key(dt_keyed), c("country", "year"))
+})
+
+test_that("LMDI zero-handling and target helpers do not leak data.table attributes", {
+  df_base <- tibble::tribble(
+    ~country, ~year, ~activity, ~intensity, ~emissions,
+    "ESP",    2010,  1000,      0.10,       100,
+    "ESP",    2011,  1100,      0.00,       0,
+    "ESP",    2012,  NA_real_,  0.10,       120,
+    "FRA",    2010,  2000,      0.05,       100,
+    "FRA",    2011,  2200,      0.05,       110,
+    "FRA",    2012,  2400,      0.05,       120
+  )
+  dt_keyed <- data.table::as.data.table(df_base)
+  data.table::setkeyv(dt_keyed, c("country", "year"))
+  data.table::setindexv(dt_keyed, "year")
+  snap_keyed <- data.table::copy(dt_keyed)
+
+  num_vars <- c("emissions", "activity", "intensity")
+  factors <- c("activity", "intensity")
+
+  z_lim <- whep:::.lmdi_zeros_as_zero(dt_keyed, num_vars, FALSE)
+  expect_true(tibble::is_tibble(z_lim))
+  expect_null(attr(z_lim, ".internal.selfref"))
+  expect_null(attr(z_lim, "sorted"))
+  expect_null(attr(z_lim, "index"))
+  expect_identical(z_lim, whep:::.lmdi_zeros_as_zero(df_base, num_vars, FALSE))
+
+  z_eps <- whep:::.lmdi_treat_zeros(
+    dt_keyed,
+    num_vars,
+    "emissions",
+    factors,
+    FALSE
+  )
+  expect_true(tibble::is_tibble(z_eps))
+  expect_null(attr(z_eps, ".internal.selfref"))
+  expect_null(attr(z_eps, "sorted"))
+  expect_null(attr(z_eps, "index"))
+  expect_identical(
+    z_eps,
+    whep:::.lmdi_treat_zeros(df_base, num_vars, "emissions", factors, FALSE)
+  )
+
+  z_rec <- whep:::.lmdi_recompute_target(dt_keyed, "emissions", factors, FALSE)
+  expect_true(tibble::is_tibble(z_rec))
+  expect_null(attr(z_rec, ".internal.selfref"))
+  expect_null(attr(z_rec, "sorted"))
+  expect_null(attr(z_rec, "index"))
+  expect_identical(
+    z_rec,
+    whep:::.lmdi_recompute_target(df_base, "emissions", factors, FALSE)
+  )
+
+  z_ratio <- whep:::.lmdi_recompute_target(
+    dt_keyed,
+    "emissions",
+    c("emissions/activity", "activity"),
+    FALSE
+  )
+  expect_true(tibble::is_tibble(z_ratio))
+  expect_null(attr(z_ratio, ".internal.selfref"))
+  expect_null(attr(z_ratio, "sorted"))
+  expect_null(attr(z_ratio, "index"))
+  expect_identical(z_ratio, df_base)
+
+  expect_identical(dt_keyed, snap_keyed)
+})
+
+test_that("LMDI internal indexing helpers handle data.table without crashing", {
+  df_base <- tibble::tribble(
+    ~country, ~year, ~activity, ~intensity, ~emissions,
+    "ESP",    2010,  1000,      0.10,       100,
+    "ESP",    2011,  1100,      0.00,       0,
+    "ESP",    2012,  NA_real_,  0.10,       120,
+    "FRA",    2010,  2000,      0.05,       100,
+    "FRA",    2011,  2200,      0.05,       110,
+    "FRA",    2012,  2400,      0.05,       120
+  )
+  dt_unkeyed <- data.table::as.data.table(df_base)
+  dt_keyed <- data.table::copy(dt_unkeyed)
+  data.table::setkeyv(dt_keyed, c("country", "year"))
+  data.table::setindexv(dt_keyed, "year")
+
+  num_vars <- c("emissions", "activity", "intensity")
+  factors <- c("activity", "intensity")
+
+  # .lmdi_extract_vars() and .lmdi_key_cols() on unkeyed and keyed data.table
+  ref_vars <- whep:::.lmdi_extract_vars(
+    df_base,
+    "emissions:activity*intensity",
+    "emissions",
+    year,
+    .by = "country"
+  )
+  expect_identical(
+    whep:::.lmdi_extract_vars(
+      dt_unkeyed,
+      "emissions:activity*intensity",
+      "emissions",
+      year,
+      .by = "country"
+    ),
+    ref_vars
+  )
+  expect_identical(
+    whep:::.lmdi_extract_vars(
+      dt_keyed,
+      "emissions:activity*intensity",
+      "emissions",
+      year,
+      .by = "country"
+    ),
+    ref_vars
+  )
+
+  ref_keys <- whep:::.lmdi_key_cols(
+    df_base,
+    c("year", num_vars),
+    character(0),
+    "country"
+  )
+  expect_identical(
+    whep:::.lmdi_key_cols(
+      dt_unkeyed,
+      c("year", num_vars),
+      character(0),
+      "country"
+    ),
+    ref_keys
+  )
+  expect_identical(
+    whep:::.lmdi_key_cols(
+      dt_keyed,
+      c("year", num_vars),
+      character(0),
+      "country"
+    ),
+    ref_keys
+  )
+
+  # .tlcp_lmdi_balance_fast() on unkeyed, keyed, and duplicate-key data.table
+  ref_bal <- whep:::.tlcp_lmdi_balance_fast(
+    df_base,
+    c("year", "country"),
+    num_vars
+  )
+  expect_identical(
+    whep:::.tlcp_lmdi_balance_fast(dt_unkeyed, c("year", "country"), num_vars),
+    ref_bal
+  )
+  expect_identical(
+    whep:::.tlcp_lmdi_balance_fast(dt_keyed, c("year", "country"), num_vars),
+    ref_bal
+  )
+
+  dt_dup <- data.table::data.table(
+    country = c("ESP", "ESP", "ESP"),
+    year = c(2010, 2010, 2011),
+    activity = c(500, 500, 1100),
+    intensity = c(0.1, 0.1, 0.1),
+    emissions = c(50, 50, 110)
+  )
+  data.table::setkeyv(dt_dup, c("country", "year"))
+  expect_null(
+    whep:::.tlcp_lmdi_balance_fast(dt_dup, c("year", "country"), num_vars)
+  )
+
+  # .lmdi_calc_effective_k() and .lmdi_process_all_groups() on data.table
+  expect_identical(
+    whep:::.lmdi_calc_effective_k(dt_unkeyed, year, "country", 5, FALSE),
+    whep:::.lmdi_calc_effective_k(df_base, year, "country", 5, FALSE)
+  )
+  expect_identical(
+    whep:::.lmdi_calc_effective_k(dt_keyed, year, "country", 5, FALSE),
+    whep:::.lmdi_calc_effective_k(df_base, year, "country", 5, FALSE)
+  )
+
+  dt_m <- data.table::data.table(
+    region = c("EU", "EU", "NA", "NA"),
+    country = c("ESP", "ESP", "USA", "USA"),
+    year = c(2010, 2011, 2010, 2011),
+    sector = c("a", "a", "a", "a"),
+    activity = c(100, 110, 200, 220),
+    intensity = c(0.1, 0.1, 0.2, 0.2),
+    emissions = c(10, 11, 40, 44)
+  )
+  data.table::setkeyv(dt_m, c("region", "country", "year"))
+  id_info <- list(
+    identity = "emissions:activity*intensity",
+    target_var = "emissions",
+    factors = factors,
+    factor_labels = factors,
+    target_label_final = "emissions",
+    zero_method = "limit"
+  )
+  per_tbl <- tibble::tibble(t0 = 2010, t_t = 2011)
+  expect_identical(
+    whep:::.lmdi_process_all_groups(
+      dt_m,
+      per_tbl,
+      year,
+      "sector",
+      id_info,
+      c("region", "country")
+    ),
+    whep:::.lmdi_process_all_groups(
+      tibble::as_tibble(dt_m),
+      per_tbl,
+      year,
+      "sector",
+      id_info,
+      c("region", "country")
+    )
+  )
+
+  # .lmdi_calc_contributions() and .lmdi_contributions_limit() on data.table
+  d0_dt <- data.table::data.table(
+    sector = "a",
+    activity = 100,
+    intensity = 0.1,
+    emissions = 10
+  )
+  df_dt <- data.table::data.table(
+    sector = "a",
+    activity = 110,
+    intensity = 0.1,
+    emissions = 11
+  )
+  p_dt <- list(d0 = d0_dt, d_final = df_dt, t0 = 2010, t_final = 2011)
+  p_tbl <- list(
+    d0 = tibble::as_tibble(d0_dt),
+    d_final = tibble::as_tibble(df_dt),
+    t0 = 2010,
+    t_final = 2011
+  )
+  g_info <- whep:::.lmdi_setup_groups(p_tbl$d0, "sector")
+  p_tots <- list(y0_total = 10, y_final_total = 11, total_change = 1)
+  expect_identical(
+    whep:::.lmdi_contributions_limit(p_dt, g_info, id_info, p_tots),
+    whep:::.lmdi_contributions_limit(p_tbl, g_info, id_info, p_tots)
+  )
+  id_small <- utils::modifyList(id_info, list(zero_method = "small_value"))
+  expect_identical(
+    whep:::.lmdi_calc_contributions(p_dt, g_info, id_small, p_tots),
+    whep:::.lmdi_calc_contributions(p_tbl, g_info, id_small, p_tots)
+  )
+})
+
+test_that("calculate_lmdi preserves restricted provenance for data.table, data.frame, and tibble", {
+  base_tbl <- lmdi_country_fixture()
+
+  # Restricted keyed data.table (class + whep_access attribute)
+  dt_r <- data.table::as.data.table(base_tbl)
+  data.table::setkeyv(dt_r, c("country", "year"))
+  dt_r <- whep:::.mark_restricted_derived(dt_r)
+  snap_dt_r <- data.table::copy(dt_r)
+
+  res_dt_r <- calculate_lmdi(
+    dt_r,
+    identity = "emissions:activity*intensity",
+    time_var = year,
+    .by = "country",
+    rolling_mean = 3,
+    verbose = FALSE
+  )
+  ref_tbl_r <- calculate_lmdi(
+    tibble::as_tibble(dt_r),
+    identity = "emissions:activity*intensity",
+    time_var = year,
+    .by = "country",
+    rolling_mean = 3,
+    verbose = FALSE
+  )
+  expect_identical(whep::whep_data_access(res_dt_r), "restricted")
+  expect_s3_class(res_dt_r, "whep_restricted_tbl")
+  expect_null(attr(res_dt_r, ".internal.selfref"))
+  expect_null(attr(res_dt_r, "sorted"))
+  expect_identical(res_dt_r, ref_tbl_r)
+  expect_identical(dt_r, snap_dt_r)
+
+  # Empty result path still preserves restricted provenance without dt attrs
+  empty_dt_r <- calculate_lmdi(
+    dt_r,
+    identity = "emissions:activity*intensity",
+    time_var = year,
+    periods = c(2090, 2091),
+    .by = "country",
+    verbose = FALSE
+  )
+  expect_identical(whep::whep_data_access(empty_dt_r), "restricted")
+  expect_s3_class(empty_dt_r, "whep_restricted_tbl")
+  expect_equal(nrow(empty_dt_r), 0L)
+  expect_null(attr(empty_dt_r, ".internal.selfref"))
+  expect_null(attr(empty_dt_r, "sorted"))
+
+  # Restricted data.table via data_access column
+  dt_col_r <- data.table::as.data.table(base_tbl)
+  data.table::set(dt_col_r, j = "data_access", value = "restricted")
+  res_col_r <- calculate_lmdi(
+    dt_col_r,
+    identity = "emissions:activity*intensity",
+    time_var = year,
+    .by = "country",
+    verbose = FALSE
+  )
+  expect_identical(whep::whep_data_access(res_col_r), "restricted")
+  expect_s3_class(res_col_r, "whep_restricted_tbl")
+  expect_null(attr(res_col_r, ".internal.selfref"))
+  expect_null(attr(res_col_r, "sorted"))
+
+  # Restricted plain data.frame (both column-based and attribute-marked)
+  df_col_r <- as.data.frame(base_tbl)
+  df_col_r$data_access <- "restricted"
+  res_df_col <- calculate_lmdi(
+    df_col_r,
+    identity = "emissions:activity*intensity",
+    time_var = year,
+    .by = "country",
+    verbose = FALSE
+  )
+  expect_identical(whep::whep_data_access(res_df_col), "restricted")
+  expect_s3_class(res_df_col, "whep_restricted_tbl")
+  expect_identical(res_df_col, res_col_r)
+
+  df_mark_r <- whep:::.mark_restricted_derived(as.data.frame(base_tbl))
+  res_df_mark <- calculate_lmdi(
+    df_mark_r,
+    identity = "emissions:activity*intensity",
+    time_var = year,
+    .by = "country",
+    verbose = FALSE
+  )
+  expect_identical(whep::whep_data_access(res_df_mark), "restricted")
+  expect_s3_class(res_df_mark, "whep_restricted_tbl")
+})
