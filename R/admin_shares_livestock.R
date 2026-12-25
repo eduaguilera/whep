@@ -697,44 +697,66 @@ diagnose_admin_livestock_drops <- function(
     rep(NA_integer_, nrow(sub))
   }
 
-  detail <- tibble::tibble(
-    source_family = source_family,
-    polity_code = polity_code,
-    item_code = audit_events$item_code,
-    item_name = audit_events$item_name,
-    species_group = audit_events$species_group,
-    drop_reason = audit_events$drop_reason,
-    .lsk_unit = unit_vec,
-    .lsk_year = year_vec
+  key <- paste(
+    .lsk_key_part(source_family),
+    .lsk_key_part(polity_code),
+    .lsk_key_part(audit_events$item_code),
+    .lsk_key_part(audit_events$item_name),
+    .lsk_key_part(audit_events$species_group),
+    .lsk_key_part(audit_events$drop_reason),
+    sep = "\x1f"
   )
-
+  groups <- split(seq_len(nrow(audit_events)), key)
+  first_idx <- unname(vapply(groups, `[[`, integer(1L), 1L))
+  n_rows <- unname(as.integer(lengths(groups)))
   has_unit <- !is.null(cols$unit_col)
-  detail |>
-    dplyr::summarise(
-      n_rows = as.integer(dplyr::n()),
-      n_units = if (has_unit) {
-        as.integer(dplyr::n_distinct(.data$.lsk_unit, na.rm = TRUE))
-      } else {
-        NA_integer_
+  n_units <- if (has_unit) {
+    unname(vapply(
+      groups,
+      \(idx) {
+        u <- unit_vec[idx]
+        length(unique(u[!is.na(u)]))
       },
-      year_min = .lsk_safe_min_int(.data$.lsk_year),
-      year_max = .lsk_safe_max_int(.data$.lsk_year),
-      .by = c(
-        "source_family",
-        "polity_code",
-        "item_code",
-        "item_name",
-        "species_group",
-        "drop_reason"
-      )
-    ) |>
-    dplyr::arrange(
-      .data$source_family,
-      .data$polity_code,
-      .data$drop_reason,
-      .data$item_code,
-      .data$item_name
-    )
+      integer(1L)
+    ))
+  } else {
+    rep(NA_integer_, length(groups))
+  }
+  year_min <- unname(vapply(
+    groups,
+    \(idx) .lsk_safe_min_int(year_vec[idx]),
+    integer(1L)
+  ))
+  year_max <- unname(vapply(
+    groups,
+    \(idx) .lsk_safe_max_int(year_vec[idx]),
+    integer(1L)
+  ))
+
+  out <- tibble::tibble(
+    source_family = source_family[first_idx],
+    polity_code = polity_code[first_idx],
+    item_code = audit_events$item_code[first_idx],
+    item_name = audit_events$item_name[first_idx],
+    species_group = audit_events$species_group[first_idx],
+    drop_reason = audit_events$drop_reason[first_idx],
+    n_rows = n_rows,
+    n_units = n_units,
+    year_min = year_min,
+    year_max = year_max
+  )
+  dplyr::arrange(
+    out,
+    .data$source_family,
+    .data$polity_code,
+    .data$drop_reason,
+    .data$item_code,
+    .data$item_name
+  )
+}
+
+.lsk_key_part <- function(x) {
+  dplyr::if_else(is.na(x), "0", paste0("1", x))
 }
 
 .lsk_resolve_polity_code <- function(sub, cols) {
@@ -795,16 +817,17 @@ diagnose_admin_livestock_drops <- function(
   if (length(wanted) == 0L) {
     return(tibble::tibble(area_iso3c = character(), area_code = integer()))
   }
-  whep::polity_area_crosswalk |>
-    dplyr::filter(
-      .data$area_iso3c %in% wanted,
-      !is.na(.data$area_code)
-    ) |>
-    dplyr::distinct(
-      area_iso3c = .data$area_iso3c,
-      area_code = as.integer(.data$area_code)
-    ) |>
-    dplyr::filter(dplyr::n() == 1L, .by = "area_iso3c")
+  cw <- whep::polity_area_crosswalk
+  keep <- cw$area_iso3c %in% wanted & !is.na(cw$area_code)
+  sub <- tibble::tibble(
+    area_iso3c = as.character(cw$area_iso3c[keep]),
+    area_code = as.integer(cw$area_code[keep])
+  )
+  pair_key <- paste(sub$area_iso3c, sub$area_code, sep = "\x1f")
+  uniq <- sub[!duplicated(pair_key), , drop = FALSE]
+  ambig <- duplicated(uniq$area_iso3c) |
+    duplicated(uniq$area_iso3c, fromLast = TRUE)
+  uniq[!ambig, , drop = FALSE]
 }
 
 .lsk_zero_counts <- function(n_rows) {
