@@ -18,6 +18,7 @@ build_grass_natural_carbon_inputs(
   run_dir = NULL,
   excreta_area_basis = c("luh2_grassland", "charged_grassland", "luh2_all_grassland"),
   grazed_area_basis = c("luh2_grassland", "charged_grassland"),
+  humified_weighting = c("area", "c_mass"),
   example = FALSE
 )
 }
@@ -159,6 +160,19 @@ carbon is divided by: \code{"luh2_grassland"} (default) or
 \code{method_grazed_area}. Only bites under \code{method_grazing = "whep"};
 \code{"lpjml"} takes the run's own harvest, which is already per cell.}
 
+\item{humified_weighting}{How \code{humified_fraction} is aggregated across cells
+within each \verb{(polity_code, year, land_use)} group when
+\code{resolution = "polity"} (whep#2002). \code{"area"} (default) retains the legacy
+area-weighted mean (\code{sum(humified_fraction * area_ha) / sum(area_ha)}),
+held unchanged until validation review (Policy 18). \code{"c_mass"} weights
+\code{humified_fraction} by per-cell total carbon input mass
+(\code{c_input_mgc_ha_yr * area_ha}), strictly conserving total humified carbon
+input \code{sum(humified_fraction * c_input_mgc_ha_yr * area_ha)} across cells
+and falling back to the area-weighted mean when total carbon mass is zero
+(or an equal-weight carbon/plain mean when total land-use area is zero,
+returning \code{0} rather than \code{NaN} when all fractions are \code{NA}). Recorded in
+\code{method_humified_weighting}.}
+
 \item{example}{If \code{TRUE}, return a small fixture instead of reading remote
 data. Defaults to \code{FALSE}.}
 }
@@ -166,8 +180,9 @@ data. Defaults to \code{FALSE}.}
 A tibble keyed by \verb{(lon, lat, area_code, year, land_use)} at \code{"grid"}
 resolution (or \verb{(area_code, year, land_use)} at \code{"polity"}), with
 \code{c_input_mgc_ha_yr}, \code{humified_fraction}, \code{method_c_input},
-\code{method_excreta_area} and \code{method_grazed_area}, for \code{land_use} in
-\code{"grassland"} and \code{"natural"}, plus the polity columns below.
+\code{method_excreta_area}, \code{method_grazed_area} and
+\code{method_humified_weighting}, for \code{land_use} in \code{"grassland"} and
+\code{"natural"}, plus the polity columns below.
 }
 \description{
 Assemble the carbon returned to soil under grassland and natural vegetation

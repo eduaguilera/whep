@@ -239,7 +239,8 @@ build_food_supply <- function(
     method_protein_basis = if (fbs) NA_character_ else protein_basis,
     method_basket = if (fbs) NA_character_ else basket
   ) |>
-    .add_reporting_polity_columns()
+    .add_reporting_polity_columns() |>
+    whep_carry_access(out)
 }
 
 #' Build per-polity implied food protein density from FAOSTAT FBS.
@@ -323,9 +324,8 @@ build_fbs_protein_density <- function(
     1L,
     rice_basis
   )
-  dplyr::bind_rows(old, new) |>
+  out <- dplyr::bind_rows(old, new) |>
     .fbs_density_prefer_new() |>
-    dplyr::arrange(.data$year, .data$polity_code, .data$item_cbs_code) |>
     dplyr::select(
       "year",
       "polity_code",
@@ -334,6 +334,7 @@ build_fbs_protein_density <- function(
       "fbs_density_source"
     ) |>
     .add_reporting_polity_columns()
+  whep_carry_access(out, old, new)
 }
 
 # ---- Private helpers -------------------------------------------------------
@@ -426,10 +427,25 @@ build_fbs_protein_density <- function(
     "FAOSTAT FBS new",
     1L
   )
-  dplyr::bind_rows(old, new) |>
-    .fbs_pop_prefer_new() |>
-    dplyr::arrange(.data$year, .data$polity_code) |>
-    dplyr::select(dplyr::all_of(.food_supply_cols()))
+  stacked <- data.table::rbindlist(list(old, new), use.names = TRUE)
+  if (nrow(stacked) == 0L) {
+    empty <- tibble::tibble(
+      year = integer(0L),
+      polity_code = character(0L),
+      protein_g_cap_day = numeric(0L),
+      energy_kcal_cap_day = numeric(0L),
+      population = numeric(0L)
+    )
+    return(whep_carry_access(empty, old, new))
+  }
+  data.table::setorderv(stacked, c("year", "polity_code", "source_rank"))
+  stacked <- unique(stacked, by = c("year", "polity_code"))
+  cols <- .food_supply_cols()
+  out <- tibble::new_tibble(
+    as.list(stacked[, cols, with = FALSE]),
+    nrow = nrow(stacked)
+  )
+  whep_carry_access(out, old, new)
 }
 
 # Polity-years covered by FAOSTAT Food Balance Sheets (Grand Total protein with
@@ -451,61 +467,14 @@ build_fbs_protein_density <- function(
 .fbs_supply_parse <- function(raw, label, rank) {
   needed <- c("Area Code", "Item Code", "Element Code", "Year", "Value")
   .check_columns(raw, needed, "the FAOSTAT FBS table")
-  elements <- .fbs_supply_elements()
-  tibble::as_tibble(raw) |>
-    dplyr::transmute(
-      year = as.integer(.data[["Year"]]),
-      area_code = as.integer(.data[["Area Code"]]),
-      key = paste(
-        as.integer(.data[["Item Code"]]),
-        as.integer(.data[["Element Code"]])
-      ),
-      value = as.numeric(.data[["Value"]])
-    ) |>
-    dplyr::filter(.data$key %in% names(elements)) |>
-    dplyr::mutate(variable = unname(elements[.data$key])) |>
-    .fbs_supply_require(label) |>
-    tidyr::pivot_wider(
-      id_cols = c("year", "area_code"),
-      names_from = "variable",
-      values_from = "value",
-      values_fn = dplyr::first
-    ) |>
-    ensure_columns(.fbs_supply_prototype()) |>
-    dplyr::mutate(population = .data$population_thousands * 1000) |>
-    .fbs_supply_resolve(rank)
-}
-
-# item-element keys -> output column. Item 2901 is FAOSTAT's Grand Total, the
-# per-capita supply over every leaf commodity, reported directly; summing
-# leaves reproduces it (median relative difference 2e-4 on protein, #413) but
-# needs every aggregate item excluded first. Population is in thousands in
-# both pins ("1000 persons" old, "1000 No" new).
-.fbs_supply_elements <- function() {
-  c(
-    "2901 674" = "protein_g_cap_day",
-    "2901 664" = "energy_kcal_cap_day",
-    "2501 511" = "population_thousands"
-  )
-}
-
-.fbs_supply_prototype <- function() {
-  tibble::tibble(
-    year = integer(),
-    area_code = integer(),
-    protein_g_cap_day = numeric(),
-    energy_kcal_cap_day = numeric(),
-    population_thousands = numeric()
-  )
-}
-
-# An FBS pin that holds rows but none of the Grand Total protein or population
-# elements is a changed pin layout, not a year with no food: abort rather than
-# return an empty benchmark that reads as "no data".
-.fbs_supply_require <- function(long, label) {
-  missing <- setdiff(
-    c("protein_g_cap_day", "population_thousands"),
-    unique(long$variable)
+  ic <- as.integer(raw[["Item Code"]])
+  ec <- as.integer(raw[["Element Code"]])
+  is_prot <- !is.na(ic) & !is.na(ec) & ic == 2901L & ec == 674L
+  is_ener <- !is.na(ic) & !is.na(ec) & ic == 2901L & ec == 664L
+  is_pop <- !is.na(ic) & !is.na(ec) & ic == 2501L & ec == 511L
+  missing <- c(
+    if (!any(is_prot)) "protein_g_cap_day",
+    if (!any(is_pop)) "population_thousands"
   )
   if (length(missing) > 0L) {
     cli::cli_abort(c(
@@ -514,8 +483,57 @@ build_fbs_protein_density <- function(
            element 511 (population) in the FAOSTAT FBS layout."
     ))
   }
-  long
+  keep <- which(is_prot | is_ener | is_pop)
+  var_code <- ifelse(
+    is_prot[keep],
+    "protein_g_cap_day",
+    ifelse(is_ener[keep], "energy_kcal_cap_day", "population_thousands")
+  )
+  dt <- data.table::data.table(
+    year = as.integer(raw[["Year"]][keep]),
+    area_code = as.integer(raw[["Area Code"]][keep]),
+    variable = var_code,
+    value = as.numeric(raw[["Value"]][keep])
+  )
+  dt <- unique(dt, by = c("year", "area_code", "variable"))
+  wide <- data.table::dcast(
+    dt,
+    year + area_code ~ variable,
+    value.var = "value"
+  )
+  for (col in c(
+    "protein_g_cap_day",
+    "energy_kcal_cap_day",
+    "population_thousands"
+  )) {
+    if (!rlang::has_name(wide, col)) {
+      data.table::set(wide, j = col, value = rep(NA_real_, nrow(wide)))
+    }
+  }
+  data.table::set(
+    wide,
+    j = "population",
+    value = wide[["population_thousands"]] * 1000
+  )
+  parsed <- tibble::new_tibble(
+    list(
+      year = wide[["year"]],
+      area_code = wide[["area_code"]],
+      protein_g_cap_day = wide[["protein_g_cap_day"]],
+      energy_kcal_cap_day = wide[["energy_kcal_cap_day"]],
+      population_thousands = wide[["population_thousands"]],
+      population = wide[["population"]]
+    ),
+    nrow = nrow(wide)
+  ) |>
+    whep_carry_access(raw)
+  .fbs_supply_resolve(parsed, rank)
 }
+
+# Item 2901 is FAOSTAT's Grand Total (per-capita supply over every leaf
+# commodity, reported directly); item 2501 / element 511 is population in
+# thousands ("1000 persons" old, "1000 No" new). An FBS pin missing either
+# protein or population aborts rather than returning an empty benchmark.
 
 # Boundary-1 FAOSTAT area -> `polity_code`, year by year, keeping only areas
 # that resolve to a polity (the #939 rule `.fbs_pop_resolve()` applies to
@@ -530,27 +548,93 @@ build_fbs_protein_density <- function(
     year_column = "year"
   )
   .fbs_pop_report_aggregates(resolved)
-  resolved |>
-    dplyr::filter(
-      !is.na(.data$year),
-      !is.na(.data$polity_code),
-      is.finite(.data$population),
-      .data$population > 0,
-      !is.na(.data$protein_g_cap_day)
-    ) |>
-    dplyr::summarise(
-      protein_g_cap_day = stats::weighted.mean(
-        .data$protein_g_cap_day,
-        .data$population
+  keep <- !is.na(resolved$year) &
+    !is.na(resolved$polity_code) &
+    is.finite(resolved$population) &
+    resolved$population > 0 &
+    !is.na(resolved$protein_g_cap_day)
+  if (!any(keep)) {
+    empty <- tibble::tibble(
+      year = integer(0L),
+      polity_code = character(0L),
+      protein_g_cap_day = numeric(0L),
+      energy_kcal_cap_day = numeric(0L),
+      population = numeric(0L),
+      source_rank = integer(0L)
+    )
+    return(whep_carry_access(empty, parsed))
+  }
+  dt <- data.table::data.table(
+    year = resolved$year[keep],
+    polity_code = resolved$polity_code[keep],
+    protein_g_cap_day = resolved$protein_g_cap_day[keep],
+    energy_kcal_cap_day = resolved$energy_kcal_cap_day[keep],
+    population = resolved$population[keep]
+  )
+  key_cols <- c("year", "polity_code")
+  dup <- duplicated(dt, by = key_cols) |
+    duplicated(dt, by = key_cols, fromLast = TRUE)
+  if (any(dup)) {
+    data.table::set(dt, j = "row_ord", value = seq_len(nrow(dt)))
+    dup_dt <- dt[dup]
+    data.table::set(
+      dup_dt,
+      j = "w_prot",
+      value = dup_dt[["protein_g_cap_day"]] * dup_dt[["population"]]
+    )
+    data.table::set(
+      dup_dt,
+      j = "w_ener",
+      value = dup_dt[["energy_kcal_cap_day"]] * dup_dt[["population"]]
+    )
+    dup_agg <- dup_dt[,
+      lapply(.SD, sum),
+      by = c("year", "polity_code"),
+      .SDcols = c("w_prot", "w_ener", "population")
+    ]
+    first_ord <- dup_dt[!duplicated(dup_dt, by = c("year", "polity_code"))][[
+      "row_ord"
+    ]]
+    data.table::set(dup_agg, j = "row_ord", value = first_ord)
+    data.table::set(
+      dup_agg,
+      j = "protein_g_cap_day",
+      value = dup_agg[["w_prot"]] / dup_agg[["population"]]
+    )
+    data.table::set(
+      dup_agg,
+      j = "energy_kcal_cap_day",
+      value = dup_agg[["w_ener"]] / dup_agg[["population"]]
+    )
+    keep_cols <- c(
+      "year",
+      "polity_code",
+      "protein_g_cap_day",
+      "energy_kcal_cap_day",
+      "population",
+      "row_ord"
+    )
+    dt <- data.table::rbindlist(
+      list(
+        dt[!dup, keep_cols, with = FALSE],
+        dup_agg[, keep_cols, with = FALSE]
       ),
-      energy_kcal_cap_day = stats::weighted.mean(
-        .data$energy_kcal_cap_day,
-        .data$population
-      ),
-      population = sum(.data$population),
-      .by = c("year", "polity_code")
-    ) |>
-    dplyr::mutate(source_rank = .env$rank)
+      use.names = TRUE
+    )
+    data.table::setorderv(dt, "row_ord")
+  }
+  out <- tibble::new_tibble(
+    list(
+      year = dt[["year"]],
+      polity_code = dt[["polity_code"]],
+      protein_g_cap_day = dt[["protein_g_cap_day"]],
+      energy_kcal_cap_day = dt[["energy_kcal_cap_day"]],
+      population = dt[["population"]],
+      source_rank = rep(as.integer(rank), nrow(dt))
+    ),
+    nrow = nrow(dt)
+  )
+  whep_carry_access(out, parsed)
 }
 
 # whep_native: commodity-balance food tonnes times the per-item nutrition
@@ -594,11 +678,20 @@ build_fbs_protein_density <- function(
       .food_nutrition_lookup(items, coefs, protein_basis, basket)
     )
   }
-  joined |>
+  out <- joined |>
     .food_aggregate(is_fbs_polity = is_fbs_polity) |>
     .food_apply_fbs_provenance(fbs_keys, non_fbs) |>
     .food_per_capita(pop) |>
     .food_attach_legacy_area(cbs_norm$area_map)
+  whep_carry_access(
+    out,
+    data$cbs_food,
+    data[["population"]],
+    data[["fbs_coverage"]],
+    data[["fbs_protein_density"]],
+    data$biomass_coefs,
+    data$items_full
+  )
 }
 
 # ---- Per-polity FBS protein density helpers (#1593) ------------------------
@@ -636,45 +729,6 @@ build_fbs_protein_density <- function(
   )
 }
 
-.fbs_density_wide_proto <- function() {
-  tibble::tibble(
-    year = integer(),
-    area_code = integer(),
-    item_cbs_code = integer(),
-    food_kg_cap_yr = numeric(),
-    protein_g_cap_day = numeric(),
-    food_kt = numeric(),
-    protein_t = numeric()
-  )
-}
-
-# Validate that a non-empty raw FBS table actually carries a food+protein
-# element pair on commodity items before filtering years, so a broken/renamed
-# pin layout aborts loudly (#1034) while an out-of-span `years` request still
-# returns zero rows cleanly.
-.fbs_density_require <- function(parsed, label) {
-  commodities <- dplyr::filter(
-    parsed,
-    .data$item_cbs_code != 2501L,
-    !(.data$item_cbs_code >= 2900L & .data$item_cbs_code < 3000L)
-  )
-  els <- unique(commodities$element_code)
-  has_pc <- all(c(645L, 674L) %in% els)
-  has_t <- all(c(5142L, 671L) %in% els)
-  if (!has_pc && !has_t) {
-    cli::cli_abort(
-      c(
-        "{.val {label}} carries neither per-capita ({.val 645}/{.val 674})
-         nor tonnage ({.val 5142}/{.val 671}) food-protein elements.",
-        "i" = "Expected FAOSTAT FBS food and protein supply elements on
-               commodity items."
-      ),
-      class = "whep_absent_input"
-    )
-  }
-  invisible(parsed)
-}
-
 .fbs_density_ratio <- function(
   food_kg_cap_yr,
   protein_g_cap_day,
@@ -704,164 +758,230 @@ build_fbs_protein_density <- function(
   )
 }
 
-.fbs_density_rice <- function(df, rank, rice_basis) {
-  if (!identical(rice_basis, "milled")) {
-    return(df)
-  }
-  if (identical(rank, 2L)) {
-    return(dplyr::mutate(
-      df,
-      item_cbs_code = dplyr::if_else(
-        .data$item_cbs_code == 2805L,
-        2807L,
-        .data$item_cbs_code
-      )
-    ))
-  }
-  dplyr::mutate(
-    df,
-    protein_g_kg_fm = dplyr::if_else(
-      .data$item_cbs_code == 2807L,
-      .data$protein_g_kg_fm / .rice_milled_extraction_rate(),
-      .data$protein_g_kg_fm
-    )
-  )
-}
-
 .fbs_density_parse <- function(raw, years, label, rank, rice_basis) {
   needed <- c("Area Code", "Item Code", "Element Code", "Year", "Value")
   .check_columns(raw, needed, "the FAOSTAT FBS table")
   if (nrow(raw) == 0L) {
-    return(.fbs_density_empty())
+    return(whep_carry_access(.fbs_density_empty(), raw))
   }
-  parsed <- tibble::as_tibble(raw) |>
-    dplyr::transmute(
-      year = as.integer(.data[["Year"]]),
-      area_code = as.integer(.data[["Area Code"]]),
-      item_cbs_code = as.integer(.data[["Item Code"]]),
-      element_code = as.integer(.data[["Element Code"]]),
-      value = as.numeric(.data[["Value"]])
+  ic <- as.integer(raw[["Item Code"]])
+  ec <- as.integer(raw[["Element Code"]])
+  is_comm <- !is.na(ic) & ic != 2501L & !(ic >= 2900L & ic < 3000L)
+  els <- unique(ec[is_comm])
+  has_pc <- all(c(645L, 674L) %in% els)
+  has_t <- all(c(5142L, 671L) %in% els)
+  if (!has_pc && !has_t) {
+    cli::cli_abort(
+      c(
+        "{.val {label}} carries neither per-capita ({.val 645}/{.val 674})
+         nor tonnage ({.val 5142}/{.val 671}) food-protein elements.",
+        "i" = "Expected FAOSTAT FBS food and protein supply elements on
+               commodity items."
+      ),
+      class = "whep_absent_input"
     )
-  .fbs_density_require(parsed, label)
-  if (!is.null(years)) {
-    parsed <- dplyr::filter(parsed, .data$year %in% .env$years)
   }
-  if (nrow(parsed) == 0L) {
-    return(.fbs_density_empty())
+
+  yr <- as.integer(raw[["Year"]])
+  yr_ok <- if (is.null(years)) rep(TRUE, length(yr)) else yr %in% years
+  dens_mask <- yr_ok &
+    is_comm &
+    !is.na(ec) &
+    (ec == 645L | ec == 674L | ec == 5142L | ec == 671L)
+  if (!any(dens_mask)) {
+    return(whep_carry_access(.fbs_density_empty(), raw))
   }
-  pop <- parsed |>
-    dplyr::filter(
-      .data$item_cbs_code == 2501L,
-      .data$element_code == 511L,
-      is.finite(.data$value),
-      .data$value > 0
-    ) |>
-    dplyr::summarise(
-      pop_thousands = dplyr::first(.data$value),
-      .by = c("year", "area_code")
-    )
-  elements <- .fbs_density_elements()
-  wide <- parsed |>
-    dplyr::filter(
-      .data$item_cbs_code != 2501L,
-      !(.data$item_cbs_code >= 2900L & .data$item_cbs_code < 3000L),
-      as.character(.data$element_code) %in% names(elements)
-    ) |>
-    dplyr::mutate(
-      variable = unname(elements[as.character(.data$element_code)])
-    ) |>
-    tidyr::pivot_wider(
-      id_cols = c("year", "area_code", "item_cbs_code"),
-      names_from = "variable",
-      values_from = "value",
-      values_fn = dplyr::first
-    ) |>
-    ensure_columns(.fbs_density_wide_proto())
+
+  ac <- as.integer(raw[["Area Code"]])
+  val <- raw[["Value"]]
+
+  # Population rows (item 2501, element 511) for food-weight aggregation.
+  pop_mask <- yr_ok & !is.na(ic) & ic == 2501L & !is.na(ec) & ec == 511L
+  pop_dt <- if (any(pop_mask)) {
+    pv <- as.numeric(val[pop_mask])
+    ok_p <- is.finite(pv) & pv > 0
+    if (any(ok_p)) {
+      p_idx <- which(pop_mask)[ok_p]
+      unique(
+        data.table::data.table(
+          year = yr[p_idx],
+          area_code = ac[p_idx],
+          pop_thousands = pv[ok_p]
+        ),
+        by = c("year", "area_code")
+      )
+    } else {
+      NULL
+    }
+  } else {
+    NULL
+  }
+
+  # Pivot only the four food/protein density elements via C-level dcast.
+  d_idx <- which(dens_mask)
+  d_dt <- data.table::data.table(
+    year = yr[d_idx],
+    area_code = ac[d_idx],
+    item_cbs_code = ic[d_idx],
+    element_code = ec[d_idx],
+    value = as.numeric(val[d_idx])
+  )
+  d_dt <- unique(
+    d_dt,
+    by = c("year", "area_code", "item_cbs_code", "element_code")
+  )
+  wide <- data.table::dcast(
+    d_dt,
+    year + area_code + item_cbs_code ~ element_code,
+    value.var = "value"
+  )
   if (nrow(wide) == 0L) {
-    return(.fbs_density_empty())
+    return(whep_carry_access(.fbs_density_empty(), raw))
   }
-  bounded <- wide |>
-    dplyr::left_join(
-      pop,
-      by = c("year", "area_code"),
-      relationship = "many-to-one"
-    ) |>
-    dplyr::mutate(
-      protein_g_kg_fm = .fbs_density_ratio(
-        .data$food_kg_cap_yr,
-        .data$protein_g_cap_day,
-        .data$food_kt,
-        .data$protein_t
-      )
-    ) |>
-    .fbs_density_rice(rank, rice_basis) |>
-    dplyr::filter(
-      !is.na(.data$year),
-      !is.na(.data$area_code),
-      !is.na(.data$item_cbs_code),
-      is.finite(.data$protein_g_kg_fm),
-      .data$protein_g_kg_fm >= 0,
-      .data$protein_g_kg_fm <= 1000
-    ) |>
-    dplyr::mutate(
-      food_wt = dplyr::coalesce(
-        dplyr::if_else(
-          is.finite(.data$food_kg_cap_yr) &
-            .data$food_kg_cap_yr > 0 &
-            is.finite(.data$pop_thousands) &
-            .data$pop_thousands > 0,
-          .data$food_kg_cap_yr * .data$pop_thousands,
-          NA_real_
-        ),
-        dplyr::if_else(
-          is.finite(.data$food_kt) & .data$food_kt > 0,
-          .data$food_kt * 1000,
-          NA_real_
-        ),
-        dplyr::if_else(
-          is.finite(.data$food_kg_cap_yr) & .data$food_kg_cap_yr > 0,
-          .data$food_kg_cap_yr,
-          NA_real_
-        ),
-        1
-      )
+  el_map <- .fbs_density_elements()
+  for (code_chr in names(el_map)) {
+    target_nm <- el_map[[code_chr]]
+    if (rlang::has_name(wide, code_chr)) {
+      data.table::setnames(wide, code_chr, target_nm)
+    } else {
+      data.table::set(wide, j = target_nm, value = rep(NA_real_, nrow(wide)))
+    }
+  }
+
+  if (!is.null(pop_dt)) {
+    wide <- pop_dt[wide, on = c("year", "area_code")]
+  } else {
+    data.table::set(
+      wide,
+      j = "pop_thousands",
+      value = rep(NA_real_, nrow(wide))
     )
-  if (nrow(bounded) == 0L) {
-    return(.fbs_density_empty())
   }
+
+  prot <- .fbs_density_ratio(
+    wide[["food_kg_cap_yr"]],
+    wide[["protein_g_cap_day"]],
+    wide[["food_kt"]],
+    wide[["protein_t"]]
+  )
+  item_vec <- wide[["item_cbs_code"]]
+  if (identical(rice_basis, "milled")) {
+    if (identical(rank, 2L)) {
+      item_vec <- ifelse(item_vec == 2805L, 2807L, item_vec)
+    } else {
+      r_mask <- !is.na(item_vec) & item_vec == 2807L
+      if (any(r_mask)) {
+        prot[r_mask] <- prot[r_mask] / .rice_milled_extraction_rate()
+      }
+    }
+  }
+
+  ok_b <- !is.na(wide[["year"]]) &
+    !is.na(wide[["area_code"]]) &
+    !is.na(item_vec) &
+    is.finite(prot) &
+    prot >= 0 &
+    prot <= 1000
+  if (!any(ok_b)) {
+    return(whep_carry_access(.fbs_density_empty(), raw))
+  }
+  f_pc <- wide[["food_kg_cap_yr"]][ok_b]
+  p_th <- wide[["pop_thousands"]][ok_b]
+  f_kt <- wide[["food_kt"]][ok_b]
+  food_wt <- dplyr::coalesce(
+    ifelse(
+      is.finite(f_pc) & f_pc > 0 & is.finite(p_th) & p_th > 0,
+      f_pc * p_th,
+      NA_real_
+    ),
+    ifelse(is.finite(f_kt) & f_kt > 0, f_kt * 1000, NA_real_),
+    ifelse(is.finite(f_pc) & f_pc > 0, f_pc, NA_real_),
+    1
+  )
+  bounded <- tibble::new_tibble(
+    list(
+      year = wide[["year"]][ok_b],
+      area_code = wide[["area_code"]][ok_b],
+      item_cbs_code = item_vec[ok_b],
+      protein_g_kg_fm = prot[ok_b],
+      food_wt = food_wt
+    ),
+    nrow = sum(ok_b)
+  )
   resolved <- add_polity_code(
     bounded,
     code_column = "area_code",
     year_column = "year"
   )
   .fbs_pop_report_aggregates(resolved)
-  resolved |>
-    dplyr::filter(!is.na(.data$polity_code)) |>
-    dplyr::summarise(
-      protein_g_kg_fm = stats::weighted.mean(
-        .data$protein_g_kg_fm,
-        .data$food_wt
-      ),
-      .by = c("year", "polity_code", "item_cbs_code")
-    ) |>
-    dplyr::mutate(
-      fbs_density_source = .env$label,
-      source_rank = .env$rank
+  keep_p <- !is.na(resolved$polity_code)
+  if (!any(keep_p)) {
+    return(whep_carry_access(.fbs_density_empty(), raw))
+  }
+  res_dt <- data.table::data.table(
+    year = resolved$year[keep_p],
+    polity_code = resolved$polity_code[keep_p],
+    item_cbs_code = resolved$item_cbs_code[keep_p],
+    protein_g_kg_fm = resolved$protein_g_kg_fm[keep_p],
+    food_wt = resolved$food_wt[keep_p]
+  )
+  key_cols <- c("year", "polity_code", "item_cbs_code")
+  dup <- duplicated(res_dt, by = key_cols) |
+    duplicated(res_dt, by = key_cols, fromLast = TRUE)
+  if (any(dup)) {
+    dup_dt <- res_dt[dup]
+    data.table::set(
+      dup_dt,
+      j = "w_num",
+      value = dup_dt[["protein_g_kg_fm"]] * dup_dt[["food_wt"]]
     )
+    dup_agg <- dup_dt[,
+      lapply(.SD, sum),
+      by = c("year", "polity_code", "item_cbs_code"),
+      .SDcols = c("w_num", "food_wt")
+    ]
+    data.table::set(
+      dup_agg,
+      j = "protein_g_kg_fm",
+      value = dup_agg[["w_num"]] / dup_agg[["food_wt"]]
+    )
+    out_cols <- c("year", "polity_code", "item_cbs_code", "protein_g_kg_fm")
+    res_dt <- data.table::rbindlist(
+      list(
+        res_dt[!dup, out_cols, with = FALSE],
+        dup_agg[, out_cols, with = FALSE]
+      ),
+      use.names = TRUE
+    )
+  }
+  out <- tibble::new_tibble(
+    list(
+      year = res_dt[["year"]],
+      polity_code = res_dt[["polity_code"]],
+      item_cbs_code = res_dt[["item_cbs_code"]],
+      protein_g_kg_fm = res_dt[["protein_g_kg_fm"]],
+      fbs_density_source = rep(label, nrow(res_dt)),
+      source_rank = rep(as.integer(rank), nrow(res_dt))
+    ),
+    nrow = nrow(res_dt)
+  )
+  whep_carry_access(out, raw)
 }
 
 .fbs_density_prefer_new <- function(stacked) {
   if (nrow(stacked) == 0L) {
-    return(dplyr::select(stacked, -"source_rank"))
+    out <- dplyr::select(stacked, -"source_rank")
+    return(whep_carry_access(out, stacked))
   }
-  stacked |>
-    dplyr::slice_min(
-      .data$source_rank,
-      n = 1L,
-      by = c("year", "polity_code", "item_cbs_code"),
-      with_ties = FALSE
-    ) |>
-    dplyr::select(-"source_rank")
+  dt <- data.table::as.data.table(stacked)
+  data.table::setorderv(
+    dt,
+    c("year", "polity_code", "item_cbs_code", "source_rank")
+  )
+  dt <- unique(dt, by = c("year", "polity_code", "item_cbs_code"))
+  cols <- setdiff(names(dt), "source_rank")
+  out <- tibble::new_tibble(as.list(dt[, cols, with = FALSE]), nrow = nrow(dt))
+  whep_carry_access(out, stacked)
 }
 
 .food_fbs_density_empty <- function() {
@@ -932,7 +1052,12 @@ build_fbs_protein_density <- function(
     .data$protein_g_kg_fm >= 0,
     .data$protein_g_kg_fm <= 1000
   )
-  if (anyDuplicated(clean[c("year", "polity_code", "item_cbs_code")]) > 0L) {
+  dup_dt <- data.table::data.table(
+    year = clean$year,
+    polity_code = clean$polity_code,
+    item_cbs_code = clean$item_cbs_code
+  )
+  if (anyDuplicated(dup_dt) > 0L) {
     cli::cli_abort(
       "{.field data$fbs_protein_density} must carry at most one row per
        ({.field year}, {.field polity_code}, {.field item_cbs_code}).",
@@ -971,18 +1096,29 @@ build_fbs_protein_density <- function(
   fbs_density,
   explicit_density
 ) {
-  joined <- cbs_food |>
-    dplyr::left_join(world_lookup, by = "item_cbs_code") |>
-    dplyr::left_join(
-      fbs_density,
-      by = c("year", "polity_code", "item_cbs_code"),
-      relationship = "many-to-one"
-    ) |>
-    dplyr::mutate(fbs_protein_frac = .data$protein_g_kg_fm / 1000)
+  joined <- .food_attach_lookup(cbs_food, world_lookup)
+  if (nrow(joined) > 0L && nrow(fbs_density) > 0L) {
+    lhs <- data.table::data.table(
+      year = as.integer(joined$year),
+      polity_code = as.character(joined$polity_code),
+      item_cbs_code = as.integer(joined$item_cbs_code)
+    )
+    rhs <- data.table::data.table(
+      year = as.integer(fbs_density$year),
+      polity_code = as.character(fbs_density$polity_code),
+      item_cbs_code = as.integer(fbs_density$item_cbs_code),
+      protein_g_kg_fm = as.numeric(fbs_density$protein_g_kg_fm)
+    )
+    matched <- rhs[lhs, on = c("year", "polity_code", "item_cbs_code")]
+    prot_g <- matched[["protein_g_kg_fm"]]
+  } else {
+    prot_g <- rep(NA_real_, nrow(joined))
+  }
+  fbs_frac <- prot_g / 1000
   if (
     isTRUE(explicit_density) &&
       nrow(cbs_food) > 0L &&
-      !any(!is.na(joined$fbs_protein_frac))
+      !any(!is.na(fbs_frac))
   ) {
     cli::cli_abort(
       c(
@@ -998,16 +1134,16 @@ build_fbs_protein_density <- function(
       class = "whep_absent_input"
     )
   }
-  joined <- joined |>
-    dplyr::mutate(
-      used_fbs_density = !is.na(.data$fbs_protein_frac),
-      protein_frac_kgfm = dplyr::coalesce(
-        .data$fbs_protein_frac,
-        .data$protein_frac_kgfm
-      )
-    )
+  joined$protein_g_kg_fm <- prot_g
+  joined$fbs_protein_frac <- fbs_frac
+  joined$used_fbs_density <- !is.na(fbs_frac)
+  joined$protein_frac_kgfm <- dplyr::coalesce(
+    fbs_frac,
+    joined$protein_frac_kgfm
+  )
   .food_warn_unmatched(joined)
-  dplyr::filter(joined, !is.na(.data$protein_frac_kgfm))
+  out <- joined[!is.na(joined$protein_frac_kgfm), , drop = FALSE]
+  whep_carry_access(out, cbs_food, world_lookup, fbs_density)
 }
 
 # Boundary-1 normaliser for optional `data$fbs_coverage` (#1563). Refuses
@@ -1231,25 +1367,38 @@ build_fbs_protein_density <- function(
   nitrogen * 6.25
 }
 
+.food_attach_lookup <- function(cbs_food, nutrition) {
+  if (anyDuplicated(nutrition$item_cbs_code) > 0L) {
+    return(dplyr::left_join(cbs_food, nutrition, by = "item_cbs_code"))
+  }
+  idx <- match(cbs_food$item_cbs_code, nutrition$item_cbs_code)
+  out <- tibble::as_tibble(cbs_food)
+  add_cols <- setdiff(names(nutrition), "item_cbs_code")
+  for (col in add_cols) {
+    out[[col]] <- nutrition[[col]][idx]
+  }
+  whep_carry_access(out, cbs_food, nutrition)
+}
+
 # Attach the nutrition coefficients to the food tonnes and drop (with a
 # warning) items that carry no protein coefficient after the coalesce chain.
 .food_join_nutrition <- function(cbs_food, nutrition) {
-  joined <- dplyr::left_join(cbs_food, nutrition, by = "item_cbs_code")
+  joined <- .food_attach_lookup(cbs_food, nutrition)
   .food_warn_unmatched(joined)
-  dplyr::filter(joined, !is.na(.data$protein_frac_kgfm))
+  out <- joined[!is.na(joined$protein_frac_kgfm), , drop = FALSE]
+  whep_carry_access(out, cbs_food, nutrition)
 }
 
 # Warn (never silently drop) about food items with no protein coefficient,
 # naming the count and a few example item codes.
 .food_warn_unmatched <- function(joined) {
-  unmatched <- joined |>
-    dplyr::filter(is.na(.data$protein_frac_kgfm)) |>
-    dplyr::distinct(.data$item_cbs_code)
-  n_unmatched <- nrow(unmatched)
-  if (n_unmatched == 0L) {
+  miss <- is.na(joined$protein_frac_kgfm)
+  if (!any(miss)) {
     return(invisible())
   }
-  examples <- unmatched$item_cbs_code[seq_len(min(3L, n_unmatched))]
+  unmatched_codes <- unique(joined$item_cbs_code[miss])
+  n_unmatched <- length(unmatched_codes)
+  examples <- unmatched_codes[seq_len(min(3L, n_unmatched))]
   cli::cli_warn(c(
     "!" = "Excluding {n_unmatched} food item{?s} with no protein
            coefficient after the coalesce chain.",
@@ -1263,45 +1412,95 @@ build_fbs_protein_density <- function(
 # positive `food_t`. A missing energy density contributes zero energy (na.rm)
 # while the item still counts for protein and item breadth.
 .food_aggregate <- function(joined, is_fbs_polity = FALSE) {
-  used_fbs <- if (rlang::has_name(joined, "used_fbs_density")) {
-    dplyr::coalesce(joined$used_fbs_density, FALSE)
-  } else {
-    rep(FALSE, nrow(joined))
+  n <- nrow(joined)
+  if (n == 0L) {
+    empty <- tibble::tibble(
+      year = joined$year[0L],
+      polity_code = joined$polity_code[0L],
+      protein_t = numeric(0L),
+      energy_mj = numeric(0L),
+      food_item_count = integer(0L),
+      fbs_protein_density_share = numeric(0L)
+    )
+    return(whep_carry_access(empty, joined))
   }
-  joined |>
-    dplyr::mutate(.used_fbs = .env$used_fbs) |>
-    dplyr::summarise(
-      protein_t = sum(.data$food_t * .data$protein_frac_kgfm, na.rm = TRUE),
-      protein_fbs_t = sum(
-        dplyr::if_else(
-          .data$.used_fbs,
-          .data$food_t * .data$protein_frac_kgfm,
-          0
-        ),
-        na.rm = TRUE
-      ),
-      energy_mj = sum(
-        .data$food_t * 1000 * .data$energy_mj_kgfm,
-        na.rm = TRUE
-      ),
-      food_item_count = as.integer(dplyr::n_distinct(
-        .data$item_cbs_code[is.finite(.data$food_t) & .data$food_t > 0],
-        na.rm = TRUE
-      )),
-      .by = c("year", "polity_code")
-    ) |>
-    dplyr::mutate(
-      fbs_protein_density_share = if (isTRUE(is_fbs_polity)) {
-        dplyr::if_else(
-          .data$protein_t > 0,
-          .data$protein_fbs_t / .data$protein_t,
-          NA_real_
-        )
-      } else {
-        NA_real_
-      }
-    ) |>
-    dplyr::select(-"protein_fbs_t")
+  p_row <- joined$food_t * joined$protein_frac_kgfm
+  e_row <- joined$food_t * 1000 * joined$energy_mj_kgfm
+  if (isTRUE(is_fbs_polity)) {
+    used_fbs <- if (rlang::has_name(joined, "used_fbs_density")) {
+      !is.na(joined$used_fbs_density) & joined$used_fbs_density
+    } else {
+      rep(FALSE, n)
+    }
+    p_fbs_row <- ifelse(used_fbs, p_row, 0)
+    dt <- data.table::data.table(
+      year = joined$year,
+      polity_code = joined$polity_code,
+      p_row = p_row,
+      p_fbs_row = p_fbs_row,
+      e_row = e_row
+    )
+    agg <- dt[,
+      lapply(.SD, sum, na.rm = TRUE),
+      by = c("year", "polity_code"),
+      .SDcols = c("p_row", "p_fbs_row", "e_row")
+    ]
+    data.table::setnames(
+      agg,
+      c("p_row", "p_fbs_row", "e_row"),
+      c("protein_t", "protein_fbs_t", "energy_mj")
+    )
+    share <- ifelse(
+      agg[["protein_t"]] > 0,
+      agg[["protein_fbs_t"]] / agg[["protein_t"]],
+      NA_real_
+    )
+  } else {
+    dt <- data.table::data.table(
+      year = joined$year,
+      polity_code = joined$polity_code,
+      p_row = p_row,
+      e_row = e_row
+    )
+    agg <- dt[,
+      lapply(.SD, sum, na.rm = TRUE),
+      by = c("year", "polity_code"),
+      .SDcols = c("p_row", "e_row")
+    ]
+    data.table::setnames(agg, c("p_row", "e_row"), c("protein_t", "energy_mj"))
+    share <- rep(NA_real_, nrow(agg))
+  }
+
+  pos <- is.finite(joined$food_t) &
+    joined$food_t > 0 &
+    !is.na(joined$item_cbs_code)
+  if (any(pos)) {
+    cnt_dt <- unique(data.table::data.table(
+      year = joined$year[pos],
+      polity_code = joined$polity_code[pos],
+      item_cbs_code = joined$item_cbs_code[pos]
+    ))[, list(food_item_count = .N), by = c("year", "polity_code")]
+    cnt_matched <- cnt_dt[
+      agg[, c("year", "polity_code"), with = FALSE],
+      on = c("year", "polity_code")
+    ]
+    item_cnt <- data.table::fcoalesce(cnt_matched[["food_item_count"]], 0L)
+  } else {
+    item_cnt <- rep(0L, nrow(agg))
+  }
+
+  out <- tibble::new_tibble(
+    list(
+      year = agg[["year"]],
+      polity_code = agg[["polity_code"]],
+      protein_t = agg[["protein_t"]],
+      energy_mj = agg[["energy_mj"]],
+      food_item_count = as.integer(item_cnt),
+      fbs_protein_density_share = share
+    ),
+    nrow = nrow(agg)
+  )
+  whep_carry_access(out, joined)
 }
 
 # Divide the polity-year totals by population and 365 days. Protein tonnes to

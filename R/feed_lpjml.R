@@ -30,7 +30,8 @@ build_grass_availability <- function(
     method,
     lpjml = build_grass_availability_lpjml(...)
   )
-  dplyr::mutate(out, method_grass = method)
+  out$method_grass <- rep.int(method, nrow(out))
+  out
 }
 
 #' Build grazable grass availability from an LPJmL run.
@@ -97,19 +98,17 @@ build_grass_availability_lpjml <- function(
   # data-masked mutate (forcing it there is unstable).
   force(shares)
   npp <- .read_lpjml_grass_npp(run_dir, years, first_year)
-  npp <- dplyr::mutate(
-    npp,
-    grass_avail_dm_t_ha = .lpjml_grass_to_dm(grass_npp_gc_m2, shares),
-    grass_avail_dm_t = grass_avail_dm_t_ha * cell_area_ha
-  )
-  dplyr::select(
-    npp,
-    lon,
-    lat,
-    year,
-    grass_npp_gc_m2,
-    grass_avail_dm_t_ha,
-    grass_avail_dm_t
+  dm_ha <- .lpjml_grass_to_dm(npp$grass_npp_gc_m2, shares)
+  tibble::new_tibble(
+    list(
+      lon = npp$lon,
+      lat = npp$lat,
+      year = npp$year,
+      grass_npp_gc_m2 = npp$grass_npp_gc_m2,
+      grass_avail_dm_t_ha = dm_ha,
+      grass_avail_dm_t = dm_ha * npp$cell_area_ha
+    ),
+    nrow = nrow(npp)
   )
 }
 
@@ -301,27 +300,77 @@ aggregate_grass_to_polity <- function(
   polity_validity = c("keep", "flag", "drop")
 ) {
   polity_validity <- rlang::arg_match(polity_validity)
-  joined <- grass |>
-    dplyr::mutate(lon = round(.data$lon, 2), lat = round(.data$lat, 2)) |>
-    dplyr::inner_join(
-      dplyr::mutate(
-        cell_polity,
-        lon = round(.data$lon, 2),
-        lat = round(.data$lat, 2)
-      ),
-      by = c("lon", "lat"),
-      relationship = "many-to-many"
-    ) |>
-    .ensure_polity_key()
-  agg <- joined |>
-    dplyr::summarise(
-      grass_avail_dm_t = sum(
-        .data$grass_avail_dm_t * .data$polity_frac,
-        na.rm = TRUE
-      ),
-      .by = c("polity_code", "year")
+  has_direct_pol <- (.has_populated_polity_key(cell_polity, "polity_code") &&
+    !anyNA(cell_polity$polity_code)) ||
+    (.has_populated_polity_key(cell_polity, "reporting_polity_code") &&
+      !anyNA(cell_polity$reporting_polity_code))
+
+  g_dt <- data.table::setDT(list(
+    .fi_mid = as.integer(round(round(as.numeric(grass$lon), 2) * 100)),
+    .fi_n = as.integer(round(round(as.numeric(grass$lat), 2) * 100)),
+    year = grass$year,
+    grass_avail_dm_t = as.numeric(grass$grass_avail_dm_t)
+  ))
+
+  if (has_direct_pol) {
+    cp_res <- .ensure_polity_key(cell_polity)
+    cp_dt <- data.table::setDT(list(
+      .fi_mid = as.integer(round(round(as.numeric(cp_res$lon), 2) * 100)),
+      .fi_n = as.integer(round(round(as.numeric(cp_res$lat), 2) * 100)),
+      polity_code = as.character(cp_res$polity_code),
+      polity_frac = as.numeric(cp_res$polity_frac)
+    ))
+    joined <- cp_dt[
+      g_dt,
+      on = c(".fi_mid", ".fi_n"),
+      allow.cartesian = TRUE,
+      nomatch = NULL
+    ]
+  } else {
+    cp_list <- list(
+      .fi_mid = as.integer(round(round(as.numeric(cell_polity$lon), 2) * 100)),
+      .fi_n = as.integer(round(round(as.numeric(cell_polity$lat), 2) * 100)),
+      polity_frac = as.numeric(cell_polity$polity_frac)
     )
-  .grass_polity_validity(agg, polity_validity)
+    for (col in intersect(
+      c("polity_code", "reporting_polity_code", "area_code"),
+      names(cell_polity)
+    )) {
+      cp_list[[col]] <- cell_polity[[col]]
+    }
+    cp_dt <- data.table::setDT(cp_list)
+    joined <- cp_dt[
+      g_dt,
+      on = c(".fi_mid", ".fi_n"),
+      allow.cartesian = TRUE,
+      nomatch = NULL
+    ]
+    joined <- data.table::as.data.table(.ensure_polity_key(joined))
+  }
+
+  if (nrow(joined) == 0L) {
+    agg <- tibble::tibble(
+      polity_code = character(),
+      year = grass$year[0L],
+      grass_avail_dm_t = numeric()
+    )
+    return(whep_carry_access(
+      .grass_polity_validity(agg, polity_validity),
+      grass,
+      cell_polity
+    ))
+  }
+  data.table::set(
+    joined,
+    j = ".fi_x",
+    value = joined$grass_avail_dm_t * joined$polity_frac
+  )
+  agg_dt <- joined[,
+    .(grass_avail_dm_t = sum(.fi_x, na.rm = TRUE)),
+    by = c("polity_code", "year")
+  ]
+  out <- .grass_polity_validity(.rf_dt_to_tibble(agg_dt), polity_validity)
+  whep_carry_access(out, grass, cell_polity)
 }
 
 #' Read natural-grass productivity from an LPJmL run.
@@ -378,19 +427,12 @@ read_lpjml_grass_productivity <- function(
   if (!rlang::is_installed("ncdf4")) {
     cli::cli_abort("Package {.pkg ncdf4} is required to read the LPJmL run.")
   }
-  .read_lpjml_bands(
+  .read_lpjml_grass_prod_nc(
     file.path(run_dir, "pft_npp.nc"),
-    "NPP",
     c("Tropical C4 grass", "Temperate C3 grass", "Polar C3 grass"),
     years,
     first_year
-  ) |>
-    tibble::as_tibble() |>
-    dplyr::summarise(
-      grass_npp = sum(value, na.rm = TRUE),
-      .by = c(lon, lat, year)
-    ) |>
-    dplyr::filter(grass_npp > 0)
+  )
 }
 
 # ---- Private helpers --------------------------------------------------
@@ -525,6 +567,7 @@ read_lpjml_grass_productivity <- function(
     c("lon", "lat", "year"),
     source
   )
+  out_in <- out
   out <- .filter_years_if_present(tibble::as_tibble(out), years)
   custom_shares <- !identical(shares, grass_access_shares())
   has_npp <- rlang::has_name(out, "grass_npp_gc_m2") &&
@@ -540,6 +583,7 @@ read_lpjml_grass_productivity <- function(
       class = "whep_grass_shares_no_npp"
     )
   }
+  n_rows <- nrow(out)
   recompute <- custom_shares || !rlang::has_name(out, "grass_avail_dm_t_ha")
   if (recompute) {
     .check_columns(
@@ -547,32 +591,37 @@ read_lpjml_grass_productivity <- function(
       "grass_npp_gc_m2",
       source
     )
-    out <- dplyr::mutate(
-      out,
-      grass_avail_dm_t_ha = .lpjml_grass_to_dm(grass_npp_gc_m2, shares)
-    )
+    dm_ha <- .lpjml_grass_to_dm(out$grass_npp_gc_m2, shares)
+  } else {
+    dm_ha <- out$grass_avail_dm_t_ha
   }
   if (recompute || !rlang::has_name(out, "grass_avail_dm_t")) {
-    if (!rlang::has_name(out, "cell_area_ha")) {
-      out <- dplyr::mutate(out, cell_area_ha = .cell_area_ha_lat(lat))
+    cell_area <- if (rlang::has_name(out, "cell_area_ha")) {
+      out$cell_area_ha
+    } else {
+      .cell_area_ha_lat(out$lat)
     }
-    out <- dplyr::mutate(
-      out,
-      grass_avail_dm_t = grass_avail_dm_t_ha * cell_area_ha
-    )
+    dm_t <- dm_ha * cell_area
+  } else {
+    dm_t <- out$grass_avail_dm_t
   }
-  if (!rlang::has_name(out, "grass_npp_gc_m2")) {
-    out$grass_npp_gc_m2 <- NA_real_
+  npp_v <- if (rlang::has_name(out, "grass_npp_gc_m2")) {
+    out$grass_npp_gc_m2
+  } else {
+    rep.int(NA_real_, n_rows)
   }
-  dplyr::select(
-    out,
-    lon,
-    lat,
-    year,
-    grass_npp_gc_m2,
-    grass_avail_dm_t_ha,
-    grass_avail_dm_t
+  res <- tibble::new_tibble(
+    list(
+      lon = out$lon,
+      lat = out$lat,
+      year = out$year,
+      grass_npp_gc_m2 = npp_v,
+      grass_avail_dm_t_ha = dm_ha,
+      grass_avail_dm_t = dm_t
+    ),
+    nrow = n_rows
   )
+  whep_carry_access(res, out_in, out)
 }
 
 .read_pin_grass_prod <- function(years) {
@@ -598,8 +647,13 @@ read_lpjml_grass_productivity <- function(
     c("lon", "lat", "year", "grass_npp"),
     source
   )
-  .filter_years_if_present(tibble::as_tibble(out), years) |>
-    dplyr::filter(grass_npp > 0)
+  out_in <- out
+  out <- .filter_years_if_present(tibble::as_tibble(out), years)
+  keep <- !is.na(out$grass_npp) & out$grass_npp > 0
+  if (all(keep)) {
+    return(whep_carry_access(out, out_in))
+  }
+  whep_carry_access(out[keep, , drop = FALSE], out_in)
 }
 
 .read_custom_artifact <- function(data, path, label) {
@@ -643,10 +697,11 @@ read_lpjml_grass_productivity <- function(
       class = "whep_year_filter_error"
     )
   }
-  dplyr::filter(
-    data,
-    as.integer(.data[[year_col]]) %in% as.integer(years)
-  )
+  keep <- as.integer(data[[year_col]]) %in% as.integer(years)
+  if (all(keep)) {
+    return(data)
+  }
+  data[keep, , drop = FALSE]
 }
 
 # gC/m2/yr -> grazable t DM/ha/yr. 1 gC/m2 = 0.01 tC/ha; / w_c_dm -> t DM/ha.
@@ -666,31 +721,186 @@ read_lpjml_grass_productivity <- function(
 }
 
 # Read grassland-CFT NPP (rainfed + irrigated) weighted by its area fraction,
-# returning per-cell production in gC/m2/yr. Bands selected by NamePFT.
+# returning per-cell production in gC/m2/yr. Accumulates slabs directly per
+# year to avoid materialising ocean NAs or running a full-grid merge.
 .read_lpjml_grass_npp <- function(run_dir, years, first_year) {
   bands <- c("rainfed grassland", "irrigated grassland")
-  npp <- .read_lpjml_bands(
-    file.path(run_dir, "pft_npp.nc"),
-    "NPP",
-    bands,
+  npp_path <- file.path(run_dir, "pft_npp.nc")
+  frac_path <- file.path(run_dir, "cftfrac.nc")
+  nc_npp <- ncdf4::nc_open(npp_path)
+  on.exit(ncdf4::nc_close(nc_npp), add = TRUE)
+  nc_frac <- ncdf4::nc_open(frac_path)
+  on.exit(ncdf4::nc_close(nc_frac), add = TRUE)
+
+  .check_lpjml_band_dims(nc_npp, "NPP")
+  .check_lpjml_band_dims(nc_frac, "CFTfrac")
+  b_npp <- match(bands, as.character(ncdf4::ncvar_get(nc_npp, "NamePFT")))
+  if (anyNA(b_npp)) {
+    cli::cli_abort("Band(s) not in {.file {npp_path}}: {bands[is.na(b_npp)]}.")
+  }
+  b_frac <- match(bands, as.character(ncdf4::ncvar_get(nc_frac, "NamePFT")))
+  if (anyNA(b_frac)) {
+    cli::cli_abort(
+      "Band(s) not in {.file {frac_path}}: {bands[is.na(b_frac)]}."
+    )
+  }
+
+  fy_npp <- .lpjml_resolve_first_year(nc_npp, first_year, basename(npp_path))
+  fy_frac <- .lpjml_resolve_first_year(nc_frac, first_year, basename(frac_path))
+  y_npp <- .clip_run_years(years, fy_npp, nc_npp$dim[["time"]]$len, npp_path)
+  y_frac <- .clip_run_years(
     years,
-    first_year
+    fy_frac,
+    nc_frac$dim[["time"]]$len,
+    frac_path
   )
-  frac <- .read_lpjml_bands(
-    file.path(run_dir, "cftfrac.nc"),
-    "CFTfrac",
-    bands,
-    years,
-    first_year
-  )
-  data.table::setnames(frac, "value", "cft_frac")
-  m <- merge(npp, frac, by = c("lon", "lat", "year", "band"))
-  out <- m[,
-    .(grass_npp_gc_m2 = sum(value * cft_frac, na.rm = TRUE)),
-    by = .(lon, lat, year)
-  ]
-  out[, cell_area_ha := .cell_area_ha_lat(lat)]
-  tibble::as_tibble(out[grass_npp_gc_m2 > 0])
+  valid_years <- intersect(y_npp, y_frac)
+  if (length(valid_years) == 0L) {
+    return(tibble::tibble(
+      lon = numeric(),
+      lat = numeric(),
+      year = integer(),
+      grass_npp_gc_m2 = numeric(),
+      cell_area_ha = numeric()
+    ))
+  }
+
+  lon <- ncdf4::ncvar_get(nc_npp, "lon")
+  lat <- ncdf4::ncvar_get(nc_npp, "lat")
+  lon_f <- ncdf4::ncvar_get(nc_frac, "lon")
+  lat_f <- ncdf4::ncvar_get(nc_frac, "lat")
+  if (!identical(lon, lon_f) || !identical(lat, lat_f)) {
+    npp <- .read_lpjml_bands(npp_path, "NPP", bands, years, first_year)
+    frac <- .read_lpjml_bands(frac_path, "CFTfrac", bands, years, first_year)
+    data.table::setnames(frac, "value", "cft_frac")
+    m <- merge(npp, frac, by = c("lon", "lat", "year", "band"))
+    out <- m[,
+      .(grass_npp_gc_m2 = sum(value * cft_frac, na.rm = TRUE)),
+      by = .(lon, lat, year)
+    ]
+    out[, cell_area_ha := .cell_area_ha_lat(lat)]
+    return(.rf_dt_to_tibble(out[grass_npp_gc_m2 > 0]))
+  }
+
+  n_lon <- length(lon)
+  n_lat <- length(lat)
+  n_cell <- n_lon * n_lat
+  lon_grid <- rep(lon, times = n_lat)
+  lat_grid <- rep(lat, each = n_lon)
+  area_grid <- rep(.cell_area_ha_lat(lat), each = n_lon)
+  parts <- vector("list", length(valid_years))
+  for (yi in seq_along(valid_years)) {
+    yr <- valid_years[[yi]]
+    acc <- numeric(n_cell)
+    for (bi in seq_along(bands)) {
+      s_npp <- as.vector(ncdf4::ncvar_get(
+        nc_npp,
+        "NPP",
+        start = c(1L, 1L, b_npp[[bi]], yr - fy_npp + 1L),
+        count = c(n_lon, n_lat, 1L, 1L)
+      ))
+      s_frac <- as.vector(ncdf4::ncvar_get(
+        nc_frac,
+        "CFTfrac",
+        start = c(1L, 1L, b_frac[[bi]], yr - fy_frac + 1L),
+        count = c(n_lon, n_lat, 1L, 1L)
+      ))
+      prod_v <- s_npp * s_frac
+      ok <- which(!is.na(prod_v) & prod_v != 0)
+      if (length(ok) > 0L) {
+        acc[ok] <- acc[ok] + prod_v[ok]
+      }
+    }
+    keep <- which(acc > 0)
+    if (length(keep) > 0L) {
+      parts[[yi]] <- list(
+        lon = lon_grid[keep],
+        lat = lat_grid[keep],
+        year = rep.int(as.integer(yr), length(keep)),
+        grass_npp_gc_m2 = acc[keep],
+        cell_area_ha = area_grid[keep]
+      )
+    }
+  }
+  parts <- parts[!vapply(parts, is.null, logical(1L))]
+  if (length(parts) == 0L) {
+    return(tibble::tibble(
+      lon = numeric(),
+      lat = numeric(),
+      year = integer(),
+      grass_npp_gc_m2 = numeric(),
+      cell_area_ha = numeric()
+    ))
+  }
+  .rf_dt_to_tibble(data.table::rbindlist(parts))
+}
+
+# Sum named natural-grass NPP bands directly per year in array arithmetic,
+# extracting only cells with positive total productivity.
+.read_lpjml_grass_prod_nc <- function(path, band_names, years, first_year) {
+  nc <- ncdf4::nc_open(path)
+  on.exit(ncdf4::nc_close(nc))
+  .check_lpjml_band_dims(nc, "NPP")
+  pft <- as.character(ncdf4::ncvar_get(nc, "NamePFT"))
+  band_idx <- match(band_names, pft)
+  if (anyNA(band_idx)) {
+    cli::cli_abort(
+      "Band(s) not in {.file {path}}: {band_names[is.na(band_idx)]}."
+    )
+  }
+  first_year <- .lpjml_resolve_first_year(nc, first_year, basename(path))
+  valid_years <- .clip_run_years(years, first_year, nc$dim[["time"]]$len, path)
+  if (length(valid_years) == 0L) {
+    return(tibble::tibble(
+      lon = numeric(),
+      lat = numeric(),
+      year = integer(),
+      grass_npp = numeric()
+    ))
+  }
+  lon <- ncdf4::ncvar_get(nc, "lon")
+  lat <- ncdf4::ncvar_get(nc, "lat")
+  n_lon <- length(lon)
+  n_lat <- length(lat)
+  n_cell <- n_lon * n_lat
+  lon_grid <- rep(lon, times = n_lat)
+  lat_grid <- rep(lat, each = n_lon)
+  parts <- vector("list", length(valid_years))
+  for (yi in seq_along(valid_years)) {
+    yr <- valid_years[[yi]]
+    acc <- numeric(n_cell)
+    for (bi in seq_along(band_idx)) {
+      slab <- as.vector(ncdf4::ncvar_get(
+        nc,
+        "NPP",
+        start = c(1L, 1L, band_idx[[bi]], yr - first_year + 1L),
+        count = c(n_lon, n_lat, 1L, 1L)
+      ))
+      ok <- which(!is.na(slab) & slab != 0)
+      if (length(ok) > 0L) {
+        acc[ok] <- acc[ok] + slab[ok]
+      }
+    }
+    keep <- which(acc > 0)
+    if (length(keep) > 0L) {
+      parts[[yi]] <- list(
+        lon = lon_grid[keep],
+        lat = lat_grid[keep],
+        year = rep.int(as.integer(yr), length(keep)),
+        grass_npp = acc[keep]
+      )
+    }
+  }
+  parts <- parts[!vapply(parts, is.null, logical(1L))]
+  if (length(parts) == 0L) {
+    return(tibble::tibble(
+      lon = numeric(),
+      lat = numeric(),
+      year = integer(),
+      grass_npp = numeric()
+    ))
+  }
+  .rf_dt_to_tibble(data.table::rbindlist(parts))
 }
 
 # Read named PFT bands of one LPJmL output variable for the requested years,

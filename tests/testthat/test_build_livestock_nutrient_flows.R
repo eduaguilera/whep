@@ -907,3 +907,51 @@ test_that("build_livestock_nutrient_flows rejects split_fates without shares", {
     class = "whep_manure_fate_shares_missing"
   )
 })
+
+test_that("build_livestock_nutrient_flows preserves restricted provenance across resolutions", {
+  intake_r <- .toy_intake_nat() |>
+    dplyr::mutate(data_access = "restricted") |>
+    whep::whep_carry_access() |>
+    dplyr::select(-"data_access")
+
+  nat <- whep::build_livestock_nutrient_flows(
+    intake_r,
+    resolution = "national",
+    gridded = .toy_gridded_nat()
+  )
+  expect_identical(whep::whep_data_access(nat$applied), "restricted")
+  expect_identical(whep::whep_data_access(nat$losses), "restricted")
+  expect_identical(whep::whep_data_access(nat$excretion), "restricted")
+  expect_null(attr(nat$applied, ".internal.selfref"))
+  expect_null(attr(nat$losses, ".internal.selfref"))
+
+  setup <- .toy_trace_cell_setup(far_crop_ha = 1000)
+  sub_r <- setup$intake |>
+    dplyr::mutate(data_access = "restricted") |>
+    whep::whep_carry_access() |>
+    dplyr::select(-"data_access")
+  sub_sf <- whep::build_livestock_nutrient_flows(
+    sub_r,
+    resolution = "subnational",
+    methods = list(
+      allocation = list(
+        cap_method = "fixed_ceiling",
+        disposal_method = "split_fates",
+        residual_fate_shares = c(
+          cropland = 0.5,
+          grassland = 0.25,
+          forest_natural = 0.15,
+          disposal = 0.10
+        )
+      ),
+      transport = list(land_split = "room_share")
+    ),
+    gridded = setup$gridded
+  )
+  expect_identical(whep::whep_data_access(sub_sf$applied), "restricted")
+  expect_identical(whep::whep_data_access(sub_sf$losses), "restricted")
+  expect_identical(whep::whep_data_access(sub_sf$excretion), "restricted")
+  expect_null(attr(sub_sf$applied, ".internal.selfref"))
+  bal <- .balance_n(sub_sf)
+  expect_equal(bal[["out"]], bal[["excreted"]], tolerance = 1e-10)
+})

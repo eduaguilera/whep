@@ -709,3 +709,147 @@ test_that("aggregate_grass_to_polity enforces polity_validity on pure polity_cod
   expect_equal(dropped$grass_avail_dm_t, 200)
   expect_equal(flagged$reporting_polity_out_of_span, flagged$year == 2000L)
 })
+
+test_that("direct NetCDF grass availability and productivity match band-merge reference", {
+  testthat::skip_if_not_installed("ncdf4")
+  tmp_dir <- withr::local_tempdir()
+  lon_v <- c(0.25, 0.75, 1.25)
+  lat_v <- c(40.25, 40.75)
+  pfts <- c(
+    "Tropical C4 grass",
+    "Temperate C3 grass",
+    "Polar C3 grass",
+    "rainfed grassland",
+    "irrigated grassland"
+  )
+  d_lon <- ncdf4::ncdim_def("lon", "degrees_east", lon_v)
+  d_lat <- ncdf4::ncdim_def("lat", "degrees_north", lat_v)
+  d_pft <- ncdf4::ncdim_def("pft", "", seq_along(pfts))
+  d_chr <- ncdf4::ncdim_def("nchar", "", 1:25, create_dimvar = FALSE)
+  d_time <- ncdf4::ncdim_def("time", "years since 2000-01-01", 0:1)
+
+  v_npp <- ncdf4::ncvar_def(
+    "NPP",
+    "gC/m2/yr",
+    list(d_lon, d_lat, d_pft, d_time),
+    missval = NA_real_,
+    prec = "double"
+  )
+  v_frac <- ncdf4::ncvar_def(
+    "CFTfrac",
+    "1",
+    list(d_lon, d_lat, d_pft, d_time),
+    missval = NA_real_,
+    prec = "double"
+  )
+  v_pft <- ncdf4::ncvar_def("NamePFT", "", list(d_chr, d_pft), prec = "char")
+
+  arr_npp <- array(NA_real_, dim = c(3L, 2L, 5L, 2L))
+  arr_frac <- array(NA_real_, dim = c(3L, 2L, 5L, 2L))
+  # Cell (1,1): ocean NA; cell (2,1): zero frac; cells (3,1) and (1:3,2): active.
+  arr_npp[2, 1, 1:5, ] <- 100
+  arr_frac[2, 1, 4:5, ] <- 0
+  arr_npp[3, 1, 1:3, 1] <- c(100, 200, 0)
+  arr_npp[3, 1, 4:5, 1] <- c(400, 600)
+  arr_frac[3, 1, 4:5, 1] <- c(0.25, 0.5)
+  arr_npp[1, 2, 1:3, 2] <- c(50, NA_real_, 150)
+  arr_npp[1, 2, 4:5, 2] <- c(300, NA_real_)
+  arr_frac[1, 2, 4:5, 2] <- c(0.4, 0.5)
+
+  nc1 <- ncdf4::nc_create(file.path(tmp_dir, "pft_npp.nc"), list(v_npp, v_pft))
+  ncdf4::ncvar_put(nc1, v_npp, arr_npp)
+  ncdf4::ncvar_put(nc1, v_pft, pfts)
+  ncdf4::nc_close(nc1)
+
+  nc2 <- ncdf4::nc_create(file.path(tmp_dir, "cftfrac.nc"), list(v_frac, v_pft))
+  ncdf4::ncvar_put(nc2, v_frac, arr_frac)
+  ncdf4::ncvar_put(nc2, v_pft, pfts)
+  ncdf4::nc_close(nc2)
+
+  av <- whep::build_grass_availability_lpjml(
+    run_dir = tmp_dir,
+    years = 2000L:2001L
+  )
+  pr <- whep::read_lpjml_grass_productivity(
+    run_dir = tmp_dir,
+    years = 2000L:2001L
+  )
+  expect_null(attr(av, ".internal.selfref"))
+  expect_null(attr(pr, ".internal.selfref"))
+
+  # Reference values: cell (3,1,2000) -> 400*0.25 + 600*0.5 = 400;
+  # cell (1,2,2001) -> 300*0.4 = 120; cell (2,1) dropped because frac == 0.
+  expect_equal(nrow(av), 2L)
+  expect_equal(
+    av$grass_npp_gc_m2[av$year == 2000L],
+    400,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    av$grass_npp_gc_m2[av$year == 2001L],
+    120,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    av$grass_avail_dm_t_ha,
+    whep:::.lpjml_grass_to_dm(av$grass_npp_gc_m2, whep::grass_access_shares()),
+    tolerance = 1e-12
+  )
+
+  # Productivity sums natural grass bands ignoring NAs, dropping zero/NA cells.
+  expect_equal(nrow(pr), 4L)
+  expect_equal(
+    pr$grass_npp[pr$lon == 1.25 & pr$lat == 40.25 & pr$year == 2000L],
+    300,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    pr$grass_npp[pr$lon == 0.25 & pr$lat == 40.75 & pr$year == 2001L],
+    200,
+    tolerance = 1e-12
+  )
+})
+
+test_that("feed_lpjml functions preserve whep_restricted_tbl provenance", {
+  mark_res <- function(df) {
+    attr(df, "whep_access") <- "restricted"
+    whep::whep_carry_access(df)
+  }
+  grass <- .grass_c0_grass()
+  cp <- .grass_c0_cell_polity()
+
+  agg_g <- whep::aggregate_grass_to_polity(mark_res(grass), cp)
+  agg_c <- whep::aggregate_grass_to_polity(grass, mark_res(cp))
+  expect_s3_class(agg_g, "whep_restricted_tbl")
+  expect_s3_class(agg_c, "whep_restricted_tbl")
+  expect_identical(whep::whep_data_access(agg_g), "restricted")
+  expect_identical(whep::whep_data_access(agg_c), "restricted")
+  expect_null(attr(agg_g, ".internal.selfref"))
+
+  avail_in <- tibble::tibble(
+    lon = c(0.25, 0.75),
+    lat = c(50.25, 50.25),
+    year = c(2000L, 2001L),
+    grass_npp_gc_m2 = c(400, 500)
+  )
+  av_res <- whep::build_grass_availability_lpjml(
+    availability = mark_res(avail_in),
+    years = 2000L,
+    shares = whep::grass_access_shares(grazable = 0.5)
+  )
+  expect_s3_class(av_res, "whep_restricted_tbl")
+  expect_identical(whep::whep_data_access(av_res), "restricted")
+
+  prod_in <- tibble::tibble(
+    lon = c(0.25, 0.75),
+    lat = c(50.25, 50.25),
+    year = c(2000L, 2001L),
+    grass_npp = c(0, 600)
+  )
+  pr_res <- whep::read_lpjml_grass_productivity(
+    productivity = mark_res(prod_in),
+    years = 2001L
+  )
+  expect_s3_class(pr_res, "whep_restricted_tbl")
+  expect_identical(whep::whep_data_access(pr_res), "restricted")
+})

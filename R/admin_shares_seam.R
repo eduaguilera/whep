@@ -115,6 +115,8 @@ aggregate_unit_extent <- function(
   tolerance = 1e-8
 ) {
   spec <- .aue_spec(quantity, extent_by, gridded)
+  country_grid_in <- country_grid
+  container_frac_in <- container_frac
   entered <- .aue_enter_polity(country_grid, container_frac, gridded)
   country_grid <- entered$country_grid
   container_frac <- entered$container_frac
@@ -133,7 +135,18 @@ aggregate_unit_extent <- function(
       tolerance
     )
   }
-  .backcast_exit_legacy(out, entered$legacy_map, .aue_out_key_order(spec))
+  out <- .backcast_exit_legacy(
+    out,
+    entered$legacy_map,
+    .aue_out_key_order(spec)
+  )
+  whep_carry_access(
+    out,
+    gridded,
+    country_grid_in,
+    container_frac_in,
+    if (is.data.frame(quantity)) quantity
+  )
 }
 
 #' Flag implausible year-on-year jumps in a per-unit extent
@@ -381,6 +394,9 @@ backcast_admin_shares <- function(
   config <- .backcast_config(settings)
   repair <- config$repair
   tolerance <- config$tolerance
+  shares_in <- shares
+  extent_in <- extent
+  seam_in <- seam
   entered <- .backcast_enter_polity(shares, extent, seam)
   shares <- entered$shares
   extent <- entered$extent
@@ -408,8 +424,9 @@ backcast_admin_shares <- function(
     config$max_gap_linear,
     tolerance
   )
-  zeroed <- .backcast_zero_cases(filled$data, tolerance)
-  final <- .backcast_renormalise(zeroed$data, tolerance)
+  zeroed <- .backcast_zero_cases(filled$data, tolerance, panel$n_years)
+  final <- .backcast_renormalise(zeroed$data, tolerance, panel$n_years)
+  above_idx <- which(!final$data$.is_back & !panel$in_shares)
   diag <- dplyr::bind_rows(
     anchors$diag,
     guard$diag,
@@ -417,19 +434,29 @@ backcast_admin_shares <- function(
     filled$diag,
     zeroed$diag,
     final$diag,
-    .backcast_gap_diag(final$data, shares)
+    .backcast_gap_diag(final$data, above_idx, shares)
   )
   record <- .backcast_settings(config, binding_indicator)
-  res <- .backcast_assemble(shares, final$data, diag, record)
-  if (is.null(entered$legacy_map)) {
-    return(res)
-  }
-  res$shares <- .backcast_exit_legacy(
-    res$shares,
-    entered$legacy_map,
-    .backcast_row_key()
+  res <- .backcast_assemble(
+    shares,
+    final$data,
+    panel$in_shares,
+    panel$share_to_panel,
+    diag,
+    record
   )
-  res$diagnostics <- .backcast_exit_legacy(res$diagnostics, entered$legacy_map)
+  if (!is.null(entered$legacy_map)) {
+    res$shares <- .backcast_exit_legacy(
+      res$shares,
+      entered$legacy_map,
+      .backcast_row_key()
+    )
+    res$diagnostics <- .backcast_exit_legacy(
+      res$diagnostics,
+      entered$legacy_map
+    )
+  }
+  res$shares <- whep_carry_access(res$shares, shares_in, extent_in, seam_in)
   res
 }
 
@@ -444,6 +471,12 @@ backcast_admin_shares <- function(
 # Rows of `data` that repeat a key, as a count table. One helper so every
 # duplicate guard here reports the same way.
 .backcast_duplicate_keys <- function(data, keys) {
+  if (nrow(data) <= 1L || !vctrs::vec_duplicate_any(data[keys])) {
+    out <- as.list(data)[keys]
+    out <- lapply(out, `[`, 0L)
+    out$n <- integer(0L)
+    return(tibble::new_tibble(out, nrow = 0L))
+  }
   data |>
     dplyr::summarise(n = dplyr::n(), .by = dplyr::all_of(keys)) |>
     dplyr::filter(n > 1)
@@ -577,33 +610,86 @@ backcast_admin_shares <- function(
   }
 }
 
-# Per-cell quantity: melt the named columns, attach the lookup's weights
-# and keys, and sum back to one value per cell, year and output key.
+# Per-cell quantity: compute weighted linear combinations directly on
+# `gridded` per lookup key without melting into a long table, then sum any
+# duplicate `(lon, lat, year, out_keys)` rows via GForce.
 .aue_cell_quantity <- function(gridded, spec) {
   qcols <- unique(spec$map$quantity)
+  .aue_abort_on_na_cols(gridded, qcols)
   id <- c("lon", "lat", "year", spec$grid_keys)
-  dt <- data.table::as.data.table(gridded)[, c(id, qcols), with = FALSE]
-  long <- data.table::melt(
-    dt,
-    id.vars = id,
-    measure.vars = qcols,
-    variable.name = "quantity",
-    value.name = ".cell_value",
-    variable.factor = FALSE
-  )
-  .aue_abort_on_na(long, qcols)
-  map <- data.table::as.data.table(spec$map)
-  joined <- map[long, on = "quantity", allow.cartesian = TRUE, nomatch = NULL]
-  joined[, .cell_value := .cell_value * weight]
+  n <- nrow(gridded)
+  lkp_keys <- spec$lookup_keys
   keys <- c("lon", "lat", "year", spec$out_keys)
-  joined[, list(.cell_value = sum(.cell_value)), by = keys]
+
+  if (n == 0L || nrow(spec$map) == 0L) {
+    empty_cols <- c(
+      lapply(as.list(gridded)[id], `[`, 0L),
+      lapply(as.list(spec$map)[lkp_keys], `[`, 0L),
+      list(.cell_value = numeric(0L))
+    )
+    return(data.table::as.data.table(empty_cols))
+  }
+
+  id_cols <- as.list(gridded)[id]
+  has_dup_id <- vctrs::vec_duplicate_any(tibble::new_tibble(id_cols, nrow = n))
+
+  if (length(lkp_keys) == 0L) {
+    w_by_q <- tapply(spec$map$weight, spec$map$quantity, sum)
+    q_names <- names(w_by_q)
+    val <- as.numeric(gridded[[q_names[[1L]]]]) * unname(w_by_q[[1L]])
+    for (i in seq_along(q_names)[-1L]) {
+      val <- val + as.numeric(gridded[[q_names[[i]]]]) * unname(w_by_q[[i]])
+    }
+    dt <- data.table::as.data.table(id_cols)
+    data.table::set(dt, j = ".cell_value", value = val)
+    if (has_dup_id) {
+      dt <- dt[, list(.cell_value = sum(.cell_value)), by = keys]
+    }
+    return(dt)
+  }
+
+  q_vecs <- lapply(rlang::set_names(qcols), \(q) as.numeric(gridded[[q]]))
+  map_dt <- data.table::as.data.table(spec$map)
+  map_agg <- map_dt[,
+    lapply(.SD, sum),
+    by = c(lkp_keys, "quantity"),
+    .SDcols = "weight"
+  ]
+  grp_id <- data.table::rleidv(map_agg, cols = lkp_keys)
+  # Ensure identical lookup keys are contiguous even if input map wasn't sorted.
+  if (anyDuplicated(grp_id[!duplicated(map_agg[, lkp_keys, with = FALSE])])) {
+    data.table::setorderv(map_agg, lkp_keys)
+    grp_id <- data.table::rleidv(map_agg, cols = lkp_keys)
+  }
+  grp_splits <- split(seq_len(nrow(map_agg)), grp_id)
+  parts <- lapply(grp_splits, function(idx) {
+    qs <- map_agg$quantity[idx]
+    ws <- map_agg$weight[idx]
+    val <- q_vecs[[qs[[1L]]]] * ws[[1L]]
+    for (k in seq_along(qs)[-1L]) {
+      val <- val + q_vecs[[qs[[k]]]] * ws[[k]]
+    }
+    part <- id_cols
+    first_i <- idx[[1L]]
+    for (lk in lkp_keys) {
+      part[[lk]] <- rep(map_agg[[lk]][[first_i]], n)
+    }
+    part[[".cell_value"]] <- val
+    data.table::as.data.table(part)
+  })
+  dt <- data.table::rbindlist(parts, use.names = TRUE)
+  if (has_dup_id) {
+    dt <- dt[, list(.cell_value = sum(.cell_value)), by = keys]
+  }
+  dt
 }
 
-.aue_abort_on_na <- function(long, qcols) {
-  n_na <- sum(is.na(long$.cell_value))
-  if (n_na == 0) {
+.aue_abort_on_na_cols <- function(gridded, qcols) {
+  has_na <- any(vapply(qcols, \(col) anyNA(gridded[[col]]), logical(1L)))
+  if (!has_na) {
     return(invisible(NULL))
   }
+  n_na <- sum(vapply(qcols, \(col) sum(is.na(gridded[[col]])), integer(1L)))
   cli::cli_abort(
     c(
       "{.arg gridded} has {n_na} missing value{?s} in {.field {qcols}}.",
@@ -622,19 +708,23 @@ backcast_admin_shares <- function(
     "level",
     "cell_area_frac"
   )
-  cg <- data.table::as.data.table(country_grid)[, keep, with = FALSE]
+  cg <- data.table::as.data.table(as.list(country_grid)[keep])
   joined <- cells[
     cg,
     on = list(lon, lat),
     allow.cartesian = TRUE,
     nomatch = NULL
   ]
-  joined[, .unit_ha := .cell_value * cell_area_frac]
+  data.table::set(
+    joined,
+    j = ".unit_ha",
+    value = joined$.cell_value * joined$cell_area_frac
+  )
   by_cols <- .aue_out_key_order(spec)
   out <- joined[, list(extent_ha = sum(.unit_ha)), by = by_cols]
-  tibble::as_tibble(out) |>
-    .aue_attach_basis(spec) |>
-    dplyr::arrange(dplyr::pick(dplyr::all_of(by_cols)))
+  out <- .aue_attach_basis_dt(out, spec)
+  data.table::setorderv(out, by_cols)
+  tibble::new_tibble(as.list(out), nrow = nrow(out))
 }
 
 .aue_out_key_order <- function(spec) {
@@ -667,12 +757,24 @@ backcast_admin_shares <- function(
   paste(sort(unique(terms)), collapse = "+")
 }
 
-.aue_attach_basis <- function(df, spec) {
+.aue_attach_basis_dt <- function(dt, spec) {
   basis <- .aue_basis_table(spec)
-  if (length(spec$lookup_keys) == 0) {
-    return(dplyr::mutate(df, extent_basis = basis$extent_basis[[1L]]))
+  if (length(spec$lookup_keys) == 0L) {
+    data.table::set(
+      dt,
+      j = "extent_basis",
+      value = rep(basis$extent_basis[[1L]], nrow(dt))
+    )
+    return(dt)
   }
-  dplyr::left_join(df, basis, by = spec$lookup_keys)
+  b_dt <- data.table::as.data.table(basis)
+  m <- b_dt[
+    dt[, spec$lookup_keys, with = FALSE],
+    on = spec$lookup_keys,
+    which = TRUE
+  ]
+  data.table::set(dt, j = "extent_basis", value = b_dt$extent_basis[m])
+  dt
 }
 
 .aue_add_residual <- function(
@@ -685,55 +787,78 @@ backcast_admin_shares <- function(
 ) {
   by_cols <- c("polity_code", spec$out_keys, "year")
   container <- .aue_container_extent(cells, container_frac, by_cols)
-  unit_sum <- units |>
-    dplyr::summarise(
-      .unit_ha = sum(extent_ha),
-      level = .aue_one_level(level),
-      .by = dplyr::all_of(by_cols)
-    )
-  residual <- container |>
-    dplyr::inner_join(unit_sum, by = by_cols) |>
-    dplyr::mutate(.residual_ha = extent_ha - .unit_ha)
+  u_dt <- data.table::as.data.table(units)
+  unit_sum <- u_dt[,
+    list(.unit_ha = sum(extent_ha), level = min(level), .lvl_hi = max(level)),
+    by = by_cols
+  ]
+  if (any(unit_sum$level != unit_sum$.lvl_hi | is.na(unit_sum$level))) {
+    # Delegate to `.aue_one_level()` for the exact abort message.
+    bad_i <- which(unit_sum$level != unit_sum$.lvl_hi | is.na(unit_sum$level))[[
+      1L
+    ]]
+    key_row <- unit_sum[bad_i, by_cols, with = FALSE]
+    .aue_one_level(u_dt[key_row, on = by_cols]$level)
+  }
+  data.table::set(unit_sum, j = ".lvl_hi", value = NULL)
+  residual <- container[unit_sum, on = by_cols, nomatch = NULL]
+  data.table::set(
+    residual,
+    j = ".residual_ha",
+    value = residual$extent_ha - residual$.unit_ha
+  )
   .aue_abort_on_negative(residual, tolerance)
-  residual |>
-    dplyr::mutate(
-      extent_ha = pmax(.residual_ha, 0),
-      level_polity_code = residual_code
-    ) |>
-    .aue_attach_basis(spec) |>
-    dplyr::select(dplyr::all_of(names(units))) |>
-    dplyr::bind_rows(units) |>
-    dplyr::arrange(dplyr::pick(dplyr::all_of(.aue_out_key_order(spec))))
+  data.table::set(
+    residual,
+    j = "extent_ha",
+    value = pmax(residual$.residual_ha, 0)
+  )
+  data.table::set(
+    residual,
+    j = "level_polity_code",
+    value = rep(residual_code, nrow(residual))
+  )
+  residual <- .aue_attach_basis_dt(residual, spec)
+  out_cols <- names(units)
+  combined <- data.table::rbindlist(
+    list(residual[, out_cols, with = FALSE], u_dt),
+    use.names = TRUE
+  )
+  data.table::setorderv(combined, .aue_out_key_order(spec))
+  tibble::new_tibble(as.list(combined), nrow = nrow(combined))
 }
 
 .aue_container_extent <- function(cells, container_frac, by_cols) {
-  cf <- data.table::as.data.table(container_frac)[,
-    list(lon, lat, polity_code, cell_area_frac)
-  ]
+  cf <- data.table::as.data.table(
+    as.list(container_frac)[c("lon", "lat", "polity_code", "cell_area_frac")]
+  )
   joined <- cells[
     cf,
     on = list(lon, lat),
     allow.cartesian = TRUE,
     nomatch = NULL
   ]
-  joined[, .unit_ha := .cell_value * cell_area_frac]
-  tibble::as_tibble(joined[, list(extent_ha = sum(.unit_ha)), by = by_cols])
+  data.table::set(
+    joined,
+    j = ".unit_ha",
+    value = joined$.cell_value * joined$cell_area_frac
+  )
+  joined[, list(extent_ha = sum(.unit_ha)), by = by_cols]
 }
 
 .aue_abort_on_negative <- function(residual, tolerance) {
-  bad <- dplyr::filter(
-    residual,
-    .residual_ha < -tolerance * pmax(extent_ha, 1)
-  )
-  if (nrow(bad) == 0) {
+  bad_mask <- residual$.residual_ha < -tolerance * pmax(residual$extent_ha, 1)
+  bad_mask[is.na(bad_mask)] <- FALSE
+  if (!any(bad_mask)) {
     return(invisible(NULL))
   }
+  pols <- unique(residual$polity_code[bad_mask])
   cli::cli_abort(
     c(
-      "{nrow(bad)} residual extent{?s} {?is/are} negative beyond
+      "{sum(bad_mask)} residual extent{?s} {?is/are} negative beyond
        {.arg tolerance}.",
       "i" = "The unit fractions exceed the container's in
-             {.val {unique(bad$polity_code)}}."
+             {.val {pols}}."
     )
   )
 }
@@ -998,22 +1123,24 @@ backcast_admin_shares <- function(
 # `min()` on no rows warns and returns `Inf`.
 .backcast_first_years <- function(observed) {
   keys <- .backcast_series_key()
-  if (nrow(observed) == 0) {
+  if (nrow(observed) == 0L) {
     return(dplyr::mutate(
       .backcast_distinct_keys(observed, keys),
       .t0 = integer(0)
     ))
   }
-  dplyr::summarise(observed, .t0 = min(year), .by = dplyr::all_of(keys))
+  dt <- data.table::as.data.table(as.list(observed)[c(keys, "year")])
+  out <- dt[, list(.t0 = min(year)), by = keys]
+  tibble::new_tibble(as.list(out), nrow = nrow(out))
 }
 
 .backcast_observed <- function(shares, binding_indicator) {
-  shares |>
-    dplyr::filter(
-      indicator_used == binding_indicator,
-      treatment_year == "observed",
-      !is.na(share)
-    )
+  keep <- !is.na(shares$indicator_used) &
+    shares$indicator_used == binding_indicator &
+    !is.na(shares$treatment_year) &
+    shares$treatment_year == "observed" &
+    !is.na(shares$share)
+  shares[keep, , drop = FALSE]
 }
 
 .backcast_apply_seam <- function(auto, seam, shares) {
@@ -1102,14 +1229,16 @@ backcast_admin_shares <- function(
 # it, which is exactly what the back-cast modulates with.
 .backcast_scan_window <- function(extent, t0) {
   keys <- intersect(names(extent), .backcast_series_key())
-  if (nrow(t0) == 0 || nrow(extent) == 0) {
-    return(extent[0, , drop = FALSE])
+  if (nrow(t0) == 0L || nrow(extent) == 0L) {
+    return(extent[0L, , drop = FALSE])
   }
-  bounds <- dplyr::summarise(t0, .t0 = max(.t0), .by = dplyr::all_of(keys))
-  extent |>
-    dplyr::inner_join(bounds, by = keys) |>
-    dplyr::filter(year <= .t0) |>
-    dplyr::select(-.t0)
+  t0_dt <- data.table::as.data.table(as.list(t0)[c(keys, ".t0")])
+  bounds <- t0_dt[, list(.t0 = max(.t0)), by = keys]
+  ext_dt <- data.table::as.data.table(extent)
+  m <- bounds[ext_dt[, keys, with = FALSE], on = keys, which = TRUE]
+  keep <- !is.na(m) & ext_dt$year <= bounds$.t0[m]
+  keep[is.na(keep)] <- FALSE
+  extent[keep, , drop = FALSE]
 }
 
 # A flagged unit poisons the renormalisation of every sibling, so the
@@ -1148,29 +1277,46 @@ backcast_admin_shares <- function(
 #' @noRd
 .repair_extent_collapse <- function(extent, collapse_ratio, min_neighbour_ha) {
   by_cols <- .backcast_extent_keys(extent)
-  marked <- extent |>
-    dplyr::arrange(dplyr::pick(dplyr::all_of(c(by_cols, "year")))) |>
-    dplyr::mutate(
-      .prev_ha = dplyr::lag(extent_ha),
-      .next_ha = dplyr::lead(extent_ha),
-      .by = dplyr::all_of(by_cols)
-    ) |>
-    dplyr::mutate(.neighbour_ha = (.prev_ha + .next_ha) / 2)
-  bad <- !is.na(marked$.neighbour_ha) &
-    marked$.prev_ha > min_neighbour_ha &
-    marked$.next_ha > min_neighbour_ha &
-    marked$extent_ha < marked$.neighbour_ha * collapse_ratio
+  n <- nrow(extent)
+  if (n == 0L) {
+    return(list(extent = extent, diag = .backcast_diag_rows(NULL, "", "")))
+  }
+  dt <- data.table::as.data.table(extent)
+  data.table::setorderv(dt, c(by_cols, "year"))
+  grp <- data.table::rleidv(dt, cols = by_cols)
+  ext_v <- dt$extent_ha
+  prev_ha <- data.table::shift(ext_v, 1L, fill = NA_real_)
+  next_ha <- data.table::shift(ext_v, -1L, fill = NA_real_)
+  if (n > 1L) {
+    grp_diff <- grp[-1L] != grp[-n]
+    prev_ha[c(TRUE, grp_diff)] <- NA_real_
+    next_ha[c(grp_diff, TRUE)] <- NA_real_
+  } else {
+    prev_ha <- NA_real_
+    next_ha <- NA_real_
+  }
+  neighbour_ha <- (prev_ha + next_ha) / 2
+  bad <- !is.na(neighbour_ha) &
+    prev_ha > min_neighbour_ha &
+    next_ha > min_neighbour_ha &
+    ext_v < neighbour_ha * collapse_ratio
   bad[is.na(bad)] <- FALSE
-  repaired <- marked |>
-    dplyr::mutate(extent_ha = dplyr::if_else(bad, .neighbour_ha, extent_ha)) |>
-    dplyr::select(-.prev_ha, -.next_ha, -.neighbour_ha)
-  list(
-    extent = repaired,
-    diag = .backcast_diag_rows(
-      marked[bad, , drop = FALSE],
+  diag_rows <- if (any(bad)) {
+    .backcast_diag_rows(
+      tibble::new_tibble(as.list(dt[bad]), nrow = sum(bad)),
       "extent_jump_repaired",
       "adjacent-year mean"
     )
+  } else {
+    .backcast_diag_rows(NULL, "", "")
+  }
+  if (any(bad)) {
+    ext_v[bad] <- neighbour_ha[bad]
+    data.table::set(dt, j = "extent_ha", value = ext_v)
+  }
+  list(
+    extent = tibble::new_tibble(as.list(dt), nrow = n),
+    diag = diag_rows
   )
 }
 
@@ -1186,19 +1332,37 @@ backcast_admin_shares <- function(
   binding_indicator
 ) {
   years <- .backcast_year_set(extent_full)
+  min_yr <- years[[1L]]
+  max_yr <- years[[length(years)]]
+  n_y <- length(years)
   anchors <- .backcast_anchor_rows(
     .backcast_observed(shares, binding_indicator),
-    .backcast_clamp_t0(t0, max(years))
+    .backcast_clamp_t0(t0, max_yr)
   )
-  panel <- anchors$data |>
-    dplyr::cross_join(tibble::tibble(year = years)) |>
-    .backcast_join_extent(extent)
+  panel <- .backcast_expand_extent(
+    anchors$data,
+    extent,
+    years,
+    min_yr,
+    max_yr
+  )
+  mapped <- .backcast_map_shares_to_panel(
+    shares,
+    anchors$data,
+    nrow(panel),
+    min_yr,
+    max_yr,
+    n_y
+  )
   list(
     data = panel,
+    n_years = n_y,
+    in_shares = mapped$in_shares,
+    share_to_panel = mapped$share_to_panel,
     diag = dplyr::bind_rows(
       anchors$diag,
       .backcast_clamp_diag(anchors$data),
-      .backcast_supersede_diag(shares, panel)
+      .backcast_supersede_diag(panel, mapped$in_shares)
     )
   )
 }
@@ -1220,10 +1384,26 @@ backcast_admin_shares <- function(
 # One row per unit of the t0 unit set. A unit unresolved at t0 has no
 # identity to back-cast, so its whole series is refused.
 .backcast_anchor_rows <- function(observed, t0) {
-  rows <- observed |>
-    dplyr::inner_join(t0, by = .backcast_series_key()) |>
-    dplyr::filter(year == .t0) |>
-    dplyr::mutate(.share_t0 = share)
+  s_keys <- .backcast_series_key()
+  if (nrow(observed) == 0L || nrow(t0) == 0L) {
+    rows <- observed |>
+      dplyr::inner_join(t0, by = s_keys) |>
+      dplyr::filter(year == .t0) |>
+      dplyr::mutate(.share_t0 = share)
+  } else {
+    obs_dt <- data.table::as.data.table(observed)
+    t0_dt <- data.table::as.data.table(t0)
+    m <- t0_dt[obs_dt[, s_keys, with = FALSE], on = s_keys, which = TRUE]
+    hit <- !is.na(m) & obs_dt$year == t0_dt$.t0[m]
+    hit[is.na(hit)] <- FALSE
+    rows_dt <- obs_dt[hit]
+    mh <- m[hit]
+    data.table::set(rows_dt, j = ".t0", value = t0_dt$.t0[mh])
+    data.table::set(rows_dt, j = ".t0_clamped", value = t0_dt$.t0_clamped[mh])
+    data.table::set(rows_dt, j = ".t0_ext", value = t0_dt$.t0_ext[mh])
+    data.table::set(rows_dt, j = ".share_t0", value = rows_dt$share)
+    rows <- tibble::new_tibble(as.list(rows_dt), nrow = nrow(rows_dt))
+  }
   dup <- .backcast_duplicate_keys(rows, .backcast_unit_key())
   if (nrow(dup) > 0) {
     cli::cli_abort(
@@ -1233,12 +1413,15 @@ backcast_admin_shares <- function(
   }
   unresolved <- rows |>
     dplyr::filter(is.na(level_polity_code)) |>
-    .backcast_distinct_keys(.backcast_series_key())
+    .backcast_distinct_keys(s_keys)
   dropped <- c("year", "share", "treatment_year", "value", "value_flag")
+  kept_rows <- if (nrow(unresolved) == 0L) {
+    rows
+  } else {
+    dplyr::anti_join(rows, unresolved, by = s_keys)
+  }
   list(
-    data = rows |>
-      dplyr::anti_join(unresolved, by = .backcast_series_key()) |>
-      dplyr::select(-dplyr::any_of(dropped)),
+    data = dplyr::select(kept_rows, -dplyr::any_of(dropped)),
     diag = .backcast_diag_rows(
       unresolved,
       "unresolved_unit_at_t0",
@@ -1247,18 +1430,24 @@ backcast_admin_shares <- function(
   )
 }
 
-# Attach the per-year extent and the extent at the anchor year, and mark
-# which rows the back-cast owns. `.n_back` counts the rows
-# `fill_proxy_growth()` has to fill -- the anchor year excluded, clamped
-# or not -- so `max_gap` means there exactly what it means there.
-.backcast_join_extent <- function(panel, extent) {
+# Expand anchor units across `years`, attach per-year extent and anchor-year
+# extent via hash lookups, and compute `.is_back` / `.n_back` in closed form.
+.backcast_expand_extent <- function(
+  anchors_data,
+  extent,
+  years,
+  min_yr,
+  max_yr
+) {
+  n_a <- nrow(anchors_data)
+  n_y <- length(years)
   join_cols <- setdiff(
-    intersect(names(extent), names(panel)),
+    intersect(names(extent), c(names(anchors_data), "year")),
     c("extent_ha", "extent_basis")
   )
-  slim <- dplyr::select(extent, dplyr::all_of(c(join_cols, "extent_ha")))
+  slim <- extent[, c(join_cols, "extent_ha"), drop = FALSE]
   dup <- .backcast_duplicate_keys(slim, join_cols)
-  if (nrow(dup) > 0) {
+  if (nrow(dup) > 0L) {
     cli::cli_abort(
       c(
         "{.arg extent} has {nrow(dup)} unit-year{?s} with more than one
@@ -1268,16 +1457,97 @@ backcast_admin_shares <- function(
       )
     )
   }
-  at_t0 <- slim |>
-    dplyr::rename(.t0_ext = year, .extent_t0 = extent_ha)
-  panel |>
-    dplyr::left_join(slim, by = join_cols) |>
-    dplyr::left_join(at_t0, by = c(setdiff(join_cols, "year"), ".t0_ext")) |>
-    dplyr::mutate(
-      .is_back = year < .t0,
-      .n_back = sum(year < .t0 & year < .t0_ext),
-      .by = dplyr::all_of(.backcast_unit_key())
-    )
+
+  if (n_a == 0L) {
+    panel_dt <- data.table::as.data.table(anchors_data)
+    data.table::set(panel_dt, j = "year", value = integer(0L))
+    data.table::set(panel_dt, j = "extent_ha", value = numeric(0L))
+    data.table::set(panel_dt, j = ".extent_t0", value = numeric(0L))
+    data.table::set(panel_dt, j = ".is_back", value = logical(0L))
+    data.table::set(panel_dt, j = ".n_back", value = integer(0L))
+    data.table::set(panel_dt, j = ".unit_id", value = integer(0L))
+    data.table::set(panel_dt, j = ".series_id", value = integer(0L))
+    return(panel_dt)
+  }
+
+  a_dt <- data.table::as.data.table(anchors_data)
+  slim_dt <- data.table::as.data.table(as.list(slim))
+
+  # Resolve anchor-year extent once on `n_a` anchors instead of `n_a * n_y`
+  # panel rows, then expand with each anchor.
+  t0_lookup_cols <- setdiff(join_cols, "year")
+  a_t0_probe <- a_dt[, c(t0_lookup_cols, ".t0_ext"), with = FALSE]
+  data.table::setnames(a_t0_probe, ".t0_ext", "year")
+  m_t0 <- slim_dt[a_t0_probe, on = join_cols, which = TRUE]
+  ext_t0_anchor <- slim_dt$extent_ha[m_t0]
+
+  # Resolve per-year extent once per distinct non-year extent key across
+  # anchors (e.g. polity x unit x level, shared across all crops) instead of
+  # probing all `n_a * n_y` rows.
+  ext_key_id <- vctrs::vec_group_id(anchors_data[t0_lookup_cols])
+  uniq_first <- !duplicated(ext_key_id)
+  uniq_ids <- ext_key_id[uniq_first]
+  n_u <- length(uniq_ids)
+  u_rep <- rep.int(which(uniq_first), rep.int(n_y, n_u))
+  u_probe <- a_dt[u_rep, t0_lookup_cols, with = FALSE]
+  data.table::set(u_probe, j = "year", value = rep.int(years, n_u))
+  m_u <- slim_dt[u_probe, on = join_cols, which = TRUE]
+  ext_u_vals <- slim_dt$extent_ha[m_u]
+  u_slot <- match(ext_key_id, uniq_ids)
+
+  # Integer series id on `n_a` anchors so renormalisation groups on a single
+  # integer `(series, year)` key.
+  s_keys <- .backcast_series_key()
+  s_id_anchor <- vctrs::vec_group_id(anchors_data[s_keys])
+
+  rep_idx <- rep.int(seq_len(n_a), rep.int(n_y, n_a))
+  panel_dt <- a_dt[rep_idx]
+  yr_idx <- rep.int(seq_len(n_y), n_a)
+  yr_vec <- years[yr_idx]
+  data.table::set(panel_dt, j = "year", value = yr_vec)
+  ext_idx <- (u_slot[rep_idx] - 1L) * n_y + yr_idx
+  data.table::set(panel_dt, j = "extent_ha", value = ext_u_vals[ext_idx])
+  data.table::set(panel_dt, j = ".extent_t0", value = ext_t0_anchor[rep_idx])
+  t0_v <- panel_dt$.t0
+  t0_ext_v <- panel_dt$.t0_ext
+  data.table::set(panel_dt, j = ".is_back", value = yr_vec < t0_v)
+  cap_yr <- pmin(t0_v, t0_ext_v)
+  n_back <- as.integer(pmax(0L, pmin(max_yr + 1L, cap_yr) - min_yr))
+  data.table::set(panel_dt, j = ".n_back", value = n_back)
+  data.table::set(panel_dt, j = ".unit_id", value = rep_idx)
+  data.table::set(panel_dt, j = ".series_id", value = s_id_anchor[rep_idx])
+  panel_dt
+}
+
+# Map each row of `shares` to its exact row index in `panel_dt` (or NA) in one
+# O(n_anchors) lookup, replacing three full-panel joins across supersede,
+# gap diagnostics, and final assembly.
+.backcast_map_shares_to_panel <- function(
+  shares,
+  anchors_data,
+  n_panel,
+  min_yr,
+  max_yr,
+  n_y
+) {
+  in_shares <- logical(n_panel)
+  n_sh <- nrow(shares)
+  share_to_panel <- rep(NA_integer_, n_sh)
+  if (n_panel == 0L || n_sh == 0L) {
+    return(list(in_shares = in_shares, share_to_panel = share_to_panel))
+  }
+  ui_keys <- c(.backcast_unit_key(), "indicator_used")
+  a_keys <- data.table::as.data.table(as.list(anchors_data)[ui_keys])
+  sh_keys <- data.table::as.data.table(as.list(shares)[ui_keys])
+  m_a <- a_keys[sh_keys, on = ui_keys, which = TRUE]
+  sh_yr <- shares$year
+  ok <- !is.na(m_a) & !is.na(sh_yr) & sh_yr >= min_yr & sh_yr <= max_yr
+  if (any(ok)) {
+    p_idx <- (m_a[ok] - 1L) * n_y + (as.integer(sh_yr[ok]) - min_yr + 1L)
+    share_to_panel[ok] <- p_idx
+    in_shares[p_idx] <- TRUE
+  }
+  list(in_shares = in_shares, share_to_panel = share_to_panel)
 }
 
 .backcast_clamp_diag <- function(anchors) {
@@ -1290,140 +1560,238 @@ backcast_admin_shares <- function(
 
 # A `seam` override turns observed years below `t0` into back-cast years;
 # the observations they replace are counted, never dropped silently.
-.backcast_supersede_diag <- function(shares, panel) {
-  hit <- panel |>
-    dplyr::filter(.is_back) |>
-    dplyr::semi_join(shares, by = .backcast_row_key()) |>
-    dplyr::select(dplyr::all_of(.backcast_row_key()))
-  .backcast_diag_rows(hit, "seam_supersedes_observed", "back-cast wins")
+.backcast_supersede_diag <- function(panel_dt, in_shares) {
+  hit <- which(panel_dt$.is_back & in_shares)
+  if (length(hit) == 0L) {
+    return(.backcast_diag_rows(NULL, "", ""))
+  }
+  sub <- panel_dt[hit, .backcast_row_key(), with = FALSE]
+  hit_tbl <- tibble::new_tibble(as.list(sub), nrow = length(hit))
+  .backcast_diag_rows(hit_tbl, "seam_supersedes_observed", "back-cast wins")
 }
 
 # --- Private helpers: the fill ------------------------------------------------
 
-# `fill_proxy_growth()` on the back-cast window, then the plan's own
-# direct ratio wherever the growth chain could not express it.
-.backcast_run_fill <- function(panel, max_gap, max_gap_linear, tolerance) {
-  window <- dplyr::filter(panel, year <= .t0_ext)
-  filled <- .backcast_call_fill(window, max_gap, max_gap_linear)
-  out <- panel |>
-    dplyr::left_join(filled, by = c(.backcast_unit_key(), "year")) |>
-    dplyr::mutate(
-      .direct = dplyr::if_else(
-        !is.na(extent_ha) &
-          extent_ha > tolerance &
-          !is.na(.extent_t0) &
-          .extent_t0 > tolerance,
-        .share_t0 * extent_ha / .extent_t0,
-        NA_real_
-      ),
-      .tilde = dplyr::if_else(
-        .n_back <= max_gap,
-        dplyr::coalesce(.filled, .direct),
-        NA_real_
-      )
-    )
-  list(data = out, diag = .backcast_fill_diag(out, max_gap))
+# Vectorized single-anchor backward proxy-growth fill over the contiguous
+# back-cast window (`year <= .t0_ext`), equivalent to `fill_proxy_growth()`'s
+# backward chain, followed by the plan's direct ratio wherever a zero/missing
+# intermediate extent broke the chain.
+.backcast_run_fill <- function(panel_dt, max_gap, max_gap_linear, tolerance) {
+  max_gap <- .validate_max_gap(max_gap, allow_null = FALSE)
+  .validate_max_gap(max_gap_linear, allow_null = FALSE)
+  n <- nrow(panel_dt)
+  if (n == 0L) {
+    data.table::set(panel_dt, j = ".filled", value = numeric(0L))
+    data.table::set(panel_dt, j = ".direct", value = numeric(0L))
+    data.table::set(panel_dt, j = ".tilde", value = numeric(0L))
+    return(list(data = panel_dt, diag = .backcast_diag_rows(NULL, "", "")))
+  }
+
+  yr <- panel_dt$year
+  t0_ext <- panel_dt$.t0_ext
+  ext <- panel_dt$extent_ha
+  ext0 <- panel_dt$.extent_t0
+  sh0 <- panel_dt$.share_t0
+  n_back <- panel_dt$.n_back
+
+  filled <- rep(NA_real_, n)
+  at_anchor <- yr == t0_ext
+  filled[at_anchor] <- sh0[at_anchor]
+
+  w_idx <- which(yr <= t0_ext)
+  nw <- length(w_idx)
+  if (nw > 0L) {
+    u_w <- panel_dt$.unit_id[w_idx]
+    ext_w <- ext[w_idx]
+    yr_w <- yr[w_idx]
+    t0e_w <- t0_ext[w_idx]
+    sh0_w <- sh0[w_idx]
+    ext0_w <- ext0[w_idx]
+    nb_w <- n_back[w_idx]
+
+    rev_i <- nw:1L
+    u_rev <- u_w[rev_i]
+    ext_rev <- ext_w[rev_i]
+    bad_rev <- as.integer(!(!is.na(ext_rev) & is.finite(ext_rev) & ext_rev > 0))
+    cs <- cumsum(bad_rev)
+    seg_start <- if (nw == 1L) TRUE else c(TRUE, u_rev[-1L] != u_rev[-nw])
+    base <- data.table::fifelse(seg_start, cs - bad_rev, NA_integer_)
+    base <- data.table::nafill(base, "locf")
+    chain_ok_w <- ((cs - base) == 0L)[rev_i]
+
+    gap_ok_w <- if (is.infinite(max_gap)) {
+      rep(TRUE, nw)
+    } else if (max_gap <= 0) {
+      rep(FALSE, nw)
+    } else {
+      nb_w <= max_gap
+    }
+
+    can_fill <- (yr_w < t0e_w) &
+      gap_ok_w &
+      chain_ok_w &
+      !is.na(sh0_w) &
+      is.finite(sh0_w) &
+      sh0_w > 0
+    if (any(can_fill)) {
+      val <- sh0_w[can_fill] * ext_w[can_fill] / ext0_w[can_fill]
+      val_ok <- !is.na(val) & is.finite(val) & val > 0
+      if (any(val_ok)) {
+        filled[w_idx[can_fill][val_ok]] <- val[val_ok]
+      }
+    }
+  }
+
+  ok_dir <- !is.na(ext) &
+    ext > tolerance &
+    !is.na(ext0) &
+    ext0 > tolerance
+  direct <- data.table::fifelse(ok_dir, sh0 * ext / ext0, NA_real_)
+  tilde <- data.table::fifelse(
+    n_back <= max_gap,
+    data.table::fcoalesce(filled, direct),
+    NA_real_
+  )
+  data.table::set(panel_dt, j = ".filled", value = filled)
+  data.table::set(panel_dt, j = ".direct", value = direct)
+  data.table::set(panel_dt, j = ".tilde", value = tilde)
+  list(data = panel_dt, diag = .backcast_fill_diag(panel_dt, max_gap))
 }
 
-.backcast_call_fill <- function(window, max_gap, max_gap_linear) {
-  by_cols <- .backcast_unit_key()
-  input <- window |>
-    dplyr::mutate(
-      share = dplyr::if_else(year == .t0_ext, .share_t0, NA_real_)
-    ) |>
-    dplyr::select(dplyr::all_of(c(by_cols, "year", "share", "extent_ha")))
-  fill_proxy_growth(
-    input,
-    value_col = share,
-    proxy_col = "extent_ha",
-    time_col = year,
-    .by = by_cols,
-    max_gap = max_gap,
-    max_gap_linear = max_gap_linear,
-    verbose = FALSE
-  ) |>
-    tibble::as_tibble() |>
-    dplyr::select(dplyr::all_of(c(by_cols, "year")), .filled = share)
-}
-
-.backcast_fill_diag <- function(panel, max_gap) {
-  back <- dplyr::filter(panel, .is_back)
-  blocked <- dplyr::filter(back, .n_back > max_gap)
+.backcast_fill_diag <- function(panel_dt, max_gap) {
+  is_back <- panel_dt$.is_back
+  n_back <- panel_dt$.n_back
+  blocked_idx <- which(is_back & n_back > max_gap)
+  miss_idx <- which(is_back & is.na(panel_dt$extent_ha) & n_back <= max_gap)
+  rep_idx <- which(
+    is_back &
+      is.na(panel_dt$.filled) &
+      !is.na(panel_dt$.direct) &
+      n_back <= max_gap
+  )
+  diag_cols <- c(.backcast_unit_key(), "year")
   dplyr::bind_rows(
-    .backcast_diag_rows(
-      blocked,
-      "max_gap_exceeded",
-      paste0("run of ", blocked$.n_back, " years")
-    ),
-    .backcast_diag_rows(
-      dplyr::filter(back, is.na(extent_ha), .n_back <= max_gap),
-      "missing_extent",
-      "no extent row for this unit-year"
-    ),
-    .backcast_diag_rows(
-      dplyr::filter(back, is.na(.filled), !is.na(.direct), .n_back <= max_gap),
-      "direct_ratio_repair",
-      "growth chain broken; plan formula applied directly"
-    )
+    if (length(blocked_idx) > 0L) {
+      sub <- panel_dt[blocked_idx, diag_cols, with = FALSE]
+      .backcast_diag_rows(
+        tibble::new_tibble(as.list(sub), nrow = length(blocked_idx)),
+        "max_gap_exceeded",
+        paste0("run of ", n_back[blocked_idx], " years")
+      )
+    } else {
+      .backcast_diag_prototype()
+    },
+    if (length(miss_idx) > 0L) {
+      sub <- panel_dt[miss_idx, diag_cols, with = FALSE]
+      .backcast_diag_rows(
+        tibble::new_tibble(as.list(sub), nrow = length(miss_idx)),
+        "missing_extent",
+        "no extent row for this unit-year"
+      )
+    } else {
+      .backcast_diag_prototype()
+    },
+    if (length(rep_idx) > 0L) {
+      sub <- panel_dt[rep_idx, diag_cols, with = FALSE]
+      .backcast_diag_rows(
+        tibble::new_tibble(as.list(sub), nrow = length(rep_idx)),
+        "direct_ratio_repair",
+        "growth chain broken; plan formula applied directly"
+      )
+    } else {
+      .backcast_diag_prototype()
+    }
   )
 }
 
 # --- Private helpers: the zero cases ------------------------------------------
 
-.backcast_zero_cases <- function(panel, tolerance) {
-  marked <- panel |>
-    dplyr::mutate(
-      .held = !is.na(.extent_t0) &
-        .extent_t0 <= tolerance &
-        !is.na(.share_t0) &
-        .share_t0 > tolerance,
-      .no_share = !is.na(.extent_t0) &
-        .extent_t0 <= tolerance &
-        !is.na(.share_t0) &
-        .share_t0 <= tolerance,
-      .zeroed = .is_back &
-        !is.na(extent_ha) &
-        extent_ha <= tolerance &
-        !is.na(.extent_t0) &
-        .extent_t0 > tolerance
-    ) |>
-    dplyr::mutate(
-      .tilde = dplyr::case_when(
-        .is_back & .held ~ .share_t0,
-        .is_back & .no_share ~ 0,
-        .zeroed ~ 0,
-        TRUE ~ .tilde
-      )
-    )
-  list(data = marked, diag = .backcast_zero_diag(marked))
+.backcast_zero_cases <- function(panel_dt, tolerance, n_years) {
+  n <- nrow(panel_dt)
+  if (n == 0L) {
+    data.table::set(panel_dt, j = ".held", value = logical(0L))
+    data.table::set(panel_dt, j = ".no_share", value = logical(0L))
+    data.table::set(panel_dt, j = ".zeroed", value = logical(0L))
+    return(list(data = panel_dt, diag = .backcast_diag_rows(NULL, "", "")))
+  }
+  unit_first <- seq.int(1L, n, by = n_years)
+  ext0_u <- panel_dt$.extent_t0[unit_first]
+  sh0_u <- panel_dt$.share_t0[unit_first]
+  ext0_low_u <- !is.na(ext0_u) & ext0_u <= tolerance
+  ext0_pos_u <- !is.na(ext0_u) & ext0_u > tolerance
+  held_u <- ext0_low_u & !is.na(sh0_u) & sh0_u > tolerance
+  no_share_u <- ext0_low_u & !is.na(sh0_u) & sh0_u <= tolerance
+
+  rep_u <- panel_dt$.unit_id
+  held <- held_u[rep_u]
+  no_share <- no_share_u[rep_u]
+  ext <- panel_dt$extent_ha
+  is_back <- panel_dt$.is_back
+  tilde <- panel_dt$.tilde
+
+  zeroed <- is_back & !is.na(ext) & ext <= tolerance & ext0_pos_u[rep_u]
+  if (any(zeroed)) {
+    tilde[zeroed] <- 0
+  }
+  if (any(no_share_u)) {
+    tilde[is_back & no_share] <- 0
+  }
+  if (any(held_u)) {
+    hit_h <- is_back & held
+    tilde[hit_h] <- panel_dt$.share_t0[hit_h]
+  }
+
+  data.table::set(panel_dt, j = ".held", value = held)
+  data.table::set(panel_dt, j = ".no_share", value = no_share)
+  data.table::set(panel_dt, j = ".zeroed", value = zeroed)
+  data.table::set(panel_dt, j = ".tilde", value = tilde)
+  list(
+    data = panel_dt,
+    diag = .backcast_zero_diag(panel_dt, unit_first, held_u, no_share_u)
+  )
 }
 
-.backcast_zero_diag <- function(panel) {
-  units <- panel |>
-    dplyr::select(
-      dplyr::all_of(.backcast_unit_key()),
-      .extent_t0,
-      .share_t0,
-      .held,
-      .no_share
-    ) |>
-    dplyr::distinct()
+.backcast_zero_diag <- function(panel_dt, unit_first, held_u, no_share_u) {
+  n <- nrow(panel_dt)
+  if (n == 0L) {
+    return(.backcast_diag_rows(NULL, "", ""))
+  }
+  u_keys <- .backcast_unit_key()
+  held_rows <- unit_first[held_u]
+  no_sh_rows <- unit_first[no_share_u]
+  zero_i <- which(panel_dt$.zeroed & !panel_dt$.held)
+
   dplyr::bind_rows(
-    .backcast_diag_rows(
-      dplyr::filter(units, .held),
-      "zero_extent_t0_held",
-      "E_u(t0) = 0 with a positive t0 share"
-    ),
-    .backcast_diag_rows(
-      dplyr::filter(units, .no_share),
-      "zero_extent_t0_no_share",
-      "E_u(t0) = 0 with no positive t0 share"
-    ),
-    .backcast_diag_rows(
-      dplyr::filter(panel, .zeroed, !.held),
-      "zero_extent_year_zeroed",
-      "E_u(t) = 0"
-    )
+    if (length(held_rows) > 0L) {
+      sub <- panel_dt[held_rows, u_keys, with = FALSE]
+      .backcast_diag_rows(
+        tibble::new_tibble(as.list(sub), nrow = length(held_rows)),
+        "zero_extent_t0_held",
+        "E_u(t0) = 0 with a positive t0 share"
+      )
+    } else {
+      .backcast_diag_prototype()
+    },
+    if (length(no_sh_rows) > 0L) {
+      sub <- panel_dt[no_sh_rows, u_keys, with = FALSE]
+      .backcast_diag_rows(
+        tibble::new_tibble(as.list(sub), nrow = length(no_sh_rows)),
+        "zero_extent_t0_no_share",
+        "E_u(t0) = 0 with no positive t0 share"
+      )
+    } else {
+      .backcast_diag_prototype()
+    },
+    if (length(zero_i) > 0L) {
+      sub <- panel_dt[zero_i, c(u_keys, "year"), with = FALSE]
+      .backcast_diag_rows(
+        tibble::new_tibble(as.list(sub), nrow = length(zero_i)),
+        "zero_extent_year_zeroed",
+        "E_u(t) = 0"
+      )
+    } else {
+      .backcast_diag_prototype()
+    }
   )
 }
 
@@ -1431,146 +1799,187 @@ backcast_admin_shares <- function(
 
 # Per year, over the t0 unit set: held units keep their t0 share and the
 # siblings are renormalised to what is left.
-.backcast_renormalise <- function(panel, tolerance) {
-  scored <- panel |>
-    dplyr::mutate(
-      .hold_sum = sum(dplyr::if_else(.held, .tilde, 0), na.rm = TRUE),
-      .sib_sum = sum(dplyr::if_else(.held, NA_real_, .tilde), na.rm = TRUE),
-      .n_na = sum(!.held & is.na(.tilde)),
-      .by = dplyr::all_of(c(.backcast_series_key(), "year"))
-    ) |>
-    dplyr::mutate(
-      .target = 1 - .hold_sum,
-      .refuse_why = .backcast_refusal(
-        .is_back,
-        .n_na,
-        1 - .hold_sum,
-        .sib_sum,
-        tolerance
-      )
-    )
-  final <- scored |>
-    dplyr::mutate(
-      share = dplyr::case_when(
-        !.is_back ~ NA_real_,
-        !is.na(.refuse_why) ~ NA_real_,
-        .held ~ .tilde,
-        .sib_sum > tolerance ~ .tilde * .target / .sib_sum,
-        TRUE ~ 0
-      )
-    )
-  list(data = final, diag = .backcast_refusal_diag(final))
-}
+.backcast_renormalise <- function(panel_dt, tolerance, n_years) {
+  n <- nrow(panel_dt)
+  if (n == 0L) {
+    data.table::set(panel_dt, j = "share", value = numeric(0L))
+    return(list(data = panel_dt, diag = .backcast_diag_rows(NULL, "", "")))
+  }
+  held <- panel_dt$.held
+  tilde <- panel_dt$.tilde
+  na_tilde <- is.na(tilde)
+  is_back <- panel_dt$.is_back
 
-# Why a back-cast year cannot be renormalised, or `NA` when it can.
-.backcast_refusal <- function(is_back, n_na, target, sib_sum, tolerance) {
-  dplyr::case_when(
-    !is_back ~ NA_character_,
-    n_na > 0 ~ "incomplete_unit_set",
-    target < -tolerance ~ "held_share_exceeds_one",
-    target > tolerance & sib_sum <= tolerance ~ "zero_sum_year_refused",
-    TRUE ~ NA_character_
+  n_a <- n %/% n_years
+  yr_idx <- rep.int(seq_len(n_years), n_a)
+  sy_id <- (panel_dt$.series_id - 1L) * n_years + yr_idx
+
+  agg_in <- data.table::data.table(
+    .sy = sy_id,
+    .hold_sum = data.table::fifelse(held & !na_tilde, tilde, 0),
+    .sib_sum = data.table::fifelse(!held & !na_tilde, tilde, 0),
+    .n_na = as.integer(!held & na_tilde)
   )
+  sum_cols <- c(".hold_sum", ".sib_sum", ".n_na")
+  agg <- agg_in[, lapply(.SD, sum), by = ".sy", .SDcols = sum_cols]
+  m <- match(sy_id, agg[[".sy"]])
+  hold_sum <- agg$.hold_sum[m]
+  sib_sum <- agg$.sib_sum[m]
+  n_na <- agg$.n_na[m]
+  target <- 1 - hold_sum
+
+  refuse <- rep(NA_character_, n)
+  refuse[is_back & target > tolerance & sib_sum <= tolerance] <-
+    "zero_sum_year_refused"
+  refuse[is_back & target < -tolerance] <- "held_share_exceeds_one"
+  refuse[is_back & n_na > 0L] <- "incomplete_unit_set"
+
+  share_out <- rep(NA_real_, n)
+  ok_back <- is_back & is.na(refuse)
+  share_out[ok_back] <- 0
+  ok_sib <- ok_back & !held & (sib_sum > tolerance)
+  share_out[ok_sib] <- tilde[ok_sib] * target[ok_sib] / sib_sum[ok_sib]
+  ok_held <- ok_back & held
+  share_out[ok_held] <- tilde[ok_held]
+
+  data.table::set(panel_dt, j = "share", value = share_out)
+  diag <- .backcast_refusal_diag(panel_dt, refuse, sy_id)
+  list(data = panel_dt, diag = diag)
 }
 
-.backcast_refusal_diag <- function(panel) {
-  refused <- panel |>
-    dplyr::filter(.is_back, !is.na(.refuse_why)) |>
-    dplyr::select(
-      dplyr::all_of(c(.backcast_series_key(), "year")),
-      .refuse_why
-    ) |>
-    dplyr::distinct()
-  if (nrow(refused) == 0) {
+.backcast_refusal_diag <- function(panel_dt, refuse, sy_id) {
+  bad_idx <- which(panel_dt$.is_back & !is.na(refuse))
+  if (length(bad_idx) == 0L) {
     return(.backcast_diag_rows(NULL, "", ""))
   }
-  purrr::map(
-    unique(refused$.refuse_why),
-    function(why) {
-      .backcast_diag_rows(
-        dplyr::filter(refused, .refuse_why == why),
-        why,
-        "year refused for the whole series"
-      )
-    }
-  ) |>
-    purrr::list_rbind()
+  first_bad <- bad_idx[!duplicated(sy_id[bad_idx])]
+  why_vec <- refuse[first_bad]
+  sub <- panel_dt[
+    first_bad,
+    c(.backcast_series_key(), "year"),
+    with = FALSE
+  ]
+  sub_tbl <- tibble::new_tibble(as.list(sub), nrow = length(first_bad))
+  .backcast_diag_rows(sub_tbl, why_vec, "year refused for the whole series")
 }
 
 # --- Private helpers: assembly ------------------------------------------------
 
 # The input rows, minus what the back-cast supersedes, plus the produced
 # and completed rows, with `treatment` and `gap_rule`.
-.backcast_assemble <- function(shares, panel, diag, settings) {
-  back <- dplyr::filter(panel, .is_back)
-  above <- panel |>
-    dplyr::filter(!.is_back) |>
-    dplyr::anti_join(shares, by = .backcast_row_key())
-  produced <- .backcast_produced_rows(
-    dplyr::bind_rows(back, above),
+.backcast_assemble <- function(
+  shares,
+  panel_dt,
+  in_shares,
+  share_to_panel,
+  diag,
+  settings
+) {
+  row_key <- .backcast_row_key()
+  keep_cols <- c(names(shares), "treatment", "gap_rule")
+  prod_idx <- which(panel_dt$.is_back | !in_shares)
+  prod_dt <- .backcast_produced_rows(
+    panel_dt,
+    prod_idx,
     settings,
-    c(names(shares), "treatment", "gap_rule")
+    keep_cols
   )
-  kept <- shares |>
-    dplyr::anti_join(back, by = .backcast_row_key()) |>
-    dplyr::mutate(treatment = "observed", gap_rule = settings$gap_rule)
+
+  superseded <- !is.na(share_to_panel) & panel_dt$.is_back[share_to_panel]
+  kept_idx <- which(!superseded)
+  kept_dt <- data.table::as.data.table(as.list(shares[
+    kept_idx,
+    ,
+    drop = FALSE
+  ]))
+  data.table::set(
+    kept_dt,
+    j = "treatment",
+    value = rep("observed", length(kept_idx))
+  )
+  data.table::set(
+    kept_dt,
+    j = "gap_rule",
+    value = rep(settings$gap_rule, length(kept_idx))
+  )
+
+  out_dt <- data.table::rbindlist(
+    list(kept_dt, prod_dt),
+    use.names = TRUE,
+    fill = TRUE
+  )
+  out_dt <- out_dt[, keep_cols, with = FALSE]
+  data.table::setorderv(out_dt, row_key)
+
   list(
-    shares = dplyr::bind_rows(kept, produced) |>
-      dplyr::arrange(dplyr::pick(dplyr::all_of(.backcast_row_key()))),
+    shares = tibble::new_tibble(as.list(out_dt), nrow = nrow(out_dt)),
     diagnostics = dplyr::arrange(diag, diagnostic),
     counters = .backcast_counters(diag),
     settings = settings
   )
 }
 
-.backcast_produced_rows <- function(panel, settings, keep_cols) {
-  panel |>
-    dplyr::mutate(
-      treatment = dplyr::case_when(
-        is.na(share) ~ NA_character_,
-        .t0_clamped ~ "luh2_clamped",
-        TRUE ~ "backcast_t0_geometry"
-      ),
-      gap_rule = settings$gap_rule
-    ) |>
-    dplyr::select(dplyr::any_of(keep_cols))
+.backcast_produced_rows <- function(panel_dt, prod_idx, settings, keep_cols) {
+  n <- length(prod_idx)
+  present <- intersect(keep_cols, names(panel_dt))
+  out <- panel_dt[prod_idx, present, with = FALSE]
+  treat <- rep("backcast_t0_geometry", n)
+  treat[panel_dt$.t0_clamped[prod_idx]] <- "luh2_clamped"
+  treat[is.na(panel_dt$share[prod_idx])] <- NA_character_
+  data.table::set(out, j = "treatment", value = treat)
+  data.table::set(out, j = "gap_rule", value = rep(settings$gap_rule, n))
+  out
 }
 
 # The last observed year per unit series. Branches on the empty case
 # because `max()` on no rows warns and returns `-Inf`.
 .backcast_last_years <- function(observed) {
   keys <- .backcast_unit_key()
-  if (nrow(observed) == 0) {
-    return(dplyr::mutate(
-      .backcast_distinct_keys(observed, keys),
-      .last = integer(0)
-    ))
+  if (nrow(observed) == 0L) {
+    empty_cols <- lapply(as.list(observed)[keys], `[`, 0L)
+    empty_cols$.last <- integer(0L)
+    return(data.table::as.data.table(empty_cols))
   }
-  dplyr::summarise(observed, .last = max(year), .by = dplyr::all_of(keys))
+  dt <- data.table::as.data.table(as.list(observed)[c(keys, "year")])
+  dt[, list(.last = max(year)), by = keys]
 }
 
 # Interior and trailing gaps: completed rows above `t0` that no
 # observation filled, refused under the placeholder gap rule.
-.backcast_gap_diag <- function(panel, shares) {
-  above <- panel |>
-    dplyr::filter(!.is_back) |>
-    dplyr::anti_join(shares, by = .backcast_row_key())
-  if (nrow(above) == 0) {
+.backcast_gap_diag <- function(panel_dt, above_idx, shares) {
+  if (length(above_idx) == 0L) {
     return(.backcast_diag_rows(NULL, "", ""))
   }
-  last <- .backcast_last_years(dplyr::filter(shares, !is.na(share)))
-  split <- dplyr::left_join(above, last, by = .backcast_unit_key())
+  u_keys <- .backcast_unit_key()
+  obs_non_na <- shares[!is.na(shares$share), , drop = FALSE]
+  last_dt <- .backcast_last_years(obs_non_na)
+  above_sub <- panel_dt[above_idx, c(u_keys, "year"), with = FALSE]
+  m <- last_dt[above_sub[, u_keys, with = FALSE], on = u_keys, which = TRUE]
+  last_yr <- last_dt$.last[m]
+  is_interior <- !is.na(last_yr) & above_sub$year < last_yr
+  int_idx <- which(is_interior)
+  trl_idx <- which(!is_interior)
   dplyr::bind_rows(
-    .backcast_diag_rows(
-      dplyr::filter(split, !is.na(.last), year < .last),
-      "interior_gap_refused",
-      "between observed years"
-    ),
-    .backcast_diag_rows(
-      dplyr::filter(split, is.na(.last) | year >= .last),
-      "trailing_gap_refused",
-      "after the last observed year"
-    )
+    if (length(int_idx) > 0L) {
+      sub <- above_sub[int_idx]
+      .backcast_diag_rows(
+        tibble::new_tibble(as.list(sub), nrow = length(int_idx)),
+        "interior_gap_refused",
+        "between observed years"
+      )
+    } else {
+      .backcast_diag_prototype()
+    },
+    if (length(trl_idx) > 0L) {
+      sub <- above_sub[trl_idx]
+      .backcast_diag_rows(
+        tibble::new_tibble(as.list(sub), nrow = length(trl_idx)),
+        "trailing_gap_refused",
+        "after the last observed year"
+      )
+    } else {
+      .backcast_diag_prototype()
+    }
   )
 }
 

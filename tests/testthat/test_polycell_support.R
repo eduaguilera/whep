@@ -4175,3 +4175,86 @@ testthat::test_that("world overlap_layer covers every crosswalk reporting area w
   }
   testthat::expect_identical(gapped_areas, integer())
 })
+
+testthat::test_that("polycell fast paths preserve clean tibbles, attributes, and restricted access", {
+  testthat::skip_if_not_installed("sf")
+
+  geom <- whep::polycell_example_geometries()
+  water <- tibble::tibble(
+    lon = c(10.25, 10.75, 11.25),
+    lat = c(45.25, 45.25, 45.25),
+    water_frac = c(0.10, 0.05, 0.02)
+  )
+  luh2 <- tibble::tibble(
+    lon = c(10.25, 10.75, 11.25),
+    lat = c(45.25, 45.25, 45.25),
+    terrestrial_ha = whep:::.cell_area_ha_lat(c(45.25, 45.25, 45.25)) * 0.9
+  )
+  attr(luh2, "luh2_vintage") <- "test-vintage"
+
+  sup <- suppressWarnings(whep::build_polycell_support(
+    geometries = geom,
+    water = water,
+    data = list(luh2 = luh2)
+  ))
+  testthat::expect_s3_class(sup, "tbl_df")
+  testthat::expect_null(attr(sup, ".internal.selfref"))
+  testthat::expect_identical(
+    attr(attr(sup, "unassigned"), "luh2_vintage"),
+    "test-vintage"
+  )
+
+  # expand_polycell_years handles empty years, preserves diagnostics, and
+  # carries restricted provenance without leaking .internal.selfref.
+  empty_exp <- whep::expand_polycell_years(sup, integer(0L))
+  testthat::expect_identical(nrow(empty_exp), 0L)
+  testthat::expect_null(attr(empty_exp, ".internal.selfref"))
+
+  restricted_sup <- whep:::.mark_restricted_derived(sup)
+  exp_restricted <- whep::expand_polycell_years(restricted_sup, 2010L:2012L)
+  testthat::expect_identical(
+    whep::whep_data_access(exp_restricted),
+    "restricted"
+  )
+  testthat::expect_null(attr(exp_restricted, ".internal.selfref"))
+  testthat::expect_identical(
+    attr(exp_restricted, "water_unmatched"),
+    attr(sup, "water_unmatched")
+  )
+
+  restricted_water <- whep:::.mark_restricted_derived(water)
+  sup_restricted <- suppressWarnings(whep::build_polycell_support(
+    years = 2010L,
+    geometries = geom,
+    water = restricted_water
+  ))
+  testthat::expect_identical(
+    whep::whep_data_access(sup_restricted),
+    "restricted"
+  )
+
+  # Touching non-overlapping intervals for the same (cell_id, polity_code)
+  # pass the overlap guard and split cleanly on co-occupant breakpoints.
+  touching <- tibble::tribble(
+    ~cell_id, ~lon,  ~lat,  ~cell_area_ha, ~polity_area_ha, ~polity_code,    ~start_year, ~end_year, ~support_role, ~ice_area_ha,
+    100L,     10.25, 45.25, 200000,        100000,          "AAA-2000-2020", 2000L,       2010L,     "partition",   0,
+    100L,     10.25, 45.25, 200000,        100000,          "AAA-2000-2020", 2010L,       2020L,     "partition",   0,
+    100L,     10.25, 45.25, 200000,        50000,           "BBB-2005-2015", 2005L,       2015L,     "partition",   0,
+    100L,     10.25, 45.25, 200000,        150000,          "AGG-2000-2020", 2000L,       2020L,     "overlap",     0
+  )
+  split_tbl <- whep:::.pcs_split_intervals(touching)
+  testthat::expect_null(attr(split_tbl, ".internal.selfref"))
+  aaa_rows <- split_tbl[split_tbl$polity_code == "AAA-2000-2020", ]
+  testthat::expect_identical(aaa_rows$start_year, c(2000L, 2005L, 2010L, 2015L))
+  testthat::expect_identical(aaa_rows$end_year, c(2005L, 2010L, 2015L, 2020L))
+
+  # Water denominator uses partition rows, leaving member shares invariant to
+  # the overlap layer while giving the overlap row the same rate.
+  with_w <- whep:::.pcs_add_water(split_tbl, water[1L, ])
+  testthat::expect_null(attr(with_w, ".internal.selfref"))
+  ep_2005 <- with_w[with_w$start_year == 2005L, ]
+  part_sum <- sum(ep_2005$inland_water_ha[ep_2005$support_role == "partition"])
+  testthat::expect_equal(part_sum, 0.10 * 200000, tolerance = 1e-12)
+  agg_w <- ep_2005$inland_water_ha[ep_2005$support_role == "overlap"]
+  testthat::expect_equal(agg_w, 0.10 * 200000, tolerance = 1e-12)
+})

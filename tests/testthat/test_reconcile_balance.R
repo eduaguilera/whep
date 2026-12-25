@@ -1071,3 +1071,54 @@ testthat::test_that("reconcile_cbs_balances matches block solver on batch + stoc
     "finite"
   )
 })
+
+
+testthat::test_that("fast preclamp, MC quantile summary, and multi-balance fixed vars match exact refs", {
+  withr::with_seed(123L, {
+    mat <- matrix(stats::rnorm(5L * 77L, mean = 50, sd = 7), nrow = 5L)
+  })
+  got_sum <- whep:::.irp_rb_mc_summary(mat)
+  testthat::expect_equal(
+    got_sum$sd_mc,
+    unname(apply(mat, 1L, stats::sd)),
+    tolerance = 1e-14
+  )
+  testthat::expect_equal(
+    got_sum$q05,
+    unname(apply(mat, 1L, stats::quantile, probs = 0.05, names = FALSE)),
+    tolerance = 1e-14
+  )
+  testthat::expect_equal(
+    got_sum$q95,
+    unname(apply(mat, 1L, stats::quantile, probs = 0.95, names = FALSE)),
+    tolerance = 1e-14
+  )
+
+  one_draw <- matrix(c(10, 20), nrow = 2L, ncol = 1L)
+  got_one <- whep:::.irp_rb_mc_summary(one_draw)
+  testthat::expect_true(all(is.na(got_one$sd_mc)))
+  testthat::expect_equal(got_one$q05, c(10, 20))
+  testthat::expect_equal(got_one$q95, c(10, 20))
+
+  g_mat <- matrix(
+    c(1, 1, -1, -1, 0, 0, 0, 0, 1, -1, 1, -1),
+    nrow = 2L,
+    byrow = TRUE
+  )
+  fit_m <- reconcile_balance_multi(
+    x0 = c(100, 0, 120, 10, 40, 25),
+    sd = c(0, 5, 8, 6, 4, 4),
+    g_mat = g_mat,
+    rhs = c(0, 0),
+    options = list(
+      lower = c(0, 0, 0, 0, 30, 0),
+      upper = c(Inf, Inf, Inf, Inf, 30, Inf)
+    )
+  )
+  testthat::expect_true(fit_m$converged)
+  testthat::expect_lt(fit_m$max_residual, 1e-9)
+  testthat::expect_equal(fit_m$value[[1L]], 100, tolerance = 1e-12)
+  testthat::expect_equal(fit_m$value[[5L]], 30, tolerance = 1e-12)
+  testthat::expect_equal(fit_m$sd_post[[1L]], 0)
+  testthat::expect_equal(fit_m$sd_post[[5L]], 0)
+})

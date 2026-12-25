@@ -284,9 +284,18 @@ build_polycell_support <- function(
     .pcs_finalize(.pcs_geometry_source(geometries), data, layers)
 
   .pcs_inform_overlap_layer(support)
-  support |>
+  out <- support |>
     .pcs_attach_diagnostics(polities, data, water) |>
     .pcs_expand(years)
+  whep_carry_access(
+    out,
+    geometries,
+    water,
+    ice,
+    data$luh2,
+    data[["crosswalk"]],
+    data$producer_crosswalk
+  )
 }
 
 #' A minimal polity geometry table for examples and smoke tests
@@ -361,16 +370,44 @@ expand_polycell_years <- function(support, years) {
   # year being asked for, so the succession key is built once here rather than
   # rebuilt for every year expanded.
   open <- .pcs_open_intervals(support)
-  years |>
-    purrr::map(\(yr) {
-      covers <- .pcs_covers_year(support, yr, open)
-      # Subset outside the data mask, as `.filter_country_grid_year()` does:
-      # `support` is the caller's table, and a column of its own called
-      # `covers` would shadow the vector and filter on the wrong thing.
-      support[which(covers), , drop = FALSE] |>
-        dplyr::mutate(year = yr, .after = "polity_code")
-    }) |>
-    dplyr::bind_rows()
+  start_yr <- support[["start_year"]]
+  end_yr <- support[["end_year"]]
+  eff_end <- end_yr + as.integer(open)
+  n_yrs <- length(years)
+  if (n_yrs == 0L) {
+    return(whep_carry_access(tibble::tibble(), support))
+  }
+  idx_list <- lapply(years, \(yr) {
+    which(start_yr <= yr & yr < eff_end)
+  })
+  row_idx <- unlist(idx_list, use.names = FALSE)
+  if (is.null(row_idx)) {
+    row_idx <- integer(0L)
+  }
+  yr_vec <- rep.int(years, lengths(idx_list))
+  src_cols <- as.list(support)
+  sliced <- lapply(src_cols, `[`, row_idx)
+  if ("year" %in% names(sliced)) {
+    sliced[["year"]] <- NULL
+  }
+  col_names <- names(sliced)
+  pol_pos <- match("polity_code", col_names)
+  before <- seq_len(pol_pos)
+  after <- if (pol_pos < length(col_names)) {
+    seq.int(pol_pos + 1L, length(col_names))
+  } else {
+    integer(0L)
+  }
+  out_cols <- c(sliced[before], list(year = yr_vec), sliced[after])
+  out <- tibble::new_tibble(out_cols, nrow = length(row_idx))
+  extra_attrs <- setdiff(
+    names(attributes(support)),
+    c("names", "row.names", "class", ".internal.selfref")
+  )
+  for (nm in extra_attrs) {
+    attr(out, nm) <- attr(support, nm)
+  }
+  whep_carry_access(out, support)
 }
 
 # -- Geometry source ----------------------------------------------------------
@@ -550,6 +587,19 @@ expand_polycell_years <- function(support, years) {
     polities$coverage_status %in% c("has_geometry", "s2_repaired")
   )
   .pcs_warn_unusable(polities, rows)
+  if (length(rows) == 0L) {
+    return(NULL)
+  }
+  use_fast_s2 <- sf::sf_use_s2() &&
+    isTRUE(sf::st_is_longlat(polities)) &&
+    rlang::is_installed("s2")
+  if (use_fast_s2) {
+    out <- .app_pcs_intersect_s2(polities, rows)
+    if (!is.null(out)) {
+      .pcs_warn_terra(out, "polity clip")
+    }
+    return(out)
+  }
   parts <- rows |>
     purrr::map(\(i) .pcs_polity_cells(polities[i, ])) |>
     purrr::compact()
@@ -559,6 +609,114 @@ expand_polycell_years <- function(support, years) {
   out <- do.call(rbind, parts)
   .pcs_warn_terra(out, "polity clip")
   out
+}
+
+.app_pcs_intersect_s2 <- function(polities, rows) {
+  geoms <- sf::st_geometry(polities)
+  crs <- sf::st_crs(geoms)
+  attrs_all <- sf::st_drop_geometry(polities)
+  sub_geoms <- geoms[rows]
+  geoms_s2 <- tryCatch(
+    s2::as_s2_geography(sub_geoms),
+    error = function(e) NULL
+  )
+  if (is.null(geoms_s2)) {
+    parts <- rows |>
+      purrr::map(\(i) .pcs_polity_cells(polities[i, ])) |>
+      purrr::compact()
+    if (length(parts) == 0L) {
+      return(NULL)
+    }
+    return(do.call(rbind, parts))
+  }
+
+  cand_list <- lapply(seq_along(rows), \(k) .pcs_candidate_cells(sub_geoms[k]))
+  cand_all <- unique(data.table::rbindlist(cand_list))
+  if (nrow(cand_all) == 0L) {
+    return(NULL)
+  }
+  data.table::setorderv(cand_all, c("klon", "klat"))
+  cache_sf <- .pcs_cells_sf(cand_all)
+  cache_s2 <- s2::as_s2_geography(sf::st_geometry(cache_sf))
+  cache_attrs <- sf::st_drop_geometry(cache_sf)
+
+  hits_mat <- s2::s2_intersects_matrix(
+    geoms_s2,
+    cache_s2,
+    options = s2::s2_options(model = "closed")
+  )
+  opts <- s2::s2_options(model = "semi-open", dimensions = "polygon")
+
+  sfc_parts <- vector("list", length(rows))
+  cell_idx_parts <- vector("list", length(rows))
+  pol_idx_parts <- vector("list", length(rows))
+  for (k in seq_along(rows)) {
+    c_idx <- sort(hits_mat[[k]])
+    if (length(c_idx) == 0L) {
+      next
+    }
+    raw <- s2::s2_intersection(cache_s2[c_idx], geoms_s2[k], options = opts)
+    keep <- !s2::s2_is_empty(raw)
+    if (!any(keep)) {
+      next
+    }
+    sfc_k <- sf::st_as_sfc(s2::s2_as_binary(raw[keep]), crs = crs)
+    kept_cells <- c_idx[keep]
+    types <- as.character(sf::st_geometry_type(sfc_k))
+    polygonal <- types %in% c("POLYGON", "MULTIPOLYGON")
+    if (!all(polygonal)) {
+      src_df <- cache_attrs[kept_cells, , drop = FALSE]
+      src_sf <- sf::st_sf(
+        src_df,
+        geometry = sf::st_geometry(cache_sf)[kept_cells]
+      )
+      attr(sfc_k, "idx") <- cbind(seq_along(sfc_k), 1L)
+      restored <- .pcs_restore_intersection_rows(src_sf, sfc_k)
+      if (nrow(restored) == 0L) {
+        next
+      }
+      sfc_parts[[k]] <- sf::st_geometry(restored)
+      cell_idx_parts[[k]] <- match(restored$cell_id, cache_attrs$cell_id)
+      pol_idx_parts[[k]] <- rep.int(rows[[k]], nrow(restored))
+    } else {
+      sfc_parts[[k]] <- sfc_k
+      cell_idx_parts[[k]] <- kept_cells
+      pol_idx_parts[[k]] <- rep.int(rows[[k]], length(kept_cells))
+    }
+  }
+
+  non_empty <- which(!vapply(sfc_parts, is.null, logical(1L)))
+  if (length(non_empty) == 0L) {
+    return(NULL)
+  }
+  all_geom <- do.call(c, sfc_parts[non_empty])
+  all_cells <- unlist(cell_idx_parts[non_empty], use.names = FALSE)
+  all_pols <- unlist(pol_idx_parts[non_empty], use.names = FALSE)
+
+  inter <- sf::st_sf(
+    cell_id = cache_attrs[["cell_id"]][all_cells],
+    lon = cache_attrs[["lon"]][all_cells],
+    lat = cache_attrs[["lat"]][all_cells],
+    cell_area_ha = cache_attrs[["cell_area_ha"]][all_cells],
+    geometry = all_geom
+  )
+  inter <- .pcs_measure_pieces(inter)
+  keep_area <- which(inter$polity_area_ha > .pcs_area_floor_ha())
+  if (length(keep_area) == 0L) {
+    return(NULL)
+  }
+  inter <- inter[keep_area, ]
+  p_idx <- all_pols[keep_area]
+  inter$polity_code <- attrs_all$polity_code[p_idx]
+  inter$start_year <- attrs_all$start_year[p_idx]
+  inter$end_year <- attrs_all$end_year[p_idx]
+  if (rlang::has_name(attrs_all, "area_code")) {
+    inter$area_code <- attrs_all$area_code[p_idx]
+  }
+  inter$polygon_status <- attrs_all$polygon_status[p_idx]
+  inter$coverage_status <- attrs_all$coverage_status[p_idx]
+  inter$support_role <- .pcs_col(attrs_all, "support_role", "partition")[p_idx]
+  inter
 }
 
 # A polity that carries no usable polygon, or no usable validity interval,
@@ -880,9 +1038,16 @@ expand_polycell_years <- function(support, years) {
 # enumerated here and removed by the area floor above.
 .pcs_candidate_cells <- function(geom) {
   bounds <- .pcs_cell_window(geom)
-  tidyr::expand_grid(
-    klon = .pcs_k(bounds[["xmin"]], 720L):.pcs_k(bounds[["xmax"]], 720L),
-    klat = .pcs_k(bounds[["ymin"]], 360L):.pcs_k(bounds[["ymax"]], 360L)
+  klon <- .pcs_k(bounds[["xmin"]], 720L):.pcs_k(bounds[["xmax"]], 720L)
+  klat <- .pcs_k(bounds[["ymin"]], 360L):.pcs_k(bounds[["ymax"]], 360L)
+  n_lon <- length(klon)
+  n_lat <- length(klat)
+  tibble::new_tibble(
+    list(
+      klon = rep(klon, each = n_lat),
+      klat = rep(klat, times = n_lon)
+    ),
+    nrow = n_lon * n_lat
   )
 }
 
@@ -970,12 +1135,35 @@ expand_polycell_years <- function(support, years) {
 .pcs_cells_sf <- function(idx) {
   lon <- idx$klon * 0.5 + 0.25
   lat <- idx$klat * 0.5 + 0.25
+  x0 <- lon - 0.25
+  x1 <- lon + 0.25
+  y0 <- lat - 0.25
+  y1 <- lat + 0.25
+  polys <- lapply(seq_along(lon), \(i) {
+    m <- matrix(
+      c(
+        x0[[i]],
+        x1[[i]],
+        x1[[i]],
+        x0[[i]],
+        x0[[i]],
+        y0[[i]],
+        y0[[i]],
+        y1[[i]],
+        y1[[i]],
+        y0[[i]]
+      ),
+      nrow = 5L,
+      ncol = 2L
+    )
+    structure(list(m), class = c("XY", "POLYGON", "sfg"))
+  })
   sf::st_sf(
     cell_id = .pcs_cell_id(idx$klon, idx$klat),
     lon = lon,
     lat = lat,
-    cell_area_ha = .cell_area_ha_lat(lat),
-    geometry = sf::st_sfc(purrr::map2(lon, lat, .pcs_cell_poly), crs = 4326)
+    cell_area_ha = .app_cell_area_ha_lat(lat),
+    geometry = sf::st_sfc(polys, crs = 4326)
   )
 }
 
@@ -1155,26 +1343,58 @@ expand_polycell_years <- function(support, years) {
   keys <- c("cell_id", "polity_code", "start_year", "end_year")
   .pcs_abort_repeated_key(pieces, keys)
   .pcs_abort_interval_overlap(pieces)
-  pieces |>
-    dplyr::inner_join(
-      .pcs_breakpoints(pieces),
-      by = "cell_id",
-      relationship = "many-to-many"
-    ) |>
-    dplyr::filter(
-      .data$breakpoint >= .data$start_year,
-      .data$breakpoint < .data$end_year
-    ) |>
-    dplyr::arrange(.data$cell_id, .data$polity_code, .data$breakpoint) |>
-    dplyr::mutate(
-      next_break = dplyr::lead(.data$breakpoint),
-      .by = dplyr::all_of(keys)
-    ) |>
-    dplyr::mutate(
-      start_year = .data$breakpoint,
-      end_year = dplyr::coalesce(.data$next_break, .data$end_year)
-    ) |>
-    dplyr::select(-"breakpoint", -"next_break")
+
+  bp_dt <- .app_pcs_breakpoints_dt(pieces)
+  bp_dt <- bp_dt[!is.na(bp_dt[["breakpoint"]])]
+  if (nrow(bp_dt) == 0L) {
+    return(pieces[0L, , drop = FALSE])
+  }
+  data.table::setorderv(bp_dt, c("cell_id", "breakpoint"))
+
+  cid <- pieces[["cell_id"]]
+  p_start <- pieces[["start_year"]]
+  p_end <- pieces[["end_year"]]
+  lo <- bp_dt[
+    data.table::setDT(list(cell_id = cid, breakpoint = p_start)),
+    on = c("cell_id", "breakpoint"),
+    which = TRUE
+  ]
+  hi <- bp_dt[
+    data.table::setDT(list(cell_id = cid, breakpoint = p_end)),
+    on = c("cell_id", "breakpoint"),
+    which = TRUE
+  ]
+  valid <- !is.na(p_start) &
+    !is.na(p_end) &
+    p_start < p_end &
+    !is.na(lo) &
+    !is.na(hi) &
+    lo < hi
+  if (!any(valid)) {
+    return(pieces[0L, , drop = FALSE])
+  }
+  v_rows <- which(valid)
+  lo_v <- lo[v_rows]
+  cnt_v <- hi[v_rows] - lo_v
+  piece_idx <- rep.int(v_rows, cnt_v)
+  bp_idx <- sequence(cnt_v, from = lo_v)
+  bp_yr <- bp_dt[["breakpoint"]]
+  new_start <- bp_yr[bp_idx]
+  new_end <- bp_yr[bp_idx + 1L]
+
+  ord_dt <- data.table::data.table(
+    cell_id = cid[piece_idx],
+    polity_code = pieces[["polity_code"]][piece_idx],
+    start_year = new_start,
+    end_year = new_end,
+    piece_idx = piece_idx
+  )
+  data.table::setorderv(ord_dt, c("cell_id", "polity_code", "start_year"))
+  ord_piece <- ord_dt[["piece_idx"]]
+  cols <- lapply(as.list(pieces), `[`, ord_piece)
+  cols[["start_year"]] <- ord_dt[["start_year"]]
+  cols[["end_year"]] <- ord_dt[["end_year"]]
+  tibble::new_tibble(cols, nrow = nrow(ord_dt))
 }
 
 # `dplyr::lead()` above reads whatever row follows in the sorted frame, which is
@@ -1198,6 +1418,10 @@ expand_polycell_years <- function(support, years) {
 # repeated key means the geometry table is not one row per polity interval, so
 # a silent repair would fix the arithmetic and leave the fan-out invisible.
 .pcs_abort_repeated_key <- function(pieces, keys) {
+  key_dt <- data.table::setDT(as.list(pieces)[keys])
+  if (!anyDuplicated(key_dt)) {
+    return(invisible(NULL))
+  }
   repeated <- pieces |>
     dplyr::count(dplyr::pick(dplyr::all_of(keys)), name = "rows") |>
     dplyr::filter(.data$rows > 1L)
@@ -1254,11 +1478,21 @@ expand_polycell_years <- function(support, years) {
 # enough for a bad artifact to be adopted, which is the evidence that a warning
 # is not enough here.
 .pcs_abort_interval_overlap <- function(pieces) {
+  # A singleton (cell_id, polity_code) cannot overlap itself; pre-filter so
+  # single-epoch polities skip the grouped lag pass completely.
+  key_dt <- data.table::setDT(list(
+    cell_id = pieces[["cell_id"]],
+    polity_code = pieces[["polity_code"]]
+  ))
+  if (!anyDuplicated(key_dt)) {
+    return(invisible(NULL))
+  }
+  multi <- duplicated(key_dt) | duplicated(key_dt, fromLast = TRUE)
   # No `distinct()` first: `.pcs_abort_repeated_key()` runs ahead of this and
   # aborts on a repeated key, so the keys here are already unique -- and a
   # direct caller that skips it gets the repeat reported as the overlap it also
   # is, rather than deduplicated away.
-  overlaps <- pieces |>
+  overlaps <- pieces[multi, , drop = FALSE] |>
     dplyr::select(
       "cell_id",
       "polity_code",
@@ -1301,13 +1535,15 @@ expand_polycell_years <- function(support, years) {
 }
 
 .pcs_breakpoints <- function(pieces) {
-  pieces |>
-    dplyr::distinct(.data$cell_id, .data$start_year, .data$end_year) |>
-    tidyr::pivot_longer(
-      c("start_year", "end_year"),
-      values_to = "breakpoint"
-    ) |>
-    dplyr::distinct(.data$cell_id, .data$breakpoint)
+  .app_dt_to_tibble(.app_pcs_breakpoints_dt(pieces))
+}
+
+.app_pcs_breakpoints_dt <- function(pieces) {
+  cid <- pieces[["cell_id"]]
+  unique(data.table::data.table(
+    cell_id = c(cid, cid),
+    breakpoint = c(pieces[["start_year"]], pieces[["end_year"]])
+  ))
 }
 
 # -- Year resolution ----------------------------------------------------------
@@ -1359,15 +1595,34 @@ expand_polycell_years <- function(support, years) {
 # other end, cell + `area_code`: a country grid need not carry `polity_code`
 # at all, so it uses the coarsest succession-stable key it is given.)
 .pcs_open_intervals <- function(x) {
-  open <- rep(FALSE, nrow(x))
-  live <- which(!is.na(x$polity_code))
+  n <- nrow(x)
+  open <- rep(FALSE, n)
+  if (n == 0L) {
+    return(open)
+  }
+  pcode <- x[["polity_code"]]
+  end_yr <- x[["end_year"]]
+  live <- which(!is.na(pcode))
   if (length(live) == 0L) {
     return(open)
   }
-  open[live] <- .open_ended_intervals(
-    x$start_year[live],
-    x$end_year[live],
-    paste(x$cell_id[live], .polity_family(x$polity_code[live]), sep = "\r")
+  live_end <- end_yr[live]
+  if (all(is.na(live_end))) {
+    return(open)
+  }
+  max_end <- max(live_end, na.rm = TRUE)
+  at_end <- live[!is.na(live_end) & live_end == max_end]
+  if (length(at_end) == 0L) {
+    return(open)
+  }
+  codes_end <- pcode[at_end]
+  u_codes <- unique(codes_end)
+  u_fam <- .polity_family(u_codes)
+  fam_end <- u_fam[match(codes_end, u_codes)]
+  open[at_end] <- .open_ended_intervals(
+    x[["start_year"]][at_end],
+    end_yr[at_end],
+    paste(x[["cell_id"]][at_end], fam_end, sep = "\r")
   )
   open
 }
@@ -1408,32 +1663,53 @@ expand_polycell_years <- function(support, years) {
   .pcs_require_cols(water, c("lon", "lat", "water_frac"), "water")
   .pcs_warn_water_footprint(pieces, water)
   pieces$support_role <- .pcs_col(pieces, "support_role", "partition")
-  pieces |>
-    dplyr::left_join(
-      dplyr::distinct(water, .data$lon, .data$lat, .data$water_frac),
-      by = c("lon", "lat")
-    ) |>
-    dplyr::mutate(
-      water_pro_rata_ha = dplyr::coalesce(.data$water_frac, 0) *
-        .data$cell_area_ha *
-        .data$polity_area_ha /
-        .pcs_water_denominator(.data$polity_area_ha, .data$support_role),
-      .by = c("cell_id", "start_year")
-    ) |>
-    dplyr::mutate(
-      # The headroom for water is the territory left after ice. Ice is itself
-      # clipped to the polycell, so it cannot really exceed it, but on a fully
-      # ice-covered polycell the two independent intersections differ in the
-      # last bits and the headroom comes out at -1e-9 ha. Flooring the headroom
-      # is what keeps `inland_water_ha` non-negative, which T-A3's contract
-      # asserts and which 56 Greenland rows violated before this floor.
-      inland_water_ha = pmin(
-        .data$water_pro_rata_ha,
-        pmax(.data$polity_area_ha - .data$ice_area_ha, 0)
-      ),
-      water_excess_ha = .data$water_pro_rata_ha - .data$inland_water_ha
-    ) |>
-    dplyr::select(-"water_frac", -"water_pro_rata_ha")
+
+  w_dt <- unique(data.table::setDT(list(
+    lon = water[["lon"]],
+    lat = water[["lat"]],
+    water_frac = water[["water_frac"]]
+  )))
+  p_dt <- data.table::setDT(as.list(pieces))
+  joined <- w_dt[p_dt, on = c("lon", "lat"), allow.cartesian = TRUE]
+
+  p_area <- joined[["polity_area_ha"]]
+  role <- joined[["support_role"]]
+  den_in <- data.table::setDT(list(
+    cell_id = joined[["cell_id"]],
+    start_year = joined[["start_year"]],
+    polity_area_ha = p_area,
+    area_ha = data.table::fifelse(role %in% "overlap", 0, p_area)
+  ))
+  den_dt <- den_in[,
+    lapply(.SD, sum),
+    by = c("cell_id", "start_year"),
+    .SDcols = c("polity_area_ha", "area_ha")
+  ]
+  den_idx <- den_dt[den_in, on = c("cell_id", "start_year"), which = TRUE]
+  part_sum <- den_dt[["area_ha"]][den_idx]
+  all_sum <- den_dt[["polity_area_ha"]][den_idx]
+  denom <- data.table::fifelse(part_sum > 0, part_sum, all_sum)
+
+  wf <- joined[["water_frac"]]
+  wf[is.na(wf)] <- 0
+  water_pro_rata_ha <- wf * joined[["cell_area_ha"]] * p_area / denom
+  # The headroom for water is the territory left after ice. Ice is itself
+  # clipped to the polycell, so it cannot really exceed it, but on a fully
+  # ice-covered polycell the two independent intersections differ in the
+  # last bits and the headroom comes out at -1e-9 ha. Flooring the headroom
+  # is what keeps `inland_water_ha` non-negative, which T-A3's contract
+  # asserts and which 56 Greenland rows violated before this floor.
+  inland_water_ha <- pmin(
+    water_pro_rata_ha,
+    pmax(p_area - joined[["ice_area_ha"]], 0)
+  )
+  water_excess_ha <- water_pro_rata_ha - inland_water_ha
+
+  keep_cols <- names(pieces)
+  out_cols <- as.list(joined)[keep_cols]
+  out_cols[["inland_water_ha"]] <- inland_water_ha
+  out_cols[["water_excess_ha"]] <- water_excess_ha
+  tibble::new_tibble(out_cols, nrow = nrow(joined))
 }
 
 # THE DENOMINATOR IS THE PARTITION, not every row sharing the cell. All of a
@@ -1538,12 +1814,15 @@ expand_polycell_years <- function(support, years) {
 }
 
 .pcs_warn_water_footprint <- function(pieces, water) {
-  cells <- dplyr::distinct(pieces, .data$lon, .data$lat)
-  matched <- nrow(dplyr::semi_join(
-    cells,
-    dplyr::distinct(water, .data$lon, .data$lat),
-    by = c("lon", "lat")
+  cells <- unique(data.table::data.table(
+    lon = pieces[["lon"]],
+    lat = pieces[["lat"]]
   ))
+  w_cells <- unique(data.table::data.table(
+    lon = water[["lon"]],
+    lat = water[["lat"]]
+  ))
+  matched <- sum(!is.na(w_cells[cells, on = c("lon", "lat"), which = TRUE]))
   if (matched > nrow(cells) / 2) {
     return(invisible(NULL))
   }
@@ -1578,66 +1857,89 @@ expand_polycell_years <- function(support, years) {
 # never-reached cells and nothing else, so 2015 read 110 rather than 477.
 # EA10 required this disagreement handled explicitly rather than absorbed.
 .pcs_water_unmatched <- function(support, water) {
-  covered <- support |>
-    dplyr::distinct(
-      .data$lon,
-      .data$lat,
-      .data$start_year,
-      .data$end_year,
-      .data$cell_area_ha
-    )
-  layer <- dplyr::distinct(water, .data$lon, .data$lat, .data$water_frac)
-  wet <- dplyr::filter(layer, .data$water_frac > 0)
-  dplyr::bind_rows(
-    covered |>
-      dplyr::anti_join(layer, by = c("lon", "lat")) |>
-      dplyr::mutate(
-        side = "polycell_without_water_cell",
-        water_frac = NA_real_
-      ),
-    .pcs_interval_gaps(covered, wet, .pcs_domain(support)) |>
-      dplyr::select(-"claimed_land_ha") |>
-      dplyr::mutate(
-        side = "water_cell_without_polycell",
-        cell_area_ha = NA_real_
-      )
+  covered <- unique(data.table::data.table(
+    lon = support[["lon"]],
+    lat = support[["lat"]],
+    start_year = support[["start_year"]],
+    end_year = support[["end_year"]],
+    cell_area_ha = support[["cell_area_ha"]]
+  ))
+  layer <- unique(data.table::data.table(
+    lon = water[["lon"]],
+    lat = water[["lat"]],
+    water_frac = water[["water_frac"]]
+  ))
+  layer_xy <- unique(layer[, c("lon", "lat"), with = FALSE])
+  unm_idx <- if (nrow(covered) == 0L) {
+    integer(0L)
+  } else if (nrow(layer_xy) == 0L) {
+    seq_len(nrow(covered))
+  } else {
+    which(is.na(layer_xy[covered, on = c("lon", "lat"), which = TRUE]))
+  }
+  n_unm <- length(unm_idx)
+  part1 <- data.table::data.table(
+    lon = covered[["lon"]][unm_idx],
+    lat = covered[["lat"]][unm_idx],
+    start_year = covered[["start_year"]][unm_idx],
+    end_year = covered[["end_year"]][unm_idx],
+    cell_area_ha = covered[["cell_area_ha"]][unm_idx],
+    side = rep.int("polycell_without_water_cell", n_unm),
+    water_frac = rep.int(NA_real_, n_unm)
   )
+  wet <- layer[which(layer[["water_frac"]] > 0)]
+  gaps <- .pcs_interval_gaps(covered, wet, .pcs_domain(support))
+  n_gaps <- nrow(gaps)
+  part2 <- data.table::data.table(
+    lon = gaps[["lon"]],
+    lat = gaps[["lat"]],
+    start_year = gaps[["start_year"]],
+    end_year = gaps[["end_year"]],
+    cell_area_ha = rep.int(NA_real_, n_gaps),
+    side = rep.int("water_cell_without_polycell", n_gaps),
+    water_frac = gaps[["water_frac"]]
+  )
+  out <- data.table::rbindlist(list(part1, part2), use.names = TRUE)
+  .app_dt_to_tibble(out)
 }
 
 # -- Assembly -----------------------------------------------------------------
 
 .pcs_finalize <- function(pieces, geometry_source, data, layers = "none") {
-  pieces |>
-    dplyr::mutate(
-      polycell_id = paste0(.data$polity_code, "@", .data$cell_id),
-      # Water is clamped to the territory left after ice and ice is clipped to
-      # the polycell, so the difference is non-negative in exact arithmetic.
-      # Recomputing an already-zero value in float64 still returns -1e-13 ha on
-      # 8 of 564,304 real polycells, which is what this floor removes. It is
-      # not a general safety net: the two clamps above are what bound the
-      # terms, and each is floored where it is formed.
-      land_area_ha = pmax(
-        .data$polity_area_ha - .data$inland_water_ha - .data$ice_area_ha,
-        0
-      ),
-      geometry_source = geometry_source,
-      luh2_vintage = as.character(
-        attr(data$luh2, "luh2_vintage") %||%
-          NA_character_
-      ),
-      layers_supplied = layers,
-      # DA-6: record the placement rule; pro-rata runs whenever inland water
-      # arrived as a whole-cell fraction rather than a polygon.
-      split_method = dplyr::if_else(
-        .data$inland_water_ha > 0,
-        "polygon_intersection+water_pro_rata",
-        "polygon_intersection"
-      )
-    ) |>
-    dplyr::select(
-      dplyr::all_of(.pcs_output_cols()),
-      dplyr::everything()
-    )
+  n <- nrow(pieces)
+  cols <- as.list(pieces)
+  iw <- cols[["inland_water_ha"]]
+  cols[["polycell_id"]] <- if (n == 0L) {
+    character(0L)
+  } else {
+    paste0(cols[["polity_code"]], "@", cols[["cell_id"]])
+  }
+  # Water is clamped to the territory left after ice and ice is clipped to
+  # the polycell, so the difference is non-negative in exact arithmetic.
+  # Recomputing an already-zero value in float64 still returns -1e-13 ha on
+  # 8 of 564,304 real polycells, which is what this floor removes. It is
+  # not a general safety net: the two clamps above are what bound the
+  # terms, and each is floored where it is formed.
+  cols[["land_area_ha"]] <- pmax(
+    cols[["polity_area_ha"]] - iw - cols[["ice_area_ha"]],
+    0
+  )
+  cols[["geometry_source"]] <- rep.int(geometry_source, n)
+  cols[["luh2_vintage"]] <- rep.int(
+    as.character(attr(data$luh2, "luh2_vintage") %||% NA_character_),
+    n
+  )
+  cols[["layers_supplied"]] <- rep.int(layers, n)
+  # DA-6: record the placement rule; pro-rata runs whenever inland water
+  # arrived as a whole-cell fraction rather than a polygon.
+  cols[["split_method"]] <- data.table::fifelse(
+    iw > 0,
+    "polygon_intersection+water_pro_rata",
+    "polygon_intersection"
+  )
+  lead <- .pcs_output_cols()
+  ord_names <- c(lead, setdiff(names(cols), lead))
+  tibble::new_tibble(cols[ord_names], nrow = n)
 }
 
 .pcs_output_cols <- function() {
@@ -1774,24 +2076,42 @@ expand_polycell_years <- function(support, years) {
 # territorial judgement this producer must not make. It is emitted instead, so
 # the double count is visible where it lands rather than buried in a total.
 .pcs_overlap <- function(support) {
-  support |>
-    dplyr::summarise(
-      territory_ha = sum(.data$polity_area_ha),
-      polities = dplyr::n(),
-      .by = c(
-        "cell_id",
-        "lon",
-        "lat",
-        "start_year",
-        "end_year",
-        "cell_area_ha"
-      )
-    ) |>
-    # s2 and the parallel-bounded cell formula agree to <= 9.5e-6 relative over
-    # latitudes 0-85, so 1e-4 accepts either convention while rejecting real
-    # overlaps.
-    dplyr::filter(.data$territory_ha > .data$cell_area_ha * (1 + 1e-4)) |>
-    dplyr::mutate(excess_ha = .data$territory_ha - .data$cell_area_ha)
+  if (nrow(support) == 0L) {
+    return(tibble::new_tibble(
+      list(
+        cell_id = support[["cell_id"]][0L],
+        lon = support[["lon"]][0L],
+        lat = support[["lat"]][0L],
+        start_year = support[["start_year"]][0L],
+        end_year = support[["end_year"]][0L],
+        cell_area_ha = support[["cell_area_ha"]][0L],
+        territory_ha = numeric(0L),
+        polities = integer(0L),
+        excess_ha = numeric(0L)
+      ),
+      nrow = 0L
+    ))
+  }
+  dt <- data.table::setDT(list(
+    cell_id = support[["cell_id"]],
+    lon = support[["lon"]],
+    lat = support[["lat"]],
+    start_year = support[["start_year"]],
+    end_year = support[["end_year"]],
+    cell_area_ha = support[["cell_area_ha"]],
+    polity_area_ha = support[["polity_area_ha"]]
+  ))
+  agg <- dt[,
+    list(territory_ha = sum(polity_area_ha), polities = .N),
+    by = c("cell_id", "lon", "lat", "start_year", "end_year", "cell_area_ha")
+  ]
+  # s2 and the parallel-bounded cell formula agree to <= 9.5e-6 relative over
+  # latitudes 0-85, so 1e-4 accepts either convention while rejecting real
+  # overlaps.
+  keep <- which(agg[["territory_ha"]] > agg[["cell_area_ha"]] * (1 + 1e-4))
+  cols <- lapply(as.list(agg), `[`, keep)
+  cols[["excess_ha"]] <- cols[["territory_ha"]] - cols[["cell_area_ha"]]
+  tibble::new_tibble(cols, nrow = length(keep))
 }
 
 # DA-22 (issue #529). A polygon that stores a border following a parallel as ONE
@@ -1887,14 +2207,46 @@ expand_polycell_years <- function(support, years) {
 # `sf::st_coordinates()` labels rings with however many `L` columns the
 # geometry type needs, so they are pasted rather than named individually.
 .pcs_ring_edges <- function(xy, min_span_deg, max_drift_deg) {
+  n <- nrow(xy)
+  if (n <= 1L) {
+    return(.app_pcs_empty_ring_edges())
+  }
   ring_cols <- grep("^L[0-9]+$", colnames(xy), value = TRUE)
-  rings <- .pcs_ring_keys(xy[, ring_cols, drop = FALSE])
-  split(seq_len(nrow(xy)), rings) |>
-    purrr::keep(\(i) length(i) > 1L) |>
-    purrr::map(\(i) {
-      .pcs_edges_of_ring(xy[i, , drop = FALSE], min_span_deg, max_drift_deg)
-    }) |>
-    purrr::list_rbind()
+  ring_idx <- xy[, ring_cols, drop = FALSE]
+  changed <- ring_idx[-1L, , drop = FALSE] != ring_idx[-n, , drop = FALSE]
+  same_ring <- rowSums(changed) == 0
+  span <- abs(diff(xy[, "X"]))
+  drift <- abs(diff(xy[, "Y"]))
+  # A span past 180 degrees is the antimeridian wrap, not a long edge.
+  keep <- which(
+    same_ring & span > min_span_deg & span < 180 & drift < max_drift_deg
+  )
+  if (length(keep) == 0L) {
+    return(.app_pcs_empty_ring_edges())
+  }
+  tibble::new_tibble(
+    list(
+      lon_from = unname(xy[keep, "X"]),
+      lon_to = unname(xy[keep + 1L, "X"]),
+      lat = unname(xy[keep, "Y"]),
+      span_deg = unname(span[keep]),
+      bulge_deg = unname(.pcs_great_circle_bulge(xy[keep, "Y"], span[keep]))
+    ),
+    nrow = length(keep)
+  )
+}
+
+.app_pcs_empty_ring_edges <- function() {
+  tibble::new_tibble(
+    list(
+      lon_from = double(),
+      lon_to = double(),
+      lat = double(),
+      span_deg = double(),
+      bulge_deg = double()
+    ),
+    nrow = 0L
+  )
 }
 
 # One "L1-L2-..." key per vertex, the string `paste(row, collapse = "-")`
@@ -2100,32 +2452,70 @@ expand_polycell_years <- function(support, years) {
 # overshoot.
 .pcs_unassigned <- function(support, luh2) {
   .pcs_require_cols(luh2, c("lon", "lat", "terrestrial_ha"), "data$luh2")
-  claimed <- support |>
-    dplyr::summarise(
-      claimed_land_ha = sum(.data$land_area_ha),
-      .by = c("lon", "lat", "start_year", "end_year")
+  if (nrow(support) == 0L) {
+    claimed <- data.table::data.table(
+      lon = support[["lon"]][0L],
+      lat = support[["lat"]][0L],
+      start_year = support[["start_year"]][0L],
+      end_year = support[["end_year"]][0L],
+      claimed_land_ha = numeric(0L)
     )
-  cells <- dplyr::distinct(luh2, .data$lon, .data$lat, .data$terrestrial_ha)
+  } else {
+    s_dt <- data.table::setDT(list(
+      lon = support[["lon"]],
+      lat = support[["lat"]],
+      start_year = support[["start_year"]],
+      end_year = support[["end_year"]],
+      land_area_ha = support[["land_area_ha"]]
+    ))
+    claimed <- s_dt[,
+      list(claimed_land_ha = sum(land_area_ha)),
+      by = c("lon", "lat", "start_year", "end_year")
+    ]
+  }
+  cells <- unique(data.table::data.table(
+    lon = luh2[["lon"]],
+    lat = luh2[["lat"]],
+    terrestrial_ha = luh2[["terrestrial_ha"]]
+  ))
   domain <- .pcs_domain(support)
-  dplyr::bind_rows(
-    dplyr::inner_join(cells, claimed, by = c("lon", "lat")),
-    .pcs_interval_gaps(claimed, cells, domain)
-  ) |>
-    dplyr::mutate(
-      unassigned_land_ha = pmax(
-        .data$terrestrial_ha - .data$claimed_land_ha,
-        0
-      ),
-      over_claimed_land_ha = pmax(
-        .data$claimed_land_ha - .data$terrestrial_ha,
-        0
-      )
-    ) |>
-    dplyr::filter(
-      .data$unassigned_land_ha > .pcs_area_floor_ha() |
-        .data$over_claimed_land_ha > .pcs_area_floor_ha()
-    ) |>
-    tibble::as_tibble()
+  matched <- claimed[
+    cells,
+    on = c("lon", "lat"),
+    nomatch = NULL,
+    allow.cartesian = TRUE
+  ]
+  col_ord <- c(
+    "lon",
+    "lat",
+    "terrestrial_ha",
+    "start_year",
+    "end_year",
+    "claimed_land_ha"
+  )
+  gaps <- .pcs_interval_gaps(claimed, cells, domain)
+  both <- data.table::rbindlist(
+    list(
+      matched[, col_ord, with = FALSE],
+      data.table::setDT(as.list(gaps)[col_ord])
+    ),
+    use.names = TRUE
+  )
+  terr <- both[["terrestrial_ha"]]
+  clm <- both[["claimed_land_ha"]]
+  unassigned_ha <- pmax(terr - clm, 0)
+  over_ha <- pmax(clm - terr, 0)
+  floor_ha <- .pcs_area_floor_ha()
+  keep <- which(unassigned_ha > floor_ha | over_ha > floor_ha)
+  cols <- lapply(as.list(both), `[`, keep)
+  cols[["unassigned_land_ha"]] <- unassigned_ha[keep]
+  cols[["over_claimed_land_ha"]] <- over_ha[keep]
+  out <- tibble::new_tibble(cols, nrow = length(keep))
+  vintage <- attr(luh2, "luh2_vintage")
+  if (!is.null(vintage)) {
+    attr(out, "luh2_vintage") <- vintage
+  }
+  out
 }
 
 .pcs_domain <- function(support) {
@@ -2136,14 +2526,44 @@ expand_polycell_years <- function(support, years) {
 }
 
 .pcs_interval_gaps <- function(claimed, cells, domain) {
-  dplyr::bind_rows(
+  gaps <- data.table::rbindlist(list(
     .pcs_gaps_before(claimed, domain),
     .pcs_gap_after(claimed, domain),
     .pcs_never_claimed(claimed, cells, domain)
-  ) |>
-    dplyr::filter(.data$start_year < .data$end_year) |>
-    dplyr::mutate(claimed_land_ha = 0) |>
-    dplyr::inner_join(cells, by = c("lon", "lat"), relationship = "many-to-one")
+  ))
+  keep <- which(gaps[["start_year"]] < gaps[["end_year"]])
+  extra <- setdiff(names(cells), c("lon", "lat"))
+  if (length(keep) == 0L) {
+    out_cols <- list(
+      lon = gaps[["lon"]][0L],
+      lat = gaps[["lat"]][0L],
+      start_year = gaps[["start_year"]][0L],
+      end_year = gaps[["end_year"]][0L],
+      claimed_land_ha = numeric(0L)
+    )
+    for (nm in extra) {
+      out_cols[[nm]] <- cells[[nm]][0L]
+    }
+    return(tibble::new_tibble(out_cols, nrow = 0L))
+  }
+  gaps <- gaps[keep]
+  data.table::set(gaps, j = "claimed_land_ha", value = rep(0, nrow(gaps)))
+  cells_dt <- data.table::setDT(as.list(cells))
+  joined <- cells_dt[
+    gaps,
+    on = c("lon", "lat"),
+    nomatch = NULL,
+    allow.cartesian = TRUE
+  ]
+  col_ord <- c(
+    "lon",
+    "lat",
+    "start_year",
+    "end_year",
+    "claimed_land_ha",
+    extra
+  )
+  tibble::new_tibble(as.list(joined)[col_ord], nrow = nrow(joined))
 }
 
 # The stretch before each claimed interval, back to the previous one.
@@ -2158,37 +2578,115 @@ expand_polycell_years <- function(support, years) {
 # some polycell reaches had no row at the domain start. Distinct names make
 # that class of mistake impossible here.
 .pcs_gaps_before <- function(claimed, domain) {
-  claimed |>
-    dplyr::arrange(.data$lon, .data$lat, .data$start_year) |>
-    dplyr::mutate(
-      previous_end = dplyr::lag(.data$end_year, default = domain[[1L]]),
-      .by = c("lon", "lat")
-    ) |>
-    dplyr::transmute(
-      .data$lon,
-      .data$lat,
-      gap_start = .data$previous_end,
-      gap_end = .data$start_year
-    ) |>
-    dplyr::rename(start_year = "gap_start", end_year = "gap_end")
+  n <- nrow(claimed)
+  if (n == 0L) {
+    return(tibble::new_tibble(
+      list(
+        lon = claimed[["lon"]][0L],
+        lat = claimed[["lat"]][0L],
+        start_year = domain[0L],
+        end_year = claimed[["start_year"]][0L]
+      ),
+      nrow = 0L
+    ))
+  }
+  dt <- data.table::data.table(
+    lon = claimed[["lon"]],
+    lat = claimed[["lat"]],
+    start_year = claimed[["start_year"]],
+    end_year = claimed[["end_year"]]
+  )
+  data.table::setorderv(dt, c("lon", "lat", "start_year"))
+  lon_v <- dt[["lon"]]
+  lat_v <- dt[["lat"]]
+  prev_end <- rep.int(domain[[1L]], n)
+  if (n > 1L) {
+    same_prev <- lon_v[-1L] == lon_v[-n] & lat_v[-1L] == lat_v[-n]
+    if (any(same_prev)) {
+      w <- which(same_prev)
+      prev_end[w + 1L] <- dt[["end_year"]][w]
+    }
+  }
+  tibble::new_tibble(
+    list(
+      lon = lon_v,
+      lat = lat_v,
+      start_year = prev_end,
+      end_year = dt[["start_year"]]
+    ),
+    nrow = n
+  )
 }
 
 # The stretch after the last claimed interval, out to the end of the domain.
 .pcs_gap_after <- function(claimed, domain) {
-  claimed |>
-    dplyr::summarise(start_year = max(.data$end_year), .by = c("lon", "lat")) |>
-    dplyr::mutate(end_year = domain[[2L]])
+  if (nrow(claimed) == 0L) {
+    return(tibble::new_tibble(
+      list(
+        lon = claimed[["lon"]][0L],
+        lat = claimed[["lat"]][0L],
+        start_year = claimed[["end_year"]][0L],
+        end_year = domain[0L]
+      ),
+      nrow = 0L
+    ))
+  }
+  dt <- data.table::setDT(list(
+    lon = claimed[["lon"]],
+    lat = claimed[["lat"]],
+    end_year = claimed[["end_year"]]
+  ))
+  agg <- dt[,
+    list(start_year = max(end_year)),
+    by = c("lon", "lat")
+  ]
+  n_out <- nrow(agg)
+  tibble::new_tibble(
+    list(
+      lon = agg[["lon"]],
+      lat = agg[["lat"]],
+      start_year = agg[["start_year"]],
+      end_year = rep.int(domain[[2L]], n_out)
+    ),
+    nrow = n_out
+  )
 }
 
 .pcs_never_claimed <- function(claimed, cells, domain) {
-  cells |>
-    dplyr::anti_join(claimed, by = c("lon", "lat")) |>
-    dplyr::transmute(
-      .data$lon,
-      .data$lat,
-      start_year = domain[[1L]],
-      end_year = domain[[2L]]
-    )
+  if (nrow(cells) == 0L) {
+    return(tibble::new_tibble(
+      list(
+        lon = cells[["lon"]][0L],
+        lat = cells[["lat"]][0L],
+        start_year = domain[0L],
+        end_year = domain[0L]
+      ),
+      nrow = 0L
+    ))
+  }
+  c_dt <- data.table::data.table(
+    lon = cells[["lon"]],
+    lat = cells[["lat"]]
+  )
+  keep <- if (nrow(claimed) == 0L) {
+    seq_len(nrow(c_dt))
+  } else {
+    cl_dt <- unique(data.table::data.table(
+      lon = claimed[["lon"]],
+      lat = claimed[["lat"]]
+    ))
+    which(is.na(cl_dt[c_dt, on = c("lon", "lat"), which = TRUE]))
+  }
+  n_out <- length(keep)
+  tibble::new_tibble(
+    list(
+      lon = c_dt[["lon"]][keep],
+      lat = c_dt[["lat"]][keep],
+      start_year = rep.int(domain[[1L]], n_out),
+      end_year = rep.int(domain[[2L]], n_out)
+    ),
+    nrow = n_out
+  )
 }
 
 # -- Shared helpers -----------------------------------------------------------

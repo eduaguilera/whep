@@ -176,13 +176,26 @@
 #'   `"charged_grassland"`. See the section below; the choice is recorded in
 #'   `method_grazed_area`. Only bites under `method_grazing = "whep"`;
 #'   `"lpjml"` takes the run's own harvest, which is already per cell.
+#' @param humified_weighting How `humified_fraction` is aggregated across cells
+#'   within each `(polity_code, year, land_use)` group when
+#'   `resolution = "polity"` (whep#2002). `"area"` (default) retains the legacy
+#'   area-weighted mean (`sum(humified_fraction * area_ha) / sum(area_ha)`),
+#'   held unchanged until validation review (Policy 18). `"c_mass"` weights
+#'   `humified_fraction` by per-cell total carbon input mass
+#'   (`c_input_mgc_ha_yr * area_ha`), strictly conserving total humified carbon
+#'   input `sum(humified_fraction * c_input_mgc_ha_yr * area_ha)` across cells
+#'   and falling back to the area-weighted mean when total carbon mass is zero
+#'   (or an equal-weight carbon/plain mean when total land-use area is zero,
+#'   returning `0` rather than `NaN` when all fractions are `NA`). Recorded in
+#'   `method_humified_weighting`.
 #' @param example If `TRUE`, return a small fixture instead of reading remote
 #'   data. Defaults to `FALSE`.
 #' @return A tibble keyed by `(lon, lat, area_code, year, land_use)` at `"grid"`
 #'   resolution (or `(area_code, year, land_use)` at `"polity"`), with
 #'   `c_input_mgc_ha_yr`, `humified_fraction`, `method_c_input`,
-#'   `method_excreta_area` and `method_grazed_area`, for `land_use` in
-#'   `"grassland"` and `"natural"`, plus the polity columns below.
+#'   `method_excreta_area`, `method_grazed_area` and
+#'   `method_humified_weighting`, for `land_use` in `"grassland"` and
+#'   `"natural"`, plus the polity columns below.
 #' @section Which grassland hectares the grazing excreta is divided by:
 #' The excreta carbon is a polity total, so it becomes a per-hectare density by
 #' division, and `excreta_area_basis` picks the hectares to divide by. It
@@ -288,6 +301,7 @@ build_grass_natural_carbon_inputs <- function(
     "luh2_all_grassland"
   ),
   grazed_area_basis = c("luh2_grassland", "charged_grassland"),
+  humified_weighting = c("area", "c_mass"),
   example = FALSE
 ) {
   resolution <- rlang::arg_match(resolution)
@@ -296,19 +310,26 @@ build_grass_natural_carbon_inputs <- function(
   method_natural_c <- rlang::arg_match(method_natural_c)
   basis <- rlang::arg_match(excreta_area_basis)
   grazed_basis <- rlang::arg_match(grazed_area_basis)
+  humified_weighting <- rlang::arg_match(humified_weighting)
   if (isTRUE(example)) {
     return(.example_grass_natural_carbon_inputs())
   }
   d <- .gn_resolve_inputs(data, years, run_dir)
   natural <- .gn_natural_input(d, method_natural_hf, method_natural_c)
   grassland <- .gn_grassland_input(d, method_grazing, basis, grazed_basis)
-  dplyr::bind_rows(natural, grassland) |>
+  out <- dplyr::bind_rows(natural, grassland) |>
     dplyr::mutate(
       method_excreta_area = basis,
-      method_grazed_area = grazed_basis
+      method_grazed_area = grazed_basis,
+      method_humified_weighting = humified_weighting
     ) |>
-    .gn_finalise(resolution, d$land_use) |>
+    .gn_finalise(
+      resolution,
+      d$land_use,
+      humified_weighting = humified_weighting
+    ) |>
     tibble::as_tibble()
+  .scip_carry_list(out, c(d, data))
 }
 
 # -- Input resolution ---------------------------------------------------------
@@ -449,29 +470,70 @@ build_grass_natural_carbon_inputs <- function(
   stand_frac <- data$stand_frac %||%
     .gn_read_stand_frac(run_dir = run_dir, years = years)
   .gn_check_natural_pfts(npp)
-  natural <- npp |>
-    dplyr::filter(.data$name_pft %in% .gn_natural_pfts()) |>
-    dplyr::mutate(woody = .data$name_pft %in% .gn_woody_natural_pfts()) |>
-    dplyr::summarise(
-      npp_c_mgc_ha_yr = sum(pmax(.data$value, 0)) * 0.01,
-      woody_share = .gn_woody_share(pmax(.data$value, 0), .data$woody),
-      .by = c("lon", "lat", "year")
-    ) |>
-    dplyr::mutate(land_use = "natural") |>
+  natural <- .scip_gn_natural_agg(npp) |>
     .gn_attach_litterfall(data, years, run_dir, read_run)
-  grassland <- .gn_grassland_net(npp, harvestc, stand_frac) |>
-    dplyr::mutate(land_use = "grassland")
-  dplyr::bind_rows(natural, grassland) |>
-    dplyr::select(
-      "lon",
-      "lat",
-      "year",
-      "land_use",
-      "npp_c_mgc_ha_yr",
-      dplyr::any_of("net_c_mgc_ha_yr"),
-      dplyr::any_of("litterfall_c_mgc_ha_yr"),
-      dplyr::any_of("woody_share")
+  grassland <- .gn_grassland_net(npp, harvestc, stand_frac)
+  grassland$land_use <- rep("grassland", nrow(grassland))
+  out <- data.table::rbindlist(
+    list(natural, grassland),
+    use.names = TRUE,
+    fill = TRUE
+  )
+  keep_cols <- c(
+    "lon",
+    "lat",
+    "year",
+    "land_use",
+    "npp_c_mgc_ha_yr",
+    intersect(
+      c("net_c_mgc_ha_yr", "litterfall_c_mgc_ha_yr", "woody_share"),
+      names(out)
     )
+  )
+  out <- out[, keep_cols, with = FALSE]
+  data.table::setDF(out)
+  .scip_carry_list(
+    tibble::as_tibble(out),
+    list(npp, harvestc, stand_frac, data$litterfall_nv, data$natural_cover)
+  )
+}
+
+.scip_gn_natural_agg <- function(npp) {
+  keep <- npp$name_pft %in% .gn_natural_pfts()
+  if (!any(keep)) {
+    return(tibble::tibble(
+      lon = npp$lon[0L],
+      lat = npp$lat[0L],
+      year = npp$year[0L],
+      npp_c_mgc_ha_yr = numeric(),
+      woody_share = numeric(),
+      land_use = character()
+    ))
+  }
+  val <- pmax(npp$value[keep], 0)
+  is_woody <- npp$name_pft[keep] %in% .gn_woody_natural_pfts()
+  dt <- data.table::setDT(list(
+    lon = npp$lon[keep],
+    lat = npp$lat[keep],
+    year = npp$year[keep],
+    .tot = val,
+    .w = data.table::fifelse(is_woody, val, 0)
+  ))
+  agg <- dt[,
+    lapply(.SD, sum),
+    by = c("lon", "lat", "year"),
+    .SDcols = c(".tot", ".w")
+  ]
+  tot <- agg[[".tot"]]
+  w <- agg[[".w"]]
+  tibble::tibble(
+    lon = agg$lon,
+    lat = agg$lat,
+    year = agg$year,
+    npp_c_mgc_ha_yr = tot * 0.01,
+    woody_share = data.table::fifelse(tot <= 0, 1, w / tot),
+    land_use = rep("natural", nrow(agg))
+  )
 }
 
 # Per-STAND natural litterfall, attached when the run carries it.
@@ -503,15 +565,37 @@ build_grass_natural_carbon_inputs <- function(
     cover <- cover %||%
       read_lpjml_natural_cover(years = years, run_dir = run_dir)
   }
-  litterfall |>
-    dplyr::inner_join(cover, by = c("lon", "lat", "year")) |>
-    dplyr::filter(.data$natural_stand_frac > 0) |>
-    dplyr::mutate(
-      litterfall_c_mgc_ha_yr = .data$litterfall_c_mgc_ha_yr /
-        .data$natural_stand_frac
-    ) |>
-    dplyr::select("lon", "lat", "year", "litterfall_c_mgc_ha_yr") |>
-    dplyr::right_join(natural, by = c("lon", "lat", "year"))
+  key <- c("lon", "lat", "year")
+  lit_dt <- data.table::setDT(list(
+    lon = litterfall$lon,
+    lat = litterfall$lat,
+    year = litterfall$year,
+    .lit = litterfall$litterfall_c_mgc_ha_yr
+  ))
+  cov_keep <- !is.na(cover$natural_stand_frac) & cover$natural_stand_frac > 0
+  cov_dt <- data.table::setDT(list(
+    lon = cover$lon[cov_keep],
+    lat = cover$lat[cov_keep],
+    year = cover$year[cov_keep],
+    .frac = cover$natural_stand_frac[cov_keep]
+  ))
+  joined <- cov_dt[lit_dt, on = key, nomatch = NULL, allow.cartesian = TRUE]
+  per_stand <- data.table::setDT(list(
+    lon = joined$lon,
+    lat = joined$lat,
+    year = joined$year,
+    litterfall_c_mgc_ha_yr = joined[[".lit"]] / joined[[".frac"]]
+  ))
+  nat_dt <- data.table::setDT(as.list(natural))
+  out <- per_stand[nat_dt, on = key, allow.cartesian = TRUE]
+  out_cols <- c(
+    key,
+    "litterfall_c_mgc_ha_yr",
+    setdiff(names(natural), c(key, "litterfall_c_mgc_ha_yr"))
+  )
+  data.table::setcolorder(out, out_cols)
+  data.table::setDF(out)
+  tibble::as_tibble(out)
 }
 
 # Both files, or neither: the per-cell to per-stand conversion needs the
@@ -607,10 +691,11 @@ build_grass_natural_carbon_inputs <- function(
 # "irrigated ", so the natural block is whatever precedes the first managed
 # band. Used only to compare the file against .gn_natural_pfts().
 .gn_natural_bands_present <- function(npp) {
-  names_in_order <- npp |>
-    dplyr::distinct(.data$npft, .data$name_pft) |>
-    dplyr::arrange(.data$npft) |>
-    dplyr::pull("name_pft")
+  dt <- unique(data.table::setDT(list(
+    npft = npp$npft,
+    name_pft = npp$name_pft
+  )))
+  names_in_order <- dt$name_pft[order(dt$npft)]
   managed <- stringr::str_detect(
     names_in_order,
     "^(rainfed|irrigated) "
@@ -838,34 +923,48 @@ build_grass_natural_carbon_inputs <- function(
     ))
   }
   .gn_check_whep_grazing(d, net$year)
-  net |>
-    dplyr::left_join(
-      # `charged = net` and `grazed_basis` are whep#1011: which grassland
-      # hectares the polity grass-intake carbon is divided by, the same
-      # question the excreta basis below answers for the return flux.
-      .gn_grazed_density(
-        d$livestock_intake,
-        d$land_use,
-        d$country_grid,
-        net,
-        grazed_basis
-      ),
-      by = c("polity_code", "year")
-    ) |>
-    dplyr::left_join(
-      # `charged = net` and `basis` are whep#1051: which grassland hectares the
-      # polity excreta total is divided by. Reached only here, on the "whep"
-      # branch -- "lpjml" returns excreta_c = 0 above, so there is nothing to
-      # divide and the basis cannot change a number on that path.
-      .gn_excreta_density(d$excreta, d$land_use, d$country_grid, net, basis),
-      by = c("polity_code", "year")
-    ) |>
-    dplyr::mutate(
-      grazed_c = dplyr::coalesce(.data$grazed_c_mgc_ha_yr, 0),
-      plant_c = pmax(.data$npp_c_mgc_ha_yr - .data$grazed_c, 0),
-      excreta_c = dplyr::coalesce(.data$excreta_c_mgc_ha_yr, 0)
-    ) |>
-    .gn_warn_grazing_over_prod(d$land_use)
+  areas <- .gn_grass_area(d$land_use, d$country_grid, net, return_both = TRUE)
+  grazed <- .gn_grazed_density(
+    d$livestock_intake,
+    d$land_use,
+    d$country_grid,
+    net,
+    grazed_basis,
+    areas = areas
+  )
+  excreta <- .gn_excreta_density(
+    d$excreta,
+    d$land_use,
+    d$country_grid,
+    net,
+    basis,
+    areas = areas
+  )
+  key <- c("polity_code", "year")
+  net_cols <- names(net)
+  n_dt <- data.table::setDT(as.list(net))
+  g_dt <- data.table::setDT(as.list(grazed))
+  e_dt <- data.table::setDT(as.list(excreta))
+  out <- g_dt[n_dt, on = key, allow.cartesian = TRUE]
+  out <- e_dt[out, on = key, allow.cartesian = TRUE]
+  out_cols <- c(
+    net_cols,
+    setdiff(c("grazed_c_mgc_ha_yr", "excreta_c_mgc_ha_yr"), net_cols)
+  )
+  data.table::setcolorder(out, out_cols)
+  gc_val <- out[["grazed_c_mgc_ha_yr"]]
+  gc_val <- data.table::fifelse(is.na(gc_val), 0, as.numeric(gc_val))
+  ec_val <- out[["excreta_c_mgc_ha_yr"]]
+  ec_val <- data.table::fifelse(is.na(ec_val), 0, as.numeric(ec_val))
+  data.table::set(out, j = "grazed_c", value = gc_val)
+  data.table::set(
+    out,
+    j = "plant_c",
+    value = pmax(out[["npp_c_mgc_ha_yr"]] - gc_val, 0)
+  )
+  data.table::set(out, j = "excreta_c", value = ec_val)
+  data.table::setDF(out)
+  .gn_warn_grazing_over_prod(tibble::as_tibble(out), d$land_use)
 }
 
 # Grassland hectares per CELL, for weighting the floored-carbon report. The
@@ -873,12 +972,29 @@ build_grass_natural_carbon_inputs <- function(
 # the density is built on; this is the area each cell contributes, which is
 # what turns a per-hectare shortfall back into a mass.
 .gn_cell_grass_area <- function(land_use) {
-  land_use |>
-    dplyr::filter(stringr::str_to_lower(.data$land_use) == "grassland") |>
-    dplyr::summarise(
-      cell_grass_ha = sum(.data$area_ha),
-      .by = c("lon", "lat", "year")
-    )
+  keep <- .scip_tolower_fast(land_use$land_use) == "grassland"
+  keep <- keep %in% TRUE
+  if (!any(keep)) {
+    return(tibble::tibble(
+      lon = land_use$lon[0L],
+      lat = land_use$lat[0L],
+      year = land_use$year[0L],
+      cell_grass_ha = numeric()
+    ))
+  }
+  dt <- data.table::setDT(list(
+    lon = land_use$lon[keep],
+    lat = land_use$lat[keep],
+    year = land_use$year[keep],
+    cell_grass_ha = land_use$area_ha[keep]
+  ))
+  agg <- dt[,
+    lapply(.SD, sum),
+    by = c("lon", "lat", "year"),
+    .SDcols = "cell_grass_ha"
+  ]
+  data.table::setDF(agg)
+  tibble::as_tibble(agg)
 }
 
 .gn_grassland_method <- function(method_grazing) {
@@ -909,10 +1025,15 @@ build_grass_natural_carbon_inputs <- function(
   area <- if (is.null(land_use)) NULL else .gn_cell_grass_area(land_use)
   mass <- NULL
   if (!is.null(area)) {
-    w <- rows |>
-      dplyr::select("lon", "lat", "year") |>
-      dplyr::left_join(area, by = c("lon", "lat", "year"))
-    ha <- dplyr::coalesce(w$cell_grass_ha, 0)
+    r_dt <- data.table::setDT(list(
+      lon = rows$lon,
+      lat = rows$lat,
+      year = rows$year
+    ))
+    a_dt <- data.table::setDT(as.list(area))
+    w <- a_dt[r_dt, on = c("lon", "lat", "year"), allow.cartesian = TRUE]
+    ha <- w[["cell_grass_ha"]]
+    ha <- data.table::fifelse(is.na(ha), 0, as.numeric(ha))
     mass <- list(
       unremoved = sum(pmax(short, 0) * ha, na.rm = TRUE),
       asked = sum(rows$grazed_c * ha, na.rm = TRUE),
@@ -1065,11 +1186,20 @@ build_grass_natural_carbon_inputs <- function(
   land_use,
   country_grid,
   charged = NULL,
-  basis = "luh2_grassland"
+  basis = "luh2_grassland",
+  areas = NULL
 ) {
   grazed_c <- .gn_grazed_mass(intake, grass_access_shares()$w_c_dm)
-  total_area <- .gn_grass_area(land_use, country_grid)
-  charged_area <- .gn_grass_area(land_use, country_grid, charged)
+  if (is.null(areas)) {
+    areas <- .gn_grass_area(
+      land_use,
+      country_grid,
+      charged,
+      return_both = TRUE
+    )
+  }
+  total_area <- areas$total
+  charged_area <- areas$charged
   .gn_report_grazed_area(grazed_c, total_area, charged_area, basis)
   grass_area <- if (basis == "charged_grassland") charged_area else total_area
   grazed_c |>
@@ -1217,37 +1347,100 @@ build_grass_natural_carbon_inputs <- function(
 # productive stand's density; when no stand carries a fraction the density is a
 # simple mean (see .ci_wmean).
 .gn_grassland_net <- function(npp, harvestc, stand_frac) {
-  npp_g <- .gn_grassland_pft_values(npp, "value")
-  harv_g <- .gn_grassland_pft_values(harvestc, "harvest")
-  npp_g |>
-    dplyr::left_join(
-      harv_g,
-      by = c("lon", "lat", "year", "name_pft")
-    ) |>
-    dplyr::mutate(
-      gross_c = pmax(.data$value, 0),
-      net_c = pmax(.data$value - dplyr::coalesce(.data$harvest, 0), 0)
-    ) |>
-    dplyr::left_join(
-      stand_frac,
-      by = c("lon", "lat", "year", "name_pft")
-    ) |>
-    dplyr::mutate(stand_frac = dplyr::coalesce(.data$stand_frac, 0)) |>
-    # A band absent from the cell (no stand fraction and no production) is not a
-    # real stand; drop it so it neither weights nor mean-dilutes the density.
-    dplyr::filter(.data$stand_frac > 0 | .data$net_c > 0) |>
-    dplyr::summarise(
-      npp_c_mgc_ha_yr = .ci_wmean(.data$gross_c, .data$stand_frac) * 0.01,
-      net_c_mgc_ha_yr = .ci_wmean(.data$net_c, .data$stand_frac) * 0.01,
-      .by = c("lon", "lat", "year")
-    )
-}
-
-.gn_grassland_pft_values <- function(x, out_name) {
-  x |>
-    dplyr::filter(.data$name_pft %in% .gn_grassland_pfts()) |>
-    dplyr::select("lon", "lat", "year", "name_pft", "value") |>
-    dplyr::rename(!!out_name := "value")
+  pfts <- .gn_grassland_pfts()
+  n_keep <- npp$name_pft %in% pfts
+  h_keep <- harvestc$name_pft %in% pfts
+  if (!any(n_keep)) {
+    return(tibble::tibble(
+      lon = npp$lon[0L],
+      lat = npp$lat[0L],
+      year = npp$year[0L],
+      npp_c_mgc_ha_yr = numeric(),
+      net_c_mgc_ha_yr = numeric()
+    ))
+  }
+  j_cols <- c("lon", "lat", "year", "name_pft")
+  npp_dt <- data.table::setDT(list(
+    lon = npp$lon[n_keep],
+    lat = npp$lat[n_keep],
+    year = npp$year[n_keep],
+    name_pft = npp$name_pft[n_keep],
+    value = npp$value[n_keep]
+  ))
+  harv_dt <- data.table::setDT(list(
+    lon = harvestc$lon[h_keep],
+    lat = harvestc$lat[h_keep],
+    year = harvestc$year[h_keep],
+    name_pft = harvestc$name_pft[h_keep],
+    .harv = harvestc$value[h_keep]
+  ))
+  sf_dt <- data.table::setDT(list(
+    lon = stand_frac$lon,
+    lat = stand_frac$lat,
+    year = stand_frac$year,
+    name_pft = stand_frac$name_pft,
+    stand_frac = stand_frac$stand_frac
+  ))
+  dt <- harv_dt[npp_dt, on = j_cols, allow.cartesian = TRUE]
+  dt <- sf_dt[dt, on = j_cols, allow.cartesian = TRUE]
+  val <- dt$value
+  harv <- dt[[".harv"]]
+  harv <- data.table::fifelse(is.na(harv), 0, as.numeric(harv))
+  sf <- dt$stand_frac
+  sf <- data.table::fifelse(is.na(sf), 0, as.numeric(sf))
+  gross_c <- pmax(val, 0)
+  net_c <- pmax(val - harv, 0)
+  keep <- (sf > 0 | net_c > 0) %in% TRUE
+  if (!any(keep)) {
+    return(tibble::tibble(
+      lon = npp$lon[0L],
+      lat = npp$lat[0L],
+      year = npp$year[0L],
+      npp_c_mgc_ha_yr = numeric(),
+      net_c_mgc_ha_yr = numeric()
+    ))
+  }
+  sf_k <- sf[keep]
+  gc_k <- gross_c[keep]
+  nc_k <- net_c[keep]
+  kdt <- data.table::setDT(list(
+    lon = dt$lon[keep],
+    lat = dt$lat[keep],
+    year = dt$year[keep],
+    .sf = sf_k,
+    .gw = gc_k * sf_k,
+    .nw = nc_k * sf_k,
+    .gc = gc_k,
+    .nc = nc_k
+  ))
+  g_cols <- c("lon", "lat", "year")
+  agg <- kdt[,
+    lapply(.SD, sum),
+    by = g_cols,
+    .SDcols = c(".sf", ".gw", ".nw")
+  ]
+  sw <- agg[[".sf"]]
+  npp_out <- agg[[".gw"]] / sw
+  net_out <- agg[[".nw"]] / sw
+  zero_w <- which(!is.na(sw) & sw == 0)
+  if (length(zero_w) > 0L) {
+    zm <- kdt[
+      agg[zero_w, g_cols, with = FALSE],
+      on = g_cols,
+      lapply(.SD, mean),
+      by = .EACHI,
+      .SDcols = c(".gc", ".nc")
+    ]
+    npp_out[zero_w] <- zm[[".gc"]]
+    net_out[zero_w] <- zm[[".nc"]]
+  }
+  tibble::tibble(
+    lon = agg$lon,
+    lat = agg$lat,
+    year = agg$year,
+    npp_c_mgc_ha_yr = npp_out * 0.01,
+    net_c_mgc_ha_yr = net_out * 0.01
+  )
 }
 
 # Grazing-excreta carbon density (MgC/ha of grassland), uniform per polity:
@@ -1262,7 +1455,8 @@ build_grass_natural_carbon_inputs <- function(
   land_use,
   country_grid,
   charged = NULL,
-  basis = "luh2_grassland"
+  basis = "luh2_grassland",
+  areas = NULL
 ) {
   if (is.null(excreta)) {
     return(tibble::tibble(
@@ -1272,8 +1466,16 @@ build_grass_natural_carbon_inputs <- function(
     ))
   }
   grass_c <- .gn_grass_excreta_mass(excreta)
-  total_area <- .gn_grass_area(land_use, country_grid)
-  charged_area <- .gn_grass_area(land_use, country_grid, charged)
+  if (is.null(areas)) {
+    areas <- .gn_grass_area(
+      land_use,
+      country_grid,
+      charged,
+      return_both = TRUE
+    )
+  }
+  total_area <- areas$total
+  charged_area <- areas$charged
   .gn_report_excreta_area(grass_c, total_area, charged_area, basis)
   grass_area <- if (basis == "charged_grassland") charged_area else total_area
   grass_c |>
@@ -1298,16 +1500,32 @@ build_grass_natural_carbon_inputs <- function(
   if (basis != "luh2_all_grassland" || is.null(excreta)) {
     return(net)
   }
-  land_use |>
-    dplyr::filter(
-      stringr::str_to_lower(.data$land_use) == "grassland",
-      .data$area_ha > 0
-    ) |>
-    dplyr::mutate(lon = round(.data$lon, 2), lat = round(.data$lat, 2)) |>
-    dplyr::distinct(.data$lon, .data$lat, .data$polity_code, .data$year) |>
-    dplyr::anti_join(net, by = c("lon", "lat", "polity_code", "year")) |>
-    dplyr::mutate(npp_c_mgc_ha_yr = 0) |>
-    dplyr::bind_rows(net)
+  keep <- (.scip_tolower_fast(land_use$land_use) == "grassland" &
+    land_use$area_ha > 0) %in%
+    TRUE
+  if (!any(keep)) {
+    return(net)
+  }
+  keys <- c("lon", "lat", "polity_code", "year")
+  lu_dt <- unique(data.table::setDT(list(
+    lon = round(land_use$lon[keep], 2),
+    lat = round(land_use$lat[keep], 2),
+    polity_code = land_use$polity_code[keep],
+    year = land_use$year[keep]
+  )))
+  net_keys <- data.table::setDT(list(
+    lon = net$lon,
+    lat = net$lat,
+    polity_code = net$polity_code,
+    year = net$year
+  ))
+  extra <- lu_dt[!net_keys, on = keys]
+  if (nrow(extra) == 0L) {
+    return(net)
+  }
+  data.table::set(extra, j = "npp_c_mgc_ha_yr", value = 0)
+  data.table::setDF(extra)
+  dplyr::bind_rows(tibble::as_tibble(extra), net)
 }
 
 # Report the grassland hectares in the LUH2 basis but not in the charged set --
@@ -1401,47 +1619,102 @@ build_grass_natural_carbon_inputs <- function(
 # sum to those (lon, lat, polity_code, year) compartments -- the grassland cells
 # the excreta density is charged to, as opposed to every grassland hectare LUH2
 # reports.
-.gn_grass_area <- function(land_use, country_grid, cells = NULL) {
+.gn_grass_area <- function(
+  land_use,
+  country_grid,
+  cells = NULL,
+  return_both = FALSE
+) {
   cg <- .normalize_carbon_support(country_grid) |>
     dplyr::select("lon", "lat", "polity_code")
-  grass_raw <- dplyr::filter(
-    land_use,
-    stringr::str_to_lower(.data$land_use) == "grassland"
-  )
+  keep <- (.scip_tolower_fast(land_use$land_use) == "grassland") %in% TRUE
+  grass_raw <- land_use[keep, , drop = FALSE]
   grass <- dplyr::inner_join(
     grass_raw,
     cg,
     by = c("lon", "lat", "polity_code")
   )
-  grass <- dplyr::mutate(
-    grass,
-    lon = round(.data$lon, 2),
-    lat = round(.data$lat, 2)
-  )
-  if (!is.null(cells)) {
-    keys <- c("lon", "lat", "polity_code", "year")
-    grass <- dplyr::semi_join(grass, dplyr::distinct(cells[keys]), by = keys)
+  g_dt <- data.table::setDT(list(
+    lon = round(grass$lon, 2),
+    lat = round(grass$lat, 2),
+    polity_code = grass$polity_code,
+    year = grass$year,
+    grass_area_ha = grass$area_ha
+  ))
+  if (is.null(cells)) {
+    tot <- .scip_gn_sum_grass_pol(g_dt)
+    if (return_both) {
+      return(list(total = tot, charged = tot))
+    }
+    return(tot)
   }
-  dplyr::summarise(
-    grass,
-    grass_area_ha = sum(.data$area_ha),
-    .by = c("polity_code", "year")
-  )
+  keys <- c("lon", "lat", "polity_code", "year")
+  c_dt <- unique(data.table::setDT(list(
+    lon = cells$lon,
+    lat = cells$lat,
+    polity_code = cells$polity_code,
+    year = cells$year
+  )))
+  charged_dt <- g_dt[c_dt, on = keys, nomatch = NULL]
+  if (return_both) {
+    return(list(
+      total = .scip_gn_sum_grass_pol(g_dt),
+      charged = .scip_gn_sum_grass_pol(charged_dt)
+    ))
+  }
+  .scip_gn_sum_grass_pol(charged_dt)
+}
+
+.scip_gn_sum_grass_pol <- function(dt) {
+  if (nrow(dt) == 0L) {
+    return(tibble::tibble(
+      polity_code = dt$polity_code[0L],
+      year = dt$year[0L],
+      grass_area_ha = numeric()
+    ))
+  }
+  agg <- dt[,
+    lapply(.SD, sum),
+    by = c("polity_code", "year"),
+    .SDcols = "grass_area_ha"
+  ]
+  data.table::setDF(agg)
+  tibble::as_tibble(agg)
 }
 
 # -- Shared helpers -----------------------------------------------------------
 
+.scip_tolower_fast <- function(x) {
+  if (length(x) == 0L) {
+    return(character(0L))
+  }
+  u <- unique(x)
+  stringr::str_to_lower(u)[match(x, u)]
+}
+
 # Attach the overlapping polities to each cell via the country grid; a border
 # cell keeps every polity it overlaps.
 .gn_attach_polity <- function(cells, country_grid) {
-  cg <- .normalize_carbon_support(country_grid) |>
-    dplyr::select("lon", "lat", "polity_code")
-  cells |>
-    dplyr::mutate(lon = round(.data$lon, 2), lat = round(.data$lat, 2)) |>
-    dplyr::inner_join(
-      dplyr::mutate(cg, lon = round(.data$lon, 2), lat = round(.data$lat, 2)),
-      by = c("lon", "lat")
-    )
+  cg <- .normalize_carbon_support(country_grid)
+  cg_dt <- data.table::setDT(list(
+    lon = round(cg$lon, 2),
+    lat = round(cg$lat, 2),
+    polity_code = cg$polity_code
+  ))
+  c_cols <- names(cells)
+  c_dt <- data.table::setDT(as.list(cells))
+  data.table::set(c_dt, j = "lon", value = round(c_dt$lon, 2))
+  data.table::set(c_dt, j = "lat", value = round(c_dt$lat, 2))
+  out <- cg_dt[
+    c_dt,
+    on = c("lon", "lat"),
+    nomatch = NULL,
+    allow.cartesian = TRUE
+  ]
+  out_cols <- c(c_cols, setdiff("polity_code", c_cols))
+  data.table::setcolorder(out, out_cols)
+  data.table::setDF(out)
+  tibble::as_tibble(out)
 }
 
 .gn_humified <- function(residue_humification, input_type) {
@@ -1458,47 +1731,215 @@ build_grass_natural_carbon_inputs <- function(
 
 # Grid output keeps the per-cell per-class rows; polity output aggregates to
 # (polity_code, year, land_use) area-weighting the per-hectare densities by the
-# matching land-use area so total carbon mass is conserved. A class absent from
-# the supplied land-use layer retains the historical plain-mean fallback.
-.gn_finalise <- function(x, resolution, land_use) {
+# matching land-use area so total carbon mass is conserved. Under
+# `humified_weighting = "area"` (default, Policy 18), `humified_fraction` uses
+# the legacy area-weighted mean; under `"c_mass"`, it weights by total carbon
+# input mass (`c_input * area_ha`) to conserve total humified carbon input.
+# A class absent from the supplied land-use layer retains the equal-weight
+# fallback.
+.gn_finalise <- function(
+  x,
+  resolution,
+  land_use,
+  humified_weighting = c("area", "c_mass")
+) {
+  humified_weighting <- rlang::arg_match(humified_weighting)
   if (resolution == "grid") {
-    return(tibble::as_tibble(x))
+    return(whep_carry_access(tibble::as_tibble(x), x, land_use))
   }
-  class_area <- land_use |>
-    dplyr::mutate(
-      lon = round(.data$lon, 2),
-      lat = round(.data$lat, 2),
-      land_use = stringr::str_to_lower(.data$land_use)
-    ) |>
-    dplyr::summarise(
-      class_area_ha = sum(.data$area_ha),
-      .by = c("lon", "lat", "polity_code", "year", "land_use")
+  if (nrow(x) == 0L) {
+    empty <- tibble::tibble(
+      polity_code = x$polity_code[0L],
+      year = x$year[0L],
+      land_use = x$land_use[0L],
+      c_input_mgc_ha_yr = numeric(),
+      humified_fraction = numeric(),
+      method_c_input = character(),
+      method_excreta_area = character(),
+      method_grazed_area = character(),
+      method_humified_weighting = character()
     )
-  x |>
-    dplyr::left_join(
-      class_area,
-      by = c("lon", "lat", "polity_code", "year", "land_use")
-    ) |>
-    dplyr::mutate(class_area_ha = dplyr::coalesce(.data$class_area_ha, 0)) |>
-    dplyr::summarise(
-      c_input_mgc_ha_yr = .ci_wmean(
-        .data$c_input_mgc_ha_yr,
-        .data$class_area_ha
-      ),
-      # Carbon-weighted, matching the cropland path: taking
-      # the first cell's fraction was harmless only while natural land carried
-      # one global constant, and wrong for grassland, whose fraction is already
-      # a per-cell blend of weed and excreta carbon.
-      humified_fraction = .ci_wmean(
-        .data$humified_fraction,
-        .data$c_input_mgc_ha_yr * .data$class_area_ha
-      ),
-      method_c_input = .data$method_c_input[1],
-      method_excreta_area = .data$method_excreta_area[1],
-      method_grazed_area = .data$method_grazed_area[1],
-      .by = c("polity_code", "year", "land_use")
-    ) |>
-    tibble::as_tibble()
+    return(whep_carry_access(empty, x, land_use))
+  }
+  lu_keys <- c("lon", "lat", "polity_code", "year", "land_use")
+  lu_dt <- data.table::setDT(list(
+    lon = round(land_use$lon, 2),
+    lat = round(land_use$lat, 2),
+    polity_code = land_use$polity_code,
+    year = land_use$year,
+    land_use = .scip_tolower_fast(land_use$land_use),
+    .area = land_use$area_ha
+  ))
+  ca_dt <- lu_dt[, lapply(.SD, sum), by = lu_keys, .SDcols = ".area"]
+  x_dt <- data.table::setDT(list(
+    lon = x$lon,
+    lat = x$lat,
+    polity_code = x$polity_code,
+    year = x$year,
+    land_use = x$land_use,
+    .c = as.numeric(x$c_input_mgc_ha_yr),
+    .hf = as.numeric(x$humified_fraction),
+    .mc = x$method_c_input,
+    .me = x$method_excreta_area,
+    .mg = x$method_grazed_area
+  ))
+  joined <- ca_dt[x_dt, on = lu_keys, allow.cartesian = TRUE]
+  w <- joined[[".area"]]
+  w <- data.table::fifelse(is.na(w), 0, as.numeric(w))
+  c_val <- joined[[".c"]]
+  hf_val <- joined[[".hf"]]
+  cw <- c_val * w
+  use_cmass <- identical(humified_weighting, "c_mass")
+  data.table::set(joined, j = ".w", value = w)
+  data.table::set(joined, j = ".cw", value = cw)
+  if (use_cmass) {
+    hcw <- hf_val * cw
+    hfw <- hf_val * w
+    data.table::set(
+      joined,
+      j = ".hcw",
+      value = data.table::fifelse(is.na(hcw), 0, hcw)
+    )
+    data.table::set(
+      joined,
+      j = ".hfw",
+      value = data.table::fifelse(is.na(hfw), 0, hfw)
+    )
+    data.table::set(
+      joined,
+      j = ".w_hf",
+      value = data.table::fifelse(is.na(hf_val), 0, w)
+    )
+    sd_cols <- c(".w", ".cw", ".hcw", ".hfw", ".w_hf")
+  } else {
+    data.table::set(joined, j = ".hfw", value = hf_val * w)
+    sd_cols <- c(".w", ".cw", ".hfw")
+  }
+  pol_keys <- c("polity_code", "year", "land_use")
+  agg_s <- joined[,
+    lapply(.SD, sum),
+    by = pol_keys,
+    .SDcols = sd_cols
+  ]
+  agg_m <- joined[,
+    lapply(.SD, `[`, 1L),
+    by = pol_keys,
+    .SDcols = c(".mc", ".me", ".mg")
+  ]
+  sw <- agg_s[[".w"]]
+  scw <- agg_s[[".cw"]]
+  c_out <- scw / sw
+  zero_w <- which(!is.na(sw) & sw == 0)
+  if (length(zero_w) > 0L) {
+    zm <- joined[
+      agg_s[zero_w, pol_keys, with = FALSE],
+      on = pol_keys,
+      lapply(.SD, mean),
+      by = .EACHI,
+      .SDcols = ".c"
+    ]
+    c_out[zero_w] <- zm[[".c"]]
+  }
+  hf_out <- .gn_finalise_hf(
+    joined,
+    agg_s,
+    pol_keys,
+    sw,
+    scw,
+    c_out,
+    zero_w,
+    use_cmass
+  )
+  out <- tibble::tibble(
+    polity_code = agg_s$polity_code,
+    year = agg_s$year,
+    land_use = agg_s$land_use,
+    c_input_mgc_ha_yr = c_out,
+    humified_fraction = hf_out,
+    method_c_input = agg_m[[".mc"]],
+    method_excreta_area = agg_m[[".me"]],
+    method_grazed_area = agg_m[[".mg"]],
+    method_humified_weighting = rep(humified_weighting, nrow(agg_s))
+  )
+  whep_carry_access(out, x, land_use)
+}
+
+.gn_finalise_hf <- function(
+  joined,
+  agg_s,
+  pol_keys,
+  sw,
+  scw,
+  c_out,
+  zero_w,
+  use_cmass
+) {
+  if (use_cmass) {
+    hf_area <- data.table::fifelse(
+      agg_s[[".w_hf"]] > 0,
+      agg_s[[".hfw"]] / agg_s[[".w_hf"]],
+      0
+    )
+    hf_out <- data.table::fifelse(
+      !is.na(scw) & scw > 0,
+      agg_s[[".hcw"]] / scw,
+      hf_area
+    )
+    if (length(zero_w) > 0L) {
+      hf_out[zero_w] <- .gn_zero_area_hf_cmass(
+        joined,
+        agg_s[zero_w, pol_keys, with = FALSE],
+        pol_keys
+      )
+    }
+    hf_out[is.na(c_out)] <- NA_real_
+    return(hf_out)
+  }
+  hf_out <- agg_s[[".hfw"]] / sw
+  zero_hf <- which((!is.na(sw) & sw == 0) | (!is.na(c_out) & c_out == 0))
+  if (length(zero_hf) > 0L) {
+    zm_hf <- joined[
+      agg_s[zero_hf, pol_keys, with = FALSE],
+      on = pol_keys,
+      lapply(.SD, mean),
+      by = .EACHI,
+      .SDcols = ".hf"
+    ]
+    hf_out[zero_hf] <- zm_hf[[".hf"]]
+  }
+  hf_out[is.na(c_out)] <- NA_real_
+  hf_out
+}
+
+.gn_zero_area_hf_cmass <- function(joined, keys_dt, pol_keys) {
+  sub <- joined[keys_dt, on = pol_keys, nomatch = NULL]
+  c_v <- sub[[".c"]]
+  hf_v <- sub[[".hf"]]
+  hc <- hf_v * c_v
+  data.table::set(
+    sub,
+    j = ".hc0",
+    value = data.table::fifelse(is.na(hc), 0, hc)
+  )
+  data.table::set(
+    sub,
+    j = ".hf0",
+    value = data.table::fifelse(is.na(hf_v), 0, hf_v)
+  )
+  data.table::set(sub, j = ".n_hf0", value = as.integer(!is.na(hf_v)))
+  agg0 <- sub[,
+    lapply(.SD, sum),
+    by = pol_keys,
+    .SDcols = c(".c", ".hc0", ".hf0", ".n_hf0")
+  ]
+  agg0 <- agg0[keys_dt, on = pol_keys]
+  sc <- agg0[[".c"]]
+  hf_plain <- data.table::fifelse(
+    agg0[[".n_hf0"]] > 0L,
+    agg0[[".hf0"]] / agg0[[".n_hf0"]],
+    0
+  )
+  data.table::fifelse(!is.na(sc) & sc > 0, agg0[[".hc0"]] / sc, hf_plain)
 }
 
 # -- Default input readers ----------------------------------------------------

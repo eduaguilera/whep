@@ -1288,3 +1288,85 @@ test_that("read_luh2_landuse NetCDF path enforces beyond_horizon and records pro
   testthat::expect_equal(attr(out, "held_years"), 851L)
   testthat::expect_equal(whep::get_provenance(out)$held_years[[1L]], 851L)
 })
+
+test_that("read_luh2_landuse returns clean tibbles and preserves restricted access", {
+  states <- tibble::tribble(
+    ~lon,  ~lat,  ~year, ~land_use, ~fraction,
+    -3.25, 40.25, 2015L, "c3ann",   0.30,
+    -3.25, 40.25, 2015L, "c4ann",   0.10,
+    -3.25, 40.25, 2015L, "pastr",   0.25,
+    -3.25, 40.25, 2015L, "primf",   0.20,
+    -3.25, 40.25, 2015L, "urban",   0.05
+  )
+  cg <- tibble::tibble(
+    lon = -3.25,
+    lat = 40.25,
+    polity_code = "ESP-1939-2025",
+    cell_area_frac = 1,
+    cell_area_ha = whep:::.cell_area_ha_lat(40.25),
+    land_area_ha = 200000
+  )
+
+  for (res_mode in c("grid", "polity")) {
+    for (basis in c("polycell_land", "luh2_fraction")) {
+      out <- whep::read_luh2_landuse(
+        resolution = res_mode,
+        years = 2015L,
+        area_basis = basis,
+        data = list(states = states, country_grid = cg)
+      )
+      testthat::expect_s3_class(out, "tbl_df")
+      testthat::expect_null(attr(out, ".internal.selfref"))
+      testthat::expect_identical(whep::whep_data_access(out), "unknown")
+    }
+  }
+
+  restricted_states <- whep:::.mark_restricted_derived(states)
+  out_grid <- whep::read_luh2_landuse(
+    resolution = "grid",
+    years = 2015L,
+    data = list(states = restricted_states, country_grid = cg)
+  )
+  out_pol <- whep::read_luh2_landuse(
+    resolution = "polity",
+    years = c(2015L, 2016L),
+    beyond_horizon = "hold_last",
+    data = list(states = restricted_states, country_grid = cg)
+  ) |>
+    suppressWarnings()
+  testthat::expect_identical(whep::whep_data_access(out_grid), "restricted")
+  testthat::expect_identical(whep::whep_data_access(out_pol), "restricted")
+
+  # Unmapped-only states and all-NA ocean slice return typed zero-row tibbles.
+  unknown_only <- tibble::tibble(
+    lon = -3.25,
+    lat = 40.25,
+    year = 2015L,
+    land_use = "bogus_state",
+    fraction = 0.2
+  )
+  testthat::expect_warning(
+    empty_mapped <- whep:::.luh2_map_classes(unknown_only),
+    "Unmapped LUH2 state"
+  )
+  testthat::expect_identical(nrow(empty_mapped), 0L)
+  testthat::expect_null(attr(empty_mapped, ".internal.selfref"))
+  testthat::expect_identical(
+    names(empty_mapped),
+    c("lon", "lat", "year", "land_use", "fraction")
+  )
+
+  ocean_mat <- matrix(NA_real_, nrow = 2L, ncol = 2L)
+  empty_slice <- whep:::.luh2_slice_to_cells(
+    ocean_mat,
+    c(-0.375, -0.125),
+    c(0.125, 0.375),
+    "c3ann"
+  )
+  testthat::expect_identical(nrow(empty_slice), 0L)
+  testthat::expect_null(attr(empty_slice, ".internal.selfref"))
+
+  empty_agg <- whep:::.luh2_aggregate_half_degree(empty_slice, 2015L)
+  testthat::expect_identical(nrow(empty_agg), 0L)
+  testthat::expect_null(attr(empty_agg, ".internal.selfref"))
+})

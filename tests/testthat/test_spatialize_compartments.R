@@ -614,3 +614,47 @@ test_that("missing-reporter guard and compartment helpers work on pure polity_co
   )
   expect_identical(whep:::.promote_reporting_polity(legacy), legacy)
 })
+
+
+testthat::test_that(".spatialize_to_bucket fast path matches reference on folded/NA/empty inputs and preserves restricted access", {
+  testthat::local_mocked_bindings(
+    .cell_polity_bucket_lookup = function() {
+      tibble::tibble(
+        area_code = c(276L, 277L),
+        polity_area_code = c(206L, 206L)
+      )
+    },
+    .package = "whep"
+  )
+  inp <- tibble::tribble(
+    ~lon, ~lat,  ~area_code, ~year, ~item_prod_code, ~rainfed_ha, ~irrigated_ha,
+    0.25, 10.25, 276L,       2000L, 15L,             100,         10,
+    0.25, 10.25, 277L,       2000L, 15L,             50,          5,
+    0.75, 10.25, 276L,       2000L, 15L,             40,          2,
+    1.25, 10.25, NA_integer_, 2000L, 15L,            20,          1
+  )
+  res <- whep:::.spatialize_to_bucket(inp, c("rainfed_ha", "irrigated_ha"))
+  folded <- res[res$lon == 0.25, ]
+  testthat::expect_identical(folded$area_code, 206L)
+  testthat::expect_identical(folded$grid_area_code, "276+277")
+  testthat::expect_equal(folded$rainfed_ha, 150, tolerance = 1e-12)
+  testthat::expect_equal(folded$irrigated_ha, 15, tolerance = 1e-12)
+  testthat::expect_identical(res$grid_area_code[res$lon == 0.75], "276")
+  testthat::expect_identical(res$grid_area_code[res$lon == 1.25], "")
+
+  restricted <- whep::whep_carry_access(
+    dplyr::mutate(inp, data_access = "restricted")
+  )
+  res_r <- whep:::.spatialize_to_bucket(
+    restricted,
+    c("rainfed_ha", "irrigated_ha")
+  )
+  testthat::expect_identical(whep::whep_data_access(res_r), "restricted")
+
+  empty_r <- whep:::.spatialize_to_bucket(
+    restricted[0L, ],
+    c("rainfed_ha", "irrigated_ha")
+  )
+  testthat::expect_identical(nrow(empty_r), 0L)
+  testthat::expect_identical(whep::whep_data_access(empty_r), "restricted")
+})

@@ -786,7 +786,10 @@ validate_polity_keys <- function(
   if (length(rem) == 0L) {
     return(state)
   }
-  live_idx <- match(toupper(trimws(raw_labels[rem])), live_codes)
+  rem_raw <- raw_labels[rem]
+  u_raw <- unique(rem_raw)
+  u_idx <- match(toupper(trimws(u_raw)), live_codes)
+  live_idx <- u_idx[match(rem_raw, u_raw)]
   ok <- !is.na(live_idx)
   if (any(ok)) {
     state$resolved[rem[ok]] <- live_codes[live_idx[ok]]
@@ -800,11 +803,42 @@ validate_polity_keys <- function(
   if (length(rem) == 0L) {
     return(state)
   }
-  pkg_hit <- resolve_polity_label(
-    label = raw_labels[rem],
-    source = .harm_slice_source(source, rem),
-    year = if (is.null(years)) NULL else years[rem]
-  )
+  rem_lbl <- raw_labels[rem]
+  rem_yr <- if (is.null(years)) NULL else years[rem]
+  rem_src <- .harm_slice_source(source, rem)
+  if (length(rem) > 64L) {
+    key_df <- vctrs::data_frame(
+      label = rem_lbl,
+      year = if (is.null(rem_yr)) rep(NA_integer_, length(rem)) else rem_yr,
+      source = if (is.null(rem_src)) {
+        rep(NA_character_, length(rem))
+      } else if (length(rem_src) == 1L) {
+        rep(rem_src, length(rem))
+      } else {
+        rem_src
+      }
+    )
+    grp <- vctrs::vec_group_id(key_df)
+    u_loc <- vctrs::vec_unique_loc(key_df)
+    u_hit <- resolve_polity_label(
+      label = rem_lbl[u_loc],
+      source = if (is.null(rem_src)) {
+        NULL
+      } else if (length(rem_src) == 1L) {
+        rem_src
+      } else {
+        rem_src[u_loc]
+      },
+      year = if (is.null(rem_yr)) NULL else rem_yr[u_loc]
+    )
+    pkg_hit <- u_hit[grp]
+  } else {
+    pkg_hit <- resolve_polity_label(
+      label = rem_lbl,
+      source = rem_src,
+      year = rem_yr
+    )
+  }
   ok <- !is.na(pkg_hit)
   if (any(ok)) {
     state$resolved[rem[ok]] <- pkg_hit[ok]
@@ -834,48 +868,57 @@ validate_polity_keys <- function(
     source
   }
 
+  # Pre-sort aliases once by priority and narrowest span, then index by key.
+  al_lo <- ifelse(
+    is.na(aliases$year_start),
+    -Inf,
+    as.numeric(aliases$year_start)
+  )
+  al_hi <- ifelse(is.na(aliases$year_end), Inf, as.numeric(aliases$year_end))
+  al_scoped <- !is.na(aliases$year_start) | !is.na(aliases$year_end)
+  al_src <- as.character(aliases$source)
+  al_src_scoped <- !is.na(al_src) & nzchar(al_src)
+  al_ord <- order(
+    -(2L * as.integer(al_scoped) + as.integer(al_src_scoped)),
+    al_hi - al_lo
+  )
+  al_idx <- .build_key_groups(aliases$norm_label[al_ord])
+  al_src <- al_src[al_ord]
+  al_src_unscoped <- !al_src_scoped[al_ord]
+  al_lo <- al_lo[al_ord]
+  al_hi <- al_hi[al_ord]
+  al_scoped <- al_scoped[al_ord]
+  al_code <- as.character(aliases$polity_code)[al_ord]
+
   row_key <- vctrs::data_frame(key = norm_key, yr = yr_vec, src = src_vec)
   grp <- vctrs::vec_group_id(row_key)
   u_loc <- vctrs::vec_unique_loc(row_key)
+  u_id <- match(norm_key[u_loc], al_idx$u)
+  u_yr <- yr_vec[u_loc]
+  u_src <- src_vec[u_loc]
+
   hits <- vapply(
-    u_loc,
-    .harm_pick_alias,
-    character(1),
-    norm_key = norm_key,
-    yr_vec = yr_vec,
-    src_vec = src_vec,
-    aliases = aliases
+    seq_along(u_loc),
+    function(k) {
+      id <- u_id[k]
+      if (is.na(id)) {
+        return(NA_character_)
+      }
+      hit <- al_idx$grp[[id]]
+      sk <- u_src[k]
+      hit <- hit[al_src_unscoped[hit] | (!is.na(sk) & al_src[hit] == sk)]
+      if (length(hit) == 0L) {
+        return(NA_character_)
+      }
+      yk <- u_yr[k]
+      hit <- hit[
+        !al_scoped[hit] | (!is.na(yk) & yk >= al_lo[hit] & yk <= al_hi[hit])
+      ]
+      if (length(hit) == 0L) NA_character_ else al_code[hit[1L]]
+    },
+    character(1L)
   )
   hits[grp]
-}
-
-.harm_pick_alias <- function(i, norm_key, yr_vec, src_vec, aliases) {
-  hit <- which(aliases$norm_label == norm_key[i])
-  if (length(hit) == 0L) {
-    return(NA_character_)
-  }
-  cand <- aliases[hit, , drop = FALSE]
-  src_ok <- is.na(cand$source) |
-    cand$source == "" |
-    (!is.na(src_vec[i]) & cand$source == src_vec[i])
-  cand <- cand[src_ok, , drop = FALSE]
-  if (nrow(cand) == 0L) {
-    return(NA_character_)
-  }
-  lo <- ifelse(is.na(cand$year_start), -Inf, cand$year_start)
-  hi <- ifelse(is.na(cand$year_end), Inf, cand$year_end)
-  scoped <- !is.na(cand$year_start) | !is.na(cand$year_end)
-  yr_ok <- !scoped | (!is.na(yr_vec[i]) & yr_vec[i] >= lo & yr_vec[i] <= hi)
-  cand <- cand[yr_ok, , drop = FALSE]
-  if (nrow(cand) == 0L) {
-    return(NA_character_)
-  }
-  lo <- ifelse(is.na(cand$year_start), -Inf, cand$year_start)
-  hi <- ifelse(is.na(cand$year_end), Inf, cand$year_end)
-  scoped <- !is.na(cand$year_start) | !is.na(cand$year_end)
-  src_scoped <- !is.na(cand$source) & cand$source != ""
-  ord <- order(-(2L * as.integer(scoped) + as.integer(src_scoped)), hi - lo)
-  cand$polity_code[ord[1L]]
 }
 
 .harm_empty_drop_log <- function() {
@@ -976,6 +1019,7 @@ validate_polity_keys <- function(
     allow_na = TRUE,
     check_registry = TRUE
   )
+  out <- whep_carry_access(out, data)
   attr(out, "polity_drop_log") <- drop_log
   out
 }
@@ -1013,6 +1057,7 @@ validate_polity_keys <- function(
   if (!is.null(drop_log_path)) {
     .harm_write_drop_log(drop_log, drop_log_path)
   }
+  out <- whep_carry_access(out, data)
   attr(out, "polity_drop_log") <- drop_log
   out
 }
@@ -1051,8 +1096,9 @@ validate_polity_keys <- function(
   if (length(non_na) == 0L) {
     return(invisible(NULL))
   }
+  u_vals <- unique(non_na)
   pat <- .harm_polity_pattern()
-  bad_fmt <- sort(unique(non_na[!grepl(pat, non_na)]))
+  bad_fmt <- sort(u_vals[!grepl(pat, u_vals)])
   if (length(bad_fmt) > 0L) {
     cli::cli_abort(
       c(
@@ -1067,7 +1113,7 @@ validate_polity_keys <- function(
   }
   if (check_registry) {
     live_codes <- .harm_live_polity_codes()
-    unknown <- sort(unique(setdiff(non_na, live_codes)))
+    unknown <- sort(setdiff(u_vals, live_codes))
     if (length(unknown) > 0L) {
       cli::cli_abort(
         c(
@@ -1082,7 +1128,7 @@ validate_polity_keys <- function(
   }
   if (!allow_aggregate) {
     agg_codes <- .harm_agg_polity_codes()
-    bad_agg <- sort(unique(intersect(non_na, agg_codes)))
+    bad_agg <- sort(intersect(u_vals, agg_codes))
     if (length(bad_agg) > 0L) {
       cli::cli_abort(
         c(

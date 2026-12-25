@@ -501,3 +501,100 @@ testthat::test_that("feed demand builders run on pure polity_code with exact par
   testthat::expect_false("area_code" %in% names(empty_fi))
   testthat::expect_type(empty_fi$polity_code, "character")
 })
+
+testthat::test_that(".build_bouwman_fcr interpolates anchors, boundaries, and sparse fixtures", {
+  # Full span check: pre-1950 carry-back, 1950-1970, 1970-1995, 1995-2030,
+  # and post-2030 carry-forward.
+  yrs <- c(1850L, 1950L, 1960L, 1970L, 1982L, 1995L, 2010L, 2030L, 2040L)
+  fcr <- whep:::.build_bouwman_fcr(whep::conv_bouwman, yrs)
+  testthat::expect_null(attr(fcr, ".internal.selfref"))
+  testthat::expect_identical(
+    names(fcr),
+    c("year", "region_bouwman", "item_bouwman", "feed_type", "fcr")
+  )
+  testthat::expect_false(anyNA(fcr$region_bouwman))
+
+  # Carry-backward before 1950 equals 1950; carry-forward after 2030 equals 2030.
+  y1850 <- dplyr::filter(fcr, .data$year == 1850L) |>
+    dplyr::arrange(.data$region_bouwman, .data$item_bouwman, .data$feed_type)
+  y1950 <- dplyr::filter(fcr, .data$year == 1950L) |>
+    dplyr::arrange(.data$region_bouwman, .data$item_bouwman, .data$feed_type)
+  testthat::expect_equal(y1850$fcr, y1950$fcr, tolerance = 1e-12)
+
+  y2030 <- dplyr::filter(fcr, .data$year == 2030L) |>
+    dplyr::arrange(.data$region_bouwman, .data$item_bouwman, .data$feed_type)
+  y2040 <- dplyr::filter(fcr, .data$year == 2040L) |>
+    dplyr::arrange(.data$region_bouwman, .data$item_bouwman, .data$feed_type)
+  testthat::expect_equal(y2040$fcr, y2030$fcr, tolerance = 1e-12)
+
+  # Single-year call matches exact slice of multi-year call.
+  fcr_1982 <- whep:::.build_bouwman_fcr(whep::conv_bouwman, 1982L)
+  y1982 <- dplyr::filter(fcr, .data$year == 1982L)
+  testthat::expect_equal(fcr_1982, y1982, tolerance = 1e-12)
+
+  # Sparse-anchor fixture (one series has only 1970 & 2030, another only 1995).
+  sparse <- tibble::tribble(
+    ~year, ~region,       ~item_bouwman,  ~feedtype,    ~conversion,
+    1970L, "OECD Europe", "Beef cattle",  "grass",      10,
+    1970L, "OECD Europe", "Beef cattle",  "scavenging",  2,
+    2030L, "OECD Europe", "Beef cattle",  "grass",      22,
+    2030L, "OECD Europe", "Beef cattle",  "scavenging",  2,
+    1995L, "East Asia",   "Beef cattle",  "grass",      15,
+    1995L, "East Asia",   "Beef cattle",  "scavenging",  5
+  )
+  out_sp <- whep:::.build_bouwman_fcr(sparse, c(1970L, 2000L, 2030L))
+  eu_2000 <- dplyr::filter(
+    out_sp,
+    .data$region_bouwman == "OECD Europe",
+    .data$feed_type == "grass",
+    .data$year == 2000L
+  )$fcr
+  ea_all <- dplyr::filter(
+    out_sp,
+    .data$region_bouwman == "East Asia",
+    .data$feed_type == "grass"
+  )$fcr
+  testthat::expect_equal(eu_2000, 16, tolerance = 1e-12)
+  testthat::expect_equal(ea_all, c(15, 15, 15), tolerance = 1e-12)
+})
+
+testthat::test_that("feed_intake_build helpers preserve whep_restricted_tbl provenance", {
+  mark_res <- function(df) {
+    attr(df, "whep_access") <- "restricted"
+    whep::whep_carry_access(df)
+  }
+  cbs_wide <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~feed,
+    2000L, "ESP-1800-2025", 2514L,          100
+  )
+  cbs_long <- tibble::tribble(
+    ~Year, ~polity_code,    ~item_code, ~Element, ~Value,
+    2000L, "ESP-1800-2025", 2514L,      "Feed",   100
+  )
+  prod <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~unit,    ~value,
+    1995L, "CHN-1950-2025", 947L,            "tonnes", 1200,
+    1995L, "CHN-1950-2025", 1096L,           "heads",   250
+  )
+  regs <- whep:::.feed_region_lookup(whep::polity_regions)
+  fcr <- whep:::.build_bouwman_fcr(whep::conv_bouwman, 1995L)
+
+  out_w <- whep:::.normalise_feed_cbs(mark_res(cbs_wide))
+  out_l <- whep:::.normalise_feed_cbs(mark_res(cbs_long))
+  out_p <- whep:::.normalise_feed_primary(mark_res(prod))
+  out_fcr <- whep:::.build_bouwman_fcr(mark_res(whep::conv_bouwman), 1995L)
+  out_dem <- whep:::.build_feed_demand(
+    mark_res(prod),
+    whep::items_prod_full,
+    whep::animals_codes,
+    whep::conv_krausmann,
+    regs,
+    fcr
+  )
+
+  for (res in list(out_w, out_l, out_p, out_fcr, out_dem)) {
+    testthat::expect_s3_class(res, "whep_restricted_tbl")
+    testthat::expect_identical(whep::whep_data_access(res), "restricted")
+    testthat::expect_null(attr(res, ".internal.selfref"))
+  }
+})

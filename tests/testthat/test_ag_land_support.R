@@ -1090,3 +1090,45 @@ testthat::test_that("check_crop_area_coverage is silent when covered and respect
     "tol"
   )
 })
+
+
+testthat::test_that("check_crop_area_coverage fast path handles mixed-case land_use, prod-to-cbs, and restricted access", {
+  n_in <- whep::whep_carry_access(
+    tibble::tribble(
+      ~polity_code,    ~item_cbs_code, ~year, ~land_use,   ~n_input_t, ~data_access,
+      "AUS-1901-2025", 2511L,          2010L, "Cropland",  100,        "restricted",
+      "AUS-1901-2025", 2513L,          2010L, "CROPLAND",  50,         "restricted",
+      "AUS-1901-2025", 2513L,          2010L, "GRASSLAND", 999,        "restricted",
+      "AUS-1901-2025", 2514L,          2010L, NA_character_, 25,       "restricted"
+    )
+  )
+  land <- tibble::tribble(
+    ~polity_code,    ~item_cbs_code, ~year, ~land_use,   ~area_ha,
+    "AUS-1901-2025", 2511L,          2010L, "CROPLAND",  500,
+    "AUS-1901-2025", 2513L,          2010L, "Grassland", 400
+  )
+  testthat::expect_warning(
+    unc <- whep::check_crop_area_coverage(n_in, land),
+    class = "whep_crop_area_zero_with_n"
+  )
+  testthat::expect_identical(unc$item_cbs_code, c(2513L, 2514L))
+  testthat::expect_equal(unc$n_input_t, c(50, 25), tolerance = 1e-12)
+  testthat::expect_identical(whep::whep_data_access(unc), "restricted")
+
+  # .als_finalise deduplicating fallback vs unique fast path + restricted access
+  crop_r <- whep::whep_carry_access(
+    tibble::tribble(
+      ~lon, ~lat,  ~polity_code,    ~item_cbs_code, ~year, ~land_use,  ~area_ha, ~data_access,
+      0.25, 40.25, "AUS-1901-2025", 2511L,          2010L, "cropland", 100,      "restricted",
+      0.25, 40.25, "AUS-1901-2025", 2511L,          2010L, "cropland", 50,       "restricted"
+    )
+  ) |>
+    dplyr::select(-"data_access")
+  grass <- tibble::tribble(
+    ~lon, ~lat,  ~polity_code,    ~item_cbs_code, ~year, ~land_use,   ~area_ha,
+    0.25, 40.25, "AUS-1901-2025", 3000L,          2010L, "grassland", 200
+  )
+  fin <- whep:::.als_finalise(crop_r, grass)
+  testthat::expect_equal(fin$area_ha, c(150, 200), tolerance = 1e-12)
+  testthat::expect_identical(whep::whep_data_access(fin), "restricted")
+})

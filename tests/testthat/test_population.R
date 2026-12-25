@@ -1519,3 +1519,49 @@ testthat::test_that(".check_gdp_population_pin passes on a repaired pin fixture 
     "reference"
   )
 })
+
+testthat::test_that("read_population preserves restricted provenance and folded-source parity", {
+  pin <- tibble::tribble(
+    ~Year, ~area_code, ~pop,  ~Source_pop,
+    2010L, "ESP",      46000, "Original",
+    2010L, "SDN",      34000, "Original",
+    2010L, "SSD",      9000,  "Linear interpolation"
+  )
+  wpp <- tibble::tribble(
+    ~year, ~polity_code,    ~population,
+    2010L, "FRA-1919-2025", 63000000
+  )
+  fbs <- tibble::tribble(
+    ~year, ~polity_code,    ~population,
+    2010L, "ANT-1961-2010", 200000
+  )
+  pin_res <- whep::whep_carry_access(
+    dplyr::mutate(pin, data_access = "restricted")
+  )
+  out <- suppressMessages(whep::read_population(
+    years = 2010L,
+    population_source = "pin_wpp_fbs_fallback",
+    data = list(
+      gdp_population = pin_res,
+      wpp_population = wpp,
+      fbs_population = fbs
+    )
+  ))
+  testthat::expect_identical(whep::whep_data_access(out), "restricted")
+  testthat::expect_null(attr(out, ".internal.selfref", exact = TRUE))
+  sud <- out[out$polity_code == "SUD-1956-2011", ]
+  testthat::expect_equal(sud$population, 43e6)
+  testthat::expect_identical(sud$source_pop, "Linear interpolation + Original")
+
+  # Restricted fallback-only input propagates provenance as well.
+  wpp_res <- whep::whep_carry_access(
+    dplyr::mutate(wpp, data_access = "restricted")
+  )
+  out_wpp <- suppressMessages(whep::read_population(
+    years = 2010L,
+    population_source = "pin_wpp_fallback",
+    data = list(gdp_population = pin, wpp_population = wpp_res)
+  ))
+  testthat::expect_identical(whep::whep_data_access(out_wpp), "restricted")
+  testthat::expect_null(attr(out_wpp, ".internal.selfref", exact = TRUE))
+})

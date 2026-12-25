@@ -2357,6 +2357,23 @@ utils::globalVariables(
     # nh3_wind_wiring.R (whep#1078). Data.table NSE column for monthly
     # windspeed aggregation
     ".nh3w_val",
+    # spatialize.R, spatialize_compartments.R, hwsd_soil.R, run_spatialize.R
+    # -- data.table GForce NSE temporary columns for parity-preserving hot paths
+    ".tp",
+    "i.type_ha",
+    "i.type_irrig_ha",
+    ".rf_land",
+    ".ir_land",
+    ".alloc_tot",
+    ".cft_gid",
+    ".cft_code",
+    ".cft_bit",
+    ".g_non_na",
+    ".mid",
+    ".hwsd_num",
+    ".hwsd_den",
+    ".na_s",
+    ".na_v",
     NULL
   )
 )

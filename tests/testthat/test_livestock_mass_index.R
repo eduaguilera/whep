@@ -743,3 +743,168 @@ testthat::test_that("missing columns, duplicate keys, invalid enums, and invalid
     class = "whep_error_unmatched_mass_join"
   )
 })
+
+testthat::test_that("vectorized rolling median matches stats::median across window widths and run lengths", {
+  # Mix 1-, 2-, 3-, 4-, and long contiguous runs separated by gaps, ties, and NAs.
+  slaughter <- tibble::tibble(
+    polity_code = c(
+      rep("ESP-1800-2025", 16L),
+      rep("FRA-1919-2025", 4L),
+      NA_character_
+    ),
+    species = c(rep("Cattle", 16L), rep("Sheep", 4L), "Cattle"),
+    year = c(
+      1960L,
+      1962L,
+      1963L,
+      1966L,
+      1967L,
+      1968L,
+      1971L,
+      1972L,
+      1973L,
+      1974L,
+      2014L,
+      2015L,
+      2016L,
+      2017L,
+      2018L,
+      2019L,
+      2015L,
+      2016L,
+      2017L,
+      2018L,
+      2016L
+    ),
+    carcass_weight_kg = c(
+      100,
+      110,
+      130,
+      120,
+      300,
+      125,
+      140,
+      140,
+      200,
+      150,
+      250,
+      260,
+      260,
+      275,
+      270,
+      280,
+      20,
+      25,
+      22,
+      24,
+      200
+    )
+  )
+
+  ref_smooth <- function(yrs, cw, w) {
+    hw <- (w - 1L) %/% 2L
+    out <- rep(NA_real_, length(cw))
+    ok <- which(!is.na(cw))
+    if (length(ok) == 0L) {
+      return(out)
+    }
+    run_id <- cumsum(c(TRUE, diff(yrs[ok]) > 1L))
+    for (r in unique(run_id)) {
+      pos <- ok[run_id == r]
+      vals <- cw[pos]
+      m <- length(vals)
+      for (k in seq_len(m)) {
+        out[pos[k]] <- stats::median(vals[max(1L, k - hw):min(m, k + hw)])
+      }
+    }
+    out
+  }
+
+  for (w in c(1L, 3L, 5L, 7L)) {
+    got <- build_animal_mass_index(
+      slaughter,
+      ref_years = 2015L:2019L,
+      smooth_window = w
+    )
+    esp <- got[got$polity_code == "ESP-1800-2025" & !is.na(got$polity_code), ]
+    sm <- ref_smooth(esp$year, esp$carcass_weight_kg, w)
+    ref_cw <- mean(sm[esp$year %in% 2015L:2019L])
+    exp_idx <- pmin(pmax(sm / ref_cw, 0.3), 2.0)
+    testthat::expect_equal(esp$mass_index, exp_idx, tolerance = 1e-12)
+    testthat::expect_null(attr(got, ".internal.selfref"))
+  }
+})
+
+testthat::test_that("scale_animal_mass_by_year matches on sparse wide year spans", {
+  # Wide year span triggers the sparse fallback path cleanly.
+  idx <- tibble::tibble(
+    polity_code = c("ESP-1800-2025", "ESP-1800-2025"),
+    species = c("Cattle", "Cattle"),
+    year = c(1000L, 9000L),
+    mass_index = c(0.8, 1.2)
+  )
+  panel <- tibble::tibble(
+    polity_code = rep("ESP-1800-2025", 4L),
+    species = rep("Cattle", 4L),
+    year = c(900L, 1000L, 2000L, 9000L),
+    tam_kg = rep(400, 4L)
+  )
+  out <- scale_animal_mass_by_year(
+    panel,
+    idx,
+    method = "carcass_index",
+    pre_index_policy = "carry_first"
+  )
+  testthat::expect_equal(out$mass_index, c(0.8, 0.8, NA_real_, 1.2))
+  testthat::expect_equal(out$tam_kg, c(320, 320, NA_real_, 480))
+  testthat::expect_equal(
+    out$method_animal_mass,
+    c(
+      "carried_earliest_index",
+      "carcass_index",
+      "missing_index",
+      "carcass_index"
+    )
+  )
+})
+
+testthat::test_that("mass index builders preserve restricted provenance without selfref leak", {
+  slaughter <- tibble::tribble(
+    ~polity_code,    ~species, ~year, ~carcass_weight_kg,
+    "ESP-1800-2025", "Cattle", 2015L, 260,
+    "ESP-1800-2025", "Cattle", 2016L, 270,
+    "ESP-1800-2025", "Cattle", 2017L, 280
+  )
+  sl_r <- whep::whep_carry_access(
+    dplyr::mutate(slaughter, data_access = "restricted")
+  ) |>
+    dplyr::select(-"data_access")
+
+  idx_r <- build_animal_mass_index(sl_r, ref_years = 2015L:2017L)
+  testthat::expect_identical(whep::whep_data_access(idx_r), "restricted")
+  testthat::expect_null(attr(idx_r, ".internal.selfref"))
+
+  empty_r <- build_animal_mass_index(sl_r[0L, ], ref_years = 2015L:2017L)
+  testthat::expect_identical(whep::whep_data_access(empty_r), "restricted")
+
+  panel <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    species = "Cattle",
+    year = 2016L,
+    tam_kg = 400
+  )
+  sc_from_idx <- scale_animal_mass_by_year(
+    panel,
+    idx_r,
+    method = "carcass_index"
+  )
+  testthat::expect_identical(whep::whep_data_access(sc_from_idx), "restricted")
+  testthat::expect_null(attr(sc_from_idx, ".internal.selfref"))
+
+  panel_r <- whep::whep_carry_access(
+    dplyr::mutate(panel, data_access = "restricted")
+  ) |>
+    dplyr::select(-"data_access")
+  sc_const <- scale_animal_mass_by_year(panel_r, method = "constant")
+  testthat::expect_identical(whep::whep_data_access(sc_const), "restricted")
+})

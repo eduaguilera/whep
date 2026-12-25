@@ -222,10 +222,18 @@ reconcile_balance_multi <- function(
   rhs_work <- red$rhs
 
   v <- sd_num^2
-  fixed <- (sd_num == 0) | (opt$lower == opt$upper)
-  x_fix <- ifelse(sd_num == 0, x0_num, opt$lower)
-  x_init <- ifelse(fixed, x_fix, x0_num)
-  v_free <- ifelse(fixed, 0, v)
+  sd0 <- sd_num == 0
+  fixed <- sd0 | (opt$lower == opt$upper)
+  x_fix <- opt$lower
+  if (any(sd0)) {
+    x_fix[sd0] <- x0_num[sd0]
+  }
+  x_init <- x0_num
+  v_free <- v
+  if (any(fixed)) {
+    x_init[fixed] <- x_fix[fixed]
+    v_free[fixed] <- 0
+  }
 
   r_init <- as.numeric(g_work %*% x_init) - rhs_work
   h_init <- .rb_gram_matrix(g_work, v_free)
@@ -248,7 +256,9 @@ reconcile_balance_multi <- function(
   while (max_res > opt$tol && iter < opt$max_iter) {
     iter <- iter + 1L
     free_mask <- !fixed & !proj$bound_active
-    h_mat <- .rb_gram_matrix(g_work, ifelse(free_mask, v, 0))
+    v_act <- v
+    v_act[!free_mask] <- 0
+    h_mat <- .rb_gram_matrix(g_work, v_act)
     step <- .rb_multi_direction(h_mat, r)
     ls <- .rb_multi_linesearch(
       lambda = lambda,
@@ -372,12 +382,15 @@ reconcile_cbs_balances <- function(
   schema <- .rb_cbs_schema(names(tbl))
 
   if (nrow(tbl) == 0L) {
-    return(.rb_empty_cbs_output(
-      tbl,
-      schema$cols,
-      closure,
-      opt$mc_draws,
-      opt$mc_policy
+    return(whep_carry_access(
+      .rb_empty_cbs_output(
+        tbl,
+        schema$cols,
+        closure,
+        opt$mc_draws,
+        opt$mc_policy
+      ),
+      cbs
     ))
   }
 
@@ -392,10 +405,11 @@ reconcile_cbs_balances <- function(
       set.seed(opt$eff_seed)
       .rb_reconcile_cbs_table(tbl, schema, closure, sd_rel_vec, opt)
     })
-    return(out)
+    return(whep_carry_access(out, cbs))
   }
 
-  .rb_reconcile_cbs_table(tbl, schema, closure, sd_rel_vec, opt)
+  out <- .rb_reconcile_cbs_table(tbl, schema, closure, sd_rel_vec, opt)
+  whep_carry_access(out, cbs)
 }
 
 .rb_return_null <- function(e) {
@@ -485,7 +499,10 @@ reconcile_cbs_balances <- function(
     mc_seed = NULL
   )
   .rb_check_option_names(options, names(defaults))
-  opt <- utils::modifyList(defaults, options, keep.null = TRUE)
+  opt <- defaults
+  for (nm in names(options)) {
+    opt[nm] <- list(options[[nm]])
+  }
 
   opt$lower <- .rb_expand_bound(opt$lower, p, "options$lower")
   opt$upper <- .rb_expand_bound(opt$upper, p, "options$upper")
@@ -563,7 +580,10 @@ reconcile_cbs_balances <- function(
     tol = 1e-9
   )
   .rb_check_option_names(options, names(defaults))
-  opt <- utils::modifyList(defaults, options, keep.null = TRUE)
+  opt <- defaults
+  for (nm in names(options)) {
+    opt[nm] <- list(options[[nm]])
+  }
 
   opt$lower <- .rb_expand_bound(opt$lower, p, "options$lower")
   opt$upper <- .rb_expand_bound(opt$upper, p, "options$upper")
@@ -605,7 +625,10 @@ reconcile_cbs_balances <- function(
     mc_seed = NULL
   )
   .rb_check_option_names(options, names(defaults))
-  opt <- utils::modifyList(defaults, options, keep.null = TRUE)
+  opt <- defaults
+  for (nm in names(options)) {
+    opt[nm] <- list(options[[nm]])
+  }
 
   dr <- opt$discrepancy_rel_sd
   if (!is.numeric(dr) || length(dr) != 1L || !is.finite(dr) || dr <= 0) {
@@ -693,8 +716,11 @@ reconcile_cbs_balances <- function(
   if (!any(free_cap)) {
     return(h_fix)
   }
-  x_free <- pmin(
-    pmax(x0[free_cap] + lambda * v[free_cap] * g[free_cap], lower[free_cap]),
+  x_free <- pmin.int(
+    pmax.int(
+      x0[free_cap] + lambda * v[free_cap] * g[free_cap],
+      lower[free_cap]
+    ),
     upper[free_cap]
   )
   h_fix + sum(g[free_cap] * x_free)
@@ -708,14 +734,20 @@ reconcile_cbs_balances <- function(
   if (any(lower > upper) || any(lower == Inf) || any(upper == -Inf)) {
     return(.rb_infeasible_block(x0, sd, lower, upper))
   }
-  fixed_viol <- (sd == 0) & (x0 < lower - feas_tol | x0 > upper + feas_tol)
-  if (any(fixed_viol)) {
+  sd0 <- sd == 0
+  if (
+    any(sd0) &&
+      any(x0[sd0] < lower[sd0] - feas_tol | x0[sd0] > upper[sd0] + feas_tol)
+  ) {
     return(.rb_infeasible_block(x0, sd, lower, upper))
   }
 
-  v <- sd^2
-  free_cap <- (sd > 0) & (g != 0) & (lower < upper)
-  x_fix <- ifelse(sd == 0, x0, pmin(pmax(x0, lower), upper))
+  v <- sd * sd
+  free_cap <- (!sd0) & (g != 0) & (lower < upper)
+  x_fix <- pmin.int(pmax.int(x0, lower), upper)
+  if (any(sd0)) {
+    x_fix[sd0] <- x0[sd0]
+  }
   fix_nz <- !free_cap & (g != 0)
   h_fix <- if (any(fix_nz)) sum(g[fix_nz] * x_fix[fix_nz]) else 0
 
@@ -723,8 +755,9 @@ reconcile_cbs_balances <- function(
     if (abs(h_fix - rhs) > feas_tol) {
       return(.rb_infeasible_block(x0, sd, lower, upper))
     }
-    b_act <- (lower == upper) | (sd > 0 & (x0 < lower | x0 > upper))
-    sd_post <- ifelse(sd == 0 | b_act, 0, sd)
+    b_act <- (lower == upper) | (!sd0 & (x0 < lower | x0 > upper))
+    sd_post <- sd
+    sd_post[sd0 | b_act] <- 0
     return(list(
       value = x_fix,
       sd_post = sd_post,
@@ -734,24 +767,32 @@ reconcile_cbs_balances <- function(
     ))
   }
 
-  gl <- g[free_cap] * lower[free_cap]
-  gu <- g[free_cap] * upper[free_cap]
-  h_min <- h_fix + sum(pmin(gl, gu))
-  h_max <- h_fix + sum(pmax(gl, gu))
+  g_fc <- g[free_cap]
+  x0_fc <- x0[free_cap]
+  v_fc <- v[free_cap]
+  lo_fc <- lower[free_cap]
+  hi_fc <- upper[free_cap]
+  gl <- g_fc * lo_fc
+  gu <- g_fc * hi_fc
+  h_min <- h_fix + sum(pmin.int(gl, gu))
+  h_max <- h_fix + sum(pmax.int(gl, gu))
   if (rhs < h_min - feas_tol || rhs > h_max + feas_tol) {
     return(.rb_infeasible_block(x0, sd, lower, upper))
   }
 
-  denom_all <- sum(g[free_cap]^2 * v[free_cap])
-  lambda_gls <- (rhs - h_fix - sum(g[free_cap] * x0[free_cap])) / denom_all
-  x_gls_free <- x0[free_cap] + lambda_gls * v[free_cap] * g[free_cap]
-  if (all(x_gls_free >= lower[free_cap] & x_gls_free <= upper[free_cap])) {
+  vg_fc <- v_fc * g_fc
+  denom_all <- sum(g_fc * vg_fc)
+  lambda_gls <- (rhs - h_fix - sum(g_fc * x0_fc)) / denom_all
+  x_gls_free <- x0_fc + lambda_gls * vg_fc
+  if (all(x_gls_free >= lo_fc & x_gls_free <= hi_fc)) {
     value <- x_fix
     value[free_cap] <- x_gls_free
-    b_act <- rep(FALSE, n)
-    b_act[!free_cap] <- (lower[!free_cap] == upper[!free_cap]) |
-      (sd[!free_cap] > 0 &
-        (x0[!free_cap] < lower[!free_cap] | x0[!free_cap] > upper[!free_cap]))
+    b_act <- logical(n)
+    if (!all(free_cap)) {
+      nf <- !free_cap
+      b_act[nf] <- (lower[nf] == upper[nf]) |
+        (!sd0[nf] & (x0[nf] < lower[nf] | x0[nf] > upper[nf]))
+    }
     sd_post <- .rb_block_sd_post(v, g, b_act)
     return(list(
       value = value,
@@ -773,9 +814,12 @@ reconcile_cbs_balances <- function(
     h_fix = h_fix
   )
   x_unc <- x0
-  x_unc[free_cap] <- x0[free_cap] + lambda * v[free_cap] * g[free_cap]
-  value <- ifelse(sd == 0, x0, pmin(pmax(x_unc, lower), upper))
-  b_act <- (lower == upper) | (sd > 0 & (x_unc < lower | x_unc > upper))
+  x_unc[free_cap] <- x0_fc + lambda * vg_fc
+  value <- pmin.int(pmax.int(x_unc, lower), upper)
+  if (any(sd0)) {
+    value[sd0] <- x0[sd0]
+  }
+  b_act <- (lower == upper) | (!sd0 & (x_unc < lower | x_unc > upper))
   sd_post <- .rb_block_sd_post(v, g, b_act)
 
   list(
@@ -789,23 +833,35 @@ reconcile_cbs_balances <- function(
 
 .rb_dual_root <- function(x0, v, g, rhs, lower, upper, free_cap, h_fix) {
   fc <- which(free_cap)
-  vg <- v[fc] * g[fc]
-  tau_l <- (lower[fc] - x0[fc]) / vg
-  tau_u <- (upper[fc] - x0[fc]) / vg
-  tau_lo <- pmin(tau_l, tau_u)
-  tau_hi <- pmax(tau_l, tau_u)
+  x0_fc <- x0[fc]
+  v_fc <- v[fc]
+  g_fc <- g[fc]
+  lo_fc <- lower[fc]
+  hi_fc <- upper[fc]
+  vg <- v_fc * g_fc
+  tau_l <- (lo_fc - x0_fc) / vg
+  tau_u <- (hi_fc - x0_fc) / vg
+  tau_lo <- pmin.int(tau_l, tau_u)
+  tau_hi <- pmax.int(tau_l, tau_u)
 
-  knots <- sort(unique(c(tau_lo[is.finite(tau_lo)], tau_hi[is.finite(tau_hi)])))
-  k_len <- length(knots)
+  raw_k <- c(tau_lo[is.finite(tau_lo)], tau_hi[is.finite(tau_hi)])
+  k_len <- length(raw_k)
   if (k_len == 0L) {
-    denom <- sum(g[fc]^2 * v[fc])
-    return((rhs - h_fix - sum(g[fc] * x0[fc])) / denom)
+    denom <- sum(g_fc * vg)
+    return((rhs - h_fix - sum(g_fc * x0_fc)) / denom)
+  }
+  if (k_len > 1L) {
+    knots <- sort.int(unique(raw_k))
+    k_len <- length(knots)
+  } else {
+    knots <- raw_k
   }
 
-  h_first <- .rb_dual_eval(knots[1L], x0, v, g, lower, upper, free_cap, h_fix)
+  h_first <- h_fix +
+    sum(g_fc * pmin.int(pmax.int(x0_fc + knots[[1L]] * vg, lo_fc), hi_fc))
   if (rhs <= h_first) {
     return(.rb_solve_tail_piece(
-      knot = knots[1L],
+      knot = knots[[1L]],
       is_left = TRUE,
       fc = fc,
       tau_lo = tau_lo,
@@ -820,10 +876,15 @@ reconcile_cbs_balances <- function(
     ))
   }
 
-  h_last <- .rb_dual_eval(knots[k_len], x0, v, g, lower, upper, free_cap, h_fix)
+  h_last <- if (k_len == 1L) {
+    h_first
+  } else {
+    h_fix +
+      sum(g_fc * pmin.int(pmax.int(x0_fc + knots[[k_len]] * vg, lo_fc), hi_fc))
+  }
   if (rhs >= h_last) {
     return(.rb_solve_tail_piece(
-      knot = knots[k_len],
+      knot = knots[[k_len]],
       is_left = FALSE,
       fc = fc,
       tau_lo = tau_lo,
@@ -844,16 +905,10 @@ reconcile_cbs_balances <- function(
   h_hi <- h_last
   while (hi_idx - lo_idx > 1L) {
     mid_idx <- (lo_idx + hi_idx) %/% 2L
-    h_mid <- .rb_dual_eval(
-      knots[mid_idx],
-      x0,
-      v,
-      g,
-      lower,
-      upper,
-      free_cap,
-      h_fix
-    )
+    h_mid <- h_fix +
+      sum(
+        g_fc * pmin.int(pmax.int(x0_fc + knots[[mid_idx]] * vg, lo_fc), hi_fc)
+      )
     if (h_mid <= rhs) {
       lo_idx <- mid_idx
       h_lo <- h_mid
@@ -863,8 +918,8 @@ reconcile_cbs_balances <- function(
     }
   }
 
-  b_lo <- knots[lo_idx]
-  b_hi <- knots[hi_idx]
+  b_lo <- knots[[lo_idx]]
+  b_hi <- knots[[hi_idx]]
   dh <- h_hi - h_lo
   if (abs(dh) < 1e-15) {
     return(b_lo)
@@ -872,23 +927,23 @@ reconcile_cbs_balances <- function(
 
   lam_mid <- b_lo + 0.5 * (b_hi - b_lo)
   in_free <- (tau_lo < lam_mid) & (lam_mid < tau_hi)
-  slope <- sum(v[fc[in_free]] * g[fc[in_free]]^2)
+  slope <- sum(v_fc[in_free] * g_fc[in_free]^2)
   if (abs(slope) < 1e-15) {
     return(b_lo + ((rhs - h_lo) / dh) * (b_hi - b_lo))
   }
 
-  pin_fc <- fc[!in_free]
-  h_pin <- if (length(pin_fc) > 0L) {
-    x_pin <- pmin(
-      pmax(x0[pin_fc] + lam_mid * v[pin_fc] * g[pin_fc], lower[pin_fc]),
-      upper[pin_fc]
+  h_pin <- if (any(!in_free)) {
+    nf <- !in_free
+    x_pin <- pmin.int(
+      pmax.int(x0_fc[nf] + lam_mid * vg[nf], lo_fc[nf]),
+      hi_fc[nf]
     )
-    sum(g[pin_fc] * x_pin)
+    sum(g_fc[nf] * x_pin)
   } else {
     0
   }
-  act_fc <- fc[in_free]
-  lam_exact <- (rhs - h_fix - h_pin - sum(g[act_fc] * x0[act_fc])) / slope
+  lam_exact <- (rhs - h_fix - h_pin - sum(g_fc[in_free] * x0_fc[in_free])) /
+    slope
   min(max(lam_exact, b_lo), b_hi)
 }
 
@@ -914,9 +969,9 @@ reconcile_cbs_balances <- function(
   pin_fc <- fc[!in_free]
   h_pin <- if (length(pin_fc) > 0L) {
     if (is_left) {
-      sum(pmin(g[pin_fc] * lower[pin_fc], g[pin_fc] * upper[pin_fc]))
+      sum(pmin.int(g[pin_fc] * lower[pin_fc], g[pin_fc] * upper[pin_fc]))
     } else {
-      sum(pmax(g[pin_fc] * lower[pin_fc], g[pin_fc] * upper[pin_fc]))
+      sum(pmax.int(g[pin_fc] * lower[pin_fc], g[pin_fc] * upper[pin_fc]))
     }
   } else {
     0
@@ -927,15 +982,18 @@ reconcile_cbs_balances <- function(
 
 .rb_block_sd_post <- function(v, g, bound_active) {
   free <- (v > 0) & !bound_active
-  v_post <- rep(0, length(v))
+  v_post <- numeric(length(v))
   if (!any(free)) {
     return(v_post)
   }
-  denom <- sum(g[free]^2 * v[free])
+  vf <- v[free]
+  gf <- g[free]
+  vgf <- vf * gf
+  denom <- sum(gf * vgf)
   if (denom > 0) {
-    v_post[free] <- pmax(v[free] - (v[free] * g[free])^2 / denom, 0)
+    v_post[free] <- pmax.int(vf - (vgf * vgf) / denom, 0)
   } else {
-    v_post[free] <- v[free]
+    v_post[free] <- vf
   }
   sqrt(v_post)
 }
@@ -960,7 +1018,7 @@ reconcile_cbs_balances <- function(
   p <- length(x0)
   n_draws <- opt$mc_draws
   has_disc <- !is.null(opt$discrepancy_sd)
-  x_mat <- matrix(x0, nrow = p, ncol = n_draws) +
+  x_mat <- x0 +
     matrix(stats::rnorm(p * n_draws), nrow = p, ncol = n_draws) * sd
   d0_draws <- if (has_disc) {
     stats::rnorm(n_draws, mean = 0, sd = opt$discrepancy_sd)
@@ -969,11 +1027,39 @@ reconcile_cbs_balances <- function(
   }
 
   draws <- .rb_block_mc_vec(x0, x_mat, d0_draws, sd, g, rhs, opt)
+  .irp_rb_mc_summary(draws)
+}
 
-  sd_mc <- apply(draws, 1L, stats::sd)
-  q05 <- apply(draws, 1L, stats::quantile, probs = 0.05, names = FALSE)
-  q95 <- apply(draws, 1L, stats::quantile, probs = 0.95, names = FALSE)
-  list(sd_mc = unname(sd_mc), q05 = unname(q05), q95 = unname(q95))
+.irp_rb_mc_summary <- function(draws) {
+  p <- nrow(draws)
+  m <- ncol(draws)
+  if (m <= 1L) {
+    sd_mc <- rep(NA_real_, p)
+    q05 <- if (m == 1L) as.numeric(draws[, 1L]) else rep(NA_real_, p)
+    q95 <- q05
+    return(list(sd_mc = sd_mc, q05 = q05, q95 = q95))
+  }
+  rm <- rowMeans(draws)
+  sd_mc <- sqrt(rowSums((draws - rm)^2) / (m - 1))
+
+  i05 <- 1 + 0.05 * (m - 1)
+  lo05 <- as.integer(floor(i05))
+  hi05 <- as.integer(ceiling(i05))
+  w05 <- i05 - lo05
+  i95 <- 1 + 0.95 * (m - 1)
+  lo95 <- as.integer(floor(i95))
+  hi95 <- as.integer(ceiling(i95))
+  w95 <- i95 - lo95
+  p_idx <- unique(c(lo05, hi05, lo95, hi95))
+
+  q05 <- numeric(p)
+  q95 <- numeric(p)
+  for (j in seq_len(p)) {
+    s <- sort.int(draws[j, ], partial = p_idx)
+    q05[[j]] <- s[[lo05]] + w05 * (s[[hi05]] - s[[lo05]])
+    q95[[j]] <- s[[lo95]] + w95 * (s[[hi95]] - s[[lo95]])
+  }
+  list(sd_mc = sd_mc, q05 = q05, q95 = q95)
 }
 
 .rb_block_mc_vec <- function(x0, x_mat, d0_draws, sd, g, rhs, opt) {
@@ -1270,7 +1356,10 @@ reconcile_cbs_balances <- function(
 ) {
   gt_lam <- as.numeric(Matrix::crossprod(g_mat, lambda))
   z <- x0 + v * gt_lam
-  x <- ifelse(fixed, x_fix, pmin(pmax(z, lower), upper))
+  x <- pmin.int(pmax.int(z, lower), upper)
+  if (any(fixed)) {
+    x[fixed] <- x_fix[fixed]
+  }
   b_act <- (lower == upper) | (!fixed & (z < lower | z > upper))
   list(x = x, z = z, bound_active = b_act)
 }
@@ -1364,10 +1453,9 @@ reconcile_cbs_balances <- function(
   }
   v_f <- v[free_idx]
   g_free <- g_mat[, free_idx, drop = FALSE]
-  b_mat <- as.matrix(g_free %*% Matrix::Diagonal(x = v_f))
-  a_mat <- as.matrix(
-    Matrix::tcrossprod(g_free %*% Matrix::Diagonal(x = v_f), g_free)
-  )
+  gv <- g_free %*% Matrix::Diagonal(x = v_f)
+  b_mat <- as.matrix(gv)
+  a_mat <- as.matrix(Matrix::tcrossprod(gv, g_free))
 
   w_mat <- tryCatch(
     solve(a_mat, b_mat),
@@ -1385,7 +1473,7 @@ reconcile_cbs_balances <- function(
     }
   }
   reduction <- colSums(b_mat * w_mat)
-  v_post[free_idx] <- pmax(v_f - reduction, 0)
+  v_post[free_idx] <- pmax.int(v_f - reduction, 0)
   sqrt(v_post)
 }
 
@@ -1760,16 +1848,31 @@ reconcile_cbs_balances <- function(
   if (all(bounded) && min(x_act) > 0) {
     return(list(v_act = v_act, row_clamped = logical(n_act)))
   }
-  g_bnd <- ifelse(bounded, g, 0)
-  cm <- (x_act == 0) & ((rhs_diff * rep(g_bnd, each = n_act)) < 0)
-  if (!all_free) {
-    cm <- cm & (v_act > 0)
+  row_clamped <- logical(n_act)
+  neg_rhs <- rhs_diff < 0
+  pos_rhs <- rhs_diff > 0
+  for (j in seq_along(g)) {
+    if (!bounded[[j]]) {
+      next
+    }
+    gj <- g[[j]]
+    if (gj == 0) {
+      next
+    }
+    bad_rhs <- if (gj > 0) neg_rhs else pos_rhs
+    if (!any(bad_rhs)) {
+      next
+    }
+    cm_j <- bad_rhs & (x_act[, j] == 0)
+    if (!all_free) {
+      cm_j <- cm_j & (v_act[, j] > 0)
+    }
+    if (any(cm_j)) {
+      v_act[cm_j, j] <- 0
+      row_clamped[cm_j] <- TRUE
+    }
   }
-  if (!any(cm)) {
-    return(list(v_act = v_act, row_clamped = logical(n_act)))
-  }
-  v_act[cm] <- 0
-  list(v_act = v_act, row_clamped = rowSums(cm) > 0L)
+  list(v_act = v_act, row_clamped = row_clamped)
 }
 
 .rb_cbs_solve_vec <- function(prep, schema, has_disc) {

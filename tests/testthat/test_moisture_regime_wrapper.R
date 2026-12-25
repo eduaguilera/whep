@@ -1159,3 +1159,52 @@ testthat::test_that("build_cell_moisture_regime runs purely on polity_code with 
   )
   testthat::expect_identical(fills_pol$stamps$fill, "country_mean")
 })
+
+testthat::test_that("build_cell_moisture_regime() preserves restricted provenance and matches mixed single/multi-year trailing windows", {
+  d <- .cmw_data(1980:2010)
+  # Restrict maize irrigation in cell 9.25 to year 2010 only so the same block
+  # exercises both single-year and 30-year trailing irrigation means.
+  early_maize <- d$regime_areas$year < 2010L &
+    d$regime_areas$item_prod_code == 56L &
+    d$regime_areas$lon == 9.25
+  d$regime_areas$irrigated_ha[early_maize] <- 0
+
+  out <- .cmw_build_irrig(years = 2009:2010, data = d)
+  m_2010 <- dplyr::filter(
+    out,
+    .data$year == 2010L,
+    .data$lon == 9.25,
+    .data$item_cbs_code == 2514L,
+    .data$water_regime == "irrigated"
+  )
+  testthat::expect_identical(nrow(m_2010), 1L)
+  testthat::expect_equal(
+    m_2010$water_mm,
+    m_2010$prec_mm + m_2010$irrig_mm,
+    tolerance = 1e-12
+  )
+  testthat::expect_true(grepl("irrig_years_1", m_2010$method_moisture_regime))
+
+  tag <- structure(tibble::tibble(a = 1), whep_access = "restricted")
+  for (w in c("precip", "precip_irrig")) {
+    d_r <- d
+    d_r$climate <- whep::whep_carry_access(d$climate, tag)
+    out_r <- whep::build_cell_moisture_regime(
+      years = 2010L,
+      window = "trailing_30",
+      water = w,
+      data = d_r
+    )
+    testthat::expect_identical(whep::whep_data_access(out_r), "restricted")
+
+    d_a <- d
+    d_a$regime_areas <- whep::whep_carry_access(d$regime_areas, tag)
+    out_a <- whep::build_cell_moisture_regime(
+      years = 2010L,
+      window = "trailing_30",
+      water = w,
+      data = d_a
+    )
+    testthat::expect_identical(whep::whep_data_access(out_a), "restricted")
+  }
+})

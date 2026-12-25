@@ -2212,3 +2212,169 @@ testthat::test_that("download_hwsd keeps LAYERS.SHARE and recodes sentinels", {
     0.5 * 24 + 0.3 * 16 + 0.1 * 20 + 0.1 * 34
   )
 })
+
+
+testthat::test_that(".fill_soil_cells_multi lattice fast path matches exact scan including .xx5 rounding ties and off-grid fallback", {
+  # Construct a regular 0.5-deg grid with deliberate .xx5 tie boundaries
+  known <- tibble::tribble(
+    ~lon, ~lat,  ~t_field, ~t_wilt, ~porosity,
+    0.25, 0.25,  0.34,     0.15,    0.45,
+    1.25, 0.25,  0.35,     0.16,    0.46,
+    0.25, 1.25,  0.35,     0.15,    0.46,
+    1.25, 1.25,  0.34,     0.16,    0.45,
+    5.25, 5.25,  0.29,     0.14,    0.43
+  )
+  miss <- tibble::tribble(
+    ~lon, ~lat,
+    0.75, 0.75,
+    1.75, 0.75,
+    3.25, 3.25
+  )
+  vals <- as.list(known[, c("t_field", "t_wilt", "porosity")])
+  fb <- c(t_field = 0.29, t_wilt = 0.14, porosity = 0.43)
+  fast <- whep:::.fill_soil_cells_multi(
+    miss$lon,
+    miss$lat,
+    known$lon,
+    known$lat,
+    vals,
+    max_search = 100L,
+    fallbacks = fb
+  )
+  ref_out <- lapply(names(vals), \(nm) rep(as.numeric(fb[[nm]]), nrow(miss)))
+  names(ref_out) <- names(vals)
+  exact <- whep:::.fill_soil_cells_scan(
+    miss$lon,
+    miss$lat,
+    seq_len(nrow(miss)),
+    known$lon,
+    known$lat,
+    vals,
+    max_search = 100L,
+    out = ref_out
+  )
+  testthat::expect_identical(fast, exact)
+
+  # Off-grid coordinates fall back cleanly to exact scan
+  off_fast <- whep:::.fill_soil_cells_multi(
+    0.6,
+    0.6,
+    known$lon,
+    known$lat,
+    vals,
+    max_search = 100L,
+    fallbacks = fb
+  )
+  off_ref <- lapply(names(vals), \(nm) as.numeric(fb[[nm]]))
+  names(off_ref) <- names(vals)
+  off_exact <- whep:::.fill_soil_cells_scan(
+    0.6,
+    0.6,
+    1L,
+    known$lon,
+    known$lat,
+    vals,
+    max_search = 100L,
+    out = off_ref
+  )
+  testthat::expect_identical(off_fast, off_exact)
+
+  # Restricted provenance preserved across HWSD derivation and gapfill helpers
+  known_r <- whep::whep_carry_access(
+    dplyr::mutate(known, data_access = "restricted")
+  )
+  gf_r <- suppressMessages(whep:::.gapfill_soil_hydraulic(
+    known_r,
+    dplyr::bind_rows(known[, c("lon", "lat")], miss)
+  ))
+  testthat::expect_identical(whep::whep_data_access(gf_r), "restricted")
+
+  attr_r <- whep::whep_carry_access(
+    tibble::tibble(
+      mu_global = c(1L, 1L, 2L),
+      share = c(60, 40, 100),
+      t_clay = c(20, 30, 15),
+      t_usda_tex = c(9L, 10L, 9L),
+      t_ph_h2o = c(6.2, 6.8, 7.1),
+      t_oc = c(1.5, 2.0, 1.0),
+      t_bulk_density = c(1.3, 1.2, 1.4),
+      t_ref_bulk_density = c(1.35, 1.35, 1.4),
+      t_gravel = c(5, 0, 10),
+      topsoil_depth_cm = c(30, 30, 30),
+      drainage = c(4L, 5L, 4L),
+      data_access = "restricted"
+    )
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.derive_map_unit_clay(attr_r)),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.derive_map_unit_soc(attr_r, "measured")),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(
+      whep:::.derive_map_unit_soil_mass(attr_r, "measured")
+    ),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.derive_dominant_soil(attr_r)),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.derive_mu_drainage_class(attr_r)),
+    "restricted"
+  )
+})
+
+testthat::test_that(".hwsd_band_counts and .hwsd_band_means match terra::classify+aggregate on odd dimensions", {
+  testthat::skip_if_not_installed("terra")
+  r <- terra::rast(
+    nrows = 11L,
+    ncols = 13L,
+    xmin = 0,
+    xmax = 13 / 6,
+    ymin = 0,
+    ymax = 11 / 6,
+    crs = "EPSG:4326"
+  )
+  terra::values(r) <- rep(c(1L, 2L, 3L, 99L, NA_integer_), length.out = 143L)
+  out_cols <- c("n_clay", "n_loam", "n_sand")
+  rcl_cls <- cbind(c(1L, 2L, 3L), c(1L, 2L, 3L))
+  counts <- whep:::.hwsd_band_counts(r, rcl_cls, out_cols, agg_factor = 3L)
+
+  # Reference via terra::classify + terra::aggregate
+  cl_r <- terra::classify(r, rcl_cls, others = NA)
+  ref_parts <- lapply(seq_along(out_cols), function(k) {
+    agg <- terra::aggregate(cl_r == k, fact = 3L, fun = "sum", na.rm = TRUE)
+    df <- terra::as.data.frame(agg, xy = TRUE, na.rm = FALSE)
+    names(df) <- c("lon", "lat", out_cols[[k]])
+    dplyr::mutate(df, lon = round(.data$lon, 2), lat = round(.data$lat, 2))
+  })
+  ref_counts <- purrr::reduce(ref_parts, dplyr::full_join, by = c("lon", "lat"))
+  ref_counts <- tibble::as_tibble(
+    ref_counts[rowSums(as.matrix(ref_counts[, out_cols]), na.rm = TRUE) > 0, ]
+  )
+  testthat::expect_equal(counts, ref_counts, tolerance = 0)
+
+  # Mean path parity with NA in one attribute column
+  rcls_mean <- list(
+    v1 = cbind(c(1L, 2L, 3L), c(0.2, 0.35, 0.5)),
+    v2 = cbind(c(1L, 2L, 3L), c(0.1, NA_real_, 0.25))
+  )
+  fast_m <- whep:::.hwsd_band_means(
+    r,
+    rcls_mean,
+    c("v1", "v2"),
+    agg_factor = 3L
+  )
+  ref_m <- purrr::imap(
+    rcls_mean,
+    \(rcl, nm) whep:::.hwsd_band_column(r, rcl, nm, agg_factor = 3L)
+  ) |>
+    purrr::reduce(dplyr::inner_join, by = c("lon", "lat")) |>
+    tibble::as_tibble()
+  testthat::expect_equal(fast_m, ref_m, tolerance = 0)
+})

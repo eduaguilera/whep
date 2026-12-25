@@ -169,9 +169,12 @@ get_arable_permanent_land <- function(
     out <- out[out$year %in% years, , drop = FALSE]
   }
   out <- out[order(out$polity_code, out$year), , drop = FALSE]
-  res <- .apl_finalise_unc(tibble::as_tibble(out), opts$include_uncertainty)
-  attr(res, ".internal.selfref") <- NULL
-  .attach_polity_code_metadata(res, role = "reporting")
+  res <- .apl_finalise_unc(
+    .app_dt_to_tibble(out),
+    opts$include_uncertainty
+  )
+  out_res <- .attach_polity_code_metadata(res, role = "reporting")
+  whep_carry_access(out_res, data, luh2_data, rl_long, fao_filled)
 }
 
 # -- Policy-11 boundary helpers ------------------------------------------------
@@ -179,19 +182,37 @@ get_arable_permanent_land <- function(
 # Boundary-1 FAOSTAT area code + year -> `polity_code` resolution. Drops
 # unmapped statistical aggregates (notably FAOSTAT "China" 351) as `NA`.
 .apl_resolve_fao_polity <- function(area_code_fao, year) {
-  if (length(area_code_fao) == 0L) {
+  n <- length(area_code_fao)
+  if (n == 0L) {
     return(character(0L))
   }
+  a_int <- as.integer(area_code_fao)
+  y_int <- as.integer(year)
+  dt <- data.table::data.table(a = a_int, y = y_int)
+  u_dt <- unique(dt)
+  if (nrow(u_dt) == n) {
+    resolved <- add_polity_code(
+      tibble::new_tibble(
+        list(..whep_area = a_int, ..whep_year = y_int),
+        nrow = n
+      ),
+      code_column = "..whep_area",
+      year_column = "..whep_year",
+      polity_code_column = "polity_code"
+    )
+    return(as.character(resolved$polity_code))
+  }
   resolved <- add_polity_code(
-    tibble::tibble(
-      ..whep_area = as.integer(area_code_fao),
-      ..whep_year = as.integer(year)
+    tibble::new_tibble(
+      list(..whep_area = u_dt[["a"]], ..whep_year = u_dt[["y"]]),
+      nrow = nrow(u_dt)
     ),
     code_column = "..whep_area",
     year_column = "..whep_year",
     polity_code_column = "polity_code"
   )
-  as.character(resolved$polity_code)
+  idx <- u_dt[dt, on = c("a", "y"), which = TRUE]
+  as.character(resolved$polity_code)[idx]
 }
 
 # -- FAO RL land-use ingestion -------------------------------------------------
@@ -299,7 +320,13 @@ get_arable_permanent_land <- function(
 # One spelling for the "1000 ha" unit label, so a recased or respaced value
 # still matches and a moved one is still visible to the guard below.
 .rl_unit_key <- function(unit) {
-  stringr::str_remove_all(stringr::str_to_lower(as.character(unit)), "\\s+")
+  x <- as.character(unit)
+  if (length(x) <= 1L) {
+    return(stringr::str_remove_all(stringr::str_to_lower(x), "\\s+"))
+  }
+  u <- unique(x)
+  uk <- stringr::str_remove_all(stringr::str_to_lower(u), "\\s+")
+  uk[match(x, u)]
 }
 
 # Refuse the two whole-table vocabularies this read selects on (whep#1034).
@@ -371,46 +398,64 @@ get_arable_permanent_land <- function(
     "rl_long"
   )
   items <- .fao_rl_items()
-  dt <- data.table::as.data.table(rl_long)
-  w <- data.table::dcast(
-    dt,
-    polity_code + year ~ item_code,
-    value.var = "ha",
-    fun.aggregate = sum,
-    fill = NA_real_
-  )
+  if (nrow(rl_long) == 0L) {
+    return(data.table::data.table(
+      polity_code = character(0L),
+      year = integer(0L),
+      arable_ha = numeric(0L),
+      permanent_ha = numeric(0L),
+      cropland_ha = numeric(0L)
+    ))
+  }
+  ic <- as.integer(rl_long[["item_code"]])
+  ha_v <- as.numeric(rl_long[["ha"]])
+  is_c <- ic == items[["cropland"]]
+  is_a <- ic == items[["arable"]]
+  is_p <- ic == items[["permanent"]]
+  is_c[is.na(is_c)] <- FALSE
+  is_a[is.na(is_a)] <- FALSE
+  is_p[is.na(is_p)] <- FALSE
   # Keep an unreported item as NA while preserving an explicitly reported zero.
   # The distinction is needed for all-permanent and all-arable economies.
-  for (nm in as.character(items)) {
-    if (!nm %in% names(w)) {
-      w[, (nm) := NA_real_]
-    }
-  }
-  w[, cropland_ha := get(as.character(items[["cropland"]]))]
-  w[, arable_rep := get(as.character(items[["arable"]]))]
-  w[, permanent_rep := get(as.character(items[["permanent"]]))]
+  work <- data.table::data.table(
+    polity_code = as.character(rl_long[["polity_code"]]),
+    year = as.integer(rl_long[["year"]]),
+    c_n = as.integer(is_c),
+    a_n = as.integer(is_a),
+    p_n = as.integer(is_p),
+    c_v = data.table::fifelse(is_c, ha_v, 0),
+    a_v = data.table::fifelse(is_a, ha_v, 0),
+    p_v = data.table::fifelse(is_p, ha_v, 0)
+  )
+  w <- work[,
+    lapply(.SD, sum),
+    by = c("polity_code", "year"),
+    .SDcols = c("c_n", "a_n", "p_n", "c_v", "a_v", "p_v")
+  ]
+  data.table::setorderv(w, c("polity_code", "year"))
+  cropland_ha <- data.table::fifelse(w[["c_n"]] > 0L, w[["c_v"]], NA_real_)
   # Zero total cropland carries no physical land extension. Component zeros,
   # however, are valid observations and must remain distinguishable from NA.
-  w[cropland_ha == 0, cropland_ha := NA_real_]
-
+  cropland_ha[!is.na(cropland_ha) & cropland_ha == 0] <- NA_real_
+  arable_rep <- data.table::fifelse(w[["a_n"]] > 0L, w[["a_v"]], NA_real_)
+  permanent_rep <- data.table::fifelse(w[["p_n"]] > 0L, w[["p_v"]], NA_real_)
   # arable = reported Arable land; where absent but Cropland and Permanent are
   # present, fill from the FAO identity so all-permanent economies are kept.
-  w[,
-    arable_ha := data.table::fifelse(
-      is.na(arable_rep) & !is.na(cropland_ha) & !is.na(permanent_rep),
-      pmax(cropland_ha - permanent_rep, 0),
-      arable_rep
-    )
-  ]
-  w <- w[!is.na(cropland_ha) & !is.na(arable_ha)]
-  w[, permanent_ha := pmax(cropland_ha - arable_ha, 0)]
-  w[, .(
-    polity_code = as.character(polity_code),
-    year = as.integer(year),
-    arable_ha = as.numeric(arable_ha),
-    permanent_ha = as.numeric(permanent_ha),
-    cropland_ha = as.numeric(cropland_ha)
-  )]
+  arable_ha <- data.table::fifelse(
+    is.na(arable_rep) & !is.na(cropland_ha) & !is.na(permanent_rep),
+    pmax(cropland_ha - permanent_rep, 0),
+    arable_rep
+  )
+  keep <- which(!is.na(cropland_ha) & !is.na(arable_ha))
+  c_keep <- cropland_ha[keep]
+  a_keep <- arable_ha[keep]
+  data.table::data.table(
+    polity_code = w[["polity_code"]][keep],
+    year = w[["year"]][keep],
+    arable_ha = a_keep,
+    permanent_ha = pmax(c_keep - a_keep, 0),
+    cropland_ha = c_keep
+  )
 }
 
 # -- Pre-1961 LUH2 backcast ----------------------------------------------------
@@ -435,9 +480,29 @@ get_arable_permanent_land <- function(
     out[, polity_code := character(0L)]
     return(out)
   }
+  u_iso <- unique(dt[["iso3c"]])
+  bridge <- bridge[bridge[["iso3c"]] %in% u_iso]
+  if (nrow(bridge) == 0L) {
+    out <- dt[0L]
+    out[, polity_code := character(0L)]
+    return(out)
+  }
   bridge[, polity_code := .apl_resolve_fao_polity(area_code, year)]
   bridge <- bridge[!is.na(polity_code), .(iso3c, year, polity_code)]
-  merge(dt, bridge, by = c("iso3c", "year"), sort = FALSE)
+  out <- bridge[
+    dt,
+    on = c("iso3c", "year"),
+    nomatch = NULL,
+    allow.cartesian = TRUE
+  ]
+  col_ord <- c(
+    "iso3c",
+    "year",
+    setdiff(names(dt), c("iso3c", "year")),
+    "polity_code"
+  )
+  data.table::setcolorder(out, col_ord)
+  out
 }
 
 # National LUH2 area (ha) per (polity_code, year) for an arbitrary set of
@@ -448,15 +513,13 @@ get_arable_permanent_land <- function(
     .(luh2_ha = sum(Area_Mha, na.rm = TRUE) * 1e6),
     by = .(polity_code, year = as.integer(year))
   ]
-  res <- tibble::as_tibble(out)
-  attr(res, ".internal.selfref") <- NULL
-  res
+  .app_dt_to_tibble(out)
 }
 
 # The `luh2-areas` rows for `states`, with `year` and `polity_code` attached at
 # Boundary 1. Shared by both LUH2 national readers so the label guard below sits
 # once, where the filter is.
-.luh2_states_table <- function(states, luh2_data = NULL) {
+.luh2_states_table <- function(states, luh2_data = NULL, max_year = NULL) {
   raw <- if (!is.null(luh2_data)) {
     luh2_data
   } else {
@@ -475,7 +538,11 @@ get_arable_permanent_land <- function(
     data.table::setnames(dt, "Year", "year")
   }
   .luh2_check_states(dt, states, whole = is.null(luh2_data))
-  sub <- dt[Land_Use %in% states]
+  keep <- dt[["Land_Use"]] %in% states
+  if (!is.null(max_year)) {
+    keep <- keep & !is.na(dt[["year"]]) & dt[["year"]] <= max_year
+  }
+  sub <- dt[keep]
   if ("polity_code" %in% names(sub)) {
     checked <- .ensure_polity_key(sub, year_col = "year")
     out <- data.table::as.data.table(checked)
@@ -530,32 +597,44 @@ get_arable_permanent_land <- function(
 # Per (polity_code, year) LUH2 annual vs perennial cropland (Mha -> ha), mapped
 # to `polity_code` at Boundary 1: annual sums c3ann/c4ann/c3nfx and perennial
 # sums c3per/c4per.
-.read_luh2_cft <- function(luh2_data = NULL) {
+.read_luh2_cft <- function(luh2_data = NULL, max_year = NULL) {
   annual <- c("c3ann", "c4ann", "c3nfx")
   perennial <- c("c3per", "c4per")
-  dt <- .luh2_states_table(c(annual, perennial), luh2_data = luh2_data)
-  dt[, kind := data.table::fifelse(Land_Use %in% annual, "annual", "perennial")]
-
-  agg <- dt[,
-    .(area_ha = sum(Area_Mha, na.rm = TRUE) * 1e6),
-    by = .(polity_code, year = as.integer(year), kind)
-  ]
-  w <- data.table::dcast(
-    agg,
-    polity_code + year ~ kind,
-    value.var = "area_ha",
-    fill = 0
+  dt <- .luh2_states_table(
+    c(annual, perennial),
+    luh2_data = luh2_data,
+    max_year = max_year
   )
+  if (nrow(dt) == 0L) {
+    return(data.table::data.table(
+      polity_code = character(0L),
+      year = integer(0L),
+      annual = numeric(0L),
+      perennial = numeric(0L),
+      luh2_cropland = numeric(0L)
+    ))
+  }
+  is_ann <- dt[["Land_Use"]] %in% annual
+  mha <- as.numeric(dt[["Area_Mha"]])
   # Structural zeros: `.luh2_check_states()` has already refused a moved
-  # label, so a kind with no column here is one the supplied table carries no
-  # state of (a fixture or subset without perennial cropland).
-  if (!"annual" %in% names(w)) {
-    w[, annual := 0]
-  }
-  if (!"perennial" %in% names(w)) {
-    w[, perennial := 0]
-  }
-  w[, luh2_cropland := annual + perennial]
+  # label, so an absent kind has zero area by construction.
+  work <- data.table::setDT(list(
+    polity_code = dt[["polity_code"]],
+    year = as.integer(dt[["year"]]),
+    annual = data.table::fifelse(is_ann, mha, 0),
+    perennial = data.table::fifelse(is_ann, 0, mha)
+  ))
+  w <- work[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c("polity_code", "year"),
+    .SDcols = c("annual", "perennial")
+  ]
+  data.table::setorderv(w, c("polity_code", "year"))
+  ann_ha <- w[["annual"]] * 1e6
+  per_ha <- w[["perennial"]] * 1e6
+  data.table::set(w, j = "annual", value = ann_ha)
+  data.table::set(w, j = "perennial", value = per_ha)
+  data.table::set(w, j = "luh2_cropland", value = ann_ha + per_ha)
   w
 }
 
@@ -588,7 +667,8 @@ get_arable_permanent_land <- function(
     return(NULL)
   }
 
-  luh2 <- .read_luh2_cft(luh2_data = luh2_data)
+  max_luh2_yr <- if (identical(imputation_method, "legacy")) 1961L else 1975L
+  luh2 <- .read_luh2_cft(luh2_data = luh2_data, max_year = max_luh2_yr)
   pre_years <- sort(unique(luh2[year < anchor_year, year]))
   if (!is.null(years)) {
     pre_years <- pre_years[pre_years %in% years]
@@ -1057,9 +1137,10 @@ get_arable_permanent_land <- function(
   if (identical(opts$method, "legacy") || nrow(fao) == 0L) {
     return(fao)
   }
-  pols <- unique(fao[["polity_code"]])
-  grid_parts <- lapply(pols, function(p) {
-    yrs_p <- sort(unique(fao[["year"]][fao[["polity_code"]] == p]))
+  yrs_by_pol <- split(fao[["year"]], fao[["polity_code"]])
+  pols <- names(yrs_by_pol)
+  grid_parts <- lapply(seq_along(pols), function(i) {
+    yrs_p <- sort(unique(yrs_by_pol[[i]]))
     if (length(yrs_p) < 2L) {
       return(NULL)
     }
@@ -1072,7 +1153,7 @@ get_arable_permanent_land <- function(
       return(NULL)
     }
     data.table::data.table(
-      polity_code = rep(p, length(full_yrs)),
+      polity_code = rep.int(pols[[i]], length(full_yrs)),
       year = as.integer(full_yrs)
     )
   })
@@ -1632,44 +1713,56 @@ build_fao_arable_fallow_extension <- function(
   )
 
   out <- .reconcile_fao_arable_fallow(base, ap, weights, unsupported_target)
-  out[, `:=`(
-    method_land = "fao_arable_fallow",
-    method_temp_grassland = temp_grassland_basis, # nolint: object_length_linter.
-    method_fodder = fodder_gap,
-    method_unsupported_target = unsupported_target # nolint: object_length_linter.
-  )]
-  out <- merge(
-    out,
-    ap[, .(polity_code, year, temp_grassland_netted_ha, temp_grassland_source)],
-    by = c("polity_code", "year"),
-    all.x = TRUE
-  )
-  out[
-    is.na(temp_grassland_netted_ha),
-    temp_grassland_netted_ha := 0
+  keep_pos <- which(out[["impact_u"]] > 0)
+  out <- out[keep_pos]
+  data.table::setorderv(out, c("year", "polity_code", "item_cbs_code"))
+  n_out <- nrow(out)
+  ap_meta <- ap[,
+    c(
+      "polity_code",
+      "year",
+      "temp_grassland_netted_ha",
+      "temp_grassland_source"
+    ),
+    with = FALSE
   ]
-  out[
-    is.na(temp_grassland_source),
-    temp_grassland_source := .temp_grassland_unsourced(temp_grassland_basis)
-  ]
-  out <- merge(out, coverage, by = c("polity_code", "year"), all.x = TRUE)
+  ap_idx <- ap_meta[out, on = c("polity_code", "year"), which = TRUE]
+  tg_net <- ap_meta[["temp_grassland_netted_ha"]][ap_idx]
+  tg_net[is.na(tg_net)] <- 0
+  tg_src <- ap_meta[["temp_grassland_source"]][ap_idx]
+  tg_src[is.na(tg_src)] <- .temp_grassland_unsourced(temp_grassland_basis)
+  cov_idx <- coverage[out, on = c("polity_code", "year"), which = TRUE]
+  fod_cov <- coverage[["fodder_coverage"]][cov_idx]
   # A polity-year with no arable base rows at all has no fodder either.
-  out[is.na(fodder_coverage), fodder_coverage := "not_reported"]
-  out <- out[impact_u > 0]
-  data.table::setorder(out, year, polity_code, item_cbs_code)
-  out <- tibble::as_tibble(out)
-  attr(out, ".internal.selfref") <- NULL
-  out <- dplyr::relocate(
-    out,
-    "year",
-    "polity_code",
-    "item_cbs_code",
-    "impact_u",
-    "method_land"
+  fod_cov[is.na(fod_cov)] <- "not_reported"
+
+  out <- tibble::new_tibble(
+    list(
+      year = out[["year"]],
+      polity_code = out[["polity_code"]],
+      item_cbs_code = out[["item_cbs_code"]],
+      impact_u = out[["impact_u"]],
+      method_land = rep.int("fao_arable_fallow", n_out),
+      method_temp_grassland = rep.int(temp_grassland_basis, n_out), # nolint: object_length_linter.
+      method_fodder = rep.int(fodder_gap, n_out),
+      method_unsupported_target = rep.int(unsupported_target, n_out), # nolint: object_length_linter.
+      temp_grassland_netted_ha = tg_net,
+      temp_grassland_source = tg_src,
+      fodder_coverage = fod_cov
+    ),
+    nrow = n_out
   )
   .warn_fodder_land_share(out, items_prod_full)
   .warn_arable_composition(out, items_prod_full)
-  .apl_attach_fodder_unc(out, gap_res$unc, gap_opts$include_uncertainty)
+  res <- .apl_attach_fodder_unc(out, gap_res$unc, gap_opts$include_uncertainty)
+  whep_carry_access(
+    res,
+    harvested,
+    arable_permanent,
+    base_extension,
+    fallow_weights,
+    temporary_grassland
+  )
 }
 # nolint end
 
@@ -1828,38 +1921,76 @@ check_fodder_land_share <- function(
   perennial_codes <- .item_cbs_perennial(items_prod_full)
   fodder_codes <- .item_cbs_fodder()
 
-  arable <- extension |>
-    dplyr::mutate(
-      year = as.integer(.data$year),
-      item_cbs_code = as.integer(.data$item_cbs_code)
-    ) |>
-    # An NA item is unallocated FAO land, not a crop, so it belongs in neither
-    # the fodder numerator nor the arable denominator (whep#1026).
-    dplyr::filter(
-      !is.na(.data$item_cbs_code),
-      !.data$item_cbs_code %in% perennial_codes
-    )
-  arable <- .ensure_polity_key(arable)
+  ic <- as.integer(extension[["item_cbs_code"]])
+  # An NA item is unallocated FAO land, not a crop, so it belongs in neither
+  # the fodder numerator nor the arable denominator (whep#1026).
+  keep_ar <- which(!is.na(ic) & !(ic %in% perennial_codes))
+  need_cols <- intersect(
+    c(
+      "year",
+      "polity_code",
+      "reporting_polity_code",
+      "area_code",
+      "item_cbs_code",
+      "impact_u"
+    ),
+    names(extension)
+  )
+  ar_cols <- lapply(as.list(extension)[need_cols], `[`, keep_ar)
+  ar_cols[["year"]] <- as.integer(ar_cols[["year"]])
+  ar_cols[["item_cbs_code"]] <- ic[keep_ar]
+  arable <- .ensure_polity_key(
+    tibble::new_tibble(ar_cols, nrow = length(keep_ar))
+  )
 
-  arable |>
-    dplyr::filter(!is.na(.data$polity_code)) |>
-    dplyr::summarise(
-      fodder_ha = sum(
-        .data$impact_u[.data$item_cbs_code %in% fodder_codes],
-        na.rm = TRUE
+  pcode <- arable[["polity_code"]]
+  ok_p <- which(!is.na(pcode))
+  if (length(ok_p) == 0L) {
+    return(whep_carry_access(
+      tibble::new_tibble(
+        list(
+          year = integer(0L),
+          polity_code = character(0L),
+          fodder_ha = numeric(0L),
+          arable_ha = numeric(0L),
+          fodder_share = numeric(0L),
+          flagged = logical(0L)
+        ),
+        nrow = 0L
       ),
-      arable_ha = sum(.data$impact_u, na.rm = TRUE),
-      .by = c(year, polity_code)
-    ) |>
-    dplyr::mutate(
-      fodder_share = dplyr::if_else(
-        .data$arable_ha > 0,
-        .data$fodder_ha / .data$arable_ha,
-        NA_real_
-      ),
-      flagged = !is.na(.data$fodder_share) & .data$fodder_share > threshold
-    ) |>
-    dplyr::arrange(dplyr::desc(.data$fodder_share))
+      extension
+    ))
+  }
+  imp <- as.numeric(arable[["impact_u"]][ok_p])
+  is_fod <- arable[["item_cbs_code"]][ok_p] %in% fodder_codes
+  work <- data.table::setDT(list(
+    year = arable[["year"]][ok_p],
+    polity_code = pcode[ok_p],
+    fodder_ha = data.table::fifelse(is_fod, imp, 0),
+    arable_ha = imp
+  ))
+  agg <- work[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c("year", "polity_code"),
+    .SDcols = c("fodder_ha", "arable_ha")
+  ]
+  ar_v <- agg[["arable_ha"]]
+  fod_v <- agg[["fodder_ha"]]
+  share <- data.table::fifelse(ar_v > 0, fod_v / ar_v, NA_real_)
+  flagged <- !is.na(share) & share > threshold
+  ord <- order(share, decreasing = TRUE, na.last = TRUE)
+  out <- tibble::new_tibble(
+    list(
+      year = agg[["year"]][ord],
+      polity_code = agg[["polity_code"]][ord],
+      fodder_ha = fod_v[ord],
+      arable_ha = ar_v[ord],
+      fodder_share = share[ord],
+      flagged = flagged[ord]
+    ),
+    nrow = length(ord)
+  )
+  whep_carry_access(out, extension)
 }
 
 #' Check where the arable-land extension changes composition mid-panel.
@@ -1943,56 +2074,94 @@ check_arable_composition <- function(
     "extension"
   )
   perennial_codes <- .item_cbs_perennial(items_prod_full)
-  arable <- extension |>
-    dplyr::mutate(
-      year = as.integer(.data$year),
-      item_cbs_code = as.integer(.data$item_cbs_code)
-    ) |>
-    # An NA item is unallocated FAO land, not a crop (whep#1026).
-    dplyr::filter(
-      !is.na(.data$item_cbs_code),
-      !.data$item_cbs_code %in% perennial_codes
-    )
-  arable <- .ensure_polity_key(arable) |>
-    dplyr::filter(!is.na(.data$polity_code))
-
-  panel <- arable |>
-    dplyr::distinct(.data$year, .data$polity_code)
-  if (nrow(panel) == 0L) {
-    return(.arable_composition_proto())
-  }
-
-  terms <- list(
-    fodder = arable |>
-      dplyr::filter(.data$item_cbs_code %in% .item_cbs_fodder()) |>
-      dplyr::summarise(
-        term_ha = sum(.data$impact_u),
-        .by = c(year, polity_code)
-      )
+  ic <- as.integer(extension[["item_cbs_code"]])
+  # An NA item is unallocated FAO land, not a crop (whep#1026).
+  keep_ar <- which(!is.na(ic) & !(ic %in% perennial_codes))
+  need_cols <- intersect(
+    c(
+      "year",
+      "polity_code",
+      "reporting_polity_code",
+      "area_code",
+      "item_cbs_code",
+      "impact_u",
+      "temp_grassland_source",
+      "temp_grassland_netted_ha"
+    ),
+    names(extension)
   )
+  ar_cols <- lapply(as.list(extension)[need_cols], `[`, keep_ar)
+  ar_cols[["year"]] <- as.integer(ar_cols[["year"]])
+  ar_cols[["item_cbs_code"]] <- ic[keep_ar]
+  arable <- .ensure_polity_key(
+    tibble::new_tibble(ar_cols, nrow = length(keep_ar))
+  )
+
+  pcode <- arable[["polity_code"]]
+  ok_p <- which(!is.na(pcode))
+  if (length(ok_p) == 0L) {
+    return(whep_carry_access(.arable_composition_proto(), extension))
+  }
+  yr_v <- arable[["year"]][ok_p]
+  pol_v <- pcode[ok_p]
+  ic_v <- arable[["item_cbs_code"]][ok_p]
+  imp_v <- as.numeric(arable[["impact_u"]][ok_p])
+
+  panel <- unique(data.table::setDT(list(year = yr_v, polity_code = pol_v)))
+  data.table::setorderv(panel, c("polity_code", "year"))
+
+  fod_idx <- which(ic_v %in% .item_cbs_fodder())
+  fod_present <- if (length(fod_idx) == 0L) {
+    data.table::data.table(
+      year = integer(0L),
+      polity_code = character(0L),
+      term_ha = numeric(0L)
+    )
+  } else {
+    fod_dt <- data.table::setDT(list(
+      year = yr_v[fod_idx],
+      polity_code = pol_v[fod_idx],
+      impact_u = imp_v[fod_idx]
+    ))
+    fod_dt[,
+      list(term_ha = sum(impact_u)),
+      by = c("year", "polity_code")
+    ]
+  }
+  terms <- list(fodder = fod_present)
   if (rlang::has_name(arable, "temp_grassland_source")) {
     # The source, not the hectares, says whether the term exists: a measured
     # zero is covered, a polity-year the basis has no value for is not.
-    terms$temp_grassland_netting <- arable |>
-      dplyr::summarise(
-        term_ha = as.numeric(any(
-          !.data$temp_grassland_source %in% c("absent", "not_netted")
-        )),
-        .by = c(year, polity_code)
-      )
+    src_v <- arable[["temp_grassland_source"]][ok_p]
+    tg_dt <- data.table::setDT(list(
+      year = yr_v,
+      polity_code = pol_v,
+      impact_u = as.integer(!(src_v %in% c("absent", "not_netted")))
+    ))
+    terms$temp_grassland_netting <- tg_dt[,
+      list(term_ha = sum(impact_u)),
+      by = c("year", "polity_code")
+    ]
   } else if (rlang::has_name(arable, "temp_grassland_netted_ha")) {
-    terms$temp_grassland_netting <- arable |>
-      dplyr::summarise(
-        term_ha = max(.data$temp_grassland_netted_ha),
-        .by = c(year, polity_code)
-      )
+    tg_dt <- data.table::setDT(list(
+      year = yr_v,
+      polity_code = pol_v,
+      impact_u = as.numeric(arable[["temp_grassland_netted_ha"]][ok_p])
+    ))
+    terms$temp_grassland_netting <- tg_dt[,
+      list(term_ha = max(impact_u)),
+      by = c("year", "polity_code")
+    ]
   }
 
-  purrr::imap(terms, \(present, nm) {
-    .term_coverage(panel, present, nm)
-  }) |>
-    purrr::list_rbind() |>
-    dplyr::arrange(.data$term, .data$polity_code)
+  parts <- Map(
+    \(present, nm) .term_coverage(panel, present, nm),
+    terms,
+    names(terms)
+  )
+  res <- data.table::rbindlist(parts, use.names = TRUE)
+  data.table::setorderv(res, c("term", "polity_code"))
+  whep_carry_access(.app_dt_to_tibble(res), extension)
 }
 
 # Zero-row prototype of the report, for an extension with no arable rows at all
@@ -2016,42 +2185,74 @@ check_arable_composition <- function(
 # the term's hectares per polity-year; a polity-year missing from it, or
 # carrying a non-positive value, counts as absent.
 .term_coverage <- function(panel, present, term) {
-  panel |>
-    dplyr::left_join(
-      dplyr::filter(present, .data$term_ha > 0),
-      by = c("year", "polity_code")
-    ) |>
-    dplyr::summarise(
-      panel_first_year = min(.data$year),
-      panel_last_year = max(.data$year),
-      term_first_year = .min_or_na(.data$year[!is.na(.data$term_ha)]),
-      term_last_year = .max_or_na(.data$year[!is.na(.data$term_ha)]),
-      n_years_absent = sum(is.na(.data$term_ha)),
-      .by = polity_code
-    ) |>
-    dplyr::mutate(
-      term = term,
-      never_present = is.na(.data$term_last_year),
-      broken = !.data$never_present &
-        .data$term_last_year < .data$panel_last_year,
-      break_year = dplyr::if_else(
-        .data$broken,
-        .data$term_last_year + 1L,
-        NA_integer_
-      )
-    ) |>
-    dplyr::select(
-      "term",
-      "polity_code",
-      "panel_first_year",
-      "panel_last_year",
-      "term_first_year",
-      "term_last_year",
-      "n_years_absent",
-      "break_year",
-      "broken",
-      "never_present"
+  p_dt <- data.table::data.table(
+    year = panel[["year"]],
+    polity_code = panel[["polity_code"]]
+  )
+  n_p <- nrow(p_dt)
+  if (n_p == 0L) {
+    return(.arable_composition_proto())
+  }
+  data.table::setorderv(p_dt, c("polity_code", "year"))
+  p_pol <- p_dt[["polity_code"]]
+  p_yr <- p_dt[["year"]]
+  starts <- if (n_p == 1L) {
+    1L
+  } else {
+    c(1L, which(p_pol[-1L] != p_pol[-n_p]) + 1L)
+  }
+  ends <- c(starts[-1L] - 1L, n_p)
+  u_pol <- p_pol[starts]
+  n_pol <- length(u_pol)
+  panel_first <- p_yr[starts]
+  panel_last <- p_yr[ends]
+  panel_n <- ends - starts + 1L
+
+  pos_mask <- which(!is.na(present[["term_ha"]]) & present[["term_ha"]] > 0)
+  has_term <- rep(FALSE, n_p)
+  if (length(pos_mask) > 0L) {
+    pos_dt <- data.table::data.table(
+      year = present[["year"]][pos_mask],
+      polity_code = present[["polity_code"]][pos_mask]
     )
+    hit <- p_dt[pos_dt, on = c("year", "polity_code"), which = TRUE]
+    hit <- hit[!is.na(hit)]
+    has_term[hit] <- TRUE
+  }
+
+  term_first <- rep.int(NA_integer_, n_pol)
+  term_last <- rep.int(NA_integer_, n_pol)
+  n_present <- integer(n_pol)
+  pos_rows <- which(has_term)
+  if (length(pos_rows) > 0L) {
+    p_idx <- match(p_pol[pos_rows], u_pol)
+    pos_yr <- p_yr[pos_rows]
+    n_present <- tabulate(p_idx, nbins = n_pol)
+    first_pos <- !duplicated(p_idx)
+    last_pos <- !duplicated(p_idx, fromLast = TRUE)
+    term_first[p_idx[first_pos]] <- pos_yr[first_pos]
+    term_last[p_idx[last_pos]] <- pos_yr[last_pos]
+  }
+  n_absent <- panel_n - n_present
+  never_present <- is.na(term_last)
+  broken <- !never_present & term_last < panel_last
+  break_year <- data.table::fifelse(broken, term_last + 1L, NA_integer_)
+
+  tibble::new_tibble(
+    list(
+      term = rep.int(term, n_pol),
+      polity_code = u_pol,
+      panel_first_year = panel_first,
+      panel_last_year = panel_last,
+      term_first_year = term_first,
+      term_last_year = term_last,
+      n_years_absent = as.integer(n_absent),
+      break_year = as.integer(break_year),
+      broken = broken,
+      never_present = never_present
+    ),
+    nrow = n_pol
+  )
 }
 
 .min_or_na <- function(x) {
@@ -2096,14 +2297,12 @@ check_arable_composition <- function(
 # `Cat_1 == "Fodder_green"` too but is grass, reported by the grassland
 # extension and netted out of the arable target, so it is excluded here.
 .item_cbs_fodder <- function() {
-  whep::items_full |>
-    dplyr::filter(
-      .data$Cat_1 == "Fodder_green",
-      .data$group != "Grass"
-    ) |>
-    dplyr::pull(.data$item_cbs_code) |>
-    unique() |>
-    as.integer()
+  items <- whep::items_full
+  keep <- !is.na(items[["Cat_1"]]) &
+    items[["Cat_1"]] == "Fodder_green" &
+    !is.na(items[["group"]]) &
+    items[["group"]] != "Grass"
+  as.integer(unique(items[["item_cbs_code"]][keep]))
 }
 
 # One aggregated warning for the polity-years where fodder crops take an
@@ -2138,21 +2337,26 @@ check_arable_composition <- function(
 # Integer item_cbs_code values that are perennial (Woody), resolved by majority
 # where an item_cbs maps to item_prod of mixed Herb_Woody class.
 .item_cbs_perennial <- function(items_prod_full) {
-  dt <- data.table::as.data.table(items_prod_full)
-  if (!"Herb_Woody" %in% names(dt) || !"item_cbs_code" %in% names(dt)) {
-    return(integer(0))
+  if (
+    !"Herb_Woody" %in% names(items_prod_full) ||
+      !"item_cbs_code" %in% names(items_prod_full)
+  ) {
+    return(integer(0L))
   }
-  dt <- dt[
-    !is.na(item_cbs_code) & !is.na(Herb_Woody),
-    .(
-      item_cbs_code = as.integer(item_cbs_code),
-      Herb_Woody
-    )
-  ]
-  tally <- dt[, .N, by = .(item_cbs_code, Herb_Woody)]
-  data.table::setorder(tally, item_cbs_code, -N)
-  majority <- tally[, .SD[1L], by = item_cbs_code]
-  majority[Herb_Woody == "Woody", item_cbs_code]
+  ic <- items_prod_full[["item_cbs_code"]]
+  hw <- items_prod_full[["Herb_Woody"]]
+  keep <- !is.na(ic) & !is.na(hw)
+  if (!any(keep)) {
+    return(integer(0L))
+  }
+  dt <- data.table::setDT(list(
+    item_cbs_code = as.integer(ic[keep]),
+    Herb_Woody = hw[keep]
+  ))
+  tally <- dt[, .N, by = c("item_cbs_code", "Herb_Woody")]
+  data.table::setorderv(tally, c("item_cbs_code", "N"), c(1L, -1L))
+  majority <- tally[!duplicated(tally[["item_cbs_code"]])]
+  majority[["item_cbs_code"]][majority[["Herb_Woody"]] == "Woody"]
 }
 
 # Subtract temporary grassland (CBS 3002) from each (polity_code, year) arable
@@ -2372,28 +2576,40 @@ check_arable_composition <- function(
 # fodder sources end reads "not_reported" rather than "lapsed".
 .fodder_coverage <- function(base) {
   fodder_codes <- .item_cbs_fodder()
-  panel <- unique(base[kind == "arable", .(polity_code, year)])
-  reported <- unique(
-    base[
-      kind == "arable" & item_cbs_code %in% fodder_codes & physical_ha > 0,
-      .(polity_code, year)
-    ]
-  )
-  panel[, fodder_coverage := "not_reported"]
-  panel[reported, on = c("polity_code", "year"), fodder_coverage := "reported"]
-  # "Lapsed" is a statement about the year axis: absent now, reported in an
-  # earlier year of the same polity. The cumulative count runs along the year.
-  data.table::setorder(panel, polity_code, year)
-  panel[,
-    fodder_coverage := data.table::fifelse(
-      fodder_coverage == "not_reported" &
-        cumsum(fodder_coverage == "reported") > 0L,
-      "lapsed",
-      fodder_coverage
-    ),
-    by = polity_code
-  ]
-  panel[]
+  ar_mask <- base[["kind"]] == "arable"
+  panel <- unique(data.table::data.table(
+    polity_code = base[["polity_code"]][ar_mask],
+    year = base[["year"]][ar_mask]
+  ))
+  if (nrow(panel) == 0L) {
+    data.table::set(panel, j = "fodder_coverage", value = character(0L))
+    return(panel)
+  }
+  rep_mask <- ar_mask &
+    base[["item_cbs_code"]] %in% fodder_codes &
+    base[["physical_ha"]] > 0
+  reported <- unique(data.table::data.table(
+    polity_code = base[["polity_code"]][rep_mask],
+    year = base[["year"]][rep_mask]
+  ))
+  data.table::setorderv(panel, c("polity_code", "year"))
+  cov <- rep.int("not_reported", nrow(panel))
+  if (nrow(reported) > 0L) {
+    hit <- panel[reported, on = c("polity_code", "year"), which = TRUE]
+    hit <- hit[!is.na(hit)]
+    cov[hit] <- "reported"
+    # "Lapsed" is absent now, reported in an earlier year of the same polity.
+    data.table::setorderv(reported, c("polity_code", "year"))
+    first_rep <- reported[!duplicated(reported[["polity_code"]])]
+    m_idx <- match(panel[["polity_code"]], first_rep[["polity_code"]])
+    has_rep <- !is.na(m_idx)
+    is_lapsed <- cov == "not_reported" &
+      has_rep &
+      panel[["year"]] > first_rep[["year"]][m_idx]
+    cov[is_lapsed] <- "lapsed"
+  }
+  data.table::set(panel, j = "fodder_coverage", value = cov)
+  panel
 }
 
 # Hold each fodder series' last observed physical area over the panel years
@@ -2405,8 +2621,8 @@ check_arable_composition <- function(
 # series starts. The year axis is the global panel restricted to each polity's
 # own arable years, so a polity that has left the panel gains nothing.
 .carry_fodder_forward <- function(base, fodder_codes, opts = NULL) {
-  arable <- base[kind == "arable"]
-  fodder <- arable[item_cbs_code %in% fodder_codes]
+  arable <- base[base[["kind"]] == "arable"]
+  fodder <- arable[arable[["item_cbs_code"]] %in% fodder_codes]
   if (nrow(fodder) == 0L) {
     return(list(base = base, unc = NULL))
   }
@@ -2418,21 +2634,26 @@ check_arable_composition <- function(
       breaks = NULL,
       include_uncertainty = FALSE
     )
-  grid <- .cross_join(
-    unique(arable[, .(year)]),
-    unique(fodder[, .(polity_code, item_cbs_code)])
+  arable_py <- unique(arable[, c("year", "polity_code"), with = FALSE])
+  fod_pi <- unique(fodder[, c("polity_code", "item_cbs_code"), with = FALSE])
+  items_by_pol <- split(fod_pi[["item_cbs_code"]], fod_pi[["polity_code"]])
+  matched_items <- items_by_pol[arable_py[["polity_code"]]]
+  lens <- lengths(matched_items)
+  keep <- lens > 0L
+  grid <- data.table::data.table(
+    year = rep.int(arable_py[["year"]][keep], lens[keep]),
+    polity_code = rep.int(arable_py[["polity_code"]][keep], lens[keep]),
+    item_cbs_code = unlist(matched_items[keep], use.names = FALSE)
   )
-  grid <- merge(
+  fod_sub <- fodder[,
+    c("year", "polity_code", "item_cbs_code", "physical_ha"),
+    with = FALSE
+  ]
+  grid <- fod_sub[
     grid,
-    unique(arable[, .(year, polity_code)]),
-    by = c("year", "polity_code")
-  )
-  grid <- merge(
-    grid,
-    fodder[, .(year, polity_code, item_cbs_code, physical_ha)],
-    by = c("year", "polity_code", "item_cbs_code"),
-    all.x = TRUE
-  )
+    on = c("year", "polity_code", "item_cbs_code"),
+    allow.cartesian = TRUE
+  ]
 
   if (identical(opts$method, "legacy")) {
     filled_res <- .fill_fodder_legacy(grid, opts)
@@ -2553,24 +2774,34 @@ check_arable_composition <- function(
   )
   sd_v <- data.table::fifelse(st == "observed", 0, NA_real_)
   if (!is.null(unc) && nrow(unc) > 0L && n > 0L) {
-    k_out <- paste0(
-      out[["year"]],
-      "\x1f",
-      out[["polity_code"]],
-      "\x1f",
-      out[["item_cbs_code"]]
+    cand <- which(
+      out[["year"]] %in%
+        unique(unc[["year"]]) &
+        out[["item_cbs_code"]] %in% unique(unc[["item_cbs_code"]])
     )
-    k_unc <- paste0(
-      unc[["year"]],
-      "\x1f",
-      unc[["polity_code"]],
-      "\x1f",
-      unc[["item_cbs_code"]]
-    )
-    hit <- match(k_out, k_unc)
-    has_hit <- !is.na(hit)
-    st[has_hit] <- unc[[".fod_status"]][hit[has_hit]]
-    sd_v[has_hit] <- unc[[".fod_sd_log"]][hit[has_hit]]
+    if (length(cand) > 0L) {
+      k_out <- paste0(
+        out[["year"]][cand],
+        "\x1f",
+        out[["polity_code"]][cand],
+        "\x1f",
+        out[["item_cbs_code"]][cand]
+      )
+      k_unc <- paste0(
+        unc[["year"]],
+        "\x1f",
+        unc[["polity_code"]],
+        "\x1f",
+        unc[["item_cbs_code"]]
+      )
+      hit <- match(k_out, k_unc)
+      has_hit <- !is.na(hit)
+      if (any(has_hit)) {
+        tgt <- cand[has_hit]
+        st[tgt] <- unc[[".fod_status"]][hit[has_hit]]
+        sd_v[tgt] <- unc[[".fod_sd_log"]][hit[has_hit]]
+      }
+    }
   }
   z <- stats::qnorm(0.95)
   val <- as.numeric(out[["impact_u"]])
@@ -2603,171 +2834,215 @@ check_arable_composition <- function(
   resolved <- .resolve_unsupported_target(base, ap, unsupported_target)
   base <- resolved$base
   ap <- resolved$ap
-  arable <- base[kind == "arable"]
-  peren <- base[kind == "perennial"]
+  arable <- base[base[["kind"]] == "arable"]
+  peren <- base[base[["kind"]] == "perennial"]
 
-  # --- arable: pre-scale any per-year overshoot down to FAO arable, then let
-  #     attribute_fallow_to_crops() distribute the remaining slack as fallow. ---
-  s_arable <- arable[,
-    .(base_arable = sum(physical_ha)),
-    by = .(polity_code, year)
-  ]
-  s_arable <- merge(
-    s_arable,
-    ap[, .(polity_code, year, arable_ha)],
-    by = c("polity_code", "year"),
-    all.x = TRUE
-  )
-  s_arable[is.na(arable_ha), arable_ha := base_arable]
-  s_arable[,
-    cap := data.table::fifelse(
-      base_arable > arable_ha & base_arable > 0,
-      arable_ha / base_arable,
-      1
+  # --- arable: pre-scale overshoot down to FAO arable, then distribute the
+  #     remaining slack as fallow across all years in one vectorized pass
+  #     (exact arithmetic equivalent of per-year attribute_fallow_to_crops()).
+  if (nrow(arable) == 0L) {
+    arable_out <- data.table::data.table(
+      year = integer(0L),
+      polity_code = character(0L),
+      item_cbs_code = integer(0L),
+      impact_u = numeric(0L)
     )
-  ]
+  } else {
+    s_arable <- arable[,
+      list(base_arable = sum(physical_ha)),
+      by = c("polity_code", "year")
+    ]
+    ap_ar <- ap[, c("polity_code", "year", "arable_ha"), with = FALSE]
+    s_arable <- ap_ar[s_arable, on = c("polity_code", "year")]
+    ar_t <- s_arable[["arable_ha"]]
+    base_a <- s_arable[["base_arable"]]
+    ar_t[is.na(ar_t)] <- base_a[is.na(ar_t)]
+    cap_v <- data.table::fifelse(base_a > ar_t & base_a > 0, ar_t / base_a, 1)
+    fallow_v <- pmax(ar_t - base_a * cap_v, 0)
+    data.table::set(s_arable, j = "arable_ha", value = ar_t)
 
-  arable <- merge(arable, s_arable, by = c("polity_code", "year"), all.x = TRUE)
-  arable[, physical_ha := physical_ha * cap]
+    s_idx <- s_arable[arable, on = c("polity_code", "year"), which = TRUE]
+    phys_scaled <- arable[["physical_ha"]] * cap_v[s_idx]
+    fal_row <- fallow_v[s_idx]
 
-  arable_out <- vector("list", 0L)
-  for (yr in sort(unique(arable$year))) {
-    ay <- arable[year == yr]
-    sy <- s_arable[year == yr]
-    cropgrids_y <- ay[, .(
-      polity_code,
-      item_cbs_code,
-      physical_ha,
-      harvested_ha = physical_ha
-    )]
-    fallow_y <- sy[, .(
-      polity_code,
-      fallow_ha = pmax(arable_ha - base_arable * cap, 0)
-    )]
-    weights_y <- if (is.null(weights)) {
-      # Default: distribute this year's fallow by cropped arable physical area.
-      ay[, .(polity_code, item_cbs_code, weight = physical_ha)]
+    w_vec <- if (is.null(weights)) {
+      # Default: distribute each year's fallow by cropped arable physical area.
+      phys_scaled
     } else {
-      wy <- if ("year" %in% names(weights)) {
-        weights[year == yr, .(polity_code, item_cbs_code, weight)]
-      } else {
-        weights
-      }
-      weights_y <- merge(
-        ay[, .(
-          polity_code,
-          item_cbs_code,
-          fallback_weight = physical_ha
-        )],
-        wy,
-        by = c("polity_code", "item_cbs_code"),
-        all.x = TRUE
+      ar_keys <- data.table::data.table(
+        .app_rid = seq_len(nrow(arable)),
+        polity_code = arable[["polity_code"]],
+        year = arable[["year"]],
+        item_cbs_code = arable[["item_cbs_code"]],
+        fallback_weight = phys_scaled
       )
-      weights_y[,
-        invalid_weight := any(
-          !is.na(weight) & (!is.finite(weight) | weight < 0)
-        ),
-        by = polity_code
+      w_dt <- if ("year" %in% names(weights)) {
+        wy <- weights[,
+          c("polity_code", "year", "item_cbs_code", "weight"),
+          with = FALSE
+        ]
+        merge(
+          ar_keys,
+          wy,
+          by = c("polity_code", "year", "item_cbs_code"),
+          all.x = TRUE,
+          sort = FALSE
+        )
+      } else {
+        # Single audited year-free merge for static fallow_weights.
+        merge(
+          ar_keys,
+          weights,
+          by = c("polity_code", "item_cbs_code"),
+          all.x = TRUE,
+          sort = FALSE
+        )
+      }
+      w_raw <- w_dt[["weight"]]
+      bad_w <- as.integer(!is.na(w_raw) & (!is.finite(w_raw) | w_raw < 0))
+      w_clean <- w_raw
+      w_clean[is.na(w_clean)] <- 0
+      data.table::set(w_dt, j = "bad_w", value = bad_w)
+      data.table::set(w_dt, j = "weight", value = w_clean)
+      w_grp <- w_dt[,
+        lapply(.SD, sum),
+        by = c("polity_code", "year"),
+        .SDcols = c("bad_w", "weight")
       ]
-      weights_y[is.na(weight), weight := 0]
-      weights_y[,
-        weight_sum := sum(weight),
-        by = polity_code
-      ]
-      weights_y[
-        invalid_weight | !is.finite(weight_sum) | weight_sum <= 0,
-        weight := fallback_weight
-      ]
-      weights_y[, .(polity_code, item_cbs_code, weight)]
+      use_fb <- w_grp[["bad_w"]] > 0L |
+        !is.finite(w_grp[["weight"]]) |
+        w_grp[["weight"]] <= 0
+      g_idx <- w_grp[w_dt, on = c("polity_code", "year"), which = TRUE]
+      fb_mask <- use_fb[g_idx]
+      w_final <- w_dt[["weight"]]
+      w_final[fb_mask] <- w_dt[["fallback_weight"]][fb_mask]
+      if (nrow(w_dt) > nrow(arable)) {
+        keep_first <- !duplicated(w_dt[[".app_rid"]])
+        rid <- w_dt[[".app_rid"]][keep_first]
+        w_final <- w_final[keep_first]
+      } else {
+        rid <- w_dt[[".app_rid"]]
+      }
+      out_w <- numeric(nrow(arable))
+      out_w[rid] <- w_final
+      out_w
     }
-    attributed <- attribute_fallow_to_crops(cropgrids_y, fallow_y, weights_y)
-    attributed <- data.table::as.data.table(attributed)
-    attributed[, year := yr]
+    w_vec[is.na(w_vec)] <- 0
 
-    reconciliation <- attributed[,
-      .(actual_arable = sum(physical_ha)),
-      by = .(polity_code, year)
+    w_sum_in <- data.table::setDT(list(
+      polity_code = arable[["polity_code"]],
+      year = arable[["year"]],
+      weight = w_vec
+    ))
+    w_sum_dt <- w_sum_in[,
+      list(wsum = sum(weight, na.rm = TRUE)),
+      by = c("polity_code", "year")
     ]
-    reconciliation <- merge(
-      sy[, .(polity_code, year, target_arable = arable_ha)],
-      reconciliation,
-      by = c("polity_code", "year"),
-      all.x = TRUE
-    )
-    reconciliation[,
-      tolerance := pmax(1e-8, abs(target_arable) * 1e-10)
+    ws_idx <- w_sum_dt[w_sum_in, on = c("polity_code", "year"), which = TRUE]
+    wsum_row <- w_sum_dt[["wsum"]][ws_idx]
+    added <- data.table::fifelse(wsum_row > 0, fal_row * w_vec / wsum_row, 0)
+    impact_ar <- phys_scaled + added
+
+    rec_in <- data.table::setDT(list(
+      polity_code = arable[["polity_code"]],
+      year = arable[["year"]],
+      impact_u = impact_ar
+    ))
+    rec <- rec_in[,
+      list(actual_arable = sum(impact_u)),
+      by = c("polity_code", "year")
     ]
-    failed <- reconciliation[
-      is.na(actual_arable) |
-        !is.finite(actual_arable) |
-        abs(actual_arable - target_arable) > tolerance
+    rec <- rec[
+      s_arable[, c("polity_code", "year", "arable_ha"), with = FALSE],
+      on = c("polity_code", "year")
     ]
-    if (nrow(failed) > 0L) {
-      failed_polities <- paste(failed$polity_code, collapse = ", ")
+    act <- rec[["actual_arable"]]
+    tgt <- rec[["arable_ha"]]
+    tol <- pmax(1e-8, abs(tgt) * 1e-10)
+    fail_idx <- which(is.na(act) | !is.finite(act) | abs(act - tgt) > tol)
+    if (length(fail_idx) > 0L) {
+      failed <- rec[fail_idx]
+      first_yr <- min(failed[["year"]])
+      failed_polities <- paste(
+        failed[["polity_code"]][failed[["year"]] == first_yr],
+        collapse = ", "
+      )
       cli::cli_abort(
         "Arable totals do not reconcile for polities: {.val {failed_polities}}."
       )
     }
 
-    arable_out[[length(arable_out) + 1L]] <- attributed[, .(
-      year,
-      polity_code,
-      item_cbs_code,
-      impact_u = physical_ha
-    )]
+    arable_out <- data.table::data.table(
+      year = arable[["year"]],
+      polity_code = arable[["polity_code"]],
+      item_cbs_code = arable[["item_cbs_code"]],
+      impact_u = impact_ar
+    )
   }
-  arable_out <- data.table::rbindlist(arable_out)
 
   # --- perennial: scale to FAO Permanent crops, preserving within-group pattern.
-  s_peren <- peren[,
-    .(base_peren = sum(physical_ha)),
-    by = .(polity_code, year)
-  ]
-  s_peren <- merge(
-    s_peren,
-    ap[, .(polity_code, year, permanent_ha)],
-    by = c("polity_code", "year"),
-    all.x = TRUE
-  )
-  peren <- merge(peren, s_peren, by = c("polity_code", "year"), all.x = TRUE)
-  peren[,
-    impact_u := data.table::fifelse(
-      !is.na(permanent_ha) & base_peren > 0,
-      physical_ha * permanent_ha / base_peren,
-      physical_ha
+  if (nrow(peren) == 0L) {
+    peren_out <- data.table::data.table(
+      year = integer(0L),
+      polity_code = character(0L),
+      item_cbs_code = integer(0L),
+      impact_u = numeric(0L)
     )
-  ]
+  } else {
+    s_peren <- peren[,
+      list(base_peren = sum(physical_ha)),
+      by = c("polity_code", "year")
+    ]
+    ap_pe <- ap[, c("polity_code", "year", "permanent_ha"), with = FALSE]
+    s_peren <- ap_pe[s_peren, on = c("polity_code", "year")]
+    sp_idx <- s_peren[peren, on = c("polity_code", "year"), which = TRUE]
+    perm_t <- s_peren[["permanent_ha"]][sp_idx]
+    base_p <- s_peren[["base_peren"]][sp_idx]
+    phys_p <- peren[["physical_ha"]]
+    impact_pe <- data.table::fifelse(
+      !is.na(perm_t) & base_p > 0,
+      phys_p * perm_t / base_p,
+      phys_p
+    )
 
-  if (nrow(peren) > 0L) {
-    perennial_reconciliation <- peren[,
-      .(
-        actual_permanent = sum(impact_u),
-        target_permanent = permanent_ha[[1L]]
-      ),
-      by = .(polity_code, year)
+    rec_p_in <- data.table::setDT(list(
+      polity_code = peren[["polity_code"]],
+      year = peren[["year"]],
+      impact_u = impact_pe
+    ))
+    rec_p <- rec_p_in[,
+      list(actual_permanent = sum(impact_u)),
+      by = c("polity_code", "year")
     ]
-    perennial_reconciliation[,
-      tolerance := pmax(1e-8, abs(target_permanent) * 1e-10)
+    rec_p <- s_peren[, c("polity_code", "year", "permanent_ha"), with = FALSE][
+      rec_p,
+      on = c("polity_code", "year")
     ]
-    failed_perennial <- perennial_reconciliation[
-      !is.na(target_permanent) &
-        (!is.finite(actual_permanent) |
-          abs(actual_permanent - target_permanent) > tolerance)
-    ]
-    if (nrow(failed_perennial) > 0L) {
-      failed_polities <- paste(failed_perennial$polity_code, collapse = ", ")
+    act_p <- rec_p[["actual_permanent"]]
+    tgt_p <- rec_p[["permanent_ha"]]
+    tol_p <- pmax(1e-8, abs(tgt_p) * 1e-10)
+    fail_p <- which(
+      !is.na(tgt_p) & (!is.finite(act_p) | abs(act_p - tgt_p) > tol_p)
+    )
+    if (length(fail_p) > 0L) {
+      failed_polities <- paste(
+        rec_p[["polity_code"]][fail_p],
+        collapse = ", "
+      )
       cli::cli_abort(
         "Permanent-crop totals do not reconcile for polities: {.val {failed_polities}}."
       )
     }
+    peren_out <- data.table::data.table(
+      year = peren[["year"]],
+      polity_code = peren[["polity_code"]],
+      item_cbs_code = peren[["item_cbs_code"]],
+      impact_u = impact_pe
+    )
   }
 
   data.table::rbindlist(
-    list(
-      arable_out,
-      peren[, .(year, polity_code, item_cbs_code, impact_u)],
-      resolved$unallocated
-    ),
+    list(arable_out, peren_out, resolved$unallocated),
     use.names = TRUE
   )
 }
@@ -2777,28 +3052,49 @@ check_arable_composition <- function(
 # stake. `support` is keyed on the crop panel, so a polity-year with no crop
 # rows at all never reaches the reconciliation and is not reported here.
 .unsupported_targets <- function(base, ap) {
-  support <- base[,
-    .(
-      arable_rows = sum(kind == "arable"),
-      perennial_base = sum(physical_ha[kind == "perennial"])
-    ),
-    by = .(polity_code, year)
-  ]
-  support <- merge(
-    support,
-    ap[, .(polity_code, year, arable_ha, permanent_ha)],
+  if (nrow(base) == 0L) {
+    return(data.table::data.table(
+      polity_code = character(0L),
+      year = integer(0L),
+      kind = character(0L),
+      ha = numeric(0L)
+    ))
+  }
+  is_ar <- base[["kind"]] == "arable"
+  is_pe <- base[["kind"]] == "perennial"
+  work <- data.table::setDT(list(
+    polity_code = base[["polity_code"]],
+    year = base[["year"]],
+    arable_rows = as.integer(is_ar),
+    perennial_base = data.table::fifelse(is_pe, base[["physical_ha"]], 0)
+  ))
+  support <- work[,
+    lapply(.SD, sum),
     by = c("polity_code", "year"),
-    all.x = TRUE
-  )
+    .SDcols = c("arable_rows", "perennial_base")
+  ]
+  ap_sub <- ap[,
+    c("polity_code", "year", "arable_ha", "permanent_ha"),
+    with = FALSE
+  ]
+  support <- ap_sub[support, on = c("polity_code", "year")]
+  ar_ha <- support[["arable_ha"]]
+  pe_ha <- support[["permanent_ha"]]
+  bad_ar <- which(!is.na(ar_ha) & ar_ha > 0 & support[["arable_rows"]] == 0L)
+  bad_pe <- which(!is.na(pe_ha) & pe_ha > 0 & support[["perennial_base"]] <= 0)
   data.table::rbindlist(list(
-    support[
-      !is.na(arable_ha) & arable_ha > 0 & arable_rows == 0L,
-      .(polity_code, year, kind = "arable", ha = arable_ha)
-    ],
-    support[
-      !is.na(permanent_ha) & permanent_ha > 0 & perennial_base <= 0,
-      .(polity_code, year, kind = "perennial", ha = permanent_ha)
-    ]
+    data.table::data.table(
+      polity_code = support[["polity_code"]][bad_ar],
+      year = support[["year"]][bad_ar],
+      kind = rep.int("arable", length(bad_ar)),
+      ha = ar_ha[bad_ar]
+    ),
+    data.table::data.table(
+      polity_code = support[["polity_code"]][bad_pe],
+      year = support[["year"]][bad_pe],
+      kind = rep.int("perennial", length(bad_pe)),
+      ha = pe_ha[bad_pe]
+    )
   ))
 }
 
