@@ -460,3 +460,525 @@ testthat::test_that("polity grid validates domain_land_area_ha and zero cells", 
   zero_out <- whep:::.polity_grid_year_aware(zero_sup)
   testthat::expect_equal(nrow(zero_out), 0L)
 })
+
+testthat::test_that("polity grid conserves shares across multi-cell epochs, half-open bounds, and idempotency", {
+  sup <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~start_year, ~end_year, ~cell_area_ha, ~land_area_ha,
+    0.25, 0.25, "AAA-1900-1950",       1900L,     1950L,           100,            25,
+    0.25, 0.25, "BBB-1900-1950",       1900L,     1950L,           100,            75,
+    0.25, 0.25, "CCC-1950-1951",       1950L,     1951L,           100,            60,
+    0.25, 0.25, "DDD-1950-1951",       1950L,     1951L,           100,             0,
+    1.25, 1.25, "EEE-1900-1950",       1900L,     1950L,           200,             0,
+    2.25, 2.25, "FFF-1900-1950",       1900L,     1950L,           200,           120
+  )
+
+  # Partial-zero cells drop cell (1.25,1.25) while keeping zero-land sibling DDD
+  grid <- whep:::.polity_grid_year_aware(sup)
+  testthat::expect_identical(nrow(grid), 5L)
+  testthat::expect_false("EEE-1900-1950" %in% grid$polity_code)
+  testthat::expect_true("DDD-1950-1951" %in% grid$polity_code)
+  testthat::expect_equal(
+    grid$cell_area_frac[grid$polity_code == "DDD-1950-1951"],
+    0
+  )
+  testthat::expect_equal(
+    grid$cell_area_frac[grid$polity_code == "CCC-1950-1951"],
+    1
+  )
+  grp_sums <- grid |>
+    dplyr::summarise(
+      tot = sum(.data$cell_area_frac),
+      .by = c("lon", "lat", "start_year", "end_year")
+    )
+  testthat::expect_equal(
+    grp_sums$tot,
+    rep(1, nrow(grp_sums)),
+    tolerance = 1e-12
+  )
+  testthat::expect_true(all(
+    grid$cell_area_frac >= 0 & grid$cell_area_frac <= 1
+  ))
+
+  # Idempotency: re-running .polity_grid_year_aware() on its output is identical
+  grid_again <- whep:::.polity_grid_year_aware(grid)
+  testthat::expect_identical(grid_again, grid)
+
+  # Half-open [start_year, end_year) exact boundary sweep on single-year epoch
+  one_yr <- tibble::tribble(
+    ~lon, ~lat, ~polity_code,    ~start_year, ~end_year, ~cell_area_ha, ~land_area_ha,
+    0.25, 0.25, "ONE-2000-2001",       2000L,     2001L,           100,            80
+  )
+  testthat::expect_identical(
+    nrow(whep::read_level_country_grid(
+      support = one_yr,
+      reference_year = 1999L
+    )),
+    0L
+  )
+  g_2000 <- whep::read_level_country_grid(
+    support = one_yr,
+    reference_year = 2000L
+  )
+  testthat::expect_identical(nrow(g_2000), 1L)
+  testthat::expect_equal(g_2000$cell_area_frac, 1)
+  testthat::expect_identical(
+    nrow(whep::read_level_country_grid(
+      support = one_yr,
+      reference_year = 2001L
+    )),
+    0L
+  )
+
+  # With domain_land_area_ha: sum(cell_area_frac) == sum(land) / domain <= 1,
+  # and a cell with domain_land_area_ha == 0 & land == 0 drops without NaN
+  sup_dom <- tibble::tribble(
+    ~lon, ~lat, ~polity_code, ~start_year, ~end_year, ~cell_area_ha, ~land_area_ha, ~domain_land_area_ha,
+    0.25, 0.25, "AAA",              2000L,     2010L,           100,             0,                    0,
+    1.25, 1.25, "BBB",              2000L,     2010L,           100,            30,                   80,
+    1.25, 1.25, "CCC",              2000L,     2010L,           100,            40,                   80
+  )
+  g_dom <- whep:::.polity_grid_year_aware(sup_dom)
+  testthat::expect_identical(nrow(g_dom), 2L)
+  testthat::expect_equal(
+    g_dom$cell_area_frac,
+    c(30, 40) / 80,
+    tolerance = 1e-12
+  )
+  testthat::expect_lte(sum(g_dom$cell_area_frac), 1)
+  testthat::expect_false(any(is.nan(g_dom$cell_area_frac)))
+
+  if (requireNamespace("pointblank", quietly = TRUE)) {
+    pointblank::expect_col_exists(
+      grid,
+      c(
+        "lon",
+        "lat",
+        "polity_code",
+        "start_year",
+        "end_year",
+        "cell_area_ha",
+        "land_area_ha",
+        "cell_area_frac"
+      )
+    )
+    pointblank::expect_col_vals_between(grid, "cell_area_frac", 0, 1)
+    pointblank::expect_col_vals_not_null(grid, "polity_code")
+  }
+})
+
+testthat::test_that("default reader provenance gates, mode guards, and input validators abort cleanly", {
+  # Mocked default reader refuses missing domain_land_area_ha, NA or wrong method
+  base_sup <- .polity_grid_fixture()
+  for (bad_sup in list(
+    dplyr::mutate(base_sup, partition_method = "explicit_reporting_inventory"),
+    dplyr::mutate(
+      base_sup,
+      partition_method = c(
+        "explicit_reporting_inventory",
+        NA_character_,
+        "explicit_reporting_inventory"
+      ),
+      domain_land_area_ha = 100
+    ),
+    dplyr::mutate(
+      base_sup,
+      partition_method = "legacy_source_code",
+      domain_land_area_ha = 100
+    )
+  )) {
+    testthat::local_mocked_bindings(
+      read_polycell_support = function(...) bad_sup,
+      .package = "whep"
+    )
+    testthat::expect_error(
+      whep::read_level_country_grid(geographic_key = "polity"),
+      class = "whep_reporting_uncertified"
+    )
+  }
+
+  # .read_polity_grid mode guards reject non-NULL containment and containers
+  testthat::expect_error(
+    whep:::.read_polity_grid(
+      base_sup,
+      reference_year = NULL,
+      options = list(
+        level = 0L,
+        vintage = "year_aware",
+        containment = tibble::tibble(),
+        containers = NULL,
+        active_polities = NULL
+      )
+    ),
+    class = "whep_polity_grid_mode"
+  )
+  testthat::expect_error(
+    whep:::.read_polity_grid(
+      base_sup,
+      reference_year = NULL,
+      options = list(
+        level = 0L,
+        vintage = "year_aware",
+        containment = NULL,
+        containers = "AAA-1900-1950",
+        active_polities = NULL
+      )
+    ),
+    class = "whep_polity_grid_mode"
+  )
+
+  # Missing required columns
+  req_cols <- c(
+    "lon",
+    "lat",
+    "polity_code",
+    "start_year",
+    "end_year",
+    "cell_area_ha",
+    "land_area_ha"
+  )
+  for (col in req_cols) {
+    testthat::expect_error(
+      whep:::.polity_grid_year_aware(dplyr::select(
+        base_sup,
+        -dplyr::all_of(col)
+      ))
+    )
+  }
+
+  # Invalid polity_code (non-character, blank, whitespace)
+  for (bad_id in list(c(1L, 2L, 3L), c("", "B", "C"), c("   ", "B", "C"))) {
+    s <- base_sup
+    s$polity_code <- bad_id
+    testthat::expect_error(
+      whep:::.polity_grid_year_aware(s),
+      class = "whep_polity_grid_identity"
+    )
+  }
+
+  # Invalid numeric / interval values -> whep_polity_grid_area
+  bad_cases <- list(
+    dplyr::mutate(base_sup, lon = c(NaN, 0.25, 0.25)),
+    dplyr::mutate(base_sup, lat = c(Inf, 0.25, 0.25)),
+    dplyr::mutate(base_sup, cell_area_ha = c(0, 100, 100)),
+    dplyr::mutate(base_sup, cell_area_ha = c(-10, 100, 100)),
+    dplyr::mutate(base_sup, land_area_ha = c(-1, 70, 100)),
+    dplyr::mutate(base_sup, land_area_ha = c(Inf, 70, 100)),
+    dplyr::mutate(base_sup, start_year = c(1950L, 1900L, 1950L)),
+    dplyr::mutate(base_sup, start_year = c(1960L, 1900L, 1950L))
+  )
+  for (bc in bad_cases) {
+    testthat::expect_error(
+      whep:::.polity_grid_year_aware(bc),
+      class = "whep_polity_grid_area"
+    )
+  }
+
+  # Inconsistent cell_area_ha inside one cell aborts even with active_polities
+  bad_cell <- base_sup
+  bad_cell$cell_area_ha[[1L]] <- 120
+  testthat::expect_error(
+    whep:::.polity_grid_year_aware(bad_cell),
+    class = "whep_polity_grid_overclaim"
+  )
+  testthat::expect_error(
+    whep:::.polity_grid_year_aware(
+      bad_cell,
+      active_polities = c("AAA-1900-1950", "BBB-1900-1950")
+    ),
+    class = "whep_polity_grid_overclaim"
+  )
+
+  # Invalid domain_land_area_ha values -> whep_reporting_denominator
+  for (bad_dom in list(NA_real_, Inf, -5, "bad")) {
+    sd <- base_sup
+    sd$domain_land_area_ha <- bad_dom
+    testthat::expect_error(
+      whep:::.polity_grid_year_aware(sd),
+      class = "whep_reporting_denominator"
+    )
+  }
+
+  # Invalid support_role values abort even when active_polities is supplied
+  for (bad_role in list(NA_character_, "bogus")) {
+    sr <- dplyr::mutate(base_sup, support_role = bad_role)
+    testthat::expect_error(
+      whep:::.polity_grid_year_aware(sr, active_polities = "AAA-1900-1950"),
+      class = "whep_polity_grid_role"
+    )
+  }
+
+  # Invalid active_polities -> whep_polity_grid_active; duplicates deduplicate
+  for (bad_act in list(123L, "", "   ", c("AAA-1900-1950", ""))) {
+    testthat::expect_error(
+      whep:::.polity_grid_year_aware(base_sup, active_polities = bad_act),
+      class = "whep_polity_grid_active"
+    )
+  }
+  dup_act <- whep:::.polity_grid_year_aware(
+    base_sup,
+    active_polities = c("AAA-1900-1950", "AAA-1900-1950")
+  )
+  testthat::expect_identical(dup_act$polity_code, "AAA-1900-1950")
+  testthat::expect_equal(dup_act$cell_area_frac, 1)
+})
+
+testthat::test_that("empty active matches, zero-land output, and dt inputs preserve restricted access", {
+  sup_r <- whep::whep_carry_access(
+    .polity_grid_fixture(),
+    tibble::tibble(data_access = "restricted")
+  )
+  # Attribute-only (no data_access column)
+  testthat::expect_false("data_access" %in% names(sup_r))
+
+  # Unmatched active_polities with and without reference_year keep restricted class
+  empty_null <- whep:::.polity_grid_year_aware(
+    sup_r,
+    active_polities = "NO-SUCH-POLITY"
+  )
+  empty_yr <- whep:::.polity_grid_year_aware(
+    sup_r,
+    active_polities = "NO-SUCH-POLITY",
+    reference_year = 1940L
+  )
+  for (emp in list(empty_null, empty_yr)) {
+    testthat::expect_identical(nrow(emp), 0L)
+    testthat::expect_s3_class(emp, "whep_restricted_tbl")
+    testthat::expect_identical(whep::whep_data_access(emp), "restricted")
+  }
+
+  # All-zero land output also preserves restricted provenance
+  zero_r <- whep::whep_carry_access(
+    dplyr::mutate(.polity_grid_fixture(), land_area_ha = 0),
+    tibble::tibble(data_access = "restricted")
+  )
+  out_zr <- whep:::.polity_grid_year_aware(zero_r)
+  testthat::expect_identical(nrow(out_zr), 0L)
+  testthat::expect_s3_class(out_zr, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(out_zr), "restricted")
+
+  # data.table with domain_land_area_ha + active_polities + reference_year
+  dt_sup <- data.table::as.data.table(
+    dplyr::mutate(.polity_grid_fixture(), domain_land_area_ha = 200)
+  )
+  snap_dt <- serialize(dt_sup, NULL)
+  out_dt <- whep::read_level_country_grid(
+    support = dt_sup,
+    reference_year = 1940L,
+    active_polities = c("AAA-1900-1950", "BBB-1900-1950")
+  )
+  testthat::expect_identical(serialize(dt_sup, NULL), snap_dt)
+  testthat::expect_null(attr(out_dt, ".internal.selfref"))
+  testthat::expect_equal(out_dt$cell_area_frac, c(30, 70) / 200)
+})
+
+testthat::test_that("containment graph, temporal edges, and active-support filters uphold invariants", {
+  # .clean_containment_edges handles invalid, empty, all-NA, partial-NA, undated
+  testthat::expect_null(whep:::.clean_containment_edges(list()))
+  testthat::expect_null(whep:::.clean_containment_edges(tibble::tibble()))
+  testthat::expect_null(whep:::.clean_containment_edges(tibble::tibble(
+    member_code = NA_character_,
+    container_code = "A"
+  )))
+  undated <- tibble::tribble(
+    ~container_code, ~member_code,
+    "A",             "B",
+    NA_character_,   "C"
+  )
+  cleaned <- whep:::.clean_containment_edges(undated)
+  testthat::expect_identical(cleaned$container_code, "A")
+  testthat::expect_identical(cleaned$member_code, "B")
+  testthat::expect_null(cleaned$start_year)
+
+  # Undated containment table fires regardless of year; <2 unique codes pass
+  testthat::expect_no_error(
+    whep:::.assert_no_containment_overlap(
+      c("A", "A", NA_character_),
+      containment = undated
+    )
+  )
+  testthat::expect_error(
+    whep:::.assert_no_containment_overlap(
+      c("A", "B"),
+      year = 2020L,
+      containment = undated
+    ),
+    class = "whep_error_containment_overlap"
+  )
+
+  # Exact half-open edge bounds [1950, 1980)
+  edge_yr <- tibble::tibble(
+    container_code = "P",
+    member_code = "C",
+    start_year = 1950L,
+    end_year = 1980L
+  )
+  testthat::expect_no_error(
+    whep:::.assert_no_containment_overlap(
+      c("P", "C"),
+      year = 1949L,
+      containment = edge_yr
+    )
+  )
+  testthat::expect_error(
+    whep:::.assert_no_containment_overlap(
+      c("P", "C"),
+      year = 1950L,
+      containment = edge_yr
+    ),
+    class = "whep_error_containment_overlap"
+  )
+  testthat::expect_error(
+    whep:::.assert_no_containment_overlap(
+      c("P", "C"),
+      year = 1979L,
+      containment = edge_yr
+    ),
+    class = "whep_error_containment_overlap"
+  )
+  testthat::expect_no_error(
+    whep:::.assert_no_containment_overlap(
+      c("P", "C"),
+      year = 1980L,
+      containment = edge_yr
+    )
+  )
+
+  # Cycles terminate cleanly, self-edges do not false-positive, diamonds dedupe
+  cyc_edges <- tibble::tribble(
+    ~container_code, ~member_code, ~start_year, ~end_year,
+    "A",             "B",                1900L,     2000L,
+    "B",             "A",                1900L,     2000L,
+    "S",             "S",                1900L,     2000L
+  )
+  err_cyc <- tryCatch(
+    whep:::.assert_no_containment_overlap(
+      c("A", "B"),
+      year = 1950L,
+      containment = cyc_edges
+    ),
+    whep_error_containment_overlap = identity
+  )
+  testthat::expect_s3_class(err_cyc, "whep_error_containment_overlap")
+  testthat::expect_identical(nrow(err_cyc$overlaps), 2L)
+  testthat::expect_no_error(
+    whep:::.assert_no_containment_overlap(
+      c("S", "X"),
+      year = 1950L,
+      containment = cyc_edges
+    )
+  )
+
+  diam_edges <- tibble::tribble(
+    ~container_code, ~member_code, ~start_year, ~end_year,
+    "TOP",           "L",                1900L,     2000L,
+    "TOP",           "R",                1900L,     2000L,
+    "L",             "BOT",              1900L,     2000L,
+    "R",             "BOT",              1900L,     2000L
+  )
+  err_diam <- tryCatch(
+    whep:::.assert_no_containment_overlap(
+      c("TOP", "BOT"),
+      year = 1950L,
+      containment = diam_edges
+    ),
+    whep_error_containment_overlap = identity
+  )
+  testthat::expect_identical(nrow(err_diam$overlaps), 1L)
+  testthat::expect_identical(err_diam$overlaps$container_code, "TOP")
+  testthat::expect_identical(err_diam$overlaps$member_code, "BOT")
+
+  # >10 overlapping pairs retains all 12 in err$overlaps while truncating display
+  many_edges <- tibble::tibble(
+    container_code = rep("ROOT", 12L),
+    member_code = sprintf("M%02d", seq_len(12L)),
+    start_year = 1900L,
+    end_year = 2000L
+  )
+  err_12 <- tryCatch(
+    whep:::.assert_no_containment_overlap(
+      c("ROOT", many_edges$member_code),
+      year = 1950L,
+      containment = many_edges
+    ),
+    whep_error_containment_overlap = identity
+  )
+  testthat::expect_identical(nrow(err_12$overlaps), 12L)
+
+  # .assert_support_containment: empty, missing col, year-keyed, undated, mid-span
+  testthat::expect_no_error(
+    whep:::.assert_support_containment(
+      tibble::tibble(polity_code = character()),
+      containment = edge_yr
+    )
+  )
+  testthat::expect_no_error(
+    whep:::.assert_support_containment(
+      tibble::tibble(x = 1L),
+      containment = edge_yr
+    )
+  )
+  sup_by_yr_ok <- tibble::tribble(
+    ~polity_code, ~year,
+    "P",          1949L,
+    "C",          1949L,
+    "P",          1950L,
+    "C",          1980L
+  )
+  testthat::expect_no_error(
+    whep:::.assert_support_containment(sup_by_yr_ok, containment = edge_yr)
+  )
+  sup_by_yr_bad <- dplyr::bind_rows(
+    sup_by_yr_ok,
+    tibble::tibble(polity_code = "C", year = 1950L)
+  )
+  testthat::expect_error(
+    whep:::.assert_support_containment(sup_by_yr_bad, containment = edge_yr),
+    class = "whep_error_containment_overlap"
+  )
+  testthat::expect_error(
+    whep:::.assert_support_containment(
+      tibble::tibble(polity_code = c("A", "B")),
+      containment = undated
+    ),
+    class = "whep_error_containment_overlap"
+  )
+  # Mid-span edge start (edge starts at 1950 inside support span [1900, 2000))
+  sup_span <- tibble::tribble(
+    ~polity_code, ~start_year, ~end_year,
+    "P",                1900L,     2000L,
+    "C",                1900L,     2000L
+  )
+  testthat::expect_error(
+    whep:::.assert_support_containment(sup_span, containment = edge_yr),
+    class = "whep_error_containment_overlap"
+  )
+
+  # .filter_active_support: NULL passthrough and multi-year vector check
+  testthat::expect_identical(
+    whep:::.filter_active_support(
+      sup_span,
+      active_polities = NULL,
+      containment = edge_yr
+    ),
+    sup_span
+  )
+  testthat::expect_error(
+    whep:::.filter_active_support(
+      sup_span,
+      active_polities = c("P", "C"),
+      year = c(1949L, 1950L),
+      containment = edge_yr
+    ),
+    class = "whep_error_containment_overlap"
+  )
+  no_pcol <- tibble::tibble(x = seq_len(2L))
+  testthat::expect_identical(
+    whep:::.filter_active_support(
+      no_pcol,
+      active_polities = c("P", "C"),
+      year = 1949L,
+      containment = edge_yr
+    ),
+    no_pcol
+  )
+})
