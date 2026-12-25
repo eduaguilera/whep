@@ -1064,8 +1064,9 @@ add_polity_code <- function(
       class = "whep_invalid_polity_key"
     )
   }
-  non_na <- x[!is.na(x)]
-  if (any(!nzchar(trimws(non_na)))) {
+  u <- unique(x)
+  u <- u[!is.na(u)]
+  if (length(u) > 0L && any(!nzchar(trimws(u)))) {
     cli::cli_abort(
       "Polity key column {.field {col}} must not contain empty strings.",
       class = "whep_invalid_polity_key"
