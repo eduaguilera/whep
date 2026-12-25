@@ -696,3 +696,363 @@ testthat::test_that("FishStat helpers preserve restricted provenance, empty tabl
   testthat::expect_equal(nrow(empty_cov), 0L)
   testthat::expect_null(attr(empty_cov, ".internal.selfref"))
 })
+
+# ---- Offline invariants & edge cases ----------------------------------------
+
+testthat::test_that("FishStat trade filters measures/flows and conserves import/export sums", {
+  raw <- tibble::tribble(
+    ~COUNTRY_REPORTER.UN_CODE, ~TRADE_FLOW.ALPHA_CODE, ~PERIOD, ~VALUE,
+    ~MEASURE,                  ~COMMODITY.FAO_CODE,
+    690L,                      "I",                    2010L,   10.5,
+    "Q_tpw",                   "034.1.1.1.10",
+    690L,                      "I",                    2010L,   4.5,
+    "Q_tpw",                   "034.1.1.1.20",
+    690L,                      "E",                    2010L,   7.25,
+    "Q_tpw",                   "034.1.1.1.10",
+    690L,                      "E",                    2010L,   0,
+    "Q_tpw",                   "034.1.1.1.20",
+    # Non-tonnes measures, non-I/E flows, and unmapped commodities drop out.
+    690L,                      "I",                    2010L,   999,
+    "V_usd",                   "034.1.1.1.10",
+    690L,                      "I",                    2010L,   888,
+    "Q_tlw",                   "034.1.1.1.10",
+    690L,                      "R",                    2010L,   777,
+    "Q_tpw",                   "034.1.1.1.10",
+    690L,                      NA_character_,          2010L,   666,
+    "Q_tpw",                   "034.1.1.1.10",
+    690L,                      "I",                    2010L,   555,
+    NA_character_,             "034.1.1.1.10",
+    690L,                      "I",                    2010L,   444,
+    "Q_tpw",                   "UNMAPPED"
+  )
+  commodities <- tibble::tribble(
+    ~Code,          ~ISSCAAP,
+    "034.1.1.1.10", 35L,
+    "034.1.1.1.20", 35L
+  )
+  pin <- whep:::.prepare_fishstat_trade(
+    raw,
+    commodities,
+    .fishstat_countries(),
+    .fishstat_bridge()
+  )
+
+  testthat::expect_identical(nrow(pin), 2L)
+  testthat::expect_identical(unique(pin$Unit), "tonnes")
+  testthat::expect_equal(
+    pin$Value[pin$Element == "Import quantity"],
+    15
+  )
+  testthat::expect_equal(
+    pin$Value[pin$Element == "Export quantity"],
+    7.25
+  )
+})
+
+testthat::test_that("FishStat item join rejects duplicate keys, deduplicates exact bridge rows, and propagates access", {
+  tr_base <- tibble::tibble(
+    COUNTRY_REPORTER.UN_CODE = 690L,
+    TRADE_FLOW.ALPHA_CODE = "I",
+    PERIOD = 2010L,
+    VALUE = 12,
+    MEASURE = "Q_tpw",
+    COMMODITY.FAO_CODE = "034.1"
+  )
+  cm_dup <- tibble::tibble(Code = c("034.1", "034.1"), ISSCAAP = c(35L, 36L))
+  br_two <- tibble::tibble(
+    isscaap_group = c(35L, 36L),
+    item_cbs_code = c(2763L, 2764L)
+  )
+  testthat::expect_error(
+    whep:::.fishstat_trade_items(tr_base, cm_dup, br_two),
+    class = "dplyr_error_join_relationship_many_to_one"
+  )
+
+  br_conflict <- tibble::tibble(
+    isscaap_group = c(35L, 35L),
+    item_cbs_code = c(2763L, 2764L)
+  )
+  cm_one <- tibble::tibble(Code = "034.1", ISSCAAP = 35L)
+  testthat::expect_error(
+    whep:::.fishstat_trade_items(tr_base, cm_one, br_conflict),
+    class = "dplyr_error_join_relationship_many_to_one"
+  )
+
+  # Identical duplicate bridge rows deduplicate cleanly.
+  br_exact_dup <- tibble::tibble(
+    isscaap_group = c(35L, 35L),
+    item_cbs_code = c(2763L, 2763L)
+  )
+  ok <- whep:::.fishstat_trade_items(tr_base, cm_one, br_exact_dup)
+  testthat::expect_identical(nrow(ok), 1L)
+  testthat::expect_identical(ok$item_cbs_code, 2763L)
+
+  # Integer commodity codes take the non-character match path cleanly.
+  tr_int <- dplyr::mutate(tr_base, COMMODITY.FAO_CODE = 3401L)
+  cm_int <- tibble::tibble(Code = 3401L, ISSCAAP = 35L)
+  ok_int <- whep:::.fishstat_trade_items(tr_int, cm_int, .fishstat_bridge())
+  testthat::expect_identical(nrow(ok_int), 1L)
+  testthat::expect_identical(ok_int$fao_code, 3401L)
+
+  # Restricted provenance propagates from commodities, bridge, or countries alone.
+  cm_res <- whep::whep_carry_access(
+    cm_one,
+    tibble::tibble(data_access = "restricted")
+  )
+  br_res <- whep::whep_carry_access(
+    .fishstat_bridge(),
+    tibble::tibble(data_access = "restricted")
+  )
+  ct_res <- whep::whep_carry_access(
+    .fishstat_countries(),
+    tibble::tibble(data_access = "restricted")
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(
+      whep:::.fishstat_trade_items(tr_base, cm_res, .fishstat_bridge())
+    ),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(
+      whep:::.fishstat_trade_items(tr_base, cm_one, br_res)
+    ),
+    "restricted"
+  )
+  pin_ct <- whep:::.prepare_fishstat_trade(
+    tr_base,
+    cm_one,
+    ct_res,
+    .fishstat_bridge()
+  )
+  testthat::expect_identical(whep::whep_data_access(pin_ct), "restricted")
+})
+
+testthat::test_that("FishStat handles all 3 overrides, warn_unresolved = FALSE, whitespace, and NA year", {
+  countries <- tibble::tribble(
+    ~UN_Code, ~Identifier, ~ISO3_Code, ~Name_En,
+    531L,     286L,        "  CUW ",   "Curacao",
+    728L,     290L,        " SSD ",    "South Sudan",
+    729L,     298L,        "SDN",      "Sudan",
+    231L,     238L,        "ETH",      "Ethiopia",
+    690L,     NA_integer_, "",         "  Seychelles  "
+  )
+  rows <- tibble::tribble(
+    ~COUNTRY_REPORTER.UN_CODE, ~TRADE_FLOW.ALPHA_CODE, ~PERIOD, ~VALUE,
+    531L,                      "I",                    2015L,   1,
+    728L,                      "I",                    2015L,   2,
+    729L,                      "E",                    2015L,   3,
+    231L,                      "I",                    1992L,   4,
+    690L,                      "I",                    2010L,   5
+  )
+
+  # warn_unresolved = FALSE suppresses diagnostic while keeping exact labels.
+  testthat::expect_no_warning(
+    pin_quiet <- whep:::.prepare_fishstat_trade(
+      .fishstat_trade_raw(rows),
+      .fishstat_commodities(),
+      countries,
+      .fishstat_bridge(),
+      warn_unresolved = FALSE
+    )
+  )
+  testthat::expect_equal(
+    pin_quiet$`Area Code`[pin_quiet$`Reporter Code` == "531"],
+    279L
+  )
+  testthat::expect_equal(
+    pin_quiet$`Area Code`[pin_quiet$`Reporter Code` == "728"],
+    277L
+  )
+  testthat::expect_equal(
+    pin_quiet$`Area Code`[pin_quiet$`Reporter Code` == "729"],
+    276L
+  )
+  # Known area outside its live span (ETH 238 in 1992) stays polity_not_live
+  # even with Name_En = "Ethiopia" present.
+  testthat::expect_identical(
+    .status_of(pin_quiet, "231", 1992L),
+    "polity_not_live"
+  )
+  # Blank-ISO3, NA-Identifier reporter resolves via trimmed Name_En.
+  testthat::expect_identical(.status_of(pin_quiet, "690", 2010L), "adopted")
+
+  # Missing Name_En column sets reporter_name = NA_character_ cleanly.
+  ct_no_name <- dplyr::select(countries, -"Name_En")
+  ra <- whep:::.fishstat_reporter_areas(ct_no_name, "531")
+  testthat::expect_true(is.na(ra$reporter_name))
+
+  # NA year with valid area_code leaves polity_code NA and polity_not_live.
+  na_yr <- tibble::tibble(
+    reporter_code = "690",
+    area_code = 196L,
+    year = NA_integer_,
+    value = 10,
+    flow = "I",
+    item_cbs_code = 2763L
+  )
+  res_na <- whep:::.fishstat_resolve_polities(na_yr)
+  testthat::expect_true(is.na(res_na$polity_code))
+  testthat::expect_identical(res_na$coverage_status, "polity_not_live")
+})
+
+testthat::test_that("inclusion and overlap guards enforce exact year boundaries and zero/NA rules", {
+  # Year boundaries: Mayotte (175, from 2011), Luxembourg (442, to 1999),
+  # Curacao (531, to 2010), South Sudan (728, to 2011), Anguilla (660, open).
+  ok_rows <- tibble::tribble(
+    ~reporter_code, ~year, ~value,
+    "175",          2010L, 5,
+    "442",          2000L, 5,
+    "531",          2011L, 5,
+    "728",          2012L, 5,
+    "660",          2010L, 0,
+    "492",          2010L, NA_real_
+  )
+  testthat::expect_no_error(whep:::.check_fishstat_inclusions(ok_rows))
+
+  bad_cases <- list(
+    tibble::tibble(reporter_code = "175", year = 2011L, value = 1),
+    tibble::tibble(reporter_code = "442", year = 1999L, value = 1),
+    tibble::tibble(reporter_code = "531", year = 2010L, value = 1),
+    tibble::tibble(reporter_code = "728", year = 2011L, value = -2),
+    tibble::tibble(reporter_code = "660", year = 1980L, value = 1),
+    tibble::tibble(reporter_code = "492", year = 2020L, value = 1)
+  )
+  for (case in bad_cases) {
+    testthat::expect_error(
+      whep:::.check_fishstat_inclusions(case),
+      class = "whep_fishstat_double_count"
+    )
+  }
+
+  # Same reporter with multiple rows, or two reporters in different years, or
+  # unadopted rows must not trigger false polity overlap.
+  ok_ov <- tibble::tribble(
+    ~reporter_code, ~polity_code,    ~year, ~value, ~coverage_status,
+    "690",          "SYC-1903-2025", 2010L, 10,     "adopted",
+    "690",          "SYC-1903-2025", 2010L, 20,     "adopted",
+    "691",          "SYC-1903-2025", 2011L, 5,      "adopted",
+    "691",          "SYC-1903-2025", 2010L, 5,      "polity_not_live"
+  )
+  testthat::expect_no_error(whep:::.check_fishstat_polity_overlap(ok_ov))
+})
+
+testthat::test_that("containment guard enforces half-open intervals, 3-hop intersections, exclusions, and cycle termination", {
+  # 3-hop chain A -> B -> C -> D with intersection [1980, 2005).
+  edges_3 <- tibble::tribble(
+    ~member_code, ~container_code, ~start_year, ~end_year,
+    "A-1900",     "B-1900",        1900L,       2010L,
+    "B-1900",     "C-1900",        1950L,       2020L,
+    "C-1900",     "D-1900",        1980L,       2005L
+  )
+  mk_pair <- function(yr) {
+    tibble::tribble(
+      ~reporter_code, ~polity_code, ~year, ~value, ~coverage_status,
+      "901",          "A-1900",     yr,    1,      "adopted",
+      "904",          "D-1900",     yr,    2,      "adopted"
+    )
+  }
+  testthat::expect_no_error(
+    whep:::.check_fishstat_containment(mk_pair(1979L), edges_3)
+  )
+  testthat::expect_error(
+    whep:::.check_fishstat_containment(mk_pair(1980L), edges_3),
+    class = "whep_fishstat_double_count"
+  )
+  testthat::expect_error(
+    whep:::.check_fishstat_containment(mk_pair(2004L), edges_3),
+    class = "whep_fishstat_double_count"
+  )
+  testthat::expect_no_error(
+    whep:::.check_fishstat_containment(mk_pair(2005L), edges_3)
+  )
+
+  # Empty containment table passes cleanly.
+  testthat::expect_no_error(
+    whep:::.check_fishstat_containment(mk_pair(2000L), edges_3[0L, ])
+  )
+
+  # All 3 FAO-excluded China pairs (HKG 344, MAC 446, TWN 158) are allowed.
+  excl_rows <- tibble::tribble(
+    ~reporter_code, ~polity_code,    ~year, ~value, ~coverage_status,
+    "344",          "HKG-1842-2025", 2010L, 1,      "adopted",
+    "446",          "MAC-1849-2025", 2010L, 2,      "adopted",
+    "158",          "TWN-1949-2025", 2010L, 3,      "adopted",
+    "156",          "CHN-1950-2025", 2010L, 9,      "adopted"
+  )
+  excl_edges <- tibble::tribble(
+    ~member_code,    ~container_code, ~start_year, ~end_year,
+    "HKG-1842-2025", "CHN-1950-2025", 1997L,       2025L,
+    "MAC-1849-2025", "CHN-1950-2025", 1999L,       2025L,
+    "TWN-1949-2025", "CHN-1950-2025", 1950L,       2025L
+  )
+  testthat::expect_no_error(
+    whep:::.check_fishstat_containment(excl_rows, excl_edges)
+  )
+
+  # Cyclic containment graph terminates without infinite loop or self-edges.
+  cyc <- tibble::tribble(
+    ~member_polity, ~container_polity, ~start_year, ~end_year,
+    "X",            "Y",               1900L,       2000L,
+    "Y",            "X",               1900L,       2000L
+  )
+  closed <- whep:::.fishstat_transitive_edges(cyc)
+  testthat::expect_identical(nrow(closed), 2L)
+  testthat::expect_true(all(closed$member_polity != closed$container_polity))
+})
+
+testthat::test_that("adopted-rows gate blocks unconverted candidates, keeps caller DT immutable, and coverage conserves totals", {
+  # Candidate markers must abort with whep_fishstat_unconverted.
+  for (marker in c("Artifact Type", "Weight Basis", "Source Measure")) {
+    cand <- .fishstat_coverage_pin()
+    cand[[marker]] <- "net_product_weight"
+    testthat::expect_error(
+      whep:::.fishstat_adopted_rows(cand),
+      class = "whep_fishstat_unconverted"
+    )
+  }
+
+  # Caller data.table is not mutated in place.
+  caller_dt <- data.table::rbindlist(list(
+    .fishstat_coverage_pin(),
+    data.table::data.table(
+      Year = 1977L,
+      `Reporter Code` = "583",
+      `Area Code` = 145L,
+      `Polity Code` = NA_character_,
+      `Coverage Status` = "polity_not_live",
+      `Item Code` = 2763L,
+      Element = "Import quantity",
+      Value = 4,
+      Unit = "tonnes"
+    )
+  ))
+  snap <- data.table::copy(caller_dt)
+  testthat::expect_warning(
+    out <- whep:::.fishstat_adopted_rows(caller_dt),
+    class = "whep_fishstat_unadopted"
+  )
+  testthat::expect_identical(caller_dt, snap)
+  testthat::expect_identical(nrow(out), 1L)
+
+  # All-held pin warns and returns 0-row table with expected columns.
+  all_held <- caller_dt[2L]
+  testthat::expect_warning(
+    out_zero <- whep:::.fishstat_adopted_rows(all_held),
+    class = "whep_fishstat_unadopted"
+  )
+  testthat::expect_identical(nrow(out_zero), 0L)
+  testthat::expect_true(all(
+    c("Year", "Area Code", "Value") %in% names(out_zero)
+  ))
+
+  # Coverage summary conserves tonnes & rows and sorts deterministically.
+  cov <- whep:::.fishstat_trade_coverage(caller_dt)
+  testthat::expect_equal(sum(cov$tonnes), sum(caller_dt$Value))
+  testthat::expect_identical(sum(cov$rows), nrow(caller_dt))
+  testthat::expect_true(all(cov$first_year <= cov$last_year))
+  testthat::expect_identical(
+    cov$`Coverage Status`,
+    c("adopted", "polity_not_live")
+  )
+})
