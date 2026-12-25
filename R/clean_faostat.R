@@ -45,14 +45,19 @@
 ) {
   force(df)
   cli::cli_progress_step("Flagging carry-forwards and spikes")
-  if (!data.table::is.data.table(df)) {
-    data.table::setDT(df)
+  df <- if (data.table::is.data.table(df)) {
+    data.table::copy(df)
   } else {
-    data.table::setalloccol(df)
+    data.table::as.data.table(df)
   }
   data.table::setkeyv(df, c(by, time_col))
 
   nn <- nrow(df)
+  if (nn == 0L) {
+    data.table::set(df, j = "qc_carry_forward", value = logical())
+    data.table::set(df, j = "qc_spike", value = logical())
+    return(df)
+  }
   val <- df[[value_col]]
   grp <- data.table::rleidv(df, cols = by)
 
@@ -67,7 +72,7 @@
 
   # Reverse cumsum within groups: count mismatches from i to end
   # Using nafill trick: set group starts to 0, reverse-cumsum
-  rev_idx <- nn:1L
+  rev_idx <- seq.int(nn, 1L, by = -1L)
   rev_differs <- differs[rev_idx]
   rev_grp <- grp[rev_idx]
   # Reset cumsum at group boundaries (in reversed order)
@@ -132,15 +137,20 @@
 ) {
   force(df)
   cli::cli_progress_step("Flagging fodder break")
-  if (!data.table::is.data.table(df)) {
-    data.table::setDT(df)
+  dt <- if (data.table::is.data.table(df)) {
+    data.table::copy(df)
+  } else {
+    data.table::as.data.table(df)
   }
-  df[,
-    qc_fodder_break := df[[item_col]] %in%
-      .fodder_items &
-      year %in% c(1984L, 1985L)
-  ]
-  df
+  if (nrow(dt) == 0L) {
+    data.table::set(dt, j = "qc_fodder_break", value = logical())
+    return(dt)
+  }
+  flag <- dt[[item_col]] %in%
+    .fodder_items &
+    dt[["year"]] %in% c(1984L, 1985L)
+  data.table::set(dt, j = "qc_fodder_break", value = flag)
+  dt
 }
 
 #' Combine individual QC flags into a single semi-colon-separated string
