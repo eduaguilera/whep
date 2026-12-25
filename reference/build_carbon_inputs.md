@@ -144,7 +144,16 @@ assembled per the WHEP historical carbon-balance design.
   and stamps `method_regime_split = "no_ratio"`. `"abort"` aborts loudly
   (`whep_regime_ratio_uncovered`) naming the uncovered
   `(polity_code, item_prod_code, year, lon, lat)` keys. Ignored when
-  `regime = "area_split"` or `method = "none"`.
+  `regime = "area_split"` or `method = "none"`. `residue_anchor`: how
+  sugar cane (`156`) and oil palm fruit (`254`) residues are priced in
+  both the default
+  [`build_soil_carbon_inputs()`](https://eduaguilera.github.io/whep/reference/build_soil_carbon_inputs.md)
+  build and the regime split's per-part residue and root re-evaluation:
+  `"ensemble"` (default, keeps the existing ensemble unchanged) or
+  `"cbs_anchored"` (uses the commodity-balance field-measurement anchors
+  of
+  [`get_primary_residues()`](https://eduaguilera.github.io/whep/reference/get_primary_residues.md);
+  whep#1653). Recorded on cropland rows in `method_residue_anchor`.
 
   **Inputs the default needs.** Unless `data$regime_ratio` and
   `data$regime_production` are supplied, `"yield_split"` builds the
@@ -306,13 +315,13 @@ assembled per the WHEP historical carbon-balance design.
 A tibble keyed by `(lon, lat, area_code, year, land_use)` at `"grid"`
 resolution (or `(area_code, year, land_use)` at `"polity"`), with
 `c_input_mgc_ha_yr`, `humified_fraction`, `method_c_input`, and
-`method_unspatialized`, `method_input_cn`, `method_crop_weights` and
-`method_manure_placement` (all `NA` on the grassland and natural
-classes, which are neither spatialized from polity-crop totals nor
-collapsed from crops), for `land_use` in `"cropland"`, `"grassland"` and
-`"natural"`, plus the polity columns below. Cropland groups also carry
-the regime split, `NA` on the single `"cropland"` class and on grassland
-and natural:
+`method_unspatialized`, `method_input_cn`, `method_crop_weights`,
+`method_manure_placement` and `method_residue_anchor` (all `NA` on the
+grassland and natural classes, which are neither spatialized from
+polity-crop totals nor collapsed from crops), for `land_use` in
+`"cropland"`, `"grassland"` and `"natural"`, plus the polity columns
+below. Cropland groups also carry the regime split, `NA` on the single
+`"cropland"` class and on grassland and natural:
 
 - `method_regime`: the `crop_groups$regime` rule, `"yield_split"` or
   `"area_split"`.

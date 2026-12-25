@@ -71,7 +71,14 @@ build_nitrogen_balance(
   `"area_split"` (default, falls back to the area share and stamps
   `method_regime_split = "no_ratio"`) or `"abort"` (aborts with
   `whep_regime_ratio_uncovered` naming the uncovered keys; ignored when
-  `regime != "yield_split"`). The IPCC 2019 wet/dry methods read
+  `regime != "yield_split"`), and `residue_anchor`, how the regime
+  split's per-part residue and root re-evaluation prices sugar cane
+  (`156`) and oil palm fruit (`254`): `"ensemble"` (default, unchanged)
+  or `"cbs_anchored"` (matches the commodity-balance anchors in
+  [`calculate_crop_residues()`](https://eduaguilera.github.io/whep/reference/calculate_crop_residues.md);
+  whep#1653; match this to the anchor used to build `data$npp_n_input`
+  and `data$residue_destiny_input`, stamped in `method_residue_anchor`
+  when the regime split runs). The IPCC 2019 wet/dry methods read
   `moisture_regime` from the driver tables in `data`.
 
 - resolution:
@@ -321,12 +328,13 @@ residue terms were split, the rules of its production items joined by
 yield, with the model's irrigation terms), `"crop_density"` (the item's
 per-hectare values on the part's area: no part yield, or `"area_split"`)
 or `"yield_share"` (the production share, for shares supplied without
-production items), `NA` on a row with no residue term, plus the polity
-columns below. When the supplied `n_inputs` carry them, the
-`method_recycling_n`, `method_synthetic`, `method_deposition`,
-`method_deposition_scope`, `method_human_population`,
-`method_human_kgn_cap`, `method_unsupported`, `method_manure` and
-`method_unattributed` stamps from
+production items), `NA` on a row with no residue term, and
+`method_residue_anchor` (`"ensemble"` or `"cbs_anchored"`, when the
+regime split ran), plus the polity columns below. When the supplied
+`n_inputs` carry them, the `method_recycling_n`, `method_synthetic`,
+`method_deposition`, `method_deposition_scope`,
+`method_human_population`, `method_human_kgn_cap`, `method_unsupported`,
+`method_manure` and `method_unattributed` stamps from
 [`build_n_inputs()`](https://eduaguilera.github.io/whep/reference/build_n_inputs.md)
 are carried through as well, so a balance names the input conventions
 that produced it. Gains `reporting_polity_out_of_span` when

@@ -138,7 +138,8 @@ is inferred.</p>
 <span>  data <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span><span class="op">)</span>,</span>
 <span>  example <span class="op">=</span> <span class="cn">FALSE</span>,</span>
 <span>  manure_method <span class="op">=</span> <span class="cn">NULL</span>,</span>
-<span>  disposal_method <span class="op">=</span> <span class="cn">NULL</span></span>
+<span>  disposal_method <span class="op">=</span> <span class="cn">NULL</span>,</span>
+<span>  residual_fate_shares <span class="op">=</span> <span class="cn">NULL</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
 
@@ -371,15 +372,16 @@ Used only when <code>synthetic_method = "coello"</code>.</p></li>
 <li><p><code>method_unsupported</code>: the <code>method_unsupported</code> argument, supplied on
 <code>data</code> instead, so that <code><a href="build_nitrogen_balance.html">build_nitrogen_balance()</a></code> can select it by
 forwarding its own <code>data</code> list.</p></li>
-<li><p><code>gridded</code>, <code>resolution</code>, <code>methods</code>, <code>disposal_method</code>: forwarded to
-<code><a href="build_livestock_nutrient_flows.html">build_livestock_nutrient_flows()</a></code>. <code>resolution</code> is the manure engine's
-own axis, not this function's: it defaults to <code>"subnational"</code> at
-<code>resolution = "grid"</code> (cell-level nitrogen needs cell-level manure) and
-to <code>"national"</code> otherwise. A value supplied here is always honoured.
-<code>disposal_method</code> sets <code>methods$allocation$disposal_method</code> (default
-<code>"polity_room"</code>, matching soil carbon <code>#1703</code>; <code>"over_apply_local"</code>
-remains selectable) and is also how <code><a href="build_nitrogen_balance.html">build_nitrogen_balance()</a></code> forwards
-that choice.</p></li>
+<li><p><code>gridded</code>, <code>resolution</code>, <code>methods</code>, <code>disposal_method</code>,
+<code>residual_fate_shares</code>: forwarded to <code><a href="build_livestock_nutrient_flows.html">build_livestock_nutrient_flows()</a></code>.
+<code>resolution</code> is the manure engine's own axis, not this function's: it
+defaults to <code>"subnational"</code> at <code>resolution = "grid"</code> (cell-level
+nitrogen needs cell-level manure) and to <code>"national"</code> otherwise. A value
+supplied here is always honoured. <code>disposal_method</code> sets
+<code>methods$allocation$disposal_method</code> (default <code>"polity_room"</code>, matching
+soil carbon <code>#1703</code>; <code>"over_apply_local"</code> and <code>"split_fates"</code> remain
+selectable) and <code>residual_fate_shares</code> sets
+<code>methods$allocation$residual_fate_shares</code> for <code>"split_fates"</code>.</p></li>
 <li><p><code>residue_destiny_input</code>, <code>residue_destiny_method</code>,
 <code>residue_bedding_fraction</code>: the residue-destiny split
 <code><a href="build_nitrogen_balance.html">build_nitrogen_balance()</a></code> documents. The straw it beds is passed to
@@ -419,15 +421,30 @@ uses <code>data$manure_method %||% "livestock_intake"</code>.</p></dd>
 <dt id="arg-disposal-method">disposal_method<a class="anchor" aria-label="anchor" href="#arg-disposal-method"></a></dt>
 <dd><p>How post-transport residual manure above the
 cropland ceiling is placed when <code>manure_method = "livestock_intake"</code>
-(whep#1704). <code>"polity_room"</code> (default) matches
+(whep#1704, whep#391). <code>"polity_room"</code> (default) matches
 <code><a href="build_soil_carbon_inputs.html">build_soil_carbon_inputs()</a></code> (#1703) cell-for-cell: residual fills
 remaining cropland room under the ceiling elsewhere in the same polity
 before any polity-wide surplus spreads proportionally by cropland area,
 conserving 100% of polity N mass while eliminating trace-cropland
 density blow-ups. <code>"over_apply_local"</code> retains the legacy local
-over-application on the source cell for sensitivity comparison. When
-<code>NULL</code> (default), uses
+over-application on the source cell for sensitivity comparison.
+<code>"split_fates"</code> keeps post-transport residual on its local source cell
+and partitions it explicitly across <code>"cropland"</code>, <code>"grassland"</code>,
+<code>"forest_natural"</code>, and <code>"disposal"</code> via <code>residual_fate_shares</code>:
+<code>"Cropland"</code> and <code>"Grassland"</code> (CBS 3000) enter agricultural N inputs,
+while <code>"Forest_Natural"</code> and <code>"Disposal"</code> are strictly excluded from
+crop/agricultural N inputs and retained in the complete manure fate
+ledger (<code><a href="summarize_manure_fates.html">summarize_manure_fates()</a></code>). When <code>NULL</code> (default), uses
 <code>data$disposal_method %||% data$methods$allocation$disposal_method %||% "polity_room"</code>. Recorded in <code>method_manure_disposal</code>.</p></dd>
+
+
+<dt id="arg-residual-fate-shares">residual_fate_shares<a class="anchor" aria-label="anchor" href="#arg-residual-fate-shares"></a></dt>
+<dd><p>Named numeric vector of post-transport residual
+manure fate shares over <code>c("cropland", "grassland", "forest_natural", "disposal")</code> summing to 1 within <code>1e-9</code>. Required when
+<code>disposal_method = "split_fates"</code> (no default forest share is assumed
+without evidence) and rejected for other disposal methods. May also be
+supplied as <code>data$residual_fate_shares</code> or
+<code>data$methods$allocation$residual_fate_shares</code>.</p></dd>
 
 </dl></div>
     <div class="section level2">
@@ -451,8 +468,9 @@ over-application on the source cell for sensitivity comparison. When
 manure booked as solid for want of an engine split) and is <code>NA</code> for every
 other <code>fert_type</code>.
 <code>method_manure_disposal</code> records the manure allocation disposal rule
-(<code>"polity_room"</code> or <code>"over_apply_local"</code>, or an explicit engine override)
-on <code>livestock_intake</code> manure rows and is <code>NA</code> for every other row.
+(<code>"polity_room"</code>, <code>"over_apply_local"</code>, <code>"split_fates"</code>, or an explicit
+engine override) on <code>livestock_intake</code> manure rows and is <code>NA</code> for every
+other row.
 <code>method_crop_components</code> records the gridded synthetic/FAOSTAT-manure
 component-coverage treatment; other input streams carry <code>NA</code>.
 <code>excreta_cpp_share</code> is the share of an <code>"excreta"</code> row's N deposited by

@@ -21,7 +21,8 @@ build_io_model(
   method = c("mass", "value"),
   prices = NULL,
   trade_recovery = .cbs_trade_recovery_choices(),
-  stock_coverage = c("known_flows", "abort")
+  stock_coverage = c("known_flows", "abort"),
+  gap_reconciliation = c("none", "fabio", "processing_cap")
 )
 ```
 
@@ -54,11 +55,12 @@ build_io_model(
   [`get_wide_cbs()`](https://eduaguilera.github.io/whep/reference/get_wide_cbs.md)
   internally. Must have columns: `year`, `polity_code`, `item_cbs_code`,
   `production`, `export`, `stock_withdrawal`, `stock_addition`, plus
-  final demand columns (`food`, `other_uses`). `import` is read only
-  when `bilateral_trade` is `NULL`, by
+  final demand columns (`food`, `other_uses`). `import` is read when
+  `bilateral_trade` is `NULL` (by
   [`get_bilateral_trade()`](https://eduaguilera.github.io/whep/reference/get_bilateral_trade.md),
-  which balances the trade matrices against it. `year`, `polity_code`
-  and `item_cbs_code` must hold no `NA`, here and in `supply_use`: a row
+  which balances the trade matrices against it) or when
+  `gap_reconciliation` is not `"none"`. `year`, `polity_code` and
+  `item_cbs_code` must hold no `NA`, here and in `supply_use`: a row
   with a missing code cannot be placed in the model.
 
 - years:
@@ -114,6 +116,32 @@ build_io_model(
   returned in the `method_stock_coverage` column and the rows in the
   `unknown_stock_accounts` attribute.
 
+- gap_reconciliation:
+
+  How to handle negative physical supply-use gaps in `cbs` (keys where
+  total domestic physical uses exceed available physical supply
+  `production + import + stock_withdrawal - export`, leaving uses with
+  no physical origin; see `whep#1625`). One of:
+
+  - `"none"` (default): keep source uses unmodified, preserving
+    bit-for-bit parity with the unreconciled IO model.
+
+  - `"fabio"`: absorb negative physical gaps sequentially following
+    FABIO (`fineprint-global/fabio@66a9298`,
+    `R/03_1b_balance_cbs.R:384-468`) without turning any use
+    negative: (1) `stock_addition`, (2) `other_uses`, (3) `processing`,
+    then (4) remaining positive domestic uses (`food`, `feed`, `seed`,
+    `losses`, `tourist_consumption`, `processing_primary`)
+    proportionally. Reductions in `processing`, `seed` and `feed` are
+    propagated proportionally into the matching `supply_use` `use` rows.
+
+  - `"processing_cap"`: trim only `processing` overrun by
+    `min(deficit, processing)` (and scale matching `supply_use`
+    processing `use` rows), leaving all other uses untouched.
+
+  Non-deficit keys are untouched, and unobserved (`NA`) stock accounts
+  remain `NA`. Recorded in the `method_gap_reconciliation` column.
+
 ## Value
 
 A tibble with one row per year and list-columns:
@@ -125,6 +153,8 @@ A tibble with one row per year and list-columns:
 - `X`: Total output vector.
 
 - `method_stock_coverage`: the `stock_coverage` choice.
+
+- `method_gap_reconciliation`: the `gap_reconciliation` choice.
 
 - `labels`: Tibble mapping row/column indices to `polity_code`,
   `item_cbs_code`, and reporting polity metadata.
@@ -148,7 +178,8 @@ build_io_model(su, btd, cbs)
 #>   Year range: Inf--Inf.
 #>   Final demand columns: food, other_uses, and stock_addition.
 #> ✔ IO model complete.
-#> # A tibble: 0 × 7
-#> # ℹ 7 variables: year <int>, Z <list>, Y <list>, X <list>, labels <list>,
-#> #   fd_labels <list>, method_stock_coverage <chr>
+#> # A tibble: 0 × 8
+#> # ℹ 8 variables: year <int>, Z <list>, Y <list>, X <list>, labels <list>,
+#> #   fd_labels <list>, method_stock_coverage <chr>,
+#> #   method_gap_reconciliation <chr>
 ```

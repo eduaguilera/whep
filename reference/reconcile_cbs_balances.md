@@ -54,19 +54,37 @@ reconcile_cbs_balances(
     for elements without an explicit `<element>_sd` column (default
     `1e-3`).
 
-  - `mc_draws`: Non-negative integer Monte Carlo draws per row (default
-    `0L`). When positive, appends `<element>_sd_mc` columns.
+  - `mc_draws`: Non-negative integer Monte Carlo draws per row under
+    `mc_policy = "manual"` (default `0L`). When positive, appends
+    `<element>_sd_mc` columns.
+
+  - `mc_policy`: Truncation uncertainty policy: `"manual"` (default,
+    reproducing existing behavior byte-for-byte) or
+    `"auto_bound_active"` (opt-in; automatically triggers deterministic
+    seeded Monte Carlo draws of size `auto_mc_draws` only on rows where
+    `balance_bound_active` is `TRUE`, keeping fast closed-form GLS on
+    unconstrained rows without altering reconciled element values).
+
+  - `auto_mc_draws`: Integer `>= 2L` number of Monte Carlo draws run on
+    bound-active rows when `mc_policy = "auto_bound_active"` (default
+    `200L`).
 
   - `seed`: Optional scalar RNG seed scoped across the call with
     [`withr::with_preserve_seed()`](https://withr.r-lib.org/reference/with_seed.html)
-    (default `NULL`).
+    (default `NULL`; under `mc_policy = "auto_bound_active"`, defaults
+    to `2026L` when neither `seed` nor `mc_seed` is provided).
+
+  - `mc_seed`: Optional alias for `seed` (default `NULL`).
 
 ## Value
 
 A tibble matching `cbs` with reconciled element columns plus
 `balance_discrepancy`, `balance_residual`, `balance_bound_active`,
-`balance_feasible`, and `method_balance` (and `<element>_sd_mc` columns
-when `options$mc_draws > 0L`).
+`balance_feasible`, and `method_balance` (plus `<element>_sd_mc` columns
+when `options$mc_draws > 0L`; or `balance_mc_triggered`,
+`uncertainty_method`, `<element>_sd_post`, `<element>_sd_mc`,
+`<element>_q05`, and `<element>_q95` when
+`options$mc_policy = "auto_bound_active"`).
 
 ## Examples
 

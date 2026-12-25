@@ -102,19 +102,27 @@ with <code>grass_n_cap</code> (t N) or <code>grass_area_ha</code>. The grassland
 (<code>"area_x_receptivity"</code> default, or <code>"crop_n_demand"</code>), <code>cap_method</code>
 (<code>"potential_uptake"</code> default, <code>"realised_removal"</code>, or <code>"fixed_ceiling"</code>),
 <code>f_n_tolerance</code> (default 1.2, applied to the uptake-based caps),
-<code>fixed_ceiling_kg_ha</code> (default 170, EU Nitrates) and <code>disposal_method</code>
-(<code>"over_apply_local"</code> default, <code>"polity_room"</code>, <code>"unmanaged_disposal"</code>, or
-<code>"retain_unallocated"</code>). Under <code>"polity_room"</code>, subnational post-transport
-residual fills remaining cropland room within the same polity before
-spreading any polity-wide overflow proportionally by cropland area; at
-national resolution it matches <code>"over_apply_local"</code>.</p></dd>
+<code>fixed_ceiling_kg_ha</code> (default 170, EU Nitrates), <code>disposal_method</code>
+(<code>"over_apply_local"</code> default, <code>"polity_room"</code>, <code>"unmanaged_disposal"</code>,
+<code>"retain_unallocated"</code>, or <code>"split_fates"</code>), and <code>residual_fate_shares</code>
+(required when <code>disposal_method = "split_fates"</code>). Under <code>"polity_room"</code>,
+subnational post-transport residual fills remaining cropland room within
+the same polity before spreading any polity-wide overflow proportionally
+by cropland area; at national resolution it matches <code>"over_apply_local"</code>.
+Under <code>"split_fates"</code>, post-capacity residual manure stays on its local
+cell and is split explicitly across <code>"cropland"</code>, <code>"grassland"</code>,
+<code>"forest_natural"</code>, and <code>"disposal"</code> according to the caller-supplied
+named numeric vector <code>residual_fate_shares</code> (finite non-negative values
+summing to 1 within <code>1e-9</code>; no default forest/natural share is assumed
+without evidence; whep#391).</p></dd>
 
 </dl></div>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
     <p>A tibble with one row per allocation target: <code>year</code>, <code>territory</code>,
-<code>sub_territory</code>, <code>land_use</code> (<code>"Cropland"</code>/<code>"Grassland"</code>/<code>"Disposal"</code>/
-<code>"Unallocated"</code>), <code>crop</code>, <code>source_stream</code> (<code>"collected"</code>/<code>"grazing"</code>),
+<code>sub_territory</code>, <code>land_use</code> (<code>"Cropland"</code>/<code>"Grassland"</code>/
+<code>"Forest_Natural"</code>/<code>"Disposal"</code>/<code>"Unallocated"</code>), <code>crop</code>, <code>source_stream</code>
+(<code>"collected"</code>/<code>"grazing"</code>),
 <code>manure_type</code> (<code>"Excreta"</code>/<code>"Solid"</code>/<code>"Liquid"</code>, carried from <code>applied</code>
 when present; each allocated row's N/C/VS is split across the
 <code>manure_type</code>s in proportion to their share of the cell's collected N,

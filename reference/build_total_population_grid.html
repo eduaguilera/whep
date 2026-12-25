@@ -82,6 +82,8 @@ total population, so the level and the rate share one basis.</p>
 <span>  polity_validity <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"keep"</span>, <span class="st">"flag"</span>, <span class="st">"drop"</span><span class="op">)</span>,</span>
 <span>  hyde_dir <span class="op">=</span> <span class="cn">NULL</span>,</span>
 <span>  data <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/list.html" class="external-link">list</a></span><span class="op">(</span><span class="op">)</span>,</span>
+<span>  pop_source <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"wpp"</span>, <span class="st">"historical_panel"</span><span class="op">)</span>,</span>
+<span>  uncovered_polities <span class="op">=</span> <span class="fu"><a href="https://rdrr.io/r/base/c.html" class="external-link">c</a></span><span class="op">(</span><span class="st">"warn"</span>, <span class="st">"abort"</span><span class="op">)</span>,</span>
 <span>  example <span class="op">=</span> <span class="cn">FALSE</span></span>
 <span><span class="op">)</span></span></code></pre></div>
     </div>
@@ -92,8 +94,9 @@ total population, so the level and the rate share one basis.</p>
 
 <dl><dt id="arg-years">years<a class="anchor" aria-label="anchor" href="#arg-years"></a></dt>
 <dd><p>Integer vector of calendar years. Required. A year before the
-first HYDE snapshot, or one the WPP table does not carry (WPP 2024 starts
-in 1950), aborts with class <code>whep_total_population_uncovered</code>.</p></dd>
+first HYDE snapshot, or one the selected national population table does
+not carry (WPP 2024 starts in 1950; <code><a href="read_population.html">read_population()</a></code> starts in 1850),
+aborts with class <code>whep_total_population_uncovered</code>.</p></dd>
 
 
 <dt id="arg-polity-validity">polity_validity<a class="anchor" aria-label="anchor" href="#arg-polity-validity"></a></dt>
@@ -119,13 +122,34 @@ whose file names set the available snapshot years. Defaults to
 <dd><p>Named list of inputs: <code>cell_polity</code> (required; <code>lon</code>, <code>lat</code>,
 <code>polity_code</code> or legacy <code>area_code</code>, optional <code>polity_frac</code>), <code>wpp</code>
 (optional; <code>year</code>, <code>polity_code</code> or legacy <code>area_code</code>, <code>population</code>,
-bypassing <code><a href="read_wpp_population.html">read_wpp_population()</a></code>), <code>hyde</code> (optional; <code>lon</code>, <code>lat</code>,
+bypassing <code><a href="read_wpp_population.html">read_wpp_population()</a></code>), <code>population</code> (optional; <code>year</code>,
+<code>polity_code</code> or legacy <code>area_code</code>, <code>population</code>, bypassing
+<code><a href="read_population.html">read_population()</a></code> for years before 1950 when
+<code>pop_source = "historical_panel"</code>), <code>hyde</code> (optional; <code>lon</code>, <code>lat</code>,
 <code>year</code>, <code>popc</code> on the 0.5-degree grid, bypassing the HYDE archives; its
 years are the snapshot years) and <code>modern_cell_polity</code> (optional; modern
 polycell support – either flat <code>lon</code>, <code>lat</code>, <code>polity_code</code>/<code>area_code</code>,
 optional <code>polity_frac</code>, or an interval <code><a href="read_polycell_support.html">read_polycell_support()</a></code> table –
 used to place present-day WPP successors inside their own cells before
 relabelling onto historical unions in <code>cell_polity</code>).</p></dd>
+
+
+<dt id="arg-pop-source">pop_source<a class="anchor" aria-label="anchor" href="#arg-pop-source"></a></dt>
+<dd><p>National population level source: <code>"wpp"</code> (default, UN
+WPP 2024 from 1950 onward; aborts with <code>whep_total_population_uncovered</code>
+for years before 1950) or <code>"historical_panel"</code> (opt-in; uses
+<code><a href="read_population.html">read_population()</a></code> or <code>data$population</code> for years before 1950 and UN WPP
+for 1950 onward, keeping 1950+ values identical to <code>"wpp"</code> and stamping
+<code>method_population</code> per row).</p></dd>
+
+
+<dt id="arg-uncovered-polities">uncovered_polities<a class="anchor" aria-label="anchor" href="#arg-uncovered-polities"></a></dt>
+<dd><p>How to handle polities present in the national
+level without HYDE cells (<code>unplaced</code>) or in HYDE without a national level
+(<code>unmatched_hyde</code>, including the 1949-1950 polity-coverage step under
+<code>pop_source = "historical_panel"</code>): <code>"warn"</code> (default, warn and record in
+<code>coverage</code>) or <code>"abort"</code> (abort with class
+<code>whep_total_population_uncovered_polities</code>).</p></dd>
 
 
 <dt id="arg-example">example<a class="anchor" aria-label="anchor" href="#arg-example"></a></dt>
@@ -136,9 +160,10 @@ Defaults to <code>FALSE</code>.</p></dd>
     <div class="section level2">
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
     <p>A tibble with <code>lon</code>, <code>lat</code>, <code>polity_code</code> (or <code>area_code</code> for legacy
-callers), <code>year</code> and <code>population</code> (persons), one row per populated
-polycell-year, plus the polity columns below, and the <code>coverage</code> attribute
-described in Details.</p>
+callers), <code>year</code>, <code>population</code> (persons), and <code>method_population</code>
+(<code>"wpp"</code> or <code>"historical_panel"</code>), one row per populated polycell-year,
+plus the polity columns below, and the <code>coverage</code> attribute described in
+Details.</p>
     </div>
     <div class="section level2">
     <h2 id="details">Details<a class="anchor" aria-label="anchor" href="#details"></a></h2>
@@ -158,10 +183,12 @@ with a WPP total but no HYDE population, and one with HYDE population but no
 WPP total, are each reported in a warning and in the <code>coverage</code> attribute
 rather than dropped silently.</p>
 <p>The <code>coverage</code> attribute is a list recording what the numbers are:
-<code>population_basis</code> (<code>"total"</code>), <code>level_source</code>, <code>pattern_variable</code>
-(<code>"popc"</code>), the <code>exact</code>, <code>interpolated</code> and <code>held</code> years with <code>held_at</code>,
-the snapshots used, the per-year <code>plan</code>, and the <code>unplaced</code>,
-<code>unmatched_hyde</code>, <code>share_gaps</code> and <code>lineage_placed</code> tables.</p>
+<code>population_basis</code> (<code>"total"</code>), <code>pop_source</code>, <code>uncovered_polities</code>,
+<code>level_source</code>, <code>pattern_variable</code> (<code>"popc"</code>), the <code>exact</code>, <code>interpolated</code>
+and <code>held</code> years with <code>held_at</code>, the snapshots used, the per-year <code>plan</code>,
+<code>by_year_coverage</code>, <code>source_transition</code> (when a <code>"historical_panel"</code> run
+crosses the 1949-1950 source seam), and the <code>unplaced</code>, <code>unmatched_hyde</code>,
+<code>share_gaps</code> and <code>lineage_placed</code> tables.</p>
     </div>
     <div class="section level2">
     <h2 id="polity-columns">Polity columns<a class="anchor" aria-label="anchor" href="#polity-columns"></a></h2>
@@ -205,12 +232,12 @@ column.</p>
     <div class="section level2">
     <h2 id="ref-examples">Examples<a class="anchor" aria-label="anchor" href="#ref-examples"></a></h2>
     <div class="sourceCode"><pre class="sourceCode r"><code><span class="r-in"><span><span class="fu">build_total_population_grid</span><span class="op">(</span>example <span class="op">=</span> <span class="cn">TRUE</span><span class="op">)</span></span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 1 × 8</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># A tibble: 1 × 9</span></span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>    year polity_code   reporting_polity_code reporting_polity_name</span>
 <span class="r-out co"><span class="r-pr">#&gt;</span>   <span style="color: #949494; font-style: italic;">&lt;int&gt;</span> <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>         <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                 <span style="color: #949494; font-style: italic;">&lt;chr&gt;</span>                </span>
 <span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #BCBCBC;">1</span>  <span style="text-decoration: underline;">2</span>010 ESP-1800-2025 ESP-1800-2025         Spain                </span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 4 more variables: reporting_polity_has_geometry &lt;lgl&gt;, lon &lt;dbl&gt;,</span></span>
-<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   lat &lt;dbl&gt;, population &lt;dbl&gt;</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;"># ℹ 5 more variables: reporting_polity_has_geometry &lt;lgl&gt;, lon &lt;dbl&gt;,</span></span>
+<span class="r-out co"><span class="r-pr">#&gt;</span> <span style="color: #949494;">#   lat &lt;dbl&gt;, population &lt;dbl&gt;, method_population &lt;chr&gt;</span></span>
 </code></pre></div>
     </div>
   </main><aside class="col-md-3"><nav id="toc" aria-label="Table of contents"><h2>On this page</h2>

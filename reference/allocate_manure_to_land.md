@@ -55,32 +55,41 @@ allocate_manure_to_land(applied, gridded = list(), options = list())
   default, or `"crop_n_demand"`), `cap_method` (`"potential_uptake"`
   default, `"realised_removal"`, or `"fixed_ceiling"`), `f_n_tolerance`
   (default 1.2, applied to the uptake-based caps), `fixed_ceiling_kg_ha`
-  (default 170, EU Nitrates) and `disposal_method` (`"over_apply_local"`
-  default, `"polity_room"`, `"unmanaged_disposal"`, or
-  `"retain_unallocated"`). Under `"polity_room"`, subnational
+  (default 170, EU Nitrates), `disposal_method` (`"over_apply_local"`
+  default, `"polity_room"`, `"unmanaged_disposal"`,
+  `"retain_unallocated"`, or `"split_fates"`), and
+  `residual_fate_shares` (required when
+  `disposal_method = "split_fates"`). Under `"polity_room"`, subnational
   post-transport residual fills remaining cropland room within the same
   polity before spreading any polity-wide overflow proportionally by
   cropland area; at national resolution it matches `"over_apply_local"`.
+  Under `"split_fates"`, post-capacity residual manure stays on its
+  local cell and is split explicitly across `"cropland"`, `"grassland"`,
+  `"forest_natural"`, and `"disposal"` according to the caller-supplied
+  named numeric vector `residual_fate_shares` (finite non-negative
+  values summing to 1 within `1e-9`; no default forest/natural share is
+  assumed without evidence; whep#391).
 
 ## Value
 
 A tibble with one row per allocation target: `year`, `territory`,
-`sub_territory`, `land_use` (`"Cropland"`/`"Grassland"`/`"Disposal"`/
-`"Unallocated"`), `crop`, `source_stream` (`"collected"`/`"grazing"`),
-`manure_type` (`"Excreta"`/`"Solid"`/`"Liquid"`, carried from `applied`
-when present; each allocated row's N/C/VS is split across the
-`manure_type`s in proportion to their share of the cell's collected N,
-so the capacity-filling math itself stays pooled), `applied_n`,
-`applied_c`, `applied_vs`, `over_cap` and the `method_allocation`,
-`method_cap` and `disposal_method` provenance columns. The N split by
-`manure_type` is exact (mass-conserving per type); `applied_c` and
-`applied_vs` are split by the SAME N-proportional share, not by each
-`manure_type`'s own C:N/VS:N ratio, so a per-`manure_type` carbon or
-volatile-solids figure does not reflect that type's actual composition
-(e.g. solid vs. liquid manure have materially different C:N). Callers
-needing manure-type-specific carbon/VS (e.g. CH4 potential by system)
-should not rely on the `manure_type`-broken-out `applied_c`/
-`applied_vs` columns without accounting for this.
+`sub_territory`, `land_use` (`"Cropland"`/`"Grassland"`/
+`"Forest_Natural"`/`"Disposal"`/`"Unallocated"`), `crop`,
+`source_stream` (`"collected"`/`"grazing"`), `manure_type`
+(`"Excreta"`/`"Solid"`/`"Liquid"`, carried from `applied` when present;
+each allocated row's N/C/VS is split across the `manure_type`s in
+proportion to their share of the cell's collected N, so the
+capacity-filling math itself stays pooled), `applied_n`, `applied_c`,
+`applied_vs`, `over_cap` and the `method_allocation`, `method_cap` and
+`disposal_method` provenance columns. The N split by `manure_type` is
+exact (mass-conserving per type); `applied_c` and `applied_vs` are split
+by the SAME N-proportional share, not by each `manure_type`'s own
+C:N/VS:N ratio, so a per-`manure_type` carbon or volatile-solids figure
+does not reflect that type's actual composition (e.g. solid vs. liquid
+manure have materially different C:N). Callers needing
+manure-type-specific carbon/VS (e.g. CH4 potential by system) should not
+rely on the `manure_type`-broken-out `applied_c`/ `applied_vs` columns
+without accounting for this.
 
 ## Examples
 

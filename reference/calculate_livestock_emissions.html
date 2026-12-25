@@ -306,6 +306,20 @@ herd rather than silently covering fewer animals than Tier 1.</p></li>
 whep#1028, with a warning naming them. Kept so a ruminant-only Tier 2
 figure stays reproducible.</p></li>
 <li><p><code>"abort"</code>: any such species aborts, naming it.</p></li>
+</ul><p><code>camelid_mapping</code> selects how non-camel camelid items (<code>"Camelids, other"</code>,
+FAOSTAT item <code>1157</code> — llamas and alpacas) are mapped to <code>species_gen</code>
+(whep#1935):</p><ul><li><p><code>"legacy_camels"</code> (default): reproduces the historical mapping onto
+<code>"Camels"</code> (217 kg typical animal mass in IPCC Table 10A.5) so default
+published values stay unchanged under Policy 18, while warning once
+(<code>whep_camelid_borrowed_camels</code>) and stamping <code>camelid_borrowed_camels</code>
+in the <code>method_*</code> column on affected rows so the borrowing is no longer
+silent.</p></li>
+<li><p><code>"distinct"</code>: maps <code>"Camelids, other"</code> onto <code>"Camelids, other"</code> instead
+of <code>"Camels"</code>. Because IPCC Table 10.19 / 10A.5 publishes no Tier 1
+nitrogen excretion rate for other camelids, Tier 1 manure N2O aborts
+with class <code>whep_missing_nex</code> just like any other uncovered category.
+See <code><a href="get_typical_animal_mass.html">get_typical_animal_mass()</a></code> for the IPCC 2019 Table 10.10 (p. 10.38)
+65 kg liveweight for llamas and alpacas.</p></li>
 </ul></dd>
 
 </dl></div>

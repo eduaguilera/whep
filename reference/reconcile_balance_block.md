@@ -53,12 +53,28 @@ reconcile_balance_block(x0, sd, g, rhs = 0, options = list())
 
   - `mc_draws`: Non-negative integer number of Monte Carlo prior draws
     propagated through the exact bounded solver to compute empirical
-    `sd_mc`, `q05`, and `q95` (default `0L`).
+    `sd_mc`, `q05`, and `q95` when `mc_policy = "manual"` (default
+    `0L`).
+
+  - `mc_policy`: Truncation uncertainty policy: `"manual"` (default,
+    reproducing closed-form active-set GLS when `mc_draws = 0L` or
+    running `mc_draws` draws on every block) or `"auto_bound_active"`
+    (opt-in; automatically triggers deterministic seeded Monte Carlo
+    draws of size `auto_mc_draws` only when `any(bound_active)` is
+    `TRUE`, keeping fast closed-form GLS on unconstrained blocks without
+    altering `value`).
+
+  - `auto_mc_draws`: Integer `>= 2L` number of Monte Carlo draws used
+    when `mc_policy = "auto_bound_active"` triggers on a bound-active
+    block (default `200L`).
 
   - `seed`: Optional scalar RNG seed for reproducible Monte Carlo draws,
     scoped with
     [`withr::with_preserve_seed()`](https://withr.r-lib.org/reference/with_seed.html)
-    (default `NULL`).
+    (default `NULL`; under `mc_policy = "auto_bound_active"`, defaults
+    to `2026L` when neither `seed` nor `mc_seed` is provided).
+
+  - `mc_seed`: Optional alias for `seed` (default `NULL`).
 
 ## Value
 
@@ -66,7 +82,11 @@ A list of class `"whep_balance_fit"` with components:
 
 - `elements`: A tibble with columns `index`, `x0`, `value`,
   `adjustment`, `sd_prior`, `sd_post`, and `bound_active`, plus `sd_mc`,
-  `q05`, and `q95` when `options$mc_draws > 0L`.
+  `q05`, and `q95` when `options$mc_draws > 0L`. Under
+  `options$mc_policy = "auto_bound_active"`, also includes
+  `sd_post_gls`, `sd_mc`, `q05`, `q95`, `mc_triggered`, and
+  `uncertainty_method`, with `sd_post` set to `sd_mc` on triggered
+  bound-active blocks and closed-form GLS on unconstrained blocks.
 
 - `discrepancy`: Numeric scalar statistical discrepancy (`0` when
   `discrepancy_sd` is `NULL`).
@@ -78,6 +98,9 @@ A list of class `"whep_balance_fit"` with components:
   `sum(g * value) - discrepancy - rhs`.
 
 - `lambda`: Numeric scalar dual multiplier (`NA_real_` if infeasible).
+
+- `mc_triggered`, `uncertainty_method`, `mc_draws_used`: Provenance
+  fields appended when `options$mc_policy = "auto_bound_active"`.
 
 ## Examples
 

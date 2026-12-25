@@ -54,7 +54,8 @@ build_n_inputs(
   data = list(),
   example = FALSE,
   manure_method = NULL,
-  disposal_method = NULL
+  disposal_method = NULL,
+  residual_fate_shares = NULL
 )
 ```
 
@@ -352,17 +353,17 @@ build_n_inputs(
     [`build_nitrogen_balance()`](https://eduaguilera.github.io/whep/reference/build_nitrogen_balance.md)
     can select it by forwarding its own `data` list.
 
-  - `gridded`, `resolution`, `methods`, `disposal_method`: forwarded to
+  - `gridded`, `resolution`, `methods`, `disposal_method`,
+    `residual_fate_shares`: forwarded to
     [`build_livestock_nutrient_flows()`](https://eduaguilera.github.io/whep/reference/build_livestock_nutrient_flows.md).
     `resolution` is the manure engine's own axis, not this function's:
     it defaults to `"subnational"` at `resolution = "grid"` (cell-level
     nitrogen needs cell-level manure) and to `"national"` otherwise. A
     value supplied here is always honoured. `disposal_method` sets
     `methods$allocation$disposal_method` (default `"polity_room"`,
-    matching soil carbon `#1703`; `"over_apply_local"` remains
-    selectable) and is also how
-    [`build_nitrogen_balance()`](https://eduaguilera.github.io/whep/reference/build_nitrogen_balance.md)
-    forwards that choice.
+    matching soil carbon `#1703`; `"over_apply_local"` and
+    `"split_fates"` remain selectable) and `residual_fate_shares` sets
+    `methods$allocation$residual_fate_shares` for `"split_fates"`.
 
   - `residue_destiny_input`, `residue_destiny_method`,
     `residue_bedding_fraction`: the residue-destiny split
@@ -408,17 +409,36 @@ build_n_inputs(
 - disposal_method:
 
   How post-transport residual manure above the cropland ceiling is
-  placed when `manure_method = "livestock_intake"` (whep#1704).
-  `"polity_room"` (default) matches
+  placed when `manure_method = "livestock_intake"` (whep#1704,
+  whep#391). `"polity_room"` (default) matches
   [`build_soil_carbon_inputs()`](https://eduaguilera.github.io/whep/reference/build_soil_carbon_inputs.md)
   (#1703) cell-for-cell: residual fills remaining cropland room under
   the ceiling elsewhere in the same polity before any polity-wide
   surplus spreads proportionally by cropland area, conserving 100% of
   polity N mass while eliminating trace-cropland density blow-ups.
   `"over_apply_local"` retains the legacy local over-application on the
-  source cell for sensitivity comparison. When `NULL` (default), uses
+  source cell for sensitivity comparison. `"split_fates"` keeps
+  post-transport residual on its local source cell and partitions it
+  explicitly across `"cropland"`, `"grassland"`, `"forest_natural"`, and
+  `"disposal"` via `residual_fate_shares`: `"Cropland"` and
+  `"Grassland"` (CBS 3000) enter agricultural N inputs, while
+  `"Forest_Natural"` and `"Disposal"` are strictly excluded from
+  crop/agricultural N inputs and retained in the complete manure fate
+  ledger
+  ([`summarize_manure_fates()`](https://eduaguilera.github.io/whep/reference/summarize_manure_fates.md)).
+  When `NULL` (default), uses
   `data$disposal_method %||% data$methods$allocation$disposal_method %||% "polity_room"`.
   Recorded in `method_manure_disposal`.
+
+- residual_fate_shares:
+
+  Named numeric vector of post-transport residual manure fate shares
+  over `c("cropland", "grassland", "forest_natural", "disposal")`
+  summing to 1 within `1e-9`. Required when
+  `disposal_method = "split_fates"` (no default forest share is assumed
+  without evidence) and rejected for other disposal methods. May also be
+  supplied as `data$residual_fate_shares` or
+  `data$methods$allocation$residual_fate_shares`.
 
 ## Value
 
@@ -439,9 +459,9 @@ the three manure terms (`"livestock_intake"`, `"faostat"`, or
 `"faostat_all_solid"` on applied manure booked as solid for want of an
 engine split) and is `NA` for every other `fert_type`.
 `method_manure_disposal` records the manure allocation disposal rule
-(`"polity_room"` or `"over_apply_local"`, or an explicit engine
-override) on `livestock_intake` manure rows and is `NA` for every other
-row. `method_crop_components` records the gridded
+(`"polity_room"`, `"over_apply_local"`, `"split_fates"`, or an explicit
+engine override) on `livestock_intake` manure rows and is `NA` for every
+other row. `method_crop_components` records the gridded
 synthetic/FAOSTAT-manure component-coverage treatment; other input
 streams carry `NA`. `excreta_cpp_share` is the share of an `"excreta"`
 row's N deposited by cattle, poultry and pigs, the animals of the IPCC

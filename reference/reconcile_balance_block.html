@@ -104,9 +104,21 @@ for an explicit signed statistical discrepancy term (default <code>NULL</code>
 for exact closure).</p></li>
 <li><p><code>mc_draws</code>: Non-negative integer number of Monte Carlo prior draws
 propagated through the exact bounded solver to compute empirical
-<code>sd_mc</code>, <code>q05</code>, and <code>q95</code> (default <code>0L</code>).</p></li>
+<code>sd_mc</code>, <code>q05</code>, and <code>q95</code> when <code>mc_policy = "manual"</code> (default <code>0L</code>).</p></li>
+<li><p><code>mc_policy</code>: Truncation uncertainty policy: <code>"manual"</code> (default,
+reproducing closed-form active-set GLS when <code>mc_draws = 0L</code> or running
+<code>mc_draws</code> draws on every block) or <code>"auto_bound_active"</code> (opt-in;
+automatically triggers deterministic seeded Monte Carlo draws of size
+<code>auto_mc_draws</code> only when <code>any(bound_active)</code> is <code>TRUE</code>, keeping fast
+closed-form GLS on unconstrained blocks without altering <code>value</code>).</p></li>
+<li><p><code>auto_mc_draws</code>: Integer <code>&gt;= 2L</code> number of Monte Carlo draws used when
+<code>mc_policy = "auto_bound_active"</code> triggers on a bound-active block
+(default <code>200L</code>).</p></li>
 <li><p><code>seed</code>: Optional scalar RNG seed for reproducible Monte Carlo draws,
-scoped with <code><a href="https://withr.r-lib.org/reference/with_seed.html" class="external-link">withr::with_preserve_seed()</a></code> (default <code>NULL</code>).</p></li>
+scoped with <code><a href="https://withr.r-lib.org/reference/with_seed.html" class="external-link">withr::with_preserve_seed()</a></code> (default <code>NULL</code>; under
+<code>mc_policy = "auto_bound_active"</code>, defaults to <code>2026L</code> when neither
+<code>seed</code> nor <code>mc_seed</code> is provided).</p></li>
+<li><p><code>mc_seed</code>: Optional alias for <code>seed</code> (default <code>NULL</code>).</p></li>
 </ul></dd>
 
 </dl></div>
@@ -114,7 +126,11 @@ scoped with <code><a href="https://withr.r-lib.org/reference/with_seed.html" cla
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
     <p>A list of class <code>"whep_balance_fit"</code> with components:</p><ul><li><p><code>elements</code>: A tibble with columns <code>index</code>, <code>x0</code>, <code>value</code>,
 <code>adjustment</code>, <code>sd_prior</code>, <code>sd_post</code>, and <code>bound_active</code>, plus
-<code>sd_mc</code>, <code>q05</code>, and <code>q95</code> when <code>options$mc_draws &gt; 0L</code>.</p></li>
+<code>sd_mc</code>, <code>q05</code>, and <code>q95</code> when <code>options$mc_draws &gt; 0L</code>. Under
+<code>options$mc_policy = "auto_bound_active"</code>, also includes <code>sd_post_gls</code>,
+<code>sd_mc</code>, <code>q05</code>, <code>q95</code>, <code>mc_triggered</code>, and <code>uncertainty_method</code>, with
+<code>sd_post</code> set to <code>sd_mc</code> on triggered bound-active blocks and
+closed-form GLS on unconstrained blocks.</p></li>
 <li><p><code>discrepancy</code>: Numeric scalar statistical discrepancy (<code>0</code> when
 <code>discrepancy_sd</code> is <code>NULL</code>).</p></li>
 <li><p><code>feasible</code>: Logical scalar indicating whether the bounded problem
@@ -122,6 +138,8 @@ is feasible.</p></li>
 <li><p><code>residual</code>: Numeric scalar constraint residual
 <code>sum(g * value) - discrepancy - rhs</code>.</p></li>
 <li><p><code>lambda</code>: Numeric scalar dual multiplier (<code>NA_real_</code> if infeasible).</p></li>
+<li><p><code>mc_triggered</code>, <code>uncertainty_method</code>, <code>mc_draws_used</code>: Provenance
+fields appended when <code>options$mc_policy = "auto_bound_active"</code>.</p></li>
 </ul></div>
 
     <div class="section level2">

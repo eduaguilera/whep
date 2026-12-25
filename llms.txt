@@ -307,6 +307,9 @@ reading, gap-filling, historical extension, and balance validation.
 
 - [`build_primary_production()`](https://eduaguilera.github.io/whep/reference/build_primary_production.md)
   : Build primary production dataset
+- [`supplement_french_dom_crops()`](https://eduaguilera.github.io/whep/reference/supplement_french_dom_crops.md)
+  : Fold external French overseas departments crop supplement into
+  France
 - [`build_crop_residues()`](https://eduaguilera.github.io/whep/reference/build_crop_residues.md)
   : Build gross crop residues from primary production
 - [`build_historical_land_areas()`](https://eduaguilera.github.io/whep/reference/build_historical_land_areas.md)
@@ -385,6 +388,9 @@ calibration, and exact bounded Stone-Byron balance reconciliation.
   : Reconcile multiple coupled linear balances with box bounds.
 - [`reconcile_cbs_balances()`](https://eduaguilera.github.io/whep/reference/reconcile_cbs_balances.md)
   : Reconcile commodity balance sheet rows with Stone-Byron GLS.
+- [`diagnose_balance_truncation()`](https://eduaguilera.github.io/whep/reference/diagnose_balance_truncation.md)
+  : Diagnose post-balance truncation uncertainty on commodity balance
+  sheets.
 - [`reconcile_trade_matrix()`](https://eduaguilera.github.io/whep/reference/reconcile_trade_matrix.md)
   : Reconcile bilateral trade mirrors and world trade balances
 
@@ -431,6 +437,11 @@ comparison.
   : Read the per-family subnational admin-statistics pins
 - [`read_admin_shares()`](https://eduaguilera.github.io/whep/reference/read_admin_shares.md)
   : Read the assembled subnational admin-shares pin
+- [`assemble_admin_livestock()`](https://eduaguilera.github.io/whep/reference/assemble_admin_livestock.md)
+  : Assemble subnational livestock shares under explicit species-group
+  rules
+- [`diagnose_admin_livestock_drops()`](https://eduaguilera.github.io/whep/reference/diagnose_admin_livestock_drops.md)
+  : Diagnose dropped and merged subnational livestock rows
 - [`resolve_admin_units()`](https://eduaguilera.github.io/whep/reference/resolve_admin_units.md)
   : Resolve source-native admin identifiers to polity codes
 - [`resolve_admin_shares()`](https://eduaguilera.github.io/whep/reference/resolve_admin_shares.md)
@@ -725,7 +736,7 @@ per plant functional type and as litterfall by land-use class.
 - [`build_soil_carbon_inputs()`](https://eduaguilera.github.io/whep/reference/build_soil_carbon_inputs.md)
   : Assemble soil carbon inputs per cell, crop and year.
 - [`build_grass_natural_carbon_inputs()`](https://eduaguilera.github.io/whep/reference/build_grass_natural_carbon_inputs.md)
-  : Build grassland and natural-land soil carbon inputs from LPJmL.
+  : Build grassland and natural-land soil carbon inputs from LPJmL
 - [`build_carbon_inputs()`](https://eduaguilera.github.io/whep/reference/build_carbon_inputs.md)
   : Assemble the per-land-use-class soil carbon inputs.
 
@@ -802,6 +813,8 @@ balance.
   : Read gridded FAO soil texture class from HWSD onto WHEP's grid.
 - [`build_cell_polity()`](https://eduaguilera.github.io/whep/reference/build_cell_polity.md)
   : Assemble WHEP's cell-polity crosswalk with true grid-cell area.
+- [`backcast_synthetic_n_smil()`](https://eduaguilera.github.io/whep/reference/backcast_synthetic_n_smil.md)
+  : Backcast pre-1961 national synthetic nitrogen using Smil (2001)
 - [`spatialize_country_n_to_crops()`](https://eduaguilera.github.io/whep/reference/spatialize_country_n_to_crops.md)
   : Spatialize a polity-level nitrogen total to crops and grid cells.
 - [`build_ag_land_support()`](https://eduaguilera.github.io/whep/reference/build_ag_land_support.md)
@@ -1523,10 +1536,14 @@ diagnostics.
 - [`diagnose_meat_nes_backcast()`](https://eduaguilera.github.io/whep/reference/diagnose_meat_nes_backcast.md)
   : Diagnose pre-1961 "Meat nes" (1166) back-cast exposure and collapse
   signals
+- [`diagnose_zero_stock_effect()`](https://eduaguilera.github.io/whep/reference/diagnose_zero_stock_effect.md)
+  : Diagnose the effect of forcing zero stock variation in CBS
 - [`diagnose_tobacco_manufacturing()`](https://eduaguilera.github.io/whep/reference/diagnose_tobacco_manufacturing.md)
   : Diagnose tobacco leaf-to-product double-counting
 - [`diagnose_cereal_bran()`](https://eduaguilera.github.io/whep/reference/diagnose_cereal_bran.md)
   : Diagnose cereal milling bran hidden in CBS food
+- [`diagnose_french_dom_crop_gap()`](https://eduaguilera.github.io/whep/reference/diagnose_french_dom_crop_gap.md)
+  : Diagnose French overseas departments crop gap in primary production
 - [`check_series_jumps()`](https://eduaguilera.github.io/whep/reference/check_series_jumps.md)
   : Flag implausible year-on-year jumps in a time series.
 - [`check_keys_complete()`](https://eduaguilera.github.io/whep/reference/check_keys_complete.md)
@@ -1637,12 +1654,20 @@ methods for enteric methane, manure methane, and manure nitrous oxide.
   : Calculate manure emissions (CH4 + N2O).
 - [`manure_engine_options`](https://eduaguilera.github.io/whep/reference/manure_engine_options.md)
   : Manure engine options
+- [`get_typical_animal_mass()`](https://eduaguilera.github.io/whep/reference/get_typical_animal_mass.md)
+  : Get typical animal mass by live-animal item and IPCC region.
 - [`estimate_n_excretion()`](https://eduaguilera.github.io/whep/reference/estimate_n_excretion.md)
   : Estimate livestock nitrogen, carbon and volatile-solids excretion.
 - [`get_live_animal_nutrients()`](https://eduaguilera.github.io/whep/reference/get_live_animal_nutrients.md)
   : Return live-animal whole-body nutrient composition
 - [`check_live_animal_n_retention()`](https://eduaguilera.github.io/whep/reference/check_live_animal_n_retention.md)
   : Cross-check live-animal nitrogen retention by mass balance
+- [`get_reindeer_ipcc_coefs()`](https://eduaguilera.github.io/whep/reference/get_reindeer_ipcc_coefs.md)
+  : Return IPCC default coefficients for domesticated reindeer
+- [`check_reindeer_item1171_overlap()`](https://eduaguilera.github.io/whep/reference/check_reindeer_item1171_overlap.md)
+  : Check reindeer herd counts for overlap with FAOSTAT item 1171
+- [`diagnose_other_birds_gap()`](https://eduaguilera.github.io/whep/reference/diagnose_other_birds_gap.md)
+  : Diagnose omitted FAOSTAT "Other birds" (item 1083) livestock gap
 - [`split_manure_management()`](https://eduaguilera.github.io/whep/reference/split_manure_management.md)
   : Split livestock excretion across manure-management systems.
 - [`add_manure_bedding()`](https://eduaguilera.github.io/whep/reference/add_manure_bedding.md)
@@ -1653,6 +1678,8 @@ methods for enteric methane, manure methane, and manure nitrous oxide.
   : Build livestock nutrient flows from realised feed intake.
 - [`allocate_manure_to_land()`](https://eduaguilera.github.io/whep/reference/allocate_manure_to_land.md)
   : Allocate field-available manure to cropland and grassland by crop.
+- [`summarize_manure_fates()`](https://eduaguilera.github.io/whep/reference/summarize_manure_fates.md)
+  : Summarize manure allocation fates and reconcile total mass.
 - [`allocate_manure_transport()`](https://eduaguilera.github.io/whep/reference/allocate_manure_transport.md)
   : Spill surplus manure to neighbouring cells with spare capacity.
 - [`estimate_energy_demand()`](https://eduaguilera.github.io/whep/reference/estimate_energy_demand.md)

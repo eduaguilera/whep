@@ -26,6 +26,8 @@ build_total_population_grid(
   polity_validity = c("keep", "flag", "drop"),
   hyde_dir = NULL,
   data = list(),
+  pop_source = c("wpp", "historical_panel"),
+  uncovered_polities = c("warn", "abort"),
   example = FALSE
 )
 ```
@@ -35,8 +37,10 @@ build_total_population_grid(
 - years:
 
   Integer vector of calendar years. Required. A year before the first
-  HYDE snapshot, or one the WPP table does not carry (WPP 2024 starts in
-  1950), aborts with class `whep_total_population_uncovered`.
+  HYDE snapshot, or one the selected national population table does not
+  carry (WPP 2024 starts in 1950;
+  [`read_population()`](https://eduaguilera.github.io/whep/reference/read_population.md)
+  starts in 1850), aborts with class `whep_total_population_uncovered`.
 
 - polity_validity:
 
@@ -65,7 +69,11 @@ build_total_population_grid(
   (optional; `year`, `polity_code` or legacy `area_code`, `population`,
   bypassing
   [`read_wpp_population()`](https://eduaguilera.github.io/whep/reference/read_wpp_population.md)),
-  `hyde` (optional; `lon`, `lat`, `year`, `popc` on the 0.5-degree grid,
+  `population` (optional; `year`, `polity_code` or legacy `area_code`,
+  `population`, bypassing
+  [`read_population()`](https://eduaguilera.github.io/whep/reference/read_population.md)
+  for years before 1950 when `pop_source = "historical_panel"`), `hyde`
+  (optional; `lon`, `lat`, `year`, `popc` on the 0.5-degree grid,
   bypassing the HYDE archives; its years are the snapshot years) and
   `modern_cell_polity` (optional; modern polycell support – either flat
   `lon`, `lat`, `polity_code`/`area_code`, optional `polity_frac`, or an
@@ -73,6 +81,25 @@ build_total_population_grid(
   [`read_polycell_support()`](https://eduaguilera.github.io/whep/reference/read_polycell_support.md)
   table – used to place present-day WPP successors inside their own
   cells before relabelling onto historical unions in `cell_polity`).
+
+- pop_source:
+
+  National population level source: `"wpp"` (default, UN WPP 2024 from
+  1950 onward; aborts with `whep_total_population_uncovered` for years
+  before 1950) or `"historical_panel"` (opt-in; uses
+  [`read_population()`](https://eduaguilera.github.io/whep/reference/read_population.md)
+  or `data$population` for years before 1950 and UN WPP for 1950 onward,
+  keeping 1950+ values identical to `"wpp"` and stamping
+  `method_population` per row).
+
+- uncovered_polities:
+
+  How to handle polities present in the national level without HYDE
+  cells (`unplaced`) or in HYDE without a national level
+  (`unmatched_hyde`, including the 1949-1950 polity-coverage step under
+  `pop_source = "historical_panel"`): `"warn"` (default, warn and record
+  in `coverage`) or `"abort"` (abort with class
+  `whep_total_population_uncovered_polities`).
 
 - example:
 
@@ -82,9 +109,10 @@ build_total_population_grid(
 ## Value
 
 A tibble with `lon`, `lat`, `polity_code` (or `area_code` for legacy
-callers), `year` and `population` (persons), one row per populated
-polycell-year, plus the polity columns below, and the `coverage`
-attribute described in Details.
+callers), `year`, `population` (persons), and `method_population`
+(`"wpp"` or `"historical_panel"`), one row per populated polycell-year,
+plus the polity columns below, and the `coverage` attribute described in
+Details.
 
 ## Details
 
@@ -107,10 +135,12 @@ population but no WPP total, are each reported in a warning and in the
 `coverage` attribute rather than dropped silently.
 
 The `coverage` attribute is a list recording what the numbers are:
-`population_basis` (`"total"`), `level_source`, `pattern_variable`
-(`"popc"`), the `exact`, `interpolated` and `held` years with `held_at`,
-the snapshots used, the per-year `plan`, and the `unplaced`,
-`unmatched_hyde`, `share_gaps` and `lineage_placed` tables.
+`population_basis` (`"total"`), `pop_source`, `uncovered_polities`,
+`level_source`, `pattern_variable` (`"popc"`), the `exact`,
+`interpolated` and `held` years with `held_at`, the snapshots used, the
+per-year `plan`, `by_year_coverage`, `source_transition` (when a
+`"historical_panel"` run crosses the 1949-1950 source seam), and the
+`unplaced`, `unmatched_hyde`, `share_gaps` and `lineage_placed` tables.
 
 ## Polity columns
 
@@ -167,10 +197,10 @@ extra column.
 
 ``` r
 build_total_population_grid(example = TRUE)
-#> # A tibble: 1 × 8
+#> # A tibble: 1 × 9
 #>    year polity_code   reporting_polity_code reporting_polity_name
 #>   <int> <chr>         <chr>                 <chr>                
 #> 1  2010 ESP-1800-2025 ESP-1800-2025         Spain                
-#> # ℹ 4 more variables: reporting_polity_has_geometry <lgl>, lon <dbl>,
-#> #   lat <dbl>, population <dbl>
+#> # ℹ 5 more variables: reporting_polity_has_geometry <lgl>, lon <dbl>,
+#> #   lat <dbl>, population <dbl>, method_population <chr>
 ```

@@ -60,7 +60,12 @@ build_livestock_nutrient_flows(
   proportion to the remaining cropland and grassland room;
   `"cropland_only"` books all of it as cropland, the behaviour before
   whep#341, which counts grassland room as cropland. The total delivered
-  to each cell is the same under all three.
+  to each cell is the same under all three. `allocation` accepts
+  `disposal_method = "split_fates"` with caller-supplied
+  `residual_fate_shares` across `"cropland"`, `"grassland"`,
+  `"forest_natural"`, and `"disposal"`, partitioning post-transport
+  residual on each source cell without long-distance transport
+  (whep#391).
 
 - gridded:
 

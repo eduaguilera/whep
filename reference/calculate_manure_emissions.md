@@ -328,6 +328,26 @@ calculate_manure_emissions(data, tier = NULL, options = list())
 
   - `"abort"`: any such species aborts, naming it.
 
+  `camelid_mapping` selects how non-camel camelid items
+  (`"Camelids, other"`, FAOSTAT item `1157` — llamas and alpacas) are
+  mapped to `species_gen` (whep#1935):
+
+  - `"legacy_camels"` (default): reproduces the historical mapping onto
+    `"Camels"` (217 kg typical animal mass in IPCC Table 10A.5) so
+    default published values stay unchanged under Policy 18, while
+    warning once (`whep_camelid_borrowed_camels`) and stamping
+    `camelid_borrowed_camels` in the `method_*` column on affected rows
+    so the borrowing is no longer silent.
+
+  - `"distinct"`: maps `"Camelids, other"` onto `"Camelids, other"`
+    instead of `"Camels"`. Because IPCC Table 10.19 / 10A.5 publishes no
+    Tier 1 nitrogen excretion rate for other camelids, Tier 1 manure N2O
+    aborts with class `whep_missing_nex` just like any other uncovered
+    category. See
+    [`get_typical_animal_mass()`](https://eduaguilera.github.io/whep/reference/get_typical_animal_mass.md)
+    for the IPCC 2019 Table 10.10 (p. 10.38) 65 kg liveweight for llamas
+    and alpacas.
+
 ## Value
 
 Dataframe with all input columns preserved, plus:

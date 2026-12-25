@@ -120,7 +120,14 @@ dual-regime cell-crop-year has no matching ratio in <code>data$regime_ratio</cod
 (or <code>ratio_unbounded</code> is <code>NA</code>): <code>"area_split"</code> (default, falls back to
 the area share and stamps <code>method_regime_split = "no_ratio"</code>) or
 <code>"abort"</code> (aborts with <code>whep_regime_ratio_uncovered</code> naming the
-uncovered keys; ignored when <code>regime != "yield_split"</code>). The IPCC 2019
+uncovered keys; ignored when <code>regime != "yield_split"</code>), and
+<code>residue_anchor</code>, how the regime split's per-part residue and root
+re-evaluation prices sugar cane (<code>156</code>) and oil palm fruit (<code>254</code>):
+<code>"ensemble"</code> (default, unchanged) or <code>"cbs_anchored"</code> (matches the
+commodity-balance anchors in <code><a href="calculate_crop_residues.html">calculate_crop_residues()</a></code>; whep#1653;
+match this to the anchor used to build <code>data$npp_n_input</code> and
+<code>data$residue_destiny_input</code>, stamped in <code>method_residue_anchor</code> when
+the regime split runs). The IPCC 2019
 wet/dry methods read <code>moisture_regime</code> from the driver tables in <code>data</code>.</p></dd>
 
 
@@ -328,7 +335,8 @@ yield, with the model's irrigation terms), <code>"crop_density"</code> (the item
 per-hectare values on the part's area: no part yield, or
 <code>"area_split"</code>) or <code>"yield_share"</code> (the production share, for shares
 supplied without production items), <code>NA</code> on a row with no residue
-term, plus the polity columns below. When the
+term, and <code>method_residue_anchor</code> (<code>"ensemble"</code> or <code>"cbs_anchored"</code>,
+when the regime split ran), plus the polity columns below. When the
 supplied <code>n_inputs</code> carry them, the
 <code>method_recycling_n</code>, <code>method_synthetic</code>, <code>method_deposition</code>,
 <code>method_deposition_scope</code>, <code>method_human_population</code>,

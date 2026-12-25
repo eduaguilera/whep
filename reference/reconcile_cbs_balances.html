@@ -107,10 +107,23 @@ for the statistical discrepancy under <code>closure = "discrepancy"</code>
 <li><p><code>sd_floor</code>: Non-negative numeric minimum prior standard deviation
 for elements without an explicit <code>&lt;element&gt;_sd</code> column
 (default <code>1e-3</code>).</p></li>
-<li><p><code>mc_draws</code>: Non-negative integer Monte Carlo draws per row
-(default <code>0L</code>). When positive, appends <code>&lt;element&gt;_sd_mc</code> columns.</p></li>
+<li><p><code>mc_draws</code>: Non-negative integer Monte Carlo draws per row under
+<code>mc_policy = "manual"</code> (default <code>0L</code>). When positive, appends
+<code>&lt;element&gt;_sd_mc</code> columns.</p></li>
+<li><p><code>mc_policy</code>: Truncation uncertainty policy: <code>"manual"</code> (default,
+reproducing existing behavior byte-for-byte) or <code>"auto_bound_active"</code>
+(opt-in; automatically triggers deterministic seeded Monte Carlo draws
+of size <code>auto_mc_draws</code> only on rows where <code>balance_bound_active</code> is
+<code>TRUE</code>, keeping fast closed-form GLS on unconstrained rows without
+altering reconciled element values).</p></li>
+<li><p><code>auto_mc_draws</code>: Integer <code>&gt;= 2L</code> number of Monte Carlo draws run on
+bound-active rows when <code>mc_policy = "auto_bound_active"</code>
+(default <code>200L</code>).</p></li>
 <li><p><code>seed</code>: Optional scalar RNG seed scoped across the call with
-<code><a href="https://withr.r-lib.org/reference/with_seed.html" class="external-link">withr::with_preserve_seed()</a></code> (default <code>NULL</code>).</p></li>
+<code><a href="https://withr.r-lib.org/reference/with_seed.html" class="external-link">withr::with_preserve_seed()</a></code> (default <code>NULL</code>; under
+<code>mc_policy = "auto_bound_active"</code>, defaults to <code>2026L</code> when neither
+<code>seed</code> nor <code>mc_seed</code> is provided).</p></li>
+<li><p><code>mc_seed</code>: Optional alias for <code>seed</code> (default <code>NULL</code>).</p></li>
 </ul></dd>
 
 </dl></div>
@@ -118,8 +131,11 @@ for elements without an explicit <code>&lt;element&gt;_sd</code> column
     <h2 id="value">Value<a class="anchor" aria-label="anchor" href="#value"></a></h2>
     <p>A tibble matching <code>cbs</code> with reconciled element columns plus
 <code>balance_discrepancy</code>, <code>balance_residual</code>, <code>balance_bound_active</code>,
-<code>balance_feasible</code>, and <code>method_balance</code> (and <code>&lt;element&gt;_sd_mc</code>
-columns when <code>options$mc_draws &gt; 0L</code>).</p>
+<code>balance_feasible</code>, and <code>method_balance</code> (plus <code>&lt;element&gt;_sd_mc</code> columns
+when <code>options$mc_draws &gt; 0L</code>; or <code>balance_mc_triggered</code>,
+<code>uncertainty_method</code>, <code>&lt;element&gt;_sd_post</code>, <code>&lt;element&gt;_sd_mc</code>,
+<code>&lt;element&gt;_q05</code>, and <code>&lt;element&gt;_q95</code> when
+<code>options$mc_policy = "auto_bound_active"</code>).</p>
     </div>
 
     <div class="section level2">

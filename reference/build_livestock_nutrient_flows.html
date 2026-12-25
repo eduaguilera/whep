@@ -106,7 +106,11 @@ remaining cropland room and puts the rest on grassland, the same priority
 <code>"room_share"</code> splits it in proportion to the remaining cropland and
 grassland room; <code>"cropland_only"</code> books all of it as cropland, the
 behaviour before whep#341, which counts grassland room as cropland. The
-total delivered to each cell is the same under all three.</p></dd>
+total delivered to each cell is the same under all three. <code>allocation</code>
+accepts <code>disposal_method = "split_fates"</code> with caller-supplied
+<code>residual_fate_shares</code> across <code>"cropland"</code>, <code>"grassland"</code>,
+<code>"forest_natural"</code>, and <code>"disposal"</code>, partitioning post-transport
+residual on each source cell without long-distance transport (whep#391).</p></dd>
 
 
 <dt id="arg-gridded">gridded<a class="anchor" aria-label="anchor" href="#arg-gridded"></a></dt>

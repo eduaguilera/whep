@@ -171,7 +171,13 @@ a dual-regime cell-crop-year has no matching ratio in <code>data$regime_ratio</c
 own densities on both parts and stamps <code>method_regime_split = "no_ratio"</code>.
 <code>"abort"</code> aborts loudly (<code>whep_regime_ratio_uncovered</code>) naming the
 uncovered <code>(polity_code, item_prod_code, year, lon, lat)</code> keys. Ignored
-when <code>regime = "area_split"</code> or <code>method = "none"</code>.</p>
+when <code>regime = "area_split"</code> or <code>method = "none"</code>. <code>residue_anchor</code>: how
+sugar cane (<code>156</code>) and oil palm fruit (<code>254</code>) residues are priced in both
+the default <code><a href="build_soil_carbon_inputs.html">build_soil_carbon_inputs()</a></code> build and the regime split's
+per-part residue and root re-evaluation: <code>"ensemble"</code> (default, keeps the
+existing ensemble unchanged) or <code>"cbs_anchored"</code> (uses the
+commodity-balance field-measurement anchors of <code><a href="get_primary_residues.html">get_primary_residues()</a></code>;
+whep#1653). Recorded on cropland rows in <code>method_residue_anchor</code>.</p>
 <p><strong>Inputs the default needs.</strong> Unless <code>data$regime_ratio</code> and
 <code>data$regime_production</code> are supplied, <code>"yield_split"</code> builds the ratio
 with <code><a href="build_regime_yield_ratio.html">build_regime_yield_ratio()</a></code> and the national yields with
@@ -320,10 +326,10 @@ data. Defaults to <code>FALSE</code>.</p></dd>
     <p>A tibble keyed by <code>(lon, lat, area_code, year, land_use)</code> at <code>"grid"</code>
 resolution (or <code>(area_code, year, land_use)</code> at <code>"polity"</code>), with
 <code>c_input_mgc_ha_yr</code>, <code>humified_fraction</code>, <code>method_c_input</code>, and
-<code>method_unspatialized</code>, <code>method_input_cn</code>, <code>method_crop_weights</code> and
-<code>method_manure_placement</code> (all <code>NA</code> on the grassland and natural
-classes, which are neither spatialized from polity-crop totals nor
-collapsed from crops), for <code>land_use</code> in
+<code>method_unspatialized</code>, <code>method_input_cn</code>, <code>method_crop_weights</code>,
+<code>method_manure_placement</code> and <code>method_residue_anchor</code> (all <code>NA</code> on the
+grassland and natural classes, which are neither spatialized from
+polity-crop totals nor collapsed from crops), for <code>land_use</code> in
 <code>"cropland"</code>, <code>"grassland"</code> and <code>"natural"</code>, plus the polity columns
 below. Cropland groups also carry the regime split, <code>NA</code> on the single
 <code>"cropland"</code> class and on grassland and natural:</p><ul><li><p><code>method_regime</code>: the <code>crop_groups$regime</code> rule, <code>"yield_split"</code> or
