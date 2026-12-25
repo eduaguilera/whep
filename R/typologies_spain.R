@@ -87,10 +87,12 @@ create_typologies_spain <- function(
     Prod_MgN_total = npp_agg[["Prod_MgN_total"]][crop_mask],
     Area_ha_crops = npp_agg[["Area_ha_crops"]][crop_mask]
   ))
+  crop_area_v <- prod_dt[["Area_ha_crops"]]
+  crop_area_v[is.na(crop_area_v) | crop_area_v == 0] <- NA_real_
   data.table::set(
     prod_dt,
     j = "crop_productivity",
-    value = prod_dt[["Prod_MgN_total"]] / prod_dt[["Area_ha_crops"]] * 1000
+    value = prod_dt[["Prod_MgN_total"]] / crop_area_v * 1000
   )
 
   ind_dt <- .spain_compute_indicators(n_prov_destiny)
@@ -131,7 +133,7 @@ create_typologies_spain <- function(
 
     filtered_indicators <- indicators |>
       dplyr::filter(year == map_year) |>
-      dplyr::select(province_name, Typology, Typology_base) |>
+      dplyr::select(year, province_name, Typology, Typology_base) |>
       dplyr::mutate(
         pattern_type = ifelse(Typology == "Urban systems", "stripe", "none"),
         pattern_fill = "Urban systems"
