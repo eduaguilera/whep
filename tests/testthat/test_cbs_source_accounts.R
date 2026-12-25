@@ -413,3 +413,53 @@ test_that(".cbs_input_account_records accepts pure polity_code input", {
     -3113
   )
 })
+
+test_that(".cbs_restore_accounts handles empty models, mixed key types, and explicit NA", {
+  empty_model <- tibble::tibble(
+    year = integer(),
+    reporting_polity_code = character(),
+    item_cbs_code = integer(),
+    element = character(),
+    value = double(),
+    source = character()
+  )
+  empty_obs <- whep:::.cbs_account_ledger(NULL)
+  out_empty <- whep:::.cbs_restore_accounts(empty_model, empty_obs)
+  expect_equal(nrow(out_empty), 0L)
+  expect_true(all(c("fao_flag", "method_cbs_account") %in% names(out_empty)))
+
+  model_int <- tibble::tribble(
+    ~year, ~reporting_polity_code, ~item_cbs_code, ~element,     ~value, ~source,
+    2015L, "ESP-1800-2025",        2511L,          "production", 100,    "m",
+    2015L, "ESP-1800-2025",        2511L,          "food",       NA_real_, "m",
+    2015L, "FRA-1919-2025",        2511L,          "production", 50,     "m",
+    2015L, "FRA-1919-2025",        2511L,          "food",       40,     "m"
+  )
+  obs_dbl <- tibble::tribble(
+    ~year, ~reporting_polity_code, ~item_cbs_code, ~element,          ~value,   ~source,
+    2015,  "ESP-1800-2025",        2511,           "stock_variation", NA_real_, "obs",
+    2015,  "FRA-1919-2025",        2511,           "losses",          5,        "obs",
+    2015,  "DEU-1990-2025",        2511,           "losses",          9,        "obs"
+  )
+  out <- suppressMessages(whep:::.cbs_restore_accounts(model_int, obs_dbl))
+  esp_ds <- out$value[
+    out$reporting_polity_code == "ESP-1800-2025" &
+      out$element == "domestic_supply"
+  ]
+  fra_ds <- out$value[
+    out$reporting_polity_code == "FRA-1919-2025" &
+      out$element == "domestic_supply"
+  ]
+  fra_disc <- out$value[
+    out$reporting_polity_code == "FRA-1919-2025" &
+      out$element == "balance_discrepancy"
+  ]
+  expect_true(is.na(esp_ds))
+  expect_equal(fra_ds, 45)
+  expect_equal(fra_disc, 5)
+  expect_equal(nrow(attr(out, "unmatched_source_accounts")), 1L)
+  expect_true(is.na(out$value[
+    out$reporting_polity_code == "FRA-1919-2025" &
+      out$element == "stock_variation"
+  ]))
+})

@@ -177,29 +177,28 @@
     qc_fodder_break = "fodder_break"
   )
 
-  flag_matrix <- vapply(
-    flag_cols,
-    \(col) {
-      x <- dt[[col]]
-      data.table::fifelse(is.na(x), FALSE, x)
-    },
-    logical(nrow(dt))
-  )
-  if (length(flag_cols) == 1) {
-    dim(flag_matrix) <- c(nrow(dt), 1)
+  n_cols <- length(flag_cols)
+  mask <- integer(nrow(dt))
+  for (j in seq_len(n_cols)) {
+    x <- dt[[flag_cols[[j]]]]
+    mask <- mask + as.integer(!is.na(x) & x) * bitwShiftL(1L, j - 1L)
   }
-
-  any_flagged <- rowSums(flag_matrix) > 0L
-  qc_flag <- rep(NA_character_, nrow(dt))
-  if (any(any_flagged)) {
-    qc_flag[any_flagged] <- apply(
-      flag_matrix[any_flagged, , drop = FALSE],
-      1,
-      \(row) {
-        paste(labels[flag_cols[row]], collapse = ";")
-      }
+  lut <- c(
+    NA_character_,
+    vapply(
+      seq_len(bitwShiftL(1L, n_cols) - 1L),
+      function(m) {
+        on <- vapply(
+          seq_len(n_cols),
+          function(j) bitwAnd(m, bitwShiftL(1L, j - 1L)) != 0L,
+          logical(1L)
+        )
+        paste(labels[flag_cols[on]], collapse = ";")
+      },
+      character(1L)
     )
-  }
+  )
+  qc_flag <- lut[mask + 1L]
 
   dt[, qc_flag := qc_flag]
   data.table::set(dt, j = flag_cols, value = NULL)

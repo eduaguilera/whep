@@ -339,3 +339,51 @@ testthat::test_that("queried empty new-vintage support retains its year schema",
   # A supplied old anchor without a new oil proxy invents no target-year flow.
   testthat::expect_equal(nrow(whep:::.fix_palm_kernels(support)), 0L)
 })
+
+testthat::test_that(".cbs_palm_source reuses full 1850-2023 fbs_old and pushes down palm codes", {
+  old_full <- dplyr::bind_rows(
+    .cache_extract_fixture("faostat-fbs-old", NULL),
+    tibble::tibble(
+      year = 2010L,
+      item_cbs_code = 2511L,
+      item_cbs = "Wheat and products",
+      element = "food",
+      value = 999,
+      area = "Spain",
+      area_code = 203L,
+      unit = "tonnes"
+    )
+  )
+  attr(old_full, "cbs_extract_query") <- list(
+    pin_alias = "faostat-fbs-old",
+    all_years = FALSE,
+    years = 1850L:2023L,
+    elements = NULL
+  )
+  frozen <- serialize(old_full, NULL)
+  testthat::local_mocked_bindings(
+    .extract_cb = \(...) cli::cli_abort("Unexpected fbs-old reread"),
+    .package = "whep"
+  )
+  got <- whep:::.cbs_palm_source(old_full, "faostat-fbs-old", NULL)
+  testthat::expect_true(all(got$item_cbs_code %in% c(2562L, 2576L)))
+  testthat::expect_false(2511L %in% got$item_cbs_code)
+  testthat::expect_identical(
+    attr(got, "cbs_extract_query"),
+    attr(old_full, "cbs_extract_query")
+  )
+  testthat::expect_identical(serialize(old_full, NULL), frozen)
+
+  seen <- new.env(parent = emptyenv())
+  seen$item_codes <- NULL
+  testthat::local_mocked_bindings(
+    .extract_cb = \(pin_alias, years = NULL, item_codes = NULL, ...) {
+      seen$item_codes <- item_codes
+      .cache_extract_fixture(pin_alias, years)
+    },
+    .package = "whep"
+  )
+  partial <- .cache_extract_fixture("faostat-fbs-old", 2012L:2018L)
+  whep:::.cbs_palm_source(partial, "faostat-fbs-old", NULL)
+  testthat::expect_identical(seen$item_codes, c(2562L, 2576L))
+})

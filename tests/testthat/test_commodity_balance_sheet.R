@@ -1226,3 +1226,25 @@ testthat::test_that("CBS build drops area at source entry and keeps area-free pa
     )
   testthat::expect_true(all(per_key$n_names == 1L))
 })
+
+testthat::test_that(".get_livestock_trade_totals pushes down item codes and restores spec", {
+  seen <- new.env(parent = emptyenv())
+  seen$spec <- NULL
+  testthat::local_mocked_bindings(
+    whep_read_file = function(...) {
+      seen$spec <- whep:::.read_pushdown_env$spec
+      .fake_livestock_btd()
+    },
+    .package = "whep"
+  )
+  suppressWarnings(
+    totals <- whep:::.get_livestock_trade_totals(c(961L, 1053L))
+  )
+  testthat::expect_null(whep:::.read_pushdown_env$spec)
+  testthat::expect_true("item_cbs_code" %in% seen$spec$col_select)
+  testthat::expect_equal(
+    seen$spec$row_filter,
+    list(list(item_cbs_code = c(961, 1053)))
+  )
+  testthat::expect_gt(nrow(totals), 0L)
+})

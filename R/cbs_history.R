@@ -658,18 +658,22 @@
     "element"
   )
   obs_dt <- data.table::as.data.table(cbs_hist)[!is.na(value)]
-  obs_dt[, .src_rank := .cbs_source_rank(source, year)]
-  obs_dt[is.na(.src_rank) | is.na(source), .src_rank := .Machine$integer.max]
-  data.table::setorderv(
-    obs_dt,
-    c(obs_keys, ".src_rank", "source"),
-    na.last = TRUE
-  )
-  observed_sources <- obs_dt[
-    obs_dt[, .I[1L], by = obs_keys]$V1,
-    c(obs_keys, "source"),
-    with = FALSE
-  ]
+  if (anyDuplicated(obs_dt, by = obs_keys) > 0L) {
+    obs_dt[, .src_rank := .cbs_source_rank(source, year)]
+    obs_dt[is.na(.src_rank) | is.na(source), .src_rank := .Machine$integer.max]
+    data.table::setorderv(
+      obs_dt,
+      c(obs_keys, ".src_rank", "source"),
+      na.last = TRUE
+    )
+    observed_sources <- obs_dt[
+      obs_dt[, .I[1L], by = obs_keys]$V1,
+      c(obs_keys, "source"),
+      with = FALSE
+    ]
+  } else {
+    observed_sources <- obs_dt[, c(obs_keys, "source"), with = FALSE]
+  }
   data.table::setnames(observed_sources, "source", "observed_source")
 
   # `fao_flag` goes with `source` here, and unlike `source` it does not come
@@ -1914,9 +1918,173 @@
   dt <- merge(dt, land_dt, by = join_cols, all.x = TRUE, sort = FALSE)
   data.table::setorderv(dt, sort_cols)
 
-  # Four consecutive fills sharing the sort established above.
-  # .is_sorted_by detects sorted state; merge(sort=FALSE) preserves it.
-  out <- as.data.frame(dt) |>
+  # Four consecutive fills sharing one sort and one group index, skipping
+  # all-NA and all-observed series that cannot be filled by any proxy.
+  out <- .fill_proxies_legacy_dt(dt, by_cols)
+
+  if (ctx$has_legacy && !ctx$had_polity && "polity_code" %in% names(out)) {
+    out$polity_code <- NULL
+  }
+  out
+}
+
+.proxy_growth_vec <- function(dt, px_col, new_grp, yr_step) {
+  if (!(px_col %in% names(dt))) {
+    return(NULL)
+  }
+  src_v <- as.numeric(dt[[px_col]])
+  nn <- length(src_v)
+  lag_src <- c(NA_real_, src_v[-nn])
+  lag_src[new_grp] <- NA_real_
+  data.table::fifelse(
+    yr_step & !is.na(src_v) & !is.na(lag_src) & lag_src > 0,
+    (src_v - lag_src) / lag_src,
+    NA_real_
+  )
+}
+
+.fill_proxies_legacy_dt <- function(dt, by_cols) {
+  nn <- nrow(dt)
+  if (nn == 0L) {
+    return(.fill_proxies_legacy_fallback(dt, by_cols))
+  }
+  grp <- data.table::rleidv(dt, cols = by_cols)
+  yr_v <- as.numeric(dt[["year"]])
+  same_g <- if (nn > 1L) grp[-1L] == grp[-nn] else logical(0L)
+  if (any(same_g & yr_v[-1L] == yr_v[-nn], na.rm = TRUE)) {
+    return(.fill_proxies_legacy_fallback(dt, by_cols))
+  }
+
+  new_grp <- c(TRUE, !same_g)
+  lag_yr <- c(NA_real_, yr_v[-nn])
+  lag_yr[new_grp] <- NA_real_
+  yr_step <- yr_v == lag_yr + 1
+
+  g_by_proxy <- list(
+    pop = .proxy_growth_vec(dt, "pop", new_grp, yr_step),
+    agriland = .proxy_growth_vec(dt, "agriland", new_grp, yr_step)
+  )
+
+  specs <- list(
+    c("food", "pop"),
+    c("other_uses", "pop"),
+    c("feed", "agriland"),
+    c("processing", "pop")
+  )
+  data.table::setalloccol(dt)
+  yr_orig <- dt[["year"]]
+  for (sp in specs) {
+    val_col <- sp[[1L]]
+    px_col <- sp[[2L]]
+    src_col <- paste0("source_", val_col)
+    g_vec <- g_by_proxy[[px_col]]
+    if (is.null(g_vec)) {
+      sub_list <- list(year = yr_orig, .g = grp)
+      sub_list[[val_col]] <- dt[[val_col]]
+      if (src_col %in% names(dt)) {
+        sub_list[[src_col]] <- dt[[src_col]]
+      }
+      filled <- .fg_run_core(
+        data.table::setDT(sub_list),
+        value_col_name = val_col,
+        proxy_col = px_col,
+        time_col_name = "year",
+        .by = ".g",
+        max_gap = Inf,
+        max_gap_linear = 3,
+        fill_scope = NULL,
+        value_smooth_window = NULL,
+        proxy_smooth_window = 1,
+        output_format = "clean",
+        verbose = FALSE,
+        max_jump = Inf,
+        .copy = FALSE
+      )
+      data.table::set(dt, j = val_col, value = filled[[val_col]])
+      data.table::set(dt, j = src_col, value = filled[[src_col]])
+      next
+    }
+
+    raw_v <- suppressWarnings(as.numeric(dt[[val_col]]))
+    raw_v[!is.finite(raw_v)] <- NA_real_
+    is_na <- is.na(raw_v)
+    has_src <- src_col %in% names(dt)
+    src_vec <- if (has_src) {
+      as.character(dt[[src_col]])
+    } else {
+      data.table::fifelse(is_na, "missing", "original")
+    }
+    src_vec[is_na] <- "missing"
+
+    if (!any(is_na)) {
+      data.table::set(dt, j = val_col, value = raw_v)
+      data.table::set(dt, j = src_col, value = src_vec)
+      next
+    }
+
+    g_col <- paste0("growth_1_", px_col)
+    work <- data.table::setDT(list(year = yr_orig))
+    data.table::set(work, j = val_col, value = raw_v)
+    data.table::set(work, j = src_col, value = src_vec)
+    data.table::set(work, j = ".raw_miss", value = is_na)
+    data.table::set(work, j = g_col, value = g_vec)
+    work <- .fg_add_run_info(work, ".raw_miss", "year", ".g", grp = grp)
+    small_int <- work[[".run_internal"]] & work[[".run_span"]] <= 3
+    large_int <- work[[".run_internal"]] & !small_int
+    dir_ok <- work[[".run_is_na"]] & !large_int
+    m_name <- paste0("growth_", px_col)
+    work <- .fg_fill_forward_vec(
+      work,
+      val_col,
+      g_col,
+      src_col,
+      m_name,
+      dir_ok,
+      ".g",
+      grp = grp,
+      max_jump = Inf
+    )
+    work <- .fg_fill_backward_vec(
+      work,
+      val_col,
+      g_col,
+      src_col,
+      paste0(m_name, "_back"),
+      dir_ok,
+      ".g",
+      grp = grp,
+      max_jump = Inf
+    )
+    work <- .fg_fill_bridge_linear_vec(
+      work,
+      val_col,
+      src_col,
+      "year",
+      work[[".run_is_na"]] & small_int,
+      ".g",
+      grp = grp
+    )
+    work <- .fg_fill_bridge_geo_vec(
+      work,
+      val_col,
+      g_col,
+      src_col,
+      1L,
+      list(px_col),
+      m_name,
+      work[[".run_is_na"]] & large_int,
+      ".g",
+      grp = grp,
+      max_jump = Inf
+    )
+    data.table::set(dt, j = val_col, value = work[[val_col]])
+    data.table::set(dt, j = src_col, value = work[[src_col]])
+  }
+  .dt_to_tibble(dt)
+}
+
+.fill_proxies_legacy_fallback <- function(dt, by_cols) {
+  as.data.frame(dt) |>
     fill_proxy_growth(
       value_col = food,
       proxy_col = "pop",
@@ -1945,11 +2113,6 @@
       .by = by_cols,
       verbose = FALSE
     )
-
-  if (ctx$has_legacy && !ctx$had_polity && "polity_code" %in% names(out)) {
-    out$polity_code <- NULL
-  }
-  out
 }
 
 .finalise_historical <- function(
@@ -1975,19 +2138,28 @@
     ))
   }
   dt <- data.table::setDT(as.list(df))
-  it_dt <- data.table::setDT(as.list(items))[, .(item_cbs, group)]
-  dt <- merge(
-    dt,
-    it_dt,
-    by = "item_cbs",
-    all.x = TRUE,
-    sort = FALSE,
-    allow.cartesian = TRUE
-  )
-  dt[
-    is.na(production) & !is.na(group) & group != "Crop products",
-    production := 0
-  ]
+  if (anyDuplicated(items[["item_cbs"]]) == 0L) {
+    g_idx <- match(dt[["item_cbs"]], items[["item_cbs"]])
+    data.table::set(dt, j = "group", value = items[["group"]][g_idx])
+  } else {
+    it_dt <- data.table::setDT(as.list(items))[, .(item_cbs, group)]
+    dt <- merge(
+      dt,
+      it_dt,
+      by = "item_cbs",
+      all.x = TRUE,
+      sort = FALSE,
+      allow.cartesian = TRUE
+    )
+  }
+  prod_v <- dt[["production"]]
+  fill_prod <- is.na(prod_v) &
+    !is.na(dt[["group"]]) &
+    dt[["group"]] != "Crop products"
+  if (any(fill_prod)) {
+    prod_v[fill_prod] <- 0
+    data.table::set(dt, j = "production", value = prod_v)
+  }
   zero_cols <- c(
     "food",
     "other_uses",

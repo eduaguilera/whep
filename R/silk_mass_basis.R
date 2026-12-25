@@ -321,16 +321,28 @@
   if (method == "mixed") {
     return(fao_trade)
   }
-  dt <- data.table::copy(data.table::as.data.table(fao_trade))
   converted_code <- if (method == "cocoon") {
     .silk_raw_code
   } else {
     .silk_cocoon_code
   }
   factor <- if (method == "cocoon") 1 / rate else rate
-  rows <- dt$item_code_trade == converted_code &
-    dt$year >= .silk_basis_first_year &
-    dt$element %in% c("import", "export") &
-    dt$unit %in% .mass_trade_units()
-  .silk_rescale(dt, rows, factor)
+  rows <- fao_trade[["item_code_trade"]] == converted_code &
+    fao_trade[["year"]] >= .silk_basis_first_year &
+    fao_trade[["element"]] %in% c("import", "export") &
+    fao_trade[["unit"]] %in% .mass_trade_units()
+  idx <- which(rows)
+  if (length(idx) == 0L) {
+    return(data.table::as.data.table(fao_trade))
+  }
+  dt <- data.table::setDT(as.list(fao_trade))
+  val <- as.double(dt[["value"]])
+  val[idx] <- val[idx] * factor
+  data.table::set(dt, j = "value", value = val)
+  if ("fao_flag" %in% names(dt)) {
+    flg <- dt[["fao_flag"]]
+    flg[idx] <- NA_character_
+    data.table::set(dt, j = "fao_flag", value = flg)
+  }
+  dt
 }

@@ -516,7 +516,8 @@
 .aggregate_to_polities <- function(
   df,
   ...,
-  source_label = NULL
+  source_label = NULL,
+  sort_by = NULL
 ) {
   dots <- as.character(match.call(expand.dots = FALSE)$...)
 
@@ -538,55 +539,109 @@
   # `(area_code, year)` uniquely determines `(polity_code, polity_name,
   # has_geometry)`. Carry them through directly without a second lookup.
   by_cols <- c("year", "area_code", "unit", "element", dots)
+  use_keyby <- !is.null(sort_by) && setequal(sort_by, by_cols)
+  grp_cols <- if (use_keyby) sort_by else by_cols
 
   has_flag <- "fao_flag" %in% names(dt)
   if (has_flag) {
     enc <- .dt_encode_flag(dt$fao_flag)
     if (length(enc$vocab) == 0L) {
-      out <- dt[,
-        .(
-          area = polity_name[1L],
-          value = sum(value, na.rm = TRUE),
-          reporting_polity_code = polity_code[1L],
-          reporting_polity_name = polity_name[1L],
-          reporting_polity_has_geometry = has_geometry[1L],
-          polity_area_code = polity_area_code[1L]
-        ),
-        by = by_cols
-      ]
+      out <- if (use_keyby) {
+        dt[,
+          .(
+            area = polity_name[1L],
+            value = sum(value, na.rm = TRUE),
+            reporting_polity_code = polity_code[1L],
+            reporting_polity_name = polity_name[1L],
+            reporting_polity_has_geometry = has_geometry[1L],
+            polity_area_code = polity_area_code[1L]
+          ),
+          keyby = grp_cols
+        ]
+      } else {
+        dt[,
+          .(
+            area = polity_name[1L],
+            value = sum(value, na.rm = TRUE),
+            reporting_polity_code = polity_code[1L],
+            reporting_polity_name = polity_name[1L],
+            reporting_polity_has_geometry = has_geometry[1L],
+            polity_area_code = polity_area_code[1L]
+          ),
+          by = grp_cols
+        ]
+      }
       out[, fao_flag := NA_character_]
     } else {
       dt[, `:=`(.f_lo = enc$lo, .f_hi = enc$hi)]
-      out <- dt[,
-        .(
-          area = polity_name[1L],
-          value = sum(value, na.rm = TRUE),
-          .f_lo = min(.f_lo),
-          .f_hi = max(.f_hi),
-          reporting_polity_code = polity_code[1L],
-          reporting_polity_name = polity_name[1L],
-          reporting_polity_has_geometry = has_geometry[1L],
-          polity_area_code = polity_area_code[1L]
-        ),
-        by = by_cols
-      ]
+      out <- if (use_keyby) {
+        dt[,
+          .(
+            area = polity_name[1L],
+            value = sum(value, na.rm = TRUE),
+            .f_lo = min(.f_lo),
+            .f_hi = max(.f_hi),
+            reporting_polity_code = polity_code[1L],
+            reporting_polity_name = polity_name[1L],
+            reporting_polity_has_geometry = has_geometry[1L],
+            polity_area_code = polity_area_code[1L]
+          ),
+          keyby = grp_cols
+        ]
+      } else {
+        dt[,
+          .(
+            area = polity_name[1L],
+            value = sum(value, na.rm = TRUE),
+            .f_lo = min(.f_lo),
+            .f_hi = max(.f_hi),
+            reporting_polity_code = polity_code[1L],
+            reporting_polity_name = polity_name[1L],
+            reporting_polity_has_geometry = has_geometry[1L],
+            polity_area_code = polity_area_code[1L]
+          ),
+          by = grp_cols
+        ]
+      }
       out[, fao_flag := .dt_decode_flag(.f_lo, .f_hi, enc$vocab)]
       out[, c(".f_lo", ".f_hi") := NULL]
     }
   } else {
-    out <- dt[,
-      .(
-        area = polity_name[1L],
-        value = sum(value, na.rm = TRUE),
-        reporting_polity_code = polity_code[1L],
-        reporting_polity_name = polity_name[1L],
-        reporting_polity_has_geometry = has_geometry[1L],
-        polity_area_code = polity_area_code[1L]
-      ),
-      by = by_cols
-    ]
+    out <- if (use_keyby) {
+      dt[,
+        .(
+          area = polity_name[1L],
+          value = sum(value, na.rm = TRUE),
+          reporting_polity_code = polity_code[1L],
+          reporting_polity_name = polity_name[1L],
+          reporting_polity_has_geometry = has_geometry[1L],
+          polity_area_code = polity_area_code[1L]
+        ),
+        keyby = grp_cols
+      ]
+    } else {
+      dt[,
+        .(
+          area = polity_name[1L],
+          value = sum(value, na.rm = TRUE),
+          reporting_polity_code = polity_code[1L],
+          reporting_polity_name = polity_name[1L],
+          reporting_polity_has_geometry = has_geometry[1L],
+          polity_area_code = polity_area_code[1L]
+        ),
+        by = grp_cols
+      ]
+    }
   }
-  data.table::setcolorder(out, c("year", "area_code", "area"))
+  if (use_keyby) {
+    data.table::setkey(out, NULL)
+    data.table::setcolorder(
+      out,
+      c("year", "area_code", "area", setdiff(by_cols, c("year", "area_code")))
+    )
+  } else {
+    data.table::setcolorder(out, c("year", "area_code", "area"))
+  }
   out
 }
 
@@ -734,7 +789,8 @@
   years = NULL,
   keep_elements = character(),
   elements = NULL,
-  sort = TRUE
+  sort = TRUE,
+  item_codes = NULL
 ) {
   cb_elements <- c(
     "production",
@@ -775,10 +831,17 @@
     "Value",
     "Flag"
   )
+  row_filter <- list(list(Element = push_elements))
+  if (!is.null(item_codes)) {
+    row_filter <- c(
+      row_filter,
+      list(list("Item Code" = as.numeric(item_codes)))
+    )
+  }
   dt <- .with_read_pushdown(
     .read_input(pin_alias, years = years, year_col = "Year"),
     col_select = read_cols,
-    row_filter = list(list(Element = push_elements))
+    row_filter = row_filter
   )
   dt <- .filter_years(dt, years = years)
   data.table::setnames(
@@ -804,6 +867,9 @@
       "value"
     )
   )
+  if (!is.null(item_codes)) {
+    dt <- dt[as.integer(dt[["item_cbs_code"]]) %in% as.integer(item_codes)]
+  }
 
   # Rename FAOSTAT flag if present
   if ("Flag" %in% names(dt)) {
@@ -837,11 +903,20 @@
     cols <- c(cols, "fao_flag")
   }
   dt <- dt[, cols, with = FALSE]
+  target_order <- c(
+    "year",
+    "area_code",
+    "item_cbs_code",
+    "item_cbs",
+    "element",
+    "unit"
+  )
   out <- .aggregate_to_polities(
     dt,
     item_cbs,
     item_cbs_code,
-    source_label = pin_alias
+    source_label = pin_alias,
+    sort_by = if (isTRUE(sort)) target_order else NULL
   )
   # Pin the row order, for the same reason `.extract_cb()` below does and one
   # stage earlier, so the two callers that stop here get it too: the CBS build
@@ -854,13 +929,10 @@
   # every one of three sessions (339,220 rows, same rows, same values,
   # whep#420). The key is the aggregation key, so the order is total.
   if (isTRUE(sort)) {
-    data.table::setorderv(
-      out,
-      intersect(
-        c("year", "area_code", "item_cbs_code", "item_cbs", "element", "unit"),
-        names(out)
-      )
-    )
+    need_cols <- intersect(target_order, names(out))
+    if (!setequal(need_cols, target_order)) {
+      data.table::setorderv(out, need_cols)
+    }
   }
   data.table::setattr(out, "source_accounts", source_accounts)
   data.table::setattr(out, "stock_convention", "addition_positive")
@@ -870,13 +942,15 @@
 .extract_cb <- function(
   pin_alias,
   years = NULL,
-  elements = NULL
+  elements = NULL,
+  item_codes = NULL
 ) {
   dt <- .extract_fao(
     pin_alias,
     years = years,
     elements = elements,
-    sort = FALSE
+    sort = FALSE,
+    item_codes = item_codes
   )
   items <- .items_cbs_bridge()
   # Keyed on the code alone, and the label replaced by the `items_full` one.
@@ -888,8 +962,31 @@
   # The merge below drops every code `items_full` does not carry. That has to
   # be a decision, not a side effect: see `.cb_codes_not_carried()`.
   .check_cb_codes_carried(dt, items, pin_alias)
-  dt[, item_cbs := NULL]
-  out <- merge(dt, items, by = "item_cbs_code", sort = FALSE)
+  if (anyDuplicated(items[["item_cbs_code"]]) == 0L) {
+    it_idx <- match(dt[["item_cbs_code"]], items[["item_cbs_code"]])
+    keep_it <- which(!is.na(it_idx))
+    out <- if (length(keep_it) == nrow(dt)) {
+      data.table::setDT(as.list(dt))
+    } else {
+      dt[keep_it]
+    }
+    data.table::set(
+      out,
+      j = "item_cbs",
+      value = items[["item_cbs"]][it_idx[keep_it]]
+    )
+    data.table::setcolorder(
+      out,
+      c(
+        "item_cbs_code",
+        setdiff(names(out), c("item_cbs_code", "item_cbs")),
+        "item_cbs"
+      )
+    )
+  } else {
+    dt[, item_cbs := NULL]
+    out <- merge(dt, items, by = "item_cbs_code", sort = FALSE)
+  }
   # `merge()` drops the source account ledger and the stock-sign marker (whep#412).
   data.table::setattr(out, "source_accounts", attr(dt, "source_accounts"))
   data.table::setattr(out, "stock_convention", attr(dt, "stock_convention"))
@@ -1013,17 +1110,21 @@
 # -- Processing helpers (from comdat_global) -----------------------------------
 
 .processed_raw <- function(df, cb_processing_eq) {
-  if (!data.table::is.data.table(df)) {
-    data.table::setDT(df)
+  src <- if (data.table::is.data.table(df)) {
+    df
+  } else {
+    data.table::setDT(as.list(df))
   }
-  dt <- data.table::copy(df)
+  keep <- which(src[["element"]] == "processing")
+  dt <- src[keep]
   if (!data.table::is.data.table(cb_processing_eq)) {
     cb_processing_eq <- data.table::as.data.table(cb_processing_eq)
   }
-  rhs <- data.table::copy(cb_processing_eq)
+  rhs <- cb_processing_eq[!is.na(cb_processing_eq[["Product_fraction"]])]
   data.table::setnames(rhs, "ProcessedItem", "processed_item")
-  rhs[, Value_fraction := NULL]
-  rhs <- rhs[!is.na(Product_fraction)]
+  if ("Value_fraction" %in% names(rhs)) {
+    data.table::set(rhs, j = "Value_fraction", value = NULL)
+  }
 
   join_keys <- "processed_item"
   if ("year" %in% names(rhs)) {
@@ -1031,7 +1132,6 @@
   }
 
   data.table::setnames(dt, "item_cbs", "processed_item")
-  dt <- dt[element == "processing"]
   dt <- merge(
     dt,
     rhs,
@@ -1039,10 +1139,12 @@
     allow.cartesian = TRUE,
     sort = FALSE
   )
-  dt[, `:=`(
-    value_proc = value * Product_fraction,
-    element = "production"
-  )]
+  data.table::set(
+    dt,
+    j = "value_proc",
+    value = dt[["value"]] * dt[["Product_fraction"]]
+  )
+  data.table::set(dt, j = "element", value = rep("production", nrow(dt)))
   dt
 }
 
@@ -1058,20 +1160,29 @@
   ]
   cb_proc_required <- cb_proc_required[required > 0]
 
-  if (!data.table::is.data.table(cbs)) {
-    data.table::setDT(cbs)
-  }
-  cbs_dt <- cbs
-  cbs_summary <- cbs_dt[,
-    .(value = sum(value, na.rm = TRUE), item_cbs_code = item_cbs_code[1L]),
-    by = c("area_code", "year", "item_cbs", "element")
-  ]
-
   if (!data.table::is.data.table(processed_df)) {
     data.table::setDT(processed_df)
   }
   dt <- processed_df[,
     .(area = area[1L], value_proc = sum(value_proc, na.rm = TRUE)),
+    by = c("area_code", "year", "item_cbs", "element")
+  ]
+
+  cbs_dt <- if (data.table::is.data.table(cbs)) {
+    cbs
+  } else {
+    data.table::setDT(as.list(cbs))
+  }
+  if (nrow(dt) > 0L) {
+    keep_cbs <- cbs_dt[["element"]] %in%
+      unique(dt[["element"]]) &
+      cbs_dt[["item_cbs"]] %in% unique(dt[["item_cbs"]])
+    cbs_sub <- cbs_dt[which(keep_cbs)]
+  } else {
+    cbs_sub <- cbs_dt[0L]
+  }
+  cbs_summary <- cbs_sub[,
+    .(value = sum(value, na.rm = TRUE), item_cbs_code = item_cbs_code[1L]),
     by = c("area_code", "year", "item_cbs", "element")
   ]
   dt <- merge(dt, cb_proc_required, by = "item_cbs", all.x = TRUE, sort = FALSE)

@@ -658,7 +658,14 @@ whep_registry <- function(path) {
       year_col
     )
   } else if (extension == "parquet") {
-    .read_parquet_years(path, years, year_col)
+    spec <- .read_pushdown_env$spec
+    .read_parquet_years(
+      path,
+      years,
+      year_col,
+      col_select = spec$col_select,
+      row_filter = spec$row_filter
+    )
   } else if (extension %in% c("tar.gz", "tgz")) {
     # Decompress archive and return paths to extracted files
     tmpdir <- file.path(tempdir(), basename(tempfile()))
