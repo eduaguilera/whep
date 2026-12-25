@@ -88,7 +88,7 @@
 
   prep <- .cbs_bilat_prepare_input(bilateral_trade, options)
   if (nrow(prep$data) == 0L) {
-    return(.cbs_bilat_empty_output(prep$has_unit))
+    return(.cbs_bilat_empty_output(prep$has_unit, bilateral_trade))
   }
 
   reconciled <- reconcile_trade_matrix(
@@ -260,11 +260,11 @@
 
   n_rec <- nrow(reconciled)
   if (n_rec == 0L) {
-    empty_out <- .cbs_bilat_empty_output(has_unit)
+    empty_out <- .cbs_bilat_empty_output(has_unit, reconciled)
     if (include_uncertainty) {
       attr(empty_out, "bilateral_reconciled") <- reconciled
     }
-    return(whep_carry_access(empty_out, reconciled))
+    return(empty_out)
   }
 
   agg_key_df <- structure(
@@ -403,7 +403,7 @@
   s
 }
 
-.cbs_bilat_empty_output <- function(has_unit) {
+.cbs_bilat_empty_output <- function(has_unit, ...) {
   cols <- list(
     year = integer(),
     polity_code = character(),
@@ -430,8 +430,11 @@
   sum_cols[["reconcile_residual"]] <- numeric()
   sum_cols[["closure"]] <- character()
   sum_cols[["method_trade_reconcile"]] <- character()
-  attr(out, "trade_mirror_summary") <- tibble::new_tibble(sum_cols, nrow = 0L)
-  out
+  attr(out, "trade_mirror_summary") <- whep_carry_access(
+    tibble::new_tibble(sum_cols, nrow = 0L),
+    ...
+  )
+  whep_carry_access(out, ...)
 }
 
 # Aggregate fao_trade (which uses item_code_trade) to CBS item codes.
@@ -546,9 +549,10 @@
 # dropping `unit` without collapsing would leave two rows on a key that
 # `.abort_if_trade_key_duplicated()` requires to be unique.
 .mass_only_trade <- function(trade, source_label) {
-  out <- .drop_non_mass_rows(trade, source_label)
-  .sum_trade_provenance(out) |>
+  out <- .drop_non_mass_rows(trade, source_label) |>
+    .sum_trade_provenance() |>
     data.table::as.data.table()
+  whep_carry_access(out, trade)
 }
 
 # Keep only the mass rows of a unit-carrying frame, saying what went. `unit`
@@ -613,7 +617,11 @@
     element := data.table::fifelse(
       element == "Import quantity",
       "import",
-      "export"
+      data.table::fifelse(
+        element == "Export quantity",
+        "export",
+        NA_character_
+      )
     )
   ]
   dt <- dt[element %in% c("import", "export")]
@@ -1441,14 +1449,18 @@
   has_area <- rlang::has_name(cbs_in, "area")
   carry_col <- if (bnd$drop_temp_polity) "area_code" else NULL
 
-  candidates <- .cbs_trade_only_candidates(
-    cbs_in,
-    trade_in,
-    years,
-    geo_col = geo_col,
-    carry_col = carry_col
-  ) |>
-    .cbs_recovery_net_exports(method)
+  candidates <- if (method == "none") {
+    .cbs_trade_empty_candidates(cbs_in, geo_col, carry_col = carry_col)
+  } else {
+    .cbs_trade_only_candidates(
+      cbs_in,
+      trade_in,
+      years,
+      geo_col = geo_col,
+      carry_col = carry_col
+    ) |>
+      .cbs_recovery_net_exports(method)
+  }
 
   out_cols <- c(
     "year",
@@ -1716,6 +1728,9 @@
 #
 # A net importer is the same under all three.
 .cbs_recovery_net_exports <- function(candidates, method) {
+  if (method == "none") {
+    return(candidates[0L, , drop = FALSE])
+  }
   if (method == "net_import") {
     imp_v <- .subset2(candidates, "import")
     exp_v <- .subset2(candidates, "export")
@@ -1827,28 +1842,24 @@
   if (nrow(keys) == 0L) {
     return(trade)
   }
-  if (rlang::has_name(trade, "area_code")) {
-    key_cols <- c("area_code", "year")
-    keep <- trade[!keys[, key_cols, with = FALSE], on = key_cols]
+  chk_area <- as.integer(.subset2(checked, "area_code"))
+  chk_yr <- as.integer(.subset2(checked, "year"))
+  chk_key <- paste(chk_area, chk_yr, sep = "\r")
+  drop_key <- paste(
+    .subset2(keys, "area_code"),
+    .subset2(keys, "year"),
+    sep = "\r"
+  )
+  drop_mask <- !is.na(chk_area) &
+    !is.na(chk_yr) &
+    !is.na(data.table::chmatch(chk_key, drop_key))
+  keep_i <- which(!drop_mask)
+  keep <- if (data.table::is.data.table(trade)) {
+    trade[keep_i]
   } else {
-    chk_area <- .subset2(checked, "area_code")
-    chk_yr <- .subset2(checked, "year")
-    chk_key <- paste(chk_area, chk_yr, sep = "\r")
-    drop_key <- paste(
-      .subset2(keys, "area_code"),
-      .subset2(keys, "year"),
-      sep = "\r"
-    )
-    drop_mask <- !is.na(chk_area) &
-      !is.na(chk_yr) &
-      !is.na(data.table::chmatch(chk_key, drop_key))
-    keep_i <- which(!drop_mask)
-    keep <- if (data.table::is.data.table(trade)) {
-      trade[keep_i]
-    } else {
-      trade[keep_i, , drop = FALSE]
-    }
+    trade[keep_i, , drop = FALSE]
   }
+  keep <- whep_carry_access(keep, trade)
   dropped <- nrow(trade) - nrow(keep)
   tonnes <- round(
     sum(trade$value, na.rm = TRUE) - sum(keep$value, na.rm = TRUE)
@@ -1893,17 +1904,21 @@
   cbs,
   containment = whep::polity_containment
 ) {
-  empty <- tibble::tibble(
-    member_polity = character(),
-    container_polity = character(),
-    in_half_open = logical(),
-    year_min = integer(),
-    year_max = integer(),
-    n_years = integer(),
-    n_rows = integer(),
-    import_tonnes = numeric(),
-    export_tonnes = numeric(),
-    total_tonnes = numeric()
+  empty <- whep_carry_access(
+    tibble::tibble(
+      member_polity = character(),
+      container_polity = character(),
+      in_half_open = logical(),
+      year_min = integer(),
+      year_max = integer(),
+      n_years = integer(),
+      n_rows = integer(),
+      import_tonnes = numeric(),
+      export_tonnes = numeric(),
+      total_tonnes = numeric()
+    ),
+    trade,
+    cbs
   )
   if (
     is.null(trade) ||
@@ -2382,7 +2397,11 @@
     cli::cli_abort("{.arg reconcile_mirror} must be `TRUE` or `FALSE`.")
   }
   if (nrow(cbs_raw3) == 0L) {
-    return(.cbs_impute_empty(cbs_raw3))
+    return(whep_carry_access(
+      .cbs_impute_empty(cbs_raw3),
+      cbs_raw3,
+      fao_trade_cbs
+    ))
   }
 
   mirror_summary <- NULL

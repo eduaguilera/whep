@@ -2209,3 +2209,301 @@ test_that("tier-1/tier-2 export residuals, sugar beet exclusion, and supply re-e
     re_out$domestic_supply
   )
 })
+
+# -- Mechanical bug regressions (cbs_trade) ------------------------------------
+
+test_that(".drop_off_window_trade handles legacy area_code tibbles and access", {
+  tr_tbl <- tibble::tribble(
+    ~year, ~area_code,  ~item_cbs_code, ~element, ~value,
+    1990L, 255L,        2761L,          "import", 1000,
+    2010L, 255L,        2761L,          "import", 2000,
+    1990L, NA_integer_, 2761L,          "import", 50
+  )
+  expect_message(
+    kept_tbl <- whep:::.drop_off_window_trade(tr_tbl),
+    "Not recovering 1 trade row"
+  )
+  expect_s3_class(kept_tbl, "tbl_df")
+  expect_false(data.table::is.data.table(kept_tbl))
+  expect_equal(nrow(kept_tbl), 2L)
+  expect_equal(kept_tbl$value, c(2000, 50))
+
+  # Double-typed legacy keys match integer reporting windows cleanly.
+  tr_dbl <- dplyr::mutate(
+    tr_tbl[1:2, ],
+    year = as.double(.data$year),
+    area_code = as.double(.data$area_code)
+  )
+  kept_dbl <- suppressMessages(whep:::.drop_off_window_trade(tr_dbl))
+  expect_s3_class(kept_dbl, "tbl_df")
+  expect_identical(typeof(kept_dbl$year), "double")
+  expect_identical(typeof(kept_dbl$area_code), "double")
+  expect_equal(kept_dbl$year, 2010)
+
+  # Restricted legacy tibble and data.table keep access without mutating caller.
+  tr_tbl_r <- whep:::.mark_restricted_derived(tr_tbl[1:2, ])
+  kept_tbl_r <- suppressMessages(whep:::.drop_off_window_trade(tr_tbl_r))
+  expect_s3_class(kept_tbl_r, "tbl_df")
+  expect_identical(whep::whep_data_access(kept_tbl_r), "restricted")
+
+  tr_dt_r <- whep:::.mark_restricted_derived(
+    data.table::as.data.table(tr_tbl[1:2, ])
+  )
+  snap_dt <- serialize(tr_dt_r, NULL)
+  kept_dt_r <- suppressMessages(whep:::.drop_off_window_trade(tr_dt_r))
+  expect_s3_class(kept_dt_r, "data.table")
+  expect_equal(nrow(kept_dt_r), 1L)
+  expect_identical(whep::whep_data_access(kept_dt_r), "restricted")
+  expect_identical(serialize(tr_dt_r, NULL), snap_dt)
+})
+
+test_that(".cbs_trade_recovery_rows method = 'none' returns empty schema and access", {
+  cbs_p <- tibble::tribble(
+    ~year, ~area,       ~polity_code,    ~item_cbs, ~item_cbs_code, ~element,     ~value, ~source,
+    2010L, "Singapore", "SGP-1965-2025", "Wheat",   2511L,          "production", 0,      "FAOSTAT_prod"
+  )
+  cbs_r <- whep:::.mark_restricted_derived(cbs_p)
+  tr_p <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value, ~source,
+    2010L, "SGP-1965-2025", 2807L,          "import", 300,    "FAOSTAT_trade",
+    2010L, "SGP-1965-2025", 2656L,          "import", 100,    "FAOSTAT_trade",
+    2010L, "SGP-1965-2025", 2656L,          "export", 500,    "FAOSTAT_trade",
+    2010L, "SGP-1965-2025", 2112L,          "export", 400,    "FAOSTAT_trade"
+  )
+  tr_r <- whep:::.mark_restricted_derived(tr_p)
+
+  expect_no_message(
+    rec_none <- whep:::.cbs_trade_recovery_rows(
+      cbs_r,
+      tr_p,
+      years = 2010L,
+      method = "none"
+    )
+  )
+  rec_ref <- whep:::.cbs_trade_recovery_rows(cbs_r, NULL, years = 2010L)
+  expect_equal(nrow(rec_none), 0L)
+  expect_identical(rec_none, rec_ref)
+  expect_identical(whep::whep_data_access(rec_none), "restricted")
+
+  # Trade-side restricted provenance also propagates under method = "none".
+  rec_tr_r <- whep:::.cbs_trade_recovery_rows(
+    cbs_p,
+    tr_r,
+    years = 2010L,
+    method = "none"
+  )
+  expect_equal(nrow(rec_tr_r), 0L)
+  expect_identical(whep::whep_data_access(rec_tr_r), "restricted")
+
+  # Mixed legacy CBS + polity trade keeps legacy area_code empty schema.
+  cbs_leg <- dplyr::mutate(cbs_p, area_code = 200L) |>
+    dplyr::select(-"polity_code")
+  rec_leg <- whep:::.cbs_trade_recovery_rows(
+    cbs_leg,
+    tr_p,
+    years = 2010L,
+    method = "none"
+  )
+  expect_equal(nrow(rec_leg), 0L)
+  expect_true("area_code" %in% names(rec_leg))
+  expect_false("polity_code" %in% names(rec_leg))
+
+  # Direct .cbs_recovery_net_exports(..., "none") drops all candidates quietly.
+  cands <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~item_cbs, ~import, ~export,
+    2010L, "SGP-1965-2025", 2807L,          "Rice",    300,     0,
+    2010L, "SGP-1965-2025", 2112L,          "Meat",    0,       400
+  )
+  expect_no_message(
+    dropped <- whep:::.cbs_recovery_net_exports(cands, "none")
+  )
+  expect_equal(nrow(dropped), 0L)
+  expect_identical(names(dropped), names(cands))
+})
+
+test_that(".mass_only_trade carries restricted provenance without mutating caller DT", {
+  tr_r <- whep:::.mark_restricted_derived(tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~unit,    ~value, ~source,
+    2010L, "ESP-1800-2025", 2511L,          "import", "t",      40,     "FAOSTAT_trade",
+    2010L, "ESP-1800-2025", 2511L,          "import", "tonnes", 10,     "FishStat_trade",
+    2010L, "ESP-1800-2025", 1053L,          "import", "An",     500,    "FAOSTAT_trade"
+  ))
+  expect_warning(
+    out_tbl <- whep:::.mass_only_trade(tr_r, "restricted-test"),
+    "not denominated in mass"
+  )
+  expect_s3_class(out_tbl, "data.table")
+  expect_equal(out_tbl$value, 50)
+  expect_identical(whep::whep_data_access(out_tbl), "restricted")
+
+  # Caller data.table is never mutated in place.
+  tr_dt <- whep:::.mark_restricted_derived(
+    data.table::as.data.table(tr_r[1:2, ])
+  )
+  snap_dt <- serialize(tr_dt, NULL)
+  out_dt <- whep:::.mass_only_trade(tr_dt, "restricted-dt")
+  expect_identical(whep::whep_data_access(out_dt), "restricted")
+  expect_identical(serialize(tr_dt, NULL), snap_dt)
+
+  # 0-row restricted input preserves restricted provenance.
+  out_empty <- whep:::.mass_only_trade(tr_r[0L, ], "restricted-empty")
+  expect_equal(nrow(out_empty), 0L)
+  expect_identical(whep::whep_data_access(out_empty), "restricted")
+})
+
+test_that(".cbs_reconcile_bilateral_trade carries restricted access on 0-row returns", {
+  bilat_empty_r <- whep:::.mark_restricted_derived(tibble::tibble(
+    year = integer(),
+    item_cbs_code = integer(),
+    polity_code = character(),
+    partner_polity_code = character(),
+    element = character(),
+    value = numeric(),
+    unit = character()
+  ))
+  out0 <- whep:::.cbs_reconcile_bilateral_trade(bilat_empty_r)
+  expect_equal(nrow(out0), 0L)
+  expect_identical(whep::whep_data_access(out0), "restricted")
+  expect_identical(
+    whep::whep_data_access(attr(out0, "trade_mirror_summary")),
+    "restricted"
+  )
+
+  # Non-empty restricted input that filters down to 0 rows during prep.
+  bilat_filt_r <- whep:::.mark_restricted_derived(tibble::tribble(
+    ~year, ~polity_code,    ~partner_polity_code, ~item_code_trade, ~element,       ~value,
+    2010L, "ESP-1800-2025", "FRA-1919-2025",      15L,              "export_value", 999,
+    2010L, "ESP-1800-2025", "FRA-1919-2025",      999999L,          "export",       10
+  ))
+  out_filt <- whep:::.cbs_reconcile_bilateral_trade(bilat_filt_r)
+  expect_equal(nrow(out_filt), 0L)
+  expect_identical(whep::whep_data_access(out_filt), "restricted")
+  expect_identical(
+    whep::whep_data_access(attr(out_filt, "trade_mirror_summary")),
+    "restricted"
+  )
+
+  # .cbs_bilat_agg_reconciled empty path also marks trade_mirror_summary.
+  rec0_r <- whep:::.mark_restricted_derived(tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    partner_polity_code = character(),
+    item_cbs_code = integer(),
+    element = character(),
+    value = numeric(),
+    reconcile_residual = numeric(),
+    mirror_conflict = logical(),
+    method_trade_reconcile = character()
+  ))
+  agg0 <- whep:::.cbs_bilat_agg_reconciled(
+    rec0_r,
+    has_unit = FALSE,
+    closure = "discrepancy",
+    include_uncertainty = FALSE
+  )
+  expect_identical(
+    whep::whep_data_access(attr(agg0, "trade_mirror_summary")),
+    "restricted"
+  )
+})
+
+test_that(".cbs_impute_trade carries restricted provenance on 0-row CBS early return", {
+  cbs_empty <- .cbs_trade_fixture()[0L, ]
+  cbs_empty_r <- whep:::.mark_restricted_derived(cbs_empty)
+  tr_pub <- .cbs_trade_polity_record()
+  tr_r <- whep:::.mark_restricted_derived(tr_pub)
+
+  out_cbs_r <- whep:::.cbs_impute_trade(cbs_empty_r, tr_pub)
+  expect_equal(nrow(out_cbs_r), 0L)
+  expect_identical(whep::whep_data_access(out_cbs_r), "restricted")
+
+  out_tr_r <- whep:::.cbs_impute_trade(cbs_empty, tr_r)
+  expect_equal(nrow(out_tr_r), 0L)
+  expect_identical(whep::whep_data_access(out_tr_r), "restricted")
+
+  out_null_r <- whep:::.cbs_impute_trade(cbs_empty_r, NULL)
+  expect_equal(nrow(out_null_r), 0L)
+  expect_identical(whep::whep_data_access(out_null_r), "restricted")
+
+  out_pub <- whep:::.cbs_impute_trade(cbs_empty, tr_pub)
+  expect_identical(whep::whep_data_access(out_pub), "unknown")
+})
+
+test_that(".cbs_trade_union_mismatches carries restricted access on early 0-row returns", {
+  cbs_pub <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value,
+    2010L, "BEL-1831-2025", 2761L,          "import", 20000
+  )
+  cbs_r <- whep:::.mark_restricted_derived(cbs_pub)
+  tr_clean <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value,
+    2010L, "BEL-1831-2025", 2761L,          "import", 3000
+  )
+  tr_r <- whep:::.mark_restricted_derived(tr_clean)
+
+  # Early returns: NULL/empty input, missing cols, non-trade, no orphans,
+  # outside containment window, and container absent from CBS.
+  tr_non_trade <- dplyr::mutate(tr_clean, element = "production")
+  tr_no_year <- dplyr::select(tr_clean, -"year")
+  tr_no_elem <- dplyr::select(tr_clean, -"element")
+  tr_out_span <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value,
+    2010L, "LUX-1839-2025", 2761L,          "import", 100
+  )
+  tr_no_cont <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element, ~value,
+    1990L, "BEL-1831-2025", 2761L,          "import", 100
+  )
+  cases <- list(
+    whep:::.cbs_trade_union_mismatches(NULL, cbs_r),
+    whep:::.cbs_trade_union_mismatches(tr_r, NULL),
+    whep:::.cbs_trade_union_mismatches(tr_r, cbs_pub, NULL),
+    whep:::.cbs_trade_union_mismatches(tr_no_elem, cbs_r),
+    whep:::.cbs_trade_union_mismatches(tr_no_year, cbs_r),
+    whep:::.cbs_trade_union_mismatches(tr_non_trade, cbs_r),
+    whep:::.cbs_trade_union_mismatches(tr_clean, cbs_r),
+    whep:::.cbs_trade_union_mismatches(tr_r, cbs_pub),
+    whep:::.cbs_trade_union_mismatches(tr_out_span, cbs_r),
+    whep:::.cbs_trade_union_mismatches(tr_no_cont, cbs_r)
+  )
+  for (res in cases) {
+    expect_equal(nrow(res), 0L)
+    expect_identical(whep::whep_data_access(res), "restricted")
+  }
+  expect_identical(
+    whep::whep_data_access(
+      whep:::.cbs_trade_union_mismatches(tr_clean, cbs_pub)
+    ),
+    "unknown"
+  )
+})
+
+test_that(".read_fishstat_trade drops non-quantity elements instead of mapping to export", {
+  mock_fs <- data.table::data.table(
+    Year = rep(2010L, 6L),
+    `Area Code` = rep(203L, 6L),
+    `Item Code` = rep(2761L, 6L),
+    Element = c(
+      "Import quantity",
+      "Export quantity",
+      "Export value",
+      "Import value",
+      "Re-exports",
+      NA_character_
+    ),
+    Value = c(500, 120, 999999, 888888, 50, 777),
+    Unit = c("tonnes", "tonnes", "1000 USD", "1000 USD", "tonnes", "tonnes")
+  )
+  testthat::local_mocked_bindings(
+    .read_input = function(alias, years = NULL, year_col = NULL) {
+      data.table::copy(mock_fs)
+    },
+    .package = "whep"
+  )
+  fs_out <- whep:::.read_fishstat_trade(years = 2010L)
+  expect_equal(nrow(fs_out), 2L)
+  expect_setequal(fs_out$element, c("import", "export"))
+  expect_equal(fs_out[element == "import"]$value, 500)
+  expect_equal(fs_out[element == "export"]$value, 120)
+  expect_true(all(fs_out$unit == "tonnes"))
+})
