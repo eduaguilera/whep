@@ -109,16 +109,17 @@ calculate_nh3 <- function(
     return(.example_nh3())
   }
   if (method == "ipcc") {
-    return(.nh3_ipcc(x))
+    return(whep_carry_access(.nh3_ipcc(x), x))
   }
   if (wind_source == "lpjml") {
     x <- .nh3w_attach_for_nh3(x, method, wind = wind, options = wind_options)
   }
-  if (method == "manner_default") {
+  out <- if (method == "manner_default") {
     .nh3_manner_default(x)
   } else {
     .nh3_manner(x)
   }
+  whep_carry_access(out, x, wind)
 }
 
 #' Estimate direct soil N2O emissions from applied nitrogen.
@@ -293,13 +294,14 @@ calculate_soil_n2o <- function(
   if (isTRUE(example)) {
     return(.example_soil_n2o())
   }
-  switch(
+  out <- switch(
     method,
     ipcc2019 = .soil_n2o_ipcc2019(x, rice_ef_regime),
     ipcc2019_atl_med = .soil_n2o_ipcc2019_atl_med(x),
     aguilera = .soil_n2o_aguilera(x, aguilera_excreta),
     ipcc2006 = .soil_n2o_ipcc2006(x, rice_ef_regime)
   )
+  whep_carry_access(out, x)
 }
 
 #' Estimate nitrate leaching, topsoil denitrification and indirect N2O.
@@ -744,13 +746,13 @@ calculate_n_leaching <- function(
     return(.example_n_leaching())
   }
   if (method == "ipcc_fracleach") {
-    return(.leaching_ipcc_fracleach(x, basis = "n_added"))
+    return(whep_carry_access(.leaching_ipcc_fracleach(x, basis = "n_added"), x))
   }
   if (method == "fracleach_surplus") {
-    return(.leaching_ipcc_fracleach(x, basis = "surplus"))
+    return(whep_carry_access(.leaching_ipcc_fracleach(x, basis = "surplus"), x))
   }
   if (method == "image_gnm") {
-    return(.leaching_image_gnm(x))
+    return(whep_carry_access(.leaching_image_gnm(x), x))
   }
   drainage <- if (is.character(drainage_mm) && length(drainage_mm) == 1) {
     x[[drainage_mm]]
@@ -762,13 +764,14 @@ calculate_n_leaching <- function(
     none_class = none_class,
     initial_pool = initial_pool
   )
-  .leaching_meisinger(
+  out <- .leaching_meisinger(
     x,
     drainage,
     options,
     carry_over_by,
     initial_retained_pool = initial_retained_pool
   )
+  whep_carry_access(out, x, initial_retained_pool)
 }
 
 #' Estimate indirect N2O from volatilised ammonia.
@@ -816,47 +819,47 @@ calculate_indirect_n2o_nh3 <- function(
   if (isTRUE(example)) {
     return(.example_indirect_n2o_nh3())
   }
-  if (method == "ipcc2019") {
+  out <- if (method == "ipcc2019") {
     .indirect_nh3_ipcc2019(x)
   } else {
     .indirect_nh3_atl_med(x)
   }
+  whep_carry_access(out, x)
 }
 
 # ---- Private helpers: calculate_indirect_n2o_nh3 -------------------------
 
 .indirect_nh3_ipcc2019 <- function(x) {
   .n_check_moisture_regime(x)
-  ef4 <- dplyr::if_else(
-    x$moisture_regime == "wet",
-    .ipcc2019_soil_ef("EF4", "wet"),
-    .ipcc2019_soil_ef("EF4", "dry")
-  )
-  x |>
-    dplyr::mutate(
-      n2o_indirect_nh3_n_t = .data$nh3_n_t * .env$ef4,
-      method_n2o_indirect_nh3 = "ipcc2019_wet_dry"
-    )
+  tbl <- .ipcc2019_soil_ef_table()
+  ef_wet <- .nblp_ipcc_ef(tbl, "EF4", "wet")
+  ef_dry <- .nblp_ipcc_ef(tbl, "EF4", "dry")
+  ef4 <- data.table::fifelse(x$moisture_regime == "wet", ef_wet, ef_dry)
+  out <- tibble::as_tibble(x)
+  out$n2o_indirect_nh3_n_t <- out$nh3_n_t * ef4
+  out$method_n2o_indirect_nh3 <- rep("ipcc2019_wet_dry", nrow(out))
+  out
 }
 
 # The Atlantic/Mediterranean option, as before the wet/dry method existed.
 .indirect_nh3_atl_med <- function(x) {
   .n_check_climate(x)
-  med_rows <- which(x$climate == "MED")
+  clim <- x$climate
+  med_rows <- which(clim == "MED")
   ef_med <- rep(NA_real_, nrow(x))
   if (length(med_rows) > 0L) {
     ef_med[med_rows] <- .indirect_nh3_ef_med(x[med_rows, , drop = FALSE])
   }
   ef4_atl <- .n_constant("ef4_nh3_to_n2o_atl")
-  x |>
-    dplyr::mutate(
-      n2o_indirect_nh3_n_t = dplyr::if_else(
-        .data$climate == "ATL",
-        .data$nh3_n_t * ef4_atl,
-        .data$nh3_n_t * .env$ef_med
-      ),
-      method_n2o_indirect_nh3 = "ipcc2019_atl_med"
-    )
+  out <- tibble::as_tibble(x)
+  nh3 <- out$nh3_n_t
+  out$n2o_indirect_nh3_n_t <- data.table::fifelse(
+    clim == "ATL",
+    nh3 * ef4_atl,
+    nh3 * ef_med
+  )
+  out$method_n2o_indirect_nh3 <- rep("ipcc2019_atl_med", nrow(out))
+  out
 }
 
 # ---- Private helpers: calculate_nh3 ------------------------------------
@@ -925,17 +928,18 @@ calculate_indirect_n2o_nh3 <- function(
 .nh3_ipcc <- function(x) {
   frac_synth <- .n_constant("nh3_frac_synthetic")
   frac_org <- .n_constant("nh3_frac_organic")
-  x |>
-    dplyr::mutate(
-      nh3_n_t = data.table::fcase(
-        .data$fert_type == "Synthetic"             ,
-        .data$n_input_t * frac_synth               ,
-        .data$fert_type %in% c("Recycling", "SOM") ,
-                                                 0 ,
-        default = .data$n_input_t * frac_org
-      ),
-      method_nh3 = "ipcc"
-    )
+  out <- tibble::as_tibble(x)
+  ft <- out$fert_type
+  n_in <- out$n_input_t
+  out$nh3_n_t <- data.table::fcase(
+    ft == "Synthetic"             ,
+    n_in * frac_synth             ,
+    ft %in% c("Recycling", "SOM") ,
+                                0 ,
+    default = n_in * frac_org
+  )
+  out$method_nh3 <- rep("ipcc", nrow(out))
+  out
 }
 
 # MANNER dispatch: requires manner_fertiliser plus every driver column its
@@ -945,12 +949,11 @@ calculate_indirect_n2o_nh3 <- function(
 # inorganic-N fraction and therefore is not simply ef * n_input_t.
 .nh3_manner <- function(x) {
   .nh3_manner_require_columns(x)
-  nh3_n_t <- purrr::pmap_dbl(x, .nh3_manner_row_nh3)
-  x |>
-    dplyr::mutate(
-      nh3_n_t = .env$nh3_n_t,
-      method_nh3 = "manner"
-    )
+  nh3_n_t <- .nblp_manner_nh3(x)
+  out <- tibble::as_tibble(x)
+  out$nh3_n_t <- nh3_n_t
+  out$method_nh3 <- rep("manner", nrow(out))
+  out
 }
 
 .nh3_manner_synthetic_cols <- c(
@@ -1048,12 +1051,11 @@ calculate_indirect_n2o_nh3 <- function(
 # path, where ef and nh3_n_t are not related by a plain n_input_t product).
 .nh3_manner_default <- function(x) {
   .nh3_manner_default_req_cols(x)
-  nh3_n_t <- purrr::pmap_dbl(x, .nh3_manner_default_row_nh3)
-  x |>
-    dplyr::mutate(
-      nh3_n_t = .env$nh3_n_t,
-      method_nh3 = "manner_default"
-    )
+  nh3_n_t <- .nblp_manner_default_nh3(x)
+  out <- tibble::as_tibble(x)
+  out$nh3_n_t <- nh3_n_t
+  out$method_nh3 <- rep("manner_default", nrow(out))
+  out
 }
 
 .nh3_manner_default_cols <- c(
@@ -1136,16 +1138,19 @@ calculate_indirect_n2o_nh3 <- function(
   } else {
     "aguilera_excreta_other"
   }
-  x |>
-    dplyr::mutate(
-      n2o_direct_n_t = .data$n_input_t *
-        .soil_n2o_ef_mf_aguilera(x, aguilera_excreta),
-      method_soil_n2o = dplyr::case_when(
-        .env$fallback ~ "aguilera_fallback_applied_manure",
-        .env$pooled ~ .env$excreta_stamp,
-        .default = "aguilera"
-      )
-    )
+  ef_mf <- .soil_n2o_ef_mf_aguilera(x, aguilera_excreta)
+  out <- tibble::as_tibble(x)
+  n <- nrow(out)
+  out$n2o_direct_n_t <- out$n_input_t * ef_mf
+  stamp <- rep("aguilera", n)
+  if (any(pooled)) {
+    stamp[pooled] <- excreta_stamp
+  }
+  if (any(fallback)) {
+    stamp[fallback] <- "aguilera_fallback_applied_manure"
+  }
+  out$method_soil_n2o <- stamp
+  out
 }
 
 # An "Excreta" row carries its species as `excreta_cpp_share` rather than in
@@ -1171,43 +1176,53 @@ calculate_indirect_n2o_nh3 <- function(
   }
   fert_type <- .human_legacy_fert_type(x$fert_type)
   fallback <- .n_excreta_fallback(x, fert_type)
-  pooled <- fert_type == "Excreta" & !fallback
+  pooled <- fert_type %in% "Excreta" & !fallback
   blended <- pooled & aguilera_excreta == "species_blend"
   share <- .n_excreta_share(x, blended, fert_type)
-  mf_cpp <- .soil_n2o_mf("Excreta_cattle_monog", x$climate)
-  mf_other <- .soil_n2o_mf("Excreta_other", x$climate)
-  mf_applied <- .soil_n2o_mf("Solid", x$climate)
-  mf <- dplyr::case_when(
-    fallback ~ mf_applied,
-    blended ~ share * mf_cpp + (1 - share) * mf_other,
-    pooled ~ mf_other,
-    .default = .soil_n2o_mf(fert_type, x$climate)
-  )
+  clim <- x$climate
+  mf <- .soil_n2o_mf(fert_type, clim)
+  if (any(pooled) || any(fallback)) {
+    mod <- whep::fertiliser_n2o_modifiers
+    if (any(fallback)) {
+      mf[fallback] <- .nblp_clim_mf(mod, "Solid", clim[fallback])
+    }
+    if (any(blended)) {
+      c_b <- clim[blended]
+      s_b <- share[blended]
+      mf[blended] <- s_b *
+        .nblp_clim_mf(mod, "Excreta_cattle_monog", c_b) +
+        (1 - s_b) * .nblp_clim_mf(mod, "Excreta_other", c_b)
+    }
+    unblended_pooled <- pooled & !blended
+    if (any(unblended_pooled)) {
+      mf[unblended_pooled] <- .nblp_clim_mf(
+        mod,
+        "Excreta_other",
+        clim[unblended_pooled]
+      )
+    }
+  }
   .soil_n2o_check_mf(x, mf)
   ef * mf
 }
 
 .soil_n2o_mf <- function(fert_type, climate) {
-  tibble::tibble(fert_type = fert_type, climate = climate) |>
-    dplyr::left_join(
-      whep::fertiliser_n2o_modifiers,
-      by = c("fert_type", "climate"),
-      relationship = "many-to-one"
-    ) |>
-    dplyr::pull("mf")
+  mod <- whep::fertiliser_n2o_modifiers
+  .nblp_pair_lookup(fert_type, climate, mod$fert_type, mod$climate, mod$mf)
 }
 
 # The disaggregated (irrig_type, climate) ef, joined without any NA guard so
 # both the aguilera direct-N2O path (which adds mf) and the MED indirect-NH3
 # path (which uses ef alone) can share one join.
 .soil_n2o_ef_disaggregated <- function(x) {
-  x |>
-    dplyr::select("irrig_type", "climate") |>
-    dplyr::left_join(
-      whep::n2o_efs_disaggregated,
-      by = c("irrig_type", "climate")
-    ) |>
-    dplyr::pull("ef")
+  tbl <- whep::n2o_efs_disaggregated
+  .nblp_pair_lookup(
+    x$irrig_type,
+    x$climate,
+    tbl$irrig_type,
+    tbl$climate,
+    tbl$ef
+  )
 }
 
 # MED indirect NH3-N2O uses the disaggregated ef alone (no mf), so the ATL
@@ -1271,25 +1286,43 @@ calculate_indirect_n2o_nh3 <- function(
   rainfed_rice <- rice & !flooded_rice
   share <- .n_excreta_share(x, excreta, fert_type)
   wet <- x$moisture_regime == "wet"
-  ef <- dplyr::case_when(
-    excreta ~ .soil_n2o_ef3prp(share, wet),
-    flooded_rice ~ .ipcc2019_soil_ef("EF1FR", "aggregated"),
-    wet & fert_type == "Synthetic" ~ .ipcc2019_soil_ef("EF1", "synthetic_wet"),
-    wet ~ .ipcc2019_soil_ef("EF1", "other_wet"),
-    .default = .ipcc2019_soil_ef("EF1", "all_dry")
-  )
-  method <- dplyr::case_when(
-    fallback ~ "ipcc2019_fallback_applied_manure",
-    excreta ~ "ipcc2019_ef3prp_blend",
-    flooded_rice ~ "ipcc2019_ef1fr",
-    rainfed_rice ~ "ipcc2019_ef1_rainfed_rice",
-    .default = "ipcc2019_wet_dry"
-  )
-  x |>
-    dplyr::mutate(
-      n2o_direct_n_t = .data$n_input_t * .env$ef,
-      method_soil_n2o = .env$method
-    )
+  tbl <- .ipcc2019_soil_ef_table()
+  ef_dry <- .nblp_ipcc_ef(tbl, "EF1", "all_dry")
+  ef_wet_other <- .nblp_ipcc_ef(tbl, "EF1", "other_wet")
+  ef_wet_synth <- .nblp_ipcc_ef(tbl, "EF1", "synthetic_wet")
+  ef_rice <- .nblp_ipcc_ef(tbl, "EF1FR", "aggregated")
+  ef_cpp_wet <- .nblp_ipcc_ef(tbl, "EF3PRP_CPP", "wet")
+  ef_cpp_dry <- .nblp_ipcc_ef(tbl, "EF3PRP_CPP", "dry")
+  ef_so <- .nblp_ipcc_ef(tbl, "EF3PRP_SO", "aggregated")
+  n <- nrow(x)
+  ef <- rep(ef_dry, n)
+  ef[wet] <- ef_wet_other
+  ef[wet & fert_type == "Synthetic"] <- ef_wet_synth
+  if (any(flooded_rice)) {
+    ef[flooded_rice] <- ef_rice
+  }
+  if (any(excreta)) {
+    s_ex <- share[excreta]
+    cpp <- data.table::fifelse(wet[excreta], ef_cpp_wet, ef_cpp_dry)
+    ef[excreta] <- s_ex * cpp + (1 - s_ex) * ef_so
+  }
+  method <- rep("ipcc2019_wet_dry", n)
+  if (any(rainfed_rice)) {
+    method[rainfed_rice] <- "ipcc2019_ef1_rainfed_rice"
+  }
+  if (any(flooded_rice)) {
+    method[flooded_rice] <- "ipcc2019_ef1fr"
+  }
+  if (any(excreta)) {
+    method[excreta] <- "ipcc2019_ef3prp_blend"
+  }
+  if (any(fallback)) {
+    method[fallback] <- "ipcc2019_fallback_applied_manure"
+  }
+  out <- tibble::as_tibble(x)
+  out$n2o_direct_n_t <- out$n_input_t * ef
+  out$method_soil_n2o <- method
+  out
 }
 
 # TRUE on rice rows priced with EF1FR. Under "all_flooded" every flagged rice
@@ -1388,47 +1421,51 @@ calculate_indirect_n2o_nh3 <- function(
   .n_check_climate(x)
   ef_atl <- .n2o_disaggregated_row("Tier_1", "ATL")
   ef_med <- .n2o_disaggregated_row("Med_average", "MED")
-  x |>
-    dplyr::mutate(
-      n2o_direct_n_t = .data$n_input_t *
-        dplyr::if_else(.data$climate == "ATL", ef_atl, ef_med),
-      method_soil_n2o = "ipcc2019_atl_med"
-    )
+  out <- tibble::as_tibble(x)
+  out$n2o_direct_n_t <- out$n_input_t *
+    data.table::fifelse(out$climate == "ATL", ef_atl, ef_med)
+  out$method_soil_n2o <- rep("ipcc2019_atl_med", nrow(out))
+  out
 }
 
 .n2o_disaggregated_row <- function(.irrig_type, .climate) {
-  whep::n2o_efs_disaggregated |>
-    dplyr::filter(.data$irrig_type == .irrig_type, .data$climate == .climate) |>
-    dplyr::pull("ef")
+  tbl <- whep::n2o_efs_disaggregated
+  tbl$ef[tbl$irrig_type == .irrig_type & tbl$climate == .climate]
 }
 
 # ipcc2006: flat IPCC 2006 Tier 1 defaults, keyed like aguilera but with no
 # mf multiplier. Under rice_ef_regime = "irrigated_flooded", rainfed Flooded
 # rows look up Rainfed (0.010) instead of Flooded (0.003).
 .soil_n2o_ipcc2006 <- function(x, rice_ef_regime = "all_flooded") {
-  keys <- dplyr::select(x, "irrig_type", "climate")
-  flooded <- keys$irrig_type %in% "Flooded"
+  irrig_type <- x$irrig_type
+  flooded <- irrig_type %in% "Flooded"
   flooded_kept <- .soil_n2o_flooded_rice(x, flooded, rice_ef_regime)
   reclassified <- flooded & !flooded_kept
-  keys$irrig_type <- dplyr::if_else(reclassified, "Rainfed", keys$irrig_type)
-  ef <- keys |>
-    dplyr::left_join(whep::n2o_efs_ipcc2006, by = c("irrig_type", "climate")) |>
-    dplyr::pull("ef")
+  if (any(reclassified)) {
+    irrig_type[reclassified] <- "Rainfed"
+  }
+  tbl <- whep::n2o_efs_ipcc2006
+  ef <- .nblp_pair_lookup(
+    irrig_type,
+    x$climate,
+    tbl$irrig_type,
+    tbl$climate,
+    tbl$ef
+  )
   if (anyNA(ef)) {
     cli::cli_abort(c(
       "{.field n2o_efs_ipcc2006} has no direct N2O factor for a row.",
       i = "Check irrig_type/climate against whep::n2o_efs_ipcc2006."
     ))
   }
-  x |>
-    dplyr::mutate(
-      n2o_direct_n_t = .data$n_input_t * .env$ef,
-      method_soil_n2o = dplyr::if_else(
-        .env$reclassified,
-        "ipcc2006_ef1_rainfed_rice",
-        "ipcc2006"
-      )
-    )
+  out <- tibble::as_tibble(x)
+  out$n2o_direct_n_t <- out$n_input_t * ef
+  out$method_soil_n2o <- data.table::fifelse(
+    reclassified,
+    "ipcc2006_ef1_rainfed_rice",
+    "ipcc2006"
+  )
+  out
 }
 
 # ---- Private helpers: calculate_n_leaching -----------------------------
@@ -1448,40 +1485,45 @@ calculate_indirect_n2o_nh3 <- function(
   .n_check_moisture_regime(x)
   wet <- x$moisture_regime == "wet"
   dry_irrigated <- .leaching_dry_irrigated(x)
-  frac_leach <- dplyr::case_when(
-    wet ~ .ipcc2019_soil_ef("FracLEACH_H", "wet"),
-    dry_irrigated ~ .ipcc2019_soil_ef("FracLEACH_H", "dry_irrigated_non_drip"),
-    .default = .ipcc2019_soil_ef("FracLEACH_H", "dry")
-  )
-  method <- dplyr::case_when(
-    wet ~ "_wet",
-    dry_irrigated ~ "_dry_irrigated",
-    .default = "_dry_rainfed_retained"
-  )
-  dry_rainfed <- !wet & !dry_irrigated
-  ef5 <- .ipcc2019_soil_ef("EF5", "aggregated")
+  tbl <- .ipcc2019_soil_ef_table()
+  f_wet <- .nblp_ipcc_ef(tbl, "FracLEACH_H", "wet")
+  f_dry_irr <- .nblp_ipcc_ef(tbl, "FracLEACH_H", "dry_irrigated_non_drip")
+  f_dry <- .nblp_ipcc_ef(tbl, "FracLEACH_H", "dry")
+  ef5 <- .nblp_ipcc_ef(tbl, "EF5", "aggregated")
+  cls <- ifelse(wet, 1L, ifelse(dry_irrigated, 2L, 3L))
+  frac_leach <- c(f_wet, f_dry_irr, f_dry)[cls]
+  dry_rainfed <- cls == 3L
   # FracLEACH 0 on dry rainfed land says the surplus does not leach, not that
   # it denitrifies: no method here estimates its fate, so it is booked as
   # retained in the profile and its denitrification is 0, a term not
   # estimated rather than a measured zero. Elsewhere the non-leached surplus
   # is denitrification, as in the Meisinger cascade, and nothing is retained.
   base <- .leaching_basis_n(x, basis)
-  no3 <- pmin(base * frac_leach, x$n_surplus_t)
-  capped <- base * frac_leach > x$n_surplus_t
-  method <- paste0(
-    if (basis == "n_added") "ipcc_fracleach" else "fracleach_surplus",
-    method,
-    dplyr::if_else(capped, "_capped_surplus", "")
-  )
-  retained <- dplyr::if_else(dry_rainfed, x$n_surplus_t - no3, 0)
-  x |>
-    dplyr::mutate(
-      no3_n_t = .env$no3,
-      denitrification_n_t = .data$n_surplus_t - .env$no3 - .env$retained,
-      retained_profile_n_t = .env$retained,
-      n2o_indirect_no3_n_t = .data$no3_n_t * ef5,
-      method_leaching = .env$method
+  surplus <- x$n_surplus_t
+  raw_no3 <- base * frac_leach
+  no3 <- pmin(raw_no3, surplus)
+  capped <- raw_no3 > surplus
+  prefix <- if (basis == "n_added") "ipcc_fracleach" else "fracleach_surplus"
+  stamps <- paste0(
+    prefix,
+    c(
+      "_wet",
+      "_dry_irrigated",
+      "_dry_rainfed_retained",
+      "_wet_capped_surplus",
+      "_dry_irrigated_capped_surplus",
+      "_dry_rainfed_retained_capped_surplus"
     )
+  )
+  method <- stamps[cls + data.table::fifelse(capped, 3L, 0L)]
+  retained <- data.table::fifelse(dry_rainfed, surplus - no3, 0)
+  out <- tibble::as_tibble(x)
+  out$no3_n_t <- no3
+  out$denitrification_n_t <- surplus - no3 - retained
+  out$retained_profile_n_t <- retained
+  out$n2o_indirect_no3_n_t <- no3 * ef5
+  out$method_leaching <- method
+  out
 }
 
 # The N that FracLEACH-(H) multiplies. The N added is an external quantity:
@@ -1573,15 +1615,14 @@ calculate_indirect_n2o_nh3 <- function(
   )
   flows <- .leaching_cascade(x$n_surplus_t, pool$carried_in, rates)
   ef5 <- .n_constant("ef5_no3_to_n2o")
-  x |>
-    dplyr::mutate(
-      no3_n_t = flows$leached,
-      denitrification_n_t = flows$denitrified,
-      retained_profile_n_t = flows$retained,
-      retained_carried_in_n_t = pool$carried_in,
-      n2o_indirect_no3_n_t = .data$no3_n_t * ef5,
-      method_leaching = .leaching_stamp(options, rates$drained, pool)
-    )
+  out <- tibble::as_tibble(x)
+  out$no3_n_t <- flows$leached
+  out$denitrification_n_t <- flows$denitrified
+  out$retained_profile_n_t <- flows$retained
+  out$retained_carried_in_n_t <- pool$carried_in
+  out$n2o_indirect_no3_n_t <- flows$leached * ef5
+  out$method_leaching <- .leaching_stamp(options, rates$drained, pool)
+  out
 }
 
 # Synthetic rows must supply tillage == "Tillage" (the Meisinger table's
@@ -1602,9 +1643,9 @@ calculate_indirect_n2o_nh3 <- function(
 }
 
 .leaching_denit_share <- function(x, fert_cat, drainage_mm, none_class) {
-  tillage_join <- dplyr::if_else(
+  tillage_join <- data.table::fifelse(
     fert_cat == "Synthetic",
-    x$tillage,
+    as.character(x$tillage),
     "Not_specified"
   )
   som_content <- .bin_range(
@@ -1617,14 +1658,10 @@ calculate_indirect_n2o_nh3 <- function(
   # The top drainage bin is open: drainage at or beyond its tabulated 3,000 mm
   # upper bound is still Very_high rather than an unmatched row. The other
   # bins keep the source's strictly-open edges.
-  drainage_bins <- dplyr::mutate(
-    whep::drainage_ranges,
-    s_max = dplyr::if_else(
-      .data$s_max == max(.data$s_max),
-      Inf,
-      .data$s_max
-    )
-  )
+  drainage_bins <- whep::drainage_ranges
+  s_max <- drainage_bins$s_max
+  s_max[s_max == max(s_max)] <- Inf
+  drainage_bins$s_max <- s_max
   drainage_rate <- .bin_range(
     drainage_mm,
     drainage_bins,
@@ -1637,34 +1674,28 @@ calculate_indirect_n2o_nh3 <- function(
   # the Very_low row's share, so what does not denitrify is retained or
   # stored rather than booked as denitrified.
   if (none_class != "waterlogged") {
-    drainage_rate <- dplyr::if_else(
-      drainage_rate %in% "None",
-      "Very_low",
-      drainage_rate
-    )
+    is_none <- !is.na(drainage_rate) & drainage_rate == "None"
+    if (any(is_none)) {
+      drainage_rate[is_none] <- "Very_low"
+    }
   }
-  tibble::tibble(
-    fert_cat = fert_cat,
-    tillage = tillage_join,
-    som_content = som_content,
-    drainage_rate = drainage_rate,
-    climate = x$climate
-  ) |>
-    dplyr::left_join(
-      whep::meisinger_denitrification,
-      by = c(
-        "fert_cat",
-        "tillage",
-        "som_content",
-        "drainage_rate",
-        "climate"
-      )
-    ) |>
-    dplyr::pull("denit_share") |>
-    .leaching_check_na(
-      "meisinger_denitrification",
-      "fert_cat/tillage/som_content/drainage_rate/climate"
-    )
+  tbl <- whep::meisinger_denitrification
+  values <- .nblp_multi_lookup(
+    list(fert_cat, tillage_join, som_content, drainage_rate, x$climate),
+    list(
+      tbl$fert_cat,
+      tbl$tillage,
+      tbl$som_content,
+      tbl$drainage_rate,
+      tbl$climate
+    ),
+    tbl$denit_share
+  )
+  .leaching_check_na(
+    values,
+    "meisinger_denitrification",
+    "fert_cat/tillage/som_content/drainage_rate/climate"
+  )
 }
 
 # meisinger_denitrification and subsoil_no3_reduction are lookup tables with
@@ -1689,42 +1720,56 @@ calculate_indirect_n2o_nh3 <- function(
 # The first matching bin in table order wins, as the per-value filter did:
 # the bins are visited last to first, each overwriting the ones after it.
 .bin_range <- function(values, ranges, label_col, min_col, max_col) {
-  purrr::reduce(
-    rev(seq_len(nrow(ranges))),
-    \(labels, i) {
-      hit <- (values > ranges[[min_col]][i] &
-        values < ranges[[max_col]][i]) %in%
-        TRUE
-      labels[hit] <- ranges[[label_col]][i]
-      labels
-    },
-    .init = rep(NA_character_, length(values))
-  )
+  n <- length(values)
+  labels <- rep(NA_character_, n)
+  if (n == 0L || nrow(ranges) == 0L) {
+    return(labels)
+  }
+  lo <- ranges[[min_col]]
+  hi <- ranges[[max_col]]
+  lab <- as.character(ranges[[label_col]])
+  valid <- !is.na(values)
+  for (i in rev(seq_len(nrow(ranges)))) {
+    hit <- valid & values > lo[[i]] & values < hi[[i]]
+    if (any(hit)) {
+      labels[hit] <- lab[[i]]
+    }
+  }
+  labels
 }
 
 .leaching_a_cn <- function(x) {
   min_cn <- .n_constant("a_cn_min_cn")
   max_a_cn <- .n_constant("a_cn_max")
-  span <- dplyr::if_else(
-    x$land_use == "Other",
-    .n_constant("a_cn_span_other"),
-    .n_constant("a_cn_span")
+  span_other <- .n_constant("a_cn_span_other")
+  span_def <- .n_constant("a_cn_span")
+  span <- data.table::fifelse(
+    !is.na(x$land_use) & x$land_use == "Other",
+    span_other,
+    span_def
   )
-  cn <- dplyr::coalesce(x$cn_input, min_cn)
+  cn <- x$cn_input
+  na_cn <- is.na(cn)
+  if (any(na_cn)) {
+    cn[na_cn] <- min_cn
+  }
   pmin(max_a_cn, pmax(0, (cn - min_cn) / span))
 }
 
 .leaching_no3_red <- function(x) {
-  keys <- dplyr::select(x, "fert_type", "climate", "irrig_cat")
-  keys$fert_type <- .human_legacy_fert_type(keys$fert_type) |>
+  ft <- .human_legacy_fert_type(x$fert_type) |>
     .leaching_subsoil_excreta()
-  keys |>
-    dplyr::left_join(
-      whep::subsoil_no3_reduction,
-      by = c("fert_type", "climate", "irrig_cat")
-    ) |>
-    dplyr::pull("no3_red") |>
-    .leaching_check_na("subsoil_no3_reduction", "fert_type/climate/irrig_cat")
+  tbl <- whep::subsoil_no3_reduction
+  values <- .nblp_multi_lookup(
+    list(ft, x$climate, x$irrig_cat),
+    list(tbl$fert_type, tbl$climate, tbl$irrig_cat),
+    tbl$no3_red
+  )
+  .leaching_check_na(
+    values,
+    "subsoil_no3_reduction",
+    "fert_type/climate/irrig_cat"
+  )
 }
 
 # build_n_inputs() pools a cell's excreta into one "Excreta" row, its species
@@ -1737,18 +1782,14 @@ calculate_indirect_n2o_nh3 <- function(
   fert_type,
   table = whep::subsoil_no3_reduction
 ) {
-  if (!any(fert_type %in% "Excreta")) {
+  is_ex <- !is.na(fert_type) & fert_type == "Excreta"
+  if (!any(is_ex)) {
     return(fert_type)
   }
-  species <- table |>
-    dplyr::filter(
-      .data$fert_type %in% c("Excreta_cattle_monog", "Excreta_other")
-    ) |>
-    dplyr::summarise(
-      n_values = dplyr::n_distinct(.data$no3_red),
-      .by = c("climate", "irrig_cat")
-    )
-  if (nrow(species) == 0L || any(species$n_values != 1L)) {
+  sp_idx <- which(
+    table$fert_type %in% c("Excreta_cattle_monog", "Excreta_other")
+  )
+  if (length(sp_idx) == 0L) {
     cli::cli_abort(
       c(
         "{.code subsoil_no3_reduction} gives the excreta species different
@@ -1758,7 +1799,22 @@ calculate_indirect_n2o_nh3 <- function(
       class = "whep_leaching_excreta_species"
     )
   }
-  dplyr::if_else(fert_type %in% "Excreta", "Excreta_cattle_monog", fert_type)
+  grp <- paste0(table$climate[sp_idx], "\r", table$irrig_cat[sp_idx])
+  vals <- table$no3_red[sp_idx]
+  first_val <- vals[match(grp, grp)]
+  differs <- !((vals == first_val) | (is.na(vals) & is.na(first_val)))
+  if (any(differs)) {
+    cli::cli_abort(
+      c(
+        "{.code subsoil_no3_reduction} gives the excreta species different
+         reductions, so pooled {.val Excreta} rows have no single value.",
+        i = "Split the excreta rows by species before leaching."
+      ),
+      class = "whep_leaching_excreta_species"
+    )
+  }
+  fert_type[is_ex] <- "Excreta_cattle_monog"
+  fert_type
 }
 
 # ---- Private helpers: Meisinger transport and carry-over -----------------
@@ -1858,7 +1914,11 @@ calculate_indirect_n2o_nh3 <- function(
 }
 
 .leaching_rates_meisinger <- function(x, drainage_mm, options) {
-  fert_cat <- dplyr::if_else(x$fert_type == "Synthetic", "Synthetic", "Manure")
+  fert_cat <- data.table::fifelse(
+    !is.na(x$fert_type) & x$fert_type == "Synthetic",
+    "Synthetic",
+    "Manure"
+  )
   .leaching_check_tillage(x, fert_cat)
   c(
     list(
@@ -1891,7 +1951,7 @@ calculate_indirect_n2o_nh3 <- function(
       x$soil_field_capacity,
       x$root_depth_cm
     ),
-    unlimited = dplyr::if_else(drainage_mm > 0, 1, 0)
+    unlimited = data.table::fifelse(drainage_mm > 0, 1, 0)
   )
   new <- if (transport == "swat_uniform") {
     .leaching_f_swat_uniform(drainage_mm, x$soil_porosity, x$root_depth_cm)
@@ -1912,7 +1972,7 @@ calculate_indirect_n2o_nh3 <- function(
 # year's total drainage (tested in test_n_balance_losses.R).
 .leaching_f_swat <- function(drainage_mm, soil_porosity, root_depth_cm) {
   mobile_mm <- .leaching_mobile_mm(soil_porosity, root_depth_cm)
-  dplyr::if_else(drainage_mm > 0, 1 - exp(-drainage_mm / mobile_mm), 0)
+  data.table::fifelse(drainage_mm > 0, 1 - exp(-drainage_mm / mobile_mm), 0)
 }
 
 # The same daily SWAT equation for nitrate that arrives in proportion to the
@@ -1928,10 +1988,12 @@ calculate_indirect_n2o_nh3 <- function(
 ) {
   ratio <- pmax(drainage_mm, 0) /
     .leaching_mobile_mm(soil_porosity, root_depth_cm)
-  dplyr::case_when(
-    drainage_mm <= 0 ~ 0,
-    ratio < 1e-8 ~ ratio / 2,
-    .default = 1 + expm1(-ratio) / ratio
+  data.table::fcase(
+    drainage_mm <= 0 ,
+                   0 ,
+    ratio < 1e-8     ,
+    ratio / 2        ,
+    default = 1 + expm1(-ratio) / ratio
   )
 }
 
@@ -1949,7 +2011,7 @@ calculate_indirect_n2o_nh3 <- function(
   drainage_cm <- drainage_mm / 10
   displaced <- (drainage_cm /
     (drainage_cm + soil_field_capacity))^(root_depth_cm / 2)
-  dplyr::if_else(drainage_mm > 0, displaced, 0)
+  data.table::fifelse(drainage_mm > 0, displaced, 0)
 }
 
 # One year of the cascade. Where the row drains, the carried pool joins the
@@ -1960,10 +2022,11 @@ calculate_indirect_n2o_nh3 <- function(
 .leaching_cascade <- function(surplus, carried_in, rates) {
   kept <- (1 - rates$denit_share) * (1 - rates$a_cn)
   new <- surplus * kept
-  pool <- dplyr::if_else(rates$drained, carried_in, 0) * kept
+  drained <- rates$drained
+  pool <- data.table::fifelse(drained, carried_in, 0) * kept
   moved <- new * rates$transport_new + pool * rates$transport
   leached <- moved * (1 - rates$no3_red)
-  held <- dplyr::if_else(rates$drained, 0, carried_in)
+  held <- data.table::fifelse(drained, 0, carried_in)
   retained <- new + pool - moved + held
   list(
     leached = leached,
@@ -1981,12 +2044,15 @@ calculate_indirect_n2o_nh3 <- function(
 # drainage) has no finite steady state and starts at 0, as does every key
 # under initial_pool = "zero".
 .leaching_steady_pool <- function(surplus, rates, initial_pool) {
+  if (initial_pool != "steady_state") {
+    return(numeric(length(surplus)))
+  }
   kept <- (1 - rates$denit_share) * (1 - rates$a_cn)
   steady <- surplus *
     kept *
     (1 - rates$transport_new) /
     (1 - kept * (1 - rates$transport))
-  dplyr::if_else(rates$drained & initial_pool == "steady_state", steady, 0)
+  data.table::fifelse(rates$drained, steady, 0)
 }
 
 # Validate an externally supplied initial retained-nitrate pool at Boundary 1:
@@ -2084,8 +2150,12 @@ calculate_indirect_n2o_nh3 <- function(
   if (is.null(init_pool) || n_keys == 0L || nrow(init_pool) == 0L) {
     return(seeded)
   }
+  first_idx <- match(seq_len(n_keys), key_id)
   hit <- tryCatch(
-    vctrs::vec_match(x[carry_over_by], init_pool[carry_over_by]),
+    vctrs::vec_match(
+      x[first_idx, carry_over_by, drop = FALSE],
+      init_pool[carry_over_by]
+    ),
     vctrs_error_incompatible_type = function(e) {
       cli::cli_abort(
         c(
@@ -2099,7 +2169,7 @@ calculate_indirect_n2o_nh3 <- function(
   )
   matched <- !is.na(hit)
   if (any(matched)) {
-    seeded[key_id[matched]] <- init_pool$retained_profile_n_t[hit[matched]]
+    seeded[matched] <- init_pool$retained_profile_n_t[hit[matched]]
   }
   seeded
 }
@@ -2123,43 +2193,55 @@ calculate_indirect_n2o_nh3 <- function(
     ))
   }
   key_id <- .leaching_carry_key(x, carry_over_by)
+  if (n == 0L) {
+    return(list(
+      carried_in = double(),
+      field = character(),
+      held = logical()
+    ))
+  }
   init_vec <- .leaching_seed_pool(x, carry_over_by, key_id, init_pool)
-  context <- list(
-    key_id = key_id,
-    surplus = x$n_surplus_t,
-    steady = steady,
-    rates = rates
-  )
-  state <- purrr::reduce(
-    split(seq_len(n), x$year),
-    \(state, rows) .leaching_thread_year(state, rows, context),
-    .init = list(
-      pool = init_vec,
-      carried_in = rep(NA_real_, n),
-      first = rep(FALSE, n)
-    )
-  )
+  years <- sort(unique(x$year))
+  if (length(years) == 1L) {
+    pooled <- init_vec[key_id]
+    first <- is.na(pooled)
+    carried_in <- data.table::fifelse(first, steady, pooled)
+    return(list(
+      carried_in = carried_in,
+      field = .leaching_pool_field(first, rates$drained, initial_pool),
+      held = rep(FALSE, n)
+    ))
+  }
+  kept <- (1 - rates$denit_share) * (1 - rates$a_cn)
+  surplus <- x$n_surplus_t
+  drained <- rates$drained
+  tr <- rates$transport
+  tr_new <- rates$transport_new
+  new_all <- surplus * kept
+  pool <- init_vec
+  carried_in <- rep(NA_real_, n)
+  first <- rep(FALSE, n)
+  yr_idx <- match(x$year, years)
+  by_year <- split(seq_len(n), yr_idx)
+  for (rows in by_year) {
+    ids <- key_id[rows]
+    pooled <- pool[ids]
+    is_first <- is.na(pooled)
+    c_in <- data.table::fifelse(is_first, steady[rows], pooled)
+    dr <- drained[rows]
+    p_cur <- data.table::fifelse(dr, c_in, 0) * kept[rows]
+    n_cur <- new_all[rows]
+    moved <- n_cur * tr_new[rows] + p_cur * tr[rows]
+    held <- data.table::fifelse(dr, 0, c_in)
+    pool[ids] <- n_cur + p_cur - moved + held
+    carried_in[rows] <- c_in
+    first[rows] <- is_first
+  }
   list(
-    carried_in = state$carried_in,
-    field = .leaching_pool_field(state$first, rates$drained, initial_pool),
+    carried_in = carried_in,
+    field = .leaching_pool_field(first, drained, initial_pool),
     held = .leaching_held_rows(key_id, x$year)
   )
-}
-
-# One run year: each key present takes its pool from its previous row, or its
-# steady state if it has none, and leaves this year's retained nitrate as the
-# pool. Keys absent this year keep their pool untouched.
-.leaching_thread_year <- function(state, rows, context) {
-  ids <- context$key_id[rows]
-  pooled <- state$pool[ids]
-  first <- is.na(pooled)
-  carried_in <- dplyr::if_else(first, context$steady[rows], pooled)
-  rates <- purrr::map(context$rates, \(values) values[rows])
-  flows <- .leaching_cascade(context$surplus[rows], carried_in, rates)
-  state$pool[ids] <- flows$retained
-  state$carried_in[rows] <- carried_in
-  state$first[rows] <- first
-  state
 }
 
 # The key of every row across years, refusing a key that is absent, has a
@@ -2178,15 +2260,40 @@ calculate_indirect_n2o_nh3 <- function(
       class = "whep_leaching_carry_key"
     )
   }
-  key_id <- vctrs::vec_group_id(x[carry_over_by])
-  key_year <- tibble::tibble(key_id = key_id, year = x$year)
-  if (anyNA(x$year) || vctrs::vec_duplicate_any(key_year)) {
+  n <- nrow(x)
+  if (n == 0L) {
+    return(integer())
+  }
+  kdt <- data.table::setDT(as.list(x)[carry_over_by])
+  key_id <- data.table::frankv(
+    kdt,
+    cols = carry_over_by,
+    ties.method = "dense",
+    na.last = TRUE
+  )
+  yr <- x$year
+  has_na_yr <- anyNA(yr)
+  has_dup <- FALSE
+  if (!has_na_yr) {
+    u_yr <- unique(yr)
+    stride <- as.double(length(u_yr) + 1L)
+    if (as.double(max(key_id)) * stride < 4.5e15) {
+      has_dup <- anyDuplicated(as.double(key_id) * stride + match(yr, u_yr)) >
+        0L
+    } else {
+      has_dup <- vctrs::vec_duplicate_any(
+        tibble::tibble(key_id = key_id, year = yr)
+      )
+    }
+  }
+  if (has_na_yr || has_dup) {
+    key_year <- tibble::tibble(key_id = key_id, year = yr)
     cli::cli_abort(
       c(
         "Each {.field {carry_over_by}} key needs one row per {.field year},
          with no missing year.",
         x = "{sum(vctrs::vec_duplicate_detect(key_year))} row{?s} share a
-             key and a year; {sum(is.na(x$year))} {?has/have} no year."
+             key and a year; {sum(is.na(yr))} {?has/have} no year."
       ),
       class = "whep_leaching_carry_key"
     )
@@ -2198,7 +2305,20 @@ calculate_indirect_n2o_nh3 <- function(
 # waits on the key instead of entering a cascade that year.
 .leaching_held_rows <- function(key_id, year) {
   years <- sort(unique(year))
-  next_year <- years[match(year, years) + 1L]
+  ny <- length(years)
+  if (ny <= 1L || length(key_id) == 0L) {
+    return(rep(FALSE, length(key_id)))
+  }
+  yr_idx <- match(year, years)
+  has_next <- yr_idx < ny
+  stride <- as.double(ny + 2L)
+  if (as.double(max(key_id)) * stride < 4.5e15) {
+    cur <- as.double(key_id) * stride + yr_idx
+    nxt <- as.double(key_id) * stride + (yr_idx + 1L)
+    present <- !is.na(match(nxt, cur))
+    return(has_next & !present)
+  }
+  next_year <- years[yr_idx + 1L]
   present <- vctrs::vec_in(
     tibble::tibble(key_id = key_id, year = next_year),
     tibble::tibble(key_id = key_id, year = year)
@@ -2207,10 +2327,11 @@ calculate_indirect_n2o_nh3 <- function(
 }
 
 .leaching_pool_field <- function(first, drained, initial_pool) {
-  dplyr::case_when(
-    !first ~ "carried_pool",
-    !drained ~ "initial_vadose_zero",
-    .default = paste0("initial_pool_", initial_pool)
+  init_lbl <- paste0("initial_pool_", initial_pool)
+  data.table::fifelse(
+    !first,
+    "carried_pool",
+    data.table::fifelse(!drained, "initial_vadose_zero", init_lbl)
   )
 }
 
@@ -2228,13 +2349,18 @@ calculate_indirect_n2o_nh3 <- function(
     ),
     collapse = ";"
   )
-  paste0(
-    base,
-    ";",
-    pool$field,
-    dplyr::if_else(drained, "", ";vadose_storage"),
-    dplyr::if_else(pool$held, ";pool_held_absent_key", "")
+  u_f <- unique(pool$field)
+  f_idx <- match(pool$field, u_f)
+  bits <- data.table::fifelse(drained, 0L, 1L) +
+    data.table::fifelse(pool$held, 2L, 0L)
+  suffixes <- c(
+    "",
+    ";vadose_storage",
+    ";pool_held_absent_key",
+    ";vadose_storage;pool_held_absent_key"
   )
+  tbl <- as.vector(outer(paste0(base, ";", u_f), suffixes, paste0))
+  tbl[bits * length(u_f) + f_idx]
 }
 
 # ---- Private helpers: IMAGE-GNM root-zone leaching -----------------------
@@ -2250,32 +2376,31 @@ calculate_indirect_n2o_nh3 <- function(
 # structural zero of the method, not an estimate.
 .leaching_image_gnm <- function(x) {
   .gnm_check_drivers(x)
+  n <- nrow(x)
   factors <- .gnm_factors(x)
   nowater <- .gnm_nowater(x)
   runoff <- .gnm_surface_runoff(x, nowater)
+  surplus <- x$n_surplus_t
   # Eq. 10 with a runoff above the surplus, or with a negative surplus, is
   # negative; the authors' code floors the remaining balance at 0
   # (n_surface_runoff.py lines 106, 122 and 136): nothing leaches or
   # denitrifies, and the row books max(surplus, runoff). A row without water
   # has no budget left: its surplus, floored at 0 the same way, is inactive.
-  budget <- dplyr::if_else(nowater, 0, pmax(0, x$n_surplus_t - runoff))
-  flows <- list(
-    leached = factors$f_leach * budget,
-    denitrified = (1 - factors$f_leach) * budget,
-    inactive = dplyr::if_else(nowater, pmax(0, x$n_surplus_t), 0)
-  )
+  budget <- data.table::fifelse(nowater, 0, pmax(0, surplus - runoff))
+  leached <- factors$f_leach * budget
+  denitrified <- (1 - factors$f_leach) * budget
+  inactive <- data.table::fifelse(nowater, pmax(0, surplus), 0)
   ef5 <- .n_constant("ef5_no3_to_n2o")
-  x |>
-    dplyr::mutate(
-      surface_runoff_n_t = runoff,
-      erosion_n_t = .gnm_erosion(x),
-      no3_n_t = flows$leached,
-      denitrification_n_t = flows$denitrified,
-      retained_profile_n_t = flows$inactive,
-      retained_carried_in_n_t = 0,
-      n2o_indirect_no3_n_t = .data$no3_n_t * ef5,
-      method_leaching = .gnm_row_stamp(factors, nowater, x$n_surplus_t, runoff)
-    )
+  out <- tibble::as_tibble(x)
+  out$surface_runoff_n_t <- runoff
+  out$erosion_n_t <- .gnm_erosion(x)
+  out$no3_n_t <- leached
+  out$denitrification_n_t <- denitrified
+  out$retained_profile_n_t <- inactive
+  out$retained_carried_in_n_t <- rep(0, n)
+  out$n2o_indirect_no3_n_t <- leached * ef5
+  out$method_leaching <- .gnm_row_stamp(factors, nowater, surplus, runoff)
+  out
 }
 
 # The authors' n_nowater.py (lines 31-46), which N-model.py runs before
@@ -2295,15 +2420,28 @@ calculate_indirect_n2o_nh3 <- function(
 # floors of the budget. A row without water has no budget for its runoff to
 # exceed.
 .gnm_row_stamp <- function(factors, nowater, surplus, runoff) {
-  paste0(
-    dplyr::if_else(nowater, factors$stamp_nowater, factors$stamp),
-    dplyr::if_else(surplus < 0, ";negative_surplus_budget_0", ""),
-    dplyr::if_else(
-      !nowater & runoff > pmax(surplus, 0),
-      ";surface_runoff_exceeds_budget",
-      ""
-    )
+  n <- length(nowater)
+  if (n == 0L) {
+    return(character())
+  }
+  base_code <- data.table::fifelse(
+    nowater,
+    factors$nowater_code,
+    factors$stamp_code
   )
+  neg <- surplus < 0
+  exc <- !nowater & runoff > pmax(surplus, 0)
+  tail_code <- data.table::fifelse(neg, 1L, 0L) +
+    data.table::fifelse(exc, 2L, 0L)
+  base_tbl <- factors$stamp_tbl
+  tail_tbl <- c(
+    "",
+    ";negative_surplus_budget_0",
+    ";surface_runoff_exceeds_budget",
+    ";negative_surplus_budget_0;surface_runoff_exceeds_budget"
+  )
+  full_tbl <- as.vector(outer(base_tbl, tail_tbl, paste0))
+  full_tbl[tail_code * length(base_tbl) + base_code]
 }
 
 # Beusen et al. (2015) eq. 9 (p. 4052): N_sro,rec = f_cal f_qsro N_inp, with
@@ -2321,11 +2459,15 @@ calculate_indirect_n2o_nh3 <- function(
 .gnm_surface_runoff <- function(x, nowater) {
   natural <- x$land_use == "Natural"
   n_net <- x$n_input_std_t - x$nh3_n_t
-  n_inp <- dplyr::case_when(
-    nowater & natural ~ 0,
-    nowater ~ pmax(0, n_net - x$n_surplus_t),
-    natural ~ pmax(0, x$n_surplus_t),
-    .default = pmax(0, n_net)
+  surplus <- x$n_surplus_t
+  n_inp <- data.table::fcase(
+    nowater & natural        ,
+                           0 ,
+    nowater                  ,
+    pmax(0, n_net - surplus) ,
+    natural                  ,
+    pmax(0, surplus)         ,
+    default = pmax(0, n_net)
   )
   .n_constant("image_gnm_runoff_calibration") *
     .gnm_runoff_factor(x$land_use, "runoff_land_use") *
@@ -2371,23 +2513,23 @@ calculate_indirect_n2o_nh3 <- function(
 # authors' texture_erosion.vat gives its undefined class 0 a factor of 1,
 # which would read as a measured soil).
 .gnm_runoff_factor <- function(labels, factor) {
-  rows <- dplyr::filter(
-    whep::image_gnm_runoff_factors,
-    .data$factor == .env$factor
-  )
-  hit <- match(labels, rows$class)
+  tbl <- whep::image_gnm_runoff_factors
+  idx <- which(tbl$factor == factor)
+  cls <- tbl$class[idx]
+  vals <- tbl$value[idx]
+  hit <- match(labels, cls)
   if (anyNA(hit)) {
     cli::cli_abort(
       c(
         "{sum(is.na(hit))} row{?s} carr{?ies/y} a {factor} class that
          {.code image_gnm_runoff_factors} does not hold:
          {.val {unique(labels[is.na(hit)])}}.",
-        i = "Expected one of {.val {rows$class}}."
+        i = "Expected one of {.val {cls}}."
       ),
       class = "whep_leaching_class_value"
     )
   }
-  rows$value[hit]
+  vals[hit]
 }
 
 # Eqs. 11-14 per row: f_leach = [1 - min(f_climate + f_text + f_drain +
@@ -2406,24 +2548,22 @@ calculate_indirect_n2o_nh3 <- function(
   water <- .gnm_excess_water(x)
   residence <- .gnm_residence_years(x, water$q_eff)
   crop_cap <- .n_constant("image_gnm_crop_max_residence_yr")
-  t_r <- dplyr::if_else(cropland, pmin(residence, crop_cap), residence)
+  t_r <- data.table::fifelse(cropland, pmin(residence, crop_cap), residence)
   f_climate <- f_k * t_r
   f_sum <- f_climate +
     .gnm_class_factor(x$soil_texture_class, "texture") +
     .gnm_class_factor(x$soil_drainage_class, "drainage") +
     .gnm_soc_factor(x$soil_organic_carbon_pct)
+  b0 <- data.table::fifelse(water$cut, 1L, 0L)
+  b1 <- data.table::fifelse(water$q_eff == 0, 2L, 0L)
+  b2 <- data.table::fifelse(cropland & residence > crop_cap, 4L, 0L)
+  b3 <- data.table::fifelse(f_k_eq13 > f_k, 8L, 0L)
+  stamp_tbl <- .nblp_gnm_stamp_tbl()
   list(
     f_leach = (1 - pmin(f_sum, 1)) * f_landuse,
-    stamp = .gnm_stamp(
-      runoff_cut = water$cut,
-      no_excess_water = water$q_eff == 0,
-      crop_capped = cropland & residence > crop_cap,
-      f_k_capped = f_k_eq13 > f_k
-    ),
-    stamp_nowater = paste0(
-      .gnm_stamp(water$cut, FALSE, FALSE, FALSE),
-      ";nowater_inactive_n"
-    )
+    stamp_code = 1L + b0 + b1 + b2 + b3,
+    nowater_code = 17L + b0,
+    stamp_tbl = stamp_tbl
   )
 }
 
@@ -2444,10 +2584,10 @@ calculate_indirect_n2o_nh3 <- function(
 .gnm_excess_water <- function(x) {
   q_tot <- x$runoff_mm
   below <- q_tot < .n_constant("image_gnm_min_runoff_mm")
-  q_tot <- dplyr::if_else(below, 0, q_tot)
+  q_use <- data.table::fifelse(below, 0, q_tot)
   split <- .gnm_runoff_factor(x$land_use, "runoff_land_use") *
     x$surface_runoff_fraction
-  list(q_eff = (1 - split) * q_tot, cut = below & x$runoff_mm != 0)
+  list(q_eff = (1 - split) * q_use, cut = below & q_tot != 0)
 }
 
 # Beusen et al. (2015) eq. 13: the Arrhenius temperature effect on root-zone
@@ -2473,7 +2613,7 @@ calculate_indirect_n2o_nh3 <- function(
   tawc_mm <- (x$soil_field_capacity - x$soil_wilting_point) *
     .n_constant("image_gnm_tawc_depth_m") *
     1000
-  dplyr::if_else(
+  data.table::fifelse(
     q_eff > 0,
     tawc_mm / q_eff,
     .n_constant("image_gnm_no_drainage_residence_yr")
@@ -2485,23 +2625,23 @@ calculate_indirect_n2o_nh3 <- function(
 # authors' code books an unknown texture or drainage class as 0, which would
 # read as a measured coarse or well-drained soil.
 .gnm_class_factor <- function(labels, factor) {
-  rows <- dplyr::filter(
-    whep::image_gnm_leaching_factors,
-    .data$factor == .env$factor
-  )
-  hit <- match(labels, rows$class)
+  tbl <- whep::image_gnm_leaching_factors
+  idx <- which(tbl$factor == factor)
+  cls <- tbl$class[idx]
+  vals <- tbl$value[idx]
+  hit <- match(labels, cls)
   if (anyNA(hit)) {
     cli::cli_abort(
       c(
         "{sum(is.na(hit))} row{?s} carr{?ies/y} a {factor} class that
          {.code image_gnm_leaching_factors} does not hold:
          {.val {unique(labels[is.na(hit)])}}.",
-        i = "Expected one of {.val {rows$class}}."
+        i = "Expected one of {.val {cls}}."
       ),
       class = "whep_leaching_class_value"
     )
   }
-  rows$value[hit]
+  vals[hit]
 }
 
 # Table 2's soil organic carbon factor. Each class holds its lower bound
@@ -2509,8 +2649,9 @@ calculate_indirect_n2o_nh3 <- function(
 # lines 111-118: oc < 1, oc < 3, oc < 6, else). Negative values are refused
 # before this point.
 .gnm_soc_factor <- function(soc_pct) {
-  rows <- dplyr::filter(whep::image_gnm_leaching_factors, .data$factor == "soc")
-  rows$value[findInterval(soc_pct, rows$soc_min_pct)]
+  tbl <- whep::image_gnm_leaching_factors
+  idx <- which(tbl$factor == "soc")
+  tbl$value[idx][findInterval(soc_pct, tbl$soc_min_pct[idx])]
 }
 
 # method_leaching for image_gnm: the method and its 1 m water-capacity depth,
@@ -2620,9 +2761,8 @@ calculate_indirect_n2o_nh3 <- function(
 # ---- Private helpers: shared ---------------------------------------------
 
 .n_constant <- function(name) {
-  whep::n_attenuation_constants |>
-    dplyr::filter(.data$constant == name) |>
-    dplyr::pull("value")
+  tbl <- whep::n_attenuation_constants
+  tbl$value[tbl$constant == name]
 }
 
 # Takes the whole table: a missing column must abort here, not pass as
@@ -2741,10 +2881,12 @@ calculate_indirect_n2o_nh3 <- function(
 # R/excreta_species_mix.R): collected manure with no type and no species,
 # which is not grazing deposition.
 .n_excreta_fallback <- function(x, fert_type) {
-  stamp <- if (rlang::has_name(x, "method_excreta_species")) {
-    x$method_excreta_species
-  } else {
-    rep(NA_character_, nrow(x))
+  if (!rlang::has_name(x, "method_excreta_species")) {
+    return(logical(nrow(x)))
+  }
+  stamp <- x$method_excreta_species
+  if (all(is.na(stamp))) {
+    return(logical(nrow(x)))
   }
   fert_type %in% .n_excreta_fert_types() & .excreta_is_fallback(stamp)
 }
@@ -2758,13 +2900,16 @@ calculate_indirect_n2o_nh3 <- function(
 # is structurally irrelevant and set to 0 to keep the product finite. Rows not
 # flagged keep NA.
 .n_excreta_share <- function(x, excreta, fert_type) {
+  if (!any(excreta)) {
+    return(rep(NA_real_, nrow(x)))
+  }
   share <- if (rlang::has_name(x, "excreta_cpp_share")) {
-    x$excreta_cpp_share
+    as.double(x$excreta_cpp_share)
   } else {
     rep(NA_real_, nrow(x))
   }
   share <- .n_excreta_label_share(share, excreta, fert_type)
-  no_n <- excreta & x$n_input_t %in% 0
+  no_n <- excreta & !is.na(x$n_input_t) & x$n_input_t == 0
   unknown <- excreta & !no_n & is.na(share)
   if (any(unknown)) {
     .abort_excreta_share_missing(x, unknown)
@@ -2778,7 +2923,11 @@ calculate_indirect_n2o_nh3 <- function(
       class = "whep_excreta_share_invalid"
     )
   }
-  dplyr::if_else(no_n & is.na(share), 0, share)
+  zero_fill <- no_n & is.na(share)
+  if (any(zero_fill)) {
+    share[zero_fill] <- 0
+  }
+  share
 }
 
 # The CPP share a species label states: all of an "Excreta_cattle_monog"
@@ -2787,12 +2936,15 @@ calculate_indirect_n2o_nh3 <- function(
 # a supplied share that says otherwise is a contradiction with no defensible
 # resolution, so it aborts.
 .n_excreta_label_share <- function(share, excreta, fert_type) {
-  label <- dplyr::case_when(
-    fert_type == "Excreta_cattle_monog" ~ 1,
-    fert_type == "Excreta_other" ~ 0,
-    .default = NA_real_
-  )
-  labelled <- excreta & !is.na(label)
+  is_cpp <- excreta & !is.na(fert_type) & fert_type == "Excreta_cattle_monog"
+  is_oth <- excreta & !is.na(fert_type) & fert_type == "Excreta_other"
+  labelled <- is_cpp | is_oth
+  if (!any(labelled)) {
+    return(share)
+  }
+  label <- rep(NA_real_, length(share))
+  label[is_cpp] <- 1
+  label[is_oth] <- 0
   conflict <- labelled &
     !is.na(share) &
     abs(share - label) > sqrt(.Machine$double.eps)
@@ -2808,7 +2960,8 @@ calculate_indirect_n2o_nh3 <- function(
       class = "whep_excreta_share_label_conflict"
     )
   }
-  dplyr::if_else(labelled, label, share)
+  share[labelled] <- label[labelled]
+  share
 }
 
 .abort_excreta_share_missing <- function(x, unknown) {
@@ -2831,4 +2984,361 @@ calculate_indirect_n2o_nh3 <- function(
     ),
     class = c("whep_excreta_share_missing", "whep_absent_input")
   )
+}
+
+# ---- Vectorized lookup and MANNER helpers (.nblp_*) ----------------------
+
+.nblp_ipcc_ef <- function(table, parameter, disaggregation) {
+  value <- table$value[
+    table$parameter == parameter & table$disaggregation == disaggregation
+  ]
+  if (length(value) != 1L || is.na(value)) {
+    cli::cli_abort(
+      "{.code ipcc_2019_soil_n_ef} has {length(value)} value{?s} for
+       {.val {parameter}} / {.val {disaggregation}}; expected one.",
+      class = "whep_ipcc2019_ef_lookup"
+    )
+  }
+  value
+}
+
+.nblp_pair_lookup <- function(k1, k2, tbl_k1, tbl_k2, tbl_val) {
+  n <- length(k1)
+  if (n == 0L) {
+    return(double())
+  }
+  u1 <- unique(tbl_k1)
+  u2 <- unique(tbl_k2)
+  n1 <- length(u1)
+  lut <- rep(NA_real_, n1 * length(u2))
+  t1 <- match(tbl_k1, u1)
+  t2 <- match(tbl_k2, u2)
+  lut[(t2 - 1L) * n1 + t1] <- tbl_val
+  i1 <- match(k1, u1)
+  i2 <- match(k2, u2)
+  lut[(i2 - 1L) * n1 + i1]
+}
+
+.nblp_clim_mf <- function(mod, fert_name, climate) {
+  idx <- which(mod$fert_type == fert_name)
+  mod$mf[idx][match(climate, mod$climate[idx])]
+}
+
+.nblp_multi_lookup <- function(keys, tbl_keys, tbl_val) {
+  n <- length(keys[[1L]])
+  if (n == 0L) {
+    return(double())
+  }
+  m <- length(keys)
+  u_list <- lapply(tbl_keys, unique)
+  sizes <- lengths(u_list)
+  strides <- c(1L, cumprod(sizes[-m]))
+  t_idx <- rep(1L, length(tbl_val))
+  q_idx <- rep(1L, n)
+  for (j in seq_len(m)) {
+    t_m <- match(tbl_keys[[j]], u_list[[j]])
+    q_m <- match(keys[[j]], u_list[[j]])
+    t_idx <- t_idx + (t_m - 1L) * strides[[j]]
+    q_idx <- q_idx + (q_m - 1L) * strides[[j]]
+  }
+  lut <- rep(NA_real_, prod(sizes))
+  lut[t_idx] <- tbl_val
+  lut[q_idx]
+}
+
+.nblp_gnm_stamp_tbl <- function() {
+  bits <- seq.int(0L, 15L)
+  base_16 <- paste0(
+    "image_gnm;tawc_top_1m",
+    ifelse(bitwAnd(bits, 1L) != 0L, ";runoff_below_min_infiltration", ""),
+    ifelse(bitwAnd(bits, 2L) != 0L, ";no_excess_water_residence_100yr", ""),
+    ifelse(bitwAnd(bits, 4L) != 0L, ";crop_residence_cap_1yr", ""),
+    ifelse(bitwAnd(bits, 8L) != 0L, ";temperature_effect_cap_1", "")
+  )
+  nowater_2 <- paste0(base_16[1:2], ";nowater_inactive_n")
+  c(base_16, nowater_2)
+}
+
+.nblp_manner_nh3 <- function(x) {
+  n <- nrow(x)
+  if (n == 0L) {
+    return(double())
+  }
+  fert <- x$manner_fertiliser
+  synth_keys <- c("Urea", "AN", "CAN", "AS")
+  org_keys <- c("cattle_slurry", "pig_slurry", "FYM", "poultry_manure", "urban")
+  is_synth <- fert %in% synth_keys
+  is_org <- fert %in% org_keys
+  bad <- !(is_synth | is_org)
+  if (any(bad)) {
+    i <- which(bad)[[1L]]
+    calculate_manner_nh3(
+      n_applied_t = x$n_input_t[[i]],
+      fertiliser = fert[[i]],
+      drivers = list()
+    )
+  }
+  out <- rep(NA_real_, n)
+  if (any(is_synth)) {
+    s_idx <- which(is_synth)
+    out[s_idx] <- .nblp_manner_synth_nh3(x, s_idx)
+  }
+  if (any(is_org)) {
+    o_idx <- which(is_org)
+    base <- .nblp_manner_org_base(x, o_idx)
+    mp <- whep::manner_params
+    mp_t <- mp[mp$category == "technique", , drop = FALSE]
+    tech_f <- mp_t$factor[match(x$technique[o_idx], mp_t$key)]
+    inc_f <- .nblp_manner_incorp(
+      base$manure_key,
+      x$incorporation_delay_h[o_idx]
+    )
+    if (anyNA(tech_f) || anyNA(inc_f) || anyNA(base$inorg_f)) {
+      out[o_idx] <- purrr::pmap_dbl(
+        x[o_idx, , drop = FALSE],
+        .nh3_manner_row_nh3
+      )
+    } else {
+      ef_raw <- base$rain_wet *
+        base$ag *
+        tech_f *
+        base$wind_f *
+        base$sys_f *
+        inc_f
+      ef <- data.table::fifelse(base$manure_key == "FYM", ef_raw * 0.4, ef_raw)
+      out[o_idx] <- ef * x$n_input_t[o_idx] * base$inorg_f
+    }
+  }
+  out
+}
+
+.nblp_manner_default_nh3 <- function(x) {
+  n <- nrow(x)
+  if (n == 0L) {
+    return(double())
+  }
+  fert <- x$manner_fertiliser
+  org_keys <- c("cattle_slurry", "pig_slurry", "FYM", "poultry_manure", "urban")
+  bad <- !fert %in% org_keys
+  if (any(bad)) {
+    i <- which(bad)[[1L]]
+    calculate_manner_nh3_default(
+      n_applied_t = x$n_input_t[[i]],
+      fertiliser = fert[[i]],
+      drivers = list()
+    )
+  }
+  idx <- seq_len(n)
+  base <- .nblp_manner_org_base(x, idx)
+  if (anyNA(base$inorg_f)) {
+    return(purrr::pmap_dbl(x, .nh3_manner_default_row_nh3))
+  }
+  mp <- whep::manner_params
+  mp_t <- mp[mp$category == "technique", , drop = FALSE]
+  mix <- whep::manner_default_technique_mix
+  n_in <- x$n_input_t
+  is_fym <- base$manure_key == "FYM"
+  nh3_acc <- numeric(n)
+  for (k in seq_len(nrow(mix))) {
+    tech_k <- mp_t$factor[match(mix$technique[[k]], mp_t$key)]
+    inc_k <- .nblp_manner_incorp(
+      base$manure_key,
+      rep(mix$incorporation_delay_h[[k]], n)
+    )
+    ef_raw <- base$rain_wet *
+      base$ag *
+      tech_k *
+      base$wind_f *
+      base$sys_f *
+      inc_k
+    ef <- data.table::fifelse(is_fym, ef_raw * 0.4, ef_raw)
+    nh3_acc <- nh3_acc + (ef * n_in * base$inorg_f) * mix$share[[k]]
+  }
+  nh3_acc
+}
+
+.nblp_manner_synth_nh3 <- function(x, idx) {
+  soil_ph <- x$soil_ph[idx]
+  rate <- x$rate_kg_ha[idx]
+  rain <- x$rainfall_mm[idx]
+  irr <- x$irrigated[idx]
+  tc <- x$temp_c[idx]
+  tca <- x$temp_c_annual_mean[idx]
+  if (anyNA(soil_ph) || anyNA(rate) || anyNA(rain)) {
+    return(purrr::pmap_dbl(x[idx, , drop = FALSE], .nh3_manner_row_nh3))
+  }
+  fert <- x$manner_fertiliser[idx]
+  ph_class <- data.table::fifelse(soil_ph <= 7, "pH<7", "other pH")
+  mp <- whep::manner_params
+  mp_ph <- mp[mp$category == "ph", , drop = FALSE]
+  mp_max <- mp[mp$category == "max_nh3", , drop = FALSE]
+  incorp_f <- mp$factor[
+    mp$category == "incorporation" & mp$key == "TallerCrop"
+  ]
+  ph_f <- .nblp_pair_lookup(
+    fert,
+    ph_class,
+    mp_ph$key,
+    mp_ph$sub_key,
+    mp_ph$factor
+  )
+  soil_type <- data.table::fifelse(
+    ph_class == "other pH",
+    "calcareous",
+    "non-calcareous"
+  )
+  rate_bin <- .manner_rate_bin(rate)
+  mrf <- whep::manner_rate_factor
+  rate_f <- .nblp_multi_lookup(
+    list(fert, soil_type, rate_bin),
+    list(mrf$fertiliser, mrf$soil_type, mrf$rate_bin),
+    mrf$factor
+  )
+  max_nh3 <- mp_max$factor[match(fert, mp_max$key)]
+  rain_cls <- .nblp_manner_rain_class(rain, irr)
+  mrn <- whep::manner_rain_factor
+  rain_f <- .nblp_multi_lookup(
+    list(fert, ph_class, rain_cls),
+    list(mrn$fertiliser, mrn$ph_class, mrn$rainfall_class),
+    mrn$factor
+  )
+  is_abs <- fert == "Urea" | (fert == "AS" & ph_class == "other pH")
+  temp_raw <- data.table::fifelse(
+    is_abs,
+    exp(0.1386 * (tc - 8.4)) / 3,
+    exp(0.2197225 * (tc - tca)) / 3
+  )
+  temp_f <- pmin(1, temp_raw)
+  ef <- ph_f * rate_f * max_nh3 * incorp_f * rain_f * temp_f
+  ef * x$n_input_t[idx]
+}
+
+.nblp_manner_org_base <- function(x, idx) {
+  fert <- x$manner_fertiliser[idx]
+  sys <- x$system[idx]
+  bad_sys <- is.na(sys) | !sys %in% c("Arable", "Grassland")
+  if (any(bad_sys)) {
+    .manner_system_factor(sys[which(bad_sys)[[1L]]])
+  }
+  manure_key <- data.table::fifelse(fert == "urban", "FYM", fert)
+  rain <- x$rainfall_mm[idx]
+  irr <- x$irrigated[idx]
+  ae <- .manner_climate_factor_ae(rain, x$temp_c[idx])
+  m_coef <- c(
+    cattle_slurry = 0.324,
+    pig_slurry = 0.255,
+    FYM = 0.683,
+    poultry_manure = 0.523
+  )
+  dm_fac <- c(
+    cattle_slurry = ((8.3 * 6) + 50.2) / 100,
+    pig_slurry = ((8.3 * 5) + 50.2) / 100,
+    FYM = ((8.3 * 6) + 50.2) / 100,
+    poultry_manure = ((8.3 * 6) + 50.2) / 100
+  )
+  ag <- ae * unname(m_coef[manure_key]) * unname(dm_fac[manure_key])
+  mp <- whep::manner_params
+  mp_rw <- mp[mp$category == "rainfall_wet", , drop = FALSE]
+  mp_ws <- mp[mp$category == "windspeed", , drop = FALSE]
+  rain_cls <- .nblp_manner_rain_class(rain, irr)
+  rain_wet <- mp_rw$factor[match(rain_cls, mp_rw$key)]
+  wind_cls <- .manner_windspeed_class(x$windspeed_ms[idx])
+  wind_f <- mp_ws$factor[match(wind_cls, mp_ws$key)]
+  sys_f <- data.table::fifelse(sys == "Arable", 0.85, 1.15)
+  sp <- if (rlang::has_name(x, "species")) {
+    x$species[idx]
+  } else {
+    rep(NA_character_, length(idx))
+  }
+  inorg_f <- .nblp_manner_inorg_frac(fert, sp)
+  list(
+    manure_key = manure_key,
+    ag = ag,
+    rain_wet = rain_wet,
+    wind_f = wind_f,
+    sys_f = sys_f,
+    inorg_f = inorg_f
+  )
+}
+
+.nblp_manner_rain_class <- function(rainfall_mm, irrigated) {
+  is_irr <- !is.na(irrigated) & as.logical(irrigated)
+  days_rain <- data.table::fifelse(is_irr, 30, pmin(rainfall_mm / 100 * 15, 15))
+  wetness <- data.table::fcase(
+    days_rain > 11 ,
+    "wet"          ,
+    days_rain > 5  ,
+    "moderate"     ,
+    default = "dry"
+  )
+  rain_level <- data.table::fcase(
+    rainfall_mm > 110 ,
+    "heavyrain"       ,
+    rainfall_mm > 50  ,
+    "lightrain"       ,
+    default = "norain"
+  )
+  paste0(rain_level, wetness)
+}
+
+.nblp_manner_incorp <- function(manure_key, delay_h) {
+  n <- length(manure_key)
+  out <- rep(NA_real_, n)
+  tbl <- whep::manner_incorporation_factor
+  for (mk in unique(manure_key)) {
+    rows <- which(manure_key == mk)
+    sub <- tbl[tbl$manure_type == mk, , drop = FALSE]
+    no_inc <- sub$factor[sub$delay_bin == "No incorporation"][[1L]]
+    fin <- sub[!is.na(sub$delay_hours), , drop = FALSE]
+    ord <- order(fin$delay_hours)
+    dh <- fin$delay_hours[ord]
+    fac <- fin$factor[ord]
+    d <- delay_h[rows]
+    is_none <- is.na(d) | is.infinite(d)
+    res <- rep(no_inc, length(rows))
+    if (any(!is_none)) {
+      pos <- findInterval(d[!is_none], dh, left.open = TRUE) + 1L
+      pos[pos > length(dh)] <- length(dh)
+      res[!is_none] <- fac[pos]
+    }
+    out[rows] <- res
+  }
+  out
+}
+
+.nblp_manner_inorg_frac <- function(fert, species) {
+  n <- length(fert)
+  out <- rep(0.5, n)
+  non_urban <- fert != "urban"
+  if (!any(non_urban)) {
+    return(out)
+  }
+  f_nu <- fert[non_urban]
+  stream_map <- c(
+    cattle_slurry = "Liquid",
+    pig_slurry = "Liquid",
+    FYM = "Solid",
+    poultry_manure = "Solid"
+  )
+  def_sp <- c(
+    cattle_slurry = "Cattle",
+    pig_slurry = "Pigs",
+    FYM = "Cattle",
+    poultry_manure = "Poultry"
+  )
+  sp_nu <- as.character(species[non_urban])
+  na_sp <- is.na(sp_nu)
+  if (any(na_sp)) {
+    sp_nu[na_sp] <- unname(def_sp[f_nu[na_sp]])
+  }
+  stream_nu <- unname(stream_map[f_nu])
+  tbl <- whep::manure_inorganic_n
+  out[non_urban] <- .nblp_pair_lookup(
+    sp_nu,
+    stream_nu,
+    tbl$species,
+    tbl$manure_stream,
+    tbl$inorganic_n_fraction
+  )
+  out
 }

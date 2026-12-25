@@ -279,18 +279,14 @@ build_regime_yield_ratio <- function(
       by = c("polity_code", "item_prod_code"),
       relationship = "many-to-one"
     ) |>
-    dplyr::left_join(
-      trend,
-      by = c("polity_code", "year"),
-      relationship = "many-to-one"
-    ) |>
-    dplyr::left_join(
+    .nblp_left_join_m2o(trend, c("polity_code", "year")) |>
+    .nblp_left_join_m2o(
       anomaly,
-      by = c("lon", "lat", "polity_code", "item_prod_code", "year"),
-      relationship = "many-to-one"
+      c("lon", "lat", "polity_code", "item_prod_code", "year")
     ) |>
     .ryr_combine() |>
     .ryr_finalize_polity_cols()
+  out <- whep_carry_access(out, cells, data)
   attr(out, "lpjml_stand_alignment") <- alignment
   out
 }
@@ -406,9 +402,10 @@ split_regime_yield <- function(
     bound,
     unique(as.integer(cells$item_prod_code))
   )
-  cells |>
+  out <- cells |>
     .ryr_attach_bounds(bounds, bound) |>
     .ryr_split()
+  whep_carry_access(out, cells, production)
 }
 
 # -- Constants ---------------------------------------------------------------
@@ -562,15 +559,18 @@ split_regime_yield <- function(
 .ryr_check_cells <- function(cells) {
   .ryr_require_cols(cells, c("lon", "lat", "item_prod_code", "year"), "cells")
   keyed <- .ryr_ensure_polity(cells, "cells", year_col = "year")
-  out <- tibble::tibble(
-    lon = round(as.numeric(keyed$lon), 2),
-    lat = round(as.numeric(keyed$lat), 2),
-    polity_code = as.character(keyed$polity_code),
-    item_prod_code = as.integer(keyed$item_prod_code),
-    year = as.integer(keyed$year)
+  out <- tibble::new_tibble(
+    list(
+      lon = round(as.numeric(keyed$lon), 2),
+      lat = round(as.numeric(keyed$lat), 2),
+      polity_code = as.character(keyed$polity_code),
+      item_prod_code = as.integer(keyed$item_prod_code),
+      year = as.integer(keyed$year)
+    ),
+    nrow = nrow(keyed)
   ) |>
-    dplyr::distinct()
-  if (anyNA(out)) {
+    vctrs::vec_unique()
+  if (any(vapply(out, anyNA, logical(1L)))) {
     cli::cli_abort(
       "{.arg cells} has missing values in its key columns.",
       class = "whep_regime_yield_columns"
@@ -596,18 +596,19 @@ split_regime_yield <- function(
   pr_idx <- match(codes, pr$polity_code)
   cw <- whep::polity_area_crosswalk
   cw_idx <- match(codes, as.character(cw$polity_code))
-  df |>
-    dplyr::mutate(
-      reporting_polity_code = codes,
-      reporting_polity_name = as.character(pr$polity_name[pr_idx]),
-      reporting_polity_has_geometry = as.logical(cw$has_geometry[cw_idx])
-    ) |>
-    dplyr::relocate(
-      "reporting_polity_code",
-      "reporting_polity_name",
-      "reporting_polity_has_geometry",
-      .after = "polity_code"
-    )
+  out <- tibble::as_tibble(df)
+  out$reporting_polity_code <- codes
+  out$reporting_polity_name <- as.character(pr$polity_name[pr_idx])
+  out$reporting_polity_has_geometry <- as.logical(cw$has_geometry[cw_idx])
+  pos <- match("polity_code", names(out))
+  added <- c(
+    "reporting_polity_code",
+    "reporting_polity_name",
+    "reporting_polity_has_geometry"
+  )
+  base_cols <- setdiff(names(out), added)
+  ord_cols <- append(base_cols, added, after = pos)
+  out[, ord_cols, drop = FALSE]
 }
 
 .ryr_check_split_values <- function(cells) {
@@ -1598,7 +1599,7 @@ split_regime_yield <- function(
 # -- Anomaly: LPJmL cell ratio over its crop x polity normaliser --------------
 
 .ryr_anomaly <- function(cells, run_dir, data, diag_cells = NULL) {
-  items <- dplyr::select(.ryr_mapping(), "item_prod_code", "lpjml_crop")
+  items <- .ryr_mapping()
   lpjml <- data$lpjml %||%
     .lrg_crop_yield(
       years = sort(unique(cells$year)),
@@ -1631,37 +1632,34 @@ split_regime_yield <- function(
     "lpjml_grid",
     .ryr_lpjml_grid(data$lpjml_grid %||% .ryr_read_lpjml_grid(run_dir))
   )
-  out <- cells |>
-    dplyr::distinct(
-      .data$lon,
-      .data$lat,
-      .data$polity_code,
-      .data$item_prod_code,
-      .data$year
-    ) |>
-    dplyr::left_join(
-      grid,
-      by = c("lon", "lat"),
-      relationship = "many-to-one"
-    ) |>
-    dplyr::left_join(items, by = "item_prod_code") |>
-    dplyr::left_join(
-      .ryr_cell_ratio(lpjml),
-      by = c("lon", "lat", "year", "lpjml_crop"),
-      relationship = "many-to-one"
-    ) |>
-    dplyr::left_join(
-      cell_normal,
-      by = c("lon", "lat", "lpjml_crop"),
-      relationship = "many-to-one"
-    ) |>
+  base_cols <- c("lon", "lat", "polity_code", "item_prod_code", "year")
+  base <- vctrs::vec_unique(cells[base_cols])
+  g_hit <- vctrs::vec_match(base[c("lon", "lat")], grid[c("lon", "lat")])
+  base$in_lpjml <- grid$in_lpjml[g_hit]
+  base$lpjml_crop <- items$lpjml_crop[match(
+    base$item_prod_code,
+    items$item_prod_code
+  )]
+  c_ratio <- .ryr_cell_ratio(lpjml)
+  base <- .nblp_left_join_m2o(
+    base,
+    c_ratio,
+    c("lon", "lat", "year", "lpjml_crop")
+  )
+  base <- .nblp_left_join_m2o(
+    base,
+    cell_normal,
+    c("lon", "lat", "lpjml_crop")
+  )
+  out <- base |>
     dplyr::left_join(
       .ryr_lpjml_normal(cell_map, window),
       by = c("polity_code", "lpjml_crop"),
       relationship = "many-to-one"
     ) |>
-    .ryr_split_anomaly() |>
-    dplyr::select(
+    .ryr_split_anomaly()
+  out <- out[,
+    c(
       "lon",
       "lat",
       "polity_code",
@@ -1671,7 +1669,9 @@ split_regime_yield <- function(
       "ratio_temporal",
       "method_ratio_spatial",
       "method_ratio_temporal"
-    )
+    ),
+    drop = FALSE
+  ]
   if (!is.null(diag_cells)) {
     attr(out, "lpjml_stand_alignment") <- .diagnose_lpjml_stands(
       diag_cells,
@@ -1717,22 +1717,20 @@ split_regime_yield <- function(
 # The cell-year LPJmL ratio, NA where either regime has no stand or the
 # rainfed stand no harvest.
 .ryr_cell_ratio <- function(lpjml) {
-  lpjml |>
-    .ryr_round_cells() |>
-    dplyr::transmute(
-      .data$lon,
-      .data$lat,
-      year = as.integer(.data$year),
-      .data$lpjml_crop,
-      cell_ratio = dplyr::if_else(
-        !is.na(.data$yield_irrigated) &
-          !is.na(.data$yield_rainfed) &
-          .data$yield_rainfed > 0,
-        .data$yield_irrigated / .data$yield_rainfed,
-        NA_real_
-      ),
-      lpjml_method = .data$method_regime_yield
-    )
+  yi <- as.double(lpjml$yield_irrigated)
+  yr <- as.double(lpjml$yield_rainfed)
+  def <- !is.na(yi) & !is.na(yr) & yr > 0
+  tibble::new_tibble(
+    list(
+      lon = round(as.numeric(lpjml$lon), 2),
+      lat = round(as.numeric(lpjml$lat), 2),
+      year = as.integer(lpjml$year),
+      lpjml_crop = lpjml$lpjml_crop,
+      cell_ratio = data.table::fifelse(def, yi / yr, NA_real_),
+      lpjml_method = lpjml$method_regime_yield
+    ),
+    nrow = nrow(lpjml)
+  )
 }
 
 # The anomaly split in two. spatial = the cell's 1994-2023 ratio over the
@@ -1743,7 +1741,9 @@ split_regime_yield <- function(
 # country pools that cell's own positive sums, so the spatial part has one
 # fallback only; a missing country ratio beside a cell one is an error.
 .ryr_split_anomaly <- function(x) {
-  orphan <- !is.na(x$cell_normal) & is.na(x$lpjml_normal)
+  cn <- x$cell_normal
+  ln <- x$lpjml_normal
+  orphan <- !is.na(cn) & is.na(ln)
   if (any(orphan)) {
     cli::cli_abort(
       "{sum(orphan)} cell-crop-year{?s} ha{?s/ve} a cell normal but no
@@ -1751,32 +1751,42 @@ split_regime_yield <- function(
       class = "whep_regime_yield_lpjml"
     )
   }
-  x |>
-    dplyr::mutate(
-      method_ratio_spatial = dplyr::case_when(
-        is.na(.data$in_lpjml) ~ "no_lpjml_cell",
-        is.na(.data$cell_normal) ~ "no_cell_normal",
-        .default = "lpjml"
-      ),
-      ratio_spatial = dplyr::if_else(
-        .data$method_ratio_spatial == "lpjml",
-        .data$cell_normal / .data$lpjml_normal,
-        1
-      ),
-      method_ratio_temporal = dplyr::case_when(
-        is.na(.data$in_lpjml) ~ "no_lpjml_cell",
-        is.na(.data$cell_ratio) ~ "no_cell_ratio",
-        is.na(.data$cell_normal) ~ "no_cell_normal",
-        .data$lpjml_method == "lpjml_band_harvest_recycled_climate" ~
-          "lpjml_recycled_climate",
-        .default = "lpjml"
-      ),
-      ratio_temporal = dplyr::if_else(
-        .data$method_ratio_temporal %in% c("lpjml", "lpjml_recycled_climate"),
-        .data$cell_ratio / .data$cell_normal,
-        1
-      )
-    )
+  out <- tibble::as_tibble(x)
+  no_cell <- is.na(out$in_lpjml)
+  no_cn <- is.na(cn)
+  cr <- out$cell_ratio
+  no_cr <- is.na(cr)
+  m_sp <- data.table::fcase(
+    no_cell          ,
+    "no_lpjml_cell"  ,
+    no_cn            ,
+    "no_cell_normal" ,
+    default = "lpjml"
+  )
+  r_sp <- data.table::fifelse(m_sp == "lpjml", cn / ln, 1)
+  lm <- out$lpjml_method
+  is_rec <- !is.na(lm) & lm == "lpjml_band_harvest_recycled_climate"
+  m_tm <- data.table::fcase(
+    no_cell                  ,
+    "no_lpjml_cell"          ,
+    no_cr                    ,
+    "no_cell_ratio"          ,
+    no_cn                    ,
+    "no_cell_normal"         ,
+    is_rec                   ,
+    "lpjml_recycled_climate" ,
+    default = "lpjml"
+  )
+  r_tm <- data.table::fifelse(
+    m_tm == "lpjml" | m_tm == "lpjml_recycled_climate",
+    cr / cn,
+    1
+  )
+  out$method_ratio_spatial <- m_sp
+  out$ratio_spatial <- r_sp
+  out$method_ratio_temporal <- m_tm
+  out$ratio_temporal <- r_tm
+  out
 }
 
 # An empty LPJmL layer would turn every anomaly into the fallback of 1 and
@@ -1826,46 +1836,71 @@ split_regime_yield <- function(
     ),
     "lpjml_window"
   )
-  window <- dplyr::filter(lpjml_window, .data$year %in% .ryr_normal_window())
-  .ryr_check_supplied(window, "lpjml_window", "1994-2023")
-  window |>
-    .ryr_round_cells() |>
-    dplyr::mutate(
-      cell_ha = .cell_area_ha_lat(.data$lat),
-      a_i = dplyr::if_else(
-        is.na(.data$yield_irrigated),
-        0,
-        .data$stand_frac_irrigated * .data$cell_ha
-      ),
-      a_r = dplyr::if_else(
-        is.na(.data$yield_rainfed),
-        0,
-        .data$stand_frac_rainfed * .data$cell_ha
-      ),
-      s_i = .data$a_i * dplyr::coalesce(.data$yield_irrigated, 0),
-      s_r = .data$a_r * dplyr::coalesce(.data$yield_rainfed, 0)
-    ) |>
-    dplyr::select("lon", "lat", "lpjml_crop", "a_i", "a_r", "s_i", "s_r")
+  keep <- which(lpjml_window$year %in% .ryr_normal_window())
+  .ryr_check_supplied(
+    lpjml_window[keep, , drop = FALSE],
+    "lpjml_window",
+    "1994-2023"
+  )
+  lon <- round(as.numeric(lpjml_window$lon[keep]), 2)
+  lat <- round(as.numeric(lpjml_window$lat[keep]), 2)
+  crop <- lpjml_window$lpjml_crop[keep]
+  yi <- as.double(lpjml_window$yield_irrigated[keep])
+  yr <- as.double(lpjml_window$yield_rainfed[keep])
+  sfi <- as.double(lpjml_window$stand_frac_irrigated[keep])
+  sfr <- as.double(lpjml_window$stand_frac_rainfed[keep])
+  cell_ha <- .cell_area_ha_lat(lat)
+  a_i <- data.table::fifelse(is.na(yi), 0, sfi * cell_ha)
+  a_r <- data.table::fifelse(is.na(yr), 0, sfr * cell_ha)
+  s_i <- a_i * data.table::fifelse(is.na(yi), 0, yi)
+  s_r <- a_r * data.table::fifelse(is.na(yr), 0, yr)
+  raw <- tibble::new_tibble(
+    list(
+      lon = lon,
+      lat = lat,
+      lpjml_crop = crop,
+      a_i = a_i,
+      a_r = a_r,
+      s_i = s_i,
+      s_r = s_r
+    ),
+    nrow = length(keep)
+  )
+  grp <- .nb_group_index(raw, c("lon", "lat", "lpjml_crop"))
+  sums <- .nb_sum_cols_gid(
+    raw,
+    c("a_i", "a_r", "s_i", "s_r"),
+    grp$gid,
+    grp$n,
+    na_rm = FALSE
+  )
+  tibble::new_tibble(c(as.list(grp$keys), sums), nrow = grp$n)
 }
 
 # The pooled irrigated:rainfed ratio of summed window terms, per `by`; groups
 # where either regime has no area or no harvest are dropped (undefined).
 .ryr_pooled_ratio <- function(sums, by, name) {
-  sums |>
-    dplyr::summarise(
-      dplyr::across(c("a_i", "a_r", "s_i", "s_r"), sum),
-      .by = dplyr::all_of(by)
-    ) |>
-    dplyr::filter(
-      .data$a_i > 0,
-      .data$a_r > 0,
-      .data$s_i > 0,
-      .data$s_r > 0
-    ) |>
-    dplyr::mutate(
-      !!name := (.data$s_i / .data$a_i) / (.data$s_r / .data$a_r)
-    ) |>
-    dplyr::select(dplyr::all_of(c(by, name)))
+  if (nrow(sums) == 0L) {
+    out <- tibble::as_tibble(sums[0L, by, drop = FALSE])
+    out[[name]] <- double()
+    return(out)
+  }
+  grp <- .nb_group_index(sums, by)
+  agg <- .nb_sum_cols_gid(
+    sums,
+    c("a_i", "a_r", "s_i", "s_r"),
+    grp$gid,
+    grp$n,
+    na_rm = FALSE
+  )
+  ai <- agg[["a_i"]]
+  ar <- agg[["a_r"]]
+  si <- agg[["s_i"]]
+  sr <- agg[["s_r"]]
+  ok <- which(ai > 0 & ar > 0 & si > 0 & sr > 0)
+  out_cols <- lapply(by, \(col) grp$keys[[col]][ok]) |> rlang::set_names(by)
+  out_cols[[name]] <- (si[ok] / ai[ok]) / (sr[ok] / ar[ok])
+  tibble::new_tibble(out_cols, nrow = length(ok))
 }
 
 # Each cell's own 1994-2023 ratio, pooled the same way as the country's.
@@ -1897,44 +1932,50 @@ split_regime_yield <- function(
 # R >= 1 and R = 1 wherever the level is 1, whatever the anomaly.
 .ryr_combine <- function(x) {
   cap <- .ryr_level_cap() - 1
-  x |>
-    dplyr::mutate(
-      ratio_anchor = pmax(1, .data$ratio_spam),
-      ratio_level = 1 + (.data$ratio_anchor - 1) * .data$n_scale,
-      excess_raw = (.data$ratio_level - 1) * .data$ratio_spatial,
-      ratio_long_term = 1 + pmin(.data$excess_raw, cap),
-      ratio_anomaly = .data$ratio_spatial * .data$ratio_temporal,
-      ratio_unbounded = 1 +
-        (.data$ratio_long_term - 1) * .data$ratio_temporal,
-      method_regime_yield = .ryr_stamp(
-        anchor_floor = .data$ratio_spam < 1,
-        level_cap = .data$excess_raw > cap
-      )
-    ) |>
-    dplyr::select(
-      "lon",
-      "lat",
-      "polity_code",
-      "item_prod_code",
-      "year",
-      "ratio_spam",
-      "ratio_anchor",
-      "ratio_level",
-      "ratio_spatial",
-      "ratio_long_term",
-      "ratio_temporal",
-      "ratio_anomaly",
-      "ratio_unbounded",
-      "spam_crop_used",
-      "method_ratio_anchor",
-      "method_ratio_trend",
-      "method_ratio_n_2010",
-      "method_ratio_cropland",
-      "method_dominance",
-      "method_ratio_spatial",
-      "method_ratio_temporal",
-      "method_regime_yield"
-    )
+  r_spam <- x$ratio_spam
+  r_anchor <- pmax(1, r_spam)
+  r_level <- 1 + (r_anchor - 1) * x$n_scale
+  r_sp <- x$ratio_spatial
+  r_tm <- x$ratio_temporal
+  excess_raw <- (r_level - 1) * r_sp
+  r_lt <- 1 + pmin(excess_raw, cap)
+  r_anom <- r_sp * r_tm
+  r_unb <- 1 + (r_lt - 1) * r_tm
+  f_floor <- !is.na(r_spam) & r_spam < 1
+  f_cap <- !is.na(excess_raw) & excess_raw > cap
+  stamps <- c("none", "anchor_floor", "level_cap", "anchor_floor;level_cap")
+  m_ry <- stamps[
+    1L +
+      data.table::fifelse(f_floor, 1L, 0L) +
+      data.table::fifelse(f_cap, 2L, 0L)
+  ]
+  tibble::new_tibble(
+    list(
+      lon = x$lon,
+      lat = x$lat,
+      polity_code = x$polity_code,
+      item_prod_code = x$item_prod_code,
+      year = x$year,
+      ratio_spam = r_spam,
+      ratio_anchor = r_anchor,
+      ratio_level = r_level,
+      ratio_spatial = r_sp,
+      ratio_long_term = r_lt,
+      ratio_temporal = r_tm,
+      ratio_anomaly = r_anom,
+      ratio_unbounded = r_unb,
+      spam_crop_used = x$spam_crop_used,
+      method_ratio_anchor = x$method_ratio_anchor,
+      method_ratio_trend = x$method_ratio_trend,
+      method_ratio_n_2010 = x$method_ratio_n_2010,
+      method_ratio_cropland = x$method_ratio_cropland,
+      method_dominance = x$method_dominance,
+      method_ratio_spatial = x$method_ratio_spatial,
+      method_ratio_temporal = x$method_ratio_temporal,
+      method_regime_yield = m_ry
+    ),
+    nrow = nrow(x)
+  )
 }
 
 # The adjustments that fired, joined by ";", or "none". An NA flag (a ratio
@@ -1986,7 +2027,8 @@ split_regime_yield <- function(
       keep_cols
     ),
     nrow = sum(keep_rows)
-  )
+  ) |>
+    whep_carry_access(production)
 }
 
 # Each item's national yields (production over harvested area) over
@@ -1996,49 +2038,97 @@ split_regime_yield <- function(
 .ryr_national_yields <- function(production) {
   production <- .ryr_trim_production(production) |>
     .ryr_ensure_polity("production", year_col = "year")
-  long <- production |>
-    dplyr::transmute(
-      polity_code = as.character(.data$polity_code),
-      item_prod_code = as.integer(.data$item_prod_code),
-      year = as.integer(.data$year),
-      unit = .data$unit,
-      value = .data$value
-    )
-  if (anyDuplicated(dplyr::select(long, -"value")) > 0L) {
+  pol <- as.character(production$polity_code)
+  item <- as.integer(production$item_prod_code)
+  yr <- as.integer(production$year)
+  unit <- production$unit
+  val <- as.double(production$value)
+  long_key <- tibble::new_tibble(
+    list(polity_code = pol, item_prod_code = item, year = yr, unit = unit),
+    nrow = nrow(production)
+  )
+  if (nrow(long_key) > 1L && vctrs::vec_duplicate_any(long_key)) {
     cli::cli_abort(
       "{.arg production} has more than one value for an area, item, year and
        unit.",
       class = "whep_regime_yield_production"
     )
   }
-  long |>
-    tidyr::pivot_wider(names_from = "unit", values_from = "value") |>
-    ensure_columns(tibble::tibble(tonnes = double(), ha = double())) |>
-    dplyr::filter(.data$tonnes > 0, .data$ha > 0) |>
-    dplyr::transmute(
-      .data$polity_code,
-      .data$item_prod_code,
-      yield = .data$tonnes / .data$ha
-    ) |>
+  t_idx <- which(unit == "tonnes" & !is.na(val) & val > 0)
+  h_idx <- which(unit == "ha" & !is.na(val) & val > 0)
+  if (length(t_idx) == 0L || length(h_idx) == 0L) {
+    return(
+      tibble::tibble(
+        polity_code = character(),
+        item_prod_code = integer(),
+        yield = double(),
+        region = character()
+      )
+    )
+  }
+  t_keys <- tibble::new_tibble(
+    list(
+      polity_code = pol[t_idx],
+      item_prod_code = item[t_idx],
+      year = yr[t_idx]
+    ),
+    nrow = length(t_idx)
+  )
+  h_keys <- tibble::new_tibble(
+    list(
+      polity_code = pol[h_idx],
+      item_prod_code = item[h_idx],
+      year = yr[h_idx]
+    ),
+    nrow = length(h_idx)
+  )
+  m <- vctrs::vec_match(t_keys, h_keys)
+  ok <- which(!is.na(m))
+  if (length(ok) == 0L) {
+    return(
+      tibble::tibble(
+        polity_code = character(),
+        item_prod_code = integer(),
+        yield = double(),
+        region = character()
+      )
+    )
+  }
+  ti <- t_idx[ok]
+  hi <- h_idx[m[ok]]
+  tibble::new_tibble(
+    list(
+      polity_code = pol[ti],
+      item_prod_code = item[ti],
+      yield = val[ti] / val[hi]
+    ),
+    nrow = length(ok)
+  ) |>
     add_polity_region(cols = "region", polity_col = "polity_code")
 }
 
 # The 99th and 1st percentiles of a pool of yields, per `by`.
 .ryr_pool_bounds <- function(yields, by) {
-  yields |>
-    dplyr::summarise(
-      yield_max = stats::quantile(
-        .data$yield,
-        .ryr_bound_prob(),
-        names = FALSE
-      ),
-      yield_min = stats::quantile(
-        .data$yield,
-        .ryr_floor_prob(),
-        names = FALSE
-      ),
-      .by = dplyr::all_of(by)
-    )
+  if (nrow(yields) == 0L) {
+    out <- tibble::as_tibble(yields[0L, by, drop = FALSE])
+    out$yield_max <- double()
+    out$yield_min <- double()
+    return(out)
+  }
+  grp <- .nb_group_index(yields, by)
+  probs <- c(.ryr_bound_prob(), .ryr_floor_prob())
+  sp <- split(as.double(yields$yield), grp$gid)
+  qs <- vapply(
+    sp,
+    stats::quantile,
+    numeric(2L),
+    probs = probs,
+    names = FALSE
+  )
+  out <- grp$keys
+  out$yield_max <- unname(qs[1L, ])
+  out$yield_min <- unname(qs[2L, ])
+  out
 }
 
 # The items that stand in for an item without FAOSTAT yields of its own: the
@@ -2137,66 +2227,49 @@ split_regime_yield <- function(
 # Join the bounds onto the cells: the regional pool first where `bound =
 # "region"`, the global pool for what it leaves.
 .ryr_attach_bounds <- function(cells, bounds, bound) {
-  cells <- dplyr::mutate(cells, .ryr_item = as.integer(.data$item_prod_code))
-  global <- dplyr::rename(bounds$global, .ryr_item = "item_prod_code")
+  out <- tibble::as_tibble(cells)
+  n <- nrow(out)
+  items <- as.integer(out$item_prod_code)
+  gb <- bounds$global
+  g_hit <- match(items, gb$item_prod_code)
+  y_max <- gb$yield_max[g_hit]
+  y_min <- gb$yield_min[g_hit]
+  b_src <- gb$method_bound_source[g_hit]
   if (identical(bound, "region")) {
     pr <- whep::polity_regions
-    pol_vec <- .ryr_cells_polity_vec(cells)
-    cells <- cells |>
-      dplyr::mutate(
-        .ryr_region = pr$region[match(
-          pol_vec,
-          pr$polity_code,
-          incomparables = NA_character_
-        )]
-      ) |>
-      dplyr::left_join(
-        dplyr::rename(
-          bounds$region,
-          .ryr_item = "item_prod_code",
-          .ryr_region = "region"
-        ),
-        by = c(".ryr_item", ".ryr_region"),
-        relationship = "many-to-one"
-      ) |>
-      dplyr::left_join(
-        global,
-        by = ".ryr_item",
-        suffix = c("", ".ryr_g"),
-        relationship = "many-to-one"
-      ) |>
-      dplyr::mutate(
-        .ryr_use_g = is.na(.data$yield_max),
-        yield_max = dplyr::if_else(
-          .data$.ryr_use_g,
-          .data$yield_max.ryr_g,
-          .data$yield_max
-        ),
-        yield_min = dplyr::if_else(
-          .data$.ryr_use_g,
-          .data$yield_min.ryr_g,
-          .data$yield_min
-        ),
-        method_bound_source = dplyr::if_else(
-          .data$.ryr_use_g,
-          .data$method_bound_source.ryr_g,
-          .data$method_bound_source
+    pol_vec <- .ryr_cells_polity_vec(out)
+    reg_vec <- pr$region[match(
+      pol_vec,
+      pr$polity_code,
+      incomparables = NA_character_
+    )]
+    rb <- bounds$region
+    if (nrow(rb) > 0L && n > 0L) {
+      r_hit <- vctrs::vec_match(
+        tibble::new_tibble(list(item = items, reg = reg_vec), nrow = n),
+        tibble::new_tibble(
+          list(item = rb$item_prod_code, reg = rb$region),
+          nrow = nrow(rb)
         )
-      ) |>
-      dplyr::select(-dplyr::ends_with(".ryr_g"))
-  } else {
-    cells <- dplyr::left_join(
-      cells,
-      global,
-      by = ".ryr_item",
-      relationship = "many-to-one"
-    )
+      )
+      r_max <- rb$yield_max[r_hit]
+      has_r <- !is.na(r_max)
+      if (any(has_r)) {
+        y_max[has_r] <- r_max[has_r]
+        y_min[has_r] <- rb$yield_min[r_hit[has_r]]
+        b_src[has_r] <- rb$method_bound_source[r_hit[has_r]]
+      }
+    }
   }
-  dplyr::mutate(
-    cells,
-    method_bound_source = dplyr::coalesce(.data$method_bound_source, "none"),
-    method_yield_bound = bound
-  )
+  na_src <- is.na(b_src)
+  if (any(na_src)) {
+    b_src[na_src] <- "none"
+  }
+  out$yield_max <- y_max
+  out$yield_min <- y_min
+  out$method_bound_source <- b_src
+  out$method_yield_bound <- rep(bound, n)
+  out
 }
 
 # The conservation split, with the two plausibility bounds lowering R where
@@ -2206,47 +2279,88 @@ split_regime_yield <- function(
 # regime only is a trivial split: all its production is on that regime and
 # no ratio applies, so `ratio` is set to 1 and the bounds do not apply.
 .ryr_split <- function(cells) {
-  cells <- tibble::as_tibble(cells)
-  attr(cells, ".internal.selfref") <- NULL
-  cells |>
-    dplyr::mutate(
-      .ryr_p = .data$production_t,
-      .ryr_ar = .data$rainfed_ha,
-      .ryr_ai = .data$irrigated_ha,
-      method_regime_split = dplyr::case_when(
-        .data$.ryr_ar + .data$.ryr_ai <= 0 ~ "no_area",
-        .data$.ryr_ai <= 0 ~ "trivial_rainfed_only",
-        .data$.ryr_ar <= 0 ~ "trivial_irrigated_only",
-        is.na(.data$ratio_unbounded) ~ "no_ratio",
-        .default = "yield_ratio"
-      ),
-      ratio = dplyr::case_when(
-        .data$method_regime_split == "yield_ratio" ~ .data$ratio_unbounded,
-        startsWith(.data$method_regime_split, "trivial") ~ 1,
-        .default = NA_real_
-      )
-    ) |>
-    .ryr_apply_ceiling() |>
-    .ryr_apply_floor() |>
-    dplyr::mutate(
-      yield_rainfed = .data$.ryr_p /
-        (.data$.ryr_ar + .data$ratio * .data$.ryr_ai),
-      yield_irrigated = .data$ratio * .data$yield_rainfed
-    ) |>
-    dplyr::select(-dplyr::starts_with(".ryr_")) |>
-    dplyr::relocate(
-      "ratio",
-      "yield_rainfed",
-      "yield_irrigated",
-      "yield_max",
-      "yield_min",
-      "method_regime_split",
-      "method_regime_bound",
-      "method_rainfed_floor",
-      "method_bound_source",
-      "method_yield_bound",
-      .after = dplyr::last_col()
-    )
+  out <- tibble::as_tibble(cells)
+  attr(out, ".internal.selfref") <- NULL
+  p <- as.double(out$production_t)
+  ar <- as.double(out$rainfed_ha)
+  ai <- as.double(out$irrigated_ha)
+  r_unb <- as.double(out$ratio_unbounded)
+  y_max <- as.double(out$yield_max)
+  y_min <- as.double(out$yield_min)
+  m_split <- data.table::fcase(
+    ar + ai <= 0             ,
+    "no_area"                ,
+    ai <= 0                  ,
+    "trivial_rainfed_only"   ,
+    ar <= 0                  ,
+    "trivial_irrigated_only" ,
+    is.na(r_unb)             ,
+    "no_ratio"               ,
+    default = "yield_ratio"
+  )
+  is_yr <- m_split == "yield_ratio"
+  is_triv <- m_split == "trivial_rainfed_only" |
+    m_split == "trivial_irrigated_only"
+  ratio <- data.table::fifelse(
+    is_yr,
+    r_unb,
+    data.table::fifelse(is_triv, 1, NA_real_)
+  )
+  # Ceiling
+  yi_pre <- ratio * p / (ar + ratio * ai)
+  clip <- is_yr & !is.na(y_max) & yi_pre > y_max
+  r_star <- y_max * ar / (p - y_max * ai)
+  clip_t <- !is.na(clip) & clip
+  if (any(clip_t)) {
+    ratio[clip_t] <- pmax(1, r_star[clip_t])
+  }
+  m_bound <- .ryr_bound_stamp(
+    m_split,
+    y_max,
+    clip,
+    r_star < 1,
+    c("clipped", "clipped_at_one")
+  )
+  # Floor
+  yr_pre <- p / (ar + ratio * ai)
+  low <- is_yr & !is.na(y_min) & yr_pre < y_min
+  r_floor <- (p - y_min * ar) / (y_min * ai)
+  low_t <- !is.na(low) & low
+  if (any(low_t)) {
+    ratio[low_t] <- pmax(1, r_floor[low_t])
+  }
+  m_floor <- .ryr_bound_stamp(
+    m_split,
+    y_min,
+    low,
+    r_floor < 1,
+    c("rainfed_floor", "rainfed_floor_at_one")
+  )
+  y_rf <- p / (ar + ratio * ai)
+  y_ir <- ratio * y_rf
+  out$ratio <- ratio
+  out$yield_rainfed <- y_rf
+  out$yield_irrigated <- y_ir
+  out$method_regime_split <- m_split
+  out$method_regime_bound <- m_bound
+  out$method_rainfed_floor <- m_floor
+  drop_ryr <- startsWith(names(out), ".ryr_")
+  if (any(drop_ryr)) {
+    out <- out[, !drop_ryr, drop = FALSE]
+  }
+  tail_cols <- c(
+    "ratio",
+    "yield_rainfed",
+    "yield_irrigated",
+    "yield_max",
+    "yield_min",
+    "method_regime_split",
+    "method_regime_bound",
+    "method_rainfed_floor",
+    "method_bound_source",
+    "method_yield_bound"
+  )
+  out[, c(setdiff(names(out), tail_cols), tail_cols), drop = FALSE]
 }
 
 # Where Y_i = R P / (A_r + R A_i) would pass Y_max, R is solved from
@@ -2311,13 +2425,19 @@ split_regime_yield <- function(
 # The stamp of one bound: `names[1]` where it bound, `names[2]` where it was
 # lowered to 1 and still does not hold; trivial and ratio-less rows say so.
 .ryr_bound_stamp <- function(split, limit, fired, below_one, names) {
-  dplyr::case_when(
-    startsWith(split, "trivial") ~ "not_applicable_trivial",
-    split != "yield_ratio" ~ "not_applicable",
-    is.na(limit) ~ "no_bound",
-    !fired ~ "not_binding",
-    below_one ~ names[2],
-    .default = names[1]
+  is_triv <- split == "trivial_rainfed_only" | split == "trivial_irrigated_only"
+  data.table::fcase(
+    is_triv                  ,
+    "not_applicable_trivial" ,
+    split != "yield_ratio"   ,
+    "not_applicable"         ,
+    is.na(limit)             ,
+    "no_bound"               ,
+    !fired                   ,
+    "not_binding"            ,
+    below_one                ,
+    names[[2L]]              ,
+    default = names[[1L]]
   )
 }
 
@@ -2427,20 +2547,31 @@ split_regime_yield <- function(
     return(keys)
   }
   keyed <- .ryr_ensure_polity(cells, "cells", year_col = "year")
-  tibble::tibble(
-    lon = round(as.numeric(keyed$lon), 2),
-    lat = round(as.numeric(keyed$lat), 2),
-    polity_code = as.character(keyed$polity_code),
-    item_prod_code = as.integer(keyed$item_prod_code),
-    year = as.integer(keyed$year),
-    rainfed_ha = as.numeric(rf),
-    irrigated_ha = as.numeric(ir)
-  ) |>
-    dplyr::summarise(
-      rainfed_ha = sum(.data$rainfed_ha),
-      irrigated_ha = sum(.data$irrigated_ha),
-      .by = c("lon", "lat", "polity_code", "item_prod_code", "year")
-    )
+  by <- c("lon", "lat", "polity_code", "item_prod_code", "year")
+  out <- tibble::new_tibble(
+    list(
+      lon = round(as.numeric(keyed$lon), 2),
+      lat = round(as.numeric(keyed$lat), 2),
+      polity_code = as.character(keyed$polity_code),
+      item_prod_code = as.integer(keyed$item_prod_code),
+      year = as.integer(keyed$year),
+      rainfed_ha = as.numeric(rf),
+      irrigated_ha = as.numeric(ir)
+    ),
+    nrow = nrow(keyed)
+  )
+  if (nrow(out) <= 1L || !vctrs::vec_duplicate_any(out[by])) {
+    return(out)
+  }
+  grp <- .nb_group_index(out, by)
+  sums <- .nb_sum_cols_gid(
+    out,
+    c("rainfed_ha", "irrigated_ha"),
+    grp$gid,
+    grp$n,
+    na_rm = FALSE
+  )
+  tibble::new_tibble(c(as.list(grp$keys), sums), nrow = grp$n)
 }
 
 # Offline diagnostic auditing alignment between WHEP gridded crop cells and
@@ -2542,33 +2673,64 @@ split_regime_yield <- function(
   } else {
     !is.na(lpjml$yield_rainfed)
   }
-  tibble::tibble(
-    lon = round(as.numeric(lpjml$lon), 2),
-    lat = round(as.numeric(lpjml$lat), 2),
-    year = as.integer(lpjml$year),
-    lpjml_crop = stringr::str_replace_all(
-      as.character(lpjml$lpjml_crop),
-      "_",
-      " "
+  keep <- which(has_irr | has_rf)
+  if (length(keep) == 0L) {
+    return(tibble::tibble(
+      lon = double(),
+      lat = double(),
+      year = integer(),
+      lpjml_crop = character(),
+      has_irr = logical(),
+      has_rf = logical()
+    ))
+  }
+  crop_raw <- as.character(lpjml$lpjml_crop[keep])
+  u_crop <- unique(crop_raw)
+  crop_clean <- gsub("_", " ", u_crop, fixed = TRUE)[match(crop_raw, u_crop)]
+  by <- c("lon", "lat", "year", "lpjml_crop")
+  sub <- tibble::new_tibble(
+    list(
+      lon = round(as.numeric(lpjml$lon[keep]), 2),
+      lat = round(as.numeric(lpjml$lat[keep]), 2),
+      year = as.integer(lpjml$year[keep]),
+      lpjml_crop = crop_clean,
+      has_irr = as.logical(has_irr[keep]),
+      has_rf = as.logical(has_rf[keep])
     ),
-    has_irr = as.logical(has_irr),
-    has_rf = as.logical(has_rf)
-  ) |>
-    dplyr::filter(.data$has_irr | .data$has_rf) |>
-    dplyr::summarise(
-      has_irr = any(.data$has_irr),
-      has_rf = any(.data$has_rf),
-      .by = c("lon", "lat", "year", "lpjml_crop")
-    )
+    nrow = length(keep)
+  )
+  if (nrow(sub) <= 1L || !vctrs::vec_duplicate_any(sub[by])) {
+    return(sub)
+  }
+  grp <- .nb_group_index(sub, by)
+  dt <- data.table::setDT(list(
+    .nblp_gid = grp$gid,
+    has_irr = as.integer(sub$has_irr),
+    has_rf = as.integer(sub$has_rf)
+  ))
+  agg <- dt[,
+    lapply(.SD, sum),
+    by = ".nblp_gid",
+    .SDcols = c("has_irr", "has_rf")
+  ]
+  ord <- match(seq_len(grp$n), agg[[".nblp_gid"]])
+  tibble::new_tibble(
+    c(
+      as.list(grp$keys),
+      list(
+        has_irr = agg[["has_irr"]][ord] > 0L,
+        has_rf = agg[["has_rf"]][ord] > 0L
+      )
+    ),
+    nrow = grp$n
+  )
 }
 
 .ryr_align_check_grid <- function(lpjml_grid, stands) {
   if (is.null(lpjml_grid)) {
-    return(
-      stands |>
-        dplyr::distinct(.data$lon, .data$lat) |>
-        dplyr::mutate(in_lpjml = TRUE)
-    )
+    u <- vctrs::vec_unique(stands[c("lon", "lat")])
+    u$in_lpjml <- rep(TRUE, nrow(u))
+    return(u)
   }
   missing <- setdiff(c("lon", "lat"), names(lpjml_grid))
   if (length(missing) > 0L) {
@@ -2577,49 +2739,48 @@ split_regime_yield <- function(
       class = "whep_lpjml_stand_alignment"
     )
   }
-  tibble::tibble(
-    lon = round(as.numeric(lpjml_grid$lon), 2),
-    lat = round(as.numeric(lpjml_grid$lat), 2)
-  ) |>
-    dplyr::distinct(.data$lon, .data$lat) |>
-    dplyr::mutate(in_lpjml = TRUE)
+  u <- vctrs::vec_unique(tibble::new_tibble(
+    list(
+      lon = round(as.numeric(lpjml_grid$lon), 2),
+      lat = round(as.numeric(lpjml_grid$lat), 2)
+    ),
+    nrow = nrow(lpjml_grid)
+  ))
+  u$in_lpjml <- rep(TRUE, nrow(u))
+  u
 }
 
 .ryr_align_classify <- function(cells, stands, grid) {
-  items <- dplyr::select(.ryr_mapping(), "item_prod_code", "lpjml_crop")
-  crop_cells <- stands |>
-    dplyr::distinct(.data$lon, .data$lat, .data$year) |>
-    dplyr::mutate(cell_has_crops = TRUE)
-  base <- cells |>
-    dplyr::left_join(
-      items,
-      by = "item_prod_code",
-      relationship = "many-to-one"
-    ) |>
-    dplyr::left_join(
-      grid,
-      by = c("lon", "lat"),
-      relationship = "many-to-one"
-    ) |>
-    dplyr::left_join(
-      crop_cells,
-      by = c("lon", "lat", "year"),
-      relationship = "many-to-one"
-    ) |>
-    dplyr::left_join(
-      stands,
-      by = c("lon", "lat", "year", "lpjml_crop"),
-      relationship = "many-to-one"
-    ) |>
-    dplyr::mutate(
-      in_lpjml = dplyr::coalesce(.data$in_lpjml, FALSE),
-      cell_has_crops = dplyr::coalesce(.data$cell_has_crops, FALSE),
-      has_irr = dplyr::coalesce(.data$has_irr, FALSE),
-      has_rf = dplyr::coalesce(.data$has_rf, FALSE)
+  items <- .ryr_mapping()
+  crop_cells <- vctrs::vec_unique(stands[c("lon", "lat", "year")])
+  out <- tibble::as_tibble(cells)
+  out$lpjml_crop <- items$lpjml_crop[match(
+    out$item_prod_code,
+    items$item_prod_code
+  )]
+  out$in_lpjml <- !is.na(vctrs::vec_match(
+    out[c("lon", "lat")],
+    grid[c("lon", "lat")]
+  ))
+  out$cell_has_crops <- !is.na(vctrs::vec_match(
+    out[c("lon", "lat", "year")],
+    crop_cells
+  ))
+  s_hit <- if (nrow(out) > 0L && nrow(stands) > 0L) {
+    vctrs::vec_match(
+      out[c("lon", "lat", "year", "lpjml_crop")],
+      stands[c("lon", "lat", "year", "lpjml_crop")]
     )
+  } else {
+    rep(NA_integer_, nrow(out))
+  }
+  hi <- stands$has_irr[s_hit]
+  hr <- stands$has_rf[s_hit]
+  out$has_irr <- !is.na(hi) & hi
+  out$has_rf <- !is.na(hr) & hr
   dplyr::bind_rows(
-    .ryr_align_regime_rows(base, "irrigated"),
-    .ryr_align_regime_rows(base, "rainfed")
+    .ryr_align_regime_rows(out, "irrigated"),
+    .ryr_align_regime_rows(out, "rainfed")
   )
 }
 
@@ -2628,25 +2789,34 @@ split_regime_yield <- function(
   area_col <- if (is_irr) "irrigated_ha" else "rainfed_ha"
   has_area <- rlang::has_name(base, area_col)
   sub <- if (has_area) {
-    dplyr::filter(base, .data[[area_col]] > 0)
+    base[which(base[[area_col]] > 0), , drop = FALSE]
   } else {
     base
   }
   own <- if (is_irr) sub$has_irr else sub$has_rf
   other <- if (is_irr) sub$has_rf else sub$has_irr
-  tibble::tibble(
-    year = sub$year,
-    regime = rep(regime, nrow(sub)),
-    lpjml_crop = sub$lpjml_crop,
-    cause = dplyr::case_when(
-      is.na(sub$lpjml_crop) ~ "unmapped_item",
-      own ~ "matched",
-      !sub$in_lpjml ~ "outside_lpjml_grid",
-      !sub$cell_has_crops ~ "no_lpjml_crop_stand_in_cell",
-      other ~ "lpjml_crop_other_regime_only",
-      .default = "lpjml_crop_absent_from_cell"
+  cause <- data.table::fcase(
+    is.na(sub$lpjml_crop)          ,
+    "unmapped_item"                ,
+    own                            ,
+    "matched"                      ,
+    !sub$in_lpjml                  ,
+    "outside_lpjml_grid"           ,
+    !sub$cell_has_crops            ,
+    "no_lpjml_crop_stand_in_cell"  ,
+    other                          ,
+    "lpjml_crop_other_regime_only" ,
+    default = "lpjml_crop_absent_from_cell"
+  )
+  tibble::new_tibble(
+    list(
+      year = sub$year,
+      regime = rep(regime, nrow(sub)),
+      lpjml_crop = sub$lpjml_crop,
+      cause = cause,
+      ha = if (has_area) sub[[area_col]] else rep(NA_real_, nrow(sub))
     ),
-    ha = if (has_area) sub[[area_col]] else rep(NA_real_, nrow(sub))
+    nrow = nrow(sub)
   )
 }
 
@@ -2660,139 +2830,166 @@ split_regime_yield <- function(
     year = as.integer(years),
     regime = c("irrigated", "rainfed")
   )
-  agg <- classified |>
-    dplyr::summarise(
-      n_rows = dplyr::n(),
-      n_matched = sum(.data$cause == "matched"),
-      n_missing_lpjml_stand = sum(.data$cause != "matched"),
-      total_ha = if (has_area) sum(.data$ha) else NA_real_,
-      matched_ha = if (has_area) {
-        sum(.data$ha[.data$cause == "matched"])
-      } else {
-        NA_real_
-      },
-      missing_lpjml_stand_ha = if (has_area) {
-        sum(.data$ha[.data$cause != "matched"])
-      } else {
-        NA_real_
-      },
-      vintage_mismatch_ha = if (has_area) {
-        sum(.data$ha[.data$cause %in% vintage_causes])
-      } else {
-        NA_real_
-      },
-      outside_lpjml_grid_ha = if (has_area) {
-        sum(.data$ha[.data$cause == "outside_lpjml_grid"])
-      } else {
-        NA_real_
-      },
-      .by = c("year", "regime")
-    )
-  zero_ha <- if (has_area) 0 else NA_real_
-  skeleton |>
-    dplyr::left_join(
-      agg,
-      by = c("year", "regime"),
-      relationship = "one-to-one"
-    ) |>
-    dplyr::mutate(
-      n_rows = dplyr::coalesce(.data$n_rows, 0L),
-      n_matched = dplyr::coalesce(.data$n_matched, 0L),
-      n_missing_lpjml_stand = dplyr::coalesce(.data$n_missing_lpjml_stand, 0L),
-      missing_row_share = dplyr::if_else(
-        .data$n_rows > 0L,
-        .data$n_missing_lpjml_stand / .data$n_rows,
-        NA_real_
-      ),
-      total_ha = dplyr::coalesce(.data$total_ha, zero_ha),
-      matched_ha = dplyr::coalesce(.data$matched_ha, zero_ha),
-      missing_lpjml_stand_ha = dplyr::coalesce(
-        .data$missing_lpjml_stand_ha,
-        zero_ha
-      ),
-      missing_lpjml_stand_share = dplyr::if_else(
-        !is.na(.data$total_ha) & .data$total_ha > 0,
-        .data$missing_lpjml_stand_ha / .data$total_ha,
-        NA_real_
-      ),
-      vintage_mismatch_ha = dplyr::coalesce(.data$vintage_mismatch_ha, zero_ha),
-      outside_lpjml_grid_ha = dplyr::coalesce(
-        .data$outside_lpjml_grid_ha,
-        zero_ha
-      )
-    ) |>
-    dplyr::select(
-      "year",
-      "regime",
+  if (nrow(classified) > 0L) {
+    grp <- .nb_group_index(classified, c("year", "regime"))
+    is_m <- classified$cause == "matched"
+    is_v <- classified$cause %in% vintage_causes
+    is_o <- classified$cause == "outside_lpjml_grid"
+    ha <- if (has_area) as.double(classified$ha) else rep(0, nrow(classified))
+    dt <- data.table::setDT(list(
+      .nblp_gid = grp$gid,
+      n_rows = rep(1L, nrow(classified)),
+      n_matched = as.integer(is_m),
+      n_missing = as.integer(!is_m),
+      total_ha = ha,
+      matched_ha = data.table::fifelse(is_m, ha, 0),
+      missing_ha = data.table::fifelse(!is_m, ha, 0),
+      vintage_ha = data.table::fifelse(is_v, ha, 0),
+      outside_ha = data.table::fifelse(is_o, ha, 0)
+    ))
+    scols <- c(
       "n_rows",
       "n_matched",
-      "n_missing_lpjml_stand",
-      "missing_row_share",
+      "n_missing",
       "total_ha",
       "matched_ha",
-      "missing_lpjml_stand_ha",
-      "missing_lpjml_stand_share",
-      "vintage_mismatch_ha",
-      "outside_lpjml_grid_ha"
-    ) |>
-    dplyr::arrange(.data$year, .data$regime)
+      "missing_ha",
+      "vintage_ha",
+      "outside_ha"
+    )
+    agg_dt <- dt[, lapply(.SD, sum), by = ".nblp_gid", .SDcols = scols]
+    ord <- match(seq_len(grp$n), agg_dt[[".nblp_gid"]])
+    hit <- vctrs::vec_match(skeleton, grp$keys)
+    ok <- !is.na(hit)
+  } else {
+    ok <- logical(nrow(skeleton))
+  }
+  n_sk <- nrow(skeleton)
+  n_rows <- integer(n_sk)
+  n_matched <- integer(n_sk)
+  n_missing <- integer(n_sk)
+  zero_ha <- if (has_area) 0 else NA_real_
+  total_ha <- rep(zero_ha, n_sk)
+  matched_ha <- rep(zero_ha, n_sk)
+  missing_ha <- rep(zero_ha, n_sk)
+  vintage_ha <- rep(zero_ha, n_sk)
+  outside_ha <- rep(zero_ha, n_sk)
+  if (any(ok)) {
+    oi <- ord[hit[ok]]
+    n_rows[ok] <- agg_dt[["n_rows"]][oi]
+    n_matched[ok] <- agg_dt[["n_matched"]][oi]
+    n_missing[ok] <- agg_dt[["n_missing"]][oi]
+    if (has_area) {
+      total_ha[ok] <- agg_dt[["total_ha"]][oi]
+      matched_ha[ok] <- agg_dt[["matched_ha"]][oi]
+      missing_ha[ok] <- agg_dt[["missing_ha"]][oi]
+      vintage_ha[ok] <- agg_dt[["vintage_ha"]][oi]
+      outside_ha[ok] <- agg_dt[["outside_ha"]][oi]
+    }
+  }
+  out <- tibble::new_tibble(
+    list(
+      year = skeleton$year,
+      regime = skeleton$regime,
+      n_rows = n_rows,
+      n_matched = n_matched,
+      n_missing_lpjml_stand = n_missing,
+      missing_row_share = data.table::fifelse(
+        n_rows > 0L,
+        n_missing / n_rows,
+        NA_real_
+      ),
+      total_ha = total_ha,
+      matched_ha = matched_ha,
+      missing_lpjml_stand_ha = missing_ha,
+      missing_lpjml_stand_share = data.table::fifelse(
+        !is.na(total_ha) & total_ha > 0,
+        missing_ha / total_ha,
+        NA_real_
+      ),
+      vintage_mismatch_ha = vintage_ha,
+      outside_lpjml_grid_ha = outside_ha
+    ),
+    nrow = n_sk
+  )
+  .nblp_order_by(out, c("year", "regime"))
 }
 
 .ryr_align_by_cause <- function(classified, has_area) {
   if (nrow(classified) == 0L) {
     return(.ryr_align_empty()$by_cause)
   }
-  totals <- classified |>
-    dplyr::summarise(
-      total_ha = if (has_area) sum(.data$ha) else NA_real_,
-      .by = c("year", "regime")
-    )
-  classified |>
-    dplyr::summarise(
-      n_rows = dplyr::n(),
-      ha = if (has_area) sum(.data$ha) else NA_real_,
-      .by = c("year", "regime", "cause")
-    ) |>
-    dplyr::left_join(
-      totals,
-      by = c("year", "regime"),
-      relationship = "many-to-one"
-    ) |>
-    dplyr::mutate(
-      ha_share = dplyr::if_else(
-        !is.na(.data$total_ha) & .data$total_ha > 0,
-        .data$ha / .data$total_ha,
-        NA_real_
-      )
-    ) |>
-    dplyr::select("year", "regime", "cause", "n_rows", "ha", "ha_share") |>
-    dplyr::arrange(.data$year, .data$regime, .data$cause)
+  grp <- .nb_group_index(classified, c("year", "regime", "cause"))
+  ha_v <- if (has_area) as.double(classified$ha) else rep(0, nrow(classified))
+  dt <- data.table::setDT(list(
+    .nblp_gid = grp$gid,
+    n_rows = rep(1L, nrow(classified)),
+    ha = ha_v
+  ))
+  agg <- dt[, lapply(.SD, sum), by = ".nblp_gid", .SDcols = c("n_rows", "ha")]
+  ord <- match(seq_len(grp$n), agg[[".nblp_gid"]])
+  n_rows <- agg[["n_rows"]][ord]
+  ha <- if (has_area) agg[["ha"]][ord] else rep(NA_real_, grp$n)
+  ha_share <- if (has_area) {
+    t_grp <- .nb_group_index(grp$keys, c("year", "regime"))
+    t_dt <- data.table::setDT(list(.nblp_gid = t_grp$gid, ha = ha))
+    t_agg <- t_dt[, lapply(.SD, sum), by = ".nblp_gid", .SDcols = "ha"]
+    tot_ha <- t_agg[["ha"]][match(t_grp$gid, t_agg[[".nblp_gid"]])]
+    data.table::fifelse(!is.na(tot_ha) & tot_ha > 0, ha / tot_ha, NA_real_)
+  } else {
+    rep(NA_real_, grp$n)
+  }
+  out <- tibble::new_tibble(
+    list(
+      year = grp$keys$year,
+      regime = grp$keys$regime,
+      cause = grp$keys$cause,
+      n_rows = n_rows,
+      ha = ha,
+      ha_share = ha_share
+    ),
+    nrow = grp$n
+  )
+  .nblp_order_by(out, c("year", "regime", "cause"))
 }
 
 .ryr_align_by_cft <- function(classified, has_area) {
   if (nrow(classified) == 0L) {
     return(.ryr_align_empty()$by_cft)
   }
-  classified |>
-    dplyr::summarise(
-      n_rows = dplyr::n(),
-      n_missing_lpjml_stand = sum(.data$cause != "matched"),
-      total_ha = if (has_area) sum(.data$ha) else NA_real_,
-      missing_lpjml_stand_ha = if (has_area) {
-        sum(.data$ha[.data$cause != "matched"])
-      } else {
-        NA_real_
-      },
-      .by = c("year", "regime", "lpjml_crop")
-    ) |>
-    dplyr::mutate(
-      missing_lpjml_stand_share = dplyr::if_else(
-        !is.na(.data$total_ha) & .data$total_ha > 0,
-        .data$missing_lpjml_stand_ha / .data$total_ha,
+  grp <- .nb_group_index(classified, c("year", "regime", "lpjml_crop"))
+  is_miss <- classified$cause != "matched"
+  ha_v <- if (has_area) as.double(classified$ha) else rep(0, nrow(classified))
+  dt <- data.table::setDT(list(
+    .nblp_gid = grp$gid,
+    n_rows = rep(1L, nrow(classified)),
+    n_miss = as.integer(is_miss),
+    total_ha = ha_v,
+    miss_ha = data.table::fifelse(is_miss, ha_v, 0)
+  ))
+  scols <- c("n_rows", "n_miss", "total_ha", "miss_ha")
+  agg <- dt[, lapply(.SD, sum), by = ".nblp_gid", .SDcols = scols]
+  ord <- match(seq_len(grp$n), agg[[".nblp_gid"]])
+  total_ha <- if (has_area) agg[["total_ha"]][ord] else rep(NA_real_, grp$n)
+  miss_ha <- if (has_area) agg[["miss_ha"]][ord] else rep(NA_real_, grp$n)
+  out <- tibble::new_tibble(
+    list(
+      year = grp$keys$year,
+      regime = grp$keys$regime,
+      lpjml_crop = grp$keys$lpjml_crop,
+      n_rows = agg[["n_rows"]][ord],
+      n_missing_lpjml_stand = agg[["n_miss"]][ord],
+      total_ha = total_ha,
+      missing_lpjml_stand_ha = miss_ha,
+      missing_lpjml_stand_share = data.table::fifelse(
+        !is.na(total_ha) & total_ha > 0,
+        miss_ha / total_ha,
         NA_real_
       )
-    ) |>
-    dplyr::arrange(.data$year, .data$regime, .data$lpjml_crop)
+    ),
+    nrow = grp$n
+  )
+  .nblp_order_by(out, c("year", "regime", "lpjml_crop"))
 }
 
 .ryr_align_empty <- function() {

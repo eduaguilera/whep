@@ -3362,3 +3362,178 @@ testthat::test_that("calculate_n_leaching(meisinger_drainage) validates initial_
     )
   )
 })
+
+testthat::test_that("vectorized MANNER NH3 matches row-wise MANNER across all fertiliser types", {
+  both <- tibble::tribble(
+    ~manner_fertiliser, ~species, ~n_input_t, ~soil_ph, ~rate_kg_ha,
+    ~rainfall_mm, ~irrigated, ~temp_c, ~temp_c_annual_mean, ~windspeed_ms,
+    ~technique, ~system, ~incorporation_delay_h,
+    "Urea", NA_character_, 100, 7.2, 120, 0, FALSE, 15, 13, 3.0,
+    "Broadcast", "Arable", NA_real_,
+    "Urea", NA_character_, 80, 6.1, 80, 12, TRUE, 22, 18, 5.5,
+    "Broadcast", "Grassland", 0,
+    "AN", NA_character_, 60, 7.8, 150, 25, FALSE, 12, 11, 2.0,
+    "Broadcast", "Arable", 24,
+    "CAN", NA_character_, 55, 6.5, 90, 5, TRUE, 16, 14, 4.0,
+    "Broadcast", "Arable", 4,
+    "AS", NA_character_, 50, 8.1, 100, 0, FALSE, 25, 20, 6.0,
+    "Broadcast", "Arable", Inf,
+    "cattle_slurry", "Cattle", 100, 7.0, 100, 0, FALSE, 15, 13, 4.5,
+    "Broadcast", "Arable", 2,
+    "cattle_slurry", NA_character_, 90, 7.0, 100, 8, TRUE, 12, 11, 1.5,
+    "Band spread-trailing hose", "Grassland", 48,
+    "pig_slurry", "Pigs", 70, 7.0, 100, 20, FALSE, 18, 15, 3.0,
+    "shallow injection", "Arable", 12,
+    "FYM", "Cattle", 110, 7.0, 100, 0, FALSE, 14, 12, 2.0,
+    "Broadcast", "Arable", 240,
+    "FYM", NA_character_, 45, 7.0, 100, 5, FALSE, 10, 10, 1.0,
+    "Broadcast", "Grassland", NA_real_,
+    "poultry_manure", "Poultry", 65, 7.0, 100, 0, FALSE, 20, 16, 3.5,
+    "Broadcast", "Arable", 20000,
+    "urban", NA_character_, 55, 7.0, 100, 10, TRUE, 16, 14, 2.5,
+    "Broadcast", "Arable", Inf
+  )
+
+  res <- whep::calculate_nh3(both, method = "manner")
+  expected <- vapply(
+    seq_len(nrow(both)),
+    function(i) {
+      r <- both[i, ]
+      whep::calculate_manner_nh3(
+        n_applied_t = r$n_input_t,
+        fertiliser = r$manner_fertiliser,
+        drivers = list(
+          soil_ph = r$soil_ph,
+          rate_kg_ha = r$rate_kg_ha,
+          rainfall_mm = r$rainfall_mm,
+          irrigated = r$irrigated,
+          temp_c = r$temp_c,
+          temp_c_annual_mean = r$temp_c_annual_mean,
+          windspeed_ms = r$windspeed_ms,
+          technique = r$technique,
+          system = r$system,
+          incorporation_delay_h = r$incorporation_delay_h,
+          species = r$species
+        )
+      )$nh3_n_t
+    },
+    numeric(1L)
+  )
+  testthat::expect_equal(res$nh3_n_t, expected, tolerance = 1e-12)
+  testthat::expect_identical(res$method_nh3, rep("manner", nrow(both)))
+
+  org_only <- dplyr::filter(
+    both,
+    .data$manner_fertiliser %in%
+      c("cattle_slurry", "pig_slurry", "FYM", "poultry_manure", "urban")
+  )
+  res_def <- whep::calculate_nh3(org_only, method = "manner_default")
+  expected_def <- vapply(
+    seq_len(nrow(org_only)),
+    function(i) {
+      r <- org_only[i, ]
+      whep::calculate_manner_nh3_default(
+        n_applied_t = r$n_input_t,
+        fertiliser = r$manner_fertiliser,
+        drivers = list(
+          rainfall_mm = r$rainfall_mm,
+          irrigated = r$irrigated,
+          windspeed_ms = r$windspeed_ms,
+          system = r$system,
+          temp_c = r$temp_c,
+          species = r$species
+        )
+      )$nh3_n_t
+    },
+    numeric(1L)
+  )
+  testthat::expect_equal(res_def$nh3_n_t, expected_def, tolerance = 1e-12)
+  testthat::expect_identical(
+    res_def$method_nh3,
+    rep("manner_default", nrow(org_only))
+  )
+
+  empty_out <- whep::calculate_nh3(both[0L, ], method = "manner")
+  testthat::expect_identical(nrow(empty_out), 0L)
+  testthat::expect_true(all(c("nh3_n_t", "method_nh3") %in% names(empty_out)))
+})
+
+testthat::test_that("loss functions preserve restricted-access provenance", {
+  tag <- structure(tibble::tibble(a = 1), whep_access = "restricted")
+  mark <- function(df) whep::whep_carry_access(df, tag)
+
+  nh3_in <- tibble::tibble(
+    fert_type = c("Synthetic", "Solid"),
+    manner_fertiliser = c("cattle_slurry", "FYM"),
+    species = c("Cattle", "Cattle"),
+    n_input_t = c(100, 50),
+    rainfall_mm = c(0, 5),
+    irrigated = c(FALSE, FALSE),
+    windspeed_ms = c(2.5, 3.0),
+    technique = c("Broadcast", "Broadcast"),
+    system = c("Arable", "Grassland"),
+    temp_c = c(15, 14),
+    incorporation_delay_h = c(24, NA_real_)
+  )
+  for (m in c("ipcc", "manner", "manner_default")) {
+    out <- whep::calculate_nh3(mark(nh3_in), method = m)
+    testthat::expect_identical(whep::whep_data_access(out), "restricted")
+  }
+
+  n2o_in <- tibble::tibble(
+    fert_type = c("Synthetic", "Solid"),
+    item_cbs_code = c(2511L, 2511L),
+    n_input_t = c(100, 50),
+    nh3_n_t = c(11, 10),
+    moisture_regime = c("wet", "dry"),
+    climate = c("ATL", "MED"),
+    irrig_type = c("Tier_1", "Drip")
+  )
+  for (m in c("ipcc2019", "aguilera", "ipcc2006")) {
+    out <- whep::calculate_soil_n2o(mark(n2o_in), method = m)
+    testthat::expect_identical(whep::whep_data_access(out), "restricted")
+  }
+  for (m in c("ipcc2019", "ipcc2019_atl_med")) {
+    out <- whep::calculate_indirect_n2o_nh3(mark(n2o_in), method = m)
+    testthat::expect_identical(whep::whep_data_access(out), "restricted")
+  }
+
+  leach_in <- tibble::tibble(
+    cell = "a",
+    year = 2010L,
+    n_surplus_t = 40,
+    n_input_for_n2o_t = 100,
+    fert_type = "Synthetic",
+    moisture_regime = "wet",
+    climate = "ATL",
+    irrig_cat = "Rainfed",
+    land_use = "Cropland",
+    cn_input = 15,
+    tillage = "Tillage",
+    som_share = 0.03,
+    root_depth_cm = 100,
+    soil_porosity = 0.45
+  )
+  for (m in c("meisinger_drainage", "ipcc_fracleach")) {
+    out <- whep::calculate_n_leaching(
+      mark(leach_in),
+      drainage_mm = 300,
+      method = m
+    )
+    testthat::expect_identical(whep::whep_data_access(out), "restricted")
+  }
+
+  # Restricted initial_retained_pool marks a public leaching input.
+  pool_r <- mark(tibble::tibble(cell = "a", retained_profile_n_t = 5))
+  out_pool <- whep::calculate_n_leaching(
+    leach_in,
+    drainage_mm = 300,
+    method = "meisinger_drainage",
+    carry_over_by = "cell",
+    initial_retained_pool = pool_r
+  )
+  testthat::expect_identical(whep::whep_data_access(out_pool), "restricted")
+
+  gnm_out <- whep::calculate_n_leaching(mark(.gnm_rows()), method = "image_gnm")
+  testthat::expect_identical(whep::whep_data_access(gnm_out), "restricted")
+})

@@ -1840,3 +1840,70 @@ testthat::test_that("build_regime_yield_ratio() attaches stand-alignment provena
   sp_align <- attr(sp, "lpjml_stand_alignment")
   testthat::expect_identical(sp_align$summary, align_areas$summary)
 })
+
+testthat::test_that("stand diagnostics collapse duplicate LPJmL rows by OR and exported functions preserve restricted provenance", {
+  cells <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~item_prod_code, ~year, ~rainfed_ha, ~irrigated_ha,
+    -3.25, 40.25, "ESP-1800-2025", 15L,             2010L, 100,         60
+  )
+  # Two LPJmL rows for the same cell/year/crop: one has rainfed only, the other
+  # has irrigated only. Collapsing by OR must mark both regimes matched.
+  lpjml_dup <- dplyr::bind_rows(
+    .ryr_lpjml_row(
+      -3.25,
+      40.25,
+      2010L,
+      "temperate cereals",
+      100,
+      NA_real_,
+      0.2,
+      NA_real_
+    ),
+    .ryr_lpjml_row(
+      -3.25,
+      40.25,
+      2010L,
+      "temperate cereals",
+      NA_real_,
+      300,
+      NA_real_,
+      0.1
+    )
+  )
+  diag <- whep:::.diagnose_lpjml_stands(
+    cells,
+    lpjml_dup,
+    lpjml_grid = tibble::tibble(lon = -3.25, lat = 40.25)
+  )
+  testthat::expect_identical(diag$summary$n_missing_lpjml_stand, c(0L, 0L))
+  testthat::expect_equal(diag$summary$matched_ha, c(60, 100))
+
+  tag <- structure(tibble::tibble(a = 1), whep_access = "restricted")
+  c_base <- .ryr_cell(203, 15, 2010)
+  d_base <- .ryr_data()
+
+  out_c <- whep::build_regime_yield_ratio(
+    whep::whep_carry_access(c_base, tag),
+    data = d_base
+  )
+  testthat::expect_identical(whep::whep_data_access(out_c), "restricted")
+
+  d_spam <- d_base
+  d_spam$spam <- whep::whep_carry_access(d_base$spam, tag)
+  out_d <- whep::build_regime_yield_ratio(c_base, data = d_spam)
+  testthat::expect_identical(whep::whep_data_access(out_d), "restricted")
+
+  split_cells <- .ryr_split_cells()
+  prod <- .ryr_bound_production()
+  sp_c <- whep::split_regime_yield(
+    whep::whep_carry_access(split_cells, tag),
+    production = prod
+  )
+  testthat::expect_identical(whep::whep_data_access(sp_c), "restricted")
+
+  sp_p <- whep::split_regime_yield(
+    split_cells,
+    production = whep::whep_carry_access(prod, tag)
+  )
+  testthat::expect_identical(whep::whep_data_access(sp_p), "restricted")
+})
