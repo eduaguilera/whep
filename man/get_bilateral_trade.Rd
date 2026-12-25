@@ -8,7 +8,7 @@ get_bilateral_trade(
   example = FALSE,
   cbs = NULL,
   method_items_not_in_cbs = c("drop", "keep", "abort"),
-  method_seed_unit = c("target", "tonnes")
+  method_seed_unit = c("target", "tonnes", "match_single_unit")
 )
 }
 \arguments{
@@ -47,6 +47,11 @@ tonnes for everything else.
 \item \code{"tonnes"}: seed every matrix from its tonnes rows only, the
 behaviour before whep#1031. A live-animal (year, item) with no
 tonnes rows gets no matrix at all.
+\item \code{"match_single_unit"}: seed from tonnes whenever a \verb{(year, item)}
+group carries any tonnes row (dropping non-mass rows so units never
+mix); when a group has zero tonnes rows and all observed rows share a
+single non-tonnes physical unit (such as \code{"heads"}), keep that
+homogeneous unit as its seed; refuse mixed non-tonnes groups.
 }
 
 \code{example = TRUE} always returns the \code{"target"} fixture.}
@@ -95,8 +100,14 @@ is holding.
 \item \code{unit}: the denomination of the matrix values, taken from the CBS
 margins it was balanced onto: \code{"tonnes"}, or \code{"heads"} for the live
 animals. A matrix balanced onto its own reported flows
-(\code{has_cbs_totals == FALSE}) is seeded from, and so denominated in,
-tonnes.
+(\code{has_cbs_totals == FALSE}) takes the unit of its seed (\code{"tonnes"}
+under \code{"target"} and \code{"tonnes"}, or the single homogeneous \code{seed_unit}
+under \code{"match_single_unit"}).
+\item \code{seed_unit}: the physical unit (\code{"tonnes"} or \code{"heads"}) of the
+observed bilateral seed rows that supplied partner structure before
+balancing. Matches \code{unit} under \code{"target"}, is always \code{"tonnes"} under
+\code{"tonnes"}, and is \code{"heads"} for homogeneous head-only groups under
+\code{"match_single_unit"}.
 \item \code{method_seed_unit}: the seed-unit method chosen, see
 \code{method_seed_unit}.
 }

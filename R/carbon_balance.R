@@ -768,10 +768,19 @@ build_carbon_balance <- function(
   .cb_block_step(opts, block, "Building the class table")
   built <- .cb_capture(.cb_block_classes(inputs$value, opts$model))
   .cb_log_reports(log, "classes", built$reports, block)
+  inputs$value$climate <- NULL
+  inputs$value$land_use <- NULL
+  inputs$value$c_inputs <- NULL
   if (nrow(built$value$classes) > 0L) {
     .cb_block_step(opts, block, "Marching soil carbon")
     run <- .cb_march_into(run, built$value$classes, inputs$value, opts)
     inputs <- NULL
+    if (
+      rlang::has_name(run$rows, "input_cn") ||
+        !rlang::has_name(built$value$classes, "input_cn")
+    ) {
+      built$value$classes <- NULL
+    }
     tail <- .cb_capture(.cb_block_tail(run$rows, built$value, opts))
     .cb_log_reports(log, "tail", tail$reports, block)
     run$rows <- NULL
@@ -1158,7 +1167,9 @@ build_carbon_balance <- function(
   need_lu <- is.null(data$land_use)
   need_cl <- is.null(data$climate)
   lu_has_cg <- need_lu && "country_grid" %in% names(formals(.cb_read_land_use))
-  cl_has_cg <- need_cl && "country_grid" %in% names(formals(.cb_read_climate))
+  cl_fmls <- if (need_cl) names(formals(.cb_read_climate)) else character(0L)
+  cl_has_cg <- need_cl && "country_grid" %in% cl_fmls
+  cl_has_cache <- need_cl && "cache" %in% cl_fmls
   overlap <- if (lu_has_cg || cl_has_cg) {
     data$.march_overlap %||% .cb_overlap_polities(c_inputs)
   }
@@ -1172,8 +1183,16 @@ build_carbon_balance <- function(
       .cb_read_land_use(years)
     }
   climate <- data$climate %||%
-    if (!is.null(march_cg) && cl_has_cg) {
+    if (!is.null(march_cg) && cl_has_cg && cl_has_cache) {
+      .cb_read_climate(
+        years,
+        country_grid = march_cg,
+        cache = data$.march_cache
+      )
+    } else if (!is.null(march_cg) && cl_has_cg) {
       .cb_read_climate(years, country_grid = march_cg)
+    } else if (cl_has_cache && !is.null(data$.march_cache)) {
+      .cb_read_climate(years, cache = data$.march_cache)
     } else {
       .cb_read_climate(years)
     }
@@ -1323,62 +1342,62 @@ build_carbon_balance <- function(
   }
   ci_ck <- .cb_lu_class_key(c_inputs$land_use)
   lu_ck <- .cb_lu_class_key(land_use$land_use)
-  ci_key <- tibble::tibble(
-    lon = c_inputs$lon,
-    lat = c_inputs$lat,
-    polity_code = as.character(c_inputs$polity_code),
-    year = as.integer(c_inputs$year),
-    class_key = ci_ck
-  )
-  lu_key <- tibble::tibble(
-    lon = land_use$lon,
-    lat = land_use$lat,
-    polity_code = as.character(land_use$polity_code),
-    year = as.integer(land_use$year),
-    class_key = lu_ck
-  )
-  is_matched <- vctrs::vec_in(ci_key, dplyr::distinct(lu_key))
-  if (all(is_matched)) {
-    return(list(c_inputs = c_inputs, rekey_map = NULL))
-  }
-
-  ci_matched <- c_inputs[is_matched, , drop = FALSE]
-  ci_unmatched <- c_inputs[!is_matched, , drop = FALSE]
-  ci_unmatched$.cb_ck <- ci_ck[!is_matched]
-
-  matched_keys <- dplyr::distinct(ci_key[is_matched, , drop = FALSE])
-  unmatched_cells <- dplyr::distinct(
-    ci_unmatched,
-    .data$lon,
-    .data$lat,
-    .data$year,
-    class_key = .data$.cb_ck
-  )
-
-  targets <- tibble::tibble(
+  lu_dt <- data.table::data.table(
     lon = land_use$lon,
     lat = land_use$lat,
     polity_code = as.character(land_use$polity_code),
     year = as.integer(land_use$year),
     class_key = lu_ck,
     area_ha = as.numeric(land_use$area_ha)
-  ) |>
-    dplyr::semi_join(
-      unmatched_cells,
-      by = c("lon", "lat", "year", "class_key")
-    ) |>
-    dplyr::anti_join(
-      matched_keys,
-      by = c("lon", "lat", "polity_code", "year", "class_key")
-    ) |>
-    dplyr::summarise(
-      target_ha = sum(.data$area_ha, na.rm = TRUE),
-      .by = c("lon", "lat", "polity_code", "year", "class_key")
-    )
-
-  if (nrow(targets) == 0L) {
+  )
+  lu_u <- unique(
+    lu_dt[, c("lon", "lat", "polity_code", "year", "class_key"), with = FALSE]
+  )
+  ci_key <- data.table::data.table(
+    lon = c_inputs$lon,
+    lat = c_inputs$lat,
+    polity_code = as.character(c_inputs$polity_code),
+    year = as.integer(c_inputs$year),
+    class_key = ci_ck
+  )
+  m_idx <- lu_u[
+    ci_key,
+    on = c("lon", "lat", "polity_code", "year", "class_key"),
+    which = TRUE
+  ]
+  is_matched <- !is.na(m_idx)
+  if (all(is_matched)) {
     return(list(c_inputs = c_inputs, rekey_map = NULL))
   }
+
+  ci_matched <- vctrs::vec_slice(c_inputs, is_matched)
+  ci_unmatched <- vctrs::vec_slice(c_inputs, !is_matched)
+  ci_unmatched$.cb_ck <- ci_ck[!is_matched]
+
+  matched_keys <- unique(ci_key[is_matched])
+  unmatched_cells <- unique(
+    ci_key[!is_matched, c("lon", "lat", "year", "class_key"), with = FALSE]
+  )
+  t_sub <- lu_dt[
+    unmatched_cells,
+    on = c("lon", "lat", "year", "class_key"),
+    nomatch = NULL
+  ]
+  if (nrow(matched_keys) > 0L) {
+    t_sub <- t_sub[
+      !matched_keys,
+      on = c("lon", "lat", "polity_code", "year", "class_key")
+    ]
+  }
+  if (nrow(t_sub) == 0L) {
+    return(list(c_inputs = c_inputs, rekey_map = NULL))
+  }
+  targets <- t_sub[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c("lon", "lat", "polity_code", "year", "class_key"),
+    .SDcols = "area_ha"
+  ]
+  data.table::setnames(targets, "area_ha", "target_ha")
 
   # Stage 2: 1-to-1 same-polity-family match on border cells with >= 2
   # unmatched input polities (e.g. RUS-1991-2014 & UKR-1991-2014 -> RUS-2014-2025
@@ -1402,8 +1421,13 @@ build_carbon_balance <- function(
   ))
   ci_out <- dplyr::bind_rows(aligned_parts)
   ci_out <- ci_out[names(c_inputs)]
-  rekey_raw <- dplyr::bind_rows(purrr::compact(rekey_parts)) |>
-    .cb_prune_noncrop_rekey(ci_matched)
+  rekey_nonempty <- purrr::compact(rekey_parts)
+  rekey_raw <- if (length(rekey_nonempty) == 0L) {
+    NULL
+  } else {
+    data.table::rbindlist(rekey_nonempty, use.names = TRUE) |>
+      .cb_prune_noncrop_rekey(ci_matched)
+  }
   rekey_map <- .cb_build_rekey_map(rekey_raw)
   list(c_inputs = tibble::as_tibble(ci_out), rekey_map = rekey_map)
 }
@@ -1498,65 +1522,88 @@ build_carbon_balance <- function(
   if (!is.data.frame(rekey_raw) || nrow(rekey_raw) == 0L) {
     return(rekey_raw)
   }
-  is_crop_rk <- rekey_raw$class_key == "cropland"
+  rk_dt <- .cb_shallow_dt(rekey_raw)
+  is_crop_rk <- rk_dt[["class_key"]] == "cropland"
   if (all(is_crop_rk)) {
     return(rekey_raw)
   }
-  matched_crop <- if (is.data.frame(ci_matched) && nrow(ci_matched) > 0L) {
+  parts <- list()
+  if (is.data.frame(ci_matched) && nrow(ci_matched) > 0L) {
     ck <- .cb_lu_class_key(ci_matched$land_use)
-    mc <- ci_matched[ck == "cropland", c("polity_code", "year"), drop = FALSE]
-    if (nrow(mc) > 0L) {
-      dplyr::distinct(
-        tibble::tibble(
-          march_polity_code = as.character(mc$polity_code),
-          year = as.integer(mc$year),
-          crop_polity = as.character(mc$polity_code)
-        )
-      )
+    hit_c <- ck == "cropland"
+    if (any(hit_c)) {
+      pol_c <- as.character(ci_matched$polity_code[hit_c])
+      parts[[length(parts) + 1L]] <- unique(data.table::data.table(
+        march_polity_code = pol_c,
+        year = as.integer(ci_matched$year[hit_c]),
+        crop_polity = pol_c
+      ))
     }
   }
-  aligned_crop <- if (any(is_crop_rk)) {
-    dplyr::distinct(
-      rekey_raw[
-        is_crop_rk,
-        c("march_polity_code", "year", "year_polity_code"),
-        drop = FALSE
-      ]
-    ) |>
-      dplyr::rename(crop_polity = "year_polity_code")
+  if (any(is_crop_rk)) {
+    ac <- unique(data.table::data.table(
+      march_polity_code = as.character(rk_dt[["march_polity_code"]][
+        is_crop_rk
+      ]),
+      year = as.integer(rk_dt[["year"]][is_crop_rk]),
+      crop_polity = as.character(rk_dt[["year_polity_code"]][is_crop_rk])
+    ))
+    parts[[length(parts) + 1L]] <- ac
   }
-  crop_pols <- dplyr::bind_rows(purrr::compact(list(
-    matched_crop,
-    aligned_crop
-  ))) |>
-    dplyr::distinct()
+  if (length(parts) == 0L) {
+    return(rekey_raw)
+  }
+  crop_pols <- unique(data.table::rbindlist(parts, use.names = TRUE))
   if (nrow(crop_pols) == 0L) {
     return(rekey_raw)
   }
-  unique_crop <- crop_pols |>
-    dplyr::mutate(.n = dplyr::n(), .by = c("march_polity_code", "year")) |>
-    dplyr::filter(.data$.n == 1L) |>
-    dplyr::select("march_polity_code", "year", "crop_polity")
+  by_my <- c("march_polity_code", "year")
+  keep_u <- !duplicated(crop_pols, by = by_my) &
+    !duplicated(crop_pols, by = by_my, fromLast = TRUE)
+  unique_crop <- crop_pols[keep_u]
   if (nrow(unique_crop) == 0L) {
     return(rekey_raw)
   }
-  chk <- rekey_raw |>
-    dplyr::left_join(unique_crop, by = c("march_polity_code", "year"))
-  drop <- !is_crop_rk &
-    !is.na(chk$crop_polity) &
-    chk$year_polity_code != chk$crop_polity
-  rekey_raw[!drop, , drop = FALSE]
+  rk_my <- data.table::data.table(
+    march_polity_code = as.character(rk_dt[["march_polity_code"]]),
+    year = as.integer(rk_dt[["year"]])
+  )
+  idx <- unique_crop[rk_my, on = c("march_polity_code", "year"), which = TRUE]
+  cp_v <- unique_crop[["crop_polity"]][idx]
+  drop <- !is_crop_rk & !is.na(cp_v) & rk_dt[["year_polity_code"]] != cp_v
+  if (!any(drop)) {
+    return(rekey_raw)
+  }
+  vctrs::vec_slice(rekey_raw, !drop)
+}
+
+.cbp_polity_family <- function(codes) {
+  if (length(codes) == 0L) {
+    return(character(0L))
+  }
+  u <- unique(codes)
+  f <- .polity_family(u)
+  f[match(codes, u)]
 }
 
 .cb_align_family_stage <- function(ci_unmatched, targets) {
-  cell_cols <- c("lon", "lat", "year", ".cb_ck")
-  n_in <- ci_unmatched |>
-    dplyr::summarise(
-      .n_pol = dplyr::n_distinct(.data$polity_code),
-      .by = dplyr::all_of(cell_cols)
-    ) |>
-    dplyr::filter(.data$.n_pol >= 2L)
-  if (nrow(n_in) == 0L) {
+  u_in <- unique(data.table::data.table(
+    lon = ci_unmatched$lon,
+    lat = ci_unmatched$lat,
+    year = as.integer(ci_unmatched$year),
+    class_key = ci_unmatched$.cb_ck,
+    year_polity_code = as.character(ci_unmatched$polity_code)
+  ))
+  u_cnt <- u_in[,
+    list(.n_pol = .N),
+    by = c("lon", "lat", "year", "class_key")
+  ]
+  multi <- u_cnt[
+    u_cnt[[".n_pol"]] >= 2L,
+    c("lon", "lat", "year", "class_key"),
+    with = FALSE
+  ]
+  if (nrow(multi) == 0L) {
     return(list(
       mapped = NULL,
       rem_inputs = ci_unmatched,
@@ -1564,45 +1611,46 @@ build_carbon_balance <- function(
       rekey = NULL
     ))
   }
-  in_fams <- ci_unmatched |>
-    dplyr::semi_join(n_in, by = cell_cols) |>
-    dplyr::distinct(
-      .data$lon,
-      .data$lat,
-      .data$year,
-      class_key = .data$.cb_ck,
-      year_polity_code = .data$polity_code
-    ) |>
-    dplyr::mutate(.fam = .polity_family(.data$year_polity_code)) |>
-    dplyr::mutate(
-      .n_f = dplyr::n(),
-      .by = c("lon", "lat", "year", "class_key", ".fam")
-    ) |>
-    dplyr::filter(.data$.n_f == 1L) |>
-    dplyr::select(-".n_f")
+  in_fams <- u_in[
+    multi,
+    on = c("lon", "lat", "year", "class_key"),
+    nomatch = NULL
+  ]
+  data.table::set(
+    in_fams,
+    j = ".fam",
+    value = .cbp_polity_family(in_fams[["year_polity_code"]])
+  )
+  by_fam <- c("lon", "lat", "year", "class_key", ".fam")
+  in_fams <- in_fams[
+    !duplicated(in_fams, by = by_fam) &
+      !duplicated(in_fams, by = by_fam, fromLast = TRUE)
+  ]
 
-  tgt_fams <- targets |>
-    dplyr::mutate(.fam = .polity_family(.data$polity_code)) |>
-    dplyr::mutate(
-      .n_f = dplyr::n(),
-      .by = c("lon", "lat", "year", "class_key", ".fam")
-    ) |>
-    dplyr::filter(.data$.n_f == 1L) |>
-    dplyr::transmute(
-      lon = .data$lon,
-      lat = .data$lat,
-      year = .data$year,
-      class_key = .data$class_key,
-      .fam = .data$.fam,
-      march_polity_code = .data$polity_code
-    )
+  t_dt <- .cb_shallow_dt(targets)
+  tgt_fams <- data.table::data.table(
+    lon = t_dt[["lon"]],
+    lat = t_dt[["lat"]],
+    year = as.integer(t_dt[["year"]]),
+    class_key = t_dt[["class_key"]],
+    march_polity_code = as.character(t_dt[["polity_code"]])
+  )
+  data.table::set(
+    tgt_fams,
+    j = ".fam",
+    value = .cbp_polity_family(tgt_fams[["march_polity_code"]])
+  )
+  tgt_fams <- tgt_fams[
+    !duplicated(tgt_fams, by = by_fam) &
+      !duplicated(tgt_fams, by = by_fam, fromLast = TRUE)
+  ]
 
-  pairs <- dplyr::inner_join(
+  pairs <- merge(
     in_fams,
     tgt_fams,
-    by = c("lon", "lat", "year", "class_key", ".fam")
-  ) |>
-    dplyr::select(-".fam")
+    by = c("lon", "lat", "year", "class_key", ".fam"),
+    sort = FALSE
+  )
   if (nrow(pairs) == 0L) {
     return(list(
       mapped = NULL,
@@ -1611,330 +1659,642 @@ build_carbon_balance <- function(
       rekey = NULL
     ))
   }
+  data.table::set(pairs, j = ".fam", value = NULL)
 
-  joined <- ci_unmatched |>
-    dplyr::left_join(
-      pairs,
-      by = c(
-        "lon" = "lon",
-        "lat" = "lat",
-        "year" = "year",
-        ".cb_ck" = "class_key",
-        "polity_code" = "year_polity_code"
-      )
-    )
-  hit <- !is.na(joined$march_polity_code)
-  mapped <- joined[hit, , drop = FALSE]
-  mapped$polity_code <- mapped$march_polity_code
-  mapped <- dplyr::select(mapped, -".cb_ck", -"march_polity_code")
+  ci_k <- data.table::data.table(
+    lon = ci_unmatched$lon,
+    lat = ci_unmatched$lat,
+    year = as.integer(ci_unmatched$year),
+    class_key = ci_unmatched$.cb_ck,
+    year_polity_code = as.character(ci_unmatched$polity_code)
+  )
+  p_idx <- pairs[
+    ci_k,
+    on = c("lon", "lat", "year", "class_key", "year_polity_code"),
+    which = TRUE
+  ]
+  hit <- !is.na(p_idx)
+  mapped <- vctrs::vec_slice(ci_unmatched, hit)
+  mapped$polity_code <- pairs[["march_polity_code"]][p_idx[hit]]
+  mapped$.cb_ck <- NULL
 
-  rem_inputs <- ci_unmatched[!hit, , drop = FALSE]
-  rem_targets <- targets |>
-    dplyr::anti_join(
-      pairs,
-      by = c(
-        "lon" = "lon",
-        "lat" = "lat",
-        "year" = "year",
-        "class_key" = "class_key",
-        "polity_code" = "march_polity_code"
-      )
-    )
-  rekey <- dplyr::mutate(pairs, share = 1)
+  rem_inputs <- vctrs::vec_slice(ci_unmatched, !hit)
+  p_tgt <- pairs[,
+    c("lon", "lat", "year", "class_key", "march_polity_code"),
+    with = FALSE
+  ]
+  data.table::setnames(p_tgt, "march_polity_code", "polity_code")
+  rem_targets <- t_dt[
+    !p_tgt,
+    on = c("lon", "lat", "year", "class_key", "polity_code")
+  ]
+  data.table::set(pairs, j = "share", value = rep(1, nrow(pairs)))
   list(
     mapped = mapped,
     rem_inputs = rem_inputs,
     rem_targets = rem_targets,
-    rekey = rekey
+    rekey = pairs
   )
 }
 
 .cb_align_pool_stage <- function(ci_rem, targets_rem, orig_cols) {
   if (nrow(ci_rem) == 0L || nrow(targets_rem) == 0L) {
     unplaced <- if (nrow(ci_rem) > 0L) {
-      dplyr::select(ci_rem, -".cb_ck")
+      u <- ci_rem
+      u$.cb_ck <- NULL
+      u
     }
     return(list(mapped = NULL, unplaced = unplaced, rekey = NULL))
   }
-  tgt_cells <- dplyr::distinct(
-    targets_rem,
-    .data$lon,
-    .data$lat,
-    .data$year,
-    .cb_ck = .data$class_key
+  t_dt <- .cb_shallow_dt(targets_rem)
+  tgt_cells <- unique(
+    t_dt[, c("lon", "lat", "year", "class_key"), with = FALSE]
   )
-  has_tgt <- vctrs::vec_in(ci_rem[c("lon", "lat", "year", ".cb_ck")], tgt_cells)
+  ci_c4 <- data.table::data.table(
+    lon = ci_rem$lon,
+    lat = ci_rem$lat,
+    year = as.integer(ci_rem$year),
+    class_key = ci_rem$.cb_ck
+  )
+  has_tgt <- !is.na(
+    tgt_cells[ci_c4, on = c("lon", "lat", "year", "class_key"), which = TRUE]
+  )
   unplaced <- if (any(!has_tgt)) {
-    dplyr::select(ci_rem[!has_tgt, , drop = FALSE], -".cb_ck")
+    u <- vctrs::vec_slice(ci_rem, !has_tgt)
+    u$.cb_ck <- NULL
+    u
   }
-  hit_in <- ci_rem[has_tgt, , drop = FALSE]
-  if (nrow(hit_in) == 0L) {
+  if (!any(has_tgt)) {
     return(list(mapped = NULL, unplaced = unplaced, rekey = NULL))
   }
+  hit_in <- vctrs::vec_slice(ci_rem, has_tgt)
+  pool_in <- .cbp_pool_aggregate(hit_in)
+  tgt_shares <- .cbp_pool_target_shares(t_dt)
 
+  mapped <- tgt_shares[
+    pool_in$pooled,
+    on = c("lon", "lat", "year", "class_key"),
+    nomatch = NULL,
+    allow.cartesian = TRUE
+  ]
+  if (pool_in$has_ga) {
+    data.table::set(
+      mapped,
+      j = "group_area_ha",
+      value = mapped[["group_area_ha"]] * mapped[[".t_share"]]
+    )
+  }
+  if (pool_in$has_rep) {
+    data.table::set(
+      mapped,
+      j = "reporting_polity_code",
+      value = mapped[["polity_code"]]
+    )
+  }
+  mapped <- .ma_dt_to_tibble(mapped[, orig_cols, with = FALSE])
+
+  rk_tgt <- tgt_shares[,
+    c("lon", "lat", "year", "class_key", "polity_code"),
+    with = FALSE
+  ]
+  data.table::setnames(rk_tgt, "polity_code", "march_polity_code")
+  rekey <- pool_in$in_shares[
+    rk_tgt,
+    on = c("lon", "lat", "year", "class_key"),
+    nomatch = NULL,
+    allow.cartesian = TRUE
+  ]
+  list(mapped = mapped, unplaced = unplaced, rekey = rekey)
+}
+
+# Single-pass GForce data.table aggregation for `.cb_align_pool_stage()`,
+# skipping grouping on 1-row groups and collapsing multi-row groups in C.
+.cbp_pool_aggregate <- function(hit_in) {
+  n_hit <- nrow(hit_in)
   has_ga <- rlang::has_name(hit_in, "group_area_ha")
   has_cn <- rlang::has_name(hit_in, "input_cn")
   has_rep <- rlang::has_name(hit_in, "reporting_polity_code")
 
-  hit_in <- hit_in |>
-    dplyr::mutate(
-      .w_raw = if (has_ga) {
-        dplyr::coalesce(as.numeric(.data$group_area_ha), 0)
-      } else {
-        1
-      }
-    ) |>
-    dplyr::mutate(
-      .w = if (sum(.data$.w_raw, na.rm = TRUE) > 0) {
-        .data$.w_raw
-      } else {
-        rep(1, dplyr::n())
-      },
-      .by = c("lon", "lat", "year", ".cb_ck", "land_use")
+  w_raw <- if (has_ga) {
+    data.table::fcoalesce(as.numeric(hit_in$group_area_ha), 0)
+  } else {
+    rep(1, n_hit)
+  }
+  c_in <- as.numeric(hit_in$c_input_mgc_ha_yr)
+  hf <- as.numeric(hit_in$humified_fraction)
+  ga_num <- if (has_ga) as.numeric(hit_in$group_area_ha) else NULL
+  cn_num <- if (has_cn) as.numeric(hit_in$input_cn) else NULL
+  h_dt <- data.table::data.table(
+    lon = hit_in$lon,
+    lat = hit_in$lat,
+    year = as.integer(hit_in$year),
+    class_key = hit_in$.cb_ck,
+    land_use = hit_in$land_use,
+    polity_code = as.character(hit_in$polity_code)
+  )
+  grp5 <- c("lon", "lat", "year", "class_key", "land_use")
+  d1 <- duplicated(h_dt, by = grp5)
+  has_dup <- any(d1)
+
+  if (!has_dup) {
+    w_vec <- data.table::fifelse(w_raw > 0, w_raw, 1)
+    data.table::set(h_dt, j = ".w", value = w_vec)
+    in_shares <- .cbp_pool_in_shares(h_dt)
+    pooled <- .cbp_pool_single_rows(
+      h_dt[, grp5, with = FALSE],
+      c_in,
+      hf,
+      ga_num,
+      cn_num,
+      has_ga,
+      has_cn
     )
+    return(list(
+      pooled = pooled,
+      in_shares = in_shares,
+      has_ga = has_ga,
+      has_rep = has_rep
+    ))
+  }
 
-  # Record each year_polity_code's share of the cell's unmatched input
-  in_shares <- hit_in |>
-    dplyr::summarise(
-      .w_pol = sum(.data$.w, na.rm = TRUE),
-      .by = c("lon", "lat", "year", ".cb_ck", "polity_code")
-    ) |>
-    dplyr::mutate(
-      share = if (sum(.data$.w_pol) > 0) {
-        .data$.w_pol / sum(.data$.w_pol)
-      } else {
-        rep(1 / dplyr::n(), dplyr::n())
-      },
-      .by = c("lon", "lat", "year", ".cb_ck")
-    ) |>
-    dplyr::transmute(
-      lon = .data$lon,
-      lat = .data$lat,
-      year = .data$year,
-      class_key = .data$.cb_ck,
-      year_polity_code = .data$polity_code,
-      share = .data$share
+  is_dup <- d1 | duplicated(h_dt, by = grp5, fromLast = TRUE)
+  w_vec <- data.table::fifelse(w_raw > 0, w_raw, 1)
+  dup_dt <- h_dt[is_dup]
+  data.table::set(dup_dt, j = ".w_raw", value = w_raw[is_dup])
+  w_sum_dt <- dup_dt[,
+    lapply(.SD, sum),
+    by = c("lon", "lat", "year", "class_key", "land_use"),
+    .SDcols = ".w_raw"
+  ]
+  w_idx <- w_sum_dt[
+    dup_dt,
+    on = c("lon", "lat", "year", "class_key", "land_use"),
+    which = TRUE
+  ]
+  w_dup <- data.table::fifelse(
+    w_sum_dt[[".w_raw"]][w_idx] > 0,
+    w_raw[is_dup],
+    1
+  )
+  w_vec[is_dup] <- w_dup
+  data.table::set(h_dt, j = ".w", value = w_vec)
+  in_shares <- .cbp_pool_in_shares(h_dt)
+
+  pooled_dup <- .cbp_pool_multi_rows(
+    dup_dt[, grp5, with = FALSE],
+    w_dup,
+    c_in[is_dup],
+    hf[is_dup],
+    if (has_ga) ga_num[is_dup] else NULL,
+    if (has_cn) cn_num[is_dup] else NULL,
+    has_ga,
+    has_cn
+  )
+  if (all(is_dup)) {
+    pooled <- pooled_dup
+  } else {
+    u_mask <- !is_dup
+    pooled_u <- .cbp_pool_single_rows(
+      h_dt[u_mask, grp5, with = FALSE],
+      c_in[u_mask],
+      hf[u_mask],
+      if (has_ga) ga_num[u_mask] else NULL,
+      if (has_cn) cn_num[u_mask] else NULL,
+      has_ga,
+      has_cn
     )
+    pooled <- data.table::rbindlist(
+      list(pooled_u, pooled_dup),
+      use.names = TRUE
+    )
+  }
+  list(
+    pooled = pooled,
+    in_shares = in_shares,
+    has_ga = has_ga,
+    has_rep = has_rep
+  )
+}
 
-  pooled <- hit_in |>
-    dplyr::summarise(
-      .c_mass = sum(.data$c_input_mgc_ha_yr * .data$.w, na.rm = TRUE),
-      .w_sum = sum(.data$.w, na.rm = TRUE),
-      c_input_mgc_ha_yr = dplyr::if_else(
-        .data$.w_sum > 0,
-        .data$.c_mass / .data$.w_sum,
-        0
-      ),
-      humified_fraction = dplyr::if_else(
-        .data$.c_mass > 0,
-        sum(
-          .data$humified_fraction * .data$c_input_mgc_ha_yr * .data$.w,
-          na.rm = TRUE
-        ) /
-          .data$.c_mass,
-        mean(.data$humified_fraction, na.rm = TRUE)
-      ),
-      .by = c("lon", "lat", "year", ".cb_ck", "land_use")
-    ) |>
-    dplyr::select(-".c_mass", -".w_sum")
-
+.cbp_pool_single_rows <- function(
+  keys_dt,
+  c_in,
+  hf,
+  ga_num,
+  cn_num,
+  has_ga,
+  has_cn
+) {
+  c_na <- is.na(c_in)
+  c_new <- if (any(c_na)) {
+    out_c <- c_in
+    out_c[c_na] <- 0
+    out_c
+  } else {
+    c_in
+  }
+  hf_new <- if (anyNA(hf)) {
+    pos_c <- !c_na & c_in > 0
+    data.table::fifelse(
+      pos_c,
+      data.table::fifelse(is.na(hf), 0, hf),
+      data.table::fifelse(is.na(hf), NaN, hf)
+    )
+  } else {
+    hf
+  }
+  data.table::set(keys_dt, j = "c_input_mgc_ha_yr", value = c_new)
+  data.table::set(keys_dt, j = "humified_fraction", value = hf_new)
   if (has_ga) {
-    ga_sum <- hit_in |>
-      dplyr::summarise(
-        group_area_ha = if (all(is.na(.data$group_area_ha))) {
-          NA_real_
-        } else {
-          sum(.data$group_area_ha, na.rm = TRUE)
-        },
-        .by = c("lon", "lat", "year", ".cb_ck", "land_use")
-      )
-    pooled <- dplyr::left_join(
+    data.table::set(keys_dt, j = "group_area_ha", value = ga_num)
+  }
+  if (has_cn) {
+    ok_cn <- .soc_cn_input_usable(cn_num) & is.finite(c_in) & c_in > 0
+    cn_out <- rep(NA_real_, length(cn_num))
+    if (any(ok_cn)) {
+      cn_out[ok_cn] <- cn_num[ok_cn]
+    }
+    data.table::set(keys_dt, j = "input_cn", value = cn_out)
+  }
+  keys_dt
+}
+
+.cbp_pool_multi_rows <- function(
+  work_dt,
+  w_vec,
+  c_in,
+  hf,
+  ga_num,
+  cn_num,
+  has_ga,
+  has_cn
+) {
+  grp5 <- c("lon", "lat", "year", "class_key", "land_use")
+  cw <- c_in * w_vec
+  hfw <- hf * w_vec
+  data.table::set(work_dt, j = ".w", value = w_vec)
+  data.table::set(
+    work_dt,
+    j = ".cw",
+    value = data.table::fifelse(is.na(cw), 0, cw)
+  )
+  data.table::set(
+    work_dt,
+    j = ".hfw",
+    value = data.table::fifelse(is.na(hfw), 0, hfw)
+  )
+  data.table::set(
+    work_dt,
+    j = ".hf_v",
+    value = data.table::fifelse(is.na(hf), 0, hf)
+  )
+  data.table::set(work_dt, j = ".hf_n", value = as.integer(!is.na(hf)))
+  sd_cols <- c(".w", ".cw", ".hfw", ".hf_v", ".hf_n")
+  if (has_ga) {
+    data.table::set(
+      work_dt,
+      j = ".ga_v",
+      value = data.table::fifelse(is.na(ga_num), 0, ga_num)
+    )
+    data.table::set(work_dt, j = ".ga_n", value = as.integer(!is.na(ga_num)))
+    sd_cols <- c(sd_cols, ".ga_v", ".ga_n")
+  }
+  if (has_cn) {
+    ok_cn <- .soc_cn_input_usable(cn_num) & is.finite(c_in) & c_in > 0
+    data.table::set(
+      work_dt,
+      j = ".c_n",
+      value = data.table::fifelse(ok_cn, c_in * w_vec, 0)
+    )
+    data.table::set(
+      work_dt,
+      j = ".n_m",
+      value = data.table::fifelse(ok_cn, c_in * w_vec / cn_num, 0)
+    )
+    sd_cols <- c(sd_cols, ".c_n", ".n_m")
+  }
+  agg <- work_dt[,
+    lapply(.SD, sum),
+    by = c("lon", "lat", "year", "class_key", "land_use"),
+    .SDcols = sd_cols
+  ]
+  c_mass <- agg[[".cw"]]
+  w_sum <- agg[[".w"]]
+  c_new <- data.table::fifelse(w_sum > 0, c_mass / w_sum, 0)
+  hf_mean <- agg[[".hf_v"]] / agg[[".hf_n"]]
+  hf_new <- data.table::fifelse(
+    c_mass > 0,
+    agg[[".hfw"]] * c_new / c_mass,
+    hf_mean
+  )
+  pooled <- agg[, grp5, with = FALSE]
+  data.table::set(pooled, j = "c_input_mgc_ha_yr", value = c_new)
+  data.table::set(pooled, j = "humified_fraction", value = hf_new)
+  if (has_ga) {
+    data.table::set(
       pooled,
-      ga_sum,
-      by = c("lon", "lat", "year", ".cb_ck", "land_use")
+      j = "group_area_ha",
+      value = data.table::fifelse(agg[[".ga_n"]] > 0L, agg[[".ga_v"]], NA_real_)
     )
   }
   if (has_cn) {
-    cn_pool <- hit_in |>
-      dplyr::mutate(
-        .ok = .soc_cn_input_usable(.data$input_cn) &
-          is.finite(.data$c_input_mgc_ha_yr) &
-          .data$c_input_mgc_ha_yr > 0,
-        .c_n = dplyr::if_else(.data$.ok, .data$c_input_mgc_ha_yr * .data$.w, 0),
-        .n_m = dplyr::if_else(
-          .data$.ok,
-          .data$c_input_mgc_ha_yr * .data$.w / .data$input_cn,
-          0
-        )
-      ) |>
-      dplyr::summarise(
-        input_cn = dplyr::if_else(
-          sum(.data$.n_m) > 0,
-          sum(.data$.c_n) / sum(.data$.n_m),
-          NA_real_
-        ),
-        .by = c("lon", "lat", "year", ".cb_ck", "land_use")
-      )
-    pooled <- dplyr::left_join(
+    data.table::set(
       pooled,
-      cn_pool,
-      by = c("lon", "lat", "year", ".cb_ck", "land_use")
+      j = "input_cn",
+      value = data.table::fifelse(
+        agg[[".n_m"]] > 0,
+        agg[[".c_n"]] / agg[[".n_m"]],
+        NA_real_
+      )
     )
   }
+  pooled
+}
 
-  tgt_shares <- targets_rem |>
-    dplyr::mutate(
-      .tot_ha = sum(.data$target_ha, na.rm = TRUE),
-      .t_share = if (.data$.tot_ha[1L] > 0) {
-        .data$target_ha / .data$.tot_ha[1L]
-      } else {
-        rep(1 / dplyr::n(), dplyr::n())
-      },
-      .by = c("lon", "lat", "year", "class_key")
-    ) |>
-    dplyr::select("lon", "lat", "year", "class_key", "polity_code", ".t_share")
-
-  mapped <- pooled |>
-    dplyr::inner_join(
-      tgt_shares,
-      by = c(
-        "lon" = "lon",
-        "lat" = "lat",
-        "year" = "year",
-        ".cb_ck" = "class_key"
-      ),
-      relationship = "many-to-many"
-    )
-  if (has_ga) {
-    mapped$group_area_ha <- mapped$group_area_ha * mapped$.t_share
+.cbp_pool_in_shares <- function(h_dt) {
+  u_pc <- unique(
+    h_dt[, c("lon", "lat", "year", "class_key", "polity_code"), with = FALSE]
+  )
+  grp4 <- c("lon", "lat", "year", "class_key")
+  if (anyDuplicated(u_pc, by = grp4) == 0L) {
+    data.table::set(u_pc, j = "share", value = rep(1, nrow(u_pc)))
+    data.table::setnames(u_pc, "polity_code", "year_polity_code")
+    return(u_pc)
   }
-  if (has_rep) {
-    mapped$reporting_polity_code <- mapped$polity_code
-  }
-  mapped <- mapped[orig_cols]
+  pol_w <- h_dt[,
+    lapply(.SD, sum),
+    by = c("lon", "lat", "year", "class_key", "polity_code"),
+    .SDcols = ".w"
+  ]
+  data.table::set(pol_w, j = ".one", value = rep(1L, nrow(pol_w)))
+  pol_tot <- pol_w[,
+    lapply(.SD, sum),
+    by = c("lon", "lat", "year", "class_key"),
+    .SDcols = c(".w", ".one")
+  ]
+  idx <- pol_tot[
+    pol_w,
+    on = c("lon", "lat", "year", "class_key"),
+    which = TRUE
+  ]
+  tot_v <- pol_tot[[".w"]][idx]
+  cnt_v <- pol_tot[[".one"]][idx]
+  sh <- data.table::fifelse(tot_v > 0, pol_w[[".w"]] / tot_v, 1 / cnt_v)
+  data.table::set(pol_w, j = "share", value = sh)
+  data.table::set(pol_w, j = ".w", value = NULL)
+  data.table::set(pol_w, j = ".one", value = NULL)
+  data.table::setnames(pol_w, "polity_code", "year_polity_code")
+  pol_w
+}
 
-  rekey <- tgt_shares |>
-    dplyr::transmute(
-      lon = .data$lon,
-      lat = .data$lat,
-      year = .data$year,
-      class_key = .data$class_key,
-      march_polity_code = .data$polity_code
-    ) |>
-    dplyr::inner_join(
-      in_shares,
-      by = c("lon", "lat", "year", "class_key"),
-      relationship = "many-to-many"
-    )
-  list(mapped = mapped, unplaced = unplaced, rekey = rekey)
+.cbp_pool_target_shares <- function(t_dt) {
+  t_w <- t_dt[,
+    c("lon", "lat", "year", "class_key", "polity_code", "target_ha"),
+    with = FALSE
+  ]
+  grp4 <- c("lon", "lat", "year", "class_key")
+  d1 <- duplicated(t_w, by = grp4)
+  if (!any(d1)) {
+    data.table::set(t_w, j = ".t_share", value = rep(1, nrow(t_w)))
+    return(t_w[,
+      c("lon", "lat", "year", "class_key", "polity_code", ".t_share"),
+      with = FALSE
+    ])
+  }
+  is_dup <- d1 | duplicated(t_w, by = grp4, fromLast = TRUE)
+  sh <- rep(1, nrow(t_w))
+  sub <- t_w[is_dup]
+  th <- as.numeric(sub[["target_ha"]])
+  data.table::set(
+    sub,
+    j = ".th0",
+    value = data.table::fifelse(is.na(th), 0, th)
+  )
+  data.table::set(sub, j = ".one", value = rep(1L, nrow(sub)))
+  t_tot <- sub[,
+    lapply(.SD, sum),
+    by = c("lon", "lat", "year", "class_key"),
+    .SDcols = c(".th0", ".one")
+  ]
+  ti <- t_tot[sub, on = c("lon", "lat", "year", "class_key"), which = TRUE]
+  tot_ha <- t_tot[[".th0"]][ti]
+  t_cnt <- t_tot[[".one"]][ti]
+  sh[is_dup] <- data.table::fifelse(tot_ha > 0, th / tot_ha, 1 / t_cnt)
+  data.table::set(t_w, j = ".t_share", value = sh)
+  t_w[,
+    c("lon", "lat", "year", "class_key", "polity_code", ".t_share"),
+    with = FALSE
+  ]
 }
 
 .cb_build_rekey_map <- function(rekey_raw) {
   if (!is.data.frame(rekey_raw) || nrow(rekey_raw) == 0L) {
     return(NULL)
   }
-  # One class priority per (lon, lat, march_polity_code, year): prefer cropland
-  # when multiple classes were aligned so every class on that cell shares one
-  # consistent year-aware territory assignment.
-  prio <- rekey_raw |>
-    dplyr::mutate(
-      .prio = dplyr::if_else(.data$class_key == "cropland", 1L, 2L)
-    ) |>
-    dplyr::summarise(
-      .pick = .data$class_key[which.min(.data$.prio)],
-      .by = c("lon", "lat", "march_polity_code", "year")
-    )
-  cells <- rekey_raw |>
-    dplyr::inner_join(
-      prio,
-      by = c(
-        "lon" = "lon",
-        "lat" = "lat",
-        "march_polity_code" = "march_polity_code",
-        "year" = "year",
-        "class_key" = ".pick"
-      )
-    ) |>
-    dplyr::summarise(
-      share = sum(.data$share),
-      .by = c("lon", "lat", "march_polity_code", "year", "year_polity_code")
-    )
-  # Unambiguous polity-year fallback for cells with no aligned input row (e.g.
-  # forest-only USSR cells in 1990 when every RUS cropland cell mapped to F228).
-  polities <- cells |>
-    dplyr::filter(abs(.data$share - 1) < 1e-12) |>
-    dplyr::distinct(
-      .data$march_polity_code,
-      .data$year,
-      .data$year_polity_code
-    ) |>
-    dplyr::mutate(
-      .n = dplyr::n(),
-      .by = c("march_polity_code", "year")
-    ) |>
-    dplyr::filter(
-      .data$.n == 1L,
-      .data$march_polity_code != .data$year_polity_code
-    ) |>
-    dplyr::select("march_polity_code", "year", "year_polity_code")
-  list(cells = cells, polities = polities)
+  rk_dt <- .cb_shallow_dt(rekey_raw)
+  grp4 <- c("lon", "lat", "march_polity_code", "year")
+  is_crop <- rk_dt[["class_key"]] == "cropland"
+  crop_p <- if (any(is_crop)) {
+    sub_c <- rk_dt[is_crop, c(grp4, "class_key"), with = FALSE]
+    sub_c[!duplicated(sub_c, by = grp4)]
+  }
+  other_p <- if (any(!is_crop)) {
+    sub_o <- rk_dt[!is_crop, c(grp4, "class_key"), with = FALSE]
+    if (!is.null(crop_p) && nrow(crop_p) > 0L) {
+      sub_o <- sub_o[
+        !crop_p,
+        on = c("lon", "lat", "march_polity_code", "year")
+      ]
+    }
+    sub_o[!duplicated(sub_o, by = grp4)]
+  }
+  prio <- data.table::rbindlist(
+    purrr::compact(list(crop_p, other_p)),
+    use.names = TRUE
+  )
+  matched <- rk_dt[
+    prio,
+    on = c("lon", "lat", "march_polity_code", "year", "class_key"),
+    nomatch = NULL
+  ]
+  cells <- matched[,
+    lapply(.SD, sum),
+    by = c("lon", "lat", "march_polity_code", "year", "year_polity_code"),
+    .SDcols = "share"
+  ]
+  full_c <- cells[abs(cells[["share"]] - 1) < 1e-12]
+  u_pol <- unique(
+    full_c[, c("march_polity_code", "year", "year_polity_code"), with = FALSE]
+  )
+  by_my <- c("march_polity_code", "year")
+  keep_p <- !duplicated(u_pol, by = by_my) &
+    !duplicated(u_pol, by = by_my, fromLast = TRUE) &
+    u_pol[["march_polity_code"]] != u_pol[["year_polity_code"]]
+  polities <- u_pol[keep_p]
+  list(
+    cells = .ma_dt_to_tibble(cells),
+    polities = .ma_dt_to_tibble(polities)
+  )
 }
 
 # Apply `rekey_map` to a table carrying `(lon, lat, polity_code, year)` to
 # attach `year_polity_code` and `share` (summing to 1 per march row).
 .cb_apply_rekey_map <- function(tbl, rekey_map) {
-  cell_keys <- dplyr::distinct(
-    rekey_map$cells,
-    .data$lon,
-    .data$lat,
-    .data$march_polity_code,
-    .data$year
+  n_rows <- nrow(tbl)
+  if (n_rows == 0L) {
+    out <- tibble::as_tibble(tbl)
+    out$share <- numeric(0L)
+    return(out)
+  }
+  c_rk <- data.table::data.table(
+    lon = rekey_map$cells$lon,
+    lat = rekey_map$cells$lat,
+    march_polity_code = as.character(rekey_map$cells$march_polity_code),
+    year = as.integer(rekey_map$cells$year),
+    year_polity_code = as.character(rekey_map$cells$year_polity_code),
+    share = as.numeric(rekey_map$cells$share)
   )
-  in_cells <- vctrs::vec_in(
-    tibble::tibble(
-      lon = tbl$lon,
-      lat = tbl$lat,
-      march_polity_code = as.character(tbl$polity_code),
-      year = as.integer(tbl$year)
-    ),
-    cell_keys
+  t_key <- data.table::data.table(
+    lon = tbl$lon,
+    lat = tbl$lat,
+    march_polity_code = as.character(tbl$polity_code),
+    year = as.integer(tbl$year)
+  )
+  by_cell <- c("lon", "lat", "march_polity_code", "year")
+  is_one_to_one <- nrow(c_rk) == 0L || anyDuplicated(c_rk, by = by_cell) == 0L
+  if (is_one_to_one) {
+    return(.cbp_apply_rekey_1to1(tbl, t_key, c_rk, rekey_map$polities))
+  }
+  c_keys <- unique(c_rk[, by_cell, with = FALSE])
+  in_cells <- !is.na(
+    c_keys[
+      t_key,
+      on = c("lon", "lat", "march_polity_code", "year"),
+      which = TRUE
+    ]
   )
   part_cell <- if (any(in_cells)) {
-    tbl[in_cells, , drop = FALSE] |>
-      dplyr::inner_join(
-        rekey_map$cells,
-        by = c(
-          "lon" = "lon",
-          "lat" = "lat",
-          "polity_code" = "march_polity_code",
-          "year" = "year"
-        ),
-        relationship = "many-to-many"
-      ) |>
-      dplyr::mutate(polity_code = .data$year_polity_code) |>
-      dplyr::select(-"year_polity_code")
+    sub_dt <- .cb_shallow_dt(vctrs::vec_slice(tbl, in_cells))
+    data.table::set(
+      sub_dt,
+      j = "polity_code",
+      value = as.character(sub_dt[["polity_code"]])
+    )
+    data.table::set(sub_dt, j = "year", value = as.integer(sub_dt[["year"]]))
+    data.table::setnames(sub_dt, "polity_code", "march_polity_code")
+    joined <- c_rk[
+      sub_dt,
+      on = c("lon", "lat", "march_polity_code", "year"),
+      nomatch = NULL,
+      allow.cartesian = TRUE
+    ]
+    data.table::set(
+      joined,
+      j = "polity_code",
+      value = joined[["year_polity_code"]]
+    )
+    data.table::set(joined, j = "march_polity_code", value = NULL)
+    data.table::set(joined, j = "year_polity_code", value = NULL)
+    joined[, c(names(tbl), "share"), with = FALSE]
   }
   part_other <- if (any(!in_cells)) {
-    rem <- tbl[!in_cells, , drop = FALSE]
-    if (nrow(rekey_map$polities) > 0L) {
-      rem <- rem |>
-        dplyr::left_join(
-          rekey_map$polities,
-          by = c("polity_code" = "march_polity_code", "year" = "year")
-        ) |>
-        .cb_guard_sibling_fallback(tbl, rekey_map$polities) |>
-        dplyr::mutate(
-          polity_code = dplyr::coalesce(
-            .data$year_polity_code,
-            .data$polity_code
-          )
-        ) |>
-        dplyr::select(-"year_polity_code")
-    }
-    rem$share <- 1
-    rem
+    rem <- vctrs::vec_slice(tbl, !in_cells)
+    rem <- .cbp_apply_polity_fallback(rem, tbl, rekey_map$polities)
+    rem$share <- rep(1, nrow(rem))
+    .cb_shallow_dt(rem)[, c(names(tbl), "share"), with = FALSE]
   }
-  dplyr::bind_rows(purrr::compact(list(part_cell, part_other)))
+  .ma_dt_to_tibble(
+    data.table::rbindlist(
+      purrr::compact(list(part_cell, part_other)),
+      use.names = TRUE
+    )
+  )
+}
+
+# Zero-copy fast path when every march cell maps to at most one year polity.
+.cbp_apply_rekey_1to1 <- function(tbl, t_key, c_rk, polities) {
+  n_rows <- nrow(tbl)
+  new_pol <- as.character(tbl$polity_code)
+  new_share <- rep(1, n_rows)
+  c_idx <- if (nrow(c_rk) > 0L) {
+    c_rk[
+      t_key,
+      on = c("lon", "lat", "march_polity_code", "year"),
+      which = TRUE
+    ]
+  } else {
+    rep(NA_integer_, n_rows)
+  }
+  in_cells <- !is.na(c_idx)
+  if (any(in_cells)) {
+    new_pol[in_cells] <- c_rk[["year_polity_code"]][c_idx[in_cells]]
+    new_share[in_cells] <- c_rk[["share"]][c_idx[in_cells]]
+  }
+  if (any(!in_cells) && is.data.frame(polities) && nrow(polities) > 0L) {
+    other_pos <- which(!in_cells)
+    p_dt <- data.table::data.table(
+      march_polity_code = as.character(polities$march_polity_code),
+      year = as.integer(polities$year),
+      year_polity_code = as.character(polities$year_polity_code)
+    )
+    o_key <- t_key[other_pos, c("march_polity_code", "year"), with = FALSE]
+    p_idx <- p_dt[o_key, on = c("march_polity_code", "year"), which = TRUE]
+    hit_p <- !is.na(p_idx)
+    if (any(hit_p)) {
+      hit_rows <- other_pos[hit_p]
+      rem <- tibble::tibble(
+        lon = tbl$lon[hit_rows],
+        lat = tbl$lat[hit_rows],
+        polity_code = new_pol[hit_rows],
+        year = as.integer(tbl$year[hit_rows]),
+        year_polity_code = p_dt[["year_polity_code"]][p_idx[hit_p]]
+      )
+      rem <- .cb_guard_sibling_fallback(rem, tbl, polities)
+      ok <- !is.na(rem$year_polity_code)
+      if (any(ok)) {
+        new_pol[hit_rows[ok]] <- rem$year_polity_code[ok]
+      }
+    }
+  }
+  out_list <- as.list(tbl)
+  out_list$polity_code <- new_pol
+  out_list$share <- new_share
+  tibble::new_tibble(out_list, nrow = n_rows)
+}
+
+.cbp_apply_polity_fallback <- function(rem, tbl, polities) {
+  if (nrow(rem) == 0L || !is.data.frame(polities) || nrow(polities) == 0L) {
+    return(rem)
+  }
+  p_dt <- data.table::data.table(
+    march_polity_code = as.character(polities$march_polity_code),
+    year = as.integer(polities$year),
+    year_polity_code = as.character(polities$year_polity_code)
+  )
+  r_key <- data.table::data.table(
+    march_polity_code = as.character(rem$polity_code),
+    year = as.integer(rem$year)
+  )
+  p_idx <- p_dt[r_key, on = c("march_polity_code", "year"), which = TRUE]
+  hit_p <- !is.na(p_idx)
+  if (!any(hit_p)) {
+    return(rem)
+  }
+  hit_rows <- which(hit_p)
+  sub <- tibble::tibble(
+    lon = rem$lon[hit_rows],
+    lat = rem$lat[hit_rows],
+    polity_code = as.character(rem$polity_code[hit_rows]),
+    year = as.integer(rem$year[hit_rows]),
+    year_polity_code = p_dt[["year_polity_code"]][p_idx[hit_p]]
+  )
+  sub <- .cb_guard_sibling_fallback(sub, tbl, polities)
+  ok <- !is.na(sub$year_polity_code)
+  if (any(ok)) {
+    rem$polity_code <- as.character(rem$polity_code)
+    rem$polity_code[hit_rows[ok]] <- sub$year_polity_code[ok]
+  }
+  rem
 }
 
 # Do not apply a polity-level fallback from a gross container (e.g. MAR-1979)
@@ -1981,28 +2341,49 @@ build_carbon_balance <- function(
   if (nrow(sibs) == 0L) {
     return(rem)
   }
-  blocked <- tbl |>
-    dplyr::distinct(.data$lon, .data$lat, .data$polity_code, .data$year) |>
-    dplyr::inner_join(
-      sibs,
-      by = c("polity_code" = "sibling", "year" = "year"),
-      relationship = "many-to-many"
-    ) |>
-    dplyr::distinct(.data$lon, .data$lat, .data$march_polity_code, .data$year)
-  if (nrow(blocked) == 0L) {
+  t_u <- unique(data.table::data.table(
+    lon = tbl$lon,
+    lat = tbl$lat,
+    polity_code = as.character(tbl$polity_code),
+    year = as.integer(tbl$year)
+  ))
+  s_dt <- data.table::data.table(
+    march_polity_code = as.character(sibs$march_polity_code),
+    year = as.integer(sibs$year),
+    polity_code = as.character(sibs$sibling)
+  )
+  blk <- unique(
+    t_u[
+      s_dt,
+      on = c("polity_code", "year"),
+      nomatch = NULL,
+      allow.cartesian = TRUE
+    ][, c("lon", "lat", "march_polity_code", "year"), with = FALSE]
+  )
+  if (nrow(blk) == 0L) {
     return(rem)
   }
-  is_blocked <- vctrs::vec_in(
-    tibble::tibble(
-      lon = rem$lon,
-      lat = rem$lat,
-      march_polity_code = as.character(rem$polity_code),
-      year = as.integer(rem$year)
-    ),
-    blocked
+  r_k <- data.table::data.table(
+    lon = rem$lon,
+    lat = rem$lat,
+    march_polity_code = as.character(rem$polity_code),
+    year = as.integer(rem$year)
+  )
+  is_blocked <- !is.na(
+    blk[r_k, on = c("lon", "lat", "march_polity_code", "year"), which = TRUE]
   )
   rem$year_polity_code[is_blocked] <- NA_character_
   rem
+}
+
+.cbp_cell_keys <- function(lon, lat, polity_code) {
+  if (length(lon) == 0L) {
+    return(character(0L))
+  }
+  df <- tibble::tibble(lon = lon, lat = lat, polity_code = polity_code)
+  loc <- vctrs::vec_unique_loc(df)
+  ck <- paste(lon[loc], lat[loc], polity_code[loc], sep = "\r")
+  ck[vctrs::vec_match(df, vctrs::vec_slice(df, loc))]
 }
 
 # Restore year-aware `polity_code` onto marched output rows after the
@@ -2017,9 +2398,12 @@ build_carbon_balance <- function(
   orig_cols <- names(out)
 
   mapped <- .cb_apply_rekey_map(out, rekey_map)
-  mapped$area_ha <- mapped$area_ha * mapped$share
-  if (rlang::has_name(mapped, "luc_transfer_mgc")) {
-    mapped$luc_transfer_mgc <- mapped$luc_transfer_mgc * mapped$share
+  sh <- mapped$share
+  if (any(sh != 1)) {
+    mapped$area_ha <- mapped$area_ha * sh
+    if (rlang::has_name(mapped, "luc_transfer_mgc")) {
+      mapped$luc_transfer_mgc <- mapped$luc_transfer_mgc * sh
+    }
   }
   mapped$share <- NULL
 
@@ -2032,23 +2416,14 @@ build_carbon_balance <- function(
       has_cn = has_cn,
       keep_order = !has_ck
     )
+    dt <- .cb_shallow_dt(mapped)
   }
   if (has_ck) {
-    mapped$.cell_key <- paste(
-      mapped$lon,
-      mapped$lat,
-      mapped$polity_code,
-      sep = "\r"
-    )
-    ord <- order(
-      mapped$.cell_key,
-      mapped$year,
-      mapped$land_use,
-      method = "radix"
-    )
-    mapped <- mapped[ord, , drop = FALSE]
+    ck <- .cbp_cell_keys(dt[["lon"]], dt[["lat"]], dt[["polity_code"]])
+    data.table::set(dt, j = ".cell_key", value = ck)
+    data.table::setorderv(dt, c(".cell_key", "year", "land_use"))
   }
-  tibble::as_tibble(mapped[orig_cols])
+  .ma_dt_to_tibble(dt[, orig_cols, with = FALSE])
 }
 
 # Collapse only duplicated `(lon, lat, polity_code, land_use, year)` groups via
@@ -2162,47 +2537,49 @@ build_carbon_balance <- function(
 }
 
 .cb_attach_land_coverage <- function(kept, full, rekey_map = NULL) {
+  mod_ha <- data.table::fifelse(is.na(full$climate_modifier), 0, full$area_ha)
   if (!is.null(rekey_map) && nrow(full) > 0L) {
-    mapped <- .cb_apply_rekey_map(
-      tibble::tibble(
-        lon = full$lon,
-        lat = full$lat,
-        polity_code = full$polity_code,
-        year = full$year,
-        area_ha = full$area_ha,
-        mod_ha = data.table::fifelse(
-          is.na(full$climate_modifier),
-          0,
-          full$area_ha
-        )
-      ),
-      rekey_map
-    )
+    # Collapse across land-use classes per (lon, lat, polity_code, year) before
+    # applying rekey_map: rekey_map is land-use-invariant, so this cuts rows
+    # ~10-20x while preserving the exact cell-polity-year set and totals.
+    cell_dt <- data.table::data.table(
+      lon = full$lon,
+      lat = full$lat,
+      polity_code = full$polity_code,
+      year = full$year,
+      area_ha = full$area_ha,
+      mod_ha = mod_ha
+    )[,
+      lapply(.SD, sum),
+      by = c("lon", "lat", "polity_code", "year"),
+      .SDcols = c("area_ha", "mod_ha")
+    ]
+    mapped <- .cb_apply_rekey_map(.ma_dt_to_tibble(cell_dt), rekey_map)
+    sh <- mapped$share
     dt <- data.table::data.table(
       polity_code = mapped$polity_code,
       year = mapped$year,
-      area_ha = mapped$area_ha * mapped$share,
-      mod_ha = mapped$mod_ha * mapped$share
+      area_ha = mapped$area_ha * sh,
+      mod_ha = mapped$mod_ha * sh
     )
   } else {
     dt <- data.table::data.table(
       polity_code = full$polity_code,
       year = full$year,
       area_ha = full$area_ha,
-      mod_ha = data.table::fifelse(
-        is.na(full$climate_modifier),
-        0,
-        full$area_ha
-      )
+      mod_ha = mod_ha
     )
   }
   cov_dt <- dt[,
-    .(
-      input_land_ha = sum(area_ha),
-      modelled_land_ha = sum(mod_ha)
-    ),
-    by = c("polity_code", "year")
+    lapply(.SD, sum),
+    by = c("polity_code", "year"),
+    .SDcols = c("area_ha", "mod_ha")
   ]
+  data.table::setnames(
+    cov_dt,
+    c("area_ha", "mod_ha"),
+    c("input_land_ha", "modelled_land_ha")
+  )
   coverage <- .ma_dt_to_tibble(cov_dt)
   coverage |>
     dplyr::filter(
@@ -2567,9 +2944,9 @@ build_carbon_balance <- function(
 # nothing dropped still yields a summary.
 .cb_climate_gap_summary <- function(classes, keep) {
   missing <- classes[!keep, ]
-  area_tbl <- tibble::tibble(
+  area_tbl <- data.table::data.table(
     polity_code = classes$polity_code,
-    lost_ha = dplyr::if_else(keep, 0, classes$area_ha),
+    lost_ha = data.table::fifelse(keep, 0, classes$area_ha),
     all_ha = classes$area_ha
   )
   c(
@@ -2689,18 +3066,21 @@ build_carbon_balance <- function(
     ))
   }
   .cb_check_climate_months(climate, keys)
+  lu_unique <- unique(land_use_classes)
   groups <- if (!rlang::has_name(climate, "year") || nrow(climate) == 0L) {
     list(seq_len(nrow(climate)))
   } else {
     split(seq_len(nrow(climate)), climate$year)
   }
+  single_chunk <- length(groups) == 1L
   parts <- lapply(groups, function(rows) {
+    chunk <- if (single_chunk) climate else vctrs::vec_slice(climate, rows)
     .cb_chunk_modifier(
-      climate[rows, , drop = FALSE],
+      chunk,
       clay,
       model,
       keys,
-      land_use_classes,
+      lu_unique,
       natural_cover,
       cropland_cover,
       class_water,
@@ -2739,7 +3119,7 @@ build_carbon_balance <- function(
       length(by_cols) > 0L
   ) {
     bits <- c(1L, 2L, 4L, 8L, 16L, 32L, 64L, 128L, 256L, 512L, 1024L, 2048L)
-    chk_dt <- data.table::as.data.table(climate[by_cols])
+    chk_dt <- .cb_shallow_dt(climate[by_cols])
     chk_dt[, .m_bit := bits[m_int]]
     res <- chk_dt[, .(.n = .N, .mask = sum(.m_bit)), by = by_cols]
     if (all(res$.n == 12L & res$.mask == 4095L)) {
@@ -2936,8 +3316,7 @@ build_carbon_balance <- function(
     n_months
   )
 
-  curve <- whep::soc_soil_cover_curve |>
-    dplyr::mutate(land_use = stringr::str_to_lower(.data$land_use))
+  curve_vecs <- .cbp_cover_curve_vecs()
   mfp_idx <- NULL
   nat_vec <- if (has_nat) {
     nc <- unique(
@@ -2962,13 +3341,7 @@ build_carbon_balance <- function(
     ab <- ab_map$ab[[reg]]
 
     curve_k <- .cb_curve_key(ck)
-    c_rows <- curve[curve$land_use == curve_k, , drop = FALSE]
-    c_vec <- rep(0, 12L)
-    if (nrow(c_rows) > 0L) {
-      pos <- as.integer(c_rows$months_from_peak) + 6L
-      valid <- pos >= 1L & pos <= 12L
-      c_vec[pos[valid]] <- c_rows$soil_cover[valid]
-    }
+    c_vec <- curve_vecs[[curve_k]] %||% numeric(12L)
     const_curve <- all(c_vec == c_vec[[1L]])
     if (const_curve) {
       cover <- c_vec[[1L]]
@@ -3031,6 +3404,23 @@ build_carbon_balance <- function(
     climate_modifier = unlist(mod_list, use.names = FALSE)
   )]
   .ma_dt_to_tibble(out)
+}
+
+.cbp_cover_curve_vecs <- function() {
+  curve <- whep::soc_soil_cover_curve
+  lu <- stringr::str_to_lower(curve$land_use)
+  pos <- as.integer(curve$months_from_peak) + 6L
+  cov <- curve$soil_cover
+  classes <- unique(lu)
+  out <- vector("list", length(classes))
+  names(out) <- classes
+  for (cl in classes) {
+    v <- numeric(12L)
+    idx <- which(lu == cl & pos >= 1L & pos <= 12L)
+    v[pos[idx]] <- cov[idx]
+    out[[cl]] <- v
+  }
+  out
 }
 
 .cb_rothc_b <- function(balance, max_tsmd, threshold) {
@@ -4370,6 +4760,29 @@ build_carbon_balance <- function(
   cropland_cover = NULL,
   class_water = NULL
 ) {
+  has_yr <- rlang::has_name(eq_climate, "year")
+  single_yr <- has_yr && length(unique(eq_climate$year)) <= 1L
+  eq_keys <- if (single_yr) {
+    c("lon", "lat", "polity_code", "year")
+  } else {
+    c("lon", "lat", "polity_code")
+  }
+  if (!has_yr || single_yr) {
+    res <- .cb_chunk_modifier(
+      eq_climate,
+      clay,
+      model,
+      keys = eq_keys,
+      land_use_classes = unique(land_use_classes),
+      natural_cover = natural_cover,
+      cropland_cover = cropland_cover,
+      class_water = class_water,
+      expand = TRUE
+    )
+    out <- res[c("lon", "lat", "polity_code", "land_use", "climate_modifier")]
+    names(out)[5L] <- "climate_modifier_eq"
+    return(tibble::as_tibble(out))
+  }
   cell_keys <- c("lon", "lat", "polity_code", "land_use")
   eq_climate |>
     .cb_join_clay(clay) |>
@@ -4765,6 +5178,31 @@ build_carbon_balance <- function(
   dt[cells, cell_id := i.cell_id, on = cell_cols]
   dt[, lu_id := match(land_use, lu_levels)]
   has_cn <- rlang::has_name(dt, "input_cn")
+  pair_vec <- if (use_int_pair) {
+    (dt[["cell_id"]] - 1L) * n_lu + dt[["lu_id"]]
+  } else {
+    as.double(dt[["cell_id"]] - 1L) *
+      as.double(n_lu) +
+      as.double(dt[["lu_id"]])
+  }
+  data.table::set(dt, j = "pair_id", value = pair_vec)
+  keep_cols <- c(
+    "cell_id",
+    "lu_id",
+    "pair_id",
+    "lon",
+    "lat",
+    "polity_code",
+    "land_use",
+    "year",
+    "area_ha",
+    "c_input_mgc_ha_yr",
+    "eff_rate"
+  )
+  if (has_cn) {
+    keep_cols <- c(keep_cols, "input_cn")
+  }
+  dt <- dt[, keep_cols, with = FALSE]
 
   st_int <- .cb_march_encode_state(
     state,
@@ -4862,30 +5300,17 @@ build_carbon_balance <- function(
   use_int,
   has_cn = FALSE
 ) {
-  n_lu <- length(lu_levels)
-  keep_cols <- c(
-    "cell_id",
-    "lu_id",
-    "lon",
-    "lat",
-    "polity_code",
-    "land_use",
-    "year",
-    "area_ha",
-    "c_input_mgc_ha_yr",
-    "eff_rate"
-  )
-  if (has_cn) {
-    keep_cols <- c(keep_cols, "input_cn")
-  }
-  cur <- cur[, keep_cols, with = FALSE]
-  cur[,
-    pair_id := if (use_int) {
-      (cell_id - 1L) * n_lu + lu_id
+  if (!rlang::has_name(cur, "pair_id")) {
+    n_lu <- length(lu_levels)
+    pair_vec <- if (use_int) {
+      (cur[["cell_id"]] - 1L) * n_lu + cur[["lu_id"]]
     } else {
-      as.double(cell_id - 1L) * as.double(n_lu) + as.double(lu_id)
+      as.double(cur[["cell_id"]] - 1L) *
+        as.double(n_lu) +
+        as.double(cur[["lu_id"]])
     }
-  ]
+    data.table::set(cur, j = "pair_id", value = pair_vec)
+  }
   if (!is.null(st) && nrow(st) > 0L) {
     gone <- is.na(match(st$pair_id, cur$pair_id)) &
       !is.na(match(st$cell_id, cur$cell_id))
@@ -4999,33 +5424,48 @@ build_carbon_balance <- function(
     data.table::set(d, j = "mass_moved", value = numeric(0L))
     return(d)
   }
-  data.table::set(d, j = "area_change", value = d$area_ha - d$old_area)
+  delta <- d$area_ha - d$old_area
+  data.table::set(d, j = "area_change", value = delta)
+  if (all(delta == 0)) {
+    data.table::setorderv(d, key_col)
+    data.table::set(d, j = "new_stock", value = d$stepped)
+    data.table::set(d, j = "mass_moved", value = numeric(n))
+    return(d)
+  }
   data.table::setorderv(d, c(key_col, "area_change"))
 
   cid <- d[[key_col]]
   area_ha <- d$area_ha
   old_area <- d$old_area
   stepped <- d$stepped
+  delta <- d$area_change
 
-  is_shrink <- area_ha < old_area & stepped > 0
-  is_grow <- area_ha > old_area
-  shrink_area <- data.table::fifelse(is_shrink, old_area - area_ha, 0)
-  shrink_carbon <- data.table::fifelse(
-    is_shrink,
-    stepped * (old_area - area_ha),
-    0
-  )
-  gained <- data.table::fifelse(is_grow, area_ha - old_area, 0)
+  shrink_pos <- which(delta < 0 & stepped > 0)
+  grow_pos <- which(delta > 0)
+  shrink_area <- numeric(n)
+  shrink_carbon <- numeric(n)
+  if (length(shrink_pos) > 0L) {
+    lost_a <- old_area[shrink_pos] - area_ha[shrink_pos]
+    shrink_area[shrink_pos] <- lost_a
+    shrink_carbon[shrink_pos] <- stepped[shrink_pos] * lost_a
+  }
+  gained <- numeric(n)
+  if (length(grow_pos) > 0L) {
+    gained[grow_pos] <- area_ha[grow_pos] - old_area[grow_pos]
+  }
 
   is_new <- c(TRUE, cid[-1L] != cid[-n])
   g_idx <- cumsum(is_new)
   sums <- rowsum(cbind(shrink_area, shrink_carbon), g_idx, reorder = FALSE)
   pool_area <- sums[g_idx, 1L]
   pool_carbon <- sums[g_idx, 2L]
-  dens <- data.table::fifelse(pool_area > 0, pool_carbon / pool_area, 0)
+  dens <- numeric(n)
+  pos_pool <- which(pool_area > 0)
+  if (length(pos_pool) > 0L) {
+    dens[pos_pool] <- pool_carbon[pos_pool] / pool_area[pos_pool]
+  }
 
   cum_prev <- numeric(n)
-  grow_pos <- which(is_grow)
   if (length(grow_pos) > 1L) {
     g_grow <- g_idx[grow_pos]
     dup_grow <- g_grow[-1L] == g_grow[-length(g_grow)]
@@ -5039,23 +5479,26 @@ build_carbon_balance <- function(
   }
 
   remaining <- pool_area - cum_prev
-  active_grow <- is_grow & remaining > 0
-  drawn_area <- data.table::fifelse(
-    active_grow,
-    pmin.int(gained, remaining),
-    0
-  )
-  drawn_c <- dens * drawn_area
-  new_stock <- data.table::fifelse(
-    is_grow,
-    (stepped * old_area + drawn_c) / area_ha,
-    stepped
-  )
-  mass_moved <- data.table::fifelse(
-    active_grow,
-    drawn_c,
-    data.table::fifelse(is_shrink, -(stepped * (old_area - area_ha)), 0)
-  )
+  active_pos <- grow_pos[remaining[grow_pos] > 0]
+  drawn_c <- numeric(n)
+  if (length(active_pos) > 0L) {
+    drawn_a <- pmin.int(gained[active_pos], remaining[active_pos])
+    drawn_c[active_pos] <- dens[active_pos] * drawn_a
+  }
+  new_stock <- stepped
+  if (length(grow_pos) > 0L) {
+    new_stock[grow_pos] <- (stepped[grow_pos] *
+      old_area[grow_pos] +
+      drawn_c[grow_pos]) /
+      area_ha[grow_pos]
+  }
+  mass_moved <- numeric(n)
+  if (length(shrink_pos) > 0L) {
+    mass_moved[shrink_pos] <- -shrink_carbon[shrink_pos]
+  }
+  if (length(active_pos) > 0L) {
+    mass_moved[active_pos] <- drawn_c[active_pos]
+  }
 
   data.table::set(d, j = "new_stock", value = new_stock)
   data.table::set(d, j = "mass_moved", value = mass_moved)
@@ -5451,10 +5894,34 @@ build_carbon_balance <- function(
 # (cropland 8-15, non-cropland 10-30), and it returns the land-use DEFAULT
 # when no input ratio is available, so a caller with no input nitrogen gets
 # exactly the previous behaviour.
+.cbp_cn_cache <- new.env(parent = emptyenv())
+
 .som_marginal_cn_coefs <- function() {
-  system.file("extdata", "balances", "som_marginal_cn.csv", package = "whep") |>
-    utils::read.csv(stringsAsFactors = FALSE) |>
-    tibble::as_tibble()
+  if (!exists("coefs", envir = .cbp_cn_cache, inherits = FALSE)) {
+    .cbp_cn_cache$coefs <- system.file(
+      "extdata",
+      "balances",
+      "som_marginal_cn.csv",
+      package = "whep"
+    ) |>
+      utils::read.csv(stringsAsFactors = FALSE) |>
+      tibble::as_tibble()
+  }
+  .cbp_cn_cache$coefs
+}
+
+.cbp_som_cn_bounds <- function() {
+  if (!exists("bounds", envir = .cbp_cn_cache, inherits = FALSE)) {
+    .cbp_cn_cache$bounds <- system.file(
+      "extdata",
+      "balances",
+      "som_cn_bounds.csv",
+      package = "whep"
+    ) |>
+      utils::read.csv(stringsAsFactors = FALSE) |>
+      tibble::as_tibble()
+  }
+  .cbp_cn_cache$bounds
 }
 
 # Whether an input ratio carries information. Shared by the value and the
@@ -5476,14 +5943,7 @@ build_carbon_balance <- function(
        {.val {coefs$method}}."
     )
   }
-  bounds <- system.file(
-    "extdata",
-    "balances",
-    "som_cn_bounds.csv",
-    package = "whep"
-  ) |>
-    utils::read.csv(stringsAsFactors = FALSE) |>
-    tibble::as_tibble()
+  bounds <- .cbp_som_cn_bounds()
   idx <- match(cropland_class, bounds$cropland_class)
   if (anyNA(idx)) {
     cli::cli_abort(
@@ -5491,17 +5951,15 @@ build_carbon_balance <- function(
        {.val {unique(cropland_class[is.na(idx)])}}."
     )
   }
-  lo <- bounds$cn_min[idx]
-  hi <- bounds$cn_max[idx]
-  default <- bounds$cn_default[idx]
-  raw <- row$a - row$b / input_cn
-  out <- pmax(raw, row$floor)
-  out <- pmin(pmax(out, lo), hi)
-  # No input ratio (absent, non-positive or non-finite) means no information,
-  # not a zero: fall back to the land-use default, which is what the package
-  # did before an input ratio existed.
-  usable <- .soc_cn_input_usable(input_cn)
-  dplyr::if_else(usable, out, default)
+  out <- bounds$cn_default[idx]
+  u_pos <- which(.soc_cn_input_usable(input_cn))
+  if (length(u_pos) > 0L) {
+    lo_eff <- pmax.int(bounds$cn_min, row$floor)
+    raw <- row$a - row$b / input_cn[u_pos]
+    iu <- idx[u_pos]
+    out[u_pos] <- pmin.int(pmax.int(raw, lo_eff[iu]), bounds$cn_max[iu])
+  }
+  out
 }
 
 # WHAT THE ASYMMETRY MEANS. It is not two process stoichiometries. Soil C:N is
@@ -5702,10 +6160,10 @@ build_carbon_balance <- function(
 # .cb_climate_modifier_table() derives the selected model's native modifier.
 # get_soc_climate_drivers() requires the per-cell clay and cell-polity
 # crosswalk, supplied here from HWSD and the spatialization country grid.
-.cb_read_climate <- function(years = NULL, country_grid = NULL) {
-  sup <- country_grid %||% .carbon_cell_support(geographic_key = "polity")
-  cols <- c("lon", "lat", "polity_code")
-  cell_polity <- sup[!duplicated(sup[cols]), cols, drop = FALSE]
+.cb_read_climate <- function(years = NULL, country_grid = NULL, cache = NULL) {
+  cell_polity <- .cbp_cached_cell_polity(country_grid, cache)
+  clay <- .cbp_cached_hwsd_clay(cell_polity, cache)
+  hydraulic <- .cbp_cached_soil_hydraulic(cell_polity, cache)
   # .socd_build() rather than get_soc_climate_drivers(): the reporting polity
   # columns the exported reader attaches cost ~27 GB on the 8.6e7-row table a
   # full span produces, and nothing here reads them -- the climate modifier keys
@@ -5725,10 +6183,51 @@ build_carbon_balance <- function(
     # made explicit, not a new one.
     partial_year = "abort",
     data = list(
-      clay = .cb_hwsd_clay(cell_polity),
+      clay = clay,
+      soil_hydraulic = hydraulic,
       cell_polity = cell_polity
     )
   )
+}
+
+.cbp_cached_cell_polity <- function(country_grid, cache) {
+  if (
+    !is.null(cache) && exists("cell_polity", envir = cache, inherits = FALSE)
+  ) {
+    return(cache$cell_polity)
+  }
+  sup <- country_grid %||% .carbon_cell_support(geographic_key = "polity")
+  cols <- c("lon", "lat", "polity_code")
+  cp <- sup[!duplicated(sup[cols]), cols, drop = FALSE]
+  if (!is.null(cache)) {
+    cache$cell_polity <- cp
+  }
+  cp
+}
+
+.cbp_cached_hwsd_clay <- function(cell_polity, cache) {
+  if (!is.null(cache) && exists("clay", envir = cache, inherits = FALSE)) {
+    return(cache$clay)
+  }
+  clay <- .cb_hwsd_clay(cell_polity)
+  if (!is.null(cache)) {
+    cache$clay <- clay
+  }
+  clay
+}
+
+.cbp_cached_soil_hydraulic <- function(cell_polity, cache) {
+  if (
+    !is.null(cache) &&
+      exists("soil_hydraulic", envir = cache, inherits = FALSE)
+  ) {
+    return(cache$soil_hydraulic)
+  }
+  hydraulic <- read_soil_hydraulic(data = list(cell_polity = cell_polity))
+  if (!is.null(cache)) {
+    cache$soil_hydraulic <- hydraulic
+  }
+  hydraulic
 }
 
 # Standalone per-cell clay reader (only reached when the resolved climate table
