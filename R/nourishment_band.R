@@ -165,6 +165,7 @@ build_nourishment_band <- function(
 ) {
   .nb_check_shortfall(shortfall)
   ceiling <- .nb_check_ceiling(ceiling)
+  requirement_sd <- .nb_check_requirement_sd(requirement_sd)
   inputs <- .nb_prepare_inputs(data)
   .nb_warn_safe_anchor(data[["requirement"]])
 
@@ -216,7 +217,8 @@ build_nourishment_band <- function(
        {.val {ceiling$share}}."
     )
   }
-  ok_multiple <- rlang::is_scalar_double(ceiling$multiple) &&
+  ok_multiple <- is.numeric(ceiling$multiple) &&
+    length(ceiling$multiple) == 1L &&
     is.finite(ceiling$multiple) &&
     ceiling$multiple > 0
   if (!ok_multiple) {
@@ -225,7 +227,22 @@ build_nourishment_band <- function(
        {.val {ceiling$multiple}}."
     )
   }
+  ceiling$multiple <- as.double(ceiling$multiple)
   ceiling
+}
+
+.nb_check_requirement_sd <- function(requirement_sd) {
+  ok <- is.numeric(requirement_sd) &&
+    length(requirement_sd) == 1L &&
+    is.finite(requirement_sd) &&
+    requirement_sd >= 0
+  if (!ok) {
+    cli::cli_abort(
+      "{.arg requirement_sd} must be one finite non-negative number, not
+       {.val {requirement_sd}}."
+    )
+  }
+  as.double(requirement_sd)
 }
 
 # Boundary-1 normalisation onto native (year, polity_code). Legacy callers
@@ -561,7 +578,7 @@ build_nourishment_band <- function(
   if (rlang::has_name(quality, "method_quality")) {
     m_val <- .subset2(quality, "method_quality")[idx]
   } else {
-    m_val <- ifelse(is.na(idx), NA_character_, "supplied")
+    m_val <- dplyr::if_else(is.na(idx), NA_character_, "supplied")
   }
   m_val[is.na(m_val)] <- "none"
   cols[["floor_g_cap_day"]] <- cols[["floor_g_cap_day"]] / q_val

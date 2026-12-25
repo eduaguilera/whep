@@ -1202,3 +1202,91 @@ testthat::test_that("diagnose_zero_fills carries restricted rules provenance and
     class = "whep_zero_audit_rules_error"
   )
 })
+
+testthat::test_that("diagnose_zero_fills rejects whole doubles outside 32-bit integer range without warnings", {
+  ovf_vals <- c(
+    3e9,
+    -3e9,
+    as.double(.Machine$integer.max) + 1,
+    -as.double(.Machine$integer.max) - 1
+  )
+
+  # Out-of-range panel year values (both 1-row and multi-row panels)
+  for (bad_yr in ovf_vals) {
+    p1 <- tibble::tibble(
+      polity_code = "ESP-1800-2025",
+      item_code = "15",
+      year = bad_yr,
+      value = 0
+    )
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep::diagnose_zero_fills(p1),
+        class = "whep_zero_audit_input_error"
+      )
+    )
+
+    p2 <- tibble::tibble(
+      polity_code = c("ESP-1800-2025", "ESP-1800-2025"),
+      item_code = c("15", "15"),
+      year = c(2020, bad_yr),
+      value = c(10, 0)
+    )
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep::diagnose_zero_fills(p2),
+        class = "whep_zero_audit_input_error"
+      )
+    )
+  }
+
+  # Out-of-range rule start_year / end_year values
+  ok_panel <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    item_code = "15",
+    year = 2020L,
+    value = 0
+  )
+  for (bad_yr in ovf_vals) {
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep::diagnose_zero_fills(
+          ok_panel,
+          rules = tibble::tibble(
+            polity_code = "ESP-1800-2025",
+            item_code = "15",
+            start_year = bad_yr,
+            end_year = 2025
+          )
+        ),
+        class = "whep_zero_audit_rules_error"
+      )
+    )
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep::diagnose_zero_fills(
+          ok_panel,
+          rules = tibble::tibble(
+            polity_code = "ESP-1800-2025",
+            item_code = "15",
+            start_year = 1900,
+            end_year = bad_yr
+          )
+        ),
+        class = "whep_zero_audit_rules_error"
+      )
+    )
+  }
+
+  # Exact 32-bit integer boundary doubles still succeed without warning
+  edge_rules <- tibble::tibble(
+    polity_code = "ESP-1800-2025",
+    item_code = "15",
+    start_year = -as.double(.Machine$integer.max),
+    end_year = as.double(.Machine$integer.max)
+  )
+  testthat::expect_no_warning(
+    res_edge <- whep::diagnose_zero_fills(ok_panel, rules = edge_rules)
+  )
+  testthat::expect_identical(res_edge$summary$n_structural_zero_rule, 1L)
+})

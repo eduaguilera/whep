@@ -273,6 +273,7 @@ compare_meat_nes_policies <- function(
     !is.numeric(val) ||
       length(val) != 2L ||
       any(!is.finite(val)) ||
+      any(abs(val) > .Machine$integer.max) ||
       any(val != as.integer(val)) ||
       val[1L] > val[2L]
   ) {
@@ -305,6 +306,7 @@ compare_meat_nes_policies <- function(
     !is.numeric(item_code) ||
       length(item_code) != 1L ||
       !is.finite(item_code) ||
+      abs(item_code) > .Machine$integer.max ||
       item_code != as.integer(item_code)
   ) {
     cli::cli_abort(
