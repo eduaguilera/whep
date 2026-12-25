@@ -97,27 +97,30 @@
     return(df)
   }
 
-  dt <- if (data.table::is.data.table(df)) df else data.table::as.data.table(df)
-  year_col <- .detect_year_col(dt)
+  year_col <- .detect_year_col(df)
 
   # Fast path for contiguous ranges (common case in build pipelines).
   # Dedupe first: duplicated years must not inflate the length past the
   # distinct-year count, or a request like c(2000, 2000, 2002) (length 3,
   # range 2000-2002 also length 3) wrongly takes this branch and returns the
-  # unrequested 2001 too (whep#157).
+  # unrequested 2001 too (whep#157). Avoid deep-copying a non-data.table
+  # frame into a data.table before filtering (whep#777).
   years_unique <- unique(years)
   y_min <- min(years_unique, na.rm = TRUE)
   y_max <- max(years_unique, na.rm = TRUE)
-  if (length(years_unique) == (y_max - y_min + 1L)) {
-    yr <- dt[[year_col]]
-    keep <- !is.na(yr) & yr >= y_min & yr <= y_max
-    if (all(keep)) {
-      return(dt)
-    }
-    return(dt[keep])
+  yr <- df[[year_col]]
+  keep <- if (length(years_unique) == (y_max - y_min + 1L)) {
+    !is.na(yr) & yr >= y_min & yr <= y_max
+  } else {
+    yr %in% years_unique
   }
-
-  dt[dt[[year_col]] %in% years_unique]
+  if (all(keep)) {
+    return(df)
+  }
+  if (data.table::is.data.table(df)) {
+    return(df[keep])
+  }
+  df[keep, , drop = FALSE]
 }
 
 .detect_year_col <- function(df) {

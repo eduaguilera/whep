@@ -261,18 +261,22 @@
     obs_kid,
     n_keys
   )
+  rm(m_dt, m_keys, tmpl_keys, model_kid, keep_kid, obs_dt, obs_hit, obs_kid)
   idx2 <- rep(seq_len(n_keys), each = 2L)
   derived_dt <- template_dt[idx2]
+  rm(template_dt, idx2)
   n_der <- 2L * n_keys
   val2 <- double(n_der)
   val2[seq.int(1L, n_der, by = 2L)] <- totals$domestic_supply
   val2[seq.int(2L, n_der, by = 2L)] <- totals$balance_discrepancy
+  rm(totals)
   data.table::set(
     derived_dt,
     j = "element",
     value = rep(c("domestic_supply", "balance_discrepancy"), times = n_keys)
   )
   data.table::set(derived_dt, j = "value", value = val2)
+  rm(val2)
   data.table::set(
     derived_dt,
     j = "source",
@@ -285,6 +289,7 @@
     use.names = TRUE,
     fill = TRUE
   )
+  rm(model_keep, obs_matched, stocks_dt, derived_dt)
   data.table::set(
     out_dt,
     j = "method_cbs_account",
@@ -324,7 +329,12 @@
     tk[[col]] <- tv
     qk[[col]] <- qv
   }
-  data.table::setDT(tk)[data.table::setDT(qk), on = keys, which = TRUE]
+  data.table::setDT(tk)[
+    data.table::setDT(qk),
+    on = keys,
+    mult = "first",
+    which = TRUE
+  ]
 }
 
 .cbs_account_totals_vec <- function(

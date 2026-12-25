@@ -1050,3 +1050,41 @@ test_that(".aggregate_to_polities sort_by matches setorderv and clears key", {
   expect_null(data.table::key(out_keyby))
   expect_identical(out_keyby, out_by)
 })
+
+test_that(".filter_years avoids data.table copy for tibbles and preserves attributes", {
+  tbl <- tibble::tibble(
+    year = c(2005L, 2010L, 2015L),
+    value = c(1, 2, 3)
+  )
+  attr(tbl, "provenance") <- "keep_me"
+
+  # Contiguous full coverage returns the identical object without copying.
+  out_all <- whep:::.filter_years(tbl, 2005:2015)
+  expect_s3_class(out_all, "tbl_df")
+  expect_identical(out_all, tbl)
+  expect_identical(
+    data.table::address(out_all$value),
+    data.table::address(tbl$value)
+  )
+
+  # Proper subset keeps tbl_df class and custom attributes.
+  out_sub <- whep:::.filter_years(tbl, 2005:2010)
+  expect_s3_class(out_sub, "tbl_df")
+  expect_false(data.table::is.data.table(out_sub))
+  expect_equal(out_sub$year, c(2005L, 2010L))
+  expect_identical(attr(out_sub, "provenance"), "keep_me")
+
+  # Non-contiguous subset filters exact requested years only.
+  out_gap <- whep:::.filter_years(tbl, c(2005L, 2015L))
+  expect_s3_class(out_gap, "tbl_df")
+  expect_equal(out_gap$year, c(2005L, 2015L))
+
+  # data.table input still returns data.table.
+  dt <- data.table::data.table(
+    year = c(2005L, 2010L, 2015L),
+    value = c(1, 2, 3)
+  )
+  out_dt <- whep:::.filter_years(dt, 2005:2010)
+  expect_true(data.table::is.data.table(out_dt))
+  expect_equal(out_dt$year, c(2005L, 2010L))
+})

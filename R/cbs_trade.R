@@ -1929,14 +1929,11 @@
        left missing."
     )
   }
-  cbs_dt <- if (data.table::is.data.table(cbs)) {
-    cbs
-  } else {
-    data.table::as.data.table(cbs)
-  }
+  # `rbindlist()` accepts data.frames/tibbles directly, avoiding a full
+  # 10M-row `as.data.table(cbs)` copy before binding (whep#777).
   data.table::rbindlist(
     list(
-      cbs_dt,
+      cbs,
       .cbs_recovered_to_schema(recovered, cbs)
     ),
     use.names = TRUE
@@ -1984,14 +1981,23 @@
   # above completes them to the CBS's.
   rows <- .cbs_recovered_to_schema(rec_aligned, src_lookup)
   cols <- intersect(names(src_lookup), c(by_cols, "source", "fao_flag"))
+  rows_dt <- unique(data.table::setDT(as.list(rows)[cols]), by = by_cols)
+  src_dt <- if (data.table::is.data.table(src_lookup)) {
+    src_lookup
+  } else {
+    data.table::setDT(as.list(src_lookup))
+  }
+  if (nrow(rows_dt) > 0L && nrow(src_dt) > 0L) {
+    hit <- .cbs_match_key_rows(src_dt, rows_dt, by_cols)
+    rows_dt <- rows_dt[is.na(hit)]
+  }
+  if (nrow(rows_dt) == 0L) {
+    return(src_dt)
+  }
   data.table::rbindlist(
-    list(
-      src_lookup,
-      data.table::as.data.table(rows)[, cols, with = FALSE]
-    ),
+    list(src_dt, rows_dt),
     use.names = TRUE
-  ) |>
-    unique(by = by_cols)
+  )
 }
 
 # The answers to "an area trades an item its CBS has no row for", default

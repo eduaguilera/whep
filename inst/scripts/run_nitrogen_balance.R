@@ -143,8 +143,19 @@
 #   WHEP_NBD_ISOLATE_BUILD=1|true
 #                           run the heavy `primary_prod` and `cbs` builds in
 #                           fresh callr subprocesses so their transient
-#                           allocator pools (~19 GB, whep#777) return to the OS
-#                           on exit (default `FALSE`, in-process).
+#                           allocator pools (whep#777) return to the OS on
+#                           exit (default `FALSE`, in-process).
+#   ARROW_DEFAULT_MEMORY_POOL
+#                           arrow's C++ memory pool (defaults to `"system"` in
+#                           this driver when unset so arrow's ~1.5 GB mimalloc
+#                           segments stay reclaimable rather than sitting
+#                           under the gridded phase; whep#777). Set explicitly
+#                           in the shell or `~/.Renviron` to override.
+#   GLIBC_TUNABLES=glibc.malloc.mmap_threshold=131072
+#                           optional shell-level glibc knob for in-process runs
+#                           on Linux (glibc reads it before R starts, so
+#                           `~/.Renviron` cannot set it; see `?whep_clear_cache`
+#                           and `validation/README.md`).
 #   WHEP_NBD_PRE1961_SYNTH=none|smil_2001
 #                           how national synthetic fertiliser is obtained
 #                           before 1961 (whep#1827). `none` (default, Policy
@@ -173,6 +184,13 @@
 # `constant`, `WHEP_POLITY_FRACTION_PATH` is only an override: the cell-polity
 # crosswalk is WHEP-built and comes from the `spatialize-cell-polity-fraction`
 # pin (whep#694).
+
+# Default arrow to the system allocator before `pkgload::load_all()` loads the
+# arrow namespace so parquet reads do not leave ~1.5 GB of unreclaimable
+# mimalloc segments underneath the gridded phase (whep#777).
+if (!nzchar(Sys.getenv("ARROW_DEFAULT_MEMORY_POOL"))) {
+  Sys.setenv(ARROW_DEFAULT_MEMORY_POOL = "system")
+}
 
 suppressMessages(pkgload::load_all(".", quiet = TRUE))
 
@@ -1732,6 +1750,14 @@ tryCatch(
            {.file {carbon_dir}}."
         )
       }
+    }
+    # Release full-span CBS build cache slots (`cbs_built*`, `cbs_wide*`)
+    # before the gridded per-year loop whenever no per-year `rolling_30yr`
+    # carbon march needs them, while keeping `primary_prod` cached for
+    # `.sci_engine_crops()` (whep#777).
+    if (!isolate_build && carbon_mode != "rolling_30yr") {
+      whep:::.clear_cbs_cache()
+      gc(verbose = FALSE, full = TRUE)
     }
     n_pending <- length(pending_years)
     for (idx in seq_len(n_pending)) {
