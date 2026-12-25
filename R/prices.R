@@ -798,6 +798,8 @@ build_cbs_prices <- function(
     data.table::setnames(dt_wide, "original", "price")
   } else if ("estimated" %in% names(dt_wide)) {
     data.table::setnames(dt_wide, "estimated", "price")
+  } else {
+    dt_wide[, price := numeric(0)]
   }
 
   dt_wide
@@ -953,27 +955,27 @@ build_cbs_prices <- function(
   if (isTRUE(gap_opts$include_uncertainty)) {
     src <- as.character(res[["source_price"]])
     val <- as.numeric(res[["price"]])
-    st <- ifelse(
+    st <- data.table::fifelse(
       src == "Original",
       "observed",
-      ifelse(src == "Gap not filled", "unfilled", "imputed")
+      data.table::fifelse(src == "Gap not filled", "unfilled", "imputed")
     )
     is_obs <- st == "observed"
     data.table::set(res, j = "imputation_status", value = st)
     data.table::set(
       res,
       j = "value_sd_log",
-      value = ifelse(is_obs, 0, NA_real_)
+      value = data.table::fifelse(is_obs, 0, NA_real_)
     )
     data.table::set(
       res,
       j = "value_lower",
-      value = ifelse(is_obs, val, NA_real_)
+      value = data.table::fifelse(is_obs, val, NA_real_)
     )
     data.table::set(
       res,
       j = "value_upper",
-      value = ifelse(is_obs, val, NA_real_)
+      value = data.table::fifelse(is_obs, val, NA_real_)
     )
   }
   res

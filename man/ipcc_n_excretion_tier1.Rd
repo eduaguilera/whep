@@ -36,8 +36,9 @@ Equation 10.30 (Updated), \eqn{Nex = Nrate \times TAM / 1000 \times
 typical animal mass of Table 10A.5 (New), to which the text under the
 equation points. Both inputs are stored beside the product. Tier 1 manure
 N2O reads this table by default; the \code{nex_source} manure-engine option
-selects it (\code{"ipcc_2019"}) or the older \link{ipcc_2019_n_excretion}
-(\code{"as_shipped"}), see \link{manure_engine_options}.
+selects it (\code{"ipcc_2019"}), the 2006 Guidelines edition (\code{"ipcc_2006"},
+\code{whep_coef_table("ipcc_2006_n_excretion_tier1")}), or the older
+\link{ipcc_2019_n_excretion} (\code{"as_shipped"}), see \link{manure_engine_options}.
 
 Only the Tier 1 ("Mean") column is carried for the five regions that also
 print high- and low-productivity values: footnote 1 of both tables says

@@ -50,10 +50,12 @@ and interior gap-filling method on \verb{(polity_code, year)} series. One of
 \code{"legacy"} (default; deterministic 1961 LUH2 ratio splice, bitwise
 identical to prior releases), \code{"ssm_proxy"} (log-space state-space model
 driven by LUH2 cropland with Policy 8 robust 1961-1965 anchor
-down-weighting), \code{"monotone_cubic"} (Hyman monotone cubic Hermite
-interpolation), \code{"kalman_llt"} (local linear trend Kalman smoother), or
-\code{"ssm_peer"} (regional peer-drift state-space model using
-\link{polity_regions}). Raw FAO observations are never modified (Policy 8).}
+down-weighting for pre-1961 backcasting, and \code{"ssm_local"} for post-1961
+interior FAO gaps where no LUH2 proxy is applied), \code{"monotone_cubic"}
+(Hyman monotone cubic Hermite interpolation), \code{"kalman_llt"} (local linear
+trend Kalman smoother), or \code{"ssm_peer"} (regional peer-drift state-space
+model using \link{polity_regions}). Raw FAO observations are never modified
+(Policy 8).}
 
 \item{max_gap}{Numeric scalar maximum calendar-year distance or interior gap
 size allowed to be filled. Default \code{Inf} (unbounded, matching legacy).}
@@ -79,7 +81,8 @@ A tibble with one row per \verb{(polity_code, year)}:
 \item \code{arable_ha}, \code{permanent_ha}, \code{cropland_ha}: physical land area in hectares.
 \item \code{source}: provenance, \code{"fao"} (>= 1961 observed), \code{"luh2"} (legacy
 pre-1961 backcast), \code{"luh2_<method>"} (panel-model pre-1961 backcast), or
-\code{"fao_<method>"} (panel-model post-1961 interior gap fill).
+\code{"fao_<method>"} (panel-model post-1961 interior gap fill, recorded as
+\code{"fao_ssm_local"} when \code{imputation_method = "ssm_proxy"}).
 \item When \code{include_uncertainty = TRUE}: \code{imputation_status}, \code{value_sd_log},
 \code{value_lower}, and \code{value_upper} (90\% log-scale interval for
 \code{cropland_ha}).
