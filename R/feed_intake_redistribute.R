@@ -358,12 +358,33 @@
 #'   eat cannot cover stays unmet rather than being filled with roughage.
 #'   `"none"` lets any category receive any item (the behaviour before
 #'   whep#1218), for sensitivity analysis.
+#' @param grass_shortage How to handle cellular grass demand that remains unmet
+#'   after own-cell capping and immediate-neighbour border grazing (whep#1864).
+#'   Recorded in `method_grass_shortage`:
+#'   - `"drop"` (default): keep the own-cell plus neighbour-grazing ceiling;
+#'     any remaining unmet grass demand stays dropped (legacy behaviour).
+#'   - `"polity_room"`: meet remaining unmet grass demand from unused grass in
+#'     other cells of the same polity, weighted proportionally to each cell's
+#'     remaining spare grass (booked on donor cells as `9_grass_polity_room`,
+#'     strictly conserving polity grass availability and never crossing
+#'     borders).
+#'   - `"polity_room_and_beyond"`: apply `"polity_room"` first, then book any
+#'     still-unmet grass demand on the animals' own cells as separate
+#'     `10_grass_beyond_estimate` rows so total local intake matches the
+#'     national run while keeping the beyond-estimate gap visible.
+#' @param format Output schema to return:
+#'   - `"cbs"` (default): the reshaped per-animal Commodity Balance Sheet view
+#'     plus `sub_territory` (0.5-degree cell) and `method_grass_shortage`.
+#'   - `"redistribute"`: the canonical [redistribute_feed()] per-cell schema
+#'     carrying `hierarchy_level` (including `9_grass_polity_room` and
+#'     `10_grass_beyond_estimate` when selected) and `method_grass_shortage`.
 #' @inheritParams get_feed_intake
 #'
 #' @returns
-#' When `out_dir` is `NULL`, a tibble in the `get_feed_intake(format = "cbs")`
-#' contract plus a `sub_territory` (0.5-degree cell) column. Otherwise,
-#' invisibly, the written file paths.
+#' When `out_dir` is `NULL`, a tibble in the requested `format` (`"cbs"` by
+#' default, carrying `sub_territory` and `method_grass_shortage`; or
+#' `"redistribute"` carrying `hierarchy_level` and `method_grass_shortage`).
+#' Otherwise, invisibly, the written file paths.
 #'
 #' @inheritSection whep_polity_columns Polity columns
 #'
@@ -371,6 +392,7 @@
 #'
 #' @examples
 #' build_feed_intake_local(example = TRUE)
+#' build_feed_intake_local(example = TRUE, format = "redistribute")
 build_feed_intake_local <- function(
   years = NULL,
   out_dir = NULL,
@@ -383,25 +405,32 @@ build_feed_intake_local <- function(
   grass_availability = NULL,
   grass_availability_path = NULL,
   feed_eligibility = c("feed_table", "none"),
-  feed_loss = c("wirsenius", "flat", "none")
+  feed_loss = c("wirsenius", "flat", "none"),
+  grass_shortage = c("drop", "polity_room", "polity_room_and_beyond"),
+  format = c("cbs", "redistribute")
 ) {
-  if (example) {
-    return(.example_local_intake())
-  }
   demand_tier <- rlang::arg_match(demand_tier)
   feed_mode <- rlang::arg_match(feed_mode)
   feed_eligibility <- rlang::arg_match(feed_eligibility)
   feed_loss <- rlang::arg_match(feed_loss)
+  grass_shortage <- rlang::arg_match(grass_shortage)
+  format <- rlang::arg_match(format)
+  if (example) {
+    return(.example_local_intake(format = format))
+  }
   ctx <- .local_run_context(
     demand_tier,
     feed_mode,
     run_dir = run_dir,
     input_dir = input_dir,
     grass_availability = grass_availability,
-    grass_availability_path = grass_availability_path
+    grass_availability_path = grass_availability_path,
+    grass_shortage = grass_shortage
   )
   ctx$feed_eligibility <- feed_eligibility
   ctx$data$feed_loss <- feed_loss
+  ctx$grass_shortage <- grass_shortage
+  ctx$format <- format
   years <- .resolve_local_years(years, ctx$production)
   if (is.list(ctx$paths)) {
     ctx$paths$years <- years
@@ -511,8 +540,13 @@ build_feed_demand <- function(
   grass_availability = NULL,
   grass_availability_path = NULL,
   production = NULL,
-  cbs = NULL
+  cbs = NULL,
+  grass_shortage = "drop"
 ) {
+  grass_shortage <- rlang::arg_match(
+    grass_shortage,
+    .grass_shortage_methods()
+  )
   cbs <- cbs %||% get_wide_cbs()
   prod_raw <- production %||% get_primary_production()
   data <- .with_residue_kgdm(
@@ -542,6 +576,7 @@ build_feed_demand <- function(
     legacy_map = entered$legacy_map,
     demand_tier = demand_tier,
     feed_mode = feed_mode,
+    grass_shortage = grass_shortage,
     grass_border_allowance = .local_intake_defaults()$grass_border_allowance
   )
 }
@@ -591,12 +626,22 @@ build_feed_demand <- function(
 # One year's local intake: per-cell spatial inputs -> engine -> contract.
 .local_year_intake <- function(yr, ctx) {
   engine <- .local_year_engine(yr, ctx, exit_legacy = FALSE)
+  fmt <- ctx$format %||% "cbs"
+  if (identical(fmt, "redistribute")) {
+    out <- if (!is.null(ctx$legacy_map)) {
+      .feed_exit_legacy_redist(engine$result, ctx$legacy_map, attach_col = TRUE)
+    } else {
+      .attach_redistribute_geo_col(engine$result)
+    }
+    return(.add_reporting_polity_columns(out))
+  }
   out <- .reshape_redistribute_intake(
     engine$result,
     engine$code_shares,
     data = .reshape_data(ctx$data$residue_kgdm),
     local = TRUE
   )
+  out <- .stamp_grass_shortage(out, ctx$grass_shortage %||% "drop")
   out <- .feed_exit_legacy_cbs(out, ctx$legacy_map)
   .add_reporting_polity_columns(out)
 }
@@ -624,7 +669,8 @@ build_feed_demand <- function(
     ctx$data,
     list(
       distribute_surplus = ctx$feed_mode == "scenario",
-      feed_eligibility = ctx$feed_eligibility %||% "feed_table"
+      feed_eligibility = ctx$feed_eligibility %||% "feed_table",
+      grass_shortage = ctx$grass_shortage %||% "drop"
     )
   )
   if (isTRUE(exit_legacy) && !is.null(ctx$legacy_map)) {
@@ -2068,11 +2114,24 @@ build_feed_demand <- function(
   demand_tier,
   spatial,
   data = .feed_demand_data(),
-  run = list(distribute_surplus = FALSE, feed_eligibility = "feed_table")
+  run = list(
+    distribute_surplus = FALSE,
+    feed_eligibility = "feed_table",
+    grass_shortage = "drop"
+  )
 ) {
   run <- utils::modifyList(
-    list(distribute_surplus = FALSE, feed_eligibility = "feed_table"),
+    list(
+      distribute_surplus = FALSE,
+      feed_eligibility = "feed_table",
+      grass_shortage = "drop"
+    ),
     run
+  )
+  grass_shortage <- rlang::arg_match0(
+    run$grass_shortage,
+    .grass_shortage_methods(),
+    arg_nm = "grass_shortage"
   )
   entered <- .feed_enter_legacy(production, cbs, data, spatial = spatial)
   production <- entered$production
@@ -2098,14 +2157,27 @@ build_feed_demand <- function(
     data$crosswalk
   )
   result <- redistribute_feed(feed_demand, feed_avail, options = options)
+  border_donated <- NULL
   allowance <- spatial$grass_border_allowance
   if (!is.null(allowance) && allowance > 0) {
-    result <- .apply_grass_border_grazing(
+    bordered <- .apply_grass_border_grazing(
       result,
       spatial$grass_avail,
-      allowance
+      allowance,
+      return_donated = TRUE
+    )
+    result <- bordered$result
+    border_donated <- bordered$donated
+  }
+  if (grass_shortage != "drop") {
+    result <- .apply_grass_shortage(
+      result,
+      spatial$grass_avail,
+      method = grass_shortage,
+      border_donated = border_donated
     )
   }
+  result <- .stamp_grass_shortage(result, grass_shortage)
   code_shares <- .demand_code_shares(codes, data$crosswalk)
   if (!is.null(entered$legacy_map)) {
     result <- .feed_exit_legacy_redist(result, entered$legacy_map)
@@ -2468,7 +2540,12 @@ build_feed_demand <- function(
 # neighbours' surplus), so the total still respects the global grass available.
 # Empirically a ~1% correction at 0.5 degree (the surplus is mostly far from the
 # deficit), so this is the immediate-neighbour version, not a long-range buffer.
-.apply_grass_border_grazing <- function(result, grass_availability, allowance) {
+.apply_grass_border_grazing <- function(
+  result,
+  grass_availability,
+  allowance,
+  return_donated = FALSE
+) {
   sink <- result[
     result$feed_quality == "grass" &
       is.na(result$item_cbs_code) &
@@ -2477,18 +2554,43 @@ build_feed_demand <- function(
     drop = FALSE
   ]
   if (nrow(sink) == 0) {
-    return(result)
+    return(.border_grazing_return(
+      result,
+      .empty_border_donated(),
+      return_donated
+    ))
   }
-  flows <- .grass_border_cells(sink, grass_availability) |>
-    .grass_border_flows(allowance)
+  pair <- .grass_border_cells(sink, grass_availability) |>
+    .grass_border_pair_flows(allowance)
+  flows <- pair$received
   if (nrow(flows) == 0) {
-    return(result)
+    return(.border_grazing_return(
+      result,
+      .empty_border_donated(),
+      return_donated
+    ))
   }
   rows <- .grass_border_rows(sink, flows)
   if (nrow(rows) == 0) {
-    return(result)
+    return(.border_grazing_return(
+      result,
+      .empty_border_donated(),
+      return_donated
+    ))
   }
-  dplyr::bind_rows(result, rows)
+  .border_grazing_return(
+    dplyr::bind_rows(result, rows),
+    pair$donated,
+    return_donated
+  )
+}
+
+.border_grazing_return <- function(result, donated, return_donated) {
+  if (isTRUE(return_donated)) {
+    list(result = result, donated = donated)
+  } else {
+    result
+  }
 }
 
 # Unmet demand for a grass-sink row. `scaling_factor` reflects intake from all
@@ -2536,32 +2638,94 @@ build_feed_demand <- function(
 # deficit neighbours, shared in proportion to their deficit; a deficit cell's
 # received grass is the sum of inflows, capped at its deficit.
 .grass_border_flows <- function(cells, allowance) {
+  .grass_border_pair_flows(cells, allowance)$received
+}
+
+# Compute both receiver-side inflows (`received`) and donor-side outflows
+# (`donated`) with exact conservation (`sum(donated) == sum(received)` per
+# polity-year), scaling each edge by `pmin(1, deficit / raw_received)` when a
+# deficit cell's inflows exceed its remaining deficit.
+.grass_border_pair_flows <- function(cells, allowance) {
   surplus <- cells |>
-    dplyr::filter(surplus > 1e-9) |>
-    dplyr::transmute(year, territory, slon = lon, slat = lat, surplus)
-  deficit <- cells |>
-    dplyr::filter(deficit > 1e-9) |>
-    dplyr::select(year, territory, sub_territory, lon, lat, deficit)
-  if (nrow(surplus) == 0 || nrow(deficit) == 0) {
-    return(.empty_border_flows())
-  }
-  surplus |>
-    tidyr::crossing(.king_move_offsets()) |>
-    dplyr::mutate(lon = round(slon + dlon, 2), lat = round(slat + dlat, 2)) |>
-    dplyr::inner_join(deficit, by = c("year", "territory", "lon", "lat")) |>
-    dplyr::mutate(d_tot = sum(deficit), .by = c(year, territory, slon, slat)) |>
-    dplyr::mutate(flow = allowance * surplus * deficit / d_tot) |>
-    dplyr::summarise(
-      received = sum(flow, na.rm = TRUE),
-      deficit = dplyr::first(deficit),
-      .by = c(year, territory, sub_territory)
-    ) |>
+    dplyr::filter(.data$surplus > 1e-9) |>
     dplyr::transmute(
-      year,
-      territory,
-      sub_territory,
-      received = pmin(received, deficit)
+      year = .data$year,
+      territory = .data$territory,
+      source_cell = .data$sub_territory,
+      slon = .data$lon,
+      slat = .data$lat,
+      surplus = .data$surplus
     )
+  deficit <- cells |>
+    dplyr::filter(.data$deficit > 1e-9) |>
+    dplyr::select(
+      "year",
+      "territory",
+      "sub_territory",
+      "lon",
+      "lat",
+      "deficit"
+    )
+  if (nrow(surplus) == 0L || nrow(deficit) == 0L) {
+    return(list(
+      received = .empty_border_flows(),
+      donated = .empty_border_donated()
+    ))
+  }
+  edges <- surplus |>
+    tidyr::crossing(.king_move_offsets()) |>
+    dplyr::mutate(
+      lon = round(.data$slon + .data$dlon, 2),
+      lat = round(.data$slat + .data$dlat, 2)
+    ) |>
+    dplyr::inner_join(deficit, by = c("year", "territory", "lon", "lat"))
+  if (nrow(edges) == 0L) {
+    return(list(
+      received = .empty_border_flows(),
+      donated = .empty_border_donated()
+    ))
+  }
+  edges <- edges |>
+    dplyr::mutate(
+      d_tot = sum(.data$deficit),
+      .by = c("year", "territory", "source_cell")
+    ) |>
+    dplyr::mutate(
+      flow = allowance * .data$surplus * .data$deficit / .data$d_tot
+    ) |>
+    dplyr::mutate(
+      raw_rec = sum(.data$flow, na.rm = TRUE),
+      .by = c("year", "territory", "sub_territory")
+    ) |>
+    dplyr::mutate(
+      scale = dplyr::if_else(
+        .data$raw_rec > 0,
+        pmin(1, .data$deficit / .data$raw_rec),
+        0
+      ),
+      actual_flow = .data$flow * .data$scale
+    )
+  received <- edges |>
+    dplyr::summarise(
+      received = sum(.data$actual_flow, na.rm = TRUE),
+      .by = c("year", "territory", "sub_territory")
+    )
+  donated <- edges |>
+    dplyr::summarise(
+      donated = sum(.data$actual_flow, na.rm = TRUE),
+      .by = c("year", "territory", "source_cell")
+    ) |>
+    dplyr::rename(sub_territory = "source_cell")
+  list(received = received, donated = donated)
+}
+
+.empty_border_donated <- function() {
+  tibble::tibble(
+    year = integer(),
+    territory = character(),
+    sub_territory = character(),
+    donated = numeric()
+  )
 }
 
 # Split each deficit cell's recovered grass across its grass-sink rows in

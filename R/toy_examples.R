@@ -549,20 +549,33 @@
 # a CI dependency, so the live parity test is not run. See test_redistribute_feed.R.
 
 # Three 0.5-degree cells around Madrid (Spain, `ESP-1800-2025`).
-.example_local_intake <- function() {
+.example_local_intake <- function(format = c("cbs", "redistribute")) {
+  format <- rlang::arg_match(format)
+  if (format == "redistribute") {
+    return(
+      tibble::tribble(
+        ~year, ~polity_code,    ~territory,      ~sub_territory, ~livestock_category, ~item_cbs_code, ~feed_group,  ~feed_quality, ~demand_dm_t, ~intake_dm_t, ~scaling_factor, ~hierarchy_level,        ~requested_item, ~source_compartment, ~fixed_demand, ~method_feed_eligibility, ~method_grass_shortage,
+        2000L, "ESP-1800-2025", "ESP-1800-2025", "-3.75_40.25",  "Cattle_milk",       NA_integer_,    "grass",      "grass",       250,          250,          1.0,             "6_grassland_unlimited", NA_integer_,     "-3.75_40.25",       TRUE,          "feed_table",             "drop",
+        2000L, "ESP-1800-2025", "ESP-1800-2025", "-3.75_40.25",  "Cattle_milk",       2591L,          "Oilcakes",   "high_quality", 10,          10,           1.0,             "3_feed_quality_sub",    NA_integer_,     NA_character_,       FALSE,         "feed_table",             "drop",
+        2000L, "ESP-1800-2025", "ESP-1800-2025", "-3.25_40.25",  "Cattle_meat",       NA_integer_,    "grass",      "grass",       180,          180,          1.0,             "6_grassland_unlimited", NA_integer_,     "-3.25_40.25",       TRUE,          "feed_table",             "drop",
+        2000L, "ESP-1800-2025", "ESP-1800-2025", "-3.25_40.75",  "Pigs",              2591L,          "Oilcakes",   "high_quality", 20,          20,           1.0,             "3_feed_quality_sub",    NA_integer_,     NA_character_,       FALSE,         "feed_table",             "drop"
+      ) |>
+        .add_reporting_polity_columns()
+    )
+  }
   tibble::tribble(
     ~year, ~polity_code,    ~sub_territory, ~live_anim_code, ~item_cbs_code,
-    ~feed_type,   ~supply, ~intake, ~intake_dry_matter, ~loss, ~loss_share,
+    ~feed_type,   ~supply, ~intake, ~intake_dry_matter, ~loss, ~loss_share, ~method_grass_shortage,
     2000L, "ESP-1800-2025", "-3.75_40.25",  960L,            3000L,
-    "grass",      1250,    1250,    250,                0,     0,
+    "grass",      1250,    1250,    250,                0,     0,           "drop",
     2000L, "ESP-1800-2025", "-3.75_40.25",  960L,            2591L,
-    "crops",      11,      11,      10,                 0,     0,
+    "crops",      11,      11,      10,                 0,     0,           "drop",
     2000L, "ESP-1800-2025", "-3.25_40.25",  961L,            3000L,
-    "grass",      900,     900,     180,                0,     0,
+    "grass",      900,     900,     180,                0,     0,           "drop",
     2000L, "ESP-1800-2025", "-3.25_40.25",  976L,            3500L,
-    "scavenging", 0,       0,       0,                  0,     0,
+    "scavenging", 0,       0,       0,                  0,     0,           "drop",
     2000L, "ESP-1800-2025", "-3.25_40.75",  1049L,           2591L,
-    "crops",      22,      22,      20,                 0,     0
+    "crops",      22,      22,      20,                 0,     0,           "drop"
   ) |>
     .add_reporting_polity_columns()
 }

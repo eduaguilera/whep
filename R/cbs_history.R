@@ -566,10 +566,10 @@
 #   0.428 vs 0.430), cuts systematic bias by 26%-90%, cuts -30% anchor-shock
 #   MedALE by 7%-20% (`food` 0.328 vs 0.409), and delivers calibrated 90%
 #   prediction intervals (82%-91% empirical coverage).
-# * `"legacy"` remains the default in `R/cbs_history.R` while
-#   `build_commodity_balances()` / `cbs_options()` does not yet expose
-#   `backcast_method =`, guaranteeing bitwise identity with `origin/main` and
-#   keeping `"legacy"` explicitly selectable (Policy 7).
+# * `"legacy"` remains the default in `R/cbs_history.R` and `cbs_options()`
+#   per Policy 18 while validation diffs are reviewed, guaranteeing bitwise
+#   identity with default builds and keeping `"legacy"` explicitly selectable
+#   (Policy 7).
 .cbs_backcast_method_choices <- function() {
   c("legacy", "ssm_proxy")
 }

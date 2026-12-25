@@ -163,6 +163,7 @@ reference:
   - read_spam_yields
   - build_regime_yield_ratio
   - split_regime_yield
+  - diagnose_regime_ratio_divergence
   - read_cru_climate
   - read_soil_hydraulic
   - build_water_balance
@@ -821,6 +822,8 @@ reference:
   - calculate_manure_emissions
   - manure_engine_options
   - estimate_n_excretion
+  - get_live_animal_nutrients
+  - check_live_animal_n_retention
   - split_manure_management
   - add_manure_bedding
   - apply_management_losses
@@ -838,6 +841,7 @@ reference:
     Estimate livestock feed demand and allocate it against feed availability.
   contents:
   - redistribute_feed
+  - diagnose_grass_shortage
   - build_origin_residue_kgdm
 - subtitle: Feed coefficient tables
   desc: >
