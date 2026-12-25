@@ -2329,6 +2329,32 @@ utils::globalVariables(
     "grass_cell_dm_t",
     "grass_dropped_dm_t",
     "grass_polity_room_dm_t",
+    # cbs_stock_diagnostics.R — data.table NSE columns for zero-stock CBS
+    # counterfactual shifts and interannual volatility diagnostics (whep#1093)
+    "item_group",
+    "domestic_supply_zero_stock",
+    ".cbs_group_in",
+    ".cbs_item_in",
+    ".sv_eff",
+    ".abs_shift",
+    ".stock_add",
+    ".stock_draw",
+    ".is_nonzero",
+    ".rel_shift",
+    ".turns_neg",
+    ".gt_20pct",
+    ".consec",
+    ".d_obs",
+    ".d_zero",
+    ".d_prod",
+    ".dl_obs",
+    ".dl_zero",
+    ".dl_prod",
+    "buffer_ratio",
+    "log_buffer_ratio",
+    "n_nonzero_stock",
+    "passthrough_obs",
+    "passthrough_zero",
     NULL
   )
 )
