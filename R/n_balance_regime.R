@@ -178,11 +178,12 @@ diagnose_regime_ratio_divergence <- function(
   resolution,
   method,
   uncovered_ratio = "area_split",
-  residue_anchor = c("ensemble", "cbs_anchored")
+  residue_anchor = c("ensemble", "cbs_anchored"),
+  som_seq_allocation = "legacy_na"
 ) {
   residue_anchor <- rlang::arg_match(residue_anchor)
   x <- .nb_inputs(n_inputs, key) |>
-    .nb_outputs(data, key)
+    .nb_outputs(data, key, som_seq_allocation = som_seq_allocation)
   if (method == "none" || resolution != "grid") {
     return(list(x = x, n_inputs = n_inputs, key = key))
   }
