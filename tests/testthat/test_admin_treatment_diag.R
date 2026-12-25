@@ -595,3 +595,310 @@ testthat::test_that("preserves whep_carry_access provenance across all outputs",
     testthat::expect_equal(whep::whep_data_access(el), "restricted")
   }
 })
+
+testthat::test_that("classification precedence enforces missing_source > rules > lane > defaults", {
+  df <- tibble::tribble(
+    ~polity_code,    ~year, ~source,              ~lane,
+    "ESP-1800-2025", 2000L, "",                   "observational",
+    "ESP-1800-2025", 2001L, "   ",                "observational",
+    "ESP-1800-2025", 2002L, NA_character_,        "legacy_balanced",
+    "BOL-1900-2025", 2003L, "admin-stats-latam",  "observational",
+    "BOL-1900-2025", 2004L, "UNLISTED_SRC",       "  Observational  ",
+    "BOL-1900-2025", 2005L, "UNLISTED_SRC",       "balanced",
+    "BOL-1900-2025", 2006L, "UNLISTED_SRC",       "interpolated",
+    "BOL-1900-2025", 2007L, "UNLISTED_SRC",       "RECONSTRUCTED",
+    "JPN-1952-2025", 2008L, "admin-stats-japan",  "   ",
+    "JPN-1952-2025", 2009L, "admin-stats-japan",  "unlisted_lane"
+  )
+
+  # User rule overrides admin-stats-latam even when row carries lane == "observational".
+  ov <- tibble::tribble(
+    ~source,             ~treatment_class, ~rule_basis,
+    "admin-stats-latam", "reconstructed",  ""
+  )
+  res <- whep::diagnose_admin_treatment(df, rules = ov)
+  assert_atd_conserved(res)
+
+  # Missing/empty/whitespace source (3 rows) + unlisted_lane on Japan (1 row) -> 4 unknown.
+  # UNLISTED_SRC observational (1) + Japan blank lane falling to default (1) -> 2 observed.
+  # LatAm user override beating lane (1) + UNLISTED_SRC 3 reconstructed lanes (3) -> 4 reconstructed.
+  testthat::expect_equal(res$overall$n_classified_observed, 2L)
+  testthat::expect_equal(res$overall$n_classified_reconstructed, 4L)
+  testthat::expect_equal(res$overall$n_classified_unknown, 4L)
+  testthat::expect_equal(res$overall$n_sources, 3L)
+
+  # Empty rule_basis string in user override falls back to "user_override".
+  latam_rule <- dplyr::filter(res$rules, .data$source == "admin-stats-latam")
+  testthat::expect_equal(latam_rule$rule_basis, "user_override")
+
+  # Unclassified breakdown distinguishes missing_source from unrecognised_lane.
+  miss_n <- sum(
+    res$unclassified_sources$n_rows[
+      res$unclassified_sources$unclassified_reason == "missing_source"
+    ]
+  )
+  lane_n <- sum(
+    res$unclassified_sources$n_rows[
+      res$unclassified_sources$unclassified_reason == "unrecognised_lane"
+    ]
+  )
+  testthat::expect_equal(miss_n, 3L)
+  testthat::expect_equal(lane_n, 1L)
+})
+
+testthat::test_that("Eurostat and JRC flag refinement covers all feeds, columns, and non-observed guard", {
+  df <- tibble::tribble(
+    ~polity_code,    ~year, ~source,                   ~value_flag,
+    ~calculated_value, ~calculated_region, ~calculated_crop,
+    "FRA-1919-2025", 2020L, "Eurostat_apro_cpnhr_h",   "f",
+    NA,                NA,                 NA,
+    "FRA-1919-2025", 2020L, "Eurostat_apro_mt_ls_r",   "be|C",
+    NA,                NA,                 NA,
+    "FRA-1919-2025", 2020L, "Eurostat_ef_lsk_poultry", "p|f",
+    NA,                NA,                 NA,
+    "FRA-1919-2025", 2020L, "Eurostat_apro_cpshr",     "bu",
+    NA,                NA,                 NA,
+    "DEU-1990-2025", 2021L, "JRC_subnational_crops",   NA_character_,
+    FALSE,             TRUE,               FALSE,
+    "DEU-1990-2025", 2021L, "JRC_subnational_crops",   NA_character_,
+    FALSE,             FALSE,              TRUE,
+    "DEU-1990-2025", 2021L, "JRC_subnational_crops",   "foo|calculated_region|bar",
+    FALSE,             FALSE,              FALSE,
+    "DEU-1990-2025", 2021L, "JRC_subnational_crops",   "calculated_value",
+    FALSE,             FALSE,              FALSE,
+    "DEU-1990-2025", 2021L, "JRC_subnational_crops",   "not_calculated_value|calculated_crop_v2",
+    FALSE,             FALSE,              FALSE,
+    "BRA-1889-2025", 2020L, "IBGE_PAM",                "e",
+    NA,                NA,                 NA,
+    "BRA-1889-2025", 2020L, "IBGE_PPM",                "f",
+    NA,                NA,                 NA
+  )
+
+  res <- whep::diagnose_admin_treatment(df, use_value_flags = TRUE)
+  assert_atd_conserved(res)
+
+  # Reconstructed (6): Eurostat cpnhr "f", mt_ls_r "be|C", JRC calc_region TRUE,
+  # JRC calc_crop TRUE, JRC flag "foo|calculated_region|bar", JRC "calculated_value".
+  # Observed (5): Eurostat poultry "p|f" (after pipe), cpshr "bu", JRC lookalike,
+  # IBGE_PAM (not Eurostat), IBGE_PPM (not Eurostat).
+  testthat::expect_equal(res$overall$n_classified_reconstructed, 6L)
+  testthat::expect_equal(res$overall$n_classified_observed, 5L)
+  testthat::expect_equal(res$overall$n_classified_unknown, 0L)
+
+  # User rule marking a Eurostat source "unknown" must NOT be refined by e/f flags.
+  unk_rule <- tibble::tribble(
+    ~source,                 ~treatment_class,
+    "Eurostat_apro_cpnhr_h", "unknown"
+  )
+  res_unk <- whep::diagnose_admin_treatment(
+    df,
+    rules = unk_rule,
+    use_value_flags = TRUE
+  )
+  assert_atd_conserved(res_unk)
+  testthat::expect_equal(res_unk$overall$n_classified_unknown, 1L)
+  testthat::expect_equal(res_unk$overall$n_classified_reconstructed, 5L)
+})
+
+testthat::test_that("domain detection, shares-only modes, and polity/unit fallback chains work", {
+  # Domain detection via quantity == "heads", indicator_used == "head_count",
+  # and whitespace-only species_group staying "crop".
+  dom_df <- tibble::tribble(
+    ~reporting_polity_code, ~area_code, ~source_native_unit_id, ~year,
+    ~source,             ~species_group, ~indicator_used, ~quantity, ~share,
+    "BOL-1900-2025",        19L,        "U1",                   2020L,
+    "admin-stats-latam", "   ",          "production",    "tonnes",  0.5,
+    "BOL-1900-2025",        19L,        "U2",                   2020L,
+    "admin-stats-latam", NA_character_,  "production",    "heads",   0.4,
+    "BOL-1900-2025",        19L,        "U2",                   2021L,
+    "admin-stats-latam", NA_character_,  "head_count",    NA,        NA_real_
+  )
+  res_dom <- whep::diagnose_admin_treatment(dom_df)
+  assert_atd_conserved(res_dom)
+
+  testthat::expect_equal(
+    res_dom$overall$polity_key_col,
+    "reporting_polity_code"
+  )
+  testthat::expect_equal(res_dom$overall$n_units, 2L)
+  # Share-only schema (no `value` column): counts non-NA share rows (2 of 3).
+  testthat::expect_equal(res_dom$overall$n_rows_shares_only, 2L)
+  # 1 crop row (reconstructed), 2 livestock rows (unknown under LatAm defaults).
+  testthat::expect_equal(res_dom$by_source$n_crop_rows, 1L)
+  testthat::expect_equal(res_dom$by_source$n_livestock_rows, 2L)
+  testthat::expect_equal(res_dom$overall$n_classified_reconstructed, 1L)
+  testthat::expect_equal(res_dom$overall$n_classified_unknown, 2L)
+
+  # Value-only schema (no `share` column) reports 0 shares-only rows.
+  val_only <- tibble::tibble(
+    level_polity_code = c("ESP-ES111", "ESP-ES112"),
+    year = c(2000L, 2001L),
+    source = c("admin-stats-spain-provinces", "admin-stats-spain-provinces"),
+    value = c(100, NA_real_)
+  )
+  res_val <- whep::diagnose_admin_treatment(val_only)
+  assert_atd_conserved(res_val)
+  testthat::expect_equal(res_val$overall$polity_key_col, "level_polity_code")
+  testthat::expect_equal(res_val$overall$n_units, 2L)
+  testthat::expect_equal(res_val$overall$n_rows_shares_only, 0L)
+
+  # All present polity & unit columns all-NA keep first present column name and 0 counts.
+  all_na_keys <- tibble::tibble(
+    polity_code = c(NA_character_, NA_character_),
+    area_code = c(NA_integer_, NA_integer_),
+    source_native_id = c(NA_character_, NA_character_),
+    source_native_unit_id = c(NA_character_, NA_character_),
+    year = c(NA, NA),
+    source = c(NA, NA),
+    treatment_value = c(NA, NA)
+  )
+  res_na <- whep::diagnose_admin_treatment(all_na_keys)
+  assert_atd_conserved(res_na)
+  testthat::expect_equal(res_na$overall$polity_key_col, "polity_code")
+  testthat::expect_equal(res_na$overall$n_polities, 0L)
+  testthat::expect_equal(res_na$overall$n_units, 0L)
+  testthat::expect_equal(res_na$overall$n_sources, 0L)
+  testthat::expect_true(is.na(res_na$by_polity$sources))
+})
+
+testthat::test_that("domain-specific and all-domain overrides compose cleanly", {
+  # User supplies BOTH (CUSTOM, "all") and (CUSTOM, "crop") plus a crop-only
+  # override on default-all admin-stats-japan.
+  df <- tibble::tribble(
+    ~polity_code,    ~year, ~source,             ~species_group, ~tier,
+    "JPN-1952-2025", 2000L, "admin-stats-japan", NA_character_,  2L,
+    "JPN-1952-2025", 2001L, "admin-stats-japan", "cattle_dairy", 3L,
+    "ESP-1800-2025", 2000L, "CUSTOM_SRC",        NA_character_,  3L,
+    "ESP-1800-2025", 2001L, "CUSTOM_SRC",        "pigs",         3L
+  )
+  rules <- tibble::tribble(
+    ~source,             ~domain, ~treatment_class, ~rule_basis,
+    "CUSTOM_SRC",        "all",   "observed",       NA_character_,
+    "CUSTOM_SRC",        "crop",  "reconstructed",  "Crop slice reconstructed",
+    "admin-stats-japan", "crop",  "reconstructed",  "Japan crop test override"
+  )
+
+  res <- whep::diagnose_admin_treatment(df, rules = rules)
+  assert_atd_conserved(res)
+
+  # Japan crop -> reconstructed (override), Japan livestock -> observed (default all).
+  # CUSTOM crop -> reconstructed (specific), CUSTOM livestock -> observed (user all).
+  testthat::expect_equal(res$overall$n_classified_observed, 2L)
+  testthat::expect_equal(res$overall$n_classified_reconstructed, 2L)
+  testthat::expect_equal(res$overall$n_classified_unknown, 0L)
+
+  # Effective rules retain default (admin-stats-japan, all) alongside user crop override.
+  jpn_rules <- dplyr::filter(res$rules, .data$source == "admin-stats-japan")
+  testthat::expect_equal(nrow(jpn_rules), 2L)
+  testthat::expect_setequal(jpn_rules$domain, c("all", "crop"))
+
+  # by_source tier takes minimum non-NA tier; by_polity collapses sources alphabetically.
+  jpn_src <- dplyr::filter(res$by_source, .data$source == "admin-stats-japan")
+  testthat::expect_equal(jpn_src$tier, 2L)
+
+  # Proportions sum strictly to 1 and stamp buckets conserve across by_source/by_polity.
+  testthat::expect_equal(
+    res$overall$prop_classified_observed +
+      res$overall$prop_classified_reconstructed +
+      res$overall$prop_classified_unknown,
+    1,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    sum(res$by_source$prop_total_rows),
+    1,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    sum(res$by_polity$prop_total_rows),
+    1,
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("by_polity source collapsing, populated invalid stamps, and remaining error arms", {
+  df <- tibble::tribble(
+    ~polity_code,    ~year, ~source,                        ~treatment_value,
+    "FRA-1919-2025", 2000L, "Eurostat_apro_cpshr",          "observed",
+    "FRA-1919-2025", 2001L, "admin-stats-france-livestock", "bogus_stamp"
+  )
+  res <- whep::diagnose_admin_treatment(df)
+  assert_atd_conserved(res)
+
+  # Zero NA stamps -> status "populated" even when an invalid stamp is present.
+  testthat::expect_equal(res$overall$treatment_status, "populated")
+  testthat::expect_equal(res$overall$n_stamped_invalid, 1L)
+  testthat::expect_equal(res$overall$prop_stamped_non_na, 1)
+  testthat::expect_equal(
+    res$by_polity$sources,
+    "Eurostat_apro_cpshr; admin-stats-france-livestock"
+  )
+  testthat::expect_equal(res$by_polity$n_sources, 2L)
+  testthat::expect_equal(res$by_polity$n_years, 2L)
+
+  # Full reconciliation conservation across by_source and by_polity.
+  testthat::expect_equal(
+    as.integer(sum(res$by_source$n_stamp_agrees)),
+    res$overall$n_stamp_agrees
+  )
+  testthat::expect_equal(
+    as.integer(sum(res$by_polity$n_stamp_agrees)),
+    res$overall$n_stamp_agrees
+  )
+  testthat::expect_equal(
+    as.integer(sum(res$by_polity$n_stamped_invalid)),
+    res$overall$n_stamped_invalid
+  )
+
+  # Additional validation error arms.
+  testthat::expect_error(
+    whep::diagnose_admin_treatment(df, use_value_flags = c(TRUE, FALSE)),
+    class = "whep_error_admin_treat_arg"
+  )
+  testthat::expect_error(
+    whep::diagnose_admin_treatment(tibble::tibble(source = "a")),
+    class = "whep_error_admin_treat_schema"
+  )
+  testthat::expect_error(
+    whep::diagnose_admin_treatment(
+      df,
+      rules = tibble::tibble(treatment_class = "observed")
+    ),
+    class = "whep_error_admin_treat_rules"
+  )
+  testthat::expect_error(
+    whep::diagnose_admin_treatment(
+      df,
+      rules = tibble::tibble(source = "   ", treatment_class = "observed")
+    ),
+    class = "whep_error_admin_treat_rules"
+  )
+  testthat::expect_error(
+    whep::diagnose_admin_treatment(
+      df,
+      rules = tibble::tibble(
+        source = NA_character_,
+        treatment_class = "observed"
+      )
+    ),
+    class = "whep_error_admin_treat_rules"
+  )
+  testthat::expect_error(
+    whep::diagnose_admin_treatment(
+      df,
+      rules = tibble::tibble(source = "x", treatment_class = NA_character_)
+    ),
+    class = "whep_error_admin_treat_rules"
+  )
+  testthat::expect_error(
+    whep::diagnose_admin_treatment(
+      df,
+      rules = tibble::tibble(
+        source = "x",
+        domain = NA_character_,
+        treatment_class = "observed"
+      )
+    ),
+    class = "whep_error_admin_treat_rules"
+  )
+})
