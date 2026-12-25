@@ -175,15 +175,15 @@ diagnose_tobacco_manufacturing <- function(
   }
 
   agg <- .tobacco_diag_aggregate(tob_dt, leaf_ratio = leaf_ratio)
-  reported <- agg[agg$manuf_production > 0, , drop = FALSE]
+  reported <- agg[which(agg$manuf_production > 0), , drop = FALSE]
   unreported <- agg[
-    agg$manuf_production <= 0 & agg$manuf_net_outflow > 0,
+    which(agg$manuf_production <= 0 & agg$manuf_net_outflow > 0),
     ,
     drop = FALSE
   ]
   out <- if (include_unreported) {
     agg[
-      agg$manuf_production > 0 | agg$manuf_net_outflow > 0,
+      which(agg$manuf_production > 0 | agg$manuf_net_outflow > 0),
       ,
       drop = FALSE
     ]
@@ -370,7 +370,7 @@ diagnose_tobacco_manufacturing <- function(
 
   manuf_net_outflow <- (raw[["manuf_export"]] + raw[["manuf_other_uses"]]) -
     raw[["manuf_import"]]
-  implied_leaf <- raw[["manuf_production"]] * leaf_ratio
+  implied_leaf <- pmax(raw[["manuf_production"]], 0) * leaf_ratio
   leaf_pos <- pmax(raw[["leaf_other_uses"]], 0)
   deducted <- pmin(leaf_pos, implied_leaf)
   uncovered <- pmax(implied_leaf - leaf_pos, 0)
@@ -498,46 +498,94 @@ diagnose_tobacco_manufacturing <- function(
 
   if (length(manuf_idx) > 0L) {
     yr_col <- cbs_new[["year"]]
-    m_dt <- data.table::setDT(list(
-      polity_code = pol_vec[manuf_idx],
-      year = yr_col[manuf_idx],
-      value = as.double(cbs_new[["value"]][manuf_idx])
-    ))
-    m_agg <- m_dt[,
-      lapply(.SD, sum, na.rm = TRUE),
-      by = c("polity_code", "year"),
-      .SDcols = "value"
+    manuf_idx <- manuf_idx[
+      !is.na(pol_vec[manuf_idx]) & !is.na(yr_col[manuf_idx])
     ]
-    l_keys <- data.table::setDT(list(
-      polity_code = pol_vec[leaf_idx],
-      year = yr_col[leaf_idx]
-    ))
-    m_pos <- m_agg[l_keys, on = c("polity_code", "year"), which = TRUE]
-    manuf_v <- m_agg[["value"]][m_pos] * leaf_ratio
-    manuf_v[is.na(manuf_v)] <- 0
-    pos <- manuf_v > 0
-    if (any(pos)) {
-      tail_start <- nrow(out) - length(leaf_idx) + 1L
-      upd_rows <- tail_start - 1L + which(pos)
-      if (!is.double(out[["value"]])) {
-        data.table::set(out, j = "value", value = as.double(out[["value"]]))
-      }
-      old_v <- as.double(cbs_new[["value"]][leaf_idx[pos]])
-      data.table::set(
-        out,
-        i = upd_rows,
-        j = "value",
-        value = pmax(old_v - manuf_v[pos], 0)
-      )
-      if ("fao_flag" %in% names(out)) {
-        data.table::set(
-          out,
-          i = upd_rows,
-          j = "fao_flag",
-          value = NA_character_
-        )
+    if (length(manuf_idx) > 0L) {
+      m_dt <- data.table::setDT(list(
+        polity_code = pol_vec[manuf_idx],
+        year = yr_col[manuf_idx],
+        value = as.double(cbs_new[["value"]][manuf_idx])
+      ))
+      m_agg <- m_dt[,
+        lapply(.SD, sum, na.rm = TRUE),
+        by = c("polity_code", "year"),
+        .SDcols = "value"
+      ]
+      l_pol <- pol_vec[leaf_idx]
+      l_yr <- yr_col[leaf_idx]
+      l_val <- as.double(cbs_new[["value"]][leaf_idx])
+      valid_l <- !is.na(l_pol) & !is.na(l_yr) & !is.na(l_val) & l_val > 0
+      if (any(valid_l)) {
+        cand_l <- which(valid_l)
+        l_keys <- data.table::setDT(list(
+          polity_code = l_pol[cand_l],
+          year = l_yr[cand_l]
+        ))
+        m_pos <- m_agg[l_keys, on = c("polity_code", "year"), which = TRUE]
+        manuf_v <- m_agg[["value"]][m_pos] * leaf_ratio
+        manuf_v[is.na(manuf_v)] <- 0
+        pos <- manuf_v > 0
+        if (any(pos)) {
+          hit_l <- cand_l[pos]
+          new_v <- .tobacco_deduct_leaf(
+            l_pol[hit_l],
+            l_yr[hit_l],
+            l_val[hit_l],
+            manuf_v[pos]
+          )
+          tail_start <- nrow(out) - length(leaf_idx) + 1L
+          upd_rows <- tail_start - 1L + hit_l
+          if (!is.double(out[["value"]])) {
+            data.table::set(out, j = "value", value = as.double(out[["value"]]))
+          }
+          data.table::set(out, i = upd_rows, j = "value", value = new_v)
+          if ("fao_flag" %in% names(out)) {
+            data.table::set(
+              out,
+              i = upd_rows,
+              j = "fao_flag",
+              value = NA_character_
+            )
+          }
+        }
       }
     }
   }
   whep_carry_access(out, cbs_new)
+}
+
+# Allocate per-(polity_code, year) leaf deduction across positive 826
+# other_uses rows so duplicate rows conserve total deducted mass.
+.tobacco_deduct_leaf <- function(pol, yr, old_v, req_v) {
+  key_dt <- data.table::setDT(list(polity_code = pol, year = yr))
+  is_dup <- duplicated(key_dt) | duplicated(key_dt, fromLast = TRUE)
+  new_v <- pmax(old_v - req_v, 0)
+  if (!any(is_dup)) {
+    return(new_v)
+  }
+  dup_i <- which(is_dup)
+  dup_dt <- data.table::setDT(list(
+    polity_code = pol[dup_i],
+    year = yr[dup_i],
+    value = old_v[dup_i]
+  ))
+  tot_dt <- dup_dt[,
+    lapply(.SD, sum),
+    by = c("polity_code", "year"),
+    .SDcols = "value"
+  ]
+  tot_pos <- tot_dt[dup_dt, on = c("polity_code", "year"), which = TRUE]
+  tot_v <- tot_dt[["value"]][tot_pos]
+  ded_v <- pmin(tot_v, req_v[dup_i])
+  new_v[dup_i] <- data.table::fifelse(
+    req_v[dup_i] >= tot_v,
+    0,
+    data.table::fifelse(
+      is.finite(tot_v),
+      pmax(old_v[dup_i] - ded_v * (old_v[dup_i] / tot_v), 0),
+      old_v[dup_i]
+    )
+  )
+  new_v
 }

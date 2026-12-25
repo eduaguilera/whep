@@ -1991,3 +1991,295 @@ testthat::test_that("supply-use private helpers handle edge cases, fallbacks, an
   miss <- whep:::.match_item_pairs(99L, 99L, map_dup)
   testthat::expect_identical(miss$idx, integer())
 })
+
+testthat::test_that(".build_slaughtering early returns emit full 7-col schema and carry provenance (Bug 9)", {
+  expected_cols <- c(
+    "year",
+    "polity_code",
+    "proc_cbs_code",
+    "item_cbs_code",
+    "value",
+    "type",
+    "proc_group"
+  )
+  cbs_res <- whep::whep_carry_access(tibble::tibble(
+    year = 2000L,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 1L,
+    processing = 10,
+    data_access = "restricted"
+  ))
+  pp_res <- whep::whep_carry_access(tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    item_prod_code = integer(),
+    item_cbs_code = integer(),
+    live_anim_code = integer(),
+    unit = character(),
+    value = double(),
+    data_access = character()
+  ))
+  attr(pp_res, "whep_access") <- "restricted"
+  class(pp_res) <- unique(c("whep_restricted_tbl", class(pp_res)))
+
+  sl_empty_items <- whep:::.build_slaughtering(
+    tibble::tibble(live_anim_code = integer()),
+    tibble::tibble(item_cbs_code = 50L),
+    cbs_res,
+    pp_res
+  )
+  testthat::expect_identical(nrow(sl_empty_items), 0L)
+  testthat::expect_named(sl_empty_items, expected_cols)
+  testthat::expect_identical(
+    whep::whep_data_access(sl_empty_items),
+    "restricted"
+  )
+
+  sl_missing_cbs <- whep:::.build_slaughtering(
+    tibble::tibble(live_anim_code = 1L),
+    tibble::tibble(item_cbs_code = 50L),
+    NULL,
+    pp_res
+  )
+  testthat::expect_identical(nrow(sl_missing_cbs), 0L)
+  testthat::expect_named(sl_missing_cbs, expected_cols)
+  testthat::expect_identical(
+    whep::whep_data_access(sl_missing_cbs),
+    "restricted"
+  )
+})
+
+testthat::test_that(".build_husbandry and supply-use sub-builders propagate restricted provenance (Bug 10)", {
+  pp_res <- whep::whep_carry_access(tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit,    ~value, ~data_access,
+    2000L, "ESP-1800-2025", 1L,              866L,           NA_integer_,     "heads",  100,    "restricted",
+    2000L, "ESP-1800-2025", 2L,              2848L,          866L,            "tonnes", 20,     "restricted",
+    2000L, "ESP-1800-2025", 15L,             2511L,          NA_integer_,     "tonnes", 80,     "restricted",
+    2000L, "ESP-1800-2025", 15L,             2511L,          NA_integer_,     "ha",     40,     "restricted",
+    2000L, "ESP-1800-2025", 1096L,           1096L,          NA_integer_,     "LU",     10,     "restricted"
+  ))
+  fi_pub <- tibble::tibble(
+    year = 2000L,
+    polity_code = "ESP-1800-2025",
+    live_anim_code = 866L,
+    item_cbs_code = 50L,
+    supply = 20
+  )
+  husb <- whep:::.build_husbandry(
+    tibble::tibble(live_anim_code = 866L),
+    fi_pub,
+    pp_res
+  )
+  testthat::expect_identical(whep::whep_data_access(husb), "restricted")
+
+  # Duplicate-key paths in livestock/draught builders preserve provenance.
+  dup_h <- tibble::tibble(live_anim_code = c(866L, 866L))
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.build_livestock_supply(pp_res, dup_h)),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.build_livestock_prods_supply(pp_res, dup_h)),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.build_animal_draught_supply(
+      pp_res,
+      tibble::tibble(live_anim_code = c(1096L, 1096L)),
+      4000L
+    )),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.build_animal_draught_supply(
+      pp_res,
+      tibble::tibble(live_anim_code = integer()),
+      4000L
+    )),
+    "restricted"
+  )
+
+  # Crop production sub-builders and early returns preserve provenance.
+  crop_items <- tibble::tibble(item_prod_code = 15L)
+  res_res <- whep::whep_carry_access(tibble::tibble(
+    year = 2000L,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code_crop = 2511L,
+    item_cbs_code_residue = 3101L,
+    value = 30,
+    data_access = "restricted"
+  ))
+  pp_pub <- dplyr::select(
+    tibble::as_tibble(as.list(pp_res)),
+    -"data_access"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(
+      suppressWarnings(
+        whep:::.build_supply_crop_production(crop_items, pp_pub, res_res)
+      )
+    ),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.build_supply_crop_product(
+      crop_items,
+      pp_res
+    )),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.build_crop_area_processes(
+      crop_items,
+      pp_res
+    )),
+    "restricted"
+  )
+  cbs_res <- whep::whep_carry_access(tibble::tibble(
+    year = 2000L,
+    polity_code = "ESP-1800-2025",
+    item_cbs_code = 2511L,
+    seed = 5,
+    data_access = "restricted"
+  ))
+  ci_pub <- tibble::tibble(
+    year = 2000L,
+    polity_code = "ESP-1800-2025",
+    proc_cbs_code = 2511L,
+    item_cbs_code = 2511L,
+    supply_value = 80
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.build_use_crop_production(ci_pub, cbs_res)),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(
+      whep:::.build_use_crop_production(ci_pub[0L, ], cbs_res)
+    ),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(whep:::.build_use_crop_draught(
+      crop_items,
+      pp_res,
+      tibble::tibble(live_anim_code = integer()),
+      4000L
+    )),
+    "restricted"
+  )
+})
+
+testthat::test_that(".build_use_crop_production clamps non-finite and negative supply weights (Bug 11)", {
+  # Bug 11a: Inf supply_value must not turn seed use into 0.
+  u_inf1 <- whep:::.build_use_crop_production(
+    tibble::tibble(
+      year = 2000L,
+      polity_code = "ESP-1800-2025",
+      proc_cbs_code = 2511L,
+      item_cbs_code = 2511L,
+      supply_value = Inf
+    ),
+    tibble::tibble(
+      year = 2000L,
+      polity_code = "ESP-1800-2025",
+      item_cbs_code = 2511L,
+      seed = 50
+    )
+  )
+  testthat::expect_equal(u_inf1$value, 50)
+
+  u_inf2 <- whep:::.build_use_crop_production(
+    tibble::tibble(
+      year = c(2000L, 2000L),
+      polity_code = "ESP-1800-2025",
+      proc_cbs_code = c(100L, 200L),
+      item_cbs_code = 2570L,
+      supply_value = c(Inf, 30)
+    ),
+    tibble::tibble(
+      year = 2000L,
+      polity_code = "ESP-1800-2025",
+      item_cbs_code = 2570L,
+      seed = 50
+    )
+  )
+  testthat::expect_equal(u_inf2$value, c(0, 50))
+  testthat::expect_equal(sum(u_inf2$value), 50)
+
+  # Bug 11b: mixed-sign supply_value must not emit negative or >100% seed shares.
+  u_mix <- whep:::.build_use_crop_production(
+    tibble::tibble(
+      year = c(2000L, 2000L),
+      polity_code = "ESP-1800-2025",
+      proc_cbs_code = c(100L, 200L),
+      item_cbs_code = 2570L,
+      supply_value = c(-10, 30)
+    ),
+    tibble::tibble(
+      year = 2000L,
+      polity_code = "ESP-1800-2025",
+      item_cbs_code = 2570L,
+      seed = 100
+    )
+  )
+  testthat::expect_true(all(u_mix$value >= 0))
+  testthat::expect_equal(u_mix$value, c(0, 100))
+  testthat::expect_equal(sum(u_mix$value), 100)
+})
+
+testthat::test_that("animal draught supply and crop draught use filter NA LU consistently (Bug 12)", {
+  draft_items <- tibble::tibble(live_anim_code = c(1096L, 946L))
+  crop_items <- tibble::tibble(item_prod_code = 15L)
+
+  # All-NA draft animal LU produces zero supply rows and zero use rows.
+  pp_na <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit, ~value,
+    2000L, "ESP-1800-2025", 1096L,           1096L,          NA_integer_,     "LU",  NA_real_,
+    2000L, "ESP-1800-2025", 15L,             2511L,          NA_integer_,     "ha",  100
+  )
+  sup_na <- whep:::.build_animal_draught_supply(pp_na, draft_items, 4000L)
+  use_na <- whep:::.build_use_crop_draught(
+    crop_items,
+    pp_na,
+    draft_items,
+    4000L
+  )
+  testthat::expect_identical(nrow(sup_na), 0L)
+  testthat::expect_identical(nrow(use_na), 0L)
+
+  # Explicit NA-only animal_draught_supply passed to .build_use_crop_draught()
+  # also emits 0 rows rather than a phantom 0 use row.
+  use_direct_na <- whep:::.build_use_crop_draught(
+    crop_items,
+    pp_na,
+    draft_items,
+    4000L,
+    animal_draught_supply = tibble::tibble(
+      year = 2000L,
+      polity_code = "ESP-1800-2025",
+      proc_cbs_code = 1096L,
+      item_cbs_code = 4000L,
+      value = NA_real_
+    )
+  )
+  testthat::expect_identical(nrow(use_direct_na), 0L)
+
+  # Mixed NA + finite draft animals conserve total draught energy exactly.
+  pp_mix <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~live_anim_code, ~unit, ~value,
+    2000L, "ESP-1800-2025", 1096L,           1096L,          NA_integer_,     "LU",  NA_real_,
+    2000L, "ESP-1800-2025", 946L,            946L,           NA_integer_,     "LU",  10,
+    2000L, "ESP-1800-2025", 15L,             2511L,          NA_integer_,     "ha",  100
+  )
+  sup_mix <- whep:::.build_animal_draught_supply(pp_mix, draft_items, 4000L)
+  use_mix <- whep:::.build_use_crop_draught(
+    crop_items,
+    pp_mix,
+    draft_items,
+    4000L
+  )
+  testthat::expect_identical(nrow(sup_mix), 1L)
+  testthat::expect_false(anyNA(sup_mix$value))
+  testthat::expect_equal(sum(use_mix$value), sum(sup_mix$value))
+})
