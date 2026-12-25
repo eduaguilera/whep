@@ -647,7 +647,11 @@ plot_national_trade_flows_raw <- function(trade_flows = NULL) {
       values_from = value_n,
       values_fill = 0
     ) |>
-    dplyr::rename(year = Year, item = Item, export = Export, import = Import)
+    ensure_columns(
+      tibble::tibble(Export = double(), Import = double()),
+      defaults = list(Export = 0, Import = 0)
+    ) |>
+    dplyr::select(year = Year, item = Item, export = Export, import = Import)
 }
 
 .prepare_raw_excel_trade_n <- function(

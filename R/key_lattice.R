@@ -387,10 +387,22 @@ check_keys_complete <- function(
 # The zero-row gap tibble, carrying the same columns and types a real gap
 # would, so a caller can bind or join against it without a special case.
 .lattice_no_gaps <- function(data, wanted, by_cols) {
-  out <- dplyr::bind_cols(
-    data[0L, by_cols, drop = FALSE],
-    wanted[0L, , drop = FALSE]
+  by_empty <- stats::setNames(
+    lapply(
+      by_cols,
+      function(col) vctrs::vec_slice(.subset2(data, col), integer())
+    ),
+    by_cols
   )
+  want_cols <- names(wanted)
+  want_empty <- stats::setNames(
+    lapply(
+      want_cols,
+      function(col) vctrs::vec_slice(.subset2(wanted, col), integer())
+    ),
+    want_cols
+  )
+  out <- tibble::new_tibble(c(by_empty, want_empty), nrow = 0L)
   whep_carry_access(out, data, wanted)
 }
 
@@ -416,27 +428,28 @@ check_keys_complete <- function(
   }
 
   in_w <- .lattice_mark_in_wanted(obs_dt, wanted_dt, key_cols)
-  data.table::set(obs_dt, j = ".kl_in_w", value = in_w)
-  counts <- obs_dt[, .(n_keys = sum(.kl_in_w)), by = by_cols]
-  data.table::set(obs_dt, j = ".kl_in_w", value = NULL)
+  flag_col <- utils::tail(make.unique(c(names(obs_dt), ".kl_in_w")), 1L)
+  data.table::set(obs_dt, j = flag_col, value = in_w)
+  counts <- obs_dt[, lapply(.SD, sum), by = by_cols, .SDcols = flag_col]
+  data.table::set(obs_dt, j = flag_col, value = NULL)
 
   n_wanted <- nrow(wanted_dt)
-  inc <- counts[n_keys < n_wanted]
-  if (nrow(inc) == 0L) {
+  inc_idx <- which(counts[[flag_col]] < n_wanted)
+  if (length(inc_idx) == 0L) {
     return(.lattice_no_gaps(observed, wanted, by_cols))
   }
-  present <- sum(as.numeric(inc[["n_keys"]]))
-  n_gaps <- as.numeric(nrow(inc)) * as.numeric(n_wanted) - present
+  present <- sum(as.numeric(counts[[flag_col]][inc_idx]))
+  n_g <- length(inc_idx)
+  n_gaps <- as.numeric(n_g) * as.numeric(n_wanted) - present
   if (n_gaps > max_gaps) {
     .lattice_abort_max_gaps(n_gaps, max_gaps)
   }
 
-  n_g <- nrow(inc)
-  idx_g <- rep(seq_len(n_g), each = n_wanted)
+  idx_g <- rep(inc_idx, each = n_wanted)
   idx_w <- rep(seq_len(n_wanted), times = n_g)
   full_cols <- c(
     stats::setNames(
-      lapply(by_cols, function(col) inc[[col]][idx_g]),
+      lapply(by_cols, function(col) counts[[col]][idx_g]),
       by_cols
     ),
     stats::setNames(
@@ -487,7 +500,7 @@ check_keys_complete <- function(
     dt <- unique(dt)
     return(.lattice_dt_to_tibble(dt))
   }
-  dplyr::distinct(data[cols])
+  dplyr::distinct(tibble::new_tibble(col_list, nrow = nrow(data)))
 }
 
 # Stage 3: enumerate the gaps, expanding the lattice for the incomplete groups
@@ -518,19 +531,24 @@ check_keys_complete <- function(
 # groups with zero in-lattice keys visible, and gives the exact gap count
 # before any cross-join is allocated.
 .lattice_incomplete_groups <- function(observed, wanted, by_cols, key_cols) {
+  count_col <- utils::tail(make.unique(c(by_cols, "n_keys")), 1L)
   counts <- observed |>
     dplyr::semi_join(wanted, by = key_cols) |>
-    dplyr::count(dplyr::pick(dplyr::all_of(by_cols)), name = "n_keys")
+    dplyr::count(dplyr::pick(dplyr::all_of(by_cols)), name = count_col)
   n_wanted <- nrow(wanted)
   complete <- counts |>
-    dplyr::filter(.data$n_keys == n_wanted) |>
+    dplyr::filter(.data[[count_col]] == n_wanted) |>
     dplyr::select(dplyr::all_of(by_cols))
   groups <- dplyr::anti_join(
-    dplyr::distinct(observed[by_cols]),
+    dplyr::distinct(tibble::new_tibble(
+      .subset(observed, by_cols),
+      nrow = nrow(observed)
+    )),
     complete,
     by = by_cols
   )
-  present <- sum(as.numeric(counts$n_keys[counts$n_keys < n_wanted]))
+  cnt <- counts[[count_col]]
+  present <- sum(as.numeric(cnt[cnt < n_wanted]))
   n_gaps <- as.numeric(nrow(groups)) * as.numeric(n_wanted) - present
   list(groups = groups, n_gaps = n_gaps)
 }

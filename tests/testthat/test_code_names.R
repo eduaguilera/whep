@@ -680,3 +680,74 @@ testthat::test_that("prefix scan, column collisions, reverse lookups, and attrs 
     whep::add_item_cbs_code(tibble::tibble(other = "x"))
   )
 })
+
+testthat::test_that("add_area_name handles 0-row, all-NA, and digit-string character area_code", {
+  tag <- tibble::tibble(data_access = "restricted")
+
+  # 0-row character area_code (e.g. filtered ISO3 table).
+  empty_chr <- tibble::tibble(area_code = character())
+  attr(empty_chr, "custom_tag") <- "keep_empty"
+  r_empty <- whep::whep_carry_access(empty_chr, tag)
+  out_empty <- whep::add_area_name(r_empty)
+  testthat::expect_equal(nrow(out_empty), 0L)
+  testthat::expect_named(out_empty, c("area_code", "area_name"))
+  testthat::expect_type(out_empty$area_code, "character")
+  testthat::expect_type(out_empty$area_name, "character")
+  testthat::expect_identical(attr(out_empty, "custom_tag"), "keep_empty")
+  testthat::expect_identical(whep::whep_data_access(out_empty), "restricted")
+
+  # All-NA character area_code.
+  na_chr <- tibble::tibble(area_code = c(NA_character_, NA_character_))
+  attr(na_chr, "custom_tag") <- "keep_na"
+  r_na <- whep::whep_carry_access(na_chr, tag)
+  out_na <- whep::add_area_name(r_na)
+  testthat::expect_equal(nrow(out_na), 2L)
+  testthat::expect_identical(out_na$area_code, c(NA_character_, NA_character_))
+  testthat::expect_identical(out_na$area_name, c(NA_character_, NA_character_))
+  testthat::expect_identical(attr(out_na, "custom_tag"), "keep_na")
+  testthat::expect_identical(whep::whep_data_access(out_na), "restricted")
+
+  # Digit-string character area_code resolves numeric FAOSTAT codes cleanly
+  # without warning on large digit strings and preserves character key type.
+  dig_chr <- tibble::tibble(
+    area_code = c("1", "2", "4444", "999999999999999", NA_character_)
+  )
+  attr(dig_chr, "custom_tag") <- "keep_dig"
+  r_dig <- whep::whep_carry_access(dig_chr, tag)
+  out_dig <- testthat::expect_no_warning(whep::add_area_name(r_dig))
+  testthat::expect_type(out_dig$area_code, "character")
+  testthat::expect_identical(
+    out_dig$area_name,
+    c("Armenia", "Afghanistan", NA_character_, NA_character_, NA_character_)
+  )
+  testthat::expect_identical(attr(out_dig, "custom_tag"), "keep_dig")
+  testthat::expect_identical(whep::whep_data_access(out_dig), "restricted")
+
+  # Pre-existing area_name column triggers dplyr::left_join fallback cleanly.
+  coll_empty <- whep::add_area_name(
+    tibble::tibble(area_code = character(), area_name = character())
+  )
+  testthat::expect_equal(nrow(coll_empty), 0L)
+  testthat::expect_true(
+    all(c("area_name.x", "area_name.y") %in% names(coll_empty))
+  )
+
+  coll_na <- whep::add_area_name(
+    tibble::tibble(area_code = NA_character_, area_name = "old")
+  )
+  testthat::expect_identical(coll_na$area_name.x, "old")
+  testthat::expect_identical(coll_na$area_name.y, NA_character_)
+
+  coll_dig <- whep::add_area_name(
+    tibble::tibble(area_code = c("1", "2"), area_name = c("old1", "old2"))
+  )
+  testthat::expect_identical(coll_dig$area_name.x, c("old1", "old2"))
+  testthat::expect_identical(coll_dig$area_name.y, c("Armenia", "Afghanistan"))
+
+  # data.table with digit-string character area_code stays immutable.
+  dt_dig <- data.table::data.table(area_code = c("2", "1"))
+  snap_dig <- serialize(dt_dig, NULL)
+  out_dt <- whep::add_area_name(dt_dig)
+  testthat::expect_identical(serialize(dt_dig, NULL), snap_dig)
+  testthat::expect_identical(out_dt$area_name, c("Afghanistan", "Armenia"))
+})

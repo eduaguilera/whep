@@ -831,3 +831,146 @@ testthat::test_that("key_lattice_gaps and check_keys_complete validate boundarie
     "single non-negative"
   )
 })
+
+testthat::test_that("key_lattice_gaps handles complete data.table inputs without mutating caller", {
+  dt_full <- data.table::data.table(
+    year = rep(c(2000L, 2001L), each = 12L),
+    month = rep(1:12, times = 2L)
+  )
+  data.table::setkeyv(dt_full, c("year", "month"))
+  snap_full <- serialize(dt_full, NULL)
+
+  gaps_grp <- whep::key_lattice_gaps(dt_full, list(month = 1:12), .by = "year")
+  testthat::expect_s3_class(gaps_grp, "tbl_df")
+  testthat::expect_false(data.table::is.data.table(gaps_grp))
+  testthat::expect_equal(nrow(gaps_grp), 0L)
+  testthat::expect_named(gaps_grp, c("year", "month"))
+  testthat::expect_type(gaps_grp$year, "integer")
+  testthat::expect_type(gaps_grp$month, "integer")
+  testthat::expect_null(attr(gaps_grp, ".internal.selfref"))
+  testthat::expect_null(attr(gaps_grp, "sorted"))
+  testthat::expect_null(attr(gaps_grp, "index"))
+  testthat::expect_identical(serialize(dt_full, NULL), snap_full)
+
+  # Complete ungrouped data.table also hits .lattice_no_gaps().
+  dt_ung <- data.table::data.table(month = 1:12)
+  gaps_ung <- whep::key_lattice_gaps(dt_ung, list(month = 1:12))
+  testthat::expect_s3_class(gaps_ung, "tbl_df")
+  testthat::expect_equal(nrow(gaps_ung), 0L)
+  testthat::expect_named(gaps_ung, "month")
+  testthat::expect_null(attr(gaps_ung, ".internal.selfref"))
+
+  # Restricted provenance propagates from a restricted data.table.
+  tag <- tibble::tibble(data_access = "restricted")
+  r_dt <- whep::whep_carry_access(data.table::copy(dt_full), tag)
+  r_gaps <- whep::key_lattice_gaps(r_dt, list(month = 1:12), .by = "year")
+  testthat::expect_identical(whep::whep_data_access(r_gaps), "restricted")
+  testthat::expect_true(inherits(r_gaps, "whep_restricted_tbl"))
+  testthat::expect_null(attr(r_gaps, ".internal.selfref"))
+})
+
+testthat::test_that("key_lattice_gaps handles data.table inputs with factor and POSIXct columns", {
+  dt_fac <- data.table::data.table(
+    year = factor(c("2000", "2000", "2000", "2001", "2001")),
+    qtr = factor(c("Q1", "Q2", "Q3", "Q1", "Q1"))
+  )
+  snap_fac <- serialize(dt_fac, NULL)
+
+  gaps_inc <- whep::key_lattice_gaps(
+    dt_fac,
+    list(qtr = factor(c("Q1", "Q2"))),
+    .by = "year"
+  )
+  testthat::expect_s3_class(gaps_inc, "tbl_df")
+  testthat::expect_false(data.table::is.data.table(gaps_inc))
+  testthat::expect_equal(nrow(gaps_inc), 1L)
+  testthat::expect_equal(as.character(gaps_inc$year), "2001")
+  testthat::expect_equal(as.character(gaps_inc$qtr), "Q2")
+  testthat::expect_null(attr(gaps_inc, ".internal.selfref"))
+  testthat::expect_identical(serialize(dt_fac, NULL), snap_fac)
+
+  # Complete grouped factor data.table with surplus key reaches dplyr path too.
+  dt_fac_full <- data.table::data.table(
+    year = factor(c("2000", "2000", "2000")),
+    qtr = factor(c("Q1", "Q2", "Q3"))
+  )
+  gaps_full <- whep::key_lattice_gaps(
+    dt_fac_full,
+    list(qtr = factor(c("Q1", "Q2"))),
+    .by = "year"
+  )
+  testthat::expect_s3_class(gaps_full, "tbl_df")
+  testthat::expect_equal(nrow(gaps_full), 0L)
+  testthat::expect_named(gaps_full, c("year", "qtr"))
+  testthat::expect_identical(levels(gaps_full$year), levels(dt_fac_full$year))
+
+  # POSIXct column in a data.table preserves timezone and immutability.
+  ts <- as.POSIXct(
+    c("2020-01-01 00:00:00", "2020-01-02 00:00:00", "2020-01-03 00:00:00"),
+    tz = "UTC"
+  )
+  dt_ts <- data.table::data.table(g = "a", stamp = ts[c(1L, 3L)])
+  snap_ts <- serialize(dt_ts, NULL)
+  gaps_ts <- whep::key_lattice_gaps(dt_ts, list(stamp = ts), .by = "g")
+  testthat::expect_equal(gaps_ts$stamp, ts[[2L]])
+  testthat::expect_identical(serialize(dt_ts, NULL), snap_ts)
+})
+
+testthat::test_that("key_lattice_gaps preserves user columns named .kl_in_w or n_keys", {
+  # User column named .kl_in_w in .by.
+  tbl_kl_by <- tibble::tibble(
+    .kl_in_w = c(2000L, 2000L, 2001L),
+    month = c(1L, 2L, 1L)
+  )
+  gaps_by <- whep::key_lattice_gaps(
+    tbl_kl_by,
+    list(month = 1:2),
+    .by = ".kl_in_w"
+  )
+  testthat::expect_equal(nrow(gaps_by), 1L)
+  testthat::expect_named(gaps_by, c(".kl_in_w", "month"))
+  testthat::expect_identical(gaps_by$.kl_in_w, 2001L)
+  testthat::expect_identical(gaps_by$month, 2L)
+
+  # User column named .kl_in_w in expected keys.
+  tbl_kl_key <- tibble::tibble(
+    year = c(2000L, 2000L, 2001L),
+    .kl_in_w = c(1L, 2L, 1L)
+  )
+  gaps_key <- whep::key_lattice_gaps(
+    tbl_kl_key,
+    list(.kl_in_w = 1:2),
+    .by = "year"
+  )
+  testthat::expect_equal(nrow(gaps_key), 1L)
+  testthat::expect_named(gaps_key, c("year", ".kl_in_w"))
+  testthat::expect_identical(gaps_key$year, 2001L)
+  testthat::expect_identical(gaps_key$.kl_in_w, 2L)
+
+  # User column named n_keys in .by (both data.table and dplyr fallback paths).
+  tbl_nk_dt <- tibble::tibble(
+    n_keys = c("a", "a", "b"),
+    month = c(1L, 2L, 1L)
+  )
+  gaps_nk_dt <- whep::key_lattice_gaps(
+    tbl_nk_dt,
+    list(month = 1:2),
+    .by = "n_keys"
+  )
+  testthat::expect_equal(nrow(gaps_nk_dt), 1L)
+  testthat::expect_identical(gaps_nk_dt$n_keys, "b")
+  testthat::expect_identical(gaps_nk_dt$month, 2L)
+
+  tbl_nk_fac <- tibble::tibble(
+    n_keys = factor(c("a", "a", "b")),
+    qtr = factor(c("Q1", "Q2", "Q1"))
+  )
+  gaps_nk_fac <- whep::key_lattice_gaps(
+    tbl_nk_fac,
+    list(qtr = factor(c("Q1", "Q2"))),
+    .by = "n_keys"
+  )
+  testthat::expect_equal(nrow(gaps_nk_fac), 1L)
+  testthat::expect_equal(as.character(gaps_nk_fac$n_keys), "b")
+  testthat::expect_equal(as.character(gaps_nk_fac$qtr), "Q2")
+})
