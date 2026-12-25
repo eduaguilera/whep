@@ -499,3 +499,356 @@ testthat::test_that("diagnose_head_trade_seeding preserves restricted provenance
     )
   }
 })
+
+# -- Regimes, legacy inputs, unit normalization, and matrix edge cases ---------
+
+testthat::test_that("diagnose_head_trade_seeding handles custom live codes and compute_matrices = FALSE", {
+  btd <- dplyr::bind_rows(
+    .hts_test_btd(),
+    tibble::tribble(
+      ~year, ~item_cbs_code, ~from_code,      ~to_code,        ~unit,   ~value,
+      2010L, 1171L,          "DEU-1990-2025", "ESP-1800-2025", "heads", 40000
+    )
+  )
+  cbs <- .hts_test_cbs()
+
+  # Custom live_animal_codes (with duplicates) scopes live-only summary counts.
+  res_custom <- whep::diagnose_head_trade_seeding(
+    btd,
+    cbs,
+    live_animal_codes = c(1171L, 1171L),
+    compute_matrices = FALSE
+  )
+  testthat::expect_equal(nrow(res_custom$matrix_checks), 0L)
+  testthat::expect_equal(res_custom$summary$n_groups_recovered_single_unit, 2L)
+  testthat::expect_equal(res_custom$summary$n_groups_recovered_single_live, 1L)
+  testthat::expect_equal(res_custom$summary$n_rows_recovered_single_live, 1L)
+  testthat::expect_equal(
+    res_custom$summary$n_heads_recovered_single_live,
+    40000
+  )
+  testthat::expect_equal(res_custom$summary$n_groups_recovered_target, 1L)
+  testthat::expect_true(is.na(
+    res_custom$summary$n_io_identity_fallbacks_tonnes
+  ))
+  testthat::expect_true(is.na(res_custom$summary$max_scale_invariance_diff))
+
+  # Zero CBS overlap with compute_matrices = TRUE yields 0-row matrix_checks.
+  cbs_other_yr <- dplyr::mutate(cbs, year = 2019L)
+  res_no_anc <- whep::diagnose_head_trade_seeding(
+    btd,
+    cbs_other_yr,
+    compute_matrices = TRUE
+  )
+  testthat::expect_equal(nrow(res_no_anc$matrix_checks), 0L)
+  testthat::expect_true(all(!res_no_anc$groups$in_cbs))
+  testthat::expect_true(is.na(
+    res_no_anc$summary$n_io_identity_fallbacks_tonnes
+  ))
+})
+
+testthat::test_that("diagnose_head_trade_seeding normalizes units, NAs, legacy keys, and regimes", {
+  # Lowercase "1000 heads", "1000 US$" drop, NA value -> 0, single_other_unit,
+  # and legacy area_code inputs in both raw btd and cbs.
+  raw_leg <- tibble::tribble(
+    ~year, ~area_code, ~area_code_partner, ~element, ~item_cbs_code, ~unit,        ~value,
+    2010L, 79L,        203L,               "export", 1049L,          "1000 heads", 75,
+    2010L, 79L,        68L,                "export", 1049L,          "Head",       25000,
+    2010L, 79L,        68L,                "export", 1049L,          "1000 US$",   999,
+    2010L, 79L,        203L,               "export", 1181L,          "no",         100,
+    2010L, 79L,        68L,                "export", 1181L,          "no",         NA_real_
+  )
+  cbs_leg <- tibble::tribble(
+    ~year, ~item_cbs_code, ~area_code, ~unit,   ~production, ~stock_withdrawal, ~export, ~import,
+    2010L, 1049L,          79L,        "heads", 500000,      10000,             100000,  0,
+    2010L, 1049L,          203L,       "heads", 200000,      NA_real_,          0,       75000,
+    2010L, 1049L,          68L,        "heads", 200000,      0,                 0,       25000,
+    2010L, 1181L,          79L,        "no",    500,         0,                 100,     0,
+    2010L, 1181L,          203L,       "no",    200,         0,                 0,       100
+  )
+
+  res <- whep::diagnose_head_trade_seeding(raw_leg, cbs_leg, scale_factor = 0.5)
+
+  pigs <- dplyr::filter(res$groups, .data$item_cbs_code == 1049L)
+  bees <- dplyr::filter(res$groups, .data$item_cbs_code == 1181L)
+  testthat::expect_identical(pigs$unit_regime, "heads_only")
+  testthat::expect_equal(pigs$total_heads, 100000)
+  testthat::expect_identical(bees$unit_regime, "single_other_unit")
+  testthat::expect_identical(
+    bees$status_match_single_unit,
+    "recovered_single_unit"
+  )
+  testthat::expect_identical(bees$seed_unit_match_single_unit, "no")
+  testthat::expect_true(bees$recovered_by_match_single_unit)
+  # n_rows_recovered_single_unit includes both heads (2) and other-unit rows (2).
+  testthat::expect_equal(res$summary$n_rows_recovered_single_unit, 4L)
+
+  # Matrix checks: pigs balanced in heads with exact scale invariance;
+  # bees ("no") is not a standard tonnes/heads seed so has_matrix_* are FALSE.
+  mc_pigs <- dplyr::filter(res$matrix_checks, .data$item_cbs_code == 1049L)
+  mc_bees <- dplyr::filter(res$matrix_checks, .data$item_cbs_code == 1181L)
+  testthat::expect_true(mc_pigs$has_matrix_match_single_unit)
+  testthat::expect_true(mc_pigs$has_matrix_target)
+  testthat::expect_lt(mc_pigs$scale_invariance_max_diff, 1e-12)
+  # Including stock_withdrawal (10,000) gives 810,000 own-use plus 100,000 imports.
+  testthat::expect_equal(mc_pigs$io_import_share_lost, 100000 / 910000)
+  testthat::expect_false(mc_bees$has_matrix_tonnes)
+  testthat::expect_false(mc_bees$has_matrix_match_single_unit)
+  testthat::expect_false(mc_bees$has_matrix_target)
+  testthat::expect_true(is.na(mc_bees$scale_invariance_max_diff))
+  testthat::expect_false(mc_bees$mixed_unit_contamination)
+
+  # Monetary-only btd becomes 0-row after normalization and carries restricted access.
+  mon_r <- whep::whep_carry_access(
+    tibble::tribble(
+      ~year, ~item_cbs_code, ~from_code,      ~to_code,        ~unit,      ~value,
+      2010L, 1049L,          "DEU-1990-2025", "ESP-1800-2025", "1000 USD", 500
+    ),
+    tibble::tibble(data_access = "restricted")
+  )
+  res_mon <- whep::diagnose_head_trade_seeding(mon_r)
+  testthat::expect_equal(nrow(res_mon$groups), 0L)
+  testthat::expect_equal(res_mon$summary$n_groups_total, 0L)
+  testthat::expect_identical(
+    whep::whep_data_access(res_mon$summary),
+    "restricted"
+  )
+})
+
+testthat::test_that("diagnose_head_trade_seeding covers tonnes-only, heads-only, and mismatch arms", {
+  # Pure tonnes-only (skips bt_heads balancing completely).
+  btd_ton <- dplyr::filter(.hts_test_btd(), .data$item_cbs_code == 2511L)
+  cbs_ton <- dplyr::filter(.hts_test_cbs(), .data$item_cbs_code == 2511L)
+  res_ton <- whep::diagnose_head_trade_seeding(btd_ton, cbs_ton)
+  testthat::expect_equal(nrow(res_ton$matrix_checks), 1L)
+  testthat::expect_equal(res_ton$matrix_checks$tvd_tonnes_vs_target, 0)
+  testthat::expect_equal(res_ton$matrix_checks$tvd_single_vs_target, 0)
+  testthat::expect_true(is.na(res_ton$matrix_checks$tvd_target_vs_obs_heads))
+  testthat::expect_false(res_ton$matrix_checks$io_identity_fallback_tonnes)
+  testthat::expect_equal(res_ton$matrix_checks$io_import_share_lost, 0)
+  testthat::expect_lt(res_ton$matrix_checks$scale_invariance_max_diff, 1e-12)
+
+  # Heads-only btd anchored to tonnes CBS margins: target drops, single_unit recovers
+  # (exercises m_tgt = NULL, m_ref <- m_sgl branch and seed_margin_mismatch_single).
+  btd_h <- dplyr::filter(
+    .hts_test_btd(),
+    .data$year == 2010L,
+    .data$item_cbs_code == 1049L
+  )
+  cbs_h_ton <- dplyr::filter(
+    .hts_test_cbs(),
+    .data$year == 2010L,
+    .data$item_cbs_code == 1049L
+  ) |>
+    dplyr::mutate(unit = "tonnes")
+  res_mis <- whep::diagnose_head_trade_seeding(btd_h, cbs_h_ton)
+  testthat::expect_true(res_mis$groups$recovered_by_match_single_unit)
+  testthat::expect_false(res_mis$groups$recovered_by_target)
+  testthat::expect_true(res_mis$groups$seed_margin_mismatch_single)
+  testthat::expect_false(res_mis$matrix_checks$has_matrix_tonnes)
+  testthat::expect_true(res_mis$matrix_checks$has_matrix_match_single_unit)
+  testthat::expect_false(res_mis$matrix_checks$has_matrix_target)
+  testthat::expect_lt(res_mis$matrix_checks$scale_invariance_max_diff, 1e-12)
+
+  # Multi-year by_item rollup joins item_cbs_name and preserves NA for unknown code.
+  btd_multi <- dplyr::bind_rows(
+    .hts_test_btd(),
+    tibble::tribble(
+      ~year, ~item_cbs_code, ~from_code,      ~to_code,        ~unit,   ~value,
+      2012L, 99999L,         "DEU-1990-2025", "ESP-1800-2025", "heads", 500
+    )
+  )
+  res_multi <- whep::diagnose_head_trade_seeding(btd_multi, .hts_test_cbs())
+  pigs_bi <- dplyr::filter(res_multi$by_item, .data$item_cbs_code == 1049L)
+  unk_bi <- dplyr::filter(res_multi$by_item, .data$item_cbs_code == 99999L)
+  testthat::expect_identical(pigs_bi$item_cbs_name, "Pigs")
+  testthat::expect_equal(pigs_bi$n_groups, 2L)
+  testthat::expect_equal(c(pigs_bi$year_min, pigs_bi$year_max), c(2010L, 2016L))
+  testthat::expect_true(is.na(unk_bi$item_cbs_name))
+
+  # Mixed-unit CBS margins abort loudly via .cbs_margin_units().
+  cbs_mixed <- dplyr::bind_rows(
+    cbs_ton,
+    dplyr::mutate(cbs_ton[1L, ], unit = "heads")
+  )
+  testthat::expect_error(
+    whep::diagnose_head_trade_seeding(btd_ton, cbs_mixed),
+    "unit"
+  )
+
+  # Additional scalar/vector validation guards.
+  testthat::expect_error(
+    whep::diagnose_head_trade_seeding(btd_ton, scale_factor = c(0.5, 1)),
+    class = "whep_hts_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::diagnose_head_trade_seeding(btd_ton, scale_factor = -0.2),
+    class = "whep_hts_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::diagnose_head_trade_seeding(
+      btd_ton,
+      compute_matrices = c(TRUE, FALSE)
+    ),
+    class = "whep_hts_invalid_arg"
+  )
+  testthat::expect_error(
+    whep::diagnose_head_trade_seeding(btd_ton, live_animal_codes = "1049"),
+    class = "whep_hts_invalid_arg"
+  )
+})
+
+# -- Direct unit tests for internal head_trade_seeding helpers -----------------
+
+testthat::test_that(".hts_single_unit_map and .hts_seed_single_unit cover all unit cases", {
+  empty_r <- whep::whep_carry_access(
+    .hts_test_btd()[0L, ],
+    tibble::tibble(data_access = "restricted")
+  )
+  map0 <- whep:::.hts_single_unit_map(empty_r)
+  testthat::expect_equal(nrow(map0), 0L)
+  testthat::expect_identical(
+    names(map0),
+    c("year", "item_cbs_code", "seed_unit", "n_units", "has_tonnes")
+  )
+  testthat::expect_identical(whep::whep_data_access(map0), "restricted")
+
+  seed0 <- whep:::.hts_seed_single_unit(empty_r)
+  testthat::expect_equal(nrow(seed0), 0L)
+  testthat::expect_false("unit" %in% names(seed0))
+  testthat::expect_identical(whep::whep_data_access(seed0), "restricted")
+
+  # All-NA unit group, dual-unit group with NA row, heads-only, and mixed non-mass.
+  btd_all <- whep::whep_carry_access(
+    tibble::tribble(
+      ~year, ~item_cbs_code, ~from_code,      ~to_code,        ~unit,         ~value,
+      2010L, 1001L,          "DEU-1990-2025", "ESP-1800-2025", NA_character_, 10,
+      2010L, 1049L,          "DEU-1990-2025", "ESP-1800-2025", "heads",       50,
+      2010L, 2511L,          "DEU-1990-2025", "ESP-1800-2025", "tonnes",      100,
+      2010L, 2511L,          "DEU-1990-2025", "FRA-1919-2025", NA_character_, 20,
+      2010L, 1181L,          "DEU-1990-2025", "ESP-1800-2025", "heads",       30,
+      2010L, 1181L,          "DEU-1990-2025", "FRA-1919-2025", "no",          40
+    ),
+    tibble::tibble(data_access = "restricted")
+  )
+  umap <- whep:::.hts_single_unit_map(btd_all)
+  testthat::expect_identical(whep::whep_data_access(umap), "restricted")
+  g_na <- dplyr::filter(umap, .data$item_cbs_code == 1001L)
+  testthat::expect_equal(g_na$n_units, 0L)
+  testthat::expect_false(g_na$has_tonnes)
+  testthat::expect_true(is.na(g_na$seed_unit))
+  testthat::expect_identical(
+    dplyr::filter(umap, .data$item_cbs_code == 1049L)$seed_unit,
+    "heads"
+  )
+  testthat::expect_identical(
+    dplyr::filter(umap, .data$item_cbs_code == 2511L)$seed_unit,
+    "tonnes"
+  )
+  testthat::expect_true(is.na(
+    dplyr::filter(umap, .data$item_cbs_code == 1181L)$seed_unit
+  ))
+
+  testthat::expect_warning(
+    testthat::expect_warning(
+      seeded <- whep:::.hts_seed_single_unit(btd_all, unit_map = umap),
+      class = "whep_btd_single_unit_drop"
+    ),
+    class = "whep_btd_mixed_non_mass_seed"
+  )
+  testthat::expect_false("unit" %in% names(seeded))
+  testthat::expect_identical(whep::whep_data_access(seeded), "restricted")
+  testthat::expect_setequal(seeded$item_cbs_code, c(1049L, 2511L))
+  testthat::expect_equal(nrow(seeded), 2L)
+
+  # Warning helpers are silent no-ops on 0-row frames.
+  testthat::expect_no_warning(whep:::.hts_warn_single_unit_drop(empty_r))
+  testthat::expect_no_warning(whep:::.hts_warn_mixed_non_mass(empty_r))
+})
+
+testthat::test_that("internal TVD, contamination, import-share, and scale helpers stay exact", {
+  # .hts_group_mixed_check catches every forbidden seed state and passes valid ones.
+  testthat::expect_identical(
+    whep:::.hts_group_mixed_check(
+      n_distinct = c(1L, 2L, 1L, 1L),
+      n_tonnes = c(1L, 0L, 1L, 0L),
+      su_tonnes = c("heads", NA_character_, "tonnes", NA_character_),
+      su_single = c("tonnes", "heads", "tonnes", "heads"),
+      su_target = c("tonnes", NA_character_, "", "heads")
+    ),
+    c(TRUE, TRUE, TRUE, FALSE)
+  )
+
+  # .hts_check_su_present covers NA, empty, tonnes, heads, and unknown units.
+  testthat::expect_false(whep:::.hts_check_su_present(
+    NA_character_,
+    FALSE,
+    FALSE
+  ))
+  testthat::expect_true(whep:::.hts_check_su_present("", TRUE, TRUE))
+  testthat::expect_false(whep:::.hts_check_su_present("tonnes", TRUE, FALSE))
+  testthat::expect_true(whep:::.hts_check_su_present("tonnes", FALSE, TRUE))
+  testthat::expect_false(whep:::.hts_check_su_present("heads", FALSE, TRUE))
+  testthat::expect_true(whep:::.hts_check_su_present("heads", TRUE, FALSE))
+  testthat::expect_true(whep:::.hts_check_su_present("litres", TRUE, TRUE))
+
+  # .hts_partner_tvd: NULL, zero ref, identical, scale-invariant, disjoint, analytic.
+  ref <- matrix(c(80, 20, 20, 80), nrow = 2L, byrow = TRUE)
+  mat <- matrix(c(60, 40, 20, 80), nrow = 2L, byrow = TRUE)
+  zeros <- matrix(0, nrow = 2L, ncol = 2L)
+  testthat::expect_true(is.na(whep:::.hts_partner_tvd(NULL, ref)))
+  testthat::expect_true(is.na(whep:::.hts_partner_tvd(mat, NULL)))
+  testthat::expect_true(is.na(whep:::.hts_partner_tvd(mat, zeros)))
+  testthat::expect_equal(whep:::.hts_partner_tvd(ref, ref), 0)
+  testthat::expect_equal(whep:::.hts_partner_tvd(ref * 7, ref), 0)
+  # Row 1 shifts 20% of mass (TVD = 0.2), row 2 unchanged (TVD = 0); equal weights 100 each -> 0.1.
+  testthat::expect_equal(
+    whep:::.hts_partner_tvd(mat, ref),
+    0.1,
+    tolerance = 1e-12
+  )
+  # Disjoint exporter (mat has 0 row sum where ref has positive exports) -> TVD = 1.
+  testthat::expect_equal(whep:::.hts_partner_tvd(zeros, ref), 1)
+
+  # .hts_import_share_lost covers missing production, not dropped, zero denom, stock_withdrawal.
+  no_prod <- tibble::tibble(export = 10, import = 20)
+  testthat::expect_true(is.na(whep:::.hts_import_share_lost(no_prod, TRUE)))
+  zero_den <- tibble::tibble(production = 10, export = 20, import = 0)
+  testthat::expect_equal(whep:::.hts_import_share_lost(zero_den, FALSE), 0)
+  testthat::expect_equal(whep:::.hts_import_share_lost(zero_den, TRUE), 0)
+  with_sw <- tibble::tibble(
+    production = c(100, 50),
+    stock_withdrawal = c(20, NA_real_),
+    export = c(30, 0),
+    import = c(0, 60)
+  )
+  # own = (100 + 20 - 30) + 50 = 140; imp = 60; share = 60 / 200 = 0.3.
+  testthat::expect_equal(whep:::.hts_import_share_lost(with_sw, TRUE), 0.3)
+
+  # .hts_scale_invariance_mat: NULL, zero-column area, and non-matching dimnames fallback.
+  areas <- c("DEU-1990-2025", "ESP-1800-2025", "FRA-1919-2025")
+  testthat::expect_true(is.na(
+    whep:::.hts_scale_invariance_mat(NULL, with_sw, areas, 0.45)
+  ))
+  # Unnamed 2x2 subset matrix forces .extract_trade_matrix() fallback path.
+  sub_mat <- matrix(
+    c(0, 50, 0, 0),
+    nrow = 2L,
+    dimnames = list(areas[1:2], areas[1:2])
+  )
+  cbs_sub <- tibble::tribble(
+    ~polity_code,    ~production, ~stock_withdrawal, ~export, ~import,
+    "DEU-1990-2025", 200,         10,                50,      0,
+    "ESP-1800-2025", 100,         NA_real_,          0,       50
+  )
+  diff_sub <- whep:::.hts_scale_invariance_mat(sub_mat, cbs_sub, areas, 0.33)
+  testthat::expect_lt(diff_sub, 1e-12)
+  # Without production column, zero columns stay safe (no NaN).
+  diff_noprod <- whep:::.hts_scale_invariance_mat(
+    sub_mat,
+    dplyr::select(cbs_sub, -"production"),
+    areas,
+    0.33
+  )
+  testthat::expect_lt(diff_noprod, 1e-12)
+})
