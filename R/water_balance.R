@@ -404,23 +404,22 @@ get_soc_climate_drivers <- function(
 # `seepage`. The soil-water-change term is appended from the layered swc.
 .wb_read_inputs <- function(data, method, bands = NULL) {
   flux_vars <- .wb_flux_vars(method)
-  parts <- purrr::imap(flux_vars, function(reader_var, name) {
-    raw <- data[[name]] %||%
+  raw_fluxes <- purrr::imap(flux_vars, function(reader_var, name) {
+    data[[name]] %||%
       read_lpjml_hydrology(
         reader_var,
         monthly = FALSE,
         partial_year = method$partial_year
       )
-    .wb_annual_flux(raw, name, method$partial_year)
   })
+  flux_parts <- .wbp_annual_flux_batch(raw_fluxes, method$partial_year)
   swc <- .wb_swc_change(
     data$swc %||% read_lpjml_hydrology("swc", monthly = TRUE),
     method$partial_year
   )
-  wide <- purrr::reduce(
-    c(unname(parts), list(swc)),
-    dplyr::inner_join,
-    by = c("lon", "lat", "year")
+  wide <- .wbp_inner_join_many(
+    c(flux_parts, list(swc)),
+    c("lon", "lat", "year")
   )
   .wb_attach_cft_consump(wide, data, bands, method)
 }
@@ -473,20 +472,30 @@ get_soc_climate_drivers <- function(
 # The check reads the inputs as supplied, before `bands` narrows them, so it
 # sees every rainfed band even when the caller asked for one crop.
 .wb_warn_rainfed_blue <- function(blue, green, tol = 0.10) {
-  rainfed <- purrr::map(list(blue = blue, green = green), .wb_rainfed_rows)
-  if (any(purrr::map_lgl(rainfed, is.null))) {
+  if (
+    is.null(blue) ||
+      is.null(green) ||
+      !rlang::has_name(blue, "band_name") ||
+      !rlang::has_name(green, "band_name")
+  ) {
     return(invisible(NULL))
   }
-  totals <- purrr::map_dbl(rainfed, \(x) sum(x$value, na.rm = TRUE))
-  if (sum(totals) <= 0) {
+  rf_b <- .wbp_is_rainfed(blue[["band_name"]])
+  rf_g <- .wbp_is_rainfed(green[["band_name"]])
+  if (!any(rf_b) || !any(rf_g)) {
     return(invisible(NULL))
   }
-  share <- totals[["blue"]] / sum(totals)
+  tot_b <- sum(blue[["value"]][rf_b], na.rm = TRUE)
+  tot_g <- sum(green[["value"]][rf_g], na.rm = TRUE)
+  if (tot_b + tot_g <= 0) {
+    return(invisible(NULL))
+  }
+  share <- tot_b / (tot_b + tot_g)
   if (share <= tol) {
     return(invisible(NULL))
   }
   pct <- round(100 * share, 1)
-  bands <- sort(unique(rainfed$blue$band_name))
+  bands <- sort(unique(blue[["band_name"]][rf_b]))
   cli::cli_warn(
     c(
       "Rainfed CFT bands carry {.val {pct}}% of their consumptive water as
@@ -503,17 +512,16 @@ get_soc_climate_drivers <- function(
   )
 }
 
-# The rainfed rows of a per-CFT input, or NULL when the input is absent, carries
-# no band names, or names no rainfed band. Selection is on `band_name` (LPJmL
-# names its bands "rainfed <crop>" / "irrigated <crop>"), never on band index,
-# for the reason .wb_filter_bands() gives: the index is a property of how the
-# run was configured.
-.wb_rainfed_rows <- function(raw) {
-  if (is.null(raw) || !rlang::has_name(raw, "band_name")) {
-    return(NULL)
+.wbp_is_rainfed <- function(band_name) {
+  if (length(band_name) == 0L) {
+    return(logical(0L))
   }
-  rows <- dplyr::filter(raw, stringr::str_starts(.data$band_name, "rainfed"))
-  if (nrow(rows) == 0L) NULL else rows
+  u <- unique(band_name)
+  rf <- !is.na(u) & startsWith(as.character(u), "rainfed")
+  if (!any(rf)) {
+    return(logical(length(band_name)))
+  }
+  rf[match(band_name, u)]
 }
 
 # Attach cell-level blue/green consumptive water and net irrigation requirement
@@ -621,14 +629,20 @@ get_soc_climate_drivers <- function(
            bands from the file, or drop {.arg bands} to total every band."
     ))
   }
-  missing <- setdiff(bands, unique(raw$band_name))
+  bname <- raw[["band_name"]]
+  avail <- unique(bname)
+  missing <- setdiff(bands, avail)
   if (length(missing) > 0L) {
     cli::cli_abort(c(
       "CFT band{?s} {.val {missing}} {?is/are} not in this input.",
-      i = "Available: {.val {sort(unique(raw$band_name))}}."
+      i = "Available: {.val {sort(avail)}}."
     ))
   }
-  dplyr::filter(raw, .data$band_name %in% bands)
+  keep <- which(bname %in% bands)
+  tibble::new_tibble(
+    lapply(as.list(raw), `[`, keep),
+    nrow = length(keep)
+  )
 }
 
 # Join one per-CFT band input summed to cell-year as `out_col`, or add an all-NA
@@ -642,9 +656,12 @@ get_soc_climate_drivers <- function(
 .wb_join_cell_band <- function(wide, raw, out_col, stand_frac = NULL) {
   summed <- .wb_cell_consump(raw, out_col, stand_frac)
   if (is.null(summed)) {
-    dplyr::mutate(wide, "{out_col}" := NA_real_)
+    n <- nrow(wide)
+    cols <- as.list(wide)
+    cols[[out_col]] <- rep(NA_real_, n)
+    tibble::new_tibble(cols, nrow = n)
   } else {
-    dplyr::left_join(wide, summed, by = c("lon", "lat", "year"))
+    .wbp_left_join_dt(wide, summed, c("lon", "lat", "year"))
   }
 }
 
@@ -664,12 +681,30 @@ get_soc_climate_drivers <- function(
   if (is.null(raw)) {
     return(NULL)
   }
-  raw |>
-    .wb_weight_by_stand(out_col, stand_frac) |>
-    dplyr::summarise(
-      "{out_col}" := sum(.data$weighted),
-      .by = c("lon", "lat", "year")
+  w <- .wb_weight_by_stand(raw, out_col, stand_frac)
+  if (nrow(w) == 0L) {
+    out <- tibble::tibble(
+      lon = w[["lon"]][0L],
+      lat = w[["lat"]][0L],
+      year = w[["year"]][0L]
     )
+    out[[out_col]] <- numeric(0L)
+    return(out)
+  }
+  dt <- data.table::setDT(list(
+    lon = w[["lon"]],
+    lat = w[["lat"]],
+    year = w[["year"]],
+    value = w[["weighted"]]
+  ))
+  agg <- dt[, list(value = sum(value)), by = c("lon", "lat", "year")]
+  out <- tibble::tibble(
+    lon = agg[["lon"]],
+    lat = agg[["lat"]],
+    year = agg[["year"]]
+  )
+  out[[out_col]] <- agg[["value"]]
+  out
 }
 
 # The same stand-weighted contributions, kept per band instead of summed
@@ -680,17 +715,19 @@ get_soc_climate_drivers <- function(
   if (is.null(raw)) {
     return(NULL)
   }
-  raw |>
-    .wb_weight_by_stand(out_col, stand_frac) |>
-    dplyr::mutate(stand_frac = dplyr::coalesce(.data$stand_frac, 0)) |>
-    dplyr::select(
-      "lon",
-      "lat",
-      "year",
-      dplyr::any_of(c("band", "band_name")),
-      "stand_frac",
-      dplyr::all_of(stats::setNames("weighted", out_col))
-    )
+  w <- .wb_weight_by_stand(raw, out_col, stand_frac)
+  keep_band <- intersect(c("band", "band_name"), names(w))
+  out <- list(
+    lon = w[["lon"]],
+    lat = w[["lat"]],
+    year = w[["year"]]
+  )
+  for (col in keep_band) {
+    out[[col]] <- w[[col]]
+  }
+  out[["stand_frac"]] <- data.table::fcoalesce(as.double(w[["stand_frac"]]), 0)
+  out[[out_col]] <- w[["weighted"]]
+  tibble::new_tibble(out, nrow = nrow(w))
 }
 
 # Attach each band's stand fraction and form the area-weighted contribution.
@@ -714,23 +751,27 @@ get_soc_climate_drivers <- function(
     c("lon", "lat", "year", key, "value"),
     "data$stand_frac"
   )
-  raw |>
-    dplyr::left_join(
-      dplyr::select(
-        stand_frac,
-        "lon",
-        "lat",
-        "year",
-        dplyr::all_of(key),
-        stand_frac = "value"
+  jkeys <- c("lon", "lat", "year", key)
+  sf_slim <- tibble::new_tibble(
+    stats::setNames(
+      list(
+        stand_frac[["lon"]],
+        stand_frac[["lat"]],
+        stand_frac[["year"]],
+        stand_frac[[key]],
+        stand_frac[["value"]]
       ),
-      by = c("lon", "lat", "year", key)
-    ) |>
-    .wb_check_stand_supplied(out_col) |>
-    .wb_check_stand_match(out_col, key) |>
-    dplyr::mutate(
-      weighted = .data$value * dplyr::coalesce(.data$stand_frac, 0)
-    )
+      c(jkeys, "stand_frac")
+    ),
+    nrow = nrow(stand_frac)
+  )
+  joined <- .wbp_left_join_dt(raw, sf_slim, jkeys)
+  .wb_check_stand_supplied(joined, out_col)
+  .wb_check_stand_match(joined, out_col, key)
+  cols <- as.list(joined)
+  cols[["weighted"]] <- cols[["value"]] *
+    data.table::fcoalesce(as.double(cols[["stand_frac"]]), 0)
+  tibble::new_tibble(cols, nrow = nrow(joined))
 }
 
 # Refuse a vacuous or completely unmatched stand_frac on a cube carrying
@@ -739,10 +780,38 @@ get_soc_climate_drivers <- function(
 # with `aet_blue_mm = 0` stamped `bg:cft_native` (whep#1034). Partial
 # mismatches and individual zero-area stands still pass here.
 .wb_check_stand_supplied <- function(joined, out_col) {
-  pos <- joined[which(joined$value > 0), , drop = FALSE]
-  if (nrow(pos) == 0L) {
+  val <- joined[["value"]]
+  sf <- joined[["stand_frac"]]
+  n <- length(val)
+  if (n == 0L) {
     return(joined)
   }
+  k <- min(n, 256L)
+  vh <- val[seq_len(k)]
+  sfh <- sf[seq_len(k)]
+  if (any(!is.na(vh) & vh > 0 & !is.na(sfh) & sfh != 0)) {
+    check_inputs_supplied(
+      tibble::tibble(stand_frac = 1),
+      c(stand_frac = "stand_frac"),
+      details = c(
+        i = paste0(
+          "No positive ",
+          out_col,
+          " row matched a positive {.field stand_frac}, so stand-weighted ",
+          "water would collapse to zero everywhere."
+        ),
+        i = "Check that {.code data$stand_frac} shares the {.field lon},
+             {.field lat}, {.field year} and band vocabulary of the per-CFT
+             cube."
+      )
+    )
+    return(joined)
+  }
+  pos_idx <- which(val > 0)
+  if (length(pos_idx) == 0L) {
+    return(joined)
+  }
+  pos <- tibble::tibble(stand_frac = sf[pos_idx])
   check_inputs_supplied(
     pos,
     c(stand_frac = "stand_frac"),
@@ -776,19 +845,13 @@ get_soc_climate_drivers <- function(
 # because a caller may legitimately supply a narrower cube than its weights,
 # but it names what failed so the zero is never silent.
 .wb_check_stand_match <- function(joined, out_col, key) {
-  # `which()`, not a logical subscript: a non-land cell carries NA in both the
-  # cube and cftfrac.nc, `NA > 0` is NA, and an NA subscript returns an
-  # all-NA row -- 4,500,640 phantom "unmatched" rows naming no band on the
-  # 2010 global run (#916). An NA value carries no water to drop.
-  bad <- joined[which(is.na(joined$stand_frac) & joined$value > 0), ]
-  if (nrow(bad) == 0L) {
+  bad_idx <- which(is.na(joined[["stand_frac"]]) & joined[["value"]] > 0)
+  if (length(bad_idx) == 0L) {
     return(joined)
   }
-  bands <- sort(unique(as.character(bad[[key]])))
-  yrs <- sort(unique(bad$year))
-  n_bad <- nrow(bad)
-  # One quantity per message element: cli pluralises against the single
-  # vector in the string, and two in one element is an error, not a guess.
+  bands <- sort(unique(as.character(joined[[key]][bad_idx])))
+  yrs <- sort(unique(joined[["year"]][bad_idx]))
+  n_bad <- length(bad_idx)
   cli::cli_warn(c(
     "!" = "{cli::qty(n_bad)}{n_bad} {out_col} row{?s} carry water but match
            no stand fraction, so that water is dropped.",
@@ -835,18 +898,75 @@ get_soc_climate_drivers <- function(
 # hands over eleven months gets an eleven-month year with no NA in it and no
 # identity to notice (whep#1073).
 .wb_annual_flux <- function(raw, name, partial_year = "abort") {
-  if (rlang::has_name(raw, "month")) {
-    raw <- .wb_resolve_partial_flux(raw, name, partial_year)
-    raw <- dplyr::summarise(
-      raw,
-      value = sum(value),
-      .by = c(lon, lat, year)
+  if (!rlang::has_name(raw, "month")) {
+    out <- tibble::tibble(
+      lon = raw[["lon"]],
+      lat = raw[["lat"]],
+      year = raw[["year"]]
     )
+    out[[name]] <- raw[["value"]]
+    return(out)
   }
-  dplyr::rename(
-    dplyr::select(raw, lon, lat, year, value),
-    "{name}" := value
+  if (nrow(raw) == 0L) {
+    raw <- .wb_resolve_partial_flux(raw, name, partial_year)
+    out <- tibble::tibble(
+      lon = raw[["lon"]][0L],
+      lat = raw[["lat"]][0L],
+      year = raw[["year"]][0L]
+    )
+    out[[name]] <- raw[["value"]][0L]
+    return(out)
+  }
+  m <- raw[["month"]]
+  m_int <- if (is.integer(m)) m else suppressWarnings(as.integer(m))
+  valid_m <- !is.na(m) & !is.na(m_int) & m_int >= 1L & m_int <= 12L & m == m_int
+  if (all(valid_m)) {
+    bits <- .wbp_month_bits(m_int)
+    dt <- data.table::setDT(list(
+      lon = raw[["lon"]],
+      lat = raw[["lat"]],
+      year = raw[["year"]],
+      value = raw[["value"]],
+      month = bits
+    ))
+    agg <- dt[,
+      list(value = sum(value), month = sum(month), layer = .N),
+      by = c("lon", "lat", "year")
+    ]
+    if (all(agg[["layer"]] == 12L & agg[["month"]] == 4095L)) {
+      out <- tibble::tibble(
+        lon = agg[["lon"]],
+        lat = agg[["lat"]],
+        year = agg[["year"]]
+      )
+      out[[name]] <- agg[["value"]]
+      return(out)
+    }
+  }
+  raw <- .wb_resolve_partial_flux(raw, name, partial_year)
+  if (nrow(raw) == 0L) {
+    out <- tibble::tibble(
+      lon = raw[["lon"]][0L],
+      lat = raw[["lat"]][0L],
+      year = raw[["year"]][0L]
+    )
+    out[[name]] <- raw[["value"]][0L]
+    return(out)
+  }
+  dt <- data.table::setDT(list(
+    lon = raw[["lon"]],
+    lat = raw[["lat"]],
+    year = raw[["year"]],
+    value = raw[["value"]]
+  ))
+  agg <- dt[, list(value = sum(value)), by = c("lon", "lat", "year")]
+  out <- tibble::tibble(
+    lon = agg[["lon"]],
+    lat = agg[["lat"]],
+    year = agg[["year"]]
   )
+  out[[name]] <- agg[["value"]]
+  out
 }
 
 # Apply the `partial_year` policy to a monthly flux the caller injected, using
@@ -890,32 +1010,109 @@ get_soc_climate_drivers <- function(
 # is not refused.
 .wb_swc_change <- function(swc, partial_year = "abort") {
   swc <- .wb_check_swc_boundary(swc, partial_year)
-  state <- .wb_swc_column_state(swc)
-  state |>
-    dplyr::arrange(year) |>
-    dplyr::mutate(
-      soil_water_change_mm = storage_dec_mm -
-        dplyr::coalesce(dplyr::lag(storage_dec_mm), storage_jan_mm),
-      .by = c(lon, lat)
-    ) |>
-    dplyr::select(lon, lat, year, soil_water_change_mm)
+  m <- swc[["month"]]
+  bounds_complete <- !identical(partial_year, "warn") &&
+    nrow(swc) > 0L &&
+    !anyNA(m) &&
+    min(m) >= 1L &&
+    max(m) <= 12L
+  if (bounds_complete) {
+    b_idx <- which(m == 1L | m == 12L)
+    swc_in <- tibble::new_tibble(
+      lapply(as.list(swc), `[`, b_idx),
+      nrow = length(b_idx)
+    )
+    state <- .wb_swc_column_state(swc_in, bounds_complete = TRUE)
+  } else {
+    state <- .wb_swc_column_state(swc, bounds_complete = FALSE)
+  }
+  n <- nrow(state)
+  if (n == 0L) {
+    return(tibble::tibble(
+      lon = state[["lon"]][0L],
+      lat = state[["lat"]][0L],
+      year = state[["year"]][0L],
+      soil_water_change_mm = numeric(0L)
+    ))
+  }
+  ord_y <- order(state[["year"]])
+  lon_s <- state[["lon"]][ord_y]
+  lat_s <- state[["lat"]][ord_y]
+  yr_s <- state[["year"]][ord_y]
+  jan_s <- state[["storage_jan_mm"]][ord_y]
+  dec_s <- state[["storage_dec_mm"]][ord_y]
+  if (n == 1L) {
+    lag_dec <- NA_real_
+  } else {
+    g_ord <- order(lon_s, lat_s, method = "radix")
+    glon <- lon_s[g_ord]
+    glat <- lat_s[g_ord]
+    gdec <- dec_s[g_ord]
+    same_lon <- (glon[-1L] == glon[-n]) | (is.na(glon[-1L]) & is.na(glon[-n]))
+    same_lat <- (glat[-1L] == glat[-n]) | (is.na(glat[-1L]) & is.na(glat[-n]))
+    same <- c(FALSE, same_lon & same_lat)
+    lag_g <- c(NA_real_, gdec[-n])
+    lag_g[!same] <- NA_real_
+    lag_dec <- numeric(n)
+    lag_dec[g_ord] <- lag_g
+  }
+  prev_dec <- data.table::fcoalesce(lag_dec, jan_s)
+  tibble::tibble(
+    lon = lon_s,
+    lat = lat_s,
+    year = yr_s,
+    soil_water_change_mm = dec_s - prev_dec
+  )
 }
 
 # Refuse (or, on "drop", remove) a cell-year-layer whose January or December
 # soil-water state never arrived.
-#
-# Narrowing to months 1 and 12 keeps the scalar count fast path alive on
-# complete full-span soil-water tables (6 x 86.8e6 rows), because asserting
-# {1, 12} against months 1..12 defeats Stage 1's vocabulary containment check.
-# That shortcut is sound only while every (lon, lat, year, layer) group retains
-# at least one boundary row; if filtering drops a group altogether (missing
-# both January and December), check the full `swc` frame instead so those
-# groups are caught rather than silently dropped.
 .wb_check_swc_boundary <- function(swc, partial_year) {
+  if (nrow(swc) == 0L) {
+    return(swc)
+  }
   expected <- list(month = c(1L, 12L))
   by_cols <- c("lon", "lat", "year", "layer")
-  boundary <- dplyr::filter(swc, month %in% c(1L, 12L))
-  dropped_group <- nrow(boundary) < nrow(swc) &&
+  m <- swc[["month"]]
+  b_idx <- which(!is.na(m) & (m == 1L | m == 12L))
+  n_b_rows <- length(b_idx)
+  n_all_rows <- nrow(swc)
+  if (n_b_rows > 0L) {
+    b_m <- m[b_idx]
+    b_dt <- data.table::setDT(list(
+      lon = swc[["lon"]][b_idx],
+      lat = swc[["lat"]][b_idx],
+      year = swc[["year"]][b_idx],
+      layer = swc[["layer"]][b_idx],
+      month = data.table::fifelse(b_m == 1L, 1L, 2L)
+    ))
+    chk <- b_dt[,
+      list(month = sum(month), value = .N),
+      by = c("lon", "lat", "year", "layer")
+    ]
+    n_b_grp <- nrow(chk)
+    all_pair <- all(chk[["value"]] == 2L & chk[["month"]] == 3L)
+    if (all_pair) {
+      if (n_b_rows == n_all_rows) {
+        return(swc)
+      }
+      all_dt <- data.table::setDT(list(
+        lon = swc[["lon"]],
+        lat = swc[["lat"]],
+        year = swc[["year"]],
+        layer = swc[["layer"]]
+      ))
+      n_all_grp <- data.table::uniqueN(all_dt)
+      if (n_b_grp == n_all_grp) {
+        return(swc)
+      }
+    }
+  }
+  boundary <- tibble::new_tibble(
+    lapply(as.list(swc), `[`, b_idx),
+    nrow = n_b_rows
+  )
+  dropped_group <- n_b_rows < n_all_rows &&
     .lattice_n_distinct(boundary, by_cols) < .lattice_n_distinct(swc, by_cols)
   target <- if (dropped_group) swc else boundary
   if (identical(partial_year, "drop")) {
@@ -941,18 +1138,78 @@ get_soc_climate_drivers <- function(
 # Per cell-year December and January column-storage states (mm), summing all
 # layers as saturation * thickness * porosity. Layer thicknesses are the
 # differences of the LPJmL layer-depth boundaries (mm).
-.wb_swc_column_state <- function(swc) {
+.wb_swc_column_state <- function(swc, bounds_complete = FALSE) {
+  if (nrow(swc) == 0L) {
+    return(tibble::tibble(
+      lon = swc[["lon"]][0L],
+      lat = swc[["lat"]][0L],
+      year = swc[["year"]][0L],
+      storage_jan_mm = numeric(0L),
+      storage_dec_mm = numeric(0L)
+    ))
+  }
   thickness <- .wb_layer_thickness_mm(swc)
   porosity <- .wb_soil_porosity_factor()
-  swc |>
-    dplyr::mutate(
-      depth_mm = value * thickness[layer] * porosity
-    ) |>
-    dplyr::summarise(
-      storage_jan_mm = sum(depth_mm[month == min(month)]),
-      storage_dec_mm = sum(depth_mm[month == max(month)]),
-      .by = c(lon, lat, year)
-    )
+  m <- swc[["month"]]
+  depth <- swc[["value"]] * thickness[swc[["layer"]]] * porosity
+  if (isTRUE(bounds_complete)) {
+    is_jan <- m == 1L
+    dt_b <- data.table::setDT(list(
+      lon = swc[["lon"]],
+      lat = swc[["lat"]],
+      year = swc[["year"]],
+      value = data.table::fifelse(is_jan, depth, 0),
+      month = data.table::fifelse(is_jan, 0, depth)
+    ))
+    agg <- dt_b[,
+      list(storage_jan_mm = sum(value), storage_dec_mm = sum(month)),
+      by = c("lon", "lat", "year")
+    ]
+    return(tibble::tibble(
+      lon = agg[["lon"]],
+      lat = agg[["lat"]],
+      year = agg[["year"]],
+      storage_jan_mm = agg[["storage_jan_mm"]],
+      storage_dec_mm = agg[["storage_dec_mm"]]
+    ))
+  }
+  dt <- data.table::setDT(list(
+    lon = swc[["lon"]],
+    lat = swc[["lat"]],
+    year = swc[["year"]],
+    month = m
+  ))
+  mm <- dt[,
+    list(min_m = min(month), max_m = max(month)),
+    by = c("lon", "lat", "year")
+  ]
+  mm_keys <- data.table::setDT(list(
+    lon = mm[["lon"]],
+    lat = mm[["lat"]],
+    year = mm[["year"]]
+  ))
+  idx <- mm_keys[dt, on = c("lon", "lat", "year"), which = TRUE]
+  is_min <- m == mm[["min_m"]][idx]
+  is_max <- m == mm[["max_m"]][idx]
+  keep <- which(is_min | is_max)
+  dt_b <- data.table::setDT(list(
+    lon = swc[["lon"]][keep],
+    lat = swc[["lat"]][keep],
+    year = swc[["year"]][keep],
+    value = data.table::fifelse(is_min[keep], depth[keep], 0),
+    month = data.table::fifelse(is_max[keep], depth[keep], 0)
+  ))
+  agg <- dt_b[,
+    list(storage_jan_mm = sum(value), storage_dec_mm = sum(month)),
+    by = c("lon", "lat", "year")
+  ]
+  tibble::tibble(
+    lon = agg[["lon"]],
+    lat = agg[["lat"]],
+    year = agg[["year"]],
+    storage_jan_mm = agg[["storage_jan_mm"]],
+    storage_dec_mm = agg[["storage_dec_mm"]]
+  )
 }
 
 # LPJmL soil-layer thicknesses (mm) from the cumulative layer-depth boundaries
@@ -978,21 +1235,26 @@ get_soc_climate_drivers <- function(
 # drainage plus soil-water change, and the additive identity
 # water_input == prec + irrig holds.
 .wb_compute_terms <- function(wide, method) {
-  out <- dplyr::mutate(
-    wide,
-    aet_mm = transp + evap + interc,
-    prec_mm = prec,
-    irrig_mm = irrig,
-    water_input_mm = prec + irrig,
-    runoff_mm = .wb_runoff_mm(wide, method),
-    pet_mm = NA_real_
-  )
-  drainage_mm <- if (method$drainage == "residual") {
-    out$water_input_mm - out$aet_mm - out$runoff_mm - out$soil_water_change_mm
+  n <- nrow(wide)
+  cols <- as.list(wide)
+  aet <- cols[["transp"]] + cols[["evap"]] + cols[["interc"]]
+  prec <- cols[["prec"]]
+  irrig <- cols[["irrig"]]
+  w_in <- prec + irrig
+  runoff <- .wb_runoff_mm(wide, method)
+  drainage <- if (method$drainage == "residual") {
+    w_in - aet - runoff - cols[["soil_water_change_mm"]]
   } else {
-    out$seepage
+    cols[["seepage"]]
   }
-  dplyr::mutate(out, drainage_mm = drainage_mm)
+  cols[["aet_mm"]] <- aet
+  cols[["prec_mm"]] <- prec
+  cols[["irrig_mm"]] <- irrig
+  cols[["water_input_mm"]] <- w_in
+  cols[["runoff_mm"]] <- runoff
+  cols[["pet_mm"]] <- rep(NA_real_, n)
+  cols[["drainage_mm"]] <- drainage
+  tibble::new_tibble(cols, nrow = n)
 }
 
 # The runoff that does not pass through the seepage (whep#1530). LPJmL's total
@@ -1047,16 +1309,19 @@ get_soc_climate_drivers <- function(
 # The band-restricted native consumptive-water mm are exposed directly as
 # blue_consump_mm and green_consump_mm.
 .wb_blue_green_cft <- function(terms) {
-  total <- terms$consump_blue_all_mm + terms$consump_green_all_mm
-  blue_share <- dplyr::if_else(total > 0, terms$consump_blue_all_mm / total, 0)
-  dplyr::mutate(
-    terms,
-    aet_blue_mm = aet_mm * blue_share,
-    aet_green_mm = aet_mm * (1 - blue_share),
-    blue_consump_mm = consump_blue_mm,
-    green_consump_mm = consump_green_mm,
-    .bg_method = "cft_native"
-  )
+  n <- nrow(terms)
+  cols <- as.list(terms)
+  cb_all <- cols[["consump_blue_all_mm"]]
+  cg_all <- cols[["consump_green_all_mm"]]
+  total <- cb_all + cg_all
+  blue_share <- data.table::fifelse(total > 0, cb_all / total, 0)
+  aet <- cols[["aet_mm"]]
+  cols[["aet_blue_mm"]] <- aet * blue_share
+  cols[["aet_green_mm"]] <- aet * (1 - blue_share)
+  cols[["blue_consump_mm"]] <- cols[["consump_blue_mm"]]
+  cols[["green_consump_mm"]] <- cols[["consump_green_mm"]]
+  cols[[".bg_method"]] <- rep("cft_native", n)
+  tibble::new_tibble(cols, nrow = n)
 }
 
 # Blue/green split from the irrigation share of water input. Labelled
@@ -1064,24 +1329,24 @@ get_soc_climate_drivers <- function(
 # Without per-CFT consumptive water, blue_consump_mm and green_consump_mm fall
 # back to the blue and green AET (the best available consumptive proxy).
 .wb_blue_green_irrig_share <- function(terms, method) {
-  blue_share <- dplyr::if_else(
-    terms$water_input_mm > 0,
-    terms$irrig / terms$water_input_mm,
-    0
-  )
+  n <- nrow(terms)
+  cols <- as.list(terms)
+  w_in <- cols[["water_input_mm"]]
+  blue_share <- data.table::fifelse(w_in > 0, cols[["irrig"]] / w_in, 0)
   bg_method <- if (method$blue_green == "cft_native") {
     "irrig_share_fallback"
   } else {
     "irrig_share"
   }
-  dplyr::mutate(
-    terms,
-    aet_blue_mm = aet_mm * blue_share,
-    aet_green_mm = aet_mm * (1 - blue_share),
-    blue_consump_mm = aet_mm * blue_share,
-    green_consump_mm = aet_mm * (1 - blue_share),
-    .bg_method = bg_method
-  )
+  aet <- cols[["aet_mm"]]
+  aet_blue <- aet * blue_share
+  aet_green <- aet * (1 - blue_share)
+  cols[["aet_blue_mm"]] <- aet_blue
+  cols[["aet_green_mm"]] <- aet_green
+  cols[["blue_consump_mm"]] <- aet_blue
+  cols[["green_consump_mm"]] <- aet_green
+  cols[[".bg_method"]] <- rep(bg_method, n)
+  tibble::new_tibble(cols, nrow = n)
 }
 
 # Attach polity key, polity_frac and cell_area_ha from the cell-polity crosswalk.
@@ -1099,7 +1364,7 @@ get_soc_climate_drivers <- function(
     c("polity_frac", "cell_area_ha")
   )
   .wb_warn_uncovered_cells(terms, crosswalk)
-  dplyr::inner_join(terms, crosswalk, by = c("lon", "lat")) |>
+  .wbp_inner_join_dt(terms, crosswalk, c("lon", "lat")) |>
     .wb_drop_unsimulated()
 }
 
@@ -1127,13 +1392,27 @@ get_soc_climate_drivers <- function(
 # the join, so their water would silently vanish from the polity totals). Keyed
 # on the water terms carrying a real (finite) drainage value.
 .wb_warn_uncovered_cells <- function(terms, crosswalk) {
-  sim <- terms |>
-    dplyr::filter(is.finite(.data$drainage_mm)) |>
-    dplyr::distinct(.data$lon, .data$lat)
-  missing <- dplyr::anti_join(sim, crosswalk, by = c("lon", "lat"))
-  if (nrow(missing) > 0) {
+  fin <- which(is.finite(terms[["drainage_mm"]]))
+  if (length(fin) == 0L) {
+    return(invisible(NULL))
+  }
+  sim_dt <- unique(data.table::setDT(list(
+    lon = as.double(terms[["lon"]][fin]),
+    lat = as.double(terms[["lat"]][fin])
+  )))
+  if (nrow(crosswalk) == 0L) {
+    n_miss <- nrow(sim_dt)
+  } else {
+    cw_dt <- data.table::setDT(list(
+      lon = as.double(crosswalk[["lon"]]),
+      lat = as.double(crosswalk[["lat"]])
+    ))
+    hit <- cw_dt[sim_dt, on = c("lon", "lat"), mult = "first", which = TRUE]
+    n_miss <- sum(is.na(hit))
+  }
+  if (n_miss > 0L) {
     cli::cli_warn(c(
-      "!" = "{nrow(missing)} simulated cell{?s} ha{?s/ve} no polity in the
+      "!" = "{n_miss} simulated cell{?s} ha{?s/ve} no polity in the
         cell_polity crosswalk and are dropped from the polity aggregation.",
       i = "Extend the crosswalk to cover the simulated grid to retain them."
     ))
@@ -1145,51 +1424,60 @@ get_soc_climate_drivers <- function(
 # passing that NaN downstream silently poisons leaching (see #381). Warn and
 # drop rather than propagate the NaN or silently discard it.
 .wb_drop_unsimulated <- function(joined) {
-  unsimulated <- !is.finite(joined$drainage_mm)
-  if (any(unsimulated)) {
-    cells <- joined[unsimulated, ] |>
-      dplyr::distinct(.data$lon, .data$lat)
-    cli::cli_warn(c(
-      "!" = "Dropped {sum(unsimulated)} cell-polity row{?s}
-        ({nrow(cells)} cell{?s}) with a polity label but no LPJmL model data
-        (crosswalk cells outside the simulated grid).",
-      i = "Restrict {.code data$cell_polity} to the simulated grid to avoid
-        the non-finite drainage they would otherwise inject."
-    ))
-    joined <- joined |> dplyr::filter(is.finite(.data$drainage_mm))
+  fin <- is.finite(joined[["drainage_mm"]])
+  if (all(fin)) {
+    return(joined)
   }
-  joined
+  bad <- which(!fin)
+  cells <- unique(data.table::setDT(list(
+    lon = joined[["lon"]][bad],
+    lat = joined[["lat"]][bad]
+  )))
+  cli::cli_warn(c(
+    "!" = "Dropped {length(bad)} cell-polity row{?s}
+      ({nrow(cells)} cell{?s}) with a polity label but no LPJmL model data
+      (crosswalk cells outside the simulated grid).",
+    i = "Restrict {.code data$cell_polity} to the simulated grid to avoid
+      the non-finite drainage they would otherwise inject."
+  ))
+  keep <- which(fin)
+  tibble::new_tibble(
+    lapply(as.list(joined), `[`, keep),
+    nrow = length(keep)
+  )
 }
 
 # Stamp method_water (including the realized blue_green method), select the grid
 # schema, and aggregate to polity if asked.
 .wb_finalise <- function(terms, method, resolution) {
-  grid <- terms |>
-    dplyr::mutate(
-      method_water = .wb_method_label(method, dplyr::first(.bg_method))
-    ) |>
-    dplyr::select(
-      lon,
-      lat,
-      polity_code,
-      year,
-      water_input_mm,
-      prec_mm,
-      irrig_mm,
-      pet_mm,
-      aet_mm,
-      aet_blue_mm,
-      aet_green_mm,
-      blue_consump_mm,
-      green_consump_mm,
-      cft_nir_mm,
-      drainage_mm,
-      runoff_mm,
-      soil_water_change_mm,
-      method_water,
-      polity_frac,
-      cell_area_ha
-    )
+  n <- nrow(terms)
+  bg_first <- if (n > 0L) terms[[".bg_method"]][[1L]] else NA_character_
+  mw_label <- .wb_method_label(method, bg_first)
+  cols <- as.list(terms)
+  keep_cols <- c(
+    "lon",
+    "lat",
+    "polity_code",
+    "year",
+    "water_input_mm",
+    "prec_mm",
+    "irrig_mm",
+    "pet_mm",
+    "aet_mm",
+    "aet_blue_mm",
+    "aet_green_mm",
+    "blue_consump_mm",
+    "green_consump_mm",
+    "cft_nir_mm",
+    "drainage_mm",
+    "runoff_mm",
+    "soil_water_change_mm",
+    "method_water",
+    "polity_frac",
+    "cell_area_ha"
+  )
+  cols[["method_water"]] <- rep(mw_label, n)
+  grid <- tibble::new_tibble(cols[keep_cols], nrow = n)
   if (resolution == "grid") {
     .wb_drop_polity_cols(grid)
   } else {
@@ -1199,7 +1487,8 @@ get_soc_climate_drivers <- function(
 
 # Drop the aggregation-only helper columns from the grid output.
 .wb_drop_polity_cols <- function(grid) {
-  dplyr::select(grid, -polity_frac, -cell_area_ha)
+  keep <- setdiff(names(grid), c("polity_frac", "cell_area_ha"))
+  tibble::new_tibble(as.list(grid)[keep], nrow = nrow(grid))
 }
 
 # Aggregate the grid to (year, polity_code): depth columns area-weighted mean,
@@ -1220,16 +1509,102 @@ get_soc_climate_drivers <- function(
     "runoff_mm",
     "soil_water_change_mm"
   )
-  grid |>
-    dplyr::mutate(weight = polity_frac * cell_area_ha) |>
-    dplyr::summarise(
-      dplyr::across(
-        dplyr::all_of(depth_cols),
-        \(col) .wb_weighted_mean(col, weight)
-      ),
-      method_water = dplyr::first(method_water),
-      .by = c("year", "polity_code")
+  n <- nrow(grid)
+  if (n == 0L) {
+    out <- list(
+      year = grid[["year"]][0L],
+      polity_code = grid[["polity_code"]][0L]
     )
+    for (col in depth_cols) {
+      out[[col]] <- numeric(0L)
+    }
+    out[["method_water"]] <- character(0L)
+    return(tibble::new_tibble(out, nrow = 0L))
+  }
+
+  weight <- grid[["polity_frac"]] * grid[["cell_area_ha"]]
+  keep <- is.finite(weight) & weight > 0
+  keep_idx <- which(keep)
+  w_all <- numeric(n)
+  w_all[keep_idx] <- weight[keep_idx]
+
+  dt_list <- list(
+    year = grid[["year"]],
+    polity_code = grid[["polity_code"]],
+    .wbp_w_all = w_all
+  )
+  sum_cols <- ".wbp_w_all"
+  col_mode <- stats::setNames(character(length(depth_cols)), depth_cols)
+  for (col in depth_cols) {
+    v <- grid[[col]]
+    v_keep <- v[keep_idx]
+    na_keep <- is.na(v_keep)
+    if (length(keep_idx) == 0L || all(na_keep)) {
+      col_mode[[col]] <- "all_na"
+    } else if (!any(na_keep)) {
+      col_mode[[col]] <- "shared"
+      num <- numeric(n)
+      num[keep_idx] <- v_keep * weight[keep_idx]
+      num_nm <- paste0(".wbp_n_", col)
+      dt_list[[num_nm]] <- num
+      sum_cols <- c(sum_cols, num_nm)
+    } else {
+      col_mode[[col]] <- "partial"
+      ok_idx <- keep_idx[!na_keep]
+      num <- numeric(n)
+      num[ok_idx] <- v[ok_idx] * weight[ok_idx]
+      den <- numeric(n)
+      den[ok_idx] <- weight[ok_idx]
+      num_nm <- paste0(".wbp_n_", col)
+      den_nm <- paste0(".wbp_d_", col)
+      dt_list[[num_nm]] <- num
+      dt_list[[den_nm]] <- den
+      sum_cols <- c(sum_cols, num_nm, den_nm)
+    }
+  }
+
+  dt <- data.table::setDT(dt_list)
+  agg <- dt[,
+    lapply(.SD, sum),
+    by = c("year", "polity_code"),
+    .SDcols = sum_cols
+  ]
+  n_grp <- nrow(agg)
+  w_all_sum <- agg[[".wbp_w_all"]]
+
+  out <- list(
+    year = agg[["year"]],
+    polity_code = agg[["polity_code"]]
+  )
+  for (col in depth_cols) {
+    mode <- col_mode[[col]]
+    if (mode == "all_na") {
+      out[[col]] <- rep(NA_real_, n_grp)
+    } else {
+      num_sum <- agg[[paste0(".wbp_n_", col)]]
+      den_sum <- if (mode == "shared") {
+        w_all_sum
+      } else {
+        agg[[paste0(".wbp_d_", col)]]
+      }
+      res <- num_sum / den_sum
+      res[den_sum == 0] <- NA_real_
+      out[[col]] <- res
+    }
+  }
+
+  mw <- grid[["method_water"]]
+  u_mw <- unique(mw)
+  if (length(u_mw) == 1L) {
+    out[["method_water"]] <- rep(u_mw, n_grp)
+  } else {
+    key_dt <- data.table::setDT(list(
+      year = grid[["year"]],
+      polity_code = grid[["polity_code"]]
+    ))
+    out[["method_water"]] <- mw[!duplicated(key_dt)]
+  }
+  tibble::new_tibble(out, nrow = n_grp)
 }
 
 # Area-weighted mean that returns NA (never NaN) when no valid positive-weight
@@ -1322,12 +1697,39 @@ get_soc_climate_drivers <- function(
       monthly = TRUE
     )
   swc <- .filter_years_if_present(tibble::as_tibble(swc), years)
-  top <- if (rlang::has_name(swc, "layer")) {
-    dplyr::filter(swc, layer == min(layer))
-  } else {
-    swc
+  if (nrow(swc) == 0L) {
+    return(tibble::tibble(
+      lon = swc[["lon"]][0L],
+      lat = swc[["lat"]][0L],
+      year = swc[["year"]][0L],
+      month = swc[["month"]][0L],
+      swc_topsoil = swc[["value"]][0L]
+    ))
   }
-  dplyr::transmute(top, lon, lat, year, month, swc_topsoil = value)
+  if (rlang::has_name(swc, "layer")) {
+    lay <- swc[["layer"]]
+    idx <- which(lay == min(lay))
+    return(tibble::new_tibble(
+      list(
+        lon = swc[["lon"]][idx],
+        lat = swc[["lat"]][idx],
+        year = swc[["year"]][idx],
+        month = swc[["month"]][idx],
+        swc_topsoil = swc[["value"]][idx]
+      ),
+      nrow = length(idx)
+    ))
+  }
+  tibble::new_tibble(
+    list(
+      lon = swc[["lon"]],
+      lat = swc[["lat"]],
+      year = swc[["year"]],
+      month = swc[["month"]],
+      swc_topsoil = swc[["value"]]
+    ),
+    nrow = nrow(swc)
+  )
 }
 
 # Abort if a required driver input is missing; otherwise check its columns.
@@ -1356,16 +1758,34 @@ get_soc_climate_drivers <- function(
   partial_year = "abort"
 ) {
   sources <- .socd_monthly_sources(data, run_dir, years, pin)
-  groups <- purrr::map(sources, \(x) split(seq_len(nrow(x)), x$year))
+  groups <- purrr::map(sources, \(x) .wbp_split_year_idx(x[["year"]]))
   shared <- Reduce(intersect, purrr::map(groups, names))
-  purrr::map(shared, \(year) .socd_cell_shortfall(sources, groups, year)) |>
-    dplyr::bind_rows() |>
-    .socd_report_cell_loss()
-  purrr::map(
+  if (length(shared) == 0L) {
+    return(tibble::tibble())
+  }
+  sf_list <- purrr::map(shared, \(year) {
+    .socd_cell_shortfall(sources, groups, year)
+  })
+  sf_dt <- data.table::rbindlist(sf_list)
+  .socd_report_cell_loss(
+    tibble::new_tibble(as.list(sf_dt), nrow = nrow(sf_dt))
+  )
+  yr_is_dbl <- any(vapply(
+    sources,
+    \(s) is.double(s[["year"]]),
+    logical(1L)
+  ))
+  parts <- purrr::map(
     shared,
-    \(year) .socd_monthly_year(sources, groups, year, partial_year)
-  ) |>
-    dplyr::bind_rows()
+    \(year) {
+      .socd_monthly_year(sources, groups, year, partial_year, yr_is_dbl)
+    }
+  )
+  if (length(parts) == 1L) {
+    return(parts[[1L]])
+  }
+  bound <- data.table::rbindlist(parts)
+  tibble::new_tibble(as.list(bound), nrow = nrow(bound))
 }
 
 # The four monthly driver series, each renamed to the column it contributes.
@@ -1405,38 +1825,121 @@ get_soc_climate_drivers <- function(
 # 1901-2022, each join copying the result: the read peaks at 86.7 GB there, for
 # an 11.9 GB result, and that peak alone is what a full-span
 # build_carbon_balance() could not fit (#624).
-.socd_monthly_year <- function(sources, groups, year, partial_year) {
-  .socd_year_slice(sources, groups, "temp", year) |>
-    dplyr::inner_join(
-      .socd_year_slice(sources, groups, "pet", year),
-      by = c("lon", "lat", "year", "month")
-    ) |>
-    dplyr::inner_join(
-      .socd_year_slice(sources, groups, "prec", year),
-      by = c("lon", "lat", "year", "month")
-    ) |>
-    dplyr::inner_join(
-      .socd_year_slice(sources, groups, "irrig", year),
-      by = c("lon", "lat", "year", "month")
-    ) |>
-    dplyr::mutate(
-      pet_mm = pet_mm_day * .days_in_month(year, month),
-      water_minus_pet_mm = (precip_mm + irrig_mm) - pet_mm,
-      method_water_input = "lpjml_prec_irrig"
-    ) |>
-    .socd_add_water_balance(partial_year) |>
-    dplyr::select(
-      lon,
-      lat,
-      year,
-      month,
-      temp_c,
-      precip_mm,
-      pet_mm,
-      water_minus_pet_mm,
-      water_balance_mm,
-      method_water_input
-    )
+.socd_monthly_year <- function(
+  sources,
+  groups,
+  year,
+  partial_year,
+  yr_is_dbl = FALSE
+) {
+  t_sl <- .wbp_socd_slice(sources, groups, "temp", year, "temp_c")
+  p_sl <- .wbp_socd_slice(sources, groups, "pet", year, "pet_mm_day")
+  r_sl <- .wbp_socd_slice(sources, groups, "prec", year, "precip_mm")
+  g_sl <- .wbp_socd_slice(sources, groups, "irrig", year, "irrig_mm")
+
+  tp <- .wbp_inner_join_dt(t_sl, p_sl, c("lon", "lat", "month"))
+  rg <- .wbp_inner_join_dt(r_sl, g_sl, c("lon", "lat", "month"))
+  joined <- .wbp_inner_join_dt(tp, rg, c("lon", "lat", "month"))
+  n_j <- nrow(joined)
+  yr_val <- if (yr_is_dbl) as.double(year) else as.integer(year)
+  if (n_j == 0L) {
+    return(tibble::tibble(
+      lon = joined[["lon"]][0L],
+      lat = joined[["lat"]][0L],
+      year = yr_val[0L],
+      month = joined[["month"]][0L],
+      temp_c = numeric(0L),
+      precip_mm = numeric(0L),
+      pet_mm = numeric(0L),
+      water_minus_pet_mm = numeric(0L),
+      water_balance_mm = numeric(0L),
+      method_water_input = character(0L)
+    ))
+  }
+  mo <- joined[["month"]]
+  pet_mm <- joined[["pet_mm_day"]] * .days_in_month(yr_val, mo)
+  wmp <- (joined[["precip_mm"]] + joined[["irrig_mm"]]) - pet_mm
+
+  m_int <- if (is.integer(mo)) mo else suppressWarnings(as.integer(mo))
+  valid_m <- !is.na(mo) &
+    !is.na(m_int) &
+    m_int >= 1L &
+    m_int <= 12L &
+    mo == m_int
+  if (all(valid_m)) {
+    chk_dt <- data.table::setDT(list(
+      lon = joined[["lon"]],
+      lat = joined[["lat"]],
+      value = wmp,
+      month = .wbp_month_bits(m_int)
+    ))
+    chk_dt[,
+      c("water_balance_mm", "month", "layer") := list(
+        sum(value),
+        sum(month),
+        .N
+      ),
+      by = c("lon", "lat")
+    ]
+    if (all(chk_dt[["layer"]] == 12L & chk_dt[["month"]] == 4095L)) {
+      return(tibble::new_tibble(
+        list(
+          lon = joined[["lon"]],
+          lat = joined[["lat"]],
+          year = rep(yr_val, n_j),
+          month = mo,
+          temp_c = joined[["temp_c"]],
+          precip_mm = joined[["precip_mm"]],
+          pet_mm = pet_mm,
+          water_minus_pet_mm = wmp,
+          water_balance_mm = chk_dt[["water_balance_mm"]],
+          method_water_input = rep("lpjml_prec_irrig", n_j)
+        ),
+        nrow = n_j
+      ))
+    }
+  }
+
+  monthly <- tibble::new_tibble(
+    list(
+      lon = joined[["lon"]],
+      lat = joined[["lat"]],
+      year = rep(yr_val, n_j),
+      month = mo,
+      temp_c = joined[["temp_c"]],
+      precip_mm = joined[["precip_mm"]],
+      pet_mm = pet_mm,
+      water_minus_pet_mm = wmp,
+      method_water_input = rep("lpjml_prec_irrig", n_j)
+    ),
+    nrow = n_j
+  )
+  monthly <- .socd_add_water_balance(monthly, partial_year)
+  keep <- c(
+    "lon",
+    "lat",
+    "year",
+    "month",
+    "temp_c",
+    "precip_mm",
+    "pet_mm",
+    "water_minus_pet_mm",
+    "water_balance_mm",
+    "method_water_input"
+  )
+  tibble::new_tibble(as.list(monthly)[keep], nrow = nrow(monthly))
+}
+
+.wbp_socd_slice <- function(sources, groups, name, year, val_col) {
+  src <- sources[[name]]
+  idx <- groups[[name]][[year]]
+  out <- list(
+    lon = src[["lon"]][idx],
+    lat = src[["lat"]][idx],
+    month = src[["month"]][idx]
+  )
+  out[[val_col]] <- src[[val_col]][idx]
+  tibble::new_tibble(out, nrow = length(idx))
 }
 
 .socd_year_slice <- function(sources, groups, name, year) {
@@ -1452,20 +1955,42 @@ get_soc_climate_drivers <- function(
 # the same pin or run as swc_topsoil): that is the grid the SOC chain is
 # computed on, and CRU cells outside it are outside by design (whep#1166).
 .socd_cell_shortfall <- function(sources, groups, year) {
-  cells <- purrr::imap(groups, \(idx, name) {
-    dplyr::distinct(sources[[name]][idx[[year]], c("lon", "lat")])
-  })
-  absent <- purrr::map(
-    cells[c("temp", "pet", "irrig")],
-    \(x) dplyr::anti_join(cells$prec, x, by = c("lon", "lat"))
-  )
+  uniq_cells <- function(name) {
+    src <- sources[[name]]
+    idx <- groups[[name]][[year]]
+    unique(data.table::setDT(list(
+      lon = as.double(src[["lon"]][idx]),
+      lat = as.double(src[["lat"]][idx])
+    )))
+  }
+  prec_c <- uniq_cells("prec")
+  n_grid <- nrow(prec_c)
+  if (n_grid == 0L) {
+    return(tibble::tibble(
+      year = as.integer(year),
+      n_grid = 0L,
+      n_lost = 0L,
+      temp = 0L,
+      pet = 0L,
+      irrig = 0L
+    ))
+  }
+  miss_in <- function(target) {
+    if (nrow(target) == 0L) {
+      return(rep(TRUE, n_grid))
+    }
+    is.na(target[prec_c, on = c("lon", "lat"), mult = "first", which = TRUE])
+  }
+  miss_t <- miss_in(uniq_cells("temp"))
+  miss_p <- miss_in(uniq_cells("pet"))
+  miss_g <- miss_in(uniq_cells("irrig"))
   tibble::tibble(
     year = as.integer(year),
-    n_grid = nrow(cells$prec),
-    n_lost = nrow(dplyr::distinct(dplyr::bind_rows(absent))),
-    temp = nrow(absent$temp),
-    pet = nrow(absent$pet),
-    irrig = nrow(absent$irrig)
+    n_grid = n_grid,
+    n_lost = sum(miss_t | miss_p | miss_g),
+    temp = sum(miss_t),
+    pet = sum(miss_p),
+    irrig = sum(miss_g)
   )
 }
 
@@ -1660,8 +2185,30 @@ get_soc_climate_drivers <- function(
 # Days in a calendar month, vectorised, honouring leap years.
 .days_in_month <- function(year, month) {
   base <- c(31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
-  leap <- (year %% 4 == 0 & year %% 100 != 0) | (year %% 400 == 0)
-  base[month] + as.integer(month == 2L & leap)
+  mo <- as.integer(month)
+  if (length(year) == 1L) {
+    yr <- as.integer(year)
+    leap_u <- (yr %% 4L == 0L & yr %% 100L != 0L) | (yr %% 400L == 0L)
+    if (isTRUE(leap_u)) {
+      base[2L] <- 29
+    } else if (is.na(leap_u)) {
+      base[2L] <- NA_real_
+    }
+    return(base[mo])
+  }
+  yr <- as.integer(year)
+  u_yr <- unique(yr)
+  if (length(u_yr) == 1L) {
+    leap_u <- (u_yr %% 4L == 0L & u_yr %% 100L != 0L) | (u_yr %% 400L == 0L)
+    if (isTRUE(leap_u)) {
+      base[2L] <- 29
+    } else if (is.na(leap_u)) {
+      base[2L] <- NA_real_
+    }
+    return(base[mo])
+  }
+  leap <- (yr %% 4L == 0L & yr %% 100L != 0L) | (yr %% 400L == 0L)
+  base[mo] + as.integer(mo == 2L & leap)
 }
 
 # Join topsoil soil water, the monthly CRU/LPJmL climate, clay, the polity key
@@ -1682,46 +2229,116 @@ get_soc_climate_drivers <- function(
     c("lon", "lat", "polity_code", "area_code"),
     names(polity)
   )
-  joined <- swc |>
-    dplyr::inner_join(monthly, by = c("lon", "lat", "year", "month")) |>
-    dplyr::left_join(clay, by = c("lon", "lat")) |>
-    dplyr::inner_join(
-      dplyr::select(polity, dplyr::all_of(pol_cols)),
-      by = c("lon", "lat")
-    ) |>
-    dplyr::left_join(hydraulic, by = c("lon", "lat")) |>
-    dplyr::mutate(theta = .data$swc_topsoil * .data$porosity)
+  clay_slim <- tibble::new_tibble(
+    list(
+      lon = clay[["lon"]],
+      lat = clay[["lat"]],
+      clay_pct = clay[["clay_pct"]]
+    ),
+    nrow = nrow(clay)
+  )
+  hyd_slim <- tibble::new_tibble(
+    list(
+      lon = hydraulic[["lon"]],
+      lat = hydraulic[["lat"]],
+      t_field = hydraulic[["t_field"]],
+      t_wilt = hydraulic[["t_wilt"]],
+      porosity = hydraulic[["porosity"]]
+    ),
+    nrow = nrow(hydraulic)
+  )
+  pol_slim <- tibble::new_tibble(
+    as.list(polity)[pol_cols],
+    nrow = nrow(polity)
+  )
+  st_slim <- if (!is.null(soil_temp)) {
+    tibble::new_tibble(
+      list(
+        lon = soil_temp[["lon"]],
+        lat = soil_temp[["lat"]],
+        year = soil_temp[["year"]],
+        month = soil_temp[["month"]],
+        temp_soil_c = soil_temp[["temp_soil_c"]]
+      ),
+      nrow = nrow(soil_temp)
+    )
+  } else {
+    NULL
+  }
+
+  st_done <- FALSE
+  if (
+    !is.null(st_slim) &&
+      .wbp_same_key_vecs(
+        as.list(swc),
+        as.list(st_slim),
+        c("lon", "lat", "year", "month")
+      ) &&
+      .wbp_keys_unique(st_slim, c("lon", "lat", "year", "month"))
+  ) {
+    swc_cols <- as.list(swc)
+    swc_cols[["temp_soil_c"]] <- st_slim[["temp_soil_c"]]
+    swc <- tibble::new_tibble(swc_cols, nrow = nrow(swc))
+    st_done <- TRUE
+  }
+
+  base <- .wbp_inner_join_dt(
+    swc,
+    monthly,
+    c("lon", "lat", "year", "month")
+  )
+  cell_unique <- .wbp_keys_unique(clay_slim, c("lon", "lat")) &&
+    .wbp_keys_unique(hyd_slim, c("lon", "lat"))
+  if (
+    !is.null(st_slim) &&
+      !st_done &&
+      .wbp_keys_unique(st_slim, c("lon", "lat", "year", "month"))
+  ) {
+    base <- .wbp_left_join_dt(base, st_slim, c("lon", "lat", "year", "month"))
+    st_done <- TRUE
+  }
+  if (cell_unique) {
+    pol_cells <- pol_slim |>
+      .wbp_left_join_dt(clay_slim, c("lon", "lat")) |>
+      .wbp_left_join_dt(hyd_slim, c("lon", "lat"))
+    joined <- .wbp_inner_join_dt(base, pol_cells, c("lon", "lat"))
+  } else {
+    joined <- base |>
+      .wbp_left_join_dt(clay_slim, c("lon", "lat")) |>
+      .wbp_inner_join_dt(pol_slim, c("lon", "lat")) |>
+      .wbp_left_join_dt(hyd_slim, c("lon", "lat"))
+  }
+  j_cols <- as.list(joined)
+  j_cols[["theta"]] <- j_cols[["swc_topsoil"]] * j_cols[["porosity"]]
+  joined <- tibble::new_tibble(j_cols, nrow = nrow(joined))
+
   entered <- .nb_enter_polity(joined)
   out <- entered$data
-  if (!is.null(soil_temp)) {
-    out <- dplyr::left_join(
-      out,
-      soil_temp,
-      by = c("lon", "lat", "year", "month")
-    )
+  if (!is.null(st_slim) && !st_done) {
+    out <- .wbp_left_join_dt(out, st_slim, c("lon", "lat", "year", "month"))
   }
   .socd_check_assembled(out, soil_temp)
-  dplyr::select(
-    out,
-    lon,
-    lat,
-    polity_code,
-    year,
-    month,
-    temp_c,
-    dplyr::any_of("temp_soil_c"),
-    swc_topsoil,
-    precip_mm,
-    pet_mm,
-    water_minus_pet_mm,
-    water_balance_mm,
-    clay_pct,
-    theta,
-    t_field,
-    t_wilt,
-    porosity,
-    method_water_input
-  ) |>
+  keep <- c(
+    "lon",
+    "lat",
+    "polity_code",
+    "year",
+    "month",
+    "temp_c",
+    intersect("temp_soil_c", names(out)),
+    "swc_topsoil",
+    "precip_mm",
+    "pet_mm",
+    "water_minus_pet_mm",
+    "water_balance_mm",
+    "clay_pct",
+    "theta",
+    "t_field",
+    "t_wilt",
+    "porosity",
+    "method_water_input"
+  )
+  tibble::new_tibble(as.list(out)[keep], nrow = nrow(out)) |>
     .nb_exit_polity(entered)
 }
 
@@ -1733,8 +2350,14 @@ get_soc_climate_drivers <- function(
   if (nrow(out) == 0L) {
     return(invisible(NULL))
   }
+  probe <- tibble::tibble(
+    clay_pct = if (.wbp_has_nonzero(out[["clay_pct"]])) 1 else 0,
+    t_field = if (.wbp_has_nonzero(out[["t_field"]])) 1 else 0,
+    t_wilt = if (.wbp_has_nonzero(out[["t_wilt"]])) 1 else 0,
+    porosity = if (.wbp_has_nonzero(out[["porosity"]])) 1 else 0
+  )
   check_inputs_supplied(
-    out,
+    probe,
     c(
       clay = "clay_pct",
       t_field = "t_field",
@@ -1750,8 +2373,9 @@ get_soc_climate_drivers <- function(
     )
   )
   if (!is.null(soil_temp) && nrow(soil_temp) > 0L) {
+    has_st <- .wbp_has_non_na(out[["temp_soil_c"]])
     check_inputs_supplied(
-      tibble::tibble(soil_temp_joined = as.numeric(!is.na(out$temp_soil_c))),
+      tibble::tibble(soil_temp_joined = if (has_st) 1 else 0),
       c(soil_temp = "soil_temp_joined"),
       details = c(
         i = "No supplied {.field soil_temp} row matched the assembled climate
@@ -1814,14 +2438,21 @@ get_soc_climate_drivers <- function(
     return(NULL)
   }
   weights <- c(2 / 3, 1 / 3)
-  purrr::map2(layers, weights, \(x, w) {
-    dplyr::mutate(x, w_value = .data$value * w)
-  }) |>
-    purrr::list_rbind() |>
-    dplyr::summarise(
-      temp_soil_c = sum(.data$w_value),
-      .by = c("lon", "lat", "year", "month")
+  dt <- data.table::setDT(list(
+    lon = c(layers[[1L]][["lon"]], layers[[2L]][["lon"]]),
+    lat = c(layers[[1L]][["lat"]], layers[[2L]][["lat"]]),
+    year = c(layers[[1L]][["year"]], layers[[2L]][["year"]]),
+    month = c(layers[[1L]][["month"]], layers[[2L]][["month"]]),
+    value = c(
+      layers[[1L]][["value"]] * weights[[1L]],
+      layers[[2L]][["value"]] * weights[[2L]]
     )
+  ))
+  agg <- dt[,
+    list(temp_soil_c = sum(value)),
+    by = c("lon", "lat", "year", "month")
+  ]
+  tibble::new_tibble(as.list(agg), nrow = nrow(agg))
 }
 
 # Read (or accept via data$soil_hydraulic) the per-cell soil hydraulic
@@ -1837,4 +2468,323 @@ get_soc_climate_drivers <- function(
     "soil_hydraulic"
   )
   tibble::as_tibble(hydraulic)
+}
+
+# ---- Internal data.table join and key helpers -------------------------------
+
+.wbp_has_nonzero <- function(v) {
+  if (is.null(v)) {
+    return(FALSE)
+  }
+  n <- length(v)
+  if (n == 0L) {
+    return(FALSE)
+  }
+  k <- min(n, 256L)
+  h <- v[seq_len(k)]
+  if (any(!is.na(h) & h != 0)) {
+    return(TRUE)
+  }
+  if (k == n) {
+    return(FALSE)
+  }
+  any(!is.na(v) & v != 0)
+}
+
+.wbp_has_non_na <- function(v) {
+  if (is.null(v)) {
+    return(FALSE)
+  }
+  n <- length(v)
+  if (n == 0L) {
+    return(FALSE)
+  }
+  k <- min(n, 256L)
+  if (any(!is.na(v[seq_len(k)]))) {
+    return(TRUE)
+  }
+  if (k == n) {
+    return(FALSE)
+  }
+  any(!is.na(v))
+}
+
+.wbp_annual_flux_batch <- function(raw_fluxes, partial_year) {
+  nms <- names(raw_fluxes)
+  first_raw <- raw_fluxes[[1L]]
+  can_batch <- length(nms) >= 2L &&
+    rlang::has_name(first_raw, "month") &&
+    nrow(first_raw) > 0L
+  if (can_batch) {
+    ref_cols <- list(
+      lon = first_raw[["lon"]],
+      lat = first_raw[["lat"]],
+      year = first_raw[["year"]],
+      month = first_raw[["month"]]
+    )
+    m <- ref_cols[["month"]]
+    m_int <- if (is.integer(m)) m else suppressWarnings(as.integer(m))
+    valid_m <- !is.na(m) &
+      !is.na(m_int) &
+      m_int >= 1L &
+      m_int <= 12L &
+      m == m_int
+    if (all(valid_m)) {
+      key_cols <- c("lon", "lat", "year", "month")
+      matched <- vapply(
+        nms,
+        function(nm) {
+          df <- raw_fluxes[[nm]]
+          rlang::has_name(df, "month") &&
+            .wbp_same_key_vecs(ref_cols, as.list(df), key_cols)
+        },
+        logical(1L)
+      )
+      batch_nms <- nms[matched]
+      if (length(batch_nms) >= 2L) {
+        n_r <- nrow(first_raw)
+        dt_list <- list(
+          lon = ref_cols[["lon"]],
+          lat = ref_cols[["lat"]],
+          year = ref_cols[["year"]]
+        )
+        for (nm in batch_nms) {
+          dt_list[[nm]] <- raw_fluxes[[nm]][["value"]]
+        }
+        dt_list[[".wbp_bit"]] <- .wbp_month_bits(m_int)
+        dt_list[[".wbp_one"]] <- rep(1L, n_r)
+        dt <- data.table::setDT(dt_list)
+        sd_cols <- c(batch_nms, ".wbp_bit", ".wbp_one")
+        agg <- dt[,
+          lapply(.SD, sum),
+          by = c("lon", "lat", "year"),
+          .SDcols = sd_cols
+        ]
+        if (all(agg[[".wbp_one"]] == 12L & agg[[".wbp_bit"]] == 4095L)) {
+          keep_cols <- c("lon", "lat", "year", batch_nms)
+          batch_tbl <- tibble::new_tibble(
+            as.list(agg)[keep_cols],
+            nrow = nrow(agg)
+          )
+          rest_nms <- nms[!matched]
+          if (length(rest_nms) == 0L) {
+            return(list(batch_tbl))
+          }
+          rest_parts <- purrr::map(rest_nms, function(nm) {
+            .wb_annual_flux(raw_fluxes[[nm]], nm, partial_year)
+          })
+          return(c(list(batch_tbl), rest_parts))
+        }
+      }
+    }
+  }
+  unname(purrr::imap(raw_fluxes, function(raw, nm) {
+    .wb_annual_flux(raw, nm, partial_year)
+  }))
+}
+
+.wbp_month_bits <- function(m_int) {
+  c(1L, 2L, 4L, 8L, 16L, 32L, 64L, 128L, 256L, 512L, 1024L, 2048L)[m_int]
+}
+
+.wbp_split_year_idx <- function(yr) {
+  n <- length(yr)
+  if (n == 0L) {
+    return(list())
+  }
+  u <- unique(yr)
+  if (length(u) == 1L) {
+    return(stats::setNames(list(seq_len(n)), as.character(u)))
+  }
+  u <- sort(u)
+  stats::setNames(split(seq_len(n), match(yr, u)), as.character(u))
+}
+
+.wbp_keys_unique <- function(df, by_cols) {
+  if (nrow(df) <= 1L) {
+    return(TRUE)
+  }
+  dt <- data.table::setDT(
+    stats::setNames(lapply(by_cols, function(k) df[[k]]), by_cols)
+  )
+  anyDuplicated(dt) == 0L
+}
+
+.wbp_align_keys <- function(l_cols, r_cols, by_cols) {
+  for (k in by_cols) {
+    lk <- l_cols[[k]]
+    rk <- r_cols[[k]]
+    if (typeof(lk) != typeof(rk)) {
+      if (is.numeric(lk) && is.numeric(rk)) {
+        l_cols[[k]] <- as.double(lk)
+        r_cols[[k]] <- as.double(rk)
+      } else {
+        l_cols[[k]] <- as.character(lk)
+        r_cols[[k]] <- as.character(rk)
+      }
+    }
+  }
+  list(l = l_cols, r = r_cols)
+}
+
+.wbp_same_key_vecs <- function(l_cols, r_cols, by_cols) {
+  n_l <- length(l_cols[[by_cols[[1L]]]])
+  n_r <- length(r_cols[[by_cols[[1L]]]])
+  if (n_l != n_r) {
+    return(FALSE)
+  }
+  for (k in by_cols) {
+    if (!identical(l_cols[[k]], r_cols[[k]])) {
+      return(FALSE)
+    }
+  }
+  TRUE
+}
+
+.wbp_inner_join_many <- function(tables, by_cols) {
+  if (length(tables) == 1L) {
+    return(tibble::as_tibble(tables[[1L]]))
+  }
+  acc <- tables[[1L]]
+  acc_uniq <- NULL
+  for (i in seq.int(2L, length(tables))) {
+    res <- .wbp_inner_join_step(acc, tables[[i]], by_cols, acc_uniq)
+    acc <- res$data
+    acc_uniq <- res$unique
+  }
+  acc
+}
+
+.wbp_inner_join_dt <- function(lhs, rhs, by_cols) {
+  .wbp_inner_join_step(lhs, rhs, by_cols, acc_uniq = NULL)$data
+}
+
+.wbp_inner_join_step <- function(lhs, rhs, by_cols, acc_uniq = NULL) {
+  val_cols <- setdiff(names(rhs), by_cols)
+  if (any(val_cols %in% names(lhs))) {
+    out <- dplyr::inner_join(lhs, rhs, by = by_cols)
+    return(list(data = out, unique = FALSE))
+  }
+  n_l <- nrow(lhs)
+  n_r <- nrow(rhs)
+  l_cols <- as.list(lhs)
+  r_cols <- as.list(rhs)
+  aligned <- .wbp_align_keys(l_cols, r_cols, by_cols)
+  l_cols <- aligned$l
+  r_cols <- aligned$r
+
+  if (n_l == 0L || n_r == 0L) {
+    out <- lapply(l_cols, function(v) v[0L])
+    for (vc in val_cols) {
+      out[[vc]] <- r_cols[[vc]][0L]
+    }
+    return(list(data = tibble::new_tibble(out, nrow = 0L), unique = TRUE))
+  }
+
+  if (.wbp_same_key_vecs(l_cols, r_cols, by_cols)) {
+    if (is.null(acc_uniq)) {
+      acc_uniq <- .wbp_keys_unique(lhs, by_cols)
+    }
+    if (isTRUE(acc_uniq)) {
+      for (vc in val_cols) {
+        l_cols[[vc]] <- r_cols[[vc]]
+      }
+      return(list(data = tibble::new_tibble(l_cols, nrow = n_l), unique = TRUE))
+    }
+  }
+
+  rhs_dt <- data.table::setDT(
+    stats::setNames(
+      c(lapply(by_cols, function(k) r_cols[[k]]), list(seq_len(n_r))),
+      c(by_cols, ".wbp_ri")
+    )
+  )
+  lhs_dt <- data.table::setDT(
+    stats::setNames(
+      c(lapply(by_cols, function(k) l_cols[[k]]), list(seq_len(n_l))),
+      c(by_cols, ".wbp_li")
+    )
+  )
+  m <- rhs_dt[lhs_dt, on = by_cols, nomatch = NULL, allow.cartesian = TRUE]
+  li <- m[[".wbp_li"]]
+  ri <- m[[".wbp_ri"]]
+  if (length(li) == n_l && identical(li, seq_len(n_l))) {
+    for (vc in val_cols) {
+      l_cols[[vc]] <- r_cols[[vc]][ri]
+    }
+    return(list(
+      data = tibble::new_tibble(l_cols, nrow = n_l),
+      unique = acc_uniq
+    ))
+  }
+  out <- lapply(l_cols, `[`, li)
+  for (vc in val_cols) {
+    out[[vc]] <- r_cols[[vc]][ri]
+  }
+  list(data = tibble::new_tibble(out, nrow = length(li)), unique = NULL)
+}
+
+.wbp_left_join_dt <- function(lhs, rhs, by_cols) {
+  val_cols <- setdiff(names(rhs), by_cols)
+  if (any(val_cols %in% names(lhs))) {
+    return(dplyr::left_join(lhs, rhs, by = by_cols))
+  }
+  n_l <- nrow(lhs)
+  n_r <- nrow(rhs)
+  l_cols <- as.list(lhs)
+  r_cols <- as.list(rhs)
+  aligned <- .wbp_align_keys(l_cols, r_cols, by_cols)
+  l_cols <- aligned$l
+  r_cols <- aligned$r
+
+  if (n_l == 0L) {
+    for (vc in val_cols) {
+      l_cols[[vc]] <- r_cols[[vc]][0L]
+    }
+    return(tibble::new_tibble(l_cols, nrow = 0L))
+  }
+  if (n_r == 0L) {
+    na_idx <- rep(NA_integer_, n_l)
+    for (vc in val_cols) {
+      l_cols[[vc]] <- r_cols[[vc]][na_idx]
+    }
+    return(tibble::new_tibble(l_cols, nrow = n_l))
+  }
+
+  if (
+    .wbp_same_key_vecs(l_cols, r_cols, by_cols) &&
+      .wbp_keys_unique(rhs, by_cols)
+  ) {
+    for (vc in val_cols) {
+      l_cols[[vc]] <- r_cols[[vc]]
+    }
+    return(tibble::new_tibble(l_cols, nrow = n_l))
+  }
+
+  rhs_dt <- data.table::setDT(
+    stats::setNames(
+      c(lapply(by_cols, function(k) r_cols[[k]]), list(seq_len(n_r))),
+      c(by_cols, ".wbp_ri")
+    )
+  )
+  lhs_dt <- data.table::setDT(
+    stats::setNames(
+      c(lapply(by_cols, function(k) l_cols[[k]]), list(seq_len(n_l))),
+      c(by_cols, ".wbp_li")
+    )
+  )
+  m <- rhs_dt[lhs_dt, on = by_cols, allow.cartesian = TRUE]
+  li <- m[[".wbp_li"]]
+  ri <- m[[".wbp_ri"]]
+  if (length(li) == n_l && identical(li, seq_len(n_l))) {
+    for (vc in val_cols) {
+      l_cols[[vc]] <- r_cols[[vc]][ri]
+    }
+    return(tibble::new_tibble(l_cols, nrow = n_l))
+  }
+  out <- lapply(l_cols, `[`, li)
+  for (vc in val_cols) {
+    out[[vc]] <- r_cols[[vc]][ri]
+  }
+  tibble::new_tibble(out, nrow = length(li))
 }

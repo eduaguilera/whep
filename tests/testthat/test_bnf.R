@@ -233,3 +233,150 @@ testthat::test_that("zero rows give zero rows with the BNF columns", {
     "missing required column"
   )
 })
+
+testthat::test_that("calculate_bnf with mixed climates matches per-row single-climate runs", {
+  x <- tibble::tibble(
+    row_id = 1:6,
+    item_prod_code = c("176", "27", "236", "15", "641", "156"),
+    crop_npp_n_t = c(10, 8, 12, 6, 15, 9),
+    product_n_t = c(5, 4, 6, 0, 7, 3),
+    weed_npp_n_t = c(4, 2, 3, 5, 1, 2),
+    land_use = c(
+      "Cropland",
+      "cropland_irrigated_herbaceous",
+      "Other",
+      NA_character_,
+      "cropland_rainfed_olive",
+      "Cropland"
+    ),
+    legumes_seeded = c(0.1, NA_real_, 0.2, 0.05, 0, 0.15),
+    seeded_cover_crop_share = c(0.25, 0.1, 0.3, 0.2, 0.15, 0),
+    area_ha = c(40, 25, 60, 15, 80, 50),
+    n_synth_kg_ha = c(50, 120, 0, 80, 30, 100),
+    n_org_kg_ha = c(20, 10, 40, 0, 15, 25),
+    temp_c = c(28, 14, NA_real_, 19, 31, 8),
+    precip_mm = c(400, 300, 500, 300, 250, NA_real_),
+    irrig_mm = c(100, 50, 0, 20, 150, 0),
+    pet_mm = c(1200, 900, 1000, 1000, 0, 1100),
+    som_pct = c(2.0, NA_real_, 3.5, 1.2, 4.0, 2.8),
+    soil_ph = c(6.2, 7.5, 6.8, NA_real_, 5.8, 7.1),
+    clay_pct = c(20, 35, NA_real_, 15, 45, 25),
+    climate_type = c(
+      "Tropical",
+      "Mediterranean",
+      "Temperate",
+      "Boreal",
+      NA_character_,
+      "Tropical"
+    )
+  )
+  sp <- list(t_opt = 23, t_sigma = 11, ai_threshold = 0.5)
+  nsp <- list(nsbnf_default_kg_ha = 6, t_sigma = 13, ai_threshold = 0.4)
+  soil <- list(ph_opt = 6.6, som_ref = 2.8)
+
+  combined <- whep::calculate_bnf(
+    x,
+    symbiotic_params = sp,
+    nonsymbiotic_params = nsp,
+    soil_params = soil
+  )
+  by_row <- dplyr::bind_rows(lapply(seq_len(nrow(x)), function(i) {
+    whep::calculate_bnf(
+      x[i, ],
+      symbiotic_params = sp,
+      nonsymbiotic_params = nsp,
+      soil_params = soil
+    )
+  }))
+
+  testthat::expect_identical(combined$row_id, 1:6)
+  testthat::expect_identical(names(combined), names(by_row))
+  testthat::expect_equal(combined, by_row, tolerance = 1e-12)
+  testthat::expect_false(isTRUE(all.equal(
+    combined$f_water_symbiotic[[4L]],
+    combined$f_water_nonsymbiotic[[4L]]
+  )))
+  testthat::expect_false(isTRUE(all.equal(
+    combined$f_water_symbiotic[[1L]],
+    combined$f_water_symbiotic[[2L]]
+  )))
+})
+
+testthat::test_that("calculate_bnf respects distinct symbiotic and nonsymbiotic ai_threshold", {
+  x <- tibble::tibble(
+    item_prod_code = "176",
+    crop_npp_n_t = 10,
+    product_n_t = 5,
+    weed_npp_n_t = 4,
+    land_use = "Cropland",
+    legumes_seeded = 0,
+    seeded_cover_crop_share = 0,
+    area_ha = 40,
+    precip_mm = 300,
+    pet_mm = 1000
+  )
+  out <- whep::calculate_bnf(
+    x,
+    symbiotic_params = list(ai_threshold = 0.6),
+    nonsymbiotic_params = list(ai_threshold = 0.4)
+  )
+  testthat::expect_equal(
+    out$f_water_symbiotic,
+    0.35 + 0.65 * (0.3 / 0.6),
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    out$f_water_nonsymbiotic,
+    0.35 + 0.65 * (0.3 / 0.4),
+    tolerance = 1e-12
+  )
+})
+
+testthat::test_that("summarize_bnf handles NA keys, mixed categories, zero totals, and empty input", {
+  x <- tibble::tibble(
+    grp = c("b", "b", "a", "a", NA_character_, "c"),
+    name_bnf = c("Beans", "Alfalfa", "Beans", "Beans", "Beans", "Rice"),
+    crop_bnf_t = c(10, 20, 5, 5, 4, 0),
+    weed_bnf_t = c(1, 2, 1, 1, 1, 0),
+    nonsymbiotic_bnf_t = c(2, 3, 2, 2, 0, 0),
+    bnf_t = c(13, 25, 8, 8, 5, 0),
+    ndfa_adj = c(0.4, 0.7, 0.4, NA_real_, NA_real_, NA_real_),
+    f_env_symbiotic = c(0.8, 0.9, 1.0, 0.6, 0.5, NA_real_),
+    f_env_nonsymbiotic = c(0.7, 0.7, NA_real_, NA_real_, 0.9, NA_real_)
+  )
+  s <- whep::summarize_bnf(x, group_by = "grp")
+
+  # Sorted ascending with NA group last, matching dplyr::group_by().
+  testthat::expect_identical(s$grp, c("a", "b", "c", NA_character_))
+  testthat::expect_identical(s$n, c(2L, 2L, 1L, 1L))
+  # "a" has uniform "Grain"; "b" mixes "Grain" and "Fodder_pure" -> NA;
+  # "c" ("Rice") is not in pure_legs -> NA; NA group has uniform "Grain".
+  testthat::expect_identical(
+    s$legume_category,
+    c("Grain", NA_character_, NA_character_, "Grain")
+  )
+  testthat::expect_equal(s$total_bnf_t, c(16, 38, 0, 5))
+  testthat::expect_equal(s$mean_ndfa_adj[1:2], c(0.4, 0.55))
+  testthat::expect_true(all(is.na(s$mean_ndfa_adj[3:4])))
+  testthat::expect_false(any(is.nan(s$mean_ndfa_adj)))
+  # Zero total group reports NA percentages, never NaN.
+  testthat::expect_true(is.na(s$pct_crop_bnf[[3L]]))
+  testthat::expect_false(is.nan(s$pct_crop_bnf[[3L]]))
+
+  # Ungrouped summary and zero-row schemas.
+  s_all <- whep::summarize_bnf(x, group_by = NULL)
+  testthat::expect_equal(nrow(s_all), 1L)
+  testthat::expect_equal(s_all$n, 6L)
+  testthat::expect_true(is.na(s_all$legume_category))
+  testthat::expect_equal(s_all$total_bnf_t, sum(x$bnf_t))
+
+  s_empty_grp <- suppressWarnings(whep::summarize_bnf(x[0, ], group_by = "grp"))
+  testthat::expect_equal(nrow(s_empty_grp), 0L)
+  testthat::expect_identical(names(s_empty_grp), names(s))
+
+  s_empty_all <- suppressWarnings(whep::summarize_bnf(x[0, ], group_by = NULL))
+  testthat::expect_equal(nrow(s_empty_all), 1L)
+  testthat::expect_identical(s_empty_all$n, 0L)
+  testthat::expect_equal(s_empty_all$total_bnf_t, 0)
+  testthat::expect_true(is.na(s_empty_all$mean_ndfa_adj))
+})
