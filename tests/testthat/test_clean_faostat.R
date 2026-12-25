@@ -183,6 +183,57 @@ testthat::test_that(".flag_fodder_break flags all fodder items only in 1984-1985
   testthat::expect_identical(out_cbs$qc_fodder_break, c(TRUE, FALSE, FALSE))
 })
 
+testthat::test_that(".flag_fodder_break handles 0-row inputs cleanly without warnings or caller mutation", {
+  empty_tb <- tibble::tibble(
+    item_prod = character(),
+    year = integer(),
+    value = double()
+  )
+  testthat::expect_no_warning(
+    out_tb1 <- suppressMessages(whep:::.flag_fodder_break(empty_tb))
+  )
+  testthat::expect_identical(nrow(out_tb1), 0L)
+  testthat::expect_true("qc_fodder_break" %in% names(out_tb1))
+  testthat::expect_type(out_tb1$qc_fodder_break, "logical")
+  testthat::expect_true(tibble::is_tibble(empty_tb))
+  testthat::expect_false("qc_fodder_break" %in% names(empty_tb))
+
+  # Calling again on the same 0-row tibble must not trigger a shallow copy.
+  testthat::expect_no_warning(
+    out_tb2 <- suppressMessages(whep:::.flag_fodder_break(empty_tb))
+  )
+  testthat::expect_identical(nrow(out_tb2), 0L)
+
+  # Unallocated 0-row data.table (e.g. from dplyr::filter) warns under raw :=
+  # without an explicit copy/early return.
+  empty_dt_shallow <- dplyr::filter(
+    data.table::data.table(
+      item_prod = "Forage products",
+      year = 1984L,
+      value = 10
+    ),
+    FALSE
+  )
+  testthat::expect_no_warning(
+    out_shallow <- suppressMessages(whep:::.flag_fodder_break(empty_dt_shallow))
+  )
+  testthat::expect_identical(nrow(out_shallow), 0L)
+  testthat::expect_type(out_shallow$qc_fodder_break, "logical")
+  testthat::expect_false("qc_fodder_break" %in% names(empty_dt_shallow))
+
+  # Non-empty caller data.table must not be mutated in place.
+  dt_orig <- data.table::data.table(
+    item_prod = c("Forage products", "Wheat"),
+    year = c(1984L, 1984L),
+    value = c(10, 20)
+  )
+  testthat::expect_no_warning(
+    out_dt <- suppressMessages(whep:::.flag_fodder_break(dt_orig))
+  )
+  testthat::expect_identical(out_dt$qc_fodder_break, c(TRUE, FALSE))
+  testthat::expect_false("qc_fodder_break" %in% names(dt_orig))
+})
+
 # -- .flag_cf_and_spikes ------------------------------------------------------
 
 testthat::test_that(".flag_cf_and_spikes detects carry-forward tails and respects rules", {
@@ -334,13 +385,75 @@ testthat::test_that(".flag_cf_and_spikes handles 1-row and 0-row inputs", {
     year = integer(),
     value = double()
   )
-  out0 <- suppressMessages(
-    whep:::.flag_cf_and_spikes(empty, by = c("area", "item_prod"))
+  testthat::expect_no_warning(
+    out0 <- suppressMessages(
+      whep:::.flag_cf_and_spikes(empty, by = c("area", "item_prod"))
+    )
   )
   testthat::expect_identical(nrow(out0), 0L)
-  testthat::expect_true(all(c("qc_carry_forward", "qc_spike") %in% names(out0)))
+  testthat::expect_identical(
+    names(out0),
+    c("area", "item_prod", "year", "value", "qc_carry_forward", "qc_spike")
+  )
+  testthat::expect_identical(
+    data.table::key(out0),
+    c("area", "item_prod", "year")
+  )
   testthat::expect_type(out0$qc_carry_forward, "logical")
   testthat::expect_type(out0$qc_spike, "logical")
+  testthat::expect_true(tibble::is_tibble(empty))
+  testthat::expect_false("qc_carry_forward" %in% names(empty))
+
+  # 0-row shallow data.table and non-empty caller data.table are not mutated.
+  empty_dt <- dplyr::filter(
+    data.table::data.table(
+      area = "A",
+      item_prod = "W",
+      year = 2000L,
+      value = 500
+    ),
+    FALSE
+  )
+  testthat::expect_no_warning(
+    out0_dt <- suppressMessages(
+      whep:::.flag_cf_and_spikes(empty_dt, by = c("area", "item_prod"))
+    )
+  )
+  testthat::expect_identical(nrow(out0_dt), 0L)
+  testthat::expect_type(out0_dt$qc_carry_forward, "logical")
+  testthat::expect_type(out0_dt$qc_spike, "logical")
+  testthat::expect_false("qc_carry_forward" %in% names(empty_dt))
+
+  dt_orig <- data.table::data.table(
+    area = c("B", "A"),
+    item_prod = c("W", "W"),
+    year = c(2001L, 2000L),
+    value = c(200, 100)
+  )
+  out_dt <- suppressMessages(
+    whep:::.flag_cf_and_spikes(dt_orig, by = c("area", "item_prod"))
+  )
+  testthat::expect_identical(nrow(out_dt), 2L)
+  testthat::expect_false(any(
+    c("qc_carry_forward", "qc_spike") %in% names(dt_orig)
+  ))
+  testthat::expect_identical(dt_orig$area, c("B", "A"))
+
+  # Chained 0-row QC pipeline runs cleanly with zero warnings.
+  testthat::expect_no_warning(
+    out0_pipe <- suppressMessages(
+      empty |>
+        whep:::.flag_cf_and_spikes(by = c("area", "item_prod")) |>
+        whep:::.flag_fodder_break() |>
+        whep:::.collapse_qc_flags()
+    )
+  )
+  testthat::expect_identical(nrow(out0_pipe), 0L)
+  testthat::expect_identical(
+    names(out0_pipe),
+    c("area", "item_prod", "year", "value", "qc_flag")
+  )
+  testthat::expect_type(out0_pipe$qc_flag, "character")
 })
 
 # -- .smooth_carry_forward: additional branches --------------------------------

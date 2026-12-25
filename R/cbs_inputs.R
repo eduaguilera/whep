@@ -20,6 +20,10 @@
     fbs_trade_basis,
     .fbs_trade_basis_choices()
   )
+  aggregate_proxy <- rlang::arg_match(
+    aggregate_proxy,
+    .cbs_aggregate_proxy_choices()
+  )
   # Reuse CB extracts from production build if available
   cb <- attr(primary_all, ".cb_extracts")
   if (.cbs_reuse_extracts(cb)) {
@@ -901,8 +905,11 @@
 # `calculate_residue_destinies()` separates the last two from the first, and
 # warns about them itself, through `residue_recovery_matched`.
 .warn_unrecovered_residue <- function(out) {
-  mask <- !is.na(out$recovered) & out$recovered == 0 & out$value > 0
-  if (!any(mask, na.rm = TRUE) && !anyNA(mask)) {
+  mask <- !is.na(out$value) &
+    !is.na(out$recovered) &
+    out$recovered == 0 &
+    out$value > 0
+  if (!any(mask)) {
     return(invisible(NULL))
   }
   gone <- out[mask, ]
@@ -1453,7 +1460,8 @@
     ) |>
     tidyr::pivot_wider(
       names_from = land_use,
-      values_from = area_mha
+      values_from = area_mha,
+      values_fill = 0
     )
 
   if (!"Cropland" %in% names(land_wide)) {

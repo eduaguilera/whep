@@ -269,9 +269,26 @@ testthat::test_that(".cbs_read_inputs validates choice arguments loudly", {
     whep:::.cbs_read_inputs(prod, 2010L, residue_backcast = "invalid"),
     class = "rlang_error"
   )
-  # aggregate_proxy is validated when pre-anchor years trigger residue backcast.
+  # aggregate_proxy is validated up front even when no pre-anchor years exist.
+  testthat::expect_error(
+    whep:::.cbs_read_inputs(prod, 2010L, aggregate_proxy = "invalid"),
+    regexp = "aggregate_proxy",
+    class = "rlang_error"
+  )
   testthat::expect_error(
     whep:::.cbs_read_inputs(prod, 2009:2010, aggregate_proxy = "invalid"),
+    regexp = "aggregate_proxy",
+    class = "rlang_error"
+  )
+  testthat::local_mocked_bindings(
+    .extract_cb = function(...) {
+      cli::cli_abort("reader must not run", class = "whep_test_reader_called")
+    },
+    .package = "whep"
+  )
+  testthat::expect_error(
+    whep:::.cbs_read_inputs(prod, 2010L, aggregate_proxy = "invalid"),
+    regexp = "aggregate_proxy",
     class = "rlang_error"
   )
 })
@@ -1035,6 +1052,35 @@ testthat::test_that(".warn_unrecovered_residue stays silent on healthy rows and 
     whep:::.warn_unrecovered_residue(bad),
     "2 crop-residue rows recover nothing.*3 Mt over 1 crop item"
   )
+
+  # NA value with recovered == 0 must not trigger a spurious warning or inflate
+  # the count when mixed with genuine positive zero-recovery rows.
+  na_only <- tibble::tibble(
+    item_cbs_code_crop = c(2511L, 2514L),
+    value = c(NA_real_, NA_real_),
+    recovered = c(0, NA_real_)
+  )
+  testthat::expect_no_warning(
+    res_na <- whep:::.warn_unrecovered_residue(na_only)
+  )
+  testthat::expect_null(res_na)
+
+  mixed_na <- tibble::tibble(
+    item_cbs_code_crop = c(2511L, 2546L),
+    value = c(NA_real_, 2e6),
+    recovered = c(0, 0)
+  )
+  testthat::expect_warning(
+    whep:::.warn_unrecovered_residue(mixed_na),
+    "1 crop-residue row recover nothing.*2 Mt over 1 crop item"
+  )
+
+  empty <- tibble::tibble(
+    item_cbs_code_crop = integer(),
+    value = double(),
+    recovered = double()
+  )
+  testthat::expect_no_warning(whep:::.warn_unrecovered_residue(empty))
 })
 
 testthat::test_that(".residue_cbs_elements conserves mass for feed items and keeps firewood fuel-only", {
@@ -1435,4 +1481,53 @@ testthat::test_that(".read_land_areas_wide aggregates all LUH2 crop/pasture clas
   testthat::expect_equal(out_row$Cropland, 12)
   testthat::expect_equal(out_row$Pasture, 0)
   testthat::expect_equal(out_row$agriland, 12)
+})
+
+testthat::test_that(".read_land_areas_wide fills missing cropland or pasture per polity with zero", {
+  testthat::local_mocked_bindings(
+    .read_land_areas = function(years = NULL) {
+      tibble::tribble(
+        ~year , ~iso3c , ~area     , ~Land_Use , ~Area_Mha ,
+        1950L , "ESP"  , "Spain"   , "c3ann"   ,        10 ,
+        1950L , "FRA"  , "France"  , "range"   ,         7 ,
+        1950L , "DEU"  , "Germany" , "c3ann"   ,         4 ,
+        1950L , "DEU"  , "Germany" , "pastr"   ,         6
+      )
+    },
+    .package = "whep"
+  )
+
+  out_pol <- whep:::.read_land_areas_wide(
+    years = 1950L,
+    geographic_key = "polity_code"
+  ) |>
+    dplyr::arrange(.data$polity_code)
+
+  testthat::expect_identical(nrow(out_pol), 3L)
+  testthat::expect_false(anyNA(out_pol$Cropland))
+  testthat::expect_false(anyNA(out_pol$Pasture))
+  testthat::expect_false(anyNA(out_pol$agriland))
+  testthat::expect_equal(
+    out_pol$agriland,
+    out_pol$Cropland + out_pol$Pasture
+  )
+
+  esp <- dplyr::filter(out_pol, .data$polity_code == "ESP-1800-2025")
+  fra <- dplyr::filter(out_pol, .data$polity_code == "FRA-1919-2025")
+  testthat::expect_equal(esp$Cropland, 10)
+  testthat::expect_equal(esp$Pasture, 0)
+  testthat::expect_equal(esp$agriland, 10)
+  testthat::expect_equal(fra$Cropland, 0)
+  testthat::expect_equal(fra$Pasture, 7)
+  testthat::expect_equal(fra$agriland, 7)
+
+  out_area <- whep:::.read_land_areas_wide(
+    years = 1950L,
+    geographic_key = "area_code"
+  )
+  testthat::expect_false(anyNA(out_area$agriland))
+  testthat::expect_equal(
+    out_area$agriland,
+    out_area$Cropland + out_area$Pasture
+  )
 })
