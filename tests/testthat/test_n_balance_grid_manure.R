@@ -844,3 +844,235 @@ test_that("polity resolution preserves method_manure_disposal and conserves mass
     tolerance = 1e-12
   )
 })
+
+# Split-fates agricultural exclusion and reconciliation (whep#391) ----
+
+test_that("split_fates includes Cropland/Grassland and excludes Forest_Natural/Disposal from N inputs", {
+  fx <- .gm_trace_fixture(far_crop_ha = 1000)
+  shares <- c(
+    cropland = 0.25,
+    grassland = 0.25,
+    forest_natural = 0.30,
+    disposal = 0.20
+  )
+
+  # Direct engine run gives the complete manure fate ledger.
+  flows_split <- whep::build_livestock_nutrient_flows(
+    fx$intake,
+    resolution = "subnational",
+    methods = list(
+      allocation = list(
+        cap_method = "fixed_ceiling",
+        disposal_method = "split_fates",
+        residual_fate_shares = shares
+      )
+    ),
+    gridded = list(crops = fx$crops)
+  )
+  ledger <- whep::summarize_manure_fates(flows_split)
+
+  # build_n_inputs emits explicit informative notice for excluded non-ag fates.
+  expect_message(
+    out_split <- whep::build_n_inputs(
+      resolution = "grid",
+      disposal_method = "split_fates",
+      residual_fate_shares = shares,
+      data = fx$data
+    ),
+    class = "whep_manure_non_ag_excluded"
+  )
+
+  expect_true(all(out_split$method_manure_disposal == "split_fates"))
+
+  # Exact reconciliation: agricultural N inputs + non-ag fates == total manure.
+  expect_equal(
+    sum(out_split$n_input_t),
+    ledger$ag_n,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    sum(out_split$n_input_t) + ledger$non_ag_n,
+    ledger$total_n,
+    tolerance = 1e-12
+  )
+
+  # Forest_Natural and Disposal are strictly excluded from crop & grass N inputs.
+  crop_n <- sum(out_split$n_input_t[out_split$item_cbs_code != 3000L])
+  grass_n <- sum(out_split$n_input_t[out_split$item_cbs_code == 3000L])
+  expect_equal(crop_n, ledger$cropland_n, tolerance = 1e-12)
+  expect_equal(grass_n, ledger$grassland_n, tolerance = 1e-12)
+  expect_gt(ledger$forest_natural_n, 0)
+  expect_gt(ledger$disposal_n, 0)
+
+  # No long-distance transport: far cell (lon = 10.25) receives zero manure.
+  expect_equal(sum(out_split$n_input_t[out_split$lon == 10.25]), 0)
+
+  # Passing split_fates via argument, data$, and data$methods$allocation$ match.
+  by_data <- suppressMessages(whep::build_n_inputs(
+    resolution = "grid",
+    data = c(
+      fx$data,
+      list(disposal_method = "split_fates", residual_fate_shares = shares)
+    )
+  ))
+  data_methods <- fx$data
+  data_methods$methods$allocation$disposal_method <- "split_fates"
+  data_methods$methods$allocation$residual_fate_shares <- shares
+  by_methods <- suppressMessages(whep::build_n_inputs(
+    resolution = "grid",
+    data = data_methods
+  ))
+  expect_identical(out_split, by_data)
+  expect_identical(out_split, by_methods)
+})
+
+test_that("split_fates works at polity resolution and excludes non-ag fates", {
+  fx <- .gm_trace_fixture(far_crop_ha = 1)
+  nat_data <- fx$data
+  nat_data$livestock_intake <- dplyr::mutate(
+    fx$intake,
+    sub_territory = NA_character_
+  )
+  nat_data$gridded$crops <- dplyr::summarise(
+    fx$crops,
+    crop_area_ha = sum(.data$crop_area_ha),
+    manure_n_receptivity = sum(.data$manure_n_receptivity),
+    .by = c("year", "territory", "crop")
+  ) |>
+    dplyr::mutate(sub_territory = NA_character_, .after = "territory")
+  shares <- c(
+    cropland = 0.2,
+    grassland = 0.2,
+    forest_natural = 0.4,
+    disposal = 0.2
+  )
+
+  flows <- suppressWarnings(whep::build_livestock_nutrient_flows(
+    nat_data$livestock_intake,
+    resolution = "national",
+    methods = list(
+      allocation = list(
+        cap_method = "fixed_ceiling",
+        disposal_method = "split_fates",
+        residual_fate_shares = shares
+      )
+    ),
+    gridded = nat_data$gridded
+  ))
+  ledger <- whep::summarize_manure_fates(flows)
+
+  out <- suppressWarnings(suppressMessages(whep::build_n_inputs(
+    resolution = "polity",
+    method_unsupported = "reallocate",
+    disposal_method = "split_fates",
+    residual_fate_shares = shares,
+    data = nat_data
+  )))
+
+  expect_true(all(out$method_manure_disposal == "split_fates"))
+  expect_equal(sum(out$n_input_t), ledger$ag_n, tolerance = 1e-12)
+  expect_equal(
+    sum(out$n_input_t) + ledger$non_ag_n,
+    ledger$total_n,
+    tolerance = 1e-12
+  )
+})
+
+test_that("build_n_inputs handles 100% non-agricultural residual without re-absorbing it", {
+  pol <- "DEU-1990-2025"
+  # Synthetic applied table where 100% of collected manure goes to non-ag fates
+  # (zero grazing, zero cropland/grassland cap).
+  applied_only_non_ag <- tibble::tribble(
+    ~year , ~territory , ~sub_territory , ~land_use       , ~crop        , ~source_stream , ~manure_type , ~applied_n , ~applied_c , ~applied_vs , ~over_cap , ~disposal_method ,
+    2020L , pol        , "0.25_50.25"   , "Forest_Natural", NA_character_, "transported"  , "Solid"      ,        6.0 ,       60.0 ,         3.0 , TRUE      , "split_fates"    ,
+    2020L , pol        , "0.25_50.25"   , "Disposal"      , NA_character_, "transported"  , "Solid"      ,        4.0 ,       40.0 ,         2.0 , TRUE      , "split_fates"
+  )
+  ledger <- whep::summarize_manure_fates(applied_only_non_ag)
+  expect_equal(ledger$ag_n, 0, tolerance = 1e-12)
+  expect_equal(ledger$non_ag_n, 10, tolerance = 1e-12)
+
+  intake <- tibble::tribble(
+    ~year , ~territory , ~sub_territory , ~livestock_category , ~item_cbs_code , ~feed_quality  , ~intake_dm_t ,
+    2020L , pol        , "0.25_50.25"   , "Pigs"              , 2513L          , "high_quality" ,          100
+  )
+  support <- tibble::tribble(
+    ~lon , ~lat  , ~polity_code , ~item_cbs_code , ~year , ~land_use  , ~area_ha ,
+    0.25 , 50.25 , pol          , 2511L          , 2020L , "cropland" ,      100
+  )
+  shares <- c(forest_natural = 0.6, disposal = 0.4)
+
+  testthat::local_mocked_bindings(
+    build_livestock_nutrient_flows = function(...) {
+      list(applied = applied_only_non_ag)
+    },
+    .package = "whep"
+  )
+
+  expect_message(
+    out <- whep::build_n_inputs(
+      resolution = "grid",
+      disposal_method = "split_fates",
+      residual_fate_shares = shares,
+      data = list(
+        livestock_intake = intake,
+        ag_land_support = support
+      )
+    ),
+    class = "whep_manure_non_ag_excluded"
+  )
+  expect_equal(nrow(out), 0L)
+  expect_equal(sum(out$n_input_t), 0)
+  expect_equal(
+    sum(out$n_input_t) + ledger$non_ag_n,
+    ledger$total_n,
+    tolerance = 1e-12
+  )
+})
+
+test_that("build_n_inputs validates split_fates and residual_fate_shares loudly", {
+  fx <- .gm_trace_fixture(far_crop_ha = 1000)
+
+  expect_error(
+    whep::build_n_inputs(
+      resolution = "grid",
+      disposal_method = "split_fates",
+      data = fx$data
+    ),
+    class = "whep_manure_fate_shares_missing"
+  )
+  expect_error(
+    whep::build_n_inputs(
+      resolution = "grid",
+      disposal_method = "split_fates",
+      residual_fate_shares = c(cropland = 0.5, forest_natural = -0.5),
+      data = fx$data
+    ),
+    class = "whep_manure_fate_shares_values"
+  )
+  expect_error(
+    whep::build_n_inputs(
+      resolution = "grid",
+      disposal_method = "split_fates",
+      residual_fate_shares = c(cropland = 0.5, forest_natural = 0.3),
+      data = fx$data
+    ),
+    class = "whep_manure_fate_shares_sum"
+  )
+  expect_error(
+    whep::build_n_inputs(
+      resolution = "grid",
+      disposal_method = "split_fates",
+      residual_fate_shares = c(cropland = 0.5, woodland = 0.5),
+      data = fx$data
+    ),
+    class = "whep_manure_fate_shares_names"
+  )
+  expect_error(
+    whep::build_n_inputs(
+      resolution = "grid",
+      residual_fate_shares = c(cropland = 0.5, forest_natural = 0.5),
+      data = fx$data
+    ),
+    class = "whep_manure_fate_shares_unused"
+  )
+})
