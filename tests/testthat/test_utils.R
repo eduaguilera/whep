@@ -135,6 +135,18 @@
   exprs
 }
 
+.find_namespace_path <- function() {
+  src <- testthat::test_path("..", "..", "NAMESPACE")
+  if (file.exists(src)) {
+    return(src)
+  }
+  installed <- system.file("NAMESPACE", package = "whep")
+  if (nzchar(installed) && file.exists(installed)) {
+    return(installed)
+  }
+  testthat::skip("NAMESPACE is not available")
+}
+
 # Tests ------------------------------------------------------------------
 
 testthat::test_that("every NSE symbol whep uses is declared as a global", {
@@ -295,5 +307,23 @@ testthat::test_that("no top-level function name is defined twice across R/", {
     nrow(dups),
     0L,
     info = paste(sprintf("%s (%s)", dups$name, dups$files), collapse = "; ")
+  )
+})
+
+testthat::test_that("NAMESPACE has no duplicate lines", {
+  path <- .find_namespace_path()
+  lines <- readLines(path, warn = FALSE)
+  lines <- lines[nzchar(trimws(lines))]
+
+  testthat::expect_gt(length(lines), 0L)
+
+  dups <- unique(lines[duplicated(lines)])
+  testthat::expect_identical(
+    dups,
+    character(0),
+    info = paste(
+      "Duplicate NAMESPACE entries:",
+      paste(dups, collapse = ", ")
+    )
   )
 })
