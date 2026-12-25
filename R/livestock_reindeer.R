@@ -444,12 +444,7 @@ check_reindeer_item1171_overlap <- function(
       class = "whep_error_invalid_argument"
     )
   }
-  if (!is.numeric(df$year)) {
-    cli::cli_abort(
-      "{.field year} in {.arg reindeer_stocks} must be numeric or integer.",
-      class = "whep_error_invalid_argument"
-    )
-  }
+  yr <- .validate_reindeer_years(df$year, "reindeer_stocks")
   if (!is.numeric(df$heads)) {
     cli::cli_abort(
       "{.field heads} in {.arg reindeer_stocks} must be numeric.",
@@ -466,7 +461,6 @@ check_reindeer_item1171_overlap <- function(
 
   n_rows <- nrow(df)
   pol <- as.character(df$polity_code)
-  yr <- as.integer(df$year)
   heads <- as.double(df$heads)
   cdate <- as.character(df$count_date)
   src <- if (rlang::has_name(df, "source")) {
@@ -497,14 +491,12 @@ check_reindeer_item1171_overlap <- function(
       class = "whep_error_invalid_argument"
     )
   }
-  if (anyNA(yr)) {
-    cli::cli_abort(
-      "{.field year} in {.arg reindeer_stocks} cannot contain {.code NA}.",
-      class = "whep_error_invalid_argument"
-    )
-  }
   non_na_heads <- heads[!is.na(heads)]
-  if (any(!is.finite(non_na_heads)) || any(non_na_heads < 0)) {
+  if (
+    any(is.nan(heads)) ||
+      any(!is.finite(non_na_heads)) ||
+      any(non_na_heads < 0)
+  ) {
     cli::cli_abort(
       "{.field heads} in {.arg reindeer_stocks} must be finite and
        non-negative (or {.code NA}).",
@@ -569,22 +561,27 @@ check_reindeer_item1171_overlap <- function(
       class = "whep_error_invalid_argument"
     )
   }
-  if (!is.numeric(df$year)) {
-    cli::cli_abort(
-      "{.field year} in {.arg faostat_1171} must be numeric or integer.",
-      class = "whep_error_invalid_argument"
-    )
-  }
+  yr_all <- .validate_reindeer_years(df$year, "faostat_1171")
   if (!is.numeric(df$value)) {
     cli::cli_abort(
       "{.field value} in {.arg faostat_1171} must be numeric.",
       class = "whep_error_invalid_argument"
     )
   }
+  has_item_code <- rlang::has_name(df, "item_code")
+  ic_all <- if (has_item_code) {
+    .validate_reindeer_item_codes(df$item_code)
+  } else {
+    NULL
+  }
 
   val_raw <- as.double(df$value)
   non_na_vals <- val_raw[!is.na(val_raw)]
-  if (any(!is.finite(non_na_vals)) || any(non_na_vals < 0)) {
+  if (
+    any(is.nan(val_raw)) ||
+      any(!is.finite(non_na_vals)) ||
+      any(non_na_vals < 0)
+  ) {
     cli::cli_abort(
       "{.field value} in {.arg faostat_1171} must be finite and non-negative
        (or {.code NA}).",
@@ -597,15 +594,22 @@ check_reindeer_item1171_overlap <- function(
     return(.empty_faostat_1171_agg())
   }
 
-  has_item_code <- rlang::has_name(df, "item_code")
+  pol_all <- as.character(df$polity_code)
+  if (anyNA(pol_all) || any(!nzchar(trimws(unique(pol_all))))) {
+    cli::cli_abort(
+      "{.field polity_code} in {.arg faostat_1171} cannot contain
+       {.code NA} or blank strings.",
+      class = "whep_error_invalid_argument"
+    )
+  }
+
   if (has_item_code) {
-    ic <- as.integer(df$item_code)
-    keep <- !is.na(ic) & ic == 1171L
+    keep <- !is.na(ic_all) & ic_all == 1171L
     if (!any(keep)) {
       return(.empty_faostat_1171_agg())
     }
-    pol <- as.character(df$polity_code)[keep]
-    yr <- as.integer(df$year)[keep]
+    pol <- pol_all[keep]
+    yr <- yr_all[keep]
     val <- val_raw[keep]
     el <- if (rlang::has_name(df, "element")) {
       as.character(df$element)[keep]
@@ -618,8 +622,8 @@ check_reindeer_item1171_overlap <- function(
       rep.int(NA_character_, length(val))
     }
   } else {
-    pol <- as.character(df$polity_code)
-    yr <- as.integer(df$year)
+    pol <- pol_all
+    yr <- yr_all
     val <- val_raw
     el <- if (rlang::has_name(df, "element")) {
       as.character(df$element)
@@ -637,6 +641,7 @@ check_reindeer_item1171_overlap <- function(
   u_un <- unique(un)
   u_norm <- tolower(trimws(u_un))
   u_head <- is.na(u_norm) |
+    !nzchar(u_norm) |
     u_norm %in% c("an", "head", "1000 head", "1000 an", "no")
   u_mult <- ifelse(
     !is.na(u_norm) & u_norm %in% c("1000 head", "1000 an"),
@@ -688,7 +693,7 @@ check_reindeer_item1171_overlap <- function(
 
 .reindeer_collapse_labels <- function(gid, x, positive_mask, n_grp) {
   res <- rep.int(NA_character_, n_grp)
-  keep <- positive_mask & !is.na(x)
+  keep <- positive_mask & !is.na(x) & nzchar(trimws(x))
   if (!any(keep)) {
     return(res)
   }
@@ -740,6 +745,70 @@ check_reindeer_item1171_overlap <- function(
     )
   }
   res
+}
+
+.validate_reindeer_years <- function(x, arg_name) {
+  if (!is.numeric(x)) {
+    cli::cli_abort(
+      "{.field year} in {.arg {arg_name}} must be numeric or integer.",
+      class = "whep_error_invalid_argument"
+    )
+  }
+  if (length(x) == 0L) {
+    return(integer(0L))
+  }
+  if (is.integer(x)) {
+    if (anyNA(x)) {
+      cli::cli_abort(
+        "{.field year} in {.arg {arg_name}} cannot contain {.code NA}.",
+        class = "whep_error_invalid_argument"
+      )
+    }
+    return(x)
+  }
+  x_num <- as.double(x)
+  if (
+    any(!is.finite(x_num)) ||
+      any(abs(x_num) > .Machine$integer.max) ||
+      any(x_num != trunc(x_num))
+  ) {
+    cli::cli_abort(
+      "{.field year} in {.arg {arg_name}} must contain finite whole
+       integers without {.code NA}.",
+      class = "whep_error_invalid_argument"
+    )
+  }
+  as.integer(x_num)
+}
+
+.validate_reindeer_item_codes <- function(x) {
+  if (!is.numeric(x)) {
+    cli::cli_abort(
+      "{.field item_code} in {.arg faostat_1171} must be numeric or integer.",
+      class = "whep_error_invalid_argument"
+    )
+  }
+  if (length(x) == 0L) {
+    return(integer(0L))
+  }
+  if (is.integer(x)) {
+    return(x)
+  }
+  x_num <- as.double(x)
+  ok <- x_num[!is.na(x_num)]
+  if (
+    any(is.nan(x_num)) ||
+      any(!is.finite(ok)) ||
+      any(abs(ok) > .Machine$integer.max) ||
+      any(ok != trunc(ok))
+  ) {
+    cli::cli_abort(
+      "{.field item_code} in {.arg faostat_1171} must contain finite whole
+       integers (or {.code NA}).",
+      class = "whep_error_invalid_argument"
+    )
+  }
+  as.integer(x_num)
 }
 
 .empty_faostat_1171_agg <- function() {

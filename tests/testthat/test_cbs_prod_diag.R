@@ -649,3 +649,142 @@ testthat::test_that(".diagnose_cbs_phantom_prod geo precedence, 0-row, data.tabl
     whep:::.summarise_cbs_phantom_prod(dplyr::select(d_rep, -"mechanism"))
   )
 })
+
+testthat::test_that("cbs_prod_diag regression guards: provenance, Inf/unit/NA/net-sum, summary NA guard, DT class, and 'all' classes", {
+  mk_r <- function(df) {
+    d <- df
+    d$data_access <- "restricted"
+    d <- whep::whep_carry_access(d)
+    d$data_access <- NULL
+    d
+  }
+
+  cbs_one <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element,     ~value,
+    2010L, "NLD-1830-2025", 2551L,          "production", 1000
+  )
+  prim_zero <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit,    ~value,
+    2010L, "NLD-1830-2025", 2551L,          "tonnes", 0
+  )
+  prim_match <- dplyr::mutate(prim_zero, value = 1000)
+
+  # Bug 11: restricted provenance preserved from primary, restricted DT, and all 0-row returns.
+  d_prim_r <- whep:::.diagnose_cbs_phantom_prod(cbs_one, mk_r(prim_zero))
+  testthat::expect_identical(whep::whep_data_access(d_prim_r), "restricted")
+  testthat::expect_s3_class(d_prim_r, "whep_restricted_tbl")
+
+  d_0_noprod <- whep:::.diagnose_cbs_phantom_prod(
+    cbs_one[0L, ],
+    mk_r(prim_zero)
+  )
+  d_0_matched <- whep:::.diagnose_cbs_phantom_prod(cbs_one, mk_r(prim_match))
+  d_0_cls <- whep:::.diagnose_cbs_phantom_prod(
+    mk_r(cbs_one),
+    prim_zero,
+    item_classes = "fish_aquatic"
+  )
+  cbs_dt_r <- whep::whep_carry_access(
+    data.table::as.data.table(cbs_one),
+    mk_r(cbs_one)
+  )
+  d_dt_r <- whep:::.diagnose_cbs_phantom_prod(cbs_dt_r, prim_zero)
+  for (obj in list(d_0_noprod, d_0_matched, d_0_cls, d_dt_r)) {
+    testthat::expect_identical(whep::whep_data_access(obj), "restricted")
+    testthat::expect_s3_class(obj, "whep_restricted_tbl")
+    testthat::expect_null(attr(obj, ".internal.selfref"))
+  }
+
+  # Bug 12: Inf ignored, cbs$unit guarded, all-NA primary stays NA, duplicate rows summed before > tol.
+  cbs_12 <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~element,     ~unit,    ~value,
+    # Inf must be excluded
+    2010L, "ESP-1800-2025", 2551L,          "production", "tonnes", Inf,
+    # Non-tonne unit must be ignored when unit column exists
+    2010L, "FRA-1962-2025", 2551L,          "production", "ha",     50000,
+    # All-NA primary must report primary_prod_t = NA_real_ (not 0)
+    2010L, "ITA-1947-2025", 2551L,          "production", "tonnes", 500,
+    # Canceling duplicate rows (+100 and -100 -> net 0) must NOT be flagged
+    2010L, "BEL-2000-2025", 2551L,          "production", "tonnes", 100,
+    2010L, "BEL-2000-2025", 2551L,          "production", "tonnes", -100,
+    # Two sub-tol positive rows (+6 and +6 -> net 12 > tol=10) MUST be flagged
+    2010L, "PRT-1975-2025", 2551L,          "production", "tonnes", 6,
+    2010L, "PRT-1975-2025", 2551L,          "production", "tonnes", 6
+  )
+  prim_12 <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~unit,    ~value,
+    2010L, "ITA-1947-2025", 2551L,          "tonnes", NA_real_,
+    2010L, "ITA-1947-2025", 2551L,          "tonnes", NA_real_
+  )
+  d12 <- whep:::.diagnose_cbs_phantom_prod(cbs_12, prim_12, tol = 10)
+  testthat::expect_setequal(
+    d12$polity_code,
+    c("ITA-1947-2025", "PRT-1975-2025")
+  )
+  testthat::expect_true(is.na(
+    d12$primary_prod_t[d12$polity_code == "ITA-1947-2025"]
+  ))
+  testthat::expect_equal(
+    d12$cbs_prod_t[d12$polity_code == "PRT-1975-2025"],
+    12,
+    tolerance = 1e-12
+  )
+
+  # Bug 13: .summarise_cbs_phantom_prod() guards NA year & NA mechanism so conservation cannot break.
+  d_valid <- whep:::.diagnose_cbs_phantom_prod(cbs_one, prim_zero)
+  testthat::expect_error(
+    whep:::.summarise_cbs_phantom_prod(
+      dplyr::mutate(d_valid, year = NA_integer_)
+    ),
+    class = "whep_invalid_cbs_diag_summary"
+  )
+  testthat::expect_error(
+    whep:::.summarise_cbs_phantom_prod(
+      dplyr::mutate(d_valid, mechanism = NA_character_)
+    ),
+    class = "whep_invalid_cbs_diag_summary"
+  )
+
+  # Bug 14: .classify_cbs_prod_items() & .summarise_cbs_phantom_prod() emit clean tibbles on DT inputs.
+  items_dt <- data.table::as.data.table(whep::items_full)
+  items_dt_orig <- data.table::copy(items_dt)
+  cls_dt <- whep:::.classify_cbs_prod_items(items_full = items_dt)
+  testthat::expect_s3_class(cls_dt, "tbl_df")
+  testthat::expect_false(data.table::is.data.table(cls_dt))
+  testthat::expect_null(attr(cls_dt, ".internal.selfref"))
+  testthat::expect_identical(items_dt, items_dt_orig)
+
+  diag_dt <- data.table::as.data.table(d_valid)
+  diag_dt_orig <- data.table::copy(diag_dt)
+  sm_dt <- whep:::.summarise_cbs_phantom_prod(diag_dt)
+  testthat::expect_s3_class(sm_dt$by_mechanism, "tbl_df")
+  testthat::expect_s3_class(sm_dt$by_item, "tbl_df")
+  testthat::expect_false(data.table::is.data.table(sm_dt$by_mechanism))
+  testthat::expect_false(data.table::is.data.table(sm_dt$by_item))
+  testthat::expect_null(attr(sm_dt$by_mechanism, ".internal.selfref"))
+  testthat::expect_null(attr(sm_dt$by_item, ".internal.selfref"))
+  testthat::expect_identical(diag_dt, diag_dt_orig)
+
+  diag_dt_r <- whep::whep_carry_access(diag_dt, mk_r(d_valid))
+  sm_dt_r <- whep:::.summarise_cbs_phantom_prod(diag_dt_r)
+  testthat::expect_identical(
+    whep::whep_data_access(sm_dt_r$by_mechanism),
+    "restricted"
+  )
+  testthat::expect_s3_class(sm_dt_r$by_mechanism, "whep_restricted_tbl")
+  testthat::expect_identical(
+    whep::whep_data_access(sm_dt_r$by_item),
+    "restricted"
+  )
+  testthat::expect_s3_class(sm_dt_r$by_item, "whep_restricted_tbl")
+
+  # Bug 15: item_classes containing "all" alongside valid classes resolves cleanly.
+  testthat::expect_identical(
+    whep:::.cbs_diag_check_classes(c("all", "primary_crop")),
+    whep:::.cbs_diag_item_classes()
+  )
+  testthat::expect_error(
+    whep:::.cbs_diag_check_classes(c("all", "bogus")),
+    class = "whep_invalid_item_classes"
+  )
+})
