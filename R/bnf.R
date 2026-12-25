@@ -182,29 +182,8 @@ summarize_bnf <- function(x, group_by = "item_prod_code") {
     c("crop_bnf_t", "weed_bnf_t", "nonsymbiotic_bnf_t", "bnf_t"),
     "summarize_bnf"
   )
-  x <- .summarize_bnf_prepare(x)
   groups <- intersect(group_by, names(x))
-  if (length(groups) > 0) {
-    x <- dplyr::group_by(x, dplyr::across(dplyr::all_of(groups)))
-  }
-  x |>
-    dplyr::summarise(
-      n = dplyr::n(),
-      legume_category = dplyr::if_else(
-        dplyr::n_distinct(legume_category) == 1L,
-        dplyr::first(legume_category),
-        NA_character_
-      ),
-      total_crop_bnf_t = sum(crop_bnf_t, na.rm = TRUE),
-      total_weed_bnf_t = sum(weed_bnf_t, na.rm = TRUE),
-      total_nonsymbiotic_bnf_t = sum(nonsymbiotic_bnf_t, na.rm = TRUE),
-      total_bnf_t = sum(bnf_t, na.rm = TRUE),
-      mean_ndfa_adj = .mean_or_na(ndfa_adj),
-      mean_f_env_symbiotic = .mean_or_na(f_env_symbiotic),
-      mean_f_env_nonsymbiotic = .mean_or_na(f_env_nonsymbiotic),
-      .groups = "drop"
-    ) |>
-    .summarize_bnf_pct()
+  .bnfp_summarize_dt(x, groups)
 }
 
 # ---- Private helpers --------------------------------------------------
@@ -226,77 +205,101 @@ summarize_bnf <- function(x, group_by = "item_prod_code") {
   if (!is.data.frame(x)) {
     cli::cli_abort("{fn}: input must be a data frame.")
   }
-  missing <- required[
-    !purrr::map_lgl(required, function(col) {
-      rlang::has_name(x, col)
-    })
-  ]
-  if (length(missing) > 0) {
+  missing <- required[!required %in% names(x)]
+  if (length(missing) > 0L) {
     cli::cli_abort("{fn}: missing required column{?s} {.field {missing}}.")
   }
-  if (nrow(x) == 0) {
+  if (nrow(x) == 0L) {
     cli::cli_warn("{fn}: input has zero rows.")
   }
   invisible(x)
 }
 
 .bnf_ensure_env_cols <- function(x) {
-  if (!rlang::has_name(x, "n_synth_kg_ha")) {
-    x[["n_synth_kg_ha"]] <- 0
+  n <- nrow(x)
+  cols <- as.list(x)
+  nms <- names(cols)
+  if (!"n_synth_kg_ha" %in% nms) {
+    cols[["n_synth_kg_ha"]] <- rep(0, n)
   }
-  if (!rlang::has_name(x, "n_org_kg_ha")) {
-    x[["n_org_kg_ha"]] <- 0
+  if (!"n_org_kg_ha" %in% nms) {
+    cols[["n_org_kg_ha"]] <- rep(0, n)
   }
-  if (!rlang::has_name(x, "temp_c")) {
-    x[["temp_c"]] <- NA_real_
+  if (!"temp_c" %in% nms) {
+    cols[["temp_c"]] <- rep(NA_real_, n)
   }
-  if (!rlang::has_name(x, "pet_mm")) {
-    x[["pet_mm"]] <- NA_real_
+  if (!"pet_mm" %in% nms) {
+    cols[["pet_mm"]] <- rep(NA_real_, n)
   }
-  if (!rlang::has_name(x, "som_pct")) {
-    x[["som_pct"]] <- NA_real_
+  if (!"som_pct" %in% nms) {
+    cols[["som_pct"]] <- rep(NA_real_, n)
   }
-  if (!rlang::has_name(x, "soil_ph")) {
-    x[["soil_ph"]] <- NA_real_
+  if (!"soil_ph" %in% nms) {
+    cols[["soil_ph"]] <- rep(NA_real_, n)
   }
-  if (!rlang::has_name(x, "clay_pct")) {
-    x[["clay_pct"]] <- NA_real_
+  if (!"clay_pct" %in% nms) {
+    cols[["clay_pct"]] <- rep(NA_real_, n)
   }
-  .bnf_ensure_water(x)
+  if (!"water_input_mm" %in% nms) {
+    if (!"precip_mm" %in% nms) {
+      cols[["water_input_mm"]] <- rep(NA_real_, n)
+    } else {
+      irrig <- if ("irrig_mm" %in% nms) cols[["irrig_mm"]] else 0
+      cols[["water_input_mm"]] <- cols[["precip_mm"]] + irrig
+    }
+  }
+  tibble::new_tibble(cols, nrow = n)
 }
 
-.bnf_ensure_water <- function(x) {
-  if (rlang::has_name(x, "water_input_mm")) {
-    return(x)
-  }
-  if (!rlang::has_name(x, "precip_mm")) {
-    x[["water_input_mm"]] <- NA_real_
-    return(x)
-  }
-  irrig <- if (rlang::has_name(x, "irrig_mm")) x[["irrig_mm"]] else 0
-  x[["water_input_mm"]] <- x[["precip_mm"]] + irrig
-  x
+.bnfp_param_lookup <- function() {
+  names_bnf <- whep::whep_coef_table("names_bnf")
+  bnf <- whep::whep_coef_table("bnf")
+  idx <- match(names_bnf[["name_bnf"]], bnf[["name_bnf"]])
+  list(
+    item_prod_code = as.character(names_bnf[["item_prod_code"]]),
+    name_bnf = names_bnf[["name_bnf"]],
+    ndfa = bnf[["ndfa"]][idx],
+    n_harvest_index = bnf[["n_harvest_index"]][idx],
+    below_ground_n_ratio = bnf[["below_ground_n_ratio"]][idx],
+    nonsymbiotic_base_kg_ha = bnf[["nonsymbiotic_base_kg_ha"]][idx],
+    leguminous_share = bnf[["leguminous_share"]][idx]
+  )
 }
 
 .bnf_join_params <- function(x) {
-  if (all(c("ndfa", "nonsymbiotic_base_kg_ha") %in% names(x))) {
+  nms <- names(x)
+  if (all(c("ndfa", "nonsymbiotic_base_kg_ha") %in% nms)) {
     return(x)
   }
-  names_bnf <- whep::whep_coef_table("names_bnf") |>
-    dplyr::select(item_prod_code, name_bnf)
-  bnf <- whep::whep_coef_table("bnf") |>
-    dplyr::select(
-      name_bnf,
-      ndfa,
-      n_harvest_index,
-      below_ground_n_ratio,
-      nonsymbiotic_base_kg_ha,
-      leguminous_share
+  params <- .bnfp_param_lookup()
+  add_cols <- c(
+    "name_bnf",
+    "ndfa",
+    "n_harvest_index",
+    "below_ground_n_ratio",
+    "nonsymbiotic_base_kg_ha",
+    "leguminous_share"
+  )
+  if (any(add_cols %in% nms) || anyDuplicated(params$item_prod_code) > 0L) {
+    params_tbl <- tibble::new_tibble(
+      params,
+      nrow = length(params$item_prod_code)
     )
-  params <- dplyr::left_join(names_bnf, bnf, by = "name_bnf")
-  x |>
-    dplyr::mutate(item_prod_code = as.character(item_prod_code)) |>
-    dplyr::left_join(params, by = "item_prod_code")
+    return(
+      x |>
+        dplyr::mutate(item_prod_code = as.character(item_prod_code)) |>
+        dplyr::left_join(params_tbl, by = "item_prod_code")
+    )
+  }
+  n <- nrow(x)
+  cols <- as.list(x)
+  code_chr <- as.character(cols[["item_prod_code"]])
+  cols[["item_prod_code"]] <- code_chr
+  idx <- match(code_chr, params$item_prod_code)
+  for (col in add_cols) {
+    cols[[col]] <- params[[col]][idx]
+  }
+  tibble::new_tibble(cols, nrow = n)
 }
 
 .bnf_f_n_symbiotic <- function(
@@ -318,13 +321,15 @@ summarize_bnf <- function(x, group_by = "item_prod_code") {
 }
 
 .bnf_f_temperature <- function(temp_c, t_opt = 22, sigma = 12) {
-  sigma_eff <- dplyr::if_else(temp_c <= t_opt, sigma, sigma * 0.5)
+  sigma_eff <- data.table::fifelse(temp_c <= t_opt, sigma, sigma * 0.5)
   exp(-((temp_c - t_opt)^2) / (2 * sigma_eff^2))
 }
 
 .bnf_f_water <- function(water_mm, pet_mm, ai_threshold = 0.45, floor = 0.35) {
-  ai <- dplyr::if_else(pet_mm > 0, water_mm / pet_mm, 1)
-  pmin(1, floor + (1 - floor) * pmin(ai, ai_threshold) / ai_threshold)
+  ai <- data.table::fifelse(pet_mm > 0, water_mm / pet_mm, 1)
+  ai_cap <- data.table::fifelse(ai < ai_threshold, ai, ai_threshold)
+  val <- floor + (1 - floor) * ai_cap / ai_threshold
+  data.table::fifelse(val < 1, val, 1)
 }
 
 .bnf_f_som <- function(som_pct, k_som = 2.0, som_ref = 2.5) {
@@ -342,7 +347,7 @@ summarize_bnf <- function(x, group_by = "item_prod_code") {
 .bnf_dampen_product <- function(...) {
   factors <- list(...)
   n <- length(factors)
-  if (n == 0) {
+  if (n == 0L) {
     return(1)
   }
   # Soft-dampen the product (exponent 2/n, deliberately NOT the geometric mean's
@@ -351,117 +356,413 @@ summarize_bnf <- function(x, group_by = "item_prod_code") {
   Reduce(`*`, factors)^(2 / n)
 }
 
+.bnfp_temp_factor <- function(temp_c, t_opt, t_sigma) {
+  n <- length(temp_c)
+  if (n == 0L) {
+    return(numeric(0L))
+  }
+  if (!anyNA(temp_c)) {
+    return(.bnf_f_temperature(temp_c, t_opt, t_sigma))
+  }
+  na_mask <- is.na(temp_c)
+  if (all(na_mask)) {
+    return(rep(1, n))
+  }
+  out <- .bnf_f_temperature(temp_c, t_opt, t_sigma)
+  out[na_mask] <- 1
+  out
+}
+
+.bnfp_water_factor <- function(water_mm, pet_mm, ai_threshold) {
+  n <- length(water_mm)
+  if (n == 0L) {
+    return(numeric(0L))
+  }
+  if (all(is.na(water_mm)) || all(is.na(pet_mm))) {
+    return(rep(1, n))
+  }
+  ok <- !is.na(water_mm) & !is.na(pet_mm) & pet_mm > 0
+  if (!any(ok)) {
+    return(rep(1, n))
+  }
+  if (all(ok)) {
+    ai <- water_mm / pet_mm
+    ai_cap <- data.table::fifelse(ai < ai_threshold, ai, ai_threshold)
+    val <- 0.35 + 0.65 * ai_cap / ai_threshold
+    return(data.table::fifelse(val < 1, val, 1))
+  }
+  out <- rep(1, n)
+  idx <- which(ok)
+  ai <- water_mm[idx] / pet_mm[idx]
+  thr <- if (length(ai_threshold) == 1L) ai_threshold else ai_threshold[idx]
+  ai_cap <- data.table::fifelse(ai < thr, ai, thr)
+  val <- 0.35 + 0.65 * ai_cap / thr
+  out[idx] <- data.table::fifelse(val < 1, val, 1)
+  out
+}
+
+.bnfp_optional_factor <- function(driver, fn) {
+  n <- length(driver)
+  if (n == 0L) {
+    return(numeric(0L))
+  }
+  if (!anyNA(driver)) {
+    return(fn(driver))
+  }
+  na_mask <- is.na(driver)
+  if (all(na_mask)) {
+    return(rep(1, n))
+  }
+  out <- fn(driver)
+  out[na_mask] <- 1
+  out
+}
+
+.bnfp_min_cap <- function(x, cap) {
+  data.table::fifelse(x < cap, x, cap)
+}
+
 .bnf_crop_factors <- function(x, p) {
-  dplyr::mutate(
-    x,
-    n_total_kg_ha = n_synth_kg_ha + n_org_kg_ha,
-    f_nitrogen_symbiotic = .bnf_f_n_symbiotic(
-      n_synth_kg_ha,
-      n_org_kg_ha,
-      p$k_n_synth,
-      p$k_n_org
-    ),
-    f_temperature_symbiotic = dplyr::if_else(
-      !is.na(temp_c),
-      .bnf_f_temperature(temp_c, p$t_opt, p$t_sigma),
-      1
-    ),
-    f_water_symbiotic = dplyr::if_else(
-      !is.na(water_input_mm) & !is.na(pet_mm) & pet_mm > 0,
-      .bnf_f_water(water_input_mm, pet_mm, p$ai_threshold),
-      1
-    ),
-    f_env_symbiotic = .bnf_dampen_product(
-      f_nitrogen_symbiotic,
-      f_temperature_symbiotic,
-      f_water_symbiotic
-    ),
-    ndfa_adj = dplyr::if_else(
-      !is.na(ndfa),
-      pmin(ndfa * f_env_symbiotic, ndfa),
-      NA_real_
-    )
+  n <- nrow(x)
+  cols <- as.list(x)
+  n_synth <- cols[["n_synth_kg_ha"]]
+  n_org <- cols[["n_org_kg_ha"]]
+  ndfa <- cols[["ndfa"]]
+
+  f_n <- .bnf_f_n_symbiotic(n_synth, n_org, p$k_n_synth, p$k_n_org)
+  f_t <- .bnfp_temp_factor(cols[["temp_c"]], p$t_opt, p$t_sigma)
+  f_w <- .bnfp_water_factor(
+    cols[["water_input_mm"]],
+    cols[["pet_mm"]],
+    p$ai_threshold
   )
+  f_env <- (f_n * f_t * f_w)^(2 / 3)
+  ndfa_adj <- .bnfp_min_cap(ndfa * f_env, ndfa)
+  if (anyNA(ndfa)) {
+    ndfa_adj[is.na(ndfa)] <- NA_real_
+  }
+
+  cols[["n_total_kg_ha"]] <- n_synth + n_org
+  cols[["f_nitrogen_symbiotic"]] <- f_n
+  cols[["f_temperature_symbiotic"]] <- f_t
+  cols[["f_water_symbiotic"]] <- f_w
+  cols[["f_env_symbiotic"]] <- f_env
+  cols[["ndfa_adj"]] <- ndfa_adj
+  tibble::new_tibble(cols, nrow = n)
 }
 
 .bnf_combine_components <- function(x, sp, nsp, soil) {
-  x |>
-    calculate_crop_bnf(symbiotic_params = sp) |>
-    calculate_weed_bnf(symbiotic_params = sp) |>
-    calculate_nonsymbiotic_bnf(nonsymbiotic_params = nsp, soil_params = soil) |>
-    dplyr::mutate(
-      fert_type = "BNF",
-      bnf_t = crop_bnf_t + weed_bnf_t + nonsymbiotic_bnf_t
+  if (nrow(x) == 0L) {
+    return(
+      x |>
+        calculate_crop_bnf(symbiotic_params = sp) |>
+        calculate_weed_bnf(symbiotic_params = sp) |>
+        calculate_nonsymbiotic_bnf(
+          nonsymbiotic_params = nsp,
+          soil_params = soil
+        ) |>
+        dplyr::mutate(
+          fert_type = "BNF",
+          bnf_t = crop_bnf_t + weed_bnf_t + nonsymbiotic_bnf_t
+        )
     )
+  }
+  .bnfp_validate_all(x)
+  .bnfp_combine_fast(
+    x,
+    .bnf_symbiotic_params(sp),
+    .bnf_nonsymbiotic_params(nsp),
+    .bnf_soil_params(soil)
+  )
 }
 
 .bnf_by_climate <- function(x, sp, nsp, soil) {
+  .bnfp_validate_all(x)
+  sp0 <- .bnf_symbiotic_params(sp)
+  nsp0 <- .bnf_nonsymbiotic_params(nsp)
+  soil0 <- .bnf_soil_params(soil)
+
   clim <- whep::whep_coef_table("bnf_climate_params")
-  x |>
-    dplyr::mutate(.bnf_row = dplyr::row_number()) |>
-    dplyr::group_split(climate_type) |>
-    purrr::map(function(grp) {
-      p <- .bnf_climate_override(clim, grp$climate_type[1], sp, nsp, soil)
-      .bnf_combine_components(grp, p$sp, p$nsp, p$soil)
-    }) |>
-    purrr::list_rbind() |>
-    dplyr::arrange(.bnf_row) |>
-    dplyr::select(-".bnf_row")
+  ct <- x[["climate_type"]]
+  idx <- match(ct, clim[["climate_type"]])
+  if (anyNA(ct)) {
+    idx[is.na(ct)] <- NA_integer_
+  }
+  hit <- which(!is.na(idx))
+  if (length(hit) > 0L) {
+    n <- nrow(x)
+    m <- idx[hit]
+    same_ai <- identical(sp0$ai_threshold, nsp0$ai_threshold)
+    sp0$t_sigma <- .bnfp_override_vec(sp0$t_sigma, n, hit, clim$t_sigma_symb[m])
+    sp0$ai_threshold <- .bnfp_override_vec(
+      sp0$ai_threshold,
+      n,
+      hit,
+      clim$ai_threshold[m]
+    )
+    nsp0$t_sigma <- .bnfp_override_vec(nsp0$t_sigma, n, hit, clim$t_sigma_ns[m])
+    nsp0$ai_threshold <- if (same_ai) {
+      sp0$ai_threshold
+    } else {
+      .bnfp_override_vec(nsp0$ai_threshold, n, hit, clim$ai_threshold[m])
+    }
+    soil0$ph_opt <- .bnfp_override_vec(soil0$ph_opt, n, hit, clim$ph_opt[m])
+    soil0$ph_sigma <- .bnfp_override_vec(
+      soil0$ph_sigma,
+      n,
+      hit,
+      clim$ph_sigma[m]
+    )
+    soil0$som_ref <- .bnfp_override_vec(soil0$som_ref, n, hit, clim$som_ref[m])
+  }
+  .bnfp_combine_fast(x, sp0, nsp0, soil0)
 }
 
-.bnf_climate_override <- function(clim, climate_type, sp, nsp, soil) {
-  row <- clim[clim$climate_type %in% climate_type, ]
-  if (nrow(row) == 0) {
-    return(list(sp = sp, nsp = nsp, soil = soil))
-  }
-  sp <- utils::modifyList(
-    sp,
-    list(t_sigma = row$t_sigma_symb, ai_threshold = row$ai_threshold)
-  )
-  nsp <- utils::modifyList(
-    nsp,
-    list(t_sigma = row$t_sigma_ns, ai_threshold = row$ai_threshold)
-  )
-  soil <- utils::modifyList(
-    soil,
-    list(ph_opt = row$ph_opt, ph_sigma = row$ph_sigma, som_ref = row$som_ref)
-  )
-  list(sp = sp, nsp = nsp, soil = soil)
+.bnfp_override_vec <- function(default_val, n, hit, replacement) {
+  out <- rep(as.double(default_val), n)
+  out[hit] <- as.double(replacement)
+  out
 }
 
-.summarize_bnf_prepare <- function(x) {
-  if (!rlang::has_name(x, "ndfa_adj")) {
-    x[["ndfa_adj"]] <- NA_real_
-  }
-  if (!rlang::has_name(x, "f_env_symbiotic")) {
-    x[["f_env_symbiotic"]] <- NA_real_
-  }
-  if (!rlang::has_name(x, "f_env_nonsymbiotic")) {
-    x[["f_env_nonsymbiotic"]] <- NA_real_
-  }
-  if (rlang::has_name(x, "legume_category")) {
-    return(x)
-  }
-  if (!rlang::has_name(x, "name_bnf")) {
-    x[["legume_category"]] <- NA_character_
-    return(x)
-  }
-  pure_legs <- whep::whep_coef_table("pure_legs") |>
-    dplyr::select(name_bnf, legume_category)
-  dplyr::left_join(x, pure_legs, by = "name_bnf")
-}
-
-.summarize_bnf_pct <- function(x) {
-  dplyr::mutate(
+.bnfp_validate_all <- function(x) {
+  .bnf_validate_input(
     x,
-    pct_crop_bnf = .bnf_pct(total_crop_bnf_t, total_bnf_t),
-    pct_weed_bnf = .bnf_pct(total_weed_bnf_t, total_bnf_t),
-    pct_nonsymbiotic_bnf = .bnf_pct(total_nonsymbiotic_bnf_t, total_bnf_t)
+    c("item_prod_code", "crop_npp_n_t", "product_n_t"),
+    "calculate_crop_bnf"
   )
+  .bnf_validate_input(
+    x,
+    c("weed_npp_n_t", "land_use", "legumes_seeded", "seeded_cover_crop_share"),
+    "calculate_weed_bnf"
+  )
+  .bnf_validate_input(x, "area_ha", "calculate_nonsymbiotic_bnf")
+  invisible(x)
 }
 
-.bnf_pct <- function(part, total) {
-  dplyr::if_else(total > 0, 100 * part / total, NA_real_)
+.bnfp_combine_fast <- function(x, sp, nsp, soil) {
+  x <- x |>
+    .bnf_ensure_env_cols() |>
+    .bnf_join_params() |>
+    .bnf_crop_factors(sp) |>
+    .bnf_crop_estimates()
+
+  n <- nrow(x)
+  cols <- as.list(x)
+  is_crop <- .bnf_is_cropland(cols[["land_use"]])
+  if (!"legumes_spontaneous" %in% names(cols)) {
+    legs <- whep::whep_coef_table("legs_spontweeds")
+    cropland <- legs$legumes_spontaneous[legs$land_use == "Cropland"]
+    other <- legs$legumes_spontaneous[legs$land_use == "Other"]
+    cols[["legumes_spontaneous"]] <- data.table::fifelse(
+      is_crop,
+      cropland,
+      other
+    )
+  }
+  cols <- .bnfp_weed_cols(
+    cols,
+    sp,
+    is_crop,
+    f_env_weed = cols[["f_env_symbiotic"]]
+  )
+  f_w_reuse <- if (identical(sp$ai_threshold, nsp$ai_threshold)) {
+    cols[["f_water_symbiotic"]]
+  } else {
+    NULL
+  }
+  cols <- .bnfp_nonsymbiotic_cols(cols, nsp, soil, f_water_reuse = f_w_reuse)
+  cols[["fert_type"]] <- rep("BNF", n)
+  cols[["bnf_t"]] <- cols[["crop_bnf_t"]] +
+    cols[["weed_bnf_t"]] +
+    cols[["nonsymbiotic_bnf_t"]]
+  tibble::new_tibble(cols, nrow = n)
+}
+
+.bnfp_summarize_dt <- function(x, groups) {
+  n_row <- nrow(x)
+  nms <- names(x)
+  ndfa_v <- if ("ndfa_adj" %in% nms) x[["ndfa_adj"]] else rep(NA_real_, n_row)
+  fsym_v <- if ("f_env_symbiotic" %in% nms) {
+    x[["f_env_symbiotic"]]
+  } else {
+    rep(NA_real_, n_row)
+  }
+  fns_v <- if ("f_env_nonsymbiotic" %in% nms) {
+    x[["f_env_nonsymbiotic"]]
+  } else {
+    rep(NA_real_, n_row)
+  }
+  leg_v <- if ("legume_category" %in% nms) {
+    as.character(x[["legume_category"]])
+  } else if ("name_bnf" %in% nms) {
+    pure_legs <- whep::whep_coef_table("pure_legs")
+    pure_legs[["legume_category"]][match(
+      x[["name_bnf"]],
+      pure_legs[["name_bnf"]]
+    )]
+  } else {
+    rep(NA_character_, n_row)
+  }
+
+  if (n_row == 0L) {
+    return(.bnfp_summarize_empty(x, groups))
+  }
+
+  lc_levels <- unique(leg_v[!is.na(leg_v)])
+  lc_int <- if (length(lc_levels) == 0L) {
+    rep(0L, n_row)
+  } else {
+    data.table::fcoalesce(match(leg_v, lc_levels), 0L)
+  }
+
+  if (length(groups) == 0L) {
+    lc_min <- min(lc_int)
+    lc_max <- max(lc_int)
+    lc_out <- if (lc_min == lc_max && lc_min > 0L) {
+      lc_levels[[lc_min]]
+    } else {
+      NA_character_
+    }
+    tot_crop <- sum(x[["crop_bnf_t"]], na.rm = TRUE)
+    tot_weed <- sum(x[["weed_bnf_t"]], na.rm = TRUE)
+    tot_ns <- sum(x[["nonsymbiotic_bnf_t"]], na.rm = TRUE)
+    tot_bnf <- sum(x[["bnf_t"]], na.rm = TRUE)
+    return(tibble::tibble(
+      n = as.integer(n_row),
+      legume_category = lc_out,
+      total_crop_bnf_t = tot_crop,
+      total_weed_bnf_t = tot_weed,
+      total_nonsymbiotic_bnf_t = tot_ns,
+      total_bnf_t = tot_bnf,
+      mean_ndfa_adj = .mean_or_na(ndfa_v),
+      mean_f_env_symbiotic = .mean_or_na(fsym_v),
+      mean_f_env_nonsymbiotic = .mean_or_na(fns_v),
+      pct_crop_bnf = if (tot_bnf > 0) 100 * tot_crop / tot_bnf else NA_real_,
+      pct_weed_bnf = if (tot_bnf > 0) 100 * tot_weed / tot_bnf else NA_real_,
+      pct_nonsymbiotic_bnf = if (tot_bnf > 0) {
+        100 * tot_ns / tot_bnf
+      } else {
+        NA_real_
+      }
+    ))
+  }
+
+  g_names <- paste0(".bnfp_g", seq_along(groups))
+  dt_list <- stats::setNames(lapply(groups, function(g) x[[g]]), g_names)
+  dt_list[["legume_category"]] <- lc_int
+  dt_list[["crop_bnf_t"]] <- x[["crop_bnf_t"]]
+  dt_list[["weed_bnf_t"]] <- x[["weed_bnf_t"]]
+  dt_list[["nonsymbiotic_bnf_t"]] <- x[["nonsymbiotic_bnf_t"]]
+  dt_list[["bnf_t"]] <- x[["bnf_t"]]
+  dt_list[["ndfa_adj"]] <- ndfa_v
+  dt_list[["f_env_symbiotic"]] <- fsym_v
+  dt_list[["f_env_nonsymbiotic"]] <- fns_v
+  dt <- data.table::setDT(dt_list)
+
+  agg <- dt[,
+    list(
+      n = .N,
+      lc_min = min(legume_category),
+      lc_max = max(legume_category),
+      total_crop_bnf_t = sum(crop_bnf_t, na.rm = TRUE),
+      total_weed_bnf_t = sum(weed_bnf_t, na.rm = TRUE),
+      total_nonsymbiotic_bnf_t = sum(nonsymbiotic_bnf_t, na.rm = TRUE),
+      total_bnf_t = sum(bnf_t, na.rm = TRUE),
+      mean_ndfa_adj = mean(ndfa_adj, na.rm = TRUE),
+      mean_f_env_symbiotic = mean(f_env_symbiotic, na.rm = TRUE),
+      mean_f_env_nonsymbiotic = mean(f_env_nonsymbiotic, na.rm = TRUE)
+    ),
+    keyby = g_names
+  ]
+
+  has_na_key <- any(vapply(g_names, function(g) anyNA(agg[[g]]), logical(1L)))
+  if (has_na_key) {
+    data.table::setorderv(agg, g_names, na.last = TRUE)
+  }
+
+  n_grp <- nrow(agg)
+  lc_min <- agg[["lc_min"]]
+  lc_max <- agg[["lc_max"]]
+  lc_out <- rep(NA_character_, n_grp)
+  if (length(lc_levels) > 0L) {
+    uniq_hit <- which(lc_min == lc_max & lc_min > 0L)
+    if (length(uniq_hit) > 0L) {
+      lc_out[uniq_hit] <- lc_levels[lc_min[uniq_hit]]
+    }
+  }
+
+  mean_ndfa <- agg[["mean_ndfa_adj"]]
+  mean_ndfa[is.nan(mean_ndfa)] <- NA_real_
+  mean_fsym <- agg[["mean_f_env_symbiotic"]]
+  mean_fsym[is.nan(mean_fsym)] <- NA_real_
+  mean_fns <- agg[["mean_f_env_nonsymbiotic"]]
+  mean_fns[is.nan(mean_fns)] <- NA_real_
+
+  tot_crop <- agg[["total_crop_bnf_t"]]
+  tot_weed <- agg[["total_weed_bnf_t"]]
+  tot_ns <- agg[["total_nonsymbiotic_bnf_t"]]
+  tot_bnf <- agg[["total_bnf_t"]]
+  pos_tot <- tot_bnf > 0
+
+  out_list <- stats::setNames(lapply(g_names, function(g) agg[[g]]), groups)
+  out_list[["n"]] <- agg[["n"]]
+  out_list[["legume_category"]] <- lc_out
+  out_list[["total_crop_bnf_t"]] <- tot_crop
+  out_list[["total_weed_bnf_t"]] <- tot_weed
+  out_list[["total_nonsymbiotic_bnf_t"]] <- tot_ns
+  out_list[["total_bnf_t"]] <- tot_bnf
+  out_list[["mean_ndfa_adj"]] <- mean_ndfa
+  out_list[["mean_f_env_symbiotic"]] <- mean_fsym
+  out_list[["mean_f_env_nonsymbiotic"]] <- mean_fns
+  out_list[["pct_crop_bnf"]] <- data.table::fifelse(
+    pos_tot,
+    100 * tot_crop / tot_bnf,
+    NA_real_
+  )
+  out_list[["pct_weed_bnf"]] <- data.table::fifelse(
+    pos_tot,
+    100 * tot_weed / tot_bnf,
+    NA_real_
+  )
+  out_list[["pct_nonsymbiotic_bnf"]] <- data.table::fifelse(
+    pos_tot,
+    100 * tot_ns / tot_bnf,
+    NA_real_
+  )
+  tibble::new_tibble(out_list, nrow = n_grp)
+}
+
+.bnfp_summarize_empty <- function(x, groups) {
+  if (length(groups) == 0L) {
+    return(tibble::tibble(
+      n = 0L,
+      legume_category = NA_character_,
+      total_crop_bnf_t = 0,
+      total_weed_bnf_t = 0,
+      total_nonsymbiotic_bnf_t = 0,
+      total_bnf_t = 0,
+      mean_ndfa_adj = NA_real_,
+      mean_f_env_symbiotic = NA_real_,
+      mean_f_env_nonsymbiotic = NA_real_,
+      pct_crop_bnf = NA_real_,
+      pct_weed_bnf = NA_real_,
+      pct_nonsymbiotic_bnf = NA_real_
+    ))
+  }
+  out_list <- stats::setNames(lapply(groups, function(g) x[[g]][0L]), groups)
+  out_list[["n"]] <- integer(0L)
+  out_list[["legume_category"]] <- character(0L)
+  out_list[["total_crop_bnf_t"]] <- numeric(0L)
+  out_list[["total_weed_bnf_t"]] <- numeric(0L)
+  out_list[["total_nonsymbiotic_bnf_t"]] <- numeric(0L)
+  out_list[["total_bnf_t"]] <- numeric(0L)
+  out_list[["mean_ndfa_adj"]] <- numeric(0L)
+  out_list[["mean_f_env_symbiotic"]] <- numeric(0L)
+  out_list[["mean_f_env_nonsymbiotic"]] <- numeric(0L)
+  out_list[["pct_crop_bnf"]] <- numeric(0L)
+  out_list[["pct_weed_bnf"]] <- numeric(0L)
+  out_list[["pct_nonsymbiotic_bnf"]] <- numeric(0L)
+  tibble::new_tibble(out_list, nrow = 0L)
 }
 
 .bnf_nonsymbiotic_params <- function(p) {
@@ -493,164 +794,184 @@ summarize_bnf <- function(x, group_by = "item_prod_code") {
 }
 
 .bnf_ensure_base_rate <- function(x) {
-  if (rlang::has_name(x, "nonsymbiotic_base_kg_ha")) {
+  if ("nonsymbiotic_base_kg_ha" %in% names(x)) {
     return(x)
   }
-  if (rlang::has_name(x, "item_prod_code")) {
+  if ("item_prod_code" %in% names(x)) {
     return(.bnf_join_params(x))
   }
-  dplyr::mutate(x, nonsymbiotic_base_kg_ha = NA_real_)
+  n <- nrow(x)
+  cols <- as.list(x)
+  cols[["nonsymbiotic_base_kg_ha"]] <- rep(NA_real_, n)
+  tibble::new_tibble(cols, nrow = n)
 }
 
-# Apply an environmental modifier only where its driver is present (an absent
-# driver leaves the factor at 1). The modifier returns NA for NA drivers, which
-# if_else then replaces with 1.
-.bnf_modifier <- function(driver, value) {
-  dplyr::if_else(!is.na(driver), value, 1)
-}
-
-.bnf_nonsymbiotic_factors <- function(x, ns, soil) {
-  dplyr::mutate(
-    x,
-    f_nitrogen_nonsymbiotic = .bnf_f_n_nonsymbiotic(
-      n_synth_kg_ha,
-      n_org_kg_ha,
-      ns$k_n_synth,
-      ns$k_n_org
-    ),
-    f_temperature_nonsymbiotic = .bnf_modifier(
-      temp_c,
-      .bnf_f_temperature(temp_c, ns$t_opt, ns$t_sigma)
-    ),
-    f_water_nonsymbiotic = dplyr::if_else(
-      !is.na(water_input_mm) & !is.na(pet_mm) & pet_mm > 0,
-      .bnf_f_water(water_input_mm, pet_mm, ns$ai_threshold),
-      1
-    ),
-    f_som_nonsymbiotic = .bnf_modifier(
-      som_pct,
-      .bnf_f_som(som_pct, soil$k_som, soil$som_ref)
-    ),
-    f_ph_nonsymbiotic = .bnf_modifier(
-      soil_ph,
-      .bnf_f_ph(soil_ph, soil$ph_opt, soil$ph_sigma)
-    ),
-    f_clay_nonsymbiotic = .bnf_modifier(
-      clay_pct,
-      .bnf_f_clay(clay_pct, soil$k_clay, soil$clay_ref)
-    ),
-    f_env_nonsymbiotic = .bnf_dampen_product(
-      f_nitrogen_nonsymbiotic,
-      f_temperature_nonsymbiotic,
-      f_water_nonsymbiotic,
-      f_som_nonsymbiotic,
-      f_ph_nonsymbiotic,
-      f_clay_nonsymbiotic
-    )
+.bnfp_nonsymbiotic_cols <- function(cols, ns, soil, f_water_reuse = NULL) {
+  base_rate <- data.table::fcoalesce(
+    as.double(cols[["nonsymbiotic_base_kg_ha"]]),
+    as.double(ns$nsbnf_default_kg_ha)
   )
+  f_n <- .bnf_f_n_nonsymbiotic(
+    cols[["n_synth_kg_ha"]],
+    cols[["n_org_kg_ha"]],
+    ns$k_n_synth,
+    ns$k_n_org
+  )
+  f_t <- .bnfp_temp_factor(cols[["temp_c"]], ns$t_opt, ns$t_sigma)
+  f_w <- if (!is.null(f_water_reuse)) {
+    f_water_reuse
+  } else {
+    .bnfp_water_factor(
+      cols[["water_input_mm"]],
+      cols[["pet_mm"]],
+      ns$ai_threshold
+    )
+  }
+  f_som <- .bnfp_optional_factor(
+    cols[["som_pct"]],
+    function(v) .bnf_f_som(v, soil$k_som, soil$som_ref)
+  )
+  f_ph <- .bnfp_optional_factor(
+    cols[["soil_ph"]],
+    function(v) .bnf_f_ph(v, soil$ph_opt, soil$ph_sigma)
+  )
+  f_clay <- .bnfp_optional_factor(
+    cols[["clay_pct"]],
+    function(v) .bnf_f_clay(v, soil$k_clay, soil$clay_ref)
+  )
+  f_env <- (f_n * f_t * f_w * f_som * f_ph * f_clay)^(2 / 6)
+
+  cols[["nonsymbiotic_base_kg_ha"]] <- base_rate
+  cols[["f_nitrogen_nonsymbiotic"]] <- f_n
+  cols[["f_temperature_nonsymbiotic"]] <- f_t
+  cols[["f_water_nonsymbiotic"]] <- f_w
+  cols[["f_som_nonsymbiotic"]] <- f_som
+  cols[["f_ph_nonsymbiotic"]] <- f_ph
+  cols[["f_clay_nonsymbiotic"]] <- f_clay
+  cols[["f_env_nonsymbiotic"]] <- f_env
+  cols[["nonsymbiotic_bnf_t"]] <- base_rate * f_env * cols[["area_ha"]] / 1000
+  cols
 }
 
 .bnf_nonsymbiotic_estimates <- function(x, ns, soil) {
-  x |>
-    dplyr::mutate(
-      nonsymbiotic_base_kg_ha = dplyr::coalesce(
-        nonsymbiotic_base_kg_ha,
-        ns$nsbnf_default_kg_ha
-      )
-    ) |>
-    .bnf_nonsymbiotic_factors(ns, soil) |>
-    dplyr::mutate(
-      nonsymbiotic_bnf_t = nonsymbiotic_base_kg_ha *
-        f_env_nonsymbiotic *
-        area_ha /
-        1000
-    )
+  n <- nrow(x)
+  cols <- .bnfp_nonsymbiotic_cols(as.list(x), ns, soil)
+  tibble::new_tibble(cols, nrow = n)
 }
 
 # Recognize plain cropland and SOC crop groups; missing land use is not crop.
 .bnf_is_cropland <- function(land_use) {
-  .soc_is_cropland(land_use) & !is.na(land_use)
+  if (length(land_use) == 0L) {
+    return(logical(0L))
+  }
+  u <- unique(land_use)
+  hit <- .soc_is_cropland(u) & !is.na(u)
+  hit[match(land_use, u)]
 }
 
 .bnf_weed_spont_legumes <- function(x) {
-  if (rlang::has_name(x, "legumes_spontaneous")) {
+  if ("legumes_spontaneous" %in% names(x)) {
     return(x)
   }
   legs <- whep::whep_coef_table("legs_spontweeds")
   cropland <- legs$legumes_spontaneous[legs$land_use == "Cropland"]
   other <- legs$legumes_spontaneous[legs$land_use == "Other"]
-  dplyr::mutate(
-    x,
-    legumes_spontaneous = dplyr::if_else(
-      .bnf_is_cropland(land_use),
-      cropland,
-      other
-    )
+  n <- nrow(x)
+  cols <- as.list(x)
+  cols[["legumes_spontaneous"]] <- data.table::fifelse(
+    .bnf_is_cropland(cols[["land_use"]]),
+    cropland,
+    other
   )
+  tibble::new_tibble(cols, nrow = n)
+}
+
+.bnfp_weed_cols <- function(cols, p, is_crop, f_env_weed = NULL) {
+  bnf <- whep::whep_coef_table("bnf")
+  weed_ndfa_ref <- bnf[["ndfa"]][bnf[["name_bnf"]] == "Weeds"]
+  n <- length(cols[["weed_npp_n_t"]])
+  if (is.null(f_env_weed)) {
+    f_n <- .bnf_f_n_symbiotic(
+      cols[["n_synth_kg_ha"]],
+      cols[["n_org_kg_ha"]],
+      p$k_n_synth,
+      p$k_n_org
+    )
+    f_t <- .bnfp_temp_factor(cols[["temp_c"]], p$t_opt, p$t_sigma)
+    f_w <- .bnfp_water_factor(
+      cols[["water_input_mm"]],
+      cols[["pet_mm"]],
+      p$ai_threshold
+    )
+    f_env_weed <- (f_n * f_t * f_w)^(2 / 3)
+  }
+  weed_ndfa <- .bnfp_min_cap(weed_ndfa_ref * f_env_weed, weed_ndfa_ref)
+  leg_seeded <- data.table::fcoalesce(as.double(cols[["legumes_seeded"]]), 0)
+  cover_share <- data.table::fifelse(
+    is_crop,
+    as.double(cols[["seeded_cover_crop_share"]]),
+    0
+  )
+  weed_leg_share <- (cols[["legumes_spontaneous"]] * (1 - cover_share)) +
+    (leg_seeded * cover_share)
+  weed_bnf_t <- data.table::fcoalesce(
+    cols[["weed_npp_n_t"]] * weed_ndfa * weed_leg_share,
+    0
+  )
+
+  cols[["f_env_weed"]] <- f_env_weed
+  cols[["weed_ndfa_ref"]] <- rep(weed_ndfa_ref, n)
+  cols[["weed_ndfa"]] <- weed_ndfa
+  cols[["legumes_seeded"]] <- leg_seeded
+  cols[["seeded_cover_crop_share"]] <- cover_share
+  cols[["weed_leg_share"]] <- weed_leg_share
+  cols[["weed_bnf_t"]] <- weed_bnf_t
+  cols
 }
 
 .bnf_weed_estimates <- function(x, p) {
-  weed_ndfa_ref <- whep::whep_coef_table("bnf") |>
-    dplyr::filter(name_bnf == "Weeds") |>
-    dplyr::pull(ndfa)
-  dplyr::mutate(
-    x,
-    f_env_weed = .bnf_dampen_product(
-      .bnf_f_n_symbiotic(n_synth_kg_ha, n_org_kg_ha, p$k_n_synth, p$k_n_org),
-      dplyr::if_else(
-        !is.na(temp_c),
-        .bnf_f_temperature(temp_c, p$t_opt, p$t_sigma),
-        1
-      ),
-      dplyr::if_else(
-        !is.na(water_input_mm) & !is.na(pet_mm) & pet_mm > 0,
-        .bnf_f_water(water_input_mm, pet_mm, p$ai_threshold),
-        1
-      )
-    ),
-    weed_ndfa_ref = weed_ndfa_ref,
-    weed_ndfa = pmin(weed_ndfa_ref * f_env_weed, weed_ndfa_ref),
-    legumes_seeded = tidyr::replace_na(legumes_seeded, 0),
-    seeded_cover_crop_share = dplyr::if_else(
-      .bnf_is_cropland(land_use),
-      seeded_cover_crop_share,
-      0
-    ),
-    weed_leg_share = (legumes_spontaneous * (1 - seeded_cover_crop_share)) +
-      (legumes_seeded * seeded_cover_crop_share),
-    weed_bnf_t = tidyr::replace_na(
-      weed_npp_n_t * weed_ndfa * weed_leg_share,
-      0
-    )
-  )
+  n <- nrow(x)
+  cols <- as.list(x)
+  is_crop <- .bnf_is_cropland(cols[["land_use"]])
+  cols <- .bnfp_weed_cols(cols, p, is_crop)
+  tibble::new_tibble(cols, nrow = n)
 }
 
 .bnf_crop_estimates <- function(x) {
-  dplyr::mutate(
-    x,
-    crop_bnf_t = dplyr::if_else(
-      !is.na(ndfa_adj),
-      crop_npp_n_t * ndfa_adj * leguminous_share,
-      0
-    ),
-    crop_bnf_anglade_t = dplyr::if_else(
-      !is.na(ndfa_adj) & !is.na(n_harvest_index) & n_harvest_index > 0,
-      product_n_t *
-        leguminous_share *
-        ndfa_adj *
-        below_ground_n_ratio /
-        n_harvest_index,
-      0
-    ),
-    bnf_product_ratio_npp = dplyr::if_else(
-      product_n_t > 0,
-      crop_bnf_t / product_n_t,
-      NA_real_
-    ),
-    bnf_product_ratio_anglade = dplyr::if_else(
-      product_n_t > 0,
-      crop_bnf_anglade_t / product_n_t,
-      NA_real_
-    )
+  n <- nrow(x)
+  cols <- as.list(x)
+  ndfa_adj <- cols[["ndfa_adj"]]
+  leg_share <- cols[["leguminous_share"]]
+  crop_npp <- cols[["crop_npp_n_t"]]
+  prod_n <- cols[["product_n_t"]]
+  nhi <- cols[["n_harvest_index"]]
+  bgr <- cols[["below_ground_n_ratio"]]
+
+  has_ndfa <- !is.na(ndfa_adj)
+  crop_bnf <- data.table::fifelse(has_ndfa, crop_npp * ndfa_adj * leg_share, 0)
+  ok_ang <- has_ndfa & !is.na(nhi) & nhi > 0
+  crop_bnf_ang <- data.table::fifelse(
+    ok_ang,
+    prod_n * leg_share * ndfa_adj * bgr / nhi,
+    0
   )
+  pos_prod <- prod_n > 0
+  ratio_npp <- data.table::fifelse(
+    pos_prod,
+    crop_bnf / prod_n,
+    NA_real_,
+    na = NA_real_
+  )
+  ratio_ang <- data.table::fifelse(
+    pos_prod,
+    crop_bnf_ang / prod_n,
+    NA_real_,
+    na = NA_real_
+  )
+
+  cols[["crop_bnf_t"]] <- crop_bnf
+  cols[["crop_bnf_anglade_t"]] <- crop_bnf_ang
+  cols[["bnf_product_ratio_npp"]] <- ratio_npp
+  cols[["bnf_product_ratio_anglade"]] <- ratio_ang
+  tibble::new_tibble(cols, nrow = n)
 }
