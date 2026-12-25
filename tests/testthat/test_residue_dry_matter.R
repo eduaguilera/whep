@@ -652,4 +652,8 @@ testthat::test_that("residue dry-matter helpers preserve restricted provenance a
     whep:::.apply_residue_kgdm(x_res, dup_kgdm),
     class = "whep_duplicate_residue_kgdm"
   )
+  testthat::expect_error(
+    whep:::.apply_residue_kgdm(x_res, dup_kgdm),
+    class = "dplyr_error_join_relationship_many_to_one"
+  )
 })

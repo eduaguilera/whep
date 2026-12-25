@@ -1160,7 +1160,10 @@ build_origin_residue_kgdm <- function(
     if (nrow(k_dt) > 1L && anyDuplicated(k_dt) > 0L) {
       cli::cli_abort(
         "{.arg residue_kgdm} has duplicate {.field (year, polity_code, item_cbs_code)} keys.",
-        class = "whep_duplicate_residue_kgdm"
+        class = c(
+          "whep_duplicate_residue_kgdm",
+          "dplyr_error_join_relationship_many_to_one"
+        )
       )
     }
     s_dt <- data.table::setDT(list(
