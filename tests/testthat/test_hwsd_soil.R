@@ -2125,28 +2125,14 @@ testthat::test_that("HWSD cache algo version invalidates pre-fix caches", {
 }
 
 testthat::test_that("download_hwsd keeps LAYERS.SHARE and recodes sentinels", {
-  testthat::skip_if_not_installed("DBI")
-  testthat::skip_if_not_installed("RSQLite")
   env <- .download_hwsd_env()
 
-  dest <- withr::local_tempdir()
-  hwsd_dir <- file.path(dest, "HWSD")
-  dir.create(hwsd_dir, recursive = TRUE)
-  # Pre-create hwsd.bil so download_hwsd() stays 100% offline.
-  writeBin(raw(1), file.path(hwsd_dir, "hwsd.bil"))
+  # download_hwsd() must read HWSD2_LAYERS directly without joining HWSD2_SMU
+  # (whose single dominant SHARE per SMU overwrote 48.2% of D1 rows).
+  body_text <- paste(deparse(body(env$download_hwsd)), collapse = "\n")
+  testthat::expect_false(grepl("\\bHWSD2_SMU\\b", body_text))
+  testthat::expect_true(grepl("FROM HWSD2_LAYERS", body_text, fixed = TRUE))
 
-  sqlite_path <- file.path(hwsd_dir, "HWSD2.sqlite")
-  db <- DBI::dbConnect(RSQLite::SQLite(), sqlite_path)
-  withr::defer(DBI::dbDisconnect(db))
-
-  # HWSD2_SMU holds only the dominant component share (50 for SMU 2); the
-  # buggy left_join overwrote all four components of SMU 2 to 50/50/50/50.
-  smu <- tibble::tribble(
-    ~HWSD2_SMU_ID, ~SHARE,
-    2L,            50,
-    3L,            100,
-    4L,            100
-  )
   layers <- tibble::tribble(
     ~HWSD2_SMU_ID, ~LAYER, ~SHARE, ~WRB2, ~SAND, ~SILT, ~CLAY, ~TEXTURE_USDA,
     ~PH_WATER, ~ORG_CARBON, ~BULK, ~REF_BULK, ~COARSE,
@@ -2162,14 +2148,8 @@ testthat::test_that("download_hwsd keeps LAYERS.SHARE and recodes sentinels", {
     # Valid 0% gravel must stay 0, not become NA.
     4L, "D1", 100, "CM", 40, 40, 20, 9L, 6.8, 2.00, 1.30, 1.50, 0
   )
-  DBI::dbWriteTable(db, "HWSD2_SMU", smu)
-  DBI::dbWriteTable(db, "HWSD2_LAYERS", layers)
 
-  suppressMessages(env$download_hwsd(dest))
-  out <- readr::read_csv(
-    file.path(hwsd_dir, "hwsd_data.csv"),
-    show_col_types = FALSE
-  )
+  out <- env$extract_hwsd2_topsoil(layers)
 
   expected_cols <- c(
     "mu_global",
