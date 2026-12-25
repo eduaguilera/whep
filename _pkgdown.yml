@@ -759,6 +759,7 @@ reference:
   - assert_footprint_invariants
   - check_supply_use_balance
   - diagnose_fbs_trade_mechanisms
+  - diagnose_meat_nes_backcast
   - diagnose_tobacco_manufacturing
   - diagnose_cereal_bran
   - check_series_jumps
