@@ -50,12 +50,21 @@ ensure_columns <- function(
   output <- purrr::reduce(
     names(prototype),
     .ensure_one_column,
-    .init = tibble::as_tibble(data),
+    .init = .as_plain_ensured_tibble(data),
     prototype = prototype,
     defaults = defaults
   )
 
-  .order_ensured_columns(output, names(prototype), extra)
+  .order_ensured_columns(output, names(prototype), extra) |>
+    whep_carry_access(data)
+}
+
+.as_plain_ensured_tibble <- function(data) {
+  cols <- .subset(data, seq_along(data))
+  if (length(cols) == 0L) {
+    names(cols) <- character(0)
+  }
+  tibble::new_tibble(cols, nrow = nrow(data))
 }
 
 .validate_column_inputs <- function(data, prototype) {
@@ -83,6 +92,15 @@ ensure_columns <- function(
 
 .check_column_names <- function(x, arg) {
   column_names <- names(x)
+  if (
+    length(x) > 0L &&
+      (is.null(column_names) || length(column_names) != length(x))
+  ) {
+    cli::cli_abort(
+      "{.arg {arg}} must have non-empty column names.",
+      class = c("whep_error_columns_input", "whep_error_ensure_columns")
+    )
+  }
   empty <- is.na(column_names) | column_names == ""
   if (any(empty)) {
     cli::cli_abort(
@@ -103,7 +121,7 @@ ensure_columns <- function(
   if (is.null(defaults)) {
     return(list())
   }
-  if (!is.list(defaults)) {
+  if (!rlang::is_bare_list(defaults)) {
     cli::cli_abort(
       "{.arg defaults} must be a named list.",
       class = c("whep_error_columns_default", "whep_error_ensure_columns")
@@ -115,11 +133,12 @@ ensure_columns <- function(
   .check_default_names(defaults, prototype)
   .check_default_sizes(defaults)
 
-  purrr::imap(
-    defaults,
-    .cast_column_default,
-    prototype = prototype
+  default_names <- names(defaults)
+  casted <- lapply(
+    default_names,
+    \(nm) .cast_column_default(defaults[[nm]], nm, prototype)
   )
+  rlang::set_names(casted, default_names)
 }
 
 .cast_column_default <- function(value, name, prototype) {
