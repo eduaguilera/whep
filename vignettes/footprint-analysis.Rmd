@@ -320,10 +320,10 @@ The result is a tibble with one row per year. Each row contains:
 - `Z`: The inter-industry flow matrix (sparse).
 - `Y`: The final demand matrix (sparse).
 - `X`: The total output vector.
-- `labels`: A tibble mapping row/column indices to `area_code` and
+- `labels`: A tibble mapping row/column indices to `polity_code` and
   `item_cbs_code`.
-- `fd_labels`: A tibble mapping each Y column to its `area_code`
-  (consuming country) and `fd_col` (demand category).
+- `fd_labels`: A tibble mapping each Y column to its `polity_code`
+  (consuming polity) and `fd_col` (demand category).
 
 You can inspect a single year:
 
@@ -377,17 +377,17 @@ native land extension by combining the per-crop physical cropland
 ```{r}
 crop_land <- build_cropgrids_land_extension(source = "cropgrids_fallow")
 grass_land <- build_grassland_land_extension() |>
-  dplyr::select(year, area_code, item_cbs_code, impact_u)
+  dplyr::select(year, polity_code, item_cbs_code, impact_u)
 
 land_use_data <- dplyr::bind_rows(crop_land, grass_land) |>
   dplyr::filter(year == selected_year) |>
-  dplyr::select(area_code, item_cbs_code, hectares = impact_u)
+  dplyr::select(polity_code, item_cbs_code, hectares = impact_u)
 
 # Match it to the IO model's label order
 extensions <- labels |>
   dplyr::left_join(
     land_use_data,
-    by = c("area_code", "item_cbs_code")
+    by = c("polity_code", "item_cbs_code")
   ) |>
   dplyr::mutate(
     hectares = tidyr::replace_na(hectares, 0)
@@ -439,9 +439,9 @@ The result is a tidy tibble with columns:
 
 | Column | Meaning |
 |--------|---------|
-| `origin_area` | Country where the pressure physically occurs |
+| `origin_polity_code` | Polity where the pressure physically occurs |
 | `origin_item` | Product causing the pressure |
-| `target_area` | Country whose consumption drives the pressure |
+| `target_polity_code` | Polity whose consumption drives the pressure |
 | `target_item` | Product being consumed |
 | `target_fd` | Demand category (only with `fd_labels`) |
 | `value` | Footprint in extension units (e.g. hectares) |
@@ -456,7 +456,7 @@ operations to answer questions:
 ```{r}
 footprint |>
   dplyr::summarise(
-    total_land = sum(value), .by = target_area
+    total_land = sum(value), .by = target_polity_code
   ) |>
   dplyr::arrange(dplyr::desc(total_land))
 ```
@@ -464,13 +464,13 @@ footprint |>
 **How much of Spain's land use is driven by foreign consumption?**
 
 ```{r}
-spain_code <- 203L
+spain_code <- "ESP-1800-2025"
 
 footprint |>
-  dplyr::filter(origin_area == spain_code) |>
+  dplyr::filter(origin_polity_code == spain_code) |>
   dplyr::mutate(
     destination = ifelse(
-      target_area == spain_code, "domestic", "exported"
+      target_polity_code == spain_code, "domestic", "exported"
     )
   ) |>
   dplyr::summarise(
@@ -484,7 +484,7 @@ footprint |>
 footprint |>
   dplyr::summarise(
     total = sum(value),
-    .by = c(origin_area, target_area)
+    .by = c(origin_polity_code, target_polity_code)
   ) |>
   dplyr::arrange(dplyr::desc(total)) |>
   head(20)
@@ -528,7 +528,7 @@ io <- build_io_model(years = 2010:2013)
 land <- dplyr::bind_rows(
   build_cropgrids_land_extension(source = "cropgrids_fallow"),
   build_grassland_land_extension() |>
-    dplyr::select(year, area_code, item_cbs_code, impact_u)
+    dplyr::select(year, polity_code, item_cbs_code, impact_u)
 )
 
 all_footprints <- purrr::pmap_dfr(
@@ -541,8 +541,8 @@ all_footprints <- purrr::pmap_dfr(
       dplyr::left_join(
         land |>
           dplyr::filter(year == yr) |>
-          dplyr::select(area_code, item_cbs_code, impact_u),
-        by = c("area_code", "item_cbs_code")
+          dplyr::select(polity_code, item_cbs_code, impact_u),
+        by = c("polity_code", "item_cbs_code")
       ) |>
       dplyr::mutate(impact_u = tidyr::replace_na(impact_u, 0)) |>
       dplyr::pull(impact_u)
@@ -575,8 +575,8 @@ all_footprints <- furrr::future_pmap_dfr(
       dplyr::left_join(
         land |>
           dplyr::filter(year == yr) |>
-          dplyr::select(area_code, item_cbs_code, impact_u),
-        by = c("area_code", "item_cbs_code")
+          dplyr::select(polity_code, item_cbs_code, impact_u),
+        by = c("polity_code", "item_cbs_code")
       ) |>
       dplyr::mutate(impact_u = tidyr::replace_na(impact_u, 0)) |>
       dplyr::pull(impact_u)
