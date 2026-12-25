@@ -1731,3 +1731,51 @@ testthat::test_that("reconcile_processing_chain validates every option, sd_rel, 
     "must lie within"
   )
 })
+
+testthat::test_that("diagnose_processing_reconcile carries restricted provenance on 0-row input", {
+  cbs_empty <- .rpj_test_wheat_cbs()[0L, ]
+  coef <- .rpj_test_wheat_coef()
+  diag_slots <- c("summary", "by_policy", "by_chain", "policy_diff")
+
+  # Restricted 0-row cbs_tbl propagates to all four empty diagnostic tibbles
+  cbs_r0 <- whep:::.mark_restricted_derived(cbs_empty)
+  diag_cbs_r0 <- whep::diagnose_processing_reconcile(
+    cbs_r0,
+    coef,
+    closure = "exact"
+  )
+  testthat::expect_s3_class(diag_cbs_r0, "whep_processing_reconcile_diag")
+  for (slot in diag_slots) {
+    testthat::expect_identical(
+      whep::whep_data_access(diag_cbs_r0[[slot]]),
+      "restricted",
+      label = paste0("cbs_r0$", slot)
+    )
+  }
+
+  # Restricted coef_tbl with public 0-row cbs_tbl also propagates to all four
+  coef_r <- whep:::.mark_restricted_derived(coef)
+  diag_coef_r0 <- whep::diagnose_processing_reconcile(
+    cbs_empty,
+    coef_r,
+    closure = "discrepancy"
+  )
+  testthat::expect_s3_class(diag_coef_r0, "whep_processing_reconcile_diag")
+  for (slot in diag_slots) {
+    testthat::expect_identical(
+      whep::whep_data_access(diag_coef_r0[[slot]]),
+      "restricted",
+      label = paste0("coef_r0$", slot)
+    )
+  }
+
+  # Public 0-row inputs remain unrestricted ("unknown")
+  diag_pub0 <- whep::diagnose_processing_reconcile(cbs_empty, coef)
+  for (slot in diag_slots) {
+    testthat::expect_identical(
+      whep::whep_data_access(diag_pub0[[slot]]),
+      "unknown",
+      label = paste0("pub0$", slot)
+    )
+  }
+})

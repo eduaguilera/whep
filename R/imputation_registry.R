@@ -594,9 +594,11 @@ validate_imputation_registries <- function(
   bad_est <- setdiff(unique(methods_tbl$estimation_method), valid_est)
   bad_tier <- setdiff(unique(methods_tbl$data_tier), valid_tier)
   obs_lgl <- methods_tbl$is_observed
+  tier_is_obs <- methods_tbl$data_tier == "Observed"
   bad_obs <- !is.logical(obs_lgl) ||
     anyNA(obs_lgl) ||
-    any(obs_lgl != (methods_tbl$data_tier == "Observed"))
+    anyNA(tier_is_obs) ||
+    any(obs_lgl != tier_is_obs)
 
   probs <- character(0)
   if (length(bad_cls) > 0L) {

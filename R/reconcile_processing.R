@@ -208,7 +208,11 @@ diagnose_processing_reconcile <- function(
   coef_norm <- .rpj_validate_coefs(coef_tbl, ctl$coef_sd_rel, geo_col)
 
   if (nrow(tbl) == 0L) {
-    return(.rpj_diag_empty(closure, max_iter, tol))
+    empty_diag <- .rpj_diag_empty(closure, max_iter, tol)
+    return(structure(
+      lapply(empty_diag, whep_carry_access, cbs_tbl, coef_tbl),
+      class = "whep_processing_reconcile_diag"
+    ))
   }
   .rpj_check_unique_keys(tbl, geo_col)
 

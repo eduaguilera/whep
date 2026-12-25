@@ -140,12 +140,10 @@ add_polity_code <- function(
     year_col = year_col,
     include_unmapped = TRUE,
     backcast_anchor = backcast_anchor,
-    backcast_polity = backcast_polity
+    backcast_polity = backcast_polity,
+    polity_code_col = polity_code_column
   )
 
-  if (polity_code_column != "polity_code" && "polity_code" %in% names(out)) {
-    data.table::setnames(out, "polity_code", polity_code_column)
-  }
   .polity_carry_attrs(
     tibble::new_tibble(as.list(out), nrow = nrow(out)),
     table
@@ -549,7 +547,8 @@ add_polity_code <- function(
   backcast_anchor = 1961L,
   backcast_polity = "anchor",
   keep_cols = NULL,
-  copy_input = TRUE
+  copy_input = TRUE,
+  polity_code_col = NULL
 ) {
   if (!code_col %in% names(data)) {
     cli::cli_abort("Column {.field {code_col}} is required for polity mapping.")
@@ -568,6 +567,9 @@ add_polity_code <- function(
   )
   out_base <- if (is.null(keep_cols)) base_cols else keep_cols
   mapped_cols <- paste0(prefix, out_base)
+  if (!is.null(polity_code_col)) {
+    mapped_cols[out_base == "polity_code"] <- polity_code_col
+  }
   out <- if (copy_input) {
     data.table::setDT(.polity_copy_cols(data))
   } else {
@@ -1067,11 +1069,18 @@ add_polity_code <- function(
   prefix <- paste0(role, "_")
   cols <- .polity_copy_cols(table)
   n_out <- nrow(table)
-  if (!identical(mode, "none")) {
-    drop_status <- intersect(.polity_status_cols(prefix), names(cols))
-    if (length(drop_status) > 0L) {
-      cols[drop_status] <- NULL
-    }
+  code_out <- paste0(prefix, "polity_code")
+  status_cols <- .polity_status_cols(prefix)
+  if (
+    identical(mode, "none") &&
+      is.null(mapping_status) &&
+      !code_out %in% names(cols)
+  ) {
+    status_cols <- setdiff(status_cols, paste0(prefix, "polity_out_of_span"))
+  }
+  drop_status <- intersect(status_cols, names(cols))
+  if (length(drop_status) > 0L) {
+    cols[drop_status] <- NULL
   }
   raw_codes <- cols[[polity_col]]
   codes <- if (is.character(raw_codes)) raw_codes else as.character(raw_codes)
@@ -1091,7 +1100,6 @@ add_polity_code <- function(
   }
   pol_idx <- data.table::chmatch(codes, pol_codes)
 
-  code_out <- paste0(prefix, "polity_code")
   name_out <- paste0(prefix, "polity_name")
   geom_out <- paste0(prefix, "polity_has_geometry")
   if (!code_out %in% names(cols)) {

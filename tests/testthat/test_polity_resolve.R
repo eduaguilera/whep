@@ -1061,3 +1061,155 @@ testthat::test_that("reporting, partner, keyed, native metadata, and label helpe
     c("ESP-1800-2025", "BGD-1971-2025")
   )
 })
+
+testthat::test_that("add_polity_code replaces custom polity_code_column cleanly and preserves unrelated polity_code", {
+  base_tbl <- tibble::tibble(
+    area_code = c(16L, 203L),
+    year = c(1965L, 2020L),
+    polity_code = c("UNRELATED-1", "UNRELATED-2"),
+    custom_polity = c("STALE-1", "STALE-2")
+  )
+  attr(base_tbl, "custom_tag") <- "keep_me"
+  restricted_src <- whep:::.mark_restricted_derived(tibble::tibble(x = 1L))
+  tbl_in <- whep::whep_carry_access(base_tbl, restricted_src)
+
+  # Standard year-aware path
+  out <- whep::add_polity_code(tbl_in, polity_code_column = "custom_polity")
+  testthat::expect_identical(anyDuplicated(names(out)), 0L)
+  testthat::expect_identical(
+    out$custom_polity,
+    c("BGD-1947-1971", "ESP-1800-2025")
+  )
+  testthat::expect_identical(out$polity_code, c("UNRELATED-1", "UNRELATED-2"))
+  testthat::expect_identical(attr(out, "custom_tag"), "keep_me")
+  testthat::expect_identical(whep::whep_data_access(out), "restricted")
+
+  # Year-less (current/default) path
+  out_ny <- whep::add_polity_code(
+    tbl_in,
+    year_column = NULL,
+    polity_code_column = "custom_polity"
+  )
+  testthat::expect_identical(anyDuplicated(names(out_ny)), 0L)
+  testthat::expect_identical(
+    out_ny$custom_polity,
+    c("BGD-1971-2025", "ESP-1800-2025")
+  )
+  testthat::expect_identical(
+    out_ny$polity_code,
+    c("UNRELATED-1", "UNRELATED-2")
+  )
+  testthat::expect_identical(attr(out_ny, "custom_tag"), "keep_me")
+  testthat::expect_identical(whep::whep_data_access(out_ny), "restricted")
+
+  # 0-row path
+  out_0 <- whep::add_polity_code(
+    tbl_in[0L, ],
+    polity_code_column = "custom_polity"
+  )
+  testthat::expect_identical(anyDuplicated(names(out_0)), 0L)
+  testthat::expect_true("polity_code" %in% names(out_0))
+  testthat::expect_true("custom_polity" %in% names(out_0))
+  testthat::expect_identical(out_0$polity_code, character(0L))
+  testthat::expect_identical(out_0$custom_polity, character(0L))
+  testthat::expect_identical(whep::whep_data_access(out_0), "restricted")
+
+  # Non-fast-packed path (fractional years)
+  tbl_frac <- dplyr::mutate(tbl_in, year = c(1965.5, 2020.5)) |>
+    whep::whep_carry_access(restricted_src)
+  attr(tbl_frac, "custom_tag") <- "keep_frac"
+  out_frac <- whep::add_polity_code(
+    tbl_frac,
+    polity_code_column = "custom_polity"
+  )
+  testthat::expect_identical(anyDuplicated(names(out_frac)), 0L)
+  testthat::expect_identical(
+    out_frac$custom_polity,
+    c("BGD-1947-1971", "ESP-1800-2025")
+  )
+  testthat::expect_identical(
+    out_frac$polity_code,
+    c("UNRELATED-1", "UNRELATED-2")
+  )
+  testthat::expect_identical(attr(out_frac, "custom_tag"), "keep_frac")
+  testthat::expect_identical(whep::whep_data_access(out_frac), "restricted")
+})
+
+testthat::test_that(".attach_polity_code_metadata drops stale status columns under mapping_status = none", {
+  nat_in <- tibble::tibble(
+    year = c(1940L, 1965L),
+    polity_code = c("BGD-1947-1971", "BGD-1947-1971")
+  )
+  nat_stat <- whep:::.add_reporting_polity_columns(
+    nat_in,
+    mapping_status = "status"
+  )
+  nat_flag <- whep:::.add_reporting_polity_columns(
+    nat_in,
+    mapping_status = "flag"
+  )
+  testthat::expect_true("reporting_mapping_status" %in% names(nat_stat))
+  testthat::expect_true("reporting_polity_out_of_span" %in% names(nat_flag))
+
+  # Explicit mapping_status = "none" drops both stale status and flag columns
+  nat_stat_none <- whep:::.add_reporting_polity_columns(
+    nat_stat,
+    mapping_status = "none"
+  )
+  nat_flag_none <- whep:::.add_reporting_polity_columns(
+    nat_flag,
+    mapping_status = "none"
+  )
+  testthat::expect_false("reporting_mapping_status" %in% names(nat_stat_none))
+  testthat::expect_false(
+    "reporting_polity_out_of_span" %in% names(nat_stat_none)
+  )
+  testthat::expect_false("reporting_mapping_status" %in% names(nat_flag_none))
+  testthat::expect_false(
+    "reporting_polity_out_of_span" %in% names(nat_flag_none)
+  )
+
+  # Default mapping_status = NULL (mode = "none") on re-run also drops them
+  withr::local_options(list(whep.polity_mapping_status = "none"))
+  nat_stat_def <- whep:::.add_reporting_polity_columns(nat_stat)
+  nat_flag_def <- whep:::.add_reporting_polity_columns(nat_flag)
+  testthat::expect_false("reporting_mapping_status" %in% names(nat_stat_def))
+  testthat::expect_false(
+    "reporting_polity_out_of_span" %in% names(nat_flag_def)
+  )
+
+  # Partner role behaves identically
+  p_nat <- tibble::tibble(
+    year = c(1940L, 1965L),
+    partner_polity_code = c("BGD-1947-1971", "BGD-1947-1971")
+  )
+  p_stat <- whep:::.add_partner_polity_columns(p_nat, mapping_status = "status")
+  p_flag <- whep:::.add_partner_polity_columns(p_nat, mapping_status = "flag")
+  p_stat_none <- whep:::.add_partner_polity_columns(
+    p_stat,
+    mapping_status = "none"
+  )
+  p_flag_none <- whep:::.add_partner_polity_columns(
+    p_flag,
+    mapping_status = "none"
+  )
+  testthat::expect_false("partner_mapping_status" %in% names(p_stat_none))
+  testthat::expect_false("partner_polity_out_of_span" %in% names(p_flag_none))
+
+  # First-pass native table with pre-attached reporting_polity_out_of_span
+  # (e.g. .als_resolve_validity_native) keeps flag when mapping_status is NULL,
+  # while explicit mapping_status = "none" drops it
+  first_pass <- tibble::tibble(
+    year = 2000L,
+    polity_code = "SSD-2011-2025",
+    reporting_polity_out_of_span = TRUE
+  )
+  fp_keep <- whep:::.add_reporting_polity_columns(first_pass)
+  testthat::expect_true("reporting_polity_out_of_span" %in% names(fp_keep))
+  testthat::expect_identical(fp_keep$reporting_polity_out_of_span, TRUE)
+  fp_drop <- whep:::.add_reporting_polity_columns(
+    first_pass,
+    mapping_status = "none"
+  )
+  testthat::expect_false("reporting_polity_out_of_span" %in% names(fp_drop))
+})
