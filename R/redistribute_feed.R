@@ -2259,6 +2259,7 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   is_dt <- data.table::is.data.table(result)
   r_dt <- if (is_dt) result else data.table::setDT(as.list(result))
   by_lc <- c("year", "territory", "sub_territory", "livestock_category")
+  pre_in <- r_dt$intake_dm_t
   totals_dt <- r_dt[, .(total_dm = sum(intake_dm_t, na.rm = TRUE)), by = by_lc]
   item_viol <- .item_cap_violations(r_dt, caps, totals_dt)
   qual_viol <- .quality_cap_violations(r_dt, caps, totals_dt)
@@ -2266,8 +2267,11 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
     return(result)
   }
   r_dt <- .reduce_item_caps(r_dt, item_viol)
+  if (nrow(item_viol) > 0L && nrow(qual_viol) > 0L) {
+    qual_viol <- .refresh_quality_violations(r_dt, qual_viol)
+  }
   r_dt <- .reduce_quality_caps(r_dt, qual_viol)
-  freed <- .freed_excess(item_viol, qual_viol)
+  freed <- .freed_intake(r_dt, pre_in, by_lc)
   r_dt <- .reroute_freed_excess(
     r_dt,
     freed,
@@ -2480,23 +2484,33 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   r_dt
 }
 
-.cap_excess_rows <- function(v) {
-  if (nrow(v) == 0L) {
-    return(NULL)
-  }
-  data.table::setDT(list(
-    year = v$year,
-    territory = v$territory,
-    sub_territory = v$sub_territory,
-    livestock_category = v$livestock_category,
-    .rf_v = pmin(v$excess, v$group_dm)
-  ))
+.refresh_quality_violations <- function(r_dt, qual_viol) {
+  keys <- c(
+    "year",
+    "territory",
+    "sub_territory",
+    "livestock_category",
+    "feed_quality"
+  )
+  sub_dt <- r_dt[
+    livestock_category %in%
+      qual_viol$livestock_category &
+      feed_quality %in% qual_viol$feed_quality
+  ]
+  grp <- sub_dt[, .(group_dm = sum(intake_dm_t, na.rm = TRUE)), by = keys]
+  out <- grp[
+    qual_viol[, c(keys, "limit_dm"), with = FALSE],
+    on = keys
+  ]
+  out[is.na(group_dm), group_dm := 0]
+  out[, excess := group_dm - limit_dm]
+  out[is.finite(excess) & excess > 1e-6]
 }
 
-.freed_excess <- function(item_viol, qual_viol) {
-  parts <- list(.cap_excess_rows(item_viol), .cap_excess_rows(qual_viol))
-  parts <- parts[!vapply(parts, is.null, logical(1L))]
-  if (length(parts) == 0L) {
+.freed_intake <- function(r_dt, pre_in, by_lc) {
+  delta <- pmax(0, pre_in - r_dt$intake_dm_t)
+  pos <- which(!is.na(delta) & delta > 0)
+  if (length(pos) == 0L) {
     return(data.table::data.table(
       year = integer(),
       territory = character(),
@@ -2505,11 +2519,14 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
       total_excess = numeric()
     ))
   }
-  dt <- if (length(parts) == 1L) parts[[1L]] else data.table::rbindlist(parts)
-  agg <- dt[,
-    .(total_excess = sum(.rf_v, na.rm = TRUE)),
-    by = c("year", "territory", "sub_territory", "livestock_category")
-  ]
+  dt <- data.table::setDT(list(
+    year = r_dt$year[pos],
+    territory = r_dt$territory[pos],
+    sub_territory = r_dt$sub_territory[pos],
+    livestock_category = r_dt$livestock_category[pos],
+    .rf_v = delta[pos]
+  ))
+  agg <- dt[, .(total_excess = sum(.rf_v, na.rm = TRUE)), by = by_lc]
   agg[total_excess > 1e-9]
 }
 
@@ -2576,8 +2593,20 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
 }
 
 .match_nongrass_supply <- function(freed, supply, exclusions = NULL) {
-  m <- supply[
-    freed,
+  if (nrow(freed) == 0L || nrow(supply) == 0L) {
+    return(supply[0L])
+  }
+  f_dt <- data.table::copy(freed)
+  f_dt[, .rf_id := seq_len(.N)]
+  s_dt <- data.table::copy(supply)
+  data.table::setorderv(
+    s_dt,
+    c("year", "territory", "rank", "avail_id"),
+    na.last = TRUE
+  )
+  s_dt[, .rf_pos := seq_len(.N), by = c("year", "territory")]
+  m <- s_dt[
+    f_dt,
     on = c("year", "territory"),
     allow.cartesian = TRUE,
     nomatch = NULL
@@ -2589,11 +2618,34 @@ redistribute_feed <- function(feed_demand, feed_avail, options = list()) {
   if (nrow(m) == 0L) {
     return(m)
   }
-  by_lc <- c("year", "territory", "sub_territory", "livestock_category")
-  data.table::setorderv(m, c(by_lc, "rank", "avail_id"), na.last = TRUE)
-  m[, .rf_prev := cumsum(avail_remaining) - avail_remaining, by = by_lc]
-  m[, .rf_v := pmax(0, pmin(avail_remaining, total_excess - .rf_prev))]
+  alloc <- .allocate_nongrass_slots(m, as.numeric(f_dt$total_excess))
+  m[, .rf_v := alloc]
   m[.rf_v > 1e-9]
+}
+
+.allocate_nongrass_slots <- function(m, rem) {
+  n_m <- nrow(m)
+  alloc <- numeric(n_m)
+  idx_by_pos <- split(seq_len(n_m), m$.rf_pos)
+  for (idx in idx_by_pos) {
+    b_k <- m$.rf_id[idx]
+    need_k <- rem[b_k]
+    act <- need_k > 1e-9
+    if (!any(act)) {
+      next
+    }
+    idx_a <- idx[act]
+    b_a <- b_k[act]
+    need_a <- need_k[act]
+    aid_a <- m$avail_id[idx_a]
+    tot_dt <- .rf_sum_by_id(need_a, aid_a)
+    tot_a <- tot_dt$.rf_s[match(aid_a, tot_dt$.rf_id)]
+    sup_a <- pmax(0, data.table::fcoalesce(m$avail_remaining[idx_a], 0))
+    take <- need_a * pmin(1, sup_a / tot_a)
+    alloc[idx_a] <- take
+    rem[b_a] <- pmax(0, need_a - take)
+  }
+  alloc
 }
 
 .nongrass_alloc_rows <- function(matched, donors) {
