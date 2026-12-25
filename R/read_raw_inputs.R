@@ -246,8 +246,22 @@
   if (!data.table::is.data.table(dt)) {
     data.table::setDT(dt)
   }
-  mapped <- unname(lookup[dt$element])
-  dt[, element := data.table::fifelse(is.na(mapped), element, mapped)]
+  el <- dt[["element"]]
+  if (length(el) == 0L) {
+    return(dt)
+  }
+  u <- unique(el)
+  u_chr <- as.character(u)
+  u_mapped <- unname(lookup[u_chr])
+  u_new <- ifelse(is.na(u_mapped), u_chr, u_mapped)
+  if (!identical(u_new, u_chr) || !is.character(el)) {
+    idx <- if (is.character(el)) {
+      data.table::chmatch(el, u)
+    } else {
+      match(el, u)
+    }
+    data.table::set(dt, j = "element", value = u_new[idx])
+  }
   dt
 }
 
@@ -305,20 +319,37 @@
   if (!data.table::is.data.table(dt)) {
     data.table::setDT(dt)
   }
-  dt[,
-    value := data.table::fifelse(
-      unit %in% c("1000 tonnes", "1000 t"),
-      value * 1000,
-      value
-    )
-  ]
-  dt[,
-    unit := data.table::fifelse(
-      unit %in% c("1000 tonnes", "1000 t"),
-      "tonnes",
-      data.table::fifelse(unit == "1000 US$", "kdollars", as.character(unit))
-    )
-  ]
+  u_col <- dt[["unit"]]
+  if (length(u_col) == 0L) {
+    if (!is.character(u_col)) {
+      data.table::set(dt, j = "unit", value = character(0L))
+    }
+    return(dt)
+  }
+  u_vals <- unique(u_col)
+  u_chr <- as.character(u_vals)
+  is_kt <- !is.na(u_chr) & u_chr %in% c("1000 tonnes", "1000 t")
+  is_kd <- !is.na(u_chr) & u_chr == "1000 US$"
+  if (any(is_kt)) {
+    kt_hit <- which(u_col %in% u_vals[is_kt])
+    vals <- dt[["value"]]
+    if (is.integer(vals)) {
+      vals <- as.double(vals)
+    }
+    vals[kt_hit] <- vals[kt_hit] * 1000
+    data.table::set(dt, j = "value", value = vals)
+  }
+  if (any(is_kt) || any(is_kd) || !is.character(u_col)) {
+    u_new <- u_chr
+    u_new[is_kt] <- "tonnes"
+    u_new[is_kd] <- "kdollars"
+    idx <- if (is.character(u_col)) {
+      data.table::chmatch(u_col, u_vals)
+    } else {
+      match(u_col, u_vals)
+    }
+    data.table::set(dt, j = "unit", value = u_new[idx])
+  }
   dt
 }
 
@@ -377,15 +408,25 @@
 }
 
 .rice_source_is_paddy <- function(source) {
-  src <- tidyr::replace_na(as.character(source), "")
-  src <- .strip_int_yield_spike_tag(src)
-  src %in%
+  if (length(source) == 0L) {
+    return(logical(0L))
+  }
+  u <- unique(source)
+  u_chr <- ifelse(is.na(u), "", as.character(u))
+  u_chr <- .strip_int_yield_spike_tag(u_chr)
+  u_paddy <- u_chr %in%
     .paddy_rice_sources() |
-    stringr::str_starts(src, "imputed_yield") |
-    stringr::str_starts(src, "historical_") |
-    stringr::str_starts(src, "LUH2_SSM_") |
-    stringr::str_starts(src, "LUH2_polity_SSM_") |
-    stringr::str_starts(src, "SSM_")
+    startsWith(u_chr, "imputed_yield") |
+    startsWith(u_chr, "historical_") |
+    startsWith(u_chr, "LUH2_SSM_") |
+    startsWith(u_chr, "LUH2_polity_SSM_") |
+    startsWith(u_chr, "SSM_")
+  idx <- if (is.character(source)) {
+    data.table::chmatch(source, u)
+  } else {
+    match(source, u)
+  }
+  u_paddy[idx]
 }
 
 # `paddy_by_source = TRUE` additionally treats a 2804/2807 row from a paddy
@@ -460,40 +501,64 @@
     }
   }
 
-  dt[
-    item_cbs_code %in%
-      c(2804L, 2805L, 2807L) &
-      item_cbs %in%
-        c(
-          "Rice, paddy",
-          "Rice (Milled Equivalent)",
-          "Rice (Paddy Equivalent)"
-        ),
-    `:=`(
-      item_cbs_code = 2807L,
-      item_cbs = "Rice and products"
+  ic <- dt[["item_cbs_code"]]
+  ic_is_int <- is.integer(ic)
+  if ("item_cbs" %in% names(dt)) {
+    hit_rice <- which(
+      ic %in%
+        c(2804L, 2805L, 2807L) &
+        dt[["item_cbs"]] %in%
+          c(
+            "Rice, paddy",
+            "Rice (Milled Equivalent)",
+            "Rice (Paddy Equivalent)"
+          )
     )
-  ]
+    if (length(hit_rice) > 0L) {
+      data.table::set(
+        dt,
+        i = hit_rice,
+        j = "item_cbs_code",
+        value = if (ic_is_int) 2807L else 2807
+      )
+      data.table::set(
+        dt,
+        i = hit_rice,
+        j = "item_cbs",
+        value = "Rice and products"
+      )
+    }
+  }
 
-  dt[
-    item_cbs_code == 2820L,
-    `:=`(
-      item_cbs_code = 2552L,
-      item_cbs = "Groundnuts"
+  hit_gnut <- which(ic == 2820L)
+  if (length(hit_gnut) > 0L) {
+    data.table::set(
+      dt,
+      i = hit_gnut,
+      j = "item_cbs_code",
+      value = if (ic_is_int) 2552L else 2552
     )
-  ]
+    if ("item_cbs" %in% names(dt)) {
+      data.table::set(dt, i = hit_gnut, j = "item_cbs", value = "Groundnuts")
+    }
+  }
 
   # `faostat-cbs-old-animal` reports Meat Meal as 2749, `items_full` books it
   # as 2112. Without this the code-keyed join in `.extract_cb()` dropped the
   # item's whole 1961-2013 balance, so Meat Meal had no CBS row anywhere
   # (whep#1450). No other source carries 2749.
-  dt[
-    item_cbs_code == 2749L,
-    `:=`(
-      item_cbs_code = 2112L,
-      item_cbs = "Meat Meal"
+  hit_mm <- which(ic == 2749L)
+  if (length(hit_mm) > 0L) {
+    data.table::set(
+      dt,
+      i = hit_mm,
+      j = "item_cbs_code",
+      value = if (ic_is_int) 2112L else 2112
     )
-  ]
+    if ("item_cbs" %in% names(dt)) {
+      data.table::set(dt, i = hit_mm, j = "item_cbs", value = "Meat Meal")
+    }
+  }
 
   dt
 }
@@ -534,7 +599,9 @@
     year_col = "year",
     include_unmapped = FALSE
   )
-  dt <- dt[!is.na(polity_code)]
+  if (anyNA(dt[["polity_code"]])) {
+    dt <- dt[!is.na(polity_code)]
+  }
   # Warn when a source reports an area outside its recorded FAOSTAT reporting
   # window (Boundary 1, whep#884).
   .warn_off_window_area_years(dt, source_label)
@@ -574,9 +641,14 @@
           by = grp_cols
         ]
       }
-      out[, fao_flag := NA_character_]
+      data.table::set(
+        out,
+        j = "fao_flag",
+        value = rep(NA_character_, nrow(out))
+      )
     } else {
-      dt[, `:=`(.f_lo = enc$lo, .f_hi = enc$hi)]
+      data.table::set(dt, j = ".f_lo", value = enc$lo)
+      data.table::set(dt, j = ".f_hi", value = enc$hi)
       out <- if (use_keyby) {
         dt[,
           .(
@@ -666,17 +738,24 @@
 # pass (`min(.f_lo)`, `max(.f_hi)`) reproduces `.fold_fao_flag()` with zero
 # per-group R calls: a group agrees iff `min(.f_lo) == max(.f_hi)`.
 .dt_encode_flag <- function(fao_flag) {
-  vocab <- unique(fao_flag[!is.na(fao_flag)])
+  u <- unique(fao_flag)
+  vocab <- u[!is.na(u)]
   if (length(vocab) == 0L) {
     return(list(vocab = character(), lo = integer(), hi = integer()))
   }
-  id <- match(fao_flag, vocab)
-  na_id <- is.na(id)
-  list(
-    vocab = vocab,
-    lo = data.table::fifelse(na_id, .Machine$integer.max, id),
-    hi = data.table::fifelse(na_id, 0L, id)
-  )
+  id <- if (is.character(fao_flag)) {
+    data.table::chmatch(fao_flag, vocab)
+  } else {
+    match(fao_flag, vocab)
+  }
+  lo <- id
+  hi <- id
+  na_idx <- which(is.na(id))
+  if (length(na_idx) > 0L) {
+    lo[na_idx] <- .Machine$integer.max
+    hi[na_idx] <- 0L
+  }
+  list(vocab = vocab, lo = lo, hi = hi)
 }
 
 .dt_decode_flag <- function(f_lo, f_hi, vocab) {
@@ -713,17 +792,66 @@
   unflagged = c("ignore", "blocks")
 ) {
   unflagged <- rlang::arg_match(unflagged)
-  dt <- data.table::as.data.table(df)
-  keep <- c(by_cols, flag_col)
-  rows <- if (unflagged == "ignore") !is.na(dt[[flag_col]]) else TRUE
-  agreed <- unique(dt[rows, keep, with = FALSE], by = keep)
-  agreed[, .n_group_flags := .N, by = by_cols]
-  agreed <- agreed[
-    agreed$.n_group_flags == 1L & !is.na(agreed[[flag_col]]),
-    keep,
-    with = FALSE
-  ]
-  data.table::setnames(agreed, flag_col, "fao_flag_folded")
+  dt <- if (data.table::is.data.table(df)) {
+    df
+  } else {
+    data.table::setDT(as.list(df))
+  }
+  flg <- dt[[flag_col]]
+  if (nrow(dt) == 0L) {
+    out <- dt[0L, by_cols, with = FALSE]
+    data.table::set(out, j = "fao_flag_folded", value = flg[0L])
+    return(out)
+  }
+  u <- unique(flg)
+  vocab <- u[!is.na(u)]
+  if (length(vocab) == 0L) {
+    out <- dt[0L, by_cols, with = FALSE]
+    data.table::set(out, j = "fao_flag_folded", value = flg[0L])
+    return(out)
+  }
+
+  j_call <- call(
+    "list",
+    .f_lo = call("min", as.name(".f_id")),
+    .f_hi = call("max", as.name(".f_id"))
+  )
+  if (unflagged == "ignore") {
+    keep_i <- which(!is.na(flg))
+    sub <- if (length(keep_i) == nrow(dt)) {
+      data.table::setDT(as.list(dt)[by_cols])
+    } else {
+      data.table::setDT(lapply(as.list(dt)[by_cols], `[`, keep_i))
+    }
+    flg_k <- if (length(keep_i) == nrow(dt)) flg else flg[keep_i]
+    fid <- if (is.character(flg_k)) {
+      data.table::chmatch(flg_k, vocab)
+    } else {
+      match(flg_k, vocab)
+    }
+    data.table::set(sub, j = ".f_id", value = fid)
+    agg <- sub[, eval(j_call), by = by_cols]
+    agreed <- agg[agg[[".f_lo"]] == agg[[".f_hi"]]]
+  } else {
+    sub <- data.table::setDT(as.list(dt)[by_cols])
+    fid <- if (is.character(flg)) {
+      data.table::chmatch(flg, vocab, nomatch = 0L)
+    } else {
+      m <- match(flg, vocab)
+      m[is.na(m)] <- 0L
+      m
+    }
+    data.table::set(sub, j = ".f_id", value = fid)
+    agg <- sub[, eval(j_call), by = by_cols]
+    agreed <- agg[agg[[".f_lo"]] == agg[[".f_hi"]] & agg[[".f_lo"]] > 0L]
+  }
+
+  data.table::set(
+    agreed,
+    j = "fao_flag_folded",
+    value = vocab[agreed[[".f_lo"]]]
+  )
+  data.table::set(agreed, j = c(".f_lo", ".f_hi"), value = NULL)
   agreed
 }
 
@@ -1088,10 +1216,17 @@
 # to drop. A code arriving in a pin is a vocabulary question with no fill:
 # map it in `.fix_item_codes()` or list it in `.cb_codes_not_carried()`.
 .check_cb_codes_carried <- function(dt, items, pin_alias) {
+  u_codes <- unique(dt[["item_cbs_code"]])
+  bad_codes <- u_codes[
+    !u_codes %in% items$item_cbs_code &
+      !u_codes %in% .cb_codes_not_carried()$item_cbs_code &
+      !(u_codes >= 2900 & u_codes < 3000)
+  ]
+  if (length(bad_codes) == 0L) {
+    return(invisible(dt))
+  }
   unmapped <- unique(dt[
-    !item_cbs_code %in% items$item_cbs_code &
-      !item_cbs_code %in% .cb_codes_not_carried()$item_cbs_code &
-      !(item_cbs_code >= 2900 & item_cbs_code < 3000),
+    item_cbs_code %in% bad_codes,
     .(item_cbs_code, item_cbs)
   ])
   if (nrow(unmapped) == 0L) {
@@ -1163,10 +1298,12 @@
   ]
   cb_proc_required <- cb_proc_required[required > 0]
 
-  if (!data.table::is.data.table(processed_df)) {
-    data.table::setDT(processed_df)
+  proc_dt <- if (data.table::is.data.table(processed_df)) {
+    processed_df
+  } else {
+    data.table::setDT(as.list(processed_df))
   }
-  dt <- processed_df[,
+  dt <- proc_dt[,
     .(area = area[1L], value_proc = sum(value_proc, na.rm = TRUE)),
     by = c("area_code", "year", "item_cbs", "element")
   ]
@@ -1185,17 +1322,25 @@
     cbs_sub <- cbs_dt[0L]
   }
   cbs_summary <- cbs_sub[,
-    .(value = sum(value, na.rm = TRUE), item_cbs_code = item_cbs_code[1L]),
+    .(value = sum(value, na.rm = TRUE)),
     by = c("area_code", "year", "item_cbs", "element")
   ]
-  dt <- merge(dt, cb_proc_required, by = "item_cbs", all.x = TRUE, sort = FALSE)
-  dt <- merge(
+  data.table::set(
     dt,
-    cbs_summary,
-    by = c("area_code", "year", "item_cbs", "element"),
-    all.x = TRUE,
-    sort = FALSE
+    j = "required",
+    value = cb_proc_required[["required"]][data.table::chmatch(
+      dt[["item_cbs"]],
+      cb_proc_required[["item_cbs"]]
+    )]
   )
+  data.table::set(dt, j = "value", value = rep(NA_real_, nrow(dt)))
+  if (nrow(cbs_summary) > 0L) {
+    dt[
+      cbs_summary,
+      value := i.value,
+      on = c("area_code", "year", "item_cbs", "element")
+    ]
+  }
   dt[, scaling_raw := value / value_proc]
   dt[scaling_raw == 0, scaling_raw := NA_real_]
 
@@ -1225,7 +1370,6 @@
     data.table::setalloccol(dt)
   }
 
-  dt[, item_cbs_code := NULL]
   dt[,
     scaling := data.table::fifelse(
       is.na(scaling_raw),

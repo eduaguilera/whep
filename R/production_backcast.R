@@ -422,6 +422,120 @@ diagnose_meat_nes_backcast <- function(
   sub[, (".bc_gid") := .GRP, by = cols][[".bc_gid"]]
 }
 
+# Dense boolean series eligibility on 1..k_max integer group ids (zero hashing).
+.bc_has_both_masks <- function(gid, k_max, mask_a, mask_b) {
+  if (length(gid) == 0L || k_max <= 0L) {
+    return(logical(length(gid)))
+  }
+  a <- logical(k_max)
+  b <- logical(k_max)
+  if (any(mask_a)) {
+    a[gid[mask_a]] <- TRUE
+  }
+  if (any(mask_b)) {
+    b[gid[mask_b]] <- TRUE
+  }
+  (a & b)[gid]
+}
+
+.bc_median3 <- function(a, b, c) {
+  lo <- pmin(a, b)
+  hi <- pmax(a, b)
+  pmax(lo, pmin(hi, c))
+}
+
+.bc_median4 <- function(a, b, c, d) {
+  lo1 <- pmin(a, b)
+  hi1 <- pmax(a, b)
+  lo2 <- pmin(c, d)
+  hi2 <- pmax(c, d)
+  (pmax(lo1, lo2) + pmin(hi1, hi2)) / 2
+}
+
+# Bose-Nelson 6-element sorting network; bit-exact with stats::median().
+.bc_median6 <- function(x1, x2, x3, x4, x5, x6) {
+  a <- pmin(x1, x2)
+  b <- pmax(x1, x2)
+  x1 <- a
+  x2 <- b
+  a <- pmin(x3, x4)
+  b <- pmax(x3, x4)
+  x3 <- a
+  x4 <- b
+  a <- pmin(x5, x6)
+  b <- pmax(x5, x6)
+  x5 <- a
+  x6 <- b
+  a <- pmin(x1, x3)
+  b <- pmax(x1, x3)
+  x1 <- a
+  x3 <- b
+  a <- pmin(x2, x4)
+  b <- pmax(x2, x4)
+  x2 <- a
+  x4 <- b
+  a <- pmin(x1, x5)
+  b <- pmax(x1, x5)
+  x1 <- a
+  x5 <- b
+  a <- pmin(x3, x5)
+  b <- pmax(x3, x5)
+  x3 <- a
+  x5 <- b
+  a <- pmin(x2, x6)
+  b <- pmax(x2, x6)
+  x2 <- a
+  x6 <- b
+  a <- pmin(x4, x6)
+  b <- pmax(x4, x6)
+  x4 <- a
+  x6 <- b
+  a <- pmin(x2, x3)
+  b <- pmax(x2, x3)
+  x2 <- a
+  x3 <- b
+  a <- pmin(x4, x5)
+  b <- pmax(x4, x5)
+  x4 <- a
+  x5 <- b
+  a <- pmin(x3, x4)
+  b <- pmax(x3, x4)
+  (a + b) / 2
+}
+
+# Typed first-match lookup without pasting multi-column composite strings.
+.bc_typed_match <- function(lhs, rhs, join_cols) {
+  if (nrow(lhs) == 0L || nrow(rhs) == 0L) {
+    return(rep(NA_integer_, nrow(lhs)))
+  }
+  q <- data.table::setDT(as.list(lhs)[join_cols])
+  r <- data.table::setDT(as.list(rhs)[join_cols])
+  for (col in join_cols) {
+    qv <- q[[col]]
+    rv <- r[[col]]
+    if (is.factor(qv) || is.factor(rv)) {
+      if (!is.character(qv)) {
+        data.table::set(q, j = col, value = as.character(qv))
+      }
+      if (!is.character(rv)) {
+        data.table::set(r, j = col, value = as.character(rv))
+      }
+    } else if (typeof(qv) != typeof(rv)) {
+      if (is.numeric(qv) && is.numeric(rv)) {
+        if (is.double(qv) && is.integer(rv)) {
+          data.table::set(r, j = col, value = as.double(rv))
+        } else if (is.integer(qv) && is.double(rv)) {
+          data.table::set(q, j = col, value = as.double(qv))
+        }
+      } else {
+        data.table::set(q, j = col, value = as.character(qv))
+        data.table::set(r, j = col, value = as.character(rv))
+      }
+    }
+  }
+  r[q, on = join_cols, which = TRUE, mult = "first"]
+}
+
 .read_backcast_covariates <- function(
   years,
   land_areas = NULL,
@@ -642,12 +756,9 @@ diagnose_meat_nes_backcast <- function(
   )
 
   out <- joined[,
-    list(
-      pop = sum(.SD[["pop"]], na.rm = TRUE),
-      ..gdp_num = sum(.SD[["..gdp_num"]], na.rm = TRUE),
-      ..gdp_den = sum(.SD[["..gdp_den"]], na.rm = TRUE)
-    ),
-    by = c("year", "polity_code")
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c("year", "polity_code"),
+    .SDcols = c("pop", "..gdp_num", "..gdp_den")
   ]
   pop_sum <- out[["pop"]]
   pop_sum[pop_sum <= 0] <- NA_real_
@@ -682,30 +793,36 @@ diagnose_meat_nes_backcast <- function(
   if (!("fao_flag" %in% names(df))) {
     return(NULL)
   }
-  dt <- .prod_ensure_polity(data.table::as.data.table(df))
+  dt <- .prod_ensure_polity(
+    if (data.table::is.data.table(df)) df else data.table::setDT(as.list(df)),
+    .copy = FALSE
+  )
   flg <- as.character(dt[["fao_flag"]])
   unt <- as.character(dt[["unit"]])
   keep <- (unt %in% c("tonnes", "t")) & !is.na(flg) & nzchar(flg)
   if (!any(keep)) {
     return(NULL)
   }
+  keep_i <- which(keep)
+  flg_k <- flg[keep_i]
+  vocab <- unique(flg_k)
+  fid <- data.table::chmatch(flg_k, vocab)
   sub <- data.table::data.table(
-    year = as.integer(dt[["year"]][keep]),
-    polity_code = as.character(dt[["polity_code"]][keep]),
-    item_prod_code = dt[["item_prod_code"]][keep],
-    fao_flag = flg[keep]
+    year = as.integer(dt[["year"]][keep_i]),
+    polity_code = as.character(dt[["polity_code"]][keep_i]),
+    item_prod_code = dt[["item_prod_code"]][keep_i],
+    .f_id = fid
   )
-  out <- sub[,
-    list(
-      fao_flag = if (data.table::uniqueN(.SD[["fao_flag"]]) == 1L) {
-        .SD[["fao_flag"]][1L]
-      } else {
-        NA_character_
-      }
-    ),
-    by = c("year", "polity_code", "item_prod_code")
-  ]
-  out[!is.na(out[["fao_flag"]])]
+  j_call <- call(
+    "list",
+    .f_lo = call("min", as.name(".f_id")),
+    .f_hi = call("max", as.name(".f_id"))
+  )
+  out <- sub[, eval(j_call), by = c("year", "polity_code", "item_prod_code")]
+  out <- out[out[[".f_lo"]] == out[[".f_hi"]]]
+  data.table::set(out, j = "fao_flag", value = vocab[out[[".f_lo"]]])
+  data.table::set(out, j = c(".f_lo", ".f_hi"), value = NULL)
+  out
 }
 
 # Policy 8: Flag-weighted + de-trended robust pre-1961 anchor observation SD.
@@ -769,41 +886,184 @@ diagnose_meat_nes_backcast <- function(
     return(pmax(out_sd, 1e-4))
   }
 
-  skey <- .bc_group_id(dt, group_cols)
-  has_pre <- unique(skey[pos_val & !is.na(yr) & yr < win_lo])
+  # Restrict group-id hashing to rows that can participate in `has_pre` or
+  # `in_win` instead of hashing multi-million-row missing pre-1961 panels.
+  rel_idx <- which(pos_val & !is.na(yr) & yr <= win_hi)
+  dt_rel <- data.table::setDT(lapply(as.list(dt)[group_cols], `[`, rel_idx))
+  skey_rel <- .bc_group_id(dt_rel, group_cols)
+  rm(dt_rel)
+  k_rel <- max(skey_rel)
 
-  cand_idx <- which(in_win & !(skey %in% has_pre))
-  if (length(cand_idx) == 0L) {
+  is_pre_rel <- yr[rel_idx] < win_lo
+  has_pre_lut <- logical(k_rel)
+  if (any(is_pre_rel)) {
+    has_pre_lut[skey_rel[is_pre_rel]] <- TRUE
+  }
+  cand_rel <- which(in_win[rel_idx] & !has_pre_lut[skey_rel])
+  if (length(cand_rel) == 0L) {
     return(pmax(out_sd, 1e-4))
   }
 
-  z_cand <- log(val[cand_idx]) - beta_v[cand_idx] * log(px[cand_idx])
+  cand_idx <- rel_idx[cand_rel]
+  skey_cand <- skey_rel[cand_rel]
   yr_cand <- yr[cand_idx]
-  groups <- split(seq_along(cand_idx), skey[cand_idx])
+  z_cand <- log(val[cand_idx]) - beta_v[cand_idx] * log(px[cand_idx])
 
-  for (g in groups) {
-    if (length(g) < 4L) {
-      next
+  ord <- order(skey_cand, yr_cand, method = "radix")
+  cand_idx <- cand_idx[ord]
+  skey_cand <- skey_cand[ord]
+  yr_cand <- yr_cand[ord]
+  z_cand <- z_cand[ord]
+
+  nc <- length(cand_idx)
+  starts <- c(1L, which(skey_cand[-1L] != skey_cand[-nc]) + 1L)
+  ends <- c(starts[-1L] - 1L, nc)
+  lens <- ends - starts + 1L
+  big <- which(lens >= 4L)
+  if (length(big) == 0L) {
+    return(pmax(out_sd, 1e-4))
+  }
+
+  starts <- starts[big]
+  lens <- lens[big]
+  fallback_pos <- integer(0L)
+
+  # Vectorized bit-exact fast path for 4-year anchor groups (3 rest points).
+  g4 <- which(lens == 4L)
+  if (length(g4) > 0L) {
+    s4 <- starts[g4]
+    y1 <- yr_cand[s4]
+    y2 <- yr_cand[s4 + 1L]
+    y3 <- yr_cand[s4 + 2L]
+    y4 <- yr_cand[s4 + 3L]
+    strict4 <- (y2 > y1) & (y3 > y2) & (y4 > y3)
+    if (any(!strict4)) {
+      fallback_pos <- c(fallback_pos, g4[!strict4])
+      s4 <- s4[strict4]
+      y1 <- y1[strict4]
+      y2 <- y2[strict4]
+      y3 <- y3[strict4]
+      y4 <- y4[strict4]
     }
-    ord <- order(yr_cand[g])
-    g <- g[ord]
-    yrs_g <- yr_cand[g]
-    z_g <- z_cand[g]
+    if (length(s4) > 0L) {
+      z1 <- z_cand[s4]
+      z2 <- z_cand[s4 + 1L]
+      z3 <- z_cand[s4 + 2L]
+      z4 <- z_cand[s4 + 3L]
+      sl <- .bc_median3(
+        (z3 - z2) / (y3 - y2),
+        (z4 - z2) / (y4 - y2),
+        (z4 - z3) / (y4 - y3)
+      )
+      sl_cap <- pmax(-0.15, pmin(0.15, sl))
+      d2 <- y2 - y1
+      d3 <- y3 - y1
+      d4 <- y4 - y1
+      z_hat_trend <- .bc_median3(
+        z2 - sl_cap * d2,
+        z3 - sl_cap * d3,
+        z4 - sl_cap * d4
+      )
+      z_hat_level <- .bc_median3(z2, z3, z4)
+      dev_eff <- pmin(abs(z1 - z_hat_trend), abs(z1 - z_hat_level))
+      sc <- pmax(
+        0.025,
+        1.4826 *
+          .bc_median3(
+            abs(z2 - (z_hat_trend + sl_cap * d2)),
+            abs(z3 - (z_hat_trend + sl_cap * d3)),
+            abs(z4 - (z_hat_trend + sl_cap * d4))
+          )
+      )
+      hit4 <- is.finite(dev_eff) & dev_eff > pmax(min_dev, k_thresh * sc)
+      if (any(hit4)) {
+        ri <- cand_idx[s4[hit4]]
+        out_sd[ri] <- sqrt(out_sd[ri]^2 + (sd_mult * dev_eff[hit4])^2)
+      }
+    }
+  }
 
+  # Vectorized bit-exact fast path for 5-year anchor groups (4 rest points).
+  g5 <- which(lens == 5L)
+  if (length(g5) > 0L) {
+    s5 <- starts[g5]
+    y1 <- yr_cand[s5]
+    y2 <- yr_cand[s5 + 1L]
+    y3 <- yr_cand[s5 + 2L]
+    y4 <- yr_cand[s5 + 3L]
+    y5 <- yr_cand[s5 + 4L]
+    strict5 <- (y2 > y1) & (y3 > y2) & (y4 > y3) & (y5 > y4)
+    if (any(!strict5)) {
+      fallback_pos <- c(fallback_pos, g5[!strict5])
+      s5 <- s5[strict5]
+      y1 <- y1[strict5]
+      y2 <- y2[strict5]
+      y3 <- y3[strict5]
+      y4 <- y4[strict5]
+      y5 <- y5[strict5]
+    }
+    if (length(s5) > 0L) {
+      z1 <- z_cand[s5]
+      z2 <- z_cand[s5 + 1L]
+      z3 <- z_cand[s5 + 2L]
+      z4 <- z_cand[s5 + 3L]
+      z5 <- z_cand[s5 + 4L]
+      sl <- .bc_median6(
+        (z3 - z2) / (y3 - y2),
+        (z4 - z2) / (y4 - y2),
+        (z5 - z2) / (y5 - y2),
+        (z4 - z3) / (y4 - y3),
+        (z5 - z3) / (y5 - y3),
+        (z5 - z4) / (y5 - y4)
+      )
+      sl_cap <- pmax(-0.15, pmin(0.15, sl))
+      d2 <- y2 - y1
+      d3 <- y3 - y1
+      d4 <- y4 - y1
+      d5 <- y5 - y1
+      z_hat_trend <- .bc_median4(
+        z2 - sl_cap * d2,
+        z3 - sl_cap * d3,
+        z4 - sl_cap * d4,
+        z5 - sl_cap * d5
+      )
+      z_hat_level <- .bc_median4(z2, z3, z4, z5)
+      dev_eff <- pmin(abs(z1 - z_hat_trend), abs(z1 - z_hat_level))
+      sc <- pmax(
+        0.025,
+        1.4826 *
+          .bc_median4(
+            abs(z2 - (z_hat_trend + sl_cap * d2)),
+            abs(z3 - (z_hat_trend + sl_cap * d3)),
+            abs(z4 - (z_hat_trend + sl_cap * d4)),
+            abs(z5 - (z_hat_trend + sl_cap * d5))
+          )
+      )
+      hit5 <- is.finite(dev_eff) & dev_eff > pmax(min_dev, k_thresh * sc)
+      if (any(hit5)) {
+        ri <- cand_idx[s5[hit5]]
+        out_sd[ri] <- sqrt(out_sd[ri]^2 + (sd_mult * dev_eff[hit5])^2)
+      }
+    }
+  }
+
+  # Scalar fallback for groups with >5 rows or duplicate anchor years.
+  fallback_pos <- c(fallback_pos, which(lens > 5L))
+  for (fp in fallback_pos) {
+    idx_g <- seq.int(starts[[fp]], starts[[fp]] + lens[[fp]] - 1L)
+    yrs_g <- yr_cand[idx_g]
+    z_g <- z_cand[idx_g]
     yrs_rest <- yrs_g[-1L]
     z_rest <- z_g[-1L]
     sl <- .theil_sen_slope(yrs_rest, z_rest)
     sl_cap <- max(-0.15, min(0.15, sl))
-
     z_hat_trend <- stats::median(z_rest - sl_cap * (yrs_rest - yrs_g[[1L]]))
     z_hat_level <- stats::median(z_rest)
     dev_eff <- min(abs(z_g[[1L]] - z_hat_trend), abs(z_g[[1L]] - z_hat_level))
-
     resid_rest <- z_rest - (z_hat_trend + sl_cap * (yrs_rest - yrs_g[[1L]]))
     sc <- max(0.025, 1.4826 * stats::median(abs(resid_rest)))
-
     if (is.finite(dev_eff) && dev_eff > max(min_dev, k_thresh * sc)) {
-      row_i <- cand_idx[[g[[1L]]]]
+      row_i <- cand_idx[[idx_g[[1L]]]]
       out_sd[[row_i]] <- sqrt(out_sd[[row_i]]^2 + (sd_mult * dev_eff)^2)
     }
   }
@@ -919,23 +1179,52 @@ diagnose_meat_nes_backcast <- function(
     fill = TRUE
   )
   rm(pre, post_anchor)
-  panel <- merge(
-    panel,
-    data.table::as.data.table(land_wide),
-    by = join_keys,
-    all.x = TRUE,
-    sort = FALSE
+  lw_dt <- if (data.table::is.data.table(land_wide)) {
+    land_wide
+  } else {
+    data.table::setDT(as.list(land_wide))
+  }
+  lw_val_cols <- setdiff(names(lw_dt), join_keys)
+  if (
+    length(lw_val_cols) > 0L &&
+      anyDuplicated(lw_dt, by = join_keys) == 0L &&
+      !any(lw_val_cols %in% names(panel))
+  ) {
+    hit_lw <- .bc_typed_match(panel, lw_dt, join_keys)
+    for (col in lw_val_cols) {
+      data.table::set(panel, j = col, value = lw_dt[[col]][hit_lw])
+    }
+    rm(hit_lw)
+  } else {
+    panel <- merge(
+      panel,
+      lw_dt,
+      by = join_keys,
+      all.x = TRUE,
+      sort = FALSE
+    )
+  }
+  pre_cols <- intersect(
+    c(join_keys, "unit", "area", "land_use", "Cropland", "agriland"),
+    names(panel)
   )
+  pre_idx <- which(panel[["year"]] < 1962L)
+  pre_warn <- data.table::setDT(lapply(as.list(panel)[pre_cols], `[`, pre_idx))
   .warn_unmatched_land(
-    panel[panel[["year"]] < 1962L],
+    pre_warn,
     land_wide,
     join_keys,
     livestock_units
   )
+  rm(pre_warn, pre_idx)
 
   if (!is.null(pop_wide) && "polity_code" %in% join_keys) {
     pw <- .prod_ensure_polity(
-      data.table::as.data.table(pop_wide),
+      if (data.table::is.data.table(pop_wide)) {
+        pop_wide
+      } else {
+        data.table::setDT(as.list(pop_wide))
+      },
       .copy = FALSE
     )
     pw_join <- data.table::data.table(
@@ -948,32 +1237,41 @@ diagnose_meat_nes_backcast <- function(
       pw_join[!is.na(polity_code)],
       by = c("year", "polity_code")
     )
-    panel <- merge(
-      panel,
-      pw_join,
-      by = c("year", "polity_code"),
-      all.x = TRUE,
-      sort = FALSE
-    )
-    rm(pw, pw_join)
+    hit_pw <- .bc_typed_match(panel, pw_join, c("year", "polity_code"))
+    data.table::set(panel, j = "pop", value = pw_join[["pop"]][hit_pw])
+    data.table::set(panel, j = "gdppc", value = pw_join[["gdppc"]][hit_pw])
+    rm(pw, pw_join, hit_pw)
   } else {
-    data.table::set(panel, j = "pop", value = NA_real_)
-    data.table::set(panel, j = "gdppc", value = NA_real_)
+    data.table::set(panel, j = "pop", value = rep(NA_real_, nrow(panel)))
+    data.table::set(panel, j = "gdppc", value = rep(NA_real_, nrow(panel)))
   }
 
-  id_key <- .bc_group_id(panel, id_cols)
-  is_hist_row <- (panel[[".observed_value"]] %in% TRUE) &
-    !is.na(panel[[".observed_source"]]) &
-    stringr::str_starts(panel[[".observed_source"]], "historical_")
-  hist_keys <- unique(id_key[is_hist_row])
-  data.table::set(
-    panel,
-    j = ".historical_anchor",
-    value = id_key %in% hist_keys
+  obs_src_v <- panel[[".observed_source"]]
+  obs_idx <- which(
+    (panel[[".observed_value"]] %in% TRUE) & !is.na(obs_src_v)
   )
-  rm(id_key, is_hist_row, hist_keys)
+  hist_hit <- obs_idx[startsWith(
+    as.character(obs_src_v[obs_idx]),
+    "historical_"
+  )]
+  if (length(hist_hit) > 0L) {
+    id_key <- .bc_group_id(panel, id_cols)
+    k_id <- max(id_key)
+    hist_lut <- logical(k_id)
+    hist_lut[id_key[hist_hit]] <- TRUE
+    data.table::set(panel, j = ".historical_anchor", value = hist_lut[id_key])
+    rm(id_key, hist_lut)
+  } else {
+    data.table::set(
+      panel,
+      j = ".historical_anchor",
+      value = logical(nrow(panel))
+    )
+  }
+  rm(obs_src_v, obs_idx, hist_hit)
 
   fill_key <- .bc_group_id(panel, fill_cols)
+  k_fill <- max(fill_key)
   panel <- .assign_ssm_backcast_proxies(
     panel,
     fill_cols,
@@ -985,15 +1283,19 @@ diagnose_meat_nes_backcast <- function(
   px_vec <- panel[["..proxy"]]
   yr_vec <- panel[["year"]]
   ok_px <- is.finite(px_vec) & px_vec > 0
-  can_px_keys <- intersect(
-    unique(fill_key[ok_px & yr_vec < 1962L]),
-    unique(fill_key[ok_px & yr_vec >= 1961L])
+  can_proxy_vec <- .bc_has_both_masks(
+    fill_key,
+    k_fill,
+    ok_px & yr_vec < 1962L,
+    ok_px & yr_vec >= 1961L
   )
-  liv_y_keys <- unique(fill_key[panel[["unit"]] %in% livestock_units])
-
-  can_proxy_vec <- fill_key %in% can_px_keys
-  is_liv_y_vec <- fill_key %in% liv_y_keys
-  rm(fill_key, px_vec, yr_vec, ok_px, can_px_keys, liv_y_keys)
+  liv_y_lut <- logical(k_fill)
+  liv_y_rows <- panel[["unit"]] %in% livestock_units
+  if (any(liv_y_rows)) {
+    liv_y_lut[fill_key[liv_y_rows]] <- TRUE
+  }
+  is_liv_y_vec <- liv_y_lut[fill_key]
+  rm(fill_key, px_vec, yr_vec, ok_px, liv_y_lut, liv_y_rows)
 
   val_filled <- panel[["value"]]
   sd_filled <- rep(NA_real_, nrow(panel))
@@ -1201,27 +1503,42 @@ diagnose_meat_nes_backcast <- function(
   if (is.null(fkey)) {
     fkey <- .bc_group_id(panel, fill_cols)
   }
+  k_max <- if (length(fkey) > 0L) max(fkey) else 0L
   pre_mask <- yr_v < 1962L
   anc_mask <- yr_v >= 1961L
 
-  has_crop <- fkey %in%
-    intersect(
-      unique(fkey[ok_crop & pre_mask]),
-      unique(fkey[ok_crop & anc_mask])
-    )
-  has_agri <- fkey %in%
-    intersect(
-      unique(fkey[ok_agri & pre_mask]),
-      unique(fkey[ok_agri & anc_mask])
-    )
-  has_pop <- fkey %in%
-    intersect(unique(fkey[ok_pop & pre_mask]), unique(fkey[ok_pop & anc_mask]))
-  has_gdp <- fkey %in%
-    intersect(unique(fkey[ok_gdp & pre_mask]), unique(fkey[ok_gdp & anc_mask]))
+  has_crop <- .bc_has_both_masks(
+    fkey,
+    k_max,
+    ok_crop & pre_mask,
+    ok_crop & anc_mask
+  )
+  has_agri <- .bc_has_both_masks(
+    fkey,
+    k_max,
+    ok_agri & pre_mask,
+    ok_agri & anc_mask
+  )
+  has_pop <- .bc_has_both_masks(
+    fkey,
+    k_max,
+    ok_pop & pre_mask,
+    ok_pop & anc_mask
+  )
+  has_gdp <- .bc_has_both_masks(
+    fkey,
+    k_max,
+    ok_gdp & pre_mask,
+    ok_gdp & anc_mask
+  )
 
   n <- nrow(panel)
   stock_px <- rep(NA_real_, n)
   stock_src <- rep(NA_character_, n)
+
+  has_var_label <- rlang::has_name(panel, ".land_label") &&
+    length(unique(row_label)) > 1L
+  lbl_scalar <- if (!has_var_label && n > 0L) row_label[[1L]] else land_label
 
   is_liv_main <- is_liv_stock | is_liv_tonnes
 
@@ -1231,18 +1548,27 @@ diagnose_meat_nes_backcast <- function(
 
   idx_gran_agri <- is_liv_main & is_gran & !has_pop & has_agri
   stock_px[idx_gran_agri] <- agri_v[idx_gran_agri]
-  stock_src[idx_gran_agri] <- paste0(row_label[idx_gran_agri], "_SSM_agriland")
+  stock_src[idx_gran_agri] <- if (has_var_label) {
+    paste0(row_label[idx_gran_agri], "_SSM_agriland")
+  } else {
+    paste0(lbl_scalar, "_SSM_agriland")
+  }
 
   idx_graz_both <- is_liv_main & !is_gran & has_agri & has_pop
   stock_px[idx_graz_both] <- sqrt(agri_v[idx_graz_both] * pop_v[idx_graz_both])
-  stock_src[idx_graz_both] <- paste0(
-    row_label[idx_graz_both],
-    "_SSM_agriland_pop"
-  )
+  stock_src[idx_graz_both] <- if (has_var_label) {
+    paste0(row_label[idx_graz_both], "_SSM_agriland_pop")
+  } else {
+    paste0(lbl_scalar, "_SSM_agriland_pop")
+  }
 
   idx_graz_agri <- is_liv_main & !is_gran & has_agri & !has_pop
   stock_px[idx_graz_agri] <- agri_v[idx_graz_agri]
-  stock_src[idx_graz_agri] <- paste0(row_label[idx_graz_agri], "_SSM_agriland")
+  stock_src[idx_graz_agri] <- if (has_var_label) {
+    paste0(row_label[idx_graz_agri], "_SSM_agriland")
+  } else {
+    paste0(lbl_scalar, "_SSM_agriland")
+  }
 
   idx_graz_pop <- is_liv_main & !is_gran & !has_agri & has_pop
   stock_px[idx_graz_pop] <- pop_v[idx_graz_pop]
@@ -1258,7 +1584,11 @@ diagnose_meat_nes_backcast <- function(
 
   idx_c_land <- is_crop & has_crop
   proxy_vec[idx_c_land] <- crop_v[idx_c_land]
-  src_vec[idx_c_land] <- paste0(row_label[idx_c_land], "_SSM_cropland")
+  src_vec[idx_c_land] <- if (has_var_label) {
+    paste0(row_label[idx_c_land], "_SSM_cropland")
+  } else {
+    paste0(lbl_scalar, "_SSM_cropland")
+  }
 
   idx_c_pop <- is_crop & !has_crop & has_pop
   proxy_vec[idx_c_pop] <- pop_v[idx_c_pop]
@@ -1299,14 +1629,12 @@ diagnose_meat_nes_backcast <- function(
   ctx$dt <- NULL
   by_cols <- c("polity_code", "item_prod_code")
 
-  data.table::set(wide, j = ".sd_log_t_ha", value = NA_real_)
-  w_key <- .bc_group_id(wide, by_cols)
+  data.table::set(wide, j = ".sd_log_t_ha", value = rep(NA_real_, nrow(wide)))
   need_mask <- wide[["year"]] < 1961L &
     is.na(wide[["t_ha"]]) &
     !is.na(wide[["ha"]]) &
     wide[["ha"]] > 0
-  need_keys <- unique(w_key[need_mask])
-  if (length(need_keys) == 0L) {
+  if (!any(need_mask)) {
     return(.prod_exit_polity(
       wide,
       ctx,
@@ -1314,21 +1642,28 @@ diagnose_meat_nes_backcast <- function(
       .copy = FALSE
     ))
   }
+  w_key <- .bc_group_id(wide, by_cols)
+  need_lut <- logical(max(w_key))
+  need_lut[w_key[need_mask]] <- TRUE
 
   sub_cols <- intersect(
     c("year", "polity_code", "item_prod_code", "t_ha", "yield"),
     names(wide)
   )
-  sub_idx <- which((w_key %in% need_keys) & wide[["year"]] <= 1975L)
+  sub_idx <- which(need_lut[w_key] & wide[["year"]] <= 1975L)
   sub <- data.table::setDT(lapply(
     as.list(wide)[sub_cols],
     function(x) x[sub_idx]
   ))
-  rm(w_key, need_mask, need_keys, sub_idx)
+  rm(w_key, need_mask, need_lut, sub_idx)
 
   if (!is.null(pop_wide)) {
     pw <- .prod_ensure_polity(
-      data.table::as.data.table(pop_wide),
+      if (data.table::is.data.table(pop_wide)) {
+        pop_wide
+      } else {
+        data.table::setDT(as.list(pop_wide))
+      },
       .copy = FALSE
     )
     pw_join <- data.table::data.table(
@@ -1340,39 +1675,36 @@ diagnose_meat_nes_backcast <- function(
       pw_join[!is.na(polity_code)],
       by = c("year", "polity_code")
     )
-    sub <- merge(
-      sub,
-      pw_join,
-      by = c("year", "polity_code"),
-      all.x = TRUE,
-      sort = FALSE
-    )
-    rm(pw, pw_join)
+    hit_pw <- .bc_typed_match(sub, pw_join, c("year", "polity_code"))
+    data.table::set(sub, j = "..pop_y", value = pw_join[["..pop_y"]][hit_pw])
+    rm(pw, pw_join, hit_pw)
   } else {
-    data.table::set(sub, j = "..pop_y", value = NA_real_)
+    data.table::set(sub, j = "..pop_y", value = rep(NA_real_, nrow(sub)))
   }
 
   skey <- .bc_group_id(sub, by_cols)
+  k_s <- max(skey)
   yr_s <- sub[["year"]]
   iy_v <- as.numeric(sub[["yield"]])
   pop_v <- as.numeric(sub[["..pop_y"]])
   ok_iy <- is.finite(iy_v) & iy_v > 0
   ok_pop <- is.finite(pop_v) & pop_v > 0
 
-  iy_keys <- intersect(
-    unique(skey[ok_iy & yr_s < 1961L]),
-    unique(skey[ok_iy & yr_s >= 1961L])
+  has_iy <- .bc_has_both_masks(
+    skey,
+    k_s,
+    ok_iy & yr_s < 1961L,
+    ok_iy & yr_s >= 1961L
   )
-  pop_keys <- intersect(
-    unique(skey[ok_pop & yr_s < 1961L]),
-    unique(skey[ok_pop & yr_s >= 1961L])
+  has_pop <- .bc_has_both_masks(
+    skey,
+    k_s,
+    ok_pop & yr_s < 1961L,
+    ok_pop & yr_s >= 1961L
   )
-
-  has_iy <- skey %in% iy_keys
-  has_pop <- skey %in% pop_keys
   y_proxy <- ifelse(has_iy, iy_v, ifelse(has_pop, pop_v, NA_real_))
   y_beta <- ifelse(has_iy, 1.0, 0.5)
-  rm(skey, yr_s, iy_v, pop_v, ok_iy, ok_pop, iy_keys, pop_keys, has_iy, has_pop)
+  rm(skey, yr_s, iy_v, pop_v, ok_iy, ok_pop, has_iy, has_pop)
 
   data.table::set(sub, j = "..y_proxy", value = y_proxy)
   data.table::set(sub, j = "..y_beta", value = y_beta)
@@ -1388,14 +1720,13 @@ diagnose_meat_nes_backcast <- function(
   sub <- sub[keep_sub]
   rm(keep_sub)
 
-  sub_agg <- sub[,
-    list(
-      t_ha = mean(.SD[["t_ha"]], na.rm = TRUE),
-      ..y_proxy = mean(.SD[["..y_proxy"]], na.rm = TRUE),
-      ..y_beta = .SD[["..y_beta"]][1L]
-    ),
-    by = c("polity_code", "item_prod_code", "year")
-  ]
+  j_agg <- call(
+    "list",
+    t_ha = call("mean", as.name("t_ha"), na.rm = TRUE),
+    ..y_proxy = call("mean", as.name("..y_proxy"), na.rm = TRUE),
+    ..y_beta = call("[", as.name("..y_beta"), 1L)
+  )
+  sub_agg <- sub[, eval(j_agg), by = c("polity_code", "item_prod_code", "year")]
   rm(sub)
   tha_v <- sub_agg[["t_ha"]]
   tha_v[is.nan(tha_v)] <- NA_real_
@@ -1407,26 +1738,32 @@ diagnose_meat_nes_backcast <- function(
   flag_nm <- NULL
   if (!is.null(flag_lookup) && nrow(flag_lookup) > 0L) {
     fl_dt <- .prod_ensure_polity(
-      data.table::as.data.table(flag_lookup),
+      if (data.table::is.data.table(flag_lookup)) {
+        flag_lookup
+      } else {
+        data.table::setDT(as.list(flag_lookup))
+      },
       .copy = FALSE
     )
-    if (
-      all(
-        c("year", "polity_code", "item_prod_code", "fao_flag") %in%
-          names(fl_dt)
-      )
-    ) {
-      fl_dt <- fl_dt[,
-        c("year", "polity_code", "item_prod_code", "fao_flag"),
-        with = FALSE
-      ]
-      sub_agg <- merge(
-        sub_agg,
-        fl_dt,
-        by = c("year", "polity_code", "item_prod_code"),
-        all.x = TRUE,
-        sort = FALSE
-      )
+    fl_keys <- c("year", "polity_code", "item_prod_code")
+    if (all(c(fl_keys, "fao_flag") %in% names(fl_dt))) {
+      if (anyDuplicated(fl_dt, by = fl_keys) == 0L) {
+        hit_fl <- .bc_typed_match(sub_agg, fl_dt, fl_keys)
+        data.table::set(
+          sub_agg,
+          j = "fao_flag",
+          value = fl_dt[["fao_flag"]][hit_fl]
+        )
+      } else {
+        fl_sub <- fl_dt[, c(fl_keys, "fao_flag"), with = FALSE]
+        sub_agg <- merge(
+          sub_agg,
+          fl_sub,
+          by = fl_keys,
+          all.x = TRUE,
+          sort = FALSE
+        )
+      }
       flag_nm <- "fao_flag"
     }
     rm(fl_dt)
@@ -1518,16 +1855,30 @@ diagnose_meat_nes_backcast <- function(
 
 .production_uncertainty_lookup <- function(prod_long, wide_with_y_sd = NULL) {
   by_cols <- .production_flag_key()
-  dt <- .prod_ensure_polity(data.table::as.data.table(prod_long))
+  dt <- .prod_ensure_polity(
+    if (data.table::is.data.table(prod_long)) {
+      prod_long
+    } else {
+      data.table::setDT(as.list(prod_long))
+    },
+    .copy = FALSE
+  )
   if (!(".backcast_sd_log" %in% names(dt))) {
     return(data.table::data.table())
   }
   bc_v <- dt[[".backcast_sd_log"]]
-  dt_ok <- dt[is.finite(bc_v) & bc_v >= 0]
-  base_sd <- dt_ok[,
-    list(.sd_log = mean(.SD[[".backcast_sd_log"]], na.rm = TRUE)),
-    by = by_cols
-  ]
+  ok_bc <- which(is.finite(bc_v) & bc_v >= 0)
+  dt_ok <- data.table::setDT(lapply(
+    as.list(dt)[c(by_cols, ".backcast_sd_log")],
+    `[`,
+    ok_bc
+  ))
+  j_bc <- call(
+    "list",
+    .sd_log = call("mean", as.name(".backcast_sd_log"), na.rm = TRUE)
+  )
+  base_sd <- dt_ok[, eval(j_bc), by = by_cols]
+  rm(dt_ok)
   data.table::set(base_sd, j = "unit", value = as.character(base_sd[["unit"]]))
 
   if (
@@ -1537,53 +1888,45 @@ diagnose_meat_nes_backcast <- function(
     return(base_sd)
   }
 
-  w <- .prod_ensure_polity(data.table::as.data.table(wide_with_y_sd))
+  w <- .prod_ensure_polity(
+    if (data.table::is.data.table(wide_with_y_sd)) {
+      wide_with_y_sd
+    } else {
+      data.table::setDT(as.list(wide_with_y_sd))
+    },
+    .copy = FALSE
+  )
   y_sd_v <- w[[".sd_log_t_ha"]]
-  w_y <- w[is.finite(y_sd_v) & y_sd_v >= 0]
+  ok_y <- which(is.finite(y_sd_v) & y_sd_v >= 0)
   key_meta <- setdiff(by_cols, "unit")
-  y_rows <- w_y[, key_meta, with = FALSE]
-  data.table::set(y_rows, j = "unit", value = "t_ha")
-  data.table::set(y_rows, j = ".sd_log", value = w_y[[".sd_log_t_ha"]])
+  y_rows <- data.table::setDT(lapply(as.list(w)[key_meta], `[`, ok_y))
+  data.table::set(y_rows, j = "unit", value = rep("t_ha", length(ok_y)))
+  data.table::set(y_rows, j = ".sd_log", value = y_sd_v[ok_y])
+
+  j_ha <- call("list", .sd_ha = call("mean", as.name(".sd_log"), na.rm = TRUE))
+  j_ysd <- call("list", .sd_y = call("mean", as.name(".sd_log"), na.rm = TRUE))
+  key3 <- c("year", "polity_code", "item_prod_code")
 
   ha_sub <- base_sd[base_sd[["unit"]] == "ha"]
-  ha_sd <- ha_sub[,
-    list(.sd_ha = mean(.SD[[".sd_log"]], na.rm = TRUE)),
-    by = c("year", "polity_code", "item_prod_code")
-  ]
-  y_sd_key <- y_rows[,
-    list(.sd_y = mean(.SD[[".sd_log"]], na.rm = TRUE)),
-    by = c("year", "polity_code", "item_prod_code")
-  ]
+  ha_sd <- ha_sub[, eval(j_ha), by = key3]
+  y_sd_key <- y_rows[, eval(j_ysd), by = key3]
 
-  w_t <- w[
-    w[["year"]] < 1961L & !is.na(w[["ha"]]) & !is.na(w[["tonnes"]]),
-    key_meta,
-    with = FALSE
-  ]
-  prop_dt <- merge(
-    w_t,
-    ha_sd,
-    by = c("year", "polity_code", "item_prod_code"),
-    all.x = TRUE,
-    sort = FALSE
+  wt_idx <- which(
+    w[["year"]] < 1961L & !is.na(w[["ha"]]) & !is.na(w[["tonnes"]])
   )
-  prop_dt <- merge(
-    prop_dt,
-    y_sd_key,
-    by = c("year", "polity_code", "item_prod_code"),
-    all.x = TRUE,
-    sort = FALSE
-  )
-  sd_ha_v <- prop_dt[[".sd_ha"]]
-  sd_y_v <- prop_dt[[".sd_y"]]
+  prop_dt <- data.table::setDT(lapply(as.list(w)[key_meta], `[`, wt_idx))
+  hit_ha <- .bc_typed_match(prop_dt, ha_sd, key3)
+  hit_ysd <- .bc_typed_match(prop_dt, y_sd_key, key3)
+  sd_ha_v <- ha_sd[[".sd_ha"]][hit_ha]
+  sd_y_v <- y_sd_key[[".sd_y"]][hit_ysd]
   sd_t_v <- ifelse(
     is.finite(sd_ha_v) & is.finite(sd_y_v),
     sqrt(sd_ha_v^2 + sd_y_v^2),
     dplyr::coalesce(sd_ha_v, sd_y_v)
   )
-  ok_t <- is.finite(sd_t_v)
-  t_rows <- prop_dt[ok_t, key_meta, with = FALSE]
-  data.table::set(t_rows, j = "unit", value = "tonnes")
+  ok_t <- which(is.finite(sd_t_v))
+  t_rows <- data.table::setDT(lapply(as.list(prop_dt)[key_meta], `[`, ok_t))
+  data.table::set(t_rows, j = "unit", value = rep("tonnes", length(ok_t)))
   data.table::set(t_rows, j = ".sd_log", value = sd_t_v[ok_t])
 
   all_sd <- data.table::rbindlist(
@@ -1602,59 +1945,121 @@ diagnose_meat_nes_backcast <- function(
       fill = TRUE
     )
   }
-  all_sd[,
-    list(.sd_log = .SD[[".sd_log"]][1L]),
-    by = by_cols
-  ]
+  out_cols <- c(by_cols, ".sd_log")
+  if (anyDuplicated(all_sd, by = by_cols) > 0L) {
+    all_sd <- all_sd[!duplicated(all_sd, by = by_cols), out_cols, with = FALSE]
+  } else {
+    all_sd <- all_sd[, out_cols, with = FALSE]
+  }
+  all_sd
 }
 
 .attach_production_uncertainty <- function(df, unc_lookup) {
-  ctx <- .prod_enter_polity(df, drop_legacy = FALSE)
+  ctx <- .prod_enter_polity(
+    df,
+    drop_legacy = FALSE,
+    .copy = data.table::is.data.table(df)
+  )
   dt <- ctx$dt
-  data.table::set(dt, j = ".backcast_sd_log", value = NA_real_)
-  if (is.null(unc_lookup) || nrow(unc_lookup) == 0L) {
-    return(.prod_exit_polity(dt, ctx, keep_polity = ctx$had_polity))
+  n_dt <- nrow(dt)
+  data.table::set(dt, j = ".backcast_sd_log", value = rep(NA_real_, n_dt))
+  if (n_dt == 0L || is.null(unc_lookup) || nrow(unc_lookup) == 0L) {
+    return(.prod_exit_polity(
+      dt,
+      ctx,
+      keep_polity = ctx$had_polity,
+      .copy = FALSE
+    ))
   }
-  ul <- .prod_ensure_polity(data.table::as.data.table(unc_lookup))
+  ul <- .prod_ensure_polity(
+    if (data.table::is.data.table(unc_lookup)) {
+      unc_lookup
+    } else {
+      data.table::setDT(as.list(unc_lookup))
+    },
+    .copy = FALSE
+  )
+  u_units <- unique(as.character(ul[["unit"]]))
+  u_yr <- ul[["year"]]
+  yr_dt <- dt[["year"]]
+  cand_i <- if (all(is.na(u_yr))) {
+    integer(0L)
+  } else {
+    which(
+      (as.character(dt[["unit"]]) %in% u_units) &
+        !is.na(yr_dt) &
+        yr_dt >= min(u_yr, na.rm = TRUE) &
+        yr_dt <= max(u_yr, na.rm = TRUE)
+    )
+  }
+  if (length(cand_i) == 0L) {
+    return(.prod_exit_polity(
+      dt,
+      ctx,
+      keep_polity = ctx$had_polity,
+      .copy = FALSE
+    ))
+  }
   join_cols <- .production_flag_key()
-  dt_key <- .bc_composite_key(dt, join_cols)
-  ul_key <- .bc_composite_key(ul, join_cols)
-  idx <- match(dt_key, ul_key)
-  hit <- !is.na(idx)
-  if (any(hit)) {
+  q_dt <- if (length(cand_i) == n_dt) {
+    data.table::setDT(as.list(dt)[join_cols])
+  } else {
+    data.table::setDT(lapply(as.list(dt)[join_cols], `[`, cand_i))
+  }
+  idx <- .bc_typed_match(q_dt, ul, join_cols)
+  hit <- which(!is.na(idx))
+  if (length(hit) > 0L) {
     sd_vec <- dt[[".backcast_sd_log"]]
-    sd_vec[hit] <- ul[[".sd_log"]][idx[hit]]
+    sd_vec[cand_i[hit]] <- ul[[".sd_log"]][idx[hit]]
     data.table::set(dt, j = ".backcast_sd_log", value = sd_vec)
   }
-  .prod_exit_polity(dt, ctx, keep_polity = ctx$had_polity)
+  .prod_exit_polity(dt, ctx, keep_polity = ctx$had_polity, .copy = FALSE)
 }
 
 .finalise_prod_uncertainty <- function(df, level = 0.90) {
-  out <- tibble::as_tibble(df)
+  out <- if (data.table::is.data.table(df)) {
+    tmp <- data.table::copy(df)
+    data.table::setDF(tmp)
+    attr(tmp, ".internal.selfref") <- NULL
+    tibble::as_tibble(tmp)
+  } else {
+    tmp <- tibble::as_tibble(df)
+    attr(tmp, ".internal.selfref") <- NULL
+    tmp
+  }
   src <- as.character(out$source)
   flg <- as.character(out$fao_flag)
   unt <- as.character(out$unit)
   val <- as.numeric(out$value)
 
-  is_obs_src <- !is.na(flg) |
-    src %in% c("FAOSTAT_prod", "EuropeAgriDB") |
-    (!is.na(src) & stringr::str_starts(src, "historical_"))
-  is_imp_src <- !is.na(src) &
-    (stringr::str_starts(src, "LUH2_cropland") |
-      stringr::str_starts(src, "LUH2_agriland") |
-      stringr::str_starts(src, "LUH2_polity_") |
-      stringr::str_starts(src, "LUH2_SSM_") |
-      stringr::str_starts(src, "SSM_") |
-      stringr::str_starts(src, "historical_LUH2_") |
-      stringr::str_starts(src, "historical_SSM_") |
-      src == "historical_fill_linear" |
-      stringr::str_starts(src, "fill_linear") |
-      stringr::str_starts(src, "imputed_") |
-      stringr::str_starts(src, "DM_yield_estimate") |
-      src == "Estimated")
+  u_src <- unique(src)
+  u_na <- is.na(u_src)
+  u_chr <- ifelse(u_na, "", u_src)
+  u_obs <- !u_na &
+    (u_chr %in%
+      c("FAOSTAT_prod", "EuropeAgriDB") |
+      startsWith(u_chr, "historical_"))
+  u_imp <- !u_na &
+    (startsWith(u_chr, "LUH2_cropland") |
+      startsWith(u_chr, "LUH2_agriland") |
+      startsWith(u_chr, "LUH2_polity_") |
+      startsWith(u_chr, "LUH2_SSM_") |
+      startsWith(u_chr, "SSM_") |
+      startsWith(u_chr, "historical_LUH2_") |
+      startsWith(u_chr, "historical_SSM_") |
+      u_chr == "historical_fill_linear" |
+      startsWith(u_chr, "fill_linear") |
+      startsWith(u_chr, "imputed_") |
+      startsWith(u_chr, "DM_yield_estimate") |
+      u_chr == "Estimated")
+  u_grass <- !u_na & u_chr == "LUH2_grassland"
+
+  src_idx <- data.table::chmatch(src, u_src)
+  is_obs_src <- !is.na(flg) | u_obs[src_idx]
+  is_imp_src <- u_imp[src_idx]
   is_derived_unit <- unt %in%
     c("t_ha", "t_LU", "t_head", "LU", "heads", "slaughtered_heads") |
-    (!is.na(src) & src == "LUH2_grassland")
+    u_grass[src_idx]
 
   imp_status <- ifelse(
     is_imp_src,
@@ -1671,7 +2076,9 @@ diagnose_meat_nes_backcast <- function(
   )
 
   rel <- default_flag_reliability()
-  flag_sd <- as.numeric(rel$obs_sd_log[match(flg, as.character(rel$flag))])
+  flag_sd <- as.numeric(
+    rel$obs_sd_log[data.table::chmatch(flg, as.character(rel$flag))]
+  )
 
   bc_sd <- if (".backcast_sd_log" %in% names(out)) {
     as.numeric(out$.backcast_sd_log)
@@ -1699,7 +2106,7 @@ diagnose_meat_nes_backcast <- function(
   out$value_lower <- lower
   out$value_upper <- upper
   out$.backcast_sd_log <- NULL
-  out
+  whep_carry_access(out, df)
 }
 
 # Post-1961 state-space panel gapfilling (Policies 7 & 8) ---------------------
@@ -1746,7 +2153,12 @@ diagnose_meat_nes_backcast <- function(
 
   pr <- whep::polity_regions
   pol_vec <- as.character(work[["polity_code"]])
-  reg_vec <- as.character(pr[["region"]][match(pol_vec, pr[["polity_code"]])])
+  reg_vec <- as.character(
+    pr[["region"]][data.table::chmatch(
+      pol_vec,
+      as.character(pr[["polity_code"]])
+    )]
+  )
   reg_vec[is.na(reg_vec) | !nzchar(reg_vec)] <- "Other"
   data.table::set(work, j = "..gf_region", value = reg_vec)
   data.table::set(work, j = "..gf_row_id", value = seq_len(n))
@@ -1778,24 +2190,34 @@ diagnose_meat_nes_backcast <- function(
   # that have at least one positive anchor and at least one missing value.
   yr_num <- suppressWarnings(as.numeric(work[["year"]]))
   valid_row <- is.finite(yr_num) & !is.na(work[["polity_code"]])
-  skey <- .bc_composite_key(work, by_cols)
-  has_pos <- unique(skey[valid_row & is.finite(orig_val) & orig_val > 0])
-  has_na <- unique(skey[valid_row & !obs_mask])
-  elig_keys <- intersect(has_pos, has_na)
-  if (length(elig_keys) == 0L) {
+  skey <- .bc_group_id(work, by_cols)
+  k_s <- max(skey)
+  has_pos_lut <- logical(k_s)
+  pos_valid <- valid_row & is.finite(orig_val) & orig_val > 0
+  if (any(pos_valid)) {
+    has_pos_lut[skey[pos_valid]] <- TRUE
+  }
+  has_na_lut <- logical(k_s)
+  na_valid <- valid_row & !obs_mask
+  if (any(na_valid)) {
+    has_na_lut[skey[na_valid]] <- TRUE
+  }
+  elig_lut <- has_pos_lut & has_na_lut
+  if (!any(elig_lut)) {
     data.table::set(work, j = c("..gf_region", "..gf_row_id"), value = NULL)
     return(work)
   }
 
   if (identical(eff_method, "ssm_local")) {
-    elig_idx <- which(valid_row & skey %in% elig_keys)
+    elig_idx <- which(valid_row & elig_lut[skey])
   } else {
     # Include complete peer series in the same `(region, item)` peer group so
     # `ssm_peer` and `ssm_proxy` learn the full regional trajectory from peers
     # that have no gaps of their own (Policy 8 still keeps their values fixed).
-    pkey <- .bc_composite_key(work, peer_cols)
-    elig_pgroups <- unique(pkey[valid_row & skey %in% elig_keys])
-    elig_idx <- which(valid_row & skey %in% has_pos & pkey %in% elig_pgroups)
+    pkey <- .bc_group_id(work, peer_cols)
+    pg_lut <- logical(max(pkey))
+    pg_lut[pkey[valid_row & elig_lut[skey]]] <- TRUE
+    elig_idx <- which(valid_row & has_pos_lut[skey] & pg_lut[pkey])
   }
   sub_cols <- unique(c(
     "..gf_row_id",
@@ -1929,13 +2351,12 @@ diagnose_meat_nes_backcast <- function(
   }
   key_cols <- c("year", "polity_code", "item_prod_code", "unit")
   lut <- data.table::rbindlist(pieces, use.names = TRUE, fill = TRUE)
-  lut <- lut[,
-    list(.sd_log = mean(.SD[[".sd_log"]], na.rm = TRUE)),
-    by = key_cols
-  ]
-  dt_key <- .bc_composite_key(dt, key_cols)
-  lut_key <- .bc_composite_key(lut, key_cols)
-  idx <- match(dt_key, lut_key)
+  j_sd <- call(
+    "list",
+    .sd_log = call("mean", as.name(".sd_log"), na.rm = TRUE)
+  )
+  lut <- lut[, eval(j_sd), by = key_cols]
+  idx <- .bc_typed_match(dt, lut, key_cols)
   src <- as.character(dt[["source"]])
   is_obs_only <- !is.na(src) &
     src %in% c("FAOSTAT_prod", "EuropeAgriDB") &
