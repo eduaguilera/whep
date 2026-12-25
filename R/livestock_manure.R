@@ -246,18 +246,36 @@
 #'     figure stays reproducible.
 #'   * `"abort"`: any such species aborts, naming it.
 #'
+#'   `camelid_mapping` selects how non-camel camelid items (`"Camelids, other"`,
+#'   FAOSTAT item `1157` — llamas and alpacas) are mapped to `species_gen`
+#'   (whep#1935):
+#'   * `"legacy_camels"` (default): reproduces the historical mapping onto
+#'     `"Camels"` (217 kg typical animal mass in IPCC Table 10A.5) so default
+#'     published values stay unchanged under Policy 18, while warning once
+#'     (`whep_camelid_borrowed_camels`) and stamping `camelid_borrowed_camels`
+#'     in the `method_*` column on affected rows so the borrowing is no longer
+#'     silent.
+#'   * `"distinct"`: maps `"Camelids, other"` onto `"Camelids, other"` instead
+#'     of `"Camels"`. Because IPCC Table 10.19 / 10A.5 publishes no Tier 1
+#'     nitrogen excretion rate for other camelids, Tier 1 manure N2O aborts
+#'     with class `whep_missing_nex` just like any other uncovered category.
+#'     See [get_typical_animal_mass()] for the IPCC 2019 Table 10.10 (p. 10.38)
+#'     65 kg liveweight for llamas and alpacas.
+#'
 #' @name manure_engine_options
 #' @keywords internal
 NULL
 
 #' IPCC 2019 Tier 1 manure CH4.
 #' @noRd
-.calc_manure_ch4_tier1 <- function(data) {
+.calc_manure_ch4_tier1 <- function(data, options = list()) {
+  opt <- .manure_options(options)
   data <- data |>
     dplyr::mutate(
-      species_gen = .get_general_species(species),
+      species_gen = .get_general_species(species, opt$camelid_mapping),
       method_manure_ch4 = "IPCC_2019_Tier1"
-    )
+    ) |>
+    .stamp_camelid_borrow("method_manure_ch4", opt$camelid_mapping)
 
   data <- .join_manure_ch4_ef_tier1(data)
 
@@ -276,12 +294,11 @@ NULL
 #' only `n_excretion` and `heads`).
 #' @noRd
 .calc_manure_n2o_tier1 <- function(data, options = list()) {
-  if (!rlang::has_name(data, "species_gen")) {
-    data <- dplyr::mutate(data, species_gen = .get_general_species(species))
-  }
   nex_options <- .manure_options(options)
   data <- data |>
+    .resolve_species_gen(nex_options$camelid_mapping) |>
     dplyr::mutate(method_manure_n2o = "IPCC_2019_Tier1") |>
+    .stamp_camelid_borrow("method_manure_n2o", nex_options$camelid_mapping) |>
     .join_n_excretion_tier1(nex_options$nex_source, nex_options$nex_missing) |>
     .calc_direct_n2o(options) |>
     .calc_indirect_n2o(options)
@@ -502,17 +519,15 @@ NULL
   opt <- .manure_options(options)
 
   data <- data |>
+    .resolve_species_gen(opt$camelid_mapping) |>
     dplyr::mutate(
-      species_gen = dplyr::coalesce(
-        species_gen,
-        .get_general_species(species)
-      ),
       subcategory = dplyr::coalesce(
         subcategory,
         .get_subcategory(species)
       ),
       method_manure_ch4 = "IPCC_2019_Tier2"
     ) |>
+    .stamp_camelid_borrow("method_manure_ch4", opt$camelid_mapping) |>
     .resolve_manure_region(opt$mms_region, opt$mms_shares)
 
   data <- .calc_volatile_solids(data)
@@ -545,18 +560,17 @@ NULL
     )
   }
 
+  opt <- .manure_options(options)
   data <- data |>
+    .resolve_species_gen(opt$camelid_mapping) |>
     dplyr::mutate(
-      species_gen = dplyr::coalesce(
-        species_gen,
-        .get_general_species(species)
-      ),
       subcategory = dplyr::coalesce(
         subcategory,
         .get_subcategory(species)
       ),
       method_manure_n2o = "IPCC_2019_Tier2"
-    )
+    ) |>
+    .stamp_camelid_borrow("method_manure_n2o", opt$camelid_mapping)
 
   data <- .calc_n_excretion(data)
   data <- .calc_direct_n2o(data, options)
@@ -1809,7 +1823,8 @@ NULL
     indirect_n2o_fractions = "per_mms",
     pasture_n2o = "include",
     nex_source = "ipcc_2019",
-    nex_missing = "error"
+    nex_missing = "error",
+    camelid_mapping = "legacy_camels"
   )
   unknown <- setdiff(names(options), names(defaults))
   if (length(unknown) > 0) {
@@ -1836,6 +1851,7 @@ NULL
   pasture_n2o <- opt$pasture_n2o
   nex_source <- opt$nex_source
   nex_missing <- opt$nex_missing
+  camelid_mapping <- opt$camelid_mapping
   list(
     mms_shares = .mms_shares_arg(mms_shares),
     mms_region = rlang::arg_match(
@@ -1875,7 +1891,90 @@ NULL
     ),
     pasture_n2o = rlang::arg_match(pasture_n2o, c("include", "exclude")),
     nex_source = .nex_source_arg(nex_source),
-    nex_missing = rlang::arg_match(nex_missing, c("error", "as_shipped"))
+    nex_missing = rlang::arg_match(nex_missing, c("error", "as_shipped")),
+    camelid_mapping = .camelid_mapping_arg(camelid_mapping)
+  )
+}
+
+#' Validate the `camelid_mapping` option.
+#' @noRd
+.camelid_mapping_arg <- function(camelid_mapping) {
+  rlang::arg_match(camelid_mapping, c("legacy_camels", "distinct"))
+}
+
+#' Resolve `species_gen` respecting `camelid_mapping`.
+#' @noRd
+.resolve_species_gen <- function(data, camelid_mapping) {
+  if (!rlang::has_name(data, "species_gen")) {
+    return(dplyr::mutate(
+      data,
+      species_gen = .get_general_species(species, camelid_mapping)
+    ))
+  }
+  if (identical(camelid_mapping, "distinct")) {
+    rekey <- !is.na(data$species) & .is_other_camelid(data$species)
+    data$species_gen[rekey] <- "Camelids, other"
+  }
+  dplyr::mutate(
+    data,
+    species_gen = dplyr::coalesce(
+      species_gen,
+      .get_general_species(species, camelid_mapping)
+    )
+  )
+}
+
+#' TRUE when any emission method column already carries the camelid-borrow tag.
+#' @noRd
+.has_camelid_borrow_stamp <- function(data) {
+  cols <- intersect(
+    c("method_enteric", "method_manure_ch4", "method_manure_n2o"),
+    names(data)
+  )
+  for (col in cols) {
+    if (any(grepl("camelid_borrowed_camels", data[[col]], fixed = TRUE))) {
+      return(TRUE)
+    }
+  }
+  FALSE
+}
+
+#' Stamp and warn once when legacy camelid mapping borrows Camels coefficients.
+#' @noRd
+.stamp_camelid_borrow <- function(data, method_col, camelid_mapping) {
+  if (!identical(camelid_mapping, "legacy_camels") || nrow(data) == 0L) {
+    return(data)
+  }
+  borrowed <- !is.na(data$species) &
+    .is_other_camelid(data$species) &
+    !is.na(data$species_gen) &
+    data$species_gen == "Camels"
+  if (!any(borrowed)) {
+    return(data)
+  }
+  if (!.has_camelid_borrow_stamp(data)) {
+    sp <- sort(unique(data$species[borrowed]))
+    cli::cli_warn(
+      c(
+        "!" = "Legacy {.arg camelid_mapping} = {.val legacy_camels} maps \\
+               {.val {sp}} onto {.val Camels} (217 kg TAM).",
+        i = "Stamped {.val camelid_borrowed_camels} in the method column; pass \\
+             {.code options = list(camelid_mapping = 'distinct')} to keep \\
+             other camelids separate."
+      ),
+      class = "whep_camelid_borrowed_camels"
+    )
+  }
+  already <- if (rlang::has_name(data, method_col)) {
+    grepl("camelid_borrowed_camels", data[[method_col]], fixed = TRUE)
+  } else {
+    rep(FALSE, nrow(data))
+  }
+  .stamp_assumption(
+    data,
+    method_col,
+    "camelid_borrowed_camels",
+    borrowed & !already
   )
 }
 

@@ -82,14 +82,17 @@
 #' rather than dropped silently.
 #'
 #' The `coverage` attribute is a list recording what the numbers are:
-#' `population_basis` (`"total"`), `level_source`, `pattern_variable`
-#' (`"popc"`), the `exact`, `interpolated` and `held` years with `held_at`,
-#' the snapshots used, the per-year `plan`, and the `unplaced`,
-#' `unmatched_hyde`, `share_gaps` and `lineage_placed` tables.
+#' `population_basis` (`"total"`), `pop_source`, `uncovered_polities`,
+#' `level_source`, `pattern_variable` (`"popc"`), the `exact`, `interpolated`
+#' and `held` years with `held_at`, the snapshots used, the per-year `plan`,
+#' `by_year_coverage`, `source_transition` (when a `"historical_panel"` run
+#' crosses the 1949-1950 source seam), and the `unplaced`, `unmatched_hyde`,
+#' `share_gaps` and `lineage_placed` tables.
 #'
 #' @param years Integer vector of calendar years. Required. A year before the
-#'   first HYDE snapshot, or one the WPP table does not carry (WPP 2024 starts
-#'   in 1950), aborts with class `whep_total_population_uncovered`.
+#'   first HYDE snapshot, or one the selected national population table does
+#'   not carry (WPP 2024 starts in 1950; [read_population()] starts in 1850),
+#'   aborts with class `whep_total_population_uncovered`.
 #' @inheritParams build_water_balance
 #' @param hyde_dir Directory holding the HYDE `"{year}AD_pop.zip"` archives,
 #'   whose file names set the available snapshot years. Defaults to
@@ -97,19 +100,35 @@
 #' @param data Named list of inputs: `cell_polity` (required; `lon`, `lat`,
 #'   `polity_code` or legacy `area_code`, optional `polity_frac`), `wpp`
 #'   (optional; `year`, `polity_code` or legacy `area_code`, `population`,
-#'   bypassing [read_wpp_population()]), `hyde` (optional; `lon`, `lat`,
+#'   bypassing [read_wpp_population()]), `population` (optional; `year`,
+#'   `polity_code` or legacy `area_code`, `population`, bypassing
+#'   [read_population()] for years before 1950 when
+#'   `pop_source = "historical_panel"`), `hyde` (optional; `lon`, `lat`,
 #'   `year`, `popc` on the 0.5-degree grid, bypassing the HYDE archives; its
 #'   years are the snapshot years) and `modern_cell_polity` (optional; modern
 #'   polycell support -- either flat `lon`, `lat`, `polity_code`/`area_code`,
 #'   optional `polity_frac`, or an interval [read_polycell_support()] table --
 #'   used to place present-day WPP successors inside their own cells before
 #'   relabelling onto historical unions in `cell_polity`).
+#' @param pop_source National population level source: `"wpp"` (default, UN
+#'   WPP 2024 from 1950 onward; aborts with `whep_total_population_uncovered`
+#'   for years before 1950) or `"historical_panel"` (opt-in; uses
+#'   [read_population()] or `data$population` for years before 1950 and UN WPP
+#'   for 1950 onward, keeping 1950+ values identical to `"wpp"` and stamping
+#'   `method_population` per row).
+#' @param uncovered_polities How to handle polities present in the national
+#'   level without HYDE cells (`unplaced`) or in HYDE without a national level
+#'   (`unmatched_hyde`, including the 1949-1950 polity-coverage step under
+#'   `pop_source = "historical_panel"`): `"warn"` (default, warn and record in
+#'   `coverage`) or `"abort"` (abort with class
+#'   `whep_total_population_uncovered_polities`).
 #' @param example If `TRUE`, return a small fixture instead of reading data.
 #'   Defaults to `FALSE`.
 #' @return A tibble with `lon`, `lat`, `polity_code` (or `area_code` for legacy
-#'   callers), `year` and `population` (persons), one row per populated
-#'   polycell-year, plus the polity columns below, and the `coverage` attribute
-#'   described in Details.
+#'   callers), `year`, `population` (persons), and `method_population`
+#'   (`"wpp"` or `"historical_panel"`), one row per populated polycell-year,
+#'   plus the polity columns below, and the `coverage` attribute described in
+#'   Details.
 #' @inheritSection whep_polity_columns Polity columns
 #' @export
 #' @examples
@@ -119,9 +138,13 @@ build_total_population_grid <- function(
   polity_validity = c("keep", "flag", "drop"),
   hyde_dir = NULL,
   data = list(),
+  pop_source = c("wpp", "historical_panel"),
+  uncovered_polities = c("warn", "abort"),
   example = FALSE
 ) {
   polity_validity <- rlang::arg_match(polity_validity)
+  pop_source <- rlang::arg_match(pop_source)
+  uncovered_polities <- rlang::arg_match(uncovered_polities)
   if (isTRUE(example)) {
     return(.resolve_polity_validity(
       .example_total_population_grid(),
@@ -132,10 +155,8 @@ build_total_population_grid <- function(
   polity_prep <- .tp_prepare_polity(data$cell_polity, years)
   snapshots <- .tp_snapshot_years(data$hyde, hyde_dir)
   plan <- .tp_share_plan(years, snapshots)
-  wpp <- .tp_wpp_level(
-    data$wpp %||% read_wpp_population(years = years, by = "total"),
-    years
-  )
+  level_prep <- .tp_level_table(data, years, pop_source)
+  wpp <- level_prep$level
   grids <- .tp_all_snapshot_grids(plan, data$hyde, hyde_dir)
   shares <- .tp_shares_from_grids(grids, polity_prep$polity)
   interpolated <- .tp_interpolate_shares(plan, shares) |>
@@ -153,9 +174,19 @@ build_total_population_grid <- function(
   )
   placed <- .tp_merge_placed(direct, union_res)
   interpolated$gaps <- .tp_merge_gaps(interpolated$gaps, union_res)
-  coverage <- .tp_coverage(plan, snapshots, placed, interpolated)
+  coverage <- .tp_coverage(
+    plan,
+    snapshots,
+    placed,
+    interpolated,
+    pop_source = pop_source,
+    uncovered_polities = uncovered_polities,
+    level = wpp,
+    year_method = level_prep$year_method
+  )
   .tp_report(coverage)
   out <- placed$rows |>
+    .tp_attach_method(level_prep$year_method) |>
     .nb_exit_polity(polity_prep$entered)
   if (isTRUE(polity_prep$entered$legacy)) {
     out <- dplyr::arrange(
@@ -333,6 +364,52 @@ build_total_population_grid <- function(
   )
 }
 
+.tp_wpp_first_year <- function() {
+  1950L
+}
+
+# Build the national population level table for `years` under `pop_source` and
+# record the per-year provenance stamp (`"wpp"` or `"historical_panel"`).
+.tp_level_table <- function(data, years, pop_source) {
+  if (identical(pop_source, "wpp")) {
+    wpp <- .tp_wpp_level(
+      data$wpp %||% read_wpp_population(years = years, by = "total"),
+      years
+    )
+    return(list(
+      level = wpp,
+      year_method = tibble::tibble(
+        year = as.integer(years),
+        method_population = "wpp"
+      )
+    ))
+  }
+  wpp_start <- .tp_wpp_first_year()
+  pre_years <- years[years < wpp_start]
+  wpp_years <- years[years >= wpp_start]
+  parts <- list()
+  if (length(pre_years) > 0L) {
+    hist_raw <- data$population %||% read_population(years = pre_years)
+    parts$hist <- .tp_hist_level(hist_raw, pre_years)
+  }
+  if (length(wpp_years) > 0L) {
+    wpp_raw <- data$wpp %||%
+      read_wpp_population(years = wpp_years, by = "total")
+    parts$wpp <- .tp_wpp_level(wpp_raw, wpp_years)
+  }
+  list(
+    level = dplyr::bind_rows(parts),
+    year_method = tibble::tibble(
+      year = as.integer(years),
+      method_population = dplyr::if_else(
+        years < wpp_start,
+        "historical_panel",
+        "wpp"
+      )
+    )
+  )
+}
+
 # The WPP level, one row per year and polity. A requested year with no WPP row
 # has no total to place and is refused rather than extrapolated.
 .tp_wpp_level <- function(wpp, years) {
@@ -357,6 +434,35 @@ build_total_population_grid <- function(
     )
   }
   level
+}
+
+# Pre-1950 national population level from read_population() or data$population.
+.tp_hist_level <- function(population, years) {
+  .check_columns(population, c("year", "population"), "data$population")
+  level <- .ensure_polity_key(population, year_col = "year") |>
+    dplyr::filter(.data$year %in% years) |>
+    dplyr::summarise(
+      wpp_population = sum(.data$population),
+      .by = c("year", "polity_code")
+    ) |>
+    dplyr::mutate(year = as.integer(.data$year))
+  missing <- setdiff(years, level$year)
+  if (length(missing) > 0L) {
+    cli::cli_abort(
+      c(
+        "The historical population table carries no row for
+         {cli::qty(length(missing))}year{?s} {.val {missing}}.",
+        i = "{.fn read_population} starts in 1850; a year outside it has no
+             country total to place."
+      ),
+      class = "whep_total_population_uncovered"
+    )
+  }
+  level
+}
+
+.tp_attach_method <- function(rows, year_method) {
+  dplyr::left_join(rows, year_method, by = "year")
 }
 
 # ---- Private helpers: shares --------------------------------------------
@@ -557,13 +663,16 @@ build_total_population_grid <- function(
 }
 
 # Resolve modern support for Option 2 placement. Offline synthetic calls that
-# inject both `data$wpp` and `data$hyde` without `data$modern_cell_polity` do
-# not touch pins or the network and fall back cleanly to union-level shares.
+# inject national population (`data$wpp` or `data$population`) and `data$hyde`
+# without `data$modern_cell_polity` do not touch pins or the network and fall
+# back cleanly to union-level shares.
 .tp_read_modern_support <- function(data) {
   if (rlang::has_name(data, "modern_cell_polity")) {
     return(data$modern_cell_polity)
   }
-  if (!is.null(data$wpp) && !is.null(data$hyde)) {
+  if (
+    (!is.null(data$wpp) || !is.null(data$population)) && !is.null(data$hyde)
+  ) {
     return(NULL)
   }
   tryCatch(read_polycell_support(), error = \(e) NULL)
@@ -1037,18 +1146,123 @@ build_total_population_grid <- function(
   )
 }
 
-.tp_coverage <- function(plan, snapshots, placed, interpolated) {
+.tp_level_source_label <- function(pop_source, year_method) {
+  if (identical(pop_source, "wpp")) {
+    return("read_wpp_population(by = \"total\"), UN WPP 2024 medium")
+  }
+  has_hist <- any(year_method$method_population == "historical_panel")
+  has_wpp <- any(year_method$method_population == "wpp")
+  if (has_hist && has_wpp) {
+    return(
+      "read_population() (<1950) + read_wpp_population(by = \"total\") (>=1950)"
+    )
+  }
+  if (has_hist) {
+    return("read_population() (<1950)")
+  }
+  "read_wpp_population(by = \"total\"), UN WPP 2024 medium"
+}
+
+.tp_year_coverage <- function(level, placed, year_method) {
+  lvl_cnt <- level |>
+    dplyr::filter(.data$wpp_population > 0) |>
+    dplyr::summarise(
+      n_level_polities = dplyr::n_distinct(.data$polity_code),
+      .by = "year"
+    )
+  pl_cnt <- placed$rows |>
+    dplyr::summarise(
+      n_placed_polities = dplyr::n_distinct(.data$polity_code),
+      placed_population = sum(.data$population),
+      .by = "year"
+    )
+  unpl_cnt <- placed$unplaced |>
+    dplyr::summarise(
+      n_unplaced_polities = dplyr::n_distinct(.data$polity_code),
+      .by = "year"
+    )
+  unm_cnt <- placed$unmatched_hyde |>
+    dplyr::summarise(
+      n_unmatched_hyde_polities = dplyr::n_distinct(.data$polity_code),
+      .by = "year"
+    )
+  year_method |>
+    dplyr::left_join(lvl_cnt, by = "year") |>
+    dplyr::left_join(pl_cnt, by = "year") |>
+    dplyr::left_join(unpl_cnt, by = "year") |>
+    dplyr::left_join(unm_cnt, by = "year") |>
+    dplyr::mutate(
+      n_level_polities = dplyr::coalesce(.data$n_level_polities, 0L),
+      n_placed_polities = dplyr::coalesce(.data$n_placed_polities, 0L),
+      n_unplaced_polities = dplyr::coalesce(.data$n_unplaced_polities, 0L),
+      n_unmatched_hyde_polities = dplyr::coalesce(
+        .data$n_unmatched_hyde_polities,
+        0L
+      ),
+      placed_population = dplyr::coalesce(.data$placed_population, 0)
+    )
+}
+
+# Quantify the polity-coverage step across the 1949-1950 seam when
+# pop_source = "historical_panel" spans both pre-1950 and 1950+ years.
+.tp_source_transition <- function(level, year_method) {
+  pre_yrs <- year_method$year[
+    year_method$method_population == "historical_panel"
+  ]
+  post_yrs <- year_method$year[year_method$method_population == "wpp"]
+  if (length(pre_yrs) == 0L || length(post_yrs) == 0L) {
+    return(NULL)
+  }
+  pre_yr <- max(pre_yrs)
+  post_yr <- min(post_yrs)
+  pre_pols <- unique(level$polity_code[
+    level$year == pre_yr & level$wpp_population > 0
+  ])
+  post_pols <- unique(level$polity_code[
+    level$year == post_yr & level$wpp_population > 0
+  ])
+  tibble::tibble(
+    pre_year = as.integer(pre_yr),
+    post_year = as.integer(post_yr),
+    pre_polities = length(pre_pols),
+    post_polities = length(post_pols),
+    polity_step = length(post_pols) - length(pre_pols),
+    added_polities = length(setdiff(post_pols, pre_pols)),
+    dropped_polities = length(setdiff(pre_pols, post_pols))
+  )
+}
+
+.tp_coverage <- function(
+  plan,
+  snapshots,
+  placed,
+  interpolated,
+  pop_source = "wpp",
+  uncovered_polities = "warn",
+  level = NULL,
+  year_method = NULL
+) {
   held <- plan$year[plan$status == "held"]
+  ym <- year_method %||%
+    tibble::tibble(year = as.integer(plan$year), method_population = "wpp")
+  lvl <- level %||%
+    tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      wpp_population = numeric()
+    )
   list(
     population_basis = "total",
+    pop_source = pop_source,
+    uncovered_polities = uncovered_polities,
     level_basis = "total_population",
-    level_source = "read_wpp_population(by = \"total\"), UN WPP 2024 medium",
+    level_source = .tp_level_source_label(pop_source, ym),
     pattern_variable = "popc",
     pattern_source = "HYDE baseline popc",
     method = paste(
       "polycell share of the bucket's HYDE popc, interpolated linearly",
-      "between the nearest snapshots and held past the last; WPP sets the",
-      "level"
+      "between the nearest snapshots and held past the last; national level",
+      "sets the total"
     ),
     years = plan$year,
     exact = plan$year[plan$status == "exact"],
@@ -1058,6 +1272,8 @@ build_total_population_grid <- function(
     snapshots_available = snapshots,
     snapshots_used = sort(unique(c(plan$lower, plan$upper))),
     plan = plan,
+    by_year_coverage = .tp_year_coverage(lvl, placed, ym),
+    source_transition = .tp_source_transition(lvl, ym),
     unplaced = placed$unplaced,
     unmatched_hyde = placed$unmatched_hyde,
     share_gaps = interpolated$gaps,
@@ -1065,10 +1281,57 @@ build_total_population_grid <- function(
   )
 }
 
+.tp_check_uncovered <- function(coverage) {
+  if (!identical(coverage$uncovered_polities, "abort")) {
+    return(invisible(NULL))
+  }
+  n_unpl <- nrow(coverage$unplaced)
+  n_unm <- nrow(coverage$unmatched_hyde)
+  if (n_unpl == 0L && n_unm == 0L) {
+    return(invisible(NULL))
+  }
+  sample_unpl <- utils::head(unique(coverage$unplaced$polity_code), 5L)
+  sample_unm <- utils::head(unique(coverage$unmatched_hyde$polity_code), 5L)
+  bullets <- c(
+    "Uncovered polities encountered under {.code uncovered_polities = \"abort\"}."
+  )
+  if (n_unpl > 0L) {
+    bullets <- c(
+      bullets,
+      x = "{n_unpl} country-year{?s} carry a national population total but no
+           HYDE pattern (e.g. {.val {sample_unpl}})."
+    )
+  }
+  if (n_unm > 0L) {
+    bullets <- c(
+      bullets,
+      x = "{n_unm} country-year{?s} carry HYDE population but no national
+           population total (e.g. {.val {sample_unm}})."
+    )
+  }
+  bullets <- c(
+    bullets,
+    i = "Use {.code uncovered_polities = \"warn\"} to report coverage gaps in
+         {.code attr(x, \"coverage\")} without aborting."
+  )
+  cli::cli_abort(bullets, class = "whep_total_population_uncovered_polities")
+}
+
 # Say what could not be placed, and which years carry a held pattern. A held
 # year is a deliberate choice, so it informs; unplaced people and renormalised
-# shares are defects in coverage, so they warn.
+# shares are defects in coverage, so they warn (or abort when
+# `uncovered_polities = "abort"`).
 .tp_report <- function(coverage) {
+  if (!is.null(coverage$source_transition)) {
+    tr <- coverage$source_transition
+    cli::cli_inform(c(
+      i = "Population source switches from {.val historical_panel}
+           ({tr$pre_year}: {tr$pre_polities} polit{?y/ies}) to {.val wpp}
+           ({tr$post_year}: {tr$post_polities} polit{?y/ies}; step
+           {tr$polity_step}, +{tr$added_polities}/-{tr$dropped_polities})."
+    ))
+  }
+  .tp_check_uncovered(coverage)
   if (length(coverage$held) > 0L) {
     cli::cli_inform(c(
       i = "{cli::qty(length(coverage$held))}Year{?s} {.val {coverage$held}}
@@ -1077,10 +1340,15 @@ build_total_population_grid <- function(
            total{?s}."
     ))
   }
+  level_label <- if (identical(coverage$pop_source, "historical_panel")) {
+    "national population"
+  } else {
+    "WPP"
+  }
   if (nrow(coverage$unplaced) > 0L) {
     cli::cli_warn(c(
-      "!" = "{nrow(coverage$unplaced)} country-year{?s} hold a WPP total but
-             no HYDE population pattern;
+      "!" = "{nrow(coverage$unplaced)} country-year{?s} hold a {level_label}
+             total but no HYDE population pattern;
              {signif(sum(coverage$unplaced$wpp_population), 6)} persons were
              not placed on the grid.",
       i = "See {.code attr(x, \"coverage\")$unplaced}."
@@ -1089,7 +1357,8 @@ build_total_population_grid <- function(
   if (nrow(coverage$unmatched_hyde) > 0L) {
     cli::cli_warn(c(
       "!" = "{nrow(coverage$unmatched_hyde)} country-year{?s} hold HYDE
-             population but no WPP total; their cells carry no population.",
+             population but no {level_label} total; their cells carry no
+             population.",
       i = "See {.code attr(x, \"coverage\")$unmatched_hyde}."
     ))
   }
@@ -1108,8 +1377,8 @@ build_total_population_grid <- function(
 # human-N fixtures use).
 .example_total_population_grid <- function() {
   tibble::tribble(
-    ~lon,  ~lat,  ~polity_code,    ~year, ~population,
-    -0.25, -0.25, "ESP-1800-2025", 2010L, 46.6e6
+    ~lon,  ~lat,  ~polity_code,    ~year, ~population, ~method_population,
+    -0.25, -0.25, "ESP-1800-2025", 2010L, 46.6e6,      "wpp"
   ) |>
     .add_reporting_polity_columns()
 }
