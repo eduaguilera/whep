@@ -381,3 +381,393 @@ testthat::test_that("backcast_synthetic_n_smil handles empty, single-anchor, NA 
   out_res <- whep::backcast_synthetic_n_smil(fao_res, years = c(1950L, 1961L))
   testthat::expect_identical(whep::whep_data_access(out_res), "restricted")
 })
+
+testthat::test_that("synthetic N backcast obeys scaling, proportionality, unit parity, and non-negativity", {
+  fao <- .snb_full_anchor_fixture()
+  yrs <- c(1913L, 1930L, 1950L, 1960L)
+  base_smil <- whep::backcast_synthetic_n_smil(
+    fao,
+    years = yrs,
+    share_divisor = "smil_window"
+  )
+  base_fao <- whep::backcast_synthetic_n_smil(
+    fao,
+    years = yrs,
+    share_divisor = "faostat_window"
+  )
+
+  # Non-negativity and exact constant polity-to-polity ratio across all years.
+  testthat::expect_true(all(base_smil$synthetic_n_t >= 0))
+  esp <- base_smil$synthetic_n_t[base_smil$polity_code == "ESP-1800-2025"]
+  fra <- base_smil$synthetic_n_t[base_smil$polity_code == "FRA-1919-2025"]
+  testthat::expect_equal(fra / esp, rep(3, length(yrs)), tolerance = 1e-12)
+
+  # Scaling FAOSTAT inputs by k scales smil_window linearly, while
+  # faostat_window stays strictly invariant (shares re-normalise to 1).
+  k <- 2.5
+  fao_scaled <- dplyr::mutate(fao, synthetic_n_t = .data$synthetic_n_t * k)
+  sc_smil <- whep::backcast_synthetic_n_smil(
+    fao_scaled,
+    years = yrs,
+    share_divisor = "smil_window"
+  )
+  sc_fao <- whep::backcast_synthetic_n_smil(
+    fao_scaled,
+    years = yrs,
+    share_divisor = "faostat_window"
+  )
+  testthat::expect_equal(
+    sc_smil$synthetic_n_t,
+    base_smil$synthetic_n_t * k,
+    tolerance = 1e-9
+  )
+  testthat::expect_equal(
+    sc_fao$synthetic_n_t,
+    base_fao$synthetic_n_t,
+    tolerance = 1e-9
+  )
+
+  # Scaling smil_global by c leaves smil_window invariant (numerator and
+  # anchor-window denominator both scale by c), while faostat_window scales by c.
+  c_scale <- 4
+  smil_t <- whep::smil_2001_synthetic_n_global |>
+    dplyr::transmute(
+      year = .data$year,
+      global_t = .data$global_kt_n * 1000 * c_scale
+    )
+  gs_smil <- whep::backcast_synthetic_n_smil(
+    fao,
+    years = yrs,
+    smil_global = smil_t,
+    share_divisor = "smil_window"
+  )
+  gs_fao <- whep::backcast_synthetic_n_smil(
+    fao,
+    years = yrs,
+    smil_global = smil_t,
+    share_divisor = "faostat_window"
+  )
+  testthat::expect_equal(
+    gs_smil$synthetic_n_t,
+    base_smil$synthetic_n_t,
+    tolerance = 1e-9
+  )
+  testthat::expect_equal(
+    gs_fao$synthetic_n_t,
+    base_fao$synthetic_n_t * c_scale,
+    tolerance = 1e-9
+  )
+
+  # global_t column and unsorted smil_global match global_kt_n bit-for-bit.
+  smil_rev <- whep::smil_2001_synthetic_n_global |>
+    dplyr::transmute(year = .data$year, global_t = .data$global_kt_n * 1000) |>
+    dplyr::arrange(dplyr::desc(.data$year))
+  out_rev <- whep::backcast_synthetic_n_smil(
+    fao,
+    years = yrs,
+    smil_global = smil_rev
+  )
+  testthat::expect_identical(out_rev, base_smil)
+})
+
+testthat::test_that("default years = NULL and mocked whep_read_file() work offline", {
+  fao <- .snb_full_anchor_fixture()
+  out_def <- whep::backcast_synthetic_n_smil(fao)
+  expected_yrs <- c(1913L:1965L, 2010L)
+  testthat::expect_identical(sort(unique(out_def$year)), expected_yrs)
+  # Sorted by (year, polity_code) with unique keys.
+  testthat::expect_identical(
+    out_def,
+    dplyr::arrange(out_def, .data$year, .data$polity_code)
+  )
+  testthat::expect_false(anyDuplicated(out_def[c("year", "polity_code")]) > 0L)
+
+  # Mocked whep_read_file() exercises the faostat_synth = NULL reader path.
+  calls <- new.env(parent = emptyenv())
+  calls$aliases <- character()
+  raw_pin <- tibble::tibble(
+    Year = rep(1961L:1965L, 2L),
+    `Area Code` = rep(c(203L, 68L), each = 5L),
+    Element = "Agricultural Use",
+    Item = "Nutrient nitrogen N (total)",
+    Value = rep(c(3.9e6, 11.7e6), each = 5L)
+  )
+  testthat::local_mocked_bindings(
+    whep_read_file = function(alias, ...) {
+      calls$aliases <- c(calls$aliases, alias)
+      raw_pin
+    },
+    .package = "whep"
+  )
+  out_mock <- whep::backcast_synthetic_n_smil(years = c(1950L, 1961L))
+  out_ref <- whep::backcast_synthetic_n_smil(
+    faostat_synth = raw_pin,
+    years = c(1950L, 1961L)
+  )
+  testthat::expect_identical(calls$aliases, "faostat-fertilizer-nutrients")
+  testthat::expect_identical(out_mock, out_ref)
+})
+
+testthat::test_that("backcast handles duplicates, alt schemas, zero-anchor polities, pre-1913 edge cases, and DT inputs", {
+  fao <- .snb_full_anchor_fixture()
+  ref <- whep::backcast_synthetic_n_smil(fao, years = c(1950L, 1961L))
+
+  # Duplicate (year, polity_code) rows sum cleanly before anchoring & output.
+  fao_split <- dplyr::bind_rows(
+    dplyr::mutate(fao, synthetic_n_t = .data$synthetic_n_t * 0.4),
+    dplyr::mutate(fao, synthetic_n_t = .data$synthetic_n_t * 0.6)
+  )
+  testthat::expect_equal(
+    whep::backcast_synthetic_n_smil(fao_split, years = c(1950L, 1961L)),
+    ref,
+    tolerance = 1e-9
+  )
+
+  # Alternative schemas: Year/Value, year/n_t, reporting_polity_code.
+  fao_yv <- dplyr::rename(fao, Year = "year", Value = "synthetic_n_t")
+  fao_nt <- dplyr::rename(fao, n_t = "synthetic_n_t")
+  fao_rpc <- dplyr::rename(fao, reporting_polity_code = "polity_code")
+  testthat::expect_identical(
+    whep::backcast_synthetic_n_smil(fao_yv, years = c(1950L, 1961L)),
+    ref
+  )
+  testthat::expect_identical(
+    whep::backcast_synthetic_n_smil(fao_nt, years = c(1950L, 1961L)),
+    ref
+  )
+  testthat::expect_identical(
+    whep::backcast_synthetic_n_smil(fao_rpc, years = c(1950L, 1961L)),
+    ref
+  )
+
+  # Inf and NaN rows drop cleanly on native input; 0-anchor polity stays out of
+  # backcast/pre-1913 while keeping its 0 observed row.
+  fao_mix <- dplyr::bind_rows(
+    fao,
+    tibble::tribble(
+      ~year, ~polity_code,    ~synthetic_n_t,
+      1961L, "ITA-1947-2025", 0,
+      1962L, "ITA-1947-2025", 0,
+      1961L, "DEU-1949-1990", Inf,
+      1961L, "GBR-1922-2025", NaN
+    )
+  )
+  out_mix <- whep::backcast_synthetic_n_smil(
+    fao_mix,
+    years = c(1900L, 1950L, 1961L)
+  )
+  testthat::expect_false(
+    "ITA-1947-2025" %in% out_mix$polity_code[out_mix$year < 1961L]
+  )
+  testthat::expect_true(
+    "ITA-1947-2025" %in% out_mix$polity_code[out_mix$year == 1961L]
+  )
+  testthat::expect_false(
+    any(c("DEU-1949-1990", "GBR-1922-2025") %in% out_mix$polity_code)
+  )
+
+  # Empty input with pre-1913 years or years = NULL (when first_smil == anchor)
+  # returns valid 0-row schema with reporting polity metadata.
+  emp <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    synthetic_n_t = double()
+  )
+  out_pre0 <- whep::backcast_synthetic_n_smil(emp, years = 1900L)
+  testthat::expect_identical(nrow(out_pre0), 0L)
+  testthat::expect_true("reporting_polity_code" %in% names(out_pre0))
+
+  smil_61 <- tibble::tibble(year = 1961L, global_kt_n = 1000)
+  out_null0 <- whep::backcast_synthetic_n_smil(
+    emp,
+    years = NULL,
+    smil_global = smil_61,
+    anchor_years = 1961L
+  )
+  testthat::expect_identical(nrow(out_null0), 0L)
+
+  # Pre-1913 only with non-anchor observations falls back to observed polities.
+  obs_2010 <- dplyr::filter(fao, .data$year == 2010L)
+  pre_fb <- whep::backcast_synthetic_n_smil(obs_2010, years = 1900L)
+  testthat::expect_setequal(
+    pre_fb$polity_code,
+    c("ESP-1800-2025", "FRA-1919-2025")
+  )
+  testthat::expect_true(all(pre_fb$synthetic_n_t == 0))
+  testthat::expect_true(all(
+    pre_fb$method_synthetic_n == "zero_pre_haber_bosch"
+  ))
+
+  # Zero Smil anchor window aborts under smil_window, succeeds under
+  # faostat_window.
+  smil_z <- tibble::tibble(
+    year = c(1913L, 1961L, 1965L),
+    global_t = c(100, 0, 0)
+  )
+  testthat::expect_error(
+    whep::backcast_synthetic_n_smil(
+      fao,
+      years = 1950L,
+      smil_global = smil_z,
+      share_divisor = "smil_window"
+    ),
+    class = "whep_synthetic_n_backcast_smil"
+  )
+  out_fz <- whep::backcast_synthetic_n_smil(
+    fao,
+    years = 1950L,
+    smil_global = smil_z,
+    share_divisor = "faostat_window"
+  )
+  testthat::expect_equal(
+    sum(out_fz$synthetic_n_t),
+    100 * (11 / 48),
+    tolerance = 1e-9
+  )
+
+  # data.table raw pin, legacy area_code, and smil_global stay immutable.
+  dt_raw <- data.table::data.table(
+    Year = 1961L:1965L,
+    `Area Code` = 203L,
+    Element = "Agricultural Use",
+    Item = "Nutrient nitrogen N (total)",
+    Value = 3.9e6
+  )
+  dt_leg <- data.table::data.table(
+    year = 1961L:1965L,
+    area_code = 203L,
+    synthetic_n_t = 3.9e6
+  )
+  dt_smil <- data.table::data.table(
+    year = c(1913L, 1965L),
+    global_kt_n = c(7, 19000)
+  )
+  snap_raw <- data.table::copy(dt_raw)
+  snap_leg <- data.table::copy(dt_leg)
+  snap_smil <- data.table::copy(dt_smil)
+  out_r <- whep::backcast_synthetic_n_smil(
+    dt_raw,
+    years = 1950L,
+    smil_global = dt_smil
+  )
+  out_l <- whep::backcast_synthetic_n_smil(
+    dt_leg,
+    years = 1950L,
+    smil_global = dt_smil
+  )
+  testthat::expect_identical(out_r, out_l)
+  testthat::expect_identical(dt_raw, snap_raw)
+  testthat::expect_identical(dt_leg, snap_leg)
+  testthat::expect_identical(dt_smil, snap_smil)
+  testthat::expect_null(attr(out_r, ".internal.selfref", exact = TRUE))
+})
+
+testthat::test_that("backcast validates typed error classes and carries restricted access from smil_global and raw pins", {
+  fao <- .snb_full_anchor_fixture()
+
+  # Typed input errors
+  testthat::expect_error(
+    whep::backcast_synthetic_n_smil("not-a-df", years = 1950L),
+    class = "whep_synthetic_n_backcast_input"
+  )
+  testthat::expect_error(
+    whep::backcast_synthetic_n_smil(
+      tibble::tibble(year = 1961L, polity_code = "ESP-1800-2025"),
+      years = 1950L
+    ),
+    class = "whep_synthetic_n_backcast_input"
+  )
+
+  # Typed years / anchor_years errors
+  testthat::expect_error(
+    whep::backcast_synthetic_n_smil(fao, years = c(1950L, Inf)),
+    class = "whep_synthetic_n_backcast_years"
+  )
+  testthat::expect_error(
+    whep::backcast_synthetic_n_smil(fao, years = "1950"),
+    class = "whep_synthetic_n_backcast_years"
+  )
+  testthat::expect_error(
+    whep::backcast_synthetic_n_smil(fao, years = 1950L, anchor_years = 1961.5),
+    class = "whep_synthetic_n_backcast_anchor"
+  )
+
+  # Typed smil_global errors
+  testthat::expect_error(
+    whep::backcast_synthetic_n_smil(
+      fao,
+      years = 1950L,
+      smil_global = tibble::tibble(year = integer(), global_kt_n = numeric())
+    ),
+    class = "whep_synthetic_n_backcast_smil"
+  )
+  testthat::expect_error(
+    whep::backcast_synthetic_n_smil(
+      fao,
+      years = 1950L,
+      smil_global = tibble::tibble(global_kt_n = 100)
+    ),
+    class = "whep_synthetic_n_backcast_smil"
+  )
+  testthat::expect_error(
+    whep::backcast_synthetic_n_smil(
+      fao,
+      years = 1950L,
+      smil_global = tibble::tibble(
+        year = c(1913L, 1913L, 1965L),
+        global_kt_n = c(7, 8, 19000)
+      )
+    ),
+    class = "whep_synthetic_n_backcast_smil"
+  )
+  testthat::expect_error(
+    whep::backcast_synthetic_n_smil(
+      fao,
+      years = 1950L,
+      smil_global = tibble::tibble(
+        year = c(1913L, 1965L),
+        global_kt_n = c(-1, 19000)
+      )
+    ),
+    class = "whep_synthetic_n_backcast_smil"
+  )
+  testthat::expect_error(
+    whep::backcast_synthetic_n_smil(
+      fao,
+      years = 1950L,
+      smil_global = tibble::tibble(
+        year = c(1913L, 1965L),
+        global_t = c(7000, Inf)
+      )
+    ),
+    class = "whep_synthetic_n_backcast_smil"
+  )
+
+  # Restricted provenance from smil_global and from raw pin
+  r_tag <- tibble::tibble(data_access = "restricted")
+  r_smil <- whep::whep_carry_access(
+    tibble::tibble(year = c(1913L, 1965L), global_t = c(7000, 19e6)),
+    r_tag
+  )
+  out_rsmil <- whep::backcast_synthetic_n_smil(
+    fao,
+    years = 1950L,
+    smil_global = r_smil
+  )
+  testthat::expect_s3_class(out_rsmil, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(out_rsmil), "restricted")
+
+  r_raw <- whep::whep_carry_access(
+    tibble::tibble(
+      Year = 1961L:1965L,
+      `Area Code` = 203L,
+      Element = "Agricultural Use",
+      Item = "Nutrient nitrogen N (total)",
+      Value = 3.9e6
+    ),
+    r_tag
+  )
+  out_rraw <- whep::backcast_synthetic_n_smil(r_raw, years = c(1950L, 1961L))
+  testthat::expect_s3_class(out_rraw, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(out_rraw), "restricted")
+})

@@ -333,3 +333,365 @@ testthat::test_that("propagate_fp_uncertainty preserves restricted provenance fr
   )
   testthat::expect_identical(whep::whep_data_access(res), "restricted")
 })
+
+testthat::test_that("uncertainty satisfies quantile monotonicity, cv identity, zero collapse, and bit-exact seed reproducibility", {
+  multi_fn <- function(ext) {
+    tibble::tibble(
+      target_area = c(1L, 1L, 2L),
+      target_item = c(10L, 20L, 10L),
+      value = c(ext[1L] * 0.7, ext[1L] * 0.3 + ext[2L] * 0.5, ext[2L] * 0.5)
+    )
+  }
+
+  for (probs in list(
+    c(0.025, 0.5, 0.975),
+    c(0, 0.5, 1),
+    c(0.5, 0.5, 0.5)
+  )) {
+    res <- whep::propagate_fp_uncertainty(
+      multi_fn,
+      extensions = c(60, 40),
+      cov = c(0.15, 0.25),
+      options = list(n = 60L, seed = 123L, probs = probs)
+    )
+    testthat::expect_true(all(res$q_low <= res$q_med))
+    testthat::expect_true(all(res$q_med <= res$q_high))
+    testthat::expect_equal(res$cv, res$sd / res$mean, tolerance = 1e-12)
+    if (identical(probs, c(0, 0.5, 1))) {
+      testthat::expect_true(all(res$q_low <= res$mean))
+      testthat::expect_true(all(res$mean <= res$q_high))
+    }
+    if (identical(probs, c(0.5, 0.5, 0.5))) {
+      testthat::expect_equal(res$q_low, res$q_med, tolerance = 0)
+      testthat::expect_equal(res$q_med, res$q_high, tolerance = 0)
+    }
+  }
+
+  # Full-tibble bit-exact reproducibility under a fixed seed.
+  r1 <- whep::propagate_fp_uncertainty(
+    multi_fn,
+    extensions = c(60, 40),
+    cov = c(0.15, 0.25),
+    options = list(n = 40L, seed = 77L)
+  )
+  r2 <- whep::propagate_fp_uncertainty(
+    multi_fn,
+    extensions = c(60, 40),
+    cov = c(0.15, 0.25),
+    options = list(n = 40L, seed = 77L)
+  )
+  testthat::expect_identical(r1, r2)
+  testthat::expect_null(attr(r1, ".internal.selfref", exact = TRUE))
+
+  # Zero-variance collapse: vector cov = c(0, 0) collapses every cell to base.
+  z_res <- whep::propagate_fp_uncertainty(
+    multi_fn,
+    extensions = c(60, 40),
+    cov = c(0, 0),
+    options = list(n = 25L, seed = 9L)
+  )
+  base_vals <- multi_fn(c(60, 40))$value
+  testthat::expect_equal(z_res$mean, base_vals, tolerance = 0)
+  testthat::expect_equal(z_res$sd, rep(0, 3L), tolerance = 0)
+  testthat::expect_equal(z_res$cv, rep(0, 3L), tolerance = 0)
+  testthat::expect_equal(z_res$q_low, base_vals, tolerance = 0)
+  testthat::expect_equal(z_res$q_med, base_vals, tolerance = 0)
+  testthat::expect_equal(z_res$q_high, base_vals, tolerance = 0)
+
+  # Zero-mean cell has sd = 0 and cv = NA_real_.
+  zero_ext <- whep::propagate_fp_uncertainty(
+    .linear_run_fn(),
+    extensions = c(0, 0),
+    cov = 0.2,
+    options = list(n = 20L, seed = 3L)
+  )
+  testthat::expect_equal(zero_ext$mean, 0)
+  testthat::expect_equal(zero_ext$sd, 0)
+  testthat::expect_true(is.na(zero_ext$cv))
+  testthat::expect_equal(zero_ext$q_low, 0)
+  testthat::expect_equal(zero_ext$q_high, 0)
+})
+
+testthat::test_that("propagation handles permuted keys, dynamic key growth >16, and single-column by", {
+  # Permuting row order across draws yields identical summaries under same seed.
+  state <- new.env(parent = emptyenv())
+  state$k <- 0L
+  perm_fn <- function(ext) {
+    state$k <- state$k + 1L
+    if (state$k %% 2L == 1L) {
+      tibble::tibble(
+        target_polity = c("ESP-1800-2025", "FRA-1919-2025"),
+        value = c(ext[1L], ext[2L])
+      )
+    } else {
+      tibble::tibble(
+        target_polity = c("FRA-1919-2025", "ESP-1800-2025"),
+        value = c(ext[2L], ext[1L])
+      )
+    }
+  }
+  fixed_fn <- function(ext) {
+    tibble::tibble(
+      target_polity = c("ESP-1800-2025", "FRA-1919-2025"),
+      value = c(ext[1L], ext[2L])
+    )
+  }
+  res_perm <- whep::propagate_fp_uncertainty(
+    perm_fn,
+    extensions = c(60, 40),
+    cov = 0.15,
+    options = list(n = 20L, seed = 17L, by = "target_polity")
+  )
+  res_fix <- whep::propagate_fp_uncertainty(
+    fixed_fn,
+    extensions = c(60, 40),
+    cov = 0.15,
+    options = list(n = 20L, seed = 17L, by = "target_polity")
+  )
+  testthat::expect_identical(res_perm, res_fix)
+  testthat::expect_identical(
+    res_perm$target_polity,
+    c("ESP-1800-2025", "FRA-1919-2025")
+  )
+
+  # Dynamic key growth beyond initial matrix capacity (25 new keys on draw 2)
+  # triggers capacity expansion cleanly and zero-fills earlier draws.
+  grow_state <- new.env(parent = emptyenv())
+  grow_state$k <- 0L
+  grow_fn <- function(ext) {
+    grow_state$k <- grow_state$k + 1L
+    if (grow_state$k == 1L) {
+      tibble::tibble(target_area = 1L, target_item = 1L, value = ext[1L])
+    } else {
+      ids <- seq_len(25L)
+      tibble::tibble(
+        target_area = ids,
+        target_item = rep(1L, 25L),
+        value = rep(ext[1L], 25L)
+      )
+    }
+  }
+  res_grow <- whep::propagate_fp_uncertainty(
+    grow_fn,
+    extensions = 100,
+    cov = 0,
+    options = list(n = 4L, seed = 1L)
+  )
+  testthat::expect_identical(nrow(res_grow), 25L)
+  testthat::expect_identical(res_grow$target_area, seq_len(25L))
+  # Key 1 appeared in all 4 draws (mean 100); keys 2..25 in 3 of 4 (mean 75).
+  testthat::expect_equal(res_grow$mean[1L], 100)
+  testthat::expect_equal(res_grow$mean[-1L], rep(75, 24L))
+})
+
+testthat::test_that("restricted provenance propagates from extensions vector and late draws", {
+  ext_restr <- c(60, 40)
+  attr(ext_restr, "whep_access") <- "restricted"
+
+  res_nonempty <- whep::propagate_fp_uncertainty(
+    .linear_run_fn(),
+    extensions = ext_restr,
+    cov = 0.1,
+    options = list(n = 5L, seed = 1L)
+  )
+  testthat::expect_s3_class(res_nonempty, "whep_restricted_tbl")
+  testthat::expect_identical(whep::whep_data_access(res_nonempty), "restricted")
+
+  empty_fn <- function(ext) {
+    tibble::tibble(
+      target_area = integer(),
+      target_item = integer(),
+      value = numeric()
+    )
+  }
+  res_empty <- whep::propagate_fp_uncertainty(
+    empty_fn,
+    extensions = ext_restr,
+    cov = 0.1,
+    options = list(n = 3L, seed = 1L)
+  )
+  testthat::expect_identical(nrow(res_empty), 0L)
+  testthat::expect_identical(whep::whep_data_access(res_empty), "restricted")
+
+  # Restricted provenance appearing only on draw 3 still marks final output.
+  draw_env <- new.env(parent = emptyenv())
+  draw_env$k <- 0L
+  late_fn <- function(ext) {
+    draw_env$k <- draw_env$k + 1L
+    out <- tibble::tibble(
+      target_area = 1L,
+      target_item = 10L,
+      value = sum(ext)
+    )
+    if (draw_env$k == 3L) {
+      out <- whep::whep_carry_access(
+        out,
+        tibble::tibble(data_access = "restricted")
+      )
+    }
+    out
+  }
+  res_late <- whep::propagate_fp_uncertainty(
+    late_fn,
+    extensions = c(60, 40),
+    cov = 0.1,
+    options = list(n = 4L, seed = 2L)
+  )
+  testthat::expect_identical(whep::whep_data_access(res_late), "restricted")
+})
+
+testthat::test_that("uncertainty and sensitivity validate cov, options, and run_fn outputs", {
+  testthat::expect_error(
+    whep::propagate_fp_uncertainty(
+      .linear_run_fn(),
+      extensions = c(60, 40),
+      cov = -0.1,
+      options = list(n = 5L, seed = 1L)
+    ),
+    "non-negative"
+  )
+  testthat::expect_error(
+    whep::propagate_fp_uncertainty(
+      .linear_run_fn(),
+      extensions = c(60, 40),
+      cov = c(0.1, 0.2, 0.3),
+      options = list(n = 5L, seed = 1L)
+    ),
+    "non-negative"
+  )
+  testthat::expect_error(
+    whep::propagate_fp_uncertainty(
+      .linear_run_fn(),
+      extensions = c(60, 40),
+      options = "not-a-list"
+    ),
+    "named list"
+  )
+  testthat::expect_error(
+    whep::propagate_fp_uncertainty(
+      function(ext) tibble::tibble(target_area = 1L, target_item = 10L),
+      extensions = c(60, 40),
+      options = list(n = 2L, seed = 1L)
+    ),
+    "missing column"
+  )
+  testthat::expect_error(
+    whep::footprint_sensitivity("not-a-fn", c(60, 40)),
+    "must be a function"
+  )
+  testthat::expect_error(
+    whep::footprint_sensitivity(
+      .linear_run_fn(),
+      c(60, 40),
+      options = list(bogus = 1)
+    ),
+    "Unknown option"
+  )
+  testthat::expect_error(
+    whep::footprint_sensitivity(
+      function(ext) tibble::tibble(other = sum(ext)),
+      c(60, 40)
+    ),
+    "missing column"
+  )
+})
+
+testthat::test_that("footprint_sensitivity obeys Euler sum, sorting, subsetting, and data.table returns", {
+  ext <- c(10, 50, 40)
+  sens_small <- whep::footprint_sensitivity(
+    .linear_run_fn(),
+    extensions = ext,
+    options = list(delta = 0.01)
+  )
+  sens_large <- whep::footprint_sensitivity(
+    .linear_run_fn(),
+    extensions = ext,
+    options = list(delta = 0.2)
+  )
+  # Degree-1 linear homogeneity: elasticities sum to 1 for any delta > 0.
+  testthat::expect_equal(sum(sens_small$elasticity), 1, tolerance = 1e-12)
+  testthat::expect_equal(
+    sens_small$elasticity,
+    sens_large$elasticity,
+    tolerance = 1e-12
+  )
+  # Ordered by descending absolute elasticity.
+  testthat::expect_identical(sens_small$sector, c(2L, 3L, 1L))
+
+  # All-zero extensions return an empty tibble; explicit `which` subsets cleanly.
+  sens_zero <- whep::footprint_sensitivity(.linear_run_fn(), c(0, 0))
+  testthat::expect_identical(nrow(sens_zero), 0L)
+  testthat::expect_named(sens_zero, c("sector", "elasticity"))
+
+  sens_sub <- whep::footprint_sensitivity(
+    .linear_run_fn(),
+    extensions = c(0, 50, 50),
+    options = list(which = c(1L, 3L))
+  )
+  testthat::expect_identical(sens_sub$sector, c(3L, 1L))
+  testthat::expect_equal(sens_sub$elasticity, c(0.5, 0), tolerance = 1e-12)
+
+  # Signed negative extensions sort by descending abs(elasticity).
+  sens_neg <- whep::footprint_sensitivity(
+    .linear_run_fn(),
+    extensions = c(100, -30)
+  )
+  testthat::expect_identical(sens_neg$sector, c(1L, 2L))
+  testthat::expect_equal(
+    sens_neg$elasticity,
+    c(100 / 70, -30 / 70),
+    tolerance = 1e-12
+  )
+
+  # data.table return from run_fn works cleanly with no selfref leakage.
+  dt_fn <- function(e) data.table::data.table(value = sum(e))
+  sens_dt <- whep::footprint_sensitivity(dt_fn, extensions = c(60, 40))
+  testthat::expect_equal(sens_dt$elasticity, c(0.6, 0.4), tolerance = 1e-12)
+  testthat::expect_null(attr(sens_dt, ".internal.selfref", exact = TRUE))
+})
+
+testthat::test_that("combine_cov satisfies quadrature invariants, data.table input, and error guards", {
+  a <- c(0.1, 0.3, 0.0, 0.5)
+  b <- c(0.2, 0.4, 0.0, 0.12)
+
+  # Symmetry, dominance over max component, triangle bound, and scaling.
+  ab <- whep::combine_cov(a, b)
+  testthat::expect_equal(ab, whep::combine_cov(b, a), tolerance = 1e-15)
+  testthat::expect_true(all(ab >= pmax(a, b)))
+  testthat::expect_true(all(ab <= a + b + 1e-15))
+  testthat::expect_equal(
+    whep::combine_cov(3 * a, 3 * b),
+    3 * ab,
+    tolerance = 1e-15
+  )
+
+  # Single scalar, tibble, data.table, 0-length, NA, and Inf propagation.
+  testthat::expect_equal(whep::combine_cov(0.3), 0.3)
+  testthat::expect_equal(
+    whep::combine_cov(tibble::tibble(x = a, y = b)),
+    ab,
+    tolerance = 1e-15
+  )
+  testthat::expect_equal(
+    whep::combine_cov(data.table::data.table(x = a, y = b)),
+    ab,
+    tolerance = 1e-15
+  )
+  testthat::expect_identical(
+    whep::combine_cov(numeric(0L), numeric(0L)),
+    numeric(0L)
+  )
+  testthat::expect_equal(
+    whep::combine_cov(c(0.3, NA_real_, Inf), c(0.4, 0.2, 0.1)),
+    c(0.5, NA_real_, Inf)
+  )
+
+  # Abort guards on invalid inputs.
+  testthat::expect_error(whep::combine_cov(), "non-negative")
+  testthat::expect_error(whep::combine_cov("a", "b"), "non-negative")
+  testthat::expect_error(whep::combine_cov(tibble::tibble()), "non-negative")
+  testthat::expect_error(
+    whep::combine_cov(tibble::tibble(a = c(0.1, -0.2), b = c(0.3, 0.4))),
+    "non-negative"
+  )
+})

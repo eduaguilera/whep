@@ -466,3 +466,443 @@ testthat::test_that("build_protein_score handles empty, partial AA, data.table, 
   )
   testthat::expect_identical(whep::whep_data_access(out_restr), "restricted")
 })
+
+testthat::test_that("protein score obeys bounds, scale invariance, ratio identities, and complementarity concavity", {
+  sup <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~protein_t,
+    2010L, "AUS-1901-2025", 1L,             52.0,
+    2010L, "AUS-1901-2025", 2L,             22.0,
+    2010L, "AUS-1901-2025", 3L,             11.9,
+    2010L, "ESP-1800-2025", 3L,             100.0
+  )
+  dig <- .ps_table6_digestibility()
+  aa <- .ps_table6_amino_acids()
+  pat <- .ps_pattern(45, 22, 23, 6.0)
+
+  base <- whep::build_protein_score(
+    data = list(
+      protein_supply = sup,
+      digestibility = dig,
+      amino_acids = aa,
+      pattern = pat
+    )
+  )
+
+  # Bounds and TRS 935 truncation identity on both deficient and rich diets.
+  testthat::expect_true(all(base$quality >= 0 & base$quality <= 1))
+  testthat::expect_true(all(base$quality <= base$digestibility + 1e-12))
+  testthat::expect_true(all(base$amino_acid_score >= 0))
+  testthat::expect_true(all(
+    base$protein_scored_share >= 0 & base$protein_scored_share <= 1
+  ))
+  testthat::expect_equal(
+    base$quality,
+    pmin(1, base$amino_acid_score) * base$digestibility,
+    tolerance = 1e-12
+  )
+
+  # Scale invariance in protein_t: multiplying supply by k > 0 changes nothing.
+  sup_k <- dplyr::mutate(sup, protein_t = .data$protein_t * 3.7)
+  out_k <- whep::build_protein_score(
+    data = list(
+      protein_supply = sup_k,
+      digestibility = dig,
+      amino_acids = aa,
+      pattern = pat
+    )
+  )
+  testthat::expect_equal(out_k$quality, base$quality, tolerance = 1e-12)
+  testthat::expect_equal(
+    out_k$amino_acid_score,
+    base$amino_acid_score,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    out_k$digestibility,
+    base$digestibility,
+    tolerance = 1e-12
+  )
+  testthat::expect_identical(
+    out_k$limiting_amino_acid,
+    base$limiting_amino_acid
+  )
+
+  # Reference-ratio scaling: scaling amino_acids by c scales AAS by c;
+  # scaling pattern by c scales AAS by 1/c.
+  c_fac <- 1.5
+  aa_c <- dplyr::mutate(aa, mg_per_g_protein = .data$mg_per_g_protein * c_fac)
+  pat_c <- dplyr::mutate(
+    pat,
+    mg_per_g_protein = .data$mg_per_g_protein * c_fac
+  )
+  out_aac <- whep::build_protein_score(
+    data = list(
+      protein_supply = sup,
+      digestibility = dig,
+      amino_acids = aa_c,
+      pattern = pat
+    )
+  )
+  out_patc <- whep::build_protein_score(
+    data = list(
+      protein_supply = sup,
+      digestibility = dig,
+      amino_acids = aa,
+      pattern = pat_c
+    )
+  )
+  testthat::expect_equal(
+    out_aac$amino_acid_score,
+    base$amino_acid_score * c_fac,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    out_patc$amino_acid_score,
+    base$amino_acid_score / c_fac,
+    tolerance = 1e-12
+  )
+
+  # Concavity / complementarity theorem: cereal (low lysine, high SAA) plus
+  # legume (high lysine, low SAA) yields strictly higher aggregate quality than
+  # the protein-weighted mean of single-item PDCAAS scores.
+  comp_dig <- tibble::tribble(
+    ~item_cbs_code, ~digestibility,
+    1L,             0.85,
+    2L,             0.85
+  )
+  comp_aa <- tibble::tribble(
+    ~item_cbs_code, ~amino_acid, ~mg_per_g_protein,
+    1L,             "lysine",    22.5,
+    1L,             "saa",       44.0,
+    2L,             "lysine",    90.0,
+    2L,             "saa",       11.0
+  )
+  comp_pat <- tibble::tribble(
+    ~amino_acid, ~mg_per_g_protein,
+    "lysine",    45,
+    "saa",       22
+  )
+  single_1 <- whep::build_protein_score(
+    data = list(
+      protein_supply = tibble::tibble(
+        year = 2010L,
+        polity_code = "ESP-1800-2025",
+        item_cbs_code = 1L,
+        protein_t = 50
+      ),
+      digestibility = comp_dig,
+      amino_acids = comp_aa,
+      pattern = comp_pat
+    )
+  )
+  single_2 <- whep::build_protein_score(
+    data = list(
+      protein_supply = tibble::tibble(
+        year = 2010L,
+        polity_code = "ESP-1800-2025",
+        item_cbs_code = 2L,
+        protein_t = 50
+      ),
+      digestibility = comp_dig,
+      amino_acids = comp_aa,
+      pattern = comp_pat
+    )
+  )
+  mix <- whep::build_protein_score(
+    data = list(
+      protein_supply = tibble::tibble(
+        year = 2010L,
+        polity_code = "ESP-1800-2025",
+        item_cbs_code = c(1L, 2L),
+        protein_t = c(50, 50)
+      ),
+      digestibility = comp_dig,
+      amino_acids = comp_aa,
+      pattern = comp_pat
+    )
+  )
+  # Each single item scores 0.5 * 0.85 = 0.425; the 50/50 mixture scores
+  # min(1, 56.25/45, 27.5/22) * 0.85 = 0.85.
+  testthat::expect_equal(single_1$quality, 0.425, tolerance = 1e-12)
+  testthat::expect_equal(single_2$quality, 0.425, tolerance = 1e-12)
+  testthat::expect_gt(mix$quality, 0.5 * (single_1$quality + single_2$quality))
+  testthat::expect_equal(mix$quality, 0.85, tolerance = 1e-12)
+})
+
+testthat::test_that("fast path and fallback pipeline agree on duplicates, NA rows, multi-year, and >25 AAs", {
+  sup <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~protein_t,
+    2010L, "AUS-1901-2025", 1L,             30.0,
+    2010L, "AUS-1901-2025", 1L,             22.0,
+    2010L, "AUS-1901-2025", 2L,             22.0,
+    2010L, "AUS-1901-2025", 3L,             11.9,
+    2010L, "AUS-1901-2025", 99L,            10.0,
+    2011L, "ESP-1800-2025", 1L,             40.0,
+    2011L, "ESP-1800-2025", 2L,             NA_real_
+  )
+  dig <- .ps_table6_digestibility()
+  aa <- .ps_table6_amino_acids()
+  pat <- .ps_pattern(45, 22, 23, 6.0)
+
+  fast <- whep:::.ps_score_combined(sup, dig, aa, pat)
+  dig_tbl <- whep:::.ps_digestible(sup, dig)
+  fallback <- dig_tbl |>
+    whep:::.ps_profile(aa) |>
+    whep:::.ps_score(pat) |>
+    dplyr::inner_join(
+      whep:::.ps_digestibility(dig_tbl),
+      by = c("year", "polity_code")
+    ) |>
+    dplyr::mutate(
+      quality = pmin(1, .data$amino_acid_score) * .data$digestibility,
+      method_quality = "amino_acid_score"
+    )
+  testthat::expect_identical(nrow(fast), nrow(fallback))
+  testthat::expect_identical(fast$year, fallback$year)
+  testthat::expect_identical(fast$polity_code, fallback$polity_code)
+  testthat::expect_identical(
+    fast$limiting_amino_acid,
+    fallback$limiting_amino_acid
+  )
+  testthat::expect_equal(
+    fast$amino_acid_score,
+    fallback$amino_acid_score,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    fast$digestibility,
+    fallback$digestibility,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    fast$protein_scored_share,
+    fallback$protein_scored_share,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(fast$quality, fallback$quality, tolerance = 1e-12)
+
+  # More than 25 amino acids exercises the fallback path (k_aa > 25L).
+  aa_names <- paste0("aa_", seq_len(26L))
+  aa_26 <- tibble::tibble(
+    item_cbs_code = 1L,
+    amino_acid = aa_names,
+    mg_per_g_protein = seq(10, 35)
+  )
+  pat_26 <- tibble::tibble(
+    amino_acid = aa_names,
+    mg_per_g_protein = rep(20, 26L)
+  )
+  sup_1 <- tibble::tibble(
+    year = 2010L,
+    polity_code = "AUS-1901-2025",
+    item_cbs_code = 1L,
+    protein_t = 50
+  )
+  testthat::expect_null(whep:::.ps_score_combined(sup_1, dig, aa_26, pat_26))
+  out_26 <- whep::build_protein_score(
+    data = list(
+      protein_supply = sup_1,
+      digestibility = dig,
+      amino_acids = aa_26,
+      pattern = pat_26
+    )
+  )
+  testthat::expect_identical(out_26$limiting_amino_acid, "aa_1")
+  testthat::expect_equal(out_26$amino_acid_score, 0.5, tolerance = 1e-12)
+  testthat::expect_equal(out_26$quality, 0.425, tolerance = 1e-12)
+})
+
+testthat::test_that("protein score handles empty/non-overlapping AA tables, long DT pattern, legacy DT supply, and aborts", {
+  sup <- tibble::tibble(
+    year = 2010L,
+    polity_code = "AUS-1901-2025",
+    item_cbs_code = 1L,
+    protein_t = 52
+  )
+  dig <- .ps_table6_digestibility()
+  aa <- .ps_table6_amino_acids()
+  pat <- .ps_pattern(45, 22, 23, 6.0)
+
+  # 0-row amino_acids, zero overlap with pattern, and 0-row long pattern
+  # each yield valid zero-row schemas with no .internal.selfref leakage.
+  for (case in list(
+    list(aa = aa[0L, ], pat = pat),
+    list(
+      aa = dplyr::mutate(aa, amino_acid = paste0("other_", .data$amino_acid)),
+      pat = pat
+    ),
+    list(aa = aa, pat = pat[0L, ])
+  )) {
+    out0 <- whep::build_protein_score(
+      data = list(
+        protein_supply = sup,
+        digestibility = dig,
+        amino_acids = case$aa,
+        pattern = case$pat
+      )
+    )
+    testthat::expect_identical(nrow(out0), 0L)
+    testthat::expect_true(all(
+      c(
+        "year",
+        "polity_code",
+        "amino_acid_score",
+        "limiting_amino_acid",
+        "digestibility",
+        "protein_scored_share",
+        "quality",
+        "method_quality"
+      ) %in%
+        names(out0)
+    ))
+    testthat::expect_null(attr(out0, ".internal.selfref", exact = TRUE))
+  }
+
+  # Extra amino acids absent from pattern are ignored cleanly.
+  aa_extra <- dplyr::bind_rows(
+    aa,
+    tibble::tibble(
+      item_cbs_code = 1L,
+      amino_acid = "histidine",
+      mg_per_g_protein = 1
+    )
+  )
+  ref_1 <- whep::build_protein_score(
+    data = list(
+      protein_supply = sup,
+      digestibility = dig,
+      amino_acids = aa,
+      pattern = pat
+    )
+  )
+  out_extra <- whep::build_protein_score(
+    data = list(
+      protein_supply = sup,
+      digestibility = dig,
+      amino_acids = aa_extra,
+      pattern = pat
+    )
+  )
+  testthat::expect_identical(out_extra, ref_1)
+
+  # Long data.table pattern and legacy area_code data.table supply work cleanly.
+  long_dt <- data.table::as.data.table(pat)
+  out_ldt <- whep::build_protein_score(
+    data = list(
+      protein_supply = sup,
+      digestibility = dig,
+      amino_acids = aa,
+      pattern = long_dt
+    )
+  )
+  testthat::expect_identical(out_ldt, ref_1)
+
+  dt_leg <- data.table::data.table(
+    year = 2010L,
+    area_code = 10L,
+    item_cbs_code = 1L,
+    protein_t = 52
+  )
+  snap_leg <- data.table::copy(dt_leg)
+  out_leg <- whep::build_protein_score(
+    data = list(
+      protein_supply = dt_leg,
+      digestibility = dig,
+      amino_acids = aa,
+      pattern = pat
+    )
+  )
+  testthat::expect_identical(dt_leg, snap_leg)
+  testthat::expect_equal(out_leg$quality, ref_1$quality, tolerance = 1e-12)
+
+  # Wide 0-row, wide 2-row, non-data-frame pattern, and missing column aborts.
+  wide0 <- tibble::tibble(
+    lysine_mg_g = numeric(),
+    saa_mg_g = numeric(),
+    threonine_mg_g = numeric(),
+    tryptophan_mg_g = numeric()
+  )
+  testthat::expect_error(
+    whep::build_protein_score(
+      data = list(
+        protein_supply = sup,
+        digestibility = dig,
+        amino_acids = aa,
+        pattern = wide0
+      )
+    ),
+    "one row"
+  )
+  testthat::expect_error(
+    whep::build_protein_score(
+      data = list(
+        protein_supply = sup,
+        digestibility = dig,
+        amino_acids = aa,
+        pattern = 123
+      )
+    ),
+    "reference pattern"
+  )
+  testthat::expect_error(
+    whep::build_protein_score(
+      data = list(
+        protein_supply = dplyr::select(sup, -"protein_t"),
+        digestibility = dig,
+        amino_acids = aa,
+        pattern = pat
+      )
+    ),
+    "protein_supply"
+  )
+})
+
+testthat::test_that("restricted provenance propagates from digestibility, amino_acids, and pattern on non-empty and empty outputs", {
+  sup <- tibble::tibble(
+    year = 2010L,
+    polity_code = "AUS-1901-2025",
+    item_cbs_code = 1L,
+    protein_t = 52
+  )
+  dig <- .ps_table6_digestibility()
+  aa <- .ps_table6_amino_acids()
+  pat <- .ps_pattern(45, 22, 23, 6.0)
+  r_tag <- tibble::tibble(data_access = "restricted")
+
+  out_dig <- whep::build_protein_score(
+    data = list(
+      protein_supply = sup,
+      digestibility = whep::whep_carry_access(dig, r_tag),
+      amino_acids = aa,
+      pattern = pat
+    )
+  )
+  out_aa <- whep::build_protein_score(
+    data = list(
+      protein_supply = sup,
+      digestibility = dig,
+      amino_acids = whep::whep_carry_access(aa, r_tag),
+      pattern = pat
+    )
+  )
+  out_pat <- whep::build_protein_score(
+    data = list(
+      protein_supply = sup,
+      digestibility = dig,
+      amino_acids = aa,
+      pattern = whep::whep_carry_access(pat, r_tag)
+    )
+  )
+  out_empty <- whep::build_protein_score(
+    data = list(
+      protein_supply = sup[0L, ],
+      digestibility = dig,
+      amino_acids = aa,
+      pattern = whep::whep_carry_access(pat, r_tag)
+    )
+  )
+  for (tbl in list(out_dig, out_aa, out_pat, out_empty)) {
+    testthat::expect_s3_class(tbl, "whep_restricted_tbl")
+    testthat::expect_identical(whep::whep_data_access(tbl), "restricted")
+  }
+})
