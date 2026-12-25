@@ -96,6 +96,33 @@ fill_linear <- function(
   max_jump = Inf,
   breaks = NULL
 ) {
+  if (is.data.frame(data) && nrow(data) > 0L) {
+    val_name <- rlang::as_name(rlang::enquo(value_col))
+    tm_name <- rlang::as_name(rlang::enquo(time_col))
+    break_cols <- if (is.character(breaks) && !anyNA(breaks)) {
+      breaks
+    } else {
+      character(0)
+    }
+    needed <- unique(c(.by, tm_name, val_name, break_cols))
+    if (all(needed %in% names(data)) && length(needed) < ncol(data)) {
+      return(.gfp_fill_linear_narrow(
+        data = data,
+        needed = needed,
+        val_name = val_name,
+        tm_name = tm_name,
+        interpolate = interpolate,
+        log_space = log_space,
+        fill_forward = fill_forward,
+        fill_backward = fill_backward,
+        value_smooth_window = value_smooth_window,
+        .by = .by,
+        max_gap = max_gap,
+        max_jump = max_jump,
+        breaks = breaks
+      ))
+    }
+  }
   .dt_to_tibble(.fill_linear_dt(
     data = data,
     value_col = {{ value_col }},
@@ -195,15 +222,7 @@ interp_vec <- function(x, y, xout, log_space = FALSE, rule = 1) {
       method = rep(NA_character_, length(xout))
     ))
   }
-
-  linear <- stats::approx(anchors$x, anchors$y, xout = xout, rule = rule)$y
-  method <- rep(NA_character_, length(linear))
-  method[!is.na(linear)] <- "linear"
-
-  if (!log_space) {
-    return(list(y = linear, method = method))
-  }
-  .interp_vec_apply_log(anchors, xout, linear, method)
+  .gfp_interp_vec_core(anchors$x, anchors$y, xout, log_space, as.integer(rule))
 }
 
 # Internal data.table core behind `fill_linear()`. Returns a `data.table` so
@@ -223,7 +242,8 @@ interp_vec <- function(x, y, xout, log_space = FALSE, rule = 1) {
   .copy = TRUE,
   max_gap = Inf,
   max_jump = Inf,
-  breaks = NULL
+  breaks = NULL,
+  .pre_sorted = FALSE
 ) {
   value_col_name <- rlang::as_name(rlang::enquo(value_col))
   time_col_name <- rlang::as_name(rlang::enquo(time_col))
@@ -269,28 +289,211 @@ interp_vec <- function(x, y, xout, log_space = FALSE, rule = 1) {
     return(dt_work)
   }
 
-  .warn_duplicate_times(dt_work, by_cols, time_col_name)
-
-  # No groups: single series, sorted by time first (see the helper).
   if (length(by_cols) == 0L) {
-    return(.fill_linear_ungrouped(dt_work, cols, opts, value_smooth_window))
+    if (!.pre_sorted) {
+      ord <- order(dt_work[[time_col_name]], method = "radix")
+      if (!identical(ord, seq_along(ord))) {
+        dt_work <- dt_work[ord]
+      }
+    }
+    if (.gfp_has_sorted_dup(NULL, dt_work[[time_col_name]])) {
+      .warn_duplicate_times(dt_work, by_cols, time_col_name)
+    }
+    return(.fill_linear_ungrouped(
+      dt_work,
+      cols,
+      opts,
+      value_smooth_window,
+      pre_sorted = TRUE
+    ))
   }
 
-  # Grouped path: fully vectorized using nafill + boundary correction.
-  # Avoids any per-group R expression evaluation (2M+ groups).
-  # ~3x faster than data.table by= with R body.
-  if (!is.null(value_smooth_window)) {
-    # Smoothing requires per-group evaluation; fall back to by= path.
+  if (!.pre_sorted) {
+    .ensure_sorted_by(dt_work, c(by_cols, time_col_name))
+  }
+  base_grp <- data.table::rleidv(dt_work, cols = by_cols)
+  has_dup <- .gfp_has_sorted_dup(base_grp, dt_work[[time_col_name]])
+  if (has_dup) {
+    .warn_duplicate_times(dt_work, by_cols, time_col_name)
+  }
+
+  if (!is.null(value_smooth_window) && has_dup) {
     return(.fill_linear_by_group(
       dt_work,
       cols,
       opts,
       value_smooth_window,
-      orig_names
+      orig_names,
+      pre_sorted = TRUE
     ))
   }
 
-  .fill_linear_grouped_fast(dt_work, cols, opts, orig_names)
+  .fill_linear_grouped_fast(
+    dt_work,
+    cols,
+    opts,
+    orig_names,
+    base_grp = base_grp,
+    value_smooth_window = value_smooth_window,
+    pre_sorted = TRUE
+  )
+}
+
+.gfp_fill_linear_narrow <- function(
+  data,
+  needed,
+  val_name,
+  tm_name,
+  interpolate,
+  log_space,
+  fill_forward,
+  fill_backward,
+  value_smooth_window,
+  .by,
+  max_gap,
+  max_jump,
+  breaks
+) {
+  sort_cols <- c(.by, tm_name)
+  already_sorted <- .is_sorted_by(data, sort_cols)
+  src_name <- paste0("source_", val_name)
+
+  if (already_sorted) {
+    work_dt <- unclass(data)[needed]
+    data.table::setDT(work_dt)
+    filled <- .fill_linear_dt(
+      data = work_dt,
+      value_col = !!rlang::sym(val_name),
+      time_col = !!rlang::sym(tm_name),
+      interpolate = interpolate,
+      log_space = log_space,
+      fill_forward = fill_forward,
+      fill_backward = fill_backward,
+      value_smooth_window = value_smooth_window,
+      .by = .by,
+      .copy = FALSE,
+      max_gap = max_gap,
+      max_jump = max_jump,
+      breaks = breaks,
+      .pre_sorted = TRUE
+    )
+    out <- .dt_to_tibble(data)
+    out[[val_name]] <- filled[[val_name]]
+    out[[src_name]] <- filled[[src_name]]
+    return(out)
+  }
+
+  work_dt <- data.table::as.data.table(unclass(data)[needed])
+  ord_col <- ".gfp_ord"
+  while (ord_col %in% needed) {
+    ord_col <- paste0(ord_col, "_")
+  }
+  data.table::set(work_dt, j = ord_col, value = seq_len(nrow(data)))
+  if (length(.by) > 0L) {
+    data.table::setkeyv(work_dt, sort_cols)
+  } else {
+    ord_u <- order(work_dt[[tm_name]], method = "radix")
+    work_dt <- work_dt[ord_u]
+  }
+  ord <- work_dt[[ord_col]]
+  data.table::set(work_dt, j = ord_col, value = NULL)
+
+  filled <- .fill_linear_dt(
+    data = work_dt,
+    value_col = !!rlang::sym(val_name),
+    time_col = !!rlang::sym(tm_name),
+    interpolate = interpolate,
+    log_space = log_space,
+    fill_forward = fill_forward,
+    fill_backward = fill_backward,
+    value_smooth_window = value_smooth_window,
+    .by = .by,
+    .copy = FALSE,
+    max_gap = max_gap,
+    max_jump = max_jump,
+    breaks = breaks,
+    .pre_sorted = TRUE
+  )
+
+  orig_names <- names(data)
+  out_list <- vector("list", length(orig_names))
+  names(out_list) <- orig_names
+  for (col in orig_names) {
+    if (col == val_name) {
+      out_list[[col]] <- filled[[val_name]]
+    } else if (col == src_name) {
+      out_list[[col]] <- filled[[src_name]]
+    } else if (col %in% needed) {
+      out_list[[col]] <- filled[[col]]
+    } else {
+      out_list[[col]] <- data[[col]][ord]
+    }
+  }
+  if (!src_name %in% orig_names) {
+    out_list[[src_name]] <- filled[[src_name]]
+  }
+  tibble::new_tibble(out_list, nrow = nrow(filled))
+}
+
+.gfp_has_sorted_dup <- function(grp, tm_raw) {
+  n <- length(tm_raw)
+  if (n <= 1L) {
+    return(FALSE)
+  }
+  t1 <- tm_raw[-n]
+  t2 <- tm_raw[-1L]
+  same_t <- (t1 == t2) | (is.na(t1) & is.na(t2))
+  same_t[is.na(same_t)] <- FALSE
+  if (is.null(grp)) {
+    return(any(same_t))
+  }
+  any(grp[-1L] == grp[-n] & same_t)
+}
+
+.gfp_smooth_centered_grp <- function(vals, window, grp) {
+  n <- length(vals)
+  if (n == 0L) {
+    return(as.double(vals))
+  }
+  w <- as.integer(window)
+  v <- as.double(vals)
+  if (w <= 1L) {
+    return(v)
+  }
+  if (any(is.infinite(v))) {
+    if (is.null(grp)) {
+      return(zoo::rollmean(v, k = w, fill = NA, align = "center"))
+    }
+    tmp <- data.table::setDT(list(.run_id = grp, cp = v))
+    return(tmp[,
+      list(zoo::rollmean(.SD[[1L]], k = w, fill = NA, align = "center")),
+      by = ".run_id",
+      .SDcols = "cp"
+    ][[2L]])
+  }
+  res <- data.table::frollmean(
+    v,
+    n = w,
+    align = "center",
+    na.rm = FALSE,
+    algo = "exact"
+  )
+  if (is.null(grp)) {
+    return(res)
+  }
+  left <- (w - 1L) %/% 2L
+  right <- (w - 1L) - left
+  if (left > 0L) {
+    l_idx <- seq_len(n) - left
+    bad_l <- l_idx < 1L | grp[pmax(1L, l_idx)] != grp
+    res[bad_l] <- NA_real_
+  }
+  if (right > 0L) {
+    r_idx <- seq_len(n) + right
+    bad_r <- r_idx > n | grp[pmin(n, r_idx)] != grp
+    res[bad_r] <- NA_real_
+  }
+  res
 }
 
 .warn_duplicate_times <- function(dt_work, by_cols, time_col_name) {
@@ -313,98 +516,117 @@ interp_vec <- function(x, y, xout, log_space = FALSE, rule = 1) {
   invisible(NULL)
 }
 
-.fill_linear_grouped_fast <- function(dt, cols, opts, orig_names) {
-  sort_cols <- c(cols$by, cols$time)
-  .ensure_sorted_by(dt, sort_cols)
-
-  val <- dt[[cols$value]]
-  tm <- as.numeric(dt[[cols$time]])
-  nn <- length(val)
-  is_na <- is.na(val)
-
-  # Group and regime boundaries via rleid on the by columns (+ breaks)
-  grp <- .compute_break_seg(
-    dt,
-    tm,
-    data.table::rleidv(dt, cols = cols$by),
-    opts$breaks
-  )
-
-  # Global nafill — crosses group/break boundaries (fixed below)
-  locf_raw <- data.table::nafill(val, "locf")
-  nocb_raw <- data.table::nafill(val, "nocb")
-
-  # Track which non-NA each fill came from via index-nafill
-  valid_idx <- data.table::fifelse(!is_na, seq_len(nn), NA_integer_)
-  locf_idx <- data.table::nafill(valid_idx, "locf")
-  nocb_idx <- data.table::nafill(valid_idx, "nocb")
-
-  # Discard fills that crossed a group or break boundary
-  locf_ok <- !is.na(locf_idx) & grp[locf_idx] == grp
-  nocb_ok <- !is.na(nocb_idx) & grp[nocb_idx] == grp
-
-  locf <- data.table::fifelse(locf_ok, locf_raw, NA_real_)
-  nocb <- data.table::fifelse(nocb_ok, nocb_raw, NA_real_)
-
-  tl <- NULL
-  tn <- NULL
-  if (opts$interpolate || is.finite(opts$max_gap)) {
-    time_valid <- data.table::fifelse(!is_na, tm, NA_real_)
-    tl <- data.table::fifelse(
-      locf_ok,
-      data.table::nafill(time_valid, "locf"),
-      NA_real_
-    )
-    tn <- data.table::fifelse(
-      nocb_ok,
-      data.table::nafill(time_valid, "nocb"),
-      NA_real_
-    )
+.fill_linear_grouped_fast <- function(
+  dt,
+  cols,
+  opts,
+  orig_names,
+  base_grp = NULL,
+  value_smooth_window = NULL,
+  pre_sorted = FALSE
+) {
+  if (!pre_sorted) {
+    .ensure_sorted_by(dt, c(cols$by, cols$time))
   }
 
+  val <- dt[[cols$value]]
+  nn <- length(val)
+  is_na <- is.na(val)
+  na_pos <- which(is_na)
+
+  if (length(na_pos) == 0L) {
+    data.table::set(dt, j = cols$source, value = rep("Original", nn))
+    data.table::setcolorder(dt, orig_names)
+    return(dt)
+  }
+
+  tm <- as.numeric(dt[[cols$time]])
+  if (is.null(base_grp)) {
+    base_grp <- data.table::rleidv(dt, cols = cols$by)
+  }
+  grp <- .compute_break_seg(dt, tm, base_grp, opts$breaks)
+
+  if (!is.null(value_smooth_window)) {
+    val <- as.double(val)
+    anchor_val <- .gfp_smooth_centered_grp(val, value_smooth_window, grp)
+    is_na_anchor <- is.na(anchor_val)
+  } else {
+    anchor_val <- val
+    is_na_anchor <- is_na
+  }
+
+  valid_idx <- seq_len(nn)
+  valid_idx[is_na_anchor] <- NA_integer_
+  locf_i <- data.table::nafill(valid_idx, "locf")[na_pos]
+  nocb_i <- data.table::nafill(valid_idx, "nocb")[na_pos]
+
+  grp_na <- grp[na_pos]
+  locf_ok <- !is.na(locf_i) & grp[locf_i] == grp_na
+  nocb_ok <- !is.na(nocb_i) & grp[nocb_i] == grp_na
+
   filled <- val
-  source <- data.table::fifelse(is_na, "Gap not filled", "Original")
+  source <- rep("Original", nn)
+  source[na_pos] <- "Gap not filled"
 
   if (opts$interpolate) {
     res_interp <- .fill_linear_fast_interp(
-      tm,
-      tl,
-      tn,
-      locf,
-      nocb,
-      is_na,
-      locf_ok,
-      nocb_ok,
-      opts
+      tm = tm,
+      anchor_val = anchor_val,
+      na_pos = na_pos,
+      locf_i = locf_i,
+      nocb_i = nocb_i,
+      locf_ok = locf_ok,
+      nocb_ok = nocb_ok,
+      opts = opts
     )
-    filled[res_interp$mask] <- res_interp$value[res_interp$mask]
-    source[res_interp$mask] <- res_interp$source[res_interp$mask]
+    if (length(res_interp$idx) > 0L) {
+      filled[res_interp$idx] <- res_interp$value
+      source[res_interp$idx] <- res_interp$source
+    }
   }
 
   if (opts$fill_backward) {
-    mask <- is_na & !locf_ok & nocb_ok
-    if (is.finite(opts$max_gap)) {
-      mask <- mask &
-        opts$max_gap > 0 &
-        !is.na(tn) &
-        !is.na(tm) &
-        (tn - tm) <= opts$max_gap
+    m_na <- !locf_ok & nocb_ok
+    if (any(m_na)) {
+      b_pos <- na_pos[m_na]
+      b_anc <- nocb_i[m_na]
+      if (is.finite(opts$max_gap)) {
+        tm_b <- tm[b_pos]
+        tn_b <- tm[b_anc]
+        keep_b <- opts$max_gap > 0 &
+          !is.na(tn_b) &
+          !is.na(tm_b) &
+          (tn_b - tm_b) <= opts$max_gap
+        b_pos <- b_pos[keep_b]
+        b_anc <- b_anc[keep_b]
+      }
+      if (length(b_pos) > 0L) {
+        filled[b_pos] <- anchor_val[b_anc]
+        source[b_pos] <- "First value carried backwards"
+      }
     }
-    filled[mask] <- nocb[mask]
-    source[mask] <- "First value carried backwards"
   }
 
   if (opts$fill_forward) {
-    mask <- is_na & locf_ok & !nocb_ok
-    if (is.finite(opts$max_gap)) {
-      mask <- mask &
-        opts$max_gap > 0 &
-        !is.na(tl) &
-        !is.na(tm) &
-        (tm - tl) <= opts$max_gap
+    m_na <- locf_ok & !nocb_ok
+    if (any(m_na)) {
+      f_pos <- na_pos[m_na]
+      f_anc <- locf_i[m_na]
+      if (is.finite(opts$max_gap)) {
+        tm_f <- tm[f_pos]
+        tl_f <- tm[f_anc]
+        keep_f <- opts$max_gap > 0 &
+          !is.na(tl_f) &
+          !is.na(tm_f) &
+          (tm_f - tl_f) <= opts$max_gap
+        f_pos <- f_pos[keep_f]
+        f_anc <- f_anc[keep_f]
+      }
+      if (length(f_pos) > 0L) {
+        filled[f_pos] <- anchor_val[f_anc]
+        source[f_pos] <- "Last value carried forward"
+      }
     }
-    filled[mask] <- locf[mask]
-    source[mask] <- "Last value carried forward"
   }
 
   data.table::set(dt, j = cols$value, value = filled)
@@ -415,48 +637,67 @@ interp_vec <- function(x, y, xout, log_space = FALSE, rule = 1) {
 
 .fill_linear_fast_interp <- function(
   tm,
-  tl,
-  tn,
-  locf,
-  nocb,
-  is_na,
+  anchor_val,
+  na_pos,
+  locf_i,
+  nocb_i,
   locf_ok,
   nocb_ok,
   opts
 ) {
-  denom <- tn - tl
-  frac <- data.table::fifelse(
-    !is.na(denom) & denom != 0,
-    (tm - tl) / denom,
-    NA_real_
-  )
-  interp <- locf + (nocb - locf) * frac
+  cand <- locf_ok & nocb_ok
+  if (!any(cand)) {
+    return(list(idx = integer(), value = numeric(), source = character()))
+  }
+  pos <- na_pos[cand]
+  li <- locf_i[cand]
+  ni <- nocb_i[cand]
+
+  tm_c <- tm[pos]
+  tl_c <- tm[li]
+  tn_c <- tm[ni]
+  v0_c <- anchor_val[li]
+  v1_c <- anchor_val[ni]
+
+  denom <- tn_c - tl_c
+  good_d <- !is.na(denom) & denom != 0
+  frac <- rep(NA_real_, length(pos))
+  if (any(good_d)) {
+    frac[good_d] <- (tm_c[good_d] - tl_c[good_d]) / denom[good_d]
+  }
+  interp <- v0_c + (v1_c - v0_c) * frac
   use_log <- NULL
   if (opts$log_space) {
-    interp_log <- .loglinear_interp(tm, tl, tn, locf, nocb)
+    interp_log <- .loglinear_interp(tm_c, tl_c, tn_c, v0_c, v1_c)
     use_log <- !is.na(interp_log)
-    interp <- data.table::fifelse(use_log, interp_log, interp)
+    if (any(use_log)) {
+      interp[use_log] <- interp_log[use_log]
+    }
   }
-  mask <- is_na & !is.na(interp) & locf_ok & nocb_ok
+
+  keep <- !is.na(interp)
   if (is.finite(opts$max_gap)) {
-    mask <- mask &
+    keep <- keep &
       opts$max_gap > 0 &
       !is.na(denom) &
       (denom - 1) <= opts$max_gap
   }
   if (is.finite(opts$max_jump)) {
-    mask <- mask & .jump_ratio(locf, nocb) <= opts$max_jump
+    keep <- keep & (.jump_ratio(v0_c, v1_c) <= opts$max_jump)
+  }
+  if (!any(keep)) {
+    return(list(idx = integer(), value = numeric(), source = character()))
   }
   src <- if (opts$log_space) {
     data.table::fifelse(
-      use_log,
+      use_log[keep],
       "Log-linear interpolation",
       "Linear interpolation"
     )
   } else {
-    rep("Linear interpolation", length(tm))
+    "Linear interpolation"
   }
-  list(mask = mask, value = interp, source = src)
+  list(idx = pos[keep], value = interp[keep], source = src)
 }
 
 .validate_max_gap <- function(max_gap, allow_null = FALSE) {
@@ -573,12 +814,19 @@ interp_vec <- function(x, y, xout, log_space = FALSE, rule = 1) {
   cols,
   opts,
   value_smooth_window,
-  orig_names
+  orig_names,
+  pre_sorted = FALSE
 ) {
   dt <- data
   by_cols <- cols$by
-  .ensure_sorted_by(dt, c(by_cols, cols$time))
-  .integer_to_double(dt, cols$value)
+  if (!pre_sorted) {
+    .ensure_sorted_by(dt, c(by_cols, cols$time))
+  }
+  data.table::set(
+    dt,
+    j = cols$value,
+    value = data.table::copy(as.double(dt[[cols$value]]))
+  )
 
   seg <- if (is.null(opts$breaks)) {
     NULL
@@ -627,18 +875,18 @@ interp_vec <- function(x, y, xout, log_space = FALSE, rule = 1) {
   dt
 }
 
-# Ungrouped `fill_linear()`: one single series. Carrying forward, carrying
-# backward and the centered moving average are all positional, so the rows are
-# put in time order first -- otherwise unsorted input (2020 first, say) carries
-# a late value into earlier years and averages non-adjacent times, and the
-# answer depends on the order the caller handed the rows over in (#171). Sorting
-# is what the grouped path already did through `setkeyv()`, so both paths now
-# return their rows in key order. `method = "radix"` matches its C-locale
-# ordering, so a character time column sorts the same way on either path.
-.fill_linear_ungrouped <- function(dt, cols, opts, value_smooth_window) {
-  ord <- order(dt[[cols$time]], method = "radix")
-  if (!identical(ord, seq_along(ord))) {
-    dt <- dt[ord]
+.fill_linear_ungrouped <- function(
+  dt,
+  cols,
+  opts,
+  value_smooth_window,
+  pre_sorted = FALSE
+) {
+  if (!pre_sorted) {
+    ord <- order(dt[[cols$time]], method = "radix")
+    if (!identical(ord, seq_along(ord))) {
+      dt <- dt[ord]
+    }
   }
   if (!is.null(opts$breaks)) {
     seg <- .compute_break_seg(
@@ -648,7 +896,11 @@ interp_vec <- function(x, y, xout, log_space = FALSE, rule = 1) {
       opts$breaks
     )
     if (length(seg) > 0L && seg[length(seg)] > 1L) {
-      .integer_to_double(dt, cols$value)
+      data.table::set(
+        dt,
+        j = cols$value,
+        value = data.table::copy(as.double(dt[[cols$value]]))
+      )
       dt[,
         c(cols$value, cols$source) := {
           vals <- .SD[[1L]]
@@ -667,9 +919,14 @@ interp_vec <- function(x, y, xout, log_space = FALSE, rule = 1) {
     }
   }
   orig_vals <- dt[[cols$value]]
+  smooth_vals <- if (is.null(value_smooth_window)) {
+    orig_vals
+  } else {
+    .gfp_smooth_centered_grp(orig_vals, value_smooth_window, NULL)
+  }
   res <- .fill_linear_vec(
     orig_vals,
-    .smooth_centered(orig_vals, value_smooth_window),
+    smooth_vals,
     dt[[cols$time]],
     opts
   )
@@ -728,34 +985,91 @@ interp_vec <- function(x, y, xout, log_space = FALSE, rule = 1) {
   if (n <= 1L) {
     return(TRUE)
   }
-  ties <- rep(TRUE, n - 1L)
-  for (col in cols) {
-    if (!any(ties)) {
-      return(TRUE)
+  k <- length(cols)
+  ties <- NULL
+  for (j in seq_len(k)) {
+    x <- data[[cols[[j]]]]
+    if (is.null(ties)) {
+      if (anyNA(x)) {
+        return(FALSE)
+      }
+      if (is.factor(x)) {
+        x <- as.integer(x)
+      }
+      if (is.numeric(x) || is.integer(x) || is.logical(x)) {
+        if (is.unsorted(x)) {
+          return(FALSE)
+        }
+        if (j == k) {
+          return(TRUE)
+        }
+        ties <- x[-1L] == x[-n]
+      } else if (is.character(x)) {
+        m <- min(n, 64L)
+        if (any(x[2L:m] < x[1L:(m - 1L)])) {
+          return(FALSE)
+        }
+        ties <- x[-1L] == x[-n]
+        diff_idx <- which(!ties)
+        if (
+          length(diff_idx) > 0L &&
+            any(x[diff_idx + 1L] < x[diff_idx])
+        ) {
+          return(FALSE)
+        }
+      } else {
+        prev <- x[-n]
+        curr <- x[-1L]
+        descending <- curr < prev
+        if (anyNA(descending) || any(descending)) {
+          return(FALSE)
+        }
+        ties <- curr == prev
+      }
+    } else {
+      if (!any(ties)) {
+        return(TRUE)
+      }
+      if (anyNA(x)) {
+        return(FALSE)
+      }
+      if (is.factor(x)) {
+        x <- as.integer(x)
+      }
+      if (is.numeric(x) || is.integer(x) || is.logical(x)) {
+        prev <- x[-n]
+        curr <- x[-1L]
+        if (any(ties & (curr < prev))) {
+          return(FALSE)
+        }
+        if (j < k) {
+          ties <- ties & (curr == prev)
+        }
+      } else if (is.character(x)) {
+        prev <- x[-n]
+        curr <- x[-1L]
+        neq <- ties & (curr != prev)
+        if (any(neq)) {
+          di <- which(neq)
+          if (any(curr[di] < prev[di])) {
+            return(FALSE)
+          }
+        }
+        if (j < k) {
+          ties <- ties & !neq
+        }
+      } else {
+        prev <- x[-n]
+        curr <- x[-1L]
+        descending <- ties & (curr < prev)
+        if (anyNA(descending) || any(descending)) {
+          return(FALSE)
+        }
+        if (j < k) {
+          ties <- ties & (curr == prev)
+        }
+      }
     }
-    x <- data[[col]]
-    # A missing value has no position in an order, so both comparisons below
-    # answer NA for it and the `na.rm` sweep would read that as "in order":
-    # `c(2, NA, 1)` came back sorted. Refuse to certify instead, and let the
-    # caller sort.
-    if (anyNA(x)) {
-      return(FALSE)
-    }
-    # `<` is not defined for a factor: it warns and answers NA everywhere,
-    # which the sweep below read as "in order", so interleaved factor groups
-    # were never sorted and every gap in them stayed unfilled (#1621).
-    # `setkeyv()` orders a factor by its integer codes, so compare those.
-    if (is.factor(x)) {
-      x <- as.integer(x)
-    }
-    prev <- x[-n]
-    curr <- x[-1L]
-    descending <- ties & (curr < prev)
-    # Any other type without an order answers NA too: do not certify it.
-    if (anyNA(descending) || any(descending)) {
-      return(FALSE)
-    }
-    ties <- ties & (curr == prev)
   }
   TRUE
 }
@@ -966,52 +1280,111 @@ interp_vec <- function(x, y, xout, log_space = FALSE, rule = 1) {
   x <- as.numeric(x)
   y <- as.numeric(y)
   keep <- is.finite(x) & !is.na(y)
-  x <- x[keep]
-  y <- y[keep]
-  ord <- order(x)
-  x <- x[ord]
-  y <- y[ord]
-  if (anyDuplicated(x) == 0L) {
+  if (!all(keep)) {
+    x <- x[keep]
+    y <- y[keep]
+  }
+  n_a <- length(x)
+  if (n_a < 2L) {
     return(list(x = x, y = y))
   }
-  tie_id <- cumsum(c(TRUE, diff(x) != 0))
+  if (is.unsorted(x)) {
+    ord <- order(x)
+    x <- x[ord]
+    y <- y[ord]
+  }
+  if (!any(x[-1L] == x[-n_a])) {
+    return(list(x = x, y = y))
+  }
+  tie_id <- cumsum(c(TRUE, x[-1L] != x[-n_a]))
   list(
     x = x[!duplicated(tie_id)],
     y = as.numeric(rowsum(y, tie_id, reorder = FALSE)) / tabulate(tie_id)
   )
 }
 
-# Replace the linear values of interp_vec() by their log-space counterparts
-# wherever the bracketing anchors allow it. The log-space math is
-# `.loglinear_interp()`, the same helper `fill_linear(log_space = TRUE)` uses,
-# so the two entry points cannot drift apart. Output positions outside the
-# anchor range keep whatever `rule` gave them.
-#
-# Positions that coincide with an anchor keep their linear value too, which
-# `stats::approx()` returns bit-exactly. Nothing needs interpolating there, and
-# rebuilding the value as `exp(log(v0))` would perturb it in the last bits
-# (`exp(log(3)) != 3`). `fill_linear(log_space = TRUE)` never hits this because
-# `.interp_series()` only writes into positions whose value is missing.
-.interp_vec_apply_log <- function(anchors, xout, linear, method) {
-  n_anchors <- length(anchors$x)
-  lower <- findInterval(xout, anchors$x)
-  inside <- !is.na(lower) &
-    lower >= 1L &
-    lower < n_anchors &
-    !xout %in% anchors$x
-  safe_lower <- pmin(pmax(lower, 1L), n_anchors - 1L)
-  safe_lower[is.na(safe_lower)] <- 1L
-  log_value <- .loglinear_interp(
-    xout,
-    anchors$x[safe_lower],
-    anchors$x[safe_lower + 1L],
-    anchors$y[safe_lower],
-    anchors$y[safe_lower + 1L]
-  )
-  use_log <- inside & !is.na(log_value)
-  linear[use_log] <- log_value[use_log]
-  method[use_log] <- "loglinear"
-  list(y = linear, method = method)
+.gfp_interp_vec_core <- function(ax, ay, xout, log_space, rule) {
+  n_a <- length(ax)
+  n_o <- length(xout)
+  out_y <- rep(NA_real_, n_o)
+  out_m <- rep(NA_character_, n_o)
+  if (n_o == 0L) {
+    return(list(y = out_y, method = out_m))
+  }
+  if (any(is.nan(xout))) {
+    out_y[is.nan(xout)] <- NaN
+  }
+
+  lo <- findInterval(xout, ax)
+  at_end <- !is.na(lo) & lo == n_a
+  if (any(at_end)) {
+    ei <- which(at_end)
+    if (rule == 2L) {
+      out_y[ei] <- ay[n_a]
+      out_m[ei] <- "linear"
+    } else {
+      exact_end <- xout[ei] == ax[n_a]
+      if (any(exact_end)) {
+        ex_i <- ei[exact_end]
+        out_y[ex_i] <- ay[n_a]
+        out_m[ex_i] <- "linear"
+      }
+    }
+  }
+  if (rule == 2L) {
+    at_left <- !is.na(lo) & lo == 0L
+    if (any(at_left)) {
+      out_y[at_left] <- ay[1L]
+      out_m[at_left] <- "linear"
+    }
+  }
+
+  inside <- !is.na(lo) & lo >= 1L & lo < n_a
+  if (any(inside)) {
+    idx <- which(inside)
+    li <- lo[idx]
+    is_anc <- xout[idx] == ax[li]
+    if (any(is_anc)) {
+      ai <- idx[is_anc]
+      out_y[ai] <- ay[li[is_anc]]
+      out_m[ai] <- "linear"
+    }
+    if (any(!is_anc)) {
+      mi <- idx[!is_anc]
+      mli <- li[!is_anc]
+      v0 <- ay[mli]
+      v1 <- ay[mli + 1L]
+      t0 <- ax[mli]
+      t1 <- ax[mli + 1L]
+      span <- t1 - t0
+      frac <- (xout[mi] - t0) / span
+      if (log_space) {
+        usable <- is.finite(v0) &
+          is.finite(v1) &
+          v0 > 0 &
+          v1 > 0 &
+          is.finite(span) &
+          span != 0
+        if (any(usable)) {
+          lv0 <- log(v0[usable])
+          out_y[mi[usable]] <- exp(lv0 + frac[usable] * (log(v1[usable]) - lv0))
+          out_m[mi[usable]] <- "loglinear"
+        }
+        if (any(!usable)) {
+          nu <- !usable
+          val_lin <- v0[nu] + (v1[nu] - v0[nu]) * frac[nu]
+          ni <- mi[nu]
+          out_y[ni] <- val_lin
+          out_m[ni[!is.na(val_lin)]] <- "linear"
+        }
+      } else {
+        val_lin <- v0 + (v1 - v0) * frac
+        out_y[mi] <- val_lin
+        out_m[mi[!is.na(val_lin)]] <- "linear"
+      }
+    }
+  }
+  list(y = out_y, method = out_m)
 }
 
 #' Fill gaps summing the previous value of a variable to the value of
@@ -1077,54 +1450,119 @@ fill_sum <- function(
   time_col_name <- rlang::as_name(rlang::enquo(time_col))
   change_col_name <- rlang::as_name(rlang::enquo(change_col))
   source_col_name <- paste0("source_", value_col_name)
-
-  dt <- data.table::as.data.table(data)
   sort_cols <- c(.by, time_col_name)
-  data.table::setorderv(dt, sort_cols)
 
-  by_cols <- .by
-
-  # Compute within groups (or globally if no groups)
-  val <- as.double(dt[[value_col_name]])
-  chg <- as.double(dt[[change_col_name]])
-
-  if (length(by_cols) > 0) {
-    # Grouped computation
-    data.table::set(dt, j = value_col_name, value = val)
-    dt[,
-      c(
-        value_col_name,
-        source_col_name
-      ) := {
-        v <- as.double(get(value_col_name))
-        ch <- as.double(get(change_col_name))
-        groups <- cumsum(!is.na(v))
-        prefilled <- data.table::fifelse(is.na(v), ch, v)
-        src <- data.table::fifelse(is.na(v), "Filled with sum", "Original")
-        filled <- stats::ave(prefilled, groups, FUN = cumsum)
-        if (!start_with_zero) {
-          filled <- data.table::fifelse(groups == 0L, NA_real_, filled)
-        }
-        src <- data.table::fifelse(is.na(filled), NA_character_, src)
-        list(filled, src)
-      },
-      by = by_cols
-    ]
-  } else {
-    # No grouping
-    groups <- cumsum(!is.na(val))
-    prefilled <- data.table::fifelse(is.na(val), chg, val)
-    src <- data.table::fifelse(is.na(val), "Filled with sum", "Original")
-    filled <- stats::ave(prefilled, groups, FUN = cumsum)
-    if (!start_with_zero) {
-      filled <- data.table::fifelse(groups == 0L, NA_real_, filled)
-    }
-    src <- data.table::fifelse(is.na(filled), NA_character_, src)
-    data.table::set(dt, j = value_col_name, value = filled)
-    data.table::set(dt, j = source_col_name, value = src)
+  need_sort <- nrow(data) > 1L && !.is_sorted_by(data, sort_cols)
+  if (need_sort) {
+    dt <- data.table::as.data.table(data)
+    data.table::setorderv(dt, sort_cols)
+    res <- .gfp_fill_sum_core(
+      dt,
+      value_col_name,
+      change_col_name,
+      start_with_zero,
+      .by
+    )
+    data.table::set(dt, j = value_col_name, value = res$value)
+    data.table::set(dt, j = source_col_name, value = res$source)
+    return(.dt_to_tibble(dt))
   }
 
-  tibble::as_tibble(dt)
+  res <- .gfp_fill_sum_core(
+    data,
+    value_col_name,
+    change_col_name,
+    start_with_zero,
+    .by
+  )
+  out <- .dt_to_tibble(data)
+  out[[value_col_name]] <- res$value
+  out[[source_col_name]] <- res$source
+  out
+}
+
+.gfp_fill_sum_core <- function(
+  data,
+  value_col_name,
+  change_col_name,
+  start_with_zero,
+  by_cols
+) {
+  val <- as.double(data[[value_col_name]])
+  chg <- as.double(data[[change_col_name]])
+  n <- length(val)
+  if (n == 0L) {
+    return(list(value = numeric(), source = character()))
+  }
+  is_na <- is.na(val)
+  filled <- val
+  src <- rep("Original", n)
+  if (!any(is_na)) {
+    return(list(value = filled, source = src))
+  }
+  src[is_na] <- "Filled with sum"
+
+  if (length(by_cols) > 0L) {
+    grp <- data.table::rleidv(data, cols = by_cols)
+    new_grp <- if (n == 1L) TRUE else c(TRUE, grp[-1L] != grp[-n])
+  } else {
+    new_grp <- c(TRUE, rep.int(FALSE, n - 1L))
+  }
+
+  na_idx <- which(is_na)
+  n_na <- length(na_idx)
+  run_start <- if (n_na == 1L) {
+    TRUE
+  } else {
+    c(TRUE, (na_idx[-1L] != na_idx[-n_na] + 1L) | new_grp[na_idx[-1L]])
+  }
+  run_id <- cumsum(run_start)
+  rs_pos <- which(run_start)
+  re_pos <- c(rs_pos[-1L] - 1L, n_na)
+  run_len <- re_pos - rs_pos + 1L
+  rs_row <- na_idx[rs_pos]
+  at_grp_start <- new_grp[rs_row]
+  keep_run <- start_with_zero | !at_grp_start
+
+  one_run <- keep_run & run_len == 1L
+  if (any(one_run)) {
+    r1 <- rs_row[one_run]
+    g1 <- at_grp_start[one_run]
+    if (any(g1)) {
+      filled[r1[g1]] <- chg[r1[g1]]
+    }
+    if (any(!g1)) {
+      r1p <- r1[!g1]
+      filled[r1p] <- val[r1p - 1L] + chg[r1p]
+    }
+  }
+
+  multi_run <- keep_run & run_len >= 2L
+  if (any(multi_run)) {
+    in_run <- logical(n)
+    in_run[na_idx[multi_run[run_id]]] <- TRUE
+    anc_rows <- rs_row[multi_run & !at_grp_start] - 1L
+    in_run[anc_rows] <- TRUE
+    sub_idx <- which(in_run)
+    sub_start <- logical(n)
+    sub_start[anc_rows] <- TRUE
+    if (start_with_zero) {
+      sub_start[rs_row[multi_run & at_grp_start]] <- TRUE
+    }
+    sub_seg <- cumsum(sub_start[sub_idx])
+    sub_is_na <- is_na[sub_idx]
+    sub_x <- data.table::fifelse(sub_is_na, chg[sub_idx], val[sub_idx])
+    tmp <- data.table::setDT(list(.run_id = sub_seg, cp = sub_x))
+    cs <- tmp[,
+      list(cumsum(.SD[[1L]])),
+      by = ".run_id",
+      .SDcols = "cp"
+    ][[2L]]
+    filled[sub_idx[sub_is_na]] <- cs[sub_is_na]
+  }
+
+  src[is.na(filled)] <- NA_character_
+  list(value = filled, source = src)
 }
 
 #' Fill gaps using growth rates from proxy variables
@@ -1248,7 +1686,8 @@ fill_proxy_growth <- function(
       .by
     )
     if (!is.null(needed) && length(needed) < ncol(data)) {
-      work_in <- data.table::as.data.table(unclass(data)[needed])
+      work_in <- unclass(data)[needed]
+      data.table::setDT(work_in)
       filled <- .fg_run_core(
         work_in,
         value_col_name,
@@ -1263,7 +1702,8 @@ fill_proxy_growth <- function(
         output_format,
         verbose,
         max_jump = max_jump,
-        .copy = FALSE
+        .copy = FALSE,
+        .shallow = TRUE
       )
       src_col <- paste0("source_", value_col_name)
       out <- .dt_to_tibble(data)
@@ -1331,7 +1771,8 @@ fill_proxy_growth <- function(
   output_format,
   verbose,
   max_jump = Inf,
-  .copy = TRUE
+  .copy = TRUE,
+  .shallow = FALSE
 ) {
   dt <- if (data.table::is.data.table(data)) {
     if (.copy) data.table::copy(data) else data
@@ -1354,15 +1795,38 @@ fill_proxy_growth <- function(
     max_jump
   )
 
+  data_work <- setup$data_work
+  by_cols <- .by %||% character(0)
+  sort_cols <- unique(c(by_cols, time_col_name))
+  needs_reorder <- nrow(data_work) > 1L && !.is_sorted_by(data_work, sort_cols)
+  if (needs_reorder) {
+    if (.shallow) {
+      data_work <- data.table::copy(data_work)
+    }
+    data.table::set(
+      data_work,
+      j = ".orig_order",
+      value = seq_len(nrow(data_work))
+    )
+    data.table::setorderv(data_work, sort_cols)
+  }
+  grp <- if (length(by_cols) > 0L && nrow(data_work) > 0L) {
+    data.table::rleidv(data_work, cols = by_cols)
+  } else {
+    NULL
+  }
+
   # 2. Calculate Growth Rates
   data_work <- .fg_compute_all_growth_rates(
-    setup$data_work,
+    data_work,
     proxy_col,
     value_col_name,
     .by,
     setup$inputs$proxy_smooth_window,
     time_col_name,
-    verbose
+    verbose,
+    pre_sorted = TRUE,
+    grp = grp
   )
 
   # 3. Apply Filling (Hierarchical)
@@ -1376,8 +1840,15 @@ fill_proxy_growth <- function(
     setup$inputs$max_jump,
     time_col_name,
     .by,
-    verbose
+    verbose,
+    pre_sorted = TRUE,
+    grp = grp
   )
+
+  if (needs_reorder) {
+    data.table::setorderv(data_work, ".orig_order")
+    data.table::set(data_work, j = ".orig_order", value = NULL)
+  }
 
   # 4. Finalize
   .fg_finalize_and_report(
@@ -1555,30 +2026,11 @@ fill_proxy_growth <- function(
   # Apply smoothing to value column if requested. Smoothed values are used for
   # interpolation anchors while original non-NA values are always preserved.
   data.table::set(dt, j = raw_col, value = dt[[value_col]])
-  data.table::set(dt, j = raw_numeric_col, value = orig_val_num)
   if (!is.null(value_smooth_window)) {
-    if (length(.by) > 0L) {
-      dt[,
-        .smooth_var := zoo::rollmean(
-          get(raw_numeric_col),
-          k = value_smooth_window,
-          fill = NA,
-          align = "center"
-        ),
-        by = .by
-      ]
-    } else {
-      dt[,
-        .smooth_var := zoo::rollmean(
-          get(raw_numeric_col),
-          k = value_smooth_window,
-          fill = NA,
-          align = "center"
-        )
-      ]
-    }
-    data.table::set(dt, j = raw_numeric_col, value = dt$.smooth_var)
-    data.table::set(dt, j = ".smooth_var", value = NULL)
+    smooth_v <- .gfp_fg_smooth_val(dt, orig_val_num, value_smooth_window, .by)
+    data.table::set(dt, j = raw_numeric_col, value = smooth_v)
+  } else {
+    data.table::set(dt, j = raw_numeric_col, value = orig_val_num)
   }
 
   raw_missing <- is.na(orig_val_num)
@@ -1607,6 +2059,29 @@ fill_proxy_growth <- function(
     original_value_numeric = orig_val_num,
     original_source = original_source
   )
+}
+
+.gfp_fg_smooth_val <- function(dt, vals, window, by_cols) {
+  n <- length(vals)
+  if (n == 0L || window <= 1L) {
+    return(as.double(vals))
+  }
+  if (length(by_cols) == 0L) {
+    return(.gfp_smooth_centered_grp(vals, window, NULL))
+  }
+  if (.is_sorted_by(dt, by_cols)) {
+    grp <- data.table::rleidv(dt, cols = by_cols)
+    return(.gfp_smooth_centered_grp(vals, window, grp))
+  }
+  tmp <- data.table::as.data.table(as.list(dt)[by_cols])
+  data.table::set(tmp, j = ".gfp_row", value = seq_len(n))
+  data.table::setorderv(tmp, by_cols)
+  ord <- tmp[[".gfp_row"]]
+  grp <- data.table::rleidv(tmp, cols = by_cols)
+  sm <- .gfp_smooth_centered_grp(vals[ord], window, grp)
+  out <- numeric(n)
+  out[ord] <- sm
+  out
 }
 
 .fg_finalize_and_report <- function(
@@ -1644,7 +2119,9 @@ fill_proxy_growth <- function(
   .by,
   smooth_window,
   time_col,
-  verbose
+  verbose,
+  pre_sorted = FALSE,
+  grp = NULL
 ) {
   for (i in seq_along(proxy_col)) {
     spec <- .parse_proxy_spec(
@@ -1654,7 +2131,6 @@ fill_proxy_growth <- function(
       .by,
       verbose
     )
-    # Calculate for this specific proxy
     data_work <- .fg_calc_single_spec(
       data_work,
       spec,
@@ -1662,7 +2138,9 @@ fill_proxy_growth <- function(
       smooth_window,
       .by,
       time_col,
-      verbose
+      verbose,
+      pre_sorted = pre_sorted,
+      grp = grp
     )
   }
   data_work
@@ -1675,7 +2153,9 @@ fill_proxy_growth <- function(
   smooth_window,
   .by,
   time_col,
-  verbose
+  verbose,
+  pre_sorted = FALSE,
+  grp = NULL
 ) {
   growth_col <- paste0("growth_", idx, "_", spec$spec_name)
   obs_col <- paste0("n_obs_", idx, "_", spec$spec_name)
@@ -1697,12 +2177,17 @@ fill_proxy_growth <- function(
   ) {
     series_vars <- .fg_series_vars(spec, .by, names(dt))
     sort_cols <- unique(c(series_vars, time_col))
-    if (.is_sorted_by(dt, sort_cols)) {
+    is_ord <- pre_sorted || .is_sorted_by(dt, sort_cols)
+    if (is_ord) {
       nn <- nrow(dt)
-      grp <- data.table::rleidv(dt, cols = series_vars)
+      g_use <- if (pre_sorted && !is.null(grp)) {
+        grp
+      } else {
+        data.table::rleidv(dt, cols = series_vars)
+      }
       yr_v <- as.numeric(dt[[time_col]])
-      same_g <- grp[-1L] == grp[-nn]
-      has_dup <- any(same_g & yr_v[-1L] == yr_v[-nn], na.rm = TRUE)
+      same_g <- if (nn <= 1L) logical(0) else g_use[-1L] == g_use[-nn]
+      has_dup <- nn > 1L && any(same_g & yr_v[-1L] == yr_v[-nn], na.rm = TRUE)
       if (!has_dup) {
         src_v <- .compute_ma_base_dt(
           dt,
@@ -1710,9 +2195,9 @@ fill_proxy_growth <- function(
           smooth_window,
           series_vars
         )
-        new_grp <- c(TRUE, !same_g)
-        lag_src <- c(NA_real_, src_v[-nn])
-        lag_yr <- c(NA_real_, yr_v[-nn])
+        new_grp <- if (nn == 1L) TRUE else c(TRUE, !same_g)
+        lag_src <- data.table::shift(src_v, 1L, fill = NA_real_)
+        lag_yr <- data.table::shift(yr_v, 1L, fill = NA_real_)
         lag_src[new_grp] <- NA_real_
         lag_yr[new_grp] <- NA_real_
         ind_g <- data.table::fifelse(
@@ -1731,14 +2216,37 @@ fill_proxy_growth <- function(
     }
   }
 
-  # 1. Prepare data with relevant columns
-  prep <- .fg_growth_prep(dt, spec, .by, time_col)
-  if (nrow(prep) == 0L) {
+  if (!spec$source_var %in% names(dt) || nrow(dt) == 0L) {
     return(.fg_add_empty_cols(dt, growth_col, obs_col))
   }
+  series_vars <- .fg_series_vars(spec, .by, names(dt))
+  by_cols <- .by %||% character(0)
+  extra_vars <- setdiff(series_vars, by_cols)
+  can_reuse <- pre_sorted &&
+    (length(extra_vars) == 0L || .gfp_fg_is_const_within(dt, grp, extra_vars))
 
-  # 2. Compute Individual Row Growth (with Smoothing)
-  prep <- .fg_growth_calc_individual(prep, spec, smooth_window, .by, time_col)
+  if (can_reuse) {
+    prep <- .fg_growth_calc_individual(
+      dt,
+      spec,
+      smooth_window,
+      .by,
+      time_col,
+      grp = grp
+    )
+  } else {
+    prep <- .fg_growth_prep(dt, spec, .by, time_col)
+    if (nrow(prep) == 0L) {
+      return(.fg_add_empty_cols(dt, growth_col, obs_col))
+    }
+    prep <- .fg_growth_calc_individual(
+      prep,
+      spec,
+      smooth_window,
+      .by,
+      time_col
+    )
+  }
 
   # 3. Aggregate to Groups
   summary_dt <- .fg_growth_aggregate(
@@ -1749,19 +2257,60 @@ fill_proxy_growth <- function(
     time_col
   )
 
-  # 4. Join back (stay in data.table)
   join_keys <- c(time_col, spec$present_group_vars)
   if (length(spec$present_group_vars) == 0L) {
     join_keys <- time_col
   }
+  .gfp_fg_attach_summary(dt, summary_dt, join_keys, growth_col, obs_col)
+}
 
-  merge(
-    dt,
-    summary_dt,
-    by = join_keys,
-    all.x = TRUE,
-    sort = FALSE
-  )
+.gfp_fg_is_const_within <- function(dt, grp, extra_vars) {
+  if (is.null(grp)) {
+    return(FALSE)
+  }
+  n <- length(grp)
+  if (n <= 1L) {
+    return(TRUE)
+  }
+  same_g <- grp[-1L] == grp[-n]
+  for (col in extra_vars) {
+    x <- dt[[col]]
+    x1 <- x[-n]
+    x2 <- x[-1L]
+    same_x <- (x1 == x2) | (is.na(x1) & is.na(x2))
+    same_x[is.na(same_x)] <- FALSE
+    if (any(same_g & !same_x)) {
+      return(FALSE)
+    }
+  }
+  TRUE
+}
+
+.gfp_fg_attach_summary <- function(
+  dt,
+  summary_dt,
+  join_keys,
+  growth_col,
+  obs_col
+) {
+  if (nrow(summary_dt) == 0L) {
+    n <- nrow(dt)
+    data.table::set(dt, j = growth_col, value = rep(NA_real_, n))
+    data.table::set(dt, j = obs_col, value = rep(NA_integer_, n))
+    data.table::setcolorder(dt, join_keys)
+    return(dt)
+  }
+  if (length(join_keys) == 1L) {
+    m <- match(dt[[join_keys]], summary_dt[[join_keys]])
+  } else {
+    keys_dt <- as.list(dt)[join_keys]
+    data.table::setDT(keys_dt)
+    m <- summary_dt[keys_dt, on = join_keys, which = TRUE]
+  }
+  data.table::set(dt, j = growth_col, value = summary_dt[[growth_col]][m])
+  data.table::set(dt, j = obs_col, value = summary_dt[[obs_col]][m])
+  data.table::setcolorder(dt, join_keys)
+  dt
 }
 
 # The columns that identify one individual proxy series: the caller's `.by`
@@ -1796,7 +2345,14 @@ fill_proxy_growth <- function(
   dt
 }
 
-.fg_growth_calc_individual <- function(data, spec, window, .by, time_col) {
+.fg_growth_calc_individual <- function(
+  data,
+  spec,
+  window,
+  .by,
+  time_col,
+  grp = NULL
+) {
   # Smooth and lag within the individual series, not within the coarser
   # aggregation group (#608).
   series_vars <- .fg_series_vars(spec, .by, names(data))
@@ -1808,40 +2364,50 @@ fill_proxy_growth <- function(
     data.table::as.data.table(data)
   }
   nn <- nrow(dt)
+  agg_keys <- unique(c(time_col, spec$present_group_vars))
   if (nn == 0L) {
-    data.table::set(dt, j = "ind_growth", value = numeric())
-    return(dt)
+    out <- data.table::as.data.table(as.list(dt)[agg_keys])
+    data.table::set(out, j = "ind_growth", value = numeric())
+    if (!is.null(spec$weight_col)) {
+      data.table::set(out, j = "lag_weight", value = numeric())
+    }
+    return(out)
   }
 
   src_v <- .compute_ma_base_dt(dt, spec$source_var, window, by_vars)
   yr_v <- as.numeric(dt[[time_col]])
-  lag_src <- c(NA_real_, src_v[-nn])
-  lag_yr <- c(NA_real_, yr_v[-nn])
+  lag_src <- data.table::shift(src_v, 1L, fill = NA_real_)
+  lag_yr <- data.table::shift(yr_v, 1L, fill = NA_real_)
   if (length(by_vars) > 0L) {
-    grp <- data.table::rleidv(dt, cols = by_vars)
-    new_grp <- c(TRUE, grp[-1L] != grp[-nn])
+    g_use <- if (!is.null(grp)) {
+      grp
+    } else {
+      data.table::rleidv(dt, cols = by_vars)
+    }
+    new_grp <- if (nn == 1L) TRUE else c(TRUE, g_use[-1L] != g_use[-nn])
     lag_src[new_grp] <- NA_real_
     lag_yr[new_grp] <- NA_real_
   } else {
     new_grp <- NULL
   }
+
+  ok <- !is.na(lag_src) & !is.na(src_v) & lag_src > 0 & (yr_v == lag_yr + 1)
+  keep_idx <- which(ok)
+  ind_g_keep <- (src_v[keep_idx] - lag_src[keep_idx]) / lag_src[keep_idx]
+  if (anyNA(ind_g_keep)) {
+    keep_ok <- !is.na(ind_g_keep)
+    keep_idx <- keep_idx[keep_ok]
+    ind_g_keep <- ind_g_keep[keep_ok]
+  }
+  out_list <- lapply(agg_keys, function(k) dt[[k]][keep_idx])
+  names(out_list) <- agg_keys
+  out_list[["ind_growth"]] <- ind_g_keep
   if (!is.null(spec$weight_col)) {
     w_v <- as.numeric(dt[[spec$weight_col]])
-    lag_w <- c(NA_real_, w_v[-nn])
-    if (!is.null(new_grp)) {
-      lag_w[new_grp] <- NA_real_
-    }
-    data.table::set(dt, j = "lag_weight", value = lag_w)
+    out_list[["lag_weight"]] <- w_v[keep_idx - 1L]
   }
-  ind_g <- data.table::fifelse(
-    yr_v == lag_yr + 1 & !is.na(src_v) & !is.na(lag_src) & lag_src > 0,
-    (src_v - lag_src) / lag_src,
-    NA_real_
-  )
-  keep <- !is.na(ind_g)
-  out <- dt[keep]
-  data.table::set(out, j = "ind_growth", value = ind_g[keep])
-  out
+  data.table::setDT(out_list)
+  out_list
 }
 
 .fg_growth_aggregate <- function(
@@ -1867,13 +2433,46 @@ fill_proxy_growth <- function(
     data.table::as.data.table(data)
   }
 
-  result <- if (has_w) {
-    dt[, .fg_weighted_growth(ind_growth, lag_weight), by = by_vars]
-  } else {
-    dt[, .(g_val = mean(ind_growth), o_val = .N), by = by_vars]
+  if (has_w) {
+    return(.gfp_fg_agg_weighted(dt, by_vars, growth_col, obs_col))
   }
+  result <- dt[, .(g_val = mean(ind_growth), o_val = .N), by = by_vars]
   data.table::setnames(result, c("g_val", "o_val"), c(growth_col, obs_col))
   result
+}
+
+.gfp_fg_agg_weighted <- function(dt, by_vars, growth_col, obs_col) {
+  n <- nrow(dt)
+  if (n == 0L) {
+    out <- dt[, by_vars, with = FALSE]
+    data.table::set(out, j = growth_col, value = numeric())
+    data.table::set(out, j = obs_col, value = integer())
+    return(out)
+  }
+  g <- dt[["ind_growth"]]
+  w <- dt[["lag_weight"]]
+  usable <- !is.na(w) & is.finite(w) & w > 0
+  work <- as.list(dt)[by_vars]
+  work[[".gfp_gw"]] <- data.table::fifelse(usable, g * w, 0)
+  work[[".gfp_wu"]] <- data.table::fifelse(usable, w, 0)
+  work[[".gfp_nu"]] <- as.double(usable)
+  work[[".gfp_g"]] <- g
+  work[[".gfp_na"]] <- rep.int(1, n)
+  data.table::setDT(work)
+  sum_cols <- c(".gfp_gw", ".gfp_wu", ".gfp_nu", ".gfp_g", ".gfp_na")
+  agg <- work[, lapply(.SD, sum), by = by_vars, .SDcols = sum_cols]
+  nu <- agg[[".gfp_nu"]]
+  has_u <- nu > 0
+  g_val <- data.table::fifelse(
+    has_u,
+    agg[[".gfp_gw"]] / agg[[".gfp_wu"]],
+    agg[[".gfp_g"]] / agg[[".gfp_na"]]
+  )
+  o_val <- as.integer(data.table::fifelse(has_u, nu, agg[[".gfp_na"]]))
+  data.table::set(agg, j = sum_cols, value = NULL)
+  data.table::set(agg, j = growth_col, value = g_val)
+  data.table::set(agg, j = obs_col, value = o_val)
+  agg
 }
 
 # Weighted mean growth rate for one (time, group) cell, and the number of rows
@@ -1913,7 +2512,9 @@ fill_proxy_growth <- function(
   max_jump,
   time_col,
   .by,
-  verbose
+  verbose,
+  pre_sorted = FALSE,
+  grp = NULL
 ) {
   if (verbose) {
     cli::cli_inform("Step 2: Applying hierarchical filling...")
@@ -1926,16 +2527,14 @@ fill_proxy_growth <- function(
 
   # Save original order only when sorting is actually needed
   sort_cols <- unique(c(by_cols, time_col))
-  needs_reorder <- !.is_sorted_by(dt, sort_cols)
+  needs_reorder <- !pre_sorted && !.is_sorted_by(dt, sort_cols)
   if (needs_reorder) {
     data.table::set(dt, j = ".orig_order", value = seq_len(nrow(dt)))
     data.table::setorderv(dt, sort_cols)
   }
 
-  grp <- if (length(by_cols) > 0L && nrow(dt) > 0L) {
-    data.table::rleidv(dt, cols = by_cols)
-  } else {
-    NULL
+  if (is.null(grp) && length(by_cols) > 0L && nrow(dt) > 0L) {
+    grp <- data.table::rleidv(dt, cols = by_cols)
   }
 
   # Compute run structure and calendar-year span from raw_missing (static)
@@ -1947,6 +2546,9 @@ fill_proxy_growth <- function(
     max_gap_lin > 0 &
     dt$.run_span <= max_gap_lin
   large_internal <- dt$.run_internal & !small_internal
+  dir_ok <- gap_ok & dt$.run_is_na & !large_internal
+  lin_ok <- gap_ok & dt$.run_is_na & small_internal
+  geo_ok <- gap_ok & dt$.run_is_na & large_internal
 
   for (i in seq_along(proxy_cols)) {
     if (!anyNA(dt[[value_col]])) {
@@ -1960,9 +2562,6 @@ fill_proxy_growth <- function(
     if (verbose) {
       cli::cli_inform("  Applying proxy level {i}: {proxy_cols[i]}")
     }
-
-    # Direction fill: skip internal runs exceeding max_gap_lin
-    dir_ok <- gap_ok & dt$.run_is_na & !large_internal
 
     dt <- .fg_fill_forward_vec(
       dt,
@@ -1987,20 +2586,19 @@ fill_proxy_growth <- function(
       max_jump = max_jump
     )
 
-    # Bridge linear: internal, small gaps (calendar years <= max_gap_lin)
-    lin_ok <- gap_ok & dt$.run_is_na & small_internal
-    dt <- .fg_fill_bridge_linear_vec(
-      dt,
-      value_col,
-      cols$source,
-      time_col,
-      lin_ok,
-      by_cols,
-      grp = grp
-    )
+    if (i == 1L) {
+      dt <- .fg_fill_bridge_linear_vec(
+        dt,
+        value_col,
+        cols$source,
+        time_col,
+        lin_ok,
+        by_cols,
+        grp = grp
+      )
+    }
 
     # Bridge geometric: internal, larger gaps (calendar years > max_gap_lin)
-    geo_ok <- gap_ok & dt$.run_is_na & large_internal
     dt <- .fg_fill_bridge_geo_vec(
       dt,
       value_col,
@@ -2143,63 +2741,57 @@ fill_proxy_growth <- function(
   growth <- dt[[g_col]]
   mets <- dt[[met_col]]
 
-  target <- is.na(vals) & eligible
-  if (!any(target)) {
+  na_vals <- is.na(vals)
+  t_idx <- which(na_vals & eligible)
+  n_t <- length(t_idx)
+  if (n_t == 0L) {
     return(dt)
   }
 
-  is_missing <- !is.na(mets) & mets == "missing"
-
-  # Forward anchor: last non-NA value within group (vectorized LOCF)
-  locf_raw <- data.table::nafill(vals, "locf")
+  nn <- length(vals)
+  valid_idx <- seq_len(nn)
+  valid_idx[na_vals] <- NA_integer_
+  locf_i <- data.table::nafill(valid_idx, "locf")[t_idx]
   if (length(by_cols) > 0L) {
-    nn <- length(vals)
     if (is.null(grp)) {
       grp <- data.table::rleidv(dt, cols = by_cols)
     }
-    valid_idx <- data.table::fifelse(
-      !is.na(vals),
-      seq_len(nn),
-      NA_integer_
-    )
-    locf_idx <- data.table::nafill(valid_idx, "locf")
-    locf_ok <- !is.na(locf_idx) & grp[locf_idx] == grp
-    anchor <- data.table::fifelse(locf_ok, locf_raw, NA_real_)
+    locf_ok <- !is.na(locf_i) & grp[locf_i] == grp[t_idx]
   } else {
-    anchor <- locf_raw
+    locf_ok <- !is.na(locf_i)
   }
+  anchor_t <- rep(NA_real_, n_t)
+  anchor_t[locf_ok] <- vals[locf_i[locf_ok]]
 
-  # Segments: consecutive target positions, respecting run boundaries
-  n_v <- length(target)
-  seg_change <- if (n_v <= 1L) {
-    rep.int(TRUE, n_v)
+  run_t <- dt$.run_id[t_idx]
+  seg_change_t <- if (n_t == 1L) {
+    TRUE
   } else {
-    c(
-      TRUE,
-      target[-1L] != target[-n_v] | dt$.run_id[-1L] != dt$.run_id[-n_v]
-    )
+    c(TRUE, (t_idx[-1L] != t_idx[-n_t] + 1L) | (run_t[-1L] != run_t[-n_t]))
   }
-  seg_id <- cumsum(seg_change)
+  seg_t <- cumsum(seg_change_t)
 
-  # Growth factor and cumulative product only over target rows
-  g_factor <- data.table::fifelse(is.na(growth), NA_real_, 1 + growth)
-  filled <- rep(NA_real_, length(vals))
-  t_idx <- which(target)
-  filled[t_idx] <- .seg_cumprod(g_factor[t_idx], seg_id[t_idx]) * anchor[t_idx]
+  g_factor_t <- 1 + growth[t_idx]
+  filled_t <- .seg_cumprod(g_factor_t, seg_t) * anchor_t
 
-  # Validity: anchor > 0, result finite, optional single-step max_jump
-  valid <- target &
-    !is.na(anchor) &
-    anchor > 0 &
-    !is.na(filled) &
-    is.finite(filled)
+  valid_t <- !is.na(anchor_t) &
+    anchor_t > 0 &
+    !is.na(filled_t) &
+    is.finite(filled_t)
   if (is.finite(max_jump)) {
-    valid <- valid & .jump_ratio(1, g_factor) <= max_jump
+    valid_t <- valid_t & (.jump_ratio(1, g_factor_t) <= max_jump)
   }
-  valid <- as.logical(.seg_cummin(as.numeric(valid), seg_id)) & target
+  valid_t <- as.logical(.seg_cummin(as.numeric(valid_t), seg_t))
 
-  vals[valid] <- filled[valid]
-  mets[valid & is_missing] <- m_name
+  if (any(valid_t)) {
+    ok_idx <- t_idx[valid_t]
+    vals[ok_idx] <- filled_t[valid_t]
+    m_ok <- mets[ok_idx]
+    upd <- !is.na(m_ok) & m_ok == "missing"
+    if (any(upd)) {
+      mets[ok_idx[upd]] <- m_name
+    }
+  }
 
   data.table::set(dt, j = val_col, value = vals)
   data.table::set(dt, j = met_col, value = mets)
@@ -2221,67 +2813,64 @@ fill_proxy_growth <- function(
   growth <- dt[[g_col]]
   mets <- dt[[met_col]]
 
-  target <- is.na(vals) & eligible
-  if (!any(target)) {
+  na_vals <- is.na(vals)
+  t_idx <- which(na_vals & eligible)
+  n_t <- length(t_idx)
+  if (n_t == 0L) {
     return(dt)
   }
 
-  is_missing <- !is.na(mets) & mets == "missing"
-
-  # Backward anchor: next non-NA value within group (vectorized NOCB)
-  nocb_raw <- data.table::nafill(vals, "nocb")
   nn <- length(vals)
+  valid_idx <- seq_len(nn)
+  valid_idx[na_vals] <- NA_integer_
+  nocb_i <- data.table::nafill(valid_idx, "nocb")[t_idx]
+  next_i <- t_idx + 1L
+  has_next <- next_i <= nn
   if (length(by_cols) > 0L) {
     if (is.null(grp)) {
       grp <- data.table::rleidv(dt, cols = by_cols)
     }
-    valid_idx <- data.table::fifelse(
-      !is.na(vals),
-      seq_len(nn),
-      NA_integer_
-    )
-    nocb_idx <- data.table::nafill(valid_idx, "nocb")
-    nocb_ok <- !is.na(nocb_idx) & grp[nocb_idx] == grp
-    anchor <- data.table::fifelse(nocb_ok, nocb_raw, NA_real_)
-    # Shift growth forward within groups
-    g_shifted <- c(growth[-1L], NA_real_)
-    # Last element of each group has no successor
-    last_of_grp <- c(diff(grp) != 0L, TRUE)
-    g_shifted[last_of_grp] <- NA_real_
+    grp_t <- grp[t_idx]
+    nocb_ok <- !is.na(nocb_i) & grp[nocb_i] == grp_t
+    if (any(has_next)) {
+      has_next[has_next] <- grp[next_i[has_next]] == grp_t[has_next]
+    }
   } else {
-    anchor <- nocb_raw
-    g_shifted <- c(growth[-1L], NA_real_)
+    nocb_ok <- !is.na(nocb_i)
+  }
+  anchor_t <- rep(NA_real_, n_t)
+  anchor_t[nocb_ok] <- vals[nocb_i[nocb_ok]]
+  g_shifted_t <- rep(NA_real_, n_t)
+  if (any(has_next)) {
+    g_shifted_t[has_next] <- growth[next_i[has_next]]
   }
 
-  # Segments: consecutive target positions, respecting run boundaries
-  n_v <- length(target)
-  seg_change <- if (n_v <= 1L) {
-    rep.int(TRUE, n_v)
+  run_t <- dt$.run_id[t_idx]
+  seg_change_t <- if (n_t == 1L) {
+    TRUE
   } else {
-    c(
-      TRUE,
-      target[-1L] != target[-n_v] | dt$.run_id[-1L] != dt$.run_id[-n_v]
-    )
+    c(TRUE, (t_idx[-1L] != t_idx[-n_t] + 1L) | (run_t[-1L] != run_t[-n_t]))
   }
-  seg_id <- cumsum(seg_change)
+  seg_t <- cumsum(seg_change_t)
 
-  # Reverse cumprod only over target rows
-  g_factor <- data.table::fifelse(is.na(g_shifted), NA_real_, 1 + g_shifted)
-  filled <- rep(NA_real_, length(vals))
-  t_idx <- which(target)
-  filled[t_idx] <- anchor[t_idx] /
-    .seg_rev_cumprod(g_factor[t_idx], seg_id[t_idx])
+  g_factor_t <- 1 + g_shifted_t
+  filled_t <- anchor_t / .seg_rev_cumprod(g_factor_t, seg_t)
 
-  # Validity: result must be finite and > 0, optional single-step max_jump
-  valid <- target & !is.na(filled) & is.finite(filled) & filled > 0
+  valid_t <- !is.na(filled_t) & is.finite(filled_t) & filled_t > 0
   if (is.finite(max_jump)) {
-    valid <- valid & .jump_ratio(1, g_factor) <= max_jump
+    valid_t <- valid_t & (.jump_ratio(1, g_factor_t) <= max_jump)
   }
-  valid <- as.logical(.seg_rev_cummin(as.numeric(valid), seg_id)) &
-    target
+  valid_t <- as.logical(.seg_rev_cummin(as.numeric(valid_t), seg_t))
 
-  vals[valid] <- filled[valid]
-  mets[valid & is_missing] <- m_name
+  if (any(valid_t)) {
+    ok_idx <- t_idx[valid_t]
+    vals[ok_idx] <- filled_t[valid_t]
+    m_ok <- mets[ok_idx]
+    upd <- !is.na(m_ok) & m_ok == "missing"
+    if (any(upd)) {
+      mets[ok_idx[upd]] <- m_name
+    }
+  }
 
   data.table::set(dt, j = val_col, value = vals)
   data.table::set(dt, j = met_col, value = mets)
@@ -2345,6 +2934,89 @@ fill_proxy_growth <- function(
   .seg_cummin(x[rev_idx], seg_id[rev_idx])[rev_idx]
 }
 
+.gfp_fg_bridge_runs <- function(dt, e_idx, n, by_cols, grp) {
+  ne <- length(e_idx)
+  e_run <- dt$.run_id[e_idx]
+  rs_pos <- if (ne == 1L) {
+    1L
+  } else {
+    c(1L, which(e_run[-1L] != e_run[-ne]) + 1L)
+  }
+  re_pos <- c(rs_pos[-1L] - 1L, ne)
+  rlen <- re_pos - rs_pos + 1L
+  run_idx <- rep.int(seq_along(rs_pos), rlen)
+  r_start_row <- e_idx[rs_pos]
+  r_end_row <- e_idx[re_pos]
+
+  has_left <- r_start_row > 1L
+  has_right <- r_end_row < n
+  if (length(by_cols) > 0L) {
+    if (is.null(grp)) {
+      grp <- data.table::rleidv(dt, cols = by_cols)
+    }
+    if (any(has_left)) {
+      sl <- r_start_row[has_left]
+      has_left[has_left] <- grp[sl - 1L] == grp[sl]
+    }
+    if (any(has_right)) {
+      sr <- r_end_row[has_right]
+      has_right[has_right] <- grp[sr + 1L] == grp[sr]
+    }
+  }
+  list(
+    rs_pos = rs_pos,
+    re_pos = re_pos,
+    rlen = rlen,
+    run_idx = run_idx,
+    r_start_row = r_start_row,
+    r_end_row = r_end_row,
+    has_left = has_left,
+    has_right = has_right,
+    nr = length(rs_pos)
+  )
+}
+
+.gfp_fg_coalesce_growth <- function(dt, level, specs, idx, need_src = TRUE) {
+  val <- dt[[paste0("growth_", level, "_", specs[[level]])]][idx]
+  src <- if (need_src) rep(specs[[level]], length(idx)) else NULL
+  if (level > 1L) {
+    dnames <- names(dt)
+    for (l in seq_len(level - 1L)) {
+      g_name <- paste0("growth_", l, "_", specs[[l]])
+      if (g_name %in% dnames) {
+        better <- dt[[g_name]][idx]
+        mask <- !is.na(better)
+        if (any(mask)) {
+          val[mask] <- better[mask]
+          if (need_src) {
+            src[mask] <- specs[[l]]
+          }
+        }
+      }
+    }
+  }
+  list(val = val, src = src)
+}
+
+.gfp_fg_run_prod <- function(f, rs_pos, re_pos) {
+  out <- f[rs_pos]
+  active <- which(re_pos > rs_pos)
+  if (length(active) == 0L) {
+    return(out)
+  }
+  pos <- rs_pos[active] + 1L
+  repeat {
+    out[active] <- out[active] * f[pos]
+    keep <- pos < re_pos[active]
+    if (!any(keep)) {
+      break
+    }
+    active <- active[keep]
+    pos <- pos[keep] + 1L
+  }
+  out
+}
+
 .fg_fill_bridge_linear_vec <- function(
   dt,
   val_col,
@@ -2354,68 +3026,43 @@ fill_proxy_growth <- function(
   by_cols,
   grp = NULL
 ) {
-  vals <- dt[[val_col]]
-  mets <- dt[[met_col]]
-  if (!any(eligible)) {
+  e_idx <- which(eligible)
+  if (length(e_idx) == 0L) {
     return(dt)
   }
 
-  n <- length(vals)
+  vals <- dt[[val_col]]
+  mets <- dt[[met_col]]
   times <- as.numeric(dt[[time_col]])
-  v_bef <- c(NA_real_, vals[-n])
-  v_aft <- c(vals[-1L], NA_real_)
-  t_bef <- c(NA_real_, times[-n])
-  t_aft <- c(times[-1L], NA_real_)
-  if (length(by_cols) > 0L) {
-    if (is.null(grp)) {
-      grp <- data.table::rleidv(dt, cols = by_cols)
-    }
-    grp_diff <- grp[-1L] != grp[-n]
-    new_grp <- c(TRUE, grp_diff)
-    end_grp <- c(grp_diff, TRUE)
-    v_bef[new_grp] <- NA_real_
-    t_bef[new_grp] <- NA_real_
-    v_aft[end_grp] <- NA_real_
-    t_aft[end_grp] <- NA_real_
+  n <- length(vals)
+  runs <- .gfp_fg_bridge_runs(dt, e_idx, n, by_cols, grp)
+
+  v0 <- rep(NA_real_, runs$nr)
+  v1 <- rep(NA_real_, runs$nr)
+  t0 <- rep(NA_real_, runs$nr)
+  t1 <- rep(NA_real_, runs$nr)
+  if (any(runs$has_left)) {
+    l_rows <- runs$r_start_row[runs$has_left] - 1L
+    v0[runs$has_left] <- vals[l_rows]
+    t0[runs$has_left] <- times[l_rows]
+  }
+  if (any(runs$has_right)) {
+    r_rows <- runs$r_end_row[runs$has_right] + 1L
+    v1[runs$has_right] <- vals[r_rows]
+    t1[runs$has_right] <- times[r_rows]
   }
 
-  e_idx <- which(eligible)
-  dt_elig <- data.table::setDT(list(
-    .run_id = dt$.run_id[e_idx],
-    .v_bef = v_bef[e_idx],
-    .v_aft = v_aft[e_idx],
-    .t_bef = t_bef[e_idx],
-    .t_aft = t_aft[e_idx]
-  ))
-  run_anchors <- dt_elig[,
-    .(
-      .v0 = data.table::first(.v_bef),
-      .v1 = data.table::last(.v_aft),
-      .t0 = data.table::first(.t_bef),
-      .t1 = data.table::last(.t_aft)
-    ),
-    by = .run_id
-  ]
-  run_anchors <- run_anchors[
-    is.finite(.v0) & .v0 > 0 & is.finite(.v1) & .v1 > 0
-  ]
-
-  if (nrow(run_anchors) > 0L) {
-    m <- match(dt$.run_id[e_idx], run_anchors$.run_id)
-    ok <- !is.na(m)
-    if (any(ok)) {
-      hit <- e_idx[ok]
-      mh <- m[ok]
-      v0 <- run_anchors$.v0[mh]
-      v1 <- run_anchors$.v1[mh]
-      t0 <- run_anchors$.t0[mh]
-      t1 <- run_anchors$.t1[mh]
-      interp <- v0 + (v1 - v0) * (times[hit] - t0) / (t1 - t0)
-      good <- !is.na(interp)
-      if (any(good)) {
-        vals[hit[good]] <- interp[good]
-        mets[hit[good]] <- "linear_interp"
-      }
+  ok_run <- is.finite(v0) & v0 > 0 & is.finite(v1) & v1 > 0
+  if (any(ok_run)) {
+    ok_row <- ok_run[runs$run_idx]
+    hit <- e_idx[ok_row]
+    hr <- runs$run_idx[ok_row]
+    interp <- v0[hr] +
+      (v1[hr] - v0[hr]) * (times[hit] - t0[hr]) / (t1[hr] - t0[hr])
+    good <- !is.na(interp)
+    if (any(good)) {
+      vals[hit[good]] <- interp[good]
+      mets[hit[good]] <- "linear_interp"
     }
   }
 
@@ -2437,124 +3084,75 @@ fill_proxy_growth <- function(
   grp = NULL,
   max_jump = Inf
 ) {
-  vals <- dt[[val_col]]
-  mets <- dt[[met_col]]
-  if (!any(eligible)) {
+  e_idx <- which(eligible)
+  if (length(e_idx) == 0L) {
     return(dt)
   }
 
-  # Combine growth rates from hierarchy (best proxy first via coalesce)
-  combined <- dt[[paste0("growth_", level, "_", specs[[level]])]]
-  combined_src <- rep(specs[[level]], nrow(dt))
-  if (level > 1L) {
-    for (l in seq_len(level - 1L)) {
-      g_name <- paste0("growth_", l, "_", specs[[l]])
-      if (g_name %in% names(dt)) {
-        better <- dt[[g_name]]
-        mask <- !is.na(better)
-        combined[mask] <- better[mask]
-        combined_src[mask] <- specs[[l]]
-      }
-    }
-  }
-
+  vals <- dt[[val_col]]
+  mets <- dt[[met_col]]
   n <- length(vals)
-  v_bef <- c(NA_real_, vals[-n])
-  v_aft <- c(vals[-1L], NA_real_)
-  g_lead <- c(combined[-1L], NA_real_)
-  if (length(by_cols) > 0L) {
-    if (is.null(grp)) {
-      grp <- data.table::rleidv(dt, cols = by_cols)
-    }
-    grp_diff <- grp[-1L] != grp[-n]
-    new_grp <- c(TRUE, grp_diff)
-    end_grp <- c(grp_diff, TRUE)
-    v_bef[new_grp] <- NA_real_
-    v_aft[end_grp] <- NA_real_
-    g_lead[end_grp] <- NA_real_
+  runs <- .gfp_fg_bridge_runs(dt, e_idx, n, by_cols, grp)
+
+  comb_e <- .gfp_fg_coalesce_growth(dt, level, specs, e_idx, need_src = TRUE)
+
+  v_start <- rep(NA_real_, runs$nr)
+  v_end <- rep(NA_real_, runs$nr)
+  g_end <- rep(NA_real_, runs$nr)
+  if (any(runs$has_left)) {
+    v_start[runs$has_left] <- vals[runs$r_start_row[runs$has_left] - 1L]
+  }
+  if (any(runs$has_right)) {
+    r_rows <- runs$r_end_row[runs$has_right] + 1L
+    v_end[runs$has_right] <- vals[r_rows]
+    g_end[runs$has_right] <- .gfp_fg_coalesce_growth(
+      dt,
+      level,
+      specs,
+      r_rows,
+      need_src = FALSE
+    )$val
   }
 
-  e_idx <- which(eligible)
-  dt_elig <- data.table::setDT(list(
-    .run_id = dt$.run_id[e_idx],
-    .v_bef = v_bef[e_idx],
-    .v_aft = v_aft[e_idx],
-    .comb_g_tmp = combined[e_idx],
-    .g_lead_tmp = g_lead[e_idx]
-  ))
-  run_meta <- dt_elig[,
-    .(
-      .v_start = .v_bef[1L],
-      .v_end = .v_aft[.N],
-      .prod_inner = prod(1 + .comb_g_tmp, na.rm = FALSE),
-      .g_end = .g_lead_tmp[.N],
-      .rlen = .N
-    ),
-    by = .run_id
-  ]
-  run_meta[, `:=`(
-    .prod_total = .prod_inner * (1 + .g_end),
-    .n_rates = .rlen + 1L
-  )]
-  run_meta[, .pred_end := .v_start * .prod_total]
-  run_meta[,
-    .lambda := data.table::fifelse(
-      is.finite(.pred_end) & .pred_end > 0 & is.finite(.v_end) & .v_end > 0,
-      (.v_end / .pred_end)^(1 / .n_rates),
-      NA_real_
-    )
-  ]
-  run_meta <- run_meta[!is.na(.lambda)]
+  prod_inner <- .gfp_fg_run_prod(1 + comb_e$val, runs$rs_pos, runs$re_pos)
+  pred_end <- v_start * (prod_inner * (1 + g_end))
+  ok_lam <- is.finite(pred_end) &
+    pred_end > 0 &
+    is.finite(v_end) &
+    v_end > 0
 
-  if (nrow(run_meta) > 0L) {
-    m <- match(dt$.run_id[e_idx], run_meta$.run_id)
-    ok <- !is.na(m)
-    if (any(ok)) {
-      hit <- e_idx[ok]
-      mh <- m[ok]
-      adj_factor <- (1 + combined[hit]) * run_meta$.lambda[mh]
-      filled <- .seg_cumprod(adj_factor, dt$.run_id[hit]) *
-        run_meta$.v_start[mh]
-      valid <- !is.na(filled) & is.finite(filled) & filled > 0
-      if (is.finite(max_jump)) {
-        valid <- .fg_geo_step_jump_ok(
-          valid,
-          dt$.run_id[hit],
-          adj_factor,
-          run_meta,
-          max_jump
-        )
+  if (any(ok_lam)) {
+    lambda <- rep(NA_real_, runs$nr)
+    lambda[ok_lam] <- (v_end[ok_lam] / pred_end[ok_lam])^(1 /
+      (runs$rlen[ok_lam] + 1L))
+    ok_row <- ok_lam[runs$run_idx]
+    hit <- e_idx[ok_row]
+    hr <- runs$run_idx[ok_row]
+    adj_factor <- (1 + comb_e$val[ok_row]) * lambda[hr]
+    filled <- .seg_cumprod(adj_factor, dt$.run_id[hit]) * v_start[hr]
+    valid <- !is.na(filled) & is.finite(filled) & filled > 0
+    if (is.finite(max_jump)) {
+      bad_inner <- .jump_ratio(1, adj_factor) > max_jump
+      ok_runs <- which(ok_lam)
+      close_factor <- (1 + g_end[ok_runs]) * lambda[ok_runs]
+      bad_close <- .jump_ratio(1, close_factor) > max_jump
+      bad_runs <- unique(c(hr[bad_inner], ok_runs[bad_close]))
+      if (length(bad_runs) > 0L) {
+        valid <- valid & !(hr %in% bad_runs)
       }
-      if (any(valid)) {
-        vh <- hit[valid]
-        vals[vh] <- filled[valid]
-        src <- combined_src[vh]
-        src[is.na(src)] <- base_method
-        mets[vh] <- paste0("growth_", src, "_bridge")
-      }
+    }
+    if (any(valid)) {
+      vh <- hit[valid]
+      vals[vh] <- filled[valid]
+      src <- comb_e$src[ok_row][valid]
+      src[is.na(src)] <- base_method
+      mets[vh] <- paste0("growth_", src, "_bridge")
     }
   }
 
   data.table::set(dt, j = val_col, value = vals)
   data.table::set(dt, j = met_col, value = mets)
   dt
-}
-
-.fg_geo_step_jump_ok <- function(
-  valid,
-  hit_runs,
-  adj_factor,
-  run_meta,
-  max_jump
-) {
-  bad_inner <- .jump_ratio(1, adj_factor) > max_jump
-  close_factor <- (1 + run_meta$.g_end) * run_meta$.lambda
-  bad_close <- .jump_ratio(1, close_factor) > max_jump
-  bad_runs <- unique(c(hit_runs[bad_inner], run_meta$.run_id[bad_close]))
-  if (length(bad_runs) == 0L) {
-    return(valid)
-  }
-  valid & !(hit_runs %in% bad_runs)
 }
 
 .fg_finalize_output <- function(dt, value_col, cols, mask, format) {
