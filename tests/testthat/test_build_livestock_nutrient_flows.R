@@ -722,3 +722,188 @@ test_that("polity_room conserves mass under potential_uptake with zero crop_area
   bal <- .balance_n(res)
   expect_equal(bal[["out"]], bal[["excreted"]], tolerance = 1e-6)
 })
+
+# ---- split_fates local-only multi-fate residual (whep#391) ----
+
+test_that("subnational split_fates keeps transport 1-ring local and splits residual locally", {
+  # Source cell "0.25_0.25" has tiny local cap (0.5 t), 1-ring neighbour
+  # "0.75_0.25" has modest room (1 t), and far cell "10.25_0.25" has huge room
+  # (500 t) outside the 1-ring local transport kernel.
+  intake <- dplyr::mutate(.toy_intake_nat(), sub_territory = "0.25_0.25")
+  gridded <- list(
+    crops = tibble::tribble(
+      ~year , ~territory , ~sub_territory , ~crop    , ~manure_n_receptivity , ~crop_n_cap ,
+      2020L , "ESP"      , "0.25_0.25"    , "barley" ,                     6 ,         0.5 ,
+      2020L , "ESP"      , "0.75_0.25"    , "barley" ,                     6 ,           1 ,
+      2020L , "ESP"      , "10.25_0.25"   , "barley" ,                     6 ,         500
+    ),
+    grass = tibble::tribble(
+      ~year , ~territory , ~sub_territory , ~grass_n_cap ,
+      2020L , "ESP"      , "0.25_0.25"    ,          0.5 ,
+      2020L , "ESP"      , "0.75_0.25"    ,          0.5 ,
+      2020L , "ESP"      , "10.25_0.25"   ,          500
+    )
+  )
+  shares <- c(
+    cropland = 0.25,
+    grassland = 0.25,
+    forest_natural = 0.30,
+    disposal = 0.20
+  )
+
+  res_split <- whep::build_livestock_nutrient_flows(
+    intake,
+    resolution = "subnational",
+    methods = list(
+      allocation = list(
+        disposal_method = "split_fates",
+        residual_fate_shares = shares
+      )
+    ),
+    gridded = gridded
+  )
+  res_local <- whep::build_livestock_nutrient_flows(
+    intake,
+    resolution = "subnational",
+    methods = list(allocation = list(disposal_method = "over_apply_local")),
+    gridded = gridded
+  )
+
+  # Total N, C, VS, and per-manure_type totals match over_apply_local to <1e-12.
+  bal <- .balance_n(res_split)
+  expect_equal(bal[["out"]], bal[["excreted"]], tolerance = 1e-6)
+  expect_equal(
+    sum(res_split$applied$applied_n),
+    sum(res_local$applied$applied_n),
+    tolerance = 1e-12
+  )
+  expect_equal(
+    sum(res_split$applied$applied_c),
+    sum(res_local$applied$applied_c),
+    tolerance = 1e-12
+  )
+  expect_equal(
+    sum(res_split$applied$applied_vs),
+    sum(res_local$applied$applied_vs),
+    tolerance = 1e-12
+  )
+  by_mt_split <- dplyr::summarise(
+    res_split$applied,
+    n = sum(.data$applied_n),
+    .by = "manure_type"
+  ) |>
+    dplyr::arrange(.data$manure_type)
+  by_mt_local <- dplyr::summarise(
+    res_local$applied,
+    n = sum(.data$applied_n),
+    .by = "manure_type"
+  ) |>
+    dplyr::arrange(.data$manure_type)
+  expect_equal(by_mt_split, by_mt_local, tolerance = 1e-12)
+
+  # 1-ring neighbour "0.75_0.25" receives transported manure (within cap),
+  # far cell "10.25_0.25" receives zero manure (no long-distance transport).
+  expect_gt(
+    sum(res_split$applied$applied_n[
+      res_split$applied$sub_territory == "0.75_0.25"
+    ]),
+    0
+  )
+  expect_equal(
+    sum(res_split$applied$applied_n[
+      res_split$applied$sub_territory == "10.25_0.25"
+    ]),
+    0
+  )
+
+  # Every over_cap residual row stays strictly on source cell "0.25_0.25" and
+  # carries the exact caller-supplied fate shares, provenance, and manure_type.
+  over <- dplyr::filter(res_split$applied, .data$over_cap)
+  expect_true(nrow(over) > 0L)
+  expect_true(all(over$sub_territory == "0.25_0.25"))
+  expect_true(all(over$disposal_method == "split_fates"))
+  expect_setequal(
+    unique(over$land_use),
+    c("Cropland", "Grassland", "Forest_Natural", "Disposal")
+  )
+  total_res <- sum(over$applied_n)
+  over_by_lu <- dplyr::summarise(
+    over,
+    n = sum(.data$applied_n),
+    .by = "land_use"
+  )
+  expect_equal(
+    over_by_lu$n[over_by_lu$land_use == "Cropland"],
+    total_res * 0.25,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    over_by_lu$n[over_by_lu$land_use == "Grassland"],
+    total_res * 0.25,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    over_by_lu$n[over_by_lu$land_use == "Forest_Natural"],
+    total_res * 0.30,
+    tolerance = 1e-12
+  )
+  expect_equal(
+    over_by_lu$n[over_by_lu$land_use == "Disposal"],
+    total_res * 0.20,
+    tolerance = 1e-12
+  )
+
+  # summarize_manure_fates() accepts the build_livestock_nutrient_flows() list.
+  ledger <- whep::summarize_manure_fates(res_split)
+  expect_equal(
+    ledger$ag_n + ledger$non_ag_n,
+    sum(res_local$applied$applied_n),
+    tolerance = 1e-12
+  )
+  expect_equal(ledger$forest_natural_n, total_res * 0.30, tolerance = 1e-12)
+  expect_equal(ledger$disposal_n, total_res * 0.20, tolerance = 1e-12)
+  expect_equal(ledger$reconciliation_diff_n, 0, tolerance = 1e-12)
+})
+
+test_that("subnational split_fates with cropland = 1 matches over_apply_local", {
+  setup <- .toy_trace_cell_setup(far_crop_ha = 1000)
+  ref <- whep::build_livestock_nutrient_flows(
+    setup$intake,
+    resolution = "subnational",
+    methods = list(
+      allocation = list(
+        cap_method = "fixed_ceiling",
+        disposal_method = "over_apply_local"
+      )
+    ),
+    gridded = setup$gridded
+  )
+  split <- whep::build_livestock_nutrient_flows(
+    setup$intake,
+    resolution = "subnational",
+    methods = list(
+      allocation = list(
+        cap_method = "fixed_ceiling",
+        disposal_method = "split_fates",
+        residual_fate_shares = c(cropland = 1)
+      )
+    ),
+    gridded = setup$gridded
+  )
+  expect_identical(
+    dplyr::select(ref$applied, -"disposal_method"),
+    dplyr::select(split$applied, -"disposal_method")
+  )
+})
+
+test_that("build_livestock_nutrient_flows rejects split_fates without shares", {
+  expect_error(
+    whep::build_livestock_nutrient_flows(
+      .toy_intake_nat(),
+      resolution = "national",
+      methods = list(allocation = list(disposal_method = "split_fates")),
+      gridded = .toy_gridded_nat()
+    ),
+    class = "whep_manure_fate_shares_missing"
+  )
+})

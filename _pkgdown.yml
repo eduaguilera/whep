@@ -848,6 +848,7 @@ reference:
   - apply_management_losses
   - build_livestock_nutrient_flows
   - allocate_manure_to_land
+  - summarize_manure_fates
   - allocate_manure_transport
   - estimate_energy_demand
   - calculate_cohorts_systems
