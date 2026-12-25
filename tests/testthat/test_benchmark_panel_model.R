@@ -676,3 +676,477 @@ testthat::test_that("benchmark_panel_model and calibrate_panel_sd propagate prov
   cal_na <- calibrate_panel_sd(b_na, level = 0.90, min_cells = 5L)
   testthat::expect_true(anyNA(cal_na$gap_position))
 })
+
+testthat::test_that("benchmark_panel_model supports .by = NULL, multi-col .by, custom time_col, and deduplication", {
+  yrs <- seq.int(2001L, 2020L)
+  t_idx <- seq_along(yrs) - 1L
+  single_df <- tibble::tibble(
+    yr = yrs,
+    val = 100 * exp(0.04 * t_idx)
+  )
+
+  b_null <- whep::benchmark_panel_model(
+    single_df,
+    val,
+    time_col = yr,
+    .by = NULL,
+    methods = c("interp_log", "interp_log", "carry_last"),
+    options = list(
+      scenarios = c("short_interior", "short_interior", "backcast"),
+      short_len = 3L,
+      backcast_len = 4L
+    )
+  )
+  testthat::expect_identical(nrow(b_null$summary), 4L)
+  testthat::expect_true(all(b_null$summary$n_series == 1L))
+  testthat::expect_true("yr" %in% names(b_null$cell_errors))
+  testthat::expect_false("polity_code" %in% names(b_null$cell_errors))
+
+  # Distance counts sum to summary n_cells and exact RMS/median reconcile
+  by_sm <- b_null$by_distance |>
+    dplyr::summarise(
+      dist_cells = sum(.data$n_cells),
+      .by = c("scenario", "method")
+    ) |>
+    dplyr::left_join(b_null$summary, by = c("scenario", "method"))
+  testthat::expect_identical(by_sm$dist_cells, by_sm$n_cells)
+
+  ce_sub <- b_null$cell_errors |>
+    dplyr::filter(
+      .data$scenario == "backcast",
+      .data$method == "carry_last",
+      .data$distance == 2L
+    )
+  bd_sub <- b_null$by_distance |>
+    dplyr::filter(
+      .data$scenario == "backcast",
+      .data$method == "carry_last",
+      .data$distance == 2L
+    )
+  testthat::expect_equal(
+    bd_sub$med_abs_log_err,
+    stats::median(ce_sub$abs_log_err),
+    tolerance = 1e-14
+  )
+  testthat::expect_equal(
+    bd_sub$rms_log_err,
+    sqrt(mean(ce_sub$abs_log_err^2)),
+    tolerance = 1e-14
+  )
+
+  # Multi-column .by with restricted provenance on both non-empty and 0-row
+  multi_df <- tibble::tibble(
+    polity_code = rep(c("ESP-1800-2025", "FRA-1919-2025"), each = length(yrs)),
+    item_code = rep(c(10L, 20L), each = length(yrs)),
+    year = rep(yrs, 2L),
+    value = c(80 * exp(0.03 * t_idx), 120 * exp(0.02 * t_idx))
+  ) |>
+    dplyr::mutate(data_access = "restricted") |>
+    whep::whep_carry_access()
+
+  b_multi <- whep::benchmark_panel_model(
+    multi_df,
+    value,
+    .by = c("polity_code", "item_code"),
+    methods = "interp_log",
+    options = list(scenarios = "short_interior", short_len = 3L)
+  )
+  testthat::expect_true(all(
+    c("polity_code", "item_code", "year") %in% names(b_multi$cell_errors)
+  ))
+  testthat::expect_identical(b_multi$summary$n_series, 2L)
+  testthat::expect_identical(
+    whep::whep_data_access(b_multi$cell_errors),
+    "restricted"
+  )
+
+  b_empty <- whep::benchmark_panel_model(
+    multi_df[0L, ],
+    value,
+    .by = c("polity_code", "item_code"),
+    methods = "interp_log"
+  )
+  testthat::expect_identical(nrow(b_empty$summary), 0L)
+  testthat::expect_true(all(
+    c("polity_code", "item_code", "year") %in% names(b_empty$cell_errors)
+  ))
+  for (nm in c("summary", "by_distance", "horizon_caps", "cell_errors")) {
+    testthat::expect_identical(
+      whep::whep_data_access(b_empty[[nm]]),
+      "restricted"
+    )
+  }
+  cal_empty <- whep::calibrate_panel_sd(b_empty)
+  testthat::expect_identical(nrow(cal_empty), 0L)
+  testthat::expect_identical(whep::whep_data_access(cal_empty), "restricted")
+})
+
+testthat::test_that("status_col exclusion, constant series naive scale, and leave_open-only medians behave cleanly", {
+  yrs <- seq.int(2001L, 2020L)
+  n_t <- length(yrs)
+  df_st <- tibble::tibble(
+    polity_code = rep(c("ELIG", "EXCL"), each = n_t),
+    year = rep(yrs, 2L),
+    value = c(rep(100, n_t), rep(100, n_t)),
+    obs_status = c(
+      rep("observed", n_t - 1L),
+      NA_character_,
+      rep("observed", 8L),
+      rep("structural_zero", 4L),
+      rep("published_zero", 4L),
+      rep("not_applicable", 4L)
+    )
+  )
+
+  # EXCL drops to 8 eligible observations (< min_obs = 12) so only ELIG runs;
+  # constant value = 100 gives zero naive scale -> med_mase is NA (not Inf/NaN)
+  b_const <- whep::benchmark_panel_model(
+    df_st,
+    value,
+    .by = "polity_code",
+    methods = c("interp_log", "carry_last"),
+    options = list(
+      scenarios = "short_interior",
+      short_len = 3L,
+      min_obs = 12L,
+      model_options = list(status_col = "obs_status")
+    )
+  )
+  testthat::expect_identical(unique(b_const$cell_errors$polity_code), "ELIG")
+  testthat::expect_true(all(b_const$summary$n_series == 1L))
+  testthat::expect_true(all(is.na(b_const$summary$med_mase)))
+  testthat::expect_false(any(is.nan(b_const$summary$med_mase)))
+  testthat::expect_equal(
+    b_const$summary$mean_mae_log,
+    c(0, 0),
+    tolerance = 1e-14
+  )
+  testthat::expect_equal(
+    b_const$summary$med_bias_log,
+    c(0, 0),
+    tolerance = 1e-14
+  )
+
+  # leave_open alone exercises the all-NA branch in .bm_group_median()
+  b_lo <- whep::benchmark_panel_model(
+    df_st[df_st$polity_code == "ELIG", ],
+    value,
+    .by = "polity_code",
+    methods = "leave_open",
+    options = list(scenarios = "short_interior", short_len = 3L)
+  )
+  testthat::expect_identical(nrow(b_lo$summary), 1L)
+  testthat::expect_true(is.na(b_lo$summary$mean_mae_log))
+  testthat::expect_true(is.na(b_lo$summary$med_mae_log))
+  testthat::expect_true(is.na(b_lo$summary$med_bias_log))
+  testthat::expect_false(is.nan(b_lo$summary$mean_mae_log))
+  testthat::expect_identical(b_lo$horizon_caps$horizon_cap, 0L)
+})
+
+testthat::test_that("mask geometry, peer-stratified folds, CRPS, and horizon-cap helpers satisfy exact invariants", {
+  # Masking start positions and trough detection strictly avoid endpoints
+  vals <- c(10, 100, 100, 100, 20, 22, 24, 100, 100, 100, 10)
+  pos_idx <- seq_along(vals)
+  testthat::expect_identical(
+    whep:::.bm_select_mask_rows(pos_idx, vals, "backcast", 3L),
+    c(1L, 2L, 3L)
+  )
+  testthat::expect_identical(
+    whep:::.bm_select_mask_rows(pos_idx, vals, "short_interior", 3L),
+    c(5L, 6L, 7L)
+  )
+  testthat::expect_identical(
+    whep:::.bm_select_mask_rows(pos_idx, vals, "mnar_trough", 3L),
+    c(5L, 6L, 7L)
+  )
+
+  # Fold assignment: single series and multi-peer stratification
+  testthat::expect_identical(
+    whep:::.bm_assign_folds("S1", c(S1 = "R1")),
+    list("S1")
+  )
+  elig_ids <- sprintf("S%02d", seq_len(12L))
+  peers <- stats::setNames(rep(c("R1", "R2"), each = 6L), elig_ids)
+  folds <- whep:::.bm_assign_folds(elig_ids, peers, max_folds = 3L)
+  testthat::expect_length(folds, 3L)
+  testthat::expect_setequal(unlist(folds), elig_ids)
+  testthat::expect_identical(sum(lengths(folds)), 12L)
+  for (f_ids in folds) {
+    tbl <- table(peers[f_ids])
+    testthat::expect_identical(as.integer(tbl[["R1"]]), 2L)
+    testthat::expect_identical(as.integer(tbl[["R2"]]), 2L)
+  }
+
+  # Non-contiguous .bm_prepare_series_info() matches contiguous counts
+  uns_df <- tibble::tribble(
+    ~polity_code, ~region, ~year, ~value,
+    "A",          "R1",    2001L, 10,
+    "B",          "R2",    2001L, 20,
+    "A",          "R1",    2002L, 12,
+    "B",          "R2",    2002L, 0
+  )
+  si <- whep:::.bm_prepare_series_info(
+    uns_df,
+    "value",
+    "polity_code",
+    list(model_options = list(peer_by = "region"))
+  )
+  testthat::expect_false(si$contiguous)
+  testthat::expect_identical(si$n_pos, c(2L, 1L))
+  testthat::expect_identical(unname(si$series_peer[c("A", "B")]), c("R1", "R2"))
+
+  # Gaussian CRPS exact closed form, symmetry, and MAE fallback
+  s_val <- 0.25
+  crps_0 <- whep:::.bm_gaussian_crps(0, s_val)
+  testthat::expect_equal(
+    crps_0,
+    s_val * (sqrt(2) - 1) / sqrt(pi),
+    tolerance = 1e-14
+  )
+  testthat::expect_equal(
+    whep:::.bm_gaussian_crps(c(-0.4, 0.4), c(s_val, s_val)),
+    rep(whep:::.bm_gaussian_crps(0.4, s_val), 2L),
+    tolerance = 1e-14
+  )
+  testthat::expect_equal(
+    whep:::.bm_gaussian_crps(c(-0.3, 0.5, NA_real_), c(NA_real_, 0, 0.2)),
+    c(0.3, 0.5, NA_real_),
+    tolerance = 1e-14
+  )
+
+  # Horizon cap rules: empty, unsorted, gap, fail at 1, NA, empty by_distance
+  testthat::expect_identical(
+    whep:::.bm_calc_horizon_cap(integer(0), logical(0)),
+    0L
+  )
+  testthat::expect_identical(
+    whep:::.bm_calc_horizon_cap(c(3L, 1L, 2L), c(TRUE, TRUE, TRUE)),
+    3L
+  )
+  testthat::expect_identical(
+    whep:::.bm_calc_horizon_cap(c(1L, 3L), c(TRUE, TRUE)),
+    1L
+  )
+  testthat::expect_identical(
+    whep:::.bm_calc_horizon_cap(c(1L, 2L), c(FALSE, TRUE)),
+    0L
+  )
+  testthat::expect_identical(
+    whep:::.bm_calc_horizon_cap(c(1L, 2L), c(TRUE, NA)),
+    1L
+  )
+
+  # .bm_build_by_distance() with invalid/NA distances returns 0 rows & cap = 0
+  bad_dt <- data.table::data.table(
+    scenario = "backcast",
+    method = "interp_log",
+    distance = c(0L, NA_integer_),
+    abs_log_err = c(0.1, 0.2),
+    covered = c(NA, NA)
+  )
+  bd0 <- whep:::.bm_build_by_distance(bad_dt, tolerance_log = 0.25)
+  testthat::expect_identical(nrow(bd0), 0L)
+  sm_one <- tibble::tibble(scenario = "backcast", method = "interp_log")
+  hc0 <- whep:::.bm_build_horizon_caps(bd0, sm_one)
+  testthat::expect_identical(hc0$horizon_cap, 0L)
+  hc_empty <- whep:::.bm_build_horizon_caps(bd0, sm_one[0L, ])
+  testthat::expect_identical(nrow(hc_empty), 0L)
+})
+
+testthat::test_that("mocked benchmark scoring and calibrate_panel_sd clamping/validation cover edge branches", {
+  yrs <- seq.int(2001L, 2016L)
+  df <- tibble::tibble(
+    polity_code = rep(c("A", "B"), each = length(yrs)),
+    year = rep(yrs, 2L),
+    value = rep(seq(100, 175, length.out = length(yrs)), 2L)
+  )
+
+  # Mock impute_whep_panel to exercise non-positive/NA estimates & exact metrics
+  testthat::local_mocked_bindings(
+    impute_whep_panel = function(
+      data,
+      value_col,
+      time_col,
+      .by,
+      method,
+      options
+    ) {
+      n <- nrow(data)
+      is_miss <- is.na(data$value)
+      est <- data$value
+      est[is_miss] <- rep(c(100, 0, NA_real_), length.out = sum(is_miss))
+      sd_l <- rep(NA_real_, n)
+      lo <- rep(NA_real_, n)
+      hi <- rep(NA_real_, n)
+      if (identical(method, "ssm_local")) {
+        sd_l[is_miss] <- 0.2
+        lo[is_miss] <- 50
+        hi[is_miss] <- 200
+      }
+      tibble::tibble(
+        value_estimate = est,
+        sd_log = sd_l,
+        lower = lo,
+        upper = hi,
+        distance = rep(c(1L, 2L, 3L), length.out = n),
+        gap_position = rep("interior", n)
+      )
+    }
+  )
+
+  b_mock <- whep::benchmark_panel_model(
+    df,
+    value,
+    .by = "polity_code",
+    methods = c("ssm_local", "interp_log"),
+    options = list(scenarios = "short_interior", short_len = 3L)
+  )
+  ssm_ce <- b_mock$cell_errors[b_mock$cell_errors$method == "ssm_local", ]
+  # Non-positive estimate (0) and NA estimate produce NA abs_log_err & std_err
+  testthat::expect_true(all(is.na(ssm_ce$abs_log_err[
+    ssm_ce$estimate <= 0 | is.na(ssm_ce$estimate)
+  ])))
+  testthat::expect_true(all(is.na(ssm_ce$std_err[is.na(ssm_ce$abs_log_err)])))
+  testthat::expect_true(all(is.finite(ssm_ce$abs_log_err[
+    ssm_ce$estimate > 0 & !is.na(ssm_ce$estimate)
+  ])))
+
+  # Synthetic calibration clamping: lower (0.5), upper (4.0), interior, single-row
+  z90 <- stats::qnorm(0.95)
+  synth_cells <- tibble::tibble(
+    method = c(
+      rep("over_wide", 10L),
+      rep("too_narrow", 10L),
+      rep("exact_mid", 10L),
+      rep("det_m", 10L)
+    ),
+    gap_position = "interior",
+    abs_log_err = c(
+      rep(0.01, 10L),
+      rep(10.0, 10L),
+      seq(0.1, 1.0, length.out = 10L),
+      seq(0.05, 0.50, length.out = 10L)
+    ),
+    sd_log = c(
+      rep(1.0, 10L),
+      rep(0.1, 10L),
+      rep(0.5, 10L),
+      rep(NA_real_, 10L)
+    ),
+    covered = TRUE
+  )
+  synth_bm <- structure(
+    list(cell_errors = synth_cells),
+    class = "whep_panel_benchmark"
+  )
+  cal <- whep::calibrate_panel_sd(synth_bm, level = 0.90, min_cells = 10L)
+  pick_c <- function(m) cal[cal$method == m, ]
+
+  testthat::expect_equal(pick_c("over_wide")$scale_factor, 0.5, tolerance = 0)
+  testthat::expect_equal(pick_c("too_narrow")$scale_factor, 4.0, tolerance = 0)
+  mid_ratios <- seq(0.1, 1.0, length.out = 10L) / 0.5
+  exp_mid <- stats::quantile(mid_ratios, probs = 0.90, names = FALSE) / z90
+  testthat::expect_equal(
+    pick_c("exact_mid")$scale_factor,
+    exp_mid,
+    tolerance = 1e-14
+  )
+  testthat::expect_equal(
+    pick_c("exact_mid")$calibrated_coverage,
+    mean(mid_ratios <= z90 * exp_mid),
+    tolerance = 1e-14
+  )
+  det_errs <- seq(0.05, 0.50, length.out = 10L)
+  exp_rel <- stats::quantile(det_errs, probs = 0.90, names = FALSE) / z90
+  testthat::expect_equal(pick_c("det_m")$rel_sd, exp_rel, tolerance = 1e-14)
+
+  # Single-row cell_errors (n_tot == 1L branch)
+  one_bm <- structure(
+    list(cell_errors = synth_cells[1L, ]),
+    class = "whep_panel_benchmark"
+  )
+  cal_1 <- whep::calibrate_panel_sd(one_bm, level = 0.90, min_cells = 1L)
+  testthat::expect_identical(cal_1$n_cells, 1L)
+  testthat::expect_equal(cal_1$scale_factor, 0.5, tolerance = 0)
+
+  # Remaining option and calibrate_panel_sd validation aborts
+  testthat::expect_error(
+    whep::benchmark_panel_model(
+      df,
+      value,
+      .by = "polity_code",
+      methods = character(0)
+    )
+  )
+  testthat::expect_error(
+    whep::benchmark_panel_model(
+      df,
+      value,
+      .by = "polity_code",
+      methods = NA_character_
+    )
+  )
+  testthat::expect_error(
+    whep::benchmark_panel_model(
+      df,
+      value,
+      .by = "polity_code",
+      options = list(scenarios = character(0))
+    )
+  )
+  testthat::expect_error(
+    whep::benchmark_panel_model(
+      df,
+      value,
+      .by = "polity_code",
+      options = list(short_len = 0L)
+    )
+  )
+  testthat::expect_error(
+    whep::benchmark_panel_model(
+      df,
+      value,
+      .by = "polity_code",
+      options = list(long_len = 2.5)
+    )
+  )
+  testthat::expect_error(
+    whep::benchmark_panel_model(
+      df,
+      value,
+      .by = "polity_code",
+      options = list(level = 1.0)
+    )
+  )
+  testthat::expect_error(
+    whep::benchmark_panel_model(
+      df,
+      value,
+      .by = "polity_code",
+      options = list(tolerance_log = 0)
+    )
+  )
+  testthat::expect_error(
+    whep::benchmark_panel_model(
+      df,
+      value,
+      .by = "polity_code",
+      options = list(model_options = "not_a_list")
+    )
+  )
+  testthat::expect_error(
+    whep::benchmark_panel_model(
+      df,
+      value,
+      .by = "polity_code",
+      options = list(max_series = 0L)
+    )
+  )
+  bad_bm <- structure(
+    list(cell_errors = tibble::tibble(method = "ssm_local")),
+    class = "whep_panel_benchmark"
+  )
+  testthat::expect_error(whep::calibrate_panel_sd(bad_bm), "missing")
+  testthat::expect_error(whep::calibrate_panel_sd(synth_bm, level = 0))
+  testthat::expect_error(whep::calibrate_panel_sd(synth_bm, min_cells = 0L))
+})
