@@ -380,13 +380,34 @@ when cultivar and harvest-age inputs are absent from this pin.
 
 SUCRE (2020), \emph{SUCRE Project Final Report}, p. 95, gives 0.12 for
 Center-South Brazil, citing Menandro et al. (2017), doi:10.1002/bbb.1760;
-those are one evidence lineage. Leite et al. (2016), doi:10.3389/fpls.2016.00466,
-Table 2, gives mean dry leaves 9 and tops 11 Mg/ha, and fresh stalk yield
-125 Mg/ha in 102 first-ratoon plots at three Southeast Brazil sites.
-(9 + 11)/125 = 0.16 is a ratio of rounded experimental means, not a
-reported mean field ratio or representative national estimate. These are
-sensitivity comparisons, not alternate universal constants or an uncertainty
-interval. The underlying Menandro full text was not read in this review.
+those are one evidence lineage. Leite et al. (2016),
+\doi{10.3389/fpls.2016.00466}, Table 2, gives mean dry leaves 9 and tops
+11 Mg/ha, and fresh stalk yield 125 Mg/ha in 102 first-ratoon plots at
+three Southeast Brazil sites ((9 + 11)/125 = 0.16 ratio of rounded means).
+Franco et al. (2013), \emph{Scientia Agricola} 70(5):305-312,
+\doi{10.1590/s0103-90162013000500004}, reports 10.7 t DM/ha gross trash
+(tops and dry leaves) on 133 t/ha fresh stalks across eight Brazilian
+varieties (0.0805 ratio of means in high-yield plant cane).
+
+Outside Brazil and South Africa, two primary field datasets confirm both
+the ~0.14-0.16 magnitude at commercial yields and strong yield/cultivar
+dispersion (whep#1551). In Queensland, Australia, Mitchell & Larsen (2000),
+\emph{A simple method for estimating the return of nutrients in sugarcane trash},
+Proc. Aust. Soc. Sugar Cane Technol. 22:212-216, Fig. 1 (seven field
+experiments; adopted by Queensland ABBA Technical Methods, March 2018),
+fit total gross unburnt trash (tops plus attached leaves) as
+\code{y = 0.18 * y_c - 2.5} t DM/ha (\code{R^2 = 0.88}, valid over 50-125 t/ha FW),
+implying 0.130 t DM/t at 50 t/ha, 0.145 t DM/t at the 2020 global mean
+yield (70.5 t/ha), 0.150 t DM/t at 82.6 t/ha (2020 Australia mean), and
+0.160 t DM/t at 125 t/ha. In Tucuman, Argentina, Romero et al. (2007),
+\emph{Sugarcane potential trash estimation: variety and cane yield effect},
+Proc. ISSCT 26:421-425, Table 1 (79 replicated cases across four cultivars
+covering 95\% of area), measure pre-harvest gross dry trash (tops, green
+and dry leaves) spanning 0.121-0.234 t DM/t fresh stalk (6.9-16.0 t DM/ha
+over 32-104 t/ha) with an overall mean near 0.16 t DM/t and declining
+trash-to-stalk ratios at higher yields. These are cross-regional
+sensitivity references, not alternate universal constants. The underlying
+Menandro (2017) full text was not read in this review.
 
 Select \code{"supplied"} for a site/region-specific model aggregated to canonical
 polity-years, with its gross-trash boundary and sources established. It
@@ -398,10 +419,13 @@ uncertainty remains explicit in \code{method_residue}.
 
 Gross DM is converted to fresh residue with the existing sugar cane
 \code{Residue_kgDM_kgFM} (0.48); recovery is not applied again to this anchor.
-The separate soil chain still uses its existing ensemble including an
-assumed sugarcane line. This estimate does not validate that line or claim the
-two chains now agree. On the same frozen pin, 2010 cane trash changes
-344.822 to 234.670 Tg DM; 2020 changes 383.588 to 261.053 Tg DM.
+The separate soil chain still defaults to its \code{"ensemble"} estimator
+(which includes an assumed sugarcane line), with opt-in CBS parity
+available via \code{residue_anchor = "cbs_anchored"} in
+\code{\link[=calculate_crop_residues]{calculate_crop_residues()}} and \code{\link[=build_soil_carbon_inputs]{build_soil_carbon_inputs()}} (whep#1653).
+On the same frozen pin, 2010 cane trash changes 344.822 to 234.670 Tg DM
+(-110.151 Tg DM, -48.343 Tg C, -0.881 Tg N); 2020 changes 383.588 to
+261.053 Tg DM (-122.535 Tg DM, -53.778 Tg C, -0.980 Tg N).
 
 Resolved anchor rows match on canonical reporting polity and year. Existing
 unresolved source labels use a flagged local pin-source-code adapter and
