@@ -158,9 +158,8 @@ read_luh2_landuse <- function(
   country_grid <- data$country_grid %||%
     .sci_read_country_grid(geographic_key = "polity")
 
-  grid <- states |>
-    .luh2_map_classes() |>
-    dplyr::mutate(area_ha = .data$fraction * .cell_area_ha_lat(.data$lat))
+  grid <- .luh2_map_classes(states)
+  grid$area_ha <- grid$fraction * .app_cell_area_ha_lat(grid$lat)
 
   # attach_provenance() and held_years go last: .add_reporting_polity_columns()
   # reshapes the table, and attributes set before it would not survive.
@@ -171,7 +170,8 @@ read_luh2_landuse <- function(
     area_basis,
     held_years
   ) |>
-    .add_reporting_polity_columns()
+    .add_reporting_polity_columns() |>
+    whep_carry_access(states, country_grid)
   attr(out, "held_years") <- held_years
   attach_provenance(out, prov)
 }
@@ -180,17 +180,50 @@ read_luh2_landuse <- function(
 # summing member-state fractions per (cell, year, class).
 .luh2_map_classes <- function(states) {
   classes <- .luh2_class_lookup()
-  unknown <- setdiff(unique(states$land_use), classes$state)
+  lu <- states[["land_use"]]
+  unknown <- setdiff(unique(lu), classes$state)
   if (length(unknown) > 0L) {
     cli::cli_warn("Unmapped LUH2 state{?s} dropped: {unknown}.")
   }
-  states |>
-    dplyr::inner_join(classes, by = c("land_use" = "state")) |>
-    dplyr::summarise(
-      fraction = sum(.data$fraction, na.rm = TRUE),
-      .by = c("lon", "lat", "year", "class")
-    ) |>
-    dplyr::rename(land_use = "class")
+  cls_idx <- match(lu, classes$state)
+  keep <- !is.na(cls_idx)
+  if (!any(keep)) {
+    return(whep_carry_access(
+      tibble::new_tibble(
+        list(
+          lon = states[["lon"]][0L],
+          lat = states[["lat"]][0L],
+          year = states[["year"]][0L],
+          land_use = character(0L),
+          fraction = states[["fraction"]][0L]
+        ),
+        nrow = 0L
+      ),
+      states
+    ))
+  }
+  if (all(keep)) {
+    dt <- data.table::setDT(list(
+      lon = states[["lon"]],
+      lat = states[["lat"]],
+      year = states[["year"]],
+      land_use = classes$class[cls_idx],
+      fraction = states[["fraction"]]
+    ))
+  } else {
+    dt <- data.table::setDT(list(
+      lon = states[["lon"]][keep],
+      lat = states[["lat"]][keep],
+      year = states[["year"]][keep],
+      land_use = classes$class[cls_idx[keep]],
+      fraction = states[["fraction"]][keep]
+    ))
+  }
+  agg <- dt[,
+    list(fraction = sum(fraction, na.rm = TRUE)),
+    by = c("lon", "lat", "year", "land_use")
+  ]
+  whep_carry_access(.app_dt_to_tibble(agg), states)
 }
 
 # The LUH2 v2h state -> carbon-balance class lookup (Hurtt et al. 2020).
@@ -234,39 +267,51 @@ read_luh2_landuse <- function(
   }
   .check_columns(country_grid, "polity_code", "country_grid")
   cg <- .normalize_carbon_support(country_grid)
-  joined <- .luh2_class_areas(grid, cg, area_basis) |>
-    dplyr::mutate(
-      method_land_area = area_basis,
-      method_luh2 = dplyr::if_else(
-        .data$year %in% held_years,
-        "luh2_held",
-        "luh2"
-      )
-    )
+  joined <- .luh2_class_areas(grid, cg, area_basis)
 
   if (resolution == "grid") {
-    joined |>
-      dplyr::select(
-        "lon",
-        "lat",
-        "polity_code",
-        "year",
-        "land_use",
-        "fraction",
-        "area_ha",
-        "method_land_area",
-        "method_luh2"
-      ) |>
-      tibble::as_tibble()
+    n_out <- nrow(joined)
+    m_luh2 <- if (length(held_years) == 0L) {
+      rep.int("luh2", n_out)
+    } else {
+      data.table::fifelse(joined[["year"]] %in% held_years, "luh2_held", "luh2")
+    }
+    tibble::new_tibble(
+      list(
+        lon = joined[["lon"]],
+        lat = joined[["lat"]],
+        polity_code = joined[["polity_code"]],
+        year = joined[["year"]],
+        land_use = joined[["land_use"]],
+        fraction = joined[["fraction"]],
+        area_ha = joined[["area_ha"]],
+        method_land_area = rep.int(area_basis, n_out),
+        method_luh2 = m_luh2
+      ),
+      nrow = n_out
+    )
   } else {
-    joined |>
-      dplyr::summarise(
-        area_ha = sum(.data$area_ha, na.rm = TRUE),
-        method_land_area = dplyr::first(.data$method_land_area),
-        method_luh2 = dplyr::first(.data$method_luh2),
-        .by = c("polity_code", "year", "land_use")
-      ) |>
-      tibble::as_tibble()
+    agg <- joined[,
+      list(area_ha = sum(area_ha, na.rm = TRUE)),
+      by = c("polity_code", "year", "land_use")
+    ]
+    n_out <- nrow(agg)
+    m_luh2 <- if (length(held_years) == 0L) {
+      rep.int("luh2", n_out)
+    } else {
+      data.table::fifelse(agg[["year"]] %in% held_years, "luh2_held", "luh2")
+    }
+    tibble::new_tibble(
+      list(
+        polity_code = agg[["polity_code"]],
+        year = agg[["year"]],
+        land_use = agg[["land_use"]],
+        area_ha = agg[["area_ha"]],
+        method_land_area = rep.int(area_basis, n_out),
+        method_luh2 = m_luh2
+      ),
+      nrow = n_out
+    )
   }
 }
 
@@ -291,27 +336,36 @@ read_luh2_landuse <- function(
 # invented composition, and the magnitude is reported.
 .luh2_areas_polycell_land <- function(grid, cg) {
   .check_columns(cg, "land_area_ha", "country_grid")
-  shares <- grid |>
-    dplyr::mutate(
-      luh2_land_ha = sum(.data$area_ha, na.rm = TRUE),
-      .by = c("lon", "lat", "year")
-    ) |>
-    dplyr::mutate(
-      class_share = dplyr::if_else(
-        .data$luh2_land_ha > 0,
-        .data$area_ha / .data$luh2_land_ha,
-        0
-      )
-    )
-  out <- shares |>
-    dplyr::inner_join(
-      dplyr::select(cg, "lon", "lat", "polity_code", "land_area_ha"),
-      by = c("lon", "lat"),
-      # Classes on one side, polities on the other: the cartesian product IS
-      # the polycell-class grain this function produces.
-      relationship = "many-to-many"
-    ) |>
-    dplyr::mutate(area_ha = .data$class_share * .data$land_area_ha)
+  dt <- data.table::setDT(as.list(grid))
+  tot <- dt[,
+    list(luh2_land_ha = sum(area_ha, na.rm = TRUE)),
+    by = c("lon", "lat", "year")
+  ]
+  shares <- tot[dt, on = c("lon", "lat", "year")]
+  luh2_land <- shares[["luh2_land_ha"]]
+  class_share <- data.table::fifelse(
+    luh2_land > 0,
+    shares[["area_ha"]] / luh2_land,
+    0
+  )
+  data.table::set(shares, j = "class_share", value = class_share)
+  cg_sub <- data.table::setDT(list(
+    lon = cg[["lon"]],
+    lat = cg[["lat"]],
+    polity_code = cg[["polity_code"]],
+    land_area_ha = cg[["land_area_ha"]]
+  ))
+  out <- cg_sub[
+    shares,
+    on = c("lon", "lat"),
+    nomatch = NULL,
+    allow.cartesian = TRUE
+  ]
+  data.table::set(
+    out,
+    j = "area_ha",
+    value = out[["class_share"]] * out[["land_area_ha"]]
+  )
   .luh2_warn_composition_gap(out)
   out
 }
@@ -321,28 +375,42 @@ read_luh2_landuse <- function(
 # exactly on a support whose `cell_area_frac` is the crosswalk's, so the two
 # bases isolate the area change from the crosswalk change.
 .luh2_areas_luh2_fraction <- function(grid, cg) {
-  grid |>
-    dplyr::inner_join(
-      dplyr::select(cg, "lon", "lat", "polity_code", "cell_area_frac"),
-      by = c("lon", "lat"),
-      relationship = "many-to-many"
-    ) |>
-    dplyr::mutate(area_ha = .data$area_ha * .data$cell_area_frac)
+  dt <- data.table::setDT(as.list(grid))
+  cg_sub <- data.table::setDT(list(
+    lon = cg[["lon"]],
+    lat = cg[["lat"]],
+    polity_code = cg[["polity_code"]],
+    cell_area_frac = cg[["cell_area_frac"]]
+  ))
+  out <- cg_sub[
+    dt,
+    on = c("lon", "lat"),
+    nomatch = NULL,
+    allow.cartesian = TRUE
+  ]
+  data.table::set(
+    out,
+    j = "area_ha",
+    value = out[["area_ha"]] * out[["cell_area_frac"]]
+  )
+  out
 }
 
 # Polycell land the LUH2 states describe no composition for. Reported, never
 # renormalised away: it is land the carbon balance cannot model, not land that
 # does not exist.
 .luh2_warn_composition_gap <- function(out) {
-  gap <- out |>
-    dplyr::filter(.data$luh2_land_ha <= 0) |>
-    dplyr::distinct(
-      .data$lon,
-      .data$lat,
-      .data$polity_code,
-      .data$year,
-      .data$land_area_ha
-    )
+  bad <- which(out[["luh2_land_ha"]] <= 0)
+  if (length(bad) == 0L) {
+    return(invisible(NULL))
+  }
+  gap <- unique(data.table::data.table(
+    lon = out[["lon"]][bad],
+    lat = out[["lat"]][bad],
+    polity_code = out[["polity_code"]][bad],
+    year = out[["year"]][bad],
+    land_area_ha = out[["land_area_ha"]][bad]
+  ))
   if (nrow(gap) == 0L) {
     return(invisible(NULL))
   }
@@ -541,7 +609,7 @@ read_luh2_landuse <- function(
     time_len = nc$dim$time$len
   )
   lon <- ncdf4::ncvar_get(nc, "lon")
-  long <- purrr::map_dfr(vars, \(v) {
+  long <- data.table::rbindlist(lapply(vars, \(v) {
     .luh2_slice_to_cells(
       ncdf4::ncvar_get(
         nc,
@@ -553,7 +621,7 @@ read_luh2_landuse <- function(
       lat,
       v
     )
-  })
+  }))
   .luh2_aggregate_half_degree(long, year)
 }
 
@@ -563,14 +631,33 @@ read_luh2_landuse <- function(
 # is corrected by dividing by the FULL 0.5-degree cell area downstream (not by
 # the summed weights of the present sub-cells only).
 .luh2_slice_to_cells <- function(vals, lon, lat, state) {
-  # vals is the [lon, lat] slice from ncvar_get: as.vector() runs lon fastest,
-  # so the coordinate table must run lon fastest too. CJ varies its LAST
-  # argument fastest, hence CJ(lat, lon).
-  dt <- data.table::CJ(lat = lat, lon = lon, sorted = FALSE)
-  dt[, fraction := as.vector(vals)]
-  dt <- dt[!is.na(fraction)]
-  dt[, land_use := state]
-  tibble::as_tibble(dt)
+  # vals is the [lon, lat] slice from ncvar_get: as.vector() runs lon fastest.
+  v <- as.vector(vals)
+  keep <- which(!is.na(v))
+  n_keep <- length(keep)
+  if (n_keep == 0L) {
+    return(tibble::new_tibble(
+      list(
+        lat = lat[0L],
+        lon = lon[0L],
+        fraction = v[0L],
+        land_use = character(0L)
+      ),
+      nrow = 0L
+    ))
+  }
+  n_lon <- length(lon)
+  lon_i <- ((keep - 1L) %% n_lon) + 1L
+  lat_i <- ((keep - 1L) %/% n_lon) + 1L
+  tibble::new_tibble(
+    list(
+      lat = lat[lat_i],
+      lon = lon[lon_i],
+      fraction = v[keep],
+      land_use = rep.int(state, n_keep)
+    ),
+    nrow = n_keep
+  )
 }
 
 # Area-aggregate native 0.25-degree fractions to the 0.5-degree carbon grid.
@@ -579,17 +666,34 @@ read_luh2_landuse <- function(
 # the FULL 0.5-degree cell area, so ocean (dropped-NA) sub-cells contribute 0.
 # This conserves the native land area exactly.
 .luh2_aggregate_half_degree <- function(long, year) {
-  dt <- data.table::as.data.table(long)
-  dt[, lon5 := floor((lon + 180) / 0.5) * 0.5 - 180 + 0.25]
-  dt[, lat5 := floor((lat + 90) / 0.5) * 0.5 - 90 + 0.25]
-  dt[, native_area := .cell_area_ha_lat(lat, step_deg = 0.25)]
+  if (nrow(long) == 0L) {
+    return(.luh2_empty_states())
+  }
+  lon_v <- long[["lon"]]
+  lat_v <- long[["lat"]]
+  native_area <- .app_cell_area_ha_lat(lat_v, step_deg = 0.25)
+  dt <- data.table::setDT(list(
+    lon = floor((lon_v + 180) / 0.5) * 0.5 - 180 + 0.25,
+    lat = floor((lat_v + 90) / 0.5) * 0.5 - 90 + 0.25,
+    land_use = long[["land_use"]],
+    area_ha = long[["fraction"]] * native_area
+  ))
   agg <- dt[,
-    .(state_area = sum(fraction * native_area)),
-    by = .(lon = lon5, lat = lat5, land_use)
+    list(area_ha = sum(area_ha)),
+    by = c("lon", "lat", "land_use")
   ]
-  agg[, fraction := state_area / .cell_area_ha_lat(lat)]
-  agg[, year := as.integer(year)]
-  tibble::as_tibble(agg[, .(lon, lat, year, land_use, fraction)])
+  n_out <- nrow(agg)
+  agg_lat <- agg[["lat"]]
+  tibble::new_tibble(
+    list(
+      lon = agg[["lon"]],
+      lat = agg_lat,
+      year = rep.int(as.integer(year), n_out),
+      land_use = agg[["land_use"]],
+      fraction = agg[["area_ha"]] / .app_cell_area_ha_lat(agg_lat)
+    ),
+    nrow = n_out
+  )
 }
 
 .luh2_time_len_nc <- function(nc_path) {
@@ -763,19 +867,49 @@ read_luh2_landuse <- function(
   }
   last_year <- max(avail_years)
   in_range <- plan$req_years[plan$req_years <= last_year]
-  out <- dplyr::filter(states, .data$year %in% in_range)
-  if (length(plan$held_years) > 0L) {
-    last_slice <- dplyr::filter(states, .data$year == last_year)
-    held_rows <- purrr::map(plan$held_years, \(yr) {
-      dplyr::mutate(last_slice, year = as.integer(yr))
-    })
-    out <- dplyr::bind_rows(out, held_rows)
+  yr_vec <- states[["year"]]
+  idx_in <- which(yr_vec %in% in_range)
+  n_held <- length(plan$held_years)
+  if (n_held > 0L) {
+    idx_last <- which(yr_vec == last_year)
+    n_in <- length(idx_in)
+    n_last <- length(idx_last)
+    all_idx <- c(idx_in, rep.int(idx_last, n_held))
+    cols <- lapply(as.list(states), `[`, all_idx)
+    if (n_last > 0L) {
+      cols[["year"]][seq.int(n_in + 1L, length(all_idx))] <- rep(
+        plan$held_years,
+        each = n_last
+      )
+    }
+    out <- tibble::new_tibble(cols, nrow = length(all_idx))
+  } else if (length(idx_in) == nrow(states)) {
+    out <- states
+  } else {
+    out <- tibble::new_tibble(
+      lapply(as.list(states), `[`, idx_in),
+      nrow = length(idx_in)
+    )
   }
+  out <- whep_carry_access(out, states)
   attr(out, "held_years") <- sort(unique(as.integer(c(
     prior_held,
     plan$held_years
   ))))
   attach_provenance(out, prov)
+}
+
+.app_dt_to_tibble <- function(dt) {
+  tibble::new_tibble(as.list(dt), nrow = nrow(dt))
+}
+
+.app_cell_area_ha_lat <- function(lat, step_deg = 0.5) {
+  if (length(lat) == 0L) {
+    return(numeric(0L))
+  }
+  u_lat <- unique(lat)
+  u_area <- .cell_area_ha_lat(u_lat, step_deg = step_deg)
+  u_area[match(lat, u_lat)]
 }
 
 .luh2_empty_states <- function() {
