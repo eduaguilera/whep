@@ -411,10 +411,12 @@ diagnose_zero_fills <- function(
   if (
     !is.numeric(yr_vec) ||
       any(!is.finite(yr_vec)) ||
-      any(yr_vec != floor(yr_vec))
+      any(yr_vec != floor(yr_vec)) ||
+      any(abs(yr_vec) > .Machine$integer.max)
   ) {
     .iza_abort_input(
-      "Column {.field {yr_nm}} must be finite integer-valued numeric."
+      "Column {.field {yr_nm}} must be finite integer-valued numeric within
+       32-bit integer range."
     )
   }
   invisible(TRUE)
@@ -492,9 +494,15 @@ diagnose_zero_fills <- function(
   if (n_r == 0L) {
     return(integer(0))
   }
-  if (!is.numeric(raw) || any(!is.finite(raw)) || any(raw != floor(raw))) {
+  if (
+    !is.numeric(raw) ||
+      any(!is.finite(raw)) ||
+      any(raw != floor(raw)) ||
+      any(abs(raw) > .Machine$integer.max)
+  ) {
     .iza_abort_input(
-      "Rule column {.field {col_nm}} must be finite integer-valued numeric.",
+      "Rule column {.field {col_nm}} must be finite integer-valued numeric
+       within 32-bit integer range.",
       sub_class = "whep_zero_audit_rules_error"
     )
   }

@@ -879,3 +879,84 @@ testthat::test_that("build_nourishment_band carries restricted provenance from e
     )
   }
 })
+
+testthat::test_that("build_nourishment_band accepts integer ceiling$multiple", {
+  base_2 <- whep::build_nourishment_band(
+    data = .nb_inputs(),
+    ceiling = list(multiple = 2, share = 0.5)
+  )
+  int_2 <- whep::build_nourishment_band(
+    data = .nb_inputs(),
+    ceiling = list(multiple = 2L, share = 0.5)
+  )
+  testthat::expect_identical(int_2, base_2)
+
+  base_3 <- whep::build_nourishment_band(
+    data = .nb_inputs(),
+    ceiling = list(multiple = 3, share = 0.25)
+  )
+  int_3 <- whep::build_nourishment_band(
+    data = .nb_inputs(),
+    ceiling = list(multiple = 3L, share = 0.25)
+  )
+  testthat::expect_identical(int_3, base_3)
+
+  for (bad_int_mult in list(0L, -2L, NA_integer_, c(2L, 3L))) {
+    testthat::expect_error(
+      whep::build_nourishment_band(
+        data = .nb_inputs(),
+        ceiling = list(multiple = bad_int_mult, share = 0.5)
+      ),
+      "multiple"
+    )
+  }
+})
+
+testthat::test_that("build_nourishment_band validates requirement_sd and 0-row quality", {
+  # Integer 0L requirement_sd matches double 0 bit-for-bit
+  sd_dbl <- whep::build_nourishment_band(
+    data = .nb_inputs(),
+    requirement_sd = 0
+  )
+  sd_int <- whep::build_nourishment_band(
+    data = .nb_inputs(),
+    requirement_sd = 0L
+  )
+  testthat::expect_identical(sd_int, sd_dbl)
+
+  # Invalid requirement_sd values abort cleanly instead of building corrupt tibbles
+  bad_sds <- list(
+    c(0.1, 0.2),
+    numeric(0),
+    NULL,
+    -0.1,
+    -1L,
+    NA,
+    NA_real_,
+    NaN,
+    Inf,
+    -Inf,
+    "0.12",
+    TRUE
+  )
+  for (bad_sd in bad_sds) {
+    testthat::expect_error(
+      whep::build_nourishment_band(
+        data = .nb_inputs(),
+        requirement_sd = bad_sd
+      ),
+      "requirement_sd"
+    )
+  }
+
+  # 0-row inputs with quality lacking method_quality keep character column type
+  empty_in <- purrr::map(.nb_inputs(), \(df) df[0L, ])
+  empty_in$quality <- tibble::tibble(
+    year = integer(),
+    polity_code = character(),
+    quality = numeric()
+  )
+  out_empty_q <- whep::build_nourishment_band(data = empty_in)
+  testthat::expect_identical(nrow(out_empty_q), 0L)
+  testthat::expect_type(out_empty_q$method_quality, "character")
+})

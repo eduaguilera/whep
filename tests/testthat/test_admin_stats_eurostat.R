@@ -978,3 +978,128 @@ test_that("zero-row post-filter, all-unknown measures, 1-row sorting, dt safety,
   )
   pointblank::expect_col_vals_not_null(full_out, "year")
 })
+
+test_that("non-empty unnamed filters abort rather than widening the query", {
+  expect_error(
+    whep:::.eurostat_check_filters(list("FR")),
+    "filters"
+  )
+  expect_error(
+    whep:::.eurostat_check_filters(list("FR", "C1110")),
+    "filters"
+  )
+  expect_error(
+    whep:::.eurostat_check_filters(stats::setNames(list("FR"), NA_character_)),
+    "filters"
+  )
+  expect_error(
+    read_eurostat_fixture("apro_cpshr", filters = list("FR")),
+    "filters"
+  )
+  expect_silent(whep:::.eurostat_check_filters(list()))
+})
+
+test_that("missing OBS_FLAG and/or CONF_STATUS columns preserve flags cleanly", {
+  # Both OBS_FLAG and CONF_STATUS absent -> no warnings, no crash
+  no_flags <- c(
+    "DATAFLOW,LAST UPDATE,freq,crops,strucpro,geo,TIME_PERIOD,OBS_VALUE",
+    "ESTAT:APRO_CPSHR(1.0),28/05/26 23:00:00,A:Annual,C1110:Wheat,AR_THS_HA:Area - thousand hectares,FRF2:Champagne-Ardenne,2020,12.5",
+    "ESTAT:APRO_CPSHR(1.0),28/05/26 23:00:00,A:Annual,C1110:Wheat,AR_THS_HA:Area - thousand hectares,FRF3:Lorraine,2020,"
+  )
+  p_nof <- withr::local_tempfile(fileext = ".csv")
+  readr::write_file(paste0(paste(no_flags, collapse = "\n"), "\n"), p_nof)
+  expect_no_warning(
+    out_nof <- suppressMessages(
+      whep::read_admin_stats_eurostat("apro_cpshr", file = p_nof)
+    )
+  )
+  expect_equal(nrow(out_nof), 2L)
+  expect_equal(out_nof$value, c(12500, NA_real_))
+  expect_identical(out_nof$value_flag, c(NA_character_, NA_character_))
+  expect_identical(out_nof$treatment_value, c("observed", NA_character_))
+
+  # OBS_FLAG present, CONF_STATUS absent -> OBS_FLAG preserved cleanly
+  only_obs <- c(
+    "DATAFLOW,LAST UPDATE,freq,crops,strucpro,geo,TIME_PERIOD,OBS_VALUE,OBS_FLAG",
+    "ESTAT:APRO_CPSHR(1.0),28/05/26 23:00:00,A:Annual,C1110:Wheat,AR_THS_HA:Area - thousand hectares,FRF2:Champagne-Ardenne,2020,12.5,e",
+    "ESTAT:APRO_CPSHR(1.0),28/05/26 23:00:00,A:Annual,C1110:Wheat,AR_THS_HA:Area - thousand hectares,FRF3:Lorraine,2020,20.0,"
+  )
+  p_obs <- withr::local_tempfile(fileext = ".csv")
+  readr::write_file(paste0(paste(only_obs, collapse = "\n"), "\n"), p_obs)
+  expect_no_warning(
+    out_obs <- suppressMessages(
+      whep::read_admin_stats_eurostat("apro_cpshr", file = p_obs)
+    )
+  )
+  expect_identical(out_obs$value_flag, c("e", NA_character_))
+  expect_identical(out_obs$treatment_value, c("reconstructed", "observed"))
+
+  # CONF_STATUS present, OBS_FLAG absent -> CONF_STATUS preserved cleanly
+  only_conf <- c(
+    "DATAFLOW,LAST UPDATE,freq,crops,strucpro,geo,TIME_PERIOD,OBS_VALUE,CONF_STATUS",
+    "ESTAT:APRO_CPSHR(1.0),28/05/26 23:00:00,A:Annual,C1110:Wheat,AR_THS_HA:Area - thousand hectares,FRF2:Champagne-Ardenne,2020,12.5,C",
+    "ESTAT:APRO_CPSHR(1.0),28/05/26 23:00:00,A:Annual,C1110:Wheat,AR_THS_HA:Area - thousand hectares,FRF3:Lorraine,2020,,C"
+  )
+  p_conf <- withr::local_tempfile(fileext = ".csv")
+  readr::write_file(paste0(paste(only_conf, collapse = "\n"), "\n"), p_conf)
+  expect_no_warning(
+    out_conf <- suppressMessages(
+      whep::read_admin_stats_eurostat("apro_cpshr", file = p_conf)
+    )
+  )
+  expect_identical(out_conf$value_flag, c("C", "C"))
+  expect_identical(out_conf$treatment_value, c("observed", NA_character_))
+
+  # Direct helper contracts when flag columns/vectors are absent or NULL
+  bare_rows <- tibble::tibble(
+    measure_code = "AR_THS_HA",
+    measure_label = "Area - thousand hectares",
+    obs_value = "12.5",
+    year = 2020L
+  )
+  expect_no_warning(
+    out_direct <- whep:::.eurostat_apply_measures(bare_rows, "apro_cpshr")
+  )
+  expect_identical(out_direct$value_flag, NA_character_)
+  expect_identical(out_direct$treatment_value, "observed")
+
+  expect_identical(
+    whep:::.eurostat_value_flag(c("e", NA_character_), NULL),
+    c("e", NA_character_)
+  )
+  expect_identical(
+    whep:::.eurostat_value_flag(NULL, c("C", NA_character_)),
+    c("C", NA_character_)
+  )
+  expect_identical(whep:::.eurostat_value_flag(NULL, NULL), character(0L))
+  expect_identical(
+    whep:::.eurostat_treatment_value(NULL, c(10, NA_real_)),
+    c("observed", NA_character_)
+  )
+})
+
+test_that("unlabelled measure codes fail unit verification instead of scaling", {
+  unlabelled <- c(
+    "DATAFLOW,LAST UPDATE,freq,crops,strucpro,geo,TIME_PERIOD,OBS_VALUE,OBS_FLAG,CONF_STATUS",
+    "ESTAT:APRO_CPSHR(1.0),28/05/26 23:00:00,A:Annual,C1110:Wheat,AR_THS_HA,FRF2:Champagne-Ardenne,2020,12.5,,"
+  )
+  p_unlab <- withr::local_tempfile(fileext = ".csv")
+  readr::write_file(paste0(paste(unlabelled, collapse = "\n"), "\n"), p_unlab)
+  expect_error(
+    suppressMessages(
+      whep::read_admin_stats_eurostat("apro_cpshr", file = p_unlab)
+    ),
+    "changed the unit"
+  )
+
+  expect_error(
+    whep:::.eurostat_check_measure_labels(
+      tibble::tibble(
+        measure_code = "THS_HD",
+        measure_label = NA_character_,
+        label_check = "Thousand heads"
+      )
+    ),
+    "changed the unit"
+  )
+})

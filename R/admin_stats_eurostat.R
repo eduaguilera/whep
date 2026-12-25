@@ -404,7 +404,7 @@ read_admin_stats_eurostat <- function(
     label_check = rows$label_check
   ))
   bad <- !stringr::str_detect(dt$measure_label, stringr::fixed(dt$label_check))
-  bad[is.na(bad)] <- FALSE
+  bad[is.na(bad)] <- TRUE
   wrong <- dt[bad]
   if (nrow(wrong) == 0L) {
     return(invisible(rows))
@@ -434,6 +434,11 @@ read_admin_stats_eurostat <- function(
   if (!is.list(filters)) {
     cli::cli_abort(
       "{.arg filters} must be a list, not {.cls {class(filters)}}."
+    )
+  }
+  if (length(filters) > 0L && !rlang::is_named(filters)) {
+    cli::cli_abort(
+      "Every entry in {.arg filters} must be named ({.val {known}})."
     )
   }
   unknown <- setdiff(names(filters), known)
@@ -547,6 +552,12 @@ read_admin_stats_eurostat <- function(
   u_meas_label <- .eurostat_label_name(u_meas)
 
   cols <- as.list(raw)
+  if (!rlang::has_name(cols, "obs_flag")) {
+    cols$obs_flag <- rep(NA_character_, n)
+  }
+  if (!rlang::has_name(cols, "conf_status")) {
+    cols$conf_status <- rep(NA_character_, n)
+  }
   cols$item_raw <- item_raw
   cols$measure_raw <- measure_raw
   cols$source <- rep(paste0("Eurostat_", table), n)
@@ -586,18 +597,27 @@ read_admin_stats_eurostat <- function(
   sub_cols$value_unit <- known$value_unit[m_keep]
   sub_cols$to_whep <- known$to_whep[m_keep]
   sub_cols$label_check <- known$label_check[m_keep]
-  out <- tibble::new_tibble(sub_cols, nrow = length(keep))
+  n_keep <- length(keep)
+  out <- tibble::new_tibble(sub_cols, nrow = n_keep)
   .eurostat_check_measure_labels(out)
   val <- as.numeric(out$obs_value) * out$to_whep
-  obs_flag <- out$obs_flag
-  conf_status <- out$conf_status
+  obs_flag <- if (rlang::has_name(out, "obs_flag")) {
+    as.character(out$obs_flag)
+  } else {
+    rep(NA_character_, n_keep)
+  }
+  conf_status <- if (rlang::has_name(out, "conf_status")) {
+    as.character(out$conf_status)
+  } else {
+    rep(NA_character_, n_keep)
+  }
   cols <- as.list(out)
   cols$value <- val
   cols$value_flag <- .eurostat_value_flag(obs_flag, conf_status)
   cols$treatment_value <- .eurostat_treatment_value(obs_flag, val)
   cols$concept_break <- table == "apro_cpshr" &
     out$year >= .eurostat_concept_break_year()
-  whep_carry_access(tibble::new_tibble(cols, nrow = length(keep)), rows)
+  whep_carry_access(tibble::new_tibble(cols, nrow = n_keep), rows)
 }
 
 .eurostat_filter_years <- function(rows, years) {
@@ -609,7 +629,16 @@ read_admin_stats_eurostat <- function(
 }
 
 .eurostat_value_flag <- function(obs_flag, conf_status) {
-  n <- length(obs_flag)
+  n <- max(length(obs_flag), length(conf_status))
+  if (n == 0L) {
+    return(character(0L))
+  }
+  if (is.null(obs_flag)) {
+    obs_flag <- rep(NA_character_, n)
+  }
+  if (is.null(conf_status)) {
+    conf_status <- rep(NA_character_, n)
+  }
   out <- rep(NA_character_, n)
   has_f <- !is.na(obs_flag) & nzchar(obs_flag)
   has_c <- !is.na(conf_status) & nzchar(conf_status)
@@ -636,6 +665,9 @@ read_admin_stats_eurostat <- function(
   n <- length(value)
   if (n == 0L) {
     return(character(0L))
+  }
+  if (is.null(obs_flag)) {
+    obs_flag <- rep(NA_character_, n)
   }
   u_flag <- unique(obs_flag)
   u_rec <- !is.na(u_flag) & grepl("[ef]", u_flag, perl = TRUE)

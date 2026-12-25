@@ -772,3 +772,58 @@ testthat::test_that("compare_meat_nes_policies filters NA/Inf rows, rejects blan
     class = "whep_error_meat_nes_policy"
   )
 })
+
+testthat::test_that("compare_meat_nes_policies rejects out-of-range integer doubles cleanly without warnings", {
+  ok <- tibble::tribble(
+    ~year, ~polity_code,    ~item_prod_code, ~unit,    ~value, ~source,
+    1960L, "JPN-1952-2025", 1166L,           "tonnes", 100,    "LUH2_agriland",
+    1961L, "JPN-1952-2025", 1166L,           "tonnes", 200,    "FAOSTAT_prod",
+    1987L, "JPN-1952-2025", 1166L,           "tonnes", 10,     "FAOSTAT_prod"
+  )
+  ovf_vals <- c(
+    3e9,
+    -3e9,
+    as.double(.Machine$integer.max) + 1,
+    -as.double(.Machine$integer.max) - 1
+  )
+
+  for (bad_v in ovf_vals) {
+    testthat::expect_no_warning(
+      testthat::expect_error(
+        whep::compare_meat_nes_policies(ok, item_code = bad_v),
+        class = "whep_error_meat_nes_policy"
+      )
+    )
+    win <- if (bad_v > 0) c(1987, bad_v) else c(bad_v, 2000)
+    for (w_nm in c("pre_peak_window", "post_window", "backcast_window")) {
+      th <- stats::setNames(list(win), w_nm)
+      testthat::expect_no_warning(
+        testthat::expect_error(
+          whep::compare_meat_nes_policies(ok, thresholds = th),
+          class = "whep_error_meat_nes_policy"
+        )
+      )
+    }
+  }
+
+  # Valid whole doubles inside 32-bit integer range remain identical to integers
+  res_int <- whep::compare_meat_nes_policies(
+    ok,
+    item_code = 1166L,
+    thresholds = list(
+      pre_peak_window = c(1961L, 1970L),
+      post_window = c(1987L, 2000L),
+      backcast_window = c(1850L, 1960L)
+    )
+  )
+  res_dbl <- whep::compare_meat_nes_policies(
+    ok,
+    item_code = 1166,
+    thresholds = list(
+      pre_peak_window = c(1961, 1970),
+      post_window = c(1987, 2000),
+      backcast_window = c(1850, 1960)
+    )
+  )
+  testthat::expect_identical(res_dbl, res_int)
+})
