@@ -6899,3 +6899,172 @@ testthat::test_that("border_overlap guards reject invalid modes, level 0, nested
     tolerance = 1e-12
   )
 })
+
+test_that("vectorized interval cutting and epoch alignment handle edge cases", {
+  empty <- tibble::tibble(
+    lon = numeric(),
+    lat = numeric(),
+    polity_code = character(),
+    start_year = integer(),
+    end_year = integer()
+  )
+  testthat::expect_identical(
+    whep:::.level0_cut_intervals(empty, c(1950L, 1980L)),
+    empty
+  )
+
+  # Includes zero-length interval, endpoint-matching breaks, and multiple cuts
+  rows <- tibble::tribble(
+    ~lon, ~lat, ~polity_code, ~start_year, ~end_year,
+    10.25, 40.25, "A", 1960L, 2020L,
+    10.25, 40.25, "B", 1970L, 1980L,
+    10.25, 40.25, "C", 1990L, 2000L,
+    10.75, 40.25, "D", 1980L, 1980L
+  )
+  cut_empty_b <- whep:::.level0_cut_intervals(rows, integer())
+  testthat::expect_identical(cut_empty_b, rows)
+
+  aligned <- whep:::.level_align_cell_epochs(rows)
+  a_segs <- aligned |>
+    dplyr::filter(.data$polity_code == "A") |>
+    dplyr::arrange(.data$start_year)
+  testthat::expect_identical(
+    a_segs$start_year,
+    c(1960L, 1970L, 1980L, 1990L, 2000L)
+  )
+  testthat::expect_identical(
+    a_segs$end_year,
+    c(1970L, 1980L, 1990L, 2000L, 2020L)
+  )
+  # Untouched non-clashing cell keeps zero-length row intact
+  d_row <- dplyr::filter(aligned, .data$polity_code == "D")
+  testthat::expect_identical(nrow(d_row), 1L)
+  testthat::expect_identical(d_row$start_year, 1980L)
+  testthat::expect_identical(d_row$end_year, 1980L)
+})
+
+test_that("cell_land_at_keys matches aligned, staggered, and overlapping epochs", {
+  sup_disjoint <- tibble::tribble(
+    ~lon, ~lat, ~polity_code, ~start_year, ~end_year, ~land_area_ha,
+    10.25, 40.25, "A", 1960L, 1990L, 1000,
+    10.25, 40.25, "A", 1990L, 2020L, 1200,
+    10.75, 40.25, "B", 1960L, 2020L, 800
+  )
+  # Staggered target at 1980 on (10.75, 40.25) hits non-equi fallback alongside
+  # aligned start_year = 1960 and 1990 equi-match hits.
+  targets <- tibble::tribble(
+    ~lon, ~lat, ~start_year,
+    10.25, 40.25, 1960L,
+    10.25, 40.25, 1990L,
+    10.75, 40.25, 1980L
+  )
+  out <- whep:::.level_cell_land(
+    sup_disjoint,
+    years = c(1960L, 1980L, 1990L),
+    target_cells = targets
+  ) |>
+    dplyr::arrange(.data$lon, .data$start_year)
+  testthat::expect_equal(
+    out$cell_land_ha,
+    c(1000, 1200, 800),
+    tolerance = 1e-12
+  )
+
+  # Overlapping support intervals sum land across both active rows
+  sup_ov <- tibble::tribble(
+    ~lon, ~lat, ~polity_code, ~start_year, ~end_year, ~land_area_ha,
+    10.25, 40.25, "A", 1960L, 2000L, 700,
+    10.25, 40.25, "B", 1980L, 2020L, 300
+  )
+  out_ov <- whep:::.level_cell_land(
+    sup_ov,
+    years = c(1960L, 1980L),
+    target_cells = tibble::tibble(
+      lon = 10.25,
+      lat = 40.25,
+      start_year = c(1960L, 1980L)
+    )
+  ) |>
+    dplyr::arrange(.data$start_year)
+  testthat::expect_equal(out_ov$cell_land_ha, c(700, 1000), tolerance = 1e-12)
+})
+
+test_that("level_compartment_shares and level_fold_output preserve duplicates and restricted access", {
+  # Duplicate rows with equal shares deduplicate; differing shares abort
+  dup_ok <- tibble::tribble(
+    ~lon, ~lat, ~polity_code, ~level_polity_code, ~start_year, ~end_year, ~cell_area_frac, ~land_area_ha,
+    10.25, 40.25, "AAA-1900-2100", "U1", 2000L, 2020L, 0.4, 400,
+    10.25, 40.25, "AAA-1900-2100", "U1", 2000L, 2020L, 0.4, 400,
+    10.75, 40.25, "AAA-1900-2100", "U2", 2000L, 2020L, 0.6, 600
+  )
+  sh <- whep:::.level_compartment_shares(dup_ok)
+  testthat::expect_identical(nrow(sh), 2L)
+  testthat::expect_equal(sh$share, c(0.4, 0.6), tolerance = 1e-12)
+
+  dup_bad <- dup_ok
+  dup_bad$cell_area_frac[[2L]] <- 0.5
+  testthat::expect_error(
+    whep:::.level_compartment_shares(dup_bad),
+    class = "whep_alloc_layer_varying_share"
+  )
+
+  # Fold output preserves singletons and sums sibling-straddling cells exactly
+  alloc <- tibble::tribble(
+    ~year, ~polity_code, ~level_polity_code, ~lon, ~lat, ~item_prod_code, ~rainfed_ha, ~irrigated_ha,
+    2000L, "AAA-1900-2100", "U1", 10.25, 40.25, 15L, 100.25, 10.5,
+    2000L, "AAA-1900-2100", "U2", 10.25, 40.25, 15L, 200.75, 20.5,
+    2000L, "AAA-1900-2100", "U2", 10.75, 40.25, 15L,  50.00,  5.0
+  )
+  folded <- suppressMessages(whep:::.level_fold_output(
+    alloc,
+    output_level = 0L
+  ))
+  testthat::expect_identical(nrow(folded), 2L)
+  testthat::expect_equal(folded$rainfed_ha, c(301.0, 50.0), tolerance = 1e-12)
+  testthat::expect_equal(folded$irrigated_ha, c(31.0, 5.0), tolerance = 1e-12)
+
+  # Restricted provenance propagates through exported allocation functions
+  grid0 <- whep:::.mark_restricted_derived(tibble::tribble(
+    ~lon, ~lat, ~polity_code, ~cell_area_frac,
+    10.25, 40.25, "AAA-1900-2100", 1.0,
+    10.75, 40.25, "BBB-1900-2100", 1.0
+  ))
+  grid_deep <- tibble::tribble(
+    ~lon, ~lat, ~polity_code, ~level_polity_code, ~level, ~cell_area_frac,
+    10.25, 40.25, "AAA-1900-2100", "U1", 1L, 0.4,
+    10.25, 40.25, "AAA-1900-2100", "U2", 1L, 0.6
+  )
+  layer <- suppressMessages(whep::build_allocation_layer(
+    grid0,
+    grid_deep,
+    tibble::tibble(polity_code = "AAA-1900-2100", level = 1L)
+  ))
+  testthat::expect_identical(whep::whep_data_access(layer), "restricted")
+
+  weights <- whep:::.mark_restricted_derived(tibble::tibble(
+    year = 2000L,
+    polity_code = "AAA-1900-2100",
+    level_polity_code = c("U1", "U2"),
+    item_prod_code = 15L,
+    weight_rainfed = c(400, 600),
+    weight_irrigated = c(0, 0),
+    cropland_rainfed_ha = c(800, 1200),
+    cropland_irrigated_ha = c(0, 0),
+    n_cells = c(1L, 1L)
+  ))
+  nat <- tibble::tibble(
+    year = 2000L,
+    polity_code = "AAA-1900-2100",
+    item_prod_code = 15L,
+    harvested_area_ha = 1000
+  )
+  built <- whep::build_level_crop_targets(nat, weights)
+  testthat::expect_identical(
+    whep::whep_data_access(built$targets),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(built$coverage),
+    "restricted"
+  )
+})

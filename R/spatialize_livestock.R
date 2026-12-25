@@ -412,19 +412,33 @@ build_gridded_livestock <- function(
     cli::cli_abort("No numeric columns found in {.arg livestock_data}.")
   }
 
+  years <- sort(unique(as.integer(livestock_data$year)))
+  ls_idx <- .slp_ls_year_index(livestock_data)
+  grids_by_year <- NULL
+
   if (native) {
+    grids_by_year <- .slp_ls_grids_by_year(country_grid, years, native = TRUE)
     reconciled <- .livestock_reconcile_polity(
       livestock_data,
       country_grid,
       numeric_cols,
-      allow_unmatched = from_legacy_key
+      allow_unmatched = from_legacy_key,
+      grids_by_year = grids_by_year,
+      ls_idx = ls_idx
     )
     livestock_data <- reconciled$livestock_data
     country_grid <- reconciled$country_grid
+    if (isTRUE(reconciled$changed)) {
+      years <- sort(unique(as.integer(livestock_data$year)))
+      ls_idx <- .slp_ls_year_index(livestock_data)
+      grids_by_year <- .slp_ls_grids_by_year(country_grid, years, native = TRUE)
+    }
     .check_livestock_polity_grid(
       livestock_data,
       country_grid,
-      allow_level = level >= 1L
+      allow_level = level >= 1L,
+      grids_by_year = grids_by_year,
+      ls_idx = ls_idx
     )
   } else {
     # The livestock table is on a HISTORICAL-POLITY basis where the crop table is
@@ -446,6 +460,9 @@ build_gridded_livestock <- function(
       "head"
     )
     livestock_data <- .spatial_encode_legacy(livestock_data)
+    years <- sort(unique(as.integer(livestock_data$year)))
+    ls_idx <- .slp_ls_year_index(livestock_data)
+    grids_by_year <- .slp_ls_grids_by_year(country_grid, years, native = FALSE)
   }
 
   if (is.null(species_proxy)) {
@@ -468,28 +485,56 @@ build_gridded_livestock <- function(
     NULL
   }
 
+  pasture_idx <- .slp_ls_year_index(gridded_pasture)
+  cropland_idx <- .slp_ls_year_index(gridded_cropland)
+  shares_idx <- if (!is.null(prepared_shares)) {
+    .slp_ls_year_index(prepared_shares)
+  } else {
+    NULL
+  }
+  manure_prep <- if (!is.null(manure_pattern)) {
+    .slp_ls_prep_layer(manure_pattern, "manure_intensity")
+  } else {
+    NULL
+  }
+  grass_prep <- if (!is.null(grass_productivity)) {
+    .slp_ls_prep_layer(grass_productivity, "grass_npp")
+  } else {
+    NULL
+  }
+  glw_by_grp <- if (proxy_method == "glw3") {
+    .slp_ls_split_glw(glw_density)
+  } else {
+    NULL
+  }
+
+  glw_label <- if (proxy_method == "glw3") {
+    .glw_proxy_label(glw_density)
+  } else {
+    NULL
+  }
+
   cli::cli_alert_info(
     "Spatializing {length(groups)} groups over {length(years)} years"
   )
 
-  result <- purrr::map(
+  parts <- purrr::map(
     years,
     \(yr) {
-      country_grid_yr <- .filter_country_grid_year(
-        country_grid,
-        yr
-      )
-      if (nrow(country_grid_yr) == 0L) {
+      yr_key <- as.character(as.integer(yr))
+      country_grid_yr <- grids_by_year[[yr_key]]
+      if (is.null(country_grid_yr) || nrow(country_grid_yr) == 0L) {
         cli::cli_abort("No {.arg country_grid} rows valid for year {yr}.")
-      }
-      if (!native) {
-        country_grid_yr <- .spatial_encode_legacy(country_grid_yr)
       }
       .spatialize_livestock_year(
         yr = yr,
-        livestock_yr = dplyr::filter(livestock_data, year == yr),
-        pasture_yr = dplyr::filter(gridded_pasture, year == yr),
-        cropland_yr = dplyr::filter(gridded_cropland, year == yr),
+        livestock_yr = .slp_ls_slice_year(livestock_data, ls_idx, yr_key),
+        pasture_yr = .slp_ls_slice_year(gridded_pasture, pasture_idx, yr_key),
+        cropland_yr = .slp_ls_slice_year(
+          gridded_cropland,
+          cropland_idx,
+          yr_key
+        ),
         country_grid = country_grid_yr,
         proxy_types = proxy_types,
         manure_pattern = manure_pattern,
@@ -499,20 +544,53 @@ build_gridded_livestock <- function(
         numeric_cols = numeric_cols,
         native = native,
         level = level,
-        admin_shares = prepared_shares,
-        province_weight = province_weight
+        admin_shares = if (!is.null(prepared_shares)) {
+          .slp_ls_slice_year(prepared_shares, shares_idx, yr_key)
+        } else {
+          NULL
+        },
+        province_weight = province_weight,
+        manure_prep = manure_prep,
+        grass_prep = grass_prep,
+        glw_by_grp = glw_by_grp,
+        glw_label = glw_label
       )
     },
     .progress = length(years) > 5L
-  ) |>
-    dplyr::bind_rows()
+  )
+  result <- .slp_ls_bind_rows(parts)
 
   if (native) {
-    return(tibble::as_tibble(result))
+    return(whep_carry_access(
+      tibble::as_tibble(result),
+      livestock_data,
+      gridded_pasture,
+      gridded_cropland,
+      country_grid,
+      species_proxy,
+      manure_pattern,
+      glw_density,
+      grass_productivity,
+      polity_support,
+      admin_shares
+    ))
   }
-  .spatial_decode_legacy(result) |>
+  out <- .spatial_decode_legacy(result) |>
     .spatialize_apply_area_key(area_key, numeric_cols) |>
     .add_reporting_polity_columns()
+  whep_carry_access(
+    out,
+    livestock_data,
+    gridded_pasture,
+    gridded_cropland,
+    country_grid,
+    species_proxy,
+    manure_pattern,
+    glw_density,
+    grass_productivity,
+    polity_support,
+    admin_shares
+  )
 }
 
 
@@ -546,70 +624,43 @@ build_gridded_livestock <- function(
   cropland_yr,
   country_grid,
   manure_pattern,
-  grass_productivity = NULL
+  grass_productivity = NULL,
+  manure_prep = NULL,
+  grass_prep = NULL,
+  cg_dt = NULL
 ) {
-  grid <- switch(
+  lu_dt <- .slp_ls_build_lu(
     proxy_type,
-    pasture = {
-      pasture_yr |>
-        dplyr::transmute(
-          lon,
-          lat,
-          weight = pasture_ha + rangeland_ha
-        )
-    },
-    rangeland = {
-      pasture_yr |>
-        dplyr::transmute(
-          lon,
-          lat,
-          weight = rangeland_ha
-        )
-    },
-    cropland = {
-      cropland_yr |>
-        dplyr::transmute(
-          lon,
-          lat,
-          weight = cropland_ha
-        )
-    },
-    mixed = {
-      # Combine pasture+rangeland and cropland 50/50
-      p <- pasture_yr |>
-        dplyr::transmute(lon, lat, p_wt = pasture_ha + rangeland_ha)
-      c <- cropland_yr |>
-        dplyr::transmute(lon, lat, c_wt = cropland_ha)
-      dplyr::full_join(p, c, by = c("lon", "lat")) |>
-        dplyr::mutate(
-          p_wt = dplyr::if_else(is.na(p_wt), 0, p_wt),
-          c_wt = dplyr::if_else(is.na(c_wt), 0, c_wt),
-          weight = 0.5 * p_wt + 0.5 * c_wt
-        ) |>
-        dplyr::select(lon, lat, weight)
-    },
-    pasture_cropland = {
-      p <- pasture_yr |>
-        dplyr::transmute(lon, lat, p_wt = pasture_ha + rangeland_ha)
-      c <- cropland_yr |>
-        dplyr::transmute(lon, lat, c_wt = cropland_ha)
-      dplyr::full_join(p, c, by = c("lon", "lat")) |>
-        dplyr::mutate(
-          p_wt = dplyr::if_else(is.na(p_wt), 0, p_wt),
-          c_wt = dplyr::if_else(is.na(c_wt), 0, c_wt),
-          weight = p_wt + c_wt
-        ) |>
-        dplyr::select(lon, lat, weight)
-    },
-    cli::cli_abort("Unknown proxy type: {.val {proxy_type}}")
+    pasture_yr,
+    cropland_yr,
+    for_glw = FALSE
   )
+  id_cols <- .compartment_id_cols(country_grid)
+  keep_cg <- unique(c(id_cols, "lon", "lat", "cell_area_frac"))
+  if (is.null(cg_dt)) {
+    cg_dt <- data.table::as.data.table(country_grid[, keep_cg, drop = FALSE])
+  }
 
-  # Join country assignment
+  if (nrow(lu_dt) == 0L || nrow(cg_dt) == 0L) {
+    out_cols <- c(id_cols, "lon", "lat")
+    out <- country_grid[0L, out_cols, drop = FALSE]
+    out$weight <- numeric(0L)
+    return(tibble::as_tibble(out))
+  }
 
-  grid <- grid |>
-    dplyr::inner_join(country_grid, by = c("lon", "lat")) |>
-    dplyr::mutate(weight = weight * cell_area_frac) |>
-    dplyr::filter(weight > 0)
+  joined <- cg_dt[
+    lu_dt,
+    on = c("lon", "lat"),
+    nomatch = 0L,
+    allow.cartesian = TRUE
+  ]
+  w <- joined[["weight"]] * joined[["cell_area_frac"]]
+  pos <- !is.na(w) & w > 0
+  if (!all(pos)) {
+    joined <- joined[pos]
+    w <- w[pos]
+  }
+  data.table::set(joined, j = "weight", value = w)
 
   # Optionally weight grazers by grass productivity so animals follow grass
   # production, not just area (deserts get fewer than savannas). Uses the
@@ -617,53 +668,55 @@ build_gridded_livestock <- function(
   if (
     !is.null(grass_productivity) && proxy_type %in% c("pasture", "rangeland")
   ) {
-    grid <- grid |>
-      dplyr::left_join(
-        dplyr::select(grass_productivity, lon, lat, grass_npp),
-        by = c("lon", "lat")
-      ) |>
-      .check_proxy_layer_joined("grass_npp", "grass_productivity") |>
-      dplyr::mutate(
-        weight = dplyr::if_else(is.na(grass_npp), weight, weight * grass_npp)
-      ) |>
-      dplyr::filter(weight > 0) |>
-      dplyr::select(-grass_npp)
+    g_prep <- grass_prep %||%
+      .slp_ls_prep_layer(grass_productivity, "grass_npp")
+    joined <- .slp_ls_attach_layer(joined, g_prep, "grass_npp")
+    joined <- .check_proxy_layer_joined(
+      joined,
+      "grass_npp",
+      "grass_productivity"
+    )
+    gn <- joined[["grass_npp"]]
+    w <- joined[["weight"]]
+    has_g <- !is.na(gn)
+    if (any(has_g)) {
+      w[has_g] <- w[has_g] * gn[has_g]
+    }
+    pos <- !is.na(w) & w > 0
+    if (!all(pos)) {
+      joined <- joined[pos]
+      w <- w[pos]
+    }
+    data.table::set(joined, j = "weight", value = w)
+    data.table::set(joined, j = "grass_npp", value = NULL)
   }
 
   # Optionally multiply by manure-intensity reference pattern
   if (!is.null(manure_pattern)) {
-    grid <- grid |>
-      dplyr::left_join(
-        dplyr::select(manure_pattern, lon, lat, manure_intensity),
-        by = c("lon", "lat")
-      ) |>
-      .check_proxy_layer_joined("manure_intensity", "manure_pattern") |>
-      # A cell the reference pattern does not cover takes the blend's floor,
-      # 0.7 of its land-use weight: the pattern is read as recording no manure
-      # there, not as missing. Whether the pattern reached the grid at all is
-      # the check above.
-      dplyr::mutate(manure_intensity = dplyr::coalesce(manure_intensity, 0))
-    max_intensity <- if (nrow(grid) > 0L) max(grid$manure_intensity) else 0
+    m_prep <- manure_prep %||%
+      .slp_ls_prep_layer(manure_pattern, "manure_intensity")
+    joined <- .slp_ls_attach_layer(joined, m_prep, "manure_intensity")
+    joined <- .check_proxy_layer_joined(
+      joined,
+      "manure_intensity",
+      "manure_pattern"
+    )
+    mi <- joined[["manure_intensity"]]
+    mi[is.na(mi)] <- 0
+    max_intensity <- if (length(mi) > 0L) max(mi) else 0
     if (max_intensity > 0) {
-      grid <- grid |>
-        dplyr::mutate(
-          # Blend: 70% land-use, 30% manure-reference (avoid zero-out)
-          weight = weight * (0.7 + 0.3 * manure_intensity / max_intensity)
-        )
+      data.table::set(
+        joined,
+        j = "weight",
+        value = joined[["weight"]] * (0.7 + 0.3 * mi / max_intensity)
+      )
     }
   }
 
-  # Carry only the compartment key and the weight, as the GLW3 path does. The
-  # join above brings every `country_grid` column along, and any of them
-  # colliding with a `livestock_data` value column would be silently suffixed
-  # in `.allocate_livestock_to_grid()`'s join and then never distributed.
-  grid |>
-    dplyr::select(
-      dplyr::any_of(.compartment_id_cols(grid)),
-      lon,
-      lat,
-      weight
-    )
+  out_cols <- c(id_cols, "lon", "lat", "weight")
+  out <- joined[, out_cols, with = FALSE]
+  data.table::setDF(out)
+  tibble::as_tibble(out)
 }
 
 
@@ -677,13 +730,13 @@ build_gridded_livestock <- function(
 # join, not on the values: a cell the layer covers with a zero is an answer,
 # and a layer that covers only some cells is the documented partial case.
 .check_proxy_layer_joined <- function(grid, value_col, arg) {
-  if (nrow(grid) == 0L) {
+  if (nrow(grid) == 0L || any(!is.na(grid[[value_col]]))) {
     return(grid)
   }
-  joined <- dplyr::mutate(
-    grid,
-    layer_joined = as.numeric(!is.na(.data[[value_col]]))
-  )
+  joined <- tibble::as_tibble(grid) |>
+    dplyr::mutate(
+      layer_joined = as.numeric(!is.na(.data[[value_col]]))
+    )
   check_inputs_supplied(
     joined,
     rlang::set_names("layer_joined", arg),
@@ -725,57 +778,63 @@ build_gridded_livestock <- function(
   pasture_yr,
   cropland_yr,
   country_grid,
-  proxy_type
+  proxy_type,
+  glw_grp = NULL,
+  lu_dt = NULL,
+  cg_dt = NULL,
+  lu_cg_dt = NULL
 ) {
-  glw_grp <- dplyr::filter(glw_density, species_group == group)
-
-  # Get current land-use for temporal scaling
-  lu <- switch(
-    proxy_type,
-    pasture = ,
-    rangeland = {
-      pasture_yr |>
-        dplyr::transmute(
-          lon,
-          lat,
-          lu_now = pasture_ha + rangeland_ha
-        )
-    },
-    cropland = {
-      cropland_yr |>
-        dplyr::transmute(lon, lat, lu_now = cropland_ha)
-    },
-    mixed = ,
-    pasture_cropland = {
-      p <- pasture_yr |>
-        dplyr::transmute(lon, lat, p_wt = pasture_ha + rangeland_ha)
-      c <- cropland_yr |>
-        dplyr::transmute(lon, lat, c_wt = cropland_ha)
-      dplyr::full_join(p, c, by = c("lon", "lat")) |>
-        dplyr::mutate(
-          lu_now = dplyr::if_else(is.na(p_wt), 0, p_wt) +
-            dplyr::if_else(is.na(c_wt), 0, c_wt)
-        ) |>
-        dplyr::select(lon, lat, lu_now)
-    }
-  )
-
-  # GLW density as reference weight, scaled by land-use presence
-  glw_grp |>
-    dplyr::select(lon, lat, density) |>
-    dplyr::inner_join(lu, by = c("lon", "lat")) |>
-    dplyr::inner_join(country_grid, by = c("lon", "lat")) |>
-    dplyr::mutate(
-      # Where LU is zero now, the cell gets zero even if GLW has density
-      weight = density * dplyr::if_else(lu_now > 0, 1, 0) * cell_area_frac
-    ) |>
-    dplyr::filter(weight > 0) |>
-    dplyr::select(
-      dplyr::any_of(.compartment_id_cols(country_grid)),
-      lon,
-      lat,
-      weight
+  id_cols <- .compartment_id_cols(country_grid)
+  if (is.null(glw_grp)) {
+    keep_g <- which(glw_density$species_group == group)
+    glw_dt <- data.table::data.table(
+      lon = glw_density$lon[keep_g],
+      lat = glw_density$lat[keep_g],
+      density = glw_density$density[keep_g]
     )
+  } else {
+    glw_dt <- glw_grp
+  }
+
+  if (is.null(lu_cg_dt)) {
+    if (is.null(lu_dt)) {
+      lu_dt <- .slp_ls_build_lu(
+        proxy_type,
+        pasture_yr,
+        cropland_yr,
+        for_glw = TRUE
+      )
+    }
+    if (is.null(cg_dt)) {
+      keep_cg <- unique(c(id_cols, "lon", "lat", "cell_area_frac"))
+      cg_dt <- data.table::as.data.table(country_grid[, keep_cg, drop = FALSE])
+    }
+    lu_cg_dt <- .slp_ls_glw_lu_cg(lu_dt, cg_dt)
+  }
+
+  if (nrow(glw_dt) == 0L || nrow(lu_cg_dt) == 0L) {
+    out <- country_grid[0L, c(id_cols, "lon", "lat"), drop = FALSE]
+    out$weight <- numeric(0L)
+    return(tibble::as_tibble(out))
+  }
+
+  m2 <- lu_cg_dt[
+    glw_dt,
+    on = c("lon", "lat"),
+    nomatch = 0L,
+    allow.cartesian = TRUE
+  ]
+  w <- m2[["density"]] * m2[["cell_area_frac"]]
+  pos <- !is.na(w) & w > 0
+  if (!all(pos)) {
+    m2 <- m2[pos]
+    w <- w[pos]
+  }
+  data.table::set(m2, j = "weight", value = w)
+  out_cols <- c(id_cols, "lon", "lat", "weight")
+  out <- m2[, out_cols, with = FALSE]
+  data.table::setDF(out)
+  tibble::as_tibble(out)
 }
 
 
@@ -803,7 +862,11 @@ build_gridded_livestock <- function(
   native = TRUE,
   level = 0L,
   admin_shares = NULL,
-  province_weight = "species_proxy"
+  province_weight = "species_proxy",
+  manure_prep = NULL,
+  grass_prep = NULL,
+  glw_by_grp = NULL,
+  glw_label = NULL
 ) {
   groups <- unique(livestock_yr$species_group)
 
@@ -822,32 +885,75 @@ build_gridded_livestock <- function(
       numeric_cols = numeric_cols,
       native = native,
       admin_shares = admin_shares,
-      province_weight = province_weight
+      province_weight = province_weight,
+      manure_prep = manure_prep,
+      grass_prep = grass_prep,
+      glw_by_grp = glw_by_grp,
+      glw_label = glw_label
     ))
   }
 
-  purrr::map(groups, \(grp) {
-    grp_data <- dplyr::filter(livestock_yr, species_group == grp)
+  id_cols <- .compartment_id_cols(country_grid)
+  keep_cg <- unique(c(id_cols, "lon", "lat", "cell_area_frac"))
+  cg_dt <- data.table::as.data.table(country_grid[, keep_cg, drop = FALSE])
+  grp_idx_map <- split(seq_len(nrow(livestock_yr)), livestock_yr$species_group)
+  proxy_cache <- new.env(parent = emptyenv())
+  lu_cache <- new.env(parent = emptyenv())
+
+  parts <- purrr::map(groups, \(grp) {
+    grp_data <- livestock_yr[grp_idx_map[[grp]], , drop = FALSE]
     proxy_type <- proxy_types[[grp]]
 
     proxy_grid <- if (proxy_method == "glw3") {
+      lu_key <- if (proxy_type %in% c("pasture", "rangeland")) {
+        "pasture"
+      } else if (proxy_type %in% c("mixed", "pasture_cropland")) {
+        "mixed"
+      } else {
+        proxy_type
+      }
+      if (!exists(lu_key, envir = lu_cache, inherits = FALSE)) {
+        lu_dt <- .slp_ls_build_lu(
+          proxy_type,
+          pasture_yr,
+          cropland_yr,
+          for_glw = TRUE
+        )
+        assign(
+          lu_key,
+          .slp_ls_glw_lu_cg(lu_dt, cg_dt),
+          envir = lu_cache
+        )
+      }
       .build_glw_proxy_grid(
         grp,
         glw_density,
         pasture_yr,
         cropland_yr,
         country_grid,
-        proxy_type
+        proxy_type,
+        glw_grp = if (!is.null(glw_by_grp)) glw_by_grp[[grp]] else NULL,
+        lu_cg_dt = get(lu_key, envir = lu_cache, inherits = FALSE)
       )
     } else {
-      .build_proxy_grid(
-        proxy_type,
-        pasture_yr,
-        cropland_yr,
-        country_grid,
-        manure_pattern,
-        grass_productivity
-      )
+      if (!exists(proxy_type, envir = proxy_cache, inherits = FALSE)) {
+        assign(
+          proxy_type,
+          .build_proxy_grid(
+            proxy_type,
+            pasture_yr,
+            cropland_yr,
+            country_grid,
+            manure_pattern,
+            grass_productivity,
+            manure_prep = manure_prep,
+            grass_prep = grass_prep,
+            cg_dt = cg_dt
+          ),
+          envir = proxy_cache
+        )
+      }
+      get(proxy_type, envir = proxy_cache, inherits = FALSE)
     }
 
     if (nrow(proxy_grid) == 0L) {
@@ -855,27 +961,31 @@ build_gridded_livestock <- function(
       return(tibble::tibble())
     }
 
-    .allocate_livestock_to_grid(
+    alloc <- .allocate_livestock_to_grid(
       grp_data,
       proxy_grid,
       numeric_cols,
       native = native
-    ) |>
-      dplyr::mutate(
-        year = yr,
-        species_group = grp,
-        .before = 1L
-      ) |>
-      dplyr::mutate(
-        method_livestock_proxy = .livestock_proxy_method(
-          proxy_method,
-          proxy_type,
-          grass_productivity,
-          glw_density
-        )
+    )
+    n_out <- nrow(alloc)
+    pm_label <- if (proxy_method == "glw3" && !is.null(glw_label)) {
+      glw_label
+    } else {
+      .livestock_proxy_method(
+        proxy_method,
+        proxy_type,
+        grass_productivity,
+        glw_density
       )
-  }) |>
-    dplyr::bind_rows()
+    }
+    out_cols <- c(
+      list(year = rep(yr, n_out), species_group = rep(grp, n_out)),
+      as.list(alloc),
+      list(method_livestock_proxy = rep(pm_label, n_out))
+    )
+    tibble::new_tibble(out_cols, nrow = n_out)
+  })
+  .slp_ls_bind_rows(parts)
 }
 
 
@@ -1079,49 +1189,91 @@ build_gridded_livestock <- function(
       character(0)
     ))
   }
-  needed <- unique(country_data$polity_code)
-  yr <- as.integer(country_data$year[[1L]])
+  cd_pol <- country_data$polity_code
+  needed <- unique(cd_pol)
+  pg_pol <- proxy_grid$polity_code
+  keep <- which(pg_pol %in% needed)
 
-  grid <- proxy_grid |>
-    dplyr::filter(.data$polity_code %in% needed) |>
-    dplyr::mutate(year = yr) |>
-    dplyr::mutate(
-      weight_sum = sum(.data$weight),
-      share = dplyr::if_else(
-        .data$weight_sum > 0,
-        .data$weight / .data$weight_sum,
-        0
-      ),
-      .by = c("year", "polity_code")
+  if (length(keep) < nrow(proxy_grid)) {
+    pg_sub_pol <- pg_pol[keep]
+  } else {
+    pg_sub_pol <- pg_pol
+  }
+
+  .warn_unallocated_livestock(
+    needed,
+    list(polity_code = pg_sub_pol),
+    country_data,
+    native = native
+  )
+
+  id_cols <- .compartment_id_cols(proxy_grid)
+  if (length(keep) == 0L) {
+    out_cols <- c(
+      as.list(proxy_grid[0L, c(id_cols, "lon", "lat"), drop = FALSE]),
+      stats::setNames(
+        lapply(numeric_cols, \(col) country_data[[col]][0L] * numeric(0L)),
+        numeric_cols
+      )
     )
+    return(tibble::new_tibble(out_cols, nrow = 0L))
+  }
 
-  .warn_unallocated_livestock(needed, grid, country_data, native = native)
+  w_k <- proxy_grid$weight[keep]
+  grp_id <- match(pg_sub_pol, needed)
+  w_tot <- .slp_ls_sum_by_int(w_k, grp_id, length(needed))
+  w_row <- w_tot[grp_id]
+  share <- data.table::fifelse(w_row > 0, w_k / w_row, 0)
 
-  join_cols <- country_data |>
-    dplyr::mutate(year = as.integer(.data$year)) |>
-    dplyr::select("year", "polity_code", dplyr::all_of(numeric_cols))
+  if (!anyDuplicated(cd_pol)) {
+    cd_idx <- match(pg_sub_pol, cd_pol)
+    out_cols <- vector("list", length(id_cols) + 2L + length(numeric_cols))
+    names(out_cols) <- c(id_cols, "lon", "lat", numeric_cols)
+    for (col in id_cols) {
+      out_cols[[col]] <- proxy_grid[[col]][keep]
+    }
+    out_cols[["lon"]] <- proxy_grid[["lon"]][keep]
+    out_cols[["lat"]] <- proxy_grid[["lat"]][keep]
+    for (col in numeric_cols) {
+      out_cols[[col]] <- country_data[[col]][cd_idx] * share
+    }
+    return(tibble::new_tibble(out_cols, nrow = length(keep)))
+  }
 
-  grid <- grid |>
-    dplyr::inner_join(join_cols, by = c("year", "polity_code"))
-
-  .distribute_livestock_values(grid, numeric_cols)
+  yr <- as.integer(country_data$year[[1L]])
+  grid_dt <- data.table::as.data.table(
+    proxy_grid[keep, c(id_cols, "lon", "lat"), drop = FALSE]
+  )
+  data.table::set(grid_dt, j = "year", value = rep(yr, length(keep)))
+  data.table::set(grid_dt, j = "share", value = share)
+  cd_dt <- data.table::as.data.table(
+    country_data[, c("polity_code", numeric_cols), drop = FALSE]
+  )
+  data.table::set(cd_dt, j = "year", value = as.integer(country_data$year))
+  joined <- cd_dt[
+    grid_dt,
+    on = c("year", "polity_code"),
+    nomatch = 0L,
+    allow.cartesian = TRUE
+  ]
+  data.table::setDF(joined)
+  .distribute_livestock_values(tibble::as_tibble(joined), numeric_cols)
 }
 
 .distribute_livestock_values <- function(grid, numeric_cols) {
-  for (col in numeric_cols) {
-    grid <- grid |>
-      dplyr::mutate(
-        !!col := .data[[col]] * .data$share
-      )
+  id_cols <- .compartment_id_cols(grid)
+  out_names <- c(id_cols, "lon", "lat", numeric_cols)
+  n_out <- nrow(grid)
+  sh <- grid[["share"]]
+  out_cols <- vector("list", length(out_names))
+  names(out_cols) <- out_names
+  for (col in c(id_cols, "lon", "lat")) {
+    out_cols[[col]] <- grid[[col]]
   }
-
-  grid |>
-    dplyr::select(
-      dplyr::any_of(.compartment_id_cols(grid)),
-      "lon",
-      "lat",
-      dplyr::all_of(numeric_cols)
-    )
+  for (col in numeric_cols) {
+    out_cols[[col]] <- grid[[col]] * sh
+  }
+  tibble::new_tibble(out_cols, nrow = n_out)
 }
 
 #' Warn about countries whose national totals cannot be allocated.
@@ -1226,22 +1378,73 @@ build_gridded_livestock <- function(
   livestock_data,
   country_grid,
   numeric_cols,
-  allow_unmatched = FALSE
+  allow_unmatched = FALSE,
+  grids_by_year = NULL,
+  ls_idx = NULL
 ) {
   if (nrow(livestock_data) == 0L) {
-    return(list(livestock_data = livestock_data, country_grid = country_grid))
+    return(list(
+      livestock_data = livestock_data,
+      country_grid = country_grid,
+      changed = FALSE
+    ))
   }
   all_years <- sort(unique(as.integer(livestock_data$year)))
+  if (is.null(ls_idx)) {
+    ls_idx <- .slp_ls_year_index(livestock_data)
+  }
+
+  # Fast check: if every year's active polities are already present in the grid
+  # (or grid is empty for that year), return inputs untouched with zero copies.
+  needs_work <- FALSE
+  avail_pols_by_yr <- vector("list", length(all_years))
+  for (i in seq_along(all_years)) {
+    yr <- all_years[[i]]
+    yr_key <- as.character(yr)
+    avail <- if (!is.null(grids_by_year)) {
+      grids_by_year[[yr_key]]
+    } else {
+      .filter_country_grid_year(country_grid, yr)
+    }
+    ap <- if (is.null(avail) || nrow(avail) == 0L) {
+      character()
+    } else {
+      unique(as.character(avail$polity_code))
+    }
+    avail_pols_by_yr[[i]] <- ap
+    if (length(ap) == 0L) {
+      next
+    }
+    rows_i <- ls_idx[[yr_key]]
+    if (any(!(livestock_data$polity_code[rows_i] %in% ap))) {
+      needs_work <- TRUE
+    }
+  }
+  if (!needs_work) {
+    return(list(
+      livestock_data = livestock_data,
+      country_grid = country_grid,
+      changed = FALSE
+    ))
+  }
+
   pol_tbl <- NULL
   remapped <- FALSE
+  grid_changed <- FALSE
   dropped_parts <- list()
   out_ls <- vector("list", length(all_years))
 
   for (i in seq_along(all_years)) {
     yr <- all_years[[i]]
-    sub <- livestock_data[as.integer(livestock_data$year) == yr, , drop = FALSE]
-    avail <- .filter_country_grid_year(country_grid, yr)
-    avail_pols <- unique(as.character(avail$polity_code))
+    yr_key <- as.character(yr)
+    sub <- livestock_data[ls_idx[[yr_key]], , drop = FALSE]
+    avail_pols <- if (grid_changed) {
+      unique(as.character(
+        .filter_country_grid_year(country_grid, yr)$polity_code
+      ))
+    } else {
+      avail_pols_by_yr[[i]]
+    }
     if (length(avail_pols) == 0L) {
       out_ls[[i]] <- sub
       next
@@ -1267,6 +1470,7 @@ build_gridded_livestock <- function(
     )
     if (reassigned$changed) {
       country_grid <- reassigned$country_grid
+      grid_changed <- TRUE
       avail_pols <- unique(as.character(
         .filter_country_grid_year(country_grid, yr)$polity_code
       ))
@@ -1346,7 +1550,11 @@ build_gridded_livestock <- function(
       class = "whep_livestock_unmatched_polity"
     )
   }
-  list(livestock_data = ls_out, country_grid = country_grid)
+  list(
+    livestock_data = ls_out,
+    country_grid = country_grid,
+    changed = grid_changed || remapped || length(dropped_parts) > 0L
+  )
 }
 
 .livestock_terminal_handback <- function(
@@ -1518,7 +1726,7 @@ build_gridded_livestock <- function(
       class = "whep_polity_key"
     )
   }
-  if (anyDuplicated(national[keys]) > 0L) {
+  if (vctrs::vec_duplicate_any(national[keys])) {
     cli::cli_abort(
       "Livestock data repeats a polity, year and species group.",
       class = "whep_polity_key"
@@ -1530,7 +1738,9 @@ build_gridded_livestock <- function(
 .check_livestock_polity_grid <- function(
   national,
   grid,
-  allow_level = FALSE
+  allow_level = FALSE,
+  grids_by_year = NULL,
+  ls_idx = NULL
 ) {
   years <- sort(unique(as.integer(national$year)))
   cell_keys <- if (allow_level && rlang::has_name(grid, "level_polity_code")) {
@@ -1538,23 +1748,50 @@ build_gridded_livestock <- function(
   } else {
     c("polity_code", "lon", "lat")
   }
-  missing <- purrr::map(years, function(yr) {
-    wanted <- national |>
-      dplyr::filter(as.integer(.data$year) == yr) |>
-      dplyr::mutate(year = yr)
-    available <- .filter_country_grid_year(grid, yr) |>
-      dplyr::mutate(year = yr)
-    if (anyDuplicated(available[cell_keys]) > 0L) {
-      cli::cli_abort(
-        "The grid repeats a polity cell in year {yr}.",
-        class = "whep_polity_key"
-      )
+  if (is.null(ls_idx)) {
+    ls_idx <- .slp_ls_year_index(national)
+  }
+  checked_ptr <- list()
+  missing_codes <- character()
+  for (yr in years) {
+    yr_key <- as.character(yr)
+    wanted_pols <- unique(national$polity_code[ls_idx[[yr_key]]])
+    available <- if (!is.null(grids_by_year)) {
+      grids_by_year[[yr_key]]
+    } else {
+      .filter_country_grid_year(grid, yr)
     }
-    dplyr::anti_join(wanted, available, by = c("year", "polity_code"))
-  }) |>
-    dplyr::bind_rows()
-  if (nrow(missing) > 0L) {
-    codes <- unique(missing$polity_code)
+    # Skip redundant duplicate scan when identical grid slice was already checked
+    already_ok <- any(vapply(
+      checked_ptr,
+      function(g) identical(g, available),
+      logical(1L)
+    ))
+    if (!already_ok) {
+      if (
+        !is.null(available) &&
+          nrow(available) > 1L &&
+          vctrs::vec_duplicate_any(available[cell_keys])
+      ) {
+        cli::cli_abort(
+          "The grid repeats a polity cell in year {yr}.",
+          class = "whep_polity_key"
+        )
+      }
+      checked_ptr[[length(checked_ptr) + 1L]] <- available
+    }
+    avail_pols <- if (is.null(available) || nrow(available) == 0L) {
+      character()
+    } else {
+      unique(available$polity_code)
+    }
+    miss_yr <- wanted_pols[!(wanted_pols %in% avail_pols)]
+    if (length(miss_yr) > 0L) {
+      missing_codes <- c(missing_codes, miss_yr)
+    }
+  }
+  if (length(missing_codes) > 0L) {
+    codes <- unique(missing_codes)
     cli::cli_abort(
       c(
         "Livestock targets have no matching polity support in their year.",
@@ -1834,7 +2071,7 @@ build_gridded_livestock <- function(
     return(rows)
   }
   key_cols <- c("year", key_geo, "level_polity_code", "species_group")
-  has_dups <- anyDuplicated(rows[key_cols]) > 0L
+  has_dups <- vctrs::vec_duplicate_any(rows[key_cols])
   if (!has_dups || !rlang::has_name(rows, "source")) {
     return(rows)
   }
@@ -1842,7 +2079,7 @@ build_gridded_livestock <- function(
   if (nrow(non_na) == 0L) {
     return(rows)
   }
-  same_source_dup <- anyDuplicated(non_na[c(key_cols, "source")]) > 0L
+  same_source_dup <- vctrs::vec_duplicate_any(non_na[c(key_cols, "source")])
   schema_cols <- setdiff(
     names(admin_shares_prototype()),
     c("area_code", "species_group", "treatment_value")
@@ -1941,7 +2178,11 @@ build_gridded_livestock <- function(
 
 .check_livestock_shares_key <- function(rows) {
   keys <- c("year", "polity_code", "level_polity_code", "species_group")
-  n_dup <- sum(duplicated(rows[keys]))
+  n_dup <- if (nrow(rows) <= 1L || !vctrs::vec_duplicate_any(rows[keys])) {
+    0L
+  } else {
+    nrow(rows) - vctrs::vec_unique_count(rows[keys])
+  }
   if (n_dup > 0L) {
     cli::cli_abort(
       c(
@@ -1977,16 +2218,48 @@ build_gridded_livestock <- function(
   manure_pattern,
   glw_density,
   grass_productivity,
-  proxy_method
+  proxy_method,
+  manure_prep = NULL,
+  grass_prep = NULL,
+  glw_by_grp = NULL,
+  cg_dt = NULL,
+  lu_cache = NULL
 ) {
   if (proxy_method == "glw3") {
+    lu_cg_dt <- NULL
+    if (!is.null(lu_cache)) {
+      lu_key <- if (proxy_type %in% c("pasture", "rangeland")) {
+        "pasture"
+      } else if (proxy_type %in% c("mixed", "pasture_cropland")) {
+        "mixed"
+      } else {
+        proxy_type
+      }
+      if (!exists(lu_key, envir = lu_cache, inherits = FALSE)) {
+        lu_dt <- .slp_ls_build_lu(
+          proxy_type,
+          pasture_yr,
+          cropland_yr,
+          for_glw = TRUE
+        )
+        assign(
+          lu_key,
+          .slp_ls_glw_lu_cg(lu_dt, cg_dt),
+          envir = lu_cache
+        )
+      }
+      lu_cg_dt <- get(lu_key, envir = lu_cache, inherits = FALSE)
+    }
     .build_glw_proxy_grid(
       grp,
       glw_density,
       pasture_yr,
       cropland_yr,
       country_grid,
-      proxy_type
+      proxy_type,
+      glw_grp = if (!is.null(glw_by_grp)) glw_by_grp[[grp]] else NULL,
+      lu_cg_dt = lu_cg_dt,
+      cg_dt = cg_dt
     )
   } else {
     .build_proxy_grid(
@@ -1995,7 +2268,10 @@ build_gridded_livestock <- function(
       cropland_yr,
       country_grid,
       manure_pattern,
-      grass_productivity
+      grass_productivity,
+      manure_prep = manure_prep,
+      grass_prep = grass_prep,
+      cg_dt = cg_dt
     )
   }
 }
@@ -2014,41 +2290,103 @@ build_gridded_livestock <- function(
   numeric_cols,
   native,
   admin_shares,
-  province_weight
+  province_weight,
+  manure_prep = NULL,
+  grass_prep = NULL,
+  glw_by_grp = NULL,
+  glw_label = NULL
 ) {
   groups <- unique(livestock_yr$species_group)
-  shares_yr <- dplyr::filter(admin_shares, .data$year == yr)
+  yr_int <- as.integer(yr)
+  shares_yr <- if (!is.null(admin_shares) && nrow(admin_shares) > 0L) {
+    if (all(as.integer(admin_shares$year) == yr_int)) {
+      admin_shares
+    } else {
+      admin_shares[as.integer(admin_shares$year) == yr_int, , drop = FALSE]
+    }
+  } else {
+    admin_shares
+  }
 
-  purrr::map(groups, \(grp) {
-    grp_data <- dplyr::filter(livestock_yr, .data$species_group == grp)
+  id_cols <- .compartment_id_cols(country_grid)
+  keep_cg <- unique(c(id_cols, "lon", "lat", "cell_area_frac"))
+  cg_dt <- data.table::as.data.table(country_grid[, keep_cg, drop = FALSE])
+  grp_idx_map <- split(seq_len(nrow(livestock_yr)), livestock_yr$species_group)
+  sh_idx_map <- if (!is.null(shares_yr) && nrow(shares_yr) > 0L) {
+    split(seq_len(nrow(shares_yr)), shares_yr$species_group)
+  } else {
+    list()
+  }
+
+  # Precompute per-year depth-1 unit cell table, base cells, and containment
+  # rollup edges once across all species groups.
+  year_ctx <- .slp_ls_d1_year_ctx(country_grid, yr_int)
+  proxy_cache <- new.env(parent = emptyenv())
+  d1_wt_cache <- new.env(parent = emptyenv())
+  lu_cache <- new.env(parent = emptyenv())
+
+  parts <- purrr::map(groups, \(grp) {
+    grp_data <- livestock_yr[grp_idx_map[[grp]], , drop = FALSE]
     proxy_type <- proxy_types[[grp]]
     depth_type <- .livestock_depth_proxy_type(proxy_type, province_weight)
 
-    proxy_l0 <- .build_one_proxy_grid(
-      grp,
-      proxy_type,
-      pasture_yr,
-      cropland_yr,
-      country_grid,
-      manure_pattern,
-      glw_density,
-      grass_productivity,
-      proxy_method
+    proxy_l0 <- .slp_ls_cached_proxy(
+      grp = grp,
+      ptype = proxy_type,
+      pasture_yr = pasture_yr,
+      cropland_yr = cropland_yr,
+      country_grid = country_grid,
+      manure_pattern = manure_pattern,
+      glw_density = glw_density,
+      grass_productivity = grass_productivity,
+      proxy_method = proxy_method,
+      manure_prep = manure_prep,
+      grass_prep = grass_prep,
+      glw_by_grp = glw_by_grp,
+      cg_dt = cg_dt,
+      proxy_cache = proxy_cache,
+      lu_cache = lu_cache
     )
     proxy_l1 <- if (identical(depth_type, proxy_type)) {
       proxy_l0
     } else {
-      .build_one_proxy_grid(
-        grp,
-        depth_type,
-        pasture_yr,
-        cropland_yr,
-        country_grid,
-        manure_pattern,
-        glw_density,
-        grass_productivity,
-        proxy_method
+      .slp_ls_cached_proxy(
+        grp = grp,
+        ptype = depth_type,
+        pasture_yr = pasture_yr,
+        cropland_yr = cropland_yr,
+        country_grid = country_grid,
+        manure_pattern = manure_pattern,
+        glw_density = glw_density,
+        grass_productivity = grass_productivity,
+        proxy_method = proxy_method,
+        manure_prep = manure_prep,
+        grass_prep = grass_prep,
+        glw_by_grp = glw_by_grp,
+        cg_dt = cg_dt,
+        proxy_cache = proxy_cache,
+        lu_cache = lu_cache
       )
+    }
+
+    d1_wt <- if (proxy_method != "glw3") {
+      if (!exists(depth_type, envir = d1_wt_cache, inherits = FALSE)) {
+        assign(
+          depth_type,
+          .slp_ls_d1_proxy_ctx(year_ctx, proxy_l1, yr_int),
+          envir = d1_wt_cache
+        )
+      }
+      get(depth_type, envir = d1_wt_cache, inherits = FALSE)
+    } else {
+      .slp_ls_d1_proxy_ctx(year_ctx, proxy_l1, yr_int)
+    }
+
+    sh_rows <- sh_idx_map[[grp]]
+    shares_grp <- if (is.null(sh_rows)) {
+      shares_yr[0L, , drop = FALSE]
+    } else {
+      shares_yr[sh_rows, , drop = FALSE]
     }
 
     .allocate_livestock_depth(
@@ -2058,7 +2396,7 @@ build_gridded_livestock <- function(
       country_grid = country_grid,
       proxy_l0 = proxy_l0,
       proxy_l1 = proxy_l1,
-      shares_grp = dplyr::filter(shares_yr, .data$species_group == grp),
+      shares_grp = shares_grp,
       numeric_cols = numeric_cols,
       native = native,
       proxy_method = proxy_method,
@@ -2066,10 +2404,13 @@ build_gridded_livestock <- function(
       depth_type = depth_type,
       grass_productivity = grass_productivity,
       glw_density = glw_density,
-      province_weight = province_weight
+      province_weight = province_weight,
+      year_ctx = year_ctx,
+      d1_wt = d1_wt,
+      glw_label = glw_label
     )
-  }) |>
-    dplyr::bind_rows()
+  })
+  .slp_ls_bind_rows(parts)
 }
 
 .sum_or_na <- function(x) {
@@ -2079,84 +2420,118 @@ build_gridded_livestock <- function(
 # Roll up depth-2 admin-share units (e.g. FRA-67/68 beneath FRA-ALS-1919-2025,
 # CHL sub-regions beneath CHL-OTR-1976-2025) onto their active depth-1 parent
 # in `country_grid` via `whep::polity_containment` before matching.
-.rollup_livestock_units <- function(shares_grp, grid_units, yr) {
+.rollup_livestock_units <- function(
+  shares_grp,
+  grid_units,
+  yr,
+  grid_keys = NULL,
+  pc_edges = NULL
+) {
   if (nrow(shares_grp) == 0L || nrow(grid_units) == 0L) {
     return(shares_grp)
   }
-  grid_keys <- paste(
-    grid_units$polity_code,
-    grid_units$level_polity_code,
-    sep = "\r"
-  )
+  if (is.null(grid_keys)) {
+    grid_keys <- paste(
+      grid_units$polity_code,
+      grid_units$level_polity_code,
+      sep = "\r"
+    )
+  }
   sh_keys <- paste(
     shares_grp$polity_code,
     shares_grp$level_polity_code,
     sep = "\r"
   )
-  missing_idx <- which(!(sh_keys %in% grid_keys))
+  missing_idx <- which(is.na(data.table::chmatch(sh_keys, grid_keys)))
   if (length(missing_idx) == 0L) {
     return(shares_grp)
   }
-  pc <- whep::polity_containment
-  max_end <- max(pc$end_year, na.rm = TRUE)
-  active <- pc$start_year <= yr &
-    (yr < pc$end_year | (pc$end_year == max_end & yr == max_end))
-  edges <- pc[
-    active &
-      pc$member_code %in% unique(shares_grp$level_polity_code[missing_idx]),
-    c("member_code", "container_code"),
-    drop = FALSE
-  ]
+  edges <- if (!is.null(pc_edges)) {
+    pc_edges
+  } else {
+    .slp_ls_active_pc_edges(yr)
+  }
   if (nrow(edges) == 0L) {
     return(shares_grp)
   }
-  edges <- edges[!duplicated(edges), , drop = FALSE]
-  unambig <- !duplicated(edges$member_code) &
-    !duplicated(edges$member_code, fromLast = TRUE)
-  edges <- edges[unambig, , drop = FALSE]
-  if (nrow(edges) == 0L) {
-    return(shares_grp)
-  }
-  mapped <- edges$container_code[match(
+  mapped <- edges$container_code[data.table::chmatch(
     shares_grp$level_polity_code[missing_idx],
     edges$member_code
   )]
   cand_keys <- paste(shares_grp$polity_code[missing_idx], mapped, sep = "\r")
-  hit <- !is.na(mapped) & (cand_keys %in% grid_keys)
+  hit <- !is.na(mapped) & !is.na(data.table::chmatch(cand_keys, grid_keys))
   if (!any(hit)) {
     return(shares_grp)
   }
   shares_grp$level_polity_code[missing_idx[hit]] <- mapped[hit]
-  shares_grp |>
-    dplyr::summarise(
-      value = .sum_or_na(.data$value),
-      share_reported = .sum_or_na(.data$share_reported),
-      .by = c("year", "polity_code", "level_polity_code", "species_group")
-    )
+  new_keys <- paste(
+    shares_grp$year,
+    shares_grp$polity_code,
+    shares_grp$level_polity_code,
+    shares_grp$species_group,
+    sep = "\r"
+  )
+  u_keys <- unique(new_keys)
+  if (length(u_keys) == length(new_keys)) {
+    return(shares_grp)
+  }
+  g_id <- data.table::chmatch(new_keys, u_keys)
+  first_pos <- data.table::chmatch(u_keys, new_keys)
+  n_g <- length(u_keys)
+  val <- shares_grp$value
+  sh <- shares_grp$share_reported
+  v_ok <- !is.na(val)
+  s_ok <- !is.na(sh)
+  v_z <- data.table::fifelse(v_ok, val, 0)
+  s_z <- data.table::fifelse(s_ok, sh, 0)
+  v_sum <- .slp_ls_sum_by_int(v_z, g_id, n_g)
+  v_cnt <- tabulate(g_id[v_ok], nbins = n_g)
+  s_sum <- .slp_ls_sum_by_int(s_z, g_id, n_g)
+  s_cnt <- tabulate(g_id[s_ok], nbins = n_g)
+  tibble::new_tibble(
+    list(
+      year = shares_grp$year[first_pos],
+      polity_code = shares_grp$polity_code[first_pos],
+      level_polity_code = shares_grp$level_polity_code[first_pos],
+      species_group = shares_grp$species_group[first_pos],
+      value = data.table::fifelse(v_cnt > 0L, v_sum, NA_real_),
+      share_reported = data.table::fifelse(s_cnt > 0L, s_sum, NA_real_)
+    ),
+    nrow = n_g
+  )
 }
 
-.warn_unmatched_ls_shares <- function(shares_grp, grid_units, yr, grp) {
+.warn_unmatched_ls_shares <- function(
+  shares_grp,
+  grid_units,
+  yr,
+  grp,
+  grid_keys = NULL
+) {
   if (nrow(shares_grp) == 0L) {
     return(invisible(NULL))
   }
-  grid_keys <- paste(
-    grid_units$polity_code,
-    grid_units$level_polity_code,
-    sep = "\r"
-  )
+  if (is.null(grid_keys)) {
+    grid_keys <- paste(
+      grid_units$polity_code,
+      grid_units$level_polity_code,
+      sep = "\r"
+    )
+  }
   sh_keys <- paste(
     shares_grp$polity_code,
     shares_grp$level_polity_code,
     sep = "\r"
   )
-  orphan <- shares_grp[!(sh_keys %in% grid_keys), , drop = FALSE]
-  if (nrow(orphan) == 0L) {
+  miss <- is.na(data.table::chmatch(sh_keys, grid_keys))
+  if (!any(miss)) {
     return(invisible(NULL))
   }
-  units <- sort(unique(orphan$level_polity_code))
+  n_orphan <- sum(miss)
+  units <- sort(unique(shares_grp$level_polity_code[miss]))
   cli::cli_warn(
     c(
-      "{nrow(orphan)} {.arg admin_shares} row{?s} for {.val {grp}} in {yr}
+      "{n_orphan} {.arg admin_shares} row{?s} for {.val {grp}} in {yr}
        name{?s/} subnational unit{?s} absent from {.arg country_grid}:",
       "x" = "{length(units)} unit{?s}: {.val {utils::head(units, 8L)}}."
     ),
@@ -2179,28 +2554,46 @@ build_gridded_livestock <- function(
   depth_type,
   grass_productivity,
   glw_density,
-  province_weight
+  province_weight,
+  year_ctx = NULL,
+  d1_wt = NULL,
+  glw_label = NULL
 ) {
   if (nrow(grp_data) == 0L) {
     return(tibble::tibble())
   }
   needed <- unique(grp_data$polity_code)
-  grid_need <- dplyr::filter(country_grid, .data$polity_code %in% needed)
-  grid_units <- grid_need |>
-    dplyr::filter(!is.na(.data$level_polity_code)) |>
-    dplyr::mutate(year = yr) |>
-    dplyr::distinct(.data$year, .data$polity_code, .data$level_polity_code)
+  yr_int <- as.integer(yr)
 
-  shares_need <- dplyr::filter(shares_grp, .data$polity_code %in% needed)
+  if (is.null(year_ctx)) {
+    year_ctx <- .slp_ls_d1_year_ctx(country_grid, yr_int)
+  }
+  uc_all <- year_ctx$unit_cells
+  uc_keep <- uc_all$polity_code %in% needed
+  unit_cells <- uc_all[uc_keep, , drop = FALSE]
+  grid_keys <- year_ctx$unit_keys[uc_keep]
+
+  shares_need <- if (nrow(shares_grp) > 0L) {
+    shares_grp[shares_grp$polity_code %in% needed, , drop = FALSE]
+  } else {
+    shares_grp
+  }
+
   raw_share_totals <- if (nrow(shares_need) > 0L) {
-    shares_need |>
-      dplyr::summarise(
-        raw_share_sum = sum(
-          .data$share_reported[is.na(.data$value)],
-          na.rm = TRUE
-        ),
-        .by = c("year", "polity_code", "species_group")
-      )
+    u_pol_sh <- unique(shares_need$polity_code)
+    p_id <- match(shares_need$polity_code, u_pol_sh)
+    is_sh_only <- is.na(shares_need$value) & !is.na(shares_need$share_reported)
+    sh_vals <- data.table::fifelse(is_sh_only, shares_need$share_reported, 0)
+    raw_sums <- .slp_ls_sum_by_int(sh_vals, p_id, length(u_pol_sh))
+    tibble::new_tibble(
+      list(
+        year = rep(yr_int, length(u_pol_sh)),
+        polity_code = u_pol_sh,
+        species_group = rep(grp, length(u_pol_sh)),
+        raw_share_sum = raw_sums
+      ),
+      nrow = length(u_pol_sh)
+    )
   } else {
     tibble::tibble(
       year = integer(),
@@ -2210,81 +2603,125 @@ build_gridded_livestock <- function(
     )
   }
 
-  shares_rolled <- .rollup_livestock_units(shares_need, grid_units, yr)
-  .warn_unmatched_ls_shares(shares_rolled, grid_units, yr, grp)
+  shares_rolled <- .rollup_livestock_units(
+    shares_need,
+    unit_cells,
+    yr_int,
+    grid_keys = grid_keys,
+    pc_edges = year_ctx$pc_edges
+  )
+  .warn_unmatched_ls_shares(
+    shares_rolled,
+    unit_cells,
+    yr_int,
+    grp,
+    grid_keys = grid_keys
+  )
 
   unit_plan <- .build_livestock_unit_shares(
-    yr = yr,
+    yr = yr_int,
     grp = grp,
     grp_data = grp_data,
-    grid_need = grid_need,
+    grid_need = NULL,
     proxy_l1 = proxy_l1,
     shares_rolled = shares_rolled,
-    raw_share_totals = raw_share_totals
+    raw_share_totals = raw_share_totals,
+    unit_cells = unit_cells,
+    unit_keys = grid_keys,
+    unit_wt = if (!is.null(d1_wt)) d1_wt$unit_wt else NULL,
+    unit_wt_keys = if (!is.null(d1_wt)) d1_wt$unit_wt_keys else NULL
   )
 
   d1_pols <- unique(unit_plan$polity_code[unit_plan$allocation_level == 1L])
-  l0_data <- dplyr::filter(grp_data, !(.data$polity_code %in% d1_pols))
-  d1_data <- dplyr::filter(grp_data, .data$polity_code %in% d1_pols)
+  is_d1 <- grp_data$polity_code %in% d1_pols
+  l0_data <- grp_data[!is_d1, , drop = FALSE]
+  d1_data <- grp_data[is_d1, , drop = FALSE]
 
   parts <- list()
   if (nrow(d1_data) > 0L) {
-    d1_units <- dplyr::filter(unit_plan, .data$allocation_level == 1L)
-    parts[[length(parts) + 1L]] <- .distribute_depth_group(
-      yr = yr,
+    d1_units <- unit_plan[unit_plan$allocation_level == 1L, , drop = FALSE]
+    d1_alloc <- .distribute_depth_group(
+      yr = yr_int,
       grp = grp,
       grp_data = d1_data,
       unit_shares = d1_units,
-      grid_need = dplyr::filter(grid_need, .data$polity_code %in% d1_pols),
-      proxy_l1 = dplyr::filter(proxy_l1, .data$polity_code %in% d1_pols),
-      numeric_cols = numeric_cols
-    ) |>
-      dplyr::mutate(
-        year = yr,
-        species_group = grp,
-        .before = 1L
-      ) |>
-      dplyr::mutate(
-        method_livestock_proxy = .livestock_proxy_method(
-          proxy_method,
-          depth_type,
-          grass_productivity,
-          glw_density
-        ),
-        allocation_level = 1L,
-        method_livestock_spatial = .livestock_spatial_method(province_weight)
+      grid_need = if (is.null(d1_wt)) {
+        country_grid[country_grid$polity_code %in% d1_pols, , drop = FALSE]
+      } else {
+        NULL
+      },
+      proxy_l1 = if (is.null(d1_wt)) {
+        proxy_l1[proxy_l1$polity_code %in% d1_pols, , drop = FALSE]
+      } else {
+        NULL
+      },
+      numeric_cols = numeric_cols,
+      base_cells_wt = if (!is.null(d1_wt)) d1_wt$base_cells_wt else NULL,
+      base_unit_id = if (!is.null(d1_wt)) d1_wt$base_unit_id else NULL,
+      base_u_keys = if (!is.null(d1_wt)) d1_wt$base_u_keys else NULL,
+      d1_pols = d1_pols
+    )
+    n_d1 <- nrow(d1_alloc)
+    d1_pm <- if (proxy_method == "glw3" && !is.null(glw_label)) {
+      glw_label
+    } else {
+      .livestock_proxy_method(
+        proxy_method,
+        depth_type,
+        grass_productivity,
+        glw_density
       )
+    }
+    d1_cols <- c(
+      list(year = rep(yr, n_d1), species_group = rep(grp, n_d1)),
+      as.list(d1_alloc),
+      list(
+        method_livestock_proxy = rep(d1_pm, n_d1),
+        allocation_level = rep(1L, n_d1),
+        method_livestock_spatial = rep(
+          .livestock_spatial_method(province_weight),
+          n_d1
+        )
+      )
+    )
+    parts[[length(parts) + 1L]] <- tibble::new_tibble(d1_cols, nrow = n_d1)
   }
 
   if (nrow(l0_data) > 0L) {
     if (nrow(proxy_l0) == 0L) {
       .warn_empty_proxy_grid(grp, yr, proxy_method)
     } else {
-      parts[[length(parts) + 1L]] <- .allocate_livestock_to_grid(
+      l0_alloc <- .allocate_livestock_to_grid(
         l0_data,
         proxy_l0,
         numeric_cols,
         native = native
-      ) |>
-        dplyr::mutate(
-          year = yr,
-          species_group = grp,
-          .before = 1L
-        ) |>
-        dplyr::mutate(
-          method_livestock_proxy = .livestock_proxy_method(
-            proxy_method,
-            proxy_type,
-            grass_productivity,
-            glw_density
-          ),
-          allocation_level = 0L,
-          method_livestock_spatial = "national_proxy"
+      )
+      n_l0 <- nrow(l0_alloc)
+      l0_pm <- if (proxy_method == "glw3" && !is.null(glw_label)) {
+        glw_label
+      } else {
+        .livestock_proxy_method(
+          proxy_method,
+          proxy_type,
+          grass_productivity,
+          glw_density
         )
+      }
+      l0_cols <- c(
+        list(year = rep(yr, n_l0), species_group = rep(grp, n_l0)),
+        as.list(l0_alloc),
+        list(
+          method_livestock_proxy = rep(l0_pm, n_l0),
+          allocation_level = rep(0L, n_l0),
+          method_livestock_spatial = rep("national_proxy", n_l0)
+        )
+      )
+      parts[[length(parts) + 1L]] <- tibble::new_tibble(l0_cols, nrow = n_l0)
     }
   }
 
-  dplyr::bind_rows(parts)
+  .slp_ls_bind_rows(parts)
 }
 
 .build_livestock_unit_shares <- function(
@@ -2294,15 +2731,37 @@ build_gridded_livestock <- function(
   grid_need,
   proxy_l1,
   shares_rolled,
-  raw_share_totals
+  raw_share_totals,
+  unit_cells = NULL,
+  unit_keys = NULL,
+  unit_wt = NULL,
+  unit_wt_keys = NULL
 ) {
-  unit_cells <- grid_need |>
-    dplyr::filter(!is.na(.data$level_polity_code)) |>
-    dplyr::mutate(year = yr) |>
-    dplyr::summarise(
-      area_frac_sum = sum(.data$cell_area_frac),
-      .by = c("year", "polity_code", "level_polity_code")
-    )
+  if (is.null(unit_cells)) {
+    non_na <- !is.na(grid_need$level_polity_code)
+    if (!any(non_na)) {
+      unit_cells <- tibble::tibble(
+        year = integer(),
+        polity_code = character(),
+        level_polity_code = character(),
+        area_frac_sum = numeric()
+      )
+    } else {
+      uc_dt <- data.table::data.table(
+        year = rep(as.integer(yr), sum(non_na)),
+        polity_code = grid_need$polity_code[non_na],
+        level_polity_code = grid_need$level_polity_code[non_na],
+        area_frac_sum = grid_need$cell_area_frac[non_na]
+      )
+      uc_dt <- uc_dt[,
+        lapply(.SD, sum),
+        by = c("year", "polity_code", "level_polity_code"),
+        .SDcols = "area_frac_sum"
+      ]
+      data.table::setDF(uc_dt)
+      unit_cells <- tibble::as_tibble(uc_dt)
+    }
+  }
   if (nrow(unit_cells) == 0L || nrow(shares_rolled) == 0L) {
     return(tibble::tibble(
       year = integer(),
@@ -2313,77 +2772,11 @@ build_gridded_livestock <- function(
     ))
   }
 
-  unit_wt <- if (
-    nrow(proxy_l1) > 0L && rlang::has_name(proxy_l1, "level_polity_code")
-  ) {
-    proxy_l1 |>
-      dplyr::filter(!is.na(.data$level_polity_code)) |>
-      dplyr::mutate(year = yr) |>
-      dplyr::summarise(
-        proxy_weight = sum(.data$weight),
-        .by = c("year", "polity_code", "level_polity_code")
-      )
-  } else {
-    tibble::tibble(
-      year = integer(),
-      polity_code = character(),
-      level_polity_code = character(),
-      proxy_weight = numeric()
-    )
-  }
-
-  nat_heads <- grp_data |>
-    dplyr::mutate(
-      year = as.integer(.data$year),
-      nat_heads = if (rlang::has_name(grp_data, "heads")) {
-        as.numeric(.data$heads)
-      } else {
-        NA_real_
-      }
-    ) |>
-    dplyr::select("year", "polity_code", "nat_heads")
-
-  rows <- unit_cells |>
-    dplyr::inner_join(nat_heads, by = c("year", "polity_code")) |>
-    dplyr::left_join(
-      unit_wt,
-      by = c("year", "polity_code", "level_polity_code")
-    ) |>
-    dplyr::mutate(proxy_weight = dplyr::coalesce(.data$proxy_weight, 0)) |>
-    dplyr::left_join(
-      dplyr::select(
-        shares_rolled,
-        "year",
-        "polity_code",
-        "level_polity_code",
-        "value",
-        "share_reported"
-      ),
-      by = c("year", "polity_code", "level_polity_code"),
-      na_matches = "never"
-    ) |>
-    dplyr::left_join(
-      dplyr::select(raw_share_totals, "year", "polity_code", "raw_share_sum"),
-      by = c("year", "polity_code")
-    ) |>
-    dplyr::mutate(
-      reports_val = !is.na(.data$value),
-      reports_sh = !is.na(.data$share_reported),
-      reports = .data$reports_val | .data$reports_sh
-    ) |>
-    dplyr::mutate(
-      n_units = dplyr::n(),
-      n_reporting = sum(.data$reports),
-      n_valued = sum(.data$reports_val),
-      admin_sum = sum(.data$value[.data$reports_val]),
-      matched_sh_sum = sum(.data$share_reported[
-        .data$reports & !.data$reports_val
-      ]),
-      .by = c("year", "polity_code")
-    ) |>
-    dplyr::filter(.data$n_reporting > 0L)
-
-  if (nrow(rows) == 0L) {
+  # Match national heads (inner join on polity_code within this year)
+  cd_pol <- grp_data$polity_code
+  cd_idx <- match(unit_cells$polity_code, cd_pol)
+  keep <- which(!is.na(cd_idx))
+  if (length(keep) == 0L) {
     return(tibble::tibble(
       year = integer(),
       polity_code = character(),
@@ -2393,103 +2786,241 @@ build_gridded_livestock <- function(
     ))
   }
 
-  rows <- rows |>
-    dplyr::mutate(
-      candidate = dplyr::if_else(
-        .data$n_valued > 0L,
-        !.data$reports_val,
-        !.data$reports
-      )
-    ) |>
-    dplyr::mutate(
-      cand_wt = sum(.data$proxy_weight[.data$candidate]),
-      cand_af = sum(.data$area_frac_sum[.data$candidate]),
-      cand_decl = sum(
-        .data$share_reported[.data$candidate & .data$reports_sh],
-        na.rm = TRUE
-      ),
-      n_cand = sum(.data$candidate),
-      n_cand_decl = sum(.data$candidate & .data$reports_sh),
-      .by = c("year", "polity_code")
-    ) |>
-    dplyr::mutate(
-      cand_share = dplyr::case_when(
-        !.data$candidate ~ 0,
-        .data$n_cand > 0L &
-          .data$n_cand_decl == .data$n_cand &
-          .data$cand_decl > 0 ~
-          .data$share_reported / .data$cand_decl,
-        .data$cand_wt > 0 ~ .data$proxy_weight / .data$cand_wt,
-        .data$cand_af > 0 ~ .data$area_frac_sum / .data$cand_af,
-        .default = 0
-      ),
-      basis = dplyr::case_when(
-        .data$n_valued == 0L ~ "shares_only",
-        .data$n_valued == .data$n_units ~ "valued_full",
-        .default = "valued_partial"
-      ),
-      val_denom = dplyr::case_when(
-        .data$basis == "valued_full" ~ .data$admin_sum,
-        .data$basis == "valued_partial" ~
-          pmax(
-            .data$admin_sum,
-            dplyr::if_else(
-              !is.na(.data$nat_heads) & .data$nat_heads > 0,
-              .data$nat_heads,
-              .data$admin_sum
-            )
-          ),
-        .default = NA_real_
-      ),
-      raw_resid = dplyr::case_when(
-        .data$basis == "valued_partial" &
-          !is.na(.data$val_denom) &
-          .data$val_denom > 0 ~
-          pmax(0, 1 - .data$admin_sum / .data$val_denom),
-        .data$basis == "shares_only" & .data$n_cand > 0L ~
-          dplyr::if_else(
-            1 - dplyr::coalesce(.data$raw_share_sum, 1) > 1e-6,
-            pmax(0, 1 - dplyr::coalesce(.data$raw_share_sum, 1)),
-            0
-          ),
-        .default = 0
-      ),
-      zero_admin = dplyr::case_when(
-        .data$basis == "shares_only" ~ .data$matched_sh_sum <= 0,
-        .data$basis == "valued_full" ~ .data$admin_sum <= 0,
-        .data$basis == "valued_partial" ~
-          is.na(.data$val_denom) | .data$val_denom <= 0,
-        .default = TRUE
-      ),
-      unit_share = dplyr::case_when(
-        .data$zero_admin ~ 0,
-        .data$basis == "valued_full" ~ .data$value / .data$admin_sum,
-        .data$basis == "valued_partial" & .data$reports_val ~
-          .data$value / .data$val_denom,
-        .data$basis == "valued_partial" ~ .data$raw_resid * .data$cand_share,
-        .data$basis == "shares_only" & .data$reports ~
-          (1 - .data$raw_resid) * (.data$share_reported / .data$matched_sh_sum),
-        .data$basis == "shares_only" ~ .data$raw_resid * .data$cand_share,
-        .default = 0
-      ),
-      allocation_level = dplyr::if_else(.data$zero_admin, 0L, 1L)
-    )
+  pol <- unit_cells$polity_code[keep]
+  lpc <- unit_cells$level_polity_code[keep]
+  af_sum <- unit_cells$area_frac_sum[keep]
+  nat_heads <- if (rlang::has_name(grp_data, "heads")) {
+    as.numeric(grp_data$heads)[cd_idx[keep]]
+  } else {
+    rep(NA_real_, length(keep))
+  }
+  row_keys <- if (!is.null(unit_keys)) {
+    unit_keys[keep]
+  } else {
+    paste(pol, lpc, sep = "\r")
+  }
 
-  zero_pos <- rows |>
-    dplyr::filter(.data$zero_admin, dplyr::coalesce(.data$nat_heads, 1) > 0) |>
-    dplyr::pull("polity_code") |>
-    unique()
+  # Lookup proxy_weight per unit
+  proxy_weight <- rep(0, length(keep))
+  if (!is.null(unit_wt)) {
+    if (nrow(unit_wt) > 0L) {
+      wt_k <- unit_wt_keys %||%
+        paste(unit_wt$polity_code, unit_wt$level_polity_code, sep = "\r")
+      wt_idx <- data.table::chmatch(row_keys, wt_k)
+      hit_wt <- !is.na(wt_idx)
+      proxy_weight[hit_wt] <- unit_wt$proxy_weight[wt_idx[hit_wt]]
+    }
+  } else if (
+    nrow(proxy_l1) > 0L && rlang::has_name(proxy_l1, "level_polity_code")
+  ) {
+    p_ok <- !is.na(proxy_l1$level_polity_code)
+    if (any(p_ok)) {
+      pw_dt <- data.table::data.table(
+        year = rep(as.integer(yr), sum(p_ok)),
+        polity_code = proxy_l1$polity_code[p_ok],
+        level_polity_code = proxy_l1$level_polity_code[p_ok],
+        proxy_weight = proxy_l1$weight[p_ok]
+      )
+      pw_dt <- pw_dt[,
+        lapply(.SD, sum),
+        by = c("year", "polity_code", "level_polity_code"),
+        .SDcols = "proxy_weight"
+      ]
+      wt_k <- paste(pw_dt$polity_code, pw_dt$level_polity_code, sep = "\r")
+      wt_idx <- data.table::chmatch(row_keys, wt_k)
+      hit_wt <- !is.na(wt_idx)
+      proxy_weight[hit_wt] <- pw_dt$proxy_weight[wt_idx[hit_wt]]
+    }
+  }
+
+  # Lookup shares_rolled (na_matches = "never": row_keys has no NA lpc)
+  sh_keys <- paste(
+    shares_rolled$polity_code,
+    shares_rolled$level_polity_code,
+    sep = "\r"
+  )
+  sh_idx <- data.table::chmatch(row_keys, sh_keys)
+  val <- rep(NA_real_, length(keep))
+  sh_rep <- rep(NA_real_, length(keep))
+  hit_sh <- !is.na(sh_idx)
+  val[hit_sh] <- shares_rolled$value[sh_idx[hit_sh]]
+  sh_rep[hit_sh] <- shares_rolled$share_reported[sh_idx[hit_sh]]
+
+  # Lookup raw_share_sum per polity_code
+  rst_idx <- match(pol, raw_share_totals$polity_code)
+  raw_share_sum <- raw_share_totals$raw_share_sum[rst_idx]
+
+  reports_val <- !is.na(val)
+  reports_sh <- !is.na(sh_rep)
+  reports <- reports_val | reports_sh
+
+  # Group-level aggregates per polity_code (80-bit sum via split, zero DT overhead)
+  u_pol <- unique(pol)
+  g_id <- match(pol, u_pol)
+  m_g <- length(u_pol)
+  n_units_v <- tabulate(g_id, nbins = m_g)
+  n_rep_v <- tabulate(g_id[reports], nbins = m_g)
+  n_val_v <- tabulate(g_id[reports_val], nbins = m_g)
+  adm_sum_v <- .slp_ls_sum_by_int(
+    data.table::fifelse(reports_val, val, 0),
+    g_id,
+    m_g
+  )
+  msh_sum_v <- .slp_ls_sum_by_int(
+    data.table::fifelse(reports & !reports_val, sh_rep, 0),
+    g_id,
+    m_g
+  )
+
+  has_rep <- n_rep_v[g_id] > 0L
+  if (!any(has_rep)) {
+    return(tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      level_polity_code = character(),
+      unit_share = numeric(),
+      allocation_level = integer()
+    ))
+  }
+
+  # Restrict to reporting polities
+  if (!all(has_rep)) {
+    pol <- pol[has_rep]
+    lpc <- lpc[has_rep]
+    af_sum <- af_sum[has_rep]
+    nat_heads <- nat_heads[has_rep]
+    proxy_weight <- proxy_weight[has_rep]
+    val <- val[has_rep]
+    sh_rep <- sh_rep[has_rep]
+    raw_share_sum <- raw_share_sum[has_rep]
+    reports_val <- reports_val[has_rep]
+    reports_sh <- reports_sh[has_rep]
+    reports <- reports[has_rep]
+    g_id <- g_id[has_rep]
+  }
+
+  n_units <- n_units_v[g_id]
+  n_valued <- n_val_v[g_id]
+  admin_sum <- adm_sum_v[g_id]
+  matched_sh_sum <- msh_sum_v[g_id]
+
+  candidate <- ifelse(n_valued > 0L, !reports_val, !reports)
+  cand_sh_ok <- candidate & reports_sh
+  cand_wt_v <- .slp_ls_sum_by_int(
+    data.table::fifelse(candidate, proxy_weight, 0),
+    g_id,
+    m_g
+  )
+  cand_af_v <- .slp_ls_sum_by_int(
+    data.table::fifelse(candidate, af_sum, 0),
+    g_id,
+    m_g
+  )
+  cand_decl_v <- .slp_ls_sum_by_int(
+    data.table::fifelse(cand_sh_ok, sh_rep, 0),
+    g_id,
+    m_g
+  )
+  n_cand_v <- tabulate(g_id[candidate], nbins = m_g)
+  n_cand_decl_v <- tabulate(g_id[cand_sh_ok], nbins = m_g)
+
+  cand_wt <- cand_wt_v[g_id]
+  cand_af <- cand_af_v[g_id]
+  cand_decl <- cand_decl_v[g_id]
+  n_cand <- n_cand_v[g_id]
+  n_cand_decl <- n_cand_decl_v[g_id]
+
+  n_r <- length(pol)
+  cand_share <- numeric(n_r)
+  c_use_decl <- candidate & n_cand > 0L & n_cand_decl == n_cand & cand_decl > 0
+  c_use_wt <- candidate & !c_use_decl & cand_wt > 0
+  c_use_af <- candidate & !c_use_decl & !c_use_wt & cand_af > 0
+  cand_share[c_use_decl] <- sh_rep[c_use_decl] / cand_decl[c_use_decl]
+  cand_share[c_use_wt] <- proxy_weight[c_use_wt] / cand_wt[c_use_wt]
+  cand_share[c_use_af] <- af_sum[c_use_af] / cand_af[c_use_af]
+
+  is_sh_only <- n_valued == 0L
+  is_val_full <- !is_sh_only & n_valued == n_units
+  is_val_part <- !is_sh_only & !is_val_full
+
+  val_denom <- rep(NA_real_, n_r)
+  val_denom[is_val_full] <- admin_sum[is_val_full]
+  if (any(is_val_part)) {
+    nh_p <- nat_heads[is_val_part]
+    as_p <- admin_sum[is_val_part]
+    val_denom[is_val_part] <- pmax(
+      as_p,
+      data.table::fifelse(!is.na(nh_p) & nh_p > 0, nh_p, as_p)
+    )
+  }
+
+  raw_resid <- numeric(n_r)
+  vp_ok <- is_val_part & !is.na(val_denom) & val_denom > 0
+  if (any(vp_ok)) {
+    raw_resid[vp_ok] <- pmax(0, 1 - admin_sum[vp_ok] / val_denom[vp_ok])
+  }
+  so_cand <- is_sh_only & n_cand > 0L
+  if (any(so_cand)) {
+    rss <- raw_share_sum[so_cand]
+    rss[is.na(rss)] <- 1
+    diff_s <- 1 - rss
+    raw_resid[so_cand] <- data.table::fifelse(
+      diff_s > 1e-6,
+      pmax(0, diff_s),
+      0
+    )
+  }
+
+  zero_admin <- data.table::fifelse(
+    is_sh_only,
+    matched_sh_sum <= 0,
+    data.table::fifelse(
+      is_val_full,
+      admin_sum <= 0,
+      is.na(val_denom) | val_denom <= 0
+    )
+  )
+
+  unit_share <- numeric(n_r)
+  act <- !zero_admin
+  i_vf <- act & is_val_full
+  i_vpr <- act & is_val_part & reports_val
+  i_vpc <- act & is_val_part & !reports_val
+  i_sor <- act & is_sh_only & reports
+  i_soc <- act & is_sh_only & !reports
+  if (any(i_vf)) {
+    unit_share[i_vf] <- val[i_vf] / admin_sum[i_vf]
+  }
+  if (any(i_vpr)) {
+    unit_share[i_vpr] <- val[i_vpr] / val_denom[i_vpr]
+  }
+  if (any(i_vpc)) {
+    unit_share[i_vpc] <- raw_resid[i_vpc] * cand_share[i_vpc]
+  }
+  if (any(i_sor)) {
+    unit_share[i_sor] <- (1 - raw_resid[i_sor]) *
+      (sh_rep[i_sor] / matched_sh_sum[i_sor])
+  }
+  if (any(i_soc)) {
+    unit_share[i_soc] <- raw_resid[i_soc] * cand_share[i_soc]
+  }
+
+  alloc_lvl <- data.table::fifelse(zero_admin, 0L, 1L)
+  nh_coal <- data.table::fifelse(is.na(nat_heads), 1, nat_heads)
+  zero_pos <- unique(pol[zero_admin & nh_coal > 0])
   if (length(zero_pos) > 0L) {
     .warn_zero_admin_sum(zero_pos, yr, grp)
   }
 
-  dplyr::select(
-    rows,
-    "year",
-    "polity_code",
-    "level_polity_code",
-    "unit_share",
-    "allocation_level"
+  tibble::new_tibble(
+    list(
+      year = rep(as.integer(yr), n_r),
+      polity_code = pol,
+      level_polity_code = lpc,
+      unit_share = unit_share,
+      allocation_level = alloc_lvl
+    ),
+    nrow = n_r
   )
 }
 
@@ -2526,83 +3057,643 @@ build_gridded_livestock <- function(
   unit_shares,
   grid_need,
   proxy_l1,
-  numeric_cols
+  numeric_cols,
+  base_cells_wt = NULL,
+  base_unit_id = NULL,
+  base_u_keys = NULL,
+  d1_pols = NULL
 ) {
-  keep_ids <- intersect(
-    c("polycell_id", "cell_id", "polity_code", "level_polity_code"),
-    names(grid_need)
-  )
-  base_cells <- grid_need |>
-    dplyr::filter(!is.na(.data$level_polity_code)) |>
-    dplyr::mutate(year = yr) |>
-    dplyr::select(
-      "year",
-      dplyr::all_of(keep_ids),
-      "lon",
-      "lat",
-      "cell_area_frac"
-    )
-
-  if (nrow(proxy_l1) > 0L) {
-    wt_tbl <- proxy_l1 |>
-      dplyr::mutate(year = yr) |>
-      dplyr::select(
-        "year",
-        "polity_code",
-        "level_polity_code",
-        "lon",
-        "lat",
-        "weight"
-      )
-    cells <- base_cells |>
-      dplyr::left_join(
-        wt_tbl,
-        by = c("year", "polity_code", "level_polity_code", "lon", "lat")
-      ) |>
-      dplyr::mutate(weight = dplyr::coalesce(.data$weight, 0))
-  } else {
-    cells <- dplyr::mutate(base_cells, weight = 0)
+  if (is.null(base_cells_wt)) {
+    yctx <- .slp_ls_d1_year_ctx(grid_need, as.integer(yr))
+    d1_ctx <- .slp_ls_d1_proxy_ctx(yctx, proxy_l1, as.integer(yr))
+    base_cells_wt <- d1_ctx$base_cells_wt
+    base_unit_id <- d1_ctx$base_unit_id
+    base_u_keys <- d1_ctx$base_u_keys
   }
 
-  cells <- cells |>
-    dplyr::inner_join(
-      unit_shares,
-      by = c("year", "polity_code", "level_polity_code")
-    ) |>
-    dplyr::mutate(
-      unit_wt_sum = sum(.data$weight),
-      unit_af_sum = sum(.data$cell_area_frac),
-      .by = c("year", "polity_code", "level_polity_code")
-    )
+  cells <- base_cells_wt
+  u_keys <- paste(
+    unit_shares$polity_code,
+    unit_shares$level_polity_code,
+    sep = "\r"
+  )
+  if (!is.null(base_unit_id) && !is.null(base_u_keys)) {
+    sh_by_unit <- rep(NA_real_, length(base_u_keys))
+    pos_u <- data.table::chmatch(u_keys, base_u_keys)
+    valid_u <- !is.na(pos_u)
+    sh_by_unit[pos_u[valid_u]] <- unit_shares$unit_share[valid_u]
+    u_sh_all <- sh_by_unit[base_unit_id]
+    in_u <- which(!is.na(u_sh_all))
+    u_sh <- u_sh_all[in_u]
+  } else {
+    c_keys <- paste(cells$polity_code, cells$level_polity_code, sep = "\r")
+    u_idx <- data.table::chmatch(c_keys, u_keys)
+    in_u <- which(!is.na(u_idx))
+    u_sh <- unit_shares$unit_share[u_idx[in_u]]
+  }
 
-  zero_wt_units <- cells |>
-    dplyr::filter(.data$unit_share > 0, .data$unit_wt_sum <= 0) |>
-    dplyr::pull("level_polity_code") |>
-    unique()
-  if (length(zero_wt_units) > 0L) {
+  if (length(in_u) == 0L) {
+    id_cols <- .compartment_id_cols(cells)
+    out_cols <- c(
+      as.list(cells[0L, c(id_cols, "lon", "lat"), drop = FALSE]),
+      stats::setNames(
+        lapply(numeric_cols, \(col) grp_data[[col]][0L] * numeric(0L)),
+        numeric_cols
+      )
+    )
+    return(tibble::new_tibble(out_cols, nrow = 0L))
+  }
+
+  wt <- cells$weight[in_u]
+  wt_sum <- cells$unit_wt_sum[in_u]
+  af <- cells$cell_area_frac[in_u]
+  af_sum <- cells$unit_af_sum[in_u]
+
+  zero_wt_mask <- u_sh > 0 & wt_sum <= 0
+  if (any(zero_wt_mask)) {
+    zero_wt_units <- unique(cells$level_polity_code[in_u[zero_wt_mask]])
     .warn_zero_weight_units(zero_wt_units, yr, grp)
   }
 
-  cells <- cells |>
-    dplyr::mutate(
-      within_share = dplyr::case_when(
-        .data$unit_wt_sum > 0 ~ .data$weight / .data$unit_wt_sum,
-        .data$unit_share > 0 & .data$unit_af_sum > 0 ~
-          .data$cell_area_frac / .data$unit_af_sum,
-        .default = 0
-      ),
-      share = .data$unit_share * .data$within_share
-    ) |>
-    dplyr::filter(
-      .data$weight > 0 | (.data$unit_share > 0 & .data$unit_wt_sum <= 0)
+  keep_rel <- which(wt > 0 | zero_wt_mask)
+  id_cols <- .compartment_id_cols(cells)
+  if (length(keep_rel) == 0L) {
+    out_cols <- c(
+      as.list(cells[0L, c(id_cols, "lon", "lat"), drop = FALSE]),
+      stats::setNames(
+        lapply(numeric_cols, \(col) grp_data[[col]][0L] * numeric(0L)),
+        numeric_cols
+      )
     )
+    return(tibble::new_tibble(out_cols, nrow = 0L))
+  }
 
-  join_cols <- grp_data |>
-    dplyr::mutate(year = as.integer(.data$year)) |>
-    dplyr::select("year", "polity_code", dplyr::all_of(numeric_cols))
+  rows <- in_u[keep_rel]
+  wt_k <- wt[keep_rel]
+  wt_sum_k <- wt_sum[keep_rel]
+  af_k <- af[keep_rel]
+  af_sum_k <- af_sum[keep_rel]
+  u_sh_k <- u_sh[keep_rel]
 
-  cells <- cells |>
-    dplyr::inner_join(join_cols, by = c("year", "polity_code"))
+  within_share <- numeric(length(rows))
+  has_wt <- wt_sum_k > 0
+  use_af <- !has_wt & u_sh_k > 0 & af_sum_k > 0
+  within_share[has_wt] <- wt_k[has_wt] / wt_sum_k[has_wt]
+  within_share[use_af] <- af_k[use_af] / af_sum_k[use_af]
+  share <- u_sh_k * within_share
 
-  .distribute_livestock_values(cells, numeric_cols)
+  pol_k <- cells$polity_code[rows]
+  cd_idx <- match(pol_k, grp_data$polity_code)
+  valid <- which(!is.na(cd_idx))
+  if (length(valid) < length(rows)) {
+    rows <- rows[valid]
+    cd_idx <- cd_idx[valid]
+    share <- share[valid]
+  }
+
+  out_names <- c(id_cols, "lon", "lat", numeric_cols)
+  out_cols <- vector("list", length(out_names))
+  names(out_cols) <- out_names
+  for (col in c(id_cols, "lon", "lat")) {
+    out_cols[[col]] <- cells[[col]][rows]
+  }
+  for (col in numeric_cols) {
+    out_cols[[col]] <- grp_data[[col]][cd_idx] * share
+  }
+  tibble::new_tibble(out_cols, nrow = length(rows))
+}
+
+# --- Performance helpers (.slp_ls_*) ----------------------------------------
+
+.slp_ls_year_index <- function(df) {
+  if (is.null(df) || nrow(df) == 0L) {
+    return(list())
+  }
+  yr <- as.integer(df$year)
+  u <- sort(unique(yr))
+  g <- match(yr, u)
+  f <- structure(g, levels = as.character(u), class = "factor")
+  split.default(seq_len(nrow(df)), f)
+}
+
+.slp_ls_slice_year <- function(df, idx_map, yr_key) {
+  rows <- idx_map[[yr_key]]
+  if (is.null(rows)) {
+    return(df[0L, , drop = FALSE])
+  }
+  df[rows, , drop = FALSE]
+}
+
+.slp_ls_sum_by_int <- function(x, grp, n_grp) {
+  if (length(x) == 0L || n_grp == 0L) {
+    return(numeric(n_grp))
+  }
+  f <- structure(grp, levels = as.character(seq_len(n_grp)), class = "factor")
+  sp <- split.default(x, f)
+  vapply(sp, sum, numeric(1L), USE.NAMES = FALSE)
+}
+
+.slp_ls_glw_lu_cg <- function(lu_dt, cg_dt) {
+  if (nrow(lu_dt) == 0L || nrow(cg_dt) == 0L) {
+    out <- cg_dt[0L]
+    return(out)
+  }
+  lu_pos <- !is.na(lu_dt[["weight"]]) & lu_dt[["weight"]] > 0
+  if (!all(lu_pos)) {
+    lu_dt <- lu_dt[lu_pos]
+  }
+  if (nrow(lu_dt) == 0L) {
+    return(cg_dt[0L])
+  }
+  xy_dt <- lu_dt[, c("lon", "lat"), with = FALSE]
+  res <- cg_dt[
+    xy_dt,
+    on = c("lon", "lat"),
+    nomatch = 0L,
+    allow.cartesian = TRUE
+  ]
+  data.table::setkeyv(res, c("lon", "lat"))
+  res
+}
+
+.slp_ls_grids_by_year <- function(country_grid, years, native = TRUE) {
+  time_cols <- c(
+    "year",
+    "start_year",
+    "end_year",
+    "valid_from",
+    "valid_to",
+    "from_year",
+    "to_year"
+  )
+  yr_ints <- as.integer(years)
+  yr_keys <- as.character(yr_ints)
+  if (!any(time_cols %in% names(country_grid))) {
+    g <- if (native) country_grid else .spatial_encode_legacy(country_grid)
+    return(stats::setNames(rep(list(g), length(yr_keys)), yr_keys))
+  }
+  # Interval-only grids share identical slices across years in the same epoch
+  # bucket, avoiding redundant per-year scans of the full grid.
+  has_year <- rlang::has_name(country_grid, "year")
+  starts <- intersect(
+    c("valid_from", "start_year", "from_year"),
+    names(country_grid)
+  )
+  ends <- intersect(
+    c("valid_to", "end_year", "to_year"),
+    names(country_grid)
+  )
+  if (!has_year && length(starts) == 1L && length(ends) == 1L) {
+    sv <- country_grid[[starts[[1L]]]]
+    ev <- country_grid[[ends[[1L]]]]
+    breaks <- sort(unique(c(sv[!is.na(sv)], ev[!is.na(ev)])))
+    max_ev <- if (any(!is.na(ev))) max(ev, na.rm = TRUE) else NA_real_
+    bucket <- paste0(
+      findInterval(yr_ints, breaks),
+      "_",
+      !is.na(max_ev) & yr_ints == max_ev
+    )
+    cache <- list()
+    out <- vector("list", length(yr_ints))
+    names(out) <- yr_keys
+    for (i in seq_along(yr_ints)) {
+      bk <- bucket[[i]]
+      if (is.null(cache[[bk]])) {
+        g <- .filter_country_grid_year(country_grid, yr_ints[[i]])
+        if (!native && nrow(g) > 0L) {
+          g <- .spatial_encode_legacy(g)
+        }
+        cache[[bk]] <- g
+      }
+      out[[i]] <- cache[[bk]]
+    }
+    return(out)
+  }
+  out <- vector("list", length(yr_ints))
+  names(out) <- yr_keys
+  for (i in seq_along(yr_ints)) {
+    g <- .filter_country_grid_year(country_grid, yr_ints[[i]])
+    if (!native && nrow(g) > 0L) {
+      g <- .spatial_encode_legacy(g)
+    }
+    out[[i]] <- g
+  }
+  out
+}
+
+.slp_ls_prep_layer <- function(layer, val_col) {
+  xy <- tibble::new_tibble(
+    list(lon = layer$lon, lat = layer$lat),
+    nrow = nrow(layer)
+  )
+  unique_xy <- nrow(layer) <= 1L || !vctrs::vec_duplicate_any(xy)
+  dt <- if (!unique_xy) {
+    d <- data.table::data.table(
+      lon = layer$lon,
+      lat = layer$lat,
+      val = layer[[val_col]]
+    )
+    data.table::setnames(d, "val", val_col)
+    d
+  } else {
+    NULL
+  }
+  list(xy = xy, vals = layer[[val_col]], dt = dt, unique_xy = unique_xy)
+}
+
+.slp_ls_attach_layer <- function(grid_dt, layer_prep, val_col) {
+  n_g <- nrow(grid_dt)
+  if (n_g == 0L) {
+    data.table::set(grid_dt, j = val_col, value = numeric(0L))
+    return(grid_dt)
+  }
+  if (length(layer_prep$vals) == 0L) {
+    data.table::set(grid_dt, j = val_col, value = rep(NA_real_, n_g))
+    return(grid_dt)
+  }
+  if (layer_prep$unique_xy) {
+    g_xy <- tibble::new_tibble(
+      list(lon = grid_dt[["lon"]], lat = grid_dt[["lat"]]),
+      nrow = n_g
+    )
+    idx <- vctrs::vec_match(g_xy, layer_prep$xy)
+    data.table::set(grid_dt, j = val_col, value = layer_prep$vals[idx])
+    return(grid_dt)
+  }
+  layer_prep$dt[grid_dt, on = c("lon", "lat"), allow.cartesian = TRUE]
+}
+
+.slp_ls_split_glw <- function(glw_density) {
+  if (is.null(glw_density) || nrow(glw_density) == 0L) {
+    return(list())
+  }
+  idx_map <- split(seq_len(nrow(glw_density)), glw_density$species_group)
+  lapply(idx_map, function(idx) {
+    dt <- data.table::data.table(
+      lon = glw_density$lon[idx],
+      lat = glw_density$lat[idx],
+      density = glw_density$density[idx]
+    )
+    dt
+  })
+}
+
+.slp_ls_build_lu <- function(
+  proxy_type,
+  pasture_yr,
+  cropland_yr,
+  for_glw = FALSE
+) {
+  if (proxy_type == "pasture" || (for_glw && proxy_type == "rangeland")) {
+    return(data.table::data.table(
+      lon = pasture_yr$lon,
+      lat = pasture_yr$lat,
+      weight = pasture_yr$pasture_ha + pasture_yr$rangeland_ha
+    ))
+  }
+  if (proxy_type == "rangeland") {
+    return(data.table::data.table(
+      lon = pasture_yr$lon,
+      lat = pasture_yr$lat,
+      weight = pasture_yr$rangeland_ha
+    ))
+  }
+  if (proxy_type == "cropland") {
+    return(data.table::data.table(
+      lon = cropland_yr$lon,
+      lat = cropland_yr$lat,
+      weight = cropland_yr$cropland_ha
+    ))
+  }
+  if (proxy_type %in% c("mixed", "pasture_cropland")) {
+    p_wt <- pasture_yr$pasture_ha + pasture_yr$rangeland_ha
+    c_wt <- cropland_yr$cropland_ha
+    same_xy <- nrow(pasture_yr) == nrow(cropland_yr) &&
+      identical(pasture_yr$lon, cropland_yr$lon) &&
+      identical(pasture_yr$lat, cropland_yr$lat) &&
+      !anyNA(pasture_yr$lon) &&
+      !anyNA(pasture_yr$lat)
+    if (same_xy) {
+      p_wt[is.na(p_wt)] <- 0
+      c_wt[is.na(c_wt)] <- 0
+      w <- if (proxy_type == "mixed" && !for_glw) {
+        0.5 * p_wt + 0.5 * c_wt
+      } else {
+        p_wt + c_wt
+      }
+      return(data.table::data.table(
+        lon = pasture_yr$lon,
+        lat = pasture_yr$lat,
+        weight = w
+      ))
+    }
+    p_dt <- data.table::data.table(
+      lon = pasture_yr$lon,
+      lat = pasture_yr$lat,
+      p_wt = p_wt
+    )
+    c_dt <- data.table::data.table(
+      lon = cropland_yr$lon,
+      lat = cropland_yr$lat,
+      c_wt = c_wt
+    )
+    m <- data.table::merge.data.table(
+      p_dt,
+      c_dt,
+      by = c("lon", "lat"),
+      all = TRUE,
+      sort = FALSE
+    )
+    pv <- m[["p_wt"]]
+    cv <- m[["c_wt"]]
+    pv[is.na(pv)] <- 0
+    cv[is.na(cv)] <- 0
+    w <- if (proxy_type == "mixed" && !for_glw) {
+      0.5 * pv + 0.5 * cv
+    } else {
+      pv + cv
+    }
+    return(data.table::data.table(
+      lon = m[["lon"]],
+      lat = m[["lat"]],
+      weight = w
+    ))
+  }
+  cli::cli_abort("Unknown proxy type: {.val {proxy_type}}")
+}
+
+.slp_ls_active_pc_edges <- function(yr) {
+  pc <- whep::polity_containment
+  max_end <- max(pc$end_year, na.rm = TRUE)
+  active <- pc$start_year <= yr &
+    (yr < pc$end_year | (pc$end_year == max_end & yr == max_end))
+  edges <- pc[active, c("member_code", "container_code"), drop = FALSE]
+  if (nrow(edges) == 0L) {
+    return(edges)
+  }
+  edges <- edges[!duplicated(edges), , drop = FALSE]
+  unambig <- !duplicated(edges$member_code) &
+    !duplicated(edges$member_code, fromLast = TRUE)
+  edges[unambig, , drop = FALSE]
+}
+
+.slp_ls_d1_year_ctx <- function(country_grid, yr) {
+  keep_ids <- intersect(
+    c("polycell_id", "cell_id", "polity_code", "level_polity_code"),
+    names(country_grid)
+  )
+  non_na <- if (rlang::has_name(country_grid, "level_polity_code")) {
+    !is.na(country_grid$level_polity_code)
+  } else {
+    rep(FALSE, nrow(country_grid))
+  }
+  base_cells <- country_grid[
+    non_na,
+    c(keep_ids, "lon", "lat", "cell_area_frac"),
+    drop = FALSE
+  ]
+  if (nrow(base_cells) == 0L) {
+    unit_cells <- tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      level_polity_code = character(),
+      area_frac_sum = numeric()
+    )
+    return(list(
+      base_cells = base_cells,
+      unit_cells = unit_cells,
+      unit_keys = character(),
+      pc_edges = .slp_ls_active_pc_edges(yr)
+    ))
+  }
+  bc_keys <- paste(
+    base_cells$polity_code,
+    base_cells$level_polity_code,
+    sep = "\r"
+  )
+  u_keys <- unique(bc_keys)
+  g_id <- data.table::chmatch(bc_keys, u_keys)
+  first_pos <- data.table::chmatch(u_keys, bc_keys)
+  af_sums <- .slp_ls_sum_by_int(
+    base_cells$cell_area_frac,
+    g_id,
+    length(u_keys)
+  )
+  unit_cells <- tibble::new_tibble(
+    list(
+      year = rep(as.integer(yr), length(u_keys)),
+      polity_code = base_cells$polity_code[first_pos],
+      level_polity_code = base_cells$level_polity_code[first_pos],
+      area_frac_sum = af_sums
+    ),
+    nrow = length(u_keys)
+  )
+  list(
+    base_cells = base_cells,
+    base_unit_keys = bc_keys,
+    unit_cells = unit_cells,
+    unit_keys = u_keys,
+    pc_edges = .slp_ls_active_pc_edges(yr)
+  )
+}
+
+.slp_ls_d1_proxy_ctx <- function(year_ctx, proxy_l1, yr) {
+  base_cells <- year_ctx$base_cells
+  n_b <- nrow(base_cells)
+  if (n_b == 0L) {
+    empty_wt <- tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      level_polity_code = character(),
+      proxy_weight = numeric()
+    )
+    bc <- base_cells
+    bc$weight <- numeric(0L)
+    bc$unit_wt_sum <- numeric(0L)
+    bc$unit_af_sum <- numeric(0L)
+    return(list(
+      unit_wt = empty_wt,
+      unit_wt_keys = character(),
+      base_cells_wt = bc,
+      base_unit_id = integer(),
+      base_u_keys = character()
+    ))
+  }
+
+  has_p <- !is.null(proxy_l1) &&
+    nrow(proxy_l1) > 0L &&
+    rlang::has_name(proxy_l1, "level_polity_code")
+
+  bc_keys <- year_ctx$base_unit_keys
+  if (has_p) {
+    key_cols <- c("polity_code", "level_polity_code", "lon", "lat")
+    wt_keys_df <- proxy_l1[, key_cols, drop = FALSE]
+    unique_wt <- nrow(proxy_l1) <= 1L || !vctrs::vec_duplicate_any(wt_keys_df)
+    bc_dt <- data.table::as.data.table(base_cells)
+    data.table::set(bc_dt, j = "year", value = rep(as.integer(yr), n_b))
+    if (unique_wt) {
+      idx <- vctrs::vec_match(base_cells[, key_cols, drop = FALSE], wt_keys_df)
+      w <- proxy_l1$weight[idx]
+      w[is.na(w)] <- 0
+      data.table::set(bc_dt, j = "weight", value = w)
+      cells_dt <- bc_dt
+    } else {
+      wt_dt <- data.table::data.table(
+        year = rep(as.integer(yr), nrow(proxy_l1)),
+        polity_code = proxy_l1$polity_code,
+        level_polity_code = proxy_l1$level_polity_code,
+        lon = proxy_l1$lon,
+        lat = proxy_l1$lat,
+        weight = proxy_l1$weight
+      )
+      cells_dt <- wt_dt[
+        bc_dt,
+        on = c("year", key_cols),
+        allow.cartesian = TRUE
+      ]
+      w <- cells_dt[["weight"]]
+      w[is.na(w)] <- 0
+      data.table::set(cells_dt, j = "weight", value = w)
+      bc_keys <- paste(
+        cells_dt$polity_code,
+        cells_dt$level_polity_code,
+        sep = "\r"
+      )
+    }
+
+    p_ok <- !is.na(proxy_l1$level_polity_code)
+    if (any(p_ok)) {
+      pk <- paste(
+        proxy_l1$polity_code[p_ok],
+        proxy_l1$level_polity_code[p_ok],
+        sep = "\r"
+      )
+      u_pk <- unique(pk)
+      p_gid <- data.table::chmatch(pk, u_pk)
+      p_first <- data.table::chmatch(u_pk, pk)
+      p_sums <- .slp_ls_sum_by_int(proxy_l1$weight[p_ok], p_gid, length(u_pk))
+      unit_wt <- tibble::new_tibble(
+        list(
+          year = rep(as.integer(yr), length(u_pk)),
+          polity_code = proxy_l1$polity_code[p_ok][p_first],
+          level_polity_code = proxy_l1$level_polity_code[p_ok][p_first],
+          proxy_weight = p_sums
+        ),
+        nrow = length(u_pk)
+      )
+      unit_wt_keys <- u_pk
+    } else {
+      unit_wt <- tibble::tibble(
+        year = integer(),
+        polity_code = character(),
+        level_polity_code = character(),
+        proxy_weight = numeric()
+      )
+      unit_wt_keys <- character()
+    }
+  } else {
+    cells_dt <- data.table::as.data.table(base_cells)
+    data.table::set(cells_dt, j = "year", value = rep(as.integer(yr), n_b))
+    data.table::set(cells_dt, j = "weight", value = rep(0, n_b))
+    unit_wt <- tibble::tibble(
+      year = integer(),
+      polity_code = character(),
+      level_polity_code = character(),
+      proxy_weight = numeric()
+    )
+    unit_wt_keys <- character()
+  }
+
+  u_ck <- unique(bc_keys)
+  c_gid <- data.table::chmatch(bc_keys, u_ck)
+  n_ck <- length(u_ck)
+  wt_sums <- .slp_ls_sum_by_int(cells_dt[["weight"]], c_gid, n_ck)
+  af_sums <- .slp_ls_sum_by_int(cells_dt[["cell_area_frac"]], c_gid, n_ck)
+  data.table::set(cells_dt, j = "unit_wt_sum", value = wt_sums[c_gid])
+  data.table::set(cells_dt, j = "unit_af_sum", value = af_sums[c_gid])
+  data.table::setDF(cells_dt)
+  list(
+    unit_wt = unit_wt,
+    unit_wt_keys = unit_wt_keys,
+    base_cells_wt = tibble::as_tibble(cells_dt),
+    base_unit_id = c_gid,
+    base_u_keys = u_ck
+  )
+}
+
+.slp_ls_cached_proxy <- function(
+  grp,
+  ptype,
+  pasture_yr,
+  cropland_yr,
+  country_grid,
+  manure_pattern,
+  glw_density,
+  grass_productivity,
+  proxy_method,
+  manure_prep,
+  grass_prep,
+  glw_by_grp,
+  cg_dt,
+  proxy_cache,
+  lu_cache
+) {
+  if (proxy_method != "glw3") {
+    if (!exists(ptype, envir = proxy_cache, inherits = FALSE)) {
+      assign(
+        ptype,
+        .build_one_proxy_grid(
+          grp,
+          ptype,
+          pasture_yr,
+          cropland_yr,
+          country_grid,
+          manure_pattern,
+          glw_density,
+          grass_productivity,
+          proxy_method,
+          manure_prep = manure_prep,
+          grass_prep = grass_prep,
+          glw_by_grp = glw_by_grp,
+          cg_dt = cg_dt,
+          lu_cache = lu_cache
+        ),
+        envir = proxy_cache
+      )
+    }
+    return(get(ptype, envir = proxy_cache, inherits = FALSE))
+  }
+  .build_one_proxy_grid(
+    grp,
+    ptype,
+    pasture_yr,
+    cropland_yr,
+    country_grid,
+    manure_pattern,
+    glw_density,
+    grass_productivity,
+    proxy_method,
+    manure_prep = manure_prep,
+    grass_prep = grass_prep,
+    glw_by_grp = glw_by_grp,
+    cg_dt = cg_dt,
+    lu_cache = lu_cache
+  )
+}
+
+.slp_ls_bind_rows <- function(parts) {
+  if (length(parts) == 0L) {
+    return(tibble::tibble())
+  }
+  non_empty <- vapply(parts, function(x) nrow(x) > 0L, logical(1L))
+  if (!any(non_empty)) {
+    return(dplyr::bind_rows(parts))
+  }
+  kept <- parts[non_empty]
+  if (length(kept) == 1L) {
+    return(tibble::as_tibble(kept[[1L]]))
+  }
+  out <- data.table::rbindlist(kept, use.names = TRUE, fill = TRUE)
+  data.table::setDF(out)
+  tibble::as_tibble(out)
 }
