@@ -603,3 +603,53 @@ testthat::test_that(".apply_residue_kgdm supports opt-in policy and provenance w
   testthat::expect_equal(fresh$intake, 300 * 0.9)
   testthat::expect_equal(fresh$intake_dry_matter, sgp_avail$avail_dm_t)
 })
+
+testthat::test_that("residue dry-matter helpers preserve restricted provenance and fast no-residue path", {
+  cbs_r <- whep::whep_carry_access(
+    tibble::tribble(
+      ~year, ~polity_code,    ~item_cbs_code, ~production, ~import, ~feed, ~data_access,
+      2015L, "FRA-1800-2025", 2105L,          5000,        0,       1000,  "restricted"
+    )
+  )
+  dom <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~residue_kgdm_kgfm,
+    2015L, "FRA-1800-2025", 2105L,          0.870
+  )
+  orig_r <- whep::build_origin_residue_kgdm(
+    cbs_r,
+    dom,
+    unresolved_policy = "abort"
+  )
+  testthat::expect_identical(whep::whep_data_access(orig_r), "restricted")
+
+  res_r <- whep::whep_carry_access(
+    dplyr::mutate(.residue_dm_fixture(), data_access = "restricted")
+  )
+  feed_r <- whep:::.residue_feed_kgdm(res_r)
+  testthat::expect_identical(whep::whep_data_access(feed_r), "restricted")
+
+  # .apply_residue_kgdm fast path when x carries no residue items
+  no_res <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~product_kgdm_kgfm,
+    2015L, "FRA-1800-2025", 2591L,          0.900
+  )
+  applied <- whep:::.apply_residue_kgdm(
+    no_res,
+    orig_r,
+    add_provenance = TRUE
+  )
+  testthat::expect_identical(whep::whep_data_access(applied), "restricted")
+  testthat::expect_identical(applied$product_kgdm_kgfm, 0.900)
+  testthat::expect_true(is.na(applied$method_residue_dm))
+
+  # Duplicate keys in residue_kgdm abort loudly
+  dup_kgdm <- dplyr::bind_rows(dom, dom)
+  x_res <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~product_kgdm_kgfm,
+    2015L, "FRA-1800-2025", 2105L,          0.876
+  )
+  testthat::expect_error(
+    whep:::.apply_residue_kgdm(x_res, dup_kgdm),
+    class = "whep_duplicate_residue_kgdm"
+  )
+})

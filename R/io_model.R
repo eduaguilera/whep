@@ -258,18 +258,70 @@ build_io_model <- function(
     if (endogenize_losses) "Losses will be endogenized into Z." else NULL
   ))
 
+  su_by_yr <- if (n_years > 1L) {
+    split(seq_len(nrow(supply_use)), as.integer(supply_use$year))
+  }
+  btd_by_yr <- if (n_years > 1L) {
+    split(seq_len(nrow(bilateral_trade)), as.integer(bilateral_trade$year))
+  }
+  cbs_by_yr <- if (n_years > 1L) {
+    split(seq_len(nrow(cbs)), as.integer(cbs$year))
+  }
+  prices_exp <- if (!is.null(prices)) {
+    exp_mask <- !is.na(prices$element) & prices$element == "export"
+    prices[exp_mask, , drop = FALSE]
+  }
+  prices_by_yr <- if (!is.null(prices_exp) && n_years > 1L) {
+    split(seq_len(nrow(prices_exp)), as.integer(prices_exp$year))
+  }
+
   results <- purrr::imap(years, function(yr, i) {
     cli::cli_inform(c(
       ">" = paste0("Year ", yr, " (", i, "/", n_years, ")...")
     ))
+    yr_key <- as.character(as.integer(yr))
+    su_yr <- if (is.null(su_by_yr)) {
+      supply_use[
+        !is.na(supply_use$year) & supply_use$year == yr,
+        ,
+        drop = FALSE
+      ]
+    } else {
+      supply_use[su_by_yr[[yr_key]] %||% integer(0L), , drop = FALSE]
+    }
+    btd_yr <- if (is.null(btd_by_yr)) {
+      bilateral_trade[
+        !is.na(bilateral_trade$year) & bilateral_trade$year == yr,
+        ,
+        drop = FALSE
+      ]
+    } else {
+      bilateral_trade[btd_by_yr[[yr_key]] %||% integer(0L), , drop = FALSE]
+    }
+    cbs_yr <- if (is.null(cbs_by_yr)) {
+      cbs[!is.na(cbs$year) & cbs$year == yr, , drop = FALSE]
+    } else {
+      cbs[cbs_by_yr[[yr_key]] %||% integer(0L), , drop = FALSE]
+    }
+    pr_yr <- if (is.null(prices_exp)) {
+      NULL
+    } else if (is.null(prices_by_yr)) {
+      prices_exp[
+        !is.na(prices_exp$year) & prices_exp$year == yr,
+        ,
+        drop = FALSE
+      ]
+    } else {
+      prices_exp[prices_by_yr[[yr_key]] %||% integer(0L), , drop = FALSE]
+    }
     res <- .build_io_year(
-      su = dplyr::filter(supply_use, year == yr),
-      btd = dplyr::filter(bilateral_trade, year == yr),
-      cbs_yr = dplyr::filter(cbs, year == yr),
+      su = su_yr,
+      btd = btd_yr,
+      cbs_yr = cbs_yr,
       fd_cols = fd_cols,
       endogenize_losses = endogenize_losses,
       method = method,
-      prices_yr = .io_prices_for_year(prices, yr),
+      prices_yr = pr_yr,
       gap_reconciliation = gap_reconciliation
     )
     .io_attach_legacy_area(res, yr, area_map)
@@ -280,7 +332,8 @@ build_io_model <- function(
     dplyr::mutate(
       method_stock_coverage = stock_coverage,
       method_gap_reconciliation = gap_reconciliation
-    )
+    ) |>
+    whep_carry_access(supply_use, bilateral_trade, cbs, prices)
   attr(out, "unknown_stock_accounts") <- stock_missing
   out
 }
@@ -389,13 +442,7 @@ build_io_model <- function(
   cbs_yr <- .adjust_food_for_leftovers(cbs_yr, su)
 
   cli::cli_inform("  Computing trade shares...")
-  trade_shares <- .build_trade_shares(btd, cbs_yr, dims)
-  shares_mat <- .build_shares_matrix(
-    trade_shares,
-    dims$items,
-    dims$n_areas,
-    dims$n_items
-  )
+  shares_mat <- .build_shares_matrix_direct(btd, cbs_yr, dims)
 
   cli::cli_inform("  Building supply matrix...")
   mr_supply <- if (method == "value") {
@@ -617,56 +664,74 @@ build_io_model <- function(
     assert_table_schema(.seam_schema(btd, req, keys), "bilateral_trade")
 
   if (nrow(btd) == 0L) {
-    return(tibble::tibble(
-      year = integer(0L),
-      item_cbs_code = integer(0L),
-      bilateral_trade = list()
-    ))
+    return(
+      tibble::tibble(
+        year = integer(0L),
+        item_cbs_code = integer(0L),
+        bilateral_trade = list()
+      ) |>
+        whep_carry_access(btd)
+    )
   }
 
-  pairs <- btd |>
-    dplyr::distinct(.data$year, .data$item_cbs_code) |>
-    dplyr::arrange(.data$year, .data$item_cbs_code)
+  yr_v <- btd$year
+  it_v <- btd$item_cbs_code
+  ord <- order(yr_v, it_v, method = "radix")
+  s_yr <- yr_v[ord]
+  s_it <- it_v[ord]
+  n_btd <- length(ord)
+  is_new <- c(
+    TRUE,
+    s_yr[-1L] != s_yr[-n_btd] | s_it[-1L] != s_it[-n_btd]
+  )
+  starts <- which(is_new)
+  ends <- c(starts[-1L] - 1L, n_btd)
+  pol_v <- as.character(btd$polity_code)[ord]
+  par_v <- as.character(btd$partner_polity_code)[ord]
+  val_v <- as.numeric(btd$value)[ord]
 
-  mats <- purrr::map2(pairs$year, pairs$item_cbs_code, function(yr, it) {
-    sub <- btd[btd$year == yr & btd$item_cbs_code == it, , drop = FALSE]
-    .btd_one_polity_mat(sub)
+  mats <- lapply(seq_along(starts), function(k) {
+    idx <- seq.int(starts[[k]], ends[[k]])
+    .btd_one_polity_mat_vecs(pol_v[idx], par_v[idx], val_v[idx])
   })
 
   tibble::tibble(
-    year = pairs$year,
-    item_cbs_code = pairs$item_cbs_code,
+    year = s_yr[starts],
+    item_cbs_code = s_it[starts],
     bilateral_trade = mats
-  )
+  ) |>
+    whep_carry_access(btd)
 }
 
 .btd_one_polity_mat <- function(sub) {
-  pols <- sort(unique(c(
+  .btd_one_polity_mat_vecs(
     as.character(sub$polity_code),
-    as.character(sub$partner_polity_code)
-  )))
+    as.character(sub$partner_polity_code),
+    as.numeric(sub$value)
+  )
+}
+
+.btd_one_polity_mat_vecs <- function(pol, par, vals) {
+  pols <- sort(unique(c(pol, par)))
   n <- length(pols)
   mat <- matrix(0, nrow = n, ncol = n, dimnames = list(pols, pols))
-  if (nrow(sub) == 0L) {
+  if (length(pol) == 0L) {
     return(mat)
   }
-  ii <- match(as.character(sub$polity_code), pols)
-  jj <- match(as.character(sub$partner_polity_code), pols)
-  vals <- as.numeric(sub$value)
+  ii <- data.table::chmatch(pol, pols)
+  jj <- data.table::chmatch(par, pols)
   keep <- !is.na(vals) & ii != jj
   if (!any(keep)) {
     return(mat)
   }
-  pair_key <- paste(ii[keep], jj[keep], sep = "\r")
-  agg <- rowsum(
-    matrix(vals[keep], ncol = 1L),
-    group = pair_key,
-    reorder = FALSE
-  )
-  parts <- strsplit(rownames(agg), "\r", fixed = TRUE)
-  ri <- as.integer(vapply(parts, `[[`, character(1L), 1L))
-  ci <- as.integer(vapply(parts, `[[`, character(1L), 2L))
-  mat[cbind(ri, ci)] <- agg[, 1L]
+  pos <- ii[keep] + (jj[keep] - 1L) * n
+  v_k <- vals[keep]
+  if (anyDuplicated(pos) == 0L) {
+    mat[pos] <- v_k
+    return(mat)
+  }
+  agg <- rowsum(v_k, pos, reorder = FALSE)
+  mat[as.integer(rownames(agg))] <- agg[, 1L]
   mat
 }
 
@@ -1012,25 +1077,27 @@ build_io_model <- function(
     return(su)
   }
 
-  ratio <- new_val[changed] / old_val[changed]
-  cbs_key <- paste(
-    as.integer(cbs_before$year[changed]),
-    as.character(cbs_before$polity_code[changed]),
-    as.integer(cbs_before$item_cbs_code[changed]),
-    sep = "\r"
-  )
-
   idx_target <- which(su$type == "use" & su$proc_group %in% proc_groups)
   if (length(idx_target) == 0L) {
     return(su)
   }
-  su_key <- paste(
-    as.integer(su$year[idx_target]),
-    as.character(su$polity_code[idx_target]),
-    as.integer(su$item_cbs_code[idx_target]),
-    sep = "\r"
-  )
-  hit <- match(su_key, cbs_key)
+  ratio <- new_val[changed] / old_val[changed]
+  cbs_dt <- data.table::setDT(list(
+    year = as.integer(cbs_before$year[changed]),
+    polity_code = as.character(cbs_before$polity_code[changed]),
+    item_cbs_code = as.integer(cbs_before$item_cbs_code[changed])
+  ))
+  su_dt <- data.table::setDT(list(
+    year = as.integer(su$year[idx_target]),
+    polity_code = as.character(su$polity_code[idx_target]),
+    item_cbs_code = as.integer(su$item_cbs_code[idx_target])
+  ))
+  hit <- cbs_dt[
+    su_dt,
+    on = c("year", "polity_code", "item_cbs_code"),
+    which = TRUE,
+    mult = "first"
+  ]
   matched <- !is.na(hit)
   if (!any(matched)) {
     return(su)
@@ -1072,9 +1139,8 @@ build_io_model <- function(
 # --- Supply matrix (block-diagonal) ---
 
 .build_mr_supply <- function(su, dims) {
-  su |>
-    dplyr::filter(type == "supply") |>
-    .build_block_diag_matrix(dims)
+  sup <- su[!is.na(su$type) & su$type == "supply", , drop = FALSE]
+  .build_block_diag_matrix(sup, dims)
 }
 
 # Export prices for one year, used to weight co-product allocation by value.
@@ -1082,8 +1148,11 @@ build_io_model <- function(
   if (is.null(prices)) {
     return(NULL)
   }
-  prices |>
-    dplyr::filter(.data$year == yr, .data$element == "export")
+  keep <- !is.na(prices$year) &
+    prices$year == yr &
+    !is.na(prices$element) &
+    prices$element == "export"
+  prices[keep, , drop = FALSE]
 }
 
 # Value-weighted supply matrix: scale each supply quantity by its export price
@@ -1096,32 +1165,42 @@ build_io_model <- function(
   if (is.null(prices_yr) || nrow(prices_yr) == 0L) {
     return(.build_mr_supply(su, dims))
   }
-  price_lookup <- prices_yr |>
-    dplyr::distinct(.data$item_cbs_code, .keep_all = TRUE) |>
-    dplyr::select("item_cbs_code", "price")
-
-  su_value <- su |>
-    dplyr::left_join(price_lookup, by = "item_cbs_code") |>
-    dplyr::mutate(
-      price_ok = .data$type == "supply" &
-        !is.na(.data$price) &
-        .data$price > 0 &
-        is.finite(.data$price)
-    ) |>
-    dplyr::mutate(
-      group_ok = all(.data$price_ok | .data$type != "supply"),
-      .by = c("year", "polity_code", "proc_group", "proc_cbs_code")
-    ) |>
-    dplyr::mutate(
-      value = dplyr::if_else(
-        .data$type == "supply" & .data$group_ok,
-        .data$value * .data$price,
-        .data$value
-      )
-    ) |>
-    dplyr::select(-"price", -"price_ok", -"group_ok")
-
-  .build_mr_supply(su_value, dims)
+  sup_mask <- !is.na(su$type) & su$type == "supply"
+  if (!any(sup_mask)) {
+    return(.build_block_diag_matrix(su[0L, , drop = FALSE], dims))
+  }
+  sup <- su[sup_mask, , drop = FALSE]
+  p_keep <- !duplicated(prices_yr$item_cbs_code)
+  p_idx <- match(sup$item_cbs_code, prices_yr$item_cbs_code[p_keep])
+  price <- as.numeric(prices_yr$price[p_keep][p_idx])
+  price_ok <- !is.na(price) & price > 0 & is.finite(price)
+  if (all(price_ok)) {
+    sup$value <- sup$value * price
+    return(.build_block_diag_matrix(sup, dims))
+  }
+  dt <- data.table::setDT(list(
+    year = sup$year,
+    polity_code = as.character(sup$polity_code),
+    proc_group = as.character(sup$proc_group),
+    proc_cbs_code = sup$proc_cbs_code,
+    bad = as.integer(!price_ok)
+  ))
+  grp_bad <- dt[,
+    lapply(.SD, sum),
+    by = c("year", "polity_code", "proc_group", "proc_cbs_code"),
+    .SDcols = "bad"
+  ]
+  bad_grps <- grp_bad[grp_bad[["bad"]] > 0L]
+  hit <- bad_grps[
+    dt,
+    on = c("year", "polity_code", "proc_group", "proc_cbs_code"),
+    which = TRUE
+  ]
+  group_ok <- is.na(hit)
+  if (any(group_ok)) {
+    sup$value[group_ok] <- sup$value[group_ok] * price[group_ok]
+  }
+  .build_block_diag_matrix(sup, dims)
 }
 
 # --- Z matrix construction ---
@@ -1138,7 +1217,7 @@ build_io_model <- function(
 }
 
 .build_use_flat <- function(su, dims) {
-  use_data <- dplyr::filter(su, .data$type == "use")
+  use_data <- su[!is.na(su$type) & su$type == "use", , drop = FALSE]
   idx <- .match_su_indices(use_data, dims)
   Matrix::sparseMatrix(
     i = idx$item,
@@ -1258,54 +1337,134 @@ build_io_model <- function(
 
 # --- Trade shares ---
 
-.build_trade_shares <- function(btd, cbs_yr, dims) {
-  purrr::map(dims$items, function(item) {
-    .item_trade_shares(btd, cbs_yr, item, dims$areas)
-  }) |>
-    purrr::set_names(as.character(dims$items))
-}
-
-.item_trade_shares <- function(btd, cbs_yr, item, areas) {
-  n <- length(areas)
-  btd_row <- dplyr::filter(btd, .data$item_cbs_code == item)
-
-  if (nrow(btd_row) == 0L) {
-    return(diag(n))
+.build_shares_matrix_direct <- function(btd, cbs_yr, dims) {
+  n_areas <- as.integer(dims$n_areas)
+  n_items <- as.integer(dims$n_items)
+  n_rows <- n_areas * n_items
+  if (n_areas == 0L || n_items == 0L) {
+    return(.empty_dgc(n_rows, n_areas))
   }
+  areas_chr <- as.character(dims$areas)
+  own_mat <- .domestic_own_use_matrix(cbs_yr, areas_chr, dims$items)
+  btd_idx <- match(dims$items, btd$item_cbs_code)
+  btd_mats <- btd$bilateral_trade
+  area_seq <- seq_len(n_areas)
 
-  trade_mat <- .extract_trade_matrix(
-    btd_row$bilateral_trade[[1]],
-    areas
-  )
-  diag(trade_mat) <- .domestic_own_use(cbs_yr, item, areas)
-  .col_normalize(trade_mat)
-}
-
-.extract_trade_matrix <- function(mat_or_val, areas) {
-  n <- length(areas)
-  if (!is.matrix(mat_or_val)) {
-    mat_or_val <- matrix(
-      mat_or_val,
-      nrow = 1,
-      ncol = 1
+  triplets <- lapply(seq_len(n_items), function(k) {
+    b_row <- btd_idx[[k]]
+    if (is.na(b_row)) {
+      return(list(
+        i = (area_seq - 1L) * n_items + k,
+        j = area_seq,
+        x = rep.int(1, n_areas)
+      ))
+    }
+    .shares_direct_one_item(
+      btd_mats[[b_row]],
+      own_mat[, k],
+      areas_chr,
+      n_areas,
+      n_items,
+      k
     )
+  })
+  triplets <- triplets[!vapply(triplets, is.null, logical(1L))]
+  if (length(triplets) == 0L) {
+    return(.empty_dgc(n_rows, n_areas))
   }
-  areas_chr <- as.character(areas)
-  has_names <- !is.null(rownames(mat_or_val)) &&
-    !is.null(colnames(mat_or_val))
-  if (has_names) {
+  Matrix::sparseMatrix(
+    i = unlist(lapply(triplets, `[[`, "i"), use.names = FALSE),
+    j = unlist(lapply(triplets, `[[`, "j"), use.names = FALSE),
+    x = unlist(lapply(triplets, `[[`, "x"), use.names = FALSE),
+    dims = c(n_rows, n_areas),
+    repr = "C"
+  )
+}
+
+.domestic_own_use_matrix <- function(cbs_yr, areas_chr, items) {
+  n_areas <- length(areas_chr)
+  n_items <- length(items)
+  own_mat <- matrix(0, nrow = n_areas, ncol = n_items)
+  if (nrow(cbs_yr) == 0L) {
+    return(own_mat)
+  }
+  ca <- data.table::chmatch(as.character(cbs_yr$polity_code), areas_chr)
+  ci <- match(cbs_yr$item_cbs_code, items)
+  ok <- !is.na(ca) & !is.na(ci)
+  if (!any(ok)) {
+    return(own_mat)
+  }
+  sw <- cbs_yr$stock_withdrawal[ok]
+  sw[is.na(sw)] <- 0
+  own <- pmax(cbs_yr$production[ok] + sw - cbs_yr$export[ok], 0)
+  own_mat[cbind(ca[ok], ci[ok])] <- own
+  own_mat
+}
+
+.shares_direct_one_item <- function(
+  raw,
+  own_k,
+  areas_chr,
+  n_areas,
+  n_items,
+  k
+) {
+  m <- .extract_trade_matrix_fast(raw, areas_chr)
+  diag(m) <- own_k
+  if (anyNA(m)) {
+    m_norm <- .col_normalize(m)
+    vals <- as.numeric(m_norm)
+    nz <- which(is.na(vals) | vals != 0)
+    if (length(nz) == 0L) {
+      return(NULL)
+    }
+    a_src <- ((nz - 1L) %% n_areas) + 1L
+    a_dst <- ((nz - 1L) %/% n_areas) + 1L
+    return(list(
+      i = (a_src - 1L) * n_items + k,
+      j = a_dst,
+      x = vals[nz]
+    ))
+  }
+  nz <- which(m != 0)
+  if (length(nz) == 0L) {
+    return(NULL)
+  }
+  cs <- colSums(m)
+  cs[cs == 0] <- 1
+  inv_cs <- 1 / cs
+  a_src <- ((nz - 1L) %% n_areas) + 1L
+  a_dst <- ((nz - 1L) %/% n_areas) + 1L
+  list(
+    i = (a_src - 1L) * n_items + k,
+    j = a_dst,
+    x = m[nz] * inv_cs[a_dst]
+  )
+}
+
+.extract_trade_matrix_fast <- function(mat_or_val, areas_chr) {
+  n <- length(areas_chr)
+  if (!is.matrix(mat_or_val)) {
+    mat_or_val <- matrix(mat_or_val, nrow = 1L, ncol = 1L)
+  }
+  rn <- rownames(mat_or_val)
+  cn <- colnames(mat_or_val)
+  if (!is.null(rn) && !is.null(cn)) {
+    if (
+      length(rn) == n &&
+        length(cn) == n &&
+        identical(rn, areas_chr) &&
+        identical(cn, areas_chr)
+    ) {
+      return(mat_or_val)
+    }
+    r_pos <- data.table::chmatch(areas_chr, rn)
+    c_pos <- data.table::chmatch(areas_chr, cn)
+    r_ok <- which(!is.na(r_pos))
+    c_ok <- which(!is.na(c_pos))
     result <- matrix(0, nrow = n, ncol = n)
-    available_rows <- intersect(areas_chr, rownames(mat_or_val))
-    available_cols <- intersect(areas_chr, colnames(mat_or_val))
-    if (length(available_rows) > 0 && length(available_cols) > 0) {
-      result[
-        match(available_rows, areas_chr),
-        match(available_cols, areas_chr)
-      ] <- mat_or_val[
-        available_rows,
-        available_cols,
-        drop = FALSE
-      ]
+    if (length(r_ok) > 0L && length(c_ok) > 0L) {
+      result[r_ok, c_ok] <- mat_or_val[r_pos[r_ok], c_pos[c_ok], drop = FALSE]
     }
     return(result)
   }
@@ -1315,18 +1474,51 @@ build_io_model <- function(
   matrix(0, nrow = n, ncol = n)
 }
 
+.build_trade_shares <- function(btd, cbs_yr, dims) {
+  purrr::map(dims$items, function(item) {
+    .item_trade_shares(btd, cbs_yr, item, dims$areas)
+  }) |>
+    purrr::set_names(as.character(dims$items))
+}
+
+.item_trade_shares <- function(btd, cbs_yr, item, areas) {
+  n <- length(areas)
+  b_idx <- match(item, btd$item_cbs_code)
+
+  if (is.na(b_idx)) {
+    return(diag(n))
+  }
+
+  trade_mat <- .extract_trade_matrix_fast(
+    btd$bilateral_trade[[b_idx]],
+    as.character(areas)
+  )
+  diag(trade_mat) <- .domestic_own_use(cbs_yr, item, areas)
+  .col_normalize(trade_mat)
+}
+
+.extract_trade_matrix <- function(mat_or_val, areas) {
+  .extract_trade_matrix_fast(mat_or_val, as.character(areas))
+}
+
 .domestic_own_use <- function(cbs_yr, item, areas) {
-  cbs_item <- dplyr::filter(cbs_yr, .data$item_cbs_code == item)
+  keep <- !is.na(cbs_yr$item_cbs_code) & cbs_yr$item_cbs_code == item
   result <- rep(0, length(areas))
-  if (nrow(cbs_item) == 0L) {
+  if (!any(keep)) {
     return(result)
   }
 
-  idx <- match(cbs_item$polity_code, areas)
+  idx <- data.table::chmatch(
+    as.character(cbs_yr$polity_code[keep]),
+    as.character(areas)
+  )
   valid <- !is.na(idx)
-  own <- cbs_item$production[valid] +
-    dplyr::coalesce(cbs_item$stock_withdrawal[valid], 0) -
-    cbs_item$export[valid]
+  if (!any(valid)) {
+    return(result)
+  }
+  sw <- cbs_yr$stock_withdrawal[keep][valid]
+  sw[is.na(sw)] <- 0
+  own <- cbs_yr$production[keep][valid] + sw - cbs_yr$export[keep][valid]
   result[idx[valid]] <- pmax(own, 0)
   result
 }
@@ -1485,70 +1677,83 @@ build_io_model <- function(
 .adjust_food_for_leftovers <- function(cbs_yr, su) {
   has_processing <- rlang::has_name(cbs_yr, "processing")
   has_seed <- rlang::has_name(cbs_yr, "seed")
-  if (!has_processing && !has_seed) {
+  if ((!has_processing && !has_seed) || nrow(cbs_yr) == 0L) {
     return(cbs_yr)
   }
-  su_used <- .compute_su_used(su, has_processing, has_seed)
-  cbs_yr |>
-    dplyr::left_join(su_used, by = c("year", "polity_code", "item_cbs_code")) |>
-    .apply_leftovers(has_processing, has_seed)
-}
-
-.compute_su_used <- function(su, has_processing, has_seed) {
-  parts <- list()
-  if (has_processing) {
-    parts$proc <- su |>
-      dplyr::filter(
-        .data$type == "use",
-        .data$proc_group %in% c("processing", "slaughtering")
-      ) |>
-      dplyr::summarise(
-        processing_used = sum(.data$value),
-        .by = c("year", "polity_code", "item_cbs_code")
-      )
+  out <- cbs_yr
+  use_mask <- !is.na(su$type) & su$type == "use"
+  if (!any(use_mask)) {
+    food <- out$food
+    if (has_processing) {
+      food <- food + pmax(out$processing, 0)
+    }
+    if (has_seed) {
+      food <- food + pmax(out$seed, 0)
+    }
+    out$food <- food
+    return(whep_carry_access(out, cbs_yr, su))
   }
-  if (has_seed) {
-    parts$seed <- su |>
-      dplyr::filter(
-        .data$type == "use",
-        .data$proc_group == "crop_production"
-      ) |>
-      dplyr::summarise(
-        seed_used = sum(.data$value),
-        .by = c("year", "polity_code", "item_cbs_code")
-      )
+  pg <- su$proc_group[use_mask]
+  is_proc <- has_processing &
+    !is.na(pg) &
+    (pg == "processing" | pg == "slaughtering")
+  is_seed <- has_seed & !is.na(pg) & pg == "crop_production"
+  keep <- is_proc | is_seed
+  if (!any(keep)) {
+    food <- out$food
+    if (has_processing) {
+      food <- food + pmax(out$processing, 0)
+    }
+    if (has_seed) {
+      food <- food + pmax(out$seed, 0)
+    }
+    out$food <- food
+    return(whep_carry_access(out, cbs_yr, su))
   }
-  if (length(parts) == 1L) {
-    return(parts[[1L]])
-  }
-  dplyr::full_join(
-    parts$proc,
-    parts$seed,
-    by = c("year", "polity_code", "item_cbs_code")
+  u_idx <- which(use_mask)[keep]
+  u_val <- as.numeric(su$value[u_idx])
+  cols <- list(
+    year = as.integer(su$year[u_idx]),
+    polity_code = as.character(su$polity_code[u_idx]),
+    item_cbs_code = as.integer(su$item_cbs_code[u_idx])
   )
-}
-
-.apply_leftovers <- function(data, has_processing, has_seed) {
+  sd_cols <- character()
   if (has_processing) {
-    data <- data |>
-      dplyr::mutate(
-        processing_used = tidyr::replace_na(
-          processing_used,
-          0
-        ),
-        food = food + pmax(processing - processing_used, 0)
-      ) |>
-      dplyr::select(-processing_used)
+    cols$processing_used <- ifelse(is_proc[keep], u_val, 0)
+    sd_cols <- c(sd_cols, "processing_used")
   }
   if (has_seed) {
-    data <- data |>
-      dplyr::mutate(
-        seed_used = tidyr::replace_na(seed_used, 0),
-        food = food + pmax(seed - seed_used, 0)
-      ) |>
-      dplyr::select(-seed_used)
+    cols$seed_used <- ifelse(is_seed[keep], u_val, 0)
+    sd_cols <- c(sd_cols, "seed_used")
   }
-  data
+  agg <- data.table::setDT(cols)[,
+    lapply(.SD, sum),
+    by = c("year", "polity_code", "item_cbs_code"),
+    .SDcols = sd_cols
+  ]
+  cbs_keys <- data.table::setDT(list(
+    year = as.integer(out$year),
+    polity_code = as.character(out$polity_code),
+    item_cbs_code = as.integer(out$item_cbs_code)
+  ))
+  hit <- agg[
+    cbs_keys,
+    on = c("year", "polity_code", "item_cbs_code"),
+    which = TRUE
+  ]
+  food <- out$food
+  if (has_processing) {
+    pu <- agg[["processing_used"]][hit]
+    pu[is.na(pu)] <- 0
+    food <- food + pmax(out$processing - pu, 0)
+  }
+  if (has_seed) {
+    su_s <- agg[["seed_used"]][hit]
+    su_s[is.na(su_s)] <- 0
+    food <- food + pmax(out$seed - su_s, 0)
+  }
+  out$food <- food
+  whep_carry_access(out, cbs_yr, su)
 }
 
 .merge_stock_into_fd <- function(
@@ -1860,15 +2065,20 @@ build_io_model <- function(
       value = numeric(0L)
     ))
   }
-  a_idx <- match(
+  a_idx <- data.table::chmatch(
     as.character(data$polity_code),
-    as.character(dims$areas),
-    incomparables = NA_character_
+    as.character(dims$areas)
   )
-  p_idx <- vctrs::vec_match(
-    data[, c("proc_group", "proc_cbs_code"), drop = FALSE],
-    dims$procs[, c("proc_group", "proc_cbs_code"), drop = FALSE]
-  )
+  pg_u <- unique(as.character(dims$procs$proc_group))
+  pc_u <- unique(dims$procs$proc_cbs_code)
+  n_pc <- length(pc_u)
+  d_key <- (data.table::chmatch(as.character(dims$procs$proc_group), pg_u) -
+    1L) *
+    n_pc +
+    match(dims$procs$proc_cbs_code, pc_u)
+  r_pg <- data.table::chmatch(as.character(data$proc_group), pg_u)
+  r_pc <- match(data$proc_cbs_code, pc_u)
+  p_idx <- match((r_pg - 1L) * n_pc + r_pc, d_key, incomparables = NA_integer_)
   i_idx <- match(data$item_cbs_code, dims$items, incomparables = NA)
   valid <- !is.na(a_idx) & !is.na(p_idx) & !is.na(i_idx)
   list(

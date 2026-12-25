@@ -3315,3 +3315,42 @@ testthat::test_that("inst/scripts/run_nitrogen_balance.R wires WHEP_NBD_PRE1961_
   testthat::expect_match(src, ".nbd_reporting_areas", fixed = TRUE)
   testthat::expect_match(src, ".nbd_build_total_population", fixed = TRUE)
 })
+
+testthat::test_that(".nbd_cropland_ha and .nbd_carbon_ratio_cells preserve NA, empty, and restricted provenance", {
+  ag <- whep::whep_carry_access(
+    tibble::tribble(
+      ~lon, ~lat, ~polity_code,    ~year, ~land_use,  ~area_ha, ~data_access,
+      1.0,  40.0, "ESP-1800-2025", 2015L, "cropland", 10,       "restricted",
+      1.0,  40.0, "ESP-1800-2025", 2015L, "cropland", 15,       "restricted",
+      2.0,  41.0, "ESP-1800-2025", 2015L, "cropland", NA_real_, "restricted",
+      1.0,  40.0, "ESP-1800-2025", 2015L, "pasture",  50,       "restricted"
+    )
+  )
+  crop_ha <- whep:::.nbd_cropland_ha(ag)
+  testthat::expect_identical(whep::whep_data_access(crop_ha), "restricted")
+  testthat::expect_equal(crop_ha$cropland_ha, c(25, NA_real_))
+
+  empty_ha <- whep:::.nbd_cropland_ha(ag[ag$land_use == "pasture", ])
+  testthat::expect_identical(nrow(empty_ha), 0L)
+  testthat::expect_identical(whep::whep_data_access(empty_ha), "restricted")
+
+  crops_r <- whep::whep_carry_access(
+    tibble::tribble(
+      ~lon,   ~lat,   ~polity_code,    ~item_prod_code, ~year, ~rainfed_ha, ~irrigated_ha, ~data_access,
+      1.004,  40.004, "ESP-1800-2025", 15L,             2015L, 20,          5,             "restricted",
+      0.996,  39.996, "ESP-1800-2025", 15L,             2015L, 10,          NA_real_,      "restricted",
+      3.000,  42.000, "ESP-1800-2025", 15L,             2015L, 0,           0,             "restricted"
+    )
+  )
+  testthat::local_mocked_bindings(
+    .sci_engine_crops = function(year, country_grid, engine_inputs = NULL) {
+      crops_r
+    },
+    .package = "whep"
+  )
+  rcells <- whep:::.nbd_carbon_ratio_cells(2015L, NULL)
+  testthat::expect_identical(whep::whep_data_access(rcells), "restricted")
+  testthat::expect_identical(nrow(rcells), 1L)
+  testthat::expect_equal(rcells$rainfed_ha, 30)
+  testthat::expect_equal(rcells$irrigated_ha, 5)
+})

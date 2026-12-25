@@ -1440,3 +1440,37 @@ testthat::test_that("build_crop_residues retains area-free cane and drops zero p
     class = "rlang_error"
   )
 })
+
+testthat::test_that("build_crop_residues and .residue_ratio_corrected preserve restricted provenance", {
+  prod_r <- whep::whep_carry_access(
+    tibble::tribble(
+      ~year, ~polity_code,    ~item_prod_code, ~item_cbs_code, ~unit,    ~value, ~data_access,
+      2010L, "ESP-1800-2025", 15L,             2511L,          "tonnes", 1000,   "restricted",
+      2010L, "ESP-1800-2025", 15L,             2511L,          "ha",     400,    "restricted"
+    )
+  )
+  out_ipcc <- whep::build_crop_residues(
+    production = prod_r,
+    cereal_residue = "ipcc"
+  )
+  out_wirs <- whep::build_crop_residues(
+    production = prod_r,
+    cereal_residue = "wirsenius"
+  )
+  testthat::expect_identical(whep::whep_data_access(out_ipcc), "restricted")
+  testthat::expect_identical(whep::whep_data_access(out_wirs), "restricted")
+  testthat::expect_gt(out_ipcc$value_dm, 0)
+  testthat::expect_gt(out_wirs$value_dm, 0)
+
+  # Duplicate product rows aggregate identically with first area label kept
+  dup_prod <- tibble::tribble(
+    ~year, ~area,   ~polity_code,    ~item_prod, ~prod_ygpit_mg, ~area_ygpit_ha,
+    2010L, "Spain", "ESP-1800-2025", "Wheat",    600,            250,
+    2010L, "ESP",   "ESP-1800-2025", "Wheat",    400,            150
+  )
+  yp <- whep:::.residue_yield_production(dup_prod, "Wheat")
+  testthat::expect_identical(nrow(yp), 1L)
+  testthat::expect_identical(yp$area, "Spain")
+  testthat::expect_equal(yp$production_t, 1000)
+  testthat::expect_equal(yp$area_ha, 400)
+})

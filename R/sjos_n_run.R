@@ -596,30 +596,34 @@
     c("year", "item_cbs_code", "unit", "food", "import"),
     "cbs"
   )
-  cbs <- dplyr::filter(cbs, .data$year == .env$year)
-  entered <- .nb_enter_polity(cbs)
-  heads_food <- dplyr::filter(
-    entered$data,
-    .data$unit != "tonnes",
-    dplyr::coalesce(.data$food, 0) != 0
-  )
-  if (nrow(heads_food) > 0L) {
+  yr_mask <- !is.na(cbs$year) & cbs$year == year
+  cbs_yr <- cbs[yr_mask, , drop = FALSE]
+  entered <- .nb_enter_polity(cbs_yr)
+  dat <- entered$data
+  unit_val <- dat$unit
+  food_val <- dat$food
+  has_food <- !is.na(food_val) & food_val != 0
+  n_heads_food <- sum(!is.na(unit_val) & unit_val != "tonnes" & has_food)
+  if (n_heads_food > 0L) {
     cli::cli_abort(
-      "{nrow(heads_food)} commodity-balance row{?s} not in tonnes carr{?ies/y}
+      "{n_heads_food} commodity-balance row{?s} not in tonnes carr{?ies/y}
        food; food in other units cannot be added to tonnes.",
       class = "whep_sjr_food_units"
     )
   }
-  entered$data |>
-    dplyr::filter(.data$unit == "tonnes") |>
-    .sjr_drop_untraded_food() |>
-    dplyr::transmute(
-      year = .data$year,
-      polity_code = .data$polity_code,
-      item_cbs_code = .data$item_cbs_code,
-      food_t = .data$food
-    ) |>
-    .nb_exit_polity(entered)
+  is_tonnes <- !is.na(unit_val) & unit_val == "tonnes"
+  kept <- .sjr_drop_untraded_food(dat[is_tonnes, , drop = FALSE])
+  out <- tibble::new_tibble(
+    list(
+      year = kept$year,
+      polity_code = kept$polity_code,
+      item_cbs_code = kept$item_cbs_code,
+      food_t = kept$food
+    ),
+    nrow = nrow(kept)
+  ) |>
+    whep_carry_access(cbs, kept)
+  .nb_exit_polity(out, entered)
 }
 
 # The tonnes rows of the polity-years that import something, with a warning
@@ -631,18 +635,44 @@
 # solver tolerance) on untraded items such as 2105 Straw, far below any
 # real national import.
 .sjr_drop_untraded_food <- function(tonnes, import_tol = 1e-6) {
-  by_polity <- dplyr::summarise(
-    tonnes,
-    traded = any(abs(dplyr::coalesce(.data$import, 0)) > .env$import_tol),
-    food_t = sum(.data$food, na.rm = TRUE),
-    .by = c("year", "polity_code")
-  )
-  untraded <- dplyr::filter(by_polity, !.data$traded, .data$food_t != 0)
-  if (nrow(untraded) == 0L) {
+  if (nrow(tonnes) == 0L) {
     return(tonnes)
   }
-  .sjr_warn_untraded_food(untraded, sum(by_polity$food_t))
-  dplyr::anti_join(tonnes, untraded, by = c("year", "polity_code"))
+  imp <- tonnes$import
+  imp_nz <- as.integer(!is.na(imp) & abs(imp) > import_tol)
+  dt <- data.table::setDT(list(
+    year = tonnes$year,
+    polity_code = tonnes$polity_code,
+    imp_nz = imp_nz,
+    food = tonnes$food
+  ))
+  by_polity <- dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c("year", "polity_code"),
+    .SDcols = c("imp_nz", "food")
+  ]
+  untraded_mask <- by_polity[["imp_nz"]] == 0L & by_polity[["food"]] != 0
+  if (!any(untraded_mask)) {
+    return(tonnes)
+  }
+  untraded_dt <- by_polity[untraded_mask]
+  untraded <- tibble::new_tibble(
+    list(
+      year = untraded_dt[["year"]],
+      polity_code = untraded_dt[["polity_code"]],
+      traded = rep.int(FALSE, nrow(untraded_dt)),
+      food_t = untraded_dt[["food"]]
+    ),
+    nrow = nrow(untraded_dt)
+  )
+  .sjr_warn_untraded_food(untraded, sum(by_polity[["food"]]))
+  key_dt <- data.table::setDT(list(
+    year = tonnes$year,
+    polity_code = tonnes$polity_code
+  ))
+  hit <- untraded_dt[key_dt, on = c("year", "polity_code"), which = TRUE]
+  tonnes[is.na(hit), , drop = FALSE] |>
+    whep_carry_access(tonnes)
 }
 
 .sjr_warn_untraded_food <- function(untraded, total_food_t) {
@@ -918,17 +948,15 @@
 # beyond `tolerance` relative to the cell total, or a missing value, aborts.
 .sjr_reconcile <- function(out, year, tolerance = 1e-8) {
   grid <- out$boundary_surplus$grid
-  valid <- dplyr::filter(grid, .data$coverage_state == "valid")
-  crop <- dplyr::filter(
-    valid,
-    .data$attribution_record_type == "crop_allocation"
-  )
-  cell_total <- valid |>
-    dplyr::distinct(.data$cell_id, .keep_all = TRUE) |>
-    dplyr::pull("cell_positive_overshoot_n_t") |>
-    sum()
-  grid_crop <- sum(crop$exceedance_n_t)
-  grid_unallocated <- sum(valid$unallocated_positive_overshoot_n_t)
+  cov <- grid$coverage_state
+  is_valid <- !is.na(cov) & cov == "valid"
+  art <- grid$attribution_record_type
+  is_crop <- is_valid & !is.na(art) & art == "crop_allocation"
+  valid_cells <- grid$cell_id[is_valid]
+  first_cell <- !duplicated(valid_cells)
+  cell_total <- sum(grid$cell_positive_overshoot_n_t[is_valid][first_cell])
+  grid_crop <- sum(grid$exceedance_n_t[is_crop])
+  grid_unallocated <- sum(grid$unallocated_positive_overshoot_n_t[is_valid])
   diagnostics <- out$country_table$diagnostics
   if (nrow(diagnostics) != 1L) {
     cli::cli_abort(

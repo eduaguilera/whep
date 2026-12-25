@@ -182,12 +182,46 @@
     c("lon", "lat", "polity_code", "year", "land_use", "area_ha"),
     "ag_land_support"
   )
-  ag_land_support |>
-    dplyr::filter(.data$land_use == "cropland") |>
-    dplyr::summarise(
-      cropland_ha = sum(.data$area_ha),
-      .by = c("lon", "lat", "polity_code", "year")
+  lu <- ag_land_support$land_use
+  keep <- !is.na(lu) & lu == "cropland"
+  if (!any(keep)) {
+    return(
+      tibble::new_tibble(
+        list(
+          lon = ag_land_support$lon[0L],
+          lat = ag_land_support$lat[0L],
+          polity_code = ag_land_support$polity_code[0L],
+          year = ag_land_support$year[0L],
+          cropland_ha = ag_land_support$area_ha[0L]
+        ),
+        nrow = 0L
+      ) |>
+        whep_carry_access(ag_land_support)
     )
+  }
+  dt <- data.table::setDT(list(
+    lon = ag_land_support$lon[keep],
+    lat = ag_land_support$lat[keep],
+    polity_code = ag_land_support$polity_code[keep],
+    year = ag_land_support$year[keep],
+    cropland_ha = ag_land_support$area_ha[keep]
+  ))
+  agg <- dt[,
+    lapply(.SD, sum),
+    by = c("lon", "lat", "polity_code", "year"),
+    .SDcols = "cropland_ha"
+  ]
+  tibble::new_tibble(
+    list(
+      lon = agg[["lon"]],
+      lat = agg[["lat"]],
+      polity_code = agg[["polity_code"]],
+      year = agg[["year"]],
+      cropland_ha = agg[["cropland_ha"]]
+    ),
+    nrow = nrow(agg)
+  ) |>
+    whep_carry_access(ag_land_support)
 }
 
 # The crops table the NPP -> BNF -> residue chain descends from, keyed on
@@ -212,6 +246,27 @@
   .n_grid_npp(npp, allocation)
 }
 
+.nbd_distinct_year_polity <- function(df) {
+  if (nrow(df) == 0L) {
+    return(
+      tibble::new_tibble(
+        list(year = df$year[0L], polity_code = df$polity_code[0L]),
+        nrow = 0L
+      ) |>
+        whep_carry_access(df)
+    )
+  }
+  dt <- unique(data.table::setDT(list(
+    year = df$year,
+    polity_code = df$polity_code
+  )))
+  tibble::new_tibble(
+    list(year = dt[["year"]], polity_code = dt[["polity_code"]]),
+    nrow = nrow(dt)
+  ) |>
+    whep_carry_access(df)
+}
+
 # Drop synthetic fertiliser for polities that lack crop shares or a positive
 # cropland cell, keyed on (year, polity_code) (#1811).
 .nbd_drop_uncelled_fert <- function(
@@ -225,11 +280,11 @@
     return(list(fertilizer = fertilizer, removed = NULL))
   }
   shares <- .n_synthetic_crop_shares(primary_prod, "coello", coello_rates)
-  supported <- dplyr::distinct(shares, .data$year, .data$polity_code)
+  supported <- .nbd_distinct_year_polity(shares)
   if (!is.null(cropland_ha)) {
     supported <- dplyr::semi_join(
       supported,
-      dplyr::distinct(cropland_ha, .data$year, .data$polity_code),
+      .nbd_distinct_year_polity(cropland_ha),
       by = c("year", "polity_code")
     )
   }
@@ -248,9 +303,9 @@
     return(list(manure = manure, removed = NULL))
   }
   supported <- .n_crop_area_shares(primary_prod) |>
-    dplyr::distinct(.data$year, .data$polity_code) |>
+    .nbd_distinct_year_polity() |>
     dplyr::semi_join(
-      dplyr::distinct(cropland_ha, .data$year, .data$polity_code),
+      .nbd_distinct_year_polity(cropland_ha),
       by = c("year", "polity_code")
     )
   .n_drop_uncelled_manure(manure, supported, action)
@@ -437,12 +492,16 @@
   if (is.null(primary_prod) || nrow(primary_prod) == 0L) {
     return(integer())
   }
-  pos <- dplyr::filter(primary_prod, is.finite(.data$value), .data$value > 0)
-  if (rlang::has_name(pos, "area_code")) {
-    return(as.integer(pos$area_code))
+  val <- primary_prod$value
+  pos <- is.finite(val) & val > 0
+  if (!any(pos)) {
+    return(integer())
   }
-  if (rlang::has_name(pos, "polity_code")) {
-    return(.nbd_polity_to_area_codes(unique(pos$polity_code)))
+  if (rlang::has_name(primary_prod, "area_code")) {
+    return(as.integer(primary_prod$area_code[pos]))
+  }
+  if (rlang::has_name(primary_prod, "polity_code")) {
+    return(.nbd_polity_to_area_codes(unique(primary_prod$polity_code[pos])))
   }
   integer()
 }
@@ -558,33 +617,49 @@
     .sci_engine_crops(year, country_grid, engine_inputs)
   }
   if (is.null(crops) || nrow(crops) == 0L) {
-    return(tibble::tibble(
-      lon = numeric(),
-      lat = numeric(),
-      polity_code = character(),
-      item_prod_code = integer(),
-      year = integer(),
-      rainfed_ha = numeric(),
-      irrigated_ha = numeric()
-    ))
+    return(
+      tibble::tibble(
+        lon = numeric(),
+        lat = numeric(),
+        polity_code = character(),
+        item_prod_code = integer(),
+        year = integer(),
+        rainfed_ha = numeric(),
+        irrigated_ha = numeric()
+      ) |>
+        whep_carry_access(crops)
+    )
   }
   crops <- .cb_to_polity_only(crops)
-  crops |>
-    dplyr::mutate(
-      lon = round(as.numeric(.data$lon), 2),
-      lat = round(as.numeric(.data$lat), 2),
-      polity_code = as.character(.data$polity_code),
-      item_prod_code = as.integer(.data$item_prod_code),
-      year = as.integer(.data$year),
-      rainfed_ha = as.numeric(.data$rainfed_ha),
-      irrigated_ha = as.numeric(.data$irrigated_ha)
-    ) |>
-    dplyr::summarise(
-      rainfed_ha = sum(.data$rainfed_ha, na.rm = TRUE),
-      irrigated_ha = sum(.data$irrigated_ha, na.rm = TRUE),
-      .by = c("lon", "lat", "polity_code", "item_prod_code", "year")
-    ) |>
-    dplyr::filter((.data$rainfed_ha + .data$irrigated_ha) > 0)
+  dt <- data.table::setDT(list(
+    lon = round(as.numeric(crops$lon), 2),
+    lat = round(as.numeric(crops$lat), 2),
+    polity_code = as.character(crops$polity_code),
+    item_prod_code = as.integer(crops$item_prod_code),
+    year = as.integer(crops$year),
+    rainfed_ha = as.numeric(crops$rainfed_ha),
+    irrigated_ha = as.numeric(crops$irrigated_ha)
+  ))
+  agg <- dt[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = c("lon", "lat", "polity_code", "item_prod_code", "year"),
+    .SDcols = c("rainfed_ha", "irrigated_ha")
+  ]
+  tot <- agg[["rainfed_ha"]] + agg[["irrigated_ha"]]
+  keep <- !is.na(tot) & tot > 0
+  tibble::new_tibble(
+    list(
+      lon = agg[["lon"]][keep],
+      lat = agg[["lat"]][keep],
+      polity_code = agg[["polity_code"]][keep],
+      item_prod_code = agg[["item_prod_code"]][keep],
+      year = agg[["year"]][keep],
+      rainfed_ha = agg[["rainfed_ha"]][keep],
+      irrigated_ha = agg[["irrigated_ha"]][keep]
+    ),
+    nrow = sum(keep)
+  ) |>
+    whep_carry_access(crops)
 }
 
 .nbd_empty_regime_ratio <- function() {
@@ -1492,15 +1567,22 @@
   if (is.data.frame(cb_out)) {
     .nbd_prebuilt_check_cols(names(cb_out), required, "build_carbon_balance()")
     cb_tbl <- tibble::as_tibble(cb_out)
+    yr_idx <- split(seq_len(nrow(cb_tbl)), as.integer(cb_tbl$year))
+    empty_slice <- cb_tbl[0L, , drop = FALSE]
     hashes <- vapply(
       target_years,
       \(yr) {
-        slice <- dplyr::filter(cb_tbl, .data$year == !!yr)
+        rows <- yr_idx[[as.character(as.integer(yr))]]
+        slice <- if (is.null(rows)) {
+          empty_slice
+        } else {
+          cb_tbl[rows, , drop = FALSE]
+        }
         .nbd_write_one_carbon_slice(slice, yr, carbon_dir, build_id = build_id)
       },
       character(1L)
     )
-    rm(cb_tbl)
+    rm(cb_tbl, yr_idx)
   } else if (is.character(cb_out) && length(cb_out) > 0L) {
     hashes <- vapply(
       target_years,
