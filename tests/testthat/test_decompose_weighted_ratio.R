@@ -887,3 +887,35 @@ test_that(".ratio_log_mean keeps equal pairs and extreme ratios", {
     tolerance = 4 * 2^-52
   )
 })
+
+test_that("decompose_weighted_ratio preserves restricted provenance, factor/Date types, and consistent LMDI zero_policy", {
+  dat <- tibble::tribble(
+    ~dt,                   ~grp, ~num, ~den,
+    as.Date("2020-01-01"), "b",  900,  50,
+    as.Date("2000-01-01"), "b",  1200, 60,
+    as.Date("2020-01-01"), "a",  600,  50,
+    as.Date("2000-01-01"), "a",  400,  40
+  )
+  dat$grp <- factor(dat$grp, levels = c("b", "a"))
+  dat_r <- dat
+  dat_r$data_access <- "restricted"
+  dat_r <- whep::whep_carry_access(dat_r)
+  dat_r$data_access <- NULL
+
+  res <- whep::decompose_weighted_ratio(
+    dat_r,
+    dt,
+    grp,
+    num / den,
+    method = "all"
+  )
+  expect_identical(whep::whep_data_access(res), "restricted")
+  expect_null(attr(res, ".internal.selfref"))
+  expect_s3_class(res$period_start, "Date")
+  expect_s3_class(res$grp, "factor")
+  expect_identical(levels(res$grp), c("b", "a"))
+  lmdi_rows <- res[res$method == "lmdi", ]
+  expect_identical(unique(lmdi_rows$zero_policy), "strictly_positive")
+  other_rows <- res[res$method != "lmdi", ]
+  expect_identical(unique(other_rows$zero_policy), "zero_numerator_allowed")
+})

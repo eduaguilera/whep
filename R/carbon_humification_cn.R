@@ -203,14 +203,13 @@ diagnose_humification_cn_drift <- function(
   sens_vals <- unique(as.double(sensitivities))
 
   if (nrow(soc_panel) == 0L) {
-    return(.chc_empty_drift_result(soc_panel, spatial_cols))
+    empty <- .chc_empty_drift_result(soc_panel, spatial_cols)
+    return(lapply(empty, whep_carry_access, soc_panel))
   }
 
   panel_clean <- .chc_normalize_panel(soc_panel, spatial_cols)
-  groups <- .chc_split_series(panel_clean, spatial_cols)
-  runs <- lapply(
-    groups,
-    .chc_run_series,
+  res <- .chc_run_panel_vec(
+    panel_clean = panel_clean,
     spatial_cols = spatial_cols,
     cn_ref = cn_ref,
     sens_vals = sens_vals,
@@ -218,15 +217,12 @@ diagnose_humification_cn_drift <- function(
     bounds = bounds,
     init_soc = init_soc
   )
-
-  series_tbl <- dplyr::bind_rows(lapply(runs, `[[`, "series"))
-  traj_tbl <- dplyr::bind_rows(lapply(runs, `[[`, "trajectories"))
-  summary_tbl <- .chc_summarise_land_use(series_tbl, response)
+  summary_tbl <- .chc_summarise_land_use(res$series, response)
 
   list(
-    series = series_tbl,
-    summary = summary_tbl,
-    trajectories = traj_tbl
+    series = whep_carry_access(res$series, soc_panel),
+    summary = whep_carry_access(summary_tbl, soc_panel),
+    trajectories = whep_carry_access(res$trajectories, soc_panel)
   )
 }
 
@@ -396,15 +392,22 @@ diagnose_humification_cn_drift <- function(
   }
   h_adjusted <- pmin(pmax(h_raw, bounds[[1L]]), bounds[[2L]])
   clamped <- (h_raw < bounds[[1L]]) | (h_raw > bounds[[2L]])
-  h_rel_change <- ifelse(h_base > 0, (h_adjusted - h_base) / h_base, NA_real_)
+  h_rel_change <- data.table::fifelse(
+    h_base > 0,
+    (h_adjusted - h_base) / h_base,
+    NA_real_
+  )
 
-  tibble::tibble(
-    h_base = h_base,
-    cn_ratio = cn_ratio,
-    cn_rel_change = cn_rel_change,
-    h_adjusted = h_adjusted,
-    h_rel_change = h_rel_change,
-    clamped = clamped
+  tibble::new_tibble(
+    list(
+      h_base = h_base,
+      cn_ratio = cn_ratio,
+      cn_rel_change = cn_rel_change,
+      h_adjusted = h_adjusted,
+      h_rel_change = h_rel_change,
+      clamped = clamped
+    ),
+    nrow = length(h_base)
   )
 }
 
@@ -545,16 +548,8 @@ diagnose_humification_cn_drift <- function(
   out[, keep, drop = FALSE]
 }
 
-.chc_split_series <- function(panel, spatial_cols) {
-  key_cols <- c(spatial_cols, "land_use")
-  key_vals <- lapply(key_cols, function(col) as.character(panel[[col]]))
-  composite <- do.call(paste, c(key_vals, list(sep = "\r")))
-  idx_list <- split(seq_len(nrow(panel)), factor(composite, unique(composite)))
-  lapply(idx_list, function(idx) panel[idx, , drop = FALSE])
-}
-
-.chc_run_series <- function(
-  df,
+.chc_run_panel_vec <- function(
+  panel_clean,
   spatial_cols,
   cn_ref,
   sens_vals,
@@ -562,207 +557,167 @@ diagnose_humification_cn_drift <- function(
   bounds,
   init_soc
 ) {
-  ord <- order(df[["year"]])
-  df <- df[ord, , drop = FALSE]
-  yr <- df[["year"]]
-  if (anyDuplicated(yr) > 0L) {
-    cli::cli_abort(
-      "Duplicate {.field year} values found within a single series.",
-      class = "whep_chc_duplicate_year"
-    )
-  }
+  key_cols <- c(spatial_cols, "land_use")
+  gid_raw <- vctrs::vec_group_id(panel_clean[, key_cols, drop = FALSE])
+  ord <- order(gid_raw, panel_clean[["year"]], method = "radix")
 
-  n <- nrow(df)
-  dt_yr <- if (n == 1L) 1 else c(1, as.double(diff(yr)))
-  series_cn_ref <- if (is.null(cn_ref)) {
-    df[["cn_ratio"]][[1L]]
+  gid <- gid_raw[ord]
+  yr <- panel_clean[["year"]][ord]
+  c_in <- panel_clean[["c_input_t_ha"]][ord]
+  h_base <- panel_clean[["h_base"]][ord]
+  k_rate <- panel_clean[["k_rate"]][ord]
+  cn_ratio <- panel_clean[["cn_ratio"]][ord]
+  n_tot <- length(gid)
+
+  if (n_tot == 1L) {
+    starts <- 1L
+    n_yr <- 1L
+    ends <- 1L
+    dt_yr <- 1
   } else {
-    as.double(cn_ref)
+    same_grp <- gid[-1L] == gid[-n_tot]
+    if (any(same_grp & yr[-1L] == yr[-n_tot])) {
+      cli::cli_abort(
+        "Duplicate {.field year} values found within a single series.",
+        class = "whep_chc_duplicate_year"
+      )
+    }
+    starts <- c(1L, which(!same_grp) + 1L)
+    n_yr <- diff(c(starts, n_tot + 1L))
+    ends <- starts + n_yr - 1L
+    dt_yr <- c(1, as.double(yr[-1L] - yr[-n_tot]))
+    dt_yr[starts] <- 1
   }
-  supplied_init <- if (rlang::has_name(df, "soc_init_t_ha")) {
-    df[["soc_init_t_ha"]][[1L]]
+  n_grp <- length(starts)
+
+  series_cn_ref <- if (is.null(cn_ref)) {
+    cn_ratio[starts]
+  } else {
+    rep.int(as.double(cn_ref), n_grp)
+  }
+  cn_ref_row <- rep.int(series_cn_ref, n_yr)
+  cn_ratio_rel <- cn_ratio / cn_ref_row
+  cn_rel_change <- (cn_ratio - cn_ref_row) / cn_ref_row
+
+  x <- k_rate * dt_yr
+  decay_frac <- -expm1(-x)
+  retain <- exp(-x)
+  pos_k <- k_rate > 0
+  supplied_init <- if (rlang::has_name(panel_clean, "soc_init_t_ha")) {
+    panel_clean[["soc_init_t_ha"]][ord[starts]]
   } else {
     NULL
   }
 
-  base_sim <- .chc_simulate_trajectory(
-    df = df,
+  ctx <- list(
+    h_base = h_base,
+    cn_ratio_rel = cn_ratio_rel,
+    cn_rel_change = cn_rel_change,
+    c_in = c_in,
+    k_rate = k_rate,
     dt_yr = dt_yr,
-    cn_ref = series_cn_ref,
-    sensitivity = 0,
+    decay_frac = decay_frac,
+    retain = retain,
+    pos_k = pos_k,
+    starts = starts,
+    n_yr = n_yr,
     response = response,
     bounds = bounds,
     init_soc = init_soc,
-    supplied_init = supplied_init,
-    base_init = NULL
+    supplied_init = supplied_init
   )
 
-  per_sens <- lapply(
-    sens_vals,
-    .chc_eval_sensitivity,
-    df = df,
+  base_sim <- .chc_sim_panel(ctx, sensitivity = 0, base_init = NULL)
+  base_final <- base_sim$soc_t_ha[ends]
+  base_ss <- base_sim$soc_eq_t_ha[ends]
+  base_cum_h <- unname(
+    rowsum(base_sim$humified_c_t_ha * dt_yr, gid, reorder = FALSE)[, 1L]
+  )
+
+  n_sens <- length(sens_vals)
+  sims <- lapply(sens_vals, function(s) {
+    if (s == 0) {
+      base_sim
+    } else {
+      .chc_sim_panel(ctx, sensitivity = s, base_init = base_sim$soc_init)
+    }
+  })
+
+  series_tbl <- .chc_build_series_tbl(
+    panel_clean = panel_clean,
     spatial_cols = spatial_cols,
+    ord = ord,
+    gid = gid,
+    starts = starts,
+    ends = ends,
+    n_yr = n_yr,
+    yr = yr,
+    cn_ratio = cn_ratio,
+    h_base = h_base,
     dt_yr = dt_yr,
-    cn_ref = series_cn_ref,
+    series_cn_ref = series_cn_ref,
+    cn_rel_change = cn_rel_change,
+    sens_vals = sens_vals,
     response = response,
-    bounds = bounds,
-    init_soc = init_soc,
-    supplied_init = supplied_init,
-    base_sim = base_sim
+    sims = sims,
+    base_final = base_final,
+    base_cum_h = base_cum_h,
+    base_ss = base_ss
   )
 
-  list(
-    series = dplyr::bind_rows(lapply(per_sens, `[[`, "series")),
-    trajectories = dplyr::bind_rows(lapply(per_sens, `[[`, "trajectory"))
+  traj_tbl <- .chc_build_traj_tbl(
+    panel_clean = panel_clean,
+    spatial_cols = spatial_cols,
+    ord = ord,
+    gid = gid,
+    yr = yr,
+    dt_yr = dt_yr,
+    c_in = c_in,
+    cn_ratio = cn_ratio,
+    cn_rel_change = cn_rel_change,
+    h_base = h_base,
+    sens_vals = sens_vals,
+    sims = sims,
+    base_soc = base_sim$soc_t_ha
   )
+
+  list(series = series_tbl, trajectories = traj_tbl)
 }
 
-.chc_eval_sensitivity <- function(
-  s,
-  df,
-  spatial_cols,
-  dt_yr,
-  cn_ref,
-  response,
-  bounds,
-  init_soc,
-  supplied_init,
-  base_sim
-) {
-  sim <- if (s == 0) {
-    base_sim
+.chc_sim_panel <- function(ctx, sensitivity, base_init) {
+  h_raw <- if (identical(ctx$response, "power")) {
+    ctx$h_base * ctx$cn_ratio_rel^sensitivity
   } else {
-    .chc_simulate_trajectory(
-      df = df,
-      dt_yr = dt_yr,
-      cn_ref = cn_ref,
-      sensitivity = s,
-      response = response,
-      bounds = bounds,
-      init_soc = init_soc,
-      supplied_init = supplied_init,
-      base_init = base_sim$soc_init
-    )
+    ctx$h_base * (1 + sensitivity * ctx$cn_rel_change)
   }
+  lo <- ctx$bounds[[1L]]
+  hi <- ctx$bounds[[2L]]
+  h_adj <- pmin(pmax(h_raw, lo), hi)
+  clamped <- (h_raw < lo) | (h_raw > hi)
 
-  n <- nrow(df)
-  soc_diff <- sim$soc_t_ha - base_sim$soc_t_ha
-  soc_diff_pct <- ifelse(
-    base_sim$soc_t_ha > 0,
-    100 * soc_diff / base_sim$soc_t_ha,
-    NA_real_
-  )
-
-  base_final <- base_sim$soc_t_ha[[n]]
-  final_soc <- sim$soc_t_ha[[n]]
-  final_diff <- final_soc - base_final
-  final_diff_pct <- if (base_final > 0) {
-    100 * final_diff / base_final
-  } else {
-    NA_real_
-  }
-
-  base_cum_h <- sum(base_sim$humified_c_t_ha * dt_yr)
-  cum_h <- sum(sim$humified_c_t_ha * dt_yr)
-  cum_h_diff <- cum_h - base_cum_h
-  cum_h_diff_pct <- if (base_cum_h > 0) {
-    100 * cum_h_diff / base_cum_h
-  } else {
-    NA_real_
-  }
-
-  base_ss <- base_sim$soc_eq_t_ha[[n]]
-  ss <- sim$soc_eq_t_ha[[n]]
-  ss_ratio <- if (!is.na(base_ss) && base_ss > 0) ss / base_ss else NA_real_
-
-  key_row <- df[1L, c(spatial_cols, "land_use"), drop = FALSE]
-  series_row <- dplyr::bind_cols(
-    key_row,
-    tibble::tibble(
-      sensitivity = s,
-      response = response,
-      start_year = df[["year"]][[1L]],
-      end_year = df[["year"]][[n]],
-      n_years = as.integer(n),
-      cn_ref = cn_ref,
-      cn_start = df[["cn_ratio"]][[1L]],
-      cn_end = df[["cn_ratio"]][[n]],
-      cn_rel_change_end = sim$adj$cn_rel_change[[n]],
-      h_base_end = df[["h_base"]][[n]],
-      h_adj_end = sim$adj$h_adjusted[[n]],
-      n_clamped = as.integer(sum(sim$adj$clamped)),
-      soc_init_t_ha = sim$soc_init,
-      baseline_final_soc_t_ha = base_final,
-      final_soc_t_ha = final_soc,
-      final_soc_diff_t_ha = final_diff,
-      final_soc_diff_pct = final_diff_pct,
-      baseline_cum_humified_c_t_ha = base_cum_h,
-      cum_humified_c_t_ha = cum_h,
-      cum_humified_c_diff_t_ha = cum_h_diff,
-      cum_humified_c_diff_pct = cum_h_diff_pct,
-      baseline_steady_state_t_ha = base_ss,
-      steady_state_t_ha = ss,
-      steady_state_ratio = ss_ratio
-    )
-  )
-
-  traj_tbl <- dplyr::bind_cols(
-    df[, c(spatial_cols, "land_use", "year"), drop = FALSE],
-    tibble::tibble(
-      sensitivity = rep(s, n),
-      dt_yr = dt_yr,
-      c_input_t_ha = df[["c_input_t_ha"]],
-      cn_ratio = df[["cn_ratio"]],
-      cn_rel_change = sim$adj$cn_rel_change,
-      h_base = sim$adj$h_base,
-      h_adjusted = sim$adj$h_adjusted,
-      clamped = sim$adj$clamped,
-      humified_c_t_ha = sim$humified_c_t_ha,
-      mineralized_c_t_ha = sim$mineralized_c_t_ha,
-      soc_t_ha = sim$soc_t_ha,
-      soc_eq_t_ha = sim$soc_eq_t_ha,
-      soc_diff_t_ha = soc_diff,
-      soc_diff_pct = soc_diff_pct
-    )
-  )
-
-  list(series = series_row, trajectory = traj_tbl)
-}
-
-.chc_simulate_trajectory <- function(
-  df,
-  dt_yr,
-  cn_ref,
-  sensitivity,
-  response,
-  bounds,
-  init_soc,
-  supplied_init,
-  base_init
-) {
-  adj <- .chc_compute_adjusted_h(
-    h_base = df[["h_base"]],
-    cn_ratio = df[["cn_ratio"]],
-    cn_ref = rep(cn_ref, nrow(df)),
-    sensitivity = rep(sensitivity, nrow(df)),
-    response = response,
-    bounds = bounds
-  )
-  c_in <- df[["c_input_t_ha"]]
-  k_rate <- df[["k_rate"]]
-  humified_c <- c_in * adj$h_adjusted
-  soc_eq <- ifelse(k_rate > 0, humified_c / k_rate, NA_real_)
-
-  soc_init <- .chc_resolve_soc_init(
-    supplied_init = supplied_init,
-    init_soc = init_soc,
-    soc_eq_first = soc_eq[[1L]],
+  humified_c <- ctx$c_in * h_adj
+  soc_eq <- data.table::fifelse(ctx$pos_k, humified_c / ctx$k_rate, NA_real_)
+  soc_init <- .chc_resolve_soc_init_vec(
+    supplied_init = ctx$supplied_init,
+    init_soc = ctx$init_soc,
+    soc_eq_first = soc_eq[ctx$starts],
     base_init = base_init
   )
-  march <- .chc_march_soc(soc_init, humified_c, k_rate, dt_yr)
+  march <- .chc_march_soc_vec(
+    soc_init = soc_init,
+    humified_c = humified_c,
+    k_rate = ctx$k_rate,
+    dt_yr = ctx$dt_yr,
+    decay_frac = ctx$decay_frac,
+    retain = ctx$retain,
+    pos_k = ctx$pos_k,
+    starts = ctx$starts,
+    n_yr = ctx$n_yr
+  )
 
   list(
-    adj = adj,
+    h_adjusted = h_adj,
+    clamped = clamped,
     soc_init = soc_init,
     humified_c_t_ha = humified_c,
     mineralized_c_t_ha = march$mineralized_c_t_ha,
@@ -771,7 +726,7 @@ diagnose_humification_cn_drift <- function(
   )
 }
 
-.chc_resolve_soc_init <- function(
+.chc_resolve_soc_init_vec <- function(
   supplied_init,
   init_soc,
   soc_eq_first,
@@ -783,7 +738,7 @@ diagnose_humification_cn_drift <- function(
   if (identical(init_soc, "shared_baseline") && !is.null(base_init)) {
     return(base_init)
   }
-  if (is.na(soc_eq_first)) {
+  if (anyNA(soc_eq_first)) {
     cli::cli_abort(
       c(
         "Opening-year {.field k_rate} is 0, so equilibrium SOC is undefined.",
@@ -796,63 +751,323 @@ diagnose_humification_cn_drift <- function(
   soc_eq_first
 }
 
-.chc_march_soc <- function(soc_init, humified_c, k_rate, dt_yr) {
-  n <- length(humified_c)
-  if (n == 0L) {
-    return(list(soc_t_ha = numeric(), mineralized_c_t_ha = numeric()))
-  }
-  x <- k_rate * dt_yr
-  decay_frac <- -expm1(-x)
-  retain <- exp(-x)
-  gain <- ifelse(
-    k_rate > 0,
+.chc_march_soc_vec <- function(
+  soc_init,
+  humified_c,
+  k_rate,
+  dt_yr,
+  decay_frac,
+  retain,
+  pos_k,
+  starts,
+  n_yr
+) {
+  n_tot <- length(humified_c)
+  gain <- data.table::fifelse(
+    pos_k,
     (humified_c / k_rate) * decay_frac,
     humified_c * dt_yr
   )
-  acc <- purrr::accumulate(
-    seq_len(n),
-    function(prev_soc, i) prev_soc * retain[[i]] + gain[[i]],
-    .init = soc_init
-  )
-  soc_end <- as.double(unlist(acc[-1L], use.names = FALSE))
-  soc_start <- c(soc_init, soc_end[-n])
-  min_c <- ifelse(
-    k_rate > 0,
+  soc_end <- numeric(n_tot)
+  max_t <- max(n_yr)
+  cur <- as.double(soc_init)
+
+  if (all(n_yr == max_t)) {
+    idx <- starts
+    for (step_i in seq_len(max_t)) {
+      cur <- cur * retain[idx] + gain[idx]
+      soc_end[idx] <- cur
+      idx <- idx + 1L
+    }
+  } else {
+    alive <- seq_along(n_yr)
+    for (step_i in seq_len(max_t)) {
+      alive <- alive[n_yr[alive] >= step_i]
+      idx <- starts[alive] + (step_i - 1L)
+      cur[alive] <- cur[alive] * retain[idx] + gain[idx]
+      soc_end[idx] <- cur[alive]
+    }
+  }
+
+  soc_start <- if (n_tot == 1L) {
+    soc_init
+  } else {
+    out_s <- c(0, soc_end[-n_tot])
+    out_s[starts] <- soc_init
+    out_s
+  }
+  min_c <- data.table::fifelse(
+    pos_k,
     soc_start * decay_frac + humified_c * (dt_yr - decay_frac / k_rate),
     0
   )
   list(soc_t_ha = soc_end, mineralized_c_t_ha = min_c)
 }
 
-.chc_summarise_land_use <- function(series_tbl, response) {
-  key <- paste(
-    series_tbl[["land_use"]],
-    series_tbl[["sensitivity"]],
-    sep = "\r"
+.chc_build_series_tbl <- function(
+  panel_clean,
+  spatial_cols,
+  ord,
+  gid,
+  starts,
+  ends,
+  n_yr,
+  yr,
+  cn_ratio,
+  h_base,
+  dt_yr,
+  series_cn_ref,
+  cn_rel_change,
+  sens_vals,
+  response,
+  sims,
+  base_final,
+  base_cum_h,
+  base_ss
+) {
+  n_grp <- length(starts)
+  n_sens <- length(sens_vals)
+  n_out <- n_grp * n_sens
+  rep_g <- rep(seq_len(n_grp), each = n_sens)
+  perm_s <- rep_g + rep.int((seq_len(n_sens) - 1L) * n_grp, n_grp)
+
+  h_adj_end_v <- unlist(
+    lapply(sims, function(sm) sm$h_adjusted[ends]),
+    use.names = FALSE
+  )[perm_s]
+  n_clamped_v <- unlist(
+    lapply(sims, function(sm) {
+      if (!any(sm$clamped)) {
+        integer(n_grp)
+      } else {
+        as.integer(unname(
+          rowsum(as.integer(sm$clamped), gid, reorder = FALSE)[, 1L]
+        ))
+      }
+    }),
+    use.names = FALSE
+  )[perm_s]
+  soc_init_v <- unlist(
+    lapply(sims, `[[`, "soc_init"),
+    use.names = FALSE
+  )[perm_s]
+  final_soc_v <- unlist(
+    lapply(sims, function(sm) sm$soc_t_ha[ends]),
+    use.names = FALSE
+  )[perm_s]
+  cum_h_v <- unlist(
+    lapply(sims, function(sm) {
+      unname(rowsum(sm$humified_c_t_ha * dt_yr, gid, reorder = FALSE)[, 1L])
+    }),
+    use.names = FALSE
+  )[perm_s]
+  ss_v <- unlist(
+    lapply(sims, function(sm) sm$soc_eq_t_ha[ends]),
+    use.names = FALSE
+  )[perm_s]
+
+  bf_rep <- base_final[rep_g]
+  bc_rep <- base_cum_h[rep_g]
+  bss_rep <- base_ss[rep_g]
+
+  final_diff <- final_soc_v - bf_rep
+  final_diff_pct <- data.table::fifelse(
+    bf_rep > 0,
+    100 * final_diff / bf_rep,
+    NA_real_
   )
-  idx_list <- split(seq_len(nrow(series_tbl)), factor(key, unique(key)))
-  rows <- lapply(idx_list, function(idx) {
-    sub <- series_tbl[idx, , drop = FALSE]
-    tibble::tibble(
-      land_use = sub[["land_use"]][[1L]],
-      sensitivity = sub[["sensitivity"]][[1L]],
-      response = response,
-      n_series = as.integer(nrow(sub)),
-      mean_cn_rel_change_end = .chc_safe_mean(sub[["cn_rel_change_end"]]),
-      mean_final_soc_diff_t_ha = .chc_safe_mean(sub[["final_soc_diff_t_ha"]]),
-      median_final_soc_diff_t_ha = .chc_safe_median(
-        sub[["final_soc_diff_t_ha"]]
+  cum_h_diff <- cum_h_v - bc_rep
+  cum_h_diff_pct <- data.table::fifelse(
+    bc_rep > 0,
+    100 * cum_h_diff / bc_rep,
+    NA_real_
+  )
+  ss_ratio <- data.table::fifelse(
+    !is.na(bss_rep) & bss_rep > 0,
+    ss_v / bss_rep,
+    NA_real_
+  )
+
+  key_cols <- c(spatial_cols, "land_use")
+  key_idx <- ord[starts][rep_g]
+  out_cols <- lapply(key_cols, function(col) panel_clean[[col]][key_idx])
+  names(out_cols) <- key_cols
+
+  rest_cols <- list(
+    sensitivity = rep.int(sens_vals, n_grp),
+    response = rep.int(response, n_out),
+    start_year = yr[starts][rep_g],
+    end_year = yr[ends][rep_g],
+    n_years = as.integer(n_yr[rep_g]),
+    cn_ref = series_cn_ref[rep_g],
+    cn_start = cn_ratio[starts][rep_g],
+    cn_end = cn_ratio[ends][rep_g],
+    cn_rel_change_end = cn_rel_change[ends][rep_g],
+    h_base_end = h_base[ends][rep_g],
+    h_adj_end = h_adj_end_v,
+    n_clamped = n_clamped_v,
+    soc_init_t_ha = soc_init_v,
+    baseline_final_soc_t_ha = bf_rep,
+    final_soc_t_ha = final_soc_v,
+    final_soc_diff_t_ha = final_diff,
+    final_soc_diff_pct = final_diff_pct,
+    baseline_cum_humified_c_t_ha = bc_rep,
+    cum_humified_c_t_ha = cum_h_v,
+    cum_humified_c_diff_t_ha = cum_h_diff,
+    cum_humified_c_diff_pct = cum_h_diff_pct,
+    baseline_steady_state_t_ha = bss_rep,
+    steady_state_t_ha = ss_v,
+    steady_state_ratio = ss_ratio
+  )
+
+  tibble::new_tibble(c(out_cols, rest_cols), nrow = n_out)
+}
+
+.chc_build_traj_tbl <- function(
+  panel_clean,
+  spatial_cols,
+  ord,
+  gid,
+  yr,
+  dt_yr,
+  c_in,
+  cn_ratio,
+  cn_rel_change,
+  h_base,
+  sens_vals,
+  sims,
+  base_soc
+) {
+  n_tot <- length(gid)
+  n_sens <- length(sens_vals)
+  n_out <- n_tot * n_sens
+
+  stack_g <- rep.int(gid, n_sens)
+  stack_s <- rep(seq_len(n_sens), each = n_tot)
+  stack_t <- rep.int(seq_len(n_tot), n_sens)
+  perm_t <- order(stack_g, stack_s, stack_t, method = "radix")
+
+  row_idx <- stack_t[perm_t]
+  orig_idx <- ord[row_idx]
+
+  key_cols <- c(spatial_cols, "land_use")
+  out_cols <- lapply(key_cols, function(col) panel_clean[[col]][orig_idx])
+  names(out_cols) <- key_cols
+
+  soc_v <- unlist(lapply(sims, `[[`, "soc_t_ha"), use.names = FALSE)[perm_t]
+  base_soc_rep <- base_soc[row_idx]
+  soc_diff <- soc_v - base_soc_rep
+  soc_diff_pct <- data.table::fifelse(
+    base_soc_rep > 0,
+    100 * soc_diff / base_soc_rep,
+    NA_real_
+  )
+
+  rest_cols <- list(
+    year = yr[row_idx],
+    sensitivity = sens_vals[stack_s[perm_t]],
+    dt_yr = dt_yr[row_idx],
+    c_input_t_ha = c_in[row_idx],
+    cn_ratio = cn_ratio[row_idx],
+    cn_rel_change = cn_rel_change[row_idx],
+    h_base = h_base[row_idx],
+    h_adjusted = unlist(
+      lapply(sims, `[[`, "h_adjusted"),
+      use.names = FALSE
+    )[perm_t],
+    clamped = unlist(lapply(sims, `[[`, "clamped"), use.names = FALSE)[perm_t],
+    humified_c_t_ha = unlist(
+      lapply(sims, `[[`, "humified_c_t_ha"),
+      use.names = FALSE
+    )[perm_t],
+    mineralized_c_t_ha = unlist(
+      lapply(sims, `[[`, "mineralized_c_t_ha"),
+      use.names = FALSE
+    )[perm_t],
+    soc_t_ha = soc_v,
+    soc_eq_t_ha = unlist(
+      lapply(sims, `[[`, "soc_eq_t_ha"),
+      use.names = FALSE
+    )[perm_t],
+    soc_diff_t_ha = soc_diff,
+    soc_diff_pct = soc_diff_pct
+  )
+
+  tibble::new_tibble(c(out_cols, rest_cols), nrow = n_out)
+}
+
+.chc_summarise_land_use <- function(series_tbl, response) {
+  gid <- vctrs::vec_group_id(
+    series_tbl[, c("land_use", "sensitivity"), drop = FALSE]
+  )
+  idx_list <- split(seq_len(nrow(series_tbl)), gid)
+  first_idx <- vapply(idx_list, `[[`, integer(1L), 1L, USE.NAMES = FALSE)
+  n_g <- length(idx_list)
+
+  cn_rel <- series_tbl[["cn_rel_change_end"]]
+  fs_diff <- series_tbl[["final_soc_diff_t_ha"]]
+  fs_pct <- series_tbl[["final_soc_diff_pct"]]
+  ch_diff <- series_tbl[["cum_humified_c_diff_t_ha"]]
+  ss_rat <- series_tbl[["steady_state_ratio"]]
+  n_cl <- series_tbl[["n_clamped"]]
+
+  tibble::new_tibble(
+    list(
+      land_use = series_tbl[["land_use"]][first_idx],
+      sensitivity = series_tbl[["sensitivity"]][first_idx],
+      response = rep.int(response, n_g),
+      n_series = as.integer(lengths(idx_list, use.names = FALSE)),
+      mean_cn_rel_change_end = vapply(
+        idx_list,
+        function(i) .chc_safe_mean(cn_rel[i]),
+        numeric(1L),
+        USE.NAMES = FALSE
       ),
-      mean_final_soc_diff_pct = .chc_safe_mean(sub[["final_soc_diff_pct"]]),
-      median_final_soc_diff_pct = .chc_safe_median(sub[["final_soc_diff_pct"]]),
-      mean_cum_humified_c_diff_t_ha = .chc_safe_mean(
-        sub[["cum_humified_c_diff_t_ha"]]
+      mean_final_soc_diff_t_ha = vapply(
+        idx_list,
+        function(i) .chc_safe_mean(fs_diff[i]),
+        numeric(1L),
+        USE.NAMES = FALSE
       ),
-      mean_steady_state_ratio = .chc_safe_mean(sub[["steady_state_ratio"]]),
-      n_clamped_rows = as.integer(sum(sub[["n_clamped"]]))
-    )
-  })
-  dplyr::bind_rows(rows)
+      median_final_soc_diff_t_ha = vapply(
+        idx_list,
+        function(i) .chc_safe_median(fs_diff[i]),
+        numeric(1L),
+        USE.NAMES = FALSE
+      ),
+      mean_final_soc_diff_pct = vapply(
+        idx_list,
+        function(i) .chc_safe_mean(fs_pct[i]),
+        numeric(1L),
+        USE.NAMES = FALSE
+      ),
+      median_final_soc_diff_pct = vapply(
+        idx_list,
+        function(i) .chc_safe_median(fs_pct[i]),
+        numeric(1L),
+        USE.NAMES = FALSE
+      ),
+      mean_cum_humified_c_diff_t_ha = vapply(
+        idx_list,
+        function(i) .chc_safe_mean(ch_diff[i]),
+        numeric(1L),
+        USE.NAMES = FALSE
+      ),
+      mean_steady_state_ratio = vapply(
+        idx_list,
+        function(i) .chc_safe_mean(ss_rat[i]),
+        numeric(1L),
+        USE.NAMES = FALSE
+      ),
+      n_clamped_rows = vapply(
+        idx_list,
+        function(i) as.integer(sum(n_cl[i])),
+        integer(1L),
+        USE.NAMES = FALSE
+      )
+    ),
+    nrow = n_g
+  )
 }
 
 .chc_safe_mean <- function(x) {

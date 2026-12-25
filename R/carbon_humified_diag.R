@@ -146,9 +146,17 @@ diagnose_humified_weighting <- function(
   }
 
   list(
-    summary = .chw_summarise_groups(cells, n_total_cells),
-    by_land_use = .chw_summarise_by_lu(cells),
-    cells = cells,
+    summary = whep_carry_access(
+      .chw_summarise_groups(cells, n_total_cells),
+      c_inputs,
+      cell_polity_march
+    ),
+    by_land_use = whep_carry_access(
+      .chw_summarise_by_lu(cells),
+      c_inputs,
+      cell_polity_march
+    ),
+    cells = whep_carry_access(cells, c_inputs, cell_polity_march),
     soc_comparison = soc_comp
   )
 }
@@ -480,135 +488,191 @@ diagnose_humified_weighting <- function(
   )
 }
 
+.chw_collapse_polities <- function(gid, codes, n_grp) {
+  u_codes <- sort(unique(codes))
+  rk <- data.table::chmatch(codes, u_codes)
+  dt <- unique(data.table::data.table(.g = gid, .r = rk))
+  data.table::setorderv(dt, c(".g", ".r"))
+
+  dg <- dt[[".g"]]
+  dr <- dt[[".r"]]
+  counts <- tabulate(dg, nbins = n_grp)
+  res <- rep.int("", n_grp)
+  non_empty <- which(counts > 0L)
+  if (length(non_empty) == 0L) {
+    return(list(n = counts, label = res))
+  }
+
+  starts <- integer(n_grp)
+  ne_counts <- counts[non_empty]
+  starts[non_empty] <- cumsum(c(1L, ne_counts[-length(ne_counts)]))
+
+  g1 <- non_empty[ne_counts == 1L]
+  if (length(g1) > 0L) {
+    res[g1] <- u_codes[dr[starts[g1]]]
+  }
+  g2 <- non_empty[ne_counts == 2L]
+  if (length(g2) > 0L) {
+    st <- starts[g2]
+    res[g2] <- paste0(u_codes[dr[st]], ";", u_codes[dr[st + 1L]])
+  }
+  g3 <- non_empty[ne_counts == 3L]
+  if (length(g3) > 0L) {
+    st <- starts[g3]
+    res[g3] <- paste0(
+      u_codes[dr[st]],
+      ";",
+      u_codes[dr[st + 1L]],
+      ";",
+      u_codes[dr[st + 2L]]
+    )
+  }
+  gm <- non_empty[ne_counts >= 4L]
+  if (length(gm) > 0L) {
+    in_m <- dg %in% gm
+    sp <- split(u_codes[dr[in_m]], dg[in_m])
+    res[as.integer(names(sp))] <- vapply(
+      sp,
+      paste,
+      character(1L),
+      collapse = ";",
+      USE.NAMES = FALSE
+    )
+  }
+  list(n = counts, label = res)
+}
+
 .chw_compute_group_diffs <- function(extracted, lu_prep) {
   multi_in <- extracted$multi_in
   multi_keys <- extracted$multi_keys
   grp5 <- c("lon", "lat", "year", "class_key", "land_use")
   has_ga <- rlang::has_name(multi_in, "group_area_ha")
-  has_cn <- rlang::has_name(multi_in, "input_cn")
+
+  n_in <- nrow(multi_in)
+  gid <- vctrs::vec_group_id(multi_keys[, grp5, with = FALSE])
+  first_row <- which(!duplicated(gid))
+  n_grp <- length(first_row)
 
   w_raw <- if (has_ga) {
     data.table::fcoalesce(as.numeric(multi_in$group_area_ha), 0)
   } else {
-    rep(1, nrow(multi_in))
+    rep(1, n_in)
   }
   c_in <- as.numeric(multi_in$c_input_mgc_ha_yr)
   hf <- as.numeric(multi_in$humified_fraction)
-  ga_num <- if (has_ga) as.numeric(multi_in$group_area_ha) else NULL
-  cn_num <- if (has_cn) as.numeric(multi_in$input_cn) else NULL
 
-  w_dt <- data.table::copy(multi_keys[, grp5, with = FALSE])
-  data.table::set(w_dt, j = ".w_raw", value = w_raw)
-  w_sum_dt <- w_dt[,
+  if (has_ga) {
+    w_raw_dt <- data.table::data.table(.gid = gid, .w_raw = w_raw)
+    w_sum_dt <- w_raw_dt[,
+      lapply(.SD, sum),
+      by = ".gid",
+      .SDcols = ".w_raw"
+    ]
+    pos_ga_g <- logical(n_grp)
+    pos_ga_g[w_sum_dt[[".gid"]]] <- w_sum_dt[[".w_raw"]] > 0
+    has_pos_ga_row <- pos_ga_g[gid]
+    w_vec <- data.table::fifelse(has_pos_ga_row, w_raw, 1)
+  } else {
+    pos_ga_g <- logical(n_grp)
+    w_vec <- rep(1, n_in)
+  }
+
+  # Single GForce pass computing both "area" and "c_mass" pooling numerators
+  # matching `.cbp_pool_multi_rows()` bit-for-bit.
+  cw <- c_in * w_vec
+  hfw <- hf * w_vec
+  hcw <- hf * cw
+  na_hf <- is.na(hf)
+  agg_dt <- data.table::data.table(
+    .gid = gid,
+    .w = w_vec,
+    .cw = data.table::fifelse(is.na(cw), 0, cw),
+    .hfw = data.table::fifelse(is.na(hfw), 0, hfw),
+    .hf_v = data.table::fifelse(na_hf, 0, hf),
+    .hf_n = as.integer(!na_hf),
+    .hcw = data.table::fifelse(is.na(hcw), 0, hcw),
+    .w_hf = data.table::fifelse(na_hf, 0, w_vec)
+  )
+  agg <- agg_dt[,
     lapply(.SD, sum),
-    by = c("lon", "lat", "year", "class_key", "land_use"),
-    .SDcols = ".w_raw"
+    by = ".gid",
+    .SDcols = c(".w", ".cw", ".hfw", ".hf_v", ".hf_n", ".hcw", ".w_hf")
   ]
-  w_idx <- w_sum_dt[
-    w_dt,
-    on = c("lon", "lat", "year", "class_key", "land_use"),
-    which = TRUE
-  ]
-  has_pos_ga_row <- w_sum_dt[[".w_raw"]][w_idx] > 0
-  w_vec <- data.table::fifelse(has_pos_ga_row, w_raw, 1)
+  g_ord <- match(seq_len(n_grp), agg[[".gid"]])
 
-  # Invoke the production pooling kernel for both weightings
-  pooled_area <- .cbp_pool_multi_rows(
-    data.table::copy(multi_keys[, grp5, with = FALSE]),
-    w_vec,
-    c_in,
-    hf,
-    ga_num,
-    cn_num,
-    has_ga,
-    has_cn,
-    humified_weighting = "area"
+  w_sum <- agg[[".w"]][g_ord]
+  c_mass <- agg[[".cw"]][g_ord]
+  hfw_sum <- agg[[".hfw"]][g_ord]
+  hf_v_sum <- agg[[".hf_v"]][g_ord]
+  hf_n_sum <- agg[[".hf_n"]][g_ord]
+  hc_true_w <- agg[[".hcw"]][g_ord]
+  w_hf_sum <- agg[[".w_hf"]][g_ord]
+
+  c_agg <- data.table::fifelse(w_sum > 0, c_mass / w_sum, 0)
+  hf_mean <- hf_v_sum / hf_n_sum
+  hf_a <- data.table::fifelse(
+    c_mass > 0,
+    hfw_sum * c_agg / c_mass,
+    hf_mean
   )
-  pooled_cmass <- .cbp_pool_multi_rows(
-    data.table::copy(multi_keys[, grp5, with = FALSE]),
-    w_vec,
-    c_in,
-    hf,
-    ga_num,
-    cn_num,
-    has_ga,
-    has_cn,
-    humified_weighting = "c_mass"
+  hf_area <- data.table::fifelse(w_hf_sum > 0, hfw_sum / w_hf_sum, 0)
+  hf_c <- data.table::fifelse(
+    c_mass > 0,
+    hc_true_w / c_mass,
+    hf_area
   )
-
-  # Per-group exact humified-C sum, weights, and merged historical polities
-  hcw_raw <- hf * c_in * w_vec
-  meta_dt <- data.table::copy(multi_keys)
-  data.table::set(meta_dt, j = ".w", value = w_vec)
-  data.table::set(
-    meta_dt,
-    j = ".hcw",
-    value = data.table::fifelse(is.na(hcw_raw), 0, hcw_raw)
-  )
-  data.table::set(meta_dt, j = ".one", value = rep(1L, nrow(meta_dt)))
-  data.table::set(
-    meta_dt,
-    j = ".pos_ga",
-    value = as.integer(has_ga & has_pos_ga_row)
-  )
-
-  sums_dt <- meta_dt[,
-    lapply(.SD, sum),
-    by = c("lon", "lat", "year", "class_key", "land_use"),
-    .SDcols = c(".w", ".hcw", ".one", ".pos_ga")
-  ]
-  pol_dt <- meta_dt[,
-    list(
-      n_input_polities = data.table::uniqueN(polity_code),
-      input_polities = paste(sort(unique(polity_code)), collapse = ";")
-    ),
-    by = c("lon", "lat", "year", "class_key", "land_use")
-  ]
-
-  tgt_meta <- extracted$targets_rem[,
-    list(
-      march_polities = paste(sort(unique(polity_code)), collapse = ";"),
-      cell_target_ha = sum(target_ha, na.rm = TRUE)
-    ),
-    by = c("lon", "lat", "year", "class_key")
-  ]
-
-  # Combine onto one table keyed by grp5
-  out_dt <- sums_dt[
-    pol_dt,
-    on = c("lon", "lat", "year", "class_key", "land_use")
-  ]
-  pa_idx <- pooled_area[
-    out_dt,
-    on = c("lon", "lat", "year", "class_key", "land_use"),
-    which = TRUE
-  ]
-  pc_idx <- pooled_cmass[
-    out_dt,
-    on = c("lon", "lat", "year", "class_key", "land_use"),
-    which = TRUE
-  ]
-  tm_idx <- tgt_meta[
-    out_dt,
-    on = c("lon", "lat", "year", "class_key"),
-    which = TRUE
-  ]
-
-  c_agg <- pooled_area[["c_input_mgc_ha_yr"]][pa_idx]
-  hf_a <- pooled_area[["humified_fraction"]][pa_idx]
-  hf_c <- pooled_cmass[["humified_fraction"]][pc_idx]
   hf_diff <- hf_c - hf_a
 
   hc_a_ha <- data.table::fifelse(c_agg == 0, 0, hf_a * c_agg)
   hc_c_ha <- data.table::fifelse(c_agg == 0, 0, hf_c * c_agg)
   hc_diff_ha <- hc_c_ha - hc_a_ha
 
-  w_sum <- out_dt[[".w"]]
-  hc_true_w <- out_dt[[".hcw"]]
   hc_a_w <- hc_a_ha * w_sum
   hc_c_w <- hc_c_ha * w_sum
   disc_a_w <- hc_true_w - hc_a_w
   disc_c_w <- hc_true_w - hc_c_w
+
+  pol_info <- .chw_collapse_polities(gid, multi_keys[["polity_code"]], n_grp)
+  n_rows_g <- tabulate(gid, nbins = n_grp)
+
+  tgt_dt <- extracted$targets_rem
+  grp4 <- c("lon", "lat", "year", "class_key")
+  tgid <- vctrs::vec_group_id(tgt_dt[, grp4, with = FALSE])
+  t_first <- which(!duplicated(tgid))
+  n_tgrp <- length(t_first)
+  t_sum_dt <- data.table::data.table(
+    .tgid = tgid,
+    .tha = as.numeric(tgt_dt[["target_ha"]])
+  )[,
+    lapply(.SD, sum, na.rm = TRUE),
+    by = ".tgid",
+    .SDcols = ".tha"
+  ]
+  t_ord <- match(seq_len(n_tgrp), t_sum_dt[[".tgid"]])
+  t_pol <- .chw_collapse_polities(tgid, tgt_dt[["polity_code"]], n_tgrp)
+  tgt_meta <- data.table::data.table(
+    lon = tgt_dt[["lon"]][t_first],
+    lat = tgt_dt[["lat"]][t_first],
+    year = tgt_dt[["year"]][t_first],
+    class_key = tgt_dt[["class_key"]][t_first],
+    march_polities = t_pol$label,
+    cell_target_ha = t_sum_dt[[".tha"]][t_ord]
+  )
+
+  out_dt <- data.table::data.table(
+    lon = multi_keys[["lon"]][first_row],
+    lat = multi_keys[["lat"]][first_row],
+    year = as.integer(multi_keys[["year"]][first_row]),
+    class_key = multi_keys[["class_key"]][first_row],
+    land_use = multi_keys[["land_use"]][first_row],
+    .w = w_sum,
+    .pos_ga = as.integer(pos_ga_g)
+  )
+  tm_idx <- tgt_meta[
+    out_dt,
+    on = c("lon", "lat", "year", "class_key"),
+    which = TRUE
+  ]
 
   target_ha <- .chw_resolve_target_area(
     out_dt = out_dt,
@@ -622,42 +686,51 @@ diagnose_humified_weighting <- function(
   affected <- (!is.na(hf_diff) & abs(hf_diff) > 1e-12) |
     (!is.na(hc_diff_ha) & abs(hc_diff_ha) > 1e-12)
 
-  res <- tibble::tibble(
-    lon = out_dt[["lon"]],
-    lat = out_dt[["lat"]],
-    year = as.integer(out_dt[["year"]]),
-    class_key = out_dt[["class_key"]],
-    land_use = out_dt[["land_use"]],
-    n_input_rows = as.integer(out_dt[[".one"]]),
-    n_input_polities = as.integer(out_dt[["n_input_polities"]]),
-    input_polities = out_dt[["input_polities"]],
-    march_polities = tgt_meta[["march_polities"]][tm_idx],
-    weight_sum = w_sum,
-    target_area_ha = target_ha,
-    c_input_mgc_ha_yr = c_agg,
-    humified_frac_area = hf_a,
-    humified_frac_cmass = hf_c,
-    humified_frac_diff = hf_diff,
-    humified_c_true_w = hc_true_w,
-    humified_c_area_w = hc_a_w,
-    humified_c_cmass_w = hc_c_w,
-    discrepancy_area_w = disc_a_w,
-    discrepancy_cmass_w = disc_c_w,
-    humified_c_area_mgc_ha_yr = hc_a_ha,
-    humified_c_cmass_mgc_ha_yr = hc_c_ha,
-    humified_c_diff_mgc_ha_yr = hc_diff_ha,
-    humified_c_diff_mgc_yr = hc_diff_mgc,
-    humified_c_diff_tgc_yr = hc_diff_tgc,
-    affected = affected
+  out_yr <- out_dt[["year"]]
+  out_lon <- out_dt[["lon"]]
+  out_lat <- out_dt[["lat"]]
+  out_lu <- out_dt[["land_use"]]
+  ord <- order(
+    -abs(hc_diff_ha),
+    out_yr,
+    out_lon,
+    out_lat,
+    out_lu,
+    method = "radix",
+    na.last = TRUE
   )
-  res |>
-    dplyr::arrange(
-      dplyr::desc(abs(.data$humified_c_diff_mgc_ha_yr)),
-      .data$year,
-      .data$lon,
-      .data$lat,
-      .data$land_use
-    )
+
+  tibble::new_tibble(
+    list(
+      lon = out_lon[ord],
+      lat = out_lat[ord],
+      year = out_yr[ord],
+      class_key = out_dt[["class_key"]][ord],
+      land_use = out_lu[ord],
+      n_input_rows = as.integer(n_rows_g[ord]),
+      n_input_polities = as.integer(pol_info$n[ord]),
+      input_polities = pol_info$label[ord],
+      march_polities = tgt_meta[["march_polities"]][tm_idx][ord],
+      weight_sum = w_sum[ord],
+      target_area_ha = target_ha[ord],
+      c_input_mgc_ha_yr = c_agg[ord],
+      humified_frac_area = hf_a[ord],
+      humified_frac_cmass = hf_c[ord],
+      humified_frac_diff = hf_diff[ord],
+      humified_c_true_w = hc_true_w[ord],
+      humified_c_area_w = hc_a_w[ord],
+      humified_c_cmass_w = hc_c_w[ord],
+      discrepancy_area_w = disc_a_w[ord],
+      discrepancy_cmass_w = disc_c_w[ord],
+      humified_c_area_mgc_ha_yr = hc_a_ha[ord],
+      humified_c_cmass_mgc_ha_yr = hc_c_ha[ord],
+      humified_c_diff_mgc_ha_yr = hc_diff_ha[ord],
+      humified_c_diff_mgc_yr = hc_diff_mgc[ord],
+      humified_c_diff_tgc_yr = hc_diff_tgc[ord],
+      affected = affected[ord]
+    ),
+    nrow = n_grp
+  )
 }
 
 # Compute exact marched target area_ha per multi-row pool group, applying
@@ -680,32 +753,44 @@ diagnose_humified_weighting <- function(
     return(data.table::fifelse(pos_ga, out_dt[[".w"]], cell_fallback))
   }
 
-  pool_lu <- tibble::tibble(
-    lon = extracted$lu_pool[["lon"]],
-    lat = extracted$lu_pool[["lat"]],
-    polity_code = extracted$lu_pool[["polity_code"]],
-    year = as.integer(extracted$lu_pool[["year"]]),
-    land_use = extracted$lu_pool[["land_use"]],
-    area_ha = as.numeric(extracted$lu_pool[["area_ha"]])
-  )
-  orig_cols <- setdiff(names(extracted$hit_in), ".cb_ck")
-  aligned_pool <- .cb_align_pool_stage(
-    extracted$hit_in,
-    extracted$targets_rem,
-    orig_cols,
-    humified_weighting = "c_mass"
-  )$mapped
-  split_lu <- suppressMessages(
-    .cb_split_cropland_groups(pool_lu, aligned_pool)
-  )
-  s_dt <- data.table::data.table(
-    lon = split_lu$lon,
-    lat = split_lu$lat,
-    year = as.integer(split_lu$year),
-    class_key = .cb_lu_class_key(split_lu$land_use),
-    land_use = as.character(split_lu$land_use),
-    area_ha = as.numeric(split_lu$area_ha)
-  )
+  u_lu <- unique(extracted$hit_in$land_use)
+  has_grouped_crop <- rlang::has_name(extracted$hit_in, "group_area_ha") &&
+    any(.soc_is_cropland(u_lu) & u_lu != "cropland")
+
+  if (!has_grouped_crop) {
+    s_dt <- extracted$lu_pool
+  } else {
+    pool_lu <- tibble::new_tibble(
+      list(
+        lon = extracted$lu_pool[["lon"]],
+        lat = extracted$lu_pool[["lat"]],
+        polity_code = extracted$lu_pool[["polity_code"]],
+        year = as.integer(extracted$lu_pool[["year"]]),
+        land_use = extracted$lu_pool[["land_use"]],
+        area_ha = as.numeric(extracted$lu_pool[["area_ha"]])
+      ),
+      nrow = nrow(extracted$lu_pool)
+    )
+    orig_cols <- setdiff(names(extracted$hit_in), ".cb_ck")
+    aligned_pool <- .cb_align_pool_stage(
+      extracted$hit_in,
+      extracted$targets_rem,
+      orig_cols,
+      humified_weighting = "c_mass"
+    )$mapped
+    split_lu <- suppressMessages(
+      .cb_split_cropland_groups(pool_lu, aligned_pool)
+    )
+    s_dt <- data.table::data.table(
+      lon = split_lu$lon,
+      lat = split_lu$lat,
+      year = as.integer(split_lu$year),
+      class_key = .cb_lu_class_key(split_lu$land_use),
+      land_use = as.character(split_lu$land_use),
+      area_ha = as.numeric(split_lu$area_ha)
+    )
+  }
+
   area_agg <- s_dt[,
     lapply(.SD, sum, na.rm = TRUE),
     by = c("lon", "lat", "year", "class_key", "land_use"),
@@ -723,81 +808,89 @@ diagnose_humified_weighting <- function(
   if (nrow(cells) == 0L) {
     return(.chw_empty_summary(n_total_cells))
   }
-  aff <- cells[cells$affected, , drop = FALSE]
-  n_multi_cells <- nrow(unique(
+  aff_mask <- cells$affected
+  n_aff <- sum(aff_mask)
+  n_multi_cells <- data.table::uniqueN(
     data.table::data.table(lon = cells$lon, lat = cells$lat)
-  ))
-  n_aff_cells <- if (nrow(aff) > 0L) {
-    nrow(unique(data.table::data.table(lon = aff$lon, lat = aff$lat)))
-  } else {
-    0L
-  }
-  n_aff_cy <- if (nrow(aff) > 0L) {
-    nrow(unique(data.table::data.table(
-      lon = aff$lon,
-      lat = aff$lat,
-      year = aff$year
-    )))
-  } else {
-    0L
-  }
-
-  ann <- cells |>
-    dplyr::summarise(
-      net_tgc = sum(.data$humified_c_diff_tgc_yr, na.rm = TRUE),
-      abs_tgc = sum(abs(.data$humified_c_diff_tgc_yr), na.rm = TRUE),
-      .by = "year"
+  )
+  n_aff_cells <- if (n_aff > 0L) {
+    data.table::uniqueN(
+      data.table::data.table(
+        lon = cells$lon[aff_mask],
+        lat = cells$lat[aff_mask]
+      )
     )
-  has_tgc <- any(is.finite(cells$humified_c_diff_tgc_yr))
+  } else {
+    0L
+  }
+  n_aff_cy <- if (n_aff > 0L) {
+    data.table::uniqueN(
+      data.table::data.table(
+        lon = cells$lon[aff_mask],
+        lat = cells$lat[aff_mask],
+        year = cells$year[aff_mask]
+      )
+    )
+  } else {
+    0L
+  }
 
-  tibble::tibble(
-    n_total_input_cells = as.integer(n_total_cells),
-    n_multi_row_groups = as.integer(nrow(cells)),
-    n_multi_row_cells = as.integer(n_multi_cells),
-    n_affected_groups = as.integer(nrow(aff)),
-    n_affected_cells = as.integer(n_aff_cells),
-    n_affected_cell_years = as.integer(n_aff_cy),
-    max_abs_hf_diff = max(abs(cells$humified_frac_diff), na.rm = TRUE),
-    mean_abs_hf_diff = mean(abs(cells$humified_frac_diff), na.rm = TRUE),
-    mean_hf_diff = mean(cells$humified_frac_diff, na.rm = TRUE),
-    max_abs_hc_diff_mgc_ha_yr = max(
-      abs(cells$humified_c_diff_mgc_ha_yr),
-      na.rm = TRUE
+  tgc <- cells$humified_c_diff_tgc_yr
+  has_tgc <- any(is.finite(tgc))
+  if (has_tgc) {
+    ann_dt <- data.table::data.table(
+      year = cells$year,
+      net_tgc = tgc,
+      abs_tgc = abs(tgc)
+    )[,
+      lapply(.SD, sum, na.rm = TRUE),
+      by = "year",
+      .SDcols = c("net_tgc", "abs_tgc")
+    ]
+    mean_ann_net <- mean(ann_dt[["net_tgc"]])
+    mean_ann_abs <- mean(ann_dt[["abs_tgc"]])
+  } else {
+    mean_ann_net <- NA_real_
+    mean_ann_abs <- NA_real_
+  }
+
+  hf_diff <- cells$humified_frac_diff
+  hc_diff <- cells$humified_c_diff_mgc_ha_yr
+  disc_a <- cells$discrepancy_area_w
+  disc_c <- cells$discrepancy_cmass_w
+
+  tibble::new_tibble(
+    list(
+      n_total_input_cells = as.integer(n_total_cells),
+      n_multi_row_groups = as.integer(nrow(cells)),
+      n_multi_row_cells = as.integer(n_multi_cells),
+      n_affected_groups = as.integer(n_aff),
+      n_affected_cells = as.integer(n_aff_cells),
+      n_affected_cell_years = as.integer(n_aff_cy),
+      max_abs_hf_diff = max(abs(hf_diff), na.rm = TRUE),
+      mean_abs_hf_diff = mean(abs(hf_diff), na.rm = TRUE),
+      mean_hf_diff = mean(hf_diff, na.rm = TRUE),
+      max_abs_hc_diff_mgc_ha_yr = max(abs(hc_diff), na.rm = TRUE),
+      mean_abs_hc_diff_mgc_ha_yr = mean(abs(hc_diff), na.rm = TRUE),
+      mean_hc_diff_mgc_ha_yr = mean(hc_diff, na.rm = TRUE),
+      total_discrepancy_area_w = sum(disc_a, na.rm = TRUE),
+      max_abs_discrepancy_area_w = max(abs(disc_a), na.rm = TRUE),
+      max_abs_discrepancy_cmass_w = max(abs(disc_c), na.rm = TRUE),
+      net_hc_diff_tgc_yr = if (has_tgc) sum(tgc, na.rm = TRUE) else NA_real_,
+      abs_hc_diff_tgc_yr = if (has_tgc) {
+        sum(abs(tgc), na.rm = TRUE)
+      } else {
+        NA_real_
+      },
+      max_abs_cell_hc_diff_tgc_yr = if (has_tgc) {
+        max(abs(tgc), na.rm = TRUE)
+      } else {
+        NA_real_
+      },
+      mean_annual_net_hc_tgc_yr = mean_ann_net,
+      mean_annual_abs_hc_tgc_yr = mean_ann_abs
     ),
-    mean_abs_hc_diff_mgc_ha_yr = mean(
-      abs(cells$humified_c_diff_mgc_ha_yr),
-      na.rm = TRUE
-    ),
-    mean_hc_diff_mgc_ha_yr = mean(
-      cells$humified_c_diff_mgc_ha_yr,
-      na.rm = TRUE
-    ),
-    total_discrepancy_area_w = sum(cells$discrepancy_area_w, na.rm = TRUE),
-    max_abs_discrepancy_area_w = max(
-      abs(cells$discrepancy_area_w),
-      na.rm = TRUE
-    ),
-    max_abs_discrepancy_cmass_w = max(
-      abs(cells$discrepancy_cmass_w),
-      na.rm = TRUE
-    ),
-    net_hc_diff_tgc_yr = if (has_tgc) {
-      sum(cells$humified_c_diff_tgc_yr, na.rm = TRUE)
-    } else {
-      NA_real_
-    },
-    abs_hc_diff_tgc_yr = if (has_tgc) {
-      sum(abs(cells$humified_c_diff_tgc_yr), na.rm = TRUE)
-    } else {
-      NA_real_
-    },
-    max_abs_cell_hc_diff_tgc_yr = if (has_tgc) {
-      max(abs(cells$humified_c_diff_tgc_yr), na.rm = TRUE)
-    } else {
-      NA_real_
-    },
-    mean_annual_net_hc_tgc_yr = if (has_tgc) mean(ann$net_tgc) else NA_real_,
-    mean_annual_abs_hc_tgc_yr = if (has_tgc) mean(ann$abs_tgc) else NA_real_
+    nrow = 1L
   )
 }
 
@@ -805,41 +898,106 @@ diagnose_humified_weighting <- function(
   if (nrow(cells) == 0L) {
     return(.chw_empty_by_lu())
   }
-  cells |>
-    dplyr::summarise(
-      n_multi_row_groups = dplyr::n(),
-      n_affected_groups = sum(.data$affected),
-      n_affected_cells = dplyr::n_distinct(
-        paste(.data$lon[.data$affected], .data$lat[.data$affected])
-      ),
-      max_abs_hf_diff = max(abs(.data$humified_frac_diff), na.rm = TRUE),
-      mean_abs_hf_diff = mean(abs(.data$humified_frac_diff), na.rm = TRUE),
-      max_abs_hc_diff_mgc_ha_yr = max(
-        abs(.data$humified_c_diff_mgc_ha_yr),
-        na.rm = TRUE
-      ),
-      mean_abs_hc_diff_mgc_ha_yr = mean(
-        abs(.data$humified_c_diff_mgc_ha_yr),
-        na.rm = TRUE
-      ),
-      total_discrepancy_area_w = sum(.data$discrepancy_area_w, na.rm = TRUE),
-      max_abs_discrepancy_cmass_w = max(
-        abs(.data$discrepancy_cmass_w),
-        na.rm = TRUE
-      ),
-      net_hc_diff_tgc_yr = if (any(is.finite(.data$humified_c_diff_tgc_yr))) {
-        sum(.data$humified_c_diff_tgc_yr, na.rm = TRUE)
-      } else {
-        NA_real_
-      },
-      abs_hc_diff_tgc_yr = if (any(is.finite(.data$humified_c_diff_tgc_yr))) {
-        sum(abs(.data$humified_c_diff_tgc_yr), na.rm = TRUE)
-      } else {
-        NA_real_
-      },
-      .by = "land_use"
-    ) |>
-    dplyr::arrange(dplyr::desc(.data$abs_hc_diff_tgc_yr), .data$land_use)
+  lu_vec <- cells$land_use
+  u_lu <- unique(lu_vec)
+  n_lu <- length(u_lu)
+  lu_id <- data.table::chmatch(lu_vec, u_lu)
+  idx_list <- split(seq_len(nrow(cells)), lu_id)
+
+  aff <- cells$affected
+  aff_cells <- integer(n_lu)
+  if (any(aff)) {
+    aff_u <- unique(data.table::data.table(
+      .lu = lu_id[aff],
+      lon = cells$lon[aff],
+      lat = cells$lat[aff]
+    ))
+    aff_cells <- tabulate(aff_u[[".lu"]], nbins = n_lu)
+  }
+
+  abs_hf <- abs(cells$humified_frac_diff)
+  abs_hc <- abs(cells$humified_c_diff_mgc_ha_yr)
+  disc_a <- cells$discrepancy_area_w
+  abs_disc_c <- abs(cells$discrepancy_cmass_w)
+  tgc <- cells$humified_c_diff_tgc_yr
+  fin_tgc <- is.finite(tgc)
+
+  n_multi <- lengths(idx_list, use.names = FALSE)
+  n_aff_g <- vapply(
+    idx_list,
+    function(i) as.integer(sum(aff[i])),
+    integer(1L),
+    USE.NAMES = FALSE
+  )
+  max_hf <- vapply(
+    idx_list,
+    function(i) max(abs_hf[i], na.rm = TRUE),
+    numeric(1L),
+    USE.NAMES = FALSE
+  )
+  mean_hf <- vapply(
+    idx_list,
+    function(i) mean(abs_hf[i], na.rm = TRUE),
+    numeric(1L),
+    USE.NAMES = FALSE
+  )
+  max_hc <- vapply(
+    idx_list,
+    function(i) max(abs_hc[i], na.rm = TRUE),
+    numeric(1L),
+    USE.NAMES = FALSE
+  )
+  mean_hc <- vapply(
+    idx_list,
+    function(i) mean(abs_hc[i], na.rm = TRUE),
+    numeric(1L),
+    USE.NAMES = FALSE
+  )
+  tot_da <- vapply(
+    idx_list,
+    function(i) sum(disc_a[i], na.rm = TRUE),
+    numeric(1L),
+    USE.NAMES = FALSE
+  )
+  max_dc <- vapply(
+    idx_list,
+    function(i) max(abs_disc_c[i], na.rm = TRUE),
+    numeric(1L),
+    USE.NAMES = FALSE
+  )
+  net_tgc <- vapply(
+    idx_list,
+    function(i) if (any(fin_tgc[i])) sum(tgc[i], na.rm = TRUE) else NA_real_,
+    numeric(1L),
+    USE.NAMES = FALSE
+  )
+  abs_tgc <- vapply(
+    idx_list,
+    function(i) {
+      if (any(fin_tgc[i])) sum(abs(tgc[i]), na.rm = TRUE) else NA_real_
+    },
+    numeric(1L),
+    USE.NAMES = FALSE
+  )
+
+  ord <- order(-abs_tgc, u_lu, method = "radix", na.last = TRUE)
+  tibble::new_tibble(
+    list(
+      land_use = u_lu[ord],
+      n_multi_row_groups = as.integer(n_multi[ord]),
+      n_affected_groups = n_aff_g[ord],
+      n_affected_cells = as.integer(aff_cells[ord]),
+      max_abs_hf_diff = max_hf[ord],
+      mean_abs_hf_diff = mean_hf[ord],
+      max_abs_hc_diff_mgc_ha_yr = max_hc[ord],
+      mean_abs_hc_diff_mgc_ha_yr = mean_hc[ord],
+      total_discrepancy_area_w = tot_da[ord],
+      max_abs_discrepancy_cmass_w = max_dc[ord],
+      net_hc_diff_tgc_yr = net_tgc[ord],
+      abs_hc_diff_tgc_yr = abs_tgc[ord]
+    ),
+    nrow = n_lu
+  )
 }
 
 .chw_compare_soc_march <- function(c_inputs, land_use, model, climate, clay) {

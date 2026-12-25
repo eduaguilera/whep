@@ -126,55 +126,74 @@ check_reindeer_item1171_overlap <- function(
   fao_agg <- .aggregate_faostat_1171(faostat_1171)
 
   if (nrow(herds) == 0L) {
-    return(.empty_reindeer_overlap_tbl())
+    return(whep_carry_access(
+      .empty_reindeer_overlap_tbl(),
+      reindeer_stocks,
+      faostat_1171
+    ))
   }
 
-  out <- herds |>
-    dplyr::left_join(
-      fao_agg,
-      by = c("polity_code", "year"),
-      relationship = "many-to-one"
-    ) |>
-    dplyr::mutate(
-      faostat_1171_heads = dplyr::coalesce(.data$faostat_1171_heads, 0),
-      faostat_1171_value_only = dplyr::coalesce(
-        .data$faostat_1171_value_only,
-        FALSE
-      ),
-      overlap_flag = !is.na(.data$heads) &
-        .data$heads > 0 &
-        .data$faostat_1171_heads > 0,
-      overlap_ratio = dplyr::if_else(
-        .data$overlap_flag,
-        .data$faostat_1171_heads / .data$heads,
-        NA_real_
-      ),
-      overlap_status = dplyr::case_when(
-        is.na(.data$heads) ~ "missing_reindeer_count",
-        .data$heads == 0 ~ "zero_reindeer_count",
-        .data$overlap_flag ~ "overlap_heads",
-        .data$faostat_1171_value_only ~ "value_only_1171",
-        .default = "no_overlap"
-      )
-    ) |>
-    dplyr::select(
-      "polity_code",
-      "year",
-      "count_date",
-      "heads",
-      "source",
-      "faostat_1171_heads",
-      "faostat_1171_value_only",
-      "faostat_1171_elements",
-      "faostat_1171_units",
-      "overlap_flag",
-      "overlap_ratio",
-      "overlap_status"
+  n_h <- nrow(herds)
+  if (nrow(fao_agg) > 0L) {
+    fao_dt <- data.table::data.table(
+      polity_code = fao_agg[["polity_code"]],
+      year = fao_agg[["year"]]
     )
+    h_dt <- data.table::data.table(
+      polity_code = herds[["polity_code"]],
+      year = herds[["year"]]
+    )
+    idx <- fao_dt[h_dt, on = c("polity_code", "year"), which = TRUE]
+    fao_heads <- data.table::fcoalesce(fao_agg[["faostat_1171_heads"]][idx], 0)
+    fao_val_only <- data.table::fcoalesce(
+      fao_agg[["faostat_1171_value_only"]][idx],
+      FALSE
+    )
+    fao_el <- fao_agg[["faostat_1171_elements"]][idx]
+    fao_un <- fao_agg[["faostat_1171_units"]][idx]
+  } else {
+    fao_heads <- numeric(n_h)
+    fao_val_only <- logical(n_h)
+    fao_el <- rep.int(NA_character_, n_h)
+    fao_un <- rep.int(NA_character_, n_h)
+  }
 
-  n_overlap <- sum(out$overlap_flag)
+  heads <- herds[["heads"]]
+  na_heads <- is.na(heads)
+  overlap_flag <- !na_heads & heads > 0 & fao_heads > 0
+  overlap_ratio <- data.table::fifelse(
+    overlap_flag,
+    fao_heads / heads,
+    NA_real_
+  )
+  overlap_status <- rep.int("no_overlap", n_h)
+  overlap_status[fao_val_only] <- "value_only_1171"
+  overlap_status[overlap_flag] <- "overlap_heads"
+  overlap_status[!na_heads & heads == 0] <- "zero_reindeer_count"
+  overlap_status[na_heads] <- "missing_reindeer_count"
+
+  out <- tibble::new_tibble(
+    list(
+      polity_code = herds[["polity_code"]],
+      year = herds[["year"]],
+      count_date = herds[["count_date"]],
+      heads = heads,
+      source = herds[["source"]],
+      faostat_1171_heads = fao_heads,
+      faostat_1171_value_only = fao_val_only,
+      faostat_1171_elements = fao_el,
+      faostat_1171_units = fao_un,
+      overlap_flag = overlap_flag,
+      overlap_ratio = overlap_ratio,
+      overlap_status = overlap_status
+    ),
+    nrow = n_h
+  )
+  out <- whep_carry_access(out, reindeer_stocks, faostat_1171)
+
+  n_overlap <- sum(overlap_flag)
   if (n_overlap > 0L) {
-    overlap_pols <- unique(out$polity_code[out$overlap_flag])
+    overlap_pols <- unique(out$polity_code[overlap_flag])
     cli::cli_warn(
       c(
         "Potential double-counting between reindeer stocks and FAOSTAT item
@@ -445,40 +464,46 @@ check_reindeer_item1171_overlap <- function(
     )
   }
 
-  proto <- tibble::tibble(
-    polity_code = character(),
-    year = integer(),
-    heads = double(),
-    count_date = character(),
-    source = character()
-  )
-  out <- ensure_columns(df, proto, extra = "drop") |>
-    dplyr::mutate(
-      polity_code = as.character(.data$polity_code),
-      year = as.integer(.data$year),
-      heads = as.double(.data$heads),
-      count_date = as.character(.data$count_date),
-      source = as.character(.data$source)
-    )
+  n_rows <- nrow(df)
+  pol <- as.character(df$polity_code)
+  yr <- as.integer(df$year)
+  heads <- as.double(df$heads)
+  cdate <- as.character(df$count_date)
+  src <- if (rlang::has_name(df, "source")) {
+    as.character(df$source)
+  } else {
+    rep.int(NA_character_, n_rows)
+  }
 
-  if (nrow(out) == 0L) {
+  out <- tibble::new_tibble(
+    list(
+      polity_code = pol,
+      year = yr,
+      heads = heads,
+      count_date = cdate,
+      source = src
+    ),
+    nrow = n_rows
+  )
+
+  if (n_rows == 0L) {
     return(out)
   }
 
-  if (anyNA(out$polity_code) || any(!nzchar(trimws(out$polity_code)))) {
+  if (anyNA(pol) || any(!nzchar(trimws(unique(pol))))) {
     cli::cli_abort(
       "{.field polity_code} in {.arg reindeer_stocks} cannot contain
        {.code NA} or blank strings.",
       class = "whep_error_invalid_argument"
     )
   }
-  if (anyNA(out$year)) {
+  if (anyNA(yr)) {
     cli::cli_abort(
       "{.field year} in {.arg reindeer_stocks} cannot contain {.code NA}.",
       class = "whep_error_invalid_argument"
     )
   }
-  non_na_heads <- out$heads[!is.na(out$heads)]
+  non_na_heads <- heads[!is.na(heads)]
   if (any(!is.finite(non_na_heads)) || any(non_na_heads < 0)) {
     cli::cli_abort(
       "{.field heads} in {.arg reindeer_stocks} must be finite and
@@ -487,8 +512,8 @@ check_reindeer_item1171_overlap <- function(
     )
   }
 
-  missing_season <- !is.na(out$heads) &
-    (is.na(out$count_date) | !nzchar(trimws(out$count_date)))
+  missing_season <- !is.na(heads) &
+    (is.na(cdate) | !nzchar(trimws(cdate)))
   if (any(missing_season)) {
     cli::cli_abort(
       "{.field count_date} is required on every observed reindeer row
@@ -497,7 +522,7 @@ check_reindeer_item1171_overlap <- function(
     )
   }
 
-  non_na_dates <- out$count_date[!is.na(out$count_date)]
+  non_na_dates <- cdate[!is.na(cdate)]
   bad_dates <- setdiff(unique(non_na_dates), .reindeer_valid_count_dates())
   if (length(bad_dates) > 0L) {
     cli::cli_abort(
@@ -509,7 +534,9 @@ check_reindeer_item1171_overlap <- function(
     )
   }
 
-  if (anyDuplicated(out[, c("polity_code", "year", "count_date")]) > 0L) {
+  if (
+    anyDuplicated(data.table::data.table(.p = pol, .y = yr, .d = cdate)) > 0L
+  ) {
     cli::cli_abort(
       "{.arg reindeer_stocks} must have unique
        ({.field polity_code}, {.field year}, {.field count_date}) rows.",
@@ -555,7 +582,8 @@ check_reindeer_item1171_overlap <- function(
     )
   }
 
-  non_na_vals <- df$value[!is.na(df$value)]
+  val_raw <- as.double(df$value)
+  non_na_vals <- val_raw[!is.na(val_raw)]
   if (any(!is.finite(non_na_vals)) || any(non_na_vals < 0)) {
     cli::cli_abort(
       "{.field value} in {.arg faostat_1171} must be finite and non-negative
@@ -564,77 +592,154 @@ check_reindeer_item1171_overlap <- function(
     )
   }
 
-  has_item_code <- rlang::has_name(df, "item_code")
-  proto <- tibble::tibble(
-    polity_code = character(),
-    year = integer(),
-    value = double(),
-    item_code = integer(),
-    element = character(),
-    unit = character()
-  )
-  clean <- ensure_columns(df, proto, extra = "drop") |>
-    dplyr::mutate(
-      polity_code = as.character(.data$polity_code),
-      year = as.integer(.data$year),
-      value = as.double(.data$value),
-      item_code = as.integer(.data$item_code),
-      element = as.character(.data$element),
-      unit = as.character(.data$unit)
-    )
-
-  if (has_item_code) {
-    clean <- clean |>
-      dplyr::filter(!is.na(.data$item_code) & .data$item_code == 1171L)
-  }
-
-  if (nrow(clean) == 0L) {
+  n_raw <- nrow(df)
+  if (n_raw == 0L) {
     return(.empty_faostat_1171_agg())
   }
 
-  clean |>
-    dplyr::mutate(
-      unit_norm = tolower(trimws(.data$unit)),
-      is_head_unit = is.na(.data$unit_norm) |
-        .data$unit_norm %in% c("an", "head", "1000 head", "1000 an", "no"),
-      head_mult = dplyr::if_else(
-        !is.na(.data$unit_norm) &
-          .data$unit_norm %in% c("1000 head", "1000 an"),
-        1000,
-        1
-      ),
-      pos_heads = dplyr::if_else(
-        .data$is_head_unit & !is.na(.data$value) & .data$value > 0,
-        .data$value * .data$head_mult,
-        0
-      ),
-      pos_non_head = !.data$is_head_unit &
-        !is.na(.data$value) &
-        .data$value > 0
-    ) |>
-    dplyr::summarise(
-      faostat_1171_heads = sum(.data$pos_heads),
-      faostat_1171_value_only = sum(.data$pos_heads) == 0 &
-        any(.data$pos_non_head),
-      faostat_1171_elements = .collapse_pos_labels(
-        .data$element,
-        !is.na(.data$value) & .data$value > 0
-      ),
-      faostat_1171_units = .collapse_pos_labels(
-        .data$unit,
-        !is.na(.data$value) & .data$value > 0
-      ),
-      .by = c("polity_code", "year")
-    )
+  has_item_code <- rlang::has_name(df, "item_code")
+  if (has_item_code) {
+    ic <- as.integer(df$item_code)
+    keep <- !is.na(ic) & ic == 1171L
+    if (!any(keep)) {
+      return(.empty_faostat_1171_agg())
+    }
+    pol <- as.character(df$polity_code)[keep]
+    yr <- as.integer(df$year)[keep]
+    val <- val_raw[keep]
+    el <- if (rlang::has_name(df, "element")) {
+      as.character(df$element)[keep]
+    } else {
+      rep.int(NA_character_, length(val))
+    }
+    un <- if (rlang::has_name(df, "unit")) {
+      as.character(df$unit)[keep]
+    } else {
+      rep.int(NA_character_, length(val))
+    }
+  } else {
+    pol <- as.character(df$polity_code)
+    yr <- as.integer(df$year)
+    val <- val_raw
+    el <- if (rlang::has_name(df, "element")) {
+      as.character(df$element)
+    } else {
+      rep.int(NA_character_, n_raw)
+    }
+    un <- if (rlang::has_name(df, "unit")) {
+      as.character(df$unit)
+    } else {
+      rep.int(NA_character_, n_raw)
+    }
+  }
+
+  n_cl <- length(val)
+  u_un <- unique(un)
+  u_norm <- tolower(trimws(u_un))
+  u_head <- is.na(u_norm) |
+    u_norm %in% c("an", "head", "1000 head", "1000 an", "no")
+  u_mult <- ifelse(
+    !is.na(u_norm) & u_norm %in% c("1000 head", "1000 an"),
+    1000,
+    1
+  )
+  un_idx <- data.table::chmatch(un, u_un)
+  is_head <- u_head[un_idx]
+  head_mult <- u_mult[un_idx]
+
+  is_pos <- !is.na(val) & val > 0
+  pos_heads <- data.table::fifelse(is_head & is_pos, val * head_mult, 0)
+  pos_non_head <- as.integer(!is_head & is_pos)
+
+  gid <- vctrs::vec_group_id(
+    tibble::new_tibble(list(polity_code = pol, year = yr), nrow = n_cl)
+  )
+  first_row <- which(!duplicated(gid))
+  n_grp <- length(first_row)
+
+  agg_dt <- data.table::data.table(
+    .gid = gid,
+    .ph = pos_heads,
+    .pnh = pos_non_head
+  )[,
+    lapply(.SD, sum),
+    by = ".gid",
+    .SDcols = c(".ph", ".pnh")
+  ]
+  g_ord <- match(seq_len(n_grp), agg_dt[[".gid"]])
+  heads_sum <- agg_dt[[".ph"]][g_ord]
+  val_only <- heads_sum == 0 & agg_dt[[".pnh"]][g_ord] > 0L
+
+  el_lbl <- .reindeer_collapse_labels(gid, el, is_pos, n_grp)
+  un_lbl <- .reindeer_collapse_labels(gid, un, is_pos, n_grp)
+
+  tibble::new_tibble(
+    list(
+      polity_code = pol[first_row],
+      year = yr[first_row],
+      faostat_1171_heads = heads_sum,
+      faostat_1171_value_only = val_only,
+      faostat_1171_elements = el_lbl,
+      faostat_1171_units = un_lbl
+    ),
+    nrow = n_grp
+  )
 }
 
-.collapse_pos_labels <- function(x, positive_mask) {
-  vals <- sort(unique(stats::na.omit(x[positive_mask])))
-  if (length(vals) == 0L) {
-    NA_character_
-  } else {
-    paste(vals, collapse = "; ")
+.reindeer_collapse_labels <- function(gid, x, positive_mask, n_grp) {
+  res <- rep.int(NA_character_, n_grp)
+  keep <- positive_mask & !is.na(x)
+  if (!any(keep)) {
+    return(res)
   }
+  xk <- x[keep]
+  gk <- gid[keep]
+  u_vals <- sort(unique(xk))
+  rk <- data.table::chmatch(xk, u_vals)
+  dt <- unique(data.table::data.table(.g = gk, .r = rk))
+  data.table::setorderv(dt, c(".g", ".r"))
+
+  dg <- dt[[".g"]]
+  dr <- dt[[".r"]]
+  counts <- tabulate(dg, nbins = n_grp)
+  ne <- which(counts > 0L)
+  ne_counts <- counts[ne]
+  starts <- integer(n_grp)
+  starts[ne] <- cumsum(c(1L, ne_counts[-length(ne_counts)]))
+
+  g1 <- ne[ne_counts == 1L]
+  if (length(g1) > 0L) {
+    res[g1] <- u_vals[dr[starts[g1]]]
+  }
+  g2 <- ne[ne_counts == 2L]
+  if (length(g2) > 0L) {
+    st <- starts[g2]
+    res[g2] <- paste0(u_vals[dr[st]], "; ", u_vals[dr[st + 1L]])
+  }
+  g3 <- ne[ne_counts == 3L]
+  if (length(g3) > 0L) {
+    st <- starts[g3]
+    res[g3] <- paste0(
+      u_vals[dr[st]],
+      "; ",
+      u_vals[dr[st + 1L]],
+      "; ",
+      u_vals[dr[st + 2L]]
+    )
+  }
+  gm <- ne[ne_counts >= 4L]
+  if (length(gm) > 0L) {
+    in_m <- dg %in% gm
+    sp <- split(u_vals[dr[in_m]], dg[in_m])
+    res[as.integer(names(sp))] <- vapply(
+      sp,
+      paste,
+      character(1L),
+      collapse = "; ",
+      USE.NAMES = FALSE
+    )
+  }
+  res
 }
 
 .empty_faostat_1171_agg <- function() {

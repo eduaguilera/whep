@@ -692,3 +692,43 @@ testthat::test_that("many-to-many border cell excludes Stage-1 matched area and 
   testthat::expect_identical(nrow(diag_empty$cells), 0L)
   testthat::expect_identical(diag_empty$summary$n_total_input_cells, 0L)
 })
+
+testthat::test_that("diagnose_humified_weighting collapses 4+ polities, preserves restricted provenance, and leaks no selfref", {
+  ci <- tibble::tribble(
+    ~lon,  ~lat,  ~polity_code,    ~year, ~land_use,  ~c_input_mgc_ha_yr, ~humified_fraction, ~group_area_ha,
+    10.25, 51.25, "D-1900-2000",   1989L, "cropland", 1.0,                0.10,               100,
+    10.25, 51.25, "B-1900-2000",   1989L, "cropland", 2.0,                0.20,               200,
+    10.25, 51.25, "C-1900-2000",   1989L, "cropland", 3.0,                0.30,               300,
+    10.25, 51.25, "A-1900-2000",   1989L, "cropland", 4.0,                0.40,               400
+  )
+  march <- tibble::tibble(
+    lon = 10.25,
+    lat = 51.25,
+    polity_code = "DEU-1990-2025",
+    year = 1989L,
+    land_use = "cropland",
+    area_ha = 1000
+  )
+
+  ci_r <- ci
+  ci_r$data_access <- "restricted"
+  ci_r <- whep::whep_carry_access(ci_r)
+  ci_r$data_access <- NULL
+
+  res <- whep::diagnose_humified_weighting(ci_r, march)
+  testthat::expect_identical(res$cells$n_input_polities, 4L)
+  testthat::expect_identical(
+    res$cells$input_polities,
+    "A-1900-2000;B-1900-2000;C-1900-2000;D-1900-2000"
+  )
+  testthat::expect_lte(abs(res$cells$discrepancy_cmass_w), 1e-12)
+  testthat::expect_identical(whep::whep_data_access(res$summary), "restricted")
+  testthat::expect_identical(
+    whep::whep_data_access(res$by_land_use),
+    "restricted"
+  )
+  testthat::expect_identical(whep::whep_data_access(res$cells), "restricted")
+  testthat::expect_null(attr(res$summary, ".internal.selfref"))
+  testthat::expect_null(attr(res$by_land_use, ".internal.selfref"))
+  testthat::expect_null(attr(res$cells, ".internal.selfref"))
+})

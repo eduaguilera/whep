@@ -569,3 +569,27 @@ testthat::test_that("diagnose_containment_overlap and build_cell_polity handle e
     )
   )
 })
+
+testthat::test_that("diagnose_containment_overlap preserves restricted provenance and matches static vs df paths", {
+  pols <- c("CHN-1950-2025", "HKG-1898-2025", "MAC-1800-2025")
+  yrs <- 1996L:2001L
+  df <- tibble::as_tibble(expand.grid(
+    polity_code = pols,
+    year = yrs,
+    stringsAsFactors = FALSE
+  ))
+  df_r <- df
+  df_r$data_access <- "restricted"
+  df_r <- whep::whep_carry_access(df_r)
+  df_r$data_access <- NULL
+
+  res_static <- whep::diagnose_containment_overlap(pols, years = yrs)
+  res_df_pub <- whep::diagnose_containment_overlap(df)
+  res_df <- whep::diagnose_containment_overlap(df_r)
+
+  testthat::expect_identical(res_static, res_df_pub)
+  testthat::expect_identical(whep::whep_data_access(res_df), "restricted")
+  testthat::expect_identical(nrow(res_df), nrow(res_static))
+  testthat::expect_null(attr(res_static, ".internal.selfref"))
+  testthat::expect_null(attr(res_df, ".internal.selfref"))
+})
