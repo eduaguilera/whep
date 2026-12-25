@@ -839,7 +839,7 @@
   data.table::setDF(wide_dt)
   attr(wide_dt, ".internal.selfref") <- NULL
 
-  out <- tibble::as_tibble(wide_dt) |>
+  wide_tbl <- tibble::as_tibble(wide_dt) |>
     .resolve_historical_supply(negative_supply) |>
     dplyr::mutate(
       food_share = .cbs_safe_ratio(food, domestic_supply),
@@ -850,8 +850,16 @@
         processing_primary,
         domestic_supply
       )
-    ) |>
-    .apply_share_overflow(share_overflow) |>
+    )
+  over <- .destiny_shares_above_one(wide_tbl)
+  dropped_overflow <- if (share_overflow == "drop") {
+    .dropped_overflow_anchors(over)
+  } else {
+    NULL
+  }
+
+  out <- wide_tbl |>
+    .apply_share_overflow(share_overflow, over = over) |>
     dplyr::left_join(
       primary_area_pol,
       by = c("year", "polity_code", "item_cbs", "item_cbs_code")
@@ -860,6 +868,7 @@
     .fill_share_columns() |>
     .report_seed_backcast(seed_backcast) |>
     .apply_filled_shares(seed_backcast) |>
+    .patch_dropped_overflow(dropped_overflow, restore = FALSE) |>
     .fill_with_proxies(
       gdp_pop,
       land_wide,
@@ -869,6 +878,7 @@
       flag_data = flag_data,
       include_uncertainty = include_uncertainty
     ) |>
+    .patch_dropped_overflow(dropped_overflow, restore = TRUE) |>
     .finalise_historical(
       items,
       backcast_method = backcast_method,
@@ -1041,77 +1051,185 @@
     )
 }
 
+.empty_overflow_summary <- function() {
+  tibble::tibble(
+    destiny = character(),
+    structural = logical(),
+    n_rows = integer(),
+    total_value = double(),
+    total_supply = double(),
+    excess_tonnes = double(),
+    median_share = double(),
+    max_share = double()
+  )
+}
+
+# Per-(destiny, structural) summary of historical destiny shares exceeding 1
+# (whep#980). Accepts either the wide share frame inside
+# `.fill_historical_destinies()` or the census returned by
+# `.destiny_shares_above_one()`. Non-structural rows sort first.
+.summarize_share_overflow <- function(df) {
+  census_cols <- c(
+    "destiny",
+    "structural",
+    "value",
+    "domestic_supply",
+    "share"
+  )
+  over <- if (all(census_cols %in% names(df))) {
+    tibble::as_tibble(df)
+  } else {
+    .destiny_shares_above_one(df)
+  }
+  if (nrow(over) == 0L) {
+    return(.empty_overflow_summary())
+  }
+  over |>
+    dplyr::summarise(
+      n_rows = as.integer(dplyr::n()),
+      total_value = sum(.data$value, na.rm = TRUE),
+      total_supply = sum(.data$domestic_supply, na.rm = TRUE),
+      excess_tonnes = sum(.data$value - .data$domestic_supply, na.rm = TRUE),
+      median_share = stats::median(.data$share, na.rm = TRUE),
+      max_share = max(.data$share, na.rm = TRUE),
+      .by = c("destiny", "structural")
+    ) |>
+    dplyr::arrange(.data$structural, dplyr::desc(.data$n_rows))
+}
+
+.dropped_overflow_anchors <- function(over) {
+  if (nrow(over) == 0L) {
+    return(NULL)
+  }
+  keep <- !over[["structural"]] & over[["destiny"]] %in% .cbs_proxy_elements()
+  if (!any(keep)) {
+    return(NULL)
+  }
+  over[
+    keep,
+    c("year", "polity_code", "item_cbs", "item_cbs_code", "destiny", "value"),
+    drop = FALSE
+  ]
+}
+
+# Mask non-structural violating anchors before `.fill_with_proxies()` when
+# `share_overflow = "drop"`, then restore the observed values afterwards.
+# Without this, dropping a share leaves pre-1961 destinies NA after
+# `.apply_filled_shares()` and `.fill_with_proxies()` silently back-casts from
+# the very same violating 1961 observation (whep#980).
+.patch_dropped_overflow <- function(df, dropped, restore = FALSE) {
+  if (is.null(dropped) || nrow(dropped) == 0L || nrow(df) == 0L) {
+    return(df)
+  }
+  out <- if (data.table::is.data.table(df)) data.table::copy(df) else df
+  key_cols <- c("year", "polity_code", "item_cbs", "item_cbs_code")
+  row_keys <- .cbs_composite_key(out, key_cols)
+  for (el in unique(dropped[["destiny"]])) {
+    if (!(el %in% names(out))) {
+      next
+    }
+    sub <- dropped[dropped[["destiny"]] == el, , drop = FALSE]
+    idx <- match(.cbs_composite_key(sub, key_cols), row_keys)
+    ok <- !is.na(idx)
+    if (!any(ok)) {
+      next
+    }
+    vals <- out[[el]]
+    vals[idx[ok]] <- if (isTRUE(restore)) sub[["value"]][ok] else NA_real_
+    out[[el]] <- vals
+    sd_col <- paste0(el, "_sd_log")
+    if (isTRUE(restore) && sd_col %in% names(out)) {
+      sds <- out[[sd_col]]
+      sds[idx[ok]] <- NA_real_
+      out[[sd_col]] <- sds
+    }
+  }
+  out
+}
+
 # A destiny share above one says a single destiny exceeds the domestic supply
 # it is apportioned from -- a balance violation, and one that propagates,
 # because `.fill_share_columns()` carries the share to every other year of the
 # same key and `.apply_filled_shares()` multiplies it back by that year's
 # supply.
 #
-# Measured on a real 1950-1965 build of `main` (207,816 rows), 108 shares
-# exceed one, every one of them at the 1961 FAOSTAT anchor except the
-# `processing_primary` block: `other_uses` 70, `processing_primary` 19,
-# `food` 15, `feed` 4, `processing` 0. Two mechanisms, neither of them in this
-# arithmetic:
+# Re-measured on a real 1950-1965 build of `main` (`c1ba4fd0`, 211,236 wide
+# rows), 107 shares exceed one: 89 at the 1961 FAOSTAT anchor (`other_uses`
+# 70, `food` 15, `feed` 4, `processing` 0; total excess 648.0 kt) and 18
+# structural `processing_primary` Hops rows over 1950-1960 (excess 57.0 kt).
+# Two mechanisms, neither of them in this share division:
 #
-# * 89 of them are FAOSTAT's own 1961 balances not closing. Traced back to the
-#   source extracts, `faostat-cbs-old-crops` has 46 keys with
-#   `other_uses > domestic_supply`, `faostat-cbs-old-animal` 27 and
-#   `faostat-fbs-old` 2 -- e.g. Kuwait hides and skins, 1,373 t of other uses
-#   against 123 t of supply. `other_uses` dominates because it is the destiny
-#   the *non-food* Commodity Balances carry (tobacco, hides and skins, silk,
-#   wool, fibres), and those items exist in no better-ranked source, so
-#   `.select_best_source()` cannot overwrite them the way `FAOSTAT_FBS_Old`
-#   overwrites the food/feed rows of the same file.
-# * The 19 `processing_primary` cases are structural rather than reported, and
-#   are flagged as such in the `structural` column of the census.
+# * All 89 non-structural rows match raw 1961 FAOSTAT pin values exactly (0
+#   source mismatches, 0 computed-supply denominators): 16 rows (232.6 kt
+#   excess) are closed in raw FAOSTAT by a negative `Processing` entry (e.g.
+#   Hungary Bovine Meat: Food 197 kt, Losses 2 kt, Processing -99 kt vs DS
+#   100 kt; Bangladesh Tobacco: Other uses 120.2 kt, Processing -84.5 kt vs DS
+#   35.6 kt) which `.extract_cb()` drops; 23 rows (392.8 kt excess) have raw
+#   FAOSTAT sum(uses) > DS by > 2 kt with no negative balancing term (e.g.
+#   France Soft-Fibres 65.6 kt vs 12.1 kt, Antigua Sugar 23 kt vs 2 kt); and
+#   50 rows (22.5 kt excess) are <= 2 kt raw imbalances (including Kuwait
+#   Hides and skins 1,373 t vs 123 t). `other_uses` dominates because non-food
+#   Commodity Balances items (tobacco, hides and skins, silk, wool, fibres)
+#   exist in no better-ranked source, so `.select_best_source()` does not
+#   overwrite them with `FAOSTAT_FBS_Old`.
+# * The 18 `processing_primary` rows are structural rather than reported, and
+#   are flagged in the `structural` column of the census.
 #   `.assemble_cbs_sources()` copies the `.cbs_pp_items()` production row into
-#   a `processing_primary` row, so the numerator is the whole production while
-#   `domestic_supply` nets trade out of it; every one of the 19 is hops in a
-#   net-exporting year, and the same construction is what puts seven
-#   `processing_primary` shares below zero. On the same build every one of the
-#   3,205 rows carrying a `processing_primary` is a `.cbs_pp_items()` row whose
-#   destiny equals its production exactly, so that share is a trade ratio, not
-#   an apportionment, and no setting can move it: not one
-#   `processing_primary` value differs between `"report"`, `"clamp"` and
-#   `"drop"`.
+#   a `processing_primary` row, so the numerator is whole production while
+#   `domestic_supply` nets trade out of it; every one of the 18 is hops in a
+#   net-exporting year. Because that share is a trade ratio rather than a
+#   balance violation, `"clamp"` and `"drop"` skip structural rows and
+#   `"abort"` aborts only when at least one non-structural row exists.
 #
-# The offending rows are 1.03% of the frame's 1961 `other_uses` mass, 0.32% of
-# `processing_primary`, 0.17% of `food` and 0.001% of `feed`, so this is small
-# -- but it was invisible, which is what this reports.
+# Downstream impact: Step 7 (`.cbs_impute_trade()`) runs BEFORE Step 8
+# (`.cbs_fill_destinies()`) and lifts `domestic_supply` (or adjusts
+# `stock_variation` / trade) to match `sum(destinies)`, so even a sole-destiny
+# inflated share (67 of 70 `other_uses` offenders have no other positive
+# destiny; 47 of 70 have no other non-NA destiny) inflates published pre-1961
+# `domestic_supply` and uses rather than cancelling during normalisation. On
+# `c1ba4fd0` (1950-1965, `negative_supply = "floor"`, `hist_trade_scale =
+# "correct"`), every difference between settings sits at 1950-1960: against
+# `"report"`, `"clamp"` moves 1,422 published rows (`domestic_supply`
+# -1.992 Mt, `other_uses` -1.049 Mt, `food` -0.943 Mt, `stock_variation`
+# +1.064 Mt, `import` -0.717 Mt, `export` +0.211 Mt), driven by the 9
+# offending series that carry pre-1961 historical trade (chiefly Hungary
+# Bovine Meat -943 kt, France Soft-Fibres -845 kt, USA Tobacco -197 kt),
+# against 1950-1960 totals of 20,834 Mt `other_uses` and 15,250 Mt `food`
+# (<= 0.006%). `"drop"` (with violating anchors masked from
+# `.fill_with_proxies()`) moves 9,630 published rows (`domestic_supply`
+# -7.20 Mt, `other_uses` -4.25 Mt, `food` -5.58 Mt, `feed` +2.64 Mt,
+# `stock_variation` +6.17 Mt) because zeroing pre-1961 destinies changes Step 7
+# trade imputation across all 89 keys before Step 8 refills normalised shares.
 #
-# What reaches the published output is smaller still, because these shares are
-# an intermediate: `.cbs_fill_destinies()` re-derives every destiny as
-# `domestic_supply * dest_share` with `dest_share` normalised to sum to one
-# over the row's destinies, so an inflated share changes the split between
-# destinies rather than lifting one above the supply. Re-measured on a real
-# 1950-1965 build under `negative_supply = "floor"` and
-# `hist_trade_scale = "correct"` (whep#980), the census above is unchanged,
-# no published row has a destiny above its `domestic_supply` or a negative use
-# under any setting, and every difference between the settings sits at 1960
-# or earlier: against `"report"`, `"clamp"` moves 766 rows (`other_uses`
-# -0.91 Mt, `food` -1.00 Mt, `domestic_supply` -1.90 Mt, `import` -0.71 Mt)
-# and `"drop"` moves 557 (`other_uses` -3.15 Mt, `domestic_supply` -3.18 Mt,
-# `stock_variation` +3.04 Mt). The 1950-1960 totals are 15,898 Mt of
-# `other_uses` and 15,411 Mt of `food`, so neither moves either by more than
-# 0.02%. The +23 Mt and +825 Mt `other_uses` once recorded here were measured
-# under `negative_supply = "report"` and were whep#1065's negative supplies,
-# not this.
-#
-# Renormalising the five shares to sum to one is not offered: 47 of the 70
-# `other_uses` offenders are the only observed destiny of their row, so there
-# is nothing to renormalise against.
-.apply_share_overflow <- function(df, method) {
-  over <- .destiny_shares_above_one(df)
+# Renormalising the five shares to sum to one is not offered: 67 of the 70
+# `other_uses` offenders are the only positive destiny of their row (47 of 70
+# the only non-NA destiny), so there is nothing to renormalise against.
+.apply_share_overflow <- function(df, method, over = NULL) {
+  over <- over %||% .destiny_shares_above_one(df)
   .report_share_overflow(over, method)
-  if (nrow(over) == 0L || method == "report") {
+  if (nrow(over) == 0L || method == "report" || !any(!over$structural)) {
     return(df)
   }
   replacement <- if (method == "clamp") 1 else NA_real_
+  non_pp_shares <- setdiff(
+    names(.destiny_share_map()),
+    "processing_primary_share"
+  )
+  is_pp <- df[["item_cbs"]] %in% .cbs_pp_items()
   df |>
-    dplyr::mutate(dplyr::across(
-      dplyr::all_of(names(.destiny_share_map())),
-      \(x) dplyr::if_else(!is.na(x) & x > 1, replacement, x)
-    ))
+    dplyr::mutate(
+      dplyr::across(
+        dplyr::all_of(non_pp_shares),
+        \(x) dplyr::if_else(!is.na(x) & x > 1, replacement, x)
+      ),
+      processing_primary_share = dplyr::if_else(
+        !is_pp &
+          !is.na(.data$processing_primary_share) &
+          .data$processing_primary_share > 1,
+        replacement,
+        .data$processing_primary_share
+      )
+    )
 }
 
 .report_share_overflow <- function(over, method) {
@@ -1157,7 +1275,7 @@
       "able."
     )
   )
-  if (method == "abort") {
+  if (method == "abort" && any(!over$structural)) {
     cli::cli_abort(bullets, class = "whep_destiny_share_overflow")
   }
   cli::cli_warn(bullets, class = "whep_destiny_share_overflow")
