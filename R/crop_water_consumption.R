@@ -448,7 +448,7 @@ build_crop_water_consumption <- function(
     order_cols <- c(
       base_cols[seq_len(sf_pos)],
       cube_cols,
-      base_cols[seq_len(length(base_cols)) > sf_pos]
+      base_cols[seq_along(base_cols) > sf_pos]
     )
     grid <- grid[order_cols]
   }
@@ -467,7 +467,7 @@ build_crop_water_consumption <- function(
   order_cols <- c(
     nms[seq_len(bn_pos)],
     "crop_group",
-    nms[seq_len(length(nms)) > bn_pos]
+    nms[seq_along(nms) > bn_pos]
   )
   tibble::as_tibble(grid[order_cols])
 }
