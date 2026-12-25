@@ -1104,3 +1104,168 @@ testthat::test_that("correct_n_deposition handles invalid args, zero/NA cells, p
   testthat::expect_null(attr(app_fb, ".internal.selfref", exact = TRUE))
   testthat::expect_equal(app_fb$value_g, c(2e7, 2e7))
 })
+
+# ---- Regression tests for mechanical fixes ----------------------------------
+
+testthat::test_that("read_emep_deposition aborts cleanly on a non-existent directory", {
+  testthat::skip_if_not_installed("ncdf4")
+  missing_dir <- file.path(withr::local_tempdir(), "no_such_emep_dir")
+
+  testthat::expect_error(
+    whep::read_emep_deposition("nhx", emep_dir = missing_dir),
+    "does not exist"
+  )
+
+  withr::local_envvar(WHEP_EMEP_DIR = missing_dir)
+  testthat::expect_error(
+    whep::read_emep_deposition("nhx"),
+    "does not exist"
+  )
+})
+
+testthat::test_that("correct_n_deposition rejects empty or NA reference_years without warnings", {
+  h <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    year = 1992L,
+    value_g = 1e7,
+    method_deposition = "hani"
+  )
+  e <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    year = 1992L,
+    deposition_kgn_ha = 0.1
+  )
+  cp <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    polity_code = "DEU-1990-2025",
+    polity_frac = 1,
+    cell_area_ha = 1e5
+  )
+
+  for (bad_ref in list(integer(0), NA_integer_, c(1992L, NA_integer_))) {
+    testthat::expect_no_warning(
+      err <- testthat::expect_error(
+        whep::correct_n_deposition(h, e, cp, reference_years = bad_ref),
+        class = "whep_deposition_reference"
+      )
+    )
+    testthat::expect_false(grepl("Inf", conditionMessage(err)))
+  }
+})
+
+testthat::test_that(".ndc_apply fallback path preserves caller polity_code identically to fast path", {
+  h <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    year = 1992L,
+    value_g = 1e7,
+    method_deposition = "hani",
+    polity_code = "ORIG"
+  )
+  c_uniq <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    polity_code = "DEU-1990-2025",
+    cell_area_ha = 1e5
+  )
+  c_dup <- dplyr::bind_rows(c_uniq, c_uniq)
+  f <- tibble::tibble(
+    polity_code = "DEU-1990-2025",
+    year = 1992L,
+    deposition_correction = 2
+  )
+
+  out_fast <- whep:::.ndc_apply(h, c_uniq, f)
+  out_fb <- whep:::.ndc_apply(h, c_dup, f)
+
+  testthat::expect_identical(out_fast$polity_code, "ORIG")
+  testthat::expect_identical(out_fb$polity_code, c("ORIG", "ORIG"))
+  testthat::expect_equal(out_fb$value_g, c(2e7, 2e7))
+  testthat::expect_identical(
+    out_fb$method_deposition,
+    c("hani_emep_trend", "hani_emep_trend")
+  )
+  testthat::expect_equal(out_fb$deposition_correction, c(2, 2))
+  testthat::expect_named(out_fb, names(out_fast))
+  testthat::expect_null(attr(out_fb, ".internal.selfref", exact = TRUE))
+})
+
+testthat::test_that("correct_n_deposition validates required columns in hani, emep, and cell_polity", {
+  h <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    year = 1992L,
+    value_g = 1e7,
+    method_deposition = "hani"
+  )
+  e <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    year = 1992L,
+    deposition_kgn_ha = 0.1
+  )
+  cp <- tibble::tibble(
+    lon = 0.25,
+    lat = 0.25,
+    polity_code = "DEU-1990-2025",
+    polity_frac = 1,
+    cell_area_ha = 1e5
+  )
+
+  err_frac <- testthat::expect_error(
+    whep::correct_n_deposition(
+      h,
+      e,
+      dplyr::select(cp, -"polity_frac"),
+      reference_years = 1992L
+    ),
+    "Missing columns.*polity_frac"
+  )
+  testthat::expect_false(inherits(err_frac, "whep_deposition_reference"))
+
+  err_area <- testthat::expect_error(
+    whep::correct_n_deposition(
+      h,
+      e,
+      dplyr::select(cp, -"cell_area_ha"),
+      reference_years = 1992L
+    ),
+    "Missing columns.*cell_area_ha"
+  )
+  testthat::expect_false(inherits(err_area, "whep_deposition_reference"))
+
+  err_pol <- testthat::expect_error(
+    whep::correct_n_deposition(
+      h,
+      e,
+      dplyr::select(cp, -"polity_code"),
+      reference_years = 1992L
+    ),
+    "Missing columns.*polity_code"
+  )
+  testthat::expect_false(inherits(err_pol, "whep_deposition_reference"))
+
+  err_val <- testthat::expect_error(
+    whep::correct_n_deposition(
+      dplyr::select(h, -"value_g"),
+      e,
+      cp,
+      reference_years = 1992L
+    ),
+    "Missing columns.*value_g"
+  )
+  testthat::expect_false(inherits(err_val, "whep_deposition_reference"))
+
+  testthat::expect_error(
+    whep::correct_n_deposition(
+      h,
+      dplyr::select(e, -"lon"),
+      cp,
+      reference_years = 1992L
+    ),
+    "Missing columns.*lon"
+  )
+})
