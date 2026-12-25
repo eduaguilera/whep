@@ -11,10 +11,21 @@
 # `available_iso3` is the ISO3 vocabulary the caller can actually resolve, and a
 # branch stops as soon as it lands inside it, so no successor is expanded past
 # the point where it becomes reachable.
-.successor_iso3_map <- function(polity_codes, available_iso3, max_depth = 12L) {
+.successor_iso3_map <- function(
+  polity_codes,
+  available_iso3,
+  max_depth = 12L,
+  reused_iso3_policy = c("stop_at_iso3", "descend_partition")
+) {
+  reused_iso3_policy <- rlang::arg_match(reused_iso3_policy)
   iso3 <- .polity_iso3_lookup()
   purrr::map(
-    .successor_stop_map(polity_codes, available_iso3, max_depth),
+    .successor_stop_map(
+      polity_codes,
+      available_iso3,
+      max_depth = max_depth,
+      reused_iso3_policy = reused_iso3_policy
+    ),
     \(nodes) sort(unique(unname(iso3[nodes])))
   )
 }
@@ -24,13 +35,40 @@
 # what a caller needs to ask whether a stop under-reaches -- see
 # `.successor_code_reuse()`, which the ISO3 codes alone cannot answer because
 # the parent and the part it stands for carry the same code.
-.successor_stop_map <- function(polity_codes, available_iso3, max_depth = 12L) {
+#
+# `reused_iso3_policy` controls what happens when the frontier hits a polity
+# that reuses one of its own direct successors' ISO3 codes (#933):
+# - `"stop_at_iso3"` (default): legacy behavior, stop as soon as the node's
+#   ISO3 is in `available_iso3`.
+# - `"descend_partition"`: expand reused-ISO3 partition nodes into their direct
+#   successors instead of stopping on the parent.
+.successor_stop_map <- function(
+  polity_codes,
+  available_iso3,
+  max_depth = 12L,
+  reused_iso3_policy = c("stop_at_iso3", "descend_partition")
+) {
+  reused_iso3_policy <- rlang::arg_match(reused_iso3_policy)
   edges <- .polity_successor_edges()
   iso3 <- .polity_iso3_lookup()
+  reused_nodes <- if (reused_iso3_policy == "descend_partition") {
+    .ri3_reused_nodes(edges, iso3)
+  } else {
+    character(0)
+  }
   polity_codes <- unique(polity_codes[!is.na(polity_codes)])
   purrr::map(
     rlang::set_names(polity_codes),
-    \(code) .walk_successor_nodes(code, edges, iso3, available_iso3, max_depth)
+    \(code) {
+      .walk_successor_nodes(
+        code,
+        edges,
+        iso3,
+        available_iso3,
+        max_depth,
+        reused_nodes = reused_nodes
+      )
+    }
   )
 }
 
@@ -39,25 +77,56 @@
   edges,
   iso3,
   available_iso3,
-  max_depth
+  max_depth,
+  reused_nodes = character(0)
+) {
+  .ri3_walk_trace(
+    polity_code = polity_code,
+    edges = edges,
+    iso3 = iso3,
+    available_iso3 = available_iso3,
+    max_depth = max_depth,
+    reused_nodes = reused_nodes
+  )$found
+}
+
+.ri3_walk_trace <- function(
+  polity_code,
+  edges,
+  iso3,
+  available_iso3,
+  max_depth,
+  reused_nodes = character(0)
 ) {
   frontier <- polity_code
   seen <- character(0)
   found <- character(0)
+  unreached_leaves <- character(0)
   depth <- 0L
   while (length(frontier) > 0L && depth < max_depth) {
     frontier <- setdiff(frontier, seen)
+    if (length(frontier) == 0L) {
+      break
+    }
     seen <- c(seen, frontier)
     reached <- unname(iso3[frontier])
-    resolved <- !is.na(reached) & reached %in% available_iso3
+    in_vocab <- !is.na(reached) & reached %in% available_iso3
+    descend <- frontier %in% reused_nodes
+    resolved <- in_vocab & !descend
     found <- c(found, frontier[resolved])
-    frontier <- unique(unlist(
-      edges[frontier[!resolved]],
-      use.names = FALSE
-    ))
+    expand_nodes <- frontier[!resolved]
+    next_lists <- edges[expand_nodes]
+    no_edges <- lengths(next_lists) == 0L
+    if (any(no_edges)) {
+      unreached_leaves <- c(unreached_leaves, expand_nodes[no_edges])
+    }
+    frontier <- unique(unlist(next_lists, use.names = FALSE))
     depth <- depth + 1L
   }
-  sort(unique(found))
+  list(
+    found = sort(unique(found)),
+    unreached_leaves = sort(unique(unreached_leaves))
+  )
 }
 
 # The FULL transitive descendant closure of each polity, with no stop rule.
@@ -118,8 +187,10 @@
 # by later periods of the same state has no part carrying a DIFFERENT code, so
 # nothing is out of reach.
 .successor_code_reuse <- function() {
-  edges <- .polity_successor_edges()
-  iso3 <- .polity_iso3_lookup()
+  .ri3_code_reuse_table(.polity_successor_edges(), .polity_iso3_lookup())
+}
+
+.ri3_code_reuse_table <- function(edges, iso3) {
   own <- unname(iso3[names(edges)])
   missed <- purrr::map2(
     own,
@@ -139,6 +210,10 @@
     iso3_code = own[keep],
     iso3_not_reached = purrr::map_chr(missed[keep], paste, collapse = "; ")
   )
+}
+
+.ri3_reused_nodes <- function(edges, iso3) {
+  .ri3_code_reuse_table(edges, iso3)$polity_code
 }
 
 # The polity a FAOSTAT-routed part stands for in the succession relation, in
