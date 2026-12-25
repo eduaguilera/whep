@@ -1082,3 +1082,149 @@ testthat::test_that("zero totals, non-finite domestic_supply, custom fish_codes,
     class = "whep_fish_cbs_diag_schema"
   )
 })
+
+testthat::test_that("NA polity_code rows stay in by_polity without crashing or dropping mass", {
+  cbs_all_na <- tibble::tribble(
+    ~year, ~polity_code,  ~item_cbs_code, ~domestic_supply, ~food, ~feed, ~balance_discrepancy,
+    1950L, NA_character_, 2763L,          400,              300,   100,   -400,
+    1955L, NA_character_, 2762L,          600,              450,   150,   -600
+  )
+  cbs_all_na_long <- tidyr::pivot_longer(
+    cbs_all_na,
+    cols = c("domestic_supply", "food", "feed", "balance_discrepancy"),
+    names_to = "element",
+    values_to = "value"
+  )
+
+  d_na <- whep::diagnose_pre1961_fish_stock_draw(
+    cbs_all_na,
+    treatment = "zero_stock_balance"
+  )
+  d_na_long <- whep::diagnose_pre1961_fish_stock_draw(
+    cbs_all_na_long,
+    treatment = "zero_stock_balance"
+  )
+
+  testthat::expect_equal(nrow(d_na$by_polity), 1L)
+  testthat::expect_true(is.na(d_na$by_polity$polity_code))
+  testthat::expect_true(d_na$by_polity$in_cbs)
+  testthat::expect_equal(d_na$by_polity$n_years, 2L)
+  testthat::expect_equal(d_na$by_polity$n_items, 2L)
+  testthat::expect_equal(d_na$by_polity$n_keys, 2L)
+  testthat::expect_equal(d_na$summary$n_polities, 0L)
+  testthat::expect_equal(
+    d_na$by_polity$domestic_supply_t,
+    d_na$summary$cbs_domestic_supply_t
+  )
+  testthat::expect_equal(
+    d_na$by_polity$unbacked_supply_t,
+    d_na$summary$unbacked_supply_t
+  )
+  testthat::expect_equal(
+    d_na$by_polity$active_production_t,
+    d_na$summary$active_production_t
+  )
+  testthat::expect_equal(
+    d_na$by_polity$local_draw_closed_t,
+    d_na$summary$local_draw_closed_t
+  )
+  testthat::expect_true(is.na(d_na$by_polity$fishstat_matched_t))
+  testthat::expect_true(is.na(d_na$by_polity$fishstat_off_cbs_t))
+  testthat::expect_equal(d_na$by_polity, d_na_long$by_polity)
+  testthat::expect_equal(d_na$summary, d_na_long$summary)
+})
+
+testthat::test_that("mixed valid and NA polity_code conserves mass across by_polity and summary", {
+  # Mixed valid + NA polity_code conserves all CBS totals across tables and
+  # never joins unresolved FishStat tonnage onto NA-polity CBS rows.
+  cbs_mixed <- tibble::tribble(
+    ~year, ~polity_code,    ~item_cbs_code, ~domestic_supply, ~food, ~feed, ~other_uses, ~balance_discrepancy,
+    1955L, "JPN-1952-2025", 2763L,          1000,             700,   200,   100,         -1000,
+    1955L, NA_character_,   2763L,          500,              350,   100,   50,          -500,
+    1955L, NA_character_,   2762L,          250,              200,   50,    0,           -250
+  )
+  fs_mixed <- tibble::tribble(
+    ~year, ~polity_code,    ~coverage_status,  ~item_cbs_code, ~value,
+    1955L, "JPN-1952-2025", "adopted",         2763L,          800,
+    1955L, "FRO-1800-2025", "adopted",         2762L,          110,
+    1955L, NA_character_,   "polity_not_live", 2763L,          40
+  )
+
+  d_mix <- whep::diagnose_pre1961_fish_stock_draw(
+    cbs_mixed,
+    fishstat_cbs = fs_mixed,
+    treatment = "fishstat_production_fill"
+  )
+  bp <- d_mix$by_polity
+  s <- d_mix$summary
+
+  testthat::expect_equal(nrow(bp), 3L)
+  testthat::expect_equal(sum(is.na(bp$polity_code)), 1L)
+  testthat::expect_equal(sum(bp$domestic_supply_t), s$cbs_domestic_supply_t)
+  testthat::expect_equal(sum(bp$cbs_production_t), s$cbs_production_t)
+  testthat::expect_equal(sum(bp$food_t), s$cbs_food_t)
+  testthat::expect_equal(sum(bp$feed_t), s$cbs_feed_t)
+  testthat::expect_equal(sum(bp$other_uses_t), s$cbs_other_uses_t)
+  testthat::expect_equal(sum(bp$unbacked_supply_t), s$unbacked_supply_t)
+  testthat::expect_equal(sum(bp$active_production_t), s$active_production_t)
+  testthat::expect_equal(
+    sum(bp$remaining_deficit_t),
+    s$active_remaining_deficit_t
+  )
+  testthat::expect_equal(sum(bp$implied_surplus_t), s$active_implied_surplus_t)
+  testthat::expect_equal(sum(bp$net_gap_t), s$active_net_global_gap_t)
+  testthat::expect_equal(sum(bp$local_draw_closed_t), s$local_draw_closed_t)
+  testthat::expect_equal(sum(bp$n_keys), s$n_keys)
+  testthat::expect_equal(
+    sum(bp$fishstat_matched_t) + sum(bp$fishstat_off_cbs_t),
+    s$fishstat_adopted_t
+  )
+
+  na_row <- bp[is.na(bp$polity_code), , drop = FALSE]
+  testthat::expect_true(na_row$in_cbs)
+  testthat::expect_equal(na_row$n_keys, 2L)
+  testthat::expect_equal(na_row$domestic_supply_t, 750)
+  testthat::expect_equal(na_row$unbacked_supply_t, 750)
+  testthat::expect_equal(na_row$fishstat_matched_t, 0)
+  testthat::expect_equal(na_row$fishstat_off_cbs_t, 0)
+  testthat::expect_identical(na_row$fishstat_link_modes, "none")
+
+  # top_n truncation remains well-defined when an NA polity row is present.
+  d_mix_top <- whep::diagnose_pre1961_fish_stock_draw(
+    cbs_mixed,
+    fishstat_cbs = fs_mixed,
+    treatment = "fishstat_production_fill",
+    options = list(top_n = 2L)
+  )
+  testthat::expect_equal(nrow(d_mix_top$by_polity), 2L)
+})
+
+testthat::test_that(".fcd_build_by_polity handles zero-row active inputs cleanly", {
+  empty_active <- list(rows = whep:::.fcd_empty_panel())
+  empty_fs <- list(
+    supplied = FALSE,
+    off_item_pol = whep:::.fcd_empty_fs_off_polity(),
+    off_polity = whep:::.fcd_empty_fs_off_polity()
+  )
+  opts <- whep:::.fcd_parse_options(list())
+
+  res_empty <- whep:::.fcd_build_by_polity(empty_active, empty_fs, opts)
+  expected_empty <- whep:::.fcd_empty_result("legacy_stock_draw")$by_polity
+  testthat::expect_identical(res_empty, expected_empty)
+
+  fs_off_only <- list(
+    supplied = TRUE,
+    off_item_pol = whep:::.fcd_empty_fs_off_polity(),
+    off_polity = tibble::tibble(
+      polity_code = "FRO-1800-2025",
+      n_years = 1L,
+      n_items = 1L,
+      fishstat_off_t = 90
+    )
+  )
+  res_off <- whep:::.fcd_build_by_polity(empty_active, fs_off_only, opts)
+  testthat::expect_equal(nrow(res_off), 1L)
+  testthat::expect_identical(res_off$polity_code, "FRO-1800-2025")
+  testthat::expect_false(res_off$in_cbs)
+  testthat::expect_equal(res_off$fishstat_off_cbs_t, 90)
+})

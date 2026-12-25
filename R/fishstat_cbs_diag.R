@@ -1539,12 +1539,11 @@ diagnose_pre1961_fish_stock_draw <- function(
   out
 }
 
-# Uses base split() for cross-year polity rollup so no year-free territorial
-# grouping is added to `tests/testthat/test_join_audit.R`.
+# Uses vctrs::vec_group_id() + base split() for cross-year polity rollup so NA
+# polities stay visible as a bucket and no year-free territorial grouping is
+# added to `tests/testthat/test_join_audit.R`.
 .fcd_build_by_polity <- function(active, fs_prep, opts) {
   r <- active$rows
-  has_pol <- !is.na(r$polity_code)
-  groups <- split(r[has_pol, , drop = FALSE], r$polity_code[has_pol])
   off_item_map <- if (nrow(fs_prep$off_item_pol) > 0L) {
     stats::setNames(
       fs_prep$off_item_pol$fishstat_off_t,
@@ -1554,51 +1553,68 @@ diagnose_pre1961_fish_stock_draw <- function(
     numeric()
   }
 
-  cbs_rows <- lapply(names(groups), function(pol) {
-    g <- groups[[pol]]
-    unb <- sum(g$unbacked_supply_t)
-    closed <- sum(g$local_draw_closed_t)
-    modes <- sort(unique(setdiff(g$fishstat_link_modes, "none")))
-    off_i <- if (isTRUE(fs_prep$supplied)) {
-      if (pol %in% names(off_item_map)) unname(off_item_map[[pol]]) else 0
-    } else {
-      NA_real_
-    }
-    tibble::tibble(
-      polity_code = pol,
-      in_cbs = TRUE,
-      n_years = length(unique(g$year)),
-      n_items = length(unique(g$item_cbs_code)),
-      n_keys = nrow(g),
-      domestic_supply_t = sum(g$domestic_supply_t),
-      cbs_production_t = sum(g$production_t),
-      food_t = sum(g$food_t),
-      feed_t = sum(g$feed_t),
-      other_uses_t = sum(g$other_uses_t),
-      stock_variation_t = sum(g$stock_variation_t, na.rm = TRUE),
-      balance_discrepancy_t = sum(g$balance_discrepancy_t, na.rm = TRUE),
-      unbacked_supply_t = unb,
-      fishstat_matched_t = if (isTRUE(fs_prep$supplied)) {
-        sum(g$fishstat_prod_t)
+  cbs_rows <- if (nrow(r) > 0L) {
+    idx_groups <- split(
+      seq_len(nrow(r)),
+      vctrs::vec_group_id(r$polity_code)
+    )
+    lapply(idx_groups, function(idx) {
+      g <- r[idx, , drop = FALSE]
+      pol <- g$polity_code[[1L]]
+      unb <- sum(g$unbacked_supply_t)
+      closed <- sum(g$local_draw_closed_t)
+      modes <- sort(unique(setdiff(g$fishstat_link_modes, "none")))
+      off_i <- if (isTRUE(fs_prep$supplied)) {
+        if (!is.na(pol) && pol %in% names(off_item_map)) {
+          unname(off_item_map[[pol]])
+        } else {
+          0
+        }
       } else {
         NA_real_
-      },
-      fishstat_off_cbs_t = off_i,
-      fishstat_link_modes = if (length(modes) > 0L) {
-        paste(modes, collapse = "; ")
-      } else {
-        "none"
-      },
-      active_production_t = sum(g$production_adjusted_t),
-      remaining_deficit_t = sum(g$remaining_deficit_t),
-      implied_surplus_t = sum(g$implied_surplus_t),
-      net_gap_t = sum(g$net_residual_t),
-      local_draw_closed_t = closed,
-      local_draw_closed_share = if (unb > 0) closed / unb else NA_real_
-    )
-  })
+      }
+      tibble::tibble(
+        polity_code = pol,
+        in_cbs = TRUE,
+        n_years = length(unique(g$year)),
+        n_items = length(unique(g$item_cbs_code)),
+        n_keys = nrow(g),
+        domestic_supply_t = sum(g$domestic_supply_t),
+        cbs_production_t = sum(g$production_t),
+        food_t = sum(g$food_t),
+        feed_t = sum(g$feed_t),
+        other_uses_t = sum(g$other_uses_t),
+        stock_variation_t = sum(g$stock_variation_t, na.rm = TRUE),
+        balance_discrepancy_t = sum(g$balance_discrepancy_t, na.rm = TRUE),
+        unbacked_supply_t = unb,
+        fishstat_matched_t = if (isTRUE(fs_prep$supplied)) {
+          sum(g$fishstat_prod_t)
+        } else {
+          NA_real_
+        },
+        fishstat_off_cbs_t = off_i,
+        fishstat_link_modes = if (length(modes) > 0L) {
+          paste(modes, collapse = "; ")
+        } else {
+          "none"
+        },
+        active_production_t = sum(g$production_adjusted_t),
+        remaining_deficit_t = sum(g$remaining_deficit_t),
+        implied_surplus_t = sum(g$implied_surplus_t),
+        net_gap_t = sum(g$net_residual_t),
+        local_draw_closed_t = closed,
+        local_draw_closed_share = if (unb > 0) closed / unb else NA_real_
+      )
+    })
+  } else {
+    list()
+  }
 
-  out <- dplyr::bind_rows(cbs_rows)
+  out <- if (length(cbs_rows) > 0L) {
+    dplyr::bind_rows(cbs_rows)
+  } else {
+    .fcd_empty_by_polity()
+  }
   off <- fs_prep$off_polity
   if (nrow(off) > 0L) {
     off_tbl <- tibble::tibble(
@@ -1835,6 +1851,33 @@ diagnose_pre1961_fish_stock_draw <- function(
   )
 }
 
+.fcd_empty_by_polity <- function() {
+  tibble::tibble(
+    polity_code = character(),
+    in_cbs = logical(),
+    n_years = integer(),
+    n_items = integer(),
+    n_keys = integer(),
+    domestic_supply_t = double(),
+    cbs_production_t = double(),
+    food_t = double(),
+    feed_t = double(),
+    other_uses_t = double(),
+    stock_variation_t = double(),
+    balance_discrepancy_t = double(),
+    unbacked_supply_t = double(),
+    fishstat_matched_t = double(),
+    fishstat_off_cbs_t = double(),
+    fishstat_link_modes = character(),
+    active_production_t = double(),
+    remaining_deficit_t = double(),
+    implied_surplus_t = double(),
+    net_gap_t = double(),
+    local_draw_closed_t = double(),
+    local_draw_closed_share = double()
+  )
+}
+
 .fcd_empty_result <- function(trt) {
   list(
     summary = tibble::tibble(
@@ -1929,30 +1972,7 @@ diagnose_pre1961_fish_stock_draw <- function(
       local_draw_closed_t = double(),
       local_draw_closed_share = double()
     ),
-    by_polity = tibble::tibble(
-      polity_code = character(),
-      in_cbs = logical(),
-      n_years = integer(),
-      n_items = integer(),
-      n_keys = integer(),
-      domestic_supply_t = double(),
-      cbs_production_t = double(),
-      food_t = double(),
-      feed_t = double(),
-      other_uses_t = double(),
-      stock_variation_t = double(),
-      balance_discrepancy_t = double(),
-      unbacked_supply_t = double(),
-      fishstat_matched_t = double(),
-      fishstat_off_cbs_t = double(),
-      fishstat_link_modes = character(),
-      active_production_t = double(),
-      remaining_deficit_t = double(),
-      implied_surplus_t = double(),
-      net_gap_t = double(),
-      local_draw_closed_t = double(),
-      local_draw_closed_share = double()
-    ),
+    by_polity = .fcd_empty_by_polity(),
     treatment_comparison = tibble::tibble(
       treatment = character(),
       available = logical(),

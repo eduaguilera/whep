@@ -208,7 +208,8 @@ diagnose_enteric_ch4_tier_gap <- function(
     key_cols = checked$key_cols,
     terr_col = checked$terr_col,
     unit = unit,
-    scale = scale
+    scale = scale,
+    camelid_mapping = opt$camelid_mapping
   )
   .etd_assert_conservation(by_row)
 
@@ -1034,7 +1035,8 @@ diagnose_enteric_ch4_tier_gap <- function(
   key_cols,
   terr_col,
   unit,
-  scale
+  scale,
+  camelid_mapping = "legacy_camels"
 ) {
   idx_t2 <- .etd_match_key_tbl(t1_eval, t2_eval, key_cols)
   in_t2 <- !is.na(idx_t2)
@@ -1047,12 +1049,12 @@ diagnose_enteric_ch4_tier_gap <- function(
   c5 <- ifelse(in_t2, t2_eval$c5_kg[idx_t2] / scale, 0)
 
   ipcc_reg <- .etd_ipcc_region(t1_eval, terr_col)
-  sp_gen <- .get_general_species(t1_eval$species)
+  sp_gen <- .get_general_species(t1_eval$species, camelid_mapping)
   scope <- ifelse(
     in_t2,
     t2_eval$method_scope[idx_t2],
     ifelse(
-      .has_tier2_method(t1_eval$species),
+      .has_tier2_method(t1_eval$species, camelid_mapping = camelid_mapping),
       "tier2_energy_balance",
       "tier1_fallback"
     )
