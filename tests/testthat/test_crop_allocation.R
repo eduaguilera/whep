@@ -11,9 +11,11 @@
 
 testthat::test_that("the allocation is the soil carbon inputs' own weights", {
   inputs <- .ca_inputs()
-  alloc <- whep:::.crop_allocation(2010L, .ca_grid(), inputs)
+  alloc <- suppressWarnings(whep:::.crop_allocation(2010L, .ca_grid(), inputs))
   # The carbon chain's per-year weights, built by its own helpers.
-  engine <- whep:::.sci_engine_crops(2010L, .ca_grid(), inputs$engine_inputs)
+  engine <- suppressWarnings(
+    whep:::.sci_engine_crops(2010L, .ca_grid(), inputs$engine_inputs)
+  )
   carbon <- whep:::.sci_support_weights(
     whep:::.sci_spatialized_weights(engine),
     "fodder_pattern",
@@ -288,7 +290,7 @@ testthat::test_that("a supplied static crop-pattern layer is refused", {
 
 testthat::test_that("the split stamp is the share the allocation was built on", {
   # Built here on polity_frac: the stamp says so.
-  built <- .ca_spread(.ca_inputs())
+  built <- suppressWarnings(.ca_spread(.ca_inputs()))
   testthat::expect_true(all(built$method_polity_split == "polity_frac"))
   # Supplied with a recorded share: auto takes it.
   recorded <- c(.ca_allocation(), list(share = "land_area_ha"))
@@ -320,11 +322,11 @@ testthat::test_that("a self-built allocation is checked like a supplied one", {
     .package = "whep"
   )
   testthat::expect_error(
-    whep:::.crop_allocation(
+    suppressWarnings(whep:::.crop_allocation(
       2010L,
       .ca_grid(),
       .ca_inputs()
-    ),
+    )),
     class = "whep_crop_allocation"
   )
 })
@@ -722,5 +724,875 @@ testthat::test_that("crop allocation fast paths preserve dt immutability, access
   testthat::expect_identical(
     whep::whep_data_access(sp_res$unplaced),
     "restricted"
+  )
+})
+
+# ---- Regression & invariant hardening -------------------------------------
+
+.ca_clean_inputs <- function() {
+  inp <- .ca_inputs()
+  inp$engine_inputs$country_areas <- dplyr::filter(
+    inp$engine_inputs$country_areas,
+    .data$area_code == 10L
+  )
+  inp
+}
+
+testthat::test_that("gridded_crops avoids reading engine_inputs pins", {
+  inp <- .ca_clean_inputs()
+  engine <- whep:::.sci_engine_crops(2010L, .ca_grid(), inp$engine_inputs)
+  testthat::local_mocked_bindings(
+    .sci_read_engine_inputs = function() {
+      cli::cli_abort("Unexpected engine pin read.")
+    },
+    .package = "whep"
+  )
+  alloc <- whep:::.crop_allocation(
+    2010L,
+    .ca_grid(),
+    list(gridded_crops = engine, fodder_patterns = inp$fodder_patterns)
+  )
+  ref <- whep:::.crop_allocation(2010L, .ca_grid(), inp)
+  testthat::expect_equal(alloc$weights, ref$weights)
+  testthat::expect_equal(alloc$fallback, ref$fallback)
+})
+
+testthat::test_that("empty or NULL years build typed empty allocation without pins", {
+  testthat::local_mocked_bindings(
+    .sci_read_engine_inputs = function() {
+      cli::cli_abort("Unexpected engine pin read.")
+    },
+    .sci_read_fodder_patterns = function() {
+      cli::cli_abort("Unexpected fodder pin read.")
+    },
+    .package = "whep"
+  )
+  for (yrs in list(integer(0), numeric(0), NULL)) {
+    out <- whep:::.crop_allocation(yrs, .ca_grid(), list())
+    testthat::expect_identical(nrow(out$weights), 0L)
+    testthat::expect_identical(nrow(out$fallback), 0L)
+    testthat::expect_true(all(
+      c(
+        "lon",
+        "lat",
+        "area_code",
+        "item_prod_code",
+        "year",
+        "crop_area_ha",
+        "area_weight"
+      ) %in%
+        names(out$weights)
+    ))
+    testthat::expect_true(all(
+      c("lon", "lat", "area_code", "year", "cropland_weight") %in%
+        names(out$fallback)
+    ))
+    testthat::expect_identical(out$share, "cell_area_frac")
+  }
+  pol_grid <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    polity_code = "AUS-1901-2025",
+    polity_frac = 1
+  )
+  out_pol <- whep:::.crop_allocation(integer(0), pol_grid, list())
+  testthat::expect_identical(nrow(out_pol$weights), 0L)
+  testthat::expect_true("polity_code" %in% names(out_pol$weights))
+  testthat::expect_true("polity_code" %in% names(out_pol$fallback))
+  testthat::expect_identical(out_pol$share, "polity_frac")
+
+  # Atomic data aborts cleanly rather than failing with `$` operator error
+  testthat::expect_error(
+    whep:::.crop_allocation(2010L, .ca_grid(), data = 1L),
+    class = "whep_crop_allocation"
+  )
+  testthat::expect_error(
+    whep:::.crop_alloc_refuse_patterns(1L, "test_fn"),
+    class = "whep_crop_allocation"
+  )
+})
+
+testthat::test_that("restricted provenance propagates across build and container checks", {
+  inp <- .ca_clean_inputs()
+  res_mark <- tibble::tibble(data_access = "restricted")
+
+  # Restricted cell_polity
+  r_grid <- whep::whep_carry_access(.ca_grid(), res_mark)
+  out_g <- whep:::.crop_allocation(2010L, r_grid, inp)
+  testthat::expect_identical(
+    whep::whep_data_access(out_g$weights),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(out_g$fallback),
+    "restricted"
+  )
+
+  # Restricted engine_inputs
+  inp_eng <- inp
+  inp_eng$engine_inputs$country_areas <- whep::whep_carry_access(
+    inp_eng$engine_inputs$country_areas,
+    res_mark
+  )
+  out_e <- whep:::.crop_allocation(2010L, .ca_grid(), inp_eng)
+  testthat::expect_identical(
+    whep::whep_data_access(out_e$weights),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(out_e$fallback),
+    "restricted"
+  )
+
+  # Restricted fodder_patterns
+  inp_fod <- inp
+  inp_fod$fodder_patterns <- whep::whep_carry_access(
+    inp_fod$fodder_patterns,
+    res_mark
+  )
+  out_f <- whep:::.crop_allocation(2010L, .ca_grid(), inp_fod)
+  testthat::expect_identical(
+    whep::whep_data_access(out_f$weights),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(out_f$fallback),
+    "restricted"
+  )
+
+  # Restricted gridded_crops in .crop_allocation_year() and .crop_allocation()
+  eng <- whep:::.sci_engine_crops(2010L, .ca_grid(), inp$engine_inputs)
+  r_eng <- whep::whep_carry_access(eng, res_mark)
+  yr_out <- whep:::.crop_allocation_year(
+    2010L,
+    .ca_grid(),
+    NULL,
+    inp$fodder_patterns,
+    r_eng
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(yr_out$weights),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(yr_out$fallback),
+    "restricted"
+  )
+
+  # Empty years still carry restricted provenance from cell_polity without pins
+  testthat::local_mocked_bindings(
+    .sci_read_engine_inputs = function() {
+      cli::cli_abort("Unexpected engine pin read.")
+    },
+    .sci_read_fodder_patterns = function() {
+      cli::cli_abort("Unexpected fodder pin read.")
+    },
+    .package = "whep"
+  )
+  out_emp <- whep:::.crop_allocation(integer(0), r_grid, list())
+  testthat::expect_identical(
+    whep::whep_data_access(out_emp$weights),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(out_emp$fallback),
+    "restricted"
+  )
+
+  # Direct list-container whep_access attribute carries through check/cbs/spread/npp
+  alloc_cont <- whep::whep_carry_access(.ca_allocation(), res_mark)
+  chk_c <- whep:::.crop_allocation_check(alloc_cont, 2010L)
+  testthat::expect_identical(
+    whep::whep_data_access(chk_c$weights),
+    "restricted"
+  )
+  testthat::expect_identical(
+    whep::whep_data_access(chk_c$fallback),
+    "restricted"
+  )
+  map_one <- tibble::tribble(~item_prod_code, ~item_cbs_code, 15L, 2511L)
+  cbs_c <- whep:::.crop_allocation_cbs(alloc_cont, map_one)
+  testthat::expect_identical(whep::whep_data_access(cbs_c), "restricted")
+  tbl_leg <- tibble::tribble(
+    ~area_code, ~item_prod_code, ~year, ~n_t,
+    10L, 15L, 2010L, 50
+  )
+  sp_c <- whep:::.crop_allocation_spread(tbl_leg, alloc_cont, "n_t")
+  testthat::expect_identical(whep::whep_data_access(sp_c$spread), "restricted")
+  testthat::expect_identical(
+    whep::whep_data_access(sp_c$unplaced),
+    "restricted"
+  )
+  npp_c <- whep:::.n_grid_npp(tbl_leg, alloc_cont)
+  testthat::expect_identical(whep::whep_data_access(npp_c), "restricted")
+
+  # Restricted fallback alone must not falsely taint public CBS weights
+  alloc_fb_only <- list(
+    weights = .ca_allocation()$weights,
+    fallback = whep::whep_carry_access(.ca_allocation()$fallback, res_mark)
+  )
+  cbs_pub <- whep:::.crop_allocation_cbs(alloc_fb_only, map_one)
+  testthat::expect_identical(whep::whep_data_access(cbs_pub), "unknown")
+})
+
+testthat::test_that(".crop_allocation_share returns NULL when no share col exists", {
+  no_share <- tibble::tibble(lon = 0.25, lat = 50.25, area_code = 10L)
+  testthat::expect_null(whep:::.crop_allocation_share(no_share))
+  testthat::expect_null(whep:::.crop_allocation_share(NULL))
+  with_both <- tibble::tibble(
+    lon = 0.25,
+    lat = 50.25,
+    cell_area_frac = 1,
+    polity_frac = 1
+  )
+  testthat::expect_identical(
+    whep:::.crop_allocation_share(with_both),
+    "polity_frac"
+  )
+})
+
+testthat::test_that(".crop_allocation_check rejects malformed allocations cleanly", {
+  alloc <- .ca_allocation()
+  n_alloc <- .ca_native_allocation()
+  for (bad in list(
+    NULL,
+    1L,
+    "bad",
+    alloc$weights,
+    list(),
+    list(weights = NULL, fallback = n_alloc$fallback),
+    list(weights = alloc$weights, fallback = NULL),
+    list(weights = as.list(alloc$weights), fallback = alloc$fallback),
+    list(weights = alloc$weights, fallback = as.list(alloc$fallback))
+  )) {
+    testthat::expect_error(
+      whep:::.crop_allocation_check(bad, 2010L),
+      class = "whep_crop_allocation"
+    )
+  }
+
+  # Keyed data.table inputs stay immutable and yield clean tibbles
+  dt_w <- data.table::as.data.table(alloc$weights)
+  data.table::setkey(dt_w, area_code, item_prod_code, year)
+  dt_fb <- data.table::as.data.table(alloc$fallback)
+  data.table::setkey(dt_fb, area_code, year)
+  snap_w <- data.table::copy(dt_w)
+  snap_fb <- data.table::copy(dt_fb)
+  chk <- whep:::.crop_allocation_check(
+    list(weights = dt_w, fallback = dt_fb),
+    2010L
+  )
+  testthat::expect_identical(dt_w, snap_w)
+  testthat::expect_identical(dt_fb, snap_fb)
+  testthat::expect_null(attr(chk$weights, ".internal.selfref"))
+  testthat::expect_null(attr(chk$weights, "sorted"))
+  testthat::expect_null(attr(chk$fallback, ".internal.selfref"))
+  testthat::expect_null(attr(chk$fallback, "sorted"))
+})
+
+testthat::test_that(".crop_allocation_check rejects bad coords, codes, and logical weights", {
+  # Invalid lon/lat (NA, NaN, Inf, character) in weights and fallback
+  for (tbl in c("weights", "fallback")) {
+    for (col in c("lon", "lat")) {
+      for (val in list(NA_real_, NaN, Inf, -Inf)) {
+        bad <- .ca_allocation()
+        bad[[tbl]][[col]][[1L]] <- val
+        testthat::expect_error(
+          whep:::.crop_allocation_check(bad, 2010L),
+          class = "whep_crop_allocation"
+        )
+      }
+      bad_chr <- .ca_allocation()
+      bad_chr[[tbl]][[col]] <- as.character(bad_chr[[tbl]][[col]])
+      testthat::expect_error(
+        whep:::.crop_allocation_check(bad_chr, 2010L),
+        class = "whep_crop_allocation"
+      )
+    }
+  }
+
+  # Invalid item_prod_code: NA, unparseable string, fractional, overflow, logical
+  for (bad_items in list(
+    c(15L, 15L, NA_integer_),
+    c("15", "15", "bad"),
+    c(15, 15, 27.5),
+    c(15, 15, 1e12),
+    c(TRUE, TRUE, FALSE)
+  )) {
+    bad <- .ca_allocation()
+    bad$weights$item_prod_code <- bad_items
+    testthat::expect_error(
+      whep:::.crop_allocation_check(bad, 2010L),
+      class = "whep_crop_allocation"
+    )
+  }
+
+  # Invalid legacy area_code: NA, unparseable string, fractional, overflow, logical
+  for (bad_areas in list(
+    c(10L, 10L, NA_integer_),
+    c("10", "10", "bad"),
+    c(10, 10, 10.5),
+    c(10, 10, 1e12),
+    c(TRUE, TRUE, TRUE)
+  )) {
+    bad <- .ca_allocation()
+    bad$weights$area_code <- bad_areas
+    testthat::expect_error(
+      whep:::.crop_allocation_check(bad, 2010L),
+      class = "whep_crop_allocation"
+    )
+  }
+
+  # Logical weights (TRUE/FALSE) and 0-row character weights must abort
+  bad_lgl <- .ca_allocation()
+  bad_lgl$weights$area_weight <- c(TRUE, FALSE, TRUE)
+  testthat::expect_error(
+    whep:::.crop_allocation_check(bad_lgl, 2010L),
+    class = "whep_crop_allocation"
+  )
+  bad_fb_lgl <- .ca_allocation()
+  bad_fb_lgl$fallback$cropland_weight <- c(TRUE, FALSE)
+  testthat::expect_error(
+    whep:::.crop_allocation_check(bad_fb_lgl, 2010L),
+    class = "whep_crop_allocation"
+  )
+  bad_zero_chr <- .ca_allocation()
+  bad_zero_chr$weights <- bad_zero_chr$weights[0L, ]
+  bad_zero_chr$weights$area_weight <- character(0)
+  testthat::expect_error(
+    whep:::.crop_allocation_check(bad_zero_chr, 2010L),
+    class = "whep_crop_allocation"
+  )
+
+  # .crop_allocation_year() validates single integer year before reading pins
+  testthat::local_mocked_bindings(
+    .sci_read_engine_inputs = function() {
+      cli::cli_abort("Unexpected engine pin read.")
+    },
+    .package = "whep"
+  )
+  testthat::expect_error(
+    whep:::.crop_allocation_year(c(2010L, 2011L), .ca_grid(), NULL, NULL, NULL),
+    class = "whep_crop_allocation_year"
+  )
+  testthat::expect_error(
+    whep:::.crop_allocation_year(2010.5, .ca_grid(), NULL, NULL, NULL),
+    class = "whep_crop_allocation_year"
+  )
+})
+
+testthat::test_that(".crop_allocation_cbs blocks NA==NA joins, NA CBS pooling, and duplicate mappings", {
+  # NA item_prod_code never matches NA in 1-to-1 or m2m mapping paths
+  bad_w <- .ca_allocation()
+  bad_w$weights$item_prod_code[[3L]] <- NA_integer_
+  map_1to1 <- tibble::tribble(
+    ~item_prod_code, ~item_cbs_code,
+    15L, 2511L,
+    NA_integer_, 9999L
+  )
+  out_1to1 <- whep:::.crop_allocation_cbs(bad_w, map_1to1)
+  testthat::expect_false(9999L %in% out_1to1$item_cbs_code)
+  testthat::expect_identical(nrow(out_1to1), 2L)
+
+  map_m2m <- tibble::tribble(
+    ~item_prod_code, ~item_cbs_code,
+    15L, 2511L,
+    15L, 2512L,
+    NA_integer_, 9999L
+  )
+  out_m2m <- whep:::.crop_allocation_cbs(bad_w, map_m2m)
+  testthat::expect_false(9999L %in% out_m2m$item_cbs_code)
+  testthat::expect_identical(nrow(out_m2m), 4L)
+
+  # NA item_cbs_code in crosswalk never creates a bogus NA CBS group
+  map_na_cbs <- tibble::tribble(
+    ~item_prod_code, ~item_cbs_code,
+    15L, 2511L,
+    27L, NA_integer_
+  )
+  out_na_cbs <- whep:::.crop_allocation_cbs(.ca_allocation(), map_na_cbs)
+  testthat::expect_false(anyNA(out_na_cbs$item_cbs_code))
+  testthat::expect_identical(unique(out_na_cbs$item_cbs_code), 2511L)
+
+  # Duplicate (item_prod_code, item_cbs_code) rows do not double-count area
+  eq_alloc <- list(
+    weights = tibble::tribble(
+      ~lon, ~lat, ~area_code, ~item_prod_code, ~year, ~crop_area_ha, ~area_weight,
+      0.25, 50.25, 10L, 15L, 2010L, 100, 1,
+      0.75, 50.25, 10L, 16L, 2010L, 100, 1
+    )
+  )
+  dup_map <- tibble::tribble(
+    ~item_prod_code, ~item_cbs_code,
+    15L, 2511L,
+    15L, 2511L,
+    16L, 2511L
+  )
+  out_dup <- whep:::.crop_allocation_cbs(eq_alloc, dup_map) |>
+    dplyr::arrange(.data$lon)
+  testthat::expect_equal(out_dup$cell_share, c(0.5, 0.5))
+})
+
+testthat::test_that(".crop_allocation_cbs validates columns/areas and handles sum overflow", {
+  map_one <- tibble::tribble(~item_prod_code, ~item_cbs_code, 15L, 2511L)
+
+  # Malformed inputs & missing columns
+  testthat::expect_error(
+    whep:::.crop_allocation_cbs(NULL, map_one),
+    class = "whep_crop_allocation"
+  )
+  testthat::expect_error(
+    whep:::.crop_allocation_cbs(.ca_allocation(), NULL),
+    class = "whep_crop_allocation"
+  )
+  no_ha <- list(
+    weights = dplyr::select(.ca_allocation()$weights, -"crop_area_ha")
+  )
+  testthat::expect_error(
+    whep:::.crop_allocation_cbs(no_ha, map_one),
+    "crop_area_ha"
+  )
+  testthat::expect_error(
+    whep:::.crop_allocation_cbs(
+      .ca_allocation(),
+      tibble::tibble(item_prod_code = 15L)
+    ),
+    "item_cbs_code"
+  )
+
+  # Negative, NA, NaN, Inf, non-numeric crop_area_ha abort instead of corrupting
+  for (bad_ha in list(-50, NA_real_, NaN, Inf, -Inf)) {
+    bad_a <- .ca_allocation()
+    bad_a$weights$crop_area_ha[[1L]] <- bad_ha
+    testthat::expect_error(
+      whep:::.crop_allocation_cbs(bad_a, map_one),
+      class = "whep_crop_allocation"
+    )
+  }
+  bad_ha_chr <- .ca_allocation()
+  bad_ha_chr$weights$crop_area_ha <- as.character(
+    bad_ha_chr$weights$crop_area_ha
+  )
+  testthat::expect_error(
+    whep:::.crop_allocation_cbs(bad_ha_chr, map_one),
+    class = "whep_crop_allocation"
+  )
+
+  # Invalid lon/lat/area_code in weights abort
+  bad_lon <- .ca_allocation()
+  bad_lon$weights$lon[[1L]] <- NA_real_
+  testthat::expect_error(
+    whep:::.crop_allocation_cbs(bad_lon, map_one),
+    class = "whep_crop_allocation"
+  )
+  bad_ac <- .ca_allocation()
+  bad_ac$weights$area_code[[1L]] <- NA_integer_
+  testthat::expect_error(
+    whep:::.crop_allocation_cbs(bad_ac, map_one),
+    class = "whep_crop_allocation"
+  )
+
+  # Across-cell sum overflow (1e308 + 1e308 = Inf) preserves exact shares
+  ovf_cell <- .ca_allocation()
+  ovf_cell$weights$crop_area_ha[1:2] <- c(1e308, 1e308)
+  out_ovf <- whep:::.crop_allocation_cbs(ovf_cell, map_one) |>
+    dplyr::arrange(.data$lon)
+  testthat::expect_equal(out_ovf$cell_share, c(0.5, 0.5))
+  testthat::expect_equal(sum(out_ovf$cell_share), 1)
+
+  # Within-cell multi-prod sum overflow (1e308 + 1e308 in cell 1, 1e308 in cell 2)
+  ovf_in <- list(
+    weights = tibble::tribble(
+      ~lon, ~lat, ~area_code, ~item_prod_code, ~year, ~crop_area_ha, ~area_weight,
+      0.25, 50.25, 10L, 15L, 2010L, 1e308, 1,
+      0.25, 50.25, 10L, 16L, 2010L, 1e308, 1,
+      0.75, 50.25, 10L, 16L, 2010L, 1e308, 1
+    )
+  )
+  map_pair <- tibble::tribble(
+    ~item_prod_code, ~item_cbs_code,
+    15L, 2511L,
+    16L, 2511L
+  )
+  out_ovf_in <- whep:::.crop_allocation_cbs(ovf_in, map_pair) |>
+    dplyr::arrange(.data$lon)
+  testthat::expect_equal(out_ovf_in$cell_share, c(2 / 3, 1 / 3))
+  testthat::expect_equal(sum(out_ovf_in$cell_share), 1)
+})
+
+testthat::test_that(".crop_allocation_spread validates inputs, extensive cols, and lon/lat collisions", {
+  alloc <- .ca_allocation()
+  tbl <- tibble::tribble(
+    ~area_code, ~item_prod_code, ~year, ~n_t, ~label,
+    10L, 15L, 2010L, 100, "a"
+  )
+
+  # Malformed table/allocation and missing required columns (even on 0-row table)
+  testthat::expect_error(
+    whep:::.crop_allocation_spread(NULL, alloc, "n_t"),
+    class = "whep_crop_allocation"
+  )
+  testthat::expect_error(
+    whep:::.crop_allocation_spread(tbl, NULL, "n_t"),
+    class = "whep_crop_allocation"
+  )
+  testthat::expect_error(
+    whep:::.crop_allocation_spread(
+      tibble::tibble(area_code = integer(), year = integer(), n_t = double()),
+      alloc,
+      "n_t"
+    ),
+    "item_prod_code"
+  )
+
+  # Table already carrying lon or lat aborts instead of creating corrupt tibble
+  for (coord in c("lon", "lat")) {
+    bad_tbl <- tbl
+    bad_tbl[[coord]] <- 99
+    testthat::expect_error(
+      whep:::.crop_allocation_spread(bad_tbl, alloc, "n_t"),
+      class = "whep_crop_allocation"
+    )
+  }
+
+  # Unknown, NA, non-character, or non-numeric extensive columns abort (including 0-row)
+  testthat::expect_error(
+    whep:::.crop_allocation_spread(tbl, alloc, c("n_t", "does_not_exist")),
+    class = "whep_crop_allocation"
+  )
+  testthat::expect_error(
+    whep:::.crop_allocation_spread(tbl, alloc, c("n_t", NA_character_)),
+    class = "whep_crop_allocation"
+  )
+  testthat::expect_error(
+    whep:::.crop_allocation_spread(tbl, alloc, 1L),
+    class = "whep_crop_allocation"
+  )
+  testthat::expect_error(
+    whep:::.crop_allocation_spread(tbl, alloc, "label"),
+    class = "whep_crop_allocation"
+  )
+  testthat::expect_error(
+    whep:::.crop_allocation_spread(tbl[0L, ], alloc, "label"),
+    class = "whep_crop_allocation"
+  )
+})
+
+testthat::test_that(".crop_allocation_spread blocks NA==NA, scipen drops, fractional truncation, and bad weights", {
+  # NA item_prod_code never matches NA in weights; falls back to cropland instead
+  na_w_alloc <- .ca_allocation()
+  na_w_alloc$weights$item_prod_code[[3L]] <- NA_integer_
+  tbl_na_item <- tibble::tribble(
+    ~area_code, ~item_prod_code, ~year, ~n_t,
+    10L, NA_integer_, 2010L, 100
+  )
+  sp_na_item <- whep:::.crop_allocation_spread(tbl_na_item, na_w_alloc, "n_t")
+  testthat::expect_equal(
+    dplyr::arrange(sp_na_item$spread, .data$lon)$n_t,
+    c(60, 40)
+  )
+
+  # NA area_code never matches NA in weights or fallback; lands in unplaced
+  na_fb_alloc <- .ca_allocation()
+  na_fb_alloc$weights$area_code <- NA_integer_
+  na_fb_alloc$fallback$area_code <- NA_integer_
+  tbl_na_area <- tibble::tribble(
+    ~area_code, ~item_prod_code, ~year, ~n_t,
+    NA_integer_, 15L, 2010L, 40,
+    NA_integer_, 44L, 2010L, 60
+  )
+  sp_na_area <- whep:::.crop_allocation_spread(tbl_na_area, na_fb_alloc, "n_t")
+  testthat::expect_identical(nrow(sp_na_area$spread), 0L)
+  testthat::expect_identical(nrow(sp_na_area$unplaced), 2L)
+  testthat::expect_equal(sum(sp_na_area$unplaced$n_t), 100)
+
+  # Double area_code 100000 matches integer 100000L (no '1e+05' mismatch)
+  big_alloc <- .ca_allocation()
+  big_alloc$weights$area_code <- 100000L
+  big_alloc$fallback$area_code <- 100000L
+  tbl_big <- tibble::tribble(
+    ~area_code, ~item_prod_code, ~year, ~n_t,
+    100000, 15L, 2010L, 100,
+    100000, 44L, 2010L, 50
+  )
+  sp_big <- whep:::.crop_allocation_spread(tbl_big, big_alloc, "n_t")
+  testthat::expect_identical(nrow(sp_big$unplaced), 0L)
+  testthat::expect_equal(sum(sp_big$spread$n_t), 150)
+
+  # Fractional item_prod_code 15.5 must not silently truncate to 15L
+  tbl_frac <- tibble::tribble(
+    ~area_code, ~item_prod_code, ~year, ~n_t,
+    10L, 15.5, 2010L, 100
+  )
+  sp_frac <- whep:::.crop_allocation_spread(tbl_frac, .ca_allocation(), "n_t")
+  # Falls back to 0.6 / 0.4 instead of wheat's 0.75 / 0.25
+  testthat::expect_equal(
+    dplyr::arrange(sp_frac$spread, .data$lon)$n_t,
+    c(60, 40)
+  )
+
+  # Unchecked allocation with NA, negative, Inf, or non-unit-sum weights aborts
+  tbl_ok <- tibble::tribble(
+    ~area_code, ~item_prod_code, ~year, ~n_t,
+    10L, 15L, 2010L, 100
+  )
+  for (bad_w in list(
+    c(NA_real_, 0.25),
+    c(-0.25, 1.25),
+    c(Inf, 0),
+    c(0.5, 0.25)
+  )) {
+    bad_a <- .ca_allocation()
+    bad_a$weights$area_weight[1:2] <- bad_w
+    testthat::expect_error(
+      whep:::.crop_allocation_spread(tbl_ok, bad_a, "n_t"),
+      class = "whep_crop_allocation"
+    )
+  }
+  bad_fb_sum <- .ca_allocation()
+  bad_fb_sum$fallback$cropland_weight <- c(0.3, 0.3)
+  tbl_fb <- tibble::tribble(
+    ~area_code, ~item_prod_code, ~year, ~n_t,
+    10L, 44L, 2010L, 100
+  )
+  testthat::expect_error(
+    whep:::.crop_allocation_spread(tbl_fb, bad_fb_sum, "n_t"),
+    class = "whep_crop_allocation"
+  )
+  bad_coord_sp <- .ca_allocation()
+  bad_coord_sp$weights$lon[[1L]] <- NA_real_
+  testthat::expect_error(
+    whep:::.crop_allocation_spread(tbl_ok, bad_coord_sp, "n_t"),
+    class = "whep_crop_allocation"
+  )
+})
+
+testthat::test_that("legacy_check, check_years, and npp helpers reject edge-case corruption", {
+  # Fractional or padded-character area_code cannot bypass pooling guard
+  frac_tbl <- tibble::tribble(
+    ~area_code, ~year, ~polity_code,
+    10.1, 2010L, "POL-A",
+    10.2, 2010L, "POL-B"
+  )
+  testthat::expect_error(
+    whep:::.crop_alloc_legacy_check(frac_tbl),
+    class = "whep_crop_allocation_identity"
+  )
+  pad_tbl <- tibble::tribble(
+    ~area_code, ~year, ~polity_code,
+    "10", 2010L, "POL-A",
+    "010", 2010L, "POL-B"
+  )
+  testthat::expect_error(
+    whep:::.crop_alloc_legacy_check(pad_tbl),
+    class = "whep_crop_allocation_identity"
+  )
+  na_ac_tbl <- tibble::tribble(
+    ~area_code, ~year, ~polity_code,
+    NA_integer_, 2010L, "POL-A"
+  )
+  testthat::expect_error(
+    whep:::.crop_alloc_legacy_check(na_ac_tbl),
+    class = "whep_crop_allocation_identity"
+  )
+
+  # S3 integer/double year classes and non-whole/overflow years are rejected
+  for (bad_yr in list(
+    structure(2010L, class = "Date"),
+    as.Date("2010-01-01"),
+    factor(2010L),
+    "2010",
+    2010.5,
+    Inf,
+    NaN,
+    NA,
+    -2147483648,
+    2147483648
+  )) {
+    testthat::expect_error(
+      whep:::.crop_alloc_check_years(bad_yr),
+      class = "whep_crop_allocation_year"
+    )
+  }
+
+  # .n_npp_extensive_columns and .n_grid_npp reject non-data.frame / missing col
+  testthat::expect_error(
+    whep:::.n_npp_extensive_columns(NULL),
+    class = "whep_crop_allocation"
+  )
+  testthat::expect_error(
+    whep:::.n_grid_npp(NULL, .ca_allocation()),
+    class = "whep_crop_allocation"
+  )
+  testthat::expect_error(
+    whep:::.n_grid_npp(
+      tibble::tibble(area_code = 10L, year = 2010L, crop_npp_n_t = 10),
+      .ca_allocation()
+    ),
+    "item_prod_code"
+  )
+})
+
+testthat::test_that("crop allocation mass conservation, scale, and permutation invariants hold", {
+  # Multi-polity, multi-year, multi-regime conservation (spread + unplaced == total)
+  alloc <- list(
+    weights = tibble::tribble(
+      ~lon, ~lat, ~polity_code, ~item_prod_code, ~year, ~crop_area_ha, ~area_weight,
+      0.25, 50.25, "POL-A", 15L, 2010L, 60, 0.6,
+      0.75, 50.25, "POL-A", 15L, 2010L, 40, 0.4,
+      0.25, 50.25, "POL-A", 15L, 2011L, 25, 0.25,
+      0.75, 50.25, "POL-A", 15L, 2011L, 75, 0.75,
+      1.25, 51.25, "POL-B", 27L, 2010L, 80, 0.8,
+      1.75, 51.25, "POL-B", 27L, 2010L, 20, 0.2
+    ),
+    fallback = tibble::tribble(
+      ~lon, ~lat, ~polity_code, ~year, ~cropland_weight,
+      0.25, 50.25, "POL-A", 2010L, 0.5,
+      0.75, 50.25, "POL-A", 2010L, 0.5,
+      0.25, 50.25, "POL-A", 2011L, 0.2,
+      0.75, 50.25, "POL-A", 2011L, 0.8,
+      1.25, 51.25, "POL-B", 2010L, 0.7,
+      1.75, 51.25, "POL-B", 2010L, 0.3
+    )
+  )
+  chk <- whep:::.crop_allocation_check(alloc, c(2010L, 2011L))
+  tbl <- tibble::tribble(
+    ~polity_code, ~item_prod_code, ~year, ~regime, ~n_t, ~area_ha, ~yield_t_ha,
+    "POL-A", 15L, 2010L, "rf", 120.5, 600, 2.0,
+    "POL-A", 15L, 2010L, "ir", 79.5, 400, 3.0,
+    "POL-A", 44L, 2010L, "rf", 50.0, 200, 1.5,
+    "POL-A", 15L, 2011L, "rf", 90.0, 300, 2.2,
+    "POL-B", 27L, 2010L, "rf", 33.3, 111, 4.0,
+    "POL-B", 44L, 2010L, "rf", 17.7, 55, 1.8,
+    "POL-C", 15L, 2010L, "rf", 42.0, 99, 1.0
+  )
+  sp <- whep:::.crop_allocation_spread(tbl, chk, c("n_t", "area_ha"))
+  for (col in c("n_t", "area_ha")) {
+    testthat::expect_equal(
+      sum(sp$spread[[col]]) + sum(sp$unplaced[[col]]),
+      sum(tbl[[col]]),
+      tolerance = 1e-12
+    )
+  }
+  # Per-row exact conservation for every placed (polity, item, year, regime)
+  placed_sums <- sp$spread |>
+    dplyr::summarise(
+      n_t = sum(.data$n_t),
+      area_ha = sum(.data$area_ha),
+      yield_min = min(.data$yield_t_ha),
+      yield_max = max(.data$yield_t_ha),
+      .by = c("polity_code", "item_prod_code", "year", "regime")
+    )
+  expected_placed <- dplyr::filter(tbl, .data$polity_code != "POL-C") |>
+    dplyr::arrange(
+      .data$polity_code,
+      .data$item_prod_code,
+      .data$year,
+      .data$regime
+    )
+  placed_sums <- dplyr::arrange(
+    placed_sums,
+    .data$polity_code,
+    .data$item_prod_code,
+    .data$year,
+    .data$regime
+  )
+  testthat::expect_equal(
+    placed_sums$n_t,
+    expected_placed$n_t,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(
+    placed_sums$area_ha,
+    expected_placed$area_ha,
+    tolerance = 1e-12
+  )
+  testthat::expect_equal(placed_sums$yield_min, expected_placed$yield_t_ha)
+  testthat::expect_equal(placed_sums$yield_max, expected_placed$yield_t_ha)
+
+  # CBS cell_share simplex, scale invariance, and permutation invariance
+  map_cbs <- tibble::tribble(
+    ~item_prod_code, ~item_cbs_code,
+    15L, 2511L,
+    27L, 2807L
+  )
+  cbs_base <- whep:::.crop_allocation_cbs(chk, map_cbs) |>
+    dplyr::arrange(
+      .data$polity_code,
+      .data$year,
+      .data$item_cbs_code,
+      .data$lon,
+      .data$lat
+    )
+  grp_sums <- dplyr::summarise(
+    cbs_base,
+    s = sum(.data$cell_share),
+    .by = c("polity_code", "year", "item_cbs_code")
+  )
+  testthat::expect_equal(grp_sums$s, rep(1, nrow(grp_sums)), tolerance = 1e-12)
+  testthat::expect_true(all(
+    cbs_base$cell_share > 0 & cbs_base$cell_share <= 1
+  ))
+
+  # Positive rescaling of crop_area_ha leaves cell_share invariant
+  scaled_alloc <- chk
+  scaled_alloc$weights$crop_area_ha <- scaled_alloc$weights$crop_area_ha * 3.7
+  cbs_scaled <- whep:::.crop_allocation_cbs(scaled_alloc, map_cbs) |>
+    dplyr::arrange(
+      .data$polity_code,
+      .data$year,
+      .data$item_cbs_code,
+      .data$lon,
+      .data$lat
+    )
+  testthat::expect_equal(
+    cbs_scaled$cell_share,
+    cbs_base$cell_share,
+    tolerance = 1e-12
+  )
+
+  # Row permutation of weights leaves CBS cell_share invariant
+  perm_alloc <- chk
+  perm_alloc$weights <- perm_alloc$weights[
+    rev(seq_len(nrow(perm_alloc$weights))),
+  ]
+  cbs_perm <- whep:::.crop_allocation_cbs(perm_alloc, map_cbs) |>
+    dplyr::arrange(
+      .data$polity_code,
+      .data$year,
+      .data$item_cbs_code,
+      .data$lon,
+      .data$lat
+    )
+  testthat::expect_equal(
+    cbs_perm$cell_share,
+    cbs_base$cell_share,
+    tolerance = 1e-12
+  )
+
+  # Pointblank column invariants on checked weights and CBS output
+  testthat::skip_if_not_installed("pointblank")
+  pointblank::expect_col_vals_not_null(
+    chk$weights,
+    columns = c(
+      "lon",
+      "lat",
+      "polity_code",
+      "item_prod_code",
+      "year",
+      "area_weight"
+    )
+  )
+  pointblank::expect_col_vals_between(
+    chk$weights,
+    columns = "area_weight",
+    left = 0,
+    right = 1
+  )
+  pointblank::expect_col_vals_between(
+    cbs_base,
+    columns = "cell_share",
+    left = 0,
+    right = 1
   )
 })
